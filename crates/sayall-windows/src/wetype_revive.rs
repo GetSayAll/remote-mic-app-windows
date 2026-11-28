@@ -78,10 +78,18 @@ pub(crate) fn response_since(
 /// 这条判据与输入法版本解耦：只要任一录音端点上有一个属于 WeType 的 Active
 /// 会话，就证明它确实在录音。它只读取公开的音频会话状态与进程可执行文件名，
 /// 不读取音频内容、路径或第三方私有数据。
+///
+/// 2026-11-28 现场补充：微信输入法的录音会话不一定能按进程名归因（第三方版本 /
+/// 集成组件 / 保护进程）。只要会话出现在**虚拟声卡录音端点**上，就同样以"工具
+/// 正在录音"处理，不再要求进程名匹配；否则会误判 `inactive`，在 2.5 秒触发
+/// `wetype_revive`，把正在进行的按住说话拆掉。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum CaptureEvidence {
-    /// 有 WeType 进程持有 Active 录音会话（正面证据）。
+    /// 有 WeType 进程持有 Active 录音会话（正面证据，置信度最高）。
     Active,
+    /// 虚拟声卡录音端点上有 Active 会话（工具配置的 CABLE Output），
+    /// 但进程归属无法确认或不是 WeType（正面证据，fail-open）。
+    ActiveCable,
     /// 枚举成功且没有 WeType 的 Active 会话（可作为"未响应"的负面证据）。
     Inactive,
     /// COM/端点/会话枚举不可用：调用方不得据此做任何推断。
@@ -95,6 +103,7 @@ impl CaptureEvidence {
     pub(crate) fn as_log_str(self) -> &'static str {
         match self {
             CaptureEvidence::Active => "active",
+            CaptureEvidence::ActiveCable => "active_cable",
             CaptureEvidence::Inactive => "inactive",
             CaptureEvidence::Unavailable => "unavailable",
             CaptureEvidence::NotApplicable => "not_applicable",
@@ -103,7 +112,7 @@ impl CaptureEvidence {
 
     /// 只有 `Inactive` 在稳定采样点才能当"未响应"的负面证据；录音会话从按下
     /// 到出现 Active 需要约 1 秒（2026-11-26 本机探针 1.02s），过早的不存在
-    /// 不等于没响应。
+    /// 不等于没响应。`ActiveCable` 是正面证据，永远不能定罪。
     pub(crate) fn can_convict(self, settled: bool) -> bool {
         self == CaptureEvidence::Inactive && settled
     }
@@ -119,6 +128,37 @@ fn is_wetype_process_image(path: &str) -> bool {
             .rsplit('\\')
             .next()
             .is_some_and(|name| name.starts_with("wetype"))
+}
+
+/// 会话标识是否真的像可执行文件路径/文件名。`GetSessionIdentifier` 在部分
+/// 版本返回 GUID 或空串；这类值不能用来断言"不是 WeType"。
+fn identifier_looks_like_image(identifier: &str) -> bool {
+    let normalized = identifier.to_ascii_lowercase().replace('/', "\\");
+    normalized.ends_with(".exe") || normalized.contains('\\')
+}
+
+/// 虚拟声卡录音端点（VB-CABLE 等）是否承载本次输入工具。向导要求工具的麦克风
+/// 选 `CABLE Output`，因此该端点上的活动会话本身就是"工具在录音"的正面证据；
+/// 进程归属只用于提高日志置信度，不能拿"进程名不认识"去否决它。
+fn endpoint_is_virtual_cable(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("cable")
+}
+
+/// 单条录音端点的扫描结果。`Clean` 才允许作为"没有在录音"的负面证据；
+/// `Unknown` 表示有活动会话但无法归因，调用方必须按观测不可用处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionScan {
+    Hit(SessionMatch),
+    Clean,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionMatch {
+    /// 进程名命中了 WeType。
+    Process,
+    /// 虚拟声卡端点上的活动会话；进程归属未确认。
+    Endpoint,
 }
 
 /// 枚举所有活动录音端点上的 WASAPI 会话，回答"WeType 现在是否正在录音"。
@@ -150,49 +190,78 @@ pub(crate) fn capture_for_marker(marker: &str) -> CaptureEvidence {
 /// 取 2.5s 留出冷启动/输入法切换余量）。早于该点的"Inactive"只能算未知。
 pub(crate) const CAPTURE_SETTLE_MS: u64 = 2500;
 
-/// 单个录音端点上的会话判定：`Some(true)` = 有 WeType Active 会话，
-/// `Some(false)` = 端点可枚举且没有，`None` = 该端点不可枚举。
+/// 单个录音端点上的会话判定。`trust_any_active` = 这是虚拟声卡端点：只要
+/// 有活动会话就返回 `Hit(Endpoint)`，不再要求进程名归因。
 fn device_session_evidence(
     device: &wasapi::Device,
     matches_process: fn(&str) -> bool,
-) -> Option<bool> {
-    let manager = device.get_iaudiosessionmanager().ok()?;
-    let sessions = manager.get_audiosessionenumerator().ok()?;
-    let count = sessions.get_count().ok()?;
+    trust_any_active: bool,
+) -> SessionScan {
+    let Ok(manager) = device.get_iaudiosessionmanager() else {
+        return SessionScan::Unknown;
+    };
+    let Ok(sessions) = manager.get_audiosessionenumerator() else {
+        return SessionScan::Unknown;
+    };
+    let Ok(count) = sessions.get_count() else {
+        return SessionScan::Unknown;
+    };
     for index in 0..count {
         let Ok(session) = sessions.get_session(index) else {
             // 读不到某条会话就不能断言"没有 WeType 在录音"。
-            return None;
+            return SessionScan::Unknown;
         };
         match session.get_state() {
             Ok(SessionState::Active) => {}
             Ok(_) => continue,
-            Err(_) => return None,
+            Err(_) => return SessionScan::Unknown,
+        }
+        // 虚拟声卡端点：先尝试进程归因（用于日志置信度），归因不到也按
+        // "工具在录音"处理。该端点是向导要求工具使用的麦克风，其它常驻
+        // 程序占用它的概率低；宁可少做一次自动恢复，也不拆掉正在进行的会话。
+        if trust_any_active {
+            if let Ok(process_id) = session.get_process_id() {
+                if process_id != 0 {
+                    if let Some(path) = crate::app_launcher::process_image_path(process_id) {
+                        if matches_process(&path) {
+                            return SessionScan::Hit(SessionMatch::Process);
+                        }
+                    } else {
+                        let identifier = session.get_session_identifier().unwrap_or_default();
+                        if identifier_looks_like_image(&identifier) && matches_process(&identifier)
+                        {
+                            return SessionScan::Hit(SessionMatch::Process);
+                        }
+                    }
+                }
+            }
+            return SessionScan::Hit(SessionMatch::Endpoint);
         }
         let Ok(process_id) = session.get_process_id() else {
-            return None;
+            return SessionScan::Unknown;
         };
         if process_id == 0 {
-            // 系统/聚合会话不可能是微信输入法；不要让它把判据拖成不可用。
-            continue;
+            // 系统/聚合会话无法归因：它可能是 WeType 的录音组件，不能当
+            // "确定没在录音"的证据。
+            return SessionScan::Unknown;
         }
         let matched = match crate::app_launcher::process_image_path(process_id) {
             Some(path) => matches_process(&path),
             None => {
                 // 进程名读不到（保护进程/权限边界）时用会话标识兜底；
-                // 两者都读不到就不能把"Inactive"当负面证据。
+                // 标识不是可执行文件形态就不能把"Inactive"当负面证据。
                 let identifier = session.get_session_identifier().unwrap_or_default();
-                if identifier.is_empty() {
-                    return None;
+                if !identifier_looks_like_image(&identifier) {
+                    return SessionScan::Unknown;
                 }
                 matches_process(&identifier)
             }
         };
         if matched {
-            return Some(true);
+            return SessionScan::Hit(SessionMatch::Process);
         }
     }
-    Some(false)
+    SessionScan::Clean
 }
 
 fn capture_evidence_for(matches_process: fn(&str) -> bool) -> CaptureEvidence {
@@ -204,14 +273,21 @@ fn capture_evidence_for(matches_process: fn(&str) -> bool) -> CaptureEvidence {
     // 否则"Inactive"不是可靠负面证据（用户手动选定的其它端点仍会在下面补查）。
     let mut unknown = false;
     let default_ok = match enumerator.get_default_device(&Direction::Capture) {
-        Ok(device) => match device_session_evidence(&device, matches_process) {
-            Some(true) => return CaptureEvidence::Active,
-            Some(false) => true,
-            None => {
-                unknown = true;
-                false
+        Ok(device) => {
+            let trust = device
+                .get_friendlyname()
+                .map(|name| endpoint_is_virtual_cable(&name))
+                .unwrap_or(false);
+            match device_session_evidence(&device, matches_process, trust) {
+                SessionScan::Hit(SessionMatch::Process) => return CaptureEvidence::Active,
+                SessionScan::Hit(SessionMatch::Endpoint) => return CaptureEvidence::ActiveCable,
+                SessionScan::Clean => true,
+                SessionScan::Unknown => {
+                    unknown = true;
+                    false
+                }
             }
-        },
+        }
         Err(_) => false,
     };
     let collection = match enumerator.get_device_collection(&Direction::Capture) {
@@ -221,10 +297,15 @@ fn capture_evidence_for(matches_process: fn(&str) -> bool) -> CaptureEvidence {
     let mut other_ok = false;
     for device in &collection {
         let Ok(device) = device else { continue };
-        match device_session_evidence(&device, matches_process) {
-            Some(true) => return CaptureEvidence::Active,
-            Some(false) => other_ok = true,
-            None => unknown = true,
+        let trust = device
+            .get_friendlyname()
+            .map(|name| endpoint_is_virtual_cable(&name))
+            .unwrap_or(false);
+        match device_session_evidence(&device, matches_process, trust) {
+            SessionScan::Hit(SessionMatch::Process) => return CaptureEvidence::Active,
+            SessionScan::Hit(SessionMatch::Endpoint) => return CaptureEvidence::ActiveCable,
+            SessionScan::Clean => other_ok = true,
+            SessionScan::Unknown => unknown = true,
         }
     }
     if unknown {
@@ -316,7 +397,12 @@ pub(crate) fn reaction_verdict(
         // 出现即证明其钩子活着并已消费本次和弦，任何重放都是破坏性的。
         return WetypeReaction::Reacted;
     }
-    if mic == MicResponse::Observed || capture == CaptureEvidence::Active {
+    if mic == MicResponse::Observed
+        || matches!(
+            capture,
+            CaptureEvidence::Active | CaptureEvidence::ActiveCable
+        )
+    {
         return WetypeReaction::Reacted;
     }
     if capture.can_convict(capture_settled) {
@@ -826,6 +912,56 @@ mod tests {
             ),
             WetypeReaction::Reacted
         );
+    }
+
+    #[test]
+    fn cable_endpoint_capture_is_positive_even_without_process_attribution() {
+        // 2026-11-28 现场：WeType 的录音会话无法按进程名归因，但会话确实在
+        // CABLE Output 上活动。必须判 Reacted，不能触发 wetype_revive / chord_retry。
+        assert_eq!(
+            reaction_verdict(
+                MicResponse::Unknown,
+                7,
+                7,
+                CaptureEvidence::ActiveCable,
+                true
+            ),
+            WetypeReaction::Reacted
+        );
+        assert_eq!(CaptureEvidence::ActiveCable.as_log_str(), "active_cable");
+        assert!(!CaptureEvidence::ActiveCable.can_convict(true));
+        assert!(!CaptureEvidence::ActiveCable.can_convict(false));
+    }
+
+    #[test]
+    fn virtual_cable_endpoint_names_are_recognized_case_insensitively() {
+        assert!(endpoint_is_virtual_cable(
+            "CABLE Output (VB-Audio Virtual Cable)"
+        ));
+        assert!(endpoint_is_virtual_cable(
+            "CABLE Input (VB-Audio Virtual Cable)"
+        ));
+        assert!(endpoint_is_virtual_cable("vb-cable output"));
+        assert!(!endpoint_is_virtual_cable(
+            "麦克风阵列 (适用于数字麦克风的英特尔® 智音技术)"
+        ));
+        assert!(!endpoint_is_virtual_cable("Microphone (Realtek(R) Audio)"));
+        assert!(!endpoint_is_virtual_cable(""));
+    }
+
+    #[test]
+    fn opaque_session_identifiers_are_not_treated_as_negative_evidence() {
+        // GUID / 空串：无法归因，必须按 unknown 处理，不能据此判 inactive。
+        assert!(!identifier_looks_like_image(""));
+        assert!(!identifier_looks_like_image(
+            "{2F4C4F0A-35D6-4F3A-9C1E-3B5A6C7D8E9F}"
+        ));
+        // 路径 / exe 名：可用于匹配（命中与否都是有效证据）。
+        assert!(identifier_looks_like_image(
+            r"C:\Program Files\Tencent\WeType\wetype_update.exe"
+        ));
+        assert!(identifier_looks_like_image("wetype_update.exe"));
+        assert!(identifier_looks_like_image("C:/Tools/wetype_update.exe"));
     }
 
     #[test]
