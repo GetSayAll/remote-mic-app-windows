@@ -42,6 +42,7 @@ function snapshot(patch: Partial<PhoneRemoteSnapshot> = {}): PhoneRemoteSnapshot
     },
     trustedDeviceCount: 2,
     approval: null,
+    webApproval: null,
     ...patch,
   };
 }
@@ -59,17 +60,35 @@ describe("MobileRemoteSection", () => {
     expect(wrapper.find(".mobile-remote-card").exists()).toBe(false);
   });
 
-  it("shows the membership gate on both rows and navigates to membership", async () => {
+  it("shows the membership gate on both rows and opens the mini-program dialog", async () => {
+    mocks.startPhoneRemoteWeb.mockResolvedValue(
+      snapshot({
+        membership: "plus_required",
+        web: {
+          state: "plus_required",
+          expiresAt: null,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,PLUS",
+        },
+      }),
+    );
     const wrapper = mount(MobileRemoteSection, {
       props: { snapshot: snapshot({ membership: "plus_required" }) },
     });
     const buttons = wrapper.findAll(".mobile-action");
     expect(buttons).toHaveLength(2);
     expect(buttons[0].text()).toContain("点击开通会员功能");
-    expect(buttons[1].text()).toContain("点击开通会员功能");
+    expect(buttons[1].text()).toContain("查看");
     await buttons[0].trigger("click");
     expect(wrapper.emitted("navigate")?.[0]).toEqual(["membership"]);
     expect(mocks.startPhoneRemoteIos).not.toHaveBeenCalled();
+    await buttons[1].trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".mini-program-dialog").exists()).toBe(true);
+    expect(wrapper.text()).toContain("需要 Plus");
+    expect(wrapper.find(".mini-program-code").attributes("src")).toContain(
+      "data:image/png",
+    );
   });
 
   it("shows the iOS QR while waiting and stops waiting", async () => {
@@ -149,8 +168,8 @@ describe("MobileRemoteSection", () => {
       },
     });
     await wrapper.findAll(".mobile-action")[1].trigger("click");
-    expect(wrapper.find(".mobile-web-code img").exists()).toBe(true);
-    expect(wrapper.text()).toContain("使用微信扫描小程序码");
+    expect(wrapper.find(".mini-program-code").exists()).toBe(true);
+    expect(wrapper.text()).toContain("使用微信扫描，打开小程序");
     expect(mocks.stopPhoneRemoteWeb).not.toHaveBeenCalled();
   });
 
@@ -192,6 +211,79 @@ describe("MobileRemoteSection", () => {
     await flushPromises();
     expect(mocks.approvePhoneRemote).toHaveBeenCalledWith("approval-1");
     expect(wrapper.find(".mobile-modal-layer").exists()).toBe(false);
+  });
+
+  it("generates the mini-program code when the dialog opens from idle", async () => {
+    mocks.startPhoneRemoteWeb.mockResolvedValue(
+      snapshot({
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: Math.floor(Date.now() / 1000) + 180,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,DDDD",
+        },
+      }),
+    );
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+    await wrapper.findAll(".mobile-action")[1].trigger("click");
+    await flushPromises();
+    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+    expect(wrapper.find(".mini-program-dialog").exists()).toBe(true);
+    expect(wrapper.find(".mini-program-code").attributes("src")).toContain(
+      "data:image/png",
+    );
+    expect(wrapper.text()).toContain("等待扫码");
+  });
+
+  it("asks for sign-in without generating a code", async () => {
+    const wrapper = mount(MobileRemoteSection, {
+      props: { snapshot: snapshot({ membership: "sign_in_required" }) },
+    });
+    await wrapper.findAll(".mobile-action")[1].trigger("click");
+    await flushPromises();
+    expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("需要登录");
+    expect(wrapper.find(".mini-program-code").exists()).toBe(false);
+  });
+
+  it("approves a web session with its own request id", async () => {
+    const webApproval = {
+      requestId: "pairing-7788",
+      deviceName: "微信小程序",
+      pairingCode: "7788",
+    };
+    mocks.approvePhoneRemote.mockResolvedValue(
+      snapshot({
+        web: {
+          state: "connected",
+          expiresAt: null,
+          deviceName: webApproval.deviceName,
+          miniProgramCode: null,
+        },
+      }),
+    );
+    const wrapper = mount(MobileRemoteSection, {
+      props: {
+        snapshot: snapshot({
+          web: {
+            state: "waiting_for_approval",
+            expiresAt: null,
+            deviceName: webApproval.deviceName,
+            miniProgramCode: null,
+          },
+          webApproval,
+        }),
+      },
+    });
+    await wrapper.findAll(".mobile-action")[1].trigger("click");
+    expect(wrapper.find(".mini-program-dialog").exists()).toBe(true);
+    expect(wrapper.text()).toContain("7788");
+    const allow = wrapper
+      .findAll(".mini-program-dialog button")
+      .find((button) => button.text().includes("允许连接"))!;
+    await allow.trigger("click");
+    await flushPromises();
+    expect(mocks.approvePhoneRemote).toHaveBeenCalledWith("pairing-7788");
   });
 
   it("asks before clearing trusted devices", async () => {

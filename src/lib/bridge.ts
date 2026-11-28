@@ -646,10 +646,13 @@ export type NearbyRemoteState =
 export type WebRemoteState =
   | "idle"
   | "unavailable"
+  | "sign_in_required"
+  | "plus_required"
   | "waiting_for_scan"
   | "waiting_for_approval"
   | "connected"
   | "expired"
+  | "rejected"
   | "failed";
 
 export interface NearbyRemoteSnapshot {
@@ -679,6 +682,7 @@ export interface PhoneRemoteSnapshot {
   web: WebRemoteSnapshot;
   trustedDeviceCount: number;
   approval: PhoneRemoteApproval | null;
+  webApproval: PhoneRemoteApproval | null;
 }
 
 export interface RuntimeSnapshot {
@@ -948,6 +952,7 @@ const browserSnapshot: RuntimeSnapshot = {
     },
     trustedDeviceCount: 2,
     approval: null,
+    webApproval: null,
   },
 };
 
@@ -1019,8 +1024,13 @@ export async function stopPhoneRemoteIos(): Promise<PhoneRemoteSnapshot> {
 export async function approvePhoneRemote(requestId: string): Promise<PhoneRemoteSnapshot> {
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
-    snapshot.approval = null;
-    snapshot.ios = { ...snapshot.ios, state: "connected", deviceName: "Andy 的 iPhone" };
+    if (snapshot.web.state === "waiting_for_approval") {
+      snapshot.web = { ...snapshot.web, state: "connected", deviceName: "微信小程序" };
+      snapshot.webApproval = null;
+    } else {
+      snapshot.approval = null;
+      snapshot.ios = { ...snapshot.ios, state: "connected", deviceName: "Andy 的 iPhone" };
+    }
     browserSnapshot.phoneRemote = snapshot;
     return browserPhoneRemoteSnapshot();
   }
@@ -1030,8 +1040,13 @@ export async function approvePhoneRemote(requestId: string): Promise<PhoneRemote
 export async function denyPhoneRemote(requestId: string): Promise<PhoneRemoteSnapshot> {
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
-    snapshot.approval = null;
-    snapshot.ios = { ...snapshot.ios, state: "waiting" };
+    if (snapshot.web.state === "waiting_for_approval") {
+      snapshot.web = { ...snapshot.web, state: "rejected" };
+      snapshot.webApproval = null;
+    } else {
+      snapshot.approval = null;
+      snapshot.ios = { ...snapshot.ios, state: "waiting" };
+    }
     browserSnapshot.phoneRemote = snapshot;
     return browserPhoneRemoteSnapshot();
   }
@@ -1067,6 +1082,7 @@ export async function stopPhoneRemoteWeb(): Promise<PhoneRemoteSnapshot> {
       deviceName: null,
       miniProgramCode: null,
     };
+    snapshot.webApproval = null;
     browserSnapshot.phoneRemote = snapshot;
     return browserPhoneRemoteSnapshot();
   }

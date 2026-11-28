@@ -41,10 +41,13 @@ pub enum NearbyRemoteState {
 pub enum WebRemoteState {
     Idle,
     Unavailable,
+    SignInRequired,
+    PlusRequired,
     WaitingForScan,
     WaitingForApproval,
     Connected,
     Expired,
+    Rejected,
     Failed,
 }
 
@@ -86,6 +89,7 @@ pub struct PhoneRemoteSnapshot {
     pub web: WebRemoteSnapshot,
     pub trusted_device_count: usize,
     pub approval: Option<PhoneRemoteApproval>,
+    pub web_approval: Option<PhoneRemoteApproval>,
 }
 
 impl PhoneRemoteSnapshot {
@@ -107,6 +111,7 @@ impl PhoneRemoteSnapshot {
             },
             trusted_device_count: 0,
             approval: None,
+            web_approval: None,
         }
     }
 }
@@ -180,6 +185,7 @@ mod tests {
         assert_eq!(snapshot.ios.state, NearbyRemoteState::Idle);
         assert_eq!(snapshot.web.state, WebRemoteState::Idle);
         assert!(snapshot.approval.is_none());
+        assert!(snapshot.web_approval.is_none());
         assert_eq!(runtime.start_ios().unwrap_err(), "phone_remote_unavailable");
         assert_eq!(runtime.start_web().unwrap_err(), "phone_remote_unavailable");
     }
@@ -193,5 +199,6 @@ mod tests {
         assert_eq!(json["web"]["state"], "idle");
         assert_eq!(json["trustedDeviceCount"], 0);
         assert!(json["approval"].is_null());
+        assert!(json["webApproval"].is_null());
     }
 }

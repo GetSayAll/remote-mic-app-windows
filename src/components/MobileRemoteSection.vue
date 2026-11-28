@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import CrownIcon from "./CrownIcon.vue";
+import MiniProgramDialog, {
+  type MiniProgramDialogState,
+} from "./MiniProgramDialog.vue";
 import {
   approvePhoneRemote,
   clearPhoneRemoteTrustedDevices,
@@ -35,11 +38,12 @@ const emptyWeb = (): WebRemoteSnapshot => ({
 });
 
 const local = ref<PhoneRemoteSnapshot | null>(props.snapshot ?? null);
-const busy = ref(false);
+const busy = ref<"" | "start" | "approve" | "deny" | "disconnect">("");
 const actionError = ref("");
-const showWebModal = ref(false);
+const showWebDialog = ref(false);
 const showClearConfirm = ref(false);
 const appStoreCopied = ref(false);
+const now = ref(Math.floor(Date.now() / 1000));
 
 watch(
   () => props.snapshot,
@@ -48,6 +52,23 @@ watch(
   },
   { immediate: true },
 );
+
+watch(
+  () => local.value?.web.state,
+  (state) => {
+    if (state === "waiting_for_approval") showWebDialog.value = true;
+  },
+);
+
+let clock: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  clock = setInterval(() => {
+    now.value = Math.floor(Date.now() / 1000);
+  }, 1000);
+});
+onUnmounted(() => {
+  if (clock) clearInterval(clock);
+});
 
 const visible = computed(() => local.value?.availability === "available");
 const gated = computed(() => local.value?.membership !== "active");
@@ -103,10 +124,14 @@ const iosAction = computed(() => {
 });
 
 const webStatus = computed(() => {
-  if (gated.value) return t("尚未开启");
+  if (!local.value || local.value.availability !== "available") return t("尚未开放");
   switch (web.value.state) {
     case "unavailable":
       return t("尚未开放");
+    case "sign_in_required":
+      return t("需要登录");
+    case "plus_required":
+      return t("需要 Plus");
     case "waiting_for_scan":
       return t("等待扫码");
     case "waiting_for_approval":
@@ -115,6 +140,8 @@ const webStatus = computed(() => {
       return t("手机遥控已连接");
     case "expired":
       return t("二维码已过期");
+    case "rejected":
+      return t("已拒绝");
     case "failed":
       return t("连接失败");
     default:
@@ -128,6 +155,7 @@ const webTone = computed(() => {
     case "connected":
       return "success";
     case "expired":
+    case "rejected":
     case "failed":
       return "warning";
     default:
@@ -136,7 +164,7 @@ const webTone = computed(() => {
 });
 
 const webAction = computed(() => {
-  if (gated.value) return t("点击开通会员功能");
+  if (web.value.state === "unavailable") return t("查看说明");
   if (
     web.value.state === "waiting_for_scan" ||
     web.value.state === "waiting_for_approval" ||
@@ -144,7 +172,57 @@ const webAction = computed(() => {
   ) {
     return t("显示二维码");
   }
+  if (gated.value) return t("查看");
+  if (web.value.state === "expired" || web.value.state === "rejected") {
+    return t("重新连接");
+  }
   return t("连接");
+});
+
+const webDialogState = computed<MiniProgramDialogState>(() => {
+  if (!local.value || local.value.availability !== "available") return "unavailable";
+  if (local.value.membership === "sign_in_required") return "signInRequired";
+  if (local.value.membership === "plus_required") return "plusRequired";
+  switch (web.value.state) {
+    case "sign_in_required":
+      return "signInRequired";
+    case "plus_required":
+      return "plusRequired";
+    case "waiting_for_scan":
+      return "waitingForScan";
+    case "waiting_for_approval":
+      return "waitingForApproval";
+    case "connected":
+      return "connected";
+    case "expired":
+      return "expired";
+    case "rejected":
+      return "rejected";
+    case "failed":
+      return "failed";
+    case "unavailable":
+      return "unavailable";
+    default:
+      return "idle";
+  }
+});
+
+const webApproval = computed(() =>
+  web.value.state === "waiting_for_approval"
+    ? local.value?.webApproval ?? null
+    : null,
+);
+const iosApproval = computed(() =>
+  ios.value.state === "waiting_for_approval" ? approval.value : null,
+);
+const pendingApproval = computed(() =>
+  showWebDialog.value ? webApproval.value : iosApproval.value,
+);
+const webMinutesLeft = computed(() => {
+  const expiresAt = web.value.expiresAt;
+  if (expiresAt === null) return null;
+  const left = expiresAt - now.value;
+  return left > 0 ? Math.ceil(left / 60) : 0;
 });
 
 const showIosQr = computed(
@@ -152,11 +230,6 @@ const showIosQr = computed(
     !gated.value &&
     (ios.value.state === "waiting" || ios.value.state === "waiting_for_approval") &&
     Boolean(ios.value.qrCode),
-);
-
-const showWebCode = computed(() =>
-  Boolean(web.value.miniProgramCode) &&
-  ["waiting_for_scan", "waiting_for_approval"].includes(web.value.state),
 );
 
 function applySnapshot(snapshot: PhoneRemoteSnapshot): void {
@@ -175,7 +248,10 @@ async function onIosAction(): Promise<void> {
     emit("navigate", "membership");
     return;
   }
-  busy.value = true;
+  busy.value =
+    ios.value.state === "idle" || ios.value.state === "failed"
+      ? "start"
+      : "disconnect";
   actionError.value = "";
   try {
     if (ios.value.state === "idle" || ios.value.state === "failed") {
@@ -186,93 +262,97 @@ async function onIosAction(): Promise<void> {
   } catch (error) {
     fail(error);
   } finally {
-    busy.value = false;
+    busy.value = "";
   }
 }
 
-async function onWebAction(): Promise<void> {
+async function startWeb(): Promise<void> {
   if (busy.value) return;
-  if (gated.value) {
-    emit("navigate", "membership");
-    return;
-  }
-  if (
-    web.value.state === "waiting_for_scan" ||
-    web.value.state === "waiting_for_approval" ||
-    web.value.state === "connected"
-  ) {
-    showWebModal.value = true;
-    return;
-  }
-  busy.value = true;
+  busy.value = "start";
   actionError.value = "";
   try {
     applySnapshot(await startPhoneRemoteWeb());
   } catch (error) {
     fail(error);
   } finally {
-    busy.value = false;
+    busy.value = "";
+  }
+}
+
+async function onWebAction(): Promise<void> {
+  if (busy.value) return;
+  actionError.value = "";
+  showWebDialog.value = true;
+  if (web.value.state === "unavailable") return;
+  if (local.value?.membership === "sign_in_required") return;
+  const refreshable = ["idle", "expired", "rejected", "failed"].includes(
+    web.value.state,
+  );
+  const plusNeedsCode =
+    local.value?.membership === "plus_required" && !web.value.miniProgramCode;
+  if (refreshable || plusNeedsCode) {
+    await startWeb();
   }
 }
 
 async function onApprove(): Promise<void> {
-  const request = approval.value;
+  const request = pendingApproval.value;
   if (!request || busy.value) return;
-  busy.value = true;
+  busy.value = "approve";
   actionError.value = "";
   try {
     applySnapshot(await approvePhoneRemote(request.requestId));
   } catch (error) {
     fail(error);
   } finally {
-    busy.value = false;
+    busy.value = "";
   }
 }
 
 async function onDeny(): Promise<void> {
-  const request = approval.value;
+  const request = pendingApproval.value;
   if (!request || busy.value) return;
-  busy.value = true;
+  busy.value = "deny";
   actionError.value = "";
   try {
     applySnapshot(await denyPhoneRemote(request.requestId));
   } catch (error) {
     fail(error);
   } finally {
-    busy.value = false;
+    busy.value = "";
   }
 }
 
 async function onCancelWaiting(): Promise<void> {
   if (busy.value) return;
-  busy.value = true;
+  busy.value = "disconnect";
   actionError.value = "";
   try {
     applySnapshot(await stopPhoneRemoteIos());
   } catch (error) {
     fail(error);
   } finally {
-    busy.value = false;
+    busy.value = "";
   }
 }
 
 async function onDisconnectWeb(): Promise<void> {
   if (busy.value) return;
-  busy.value = true;
+  busy.value = "disconnect";
   actionError.value = "";
   try {
     applySnapshot(await stopPhoneRemoteWeb());
-    showWebModal.value = false;
+    showWebDialog.value = false;
   } catch (error) {
     fail(error);
   } finally {
-    busy.value = false;
+    busy.value = "";
   }
 }
 
 async function onClearTrusted(): Promise<void> {
   if (busy.value) return;
-  busy.value = true;
+  busy.value = "disconnect";
   actionError.value = "";
   try {
     applySnapshot(await clearPhoneRemoteTrustedDevices());
@@ -280,7 +360,7 @@ async function onClearTrusted(): Promise<void> {
   } catch (error) {
     fail(error);
   } finally {
-    busy.value = false;
+    busy.value = "";
   }
 }
 
@@ -356,7 +436,7 @@ async function onCopyAppStoreLink(): Promise<void> {
           class="secondary-button mobile-action"
           :class="{ 'crown-action': gated }"
           type="button"
-          :disabled="busy"
+          :disabled="busy !== ''"
           @click="onIosAction"
         >
           <CrownIcon v-if="gated" class="crown-icon" />
@@ -401,7 +481,7 @@ async function onCopyAppStoreLink(): Promise<void> {
           class="secondary-button mobile-action"
           :class="{ 'crown-action': gated }"
           type="button"
-          :disabled="busy || web.state === 'unavailable'"
+          :disabled="busy !== '' || web.state === 'unavailable'"
           @click="onWebAction"
         >
           <CrownIcon v-if="gated" class="crown-icon" />
@@ -410,7 +490,7 @@ async function onCopyAppStoreLink(): Promise<void> {
       </div>
     </div>
 
-    <p v-if="actionError" class="mobile-error" role="alert">{{ actionError }}</p>
+    <p v-if="actionError && !showWebDialog" class="mobile-error" role="alert">{{ actionError }}</p>
 
     <div class="mobile-remote-footer">
       <span class="mobile-trust">
@@ -428,14 +508,14 @@ async function onCopyAppStoreLink(): Promise<void> {
       <button
         class="link-button"
         type="button"
-        :disabled="trustedCount === 0 || busy"
+        :disabled="trustedCount === 0 || busy !== ''"
         @click="showClearConfirm = true"
       >
         {{ t("清除受信任设备") }}
       </button>
     </div>
 
-    <div v-if="approval" class="mobile-modal-layer" role="presentation">
+    <div v-if="iosApproval" class="mobile-modal-layer" role="presentation">
       <div class="mobile-modal" role="dialog" aria-modal="true" aria-labelledby="phone-approval-title">
         <div class="mobile-modal-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none">
@@ -443,73 +523,50 @@ async function onCopyAppStoreLink(): Promise<void> {
             <path d="m8.8 11.8 2.1 2.1 4.3-4.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </div>
-        <h2 id="phone-approval-title">{{ t("允许“{device}”连接？", { device: approval.deviceName }) }}</h2>
+        <h2 id="phone-approval-title">{{ t("允许“{device}”连接？", { device: iosApproval.deviceName }) }}</h2>
         <p>{{ t("这台手机会代替遥控器发送按键和麦克风声音。请确认手机屏幕上的校验码与下方一致。") }}</p>
         <div class="mobile-pairing-label">{{ t("校验码") }}</div>
-        <div class="mobile-pairing-code" :aria-label="t('校验码 {code}', { code: approval.pairingCode })">
-          {{ approval.pairingCode }}
+        <div class="mobile-pairing-code" :aria-label="t('校验码 {code}', { code: iosApproval.pairingCode })">
+          {{ iosApproval.pairingCode }}
         </div>
         <p class="mobile-modal-note">{{ t("只允许你认识的设备。允许后，下次连接不再弹出确认。") }}</p>
         <div class="mobile-modal-actions">
-          <button class="primary-button" type="button" :disabled="busy" @click="onApprove">
+          <button class="primary-button" type="button" :disabled="busy !== ''" @click="onApprove">
             {{ t("允许连接") }}
           </button>
-          <button class="secondary-button" type="button" :disabled="busy" @click="onDeny">
+          <button class="secondary-button" type="button" :disabled="busy !== ''" @click="onDeny">
             {{ t("拒绝") }}
           </button>
-          <button class="link-button" type="button" :disabled="busy" @click="onCancelWaiting">
+          <button class="link-button" type="button" :disabled="busy !== ''" @click="onCancelWaiting">
             {{ t("取消等待") }}
           </button>
         </div>
       </div>
     </div>
 
-    <div v-if="showWebModal" class="mobile-modal-layer" role="presentation">
-      <div class="mobile-modal web" role="dialog" aria-modal="true" aria-labelledby="web-remote-title">
-        <button class="mobile-modal-close" type="button" aria-label="关闭" @click="showWebModal = false">
-          ×
-        </button>
-        <div class="mobile-modal-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="8.4" stroke="currentColor" stroke-width="1.5" />
-            <path
-              d="M3.8 12h16.4M12 3.4c2.3 2.4 3.5 5.3 3.5 8.6s-1.2 6.2-3.5 8.6M12 3.4C9.7 5.8 8.5 8.7 8.5 12s1.2 6.2 3.5 8.6"
-              stroke="currentColor"
-              stroke-width="1.2"
-              stroke-linecap="round"
-            />
-          </svg>
-        </div>
-        <h2 id="web-remote-title">{{ t("使用微信扫描小程序码") }}</h2>
-        <p>{{ t("微信扫码后自动连接，无需输入验证码。手机和电脑可以使用不同网络。") }}</p>
-        <div v-if="showWebCode" class="mobile-web-code">
-          <img :src="web.miniProgramCode!" :alt="t('微信小程序连接码')" />
-        </div>
-        <p v-else class="mobile-modal-note">{{ t("小程序码准备中…") }}</p>
-        <p class="mobile-modal-note">{{ webStatus }}</p>
-        <div class="mobile-modal-actions">
-          <button
-            v-if="web.state !== 'idle'"
-            class="secondary-button"
-            type="button"
-            :disabled="busy"
-            @click="onDisconnectWeb"
-          >
-            {{ t("断开手机遥控") }}
-          </button>
-          <button class="link-button" type="button" @click="showWebModal = false">
-            {{ t("关闭") }}
-          </button>
-        </div>
-      </div>
-    </div>
+    <MiniProgramDialog
+      v-if="showWebDialog"
+      :state="webDialogState"
+      :code="web.miniProgramCode"
+      :pairing-code="webApproval?.pairingCode ?? null"
+      :device-name="webApproval?.deviceName ?? web.deviceName"
+      :minutes-left="webMinutesLeft"
+      :busy="busy"
+      :message="actionError"
+      @close="showWebDialog = false"
+      @start="startWeb"
+      @approve="onApprove"
+      @deny="onDeny"
+      @disconnect="onDisconnectWeb"
+      @open-membership="emit('navigate', 'membership')"
+    />
 
     <div v-if="showClearConfirm" class="mobile-modal-layer" role="presentation">
       <div class="mobile-modal" role="dialog" aria-modal="true" aria-labelledby="clear-trust-title">
         <h2 id="clear-trust-title">{{ t("清除所有受信任设备？") }}</h2>
         <p>{{ t("当前连接不会中断。下次连接时，需要在电脑上重新允许。") }}</p>
         <div class="mobile-modal-actions">
-          <button class="primary-button" type="button" :disabled="busy" @click="onClearTrusted">
+          <button class="primary-button" type="button" :disabled="busy !== ''" @click="onClearTrusted">
             {{ t("清除受信任设备") }}
           </button>
           <button class="secondary-button" type="button" @click="showClearConfirm = false">
