@@ -43,7 +43,16 @@ const actionError = ref("");
 const showWebDialog = ref(false);
 const showClearConfirm = ref(false);
 const appStoreCopied = ref(false);
+const startingWeb = ref(false);
 const now = ref(Math.floor(Date.now() / 1000));
+let startingTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearStartingTimer(): void {
+  if (startingTimer) {
+    clearTimeout(startingTimer);
+    startingTimer = undefined;
+  }
+}
 
 watch(
   () => props.snapshot,
@@ -56,6 +65,10 @@ watch(
 watch(
   () => local.value?.web.state,
   (state) => {
+    if (state && state !== "idle") {
+      startingWeb.value = false;
+      clearStartingTimer();
+    }
     if (state === "waiting_for_approval") showWebDialog.value = true;
   },
 );
@@ -68,6 +81,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   if (clock) clearInterval(clock);
+  clearStartingTimer();
 });
 
 const visible = computed(() => local.value?.availability === "available");
@@ -125,6 +139,9 @@ const iosAction = computed(() => {
 
 const webStatus = computed(() => {
   if (!local.value || local.value.availability !== "available") return t("尚未开放");
+  if (startingWeb.value && web.value.state === "idle") {
+    return t("正在生成二维码…");
+  }
   switch (web.value.state) {
     case "unavailable":
       return t("尚未开放");
@@ -165,6 +182,7 @@ const webTone = computed(() => {
 
 const webAction = computed(() => {
   if (web.value.state === "unavailable") return t("查看说明");
+  if (startingWeb.value && web.value.state === "idle") return t("正在生成…");
   if (
     web.value.state === "waiting_for_scan" ||
     web.value.state === "waiting_for_approval" ||
@@ -218,6 +236,9 @@ const iosApproval = computed(() =>
 const pendingApproval = computed(() =>
   showWebDialog.value ? webApproval.value : iosApproval.value,
 );
+const dialogBusy = computed<"" | "start" | "approve" | "deny" | "disconnect">(
+  () => (busy.value === "start" || startingWeb.value ? "start" : busy.value),
+);
 const webMinutesLeft = computed(() => {
   const expiresAt = web.value.expiresAt;
   if (expiresAt === null) return null;
@@ -267,12 +288,23 @@ async function onIosAction(): Promise<void> {
 }
 
 async function startWeb(): Promise<void> {
-  if (busy.value) return;
+  if (busy.value || startingWeb.value) return;
+  startingWeb.value = true;
+  clearStartingTimer();
+  startingTimer = setTimeout(() => {
+    startingWeb.value = false;
+    startingTimer = undefined;
+    if (web.value.state === "idle") {
+      actionError.value = t("操作没有完成，请稍后重试。");
+    }
+  }, 20000);
   busy.value = "start";
   actionError.value = "";
   try {
     applySnapshot(await startPhoneRemoteWeb());
   } catch (error) {
+    startingWeb.value = false;
+    clearStartingTimer();
     fail(error);
   } finally {
     busy.value = "";
@@ -280,7 +312,7 @@ async function startWeb(): Promise<void> {
 }
 
 async function onWebAction(): Promise<void> {
-  if (busy.value) return;
+  if (busy.value || startingWeb.value) return;
   actionError.value = "";
   showWebDialog.value = true;
   if (web.value.state === "unavailable") return;
@@ -481,7 +513,7 @@ async function onCopyAppStoreLink(): Promise<void> {
           class="secondary-button mobile-action"
           :class="{ 'crown-action': gated }"
           type="button"
-          :disabled="busy !== '' || web.state === 'unavailable'"
+          :disabled="busy !== '' || startingWeb || web.state === 'unavailable'"
           @click="onWebAction"
         >
           <CrownIcon v-if="gated" class="crown-icon" />
@@ -551,7 +583,7 @@ async function onCopyAppStoreLink(): Promise<void> {
       :pairing-code="webApproval?.pairingCode ?? null"
       :device-name="webApproval?.deviceName ?? web.deviceName"
       :minutes-left="webMinutesLeft"
-      :busy="busy"
+      :busy="dialogBusy"
       :message="actionError"
       @close="showWebDialog = false"
       @start="startWeb"
