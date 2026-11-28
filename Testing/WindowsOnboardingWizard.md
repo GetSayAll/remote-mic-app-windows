@@ -288,6 +288,15 @@
    - 助手从未连上时，`auto_trigger` 第 5 轮（第一次 `/end`+`/run` 兜底，约 25–30 s）后应出现
      `action=capture_unavailable reason=helper_not_connected rounds=<N>`，界面由 starting 转 inactive；
      `accepts>0` 的形态仍走 `reason=helper_startup_failing`，两者不要混为一谈。
+12. **微信输入法录音会话归因（2026-11-28）**：
+   - 健康：`voice_verify … capture=active`（进程命中 WeType）或
+     `capture=active_cable`（`CABLE Output` 等虚拟声卡端点上有活动录音会话）；
+     按住期间不得出现 `wetype_revive` / `chord_retry` / `voice_heal`。
+   - `capture=inactive` 只允许在“所有录音端点都没有活动会话、且每条会话都能归因”
+     时出现；出现后才允许恢复阶梯。
+   - 活动会话 `pid=0` 或会话标识不是可执行文件路径时，日志应为
+     `capture=unavailable`，不得据此重发和弦。原报障记录见
+     `Bugs/2026-11-28-onboarding-wetype-capture-false-negative.md`。
 
 ## 分步日志（卡住定位速查，2026-10-05 起）
 

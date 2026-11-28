@@ -4808,8 +4808,9 @@ const WETYPE_RETRY_MAX_ATTEMPT: u32 = 3;
 ///
 /// 证据来源只用于日志归因：`marker` = 钩子层看到微信输入法自注入的存活标记
 /// （0xFC break key）；`mic` = ConsentStore 开麦观测；`capture` = WASAPI 录音
-/// 会话（2026-11-26 新增，与版本解耦）；`unavailable` = 观测不可用；
-/// `none` = 判据确认未触发（可执行恢复阶梯）。
+/// 会话（2026-11-26 新增，与版本解耦）；`capture_cable` = 虚拟声卡端点上的
+/// 活动录音会话（2026-11-28 新增，进程名无法归因时仍算已响应）；
+/// `unavailable` = 观测不可用；`none` = 判据确认未触发（可执行恢复阶梯）。
 ///
 /// 开麦/录音会话判据**始终**记录自身结果：`evidence=marker mic=not_observed
 /// capture=inactive` 就是"标记单独承重"的盲判形态；`evidence=capture
@@ -4831,6 +4832,11 @@ fn wetype_reaction(
     let evidence = match verdict {
         WetypeReaction::Reacted if marker_now > marker_baseline => "marker",
         WetypeReaction::Reacted if mic == MicResponse::Observed => "mic",
+        WetypeReaction::Reacted
+            if capture == crate::wetype_revive::CaptureEvidence::ActiveCable =>
+        {
+            "capture_cable"
+        }
         WetypeReaction::Reacted => "capture",
         WetypeReaction::Unknown => "unavailable",
         WetypeReaction::NotReacted => "none",
