@@ -38,6 +38,24 @@ describe("voiceFailureText（失败解释按捕获状态分流）", () => {
     }
   });
 
+  it("Typeless 点按模式：会话未开始/未结束/焦点提示都改成「按一下」", () => {
+    expect(voiceFailureText("voice.session_not_started", "unknown", "unknown", true)).toContain(
+      "按一下语音键开始",
+    );
+    expect(voiceFailureText("voice.session_not_ended", "unknown", "unknown", true)).toContain(
+      "再按一下",
+    );
+    expect(
+      voiceFailureText("voice.input_target_not_ready", "unknown", "unknown", true),
+    ).toContain("再按一下遥控器语音键");
+  });
+
+  it("Typeless 点按模式：no_transcript 不误报「支持更多输入工具」关闭", () => {
+    const text = voiceFailureText("voice.no_transcript", "off", "unknown", true);
+    expect(text).toContain("Typeless 没有写出文字");
+    expect(text).not.toContain("支持更多输入工具");
+  });
+
   // 2026-10-24 现场：语音条出现、音频只剩约 1/3（蓝牙与另一支 BLE 键盘共存）。
   // 这时说「语音链路正常」是误导，应给蓝牙共存提示；2026-11-22 起不再要求关闭设备。
   it("no_transcript + 音频降级：给蓝牙共存提示，不再说语音链路正常", () => {

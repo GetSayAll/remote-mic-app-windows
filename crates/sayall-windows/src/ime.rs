@@ -87,14 +87,14 @@ const DOUBAO_IME: ImeProfile = ImeProfile {
 
 /// 工具 → 需要确保为当前会话活动输入法的目标。
 ///
-/// 只有"自身是输入法"的工具才需要切：Vokie 是桌面程序（不受输入法影响），
-/// 「其他工具」由用户自备输入法，两者都返回 `None`——**绝不**替它们切输入法
-/// （2026-09-29 真机实证：误切会让豆包路径被切成微信输入法）。
+/// 只有"自身是输入法"的工具才需要切：Vokie / Typeless 是桌面程序（不受输入法
+/// 影响），「其他工具」由用户自备输入法，三者都返回 `None`——**绝不**替它们切
+/// 输入法（2026-09-29 真机实证：误切会让豆包路径被切成微信输入法）。
 pub fn ime_target_for(tool: VoiceInputTool) -> Option<ImeProfile> {
     match tool {
         VoiceInputTool::Wechat => Some(WETYPE_IME),
         VoiceInputTool::Doubao => Some(DOUBAO_IME),
-        VoiceInputTool::Vokie | VoiceInputTool::Other => None,
+        VoiceInputTool::Vokie | VoiceInputTool::Typeless | VoiceInputTool::Other => None,
     }
 }
 /// STA 激活线程的有界等待：正常 <10ms，500ms 只是防卡上限。
@@ -784,6 +784,7 @@ pub(crate) fn tool_label(tool: Option<VoiceInputTool>) -> &'static str {
         Some(VoiceInputTool::Wechat) => "wechat",
         Some(VoiceInputTool::Doubao) => "doubao",
         Some(VoiceInputTool::Vokie) => "vokie",
+        Some(VoiceInputTool::Typeless) => "typeless",
         Some(VoiceInputTool::Other) => "other",
         None => "none",
     }
@@ -802,6 +803,7 @@ pub(crate) fn mic_marker_for(tool: Option<VoiceInputTool>) -> Option<&'static st
         Some(VoiceInputTool::Doubao) => Some("doubao"),
         Some(VoiceInputTool::Wechat) => Some("wetype"),
         Some(VoiceInputTool::Vokie) => Some("vokie"),
+        Some(VoiceInputTool::Typeless) => Some("typeless"),
         _ => None,
     }
 }
@@ -822,6 +824,10 @@ mod press_context_tests {
         assert_eq!(mic_marker_for(Some(VoiceInputTool::Doubao)), Some("doubao"));
         assert_eq!(mic_marker_for(Some(VoiceInputTool::Wechat)), Some("wetype"));
         assert_eq!(mic_marker_for(Some(VoiceInputTool::Vokie)), Some("vokie"));
+        assert_eq!(
+            mic_marker_for(Some(VoiceInputTool::Typeless)),
+            Some("typeless")
+        );
         assert_eq!(mic_marker_for(Some(VoiceInputTool::Other)), None);
         assert_eq!(mic_marker_for(None), None);
     }

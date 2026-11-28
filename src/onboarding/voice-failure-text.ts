@@ -39,7 +39,29 @@ export function voiceFailureText(
   code: VoiceAttemptFailureCode | null,
   captureHealth: Rc003CaptureHealth | "unknown",
   voiceAudioHealth: VoiceAudioHealth = "unknown",
+  tapMode = false,
 ): string {
+  if (tapMode) {
+    if (code === "voice.session_not_started") {
+      return t("没有检测到语音会话。按一下语音键开始，再按一下结束，再试一次。");
+    }
+    if (code === "voice.session_not_ended") {
+      return t("再按一下后这次语音没有正常结束。稍等一下或断开重连遥控器，再试一次。");
+    }
+    if (code === "voice.input_target_not_ready") {
+      return t("输入框没有聚焦。先点一下输入框，再按一下遥控器语音键。");
+    }
+    if (code === "voice.no_transcript") {
+      if (voiceAudioHealth === "degraded") {
+        return voiceAudioDegradedText();
+      }
+      // Typeless 走 SendInput 双点按，不依赖「支持更多输入工具」的报告层
+      // 合成；报告层状态与本失败无关，不能沿用豆包的分支。
+      return t(
+        "Typeless 没有写出文字。确认 Typeless 正在运行、麦克风选 CABLE Output，并把“语音输入”快捷键改为 Right Alt。",
+      );
+    }
+  }
   if (code === "voice.no_transcript") {
     if (captureHealth === "starting") {
       return t(

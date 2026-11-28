@@ -14,6 +14,7 @@ const props = defineProps<{
   /** 「开着但还没生效」的提示（2026-11-25）：开关失败文字优先，其次这一句。 */
   captureHealthHint: string;
   conflict: boolean;
+  typelessRunning: boolean;
   vokie: VokieInstallation | null;
   vokieBusy: boolean;
   otherKeys: KeyCode[] | null;
@@ -26,6 +27,7 @@ const emit = defineEmits<{
   openVokieSite: [];
   launchVokie: [];
   refreshVokie: [];
+  refreshTypeless: [];
   chooseOtherKeys: [keys: KeyCode[]];
 }>();
 
@@ -40,6 +42,11 @@ const TOOL_CARDS = computed<Array<{ id: VoiceInputTool; title: string; blurb: st
     id: "wechat",
     title: t("微信输入法"),
     blurb: t("按住遥控器语音键 = 左 Ctrl + 左 Win"),
+  },
+  {
+    id: "typeless",
+    title: "Typeless",
+    blurb: t("按一下遥控器语音键 = 两次右 Alt 点按"),
   },
   { id: "vokie", title: "Vokie", blurb: t("按住遥控器语音键 = 右 Alt") },
   { id: "other", title: t("其他工具"), blurb: t("自己选一个语音键") },
@@ -93,7 +100,7 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
   <section class="onboarding-step">
     <h1>{{ t("选择你要用的输入工具") }}</h1>
     <p class="onboarding-lede">
-      {{ t("无线麦会替你按住它的语音键；选好后，下面显示这个工具还需要怎么设置。") }}
+      {{ t("无线麦会替你按它的语音键；选好后，下面显示这个工具还需要怎么设置。") }}
     </p>
 
     <div v-if="conflict" class="onboarding-card warn">
@@ -101,6 +108,16 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
       <p>{{ t("它会抢先响应右 Alt，豆包收不到语音键。请先退出 Vokie，再点「重新检测」。") }}</p>
       <div class="onboarding-chips">
         <button class="onboarding-chip strong" type="button" @click="$emit('refreshVokie')">
+          {{ t("重新检测") }}
+        </button>
+      </div>
+    </div>
+
+    <div v-if="typelessRunning" class="onboarding-card warn">
+      <h4>{{ t("检测到 Typeless 正在运行") }}</h4>
+      <p>{{ t("它和豆包 / Vokie 都用 Right Alt，当前选择收不到语音键。请先退出 Typeless，再点「重新检测」。") }}</p>
+      <div class="onboarding-chips">
+        <button class="onboarding-chip strong" type="button" @click="$emit('refreshTypeless')">
           {{ t("重新检测") }}
         </button>
       </div>
@@ -183,6 +200,17 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
         </div>
       </template>
       <p class="onboarding-muted">{{ t("在 Vokie 里把麦克风选为 CABLE Output，快捷键保持右 Alt。") }}</p>
+    </div>
+
+    <div v-else-if="tool === 'typeless'" class="onboarding-card">
+      <h4>{{ t("按一下遥控器语音键 = 两次右 Alt 点按") }}<span class="onboarding-tag">{{ t("本次设置") }}</span></h4>
+      <p v-if="vokie && vokie.running" class="onboarding-error">
+        {{ t("检测到 Vokie 正在运行：它和 Typeless 都用 Right Alt，请先退出 Vokie。") }}
+      </p>
+      <p>{{ t("Typeless 是按一下开始、再按一下结束；无线麦会替你按两次 Right Alt。") }}</p>
+      <p class="onboarding-muted">
+        {{ t("在 Typeless 设置里把“语音输入”改为 Right Alt，麦克风选 CABLE Output，并保持 Typeless 在后台运行。") }}
+      </p>
     </div>
 
     <div v-else-if="tool === 'other'" class="onboarding-card">

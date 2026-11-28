@@ -466,3 +466,10 @@
 - 复用的产品语义：默认关闭；只记录语音新增文字；按应用与日期组织；全部应用最近 7 天、单应用全部历史；删除单条/应用/全部；单条上限 8000 字符；捕获失败静默跳过。
 - Windows 实现差异：文本读取使用 UI Automation（`ValuePattern` / `TextPattern`）而非 macOS Accessibility；图标使用 `PrivateExtractIconsW` 提取 64×64 PNG 并按应用键缓存；删除使用 Windows 回收站；入口为侧栏独立页面；存储根为 `%LOCALAPPDATA%\SayAll\transcripts\v1`，不承诺与 Mac 历史互通。
 - 不采用 Mac 的原始录音、本机 Agent/MCP 访问与跨端迁移能力；这些能力不在本次范围内。
+
+## 2026-11-28 Typeless 点按触发来源
+
+- 官方行为参考：[Typeless 帮助中心「听写」](https://www.typeless.com/help/quickstart/dictate)、[「设置」](https://www.typeless.com/help/quickstart/settings) 与 [Windows 发布说明](https://www.typeless.com/help/release-notes/windows)（v1.2.0：按下“主要的 Typeless 快捷键，默认为 Right Alt”即可结束）。2026-11-28 本机 Typeless v2.13.0 设置页可见：语音输入开始键 **Left Alt + Z**、结束键 **Right Alt**，翻译 Right Alt + Right Shift，随便问 Right Alt + Space。仅使用公开文档与用户可见设置界面，不读取、不修改 Typeless 的私有配置、数据库、内存或协议。
+- 跨平台行为参考（未复制 Swift 代码或资源）：`HD838A/remote-mic-app` 的 `Sources/RemoteMic/VoiceFnTapSessionController.swift`（`startDelay` 150 ms、`tapDuration` 120 ms、pre-roll 上限 80,000 采样、先排空音频再发第二次点按）、`KeyboardInjector.swift`（Fn 键按下/抬起）、`VoiceInputCapabilityMatrix.swift`（Typeless 只支持按一次收音）、`OnboardingFlow.swift` / `OnboardingView.swift`（Typeless 选择与引导）、`BridgeAppModel.swift`（失败关闭、断连/睡眠/退出收尾）。
+- Windows 实现差异：没有 Fn 键，改用 **两次 Right Alt 点按**（要求用户先把 Typeless “语音输入”从默认 Left Alt + Z 改为 Right Alt；2026-11-28 本机用户已改）；只使用公开 `SendInput`，不依赖管理员权限、驱动或进程注入；选中 Typeless 时关闭 RC003 报告层单键合成（无法表达两次点按）；未实现 Typeless 安装/运行检测与自定义触发键。
+- 验证边界：2026-11-28 本机手动注入已确认 Typeless v2.13.0 接受 `Left Alt + Z` 开始、`Right Alt` 结束（默认配置；记事本出现转录文字；副作用是裸 Right Alt 打开菜单栏）；用户改为 Right Alt 后的两次点按产品路径、完整 SayAll → CABLE Output 音频路由、首尾字完整性、快速连按、断连/睡眠与 RC001/RC003 仍需分别真机验收；自动化只覆盖状态机与 UI。

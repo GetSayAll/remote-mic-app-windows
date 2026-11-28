@@ -146,6 +146,7 @@ const mocks = vi.hoisted(() => ({
   setVoiceInputTool: vi.fn(),
   restoreVoiceInputTool: vi.fn(),
   getVokieInstallation: vi.fn(),
+  getTypelessRunning: vi.fn(),
   openVokieHomepage: vi.fn(),
   launchVokie: vi.fn(),
   getOtherVoiceHotkey: vi.fn(),
@@ -177,6 +178,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     setVoiceInputTool: mocks.setVoiceInputTool,
     restoreVoiceInputTool: mocks.restoreVoiceInputTool,
     getVokieInstallation: mocks.getVokieInstallation,
+    getTypelessRunning: mocks.getTypelessRunning,
     openVokieHomepage: mocks.openVokieHomepage,
     launchVokie: mocks.launchVokie,
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
@@ -190,6 +192,11 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     getCaptureSupport: mocks.getCaptureSupport,
     getRc003BridgeSnapshot: mocks.getRc003BridgeSnapshot,
   };
+});
+
+beforeEach(() => {
+  // Typeless 运行检测默认 false；冲突用例在各自 beforeEach 里覆盖。
+  mocks.getTypelessRunning.mockResolvedValue({ running: false });
 });
 
 describe("VB-CABLE first-launch guidance", () => {
@@ -426,14 +433,14 @@ describe("VB-CABLE first-launch guidance", () => {
   });
 
   // 输入工具卡片（2026-09-30 设计稿 v3）：选工具即自动落该工具的快捷键。
-  // 顺序固定为 豆包 > 微信 > 其他（Andy 要求豆包排第一）；选中态跟随持久化的
-  // 工具选择，而不是卡片顺序。
-  it("工具卡片顺序为豆包/微信/其他，选中态跟随已保存的工具选择", async () => {
+  // 顺序固定为 豆包 > 微信 > Typeless > Vokie > 其他（Andy 要求豆包排第一）；
+  // 选中态跟随持久化的工具选择，而不是卡片顺序。
+  it("工具卡片顺序为豆包/微信/Typeless/Vokie/其他，选中态跟随已保存的工具选择", async () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
     const order = wrapper.findAll(".tool-card strong").map((node) => node.text());
-    expect(order).toEqual(["豆包输入法", "微信输入法", "Vokie", "其他工具"]);
+    expect(order).toEqual(["豆包输入法", "微信输入法", "Typeless", "Vokie", "其他工具"]);
     expect(selectedToolCard(wrapper)).toBe("微信输入法");
     // 微信不需要"支持更多输入工具"开关，面板不渲染它。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
@@ -473,6 +480,60 @@ describe("VB-CABLE first-launch guidance", () => {
       "3切到豆包后，按住遥控器语音键说话",
     ]);
     expect(wrapper.find(".capture-switch").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("点 Typeless 卡片：说明两次 Right Alt 点按且需改 Typeless 语音输入", async () => {
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    await wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Typeless"))!
+      .trigger("click");
+    await flushPromises();
+
+    expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("typeless");
+    expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
+    expect(selectedToolCard(wrapper)).toBe("Typeless");
+    expect(wrapper.text()).toContain("按一下遥控器语音键");
+    expect(wrapper.text()).toContain(
+      "Typeless 是按一下开始、再按一下结束；无线麦会替你按两次 Right Alt。",
+    );
+    expect(wrapper.text()).toContain("检测到 Vokie 正在运行");
+    expect(wrapper.text()).toContain("它和 Typeless 都用 Right Alt");
+    expect(wrapper.findAll(".checklist li").map((item) => item.text())).toEqual([
+      "1Typeless 麦克风选 CABLE Output",
+      "2Typeless 的“语音输入”快捷键改为 Right Alt",
+      "3在要写字的地方按一下遥控器语音键，说完再按一下",
+    ]);
+    // Typeless 不是输入法，也没有报告层按住合成需求。
+    expect(wrapper.find(".capture-switch").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("Typeless 正在运行时，选择豆包或 Vokie 都给出先退出 Typeless 的提醒", async () => {
+    mocks.getTypelessRunning.mockResolvedValue({ running: true });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    await wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("豆包输入法"))!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain(
+      "检测到 Typeless 正在运行：它和豆包都用 Right Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。",
+    );
+
+    await wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Vokie"))!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain(
+      "检测到 Typeless 正在运行：它和 Vokie 都用 Right Alt，Vokie 收不到语音键。要用 Vokie，请先退出 Typeless。",
+    );
     wrapper.unmount();
   });
 
