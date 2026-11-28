@@ -24,7 +24,8 @@
 | 增强按键能力（按键页） | 全按键支持 | `ButtonsPage.vue` |
 | 同一设置在连接页的入口 | 支持更多输入工具 | `ConnectionPage.vue` |
 | 移动端连接分区（2026-11-27） | 标题「无线麦 SayAll 移动端」；两行「无线麦 SayAll iOS App」「无线麦 SayAll 微信小程序」；Apple Watch 本版本不显示。iOS 说明「开启连接后，打开无线麦 SayAll 会优先自动连接，无需扫码。」；小程序说明「微信扫码即可连接，手机和电脑可使用不同网络。」 | `MobileRemoteSection.vue` |
-| 移动端连接状态（2026-11-27） | 「尚未开启 / 连接」「正在等待手机 / 取消等待」「等待确认 / 取消等待」「已连接 / 取消连接」「等待扫码 / 显示二维码」「手机遥控已连接 / 显示二维码」「点击开通会员功能」；小程序断开只在弹窗内写「断开手机遥控」 | 同上 |
+| 移动端连接状态（2026-11-27，2026-11-28 更新） | 「尚未开启 / 连接」「正在等待手机 / 取消等待」「等待确认 / 取消等待」「已连接 / 取消连接」「等待扫码 / 显示二维码」「手机遥控已连接 / 显示二维码」「点击开通会员功能」；微信小程序弹窗内为「生成二维码 / 等待扫码 / 等待确认 / 已连接 / 二维码已过期 / 已拒绝」，断开按钮写「断开」 | 同上 |
+| 微信小程序连接弹窗（2026-11-28） | 标题「微信小程序与网页版」；说明「手机和这台电脑可以使用不同网络；每次扫码都需要在这台电脑上确认。」；未登录「需要登录 / 去登录 / 已登录，重新生成二维码」；未开通 Plus「需要 Plus / 去开通 Plus / 重新生成二维码」；等待扫码「使用微信扫描，打开小程序」「二维码将在 {minutes} 分钟后过期。」；等待确认「请和手机上的数字核对是否一致：」「允许连接 / 拒绝」；已连接「当前设备：{name}。按键和按住说话已经可用。」；空态、过期、拒绝、失败各自给下一步。校验码只在等待确认时出现，不放在二维码下方 | `MiniProgramDialog.vue`、`MobileRemoteSection.vue` |
 | 受信任设备（2026-11-27） | 「{N} 台受信任设备」「清除受信任设备」「清除所有受信任设备？」；说明「当前连接不会中断。下次连接时，需要在电脑上重新允许。」 | 同上 |
 | iOS App Store 入口（2026-11-27） | 「打开 App Store」「复制链接」；链接与 Mac `AppLinks.iOSAppStore(for:)` 一致，不新造商店地址 | `src/lib/bridge.ts`（`IOS_APP_STORE_URL_ZH` / `IOS_APP_STORE_URL_EN`） |
 | 按键配置 | 自定义按键功能 / 按键映射 | `ButtonsPage.vue` |
@@ -61,7 +62,7 @@
 | 连接 | Connection / Connect | 侧栏用 Connection；页面标题按 Mac `connection.page.title` 用 Connection & Voice；按钮动作「连接」用 Connect |
 | 移动端连接（2026-11-27） | SayAll Mobile / SayAll iOS App / SayAll WeChat Mini Program | 分区标题、两行标题；Apple Watch 本版本不显示 |
 | 受信任设备（2026-11-27） | Trusted Devices / Clear Trusted Devices | `{count} trusted devices`；不写 iPhone 专属 |
-| 小程序码（2026-11-27） | Mini Program Code / Show QR Code | 行内按钮 `Show QR Code`；弹窗内 `Disconnect Phone Remote` |
+| 小程序码（2026-11-27，2026-11-28 更新） | Mini Program Code / Show QR Code / Generate QR Code | 行内按钮 `Show QR Code`；弹窗内 `Disconnect`、`Generate QR Code`、`Regenerate QR Code` |
 | 推荐 | Picks / Recommended | 页面/侧栏用 Picks；设备徽标用 Recommended |
 | 权限 | Permissions | 设置页分组标题用 Permissions（2026-10-31 起不再是独立侧栏页） |
 | 诊断与日志 | Diagnostics & Logs | 设置页分组标题；诊断摘要、日志目录与问题反馈都在此分组 |
