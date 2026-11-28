@@ -108,6 +108,21 @@ WeType 的录音会话；该探针未能证明或否证用户机器的会话归�
     此时失败是真实结果，应检查工具的麦克风与语音键配置。
 - 本机探针未能唤醒 WeType，不能替代真机验收。
 
+## 本地测试包（2026-11-28）
+
+- 构建提交：`80c7451`（`fix/onboarding-wetype-capture-20261128`）
+- 产物：`target/release/bundle/nsis/无线麦 SayAll_1.9.12_x64-setup.exe`
+  （工作树 `.worktree/local-test-1.9.12-main-20261128`）
+- SHA-256：`D3C3FA1B90F326AD681B3AC60620470F30DCACCBACB5124F95E9B792F3D82D08`
+- 前端嵌入校验 `passed`：`scripts/verify-frontend-embedded.ps1` 对
+  `target/release/sayall-windows-app.exe` 校验 20/20 个资源。
+- 静默安装 `passed`（`/S`，退出码 0）；安装版版本 1.9.12，内嵌修订号
+  `80c7451`；启动后窗口标题 `SayAll 1.9.12`，主界面正常（非目录列表），
+  截图 `artifacts/local-test/2026-11-28-onboarding-wetype-capture/installed-start.png`。
+- 升级会按产品决策撤销全按键支持授权；用户配置保留。
+- 真实向导第⑥步 + 微信输入法 + RC001/RC003 的语音上屏验证 `deferred`，
+  需报障人或 Andy 用本包执行。
+
 ## 隐私检查
 
 未记录进程路径、端点名、设备身份、蓝牙地址、输入文字或语音内容；新增日志只含
