@@ -347,14 +347,15 @@ describe("VB-CABLE first-launch guidance", () => {
     rc001.unmount();
   });
 
-  it("groups each status dot with its label for vertical alignment", async () => {
+  it("uses one aligned status icon per remote status line", async () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
     const remoteLines = wrapper.findAll(".remote-status-line");
     expect(remoteLines.length).toBeGreaterThan(0);
     for (const line of remoteLines) {
-      expect(line.find(".status-dot").exists()).toBe(true);
+      expect(line.find("svg.remote-status-icon").exists()).toBe(true);
+      expect(line.find(".status-dot").exists()).toBe(false);
     }
     const audioHeading = wrapper.get(".status-heading");
     expect(audioHeading.find(".status-dot").exists()).toBe(true);

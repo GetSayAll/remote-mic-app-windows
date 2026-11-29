@@ -941,13 +941,18 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
 .remote-status-line {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   margin: 0;
   color: var(--text-primary);
   font-size: 12.5px;
   line-height: 1.4;
 }
-.remote-status-line svg { width: 16px; height: 16px; flex: 0 0 16px; color: var(--accent); }
+.remote-status-icon { width: 17px; height: 17px; flex: 0 0 17px; color: var(--dot-pending); }
+.remote-status-icon.tone-success { color: var(--dot-success); }
+.remote-status-icon.tone-active { color: var(--dot-active); }
+.remote-status-icon.tone-warning { color: var(--dot-warning); }
+.remote-status-icon.tone-error { color: var(--dot-error); }
+.remote-status-icon.tone-pending { color: var(--dot-pending); }
 .remote-status-line.muted-line { color: var(--muted); }
 .connection-device-card > .card-title-row p { margin: 3px 0 0; font-size: 12.5px; }
 .connect-remote-row {

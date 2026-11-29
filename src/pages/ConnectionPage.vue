@@ -1440,17 +1440,39 @@ onUnmounted(() => {
 
           <div class="remote-status-lines">
             <p class="remote-status-line">
-              <span class="status-dot" :class="phaseTone"></span>
+              <svg
+                class="remote-status-icon"
+                :class="connectionActive ? 'tone-success' : 'tone-' + phaseTone"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path d="M12 3.2v17.6M12 3.2l4.8 3.7-9.6 9.8M12 20.8l4.8-3.7-9.6-9.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
               <span>{{ connectionActive ? t("遥控器已连接") : phaseDetail }}</span>
             </p>
             <p v-if="connectionActive" class="remote-status-line">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M5 13a7 7 0 0 1 14 0M7.5 16h2v4h-2zM14.5 16h2v4h-2z" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+              <svg
+                class="remote-status-icon"
+                :class="atvvReady ? 'tone-active' : 'tone-pending'"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect x="9" y="2.8" width="6" height="10.4" rx="3" stroke="currentColor" stroke-width="1.7" />
+                <path d="M5.8 10.8a6.2 6.2 0 0 0 12.4 0M12 17.2v3M9.2 20.2h5.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
               </svg>
               <span>{{ atvvReady ? t("语音已就绪，按住麦克风键即可说话") : t("正在确认语音功能") }}</span>
             </p>
             <p v-if="connectionActive && connection.powerNotificationsAvailable" class="remote-status-line muted-line">
-              <span class="status-dot success"></span>
+              <svg
+                class="remote-status-icon tone-pending"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path d="M20.2 14.6A8.2 8.2 0 0 1 9.4 3.8a8.2 8.2 0 1 0 10.8 10.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+              </svg>
               <span>{{ t("睡眠唤醒后自动重连") }}</span>
             </p>
           </div>
