@@ -480,9 +480,9 @@ async function onCopyAppStoreLink(): Promise<void> {
     <div class="mobile-remote-row" aria-live="polite">
       <span class="mobile-remote-icon ios" aria-hidden="true">
         <svg v-if="useMacStyle" viewBox="0 0 24 24" fill="none">
-          <rect x="3" y="1.5" width="18" height="21" rx="3.2" fill="var(--accent-surface)" stroke="currentColor" stroke-width="1.8" />
-          <rect x="8" y="3.4" width="8" height="1.6" rx=".8" fill="currentColor" />
-          <rect x="8.4" y="19" width="7.2" height="1.6" rx=".8" fill="currentColor" />
+          <rect x="5" y="1.5" width="14" height="21" rx="3" fill="var(--accent-surface)" stroke="currentColor" stroke-width="1.8" />
+          <rect x="9.2" y="3.4" width="5.6" height="1.6" rx=".8" fill="currentColor" />
+          <rect x="9.5" y="19" width="5" height="1.6" rx=".8" fill="currentColor" />
         </svg>
         <svg v-else viewBox="0 0 24 24" fill="none">
           <rect x="7" y="2.8" width="10" height="18.4" rx="2.4" stroke="currentColor" stroke-width="1.5" />
@@ -536,7 +536,7 @@ async function onCopyAppStoreLink(): Promise<void> {
     <div class="mobile-remote-row" aria-live="polite">
       <span class="mobile-remote-icon web" aria-hidden="true">
         <svg v-if="useMacStyle" viewBox="0 0 24 24" fill="none">
-          <circle cx="12" cy="12" r="9.2" stroke="currentColor" stroke-width="1.7" />
+          <circle cx="12" cy="12" r="9.2" fill="var(--accent-surface)" stroke="currentColor" stroke-width="1.7" />
           <path
             d="M2.8 12h18.4M12 2.8c2.4 2.6 3.6 5.7 3.6 9.2s-1.2 6.6-3.6 9.2M12 2.8C9.6 5.4 8.4 8.5 8.4 12s1.2 6.6 3.6 9.2"
             stroke="currentColor"

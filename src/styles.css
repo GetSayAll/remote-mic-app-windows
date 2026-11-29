@@ -885,10 +885,7 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
   align-items: stretch;
 }
 .connection-overview.is-legacy .connection-left,
-.connection-overview.is-legacy .connection-right {
-  height: 100%;
-  align-content: start;
-}
+.connection-overview.is-legacy .connection-right { display: contents; }
 .connection-overview.is-legacy .legacy-remote-card,
 .connection-overview.is-legacy .audio-card { height: 100%; }
 .setup-card + .mobile-remote-card { margin-top: 14px; }
