@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
 import EnhancedCaptureConfirmDialog from "../components/EnhancedCaptureConfirmDialog.vue";
 import MobileRemoteSection from "../components/MobileRemoteSection.vue";
-import { MOBILE_REMOTE_ENTRY_ENABLED, VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
+import { VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
 import { reasonToken, reportFrontendEvent } from "../lib/frontend-diagnostics";
 import { t, tPage } from "../lib/i18n";
 import {
@@ -1783,7 +1783,7 @@ onUnmounted(() => {
     </article>
 
     <MobileRemoteSection
-      v-if="MOBILE_REMOTE_ENTRY_ENABLED"
+      v-if="runtime?.phoneRemote?.availability === 'available'"
       :snapshot="runtime?.phoneRemote ?? null"
       @navigate="emit('navigate', $event)"
     />

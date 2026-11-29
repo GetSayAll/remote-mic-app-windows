@@ -10,7 +10,6 @@ import type {
   RuntimeSnapshot,
 } from "../lib/bridge";
 import {
-  MOBILE_REMOTE_ENTRY_ENABLED,
   VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED,
 } from "../lib/feature-flags";
 import { effectiveLanguage } from "../lib/language-state";
@@ -247,10 +246,10 @@ describe("VB-CABLE first-launch guidance", () => {
     vi.clearAllMocks();
   });
 
-  it("keeps the mobile remote entry disabled before 2.0", async () => {
-    const phoneRemote: PhoneRemoteSnapshot = {
-      availability: "available",
-      membership: "active",
+  it("shows the mobile remote entry only when the private runtime is available", async () => {
+    const publicPhoneRemote: PhoneRemoteSnapshot = {
+      availability: "unavailable",
+      membership: "plus_required",
       ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
       web: {
         state: "idle",
@@ -262,14 +261,24 @@ describe("VB-CABLE first-launch guidance", () => {
       approval: null,
       webApproval: null,
     };
-    const wrapper = mount(ConnectionPage, {
-      props: { runtime: { ...runtime, phoneRemote } },
+    const publicWrapper = mount(ConnectionPage, {
+      props: { runtime: { ...runtime, phoneRemote: publicPhoneRemote } },
     });
     await flushPromises();
+    expect(publicWrapper.find(".mobile-remote-card").exists()).toBe(false);
+    publicWrapper.unmount();
 
-    expect(MOBILE_REMOTE_ENTRY_ENABLED).toBe(false);
-    expect(wrapper.find(".mobile-remote-card").exists()).toBe(false);
-    wrapper.unmount();
+    const privateWrapper = mount(ConnectionPage, {
+      props: {
+        runtime: {
+          ...runtime,
+          phoneRemote: { ...publicPhoneRemote, availability: "available", membership: "active" },
+        },
+      },
+    });
+    await flushPromises();
+    expect(privateWrapper.find(".mobile-remote-card").exists()).toBe(true);
+    privateWrapper.unmount();
   });
 
   it("groups each status dot with its heading for vertical alignment", async () => {
