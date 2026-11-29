@@ -916,7 +916,7 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
 }
 .remote-summary-status .battery-indicator { font-size: 12px; }
 .remote-photo-frame {
-  height: 280px;
+  height: 182px;
   margin-top: 12px;
   display: grid;
   place-items: center;
@@ -926,10 +926,8 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
   overflow: hidden;
 }
 .remote-photo-frame img {
-  position: absolute;
-  inset: 8px;
-  width: calc(100% - 16px);
-  height: calc(100% - 16px);
+  width: 82px;
+  height: 166px;
   object-fit: contain;
   filter: drop-shadow(0 10px 18px rgba(30, 35, 50, 0.12));
 }
@@ -1161,7 +1159,7 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
   .two-column { grid-template-columns: 1fr; }
   .connection-overview,
   .connection-overview.is-legacy { grid-template-columns: 1fr; }
-  .remote-photo-frame { height: 240px; }
+  .remote-photo-frame { height: 182px; }
   .setup-columns { grid-template-columns: 1fr; }
   .setup-col + .setup-col {
     padding-left: 0;
