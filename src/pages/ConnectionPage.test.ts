@@ -321,6 +321,7 @@ describe("VB-CABLE first-launch guidance", () => {
             platform: { ...runtime.platform, connection: connected },
             phoneRemote,
           },
+          connectionLayout: "private",
         },
       });
     };
@@ -347,8 +348,35 @@ describe("VB-CABLE first-launch guidance", () => {
     rc001.unmount();
   });
 
+  it("keeps the original page in public-only builds and mounts mobile after setup", async () => {
+    const phoneRemote: PhoneRemoteSnapshot = {
+      availability: "available",
+      membership: "active",
+      ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
+      web: { state: "idle", expiresAt: null, deviceName: null, miniProgramCode: null },
+      trustedDeviceCount: 0,
+      approval: null,
+      webApproval: null,
+    };
+    const wrapper = mount(ConnectionPage, {
+      props: {
+        runtime: { ...runtime, phoneRemote },
+        connectionLayout: "legacy",
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.find(".connection-overview.is-legacy").exists()).toBe(true);
+    expect(wrapper.find(".legacy-remote-card").exists()).toBe(true);
+    expect(wrapper.find(".connection-remote-card").exists()).toBe(false);
+    expect(wrapper.find(".connection-device-card").exists()).toBe(false);
+    expect(wrapper.find(".connection-overview .mobile-remote-card").exists()).toBe(false);
+    expect(wrapper.find(".setup-card + .mobile-remote-card").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
   it("uses one aligned status icon per remote status line", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(ConnectionPage, { props: { runtime, connectionLayout: "private" } });
     await flushPromises();
 
     const remoteLines = wrapper.findAll(".remote-status-line");

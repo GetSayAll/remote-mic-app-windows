@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
 import EnhancedCaptureConfirmDialog from "../components/EnhancedCaptureConfirmDialog.vue";
 import MobileRemoteSection from "../components/MobileRemoteSection.vue";
+import { privateFeaturePages } from "../private/feature-pages";
 import { VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
 import { reasonToken, reportFrontendEvent } from "../lib/frontend-diagnostics";
 import { t, tPage } from "../lib/i18n";
@@ -83,8 +84,21 @@ import {
   type ShortcutCaptureEdge,
 } from "../lib/bridge";
 
-const props = defineProps<{ runtime: RuntimeSnapshot | null }>();
+const props = defineProps<{
+  runtime: RuntimeSnapshot | null;
+  connectionLayout?: "auto" | "legacy" | "private";
+}>();
 const emit = defineEmits<{ navigate: [page: string] }>();
+
+/**
+ * Mac 概览布局只随私有组件注入出现。公开仓的 feature-pages 注册表为空，
+ * 仍渲染原来的「遥控器连接 + 语音设备」双卡页面；测试可用 connectionLayout 固定两种形态。
+ */
+const usePrivateConnectionLayout = computed(
+  () =>
+    props.connectionLayout === "private" ||
+    (props.connectionLayout !== "legacy" && privateFeaturePages.length > 0),
+);
 
 const emptyConnection = (): ConnectionSnapshot => ({
   phase: "idle",
@@ -1402,9 +1416,12 @@ onUnmounted(() => {
     </header>
 
     <!-- ============ Mac 风格概览：左遥控器/设备；右移动端/语音设备 ============ -->
-    <div class="connection-overview">
+    <div
+      class="connection-overview"
+      :class="{ 'is-legacy': !usePrivateConnectionLayout }"
+    >
       <div class="connection-left">
-        <article class="card connection-remote-card">
+        <article v-if="usePrivateConnectionLayout" class="card connection-remote-card">
           <div class="remote-summary" :class="phaseTone" aria-live="polite">
             <div class="remote-summary-copy">
               <strong class="remote-name connection-title">{{ connectionTitle }}</strong>
@@ -1496,7 +1513,90 @@ onUnmounted(() => {
           </div>
         </article>
 
-        <article class="card connection-device-card">
+        <article v-else class="card legacy-remote-card">
+          <div class="card-title-row">
+            <div>
+              <h2>{{ t("遥控器连接") }}</h2>
+            </div>
+            <button
+              class="primary-button"
+              type="button"
+              :disabled="scanning || connectionActive || !runtime?.platform.bleScanAvailable"
+              @click="scan"
+            >
+              {{ scanning ? t("扫描中…") : t("扫描已配对设备") }}
+            </button>
+          </div>
+
+          <div class="status-panel" aria-live="polite">
+            <div class="status-copy">
+              <div class="status-heading">
+                <span class="status-dot" :class="phaseTone"></span>
+                <strong class="connection-title">{{ connectionTitle }}</strong>
+              </div>
+              <small>{{ phaseDetail }}</small>
+            </div>
+            <button
+              v-if="connectionActive"
+              class="secondary-button status-action"
+              type="button"
+              :disabled="disconnecting"
+              @click="disconnect"
+            >
+              {{ disconnecting ? t("断开中…") : t("断开") }}
+            </button>
+          </div>
+
+          <div v-if="connectionActive" class="chip-row">
+            <span class="device-chip">
+              <BatteryIndicator :connection="connection" />
+            </span>
+            <span class="device-chip">
+              <span class="status-dot" :class="atvvReady ? 'success' : 'pending'"></span>
+              {{ atvvReady ? t("语音按键已就绪") : t("正在确认语音功能") }}
+            </span>
+            <span v-if="connection.powerNotificationsAvailable" class="device-chip">
+              <span class="status-dot success"></span>
+              {{ t("睡眠唤醒后自动重连") }}
+            </span>
+          </div>
+
+          <p v-if="scanMessage" class="muted scan-summary">{{ scanMessage }}</p>
+          <p v-if="operationMessage" class="operation-message">{{ operationMessage }}</p>
+
+          <div
+            v-if="showUsbPortHint"
+            class="info-callout warning callout-small usb-port-hint"
+            role="status"
+          >
+            <strong>{{ t(USB_PORT_HINT_TITLE) }}</strong>
+            <p>
+              {{ t(USB_PORT_HINT_TEXT) }}
+            </p>
+            <button
+              class="usb-port-hint-dismiss"
+              type="button"
+              @click="dismissUsbPortHint"
+            >
+              {{ t("忽略此提醒") }}
+            </button>
+          </div>
+
+          <ul v-if="devices.length" class="device-list">
+            <li v-for="device in devices" :key="device.id">
+              <div><strong>{{ device.name }}</strong><small>{{ remoteModelLabel(device.model) }}</small></div>
+              <button
+                type="button"
+                :disabled="connectionActive || Boolean(connectingDeviceId)"
+                @click="connect(device)"
+              >
+                {{ connectingDeviceId === device.id ? t("连接中…") : t("连接") }}
+              </button>
+            </li>
+          </ul>
+        </article>
+
+        <article v-if="usePrivateConnectionLayout" class="card connection-device-card">
           <div class="card-title-row">
             <div>
               <h2>{{ t("设备") }}</h2>
@@ -1535,11 +1635,13 @@ onUnmounted(() => {
 
       <div class="connection-right">
         <MobileRemoteSection
+          v-if="usePrivateConnectionLayout"
           :snapshot="runtime?.phoneRemote ?? null"
+          mac-style
           @navigate="emit('navigate', $event)"
         />
 
-        <article class="card">
+        <article class="card audio-card">
         <div class="card-title-row">
           <div>
             <h2>{{ t("语音设备") }}</h2>
@@ -2090,6 +2192,12 @@ onUnmounted(() => {
         </section>
       </div>
     </article>
+
+    <MobileRemoteSection
+      v-if="!usePrivateConnectionLayout"
+      :snapshot="runtime?.phoneRemote ?? null"
+      @navigate="emit('navigate', $event)"
+    />
 
     <details class="usage-hint-details faq">
       <summary>{{ t("常见问题（点开查看）") }}</summary>

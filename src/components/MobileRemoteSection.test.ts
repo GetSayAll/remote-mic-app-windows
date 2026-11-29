@@ -60,6 +60,20 @@ describe("MobileRemoteSection", () => {
     expect(wrapper.find(".mobile-remote-card").exists()).toBe(false);
   });
 
+  it("uses the Mac icon treatment only in the injected layout", () => {
+    const publicWrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+    expect(publicWrapper.find(".mobile-remote-card.mac-style").exists()).toBe(false);
+    expect(publicWrapper.find(".mobile-remote-icon.ios svg").attributes("viewBox")).toBe("0 0 24 24");
+    publicWrapper.unmount();
+
+    const privateWrapper = mount(MobileRemoteSection, {
+      props: { snapshot: snapshot(), macStyle: true },
+    });
+    expect(privateWrapper.find(".mobile-remote-card.mac-style").exists()).toBe(true);
+    expect(privateWrapper.find(".mobile-remote-icon.ios svg").attributes("viewBox")).toBe("0 0 24 36");
+    privateWrapper.unmount();
+  });
+
   it("shows the membership gate on both rows and opens the mini-program dialog", async () => {
     mocks.startPhoneRemoteWeb.mockResolvedValue(
       snapshot({
