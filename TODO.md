@@ -38,6 +38,25 @@
 - [ ] 该次日志未覆盖 15 秒整长按、闲置 10 分钟后首用、自然真休眠恢复与 RC003：
   `deferred`；测试手册 `Testing/WindowsWeTypeCaptureSession.md`。
 
+## 微信输入法录音会话无法归因导致向导第⑥步误判（2026-11-28 用户报障，已修复）
+
+- [x] 根因：1.9.9 的 `wetype_capture_evidence` 要求录音会话按进程名归因到
+  WeType；该机器上会话无法归因，2.5 秒稳定点给出 `capture=inactive`，
+  `wetype_check` 随即执行 `wetype_revive`（长按还会 `chord_retry`），把可能
+  正在进行的按住说话拆掉。同机 1.9.7 的旧判据是 `observation_unavailable`、
+  不执行唤醒，迟到文字最终被接受。
+- [x] 修复：虚拟声卡录音端点（`CABLE Output`）上只要有活动会话就判
+  `ActiveCable`（`capture=active_cable` / `evidence=capture_cable`），不再要求
+  进程名归因；活动会话 `pid=0` 或会话标识不是可执行文件路径时按 `unavailable`
+  处理，不触发恢复。进程名命中 WeType 时仍为 `Active`。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib wetype_revive::tests`
+  **24 passed / 2 ignored**，含 `ActiveCable` 判 `Reacted`、虚拟声卡端点名匹配、
+  GUID/空会话标识不构成负面证据。
+- [ ] 原报障机器真机 `deferred`：安装本轮本地测试包，在第⑥步按住语音键复现；
+  健康应看到 `capture=active_cable`/`capture=active` 且无 `wetype_revive`；
+  若仍 `capture=inactive`，说明 WeType 确实没有在 CABLE Output 上开麦。
+  记录见 `Bugs/2026-11-28-onboarding-wetype-capture-false-negative.md`。
+
 ## 蓝牙共存提示（2026-11-22 用户反馈）
 
 - [x] 不再要求用户关闭其他蓝牙设备：连接页标题改为「最近一次语音可能不完整」，
