@@ -56,6 +56,7 @@ import {
   getOtherVoiceHotkey,
   getRc003BridgeSnapshot,
   getRc003TaskStatus,
+  getTypelessRunning,
   getVoiceHoldHotkey,
   getVoiceInputTool,
   getVokieInstallation,
@@ -172,6 +173,13 @@ const checkingVokie = ref(false);
 const openingVokiePage = ref(false);
 const launchingVokie = ref(false);
 const vokieCheckMessage = ref("");
+/**
+ * Typeless 运行状态（2026-11-29）：Typeless 与豆包 / Vokie 共用 Right Alt。
+ * 它运行时切到豆包，豆包收不到语音键；连接页和向导都要像检测 Vokie 一样提醒。
+ * 只读进程名，不读路径或 Typeless 私有配置。
+ */
+const typelessRunning = ref<boolean | null>(null);
+const checkingTypeless = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let unlistenVoiceCapture: (() => void) | null = null;
 let voiceCaptureTimeout: number | null = null;
@@ -201,13 +209,17 @@ const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
   doubao: ["right_alt"],
   wechat: [...DEFAULT_VOICE_HOTKEY_KEYS],
   vokie: ["right_alt"],
+  // Typeless 不使用「按住说话」，而是两次 Right Alt 点按；这里保留 Right Alt
+  // 作为设置结构中的标记值，实际点按由 `typeless_tap` 固定注入，不读这个值。
+  typeless: ["right_alt"],
   other: null,
 };
 
-/** 工具卡片顺序：豆包第一（2026-09-30 Andy 要求），Vokie 在“其他工具”之前（2026-10-01 新增）。 */
+/** 工具卡片顺序：豆包第一（2026-09-30 Andy 要求），Typeless / Vokie 在“其他工具”之前。 */
 const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
   { id: "doubao", name: "豆包输入法", note: "要开启“支持更多输入工具”" },
   { id: "wechat", name: "微信输入法", note: "用默认语音键，最省事" },
+  { id: "typeless", name: "Typeless", note: "按一下开始，再按一下结束" },
   { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
   { id: "other", name: "其他工具", note: "自己指定按键" },
 ];
@@ -319,8 +331,10 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
     applyingTool.value = null;
   }
   // Vokie：每次选中都重查一次安装状态（用户可能刚装好就回来选）。
-  if (tool === "vokie") {
+  // Typeless 与 Vokie 同用右 Alt，也刷新一次以提示冲突。
+  if (tool === "doubao" || tool === "vokie" || tool === "typeless") {
     void refreshVokieInstallation();
+    void refreshTypelessRunning();
   }
 }
 
@@ -342,6 +356,9 @@ async function applyOtherChord(keys: string[]): Promise<void> {
 /** Vokie 检测；失败保持 null，不把"检测失败"当成"没装/没运行"。 */
 async function refreshVokieInstallation(): Promise<void> {
   if (checkingVokie.value) return;
+  // 两个冲突源一起刷新：关闭 Typeless 后点 Vokie 面板的「重新检测」也要让
+  // Typeless 警告消失。
+  void refreshTypelessRunning();
   checkingVokie.value = true;
   try {
     const status = await getVokieInstallation();
@@ -354,6 +371,20 @@ async function refreshVokieInstallation(): Promise<void> {
     vokieCheckMessage.value = actionErrorText("vokie_installation", error);
   } finally {
     checkingVokie.value = false;
+  }
+}
+
+/** Typeless 运行检测；失败保持 null（fail-open，不把检测失败当“在运行”）。 */
+async function refreshTypelessRunning(): Promise<void> {
+  if (checkingTypeless.value) return;
+  checkingTypeless.value = true;
+  try {
+    typelessRunning.value = (await getTypelessRunning()).running;
+  } catch (error) {
+    typelessRunning.value = null;
+    console.error("[connection] typeless_running", error);
+  } finally {
+    checkingTypeless.value = false;
   }
 }
 
@@ -420,9 +451,13 @@ async function applyVoiceHotkey(keys: string[]) {
       keys.length ? { keys: [...keys] } : null,
     );
     voiceHotkeyMessage.value = voiceHotkey.value
-      ? t("按住说话快捷键已设为 {chord}", {
-          chord: voiceHoldHotkeyLabel(voiceHotkey.value),
-        })
+      ? voiceInputTool.value === "typeless"
+        ? t("Typeless 触发键已设为 {chord}", {
+            chord: voiceHoldHotkeyLabel(voiceHotkey.value),
+          })
+        : t("按住说话快捷键已设为 {chord}", {
+            chord: voiceHoldHotkeyLabel(voiceHotkey.value),
+          })
       : t("按住说话快捷键已关闭，语音键仅输出语音");
   } catch (error) {
     voiceHotkeyMessage.value = actionErrorText("set_voice_hold_hotkey", error);
@@ -1024,7 +1059,9 @@ const phaseDetail = computed(() => {
   }
   loggedConnectionError = null;
   if (connection.value.capabilities) {
-    return t("语音功能已就绪，按住遥控器语音键就能说话");
+    return voiceInputTool.value === "typeless"
+      ? t("语音功能已就绪，按一下遥控器语音键就能说话")
+      : t("语音功能已就绪，按住遥控器语音键就能说话");
   }
   return t("连接后即可使用遥控器语音键");
 });
@@ -1230,6 +1267,7 @@ onMounted(async () => {
   void initializeShortcutSettings();
   void reconcileRc003Capture();
   void refreshVokieInstallation();
+  void refreshTypelessRunning();
   void getGainDb()
     .then((value) => {
       gainDb.value = value;
@@ -1481,7 +1519,13 @@ onUnmounted(() => {
       <div class="card-title-row">
         <div>
           <h2>{{ t("语音输入设置") }}</h2>
-          <p class="muted">{{ t("设置一次，之后按住遥控器语音键说话，松开就出字。") }}</p>
+          <p class="muted">
+            {{
+              voiceInputTool === "typeless"
+                ? t("设置一次，之后按一下遥控器语音键开始，说完再按一下。")
+                : t("设置一次，之后按住遥控器语音键说话，松开就出字。")
+            }}
+          </p>
         </div>
       </div>
 
@@ -1584,6 +1628,19 @@ onUnmounted(() => {
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
               {{ t("检测到 Vokie 正在运行：它和豆包用的是同一个快捷键（右 Alt），按住遥控器语音键可能唤起 Vokie。要用豆包，请先退出 Vokie。") }}
             </div>
+            <div v-if="typelessRunning === true" class="info-callout warning callout-small">
+              {{ t("检测到 Typeless 正在运行：它和豆包都用 Right Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。") }}
+              <div class="button-row">
+                <button
+                  class="secondary-button"
+                  type="button"
+                  :disabled="checkingTypeless"
+                  @click="refreshTypelessRunning"
+                >
+                  {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
+                </button>
+              </div>
+            </div>
             <p
               v-if="captureFailure || captureRevokedNote || captureInactiveNote"
               class="tiny capture-failure"
@@ -1606,6 +1663,19 @@ onUnmounted(() => {
           </div>
 
           <div v-else-if="voiceInputTool === 'vokie'" class="tool-panel">
+            <div v-if="typelessRunning === true" class="info-callout warning callout-small">
+              {{ t("检测到 Typeless 正在运行：它和 Vokie 都用 Right Alt，Vokie 收不到语音键。要用 Vokie，请先退出 Typeless。") }}
+              <div class="button-row">
+                <button
+                  class="secondary-button"
+                  type="button"
+                  :disabled="checkingTypeless"
+                  @click="refreshTypelessRunning"
+                >
+                  {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
+                </button>
+              </div>
+            </div>
             <div v-if="vokieInstalled === false" class="info-callout warning callout-small">
               {{ t("没有检测到 Vokie。先安装，再回来设置。") }}
               <div class="button-row">
@@ -1659,6 +1729,26 @@ onUnmounted(() => {
               </span>
             </div>
             <p v-if="vokieCheckMessage" class="tiny muted">{{ vokieCheckMessage }}</p>
+          </div>
+
+          <div v-else-if="voiceInputTool === 'typeless'" class="tool-panel">
+            <div v-if="vokieRunning === true" class="info-callout warning callout-small">
+              {{ t("检测到 Vokie 正在运行：它和 Typeless 都用 Right Alt，请先退出 Vokie。") }}
+            </div>
+            <div class="chord-line">
+              {{ t("按一下遥控器语音键") }} <span class="muted">=</span>
+              <span class="key">{{ t("Right Alt") }}</span>
+              <span class="pill ok">{{ t("两次点按") }}</span>
+            </div>
+            <p class="tiny muted">
+              {{ t("Typeless 是按一下开始、再按一下结束；无线麦会替你按两次 Right Alt。") }}
+            </p>
+            <p class="tiny muted">
+              {{ t("在 Typeless 设置里把“语音输入”改为 Right Alt，并把麦克风选为 CABLE Output。") }}
+            </p>
+            <p class="tiny muted">
+              {{ t("Typeless 没有运行时不会响应；请先打开 Typeless 并保持它在后台运行。") }}
+            </p>
           </div>
 
           <div v-else-if="voiceInputTool === 'other'" class="tool-panel">
@@ -1748,7 +1838,12 @@ onUnmounted(() => {
             {{ voiceHotkeyMessage }}
           </p>
           <div class="info-callout callout-small">
-            {{ t("避免其他 App 使用同一个快捷键（Vokie、Chatterfly 这类语音工具会抢在输入法前面）。按住语音键时，如果当前输入法还不是你选的工具，可能需要再按住一次才能正常使用。") }}
+            <template v-if="voiceInputTool === 'typeless'">
+              {{ t("Typeless 只有“按一下开始、再按一下结束”这一种方式，所以遥控器语音键会变成两次 Right Alt 点按；请不要同时用其他语音工具占用 Right Alt。") }}
+            </template>
+            <template v-else>
+              {{ t("避免其他 App 使用同一个快捷键（Vokie、Chatterfly 这类语音工具会抢在输入法前面）。按住语音键时，如果当前输入法还不是你选的工具，可能需要再按住一次才能正常使用。") }}
+            </template>
           </div>
         </section>
 
@@ -1773,6 +1868,11 @@ onUnmounted(() => {
             <li><span class="mark">2</span><span>{{ t("Vokie 快捷键保持默认的 右 Alt") }}</span></li>
             <li><span class="mark">3</span><span>{{ t("在要写字的地方按住遥控器语音键说话") }}</span></li>
           </ol>
+          <ol v-else-if="voiceInputTool === 'typeless'" class="checklist">
+            <li><span class="mark">1</span><span>{{ t("Typeless 麦克风选 CABLE Output") }}</span></li>
+            <li><span class="mark">2</span><span>{{ t("Typeless 的“语音输入”快捷键改为 Right Alt") }}</span></li>
+            <li><span class="mark">3</span><span>{{ t("在要写字的地方按一下遥控器语音键，说完再按一下") }}</span></li>
+          </ol>
           <ol v-else-if="voiceInputTool === 'other'" class="checklist">
             <li><span class="mark">1</span><span>{{ t("输入工具麦克风选 CABLE Output") }}</span></li>
             <li><span class="mark">2</span><span>{{ t("语音键与第 2 步选的键一致") }}</span></li>
@@ -1796,6 +1896,7 @@ onUnmounted(() => {
         <li>{{ t("微信输入法要求按住约半秒以上（需要联网），快速点按不出字是它自己的要求，不是故障。") }}</li>
         <li>{{ t("豆包要是当前输入法，否则按住遥控器语音键只会弹出 Windows 的 Alt 菜单（记事本里会出现“文件(F)、编辑(E)”这类字母）。应用会在你**按住语音键时**把输入法切到所选工具；刚切换过输入工具后的第一次按住如果没反应，松开再按一次即可（第一次那下用于切换输入法）。") }}</li>
         <li>{{ t("Vokie、微信输入法或豆包如果没有单独的麦克风选项，把系统默认录音设备设为 CABLE Output。") }}</li>
+        <li>{{ t("Typeless 只有“按一下开始、再按一下结束”，无线麦会替你发两次 Right Alt 点按；请先把 Typeless 的“语音输入”改为 Right Alt，按住多久不影响它。") }}</li>
         <li>{{ t("Vokie 和豆包用的是同一个快捷键（右 Alt），同一时间只会有一个在响应：Vokie 要在运行中，豆包要是当前输入法；两个同时开着时 Vokie 会抢先。") }}</li>
       </ul>
     </details>

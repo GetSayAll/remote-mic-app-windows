@@ -143,6 +143,19 @@ pub fn press(
             "豆包会丢弃模拟按键。请改用微信输入法，或打开“支持更多输入工具”并安装增强组件。",
         ));
     }
+    // 手机遥控的音频在 voice_start 之后才到达；Typeless 需要「先点按、
+    // 再在排空后点按第二次」，当前手机路径没有 pre-roll/drain 收尾，
+    // 直接按住会留下持续录音。显式失败，遥不可用优于静默开着一个会话。
+    if matches!(tool, Some(VoiceInputTool::Typeless)) {
+        gatt_note(format!(
+            "chord_press result=skipped source=phone session={session_id} reason=typeless_tap_unsupported tool={}",
+            tool_label(tool),
+        ));
+        return Err(PhoneVoiceError::new(
+            voice_code::INJECTION_FAILED,
+            "手机遥控暂不支持 Typeless 的点按触发；请使用遥控器语音键。",
+        ));
+    }
 
     // 1) 输入法激活。失败只记录，不阻断：不比现状更差（与遥控器路径同一取舍）。
     if let Some(tool) = tool {
@@ -416,6 +429,28 @@ mod tests {
 
         assert_eq!(error.code, voice_code::INJECTION_FAILED);
         assert!(error.detail.contains("豆包"));
+    }
+
+    /// 有虚拟 HID 时按下走设备层，释放必须成对。
+    #[test]
+    fn typeless_phone_path_fails_fast_instead_of_holding_the_key() {
+        let send_input = SendInputRuntime::new();
+        let audio = AudioRuntime::new();
+        let error = press(
+            &send_input,
+            &audio,
+            Some(KeyChord {
+                keys: vec![KeyCode::RightAlt],
+            }),
+            Some(VoiceInputTool::Typeless),
+            None,
+            2,
+            2,
+        )
+        .expect_err("手机遥控暂不支持 Typeless 点按，必须立即失败");
+
+        assert_eq!(error.code, voice_code::INJECTION_FAILED);
+        assert!(error.detail.contains("Typeless"));
     }
 
     /// 有虚拟 HID 时按下走设备层，释放必须成对。

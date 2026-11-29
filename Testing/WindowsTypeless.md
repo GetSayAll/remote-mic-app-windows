@@ -1,0 +1,102 @@
+# Typeless 点按触发验收（Windows / RC001 / RC003）
+
+- 关联：`TODO.md`「支持 Typeless」、`crates/sayall-windows/src/typeless_tap.rs`
+- 状态：自动化已覆盖；本机 Typeless **v2.13.0** 已安装，用户已把“语音输入”改为 **Right Alt**；本地测试包已生成（未安装，`artifacts/local-test/2026-11-28-typeless-tap/无线麦 SayAll_1.9.12_x64-setup.exe`，SHA-256 `b2a3bdffb4f92f4103d338757624254a58d51caea5475cac48268edfa5c1f985`）；完整无线麦 → CABLE Output → RC001/RC003 真机矩阵 **deferred**
+- 设计边界：只使用公开 `SendInput`；不读取/修改 Typeless 私有配置、数据库、内存或协议；不依赖管理员权限、驱动或进程注入。
+
+## 产品行为
+
+Typeless Windows v2.13.0 的“语音输入”默认是 **Left Alt + Z**，结束键是主要快捷键
+**Right Alt**。本产品要求用户在 Typeless 设置里把“语音输入”**改为 Right Alt**，
+这样开始和结束都用同一个键。交互是「按一下开始、再按一下结束」。无线麦把
+遥控器语音键的按下/松开生命周期翻译成两次独立点按：
+
+```
+按下遥控器语音键
+  → 150 ms 后注入 Right Alt 点按（按住 120 ms 再抬起）
+  → 点按完成前收到的音频先缓存（pre-roll）
+  → 第一次点按成功后，pre-roll 写入 CABLE
+松开遥控器语音键
+  → 先排空 CABLE（避免尾音被截断）
+  → 再注入第二次 Right Alt 点按
+```
+
+快速按下又松开时，第二次点按与第一次至少间隔 250 ms，避免 Typeless 把两次点按合并。
+
+## 前置设置
+
+1. 安装并登录 Typeless Windows 桌面端，保持它在后台运行。
+2. Typeless → 设置 → 快捷键 → **语音输入** 改为 **Right Alt**（默认 Left Alt + Z 不匹配本产品）。
+3. Typeless → 音频/麦克风选择 **CABLE Output**（与无线麦所选 CABLE 播放端对应）。
+4. 安装 VB-CABLE；无线麦「语音设备」选择带「推荐」标记的 CABLE 播放端。
+5. 用本分支构建的本地测试包安装无线麦；连接遥控器。
+6. 连接页 →「选择你在用的输入工具」→ **Typeless**；第 ② 步显示「按一下遥控器语音键 = 右 Alt」，状态为「已自动设置」。
+
+## 用例
+
+| # | 场景 | 步骤 | 通过判据（可观察） |
+| --- | --- | --- | --- |
+| T1 | 选择与落键 | 选择 Typeless | 工具选择落盘；第 ② 步显示两次 Right Alt 点按；第 ③ 步清单为 Typeless 三条；日志 `ime_tool_select ... tool=typeless` |
+| T2 | 首按启动 | 目标输入框聚焦，按一下遥控器语音键 | 约 150–300 ms 内开始录音；日志顺序 `typeless_tap action=session_start` → `action=start_tap keys=right_alt result=passed` |
+| T3 | 首字不丢 | 按下后立即说第一个字 | 转写包含第一个字；日志有 `action=enqueue_preroll samples>0` |
+| T4 | 松开结束 | 说完再按一下遥控器语音键 | Typeless 停止录音并上屏；日志 `action=remote_release` → `action=drain result=passed` → `action=stop_tap keys=right_alt result=passed` |
+| T5 | 尾字完整 | 说一个以重音结尾的短句 | 最后一个字出现在转写中；`drain` 在 `stop_tap` 之前 |
+| T6 | 快速连按 | 1 秒内连按 3 次（按一下、松开、再按一下…） | 每次会话都成对结束；Typeless 不会持续录音；日志无 `stop_tap result=failed` |
+| T7 | 长会话 | 按住 10 秒以上再松开 | 正常结束，MIC_EXTEND 续期生效，末段音频完整 |
+| T8 | 会话中断连 | 录音中关闭遥控器/走远 | Typeless 停止录音；日志 `typeless_tap action=abort` 或 `voice_session action=abort`，且不残留 Right Alt 按下 |
+| T9 | 睡眠/唤醒 | 录音中让电脑睡眠后唤醒 | 唤醒后 Typeless 不残留录音；可重新按一下开始新会话 |
+| T10 | 退出应用 | 录音中退出无线麦 | 退出前补第二次点按；Typeless 不残留录音 |
+| T11 | 与全按键支持共存 | 开启「全按键支持」后选择 Typeless | 日志 `typeless_tap action=synth_disable trigger=tool_select`；按住语音键不会被报告层改写成一次长按 |
+| T12 | 切回其他工具 | Typeless → 豆包 → Typeless | 豆包路径报告层合成恢复；切回 Typeless 后再次关闭；两边的语音键都正常 |
+| T13 | 日志完整性 | 完整一次会话 | `voice_attempt ... path=tap`、`typeless_tap` 各阶段齐全；日志不含设备地址、语音内容或用户路径 |
+| T14 | Typeless 与豆包冲突 | Typeless 运行时，在连接页选豆包 | 豆包面板显示“Typeless 正在运行…请先退出 Typeless”，提供「重新检测」；退出 Typeless 后重新检测，提示消失 |
+| T15 | Typeless 与 Vokie 冲突 | Typeless 运行时，在连接页选 Vokie / 向导选豆包或 Vokie | 面板显示冲突提醒；向导继续按钮被 `tool.conflict.typeless_running` 阻断，退出 Typeless 并重新检测后恢复 |
+
+RC001、RC003 分别记录，不能互相替代。冷态首用、连续会话、快速连按、断连和睡眠恢复属于必测矩阵。
+
+## 自动化基线
+
+- `cargo test -p sayall-windows --lib typeless`：15 项状态机、点按键位、报告层关闭与手机遥控 fail-fast 用例。
+- `pnpm test`：连接页 / 向导中的 Typeless 选择、文案与清单。
+- `pnpm build`：`vue-tsc --noEmit` + `vite build`。
+- `cargo check -p sayall-windows-app --features runtime-simulation`。
+
+## 已知边界（保持 deferred）
+
+- **Typeless 设置必须改**：默认“语音输入”是 Left Alt + Z；本产品固定发两次 Right Alt。用户若保留默认值，第一次 Right Alt 不会开始录音，只会停止/打开菜单栏。
+- **菜单栏副作用**：裸 Right Alt 可能打开目标应用的菜单栏（记事本实测“文件”高亮）；当前未注入 F15/F24 清理键，需在完整验收中观察是否影响上屏与焦点。
+- **运行检测**：连接页/向导通过 `get_typeless_running` 只读 `Typeless.exe` 进程名；Typeless 打开即算运行，会与豆包/Vokie 的 Right Alt 冲突。检测失败按“未检测到”fail-open，不误阻断；重新检测按钮可恢复。
+- **安装检测**：未实现 Typeless 安装位置检测；只给出「保持 Typeless 在后台运行」的说明。
+- **自定义 Typeless 快捷键**：当前固定注入 Right Alt；如果用户在 Typeless 改成其他键，需要在后续版本支持录入。
+- **音频路由**：依赖用户在 Typeless 中选择 CABLE Output；无法通过公开 API 替用户修改 Typeless 的私有配置。
+- **手机遥控**：手机遥控路径（`phone_voice`）暂不支持 Typeless 点按，按下会明确返回「手机遥控暂不支持 Typeless 的点按触发」，不会静默开着一个持续录音的会话；后续如支持，需要补 pre-roll 与排空后再点按。
+- **真实硬件**：RC001/RC003、冷态首用、睡眠/断连恢复均未执行。
+
+## 2026-11-28 本机探针证据
+
+- 环境：Typeless v2.13.0（Pro Trial，PID 21120），Windows 中文界面；记事本 `sayall.txt` 为前台。
+- 默认值观察：Typeless 设置页“语音输入”显示 `Z` + `Left Alt`，“翻译”`Right Alt` + `Right Shift`，“随便问”`Right Alt` + `Space`。
+- 注入 `Left Alt + Z`（`SendInput`，按下 80 ms 后抬起）→ Typeless 开始录音，记事本出现转录文字；随后注入 `Right Alt` → 停止。证明 Typeless **接受注入键**，此前“两次 Right Alt”失败是因为默认开始键不是 Right Alt。
+- 用户随后把“语音输入”改为 **Right Alt**（截图见 `artifacts/local-test/2026-11-28-typeless-tap/typeless-user-rightalt.png`）；两次 Right Alt 的产品路径仍需在安装包/RC003 上复核。
+- 证据：`artifacts/local-test/2026-11-28-typeless-tap/`（设置页截图、注入前后截图、转录结果截图）。探针输出未包含蓝牙地址、语音内容或用户路径；转录文字已从用户记事本撤销。
+
+## 2026-11-29 多工具冲突检测
+
+- 用户现场：Typeless 打开时选择豆包，豆包收不到语音键；要求像 Vokie 一样提醒。
+- 实现：`get_typeless_running` IPC 只读 `Typeless.exe` 进程名；连接页豆包/Vokie 面板显示冲突提示并可「重新检测」；向导用 `tool.conflict.typeless_running` 阻断豆包/Vokie，退出 Typeless 后重新检测恢复。
+- 自动化：`cargo test -p sayall-windows --lib typeless_process`（2）、`cargo test -p sayall-windows --lib`（695 passed / 23 ignored）、前端 788 passed / 10 skipped（含连接页与向导冲突用例）；`scripts/ci-preflight.ps1` 7/7 PASS。
+- **真机检测 passed**：本机 Typeless 正在运行时 `cargo test -p sayall-windows --lib typeless_process -- --ignored` 的 `detects_typeless_on_this_host` 通过；只读进程名，不含路径。
+- **真机 deferred**：Typeless 运行 + 豆包/Vokie 的实际语音键抢占，以及退出 Typeless 后提示恢复，需在安装包上复核。
+
+## 取证模板
+
+```
+日期：
+机型：RC001 / RC003
+构建：<安装包名 + SHA-256>
+Typeless 版本：
+Typeless 语音输入快捷键：Right Alt / 其他
+结果：T1..T13 passed / failed / deferred
+日志片段：typeless_tap session_start / start_tap / enqueue_preroll / drain / stop_tap
+备注：
+```

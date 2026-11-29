@@ -40,6 +40,7 @@ function makeContext(
       doubaoCaptureEnabled: false,
       vokieInstalled: false,
       vokieRunning: false,
+      typelessRunning: false,
       otherHotkeyChosen: false,
       ...patch.voiceTool,
     },
@@ -135,7 +136,22 @@ describe("onboarding gates", () => {
     ],
     [
       "voice_tool",
+      { voiceTool: { tool: "doubao", doubaoCaptureEnabled: true, typelessRunning: true } },
+      "tool.conflict.typeless_running",
+    ],
+    [
+      "voice_tool",
       { voiceTool: { tool: "doubao", doubaoCaptureEnabled: true, vokieRunning: true } },
+      "tool.conflict.vokie_running",
+    ],
+    [
+      "voice_tool",
+      { voiceTool: { tool: "vokie", vokieInstalled: true, vokieRunning: true, typelessRunning: true } },
+      "tool.conflict.typeless_running",
+    ],
+    [
+      "voice_tool",
+      { voiceTool: { tool: "typeless", vokieRunning: true } },
       "tool.conflict.vokie_running",
     ],
     [
@@ -161,6 +177,14 @@ describe("onboarding gates", () => {
     const gate = evaluateGate(step, makeContext(patch));
     expect(gate.ok).toBe(false);
     expect(gate.code).toBe(code);
+  });
+
+  it("does not treat Typeless itself as a conflict when it is the selected tool", () => {
+    const gate = evaluateGate(
+      "voice_tool",
+      makeContext({ voiceTool: { tool: "typeless", typelessRunning: true } }),
+    );
+    expect(gate).toEqual({ ok: true, code: null });
   });
 
   it("keeps every block code log-safe (lowercase token with dots/underscores only)", () => {
@@ -202,6 +226,12 @@ describe("onboarding gates", () => {
       evaluateGate(
         "voice_tool",
         makeContext({ voiceTool: { tool: "doubao", doubaoCaptureEnabled: true, vokieRunning: false } }),
+      ),
+    ).toEqual({ ok: true, code: null });
+    expect(
+      evaluateGate(
+        "voice_tool",
+        makeContext({ voiceTool: { tool: "typeless", vokieRunning: false } }),
       ),
     ).toEqual({ ok: true, code: null });
   });

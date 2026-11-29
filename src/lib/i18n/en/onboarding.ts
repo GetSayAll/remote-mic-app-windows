@@ -179,9 +179,14 @@ export default {
 
   // ---- Step 5: voice app ----
   "选择你要用的输入工具": "Choose your voice app",
-  "无线麦会替你按住它的语音键；选好后，下面显示这个工具还需要怎么设置。":
-    "SayAll holds the voice button for you. Once you choose an app, the steps below show what else it needs.",
+  "无线麦会替你按它的语音键；选好后，下面显示这个工具还需要怎么设置。":
+    "SayAll presses the voice button for you. Once you choose an app, the steps below show what else it needs.",
   "检测到 Vokie 正在运行": "Vokie is running",
+  "检测到 Typeless 正在运行": "Typeless is running",
+  "它和豆包 / Vokie 都用 Right Alt，当前选择收不到语音键。请先退出 Typeless，再点「重新检测」。":
+    "It and Doubao / Vokie both use Right Alt, so the selected tool cannot receive the voice button. Quit Typeless, then check again.",
+  "Typeless 正在运行，它和豆包/Vokie 都用 Right Alt；请先退出 Typeless，再继续。":
+    "Typeless is running. It and Doubao / Vokie both use Right Alt; quit Typeless before continuing.",
   "它会抢先响应右 Alt，豆包收不到语音键。请先退出 Vokie，再点「重新检测」。":
     "Vokie will capture Right Alt first, so Doubao will not receive the voice shortcut. Quit Vokie, then select Check Again.",
   "豆包输入法": "Doubao",
@@ -191,6 +196,13 @@ export default {
   "按住遥控器语音键 = 右 Alt": "Remote voice button = Right Alt",
   "按住遥控器语音键 = 左 Ctrl + 左 Win": "Remote voice button = Left Ctrl + Left Win",
   "按住遥控器语音键 = {hotkey}": "Remote voice button = {hotkey}",
+  "按一下遥控器语音键 = 两次右 Alt 点按": "Tap the remote's voice button = two Right Alt taps",
+  "Typeless 是按一下开始、再按一下结束；无线麦会替你按两次 Right Alt。":
+    "Typeless starts on one tap and stops on the next. SayAll sends two Right Alt taps for you.",
+  "检测到 Vokie 正在运行：它和 Typeless 都用 Right Alt，请先退出 Vokie。":
+    "Vokie is running. It and Typeless both use Right Alt, so quit Vokie first.",
+  "在 Typeless 设置里把“语音输入”改为 Right Alt，麦克风选 CABLE Output，并保持 Typeless 在后台运行。":
+    "In Typeless, change Voice Input to Right Alt, set the microphone to CABLE Output, and leave Typeless running in the background.",
   "本次设置": "This setup",
   "在豆包里把麦克风选为 CABLE Output；长按语音键保持右 Alt（出厂默认就是它）。":
     "In Doubao, set the microphone to CABLE Output. Keep the voice shortcut on Right Alt, which is the default.",
@@ -237,8 +249,8 @@ export default {
     "Launch requested. Once Vokie is running, select Check Again.",
   "无法启动 Vokie，请重试。": "Could not open Vokie. Try again.",
   "先选择一个输入工具，再继续。": "Choose a voice app to continue.",
-  "Vokie 正在运行，它会抢先响应右 Alt；退出 Vokie 或改选 Vokie，再继续。":
-    "Vokie is running and will capture Right Alt first. Quit Vokie or select Vokie here to continue.",
+  "Vokie 正在运行，它会抢先响应右 Alt；请先退出 Vokie，再继续。":
+    "Vokie is running and will capture Right Alt first. Quit Vokie, then continue.",
   "豆包需要开启「支持更多输入工具」：打开开关并按提示完成系统授权。":
     "Doubao requires More Input Tools. Turn it on and complete the Windows authorization prompt.",
   "没有检测到 Vokie；从官网安装后回来重新检测。":
@@ -248,8 +260,11 @@ export default {
 
   // ---- Step 6: voice test ----
   "按住遥控器语音键，试一句话": "Press and hold the remote's voice button and say a few words",
+  "按一下语音键开始，再按一下结束": "Tap the voice button to start, then tap again to finish",
   "点一下下面的输入框，按住遥控器上的语音键说一句话，然后松开。文字应该会出现在输入框里。":
     "Select the field below, press and hold the remote's voice button, say a few words, then release. The text should appear in the field.",
+  "点一下下面的输入框，按一下遥控器语音键开始说话，说完再按一下。文字应该会出现在输入框里。":
+    "Select the field below, tap the remote's voice button to start speaking, and tap it again when you finish. The text should appear in the field.",
   "开始之前，按你选的工具核对三件事": "Before you start, check three things for your voice app",
   "开始之前，按你选的工具核对两件事": "Before you start, check two things for your voice app",
   "输入法切到“{tool}”。": "Switch the input method to “{tool}”.",
@@ -264,8 +279,19 @@ export default {
   "正在收尾…": "Finishing up…",
   "正在等文字出现…": "Waiting for text…",
   "等待你按住遥控器语音键。": "Press and hold the remote's voice button.",
+  "等待你按一下遥控器语音键。": "Tap the remote's voice button.",
+  "没有检测到语音会话。按一下语音键开始，再按一下结束，再试一次。":
+    "No voice session was detected. Tap the voice button to start, tap again to finish, then try again.",
+  "再按一下后这次语音没有正常结束。稍等一下或断开重连遥控器，再试一次。":
+    "The voice session did not end after the second tap. Wait a moment or reconnect the remote, then try again.",
+  "输入框没有聚焦。先点一下输入框，再按一下遥控器语音键。":
+    "The input field is not focused. Select the field first, then tap the remote's voice button.",
+  "Typeless 没有写出文字。确认 Typeless 正在运行、麦克风选 CABLE Output，并把“语音输入”快捷键改为 Right Alt。":
+    "Typeless did not type any text. Make sure Typeless is running, its microphone is set to CABLE Output, and its Voice Input shortcut is changed to Right Alt.",
   "先点一下输入框，再按住遥控器语音键。":
     "Select the field first, then press and hold the remote's voice button.",
+  "先点一下输入框，再按一下遥控器语音键。":
+    "Select the field first, then tap the remote's voice button.",
   "成功：文字已经出现在输入框里，这一步通过了。":
     "Success: the text appeared in the field, so this step is complete.",
   "重新测试": "Test Again",
@@ -325,6 +351,7 @@ export default {
   "语音设备已就绪": "Audio device ready",
   "输入工具已就绪": "Voice app ready",
   "按住说话验证已通过": "Press-and-hold voice test passed",
+  "语音键验证已通过": "Voice button verified",
   "开始使用无线麦": "Start using SayAll",
   "有设置不再可用，回到对应步骤修复后再完成。":
     "A setting is no longer available. Return to the affected step, fix it, then finish.",

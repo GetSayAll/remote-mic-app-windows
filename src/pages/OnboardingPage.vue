@@ -15,6 +15,7 @@ import {
   getRc003BridgeSnapshot,
   getRc003TaskStatus,
   getRuntimeSnapshot,
+  getTypelessRunning,
   getVokieInstallation,
   getVoiceHoldHotkey,
   getVoiceInputTool,
@@ -460,6 +461,7 @@ const voiceCaptureHint = computed<string | null>(() => {
     : null;
 });
 const vokie = ref<VokieInstallation | null>(null);
+const typelessRunning = ref<boolean | null>(null);
 const vokieBusy = ref(false);
 const toolMessage = ref("");
 const hotkeyLabel = computed(() =>
@@ -501,6 +503,7 @@ const gateContext = computed<OnboardingContext>(() => {
       doubaoCaptureEnabled: rc003Status.value?.enabled === true,
       vokieInstalled: vokie.value?.installed === true,
       vokieRunning: vokie.value?.running === true,
+      typelessRunning: typelessRunning.value === true,
       otherHotkeyChosen: otherKeys.value !== null,
     },
     // 步骤⑤–⑦ 的上下文：①②④ 的真实验证在会话内由对应步骤置位。
@@ -570,7 +573,9 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "audio.not_selected": "选择带「推荐」标记的语音设备，再继续。",
   "audio.not_ready": "语音设备没准备好；重新选择或刷新设备列表后再试。",
   "tool.not_selected": "先选择一个输入工具，再继续。",
-  "tool.conflict.vokie_running": "Vokie 正在运行，它会抢先响应右 Alt；退出 Vokie 或改选 Vokie，再继续。",
+  "tool.conflict.vokie_running": "Vokie 正在运行，它会抢先响应右 Alt；请先退出 Vokie，再继续。",
+  "tool.conflict.typeless_running":
+    "Typeless 正在运行，它和豆包/Vokie 都用 Right Alt；请先退出 Typeless，再继续。",
   "tool.doubao.authorization_required":
     "豆包需要开启「支持更多输入工具」：打开开关并按提示完成系统授权。",
   "tool.vokie.not_installed": "没有检测到 Vokie；从官网安装后回来重新检测。",
@@ -1329,6 +1334,7 @@ function hotkeyForTool(tool: VoiceInputTool): KeyChord | null {
   switch (tool) {
     case "doubao":
     case "vokie":
+    case "typeless":
       return { keys: ["right_alt"] };
     case "wechat":
       return { keys: ["left_control", "left_windows"] };
@@ -1346,18 +1352,20 @@ async function prepareVoiceToolStep(): Promise<void> {
   // 该调用同时服务第⑤步与第⑥步（重启后直接落在第⑥步时补读配置），故按当前步骤记录。
   reportStepAction(step.value, "read_tool_state", "unknown");
   try {
-    const [tool, hotkey, other, rc003, vokieState] = await Promise.all([
+    const [tool, hotkey, other, rc003, vokieState, typelessState] = await Promise.all([
       getVoiceInputTool(),
       getVoiceHoldHotkey(),
       getOtherVoiceHotkey(),
       getRc003TaskStatus().catch(() => null),
       getVokieInstallation().catch(() => null),
+      getTypelessRunning().catch(() => null),
     ]);
     stagedTool.value = tool;
     currentHotkey.value = hotkey;
     otherKeys.value = other;
     rc003Status.value = rc003;
     vokie.value = vokieState;
+    typelessRunning.value = typelessState?.running ?? null;
     reportStepAction(step.value, "read_tool_state", "passed", {
       elapsedMs: actionElapsed(started),
     });
@@ -1386,6 +1394,7 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
     stagedTool.value = "other";
     toolMessage.value = t("先为「其他工具」选一个语音键。");
     void refreshVokieState();
+    void refreshTypelessState();
     return;
   }
   const hotkey = hotkeyForTool(tool);
@@ -1418,8 +1427,10 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
     });
     return;
   }
-  // 豆包/Vokie 同键（右 Alt）：选中即刷新 Vokie 运行状态，冲突要立刻可见。
-  if (tool === "doubao" || tool === "vokie") {
+  // 豆包/Vokie 用右 Alt；Typeless 的结束键也是右 Alt。选中即刷新 Vokie
+  // 运行状态，冲突要立刻可见。
+  if (tool === "doubao" || tool === "vokie" || tool === "typeless") {
+    // refreshVokieState 内部会一起刷新 Typeless。
     void refreshVokieState();
   }
 }
@@ -1557,6 +1568,8 @@ function closeCaptureDialog(): void {
 }
 
 async function refreshVokieState(): Promise<void> {
+  // Vokie「重新检测」同时刷新 Typeless，关闭 Typeless 后警告才能一起消失。
+  void refreshTypelessState();
   const started = performance.now();
   reportStepAction("voice_tool", "vokie_detect", "unknown");
   try {
@@ -1569,6 +1582,25 @@ async function refreshVokieState(): Promise<void> {
     logRawError("vokie_detect", error);
     toolMessage.value = t("读取 Vokie 状态失败，请重试。");
     reportStepAction("voice_tool", "vokie_detect", "failed", {
+      elapsedMs: actionElapsed(started),
+    });
+  }
+}
+
+/** Typeless 运行检测；失败保持 null（fail-open，不把检测失败当“未运行”）。 */
+async function refreshTypelessState(): Promise<void> {
+  const started = performance.now();
+  reportStepAction("voice_tool", "typeless_detect", "unknown");
+  try {
+    typelessRunning.value = (await getTypelessRunning()).running;
+    reportStepAction("voice_tool", "typeless_detect", "passed", {
+      detail: `running_${typelessRunning.value ? 1 : 0}`,
+      elapsedMs: actionElapsed(started),
+    });
+  } catch (error) {
+    typelessRunning.value = null;
+    logRawError("typeless_detect", error);
+    reportStepAction("voice_tool", "typeless_detect", "failed", {
       elapsedMs: actionElapsed(started),
     });
   }
@@ -1631,7 +1663,7 @@ async function setMappingSuspensionState(suspended: boolean): Promise<void> {
   }
 }
 
-/** 完成页重查关键运行条件：正式输入工具、Vokie 运行态、全按键开关、音频端点。 */
+/** 完成页重查关键运行条件：正式输入工具、Vokie/Typeless 运行态、全按键开关、音频端点。 */
 async function refreshCompleteState(): Promise<void> {
   const started = performance.now();
   reportStepAction("complete", "complete_refresh", "unknown");
@@ -1650,6 +1682,12 @@ async function refreshCompleteState(): Promise<void> {
   } catch {
     // 同上。
     trackFailure("vokie");
+  }
+  try {
+    typelessRunning.value = (await getTypelessRunning()).running;
+  } catch {
+    typelessRunning.value = null;
+    trackFailure("typeless");
   }
   try {
     rc003Status.value = await getRc003TaskStatus();
@@ -1680,7 +1718,7 @@ const completeChecks = computed(() => {
     { label: t("遥控器已连接，语音按键可用"), ok: remoteReady },
     { label: t("语音设备已就绪"), ok: evaluateGate("audio", gateContext.value).ok },
     { label: t("输入工具已就绪"), ok: evaluateGate("voice_tool", gateContext.value).ok },
-    { label: t("按住说话验证已通过"), ok: voiceVerified.value },
+    { label: t("语音键验证已通过"), ok: voiceVerified.value },
   ];
 });
 
@@ -1866,12 +1904,17 @@ const voiceToolLabel = computed(() => {
       return t("微信输入法");
     case "vokie":
       return "Vokie";
+    case "typeless":
+      return "Typeless";
     case "other":
       return t("其他工具");
     default:
       return t("你选的输入工具");
   }
 });
+
+/** Typeless 是点按触发：向导第⑥步的测试文案必须换成「按一下开始、再按一下结束」。 */
+const voiceToolTapMode = computed(() => stagedTool.value === "typeless");
 
 /**
  * 只有微信 / 豆包需要「先把输入法切到它」这一项（2026-10-13 现场要求）——
@@ -2304,7 +2347,12 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
     );
     // 先落基线文案（同步、不留空窗）；「支持更多输入工具」未生效时的专门解释再异步细化
     // （判据在**失败瞬间**现读，见 readCaptureHealthForVoiceFailure）。
-    voiceFailureMessage.value = voiceFailureText(code, "unknown", voiceAudioHealth);
+    voiceFailureMessage.value = voiceFailureText(
+      code,
+      "unknown",
+      voiceAudioHealth,
+      voiceToolTapMode.value,
+    );
     if (code === "voice.no_transcript") {
       // 陈旧保护用**会话世代**（voiceAttemptSerial）而不是对象引用：`voiceResult` 是
       // `ref`，Vue 会把赋进去的对象深包装成独立 proxy——"原对象 === proxy" 恒为 false
@@ -2320,6 +2368,7 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
             code,
             captureHealth,
             audioHealth,
+            voiceToolTapMode.value,
           );
           // 分流采用了哪一支要留痕（2026-10-14 / LOGGING.md 的"一次报障一次日志"：
           // 失败瞬间的 capture 值与几十秒后排查时的当前值可能不同，没有这行
@@ -2540,6 +2589,9 @@ async function retryVoiceTest(): Promise<void> {
             :capture-hint="captureHint"
             :capture-health-hint="voiceCaptureHint ?? ''"
             :conflict="stagedTool === 'doubao' && vokie?.running === true"
+            :typeless-running="
+              (stagedTool === 'doubao' || stagedTool === 'vokie') && typelessRunning === true
+            "
             :vokie="vokie"
             :vokie-busy="vokieBusy"
             :other-keys="otherKeys"
@@ -2549,6 +2601,7 @@ async function retryVoiceTest(): Promise<void> {
             @open-vokie-site="openVokieSite"
             @launch-vokie="launchVokieApp"
             @refresh-vokie="refreshVokieState"
+            @refresh-typeless="refreshTypelessState"
             @choose-other-keys="chooseOtherKeys"
           />
           <VoiceTestStep
@@ -2564,6 +2617,7 @@ async function retryVoiceTest(): Promise<void> {
             :show-ime-checklist="voiceToolNeedsIme"
             :ime-hint="imeHint"
             :capture-hint="voiceCaptureHint ?? ''"
+            :tap-mode="voiceToolTapMode"
             @input="onVoiceInput"
             @focus="onVoiceBoxFocus"
             @blur="onVoiceBoxBlur"

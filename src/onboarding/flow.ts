@@ -58,6 +58,7 @@ export type OnboardingBlockCode =
   | "audio.not_ready"
   | "tool.not_selected"
   | "tool.conflict.vokie_running"
+  | "tool.conflict.typeless_running"
   | "tool.doubao.authorization_required"
   | "tool.vokie.not_installed"
   | "tool.vokie.not_running"
@@ -135,6 +136,8 @@ export interface OnboardingContext {
     doubaoCaptureEnabled: boolean;
     vokieInstalled: boolean;
     vokieRunning: boolean;
+    /** Typeless 正在运行：它和豆包/Vokie 都用 Right Alt，必须先退出。 */
+    typelessRunning: boolean;
     /** 「其他工具」的按键已选定（含明确的「不按键」）。 */
     otherHotkeyChosen: boolean;
   };
@@ -227,7 +230,11 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
     return block("tool.not_selected");
   }
   if (tool === "doubao") {
-    // D4 已确认：同键冲突优先阻断（Vokie 会抢先响应右 Alt），再检查授权状态。
+    // 同键冲突优先阻断：Typeless / Vokie 都会先响应 Right Alt，豆包收不到
+    // 语音键；再检查授权状态。
+    if (voiceTool.typelessRunning) {
+      return block("tool.conflict.typeless_running");
+    }
     if (voiceTool.vokieRunning) {
       return block("tool.conflict.vokie_running");
     }
@@ -237,6 +244,9 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
     return pass();
   }
   if (tool === "vokie") {
+    if (voiceTool.typelessRunning) {
+      return block("tool.conflict.typeless_running");
+    }
     if (!voiceTool.vokieInstalled) {
       return block("tool.vokie.not_installed");
     }
@@ -247,6 +257,14 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
   }
   if (tool === "other") {
     return voiceTool.otherHotkeyChosen ? pass() : block("tool.hotkey_unset");
+  }
+  // Typeless：点按触发，不切输入法；两次都用 Right Alt（要求用户先把
+  // Typeless“语音输入”改为 Right Alt）。运行中的 Vokie 会抢占 Right Alt，
+  // 必须和豆包一样阻断。
+  if (tool === "typeless") {
+    return voiceTool.vokieRunning
+      ? block("tool.conflict.vokie_running")
+      : pass();
   }
   // 微信输入法：无额外前置（按住约半秒与联网属于工具自身行为说明）。
   return pass();

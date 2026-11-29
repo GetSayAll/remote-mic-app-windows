@@ -49,6 +49,9 @@ pub enum VoiceInputTool {
     Wechat,
     Doubao,
     Vokie,
+    /// Typeless：只支持「按一下开始、再按一下结束」，Windows 侧由两次
+    /// 右 Alt 点按驱动（对齐 Mac 的 Fn 点按；2026-11-28）。
+    Typeless,
     Other,
 }
 
@@ -203,6 +206,18 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typeless_tool_round_trips_with_snake_case() {
+        let settings = AppSettings {
+            voice_input_tool: Some(VoiceInputTool::Typeless),
+            ..AppSettings::default()
+        };
+        let encoded = serde_json::to_string(&settings).unwrap();
+        assert!(encoded.contains("\"voice_input_tool\":\"typeless\""));
+        let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.voice_input_tool, Some(VoiceInputTool::Typeless));
+    }
 
     #[test]
     fn clamps_gain_and_keeps_hold_as_only_voice_mode() {

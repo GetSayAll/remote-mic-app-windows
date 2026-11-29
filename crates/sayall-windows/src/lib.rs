@@ -155,6 +155,10 @@ pub mod transcript_capture;
 #[cfg(windows)]
 pub mod transcript_capture_windows;
 pub mod tray_icons;
+/// Typeless 运行检测（只读进程名；连接页/向导冲突提示）。
+pub mod typeless_process;
+/// Typeless「点按」语音会话状态机（跨平台纯逻辑，可离线单测）。
+pub mod typeless_tap;
 /// 当前账号能否完成「全按键支持」的提权授权（标准用户 → 不可用，2026-11-26）。
 pub mod user_account;
 #[cfg(windows)]
@@ -894,6 +898,22 @@ fn effective_enhanced_capture(enabled: bool, suspended: bool) -> bool {
     enabled && !suspended
 }
 
+/// 按当前工具决定报告层语音键合成目标。
+///
+/// Typeless 需要两次独立点按（开始与结束都用 Right Alt，用户先把 Typeless
+/// “语音输入”改为 Right Alt）；报告层单键合成只能表达“按住”，无法表达两次
+/// 点按，因此选中 Typeless 时必须关闭合成，改走 SendInput 两次点按。
+#[cfg(windows)]
+fn desired_voice_synth(
+    hotkey: Option<send_input::KeyChord>,
+    tool: Option<VoiceInputTool>,
+) -> Option<u16> {
+    if matches!(tool, Some(VoiceInputTool::Typeless)) {
+        return None;
+    }
+    hotkey.and_then(|chord| rc003_bridge::voice_synth_target(&chord))
+}
+
 /// 快捷键录入暂停的平台侧完整语义（可离线单测）。
 ///
 /// 与 [`apply_enhanced_capture_state`] 同一个理由：真实 `WindowsPlatform` 会写
@@ -911,6 +931,7 @@ pub(crate) fn apply_shortcut_capture_suspension(
     button_mapping: &ButtonMappingRuntime,
     rc003_bridge: &rc003_bridge::Rc003Bridge,
     voice_hold_hotkey: &Mutex<Option<send_input::KeyChord>>,
+    voice_input_tool: &Mutex<Option<VoiceInputTool>>,
 ) {
     SHORTCUT_CAPTURE_SUSPENDED.store(suspended, Ordering::Relaxed);
     if suspended {
@@ -928,8 +949,8 @@ pub(crate) fn apply_shortcut_capture_suspension(
     );
     if !suspended {
         let hotkey = (*lock(voice_hold_hotkey)).clone();
-        let synth_to = hotkey.and_then(|chord| rc003_bridge::voice_synth_target(&chord));
-        rc003_bridge.set_voice_synth(synth_to);
+        let tool = *lock(voice_input_tool);
+        rc003_bridge.set_voice_synth(desired_voice_synth(hotkey, tool));
     }
     crate::ble::gatt_note(format!(
         "shortcut_capture_suspend phase=requested terminal_result=pending suspended={suspended} enhanced_capture_enabled={enabled} effective={effective}"
@@ -1146,7 +1167,8 @@ impl WindowsPlatform {
             // 快捷键录入期间只暂停、不重配：录入结束后由 set_shortcut_capture_suspension(false)
             // 按当时的热键重新下发，避免用户改快捷键导致暂停被意外解除。
             if !SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed) {
-                let synth_to = hotkey.and_then(|chord| rc003_bridge::voice_synth_target(&chord));
+                let tool = *lock(&self.voice_input_tool);
+                let synth_to = desired_voice_synth(hotkey, tool);
                 self.rc003_bridge.set_voice_synth(synth_to);
             }
         }
@@ -1239,10 +1261,31 @@ impl WindowsPlatform {
     pub fn restore_voice_input_tool(&self, tool: Option<VoiceInputTool>) {
         ime::note_tool_select();
         Self::apply_restored_voice_tool(&self.voice_input_tool, &self.ime_align_pending, tool);
+        #[cfg(windows)]
+        self.refresh_voice_synth_for_tool(tool);
         crate::ble::gatt_note(format!(
             "ime_tool_select action=restored tool={}",
             ime::tool_label(tool)
         ));
+    }
+
+    /// 按当前工具重新下发报告层语音键合成目标。
+    ///
+    /// 除 Typeless 外，合成目标仍由「按住说话快捷键」决定（单一事实源）；
+    /// Typeless 需要两次独立点按，必须显式关闭报告层合成（`S -`）。
+    #[cfg(windows)]
+    fn refresh_voice_synth_for_tool(&self, tool: Option<VoiceInputTool>) {
+        if SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed) {
+            return;
+        }
+        let hotkey = lock(&self.voice_hold_hotkey).clone();
+        let target = desired_voice_synth(hotkey, tool);
+        self.rc003_bridge.set_voice_synth(target);
+        if matches!(tool, Some(VoiceInputTool::Typeless)) {
+            crate::ble::gatt_note(
+                "typeless_tap action=synth_disable trigger=tool_select result=passed".to_owned(),
+            );
+        }
     }
 
     /// 恢复工具时的状态写入：只写目标并清掉待对齐布防，不调用任何 TSF API。
@@ -1278,6 +1321,10 @@ impl WindowsPlatform {
         // 切换覆盖新选择（Issue #367 的 readback/迟到激活后续）。
         ime::invalidate_activation_generation();
         *lock(&self.voice_input_tool) = tool;
+        // Typeless 的两次点按不能与报告层「按住右 Alt」合成叠加；其余工具
+        // 恢复按当前热键下发（用户可能刚从 Typeless 切回来）。
+        #[cfg(windows)]
+        self.refresh_voice_synth_for_tool(tool);
         let Some(tool) = tool else {
             *lock(&self.ime_align_pending) = None;
             return;
@@ -1599,6 +1646,7 @@ impl WindowsPlatform {
             &self.button_mapping,
             &self.rc003_bridge,
             &self.voice_hold_hotkey,
+            &self.voice_input_tool,
         );
         #[cfg(not(windows))]
         {
@@ -2620,6 +2668,7 @@ mod tests {
         let hotkey = Mutex::new(Some(send_input::KeyChord {
             keys: vec![send_input::KeyCode::RightAlt],
         }));
+        let tool = Mutex::new(None);
 
         // 先建立「全按键支持已开启 + 语音合成已配置」的真实状态。
         apply_enhanced_capture_state(&enabled, &engine, &bridge, true);
@@ -2631,7 +2680,7 @@ mod tests {
         );
         assert_eq!(bridge.voice_synth_usage_for_test(), Some(0x00E6));
 
-        apply_shortcut_capture_suspension(true, &enabled, &engine, &bridge, &hotkey);
+        apply_shortcut_capture_suspension(true, &enabled, &engine, &bridge, &hotkey, &tool);
         assert!(
             bridge.snapshot().target_usages.is_empty(),
             "暂停必须清空真实桥接目标"
@@ -2642,7 +2691,7 @@ mod tests {
             "暂停必须关闭语音键报告层合成"
         );
 
-        apply_shortcut_capture_suspension(false, &enabled, &engine, &bridge, &hotkey);
+        apply_shortcut_capture_suspension(false, &enabled, &engine, &bridge, &hotkey, &tool);
         assert_eq!(
             bridge.snapshot().target_usages,
             vec![0x004A, 0x0080, 0x0081, 0x00F1],
@@ -2652,6 +2701,24 @@ mod tests {
             bridge.voice_synth_usage_for_test(),
             Some(0x00E6),
             "恢复必须按当前按住说话快捷键重配合成"
+        );
+
+        // Typeless 必须关闭报告层合成：否则按住语音键只会在报告层产生一次
+        // Right Alt 按下/抬起，Typeless 只会开始录音，不会结束。
+        *lock(&tool) = Some(VoiceInputTool::Typeless);
+        apply_shortcut_capture_suspension(false, &enabled, &engine, &bridge, &hotkey, &tool);
+        assert_eq!(
+            bridge.voice_synth_usage_for_test(),
+            None,
+            "Typeless 选中时报告层合成为关闭"
+        );
+
+        *lock(&tool) = Some(VoiceInputTool::Doubao);
+        apply_shortcut_capture_suspension(false, &enabled, &engine, &bridge, &hotkey, &tool);
+        assert_eq!(
+            bridge.voice_synth_usage_for_test(),
+            Some(0x00E6),
+            "切回豆包后应恢复报告层合成"
         );
 
         drop(bridge);
@@ -2701,7 +2768,7 @@ mod tests {
             .expect("suspension helper must end before the platform impl");
         let block = &source[helper_start..helper_end];
         assert!(block.contains("set_voice_synth(None)"));
-        assert!(block.contains("voice_synth_target"));
+        assert!(block.contains("desired_voice_synth"));
 
         let method_start = source
             .find("pub fn set_shortcut_capture_suspension")
@@ -2725,6 +2792,27 @@ mod tests {
         assert!(
             source[hotkey_start..hotkey_end].contains("SHORTCUT_CAPTURE_SUSPENDED"),
             "changing the hotkey during capture must not re-enable the synth"
+        );
+    }
+
+    #[test]
+    fn typeless_disables_report_layer_voice_synthesis() {
+        let right_alt = Some(send_input::KeyChord {
+            keys: vec![send_input::KeyCode::RightAlt],
+        });
+        assert_eq!(
+            desired_voice_synth(right_alt.clone(), Some(VoiceInputTool::Doubao)),
+            Some(0x00E6)
+        );
+        assert_eq!(
+            desired_voice_synth(right_alt.clone(), Some(VoiceInputTool::Typeless)),
+            None,
+            "Typeless 的双点按不能与报告层按住合成叠加"
+        );
+        assert_eq!(
+            desired_voice_synth(right_alt, None),
+            Some(0x00E6),
+            "未选工具时保持旧行为"
         );
     }
 
