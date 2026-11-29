@@ -1,7 +1,7 @@
 # Typeless 点按触发验收（Windows / RC001 / RC003）
 
 - 关联：`TODO.md`「支持 Typeless」、`crates/sayall-windows/src/typeless_tap.rs`
-- 状态：自动化已覆盖；本机 Typeless **v2.13.0** 已安装，用户已把“语音输入”改为 **Right Alt**；本地测试包已生成（未安装，`artifacts/local-test/2026-11-28-typeless-tap/无线麦 SayAll_1.9.12_x64-setup.exe`，SHA-256 `b2a3bdffb4f92f4103d338757624254a58d51caea5475cac48268edfa5c1f985`）；完整无线麦 → CABLE Output → RC001/RC003 真机矩阵 **deferred**
+- 状态：自动化已覆盖；本机 Typeless **v2.13.0** 已安装，用户已把“语音输入”改为 **Right Alt**；2026-11-29 本地测试包已生成（未安装，`artifacts/local-test/2026-11-29-voice-tool-priority/无线麦 SayAll_1.9.12_x64-setup.exe`，`source_commit=7e1e232`，SHA-256 `b146e3cad1bc5ebab6054295b17cc0cf87074b8c151cc90b8b0cfc69b604dc02`，本机测试密钥**不可发布**）；完整无线麦 → CABLE Output → RC001/RC003 真机矩阵 **deferred**
 - 设计边界：只使用公开 `SendInput`；不读取/修改 Typeless 私有配置、数据库、内存或协议；不依赖管理员权限、驱动或进程注入。
 
 ## 产品行为
@@ -49,24 +49,30 @@ Typeless Windows v2.13.0 的“语音输入”默认是 **Left Alt + Z**，结�
 | T11 | 与全按键支持共存 | 开启「全按键支持」后选择 Typeless | 日志 `typeless_tap action=synth_disable trigger=tool_select`；按住语音键不会被报告层改写成一次长按 |
 | T12 | 切回其他工具 | Typeless → 豆包 → Typeless | 豆包路径报告层合成恢复；切回 Typeless 后再次关闭；两边的语音键都正常 |
 | T13 | 日志完整性 | 完整一次会话 | `voice_attempt ... path=tap`、`typeless_tap` 各阶段齐全；日志不含设备地址、语音内容或用户路径 |
-| T14 | Typeless 与豆包冲突 | Typeless 运行时，在连接页选豆包 | 豆包面板显示“Typeless 正在运行…请先退出 Typeless”，提供「重新检测」；退出 Typeless 后重新检测，提示消失 |
-| T15 | Typeless 与 Vokie 冲突 | Typeless 运行时，在连接页选 Vokie / 向导选豆包或 Vokie | 面板显示冲突提醒；向导继续按钮被 `tool.conflict.typeless_running` 阻断，退出 Typeless 并重新检测后恢复 |
+| T14 | Typeless 与豆包冲突 | Typeless 运行时，在连接页 / 向导选豆包 | 豆包面板与向导显示“Typeless 正在运行…请先退出 Typeless”，提供「重新检测」；退出 Typeless 后重新检测，提示消失，向导恢复 |
+| T15 | Vokie 优先级最高 | Typeless 运行时，在连接页 / 向导选 Vokie | **不出现**要求退出 Typeless 的提示；Vokie 已安装且运行时向导直接放行 |
+| T16 | Typeless 未运行 | 退出 Typeless，在连接页 / 向导选 Typeless | 显示“Typeless 没有运行”，提供「打开 Typeless」与「重新检测」；启动后连接页自动复查，向导重新检测后放行 |
+| T17 | Typeless 未安装 | 未安装 Typeless 的机器选择 Typeless | 显示“没有检测到 Typeless”，提供「打开官网 typeless.com」与「重新检测」；安装后重新检测恢复 |
+| T18 | Typeless 与 Vokie 冲突 | Typeless 运行时，在连接页 / 向导选 Typeless 且 Vokie 也在运行 | 提示 Vokie 优先级最高、Typeless 收不到 Right Alt；提供「重新检测」，退出 Vokie 后提示消失 |
 
 RC001、RC003 分别记录，不能互相替代。冷态首用、连续会话、快速连按、断连和睡眠恢复属于必测矩阵。
 
 ## 自动化基线
 
-- `cargo test -p sayall-windows --lib typeless`：15 项状态机、点按键位、报告层关闭与手机遥控 fail-fast 用例。
-- `pnpm test`：连接页 / 向导中的 Typeless 选择、文案与清单。
+- `cargo test -p sayall-windows --lib`：700 passed / 25 ignored（含 `typeless_process` 安装检测、点按状态机、报告层关闭与手机遥控 fail-fast）。
+- `cargo test -p sayall-windows-app --lib`：237 passed / 2 ignored（IPC 命令接线可编译）。
+- `pnpm test`：803 passed / 10 skipped（连接页 / 向导的 Typeless 安装、启动、冲突与重新检测）。
 - `pnpm build`：`vue-tsc --noEmit` + `vite build`。
 - `cargo check -p sayall-windows-app --features runtime-simulation`。
+- 本机真机探针 passed（2026-11-29）：`typeless_process -- --ignored` 的安装检测与启动入口解析均命中（只打印布尔值，不落路径）。
 
 ## 已知边界（保持 deferred）
 
 - **Typeless 设置必须改**：默认“语音输入”是 Left Alt + Z；本产品固定发两次 Right Alt。用户若保留默认值，第一次 Right Alt 不会开始录音，只会停止/打开菜单栏。
 - **菜单栏副作用**：裸 Right Alt 可能打开目标应用的菜单栏（记事本实测“文件”高亮）；当前未注入 F15/F24 清理键，需在完整验收中观察是否影响上屏与焦点。
-- **运行检测**：连接页/向导通过 `get_typeless_running` 只读 `Typeless.exe` 进程名；Typeless 打开即算运行，会与豆包/Vokie 的 Right Alt 冲突。检测失败按“未检测到”fail-open，不误阻断；重新检测按钮可恢复。
-- **安装检测**：未实现 Typeless 安装位置检测；只给出「保持 Typeless 在后台运行」的说明。
+- **运行检测**：连接页/向导通过 `get_typeless_installation`（内部只读 `Typeless.exe` 进程名）判断运行状态。Typeless 打开即算运行；它只与豆包冲突，不影响 Vokie（Vokie 优先级最高）。检测失败保持未知，不把失败写成“在运行”。
+- **安装检测**：只读卸载表 `DisplayName` / 开始菜单 / `App Paths\Typeless.exe`，先命中先返回；不读取安装路径进日志。未安装时给官网入口，已安装未运行给「打开 Typeless」与「重新检测」。
+- **启动入口**：依次尝试卸载表 `DisplayIcon` 与开始菜单快捷方式；只启动，不修改 Typeless 配置，路径不写日志。
 - **自定义 Typeless 快捷键**：当前固定注入 Right Alt；如果用户在 Typeless 改成其他键，需要在后续版本支持录入。
 - **音频路由**：依赖用户在 Typeless 中选择 CABLE Output；无法通过公开 API 替用户修改 Typeless 的私有配置。
 - **手机遥控**：手机遥控路径（`phone_voice`）暂不支持 Typeless 点按，按下会明确返回「手机遥控暂不支持 Typeless 的点按触发」，不会静默开着一个持续录音的会话；后续如支持，需要补 pre-roll 与排空后再点按。

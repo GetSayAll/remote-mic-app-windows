@@ -25,6 +25,7 @@ import {
   openLogDirectory,
   openOfficialWebsite,
   openRecommendationsWebsite,
+  openTypelessHomepage,
   openVbCableDownloadPage,
   registerCommonPhraseAvailability,
   registerPresetAppNames,
@@ -41,6 +42,7 @@ import {
   retryRecommendationsPage,
   goBackRecommendationsPage,
   takeUpdateCompletedVersion,
+  TYPELESS_HOMEPAGE_URL,
   VB_CABLE_DOWNLOAD_URL,
   type AudioPhase,
   type ButtonAction,
@@ -467,6 +469,16 @@ describe("设置页外部入口（官网 / GitHub）", () => {
 
     expect(vi.mocked(openUrl)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(openUrl)).toHaveBeenCalledWith(BUTTON_PROFILES_MARKET_URL);
+  });
+
+  it("Typeless 官网交给 opener，地址与 capability 白名单逐字一致", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    vi.mocked(openUrl).mockResolvedValue(undefined);
+
+    await openTypelessHomepage();
+
+    expect(TYPELESS_HOMEPAGE_URL).toBe("https://www.typeless.com/");
+    expect(vi.mocked(openUrl)).toHaveBeenCalledWith(TYPELESS_HOMEPAGE_URL);
   });
 });
 

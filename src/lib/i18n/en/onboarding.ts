@@ -183,10 +183,10 @@ export default {
     "SayAll presses the voice button for you. Once you choose an app, the steps below show what else it needs.",
   "检测到 Vokie 正在运行": "Vokie is running",
   "检测到 Typeless 正在运行": "Typeless is running",
-  "它和豆包 / Vokie 都用 Right Alt，当前选择收不到语音键。请先退出 Typeless，再点「重新检测」。":
-    "It and Doubao / Vokie both use Right Alt, so the selected tool cannot receive the voice button. Quit Typeless, then check again.",
-  "Typeless 正在运行，它和豆包/Vokie 都用 Right Alt；请先退出 Typeless，再继续。":
-    "Typeless is running. It and Doubao / Vokie both use Right Alt; quit Typeless before continuing.",
+  "它和豆包都用 Right Alt，豆包收不到语音键。请先退出 Typeless，再点「重新检测」。":
+    "It and Doubao both use Right Alt, so Doubao cannot receive the voice button. Quit Typeless, then check again.",
+  "Typeless 正在运行，它和豆包都用 Right Alt；请先退出 Typeless，再继续。":
+    "Typeless is running. It and Doubao both use Right Alt; quit Typeless before continuing.",
   "它会抢先响应右 Alt，豆包收不到语音键。请先退出 Vokie，再点「重新检测」。":
     "Vokie will capture Right Alt first, so Doubao will not receive the voice shortcut. Quit Vokie, then select Check Again.",
   "豆包输入法": "Doubao",
@@ -199,8 +199,21 @@ export default {
   "按一下遥控器语音键 = 两次右 Alt 点按": "Tap the remote's voice button = two Right Alt taps",
   "Typeless 是按一下开始、再按一下结束；无线麦会替你按两次 Right Alt。":
     "Typeless starts on one tap and stops on the next. SayAll sends two Right Alt taps for you.",
-  "检测到 Vokie 正在运行：它和 Typeless 都用 Right Alt，请先退出 Vokie。":
-    "Vokie is running. It and Typeless both use Right Alt, so quit Vokie first.",
+  "检测到 Vokie 正在运行：Vokie 的优先级最高，它会抢先响应 Right Alt，Typeless 收不到语音键。请先退出 Vokie。":
+    "Vokie is running. Vokie has the highest priority and captures Right Alt first, so Typeless cannot receive the voice button. Quit Vokie first.",
+  "Typeless 正在运行，这一项可以继续了。": "Typeless is running. You can continue.",
+  "Typeless 已安装但没有运行：先启动它，再回来「重新检测」。":
+    "Typeless is installed but not running. Open it, then come back and select Check Again.",
+  "打开 Typeless": "Open Typeless",
+  "没有检测到 Typeless。先安装，再回来「重新检测」。":
+    "Typeless was not found. Install it, then come back and select Check Again.",
+  "打开官网 typeless.com": "Open typeless.com",
+  "读取 Typeless 状态失败，请重试。": "Could not check Typeless. Try again.",
+  "已打开 Typeless 官网；安装后回来点「重新检测」。":
+    "The Typeless website is open. Install it, come back, and select Check Again.",
+  "无法打开 Typeless 官网，请重试。": "Could not open the Typeless website. Try again.",
+  "无法启动 Typeless，请重试。": "Could not open Typeless. Try again.",
+  "Typeless 已运行": "Typeless is running",
   "在 Typeless 设置里把“语音输入”改为 Right Alt，麦克风选 CABLE Output，并保持 Typeless 在后台运行。":
     "In Typeless, change Voice Input to Right Alt, set the microphone to CABLE Output, and leave Typeless running in the background.",
   "本次设置": "This setup",
@@ -246,7 +259,7 @@ export default {
     "The Vokie website is open. Install it, come back, and select Check Again.",
   "无法打开 Vokie 官网，请重试。": "Could not open the Vokie website. Try again.",
   "已发出启动请求；启动后点「重新检测」。":
-    "Launch requested. Once Vokie is running, select Check Again.",
+    "Launch requested. Once it is running, select Check Again.",
   "无法启动 Vokie，请重试。": "Could not open Vokie. Try again.",
   "先选择一个输入工具，再继续。": "Choose a voice app to continue.",
   "Vokie 正在运行，它会抢先响应右 Alt；请先退出 Vokie，再继续。":
@@ -256,6 +269,9 @@ export default {
   "没有检测到 Vokie；从官网安装后回来重新检测。":
     "Vokie was not found. Install it from the official website, then check again.",
   "Vokie 没有运行；打开它再重新检测。": "Vokie is not running. Open it, then check again.",
+  "没有检测到 Typeless；从官网安装后回来重新检测。":
+    "Typeless was not found. Install it from the official website, then check again.",
+  "Typeless 没有运行；打开它再重新检测。": "Typeless is not running. Open it, then check again.",
   "为「其他工具」选择语音键，再继续。": "Choose a voice trigger key for Other App to continue.",
 
   // ---- Step 6: voice test ----

@@ -93,6 +93,24 @@ export default {
   "打开 Vokie": "Open Vokie",
   "检测中…": "Checking…",
 
+  // Typeless 面板（2026-11-29：Vokie 优先级最高；豆包与 Typeless 冲突）
+  "检测到 Vokie 正在运行：Vokie 的优先级最高，它会抢先响应 Right Alt，Typeless 收不到语音键。要用 Typeless，请先退出 Vokie。":
+    "Vokie is running. Vokie has the highest priority and captures Right Alt first, so Typeless cannot receive the voice button. Quit Vokie before using Typeless.",
+  "没有检测到 Typeless。先安装，再回来设置。":
+    "Typeless was not found. Install it, then come back to set it up.",
+  "打开官网 typeless.com": "Open typeless.com",
+  "Typeless 没有运行：按一下遥控器语音键不会唤起它。打开 Typeless 后再试。":
+    "Typeless is not running: tapping the remote's voice button will not open it. Open Typeless and try again.",
+  "打开 Typeless": "Open Typeless",
+  "Typeless 已在运行。": "Typeless is running.",
+  "已打开 Typeless 官网；安装后点“重新检测”。":
+    "Opened the Typeless website. After installing, click “Check again”.",
+  "已打开 Typeless；正在等待它启动…": "Opened Typeless. Waiting for it to start…",
+  "还没检测到 Typeless 在运行；如果它已经打开，点“重新检测”。":
+    "Typeless is not running yet. If you have already opened it, click “Check again”.",
+  "Vokie 的优先级最高：它运行时，即使 Typeless 也开着，右 Alt 仍由 Vokie 响应；用 Typeless 时请先退出 Vokie。豆包和 Typeless / Vokie 都会抢同一个 Right Alt，用豆包时这两者都要退出。":
+    "Vokie has the highest priority: while it runs, even if Typeless is also open, Right Alt still goes to Vokie; quit Vokie before using Typeless. Doubao competes with Typeless and Vokie for the same Right Alt, so quit both before using Doubao.",
+
   // 遥控器连接
   "最近一次语音可能不完整": "The last voice session may have been incomplete",
   "可以换一个 USB 接口再试": "Try another USB port",

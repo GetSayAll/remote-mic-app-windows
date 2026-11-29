@@ -106,7 +106,7 @@ SayAll 会记住用户选择的遥控器和语音设备，之后启动、临时�
 
 连接页的 Vokie 面板会报告状态：没有安装时选择“打开官网 vokie.com”安装；已安装但没运行时选择“打开 Vokie”一键启动（启动后点“重新检测”确认在运行）。
 
-注意：Vokie 和豆包输入法用的是同一个快捷键（右 Alt），同一时间只会有一个响应；两个同时开着时 Vokie 会抢先——要用豆包，请先退出 Vokie（连接页在检测到 Vokie 正在运行时会给出这条提示）。
+注意：Vokie、豆包输入法和 Typeless 都用同一个快捷键（右 Alt），同一时间只会有一个响应；Vokie 优先级最高——要用豆包，请先退出 Vokie 和 Typeless；要用 Typeless，请先退出 Vokie；Vokie 自己运行时不受 Typeless 影响（连接页和向导会在对应位置给出提示，并提供「重新检测」）。
 
 完成标准：按住遥控器语音键时 Vokie 开始收音并出现结果，松开后结束；当前输入框出现整理后的文字。
 
@@ -116,7 +116,7 @@ SayAll 会记住用户选择的遥控器和语音设备，之后启动、临时�
 2. 按第 ③ 步准备：Typeless 设置里把“语音输入”快捷键**改为 Right Alt**（默认是 Left Alt + Z），麦克风选 `CABLE Output`，并让 Typeless 保持运行。
 3. 在要写字的地方按一下遥控器语音键开始说话，说完再按一下结束。无线麦会替你发两次 Right Alt 点按；不需要按住。
 
-注意：Vokie 与 Typeless 都用 Right Alt；Typeless 运行时选择豆包或 Vokie，连接页和向导都会提示先退出 Typeless（检测到 `Typeless.exe` 在运行即视为冲突）。当前版本不自动检测 Typeless 是否安装，也不支持修改 Typeless 的自定义触发键（固定 Right Alt）。
+注意：Typeless 与豆包都用 Right Alt；Typeless 运行时选择豆包，连接页和向导都会提示先退出 Typeless（检测到 `Typeless.exe` 在运行即视为冲突）。Vokie 的优先级最高：Vokie 运行时 Typeless 仍可用，选择 Vokie 不会提示退出 Typeless。选择 Typeless 时会检测安装与运行状态：未安装给官网 `typeless.com` 入口，已安装但没运行给「打开 Typeless」，都提供「重新检测」。当前版本不支持修改 Typeless 的自定义触发键（固定 Right Alt）。
 
 完成标准：第一次按下后出现 Typeless 语音栏/提示音，说完再按一下后停止，当前输入框出现整理后的文字；开头和结尾的字都要完整。
 

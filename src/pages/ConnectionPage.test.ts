@@ -148,8 +148,11 @@ const mocks = vi.hoisted(() => ({
   restoreVoiceInputTool: vi.fn(),
   getVokieInstallation: vi.fn(),
   getTypelessRunning: vi.fn(),
+  getTypelessInstallation: vi.fn(),
   openVokieHomepage: vi.fn(),
   launchVokie: vi.fn(),
+  openTypelessHomepage: vi.fn(),
+  launchTypeless: vi.fn(),
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
   startShortcutCapture: vi.fn(),
@@ -180,8 +183,11 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     restoreVoiceInputTool: mocks.restoreVoiceInputTool,
     getVokieInstallation: mocks.getVokieInstallation,
     getTypelessRunning: mocks.getTypelessRunning,
+    getTypelessInstallation: mocks.getTypelessInstallation,
     openVokieHomepage: mocks.openVokieHomepage,
     launchVokie: mocks.launchVokie,
+    openTypelessHomepage: mocks.openTypelessHomepage,
+    launchTypeless: mocks.launchTypeless,
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
     startShortcutCapture: mocks.startShortcutCapture,
@@ -196,8 +202,11 @@ vi.mock("../lib/bridge", async (importOriginal) => {
 });
 
 beforeEach(() => {
-  // Typeless 运行检测默认 false；冲突用例在各自 beforeEach 里覆盖。
+  // Typeless 默认已安装但没运行：选择它时会出现启动提示；冲突用例自行覆盖。
   mocks.getTypelessRunning.mockResolvedValue({ running: false });
+  mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
+  mocks.openTypelessHomepage.mockResolvedValue(undefined);
+  mocks.launchTypeless.mockResolvedValue(undefined);
 });
 
 describe("VB-CABLE first-launch guidance", () => {
@@ -537,7 +546,7 @@ describe("VB-CABLE first-launch guidance", () => {
       "Typeless 是按一下开始、再按一下结束；无线麦会替你按两次 Right Alt。",
     );
     expect(wrapper.text()).toContain("检测到 Vokie 正在运行");
-    expect(wrapper.text()).toContain("它和 Typeless 都用 Right Alt");
+    expect(wrapper.text()).toContain("Vokie 的优先级最高");
     expect(wrapper.findAll(".checklist li").map((item) => item.text())).toEqual([
       "1Typeless 麦克风选 CABLE Output",
       "2Typeless 的“语音输入”快捷键改为 Right Alt",
@@ -548,8 +557,97 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("Typeless 正在运行时，选择豆包或 Vokie 都给出先退出 Typeless 的提醒", async () => {
-    mocks.getTypelessRunning.mockResolvedValue({ running: true });
+  it("Typeless 已安装但没运行：提示打开 Typeless，并自动复查启动结果", async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = mount(ConnectionPage, { props: { runtime } });
+      await flushPromises();
+
+      await wrapper
+        .findAll(".tool-card")
+        .find((card) => card.text().includes("Typeless"))!
+        .trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain("Typeless 没有运行");
+
+      await wrapper
+        .findAll("button")
+        .find((button) => button.text().includes("打开 Typeless"))!
+        .trigger("click");
+      await flushPromises();
+      expect(mocks.launchTypeless).toHaveBeenCalledTimes(1);
+      expect(wrapper.text()).toContain("正在等待它启动");
+
+      mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+      await vi.advanceTimersByTimeAsync(1500);
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("Typeless 没有运行");
+      expect(wrapper.text()).toContain("Typeless 已在运行");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("未安装 Typeless：显示官网入口与重新检测，点官网按钮调用 openTypelessHomepage", async () => {
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: false, running: false });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    await wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Typeless"))!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("没有检测到 Typeless");
+
+    const panel = wrapper.find(".setup-col:nth-child(2)");
+    await panel
+      .findAll("button")
+      .find((button) => button.text().includes("打开官网"))!
+      .trigger("click");
+    await flushPromises();
+    expect(mocks.openTypelessHomepage).toHaveBeenCalledOnce();
+
+    // 装好之后点“重新检测”：提示消失。
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    await panel
+      .findAll("button")
+      .find((button) => button.text().includes("重新检测"))!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("没有检测到 Typeless");
+    expect(wrapper.text()).toContain("Typeless 已在运行");
+    wrapper.unmount();
+  });
+
+  it("选 Typeless 且 Vokie 正在运行：说明 Vokie 优先，并可重新检测", async () => {
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    await wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Typeless"))!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("Vokie 的优先级最高");
+    expect(wrapper.text()).toContain("要用 Typeless，请先退出 Vokie");
+
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    const panel = wrapper.find(".setup-col:nth-child(2)");
+    await panel
+      .findAll("button")
+      .find((button) => button.text().includes("重新检测"))!
+      .trigger("click");
+    await flushPromises();
+    expect(panel.text()).not.toContain("Vokie 的优先级最高");
+    expect(panel.text()).toContain("Typeless 已在运行");
+    wrapper.unmount();
+  });
+
+  it("Typeless 正在运行时，只有豆包提示退出 Typeless；Vokie 不受影响", async () => {
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
@@ -567,9 +665,9 @@ describe("VB-CABLE first-launch guidance", () => {
       .find((card) => card.text().includes("Vokie"))!
       .trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain(
-      "检测到 Typeless 正在运行：它和 Vokie 都用 Right Alt，Vokie 收不到语音键。要用 Vokie，请先退出 Typeless。",
-    );
+    // Vokie 优先级最高：Typeless 同时运行不影响 Vokie，不能提示关闭 Typeless。
+    expect(wrapper.text()).not.toContain("它和 Vokie 都用 Right Alt");
+    expect(wrapper.text()).not.toContain("要用 Vokie，请先退出 Typeless");
     wrapper.unmount();
   });
 
@@ -746,6 +844,17 @@ describe("VB-CABLE first-launch guidance", () => {
 
     expect(selectedToolCard(wrapper)).toBe("豆包输入法");
     expect(wrapper.text()).toContain("检测到 Vokie 正在运行");
+    expect(wrapper.text()).toContain("请先退出 Vokie");
+
+    // Vokie 警告也要有「重新检测」：退出 Vokie 后提示消失。
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
+    const panel = wrapper.find(".setup-col:nth-child(2)");
+    await panel
+      .findAll("button")
+      .find((button) => button.text().includes("重新检测"))!
+      .trigger("click");
+    await flushPromises();
+    expect(panel.text()).not.toContain("检测到 Vokie 正在运行");
     wrapper.unmount();
   });
 
