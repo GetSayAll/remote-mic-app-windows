@@ -1,7 +1,7 @@
 # Typeless 点按触发验收（Windows / RC001 / RC003）
 
 - 关联：`TODO.md`「支持 Typeless」、`crates/sayall-windows/src/typeless_tap.rs`
-- 状态：自动化已覆盖；本机 Typeless **v2.13.0** 已安装，用户已把“语音输入”改为 **Right Alt**；本地测试包已生成（未安装，`artifacts/local-test/2026-11-28-typeless-tap/无线麦 SayAll_1.9.12_x64-setup.exe`，SHA-256 `b2a3bdffb4f92f4103d338757624254a58d51caea5475cac48268edfa5c1f985`）；完整无线麦 → CABLE Output → RC001/RC003 真机矩阵 **deferred**
+- 状态：自动化已覆盖；本机 Typeless **v2.13.0** 已安装，用户已把“语音输入”改为 **Right Alt**；2026-11-29 本地测试包已生成（未安装，`artifacts/local-test/2026-11-29-voice-tool-priority/无线麦 SayAll_1.9.12_x64-setup.exe`，`source_commit=7e1e232`，SHA-256 `b146e3cad1bc5ebab6054295b17cc0cf87074b8c151cc90b8b0cfc69b604dc02`，本机测试密钥**不可发布**）；完整无线麦 → CABLE Output → RC001/RC003 真机矩阵 **deferred**
 - 设计边界：只使用公开 `SendInput`；不读取/修改 Typeless 私有配置、数据库、内存或协议；不依赖管理员权限、驱动或进程注入。
 
 ## 产品行为
