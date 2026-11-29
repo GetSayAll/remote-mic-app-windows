@@ -69,6 +69,9 @@ pub struct WebRemoteSnapshot {
     pub device_name: Option<String>,
     /// 小程序码 data URL；不含 join token。
     pub mini_program_code: Option<String>,
+    /// 失败时由私有宿主带出的稳定错误码；成功时省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -108,6 +111,7 @@ impl PhoneRemoteSnapshot {
                 expires_at: None,
                 device_name: None,
                 mini_program_code: None,
+                failure_code: None,
             },
             trusted_device_count: 0,
             approval: None,

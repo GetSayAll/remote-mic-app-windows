@@ -5,10 +5,14 @@ import type {
   AudioSnapshot,
   CaptureSupport,
   ConnectionSnapshot,
+  PhoneRemoteSnapshot,
   Rc003BridgeSnapshot,
   RuntimeSnapshot,
 } from "../lib/bridge";
-import { VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
+import {
+  MOBILE_REMOTE_ENTRY_ENABLED,
+  VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED,
+} from "../lib/feature-flags";
 import { effectiveLanguage } from "../lib/language-state";
 import ConnectionPage from "./ConnectionPage.vue";
 
@@ -241,6 +245,31 @@ describe("VB-CABLE first-launch guidance", () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("keeps the mobile remote entry disabled before 2.0", async () => {
+    const phoneRemote: PhoneRemoteSnapshot = {
+      availability: "available",
+      membership: "active",
+      ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
+      web: {
+        state: "idle",
+        expiresAt: null,
+        deviceName: null,
+        miniProgramCode: null,
+      },
+      trustedDeviceCount: 0,
+      approval: null,
+      webApproval: null,
+    };
+    const wrapper = mount(ConnectionPage, {
+      props: { runtime: { ...runtime, phoneRemote } },
+    });
+    await flushPromises();
+
+    expect(MOBILE_REMOTE_ENTRY_ENABLED).toBe(false);
+    expect(wrapper.find(".mobile-remote-card").exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it("groups each status dot with its heading for vertical alignment", async () => {

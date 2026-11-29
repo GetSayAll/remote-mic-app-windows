@@ -31,3 +31,12 @@ export const ONBOARDING_WIZARD_ENABLED = true;
  * （"隐藏入口、保留路径"语义）。
  */
 export const COMBINATION_ACTIONS_ENABLED = true;
+
+/**
+ * 连接页「无线麦 SayAll 移动端」入口。
+ *
+ * 2026-11-29 用户决定：该入口必须与会员功能一起在 2.0 及以后版本发布，
+ * 1.x 公开版本和带私有组件的 1.x 构建都不得显示。实现保留在公开组件内，
+ * 2.0 版本再打开本开关；不要用“是否存在私有组件”判断可见性。
+ */
+export const MOBILE_REMOTE_ENTRY_ENABLED = false;

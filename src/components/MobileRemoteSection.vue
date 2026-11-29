@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import CrownIcon from "./CrownIcon.vue";
+import MiniProgramApprovalDialog from "./MiniProgramApprovalDialog.vue";
 import MiniProgramDialog, {
   type MiniProgramDialogState,
 } from "./MiniProgramDialog.vue";
@@ -41,6 +42,7 @@ const local = ref<PhoneRemoteSnapshot | null>(props.snapshot ?? null);
 const busy = ref<"" | "start" | "approve" | "deny" | "disconnect">("");
 const actionError = ref("");
 const showWebDialog = ref(false);
+const webDisconnecting = ref(false);
 const showClearConfirm = ref(false);
 const appStoreCopied = ref(false);
 const startingWeb = ref(false);
@@ -140,15 +142,15 @@ const iosAction = computed(() => {
 const webStatus = computed(() => {
   if (!local.value || local.value.availability !== "available") return t("尚未开放");
   if (startingWeb.value && web.value.state === "idle") {
-    return t("正在生成二维码…");
+    return t("正在创建手机遥控会话");
   }
   switch (web.value.state) {
     case "unavailable":
-      return t("尚未开放");
+      return t("正式服务尚未配置");
     case "sign_in_required":
       return t("需要登录");
     case "plus_required":
-      return t("需要 Plus");
+      return t("此连接需要 Plus 会员");
     case "waiting_for_scan":
       return t("等待扫码");
     case "waiting_for_approval":
@@ -156,11 +158,9 @@ const webStatus = computed(() => {
     case "connected":
       return t("手机遥控已连接");
     case "expired":
-      return t("二维码已过期");
     case "rejected":
-      return t("已拒绝");
     case "failed":
-      return t("连接失败");
+      return t("手机遥控连接失败");
     default:
       return t("尚未开启");
   }
@@ -171,6 +171,7 @@ const webTone = computed(() => {
   switch (web.value.state) {
     case "connected":
       return "success";
+    case "unavailable":
     case "expired":
     case "rejected":
     case "failed":
@@ -181,19 +182,17 @@ const webTone = computed(() => {
 });
 
 const webAction = computed(() => {
-  if (web.value.state === "unavailable") return t("查看说明");
-  if (startingWeb.value && web.value.state === "idle") return t("正在生成…");
+  if (startingWeb.value && web.value.state === "idle") return t("正在创建…");
+  if (web.value.state === "connected") {
+    return webDisconnecting.value ? t("正在断开…") : t("断开连接");
+  }
   if (
     web.value.state === "waiting_for_scan" ||
-    web.value.state === "waiting_for_approval" ||
-    web.value.state === "connected"
+    web.value.state === "waiting_for_approval"
   ) {
     return t("显示二维码");
   }
   if (gated.value) return t("查看");
-  if (web.value.state === "expired" || web.value.state === "rejected") {
-    return t("重新连接");
-  }
   return t("连接");
 });
 
@@ -201,6 +200,7 @@ const webDialogState = computed<MiniProgramDialogState>(() => {
   if (!local.value || local.value.availability !== "available") return "unavailable";
   if (local.value.membership === "sign_in_required") return "signInRequired";
   if (local.value.membership === "plus_required") return "plusRequired";
+  if (startingWeb.value && web.value.state === "idle") return "connecting";
   switch (web.value.state) {
     case "sign_in_required":
       return "signInRequired";
@@ -213,9 +213,7 @@ const webDialogState = computed<MiniProgramDialogState>(() => {
     case "connected":
       return "connected";
     case "expired":
-      return "expired";
     case "rejected":
-      return "rejected";
     case "failed":
       return "failed";
     case "unavailable":
@@ -233,12 +231,12 @@ const webApproval = computed(() =>
 const iosApproval = computed(() =>
   ios.value.state === "waiting_for_approval" ? approval.value : null,
 );
-const pendingApproval = computed(() =>
-  showWebDialog.value ? webApproval.value : iosApproval.value,
-);
-const dialogBusy = computed<"" | "start" | "approve" | "deny" | "disconnect">(
-  () => (busy.value === "start" || startingWeb.value ? "start" : busy.value),
-);
+const pendingApproval = computed(() => iosApproval.value);
+const dialogBusy = computed<"start" | "disconnect" | "">(() => {
+  if (busy.value === "start" || startingWeb.value) return "start";
+  if (busy.value === "disconnect") return "disconnect";
+  return "";
+});
 const webMinutesLeft = computed(() => {
   const expiresAt = web.value.expiresAt;
   if (expiresAt === null) return null;
@@ -314,6 +312,10 @@ async function startWeb(): Promise<void> {
 async function onWebAction(): Promise<void> {
   if (busy.value || startingWeb.value) return;
   actionError.value = "";
+  if (web.value.state === "connected") {
+    await onDisconnectWeb();
+    return;
+  }
   showWebDialog.value = true;
   if (web.value.state === "unavailable") return;
   if (local.value?.membership === "sign_in_required") return;
@@ -355,6 +357,34 @@ async function onDeny(): Promise<void> {
   }
 }
 
+async function onApproveWeb(): Promise<void> {
+  const request = webApproval.value;
+  if (!request || busy.value) return;
+  busy.value = "approve";
+  actionError.value = "";
+  try {
+    applySnapshot(await approvePhoneRemote(request.requestId));
+  } catch (error) {
+    fail(error);
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function onDenyWeb(): Promise<void> {
+  const request = webApproval.value;
+  if (!request || busy.value) return;
+  busy.value = "deny";
+  actionError.value = "";
+  try {
+    applySnapshot(await denyPhoneRemote(request.requestId));
+  } catch (error) {
+    fail(error);
+  } finally {
+    busy.value = "";
+  }
+}
+
 async function onCancelWaiting(): Promise<void> {
   if (busy.value) return;
   busy.value = "disconnect";
@@ -370,14 +400,15 @@ async function onCancelWaiting(): Promise<void> {
 
 async function onDisconnectWeb(): Promise<void> {
   if (busy.value) return;
+  webDisconnecting.value = true;
   busy.value = "disconnect";
   actionError.value = "";
   try {
     applySnapshot(await stopPhoneRemoteWeb());
-    showWebDialog.value = false;
   } catch (error) {
     fail(error);
   } finally {
+    webDisconnecting.value = false;
     busy.value = "";
   }
 }
@@ -460,10 +491,7 @@ async function onCopyAppStoreLink(): Promise<void> {
         </div>
       </div>
       <div class="mobile-remote-actions">
-        <span class="mobile-status" :class="iosTone">
-          <span class="status-dot" :class="iosTone || 'pending'"></span>
-          {{ iosStatus }}
-        </span>
+        <span class="mobile-status" :class="iosTone">{{ iosStatus }}</span>
         <button
           class="secondary-button mobile-action"
           :class="{ 'crown-action': gated }"
@@ -482,8 +510,14 @@ async function onCopyAppStoreLink(): Promise<void> {
         <img :src="ios.qrCode!" :alt="t('iPhone 连接二维码')" />
       </div>
       <div class="mobile-qr-copy">
-        <h3>{{ t("备用方式：使用 iOS App 扫码连接") }}</h3>
-        <p>{{ t("打开 iOS App 会优先自动连接，无需扫码。如果未找到这台电脑，可在 App 的电脑页面点按“扫描二维码”。") }}</p>
+        <div class="mobile-qr-heading">
+          <svg class="mobile-qr-heading-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <path d="M2.5 2.5h4.2v4.2H2.5zM11.3 2.5h4.2v4.2h-4.2zM2.5 11.3h4.2v4.2H2.5z" stroke="currentColor" stroke-width="1.2" />
+            <path d="M11.3 11.3h1.7v1.7h-1.7zM13.8 13.8h1.7v1.7h-1.7z" fill="currentColor" />
+          </svg>
+          <h3>{{ t("备用方式：使用 iOS App 扫码连接") }}</h3>
+        </div>
+        <p>{{ t("打开 iOS App 会优先自动连接，无需扫码。如果未找到这台 Windows 电脑，可在 App 的设置页面点按“扫描 Windows SayAll App”。") }}</p>
         <p class="small">{{ t("二维码短时有效并会自动更新；停止等待或重新开启后，需要扫描新的二维码。") }}</p>
       </div>
     </div>
@@ -495,25 +529,22 @@ async function onCopyAppStoreLink(): Promise<void> {
           <path
             d="M3.8 12h16.4M12 3.4c2.3 2.4 3.5 5.3 3.5 8.6s-1.2 6.2-3.5 8.6M12 3.4C9.7 5.8 8.5 8.7 8.5 12s1.2 6.2 3.5 8.6"
             stroke="currentColor"
-            stroke-width="1.2"
+            stroke-width="1.3"
             stroke-linecap="round"
           />
         </svg>
       </span>
       <div class="mobile-remote-copy">
         <h3>{{ t("无线麦 SayAll 微信小程序") }}</h3>
-        <p>{{ t("微信扫码即可连接，手机和电脑可使用不同网络。") }}</p>
+        <p>{{ t("微信扫码即可连接，手机和这台电脑可使用不同网络。") }}</p>
       </div>
       <div class="mobile-remote-actions">
-        <span class="mobile-status" :class="webTone">
-          <span class="status-dot" :class="webTone || 'pending'"></span>
-          {{ webStatus }}
-        </span>
+        <span class="mobile-status" :class="webTone">{{ webStatus }}</span>
         <button
           class="secondary-button mobile-action"
-          :class="{ 'crown-action': gated }"
+          :class="{ 'crown-action': gated, danger: web.state === 'connected' }"
           type="button"
-          :disabled="busy !== '' || startingWeb || web.state === 'unavailable'"
+          :disabled="busy !== '' || startingWeb"
           @click="onWebAction"
         >
           <CrownIcon v-if="gated" class="crown-icon" />
@@ -538,7 +569,7 @@ async function onCopyAppStoreLink(): Promise<void> {
         {{ t("{count} 台受信任设备", { count: trustedCount }) }}
       </span>
       <button
-        class="link-button"
+        class="secondary-button mobile-trusted-clear"
         type="button"
         :disabled="trustedCount === 0 || busy !== ''"
         @click="showClearConfirm = true"
@@ -580,17 +611,24 @@ async function onCopyAppStoreLink(): Promise<void> {
       v-if="showWebDialog"
       :state="webDialogState"
       :code="web.miniProgramCode"
-      :pairing-code="webApproval?.pairingCode ?? null"
       :device-name="webApproval?.deviceName ?? web.deviceName"
       :minutes-left="webMinutesLeft"
       :busy="dialogBusy"
       :message="actionError"
+      :failure-code="web.failureCode ?? null"
       @close="showWebDialog = false"
       @start="startWeb"
-      @approve="onApprove"
-      @deny="onDeny"
       @disconnect="onDisconnectWeb"
       @open-membership="emit('navigate', 'membership')"
+    />
+
+    <MiniProgramApprovalDialog
+      v-if="webApproval"
+      :device-name="webApproval.deviceName"
+      :pairing-code="webApproval.pairingCode"
+      :busy="busy === 'approve' || busy === 'deny'"
+      @allow="onApproveWeb"
+      @deny="onDenyWeb"
     />
 
     <div v-if="showClearConfirm" class="mobile-modal-layer" role="presentation">
@@ -638,19 +676,12 @@ async function onCopyAppStoreLink(): Promise<void> {
   height: 34px;
   display: grid;
   place-items: center;
-  border-radius: 10px;
-  color: var(--accent-text);
-  background: var(--accent-surface);
-}
-
-.mobile-remote-icon.web {
-  color: var(--dot-success);
-  background: color-mix(in srgb, var(--dot-success) 12%, transparent);
+  color: var(--accent);
 }
 
 .mobile-remote-icon svg {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
 }
 
 .mobile-remote-copy {
@@ -685,10 +716,12 @@ async function onCopyAppStoreLink(): Promise<void> {
 
 .mobile-remote-actions {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 7px;
-  min-width: 132px;
+  flex-wrap: wrap;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
 }
 
 .mobile-status {
@@ -740,7 +773,7 @@ async function onCopyAppStoreLink(): Promise<void> {
 .mobile-qr-panel {
   display: flex;
   gap: 16px;
-  align-items: flex-start;
+  align-items: center;
   padding: 2px 0 16px 54px;
 }
 
@@ -750,6 +783,7 @@ async function onCopyAppStoreLink(): Promise<void> {
   padding: 8px;
   border-radius: 12px;
   background: #fff;
+  box-shadow: 0 0 0 1px var(--border), 0 8px 24px var(--shadow-card);
 }
 
 .mobile-qr-frame img {
@@ -760,11 +794,24 @@ async function onCopyAppStoreLink(): Promise<void> {
 
 .mobile-qr-copy {
   min-width: 0;
-  padding-top: 2px;
+}
+
+.mobile-qr-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+}
+
+.mobile-qr-heading-icon {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  color: var(--text-secondary);
 }
 
 .mobile-qr-copy h3 {
-  margin: 0 0 6px;
+  margin: 0;
   font-size: 13.5px;
 }
 
@@ -805,6 +852,24 @@ async function onCopyAppStoreLink(): Promise<void> {
 .mobile-trust svg {
   width: 16px;
   height: 16px;
+}
+
+.mobile-trusted-clear {
+  min-height: 30px;
+  padding: 5px 12px;
+  border-color: transparent;
+  border-radius: 8px;
+  background: var(--surface-control);
+  color: var(--text-control);
+}
+
+.mobile-action.danger {
+  color: var(--delete-text, #ff3b30);
+  border-color: color-mix(in srgb, var(--delete-text, #ff3b30) 35%, var(--border, #e2e2e2));
+}
+
+.mobile-action.danger:hover:not(:disabled) {
+  color: var(--delete-text-hover, #d70015);
 }
 
 .mobile-modal-layer {
