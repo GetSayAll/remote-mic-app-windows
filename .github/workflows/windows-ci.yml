@@ -198,6 +198,10 @@ jobs:
         shell: pwsh
         run: ./scripts/verify-windows-bundle.ps1
 
+      - name: Verify public repository boundary
+        shell: pwsh
+        run: ./scripts/verify-public-boundary.ps1
+
       - name: Test install upgrade downgrade and uninstall matrix
         shell: pwsh
         timeout-minutes: 10
