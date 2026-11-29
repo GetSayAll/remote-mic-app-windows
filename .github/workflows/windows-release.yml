@@ -80,6 +80,10 @@ jobs:
         shell: pwsh
         run: ./scripts/generate-updater-manifest.ps1 -Tag $env:GITHUB_REF_NAME
 
+      - name: Verify public repository boundary
+        shell: pwsh
+        run: ./scripts/verify-public-boundary.ps1
+
       - name: Show staged assets before release (delete-free verification)
         shell: pwsh
         run: |
