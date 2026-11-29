@@ -480,7 +480,7 @@ async function onCopyAppStoreLink(): Promise<void> {
     <div class="mobile-remote-row" aria-live="polite">
       <span class="mobile-remote-icon ios" aria-hidden="true">
         <svg v-if="useMacStyle" viewBox="0 0 24 36" fill="none">
-          <rect x="3.2" y="1.2" width="17.6" height="33.6" rx="4" fill="var(--accent-surface-strong)" stroke="currentColor" stroke-width="2" />
+          <rect x="3.2" y="1.2" width="17.6" height="33.6" rx="4" fill="var(--accent-surface)" stroke="currentColor" stroke-width="1.8" />
           <rect x="8.4" y="4.4" width="7.2" height="1.6" rx=".8" fill="currentColor" />
           <rect x="8.7" y="30" width="6.6" height="1.6" rx=".8" fill="currentColor" />
         </svg>
@@ -536,11 +536,11 @@ async function onCopyAppStoreLink(): Promise<void> {
     <div class="mobile-remote-row" aria-live="polite">
       <span class="mobile-remote-icon web" aria-hidden="true">
         <svg v-if="useMacStyle" viewBox="0 0 24 24" fill="none">
-          <circle cx="12" cy="12" r="9.2" stroke="currentColor" stroke-width="1.9" />
+          <circle cx="12" cy="12" r="9.2" stroke="currentColor" stroke-width="1.7" />
           <path
             d="M2.8 12h18.4M12 2.8c2.4 2.6 3.6 5.7 3.6 9.2s-1.2 6.6-3.6 9.2M12 2.8C9.6 5.4 8.4 8.5 8.4 12s1.2 6.6 3.6 9.2"
             stroke="currentColor"
-            stroke-width="1.7"
+            stroke-width="1.5"
             stroke-linecap="round"
           />
         </svg>
@@ -706,18 +706,17 @@ async function onCopyAppStoreLink(): Promise<void> {
 
 .mobile-remote-card.mac-style .mobile-remote-icon {
   width: 42px;
-  height: 100%;
-  min-height: 42px;
+  height: 42px;
 }
 
 .mobile-remote-card.mac-style .mobile-remote-icon.ios svg {
-  width: 36px;
-  height: 52px;
+  width: 28px;
+  height: 42px;
 }
 
 .mobile-remote-card.mac-style .mobile-remote-icon.web svg {
-  width: 36px;
-  height: 36px;
+  width: 26px;
+  height: 26px;
 }
 
 .mobile-remote-copy {
