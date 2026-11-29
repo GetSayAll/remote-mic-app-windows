@@ -3270,6 +3270,16 @@ fn get_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
     state.platform.button_mappings()
 }
 
+/// 手机遥控按键标题要用“基础映射 + 当前键位方案”的有效结果。
+#[tauri::command]
+fn get_effective_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
+    state
+        .platform
+        .phone_remote_button_mapping()
+        .map(|runtime| runtime.effective_mappings())
+        .unwrap_or_else(|| state.platform.button_mappings())
+}
+
 #[tauri::command]
 async fn save_button_mappings(
     mappings: ButtonMappings,
@@ -7097,6 +7107,7 @@ pub fn run() {
         begin_key_observation,
         end_key_observation,
         get_button_mappings,
+        get_effective_button_mappings,
         save_button_mappings,
         reset_button_mappings,
         export_button_mapping_configuration,
@@ -7256,6 +7267,7 @@ pub fn run() {
         begin_key_observation,
         end_key_observation,
         get_button_mappings,
+        get_effective_button_mappings,
         save_button_mappings,
         reset_button_mappings,
         export_button_mapping_configuration,

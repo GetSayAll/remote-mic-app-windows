@@ -646,10 +646,13 @@ export type NearbyRemoteState =
 export type WebRemoteState =
   | "idle"
   | "unavailable"
+  | "sign_in_required"
+  | "plus_required"
   | "waiting_for_scan"
   | "waiting_for_approval"
   | "connected"
   | "expired"
+  | "rejected"
   | "failed";
 
 export interface NearbyRemoteSnapshot {
@@ -664,6 +667,7 @@ export interface WebRemoteSnapshot {
   expiresAt: number | null;
   deviceName: string | null;
   miniProgramCode: string | null;
+  failureCode?: string | null;
 }
 
 export interface PhoneRemoteApproval {
@@ -679,6 +683,7 @@ export interface PhoneRemoteSnapshot {
   web: WebRemoteSnapshot;
   trustedDeviceCount: number;
   approval: PhoneRemoteApproval | null;
+  webApproval: PhoneRemoteApproval | null;
 }
 
 export interface RuntimeSnapshot {
@@ -948,6 +953,7 @@ const browserSnapshot: RuntimeSnapshot = {
     },
     trustedDeviceCount: 2,
     approval: null,
+    webApproval: null,
   },
 };
 
@@ -979,11 +985,47 @@ export function phoneRemoteButtonTitles(mappings: ButtonMappings): Record<string
   return titles;
 }
 
-async function syncPhoneRemoteButtonTitles(): Promise<void> {
+async function syncPhoneRemoteButtonTitles(force = true): Promise<void> {
   if (!isTauriRuntime()) return;
-  const mappings = await getButtonMappings();
-  await invoke("set_phone_remote_button_titles", { titles: phoneRemoteButtonTitles(mappings) });
+  const mappings = await getEffectiveButtonMappings();
+  const titles = phoneRemoteButtonTitles(mappings);
+  const signature = JSON.stringify(titles);
+  if (!force && signature === lastPhoneRemoteTitlesSignature) return;
+  lastPhoneRemoteTitlesSignature = signature;
+  await invoke("set_phone_remote_button_titles", { titles });
 }
+
+export async function getEffectiveButtonMappings(): Promise<ButtonMappings> {
+  if (!isTauriRuntime()) {
+    return getButtonMappings();
+  }
+  return invoke<ButtonMappings>("get_effective_button_mappings");
+}
+
+let phoneRemoteTitleTimer: number | undefined;
+let lastPhoneRemoteTitlesSignature = "";
+
+function startPhoneRemoteTitleSync(): void {
+  if (!isTauriRuntime() || phoneRemoteTitleTimer !== undefined) return;
+  lastPhoneRemoteTitlesSignature = "";
+  void syncPhoneRemoteButtonTitles().catch((error) => {
+    console.error("[phone-remote] button titles", error);
+  });
+  phoneRemoteTitleTimer = window.setInterval(() => {
+    void syncPhoneRemoteButtonTitles(false).catch((error) => {
+      console.error("[phone-remote] button titles", error);
+    });
+  }, 1200);
+}
+
+function stopPhoneRemoteTitleSync(): void {
+  if (phoneRemoteTitleTimer !== undefined) {
+    window.clearInterval(phoneRemoteTitleTimer);
+    phoneRemoteTitleTimer = undefined;
+  }
+  lastPhoneRemoteTitlesSignature = "";
+}
+
 
 export async function startPhoneRemoteIos(): Promise<PhoneRemoteSnapshot> {
   if (!isTauriRuntime()) {
@@ -1019,8 +1061,13 @@ export async function stopPhoneRemoteIos(): Promise<PhoneRemoteSnapshot> {
 export async function approvePhoneRemote(requestId: string): Promise<PhoneRemoteSnapshot> {
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
-    snapshot.approval = null;
-    snapshot.ios = { ...snapshot.ios, state: "connected", deviceName: "Andy 的 iPhone" };
+    if (snapshot.web.state === "waiting_for_approval") {
+      snapshot.web = { ...snapshot.web, state: "connected", deviceName: "微信小程序" };
+      snapshot.webApproval = null;
+    } else {
+      snapshot.approval = null;
+      snapshot.ios = { ...snapshot.ios, state: "connected", deviceName: "Andy 的 iPhone" };
+    }
     browserSnapshot.phoneRemote = snapshot;
     return browserPhoneRemoteSnapshot();
   }
@@ -1030,8 +1077,13 @@ export async function approvePhoneRemote(requestId: string): Promise<PhoneRemote
 export async function denyPhoneRemote(requestId: string): Promise<PhoneRemoteSnapshot> {
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
-    snapshot.approval = null;
-    snapshot.ios = { ...snapshot.ios, state: "waiting" };
+    if (snapshot.web.state === "waiting_for_approval") {
+      snapshot.web = { ...snapshot.web, state: "rejected" };
+      snapshot.webApproval = null;
+    } else {
+      snapshot.approval = null;
+      snapshot.ios = { ...snapshot.ios, state: "waiting" };
+    }
     browserSnapshot.phoneRemote = snapshot;
     return browserPhoneRemoteSnapshot();
   }
@@ -1055,10 +1107,18 @@ export async function startPhoneRemoteWeb(): Promise<PhoneRemoteSnapshot> {
     browserSnapshot.phoneRemote = snapshot;
     return browserPhoneRemoteSnapshot();
   }
-  return invoke<PhoneRemoteSnapshot>("start_phone_remote_web");
+  try {
+    await syncPhoneRemoteButtonTitles();
+  } catch (error) {
+    console.error("[phone-remote] button titles", error);
+  }
+  const snapshot = await invoke<PhoneRemoteSnapshot>("start_phone_remote_web");
+  startPhoneRemoteTitleSync();
+  return snapshot;
 }
 
 export async function stopPhoneRemoteWeb(): Promise<PhoneRemoteSnapshot> {
+  stopPhoneRemoteTitleSync();
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
     snapshot.web = {
@@ -1067,6 +1127,7 @@ export async function stopPhoneRemoteWeb(): Promise<PhoneRemoteSnapshot> {
       deviceName: null,
       miniProgramCode: null,
     };
+    snapshot.webApproval = null;
     browserSnapshot.phoneRemote = snapshot;
     return browserPhoneRemoteSnapshot();
   }
@@ -1923,7 +1984,15 @@ export async function dispatchButtonProfilesCommand(
   if (!isTauriRuntime()) {
     throw new Error("当前是浏览器预览，无法执行键位方案命令");
   }
-  return invoke<string>("button_profiles_dispatch", { command, payload });
+  const result = await invoke<string>("button_profiles_dispatch", { command, payload });
+  if (!["snapshot", "refresh"].includes(command)) {
+    try {
+      await syncPhoneRemoteButtonTitles();
+    } catch (error) {
+      console.error("[phone-remote] button titles", error);
+    }
+  }
+  return result;
 }
 
 export async function testButtonMapping(

@@ -1149,6 +1149,14 @@ impl ButtonMappingRuntime {
         read_lock(&self.profile_overlay).clone()
     }
 
+    /// 基础映射叠加当前键位方案后的有效映射。手机端按键标题要以这份为准，
+    /// 否则切到 Chrome 等方案后仍显示基础方案的名称。
+    pub fn effective_mappings(&self) -> ButtonMappings {
+        let base = self.mappings();
+        let overlay = self.profile_overlay();
+        merged_mappings(&base, overlay.as_ref())
+    }
+
     /// 临时暂挂：观察照旧（边沿与手势回调不受影响），动作不执行。
     /// 只存在于引擎内存、不写入用户配置；用于向导第⑥步的"只看不动"。
     pub fn set_suspended(&self, suspended: bool) {
@@ -1900,12 +1908,15 @@ fn engine_worker(
                 // 认领集合无需在此显式清理：被认领的按住都在上面 release_all
                 // 产生的释放边沿里配对消费并移出（见 handle_edges 释放分支）。
             }
-            EngineMessage::MappingsChanged
+            message @ (EngineMessage::MappingsChanged
             | EngineMessage::ProfileOverlayChanged
-            | EngineMessage::ActiveModelChanged => {
-                // 配置变化可能改变启动键的动作或总开关：先安全释放 Alt，
-                // 不让会话跨配置存活。
-                {
+            | EngineMessage::ActiveModelChanged) => {
+                // 配置文件/前台应用切换只更新映射；不能取消已经开始的应用切换器，
+                // 否则 Chrome 等带键位方案的应用里 Alt+Tab 会在几毫秒内被关掉。
+                // 显式保存映射和切换遥控器型号仍然保留取消行为。
+                let profile_overlay_change =
+                    matches!(message, EngineMessage::ProfileOverlayChanged);
+                if !(profile_overlay_change && app_switcher.is_active()) {
                     let io = InjectorAppSwitcherIo(injector.as_ref());
                     app_switcher.cancel(EndReason::MappingsChanged, Instant::now(), &io);
                     drain_app_switcher_end(&mut app_switcher, &state);
@@ -4393,6 +4404,19 @@ mod tests {
                 Duration::from_millis(500)
             ),
             "会话期间控制键必须由门控直接遮蔽"
+        );
+
+        runtime.set_profile_overlay(None);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_ne!(
+            crate::key_gate::app_switcher_mask(),
+            0,
+            "前台键位方案重配不能取消已经开始的应用切换器"
+        );
+        assert_eq!(
+            commands(),
+            vec![AppSwitcherCommand::AltDown, AppSwitcherCommand::Tab],
+            "覆盖层变化不应补发 AltUp 结束会话"
         );
 
         press(RemoteButton::Left);

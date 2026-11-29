@@ -5,6 +5,7 @@ import type {
   AudioSnapshot,
   CaptureSupport,
   ConnectionSnapshot,
+  PhoneRemoteSnapshot,
   Rc003BridgeSnapshot,
   RuntimeSnapshot,
 } from "../lib/bridge";
@@ -248,6 +249,41 @@ describe("VB-CABLE first-launch guidance", () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("shows the mobile remote entry only when the private runtime is available", async () => {
+    const publicPhoneRemote: PhoneRemoteSnapshot = {
+      availability: "unavailable",
+      membership: "plus_required",
+      ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
+      web: {
+        state: "idle",
+        expiresAt: null,
+        deviceName: null,
+        miniProgramCode: null,
+      },
+      trustedDeviceCount: 0,
+      approval: null,
+      webApproval: null,
+    };
+    const publicWrapper = mount(ConnectionPage, {
+      props: { runtime: { ...runtime, phoneRemote: publicPhoneRemote } },
+    });
+    await flushPromises();
+    expect(publicWrapper.find(".mobile-remote-card").exists()).toBe(false);
+    publicWrapper.unmount();
+
+    const privateWrapper = mount(ConnectionPage, {
+      props: {
+        runtime: {
+          ...runtime,
+          phoneRemote: { ...publicPhoneRemote, availability: "available", membership: "active" },
+        },
+      },
+    });
+    await flushPromises();
+    expect(privateWrapper.find(".mobile-remote-card").exists()).toBe(true);
+    privateWrapper.unmount();
   });
 
   it("groups each status dot with its heading for vertical alignment", async () => {

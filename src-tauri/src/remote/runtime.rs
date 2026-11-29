@@ -41,10 +41,13 @@ pub enum NearbyRemoteState {
 pub enum WebRemoteState {
     Idle,
     Unavailable,
+    SignInRequired,
+    PlusRequired,
     WaitingForScan,
     WaitingForApproval,
     Connected,
     Expired,
+    Rejected,
     Failed,
 }
 
@@ -66,6 +69,9 @@ pub struct WebRemoteSnapshot {
     pub device_name: Option<String>,
     /// 小程序码 data URL；不含 join token。
     pub mini_program_code: Option<String>,
+    /// 失败时由私有宿主带出的稳定错误码；成功时省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -86,6 +92,7 @@ pub struct PhoneRemoteSnapshot {
     pub web: WebRemoteSnapshot,
     pub trusted_device_count: usize,
     pub approval: Option<PhoneRemoteApproval>,
+    pub web_approval: Option<PhoneRemoteApproval>,
 }
 
 impl PhoneRemoteSnapshot {
@@ -104,9 +111,11 @@ impl PhoneRemoteSnapshot {
                 expires_at: None,
                 device_name: None,
                 mini_program_code: None,
+                failure_code: None,
             },
             trusted_device_count: 0,
             approval: None,
+            web_approval: None,
         }
     }
 }
@@ -180,6 +189,7 @@ mod tests {
         assert_eq!(snapshot.ios.state, NearbyRemoteState::Idle);
         assert_eq!(snapshot.web.state, WebRemoteState::Idle);
         assert!(snapshot.approval.is_none());
+        assert!(snapshot.web_approval.is_none());
         assert_eq!(runtime.start_ios().unwrap_err(), "phone_remote_unavailable");
         assert_eq!(runtime.start_web().unwrap_err(), "phone_remote_unavailable");
     }
@@ -193,5 +203,6 @@ mod tests {
         assert_eq!(json["web"]["state"], "idle");
         assert_eq!(json["trustedDeviceCount"], 0);
         assert!(json["approval"].is_null());
+        assert!(json["webApproval"].is_null());
     }
 }
