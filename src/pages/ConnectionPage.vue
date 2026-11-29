@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
 import EnhancedCaptureConfirmDialog from "../components/EnhancedCaptureConfirmDialog.vue";
 import MobileRemoteSection from "../components/MobileRemoteSection.vue";
+import { privateFeaturePages } from "../private/feature-pages";
 import { VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
 import { reasonToken, reportFrontendEvent } from "../lib/frontend-diagnostics";
 import { t, tPage } from "../lib/i18n";
@@ -83,8 +84,21 @@ import {
   type ShortcutCaptureEdge,
 } from "../lib/bridge";
 
-const props = defineProps<{ runtime: RuntimeSnapshot | null }>();
+const props = defineProps<{
+  runtime: RuntimeSnapshot | null;
+  connectionLayout?: "auto" | "legacy" | "private";
+}>();
 const emit = defineEmits<{ navigate: [page: string] }>();
+
+/**
+ * Mac 概览布局只随私有组件注入出现。公开仓的 feature-pages 注册表为空，
+ * 仍渲染原来的「遥控器连接 + 语音设备」双卡页面；测试可用 connectionLayout 固定两种形态。
+ */
+const usePrivateConnectionLayout = computed(
+  () =>
+    props.connectionLayout === "private" ||
+    (props.connectionLayout !== "legacy" && privateFeaturePages.length > 0),
+);
 
 const emptyConnection = (): ConnectionSnapshot => ({
   phase: "idle",
@@ -1146,6 +1160,23 @@ const connectionTitle = computed(() => {
   return connection.value.remoteName ?? connectionPhaseLabel(connection.value.phase);
 });
 
+/** 型号对应的遥控器真机图：RC001 / RC003 使用不同产品图，未识别型号不猜图。 */
+const remotePhoto = computed(() => {
+  if (!connectionActive.value) return null;
+  switch (connection.value.remoteModel) {
+    case "rc001":
+      return "/RC001-remote-photo@2x.webp";
+    case "rc003":
+      return "/RC003-remote-photo@2x.webp";
+    default:
+      return null;
+  }
+});
+
+const remotePhotoAlt = computed(() =>
+  t("{model} 示意图", { model: remoteModelLabel(connection.value.remoteModel) }),
+);
+
 const audioTone = computed(() => {
   if (audio.value.phase === "failed") return "error";
   if (audio.value.phase === "streaming") return "active";
@@ -1384,92 +1415,233 @@ onUnmounted(() => {
       <span class="badge" :class="phaseTone">{{ connectionPhaseLabel(connection.phase) }}</span>
     </header>
 
-    <!-- ============ 设备：遥控器 + 语音设备 ============ -->
-    <div class="device-row">
-      <article class="card">
-        <div class="card-title-row">
-          <div>
-            <h2>{{ t("遥控器连接") }}</h2>
+    <!-- ============ Mac 风格概览：左遥控器/设备；右移动端/语音设备 ============ -->
+    <div
+      class="connection-overview"
+      :class="{ 'is-legacy': !usePrivateConnectionLayout }"
+    >
+      <div class="connection-left">
+        <article v-if="usePrivateConnectionLayout" class="card connection-remote-card">
+          <div class="remote-summary" :class="phaseTone" aria-live="polite">
+            <div class="remote-summary-copy">
+              <strong class="remote-name connection-title">{{ connectionTitle }}</strong>
+              <small v-if="connectionActive && connection.remoteName && connection.remoteName !== connectionTitle">{{ connection.remoteName }}</small>
+              <div class="remote-summary-status">
+                <span class="status-dot" :class="phaseTone"></span>
+                <span>{{ connectionPhaseLabel(connection.phase) }}</span>
+                <BatteryIndicator v-if="connectionActive" :connection="connection" />
+              </div>
+            </div>
+            <button
+              v-if="connectionActive"
+              class="secondary-button status-action"
+              type="button"
+              :disabled="disconnecting"
+              @click="disconnect"
+            >
+              {{ disconnecting ? t("断开中…") : t("断开") }}
+            </button>
+          </div>
+
+          <div class="remote-photo-frame" :class="{ empty: !remotePhoto }">
+            <img v-if="remotePhoto" :src="remotePhoto" :alt="remotePhotoAlt" draggable="false" />
+            <div v-else class="remote-photo-empty">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect x="7" y="2.6" width="10" height="18.8" rx="3" stroke="currentColor" stroke-width="1.4" />
+                <circle cx="12" cy="7" r="1.4" stroke="currentColor" stroke-width="1.2" />
+                <path d="M9.7 12.3h4.6M9.7 15.2h4.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+              </svg>
+              <span>{{ t("连接后显示对应型号的遥控器") }}</span>
+            </div>
+          </div>
+
+          <div class="remote-status-lines">
+            <p class="remote-status-line">
+              <svg
+                class="remote-status-icon"
+                :class="connectionActive ? 'tone-success' : 'tone-' + phaseTone"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path d="M12 3.2v17.6M12 3.2l4.8 3.7-9.6 9.8M12 20.8l4.8-3.7-9.6-9.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>{{ connectionActive ? t("遥控器已连接") : phaseDetail }}</span>
+            </p>
+            <p v-if="connectionActive" class="remote-status-line">
+              <svg
+                class="remote-status-icon"
+                :class="atvvReady ? 'tone-active' : 'tone-pending'"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect x="9" y="2.8" width="6" height="10.4" rx="3" stroke="currentColor" stroke-width="1.7" />
+                <path d="M5.8 10.8a6.2 6.2 0 0 0 12.4 0M12 17.2v3M9.2 20.2h5.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+              </svg>
+              <span>{{ atvvReady ? t("语音已就绪，按住麦克风键即可说话") : t("正在确认语音功能") }}</span>
+            </p>
+            <p v-if="connectionActive && connection.powerNotificationsAvailable" class="remote-status-line muted-line">
+              <svg
+                class="remote-status-icon tone-pending"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path d="M20.2 14.6A8.2 8.2 0 0 1 9.4 3.8a8.2 8.2 0 1 0 10.8 10.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+              </svg>
+              <span>{{ t("睡眠唤醒后自动重连") }}</span>
+            </p>
+          </div>
+
+          <div
+            v-if="showUsbPortHint"
+            class="info-callout warning callout-small usb-port-hint"
+            role="status"
+          >
+            <strong>{{ t(USB_PORT_HINT_TITLE) }}</strong>
+            <p>
+              {{ t(USB_PORT_HINT_TEXT) }}
+            </p>
+            <button
+              class="usb-port-hint-dismiss"
+              type="button"
+              @click="dismissUsbPortHint"
+            >
+              {{ t("忽略此提醒") }}
+            </button>
+          </div>
+        </article>
+
+        <article v-else class="card legacy-remote-card">
+          <div class="card-title-row">
+            <div>
+              <h2>{{ t("遥控器连接") }}</h2>
+            </div>
+            <button
+              class="primary-button"
+              type="button"
+              :disabled="scanning || connectionActive || !runtime?.platform.bleScanAvailable"
+              @click="scan"
+            >
+              {{ scanning ? t("扫描中…") : t("扫描已配对设备") }}
+            </button>
+          </div>
+
+          <div class="status-panel" aria-live="polite">
+            <div class="status-copy">
+              <div class="status-heading">
+                <span class="status-dot" :class="phaseTone"></span>
+                <strong class="connection-title">{{ connectionTitle }}</strong>
+              </div>
+              <small>{{ phaseDetail }}</small>
+            </div>
+            <button
+              v-if="connectionActive"
+              class="secondary-button status-action"
+              type="button"
+              :disabled="disconnecting"
+              @click="disconnect"
+            >
+              {{ disconnecting ? t("断开中…") : t("断开") }}
+            </button>
+          </div>
+
+          <div v-if="connectionActive" class="chip-row">
+            <span class="device-chip">
+              <BatteryIndicator :connection="connection" />
+            </span>
+            <span class="device-chip">
+              <span class="status-dot" :class="atvvReady ? 'success' : 'pending'"></span>
+              {{ atvvReady ? t("语音按键已就绪") : t("正在确认语音功能") }}
+            </span>
+            <span v-if="connection.powerNotificationsAvailable" class="device-chip">
+              <span class="status-dot success"></span>
+              {{ t("睡眠唤醒后自动重连") }}
+            </span>
+          </div>
+
+          <p v-if="scanMessage" class="muted scan-summary">{{ scanMessage }}</p>
+          <p v-if="operationMessage" class="operation-message">{{ operationMessage }}</p>
+
+          <div
+            v-if="showUsbPortHint"
+            class="info-callout warning callout-small usb-port-hint"
+            role="status"
+          >
+            <strong>{{ t(USB_PORT_HINT_TITLE) }}</strong>
+            <p>
+              {{ t(USB_PORT_HINT_TEXT) }}
+            </p>
+            <button
+              class="usb-port-hint-dismiss"
+              type="button"
+              @click="dismissUsbPortHint"
+            >
+              {{ t("忽略此提醒") }}
+            </button>
+          </div>
+
+          <ul v-if="devices.length" class="device-list">
+            <li v-for="device in devices" :key="device.id">
+              <div><strong>{{ device.name }}</strong><small>{{ remoteModelLabel(device.model) }}</small></div>
+              <button
+                type="button"
+                :disabled="connectionActive || Boolean(connectingDeviceId)"
+                @click="connect(device)"
+              >
+                {{ connectingDeviceId === device.id ? t("连接中…") : t("连接") }}
+              </button>
+            </li>
+          </ul>
+        </article>
+
+        <article v-if="usePrivateConnectionLayout" class="card connection-device-card">
+          <div class="card-title-row">
+            <div>
+              <h2>{{ t("设备") }}</h2>
+              <p class="muted">{{ t("连接新的设备，或切换已配对的遥控器") }}</p>
+            </div>
           </div>
           <button
-            class="primary-button"
+            class="connect-remote-row"
             type="button"
             :disabled="scanning || connectionActive || !runtime?.platform.bleScanAvailable"
             @click="scan"
           >
-            {{ scanning ? t("扫描中…") : t("扫描已配对设备") }}
+            <span class="connect-remote-plus" aria-hidden="true">+</span>
+            <span class="connect-remote-copy">
+              <strong>{{ scanning ? t("扫描中…") : t("连接新的设备") }}</strong>
+              <small>{{ t("重新扫描已配对的蓝牙遥控器") }}</small>
+            </span>
+            <span class="connect-remote-chevron" aria-hidden="true">›</span>
           </button>
-        </div>
+          <p v-if="scanMessage" class="muted scan-summary">{{ scanMessage }}</p>
+          <p v-if="operationMessage" class="operation-message">{{ operationMessage }}</p>
+          <ul v-if="devices.length" class="device-list">
+            <li v-for="device in devices" :key="device.id">
+              <div><strong>{{ device.name }}</strong><small>{{ remoteModelLabel(device.model) }}</small></div>
+              <button
+                type="button"
+                :disabled="connectionActive || Boolean(connectingDeviceId)"
+                @click="connect(device)"
+              >
+                {{ connectingDeviceId === device.id ? t("连接中…") : t("连接") }}
+              </button>
+            </li>
+          </ul>
+        </article>
+      </div>
 
-        <div class="status-panel" aria-live="polite">
-          <div class="status-copy">
-            <div class="status-heading">
-              <span class="status-dot" :class="phaseTone"></span>
-              <strong class="connection-title">{{ connectionTitle }}</strong>
-            </div>
-            <small>{{ phaseDetail }}</small>
-          </div>
-          <button
-            v-if="connectionActive"
-            class="secondary-button status-action"
-            type="button"
-            :disabled="disconnecting"
-            @click="disconnect"
-          >
-            {{ disconnecting ? t("断开中…") : t("断开") }}
-          </button>
-        </div>
+      <div class="connection-right">
+        <MobileRemoteSection
+          v-if="usePrivateConnectionLayout"
+          :snapshot="runtime?.phoneRemote ?? null"
+          mac-style
+          @navigate="emit('navigate', $event)"
+        />
 
-        <div v-if="connectionActive" class="chip-row">
-          <span class="device-chip">
-            <BatteryIndicator :connection="connection" />
-          </span>
-          <span class="device-chip">
-            <span class="status-dot" :class="atvvReady ? 'success' : 'pending'"></span>
-            {{ atvvReady ? t("语音按键已就绪") : t("正在确认语音功能") }}
-          </span>
-          <span v-if="connection.powerNotificationsAvailable" class="device-chip">
-            <span class="status-dot success"></span>
-            {{ t("睡眠唤醒后自动重连") }}
-          </span>
-        </div>
-
-        <p v-if="scanMessage" class="muted scan-summary">{{ scanMessage }}</p>
-        <p v-if="operationMessage" class="operation-message">{{ operationMessage }}</p>
-
-        <div
-          v-if="showUsbPortHint"
-          class="info-callout warning callout-small usb-port-hint"
-          role="status"
-        >
-          <strong>{{ t(USB_PORT_HINT_TITLE) }}</strong>
-          <p>
-            {{ t(USB_PORT_HINT_TEXT) }}
-          </p>
-          <button
-            class="usb-port-hint-dismiss"
-            type="button"
-            @click="dismissUsbPortHint"
-          >
-            {{ t("忽略此提醒") }}
-          </button>
-        </div>
-
-        <ul v-if="devices.length" class="device-list">
-          <li v-for="device in devices" :key="device.id">
-            <div><strong>{{ device.name }}</strong><small>{{ remoteModelLabel(device.model) }}</small></div>
-            <button
-              type="button"
-              :disabled="connectionActive || Boolean(connectingDeviceId)"
-              @click="connect(device)"
-            >
-              {{ connectingDeviceId === device.id ? t("连接中…") : t("连接") }}
-            </button>
-          </li>
-        </ul>
-      </article>
-
-      <article class="card">
+        <article class="card audio-card">
         <div class="card-title-row">
           <div>
             <h2>{{ t("语音设备") }}</h2>
@@ -1581,9 +1753,10 @@ onUnmounted(() => {
           }}
         </div>
       </article>
+      </div>
     </div>
 
-    <!-- ============ 语音输入设置（三步） ============ -->
+    <!-- ============ 语音输入设置（三步，横向三列） ============ -->
     <article class="card setup-card">
       <div class="card-title-row">
         <div>
@@ -2021,6 +2194,7 @@ onUnmounted(() => {
     </article>
 
     <MobileRemoteSection
+      v-if="!usePrivateConnectionLayout"
       :snapshot="runtime?.phoneRemote ?? null"
       @navigate="emit('navigate', $event)"
     />

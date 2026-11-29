@@ -21,8 +21,10 @@ import {
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
 
-const props = defineProps<{ snapshot?: PhoneRemoteSnapshot | null }>();
+const props = defineProps<{ snapshot?: PhoneRemoteSnapshot | null; macStyle?: boolean }>();
 const emit = defineEmits<{ navigate: [page: string] }>();
+
+const useMacStyle = computed(() => props.macStyle === true);
 
 const emptyIos = (): NearbyRemoteSnapshot => ({
   state: "idle",
@@ -466,14 +468,23 @@ async function onCopyAppStoreLink(): Promise<void> {
 </script>
 
 <template>
-  <article v-if="visible" class="card mobile-remote-card">
+  <article
+    v-if="visible"
+    class="card mobile-remote-card"
+    :class="{ 'mac-style': useMacStyle }"
+  >
     <div class="mobile-remote-heading">
       <h2>{{ t("无线麦 SayAll 移动端") }}</h2>
     </div>
 
     <div class="mobile-remote-row" aria-live="polite">
       <span class="mobile-remote-icon ios" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none">
+        <svg v-if="useMacStyle" viewBox="0 0 24 24" fill="none">
+          <rect x="5" y="1.5" width="14" height="21" rx="3" fill="var(--accent-surface)" stroke="currentColor" stroke-width="1.8" />
+          <rect x="9.2" y="3.4" width="5.6" height="1.6" rx=".8" fill="currentColor" />
+          <rect x="9.5" y="19" width="5" height="1.6" rx=".8" fill="currentColor" />
+        </svg>
+        <svg v-else viewBox="0 0 24 24" fill="none">
           <rect x="7" y="2.8" width="10" height="18.4" rx="2.4" stroke="currentColor" stroke-width="1.5" />
           <path d="M10.4 5.3h3.2M12 18.6h.01" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
         </svg>
@@ -524,7 +535,16 @@ async function onCopyAppStoreLink(): Promise<void> {
 
     <div class="mobile-remote-row" aria-live="polite">
       <span class="mobile-remote-icon web" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none">
+        <svg v-if="useMacStyle" viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="12" r="9.2" fill="var(--accent-surface)" stroke="currentColor" stroke-width="1.7" />
+          <path
+            d="M2.8 12h18.4M12 2.8c2.4 2.6 3.6 5.7 3.6 9.2s-1.2 6.6-3.6 9.2M12 2.8C9.6 5.4 8.4 8.5 8.4 12s1.2 6.6 3.6 9.2"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+          />
+        </svg>
+        <svg v-else viewBox="0 0 24 24" fill="none">
           <circle cx="12" cy="12" r="8.6" stroke="currentColor" stroke-width="1.5" />
           <path
             d="M3.8 12h16.4M12 3.4c2.3 2.4 3.5 5.3 3.5 8.6s-1.2 6.2-3.5 8.6M12 3.4C9.7 5.8 8.5 8.7 8.5 12s1.2 6.2 3.5 8.6"
@@ -650,7 +670,7 @@ async function onCopyAppStoreLink(): Promise<void> {
 
 <style scoped>
 .mobile-remote-card {
-  margin-top: 14px;
+  margin-top: 0;
   padding: 15px 16px 0;
 }
 
@@ -682,6 +702,17 @@ async function onCopyAppStoreLink(): Promise<void> {
 .mobile-remote-icon svg {
   width: 22px;
   height: 22px;
+}
+
+.mobile-remote-card.mac-style .mobile-remote-icon {
+  width: 42px;
+  height: 42px;
+}
+
+.mobile-remote-card.mac-style .mobile-remote-icon.ios svg,
+.mobile-remote-card.mac-style .mobile-remote-icon.web svg {
+  width: 26px;
+  height: 26px;
 }
 
 .mobile-remote-copy {

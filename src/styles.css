@@ -869,14 +869,131 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
 .gain-value { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); }
 .gain-help { margin: 4px 0 0 56px; font-size: 12.5px; line-height: 1.5; }
 
-/* ---- 连接页改版（2026-09-30 设计稿 v3）：设备行 + 语音输入设置三步 ----
-   设备卡等高并排；设置区通栏三列，切换输入工具时三列联动（组件侧 v-if）。 */
-.device-row {
+/* ---- 连接页 Mac 风格概览（2026-11-29）----
+   左：遥控器状态与真机图 + 设备选择；右：移动端 + 语音设备；
+   语音输入设置保持原来的通栏横向三列。 */
+.connection-overview {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.85fr);
+  grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.65fr);
   gap: 14px;
+  align-items: start;
+}
+.connection-left,
+.connection-right { display: grid; gap: 14px; min-width: 0; }
+.connection-overview.is-legacy {
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.85fr);
   align-items: stretch;
 }
+.connection-overview.is-legacy .connection-left,
+.connection-overview.is-legacy .connection-right { display: contents; }
+.connection-overview.is-legacy .legacy-remote-card,
+.connection-overview.is-legacy .audio-card { height: 100%; }
+.setup-card + .mobile-remote-card { margin-top: 14px; }
+.remote-summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  background: var(--accent-surface);
+}
+.remote-summary-copy { min-width: 0; }
+.remote-summary-copy strong { display: block; font-size: 14px; line-height: 1.35; }
+.remote-summary-copy small { display: block; margin-top: 2px; color: var(--text-secondary); font-size: 12.5px; }
+.remote-summary-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.remote-summary-status .battery-indicator { font-size: 12px; }
+.remote-photo-frame {
+  height: 204px;
+  margin-top: 12px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  position: relative;
+  overflow: hidden;
+}
+.remote-photo-frame img {
+  width: auto;
+  max-width: 100%;
+  height: 188px;
+  object-fit: contain;
+}
+.remote-photo-frame.empty { background: var(--surface-subtle); }
+.remote-photo-empty {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+.remote-photo-empty svg { width: 42px; height: 42px; color: var(--text-secondary); }
+.remote-status-lines {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-strong);
+}
+.remote-status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.remote-status-icon { width: 15px; height: 15px; flex: 0 0 15px; color: var(--dot-pending); }
+.remote-status-icon.tone-success { color: var(--dot-success); }
+.remote-status-icon.tone-active { color: var(--dot-active); }
+.remote-status-icon.tone-warning { color: var(--dot-warning); }
+.remote-status-icon.tone-error { color: var(--dot-error); }
+.remote-status-icon.tone-pending { color: var(--dot-pending); }
+.remote-status-line.muted-line { color: var(--muted); }
+.connection-device-card > .card-title-row p { margin: 3px 0 0; font-size: 12.5px; }
+.connect-remote-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.connect-remote-row:hover:not(:disabled) { border-color: var(--accent-border); background: var(--accent-hover); }
+.connect-remote-row:disabled { cursor: default; opacity: 0.6; }
+.connect-remote-plus {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  font-size: 20px;
+  line-height: 1;
+}
+.connect-remote-copy { min-width: 0; flex: 1; }
+.connect-remote-copy strong { display: block; font-size: 13px; }
+.connect-remote-copy small { display: block; margin-top: 2px; color: var(--muted); font-size: 11.5px; line-height: 1.35; }
+.connect-remote-chevron { color: var(--muted); font-size: 20px; line-height: 1; }
+.connection-device-card .device-list { margin-top: 8px; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .setup-card { margin-top: 14px; }
 .setup-card > .card-title-row p { margin: 3px 0 0; font-size: 13px; }
@@ -1036,7 +1153,9 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
 @media (max-width: 1020px) {
   .content { padding: 20px 13.5px 26px 22px; }
   .two-column { grid-template-columns: 1fr; }
-  .device-row { grid-template-columns: 1fr; }
+  .connection-overview,
+  .connection-overview.is-legacy { grid-template-columns: 1fr; }
+  .remote-photo-frame { height: 204px; }
   .setup-columns { grid-template-columns: 1fr; }
   .setup-col + .setup-col {
     padding-left: 0;
