@@ -70,7 +70,7 @@ describe("MobileRemoteSection", () => {
       props: { snapshot: snapshot(), macStyle: true },
     });
     expect(privateWrapper.find(".mobile-remote-card.mac-style").exists()).toBe(true);
-    expect(privateWrapper.find(".mobile-remote-icon.ios svg").attributes("viewBox")).toBe("0 0 24 36");
+    expect(privateWrapper.find(".mobile-remote-icon.ios svg").attributes("viewBox")).toBe("0 0 24 24");
     privateWrapper.unmount();
   });
 

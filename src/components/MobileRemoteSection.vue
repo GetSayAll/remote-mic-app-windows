@@ -479,10 +479,10 @@ async function onCopyAppStoreLink(): Promise<void> {
 
     <div class="mobile-remote-row" aria-live="polite">
       <span class="mobile-remote-icon ios" aria-hidden="true">
-        <svg v-if="useMacStyle" viewBox="0 0 24 36" fill="none">
-          <rect x="3.2" y="1.2" width="17.6" height="33.6" rx="4" fill="var(--accent-surface)" stroke="currentColor" stroke-width="1.8" />
-          <rect x="8.4" y="4.4" width="7.2" height="1.6" rx=".8" fill="currentColor" />
-          <rect x="8.7" y="30" width="6.6" height="1.6" rx=".8" fill="currentColor" />
+        <svg v-if="useMacStyle" viewBox="0 0 24 24" fill="none">
+          <rect x="3" y="1.5" width="18" height="21" rx="3.2" fill="var(--accent-surface)" stroke="currentColor" stroke-width="1.8" />
+          <rect x="8" y="3.4" width="8" height="1.6" rx=".8" fill="currentColor" />
+          <rect x="8.4" y="19" width="7.2" height="1.6" rx=".8" fill="currentColor" />
         </svg>
         <svg v-else viewBox="0 0 24 24" fill="none">
           <rect x="7" y="2.8" width="10" height="18.4" rx="2.4" stroke="currentColor" stroke-width="1.5" />
