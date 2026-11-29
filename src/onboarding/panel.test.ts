@@ -16,6 +16,7 @@ function context(patch: Partial<SidePanelContext> = {}): SidePanelContext {
     captureEnabled: false,
     captureAvailable: true,
     vokieRunning: false,
+    typelessRunning: false,
     voicePhase: "waiting_start",
     voiceTerminalCode: null,
     voiceResultPassed: false,
@@ -146,6 +147,12 @@ describe("onboarding side panel", () => {
       context({ tool: "vokie", hotkeyReady: true, vokieRunning: true }),
     );
     expect(vokie.rows?.[2]).toEqual({ label: "Vokie 已运行", state: "ok" });
+
+    const typeless = buildSidePanel(
+      "voice_tool",
+      context({ tool: "typeless", hotkeyReady: true, typelessRunning: true }),
+    );
+    expect(typeless.rows?.[2]).toEqual({ label: "Typeless 已运行", state: "ok" });
   });
 
   it("voice test rows mirror the attempt phases and terminal evidence", () => {

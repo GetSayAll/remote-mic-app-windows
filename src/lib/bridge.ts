@@ -61,6 +61,14 @@ export const SHARE_WEBSITE_URL = "https://sayall.app/?from=win_share";
 export const VOKIE_HOMEPAGE_URL = "https://vokie.com/";
 
 /**
+ * Typeless 官网（2026-11-29）：未安装时的安装入口。
+ *
+ * 与 Vokie 相同，是 opener 白名单的键：新增 URL 必须同步
+ * `src-tauri/capabilities/default.json` 与 `bridge.test.ts` 的白名单断言。
+ */
+export const TYPELESS_HOMEPAGE_URL = "https://www.typeless.com/";
+
+/**
  * 推荐页只加载官网（2026-10-18 用户指定），不在 Windows 客户端复制推荐内容。
  * 官网 `/recommendations/` 设置 `X-Frame-Options: DENY`，因此页面由 Tauri
  * 子 WebView 承载；这里只保留「打开官网」兜底所用的公开地址。
@@ -1502,6 +1510,11 @@ export async function openVokieHomepage(): Promise<void> {
   await openExternalUrl(VOKIE_HOMEPAGE_URL);
 }
 
+/** 连接页 / 向导“Typeless 未安装”提示里的官网入口（2026-11-29）。 */
+export async function openTypelessHomepage(): Promise<void> {
+  await openExternalUrl(TYPELESS_HOMEPAGE_URL);
+}
+
 /**
  * 显示推荐页（实际内容是官网页面，由 Rust 侧子 WebView 承载）。
  * 返回本次加载的 generation；迟到的 ready/failed 事件由页面按它丢弃。
@@ -1585,6 +1598,19 @@ export async function getTypelessRunning(): Promise<TypelessRunning> {
   return invoke<TypelessRunning>("get_typeless_running");
 }
 
+/** Typeless 安装 / 运行状态：未安装给官网入口，已安装未运行给「打开 Typeless」。 */
+export interface TypelessInstallation {
+  installed: boolean;
+  running: boolean;
+}
+
+export async function getTypelessInstallation(): Promise<TypelessInstallation> {
+  if (!isTauriRuntime()) {
+    return { installed: false, running: false };
+  }
+  return invoke<TypelessInstallation>("get_typeless_installation");
+}
+
 /**
  * 打开 Vokie（连接页第 ② 步「打开 Vokie」按钮）：装了但没运行时一键叫起来。
  * 失败时抛错（调用方把原因显示给用户）。
@@ -1594,6 +1620,14 @@ export async function launchVokie(): Promise<void> {
     return;
   }
   return invoke<void>("launch_vokie");
+}
+
+/** 打开 Typeless：已安装但没运行时一键启动；失败时抛错。 */
+export async function launchTypeless(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("launch_typeless");
 }
 
 /**

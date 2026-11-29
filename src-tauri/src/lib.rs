@@ -5076,6 +5076,48 @@ async fn get_typeless_running() -> TypelessRunningSnapshot {
     TypelessRunningSnapshot { running }
 }
 
+/// Typeless 安装 / 运行检测（连接页与向导的「Typeless」卡片）。
+///
+/// `installed` 决定显示官网入口还是「打开 Typeless」；`running` 决定提示
+/// “没有运行”。只读公开安装登记与进程名，不读路径、配置；日志不记路径。
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TypelessInstallationSnapshot {
+    installed: bool,
+    running: bool,
+}
+
+#[tauri::command]
+async fn get_typeless_installation() -> TypelessInstallationSnapshot {
+    let result = match tauri::async_runtime::spawn_blocking(
+        sayall_windows::typeless_process::detect,
+    )
+    .await
+    {
+        Ok(installation) => installation,
+        Err(_) => {
+            sayall_windows::gatt_note(
+                    "voice_input_tool feature=typeless_install action=detect phase=completed terminal_result=failed installed=false running=false source=task_failed error_domain=task error_code=join_failed retryable=true"
+                        .to_owned(),
+                );
+            return TypelessInstallationSnapshot {
+                installed: false,
+                running: false,
+            };
+        }
+    };
+    sayall_windows::gatt_note(format!(
+        "voice_input_tool feature=typeless_install action=detect phase=completed terminal_result=passed installed={} running={} source={}",
+        result.installed,
+        result.running,
+        result.source_label()
+    ));
+    TypelessInstallationSnapshot {
+        installed: result.installed,
+        running: result.running,
+    }
+}
+
 /// 打开 Vokie（连接页第 ② 步「打开 Vokie」按钮，2026-10-01 Andy 需求：
 /// 装了但没运行时，让用户一键把它叫起来）。
 ///
@@ -5089,6 +5131,22 @@ async fn launch_vokie() -> Result<(), String> {
     sayall_windows::gatt_note(match &result {
         Ok(()) => "voice_input_tool feature=vokie_launch action=launch phase=completed terminal_result=passed trigger=connection_page".to_owned(),
         Err(_) => "voice_input_tool feature=vokie_launch action=launch phase=completed terminal_result=failed error_domain=process error_code=launch_failed retryable=true".to_owned(),
+    });
+    result
+}
+
+/// 打开 Typeless（选择 Typeless 但它没运行时，让用户一键启动）。
+///
+/// 只启动、不改它的配置；只记结果、**不记路径**（隐私红线）。
+#[tauri::command]
+async fn launch_typeless() -> Result<(), String> {
+    let result = tauri::async_runtime::spawn_blocking(sayall_windows::typeless_process::launch)
+        .await
+        .map_err(|error| format!("打开 Typeless 任务失败：{error}"))
+        .and_then(|inner| inner);
+    sayall_windows::gatt_note(match &result {
+        Ok(()) => "voice_input_tool feature=typeless_launch action=launch phase=completed terminal_result=passed trigger=connection_page".to_owned(),
+        Err(_) => "voice_input_tool feature=typeless_launch action=launch phase=completed terminal_result=failed error_domain=process error_code=launch_failed retryable=true".to_owned(),
     });
     result
 }
@@ -7176,7 +7234,9 @@ pub fn run() {
         delete_all_transcripts,
         get_vokie_installation,
         get_typeless_running,
+        get_typeless_installation,
         launch_vokie,
+        launch_typeless,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
         get_onboarding_state,
@@ -7336,7 +7396,9 @@ pub fn run() {
         delete_all_transcripts,
         get_vokie_installation,
         get_typeless_running,
+        get_typeless_installation,
         launch_vokie,
+        launch_typeless,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
         get_onboarding_state,

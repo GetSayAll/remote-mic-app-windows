@@ -62,6 +62,8 @@ export type OnboardingBlockCode =
   | "tool.doubao.authorization_required"
   | "tool.vokie.not_installed"
   | "tool.vokie.not_running"
+  | "tool.typeless.not_installed"
+  | "tool.typeless.not_running"
   | "tool.hotkey_unset"
   | "voice_test.not_verified"
   | "controls.not_confirmed"
@@ -136,7 +138,12 @@ export interface OnboardingContext {
     doubaoCaptureEnabled: boolean;
     vokieInstalled: boolean;
     vokieRunning: boolean;
-    /** Typeless 正在运行：它和豆包/Vokie 都用 Right Alt，必须先退出。 */
+    /** Typeless 已安装（未安装时给官网入口）。 */
+    typelessInstalled: boolean;
+    /**
+     * Typeless 正在运行：选择豆包时必须先退出（它和豆包都用 Right Alt）。
+     * 选择 Vokie 不受影响——Vokie 优先级最高，Typeless 在运行时 Vokie 仍可用。
+     */
     typelessRunning: boolean;
     /** 「其他工具」的按键已选定（含明确的「不按键」）。 */
     otherHotkeyChosen: boolean;
@@ -244,9 +251,8 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
     return pass();
   }
   if (tool === "vokie") {
-    if (voiceTool.typelessRunning) {
-      return block("tool.conflict.typeless_running");
-    }
+    // Vokie 的优先级最高：Typeless 同时运行不影响 Vokie 响应 Right Alt，
+    // 所以这里不因 Typeless 阻断。只要求 Vokie 已安装并已运行。
     if (!voiceTool.vokieInstalled) {
       return block("tool.vokie.not_installed");
     }
@@ -260,11 +266,21 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
   }
   // Typeless：点按触发，不切输入法；两次都用 Right Alt（要求用户先把
   // Typeless“语音输入”改为 Right Alt）。运行中的 Vokie 会抢占 Right Alt，
-  // 必须和豆包一样阻断。
+  // 仍必须先退出 Vokie；Typeless 自身未安装 / 未运行也要先处理。
   if (tool === "typeless") {
-    return voiceTool.vokieRunning
-      ? block("tool.conflict.vokie_running")
-      : pass();
+    if (voiceTool.vokieRunning) {
+      return block("tool.conflict.vokie_running");
+    }
+    // 「正在运行」是比安装登记更强的证据：便携安装或安装登记漏报时，
+    // 只要进程在跑就不能误报“没有检测到”。
+    if (voiceTool.typelessRunning) {
+      return pass();
+    }
+    return block(
+      voiceTool.typelessInstalled
+        ? "tool.typeless.not_running"
+        : "tool.typeless.not_installed",
+    );
   }
   // 微信输入法：无额外前置（按住约半秒与联网属于工具自身行为说明）。
   return pass();

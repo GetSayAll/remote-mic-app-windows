@@ -66,6 +66,18 @@ pub fn directory_tree_find_vokie(
     root: &std::path::Path,
     max_depth: u8,
 ) -> Option<std::path::PathBuf> {
+    directory_tree_find_matching(root, max_depth, &matches_vokie)
+}
+
+/// 通用目录树扫描：条目名满足 `predicate` 即返回完整路径。
+///
+/// 供 Vokie / Typeless 共用（两者都需要「开始菜单里有没有这个应用」和
+/// 快捷方式路径），也让目录扫描可以脱离具体产品做单测。
+pub(crate) fn directory_tree_find_matching(
+    root: &std::path::Path,
+    max_depth: u8,
+    predicate: &dyn Fn(&str) -> bool,
+) -> Option<std::path::PathBuf> {
     if max_depth == 0 {
         return None;
     }
@@ -80,12 +92,14 @@ pub fn directory_tree_find_vokie(
         let name = entry.file_name().to_string_lossy().into_owned();
         let file_type = entry.file_type().ok()?;
         if file_type.is_dir() {
-            if let Some(found) = directory_tree_find_vokie(&entry.path(), max_depth - 1) {
+            if let Some(found) =
+                directory_tree_find_matching(&entry.path(), max_depth - 1, predicate)
+            {
                 return Some(found);
             }
             continue;
         }
-        if matches_vokie(&name) {
+        if predicate(&name) {
             return Some(entry.path());
         }
     }
@@ -182,6 +196,14 @@ fn start_menu_has_vokie() -> bool {
 /// 开始菜单里 Vokie 快捷方式的完整路径（用于「打开 Vokie」按钮）。
 #[cfg(windows)]
 fn start_menu_vokie_shortcut() -> Option<std::path::PathBuf> {
+    start_menu_find_matching(&matches_vokie)
+}
+
+/// 开始菜单里匹配 `predicate` 的快捷方式路径（当前用户 + 所有用户）。
+#[cfg(windows)]
+pub(crate) fn start_menu_find_matching(
+    predicate: &dyn Fn(&str) -> bool,
+) -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(appdata) = std::env::var_os("APPDATA") {
@@ -193,7 +215,7 @@ fn start_menu_vokie_shortcut() -> Option<std::path::PathBuf> {
     // 开始菜单层级通常 ≤ 3（程序 → 厂商 → 快捷方式），给 4 层余量。
     roots
         .iter()
-        .find_map(|root| directory_tree_find_vokie(root, 4))
+        .find_map(|root| directory_tree_find_matching(root, 4, predicate))
 }
 
 /// 启动 Vokie（连接页「打开 Vokie」按钮，2026-10-01 Andy 需求）。
@@ -203,16 +225,30 @@ fn start_menu_vokie_shortcut() -> Option<std::path::PathBuf> {
 /// **路径不写日志**（隐私红线）；失败返回用户可读原因（调用方展示）。
 #[cfg(windows)]
 pub fn launch() -> Result<(), String> {
-    if let Some(exe) = uninstall_registry_display_icon()
-        .as_deref()
-        .and_then(display_icon_exe)
-    {
+    launch_named_app(
+        &matches_vokie,
+        uninstall_registry_display_icon,
+        "没有找到 Vokie 的启动入口，请从开始菜单手动打开",
+    )
+}
+
+/// 通用启动入口解析：卸载表 `DisplayIcon` → 开始菜单快捷方式。
+///
+/// `display_icon` 由调用方传入具体的查询函数（Vokie / Typeless 各用自己的
+/// 命中谓词）；只返回启动结果，路径不写日志。
+#[cfg(windows)]
+pub(crate) fn launch_named_app(
+    predicate: &dyn Fn(&str) -> bool,
+    display_icon: fn() -> Option<String>,
+    missing: &str,
+) -> Result<(), String> {
+    if let Some(exe) = display_icon().as_deref().and_then(display_icon_exe) {
         return crate::app_launcher::launch_path(&exe);
     }
-    if let Some(shortcut) = start_menu_vokie_shortcut() {
+    if let Some(shortcut) = start_menu_find_matching(predicate) {
         return crate::app_launcher::launch_path(&shortcut.to_string_lossy());
     }
-    Err("没有找到 Vokie 的启动入口，请从开始菜单手动打开".to_owned())
+    Err(missing.to_owned())
 }
 
 #[cfg(not(windows))]
@@ -238,6 +274,14 @@ pub fn display_icon_exe(display_icon: &str) -> Option<String> {
 
 #[cfg(windows)]
 fn uninstall_registry_has_vokie() -> bool {
+    uninstall_has_matching(&matches_vokie)
+}
+
+/// 卸载表里是否存在 `DisplayName` 满足 `predicate` 的项。
+///
+/// 同时查 HKCU、HKLM 与 WOW6432Node：安装范围随安装器而变，单查一处会漏报。
+#[cfg(windows)]
+pub(crate) fn uninstall_has_matching(predicate: &dyn Fn(&str) -> bool) -> bool {
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
     const SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
     const SUBKEY_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -247,11 +291,15 @@ fn uninstall_registry_has_vokie() -> bool {
         (HKEY_LOCAL_MACHINE, SUBKEY_WOW),
     ]
     .iter()
-    .any(|(root, path)| uninstall_root_has_vokie(*root, path))
+    .any(|(root, path)| uninstall_root_has_matching(*root, path, predicate))
 }
 
 #[cfg(windows)]
-fn uninstall_root_has_vokie(root: windows::Win32::System::Registry::HKEY, subkey: &str) -> bool {
+fn uninstall_root_has_matching(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    predicate: &dyn Fn(&str) -> bool,
+) -> bool {
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
     use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, KEY_READ};
@@ -285,7 +333,11 @@ fn uninstall_root_has_vokie(root: windows::Win32::System::Registry::HKEY, subkey
         }
         index += 1;
         let entry = String::from_utf16_lossy(&name[..len as usize]);
-        if entry_is_vokie_uninstall_entry(key, &entry) {
+        if uninstall_entry_string(key, &entry, "DisplayName")
+            .as_deref()
+            .map(predicate)
+            .unwrap_or(false)
+        {
             unsafe {
                 let _ = RegCloseKey(key);
             }
@@ -296,16 +348,6 @@ fn uninstall_root_has_vokie(root: windows::Win32::System::Registry::HKEY, subkey
         let _ = RegCloseKey(key);
     }
     false
-}
-
-#[cfg(windows)]
-fn entry_is_vokie_uninstall_entry(
-    root: windows::Win32::System::Registry::HKEY,
-    entry: &str,
-) -> bool {
-    uninstall_entry_string(root, entry, "DisplayName")
-        .map(|name| matches_vokie(&name))
-        .unwrap_or(false)
 }
 
 /// 读取某个卸载表项下的字符串值（REG_SZ）；读不到返回 None。
@@ -355,6 +397,12 @@ fn uninstall_entry_string(
 /// 本机实测 `D:\Apps\vokie\Vokie.exe,0`）。
 #[cfg(windows)]
 fn uninstall_registry_display_icon() -> Option<String> {
+    uninstall_display_icon_matching(&matches_vokie)
+}
+
+/// 卸载表里第一个匹配项的 `DisplayIcon`（启动入口的首选来源）。
+#[cfg(windows)]
+pub(crate) fn uninstall_display_icon_matching(predicate: &dyn Fn(&str) -> bool) -> Option<String> {
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
     const SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
     const SUBKEY_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -363,7 +411,7 @@ fn uninstall_registry_display_icon() -> Option<String> {
         (HKEY_LOCAL_MACHINE, SUBKEY),
         (HKEY_LOCAL_MACHINE, SUBKEY_WOW),
     ] {
-        if let Some(icon) = uninstall_root_display_icon(root, path) {
+        if let Some(icon) = uninstall_root_display_icon(root, path, predicate) {
             return Some(icon);
         }
     }
@@ -374,6 +422,7 @@ fn uninstall_registry_display_icon() -> Option<String> {
 fn uninstall_root_display_icon(
     root: windows::Win32::System::Registry::HKEY,
     subkey: &str,
+    predicate: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
@@ -410,7 +459,7 @@ fn uninstall_root_display_icon(
         index += 1;
         let entry = String::from_utf16_lossy(&name[..len as usize]);
         let display_name = uninstall_entry_string(key, &entry, "DisplayName");
-        if display_name.as_deref().map(matches_vokie).unwrap_or(false) {
+        if display_name.as_deref().map(predicate).unwrap_or(false) {
             found = uninstall_entry_string(key, &entry, "DisplayIcon");
             break;
         }
@@ -423,12 +472,20 @@ fn uninstall_root_display_icon(
 
 #[cfg(windows)]
 fn app_paths_has_vokie() -> bool {
+    app_paths_has_exe("Vokie.exe")
+}
+
+/// `App Paths\<exe>` 注册项是否存在（当前用户或本机）。
+#[cfg(windows)]
+pub(crate) fn app_paths_has_exe(exe_name: &str) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
     };
 
-    let subkey = wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Vokie.exe");
+    let subkey = wide(&format!(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
+    ));
     for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         let mut key = HKEY::default();
         if unsafe { RegOpenKeyExW(root, PCWSTR(subkey.as_ptr()), None, KEY_READ, &mut key) }.is_ok()

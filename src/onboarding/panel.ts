@@ -46,6 +46,7 @@ export interface SidePanelContext {
   /** 不可用原因是否「需要管理员账户」（2026-11-26）：文案不能再说“暂不支持”。 */
   captureAdminRequired?: boolean;
   vokieRunning: boolean;
+  typelessRunning: boolean;
   voicePhase: VoiceAttemptState;
   voiceTerminalCode: string | null;
   voiceResultPassed: boolean;
@@ -153,6 +154,12 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
           rows.push({
             label: t("Vokie 已运行"),
             state: ctx.vokieRunning ? "ok" : "warn",
+          });
+          break;
+        case "typeless":
+          rows.push({
+            label: t("Typeless 已运行"),
+            state: ctx.typelessRunning ? "ok" : "warn",
           });
           break;
         case "wechat":

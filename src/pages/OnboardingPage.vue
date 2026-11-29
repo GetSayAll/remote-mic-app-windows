@@ -15,14 +15,16 @@ import {
   getRc003BridgeSnapshot,
   getRc003TaskStatus,
   getRuntimeSnapshot,
-  getTypelessRunning,
+  getTypelessInstallation,
   getVokieInstallation,
   getVoiceHoldHotkey,
   getVoiceInputTool,
   isRecommendedVoiceEndpoint,
+  launchTypeless,
   launchVokie,
   listAudioEndpoints,
   openLogDirectory,
+  openTypelessHomepage,
   openVbCableDownloadPage,
   openVokieHomepage,
   openWindowsSettings,
@@ -46,6 +48,7 @@ import {
   type Rc003TaskStatus,
   type RemoteButton,
   type RuntimeSnapshot,
+  type TypelessInstallation,
   type VoiceAudioHealth,
   type VoiceInputTool,
   type VokieInstallation,
@@ -461,7 +464,9 @@ const voiceCaptureHint = computed<string | null>(() => {
     : null;
 });
 const vokie = ref<VokieInstallation | null>(null);
-const typelessRunning = ref<boolean | null>(null);
+const typeless = ref<TypelessInstallation | null>(null);
+const typelessRunning = computed(() => typeless.value?.running === true);
+const typelessBusy = ref(false);
 const vokieBusy = ref(false);
 const toolMessage = ref("");
 const hotkeyLabel = computed(() =>
@@ -503,7 +508,8 @@ const gateContext = computed<OnboardingContext>(() => {
       doubaoCaptureEnabled: rc003Status.value?.enabled === true,
       vokieInstalled: vokie.value?.installed === true,
       vokieRunning: vokie.value?.running === true,
-      typelessRunning: typelessRunning.value === true,
+      typelessInstalled: typeless.value?.installed === true,
+      typelessRunning: typelessRunning.value,
       otherHotkeyChosen: otherKeys.value !== null,
     },
     // 步骤⑤–⑦ 的上下文：①②④ 的真实验证在会话内由对应步骤置位。
@@ -547,6 +553,7 @@ const sidePanel = computed(() => {
     captureAvailable: captureSupport.value?.available !== false,
     captureAdminRequired: captureSupport.value?.reason === "admin_required",
     vokieRunning: vokie.value?.running === true,
+    typelessRunning: typelessRunning.value,
     voicePhase: voicePhase.value,
     voiceTerminalCode: voiceStepTerminalCode.value,
     voiceResultPassed: voiceLateAccepted.value || voiceResult.value?.result === "passed",
@@ -575,11 +582,13 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "tool.not_selected": "先选择一个输入工具，再继续。",
   "tool.conflict.vokie_running": "Vokie 正在运行，它会抢先响应右 Alt；请先退出 Vokie，再继续。",
   "tool.conflict.typeless_running":
-    "Typeless 正在运行，它和豆包/Vokie 都用 Right Alt；请先退出 Typeless，再继续。",
+    "Typeless 正在运行，它和豆包都用 Right Alt；请先退出 Typeless，再继续。",
   "tool.doubao.authorization_required":
     "豆包需要开启「支持更多输入工具」：打开开关并按提示完成系统授权。",
   "tool.vokie.not_installed": "没有检测到 Vokie；从官网安装后回来重新检测。",
   "tool.vokie.not_running": "Vokie 没有运行；打开它再重新检测。",
+  "tool.typeless.not_installed": "没有检测到 Typeless；从官网安装后回来重新检测。",
+  "tool.typeless.not_running": "Typeless 没有运行；打开它再重新检测。",
   "tool.hotkey_unset": "为「其他工具」选择语音键，再继续。",
   "voice_test.not_verified": "完成一次真实的语音上屏测试，再继续。",
   "controls.not_confirmed": "按 3 个不同的普通按键（推荐主页 / OK / 方向键），再继续。",
@@ -1358,14 +1367,14 @@ async function prepareVoiceToolStep(): Promise<void> {
       getOtherVoiceHotkey(),
       getRc003TaskStatus().catch(() => null),
       getVokieInstallation().catch(() => null),
-      getTypelessRunning().catch(() => null),
+      getTypelessInstallation().catch(() => null),
     ]);
     stagedTool.value = tool;
     currentHotkey.value = hotkey;
     otherKeys.value = other;
     rc003Status.value = rc003;
     vokie.value = vokieState;
-    typelessRunning.value = typelessState?.running ?? null;
+    typeless.value = typelessState;
     reportStepAction(step.value, "read_tool_state", "passed", {
       elapsedMs: actionElapsed(started),
     });
@@ -1587,19 +1596,20 @@ async function refreshVokieState(): Promise<void> {
   }
 }
 
-/** Typeless 运行检测；失败保持 null（fail-open，不把检测失败当“未运行”）。 */
+/** Typeless 安装 / 运行检测；失败保持 null（不把检测失败当“未安装/未运行”）。 */
 async function refreshTypelessState(): Promise<void> {
   const started = performance.now();
   reportStepAction("voice_tool", "typeless_detect", "unknown");
   try {
-    typelessRunning.value = (await getTypelessRunning()).running;
+    typeless.value = await getTypelessInstallation();
     reportStepAction("voice_tool", "typeless_detect", "passed", {
-      detail: `running_${typelessRunning.value ? 1 : 0}`,
+      detail: `installed_${typeless.value?.installed ? 1 : 0}_running_${typeless.value?.running ? 1 : 0}`,
       elapsedMs: actionElapsed(started),
     });
   } catch (error) {
-    typelessRunning.value = null;
+    typeless.value = null;
     logRawError("typeless_detect", error);
+    toolMessage.value = t("读取 Typeless 状态失败，请重试。");
     reportStepAction("voice_tool", "typeless_detect", "failed", {
       elapsedMs: actionElapsed(started),
     });
@@ -1645,6 +1655,45 @@ async function launchVokieApp(): Promise<void> {
   }
 }
 
+async function openTypelessSite(): Promise<void> {
+  const started = performance.now();
+  reportStepAction("voice_tool", "open_typeless_site", "unknown");
+  try {
+    await openTypelessHomepage();
+    toolMessage.value = t("已打开 Typeless 官网；安装后回来点「重新检测」。");
+    reportStepAction("voice_tool", "open_typeless_site", "passed", {
+      elapsedMs: actionElapsed(started),
+    });
+  } catch (error) {
+    logRawError("open_typeless_site", error);
+    toolMessage.value = t("无法打开 Typeless 官网，请重试。");
+    reportStepAction("voice_tool", "open_typeless_site", "failed", {
+      elapsedMs: actionElapsed(started),
+    });
+  }
+}
+
+async function launchTypelessApp(): Promise<void> {
+  typelessBusy.value = true;
+  const started = performance.now();
+  reportStepAction("voice_tool", "typeless_launch", "unknown");
+  try {
+    await launchTypeless();
+    toolMessage.value = t("已发出启动请求；启动后点「重新检测」。");
+    reportStepAction("voice_tool", "typeless_launch", "passed", {
+      elapsedMs: actionElapsed(started),
+    });
+  } catch (error) {
+    logRawError("typeless_launch", error);
+    toolMessage.value = t("无法启动 Typeless，请重试。");
+    reportStepAction("voice_tool", "typeless_launch", "failed", {
+      elapsedMs: actionElapsed(started),
+    });
+  } finally {
+    typelessBusy.value = false;
+  }
+}
+
 // ---- 普通按键体验 / 完成步骤 ----
 
 async function setMappingSuspensionState(suspended: boolean): Promise<void> {
@@ -1684,9 +1733,9 @@ async function refreshCompleteState(): Promise<void> {
     trackFailure("vokie");
   }
   try {
-    typelessRunning.value = (await getTypelessRunning()).running;
+    typeless.value = await getTypelessInstallation();
   } catch {
-    typelessRunning.value = null;
+    typeless.value = null;
     trackFailure("typeless");
   }
   try {
@@ -2589,11 +2638,11 @@ async function retryVoiceTest(): Promise<void> {
             :capture-hint="captureHint"
             :capture-health-hint="voiceCaptureHint ?? ''"
             :conflict="stagedTool === 'doubao' && vokie?.running === true"
-            :typeless-running="
-              (stagedTool === 'doubao' || stagedTool === 'vokie') && typelessRunning === true
-            "
+            :typeless-running="stagedTool === 'doubao' && typelessRunning"
             :vokie="vokie"
             :vokie-busy="vokieBusy"
+            :typeless="typeless"
+            :typeless-busy="typelessBusy"
             :other-keys="otherKeys"
             :message="toolMessage"
             @select-tool="selectTool"
@@ -2602,6 +2651,8 @@ async function retryVoiceTest(): Promise<void> {
             @launch-vokie="launchVokieApp"
             @refresh-vokie="refreshVokieState"
             @refresh-typeless="refreshTypelessState"
+            @open-typeless-site="openTypelessSite"
+            @launch-typeless="launchTypelessApp"
             @choose-other-keys="chooseOtherKeys"
           />
           <VoiceTestStep

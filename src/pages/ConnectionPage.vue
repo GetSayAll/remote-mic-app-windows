@@ -56,14 +56,16 @@ import {
   getOtherVoiceHotkey,
   getRc003BridgeSnapshot,
   getRc003TaskStatus,
-  getTypelessRunning,
+  getTypelessInstallation,
   getVoiceHoldHotkey,
   getVoiceInputTool,
   getVokieInstallation,
   isRecommendedVoiceEndpoint,
   listAudioEndpoints,
   openVbCableDownloadPage,
+  launchTypeless,
   launchVokie,
+  openTypelessHomepage,
   openVokieHomepage,
   remoteModelLabel,
   restoreVoiceInputTool,
@@ -174,12 +176,19 @@ const openingVokiePage = ref(false);
 const launchingVokie = ref(false);
 const vokieCheckMessage = ref("");
 /**
- * Typeless 运行状态（2026-11-29）：Typeless 与豆包 / Vokie 共用 Right Alt。
- * 它运行时切到豆包，豆包收不到语音键；连接页和向导都要像检测 Vokie 一样提醒。
- * 只读进程名，不读路径或 Typeless 私有配置。
+ * Typeless 安装 / 运行状态（2026-11-29）：Typeless 与豆包共用 Right Alt；
+ * 选择豆包时它必须在关闭状态。Vokie 的优先级最高，Typeless 在运行时
+ * Vokie 仍可正常响应，所以 Vokie 面板不再因 Typeless 阻断。
+ *
+ * 选择 Typeless 而它没运行时，要像 Vokie 一样提示并提供「打开 Typeless」；
+ * 未安装时给官网入口。检测只读公开安装登记与进程名，不读路径或私有配置。
  */
+const typelessInstalled = ref<boolean | null>(null);
 const typelessRunning = ref<boolean | null>(null);
 const checkingTypeless = ref(false);
+const openingTypelessPage = ref(false);
+const launchingTypeless = ref(false);
+const typelessCheckMessage = ref("");
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let unlistenVoiceCapture: (() => void) | null = null;
 let voiceCaptureTimeout: number | null = null;
@@ -330,11 +339,10 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   } finally {
     applyingTool.value = null;
   }
-  // Vokie：每次选中都重查一次安装状态（用户可能刚装好就回来选）。
-  // Typeless 与 Vokie 同用右 Alt，也刷新一次以提示冲突。
+  // Vokie / Typeless：每次选中都重查安装与运行状态（用户可能刚装好就回来选）。
   if (tool === "doubao" || tool === "vokie" || tool === "typeless") {
     void refreshVokieInstallation();
-    void refreshTypelessRunning();
+    void refreshTypelessInstallation();
   }
 }
 
@@ -356,9 +364,6 @@ async function applyOtherChord(keys: string[]): Promise<void> {
 /** Vokie 检测；失败保持 null，不把"检测失败"当成"没装/没运行"。 */
 async function refreshVokieInstallation(): Promise<void> {
   if (checkingVokie.value) return;
-  // 两个冲突源一起刷新：关闭 Typeless 后点 Vokie 面板的「重新检测」也要让
-  // Typeless 警告消失。
-  void refreshTypelessRunning();
   checkingVokie.value = true;
   try {
     const status = await getVokieInstallation();
@@ -374,19 +379,36 @@ async function refreshVokieInstallation(): Promise<void> {
   }
 }
 
-/** Typeless 运行检测；失败保持 null（fail-open，不把检测失败当“在运行”）。 */
-async function refreshTypelessRunning(): Promise<void> {
+/** Typeless 安装 / 运行检测；失败保持 null（不把检测失败当成“没装/没运行”）。 */
+async function refreshTypelessInstallation(): Promise<void> {
   if (checkingTypeless.value) return;
   checkingTypeless.value = true;
   try {
-    typelessRunning.value = (await getTypelessRunning()).running;
+    const status = await getTypelessInstallation();
+    typelessInstalled.value = status.installed;
+    typelessRunning.value = status.running;
+    typelessCheckMessage.value = "";
   } catch (error) {
+    typelessInstalled.value = null;
     typelessRunning.value = null;
-    console.error("[connection] typeless_running", error);
+    typelessCheckMessage.value = actionErrorText("typeless_installation", error);
   } finally {
     checkingTypeless.value = false;
   }
 }
+
+/**
+ * 豆包面板的两个冲突源一起复查：点任意一条警告上的「重新检测」，关闭
+ * Typeless 或 Vokie 后两条提示都能一起消失。
+ */
+function refreshVoiceToolDetection(): void {
+  void refreshVokieInstallation();
+  void refreshTypelessInstallation();
+}
+
+const checkingVoiceTools = computed(
+  () => checkingVokie.value || checkingTypeless.value,
+);
 
 async function openVokiePage(): Promise<void> {
   openingVokiePage.value = true;
@@ -440,6 +462,53 @@ async function launchVokieApp(): Promise<void> {
     vokieCheckMessage.value = actionErrorText("launch_vokie", error);
   } finally {
     launchingVokie.value = false;
+  }
+}
+
+async function openTypelessPage(): Promise<void> {
+  openingTypelessPage.value = true;
+  try {
+    await openTypelessHomepage();
+    typelessCheckMessage.value = t("已打开 Typeless 官网；安装后点“重新检测”。");
+  } catch (error) {
+    typelessCheckMessage.value = actionErrorText("open_typeless_homepage", error);
+  } finally {
+    openingTypelessPage.value = false;
+  }
+}
+
+/** 打开 Typeless 之后的自动复查：与 Vokie 相同的 1.5s × 8 次。 */
+async function waitForTypelessRunning(): Promise<void> {
+  for (let attempt = 0; attempt < VOKIE_LAUNCH_POLL_ATTEMPTS; attempt += 1) {
+    await new Promise<void>((resolve) =>
+      window.setTimeout(resolve, VOKIE_LAUNCH_POLL_INTERVAL_MS),
+    );
+    if (unmounted) return;
+    await refreshTypelessInstallation();
+    if (unmounted) return;
+    if (typelessRunning.value === true) {
+      typelessCheckMessage.value = t("Typeless 已在运行。");
+      return;
+    }
+  }
+  if (!unmounted) {
+    typelessCheckMessage.value = t(
+      "还没检测到 Typeless 在运行；如果它已经打开，点“重新检测”。",
+    );
+  }
+}
+
+/** 打开 Typeless（装了但没有运行时）：启动后自动等待并复查。 */
+async function launchTypelessApp(): Promise<void> {
+  launchingTypeless.value = true;
+  try {
+    await launchTypeless();
+    typelessCheckMessage.value = t("已打开 Typeless；正在等待它启动…");
+    void waitForTypelessRunning();
+  } catch (error) {
+    typelessCheckMessage.value = actionErrorText("launch_typeless", error);
+  } finally {
+    launchingTypeless.value = false;
   }
 }
 
@@ -1267,7 +1336,7 @@ onMounted(async () => {
   void initializeShortcutSettings();
   void reconcileRc003Capture();
   void refreshVokieInstallation();
-  void refreshTypelessRunning();
+  void refreshTypelessInstallation();
   void getGainDb()
     .then((value) => {
       gainDb.value = value;
@@ -1627,6 +1696,16 @@ onUnmounted(() => {
             </div>
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
               {{ t("检测到 Vokie 正在运行：它和豆包用的是同一个快捷键（右 Alt），按住遥控器语音键可能唤起 Vokie。要用豆包，请先退出 Vokie。") }}
+              <div class="button-row">
+                <button
+                  class="secondary-button"
+                  type="button"
+                  :disabled="checkingVoiceTools"
+                  @click="refreshVoiceToolDetection"
+                >
+                  {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
+                </button>
+              </div>
             </div>
             <div v-if="typelessRunning === true" class="info-callout warning callout-small">
               {{ t("检测到 Typeless 正在运行：它和豆包都用 Right Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。") }}
@@ -1634,10 +1713,10 @@ onUnmounted(() => {
                 <button
                   class="secondary-button"
                   type="button"
-                  :disabled="checkingTypeless"
-                  @click="refreshTypelessRunning"
+                  :disabled="checkingVoiceTools"
+                  @click="refreshVoiceToolDetection"
                 >
-                  {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
+                  {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
                 </button>
               </div>
             </div>
@@ -1663,19 +1742,6 @@ onUnmounted(() => {
           </div>
 
           <div v-else-if="voiceInputTool === 'vokie'" class="tool-panel">
-            <div v-if="typelessRunning === true" class="info-callout warning callout-small">
-              {{ t("检测到 Typeless 正在运行：它和 Vokie 都用 Right Alt，Vokie 收不到语音键。要用 Vokie，请先退出 Typeless。") }}
-              <div class="button-row">
-                <button
-                  class="secondary-button"
-                  type="button"
-                  :disabled="checkingTypeless"
-                  @click="refreshTypelessRunning"
-                >
-                  {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
-                </button>
-              </div>
-            </div>
             <div v-if="vokieInstalled === false" class="info-callout warning callout-small">
               {{ t("没有检测到 Vokie。先安装，再回来设置。") }}
               <div class="button-row">
@@ -1733,7 +1799,81 @@ onUnmounted(() => {
 
           <div v-else-if="voiceInputTool === 'typeless'" class="tool-panel">
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
-              {{ t("检测到 Vokie 正在运行：它和 Typeless 都用 Right Alt，请先退出 Vokie。") }}
+              {{ t("检测到 Vokie 正在运行：Vokie 的优先级最高，它会抢先响应 Right Alt，Typeless 收不到语音键。要用 Typeless，请先退出 Vokie。") }}
+              <div class="button-row">
+                <button
+                  class="secondary-button"
+                  type="button"
+                  :disabled="checkingVoiceTools"
+                  @click="refreshVoiceToolDetection"
+                >
+                  {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
+                </button>
+              </div>
+            </div>
+            <div
+              v-if="typelessRunning === true"
+              class="info-callout callout-small"
+            >
+              {{ t("Typeless 已在运行。") }}
+              <div class="button-row">
+                <button
+                  class="secondary-button"
+                  type="button"
+                  :disabled="checkingTypeless"
+                  @click="refreshTypelessInstallation"
+                >
+                  {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
+                </button>
+              </div>
+            </div>
+            <div
+              v-else-if="typelessInstalled === false"
+              class="info-callout warning callout-small"
+            >
+              {{ t("没有检测到 Typeless。先安装，再回来设置。") }}
+              <div class="button-row">
+                <button
+                  class="primary-button"
+                  type="button"
+                  :disabled="openingTypelessPage"
+                  @click="openTypelessPage"
+                >
+                  {{ openingTypelessPage ? t("正在打开…") : t("打开官网 typeless.com") }}
+                </button>
+                <button
+                  class="secondary-button"
+                  type="button"
+                  :disabled="checkingTypeless"
+                  @click="refreshTypelessInstallation"
+                >
+                  {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
+                </button>
+              </div>
+            </div>
+            <div
+              v-else-if="typelessRunning === false"
+              class="info-callout warning callout-small"
+            >
+              {{ t("Typeless 没有运行：按一下遥控器语音键不会唤起它。打开 Typeless 后再试。") }}
+              <div class="button-row">
+                <button
+                  class="primary-button"
+                  type="button"
+                  :disabled="launchingTypeless"
+                  @click="launchTypelessApp"
+                >
+                  {{ launchingTypeless ? t("正在打开…") : t("打开 Typeless") }}
+                </button>
+                <button
+                  class="secondary-button"
+                  type="button"
+                  :disabled="checkingTypeless"
+                  @click="refreshTypelessInstallation"
+                >
+                  {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
+                </button>
+              </div>
             </div>
             <div class="chord-line">
               {{ t("按一下遥控器语音键") }} <span class="muted">=</span>
@@ -1746,9 +1886,7 @@ onUnmounted(() => {
             <p class="tiny muted">
               {{ t("在 Typeless 设置里把“语音输入”改为 Right Alt，并把麦克风选为 CABLE Output。") }}
             </p>
-            <p class="tiny muted">
-              {{ t("Typeless 没有运行时不会响应；请先打开 Typeless 并保持它在后台运行。") }}
-            </p>
+            <p v-if="typelessCheckMessage" class="tiny muted">{{ typelessCheckMessage }}</p>
           </div>
 
           <div v-else-if="voiceInputTool === 'other'" class="tool-panel">
@@ -1897,7 +2035,7 @@ onUnmounted(() => {
         <li>{{ t("豆包要是当前输入法，否则按住遥控器语音键只会弹出 Windows 的 Alt 菜单（记事本里会出现“文件(F)、编辑(E)”这类字母）。应用会在你**按住语音键时**把输入法切到所选工具；刚切换过输入工具后的第一次按住如果没反应，松开再按一次即可（第一次那下用于切换输入法）。") }}</li>
         <li>{{ t("Vokie、微信输入法或豆包如果没有单独的麦克风选项，把系统默认录音设备设为 CABLE Output。") }}</li>
         <li>{{ t("Typeless 只有“按一下开始、再按一下结束”，无线麦会替你发两次 Right Alt 点按；请先把 Typeless 的“语音输入”改为 Right Alt，按住多久不影响它。") }}</li>
-        <li>{{ t("Vokie 和豆包用的是同一个快捷键（右 Alt），同一时间只会有一个在响应：Vokie 要在运行中，豆包要是当前输入法；两个同时开着时 Vokie 会抢先。") }}</li>
+        <li>{{ t("Vokie 的优先级最高：它运行时，即使 Typeless 也开着，右 Alt 仍由 Vokie 响应；用 Typeless 时请先退出 Vokie。豆包和 Typeless / Vokie 都会抢同一个 Right Alt，用豆包时这两者都要退出。") }}</li>
       </ul>
     </details>
   </section>

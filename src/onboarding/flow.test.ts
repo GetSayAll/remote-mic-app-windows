@@ -40,6 +40,7 @@ function makeContext(
       doubaoCaptureEnabled: false,
       vokieInstalled: false,
       vokieRunning: false,
+      typelessInstalled: false,
       typelessRunning: false,
       otherHotkeyChosen: false,
       ...patch.voiceTool,
@@ -146,13 +147,24 @@ describe("onboarding gates", () => {
     ],
     [
       "voice_tool",
-      { voiceTool: { tool: "vokie", vokieInstalled: true, vokieRunning: true, typelessRunning: true } },
-      "tool.conflict.typeless_running",
+      { voiceTool: { tool: "typeless", vokieRunning: true } },
+      "tool.conflict.vokie_running",
     ],
     [
       "voice_tool",
-      { voiceTool: { tool: "typeless", vokieRunning: true } },
-      "tool.conflict.vokie_running",
+      { voiceTool: { tool: "typeless", typelessInstalled: false } },
+      "tool.typeless.not_installed",
+    ],
+    [
+      "voice_tool",
+      {
+        voiceTool: {
+          tool: "typeless",
+          typelessInstalled: true,
+          typelessRunning: false,
+        },
+      },
+      "tool.typeless.not_running",
     ],
     [
       "voice_tool",
@@ -182,7 +194,28 @@ describe("onboarding gates", () => {
   it("does not treat Typeless itself as a conflict when it is the selected tool", () => {
     const gate = evaluateGate(
       "voice_tool",
-      makeContext({ voiceTool: { tool: "typeless", typelessRunning: true } }),
+      makeContext({
+        voiceTool: {
+          tool: "typeless",
+          typelessInstalled: true,
+          typelessRunning: true,
+        },
+      }),
+    );
+    expect(gate).toEqual({ ok: true, code: null });
+  });
+
+  it("lets Vokie pass while Typeless is running (Vokie has the highest priority)", () => {
+    const gate = evaluateGate(
+      "voice_tool",
+      makeContext({
+        voiceTool: {
+          tool: "vokie",
+          vokieInstalled: true,
+          vokieRunning: true,
+          typelessRunning: true,
+        },
+      }),
     );
     expect(gate).toEqual({ ok: true, code: null });
   });
@@ -231,7 +264,14 @@ describe("onboarding gates", () => {
     expect(
       evaluateGate(
         "voice_tool",
-        makeContext({ voiceTool: { tool: "typeless", vokieRunning: false } }),
+        makeContext({
+          voiceTool: {
+            tool: "typeless",
+            vokieRunning: false,
+            typelessInstalled: true,
+            typelessRunning: true,
+          },
+        }),
       ),
     ).toEqual({ ok: true, code: null });
   });
