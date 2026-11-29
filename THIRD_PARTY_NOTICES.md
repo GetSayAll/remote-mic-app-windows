@@ -8,6 +8,10 @@
 
 The RC003 product photo bundled as `public/RC003-remote-photo.png` was supplied by the user on 2026-07-17 for the physical-button mapping interface. Copyright and trademark rights in the photo and depicted products remain with their respective owners. GPL-3.0-only does not grant additional rights to this image or the Xiaomi marks.
 
+## RC001 product photo
+
+The RC001 product photo bundled as `public/RC001-remote-photo@2x.webp` is derived from the SayAll product photography used for the RC001 remote. It is shown only to identify the connected remote model. Copyright and trademark rights in the photo and depicted products remain with their respective owners. GPL-3.0-only does not grant additional rights to this image or the Xiaomi marks.
+
 ## Oxanium
 
 - Project: Oxanium (<https://github.com/sevmeyer/oxanium>)

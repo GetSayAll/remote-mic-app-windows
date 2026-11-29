@@ -295,16 +295,70 @@ describe("VB-CABLE first-launch guidance", () => {
     privateWrapper.unmount();
   });
 
-  it("groups each status dot with its heading for vertical alignment", async () => {
+  it("uses the Mac overview layout and shows a photo for each remote model", async () => {
+    const phoneRemote: PhoneRemoteSnapshot = {
+      availability: "available",
+      membership: "active",
+      ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
+      web: { state: "idle", expiresAt: null, deviceName: null, miniProgramCode: null },
+      trustedDeviceCount: 0,
+      approval: null,
+      webApproval: null,
+    };
+    const mounted = (remoteModel: "rc001" | "rc003") => {
+      const connected = {
+        ...emptyConnection,
+        phase: "ready" as const,
+        remoteName: "小米蓝牙语音遥控器",
+        remoteModel,
+        batteryLevel: 80,
+      };
+      mocks.getConnectionSnapshot.mockResolvedValue(connected);
+      return mount(ConnectionPage, {
+        props: {
+          runtime: {
+            ...runtime,
+            platform: { ...runtime.platform, connection: connected },
+            phoneRemote,
+          },
+        },
+      });
+    };
+
+    const rc003 = mounted("rc003");
+    await flushPromises();
+    const overview = rc003.get(".connection-overview");
+    const columns = Array.from(overview.element.children);
+    expect(columns).toHaveLength(2);
+    expect(columns[0].classList.contains("connection-left")).toBe(true);
+    expect(columns[1].classList.contains("connection-right")).toBe(true);
+    expect(columns[0].children[0].classList.contains("connection-remote-card")).toBe(true);
+    expect(columns[0].children[1].classList.contains("connection-device-card")).toBe(true);
+    expect(columns[1].children[0].classList.contains("mobile-remote-card")).toBe(true);
+    expect(rc003.find(".connection-remote-card .remote-photo-frame img").attributes("src"))
+      .toBe("/RC003-remote-photo@2x.webp");
+    expect(rc003.find(".setup-card").exists()).toBe(true);
+    rc003.unmount();
+
+    const rc001 = mounted("rc001");
+    await flushPromises();
+    expect(rc001.find(".connection-remote-card .remote-photo-frame img").attributes("src"))
+      .toBe("/RC001-remote-photo@2x.webp");
+    rc001.unmount();
+  });
+
+  it("groups each status dot with its label for vertical alignment", async () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
-    const headings = wrapper.findAll(".status-heading");
-    expect(headings).toHaveLength(2);
-    for (const heading of headings) {
-      expect(heading.find(".status-dot").exists()).toBe(true);
-      expect(heading.find("strong").exists()).toBe(true);
+    const remoteLines = wrapper.findAll(".remote-status-line");
+    expect(remoteLines.length).toBeGreaterThan(0);
+    for (const line of remoteLines) {
+      expect(line.find(".status-dot").exists()).toBe(true);
     }
+    const audioHeading = wrapper.get(".status-heading");
+    expect(audioHeading.find(".status-dot").exists()).toBe(true);
+    expect(audioHeading.find("strong").exists()).toBe(true);
     wrapper.unmount();
   });
 

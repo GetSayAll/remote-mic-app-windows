@@ -650,7 +650,7 @@ async function onCopyAppStoreLink(): Promise<void> {
 
 <style scoped>
 .mobile-remote-card {
-  margin-top: 14px;
+  margin-top: 0;
   padding: 15px 16px 0;
 }
 
