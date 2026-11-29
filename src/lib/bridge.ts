@@ -1573,6 +1573,18 @@ export async function getVokieInstallation(): Promise<VokieInstallation> {
   return invoke<VokieInstallation>("get_vokie_installation");
 }
 
+/** Typeless 是否正在运行（连接页/向导冲突提示；只读进程名）。 */
+export interface TypelessRunning {
+  running: boolean;
+}
+
+export async function getTypelessRunning(): Promise<TypelessRunning> {
+  if (!isTauriRuntime()) {
+    return { running: false };
+  }
+  return invoke<TypelessRunning>("get_typeless_running");
+}
+
 /**
  * 打开 Vokie（连接页第 ② 步「打开 Vokie」按钮）：装了但没运行时一键叫起来。
  * 失败时抛错（调用方把原因显示给用户）。
@@ -2204,7 +2216,7 @@ export async function setVoiceHoldHotkey(hotkey: KeyChord | null): Promise<KeyCh
  * 输入工具"开关）；真正生效的语音路径永远是"按住说话快捷键"本身。
  * `null` = 用户从未选择过（老配置）：界面按当前快捷键推断一次后落存。
  */
-export type VoiceInputTool = "wechat" | "doubao" | "vokie" | "other";
+export type VoiceInputTool = "wechat" | "doubao" | "vokie" | "typeless" | "other";
 
 export async function getVoiceInputTool(): Promise<VoiceInputTool | null> {
   if (!isTauriRuntime()) {

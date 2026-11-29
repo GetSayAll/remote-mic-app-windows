@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   enableRc003Capture: vi.fn(),
   disableRc003Capture: vi.fn(),
   getVokieInstallation: vi.fn(),
+  getTypelessRunning: vi.fn(),
   openVokieHomepage: vi.fn(),
   launchVokie: vi.fn(),
   stageOnboardingVoiceBinding: vi.fn(),
@@ -88,6 +89,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     enableRc003Capture: mocks.enableRc003Capture,
     disableRc003Capture: mocks.disableRc003Capture,
     getVokieInstallation: mocks.getVokieInstallation,
+    getTypelessRunning: mocks.getTypelessRunning,
     openVokieHomepage: mocks.openVokieHomepage,
     launchVokie: mocks.launchVokie,
     stageOnboardingVoiceBinding: mocks.stageOnboardingVoiceBinding,
@@ -276,6 +278,7 @@ function resetWizardMocks(): void {
     mocks.enableRc003Capture.mockReset();
     mocks.disableRc003Capture.mockReset();
     mocks.getVokieInstallation.mockReset();
+    mocks.getTypelessRunning.mockReset();
     mocks.openVokieHomepage.mockReset();
     mocks.launchVokie.mockReset();
     mocks.stageOnboardingVoiceBinding.mockReset();
@@ -334,6 +337,7 @@ function resetWizardMocks(): void {
     }));
     mocks.disableRc003Capture.mockImplementation(async () => mocks.rc003Disabled);
     mocks.getVokieInstallation.mockResolvedValue({ installed: false, running: false });
+    mocks.getTypelessRunning.mockResolvedValue({ running: false });
     mocks.openVokieHomepage.mockResolvedValue(undefined);
     mocks.launchVokie.mockResolvedValue(undefined);
     mocks.stageOnboardingVoiceBinding.mockImplementation(async () => activeState("voice_tool"));
@@ -1299,6 +1303,23 @@ describe("Onboarding input tool step", () => {
     expect(continueButton.attributes("data-gate-code")).toBe("ok");
   });
 
+  it("stages Typeless and explains two Right Alt taps", async () => {
+    const wrapper = await mountToolStep();
+
+    await toolCard(wrapper, "Typeless").trigger("click");
+    await flushPromises();
+
+    expect(mocks.stageOnboardingVoiceBinding).toHaveBeenCalledWith("typeless", {
+      keys: ["right_alt"],
+    });
+    expect(wrapper.text()).toContain("按一下遥控器语音键 = 两次右 Alt 点按");
+    expect(wrapper.text()).toContain("Typeless 是按一下开始、再按一下结束");
+    expect(wrapper.text()).toContain("麦克风选 CABLE Output");
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+      "true",
+    );
+  });
+
   it("向导里的同一个开关：无状态字、进行中转圈、失败只给用户语言（2026-10-10）", async () => {
     const wrapper = await mountToolStep();
     await toolCard(wrapper, "豆包输入法").trigger("click");
@@ -1356,6 +1377,23 @@ describe("Onboarding input tool step", () => {
     await wrapper.findAll("button").find((button) => button.text() === "重新检测")!.trigger("click");
     await flushPromises();
     // 冲突解除后，剩下一道门是「支持更多输入工具」未开启。
+    expect(continueButton.attributes("data-gate-code")).toBe("tool.doubao.authorization_required");
+  });
+
+  it("blocks 豆包 while Typeless is running and recovers after it exits", async () => {
+    mocks.getTypelessRunning.mockResolvedValue({ running: true });
+    const wrapper = await mountToolStep();
+
+    await toolCard(wrapper, "豆包输入法").trigger("click");
+    await flushPromises();
+    const continueButton = wrapper.find(".onboarding-actions .primary-button");
+    expect(continueButton.attributes("data-gate-code")).toBe("tool.conflict.typeless_running");
+    expect(wrapper.text()).toContain("检测到 Typeless 正在运行");
+    expect(wrapper.text()).toContain("请先退出 Typeless");
+
+    mocks.getTypelessRunning.mockResolvedValue({ running: false });
+    await wrapper.findAll("button").find((button) => button.text() === "重新检测")!.trigger("click");
+    await flushPromises();
     expect(continueButton.attributes("data-gate-code")).toBe("tool.doubao.authorization_required");
   });
 

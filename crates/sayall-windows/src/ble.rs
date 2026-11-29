@@ -10,6 +10,9 @@ use crate::{
     remote_model_from_model_number, remote_model_from_name,
     send_input::{KeyChord, KeyCode},
     send_input_windows::SendInputRuntime,
+    typeless_tap::{
+        TypelessTap, TypelessTapPhase, TypelessTapStage, TypelessTapStep, TYPELESS_TAP_HOLD,
+    },
     ConnectionPhase, ConnectionSnapshot, PlatformError, RemoteModel, UsageCounters,
     VoiceAudioHealth,
 };
@@ -930,6 +933,8 @@ fn worker_loop(
     let mut system_suspended = false;
     let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
     let mut held_hotkey: Option<KeyChord> = None;
+    // Typeless「点按」会话：只有选中 Typeless 时进入非 Idle 阶段。
+    let mut typeless_tap = TypelessTap::new();
     let mut extend_deadline: Option<Instant> = None;
     // 回眸：MIC_OPEN 先到就提前取基线；RC003 直接 0x04 时在 StreamStarted 兜底。
     let mut transcript_pending_started = false;
@@ -963,8 +968,11 @@ fn worker_loop(
             None
         };
         let deadline = nearest_deadline(
-            nearest_deadline(capabilities_deadline, reconnect_deadline),
-            nearest_deadline(extend_deadline, voice_stall_deadline),
+            nearest_deadline(
+                nearest_deadline(capabilities_deadline, reconnect_deadline),
+                nearest_deadline(extend_deadline, voice_stall_deadline),
+            ),
+            typeless_tap.next_deadline(),
         );
         let message = match deadline {
             Some(deadline) => {
@@ -972,6 +980,32 @@ fn worker_loop(
                     Ok(message) => message,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let now = Instant::now();
+                        if typeless_tap
+                            .next_deadline()
+                            .is_some_and(|deadline| deadline <= now)
+                        {
+                            let steps = typeless_tap.poll(now);
+                            if let Err(error) =
+                                drive_typeless_steps(&mut typeless_tap, steps, &send_input, &audio)
+                            {
+                                let failed_session = pipeline.session_id();
+                                abort_voice_session(
+                                    &mut session,
+                                    &mut pipeline,
+                                    &state,
+                                    &audio,
+                                    &send_input,
+                                    &mut typeless_tap,
+                                    &mut held_hotkey,
+                                    &mut active_voice_samples,
+                                    failed_session,
+                                    error,
+                                    &usage,
+                                    true,
+                                );
+                            }
+                            continue;
+                        }
                         if capabilities_deadline.is_some_and(|deadline| deadline <= now) {
                             capabilities_deadline = None;
                             if let Err(error) = invalidate_connection(
@@ -979,6 +1013,7 @@ fn worker_loop(
                                 &mut pipeline,
                                 &audio,
                                 &send_input,
+                                &mut typeless_tap,
                                 &mut held_hotkey,
                                 &mut connection_generation,
                                 &usage,
@@ -1016,6 +1051,7 @@ fn worker_loop(
                                     &state,
                                     &audio,
                                     &send_input,
+                                    &mut typeless_tap,
                                     &mut held_hotkey,
                                     &mut session,
                                     &mut pipeline,
@@ -1092,6 +1128,7 @@ fn worker_loop(
                                 &state,
                                 &audio,
                                 &send_input,
+                                &mut typeless_tap,
                                 &mut held_hotkey,
                                 &mut active_voice_samples,
                                 session_id,
@@ -1159,6 +1196,7 @@ fn worker_loop(
                         &mut pipeline,
                         &audio,
                         &send_input,
+                        &mut typeless_tap,
                         &mut held_hotkey,
                         &mut connection_generation,
                         &usage,
@@ -1198,6 +1236,7 @@ fn worker_loop(
                     &state,
                     &audio,
                     &send_input,
+                    &mut typeless_tap,
                     &mut held_hotkey,
                     &mut session,
                     &mut pipeline,
@@ -1249,6 +1288,7 @@ fn worker_loop(
                     &mut pipeline,
                     &audio,
                     &send_input,
+                    &mut typeless_tap,
                     &mut held_hotkey,
                     &mut connection_generation,
                     &usage,
@@ -1425,6 +1465,7 @@ fn worker_loop(
                         &send_input,
                         &voice_hold_hotkey,
                         &voice_input_tool,
+                        &mut typeless_tap,
                         &mut held_hotkey,
                         &usage,
                         &mut active_voice_samples,
@@ -1460,6 +1501,7 @@ fn worker_loop(
                             &mut pipeline,
                             &audio,
                             &send_input,
+                            &mut typeless_tap,
                             &mut held_hotkey,
                             &mut connection_generation,
                             &usage,
@@ -1495,6 +1537,7 @@ fn worker_loop(
                         &state,
                         &audio,
                         &send_input,
+                        &mut typeless_tap,
                         &mut held_hotkey,
                         &mut active_voice_samples,
                         &gain_db,
@@ -1539,6 +1582,7 @@ fn worker_loop(
                         &mut pipeline,
                         &audio,
                         &send_input,
+                        &mut typeless_tap,
                         &mut held_hotkey,
                         &mut connection_generation,
                         &usage,
@@ -1599,6 +1643,7 @@ fn worker_loop(
                         &mut pipeline,
                         &audio,
                         &send_input,
+                        &mut typeless_tap,
                         &mut held_hotkey,
                         &mut connection_generation,
                         &usage,
@@ -1664,6 +1709,7 @@ fn worker_loop(
                     &mut pipeline,
                     &audio,
                     &send_input,
+                    &mut typeless_tap,
                     &mut held_hotkey,
                     &mut connection_generation,
                     &usage,
@@ -1721,6 +1767,8 @@ fn worker_loop(
             WorkerMessage::Shutdown { ack } => {
                 let _ = disconnect_loop.on_disconnected(Instant::now(), DisconnectCause::Shutdown);
                 release_voice_hold_hotkey(&send_input, &mut held_hotkey);
+                // Typeless 第一次点按成功后可能仍在录音，退出前必须补第二次点按。
+                abort_typeless_tap(&mut typeless_tap, &send_input, &audio);
                 usage.finish_voice_session();
                 let _ = audio.interrupt_session();
                 let _ = close_session(&mut session);
@@ -1832,6 +1880,7 @@ fn attempt_connection(
     state: &Arc<Mutex<ConnectionSnapshot>>,
     audio: &AudioRuntime,
     send_input: &SendInputRuntime,
+    typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
     session: &mut Option<BleSession>,
     pipeline: &mut AtvvVoicePipeline,
@@ -1848,6 +1897,7 @@ fn attempt_connection(
         pipeline,
         audio,
         send_input,
+        typeless_tap,
         held_hotkey,
         connection_generation,
         usage,
@@ -2511,12 +2561,16 @@ fn invalidate_connection(
     pipeline: &mut AtvvVoicePipeline,
     audio: &AudioRuntime,
     send_input: &SendInputRuntime,
+    typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
     connection_generation: &mut u64,
     usage: &UsageCounters,
 ) -> Result<(), PlatformError> {
     *connection_generation = connection_generation.wrapping_add(1);
     release_voice_hold_hotkey(send_input, held_hotkey);
+    // 断连 / 睡眠 / 重连：Typeless 的第一次点按若已成功，必须补第二次点按，
+    // 否则它会一直占用麦克风录音，后续语音输入全部失效。
+    abort_typeless_tap(typeless_tap, send_input, audio);
     // 断连/重连时遥控器的 HID 报告已停：报告层合成的修饰键不会再有后续报告
     // 把它带回抬起态（agent 租约到期只会解除钩子）。这里补一次，避免修饰键
     // 粘在 OS 键态里（2026-11-26）。
@@ -2908,6 +2962,162 @@ fn voice_timestamp_ms() -> i64 {
     chrono::Local::now().timestamp_millis()
 }
 
+fn is_typeless_tool(tool: Option<VoiceInputTool>) -> bool {
+    matches!(tool, Some(VoiceInputTool::Typeless))
+}
+
+fn typeless_phase_label(phase: TypelessTapPhase) -> &'static str {
+    match phase {
+        TypelessTapPhase::Idle => "idle",
+        TypelessTapPhase::AwaitingStart => "awaiting_start",
+        TypelessTapPhase::Active => "active",
+        TypelessTapPhase::Draining => "draining",
+        TypelessTapPhase::Stopping => "stopping",
+    }
+}
+
+/// 注入一次 Typeless 快捷键点按：按下、保持、抬起。
+///
+/// - 开始：Right Alt（要求用户把 Typeless v2.13「语音输入」改为 Right Alt）；
+/// - 结束：Right Alt（Typeless 主快捷键）。
+///
+/// 不能使用 `SendInputRuntime::tap()` 的零间隔批次：Typeless 与豆包一样
+/// 需要真实的按住时长（Mac 侧 Fn 点按为 120 ms）。任何一步失败都必须
+/// 补发一次抬起，避免修饰键粘在 OS 键态；同键的 `release` 是幂等的。
+fn send_typeless_tap(
+    send_input: &SendInputRuntime,
+    generation: u64,
+    stage: TypelessTapStage,
+) -> Result<(), String> {
+    let chord = stage.chord();
+    let result = (|| {
+        send_input
+            .press(&chord)
+            .map_err(|error| format!("按下 {} 失败：{error}", stage.keys_label()))?;
+        thread::sleep(TYPELESS_TAP_HOLD);
+        send_input
+            .release(&chord)
+            .map_err(|error| format!("抬起 {} 失败：{error}", stage.keys_label()))
+    })();
+    if result.is_err() {
+        // 第一次补发抬起失败（例如 UIPI 丢事件）时再给一次机会；仍失败就在
+        // 日志里留下 OS 键态读回，用户/诊断摘要能直接看到修饰键是否粘住。
+        thread::sleep(Duration::from_millis(20));
+        let _ = send_input.release(&chord);
+    }
+    let still_down = crate::send_input_windows::right_alt_down();
+    gatt_note(format!(
+        "typeless_tap action={}_tap generation={generation} keys={} hold_ms={} result={} still_down={still_down}",
+        stage.label(),
+        stage.keys_label(),
+        TYPELESS_TAP_HOLD.as_millis(),
+        if result.is_ok() { "passed" } else { "failed" }
+    ));
+    result.map(|_| ())
+}
+
+/// 执行状态机给出的步骤，直到没有后续步骤。
+///
+/// 步骤之间可能级联（第一次点按成功 → 放行 pre-roll → 排空 → 第二次点按），
+/// 因此用循环消费；`audio.finish_session` 本身有界（`DRAIN_TIMEOUT`）。
+/// 返回第一个错误，但**先执行完**所有必须的收尾动作（尤其是 StopTap），
+/// 不允许因为排空失败把 Typeless 留在录音状态。
+fn drive_typeless_steps(
+    tap: &mut TypelessTap,
+    mut steps: Vec<TypelessTapStep>,
+    send_input: &SendInputRuntime,
+    audio: &AudioRuntime,
+) -> Result<(), String> {
+    let mut first_error: Option<String> = None;
+    let mut rounds = 0_u8;
+    while !steps.is_empty() && rounds < 8 {
+        rounds += 1;
+        let mut next = Vec::new();
+        for step in steps.drain(..) {
+            let generation = tap.generation().unwrap_or(0);
+            match step {
+                TypelessTapStep::StartTap => {
+                    match send_typeless_tap(send_input, generation, TypelessTapStage::Start) {
+                        Ok(()) => next.extend(tap.on_start_tap_succeeded(Instant::now())),
+                        Err(error) => {
+                            tap.on_start_tap_failed();
+                            return Err(error);
+                        }
+                    }
+                }
+                TypelessTapStep::Enqueue {
+                    generation,
+                    samples,
+                } => {
+                    let sample_count = samples.len();
+                    if let Err(error) = audio.enqueue_samples(generation, samples) {
+                        gatt_note(format!(
+                            "typeless_tap action=enqueue_preroll generation={generation} samples={sample_count} result=failed error_domain=audio error_code=enqueue_failed retryable=true"
+                        ));
+                        first_error
+                            .get_or_insert_with(|| format!("Typeless 前导音频写入失败：{error}"));
+                    } else {
+                        gatt_note(format!(
+                            "typeless_tap action=enqueue_preroll generation={generation} samples={sample_count} result=passed"
+                        ));
+                    }
+                }
+                TypelessTapStep::Drain { generation } => {
+                    let drain = audio.finish_session(generation);
+                    gatt_note(format!(
+                        "typeless_tap action=drain generation={generation} result={}",
+                        if drain.is_ok() { "passed" } else { "failed" }
+                    ));
+                    if let Err(error) = drain {
+                        first_error
+                            .get_or_insert_with(|| format!("Typeless 音频排空失败：{error}"));
+                    }
+                    next.extend(tap.on_drain_finished());
+                }
+                TypelessTapStep::StopTap => {
+                    if let Some(not_before) = tap.stop_tap_not_before() {
+                        let now = Instant::now();
+                        if not_before > now {
+                            thread::sleep(not_before - now);
+                        }
+                    }
+                    if let Err(error) =
+                        send_typeless_tap(send_input, generation, TypelessTapStage::Stop)
+                    {
+                        first_error.get_or_insert(error);
+                    }
+                    tap.on_stop_tap_finished();
+                }
+            }
+        }
+        steps = next;
+    }
+    if rounds >= 8 {
+        gatt_note("typeless_tap action=step_loop result=failed reason=too_many_rounds".to_owned());
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// 断连 / 睡眠 / 退出前关闭可能仍在进行的 Typeless 会话。
+///
+/// 返回值只用于日志：调用方的主清理流程不得因为点按注入失败而中断。
+fn abort_typeless_tap(tap: &mut TypelessTap, send_input: &SendInputRuntime, audio: &AudioRuntime) {
+    let steps = tap.abort();
+    if steps.is_empty() {
+        return;
+    }
+    if let Err(error) = drive_typeless_steps(tap, steps, send_input, audio) {
+        gatt_note(format!(
+            "typeless_tap action=abort result=failed reason={} phase_after={}",
+            error.replace(' ', "_"),
+            typeless_phase_label(tap.phase())
+        ));
+    }
+}
+
 fn handle_control(
     session: &mut Option<BleSession>,
     pipeline: &mut AtvvVoicePipeline,
@@ -2916,6 +3126,7 @@ fn handle_control(
     send_input: &Arc<SendInputRuntime>,
     voice_hold_hotkey: &Mutex<Option<KeyChord>>,
     voice_input_tool: &Mutex<Option<VoiceInputTool>>,
+    typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
     usage: &UsageCounters,
     active_voice_samples: &mut u64,
@@ -2949,6 +3160,7 @@ fn handle_control(
             state,
             audio,
             send_input,
+            typeless_tap,
             held_hotkey,
             active_voice_samples,
             stale_session,
@@ -3100,10 +3312,15 @@ fn handle_control(
             // `voice_verify`（输入法是否真的开麦）即可在复现窗口一次定位。
             let synth_gate = crate::key_gate::voice_synth_active();
             let attempt_tool = *lock(voice_input_tool);
+            let typeless_tool = is_typeless_tool(attempt_tool);
             let attempt_hotkey = lock(voice_hold_hotkey).clone();
-            let synth_target = attempt_hotkey
-                .as_ref()
-                .and_then(crate::rc003_bridge::voice_synth_target);
+            let synth_target = if typeless_tool {
+                None
+            } else {
+                attempt_hotkey
+                    .as_ref()
+                    .and_then(crate::rc003_bridge::voice_synth_target)
+            };
             let verify_marker = crate::ime::mic_marker_for(attempt_tool);
             let verify_baseline = verify_marker.and_then(crate::wetype_revive::mic_observation_for);
             let fg_probe = crate::ime::foreground_probe();
@@ -3117,7 +3334,11 @@ fn handle_control(
             gatt_note(format!(
                 "voice_attempt session={session_id} tool={} path={} synth={} synth_confirmed={} fg_self={} fg_pid={} fg_class={} fg_hkl={:#010X} fg_focus={} since_tool_select_ms={} since_hotkey_change_ms={} since_ime_switch_ms={}",
                 crate::ime::tool_label(attempt_tool),
-                press_path(synth_gate, attempt_hotkey.is_some()),
+                if typeless_tool {
+                    "tap"
+                } else {
+                    press_path(synth_gate, attempt_hotkey.is_some())
+                },
                 synth_label(synth_target),
                 synth_gate,
                 crate::ime::foreground_is_self(),
@@ -3151,7 +3372,40 @@ fn handle_control(
                     "voice_path fallback session={session_id} tool=doubao reason=report_layer_inactive note=tool_ignores_injected_keys"
                 ));
             }
-            if synth_gate {
+            if typeless_tool {
+                // Typeless 是「按一下开始、再按一下结束」，不能沿用报告层合成的
+                // 按住语义（那只会让它开始，松开时没有第二次点按）。选择工具时
+                // 已经关闭合成；这里仍做一次 fail-closed 判定，避免助手状态
+                // 滞后（或用户刚开启全按键支持）时两条路径同时改写语音键。
+                if synth_gate {
+                    gatt_note(format!(
+                        "typeless_tap action=session_start session={session_id} result=failed reason=report_layer_synth_active"
+                    ));
+                    abort_voice_session(
+                        session,
+                        pipeline,
+                        state,
+                        audio,
+                        send_input,
+                        typeless_tap,
+                        held_hotkey,
+                        active_voice_samples,
+                        Some(session_id),
+                        "Typeless 需要点按触发，但全按键支持仍在改写语音键；请稍等片刻再按一次。"
+                            .to_owned(),
+                        usage,
+                        true,
+                    );
+                    return;
+                }
+                let now = Instant::now();
+                typeless_tap.begin(generation, now);
+                gatt_note(format!(
+                    "typeless_tap action=session_start session={session_id} generation={generation} phase={} start_delay_ms={} note=two_right_alt_taps",
+                    typeless_phase_label(typeless_tap.phase()),
+                    crate::typeless_tap::TYPELESS_START_DELAY.as_millis(),
+                ));
+            } else if synth_gate {
                 // 生效判据的按下时刻与基线：必须在此刻取——IME 切换等后续动作可能耗时，
                 // 之后取会把期间到达的帧证据误算进基线（见 spawn_voice_effect_check）。
                 let effect_press_at = Instant::now();
@@ -3215,6 +3469,7 @@ fn handle_control(
                         state,
                         audio,
                         send_input,
+                        typeless_tap,
                         held_hotkey,
                         active_voice_samples,
                         Some(session_id),
@@ -3287,6 +3542,7 @@ fn handle_control(
                     state,
                     audio,
                     send_input,
+                    typeless_tap,
                     held_hotkey,
                     active_voice_samples,
                     Some(session_id),
@@ -3324,13 +3580,43 @@ fn handle_control(
                 apply_input_connection_phase(ConnectionPhase::Draining);
                 snapshot.voice_state = VoiceSessionState::Draining;
             }
-            if let Err(error) = audio.finish_session(generation) {
+            let typeless_steps = if typeless_tap.is_tracking(generation) {
+                gatt_note(format!(
+                    "typeless_tap action=remote_release generation={generation} phase={}",
+                    typeless_phase_label(typeless_tap.phase())
+                ));
+                Some(typeless_tap.on_stream_stopped())
+            } else {
+                None
+            };
+            if let Some(steps) = typeless_steps {
+                // Typeless 的顺序是「排空音频 → 第二次点按」：先让 CABLE 里的
+                // 尾音播完，再让 Typeless 停止录音，避免最后一个词被截断。
+                if let Err(error) = drive_typeless_steps(typeless_tap, steps, send_input, audio) {
+                    abort_voice_session(
+                        session,
+                        pipeline,
+                        state,
+                        audio,
+                        send_input,
+                        typeless_tap,
+                        held_hotkey,
+                        active_voice_samples,
+                        None,
+                        error,
+                        usage,
+                        true,
+                    );
+                    return;
+                }
+            } else if let Err(error) = audio.finish_session(generation) {
                 abort_voice_session(
                     session,
                     pipeline,
                     state,
                     audio,
                     send_input,
+                    typeless_tap,
                     held_hotkey,
                     active_voice_samples,
                     None,
@@ -3490,6 +3776,7 @@ fn handle_audio(
     state: &Arc<Mutex<ConnectionSnapshot>>,
     audio: &AudioRuntime,
     send_input: &SendInputRuntime,
+    typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
     active_voice_samples: &mut u64,
     gain_db: &Mutex<f32>,
@@ -3528,6 +3815,7 @@ fn handle_audio(
             state,
             audio,
             send_input,
+            typeless_tap,
             held_hotkey,
             active_voice_samples,
             pipeline.session_id(),
@@ -3546,26 +3834,35 @@ fn handle_audio(
             transcript_capture.append_audio(&samples);
             // 电平统计在增益之后：它反映的是真正送进虚拟线的信号。
             voice_level.observe(&samples);
-            if let Err(error) = audio.enqueue_samples(generation, samples) {
-                transcript_capture.cancel_audio();
-                let level_session = pipeline
-                    .session_id()
-                    .map_or_else(|| "unknown".to_owned(), |id| id.to_string());
-                voice_level.log_and_reset(&level_session, "aborted_enqueue_rejected");
-                abort_voice_session(
-                    session,
-                    pipeline,
-                    state,
-                    audio,
-                    send_input,
-                    held_hotkey,
-                    active_voice_samples,
-                    pipeline.session_id(),
-                    error.to_string(),
-                    usage,
-                    true,
-                );
-                return;
+            // Typeless 在第一次点按完成前只缓存 pre-roll；其余工具保持原样直通。
+            let queued = if typeless_tap.is_tracking(generation) {
+                typeless_tap.audio(generation, samples)
+            } else {
+                Some(samples)
+            };
+            if let Some(samples) = queued {
+                if let Err(error) = audio.enqueue_samples(generation, samples) {
+                    transcript_capture.cancel_audio();
+                    let level_session = pipeline
+                        .session_id()
+                        .map_or_else(|| "unknown".to_owned(), |id| id.to_string());
+                    voice_level.log_and_reset(&level_session, "aborted_enqueue_rejected");
+                    abort_voice_session(
+                        session,
+                        pipeline,
+                        state,
+                        audio,
+                        send_input,
+                        typeless_tap,
+                        held_hotkey,
+                        active_voice_samples,
+                        pipeline.session_id(),
+                        error.to_string(),
+                        usage,
+                        true,
+                    );
+                    return;
+                }
             }
             let mut snapshot = lock(state);
             snapshot.decoded_samples = snapshot.decoded_samples.saturating_add(sample_count as u64);
@@ -3585,6 +3882,7 @@ fn abort_voice_session(
     state: &Arc<Mutex<ConnectionSnapshot>>,
     audio: &AudioRuntime,
     send_input: &SendInputRuntime,
+    typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
     active_voice_samples: &mut u64,
     session_id: Option<u8>,
@@ -3593,6 +3891,9 @@ fn abort_voice_session(
     release_synth: bool,
 ) {
     release_voice_hold_hotkey(send_input, held_hotkey);
+    // Typeless 只要第一次点按成功就已经在录音：中止路径必须补第二次点按。
+    // 点按失败只记录，不阻断后续音频 / 管道清理（用户仍能重新按一次右 Alt 收尾）。
+    abort_typeless_tap(typeless_tap, send_input, audio);
     // 合成路径下 `held_hotkey` 从未赋值（按下被报告层接管），上面那次释放
     // 对合成键是空操作。中止/音视频失败是终态：立刻补发一次抬起，不能让
     // 修饰键留到"下一次按下"去赌（2026-10-21 现场：右 Alt 粘住 = 键盘不可用）。

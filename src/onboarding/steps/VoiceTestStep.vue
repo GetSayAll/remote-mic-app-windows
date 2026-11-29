@@ -20,6 +20,8 @@ const props = defineProps<{
   imeHint: string;
   /** 「支持更多输入工具」开着但没生效时的提示（2026-11-25）：非空显示一张说明卡。 */
   captureHint: string;
+  /** Typeless：语音键是「按一下开始、再按一下结束」，文案与等待状态随之切换。 */
+  tapMode: boolean;
 }>();
 
 const checklist = computed(() => {
@@ -49,7 +51,9 @@ const statusText = computed(() => {
     case "terminal":
       return "";
     default:
-      return t("等待你按住遥控器语音键。");
+      return props.tapMode
+        ? t("等待你按一下遥控器语音键。")
+        : t("等待你按住遥控器语音键。");
   }
 });
 
@@ -91,9 +95,13 @@ defineExpose({ focusBox, clearBox, readValue });
 
 <template>
   <section class="onboarding-step">
-    <h1>{{ t("按住遥控器语音键，试一句话") }}</h1>
+    <h1>{{ tapMode ? t("按一下语音键开始，再按一下结束") : t("按住遥控器语音键，试一句话") }}</h1>
     <p class="onboarding-lede">
-      {{ t("点一下下面的输入框，按住遥控器上的语音键说一句话，然后松开。文字应该会出现在输入框里。") }}
+      {{
+        tapMode
+          ? t("点一下下面的输入框，按一下遥控器语音键开始说话，说完再按一下。文字应该会出现在输入框里。")
+          : t("点一下下面的输入框，按住遥控器上的语音键说一句话，然后松开。文字应该会出现在输入框里。")
+      }}
     </p>
 
     <div class="onboarding-card warn">
@@ -136,7 +144,9 @@ defineExpose({ focusBox, clearBox, readValue });
     <p v-if="statusText" class="onboarding-status-line">
       <span class="onboarding-wave-mark" aria-hidden="true">▍▍▍</span>{{ statusText }}
     </p>
-    <p v-if="!focused" class="onboarding-muted">{{ t("先点一下输入框，再按住遥控器语音键。") }}</p>
+    <p v-if="!focused" class="onboarding-muted">
+      {{ tapMode ? t("先点一下输入框，再按一下遥控器语音键。") : t("先点一下输入框，再按住遥控器语音键。") }}
+    </p>
 
     <div v-if="result === 'passed'" class="onboarding-card success">
       <p class="onboarding-success">

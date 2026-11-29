@@ -5008,6 +5008,7 @@ pub(crate) fn voice_input_tool_name(tool: Option<VoiceInputTool>) -> &'static st
         Some(VoiceInputTool::Wechat) => "wechat",
         Some(VoiceInputTool::Doubao) => "doubao",
         Some(VoiceInputTool::Vokie) => "vokie",
+        Some(VoiceInputTool::Typeless) => "typeless",
         Some(VoiceInputTool::Other) => "other",
         None => "unset",
     }
@@ -5045,6 +5046,34 @@ async fn get_vokie_installation() -> VokieInstallationSnapshot {
         installed: result.installed,
         running: result.running,
     }
+}
+
+/// Typeless 是否正在运行（连接页/向导冲突提示）。
+///
+/// Typeless 与豆包、Vokie 共用 Right Alt；它运行时豆包收不到语音键。
+/// 只读进程名，不读路径、不读 Typeless 配置；日志不记路径。
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TypelessRunningSnapshot {
+    running: bool,
+}
+
+#[tauri::command]
+async fn get_typeless_running() -> TypelessRunningSnapshot {
+    let (running, failed) =
+        match tauri::async_runtime::spawn_blocking(sayall_windows::typeless_process::running).await
+        {
+            Ok(running) => (running, false),
+            Err(_) => (false, true),
+        };
+    sayall_windows::gatt_note(if failed {
+        "voice_input_tool feature=typeless_running action=detect phase=completed terminal_result=failed running=false error_domain=task error_code=join_failed retryable=true".to_owned()
+    } else {
+        format!(
+            "voice_input_tool feature=typeless_running action=detect phase=completed terminal_result=passed running={running}"
+        )
+    });
+    TypelessRunningSnapshot { running }
 }
 
 /// 打开 Vokie（连接页第 ② 步「打开 Vokie」按钮，2026-10-01 Andy 需求：
@@ -7146,6 +7175,7 @@ pub fn run() {
         delete_transcript_application,
         delete_all_transcripts,
         get_vokie_installation,
+        get_typeless_running,
         launch_vokie,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
@@ -7305,6 +7335,7 @@ pub fn run() {
         delete_transcript_application,
         delete_all_transcripts,
         get_vokie_installation,
+        get_typeless_running,
         launch_vokie,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
