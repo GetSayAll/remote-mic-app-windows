@@ -709,11 +709,7 @@ async function onCopyAppStoreLink(): Promise<void> {
   height: 42px;
 }
 
-.mobile-remote-card.mac-style .mobile-remote-icon.ios svg {
-  width: 28px;
-  height: 42px;
-}
-
+.mobile-remote-card.mac-style .mobile-remote-icon.ios svg,
 .mobile-remote-card.mac-style .mobile-remote-icon.web svg {
   width: 26px;
   height: 26px;
