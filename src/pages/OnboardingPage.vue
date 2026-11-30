@@ -28,6 +28,8 @@ import {
   openVbCableDownloadPage,
   openVokieHomepage,
   openWindowsSettings,
+  quitTypeless,
+  quitVokie,
   saveOnboardingStep,
   scanPairedRemotes,
   selectAudioEndpoint,
@@ -65,6 +67,7 @@ import { t } from "../lib/i18n";
 import { reportOnboardingEvent } from "../onboarding/diagnostics";
 import { voiceFailureText } from "../onboarding/voice-failure-text";
 import { normalizeVoiceAudioHealth } from "../lib/voice-audio-health";
+import type { VoiceToolQuitTarget } from "../onboarding/voice-tool-quit";
 import {
   CONNECTED_PHASES,
   evaluateGate,
@@ -469,6 +472,29 @@ const typelessRunning = computed(() => typeless.value?.running === true);
 const typelessBusy = ref(false);
 const vokieBusy = ref(false);
 const toolMessage = ref("");
+
+/**
+ * 点「打开 Vokie / Typeless」后的自动复查（2026-11-30）：与连接页
+ * `ConnectionPage.vue` 同一口径——每 1.5 s 复查一次、最多 8 次（约 12 s）。
+ * 检测到运行就自动勾选右栏「已运行」并放行；只有超时才提示用户用
+ * 「重新检测」兜底，正常路径不需要手动重检。
+ */
+const VOICE_TOOL_LAUNCH_POLL_INTERVAL_MS = 1500;
+const VOICE_TOOL_LAUNCH_POLL_ATTEMPTS = 8;
+type VoiceToolApp = "vokie" | "typeless";
+let voiceToolLaunchPollTimer: number | null = null;
+let voiceToolLaunchPollGeneration = 0;
+let voiceToolLaunchPollTool: VoiceToolApp | null = null;
+let voiceToolLaunchPollStarted = 0;
+let voiceToolLaunchPollAttempts = 0;
+let voiceToolLaunchPollInFlight = false;
+let voiceToolFocusCheckGeneration = 0;
+let onboardingUnmounted = false;
+const quitTarget = ref<VoiceToolQuitTarget | null>(null);
+const quittingTool = ref<VoiceToolQuitTarget | null>(null);
+const quitNotice = ref("");
+const quitNoticeTool = ref<VoiceToolQuitTarget | null>(null);
+const quitNoticeError = ref(false);
 const hotkeyLabel = computed(() =>
   currentHotkey.value ? voiceHoldHotkeyLabel(currentHotkey.value) : t("不按键"),
 );
@@ -519,7 +545,19 @@ const gateContext = computed<OnboardingContext>(() => {
 });
 
 const gate = computed(() => evaluateGate(step.value, gateContext.value));
-const blockMessage = computed(() => (gate.value.code ? t(BLOCK_COPY[gate.value.code]) : ""));
+const blockMessage = computed(() => {
+  // 豆包遇到两个抢键 App 同时运行时，把“两个都要退出”说清楚；只显示其中一个
+  // 会让用户以为退出一个就能继续（2026-11-30 用户要求把抢键作为阻断条件）。
+  if (
+    step.value === "voice_tool" &&
+    (stagedTool.value ?? configuredTool.value) === "doubao" &&
+    vokie.value?.running === true &&
+    typelessRunning.value
+  ) {
+    return t("Vokie 和 Typeless 正在运行，都会抢右 Alt；请先退出它们，再继续。");
+  }
+  return gate.value.code ? t(BLOCK_COPY[gate.value.code]) : "";
+});
 const continueEnabled = computed(() => {
   if (!gate.value.ok) return false;
   if (step.value === "complete") return true;
@@ -582,7 +620,7 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "tool.not_selected": "先选择一个输入工具，再继续。",
   "tool.conflict.vokie_running": "Vokie 正在运行，它会抢先响应右 Alt；请先退出 Vokie，再继续。",
   "tool.conflict.typeless_running":
-    "Typeless 正在运行，它和豆包都用 Right Alt；请先退出 Typeless，再继续。",
+    "Typeless 正在运行，它和豆包都用右 Alt；请先退出 Typeless，再继续。",
   "tool.doubao.authorization_required":
     "豆包需要开启「支持更多输入工具」：打开开关并按提示完成系统授权。",
   "tool.vokie.not_installed": "没有检测到 Vokie；从官网安装后回来重新检测。",
@@ -693,6 +731,11 @@ watch(
     } else {
       stopCaptureHealthPolling();
     }
+    // 离开第⑤步后，启动成功后的自动复查不能再把状态写回来。
+    if (current !== "voice_tool") {
+      stopVoiceToolLaunchPoll("cancelled");
+      resetVoiceToolQuitState();
+    }
     if (observingButtons) {
       void setMappingSuspensionState(true);
     }
@@ -738,16 +781,21 @@ onMounted(async () => {
   heartbeatTimer = window.setInterval(reportHeartbeat, 30_000);
   window.addEventListener("resize", scheduleLayoutReport);
   window.visualViewport?.addEventListener("resize", scheduleLayoutReport);
+  window.addEventListener("focus", handleVoiceToolWindowFocus);
   await restoreStep();
 });
 
 onUnmounted(() => {
+  onboardingUnmounted = true;
+  resetVoiceToolQuitState();
   if (heartbeatTimer !== null) {
     window.clearInterval(heartbeatTimer);
     heartbeatTimer = null;
   }
   window.removeEventListener("resize", scheduleLayoutReport);
   window.visualViewport?.removeEventListener("resize", scheduleLayoutReport);
+  window.removeEventListener("focus", handleVoiceToolWindowFocus);
+  voiceToolFocusCheckGeneration += 1;
   if (layoutReportTimer !== null) {
     window.clearTimeout(layoutReportTimer);
     layoutReportTimer = null;
@@ -759,6 +807,7 @@ onUnmounted(() => {
   stopButtonObservation();
   stopVoiceTestSession();
   stopCaptureHealthPolling();
+  stopVoiceToolLaunchPoll("cancelled");
   // 安全网：向导卸载（完成/退出）时恢复映射执行；进程退出后内存态自然复位。
   if (mappingSuspended.value) {
     void setMappingSuspension(false);
@@ -1399,6 +1448,10 @@ async function prepareVoiceToolStep(): Promise<void> {
  * 真实验证可用；退出未完成流程 / 重跑向导会回滚（设计稿 §5.4）。
  */
 async function selectTool(tool: VoiceInputTool): Promise<void> {
+  if (tool !== stagedTool.value) {
+    stopVoiceToolLaunchPoll("cancelled");
+    resetVoiceToolQuitState();
+  }
   if (tool === "other" && otherKeys.value === null) {
     stagedTool.value = "other";
     toolMessage.value = t("先为「其他工具」选一个语音键。");
@@ -1576,18 +1629,273 @@ function closeCaptureDialog(): void {
   showCaptureConfirm.value = false;
 }
 
-async function refreshVokieState(): Promise<void> {
-  // Vokie「重新检测」同时刷新 Typeless，关闭 Typeless 后警告才能一起消失。
-  void refreshTypelessState();
+function resetVoiceToolQuitState(): void {
+  quitTarget.value = null;
+  quitNotice.value = "";
+  quitNoticeTool.value = null;
+  quitNoticeError.value = false;
+}
+
+/** 第一次点「退出 Vokie / Typeless」：只进入确认态，不结束任何进程。 */
+function requestQuitTool(tool: VoiceToolQuitTarget): void {
+  quitTarget.value = tool;
+  quitNotice.value = "";
+  quitNoticeTool.value = tool;
+  quitNoticeError.value = false;
+}
+
+function cancelQuitTool(): void {
+  quitTarget.value = null;
+}
+
+/** 第二次点「确认退出」：结束精确匹配的同名进程，然后重新检测并放行/保留阻断。 */
+async function confirmQuitTool(tool: VoiceToolQuitTarget): Promise<void> {
+  if (quittingTool.value) return;
+  quittingTool.value = tool;
+  quitNotice.value = "";
+  quitNoticeTool.value = tool;
+  quitNoticeError.value = false;
+  clearVoiceToolLaunchMessage(tool);
   const started = performance.now();
-  reportStepAction("voice_tool", "vokie_detect", "unknown");
+  reportStepAction("voice_tool", `quit_${tool}`, "unknown");
   try {
-    vokie.value = await getVokieInstallation();
-    reportStepAction("voice_tool", "vokie_detect", "passed", {
-      detail: `installed_${vokie.value?.installed ? 1 : 0}_running_${vokie.value?.running ? 1 : 0}`,
+    const result = tool === "vokie" ? await quitVokie() : await quitTypeless();
+    if (onboardingUnmounted) return;
+    // 退出前挂着的启动自动复查不能再把这个工具写回运行态。
+    if (voiceToolLaunchPollTool === tool) stopVoiceToolLaunchPoll("cancelled");
+    await (tool === "vokie" ? refreshVokieState() : refreshTypelessState());
+    if (onboardingUnmounted) return;
+    let stillRunning =
+      tool === "vokie" ? vokie.value?.running === true : typeless.value?.running === true;
+    // 进程退出和系统状态刷新有先后：立即复查仍为运行时不急着报失败，
+    // 给进程一次短暂收尾后再查，避免“已退出但提示仍在运行”的误导。
+    if (stillRunning) {
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+      if (onboardingUnmounted) return;
+      await (tool === "vokie" ? refreshVokieState() : refreshTypelessState());
+      if (onboardingUnmounted) return;
+      stillRunning =
+        tool === "vokie" ? vokie.value?.running === true : typeless.value?.running === true;
+    }
+    if (stillRunning) {
+      quitNotice.value =
+        result.accessDenied > 0
+          ? t("没有权限退出，请从任务栏或任务管理器手动退出。")
+          : t("若退出后仍在运行，请从任务栏或任务管理器手动退出。");
+      quitNoticeError.value = result.accessDenied > 0;
+      reportStepAction("voice_tool", `quit_${tool}`, "failed", {
+        detail: result.accessDenied > 0 ? "access_denied" : "still_running",
+        elapsedMs: actionElapsed(started),
+      });
+    } else if (result.terminated > 0) {
+      quitNotice.value = tool === "vokie" ? t("已退出 Vokie。") : t("已退出 Typeless。");
+      // 成功时冲突卡会消失，把成功句放到步骤底部，用户仍能看到操作结果。
+      toolMessage.value = quitNotice.value;
+      reportStepAction("voice_tool", `quit_${tool}`, "passed", {
+        detail: "terminated",
+        elapsedMs: actionElapsed(started),
+      });
+    } else if (result.matched === 0) {
+      quitNotice.value = t("没有找到正在运行的应用；请点“重新检测”。");
+      quitNoticeError.value = true;
+      reportStepAction("voice_tool", `quit_${tool}`, "failed", {
+        detail: "not_found",
+        elapsedMs: actionElapsed(started),
+      });
+    } else {
+      quitNotice.value = t("退出失败，请从任务栏或任务管理器手动退出。");
+      quitNoticeError.value = true;
+      reportStepAction("voice_tool", `quit_${tool}`, "failed", {
+        detail: "failed",
+        elapsedMs: actionElapsed(started),
+      });
+    }
+  } catch (error) {
+    if (onboardingUnmounted) return;
+    logRawError(`quit_${tool}`, error);
+    quitNotice.value = t("退出失败，请从任务栏或任务管理器手动退出。");
+    quitNoticeError.value = true;
+    reportStepAction("voice_tool", `quit_${tool}`, "failed", {
       elapsedMs: actionElapsed(started),
     });
+  } finally {
+    if (!onboardingUnmounted) {
+      quittingTool.value = null;
+      quitTarget.value = null;
+    }
+  }
+}
+
+function voiceToolWaitingText(tool: VoiceToolApp): string {
+  return tool === "vokie"
+    ? t("已打开 Vokie；正在等待它启动…")
+    : t("已打开 Typeless；正在等待它启动…");
+}
+
+/** 清掉「正在等待它启动 / 还没检测到」提示；退出工具或检测到运行后都可能是旧消息。 */
+function clearVoiceToolLaunchMessage(tool: VoiceToolApp): void {
+  if (
+    toolMessage.value === voiceToolWaitingText(tool) ||
+    toolMessage.value ===
+      t(
+        tool === "vokie"
+          ? "还没检测到 Vokie 在运行；如果它已经打开，点「重新检测」。"
+          : "还没检测到 Typeless 在运行；如果它已经打开，点「重新检测」。",
+      )
+  ) {
+    toolMessage.value = "";
+  }
+}
+
+/** 自动复查成功后清掉旧的启动提示，避免旧消息压住成功状态。 */
+function clearVoiceToolWaitingText(tool: VoiceToolApp): void {
+  const running = tool === "vokie" ? vokie.value?.running === true : typeless.value?.running === true;
+  if (running) clearVoiceToolLaunchMessage(tool);
+}
+
+function stopVoiceToolLaunchPoll(reason: "cancelled" | "quiet" = "quiet"): void {
+  if (voiceToolLaunchPollTimer !== null) {
+    window.clearInterval(voiceToolLaunchPollTimer);
+    voiceToolLaunchPollTimer = null;
+  }
+  const tool = voiceToolLaunchPollTool;
+  const started = voiceToolLaunchPollStarted;
+  voiceToolLaunchPollGeneration += 1;
+  voiceToolLaunchPollTool = null;
+  voiceToolLaunchPollAttempts = 0;
+  if (reason === "cancelled" && tool) {
+    reportOnboardingEvent({
+      kind: "poll",
+      result: "unknown",
+      reason: `${tool}_launch_wait_cancelled`,
+      step: "voice_tool",
+      elapsedMs: actionElapsed(started),
+    });
+  }
+}
+
+async function pollVoiceToolLaunch(tool: VoiceToolApp, generation: number): Promise<void> {
+  if (generation !== voiceToolLaunchPollGeneration || voiceToolLaunchPollInFlight) return;
+  if (step.value !== "voice_tool" || stagedTool.value !== tool) {
+    stopVoiceToolLaunchPoll("cancelled");
+    return;
+  }
+  voiceToolLaunchPollInFlight = true;
+  try {
+    // 轮询失败不覆盖界面已有状态，也不刷错误提示；超时由下面统一给兜底文案。
+    if (tool === "vokie") {
+      await refreshVokieState({ silent: true });
+    } else {
+      await refreshTypelessState({ silent: true });
+    }
+    if (generation !== voiceToolLaunchPollGeneration) return;
+    const running =
+      tool === "vokie" ? vokie.value?.running === true : typeless.value?.running === true;
+    voiceToolLaunchPollAttempts += 1;
+    if (running) {
+      clearVoiceToolWaitingText(tool);
+      reportOnboardingEvent({
+        kind: "poll",
+        result: "passed",
+        reason: `${tool}_launch_wait_running`,
+        step: "voice_tool",
+        elapsedMs: actionElapsed(voiceToolLaunchPollStarted),
+      });
+      stopVoiceToolLaunchPoll("quiet");
+      return;
+    }
+    if (voiceToolLaunchPollAttempts >= VOICE_TOOL_LAUNCH_POLL_ATTEMPTS) {
+      toolMessage.value = t(
+        tool === "vokie"
+          ? "还没检测到 Vokie 在运行；如果它已经打开，点「重新检测」。"
+          : "还没检测到 Typeless 在运行；如果它已经打开，点「重新检测」。",
+      );
+      reportOnboardingEvent({
+        kind: "poll",
+        result: "failed",
+        reason: `${tool}_launch_wait_timeout`,
+        step: "voice_tool",
+        elapsedMs: actionElapsed(voiceToolLaunchPollStarted),
+      });
+      stopVoiceToolLaunchPoll("quiet");
+    }
+  } catch {
+    // 读取失败保持旧状态，不覆盖界面；本轮继续，超时后统一给兜底文案。
+  } finally {
+    voiceToolLaunchPollInFlight = false;
+  }
+}
+
+function startVoiceToolLaunchPoll(tool: VoiceToolApp): void {
+  stopVoiceToolLaunchPoll("quiet");
+  const generation = voiceToolLaunchPollGeneration;
+  voiceToolLaunchPollTool = tool;
+  voiceToolLaunchPollStarted = performance.now();
+  voiceToolLaunchPollAttempts = 0;
+  voiceToolLaunchPollTimer = window.setInterval(
+    () => void pollVoiceToolLaunch(tool, generation),
+    VOICE_TOOL_LAUNCH_POLL_INTERVAL_MS,
+  );
+}
+
+/**
+ * 用户从任务栏/开始菜单自行打开 Vokie / Typeless 后回到 SayAll 时，窗口会重新
+ * 获得焦点；这里顺手复查一次，让「已经打开了」也能自动勾选，而不只依赖
+ * 我们替用户点「打开」的那条启动路径。手动「重新检测」仍是最终兜底。
+ */
+function handleVoiceToolWindowFocus(): void {
+  if (step.value !== "voice_tool") return;
+  const tool = stagedTool.value;
+  if (tool !== "vokie" && tool !== "typeless") return;
+  const wasRunning =
+    tool === "vokie" ? vokie.value?.running === true : typeless.value?.running === true;
+  if (wasRunning) return;
+  const generation = ++voiceToolFocusCheckGeneration;
+  const started = performance.now();
+  void (async () => {
+    try {
+      if (tool === "vokie") {
+        await refreshVokieState({ silent: true });
+      } else {
+        await refreshTypelessState({ silent: true });
+      }
+    } catch {
+      return;
+    }
+    if (generation !== voiceToolFocusCheckGeneration) return;
+    if (step.value !== "voice_tool" || stagedTool.value !== tool) return;
+    const running =
+      tool === "vokie" ? vokie.value?.running === true : typeless.value?.running === true;
+    if (running && !wasRunning && voiceToolLaunchPollTool !== tool) {
+      reportOnboardingEvent({
+        kind: "poll",
+        result: "passed",
+        reason: `${tool}_focus_detected`,
+        step: "voice_tool",
+        elapsedMs: actionElapsed(started),
+      });
+    }
+  })();
+}
+
+async function refreshVokieState(options: { silent?: boolean } = {}): Promise<void> {
+  // Vokie「重新检测」同时刷新 Typeless，关闭 Typeless 后警告才能一起消失。
+  void refreshTypelessState({ silent: options.silent });
+  const started = performance.now();
+  if (!options.silent) reportStepAction("voice_tool", "vokie_detect", "unknown");
+  try {
+    const next = await getVokieInstallation();
+    if (!next) throw new Error("invalid vokie installation response");
+    vokie.value = next;
+    clearVoiceToolWaitingText("vokie");
+    if (!options.silent) {
+      reportStepAction("voice_tool", "vokie_detect", "passed", {
+        detail: `installed_${vokie.value?.installed ? 1 : 0}_running_${vokie.value?.running ? 1 : 0}`,
+        elapsedMs: actionElapsed(started),
+      });
+    }
   } catch (error) {
+    if (options.silent) return;
     logRawError("vokie_detect", error);
     toolMessage.value = t("读取 Vokie 状态失败，请重试。");
     reportStepAction("voice_tool", "vokie_detect", "failed", {
@@ -1597,16 +1905,22 @@ async function refreshVokieState(): Promise<void> {
 }
 
 /** Typeless 安装 / 运行检测；失败保持 null（不把检测失败当“未安装/未运行”）。 */
-async function refreshTypelessState(): Promise<void> {
+async function refreshTypelessState(options: { silent?: boolean } = {}): Promise<void> {
   const started = performance.now();
-  reportStepAction("voice_tool", "typeless_detect", "unknown");
+  if (!options.silent) reportStepAction("voice_tool", "typeless_detect", "unknown");
   try {
-    typeless.value = await getTypelessInstallation();
-    reportStepAction("voice_tool", "typeless_detect", "passed", {
-      detail: `installed_${typeless.value?.installed ? 1 : 0}_running_${typeless.value?.running ? 1 : 0}`,
-      elapsedMs: actionElapsed(started),
-    });
+    const next = await getTypelessInstallation();
+    if (!next) throw new Error("invalid typeless installation response");
+    typeless.value = next;
+    clearVoiceToolWaitingText("typeless");
+    if (!options.silent) {
+      reportStepAction("voice_tool", "typeless_detect", "passed", {
+        detail: `installed_${typeless.value?.installed ? 1 : 0}_running_${typeless.value?.running ? 1 : 0}`,
+        elapsedMs: actionElapsed(started),
+      });
+    }
   } catch (error) {
+    if (options.silent) return;
     typeless.value = null;
     logRawError("typeless_detect", error);
     toolMessage.value = t("读取 Typeless 状态失败，请重试。");
@@ -1640,10 +1954,13 @@ async function launchVokieApp(): Promise<void> {
   reportStepAction("voice_tool", "vokie_launch", "unknown");
   try {
     await launchVokie();
-    toolMessage.value = t("已发出启动请求；启动后点「重新检测」。");
     reportStepAction("voice_tool", "vokie_launch", "passed", {
       elapsedMs: actionElapsed(started),
     });
+    // 用户已离开 / 改选工具：启动结果仍记日志，但不再给旧面板挂自动复查。
+    if (step.value !== "voice_tool" || stagedTool.value !== "vokie") return;
+    toolMessage.value = voiceToolWaitingText("vokie");
+    startVoiceToolLaunchPoll("vokie");
   } catch (error) {
     logRawError("vokie_launch", error);
     toolMessage.value = t("无法启动 Vokie，请重试。");
@@ -1679,10 +1996,13 @@ async function launchTypelessApp(): Promise<void> {
   reportStepAction("voice_tool", "typeless_launch", "unknown");
   try {
     await launchTypeless();
-    toolMessage.value = t("已发出启动请求；启动后点「重新检测」。");
     reportStepAction("voice_tool", "typeless_launch", "passed", {
       elapsedMs: actionElapsed(started),
     });
+    // 用户已离开 / 改选工具：启动结果仍记日志，但不再给旧面板挂自动复查。
+    if (step.value !== "voice_tool" || stagedTool.value !== "typeless") return;
+    toolMessage.value = voiceToolWaitingText("typeless");
+    startVoiceToolLaunchPoll("typeless");
   } catch (error) {
     logRawError("typeless_launch", error);
     toolMessage.value = t("无法启动 Typeless，请重试。");
@@ -2643,6 +2963,11 @@ async function retryVoiceTest(): Promise<void> {
             :vokie-busy="vokieBusy"
             :typeless="typeless"
             :typeless-busy="typelessBusy"
+            :quit-target="quitTarget"
+            :quitting-tool="quittingTool"
+            :quit-notice="quitNotice"
+            :quit-notice-tool="quitNoticeTool"
+            :quit-notice-error="quitNoticeError"
             :other-keys="otherKeys"
             :message="toolMessage"
             @select-tool="selectTool"
@@ -2653,6 +2978,9 @@ async function retryVoiceTest(): Promise<void> {
             @refresh-typeless="refreshTypelessState"
             @open-typeless-site="openTypelessSite"
             @launch-typeless="launchTypelessApp"
+            @request-quit="requestQuitTool"
+            @confirm-quit="confirmQuitTool"
+            @cancel-quit="cancelQuitTool"
             @choose-other-keys="chooseOtherKeys"
           />
           <VoiceTestStep
@@ -3057,6 +3385,18 @@ async function retryVoiceTest(): Promise<void> {
 .onboarding-card + .onboarding-card {
   margin-top: 14px;
 }
+/* 冲突卡后直接接工具卡片网格时，卡片自身没有下边距；不补这一段会贴在一起
+   （2026-11-30 用户截图反馈）。同理，按钮行后接提示卡也要留间距。 */
+.onboarding-card + .onboarding-grid2,
+.onboarding-chips + .onboarding-card {
+  margin-top: 14px;
+}
+/* Typeless 面板同时出现 Vokie 冲突和「Typeless 正在运行」时，成功句不要贴着
+   退出按钮/提示；同类问题一并收口（2026-11-30）。 */
+.onboarding-chips + .onboarding-ok,
+.onboarding-quit-notice + .onboarding-ok {
+  margin-top: 12px;
+}
 /* ② 步「高级」提示卡：只在找不到已配对设备时出现，并与下方设备行留出间距。 */
 .onboarding-card.onboarding-advanced-card {
   margin-bottom: 16px;
@@ -3180,6 +3520,25 @@ async function retryVoiceTest(): Promise<void> {
 .onboarding-chip:disabled {
   opacity: 0.55;
   cursor: default;
+}
+.onboarding-chip.danger {
+  border-color: var(--error-text, #b3261e);
+  color: var(--error-text, #b3261e);
+  font-weight: 600;
+}
+.onboarding-quit-warning {
+  margin: 12px 0 0;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+.onboarding-quit-notice {
+  margin: 12px 0 0;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+}
+.onboarding-quit-notice.is-error {
+  color: var(--error-text, #b3261e);
 }
 
 /* ---- 状态行 / 选择卡 ---- */

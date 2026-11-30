@@ -58,7 +58,7 @@ export function voiceFailureText(
       // Typeless 走 SendInput 双点按，不依赖「支持更多输入工具」的报告层
       // 合成；报告层状态与本失败无关，不能沿用豆包的分支。
       return t(
-        "Typeless 没有写出文字。确认 Typeless 正在运行、麦克风选 CABLE Output，并把“语音输入”快捷键改为 Right Alt。",
+        "Typeless 没有写出文字。确认 Typeless 正在运行、麦克风选 CABLE Output，并把“语音输入”快捷键改为右 Alt。",
       );
     }
   }

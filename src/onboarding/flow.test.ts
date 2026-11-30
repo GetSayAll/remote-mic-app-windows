@@ -205,6 +205,30 @@ describe("onboarding gates", () => {
     expect(gate).toEqual({ ok: true, code: null });
   });
 
+  it("keeps 豆包 blocked until both Vokie and Typeless are quit", () => {
+    const base = {
+      tool: "doubao" as const,
+      doubaoCaptureEnabled: true,
+      vokieRunning: true,
+      typelessRunning: true,
+    };
+    expect(evaluateGate("voice_tool", makeContext({ voiceTool: base })).code).toBe(
+      "tool.conflict.typeless_running",
+    );
+    expect(
+      evaluateGate(
+        "voice_tool",
+        makeContext({ voiceTool: { ...base, typelessRunning: false } }),
+      ).code,
+    ).toBe("tool.conflict.vokie_running");
+    expect(
+      evaluateGate(
+        "voice_tool",
+        makeContext({ voiceTool: { ...base, typelessRunning: false, vokieRunning: false } }),
+      ),
+    ).toEqual({ ok: true, code: null });
+  });
+
   it("lets Vokie pass while Typeless is running (Vokie has the highest priority)", () => {
     const gate = evaluateGate(
       "voice_tool",

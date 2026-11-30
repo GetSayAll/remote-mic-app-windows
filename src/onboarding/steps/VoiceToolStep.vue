@@ -7,8 +7,10 @@ import type {
   VokieInstallation,
 } from "../../lib/bridge";
 import OptionCard from "../../components/onboarding/OptionCard.vue";
+import VoiceToolQuitControls from "../../components/onboarding/VoiceToolQuitControls.vue";
 import { captureFailureText } from "../../lib/capture-switch";
 import { t } from "../../lib/i18n";
+import type { VoiceToolQuitTarget } from "../../onboarding/voice-tool-quit";
 
 const props = defineProps<{
   tool: VoiceInputTool | null;
@@ -25,6 +27,11 @@ const props = defineProps<{
   vokieBusy: boolean;
   typeless: TypelessInstallation | null;
   typelessBusy: boolean;
+  quitTarget: VoiceToolQuitTarget | null;
+  quittingTool: VoiceToolQuitTarget | null;
+  quitNotice: string;
+  quitNoticeTool: VoiceToolQuitTarget | null;
+  quitNoticeError: boolean;
   otherKeys: KeyCode[] | null;
   message: string;
 }>();
@@ -38,6 +45,9 @@ const emit = defineEmits<{
   refreshTypeless: [];
   openTypelessSite: [];
   launchTypeless: [];
+  requestQuit: [tool: VoiceToolQuitTarget];
+  confirmQuit: [tool: VoiceToolQuitTarget];
+  cancelQuit: [];
   chooseOtherKeys: [keys: KeyCode[]];
 }>();
 
@@ -115,22 +125,42 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
 
     <div v-if="conflict" class="onboarding-card warn">
       <h4>{{ t("检测到 Vokie 正在运行") }}</h4>
-      <p>{{ t("它会抢先响应右 Alt，豆包收不到语音键。请先退出 Vokie，再点「重新检测」。") }}</p>
-      <div class="onboarding-chips">
-        <button class="onboarding-chip strong" type="button" @click="$emit('refreshVokie')">
+      <p>{{ t("它会抢先响应右 Alt，豆包收不到语音键。请先退出 Vokie。") }}</p>
+      <VoiceToolQuitControls
+        tool="vokie"
+        :target="quitTarget"
+        :quitting="quittingTool"
+        :notice="quitNotice"
+        :notice-tool="quitNoticeTool"
+        :notice-error="quitNoticeError"
+        @request="$emit('requestQuit', $event)"
+        @confirm="$emit('confirmQuit', $event)"
+        @cancel="$emit('cancelQuit')"
+      >
+        <button class="onboarding-chip" type="button" @click="$emit('refreshVokie')">
           {{ t("重新检测") }}
         </button>
-      </div>
+      </VoiceToolQuitControls>
     </div>
 
     <div v-if="typelessRunning" class="onboarding-card warn">
       <h4>{{ t("检测到 Typeless 正在运行") }}</h4>
-      <p>{{ t("它和豆包都用 Right Alt，豆包收不到语音键。请先退出 Typeless，再点「重新检测」。") }}</p>
-      <div class="onboarding-chips">
-        <button class="onboarding-chip strong" type="button" @click="$emit('refreshTypeless')">
+      <p>{{ t("它和豆包都用右 Alt，豆包收不到语音键。请先退出 Typeless。") }}</p>
+      <VoiceToolQuitControls
+        tool="typeless"
+        :target="quitTarget"
+        :quitting="quittingTool"
+        :notice="quitNotice"
+        :notice-tool="quitNoticeTool"
+        :notice-error="quitNoticeError"
+        @request="$emit('requestQuit', $event)"
+        @confirm="$emit('confirmQuit', $event)"
+        @cancel="$emit('cancelQuit')"
+      >
+        <button class="onboarding-chip" type="button" @click="$emit('refreshTypeless')">
           {{ t("重新检测") }}
         </button>
-      </div>
+      </VoiceToolQuitControls>
     </div>
 
     <div class="onboarding-grid2">
@@ -183,7 +213,7 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
         <p class="onboarding-ok">{{ t("Vokie 正在运行，这一项可以继续了。") }}</p>
       </template>
       <template v-else-if="vokie && vokie.installed">
-        <p>{{ t("Vokie 已安装但没有运行：先启动它，再回来「重新检测」。") }}</p>
+        <p>{{ t("Vokie 已安装但没有运行：打开它，启动后会自动检测。") }}</p>
         <div class="onboarding-chips">
           <button
             class="onboarding-chip strong"
@@ -216,24 +246,29 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
       <h4>{{ t("按一下遥控器语音键 = 两次右 Alt 点按") }}<span class="onboarding-tag">{{ t("本次设置") }}</span></h4>
       <template v-if="vokie && vokie.running">
         <p class="onboarding-error">
-          {{ t("检测到 Vokie 正在运行：Vokie 的优先级最高，它会抢先响应 Right Alt，Typeless 收不到语音键。请先退出 Vokie。") }}
+          {{ t("检测到 Vokie 正在运行：Vokie 的优先级最高，它会抢先响应右 Alt，Typeless 收不到语音键。请先退出 Vokie。") }}
         </p>
-        <div class="onboarding-chips">
+        <VoiceToolQuitControls
+          tool="vokie"
+          :target="quitTarget"
+          :quitting="quittingTool"
+          :notice="quitNotice"
+          :notice-tool="quitNoticeTool"
+          :notice-error="quitNoticeError"
+          @request="$emit('requestQuit', $event)"
+          @confirm="$emit('confirmQuit', $event)"
+          @cancel="$emit('cancelQuit')"
+        >
           <button class="onboarding-chip" type="button" @click="$emit('refreshVokie')">
             {{ t("重新检测") }}
           </button>
-        </div>
+        </VoiceToolQuitControls>
       </template>
       <template v-if="typeless && typeless.running">
         <p class="onboarding-ok">{{ t("Typeless 正在运行，这一项可以继续了。") }}</p>
-        <div class="onboarding-chips">
-          <button class="onboarding-chip" type="button" @click="$emit('refreshTypeless')">
-            {{ t("重新检测") }}
-          </button>
-        </div>
       </template>
       <template v-else-if="typeless && typeless.installed">
-        <p>{{ t("Typeless 已安装但没有运行：先启动它，再回来「重新检测」。") }}</p>
+        <p>{{ t("Typeless 已安装但没有运行：打开它，启动后会自动检测。") }}</p>
         <div class="onboarding-chips">
           <button
             class="onboarding-chip strong"
@@ -259,9 +294,8 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
           </button>
         </div>
       </template>
-      <p>{{ t("Typeless 是按一下开始、再按一下结束；无线麦会替你按两次 Right Alt。") }}</p>
       <p class="onboarding-muted">
-        {{ t("在 Typeless 设置里把“语音输入”改为 Right Alt，麦克风选 CABLE Output，并保持 Typeless 在后台运行。") }}
+        {{ t("在 Typeless 设置里把“语音输入”改为右 Alt，麦克风选 CABLE Output，并保持 Typeless 在后台运行。") }}
       </p>
     </div>
 
