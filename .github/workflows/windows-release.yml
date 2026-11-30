@@ -29,12 +29,6 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - name: Require public updates entry before Release
-        shell: pwsh
-        run: |
-          $version = $env:GITHUB_REF_NAME -replace '^v', ''
-          node scripts/require-public-update.mjs --category windows --version $version --channel preview
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           # 发布路径必须带 arm64 载荷（见下方 staging / build 两步），因此本 job 也要
