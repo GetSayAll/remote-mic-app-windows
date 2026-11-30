@@ -1684,6 +1684,7 @@ impl WindowsPlatform {
             hotkey: Arc::clone(&self.voice_hold_hotkey),
             tool: Arc::clone(&self.voice_input_tool),
             virtual_hid: None,
+            transcript: Some(Arc::clone(&self.transcript_capture)),
         }
     }
 
