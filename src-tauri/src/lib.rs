@@ -1227,6 +1227,13 @@ fn get_runtime_snapshot(
 }
 
 #[tauri::command]
+fn get_phone_remote_snapshot(state: tauri::State<'_, AppState>) -> remote::PhoneRemoteSnapshot {
+    // 连接页在等待/确认连接时以更高频率调用：只读手机通道，不扫描音频端点、
+    // BLE 与统计快照，避免把「等待手机 → 已连接」压在 1 秒全局轮询后面。
+    state.phone_remote.snapshot()
+}
+
+#[tauri::command]
 fn start_phone_remote_ios(
     state: tauri::State<'_, AppState>,
 ) -> Result<remote::PhoneRemoteSnapshot, String> {
@@ -7197,6 +7204,7 @@ pub fn run() {
     #[cfg(feature = "runtime-simulation")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         get_runtime_snapshot,
+        get_phone_remote_snapshot,
         get_usage_profile,
         get_membership_snapshot,
         start_phone_remote_ios,
@@ -7361,6 +7369,7 @@ pub fn run() {
     #[cfg(not(feature = "runtime-simulation"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         get_runtime_snapshot,
+        get_phone_remote_snapshot,
         get_usage_profile,
         get_membership_snapshot,
         start_phone_remote_ios,
