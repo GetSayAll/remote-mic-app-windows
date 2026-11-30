@@ -25,6 +25,13 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const PROGRESS_EMIT_MIN_INTERVAL_BYTES: u64 = 128 * 1024;
 const ENDPOINT_OVERRIDE_ENV: &str = "SAYALL_UPDATER_ENDPOINT";
+// 稳定通道的 CDN → GitHub 顺序与 tauri.conf.json 的 updater.endpoints 一致；
+// 单元测试同时校验两处，避免配置漂移。显式分步检查是为了记录实际命中的来源。
+const STABLE_CDN_ENDPOINT: &str = "https://download.sayall.app/windows/channels/stable/latest.json";
+const PREVIEW_CDN_ENDPOINT: &str =
+    "https://download.sayall.app/windows/channels/preview/latest.json";
+const STABLE_GITHUB_ENDPOINT: &str =
+    "https://github.com/GetSayAll/remote-mic-app-windows/releases/latest/download/latest.json";
 const PREVIEW_RELEASES_FEED: &str =
     "https://github.com/GetSayAll/remote-mic-app-windows/releases.atom";
 const PREVIEW_MANIFEST_NAME: &str = "latest.json";
@@ -100,7 +107,6 @@ struct ReleaseFeedLink {
 }
 
 enum UpdateEndpoint {
-    ConfiguredStable,
     Runtime(reqwest::Url),
     NoPublishedPreview,
 }
@@ -181,26 +187,44 @@ fn preview_manifest_endpoint(
     Ok(Some((url, tag)))
 }
 
-async fn resolve_update_endpoint(include_prereleases: bool) -> Result<UpdateEndpoint, String> {
-    if let Some(endpoint) = std::env::var_os(ENDPOINT_OVERRIDE_ENV) {
-        let endpoint = endpoint
-            .to_string_lossy()
-            .trim()
-            .trim_matches('"')
-            .to_owned();
-        note("check.endpoint_override configured=true".to_owned());
-        let url = endpoint.parse().map_err(|_error| {
-            note("check.fail stage=endpoint_override_parse error_domain=url error_code=parse_failed reason=invalid_override retryable=false".to_owned());
-            "更新配置异常，请联系开发者".to_owned()
-        })?;
-        return Ok(UpdateEndpoint::Runtime(url));
-    }
-    if !include_prereleases {
-        return Ok(UpdateEndpoint::ConfiguredStable);
-    }
+fn stable_cdn_url() -> reqwest::Url {
+    STABLE_CDN_ENDPOINT
+        .parse()
+        .expect("static stable endpoint must be a valid URL")
+}
 
+fn stable_github_url() -> reqwest::Url {
+    STABLE_GITHUB_ENDPOINT
+        .parse()
+        .expect("static GitHub stable endpoint must be a valid URL")
+}
+
+fn preview_cdn_url() -> reqwest::Url {
+    PREVIEW_CDN_ENDPOINT
+        .parse()
+        .expect("static preview endpoint must be a valid URL")
+}
+
+fn resolve_endpoint_override() -> Result<Option<reqwest::Url>, String> {
+    let Some(endpoint) = std::env::var_os(ENDPOINT_OVERRIDE_ENV) else {
+        return Ok(None);
+    };
+    let endpoint = endpoint
+        .to_string_lossy()
+        .trim()
+        .trim_matches('"')
+        .to_owned();
+    note("check.endpoint_override configured=true".to_owned());
+    let url = endpoint.parse().map_err(|_error| {
+        note("check.fail stage=endpoint_override_parse error_domain=url error_code=parse_failed reason=invalid_override retryable=false".to_owned());
+        "更新配置异常，请联系开发者".to_owned()
+    })?;
+    Ok(Some(url))
+}
+
+async fn resolve_github_preview_endpoint() -> Result<UpdateEndpoint, String> {
     let started = Instant::now();
-    note("check.preview_resolve_start".to_owned());
+    note("check.preview_resolve_start source=github".to_owned());
     // tauri-plugin-updater 在构建 Updater 时会安装相同的 ring provider；预览
     // 通道需先访问 GitHub feed，因此在构建 reqwest Client 前完成同一初始化。
     if rustls::crypto::CryptoProvider::get_default().is_none() {
@@ -300,6 +324,81 @@ fn build_updater(
     })
 }
 
+fn up_to_date_info(app: &AppHandle, state: &AppState) -> Result<AppUpdateInfo, String> {
+    if let Ok(mut pending) = state.pending_update.lock() {
+        *pending = None;
+    }
+    Ok(AppUpdateInfo {
+        current_version: app.package_info().version.to_string(),
+        available: false,
+        version: None,
+        notes: None,
+        date: None,
+    })
+}
+
+fn updater_error_class(error: &UpdaterError) -> &'static str {
+    match error {
+        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => "network",
+        UpdaterError::ReleaseNotFound => "release_not_found",
+        UpdaterError::Minisign(_) => "signature",
+        _ => "updater",
+    }
+}
+
+fn finish_check(
+    app: &AppHandle,
+    state: &AppState,
+    started: Instant,
+    source: &str,
+    result: Result<Option<tauri_plugin_updater::Update>, UpdaterError>,
+) -> Result<AppUpdateInfo, String> {
+    match result {
+        Ok(Some(update)) => {
+            let info = AppUpdateInfo {
+                current_version: update.current_version.clone(),
+                available: true,
+                version: Some(update.version.clone()),
+                notes: update.body.clone(),
+                date: update.date.map(|date| date.to_string()),
+            };
+            note(format!(
+                "check.ok source={source} available=true current={} latest={} took_ms={}",
+                update.current_version,
+                update.version,
+                elapsed_ms(started)
+            ));
+            *state
+                .pending_update
+                .lock()
+                .map_err(|_error| "更新状态异常，请重启应用后重试".to_owned())? = Some(update);
+            Ok(info)
+        }
+        Ok(None) => {
+            note(format!(
+                "check.ok source={source} available=false took_ms={}",
+                elapsed_ms(started)
+            ));
+            up_to_date_info(app, state)
+        }
+        Err(error) => {
+            note(format!(
+                "check.fail source={source} error_domain=updater error_code=check_failed reason={} retryable=true took_ms={}",
+                updater_error_class(&error),
+                elapsed_ms(started)
+            ));
+            // 取不到清单（404 类）→ 呈现为"已经是最新版本"（2026-09-06 终裁）。
+            if release_not_found_counts_as_up_to_date(&error) {
+                note(format!(
+                    "check.presented_as_up_to_date source={source} reason=release_not_found"
+                ));
+                return up_to_date_info(app, state);
+            }
+            Err(check_error_detail(&error))
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn check_app_update(
     app: AppHandle,
@@ -319,83 +418,64 @@ pub async fn check_app_update(
     } else {
         "stable"
     };
-    note(format!("check.start source=command channel={channel}"));
-    let endpoint = resolve_update_endpoint(include_prereleases).await?;
-    if matches!(&endpoint, UpdateEndpoint::NoPublishedPreview) {
-        if let Ok(mut pending) = state.pending_update.lock() {
-            *pending = None;
-        }
-        return Ok(AppUpdateInfo {
-            current_version: app.package_info().version.to_string(),
-            available: false,
-            version: None,
-            notes: None,
-            date: None,
-        });
-    }
     let platform = Arc::clone(&state.platform);
-    let runtime_endpoint = match endpoint {
-        UpdateEndpoint::Runtime(url) => Some(url),
-        UpdateEndpoint::ConfiguredStable | UpdateEndpoint::NoPublishedPreview => None,
-    };
-    let updater = build_updater(&app, platform, runtime_endpoint)?;
-    match updater.check().await {
-        Ok(Some(update)) => {
-            let info = AppUpdateInfo {
-                current_version: update.current_version.clone(),
-                available: true,
-                version: Some(update.version.clone()),
-                notes: update.body.clone(),
-                date: update.date.map(|date| date.to_string()),
-            };
-            note(format!(
-                "check.ok available=true current={} latest={} took_ms={}",
-                update.current_version,
-                update.version,
-                elapsed_ms(started)
-            ));
-            *state
-                .pending_update
-                .lock()
-                .map_err(|_error| "更新状态异常，请重启应用后重试".to_owned())? = Some(update);
-            Ok(info)
-        }
-        Ok(None) => {
-            note(format!(
-                "check.ok available=false took_ms={}",
-                elapsed_ms(started)
-            ));
-            if let Ok(mut pending) = state.pending_update.lock() {
-                *pending = None;
-            }
-            Ok(AppUpdateInfo {
-                current_version: app.package_info().version.to_string(),
-                available: false,
-                version: None,
-                notes: None,
-                date: None,
-            })
-        }
-        Err(error) => {
-            note(format!(
-                "check.fail error_domain=updater error_code=check_failed reason=manifest_or_network_failure retryable=true took_ms={}",
-                elapsed_ms(started)
-            ));
-            // 取不到清单（404 类）→ 呈现为"已经是最新版本"（2026-09-06 终裁）。
-            if release_not_found_counts_as_up_to_date(&error) {
-                note("check.presented_as_up_to_date reason=release_not_found".to_owned());
-                if let Ok(mut pending) = state.pending_update.lock() {
-                    *pending = None;
+
+    if let Some(endpoint) = resolve_endpoint_override()? {
+        note(format!("check.start source=override channel={channel}"));
+        let updater = build_updater(&app, platform, Some(endpoint))?;
+        return finish_check(&app, &state, started, "override", updater.check().await);
+    }
+
+    note(format!(
+        "check.start source=command channel={channel} feed=cdn"
+    ));
+    if include_prereleases {
+        let updater = build_updater(&app, Arc::clone(&platform), Some(preview_cdn_url()))?;
+        match updater.check().await {
+            Ok(update) => finish_check(&app, &state, started, "preview-cdn", Ok(update)),
+            Err(error) => {
+                note(format!(
+                    "check.fallback channel=preview from=cdn to=github reason={} took_ms={}",
+                    updater_error_class(&error),
+                    elapsed_ms(started)
+                ));
+                match resolve_github_preview_endpoint().await? {
+                    UpdateEndpoint::Runtime(url) => {
+                        let updater = build_updater(&app, platform, Some(url))?;
+                        finish_check(
+                            &app,
+                            &state,
+                            started,
+                            "preview-github",
+                            updater.check().await,
+                        )
+                    }
+                    UpdateEndpoint::NoPublishedPreview => {
+                        note("check.presented_as_up_to_date source=preview-github reason=no_published_preview".to_owned());
+                        up_to_date_info(&app, &state)
+                    }
                 }
-                return Ok(AppUpdateInfo {
-                    current_version: app.package_info().version.to_string(),
-                    available: false,
-                    version: None,
-                    notes: None,
-                    date: None,
-                });
             }
-            Err(check_error_detail(&error))
+        }
+    } else {
+        let updater = build_updater(&app, Arc::clone(&platform), Some(stable_cdn_url()))?;
+        match updater.check().await {
+            Ok(update) => finish_check(&app, &state, started, "stable-cdn", Ok(update)),
+            Err(error) => {
+                note(format!(
+                    "check.fallback channel=stable from=cdn to=github reason={} took_ms={}",
+                    updater_error_class(&error),
+                    elapsed_ms(started)
+                ));
+                let updater = build_updater(&app, platform, Some(stable_github_url()))?;
+                finish_check(
+                    &app,
+                    &state,
+                    started,
+                    "stable-github",
+                    updater.check().await,
+                )
+            }
         }
     }
 }
@@ -593,9 +673,57 @@ mod tests {
     }
 
     #[test]
+    fn update_channels_use_fixed_cdn_and_github_fallbacks() {
+        let preview = preview_cdn_url();
+        assert_eq!(preview.as_str(), PREVIEW_CDN_ENDPOINT);
+        assert_eq!(preview.host_str(), Some("download.sayall.app"));
+        assert_eq!(preview.path(), "/windows/channels/preview/latest.json");
+
+        let stable = stable_cdn_url();
+        assert_eq!(stable.as_str(), STABLE_CDN_ENDPOINT);
+        assert_eq!(stable.path(), "/windows/channels/stable/latest.json");
+
+        let github = stable_github_url();
+        assert_eq!(github.host_str(), Some("github.com"));
+        assert_eq!(github.as_str(), STABLE_GITHUB_ENDPOINT);
+        assert_eq!(
+            github.path(),
+            "/GetSayAll/remote-mic-app-windows/releases/latest/download/latest.json"
+        );
+    }
+
+    #[test]
+    fn configured_stable_endpoint_tries_cdn_before_github() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let endpoints = config["plugins"]["updater"]["endpoints"]
+            .as_array()
+            .expect("updater endpoints");
+        assert_eq!(endpoints.len(), 2);
+        assert_eq!(endpoints[0].as_str(), Some(STABLE_CDN_ENDPOINT));
+        assert_eq!(endpoints[1].as_str(), Some(STABLE_GITHUB_ENDPOINT));
+    }
+
+    #[test]
+    fn updater_error_classes_are_stable_for_fallback_logs() {
+        assert_eq!(
+            updater_error_class(&UpdaterError::ReleaseNotFound),
+            "release_not_found"
+        );
+        assert_eq!(
+            updater_error_class(&UpdaterError::Network("x".to_owned())),
+            "network"
+        );
+        assert_eq!(
+            updater_error_class(&UpdaterError::EmptyEndpoints),
+            "updater"
+        );
+    }
+
+    #[test]
     #[ignore = "访问 GitHub 公共 Releases Feed，仅在发布前显式运行"]
-    fn live_preview_channel_resolves_a_signed_manifest_endpoint() {
-        let endpoint = tauri::async_runtime::block_on(resolve_update_endpoint(true)).unwrap();
+    fn live_github_preview_channel_resolves_a_signed_manifest_endpoint() {
+        let endpoint = tauri::async_runtime::block_on(resolve_github_preview_endpoint()).unwrap();
         let UpdateEndpoint::Runtime(url) = endpoint else {
             panic!("当前应存在已发布的预览版清单")
         };

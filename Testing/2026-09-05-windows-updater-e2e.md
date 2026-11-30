@@ -33,3 +33,9 @@
 
 - 用户并行构建的 0.1.0 安装器在 tauri.conf.json 加入 updater pubkey 后因缺 `TAURI_SIGNING_PRIVATE_KEY` 构建失败（只留 exe 无 sig）——这正是 CI 兜底脚本 `ensure-updater-signing-key.ps1` 与 release workflow 强校验 Secret 所防的场景。
 - E2E 临时脚本（serve_updates.js / drive_update_ui.js / click_vbcable_no.ps1 等）位于 `%TEMP%\sayall-e2e\`，未入库；如需固化为本机回归脚本另行立项。
+
+## 2026-11-30 CDN 接入补充
+
+- stable 默认端点改为 `https://download.sayall.app/windows/channels/stable/latest.json`，GitHub `releases/latest` 保留为第二端点；preview 先查 `https://download.sayall.app/windows/channels/preview/latest.json`，失败才回退本文记录的 GitHub Atom + 固定 tag 清单。
+- 官网仓生成的清单会把安装包 URL 改写为 `https://download.sayall.app/windows/releases/<tag>/...`；客户端仍由 minisign 强制验签。
+- 自动化、真实 GitHub 清单生成、未覆盖的线上部署与真机更新见 [WindowsUpdateCdn.md](WindowsUpdateCdn.md)。
