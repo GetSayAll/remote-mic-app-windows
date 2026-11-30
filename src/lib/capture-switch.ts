@@ -70,7 +70,8 @@ function localizedName(name: string): string {
  *   是最有效的一招；
  * - `startup_failing`：助手反复启动不起来。这一档**不给"去找哪个程序"这种做不了的建议**
  *   （2026-10-27 Andy：用户无从定位是哪个程序）——端口这类外部占用现在由助手自己换端口
- *   解决，剩下能让用户做的是"关掉再打开一次"和"重启电脑"，两句都可执行。
+ *   解决；2026-11-30 起助手还会自动重启 RC003 的 BLE 父设备节点来重建 HID 通道，
+ *   因此文案只说"正在自动修复"和"关掉再打开一次"，**不把重启电脑当默认方案**。
  */
 export function captureInactiveText(
   name: string,
@@ -78,7 +79,7 @@ export function captureInactiveText(
 ): string {
   if (unavailable === "startup_failing") {
     return t(
-      "{name}暂时没能启动，正在自动重试。如果一直不恢复，请把开关关掉再打开一次；还是不行就重启这台电脑。",
+      "{name}暂时没能启动，正在自动修复。请稍等片刻；如果一直不恢复，请把开关关掉再打开一次。",
       { name: localizedName(name) },
     );
   }

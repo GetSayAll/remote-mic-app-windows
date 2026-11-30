@@ -66,6 +66,37 @@
   - 同轮应用日志 `key_host action=start result=passed`；但这是开发机，**不能代替**用户现场或 RC003 按键验收。
 - 用户现场真实覆盖升级 + RC003 按键：`deferred`（需在受影响机器用本包覆盖安装，确认 `[CLEANUP]`、`[TAP] resident=0`、`[HELLO] auth=true` 和实际按键映射）。
 
+## 2026-11-30 追加：清理后 HID 服务未重建（已修）
+
+- 现场：1.9.12（`source_revision=2c5abcb…`）在本机覆盖升级后，日志出现
+  `[CLEANUP] host_release=terminating` → `host_release=released` →
+  `device_recover=ok remove_ok=true scan_ok=true`，但紧接着
+  `[REG] ... rc003_instances=0`；系统事件 `DriverFrameworks-UserMode 10111/10120`。
+  `Enum\BTHLEDEVICE\{00001812…}` 的 HID 服务节点消失，只剩一个父设备缺失的
+  HID Keyboard 孤儿。助手每轮只重扫 WUDF 宿主，因此开关重开、重启应用都无效，
+  只有重启电脑才恢复。
+- 根因：`pnputil /remove-device` + `/scan-devices` 的退出码为 0 并不等于设备已恢复；
+  Windows 在这次 UMDF 宿主被结束后没有重建 HID-over-GATT 服务。
+- 修复：
+  - `recover_device_nodes_after_host_release`：独占宿主释放/覆盖升级清理后，先对这支
+    遥控器的 BLE **父**节点执行 `pnputil /restart-device`，等待 HID 服务/WUDFHost 重建；
+    失败才回退原有的 remove+scan。
+  - `resolve_target_with_ble_recovery`：找不到 RC003 宿主时，在 `--follow-app` + 提权 +
+    目标地址已知 + 主程序桥接进程存活 + 60 秒冷却的条件下自动重启 BLE 父节点，然后
+    重新扫描；成功则继续正常注入。退出码 0 不作为成功判据，必须以 `enum_hosts()` 轮询结果为准。
+  - 界面 `captureUnavailable=startup_failing` 文案改为「正在自动修复…如果一直不恢复，
+    请把开关关掉再打开一次」，不再把重启电脑当默认方案。
+- 真机验证（2026-11-30，本机）：
+  - 助手单元测试 97 passed；前端 `capture-switch` / `ButtonsPage` / `ConnectionPage`
+    211 passed / 10 skipped。
+  - 模拟覆盖升级清理（写入 `rc003-upgrade-cleanup` 标记后启动新 helper）：
+    `[CLEANUP] host_release=released` → `[DEVICE] restart_ble_node phase=completed
+    result=host_found elapsed_ms≈1100` → `[REG] rc003_instances=1` →
+    `[HELLO] auth=true` → `ownership_resumed`；全程未重启电脑。
+  - 负向复现（移除 HID 服务节点后等 helper 冷却重试）：第一次 `restart-device` 返回
+    0 但设备未立即重建；冷却后 helper 自动重试成功（`host_found elapsed_ms=632`）。
+    这证明必须轮询宿主，不能只看 `pnputil` 退出码。
+
 ## 隐私检查
 
 本文不含个人路径（统一写 `%LOCALAPPDATA%` / `%ProgramData%`）、设备身份、蓝牙地址、语音内容或凭据；用户原始日志不提交仓库。
