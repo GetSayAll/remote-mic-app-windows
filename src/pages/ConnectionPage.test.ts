@@ -634,7 +634,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const typelessCard = wrapper
       .findAll(".tool-card")
       .find((card) => card.text().includes("Typeless"))!;
-    expect(typelessCard.text()).toContain("按住说话；移动端也可点按");
+    expect(typelessCard.text()).toContain("遥控器按住说话，移动端支持点按");
     await typelessCard.trigger("click");
     await flushPromises();
 
@@ -659,13 +659,14 @@ describe("VB-CABLE first-launch guidance", () => {
     const step3 = wrapper.find(".setup-col:nth-child(3)");
     expect(step3.text()).toContain("Typeless 麦克风选 CABLE Output");
     expect(step3.text()).toContain("Typeless 的“语音输入”快捷键改为 右 Alt");
-    expect(step3.text()).toContain("在要写字的地方");
-    expect(step3.text()).toContain("小米遥控器");
-    expect(step3.text()).toContain("按住语音键说话，松开结束");
-    expect(step3.text()).toContain("遥控器不支持点按");
-    expect(step3.text()).toContain("移动端");
-    expect(step3.text()).toContain("长按：按住说话，松开结束");
-    expect(step3.text()).toContain("点按：按一下开始，说完再点一下结束");
+    expect(step3.text()).toContain("遥控器：");
+    expect(step3.text()).toContain("按住语音键说话，松开结束。");
+    expect(step3.text()).toContain("移动端：");
+    expect(step3.text()).toContain("长按：按住说话，松开结束。");
+    expect(step3.text()).toContain("点按：按一下开始，说完再点一下结束。");
+    expect(step3.text()).not.toContain("在要写字的地方");
+    expect(step3.text()).not.toContain("小米遥控器");
+    expect(step3.text()).not.toContain("遥控器不支持点按");
     expect(step3.text()).not.toContain("按一下遥控器语音键");
     // Typeless 不是输入法，也没有报告层按住合成需求。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
@@ -697,7 +698,7 @@ describe("VB-CABLE first-launch guidance", () => {
       await vi.advanceTimersByTimeAsync(1500);
       await flushPromises();
       expect(wrapper.text()).not.toContain("Typeless 没有运行");
-      expect(wrapper.text()).toContain("Typeless 已在运行");
+      expect(wrapper.text()).not.toContain("Typeless 已在运行");
       wrapper.unmount();
     } finally {
       vi.useRealTimers();
@@ -732,7 +733,7 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(wrapper.text()).not.toContain("没有检测到 Typeless");
-    expect(wrapper.text()).toContain("Typeless 已在运行");
+    expect(wrapper.text()).not.toContain("Typeless 已在运行");
     wrapper.unmount();
   });
 
@@ -757,7 +758,7 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(panel.text()).not.toContain("会抢走 Typeless 的语音键");
-    expect(panel.text()).toContain("Typeless 已在运行");
+    expect(panel.text()).not.toContain("Typeless 已在运行");
     wrapper.unmount();
   });
 
@@ -984,6 +985,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
     const panel = wrapper.find(".setup-col:nth-child(2)");
     expect(panel.text()).toContain("请先退出 Vokie");
+    expect(panel.text()).not.toContain("Typeless 已在运行");
     const quit = panel.findAll("button").find((button) => button.text() === "退出 Vokie")!;
     await quit.trigger("click");
     expect(mocks.quitVokie).not.toHaveBeenCalled();

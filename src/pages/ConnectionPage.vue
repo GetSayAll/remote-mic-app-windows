@@ -254,7 +254,7 @@ const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
 const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
   { id: "doubao", name: "豆包输入法", note: "要开启“支持更多输入工具”" },
   { id: "wechat", name: "微信输入法", note: "用默认语音键，最省事" },
-  { id: "typeless", name: "Typeless", note: "按住说话；移动端也可点按" },
+  { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
   { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
   { id: "other", name: "其他工具", note: "自己指定按键" },
 ];
@@ -2178,23 +2178,7 @@ onUnmounted(() => {
               </p>
             </div>
             <div
-              v-if="typelessRunning === true"
-              class="info-callout callout-small"
-            >
-              {{ t("Typeless 已在运行。") }}
-              <div class="button-row">
-                <button
-                  class="secondary-button"
-                  type="button"
-                  :disabled="checkingTypeless"
-                  @click="refreshTypelessInstallation"
-                >
-                  {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
-                </button>
-              </div>
-            </div>
-            <div
-              v-else-if="typelessInstalled === false"
+              v-if="typelessInstalled === false"
               class="info-callout warning callout-small"
             >
               {{ t("没有检测到 Typeless。先安装，再回来设置。") }}
@@ -2365,15 +2349,13 @@ onUnmounted(() => {
             <li>
               <span class="mark">3</span>
               <div class="gesture-guide checklist-gesture">
-                <p class="gesture-lead">{{ t("在要写字的地方：") }}</p>
-                <p>
-                  <strong>{{ t("小米遥控器") }}</strong>
-                  {{ t("按住语音键说话，松开结束。遥控器不支持点按。") }}
-                </p>
-                <p>
-                  <strong>{{ t("移动端") }}</strong>
-                  {{ t("长按：按住说话，松开结束。点按：按一下开始，说完再点一下结束。") }}
-                </p>
+                <p><strong>{{ t("遥控器：") }}</strong></p>
+                <p>{{ t("按住语音键说话，松开结束。") }}</p>
+                <div class="gesture-section">
+                  <p><strong>{{ t("移动端：") }}</strong></p>
+                  <p>{{ t("长按：按住说话，松开结束。") }}</p>
+                  <p>{{ t("点按：按一下开始，说完再点一下结束。") }}</p>
+                </div>
               </div>
             </li>
           </ol>

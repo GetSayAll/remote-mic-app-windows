@@ -1075,7 +1075,7 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
 .gesture-guide p { margin: 0; }
 .gesture-guide strong { margin-right: 6px; color: var(--text-control); }
 .checklist .gesture-guide { margin-top: 2px; gap: 3px; font-size: 13px; line-height: 1.4; }
-.checklist .gesture-guide .gesture-lead { color: var(--muted); }
+.checklist .gesture-guide .gesture-section { display: grid; gap: 3px; margin-top: 6px; }
 /* 「按住遥控器语音键 = …」行上方还有别的块（Vokie 提示 + 打开/重新检测按钮）时
    留出组间距，不要贴着上面（2026-10-03 用户反馈图 1 间距过小）。 */
 .tool-panel > .chord-line:not(:first-child) { margin-top: 10px; }
