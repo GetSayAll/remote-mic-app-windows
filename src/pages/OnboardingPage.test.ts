@@ -1343,9 +1343,10 @@ describe("Onboarding input tool step", () => {
       keys: ["right_alt"],
     });
     expect(wrapper.text()).toContain("按一下遥控器语音键 = 两次右 Alt 点按");
-    expect(wrapper.text()).toContain("Typeless 是按一下开始、再按一下结束");
+    expect(wrapper.text()).not.toContain("Typeless 是按一下开始");
     expect(wrapper.text()).toContain("麦克风选 CABLE Output");
     expect(wrapper.text()).toContain("Typeless 正在运行，这一项可以继续了");
+    expect(wrapper.findAll("button").some((button) => button.text() === "重新检测")).toBe(false);
     expect(sideRow(wrapper, "Typeless 已运行")?.attributes("data-state")).toBe("ok");
     expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
       "true",

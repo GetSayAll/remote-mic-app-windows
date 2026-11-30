@@ -266,11 +266,6 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
       </template>
       <template v-if="typeless && typeless.running">
         <p class="onboarding-ok">{{ t("Typeless 正在运行，这一项可以继续了。") }}</p>
-        <div class="onboarding-chips">
-          <button class="onboarding-chip" type="button" @click="$emit('refreshTypeless')">
-            {{ t("重新检测") }}
-          </button>
-        </div>
       </template>
       <template v-else-if="typeless && typeless.installed">
         <p>{{ t("Typeless 已安装但没有运行：打开它，启动后会自动检测。") }}</p>
@@ -299,7 +294,6 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
           </button>
         </div>
       </template>
-      <p>{{ t("Typeless 是按一下开始、再按一下结束；无线麦会替你按两次右 Alt。") }}</p>
       <p class="onboarding-muted">
         {{ t("在 Typeless 设置里把“语音输入”改为右 Alt，麦克风选 CABLE Output，并保持 Typeless 在后台运行。") }}
       </p>
