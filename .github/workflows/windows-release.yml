@@ -155,3 +155,4 @@ jobs:
             throw "gh release create 失败（exit $LASTEXITCODE；若 Release 已存在请人工核对后处理，本流程不做任何删除/覆盖）"
           }
           Write-Host "Draft Release $tag 已创建并挂载资产，等待人工核对与 Publish"
+          Write-Host "Publish 后请到官网私有仓库运行 Sync Windows update feeds（expected_tag=$tag, mode=sync），再核对 download.sayall.app/windows/channels/* 与安装包 CDN URL"

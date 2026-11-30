@@ -56,6 +56,7 @@ if ([string]::IsNullOrWhiteSpace($signature)) {
 
 $assetName = "SayAll-Windows-$version-x64-setup.exe"
 $signatureAssetName = "$assetName.sig"
+# Release 资产保留 GitHub 直链；官网 CDN 清单生成时会把 URL 改写为 download.sayall.app。
 $downloadUrl = "https://github.com/$Repository/releases/download/$Tag/$assetName"
 $pubDate = ([DateTimeOffset]::UtcNow).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
 

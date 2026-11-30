@@ -5,7 +5,9 @@
 与 `Resources/en.lproj/ReleaseHistory.md`（提交 `b233a88cc4457b00413dda6b37ec8b4af12c5121` 起延续）。
 
 迁移范围仅限「版本记录的写作与维护规范」，不含 Swift/SwiftPM、Sparkle、appcast、
-公证或 CDN 等 macOS 专属发布机制；这些由本仓库 `RELEASING.md` 的 Windows 流程替代。
+公证等 macOS 专属发布机制；这些由本仓库 `RELEASING.md` 的 Windows 流程替代。Windows
+更新与安装包也使用 Cloudflare CDN 固定通道，但清单格式与发布步骤与 macOS 不同，以
+`RELEASING.md` 为准。
 
 ## 一、载体与结构
 
@@ -72,7 +74,7 @@ macOS 端规范允许在条目内用一句自然语言说明未完成验证的�
 | --- | --- | --- |
 | 载体 | `Resources/{zh-Hans,en}.lproj/ReleaseHistory.md` 双语 | 本文件为规范；正文载体见下节说明 |
 | 本地化 | 中英各一份，逐条对应 | 当前仅有中文，未做英文本地化 |
-| 发布机制 | Sparkle appcast + 公证 + CDN | NSIS + updater minisign（见 `RELEASING.md`） |
+| 发布机制 | Sparkle appcast + 公证 + CDN | NSIS + updater minisign + Cloudflare CDN（见 `RELEASING.md`） |
 | 验证小节 | 不单列 | Preview 正文单列「验证」小节 |
 
 > 载体说明：macOS 端的版本记录随 App 一起分发，因此放在 `Resources/`。

@@ -47,6 +47,12 @@ Typeless 是唯一不按「按住说话」工作的内置工具：它只接受�
 
 BLE 连接、特征订阅、能力确认、流式接收、PCM 解码、WASAPI 入队/播放/排空和断连恢复必须分别可观测。端点与应用会话静音自愈只作用于用户明确选择的 CABLE 端点和当前进程会话，不修改系统默认设备或其他应用。
 
+## 应用内更新
+
+- 稳定通道固定为 `https://download.sayall.app/windows/channels/stable/latest.json`，配置中保留 GitHub `releases/latest` 作为第二端点；预览开关表示“包含预览版”，固定读取 `https://download.sayall.app/windows/channels/preview/latest.json`，失败时才回退 GitHub Atom feed + 固定 tag 清单。
+- 两份清单由官网私有仓库的 `sayall-download` Worker 在构建时从公开 GitHub Releases 生成，安装包 URL 改写为 `https://download.sayall.app/windows/releases/<tag>/SayAll-Windows-<version>-x64-setup.exe`；清单生成校验版本、`.sig` 内容与 GitHub 资产摘要，客户端仍由 Tauri minisign 强制验签。
+- 客户端不直接请求未认证 GitHub API；CDN 清单不可用或预览 CDN 检查失败时按上述回退路径继续检查，原始错误只写诊断日志。发布后必须同步 CDN 频道，否则清单会停留在上一版。
+
 ## 验证边界
 
 `passed` 只用于实际执行并观察通过，`failed` 用于实际执行但不满足预期，`deferred` 用于当前不可用的 Windows 主机、真实硬件或第三方工具。Mac 上的构建、纯 Rust 测试、运行时仿真和交叉静态检查不能证明 Windows/RC001/RC003 真机行为。

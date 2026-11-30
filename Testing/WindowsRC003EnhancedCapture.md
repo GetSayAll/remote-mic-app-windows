@@ -64,11 +64,35 @@
   1. `[LOCK] event=single_instance_acquired` → `[LISTEN] addr=…` → **之后**才出现 `[APP-BRIDGE] event=enabled`。**`[APP-BRIDGE] enabled` 早于 `[LISTEN]` 就是旧构建**（说明助手会在端口失败前先让主程序看到"连上了"）。
   2. 助手仍失败时，应用每 15 s 观察一次累计接受数；累计被接受 ≥3 次且一次都没拿到所有权 ⇒ 落
      `rc003 feature=enhanced-capture action=capture_unavailable phase=completed terminal_result=failed reason=helper_startup_failing accepts=3 owned_usages=0 retryable=true hint=check_environment_conflict`。
-  3. 同一时刻界面出现「{名称}暂时没能启动，正在自动重试。如果一直不恢复，请把开关关掉再打开一次；还是不行就重启这台电脑。」（`CaptureHealth=inactive` + `captureUnavailable=startup_failing`，2026-10-27 二次定稿）。若出现的仍是「还没有生效…请把开关关掉再打开」，说明 `captureUnavailable` 没到界面（IPC 字段缺失或 normalize 回落 `unknown`），按缺陷处理。文案里**不得**要求用户去"找是哪个程序"——他无从定位（2026-10-27 用户反馈）；端口类占用已由助手自己换端口解决，见上一节。
+  3. 同一时刻界面出现「{名称}暂时没能启动，正在自动修复。请稍等片刻；如果一直不恢复，请把开关关掉再打开一次。」（`CaptureHealth=inactive` + `captureUnavailable=startup_failing`，2026-11-30 修订）。若出现的仍是「还没有生效…请把开关关掉再打开」，说明 `captureUnavailable` 没到界面（IPC 字段缺失或 normalize 回落 `unknown`），按缺陷处理。文案里**不得**要求用户去"找是哪个程序"——他无从定位（2026-10-27 用户反馈）；端口类占用已由助手自己换端口解决，见上一节。2026-11-30 起助手在找不到 RC003 宿主时会自动重启这支遥控器的 BLE 父设备节点，成功后无需用户操作；文案不再把重启电脑当默认方案。
   4. 原因消除、agent 真的接管后：`action=capture_unavailable phase=cleared terminal_result=passed reason=ownership_acquired`，提示消失、状态回 `active`。
 - 反例（不允许发生）：`accepts` 已 ≥3、`owned_usages=0`，而界面仍无提示——那说明 `inactive` 又被 `starting` 覆盖了（`capture_health_with_startup_failure` 的边界被改坏）。
 - 阴性对照（不允许误报）：正常慢启动（agent 注入需要 8 s）期间不得出现 `helper_startup_failing`；一旦接管，计数必须清零。
 - **真机 `deferred`**：需要一台"助手必然启动失败"的机器（如 Docker/WSL2 保留 47831），验证上述 1–4 全链路；本机（47831 被自身助手正常持有）只能验证阳性路径。
+
+## 2026-11-30 增量：BLE 父节点自动恢复（覆盖升级 / HID 服务缺失）
+
+- 背景：覆盖升级清理结束旧 `WUDFHost` 后，`pnputil /remove-device` + `/scan-devices`
+  的退出码为 0，但 Windows 可能没有重建 RC003 的 HID-over-GATT 服务；此时
+  `[REG] ... rc003_instances=0`，开关重开/重启应用都无效。
+- 修复后的判据：
+  1. 助手在 `--follow-app`、提权、目标地址已知、主程序桥接进程存活且 60 秒冷却已过时，
+     才对这支遥控器的 BLE **父**节点执行一次 `pnputil /restart-device`；不删除配对、
+     不改系统默认设备、不碰其它蓝牙设备。
+  2. 命令退出码只记为 `command_exit`；真正的成功判据是随后 `enum_hosts()` 能看到
+     目标 RC003 宿主（`[DEVICE] ... result=host_found`），或升级清理路径直接进入
+     `[REG] rc003_instances=1`。
+  3. 失败时保持原退出码 11，由应用按既有节奏重试；冷却避免 5 秒重试反复打断 BLE 链路。
+- 自动化：助手 97 passed；前端 `capture-switch` / `ButtonsPage` / `ConnectionPage`
+  211 passed / 10 skipped。
+- 真机（2026-11-30）：
+  - 人工模拟覆盖升级清理（写入 `rc003-upgrade-cleanup` 后启动新 helper）：
+    `[CLEANUP] host_release=released` → `[DEVICE] ... host_found elapsed_ms≈1100`
+    → `[HELLO] auth=true` → `ownership_resumed`；未重启电脑。
+  - 移除 HID 服务节点后等 helper 冷却重试：第一次 `restart-device` 返回 0 但设备未立即
+    重建；冷却后自动重试成功（`host_found elapsed_ms=632`）。说明不能只看退出码。
+- 边界：若目标地址未知、主程序桥接进程不存活或未提权，不尝试设备重启；退回原有
+  重试/提示路径，不把重启电脑当默认方案。
 
 ## 2026-09-27 全按键动态目标增量验收
 
