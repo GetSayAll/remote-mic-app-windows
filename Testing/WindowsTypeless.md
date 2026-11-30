@@ -1,7 +1,7 @@
-# Typeless 点按触发验收（Windows / RC001 / RC003）
+# Typeless 点按触发验收（Windows / RC001 / RC003 / 手机遥控）
 
-- 关联：`TODO.md`「支持 Typeless」、`crates/sayall-windows/src/typeless_tap.rs`
-- 状态：自动化已覆盖；本机 Typeless **v2.13.0** 已安装，用户已把“语音输入”改为 **Right Alt**；2026-11-29 本地测试包已生成（未安装，`artifacts/local-test/2026-11-29-voice-tool-priority/无线麦 SayAll_1.9.12_x64-setup.exe`，`source_commit=7e1e232`，SHA-256 `b146e3cad1bc5ebab6054295b17cc0cf87074b8c151cc90b8b0cfc69b604dc02`，本机测试密钥**不可发布**）；完整无线麦 → CABLE Output → RC001/RC003 真机矩阵 **deferred**
+- 关联：`TODO.md`「支持 Typeless」、`crates/sayall-windows/src/typeless_tap.rs`、`crates/sayall-windows/src/phone_voice.rs`
+- 状态：自动化已覆盖；本机 Typeless **v2.13.0** 已安装，用户已把“语音输入”改为 **Right Alt**；2026-11-29 本地测试包已生成（未安装，`artifacts/local-test/2026-11-29-voice-tool-priority/无线麦 SayAll_1.9.12_x64-setup.exe`，`source_commit=7e1e232`，SHA-256 `b146e3cad1bc5ebab6054295b17cc0cf87074b8c151cc90b8b0cfc69b604dc02`，本机测试密钥**不可发布**）；完整无线麦 → CABLE Output → RC001/RC003 真机矩阵 **deferred**；2026-11-29 手机遥控路径（iOS App / 小程序）已支持两次点按，iOS 真机**deferred**；上文 `2026-11-29-voice-tool-priority` 包**不含**本次手机遥控修复，需重新出包
 - 设计边界：只使用公开 `SendInput`；不读取/修改 Typeless 私有配置、数据库、内存或协议；不依赖管理员权限、驱动或进程注入。
 
 ## 产品行为
@@ -22,6 +22,25 @@ Typeless Windows v2.13.0 的“语音输入”默认是 **Left Alt + Z**，结�
 ```
 
 快速按下又松开时，第二次点按与第一次至少间隔 250 ms，避免 Typeless 把两次点按合并。
+
+### 手机遥控（iOS App / 微信小程序）
+
+手机遥控没有“遥控器语音键”的按住时长，只有 `voiceStart` / `voiceStop`：
+
+```
+voiceStart
+  → 打开 CABLE 音频会话
+  → 立即注入第一次 Right Alt 点按（按住 120 ms 再抬起）
+  → 启动成功后手机才继续送音频；TCP 顺序保证已经到达的音频不会丢
+voiceStop
+  → 先排空 CABLE（避免尾音被截断）
+  → 再注入第二次 Right Alt 点按
+断连 / 中断
+  → 立即掐断音频，并补第二次点按，避免 Typeless 留在录音状态
+```
+
+手机路径没有遥控器的 F5 帧，也没有报告层合成；两次点按都走公开 `SendInput`。
+用户仍需在 Typeless 设置里把“语音输入”改为 **Right Alt**、麦克风选 **CABLE Output**。
 
 ## 前置设置
 
@@ -57,9 +76,22 @@ Typeless Windows v2.13.0 的“语音输入”默认是 **Left Alt + Z**，结�
 
 RC001、RC003 分别记录，不能互相替代。冷态首用、连续会话、快速连按、断连和睡眠恢复属于必测矩阵。
 
+### 手机遥控用例（iOS App / 小程序，真机 deferred）
+
+| # | 场景 | 步骤 | 通过判据（可观察） |
+| --- | --- | --- | --- |
+| P1 | 首次按下启动 | 连接 iOS App，选择 Typeless，在目标输入框按下手机语音键 | Typeless 在约 120–300 ms 内开始录音；日志 `typeless_tap action=session_start source=phone` → `action=start_tap source=phone result=passed`；iOS 不再收到 `voice_output_unavailable` |
+| P2 | 首字不丢 | 按下后立即说第一个字 | 转写包含第一个字；手机在启动回报前发送的音频按序播放 |
+| P3 | 松开结束 | 说完松开手机语音键 | 先出现 `action=remote_release source=phone` → `action=drain source=phone result=passed` → `action=stop_tap source=phone result=passed`；Typeless 停止并上屏 |
+| P4 | 快速松手 | 按下后 < 250 ms 立即松开 | 两次点按至少间隔 250 ms；Typeless 不会把两次点按合并成一次长按 |
+| P5 | 连接中断 | 录音中关闭 iOS App / 断开连接 / 退出无线麦 | 补第二次点按；日志 `action=abort source=phone` → `action=stop_tap source=phone`；Typeless 不残留录音 |
+| P6 | 音频设备缺失 | 删除或禁用所选 CABLE 输出后按手机语音键 | 返回 `voice_output_unavailable`，**不**发送第一次点按；日志 `audio_begin result=err source=phone` |
+
+手机用例与 RC001/RC003 分开记录；同一台电脑上两者不能互相替代。
+
 ## 自动化基线
 
-- `cargo test -p sayall-windows --lib`：700 passed / 25 ignored（含 `typeless_process` 安装检测、点按状态机、报告层关闭与手机遥控 fail-fast）。
+- `cargo test -p sayall-windows --lib`：707 passed / 25 ignored（含 `typeless_process` 安装检测、点按状态机、报告层关闭、手机遥控点按、未启动会话不补点按与冲突工具退出扫描）。
 - `cargo test -p sayall-windows-app --lib`：237 passed / 2 ignored（IPC 命令接线可编译）。
 - `pnpm test`：803 passed / 10 skipped（连接页 / 向导的 Typeless 安装、启动、冲突与重新检测）。
 - `pnpm build`：`vue-tsc --noEmit` + `vite build`。
@@ -75,7 +107,7 @@ RC001、RC003 分别记录，不能互相替代。冷态首用、连续会话、
 - **启动入口**：依次尝试卸载表 `DisplayIcon` 与开始菜单快捷方式；只启动，不修改 Typeless 配置，路径不写日志。
 - **自定义 Typeless 快捷键**：当前固定注入 Right Alt；如果用户在 Typeless 改成其他键，需要在后续版本支持录入。
 - **音频路由**：依赖用户在 Typeless 中选择 CABLE Output；无法通过公开 API 替用户修改 Typeless 的私有配置。
-- **手机遥控**：手机遥控路径（`phone_voice`）暂不支持 Typeless 点按，按下会明确返回「手机遥控暂不支持 Typeless 的点按触发」，不会静默开着一个持续录音的会话；后续如支持，需要补 pre-roll 与排空后再点按。
+- **手机遥控（2026-11-29 已支持，iOS 真机 deferred）**：`phone_voice` 在 `voiceStart` 时先开 CABLE 会话并立即发第一次 Right Alt 点按，`voiceStop` 时先排空再发第二次；断连/中断补第二次。手机路径不缓存 pre-roll：本机在启动回报前不读取音频消息，TCP 顺序会保留它们；音频会话开不起来时不发第一次点按。仍需真实 iPhone / 小程序验证首字、尾字、快速松手和断连。
 - **真实硬件**：RC001/RC003、冷态首用、睡眠/断连恢复均未执行。
 
 ## 2026-11-28 本机探针证据
@@ -94,15 +126,23 @@ RC001、RC003 分别记录，不能互相替代。冷态首用、连续会话、
 - **真机检测 passed**：本机 Typeless 正在运行时 `cargo test -p sayall-windows --lib typeless_process -- --ignored` 的 `detects_typeless_on_this_host` 通过；只读进程名，不含路径。
 - **真机 deferred**：Typeless 运行 + 豆包/Vokie 的实际语音键抢占，以及退出 Typeless 后提示恢复，需在安装包上复核。
 
+## 2026-11-29 手机遥控点按（用户反馈 iOS 端报错）
+
+- 现场：iOS App 连接 Windows 后选择 Typeless，按手机语音键，iOS 端报错；现象与此前豆包缺少增强组件时相同。
+- 根因：`phone_voice::press` 对 `VoiceInputTool::Typeless` 显式 fail-fast（`reason=typeless_tap_unsupported`）。手机路径当时没有两次点按的收尾，产品选择明确失败而不是留下持续录音。iOS 把任何启动失败都映射为 `voice_output_unavailable`，所以手机只看到通用错误。
+- 修复：`phone_voice` 新增 Typeless 分支——先开音频会话，再发第一次 Right Alt 点按；`voiceStop` 先 `finish_session` 排空，再发第二次点按；断连/中断走 `TypelessTap::abort()` 并补第二次点按。`TypelessTap` 新增 `begin_immediate` 供手机路径立即启动；不需要 pre-roll，因为本机在启动回报前不读取音频消息，TCP 顺序会保留它们。
+- 自动化：`cargo test -p sayall-windows --lib` **707 passed / 25 ignored**；新增 `typeless_tap::tests::phone_style_start_is_immediate_and_stops_after_drain`、`phone_voice::tests::typeless_phone_session_holds_until_stop_tap`、`phone_voice::tests::phone_typeless_start_injects_one_start_tap`、`phone_voice::tests::phone_typeless_start_failure_propagates`、`phone_voice::tests::phone_typeless_finish_drains_before_stop_tap_and_survives_drain_failure`、`phone_voice::tests::release_of_unstarted_typeless_session_does_not_inject`。
+- **真机 deferred**：真实 iPhone / 小程序按 P1–P6 验证；必须同时满足 Typeless 语音输入 = Right Alt、麦克风 = CABLE Output、无线麦「语音设备」= 对应 CABLE 播放端。
+
 ## 取证模板
 
 ```
 日期：
-机型：RC001 / RC003
+机型：RC001 / RC003 / 手机遥控
 构建：<安装包名 + SHA-256>
 Typeless 版本：
 Typeless 语音输入快捷键：Right Alt / 其他
-结果：T1..T13 passed / failed / deferred
-日志片段：typeless_tap session_start / start_tap / enqueue_preroll / drain / stop_tap
+结果：T1..T18 / P1..P6 passed / failed / deferred
+日志片段：typeless_tap session_start / start_tap / enqueue_preroll / drain / stop_tap（手机路径带 source=phone）
 备注：
 ```

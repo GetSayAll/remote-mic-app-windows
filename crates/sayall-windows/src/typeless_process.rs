@@ -127,6 +127,20 @@ pub fn launch() -> Result<(), String> {
     Err("打开应用仅在 Windows 上可用".to_owned())
 }
 
+/// 退出 Typeless（连接页冲突卡「退出 Typeless」按钮）。
+///
+/// 只结束精确匹配的 `Typeless.exe` 进程；不读路径、不读配置、不请求提权。
+/// Electron 的渲染/GPU 子进程在 Windows 上通常也叫 `Typeless.exe`，会一起结束。
+#[cfg(windows)]
+pub fn quit() -> Result<crate::vokie::QuitProcessesResult, String> {
+    crate::vokie::terminate_processes_matching(matches_typeless_process)
+}
+
+#[cfg(not(windows))]
+pub fn quit() -> Result<crate::vokie::QuitProcessesResult, String> {
+    Err("退出应用仅在 Windows 上可用".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

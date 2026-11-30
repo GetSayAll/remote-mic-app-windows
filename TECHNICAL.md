@@ -26,7 +26,9 @@
 
 语音键只有按下开始、释放结束的实时生命周期；快捷键注入只叠加在 ATVV 会话上，断连、睡眠、取消和退出必须统一释放。普通按键映射可使用 Raw Input 与公开 SendInput；不能读取第三方 App 私有配置、数据库、内存或协议，也不能以进程注入作为稳定路径。
 
-Typeless 是唯一不按「按住说话」工作的内置工具：它只接受「按一下开始、再按一下结束」。Typeless 与豆包、Vokie 共用 Right Alt，因此连接页/向导通过只读进程名检测 `Typeless.exe`：运行中时选豆包或 Vokie 会提示/阻断，直到退出 Typeless。选中 Typeless 时，`sayall-windows::typeless_tap` 把遥控器语音键的生命周期翻译成**两次 Right Alt 点按**（用户需先把 Typeless“语音输入”改为 Right Alt；先缓冲 pre-roll，松开后先排空 CABLE 再发第二次点按；失败、断连、睡眠和退出都要补关闭），同时关闭 RC003 报告层单键合成（无法表达两次点按）。实现与验收边界见 [Testing/WindowsTypeless.md](Testing/WindowsTypeless.md)。
+Typeless 是唯一不按「按住说话」工作的内置工具：它只接受「按一下开始、再按一下结束」。Typeless 与豆包、Vokie 共用 Right Alt，因此连接页/向导通过只读进程名检测 `Typeless.exe`：运行中时选豆包或 Vokie 会提示/阻断，直到退出 Typeless。选中 Typeless 时，`sayall-windows::typeless_tap` 把遥控器语音键的生命周期翻译成**两次 Right Alt 点按**（用户需先把 Typeless“语音输入”改为 Right Alt；先缓冲 pre-roll，松开后先排空 CABLE 再发第二次点按；失败、断连、睡眠和退出都要补关闭），同时关闭 RC003 报告层单键合成（无法表达两次点按）。手机遥控（iOS App / 小程序）在 `sayall-windows::phone_voice` 复用同一状态机：`voiceStart` 立即发第一次点按，`voiceStop` 先排空再发第二次；手机路径不缓存 pre-roll，因为本机在启动回报前不读取音频消息，TCP 顺序会保留它们。实现与验收边界见 [Testing/WindowsTypeless.md](Testing/WindowsTypeless.md)。
+
+连接页冲突卡的「退出 Vokie / 退出 Typeless」是显式用户动作：只按精确进程名结束同用户进程（`Vokie.exe` / `Typeless.exe`），不请求提权、不读进程路径、窗口内容或第三方配置；`OpenProcess` 被拒绝时返回 `access_denied`，由界面提示手动退出；退出后自动重新检测。实现见 `sayall-windows::vokie::terminate_processes_matching` 与 `Testing/WindowsVoiceToolQuit.md`。
 
 “全按键支持”开启时，独立 Helper 只接管当前已配置映射的 13 个普通按键，并通过带代次的 ACK/心跳把逐键所有权交给主程序；主程序只有在所有权有效时才停用该键的旧全局键盘门控。关闭、失联、超时或映射移除必须先撤销所有权并恢复旧 Raw Input/门控逻辑。语音键不参与；返回/音量±在功能关闭时维持既有不可用边界，其它按键必须继续可用。
 
