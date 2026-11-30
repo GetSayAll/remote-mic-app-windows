@@ -21,11 +21,14 @@ pub const MAX_RECORDS_TOTAL: usize = 10_000;
 /// 全部应用视图的最近窗口：7 天。
 pub const RECENT_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
-/// 语音来源。当前 Windows 只有实体遥控器；保留 `unknown` 便于旧数据/未来来源。
+/// 语音来源。实体遥控器与手机遥控共用本机转写链路，但来源必须可区分；
+/// 保留 `unknown` 便于旧数据/未来来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptSource {
     BluetoothRemote,
+    /// iOS App 或微信小程序经手机遥控通道送来的语音。
+    PhoneRemote,
     Unknown,
 }
 
@@ -39,6 +42,7 @@ impl TranscriptSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::BluetoothRemote => "bluetooth_remote",
+            Self::PhoneRemote => "phone_remote",
             Self::Unknown => "unknown",
         }
     }
@@ -539,6 +543,16 @@ mod tests {
             original_transcript: text.to_owned(),
             capture_method_version: CAPTURE_METHOD_VERSION,
         }
+    }
+
+    #[test]
+    fn transcript_sources_have_stable_wire_names() {
+        assert_eq!(
+            TranscriptSource::BluetoothRemote.as_str(),
+            "bluetooth_remote"
+        );
+        assert_eq!(TranscriptSource::PhoneRemote.as_str(), "phone_remote");
+        assert_eq!(TranscriptSource::Unknown.as_str(), "unknown");
     }
 
     #[test]

@@ -976,6 +976,17 @@ export async function getRuntimeSnapshot(): Promise<RuntimeSnapshot> {
   return invoke<RuntimeSnapshot>("get_runtime_snapshot");
 }
 
+/**
+ * 只读手机遥控快照。连接页在「正在等待手机 / 等待确认」时用它做快速刷新，
+ * 不需要等全局运行时快照（后者还要读 BLE、音频与统计）。
+ */
+export async function getPhoneRemoteSnapshot(): Promise<PhoneRemoteSnapshot> {
+  if (!isTauriRuntime()) {
+    return browserPhoneRemoteSnapshot();
+  }
+  return invoke<PhoneRemoteSnapshot>("get_phone_remote_snapshot");
+}
+
 function browserPhoneRemoteSnapshot(): PhoneRemoteSnapshot {
   return JSON.parse(JSON.stringify(browserSnapshot.phoneRemote!)) as PhoneRemoteSnapshot;
 }

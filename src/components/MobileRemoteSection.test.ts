@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   approvePhoneRemote: vi.fn(),
   denyPhoneRemote: vi.fn(),
   clearPhoneRemoteTrustedDevices: vi.fn(),
+  getPhoneRemoteSnapshot: vi.fn(),
   startPhoneRemoteWeb: vi.fn(),
   stopPhoneRemoteWeb: vi.fn(),
   openIOSAppStore: vi.fn(),
@@ -51,6 +52,7 @@ describe("MobileRemoteSection", () => {
   beforeEach(() => {
     effectiveLanguage.value = "zh-Hans";
     vi.clearAllMocks();
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(snapshot());
   });
 
   it("renders nothing when the private runtime is unavailable", () => {
@@ -106,16 +108,16 @@ describe("MobileRemoteSection", () => {
   });
 
   it("shows the iOS QR only after connecting and hides it after cancelling", async () => {
-    mocks.startPhoneRemoteIos.mockResolvedValue(
-      snapshot({
-        ios: {
-          state: "waiting",
-          expiresAt: 1_900_000_000,
-          deviceName: null,
-          qrCode: "data:image/png;base64,AAAA",
-        },
-      }),
-    );
+    const waiting = snapshot({
+      ios: {
+        state: "waiting",
+        expiresAt: 1_900_000_000,
+        deviceName: null,
+        qrCode: "data:image/png;base64,AAAA",
+      },
+    });
+    mocks.startPhoneRemoteIos.mockResolvedValue(waiting);
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(waiting);
     mocks.stopPhoneRemoteIos.mockResolvedValue(snapshot());
     const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
 
@@ -133,6 +135,44 @@ describe("MobileRemoteSection", () => {
     expect(mocks.stopPhoneRemoteIos).toHaveBeenCalledOnce();
     expect(wrapper.find(".mobile-qr-panel").exists()).toBe(false);
     expect(wrapper.text()).toContain("尚未开启");
+  });
+
+  it("refreshes the waiting status without waiting for the one-second runtime poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const waiting = snapshot({
+        ios: {
+          state: "waiting",
+          expiresAt: 1_900_000_000,
+          deviceName: null,
+          qrCode: "data:image/png;base64,AAAA",
+        },
+      });
+      mocks.startPhoneRemoteIos.mockResolvedValue(waiting);
+      mocks.getPhoneRemoteSnapshot.mockResolvedValue(
+        snapshot({
+          ios: {
+            state: "connected",
+            expiresAt: null,
+            deviceName: "Andy 的 iPhone",
+            qrCode: null,
+          },
+        }),
+      );
+      const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+      await wrapper.findAll(".mobile-action")[0].trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain("正在等待手机");
+
+      await vi.advanceTimersByTimeAsync(260);
+      await flushPromises();
+
+      expect(mocks.getPhoneRemoteSnapshot).toHaveBeenCalled();
+      expect(wrapper.text()).toContain("已连接");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the mini-program row as unavailable but visible", async () => {
@@ -238,6 +278,17 @@ describe("MobileRemoteSection", () => {
           deviceName: approval.deviceName,
           qrCode: null,
         },
+      }),
+    );
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(
+      snapshot({
+        ios: {
+          state: "waiting_for_approval",
+          expiresAt: null,
+          deviceName: approval.deviceName,
+          qrCode: null,
+        },
+        approval,
       }),
     );
     const wrapper = mount(MobileRemoteSection, {

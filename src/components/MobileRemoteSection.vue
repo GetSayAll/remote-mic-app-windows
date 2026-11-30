@@ -9,6 +9,7 @@ import {
   approvePhoneRemote,
   clearPhoneRemoteTrustedDevices,
   denyPhoneRemote,
+  getPhoneRemoteSnapshot,
   iosAppStoreUrl,
   openIOSAppStore,
   startPhoneRemoteIos,
@@ -86,6 +87,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (clock) clearInterval(clock);
   clearStartingTimer();
+  stopFastPoll();
 });
 
 const visible = computed(() => local.value?.availability === "available");
@@ -252,8 +254,54 @@ const showIosQr = computed(
     (ios.value.state === "waiting" || ios.value.state === "waiting_for_approval") &&
     Boolean(ios.value.qrCode),
 );
+const waitingForPhone = computed(
+  () => ios.value.state === "waiting" || ios.value.state === "waiting_for_approval",
+);
+
+/**
+ * 等待手机时用 250 ms 的专用快照刷新状态字：全局运行时快照每秒一次，
+ * 还要读 BLE、音频端点与统计，「等待手机 → 已连接」会被压到下一次轮询。
+ * 只读手机通道，进入已连接或空闲后立即停止，不改变全局轮询频率。
+ */
+let fastPollTimer: number | undefined;
+let fastPollInFlight = false;
+let snapshotRevision = 0;
+
+function stopFastPoll(): void {
+  if (fastPollTimer !== undefined) {
+    window.clearInterval(fastPollTimer);
+    fastPollTimer = undefined;
+  }
+}
+
+function syncFastPoll(): void {
+  const shouldPoll = visible.value && !gated.value && waitingForPhone.value;
+  if (!shouldPoll) {
+    stopFastPoll();
+    return;
+  }
+  if (fastPollTimer !== undefined) return;
+  fastPollTimer = window.setInterval(() => {
+    if (fastPollInFlight || busy.value) return;
+    fastPollInFlight = true;
+    const revision = snapshotRevision;
+    void getPhoneRemoteSnapshot()
+      .then((snapshot) => {
+        if (revision === snapshotRevision && !busy.value) {
+          local.value = snapshot;
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        fastPollInFlight = false;
+      });
+  }, 250);
+}
+
+watch([visible, gated, waitingForPhone], syncFastPoll, { immediate: true });
 
 function applySnapshot(snapshot: PhoneRemoteSnapshot): void {
+  snapshotRevision += 1;
   local.value = snapshot;
   actionError.value = "";
 }

@@ -141,16 +141,26 @@ impl Default for CaptureTimings {
 type Sink = Arc<dyn Fn(CapturedTranscript) + Send + Sync>;
 
 enum Command {
-    Begin { started_at_ms: i64 },
-    Bind { session_id: String },
-    Finish { ended_at_ms: i64 },
-    Cancel { reason: &'static str },
+    Begin {
+        started_at_ms: i64,
+        source: TranscriptSource,
+    },
+    Bind {
+        session_id: String,
+    },
+    Finish {
+        ended_at_ms: i64,
+    },
+    Cancel {
+        reason: &'static str,
+    },
     Shutdown,
 }
 
 struct Pending {
     generation: u64,
     started_at_ms: i64,
+    source: TranscriptSource,
     baseline: Option<CaptureSnapshot>,
     session_id: Option<String>,
     ended_at_ms: Option<i64>,
@@ -162,6 +172,7 @@ struct Active {
     generation: u64,
     session_id: String,
     started_at_ms: i64,
+    source: TranscriptSource,
     ended_at_ms: Option<i64>,
     baseline: CaptureSnapshot,
     accepted_text: Option<String>,
@@ -270,7 +281,16 @@ impl TranscriptCaptureRuntime {
 
     /// 语音键按下（`MicrophoneOpenRequested`）：先抢在注入前取基线。
     pub fn begin_pending(&self, started_at_ms: i64) {
-        let _ = self.sender.send(Command::Begin { started_at_ms });
+        self.begin_pending_with_source(started_at_ms, TranscriptSource::BluetoothRemote);
+    }
+
+    /// 与 [`Self::begin_pending`] 相同，但记录语音来源。手机遥控与实体遥控器共用
+    /// 本捕获状态机，来源只影响落盘记录的 `source`，不影响捕获口径。
+    pub fn begin_pending_with_source(&self, started_at_ms: i64, source: TranscriptSource) {
+        let _ = self.sender.send(Command::Begin {
+            started_at_ms,
+            source,
+        });
     }
 
     /// `StreamStarted`：把 BLE 会话号绑定到当前 pending。
@@ -327,7 +347,10 @@ fn run_worker(
                 cancel_state(&mut pending, &mut active, "shutdown");
                 return;
             }
-            Ok(Command::Begin { started_at_ms }) => {
+            Ok(Command::Begin {
+                started_at_ms,
+                source,
+            }) => {
                 settle_before_next_begin(&mut active, &sink);
                 pending = None;
                 if !enabled.load(Ordering::SeqCst) {
@@ -338,6 +361,7 @@ fn run_worker(
                 let mut next = Pending {
                     generation,
                     started_at_ms,
+                    source,
                     baseline: None,
                     session_id: None,
                     ended_at_ms: None,
@@ -611,6 +635,7 @@ fn activate(pending: &mut Option<Pending>, active: &mut Option<Active>, timings:
         generation: next.generation,
         session_id,
         started_at_ms: next.started_at_ms,
+        source: next.source,
         ended_at_ms: next.ended_at_ms,
         baseline,
         accepted_text: None,
@@ -682,7 +707,7 @@ fn settle_active(
         utc_offset_minutes,
         application_key: application_key.clone(),
         application_name: session.baseline.application_name,
-        source: TranscriptSource::BluetoothRemote,
+        source: session.source,
         text: text.clone(),
         icon_png: session.baseline.icon_png,
     };
@@ -738,7 +763,7 @@ fn selection_stats(selection: &Option<String>) -> (bool, usize) {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
@@ -904,6 +929,18 @@ mod tests {
         assert_eq!(captured.text, "晚上七点。");
         assert_eq!(captured.session_id, "session-1");
         assert_eq!(captured.application_name, "Chrome");
+        assert_eq!(captured.source, TranscriptSource::BluetoothRemote);
+    }
+
+    #[test]
+    fn keeps_the_phone_remote_source_for_phone_voice_sessions() {
+        let (runtime, _state, receiver) = fake_runtime("", "手机说的");
+        runtime.begin_pending_with_source(1_000, TranscriptSource::PhoneRemote);
+        runtime.bind_session("session-phone".to_owned());
+        runtime.finish_session(2_000);
+        let captured = wait_for_capture(&receiver).expect("capture");
+        assert_eq!(captured.text, "手机说的");
+        assert_eq!(captured.source, TranscriptSource::PhoneRemote);
     }
 
     #[test]

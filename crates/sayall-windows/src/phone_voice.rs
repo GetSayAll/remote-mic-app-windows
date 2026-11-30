@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sayall_core::settings::VoiceInputTool;
+use sayall_core::transcripts::TranscriptSource;
 
 use crate::audio::AudioRuntime;
 use crate::ble::gatt_note;
@@ -38,6 +39,7 @@ use crate::ime;
 use crate::ime::tool_label;
 use crate::send_input::KeyChord;
 use crate::send_input_windows::SendInputRuntime;
+use crate::transcript_capture::{self, TranscriptCaptureRuntime};
 use crate::typeless_tap::{
     TypelessTap, TypelessTapStage, TypelessTapStep, TYPELESS_MIN_TAP_GAP, TYPELESS_TAP_HOLD,
 };
@@ -88,6 +90,23 @@ impl PhoneVoiceSession {
     /// 这一段语音的编号（日志与音频代次共用）。
     pub fn session_id(&self) -> u64 {
         self.session_id
+    }
+}
+
+/// 手机语音在「回眸」里的捕获会话。
+///
+/// 与 [`PhoneVoiceSession`] 分开：语音会话管按键与音频输出，本结构只在用户开启
+/// 「记录回眸」时存在，负责在注入前取基线、结束后结算文字，并按需保存原始录音。
+#[derive(Debug)]
+pub struct PhoneTranscriptSession {
+    runtime: Arc<TranscriptCaptureRuntime>,
+    session_id: String,
+    started_at_ms: i64,
+}
+
+impl PhoneTranscriptSession {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
     }
 }
 
@@ -509,11 +528,12 @@ pub fn interrupt(
 
 /// 平台层交给手机遥控的一组句柄。
 ///
-/// 五个都是 `WindowsPlatform` 已经持有的同一份实例——不是拷贝。快捷键与输入工具
+/// 这些句柄都是 `WindowsPlatform` 已经持有的同一份实例——不是拷贝。快捷键与输入工具
 /// 特意共享 `Mutex` 句柄：用户中途改设置，下一次按下就取到新值，不需要重连手机
 /// （此前这里存的是构造时的快照，导致切换输入工具后手机仍按旧工具注入）。
 ///
 /// `virtual_hid` 由可选 Helper 提供；未安装时为 `None`，豆包路径会明确失败。
+/// `transcript` 与实体遥控器共用回眸捕获运行时：手机语音也必须出现在回眸里。
 #[derive(Clone)]
 pub struct PhoneVoiceAccess {
     pub send_input: Arc<SendInputRuntime>,
@@ -521,6 +541,7 @@ pub struct PhoneVoiceAccess {
     pub hotkey: Arc<Mutex<Option<KeyChord>>>,
     pub tool: Arc<Mutex<Option<VoiceInputTool>>>,
     pub virtual_hid: Option<Arc<dyn VirtualHidTrigger>>,
+    pub transcript: Option<Arc<TranscriptCaptureRuntime>>,
 }
 
 impl PhoneVoiceAccess {
@@ -532,6 +553,52 @@ impl PhoneVoiceAccess {
     /// 按下那一刻的输入工具。
     pub fn tool_now(&self) -> Option<VoiceInputTool> {
         *lock(&self.tool)
+    }
+
+    /// 在注入语音键**之前**取基线；回眸关闭或没有捕获运行时时返回 `None`。
+    pub fn begin_transcript(&self) -> Option<PhoneTranscriptSession> {
+        let runtime = self.transcript.as_ref()?;
+        if !runtime.is_enabled() {
+            return None;
+        }
+        let started_at_ms = transcript_capture::now_ms();
+        runtime.begin_pending_with_source(started_at_ms, TranscriptSource::PhoneRemote);
+        Some(PhoneTranscriptSession {
+            runtime: Arc::clone(runtime),
+            session_id: transcript_capture::new_session_id(),
+            started_at_ms,
+        })
+    }
+
+    /// 注入成功后绑定会话号，并按需开始保存原始录音。
+    pub fn bind_transcript(&self, session: &PhoneTranscriptSession) {
+        session.runtime.bind_session(session.session_id.clone());
+        if !session.runtime.is_audio_recording_enabled() {
+            return;
+        }
+        #[cfg(windows)]
+        let application = crate::transcript_capture_windows::foreground_application_identity();
+        #[cfg(not(windows))]
+        let application = None;
+        session.runtime.start_audio_recording(
+            &session.session_id,
+            session.started_at_ms,
+            application,
+        );
+    }
+
+    /// 手机音频只在这个会话持有语音输出时进入原始录音；文字捕获不依赖它。
+    pub fn append_transcript_audio(&self, samples: &[i16]) {
+        if let Some(runtime) = self.transcript.as_ref() {
+            runtime.append_audio(samples);
+        }
+    }
+
+    /// 手机松手：文字进入稳定窗口，原始录音收尾。
+    pub fn finish_transcript(&self, session: &PhoneTranscriptSession) {
+        let ended_at_ms = transcript_capture::now_ms();
+        session.runtime.finish_session(ended_at_ms);
+        session.runtime.finish_audio(ended_at_ms);
     }
 }
 
@@ -548,6 +615,7 @@ impl std::fmt::Debug for PhoneVoiceAccess {
             .field("hotkey_configured", &self.hotkey_now().is_some())
             .field("tool_configured", &self.tool_now().is_some())
             .field("virtual_hid_available", &self.virtual_hid.is_some())
+            .field("transcript_available", &self.transcript.is_some())
             .finish()
     }
 }
@@ -556,7 +624,13 @@ impl std::fmt::Debug for PhoneVoiceAccess {
 mod tests {
     use super::*;
     use crate::send_input::KeyCode;
+    use crate::transcript_capture::{
+        CaptureSnapshot, CaptureText, CaptureTimings, CapturedTranscript, SnapshotError,
+        SnapshotProvider,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{channel, Receiver};
+    use std::time::Duration;
 
     #[derive(Debug, Default)]
     struct FakeVirtualHid {
@@ -576,6 +650,58 @@ mod tests {
         }
     }
 
+    struct TranscriptProvider {
+        baseline: String,
+        current: String,
+    }
+
+    impl SnapshotProvider for TranscriptProvider {
+        fn snapshot(&self) -> Result<CaptureSnapshot, SnapshotError> {
+            Ok(CaptureSnapshot {
+                focus_id: "pid:edit:ta".to_owned(),
+                application_key: "chrome-123".to_owned(),
+                application_name: "Chrome".to_owned(),
+                text: self.baseline.clone(),
+                selection_text: None,
+                icon_png: None,
+            })
+        }
+
+        fn read(&self, focus_id: &str) -> Result<CaptureText, SnapshotError> {
+            Ok(CaptureText {
+                focus_id: focus_id.to_owned(),
+                text: self.current.clone(),
+                selection_text: None,
+                safe: true,
+            })
+        }
+    }
+
+    fn transcript_runtime(
+        baseline: &str,
+        current: &str,
+    ) -> (Arc<TranscriptCaptureRuntime>, Receiver<CapturedTranscript>) {
+        let (sink, receiver) = channel();
+        let runtime = Arc::new(TranscriptCaptureRuntime::new(
+            Arc::new(TranscriptProvider {
+                baseline: baseline.to_owned(),
+                current: current.to_owned(),
+            }),
+            CaptureTimings {
+                initial_snapshot_timeout: Duration::from_millis(200),
+                poll_interval: Duration::from_millis(10),
+                stable_duration: Duration::from_millis(60),
+                total_timeout: Duration::from_millis(600),
+                uia_timeout: Duration::from_millis(100),
+            },
+        ));
+        runtime.set_sink(Arc::new(move |capture| {
+            let _ = sink.send(capture);
+        }));
+        runtime.set_enabled(true);
+        (runtime, receiver)
+    }
+
     /// 回归：手机遥控拿到的是共享句柄，不是构造时的快照。用户切换输入工具后，
     /// 下一次按下必须按新工具注入（2026-10-20 现场：切到微信输入法后手机仍按豆包注入）。
     #[test]
@@ -588,6 +714,7 @@ mod tests {
             hotkey: Arc::clone(&hotkey),
             tool: Arc::clone(&tool),
             virtual_hid: None,
+            transcript: None,
         };
 
         assert_eq!(access.tool_now(), Some(VoiceInputTool::Doubao));
@@ -737,6 +864,32 @@ mod tests {
         release(&send_input, &audio, &mut session);
 
         assert!(!session.is_holding());
+    }
+
+    /// 手机语音与实体遥控器共用回眸捕获，但来源必须标成手机通道。
+    #[test]
+    fn phone_voice_writes_a_phone_remote_transcript() {
+        let (transcript, captured) = transcript_runtime("", "手机语音");
+        let access = PhoneVoiceAccess {
+            send_input: Arc::new(SendInputRuntime::new()),
+            audio: Arc::new(AudioRuntime::new()),
+            hotkey: Arc::new(Mutex::new(None)),
+            tool: Arc::new(Mutex::new(Some(VoiceInputTool::Wechat))),
+            virtual_hid: None,
+            transcript: Some(transcript),
+        };
+
+        let session = access.begin_transcript().expect("回眸捕获已开启");
+        assert!(!session.session_id().is_empty());
+        access.bind_transcript(&session);
+        access.finish_transcript(&session);
+
+        let record = captured
+            .recv_timeout(Duration::from_secs(2))
+            .expect("手机语音应形成回眸记录");
+        assert_eq!(record.text, "手机语音");
+        assert_eq!(record.source, TranscriptSource::PhoneRemote);
+        assert_eq!(record.application_name, "Chrome");
     }
 
     /// 有虚拟 HID 时按下走设备层，释放必须成对。
