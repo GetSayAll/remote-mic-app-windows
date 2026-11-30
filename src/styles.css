@@ -1069,6 +1069,7 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
 .tool-card strong { display: block; font-size: 13.5px; }
 .tool-card small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.35; }
 .chord-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13.5px; }
+.chord-status { margin: 4px 0 0; }
 /* Typeless 第③步：遥控器与移动端的语音手势不同，分两行说清楚。 */
 .gesture-guide { display: grid; gap: 6px; margin-top: 10px; font-size: 13.5px; line-height: 1.5; }
 .gesture-guide p { margin: 0; }

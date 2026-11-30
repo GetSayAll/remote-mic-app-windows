@@ -647,6 +647,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(panel.text()).toContain("语音键怎么用");
     expect(panel.text()).toContain("按住遥控器语音键");
     expect(panel.text()).toContain("已自动设置");
+    expect(panel.text()).toContain("按住说话快捷键已设为 右 Alt");
     expect(panel.text()).toContain("Typeless 本身只认点按");
     expect(panel.text()).toContain("无线麦会自动转换");
     expect(panel.text()).not.toContain("小米遥控器");

@@ -614,9 +614,11 @@ async function applyVoiceHotkey(keys: string[]) {
       keys.length ? { keys: [...keys] } : null,
     );
     voiceHotkeyMessage.value = voiceHotkey.value
-      ? t("按住说话快捷键已设为 {chord}", {
-          chord: voiceHoldHotkeyLabel(voiceHotkey.value),
-        })
+      ? voiceInputTool.value === "typeless"
+        ? ""
+        : t("按住说话快捷键已设为 {chord}", {
+            chord: voiceHoldHotkeyLabel(voiceHotkey.value),
+          })
       : t("按住说话快捷键已关闭，语音键仅输出语音");
   } catch (error) {
     voiceHotkeyMessage.value = actionErrorText("set_voice_hold_hotkey", error);
@@ -2124,6 +2126,9 @@ onUnmounted(() => {
                 {{ toolChordPill("typeless").label }}
               </span>
             </div>
+            <p v-if="toolChordActive('typeless')" class="tiny muted chord-status">
+              {{ t("按住说话快捷键已设为 {chord}", { chord: t("右 Alt") }) }}
+            </p>
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
               {{ t("Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。") }}
               <div class="button-row">
