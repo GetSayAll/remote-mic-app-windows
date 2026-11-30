@@ -1,5 +1,12 @@
 # TODO
 
+## 应用更新接入 CDN（2026-11-30）
+
+- [x] Windows 更新优先走 `download.sayall.app` 固定通道：stable 为 `/windows/channels/stable/latest.json`，preview 为 `/windows/channels/preview/latest.json`；预览开关仍表示“包含预览版”，官网构建时从已发布 GitHub Release 选择候选并把安装包 URL 改写为同域 CDN。
+- [x] 客户端回退：stable 配置端点按 CDN → GitHub 顺序尝试；preview 先查 CDN，失败后再走 GitHub Atom feed + 固定 tag 清单。原始错误只写 `updater.check.*` 诊断日志。
+- [x] 自动化 `passed`：官网 `node --test` 90 项（Windows 清单生成、Worker 代理/镜像、R2 发布）；本仓 `pnpm test` 811 passed / 10 skipped、`cargo test --workspace` 全通过、`cargo test -p sayall-windows-app updater::tests` 11 passed / 1 ignored、`cargo check --workspace` 与 `cargo check -p sayall-windows-app --features runtime-simulation`。
+- [ ] `deferred`：`sayall-download` Worker 部署、`Sync Windows update feeds` 首次运行、线上 `download.sayall.app/windows/channels/*` 字节与安装包 CDN 下载、Windows 真机从旧版更新到 CDN 新版本、RC001/RC003 连接态更新退出清理、中国大陆不同运营商实测。
+
 ## 语音识别"能出字但对不上"的定位链（2026-10-27 用户报障，已定位为配置问题）
 
 - [ ] 现象：遥控器语音键正常、豆包能出字，但识别内容与实际说的出入较大；链路日志全绿
