@@ -439,7 +439,7 @@ const checkingVoiceTools = computed(
 /** Typeless 不是“按一个键”，第②步标题不要再问“按哪个键”。 */
 const voiceInputStepTitle = computed(() =>
   voiceInputTool.value === "typeless"
-    ? t("遥控器语音键怎么用")
+    ? t("语音键怎么用")
     : t("遥控器语音键替你按哪个键"),
 );
 
@@ -2222,12 +2222,19 @@ onUnmounted(() => {
                 </button>
               </div>
             </div>
-            <div class="chord-line">
-              {{ t("按一下遥控器语音键") }} <span class="muted">=</span>
-              {{ t("开始说话") }}
-              <span class="pill ok">{{ t("再按一下结束") }}</span>
+            <div class="gesture-guide">
+              <p>
+                <strong>{{ t("小米遥控器") }}</strong>
+                {{ t("按住语音键说话，松开结束。遥控器不支持点按。") }}
+              </p>
+              <p>
+                <strong>{{ t("iOS App") }}</strong>
+                {{ t("长按：按住说话，松开结束。点按：按一下开始，说完再点一下结束。") }}
+              </p>
             </div>
-            <p class="tiny muted">{{ t("不需要按住语音键。") }}</p>
+            <p class="tiny muted">
+              {{ t("Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。") }}
+            </p>
             <p v-if="typelessCheckMessage" class="tiny muted">{{ typelessCheckMessage }}</p>
           </div>
 

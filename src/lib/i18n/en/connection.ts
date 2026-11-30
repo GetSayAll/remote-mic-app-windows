@@ -13,10 +13,15 @@ export default {
   "Vokie": "Vokie",
   "按一下开始，再按一下结束": "Tap once to start, tap again to stop",
   "按一下遥控器语音键": "Tap the remote's voice button",
-  "遥控器语音键怎么用": "How to use the remote's voice button",
-  "开始说话": "Start speaking",
-  "再按一下结束": "Tap again to stop",
-  "不需要按住语音键。": "You do not need to hold the voice button.",
+  "语音键怎么用": "How to use the voice button",
+  "小米遥控器": "Xiaomi remote",
+  "按住语音键说话，松开结束。遥控器不支持点按。":
+    "Hold the voice button while speaking, then release. The remote does not support tapping.",
+  "iOS App": "iOS App",
+  "长按：按住说话，松开结束。点按：按一下开始，说完再点一下结束。":
+    "Hold: press and hold while speaking, then release. Tap: tap once to start, then tap again when you finish.",
+  "Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。":
+    "Typeless only accepts taps. With the remote, just press and hold; SayAll converts it automatically.",
   "Typeless 没有运行时不会响应；请先打开 Typeless 并保持它在后台运行。":
     "Typeless does not respond while it is not running. Open Typeless and leave it running in the background.",
   "Typeless 麦克风选 CABLE Output": "Set Typeless's microphone to CABLE Output",

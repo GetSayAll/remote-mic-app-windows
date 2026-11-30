@@ -627,7 +627,7 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("点 Typeless 卡片：只说明按一下开始、再按一下结束", async () => {
+  it("点 Typeless 卡片：区分遥控器按住与 iOS 点按/长按", async () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
@@ -641,11 +641,15 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Typeless");
     const panel = wrapper.find(".setup-col:nth-child(2)");
-    expect(panel.text()).toContain("遥控器语音键怎么用");
-    expect(panel.text()).toContain("按一下遥控器语音键");
-    expect(panel.text()).toContain("开始说话");
-    expect(panel.text()).toContain("再按一下结束");
-    expect(panel.text()).toContain("不需要按住语音键");
+    expect(panel.text()).toContain("语音键怎么用");
+    expect(panel.text()).toContain("小米遥控器");
+    expect(panel.text()).toContain("按住语音键说话，松开结束");
+    expect(panel.text()).toContain("遥控器不支持点按");
+    expect(panel.text()).toContain("iOS App");
+    expect(panel.text()).toContain("长按：按住说话，松开结束");
+    expect(panel.text()).toContain("点按：按一下开始，说完再点一下结束");
+    expect(panel.text()).toContain("无线麦会自动转换");
+    expect(panel.text()).not.toContain("不需要按住语音键");
     expect(panel.text()).not.toContain("两次 Right Alt");
     expect(panel.text()).not.toContain("Vokie 的优先级最高");
     expect(panel.text()).toContain("会抢走 Typeless 的语音键");
