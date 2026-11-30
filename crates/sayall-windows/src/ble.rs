@@ -29,7 +29,8 @@ use windows::core::{Interface, GUID, HSTRING, PCWSTR};
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristic, GattCharacteristicProperties,
     GattClientCharacteristicConfigurationDescriptorValue, GattCommunicationStatus,
-    GattDeviceService, GattValueChangedEventArgs, GattWriteOption,
+    GattDeviceService, GattSession, GattSessionStatusChangedEventArgs, GattValueChangedEventArgs,
+    GattWriteOption,
 };
 use windows::Devices::Bluetooth::{
     BluetoothAdapter, BluetoothCacheMode, BluetoothConnectionStatus, BluetoothLEDevice,
@@ -911,6 +912,7 @@ fn worker_loop(
         "checkpoint=ble_worker",
     ));
     gatt_note("ble_recovery_policy mode=retry_only radio_cycle=disabled".to_owned());
+    gatt_note(ble_diagnostic_policy_note());
     if let Err(error) = unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
         *lock(&state) = failed_snapshot(format!("WinRT 初始化失败：{error}"));
         return;
@@ -1569,6 +1571,13 @@ fn worker_loop(
                 if message_generation == connection_generation
                     && status == BluetoothConnectionStatus::Disconnected
                 {
+                    log_link_context(
+                        &session,
+                        &state,
+                        now,
+                        connection_generation,
+                        system_suspended,
+                    );
                     capabilities_deadline = None;
                     // 设备侧掉链才进入循环判定（睡眠/退出走各自分支清零）。
                     // 这里只计数与落日志，不改变任何恢复行为。
@@ -2049,6 +2058,71 @@ fn connection_phase_label(phase: ConnectionPhase) -> &'static str {
         ConnectionPhase::Disconnected => "disconnected",
         ConnectionPhase::Failed => "failed",
     }
+}
+
+/// `VoiceSessionState` 的稳定日志 token。
+fn voice_state_token(state: VoiceSessionState) -> &'static str {
+    match state {
+        VoiceSessionState::Idle => "idle",
+        VoiceSessionState::Streaming => "streaming",
+        VoiceSessionState::Draining => "draining",
+    }
+}
+
+/// 断链现场的连接参数片段：只读回最后生效值，不改变链路。
+fn connection_params_context_token(observation: ConnectionParametersObservation) -> String {
+    match observation {
+        ConnectionParametersObservation::Observed {
+            interval_units,
+            latency_events,
+            timeout_units,
+        } => format!(
+            "interval_units={interval_units} latency_events={latency_events} timeout_units={timeout_units} params_status=observed"
+        ),
+        ConnectionParametersObservation::Unavailable(hresult) => {
+            format!("params_status=unavailable hresult=0x{hresult:08X}")
+        }
+        ConnectionParametersObservation::NotConnected => {
+            "params_status=not_connected".to_owned()
+        }
+    }
+}
+
+/// 断链瞬间的只读上下文（2026-11-30）：回答“断开前链路是否还在传数据、
+/// 当时生效的连接参数、语音状态、电量”，不参与任何恢复决策。
+fn log_link_context(
+    session: &Option<BleSession>,
+    state: &Arc<Mutex<ConnectionSnapshot>>,
+    now: Instant,
+    connection_generation: u64,
+    system_suspended: bool,
+) {
+    let (last_notify_age, params) = match session.as_ref() {
+        Some(active) => (
+            active
+                .last_notify_at
+                .map(|at| now.saturating_duration_since(at).as_millis()),
+            connection_params_context_token(read_connection_parameters(&active.device)),
+        ),
+        None => (None, "params_status=session_missing".to_owned()),
+    };
+    let snapshot = lock(state);
+    gatt_note(format!(
+        "ble_link phase=context connection_generation={connection_generation} \
+         last_notify_age_ms={} notify_seen={} {params} voice_state={} battery_level={} \
+         reconnect_attempt={} system_suspended={system_suspended}",
+        last_notify_age.map_or_else(|| "none".to_owned(), |age| age.to_string()),
+        if last_notify_age.is_some() {
+            "yes"
+        } else {
+            "no"
+        },
+        voice_state_token(snapshot.voice_state),
+        snapshot
+            .battery_level
+            .map_or_else(|| "unknown".to_owned(), |level| level.to_string()),
+        snapshot.reconnect_attempt
+    ));
 }
 
 /// 可选布尔能力的稳定日志 token。
@@ -2892,6 +2966,62 @@ fn read_connection_parameters(device: &BluetoothLEDevice) -> ConnectionParameter
     }
 }
 
+/// 连接参数 A/B 诊断开关（2026-11-30 现场）：
+/// 默认仍请求 `ThroughputOptimized`；设为 `0|false|off|no` 时改为使用
+/// Windows/遥控器默认参数，用来验证 15 ms / 2 s 超时是否加速了这支遥控器掉链。
+const BLE_THROUGHPUT_ENV: &str = "SAYALL_BLE_THROUGHPUT";
+/// GATT 会话维持 A/B 诊断开关：默认关闭；设为 `1|true|on|yes` 时对本次
+/// ATVV 会话打开 `GattSession.MaintainConnection`，验证空闲断链是否由
+/// Windows 主动断开引起。失败只记日志，不阻断基础语音路径。
+const BLE_MAINTAIN_ENV: &str = "SAYALL_BLE_MAINTAIN";
+
+fn env_switch_disabled(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("0" | "false" | "off" | "no")
+    )
+}
+
+fn env_switch_enabled(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "on" | "yes")
+    )
+}
+
+fn throughput_request_enabled_from(value: Option<&str>) -> bool {
+    !env_switch_disabled(value)
+}
+
+fn maintain_connection_enabled_from(value: Option<&str>) -> bool {
+    env_switch_enabled(value)
+}
+
+fn throughput_request_enabled() -> bool {
+    throughput_request_enabled_from(std::env::var(BLE_THROUGHPUT_ENV).ok().as_deref())
+}
+
+fn maintain_connection_enabled() -> bool {
+    maintain_connection_enabled_from(std::env::var(BLE_MAINTAIN_ENV).ok().as_deref())
+}
+
+/// 每个 BLE 工作线程只落一条，A/B 时可直接确认两个开关的实际取值。
+fn ble_diagnostic_policy_note() -> String {
+    format!(
+        "ble_diag_policy throughput={} maintain={} source=env_or_default",
+        if throughput_request_enabled() {
+            "default"
+        } else {
+            "disabled_by_env"
+        },
+        if maintain_connection_enabled() {
+            "enabled_by_env"
+        } else {
+            "default"
+        }
+    )
+}
+
 fn connection_params_request_note(connection_generation: u64) -> String {
     format!(
         "conn_params phase=completed terminal_result=submitted mode=throughput_optimized connection_generation={connection_generation} effective=unknown"
@@ -3140,6 +3270,9 @@ fn handle_control(
     voice_level: &mut VoiceLevelMeter,
     bytes: &[u8],
 ) {
+    if let Some(active) = session.as_mut() {
+        active.last_notify_at = Some(Instant::now());
+    }
     if bytes.first() == Some(&0x00) && pipeline.state() == VoiceSessionState::Idle {
         return;
     }
@@ -3790,6 +3923,9 @@ fn handle_audio(
     if pipeline.state() != VoiceSessionState::Streaming {
         return;
     }
+    if let Some(active) = session.as_mut() {
+        active.last_notify_at = Some(Instant::now());
+    }
     // 收到任何音频字节都算链路仍然活着（即使解码失败，也不该误判为静默）。
     *last_voice_audio_at = Some(Instant::now());
     // 增益逐批刷新（对齐 Mac 每帧读 settings.gainDB 的语义）：用户在滑块上改动后，
@@ -3994,6 +4130,12 @@ struct BleSession {
     /// ThroughputOptimized 连接参数请求（2026-09-07 新增）：持有以维持偏好
     /// 生效；Windows 11 前的宿主上请求失败时为 None（降级默认参数）。
     params_request: Option<BluetoothLEPreferredConnectionParametersRequest>,
+    /// 诊断开关 `SAYALL_BLE_MAINTAIN` 打开时持有的 GATT 会话；用于验证
+    /// Windows 是否在空闲时主动断开链路。默认 None，不影响既有路径。
+    maintain_session: Option<GattSession>,
+    /// 最近一次收到音频/控制通知的单调时刻（2026-11-30 断链上下文）：
+    /// 断开时用它区分“链路空闲后掉”与“语音/控制仍在流时掉”。
+    last_notify_at: Option<Instant>,
     microphone_opened: bool,
     cleanup_started: bool,
     service_closed: bool,
@@ -4022,6 +4164,7 @@ struct PendingBleConnection {
     diagnostic_connection_token: Option<i64>,
     params_token: Option<i64>,
     params_request: Option<BluetoothLEPreferredConnectionParametersRequest>,
+    maintain_session: Option<GattSession>,
 }
 
 impl PendingBleConnection {
@@ -4040,6 +4183,7 @@ impl PendingBleConnection {
             diagnostic_connection_token: None,
             params_token: None,
             params_request: None,
+            maintain_session: None,
         }
     }
 
@@ -4124,6 +4268,8 @@ impl PendingBleConnection {
                 .expect("pending connection subscription is owned"),
             params_token: self.params_token.take(),
             params_request: self.params_request.take(),
+            maintain_session: self.maintain_session.take(),
+            last_notify_at: None,
             microphone_opened: false,
             cleanup_started: false,
             service_closed: false,
@@ -4223,6 +4369,13 @@ impl PendingBleConnection {
                 }
             }
         }
+        if let Some(session) = self.maintain_session.take() {
+            attempted += 1;
+            let _ = session.SetMaintainConnection(false);
+            if session.Close().is_err() {
+                failures += 1;
+            }
+        }
         if let Some(service) = self.service.take() {
             attempted += 1;
             if service.Close().is_err() {
@@ -4248,6 +4401,115 @@ impl PendingBleConnection {
 impl Drop for PendingBleConnection {
     fn drop(&mut self) {
         self.cleanup();
+    }
+}
+
+fn gatt_session_status_token(status: i32) -> &'static str {
+    match status {
+        0 => "closed",
+        1 => "active",
+        _ => "unknown",
+    }
+}
+
+/// `Windows.Devices.Bluetooth.BluetoothError` 的稳定 token。
+/// 只在 B 诊断运行（`SAYALL_BLE_MAINTAIN=1`）的 `GattSessionStatusChanged`
+/// 里落日志，用来回答“Windows 认为链路为什么结束”。
+fn bluetooth_error_token(error: i32) -> &'static str {
+    match error {
+        0 => "success",
+        1 => "radio_not_available",
+        2 => "resource_in_use",
+        3 => "device_not_connected",
+        4 => "other_error",
+        5 => "disabled_by_policy",
+        6 => "not_supported",
+        7 => "disabled_by_user",
+        8 => "consent_required",
+        9 => "transport_not_supported",
+        _ => "unknown",
+    }
+}
+
+/// A/B 诊断（2026-11-30）：`SAYALL_BLE_MAINTAIN=1` 时打开
+/// `GattSession.MaintainConnection`，验证 Windows 是否在空闲时主动断开链路。
+/// 失败一律 fail-open：只写结构化日志，不影响 ATVV 语音主路径。
+fn establish_maintain_session(
+    device: &BluetoothLEDevice,
+    connection_generation: u64,
+) -> Option<GattSession> {
+    if !maintain_connection_enabled() {
+        return None;
+    }
+    let device_id = match device.BluetoothDeviceId() {
+        Ok(device_id) => device_id,
+        Err(error) => {
+            gatt_note(format!(
+                "ble_maintain phase=completed terminal_result=failed reason=device_id_failed connection_generation={connection_generation} error_domain=bluetooth error_code=session_device_id_failed hresult=0x{:08X}",
+                error.code().0 as u32
+            ));
+            return None;
+        }
+    };
+    let operation = match GattSession::FromDeviceIdAsync(&device_id) {
+        Ok(operation) => operation,
+        Err(error) => {
+            gatt_note(format!(
+                "ble_maintain phase=completed terminal_result=failed reason=session_create_failed connection_generation={connection_generation} error_domain=bluetooth error_code=session_create_failed hresult=0x{:08X}",
+                error.code().0 as u32
+            ));
+            return None;
+        }
+    };
+    let session = match wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_session_maintain") {
+        Ok(session) => session,
+        Err(_) => {
+            gatt_note(format!(
+                "ble_maintain phase=completed terminal_result=failed reason=session_await_failed connection_generation={connection_generation} error_domain=bluetooth error_code=session_await_failed"
+            ));
+            return None;
+        }
+    };
+    match session.SetMaintainConnection(true) {
+        Ok(()) => {
+            let status_generation = connection_generation;
+            let status_handler =
+                TypedEventHandler::<GattSession, GattSessionStatusChangedEventArgs>::new(
+                    move |_, args| {
+                        if let Some(args) = args.as_ref() {
+                            let status = args.Status().map(|value| value.0).unwrap_or(-1);
+                            let error = args.Error().map(|value| value.0).unwrap_or(-1);
+                            gatt_note(format!(
+                        "ble_session_status connection_generation={status_generation} status={} error={}",
+                        gatt_session_status_token(status),
+                        bluetooth_error_token(error)
+                    ));
+                        }
+                        Ok(())
+                    },
+                );
+            match session.SessionStatusChanged(&status_handler) {
+                Ok(_) => gatt_note(format!(
+                    "ble_session_status phase=observer terminal_result=passed connection_generation={connection_generation}"
+                )),
+                Err(error) => gatt_note(format!(
+                    "ble_session_status phase=observer terminal_result=failed connection_generation={connection_generation} error_domain=bluetooth error_code=subscribe_failed hresult=0x{:08X}",
+                    error.code().0 as u32
+                )),
+            }
+            gatt_note(format!(
+                "ble_maintain phase=completed terminal_result=passed enabled=true connection_generation={connection_generation} source=env"
+            ));
+            Some(session)
+        }
+        Err(error) => {
+            let _ = session.Close();
+            gatt_note(format!(
+                "ble_maintain phase=completed terminal_result=failed reason=set_failed connection_generation={connection_generation} error_domain=bluetooth error_code=session_set_failed hresult=0x{:08X}",
+                error.code().0 as u32
+            ));
+            None
+        }
     }
 }
 
@@ -4322,6 +4584,8 @@ impl BleSession {
         ));
         log_device_access(pending.device(), connection_generation, reconnect_attempt);
         register_diagnostic_link_observer(&mut pending, connection_generation, reconnect_attempt);
+        pending.maintain_session =
+            establish_maintain_session(pending.device(), connection_generation);
         let parameters_sender = sender.clone();
         let parameters_handler =
             TypedEventHandler::<BluetoothLEDevice, windows::core::IInspectable>::new(
@@ -4356,44 +4620,53 @@ impl BleSession {
         // 因而不能把旧实验的变化归因于本请求。Windows 11（22000+）起
         // 可用；请求成功也不代表链路实际采用了该参数，须看读回日志。
         // 旧宿主调用失败时沿用默认参数，不阻断连接。
-        gatt_note(format!(
-            "conn_params phase=requested mode=throughput_optimized connection_generation={connection_generation}"
-        ));
-        let params_request = match BluetoothLEPreferredConnectionParameters::ThroughputOptimized() {
-            Ok(parameters) => match pending
-                .device()
-                .RequestPreferredConnectionParameters(&parameters)
-            {
-                Ok(request) => {
-                    gatt_note(connection_params_request_note(connection_generation));
-                    Some(request)
-                }
+        // 2026-11-30 A/B：`SAYALL_BLE_THROUGHPUT=0` 跳过请求，用默认参数对照
+        // “15 ms / 2 s 超时是否加速这支遥控器掉链”。
+        let params_request = if !throughput_request_enabled() {
+            gatt_note(format!(
+                "conn_params phase=skipped reason=disabled_by_env mode=throughput_optimized connection_generation={connection_generation}"
+            ));
+            None
+        } else {
+            gatt_note(format!(
+                "conn_params phase=requested mode=throughput_optimized connection_generation={connection_generation}"
+            ));
+            match BluetoothLEPreferredConnectionParameters::ThroughputOptimized() {
+                Ok(parameters) => match pending
+                    .device()
+                    .RequestPreferredConnectionParameters(&parameters)
+                {
+                    Ok(request) => {
+                        gatt_note(connection_params_request_note(connection_generation));
+                        Some(request)
+                    }
+                    Err(error) => {
+                        // 第二层：构造成功、请求被拒。落 HRESULT 以便定位是谁拒绝
+                        // （此前 `Err(_)` 直接丢弃，只剩一句无法归因的话）。
+                        gatt_note(format!(
+                            "{} connection_generation={connection_generation}",
+                            conn_params_failure_note(ConnParamsFailure::RequestFailed {
+                                hresult: error.code().0 as u32,
+                            })
+                        ));
+                        None
+                    }
+                },
                 Err(error) => {
-                    // 第二层：构造成功、请求被拒。落 HRESULT 以便定位是谁拒绝
-                    // （此前 `Err(_)` 直接丢弃，只剩一句无法归因的话）。
+                    // 旧版 Windows 的版本门禁与新版系统的真实调用失败必须分开。
+                    let build = windows_version::OsVersion::current().build;
+                    let hresult = error.code().0 as u32;
+                    let failure = if build < 22000 {
+                        ConnParamsFailure::Unsupported { build, hresult }
+                    } else {
+                        ConnParamsFailure::PresetFailed { build, hresult }
+                    };
                     gatt_note(format!(
                         "{} connection_generation={connection_generation}",
-                        conn_params_failure_note(ConnParamsFailure::RequestFailed {
-                            hresult: error.code().0 as u32,
-                        })
+                        conn_params_failure_note(failure)
                     ));
                     None
                 }
-            },
-            Err(error) => {
-                // 旧版 Windows 的版本门禁与新版系统的真实调用失败必须分开。
-                let build = windows_version::OsVersion::current().build;
-                let hresult = error.code().0 as u32;
-                let failure = if build < 22000 {
-                    ConnParamsFailure::Unsupported { build, hresult }
-                } else {
-                    ConnParamsFailure::PresetFailed { build, hresult }
-                };
-                gatt_note(format!(
-                    "{} connection_generation={connection_generation}",
-                    conn_params_failure_note(failure)
-                ));
-                None
             }
         };
         pending.params_request = params_request;
@@ -4788,6 +5061,23 @@ impl BleSession {
                         best_effort_failures += 1;
                         gatt_note(format!(
                             "conn_params phase=released terminal_result=failed source=session_cleanup connection_generation={} error_domain=bluetooth error_code=close_failed hresult=0x{:08X}",
+                            self.connection_generation,
+                            error.code().0 as u32
+                        ));
+                    }
+                }
+            }
+            if let Some(session) = self.maintain_session.take() {
+                let _ = session.SetMaintainConnection(false);
+                match session.Close() {
+                    Ok(()) => gatt_note(format!(
+                        "ble_maintain phase=released terminal_result=passed connection_generation={}",
+                        self.connection_generation
+                    )),
+                    Err(error) => {
+                        best_effort_failures += 1;
+                        gatt_note(format!(
+                            "ble_maintain phase=released terminal_result=failed connection_generation={} error_domain=bluetooth error_code=close_failed hresult=0x{:08X}",
                             self.connection_generation,
                             error.code().0 as u32
                         ));
@@ -6828,5 +7118,117 @@ mod tests {
         assert!(!no_session.contains("reason=stale_callback"));
         let active = connection_params_event_note(7, 7, true, observation);
         assert!(active.contains("reason=not_connected"));
+    }
+
+    #[test]
+    fn throughput_request_is_enabled_unless_explicitly_disabled() {
+        for value in [
+            None,
+            Some("1"),
+            Some("true"),
+            Some("on"),
+            Some(""),
+            Some("yes"),
+        ] {
+            assert!(
+                throughput_request_enabled_from(value),
+                "默认/非禁用值必须保留原请求：{value:?}"
+            );
+        }
+        for value in [
+            Some("0"),
+            Some("false"),
+            Some("off"),
+            Some("no"),
+            Some(" FALSE "),
+        ] {
+            assert!(
+                !throughput_request_enabled_from(value),
+                "显式禁用值必须跳过请求：{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn maintain_connection_is_opt_in() {
+        for value in [
+            None,
+            Some("0"),
+            Some("false"),
+            Some("off"),
+            Some("no"),
+            Some(""),
+        ] {
+            assert!(
+                !maintain_connection_enabled_from(value),
+                "非显式开启值不得改变默认行为：{value:?}"
+            );
+        }
+        for value in [
+            Some("1"),
+            Some("true"),
+            Some("on"),
+            Some("yes"),
+            Some(" YES "),
+        ] {
+            assert!(
+                maintain_connection_enabled_from(value),
+                "显式开启值必须打开维持会话：{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn diagnostic_policy_note_has_stable_tokens() {
+        let note = ble_diagnostic_policy_note();
+        assert!(note.contains("ble_diag_policy throughput="), "{note}");
+        assert!(note.contains("maintain="), "{note}");
+        assert!(note.contains("source=env_or_default"), "{note}");
+    }
+
+    #[test]
+    fn gatt_session_status_and_bluetooth_error_tokens_are_stable() {
+        assert_eq!(gatt_session_status_token(0), "closed");
+        assert_eq!(gatt_session_status_token(1), "active");
+        assert_eq!(gatt_session_status_token(99), "unknown");
+        assert_eq!(bluetooth_error_token(0), "success");
+        assert_eq!(bluetooth_error_token(1), "radio_not_available");
+        assert_eq!(bluetooth_error_token(2), "resource_in_use");
+        assert_eq!(bluetooth_error_token(3), "device_not_connected");
+        assert_eq!(bluetooth_error_token(4), "other_error");
+        assert_eq!(bluetooth_error_token(5), "disabled_by_policy");
+        assert_eq!(bluetooth_error_token(6), "not_supported");
+        assert_eq!(bluetooth_error_token(7), "disabled_by_user");
+        assert_eq!(bluetooth_error_token(8), "consent_required");
+        assert_eq!(bluetooth_error_token(9), "transport_not_supported");
+        assert_eq!(bluetooth_error_token(99), "unknown");
+    }
+
+    #[test]
+    fn voice_state_tokens_are_stable() {
+        assert_eq!(voice_state_token(VoiceSessionState::Idle), "idle");
+        assert_eq!(voice_state_token(VoiceSessionState::Streaming), "streaming");
+        assert_eq!(voice_state_token(VoiceSessionState::Draining), "draining");
+    }
+
+    #[test]
+    fn connection_params_context_marks_observed_unavailable_and_not_connected() {
+        let observed = connection_params_context_token(ConnectionParametersObservation::Observed {
+            interval_units: 12,
+            latency_events: 0,
+            timeout_units: 200,
+        });
+        assert!(observed.contains("interval_units=12"));
+        assert!(observed.contains("latency_events=0"));
+        assert!(observed.contains("timeout_units=200"));
+        assert!(observed.contains("params_status=observed"));
+        let unavailable = connection_params_context_token(
+            ConnectionParametersObservation::Unavailable(0x8000_4002),
+        );
+        assert!(unavailable.contains("params_status=unavailable"));
+        assert!(unavailable.contains("hresult=0x80004002"));
+        let not_connected =
+            connection_params_context_token(ConnectionParametersObservation::NotConnected);
+        assert_eq!(not_connected, "params_status=not_connected");
     }
 }

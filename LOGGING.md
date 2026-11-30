@@ -313,6 +313,40 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
 - 不记录适配器名称、USB 路径、接口编号或用户选择；换口后恢复仍以 `ble_connect`、
   `ble_link` 和 `raw_input` 为准。空口/适配器事实见 `ble_adv` 与 `ble_adapter`。
 
+### BLE 连接参数 A/B 诊断开关（2026-11-30）
+
+用于区分“15 ms / 2 s 超时导致掉链”与“Windows 空闲断开链路”。两个开关默认都不改变
+既有行为，只供本地 A/B 包使用：
+
+- `ble_diag_policy throughput=default|disabled_by_env maintain=default|enabled_by_env source=env_or_default`：
+  每个 BLE 工作线程启动一行，先确认本次运行的开关实际取值。
+- `SAYALL_BLE_THROUGHPUT=0|false|off|no`：跳过 `ThroughputOptimized` 请求，每条连接写
+  `conn_params phase=skipped reason=disabled_by_env mode=throughput_optimized connection_generation=N`；
+  未设置时仍写原有的 `conn_params phase=requested|completed`。
+- `SAYALL_BLE_MAINTAIN=1|true|on|yes`：对本次会话打开
+  `GattSession.MaintainConnection=true`，成功写
+  `ble_maintain phase=completed terminal_result=passed enabled=true connection_generation=N source=env`；
+  `BluetoothDeviceId`/`FromDeviceIdAsync`/`SetMaintainConnection` 失败写
+  `terminal_result=failed reason=<stage>_failed`，fail-open，不阻断语音。
+- 每次当前代断链额外写一行只读上下文：
+  `ble_link phase=context connection_generation=N last_notify_age_ms=<none|ms> notify_seen=<yes|no>
+  interval_units=… latency_events=… timeout_units=… params_status=<observed|unavailable|not_connected|session_missing>
+  voice_state=<idle|streaming|draining> battery_level=<unknown|N> reconnect_attempt=N system_suspended=<true|false>`。
+  它回答“断开前链路是否还在传音频/控制、当时生效的参数、是否在语音流中”，不改变恢复行为。
+- B 运行还注册 `GattSessionStatusChanged`，写
+  `ble_session_status connection_generation=N status=<active|closed> error=<success|radio_not_available|resource_in_use|device_not_connected|other_error|disabled_by_policy|not_supported|disabled_by_user|consent_required|transport_not_supported|unknown>`。
+  `error` 来自 Windows `BluetoothError`，是下一次现场判断“为什么结束”的最直接证据；
+  注册失败写 `ble_session_status phase=observer terminal_result=failed …`。
+- 会话/部分连接清理时写
+  `ble_maintain phase=released terminal_result=passed|failed connection_generation=N`；
+  `GattSession` 必须与 `BleSession`/`PendingBleConnection` 成对关闭。
+- 判读：`last_notify_age_ms` 很大 ⇒ 空闲后掉链，优先看 `MaintainConnection`/系统空闲策略；
+  很小且发生在 `voice_state=streaming` ⇒ 语音流中掉链，优先看 15 ms 参数/链路质量；
+  `params_status=observed interval_units=12 timeout_units=200` ⇒ 掉链时 15 ms/2 s 仍生效；
+  `ble_session_status error=device_not_connected` 只说明链路已断，`radio_not_available`/
+  `resource_in_use` 直接指向适配器或资源；`ble_adv target_absent` 说明遥控器当时不广播。
+  日志不含设备地址、HID 路径或名称。
+
 ## 隐私红线
 
 不得记录语音或转写正文、用户输入、剪贴板、用户名/邮箱/手机号、完整路径、窗口标题、蓝牙 MAC/UUID/序列号、HID 路径、IP、Token/API Key/密码/私钥/证书、第三方 App 私有状态或原始音频字节。不要用敏感值的稳定哈希替代脱敏。允许记录稳定产品分类、布尔结果、错误 domain/code、采样率、帧数、耗时和脱敏计数。
