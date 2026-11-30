@@ -20,7 +20,7 @@
 - 默认交付物是本地测试包。先在本机生成测试安装器，报告其路径和校验值，并完成与改动风险相称的本地安装、升级、启动和功能验证。
 - 本地验证通过后必须停在“可发布”状态；不得自行创建发布 Tag、GitHub Release、发布草稿或上传发布资产。只有用户在收到验证结果后明确要求“发布预览版”，才获得本次发布授权。“继续”“做完”“合入 main”等指令本身不构成发布授权。
 - 发布源必须是已合入远端 `main` 的精确 SHA；开始前 `git fetch origin main`，发布 worktree 必须干净且与该 SHA 一致。
-- 发布前必须在官网私有仓库的 `apps/official-sites/sayall-app/src/data/updates.json` 增加对应 `windows` 条目（`version` 和 `channel=preview|release`），并确认 `https://sayall.app/updates.json` 已包含。`windows-release.yml` 在构建前执行 `scripts/require-public-update.mjs`，缺失即停止。正式版晋升同样必须先有 `release` 条目。官网规则见 `apps/official-sites/sayall-app/UPDATES.md`。
+- 发布成功后，在本仓库根目录 `updates.json` 补充对应 `windows` 条目（`version` 和 `channel=preview|release`）；官网仓库随后汇总。该补充是发布后的记录，不阻塞构建或 Release；正式版晋升成功后补 `release` 条目。
 - `main` 不直接开发或 push，版本、Release Notes、脚本和文档均通过普通 PR 合入。
 - Preview 的 CI 未签名 NSIS artifact 只能用于受限验收，不能宣称为公开可信安装包；公开分发需同时满足 Authenticode（若流程已启用）、updater minisign 签名、SHA-256 和来源元数据要求。
 - Tag、Release Notes、资产和 `latest.json` 建立后视为不可变。内容变化回到普通 PR，使用新版本/Build；不得覆盖旧 Tag 或资产。
