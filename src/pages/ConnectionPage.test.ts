@@ -652,7 +652,8 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(panel.text()).toContain("无线麦会自动转换");
     expect(panel.text()).not.toContain("小米遥控器");
     expect(panel.text()).not.toContain("不需要按住语音键");
-    expect(panel.text()).not.toContain("两次 Right Alt");
+    expect(panel.text()).not.toContain("两次右 Alt");
+    expect(panel.text()).not.toContain("Right Alt");
     expect(panel.text()).not.toContain("Vokie 的优先级最高");
     expect(panel.text()).toContain("会抢走 Typeless 的语音键");
 
@@ -773,7 +774,7 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(wrapper.text()).toContain(
-      "检测到 Typeless 正在运行：它和豆包都用 Right Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。",
+      "检测到 Typeless 正在运行：它和豆包都用右 Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。",
     );
 
     await wrapper
@@ -782,7 +783,7 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     // Vokie 优先级最高：Typeless 同时运行不影响 Vokie，不能提示关闭 Typeless。
-    expect(wrapper.text()).not.toContain("它和 Vokie 都用 Right Alt");
+    expect(wrapper.text()).not.toContain("它和 Vokie 都用右 Alt");
     expect(wrapper.text()).not.toContain("要用 Vokie，请先退出 Typeless");
     wrapper.unmount();
   });

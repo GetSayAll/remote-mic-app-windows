@@ -68,11 +68,11 @@ voiceStop
 | T11 | 与全按键支持共存 | 开启「全按键支持」后选择 Typeless | 日志 `typeless_tap action=synth_disable trigger=tool_select`；按住语音键不会被报告层改写成一次长按 |
 | T12 | 切回其他工具 | Typeless → 豆包 → Typeless | 豆包路径报告层合成恢复；切回 Typeless 后再次关闭；两边的语音键都正常 |
 | T13 | 日志完整性 | 完整一次会话 | `voice_attempt ... path=tap`、`typeless_tap` 各阶段齐全；日志不含设备地址、语音内容或用户路径 |
-| T14 | Typeless 与豆包冲突 | Typeless 运行时，在连接页 / 向导选豆包 | 豆包面板与向导显示“Typeless 正在运行…请先退出 Typeless”，提供「重新检测」；退出 Typeless 后重新检测，提示消失，向导恢复 |
+| T14 | Typeless 与豆包冲突 | Typeless 运行时，在连接页 / 向导选豆包 | 豆包面板与向导显示“Typeless 正在运行…请先退出 Typeless”，提供「退出 Typeless」二次确认与「重新检测」；退出后自动复查，提示消失，向导恢复 |
 | T15 | Vokie 优先级最高 | Typeless 运行时，在连接页 / 向导选 Vokie | **不出现**要求退出 Typeless 的提示；Vokie 已安装且运行时向导直接放行 |
-| T16 | Typeless 未运行 | 退出 Typeless，在连接页 / 向导选 Typeless | 显示“Typeless 没有运行”，提供「打开 Typeless」与「重新检测」；启动后连接页自动复查，向导重新检测后放行 |
+| T16 | Typeless 未运行 | 退出 Typeless，在连接页 / 向导选 Typeless | 显示“Typeless 没有运行”，提供「打开 Typeless」与「重新检测」；启动后连接页和向导都自动复查，检测到运行即自动勾选「Typeless 已运行」并放行，不需要手动「重新检测」；约 12 秒仍未检测到才用「重新检测」兜底 |
 | T17 | Typeless 未安装 | 未安装 Typeless 的机器选择 Typeless | 显示“没有检测到 Typeless”，提供「打开官网 typeless.com」与「重新检测」；安装后重新检测恢复 |
-| T18 | Typeless 与 Vokie 冲突 | Typeless 运行时，在连接页 / 向导选 Typeless 且 Vokie 也在运行 | 提示 Vokie 优先级最高、Typeless 收不到 Right Alt；提供「重新检测」，退出 Vokie 后提示消失 |
+| T18 | Typeless 与 Vokie 冲突 | Typeless 运行时，在连接页 / 向导选 Typeless 且 Vokie 也在运行 | 提示 Vokie 优先级最高、Typeless 收不到右 Alt；提供「退出 Vokie」二次确认与「重新检测」，退出后自动复查、提示消失 |
 
 RC001、RC003 分别记录，不能互相替代。冷态首用、连续会话、快速连按、断连和睡眠恢复属于必测矩阵。
 
@@ -133,6 +133,14 @@ RC001、RC003 分别记录，不能互相替代。冷态首用、连续会话、
 - 修复：`phone_voice` 新增 Typeless 分支——先开音频会话，再发第一次 Right Alt 点按；`voiceStop` 先 `finish_session` 排空，再发第二次点按；断连/中断走 `TypelessTap::abort()` 并补第二次点按。`TypelessTap` 新增 `begin_immediate` 供手机路径立即启动；不需要 pre-roll，因为本机在启动回报前不读取音频消息，TCP 顺序会保留它们。
 - 自动化：`cargo test -p sayall-windows --lib` **707 passed / 25 ignored**；新增 `typeless_tap::tests::phone_style_start_is_immediate_and_stops_after_drain`、`phone_voice::tests::typeless_phone_session_holds_until_stop_tap`、`phone_voice::tests::phone_typeless_start_injects_one_start_tap`、`phone_voice::tests::phone_typeless_start_failure_propagates`、`phone_voice::tests::phone_typeless_finish_drains_before_stop_tap_and_survives_drain_failure`、`phone_voice::tests::release_of_unstarted_typeless_session_does_not_inject`。
 - **真机 deferred**：真实 iPhone / 小程序按 P1–P6 验证；必须同时满足 Typeless 语音输入 = Right Alt、麦克风 = CABLE Output、无线麦「语音设备」= 对应 CABLE 播放端。
+
+## 2026-11-30 向导启动后自动检测
+
+- 用户现场：向导第⑤步点「打开 Typeless」后只显示「已发出启动请求；启动后点「重新检测」」，右侧「Typeless 已运行」仍是 !，必须手动再点一次；用户要求运行后自行检测并自动勾选，手动「重新检测」只能作为兜底。Vokie 同样处理。
+- 实现：`OnboardingPage.vue` 与连接页同口径，启动后每 1.5 s 复查、最多 8 次；检测到运行即更新状态，右栏「Typeless 已运行 / Vokie 已运行」自动变 ✓，主按钮放行；约 12 s 未检测到才显示「还没检测到 … 在运行；如果它已经打开，点「重新检测」。」。用户从开始菜单自行打开后切回 SayAll 时，窗口焦点复查也会自动检测；进入/选择工具时读取到已运行仍直接放行；卸载、改选工具或离开第⑤步会取消复查。
+- 冲突卡（2026-11-30）：Doubao / Typeless 面板里的「Vokie 正在运行」「Typeless 正在运行」都提供「退出 …」二次确认；退出后自动复查。Vokie 和 Typeless 同时运行时，必须两者都退出才放行；只退一个仍保持 `tool.conflict.*` 阻断。冲突卡与下方工具卡片之间保留 14px 间距。
+- 自动化 passed：`pnpm test` **821 passed / 10 skipped**（新增 Vokie / Typeless 自动复查成功、窗口焦点自行检测、超时兜底、卸载取消、冲突卡 14px 间距、双冲突退出后才放行、退出确认/取消/失败提示用例）；`pnpm build` passed。
+- **真机 deferred**：Typeless / Vokie 冷启动、首次安装后启动与 RC001/RC003 分别的自动勾选时序，需在本地测试包上复核；iOS 真机不涉及本项。
 
 ## 取证模板
 

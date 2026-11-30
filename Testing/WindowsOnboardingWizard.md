@@ -216,6 +216,22 @@
    - 日志：`action reason=read_capture_state` 成对（`detail=enabled_0_available_1`）；
      开关操作 `authorization` 的 `step=full_key detail=full_key`，不得记成 `voice_tool/doubao`。
    - 右栏检查卡标题「全按键支持」；关闭态 ○、开启态 ✓、不可用 !。
+10. 第⑤步 Vokie / Typeless 启动后自动检测（2026-11-30）：
+   - 已安装未运行：文案「打开它，启动后会自动检测。」；点「打开 …」后显示
+     「已打开 …；正在等待它启动…」。
+   - 冷启动完成后右栏「Vokie 已运行 / Typeless 已运行」自动由 ! 变 ✓，主按钮放行，
+     不需要再点「重新检测」。
+   - 约 12 秒仍未检测到：显示「还没检测到 … 在运行；如果它已经打开，点「重新检测」。」；
+     手动「重新检测」仍可用。
+   - 已打开的应用在进入/选择该工具时直接检测为运行并放行；从开始菜单自行
+     打开后切回 SayAll，窗口焦点复查也会自动检测。
+   - 冲突卡提供「退出 Vokie / 退出 Typeless」：第一次点击只进入确认态，
+     第二次点「确认退出」才结束进程；退出后自动复查。只要还有抢键 App 在运行，
+     「继续」保持阻断，全部退出后才放行。
+   - 冲突卡与下方工具卡片之间至少保留 14px 间距，不得贴边。
+   - 日志：`phase=action reason=vokie_launch|typeless_launch|quit_vokie|quit_typeless` 成对；
+     `phase=poll reason=vokie_launch_wait_running|typeless_launch_wait_running|…_timeout|…_cancelled`
+     标明自动复查结果；焦点路径另记 `…_focus_detected`。
 
 ## 用例三（核心）：第⑥步「按住说话验证」，三种工具各跑一遍
 
@@ -320,7 +336,10 @@
     开关操作另落 `phase=authorization`（`step=full_key detail=full_key`，失败原文只进日志）；
   - 任意步骤：`open_log_directory`（页脚入口；begin=`unknown` → end=`passed|failed`）；
   - ⑤ 输入工具：`read_tool_state`、`stage_binding`（`detail=<工具>`）、`save_other_keys`、
-    `vokie_detect`（`detail=installed_0|1_running_0|1`）、`open_vokie_site`、`vokie_launch`；
+    `vokie_detect` / `typeless_detect`（`detail=installed_0|1_running_0|1`）、`open_vokie_site`、
+    `open_typeless_site`、`vokie_launch` / `typeless_launch`、`quit_vokie` / `quit_typeless`；
+    启动后自动复查另落
+    `phase=poll reason=vokie_launch_wait_running|typeless_launch_wait_running|…_timeout|…_cancelled`；
   - ⑥ 按住说话：`armed` / 终态 / `session_stopped` / `observation_begin_failed` /
     `transcript_value_readback`（现值读回）/ `late_transcript` / `late_transcript_manual`
     等（见上一条核对）；

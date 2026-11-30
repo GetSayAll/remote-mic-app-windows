@@ -31,7 +31,7 @@ export default {
     "Voice is ready. Tap the remote's voice button to speak.",
   "设置一次，之后按一下遥控器语音键开始，说完再按一下。":
     "Set it up once. After that, tap the remote's voice button to start and tap again when you finish.",
-  "检测到 Vokie 正在运行：它和 Typeless 都用 Right Alt，请先退出 Vokie。":
+  "检测到 Vokie 正在运行：它和 Typeless 都用右 Alt，请先退出 Vokie。":
     "Vokie is running. It and Typeless both use Right Alt, so quit Vokie first.",
   "退出 Vokie": "Quit Vokie",
   "退出 Typeless": "Quit Typeless",
@@ -52,11 +52,11 @@ export default {
     "No running app was found. Click “Check again”.",
   "退出失败，请从任务栏或任务管理器手动退出。":
     "Could not quit it. Quit it from the taskbar or Task Manager.",
-  "检测到 Typeless 正在运行：它和豆包都用 Right Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。":
+  "检测到 Typeless 正在运行：它和豆包都用右 Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。":
     "Typeless is running. It and Doubao both use Right Alt, so Doubao cannot receive the voice button. Quit Typeless before using Doubao.",
-  "检测到 Typeless 正在运行：它和 Vokie 都用 Right Alt，Vokie 收不到语音键。要用 Vokie，请先退出 Typeless。":
+  "检测到 Typeless 正在运行：它和 Vokie 都用右 Alt，Vokie 收不到语音键。要用 Vokie，请先退出 Typeless。":
     "Typeless is running. It and Vokie both use Right Alt, so Vokie cannot receive the voice button. Quit Typeless before using Vokie.",
-  "Typeless 本身只认“按一下开始、再按一下结束”，无线麦会替你发两次 Right Alt 点按；请先把 Typeless 的“语音输入”改为 Right Alt。用遥控器时按住说话即可。":
+  "Typeless 本身只认“按一下开始、再按一下结束”，无线麦会替你发两次右 Alt 点按；请先把 Typeless 的“语音输入”改为右 Alt。用遥控器时按住说话即可。":
     "Typeless itself only supports “tap once to start, tap again to stop”. SayAll sends two Right Alt taps for you; first change Typeless's Voice Input to Right Alt. With the remote, just press and hold to talk.",
   "流式显示，智能整理，不占用输入法":
     "Shows text live, organizes speech intelligently, does not replace your input method",
@@ -125,7 +125,7 @@ export default {
   "已打开 Typeless；正在等待它启动…": "Opened Typeless. Waiting for it to start…",
   "还没检测到 Typeless 在运行；如果它已经打开，点“重新检测”。":
     "Typeless is not running yet. If you have already opened it, click “Check again”.",
-  "Vokie 的优先级最高：它运行时，即使 Typeless 也开着，右 Alt 仍由 Vokie 响应；用 Typeless 时请先退出 Vokie。豆包和 Typeless / Vokie 都会抢同一个 Right Alt，用豆包时这两者都要退出。":
+  "Vokie 的优先级最高：它运行时，即使 Typeless 也开着，右 Alt 仍由 Vokie 响应；用 Typeless 时请先退出 Vokie。豆包和 Typeless / Vokie 都会抢同一个右 Alt，用豆包时这两者都要退出。":
     "Vokie has the highest priority: while it runs, even if Typeless is also open, Right Alt still goes to Vokie; quit Vokie before using Typeless. Doubao competes with Typeless and Vokie for the same Right Alt, so quit both before using Doubao.",
 
   // 遥控器连接

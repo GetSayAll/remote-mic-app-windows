@@ -43,8 +43,10 @@ const mocks = vi.hoisted(() => ({
   getTypelessInstallation: vi.fn(),
   openVokieHomepage: vi.fn(),
   launchVokie: vi.fn(),
+  quitVokie: vi.fn(),
   openTypelessHomepage: vi.fn(),
   launchTypeless: vi.fn(),
+  quitTypeless: vi.fn(),
   stageOnboardingVoiceBinding: vi.fn(),
   setMappingSuspension: vi.fn(),
   completeOnboarding: vi.fn(),
@@ -96,8 +98,10 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     getTypelessInstallation: mocks.getTypelessInstallation,
     openVokieHomepage: mocks.openVokieHomepage,
     launchVokie: mocks.launchVokie,
+    quitVokie: mocks.quitVokie,
     openTypelessHomepage: mocks.openTypelessHomepage,
     launchTypeless: mocks.launchTypeless,
+    quitTypeless: mocks.quitTypeless,
     stageOnboardingVoiceBinding: mocks.stageOnboardingVoiceBinding,
     setMappingSuspension: mocks.setMappingSuspension,
     completeOnboarding: mocks.completeOnboarding,
@@ -288,8 +292,10 @@ function resetWizardMocks(): void {
     mocks.getTypelessInstallation.mockReset();
     mocks.openVokieHomepage.mockReset();
     mocks.launchVokie.mockReset();
+    mocks.quitVokie.mockReset();
     mocks.openTypelessHomepage.mockReset();
     mocks.launchTypeless.mockReset();
+    mocks.quitTypeless.mockReset();
     mocks.stageOnboardingVoiceBinding.mockReset();
     mocks.setMappingSuspension.mockReset();
     mocks.completeOnboarding.mockReset();
@@ -350,8 +356,15 @@ function resetWizardMocks(): void {
     mocks.getTypelessInstallation.mockResolvedValue({ installed: false, running: false });
     mocks.openVokieHomepage.mockResolvedValue(undefined);
     mocks.launchVokie.mockResolvedValue(undefined);
+    mocks.quitVokie.mockResolvedValue({ matched: 1, terminated: 1, accessDenied: 0, failed: 0 });
     mocks.openTypelessHomepage.mockResolvedValue(undefined);
     mocks.launchTypeless.mockResolvedValue(undefined);
+    mocks.quitTypeless.mockResolvedValue({
+      matched: 1,
+      terminated: 1,
+      accessDenied: 0,
+      failed: 0,
+    });
     mocks.stageOnboardingVoiceBinding.mockImplementation(async () => activeState("voice_tool"));
     mocks.setMappingSuspension.mockResolvedValue(true);
     mocks.completeOnboarding.mockImplementation(async () => activeState("complete"));
@@ -1294,6 +1307,10 @@ describe("Onboarding input tool step", () => {
     return wrapper.findAll("button").find((button) => button.text().includes(title))!;
   }
 
+  function sideRow(wrapper: VueWrapper, label: string) {
+    return wrapper.findAll(".onboarding-crow").find((row) => row.text().includes(label));
+  }
+
   it("stages the chosen tool with its fixed chord and blocks 豆包 until capture is enabled", async () => {
     const wrapper = await mountToolStep();
 
@@ -1329,6 +1346,7 @@ describe("Onboarding input tool step", () => {
     expect(wrapper.text()).toContain("Typeless 是按一下开始、再按一下结束");
     expect(wrapper.text()).toContain("麦克风选 CABLE Output");
     expect(wrapper.text()).toContain("Typeless 正在运行，这一项可以继续了");
+    expect(sideRow(wrapper, "Typeless 已运行")?.attributes("data-state")).toBe("ok");
     expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
       "true",
     );
@@ -1458,6 +1476,138 @@ describe("Onboarding input tool step", () => {
     expect(continueButton.attributes("data-gate-code")).toBe("tool.doubao.authorization_required");
   });
 
+  it("冲突卡与工具卡片网格之间保留 14px 间距（2026-11-30 反馈）", () => {
+    const source = readFileSync(join(process.cwd(), "src/pages/OnboardingPage.vue"), "utf8");
+    expect(source).toMatch(
+      /\.onboarding-card \+ \.onboarding-grid2,[\s\S]*?margin-top:\s*14px/,
+    );
+  });
+
+  it("豆包冲突卡提供退出按钮，Vokie 和 Typeless 都退出后才放行", async () => {
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getRc003TaskStatus.mockResolvedValue({ ...mocks.rc003Disabled, enabled: true });
+    const wrapper = await mountToolStep();
+
+    await toolCard(wrapper, "豆包输入法").trigger("click");
+    await flushPromises();
+    const gateCode = () =>
+      wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-code");
+    expect(gateCode()).toBe("tool.conflict.typeless_running");
+    expect(wrapper.text()).toContain("退出 Vokie");
+    expect(wrapper.text()).toContain("退出 Typeless");
+    expect(wrapper.text()).toContain("Vokie 和 Typeless 正在运行，都会抢右 Alt");
+    expect(wrapper.text()).not.toContain("Right Alt");
+
+    // 第一次点「退出 Typeless」只进入确认态，不结束进程。
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "退出 Typeless")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("退出 Typeless 会立即结束它，未保存的内容可能丢失。");
+    expect(mocks.quitTypeless).not.toHaveBeenCalled();
+
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "确认退出")!
+      .trigger("click");
+    await flushPromises();
+    expect(mocks.quitTypeless).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("已退出 Typeless。");
+    // 还有一个“其他 App”在抢键：继续阻断，不能提前放行。
+    expect(gateCode()).toBe("tool.conflict.vokie_running");
+    expect(wrapper.text()).not.toContain("检测到 Typeless 正在运行");
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "退出 Vokie")!
+      .trigger("click");
+    await flushPromises();
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "确认退出")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(mocks.quitVokie).toHaveBeenCalledTimes(1);
+    expect(
+      wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready"),
+    ).toBe("true");
+    expect(wrapper.text()).not.toContain("检测到 Vokie 正在运行");
+    wrapper.unmount();
+  });
+
+  it("Typeless 面板检测到 Vokie 时也提供退出按钮，取消不会结束进程", async () => {
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+    const wrapper = await mountToolStep();
+
+    await toolCard(wrapper, "Typeless").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-code")).toBe(
+      "tool.conflict.vokie_running",
+    );
+    expect(wrapper.text()).toContain("退出 Vokie");
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "退出 Vokie")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("退出 Vokie 会立即结束它，未保存的内容可能丢失。");
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "取消")!
+      .trigger("click");
+    await flushPromises();
+    expect(mocks.quitVokie).not.toHaveBeenCalled();
+    expect(wrapper.text()).not.toContain("退出 Vokie 会立即结束它");
+    expect(wrapper.text()).toContain("退出 Vokie");
+    wrapper.unmount();
+  });
+
+  it("退出失败时保留冲突阻断并提示手动退出", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+      mocks.quitTypeless.mockResolvedValue({
+        matched: 1,
+        terminated: 0,
+        accessDenied: 1,
+        failed: 0,
+      });
+      const wrapper = await mountToolStep();
+      await toolCard(wrapper, "豆包输入法").trigger("click");
+      await flushPromises();
+
+      await wrapper
+        .findAll("button")
+        .find((button) => button.text() === "退出 Typeless")!
+        .trigger("click");
+      await flushPromises();
+      await wrapper
+        .findAll("button")
+        .find((button) => button.text() === "确认退出")!
+        .trigger("click");
+      await flushPromises();
+      // 进程退出与系统状态刷新有 400 ms 收尾复查，运行态保持不变时才报失败。
+      await vi.advanceTimersByTimeAsync(400);
+      await flushPromises();
+
+      expect(mocks.quitTypeless).toHaveBeenCalledTimes(1);
+      expect(wrapper.text()).toContain("没有权限退出，请从任务栏或任务管理器手动退出。");
+      expect(
+        wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-code"),
+      ).toBe("tool.conflict.typeless_running");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets Vokie continue while Typeless is running (Vokie has the highest priority)", async () => {
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
@@ -1468,6 +1618,7 @@ describe("Onboarding input tool step", () => {
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("data-gate-ready")).toBe("true");
     expect(wrapper.text()).toContain("Vokie 正在运行");
+    expect(sideRow(wrapper, "Vokie 已运行")?.attributes("data-state")).toBe("ok");
     expect(wrapper.text()).not.toContain("请先退出 Typeless");
   });
 
@@ -1496,6 +1647,167 @@ describe("Onboarding input tool step", () => {
     await wrapper.findAll("button").find((button) => button.text() === "重新检测")!.trigger("click");
     await flushPromises();
     expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe("true");
+  });
+
+  it("点「打开 Vokie」后自动检测并勾选已运行，不需要再点重新检测", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
+      const wrapper = await mountToolStep();
+      await toolCard(wrapper, "Vokie").trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain("Vokie 已安装但没有运行");
+      expect(sideRow(wrapper, "Vokie 已运行")?.attributes("data-state")).toBe("warn");
+
+      await wrapper
+        .findAll("button")
+        .find((button) => button.text().includes("打开 Vokie"))!
+        .trigger("click");
+      await flushPromises();
+      expect(mocks.launchVokie).toHaveBeenCalledTimes(1);
+      expect(wrapper.text()).toContain("已打开 Vokie；正在等待它启动");
+
+      // Vokie 冷启动完成后，下一次自动复查返回 running=true：
+      // 右栏应自动勾选，主按钮放行，不需要用户再点「重新检测」。
+      mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+      await vi.advanceTimersByTimeAsync(1500);
+      await flushPromises();
+
+      expect(sideRow(wrapper, "Vokie 已运行")?.attributes("data-state")).toBe("ok");
+      expect(wrapper.text()).toContain("Vokie 正在运行，这一项可以继续了");
+      expect(wrapper.text()).not.toContain("正在等待它启动");
+      expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+        "true",
+      );
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("点「打开 Typeless」后自动检测并勾选已运行，不需要再点重新检测", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
+      const wrapper = await mountToolStep();
+      await toolCard(wrapper, "Typeless").trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain("Typeless 已安装但没有运行");
+      expect(sideRow(wrapper, "Typeless 已运行")?.attributes("data-state")).toBe("warn");
+
+      await wrapper
+        .findAll("button")
+        .find((button) => button.text().includes("打开 Typeless"))!
+        .trigger("click");
+      await flushPromises();
+      expect(mocks.launchTypeless).toHaveBeenCalledTimes(1);
+      expect(wrapper.text()).toContain("已打开 Typeless；正在等待它启动");
+
+      mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+      await vi.advanceTimersByTimeAsync(1500);
+      await flushPromises();
+
+      expect(sideRow(wrapper, "Typeless 已运行")?.attributes("data-state")).toBe("ok");
+      expect(wrapper.text()).toContain("Typeless 正在运行，这一项可以继续了");
+      expect(wrapper.text()).not.toContain("正在等待它启动");
+      expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+        "true",
+      );
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("窗口重新获得焦点时自行检测已打开的 Typeless 并通过检查", async () => {
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
+    const wrapper = await mountToolStep();
+    await toolCard(wrapper, "Typeless").trigger("click");
+    await flushPromises();
+    expect(sideRow(wrapper, "Typeless 已运行")?.attributes("data-state")).toBe("warn");
+
+    // 用户从开始菜单自行打开 Typeless 后切回 SayAll：焦点复查应自动检测，
+    // 不要求先点「重新检测」。
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+
+    expect(sideRow(wrapper, "Typeless 已运行")?.attributes("data-state")).toBe("ok");
+    expect(wrapper.text()).toContain("Typeless 正在运行，这一项可以继续了");
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+      "true",
+    );
+    wrapper.unmount();
+  });
+
+  it("自动复查超时后才提示用「重新检测」兜底，手动复查仍能放行", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
+      const wrapper = await mountToolStep();
+      await toolCard(wrapper, "Typeless").trigger("click");
+      await flushPromises();
+      await wrapper
+        .findAll("button")
+        .find((button) => button.text().includes("打开 Typeless"))!
+        .trigger("click");
+      await flushPromises();
+
+      // 8 次 × 1.5 s；每轮都让 IPC 的微任务先落定，避免轮询被在途守卫跳过。
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        await vi.advanceTimersByTimeAsync(1500);
+        await flushPromises();
+      }
+      expect(wrapper.text()).toContain(
+        "还没检测到 Typeless 在运行；如果它已经打开，点「重新检测」。",
+      );
+      expect(sideRow(wrapper, "Typeless 已运行")?.attributes("data-state")).toBe("warn");
+      expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-code")).toBe(
+        "tool.typeless.not_running",
+      );
+
+      // 12 秒用完后停止自动复查，避免在已放弃的路径上继续刷 IPC/日志。
+      const callsAfterTimeout = mocks.getTypelessInstallation.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.getTypelessInstallation.mock.calls.length).toBe(callsAfterTimeout);
+
+      // 「重新检测」保留为兜底入口。
+      mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+      await wrapper
+        .findAll("button")
+        .find((button) => button.text() === "重新检测")!
+        .trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("还没检测到 Typeless 在运行");
+      expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+        "true",
+      );
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("向导卸载后停止自动复查，不再写入已卸载的页面", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
+      const wrapper = await mountToolStep();
+      await toolCard(wrapper, "Typeless").trigger("click");
+      await flushPromises();
+      await wrapper
+        .findAll("button")
+        .find((button) => button.text().includes("打开 Typeless"))!
+        .trigger("click");
+      await flushPromises();
+
+      const callsBeforeUnmount = mocks.getTypelessInstallation.mock.calls.length;
+      wrapper.unmount();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(mocks.getTypelessInstallation.mock.calls.length).toBe(callsBeforeUnmount);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("requires an explicit key choice for 其他工具 and remembers 不按键", async () => {
