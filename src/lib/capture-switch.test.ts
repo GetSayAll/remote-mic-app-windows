@@ -132,13 +132,15 @@ describe("「开着但没生效」提示（2026-10-13 定稿）", () => {
     }
   });
 
-  it("启动失败时换文案：只给用户做得到的两步（issue #291 / 2026-10-27 定稿）", () => {
+  it("启动失败时换文案：助手自动修复，用户只需在持续失败时关开一次（2026-11-30 修订）", () => {
     const text = captureInactiveText("全按键支持", "startup_failing");
     // 首句必须说"没能启动"，而不是"还没有生效"——后者会让用户以为再等等就好。
     expect(text).toContain("暂时没能启动");
-    // 两步必须是用户能执行的：关开一次 → 重启电脑。
+    // 2026-11-30：助手会自动重启 RC003 的 BLE 父节点重建 HID 通道；文案不再把
+    // 重启电脑当默认方案，只保留用户能执行的一步兜底。
+    expect(text).toContain("自动修复");
     expect(text).toContain("请把开关关掉再打开一次");
-    expect(text).toContain("重启这台电脑");
+    expect(text).not.toContain("重启");
     // 阳性否决：不再要求用户"去找哪个程序"（2026-10-27 用户指出无从定位）。
     expect(text).not.toContain("其他程序");
     expect(text).not.toContain("退出");

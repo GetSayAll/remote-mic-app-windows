@@ -97,6 +97,25 @@ mod imp {
     /// 收不到 `R 1`，会在自动拉起第 5 轮 `/end` 掉助手；宁可不做无法被感知的
     /// 60 秒设备操作，退回原保底路径。
     const DEVICE_RECOVERY_BRIDGE_FRESH_MS: u64 = 10_000;
+    /// RC003 的 BLE 父设备节点重启冷却（2026-11-30 现场）。
+    ///
+    /// 覆盖升级清理会结束承载旧 Gadget 的 WUDFHost，再移除/重扫 HID 服务节点；
+    /// 在这台机器上 Windows 没有重建 HID 服务，只留下一个父设备缺失的 HID
+    /// Keyboard 孤儿。`pnputil /restart-device` 只重启这支遥控器的 BLE 父节点，
+    /// 1 秒内即可让系统重新枚举 HID-over-GATT 服务并拉起新的 WUDFHost。
+    ///
+    /// 冷却必须明显短于“用户重开开关”的等待耐心，又不能让应用的 5 秒重试
+    /// 节奏反复打断正在建立的 BLE 链路；60 秒是这两者之间的折中。
+    const BLE_DEVICE_RESTART_COOLDOWN_SECS: u64 = 60;
+    /// BLE 父设备重启时间戳（放运行时目录，跨助手进程重启仍生效）。
+    const BLE_DEVICE_RESTART_STAMP: &str = "ble-device-restart.stamp";
+    /// `pnputil /restart-device` 的有界等待。实测通常 <1 秒完成；超时就 kill，
+    /// 避免它脱离助手后台继续改设备节点。
+    const BLE_DEVICE_RESTART_TIMEOUT_MS: u64 = 10_000;
+    /// 重启后等待 HID 服务/WUDFHost 重建的总预算。主程序第 5 轮自动拉起
+    /// 约在 25 秒后 `/end` 助手，因此“命令 + 等待”必须留有余量。
+    const BLE_DEVICE_RESTART_WAIT_MS: u64 = 12_000;
+    const BLE_DEVICE_RESTART_POLL_MS: u64 = 500;
     /// 本轮准备好的 gadget DLL 路径：stale 分支自动刷新时用它重新注入。
     static PREPARED_GADGET_DLL: std::sync::OnceLock<std::path::PathBuf> =
         std::sync::OnceLock::new();
@@ -3046,7 +3065,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             return Err(error);
         }
         if let Some(instance) = instance_id {
-            recover_device_nodes(instance, logger);
+            recover_device_nodes_after_host_release(instance, logger);
         }
         wait_for_new_rc003_host(old_pid, logger)
     }
@@ -4434,6 +4453,20 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             .contains(&format!("{address:012x}"))
     }
 
+    /// 从设备实例 ID 的设备段末尾解析 12 位蓝牙地址（纯函数，单测覆盖）。
+    ///
+    /// RC003 的设备段形如
+    /// `{00001812-...}_Dev_VID&012717_PID&32b8_REV&00a4_c05d39c2d9db`；
+    /// 最后一个 `_` 之后就是遥控器地址。`BTHLE\DEV_<地址>` 父节点同形。
+    fn address_from_instance_id(instance: &str) -> Option<u64> {
+        let device = instance.split('\\').nth(1)?;
+        let tail = device.rsplit('_').next()?;
+        if tail.len() != 12 || !tail.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        u64::from_str_radix(tail, 16).ok()
+    }
+
     /// 主程序请求停止的信号文件（与桥接描述文件同目录）。
     ///
     /// **为什么需要**：助手是提权进程，普通权限的主程序杀不掉它；
@@ -4789,6 +4822,25 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             ],
         );
     }
+
+    /// 宿主已释放后的设备恢复：先重启这支遥控器的 BLE 父节点（快，且能让系统
+    /// 重新枚举 HID-over-GATT 服务）；失败才回退到原有的 `remove-device + scan`。
+    ///
+    /// 2026-11-30 现场：覆盖升级清理结束后，`remove-device + scan` 的退出码都是 0，
+    /// 但 Windows 没有重建 HID 服务；BLE 父节点 `restart-device` 在 1 秒内恢复。
+    /// 这里把更可靠的动作放在前面，只在它失败时保留旧路径。
+    #[cfg(windows)]
+    fn recover_device_nodes_after_host_release(instance_id: &str, logger: &Logger) {
+        if let Some(address) = address_from_instance_id(instance_id) {
+            if restart_ble_device_node(address, logger) {
+                return;
+            }
+        }
+        recover_device_nodes(instance_id, logger);
+    }
+
+    #[cfg(not(windows))]
+    fn recover_device_nodes_after_host_release(_instance_id: &str, _logger: &Logger) {}
 
     #[cfg(not(windows))]
     fn recover_device_nodes(_instance_id: &str, _logger: &Logger) {}
@@ -6649,7 +6701,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         report = cleanup_runtime_dir(&args.runtime_dir, logger);
                         // 删除只需要映射消失；设备节点的恢复放在删除之后做（要跑 pnputil，慢一拍）。
                         if let Some(instance) = entry.rc003_instance_id.clone() {
-                            recover_device_nodes(&instance, logger);
+                            recover_device_nodes_after_host_release(&instance, logger);
                         }
                     }
                 }
@@ -9004,7 +9056,247 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         }
     }
 
+    /// BLE 父设备节点重启的冷却判据（纯函数，单测覆盖）。
+    fn ble_restart_cooldown_elapsed(last_unix: Option<u64>, now_unix: u64) -> bool {
+        match last_unix {
+            None => true,
+            Some(last) => now_unix >= last && now_unix - last >= BLE_DEVICE_RESTART_COOLDOWN_SECS,
+        }
+    }
+
+    fn read_ble_restart_stamp(dir: &Path) -> Option<u64> {
+        fs::read_to_string(dir.join(BLE_DEVICE_RESTART_STAMP))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+    }
+
+    fn write_ble_restart_stamp(dir: &Path, now_unix: u64) {
+        let _ = fs::write(dir.join(BLE_DEVICE_RESTART_STAMP), format!("{now_unix}\n"));
+    }
+
+    /// 允许做 BLE 父设备重启的完整前置条件（纯函数，单测覆盖）。
+    ///
+    /// - 只有 `--follow-app`（应用自动拉起）才做：手动 `--selftest` / `--dry-run`
+    ///   不应改设备；
+    /// - 必须提权（`pnputil /restart-device` 需要管理员）；
+    /// - 必须知道应用正在用的那支遥控器的地址；
+    /// - 主程序桥接进程必须活着，避免应用已退出后由残留助手误动设备；
+    /// - 冷却已过，避免应用 5 秒重试节奏反复打断正在建立的 BLE 链路。
+    fn should_attempt_ble_device_restart(
+        follow_app: bool,
+        elevated: bool,
+        target_known: bool,
+        app_bridge_alive: bool,
+        cooldown_elapsed: bool,
+    ) -> bool {
+        follow_app && elevated && target_known && app_bridge_alive && cooldown_elapsed
+    }
+
+    fn read_bridge_pid_from(path: &Path) -> Option<u32> {
+        let text = fs::read_to_string(path).ok()?;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(value) = trimmed.strip_prefix("pid=") {
+                return value.trim().parse().ok();
+            }
+        }
+        None
+    }
+
+    /// 主程序桥接描述文件里的 `pid=` 是否仍指向存活的 `sayall-windows-app.exe`。
+    ///
+    /// 助手通常与主程序同用户；若提权用的是另一个管理员账户，则按固定相对路径
+    /// 枚举 `C:\Users\*`，取最近修改的一份描述文件。只读 PID，不连接、不写盘、
+    /// 不把路径写进日志。
+    #[cfg(windows)]
+    fn app_bridge_process_alive() -> bool {
+        let mut pid = read_bridge_pid_from(&default_app_bridge_path());
+        if pid.is_none() {
+            let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+            if let Ok(entries) = fs::read_dir("C:\\Users") {
+                for entry in entries.flatten() {
+                    let candidate = entry
+                        .path()
+                        .join("AppData")
+                        .join("Local")
+                        .join("SayAll")
+                        .join("rc003-bridge.ini");
+                    let Ok(metadata) = fs::metadata(&candidate) else {
+                        continue;
+                    };
+                    let Ok(modified) = metadata.modified() else {
+                        continue;
+                    };
+                    if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+                        best = Some((modified, candidate));
+                    }
+                }
+            }
+            pid = best.and_then(|(_, path)| read_bridge_pid_from(&path));
+        }
+        match pid {
+            Some(pid) => process_name(pid)
+                .map(|name| name.eq_ignore_ascii_case("sayall-windows-app.exe"))
+                .unwrap_or(false),
+            None => false,
+        }
+    }
+
+    /// 找到这支遥控器的 BLE **父**设备节点实例 ID。
+    ///
+    /// 实测（2026-11-30）：HID 服务节点缺失时，`Enum\BTHLEDEVICE\{00001812...}`
+    /// 下没有可启动的 UMDF 设备；但 `Enum\BTHLE\DEV_<地址>\<实例>` 仍存在。
+    /// `pnputil /restart-device` 必须作用在这个父节点上，系统才会重新枚举
+    /// GATT 服务并重建 HID 服务 + WUDFHost。
+    #[cfg(windows)]
+    fn find_bthle_device_instance(address: u64) -> Option<String> {
+        let root = reg_open(HKEY_LOCAL_MACHINE, ENUM_ROOT)?;
+        let bthle = reg_open(root, "BTHLE");
+        unsafe { RegCloseKey(root) };
+        let bthle = bthle?;
+        let device_name = format!("DEV_{address:012X}");
+        let device = reg_open(bthle, &device_name);
+        unsafe { RegCloseKey(bthle) };
+        let device = device?;
+        let mut found = None;
+        for instance in reg_subkeys(device) {
+            if instance_matches_address(&instance, address) {
+                found = Some(format!("BTHLE\\{device_name}\\{instance}"));
+                break;
+            }
+        }
+        unsafe { RegCloseKey(device) };
+        found
+    }
+
+    /// 只重启这支遥控器的 BLE 父设备节点，然后有界等待 HID 服务/WUDFHost 重建。
+    ///
+    /// 不删除配对、不改系统默认设备、不碰其它蓝牙设备；`pnputil` 的输出被丢弃，
+    /// 设备实例路径不进入日志。返回 true 表示 `enum_hosts()` 已能看到目标 RC003
+    /// 宿主，调用方可以重新走正常的宿主选择/注入流程。
+    #[cfg(windows)]
+    fn restart_ble_device_node(address: u64, logger: &Logger) -> bool {
+        let Some(instance) = find_bthle_device_instance(address) else {
+            logger.kv(
+                "[DEVICE]",
+                &[
+                    ("action", "restart_ble_node".into()),
+                    ("result", "no_instance".into()),
+                ],
+            );
+            return false;
+        };
+        let started = Instant::now();
+        let command = run_pnputil(
+            &["/restart-device", &instance],
+            BLE_DEVICE_RESTART_TIMEOUT_MS,
+        );
+        logger.kv(
+            "[DEVICE]",
+            &[
+                ("action", "restart_ble_node".into()),
+                ("phase", "command".into()),
+                ("command_exit", pnputil_result_label(&command).into()),
+                ("elapsed_ms", started.elapsed().as_millis().to_string()),
+                (
+                    "note",
+                    "只重启这支遥控器的 BLE 父节点；配对保留，HID 服务由系统重新枚举".into(),
+                ),
+            ],
+        );
+        if !matches!(command, Ok(true)) {
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_millis(BLE_DEVICE_RESTART_WAIT_MS);
+        loop {
+            if let Ok(scan) = enum_hosts() {
+                if scan
+                    .entries
+                    .iter()
+                    .any(|entry| entry.is_rc003 && host_entry_matches_address(entry, address))
+                {
+                    logger.kv(
+                        "[DEVICE]",
+                        &[
+                            ("action", "restart_ble_node".into()),
+                            ("phase", "completed".into()),
+                            ("result", "host_found".into()),
+                            ("elapsed_ms", started.elapsed().as_millis().to_string()),
+                        ],
+                    );
+                    return true;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(BLE_DEVICE_RESTART_POLL_MS));
+        }
+        logger.kv(
+            "[DEVICE]",
+            &[
+                ("action", "restart_ble_node".into()),
+                ("phase", "completed".into()),
+                ("result", "host_missing".into()),
+                ("elapsed_ms", started.elapsed().as_millis().to_string()),
+            ],
+        );
+        false
+    }
+
+    /// 找不到 RC003 宿主时的自动恢复入口（2026-11-30 现场）。
+    ///
+    /// 触发条件只有“应用自动拉起 + 提权 + 目标地址已知 + 主程序桥接进程活着 +
+    /// 冷却已过”。只在这支遥控器的 BLE 父节点上做一次 `restart-device`；成功后
+    /// 由调用方重新扫描宿主。任何失败都只返回 false，不改变原有退出码/文案。
+    #[cfg(windows)]
+    fn try_recover_missing_rc003_host(args: &Args, logger: &Logger) -> bool {
+        let elevated = is_elevated();
+        let target = read_target_address(logger);
+        let target_known = target.is_some();
+        let app_bridge_alive = app_bridge_process_alive();
+        let cooldown_elapsed =
+            ble_restart_cooldown_elapsed(read_ble_restart_stamp(&args.runtime_dir), now_unix());
+        if !should_attempt_ble_device_restart(
+            args.follow_app,
+            elevated,
+            target_known,
+            app_bridge_alive,
+            cooldown_elapsed,
+        ) {
+            logger.kv(
+                "[DEVICE]",
+                &[
+                    ("action", "restart_ble_node".into()),
+                    ("result", "skipped".into()),
+                    ("follow_app", args.follow_app.to_string()),
+                    ("elevated", elevated.to_string()),
+                    ("target_known", target_known.to_string()),
+                    ("app_bridge_alive", app_bridge_alive.to_string()),
+                    ("cooldown_elapsed", cooldown_elapsed.to_string()),
+                ],
+            );
+            return false;
+        }
+        let address = target.expect("target_known checked above");
+        write_ble_restart_stamp(&args.runtime_dir, now_unix());
+        restart_ble_device_node(address, logger)
+    }
+
+    #[cfg(not(windows))]
+    fn try_recover_missing_rc003_host(_args: &Args, _logger: &Logger) -> bool {
+        false
+    }
+
     fn resolve_target(args: &Args, logger: &Logger) -> Result<(u32, Vec<HostEntry>), i32> {
+        resolve_target_with_ble_recovery(args, logger, true)
+    }
+
+    fn resolve_target_with_ble_recovery(
+        args: &Args,
+        logger: &Logger,
+        allow_ble_recovery: bool,
+    ) -> Result<(u32, Vec<HostEntry>), i32> {
         let scan = match enum_hosts() {
             Ok(s) => s,
             Err(e) => {
@@ -9043,21 +9335,36 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             // 分情形归因。**不要**笼统写"设备未连接"——上一版正是在这里把
             // "HostPid 读取宽度写错" 误报成 "设备未连接"，白白消耗一轮真机运行。
             // 错误信息不许断言未经检验的原因。
-            if scan.diag_keys == 0 {
-                logger.line(
+            //
+            // 2026-11-30：第三种情形（有其他 WUDF 宿主、但没有 RC003）也可能是
+            // 覆盖升级清理结束后 Windows 没有重建 HID 服务。此时先尝试一次
+            // BLE 父设备节点重启；成功后重新扫描，失败才落回原来的退出码 11。
+            let mut device_lost = false;
+            let reason = if scan.diag_keys == 0 {
+                Some(
                     "[STOP] 本机 Enum 树里没有任何 WUDF 诊断节点（无 WUDFDiagnosticInfo）。\
                      这台机器上没有 UMDF 承载的设备，或注册表枚举被拦截。",
-                );
+                )
             } else if entries.is_empty() {
-                logger.line(
+                Some(
                     "[STOP] 找到了 WUDF 诊断节点，但 HostPid 一个都没能读出——\
                      这是**本程序的问题**，不是设备问题。请跑 --selftest 并反馈 [REG-WARN] 行。",
-                );
+                )
             } else {
-                logger.line(
+                device_lost = true;
+                Some(if allow_ble_recovery {
                     "[STOP] 读到 WUDF 宿主，但都不是承载 RC003 的实例。\
-                     RC003 未连接/未配对时即如此——请先连接遥控器后重跑。",
-                );
+                     可能是 RC003 未连接，也可能是 Windows 的 HID 设备节点丢失；正在尝试自动恢复。"
+                } else {
+                    "[STOP] 读到 WUDF 宿主，但都不是承载 RC003 的实例；\
+                     自动恢复后仍未找到。请把全按键支持关掉再打开一次，或在连接页重新连接遥控器。"
+                })
+            };
+            if device_lost && allow_ble_recovery && try_recover_missing_rc003_host(args, logger) {
+                return resolve_target_with_ble_recovery(args, logger, false);
+            }
+            if let Some(line) = reason {
+                logger.line(line);
             }
             return Err(11);
         }
@@ -11819,6 +12126,71 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             assert_eq!(pnputil_result_label(&Ok(false)), "exit_failed");
             assert_eq!(pnputil_result_label(&Err("timeout")), "timeout");
             assert_eq!(pnputil_result_label(&Err("spawn_failed")), "spawn_failed");
+        }
+    }
+
+    #[cfg(test)]
+    mod ble_device_restart_tests {
+        use super::{
+            ble_restart_cooldown_elapsed, should_attempt_ble_device_restart,
+            BLE_DEVICE_RESTART_COOLDOWN_SECS,
+        };
+
+        #[test]
+        fn restarts_only_for_follow_app_elevated_target_alive_app_and_cooldown() {
+            assert!(should_attempt_ble_device_restart(
+                true, true, true, true, true
+            ));
+            assert!(!should_attempt_ble_device_restart(
+                false, true, true, true, true
+            ));
+            assert!(!should_attempt_ble_device_restart(
+                true, false, true, true, true
+            ));
+            assert!(!should_attempt_ble_device_restart(
+                true, true, false, true, true
+            ));
+            assert!(!should_attempt_ble_device_restart(
+                true, true, true, false, true
+            ));
+            assert!(!should_attempt_ble_device_restart(
+                true, true, true, true, false
+            ));
+        }
+
+        #[test]
+        fn ble_restart_cooldown_is_bounded_and_clock_skew_is_conservative() {
+            let now = 1_000_000_u64;
+            assert!(ble_restart_cooldown_elapsed(None, now));
+            assert!(!ble_restart_cooldown_elapsed(
+                Some(now - (BLE_DEVICE_RESTART_COOLDOWN_SECS - 1)),
+                now
+            ));
+            assert!(ble_restart_cooldown_elapsed(
+                Some(now - BLE_DEVICE_RESTART_COOLDOWN_SECS),
+                now
+            ));
+            // 时钟回拨按冷却处理，避免立刻重试。
+            assert!(!ble_restart_cooldown_elapsed(Some(now + 1), now));
+        }
+
+        #[test]
+        fn address_is_parsed_from_the_device_instance_tail() {
+            let hid = "BTHLEDEVICE\\{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&012717_PID&32b8_REV&00a4_c05d39c2d9db\\9&220df34&6&0055";
+            assert_eq!(super::address_from_instance_id(hid), Some(0xc05d39c2d9db));
+            let parent = "BTHLE\\DEV_C05D39C2D9DB\\8&2b46eb95&0&c05d39c2d9db";
+            assert_eq!(
+                super::address_from_instance_id(parent),
+                Some(0xc05d39c2d9db)
+            );
+            // 末尾不是 12 位十六进制（这里是 REV 00a4）或没有地址段 → 不猜。
+            assert_eq!(
+                super::address_from_instance_id(
+                    "BTHLEDEVICE\\{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&012717_PID&32b8_REV&00a4\\9&220df34&6&0055"
+                ),
+                None
+            );
+            assert_eq!(super::address_from_instance_id("not-an-instance"), None);
         }
     }
 
