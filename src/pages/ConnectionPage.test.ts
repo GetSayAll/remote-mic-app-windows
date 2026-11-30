@@ -631,10 +631,11 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
-    await wrapper
+    const typelessCard = wrapper
       .findAll(".tool-card")
-      .find((card) => card.text().includes("Typeless"))!
-      .trigger("click");
+      .find((card) => card.text().includes("Typeless"))!;
+    expect(typelessCard.text()).toContain("按住说话；iOS 也可点按");
+    await typelessCard.trigger("click");
     await flushPromises();
 
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("typeless");

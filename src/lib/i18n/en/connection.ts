@@ -11,7 +11,7 @@ export default {
   "微信输入法": "WeType",
   "用默认语音键，最省事": "Uses the default voice trigger key; simplest option",
   "Vokie": "Vokie",
-  "按一下开始，再按一下结束": "Tap once to start, tap again to stop",
+  "按住说话；iOS 也可点按": "Hold to talk; iOS can also tap",
   "按一下遥控器语音键": "Tap the remote's voice button",
   "语音键怎么用": "How to use the voice button",
   "小米遥控器": "Xiaomi remote",
@@ -59,8 +59,8 @@ export default {
     "Typeless is running. It and Vokie both use Right Alt, so Vokie cannot receive the voice button. Quit Typeless before using Vokie.",
   "在要写字的地方按一下遥控器语音键，说完再按一下":
     "Tap the remote's voice button where you want to type, then tap it again when you finish",
-  "Typeless 只有“按一下开始、再按一下结束”，无线麦会替你发两次 Right Alt 点按；请先把 Typeless 的“语音输入”改为 Right Alt，按住多久不影响它。":
-    "Typeless only supports “tap once to start, tap again to stop”. SayAll sends two Right Alt taps for you; first change Typeless's Voice Input to Right Alt. How long you hold does not matter.",
+  "Typeless 本身只认“按一下开始、再按一下结束”，无线麦会替你发两次 Right Alt 点按；请先把 Typeless 的“语音输入”改为 Right Alt。用遥控器时按住说话即可。":
+    "Typeless itself only supports “tap once to start, tap again to stop”. SayAll sends two Right Alt taps for you; first change Typeless's Voice Input to Right Alt. With the remote, just press and hold to talk.",
   "流式显示，智能整理，不占用输入法":
     "Shows text live, organizes speech intelligently, does not replace your input method",
   "其他工具": "Other App",
