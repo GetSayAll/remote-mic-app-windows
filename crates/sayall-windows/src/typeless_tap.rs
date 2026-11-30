@@ -170,6 +170,16 @@ impl TypelessTap {
         self.start_tap_completed_at = None;
     }
 
+    /// 手机遥控：按下即启动，不等待遥控器音频的 150 ms 缓冲窗。
+    ///
+    /// 手机路径的第一次点按必须在 `voiceStart` 的启动回报之前完成；
+    /// `begin_immediate` 直接把截止时间设为当前时刻并返回 `StartTap`。
+    pub fn begin_immediate(&mut self, generation: u64, now: Instant) -> Vec<TypelessTapStep> {
+        self.begin(generation, now);
+        self.start_deadline = Some(now);
+        self.poll(now)
+    }
+
     /// 定时检查：到点则要求第一次点按。
     pub fn poll(&mut self, now: Instant) -> Vec<TypelessTapStep> {
         if self.phase != TypelessTapPhase::AwaitingStart
@@ -375,6 +385,34 @@ mod tests {
         );
         assert_eq!(tap.phase(), TypelessTapPhase::Active);
         assert_eq!(tap.audio(7, samples(&[4, 5])), Some(samples(&[4, 5])));
+    }
+
+    #[test]
+    fn phone_style_start_is_immediate_and_stops_after_drain() {
+        let mut tap = TypelessTap::new();
+        let now = Instant::now();
+
+        assert_eq!(
+            tap.begin_immediate(9, now),
+            vec![TypelessTapStep::StartTap],
+            "手机按下后必须立即要求第一次点按"
+        );
+        assert!(tap.next_deadline().is_none(), "已交给调用方，不得重复调度");
+        assert!(tap.on_start_tap_succeeded(now).is_empty());
+
+        assert_eq!(
+            tap.on_stream_stopped(),
+            vec![TypelessTapStep::Drain { generation: 9 }]
+        );
+        assert_eq!(tap.on_drain_finished(), vec![TypelessTapStep::StopTap]);
+        assert_eq!(
+            tap.stop_tap_not_before(),
+            Some(now + TYPELESS_MIN_TAP_GAP),
+            "两次点按之间必须等够最小间隔"
+        );
+
+        tap.on_stop_tap_finished();
+        assert_eq!(tap.phase(), TypelessTapPhase::Idle);
     }
 
     #[test]

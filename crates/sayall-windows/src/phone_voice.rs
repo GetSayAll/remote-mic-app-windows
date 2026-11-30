@@ -21,8 +21,14 @@
 //!
 //! 日志：沿用 `voice_attempt` / `chord_press` / `audio_begin` 的字段名，并加
 //! `source=phone` 区分来源——一次拉日志就能看出是哪条链路出的问题。
+//!
+//! Typeless 是例外：它只认「按一下开始、再按一下结束」，不能按住一个和弦。
+//! 手机路径在 `voiceStart` 之后才送音频，本机侧在第一次点按成功前不会读取
+//! 音频消息（TCP 顺序保留），因此不需要额外的 pre-roll；松开时先排空 CABLE，
+//! 再发第二次点按。断连/中断必须补第二次点按，避免 Typeless 留在录音状态。
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use sayall_core::settings::VoiceInputTool;
 
@@ -32,6 +38,9 @@ use crate::ime;
 use crate::ime::tool_label;
 use crate::send_input::KeyChord;
 use crate::send_input_windows::SendInputRuntime;
+use crate::typeless_tap::{
+    TypelessTap, TypelessTapStage, TypelessTapStep, TYPELESS_MIN_TAP_GAP, TYPELESS_TAP_HOLD,
+};
 
 /// 一次语音会话里已经取得的资源。释放时必须成对，所以由调用方持有。
 #[derive(Debug, Default)]
@@ -42,6 +51,8 @@ pub struct PhoneVoiceSession {
     virtual_hid: Option<Arc<dyn VirtualHidTrigger>>,
     /// 音频代次；`None` 表示音频会话没开起来。
     audio_generation: Option<u64>,
+    /// Typeless 会话：两次独立 Right Alt 点按之间由它保存时序状态。
+    typeless: Option<TypelessTap>,
     /// 这一段语音的编号，由调用方给（手机遥控用语音启动的请求编号）。
     session_id: u64,
 }
@@ -57,8 +68,11 @@ enum HeldTrigger {
 
 impl PhoneVoiceSession {
     /// 是否已经按下了触发键（收尾时据此决定要不要释放）。
+    ///
+    /// Typeless 没有「按住」状态，但第一次点按成功后它确实在录音；`release`
+    /// 仍必须补第二次点按，所以这里把它算作持有。
     pub fn is_holding(&self) -> bool {
-        self.held.is_some()
+        self.held.is_some() || self.typeless.is_some()
     }
 
     /// 是否已经开了音频会话。
@@ -115,6 +129,9 @@ pub trait VirtualHidTrigger: Send + Sync + std::fmt::Debug {
 
 /// 按下：切输入法 → 注入和弦 → 开音频会话。
 ///
+/// Typeless 走单独路径：先开音频会话，再发第一次 Right Alt 点按；失败时关闭
+/// 音频会话且不补第二次点按。其余工具保持「按住说话」。
+///
 /// 任何一步失败都会**先把已取得的资源释放掉**再返回错误，调用方不需要做补偿。
 pub fn press(
     send_input: &SendInputRuntime,
@@ -143,18 +160,36 @@ pub fn press(
             "豆包会丢弃模拟按键。请改用微信输入法，或打开“支持更多输入工具”并安装增强组件。",
         ));
     }
-    // 手机遥控的音频在 voice_start 之后才到达；Typeless 需要「先点按、
-    // 再在排空后点按第二次」，当前手机路径没有 pre-roll/drain 收尾，
-    // 直接按住会留下持续录音。显式失败，遥不可用优于静默开着一个会话。
+    // Typeless 只认「按一下开始、再按一下结束」，不能沿用按住和弦。
+    // 手机语音在 voiceStart 之后立即到达；本机侧在 start_voice_output 返回
+    // 之前不会读取这些消息，TCP 顺序会把它们保留到第一次点按成功之后，
+    // 因此不需要额外的 pre-roll。先开音频会话：开不起来就不要再点 Typeless，
+    // 否则会出现「开始录音但没有音频」的半截会话。
     if matches!(tool, Some(VoiceInputTool::Typeless)) {
+        if let Err(error) = audio.begin_session(generation) {
+            gatt_note(format!(
+                "audio_begin result=err source=phone session={session_id} error_domain=audio error_code=begin_failed reason=wasapi_rejected retryable=true"
+            ));
+            return Err(PhoneVoiceError::new(
+                voice_code::AUDIO_UNAVAILABLE,
+                error.to_string(),
+            ));
+        }
+        session.audio_generation = Some(generation);
         gatt_note(format!(
-            "chord_press result=skipped source=phone session={session_id} reason=typeless_tap_unsupported tool={}",
-            tool_label(tool),
+            "typeless_tap action=session_start source=phone session={session_id} generation={generation}"
         ));
-        return Err(PhoneVoiceError::new(
-            voice_code::INJECTION_FAILED,
-            "手机遥控暂不支持 Typeless 的点按触发；请使用遥控器语音键。",
-        ));
+        match start_typeless(send_input, generation, session_id) {
+            Ok(tap) => {
+                session.typeless = Some(tap);
+                return Ok(session);
+            }
+            Err(error) => {
+                let _ = audio.interrupt_session();
+                session.audio_generation = None;
+                return Err(PhoneVoiceError::new(voice_code::INJECTION_FAILED, error));
+            }
+        }
     }
 
     // 1) 输入法激活。失败只记录，不阻断：不比现状更差（与遥控器路径同一取舍）。
@@ -237,6 +272,159 @@ fn press_virtual_hid(
     Ok(())
 }
 
+/// 开始 Typeless 会话：发第一次 Right Alt 点按。
+///
+/// 手机路径的音频在 `voiceStart` 之后才到；这里同步完成点按后再让调用方
+/// 报告启动成功，音频消息随后才会被读取，因此不需要 pre-roll。
+fn start_typeless(
+    send_input: &SendInputRuntime,
+    generation: u64,
+    session_id: u64,
+) -> Result<TypelessTap, String> {
+    start_typeless_with(generation, session_id, |stage, id| {
+        send_typeless_tap(send_input, stage, id)
+    })
+}
+
+fn start_typeless_with(
+    generation: u64,
+    session_id: u64,
+    tap_injector: impl Fn(TypelessTapStage, u64) -> Result<(), String>,
+) -> Result<TypelessTap, String> {
+    let mut tap = TypelessTap::new();
+    let steps = tap.begin_immediate(generation, Instant::now());
+    debug_assert_eq!(steps, vec![TypelessTapStep::StartTap]);
+    tap_injector(TypelessTapStage::Start, session_id)?;
+    let follow_up = tap.on_start_tap_succeeded(Instant::now());
+    debug_assert!(
+        follow_up.is_empty(),
+        "手机路径没有 pre-roll，第一次点按成功后不应有待执行步骤"
+    );
+    Ok(tap)
+}
+
+/// 注入一次 Typeless 点按（按下、保持、抬起）。
+///
+/// 与遥控器路径的 `ble::send_typeless_tap` 保持同一时序；日志加
+/// `source=phone`，不混入遥控器的 generation 字段。
+fn send_typeless_tap(
+    send_input: &SendInputRuntime,
+    stage: TypelessTapStage,
+    session_id: u64,
+) -> Result<(), String> {
+    let chord = stage.chord();
+    let result = (|| {
+        send_input
+            .press(&chord)
+            .map_err(|error| format!("按下 {} 失败：{error}", stage.keys_label()))?;
+        std::thread::sleep(TYPELESS_TAP_HOLD);
+        send_input
+            .release(&chord)
+            .map_err(|error| format!("抬起 {} 失败：{error}", stage.keys_label()))
+    })();
+    if result.is_err() {
+        // 与遥控器路径同款兜底：抬起失败时再补一次，避免修饰键粘住。
+        std::thread::sleep(Duration::from_millis(20));
+        let _ = send_input.release(&chord);
+    }
+    let still_down = crate::send_input_windows::right_alt_down();
+    gatt_note(format!(
+        "typeless_tap action={}_tap source=phone session={session_id} keys={} hold_ms={} result={} still_down={still_down}",
+        stage.label(),
+        stage.keys_label(),
+        TYPELESS_TAP_HOLD.as_millis(),
+        if result.is_ok() { "passed" } else { "failed" }
+    ));
+    result.map(|_| ())
+}
+
+/// 松开：先排空 CABLE 尾音，再发第二次点按。
+fn finish_typeless(
+    send_input: &SendInputRuntime,
+    audio: &AudioRuntime,
+    tap: &mut TypelessTap,
+    session_id: u64,
+    generation: Option<u64>,
+) {
+    finish_typeless_with(
+        tap,
+        session_id,
+        generation,
+        |generation| {
+            audio
+                .finish_session(generation)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        },
+        |stage, id| send_typeless_tap(send_input, stage, id),
+    );
+}
+
+fn finish_typeless_with(
+    tap: &mut TypelessTap,
+    session_id: u64,
+    generation: Option<u64>,
+    drain: impl Fn(u64) -> Result<(), String>,
+    tap_injector: impl Fn(TypelessTapStage, u64) -> Result<(), String>,
+) {
+    if !tap.has_started_tap() {
+        return;
+    }
+    gatt_note(format!(
+        "typeless_tap action=remote_release source=phone session={session_id}"
+    ));
+    if let Some(generation) = generation {
+        match drain(generation) {
+            Ok(_) => gatt_note(format!(
+                "typeless_tap action=drain source=phone session={session_id} generation={generation} result=passed"
+            )),
+            Err(error) => gatt_note(format!(
+                "typeless_tap action=drain source=phone session={session_id} generation={generation} result=failed error_domain=audio error_code=finish_failed retryable=true detail={error}"
+            )),
+        }
+    }
+    // 状态机原本要在 Drain 步骤后才会进入 Stopping；这里已经实际排空，
+    // 直接消费掉 Drain 步骤，避免重复等待。
+    let _ = tap.on_stream_stopped();
+    let _ = tap.on_drain_finished();
+    wait_typeless_stop_gap(tap);
+    if let Err(error) = tap_injector(TypelessTapStage::Stop, session_id) {
+        gatt_note(format!(
+            "typeless_tap action=stop_tap source=phone session={session_id} result=failed detail={}",
+            error.replace(' ', "_")
+        ));
+    }
+    tap.on_stop_tap_finished();
+}
+
+/// 中断：音频直接掐断，但仍要补第二次点按，避免 Typeless 留在录音状态。
+fn abort_typeless(send_input: &SendInputRuntime, tap: &mut TypelessTap, session_id: u64) {
+    let steps = tap.abort();
+    if steps.is_empty() {
+        return;
+    }
+    gatt_note(format!(
+        "typeless_tap action=abort source=phone session={session_id}"
+    ));
+    wait_typeless_stop_gap(tap);
+    if let Err(error) = send_typeless_tap(send_input, TypelessTapStage::Stop, session_id) {
+        gatt_note(format!(
+            "typeless_tap action=abort_stop_tap source=phone session={session_id} result=failed detail={}",
+            error.replace(' ', "_")
+        ));
+    }
+    tap.on_stop_tap_finished();
+}
+
+fn wait_typeless_stop_gap(tap: &TypelessTap) {
+    if let Some(not_before) = tap.stop_tap_not_before() {
+        let now = Instant::now();
+        if not_before > now {
+            std::thread::sleep(not_before - now);
+        }
+    }
+}
+
 /// 释放：先放开和弦，再收尾音频。两步各自独立，任一步失败都不影响另一步。
 ///
 /// 顺序是有意的——**先放开按键**：按键按住的后果（AI 应用一直在听）比音频多收一会儿
@@ -246,6 +434,11 @@ pub fn release(
     audio: &AudioRuntime,
     session: &mut PhoneVoiceSession,
 ) {
+    if let Some(mut tap) = session.typeless.take() {
+        let generation = session.audio_generation.take();
+        finish_typeless(send_input, audio, &mut tap, session.session_id, generation);
+        return;
+    }
     match session.held.take() {
         Some(HeldTrigger::Chord(chord)) => {
             if let Err(error) = send_input.release(&chord) {
@@ -282,6 +475,12 @@ pub fn interrupt(
     audio: &AudioRuntime,
     session: &mut PhoneVoiceSession,
 ) {
+    if let Some(mut tap) = session.typeless.take() {
+        let _ = audio.interrupt_session();
+        session.audio_generation = None;
+        abort_typeless(send_input, &mut tap, session.session_id);
+        return;
+    }
     match session.held.take() {
         Some(HeldTrigger::Chord(chord)) => {
             if let Err(error) = send_input.release(&chord) {
@@ -431,26 +630,113 @@ mod tests {
         assert!(error.detail.contains("豆包"));
     }
 
-    /// 有虚拟 HID 时按下走设备层，释放必须成对。
+    /// 回归：手机遥控不再对 Typeless fail-fast。第一次点按成功后，会话
+    /// 必须保持「持有」状态，并走「排空 → 第二次点按」的收尾顺序。
     #[test]
-    fn typeless_phone_path_fails_fast_instead_of_holding_the_key() {
+    fn typeless_phone_session_holds_until_stop_tap() {
+        let mut tap = TypelessTap::new();
+        let now = Instant::now();
+        assert_eq!(
+            tap.begin_immediate(3, now),
+            vec![TypelessTapStep::StartTap],
+            "手机路径必须立即发第一次点按"
+        );
+        assert!(tap.on_start_tap_succeeded(now).is_empty());
+
+        let mut session = PhoneVoiceSession {
+            typeless: Some(tap),
+            audio_generation: Some(3),
+            session_id: 3,
+            ..PhoneVoiceSession::default()
+        };
+        assert!(session.is_holding(), "Typeless 录音中必须算作持有");
+        assert!(session.has_audio());
+
+        let mut tap = session.typeless.take().expect("Typeless 状态");
+        assert_eq!(
+            tap.on_stream_stopped(),
+            vec![TypelessTapStep::Drain { generation: 3 }],
+            "松手先排空 CABLE"
+        );
+        assert_eq!(
+            tap.on_drain_finished(),
+            vec![TypelessTapStep::StopTap],
+            "排空后才发第二次点按"
+        );
+        assert!(
+            tap.stop_tap_not_before().is_some(),
+            "两次点按之间必须留出最小间隔"
+        );
+    }
+
+    /// 手机路径按下时只发一次 StartTap，不按厂家按住和弦。
+    #[test]
+    fn phone_typeless_start_injects_one_start_tap() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let tap = start_typeless_with(7, 7, |stage, session_id| {
+            calls
+                .borrow_mut()
+                .push(format!("tap:{}:{session_id}", stage.label()));
+            Ok(())
+        })
+        .expect("起点按成功");
+
+        assert_eq!(calls.into_inner(), vec!["tap:start:7"]);
+        assert!(tap.has_started_tap());
+    }
+
+    #[test]
+    fn phone_typeless_start_failure_propagates() {
+        let error = start_typeless_with(8, 8, |_, _| Err("inject failed".to_owned()))
+            .expect_err("起点按失败必须返回错误");
+        assert_eq!(error, "inject failed");
+    }
+
+    /// 松开必须先排空，再发 StopTap；排空失败也不能把 Typeless 留在录音状态。
+    #[test]
+    fn phone_typeless_finish_drains_before_stop_tap_and_survives_drain_failure() {
+        let mut tap = start_typeless_with(9, 9, |_, _| Ok(())).expect("起点按成功");
+        let calls = std::cell::RefCell::new(Vec::new());
+        finish_typeless_with(
+            &mut tap,
+            9,
+            Some(9),
+            |generation| {
+                calls.borrow_mut().push(format!("drain:{generation}"));
+                Err("drain failed".to_owned())
+            },
+            |stage, session_id| {
+                calls
+                    .borrow_mut()
+                    .push(format!("tap:{}:{session_id}", stage.label()));
+                Ok(())
+            },
+        );
+
+        assert_eq!(calls.into_inner(), vec!["drain:9", "tap:stop:9"]);
+        assert_eq!(
+            tap.phase(),
+            crate::typeless_tap::TypelessTapPhase::Idle,
+            "StopTap 后状态必须回到 Idle"
+        );
+    }
+
+    /// 第一次点按尚未成功时，释放不得补发第二次点按（Typeless 根本没开始）。
+    #[test]
+    fn release_of_unstarted_typeless_session_does_not_inject() {
         let send_input = SendInputRuntime::new();
         let audio = AudioRuntime::new();
-        let error = press(
-            &send_input,
-            &audio,
-            Some(KeyChord {
-                keys: vec![KeyCode::RightAlt],
-            }),
-            Some(VoiceInputTool::Typeless),
-            None,
-            2,
-            2,
-        )
-        .expect_err("手机遥控暂不支持 Typeless 点按，必须立即失败");
+        let mut tap = TypelessTap::new();
+        let _ = tap.begin_immediate(4, Instant::now());
+        let mut session = PhoneVoiceSession {
+            typeless: Some(tap),
+            session_id: 4,
+            ..PhoneVoiceSession::default()
+        };
 
-        assert_eq!(error.code, voice_code::INJECTION_FAILED);
-        assert!(error.detail.contains("Typeless"));
+        release(&send_input, &audio, &mut session);
+
+        assert!(!session.is_holding());
     }
 
     /// 有虚拟 HID 时按下走设备层，释放必须成对。
