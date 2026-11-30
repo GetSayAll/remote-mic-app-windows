@@ -1,0 +1,77 @@
+name: Sync Windows CDN after release
+run-name: sync-windows-cdn ${{ github.event.release.tag_name || inputs.tag }}
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing published Windows release tag to sync
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-cdn-sync-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Trigger and verify website CDN sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      TARGET_REPO: GetSayAll/sayall-private-platform
+      SYNC_WORKFLOW: sync-windows-update-feeds.yml
+      FEED_SYNC_TOKEN: ${{ secrets.SAYALL_FEED_SYNC_TOKEN }}
+      GH_TOKEN: ${{ secrets.SAYALL_FEED_SYNC_TOKEN }}
+    steps:
+      - name: Validate tag and token
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Unsupported release tag: $TAG"
+            exit 1
+          }
+          test -n "$FEED_SYNC_TOKEN" || {
+            echo "::error::Missing SAYALL_FEED_SYNC_TOKEN. Add a fine-grained PAT with Actions: Read and write on $TARGET_REPO."
+            exit 1
+          }
+
+      - name: Dispatch website feed sync
+        id: dispatch
+        shell: bash
+        run: |
+          set -euo pipefail
+          before="$(gh run list --repo "$TARGET_REPO" --workflow "$SYNC_WORKFLOW" --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+          payload="$(jq -cn --arg tag "$TAG" '{ref:"main",inputs:{expected_tag:$tag,mode:"sync"}}')"
+          curl -fsS -X POST \
+            -H "Authorization: Bearer $FEED_SYNC_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/$TARGET_REPO/actions/workflows/$SYNC_WORKFLOW/dispatches" \
+            -d "$payload"
+          echo "Dispatched $SYNC_WORKFLOW for $TAG"
+
+      - name: Wait for website sync
+        shell: bash
+        env:
+          BEFORE: ${{ steps.dispatch.outputs.before }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 36); do
+            latest="$(gh run list --repo "$TARGET_REPO" --workflow "$SYNC_WORKFLOW" --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
+            if [ "$latest" != "$BEFORE" ] && [ "$latest" != "0" ]; then
+              gh run watch "$latest" --repo "$TARGET_REPO" --exit-status --interval 30
+              exit $?
+            fi
+            sleep 10
+          done
+          echo "::error::Timed out waiting for website feed sync run"
+          exit 1
