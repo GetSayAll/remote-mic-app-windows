@@ -32,7 +32,7 @@ node --test worker/download-proxy.test.mjs \
   scripts/prepare-windows-update-feeds.test.mjs
 ```
 
-结果：`passed`，90 tests / 90 passed。
+结果：`passed`，92 tests / 92 passed（2026-11-30 最新；新增 Mac/Windows expected tag 隔离与 Windows-only R2 发布用例）。
 
 覆盖：
 
@@ -69,18 +69,37 @@ cargo check -p sayall-windows-app --features runtime-simulation
 - 2026-11-30 单独运行 `node scripts/prepare-windows-update-feeds.mjs`：`passed`，从已发布的 `v1.9.9` 生成 stable/preview 两份清单，安装包 URL 为 `download.sayall.app`，签名与 `.sig` 一致。
 - 同一次会话随后运行 Mac + Windows 组合构建：`failed`（本机到 `github.com` 连接超时/重置，Mac appcast 与 Windows `latest.json` 下载均失败）。这是网络环境失败，不是清单契约失败；构建按设计在写文件前停止。
 
-## 部署后在线验收（deferred）
+## 线上验收（2026-11-30）
 
-以下项目在 Worker 部署和首次 `Sync Windows update feeds` 之前不能声明通过：
+[Run 46409592750](https://github.com/GetSayAll/sayall-private-platform/actions/runs/46409592750) 已完成 staging → production 部署与首次 `Sync Windows update feeds`。
 
-1. `HEAD https://download.sayall.app/windows/channels/stable/latest.json` 返回 200、`application/json`、`no-cache`；preview 同。staging 只核对清单字节与 URL 契约；安装包 HEAD 只在 production 执行，避免首次部署时 production Worker 路由尚未上线造成假失败。
-2. stable 清单只指向 GitHub 最新正式 Release 对应 tag；preview 清单指向最高语义版本；两份清单 URL 均为 `download.sayall.app/windows/releases/...`。
-3. 安装器、`.sig`、`latest.json` 的 CDN 下载与 GitHub 固定 Tag 字节一致；HEAD、Range 206、条件请求正常。
-4. 未同步 R2 时 Worker 代理 GitHub 仍可用；同步 R2 后跳转 `assets.sayall.app/sha256/<sha>/windows/releases/...`，字节与摘要一致。
-5. Windows 真机：安装当前公开版本 → 启用预览/关闭预览分别检查 → 发现新版本 → 下载 → minisign 验签 → NSIS passive 安装 → 自动重启；观察 `updater.check.*` 日志的 `source=preview-cdn|stable|preview-github` 与实际分支一致。
+已 `passed`：
+
+1. `HEAD` stable/preview 清单返回 200、`application/json`、`no-cache`。
+2. stable 指向 1.9.7，preview 指向 1.9.9；两份清单 URL 均为 `download.sayall.app/windows/releases/...`。
+3. 安装包 302 → `assets.sayall.app/sha256/<sha>/windows/releases/...`，目标 HEAD 200；v1.9.7 为 19,576,001 bytes，v1.9.9 为 20,225,108 bytes；Range 请求返回 206；`.sig` 返回 302 且 R2 manifest 存在对应 key。
+4. 同步 R2 后跳转 `assets.sayall.app/sha256/<sha>/windows/releases/...`，R2 manifest 含 8 个 Windows key；发布脚本已按 GitHub 资产 SHA-256 校验。
+
+仍 `deferred`：
+
+5. Windows 真机：安装 1.9.12+ CDN 版本 → 启用预览/关闭预览分别检查 → 发现更新版本 → 下载 → minisign 验签 → NSIS passive 安装 → 自动重启；观察 `updater.check.*` 日志的 `source=preview-cdn|stable|preview-github` 与实际分支一致。
 6. 断网、CDN 404、CDN 清单损坏三种失败路径分别回退/报错，不出现“静默停在旧版本”以外的错误行为；陈旧清单的发布同步风险由发布流程核对。
 7. RC001/RC003 连接态执行更新：`install.before_exit disconnect=ok`，安装后重新连接正常。
 8. 中国大陆不同运营商、冷缓存首下载与二次下载；记录 CDN/代理命中与耗时，不记录设备身份或语音内容。
+
+补充缺口：
+
+- **Bootstrap**：当前公开 1.9.7/1.9.9 不含 CDN updater，仍走 GitHub；测试 CDN 更新必须先安装 1.9.12+ 本地构建，并发布 1.9.13+。不能按“安装当前公开版本”直接测 CDN。
+- **条件请求**：安装包 HEAD/302/206 已通过，304 条件请求尚未单独取证。
+- **Worker 代理回退**：未镜像资产的 GitHub 代理当前返回 502（Mac preview 2.0.15 已复现）；Windows 发布必须先完成 R2 镜像，不能把代理回退当作可用兜底。
+
+## 本地 CDN 构建验证（2026-11-30）
+
+- 构建源：`origin/main` `1c42168`；版本 1.9.12；使用本机测试密钥签名（与生产 pubkey 不匹配，**产物不可发布**）。
+- 安装包：`target/release/bundle/nsis/无线麦 SayAll_1.9.12_x64-setup.exe`，SHA-256 `f133354c6448d65e029337647005a9efaba6564c7ed075d78ff7511ebd67f8d7`。
+- 嵌入校验：21 个前端资源全部嵌入；静默安装后 app exe 与构建 exe 差 3 bytes（UNK→NSS），helper / gadget / MCP 哈希一致。
+- 启动日志：`updater.check.start source=command channel=preview feed=cdn` → `updater.check.ok source=preview-cdn available=false took_ms=306`。当前 stable 1.9.7 / preview 1.9.9 均低于 1.9.12，因此无更新；真正的更新下载/安装需要发布 1.9.13+。
+- 界面截图确认版本 1.9.12、正常应用界面，无更新错误提示。
 
 ## 失败判定
 

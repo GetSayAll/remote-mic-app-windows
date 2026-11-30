@@ -4,8 +4,11 @@
 
 - [x] Windows 更新优先走 `download.sayall.app` 固定通道：stable 为 `/windows/channels/stable/latest.json`，preview 为 `/windows/channels/preview/latest.json`；预览开关仍表示“包含预览版”，官网构建时从已发布 GitHub Release 选择候选并把安装包 URL 改写为同域 CDN。
 - [x] 客户端回退：stable 配置端点按 CDN → GitHub 顺序尝试；preview 先查 CDN，失败后再走 GitHub Atom feed + 固定 tag 清单。原始错误只写 `updater.check.*` 诊断日志。
-- [x] 自动化 `passed`：官网 `node --test` 90 项（Windows 清单生成、Worker 代理/镜像、R2 发布）；本仓 `pnpm test` 811 passed / 10 skipped、`cargo test --workspace` 全通过、`cargo test -p sayall-windows-app updater::tests` 11 passed / 1 ignored、`cargo check --workspace` 与 `cargo check -p sayall-windows-app --features runtime-simulation`。
-- [ ] `deferred`：`sayall-download` Worker 部署、`Sync Windows update feeds` 首次运行、线上 `download.sayall.app/windows/channels/*` 字节与安装包 CDN 下载、Windows 真机从旧版更新到 CDN 新版本、RC001/RC003 连接态更新退出清理、中国大陆不同运营商实测。
+- [x] 自动化 `passed`：官网 `node --test` 92 项（Windows 清单生成、Worker 代理/镜像、R2 发布、Mac/Windows expected tag 隔离）；本仓 `pnpm test` 811 passed / 10 skipped、`cargo test --workspace` 全通过、`cargo test -p sayall-windows-app updater::tests` 11 passed / 1 ignored、`cargo check --workspace` 与 `cargo check -p sayall-windows-app --features runtime-simulation`。
+- [x] 线上部署与静态资产 `passed`（2026-11-30，[Run 46409592750](https://github.com/GetSayAll/sayall-private-platform/actions/runs/46409592750)）：`sayall-download` staging→production 部署和首次 `Sync Windows update feeds` 通过；stable 1.9.7 / preview 1.9.9 清单返回 200 + `no-cache`；安装包 302 到 `assets.sayall.app` R2，HEAD 200、Range 206；R2 manifest 含 8 个 Windows key。
+- [x] 本地 CDN 构建与无更新检查 `passed`（2026-11-30）：从 `origin/main` `1c42168` 构建 1.9.12（本机测试密钥签名，不可发布），安装包 SHA-256 `f133354c6448d65e029337647005a9efaba6564c7ed075d78ff7511ebd67f8d7`；21 个前端资源嵌入、安装后 app 差 3 bytes、helper/gadget/MCP 哈希一致；启动日志 `source=preview-cdn available=false`。真实更新仍 deferred。
+- [ ] `deferred`：Windows 真机从 CDN 版本更新到新版本（需先发布 1.9.13+）、RC001/RC003 连接态更新退出清理、断网/CDN 404/清单损坏失败路径、条件请求 304、未镜像资产的 Worker GitHub 代理回退（当前 502）、中国大陆不同运营商冷/热缓存实测。
+- [ ] `deferred`（bootstrap）：现有 1.9.7/1.9.9 客户端不含 CDN updater，仍走 GitHub；用户必须通过一次 GitHub 更新或手动安装 1.9.12+ CDN 版本。Release Notes/支持文档待补。
 
 ## 语音识别"能出字但对不上"的定位链（2026-10-27 用户报障，已定位为配置问题）
 

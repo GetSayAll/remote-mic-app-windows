@@ -94,6 +94,7 @@
 - `scripts/generate-updater-manifest.ps1` 生成 `latest.json`、ASCII 安装器名、`.sig` 和 `SHA256SUMS.txt`。清单中的签名是 `.sig` 内容，不是路径；下载地址必须为 HTTPS。
 - **CDN 固定通道（2026-11-30）**：应用内更新优先读取 `https://download.sayall.app/windows/channels/stable/latest.json`；开启预览版时读取 `https://download.sayall.app/windows/channels/preview/latest.json`，失败才回退 GitHub。两份清单由官网私有仓库的 `sayall-download` Worker 从已发布 GitHub Release 生成，安装包 URL 改写为 `https://download.sayall.app/windows/releases/<tag>/SayAll-Windows-<version>-x64-setup.exe`，校验版本、`.sig` 内容与 GitHub 资产 SHA-256；客户端仍由 minisign 强制验签。构建入口：`apps/official-sites/sayall-app/scripts/prepare-windows-update-feeds.mjs`。
 - **发布后同步 CDN**：Release Publish 后，在官网私有仓库运行 `Sync Windows update feeds`（`workflow_dispatch`，`expected_tag` = 本次 tag，`mode = sync`），并核对 stable 清单指向本次正式版、preview 清单指向当前最高语义版本（可能是本次正式版或更新的预览版）、安装包 URL 为本域 CDN。未同步时旧清单仍可检查，但不会发现本次版本；GitHub 回退只在清单请求失败时生效，不用于修正陈旧清单。
+- **旧版 bootstrap**：1.9.7/1.9.9 等旧版客户端不含 CDN updater，仍走 GitHub；发布 1.9.13+ 后，这些用户必须完成一次 GitHub 更新或手动安装 CDN 包才能接入固定通道。Release Notes/支持说明必须写明，不能把“feed 已上线”理解为旧版会自动改走 CDN。
 - 发布前打印并核对待上传资产清单、大小和 SHA-256；删除或覆盖远端资产不属于正常重试流程。
 - 应用内更新退出前必须显式断开 BLE、释放键态和停止音频；不能依赖 `Drop`，也不能强杀正在连接的旧进程。
 
