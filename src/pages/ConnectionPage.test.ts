@@ -627,38 +627,45 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("点 Typeless 卡片：区分遥控器按住与 iOS 点按/长按", async () => {
+  it("点 Typeless 卡片：区分遥控器按住与移动端点按/长按", async () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
     const typelessCard = wrapper
       .findAll(".tool-card")
       .find((card) => card.text().includes("Typeless"))!;
-    expect(typelessCard.text()).toContain("按住说话；iOS 也可点按");
+    expect(typelessCard.text()).toContain("按住说话；移动端也可点按");
     await typelessCard.trigger("click");
     await flushPromises();
 
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("typeless");
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Typeless");
+    expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt");
+
     const panel = wrapper.find(".setup-col:nth-child(2)");
     expect(panel.text()).toContain("语音键怎么用");
-    expect(panel.text()).toContain("小米遥控器");
-    expect(panel.text()).toContain("按住语音键说话，松开结束");
-    expect(panel.text()).toContain("遥控器不支持点按");
-    expect(panel.text()).toContain("iOS App");
-    expect(panel.text()).toContain("长按：按住说话，松开结束");
-    expect(panel.text()).toContain("点按：按一下开始，说完再点一下结束");
+    expect(panel.text()).toContain("按住遥控器语音键");
+    expect(panel.text()).toContain("已自动设置");
+    expect(panel.text()).toContain("Typeless 本身只认点按");
     expect(panel.text()).toContain("无线麦会自动转换");
+    expect(panel.text()).not.toContain("小米遥控器");
     expect(panel.text()).not.toContain("不需要按住语音键");
     expect(panel.text()).not.toContain("两次 Right Alt");
     expect(panel.text()).not.toContain("Vokie 的优先级最高");
     expect(panel.text()).toContain("会抢走 Typeless 的语音键");
-    expect(wrapper.findAll(".checklist li").map((item) => item.text())).toEqual([
-      "1Typeless 麦克风选 CABLE Output",
-      "2Typeless 的“语音输入”快捷键改为 Right Alt",
-      "3在要写字的地方按一下遥控器语音键，说完再按一下",
-    ]);
+
+    const step3 = wrapper.find(".setup-col:nth-child(3)");
+    expect(step3.text()).toContain("Typeless 麦克风选 CABLE Output");
+    expect(step3.text()).toContain("Typeless 的“语音输入”快捷键改为 右 Alt");
+    expect(step3.text()).toContain("在要写字的地方");
+    expect(step3.text()).toContain("小米遥控器");
+    expect(step3.text()).toContain("按住语音键说话，松开结束");
+    expect(step3.text()).toContain("遥控器不支持点按");
+    expect(step3.text()).toContain("移动端");
+    expect(step3.text()).toContain("长按：按住说话，松开结束");
+    expect(step3.text()).toContain("点按：按一下开始，说完再点一下结束");
+    expect(step3.text()).not.toContain("按一下遥控器语音键");
     // Typeless 不是输入法，也没有报告层按住合成需求。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
     wrapper.unmount();
@@ -990,6 +997,31 @@ describe("VB-CABLE first-launch guidance", () => {
 
     expect(mocks.quitVokie).toHaveBeenCalledTimes(1);
     expect(panel.text()).not.toContain("请先退出 Vokie");
+    wrapper.unmount();
+  });
+
+  it("Vokie 退出后短暂残留：复查仍运行才给条件提示", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("typeless");
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getOtherVoiceHotkey.mockResolvedValue(null);
+    mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    const panel = wrapper.find(".setup-col:nth-child(2)");
+    await panel
+      .findAll("button")
+      .find((button) => button.text() === "退出 Vokie")!
+      .trigger("click");
+    await panel
+      .findAll("button")
+      .find((button) => button.text() === "确认退出")!
+      .trigger("click");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await flushPromises();
+
+    expect(panel.text()).toContain("若退出后仍在运行");
     wrapper.unmount();
   });
 

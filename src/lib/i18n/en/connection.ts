@@ -11,13 +11,13 @@ export default {
   "微信输入法": "WeType",
   "用默认语音键，最省事": "Uses the default voice trigger key; simplest option",
   "Vokie": "Vokie",
-  "按住说话；iOS 也可点按": "Hold to talk; iOS can also tap",
+  "按住说话；移动端也可点按": "Hold to talk; mobile can also tap",
   "按一下遥控器语音键": "Tap the remote's voice button",
   "语音键怎么用": "How to use the voice button",
   "小米遥控器": "Xiaomi remote",
   "按住语音键说话，松开结束。遥控器不支持点按。":
     "Hold the voice button while speaking, then release. The remote does not support tapping.",
-  "iOS App": "iOS App",
+  "移动端": "Mobile",
   "长按：按住说话，松开结束。点按：按一下开始，说完再点一下结束。":
     "Hold: press and hold while speaking, then release. Tap: tap once to start, then tap again when you finish.",
   "Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。":
@@ -25,7 +25,7 @@ export default {
   "Typeless 没有运行时不会响应；请先打开 Typeless 并保持它在后台运行。":
     "Typeless does not respond while it is not running. Open Typeless and leave it running in the background.",
   "Typeless 麦克风选 CABLE Output": "Set Typeless's microphone to CABLE Output",
-  "Typeless 的“语音输入”快捷键改为 Right Alt":
+  "Typeless 的“语音输入”快捷键改为 右 Alt":
     "Change Typeless's Voice Input shortcut to Right Alt",
   "Right Alt": "Right Alt",
   "语音功能已就绪，按一下遥控器语音键就能说话":
@@ -47,8 +47,8 @@ export default {
   "已退出 Typeless。": "Typeless has quit.",
   "没有权限退出，请从任务栏或任务管理器手动退出。":
     "SayAll does not have permission to quit it. Quit it from the taskbar or Task Manager.",
-  "退出后仍在运行，请从任务栏或任务管理器手动退出。":
-    "It is still running after the quit request. Quit it from the taskbar or Task Manager.",
+  "若退出后仍在运行，请从任务栏或任务管理器手动退出。":
+    "If it is still running after quitting, quit it from the taskbar or Task Manager.",
   "没有找到正在运行的应用；请点“重新检测”。":
     "No running app was found. Click “Check again”.",
   "退出失败，请从任务栏或任务管理器手动退出。":
@@ -57,8 +57,7 @@ export default {
     "Typeless is running. It and Doubao both use Right Alt, so Doubao cannot receive the voice button. Quit Typeless before using Doubao.",
   "检测到 Typeless 正在运行：它和 Vokie 都用 Right Alt，Vokie 收不到语音键。要用 Vokie，请先退出 Typeless。":
     "Typeless is running. It and Vokie both use Right Alt, so Vokie cannot receive the voice button. Quit Typeless before using Vokie.",
-  "在要写字的地方按一下遥控器语音键，说完再按一下":
-    "Tap the remote's voice button where you want to type, then tap it again when you finish",
+  "在要写字的地方：": "Where you want to type:",
   "Typeless 本身只认“按一下开始、再按一下结束”，无线麦会替你发两次 Right Alt 点按；请先把 Typeless 的“语音输入”改为 Right Alt。用遥控器时按住说话即可。":
     "Typeless itself only supports “tap once to start, tap again to stop”. SayAll sends two Right Alt taps for you; first change Typeless's Voice Input to Right Alt. With the remote, just press and hold to talk.",
   "流式显示，智能整理，不占用输入法":

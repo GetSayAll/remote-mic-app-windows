@@ -254,7 +254,7 @@ const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
 const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
   { id: "doubao", name: "豆包输入法", note: "要开启“支持更多输入工具”" },
   { id: "wechat", name: "微信输入法", note: "用默认语音键，最省事" },
-  { id: "typeless", name: "Typeless", note: "按住说话；iOS 也可点按" },
+  { id: "typeless", name: "Typeless", note: "按住说话；移动端也可点按" },
   { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
   { id: "other", name: "其他工具", note: "自己指定按键" },
 ];
@@ -466,14 +466,23 @@ async function confirmQuitTool(tool: QuitTarget): Promise<void> {
     const result = tool === "vokie" ? await quitVokie() : await quitTypeless();
     if (unmounted) return;
     await refreshVoiceToolDetection();
-    const stillRunning =
+    let stillRunning =
       tool === "vokie" ? vokieRunning.value === true : typelessRunning.value === true;
+    // 进程退出和系统状态刷新有先后：立即复查仍为运行时不急着报失败，
+    // 给进程一次短暂收尾后再查，避免“已退出但提示仍在运行”的误导。
+    if (stillRunning) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      if (unmounted) return;
+      await refreshVoiceToolDetection();
+      stillRunning =
+        tool === "vokie" ? vokieRunning.value === true : typelessRunning.value === true;
+    }
     if (stillRunning) {
       quitNotice.value =
         result.accessDenied > 0
           ? t("没有权限退出，请从任务栏或任务管理器手动退出。")
-          : t("退出后仍在运行，请从任务栏或任务管理器手动退出。");
-      quitNoticeError.value = true;
+          : t("若退出后仍在运行，请从任务栏或任务管理器手动退出。");
+      quitNoticeError.value = result.accessDenied > 0;
     } else if (result.terminated > 0) {
       quitNotice.value = tool === "vokie" ? t("已退出 Vokie。") : t("已退出 Typeless。");
     } else if (result.matched === 0) {
@@ -605,11 +614,9 @@ async function applyVoiceHotkey(keys: string[]) {
       keys.length ? { keys: [...keys] } : null,
     );
     voiceHotkeyMessage.value = voiceHotkey.value
-      ? voiceInputTool.value === "typeless"
-        ? ""
-        : t("按住说话快捷键已设为 {chord}", {
-            chord: voiceHoldHotkeyLabel(voiceHotkey.value),
-          })
+      ? t("按住说话快捷键已设为 {chord}", {
+          chord: voiceHoldHotkeyLabel(voiceHotkey.value),
+        })
       : t("按住说话快捷键已关闭，语音键仅输出语音");
   } catch (error) {
     voiceHotkeyMessage.value = actionErrorText("set_voice_hold_hotkey", error);
@@ -2110,6 +2117,13 @@ onUnmounted(() => {
           </div>
 
           <div v-else-if="voiceInputTool === 'typeless'" class="tool-panel">
+            <div class="chord-line">
+              {{ t("按住遥控器语音键") }} <span class="muted">=</span>
+              <span class="key">{{ t("右 Alt") }}</span>
+              <span class="pill" :class="toolChordPill('typeless').ok ? 'ok' : 'warn'">
+                {{ toolChordPill("typeless").label }}
+              </span>
+            </div>
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
               {{ t("Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。") }}
               <div class="button-row">
@@ -2221,16 +2235,6 @@ onUnmounted(() => {
                   {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
                 </button>
               </div>
-            </div>
-            <div class="gesture-guide">
-              <p>
-                <strong>{{ t("小米遥控器") }}</strong>
-                {{ t("按住语音键说话，松开结束。遥控器不支持点按。") }}
-              </p>
-              <p>
-                <strong>{{ t("iOS App") }}</strong>
-                {{ t("长按：按住说话，松开结束。点按：按一下开始，说完再点一下结束。") }}
-              </p>
             </div>
             <p class="tiny muted">
               {{ t("Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。") }}
@@ -2352,8 +2356,21 @@ onUnmounted(() => {
           </ol>
           <ol v-else-if="voiceInputTool === 'typeless'" class="checklist">
             <li><span class="mark">1</span><span>{{ t("Typeless 麦克风选 CABLE Output") }}</span></li>
-            <li><span class="mark">2</span><span>{{ t("Typeless 的“语音输入”快捷键改为 Right Alt") }}</span></li>
-            <li><span class="mark">3</span><span>{{ t("在要写字的地方按一下遥控器语音键，说完再按一下") }}</span></li>
+            <li><span class="mark">2</span><span>{{ t("Typeless 的“语音输入”快捷键改为 右 Alt") }}</span></li>
+            <li>
+              <span class="mark">3</span>
+              <div class="gesture-guide checklist-gesture">
+                <p class="gesture-lead">{{ t("在要写字的地方：") }}</p>
+                <p>
+                  <strong>{{ t("小米遥控器") }}</strong>
+                  {{ t("按住语音键说话，松开结束。遥控器不支持点按。") }}
+                </p>
+                <p>
+                  <strong>{{ t("移动端") }}</strong>
+                  {{ t("长按：按住说话，松开结束。点按：按一下开始，说完再点一下结束。") }}
+                </p>
+              </div>
+            </li>
           </ol>
           <ol v-else-if="voiceInputTool === 'other'" class="checklist">
             <li><span class="mark">1</span><span>{{ t("输入工具麦克风选 CABLE Output") }}</span></li>
