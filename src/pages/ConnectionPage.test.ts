@@ -153,6 +153,8 @@ const mocks = vi.hoisted(() => ({
   launchVokie: vi.fn(),
   openTypelessHomepage: vi.fn(),
   launchTypeless: vi.fn(),
+  quitVokie: vi.fn(),
+  quitTypeless: vi.fn(),
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
   startShortcutCapture: vi.fn(),
@@ -188,6 +190,8 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     launchVokie: mocks.launchVokie,
     openTypelessHomepage: mocks.openTypelessHomepage,
     launchTypeless: mocks.launchTypeless,
+    quitVokie: mocks.quitVokie,
+    quitTypeless: mocks.quitTypeless,
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
     startShortcutCapture: mocks.startShortcutCapture,
@@ -207,6 +211,18 @@ beforeEach(() => {
   mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
   mocks.openTypelessHomepage.mockResolvedValue(undefined);
   mocks.launchTypeless.mockResolvedValue(undefined);
+  mocks.quitVokie.mockResolvedValue({
+    matched: 1,
+    terminated: 1,
+    accessDenied: 0,
+    failed: 0,
+  });
+  mocks.quitTypeless.mockResolvedValue({
+    matched: 1,
+    terminated: 1,
+    accessDenied: 0,
+    failed: 0,
+  });
 });
 
 describe("VB-CABLE first-launch guidance", () => {
@@ -611,7 +627,7 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("点 Typeless 卡片：说明两次 Right Alt 点按且需改 Typeless 语音输入", async () => {
+  it("点 Typeless 卡片：只说明按一下开始、再按一下结束", async () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
@@ -624,12 +640,15 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("typeless");
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Typeless");
-    expect(wrapper.text()).toContain("按一下遥控器语音键");
-    expect(wrapper.text()).toContain(
-      "Typeless 是按一下开始、再按一下结束；无线麦会替你按两次 Right Alt。",
-    );
-    expect(wrapper.text()).toContain("检测到 Vokie 正在运行");
-    expect(wrapper.text()).toContain("Vokie 的优先级最高");
+    const panel = wrapper.find(".setup-col:nth-child(2)");
+    expect(panel.text()).toContain("遥控器语音键怎么用");
+    expect(panel.text()).toContain("按一下遥控器语音键");
+    expect(panel.text()).toContain("开始说话");
+    expect(panel.text()).toContain("再按一下结束");
+    expect(panel.text()).toContain("不需要按住语音键");
+    expect(panel.text()).not.toContain("两次 Right Alt");
+    expect(panel.text()).not.toContain("Vokie 的优先级最高");
+    expect(panel.text()).toContain("会抢走 Typeless 的语音键");
     expect(wrapper.findAll(".checklist li").map((item) => item.text())).toEqual([
       "1Typeless 麦克风选 CABLE Output",
       "2Typeless 的“语音输入”快捷键改为 Right Alt",
@@ -713,8 +732,8 @@ describe("VB-CABLE first-launch guidance", () => {
       .find((card) => card.text().includes("Typeless"))!
       .trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain("Vokie 的优先级最高");
-    expect(wrapper.text()).toContain("要用 Typeless，请先退出 Vokie");
+    expect(wrapper.text()).toContain("会抢走 Typeless 的语音键");
+    expect(wrapper.text()).toContain("请先退出 Vokie");
 
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
@@ -724,7 +743,7 @@ describe("VB-CABLE first-launch guidance", () => {
       .find((button) => button.text().includes("重新检测"))!
       .trigger("click");
     await flushPromises();
-    expect(panel.text()).not.toContain("Vokie 的优先级最高");
+    expect(panel.text()).not.toContain("会抢走 Typeless 的语音键");
     expect(panel.text()).toContain("Typeless 已在运行");
     wrapper.unmount();
   });
@@ -938,6 +957,84 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(panel.text()).not.toContain("检测到 Vokie 正在运行");
+    wrapper.unmount();
+  });
+
+  it("Typeless 面板的 Vokie 冲突：先确认再退出 Vokie，退出后自动复查", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("typeless");
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getOtherVoiceHotkey.mockResolvedValue(null);
+    mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    const panel = wrapper.find(".setup-col:nth-child(2)");
+    expect(panel.text()).toContain("请先退出 Vokie");
+    const quit = panel.findAll("button").find((button) => button.text() === "退出 Vokie")!;
+    await quit.trigger("click");
+    expect(mocks.quitVokie).not.toHaveBeenCalled();
+    expect(panel.text()).toContain("退出 Vokie 会立即结束它");
+
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
+    const confirm = panel
+      .findAll("button")
+      .find((button) => button.text() === "确认退出")!;
+    await confirm.trigger("click");
+    await flushPromises();
+
+    expect(mocks.quitVokie).toHaveBeenCalledTimes(1);
+    expect(panel.text()).not.toContain("请先退出 Vokie");
+    wrapper.unmount();
+  });
+
+  it("退出冲突工具先确认：取消不会结束进程", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getOtherVoiceHotkey.mockResolvedValue(null);
+    mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    const panel = wrapper.find(".setup-col:nth-child(2)");
+    await panel
+      .findAll("button")
+      .find((button) => button.text() === "退出 Vokie")!
+      .trigger("click");
+    expect(panel.text()).toContain("退出 Vokie 会立即结束它");
+
+    await panel
+      .findAll("button")
+      .find((button) => button.text() === "取消")!
+      .trigger("click");
+    expect(mocks.quitVokie).not.toHaveBeenCalled();
+    expect(panel.text()).toContain("请先退出 Vokie");
+    wrapper.unmount();
+  });
+
+  it("豆包面板的 Typeless 冲突：确认后退出 Typeless 并自动复查", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getOtherVoiceHotkey.mockResolvedValue(null);
+    mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    const panel = wrapper.find(".setup-col:nth-child(2)");
+    expect(panel.text()).toContain("请先退出 Typeless");
+    await panel
+      .findAll("button")
+      .find((button) => button.text() === "退出 Typeless")!
+      .trigger("click");
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
+    await panel
+      .findAll("button")
+      .find((button) => button.text() === "确认退出")!
+      .trigger("click");
+    await flushPromises();
+
+    expect(mocks.quitTypeless).toHaveBeenCalledTimes(1);
+    expect(panel.text()).not.toContain("请先退出 Typeless");
     wrapper.unmount();
   });
 

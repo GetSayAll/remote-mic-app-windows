@@ -68,6 +68,8 @@ import {
   launchVokie,
   openTypelessHomepage,
   openVokieHomepage,
+  quitTypeless,
+  quitVokie,
   remoteModelLabel,
   restoreVoiceInputTool,
   scanPairedRemotes,
@@ -203,6 +205,16 @@ const checkingTypeless = ref(false);
 const openingTypelessPage = ref(false);
 const launchingTypeless = ref(false);
 const typelessCheckMessage = ref("");
+/**
+ * 退出冲突工具（2026-11-30）：只在冲突卡上出现，先点「退出」进入确认态，
+ * 再点「确认退出」才结束进程。避免误关正在使用的 Vokie / Typeless。
+ */
+type QuitTarget = "vokie" | "typeless";
+const quitTarget = ref<QuitTarget | null>(null);
+const quittingTool = ref<QuitTarget | null>(null);
+const quitNotice = ref("");
+const quitNoticeTool = ref<QuitTarget | null>(null);
+const quitNoticeError = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let unlistenVoiceCapture: (() => void) | null = null;
 let voiceCaptureTimeout: number | null = null;
@@ -415,14 +427,73 @@ async function refreshTypelessInstallation(): Promise<void> {
  * 豆包面板的两个冲突源一起复查：点任意一条警告上的「重新检测」，关闭
  * Typeless 或 Vokie 后两条提示都能一起消失。
  */
-function refreshVoiceToolDetection(): void {
-  void refreshVokieInstallation();
-  void refreshTypelessInstallation();
+async function refreshVoiceToolDetection(): Promise<void> {
+  quitNotice.value = "";
+  await Promise.all([refreshVokieInstallation(), refreshTypelessInstallation()]);
 }
 
 const checkingVoiceTools = computed(
   () => checkingVokie.value || checkingTypeless.value,
 );
+
+/** Typeless 不是“按一个键”，第②步标题不要再问“按哪个键”。 */
+const voiceInputStepTitle = computed(() =>
+  voiceInputTool.value === "typeless"
+    ? t("遥控器语音键怎么用")
+    : t("遥控器语音键替你按哪个键"),
+);
+
+/** 第一次点「退出 Vokie / Typeless」：进入确认态，不结束任何进程。 */
+function requestQuitTool(tool: QuitTarget): void {
+  quitTarget.value = tool;
+  quitNotice.value = "";
+  quitNoticeTool.value = tool;
+  quitNoticeError.value = false;
+}
+
+function cancelQuitTool(): void {
+  quitTarget.value = null;
+}
+
+/** 第二次点「确认退出」：结束精确匹配的同名进程，然后重新检测。 */
+async function confirmQuitTool(tool: QuitTarget): Promise<void> {
+  if (quittingTool.value) return;
+  quittingTool.value = tool;
+  quitNotice.value = "";
+  quitNoticeTool.value = tool;
+  quitNoticeError.value = false;
+  try {
+    const result = tool === "vokie" ? await quitVokie() : await quitTypeless();
+    if (unmounted) return;
+    await refreshVoiceToolDetection();
+    const stillRunning =
+      tool === "vokie" ? vokieRunning.value === true : typelessRunning.value === true;
+    if (stillRunning) {
+      quitNotice.value =
+        result.accessDenied > 0
+          ? t("没有权限退出，请从任务栏或任务管理器手动退出。")
+          : t("退出后仍在运行，请从任务栏或任务管理器手动退出。");
+      quitNoticeError.value = true;
+    } else if (result.terminated > 0) {
+      quitNotice.value = tool === "vokie" ? t("已退出 Vokie。") : t("已退出 Typeless。");
+    } else if (result.matched === 0) {
+      quitNotice.value = t("没有找到正在运行的应用；请点“重新检测”。");
+      quitNoticeError.value = true;
+    } else {
+      quitNotice.value = t("退出失败，请从任务栏或任务管理器手动退出。");
+      quitNoticeError.value = true;
+    }
+  } catch (error) {
+    quitNotice.value = actionErrorText(
+      tool === "vokie" ? "quit_vokie" : "quit_typeless",
+      error,
+    );
+    quitNoticeError.value = true;
+  } finally {
+    quittingTool.value = null;
+    quitTarget.value = null;
+  }
+}
 
 async function openVokiePage(): Promise<void> {
   openingVokiePage.value = true;
@@ -501,7 +572,7 @@ async function waitForTypelessRunning(): Promise<void> {
     await refreshTypelessInstallation();
     if (unmounted) return;
     if (typelessRunning.value === true) {
-      typelessCheckMessage.value = t("Typeless 已在运行。");
+      // 「Typeless 已在运行」由状态卡展示，不再重复塞一条底部提示。
       return;
     }
   }
@@ -535,9 +606,7 @@ async function applyVoiceHotkey(keys: string[]) {
     );
     voiceHotkeyMessage.value = voiceHotkey.value
       ? voiceInputTool.value === "typeless"
-        ? t("Typeless 触发键已设为 {chord}", {
-            chord: voiceHoldHotkeyLabel(voiceHotkey.value),
-          })
+        ? ""
         : t("按住说话快捷键已设为 {chord}", {
             chord: voiceHoldHotkeyLabel(voiceHotkey.value),
           })
@@ -1817,7 +1886,7 @@ onUnmounted(() => {
         <section class="setup-col">
           <div class="col-head">
             <span class="step-index">2</span>
-            <strong>{{ t("遥控器语音键替你按哪个键") }}</strong>
+            <strong>{{ voiceInputStepTitle }}</strong>
           </div>
 
           <div v-if="voiceInputTool === 'doubao'" class="tool-panel">
@@ -1870,28 +1939,98 @@ onUnmounted(() => {
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
               {{ t("检测到 Vokie 正在运行：它和豆包用的是同一个快捷键（右 Alt），按住遥控器语音键可能唤起 Vokie。要用豆包，请先退出 Vokie。") }}
               <div class="button-row">
-                <button
-                  class="secondary-button"
-                  type="button"
-                  :disabled="checkingVoiceTools"
-                  @click="refreshVoiceToolDetection"
-                >
-                  {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
-                </button>
+                <template v-if="quitTarget === 'vokie'">
+                  <span class="tiny">{{ t("退出 Vokie 会立即结束它，未保存的内容可能丢失。") }}</span>
+                  <button
+                    class="danger-button"
+                    type="button"
+                    :disabled="quittingTool === 'vokie'"
+                    @click="confirmQuitTool('vokie')"
+                  >
+                    {{ quittingTool === "vokie" ? t("正在退出 Vokie…") : t("确认退出") }}
+                  </button>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    :disabled="quittingTool === 'vokie'"
+                    @click="cancelQuitTool"
+                  >
+                    {{ t("取消") }}
+                  </button>
+                </template>
+                <template v-else>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    @click="requestQuitTool('vokie')"
+                  >
+                    {{ t("退出 Vokie") }}
+                  </button>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    :disabled="checkingVoiceTools"
+                    @click="refreshVoiceToolDetection"
+                  >
+                    {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
+                  </button>
+                </template>
               </div>
+              <p
+                v-if="quitNotice && quitNoticeTool === 'vokie'"
+                class="tiny"
+                :class="quitNoticeError ? 'error-text' : 'muted'"
+              >
+                {{ quitNotice }}
+              </p>
             </div>
             <div v-if="typelessRunning === true" class="info-callout warning callout-small">
               {{ t("检测到 Typeless 正在运行：它和豆包都用 Right Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。") }}
               <div class="button-row">
-                <button
-                  class="secondary-button"
-                  type="button"
-                  :disabled="checkingVoiceTools"
-                  @click="refreshVoiceToolDetection"
-                >
-                  {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
-                </button>
+                <template v-if="quitTarget === 'typeless'">
+                  <span class="tiny">{{ t("退出 Typeless 会立即结束它，未保存的内容可能丢失。") }}</span>
+                  <button
+                    class="danger-button"
+                    type="button"
+                    :disabled="quittingTool === 'typeless'"
+                    @click="confirmQuitTool('typeless')"
+                  >
+                    {{ quittingTool === "typeless" ? t("正在退出 Typeless…") : t("确认退出") }}
+                  </button>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    :disabled="quittingTool === 'typeless'"
+                    @click="cancelQuitTool"
+                  >
+                    {{ t("取消") }}
+                  </button>
+                </template>
+                <template v-else>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    @click="requestQuitTool('typeless')"
+                  >
+                    {{ t("退出 Typeless") }}
+                  </button>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    :disabled="checkingVoiceTools"
+                    @click="refreshVoiceToolDetection"
+                  >
+                    {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
+                  </button>
+                </template>
               </div>
+              <p
+                v-if="quitNotice && quitNoticeTool === 'typeless'"
+                class="tiny"
+                :class="quitNoticeError ? 'error-text' : 'muted'"
+              >
+                {{ quitNotice }}
+              </p>
             </div>
             <p
               v-if="captureFailure || captureRevokedNote || captureInactiveNote"
@@ -1972,17 +2111,52 @@ onUnmounted(() => {
 
           <div v-else-if="voiceInputTool === 'typeless'" class="tool-panel">
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
-              {{ t("检测到 Vokie 正在运行：Vokie 的优先级最高，它会抢先响应 Right Alt，Typeless 收不到语音键。要用 Typeless，请先退出 Vokie。") }}
+              {{ t("Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。") }}
               <div class="button-row">
-                <button
-                  class="secondary-button"
-                  type="button"
-                  :disabled="checkingVoiceTools"
-                  @click="refreshVoiceToolDetection"
-                >
-                  {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
-                </button>
+                <template v-if="quitTarget === 'vokie'">
+                  <span class="tiny">{{ t("退出 Vokie 会立即结束它，未保存的内容可能丢失。") }}</span>
+                  <button
+                    class="danger-button"
+                    type="button"
+                    :disabled="quittingTool === 'vokie'"
+                    @click="confirmQuitTool('vokie')"
+                  >
+                    {{ quittingTool === "vokie" ? t("正在退出 Vokie…") : t("确认退出") }}
+                  </button>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    :disabled="quittingTool === 'vokie'"
+                    @click="cancelQuitTool"
+                  >
+                    {{ t("取消") }}
+                  </button>
+                </template>
+                <template v-else>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    @click="requestQuitTool('vokie')"
+                  >
+                    {{ t("退出 Vokie") }}
+                  </button>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    :disabled="checkingVoiceTools"
+                    @click="refreshVoiceToolDetection"
+                  >
+                    {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
+                  </button>
+                </template>
               </div>
+              <p
+                v-if="quitNotice && quitNoticeTool === 'vokie'"
+                class="tiny"
+                :class="quitNoticeError ? 'error-text' : 'muted'"
+              >
+                {{ quitNotice }}
+              </p>
             </div>
             <div
               v-if="typelessRunning === true"
@@ -2028,7 +2202,7 @@ onUnmounted(() => {
               v-else-if="typelessRunning === false"
               class="info-callout warning callout-small"
             >
-              {{ t("Typeless 没有运行：按一下遥控器语音键不会唤起它。打开 Typeless 后再试。") }}
+              {{ t("Typeless 没有运行。打开它后再试。") }}
               <div class="button-row">
                 <button
                   class="primary-button"
@@ -2050,15 +2224,10 @@ onUnmounted(() => {
             </div>
             <div class="chord-line">
               {{ t("按一下遥控器语音键") }} <span class="muted">=</span>
-              <span class="key">{{ t("Right Alt") }}</span>
-              <span class="pill ok">{{ t("两次点按") }}</span>
+              {{ t("开始说话") }}
+              <span class="pill ok">{{ t("再按一下结束") }}</span>
             </div>
-            <p class="tiny muted">
-              {{ t("Typeless 是按一下开始、再按一下结束；无线麦会替你按两次 Right Alt。") }}
-            </p>
-            <p class="tiny muted">
-              {{ t("在 Typeless 设置里把“语音输入”改为 Right Alt，并把麦克风选为 CABLE Output。") }}
-            </p>
+            <p class="tiny muted">{{ t("不需要按住语音键。") }}</p>
             <p v-if="typelessCheckMessage" class="tiny muted">{{ typelessCheckMessage }}</p>
           </div>
 
@@ -2148,13 +2317,8 @@ onUnmounted(() => {
           <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
             {{ voiceHotkeyMessage }}
           </p>
-          <div class="info-callout callout-small">
-            <template v-if="voiceInputTool === 'typeless'">
-              {{ t("Typeless 只有“按一下开始、再按一下结束”这一种方式，所以遥控器语音键会变成两次 Right Alt 点按；请不要同时用其他语音工具占用 Right Alt。") }}
-            </template>
-            <template v-else>
-              {{ t("避免其他 App 使用同一个快捷键（Vokie、Chatterfly 这类语音工具会抢在输入法前面）。按住语音键时，如果当前输入法还不是你选的工具，可能需要再按住一次才能正常使用。") }}
-            </template>
+          <div v-if="voiceInputTool !== 'typeless'" class="info-callout callout-small">
+            {{ t("避免其他 App 使用同一个快捷键（Vokie、Chatterfly 这类语音工具会抢在输入法前面）。按住语音键时，如果当前输入法还不是你选的工具，可能需要再按住一次才能正常使用。") }}
           </div>
         </section>
 

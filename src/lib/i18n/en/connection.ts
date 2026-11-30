@@ -13,32 +13,47 @@ export default {
   "Vokie": "Vokie",
   "按一下开始，再按一下结束": "Tap once to start, tap again to stop",
   "按一下遥控器语音键": "Tap the remote's voice button",
-  "Typeless 是按一下开始、再按一下结束；无线麦会替你按两次 Right Alt。":
-    "Typeless starts on one tap and stops on the next. SayAll sends two Right Alt taps for you.",
-  "在 Typeless 设置里把“语音输入”改为 Right Alt，并把麦克风选为 CABLE Output。":
-    "In Typeless, change Voice Input to Right Alt and set the microphone to CABLE Output.",
+  "遥控器语音键怎么用": "How to use the remote's voice button",
+  "开始说话": "Start speaking",
+  "再按一下结束": "Tap again to stop",
+  "不需要按住语音键。": "You do not need to hold the voice button.",
   "Typeless 没有运行时不会响应；请先打开 Typeless 并保持它在后台运行。":
     "Typeless does not respond while it is not running. Open Typeless and leave it running in the background.",
   "Typeless 麦克风选 CABLE Output": "Set Typeless's microphone to CABLE Output",
   "Typeless 的“语音输入”快捷键改为 Right Alt":
     "Change Typeless's Voice Input shortcut to Right Alt",
-  "两次点按": "Two taps",
   "Right Alt": "Right Alt",
   "语音功能已就绪，按一下遥控器语音键就能说话":
     "Voice is ready. Tap the remote's voice button to speak.",
   "设置一次，之后按一下遥控器语音键开始，说完再按一下。":
     "Set it up once. After that, tap the remote's voice button to start and tap again when you finish.",
-  "Typeless 触发键已设为 {chord}": "Typeless trigger key set to {chord}",
   "检测到 Vokie 正在运行：它和 Typeless 都用 Right Alt，请先退出 Vokie。":
     "Vokie is running. It and Typeless both use Right Alt, so quit Vokie first.",
+  "退出 Vokie": "Quit Vokie",
+  "退出 Typeless": "Quit Typeless",
+  "确认退出": "Quit",
+  "退出 Vokie 会立即结束它，未保存的内容可能丢失。":
+    "Quitting Vokie ends it immediately. Unsaved content may be lost.",
+  "退出 Typeless 会立即结束它，未保存的内容可能丢失。":
+    "Quitting Typeless ends it immediately. Unsaved content may be lost.",
+  "正在退出 Vokie…": "Quitting Vokie…",
+  "正在退出 Typeless…": "Quitting Typeless…",
+  "已退出 Vokie。": "Vokie has quit.",
+  "已退出 Typeless。": "Typeless has quit.",
+  "没有权限退出，请从任务栏或任务管理器手动退出。":
+    "SayAll does not have permission to quit it. Quit it from the taskbar or Task Manager.",
+  "退出后仍在运行，请从任务栏或任务管理器手动退出。":
+    "It is still running after the quit request. Quit it from the taskbar or Task Manager.",
+  "没有找到正在运行的应用；请点“重新检测”。":
+    "No running app was found. Click “Check again”.",
+  "退出失败，请从任务栏或任务管理器手动退出。":
+    "Could not quit it. Quit it from the taskbar or Task Manager.",
   "检测到 Typeless 正在运行：它和豆包都用 Right Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。":
     "Typeless is running. It and Doubao both use Right Alt, so Doubao cannot receive the voice button. Quit Typeless before using Doubao.",
   "检测到 Typeless 正在运行：它和 Vokie 都用 Right Alt，Vokie 收不到语音键。要用 Vokie，请先退出 Typeless。":
     "Typeless is running. It and Vokie both use Right Alt, so Vokie cannot receive the voice button. Quit Typeless before using Vokie.",
   "在要写字的地方按一下遥控器语音键，说完再按一下":
     "Tap the remote's voice button where you want to type, then tap it again when you finish",
-  "Typeless 只有“按一下开始、再按一下结束”这一种方式，所以遥控器语音键会变成两次 Right Alt 点按；请不要同时用其他语音工具占用 Right Alt。":
-    "Typeless only supports “tap once to start, tap again to stop”, so the remote's voice button becomes two Right Alt taps. Do not keep another voice tool on Right Alt at the same time.",
   "Typeless 只有“按一下开始、再按一下结束”，无线麦会替你发两次 Right Alt 点按；请先把 Typeless 的“语音输入”改为 Right Alt，按住多久不影响它。":
     "Typeless only supports “tap once to start, tap again to stop”. SayAll sends two Right Alt taps for you; first change Typeless's Voice Input to Right Alt. How long you hold does not matter.",
   "流式显示，智能整理，不占用输入法":
@@ -94,13 +109,13 @@ export default {
   "检测中…": "Checking…",
 
   // Typeless 面板（2026-11-29：Vokie 优先级最高；豆包与 Typeless 冲突）
-  "检测到 Vokie 正在运行：Vokie 的优先级最高，它会抢先响应 Right Alt，Typeless 收不到语音键。要用 Typeless，请先退出 Vokie。":
-    "Vokie is running. Vokie has the highest priority and captures Right Alt first, so Typeless cannot receive the voice button. Quit Vokie before using Typeless.",
+  "Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。":
+    "Vokie is running and will take over Typeless's voice button. Quit Vokie first.",
   "没有检测到 Typeless。先安装，再回来设置。":
     "Typeless was not found. Install it, then come back to set it up.",
   "打开官网 typeless.com": "Open typeless.com",
-  "Typeless 没有运行：按一下遥控器语音键不会唤起它。打开 Typeless 后再试。":
-    "Typeless is not running: tapping the remote's voice button will not open it. Open Typeless and try again.",
+  "Typeless 没有运行。打开它后再试。":
+    "Typeless is not running. Open it and try again.",
   "打开 Typeless": "Open Typeless",
   "Typeless 已在运行。": "Typeless is running.",
   "已打开 Typeless 官网；安装后点“重新检测”。":

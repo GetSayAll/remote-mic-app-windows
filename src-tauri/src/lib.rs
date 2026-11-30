@@ -5118,6 +5118,37 @@ async fn get_typeless_installation() -> TypelessInstallationSnapshot {
     }
 }
 
+/// 退出冲突工具的返回体：只含进程计数，不含进程名、PID 或路径。
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolQuitSnapshot {
+    matched: usize,
+    terminated: usize,
+    access_denied: usize,
+    failed: usize,
+}
+
+impl From<sayall_windows::vokie::QuitProcessesResult> for ToolQuitSnapshot {
+    fn from(result: sayall_windows::vokie::QuitProcessesResult) -> Self {
+        Self {
+            matched: result.matched,
+            terminated: result.terminated,
+            access_denied: result.access_denied,
+            failed: result.failed,
+        }
+    }
+}
+
+fn quit_terminal_result(result: &sayall_windows::vokie::QuitProcessesResult) -> &'static str {
+    if result.matched == 0 {
+        "not_running"
+    } else if result.terminated == result.matched {
+        "passed"
+    } else {
+        "failed"
+    }
+}
+
 /// 打开 Vokie（连接页第 ② 步「打开 Vokie」按钮，2026-10-01 Andy 需求：
 /// 装了但没运行时，让用户一键把它叫起来）。
 ///
@@ -5149,6 +5180,66 @@ async fn launch_typeless() -> Result<(), String> {
         Err(_) => "voice_input_tool feature=typeless_launch action=launch phase=completed terminal_result=failed error_domain=process error_code=launch_failed retryable=true".to_owned(),
     });
     result
+}
+
+/// 退出 Vokie（连接页冲突卡「退出 Vokie」按钮）。
+///
+/// 只结束精确匹配 `Vokie.exe` 的同用户进程；不请求提权，不读路径、
+/// 配置或窗口内容。失败计数回给界面，由界面提示手动退出。
+#[tauri::command]
+async fn quit_vokie() -> Result<ToolQuitSnapshot, String> {
+    let result = tauri::async_runtime::spawn_blocking(sayall_windows::vokie::quit)
+        .await
+        .map_err(|error| format!("退出 Vokie 任务失败：{error}"))?;
+    match result {
+        Ok(result) => {
+            sayall_windows::gatt_note(format!(
+                "voice_input_tool feature=vokie action=quit phase=completed terminal_result={} matched={} terminated={} access_denied={} failed={}",
+                quit_terminal_result(&result),
+                result.matched,
+                result.terminated,
+                result.access_denied,
+                result.failed
+            ));
+            Ok(result.into())
+        }
+        Err(error) => {
+            sayall_windows::gatt_note(
+                "voice_input_tool feature=vokie action=quit phase=completed terminal_result=failed error_domain=process error_code=quit_failed retryable=true".to_owned(),
+            );
+            Err(error)
+        }
+    }
+}
+
+/// 退出 Typeless（连接页冲突卡「退出 Typeless」按钮）。
+///
+/// 只结束精确匹配 `Typeless.exe` 的同用户进程；不请求提权，不读路径、
+/// 配置或窗口内容。失败计数回给界面，由界面提示手动退出。
+#[tauri::command]
+async fn quit_typeless() -> Result<ToolQuitSnapshot, String> {
+    let result = tauri::async_runtime::spawn_blocking(sayall_windows::typeless_process::quit)
+        .await
+        .map_err(|error| format!("退出 Typeless 任务失败：{error}"))?;
+    match result {
+        Ok(result) => {
+            sayall_windows::gatt_note(format!(
+                "voice_input_tool feature=typeless action=quit phase=completed terminal_result={} matched={} terminated={} access_denied={} failed={}",
+                quit_terminal_result(&result),
+                result.matched,
+                result.terminated,
+                result.access_denied,
+                result.failed
+            ));
+            Ok(result.into())
+        }
+        Err(error) => {
+            sayall_windows::gatt_note(
+                "voice_input_tool feature=typeless action=quit phase=completed terminal_result=failed error_domain=process error_code=quit_failed retryable=true".to_owned(),
+            );
+            Err(error)
+        }
+    }
 }
 
 /// 「其他工具」面板记住的按键（2026-10-01 Andy 反馈：选了「不按键 / 左 Alt」
@@ -7237,6 +7328,8 @@ pub fn run() {
         get_typeless_installation,
         launch_vokie,
         launch_typeless,
+        quit_vokie,
+        quit_typeless,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
         get_onboarding_state,
@@ -7399,6 +7492,8 @@ pub fn run() {
         get_typeless_installation,
         launch_vokie,
         launch_typeless,
+        quit_vokie,
+        quit_typeless,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
         get_onboarding_state,

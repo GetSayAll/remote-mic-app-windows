@@ -45,12 +45,30 @@ impl VokieInstallation {
     }
 }
 
+/// 退出冲突工具的结果：只记进程数，不含进程名、PID 或路径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct QuitProcessesResult {
+    pub matched: usize,
+    pub terminated: usize,
+    pub access_denied: usize,
+    pub failed: usize,
+}
+
 /// 名称匹配：大小写不敏感地包含 "vokie"。
 ///
 /// 用 `to_lowercase` 而不是 ASCII 小写：安装项名称可能混排中英文，非 ASCII
 /// 字符保持不变即可，不会因为大小写转换丢字符。
 pub fn matches_vokie(name: &str) -> bool {
     name.to_lowercase().contains("vokie")
+}
+
+/// 退出时用的进程匹配：只结束 `Vokie.exe` 主进程。
+///
+/// 检测可以宽松（安装项 / 快捷方式名包含 vokie），但退出是破坏性动作，
+/// 不能按“包含 vokie”去结束 `MyVokieTest.exe` 之类的无关进程。Electron
+/// 的渲染/GPU 子进程在 Windows 上通常仍叫 `Vokie.exe`，会一起被结束。
+pub fn matches_vokie_process(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Vokie.exe")
 }
 
 /// 开始菜单目录扫描（递归、深度与条目数有界）：任一条目名含 "vokie" 即命中。
@@ -168,6 +186,96 @@ pub(crate) fn any_process_name_matches(predicate: impl Fn(&str) -> bool) -> bool
     }
     let _ = unsafe { windows::Win32::Foundation::CloseHandle(snapshot) };
     matched
+}
+
+/// 结束所有满足 `predicate` 的同名进程（只读进程名，不读路径、不记路径）。
+///
+/// 这是用户显式点击「退出 Vokie / 退出 Typeless」后的破坏性动作：
+/// - 只结束精确匹配的进程；
+/// - 不结束本进程；
+/// - 不请求提权；`OpenProcess` 被拒绝时记 `access_denied`，由界面提示手动退出；
+/// - 不等待进程树；调用方在返回后重新检测，仍有残留就明确提示。
+#[cfg(windows)]
+pub(crate) fn terminate_processes_matching(
+    predicate: impl Fn(&str) -> bool,
+) -> Result<QuitProcessesResult, String> {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_TERMINATE,
+    };
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
+        .map_err(|error| format!("无法枚举进程：{error}"))?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut result = QuitProcessesResult::default();
+    let own_pid = std::process::id();
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
+    while more {
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+        let pid = entry.th32ProcessID;
+        if pid != own_pid && predicate(&name) {
+            result.matched += 1;
+            match unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                    false,
+                    pid,
+                )
+            } {
+                Ok(process) => {
+                    if unsafe { TerminateProcess(process, 1) }.is_ok() {
+                        // 等它真正退出，调用方紧接着的重新检测才不会看到残留进程。
+                        let _ = unsafe { WaitForSingleObject(process, 2_000) };
+                        result.terminated += 1;
+                    } else {
+                        result.failed += 1;
+                    }
+                    let _ = unsafe { CloseHandle(process) };
+                }
+                Err(error) => {
+                    if error.code() == windows::core::HRESULT::from_win32(ERROR_ACCESS_DENIED.0) {
+                        result.access_denied += 1;
+                    } else {
+                        result.failed += 1;
+                    }
+                }
+            }
+        }
+        more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
+    }
+    let _ = unsafe { CloseHandle(snapshot) };
+    Ok(result)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn terminate_processes_matching(
+    _predicate: impl Fn(&str) -> bool,
+) -> Result<QuitProcessesResult, String> {
+    Err("退出应用仅在 Windows 上可用".to_owned())
+}
+
+/// 退出 Vokie（连接页冲突卡「退出 Vokie」按钮）。
+#[cfg(windows)]
+pub fn quit() -> Result<QuitProcessesResult, String> {
+    terminate_processes_matching(matches_vokie_process)
+}
+
+#[cfg(not(windows))]
+pub fn quit() -> Result<QuitProcessesResult, String> {
+    Err("退出应用仅在 Windows 上可用".to_owned())
 }
 
 #[cfg(not(windows))]
@@ -518,6 +626,25 @@ mod tests {
         assert!(matches_vokie("Vokiex"));
         assert!(!matches_vokie("VSCode"));
         assert!(!matches_vokie(""));
+    }
+
+    /// 退出是破坏性动作：只认主程序 `Vokie.exe`，不按包含匹配误伤其他进程。
+    #[test]
+    fn quit_matches_only_the_vokie_main_executable() {
+        assert!(matches_vokie_process("Vokie.exe"));
+        assert!(matches_vokie_process("vokie.EXE"));
+        assert!(!matches_vokie_process("Vokie"));
+        assert!(!matches_vokie_process("VokieHelper.exe"));
+        assert!(!matches_vokie_process("MyVokieTest.exe"));
+        assert!(!matches_vokie_process(""));
+    }
+
+    /// 没有匹配进程时必须返回全零，而不是把自身/无关进程结束掉。
+    #[cfg(windows)]
+    #[test]
+    fn quit_scan_with_no_match_is_safe() {
+        let result = terminate_processes_matching(|_| false).expect("进程快照可用");
+        assert_eq!(result, QuitProcessesResult::default());
     }
 
     #[test]

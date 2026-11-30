@@ -1631,6 +1631,33 @@ export async function launchTypeless(): Promise<void> {
 }
 
 /**
+ * 退出冲突工具的结果：只含进程计数，不含进程名、PID 或路径。
+ * `matched === 0` = 点按钮时已经不在运行；`terminated < matched` = 有残留。
+ */
+export interface ToolQuitResult {
+  matched: number;
+  terminated: number;
+  accessDenied: number;
+  failed: number;
+}
+
+/** 退出 Vokie（连接页冲突卡；后端只结束精确匹配的 Vokie.exe）。 */
+export async function quitVokie(): Promise<ToolQuitResult> {
+  if (!isTauriRuntime()) {
+    return { matched: 0, terminated: 0, accessDenied: 0, failed: 0 };
+  }
+  return invoke<ToolQuitResult>("quit_vokie");
+}
+
+/** 退出 Typeless（连接页冲突卡；后端只结束精确匹配的 Typeless.exe）。 */
+export async function quitTypeless(): Promise<ToolQuitResult> {
+  if (!isTauriRuntime()) {
+    return { matched: 0, terminated: 0, accessDenied: 0, failed: 0 };
+  }
+  return invoke<ToolQuitResult>("quit_typeless");
+}
+
+/**
  * 「其他工具」面板记住的按键：`null` = 从未选过（保持现状），`[]` = 明确选了
  * 「不按键」。选中「其他工具」时恢复它，用户改选时写回。
  */

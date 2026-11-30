@@ -332,6 +332,19 @@ nav { display: grid; gap: 4px; }
 .primary-button { color: var(--text-on-accent); background: var(--accent); }
 .primary-button:hover { background: var(--accent-dark); }
 .secondary-button, .device-list button { color: var(--text-control); border-color: var(--border); background: var(--surface-control); }
+/* 破坏性动作（退出冲突工具）：确认后才生效，视觉上与普通次要按钮区分。 */
+.danger-button {
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--error-text) 38%, transparent);
+  border-radius: 8px;
+  color: var(--error-text);
+  background: var(--error-surface);
+  cursor: pointer;
+  white-space: nowrap;
+  font-size: 13.5px;
+}
+.danger-button:hover { background: color-mix(in srgb, var(--error-surface) 70%, var(--error-text) 30%); }
 /* 禁用态统一用默认箭头。Windows 的 not-allowed 光标是红色禁止符号；按钮在
    点击后进入异步禁用时会停在按钮上，看起来像凭空出现“红色禁用标识”。 */
 button:disabled { cursor: default; opacity: 0.55; }
