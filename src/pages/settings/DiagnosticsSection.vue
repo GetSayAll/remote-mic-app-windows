@@ -13,30 +13,30 @@ import {
 import { t } from "../../lib/i18n";
 
 /**
- * 诊断与日志（2026-10-31 从侧栏「权限」页并入设置页，对齐用户标注：
- * 诊断摘要、日志目录与问题反馈同一分类）。
+ * 诊断与日志（2026-10-31 从侧栏「权限」页并入设置页；2026-12-01 对齐 Mac
+ * `inlineDiagnosticsSection` 的样式：分组说明 + 卡内「应用日志 / 问题反馈」两行，
+ * 右侧操作纵向排列）。
  *
- * 摘要 = "本机运行状态 + 本机权限范围"的取证入口，状态文案存 key（而不是
- * 已翻译的字符串），由模板调用 `t()`：切换语言时页面上已有的提示会一起更新。
- * 原始错误只进控制台，界面给固定文案。
+ * 摘要只在用户点击时生成并复制，不在页面里展开；日志仍只留在本机，用户主动
+ * 发送时才把已规范化的诊断事件交给私有传输层（公开构建没有该入口）。
  */
 type LocalizedMessage = { key: string; params?: Record<string, string> };
-
-const diagnosticText = ref("");
-const diagnosticMessage = ref<LocalizedMessage | null>({ key: "尚未生成诊断摘要" });
-const generatingDiagnostic = ref(false);
-const logDirectoryBusy = ref(false);
-const logDirectoryMessage = ref<LocalizedMessage | null>(null);
 
 const uploadState = ref<DiagnosticUploadState>({
   available: false,
   configuration: "unavailable",
 });
+const actionMessage = ref<LocalizedMessage | null>(null);
 const sendingDiagnostic = ref(false);
-const uploadMessage = ref<LocalizedMessage | null>(null);
+const copyingDiagnostic = ref(false);
+const logDirectoryBusy = ref(false);
 
 const linkBusy = ref(false);
 const linkMessage = ref("");
+
+function logError(scope: string, error: unknown): void {
+  console.warn(`${scope}: ${error instanceof Error ? error.message : String(error)}`);
+}
 
 onMounted(async () => {
   try {
@@ -48,53 +48,38 @@ onMounted(async () => {
   }
 });
 
-function logError(scope: string, error: unknown): void {
-  console.warn(`${scope}: ${error instanceof Error ? error.message : String(error)}`);
-}
-
-async function generateDiagnostic(): Promise<void> {
-  generatingDiagnostic.value = true;
-  diagnosticMessage.value = { key: "正在读取当前运行状态…" };
-  try {
-    diagnosticText.value = formatDiagnosticReport(await getDiagnosticReport());
-    diagnosticMessage.value = { key: "诊断摘要已生成；复制前可在页面内检查全部内容" };
-  } catch (error) {
-    logError("generate diagnostic failed", error);
-    diagnosticText.value = "";
-    diagnosticMessage.value = { key: "无法生成诊断摘要，请稍后重试。" };
-  } finally {
-    generatingDiagnostic.value = false;
-  }
-}
-
 async function copyDiagnostic(): Promise<void> {
-  if (!diagnosticText.value) await generateDiagnostic();
-  if (!diagnosticText.value) return;
-  if (!navigator.clipboard?.writeText) {
-    diagnosticMessage.value = { key: "当前环境不支持剪贴板写入。" };
-    return;
-  }
+  if (copyingDiagnostic.value) return;
+  copyingDiagnostic.value = true;
+  actionMessage.value = { key: "正在读取当前运行状态…" };
   try {
-    await navigator.clipboard.writeText(diagnosticText.value);
-    diagnosticMessage.value = { key: "诊断摘要已复制到剪贴板" };
+    const report = formatDiagnosticReport(await getDiagnosticReport());
+    if (!navigator.clipboard?.writeText) {
+      actionMessage.value = { key: "当前环境不支持剪贴板写入。" };
+      return;
+    }
+    await navigator.clipboard.writeText(report);
+    actionMessage.value = { key: "诊断摘要已复制到剪贴板" };
   } catch (error) {
     logError("copy diagnostic failed", error);
-    diagnosticMessage.value = { key: "无法复制诊断摘要，请稍后重试。" };
+    actionMessage.value = { key: "无法复制诊断摘要，请稍后重试。" };
+  } finally {
+    copyingDiagnostic.value = false;
   }
 }
 
 async function onOpenLogDirectory(): Promise<void> {
   logDirectoryBusy.value = true;
-  logDirectoryMessage.value = { key: "正在打开日志目录…" };
+  actionMessage.value = { key: "正在打开日志目录…" };
   try {
     const directory = await openLogDirectory();
-    logDirectoryMessage.value = {
+    actionMessage.value = {
       key: "已打开日志目录：{directory}",
       params: { directory },
     };
   } catch (error) {
     logError("open log directory failed", error);
-    logDirectoryMessage.value = { key: "无法打开日志目录，请稍后重试。" };
+    actionMessage.value = { key: "无法打开日志目录，请稍后重试。" };
   } finally {
     logDirectoryBusy.value = false;
   }
@@ -103,28 +88,28 @@ async function onOpenLogDirectory(): Promise<void> {
 async function sendDiagnostic(): Promise<void> {
   if (sendingDiagnostic.value) return;
   sendingDiagnostic.value = true;
-  uploadMessage.value = { key: "正在发送诊断记录…" };
+  actionMessage.value = { key: "正在发送诊断信息…" };
   try {
     const count = await sendDiagnosticLogs();
-    uploadMessage.value = {
-      key: "已发送 {count} 条诊断记录",
+    actionMessage.value = {
+      key: "已发送 {count} 条诊断信息",
       params: { count: String(count) },
     };
   } catch (error) {
     const code = error instanceof Error ? error.message : String(error);
     switch (code) {
       case "service_not_configured":
-        uploadMessage.value = { key: "诊断服务尚未配置，无法发送。" };
+        actionMessage.value = { key: "诊断服务尚未配置，无法发送。" };
         break;
       case "invalid_service_configuration":
-        uploadMessage.value = { key: "诊断服务配置无效，无法发送。" };
+        actionMessage.value = { key: "诊断服务配置无效，无法发送。" };
         break;
       case "no_logs":
-        uploadMessage.value = { key: "没有可发送的诊断记录。" };
+        actionMessage.value = { key: "没有可发送的诊断信息。" };
         break;
       default:
         logError("send diagnostic failed", error);
-        uploadMessage.value = { key: "发送诊断记录失败，请稍后重试。" };
+        actionMessage.value = { key: "发送诊断信息失败，请稍后重试。" };
         break;
     }
   } finally {
@@ -161,93 +146,85 @@ async function onOpenGitHubRepository(): Promise<void> {
 <template>
   <section class="settings-section">
     <h2 class="section-title">{{ t("诊断与日志") }}</h2>
-    <article class="card diagnostics-card">
-      <div class="card-title-row">
-        <div>
-          <h2>{{ t("诊断摘要") }}</h2>
-          <p class="muted">{{ t("摘要不含设备地址、语音内容等隐私信息，可放心复制发给开发者排查问题。") }}</p>
+    <p class="section-description muted">
+      {{ t("日志记录本机运行细节，供支持排查；平时不会自动上传；只有你主动发送时才会发送安全诊断事件。") }}
+    </p>
+    <div class="card diagnostics-card diagnostics-group">
+      <div class="diagnostics-row">
+        <span class="settings-row-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path
+              d="M7 3.8h6.8l3.2 3.2v13.2H7z"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M13.8 3.8V7H17"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M9.5 11h5M9.5 14.2h5M9.5 17.4h3.2"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+            />
+          </svg>
+        </span>
+        <div class="diagnostics-row-text">
+          <strong>{{ t("应用日志") }}</strong>
+          <p class="muted">{{ t("打开本机诊断日志，或复制脱敏诊断摘要。") }}</p>
+          <p class="muted">{{ t("除非你主动发送诊断信息，否则不会上传。") }}</p>
         </div>
-        <div class="button-row">
+        <div class="diagnostics-actions">
+          <button
+            v-if="uploadState.available"
+            class="primary-button"
+            type="button"
+            :disabled="sendingDiagnostic"
+            @click="sendDiagnostic"
+          >
+            {{ sendingDiagnostic ? t("正在发送…") : t("发送诊断信息") }}
+          </button>
           <button
             class="secondary-button"
             type="button"
-            :disabled="generatingDiagnostic"
-            @click="generateDiagnostic"
+            :disabled="logDirectoryBusy"
+            @click="onOpenLogDirectory"
           >
-            {{ generatingDiagnostic ? t("生成中…") : t("生成摘要") }}
+            {{ logDirectoryBusy ? t("正在打开…") : t("在资源管理器中显示日志") }}
           </button>
           <button
-            class="primary-button"
+            class="secondary-button"
             type="button"
-            :disabled="generatingDiagnostic"
+            :disabled="copyingDiagnostic"
             @click="copyDiagnostic"
           >
-            {{ t("复制摘要") }}
+            {{ copyingDiagnostic ? t("正在复制…") : t("复制诊断摘要") }}
           </button>
         </div>
       </div>
-      <p class="operation-message" aria-live="polite">
-        {{ diagnosticMessage ? t(diagnosticMessage.key, diagnosticMessage.params) : "" }}
-      </p>
-      <pre v-if="diagnosticText" class="diagnostic-output">{{ diagnosticText }}</pre>
-
-      <div class="log-directory-block">
-        <button
-          class="secondary-button"
-          type="button"
-          :disabled="logDirectoryBusy"
-          @click="onOpenLogDirectory"
-        >
-          {{ logDirectoryBusy ? t("正在打开…") : t("打开日志目录") }}
-        </button>
-        <p class="muted">{{ t("日志记录本机运行细节，遇到问题时连同摘要一起发给开发者。") }}</p>
-      </div>
-      <p class="operation-message log-directory-message" aria-live="polite">
-        {{ logDirectoryMessage ? t(logDirectoryMessage.key, logDirectoryMessage.params) : "" }}
+      <p v-if="actionMessage" class="operation-message diagnostics-status" aria-live="polite">
+        {{ t(actionMessage.key, actionMessage.params) }}
       </p>
 
-      <!-- 只有私有构建注入 Sentry 传输层后才出现；公开构建没有这个入口。 -->
-      <div v-if="uploadState.available" class="diagnostic-upload-block">
-        <button
-          class="secondary-button"
-          type="button"
-          :disabled="sendingDiagnostic"
-          @click="sendDiagnostic"
-        >
-          {{ sendingDiagnostic ? t("正在发送…") : t("发送诊断记录") }}
-        </button>
-        <p class="muted">
-          {{ t("只发送稳定的运行状态、计数与耗时，不上传日志文件原文；内容不含设备地址、语音内容或个人路径。") }}
-        </p>
-      </div>
-      <p
-        v-if="uploadState.available && uploadMessage"
-        class="operation-message diagnostic-upload-message"
-        aria-live="polite"
-      >
-        {{ t(uploadMessage.key, uploadMessage.params) }}
-      </p>
-    </article>
-
-    <!-- 问题反馈与诊断摘要同属「诊断与日志」分类（2026-10-31 用户标注）。 -->
-    <article class="card feedback-card">
-      <div class="card-title-row">
-        <div class="feedback-heading">
-          <span class="settings-row-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none">
-              <path
-                d="M12 3.8c-4.8 0-8.7 3.1-8.7 7 0 2.3 1.3 4.3 3.3 5.6l-1 3.5 4-2.2c.8.2 1.6.3 2.4.3 4.8 0 8.7-3.1 8.7-7S16.8 3.8 12 3.8z"
-                stroke="currentColor"
-                stroke-width="1.9"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </span>
-          <div>
-            <h2>{{ t("问题反馈") }}</h2>
-            <p class="muted">{{ t("反馈无线麦 SayAll 的问题，或提出改进建议。") }}</p>
-          </div>
+      <div class="diagnostics-row feedback-card">
+        <span class="settings-row-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path
+              d="M12 3.8c-4.8 0-8.7 3.1-8.7 7 0 2.3 1.3 4.3 3.3 5.6l-1 3.5 4-2.2c.8.2 1.6.3 2.4.3 4.8 0 8.7-3.1 8.7-7S16.8 3.8 12 3.8z"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </span>
+        <div class="diagnostics-row-text">
+          <strong>{{ t("问题反馈") }}</strong>
+          <p class="muted">{{ t("反馈无线麦 SayAll 的问题，或提出改进建议。") }}</p>
         </div>
         <div class="button-row">
           <button
@@ -271,70 +248,106 @@ async function onOpenGitHubRepository(): Promise<void> {
       <p v-if="linkMessage" class="operation-message link-message" aria-live="polite">
         {{ linkMessage }}
       </p>
-    </article>
+    </div>
   </section>
 </template>
 
 <style scoped>
-/* 分组标题与第一张卡对齐其他设置分组（全局 .diagnostics-card 自带 14px 上边距）。 */
-.settings-section > .diagnostics-card {
+/* 分组说明在卡外，与 Mac settings.diagnostics 的副标题同层级。 */
+.section-description {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* 卡内每行左侧图标、中间说明、右侧操作；与设置页「通用」分组同一节奏。 */
+.diagnostics-group {
   margin-top: 0;
+  padding: 4px 16px;
 }
 
-/* 反馈卡与上面的诊断卡同属一组：沿用设置页行内图标 + 标题的节奏。 */
-.feedback-card {
-  margin-top: 14px;
-}
-
-.feedback-heading {
-  display: flex;
-  align-items: flex-start;
+.diagnostics-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
   gap: 14px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.diagnostics-row:last-of-type {
+  border-bottom: 0;
+}
+
+/* 子组件拿不到 SettingsPage 的 scoped 行样式，这里保留同一套图标尺寸。 */
+.settings-row-icon {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--accent-text);
+  background: var(--accent-surface);
+}
+
+.settings-row-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.diagnostics-row-text {
   min-width: 0;
 }
 
-.feedback-heading h2 {
-  margin-bottom: 5px;
+.diagnostics-row-text strong {
+  font-size: 14px;
 }
 
-.feedback-heading .muted {
-  margin: 0;
+.diagnostics-row-text p {
+  margin: 3px 0 0;
   font-size: 13px;
 }
 
-/* 日志目录入口与上面的摘要动作分组：摘要随时可生成，日志目录是"已经出问题、
-   要取证"时才走的路，靠分隔线和一行说明避免被当成同一组按钮。 */
-.log-directory-block {
+/* Mac 版右侧三枚按钮纵向排列；窄窗口允许按钮换行，不挤压左侧说明。 */
+.diagnostics-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.diagnostics-actions button {
+  min-width: 158px;
+}
+
+.diagnostics-status {
+  margin: 0 0 4px 50px;
+}
+
+.feedback-card {
   align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
 }
 
-.log-directory-block .muted {
-  margin: 0;
+.link-message {
+  margin-left: 50px;
 }
 
-/* 私有构建才有「发送诊断记录」：与「打开日志目录」分组，边界说明写在按钮旁。 */
-.diagnostic-upload-block {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
+@media (max-width: 760px) {
+  .diagnostics-row {
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
 
-.diagnostic-upload-block .muted {
-  flex: 1 1 420px;
-  margin: 0;
-}
+  .diagnostics-actions,
+  .feedback-card .button-row {
+    grid-column: 2;
+    justify-self: start;
+    align-items: flex-start;
+  }
 
-.diagnostic-upload-message {
-  margin-top: 6px;
+  .diagnostics-status,
+  .link-message {
+    margin-left: 0;
+  }
 }
 </style>

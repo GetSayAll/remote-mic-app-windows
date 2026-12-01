@@ -2,7 +2,7 @@
 //!
 //! 结构对齐 Mac `DiagnosticLogUploader`：
 //! - 公开宿主只收集**已规范化**的小事件（最多 [`event::MAX_EVENTS`] 条）；
-//! - 用户点击「发送诊断记录」时才读取事件；
+//! - 用户点击「发送诊断信息」时才读取事件；
 //! - 发送实现来自 `hook.rs` 注入的私有传输层（Sentry）。公开构建没有实现，
 //!   [`DiagnosticUploadService::state`] 返回 `available=false`，界面不显示入口。
 //!
@@ -308,7 +308,7 @@ impl DiagnosticUploadService {
         }
     }
 
-    /// 用户点击「发送诊断记录」。失败时事件保留，可再次发送。
+    /// 用户点击「发送诊断信息」。失败时事件保留，可再次发送。
     pub fn send(&self) -> Result<usize, DiagnosticUploadError> {
         let Some(runtime) = &self.runtime else {
             return Err(DiagnosticUploadError::ServiceNotConfigured);

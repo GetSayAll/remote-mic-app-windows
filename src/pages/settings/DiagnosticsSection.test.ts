@@ -31,7 +31,10 @@ describe("DiagnosticsSection diagnostic upload", () => {
     });
     const wrapper = mountSection();
     await flushPromises();
-    expect(wrapper.text()).not.toContain("发送诊断记录");
+    const uploadButton = wrapper
+      .findAll("button")
+      .find((candidate) => candidate.text().includes("发送诊断信息"));
+    expect(uploadButton).toBeUndefined();
     expect(bridge.sendDiagnosticLogs).not.toHaveBeenCalled();
   });
 
@@ -46,13 +49,13 @@ describe("DiagnosticsSection diagnostic upload", () => {
 
     const button = wrapper
       .findAll("button")
-      .find((candidate) => candidate.text().includes("发送诊断记录"));
+      .find((candidate) => candidate.text().includes("发送诊断信息"));
     expect(button).toBeTruthy();
     await button!.trigger("click");
     await flushPromises();
 
     expect(bridge.sendDiagnosticLogs).toHaveBeenCalledTimes(1);
-    expect(wrapper.text()).toContain("已发送 3 条诊断记录");
+    expect(wrapper.text()).toContain("已发送 3 条诊断信息");
   });
 
   it("maps stable upload errors to user-facing copy", async () => {
@@ -66,10 +69,10 @@ describe("DiagnosticsSection diagnostic upload", () => {
 
     const button = wrapper
       .findAll("button")
-      .find((candidate) => candidate.text().includes("发送诊断记录"));
+      .find((candidate) => candidate.text().includes("发送诊断信息"));
     await button!.trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("没有可发送的诊断记录。");
+    expect(wrapper.text()).toContain("没有可发送的诊断信息。");
   });
 });

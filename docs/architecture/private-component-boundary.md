@@ -30,7 +30,7 @@
 | `src-tauri/src/lib.rs` | 移动端命令接线：`start_phone_remote_ios`、`stop_phone_remote_ios`、`approve_phone_remote`、`deny_phone_remote`、`clear_phone_remote_trusted_devices`、`start_phone_remote_web`、`stop_phone_remote_web`；退出收尾调用 `phone_remote.shutdown()` |
 | `src-tauri/src/diagnostic_upload/runtime.rs` | `DiagnosticUploadRuntime` 接口、`DiagnosticUploadState`、稳定错误码；公开构建没有运行时 |
 | `src-tauri/src/diagnostic_upload/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
-| `src-tauri/src/diagnostic_upload/mod.rs` | `DiagnosticUploadService`：进程内有界事件仓库（256 条）、状态跳变观察、最终过滤与「发送诊断记录」入口；公开构建 `available=false` |
+| `src-tauri/src/diagnostic_upload/mod.rs` | `DiagnosticUploadService`：进程内有界事件仓库（256 条）、状态跳变观察、最终过滤与「发送诊断信息」入口；公开构建 `available=false` |
 | `src-tauri/src/lib.rs` | 诊断命令接线：`get_diagnostic_upload_state`、`send_diagnostic_logs`；`get_runtime_snapshot` 观察连接/音频/语音/捕获状态跳变，`report_frontend_event` 记录向导语音测试终态 |
 
 接口契约：

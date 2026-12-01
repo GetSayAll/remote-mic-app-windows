@@ -390,7 +390,7 @@ describe("settings page", () => {
     expect(diagnosticsSection.text()).toContain("问题反馈");
   });
 
-  it("诊断与日志：生成摘要、复制摘要，且摘要不含隐私字段", async () => {
+  it("诊断与日志：复制诊断摘要，且摘要不含隐私字段", async () => {
     const writeText = vi.fn<(text: string) => Promise<void>>();
     writeText.mockResolvedValue();
     Object.defineProperty(navigator, "clipboard", {
@@ -401,17 +401,17 @@ describe("settings page", () => {
     const wrapper = mount(SettingsPage, { props: { runtime } });
     await flushPromises();
 
-    const buttons = wrapper.findAll<HTMLButtonElement>(".diagnostics-card button");
+    const buttons = wrapper.findAll<HTMLButtonElement>(".diagnostics-actions button");
     expect(buttons.map((button) => button.text())).toEqual([
-      "生成摘要",
-      "复制摘要",
-      "打开日志目录",
+      "在资源管理器中显示日志",
+      "复制诊断摘要",
     ]);
 
-    await buttons[0].trigger("click");
+    await buttons[1].trigger("click");
     await flushPromises();
 
-    const report = wrapper.get(".diagnostic-output").text();
+    expect(writeText).toHaveBeenCalledOnce();
+    const report = writeText.mock.calls[0][0];
     expect(report).toContain('"schemaVersion": 5');
     expect(report).toContain('"windowsVersion"');
     expect(report).toContain('"sourceRevision"');
@@ -421,13 +421,6 @@ describe("settings page", () => {
     expect(report).not.toContain("remoteName");
     expect(report).not.toContain("selectedEndpointName");
     expect(report).not.toContain("lastError");
-    expect(wrapper.text()).toContain("诊断摘要已生成");
-
-    await buttons[1].trigger("click");
-    await flushPromises();
-
-    expect(writeText).toHaveBeenCalledOnce();
-    expect(writeText).toHaveBeenCalledWith(report);
     expect(wrapper.text()).toContain("诊断摘要已复制到剪贴板");
   });
 
@@ -437,7 +430,7 @@ describe("settings page", () => {
 
     const button = wrapper
       .findAll("button")
-      .find((candidate) => candidate.text().includes("打开日志目录"));
+      .find((candidate) => candidate.text().includes("在资源管理器中显示日志"));
     expect(button).toBeDefined();
 
     await button!.trigger("click");
@@ -710,7 +703,7 @@ describe("settings page", () => {
     expect(wrapper.text()).toContain("Button Listening & Mapping");
     expect(wrapper.text()).toContain("Audio Device");
     expect(wrapper.text()).toContain("Diagnostic Summary");
-    expect(wrapper.text()).toContain("Open Log Folder");
+    expect(wrapper.text()).toContain("Show Logs in Explorer");
     expect(wrapper.text()).toContain("Feedback");
     expect(wrapper.text()).not.toContain("让语音触手可及");
     expect(wrapper.text()).not.toContain("诊断与日志");

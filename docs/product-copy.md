@@ -937,3 +937,12 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   `src/components/HelpQrDialog.vue`、`src/pages/OnboardingPage.vue`、
   `src/pages/SettingsPage.vue`、`src/lib/i18n/en/onboarding.ts`、
   `Testing/WindowsOnboardingWizard.md`、`Testing/WindowsRC003Preview.md`。
+- 2026-12-01（诊断与日志对齐 Mac 设置页样式，Andy 指定）：分组标题「诊断与日志」，
+  分组说明「日志记录本机运行细节，供支持排查；平时不会自动上传；只有你主动发送时
+  才会发送安全诊断事件。」；卡内第一行为「应用日志」，说明「打开本机诊断日志，或复制
+  脱敏诊断摘要。」「除非你主动发送诊断信息，否则不会上传。」，右侧按钮依次为
+  「发送诊断信息」（仅私有构建注入传输层后出现）、「在资源管理器中显示日志」、
+  「复制诊断摘要」；第二行为「问题反馈」，保留「官网」「GitHub」。Windows 日志是
+  本机明文诊断日志，不使用 Mac 的「日志加密后…」措辞。落点：
+  `src/pages/settings/DiagnosticsSection.vue`、`src/lib/i18n/en/permissions.ts`、
+  `src/runtime-simulation.ts`。

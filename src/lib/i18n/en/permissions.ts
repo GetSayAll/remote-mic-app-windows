@@ -26,36 +26,38 @@ export default {
   "诊断摘要": "Diagnostic Summary",
   "摘要不含设备地址、语音内容等隐私信息，可放心复制发给开发者排查问题。":
     "The summary contains no device addresses, voice content, or other private information. You can safely copy it to a developer for troubleshooting.",
-  "生成中…": "Generating…",
-  "生成摘要": "Generate Summary",
-  "复制摘要": "Copy Summary",
+  "复制诊断摘要": "Copy Diagnostic Summary",
+  "正在复制…": "Copying…",
   "正在打开…": "Opening…",
   "打开日志目录": "Open Log Folder",
+  "在资源管理器中显示日志": "Show Logs in Explorer",
+  "日志记录本机运行细节，供支持排查；平时不会自动上传；只有你主动发送时才会发送安全诊断事件。":
+    "Logs record local runtime details for troubleshooting. They are not uploaded automatically; secure diagnostic events are sent only when you choose to send them.",
+  "应用日志": "Application Logs",
+  "打开本机诊断日志，或复制脱敏诊断摘要。":
+    "Open the local diagnostic log or copy a redacted diagnostic summary.",
+  "除非你主动发送诊断信息，否则不会上传。":
+    "Nothing is uploaded unless you choose to send diagnostic information.",
   "日志记录本机运行细节，遇到问题时连同摘要一起发给开发者。":
     "Logs record local runtime details. If you run into a problem, send them to a developer together with the summary.",
-  "尚未生成诊断摘要": "No diagnostic summary has been generated yet",
-  "正在读取当前运行状态…": "Reading the current app status…",
-  "诊断摘要已生成；复制前可在页面内检查全部内容":
-    "Diagnostic summary generated. Review everything on this page before copying.",
   "当前环境不支持剪贴板写入。": "Clipboard writing is not supported in this environment.",
+  "正在读取当前运行状态…": "Reading the current app status…",
   "诊断摘要已复制到剪贴板": "Diagnostic summary copied to the clipboard.",
   "正在打开日志目录…": "Opening the log folder…",
   "已打开日志目录：{directory}": "Log folder opened: {directory}",
 
   // 失败文案（原始错误只进日志）
-  "无法生成诊断摘要，请稍后重试。": "Couldn't generate the diagnostic summary. Please try again later.",
   "无法复制诊断摘要，请稍后重试。": "Couldn't copy the diagnostic summary. Please try again later.",
   "无法打开日志目录，请稍后重试。": "Couldn't open the log folder. Please try again later.",
 
-  // 发送诊断记录（仅私有构建出现）
-  "发送诊断记录": "Send Diagnostic Records",
+  // 发送诊断信息（仅私有构建出现）
+  "发送诊断信息": "Send Diagnostic Information",
+  "正在发送诊断信息…": "Sending diagnostic information…",
+  "已发送 {count} 条诊断信息": "Sent {count} diagnostic items",
+  "没有可发送的诊断信息。": "There is no diagnostic information to send.",
+  "发送诊断信息失败，请稍后重试。":
+    "Couldn't send the diagnostic information. Please try again later.",
   "正在发送…": "Sending…",
-  "只发送稳定的运行状态、计数与耗时，不上传日志文件原文；内容不含设备地址、语音内容或个人路径。":
-    "Sends only stable runtime states, counts, and timings. The log file itself is not uploaded, and the content contains no device addresses, voice content, or personal paths.",
-  "正在发送诊断记录…": "Sending diagnostic records…",
-  "已发送 {count} 条诊断记录": "Sent {count} diagnostic records",
   "诊断服务尚未配置，无法发送。": "The diagnostic service is not configured, so nothing can be sent.",
   "诊断服务配置无效，无法发送。": "The diagnostic service configuration is invalid, so nothing can be sent.",
-  "没有可发送的诊断记录。": "There are no diagnostic records to send.",
-  "发送诊断记录失败，请稍后重试。": "Couldn't send the diagnostic records. Please try again later.",
 } as Record<string, string>;
