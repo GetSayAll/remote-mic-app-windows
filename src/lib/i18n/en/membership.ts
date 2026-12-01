@@ -206,4 +206,13 @@ export default {
   "键位方案": "Button profiles",
   "查看权益详情": "View benefits",
   "权益详情": "Benefits",
+  "登录账号的设备名额已满 6 个。请联系 support@sayall.app 释放旧安装名额后再登录。错误码：-1201。":
+    "The account has reached its limit of 6 devices. Contact support@sayall.app to release an old installation before signing in again. Error code: -1201.",
+  "无法保存登录状态，退出 App 后需要重新登录。":
+    "Your login could not be saved. You will need to sign in again after quitting the app.",
+  "测试环境": "Test environment",
+  "iPhone 目前仅支持中国大陆地区苹果账号支付":
+    "iPhone purchases currently support only Apple accounts from mainland China.",
+  "已在本机退出登录。网络恢复后，将完成账号退出。":
+    "Signed out on this PC. Account sign-out will finish when the connection returns.",
 } as Record<string, string>;
