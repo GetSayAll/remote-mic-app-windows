@@ -114,6 +114,8 @@ pub mod boot_type;
 /// 断连循环检测（纯逻辑）：识别"短时间内连续多次短会话"，只报告不恢复。
 #[cfg_attr(not(windows), allow(dead_code))]
 mod disconnect_loop;
+#[cfg(windows)]
+pub mod environment;
 pub mod key_gate;
 #[cfg(windows)]
 mod key_suppressor;

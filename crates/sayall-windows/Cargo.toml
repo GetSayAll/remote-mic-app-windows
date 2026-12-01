@@ -30,6 +30,7 @@ windows = { version = "0.62", features = [
     "Devices_Enumeration",
     "Devices_Radios",
     "Foundation",
+    "Networking_Connectivity",
     "Storage_Streams",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
