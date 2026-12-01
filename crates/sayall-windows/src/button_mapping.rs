@@ -2061,11 +2061,19 @@ fn engine_worker(
 ///
 /// 与手势识别器分离：方向键按住没有双击/长按判定，按下即开始或到达阈值后
 /// 开始，松开即释放。这样长按阈值、释放兜底和配置变化清理都只有一处。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DirectionalHoldTap {
+    None,
+    Chord(KeyChord),
+    // 单击是非快捷键动作（如鼠标点击），长按阈值前松手走 fire_gesture(Single)。
+    Action,
+}
+
 #[derive(Debug)]
 struct DirectionalHoldEntry {
     mode: DirectionalHold,
     hold_chord: KeyChord,
-    tap_chord: Option<KeyChord>,
+    tap: DirectionalHoldTap,
     deadline: Option<Instant>,
     active: bool,
 }
@@ -2093,6 +2101,7 @@ enum DirectionalHoldStep {
     Start(RemoteButton, KeyChord),
     Stop(RemoteButton, KeyChord),
     Tap(RemoteButton, KeyChord),
+    TapAction,
 }
 
 impl DirectionalHolds {
@@ -2109,7 +2118,7 @@ impl DirectionalHolds {
         &mut self,
         button: RemoteButton,
         mode: DirectionalHold,
-        single: Option<KeyChord>,
+        single: DirectionalHoldTap,
         long: KeyChord,
         now: Instant,
     ) -> Vec<DirectionalHoldStep> {
@@ -2120,13 +2129,14 @@ impl DirectionalHolds {
         }
         let entry = match mode {
             DirectionalHold::Single => {
-                let Some(single) = single.clone() else {
+                let DirectionalHoldTap::Chord(single_chord) = single else {
                     return steps;
                 };
+                steps.push(DirectionalHoldStep::Start(button, single_chord.clone()));
                 DirectionalHoldEntry {
                     mode,
-                    hold_chord: single,
-                    tap_chord: None,
+                    hold_chord: single_chord,
+                    tap: DirectionalHoldTap::None,
                     deadline: None,
                     active: false,
                 }
@@ -2134,17 +2144,12 @@ impl DirectionalHolds {
             DirectionalHold::Long => DirectionalHoldEntry {
                 mode,
                 hold_chord: long,
-                tap_chord: single.clone(),
+                tap: single,
                 deadline: Some(now + self.long_press),
                 active: false,
             },
         };
         self.entries.insert(button, entry);
-        if mode == DirectionalHold::Single {
-            if let Some(single) = single {
-                steps.push(DirectionalHoldStep::Start(button, single));
-            }
-        }
         steps
     }
 
@@ -2162,9 +2167,14 @@ impl DirectionalHolds {
         if entry.active {
             return Some(DirectionalHoldStep::Stop(button, entry.hold_chord));
         }
-        match (entry.mode, entry.tap_chord) {
-            // 长按阈值前松开：按单击/双击语义补一次点按。
-            (DirectionalHold::Long, Some(tap)) => Some(DirectionalHoldStep::Tap(button, tap)),
+        match (entry.mode, entry.tap) {
+            // 长按阈值前松开：按单击语义补一次触发。
+            (DirectionalHold::Long, DirectionalHoldTap::Chord(tap)) => {
+                Some(DirectionalHoldStep::Tap(button, tap))
+            }
+            (DirectionalHold::Long, DirectionalHoldTap::Action) => {
+                Some(DirectionalHoldStep::TapAction)
+            }
             _ => None,
         }
     }
@@ -2260,6 +2270,7 @@ fn apply_directional_step(
                 ));
             }
         }
+        DirectionalHoldStep::TapAction => {}
     }
 }
 
@@ -2300,17 +2311,19 @@ fn chord_log(chord: &KeyChord) -> String {
 fn directional_hold_chords(
     actions: &ButtonActions,
     mode: DirectionalHold,
-) -> Option<(Option<KeyChord>, KeyChord)> {
+) -> Option<(DirectionalHoldTap, KeyChord)> {
     let single = match &actions.single {
-        ButtonAction::Shortcut { chord } => Some(chord.clone()),
-        ButtonAction::Disabled => None,
-        _ => return None,
+        ButtonAction::Shortcut { chord } => DirectionalHoldTap::Chord(chord.clone()),
+        ButtonAction::Disabled => DirectionalHoldTap::None,
+        _ => DirectionalHoldTap::Action,
     };
     match mode {
-        DirectionalHold::Single => {
-            let single = single?;
-            Some((Some(single.clone()), single))
-        }
+        DirectionalHold::Single => match single {
+            DirectionalHoldTap::Chord(chord) => {
+                Some((DirectionalHoldTap::Chord(chord.clone()), chord))
+            }
+            _ => None,
+        },
         DirectionalHold::Long => {
             let long = match &actions.long {
                 ButtonAction::Shortcut { chord } => chord.clone(),
@@ -2325,7 +2338,7 @@ fn directional_hold_chords(
 fn directional_hold_native_covered(
     button: RemoteButton,
     mode: DirectionalHold,
-    single: Option<&KeyChord>,
+    single: &DirectionalHoldTap,
     long: &KeyChord,
 ) -> bool {
     let native = native_key(button);
@@ -2333,12 +2346,18 @@ fn directional_hold_native_covered(
         return false;
     };
     match mode {
-        DirectionalHold::Single => {
-            single.is_some_and(|single| single.keys.len() == 1 && single.keys[0] == native)
-        }
+        DirectionalHold::Single => matches!(
+            single,
+            DirectionalHoldTap::Chord(single) if single.keys.len() == 1 && single.keys[0] == native
+        ),
         DirectionalHold::Long => {
-            let single_covered =
-                single.is_none_or(|single| single.keys.len() == 1 && single.keys[0] == native);
+            let single_covered = match single {
+                DirectionalHoldTap::None => true,
+                DirectionalHoldTap::Chord(single) => {
+                    single.keys.len() == 1 && single.keys[0] == native
+                }
+                DirectionalHoldTap::Action => false,
+            };
             single_covered && long.keys.len() == 1 && long.keys[0] == native
         }
     }
@@ -2502,7 +2521,7 @@ fn handle_edges(
                                     && directional_hold_native_covered(
                                         edge.button,
                                         mode,
-                                        single.as_ref(),
+                                        &single,
                                         &long,
                                     )
                                 {
@@ -2553,34 +2572,39 @@ fn handle_edges(
             // 按下沿结束，例如 OK 确认 / 返回取消）。
             if directional_holds.contains(edge.button) {
                 finish_repeat_run(repeat_runs, edge.button, "directional_hold");
-                if let Some(step) = directional_holds.release(edge.button) {
-                    apply_directional_step(step, injector.as_ref(), state, directional_holds);
+                match directional_holds.release(edge.button) {
+                    Some(DirectionalHoldStep::TapAction) => vec![ButtonTrigger::Single],
+                    Some(step) => {
+                        apply_directional_step(step, injector.as_ref(), state, directional_holds);
+                        continue;
+                    }
+                    None => continue,
                 }
-                continue;
-            }
-            if app_switcher.release(edge.button) {
-                finish_repeat_run(repeat_runs, edge.button, "app_switcher");
-                continue;
-            }
-            // 释放沿：先问面板（保持组件内部在按状态同步），再按公开侧记账
-            // 决定是否消费——被认领的按下，其释放沿必须配对吞下。
-            let claimed_press = phrase_claimed.remove(&edge.button);
-            let panel_handled = injector.common_phrase_host().handle(
-                edge.button,
-                false,
-                crate::common_phrases::PHRASE_SOURCE_DEFAULT,
-            );
-            if claimed_press || panel_handled {
-                if panel_handled && !claimed_press {
-                    // 面板认领了「没有认领记录」的释放沿：该键的按下沿当时
-                    // 进了手势识别（长按/双击计时在跑），先清掉残留状态再消费，
-                    // 否则计时到期会引爆幽灵手势。
-                    recognizer.cancel_press(edge.button);
+            } else {
+                if app_switcher.release(edge.button) {
+                    finish_repeat_run(repeat_runs, edge.button, "app_switcher");
+                    continue;
                 }
-                finish_repeat_run(repeat_runs, edge.button, "phrase_panel");
-                continue;
+                // 释放沿：先问面板（保持组件内部在按状态同步），再按公开侧记账
+                // 决定是否消费——被认领的按下，其释放沿必须配对吞下。
+                let claimed_press = phrase_claimed.remove(&edge.button);
+                let panel_handled = injector.common_phrase_host().handle(
+                    edge.button,
+                    false,
+                    crate::common_phrases::PHRASE_SOURCE_DEFAULT,
+                );
+                if claimed_press || panel_handled {
+                    if panel_handled && !claimed_press {
+                        // 面板认领了「没有认领记录」的释放沿：该键的按下沿当时
+                        // 进了手势识别（长按/双击计时在跑），先清掉残留状态再消费，
+                        // 否则计时到期会引爆幽灵手势。
+                        recognizer.cancel_press(edge.button);
+                    }
+                    finish_repeat_run(repeat_runs, edge.button, "phrase_panel");
+                    continue;
+                }
+                recognizer.release(edge.button, now)
             }
-            recognizer.release(edge.button, now)
         };
         if !edge.is_pressed {
             // 含「按住连续触发」的一趟结束：落聚合日志（拍数/时长）。
@@ -6313,7 +6337,7 @@ mod tests {
         let steps = holds.press(
             RemoteButton::Left,
             DirectionalHold::Single,
-            Some(left.clone()),
+            DirectionalHoldTap::Chord(left.clone()),
             left.clone(),
             t0,
         );
@@ -6330,7 +6354,7 @@ mod tests {
         let steps = holds.press(
             RemoteButton::Right,
             DirectionalHold::Long,
-            Some(right.clone()),
+            DirectionalHoldTap::Chord(right.clone()),
             left.clone(),
             t0,
         );
@@ -6356,7 +6380,7 @@ mod tests {
         let steps = holds.press(
             RemoteButton::Right,
             DirectionalHold::Long,
-            Some(right.clone()),
+            DirectionalHoldTap::Chord(right.clone()),
             left.clone(),
             t0,
         );
@@ -6366,11 +6390,25 @@ mod tests {
             Some(DirectionalHoldStep::Tap(RemoteButton::Right, chord)) if chord == right
         ));
 
+        // 长按按住允许单击为非快捷键动作（如鼠标点击）：短按松手交回 fire_gesture(Single)。
+        let steps = holds.press(
+            RemoteButton::VolumeUp,
+            DirectionalHold::Long,
+            DirectionalHoldTap::Action,
+            right.clone(),
+            t0,
+        );
+        assert!(steps.is_empty());
+        assert!(matches!(
+            holds.release(RemoteButton::VolumeUp),
+            Some(DirectionalHoldStep::TapAction)
+        ));
+
         // 长按按住允许单击未配置：按住仍开始，快速点按不产生动作。
         let steps = holds.press(
             RemoteButton::Right,
             DirectionalHold::Long,
-            None,
+            DirectionalHoldTap::None,
             left.clone(),
             t0,
         );
@@ -6393,7 +6431,7 @@ mod tests {
         let steps = holds.press(
             RemoteButton::Right,
             DirectionalHold::Long,
-            Some(right.clone()),
+            DirectionalHoldTap::Chord(right.clone()),
             left.clone(),
             t0,
         );
@@ -6578,6 +6616,108 @@ mod tests {
             injector.taps.lock().unwrap().clone(),
             vec![KeyChord {
                 keys: vec![KeyCode::Left]
+            }]
+        );
+        drop(runtime);
+        drop(gate);
+    }
+
+    #[test]
+    fn directional_hold_long_on_volume_up_preserves_mouse_click_single() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let gate = crate::key_gate::KeyGate::start();
+        std::thread::sleep(Duration::from_millis(50));
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::VolumeUp,
+            ButtonActions {
+                single: ButtonAction::MouseClick {
+                    kind: MouseClickKind::Left,
+                },
+                long: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Right],
+                    },
+                },
+                directional_hold: Some(DirectionalHold::Long),
+                ..ButtonActions::default()
+            },
+        );
+        runtime.set_mappings(mappings.normalized().unwrap());
+        let sender = runtime.sender();
+
+        // 阈值前松开：保留单击鼠标左键。
+        sender
+            .send(EngineMessage::GateEdge(ButtonEdge {
+                button: RemoteButton::VolumeUp,
+                is_pressed: true,
+            }))
+            .unwrap();
+        sender
+            .send(EngineMessage::GateEdge(ButtonEdge {
+                button: RemoteButton::VolumeUp,
+                is_pressed: false,
+            }))
+            .unwrap();
+        assert!(
+            wait_until(
+                || injector.clicks.lock().unwrap().len() == 1,
+                Duration::from_millis(2000)
+            ),
+            "音量+阈值前松开必须执行单击鼠标左键"
+        );
+        assert_eq!(
+            injector.clicks.lock().unwrap().clone(),
+            vec![MouseClickKind::Left]
+        );
+        assert!(injector.key_downs.lock().unwrap().is_empty());
+
+        // 按住超过阈值：提交 → 按下沿，松手提交 → 释放沿。
+        sender
+            .send(EngineMessage::GateEdge(ButtonEdge {
+                button: RemoteButton::VolumeUp,
+                is_pressed: true,
+            }))
+            .unwrap();
+        assert!(
+            wait_until(
+                || injector.key_downs.lock().unwrap().len() == 1,
+                Duration::from_millis(2000)
+            ),
+            "音量+按住超过阈值后必须提交 → 按下沿"
+        );
+        assert_eq!(
+            injector.key_downs.lock().unwrap().clone(),
+            vec![KeyChord {
+                keys: vec![KeyCode::Right]
+            }]
+        );
+        sender
+            .send(EngineMessage::GateEdge(ButtonEdge {
+                button: RemoteButton::VolumeUp,
+                is_pressed: false,
+            }))
+            .unwrap();
+        assert!(
+            wait_until(
+                || injector.key_ups.lock().unwrap().len() == 1,
+                Duration::from_millis(2000)
+            ),
+            "松开音量+必须提交配对的 → 释放沿"
+        );
+        assert_eq!(
+            injector.key_ups.lock().unwrap().clone(),
+            vec![KeyChord {
+                keys: vec![KeyCode::Right]
             }]
         );
         drop(runtime);

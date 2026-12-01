@@ -2016,11 +2016,18 @@ function directionalHoldBlockedReason(
   return null;
 }
 
+const DIRECTIONAL_HOLD_BUTTONS = new Set<RemoteButton>([
+  "left",
+  "right",
+  "volume_up",
+  "volume_down",
+]);
+
 const directionalHoldVisible = computed(() => {
   const target = editingTarget.value;
   return (
     !!target &&
-    (target.button === "left" || target.button === "right") &&
+    DIRECTIONAL_HOLD_BUTTONS.has(target.button) &&
     (target.trigger === "single" || target.trigger === "long")
   );
 });
@@ -2110,7 +2117,7 @@ type HoldPanelOption = {
 };
 const holdPanelTarget = computed(() => editingTarget.value?.button ?? null);
 const holdPanelSupportsHoldDown = computed(
-  () => holdPanelTarget.value === "left" || holdPanelTarget.value === "right",
+  () => !!holdPanelTarget.value && DIRECTIONAL_HOLD_BUTTONS.has(holdPanelTarget.value),
 );
 const holdPanelOptions = computed<HoldPanelOption[]>(() => {
   const button = holdPanelTarget.value;

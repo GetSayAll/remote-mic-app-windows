@@ -4211,6 +4211,47 @@ describe("全按键支持在本机不可用（issue #206）", () => {
     );
   });
 
+  it("按住面板：音量+长按配置为→时可选「长按后按住 →」并写入 directionalHold=long", async () => {
+    vi.mocked(getRc003TaskStatus).mockResolvedValueOnce({
+      installed: true,
+      authorizationRequired: false,
+      enabled: true,
+      helperPath: null,
+      lastError: null,
+    });
+    vi.mocked(getButtonMappings).mockResolvedValueOnce({
+      enabled: true,
+      actions: {
+        volume_up: {
+          single: { type: "mouse_click", kind: "left" },
+          double: { type: "disabled" },
+          long: { type: "shortcut", chord: { keys: ["right"] } },
+        },
+      },
+    });
+    const wrapper = await mountPage();
+    const volUpCard = wrapper
+      .findAll(".mapping-card")
+      .find((card) => card.find(".mapping-card-title strong").text() === "音量 +")!;
+    await volUpCard.findAll(".mapping-cell")[2]!.trigger("click");
+    await flushPromises();
+    await wrapper
+      .findAll(".action-filter-chip")
+      .find((chip) => chip.text() === "按住")!
+      .trigger("click");
+    await flushPromises();
+
+    const cards = wrapper.findAll(".mapping-hold-panel .hold-mode-card");
+    expect(cards).toHaveLength(4);
+    await cards[3]!.trigger("click");
+    await vi.waitFor(() => expect(saveButtonMappings).toHaveBeenCalled());
+    await flushPromises();
+
+    const saved = vi.mocked(saveButtonMappings).mock.lastCall![0];
+    expect(saved.actions.volume_up!.directionalHold).toBe("long");
+    expect(saved.actions.volume_up!.holdRepeat).toBeUndefined();
+  });
+
   it("按键速度：按遥控器机型读取各自的桶", async () => {
     const buckets = {
       rc001: { doubleClickMs: 400, longPressMs: 800, repeatStartMs: 350 },

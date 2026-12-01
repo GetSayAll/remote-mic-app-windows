@@ -1864,9 +1864,15 @@ impl ButtonMappings {
                     "方向键按住与按住连续触发不能同时开启".to_owned(),
                 ));
             }
-            if !matches!(button, RemoteButton::Left | RemoteButton::Right) {
+            if !matches!(
+                button,
+                RemoteButton::Left
+                    | RemoteButton::Right
+                    | RemoteButton::VolumeUp
+                    | RemoteButton::VolumeDown
+            ) {
                 return Err(SendInputError::Backend(
-                    "方向键按住只支持左、右两个按键".to_owned(),
+                    "方向键按住只支持左、右、音量+、音量−按键".to_owned(),
                 ));
             }
             let target = match hold {
@@ -3676,6 +3682,20 @@ mod tests {
             decoded.normalized().unwrap(),
             mappings.normalized().unwrap()
         );
+
+        let mut volume_up = ButtonMappings::default();
+        volume_up.actions.insert(
+            RemoteButton::VolumeUp,
+            ButtonActions {
+                single: ButtonAction::MouseClick {
+                    kind: MouseClickKind::Left,
+                },
+                long: shortcut(&[KeyCode::Right]),
+                directional_hold: Some(DirectionalHold::Long),
+                ..ButtonActions::default()
+            },
+        );
+        assert!(volume_up.normalized().is_ok());
 
         let mut wrong_button = ButtonMappings::default();
         wrong_button.actions.insert(
