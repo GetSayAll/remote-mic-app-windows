@@ -35,6 +35,15 @@ export default {
   "兑换": "Redeem",
   "兑换 Plus 会员": "Redeem Plus membership",
   "兑换成功，权益已开通。": "Redeemed. Your benefits are active.",
+  "兑换成功，权益正在同步，请稍后刷新。":
+    "Redeemed. Your benefits are syncing; refresh again shortly.",
+  "你已经拥有这枚兑换码对应的大版本，无需重复兑换。这枚码可以留给其他人。":
+    "You already own this major version. No need to redeem this code; you can pass it on.",
+  "为了安全，购买或兑换前需要重新验证邮箱。请先退出登录，再用邮箱登录后重试。":
+    "For security, verify your email again before purchasing or redeeming. Sign out, sign in with your email, and try again.",
+  "登录后兑换": "Sign in to redeem",
+  "兑换码会发到登录的 SayAll 账号。登录成功后回到这一页，再点一次「兑换」。":
+    "The code is applied to the SayAll account you sign in with. After signing in, return here and select Redeem again.",
   "兑换码": "Redemption code",
   "兑换码无效，请检查后重试。":
     "The redemption code is invalid. Check it and try again.",
@@ -206,4 +215,13 @@ export default {
   "键位方案": "Button profiles",
   "查看权益详情": "View benefits",
   "权益详情": "Benefits",
+  "登录账号的设备名额已满 6 个。请联系 <a href=\"mailto:support@sayall.app\">support@sayall.app</a> 释放旧安装名额后再登录。错误码：-1201。":
+    "The account has reached its limit of 6 devices. Contact <a href=\"mailto:support@sayall.app\">support@sayall.app</a> to release an old installation before signing in again. Error code: -1201.",
+  "无法保存登录状态，退出 App 后需要重新登录。":
+    "Your login could not be saved. You will need to sign in again after quitting the app.",
+  "测试环境": "Test environment",
+  "iPhone 目前仅支持中国大陆地区苹果账号支付":
+    "iPhone purchases currently support only Apple accounts from mainland China.",
+  "已在本机退出登录。网络恢复后，将完成账号退出。":
+    "Signed out on this PC. Account sign-out will finish when the connection returns.",
 } as Record<string, string>;

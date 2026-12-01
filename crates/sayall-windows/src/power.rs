@@ -2,6 +2,7 @@ use crate::{ble::WorkerMessage, PlatformError};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Power::{
     PowerRegisterSuspendResumeNotification, PowerUnregisterSuspendResumeNotification,
@@ -101,6 +102,82 @@ impl Drop for PowerNotifications {
     }
 }
 
+struct ResumeContext {
+    callback: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// A suspend/resume registration that only forwards system wake.
+///
+/// BLE owns [`PowerNotifications`] because it also needs the suspend edge.
+/// Other consumers must not depend on the BLE worker existing: this observer
+/// keeps its own callback and registration.
+pub struct SuspendResumeObserver {
+    registration: isize,
+    _context: Box<ResumeContext>,
+}
+
+impl SuspendResumeObserver {
+    pub fn register(callback: impl Fn() + Send + Sync + 'static) -> Result<Self, PlatformError> {
+        let mut context = Box::new(ResumeContext {
+            callback: Arc::new(callback),
+        });
+        let parameters = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(resume_callback),
+            Context: (&mut *context as *mut ResumeContext).cast::<c_void>(),
+        };
+        let mut registration = std::ptr::null_mut();
+        let recipient = HANDLE(
+            (&parameters as *const DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS)
+                .cast_mut()
+                .cast::<c_void>(),
+        );
+        let status = unsafe {
+            PowerRegisterSuspendResumeNotification(
+                DEVICE_NOTIFY_CALLBACK,
+                recipient,
+                &mut registration,
+            )
+        };
+        if status.0 != 0 {
+            return Err(PlatformError::WindowsApi(format!(
+                "registering the system wake observer failed: {}",
+                status.0
+            )));
+        }
+        Ok(Self {
+            registration: registration as isize,
+            _context: context,
+        })
+    }
+}
+
+impl Drop for SuspendResumeObserver {
+    fn drop(&mut self) {
+        if self.registration != 0 {
+            let _ = unsafe {
+                PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY(self.registration))
+            };
+        }
+    }
+}
+
+unsafe extern "system" fn resume_callback(
+    context: *const c_void,
+    event_type: u32,
+    _setting: *const c_void,
+) -> u32 {
+    let Some(context) = (context as *const ResumeContext).as_ref() else {
+        return 0;
+    };
+    if matches!(
+        event_type,
+        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND
+    ) {
+        (context.callback)();
+    }
+    0
+}
+
 unsafe extern "system" fn power_callback(
     context: *const c_void,
     event_type: u32,
@@ -158,5 +235,28 @@ mod tests {
             resume_before + 1,
             "唤醒回调必须发布一代唤醒信号"
         );
+    }
+
+    #[test]
+    fn observer_callback_forwards_only_resume() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let context = ResumeContext {
+            callback: {
+                let count = Arc::clone(&count);
+                Arc::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            },
+        };
+        let context_pointer = (&context as *const ResumeContext).cast::<c_void>();
+
+        unsafe {
+            resume_callback(context_pointer, PBT_APMSUSPEND, std::ptr::null());
+            assert_eq!(count.load(Ordering::SeqCst), 0);
+            resume_callback(context_pointer, PBT_APMRESUMEAUTOMATIC, std::ptr::null());
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 }

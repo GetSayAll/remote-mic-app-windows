@@ -61,6 +61,8 @@ pub struct MembershipSnapshot {
     /// 买断覆盖一个或多个大版本；Mac 取最大值显示为「SayAll N」。`None` 表示
     /// 租约没有声明。
     pub major_versions: Option<Vec<i64>>,
+    /// 本机已退出登录，但服务端撤销尚未确认；界面显示 Mac 的 pending 文案。
+    pub logout_pending_server_revocation: bool,
 }
 
 impl MembershipSnapshot {
@@ -75,6 +77,7 @@ impl MembershipSnapshot {
             account_signed_in: false,
             sync_state: "current".to_string(),
             major_versions: None,
+            logout_pending_server_revocation: false,
         }
     }
 }
