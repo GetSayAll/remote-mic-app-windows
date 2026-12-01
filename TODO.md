@@ -8,7 +8,7 @@
 - [ ] 未签名本地包不作为发布验收；`/S`、被动更新和命令行安装会跳过许可页，不能记录为“用户已同意”。签名候选包与覆盖升级的许可页仍需按 `Testing/WindowsReleaseBranchLifecycle.md` 的人工步骤确认。
 ## Sentry 诊断上传（2026-12-01，对齐 Mac，仅私有构建）
 
-- [x] 复刻 Mac 的用户主动诊断上传：公开宿主维护 256 条进程内 `PUBLIC_EVENT`（环境快照、连接/音频/语音/捕获状态跳变、向导语音测试终态），设置页「诊断与日志」在私有传输层注入后显示「发送诊断信息」；公开构建 `available=false`，不链接 Sentry、无 DSN、不出现入口。
+- [x] 复刻 Mac 的用户主动诊断上传：公开宿主维护 256 条进程内 `PUBLIC_EVENT`（环境快照、连接/音频/语音/捕获状态跳变、向导语音测试终态），设置页「诊断与日志」在私有传输层注入后显示「发送诊断信息」；公开构建 `available=false`，不链接 Sentry、无 DSN、不出现入口。私有构建同时把本地诊断日志替换为 Mac 同款 RMLG2 加密 `.rmlog` 会话文件（主程序与助手各写一份，公钥编译期嵌入，App 不保存解密私钥）；公开构建保持明文日志。
 - [x] 私有组件 `packages/windows-diagnostics` 提供 Sentry structured log 传输：最终允许键校验、最小客户端（无崩溃/会话/breadcrumb/tracing/metrics/PII）、`SAYALL_SENTRY_DSN` 编译期嵌入；`tools/windows-host-build` 组合注入 `src-tauri/src/diagnostic_upload/hook.rs` 并在构建前后校验 DSN 存在性（不输出值）。
 - [x] 隐私边界：只上传稳定 token、计数与毫秒；**不上传** `sayall-diagnostic.log` 原文，不含设备地址/名称、HID 路径、窗口标题、输入内容、用户名、邮箱、URL、Token 或原始音频。
 - [x] 自动化验证 `passed`（2026-12-01）：公开 `cargo test --workspace`、`pnpm test` **829 passed / 10 skipped**、`pnpm build`、`cargo check -p sayall-windows-app --features runtime-simulation`、`scripts/ci-preflight.ps1` 7/7；私有 `cargo test --manifest-path packages/windows-diagnostics/Cargo.toml` **5 passed**、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`；组合树 `cargo check` 与 `cargo build --release` 通过，裸 exe 命中 `SAYALL_SENTRY_DSN` 测试值，公开依赖树无 Sentry/私有诊断 crate。

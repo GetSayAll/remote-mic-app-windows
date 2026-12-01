@@ -46,7 +46,25 @@ reason=override_outside_logs`；产品目录之外的临时路径原样保留。
 在用户看到主页面前后分别留痕，确保安装后白屏可以区分为宿主、WebView、脚本、
 Vue 渲染或 IPC 阶段故障。
 
-### 单一日志文件：主程序 + 提权助手（2026-10-01）
+### 私有构建：加密会话日志（2026-12-01）
+
+公开构建继续写上面的明文 `sayall-diagnostic.log`。注入 `windows-diagnostics` 后，
+组合脚本用私有实现替换 `crates/sayall-windows/src/diagnostic_log.rs`：
+
+- 每次启动创建 `sayall-windows-app-YYYY-MM-DD-session-XXXXXXXX.rmlog`；提权助手
+  在同一目录写自己的 `sayall-windows-helper-...rmlog`。主程序与助手**不共享**
+  文件密钥。
+- 文件头为 Mac 同款 `RMLG2` 信封：X25519 公钥包裹的 AES-256-GCM 会话密钥；
+  每条记录用 AES-256-GCM 加密，关联数据为 `session_id || seq`。App 不保存解密
+  私钥，支持人员在受控环境用私钥读取。
+- 单个会话文件上限 10 MB；超过后创建新会话，保留最近 5 个同 label 文件。
+- 公钥在编译期通过 `SAYALL_DIAGNOSTIC_PUBLIC_KEY_BASE64` 嵌入；缺公钥时私有构建
+  直接失败，运行时也**不回退明文**。
+- Sentry 不读取 `.rmlog`、不解密本地日志、不上传整份文件；上传仍只使用进程内
+  256 条规范化事件。
+- 公开构建没有该替换文件、没有 X25519/AES 依赖，日志行为与旧版一致。
+
+### 单一日志文件：主程序 + 提权助手（2026-10-01，公开构建）
 
 RC003 提权助手的日志**与主程序写进同一个文件**，报障收集只要求用户提供一份日志。
 链路：主程序在桥接描述文件里发布 `log=<主程序诊断日志路径>` → 助手读到后把行写进
