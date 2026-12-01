@@ -35,6 +35,15 @@ export default {
   "兑换": "Redeem",
   "兑换 Plus 会员": "Redeem Plus membership",
   "兑换成功，权益已开通。": "Redeemed. Your benefits are active.",
+  "兑换成功，权益正在同步，请稍后刷新。":
+    "Redeemed. Your benefits are syncing; refresh again shortly.",
+  "你已经拥有这枚兑换码对应的大版本，无需重复兑换。这枚码可以留给其他人。":
+    "You already own this major version. No need to redeem this code; you can pass it on.",
+  "为了安全，购买或兑换前需要重新验证邮箱。请先退出登录，再用邮箱登录后重试。":
+    "For security, verify your email again before purchasing or redeeming. Sign out, sign in with your email, and try again.",
+  "登录后兑换": "Sign in to redeem",
+  "兑换码会发到登录的 SayAll 账号。登录成功后回到这一页，再点一次「兑换」。":
+    "The code is applied to the SayAll account you sign in with. After signing in, return here and select Redeem again.",
   "兑换码": "Redemption code",
   "兑换码无效，请检查后重试。":
     "The redemption code is invalid. Check it and try again.",
