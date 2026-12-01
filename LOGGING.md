@@ -133,6 +133,19 @@ RC003 提权助手的日志**与主程序写进同一个文件**，报障收集�
 
 隐私：以上字段只有状态 token、计数与毫秒；不含窗口标题、设备身份、输入文字或路径。
 
+### 首启向导状态读取的启动 IPC 重试（2026-12-01）
+
+冷启动时 WebView 可能早于 Rust IPC 就绪；向导门禁读取 `get_onboarding_state` 做 1 次首读 +
+4 次重试（200 / 400 / 800 / 1200 ms，合计 2.6 秒），每次失败与最终结果都落结构化日志：
+
+- 可重试失败：`frontend event=onboarding phase=state_read result=failed reason=ipc_failed detail=attempt_<n>_of_5`；
+- 重试后成功：`frontend event=onboarding phase=state_read result=passed reason=ipc_ready_after_retry detail=attempt_<n>_of_5`；
+- 全部失败：`frontend event=onboarding phase=state_read result=failed reason=ipc_failed_terminal detail=attempts_5`，
+  应用照常进入主界面（原行为不变）。
+
+首读成功不落额外日志。日志只含尝试次数，不含向导状态正文、设备身份或用户数据。
+相应现场记录见 `Bugs/2026-12-01-first-run-wizard-skipped-on-startup-ipc-race.md`。
+
 ### 按键映射注入目标与提交形态（2026-11-26）
 
 现场（`Bugs/2026-11-26-pinduoduo-injected-keys-dropped.md`）：遥控器映射的方向键/回车/字母在

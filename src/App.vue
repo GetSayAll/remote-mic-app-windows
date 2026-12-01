@@ -19,6 +19,7 @@ import {
 } from "./lib/bridge";
 import { profileAccountLabel } from "./lib/profile";
 import { reportFrontendEvent } from "./lib/frontend-diagnostics";
+import { readOnboardingStateWithRetry } from "./lib/onboarding-startup";
 import { useAppUpdate } from "./lib/app-update";
 import { ONBOARDING_WIZARD_ENABLED } from "./lib/feature-flags";
 import { t } from "./lib/i18n";
@@ -295,19 +296,13 @@ onMounted(async () => {
   }
   window.addEventListener("keydown", handleWindowKeydown, true);
   window.addEventListener(APP_ICON_CHANGED_EVENT, onAppIconChanged);
-  // 首次使用向导：读取向导状态决定是否进入向导模式；读取失败不阻断启动
-  // （Rust 侧已记录失败原因，用户仍可用主界面）。仿真冒烟构建跳过（见上方说明）。
+  // 首次使用向导：读取向导状态决定是否进入向导模式。启动早期 IPC 可能尚未就绪，
+  // 读取做有界重试（2026-12-01，见 lib/onboarding-startup.ts）；仍失败不阻断启动
+  // （日志已记录失败原因，用户仍可用主界面）。仿真冒烟构建跳过（见上方说明）。
   if (ONBOARDING_WIZARD_ENABLED && !runtimeSimulationBuild) {
-    try {
-      const onboardingState = await getOnboardingState();
+    const onboardingState = await readOnboardingStateWithRetry(getOnboardingState);
+    if (onboardingState) {
       showOnboarding.value = onboardingState.isActive;
-    } catch {
-      reportFrontendEvent({
-        event: "onboarding",
-        phase: "state_read",
-        result: "failed",
-        reason: "ipc_failed",
-      });
     }
   }
   // 更新完成提示（对齐 Mac `showUpdateCompletedAlert`）：只在「本次启动前刚完成更新」
