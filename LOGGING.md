@@ -80,6 +80,25 @@ RC003 提权助手的日志**与主程序写进同一个文件**，报障收集�
   治理后健康态实测约 **3 MB/天**（主程序心跳行 406 B、助手 `[HB]` 行 618 B）。按 10 MB/文件
   轮转，约每 3 天一个文件，保留 5 份 ⇒ 约 50 MB 封顶、约半个月历史。
 
+### 用户主动诊断上传（2026-12-01，仅私有构建）
+
+对齐 Mac 的 Sentry 诊断路径：公开构建只有公开事件模型和入口判据，没有 Sentry、DSN
+或网络实现；私有构建注入 `diagnostic_upload/hook.rs` 后才出现「发送诊断记录」。
+
+- 上传内容**不是** `sayall-diagnostic.log` 原文。进程内只保留最近 **256** 条规范化
+  `PUBLIC_EVENT`：环境快照、连接/音频/语音/捕获状态跳变、向导语音测试终态。
+- 事件只含稳定 token、计数和毫秒：`component` / `action` / `phase` / `result` /
+  `reason` / `source` / `audio_device_kind` / `voice_tool` / `samples` /
+  `elapsed_ms` 等允许键。**不含**设备地址/名称、HID 路径、窗口标题、输入内容、
+  用户名、邮箱、URL、Token 或原始音频。
+- 用户点击后逐条作为 Sentry structured log 发送；成功后只确认已发送的事件，失败保留
+  事件供重试。
+- 本机留痕只写稳定结果：
+  `diagnostic_upload action=send|transport phase=completed result=passed|failed reason=<code> count=<n> elapsed_ms=<n>`。
+  DSN 与 Sentry 响应正文不落盘。
+- 公开构建 `get_diagnostic_upload_state` 返回 `available=false`，界面不渲染发送入口；
+  私有构建配置无效时入口仍在，但发送返回 `invalid_service_configuration`。
+
 ## 必需事件链
 
 每项功能按实际存在的边界记录：

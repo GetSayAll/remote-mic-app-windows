@@ -25,6 +25,7 @@ mod agent_access;
 mod app_icon;
 mod button_profiles;
 mod common_phrase_panel;
+mod diagnostic_upload;
 mod diagnostics;
 mod launch_state;
 mod membership;
@@ -40,6 +41,7 @@ mod transcripts;
 mod updater;
 mod usage;
 
+use diagnostic_upload::{DiagnosticUploadService, DiagnosticUploadState};
 use diagnostics::DiagnosticReport;
 use membership::{
     EmailCodeDelivery, MembershipCatalog, MembershipPaymentHandoff, MembershipPurchase,
@@ -853,6 +855,8 @@ struct AppState {
     transcripts: Arc<transcripts::TranscriptStore>,
     /// 回眸「本地 Agent 访问」的授权状态（`%LOCALAPPDATA%\SayAll\mcp\v1`）。
     agent_access: Arc<agent_access::AgentAccessStore>,
+    /// 用户主动触发的诊断上传（公开构建无传输层，界面不显示入口）。
+    diagnostic_upload: Arc<DiagnosticUploadService>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -901,6 +905,7 @@ impl std::fmt::Debug for AppState {
                     "None"
                 },
             )
+            .field("diagnostic_upload", &self.diagnostic_upload.state())
             .finish()
     }
 }
@@ -1215,13 +1220,21 @@ fn get_runtime_snapshot(
     // 也是界面提示（窗口标题）写出与恢复的判据。
     #[cfg(windows)]
     note_frontend_signal(&app);
+    let app_version = app.package_info().version.to_string();
+    let platform = state.platform.snapshot();
+    // 只在私有传输层注入时收集可上传事件；公开构建是 no-op。
+    state.diagnostic_upload.observe_runtime(
+        &app_version,
+        &platform,
+        CaptureHealth::current(&state.capture_health).as_str(),
+    );
     RuntimeSnapshot {
         // 版本统一取 package_info（tauri.conf.json 的 version，与安装包/更新器
         // 比较同源）。此前用编译期 CARGO_PKG_VERSION（Cargo.toml），两者在
         // "--config 覆盖版本"的本地构建/预发布场景会漂移（2026-09-06 实证：
         // 安装 0.2.0 构建而关于页显示 0.1.0）。
-        app_version: app.package_info().version.to_string(),
-        platform: state.platform.snapshot(),
+        app_version,
+        platform,
         phone_remote: state.phone_remote.snapshot(),
     }
 }
@@ -1324,6 +1337,26 @@ async fn get_diagnostic_report(app: tauri::AppHandle) -> DiagnosticReport {
         Ok(report) => report,
         // 任务失败（线程池/panic）不能吞掉整份诊断：退回"输入法不可用"的一次采集。
         Err(_) => DiagnosticReport::capture(&app_version, &platform, &send_input, None),
+    }
+}
+
+#[tauri::command]
+fn get_diagnostic_upload_state(state: tauri::State<'_, AppState>) -> DiagnosticUploadState {
+    state.diagnostic_upload.state()
+}
+
+/// 用户主动发送诊断事件。阻塞的 HTTP 提交放线程池，不占窗口线程。
+/// 失败只回稳定错误码；事件保留，可再次尝试。
+#[tauri::command]
+async fn send_diagnostic_logs(state: tauri::State<'_, AppState>) -> Result<usize, String> {
+    let service = Arc::clone(&state.diagnostic_upload);
+    match tauri::async_runtime::spawn_blocking(move || {
+        service.send().map_err(|error| error.code().to_owned())
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err("upload_failed".to_owned()),
     }
 }
 
@@ -5319,7 +5352,14 @@ struct FrontendDiagnosticEvent {
 }
 
 #[tauri::command]
-fn report_frontend_event(report: FrontendDiagnosticEvent) {
+fn report_frontend_event(report: FrontendDiagnosticEvent, state: tauri::State<'_, AppState>) {
+    state.diagnostic_upload.record_frontend_voice_attempt(
+        &report.event,
+        &report.phase,
+        &report.result,
+        &report.reason,
+        report.elapsed_ms,
+    );
     let mut tokens = String::new();
     for (name, value) in [
         ("step", report.step.as_deref()),
@@ -7018,6 +7058,12 @@ pub fn run() {
 
             // 版本号唯一来源是 tauri.conf.json；私有会员/匿名上传组件必须拿到
             // 同一个 package_info 值，不能再用编译期 CARGO_PKG_VERSION（占位 0.0.0）。
+            let diagnostic_upload = Arc::new(DiagnosticUploadService::new(
+                diagnostic_upload::DiagnosticUploadMetadata {
+                    voice_tool: saved_settings.voice_input_tool,
+                    app_language: saved_settings.application_language,
+                },
+            ));
             let membership_runtime = membership::install(
                 usage_statistics_path.clone(),
                 app.package_info().version.to_string(),
@@ -7066,6 +7112,7 @@ pub fn run() {
                 ),
                 transcripts: transcript_store,
                 agent_access: agent_access_store,
+                diagnostic_upload,
             });
             app.manage(recommendations::RecommendationsState::default());
             // 按键宿主进程（切片 1：骨架/握手/生命周期；钩子迁移见后续切片）：
@@ -7241,6 +7288,8 @@ pub fn run() {
         open_membership_external_url,
         get_system_accent_color,
         get_diagnostic_report,
+        get_diagnostic_upload_state,
+        send_diagnostic_logs,
         open_log_directory,
         open_windows_settings,
         hide_main_window,
@@ -7406,6 +7455,8 @@ pub fn run() {
         open_membership_external_url,
         get_system_accent_color,
         get_diagnostic_report,
+        get_diagnostic_upload_state,
+        send_diagnostic_logs,
         open_log_directory,
         open_windows_settings,
         hide_main_window,

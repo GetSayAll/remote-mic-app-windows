@@ -46,4 +46,16 @@ export default {
   "无法生成诊断摘要，请稍后重试。": "Couldn't generate the diagnostic summary. Please try again later.",
   "无法复制诊断摘要，请稍后重试。": "Couldn't copy the diagnostic summary. Please try again later.",
   "无法打开日志目录，请稍后重试。": "Couldn't open the log folder. Please try again later.",
+
+  // 发送诊断记录（仅私有构建出现）
+  "发送诊断记录": "Send Diagnostic Records",
+  "正在发送…": "Sending…",
+  "只发送稳定的运行状态、计数与耗时，不上传日志文件原文；内容不含设备地址、语音内容或个人路径。":
+    "Sends only stable runtime states, counts, and timings. The log file itself is not uploaded, and the content contains no device addresses, voice content, or personal paths.",
+  "正在发送诊断记录…": "Sending diagnostic records…",
+  "已发送 {count} 条诊断记录": "Sent {count} diagnostic records",
+  "诊断服务尚未配置，无法发送。": "The diagnostic service is not configured, so nothing can be sent.",
+  "诊断服务配置无效，无法发送。": "The diagnostic service configuration is invalid, so nothing can be sent.",
+  "没有可发送的诊断记录。": "There are no diagnostic records to send.",
+  "发送诊断记录失败，请稍后重试。": "Couldn't send the diagnostic records. Please try again later.",
 } as Record<string, string>;

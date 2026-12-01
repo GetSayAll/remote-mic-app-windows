@@ -1,0 +1,424 @@
+//! 可上传诊断事件的公开格式。
+//!
+//! 与 Mac `PublicDiagnosticEvent` 同一条边界：只允许**稳定 token、计数和毫秒**，
+//! 不允许设备名称、路径、窗口标题、输入内容、凭据或服务端原文。事件在内存里
+//! 最多保留 [`MAX_EVENTS`] 条；用户点击「发送诊断记录」时才交给私有传输层。
+//!
+//! 公开构建同样编译本模块（它只产生字符串），但没有任何发送实现；私有构建
+//! 通过 `diagnostic_upload/hook.rs` 注入 Sentry 传输。
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 事件 schema 版本（与 Mac `PublicDiagnosticEvent.schemaVersion` 同语义）。
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// 进程内最多保留的事件条数（与 Mac `AppLogger.maximumPublicEvents` 一致）。
+pub const MAX_EVENTS: usize = 256;
+
+const MAX_LINE_BYTES: usize = 4_096;
+const MAX_VALUE_BYTES: usize = 128;
+const MAX_TOKEN_BYTES: usize = 64;
+
+/// 仅这些键可以进入最终上传行。新增键必须同时更新私有传输层的最终过滤器，
+/// 否则会被 Sentry 适配器丢弃。
+const ALLOWED_KEYS: &[&str] = &[
+    "schema_version",
+    "operation_id",
+    "component",
+    "action",
+    "phase",
+    "result",
+    "reason",
+    "error_domain",
+    "error_code",
+    "retryable",
+    "elapsed_ms",
+    "count",
+    "bytes",
+    "samples",
+    "received_samples",
+    "scheduled_samples",
+    "played_samples",
+    "interrupted_samples",
+    "pending_samples",
+    "failure_count",
+    "source",
+    "remote_model_family",
+    "audio_device_kind",
+    "voice_tool",
+    "build_channel",
+    "capability_signature",
+    "app_version",
+    "app_build",
+    "os_major",
+    "cpu_architecture",
+    "app_language",
+];
+
+/// 这些键即使出现在允许列表附近也必须拒绝（最终过滤器的第二道保险）。
+const FORBIDDEN_KEYS: &[&str] = &[
+    "email",
+    "token",
+    "cookie",
+    "password",
+    "secret",
+    "url",
+    "path",
+    "bundle_id",
+    "package",
+    "hostname",
+    "ip",
+    "device_name",
+    "user_id",
+    "account_id",
+    "order_id",
+    "product_id",
+    "provider_id",
+    "price",
+    "currency",
+    "expires_at",
+    "message",
+    "error",
+    "checkout_url",
+    "payment_id",
+    "membership_tier",
+];
+
+/// 构造一条规范化的 `PUBLIC_EVENT` 行。
+///
+/// 任一字段不满足稳定 token 约束时返回 `None`（fail closed）——宁可少发一条，
+/// 也不把无法确认安全的值送进网络层。附加字段按 key 排序，保证同一事件稳定。
+pub fn canonical_event(
+    component: &str,
+    action: &str,
+    phase: &str,
+    result: &str,
+    reason: &str,
+    fields: &[(&str, String)],
+) -> Option<String> {
+    canonical_event_with_operation_id(
+        &new_operation_id(),
+        component,
+        action,
+        phase,
+        result,
+        reason,
+        fields,
+    )
+}
+
+fn canonical_event_with_operation_id(
+    operation_id: &str,
+    component: &str,
+    action: &str,
+    phase: &str,
+    result: &str,
+    reason: &str,
+    fields: &[(&str, String)],
+) -> Option<String> {
+    if !is_operation_id(operation_id)
+        || !is_token(component)
+        || !is_token(action)
+        || !is_token(phase)
+        || !is_token(result)
+        || !is_token(reason)
+    {
+        return None;
+    }
+
+    let mut extras: Vec<(&str, &str)> = Vec::with_capacity(fields.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for (key, value) in fields {
+        // 键名与固定字段不得冲突；重复键直接拒绝。
+        if matches!(
+            *key,
+            "schema_version"
+                | "operation_id"
+                | "component"
+                | "action"
+                | "phase"
+                | "result"
+                | "reason"
+        ) || !is_allowed_key(key)
+            || !is_value(value)
+            || !seen.insert((*key).to_owned())
+        {
+            return None;
+        }
+        extras.push((key, value.as_str()));
+    }
+    extras.sort_by(|left, right| left.0.cmp(right.0));
+
+    let mut parts = vec![
+        "PUBLIC_EVENT".to_owned(),
+        format!("schema_version={SCHEMA_VERSION}"),
+        format!("operation_id={operation_id}"),
+        format!("component={component}"),
+        format!("action={action}"),
+        format!("phase={phase}"),
+        format!("result={result}"),
+        format!("reason={reason}"),
+    ];
+    for (key, value) in extras {
+        parts.push(format!("{key}={value}"));
+    }
+    let line = parts.join(" ");
+    (line.len() <= MAX_LINE_BYTES).then_some(line)
+}
+
+/// 最终过滤：私有传输层收到的每一行都必须再次通过这里。
+///
+/// 只接受 `PUBLIC_EVENT`；`schema_version`、`operation_id`、`component`、
+/// `action`、`phase`、`result`、`reason` 必须存在，其余字段只能来自允许列表。
+pub fn approved_canonical_line(line: &str) -> Option<&str> {
+    if line.is_empty()
+        || line.len() > MAX_LINE_BYTES
+        || line.contains('\n')
+        || line.contains('\r')
+        || line.contains('\t')
+    {
+        return None;
+    }
+    let mut segments = line.split(' ');
+    if segments.next() != Some("PUBLIC_EVENT") {
+        return None;
+    }
+
+    let mut values = std::collections::BTreeMap::new();
+    for segment in segments {
+        let (key, value) = segment.split_once('=')?;
+        if !is_allowed_key(key) || !is_value(value) || values.insert(key, value).is_some() {
+            return None;
+        }
+    }
+
+    for required in [
+        "schema_version",
+        "operation_id",
+        "component",
+        "action",
+        "phase",
+        "result",
+        "reason",
+    ] {
+        values.get(required)?;
+    }
+    if values.get("schema_version")?.parse::<u32>().ok() != Some(SCHEMA_VERSION) {
+        return None;
+    }
+    if !is_operation_id(values.get("operation_id")?) {
+        return None;
+    }
+    Some(line)
+}
+
+/// 进程内事件仓库（最多 [`MAX_EVENTS`] 条，超出丢最旧的）。
+#[derive(Debug, Default)]
+pub struct DiagnosticEventStore {
+    lines: Mutex<VecDeque<String>>,
+}
+
+impl DiagnosticEventStore {
+    pub fn record(&self, line: String) {
+        if approved_canonical_line(&line).is_none() {
+            return;
+        }
+        let mut lines = self
+            .lines
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if lines.len() >= MAX_EVENTS {
+            lines.pop_front();
+        }
+        lines.push_back(line);
+    }
+
+    pub fn snapshot(&self) -> Vec<String> {
+        self.lines
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// 上传成功后只移除**已确认发送**的行；失败时保持原样，用户可再次发送。
+    pub fn acknowledge(&self, uploaded: &[String]) {
+        let uploaded: std::collections::HashSet<&str> =
+            uploaded.iter().map(String::as_str).collect();
+        let mut lines = self
+            .lines
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        lines.retain(|line| !uploaded.contains(line.as_str()));
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.lines
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+}
+
+fn is_allowed_key(key: &str) -> bool {
+    ALLOWED_KEYS.contains(&key) && !FORBIDDEN_KEYS.contains(&key)
+}
+
+fn is_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_VALUE_BYTES
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+fn is_token(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_TOKEN_BYTES || !is_value(value) {
+        return false;
+    }
+    let lowered = value.to_ascii_lowercase();
+    const FORBIDDEN_MARKERS: &[&str] = &[
+        "email",
+        "token",
+        "secret",
+        "password",
+        "cookie",
+        "order",
+        "payment",
+        "checkout",
+        "bundle",
+        "package",
+        "path",
+        "uuid",
+        "serial",
+        "hostname",
+        "localizeddescription",
+    ];
+    !FORBIDDEN_MARKERS
+        .iter()
+        .any(|marker| lowered.contains(marker))
+}
+
+fn is_operation_id(value: &str) -> bool {
+    let Some(suffix) = value.strip_prefix("op_") else {
+        return false;
+    };
+    (12..=64).contains(&suffix.len())
+        && suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'_' || byte == b'-')
+}
+
+fn new_operation_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = u64::from(std::process::id());
+    let mixed = now ^ (pid << 32) ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    format!("op_{:012x}", mixed & 0xffff_ffff_ffff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_event() -> String {
+        canonical_event(
+            "voice",
+            "session",
+            "completed",
+            "passed",
+            "voice_stopped",
+            &[
+                ("source", "bluetooth".to_owned()),
+                ("samples", "320".to_owned()),
+            ],
+        )
+        .expect("valid event")
+    }
+
+    #[test]
+    fn canonical_event_is_sorted_and_passes_final_filter() {
+        let line = valid_event();
+        assert!(line.starts_with("PUBLIC_EVENT schema_version=1 operation_id=op_"));
+        assert!(line.contains(" samples=320 source=bluetooth"));
+        assert_eq!(approved_canonical_line(&line), Some(line.as_str()));
+    }
+
+    #[test]
+    fn canonical_event_rejects_unknown_and_sensitive_fields() {
+        assert_eq!(
+            canonical_event(
+                "voice",
+                "session",
+                "completed",
+                "passed",
+                "voice_stopped",
+                &[("email", "user@example.com".to_owned())],
+            ),
+            None
+        );
+        assert_eq!(
+            canonical_event(
+                "voice",
+                "session",
+                "completed",
+                "passed",
+                "voice_stopped",
+                &[("reason", "override".to_owned())],
+            ),
+            None
+        );
+        assert_eq!(
+            canonical_event(
+                "voice",
+                "session",
+                "completed",
+                "passed",
+                "voice_stopped",
+                &[("samples", "32 0".to_owned())],
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn final_filter_rejects_unknown_duplicate_and_noncanonical_lines() {
+        let line = valid_event();
+        assert_eq!(approved_canonical_line(&format!("{line} email=none")), None);
+        assert_eq!(approved_canonical_line(&format!("{line} samples=1")), None);
+        assert_eq!(
+            approved_canonical_line(&line.replace("PUBLIC_EVENT", "PRIVATE_EVENT")),
+            None
+        );
+        assert_eq!(
+            approved_canonical_line(&line.replace("schema_version=1", "schema_version=2")),
+            None
+        );
+        assert_eq!(approved_canonical_line(&format!("{line}\nsecond")), None);
+        assert_eq!(
+            approved_canonical_line("PUBLIC_EVENT schema_version=1"),
+            None
+        );
+    }
+
+    #[test]
+    fn store_is_bounded_and_acknowledges_only_uploaded_lines() {
+        let store = DiagnosticEventStore::default();
+        store.record(valid_event());
+        store.record("not an event".to_owned());
+        assert_eq!(store.len(), 1);
+        let uploaded = store.snapshot();
+        store.record(valid_event());
+        store.acknowledge(&uploaded);
+        assert_eq!(store.len(), 1);
+    }
+}

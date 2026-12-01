@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 import {
   formatDiagnosticReport,
   getDiagnosticReport,
+  getDiagnosticUploadState,
   openGitHubRepository,
   openLogDirectory,
   openOfficialWebsite,
+  sendDiagnosticLogs,
+  type DiagnosticUploadState,
 } from "../../lib/bridge";
 import { t } from "../../lib/i18n";
 
@@ -25,8 +28,25 @@ const generatingDiagnostic = ref(false);
 const logDirectoryBusy = ref(false);
 const logDirectoryMessage = ref<LocalizedMessage | null>(null);
 
+const uploadState = ref<DiagnosticUploadState>({
+  available: false,
+  configuration: "unavailable",
+});
+const sendingDiagnostic = ref(false);
+const uploadMessage = ref<LocalizedMessage | null>(null);
+
 const linkBusy = ref(false);
 const linkMessage = ref("");
+
+onMounted(async () => {
+  try {
+    uploadState.value = await getDiagnosticUploadState();
+  } catch (error) {
+    // 可用性读取失败按「没有私有传输层」处理：公开构建本来就不显示入口，
+    // 界面不能因为一次 IPC 失败多出一个无法工作的按钮。
+    logError("read diagnostic upload state failed", error);
+  }
+});
 
 function logError(scope: string, error: unknown): void {
   console.warn(`${scope}: ${error instanceof Error ? error.message : String(error)}`);
@@ -77,6 +97,38 @@ async function onOpenLogDirectory(): Promise<void> {
     logDirectoryMessage.value = { key: "无法打开日志目录，请稍后重试。" };
   } finally {
     logDirectoryBusy.value = false;
+  }
+}
+
+async function sendDiagnostic(): Promise<void> {
+  if (sendingDiagnostic.value) return;
+  sendingDiagnostic.value = true;
+  uploadMessage.value = { key: "正在发送诊断记录…" };
+  try {
+    const count = await sendDiagnosticLogs();
+    uploadMessage.value = {
+      key: "已发送 {count} 条诊断记录",
+      params: { count: String(count) },
+    };
+  } catch (error) {
+    const code = error instanceof Error ? error.message : String(error);
+    switch (code) {
+      case "service_not_configured":
+        uploadMessage.value = { key: "诊断服务尚未配置，无法发送。" };
+        break;
+      case "invalid_service_configuration":
+        uploadMessage.value = { key: "诊断服务配置无效，无法发送。" };
+        break;
+      case "no_logs":
+        uploadMessage.value = { key: "没有可发送的诊断记录。" };
+        break;
+      default:
+        logError("send diagnostic failed", error);
+        uploadMessage.value = { key: "发送诊断记录失败，请稍后重试。" };
+        break;
+    }
+  } finally {
+    sendingDiagnostic.value = false;
   }
 }
 
@@ -152,6 +204,28 @@ async function onOpenGitHubRepository(): Promise<void> {
       </div>
       <p class="operation-message log-directory-message" aria-live="polite">
         {{ logDirectoryMessage ? t(logDirectoryMessage.key, logDirectoryMessage.params) : "" }}
+      </p>
+
+      <!-- 只有私有构建注入 Sentry 传输层后才出现；公开构建没有这个入口。 -->
+      <div v-if="uploadState.available" class="diagnostic-upload-block">
+        <button
+          class="secondary-button"
+          type="button"
+          :disabled="sendingDiagnostic"
+          @click="sendDiagnostic"
+        >
+          {{ sendingDiagnostic ? t("正在发送…") : t("发送诊断记录") }}
+        </button>
+        <p class="muted">
+          {{ t("只发送稳定的运行状态、计数与耗时，不上传日志文件原文；内容不含设备地址、语音内容或个人路径。") }}
+        </p>
+      </div>
+      <p
+        v-if="uploadState.available && uploadMessage"
+        class="operation-message diagnostic-upload-message"
+        aria-live="polite"
+      >
+        {{ t(uploadMessage.key, uploadMessage.params) }}
       </p>
     </article>
 
@@ -242,5 +316,25 @@ async function onOpenGitHubRepository(): Promise<void> {
 
 .log-directory-block .muted {
   margin: 0;
+}
+
+/* 私有构建才有「发送诊断记录」：与「打开日志目录」分组，边界说明写在按钮旁。 */
+.diagnostic-upload-block {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.diagnostic-upload-block .muted {
+  flex: 1 1 420px;
+  margin: 0;
+}
+
+.diagnostic-upload-message {
+  margin-top: 6px;
 }
 </style>

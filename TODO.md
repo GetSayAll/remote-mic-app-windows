@@ -6,6 +6,13 @@
 - [x] 自动化 `passed`：`scripts/verify-installer-license.ps1` 接入 `verify-windows-bundle.ps1` 与 `build-local-test-package.ps1`；本地测试包构建通过，生成 `installer.nsi` 的中英文许可绑定、强制勾选和正文哈希均通过。
 - [x] 本机 Windows 安装器 `passed`（2026-12-03，本地测试包 `无线麦 SayAll_1.9.19_x64-setup.exe`）：中文与 English 许可页均显示 `2026-11-29` 正文；未勾选时“安装”/`Next` 禁用，勾选后启用；English 页取消后安装器退出，未进入安装完成页。证据为 `artifacts/license-zh-page.png`、`artifacts/license-en-page.png`（只入 PR 附件，不入库）。
 - [ ] 未签名本地包不作为发布验收；`/S`、被动更新和命令行安装会跳过许可页，不能记录为“用户已同意”。签名候选包与覆盖升级的许可页仍需按 `Testing/WindowsReleaseBranchLifecycle.md` 的人工步骤确认。
+## Sentry 诊断上传（2026-12-01，对齐 Mac，仅私有构建）
+
+- [x] 复刻 Mac 的用户主动诊断上传：公开宿主维护 256 条进程内 `PUBLIC_EVENT`（环境快照、连接/音频/语音/捕获状态跳变、向导语音测试终态），设置页「诊断与日志」在私有传输层注入后显示「发送诊断记录」；公开构建 `available=false`，不链接 Sentry、无 DSN、不出现入口。
+- [x] 私有组件 `packages/windows-diagnostics` 提供 Sentry structured log 传输：最终允许键校验、最小客户端（无崩溃/会话/breadcrumb/tracing/metrics/PII）、`SAYALL_SENTRY_DSN` 编译期嵌入；`tools/windows-host-build` 组合注入 `src-tauri/src/diagnostic_upload/hook.rs` 并在构建前后校验 DSN 存在性（不输出值）。
+- [x] 隐私边界：只上传稳定 token、计数与毫秒；**不上传** `sayall-diagnostic.log` 原文，不含设备地址/名称、HID 路径、窗口标题、输入内容、用户名、邮箱、URL、Token 或原始音频。
+- [x] 自动化验证 `passed`（2026-12-01）：公开 `cargo test --workspace`、`pnpm test` **829 passed / 10 skipped**、`pnpm build`、`cargo check -p sayall-windows-app --features runtime-simulation`、`scripts/ci-preflight.ps1` 7/7；私有 `cargo test --manifest-path packages/windows-diagnostics/Cargo.toml` **5 passed**、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`；组合树 `cargo check` 与 `cargo build --release` 通过，裸 exe 命中 `SAYALL_SENTRY_DSN` 测试值，公开依赖树无 Sentry/私有诊断 crate。
+- [ ] `deferred`：真实签名私有包向 staging/production Sentry 收取一条真实记录（需要受控 DSN 与真机网络，自动化不替代）。
 
 ## 应用更新接入 CDN（2026-11-30）
 
