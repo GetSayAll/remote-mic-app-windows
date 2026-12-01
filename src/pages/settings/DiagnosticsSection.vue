@@ -147,7 +147,9 @@ async function onOpenGitHubRepository(): Promise<void> {
   <section class="settings-section">
     <h2 class="section-title">{{ t("诊断与日志") }}</h2>
     <p class="section-description muted">
-      {{ t("日志记录本机运行细节，供支持排查；平时不会自动上传；只有你主动发送时才会发送安全诊断事件。") }}
+      {{ uploadState.available
+        ? t("日志加密后供支持排查；平时不会自动上传；只有你主动发送时才会发送安全诊断事件。")
+        : t("日志记录本机运行细节，供支持排查；平时不会自动上传；只有你主动发送时才会发送安全诊断事件。") }}
     </p>
     <div class="card diagnostics-card diagnostics-group">
       <div class="diagnostics-row">
@@ -175,7 +177,11 @@ async function onOpenGitHubRepository(): Promise<void> {
         </span>
         <div class="diagnostics-row-text">
           <strong>{{ t("应用日志") }}</strong>
-          <p class="muted">{{ t("打开本机诊断日志，或复制脱敏诊断摘要。") }}</p>
+          <p class="muted">
+            {{ uploadState.available
+              ? t("打开加密支持日志，或复制脱敏诊断摘要。")
+              : t("打开本机诊断日志，或复制脱敏诊断摘要。") }}
+          </p>
           <p class="muted">{{ t("除非你主动发送诊断信息，否则不会上传。") }}</p>
         </div>
         <div class="diagnostics-actions">
@@ -194,7 +200,7 @@ async function onOpenGitHubRepository(): Promise<void> {
             :disabled="logDirectoryBusy"
             @click="onOpenLogDirectory"
           >
-            {{ logDirectoryBusy ? t("正在打开…") : t("在资源管理器中显示日志") }}
+            {{ logDirectoryBusy ? t("正在打开…") : t("打开日志目录") }}
           </button>
           <button
             class="secondary-button"

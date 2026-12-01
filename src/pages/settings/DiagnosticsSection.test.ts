@@ -36,6 +36,9 @@ describe("DiagnosticsSection diagnostic upload", () => {
       .find((candidate) => candidate.text().includes("发送诊断信息"));
     expect(uploadButton).toBeUndefined();
     expect(bridge.sendDiagnosticLogs).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("打开本机诊断日志");
+    expect(wrapper.text()).not.toContain("打开加密支持日志");
+    expect(wrapper.text()).toContain("打开日志目录");
   });
 
   it("sends records after the user clicks the private-build entry", async () => {
@@ -46,6 +49,9 @@ describe("DiagnosticsSection diagnostic upload", () => {
     bridge.sendDiagnosticLogs.mockResolvedValue(3);
     const wrapper = mountSection();
     await flushPromises();
+    expect(wrapper.text()).toContain("打开加密支持日志");
+    expect(wrapper.text()).toContain("日志加密后");
+    expect(wrapper.text()).toContain("打开日志目录");
 
     const button = wrapper
       .findAll("button")
@@ -66,6 +72,9 @@ describe("DiagnosticsSection diagnostic upload", () => {
     bridge.sendDiagnosticLogs.mockRejectedValue(new Error("no_logs"));
     const wrapper = mountSection();
     await flushPromises();
+    expect(wrapper.text()).toContain("打开加密支持日志");
+    expect(wrapper.text()).toContain("日志加密后");
+    expect(wrapper.text()).toContain("打开日志目录");
 
     const button = wrapper
       .findAll("button")

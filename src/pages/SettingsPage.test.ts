@@ -403,7 +403,7 @@ describe("settings page", () => {
 
     const buttons = wrapper.findAll<HTMLButtonElement>(".diagnostics-actions button");
     expect(buttons.map((button) => button.text())).toEqual([
-      "在资源管理器中显示日志",
+      "打开日志目录",
       "复制诊断摘要",
     ]);
 
@@ -430,7 +430,7 @@ describe("settings page", () => {
 
     const button = wrapper
       .findAll("button")
-      .find((candidate) => candidate.text().includes("在资源管理器中显示日志"));
+      .find((candidate) => candidate.text().includes("打开日志目录"));
     expect(button).toBeDefined();
 
     await button!.trigger("click");
@@ -703,7 +703,7 @@ describe("settings page", () => {
     expect(wrapper.text()).toContain("Button Listening & Mapping");
     expect(wrapper.text()).toContain("Audio Device");
     expect(wrapper.text()).toContain("Diagnostic Summary");
-    expect(wrapper.text()).toContain("Show Logs in Explorer");
+    expect(wrapper.text()).toContain("Open Log Folder");
     expect(wrapper.text()).toContain("Feedback");
     expect(wrapper.text()).not.toContain("让语音触手可及");
     expect(wrapper.text()).not.toContain("诊断与日志");

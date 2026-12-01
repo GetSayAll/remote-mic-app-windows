@@ -402,12 +402,12 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
   assert(diagnostic.capabilities.rawInputReady, "诊断摘要没有反映 Raw Input 就绪");
   steps.push("设置页权限分组呈现三项状态，诊断与日志分组复制去标识化运行诊断摘要");
 
-  // "在资源管理器中显示日志"刻意**不作成败断言**：它经 ShellExecuteW 交给资源管理器，
+  // "打开日志目录"刻意**不作成败断言**：它经 ShellExecuteW 交给资源管理器，
   // CI runner 是否有可用的 shell 桌面不在本仓库控制范围内，拿它当门禁只会
   // 制造与本产品无关的红灯。这里只证明 WebView → IPC → Rust → shell 的往返
   // 真的走通（按钮回到可用、消息落在终态），并把结果如实记入步骤文本。
   const statusBeforeOpen = statusText();
-  await clickButton("在资源管理器中显示日志");
+  await clickButton("打开日志目录");
   const logDirectoryMessage = await waitFor(
     () => {
       const text = statusText();
@@ -417,8 +417,8 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
   );
   steps.push(
     logDirectoryMessage.startsWith("已打开日志目录")
-      ? "设置页“在资源管理器中显示日志”经真实 IPC 交由资源管理器打开"
-      : `设置页“在资源管理器中显示日志”返回不可用（deferred）：${logDirectoryMessage}`,
+      ? "设置页“打开日志目录”经真实 IPC 交由资源管理器打开"
+      : `设置页“打开日志目录”返回不可用（deferred）：${logDirectoryMessage}`,
   );
 
   const wizardEntry = Array.from(

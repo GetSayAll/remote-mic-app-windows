@@ -30,12 +30,15 @@ export default {
   "正在复制…": "Copying…",
   "正在打开…": "Opening…",
   "打开日志目录": "Open Log Folder",
-  "在资源管理器中显示日志": "Show Logs in Explorer",
   "日志记录本机运行细节，供支持排查；平时不会自动上传；只有你主动发送时才会发送安全诊断事件。":
     "Logs record local runtime details for troubleshooting. They are not uploaded automatically; secure diagnostic events are sent only when you choose to send them.",
+  "日志加密后供支持排查；平时不会自动上传；只有你主动发送时才会发送安全诊断事件。":
+    "Logs are encrypted for support. They are not uploaded automatically; secure diagnostic events are sent only when you choose to send them.",
   "应用日志": "Application Logs",
   "打开本机诊断日志，或复制脱敏诊断摘要。":
     "Open the local diagnostic log or copy a redacted diagnostic summary.",
+  "打开加密支持日志，或复制脱敏诊断摘要。":
+    "Open encrypted support logs or copy a redacted diagnostic summary.",
   "除非你主动发送诊断信息，否则不会上传。":
     "Nothing is uploaded unless you choose to send diagnostic information.",
   "日志记录本机运行细节，遇到问题时连同摘要一起发给开发者。":
