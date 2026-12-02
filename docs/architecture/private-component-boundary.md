@@ -22,7 +22,7 @@
 | --- | --- |
 | `src-tauri/src/membership/runtime.rs` | `MembershipRuntime` 接口、`MembershipSnapshot`、`EmailCodeDelivery`、`MembershipCatalog`、`MembershipPurchase`、`MembershipError` 与公开空实现 `UnavailableMembershipRuntime` |
 | `src-tauri/src/membership/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
-| `src-tauri/src/membership/mod.rs` | `install(usage_statistics_path)`：拿到 `hook` 的运行时，拿不到就用空实现；路径是公开宿主的 `usage-statistics.json`，仅供私有上传器读取 |
+| `src-tauri/src/membership/mod.rs` | `install(usage_statistics_path, app_version)`：拿到 `hook` 的运行时，拿不到就用空实现；路径是公开宿主的 `usage-statistics.json`，仅供私有上传器读取；`app_version` 来自运行期 `package_info()`（`tauri.conf.json` 的唯一版本源），不得改用编译期 `CARGO_PKG_VERSION` |
 | `src-tauri/src/lib.rs` | 把运行时放进 `AppState`；生命周期接线：`get_membership_snapshot`、`refresh_membership`、`start_membership_email_login`、`verify_membership_email_login`、`logout_membership`、`get_membership_catalog`、`purchase_membership`、`refresh_membership_purchase`、`clear_membership_purchase`、`open_membership_checkout`、窗口获得焦点、`RunEvent::ExitRequested` |
 | `src-tauri/src/remote/runtime.rs` | `PhoneRemoteRuntime` 接口、`PhoneRemoteSnapshot` 与公开空实现 `UnavailablePhoneRemoteRuntime`；只暴露派生展示值，不暴露邀请/小程序 token |
 | `src-tauri/src/remote/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
@@ -64,6 +64,7 @@
 | 位置 | 作用 |
 | --- | --- |
 | `src/private/feature-pages.ts` | **注入点**。公开版本导出空数组；私有构建用同名文件替换其内容 |
+| `src/private/build-flavor.ts` | **注入点**。公开版本 `anonymousUsageUploadEnabled=false`；注入匿名用量上传的私有构建用同名文件覆盖为 `true`，个人中心据此隐藏「数据仅存本机」 |
 | `src/navigation.ts` | `mergeNavigationItems()` 把私有页面追加到公开页面之后 |
 | `src/App.vue` | 把私有页面组件并入 `activePage` 的组件表 |
 
@@ -74,6 +75,8 @@
 - 公开构建空注册表时，侧栏与页面表**逐项不变**（仓库规则：未实现的页面不显示空入口）。
   `src/navigation-seam.test.ts` 钉住这条。
 - 私有页面自己负责 IPC、文案、加载态与失败态；公开代码不感知其存在。
+- `build-flavor.ts` 必须反映实际上传能力：注入 `windows-membership` 匿名上传器时覆盖为
+  `true`，不能只在私有页面存在时才覆盖，也不能让公开构建默认值变成 `true`。
 - 文案仍需遵守 [docs/product-copy.md](../product-copy.md)。
 
 ## 验证

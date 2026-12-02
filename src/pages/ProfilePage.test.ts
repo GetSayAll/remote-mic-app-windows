@@ -4,6 +4,8 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeepAlive, defineComponent, nextTick, ref } from "vue";
 import type { ButtonMappings, UsageProfile } from "../lib/bridge";
+import { shouldShowLocalOnlyBadge } from "../lib/profile";
+import { anonymousUsageUploadEnabled } from "../private/build-flavor";
 import ProfilePage from "./ProfilePage.vue";
 
 const bridge = vi.hoisted(() => ({
@@ -103,7 +105,12 @@ describe("个人中心页", () => {
     await flushPromises();
 
     expect(wrapper.get("h1").text()).toBe("个人中心");
-    expect(wrapper.get(".profile-header .badge").text()).toBe("数据仅存本机");
+    // 公开构建保留本机声明；私有构建注入匿名上传后隐藏。
+    const showLocalOnlyBadge = shouldShowLocalOnlyBadge(anonymousUsageUploadEnabled);
+    expect(wrapper.find(".profile-header .badge").exists()).toBe(showLocalOnlyBadge);
+    if (showLocalOnlyBadge) {
+      expect(wrapper.get(".profile-header .badge").text()).toBe("数据仅存本机");
+    }
     const share = wrapper.get(".share-panel");
     const kpis = wrapper.get(".profile-kpis");
     expect(

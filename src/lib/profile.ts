@@ -79,6 +79,16 @@ export function formatVoiceTotalParts(seconds: number): DurationPart[] {
 }
 
 /**
+ * 个人中心是否显示「数据仅存本机」。
+ *
+ * 公开构建没有匿名用量上传，保留本机专属声明；私有/官方构建注入上传后隐藏，
+ * 避免界面与实际上传行为矛盾。
+ */
+export function shouldShowLocalOnlyBadge(anonymousUsageUploadEnabled: boolean): boolean {
+  return !anonymousUsageUploadEnabled;
+}
+
+/**
  * 侧栏账号入口文案，对齐 Mac `SettingsPageBehavior.sidebarAccountTitle`：
  * 有账号显示名就完整显示，没有就回退到「我的」；不按固定字符数截断。
  *

@@ -11,6 +11,7 @@ import {
   formatVoiceSessionDate,
   formatVoiceTotalParts,
   profileAccountLabel,
+  shouldShowLocalOnlyBadge,
 } from "./profile";
 
 function disabled() {
@@ -95,6 +96,13 @@ describe("profileAccountLabel", () => {
     expect(profileAccountLabel(null)).toBe("我的");
     expect(profileAccountLabel("   ")).toBe("我的");
     expect(profileAccountLabel(undefined)).toBe("我的");
+  });
+});
+
+describe("shouldShowLocalOnlyBadge", () => {
+  it("shows the local-only badge only when anonymous upload is absent", () => {
+    expect(shouldShowLocalOnlyBadge(false)).toBe(true);
+    expect(shouldShowLocalOnlyBadge(true)).toBe(false);
   });
 });
 

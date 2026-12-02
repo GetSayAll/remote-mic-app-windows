@@ -7016,7 +7016,12 @@ pub fn run() {
                 saved_settings.local_original_audio_recording_enabled,
             );
 
-            let membership_runtime = membership::install(usage_statistics_path.clone());
+            // 版本号唯一来源是 tauri.conf.json；私有会员/匿名上传组件必须拿到
+            // 同一个 package_info 值，不能再用编译期 CARGO_PKG_VERSION（占位 0.0.0）。
+            let membership_runtime = membership::install(
+                usage_statistics_path.clone(),
+                app.package_info().version.to_string(),
+            );
             // 移动端连接私有组件（可选）：公开构建返回 unavailable，分区不渲染。
             #[cfg(windows)]
             let phone_remote_attention: Option<Arc<dyn Fn() + Send + Sync>> = {
