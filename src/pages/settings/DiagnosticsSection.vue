@@ -7,6 +7,7 @@ import {
   openGitHubRepository,
   openLogDirectory,
   openOfficialWebsite,
+  recordDiagnosticSummaryCopied,
   sendDiagnosticLogs,
   type DiagnosticUploadState,
 } from "../../lib/bridge";
@@ -59,6 +60,11 @@ async function copyDiagnostic(): Promise<void> {
       return;
     }
     await navigator.clipboard.writeText(report);
+    try {
+      await recordDiagnosticSummaryCopied();
+    } catch (error) {
+      logError("record diagnostic summary copy failed", error);
+    }
     actionMessage.value = { key: "诊断摘要已复制到剪贴板" };
   } catch (error) {
     logError("copy diagnostic failed", error);

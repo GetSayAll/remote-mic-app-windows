@@ -1367,6 +1367,12 @@ export async function getDiagnosticUploadState(): Promise<DiagnosticUploadState>
   return invoke<DiagnosticUploadState>("get_diagnostic_upload_state");
 }
 
+/** 记录摘要复制审计行；不携带摘要正文。 */
+export async function recordDiagnosticSummaryCopied(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("record_diagnostic_summary_copied");
+}
+
 /** 用户主动发送诊断信息；解析为实际提交的事件条数。失败时抛稳定错误码。 */
 export async function sendDiagnosticLogs(): Promise<number> {
   if (!isTauriRuntime()) throw new Error("service_not_configured");

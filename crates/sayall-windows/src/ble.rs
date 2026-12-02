@@ -1002,6 +1002,7 @@ fn worker_loop(
                                     &mut active_voice_samples,
                                     failed_session,
                                     error,
+                                    "audio_incomplete",
                                     &usage,
                                     true,
                                 );
@@ -1135,6 +1136,7 @@ fn worker_loop(
                                 &mut active_voice_samples,
                                 session_id,
                                 "语音流已静默但未收到松开通知，已自动结束本次语音".to_owned(),
+                                "audio_incomplete",
                                 &usage,
                                 true,
                             );
@@ -3298,6 +3300,7 @@ fn handle_control(
             active_voice_samples,
             stale_session,
             "上一轮语音未收到松开通知，已自动结束并接受新的按下".to_owned(),
+            "audio_incomplete",
             usage,
             false,
         );
@@ -3526,6 +3529,7 @@ fn handle_control(
                         Some(session_id),
                         "Typeless 需要点按触发，但全按键支持仍在改写语音键；请稍等片刻再按一次。"
                             .to_owned(),
+                        "voice_key_press_failed",
                         usage,
                         true,
                     );
@@ -3607,6 +3611,7 @@ fn handle_control(
                         active_voice_samples,
                         Some(session_id),
                         format!("按住说话快捷键注入失败：{error}"),
+                        "voice_key_press_failed",
                         usage,
                         true,
                     );
@@ -3680,11 +3685,13 @@ fn handle_control(
                     active_voice_samples,
                     Some(session_id),
                     error.to_string(),
+                    "audio_output_unavailable",
                     usage,
                     true,
                 );
                 return;
             }
+            clear_voice_terminal_reason();
             let mut snapshot = lock(state);
             snapshot.phase = ConnectionPhase::Streaming;
             apply_input_connection_phase(ConnectionPhase::Streaming);
@@ -3737,6 +3744,7 @@ fn handle_control(
                         active_voice_samples,
                         None,
                         error,
+                        "audio_incomplete",
                         usage,
                         true,
                     );
@@ -3754,6 +3762,7 @@ fn handle_control(
                     active_voice_samples,
                     None,
                     error.to_string(),
+                    "audio_incomplete",
                     usage,
                     true,
                 );
@@ -3956,6 +3965,7 @@ fn handle_audio(
             active_voice_samples,
             pipeline.session_id(),
             error,
+            "audio_capture_retry_exhausted",
             usage,
             true,
         );
@@ -3994,6 +4004,7 @@ fn handle_audio(
                         active_voice_samples,
                         pipeline.session_id(),
                         error.to_string(),
+                        "audio_incomplete",
                         usage,
                         true,
                     );
@@ -4023,9 +4034,11 @@ fn abort_voice_session(
     active_voice_samples: &mut u64,
     session_id: Option<u8>,
     error: String,
+    terminal_reason: &'static str,
     usage: &UsageCounters,
     release_synth: bool,
 ) {
+    note_voice_terminal_reason(terminal_reason);
     release_voice_hold_hotkey(send_input, held_hotkey);
     // Typeless 只要第一次点按成功就已经在录音：中止路径必须补第二次点按。
     // 点按失败只记录，不阻断后续音频 / 管道清理（用户仍能重新按一次右 Alt 收尾）。
@@ -5196,6 +5209,28 @@ pub struct DiagnosticLogMetadata {
 
 static DIAGNOSTIC_LOG_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
 static DIAGNOSTIC_LOG_METADATA: OnceLock<DiagnosticLogMetadata> = OnceLock::new();
+/// 最近一次中止语音会话的稳定原因。诊断服务在语音回到 Idle 时取走它，
+/// 把「有采样但被中止」和「正常说完」区分开；取走后清空，避免串到下一次会话。
+static VOICE_TERMINAL_REASON: Mutex<Option<&'static str>> = Mutex::new(None);
+
+pub fn note_voice_terminal_reason(reason: &'static str) {
+    if let Ok(mut current) = VOICE_TERMINAL_REASON.lock() {
+        *current = Some(reason);
+    }
+}
+
+pub fn take_voice_terminal_reason() -> Option<&'static str> {
+    VOICE_TERMINAL_REASON
+        .lock()
+        .ok()
+        .and_then(|mut current| current.take())
+}
+
+pub fn clear_voice_terminal_reason() {
+    if let Ok(mut current) = VOICE_TERMINAL_REASON.lock() {
+        *current = None;
+    }
+}
 
 /// 在任何功能组件启动前配置生产诊断日志。环境变量仍可覆盖路径，方便受控取证；
 /// 但落在产品根目录 `%LOCALAPPDATA%\SayAll`（而非其下的 `Logs`）的覆盖会归一到
@@ -5268,6 +5303,15 @@ fn diagnostic_log_append(line: &str) -> bool {
         return false;
     };
     crate::diagnostic_log::append_line(&path, line)
+}
+
+/// 把已经通过公开白名单的 `PUBLIC_EVENT` 同时写入本地诊断日志。
+///
+/// Mac `AppLogger.record` 会把公开事件写进加密日志；Windows 也保持同一行为，
+/// 便于支持侧只拿 `.rmlog` 就能看到用户主动发送过的同一批事件。失败不影响
+/// 内存事件和上传。
+pub fn record_public_diagnostic_line(line: &str) -> bool {
+    diagnostic_log_append(line)
 }
 
 fn gatt_log(kind: &str, bytes: &[u8]) {

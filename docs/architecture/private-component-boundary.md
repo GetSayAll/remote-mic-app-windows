@@ -55,8 +55,11 @@
   `refund_pending_settlement` / `closed` 原样交给页面；只有 `paid` 伴随一次签名
   权益刷新。
 - 诊断上传只接受公开宿主构造的 `PUBLIC_EVENT` 行（schema 1，最多 256 条内存事件）。
-  私有传输层必须再执行一次允许键校验；事件只含稳定 token、计数与毫秒，不含设备地址、
-  窗口标题、输入内容、路径或凭据。**不上传 `sayall-diagnostic.log` 或 `.rmlog` 原文。**
+  公开宿主先执行字段白名单与 Mac 风格语义白名单；私有传输层必须再执行一次允许键校验；
+  事件只含稳定 token、计数与毫秒，不含设备地址、窗口标题、输入内容、路径或凭据。
+  **不上传 `sayall-diagnostic.log` 或 `.rmlog` 原文。**
+- 通过白名单的 `PUBLIC_EVENT` 同时写本地日志；私有构建写加密 `.rmlog`，公开构建写
+  明文日志。诊断摘要复制只写 `settings_diagnostics` 审计行，不写摘要正文。
 - 诊断 DSN 由私有传输层在编译期嵌入（`option_env!("SAYALL_SENTRY_DSN")`）；公开清单、
   公开二进制与公开构建环境都不得出现 DSN 或 Sentry 依赖。
 - 加密日志公钥由私有传输层在编译期嵌入（`option_env!("SAYALL_DIAGNOSTIC_PUBLIC_KEY_BASE64")`）；

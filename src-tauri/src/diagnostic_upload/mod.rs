@@ -179,10 +179,6 @@ impl DiagnosticUploadService {
                         &[
                             ("source", "app".to_owned()),
                             ("audio_device_kind", audio_kind.clone()),
-                            (
-                                "voice_tool",
-                                voice_tool_token(self.metadata.voice_tool).to_owned(),
-                            ),
                         ],
                     );
                 }
@@ -193,6 +189,7 @@ impl DiagnosticUploadService {
         let decoded = platform.connection.decoded_samples;
         if observer.last_voice != Some(voice) {
             if voice == VoiceSessionState::Streaming {
+                sayall_windows::clear_voice_terminal_reason();
                 observer.pending_voice = Some(PendingVoice {
                     started_at_ms: now_ms(),
                     baseline_samples: observer.last_decoded_samples,
@@ -213,7 +210,15 @@ impl DiagnosticUploadService {
                     .unwrap_or(observer.last_decoded_samples);
                 let samples = decoded.saturating_sub(baseline);
                 let elapsed = pending.map(|pending| now_ms().saturating_sub(pending.started_at_ms));
-                if samples > 0 {
+                if let Some(reason) = sayall_windows::take_voice_terminal_reason() {
+                    self.record_voice_event(
+                        "failed",
+                        "failed",
+                        reason,
+                        Some((samples, elapsed)),
+                        Some(&audio_kind),
+                    );
+                } else if samples > 0 {
                     self.record_voice_event(
                         "completed",
                         "passed",
@@ -236,10 +241,15 @@ impl DiagnosticUploadService {
             // 轮询间隔内完成了一次很短的会话：没有观察到 Streaming，但累计
             // 采样数增长仍是真实语音；补一条完成事件，避免漏报。
             let samples = decoded.saturating_sub(observer.last_decoded_samples);
+            let reason = sayall_windows::take_voice_terminal_reason();
             self.record_voice_event(
-                "completed",
-                "passed",
-                "voice_stopped",
+                if reason.is_some() {
+                    "failed"
+                } else {
+                    "completed"
+                },
+                if reason.is_some() { "failed" } else { "passed" },
+                reason.unwrap_or("voice_stopped"),
                 Some((samples, None)),
                 Some(&audio_kind),
             );
@@ -529,7 +539,6 @@ fn capture_transition(health: &str) -> Option<(&'static str, &'static str)> {
     match health {
         "active" => Some(("granted", "status_changed")),
         "inactive" | "off" => Some(("denied", "status_changed")),
-        "starting" => Some(("pending", "status_changed")),
         _ => None,
     }
 }
@@ -811,12 +820,37 @@ mod tests {
     }
 
     #[test]
+    fn voice_abort_reason_is_uploaded_as_failed_terminal() {
+        let fake = Arc::new(FakeRuntime {
+            state: DiagnosticUploadConfigurationState::Configured,
+            ..FakeRuntime::default()
+        });
+        let service = configured_service(Arc::clone(&fake));
+        let mut snapshot = platform();
+        service.observe_runtime("1.9.12", &snapshot, "off");
+        snapshot.connection.voice_state = VoiceSessionState::Streaming;
+        service.observe_runtime("1.9.12", &snapshot, "off");
+        sayall_windows::note_voice_terminal_reason("audio_incomplete");
+        snapshot.connection.voice_state = VoiceSessionState::Idle;
+        snapshot.connection.decoded_samples = 320;
+        service.observe_runtime("1.9.12", &snapshot, "off");
+
+        let events = service.events();
+        let failed = events
+            .iter()
+            .find(|line| line.contains("result=failed") && line.contains("reason=audio_incomplete"))
+            .expect("failed terminal event");
+        assert!(failed.contains("samples=320"));
+    }
+
+    #[test]
     fn onboarding_terminal_reasons_are_mapped_and_acknowledged_after_upload() {
         let fake = Arc::new(FakeRuntime {
             state: DiagnosticUploadConfigurationState::Configured,
             ..FakeRuntime::default()
         });
         let service = configured_service(Arc::clone(&fake));
+        service.observe_runtime("1.9.12", &platform(), "off");
         service.record_frontend_voice_attempt(
             "onboarding",
             "voice_attempt",
@@ -832,13 +866,16 @@ mod tests {
             10,
         );
         let events = service.events();
-        assert_eq!(events.len(), 1);
-        assert!(events[0].contains("component=onboarding"));
-        assert!(events[0].contains("result=failed"));
-        assert!(events[0].contains("reason=no_transcript"));
-        assert_eq!(service.send(), Ok(1));
+        assert_eq!(events.len(), 2);
+        let onboarding = events
+            .iter()
+            .find(|line| line.contains("component=onboarding"))
+            .expect("onboarding event");
+        assert!(onboarding.contains("result=failed"));
+        assert!(onboarding.contains("reason=no_transcript"));
+        assert_eq!(service.send(), Ok(2));
         assert!(service.events().is_empty());
-        assert_eq!(fake.received.lock().expect("received").len(), 1);
+        assert_eq!(fake.received.lock().expect("received")[0].len(), 2);
     }
 
     #[test]
@@ -849,6 +886,7 @@ mod tests {
             ..FakeRuntime::default()
         });
         let service = configured_service(Arc::clone(&fake));
+        service.observe_runtime("1.9.12", &platform(), "off");
         service.record_frontend_voice_attempt(
             "onboarding",
             "voice_attempt",
@@ -857,7 +895,7 @@ mod tests {
             1200,
         );
         assert_eq!(service.send(), Err(DiagnosticUploadError::UploadFailed));
-        assert_eq!(service.events().len(), 1);
+        assert_eq!(service.events().len(), 2);
     }
 
     /// 公开构建的清单与锁文件不得出现私有诊断 crate 或 Sentry。私有构建由

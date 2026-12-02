@@ -116,6 +116,16 @@ RC003 提权助手的日志**与主程序写进同一个文件**，报障收集�
   DSN 与 Sentry 响应正文不落盘。
 - 公开构建 `get_diagnostic_upload_state` 返回 `available=false`，界面不渲染发送入口；
   私有构建配置无效时入口仍在，但发送返回 `invalid_service_configuration`。
+- 公开宿主在字段白名单之外再执行一次 Mac `PublicDiagnosticEvent.isApprovedForUpload`
+  的**语义白名单**（component/action/phase/result/reason 组合）。Windows 独有的
+  `permission/key_capture`、`remote/system_suspended`、`audio/unavailable`、`vb_cable`
+  / `vokie` token 与 `no_transcript` / `session_stopped` 引导终态在代码中显式列出。
+- 通过语义过滤的 `PUBLIC_EVENT` 行同时写入本地诊断日志（私有构建是加密 `.rmlog`），
+  与 Mac `AppLogger.record` 保持一致；上传成功后只从内存仓库移除，本地日志保留。
+- 用户复制设置页诊断摘要时写一条 `settings_diagnostics action=copy_summary
+  phase=completed result=passed` 审计行，不写摘要正文。
+- 构建号由 `SAYALL_APP_BUILD` 提供；未显式设置时 `build.rs` 回退到公开提交短 SHA，
+  不再固定为 `unknown`。
 
 ## 必需事件链
 

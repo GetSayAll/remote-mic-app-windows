@@ -6,6 +6,7 @@ const bridge = vi.hoisted(() => ({
   sendDiagnosticLogs: vi.fn(),
   getDiagnosticReport: vi.fn(),
   formatDiagnosticReport: vi.fn(() => ""),
+  recordDiagnosticSummaryCopied: vi.fn(async () => undefined),
   openLogDirectory: vi.fn(),
   openOfficialWebsite: vi.fn(),
   openGitHubRepository: vi.fn(),

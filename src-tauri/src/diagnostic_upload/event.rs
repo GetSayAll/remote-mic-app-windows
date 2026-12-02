@@ -174,6 +174,24 @@ fn canonical_event_with_operation_id(
 /// 只接受 `PUBLIC_EVENT`；`schema_version`、`operation_id`、`component`、
 /// `action`、`phase`、`result`、`reason` 必须存在，其余字段只能来自允许列表。
 pub fn approved_canonical_line(line: &str) -> Option<&str> {
+    parse_approved_line(line)?;
+    Some(line)
+}
+
+/// 语义过滤：在字段白名单之上再按 Mac `PublicDiagnosticEvent.isApprovedForUpload`
+/// 的组合规则检查。Windows 独有的 `permission/key_capture`、
+/// `remote/system_suspended`、`audio/unavailable` 和 Windows token 在此显式列出；
+/// 其余组合一律拒绝。
+pub fn approved_event_line(line: &str) -> Option<&str> {
+    let values = parse_approved_line(line)?;
+    if approved_semantics(&values) {
+        Some(line)
+    } else {
+        None
+    }
+}
+
+fn parse_approved_line(line: &str) -> Option<std::collections::BTreeMap<&str, &str>> {
     if line.is_empty()
         || line.len() > MAX_LINE_BYTES
         || line.contains('\n')
@@ -212,7 +230,7 @@ pub fn approved_canonical_line(line: &str) -> Option<&str> {
     if !is_operation_id(values.get("operation_id")?) {
         return None;
     }
-    Some(line)
+    Some(values)
 }
 
 /// 进程内事件仓库（最多 [`MAX_EVENTS`] 条，超出丢最旧的）。
@@ -223,9 +241,10 @@ pub struct DiagnosticEventStore {
 
 impl DiagnosticEventStore {
     pub fn record(&self, line: String) {
-        if approved_canonical_line(&line).is_none() {
+        if approved_event_line(&line).is_none() {
             return;
         }
+        let _ = sayall_windows::record_public_diagnostic_line(&line);
         let mut lines = self
             .lines
             .lock()
@@ -263,6 +282,216 @@ impl DiagnosticEventStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .len()
     }
+}
+
+fn approved_semantics(values: &std::collections::BTreeMap<&str, &str>) -> bool {
+    let component = values.get("component").copied().unwrap_or_default();
+    let action = values.get("action").copied().unwrap_or_default();
+    let transition = (
+        values.get("phase").copied().unwrap_or_default(),
+        values.get("result").copied().unwrap_or_default(),
+        values.get("reason").copied().unwrap_or_default(),
+    );
+    let source = values.get("source").copied();
+    let remote = values.get("remote_model_family").copied();
+    let audio = values.get("audio_device_kind").copied();
+    let voice = values.get("voice_tool").copied();
+    let has_env = has_environment_fields(values);
+    let has_metrics = has_operational_metrics(values);
+
+    if values.contains_key("error_domain") || values.contains_key("error_code") {
+        return false;
+    }
+
+    match (component, action) {
+        ("environment", "snapshot") => {
+            transition == ("completed", "observed", "app_launch")
+                && source.is_none()
+                && remote.is_none()
+                && audio.is_some_and(is_approved_audio_kind)
+                && voice.is_some_and(is_approved_voice_tool)
+                && values.contains_key("build_channel")
+                && values.contains_key("capability_signature")
+                && values.contains_key("app_version")
+                && values.contains_key("app_build")
+                && values.contains_key("os_major")
+                && values.contains_key("cpu_architecture")
+                && values.contains_key("app_language")
+                && !has_metrics
+        }
+        ("permission", "key_capture") => {
+            matches!(
+                transition,
+                ("observed", "granted", "status_changed")
+                    | ("observed", "denied", "status_changed")
+            ) && source == Some("app")
+                && remote.is_none()
+                && audio.is_none()
+                && voice.is_none()
+                && !has_env
+                && !has_metrics
+        }
+        ("remote", "connection") => {
+            is_approved_remote_transition(transition)
+                && source == Some("bluetooth")
+                && remote == Some("xiaomi")
+                && audio.is_none()
+                && voice.is_none()
+                && !has_env
+                && !has_metrics
+        }
+        ("audio", "configure") => {
+            is_approved_audio_transition(transition)
+                && source == Some("app")
+                && audio.is_some_and(is_approved_audio_kind)
+                && voice.is_none()
+                && !has_env
+                && !has_metrics
+        }
+        ("voice", "session") => {
+            is_approved_voice_transition(transition)
+                && source == Some("bluetooth")
+                && remote == Some("xiaomi")
+                && audio.is_some_and(is_approved_audio_kind)
+                && voice.is_some_and(is_approved_voice_tool)
+                && !has_env
+        }
+        ("onboarding", "voice_test") => {
+            is_approved_onboarding_transition(transition)
+                && source == Some("onboarding")
+                && remote.is_none()
+                && audio.is_some_and(is_approved_audio_kind)
+                && voice.is_some_and(is_approved_voice_tool)
+                && !has_env
+        }
+        _ => false,
+    }
+}
+
+fn has_environment_fields(values: &std::collections::BTreeMap<&str, &str>) -> bool {
+    [
+        "build_channel",
+        "capability_signature",
+        "app_version",
+        "app_build",
+        "os_major",
+        "cpu_architecture",
+        "app_language",
+    ]
+    .iter()
+    .any(|key| values.contains_key(key))
+}
+
+fn has_operational_metrics(values: &std::collections::BTreeMap<&str, &str>) -> bool {
+    [
+        "retryable",
+        "elapsed_ms",
+        "count",
+        "bytes",
+        "samples",
+        "received_samples",
+        "scheduled_samples",
+        "played_samples",
+        "interrupted_samples",
+        "pending_samples",
+        "failure_count",
+    ]
+    .iter()
+    .any(|key| values.contains_key(key))
+}
+
+fn is_approved_audio_kind(value: &str) -> bool {
+    matches!(
+        value,
+        "vb_cable" | "other" | "not_configured" | "unavailable"
+    )
+}
+
+fn is_approved_voice_tool(value: &str) -> bool {
+    matches!(
+        value,
+        "unselected" | "doubao" | "weixin" | "vokie" | "typeless" | "other"
+    )
+}
+
+fn is_approved_remote_transition(transition: (&str, &str, &str)) -> bool {
+    matches!(
+        transition,
+        ("stopped", "stopped", "bridge_stopped")
+            | ("failed", "unavailable", "bluetooth_unavailable")
+            | ("failed", "unavailable", "system_suspended")
+            | ("started", "pending", "scanning")
+            | ("started", "pending", "connecting")
+            | ("started", "pending", "discovering")
+            | ("completed", "connected", "ready")
+            | ("started", "pending", "reconnecting")
+            | ("failed", "failed", "bridge_failed")
+    )
+}
+
+fn is_approved_audio_transition(transition: (&str, &str, &str)) -> bool {
+    matches!(
+        transition,
+        ("completed", "ready", "voice_start")
+            | ("completed", "failed", "voice_start")
+            | ("completed", "ready", "test_tone")
+            | ("completed", "failed", "test_tone")
+            | ("completed", "ready", "startup")
+            | ("completed", "failed", "startup")
+            | ("completed", "ready", "recovery")
+            | ("completed", "failed", "recovery")
+            | ("completed", "failed", "unavailable")
+    )
+}
+
+fn is_approved_voice_transition(transition: (&str, &str, &str)) -> bool {
+    matches!(
+        transition,
+        ("started", "accepted", "voice_start")
+            | ("started", "accepted", "voice_start_retry")
+            | ("started", "accepted", "trigger_observed")
+            | ("started", "resumed", "rapid_repress")
+            | ("rejected", "duplicate", "duplicate_start")
+            | ("rejected", "busy", "another_session_active")
+            | ("rejected", "busy", "busy")
+            | ("rejected", "inactive", "stop_without_active_session")
+            | ("rejected", "failed", "voice_key_not_neutralized")
+            | ("rejected", "failed", "audio_output_unavailable")
+            | ("rejected", "failed", "voice_key_press_failed")
+            | ("failed", "failed", "audio_output_unavailable")
+            | ("failed", "failed", "voice_key_press_failed")
+            | ("failed", "failed", "audio_capture_retry_exhausted")
+            | ("failed", "failed", "no_samples")
+            | ("failed", "failed", "audio_enqueue_failed")
+            | ("failed", "failed", "playback_interrupted")
+            | ("failed", "failed", "audio_incomplete")
+            | ("completed", "passed", "released")
+            | ("completed", "passed", "voice_stop")
+            | ("completed", "passed", "voice_stopped")
+            | ("completed", "passed", "hold_release")
+            | ("completed", "passed", "toggle_second_tap")
+            | ("completed", "passed", "host_stop")
+            | ("completed", "passed", "cancelled.link_unavailable")
+            | ("completed", "passed", "app_stop")
+            | ("completed", "passed", "device_disconnected")
+            | ("completed", "passed", "session_stopped")
+    )
+}
+
+fn is_approved_onboarding_transition(transition: (&str, &str, &str)) -> bool {
+    matches!(
+        transition,
+        ("completed", "passed", "passed")
+            | ("completed", "failed", "input_target_not_ready")
+            | ("completed", "failed", "input_target_focus_lost")
+            | ("completed", "failed", "audio_delivery_failed")
+            | ("completed", "failed", "no_samples")
+            | ("completed", "failed", "manual_input")
+            | ("completed", "failed", "external_tool_no_commit")
+            // Windows 特有的引导终态；Mac 侧没有完全对应值。
+            | ("completed", "failed", "no_transcript")
+            | ("completed", "failed", "session_stopped")
+    )
 }
 
 fn is_allowed_key(key: &str) -> bool {
@@ -339,6 +568,9 @@ mod tests {
             "voice_stopped",
             &[
                 ("source", "bluetooth".to_owned()),
+                ("remote_model_family", "xiaomi".to_owned()),
+                ("audio_device_kind", "vb_cable".to_owned()),
+                ("voice_tool", "doubao".to_owned()),
                 ("samples", "320".to_owned()),
             ],
         )
@@ -408,6 +640,48 @@ mod tests {
             approved_canonical_line("PUBLIC_EVENT schema_version=1"),
             None
         );
+    }
+
+    #[test]
+    fn semantic_filter_rejects_unapproved_combinations() {
+        let wrong_source = canonical_event(
+            "voice",
+            "session",
+            "completed",
+            "passed",
+            "voice_stopped",
+            &[
+                ("source", "iphone".to_owned()),
+                ("audio_device_kind", "vb_cable".to_owned()),
+                ("voice_tool", "doubao".to_owned()),
+                ("samples", "320".to_owned()),
+            ],
+        )
+        .expect("canonical line");
+        assert!(approved_canonical_line(&wrong_source).is_some());
+        assert!(approved_event_line(&wrong_source).is_none());
+
+        let wrong_metrics = canonical_event(
+            "environment",
+            "snapshot",
+            "completed",
+            "observed",
+            "app_launch",
+            &[
+                ("audio_device_kind", "vb_cable".to_owned()),
+                ("voice_tool", "doubao".to_owned()),
+                ("build_channel", "preview".to_owned()),
+                ("capability_signature", "0".repeat(64)),
+                ("app_version", "1.9.13".to_owned()),
+                ("app_build", "build".to_owned()),
+                ("os_major", "10".to_owned()),
+                ("cpu_architecture", "x86_64".to_owned()),
+                ("app_language", "zh_hans".to_owned()),
+                ("elapsed_ms", "10".to_owned()),
+            ],
+        )
+        .expect("canonical line");
+        assert!(approved_event_line(&wrong_metrics).is_none());
     }
 
     #[test]

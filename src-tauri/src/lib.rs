@@ -1306,6 +1306,13 @@ fn stop_phone_remote_web(
 }
 
 #[tauri::command]
+fn record_diagnostic_summary_copied() {
+    sayall_windows::gatt_note(
+        "settings_diagnostics action=copy_summary phase=completed result=passed".to_owned(),
+    );
+}
+
+#[tauri::command]
 async fn get_diagnostic_report(app: tauri::AppHandle) -> DiagnosticReport {
     // 参数只留 `AppHandle`（owned）：Tauri 的 async 命令若含引用参数必须返回
     // `Result`，而这份报告的 IPC 形状要保持"直接是报告对象"（前端 `invoke<T>`）。
@@ -7288,6 +7295,7 @@ pub fn run() {
         open_membership_external_url,
         get_system_accent_color,
         get_diagnostic_report,
+        record_diagnostic_summary_copied,
         get_diagnostic_upload_state,
         send_diagnostic_logs,
         open_log_directory,
@@ -7455,6 +7463,7 @@ pub fn run() {
         open_membership_external_url,
         get_system_accent_color,
         get_diagnostic_report,
+        record_diagnostic_summary_copied,
         get_diagnostic_upload_state,
         send_diagnostic_logs,
         open_log_directory,
