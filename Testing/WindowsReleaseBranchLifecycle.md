@@ -15,7 +15,9 @@
 
 1. `git fetch origin main`，确认功能分支从最新 SHA 创建；预期工作区干净且来源可追溯。
 2. 运行 `scripts/ci-preflight.ps1` 与 `scripts/verify-windows-bundle.ps1`；预期检查通过，未签名候选明确标记为不可公开分发。
-3. 安装候选并启动；预期版本门禁、单一安装身份和应用存活通过。
+3. 安装候选并启动；预期版本门禁、单一安装身份和应用存活通过。图形安装前按
+   [WindowsInstallerLicense.md](WindowsInstallerLicense.md) 确认中文/English 许可页、
+   未勾选时不能继续，以及取消安装不写入。
 4. 使用上一版本用户数据升级；预期设置、映射和统计保留，旧进程正常退出，BLE/音频资源释放。
 5. 执行 `/S` 卸载并检查保留边界；预期程序移除且用户数据按产品约定保留。
 

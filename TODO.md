@@ -1,5 +1,12 @@
 # TODO
 
+## 安装器许可页（2026-12-03）
+
+- [x] Windows NSIS 安装器增加许可页，正文照搬 Mac PKG 安装器使用的隐私政策快照（简体中文 / English），按安装器语言选择；用户必须勾选“我接受”后才能继续。实现：`src-tauri/windows/installer.nsi`（Tauri 2.12.4 模板的唯一本地改动）+ `installer-hooks.nsh` 的 `LicenseLangString`；不使用 `bundle.licenseFile`，避免正文双来源。快照、来源提交与正文 SHA-256 见 `src-tauri/windows/license/license.lock.json`。
+- [x] 自动化 `passed`：`scripts/verify-installer-license.ps1` 接入 `verify-windows-bundle.ps1` 与 `build-local-test-package.ps1`；本地测试包构建通过，生成 `installer.nsi` 的中英文许可绑定、强制勾选和正文哈希均通过。
+- [x] 本机 Windows 安装器 `passed`（2026-12-03，本地测试包 `无线麦 SayAll_1.9.19_x64-setup.exe`）：中文与 English 许可页均显示 `2026-11-29` 正文；未勾选时“安装”/`Next` 禁用，勾选后启用；English 页取消后安装器退出，未进入安装完成页。证据为 `artifacts/license-zh-page.png`、`artifacts/license-en-page.png`（只入 PR 附件，不入库）。
+- [ ] 未签名本地包不作为发布验收；`/S`、被动更新和命令行安装会跳过许可页，不能记录为“用户已同意”。签名候选包与覆盖升级的许可页仍需按 `Testing/WindowsReleaseBranchLifecycle.md` 的人工步骤确认。
+
 ## 应用更新接入 CDN（2026-11-30）
 
 - [x] Windows 更新优先走 `download.sayall.app` 固定通道：stable 为 `/windows/channels/stable/latest.json`，preview 为 `/windows/channels/preview/latest.json`；预览开关仍表示“包含预览版”，官网构建时从已发布 GitHub Release 选择候选并把安装包 URL 改写为同域 CDN。
