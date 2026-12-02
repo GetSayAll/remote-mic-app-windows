@@ -3,7 +3,11 @@ run-name: sync-windows-cdn ${{ github.event.release.tag_name || inputs.tag }}
 
 on:
   release:
-    types: [published]
+    # Subscribe to every publish-like action. The job is idempotent, so a
+    # duplicate trigger is harmless. Releases created/published with the
+    # repository GITHUB_TOKEN can be suppressed by GitHub; the scheduled
+    # reconcile-windows-cdn workflow is the safety net for that case.
+    types: [published, prereleased, released]
   workflow_dispatch:
     inputs:
       tag:
