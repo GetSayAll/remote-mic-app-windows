@@ -25,6 +25,24 @@
 - Preview 的 CI 未签名 NSIS artifact 只能用于受限验收，不能宣称为公开可信安装包；公开分发需同时满足 Authenticode（若流程已启用）、updater minisign 签名、SHA-256 和来源元数据要求。
 - Tag、Release Notes、资产和 `latest.json` 建立后视为不可变。内容变化回到普通 PR，使用新版本/Build；不得覆盖旧 Tag 或资产。
 
+## 安装器许可页（2026-12-03）
+
+- 图形安装器在欢迎页之后显示许可页；正文是 Mac PKG 安装器所用隐私政策的逐字快照
+  （`src-tauri/windows/license/zh-Hans.txt`、`en.txt`），按安装器语言选择。用户必须勾选
+  本语言的“我接受”复选框才能继续；未勾选时 `Next`/`安装` 保持禁用。许可页正文不手工改写。
+- `src-tauri/windows/installer.nsi` 是 Tauri CLI 2.12.4 默认模板的逐字副本，唯一本地改动是
+  许可页改用 `$(SAYALL_LICENSE)` 并启用 `MUI_LICENSEPAGE_CHECKBOX`。升级
+  `@tauri-apps/cli` 时必须重新从对应 tag 同步该模板并重新应用这一处改动，否则会丢失
+  上游模板修复或与新 CLI 生成逻辑脱节；`scripts/verify-windows-bundle.ps1` 会检查绑定。
+- 正文快照的更新日期、来源提交和正文 SHA-256 固定在
+  `src-tauri/windows/license/license.lock.json`。该哈希是去掉 UTF-8 BOM 后的正文字节；
+  仓库内文件必须带 BOM，否则 NSIS `LicenseData` 会跳过许可页（2026-12-03 实测）。
+  Mac 仓库政策更新后，重新同步两份快照、更新锁文件，并运行
+  `scripts/verify-installer-license.ps1`；签名发布前还应按 Mac 的 `--remote` 流程核对
+  官网当前政策与快照一致（Windows 侧尚未接线上校验，属发布前人工步骤）。
+- 边界：`/S`、被动更新（`/P`）和命令行安装不会显示许可页，不能作为用户已同意的证据；
+  许可页只在图形安装器中生效。
+
 ## 双载荷：x64 + arm64（2026-10-07 issue206）
 
 - **交付形态不变**：主程序、安装器和更新通道仍是 **x64 单包单通道**；变的是安装包

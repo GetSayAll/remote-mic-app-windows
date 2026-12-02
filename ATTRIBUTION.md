@@ -2,6 +2,20 @@
 
 本仓库是面向 Windows 的 Rust/Tauri 工程。
 
+## 安装器许可页（2026-12-03）
+
+- 许可页正文来自 `HD838A/remote-mic-app` 的 `origin/main`（快照提交
+  `7d3e39bad40b030e823ce8a116ad392667561658`）：
+  `packaging/doubao-driver/distribution/Resources/zh-Hans.lproj/License.txt` 与
+  `en.lproj/License.txt`。Windows 仓库只保存公开政策正文的逐字快照（UTF-8 BOM），
+  不复制 Mac 的 Swift/PKG 实现；来源与正文 SHA-256 见
+  `src-tauri/windows/license/license.lock.json`。
+- `src-tauri/windows/installer.nsi` 是 Tauri CLI v2.12.4 的 NSIS 模板副本
+  （https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi，
+  MIT OR Apache-2.0）。Windows 仓库只改许可页：使用 `$(SAYALL_LICENSE)` 选择语言正文并
+  启用 `MUI_LICENSEPAGE_CHECKBOX`；其余内容保持上游原样。模板随 `@tauri-apps/cli`
+  升级时重新同步，见 `RELEASING.md`。
+
 ## 鼠标动作扩展
 
 - 鼠标单击/双击参考 AutoHotkey v2 Click 的成对按下/释放行为，不复制其代码或引入依赖；通过 Windows SendInput 单批发送 2/4 个边沿，部分提交时补发释放，不新设双击等待常量。参考： https://www.autohotkey.com/docs/v2/lib/Click.htm 。

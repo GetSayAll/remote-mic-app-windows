@@ -5,6 +5,22 @@
 !define SAYALL_VB_CABLE_SERVICE_KEY "SYSTEM\CurrentControlSet\Services\VBAudioVACMME"
 !define SAYALL_VB_CABLE_DOWNLOAD_URL "https://vb-audio.com/Cable/"
 
+; ── 安装器许可页正文（2026-12-03）──────────────────────────────────────
+;
+; 正文是 Mac PKG 安装器许可页所用隐私政策的逐字快照，按安装器语言选择：
+;   zh-Hans.txt ← remote-mic-app origin/main
+;                 packaging/doubao-driver/distribution/Resources/zh-Hans.lproj/License.txt
+;   en.txt      ← 同上 en.lproj/License.txt
+; 更新日期、SHA-256 与来源提交见 license/license.lock.json。不要手工改写正文；
+; 官网政策更新后重新从 Mac 仓库同步，并按 RELEASING.md 的安装器许可页节校验。
+; ${__FILEDIR__} 是 NSIS 3 的“当前包含文件所在目录”，因此这里不依赖 makensis 的工作目录。
+!define SAYALL_LICENSE_ZH "${__FILEDIR__}\license\zh-Hans.txt"
+!define SAYALL_LICENSE_EN "${__FILEDIR__}\license\en.txt"
+; 语言 ID 直接写数值，避免依赖 MUI_LANGUAGE 的加载顺序：
+; 2052 = LANG_SIMPCHINESE，1033 = LANG_ENGLISH。
+LicenseLangString SAYALL_LICENSE 2052 "${SAYALL_LICENSE_ZH}"
+LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
+
 ; ── 部署前先请应用优雅退出（2026-09-16）───────────────────────────────
 ;
 ; 背景：Tauri 默认模板的 `CheckIfAppIsRunning`（utils.nsh）在检测到应用正在

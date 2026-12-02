@@ -66,6 +66,20 @@ if ($compatibilitySource -notmatch 'WindowsVersion::new\(10, 0, 17_763\)') {
     throw "Runtime and NSIS minimum Windows versions must both remain Windows 10 build 17763"
 }
 
+# ── 安装器许可页（2026-12-03）────────────────────────────────────────────
+# 正文快照、语言绑定与强制勾选必须在安装包构建后仍成立。生成脚本存在时
+# 一并核对模板渲染结果，避免自定义模板与 hooks 脱节。
+$installerLicenseVerifier = Join-Path $PSScriptRoot "verify-installer-license.ps1"
+$generatedInstallerNsi = Join-Path $repositoryRoot "target/release/nsis/x64/installer.nsi"
+$installerLicenseArgs = @()
+if (Test-Path -LiteralPath $generatedInstallerNsi -PathType Leaf) {
+    $installerLicenseArgs = @("-GeneratedInstallerNsi", $generatedInstallerNsi)
+}
+& powershell -NoProfile -ExecutionPolicy Bypass -File $installerLicenseVerifier @installerLicenseArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "Installer license page verification failed"
+}
+
 # ── 载荷集合一致性（2026-10-07 issue206，arm64 双载荷）──────────────────
 # 判据：出包时**暂存到 src-tauri/ 的载荷集合**就是安装包实际携带的集合——资源条目
 # 写的是裸文件名，落盘路径即安装根目录（见 stage-bundle-resources.cjs 顶部）。

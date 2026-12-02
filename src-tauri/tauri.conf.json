@@ -57,6 +57,7 @@
         "displayLanguageSelector": true,
         "installerIcon": "icons/app-icons/faceted-duck.ico",
         "installerHooks": "windows/installer-hooks.nsh",
+        "template": "windows/installer.nsi",
         "uninstallerIcon": "icons/app-icons/faceted-duck.ico",
         "startMenuFolder": "无线麦 SayAll"
       }
