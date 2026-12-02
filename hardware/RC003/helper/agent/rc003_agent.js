@@ -88,7 +88,7 @@
    [AGENT-STALE]。没有它，"改了 agent 但宿主里跑的还是上一代"是完全静默的——
    握手正常、命令照发、日志漂亮，只有按键行为是旧的（2026-09-26 哨兵键那次
    就是这样白跑了一轮：以为在验新逻辑，其实接管的是旧实例）。 */
-var AGENT_BUILD = '2026-11-27.source-whitelist';
+var AGENT_BUILD = '2026-12-02.source-binding';
 
 var TARGET_IOCTL = 0x80018483;
 /* 仅 report 白名单（会产生映射边沿）；语音键 0x003E 只作为 clear-only
@@ -222,6 +222,11 @@ var stat = {
   len_rejected: 0,
   /* 来源白名单生效后，被忽略的异源报告数（键盘/鼠标/手柄等）。 */
   foreign_source_ignored: 0,
+  /* 来源绑定（2026-12-02）：verified = 报告来源摘要与所选遥控器一致；
+     unverified = 无法解析设备对象/ContainerID；mismatch = 解析到别的设备。 */
+  source_verified: 0,
+  source_unverified: 0,
+  source_mismatch: 0,
   target_hits: 0,
   /* 只含额外清空键（clearUsages 里不属于 reportUsages）的报告数。
      语音键 0x003E 是产品路径的 clear-only 目标，不算哨兵键。 */
@@ -295,6 +300,29 @@ var inCloseHook = false;       /* NtClose 内部重入 guards（发送路径也�
    语音键每按一次都会更新标签：若标签被别的设备偶然的 0x003E 带偏，用户下一次按语音键
    即自愈（现场 369k 份异源报告里 0 次 0x003E）。 */
 var remoteSource = null;
+
+/* -------------------------------------------------- 来源绑定（2026-12-02） */
+/* 共享宿主里遥控器与物理键盘同 usage；只靠报告内容/对象名/句柄都无法证明
+   “这份报告属于所选遥控器”。这里按参考实现（ZSTDJan/windows-remote-mic-app，
+   GPL-3.0-only，见 ATTRIBUTION.md）的同一机制实现独立版本：
+   DeviceIoControl 调用点 → UMDF 设备对象 → 实例注册表键 → ContainerID 摘要。
+   来源无法验证时 fail-closed：不清键、不报边沿、不抢占来源。 */
+var selectedSourceKey = null;       /* helper 下发的 64 位十六进制摘要 */
+var sourceExclusive = false;        /* 独占宿主才允许“来源解析失败”跑兼容回退 */
+var sourceMode = 'legacy';          /* legacy|device|exclusive|unverified|mismatch */
+var SOURCE_BINDING_REVISION = 1;
+var SOURCE_CONTAINER_DOMAIN = 'SayAll physical remote v1\0';
+var sourceApi = null;
+var sourceEntryStatus = 'not_checked';
+var sourceFrames = new Map();
+var sourceHandles = new Map();
+var sourceCallsites = new Map();
+var sourceVtables = new Map();
+
+/* 对外状态口径：device 是内部来源分支，验收与心跳统一写成 verified。 */
+function sourceBindingStatus(kind) {
+  return kind === 'device' ? 'verified' : kind;
+}
 
 function hasVoiceKey(bytes) {
   for (var i = 0; i < 3; i++) {
@@ -758,6 +786,37 @@ function handleCommand(line) {
     if (!isFinite(nextGeneration) || nextGeneration < 0) {
       stat.cmd_rejected++; stat.targets_rejected++; logLine('targets:rejected_bad_generation'); return;
     }
+    var nextSourceKey = null;
+    var nextSourceExclusive = false;
+    if (cmd.source_key !== undefined) {
+      var sourceKey = String(cmd.source_key).toLowerCase();
+      var sourceRevision = Number(cmd.source_binding_revision);
+      if (!/^[0-9a-f]{64}$/.test(sourceKey) ||
+          sourceRevision !== SOURCE_BINDING_REVISION) {
+        stat.cmd_rejected++; stat.targets_rejected++;
+        logLine('targets:rejected_bad_source_key');
+        return;
+      }
+      nextSourceKey = sourceKey;
+      nextSourceExclusive = cmd.source_exclusive === true;
+    }
+    if (nextSourceKey !== selectedSourceKey || nextSourceExclusive !== sourceExclusive) {
+      // 选择换代时先释放旧来源的按下状态，避免旧 activeSource 挡住新来源的报告
+      // 或让应用继续以为某个键还按着。
+      if (activeSource !== null || currentUsages().length > 0) {
+        releaseEdges('source_selection_changed');
+      }
+      selectedSourceKey = nextSourceKey;
+      sourceExclusive = nextSourceExclusive;
+      sourceMode = selectedSourceKey === null ? 'legacy' : 'unverified';
+      sourceFrames.clear();
+      sourceHandles.clear();
+      sourceCallsites.clear();
+      sourceVtables.clear();
+      logLine('source_binding:selected present=' +
+        (selectedSourceKey === null ? 0 : 1) +
+        ' exclusive=' + (sourceExclusive ? 1 : 0));
+    }
     /* 先释放被移出目标集的按键，避免切换映射时留下旧 DOWN。 */
     var retained = [];
     var before = currentUsages();
@@ -767,9 +826,15 @@ function handleCommand(line) {
     targetGeneration = Math.floor(nextGeneration);
     emitEdgesIfChanged(retained);
     stat.targets_applied++;
-    sendLine({ type: 'targets_ack', t: Date.now(), generation: targetGeneration, usages: reportUsages });
+    sendLine({
+      type: 'targets_ack', t: Date.now(), generation: targetGeneration,
+      usages: reportUsages,
+      source_key_present: selectedSourceKey !== null,
+      source_binding: sourceMode
+    });
     logLine('targets:applied generation=' + targetGeneration + ' report=' + usagesHex(reportUsages)
-      + ' clear=' + usagesHex(clearUsages));
+      + ' clear=' + usagesHex(clearUsages)
+      + ' source=' + sourceMode);
     return;
   }
   /* 语音键热键合成配置。护栏：from 必须是语音键、to 必须是已实测映射的
@@ -1067,6 +1132,471 @@ function sourceKeyOf(handle) {
   return key;
 }
 
+/* ---------------------------------------------------------- 来源绑定实现 */
+/* 机制与参考实现一致；本文件是独立集成版本，常量/命名按本仓库口径。
+   参考：ZSTDJan/windows-remote-mic-app 提交 1e6b1d2，
+   apps/windows/rc003/src/ovb_rc003/frida_hid_tap_runtime.py（GPL-3.0-only）。 */
+
+function findAgentModule(name) {
+  try {
+    if (typeof Process.findModuleByName === 'function') return Process.findModuleByName(name);
+    if (typeof Process.getModuleByName === 'function') return Process.getModuleByName(name);
+  } catch (e) { /* module absent */ }
+  return null;
+}
+
+function bufferHex(ptrValue, length) {
+  var bytes = new Uint8Array(ptrValue.readByteArray(length));
+  var out = '';
+  for (var i = 0; i < bytes.length; i++) {
+    out += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+  }
+  return out;
+}
+
+function initializeSourceApi() {
+  if (Process.arch !== 'x64') return;
+  if (typeof NativeFunction !== 'function' || typeof Memory === 'undefined') return;
+  try {
+    var kernel = findAgentModule('kernel32.dll');
+    if (kernel === null) return;
+    var getSystemDirectory = new NativeFunction(
+      kernel.getExportByName('GetSystemDirectoryW'), 'uint', ['pointer', 'uint']);
+    var directory = Memory.alloc(65536);
+    var count = getSystemDirectory(directory, 32768);
+    if (!count || count >= 32768) return;
+    var prefix = directory.readUtf16String(count) + '\\';
+    var registry = Module.load(prefix + 'advapi32.dll');
+    var crypto = Module.load(prefix + 'bcrypt.dll');
+    var ntdll = findAgentModule('ntdll.dll');
+    if (registry === null || crypto === null || ntdll === null) return;
+    var api = {
+      query: new NativeFunction(registry.getExportByName('RegQueryValueExW'), 'long',
+        ['pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer']),
+      regOpen: new NativeFunction(registry.getExportByName('RegOpenKeyExW'), 'long',
+        ['pointer', 'pointer', 'uint', 'uint', 'pointer']),
+      regClose: new NativeFunction(registry.getExportByName('RegCloseKey'), 'long',
+        ['pointer']),
+      queryKey: new NativeFunction(ntdll.getExportByName('NtQueryKey'), 'int',
+        ['pointer', 'int', 'pointer', 'uint', 'pointer']),
+      lookup: new NativeFunction(ntdll.getExportByName('RtlLookupFunctionEntry'), 'pointer',
+        ['pointer', 'pointer', 'pointer']),
+      hash: new NativeFunction(crypto.getExportByName('BCryptHash'), 'int',
+        ['pointer', 'pointer', 'uint', 'pointer', 'uint', 'pointer', 'uint']),
+      containerName: Memory.allocUtf16String('ContainerID')
+    };
+    var open = new NativeFunction(crypto.getExportByName('BCryptOpenAlgorithmProvider'), 'int',
+      ['pointer', 'pointer', 'pointer', 'uint']);
+    var algorithm = Memory.alloc(Process.pointerSize);
+    if (open(algorithm, Memory.allocUtf16String('SHA256'), ptr(0), 0) !== 0) return;
+    api.algorithm = algorithm.readPointer();
+    sourceApi = api;
+  } catch (e) {
+    sourceApi = null;
+  }
+}
+
+function containerSourceKey(key) {
+  if (sourceApi === null || key === null || key.isNull()) return null;
+  try {
+    var size = Memory.alloc(4), type = Memory.alloc(4), value = Memory.alloc(80);
+    type.writeU32(0);
+    size.writeU32(80);
+    var status = sourceApi.query(key, sourceApi.containerName, ptr(0), type, value, size);
+    if (status !== 0 || type.readU32() !== 1) return null;
+    var bytes = size.readU32();
+    if (bytes === 0 || bytes > 160 || bytes % 2 !== 0) return null;
+    var count = bytes / 2;
+    if (value.add((count - 1) * 2).readU16() !== 0) return null;
+    var text = value.readUtf16String(count - 1);
+    var canonical = text.trim().replace(/^\{/, '').replace(/\}$/, '')
+      .replace(/-/g, '').toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(canonical) || /^0{32}$/.test(canonical)) return null;
+    var data = Memory.alloc(SOURCE_CONTAINER_DOMAIN.length + 16);
+    for (var i = 0; i < SOURCE_CONTAINER_DOMAIN.length; i++) {
+      data.add(i).writeU8(SOURCE_CONTAINER_DOMAIN.charCodeAt(i) & 0xff);
+    }
+    for (var j = 0; j < 16; j++) {
+      data.add(SOURCE_CONTAINER_DOMAIN.length + j)
+        .writeU8(parseInt(canonical.slice(j * 2, j * 2 + 2), 16));
+    }
+    var digest = Memory.alloc(32);
+    if (sourceApi.hash(sourceApi.algorithm, ptr(0), 0, data,
+        SOURCE_CONTAINER_DOMAIN.length + 16, digest, 32) !== 0) return null;
+    return bufferHex(digest, 32);
+  } catch (e) {
+    return null;
+  }
+}
+
+function instanceSourceKey(key) {
+  if (sourceApi === null || key === null || key.isNull()) return null;
+  try {
+    var buffer = Memory.alloc(8192), needed = Memory.alloc(4);
+    var status = sourceApi.queryKey(key, 3, buffer, 8192, needed);
+    if (status !== 0) return null;
+    var length = buffer.readU32();
+    if (length === 0 || length > 8188 || length % 2 !== 0) return null;
+    var name = buffer.add(4).readUtf16String(length / 2);
+    if (name.length * 2 !== length) return null;
+    var parts = name.split('\\'), lower = parts.map(function (part) {
+      return part.toLowerCase();
+    });
+    var index = 5;
+    if (lower.slice(0, 4).join('\\') !== '\\registry\\machine\\system' ||
+        !/^(currentcontrolset|controlset[0-9]{3})$/.test(lower[4]) ||
+        lower[index] !== 'enum' || parts.length < index + 4 ||
+        parts.slice(4).some(function (part) { return !part || part.indexOf('\0') >= 0; })) {
+      return null;
+    }
+    var tail = lower.slice(index + 4);
+    if (tail.length > 1 ||
+        (tail.length === 1 && tail[0] !== 'device parameters')) return null;
+    if (tail.length === 0) return containerSourceKey(key);
+    var root = Memory.alloc(Process.pointerSize);
+    var opened = sourceApi.regOpen(ptr('0xffffffff80000002'),
+      Memory.allocUtf16String(parts.slice(3, index + 4).join('\\')), 0, 1, root);
+    if (opened !== 0) return null;
+    try {
+      return containerSourceKey(root.readPointer());
+    } finally {
+      sourceApi.regClose(root.readPointer());
+    }
+  } catch (e) {
+    return null;
+  }
+}
+
+function pointerLoad(instruction, register) {
+  var ops = instruction.operands;
+  if (instruction.mnemonic !== 'mov' || ops.length !== 2 || ops[0].type !== 'reg' ||
+      ops[0].value !== register || ops[1].type !== 'mem' || ops[1].size !== 8) return null;
+  var mem = ops[1].value;
+  if (mem.index || mem.segment || !Number.isInteger(mem.disp) ||
+      mem.disp <= 0 || mem.disp > 4096) return null;
+  return mem;
+}
+
+/* 从 DeviceIoControl 调用点反汇编出 UMDF 设备栈对象（rcx = [rbp/rbx/... + disp]）。
+   这是参考实现验证过的 ABI；任何一步不成立都返回 null，由调用方 fail-closed。 */
+function deviceStackLoad(module, returnAddress) {
+  if (sourceApi === null || typeof Instruction === 'undefined' ||
+      typeof Instruction.parse !== 'function') return null;
+  if (returnAddress.compare(module.base) < 0 ||
+      returnAddress.compare(module.base.add(module.size)) > 0) return null;
+  var cacheKey = returnAddress.toString();
+  if (sourceCallsites.has(cacheKey)) return sourceCallsites.get(cacheKey);
+  var result = null;
+  try {
+    var imageBase = Memory.alloc(8);
+    var entry = sourceApi.lookup(returnAddress.sub(1), imageBase, ptr(0));
+    if (entry.isNull() || !imageBase.readPointer().equals(module.base)) return null;
+    var cursor = module.base.add(entry.readU32());
+    var end = module.base.add(entry.add(4).readU32());
+    if (cursor.compare(module.base) < 0 ||
+        cursor.compare(module.base.add(module.size)) >= 0 ||
+        returnAddress.compare(end) > 0 ||
+        returnAddress.sub(cursor).toUInt32() > 8192) return null;
+    var candidate = null;
+    while (cursor.compare(returnAddress) < 0) {
+      var instruction = Instruction.parse(cursor);
+      var next = instruction.next;
+      if (next.compare(returnAddress) > 0) break;
+      var load = pointerLoad(instruction, 'rcx');
+      if (load && /^(rbx|rbp|rsi|rdi|r12|r13|r14|r15)$/.test(load.base)) {
+        candidate = { base: load.base, disp: load.disp };
+      } else if (instruction.mnemonic === 'call' && next.equals(returnAddress)) {
+        result = candidate;
+      } else if (!/^(mov|lea|nop)$/.test(instruction.mnemonic) ||
+                 (instruction.operands[0] && instruction.operands[0].type === 'reg' &&
+                  !/^(rax|eax|r8|r8d|r9|r9d|rdx|edx)$/.test(
+                    instruction.operands[0].value))) {
+        candidate = null;
+      }
+      cursor = next;
+    }
+  } catch (e) {
+    result = null;
+  }
+  if (sourceCallsites.size < 64) sourceCallsites.set(cacheKey, result);
+  return result;
+}
+
+/* 校验 QueryInterface 的 IID 两半，确认对象确实是 UMDF 设备栈接口；不调用
+   未知 C++ 方法、不依赖 RTTI。 */
+function deviceStackInterface(module, queryInterface) {
+  if (sourceApi === null || typeof Instruction === 'undefined' ||
+      typeof Instruction.parse !== 'function') return false;
+  if (queryInterface.compare(module.base) < 0 ||
+      queryInterface.compare(module.base.add(module.size)) >= 0) return false;
+  try {
+    var imageBase = Memory.alloc(8);
+    var entry = sourceApi.lookup(queryInterface, imageBase, ptr(0));
+    if (entry.isNull() || !imageBase.readPointer().equals(module.base) ||
+        !module.base.add(entry.readU32()).equals(queryInterface)) return false;
+    var end = module.base.add(entry.add(4).readU32());
+    if (end.sub(1).compare(module.base) < 0 ||
+        end.compare(module.base.add(module.size)) > 0 ||
+        end.sub(queryInterface).toUInt32() > 512) return false;
+    var iid = [0x7a, 0x2d, 0xfa, 0x5b, 0x66, 0xf7, 0xd3, 0x4a,
+               0x95, 0x9e, 0xd8, 0xfe, 0x0f, 0x0e, 0x83, 0xe1];
+    var cursor = queryInterface, previous = null, low = false, high = false;
+    while (cursor.compare(end) < 0) {
+      var instruction = Instruction.parse(cursor), ops = instruction.operands;
+      if (instruction.next.compare(end) > 0) return false;
+      if (previous && /^(sub|cmp)$/.test(instruction.mnemonic) && ops.length === 2 &&
+          ops[0].type === 'reg' && ops[0].value === 'rax' &&
+          ops[1].type === 'mem' && ops[1].size === 8 && ops[1].value.base === 'rip') {
+        var before = previous.operands;
+        if (previous.mnemonic === 'mov' && before.length === 2 && before[0].type === 'reg' &&
+            before[0].value === 'rax' && before[1].type === 'mem' && before[1].size === 8 &&
+            before[1].value.base === 'rdx' && !before[1].value.index) {
+          var half = before[1].value.disp;
+          var address = instruction.next.add(ops[1].value.disp).sub(half);
+          if ((half === 0 || half === 8) &&
+              address.compare(module.base) >= 0 &&
+              address.add(16).compare(module.base.add(module.size)) <= 0) {
+            var matches = true;
+            for (var i = 0; i < 16; i++) {
+              if (address.add(i).readU8() !== iid[i]) { matches = false; break; }
+            }
+            if (matches) {
+              if (half === 0) low = true; else high = true;
+            }
+          }
+        }
+      }
+      previous = instruction;
+      cursor = instruction.next;
+    }
+    return low && high;
+  } catch (e) {
+    return false;
+  }
+}
+
+/* UMDF 设备对象 → 设备实例注册表键。第 31 槽是已验证的纯字段 getter。 */
+function deviceRegistryKey(module, object) {
+  try {
+    var vtable = object.readPointer();
+    if (vtable.compare(module.base) < 0 ||
+        vtable.add(32 * 8).compare(module.base.add(module.size)) > 0) return null;
+    var cachedOffset = sourceVtables.get(vtable.toString());
+    if (cachedOffset !== undefined) return object.add(cachedOffset).readPointer();
+    if (!deviceStackInterface(module, vtable.readPointer())) return null;
+    var getter = vtable.add(31 * 8).readPointer();
+    if (getter.compare(module.base) < 0 ||
+        getter.add(16).compare(module.base.add(module.size)) > 0) return null;
+    var instruction = Instruction.parse(getter);
+    var field = pointerLoad(instruction, 'rax');
+    if (field === null || field.base !== 'rcx' ||
+        Instruction.parse(instruction.next).mnemonic !== 'ret') return null;
+    if (sourceVtables.size < 64) sourceVtables.set(vtable.toString(), field.disp);
+    return object.add(field.disp).readPointer();
+  } catch (e) {
+    return null;
+  }
+}
+
+function resolveCopyDevice(context, returnAddress, handle) {
+  try {
+    var module = Process.findModuleByAddress(returnAddress);
+    if (module === null || module.name.toLowerCase() !== 'wudfhost.exe') return null;
+    var load = deviceStackLoad(module, returnAddress);
+    if (load === null) return null;
+    var object = context[load.base];
+    if (!object || object.isNull() ||
+        !object.add(load.disp).readPointer().equals(handle)) return null;
+    var registryKey = deviceRegistryKey(module, object);
+    if (registryKey === null || registryKey.isNull()) return null;
+    var handleKey = handle.toString();
+    var cached = sourceHandles.get(handleKey);
+    if (cached && cached.object.equals(object) &&
+        cached.registryKey.equals(registryKey)) return cached.key;
+    var key = instanceSourceKey(registryKey);
+    if (key !== null && sourceHandles.size < 64) {
+      sourceHandles.set(handleKey, { object: object, registryKey: registryKey, key: key });
+    }
+    return key;
+  } catch (e) {
+    return null;
+  }
+}
+
+/* 内层复制入口读取线程栈里最近一次外层 DeviceIoControl frame；只有同一
+   handle/缓冲区/长度才认。共享宿主不能借用独占回退。 */
+function copySource(args) {
+  if (selectedSourceKey === null) return null;
+  try {
+    var frames = sourceFrames.get(Process.getCurrentThreadId());
+    var frame = frames && frames[frames.length - 1];
+    if (frame && frame.handle.equals(args[0]) && frame.metadata.equals(args[6]) &&
+        frame.buffer.equals(args[8]) && frame.inputLength === args[7].toUInt32() &&
+        frame.outputLength === args[9].toUInt32()) {
+      if (frame.key !== null && frame.key !== undefined) {
+        return frame.key === selectedSourceKey
+          ? { kind: 'device', key: frame.key }
+          : { kind: 'other', key: frame.key };
+      }
+      if (sourceExclusive) return { kind: 'exclusive', key: null };
+    }
+    if (sourceExclusive) return { kind: 'exclusive', key: null };
+  } catch (e) { /* fall through */ }
+  return null;
+}
+
+/* 读 WUDFHost 的实际 PE 导入槽。Frida 的 getExportByName 可能返回相邻槽；
+   直接解析 IAT，避免挂错函数。 */
+function deviceIoControlImportSlot(module) {
+  function span(rva, size) {
+    if (!Number.isInteger(rva) || rva < 0 || !Number.isInteger(size) || size < 1 ||
+        rva > module.size - size) throw new Error('invalid import range');
+    return module.base.add(rva);
+  }
+  function nameAt(rva) {
+    var name = '';
+    for (var i = 0; i < 256; i++) {
+      var ch = span(rva + i, 1).readU8();
+      if (ch === 0) return name;
+      name += String.fromCharCode(ch);
+    }
+    throw new Error('unterminated import name');
+  }
+  sourceEntryStatus = 'invalid_import_table';
+  if (span(0, 64).readU16() !== 0x5a4d) return null;
+  var ntRva = module.base.add(0x3c).readU32(), nt = span(ntRva, 24);
+  if (nt.readU32() !== 0x4550 || nt.add(4).readU16() !== 0x8664 ||
+      nt.add(20).readU16() < 128) return null;
+  var optional = span(ntRva + 24, nt.add(20).readU16());
+  if (optional.readU16() !== 0x20b || optional.add(56).readU32() !== module.size ||
+      optional.add(108).readU32() < 2) return null;
+  var directoryRva = optional.add(120).readU32();
+  var directorySize = optional.add(124).readU32();
+  if (directoryRva === 0 || directorySize < 20) return null;
+  span(directoryRva, directorySize);
+  var found = null;
+  for (var index = 0; index < Math.min(1024, Math.floor(directorySize / 20)); index++) {
+    var descriptor = span(directoryRva + index * 20, 20);
+    var lookup = descriptor.readU32(), table = descriptor.add(16).readU32();
+    var dllName = descriptor.add(12).readU32();
+    if ((lookup | table | dllName | descriptor.add(4).readU32() |
+         descriptor.add(8).readU32()) === 0) {
+      sourceEntryStatus = found === null ? 'import_missing' : 'target_unverified';
+      return found;
+    }
+    if (lookup === 0 || table === 0 || dllName === 0 || nameAt(dllName).length === 0) return null;
+    var terminated = false;
+    for (var entry = 0; entry < 4096; entry++) {
+      var name = span(lookup + entry * 8, 8).readU64();
+      if (name.compare(uint64(0)) === 0) { terminated = true; break; }
+      var slot = span(table + entry * 8, 8);
+      if (name.and(uint64('0x8000000000000000')).compare(uint64(0)) !== 0) continue;
+      if (name.compare(uint64(0xffffffff)) > 0) return null;
+      var nameRva = name.toNumber();
+      span(nameRva, 3);
+      if (nameAt(nameRva + 2) !== 'DeviceIoControl') continue;
+      if (found !== null) { sourceEntryStatus = 'import_ambiguous'; return null; }
+      found = slot;
+    }
+    if (!terminated) return null;
+  }
+  return null;
+}
+
+function deviceIoControlEntry(module) {
+  try {
+    var slot = deviceIoControlImportSlot(module);
+    if (slot === null) return null;
+    var target = slot.readPointer();
+    if (target.isNull()) return null;
+    for (var i = 0; i < 2; i++) {
+      var owner = findAgentModule(i === 0 ? 'kernel32.dll' : 'kernelbase.dll');
+      if (owner === null) continue;
+      var resolved = owner.findExportByName('DeviceIoControl');
+      if (resolved !== null && target.equals(resolved)) {
+        sourceEntryStatus = 'verified';
+        return target;
+      }
+      var exported = owner.enumerateExports().find(function (item) {
+        return item.name === 'DeviceIoControl' && item.type === 'function';
+      });
+      if (exported && target.equals(exported.address)) {
+        sourceEntryStatus = 'verified';
+        return target;
+      }
+    }
+    sourceEntryStatus = 'target_unverified';
+    return null;
+  } catch (e) {
+    sourceEntryStatus = 'entry_exception';
+    return null;
+  }
+}
+
+function installSourceHook() {
+  initializeSourceApi();
+  if (sourceApi === null) {
+    sourceEntryStatus = 'api_unavailable';
+    logLine('source:entry status=api_unavailable');
+    return;
+  }
+  if (typeof Instruction === 'undefined' || typeof Instruction.parse !== 'function') {
+    sourceEntryStatus = 'instruction_unavailable';
+    logLine('source:entry status=instruction_unavailable');
+    return;
+  }
+  var host = findAgentModule('WUDFHost.exe');
+  if (host === null) {
+    sourceEntryStatus = 'host_missing';
+    logLine('source:entry status=host_missing');
+    return;
+  }
+  var target = deviceIoControlEntry(host);
+  if (target === null) {
+    logLine('source:entry status=' + sourceEntryStatus);
+    return;
+  }
+  try {
+    Interceptor.attach(target, {
+      onEnter: function (args) {
+        this.sourceFrame = null;
+        if (selectedSourceKey === null) return;
+        var frame = {
+          handle: args[0],
+          metadata: args[2],
+          inputLength: args[3].toUInt32(),
+          buffer: args[4],
+          outputLength: args[5].toUInt32(),
+          key: null
+        };
+        if (args[1].toUInt32() === TARGET_IOCTL &&
+            frame.inputLength === 8 && frame.outputLength === 9) {
+          frame.key = resolveCopyDevice(this.context, this.returnAddress, args[0]);
+        }
+        var thread = Process.getCurrentThreadId();
+        var frames = sourceFrames.get(thread) || [];
+        frames.push(frame);
+        sourceFrames.set(thread, frames);
+        this.sourceFrame = frame;
+        this.sourceThread = thread;
+      },
+      onLeave: function () {
+        if (this.sourceFrame === null) return;
+        var frames = sourceFrames.get(this.sourceThread);
+        if (!frames) return;
+        if (frames.pop() !== this.sourceFrame || frames.length === 0) {
+          sourceFrames.delete(this.sourceThread);
+        }
+      }
+    });
+    sourceEntryStatus = 'verified';
+    logLine('source:entry status=verified');
+  } catch (e) {
+    sourceEntryStatus = 'hook_exception';
+    logLine('source:entry status=hook_exception');
+  }
+}
+
 function emitEdgesIfChanged(found, source, rec) {
   var sorted = found.slice().sort(function (x, y) { return x - y; });
   /* 防御性第二道：onEnter 已对异源报告早退，这里再保证一次“异源不能改状态”。
@@ -1133,6 +1663,10 @@ function installHook() {
     ntQueryObject = null;
   }
 
+  /* 外层 DeviceIoControl 来源归因必须先于内层复制 hook 安装：内层回调只读
+     当前线程栈上的 frame。来源 API 不可用时这里只记状态，不阻塞旧路径。 */
+  installSourceHook();
+
   var fn = ntdll.getExportByName('NtDeviceIoControlFile');
   if (fn === null || fn.isNull()) {
     logLine('hook:export_missing');
@@ -1170,7 +1704,43 @@ function installHook() {
            的报告一律不碰——尤其不能让它的一帧空报告/释放报告结束遥控器的长按。
            这里必须在 `this.hit = true` 之前早退：onLeave 只负责恢复我们改过的
            缓冲区，异源报告我们一个字节都没动。 */
-        var source = sourceKeyOf(args[0]);
+        var source;
+        if (selectedSourceKey !== null) {
+          /* 2026-12-02：来源绑定。只有外层 DeviceIoControl 调用点解析出的
+             UMDF 设备对象 ContainerID 与 helper 下发的所选遥控器摘要一致，
+             才允许继续。共享宿主里解析失败/解析到别的设备一律 fail-closed：
+             不清键、不报边沿、不抢来源——物理键盘不会被当成遥控器。 */
+          var boundSource = copySource(args);
+          if (boundSource === null) {
+            stat.source_unverified++;
+            if (stat.source_unverified === 1 || stat.source_unverified % 100 === 0) {
+              logLine('source_binding unverified n=' + stat.source_unverified
+                + ' entry=' + sourceEntryStatus);
+            }
+            return;
+          }
+          if (boundSource.kind === 'other') {
+            stat.source_mismatch++;
+            if (stat.source_mismatch === 1 || stat.source_mismatch % 100 === 0) {
+              logLine('source_binding mismatch n=' + stat.source_mismatch);
+            }
+            return;
+          }
+          if (boundSource.kind === 'exclusive' && !sourceExclusive) {
+            stat.source_unverified++;
+            logLine('source_binding exclusive_rejected');
+            return;
+          }
+          source = boundSource.kind + ':' + (boundSource.key || 'exclusive');
+          /* 对外的状态口径固定为 verified / exclusive / unverified / mismatch：
+             device 与 exclusive 是内部分支，不能直接当心跳状态（否则验收按
+             `source_binding=verified` 找不到证据）。 */
+          sourceMode = sourceBindingStatus(boundSource.kind);
+          stat.source_verified++;
+        } else {
+          source = sourceKeyOf(args[0]);
+          sourceMode = 'legacy';
+        }
         /* 来源画像（2026-11-25，只诊断）：必须在异源早退之前记录——异源报告正是
            要观察的对象。只读元数据，任何异常都不得影响清键与边沿（fail-open）。 */
         this.diag = null;
@@ -1201,15 +1771,17 @@ function installHook() {
         } catch (e) {
           probe = null;
         }
-        if (probe !== null && hasVoiceKey(probe)) {
-          noteVoiceSource(source);
-        }
-        if (remoteSource !== null && source !== remoteSource) {
-          stat.foreign_source_ignored++;
-          if (stat.foreign_source_ignored === 1 || stat.foreign_source_ignored % 1000 === 0) {
-            logLine('source_ignored n=' + stat.foreign_source_ignored);
+        if (selectedSourceKey === null) {
+          if (probe !== null && hasVoiceKey(probe)) {
+            noteVoiceSource(source);
           }
-          return;
+          if (remoteSource !== null && source !== remoteSource) {
+            stat.foreign_source_ignored++;
+            if (stat.foreign_source_ignored === 1 || stat.foreign_source_ignored % 1000 === 0) {
+              logLine('source_ignored n=' + stat.foreign_source_ignored);
+            }
+            return;
+          }
         }
         if (activeSource !== null && source !== activeSource) {
           stat.foreign_reports++;
@@ -1407,6 +1979,8 @@ function installHook() {
           /* 来源画像：句柄关闭落地一行并释放槽位（句柄号会复用）。 */
           try { diagClose(args[0]); } catch (e) { stat.diag_errors++; }
           var raw = args[0].toString();
+          /* 来源绑定缓存按句柄保存；句柄关闭即失效，防止复用时继承旧设备身份。 */
+          try { sourceHandles.delete(raw); } catch (e) { /* ignore */ }
           if (!Object.prototype.hasOwnProperty.call(sourceKeys, raw)) return;
           var key = sourceKeys[raw];
           delete sourceKeys[raw];
@@ -1513,6 +2087,11 @@ function heartbeat() {
       remote_report_len: REMOTE_REPORT_LEN,
       foreign_source_ignored: stat.foreign_source_ignored,
       remote_source_nm: remoteSource === null ? '-' : diagHash(String(remoteSource)),
+      source_binding: selectedSourceKey === null ? 'legacy' : sourceMode,
+      source_entry: sourceEntryStatus,
+      source_verified: stat.source_verified,
+      source_unverified: stat.source_unverified,
+      source_mismatch: stat.source_mismatch,
       target_hits: stat.target_hits,
       canary_hits: stat.canary_hits,
       voice_clear_hits: stat.voice_clear_hits,

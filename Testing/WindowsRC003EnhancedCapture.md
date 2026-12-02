@@ -627,18 +627,21 @@ grep -nF -e '[CANARY]' -e '[CONFIG]' -e '[SUMMARY]' "$LOG" | tail -20
 ## 11. 共享宿主 + 键盘类 HID 的条件收缩（2026-11-25）
 
 - 触发：宿主 `members > 1`，且其它非遥控器成员的子 HID `HardwareIds` 包含
-  `HID_DEVICE_SYSTEM_KEYBOARD` 或 `HID_DEVICE_UP:0001_U:0006`（查询失败按未知处理，
-  保守收紧）。
-- 效果：方向 `0x004F`–`0x0052` 与 OK/Enter `0x0028` 不进入报告层，回落到旧
-  Raw Input + `key_gate`；返回 / 音量±、Home / TV / Menu 等保持原策略。
+  `HID_DEVICE_SYSTEM_KEYBOARD` 或 `HID_DEVICE_UP:0001_U:0006`（查询失败按未知处理）。
+- 策略（2026-12-02，PR #419 已撤回）：方向 / OK / Enter **始终留在报告层目标集**；
+  物理键盘安全由 agent 的 ContainerID 来源过滤保证。来源摘要未就绪/旧 agent 时，
+  helper 下发**空目标集**（不是只剔除高频键），这是来源绑定未就绪的安全态，不是
+  419 让出策略。
 - 两型号统一：RC001 / RC003 共用 BLE HID 硬件串，按同一策略处理；型号只在
   `ble_model` / 日志 `model=` 里区分。
 - 日志判据：
-  - helper `[EXCLUSIVE] … other_keyboard=1|0|unknown host_policy=restrict_high_freq|full`
-  - helper `[APP-BRIDGE] event=hello_config …`
-  - app `enhanced_capture event=host_policy … restrict_high_freq=1 … model=Rc001|Rc003`
+  - helper `[EXCLUSIVE] … other_keyboard=1|0|unknown host_policy=source_binding|full`
+  - helper `[APP-BRIDGE] event=hello_config … source_binding=1|0`
+  - app `enhanced_capture event=host_policy … source_key_present=1|0 … model=Rc001|Rc003`
   - app `enhanced_capture event=targets_changed … usages=… reason=hello`
-  - app `enhanced_capture event=remote_model model=… previous=…`
+  - agent `targets:applied … source=verified|unverified|mismatch|exclusive`
 - 验收：RC001 / RC003 各一次，共享宿主 + 物理键盘；按方向 / OK / 回车确认物理键盘
-  原生行为、遥控器映射仍生效；独占宿主下目标集保持全键。当前 **deferred**：
-  开发机为独占宿主，需客户机或构造共享宿主。
+  原生行为、遥控器映射仍生效；独占宿主下目标集保持全键。当前 **部分 passed
+  （2026-12-02，RC003 左键）**：shared `members=3 / other_keyboard=1`，
+  `source_binding=verified`、`source_unverified=0`，遥控器左键只注入 Backspace，
+  物理键盘左键保持原生左移；其余按键/RC001 仍 **deferred**。
