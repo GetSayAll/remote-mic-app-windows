@@ -2,6 +2,7 @@
 import type { CSSProperties } from "vue";
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import SharePanel from "../components/SharePanel.vue";
+import { anonymousUsageUploadEnabled } from "../private/build-flavor";
 import type { ButtonMappings, RuntimeSnapshot, UsageProfile } from "../lib/bridge";
 import {
   getButtonMappings,
@@ -23,9 +24,12 @@ import {
   formatDuration,
   formatVoiceSessionDate,
   formatVoiceTotalParts,
+  shouldShowLocalOnlyBadge,
   WEEKDAY_LABELS,
   type DurationPart,
 } from "../lib/profile";
+
+const showLocalOnlyBadge = shouldShowLocalOnlyBadge(anonymousUsageUploadEnabled);
 
 defineProps<{ runtime?: RuntimeSnapshot | null }>();
 
@@ -313,7 +317,7 @@ onUnmounted(() => {
   <section class="profile-page" :aria-busy="loading">
     <header class="page-header profile-header">
       <h1>个人中心</h1>
-      <span class="badge success">数据仅存本机</span>
+      <span v-if="showLocalOnlyBadge" class="badge success">数据仅存本机</span>
     </header>
 
     <div v-if="error" class="profile-error" role="alert">

@@ -18,7 +18,12 @@ pub use runtime::{
     MembershipPaymentHandoff, MembershipPurchase, MembershipRuntime, MembershipSnapshot,
 };
 
-pub fn install(usage_statistics_path: std::path::PathBuf) -> std::sync::Arc<dyn MembershipRuntime> {
-    hook::install(usage_statistics_path)
+/// `app_version` 必须来自运行期 `package_info().version`（`tauri.conf.json` 是唯一
+/// 版本源）；私有组件会把它用于会员请求和匿名用量上传的 `X-Usage-App-Version`。
+pub fn install(
+    usage_statistics_path: std::path::PathBuf,
+    app_version: String,
+) -> std::sync::Arc<dyn MembershipRuntime> {
+    hook::install(usage_statistics_path, app_version)
         .unwrap_or_else(|| std::sync::Arc::new(runtime::UnavailableMembershipRuntime))
 }

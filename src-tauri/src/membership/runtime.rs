@@ -366,8 +366,10 @@ mod tests {
 
     #[test]
     fn the_public_build_installs_an_unavailable_runtime() {
-        let runtime =
-            super::super::install(std::path::PathBuf::from("unused-usage-statistics.json"));
+        let runtime = super::super::install(
+            std::path::PathBuf::from("unused-usage-statistics.json"),
+            "1.9.18".to_owned(),
+        );
         assert_eq!(
             runtime.snapshot().availability,
             MembershipAvailability::Unavailable

@@ -20,6 +20,8 @@ import {
   type PlatformSnapshot,
 } from "./lib/bridge";
 import { reportFrontendEvent } from "./lib/frontend-diagnostics";
+import { shouldShowLocalOnlyBadge } from "./lib/profile";
+import { anonymousUsageUploadEnabled } from "./private/build-flavor";
 
 interface RuntimeSimulationReport {
   passed: boolean;
@@ -546,14 +548,21 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
     document.querySelector(".profile-header h1")?.textContent?.trim() === "个人中心",
     "个人中心页标题异常",
   );
-  assert(
-    document.querySelector(".profile-header .badge")?.textContent?.trim() === "数据仅存本机",
-    "个人中心缺少本机隐私胶囊",
-  );
-  assert(
-    document.querySelector(".profile-header .badge")?.tagName === "SPAN",
-    "数据仅存本机必须是文字，不能是可点击按钮",
-  );
+  if (shouldShowLocalOnlyBadge(anonymousUsageUploadEnabled)) {
+    assert(
+      document.querySelector(".profile-header .badge")?.textContent?.trim() === "数据仅存本机",
+      "公开构建个人中心缺少本机隐私胶囊",
+    );
+    assert(
+      document.querySelector(".profile-header .badge")?.tagName === "SPAN",
+      "数据仅存本机必须是文字，不能是可点击按钮",
+    );
+  } else {
+    assert(
+      document.querySelector(".profile-header .badge") === null,
+      "私有构建个人中心不应显示「数据仅存本机」提示",
+    );
+  }
   const profileIconPaths = document.querySelectorAll(".profile-nav-item svg path");
   assert(
     profileIconPaths.length === 3,
