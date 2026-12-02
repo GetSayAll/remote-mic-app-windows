@@ -3,6 +3,7 @@
 > 状态：**真机 passed**（2026-10-06，RC001 与 RC003 分别执行，Andy 执行；含升级迁移目视）。
 > 适用：2026-10-05 起的本地测试包/安装版；**RC001 与 RC003 分别执行**。
 > 功能口径见 `docs/plan/2026-10-05-button-hold-repeat-radio.md` 与 `TODO.md` 条目。
+> 方向键按住（左/右/音量±）是同一「按住行为」组里的另一组选项，见 `Testing/WindowsDirectionalHold.md`。
 
 ## 要验什么
 

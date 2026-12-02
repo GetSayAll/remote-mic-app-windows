@@ -1005,7 +1005,7 @@ pub enum ButtonTrigger {
 /// - `Single`：按下即按住单击动作，松开才释放；
 /// - `Long`：按住达到长按阈值后保持长按动作，快速点按仍执行单击/双击。
 ///
-/// 只允许左、右两个方向键；目标动作必须是单个左/右方向键组合。见
+/// 只允许左、右、音量+、音量− 四个按键；目标动作必须是单个左/右方向键组合。见
 /// [`ButtonMappings::normalized`] 与 `button_mapping` 的按住运行时。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1025,7 +1025,7 @@ pub struct ButtonActions {
     pub hold_repeat: Option<ButtonTrigger>,
     /// 方向键按住：哪个槽位在持续按压中保持按下；`None` = 关闭。
     ///
-    /// 与 `hold_repeat` 互斥，只允许左、右两个方向键。见 [`DirectionalHold`]。
+    /// 与 `hold_repeat` 互斥，只允许左、右、音量+、音量− 四个按键。见 [`DirectionalHold`]。
     pub directional_hold: Option<DirectionalHold>,
     /// OK 键：用遥控器移动过光标后的 5 秒内，按 OK 直接点击光标位置
     /// （本次按压不触发单击/双击/长按）。只对 OK 键生效，默认关。
@@ -1404,7 +1404,7 @@ fn normalize_timing_ms(value: u32, min: u32, max: u32) -> u32 {
 ///     旧版本读到该动作类型会整体拒载，靠版本护栏备份原文件（同 2 的约定）。
 /// 5 = 新增 APP 级滚动区域档案（`scrollRegions`）与翻页/到两端动作。尚未包含
 ///     前向兼容读取的旧版本读到新动作类型会整体拒载，靠版本护栏备份原文件。
-/// 6 = 新增方向键按住（`directionalHold`，仅左/右）。旧版本读到该字段会忽略，
+/// 6 = 新增方向键按住（`directionalHold`，支持左/右/音量±）。旧版本读到该字段会忽略，
 ///     回写时丢失；因此按约定递增版本，让旧构建保存前先备份原文件。
 /// 7 = 新增按键手势时间：旧版单值 `gestureTiming` 与按型号分桶
 ///     `gestureTimingsByModel`。旧版本会忽略这两个字段并在保存时丢掉。
@@ -1864,9 +1864,15 @@ impl ButtonMappings {
                     "方向键按住与按住连续触发不能同时开启".to_owned(),
                 ));
             }
-            if !matches!(button, RemoteButton::Left | RemoteButton::Right) {
+            if !matches!(
+                button,
+                RemoteButton::Left
+                    | RemoteButton::Right
+                    | RemoteButton::VolumeUp
+                    | RemoteButton::VolumeDown
+            ) {
                 return Err(SendInputError::Backend(
-                    "方向键按住只支持左、右两个按键".to_owned(),
+                    "方向键按住只支持左、右、音量+、音量−按键".to_owned(),
                 ));
             }
             let target = match hold {
@@ -3652,7 +3658,7 @@ mod tests {
     }
 
     #[test]
-    fn directional_hold_serializes_and_normalizes_only_for_arrows() {
+    fn directional_hold_serializes_and_normalizes_for_supported_buttons() {
         let mut mappings = ButtonMappings::default();
         mappings.actions.insert(
             RemoteButton::Left,
@@ -3676,6 +3682,34 @@ mod tests {
             decoded.normalized().unwrap(),
             mappings.normalized().unwrap()
         );
+
+        let mut volume_up = ButtonMappings::default();
+        volume_up.actions.insert(
+            RemoteButton::VolumeUp,
+            ButtonActions {
+                single: ButtonAction::MouseClick {
+                    kind: MouseClickKind::Left,
+                },
+                long: shortcut(&[KeyCode::Right]),
+                directional_hold: Some(DirectionalHold::Long),
+                ..ButtonActions::default()
+            },
+        );
+        assert!(volume_up.normalized().is_ok());
+
+        let mut volume_down = ButtonMappings::default();
+        volume_down.actions.insert(
+            RemoteButton::VolumeDown,
+            ButtonActions {
+                single: ButtonAction::MouseClick {
+                    kind: MouseClickKind::Left,
+                },
+                long: shortcut(&[KeyCode::Left]),
+                directional_hold: Some(DirectionalHold::Long),
+                ..ButtonActions::default()
+            },
+        );
+        assert!(volume_down.normalized().is_ok());
 
         let mut wrong_button = ButtonMappings::default();
         wrong_button.actions.insert(
