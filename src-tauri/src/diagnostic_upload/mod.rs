@@ -253,6 +253,18 @@ impl DiagnosticUploadService {
                 Some((samples, None)),
                 Some(&audio_kind),
             );
+        } else if voice == VoiceSessionState::Idle {
+            // 起音阶段就失败（例如语音键注入或音频输出不可用）时没有任何采样，
+            // 也从未观察到 Streaming；终态原因仍要落一条失败事件，和 Mac 对齐。
+            if let Some(reason) = sayall_windows::take_voice_terminal_reason() {
+                self.record_voice_event(
+                    "failed",
+                    "failed",
+                    reason,
+                    Some((0, None)),
+                    Some(&audio_kind),
+                );
+            }
         }
         observer.last_decoded_samples = decoded;
 
@@ -668,6 +680,8 @@ mod tests {
     use sayall_windows::{AudioSnapshot, ConnectionSnapshot};
     use std::sync::Mutex;
 
+    static VOICE_REASON_LOCK: Mutex<()> = Mutex::new(());
+
     #[derive(Default)]
     struct FakeRuntime {
         state: DiagnosticUploadConfigurationState,
@@ -821,6 +835,10 @@ mod tests {
 
     #[test]
     fn voice_abort_reason_is_uploaded_as_failed_terminal() {
+        let _guard = VOICE_REASON_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sayall_windows::clear_voice_terminal_reason();
         let fake = Arc::new(FakeRuntime {
             state: DiagnosticUploadConfigurationState::Configured,
             ..FakeRuntime::default()
@@ -841,6 +859,34 @@ mod tests {
             .find(|line| line.contains("result=failed") && line.contains("reason=audio_incomplete"))
             .expect("failed terminal event");
         assert!(failed.contains("samples=320"));
+    }
+
+    #[test]
+    fn early_voice_abort_without_samples_is_uploaded() {
+        let _guard = VOICE_REASON_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sayall_windows::clear_voice_terminal_reason();
+        let fake = Arc::new(FakeRuntime {
+            state: DiagnosticUploadConfigurationState::Configured,
+            ..FakeRuntime::default()
+        });
+        let service = configured_service(Arc::clone(&fake));
+        let snapshot = platform();
+        service.observe_runtime("1.9.12", &snapshot, "off");
+        sayall_windows::note_voice_terminal_reason("audio_output_unavailable");
+        service.observe_runtime("1.9.12", &snapshot, "off");
+
+        let events = service.events();
+        let failed = events
+            .iter()
+            .find(|line| {
+                line.contains("result=failed")
+                    && line.contains("reason=audio_output_unavailable")
+                    && line.contains("samples=0")
+            })
+            .expect("early voice failure event");
+        assert!(failed.contains("component=voice"));
     }
 
     #[test]
