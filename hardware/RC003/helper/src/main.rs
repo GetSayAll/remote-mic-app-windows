@@ -237,6 +237,25 @@ mod imp {
     /// `Enum` 树并查子 HID 属性。30 秒 TTL + pid 作为键；宿主 pid 变化时自动失效。
     static HOST_SHARING_CACHE: Mutex<Option<(u32, HostSharingInfo, Instant)>> = Mutex::new(None);
 
+    /// 当前服务宿主的 RC003 物理身份摘要（ContainerID SHA-256）。
+    ///
+    /// 只在本进程内使用：下发给 agent 做报告来源过滤；日志只记是否存在。
+    /// `None` = 读不到/不唯一/旧宿主；此时共享宿主不把高频键交给 agent，
+    /// 保持“来源绑定未就绪”的失败态，不退回 PR #419 的让出策略。
+    static HOST_SOURCE_KEY: Mutex<Option<String>> = Mutex::new(None);
+
+    /// 目标宿主是否经核实为“独占 RC003”。共享宿主必须为 false，agent 不能使用
+    /// 独占回退；来源解析失败时只能拒绝接管。
+    static HOST_SOURCE_EXCLUSIVE: AtomicBool = AtomicBool::new(false);
+
+    /// 当前连接的 agent 是否为本代（支持 source_key / 按设备来源绑定）。
+    /// 旧 agent 不认识 source_key，会按 usage 清空全部来源；因此旧代次必须由
+    /// helper 在下发前剔除高频键，不能把“扩展后的目标集”直接交给它。
+    static AGENT_SOURCE_BINDING_CAPABLE: AtomicBool = AtomicBool::new(false);
+
+    // 共享宿主来源绑定未就绪时不下发任何目标；见 `effective_agent_targets`。
+    // 不再保留“只剔除高频键”的 PR #419 式部分让出逻辑。
+
     // ============================================================ Win32 FFI
 
     type Handle = *mut c_void;
@@ -394,8 +413,15 @@ mod imp {
     const REG_BINARY: u32 = 3;
     const REG_DWORD: u32 = 4;
     const REG_QWORD: u32 = 11;
+    const REG_SZ: u32 = 1;
+    const REG_EXPAND_SZ: u32 = 2;
     /// 单次读取注册表值的最大字节数（HostPid 实际是 8）
     const MAX_VALUE_BYTES: u32 = 64;
+    /// ContainerID 是 74/78 字节的 UTF-16 字符串；留足余量但拒绝无界读取。
+    const MAX_STRING_VALUE_BYTES: u32 = 1024;
+    /// 与 agent 侧完全一致的域分隔前缀；任一侧改动都必须同步升级
+    /// `source_binding_revision`。
+    const CONTAINER_KEY_DOMAIN: &[u8] = b"SayAll physical remote v1\0";
     const PROCESS_ALL_ACCESS: u32 = 0x001F_0FFF;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const MEM_COMMIT_RESERVE: u32 = 0x3000;
@@ -1091,6 +1117,91 @@ mod imp {
             Some(_) => PidRead::BadSize(len as u32),
             None => PidRead::BadType(ty2),
         }
+    }
+
+    /// 读取字符串型注册表值（ContainerID 是 REG_SZ）。宽度/类型都不猜：
+    /// 先问类型与长度，再按实际长度读；非字符串类型一律拒绝。
+    fn reg_read_string(key: Handle, name: &str) -> Option<String> {
+        let name_w = to_wide(name);
+        let mut ty = 0u32;
+        let mut need = 0u32;
+        let rc = unsafe {
+            RegQueryValueExW(
+                key,
+                name_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut ty,
+                std::ptr::null_mut(),
+                &mut need,
+            )
+        };
+        if rc != ERROR_SUCCESS && !(rc == ERROR_MORE_DATA && need > 0) {
+            return None;
+        }
+        if need == 0 || need > MAX_STRING_VALUE_BYTES {
+            return None;
+        }
+        let mut buf = vec![0u8; need as usize];
+        let mut ty2 = 0u32;
+        let mut len = need;
+        let rc = unsafe {
+            RegQueryValueExW(
+                key,
+                name_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut ty2,
+                buf.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        if rc != ERROR_SUCCESS || (ty2 != REG_SZ && ty2 != REG_EXPAND_SZ) {
+            return None;
+        }
+        let len = len.min(buf.len() as u32) as usize;
+        if len == 0 || len % 2 != 0 {
+            return None;
+        }
+        let words: Vec<u16> = buf[..len]
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        let text = String::from_utf16_lossy(&words);
+        Some(text.trim_end_matches('\0').to_string())
+    }
+
+    /// ContainerID → 64 位十六进制来源摘要。
+    ///
+    /// 规范化口径与 agent 侧一致：去空白、花括号与连字符，转小写，只接受 32 位
+    /// 十六进制；全零（Windows 的“无容器”哨兵）拒绝。摘要 = SHA-256(域前缀 ||
+    /// 16 字节 GUID)。两侧必须使用同一域前缀与同一规范化口径，否则永远 mismatch。
+    fn container_key_hash(value: &str) -> Option<String> {
+        let canonical = value
+            .trim()
+            .trim_matches(|c| c == '{' || c == '}')
+            .replace('-', "")
+            .to_ascii_lowercase();
+        if canonical.len() != 32
+            || !canonical.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || canonical.bytes().all(|byte| byte == b'0')
+        {
+            return None;
+        }
+        let mut data = CONTAINER_KEY_DOMAIN.to_vec();
+        for index in (0..32).step_by(2) {
+            data.push(u8::from_str_radix(&canonical[index..index + 2], 16).ok()?);
+        }
+        Some(sha256_hex(&data))
+    }
+
+    /// 当前服务宿主对应的 RC003 物理身份摘要。读不到/实例不唯一时返回 None，
+    /// 调用方必须回落到安全策略，不能猜测。
+    fn rc003_container_key(pid: u32) -> Option<String> {
+        let instance = host_rc003_instance_id(pid)?;
+        let path = format!("{ENUM_ROOT}\\{instance}");
+        let key = reg_open(HKEY_LOCAL_MACHINE, &path)?;
+        let value = reg_read_string(key, "ContainerID");
+        unsafe { RegCloseKey(key) };
+        container_key_hash(&value?)
     }
 
     /// 一次全量扫描的结果。**带诊断计数**——否则"0 个实例"无法归因，
@@ -1962,13 +2073,13 @@ mod imp {
             }
         }
 
-        /// 报告层是否应让出高频键（方向 / OK / Enter）。共享宿主且无法排除键盘时
-        /// 取保守值：收紧。独占宿主或确认没有键盘时不收紧。
+        /// 共享宿主的键盘安全由 ContainerID 来源绑定承担；独占宿主才按 usage
+        /// 安全地清空全键。PR #419 的“让出高频键”已撤回，不再作为策略标签。
         fn policy_label(&self) -> &'static str {
-            if !self.shared() || self.other_keyboard == Some(false) {
-                "full"
+            if self.shared() {
+                "source_binding"
             } else {
-                "restrict_high_freq"
+                "full"
             }
         }
 
@@ -1981,6 +2092,12 @@ mod imp {
                 _ => "unknown_host",
             }
         }
+    }
+
+    /// 独占判据与 `[EXCLUSIVE]` 日志同源：恰好一个成员且该成员是 RC003。
+    /// 共享宿主（包括 members 未知/为 0）一律 false，agent 不得使用独占回退。
+    fn host_sharing_is_exclusive(sharing: &HostSharingInfo) -> bool {
+        sharing.members == 1 && sharing.rc003_members == 1
     }
 
     fn host_sharing_from_entries(entries: &[HostEntry], pid: u32) -> HostSharingInfo {
@@ -4225,6 +4342,32 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         usages: Vec<u16>,
     }
 
+    /// 只有“新 agent + 来源摘要已就绪”或“宿主独占 RC003”时，才下发目标集。
+    ///
+    /// - 新 agent + source：agent 按 ContainerID 过滤，物理键盘安全；
+    /// - 独占宿主：只有 RC003，按 usage 清空也安全；
+    /// - 旧 agent 或共享宿主没有 source：**不下发任何目标**。共享宿主里物理键盘
+    ///   可能产生 0x28/0x4A/0x35/0x65 等任何 usage，只剔除“高频键”仍会误吞键盘；
+    ///   这里不再保留 PR #419 的部分让出逻辑，来源绑定未就绪就是明确的失败态。
+    fn agent_source_ready(capable: bool, source_present: bool, exclusive_host: bool) -> bool {
+        exclusive_host || (capable && source_present)
+    }
+
+    fn effective_agent_targets(
+        capable: bool,
+        source_present: bool,
+        exclusive_host: bool,
+        targets: &BridgeCaptureTargets,
+    ) -> BridgeCaptureTargets {
+        if agent_source_ready(capable, source_present, exclusive_host) {
+            return targets.clone();
+        }
+        BridgeCaptureTargets {
+            generation: targets.generation,
+            usages: Vec::new(),
+        }
+    }
+
     enum BridgeOutbound {
         Edges(Vec<u16>),
         Ownership(BridgeCaptureTargets),
@@ -5376,13 +5519,24 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     ///
     /// 返回**错误原因字符串**（不是 `io::Error`）：这些原因是给人看的排查线索，
     /// 会被折叠进日志，必须能一眼区分"主程序没开"与"令牌不对"。
-    fn bridge_hello_line(version: u32, token: &str, pid: u32, sharing: &HostSharingInfo) -> String {
+    fn bridge_hello_line(
+        version: u32,
+        token: &str,
+        pid: u32,
+        sharing: &HostSharingInfo,
+        source_key: Option<&str>,
+    ) -> String {
+        let source = source_key
+            .filter(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .map(|key| format!(" source={key}"))
+            .unwrap_or_default();
         format!(
-            "HELLO {version} {token} {pid} host={} members={} rc003_members={} other_keyboard={}\n",
+            "HELLO {version} {token} {pid} host={} members={} rc003_members={} other_keyboard={}{}\n",
             sharing.host_label(),
             sharing.members,
             sharing.rc003_members,
-            sharing.other_keyboard_label()
+            sharing.other_keyboard_label(),
+            source
         )
     }
 
@@ -5467,7 +5621,17 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 AppBridgeStream::Tcp(tcp)
             }
         };
-        let sharing = host_sharing_cached(SERVED_HOST_PID.load(Ordering::Relaxed));
+        let served_pid = SERVED_HOST_PID.load(Ordering::Relaxed);
+        let sharing = host_sharing_cached(served_pid);
+        // 来源绑定：只读 RC003 实例根的 ContainerID，计算与 agent 一致的摘要。
+        // 读不到就保持 None：共享宿主不把高频键交给 agent（来源绑定未就绪），
+        // 但 app 目标集本身不再走 PR #419 的让出策略。绝不按名称/枚举顺序猜。
+        let source_key = rc003_container_key(served_pid);
+        let source_exclusive = host_sharing_is_exclusive(&sharing);
+        if let Ok(mut slot) = HOST_SOURCE_KEY.lock() {
+            *slot = source_key.clone();
+        }
+        HOST_SOURCE_EXCLUSIVE.store(source_exclusive, Ordering::Relaxed);
         logger.kv(
             "[APP-BRIDGE]",
             &[
@@ -5477,6 +5641,14 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 ("rc003_members", sharing.rc003_members.to_string()),
                 ("other_keyboard", sharing.other_keyboard_label().into()),
                 ("host_policy", sharing.policy_label().into()),
+                (
+                    "source_binding",
+                    if source_key.is_some() { "1" } else { "0" }.into(),
+                ),
+                (
+                    "source_exclusive",
+                    if source_exclusive { "1" } else { "0" }.into(),
+                ),
             ],
         );
         let hello = bridge_hello_line(
@@ -5484,6 +5656,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             &target.token,
             std::process::id(),
             &sharing,
+            source_key.as_deref(),
         );
         stream
             .write_all(hello.as_bytes())
@@ -6319,7 +6492,18 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 // 代次核对：宿主里的实例是上一代脚本时，本轮改的逻辑**不会生效**。
                 // 不打这一条，现象是"日志一切正常，但行为还是旧的"——最难查的一类。
                 let build = extract_str(line, "build").unwrap_or_default();
+                AGENT_SOURCE_BINDING_CAPABLE
+                    .store(!build.is_empty() && build == AGENT_BUILD, Ordering::Relaxed);
                 let hello_host_pid = hello_pid as u32;
+                // 桥接 HELLO 之后设备可能才完成枚举/重连；agent 连接时再读一次，
+                // 避免 source_key 永久停在 None 让共享宿主的目标集一直不下发。
+                let hello_sharing = host_sharing_cached(hello_host_pid);
+                let hello_source_key = rc003_container_key(hello_host_pid);
+                if let Ok(mut slot) = HOST_SOURCE_KEY.lock() {
+                    *slot = hello_source_key;
+                }
+                HOST_SOURCE_EXCLUSIVE
+                    .store(host_sharing_is_exclusive(&hello_sharing), Ordering::Relaxed);
                 if !build.is_empty() && build != AGENT_BUILD {
                     // 旧代 agent 不会自愈（脚本在宿主里只加载一次）：满足提权/独占
                     // 闸门与"每组合一次"条件时后台刷新——结束旧宿主、等新宿主、
@@ -8417,6 +8601,39 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         stop.load(Ordering::Relaxed) || CTRL_STOP.load(Ordering::Relaxed)
     }
 
+    /// targets JSON 里的来源绑定字段（绝对状态）。`source_key` 只在本机进程与
+    /// 宿主 agent 之间传输，不写日志；app 只看到 HELLO 里的同名字段并折算成 bool。
+    fn source_binding_fields_from(key: Option<&str>, exclusive: bool) -> String {
+        let Some(key) =
+            key.filter(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        else {
+            return String::new();
+        };
+        format!(
+            ",\"source_key\":\"{key}\",\"source_binding_revision\":1,\"source_exclusive\":{}",
+            if exclusive { "true" } else { "false" }
+        )
+    }
+
+    fn source_binding_fields() -> String {
+        if !AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed) {
+            return String::new();
+        }
+        let key = HOST_SOURCE_KEY.lock().ok().and_then(|slot| slot.clone());
+        source_binding_fields_from(
+            key.as_deref(),
+            HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed),
+        )
+    }
+
+    fn host_source_key_present() -> bool {
+        HOST_SOURCE_KEY
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .is_some()
+    }
+
     /// 鉴权通过后立刻补发会话配置。
     ///
     /// 三条都必须发，而且顺序有意义：
@@ -8440,7 +8657,16 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         // 但必须清掉原生 F5；哨兵键把"清空到底有没有生效"变成外部可观测的实验
         // （详见 `--canary-usage` 的说明）。产品路径下目标来自主程序；无主程序时由
         // 调用方显式传入历史三键默认值，agent 自身默认保持空集合（fail-open）。
-        let mut clear = targets.usages.clone();
+        let capable = AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed);
+        let source_present = host_source_key_present();
+        let exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
+        let source_ready = agent_source_ready(capable, source_present, exclusive);
+        let effective = effective_agent_targets(capable, source_present, exclusive, targets);
+        // 语音键 0x003E 与物理 F5 同 usage。共享宿主没有来源绑定时若仍下发
+        // synth，agent 会把物理 F5 槽替换成合成键；这里直接关闭合成，直到
+        // ContainerID 绑定就绪或宿主确认独占。
+        let synth = if source_ready { synth } else { None };
+        let mut clear = effective.usages.clone();
         // 只在增强捕获开启（report 非空）时追加语音键；关闭时必须保持空 clear。
         if !clear.is_empty() {
             clear = clear_with_voice_key(&clear);
@@ -8459,10 +8685,11 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             ),
             format!("{{\"type\":\"restore\",\"token\":\"{token}\",\"on\":{restore}}}\n"),
             format!(
-                "{{\"type\":\"targets\",\"token\":\"{token}\",\"generation\":{},\"report\":[{}],\"clear\":[{}]}}\n",
-                targets.generation,
-                usages_json(&targets.usages),
-                usages_json(&clear)
+                "{{\"type\":\"targets\",\"token\":\"{token}\",\"generation\":{},\"report\":[{}],\"clear\":[{}]{}}}\n",
+                effective.generation,
+                usages_json(&effective.usages),
+                usages_json(&clear),
+                source_binding_fields()
             ),
         ];
         let mut has_synth_line = false;
@@ -8506,8 +8733,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 },
             ),
             ("restore", restore.to_string()),
-            ("target_generation", targets.generation.to_string()),
-            ("report_usages", usages_hex(&targets.usages)),
+            ("target_generation", effective.generation.to_string()),
+            ("report_usages", usages_hex(&effective.usages)),
             ("clear_usages", usages_hex(&clear)),
             (
                 "canary",
@@ -8566,12 +8793,19 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         token: &str,
         targets: &BridgeCaptureTargets,
     ) -> io::Result<()> {
-        let clear = clear_with_voice_key(&targets.usages);
+        let effective = effective_agent_targets(
+            AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed),
+            host_source_key_present(),
+            HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed),
+            targets,
+        );
+        let clear = clear_with_voice_key(&effective.usages);
         let line = format!(
-            "{{\"type\":\"targets\",\"token\":\"{token}\",\"generation\":{},\"report\":[{}],\"clear\":[{}]}}\n",
-            targets.generation,
-            usages_json(&targets.usages),
-            usages_json(&clear)
+            "{{\"type\":\"targets\",\"token\":\"{token}\",\"generation\":{},\"report\":[{}],\"clear\":[{}]{}}}\n",
+            effective.generation,
+            usages_json(&effective.usages),
+            usages_json(&clear),
+            source_binding_fields()
         );
         write_socket_line(stream, &line)
     }
@@ -8692,6 +8926,12 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let mut sent_synth: Option<Option<u16>> = None;
         // 最近一次下发给 agent 的门内延迟开关（主程序能力声明；None = 尚未下发过）。
         let mut sent_gate: Option<bool> = None;
+        // 最近一次下发的来源摘要；桥接 HELLO 之后设备才枚举/重连时，
+        // 主循环会重新读 ContainerID 并强制补发完整 targets。
+        let mut sent_source_key: Option<String> =
+            HOST_SOURCE_KEY.lock().ok().and_then(|slot| slot.clone());
+        let mut sent_source_exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
+        let mut last_source_probe = Instant::now();
         loop {
             if stop_requested(stop) {
                 return;
@@ -8734,15 +8974,53 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 }
             }
 
+            // 设备可能在桥接 HELLO 之后才完成枚举；来源摘要出现/变化时
+            // 重新读一次并强制补发 targets，避免共享宿主永久停在“无高频键”。
+            if last_source_probe.elapsed() >= Duration::from_secs(2) {
+                last_source_probe = Instant::now();
+                let host_pid = SERVED_HOST_PID.load(Ordering::Relaxed);
+                // 宿主共享状态也可能在连接期间变化：重新判定 exclusive，
+                // 避免 “曾经独占” 的旧值让共享宿主继续走完整目标集。
+                let sharing = host_sharing_cached(host_pid);
+                HOST_SOURCE_EXCLUSIVE.store(host_sharing_is_exclusive(&sharing), Ordering::Relaxed);
+                if let Some(key) = rc003_container_key(host_pid) {
+                    let mut changed = false;
+                    if let Ok(mut slot) = HOST_SOURCE_KEY.lock() {
+                        if slot.as_deref() != Some(key.as_str()) {
+                            *slot = Some(key);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        logger.kv(
+                            "[SOURCE]",
+                            &[
+                                ("event", "container_key_updated".into()),
+                                ("source_present", "1".into()),
+                                ("reason", "periodic_refresh".into()),
+                            ],
+                        );
+                    }
+                }
+            }
+
             if session.authenticated && session.config_sent {
                 if let Some(bridge) = bridge {
                     let current = bridge.capture_targets();
-                    if sent_targets.as_ref() != Some(&current) {
+                    let current_source_key =
+                        HOST_SOURCE_KEY.lock().ok().and_then(|slot| slot.clone());
+                    let current_source_exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
+                    if sent_targets.as_ref() != Some(&current)
+                        || sent_source_key != current_source_key
+                        || sent_source_exclusive != current_source_exclusive
+                    {
                         if let Err(error) = send_dynamic_targets(&mut stream, token, &current) {
                             log_write_failure(logger, "dynamic_targets", &error);
                             return;
                         }
                         sent_targets = Some(current);
+                        sent_source_key = current_source_key;
+                        sent_source_exclusive = current_source_exclusive;
                         session.target_ack = None;
                         // 新配置 = 新一轮等待：重置计时与快节奏预算。
                         sent_at = Some(Instant::now());
@@ -8751,7 +9029,14 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                     // 语音合成状态变更：主程序侧改了「按住说话快捷键」（含关闭）。
                     // 单独一条 synth 命令，不重发整批 config（与 targets 的差异
                     // 下发同哲学）；agent 侧幂等，重复应用无害。
-                    let (synth_current, synth_dirty) = bridge.voice_synth_state();
+                    // 共享宿主来源未就绪时强制关闭：0x003E 与物理 F5 同 usage。
+                    let (synth_app, synth_dirty) = bridge.voice_synth_state();
+                    let synth_ready = agent_source_ready(
+                        AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed),
+                        host_source_key_present(),
+                        HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed),
+                    );
+                    let synth_current = if synth_ready { synth_app } else { None };
                     if synth_dirty || sent_synth.as_ref() != Some(&synth_current) {
                         if let Err(error) = send_voice_synth(&mut stream, token, synth_current) {
                             log_write_failure(logger, "voice_synth", &error);
@@ -8875,6 +9160,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                                 return;
                             }
                             sent_targets = Some(targets);
+                            sent_source_key =
+                                HOST_SOURCE_KEY.lock().ok().and_then(|slot| slot.clone());
+                            sent_source_exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
                             sent_at = Some(Instant::now());
                             sent_synth = Some(bridge_synth.unwrap_or(None));
                         }
@@ -10549,6 +10837,20 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             "whitelist learn/switch/ignore/clear".to_owned(),
         );
 
+        // 23g) 按设备来源绑定（2026-12-02）：共享宿主里方向/OK/Enter 重新进入
+        //      报告层的前提。没有这几处落点，app 会以为已按设备过滤，实际仍在
+        //      按 usage 猜——键盘劫持或原生泄漏都会回来。
+        check(
+            "内嵌 agent：DeviceIoControl + ContainerID 来源绑定在位",
+            AGENT_JS.contains("function installSourceHook()")
+                && AGENT_JS.contains("function resolveCopyDevice(")
+                && AGENT_JS.contains("function containerSourceKey(")
+                && AGENT_JS.contains("source_binding:selected")
+                && AGENT_JS.contains("stat.source_unverified++")
+                && AGENT_JS.contains("source_key_present"),
+            "source hook/ContainerID/fail-closed markers".to_owned(),
+        );
+
         // 24) 桥接描述文件解析（捕获链第 ② 段）。解析错一处，现象是
         //     "主程序在跑、助手也在跑，但三键就是不动"——日志上只有 APP-BRIDGE unavailable，
         //     而那是一条折叠日志，本身不会告诉你是哪一项不匹配。逐项钉住。
@@ -11213,7 +11515,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     /// 注意：**不要**因此自动 disarm 旧实例——产品路径下"宿主里是上一代脚本"是常态
     /// （升级应用后宿主往往还活着），旧脚本照样能正确清三键，自动解除反而会把
     /// 升级后的捕获打断成"必须重启才恢复"。
-    const AGENT_BUILD: &str = "2026-11-27.source-whitelist";
+    const AGENT_BUILD: &str = "2026-12-02.source-binding";
     /// 锁定文件在编译期内联。三重作用：
     /// 1) **缺失即编译失败**：锁定文件被删/路径写错，构建直接报错，不会产出"看起来正常、
     ///    实际没登记完整性"的二进制（本常量写错路径时已实测触发编译错误）；
@@ -11821,7 +12123,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 other_keyboard: Some(false),
             };
             assert_eq!(shared_mouse.host_label(), "shared");
-            assert_eq!(shared_mouse.policy_label(), "full");
+            assert_eq!(shared_mouse.policy_label(), "source_binding");
             assert_eq!(shared_mouse.verdict(), "shared_host_without_keyboard");
 
             let shared_keyboard = HostSharingInfo {
@@ -11829,7 +12131,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 rc003_members: 1,
                 other_keyboard: Some(true),
             };
-            assert_eq!(shared_keyboard.policy_label(), "restrict_high_freq");
+            assert_eq!(shared_keyboard.policy_label(), "source_binding");
             assert_eq!(shared_keyboard.verdict(), "shared_host_with_keyboard");
 
             let shared_unknown = HostSharingInfo {
@@ -11837,7 +12139,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 rc003_members: 1,
                 other_keyboard: None,
             };
-            assert_eq!(shared_unknown.policy_label(), "restrict_high_freq");
+            assert_eq!(shared_unknown.policy_label(), "source_binding");
             assert_eq!(shared_unknown.verdict(), "shared_host_unknown_keyboard");
 
             let unknown = HostSharingInfo {
@@ -11857,13 +12159,107 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 rc003_members: 1,
                 other_keyboard: Some(true),
             };
-            let line = bridge_hello_line(2, "token", 4242, &sharing);
+            let line = bridge_hello_line(2, "token", 4242, &sharing, None);
             assert!(line.starts_with("HELLO 2 token 4242 "), "{line}");
             assert!(line.contains("host=shared"), "{line}");
             assert!(line.contains("members=3"), "{line}");
             assert!(line.contains("rc003_members=1"), "{line}");
             assert!(line.contains("other_keyboard=1"), "{line}");
             assert!(!line.contains("BTHLEDevice"), "{line}");
+        }
+
+        #[test]
+        fn hello_line_carries_source_key_only_when_valid() {
+            let sharing = HostSharingInfo {
+                members: 3,
+                rc003_members: 1,
+                other_keyboard: Some(true),
+            };
+            let key = "a".repeat(64);
+            let line = bridge_hello_line(2, "token", 4242, &sharing, Some(&key));
+            assert!(line.contains(&format!("source={key}")), "{line}");
+            let line = bridge_hello_line(2, "token", 4242, &sharing, Some("short"));
+            assert!(!line.contains("source="), "{line}");
+        }
+
+        #[test]
+        fn source_unready_withholds_all_targets() {
+            let targets = BridgeCaptureTargets {
+                generation: 7,
+                usages: vec![0x0028, 0x004F, 0x0035, 0x00F1],
+            };
+            let restricted = effective_agent_targets(false, false, false, &targets);
+            assert_eq!(restricted.generation, 7);
+            assert!(
+                restricted.usages.is_empty(),
+                "来源绑定未就绪时不能保留任何目标（TV/Home/` 也会撞物理键盘）"
+            );
+            // 新 agent 有来源摘要：完整目标集；没有来源摘要则不下发任何目标。
+            assert_eq!(
+                effective_agent_targets(true, true, false, &targets),
+                targets
+            );
+            let no_source = effective_agent_targets(true, false, false, &targets);
+            assert!(no_source.usages.is_empty());
+            // 独占宿主按 usage 清空安全，旧/新 agent 都可以拿完整高频键。
+            assert_eq!(
+                effective_agent_targets(false, false, true, &targets),
+                targets
+            );
+            assert_eq!(
+                effective_agent_targets(true, false, true, &targets),
+                targets
+            );
+            // 同一个就绪条件也门控语音合成：共享宿主无来源时物理 F5 不能被
+            // 0x00E6 替换；独占宿主即使没有摘要仍可安全合成。
+            assert!(!agent_source_ready(false, false, false));
+            assert!(!agent_source_ready(true, false, false));
+            assert!(agent_source_ready(true, true, false));
+            assert!(agent_source_ready(false, false, true));
+        }
+
+        #[test]
+        fn targets_source_fields_only_for_valid_key() {
+            let key = "a".repeat(64);
+            let fields = source_binding_fields_from(Some(&key), false);
+            assert!(
+                fields.contains(&format!("\"source_key\":\"{key}\"")),
+                "{fields}"
+            );
+            assert!(fields.contains("\"source_binding_revision\":1"), "{fields}");
+            assert!(fields.contains("\"source_exclusive\":false"), "{fields}");
+            assert!(source_binding_fields_from(Some("bad"), true).is_empty());
+            assert!(source_binding_fields_from(None, true).is_empty());
+        }
+
+        #[test]
+        fn live_rc003_instance_exposes_container_id_when_present() {
+            // 真机有 RC003 时必须读得出；没有设备/宿主时跳过（不能把“没连设备”误报成失败）。
+            let Ok(scan) = enum_hosts() else { return };
+            let Some(entry) = scan.entries.iter().find(|entry| entry.is_rc003) else {
+                return;
+            };
+            let key = rc003_container_key(entry.pid);
+            assert!(
+                key.as_deref().is_some_and(
+                    |key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+                ),
+                "RC003 实例存在，但 ContainerID 读取/摘要失败"
+            );
+        }
+
+        #[test]
+        fn container_key_hash_canonicalizes_guid_and_rejects_invalid() {
+            let a = container_key_hash("{11223344-5566-7788-99AA-BBCCDDEEFF00}");
+            let b = container_key_hash("112233445566778899aabbccddeeff00");
+            assert_eq!(a, b);
+            assert_eq!(
+                a.as_deref(),
+                Some("b222e7119bf2ecefacadef92a3b5ae589d30972da02c265c1eb6b5c94fd19cc8")
+            );
+            assert!(container_key_hash("").is_none());
+            assert!(container_key_hash("{00000000-0000-0000-0000-000000000000}").is_none());
+            assert!(container_key_hash("not-a-guid").is_none());
         }
     }
 

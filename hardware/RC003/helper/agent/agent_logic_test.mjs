@@ -70,16 +70,22 @@ function fakePtr(initial) {
       const v = new Uint8Array(ab);
       for (let i = 0; i < v.length && i < buf.length; i++) buf[i] = v[i];
     },
+    equals(other) { return other === this; },
   };
 }
 
-const num = (n) => ({ toUInt32: () => n, isNull: () => false });
+const num = (n) => ({
+  toUInt32: () => n,
+  isNull: () => false,
+  equals(other) { return other === this; },
+});
 
 /** 假句柄：agent 只用 toString() 作为来源键；没有 NativeFunction 时不查询对象名。 */
 const fakeHandle = (name) => ({
   toString: () => name,
   isNull: () => false,
   toUInt32: () => 0,
+  equals(other) { return other !== null && other !== undefined && other.toString() === name; },
 });
 
 /** NtDeviceIoControlFile 的 10 个参数（0 与 5..9 被 agent 用到）。 */
@@ -92,6 +98,7 @@ function fakeArgs(outPtr, source = 'h0', iosb = num(0), inBuf = null, outLen = 9
     isNull: () => false,
     readByteArray: () => toArrayBuffer(Uint8Array.from(
       inBuf || [0, 0, 0, 0, 0x02, 0x01, 0, 0])),
+    equals(other) { return other === this; },
   };
   a[7] = num(8);                                            // InputBufferLength
   a[8] = outPtr;                                            // OutputBuffer
@@ -131,6 +138,8 @@ const sandbox = {
     id: 4242,
     arch: 'x64',
     pointerSize: 8,
+    getCurrentThreadId: () => 1,
+    findModuleByName: () => null,
     getModuleByName: () => ({ getExportByName: (name) => exports[name] || { isNull: () => false } }),
   },
   Interceptor: {
@@ -908,6 +917,99 @@ if (typeof ctx.sourceKeyOf === 'function') {
   ctx.pressed = {};
   closeHandle('whitelist-kbd');
   check('白名单：来源关闭后清除标签', ctx.remoteSource === null);
+}
+
+/* ------------- 19. 来源绑定（2026-12-02：共享宿主按设备过滤） ------------- */
+{
+  ctx.handleCommand('{"type":"renew"}');
+  const key = 'a'.repeat(64);
+  ctx.handleCommand(JSON.stringify({
+    type: 'targets', generation: 150,
+    report: [0x0028], clear: [0x0028],
+    source_key: key, source_binding_revision: 1, source_exclusive: false,
+  }));
+  check('来源绑定：合法 source_key 被接受',
+    ctx.selectedSourceKey === key, `selected=${ctx.selectedSourceKey}`);
+  check('来源绑定：设备来源对外状态为 verified',
+    ctx.sourceBindingStatus('device') === 'verified',
+    `status=${ctx.sourceBindingStatus('device')}`);
+  check('来源绑定：独占回退状态保持 exclusive',
+    ctx.sourceBindingStatus('exclusive') === 'exclusive',
+    `status=${ctx.sourceBindingStatus('exclusive')}`);
+
+  ctx.activeSource = null;
+  ctx.pressed = {};
+  const beforeUnverified = ctx.stat.source_unverified || 0;
+  const unverified = pressOn('any-device', 0x0028);
+  check('来源绑定：无来源证据时不清键（fail-closed）',
+    unverified.ptr.buf[3] === 0x28 && unverified.ptr.buf[4] === 0,
+    `buf3=0x${unverified.ptr.buf[3].toString(16)}`);
+  check('来源绑定：无来源证据时不产生边沿', unverified.self.hit !== true);
+  check('来源绑定：unverified 计数 +1',
+    (ctx.stat.source_unverified || 0) === beforeUnverified + 1,
+    `unverified=${ctx.stat.source_unverified}`);
+
+  ctx.handleCommand(JSON.stringify({
+    type: 'targets', generation: 151, report: [0x0028], clear: [0x0028],
+  }));
+  check('来源绑定：无 source_key 回落 legacy', ctx.selectedSourceKey === null);
+  const legacy = pressOn('legacy-device', 0x0028);
+  check('来源绑定：legacy 路径照常清键', legacy.ptr.buf[3] === 0);
+
+  const rejected = ctx.stat.targets_rejected || 0;
+  ctx.handleCommand(JSON.stringify({
+    type: 'targets', generation: 152, report: [0x0028], clear: [0x0028],
+    source_key: 'bad', source_binding_revision: 1,
+  }));
+  check('来源绑定：非法 source_key 被拒',
+    (ctx.stat.targets_rejected || 0) === rejected + 1);
+}
+
+/* ------------- 20. 共享宿主模拟：同一宿主两种来源，只处理选中遥控器 ------------- */
+{
+  const selected = 'b'.repeat(64);
+  ctx.handleCommand(JSON.stringify({
+    type: 'targets', generation: 160,
+    report: [0x0028], clear: [0x0028],
+    source_key: selected, source_binding_revision: 1, source_exclusive: false,
+  }));
+  ctx.activeSource = null;
+  ctx.pressed = {};
+  ctx.sourceFrames.clear();
+
+  function pressWithFrame(source, key, ...usages) {
+    const ptr = fakePtr(report(...usages));
+    const args = fakeArgs(ptr, source);
+    // 模拟外层 DeviceIoControl 捕获到的、属于该来源的同一份缓冲区。
+    const frame = {
+      handle: args[0], metadata: args[6], buffer: args[8],
+      inputLength: 8, outputLength: 9, key,
+    };
+    ctx.sourceFrames.set(1, [frame]);
+    const self = {};
+    handlers.onEnter.call(self, args);
+    return { ptr, self };
+  }
+
+  const remote = pressWithFrame('remote-a', selected, 0x0028);
+  check('共享宿主模拟：选中来源命中后照常清键',
+    remote.self.hit === true && remote.ptr.buf[3] === 0,
+    `hit=${remote.self.hit} buf3=0x${remote.ptr.buf[3].toString(16)}`);
+  check('共享宿主模拟：选中来源状态为 verified',
+    ctx.sourceMode === 'verified', `source=${ctx.sourceMode}`);
+
+  const keyboard = pressWithFrame('keyboard-b', 'c'.repeat(64), 0x0028);
+  check('共享宿主模拟：同 usage 的物理键盘来源不碰缓冲区',
+    keyboard.self.hit !== true && keyboard.ptr.buf[3] === 0x28,
+    `hit=${keyboard.self.hit} buf3=0x${keyboard.ptr.buf[3].toString(16)}`);
+  check('共享宿主模拟：异源报告计入 mismatch',
+    (ctx.stat.source_mismatch || 0) >= 1,
+    `mismatch=${ctx.stat.source_mismatch}`);
+
+  const unresolved = pressWithFrame('unknown-handle', null, 0x0028);
+  check('共享宿主模拟：来源解析失败 fail-closed，不清键、不报边沿',
+    unresolved.self.hit !== true && unresolved.ptr.buf[3] === 0x28,
+    `hit=${unresolved.self.hit} buf3=0x${unresolved.ptr.buf[3].toString(16)}`);
 }
 
 const failed = results.filter((r) => !r.ok);

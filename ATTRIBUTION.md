@@ -367,6 +367,18 @@
   3 × uint16 usage）中偏移 3 起的 6 字节 usage 槽**在 `onEnter` 清空**，再把原文交回应用侧做
   手势与映射。清空必须在 `onEnter`——内核在调用返回前已复制源缓冲区，`onLeave` 清空太晚。
   **不使用 Raw Input**，因此与"Raw Input HID 通道零报文"并不矛盾。
+- **2026-12-02 来源绑定移植**：`hardware/RC003/helper/agent/rc003_agent.js` 的
+  `DeviceIoControl` IAT 解析、UMDF 设备对象解析、ContainerID 摘要，以及
+  `hardware/RC003/helper/src/main.rs` 的 ContainerID 读取/摘要，按参考实现
+  `frida_hid_tap_runtime.py`（`resolveCopyDevice` / `deviceStackLoad` /
+  `deviceStackInterface` / `deviceRegistryKey` / `containerSourceKey` /
+  `instanceSourceKey` / `deviceIoControlImportSlot`）与 `remote_selection.py`
+  （`container_key`）的机制移植；固定提交同上 `1e6b1d2`，GPL-3.0-only。域分隔前缀
+  改为 `SayAll physical remote v1\0`，并增加本仓库的 fail-closed 策略
+  （解析失败时不清键、不上报，不回退 PR #419）。
+  Gadget 配置的 `interaction.on_change = "reload"` 同样取自该参考实现：升级时新助手重写
+  `rc003_agent.js`，已加载的 Gadget 在宿主内热卸载旧 script、加载新 script，不需要重启
+  WUDFHost；旧版没有 reload 配置的 Gadget 仍由 RC003 设备节点恢复兜底。
 - **依赖与代价**：无需内核驱动、无需 `TESTSIGNING`、不改 Secure Boot 与驱动签名策略、无需重启；
   代价为**提权组件**（参考实现为固定计划任务承载的 `RemoteMicRC003HidHelper.exe`，
   不接受调用方传入的 PID/路径/配置）+ **Frida Gadget 17.15.3**

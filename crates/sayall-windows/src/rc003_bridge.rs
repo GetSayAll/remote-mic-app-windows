@@ -56,9 +56,10 @@
 //! （2026-10-13 现场反馈）。语音键不进入 report 目标集；产品路径只把它作为
 //! clear-only 目标（清掉 F5、不上报边沿），合成配置存在时仍优先槽内替换。
 //!
-//! 2026-11-25：助手在 `HELLO` 里报告宿主判决；共享宿主且其它成员里有键盘类 HID 时，
-//! 方向 / OK / Enter（[`HIGH_FREQUENCY_CAPTURE_USAGES`]）不进入报告层，回落到旧
-//! Raw Input + key_gate；独占宿主或确认无键盘时保持全键。判决缺失（旧助手）按旧行为。
+//! 2026-12-02：**撤回 PR #419 的高频键让出策略**。共享宿主不再把 OK / 方向 / Enter
+//! 从报告层拿掉；这些键始终进入目标集，由 agent 按 RC003 的 ContainerID 来源摘要
+//! 过滤：只清/上报选中遥控器的报告，物理键盘来源不碰。来源摘要缺失时不是退回
+//! 419，而是保持“来源绑定未就绪”的失败态（helper 在共享宿主不把高频键交给 agent）。
 //!
 //! ## 协议（ASCII 行，`\n` 结尾；助手 → 主程序）
 //!
@@ -383,6 +384,17 @@ pub struct HostSharingInfo {
     /// `Some(true)` = 其它成员里有键盘类 HID；`Some(false)` = 已确认没有；
     /// `None` = 查询失败/旧助手未报告。
     pub other_keyboard: Option<bool>,
+    /// 助手是否下发了 RC003 的 ContainerID 摘要（`HELLO ... source=<64hex>`）。
+    ///
+    /// 只存 bool，不存原始摘要：app 只需要决定是否允许报告层接管高频键；
+    /// 摘要本体由 helper 直接下发给宿主 agent，不经过 app 持久化或日志。
+    pub source_key_present: bool,
+}
+
+/// 来源摘要格式校验：64 位十六进制。与 helper/agent 两侧的
+/// `source_binding_revision` 配套；格式不符按"没有来源绑定"处理，绝不猜测。
+fn valid_source_key(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// 当前遥控器型号（供日志关联；只存枚举，不含设备身份）。
@@ -519,6 +531,7 @@ pub fn parse_bridge_line(line: &str) -> Result<Option<BridgeLine>, String> {
             let mut members = 0usize;
             let mut rc003_members = 0usize;
             let mut other_keyboard = None;
+            let mut source_key_present = false;
             for field in parts {
                 if let Some(value) = field.strip_prefix("host=") {
                     host_shared = match value {
@@ -536,6 +549,8 @@ pub fn parse_bridge_line(line: &str) -> Result<Option<BridgeLine>, String> {
                         "0" => Some(false),
                         _ => None,
                     };
+                } else if let Some(value) = field.strip_prefix("source=") {
+                    source_key_present = valid_source_key(value);
                 }
             }
             let host = host_shared.map(|shared| HostSharingInfo {
@@ -543,6 +558,7 @@ pub fn parse_bridge_line(line: &str) -> Result<Option<BridgeLine>, String> {
                 members,
                 rc003_members,
                 other_keyboard,
+                source_key_present,
             });
             Ok(Some(BridgeLine::Hello {
                 version,
@@ -723,33 +739,11 @@ impl Default for CaptureTargets {
     }
 }
 
-/// 报告层在共享宿主里让出的高频键（方向 / OK / Enter）。
-///
-/// 这些 usage 与物理键盘完全重合；共享宿主里检测到键盘类 HID 时，继续由报告层
-/// 接管会把键盘同名键当成遥控器。让出后回落到旧 Raw Input + key_gate 路径，
-/// 代价是该键的首按依赖 60ms 武装窗口（2026-11-25 产品决策）。
-const HIGH_FREQUENCY_CAPTURE_USAGES: [u16; 5] = [0x0028, 0x004F, 0x0050, 0x0051, 0x0052];
-
-/// 共享宿主 + 其它成员里有键盘（或无法排除）时收紧；独占/确认无键盘时保持全键。
-fn should_restrict_high_frequency(host: Option<HostSharingInfo>) -> bool {
-    match host {
-        Some(info) if info.shared => info.other_keyboard != Some(false),
-        _ => false,
-    }
-}
-
-fn capture_usages(enabled: bool, mapped_mask: u64, restrict_high_frequency: bool) -> BTreeSet<u16> {
+fn capture_usages(enabled: bool, mapped_mask: u64) -> BTreeSet<u16> {
     if !enabled {
         return BTreeSet::new();
     }
-    let mut capture_mask = mapped_mask | always_captured_mask();
-    if restrict_high_frequency {
-        for (button, usage) in ENHANCED_CAPTURE_BUTTON_USAGES {
-            if HIGH_FREQUENCY_CAPTURE_USAGES.contains(&usage) {
-                capture_mask &= !(1u64 << button.ordinal());
-            }
-        }
-    }
+    let capture_mask = mapped_mask | always_captured_mask();
     ENHANCED_CAPTURE_BUTTON_USAGES
         .iter()
         .filter_map(|(button, usage)| {
@@ -771,6 +765,15 @@ fn other_keyboard_label(host: Option<HostSharingInfo>) -> &'static str {
         Some(true) => "1",
         Some(false) => "0",
         None => "unknown",
+    }
+}
+
+/// 只回答“主程序 HELLO 时 helper 是否报告了来源摘要”，**不是** ContainerID
+/// 已验证；验证结果看 helper 的 `source_binding=verified|unverified|mismatch`。
+fn source_key_present_label(host: Option<HostSharingInfo>) -> &'static str {
+    match host {
+        Some(info) if info.source_key_present => "1",
+        _ => "0",
     }
 }
 
@@ -798,8 +801,7 @@ fn recompute_capture_targets(
         let targets = lock(targets);
         (targets.enabled, targets.mapped_mask, targets.host_sharing)
     };
-    let restrict = should_restrict_high_frequency(host_sharing);
-    let usages = capture_usages(enabled, mapped_mask, restrict);
+    let usages = capture_usages(enabled, mapped_mask);
     let generation = {
         let mut targets = lock(targets);
         if targets.usages == usages {
@@ -825,13 +827,13 @@ fn recompute_capture_targets(
     note(format!(
         "enhanced_capture event=targets_changed generation={generation} enabled={enabled} \
          usages={} host={} members={} rc003_members={} other_keyboard={} \
-         restrict_high_freq={} model={} reason={reason}",
+         source_key_present={} model={} reason={reason}",
         format_usage_payload(&usages),
         host_policy_label(host_sharing),
         host_sharing.map(|info| info.members).unwrap_or(0),
         host_sharing.map(|info| info.rc003_members).unwrap_or(0),
         other_keyboard_label(host_sharing),
-        restrict,
+        source_key_present_label(host_sharing),
         remote_model_label(),
     ));
 }
@@ -1185,10 +1187,9 @@ impl Rc003Bridge {
     /// （未配置者保持原生路径 = 最小接管）。关闭功能或删除映射会立即撤销相应
     /// 所有权并恢复既有 Raw Input/键盘门控路径。
     ///
-    /// 2026-11-25：共享宿主且助手报告存在键盘类成员时，方向 / OK / Enter
-    /// （[`HIGH_FREQUENCY_CAPTURE_USAGES`]）不再进入报告层，回落到旧键盘门控。
-    /// 宿主判决由助手在 `HELLO` 里携带；判决变化时用同一组 enabled/mapped_mask
-    /// 重算，因此这里只保存策略输入，不直接写死 usages。
+    /// 2026-12-02：PR #419 已撤回。共享宿主有键盘时也不再让出方向 / OK / Enter；
+    /// 报告层始终按映射接管这些键，物理键盘安全由 agent 的 ContainerID 来源
+    /// 过滤保证。宿主判决只用于日志/诊断，不再参与目标集计算。
     pub fn set_capture_targets(&self, enabled: bool, mapped_mask: u64) {
         {
             let mut targets = lock(&self.targets);
@@ -1680,13 +1681,12 @@ fn handle_connection(
                             }
                             note(format!(
                                 "enhanced_capture event=host_policy host={} members={} \
-                                 rc003_members={} other_keyboard={} restrict_high_freq={} \
-                                 model={}",
+                                 rc003_members={} other_keyboard={} source_key_present={} model={}",
                                 host_policy_label(host),
                                 host.map(|info| info.members).unwrap_or(0),
                                 host.map(|info| info.rc003_members).unwrap_or(0),
                                 other_keyboard_label(host),
-                                should_restrict_high_frequency(host),
+                                source_key_present_label(host),
                                 remote_model_label(),
                             ));
                             recompute_capture_targets(shared, targets, sender, "hello");
@@ -2363,6 +2363,27 @@ mod tests {
                     members: 3,
                     rc003_members: 1,
                     other_keyboard: Some(true),
+                    source_key_present: false,
+                }),
+            })
+        );
+        let source = "a".repeat(64);
+        assert_eq!(
+            parse_bridge_line(&format!(
+                "HELLO 1 abc123 4242 host=shared members=3 rc003_members=1 \
+                 other_keyboard=1 source={source}"
+            ))
+            .unwrap(),
+            Some(BridgeLine::Hello {
+                version: 1,
+                token: "abc123".to_string(),
+                helper_pid: 4242,
+                host: Some(HostSharingInfo {
+                    shared: true,
+                    members: 3,
+                    rc003_members: 1,
+                    other_keyboard: Some(true),
+                    source_key_present: true,
                 }),
             })
         );
@@ -2373,7 +2394,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_host_with_keyboard_excludes_high_frequency_keys() {
+    fn shared_host_with_keyboard_keeps_high_frequency_keys() {
         let mapped = [
             RemoteButton::Ok,
             RemoteButton::Up,
@@ -2388,63 +2409,31 @@ mod tests {
         .iter()
         .fold(0u64, |mask, button| mask | (1u64 << button.ordinal()));
 
-        let full = capture_usages(true, mapped, false);
-        assert!(full.contains(&0x0028));
-        assert!(full.contains(&0x004F));
-        assert!(full.contains(&0x0050));
-        assert!(full.contains(&0x0051));
-        assert!(full.contains(&0x0052));
-        assert!(full.contains(&0x0035));
-
-        let restricted = capture_usages(true, mapped, true);
-        assert!(!restricted.contains(&0x0028), "OK/Enter 必须让出报告层");
-        assert!(!restricted.contains(&0x004F), "右方向必须让出报告层");
-        assert!(!restricted.contains(&0x0050), "左方向必须让出报告层");
-        assert!(!restricted.contains(&0x0051), "下方向必须让出报告层");
-        assert!(!restricted.contains(&0x0052), "上方向必须让出报告层");
-        // 返回 / 音量± 恒接管；低频键（TV/`）保持原策略。
-        assert!(restricted.contains(&0x00F1));
-        assert!(restricted.contains(&0x0080));
-        assert!(restricted.contains(&0x0081));
-        assert!(restricted.contains(&0x0035));
+        // PR #419 已撤回：共享宿主有键盘时也不再让出高频键；
+        // 物理键盘安全改由 agent 的 ContainerID 来源过滤保证。
+        let usages = capture_usages(true, mapped);
+        for usage in [0x0028, 0x004F, 0x0050, 0x0051, 0x0052, 0x0035] {
+            assert!(usages.contains(&usage), "usage 0x{usage:04x} 应留在报告层");
+        }
     }
 
     #[test]
-    fn host_policy_only_restricts_shared_hosts_with_keyboard_or_unknown() {
-        let exclusive = HostSharingInfo {
-            shared: false,
-            members: 1,
-            rc003_members: 1,
-            other_keyboard: None,
-        };
-        assert!(!should_restrict_high_frequency(Some(exclusive)));
-
-        let shared_mouse = HostSharingInfo {
-            shared: true,
-            members: 3,
-            rc003_members: 1,
-            other_keyboard: Some(false),
-        };
-        assert!(!should_restrict_high_frequency(Some(shared_mouse)));
-
-        let shared_keyboard = HostSharingInfo {
+    fn source_binding_does_not_change_capture_target_set() {
+        let mapped = [RemoteButton::Ok, RemoteButton::Up, RemoteButton::Down]
+            .iter()
+            .fold(0u64, |mask, button| mask | (1u64 << button.ordinal()));
+        let usages = capture_usages(true, mapped);
+        assert!(usages.contains(&0x0028), "OK/Enter 应留在报告层");
+        assert!(usages.contains(&0x0052), "上方向应留在报告层");
+        assert!(usages.contains(&0x0051), "下方向应留在报告层");
+        // HostSharingInfo 只用于日志/诊断；目标集不能再因宿主判决变化。
+        let _host = HostSharingInfo {
             shared: true,
             members: 3,
             rc003_members: 1,
             other_keyboard: Some(true),
+            source_key_present: true,
         };
-        assert!(should_restrict_high_frequency(Some(shared_keyboard)));
-
-        let shared_unknown = HostSharingInfo {
-            shared: true,
-            members: 3,
-            rc003_members: 1,
-            other_keyboard: None,
-        };
-        assert!(should_restrict_high_frequency(Some(shared_unknown)));
-
-        // 旧助手没有 verdict：保持旧行为，不收紧。
-        assert!(!should_restrict_high_frequency(None));
     }
 
     #[test]
@@ -2550,11 +2539,10 @@ mod tests {
         assert!(parse_bridge_line("F zz").is_err());
     }
 
-    /// 共享宿主 + 键盘判决必须改变 HELLO 之后的初始 `OK` 目标集：换 HELLO 之前
-    /// 先按全键下发，收到判决后重算并让出方向 / OK；App 的 `enhanced_owned` 与
-    /// helper 实际接管集合因此仍一致。
+    /// 共享宿主 + 键盘 + ContainerID 来源摘要：OK / 方向仍必须进入初始 `OK`
+    /// 目标集。PR #419 的让出策略已撤回；物理键盘安全由 agent 的来源过滤负责。
     #[test]
-    fn shared_host_keyboard_verdict_restricts_ok_targets() {
+    fn shared_host_keyboard_with_source_keeps_ok_targets() {
         let _gate = crate::key_gate::lock_gate_tests();
         let dir =
             std::env::temp_dir().join(format!("sayall-bridge-host-policy-{}", std::process::id()));
@@ -2574,7 +2562,8 @@ mod tests {
             .ok();
         let hello = format!(
             "HELLO {BRIDGE_PROTOCOL_VERSION} {token} 777 host=shared members=3 \
-             rc003_members=1 other_keyboard=1\n"
+             rc003_members=1 other_keyboard=1 source={}\n",
+            "a".repeat(64)
         );
         stream.write_all(hello.as_bytes()).unwrap();
         stream.flush().unwrap();
@@ -2587,12 +2576,12 @@ mod tests {
         let _ = parts.next();
         let usages = parse_usage_payload(parts.next().unwrap_or("-")).expect("usage 列表");
         assert!(
-            !usages.contains(&0x0028),
-            "共享宿主 + 键盘时 OK/Enter 不得进入报告层：{usages:?}"
+            usages.contains(&0x0028),
+            "共享宿主 + 键盘 + 来源摘要时 OK/Enter 必须留在报告层：{usages:?}"
         );
         assert!(
-            !usages.contains(&0x004F),
-            "共享宿主 + 键盘时方向键不得进入报告层：{usages:?}"
+            usages.contains(&0x0052),
+            "共享宿主 + 键盘 + 来源摘要时方向键必须留在报告层：{usages:?}"
         );
         assert!(
             usages.contains(&0x00F1),
@@ -2601,8 +2590,8 @@ mod tests {
 
         let snapshot = bridge.snapshot();
         assert!(snapshot.target_usages.contains(&0x00F1));
-        assert!(!snapshot.target_usages.contains(&0x0028));
-        assert!(!snapshot.target_usages.contains(&0x004F));
+        assert!(snapshot.target_usages.contains(&0x0028));
+        assert!(snapshot.target_usages.contains(&0x0052));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
