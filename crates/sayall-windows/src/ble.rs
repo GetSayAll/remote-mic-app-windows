@@ -3691,7 +3691,6 @@ fn handle_control(
                 );
                 return;
             }
-            clear_voice_terminal_reason();
             let mut snapshot = lock(state);
             snapshot.phase = ConnectionPhase::Streaming;
             apply_input_connection_phase(ConnectionPhase::Streaming);

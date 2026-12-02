@@ -120,12 +120,16 @@ RC003 提权助手的日志**与主程序写进同一个文件**，报障收集�
   的**语义白名单**（component/action/phase/result/reason 组合）。Windows 独有的
   `permission/key_capture`、`remote/system_suspended`、`audio/unavailable`、`vb_cable`
   / `vokie` token 与 `no_transcript` / `session_stopped` 引导终态在代码中显式列出。
+- 发送前的最终过滤同样走语义白名单；私有传输层再次执行同一套组合检查，不能只
+  依赖公开宿主的 `DiagnosticEventStore`。
+- `PUBLIC_EVENT` 的附加字段顺序按 Mac `PublicDiagnosticEvent.canonicalLine` 固定排序，
+  不再按字母排序，便于 Mac 解析器/支持工具直接消费。
 - 通过语义过滤的 `PUBLIC_EVENT` 行同时写入本地诊断日志（私有构建是加密 `.rmlog`），
   与 Mac `AppLogger.record` 保持一致；上传成功后只从内存仓库移除，本地日志保留。
 - 用户复制设置页诊断摘要时写一条 `settings_diagnostics action=copy_summary
   phase=completed result=passed` 审计行，不写摘要正文。
-- 构建号由 `SAYALL_APP_BUILD` 提供；未显式设置时 `build.rs` 回退到公开提交短 SHA，
-  不再固定为 `unknown`。
+- 构建号由 `SAYALL_APP_BUILD` 提供；未显式设置时 `build.rs` 在有 git 信息的情况下
+  回退到公开提交短 SHA；没有 git 信息时仍为 `unknown`。
 
 ## 必需事件链
 

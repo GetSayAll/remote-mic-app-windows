@@ -5359,7 +5359,20 @@ struct FrontendDiagnosticEvent {
 }
 
 #[tauri::command]
-fn report_frontend_event(report: FrontendDiagnosticEvent, state: tauri::State<'_, AppState>) {
+fn report_frontend_event(
+    app: tauri::AppHandle,
+    report: FrontendDiagnosticEvent,
+    state: tauri::State<'_, AppState>,
+) {
+    // 先同步观测一次运行态：onboarding 语音事件要求音频设备类型，不能只等
+    // 前端下一次 1 秒轮询，否则首条事件可能被语义过滤器丢弃。
+    let app_version = app.package_info().version.to_string();
+    let platform = state.platform.snapshot();
+    state.diagnostic_upload.observe_runtime(
+        &app_version,
+        &platform,
+        CaptureHealth::current(&state.capture_health).as_str(),
+    );
     state.diagnostic_upload.record_frontend_voice_attempt(
         &report.event,
         &report.phase,

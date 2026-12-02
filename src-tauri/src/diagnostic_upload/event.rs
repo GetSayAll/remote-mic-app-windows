@@ -58,6 +58,37 @@ const ALLOWED_KEYS: &[&str] = &[
     "app_language",
 ];
 
+/// Mac `PublicDiagnosticEvent.canonicalLine` 的附加字段顺序。
+///
+/// Mac 的 `parse` 会要求 `canonicalLine == line`，所以这里不能按字母排序；
+/// 顺序必须与 Swift 端保持一致，否则同一行只能被 Windows 自己的过滤器接受。
+const EXTRA_FIELD_ORDER: &[&str] = &[
+    "error_domain",
+    "error_code",
+    "retryable",
+    "elapsed_ms",
+    "count",
+    "bytes",
+    "samples",
+    "received_samples",
+    "scheduled_samples",
+    "played_samples",
+    "interrupted_samples",
+    "pending_samples",
+    "failure_count",
+    "source",
+    "remote_model_family",
+    "audio_device_kind",
+    "voice_tool",
+    "build_channel",
+    "capability_signature",
+    "app_version",
+    "app_build",
+    "os_major",
+    "cpu_architecture",
+    "app_language",
+];
+
 /// 这些键即使出现在允许列表附近也必须拒绝（最终过滤器的第二道保险）。
 const FORBIDDEN_KEYS: &[&str] = &[
     "email",
@@ -129,8 +160,7 @@ fn canonical_event_with_operation_id(
         return None;
     }
 
-    let mut extras: Vec<(&str, &str)> = Vec::with_capacity(fields.len());
-    let mut seen = std::collections::BTreeSet::new();
+    let mut extras: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
     for (key, value) in fields {
         // 键名与固定字段不得冲突；重复键直接拒绝。
         if matches!(
@@ -144,13 +174,11 @@ fn canonical_event_with_operation_id(
                 | "reason"
         ) || !is_allowed_key(key)
             || !is_value(value)
-            || !seen.insert((*key).to_owned())
+            || extras.insert(key, value.as_str()).is_some()
         {
             return None;
         }
-        extras.push((key, value.as_str()));
     }
-    extras.sort_by(|left, right| left.0.cmp(right.0));
 
     let mut parts = vec![
         "PUBLIC_EVENT".to_owned(),
@@ -162,20 +190,17 @@ fn canonical_event_with_operation_id(
         format!("result={result}"),
         format!("reason={reason}"),
     ];
-    for (key, value) in extras {
+    for key in EXTRA_FIELD_ORDER {
+        let Some(value) = extras.remove(key) else {
+            continue;
+        };
         parts.push(format!("{key}={value}"));
+    }
+    if !extras.is_empty() {
+        return None;
     }
     let line = parts.join(" ");
     (line.len() <= MAX_LINE_BYTES).then_some(line)
-}
-
-/// 最终过滤：私有传输层收到的每一行都必须再次通过这里。
-///
-/// 只接受 `PUBLIC_EVENT`；`schema_version`、`operation_id`、`component`、
-/// `action`、`phase`、`result`、`reason` 必须存在，其余字段只能来自允许列表。
-pub fn approved_canonical_line(line: &str) -> Option<&str> {
-    parse_approved_line(line)?;
-    Some(line)
 }
 
 /// 语义过滤：在字段白名单之上再按 Mac `PublicDiagnosticEvent.isApprovedForUpload`
@@ -578,11 +603,14 @@ mod tests {
     }
 
     #[test]
-    fn canonical_event_is_sorted_and_passes_final_filter() {
+    fn canonical_event_uses_mac_field_order_and_passes_final_filter() {
         let line = valid_event();
         assert!(line.starts_with("PUBLIC_EVENT schema_version=1 operation_id=op_"));
         assert!(line.contains(" samples=320 source=bluetooth"));
-        assert_eq!(approved_canonical_line(&line), Some(line.as_str()));
+        assert!(line.contains(
+            "samples=320 source=bluetooth remote_model_family=xiaomi audio_device_kind=vb_cable voice_tool=doubao"
+        ));
+        assert!(parse_approved_line(&line).is_some());
     }
 
     #[test]
@@ -625,21 +653,18 @@ mod tests {
     #[test]
     fn final_filter_rejects_unknown_duplicate_and_noncanonical_lines() {
         let line = valid_event();
-        assert_eq!(approved_canonical_line(&format!("{line} email=none")), None);
-        assert_eq!(approved_canonical_line(&format!("{line} samples=1")), None);
+        assert_eq!(parse_approved_line(&format!("{line} email=none")), None);
+        assert_eq!(parse_approved_line(&format!("{line} samples=1")), None);
         assert_eq!(
-            approved_canonical_line(&line.replace("PUBLIC_EVENT", "PRIVATE_EVENT")),
+            parse_approved_line(&line.replace("PUBLIC_EVENT", "PRIVATE_EVENT")),
             None
         );
         assert_eq!(
-            approved_canonical_line(&line.replace("schema_version=1", "schema_version=2")),
+            parse_approved_line(&line.replace("schema_version=1", "schema_version=2")),
             None
         );
-        assert_eq!(approved_canonical_line(&format!("{line}\nsecond")), None);
-        assert_eq!(
-            approved_canonical_line("PUBLIC_EVENT schema_version=1"),
-            None
-        );
+        assert_eq!(parse_approved_line(&format!("{line}\nsecond")), None);
+        assert_eq!(parse_approved_line("PUBLIC_EVENT schema_version=1"), None);
     }
 
     #[test]
@@ -652,13 +677,14 @@ mod tests {
             "voice_stopped",
             &[
                 ("source", "iphone".to_owned()),
+                ("remote_model_family", "xiaomi".to_owned()),
                 ("audio_device_kind", "vb_cable".to_owned()),
                 ("voice_tool", "doubao".to_owned()),
                 ("samples", "320".to_owned()),
             ],
         )
         .expect("canonical line");
-        assert!(approved_canonical_line(&wrong_source).is_some());
+        assert!(parse_approved_line(&wrong_source).is_some());
         assert!(approved_event_line(&wrong_source).is_none());
 
         let wrong_metrics = canonical_event(

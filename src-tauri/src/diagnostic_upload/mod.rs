@@ -13,7 +13,7 @@ mod event;
 mod hook;
 mod runtime;
 
-pub use event::approved_canonical_line;
+pub use event::approved_event_line;
 pub use runtime::{
     DiagnosticUploadConfigurationState, DiagnosticUploadError, DiagnosticUploadRuntime,
     DiagnosticUploadState,
@@ -56,6 +56,7 @@ struct SnapshotObserver {
     last_decoded_samples: u64,
     last_connection_generation: u64,
     pending_voice: Option<PendingVoice>,
+    terminal_failure_recorded: bool,
     last_capture_health: Option<String>,
     last_audio_device_kind: Option<String>,
 }
@@ -187,9 +188,26 @@ impl DiagnosticUploadService {
 
         let voice = platform.connection.voice_state;
         let decoded = platform.connection.decoded_samples;
+        // 中止路径设置的原因可能在状态回到 Idle 之前就被新会话覆盖；每次看到
+        // Streaming 都先消费一次，避免新的 Streaming 把它清掉或算到新会话上。
+        if voice == VoiceSessionState::Streaming {
+            if let Some(reason) = sayall_windows::take_voice_terminal_reason() {
+                let samples = observer
+                    .pending_voice
+                    .map(|pending| decoded.saturating_sub(pending.baseline_samples))
+                    .unwrap_or(0);
+                self.record_voice_event(
+                    "failed",
+                    "failed",
+                    reason,
+                    Some((samples, None)),
+                    Some(&audio_kind),
+                );
+                observer.terminal_failure_recorded = true;
+            }
+        }
         if observer.last_voice != Some(voice) {
             if voice == VoiceSessionState::Streaming {
-                sayall_windows::clear_voice_terminal_reason();
                 observer.pending_voice = Some(PendingVoice {
                     started_at_ms: now_ms(),
                     baseline_samples: observer.last_decoded_samples,
@@ -201,6 +219,7 @@ impl DiagnosticUploadService {
                     None,
                     Some(&audio_kind),
                 );
+                observer.terminal_failure_recorded = false;
             } else if observer.last_voice != Some(VoiceSessionState::Idle)
                 && voice == VoiceSessionState::Idle
             {
@@ -210,7 +229,9 @@ impl DiagnosticUploadService {
                     .unwrap_or(observer.last_decoded_samples);
                 let samples = decoded.saturating_sub(baseline);
                 let elapsed = pending.map(|pending| now_ms().saturating_sub(pending.started_at_ms));
-                if let Some(reason) = sayall_windows::take_voice_terminal_reason() {
+                if observer.terminal_failure_recorded {
+                    observer.terminal_failure_recorded = false;
+                } else if let Some(reason) = sayall_windows::take_voice_terminal_reason() {
                     self.record_voice_event(
                         "failed",
                         "failed",
@@ -357,7 +378,7 @@ impl DiagnosticUploadService {
             .events
             .snapshot()
             .into_iter()
-            .filter(|line| approved_canonical_line(line).is_some())
+            .filter(|line| approved_event_line(line).is_some())
             .collect();
         if approved.is_empty() {
             sayall_windows::gatt_note(
@@ -680,7 +701,19 @@ mod tests {
     use sayall_windows::{AudioSnapshot, ConnectionSnapshot};
     use std::sync::Mutex;
 
-    static VOICE_REASON_LOCK: Mutex<()> = Mutex::new(());
+    static OBSERVE_LOCK: Mutex<()> = Mutex::new(());
+
+    fn observe(
+        service: &DiagnosticUploadService,
+        version: &str,
+        snapshot: &PlatformSnapshot,
+        capture_health: &str,
+    ) {
+        let _guard = OBSERVE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        service.observe_runtime(version, snapshot, capture_health);
+    }
 
     #[derive(Default)]
     struct FakeRuntime {
@@ -754,7 +787,7 @@ mod tests {
         let service = DiagnosticUploadService::with_runtime(metadata(), None);
         let mut snapshot = platform();
         snapshot.connection.phase = ConnectionPhase::Ready;
-        service.observe_runtime("1.9.12", &snapshot, "active");
+        observe(&service, "1.9.12", &snapshot, "active");
         assert!(service.events().is_empty());
         assert_eq!(
             service.send(),
@@ -775,14 +808,14 @@ mod tests {
             ..FakeRuntime::default()
         });
         let service = configured_service(Arc::clone(&fake));
-        service.observe_runtime("1.9.12+build.7", &platform(), "off");
+        observe(&service, "1.9.12+build.7", &platform(), "off");
 
         let mut next = platform();
         next.connection.phase = ConnectionPhase::Ready;
         next.connection.decoded_samples = 320;
         next.connection.voice_state = VoiceSessionState::Idle;
         next.audio.phase = AudioPhase::Ready;
-        service.observe_runtime("1.9.12+build.7", &next, "active");
+        observe(&service, "1.9.12+build.7", &next, "active");
 
         let events = service.events();
         assert!(events
@@ -811,15 +844,15 @@ mod tests {
         });
         let service = configured_service(Arc::clone(&fake));
         let mut snapshot = platform();
-        service.observe_runtime("1.9.12", &snapshot, "off");
+        observe(&service, "1.9.12", &snapshot, "off");
 
         snapshot.connection.voice_state = VoiceSessionState::Streaming;
-        service.observe_runtime("1.9.12", &snapshot, "off");
+        observe(&service, "1.9.12", &snapshot, "off");
         snapshot.connection.voice_state = VoiceSessionState::Draining;
         snapshot.connection.decoded_samples = 320;
-        service.observe_runtime("1.9.12", &snapshot, "off");
+        observe(&service, "1.9.12", &snapshot, "off");
         snapshot.connection.voice_state = VoiceSessionState::Idle;
-        service.observe_runtime("1.9.12", &snapshot, "off");
+        observe(&service, "1.9.12", &snapshot, "off");
 
         let events = service.events();
         assert!(events
@@ -835,7 +868,7 @@ mod tests {
 
     #[test]
     fn voice_abort_reason_is_uploaded_as_failed_terminal() {
-        let _guard = VOICE_REASON_LOCK
+        let _guard = OBSERVE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         sayall_windows::clear_voice_terminal_reason();
@@ -862,8 +895,51 @@ mod tests {
     }
 
     #[test]
+    fn voice_abort_reason_survives_next_streaming_observation() {
+        let _guard = OBSERVE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sayall_windows::clear_voice_terminal_reason();
+        let fake = Arc::new(FakeRuntime {
+            state: DiagnosticUploadConfigurationState::Configured,
+            ..FakeRuntime::default()
+        });
+        let service = configured_service(Arc::clone(&fake));
+        let mut snapshot = platform();
+        service.observe_runtime("1.9.12", &snapshot, "off");
+        snapshot.connection.voice_state = VoiceSessionState::Streaming;
+        service.observe_runtime("1.9.12", &snapshot, "off");
+        sayall_windows::note_voice_terminal_reason("audio_incomplete");
+        // 不先上报 Idle，直接再次上报 Streaming；模拟中止后立刻开始新会话。
+        service.observe_runtime("1.9.12", &snapshot, "off");
+        snapshot.connection.voice_state = VoiceSessionState::Idle;
+        snapshot.connection.decoded_samples = 320;
+        service.observe_runtime("1.9.12", &snapshot, "off");
+
+        let voice_events: Vec<_> = service
+            .events()
+            .into_iter()
+            .filter(|line| line.contains("component=voice"))
+            .collect();
+        assert_eq!(
+            voice_events
+                .iter()
+                .filter(|line| line.contains("result=failed"))
+                .count(),
+            1,
+            "the abort reason should be recorded once"
+        );
+        assert!(voice_events
+            .iter()
+            .any(|line| line.contains("reason=audio_incomplete")));
+        assert!(!voice_events
+            .iter()
+            .any(|line| line.contains("reason=voice_stopped")));
+    }
+
+    #[test]
     fn early_voice_abort_without_samples_is_uploaded() {
-        let _guard = VOICE_REASON_LOCK
+        let _guard = OBSERVE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         sayall_windows::clear_voice_terminal_reason();
@@ -896,7 +972,7 @@ mod tests {
             ..FakeRuntime::default()
         });
         let service = configured_service(Arc::clone(&fake));
-        service.observe_runtime("1.9.12", &platform(), "off");
+        observe(&service, "1.9.12", &platform(), "off");
         service.record_frontend_voice_attempt(
             "onboarding",
             "voice_attempt",
@@ -932,7 +1008,7 @@ mod tests {
             ..FakeRuntime::default()
         });
         let service = configured_service(Arc::clone(&fake));
-        service.observe_runtime("1.9.12", &platform(), "off");
+        observe(&service, "1.9.12", &platform(), "off");
         service.record_frontend_voice_attempt(
             "onboarding",
             "voice_attempt",
