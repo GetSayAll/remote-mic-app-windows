@@ -1990,7 +1990,7 @@ function holdRepeatBlockedReason(
   return null;
 }
 
-/** 方向键按住只支持左/右；目标动作必须是单个左或右方向键。 */
+/** 方向键按住支持左/右/音量±；目标动作必须是单个左或右方向键。 */
 function directionalHoldBlockedReason(
   actions: ButtonActions,
   slot: "single" | "long",

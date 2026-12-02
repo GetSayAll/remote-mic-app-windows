@@ -1303,7 +1303,7 @@ describe("buttons mapping page", () => {
     expect(off.actions.up!.holdRepeat).toBeUndefined();
   });
 
-  it("方向键按住选项只出现在左、右键", async () => {
+  it("方向键按住选项不出现在上键", async () => {
     const wrapper = await mountPage();
     const upCard = wrapper
       .findAll(".mapping-card")
