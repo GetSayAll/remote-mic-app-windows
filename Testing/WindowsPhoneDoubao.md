@@ -3,9 +3,16 @@
 适用于 Windows 11 x64、带移动端的私有本地测试包、配对的 SayAll iPhone 客户端。使用含本次附近连接改动的私有运行时构建桌面端。独立测试助手只接受当前桌面会话中已核对进程的右 Alt 请求。正式安装器不安装此组件。小程序保持原有提示。
 
 1. 在可信开发环境运行 `dotnet publish tools/phone-hid-broker -c Release --self-contained true -o artifacts/phone-hid-broker-win-x64`。由管理员将整个输出放入仅管理员可写的 Program Files 子目录，再启动助手。使用开发构建记录的 **SayAll 桌面主程序** SHA-256 作为唯一参数。不要使用助手自身的哈希。从已启动的助手控制台读取 PID。
-2. 正常退出旧的 SayAll。在**普通用户** PowerShell 中执行 `$env:SAYALL_TEST_PHONE_HID_PID='<助手 PID>'`，在同一窗口启动对应的 SayAll 主程序。将新启动的 **SayAll PID** 输入助手控制台。助手核对进程、桌面会话和可执行文件哈希。缺少 USB/IP 控制器时，只有输入 `INSTALL` 才会安装。看到 `broker=ready` 后进行下一步。
+2. 正常退出旧的 SayAll。在**管理员** PowerShell（与助手同一桌面会话）中执行 `$env:SAYALL_TEST_PHONE_HID_PID='<助手 PID>'`，并在同一窗口启动对应的 SayAll 主程序。将新启动的 **SayAll PID** 输入助手控制台。助手核对进程、桌面会话和可执行文件哈希。缺少 USB/IP 控制器时，只有输入 `INSTALL` 才会安装。看到 `broker=ready` 后进行下一步。
+   - 为什么 SayAll 也要管理员：Windows 对提权进程创建的命名管道强制 HIGH 完整性标签（NO_WRITE_UP），标准用户客户端连接固定被拒；创建时带 SACL、创建后 SetSecurityInfo 改标签均无法覆盖（2026-12-03 本机实证）。标准用户运行边界见文末「已知边界」。
 3. 在 Windows 豆包设置中开启全局语音持续模式，长按键设为右 Alt，麦克风选 CABLE Output。SayAll 中选择豆包、右 Alt，批准 iPhone 的本地连接。在记事本聚焦空白输入框。不需要实体遥控器或旧增强助手。
 4. 分别记录闲置首按、连续两轮、快速按放。观察按下时出现语音条，松手后语音条结束、首尾词完整、文本出现在 Windows 当前光标处。再试按住断网、退出手机 App、退出助手或锁屏。检查右 Alt 已释放；断网后重连可开始下一轮。锁屏、睡眠、SayAll 退出均会结束测试助手，重新进行第 1–2 步再测。电脑端提交按键的日志不能代替文本上屏。
 5. 基础对照：不设进程环境变量启动、选左 Alt、助手退出或接受驱动安装失败时，手机不会收到成功开始。Web 通道仍返回原有不支持错误。切回微信或 Typeless 各完成一轮。关闭测试时先松手并退出助手，重新正常启动 SayAll。共享驱动保留。
 
 每轮管道独占一次按住。音频启动失败、管道断开、客户端退出、租约超时均须松键；正常停止先排空尾音。计时器只用于通信失效后的释放。验收仅记录包修订、系统版本、来源、成功次数与失败环节，不保留语音或听写内容。Windows CI 的管道测试使用模拟按键接收器，驱动、输入法和 iPhone 的实际结果需现场记录。
+
+## 已知边界（2026-12-03 本机真机实证）
+
+- 追加管道实例携带 `WRITE_OWNER`（`TakeOwnership`）创建会被内核固定拒绝（ACCESS_DENIED），原「创建后单独设完整性标签」方案在真机上建不出第二实例、助手直接退出；已改为 DACL-only 双实例创建并验证。
+- 提权进程创建的命名管道默认带 HIGH 强制标签，标准用户（中等完整性）客户端无法连接；这是本测试要求助手与 SayAll 同为管理员的原因。**标准用户边界 deferred**：后续需把管道持有下沉到中等权限进程，或调整 USB/IP 驱动设备对象 ACL 允许标准用户创建控制器。
+- 2026-12-03 真机已通过：iPhone 附近连接 → 连续 4 轮按住/松开，`chord_press submitted trigger=virtual_hid` 与助手 `right_alt=down/up` 成对提交，音频 `audio_stream started endpoint_kind=virtual_cable`，豆包语音条出现、文字上屏（操作人确认）。快速按放、断连/锁屏恢复、Web 通道对照与微信/Typeless 对照待续。

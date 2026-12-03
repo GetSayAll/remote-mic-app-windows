@@ -13,10 +13,6 @@ internal static class BrokerPipe
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
 
-    [DllImport("advapi32.dll")]
-    static extern uint SetSecurityInfo(SafePipeHandle handle, int objectType, uint securityInfo,
-        IntPtr owner, IntPtr group, IntPtr dacl, byte[] labelAcl);
-
     public static bool IsPeer(NamedPipeServerStream pipe, int expectedPid) =>
         GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid) && pid == expectedPid;
 
@@ -35,32 +31,22 @@ internal static class BrokerPipe
 
     public static NamedPipeServerStream Listen(SecurityIdentifier clientUser, bool first)
     {
-        // Deny network logons and grant the approved desktop user data access without pipe-instance creation.
-        // Medium integrity label allows a non-elevated client in the approved desktop session.
+        // 2026-12-03 Windows 真机实证（10 轮提权二分定位）：
+        // 1) 追加管道实例携带 WRITE_OWNER(TakeOwnership) 创建会被内核固定拒绝
+        //    （ACCESS_DENIED）。原「首实例创建取所有权 → 创建后单独设完整性标签」
+        //    方案因此建不出第二个实例，助手在真机直接退出。
+        // 2) 提权进程创建的管道默认带 HIGH 强制标签（NO_WRITE_UP），中等权限客户端
+        //    连接固定被拒；创建时附 SACL、创建后 SetSecurityInfo 改标签均无法改变
+        //    （首实例可设标签仍连不上，追加实例连标签都设不了）。
+        // 结论：助手与 SayAll 必须运行在同一管理员桌面会话（见 Testing/WindowsPhoneDoubao.md）。
+        // 管道只设 DACL：拒绝网络登录、仅授权目标用户数据访问，不含实例创建权；
+        // 不再请求 WRITE_OWNER，也不再设置完整性标签。标准用户边界属于后续工作
+        // （需把管道持有下沉到中等权限进程，或调整驱动设备对象 ACL）。
         var acl = new PipeSecurity();
         acl.SetSecurityDescriptorSddlForm($"D:P(D;;GA;;;NU)(A;;GA;;;BA)(A;;GA;;;SY)(A;;0x3;;;{clientUser.Value})");
-        var pipe = NamedPipeServerStreamAcl.Create($"SayAll.PhoneDoubao.v1.{Environment.ProcessId}",
+        return NamedPipeServerStreamAcl.Create($"SayAll.PhoneDoubao.v1.{Environment.ProcessId}",
             PipeDirection.InOut, 2, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None),
-            64, 64, acl, HandleInheritability.None, PipeAccessRights.TakeOwnership);
-        try
-        {
-            // Setting just LABEL_SECURITY_INFORMATION requires WRITE_OWNER; attaching a
-            // whole SACL at creation would require the audit privilege on an ordinary host.
-            var label = new RawSecurityDescriptor("S:(ML;;NW;;;ME)").SystemAcl!;
-            var bytes = new byte[label.BinaryLength];
-            label.GetBinaryForm(bytes, 0);
-            const int kernelObject = 6;
-            const uint labelInformation = 0x10;
-            uint error = SetSecurityInfo(pipe.SafePipeHandle, kernelObject, labelInformation,
-                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, bytes);
-            if (error != 0) throw new Win32Exception((int)error);
-            return pipe;
-        }
-        catch
-        {
-            pipe.Dispose();
-            throw;
-        }
+            64, 64, acl, HandleInheritability.None, (PipeAccessRights)0);
     }
 }
