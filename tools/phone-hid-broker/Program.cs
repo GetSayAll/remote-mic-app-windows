@@ -7,12 +7,35 @@ using Microsoft.Win32;
 
 internal static class Program
 {
-    // Interactive local test only. The operator pins a specific running desktop client.
+    // Modes:
+    //   PhoneHidBroker <trusted SayAll executable SHA256>
+    //     Single-process internal test tool (elevated): owns the app pipes and the HID device.
+    //   PhoneHidBroker --relay <holderPid> [--token-file <path>]
+    //     M2 relay executor (elevated): the medium-integrity holder
+    //     (tools/phone-hid-relay-holder) owns the app pipes; this process connects OUT as
+    //     a client to the holder's relay pipe, presents the shared session token and
+    //     submits HID edges per framed session. See RelayProtocol for the frame layout.
     static async Task<int> Main(string[] args)
     {
-        if (args.Length != 1 || args[0].Length != 64 || !args[0].All(Uri.IsHexDigit))
+        var relayMode = args.Length >= 2 && args[0] == "--relay" && int.TryParse(args[1], out _);
+        string? tokenFile = null;
+        if (relayMode)
+        {
+            for (var i = 2; i < args.Length; i += 2)
+            {
+                if (i + 1 < args.Length && args[i] == "--token-file")
+                    tokenFile = args[i + 1];
+                else
+                {
+                    Console.Error.WriteLine("Usage: PhoneHidBroker --relay <holderPid> [--token-file <path>]");
+                    return 2;
+                }
+            }
+        }
+        else if (args.Length != 1 || args[0].Length != 64 || !args[0].All(Uri.IsHexDigit))
         {
             Console.Error.WriteLine("Usage: PhoneHidBroker <trusted SayAll executable SHA256>");
+            Console.Error.WriteLine("       PhoneHidBroker --relay <holderPid> [--token-file <path>]");
             return 2;
         }
 
@@ -23,23 +46,32 @@ internal static class Program
             return 2;
         }
 
-        Console.WriteLine($"Set SAYALL_TEST_PHONE_HID_PID={Environment.ProcessId} in the standard user console and launch SayAll. Enter its PID:");
-        if (!int.TryParse(Console.ReadLine(), out int pid) || pid <= 0) return 2;
+        var holderPid = relayMode ? int.Parse(args[1]) : 0;
+        var pid = 0;
+        if (!relayMode)
+        {
+            Console.WriteLine($"Set SAYALL_TEST_PHONE_HID_PID={Environment.ProcessId} in the standard user console and launch SayAll. Enter its PID:");
+            if (!int.TryParse(Console.ReadLine(), out pid) || pid <= 0) return 2;
+        }
 
         try
         {
-            using var client = Process.GetProcessById(pid);
-            // Keep a handle to the original process object throughout the approval.
-            _ = client.SafeHandle;
-            using var self = Process.GetCurrentProcess();
-            if (client.SessionId != self.SessionId || client.HasExited) return 2;
-            var path = client.MainModule?.FileName ?? throw new InvalidOperationException();
-            if (new Uri(path).IsUnc) return 2;
-            using var executable = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!Convert.ToHexString(SHA256.HashData(executable)).Equals(args[0], StringComparison.OrdinalIgnoreCase))
+            Process? client = null;
+            if (!relayMode)
             {
-                Console.Error.WriteLine("Client hash mismatch.");
-                return 2;
+                client = Process.GetProcessById(pid);
+                // Keep a handle to the original process object throughout the approval.
+                _ = client.SafeHandle;
+                using var self = Process.GetCurrentProcess();
+                if (client.SessionId != self.SessionId || client.HasExited) return 2;
+                var path = client.MainModule?.FileName ?? throw new InvalidOperationException();
+                if (new Uri(path).IsUnc) return 2;
+                using var executable = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (!Convert.ToHexString(SHA256.HashData(executable)).Equals(args[0], StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.Error.WriteLine("Client hash mismatch.");
+                    return 2;
+                }
             }
 
             using var context = new HMContext(HMBackend.Usbip);
@@ -69,7 +101,30 @@ internal static class Program
                 }
             }
 
-            var clientUser = BrokerPipe.ClientUser(client);
+            Console.CancelKeyPress += (_, e) => { e.Cancel = true; stopping.Cancel(); };
+            SystemEvents.SessionSwitch += (_, e) => {
+                if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff
+                    or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect) stopping.Cancel();
+            };
+            SystemEvents.PowerModeChanged += (_, e) => { if (e.Mode == PowerModes.Suspend) stopping.Cancel(); };
+
+            if (relayMode)
+            {
+                var token = RelayProtocol.ReadToken(tokenFile);
+                using var uplink = BrokerPipe.OpenRelayClient(holderPid);
+                Console.WriteLine($"relay-client=ready holder={holderPid}");
+                try
+                {
+                    await RelaySession.RunAsync(uplink, slot, SetKey, token, stopping.Token);
+                }
+                catch (IOException)
+                {
+                    Console.WriteLine("relay=closed");
+                }
+                return 0;
+            }
+
+            var clientUser = BrokerPipe.ClientUser(client!);
             using var first = BrokerPipe.Listen(clientUser, first: true);
             using var second = BrokerPipe.Listen(clientUser, first: false);
             async Task Serve(NamedPipeServerStream pipe)
@@ -81,7 +136,7 @@ internal static class Program
                         await pipe.WaitForConnectionAsync(stopping.Token);
                         try
                         {
-                            if (!client.HasExited && BrokerPipe.IsPeer(pipe, pid))
+                            if (!client!.HasExited && BrokerPipe.IsPeer(pipe, pid))
                                 await HoldSession.RunAsync(pipe, slot, SetKey, stopping.Token);
                         }
                         catch (IOException) when (!stopping.IsCancellationRequested) { /* Client disconnected. */ }
@@ -93,15 +148,9 @@ internal static class Program
                 finally { stopping.Cancel(); }
             }
 
-            client.EnableRaisingEvents = true;
+            client!.EnableRaisingEvents = true;
             client.Exited += (_, _) => stopping.Cancel();
             if (client.HasExited) return 2;
-            Console.CancelKeyPress += (_, e) => { e.Cancel = true; stopping.Cancel(); };
-            SystemEvents.SessionSwitch += (_, e) => {
-                if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff
-                    or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect) stopping.Cancel();
-            };
-            SystemEvents.PowerModeChanged += (_, e) => { if (e.Mode == PowerModes.Suspend) stopping.Cancel(); };
             Console.WriteLine("broker=ready");
             try { await Task.WhenAll(Serve(first), Serve(second)); }
             catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }

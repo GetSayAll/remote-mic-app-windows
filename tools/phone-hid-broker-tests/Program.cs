@@ -31,6 +31,29 @@ using (var io = new ScriptedStream("D")) {
     if (io.Replies.Length != 0) throw new Exception("busy press was acknowledged");
 }
 Console.WriteLine("Hold protocol tests passed");
+
+// M2 relay framing: the holder prefixes sessions with S and terminates them with E
+// (clean) or A (abnormal). Stray bytes between sessions must never leak into the next
+// session; every session end must release the key.
+var relayToken = Encoding.ASCII.GetBytes(new string('x', RelayProtocol.TokenLength));
+var helloPrefix = "H" + new string('x', RelayProtocol.TokenLength);
+foreach (var (frames, repliesTail, expected) in new[] {
+    ("S" + "DKU", "DKU", "down,up"),
+    ("SD" + "A", "D", "down,up"),
+    ("SD" + "E", "D", "down,up"),
+    ("SD", "D", "down,up"),
+    ("DU", "", ""),
+    ("SD" + "U" + "X" + "SD" + "U", "DUDU", "down,up,down,up"),
+    ("SD" + "U" + "A" + "SD" + "U", "DUDU", "down,up,down,up"),
+}) {
+    using var slot = new SemaphoreSlim(1, 1);
+    using var io = new ScriptedStream(frames);
+    var events = new List<string>();
+    await RelaySession.RunAsync(io, slot, down => events.Add(down ? "down" : "up"), relayToken, CancellationToken.None);
+    if (io.Replies != helloPrefix + repliesTail || string.Join(",", events) != expected || slot.CurrentCount != 1)
+        throw new Exception("Unexpected relay outcome for " + frames);
+}
+Console.WriteLine("Relay protocol tests passed");
 return 0;
 
 sealed class ScriptedStream(string commands) : MemoryStream(Encoding.ASCII.GetBytes(commands)) {
