@@ -73,10 +73,20 @@ const HIDE_SCROLLBARS_SCRIPT: &str = r##"
   const embedded = parameters.get("embed") === "app";
   // 在官网自己的脚本之前就打上嵌入标记：否则重导航时官网 header（主题切换、
   // 菜单）会先渲染一帧，再被官网 JS 隐藏，用户会看到右上角闪出控件。
-  if (embedded) {
-    document.documentElement.dataset.recEmbedded = "app";
-    const platform = parameters.get("appPlatform");
-    if (platform) document.documentElement.dataset.recPlatform = platform;
+  // WebView2 在文档创建时执行本脚本，此时 documentElement 可能还不存在；
+  // 不能直接写 dataset，否则整个脚本抛错，背景/圆角/右内边距注入全部失效。
+  const markEmbedded = () => {
+    const root = document.documentElement;
+    if (!root) return false;
+    if (embedded) {
+      root.dataset.recEmbedded = "app";
+      const platform = parameters.get("appPlatform");
+      if (platform) root.dataset.recPlatform = platform;
+    }
+    return true;
+  };
+  if (!markEmbedded()) {
+    document.addEventListener("DOMContentLoaded", markEmbedded, { once: true });
   }
   // html 露出的圆角/间隙用侧栏色，body 本身是主内容画布色。
   const sidebar = theme === "dark" ? "#1b1d23" : "#edeef4";
@@ -94,6 +104,7 @@ const HIDE_SCROLLBARS_SCRIPT: &str = r##"
   const apply = () => {
     const host = document.head || document.documentElement;
     if (!host) return false;
+    markEmbedded();
     document.documentElement.style.setProperty("background-color", sidebar, "important");
     if (document.body) {
       document.body.style.setProperty("min-height", "100vh", "important");
@@ -1630,6 +1641,10 @@ mod tests {
         assert!(HIDE_SCROLLBARS_SCRIPT.contains(r#"dataset.recEmbedded = "app""#));
         assert!(HIDE_SCROLLBARS_SCRIPT.contains(".site-header"));
         assert!(HIDE_SCROLLBARS_SCRIPT.contains(".site-footer"));
+        // 文档创建时 documentElement 可能还不存在；必须判空后重试，
+        // 否则脚本抛错会连背景/圆角/右内边距一起失效（2026-12-03 用户实测）。
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains("const root = document.documentElement"));
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains("if (!root) return false"));
     }
 
     /// 强调色变化走原地 CSS 更新，不能让页面重新导航（重载会闪出官网 header

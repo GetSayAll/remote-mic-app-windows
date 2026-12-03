@@ -35,6 +35,9 @@
   3. 强调色变化走整页 `location.replace`：官网 header（主题切换、菜单）在官网
      JS 设置 `data-rec-embedded=app` 前先渲染，用户会看到右上角闪出控件；整页
      重载还伴随布局缩放/白屏一帧。
+  4. 初始化脚本在文档创建时直接访问 `document.documentElement.dataset`；
+     WebView2 此刻 documentElement 可能还不存在，脚本抛错后整段 IIFE 中止，
+     背景/圆角/右侧 13.5px 注入全部失效，页面退回官网默认方角和 22px 右留白。
 - 修复：
   - `src-tauri/src/recommendations.rs`：读取 Windows 系统强调色并追加
     `accent=RRGGBB`（读取失败回退内置 `5F62DB`）；重试/主题/语言重载保留并替换该参数；
@@ -45,14 +48,16 @@
     监听改为调用它，卸载时退订。
   - 初始化脚本在官网 JS 之前设置 `data-rec-embedded=app` /
     `data-rec-platform=windows`，并兜底隐藏 `.site-header` / `.site-footer`，
-    消除重导航时右上角主题切换/菜单的闪现。
+    消除重导航时右上角主题切换/菜单的闪现。标记设置改为判空函数，
+    documentElement 尚未存在时在 DOMContentLoaded 重试，且 `apply()` 内再
+    调用一次，避免整段注入脚本因首帧空节点而中止。
   - `src/App.vue`：更新完成提示出现前，若当前页是「推荐」，先切到「设置」页，
     让推荐子 WebView 卸载/隐藏；关闭弹窗后恢复原页面。
   - `src/navigation.ts`：新增 `pageForUpdateCompletedDialog`，把上述 z-order 规则
     做成可单测的纯函数。
 - 验证：
   - `cargo test -p sayall-windows-app --lib recommendations::`：16 passed（含新增
-    accent URL、accent 原地更新脚本、右内边距规则）；
+    accent URL、accent 原地更新脚本、documentElement 判空重试、右内边距规则）；
   - PR 分支全量前端 `node node_modules/vitest/vitest.mjs run`：54 文件
     832 passed | 10 skipped；其中导航/弹窗/推荐页 24 passed（含强调色事件调用
     原地更新、监听卸载用例）；
