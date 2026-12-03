@@ -825,6 +825,7 @@ struct RuntimeSnapshot {
     platform: PlatformSnapshot,
     /// 移动端连接（iOS / 微信小程序）；公开构建为 unavailable，前端不渲染分区。
     phone_remote: remote::PhoneRemoteSnapshot,
+    phone_doubao_broker_ready: bool,
 }
 
 struct AppState {
@@ -1223,6 +1224,11 @@ fn get_runtime_snapshot(
         app_version: app.package_info().version.to_string(),
         platform: state.platform.snapshot(),
         phone_remote: state.phone_remote.snapshot(),
+        #[cfg(windows)]
+        phone_doubao_broker_ready: sayall_windows::phone_hid::PhoneHidBroker::configured()
+            .is_some_and(|broker| broker.listening()),
+        #[cfg(not(windows))]
+        phone_doubao_broker_ready: false,
     }
 }
 

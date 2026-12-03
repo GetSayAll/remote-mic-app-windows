@@ -500,3 +500,7 @@
 - 跨平台行为参考（未复制 Swift 代码或资源）：`HD838A/remote-mic-app` 的 `Sources/RemoteMic/VoiceFnTapSessionController.swift`（`startDelay` 150 ms、`tapDuration` 120 ms、pre-roll 上限 80,000 采样、先排空音频再发第二次点按）、`KeyboardInjector.swift`（Fn 键按下/抬起）、`VoiceInputCapabilityMatrix.swift`（Typeless 只支持按一次收音）、`OnboardingFlow.swift` / `OnboardingView.swift`（Typeless 选择与引导）、`BridgeAppModel.swift`（失败关闭、断连/睡眠/退出收尾）。
 - Windows 实现差异：没有 Fn 键，改用 **两次 Right Alt 点按**（要求用户先把 Typeless “语音输入”从默认 Left Alt + Z 改为 Right Alt；2026-11-28 本机用户已改）；只使用公开 `SendInput`，不依赖管理员权限、驱动或进程注入；选中 Typeless 时关闭 RC003 报告层单键合成（无法表达两次点按）；未实现 Typeless 安装/运行检测与自定义触发键。
 - 验证边界：2026-11-28 本机手动注入已确认 Typeless v2.13.0 接受 `Left Alt + Z` 开始、`Right Alt` 结束（默认配置；记事本出现转录文字；副作用是裸 Right Alt 打开菜单栏）；用户改为 Right Alt 后的两次点按产品路径、完整 SayAll → CABLE Output 音频路由、首尾字完整性、快速连按、断连/睡眠与 RC001/RC003 仍需分别真机验收；自动化只覆盖状态机与 UI。
+
+## 2026-12-03 iPhone 豆包测试组件
+
+参考 [Remote Buddy Windows 的豆包验收记录](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/doubao-voice-hotkeys.md) 中的全局长按快捷键、设备级右 Alt 与 VB-CABLE 路由。测试助手和 IPC 独立实现。使用 [HIDMaestro v2.3.0](https://github.com/hifihedgehog/HIDMaestro/releases/tag/v2.3.0) 的公开 USB/IP 后端及打包的签名驱动；项目在构建时校验 x64 发布包 SHA-256，输出包含该包的许可证与第三方声明。此组件仅供独立启用的本地测试，系统驱动安装单独确认。

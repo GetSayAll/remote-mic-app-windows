@@ -1722,6 +1722,7 @@ onUnmounted(() => {
       <div class="connection-right">
         <MobileRemoteSection
           v-if="usePrivateConnectionLayout"
+          :phone-doubao-broker-ready="runtime?.phoneDoubaoBrokerReady"
           :snapshot="runtime?.phoneRemote ?? null"
           mac-style
           @navigate="emit('navigate', $event)"
@@ -1915,7 +1916,7 @@ onUnmounted(() => {
               </span>
             </div>
             <div v-if="mobileRemoteAvailable" class="info-callout callout-small">
-              {{ t("移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。") }}
+              {{ runtime?.phoneDoubaoBrokerReady ? t("本机语音测试组件已就绪。请将豆包长按快捷键设为右 Alt，使用 iPhone 验证听写。") : t("移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。") }}
             </div>
             <div class="switch-line">
               <label
@@ -2381,6 +2382,7 @@ onUnmounted(() => {
 
     <MobileRemoteSection
       v-if="!usePrivateConnectionLayout"
+      :phone-doubao-broker-ready="runtime?.phoneDoubaoBrokerReady"
       :snapshot="runtime?.phoneRemote ?? null"
       @navigate="emit('navigate', $event)"
     />

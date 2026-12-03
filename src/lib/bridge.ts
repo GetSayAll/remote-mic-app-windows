@@ -699,6 +699,7 @@ export interface RuntimeSnapshot {
   platform: PlatformSnapshot;
   /** 移动端连接；旧快照或公开构建可能没有该字段。 */
   phoneRemote?: PhoneRemoteSnapshot;
+  phoneDoubaoBrokerReady?: boolean;
 }
 
 export interface DiagnosticReport {

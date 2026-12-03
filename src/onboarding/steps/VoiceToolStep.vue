@@ -36,6 +36,7 @@ const props = defineProps<{
   message: string;
   /** 只有注入私有移动端连接后才展示豆包的移动端限制说明。 */
   mobileRemoteAvailable: boolean;
+  phoneDoubaoBrokerReady?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -180,7 +181,7 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
     <div v-if="tool === 'doubao'" class="onboarding-card">
       <h4>{{ t("按住遥控器语音键 = {hotkey}", { hotkey: hotkeyLabel }) }}<span class="onboarding-tag">{{ t("本次设置") }}</span></h4>
       <p>{{ t("在豆包里把麦克风选为 CABLE Output；长按语音键保持右 Alt（出厂默认就是它）。") }}</p>
-      <p v-if="mobileRemoteAvailable" class="onboarding-muted">{{ t("移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。") }}</p>
+      <p v-if="mobileRemoteAvailable" class="onboarding-muted">{{ phoneDoubaoBrokerReady ? t("本机语音测试组件已就绪。请将豆包长按快捷键设为右 Alt，使用 iPhone 验证听写。") : t("移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。") }}</p>
       <div class="onboarding-switch-row">
         <label class="onboarding-switch">
           <span>{{ t("支持更多输入工具") }}</span>

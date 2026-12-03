@@ -2976,6 +2976,7 @@ async function retryVoiceTest(): Promise<void> {
             :other-keys="otherKeys"
             :message="toolMessage"
             :mobile-remote-available="mobileRemoteAvailable"
+            :phone-doubao-broker-ready="runtime?.phoneDoubaoBrokerReady"
             @select-tool="selectTool"
             @toggle-capture="requestCaptureToggle"
             @open-vokie-site="openVokieSite"
