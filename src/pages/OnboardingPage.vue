@@ -112,11 +112,6 @@ import EnhancedCaptureConfirmDialog from "../components/EnhancedCaptureConfirmDi
 const props = defineProps<{ runtime: RuntimeSnapshot | null }>();
 const emit = defineEmits<{ completed: [] }>();
 
-/** 移动端连接只在私有组件注入后存在；公开包不展示相关限制说明。 */
-const mobileRemoteAvailable = computed(
-  () => props.runtime?.phoneRemote?.availability === "available",
-);
-
 const step = ref<OnboardingStep>("welcome");
 const stateReadFailed = ref(false);
 const saveMessage = ref("");
@@ -2975,7 +2970,6 @@ async function retryVoiceTest(): Promise<void> {
             :quit-notice-error="quitNoticeError"
             :other-keys="otherKeys"
             :message="toolMessage"
-            :mobile-remote-available="mobileRemoteAvailable"
             @select-tool="selectTool"
             @toggle-capture="requestCaptureToggle"
             @open-vokie-site="openVokieSite"

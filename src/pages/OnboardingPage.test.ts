@@ -6,7 +6,6 @@ import type {
   AudioSnapshot,
   CaptureSupport,
   ConnectionPhase,
-  PhoneRemoteSnapshot,
   RawInputPhase,
   Rc003BridgeSnapshot,
   RuntimeSnapshot,
@@ -200,16 +199,6 @@ function runtimeWith(
 
 const connectedRuntime = () =>
   runtimeWith({ connectionPhase: "ready", bleVoiceReady: true, rawInputPhase: "ready" });
-
-const availablePhoneRemote: PhoneRemoteSnapshot = {
-  availability: "available",
-  membership: "active",
-  ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
-  web: { state: "idle", expiresAt: null, deviceName: null, miniProgramCode: null },
-  trustedDeviceCount: 0,
-  approval: null,
-  webApproval: null,
-};
 
 const cableEndpoint: AudioEndpoint = {
   id: "cable-input",
@@ -1309,12 +1298,9 @@ describe("Onboarding troubleshooting QR entry", () => {
 describe("Onboarding input tool step", () => {
   installWizardHooks();
 
-  async function mountToolStep(mobileRemoteAvailable = true): Promise<VueWrapper> {
+  async function mountToolStep(): Promise<VueWrapper> {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_tool"));
-    const runtime = runtimeWith();
-    return mountWizard(
-      mobileRemoteAvailable ? { ...runtime, phoneRemote: availablePhoneRemote } : runtime,
-    );
+    return mountWizard(runtimeWith());
   }
 
   function toolCard(wrapper: VueWrapper, title: string) {
@@ -1334,9 +1320,6 @@ describe("Onboarding input tool step", () => {
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("data-gate-code")).toBe("tool.doubao.authorization_required");
     expect(wrapper.text()).toContain("支持更多输入工具");
-    expect(wrapper.text()).toContain(
-      "移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。"
-    );
 
     // 点击开关 → 确认弹窗 → 开启 → 状态读回 → 门禁通过。
     await wrapper.find('input[type="checkbox"]').trigger("change");
@@ -1347,17 +1330,6 @@ describe("Onboarding input tool step", () => {
     expect(mocks.enableRc003Capture).toHaveBeenCalledTimes(1);
     expect(continueButton.attributes("data-gate-ready")).toBe("true");
     expect(continueButton.attributes("data-gate-code")).toBe("ok");
-  });
-
-  it("公开包不展示移动端豆包限制说明", async () => {
-    const wrapper = await mountToolStep(false);
-
-    await toolCard(wrapper, "豆包输入法").trigger("click");
-    await flushPromises();
-
-    expect(wrapper.text()).not.toContain(
-      "移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。"
-    );
   });
 
   it("stages Typeless and explains two Right Alt taps", async () => {

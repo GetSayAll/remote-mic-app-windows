@@ -8,8 +8,6 @@ export default {
   // 输入工具卡片与状态胶囊
   "豆包输入法": "Doubao",
   "要开启“支持更多输入工具”": "Turn on “More Input Tools”",
-  "移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。":
-    "Doubao voice input is not available from the iOS app or WeChat Mini Program. The physical remote is unaffected.",
   "微信输入法": "WeType",
   "用默认语音键，最省事": "Uses the default voice trigger key; simplest option",
   "Vokie": "Vokie",
