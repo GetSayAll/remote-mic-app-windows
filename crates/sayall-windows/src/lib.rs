@@ -55,6 +55,8 @@ pub mod instance_signal;
 /// 按键宿主进程（LL 钩子迁出主进程；见 Bugs/2026-10-04-ll-hooks-break-in-app-ime-voice.md）。
 pub mod key_host;
 #[cfg(windows)]
+pub mod phone_hid;
+#[cfg(windows)]
 pub mod phone_voice;
 /// 回眸原始录音：WAV 写入、终态清理与 manifest。跨平台可单测，写入只在启用时发生。
 pub mod voice_recording;
@@ -1760,7 +1762,8 @@ impl WindowsPlatform {
             audio: Arc::clone(&self.audio),
             hotkey: Arc::clone(&self.voice_hold_hotkey),
             tool: Arc::clone(&self.voice_input_tool),
-            virtual_hid: None,
+            virtual_hid: phone_hid::PhoneHidBroker::configured()
+                .map(|broker| Arc::new(broker) as _),
             transcript: Some(Arc::clone(&self.transcript_capture)),
         }
     }

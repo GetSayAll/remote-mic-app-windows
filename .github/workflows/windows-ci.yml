@@ -76,6 +76,19 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Verify optional phone HID test broker
+        run: |
+          dotnet run --project tools/phone-hid-broker-tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tools/phone-hid-broker -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:SAYALL_TEST_HID_FIXTURE = (Resolve-Path tools/phone-hid-broker-tests/bin/Debug/net10.0/ProtocolTests.dll).Path
+          cargo test -p sayall-windows --lib desktop_client_uses_dotnet_broker -- --ignored
+
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
