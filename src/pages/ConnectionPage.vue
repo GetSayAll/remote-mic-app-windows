@@ -102,6 +102,14 @@ const usePrivateConnectionLayout = computed(
     (props.connectionLayout !== "legacy" && privateFeaturePages.length > 0),
 );
 
+/**
+ * 移动端连接只在私有组件注入后存在。公开包没有 mobile remote，
+ * 因此不能在豆包面板展示“移动端不支持”的说明。
+ */
+const mobileRemoteAvailable = computed(
+  () => props.runtime?.phoneRemote?.availability === "available",
+);
+
 const emptyConnection = (): ConnectionSnapshot => ({
   phase: "idle",
   remoteName: null,
@@ -1906,7 +1914,7 @@ onUnmounted(() => {
                 {{ toolChordPill("doubao").label }}
               </span>
             </div>
-            <div class="info-callout callout-small">
+            <div v-if="mobileRemoteAvailable" class="info-callout callout-small">
               {{ t("移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。") }}
             </div>
             <div class="switch-line">

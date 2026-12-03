@@ -109,6 +109,16 @@ const runtime: RuntimeSnapshot = {
   },
 };
 
+const availablePhoneRemote: PhoneRemoteSnapshot = {
+  availability: "available",
+  membership: "active",
+  ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
+  web: { state: "idle", expiresAt: null, deviceName: null, miniProgramCode: null },
+  trustedDeviceCount: 0,
+  approval: null,
+  webApproval: null,
+};
+
 const cableEndpoint: AudioEndpoint = {
   id: "cable-input",
   name: "CABLE Input (VB-Audio Virtual Cable)",
@@ -605,7 +615,9 @@ describe("VB-CABLE first-launch guidance", () => {
   });
 
   it("点豆包卡片：自动把快捷键设为右 Alt、落存工具选择并显示该工具的清单", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(ConnectionPage, {
+      props: { runtime: { ...runtime, phoneRemote: availablePhoneRemote } },
+    });
     await flushPromises();
 
     await wrapper
@@ -627,6 +639,29 @@ describe("VB-CABLE first-launch guidance", () => {
       "移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。"
     );
     expect(wrapper.find(".capture-switch").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("公开包不展示移动端豆包限制说明", async () => {
+    const wrapper = mount(ConnectionPage, {
+      props: {
+        runtime: {
+          ...runtime,
+          phoneRemote: { ...availablePhoneRemote, availability: "unavailable" },
+        },
+      },
+    });
+    await flushPromises();
+
+    await wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("豆包输入法"))!
+      .trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain(
+      "移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。"
+    );
     wrapper.unmount();
   });
 
