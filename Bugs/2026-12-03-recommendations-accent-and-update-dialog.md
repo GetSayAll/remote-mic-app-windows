@@ -32,7 +32,9 @@
 - 修复：
   - `src-tauri/src/recommendations.rs`：读取 Windows 系统强调色并追加
     `accent=RRGGBB`（读取失败回退内置 `5F62DB`）；重试/主题/语言重载保留并替换该参数；
-    强调色变化触发重新导航；「打开官网」去掉该参数。非法值不传，官网回退默认蓝。
+    「打开官网」去掉该参数。非法值不传，官网回退默认蓝。
+  - `src/pages/RecommendationsPage.vue`：订阅 `system-accent-changed`，系统强调色
+    变化时立即 `showRecommendationsPage`，不用切走侧边栏再回来；卸载时退订。
   - `src/App.vue`：更新完成提示出现前，若当前页是「推荐」，先切到「设置」页，
     让推荐子 WebView 卸载/隐藏；关闭弹窗后恢复原页面。
   - `src/navigation.ts`：新增 `pageForUpdateCompletedDialog`，把上述 z-order 规则
@@ -40,8 +42,9 @@
 - 验证：
   - `cargo test -p sayall-windows-app --lib recommendations::`：15 passed（含新增
     accent URL、accent 替换、右内边距规则）；
-  - 全量前端 `node node_modules/vitest/vitest.mjs run`：53 文件 805 passed | 10 skipped；
-    其中导航/弹窗/推荐页 23 passed；
+  - PR 分支全量前端 `node node_modules/vitest/vitest.mjs run`：54 文件
+    832 passed | 10 skipped；其中导航/弹窗/推荐页 24 passed（含强调色事件立即
+    重新加载、监听卸载用例）；
   - `vue-tsc --noEmit`：exit 0；
   - `cargo check -p sayall-windows-app --features runtime-simulation`：exit 0；
   - 本地测试包 1.9.21：`target/release/bundle/nsis/无线麦 SayAll_1.9.21_x64-setup.exe`
@@ -51,5 +54,7 @@
     `accent=F7630C`。
   - 浏览器按子 WebView 实际宽度 928px 实测：`accent=F7630C` 时官网按钮/链接计算色为
     `rgb(247, 99, 12)`，右栏卡片右缘由 22px 收窄到 13.5px。
+  - **安装版强调色热切换复验 deferred**：1.9.21 包在“立即重新加载”改动之前构建，
+    只验证了初始 accent；PR 内由前端单测覆盖，需重新出包后改系统强调色确认。
 - 隐私检查：记录只含颜色值、公开 URL 和本机测试路径；未包含设备身份、语音内容、
   个人文件路径或凭据。

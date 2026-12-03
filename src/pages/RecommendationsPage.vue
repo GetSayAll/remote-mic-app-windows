@@ -8,6 +8,7 @@ import {
   openRecommendationsWebsite,
   retryRecommendationsPage,
   showRecommendationsPage,
+  subscribeAccentChanges,
   type RecommendationsPageEvent,
 } from "../lib/bridge";
 import { reportFrontendEvent } from "../lib/frontend-diagnostics";
@@ -27,6 +28,7 @@ const status = ref<"loading" | "ready" | "failed">("loading");
 const canGoBack = ref(false);
 const activeGeneration = ref(0);
 let unlisten: UnlistenFn | undefined;
+let unlistenAccent: UnlistenFn | undefined;
 let disposed = false;
 let appearanceReady = false;
 let loadSequence = 0;
@@ -198,6 +200,17 @@ onMounted(async () => {
     } catch {
       // 监听失败不阻塞加载；页面本身仍会显示，只是失败时没有原生事件可等。
     }
+    try {
+      // 系统强调色变化时立即重新导航；否则当前嵌入页会保留旧色，
+      // 用户必须先切走再回来。初始化期间的变更由首次加载消化。
+      unlistenAccent = await subscribeAccentChanges(() => {
+        if (!disposed && appearanceReady) {
+          void load(effectiveTheme.value, effectiveLanguage.value);
+        }
+      });
+    } catch {
+      // 强调色监听失败不影响页面；下次进入/切换外观仍会应用新色。
+    }
   }
   // 外观与语言设置都是异步 IPC。必须等它们完成再首次加载，否则深色偏好/
   // 英文偏好到达前会先用默认值加载一版，再切一次；主题切换还会把旧页面
@@ -221,6 +234,7 @@ onUnmounted(() => {
   disposed = true;
   clearLoadTimer();
   unlisten?.();
+  unlistenAccent?.();
   void Promise.resolve(hideRecommendationsPage()).catch(() => undefined);
 });
 </script>

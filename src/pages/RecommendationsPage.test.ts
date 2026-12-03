@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RecommendationsPage from "./RecommendationsPage.vue";
 
 const bridge = vi.hoisted(() => ({
@@ -11,6 +11,7 @@ const bridge = vi.hoisted(() => ({
   openRecommendationsWebsite: vi.fn(),
   retryRecommendationsPage: vi.fn(),
   showRecommendationsPage: vi.fn(),
+  subscribeAccentChanges: vi.fn(),
 }));
 
 const eventApi = vi.hoisted(() => ({ listen: vi.fn() }));
@@ -42,6 +43,12 @@ vi.mock("../lib/language", async () => {
     initializeLanguage: () =>
       languageBridge.initialize ? languageBridge.initialize() : Promise.resolve(),
   };
+});
+
+beforeEach(() => {
+  bridge.subscribeAccentChanges
+    .mockReset()
+    .mockResolvedValue(() => undefined);
 });
 
 afterEach(() => {
@@ -278,5 +285,36 @@ describe("推荐页状态壳", () => {
     expect(wrapper.text()).toContain("Retry");
 
     wrapper.unmount();
+  });
+
+  it("系统强调色变化时立即重新加载嵌入页", async () => {
+    type Handler = (color: { r: number; g: number; b: number }) => void;
+    let accentHandler: Handler | undefined;
+    const unlistenAccent = vi.fn();
+    bridge.subscribeAccentChanges.mockImplementation(async (handler: Handler) => {
+      accentHandler = handler;
+      return unlistenAccent;
+    });
+    bridge.isTauriRuntime.mockReturnValue(true);
+    bridge.showRecommendationsPage
+      .mockResolvedValueOnce(12)
+      .mockResolvedValueOnce(13);
+    bridge.hideRecommendationsPage.mockResolvedValue(undefined);
+    eventApi.listen.mockResolvedValue(() => undefined);
+
+    const wrapper = mount(RecommendationsPage);
+    await flushPromises();
+    expect(bridge.showRecommendationsPage).toHaveBeenCalledTimes(1);
+
+    accentHandler?.({ r: 247, g: 99, b: 12 });
+    await flushPromises();
+    expect(bridge.showRecommendationsPage).toHaveBeenCalledTimes(2);
+    expect(bridge.showRecommendationsPage).toHaveBeenLastCalledWith(
+      "light",
+      "zh-Hans",
+    );
+
+    wrapper.unmount();
+    expect(unlistenAccent).toHaveBeenCalledTimes(1);
   });
 });
