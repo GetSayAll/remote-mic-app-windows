@@ -29,6 +29,7 @@ import {
   isBrowserReloadAccelerator,
   isWindowCloseAccelerator,
   loadPersistedPage,
+  pageForUpdateCompletedDialog,
   persistActivePage,
   touchLiveness,
   type NavigationRequest,
@@ -125,6 +126,16 @@ const showOnboarding = ref(false);
  * 读取失败不打扰用户——更新提示不是功能路径。
  */
 const updateCompletedVersion = ref<string | null>(null);
+/** 更新提示会临时离开推荐页；关闭后恢复用户原来的页面。 */
+const pageBeforeUpdateDialog = ref<string | null>(null);
+
+function closeUpdateCompletedDialog(): void {
+  updateCompletedVersion.value = null;
+  if (pageBeforeUpdateDialog.value) {
+    activePage.value = pageBeforeUpdateDialog.value;
+    pageBeforeUpdateDialog.value = null;
+  }
+}
 
 /**
  * 运行时仿真冒烟（构建期 `VITE_SAYALL_RUNTIME_SIMULATION=1`）跑的是**主界面**旅程
@@ -311,7 +322,15 @@ onMounted(async () => {
   if (!runtimeSimulationBuild) {
     void takeUpdateCompletedVersion()
       .then((version) => {
-        if (version) updateCompletedVersion.value = version;
+        if (!version) return;
+        // 推荐页子 WebView 永远在主 WebView 之上：不先离开推荐页，模态弹窗
+        // 会被网页盖住，只剩遮罩挡住侧栏。
+        const visiblePage = pageForUpdateCompletedDialog(activePage.value);
+        if (visiblePage !== activePage.value) {
+          pageBeforeUpdateDialog.value = activePage.value;
+          activePage.value = visiblePage;
+        }
+        updateCompletedVersion.value = version;
       })
       .catch(() => undefined);
   }
@@ -398,7 +417,7 @@ onUnmounted(() => {
     <UpdateCompletedDialog
       v-if="updateCompletedVersion"
       :version="updateCompletedVersion"
-      @close="updateCompletedVersion = null"
+      @close="closeUpdateCompletedDialog"
     />
   </div>
 </template>

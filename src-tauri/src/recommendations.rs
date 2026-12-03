@@ -68,7 +68,26 @@ fn canvas_color(theme: &str) -> Color {
 /// `::-webkit-scrollbar` 规则，所以这里用 `!important` 压过它。
 const HIDE_SCROLLBARS_SCRIPT: &str = r##"
 (() => {
-  const theme = new URLSearchParams(location.search).get("theme");
+  const parameters = new URLSearchParams(location.search);
+  const theme = parameters.get("theme");
+  const embedded = parameters.get("embed") === "app";
+  // 在官网自己的脚本之前就打上嵌入标记：否则重导航时官网 header（主题切换、
+  // 菜单）会先渲染一帧，再被官网 JS 隐藏，用户会看到右上角闪出控件。
+  // WebView2 在文档创建时执行本脚本，此时 documentElement 可能还不存在；
+  // 不能直接写 dataset，否则整个脚本抛错，背景/圆角/右内边距注入全部失效。
+  const markEmbedded = () => {
+    const root = document.documentElement;
+    if (!root) return false;
+    if (embedded) {
+      root.dataset.recEmbedded = "app";
+      const platform = parameters.get("appPlatform");
+      if (platform) root.dataset.recPlatform = platform;
+    }
+    return true;
+  };
+  if (!markEmbedded()) {
+    document.addEventListener("DOMContentLoaded", markEmbedded, { once: true });
+  }
   // html 露出的圆角/间隙用侧栏色，body 本身是主内容画布色。
   const sidebar = theme === "dark" ? "#1b1d23" : "#edeef4";
   const canvas = theme === "dark" ? "#15161a" : "#f4f5f8";
@@ -77,10 +96,15 @@ const HIDE_SCROLLBARS_SCRIPT: &str = r##"
     "*::-webkit-scrollbar { width: 0 !important; height: 0 !important; display: none !important; }",
     `html { background-color: ${sidebar} !important; }`,
     `body { min-height: 100vh !important; background-color: ${canvas} !important; border-radius: 10px !important; clip-path: inset(0 round 10px) !important; }`,
+    // 官网嵌入式样式按 Mac 的 22px 左右内容留白渲染。Windows 主内容的右内边距是
+    // 13.5px（见 `.content`），不覆盖时右侧会比按键、设置等其他页面多出 8.5px。
+    `html[data-rec-embedded=app][data-rec-platform=windows] .rec-root { padding-right: 13.5px !important; }`,
+    "html[data-rec-embedded=app] .site-header, html[data-rec-embedded=app] .site-footer { display: none !important; }",
   ].join("\n");
   const apply = () => {
     const host = document.head || document.documentElement;
     if (!host) return false;
+    markEmbedded();
     document.documentElement.style.setProperty("background-color", sidebar, "important");
     if (document.body) {
       document.body.style.setProperty("min-height", "100vh", "important");
@@ -279,17 +303,61 @@ fn normalized_language(language: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn page_url(theme: &str, language: &str) -> Url {
+    page_url_with_accent(theme, language, None)
+}
+
+fn page_url_with_accent(theme: &str, language: &str, accent: Option<&str>) -> Url {
     let theme = if theme == "dark" { "dark" } else { "light" };
     let base = if normalized_language(language) == "en" {
         ENGLISH_PAGE_URL
     } else {
         PAGE_URL
     };
-    Url::parse(&format!(
-        "{base}?embed=app&appPlatform=windows&theme={theme}"
-    ))
-    .expect("推荐页地址是固定合法地址")
+    let mut url = Url::parse(base).expect("推荐页地址是固定合法地址");
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("embed", "app");
+        query.append_pair("appPlatform", "windows");
+        query.append_pair("theme", theme);
+        if let Some(accent) = accent_param(accent) {
+            query.append_pair("accent", &accent);
+        }
+    }
+    url
+}
+
+/// 官网推荐页的 `accent` 参数：6 位十六进制，不带 `#`；非法值忽略，
+/// 让官网回退到自己的默认蓝色。
+fn accent_param(accent: Option<&str>) -> Option<String> {
+    accent
+        .map(str::trim)
+        .filter(|value| value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(|value| value.to_ascii_uppercase())
+}
+
+/// 当前 Windows 系统强调色（应用 UI 的强调色来源），格式化为 `RRGGBB`。
+/// 读取失败时回退到 `src/styles.css` 的内置强调色 `#5F62DB`，与 App UI 的
+/// 降级表现一致；不把「读不到系统色」翻译成官网默认蓝色。
+fn system_accent_hex() -> String {
+    let fallback = || "5F62DB".to_owned();
+    crate::accent::read_system_accent_color()
+        .map(|color| format!("{:02X}{:02X}{:02X}", color.r, color.g, color.b))
+        .unwrap_or_else(fallback)
+}
+
+/// 原地更新嵌入页强调色：改官网 `.rec-root` 的 `--rec-accent`，并用
+/// `history.replaceState` 同步 URL 里的 `accent`，不重新导航。整页重载会让
+/// 官网 header 和缩放布局闪一帧，用户要求换主题色时不出现明显闪动。
+fn accent_update_script(accent: &str) -> String {
+    debug_assert!(
+        accent.len() == 6 && accent.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "accent 必须是 6 位十六进制"
+    );
+    format!(
+        "(() => {{ const root = document.querySelector('.rec-root'); if (root) {{ root.style.setProperty('--rec-accent', '#{accent}'); }} const url = new URL(location.href); url.searchParams.set('accent', '{accent}'); history.replaceState(history.state, '', url); }})();"
+    )
 }
 
 /// 当前推荐页路径中，语言前缀之后的后缀（含前导 `/`）。
@@ -302,12 +370,22 @@ fn recommendation_suffix(path: &str) -> Option<&str> {
 ///
 /// Mac 的容器在重试/切外观时重载 `state.currentURL`；这里同理，避免详情页
 /// 失败后重试把用户丢回列表。地址不合法或仍在 `about:blank` 时回落到列表页。
+#[cfg(test)]
 fn embedded_destination(current: Option<&Url>, theme: &str, language: &str) -> Url {
+    embedded_destination_with_accent(current, theme, language, None)
+}
+
+fn embedded_destination_with_accent(
+    current: Option<&Url>,
+    theme: &str,
+    language: &str,
+    accent: Option<&str>,
+) -> Url {
     let language = normalized_language(language);
     let Some(current) =
         current.filter(|url| url.as_str() != "about:blank" && is_allowed_navigation(url))
     else {
-        return page_url(theme, language);
+        return page_url_with_accent(theme, language, accent);
     };
 
     let base = if language == "en" {
@@ -326,7 +404,7 @@ fn embedded_destination(current: Option<&Url>, theme: &str, language: &str) -> U
 
     let query: Vec<(String, String)> = current
         .query_pairs()
-        .filter(|(key, _)| !matches!(key.as_ref(), "embed" | "appPlatform" | "theme"))
+        .filter(|(key, _)| !matches!(key.as_ref(), "embed" | "appPlatform" | "theme" | "accent"))
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
     target
@@ -334,6 +412,9 @@ fn embedded_destination(current: Option<&Url>, theme: &str, language: &str) -> U
         .append_pair("embed", "app")
         .append_pair("appPlatform", "windows")
         .append_pair("theme", if theme == "dark" { "dark" } else { "light" });
+    if let Some(accent) = accent_param(accent) {
+        target.query_pairs_mut().append_pair("accent", &accent);
+    }
     if !query.is_empty() {
         target.query_pairs_mut().extend_pairs(query);
     }
@@ -380,7 +461,7 @@ fn browser_destination(current: Option<&Url>, language: &str) -> Url {
 
     let query: Vec<(String, String)> = current
         .query_pairs()
-        .filter(|(key, _)| !matches!(key.as_ref(), "embed" | "appPlatform" | "theme"))
+        .filter(|(key, _)| !matches!(key.as_ref(), "embed" | "appPlatform" | "theme" | "accent"))
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
     if !query.is_empty() {
@@ -491,6 +572,10 @@ pub async fn retry_recommendations(
 async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Result<u64, String> {
     let theme = if theme == "dark" { "dark" } else { "light" };
     let language = normalized_language(language);
+    // 官网嵌入页面的强调色跟 Windows 系统强调色（应用 UI 同源）；读不到时
+    // 使用 App 的内置强调色回退，避免退回官网默认蓝色。
+    let accent = Some(system_accent_hex());
+    let accent_label = accent.as_deref().unwrap_or("none");
     let state = app.state::<RecommendationsState>();
     let generation = state
         .generation
@@ -528,8 +613,18 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
             .lock()
             .map(|value| value.as_str() == language)
             .unwrap_or(false);
+        let current = webview.url().ok();
+        let current_accent = current.as_ref().and_then(|url| {
+            url.query_pairs()
+                .find(|(key, _)| key == "accent")
+                .map(|(_, value)| value.into_owned())
+        });
+        // 系统强调色变化后，已就绪页面也要重新导航，否则官网会一直保留旧色。
+        let same_accent =
+            accent_param(current_accent.as_deref()) == accent_param(accent.as_deref());
+        let same_appearance = same_theme && same_language && same_accent;
         let phase = state.phase.load(Ordering::Acquire);
-        match show_intent(phase, same_theme && same_language, retry) {
+        match show_intent(phase, same_appearance, retry) {
             ShowIntent::RetainedReady => {
                 state.visible.store(true, Ordering::Release);
                 if let Some((position, size)) = layout(&app) {
@@ -541,7 +636,7 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
                     .map_err(|error| format!("无法显示推荐页面: {error}"))?;
                 emit_ready(&app, generation);
                 log(format!(
-                    "event=show phase=completed result=passed mode=retained phase=ready generation={generation} theme={theme} language={language} can_go_back={}",
+                    "event=show phase=completed result=passed mode=retained phase=ready generation={generation} theme={theme} language={language} accent={accent_label} can_go_back={}",
                     state.can_go_back.load(Ordering::Acquire)
                 ));
                 return Ok(generation);
@@ -551,15 +646,15 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
                 let _ = webview.hide();
                 emit_failed(&app, generation, "retained_failure");
                 log(format!(
-                    "event=show phase=completed result=passed mode=retained phase=failed generation={generation} theme={theme} language={language}"
+                    "event=show phase=completed result=passed mode=retained phase=failed generation={generation} theme={theme} language={language} accent={accent_label}"
                 ));
                 return Ok(generation);
             }
             ShowIntent::Navigate => {}
         }
 
-        let current = webview.url().ok();
-        let target = embedded_destination(current.as_ref(), theme, language);
+        let target =
+            embedded_destination_with_accent(current.as_ref(), theme, language, accent.as_deref());
         if let Ok(mut value) = state.theme.lock() {
             *value = theme.to_owned();
         }
@@ -567,15 +662,16 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
             *value = language.to_owned();
         }
         state.phase.store(PHASE_LOADING, Ordering::Release);
-        // 主题/语言切换是「同一页换一套外观或语言」，不是一次新的浏览。用
+        // 主题/语言/强调色切换是「同一页换一套外观或语言」，不是一次新的浏览。用
         // `location.replace` 替换当前历史条目，否则旧页面会留在后退栈里，
         // 深色模式下刚打开/刚切换就会出现不该有的「返回上一页」条。
         // 只对已就绪文档这样做：加载中的文档执行脚本可能被导航丢弃。
-        let replace_mode = match (same_theme, same_language) {
-            (false, false) => "appearance_replace",
-            (false, true) => "theme_replace",
-            (true, false) => "language_replace",
-            (true, true) => "reuse",
+        let replace_mode = match (same_theme, same_language, same_accent) {
+            (false, false, _) => "appearance_replace",
+            (false, true, _) => "theme_replace",
+            (true, false, _) => "language_replace",
+            (true, true, false) => "accent_replace",
+            (true, true, true) => "reuse",
         };
         let mode = if retry {
             state
@@ -585,7 +681,7 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
                 .navigate(target)
                 .map_err(|error| format!("无法加载推荐页面: {error}"))?;
             "retry"
-        } else if (!same_theme || !same_language) && phase == PHASE_READY {
+        } else if !same_appearance && phase == PHASE_READY {
             let script = format!(
                 "window.location.replace({});",
                 serde_json::to_string(&target)
@@ -613,7 +709,7 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
             "reuse"
         };
         log(format!(
-            "event=show phase=completed result=passed mode={mode} generation={generation} theme={theme} language={language}"
+            "event=show phase=completed result=passed mode={mode} generation={generation} theme={theme} language={language} accent={accent_label}"
         ));
         return Ok(generation);
     }
@@ -648,9 +744,9 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
     state.phase.store(PHASE_LOADING, Ordering::Release);
     attach_navigation_observers(&webview, app.clone())?;
     let target = if retry {
-        embedded_destination(None, theme, language)
+        embedded_destination_with_accent(None, theme, language, accent.as_deref())
     } else {
-        page_url(theme, language)
+        page_url_with_accent(theme, language, accent.as_deref())
     };
     state
         .reset_history_after_navigation
@@ -659,9 +755,38 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
         .navigate(target)
         .map_err(|error| format!("无法加载推荐页面: {error}"))?;
     log(format!(
-        "event=show phase=completed result=passed mode=create generation={generation} theme={theme} language={language}"
+        "event=show phase=completed result=passed mode=create generation={generation} theme={theme} language={language} accent={accent_label}"
     ));
     Ok(generation)
+}
+
+/// 系统强调色变化时的快速路径：页面已就绪且可见时只改 CSS 变量，不导航。
+/// 页面未就绪或已隐藏时静默 no-op；下一次 present 会读取最新系统色。
+#[tauri::command]
+pub fn update_recommendations_accent(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<RecommendationsState>();
+    if !state.visible.load(Ordering::Acquire) || state.phase.load(Ordering::Acquire) != PHASE_READY
+    {
+        return Ok(());
+    }
+    let Some(webview) = app.get_webview(LABEL) else {
+        return Ok(());
+    };
+    let accent = system_accent_hex();
+    match webview.eval(&accent_update_script(&accent)) {
+        Ok(()) => {
+            log(format!(
+                "event=accent_apply phase=completed result=passed mode=in_place accent={accent}"
+            ));
+            Ok(())
+        }
+        Err(error) => {
+            log(format!(
+                "event=accent_apply phase=completed result=failed mode=in_place reason=eval_failed accent={accent} error={error}"
+            ));
+            Err(format!("无法更新推荐页强调色: {error}"))
+        }
+    }
 }
 
 #[tauri::command]
@@ -1261,6 +1386,43 @@ mod tests {
             .ends_with("recommendations/?embed=app&appPlatform=windows&theme=light"));
     }
 
+    /// 官网默认蓝色只在前端没拿到系统强调色时才应出现；拿到后 URL 必须带
+    /// 6 位十六进制 `accent`，否则 Windows 页面会和侧栏选中色不一致。
+    #[test]
+    fn embedded_page_url_carries_system_accent_when_available() {
+        let url = page_url_with_accent("light", "zh-Hans", Some("f7630c"));
+        assert_eq!(
+            url.query_pairs()
+                .find(|(key, _)| key == "appPlatform")
+                .map(|(_, value)| value.into_owned())
+                .as_deref(),
+            Some("windows")
+        );
+        assert_eq!(
+            url.query_pairs()
+                .find(|(key, _)| key == "accent")
+                .map(|(_, value)| value.into_owned())
+                .as_deref(),
+            Some("F7630C")
+        );
+
+        // 非法值不写进 URL，让官网回退到自己的默认蓝色，而不是把坏色值透传。
+        for invalid in [
+            None,
+            Some(""),
+            Some("#F7630C"),
+            Some("xyzxyz"),
+            Some("12345"),
+        ] {
+            assert!(
+                page_url_with_accent("light", "zh-Hans", invalid)
+                    .query_pairs()
+                    .all(|(key, _)| key != "accent"),
+                "非法 accent 不应进入推荐页 URL"
+            );
+        }
+    }
+
     #[test]
     fn only_official_recommendation_paths_are_embedded() {
         for allowed in [
@@ -1292,7 +1454,7 @@ mod tests {
     #[test]
     fn browser_destination_keeps_item_and_drops_embed_parameters() {
         let current = Url::parse(
-            "https://sayall.app/recommendations/?embed=app&appPlatform=windows&theme=dark&item=vokie",
+            "https://sayall.app/recommendations/?embed=app&appPlatform=windows&theme=dark&accent=F7630C&item=vokie",
         )
         .unwrap();
         let target = browser_destination(Some(&current), "zh-Hans");
@@ -1403,6 +1565,40 @@ mod tests {
         );
     }
 
+    /// 重试/换主题/语言时保留 `item` 等站内参数，但 `accent` 必须换成当前值，
+    /// 不能把旧强调色或重复参数带进新地址。
+    #[test]
+    fn embedded_destination_replaces_accent_without_duplicating_it() {
+        let current = Url::parse(
+            "https://sayall.app/recommendations/?embed=app&appPlatform=windows&theme=dark&accent=112233&item=vokie",
+        )
+        .unwrap();
+        let target =
+            embedded_destination_with_accent(Some(&current), "light", "zh-Hans", Some("f7630c"));
+        let accents: Vec<String> = target
+            .query_pairs()
+            .filter(|(key, _)| key == "accent")
+            .map(|(_, value)| value.into_owned())
+            .collect();
+        assert_eq!(accents, vec!["F7630C".to_owned()]);
+        assert_eq!(
+            target
+                .query_pairs()
+                .find(|(key, _)| key == "item")
+                .map(|(_, value)| value.into_owned())
+                .as_deref(),
+            Some("vokie")
+        );
+        assert_eq!(
+            target
+                .query_pairs()
+                .find(|(key, _)| key == "theme")
+                .map(|(_, value)| value.into_owned())
+                .as_deref(),
+            Some("light")
+        );
+    }
+
     #[test]
     fn retry_falls_back_to_the_list_for_unembedded_pages() {
         for current in [
@@ -1440,6 +1636,27 @@ mod tests {
         assert!(HIDE_SCROLLBARS_SCRIPT.contains("DOMContentLoaded"));
         // 同一文档重复注入只应留下一个 style，避免站内跳转累积节点。
         assert!(HIDE_SCROLLBARS_SCRIPT.contains("sayall-hide-scrollbars"));
+        // 嵌入标记必须早于官网 JS 设置，否则重导航会先闪出官网 header
+        // （主题切换、菜单）；CSS 也兜底隐藏 header/footer。
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains(r#"dataset.recEmbedded = "app""#));
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains(".site-header"));
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains(".site-footer"));
+        // 文档创建时 documentElement 可能还不存在；必须判空后重试，
+        // 否则脚本抛错会连背景/圆角/右内边距一起失效（2026-12-03 用户实测）。
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains("const root = document.documentElement"));
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains("if (!root) return false"));
+    }
+
+    /// 强调色变化走原地 CSS 更新，不能让页面重新导航（重载会闪出官网 header
+    /// 和缩放布局）。
+    #[test]
+    fn accent_update_script_recolors_in_place() {
+        let script = accent_update_script("A94DC1");
+        assert!(script.contains("--rec-accent"));
+        assert!(script.contains("#A94DC1"));
+        assert!(script.contains("searchParams.set('accent', 'A94DC1')"));
+        assert!(script.contains("history.replaceState"));
+        assert!(!script.contains("location.replace"));
     }
 
     /// 推荐页的空白背景必须由 WebView 画布提供，网页自身只留透明背景；
@@ -1464,6 +1681,21 @@ mod tests {
         let source = include_str!("recommendations.rs");
         assert!(source.contains(".background_color(canvas_color(theme))"));
         assert!(source.contains("set_background_color(Some(canvas_color(theme)))"));
+    }
+
+    /// 官网嵌入式页面默认沿用 Mac 的 22px 左右内容留白；Windows 主内容
+    /// `.content` 的右内边距是 13.5px。注入脚本必须只收窄右侧，否则推荐页
+    /// 右栏卡片边缘会比按键、设置等其他页面多出 8.5px 的空白。
+    #[test]
+    fn recommendations_right_inset_matches_content_panel() {
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains(
+            "html[data-rec-embedded=app][data-rec-platform=windows] .rec-root { padding-right: 13.5px !important; }"
+        ));
+        let stylesheet = include_str!("../../src/styles.css");
+        assert!(
+            stylesheet.contains("padding: 10px 13.5px 0 22px;"),
+            "src/styles.css 的 `.content` 右内边距已变化，推荐页右侧留白需要同步"
+        );
     }
 
     /// 推荐页子 WebView 必须挂上这个脚本；漏挂的话整页滚动条直接回来。

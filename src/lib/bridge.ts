@@ -1547,6 +1547,15 @@ export async function hideRecommendationsPage(): Promise<void> {
 }
 
 /**
+ * 系统强调色变化：已就绪的嵌入页原地更新 `--rec-accent` 与 URL 参数，
+ * 不重新导航（整页重载会闪出官网 header 和缩放布局）。
+ */
+export async function updateRecommendationsAccent(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("update_recommendations_accent");
+}
+
+/**
  * 失败后重试：重新加载**当前**推荐页（保留 `?item=` 详情参数），
  * 而不是回到列表；generation 语义与 `showRecommendationsPage` 相同。
  */

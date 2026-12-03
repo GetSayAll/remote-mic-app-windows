@@ -100,6 +100,15 @@ export const navigationItems: NavigationItem[] = mergeNavigationItems(
   privateFeaturePages,
 );
 
+/**
+ * 更新完成提示是主 WebView 里的模态 `<dialog>`；推荐页的内容是独立子
+ * WebView，会盖住弹窗（只留下遮罩，侧栏因此不可点）。弹窗前先切到设置页，
+ * 关闭后由调用方恢复；其他页面不受影响。
+ */
+export function pageForUpdateCompletedDialog(page: string): string {
+  return page === "recommendations" ? "settings" : page;
+}
+
 const ACTIVE_PAGE_STORAGE_KEY = "sayall.activePage";
 const LIVENESS_STORAGE_KEY = "sayall.livenessHeartbeat";
 /** 心跳由 1 秒运行快照轮询续写；5 秒内仍新鲜即视为重载而非冷启动，
