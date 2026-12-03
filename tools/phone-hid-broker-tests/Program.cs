@@ -4,7 +4,8 @@ using System.Text;
 if (OperatingSystem.IsWindows() && args is ["--pipe", var expectedPid])
 {
     using var slot = new SemaphoreSlim(1, 1);
-    using var pipe = BrokerPipe.Listen(first: true);
+    using var client = System.Diagnostics.Process.GetProcessById(int.Parse(expectedPid));
+    using var pipe = BrokerPipe.Listen(BrokerPipe.ClientUser(client), first: true);
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
     Console.WriteLine("ready");
     await pipe.WaitForConnectionAsync(deadline.Token);

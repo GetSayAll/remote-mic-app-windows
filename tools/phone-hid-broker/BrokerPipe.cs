@@ -1,5 +1,7 @@
 using System.IO.Pipes;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.Security.Principal;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -18,12 +20,25 @@ internal static class BrokerPipe
     public static bool IsPeer(NamedPipeServerStream pipe, int expectedPid) =>
         GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid) && pid == expectedPid;
 
-    public static NamedPipeServerStream Listen(bool first)
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(SafeProcessHandle process, TokenAccessLevels access,
+        out SafeAccessTokenHandle token);
+
+    public static SecurityIdentifier ClientUser(Process process)
     {
-        // Deny network logons and grant local users data access without pipe-instance creation.
+        if (!OpenProcessToken(process.SafeHandle, TokenAccessLevels.Query, out var token))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        using (token)
+        using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
+            return identity.User ?? throw new InvalidOperationException("Client has no user SID.");
+    }
+
+    public static NamedPipeServerStream Listen(SecurityIdentifier clientUser, bool first)
+    {
+        // Deny network logons and grant the approved desktop user data access without pipe-instance creation.
         // Medium integrity label allows a non-elevated client in the approved desktop session.
         var acl = new PipeSecurity();
-        acl.SetSecurityDescriptorSddlForm("D:P(D;;GA;;;NU)(A;;GA;;;BA)(A;;GA;;;SY)(A;;0x12019b;;;AU)");
+        acl.SetSecurityDescriptorSddlForm($"D:P(D;;GA;;;NU)(A;;GA;;;BA)(A;;GA;;;SY)(A;;0x3;;;{clientUser.Value})");
         var pipe = NamedPipeServerStreamAcl.Create($"SayAll.PhoneDoubao.v1.{Environment.ProcessId}",
             PipeDirection.InOut, 2, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None),

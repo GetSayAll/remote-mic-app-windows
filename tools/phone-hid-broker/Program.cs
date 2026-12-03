@@ -69,8 +69,9 @@ internal static class Program
                 }
             }
 
-            using var first = BrokerPipe.Listen(first: true);
-            using var second = BrokerPipe.Listen(first: false);
+            var clientUser = BrokerPipe.ClientUser(client);
+            using var first = BrokerPipe.Listen(clientUser, first: true);
+            using var second = BrokerPipe.Listen(clientUser, first: false);
             async Task Serve(NamedPipeServerStream pipe)
             {
                 try
