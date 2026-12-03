@@ -594,13 +594,10 @@ fn is_token(value: &str) -> bool {
 }
 
 fn is_operation_id(value: &str) -> bool {
-    let Some(suffix) = value.strip_prefix("op_") else {
-        return false;
-    };
-    (12..=64).contains(&suffix.len())
-        && suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'_' || byte == b'-')
+    // Mac 生成 12 位十六进制；兼容旧 Windows 事件里的 `op_` 前缀，但新事件
+    // 不再带前缀，避免同一字段出现两套格式。
+    let candidate = value.strip_prefix("op_").unwrap_or(value);
+    (12..=64).contains(&candidate.len()) && candidate.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn new_operation_id() -> String {
@@ -612,7 +609,7 @@ fn new_operation_id() -> String {
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = u64::from(std::process::id());
     let mixed = now ^ (pid << 32) ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    format!("op_{:012x}", mixed & 0xffff_ffff_ffff)
+    format!("{:012x}", mixed & 0xffff_ffff_ffff)
 }
 
 #[cfg(test)]
@@ -640,7 +637,14 @@ mod tests {
     #[test]
     fn canonical_event_uses_mac_field_order_and_passes_final_filter() {
         let line = valid_event();
-        assert!(line.starts_with("PUBLIC_EVENT schema_version=1 operation_id=op_"));
+        assert!(line.starts_with("PUBLIC_EVENT schema_version=1 operation_id="));
+        let operation_id = line
+            .split_once("operation_id=")
+            .and_then(|(_, rest)| rest.split(' ').next())
+            .expect("operation id");
+        assert_eq!(operation_id.len(), 12);
+        assert!(operation_id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(!operation_id.starts_with("op_"));
         assert!(line.contains(" samples=320 source=bluetooth"));
         assert!(line.contains(
             "samples=320 source=bluetooth remote_model_family=xiaomi audio_device_kind=vb_cable voice_tool=doubao"
