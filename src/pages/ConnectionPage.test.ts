@@ -623,6 +623,9 @@ describe("VB-CABLE first-launch guidance", () => {
       "2豆包长按语音键选 右 Alt",
       "3切到豆包后，按住遥控器语音键说话",
     ]);
+    expect(wrapper.text()).toContain(
+      "移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。"
+    );
     expect(wrapper.find(".capture-switch").exists()).toBe(true);
     wrapper.unmount();
   });

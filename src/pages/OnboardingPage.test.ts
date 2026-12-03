@@ -1320,6 +1320,9 @@ describe("Onboarding input tool step", () => {
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("data-gate-code")).toBe("tool.doubao.authorization_required");
     expect(wrapper.text()).toContain("支持更多输入工具");
+    expect(wrapper.text()).toContain(
+      "移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。"
+    );
 
     // 点击开关 → 确认弹窗 → 开启 → 状态读回 → 门禁通过。
     await wrapper.find('input[type="checkbox"]').trigger("change");

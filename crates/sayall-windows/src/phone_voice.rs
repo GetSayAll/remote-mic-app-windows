@@ -131,6 +131,8 @@ pub mod voice_code {
     pub const INJECTION_FAILED: &str = "voice_injection_failed";
     /// 音频会话没开起来。
     pub const AUDIO_UNAVAILABLE: &str = "voice_output_unavailable";
+    /// 当前输入工具不支持手机语音。
+    pub const MOBILE_UNSUPPORTED: &str = "voice_mobile_unsupported";
 }
 
 /// 设备层虚拟 HID 触发器（右 Alt）。
@@ -175,8 +177,8 @@ pub fn press(
             tool_label(tool),
         ));
         return Err(PhoneVoiceError::new(
-            voice_code::INJECTION_FAILED,
-            "豆包会丢弃模拟按键。请改用微信输入法，或打开“支持更多输入工具”并安装增强组件。",
+            voice_code::MOBILE_UNSUPPORTED,
+            "当前不支持豆包语音输入，请改用微信输入法或实体遥控器。",
         ));
     }
     // Typeless 只认「按一下开始、再按一下结束」，不能沿用按住和弦。
@@ -555,6 +557,13 @@ impl PhoneVoiceAccess {
         *lock(&self.tool)
     }
 
+    /// 当前输入工具是否属于「电脑端可用、移动端不支持」的组合。
+    ///
+    /// 只读判定，供移动端在启动语音前拒绝；不影响实体遥控器路径。
+    pub fn mobile_voice_unsupported(&self) -> bool {
+        matches!(self.tool_now(), Some(VoiceInputTool::Doubao))
+    }
+
     /// 在注入语音键**之前**取基线；回眸关闭或没有捕获运行时时返回 `None`。
     pub fn begin_transcript(&self) -> Option<PhoneTranscriptSession> {
         let runtime = self.transcript.as_ref()?;
@@ -719,6 +728,7 @@ mod tests {
 
         assert_eq!(access.tool_now(), Some(VoiceInputTool::Doubao));
         assert_eq!(access.hotkey_now(), None);
+        assert!(access.mobile_voice_unsupported());
 
         *lock(&tool) = Some(VoiceInputTool::Wechat);
         *lock(&hotkey) = Some(KeyChord {
@@ -726,6 +736,7 @@ mod tests {
         });
 
         assert_eq!(access.tool_now(), Some(VoiceInputTool::Wechat));
+        assert!(!access.mobile_voice_unsupported());
         assert_eq!(
             access.hotkey_now(),
             Some(KeyChord {
@@ -734,10 +745,10 @@ mod tests {
         );
     }
 
-    /// 豆包没有虚拟 HID 时必须在按下阶段失败，不能注入一个注定被丢弃的键、
-    /// 更不能让手机收到「voice_start ok」。
+    /// 豆包在手机路径上不支持：没有虚拟 HID 时必须在按下阶段失败，
+    /// 不能注入一个注定被丢弃的键，更不能让手机收到「voice_start ok」。
     #[test]
-    fn doubao_without_virtual_hid_fails_before_injection() {
+    fn doubao_mobile_path_fails_before_injection() {
         let send_input = SendInputRuntime::new();
         let audio = AudioRuntime::new();
         let error = press(
@@ -751,9 +762,9 @@ mod tests {
             1,
             1,
         )
-        .expect_err("豆包缺少虚拟 HID 时必须返回错误");
+        .expect_err("豆包手机路径必须返回错误");
 
-        assert_eq!(error.code, voice_code::INJECTION_FAILED);
+        assert_eq!(error.code, voice_code::MOBILE_UNSUPPORTED);
         assert!(error.detail.contains("豆包"));
     }
 

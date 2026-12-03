@@ -1906,6 +1906,9 @@ onUnmounted(() => {
                 {{ toolChordPill("doubao").label }}
               </span>
             </div>
+            <div class="info-callout callout-small">
+              {{ t("移动端（iOS App / 微信小程序）暂不支持豆包语音输入；实体遥控器不受影响。") }}
+            </div>
             <div class="switch-line">
               <label
                 class="toggle-row"

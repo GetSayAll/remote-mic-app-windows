@@ -66,6 +66,7 @@ describe("MobileRemoteSection", () => {
     const publicWrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
     expect(publicWrapper.find(".mobile-remote-card.mac-style").exists()).toBe(false);
     expect(publicWrapper.find(".mobile-remote-icon.ios svg").attributes("viewBox")).toBe("0 0 24 24");
+    expect(publicWrapper.text()).toContain("移动端语音暂不支持豆包输入法");
     publicWrapper.unmount();
 
     const privateWrapper = mount(MobileRemoteSection, {
