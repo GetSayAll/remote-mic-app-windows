@@ -68,7 +68,16 @@ fn canvas_color(theme: &str) -> Color {
 /// `::-webkit-scrollbar` 规则，所以这里用 `!important` 压过它。
 const HIDE_SCROLLBARS_SCRIPT: &str = r##"
 (() => {
-  const theme = new URLSearchParams(location.search).get("theme");
+  const parameters = new URLSearchParams(location.search);
+  const theme = parameters.get("theme");
+  const embedded = parameters.get("embed") === "app";
+  // 在官网自己的脚本之前就打上嵌入标记：否则重导航时官网 header（主题切换、
+  // 菜单）会先渲染一帧，再被官网 JS 隐藏，用户会看到右上角闪出控件。
+  if (embedded) {
+    document.documentElement.dataset.recEmbedded = "app";
+    const platform = parameters.get("appPlatform");
+    if (platform) document.documentElement.dataset.recPlatform = platform;
+  }
   // html 露出的圆角/间隙用侧栏色，body 本身是主内容画布色。
   const sidebar = theme === "dark" ? "#1b1d23" : "#edeef4";
   const canvas = theme === "dark" ? "#15161a" : "#f4f5f8";
@@ -80,6 +89,7 @@ const HIDE_SCROLLBARS_SCRIPT: &str = r##"
     // 官网嵌入式样式按 Mac 的 22px 左右内容留白渲染。Windows 主内容的右内边距是
     // 13.5px（见 `.content`），不覆盖时右侧会比按键、设置等其他页面多出 8.5px。
     `html[data-rec-embedded=app][data-rec-platform=windows] .rec-root { padding-right: 13.5px !important; }`,
+    "html[data-rec-embedded=app] .site-header, html[data-rec-embedded=app] .site-footer { display: none !important; }",
   ].join("\n");
   const apply = () => {
     const host = document.head || document.documentElement;
@@ -324,6 +334,19 @@ fn system_accent_hex() -> String {
     crate::accent::read_system_accent_color()
         .map(|color| format!("{:02X}{:02X}{:02X}", color.r, color.g, color.b))
         .unwrap_or_else(fallback)
+}
+
+/// 原地更新嵌入页强调色：改官网 `.rec-root` 的 `--rec-accent`，并用
+/// `history.replaceState` 同步 URL 里的 `accent`，不重新导航。整页重载会让
+/// 官网 header 和缩放布局闪一帧，用户要求换主题色时不出现明显闪动。
+fn accent_update_script(accent: &str) -> String {
+    debug_assert!(
+        accent.len() == 6 && accent.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "accent 必须是 6 位十六进制"
+    );
+    format!(
+        "(() => {{ const root = document.querySelector('.rec-root'); if (root) {{ root.style.setProperty('--rec-accent', '#{accent}'); }} const url = new URL(location.href); url.searchParams.set('accent', '{accent}'); history.replaceState(history.state, '', url); }})();"
+    )
 }
 
 /// 当前推荐页路径中，语言前缀之后的后缀（含前导 `/`）。
@@ -724,6 +747,35 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
         "event=show phase=completed result=passed mode=create generation={generation} theme={theme} language={language} accent={accent_label}"
     ));
     Ok(generation)
+}
+
+/// 系统强调色变化时的快速路径：页面已就绪且可见时只改 CSS 变量，不导航。
+/// 页面未就绪或已隐藏时静默 no-op；下一次 present 会读取最新系统色。
+#[tauri::command]
+pub fn update_recommendations_accent(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<RecommendationsState>();
+    if !state.visible.load(Ordering::Acquire) || state.phase.load(Ordering::Acquire) != PHASE_READY
+    {
+        return Ok(());
+    }
+    let Some(webview) = app.get_webview(LABEL) else {
+        return Ok(());
+    };
+    let accent = system_accent_hex();
+    match webview.eval(&accent_update_script(&accent)) {
+        Ok(()) => {
+            log(format!(
+                "event=accent_apply phase=completed result=passed mode=in_place accent={accent}"
+            ));
+            Ok(())
+        }
+        Err(error) => {
+            log(format!(
+                "event=accent_apply phase=completed result=failed mode=in_place reason=eval_failed accent={accent} error={error}"
+            ));
+            Err(format!("无法更新推荐页强调色: {error}"))
+        }
+    }
 }
 
 #[tauri::command]
@@ -1573,6 +1625,23 @@ mod tests {
         assert!(HIDE_SCROLLBARS_SCRIPT.contains("DOMContentLoaded"));
         // 同一文档重复注入只应留下一个 style，避免站内跳转累积节点。
         assert!(HIDE_SCROLLBARS_SCRIPT.contains("sayall-hide-scrollbars"));
+        // 嵌入标记必须早于官网 JS 设置，否则重导航会先闪出官网 header
+        // （主题切换、菜单）；CSS 也兜底隐藏 header/footer。
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains(r#"dataset.recEmbedded = "app""#));
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains(".site-header"));
+        assert!(HIDE_SCROLLBARS_SCRIPT.contains(".site-footer"));
+    }
+
+    /// 强调色变化走原地 CSS 更新，不能让页面重新导航（重载会闪出官网 header
+    /// 和缩放布局）。
+    #[test]
+    fn accent_update_script_recolors_in_place() {
+        let script = accent_update_script("A94DC1");
+        assert!(script.contains("--rec-accent"));
+        assert!(script.contains("#A94DC1"));
+        assert!(script.contains("searchParams.set('accent', 'A94DC1')"));
+        assert!(script.contains("history.replaceState"));
+        assert!(!script.contains("location.replace"));
     }
 
     /// 推荐页的空白背景必须由 WebView 画布提供，网页自身只留透明背景；

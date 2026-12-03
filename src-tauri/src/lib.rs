@@ -48,7 +48,7 @@ use membership::{
 use platform::PlatformRuntime;
 use recommendations::{
     go_back_recommendations, hide_recommendations, open_recommendations_website,
-    retry_recommendations, show_recommendations,
+    retry_recommendations, show_recommendations, update_recommendations_accent,
 };
 use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
 use updater::{
@@ -7288,6 +7288,7 @@ pub fn run() {
         hide_main_window_from_title_bar,
         show_recommendations,
         retry_recommendations,
+        update_recommendations_accent,
         hide_recommendations,
         open_recommendations_website,
         go_back_recommendations,
@@ -7453,6 +7454,7 @@ pub fn run() {
         hide_main_window_from_title_bar,
         show_recommendations,
         retry_recommendations,
+        update_recommendations_accent,
         hide_recommendations,
         open_recommendations_website,
         go_back_recommendations,

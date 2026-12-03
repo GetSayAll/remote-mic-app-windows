@@ -12,6 +12,7 @@ const bridge = vi.hoisted(() => ({
   retryRecommendationsPage: vi.fn(),
   showRecommendationsPage: vi.fn(),
   subscribeAccentChanges: vi.fn(),
+  updateRecommendationsAccent: vi.fn(),
 }));
 
 const eventApi = vi.hoisted(() => ({ listen: vi.fn() }));
@@ -49,6 +50,7 @@ beforeEach(() => {
   bridge.subscribeAccentChanges
     .mockReset()
     .mockResolvedValue(() => undefined);
+  bridge.updateRecommendationsAccent.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -296,9 +298,7 @@ describe("推荐页状态壳", () => {
       return unlistenAccent;
     });
     bridge.isTauriRuntime.mockReturnValue(true);
-    bridge.showRecommendationsPage
-      .mockResolvedValueOnce(12)
-      .mockResolvedValueOnce(13);
+    bridge.showRecommendationsPage.mockResolvedValue(12);
     bridge.hideRecommendationsPage.mockResolvedValue(undefined);
     eventApi.listen.mockResolvedValue(() => undefined);
 
@@ -308,11 +308,8 @@ describe("推荐页状态壳", () => {
 
     accentHandler?.({ r: 247, g: 99, b: 12 });
     await flushPromises();
-    expect(bridge.showRecommendationsPage).toHaveBeenCalledTimes(2);
-    expect(bridge.showRecommendationsPage).toHaveBeenLastCalledWith(
-      "light",
-      "zh-Hans",
-    );
+    expect(bridge.updateRecommendationsAccent).toHaveBeenCalledTimes(1);
+    expect(bridge.showRecommendationsPage).toHaveBeenCalledTimes(1);
 
     wrapper.unmount();
     expect(unlistenAccent).toHaveBeenCalledTimes(1);

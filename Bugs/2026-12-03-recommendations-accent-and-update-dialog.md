@@ -18,6 +18,9 @@
   - 1.9.21 安装版 WebView2 History：
     `https://sayall.app/recommendations/?embed=app&appPlatform=windows&theme=light&accent=F7630C`
     （2026-12-03 15:40:57）；
+  - 2026-12-03 用户录屏 11.4s（30fps，2880×1620）：在 Windows「个性化 > 颜色」
+    连续切换强调色时，应用整页短暂缩放/白屏，随后恢复；录屏中还能看到官网
+    header 的主题切换和菜单闪现。
   - 1.9.20 启动后 UI Automation 在窗口内找到 `ControlType.Window`「更新已就绪」，
     位置 `1061,706 760x282`，按钮「好」在 `1696,885`；主 WebView 的背景被
     `dialog::backdrop` 压暗，弹窗内容被推荐页子 WebView 覆盖；
@@ -29,22 +32,30 @@
      支持的 `accent`，官网回退默认蓝；
   2. 「无线麦已更新」是主 WebView 里的模态 `<dialog>`，推荐页是独立子 WebView
      且始终在宿主之上；弹窗内容被网页盖住，只剩 `::backdrop` 遮罩挡住侧栏。
+  3. 强调色变化走整页 `location.replace`：官网 header（主题切换、菜单）在官网
+     JS 设置 `data-rec-embedded=app` 前先渲染，用户会看到右上角闪出控件；整页
+     重载还伴随布局缩放/白屏一帧。
 - 修复：
   - `src-tauri/src/recommendations.rs`：读取 Windows 系统强调色并追加
     `accent=RRGGBB`（读取失败回退内置 `5F62DB`）；重试/主题/语言重载保留并替换该参数；
     「打开官网」去掉该参数。非法值不传，官网回退默认蓝。
-  - `src/pages/RecommendationsPage.vue`：订阅 `system-accent-changed`，系统强调色
-    变化时立即 `showRecommendationsPage`，不用切走侧边栏再回来；卸载时退订。
+  - 新增 `update_recommendations_accent` 命令：已就绪/可见时只 eval
+    `.rec-root.style.setProperty('--rec-accent', ...)` 并用 `history.replaceState`
+    同步 URL，不重新导航；`RecommendationsPage.vue` 的 `system-accent-changed`
+    监听改为调用它，卸载时退订。
+  - 初始化脚本在官网 JS 之前设置 `data-rec-embedded=app` /
+    `data-rec-platform=windows`，并兜底隐藏 `.site-header` / `.site-footer`，
+    消除重导航时右上角主题切换/菜单的闪现。
   - `src/App.vue`：更新完成提示出现前，若当前页是「推荐」，先切到「设置」页，
     让推荐子 WebView 卸载/隐藏；关闭弹窗后恢复原页面。
   - `src/navigation.ts`：新增 `pageForUpdateCompletedDialog`，把上述 z-order 规则
     做成可单测的纯函数。
 - 验证：
-  - `cargo test -p sayall-windows-app --lib recommendations::`：15 passed（含新增
-    accent URL、accent 替换、右内边距规则）；
+  - `cargo test -p sayall-windows-app --lib recommendations::`：16 passed（含新增
+    accent URL、accent 原地更新脚本、右内边距规则）；
   - PR 分支全量前端 `node node_modules/vitest/vitest.mjs run`：54 文件
-    832 passed | 10 skipped；其中导航/弹窗/推荐页 24 passed（含强调色事件立即
-    重新加载、监听卸载用例）；
+    832 passed | 10 skipped；其中导航/弹窗/推荐页 24 passed（含强调色事件调用
+    原地更新、监听卸载用例）；
   - `vue-tsc --noEmit`：exit 0；
   - `cargo check -p sayall-windows-app --features runtime-simulation`：exit 0；
   - 本地测试包 1.9.21：`target/release/bundle/nsis/无线麦 SayAll_1.9.21_x64-setup.exe`
@@ -54,7 +65,10 @@
     `accent=F7630C`。
   - 浏览器按子 WebView 实际宽度 928px 实测：`accent=F7630C` 时官网按钮/链接计算色为
     `rgb(247, 99, 12)`，右栏卡片右缘由 22px 收窄到 13.5px。
-  - **安装版强调色热切换复验 deferred**：1.9.21 包在“立即重新加载”改动之前构建，
-    只验证了初始 accent；PR 内由前端单测覆盖，需重新出包后改系统强调色确认。
+  - 浏览器原地更新脚本实测：`--rec-accent` 从 `#A94DC1` 改为 `#F7630C` 后按钮颜色
+    立即变为 `rgb(247, 99, 12)`，`location.href` 的 `accent` 同步为 `F7630C`，
+    没有发生页面导航。
+  - **安装版强调色热切换复验 deferred**：1.9.21 包在“立即重载”改动之前构建，
+    只验证了初始 accent；PR 内由前端与 Rust 单测覆盖，需重新出包后改系统强调色确认。
 - 隐私检查：记录只含颜色值、公开 URL 和本机测试路径；未包含设备身份、语音内容、
   个人文件路径或凭据。

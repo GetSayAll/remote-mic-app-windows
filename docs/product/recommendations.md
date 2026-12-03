@@ -27,9 +27,14 @@
   - `theme` 跟随 App 当前浅色/深色外观；切换外观时重新加载同一页面；
   - `accent` 跟随 Windows 系统强调色（应用 UI 同源，6 位大写十六进制、不带 `#`）；
     读取失败时回退到 App 内置强调色 `5F62DB`，不退回官网默认蓝色；系统强调色变化时
-    立即重新导航，重新进入或切换外观/语言时也按当前强调色替换，避免页面保留旧色；
+    原地更新官网 `.rec-root` 的 `--rec-accent` 并用 `history.replaceState` 同步 URL，
+    不重新导航（整页重载会闪出官网 header 和缩放布局）；重新进入或切换外观/语言时
+    再按当前强调色替换；
   - 注入 `html` 侧栏色和 `body` 的 `--surface-canvas` 色，`body` 最小高度为视口高度，
     圆角外露侧栏色，页面空白区域也填到内容区底部。
+  - 初始化脚本在官网自己的 JS 之前设置 `data-rec-embedded=app` /
+    `data-rec-platform=windows`，并兜底隐藏 `.site-header` / `.site-footer`；
+    否则重导航时右上角会先闪出官网的主题切换和菜单。
   - 官网嵌入式样式使用 Mac 口径的 22px 左右内容留白；Windows 注入
     `padding-right: 13.5px`，与 `.content` 右内边距一致，右栏卡片边缘与其他页面对齐。
 - 页面内部的列表/详情导航由官网自己的 `?item=<slug>` 与浏览器历史处理；
