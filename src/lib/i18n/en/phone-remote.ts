@@ -16,6 +16,7 @@ const phoneRemote = {
   "连接失败": "Connection failed",
   "显示二维码": "Show QR Code",
   "无线麦 SayAll 移动端": "SayAll Mobile",
+  "本机语音测试组件已就绪。请将豆包长按快捷键设为右 Alt，使用 iPhone 验证听写。": "The local test component is ready. Set Doubao’s hold shortcut to Right Alt and test dictation from your iPhone.",
   "无线麦 SayAll iOS App": "SayAll iOS App",
   "开启连接后，打开无线麦 SayAll 会优先自动连接，无需扫码。":
     "Once connected, SayAll opens and connects automatically. No scanning needed.",

@@ -49,8 +49,6 @@ use crate::typeless_tap::{
 pub struct PhoneVoiceSession {
     /// 已按下的触发方式；`None` 表示没有按下（例如用户没配快捷键）。
     held: Option<HeldTrigger>,
-    /// 本次会话使用的虚拟 HID 触发器（若走设备层）。释放时成对调用。
-    virtual_hid: Option<Arc<dyn VirtualHidTrigger>>,
     /// 音频代次；`None` 表示音频会话没开起来。
     audio_generation: Option<u64>,
     /// Typeless 会话：两次独立 Right Alt 点按之间由它保存时序状态。
@@ -65,7 +63,7 @@ enum HeldTrigger {
     /// 通过 `SendInput` 注入的「按住说话」和弦。
     Chord(KeyChord),
     /// 通过设备层虚拟 HID 发出的右 Alt。
-    VirtualHid,
+    VirtualHid(Box<dyn VirtualHidHold>),
 }
 
 impl PhoneVoiceSession {
@@ -140,10 +138,13 @@ pub mod voice_code {
 /// 虚拟 HID 设备发出真实报告。未安装/未启用时没有实现；此时豆包路径必须
 /// 返回明确错误，不能退回到注定无效的 `SendInput` 并假装成功。
 pub trait VirtualHidTrigger: Send + Sync + std::fmt::Debug {
-    /// 按下右 Alt（E0 38）。保持时长由调用方控制。
-    fn press(&self) -> Result<(), String>;
-    /// 释放右 Alt，必须与 [`Self::press`] 成对。
-    fn release(&self) -> Result<(), String>;
+    fn available(&self) -> bool;
+    /// Each press owns a separate connection. Closing it releases only this hold.
+    fn press(&self) -> Result<Box<dyn VirtualHidHold>, String>;
+}
+
+pub trait VirtualHidHold: Send + Sync + std::fmt::Debug {
+    fn release(self: Box<Self>) -> Result<(), String>;
 }
 
 /// 按下：切输入法 → 注入和弦 → 开音频会话。
@@ -169,9 +170,9 @@ pub fn press(
     // 0) 豆包只接受设备层按键。没有虚拟 HID 时立即失败：不能让调用方以为
     //    「已按下」，也不能退回 SendInput 再静默丢弃。
     let needs_virtual_hid = matches!(tool, Some(VoiceInputTool::Doubao));
-    if needs_virtual_hid && virtual_hid.is_none() {
+    if needs_virtual_hid && !doubao_supported(hotkey.as_ref(), virtual_hid.as_deref()) {
         gatt_note(format!(
-            "chord_press result=skipped source=phone session={session_id} reason=virtual_hid_unavailable tool={}",
+            "chord_press result=skipped source=phone session={session_id} reason=right_alt_or_broker_unavailable tool={}",
             tool_label(tool),
         ));
         return Err(PhoneVoiceError::new(
@@ -227,9 +228,8 @@ pub fn press(
     // 2) 触发语音键。豆包走设备层虚拟 HID（右 Alt）；其余工具沿用 SendInput 和弦。
     if needs_virtual_hid {
         let trigger = virtual_hid.expect("no virtual HID checked above");
-        press_virtual_hid(trigger.as_ref(), session_id)?;
-        session.held = Some(HeldTrigger::VirtualHid);
-        session.virtual_hid = Some(trigger);
+        let hold = press_virtual_hid(trigger.as_ref(), session_id)?;
+        session.held = Some(HeldTrigger::VirtualHid(hold));
     } else {
         match hotkey {
             Some(chord) => {
@@ -271,24 +271,35 @@ pub fn press(
     Ok(session)
 }
 
+fn doubao_supported(hotkey: Option<&KeyChord>, trigger: Option<&dyn VirtualHidTrigger>) -> bool {
+    hotkey.is_some_and(|chord| chord.keys == [crate::send_input::KeyCode::RightAlt])
+        && trigger.is_some_and(|trigger| trigger.available())
+}
+
+fn release_hid(hold: Box<dyn VirtualHidHold>) {
+    match hold.release() {
+        Ok(()) => {
+            gatt_note("chord_release result=submitted source=phone trigger=virtual_hid".into())
+        }
+        Err(reason) => gatt_note(format!(
+            "chord_release result=err source=phone trigger=virtual_hid reason={reason}"
+        )),
+    }
+}
+
 /// 设备层按下右 Alt。失败返回稳定错误码，文案由上层决定。
 fn press_virtual_hid(
     trigger: &dyn VirtualHidTrigger,
     session_id: u64,
-) -> Result<(), PhoneVoiceError> {
-    if let Err(error) = trigger.press() {
-        gatt_note(format!(
-            "chord_press result=err source=phone session={session_id} trigger=virtual_hid error_domain=virtual_hid error_code=press_failed reason=injection_failed retryable=true"
-        ));
-        return Err(PhoneVoiceError::new(
-            voice_code::INJECTION_FAILED,
-            format!("虚拟 HID 按下失败：{error}"),
-        ));
-    }
+) -> Result<Box<dyn VirtualHidHold>, PhoneVoiceError> {
+    let hold = trigger.press().map_err(|error| {
+        gatt_note(format!("chord_press result=err source=phone session={session_id} trigger=virtual_hid reason={error}"));
+        PhoneVoiceError::new(voice_code::INJECTION_FAILED, "本机语音组件未能按下右 Alt。")
+    })?;
     gatt_note(format!(
-        "chord_press result=ok source=phone session={session_id} trigger=virtual_hid"
+        "chord_press result=submitted source=phone session={session_id} trigger=virtual_hid"
     ));
-    Ok(())
+    Ok(hold)
 }
 
 /// 开始 Typeless 会话：发第一次 Right Alt 点按。
@@ -446,8 +457,7 @@ fn wait_typeless_stop_gap(tap: &TypelessTap) {
 
 /// 释放：先放开和弦，再收尾音频。两步各自独立，任一步失败都不影响另一步。
 ///
-/// 顺序是有意的——**先放开按键**：按键按住的后果（AI 应用一直在听）比音频多收一会儿
-/// 更糟，而且前者用户立刻能感觉到。
+/// 普通和弦先松键。豆包正常松手先排空音频再松键，断连走 interrupt 立即松键。
 pub fn release(
     send_input: &SendInputRuntime,
     audio: &AudioRuntime,
@@ -466,18 +476,15 @@ pub fn release(
                 ));
             }
         }
-        Some(HeldTrigger::VirtualHid) => {
-            if let Some(trigger) = session.virtual_hid.take() {
-                if let Err(error) = trigger.release() {
-                    gatt_note(format!(
-                        "chord_release result=err source=phone trigger=virtual_hid error_domain=virtual_hid error_code=release_failed retryable=true detail={error}"
-                    ));
+        Some(HeldTrigger::VirtualHid(hold)) => {
+            if let Some(generation) = session.audio_generation.take() {
+                if audio.finish_session(generation).is_err() {
+                    gatt_note("audio_finish result=err source=phone trigger=virtual_hid".into());
                 }
             }
+            release_hid(hold);
         }
-        None => {
-            let _ = session.virtual_hid.take();
-        }
+        None => {}
     }
     if let Some(generation) = session.audio_generation.take() {
         if let Err(error) = audio.finish_session(generation) {
@@ -508,18 +515,8 @@ pub fn interrupt(
                 ));
             }
         }
-        Some(HeldTrigger::VirtualHid) => {
-            if let Some(trigger) = session.virtual_hid.take() {
-                if let Err(error) = trigger.release() {
-                    gatt_note(format!(
-                        "chord_release result=err source=phone reason=interrupt trigger=virtual_hid error_domain=virtual_hid error_code=release_failed retryable=true detail={error}"
-                    ));
-                }
-            }
-        }
-        None => {
-            let _ = session.virtual_hid.take();
-        }
+        Some(HeldTrigger::VirtualHid(hold)) => release_hid(hold),
+        None => {}
     }
     if session.audio_generation.take().is_some() {
         let _ = audio.interrupt_session();
@@ -635,19 +632,43 @@ mod tests {
     #[derive(Debug, Default)]
     struct FakeVirtualHid {
         presses: AtomicUsize,
-        releases: AtomicUsize,
+        releases: Arc<AtomicUsize>,
     }
 
     impl VirtualHidTrigger for FakeVirtualHid {
-        fn press(&self) -> Result<(), String> {
-            self.presses.fetch_add(1, Ordering::SeqCst);
-            Ok(())
+        fn available(&self) -> bool {
+            true
         }
 
-        fn release(&self) -> Result<(), String> {
-            self.releases.fetch_add(1, Ordering::SeqCst);
+        fn press(&self) -> Result<Box<dyn VirtualHidHold>, String> {
+            self.presses.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(FakeHold(self.releases.clone())))
+        }
+    }
+
+    #[derive(Debug)]
+    struct FakeHold(Arc<AtomicUsize>);
+
+    impl VirtualHidHold for FakeHold {
+        fn release(self: Box<Self>) -> Result<(), String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
+    }
+
+    #[test]
+    fn doubao_requires_exact_right_alt_and_a_ready_broker() {
+        let hid = FakeVirtualHid::default();
+        let right = KeyChord {
+            keys: vec![KeyCode::RightAlt],
+        };
+        let left = KeyChord {
+            keys: vec![KeyCode::LeftAlt],
+        };
+        assert!(doubao_supported(Some(&right), Some(&hid)));
+        assert!(!doubao_supported(Some(&left), Some(&hid)));
+        assert!(!doubao_supported(None, Some(&hid)));
+        assert!(!doubao_supported(Some(&right), None));
     }
 
     struct TranscriptProvider {
@@ -899,12 +920,11 @@ mod tests {
         let audio = AudioRuntime::new();
         let hid = Arc::new(FakeVirtualHid::default());
 
-        press_virtual_hid(hid.as_ref(), 1).expect("虚拟 HID 按下应成功");
+        let hold = press_virtual_hid(hid.as_ref(), 1).expect("虚拟 HID 按下应成功");
         assert_eq!(hid.presses.load(Ordering::SeqCst), 1);
 
         let mut session = PhoneVoiceSession {
-            held: Some(HeldTrigger::VirtualHid),
-            virtual_hid: Some(hid.clone()),
+            held: Some(HeldTrigger::VirtualHid(hold)),
             ..PhoneVoiceSession::default()
         };
         assert!(session.is_holding());

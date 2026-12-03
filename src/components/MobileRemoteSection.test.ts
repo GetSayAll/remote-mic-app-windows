@@ -55,6 +55,15 @@ describe("MobileRemoteSection", () => {
     mocks.getPhoneRemoteSnapshot.mockResolvedValue(snapshot());
   });
 
+  it("shows right Alt setup for a connected local test broker", () => {
+    const wrapper = mount(MobileRemoteSection, {
+      props: { snapshot: snapshot(), phoneDoubaoBrokerReady: true },
+    });
+    expect(wrapper.text()).toContain("豆包长按快捷键设为右 Alt");
+    expect(wrapper.text()).not.toContain("暂不支持豆包");
+    wrapper.unmount();
+  });
+
   it("renders nothing when the private runtime is unavailable", () => {
     const wrapper = mount(MobileRemoteSection, {
       props: { snapshot: snapshot({ availability: "unavailable" }) },

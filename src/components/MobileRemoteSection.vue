@@ -22,7 +22,7 @@ import {
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
 
-const props = defineProps<{ snapshot?: PhoneRemoteSnapshot | null; macStyle?: boolean }>();
+const props = defineProps<{ snapshot?: PhoneRemoteSnapshot | null; phoneDoubaoBrokerReady?: boolean; macStyle?: boolean }>();
 const emit = defineEmits<{ navigate: [page: string] }>();
 
 const useMacStyle = computed(() => props.macStyle === true);
@@ -524,6 +524,9 @@ async function onCopyAppStoreLink(): Promise<void> {
     <div class="mobile-remote-heading">
       <h2>{{ t("无线麦 SayAll 移动端") }}</h2>
     </div>
+    <p v-if="phoneDoubaoBrokerReady" class="mobile-remote-note">
+      {{ t("本机语音测试组件已就绪。请将豆包长按快捷键设为右 Alt，使用 iPhone 验证听写。") }}
+    </p>
 
     <div class="mobile-remote-row" aria-live="polite">
       <span class="mobile-remote-icon ios" aria-hidden="true">
@@ -724,6 +727,13 @@ async function onCopyAppStoreLink(): Promise<void> {
 
 .mobile-remote-heading h2 {
   margin: 0;
+}
+
+.mobile-remote-note {
+  margin: 6px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .mobile-remote-row {
