@@ -525,7 +525,7 @@ async function onCopyAppStoreLink(): Promise<void> {
       <h2>{{ t("无线麦 SayAll 移动端") }}</h2>
     </div>
     <p class="mobile-remote-note">
-      {{ t("移动端语音暂不支持豆包输入法；请改用微信输入法或实体遥控器。") }}
+      {{ t("移动端语音暂不支持豆包语音输入；请改用微信输入法或实体遥控器。") }}
     </p>
 
     <div class="mobile-remote-row" aria-live="polite">
