@@ -505,8 +505,10 @@
 
 参考 [Remote Buddy Windows 的豆包验收记录](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/doubao-voice-hotkeys.md) 中的全局长按快捷键、设备级右 Alt 与 VB-CABLE 路由。测试助手和 IPC 独立实现。使用 [HIDMaestro v2.3.0](https://github.com/hifihedgehog/HIDMaestro/releases/tag/v2.3.0) 的公开 USB/IP 后端及打包的签名驱动；项目在构建时校验 x64 发布包 SHA-256，输出包含该包的许可证与第三方声明。此组件仅供独立启用的本地测试，系统驱动安装单独确认。
 
-许可证与分发边界（2026-12-03 核实）：
-- HIDMaestro v2.3.0 为 **MIT 许可证**，允许商业使用与二进制再分发（保留版权与许可声明）；发布输出已带 `licenses/LICENSE` 与 `THIRD-PARTY-NOTICES.txt`。
-- 其 USB/IP 后端驱动为 [usbip-win2](https://github.com/vadimgrn/usbip-win2)（vadimgrn，**BSD 2-Clause**，允许二进制再分发并保留版权声明）；该项目发布驱动由开源代码签名计划（[OSSign](https://github.com/OSSign)）完成微软认可签名（attestation/WHLK），Windows 直接信任，无需自购 EV 证书或等待认证。参考实现 Remote Buddy Windows 即采用同一组合，并在其验收记录中确认安装未新增本机受信根证书。
-- 权限边界（本机实测，HIDMaestro v2.3.0）：默认 UMDF2 用户态后端安装需管理员（安装时创建本机自签证书并信任）；控制器创建（ownership claim）要求管理员令牌，**与后端无关**，标准用户运行时会拒绝。产品化（阶段 2）维持「特权执行者 + 中权限侧管道持有」架构，见 Issue #479。
+许可证、固定选型与分发边界（2026-12-04 核实）：
+- 固定 **HIDMaestro v2.3.0（MIT）+ 内嵌 usbip-win2 0.9.8.1 x64（BSD 2-Clause）**，使用未修改的上游 `usbip2_ude.inf/.sys/.cat`。两项许可允许商业使用与二进制再分发，须保留版权和许可声明；完整 `licenses/THIRD-PARTY-NOTICES.txt` 还包含 DsHidMini 的 BSD-3 声明，不得裁剪。来源：[usbip-win2](https://github.com/vadimgrn/usbip-win2)。
+- 发布 ZIP SHA-256 固定为 `FDDB61B76D076AA2CF508A46C1E30E23AA75B4AE622D52B15E7259959FD12295`；`tools/phone-hid-broker-service/verify-driver-package.ps1` 另固定 SDK DLL、两份许可文本及内嵌三份驱动文件的 SHA-256，不只检查下载文件名。
+- 本机 Windows 11 x64 的驱动目录实物与内嵌文件哈希一致；CAT 的 Authenticode 状态为 `Valid`，签署者为 `Microsoft Windows Hardware Compatibility Publisher`，SYS/INF 均通过 `signtool verify /kp /c <cat> <file>`。Windows 报告的 DriverVersion 为 `12.1.30.403`，不是上游包版本 `0.9.8.1`。此证据不推断其采用 attestation 还是 WHLK 流程。
+- 对这份**未修改、签名有效的上游载荷**，不需要自行购买 EV 证书或重新签驱动；不等于 SayAll 应用/安装器的 Authenticode、SmartScreen、其他系统或 ARM64 已验收。验证脚本不安装驱动、不添加信任证书、不修改 Secure Boot 或测试签名设置；SDK/驱动变更必须重新选型和验证。
+- 权限边界：本机早期 UMDF2 实验涉及自签证书和控制器权限，不能泛化为所有后端的 Windows 平台结论；本次固定 USB/IP 路线，不依赖该实验的自签证书。实际形态为标准用户管道持有者 + SYSTEM 执行者，SayAll 主程序保持标准用户。普通用户安装集成和执行者授权审查仍由 Issue #479 跟踪。
 

@@ -1,0 +1,154 @@
+param([string]$Installer = (Join-Path $PSScriptRoot "install-service.ps1"))
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw $errors[0] }
+$definitions = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)
+$root = Join-Path $env:TEMP ("sayall-service-tests-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $root | Out-Null
+$results = @()
+foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback", "copy-failure", "start-failure", "stop-timeout", "invalid-token", "rollback-start-failure", "fresh-start-failure")) {
+    try {
+        & {
+            foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
+            $caseDir = Join-Path $root $case
+            $SourceDir = Join-Path $caseDir "source"
+            $installDir = Join-Path $caseDir "installed"
+            $dataDir = Join-Path $caseDir "data"
+            $tokenPath = Join-Path $dataDir "relay.token"
+            $logPath = Join-Path $dataDir "service.log"
+            $serviceName = "SayAllInstallerFixture"
+            $DotnetExe = "unused"
+            $state = @{ Present = $true; Running = $true; Stops = 0; Starts = 0; Deletes = 0; Creates = 0 }
+            foreach ($directory in @($SourceDir, $installDir, $dataDir)) { New-Item -ItemType Directory -Path $directory | Out-Null }
+            $required = @("PhoneHidBroker.exe", "PhoneHidBroker.dll", "phone-hid-broker-service.exe", "phone-hid-broker-service.dll")
+            foreach ($name in $required) {
+                [IO.File]::WriteAllText((Join-Path $SourceDir $name), "B")
+                [IO.File]::WriteAllText((Join-Path $installDir $name), "A")
+            }
+            [IO.File]::WriteAllText($tokenPath, ("ab" * 32))
+            [IO.File]::WriteAllText((Join-Path $installDir "old-only.txt"), "old")
+            $tokenHash = (Get-FileHash -LiteralPath $tokenPath).Hash
+            $tokenAcl = (Get-Acl -LiteralPath $tokenPath).Sddl
+            function Assert-Admin { }
+            function Assert-ServiceRegistration { }
+            function Assert-DeploySource([string]$Path) {
+                foreach ($name in $required) {
+                    if (-not (Test-Path -LiteralPath (Join-Path $Path $name) -PathType Leaf)) { throw "Missing payload: $name" }
+                }
+            }
+            function Get-SayAllService {
+                if ($state.Present) {
+                    $controller = [pscustomobject]@{ Status = $(if ($state.Running) { "Running" } else { "Stopped" }) }
+                    $controller | Add-Member ScriptMethod Dispose { }
+                    $controller
+                }
+            }
+            function Stop-SayAllService {
+                $state.Stops++
+                if ($case -eq "stop-timeout") { $state.Running = $false; throw "fixture stop timeout" }
+                $state.Running = $false
+            }
+            function Remove-SayAllService { $state.Deletes++; $state.Present = $false; $state.Running = $false }
+            function New-Service { $state.Creates++; $state.Present = $true }
+            function Start-SayAllService {
+                $state.Starts++
+                if ($case -eq "rollback-start-failure" -or ($case -in @("start-failure", "fresh-start-failure") -and $state.Starts -eq 1)) { throw "fixture start failure" }
+                $state.Running = $true
+            }
+            function Start-Service { Start-SayAllService }
+            function New-RelayToken {
+                if ([IO.File]::ReadAllText($tokenPath) -eq "invalid") { throw "fixture invalid token" }
+            }
+            function Copy-Item {
+                if ($case -eq "copy-failure") { throw "fixture copy failure" }
+                Microsoft.PowerShell.Management\Copy-Item @args
+            }
+            function Start-Sleep { }
+            switch ($case) {
+                "missing-exe" { Move-Item (Join-Path $SourceDir "PhoneHidBroker.exe") (Join-Path $caseDir "removed-exe") }
+                "missing-dll" { Move-Item (Join-Path $SourceDir "PhoneHidBroker.dll") (Join-Path $caseDir "removed-dll") }
+                "invalid-token" { [IO.File]::WriteAllText($tokenPath, "invalid"); $tokenHash = (Get-FileHash -LiteralPath $tokenPath).Hash }
+                "fresh-start-failure" { $state.Present = $false; $state.Running = $false; Move-Item $installDir (Join-Path $caseDir "unused-old") }
+            }
+            $failure = $null
+            try { Install-Service } catch { $failure = $_ }
+            $expectedFailure = $case -notin @("upgrade", "repeat", "rollback")
+            if ($expectedFailure -ne ($null -ne $failure)) { throw "Unexpected failure state: $failure" }
+            if ($case -in @("repeat", "rollback")) {
+                foreach ($name in $required) { [IO.File]::WriteAllText((Join-Path $SourceDir $name), $(if ($case -eq "rollback") { "A" } else { "B" })) }
+                Install-Service
+            }
+            if ($case -eq "fresh-start-failure") {
+                if ($state.Present) { throw "Failed fresh service was not removed" }
+            } else {
+                $expected = if ($expectedFailure -or $case -eq "rollback") { "A" } else { "B" }
+                foreach ($name in $required) {
+                    if ([IO.File]::ReadAllText((Join-Path $installDir $name)) -ne $expected) { throw "Old deployment was damaged: $name" }
+                }
+                if ($state.Deletes -ne 0 -or $state.Creates -ne 0) { throw "Existing service registration was replaced" }
+                if ($case -notin @("rollback-start-failure", "stop-timeout") -and -not $state.Running) { throw "Original running state was lost" }
+                if ($case -eq "stop-timeout" -and $state.Starts -ne 0) { throw "Timed-out stop restarted an uncertain executor" }
+            }
+            if (-not $expectedFailure -and (Test-Path -LiteralPath (Join-Path $installDir "old-only.txt"))) { throw "Stale payload survived replacement" }
+            if ($case -in @("missing-exe", "missing-dll", "copy-failure", "invalid-token") -and $state.Stops -ne 0) { throw "Preflight failure stopped the existing service" }
+            if ($case -eq "rollback-start-failure" -and $failure.Exception.Message -notmatch "recovery failed") { throw "Recovery failure was hidden" }
+            if ((Get-FileHash -LiteralPath $tokenPath).Hash -ne $tokenHash -or (Get-Acl -LiteralPath $tokenPath).Sddl -ne $tokenAcl) { throw "Token content or ACL changed" }
+        }
+        $results += [pscustomobject]@{ Case = $case; Result = "PASS" }
+    } catch {
+        $results += [pscustomobject]@{ Case = $case; Result = "FAIL"; Error = $_.Exception.Message }
+    }
+}
+foreach ($case in @("start-ready", "start-request-failure", "start-stale-log", "orphan-executor", "stop-clean")) {
+    try {
+        & {
+            foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
+            $installDir = Join-Path $root $case
+            New-Item -ItemType Directory -Path $installDir | Out-Null
+            $logPath = Join-Path $installDir "service.log"
+            [IO.File]::WriteAllText($logPath, "session-lock watchers=ready`n")
+            $state = @{ Gets = 0; Starts = 0; Status = "Stopped" }
+            function Get-SayAllService {
+                $state.Gets++
+                if ($case -eq "start-stale-log" -and $state.Gets -ge 3) { $state.Status = "Stopped" }
+                $controller = [pscustomobject]@{ Status = $state.Status }
+                $controller | Add-Member ScriptMethod Dispose { }
+                $controller | Add-Member ScriptMethod Start {
+                    $state.Starts++
+                    if ($case -eq "start-request-failure") { throw "fixture SCM start failure" }
+                    $state.Status = "Running"
+                    if ($case -eq "start-ready") { [IO.File]::AppendAllText($logPath, "session-lock watchers=ready`n") }
+                }
+                return $controller
+            }
+            function Start-Service { throw "Unbounded Start-Service cmdlet must not be used" }
+            function Start-Sleep { }
+            function Get-CimInstance {
+                if ($case -eq "orphan-executor") { [pscustomobject]@{ ExecutablePath = (Join-Path $installDir "PhoneHidBroker.exe") } }
+            }
+            $failure = $null
+            try {
+                if ($case -like "start-*") { Start-SayAllService } else { Stop-SayAllService }
+            } catch { $failure = $_ }
+            $expected = switch ($case) {
+                "start-request-failure" { "Executor service failed to start" }
+                "start-stale-log" { "Executor service stopped during startup" }
+                "orphan-executor" { "Executor remains alive" }
+                default { "" }
+            }
+            if ($expected) {
+                if (-not $failure -or $failure.Exception.Message -notmatch $expected) { throw "Expected $expected; received $failure" }
+            } elseif ($failure) { throw $failure }
+            if ($case -like "start-*" -and $state.Starts -ne 1) { throw "Expected exactly one SCM start request" }
+        }
+        $results += [pscustomobject]@{ Case = $case; Result = "PASS" }
+    } catch {
+        $results += [pscustomobject]@{ Case = $case; Result = "FAIL"; Error = $_.Exception.Message }
+    }
+}
+$results | ConvertTo-Json
+if (@($results | Where-Object Result -eq "FAIL").Count) { exit 1 }
+Write-Host "PASS: $($results.Count) isolated installer cases; no SCM or driver changes."

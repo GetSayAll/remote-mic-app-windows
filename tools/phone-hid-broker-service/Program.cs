@@ -8,58 +8,64 @@ internal sealed class BrokerService : ServiceBase
 {
     Process? child;
 
-    public string ServiceArguments { get; set; } = "";
+    public string[] ServiceArguments { get; set; } = [];
 
     protected override void OnStart(string[] args)
     {
         var brokerExe = Path.Combine(AppContext.BaseDirectory, "PhoneHidBroker.exe");
         var startInfo = new ProcessStartInfo(brokerExe)
         {
-            Arguments = ServiceArguments,
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = AppContext.BaseDirectory,
         };
+        foreach (var argument in ServiceArguments) startInfo.ArgumentList.Add(argument);
         child = Process.Start(startInfo)
             ?? throw new InvalidOperationException("failed to start PhoneHidBroker.exe");
+        child.Exited += OnChildExited;
         child.EnableRaisingEvents = true;
-        child.Exited += (_, _) => Stop();
+    }
+
+    void OnChildExited(object? sender, EventArgs args)
+    {
+        // Stop may wait for Exited callbacks, so it cannot run on the callback thread.
+        ThreadPool.QueueUserWorkItem(_ => Stop());
     }
 
     protected override void OnStop()
     {
+        var process = Interlocked.Exchange(ref child, null);
+        if (process is null) return;
+        process.Exited -= OnChildExited;
         try
         {
-            if (child is { HasExited: false })
+            if (!process.HasExited)
             {
-                child.Kill(entireProcessTree: true);
-                child.WaitForExit(5000);
+                process.Kill(entireProcessTree: true);
+                if (!process.WaitForExit(5000)) throw new System.TimeoutException("Broker did not stop");
             }
         }
-        catch (Exception) { }
-        child?.Dispose();
-        child = null;
+        finally { process.Dispose(); }
     }
 
     static void Main(string[] args)
     {
-        var service = new BrokerService { ServiceArguments = string.Join(' ', args) };
+        var service = new BrokerService { ServiceArguments = args };
         if (!Environment.UserInteractive)
         {
             ServiceBase.Run(service);
             return;
         }
         // Interactive smoke test: behave like the service without the SCM.
-        service.ServiceArguments = string.Join(' ', args);
         using var stopping = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; stopping.Cancel(); };
         var brokerExe = Path.Combine(AppContext.BaseDirectory, "PhoneHidBroker.exe");
         var startInfo = new ProcessStartInfo(brokerExe)
         {
-            Arguments = service.ServiceArguments,
             UseShellExecute = false,
             WorkingDirectory = AppContext.BaseDirectory,
         };
+        foreach (var argument in service.ServiceArguments) startInfo.ArgumentList.Add(argument);
         var child = Process.Start(startInfo) ?? throw new InvalidOperationException();
         child.WaitForExit();
     }

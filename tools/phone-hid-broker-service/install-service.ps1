@@ -1,25 +1,10 @@
-# Install / upgrade / uninstall the internal phone-voice executor service (M2 form).
-#
-# One-time automation for the internal test tool (see Testing/WindowsPhoneDoubao.md):
-#   - deploys the published service shim + broker to Program Files;
-#   - provisions the 32-byte relay token under ProgramData with a SYSTEM/Administrators-
-#     only ACL (token placement);
-#   - registers the SYSTEM service with `--relay auto`, so it discovers the medium-
-#     integrity holder pipe at start and reconnects after holder restarts;
-#   - `-Upgrade` is the same path with the service already present (stop -> replace ->
-#     start); rollback = re-run with an older -SourceDir.
-#
-# Usage (elevated):
-#   install-service.ps1                # publish + install, or upgrade if present
-#   install-service.ps1 -SourceDir <dir-with-service-and-broker-files>
-#   install-service.ps1 -Uninstall [-PurgeData]
-#   install-service.ps1 -Status
 param(
     [string]$SourceDir = "",
     [string]$DotnetExe = "dotnet",
     [switch]$Uninstall,
     [switch]$PurgeData,
-    [switch]$Status
+    [switch]$Status,
+    [switch]$VerifyOnly
 )
 $ErrorActionPreference = "Stop"
 $serviceName = "SayAllPhoneVoiceTestSvc"
@@ -43,27 +28,68 @@ function Get-SayAllService {
 
 function Stop-SayAllService {
     $svc = Get-SayAllService
-    if ($svc -and $svc.Status -ne "Stopped") {
-        Write-Host "[svc] stopping $serviceName"
-        Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
-        $deadline = (Get-Date).AddSeconds(20)
-        while ((Get-SayAllService).Status -ne "Stopped" -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
-    }
+    try {
+        if ($svc -and $svc.Status -ne "Stopped") {
+            Write-Host "[svc] stopping $serviceName"
+            if ($svc.Status -ne "StopPending") { $svc.Stop() }
+            $svc.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(20))
+        }
+    } finally { if ($svc) { $svc.Dispose() } }
+    $executorPath = Join-Path $installDir "PhoneHidBroker.exe"
+    $remaining = @(Get-CimInstance Win32_Process -Filter "Name='PhoneHidBroker.exe'" |
+        Where-Object { $_.ExecutablePath -eq $executorPath })
+    if ($remaining.Count) { throw "Executor remains alive after service stop; payload not replaced" }
+}
+
+function Start-SayAllService {
+    $offset = if (Test-Path -LiteralPath $logPath) { (Get-Item -LiteralPath $logPath).Length } else { 0 }
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $svc = Get-SayAllService
+    try { $svc.Start() }
+    catch { throw "Executor service failed to start: $($_.Exception.Message)" }
+    finally { if ($svc) { $svc.Dispose() } }
+    do {
+        $svc = Get-SayAllService
+        try {
+            if (-not $svc -or $svc.Status -eq "Stopped") { throw "Executor service stopped during startup" }
+            if ($svc.Status -eq "Running" -and (Test-Path -LiteralPath $logPath)) {
+                $stream = [IO.File]::Open($logPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                $reader = New-Object IO.StreamReader($stream)
+                try {
+                    $null = $stream.Seek($offset, [IO.SeekOrigin]::Begin)
+                    if ($reader.ReadToEnd() -match "session-lock watchers=ready") {
+                        Write-Host "[svc] running executor_initialized=true"
+                        return
+                    }
+                } finally { $reader.Dispose() }
+            }
+        } finally { if ($svc) { $svc.Dispose() } }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Executor did not initialize within 20 seconds"
 }
 
 function Remove-SayAllService {
     Stop-SayAllService
-    if (Get-SayAllService) {
+    $svc = Get-SayAllService
+    if ($svc) {
+        $svc.Dispose()
         Write-Host "[svc] deleting $serviceName"
-        & sc.exe delete $serviceName | Out-Null
-        $deadline = (Get-Date).AddSeconds(20)
-        while ((Get-SayAllService) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+        & sc.exe delete $serviceName | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Service deletion failed" }
+        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        do {
+            $remaining = Get-SayAllService
+            if (-not $remaining) { return }
+            $remaining.Dispose()
+            Start-Sleep -Milliseconds 200
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw "Service deletion did not finish within 20 seconds"
     }
 }
 
 function Publish-DeploySource {
-    $stage = Join-Path $env:TEMP "sayall-svc-deploy"
-    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    $stage = Join-Path $env:TEMP ("sayall-svc-deploy-" + [Guid]::NewGuid().ToString("N"))
     $brokerOut = Join-Path $stage "broker"
     $serviceOut = Join-Path $stage "service"
     Write-Host "[build] publishing broker + service (self-contained win-x64)"
@@ -75,62 +101,145 @@ function Publish-DeploySource {
     return $serviceOut
 }
 
-function New-RelayToken {
-    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-    if (-not (Test-Path $tokenPath)) {
-        Write-Host "[token] provisioning $tokenPath"
-        $bytes = New-Object byte[] 32
-        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-        $rng.GetBytes($bytes)
-        $hex = ([BitConverter]::ToString($bytes) -replace "-", "").ToLowerInvariant()
-        [IO.File]::WriteAllText($tokenPath, $hex, [Text.Encoding]::ASCII)
-    } else {
-        Write-Host "[token] keeping existing $tokenPath"
+function Assert-NoReparsePoint([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    while ($item) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse points are not allowed in deployment paths" }
+        $item = if ($item -is [IO.DirectoryInfo]) { $item.Parent } else { $item.Directory }
     }
-    # The token must stay readable by the desktop user: the medium-integrity holder
-    # verifies the executor's hello with it. Writes stay with SYSTEM/Administrators.
-    $desktopUser = "$env:USERDOMAIN\$env:USERNAME"
-    $acl = Get-Acl -LiteralPath $tokenPath
+}
+
+function Assert-DeploySource([string]$Path) {
+    Assert-NoReparsePoint $Path
+    foreach ($item in Get-ChildItem -LiteralPath $Path -Force -Recurse) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse points are not allowed in the payload" }
+    }
+    foreach ($name in @(
+        "PhoneHidBroker.exe", "PhoneHidBroker.dll", "PhoneHidBroker.deps.json", "PhoneHidBroker.runtimeconfig.json",
+        "phone-hid-broker-service.exe", "phone-hid-broker-service.dll", "phone-hid-broker-service.deps.json",
+        "phone-hid-broker-service.runtimeconfig.json", "HIDMaestro.Core.dll", "coreclr.dll", "hostfxr.dll",
+        "hostpolicy.dll", "System.Private.CoreLib.dll", "profiles\keyboard.json", "licenses\LICENSE", "licenses\THIRD-PARTY-NOTICES.txt"
+    )) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Path $name) -PathType Leaf)) { throw "Missing deployment file: $name" }
+    }
+    foreach ($name in @("PhoneHidBroker", "phone-hid-broker-service")) {
+        $deps = Get-Content -LiteralPath (Join-Path $Path "$name.deps.json") -Raw | ConvertFrom-Json
+        if ($deps.runtimeTarget.name -notmatch "/win-x64$") { throw "Expected self-contained win-x64 payload: $name" }
+        foreach ($library in $deps.targets.PSObject.Properties[$deps.runtimeTarget.name].Value.PSObject.Properties) {
+            foreach ($section in @("runtime", "native", "resources")) {
+                $assets = $library.Value.PSObject.Properties[$section]
+                if (-not $assets) { continue }
+                foreach ($asset in $assets.Value.PSObject.Properties) {
+                    $relative = Split-Path $asset.Name -Leaf
+                    if ($relative -eq "_._") { continue }
+                    if ($section -eq "resources") { $relative = Join-Path $asset.Value.locale $relative }
+                    if (-not (Test-Path -LiteralPath (Join-Path $Path $relative) -PathType Leaf)) { throw "Missing runtime dependency: $relative" }
+                }
+            }
+        }
+    }
+    & (Join-Path $PSScriptRoot "verify-driver-package.ps1") -SourceDir $Path
+}
+
+function New-RelayToken {
+    if (Test-Path -LiteralPath $tokenPath) {
+        Assert-NoReparsePoint $tokenPath
+        $raw = [IO.File]::ReadAllBytes($tokenPath)
+        if ($raw.Length -ne 32 -and [Text.Encoding]::ASCII.GetString($raw).Trim() -notmatch "\A[0-9a-fA-F]{64}\z") {
+            throw "Existing relay token is invalid; it was not replaced"
+        }
+        Write-Host "[token] preserving existing content and ACL"
+        return
+    }
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    Assert-NoReparsePoint $dataDir
+    $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
-    foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRule($rule) | Out-Null }
-    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
-        "SYSTEM", "FullControl", "Allow")))
-    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
-        "BUILTIN\Administrators", "FullControl", "Allow")))
-    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
-        $desktopUser, "Read", "Allow")))
-    Set-Acl -LiteralPath $tokenPath -AclObject $acl
+    foreach ($sid in @("S-1-5-18", "S-1-5-32-544")) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($sid), "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow"))
+    }
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        [Security.Principal.WindowsIdentity]::GetCurrent().User, "ReadAndExecute", "ContainerInherit,ObjectInherit", "None", "Allow"))
+    Set-Acl -LiteralPath $dataDir -AclObject $acl
+    $bytes = New-Object byte[] 32
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    $hex = ([BitConverter]::ToString($bytes) -replace "-", "").ToLowerInvariant()
+    [IO.File]::WriteAllText($tokenPath, $hex, [Text.Encoding]::ASCII)
+    Write-Host "[token] provisioned"
+}
+
+function Assert-ServiceRegistration([string]$ExpectedPath) {
+    $registration = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+    if ($registration -and ($registration.PathName -ne $ExpectedPath -or $registration.StartName -ne "LocalSystem")) {
+        throw "Existing service registration differs; no changes made"
+    }
 }
 
 function Install-Service {
     Assert-Admin
     if (-not $SourceDir) { $SourceDir = Publish-DeploySource }
-    if (-not (Test-Path (Join-Path $SourceDir "phone-hid-broker-service.exe"))) {
-        throw "SourceDir has no phone-hid-broker-service.exe: $SourceDir"
-    }
-    if (-not (Test-Path (Join-Path $SourceDir "PhoneHidBroker.exe"))) {
-        throw "SourceDir has no PhoneHidBroker.exe (deploy broker publish beside the service): $SourceDir"
-    }
-
-    Remove-SayAllService
-    Write-Host "[deploy] copying to $installDir"
-    New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-    Copy-Item (Join-Path $SourceDir "*") $installDir -Recurse -Force
-
-    New-RelayToken
-
+    $SourceDir = (Get-Item -LiteralPath $SourceDir).FullName.TrimEnd('\')
+    Assert-DeploySource $SourceDir
     $binPath = '"' + (Join-Path $installDir "phone-hid-broker-service.exe") + '" --relay auto' +
         ' --token-file "' + $tokenPath + '" --log-file "' + $logPath + '" --service'
-    Write-Host "[svc] registering $serviceName"
-    New-Service -Name $serviceName -BinaryPathName $binPath -StartupType Automatic `
-        -DisplayName "SayAll Phone Voice Test (internal)" | Out-Null
-    Write-Host "[svc] starting"
-    Start-Service -Name $serviceName
-    Start-Sleep -Seconds 2
+    Assert-ServiceRegistration $binPath
+    Assert-NoReparsePoint (Split-Path $installDir -Parent)
+    $hadDirectory = Test-Path -LiteralPath $installDir
+    if ($hadDirectory) { Assert-NoReparsePoint $installDir }
     $svc = Get-SayAllService
-    Write-Host ("[svc] " + $serviceName + " = " + $svc.Status)
-    if (Test-Path $logPath) { Get-Content -LiteralPath $logPath -Tail 5 }
-    if ($svc.Status -ne "Running") { throw "service did not reach Running" }
+    $hadService = $null -ne $svc
+    $wasRunning = $hadService -and $svc.Status -ne "Stopped"
+    if ($svc) { $svc.Dispose() }
+    $suffix = [Guid]::NewGuid().ToString("N")
+    $stage = "$installDir.stage-$suffix"
+    $backup = "$installDir.previous-$suffix"
+    $failed = "$installDir.failed-$suffix"
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    foreach ($item in Get-ChildItem -LiteralPath $SourceDir -Force) {
+        Copy-Item -LiteralPath $item.FullName -Destination $stage -Recurse -Force
+    }
+    $files = @(Get-ChildItem -LiteralPath $SourceDir -Recurse -File -Force)
+    if ($files.Count -ne @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force).Count) { throw "Staged file count mismatch" }
+    foreach ($file in $files) {
+        $relative = $file.FullName.Substring($SourceDir.Length + 1)
+        if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path $stage $relative)).Hash) {
+            throw "Staged payload hash mismatch: $relative"
+        }
+    }
+    Assert-DeploySource $stage
+    New-RelayToken
+    Write-Host "[deploy] staged files=$($files.Count) verified=true"
+    Stop-SayAllService
+    $movedOld = $false
+    $activated = $false
+    $createdService = $false
+    try {
+        if ($hadDirectory) { Move-Item -LiteralPath $installDir -Destination $backup; $movedOld = $true }
+        Move-Item -LiteralPath $stage -Destination $installDir
+        $activated = $true
+        if (-not $hadService) {
+            New-Service -Name $serviceName -BinaryPathName $binPath -StartupType Automatic `
+                -DisplayName "SayAll Phone Voice Test (internal)" | Out-Null
+            $createdService = $true
+        }
+        Start-SayAllService
+        Write-Host "[deploy] completed backup=$backup"
+    } catch {
+        $failure = $_
+        try {
+            if ($activated) { Stop-SayAllService }
+            if ($createdService) { Remove-SayAllService }
+            if ($activated) { Move-Item -LiteralPath $installDir -Destination $failed }
+            if ($movedOld) { Move-Item -LiteralPath $backup -Destination $installDir }
+            if ($wasRunning) { Start-SayAllService }
+            Write-Host "[deploy] failed previous_state_restored=true"
+        } catch {
+            throw "Deployment failed; recovery failed. Previous payload: $backup. Deployment: $($failure.Exception.Message). Recovery: $($_.Exception.Message)"
+        }
+        throw $failure
+    }
 }
 
 function Uninstall-Service {
@@ -151,6 +260,12 @@ if ($Status) {
     if (-not $svc) { Write-Host "$serviceName not installed" }
     else { Write-Host ("$serviceName = " + $svc.Status) }
     if (Test-Path $logPath) { Get-Content -LiteralPath $logPath -Tail 8 }
+    return
+}
+if ($VerifyOnly) {
+    if (-not $SourceDir) { throw "VerifyOnly requires SourceDir" }
+    Assert-DeploySource $SourceDir
+    Write-Host "[deploy] preflight=passed system_changes=false"
     return
 }
 if ($Uninstall) { Uninstall-Service; return }

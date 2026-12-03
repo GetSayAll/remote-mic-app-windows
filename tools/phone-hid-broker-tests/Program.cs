@@ -1,6 +1,20 @@
 using System.Text;
 using System.Threading.Channels;
 
+if (args.FirstOrDefault() == "--service-fixture")
+{
+    if (args is not [_, var marker, var mode] || mode is not ("once" or "hold")) return 9;
+    File.WriteAllText(marker, $"ready pid={Environment.ProcessId}");
+    if (mode == "hold")
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(45);
+        while (!File.Exists(marker + ".exit") && DateTime.UtcNow < deadline)
+            await Task.Delay(100);
+        File.AppendAllText(marker, "\nexited");
+    }
+    return 0;
+}
+
 // Used by the Windows Rust interoperability test. This fixture has no HID adapter.
 if (OperatingSystem.IsWindows() && args is ["--pipe", var expectedPid])
 {
