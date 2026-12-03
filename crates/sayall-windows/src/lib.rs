@@ -847,6 +847,18 @@ impl Default for WindowsPlatform {
     }
 }
 
+/// 串行化增强捕获策略的“读开关/暂停状态 → 计算 → 下发”。
+///
+/// 覆盖两类状态：
+/// - 语音键合成：快捷键/工具保存线程可能先读到 `enabled=true`，关闭或暂停
+///   线程随后写入 `None`，保存线程再把旧的 `Some` 写回去；
+/// - 捕获目标：映射保存线程可能读到旧 `enabled`，在关闭写入空目标之后又把
+///   目标集写回去。
+///
+/// 两者窗口都很小，但前者会重新制造“开关关闭后报告层仍改写语音键”的
+/// 2026-12-03 Bug，后者会让关闭后三键仍被报告层接管。
+static ENHANCED_CAPTURE_POLICY_LOCK: Mutex<()> = Mutex::new(());
+
 /// 全按键支持开关的平台侧**完整**语义（唯一实现）：
 ///
 /// 1. `enhanced_capture_enabled` 原子量 store——`set_button_mappings` 推送目标集时
@@ -855,6 +867,10 @@ impl Default for WindowsPlatform {
 ///    恒接管的理由见 `rc003_bridge::ALWAYS_CAPTURED_BUTTONS`）∪ 已启用映射的按键。
 ///    漏掉这一步就是 2026-09-28 真机回归（见
 ///    `WindowsPlatform::set_enhanced_capture_enabled` 文档）。
+/// 3. 语音键报告层合成与开关**同生共死**：关闭或录入暂停时必须下发 `S -`。
+///    只清捕获目标是不够的——助手带 `--follow-app`，应用快速重启时旧实例会
+///    继续存活并保留合成配置，豆包在“开关关闭”状态下仍能收到右 Alt
+///    （2026-12-03 现场，见 `Bugs/2026-12-03-switch-off-residual-voice-synth.md`）。
 ///
 /// **刻意不翻 `mappings.enabled`**（2026-09-28 第二次真机回归的修复）：那是按键
 /// 映射功能自己的总开关（UI「总开关」，保存路径恒 true），驱动映射引擎注入、
@@ -872,11 +888,19 @@ pub(crate) fn apply_enhanced_capture_state(
     enhanced_capture_enabled: &AtomicBool,
     button_mapping: &ButtonMappingRuntime,
     rc003_bridge: &rc003_bridge::Rc003Bridge,
+    voice_hold_hotkey: &Mutex<Option<send_input::KeyChord>>,
+    voice_input_tool: &Mutex<Option<VoiceInputTool>>,
     enabled: bool,
 ) {
+    // 开关写入与合成写入必须作为一个整体，防止并发保存路径用旧读值覆盖。
+    let _policy = lock(&ENHANCED_CAPTURE_POLICY_LOCK);
     enhanced_capture_enabled.store(enabled, Ordering::Relaxed);
-    let effective =
-        effective_enhanced_capture(enabled, SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed));
+    let suspended = SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed);
+    let effective = effective_enhanced_capture(enabled, suspended);
+    // 关闭态先关合成、再清目标：避免“目标已清、合成还生效”的短窗口。
+    if !effective {
+        rc003_bridge.set_voice_synth(None);
+    }
     rc003_bridge.set_capture_targets(
         effective,
         if effective {
@@ -885,6 +909,17 @@ pub(crate) fn apply_enhanced_capture_state(
             0
         },
     );
+    let hotkey = (*lock(voice_hold_hotkey)).clone();
+    let tool = *lock(voice_input_tool);
+    let target = desired_voice_synth(hotkey, tool, enabled, suspended);
+    rc003_bridge.set_voice_synth(target);
+    crate::ble::gatt_note(format!(
+        "enhanced_capture event=voice_synth_policy enabled={enabled} suspended={suspended} tool={} target={}",
+        ime::tool_label(tool),
+        target
+            .map(|usage| format!("0x{usage:04X}"))
+            .unwrap_or_else(|| "off".to_owned())
+    ));
 }
 
 /// 快捷键录入会话期间临时暂停增强捕获（报告层清键）。
@@ -900,16 +935,25 @@ fn effective_enhanced_capture(enabled: bool, suspended: bool) -> bool {
     enabled && !suspended
 }
 
-/// 按当前工具决定报告层语音键合成目标。
+/// 按当前工具与开关状态决定报告层语音键合成目标。
 ///
 /// Typeless 需要两次独立点按（开始与结束都用 Right Alt，用户先把 Typeless
 /// “语音输入”改为 Right Alt）；报告层单键合成只能表达“按住”，无法表达两次
 /// 点按，因此选中 Typeless 时必须关闭合成，改走 SendInput 两次点按。
+///
+/// 2026-12-03：开关关闭或快捷键录入暂停时一律返回 `None`。合成目标不能只由
+/// 快捷键/工具决定——否则助手残留时，关闭态仍会改写语音键（见
+/// `Bugs/2026-12-03-switch-off-residual-voice-synth.md`）。
 #[cfg(windows)]
 fn desired_voice_synth(
     hotkey: Option<send_input::KeyChord>,
     tool: Option<VoiceInputTool>,
+    enhanced_capture_enabled: bool,
+    shortcut_capture_suspended: bool,
 ) -> Option<u16> {
+    if !enhanced_capture_enabled || shortcut_capture_suspended {
+        return None;
+    }
     if matches!(tool, Some(VoiceInputTool::Typeless)) {
         return None;
     }
@@ -935,6 +979,7 @@ pub(crate) fn apply_shortcut_capture_suspension(
     voice_hold_hotkey: &Mutex<Option<send_input::KeyChord>>,
     voice_input_tool: &Mutex<Option<VoiceInputTool>>,
 ) {
+    let _policy = lock(&ENHANCED_CAPTURE_POLICY_LOCK);
     SHORTCUT_CAPTURE_SUSPENDED.store(suspended, Ordering::Relaxed);
     if suspended {
         rc003_bridge.set_voice_synth(None);
@@ -949,11 +994,11 @@ pub(crate) fn apply_shortcut_capture_suspension(
             0
         },
     );
-    if !suspended {
-        let hotkey = (*lock(voice_hold_hotkey)).clone();
-        let tool = *lock(voice_input_tool);
-        rc003_bridge.set_voice_synth(desired_voice_synth(hotkey, tool));
-    }
+    // 暂停时这一步也必须是 `None`（`desired_voice_synth` 内部保证）；恢复时
+    // 只有开关仍为开才重新下发合成，避免关闭态被一次录入动作重新点亮。
+    let hotkey = (*lock(voice_hold_hotkey)).clone();
+    let tool = *lock(voice_input_tool);
+    rc003_bridge.set_voice_synth(desired_voice_synth(hotkey, tool, enabled, suspended));
     crate::ble::gatt_note(format!(
         "shortcut_capture_suspend phase=requested terminal_result=pending suspended={suspended} enhanced_capture_enabled={enabled} effective={effective}"
     ));
@@ -1159,6 +1204,9 @@ impl WindowsPlatform {
     ///   白名单外的 usage 未逐键实测，替换可能产出意外 VK——见探针
     ///   wudf_ioctl_synth.py 的方法论约束）。
     /// * `None`（快捷键清空）→ 下发 `S -` 关闭合成。
+    ///
+    /// 2026-12-03：开关关闭或录入暂停时，`desired_voice_synth` 一律返回
+    /// `None`——改快捷键不能把关闭态的报告层合成重新点亮。
     pub fn set_voice_hold_hotkey(&self, hotkey: Option<send_input::KeyChord>) {
         // 诊断时间基线（2026-10-09）：按下时"距快捷键（合成目标）变更多久"进
         // `voice_attempt`；任何一次 set 都算（含清空与启动时的配置装载）。
@@ -1166,13 +1214,16 @@ impl WindowsPlatform {
         *lock(&self.voice_hold_hotkey) = hotkey.clone();
         #[cfg(windows)]
         {
-            // 快捷键录入期间只暂停、不重配：录入结束后由 set_shortcut_capture_suspension(false)
-            // 按当时的热键重新下发，避免用户改快捷键导致暂停被意外解除。
-            if !SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed) {
-                let tool = *lock(&self.voice_input_tool);
-                let synth_to = desired_voice_synth(hotkey, tool);
-                self.rc003_bridge.set_voice_synth(synth_to);
-            }
+            // 与关闭/暂停共用同一把策略锁：读开关状态与写合成必须原子。
+            let _policy = lock(&ENHANCED_CAPTURE_POLICY_LOCK);
+            let tool = *lock(&self.voice_input_tool);
+            let synth_to = desired_voice_synth(
+                hotkey,
+                tool,
+                self.enhanced_capture_enabled.load(Ordering::Relaxed),
+                SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed),
+            );
+            self.rc003_bridge.set_voice_synth(synth_to);
         }
     }
 
@@ -1206,6 +1257,18 @@ impl WindowsPlatform {
 
     #[cfg(not(windows))]
     pub fn release_stuck_synth_before_capture_stop(&self) {}
+
+    /// 启动清理遗留助手前的合成键清理（Windows）。
+    ///
+    /// 与关闭路径相同，但触发点是应用启动时的 `reap_residual_helper`；
+    /// 日志用独立 `trigger=startup_reap`，避免与用户关闭动作混淆。
+    #[cfg(windows)]
+    pub fn release_stuck_synth_before_startup_reap(&self) {
+        let _ = self.release_stuck_synth("startup_reap", false);
+    }
+
+    #[cfg(not(windows))]
+    pub fn release_stuck_synth_before_startup_reap(&self) {}
 
     #[cfg(windows)]
     fn release_stuck_synth(&self, trigger: &str, require_idle: bool) -> bool {
@@ -1275,13 +1338,18 @@ impl WindowsPlatform {
     ///
     /// 除 Typeless 外，合成目标仍由「按住说话快捷键」决定（单一事实源）；
     /// Typeless 需要两次独立点按，必须显式关闭报告层合成（`S -`）。
+    /// 开关关闭或录入暂停时由 `desired_voice_synth` 强制关闭，工具切换不能
+    /// 在关闭态重新点亮合成。
     #[cfg(windows)]
     fn refresh_voice_synth_for_tool(&self, tool: Option<VoiceInputTool>) {
-        if SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed) {
-            return;
-        }
+        let _policy = lock(&ENHANCED_CAPTURE_POLICY_LOCK);
         let hotkey = lock(&self.voice_hold_hotkey).clone();
-        let target = desired_voice_synth(hotkey, tool);
+        let target = desired_voice_synth(
+            hotkey,
+            tool,
+            self.enhanced_capture_enabled.load(Ordering::Relaxed),
+            SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed),
+        );
         self.rc003_bridge.set_voice_synth(target);
         if matches!(tool, Some(VoiceInputTool::Typeless)) {
             crate::ble::gatt_note(
@@ -1590,10 +1658,15 @@ impl WindowsPlatform {
             .set_active_model(self.connection_snapshot().remote_model);
         self.button_mapping.set_mappings(mappings);
         #[cfg(windows)]
-        self.rc003_bridge.set_capture_targets(
-            self.enhanced_capture_enabled.load(Ordering::Relaxed),
-            mapped_mask,
-        );
+        {
+            // 与开关/暂停策略写共用一把锁：映射保存线程若读到旧 enabled，
+            // 不能在本轮关闭写入空目标之后再把目标集写回去。
+            let _policy = lock(&ENHANCED_CAPTURE_POLICY_LOCK);
+            self.rc003_bridge.set_capture_targets(
+                self.enhanced_capture_enabled.load(Ordering::Relaxed),
+                mapped_mask,
+            );
+        }
     }
 
     /// 安装/清除键位方案覆盖层（私有组件经公开宿主调用）。
@@ -1629,6 +1702,8 @@ impl WindowsPlatform {
             &self.enhanced_capture_enabled,
             &self.button_mapping,
             &self.rc003_bridge,
+            &self.voice_hold_hotkey,
+            &self.voice_input_tool,
             enabled,
         );
         #[cfg(not(windows))]
@@ -2560,25 +2635,46 @@ mod tests {
         );
         engine.set_mappings(mappings);
         let atomic = Arc::new(AtomicBool::new(false));
+        let hotkey = Mutex::new(Some(send_input::KeyChord {
+            keys: vec![send_input::KeyCode::RightAlt],
+        }));
+        let tool = Mutex::new(Some(VoiceInputTool::Doubao));
 
-        // 初始关闭：目标集必须为空。
-        apply_enhanced_capture_state(&atomic, &engine, &bridge, false);
+        // 2026-12-03 回归：关闭后报告层语音合成也必须关闭。否则助手若因应用
+        // 快速重启而存活，豆包在“全按键支持关闭”状态下仍会收到右 Alt；应用侧
+        // 又因 owned_usages=0 走 SendInput，形成双路径（见
+        // Bugs/2026-12-03-switch-off-residual-voice-synth.md）。
+        bridge.set_voice_synth(Some(0x00E6));
+        assert_eq!(bridge.voice_synth_usage_for_test(), Some(0x00E6));
+
+        // 初始关闭：目标集与语音合成都必须为空。
+        apply_enhanced_capture_state(&atomic, &engine, &bridge, &hotkey, &tool, false);
         let snapshot = bridge.snapshot();
         assert!(
             snapshot.target_usages.is_empty(),
             "关闭时不得有动态目标，实际 {:?}",
             snapshot.target_usages
         );
+        assert_eq!(
+            bridge.voice_synth_usage_for_test(),
+            None,
+            "关闭全按键支持必须关闭报告层语音键合成"
+        );
 
         // 开启：已映射按键（返回=0x00F1，真机 first_edge 同值）与**恒接管的三键**
         // （返回/音量±，2026-10-13 现场反馈：零配置时按下也要有事件，卡片才高亮）
-        // 必须一起进入目标集。
-        apply_enhanced_capture_state(&atomic, &engine, &bridge, true);
+        // 必须一起进入目标集；豆包 + 右 Alt 的合成目标也要恢复。
+        apply_enhanced_capture_state(&atomic, &engine, &bridge, &hotkey, &tool, true);
         let snapshot = bridge.snapshot();
         assert_eq!(
             snapshot.target_usages,
             vec![0x0080, 0x0081, 0x00F1],
             "enable 后目标集必须含已映射按键与三键的 usage"
+        );
+        assert_eq!(
+            bridge.voice_synth_usage_for_test(),
+            Some(0x00E6),
+            "开启后应按当前快捷键/工具恢复报告层合成"
         );
         assert!(
             atomic.load(Ordering::Relaxed),
@@ -2589,14 +2685,19 @@ mod tests {
             "开启不得触碰映射功能总开关（映射引擎与 key_gate 配置保持原状）"
         );
 
-        // 关闭：目标集清空，但映射功能总开关必须保持 true——原有
+        // 关闭：目标集清空、语音合成关闭，但映射功能总开关必须保持 true——原有
         // Raw Input + 键盘门控 + 遥控器优先常驻抑制逻辑继续接手。
-        apply_enhanced_capture_state(&atomic, &engine, &bridge, false);
+        apply_enhanced_capture_state(&atomic, &engine, &bridge, &hotkey, &tool, false);
         let snapshot = bridge.snapshot();
         assert!(
             snapshot.target_usages.is_empty(),
             "disable 后目标集必须清空，实际 {:?}",
             snapshot.target_usages
+        );
+        assert_eq!(
+            bridge.voice_synth_usage_for_test(),
+            None,
+            "disable 后语音合成必须保持关闭，不能因快捷键仍为右 Alt 而残留"
         );
         assert!(!atomic.load(Ordering::Relaxed));
         assert!(
@@ -2674,7 +2775,7 @@ mod tests {
         let tool = Mutex::new(None);
 
         // 先建立「全按键支持已开启 + 语音合成已配置」的真实状态。
-        apply_enhanced_capture_state(&enabled, &engine, &bridge, true);
+        apply_enhanced_capture_state(&enabled, &engine, &bridge, &hotkey, &tool, true);
         bridge.set_voice_synth(Some(0x00E6));
         assert_eq!(
             bridge.snapshot().target_usages,
@@ -2796,6 +2897,24 @@ mod tests {
             source[hotkey_start..hotkey_end].contains("SHORTCUT_CAPTURE_SUSPENDED"),
             "changing the hotkey during capture must not re-enable the synth"
         );
+        assert!(
+            source[hotkey_start..hotkey_end].contains("enhanced_capture_enabled"),
+            "changing the hotkey while capture is off must not re-enable the synth"
+        );
+    }
+
+    /// 2026-12-03 评审：策略写入口必须共用一把锁，否则保存快捷键/工具/映射
+    /// 时读到的旧开关值可能在关闭/暂停之后把旧状态写回去。
+    #[test]
+    fn enhanced_capture_policy_writes_are_serialized() {
+        let source = include_str!("lib.rs");
+        // 拆开字符串，避免把测试自身的断言文本也数进去。
+        let needle = concat!("lock(&ENHANCED_CAPTURE", "_POLICY_LOCK)");
+        let lock_calls = source.matches(needle).count();
+        assert!(
+            lock_calls >= 5,
+            "策略写入口必须共用 ENHANCED_CAPTURE_POLICY_LOCK，实际 {lock_calls} 处"
+        );
     }
 
     #[test]
@@ -2804,18 +2923,53 @@ mod tests {
             keys: vec![send_input::KeyCode::RightAlt],
         });
         assert_eq!(
-            desired_voice_synth(right_alt.clone(), Some(VoiceInputTool::Doubao)),
+            desired_voice_synth(right_alt.clone(), Some(VoiceInputTool::Doubao), true, false),
             Some(0x00E6)
         );
         assert_eq!(
-            desired_voice_synth(right_alt.clone(), Some(VoiceInputTool::Typeless)),
+            desired_voice_synth(
+                right_alt.clone(),
+                Some(VoiceInputTool::Typeless),
+                true,
+                false
+            ),
             None,
             "Typeless 的双点按不能与报告层按住合成叠加"
         );
         assert_eq!(
-            desired_voice_synth(right_alt, None),
+            desired_voice_synth(right_alt, None, true, false),
             Some(0x00E6),
             "未选工具时保持旧行为"
+        );
+    }
+
+    /// 2026-12-03 回归：关闭全按键支持或录入暂停时，报告层语音键合成必须
+    /// 一律关闭。修复前 `desired_voice_synth` 只看快捷键/工具，助手残留时
+    /// 关闭态仍会把 F5 改成右 Alt（豆包“关着也能用”，应用侧却走 SendInput）。
+    #[test]
+    fn capture_off_or_suspended_disables_report_layer_voice_synthesis() {
+        let right_alt = Some(send_input::KeyChord {
+            keys: vec![send_input::KeyCode::RightAlt],
+        });
+        assert_eq!(
+            desired_voice_synth(
+                right_alt.clone(),
+                Some(VoiceInputTool::Doubao),
+                false,
+                false
+            ),
+            None,
+            "开关关闭时不得下发报告层合成"
+        );
+        assert_eq!(
+            desired_voice_synth(right_alt.clone(), Some(VoiceInputTool::Doubao), true, true),
+            None,
+            "快捷键录入暂停时不得下发报告层合成"
+        );
+        assert_eq!(
+            desired_voice_synth(right_alt, Some(VoiceInputTool::Doubao), false, true),
+            None,
+            "关闭且暂停时同样不得下发"
         );
     }
 

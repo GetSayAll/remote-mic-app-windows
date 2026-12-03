@@ -6753,12 +6753,28 @@ pub fn run() {
             platform.set_macro_library(combined_actions);
             // 授权对账可能已把持久化意图回落为 false，因此这里重新读取最终值，
             // 不使用 setup 开头那份可能已经过期的 saved_settings。
-            platform.set_enhanced_capture_enabled(
-                settings
-                    .load()
-                    .map(|settings| settings.rc003_capture_enabled)
-                    .unwrap_or(false),
-            );
+            let capture_enabled = settings
+                .load()
+                .map(|settings| settings.rc003_capture_enabled)
+                .unwrap_or(false);
+            platform.set_enhanced_capture_enabled(capture_enabled);
+
+            // 开关为开时清掉上一次“开关为关”的启动清理留下的停用信号；本次
+            // 启动自动拉起不经过 enable_capture，必须在这里补清，否则助手一
+            // 启动就会自行退出。
+            // 仿真构建只走脚本信号，不碰真实的停用信号文件/助手；避免开发机
+            // 跑走查时把正在使用的正式助手停掉。
+            #[cfg(all(windows, not(feature = "runtime-simulation")))]
+            if capture_enabled {
+                match rc003_task::clear_stop_signal() {
+                    Ok(removed) => sayall_windows::gatt_note(format!(
+                        "rc003 feature=enhanced-capture action=clear_stop_signal phase=completed terminal_result=passed removed={removed} reason=switch_on_at_startup"
+                    )),
+                    Err(_) => sayall_windows::gatt_note(
+                        "rc003 feature=enhanced-capture action=clear_stop_signal phase=completed terminal_result=failed reason=switch_on_at_startup error_domain=fs error_code=delete_failed retryable=true".to_owned(),
+                    ),
+                }
+            }
 
             // 助手自动恢复的**常驻对账**（2026-10-04 起：设备晚到、助手掉线都
             // 要能自愈，见 rc003_auto_trigger_reconcile 的注释）。启动点必须在
@@ -6868,6 +6884,31 @@ pub fn run() {
                     );
                     eprintln!("{error}");
                 }
+            }
+
+            // 开关为关时清掉上一轮可能仍存活的助手（2026-12-03）。
+            //
+            // 放在快捷键/工具装载之后：`release_stuck_synth_before_startup_reap`
+            // 要靠当前「按住说话快捷键」判断是否需要补发一次 Alt 抬起。上一次
+            // 应用被强杀/崩溃时若合成键还按着，助手退出后没有任何东西还能改写
+            // HID 报告，修饰键会永久留在 OS 键态（键盘打不出字）。
+            //
+            // 助手带 `--follow-app`，应用快速重启时它会在桥接断连宽限期内继续
+            // 存活并重连；只清捕获目标不会关掉语音键报告层合成，豆包在“开关
+            // 关闭”状态下仍能收到右 Alt。启动时补一次停止信号，让“关闭”真正
+            // 回到 legacy 路径。见 Bugs/2026-12-03-switch-off-residual-voice-synth.md。
+            // 仿真构建只走脚本信号，不碰真实的停用信号文件/助手；避免开发机
+            // 跑走查时把正在使用的正式助手停掉。
+            #[cfg(all(windows, not(feature = "runtime-simulation")))]
+            if !capture_enabled {
+                // 与关闭路径同义，但日志 trigger 用 startup_reap。
+                platform.release_stuck_synth_before_startup_reap();
+                let outcome = rc003_task::reap_residual_helper();
+                sayall_windows::gatt_note(if outcome.is_ok() {
+                    "rc003 feature=enhanced-capture action=reap_residual_helper phase=completed terminal_result=passed reason=switch_off_at_startup".to_owned()
+                } else {
+                    "rc003 feature=enhanced-capture action=reap_residual_helper phase=completed terminal_result=failed reason=switch_off_at_startup error_domain=fs error_code=write_failed retryable=true".to_owned()
+                });
             }
 
             // 增益（对齐 Mac：0 dB = 原始音量）。启动即把持久化值推给平台，
@@ -8952,6 +8993,38 @@ mod ui_hint_tests {
         assert!(claim_shortcut_capture_finish(Some(base)));
         assert!(!claim_shortcut_capture_finish(Some(base)));
         assert!(claim_shortcut_capture_finish(None));
+    }
+
+    /// 2026-12-03：启动路径必须按开关状态分别“清残留停用信号”与“清理遗留
+    /// 助手”，且清理顺序必须在热键/工具装载之后、增益恢复之前。
+    ///
+    /// 这是源码契约测试：`reap_residual_helper`/`clear_stop_signal` 的真实
+    /// 文件副作用在 `rc003_task` 单测里覆盖；这里锁住启动接线，防止后续重构
+    /// 把分支删掉或把顺序改回“清理赶在热键装载之前”。
+    #[cfg(all(windows, not(feature = "runtime-simulation")))]
+    #[test]
+    fn startup_capture_signal_policy_is_wired() {
+        let source = include_str!("lib.rs");
+        let clear = source
+            .find("// 开关为开时清掉上一次")
+            .expect("startup clear-stop-signal block must exist");
+        let reap = source
+            .find("// 开关为关时清掉上一轮")
+            .expect("startup reap-residual-helper block must exist");
+        let gain = source
+            .find("// 增益（对齐 Mac")
+            .expect("gain restore must follow startup cleanup");
+        assert!(
+            clear < reap && reap < gain,
+            "启动顺序必须是：清停用信号 → 装载热键/工具并清理助手 → 恢复增益"
+        );
+        let clear_block = &source[clear..reap];
+        let reap_block = &source[reap..gain];
+        assert!(clear_block.contains("if capture_enabled"));
+        assert!(clear_block.contains("rc003_task::clear_stop_signal"));
+        assert!(reap_block.contains("if !capture_enabled"));
+        assert!(reap_block.contains("release_stuck_synth_before_startup_reap"));
+        assert!(reap_block.contains("rc003_task::reap_residual_helper"));
     }
 
     #[test]
