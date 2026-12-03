@@ -142,9 +142,33 @@ internal static class Program
                 // Service form: console lock / logoff / sleep aborts only the in-flight
                 // session (releases the key); the service and the uplink stay alive.
                 var gate = serviceMode ? new SessionGate() : null;
+                // Break the ACTIVE uplink on console lock so the holder ends the in-flight
+                // app session as aborted instead of jamming on a muted executor; the auto
+                // loop reconnects right after and the unlock release clears the stuck bar.
+                var activeLinkAbort = new CancellationTokenSource?[1];
                 using var lockWatcher = gate is null
                     ? null
                     : new SessionLockWatcher(gate, Console.WriteLine);
+                // Console-lock detection for the service form: ETW LSM writes no event 24
+                // for console locks on this machine, so poll the WTS session state; the
+                // unlock re-sends a key-up because edges submitted while locked only reach
+                // the secure desktop (user-session hooks keep the voice bar stuck).
+                using var stateWatcher = gate is null
+                    ? null
+                    : new SessionStateWatcher(
+                        Console.WriteLine,
+                        onLocked: () =>
+                        {
+                            Console.WriteLine("session-lock action=abort");
+                            gate.Abort();
+                            try { activeLinkAbort[0]?.Cancel(); } catch (Exception) { }
+                        },
+                        onUnlocked: () =>
+                        {
+                            Console.WriteLine("session-lock action=release");
+                            try { SetKey(false); } catch (Exception) { }
+                        });
+                if (gate is not null) Console.WriteLine("session-lock watchers=ready");
 
                 if (autoHolder)
                 {
@@ -158,12 +182,19 @@ internal static class Program
                         if (candidate > 0)
                         {
                             waiting = false;
+                            using var linkAbort = new CancellationTokenSource();
+                            activeLinkAbort[0] = linkAbort;
+                            using var linkStop = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token, linkAbort.Token);
                             try
                             {
                                 using var link = BrokerPipe.OpenRelayClient(candidate);
                                 Console.WriteLine($"relay-client=ready holder={candidate}");
-                                await RelaySession.RunAsync(link, slot, SetKey, token, stopping.Token, gate);
+                                await RelaySession.RunAsync(link, slot, SetKey, token, linkStop.Token, gate);
                                 Console.WriteLine("relay=closed");
+                            }
+                            catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+                            {
+                                Console.WriteLine("relay=lock-reconnect");
                             }
                             catch (OperationCanceledException) when (stopping.IsCancellationRequested)
                             {
@@ -173,6 +204,7 @@ internal static class Program
                             {
                                 Console.WriteLine($"relay=closed error={error.GetType().Name}");
                             }
+                            finally { activeLinkAbort[0] = null; }
                             gate?.ResetIfAborted();
                         }
                         else if (!waiting)

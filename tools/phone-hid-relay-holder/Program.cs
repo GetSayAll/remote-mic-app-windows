@@ -141,9 +141,16 @@ internal static class Program
                 {
                     if (currentLink is not null)
                     {
-                        Console.WriteLine("upstream=busy");
-                        try { instance.Disconnect(); } catch (Exception) { }
-                        continue;
+                        // Stale-slot probe: a dead executor leaves the slot occupied because
+                        // an idle link sees no I/O, and buffered writes succeed against a
+                        // dead client. Ask the kernel for the client pid and its liveness.
+                        if (LinkAlive(currentLink))
+                        {
+                            Console.WriteLine("upstream=busy");
+                            try { instance.Disconnect(); } catch (Exception) { }
+                            continue;
+                        }
+                        MarkLost(currentLink);
                     }
                     link = new UpstreamLink { Pipe = instance };
                     currentLink = link;
@@ -271,6 +278,21 @@ internal static class Program
         return hello[0] == RelayProtocol.TokenHello
             && CryptographicOperations.FixedTimeEquals(
                 hello.AsSpan(1, RelayProtocol.TokenLength), token);
+    }
+
+    static bool LinkAlive(UpstreamLink link)
+    {
+        try
+        {
+            if (!GetNamedPipeClientProcessId(link.Pipe.SafePipeHandle, out var clientPid))
+                return false;
+            using var client = System.Diagnostics.Process.GetProcessById((int)clientPid);
+            return !client.HasExited;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     static bool ValidatePeer(NamedPipeServerStream pipe, string expectedAppHash)

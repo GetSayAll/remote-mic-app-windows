@@ -38,11 +38,19 @@
   故 broker 的 `--service` 模式跳过组检查，仅与 `--relay` 组合有效）。
 - 持有者上游接受改为**双实例竞速**（执行者重试可能落到备用实例）。
 - `--relay auto`：执行者按管道名发现持有者并在断链后每 1 秒重试——服务装一次常驻，
-  持有者重启后自动重连，无需重新注册服务。
-- **会话感知锁屏/睡眠**（服务形态）：执行者订阅 ETW（LocalSessionManager 事件 24/23 =
-  锁屏/注销、Kernel-Power 42 = 进入睡眠），事件到达即中止当前会话——按住中的右 Alt
-  立即释放（`session-lock action=abort` 后经 RelaySession 的 finally 释放），服务与上行
-  链路保持存活，解锁后的下一轮照常服务。
+  持有者重启后自动重连，无需重新注册服务；持有者执行者接受循环用「客户端 PID + 进程
+  存活」判活回收陈旧槽位（写探测会被缓冲写假成功，已实证不可用）。
+- **会话感知锁屏/睡眠**（服务形态，2026-12-03 本机校准+真机通过）：
+  - 检测：本机 ETW LocalSessionManager **没有**控制台锁屏事件 24（通道只记录 59），
+    WTSINFOEX 的 SessionFlags 在锁/未锁都是 0（实测无效）——可靠信号是**控制台会话中
+    出现 LogonUI.exe**（锁=有、未锁=无），服务每 1 秒轮询；
+  - 锁定：`session-lock action=abort` —— gate 中止当前会话释放按键，同时**主动断开
+    上行链路**（`relay=lock-reconnect`），持有者把进行中的 App 会话按 ABORT 收掉
+    （`session=aborted`），执行者 1 秒内自动重连；服务本身保活；
+  - 解锁：`session-lock action=release` —— 补发一次抬起沿。**必须补发**：锁屏期间
+    提交的按键只进安全桌面，用户会话的钩子（豆包）收不到，语音条会一直悬着
+    （2026-12-03 操作人实见）；补发的 up 解锁后即时结束语音条；
+  - 睡眠：Kernel-Power 42 仍走 ETW 订阅中止会话（本机未实测睡眠，deferred）。
 
 ### 一键安装（安装器自动化，`tools/phone-hid-broker-service/install-service.ps1`）
 
@@ -67,9 +75,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
 - **安装器自动化（2026-12-03 本机实测 passed）**：install-service 完成发布→部署→令牌保留→
   服务注册 `--relay auto`→启动全程；`--relay auto` 的自动重连实测（旧持有者被替换后
   服务依次 `relay=closed` → `relay=waiting` → `relay-client=ready holder=<新PID>`）；
-- **会话感知锁屏**：ETW 订阅与释放路径已就位（构建 + 协议测试通过；同一条 SessionGate
-  释放路径已由「按住中杀客户端」ABORT 真机实证）。**真机锁屏触发未完成**：程序化
-  `LockWorkStation` 在本机被运行环境拦截（LogonUI 未出现），人工 Win+L / 开始菜单锁定
-  两次配合也未触发（无 `session-lock` 日志）——**真机锁屏释放 deferred**，下次真机验收
-  时补一条「按住 + Win+L」用例即可闭环；
-- 升级/回滚的真机例行验证属发布流程，未在此文档重复。
+- **会话感知锁屏（2026-12-03 本机真机 passed）**：WMI 触发锁屏 + 操作人手机按住完整
+  闭环——`locked=True → action=abort → right_alt=up → relay=lock-reconnect`，
+  持有者 `session=aborted`，1 秒内自动重连；解锁 `locked=False → action=release →
+  right_alt=up`；锁屏后新一轮 `session=end`。检测信号为 LogonUI 轮询（见上节校准）。
+  睡眠中止（Kernel-Power 42）未实测，deferred；
+- 升级/回滚的真机例行验证属发布流程，未在此文档重复（升级路径本机已多次实测：停-换-起、
+  执行者自动重连）。
