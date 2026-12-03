@@ -1,7 +1,8 @@
 # 全按键支持关闭后助手残留仍改写语音键（豆包“关着也能用”）
 
 - 发现日期：2026-12-03
-- 状态：已修复（自动化通过；RC003 + 豆包真机 `deferred`）
+- 状态：已修复（自动化通过；RC003 关闭/打开路径通过；豆包界面出字待确认；
+  reap 存活助手场景 `deferred`）
 - 影响范围：Windows 11 x64；RC003；运行包 1.9.19（`source_revision=3914a31c`）；
   输入工具 = 豆包输入法。RC001 不走报告层合成，不受影响。
 - 功能点：按键页「全按键支持」/ 连接页「支持更多输入工具」→ RC003 报告层语音键合成
@@ -50,9 +51,26 @@
   - `cargo test --workspace`：passed（exit 0）。
   - `cargo check -p sayall-windows-app --features runtime-simulation`：passed（exit 0）。
   - `cargo fmt --all -- --check`：passed（exit 0）。
-  - 真机 RC003 + 豆包：`deferred`。需安装本地测试包后在开关关闭状态确认助手退出、
-    豆包不出字；再打开开关确认报告层路径恢复。步骤见
-    `Testing/WindowsRC003EnhancedCapture.md` §12。
+  - 真机 RC003 + 豆包（2026-12-03，本地测试包 `source_revision=a3544d43`，已安装运行）：
+    - **开关关闭**：11:18:49 / 11:18:54 两次有效尝试（`fg_self=false`）均为
+      `voice_attempt path=send_input synth_confirmed=false`，并有
+      `voice_path fallback reason=report_layer_inactive note=tool_ignores_injected_keys`；
+      `voice_verify` 在 800 ms / 2500 ms 均为 `verdict=not_reacted`。同一窗口没有
+      `synth:frame replace`。11:18:35 旧助手已由安装器 `[STOP-SIGNAL]` 停止。
+    - **开关打开**：11:19:09 开启后 `voice_synth_policy enabled=true suspended=false
+      tool=doubao target=0x00E6`；11:19:15 / 11:19:25 两次
+      `voice_attempt path=report_layer synth_confirmed=true`，`voice_effect=replaced`，
+      助手 `synth:frame replace ok to=0xe6`，应用 `chord_press skipped
+      reason=report_layer_synth_active`；随后 11:39–11:52 的正常会话继续走
+      `report_layer`。
+    - **迟到判定**：上述两次 on 状态 `voice_verify` 在 2.5 s 仍报 `not_reacted`，
+      但 `voice_heal` 记录 `skipped=reacted_late`；因此“豆包界面实际出字”仍需用户
+      目视确认，不能仅凭 `voice_verify` 判定。
+    - **启动清理**：11:18:40 `action=reap_residual_helper … terminal_result=passed`；
+      但安装器已在 11:18:35 停掉旧助手，本次没有“存活助手被 reap 停掉”的现场，
+      该子场景仍为 `deferred`。
+    - **开关打开时启动**：11:37:31 `action=clear_stop_signal … terminal_result=passed
+      removed=false`，助手重连后继续 `report_layer`，无回归。
   - 发布沟通：升级后“开关关闭时豆包仍可用”的残留状态会消失；发布说明或连接页
     需要明确“豆包需要开启支持更多输入工具”，避免用户误判为回归。
 - 隐私检查：未包含蓝牙地址、HID 路径、令牌、个人目录、语音内容或凭据；
