@@ -16,6 +16,8 @@ const phoneRemote = {
   "连接失败": "Connection failed",
   "显示二维码": "Show QR Code",
   "无线麦 SayAll 移动端": "SayAll Mobile",
+  "移动端语音暂不支持豆包语音输入；请改用微信输入法或实体遥控器。":
+    "Doubao voice input is not available on mobile. Use WeType or the physical remote.",
   "无线麦 SayAll iOS App": "SayAll iOS App",
   "开启连接后，打开无线麦 SayAll 会优先自动连接，无需扫码。":
     "Once connected, SayAll opens and connects automatically. No scanning needed.",
