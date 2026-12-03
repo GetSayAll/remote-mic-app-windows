@@ -15,12 +15,42 @@ using Microsoft.Win32.SafeHandles;
 //     expected SayAll build hash passed on the command line;
 //   - the executor must present the 32-byte token from the admin-provisioned token file
 //     before any session frames are accepted.
+//
+// Executor link lifecycle (2026-12-03 wrap-up): the holder accepts hello-verified
+// executors in a LOOP on both relay instances, so a service restart / executor crash
+// re-attaches automatically. Only one executor may be active; a second verified
+// executor is rejected with upstream=busy. When a session write/read fails mid-session
+// the link is marked lost, the session ends as abnormal (ABORT), and the loop waits
+// for the replacement executor.
 internal static class Program
 {
     const string Usage = "Usage: phone-hid-relay-holder <trusted SayAll executable SHA256> [--token-file <path>]";
 
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
+
+    sealed class UpstreamLink
+    {
+        public NamedPipeServerStream Pipe = null!;
+        public CancellationTokenSource Lost = new();
+    }
+
+    static readonly object linkLock = new();
+    static UpstreamLink? currentLink;
+
+    static UpstreamLink? CurrentLink()
+    {
+        lock (linkLock) return currentLink;
+    }
+
+    static void MarkLost(UpstreamLink link)
+    {
+        lock (linkLock)
+        {
+            if (ReferenceEquals(currentLink, link)) currentLink = null;
+            if (!link.Lost.IsCancellationRequested) link.Lost.Cancel();
+        }
+    }
 
     static async Task<int> Main(string[] args)
     {
@@ -70,39 +100,62 @@ internal static class Program
         using var app2 = Make(appName, false);
         using var relay1 = Make(relayName, true);
         using var relay2 = Make(relayName, false);
-        Console.WriteLine($"holder=ready pid={Environment.ProcessId} app={appName} relay={relayName}");
-
-        // Wait for the executor and authenticate its token hello.
-        using var executorDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-        NamedPipeServerStream upstreamPipe;
-        try
-        {
-            // The executor may land on either instance (e.g. a retry after the first
-            // executor died leaves instance 1 occupied server-side); accept whichever
-            // arrives first and use it as the upstream link.
-            var t1 = relay1.WaitForConnectionAsync(executorDeadline.Token);
-            var t2 = relay2.WaitForConnectionAsync(executorDeadline.Token);
-            var winner = await Task.WhenAny(t1, t2);
-            await winner; // propagate cancellation / errors
-            upstreamPipe = winner == t1 ? relay1 : relay2;
-        }
-        catch (OperationCanceledException)
-        {
-            Console.Error.WriteLine("holder=no-executor");
-            return 2;
-        }
-        if (!await VerifyHello(upstreamPipe, token, executorDeadline.Token))
-        {
-            Console.Error.WriteLine("holder=token-rejected");
-            return 2;
-        }
-        Console.WriteLine("holder=upstream-connected");
-
-        // Serialize upstream sessions; a second app connection queues instead of racing
-        // the reconnect window (M2 holder-race fix).
-        using var upstream = new SemaphoreSlim(1, 1);
         using var stopping = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; stopping.Cancel(); };
+        using var upstream = new SemaphoreSlim(1, 1);
+        Console.WriteLine($"holder=ready pid={Environment.ProcessId} app={appName} relay={relayName}");
+
+        // One loop per relay instance: authenticate an executor, hand it the active slot,
+        // keep it until the link is marked lost, then wait for the next one.
+        async Task ExecutorLoop(NamedPipeServerStream instance)
+        {
+            while (!stopping.IsCancellationRequested)
+            {
+                try
+                {
+                    await instance.WaitForConnectionAsync(stopping.Token);
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                using var helloDeadline = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
+                helloDeadline.CancelAfter(TimeSpan.FromSeconds(15));
+                bool verified;
+                try
+                {
+                    verified = await VerifyHello(instance, token, helloDeadline.Token);
+                }
+                catch (Exception)
+                {
+                    verified = false;
+                }
+                if (!verified)
+                {
+                    Console.WriteLine("upstream=token-rejected");
+                    try { instance.Disconnect(); } catch (Exception) { }
+                    continue;
+                }
+                UpstreamLink link;
+                lock (linkLock)
+                {
+                    if (currentLink is not null)
+                    {
+                        Console.WriteLine("upstream=busy");
+                        try { instance.Disconnect(); } catch (Exception) { }
+                        continue;
+                    }
+                    link = new UpstreamLink { Pipe = instance };
+                    currentLink = link;
+                }
+                Console.WriteLine("holder=upstream-connected");
+                try { await Task.Delay(Timeout.Infinite, link.Lost.Token); }
+                catch (OperationCanceledException) { }
+                MarkLost(link);
+                try { instance.Disconnect(); } catch (Exception) { }
+                Console.WriteLine("holder=upstream-lost");
+            }
+        }
 
         async Task AcceptLoop(NamedPipeServerStream pipe)
         {
@@ -125,6 +178,13 @@ internal static class Program
                     pipe.Disconnect();
                     continue;
                 }
+                var link = CurrentLink();
+                if (link is null)
+                {
+                    Console.WriteLine("session=no-executor");
+                    pipe.Disconnect();
+                    continue;
+                }
                 if (!await upstream.WaitAsync(TimeSpan.FromSeconds(15), stopping.Token))
                 {
                     Console.WriteLine("session=busy-rejected");
@@ -135,7 +195,7 @@ internal static class Program
                 var abnormal = false;
                 try
                 {
-                    await upstreamPipe.WriteAsync(new[] { RelayProtocol.FrameStart }, stopping.Token);
+                    await link.Pipe.WriteAsync(new[] { RelayProtocol.FrameStart }, stopping.Token);
                     while (true)
                     {
                         var n = await pipe.ReadAsync(buffer, stopping.Token);
@@ -146,13 +206,13 @@ internal static class Program
                             abnormal = true; // protocol violation after U
                             break;
                         }
-                        await upstreamPipe.WriteAsync(buffer.AsMemory(0, 1), stopping.Token);
-                        var m = await upstreamPipe.ReadAsync(echo, stopping.Token);
+                        await link.Pipe.WriteAsync(buffer.AsMemory(0, 1), stopping.Token);
+                        var m = await link.Pipe.ReadAsync(echo, stopping.Token);
                         if (m == 0)
                         {
-                            // Executor vanished mid-session; nothing left to serve.
-                            stopping.Cancel();
-                            return;
+                            MarkLost(link); // executor vanished mid-session
+                            abnormal = true;
+                            break;
                         }
                         await pipe.WriteAsync(echo.AsMemory(0, 1), stopping.Token);
                         if (buffer[0] == 'U')
@@ -162,17 +222,23 @@ internal static class Program
                 catch (Exception) when (!stopping.IsCancellationRequested)
                 {
                     abnormal = true;
+                    MarkLost(link); // upstream write/read failed: the link is gone
                 }
                 finally
                 {
-                    try
+                    // The end-of-session frame belongs to THIS session's link; a new
+                    // executor may already own the active slot after an upstream loss.
+                    if (!link.Lost.IsCancellationRequested)
                     {
-                        var frame = !abnormal && sawU
-                            ? RelayProtocol.FrameEnd
-                            : RelayProtocol.FrameAbort;
-                        await upstreamPipe.WriteAsync(new[] { frame }, CancellationToken.None);
+                        try
+                        {
+                            var frame = !abnormal && sawU
+                                ? RelayProtocol.FrameEnd
+                                : RelayProtocol.FrameAbort;
+                            await link.Pipe.WriteAsync(new[] { frame }, CancellationToken.None);
+                        }
+                        catch (Exception) { MarkLost(link); }
                     }
-                    catch (Exception) { }
                     upstream.Release();
                     try { pipe.Disconnect(); } catch (Exception) { }
                 }
@@ -182,7 +248,9 @@ internal static class Program
 
         try
         {
-            await Task.WhenAll(AcceptLoop(app1), AcceptLoop(app2));
+            await Task.WhenAll(
+                AcceptLoop(app1), AcceptLoop(app2),
+                ExecutorLoop(relay1), ExecutorLoop(relay2));
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
         Console.WriteLine("holder=exit");

@@ -11,6 +11,7 @@
     <SdkDir>$(MSBuildProjectDirectory)/obj/hidmaestro-2.3.0</SdkDir>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.0" />
     <Reference Include="HIDMaestro.Core" HintPath="$(SdkDir)/HIDMaestro.Core.dll" />
     <None Update="profiles/keyboard.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(SdkDir)/LICENSE;$(SdkDir)/THIRD-PARTY-NOTICES.txt" Link="licenses/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

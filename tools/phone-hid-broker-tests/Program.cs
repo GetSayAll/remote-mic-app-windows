@@ -1,4 +1,5 @@
 using System.Text;
+using System.Threading.Channels;
 
 // Used by the Windows Rust interoperability test. This fixture has no HID adapter.
 if (OperatingSystem.IsWindows() && args is ["--pipe", var expectedPid])
@@ -54,6 +55,36 @@ foreach (var (frames, repliesTail, expected) in new[] {
         throw new Exception("Unexpected relay outcome for " + frames);
 }
 Console.WriteLine("Relay protocol tests passed");
+
+// Lock/sleep interlock: aborting the SessionGate mid-hold must release the key and free
+// the slot, then the SAME link keeps serving the next session (gate re-arms).
+{
+    using var slot = new SemaphoreSlim(1, 1);
+    var gate = new SessionGate();
+    var io = new BlockingStream("SDK");
+    var events = new List<string>();
+    var run = RelaySession.RunAsync(io, slot,
+        down => { lock (events) events.Add(down ? "down" : "up"); },
+        relayToken, CancellationToken.None, gate);
+    var deadline = DateTime.UtcNow.AddSeconds(5);
+    while (true) {
+        lock (events) { if (events.Count >= 1) break; }
+        if (DateTime.UtcNow > deadline) throw new Exception("gate test: hold did not engage");
+        await Task.Delay(20);
+    }
+    gate.Abort();
+    await Task.Delay(150); // let the abort unwind and the gate re-arm
+    io.Feed("SDU");
+    io.Complete();
+    await run.WaitAsync(TimeSpan.FromSeconds(6));
+    string joined;
+    lock (events) joined = string.Join(",", events);
+    if (joined != "down,up,down,up" || slot.CurrentCount != 1)
+        throw new Exception("gate abort outcome: " + joined);
+    if (!io.Replies.StartsWith(helloPrefix) || !io.Replies.EndsWith("DKDU"))
+        throw new Exception("gate abort replies: " + io.Replies);
+    Console.WriteLine("Session gate tests passed");
+}
 return 0;
 
 sealed class ScriptedStream(string commands) : MemoryStream(Encoding.ASCII.GetBytes(commands)) {
@@ -61,4 +92,36 @@ sealed class ScriptedStream(string commands) : MemoryStream(Encoding.ASCII.GetBy
     public string Replies => Encoding.ASCII.GetString(replies.ToArray());
     public override ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         => replies.WriteAsync(bytes, token);
+}
+
+// Token-aware stream for the lock-abort scenario: initial bytes are readable, then reads
+// block until more bytes are fed (or completion / cancellation).
+sealed class BlockingStream : Stream {
+    readonly Channel<byte> channel = Channel.CreateUnbounded<byte>();
+    readonly StringBuilder replies = new();
+    public BlockingStream(string initial) { foreach (var b in Encoding.ASCII.GetBytes(initial)) channel.Writer.TryWrite(b); }
+    public string Replies => replies.ToString();
+    public void Feed(string more) { foreach (var b in Encoding.ASCII.GetBytes(more)) channel.Writer.TryWrite(b); }
+    public void Complete() => channel.Writer.TryComplete();
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default) {
+        try {
+            var value = await channel.Reader.ReadAsync(token);
+            buffer.Span[0] = value;
+            return 1;
+        } catch (ChannelClosedException) { return 0; }
+    }
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default) {
+        foreach (var b in buffer.Span) replies.Append((char)b);
+        return ValueTask.CompletedTask;
+    }
+    public override bool CanRead => true;
+    public override bool CanWrite => true;
+    public override bool CanSeek => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

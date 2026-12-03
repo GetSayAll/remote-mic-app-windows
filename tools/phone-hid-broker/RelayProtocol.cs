@@ -27,6 +27,33 @@ internal static class RelayProtocol
     public static string DefaultTokenPath =>
         Path.Combine(DefaultTokenDirectory, DefaultTokenFileName);
 
+    /// <summary>
+    /// Relay pipes currently present; returns the newest holder pid (highest) or 0.
+    /// Used by the executor's `--relay auto` discovery so the service survives holder
+    /// restarts without re-registration.
+    /// </summary>
+    public static int DiscoverHolderPid()
+    {
+        try
+        {
+            var best = 0;
+            foreach (var path in Directory.GetFiles(@"\\.\pipe\"))
+            {
+                var name = Path.GetFileName(path);
+                if (!name.StartsWith(RelayPipePrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (int.TryParse(name.AsSpan(RelayPipePrefix.Length), out var pid) && pid > best)
+                    best = pid;
+            }
+            return best;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+
     /// <summary>Token file: 32 raw bytes or 64 hex characters.</summary>
     public static byte[] ReadToken(string? path)
     {

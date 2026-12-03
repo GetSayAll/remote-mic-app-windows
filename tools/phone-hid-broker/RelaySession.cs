@@ -1,10 +1,14 @@
 // M2 executor side: frame-aware session loop over the persistent upstream link to the
 // medium-integrity holder. Replaces the one-connection-per-hold assumption of
 // HoldSession (which stays untouched for the single-process server mode).
+//
+// `gate` (optional) is the console-lock / sleep interlock: cancelling it aborts only the
+// in-flight session — RunHold's finally releases the key and frees the slot — and the
+// loop stays on the same uplink for the next session after the gate is re-armed.
 internal static class RelaySession
 {
     public static async Task RunAsync(Stream stream, SemaphoreSlim slot, Action<bool> setRightAlt,
-        byte[] token, CancellationToken stopping)
+        byte[] token, CancellationToken stopping, SessionGate? gate = null)
     {
         var buffer = new byte[1];
 
@@ -35,37 +39,29 @@ internal static class RelaySession
 
         // Hold sub-loop for one framed session. 0 = session finished, keep the link;
         // -1 = upstream closed, stop.
-        async Task<int> RunHold()
+        async Task<int> RunHold(CancellationToken outer)
         {
-            if (await ReadByte(stopping) != 'D' || !slot.Wait(0))
+            if (await ReadByte(outer) != 'D' || !slot.Wait(0))
                 return 0; // defensive: session did not open with D
             var held = true;
             try
             {
                 setRightAlt(true);
-                await Ack((byte)'D', stopping);
+                await Ack((byte)'D', outer);
                 while (true)
                 {
                     int command;
-                    try
-                    {
-                        command = await ReadByte(stopping);
-                    }
-                    catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
-                    {
-                        // Lease expired inside a session: release and keep the link.
-                        return 0;
-                    }
+                    command = await ReadByte(outer);
                     switch (command)
                     {
                         case 'K':
-                            await Ack((byte)'K', stopping);
+                            await Ack((byte)'K', outer);
                             break;
                         case 'U':
                             setRightAlt(false);
                             held = false;
                             slot.Release();
-                            await Ack((byte)'U', stopping);
+                            await Ack((byte)'U', outer);
                             return 0;
                         case RelayProtocol.FrameEnd:
                         case RelayProtocol.FrameAbort:
@@ -88,24 +84,28 @@ internal static class RelaySession
 
         while (!stopping.IsCancellationRequested)
         {
-            int frame;
+            using var linked = gate is null
+                ? CancellationTokenSource.CreateLinkedTokenSource(stopping)
+                : CancellationTokenSource.CreateLinkedTokenSource(stopping, gate.Token);
             try
             {
-                frame = await ReadByte(stopping);
+                var frame = await ReadByte(linked.Token);
+                if (frame == -1)
+                    return; // upstream closed
+
+                if (frame == RelayProtocol.FrameStart)
+                {
+                    if (await RunHold(linked.Token) < 0)
+                        return;
+                }
+                // END/ABORT (or stray bytes) outside a session are ignored.
             }
             catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
             {
-                continue; // idle between sessions
+                // Idle read expiry or a lock/sleep abort; RunHold already released the
+                // key in its finally. Re-arm the gate and continue on the same link.
+                gate?.ResetIfAborted();
             }
-            if (frame == -1)
-                return; // upstream closed
-
-            if (frame == RelayProtocol.FrameStart)
-            {
-                if (await RunHold() < 0)
-                    return;
-            }
-            // END/ABORT (or stray bytes) outside a session are ignored.
         }
     }
 }
