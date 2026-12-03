@@ -22,7 +22,10 @@ internal static class Program
         // access on its own. Only meaningful together with --relay.
         var serviceMode = args.Contains("--service");
         var effective = args.Where(a => a != "--service").ToArray();
-        var relayMode = effective.Length >= 2 && effective[0] == "--relay" && int.TryParse(effective[1], out _);
+        var autoHolder = effective.Length >= 2 && effective[0] == "--relay"
+            && string.Equals(effective[1], "auto", StringComparison.OrdinalIgnoreCase);
+        var relayMode = autoHolder || effective.Length >= 2 && effective[0] == "--relay"
+            && int.TryParse(effective[1], out _);
         if (serviceMode && !relayMode)
         {
             Console.Error.WriteLine("--service is only valid with --relay");
@@ -40,7 +43,7 @@ internal static class Program
                     logFile = effective[i + 1];
                 else
                 {
-                    Console.Error.WriteLine("Usage: PhoneHidBroker --relay <holderPid> [--token-file <path>] [--log-file <path>] [--service]");
+                    Console.Error.WriteLine("Usage: PhoneHidBroker --relay <holderPid|auto> [--token-file <path>] [--log-file <path>] [--service]");
                     return 2;
                 }
             }
@@ -48,7 +51,7 @@ internal static class Program
         else if (effective.Length != 1 || effective[0].Length != 64 || !effective[0].All(Uri.IsHexDigit))
         {
             Console.Error.WriteLine("Usage: PhoneHidBroker <trusted SayAll executable SHA256>");
-            Console.Error.WriteLine("       PhoneHidBroker --relay <holderPid> [--token-file <path>] [--log-file <path>] [--service]");
+            Console.Error.WriteLine("       PhoneHidBroker --relay <holderPid|auto> [--token-file <path>] [--log-file <path>] [--service]");
             return 2;
         }
         if (!string.IsNullOrEmpty(logFile))
@@ -65,7 +68,7 @@ internal static class Program
             return 2;
         }
 
-        var holderPid = relayMode ? int.Parse(effective[1]) : 0;
+        var holderPid = relayMode && !autoHolder ? int.Parse(effective[1]) : 0;
         var pid = 0;
         if (!relayMode)
         {
@@ -136,11 +139,92 @@ internal static class Program
             if (relayMode)
             {
                 var token = RelayProtocol.ReadToken(tokenFile);
+                // Service form: console lock / logoff / sleep aborts only the in-flight
+                // session (releases the key); the service and the uplink stay alive.
+                var gate = serviceMode ? new SessionGate() : null;
+                // Break the ACTIVE uplink on console lock so the holder ends the in-flight
+                // app session as aborted instead of jamming on a muted executor; the auto
+                // loop reconnects right after and the unlock release clears the stuck bar.
+                var activeLinkAbort = new CancellationTokenSource?[1];
+                void SuspendAbort()
+                {
+                    // Abort the in-flight session, release the key and break the uplink so
+                    // the holder ends the app session as aborted instead of jamming; the
+                    // auto loop reconnects after wake/unlock and Release clears the bar.
+                    Console.WriteLine("session-lock action=abort");
+                    gate!.Abort();
+                    try { activeLinkAbort[0]?.Cancel(); } catch (Exception) { }
+                }
+                void ResumeRelease()
+                {
+                    // Edges submitted while locked/asleep only reach the secure desktop or a
+                    // suspended HID device; re-send a key-up so user-session hooks end the
+                    // voice bar right after unlock/resume.
+                    Console.WriteLine("session-lock action=release");
+                    try { SetKey(false); } catch (Exception) { }
+                }
+                using var lockWatcher = gate is null
+                    ? null
+                    : new SessionLockWatcher(Console.WriteLine, SuspendAbort, ResumeRelease);
+                using var stateWatcher = gate is null
+                    ? null
+                    : new SessionStateWatcher(Console.WriteLine, SuspendAbort, ResumeRelease);
+                if (gate is not null) Console.WriteLine("session-lock watchers=ready");
+
+                if (autoHolder)
+                {
+                    // Discovery reconnect loop: the service stays RUNNING across holder
+                    // restarts (install the service once; per session the operator only
+                    // starts the medium-integrity holder and the app).
+                    var waiting = false;
+                    while (!stopping.IsCancellationRequested)
+                    {
+                        var candidate = RelayProtocol.DiscoverHolderPid();
+                        if (candidate > 0)
+                        {
+                            waiting = false;
+                            using var linkAbort = new CancellationTokenSource();
+                            activeLinkAbort[0] = linkAbort;
+                            using var linkStop = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token, linkAbort.Token);
+                            try
+                            {
+                                using var link = BrokerPipe.OpenRelayClient(candidate);
+                                Console.WriteLine($"relay-client=ready holder={candidate}");
+                                await RelaySession.RunAsync(link, slot, SetKey, token, linkStop.Token, gate);
+                                Console.WriteLine("relay=closed");
+                            }
+                            catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+                            {
+                                Console.WriteLine("relay=lock-reconnect");
+                            }
+                            catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+                            {
+                                break;
+                            }
+                            catch (Exception error)
+                            {
+                                Console.WriteLine($"relay=closed error={error.GetType().Name}");
+                            }
+                            finally { activeLinkAbort[0] = null; }
+                            gate?.ResetIfAborted();
+                        }
+                        else if (!waiting)
+                        {
+                            waiting = true;
+                            Console.WriteLine("relay=waiting no holder pipe");
+                        }
+                        try { await Task.Delay(TimeSpan.FromSeconds(1), stopping.Token); }
+                        catch (OperationCanceledException) { break; }
+                    }
+                    Console.WriteLine("relay=stopped");
+                    return 0;
+                }
+
                 using var uplink = BrokerPipe.OpenRelayClient(holderPid);
                 Console.WriteLine($"relay-client=ready holder={holderPid}");
                 try
                 {
-                    await RelaySession.RunAsync(uplink, slot, SetKey, token, stopping.Token);
+                    await RelaySession.RunAsync(uplink, slot, SetKey, token, stopping.Token, gate);
                     Console.WriteLine("relay=loop-exit");
                 }
                 catch (IOException)

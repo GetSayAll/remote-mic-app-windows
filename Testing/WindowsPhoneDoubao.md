@@ -31,16 +31,54 @@
 ## M2 服务形态（Windows 服务承载执行者，2026-12-03 本机验证）
 
 要让执行者随开机运行且不暴露管理员控制台，M2 提供 `tools/phone-hid-broker-service` 服务宿主：
-真实的 SCM 服务（ServiceBase），内部拉起 `PhoneHidBroker.exe --relay <holderPid> --service --log-file <path>`
+真实的 SCM 服务（ServiceBase），内部拉起 `PhoneHidBroker.exe --relay auto --service --log-file <path>`
 子进程（broker 自身不做 SCM 握手，直接注册为服务会被 SCM 约 30 秒后终止）。
 
 - 服务账户为 SYSTEM（HID 设备 ACL 对 SYSTEM 放行；SYSTEM 不属于 Administrators 组，
   故 broker 的 `--service` 模式跳过组检查，仅与 `--relay` 组合有效）。
-- 服务模式暂不订阅 `SystemEvents` 会话事件（session 0 语义不可靠，启动即被误触发停止，
-  已实证）；锁屏/睡眠释放由 HoldSession 10 秒租约兜底，会话感知属 M2 后续。
 - 持有者上游接受改为**双实例竞速**（执行者重试可能落到备用实例）。
+- `--relay auto`：执行者按管道名发现持有者并在断链后每 1 秒重试——服务装一次常驻，
+  持有者重启后自动重连，无需重新注册服务；持有者执行者接受循环用「客户端 PID + 进程
+  存活」判活回收陈旧槽位（写探测会被缓冲写假成功，已实证不可用）。
+- **会话感知锁屏/睡眠**（服务形态，2026-12-03 本机校准+真机通过）：
+  - 检测：本机 ETW LocalSessionManager **没有**控制台锁屏事件 24（通道只记录 59），
+    WTSINFOEX 的 SessionFlags 在锁/未锁都是 0（实测无效）——可靠信号是**控制台会话中
+    出现 LogonUI.exe**（锁=有、未锁=无），服务每 1 秒轮询；
+  - 锁定：`session-lock action=abort` —— gate 中止当前会话释放按键，同时**主动断开
+    上行链路**（`relay=lock-reconnect`），持有者把进行中的 App 会话按 ABORT 收掉
+    （`session=aborted`），执行者 1 秒内自动重连；服务本身保活；
+  - 解锁：`session-lock action=release` —— 补发一次抬起沿。**必须补发**：锁屏期间
+    提交的按键只进安全桌面，用户会话的钩子（豆包）收不到，语音条会一直悬着
+    （2026-12-03 操作人实见）；补发的 up 解锁后即时结束语音条；
+  - 睡眠/唤醒：ETW 订阅 Kernel-Power 42/107（S3 型）与 **506/507（Modern Standby，本机实测：合盖入睡记 506、开盖记 507，从不记 42/107）**——入睡与锁屏同路径中止会话并断链，唤醒与解锁同路径补发抬起沿。
+
+### 一键安装（安装器自动化，`tools/phone-hid-broker-service/install-service.ps1`）
+
+管理员运行（自动发布 broker+服务、部署到 `C:\Program Files\SayAllPhoneVoiceTest`、
+布置 `C:\ProgramData\SayAllPhoneVoiceTest\relay.token`（无则生成 64 hex，ACL
+SYSTEM/Administrators 全控、桌面用户只读）、注册 `--relay auto` 服务并启动）：
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-service\install-service.ps1
+```
+
+- 升级 = 用新版重复运行同一命令（停服务 → 换文件 → 重注册 → 启动）；
+  回滚 = 用旧版 `-SourceDir` 重跑；`-Status` 查状态；`-Uninstall [-PurgeData]` 卸载。
+- 装好后每个测试会话只需：标准用户跑 holder（`--token-file` 指向上述令牌）→ 带
+  `SAYALL_TEST_PHONE_HID_PID=<持有者PID>` 启动 SayAll。
 
 2026-12-03 本机真机（Windows 11 x64）：服务 `SayAllPhoneVoiceTestSvc`（SYSTEM）RUNNING →
 标准用户 SayAll → iPhone 按压 → 服务侧 `right_alt=down/up submitted` → App
 `chord_press/chord_release submitted`、`session=end`、**豆包语音条与出字经操作人确认**。
-服务化剩余：安装器自动化（服务注册 + 令牌布置 + 升级/回滚）与会话感知的锁屏/睡眠处理（Issue #479）。
+
+收尾验证状态：
+- **安装器自动化（2026-12-03 本机实测 passed）**：install-service 完成发布→部署→令牌保留→
+  服务注册 `--relay auto`→启动全程；`--relay auto` 的自动重连实测（旧持有者被替换后
+  服务依次 `relay=closed` → `relay=waiting` → `relay-client=ready holder=<新PID>`）；
+- **会话感知锁屏（2026-12-03 本机真机 passed）**：WMI 触发锁屏 + 操作人手机按住完整
+  闭环——`locked=True → action=abort → right_alt=up → relay=lock-reconnect`，
+  持有者 `session=aborted`，1 秒内自动重连；解锁 `locked=False → action=release →
+  right_alt=up`；锁屏后新一轮 `session=end`。检测信号为 LogonUI 轮询（见上节校准）。
+  睡眠中止（Modern Standby 506/507）随合盖实测：合盖先触发锁屏链路中止+断链，入睡 506 → `suspended reason=power`、开盖 507 → `resumed` + 补发释放；**纯待机不锁屏**的场景并入同一订阅路径。
+- 升级/回滚的真机例行验证属发布流程，未在此文档重复（升级路径本机已多次实测：停-换-起、
+  执行者自动重连）。

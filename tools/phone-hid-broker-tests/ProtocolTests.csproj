@@ -10,5 +10,6 @@
     <Compile Include="../phone-hid-broker/HoldSession.cs" Link="HoldSession.cs" />
     <Compile Include="../phone-hid-broker/RelayProtocol.cs" Link="RelayProtocol.cs" />
     <Compile Include="../phone-hid-broker/RelaySession.cs" Link="RelaySession.cs" />
+    <Compile Include="../phone-hid-broker/SessionGate.cs" Link="SessionGate.cs" />
   </ItemGroup>
 </Project>
