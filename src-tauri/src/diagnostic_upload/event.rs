@@ -174,6 +174,7 @@ fn canonical_event_with_operation_id(
                 | "reason"
         ) || !is_allowed_key(key)
             || !is_value(value)
+            || !is_value_for_key(key, value)
             || extras.insert(key, value.as_str()).is_some()
         {
             return None;
@@ -233,7 +234,11 @@ fn parse_approved_line(line: &str) -> Option<std::collections::BTreeMap<&str, &s
     let mut values = std::collections::BTreeMap::new();
     for segment in segments {
         let (key, value) = segment.split_once('=')?;
-        if !is_allowed_key(key) || !is_value(value) || values.insert(key, value).is_some() {
+        if !is_allowed_key(key)
+            || !is_value(value)
+            || !is_value_for_key(key, value)
+            || values.insert(key, value).is_some()
+        {
             return None;
         }
     }
@@ -336,7 +341,9 @@ fn approved_semantics(values: &std::collections::BTreeMap<&str, &str>) -> bool {
                 && audio.is_some_and(is_approved_audio_kind)
                 && voice.is_some_and(is_approved_voice_tool)
                 && values.contains_key("build_channel")
-                && values.contains_key("capability_signature")
+                && values
+                    .get("capability_signature")
+                    .is_some_and(|value| is_capability_signature(value))
                 && values.contains_key("app_version")
                 && values.contains_key("app_build")
                 && values.contains_key("os_major")
@@ -531,6 +538,34 @@ fn is_value(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
+fn is_value_for_key(key: &str, value: &str) -> bool {
+    match key {
+        "retryable" => matches!(value, "true" | "false"),
+        "error_code"
+        | "elapsed_ms"
+        | "count"
+        | "bytes"
+        | "samples"
+        | "received_samples"
+        | "scheduled_samples"
+        | "played_samples"
+        | "interrupted_samples"
+        | "pending_samples"
+        | "failure_count" => value
+            .parse::<u64>()
+            .is_ok_and(|number| number <= 10_000_000_000),
+        "capability_signature" => is_capability_signature(value),
+        _ => true,
+    }
+}
+
+fn is_capability_signature(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn is_token(value: &str) -> bool {
     if value.is_empty() || value.len() > MAX_TOKEN_BYTES || !is_value(value) {
         return false;
@@ -645,6 +680,28 @@ mod tests {
                 "passed",
                 "voice_stopped",
                 &[("samples", "32 0".to_owned())],
+            ),
+            None
+        );
+        assert_eq!(
+            canonical_event(
+                "voice",
+                "session",
+                "completed",
+                "passed",
+                "voice_stopped",
+                &[("samples", "-1".to_owned())],
+            ),
+            None
+        );
+        assert_eq!(
+            canonical_event(
+                "voice",
+                "session",
+                "completed",
+                "passed",
+                "voice_stopped",
+                &[("capability_signature", "zz".to_owned())],
             ),
             None
         );

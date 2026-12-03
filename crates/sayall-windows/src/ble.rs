@@ -18,6 +18,7 @@ use crate::{
 };
 use sayall_core::settings::VoiceInputTool;
 use sayall_core::{AtvvCommand, AtvvVoicePipeline, PipelineOutput, VoiceSessionState};
+use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
@@ -4037,7 +4038,7 @@ fn abort_voice_session(
     usage: &UsageCounters,
     release_synth: bool,
 ) {
-    note_voice_terminal_reason(terminal_reason);
+    note_voice_terminal_failure(terminal_reason, *active_voice_samples);
     release_voice_hold_hotkey(send_input, held_hotkey);
     // Typeless 只要第一次点按成功就已经在录音：中止路径必须补第二次点按。
     // 点按失败只记录，不阻断后续音频 / 管道清理（用户仍能重新按一次右 Alt 收尾）。
@@ -5210,24 +5211,49 @@ static DIAGNOSTIC_LOG_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
 static DIAGNOSTIC_LOG_METADATA: OnceLock<DiagnosticLogMetadata> = OnceLock::new();
 /// 最近一次中止语音会话的稳定原因。诊断服务在语音回到 Idle 时取走它，
 /// 把「有采样但被中止」和「正常说完」区分开；取走后清空，避免串到下一次会话。
-static VOICE_TERMINAL_REASON: Mutex<Option<&'static str>> = Mutex::new(None);
+/// 中止语音会话的稳定原因队列。每次中止带采样数入队，诊断服务在下一次
+/// 运行态观测时全部取走；不能只保留一个值，否则快速连续中止会丢前一条。
+static VOICE_TERMINAL_FAILURES: Mutex<VecDeque<VoiceTerminalFailure>> = Mutex::new(VecDeque::new());
+const MAX_VOICE_TERMINAL_FAILURES: usize = 8;
 
-pub fn note_voice_terminal_reason(reason: &'static str) {
-    if let Ok(mut current) = VOICE_TERMINAL_REASON.lock() {
-        *current = Some(reason);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceTerminalFailure {
+    pub reason: &'static str,
+    pub samples: u64,
+}
+
+pub fn note_voice_terminal_failure(reason: &'static str, samples: u64) {
+    if let Ok(mut failures) = VOICE_TERMINAL_FAILURES.lock() {
+        if failures.len() >= MAX_VOICE_TERMINAL_FAILURES {
+            failures.pop_front();
+        }
+        failures.push_back(VoiceTerminalFailure { reason, samples });
     }
 }
 
+/// 兼容旧的单原因调用方；没有采样数的调用按 0 记录。
+pub fn note_voice_terminal_reason(reason: &'static str) {
+    note_voice_terminal_failure(reason, 0);
+}
+
+pub fn take_voice_terminal_failures() -> Vec<VoiceTerminalFailure> {
+    VOICE_TERMINAL_FAILURES
+        .lock()
+        .map(|mut failures| failures.drain(..).collect())
+        .unwrap_or_default()
+}
+
+/// 兼容旧的单原因测试/调用方：取走最早的一条原因。
 pub fn take_voice_terminal_reason() -> Option<&'static str> {
-    VOICE_TERMINAL_REASON
+    VOICE_TERMINAL_FAILURES
         .lock()
         .ok()
-        .and_then(|mut current| current.take())
+        .and_then(|mut failures| failures.pop_front().map(|failure| failure.reason))
 }
 
 pub fn clear_voice_terminal_reason() {
-    if let Ok(mut current) = VOICE_TERMINAL_REASON.lock() {
-        *current = None;
+    if let Ok(mut failures) = VOICE_TERMINAL_FAILURES.lock() {
+        failures.clear();
     }
 }
 

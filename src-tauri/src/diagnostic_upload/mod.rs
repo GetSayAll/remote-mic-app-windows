@@ -188,23 +188,18 @@ impl DiagnosticUploadService {
 
         let voice = platform.connection.voice_state;
         let decoded = platform.connection.decoded_samples;
-        // 中止路径设置的原因可能在状态回到 Idle 之前就被新会话覆盖；每次看到
-        // Streaming 都先消费一次，避免新的 Streaming 把它清掉或算到新会话上。
-        if voice == VoiceSessionState::Streaming {
-            if let Some(reason) = sayall_windows::take_voice_terminal_reason() {
-                let samples = observer
-                    .pending_voice
-                    .map(|pending| decoded.saturating_sub(pending.baseline_samples))
-                    .unwrap_or(0);
-                self.record_voice_event(
-                    "failed",
-                    "failed",
-                    reason,
-                    Some((samples, None)),
-                    Some(&audio_kind),
-                );
-                observer.terminal_failure_recorded = true;
-            }
+        let terminal_failures = sayall_windows::take_voice_terminal_failures();
+        for failure in &terminal_failures {
+            self.record_voice_event(
+                "failed",
+                "failed",
+                failure.reason,
+                Some((failure.samples, None)),
+                Some(&audio_kind),
+            );
+        }
+        if !terminal_failures.is_empty() {
+            observer.terminal_failure_recorded = true;
         }
         if observer.last_voice != Some(voice) {
             if voice == VoiceSessionState::Streaming {
@@ -231,14 +226,6 @@ impl DiagnosticUploadService {
                 let elapsed = pending.map(|pending| now_ms().saturating_sub(pending.started_at_ms));
                 if observer.terminal_failure_recorded {
                     observer.terminal_failure_recorded = false;
-                } else if let Some(reason) = sayall_windows::take_voice_terminal_reason() {
-                    self.record_voice_event(
-                        "failed",
-                        "failed",
-                        reason,
-                        Some((samples, elapsed)),
-                        Some(&audio_kind),
-                    );
                 } else if samples > 0 {
                     self.record_voice_event(
                         "completed",
@@ -258,34 +245,22 @@ impl DiagnosticUploadService {
                 }
             }
             observer.last_voice = Some(voice);
-        } else if voice == VoiceSessionState::Idle && decoded > observer.last_decoded_samples {
+        } else if voice == VoiceSessionState::Idle
+            && decoded > observer.last_decoded_samples
+            && !observer.terminal_failure_recorded
+        {
             // 轮询间隔内完成了一次很短的会话：没有观察到 Streaming，但累计
             // 采样数增长仍是真实语音；补一条完成事件，避免漏报。
             let samples = decoded.saturating_sub(observer.last_decoded_samples);
-            let reason = sayall_windows::take_voice_terminal_reason();
             self.record_voice_event(
-                if reason.is_some() {
-                    "failed"
-                } else {
-                    "completed"
-                },
-                if reason.is_some() { "failed" } else { "passed" },
-                reason.unwrap_or("voice_stopped"),
+                "completed",
+                "passed",
+                "voice_stopped",
                 Some((samples, None)),
                 Some(&audio_kind),
             );
         } else if voice == VoiceSessionState::Idle {
-            // 起音阶段就失败（例如语音键注入或音频输出不可用）时没有任何采样，
-            // 也从未观察到 Streaming；终态原因仍要落一条失败事件，和 Mac 对齐。
-            if let Some(reason) = sayall_windows::take_voice_terminal_reason() {
-                self.record_voice_event(
-                    "failed",
-                    "failed",
-                    reason,
-                    Some((0, None)),
-                    Some(&audio_kind),
-                );
-            }
+            observer.terminal_failure_recorded = false;
         }
         observer.last_decoded_samples = decoded;
 
@@ -881,7 +856,7 @@ mod tests {
         service.observe_runtime("1.9.12", &snapshot, "off");
         snapshot.connection.voice_state = VoiceSessionState::Streaming;
         service.observe_runtime("1.9.12", &snapshot, "off");
-        sayall_windows::note_voice_terminal_reason("audio_incomplete");
+        sayall_windows::note_voice_terminal_failure("audio_incomplete", 320);
         snapshot.connection.voice_state = VoiceSessionState::Idle;
         snapshot.connection.decoded_samples = 320;
         service.observe_runtime("1.9.12", &snapshot, "off");
@@ -909,7 +884,7 @@ mod tests {
         service.observe_runtime("1.9.12", &snapshot, "off");
         snapshot.connection.voice_state = VoiceSessionState::Streaming;
         service.observe_runtime("1.9.12", &snapshot, "off");
-        sayall_windows::note_voice_terminal_reason("audio_incomplete");
+        sayall_windows::note_voice_terminal_failure("audio_incomplete", 0);
         // 不先上报 Idle，直接再次上报 Streaming；模拟中止后立刻开始新会话。
         service.observe_runtime("1.9.12", &snapshot, "off");
         snapshot.connection.voice_state = VoiceSessionState::Idle;
@@ -938,6 +913,44 @@ mod tests {
     }
 
     #[test]
+    fn multiple_voice_abort_reasons_are_all_recorded() {
+        let _guard = OBSERVE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sayall_windows::clear_voice_terminal_reason();
+        let fake = Arc::new(FakeRuntime {
+            state: DiagnosticUploadConfigurationState::Configured,
+            ..FakeRuntime::default()
+        });
+        let service = configured_service(Arc::clone(&fake));
+        let snapshot = platform();
+        service.observe_runtime("1.9.12", &snapshot, "off");
+        sayall_windows::note_voice_terminal_failure("audio_incomplete", 10);
+        sayall_windows::note_voice_terminal_failure("voice_key_press_failed", 20);
+        service.observe_runtime("1.9.12", &snapshot, "off");
+
+        let voice_events: Vec<_> = service
+            .events()
+            .into_iter()
+            .filter(|line| line.contains("component=voice"))
+            .collect();
+        assert_eq!(
+            voice_events
+                .iter()
+                .filter(|line| line.contains("result=failed"))
+                .count(),
+            2
+        );
+        assert!(voice_events
+            .iter()
+            .any(|line| line.contains("reason=audio_incomplete") && line.contains("samples=10")));
+        assert!(voice_events
+            .iter()
+            .any(|line| line.contains("reason=voice_key_press_failed")
+                && line.contains("samples=20")));
+    }
+
+    #[test]
     fn early_voice_abort_without_samples_is_uploaded() {
         let _guard = OBSERVE_LOCK
             .lock()
@@ -950,7 +963,7 @@ mod tests {
         let service = configured_service(Arc::clone(&fake));
         let snapshot = platform();
         service.observe_runtime("1.9.12", &snapshot, "off");
-        sayall_windows::note_voice_terminal_reason("audio_output_unavailable");
+        sayall_windows::note_voice_terminal_failure("audio_output_unavailable", 0);
         service.observe_runtime("1.9.12", &snapshot, "off");
 
         let events = service.events();
