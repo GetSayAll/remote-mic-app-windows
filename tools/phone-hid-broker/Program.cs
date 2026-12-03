@@ -146,28 +146,29 @@ internal static class Program
                 // app session as aborted instead of jamming on a muted executor; the auto
                 // loop reconnects right after and the unlock release clears the stuck bar.
                 var activeLinkAbort = new CancellationTokenSource?[1];
+                void SuspendAbort()
+                {
+                    // Abort the in-flight session, release the key and break the uplink so
+                    // the holder ends the app session as aborted instead of jamming; the
+                    // auto loop reconnects after wake/unlock and Release clears the bar.
+                    Console.WriteLine("session-lock action=abort");
+                    gate!.Abort();
+                    try { activeLinkAbort[0]?.Cancel(); } catch (Exception) { }
+                }
+                void ResumeRelease()
+                {
+                    // Edges submitted while locked/asleep only reach the secure desktop or a
+                    // suspended HID device; re-send a key-up so user-session hooks end the
+                    // voice bar right after unlock/resume.
+                    Console.WriteLine("session-lock action=release");
+                    try { SetKey(false); } catch (Exception) { }
+                }
                 using var lockWatcher = gate is null
                     ? null
-                    : new SessionLockWatcher(gate, Console.WriteLine);
-                // Console-lock detection for the service form: ETW LSM writes no event 24
-                // for console locks on this machine, so poll the WTS session state; the
-                // unlock re-sends a key-up because edges submitted while locked only reach
-                // the secure desktop (user-session hooks keep the voice bar stuck).
+                    : new SessionLockWatcher(Console.WriteLine, SuspendAbort, ResumeRelease);
                 using var stateWatcher = gate is null
                     ? null
-                    : new SessionStateWatcher(
-                        Console.WriteLine,
-                        onLocked: () =>
-                        {
-                            Console.WriteLine("session-lock action=abort");
-                            gate.Abort();
-                            try { activeLinkAbort[0]?.Cancel(); } catch (Exception) { }
-                        },
-                        onUnlocked: () =>
-                        {
-                            Console.WriteLine("session-lock action=release");
-                            try { SetKey(false); } catch (Exception) { }
-                        });
+                    : new SessionStateWatcher(Console.WriteLine, SuspendAbort, ResumeRelease);
                 if (gate is not null) Console.WriteLine("session-lock watchers=ready");
 
                 if (autoHolder)
