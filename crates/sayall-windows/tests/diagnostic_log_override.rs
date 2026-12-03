@@ -37,9 +37,15 @@ fn root_level_override_is_written_inside_logs() {
     gatt_note("diagnostic_override_test phase=completed terminal_result=passed".to_owned());
 
     let normalized = logs.join("login-diagnostic-2.log");
-    let contents = std::fs::read_to_string(&normalized)
-        .expect("root-level override should be normalized into Logs");
-    assert!(contents.contains("diagnostic_override_test"));
+    let bytes =
+        std::fs::read(&normalized).expect("root-level override should be normalized into Logs");
+    if bytes.starts_with(b"RMLG2\n") {
+        // 私有加密构建：覆盖路径保留原文件名，内容是 RMLG2 信封。
+        assert!(!String::from_utf8_lossy(&bytes).contains("diagnostic_override_test"));
+    } else {
+        let contents = String::from_utf8(bytes).expect("public diagnostic log is UTF-8");
+        assert!(contents.contains("diagnostic_override_test"));
+    }
     assert!(
         !override_path.exists(),
         "root-level file must not be created"

@@ -66,7 +66,10 @@ pub mod registered_apps;
 pub(crate) use ble::bluetooth_address_from_device_id;
 #[cfg(windows)]
 pub use ble::{
-    diagnostic_log_directory, gatt_note, initialize_diagnostic_log, DiagnosticLogMetadata,
+    clear_voice_terminal_reason, diagnostic_log_directory, gatt_note, initialize_diagnostic_log,
+    note_voice_terminal_failure, note_voice_terminal_reason, record_public_diagnostic_line,
+    take_voice_terminal_failures, take_voice_terminal_reason, DiagnosticLogMetadata,
+    VoiceTerminalFailure,
 };
 #[cfg(windows)]
 mod ime;
