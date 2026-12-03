@@ -524,9 +524,6 @@ async function onCopyAppStoreLink(): Promise<void> {
     <div class="mobile-remote-heading">
       <h2>{{ t("无线麦 SayAll 移动端") }}</h2>
     </div>
-    <p class="mobile-remote-note">
-      {{ t("移动端语音暂不支持豆包语音输入；请改用微信输入法或实体遥控器。") }}
-    </p>
 
     <div class="mobile-remote-row" aria-live="polite">
       <span class="mobile-remote-icon ios" aria-hidden="true">
@@ -727,13 +724,6 @@ async function onCopyAppStoreLink(): Promise<void> {
 
 .mobile-remote-heading h2 {
   margin: 0;
-}
-
-.mobile-remote-note {
-  margin: 6px 0 10px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.4;
 }
 
 .mobile-remote-row {
