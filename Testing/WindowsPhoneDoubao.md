@@ -4,7 +4,7 @@
 
 1. 在可信开发环境运行 `dotnet publish tools/phone-hid-broker -c Release --self-contained true -o artifacts/phone-hid-broker-win-x64`。由管理员将整个输出放入仅管理员可写的 Program Files 子目录，再启动助手。使用开发构建记录的 **SayAll 桌面主程序** SHA-256 作为唯一参数。不要使用助手自身的哈希。从已启动的助手控制台读取 PID。
 2. 正常退出旧的 SayAll。在**管理员** PowerShell（与助手同一桌面会话）中执行 `$env:SAYALL_TEST_PHONE_HID_PID='<助手 PID>'`，并在同一窗口启动对应的 SayAll 主程序。将新启动的 **SayAll PID** 输入助手控制台。助手核对进程、桌面会话和可执行文件哈希。缺少 USB/IP 控制器时，只有输入 `INSTALL` 才会安装。看到 `broker=ready` 后进行下一步。
-   - 为什么 SayAll 也要管理员：Windows 对提权进程创建的命名管道强制 HIGH 完整性标签（NO_WRITE_UP），标准用户客户端连接固定被拒；创建时带 SACL、创建后 SetSecurityInfo 改标签均无法覆盖（2026-12-03 本机实证）。标准用户运行边界见文末「已知边界」。
+   - 这是早期单进程工装步骤：当时的管道配置下标准用户连接失败；该实验不能证明 Windows 不允许调整管道完整性标签。当前标准用户路径使用下文 M2 中继/服务形态，不要求提权 SayAll。
 3. 在 Windows 豆包设置中开启全局语音持续模式，长按键设为右 Alt，麦克风选 CABLE Output。SayAll 中选择豆包、右 Alt，批准 iPhone 的本地连接。在记事本聚焦空白输入框。不需要实体遥控器或旧增强助手。
 4. 分别记录闲置首按、连续两轮、快速按放。观察按下时出现语音条，松手后语音条结束、首尾词完整、文本出现在 Windows 当前光标处。再试按住断网、退出手机 App、退出助手或锁屏。检查右 Alt 已释放；断网后重连可开始下一轮。锁屏、睡眠、SayAll 退出均会结束测试助手，重新进行第 1–2 步再测。电脑端提交按键的日志不能代替文本上屏。
 5. 基础对照：不设进程环境变量启动、选左 Alt、助手退出或接受驱动安装失败时，手机不会收到成功开始。Web 通道仍返回原有不支持错误。切回微信或 Typeless 各完成一轮。关闭测试时先松手并退出助手，重新正常启动 SayAll。共享驱动保留。
@@ -13,8 +13,8 @@
 
 ## 已知边界（2026-12-03 本机真机实证）
 
-- 追加管道实例携带 `WRITE_OWNER`（`TakeOwnership`）创建会被内核固定拒绝（ACCESS_DENIED），原「创建后单独设完整性标签」方案在真机上建不出第二实例、助手直接退出；已改为 DACL-only 双实例创建并验证。
-- 提权进程创建的命名管道默认带 HIGH 强制标签，标准用户（中等完整性）客户端无法连接；这是本测试要求助手与 SayAll 同为管理员的原因。**标准用户边界 deferred**：后续需把管道持有下沉到中等权限进程，或调整 USB/IP 驱动设备对象 ACL 允许标准用户创建控制器。
+- 早期追加实例携带 `WRITE_OWNER` 的配置曾出现 ACCESS_DENIED；切为 DACL-only 双实例后可用。这是当时具体配置的测试结果，不是所有 Windows 管道实例的通用限制。
+- 早期高权限管道与标准用户客户端组合失败，单进程工装因此要求同权限。M2 已通过标准用户持有管道、SYSTEM 客户端反连解决本机需求；不依赖调整驱动设备 ACL，完整产品化仍未完成。
 - 2026-12-03 真机已通过：iPhone 附近连接 → 连续 4 轮按住/松开，`chord_press submitted trigger=virtual_hid` 与助手 `right_alt=down/up` 成对提交，音频 `audio_stream started endpoint_kind=virtual_cable`，豆包语音条出现、文字上屏（操作人确认）。快速按放、断连/锁屏恢复、Web 通道对照与微信/Typeless 对照待续。
 
 ## M2 中继形态（标准用户 SayAll，2026-12-03 实现）
@@ -41,9 +41,8 @@
   持有者重启后自动重连，无需重新注册服务；持有者执行者接受循环用「客户端 PID + 进程
   存活」判活回收陈旧槽位（写探测会被缓冲写假成功，已实证不可用）。
 - **会话感知锁屏/睡眠**（服务形态，2026-12-03 本机校准+真机通过）：
-  - 检测：本机 ETW LocalSessionManager **没有**控制台锁屏事件 24（通道只记录 59），
-    WTSINFOEX 的 SessionFlags 在锁/未锁都是 0（实测无效）——可靠信号是**控制台会话中
-    出现 LogonUI.exe**（锁=有、未锁=无），服务每 1 秒轮询；
+  - 检测：当前实现每 1 秒观察控制台会话中的 LogonUI.exe，本机锁定/解锁测试可用。
+    早期 ETW/WTS 探针未取得预期变化，WTS 结构读取还存在偏移疑点，不能据此判定平台 API 不支持；多用户/RDP 未验收；
   - 锁定：`session-lock action=abort` —— gate 中止当前会话释放按键，同时**主动断开
     上行链路**（`relay=lock-reconnect`），持有者把进行中的 App 会话按 ABORT 收掉
     （`session=aborted`），执行者 1 秒内自动重连；服务本身保活；
@@ -62,8 +61,9 @@ SYSTEM/Administrators 全控、桌面用户只读）、注册 `--relay auto` 服
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-service\install-service.ps1
 ```
 
-- 升级 = 用新版重复运行同一命令（停服务 → 换文件 → 重注册 → 启动）；
-  回滚 = 用旧版 `-SourceDir` 重跑；`-Status` 查状态；`-Uninstall [-PurgeData]` 卸载。
+- 升级 = 校验完整载荷和固定驱动 → 同盘 stage 并核对每文件哈希 → 停服务 → 目录切换 → 启动并检查本轮 executor 初始化日志；已有服务注册、令牌和 ACL 保留，不先删除旧服务。
+- 回滚 = 对支持同一 `--relay auto`/初始化日志契约的完整旧载荷用 `-SourceDir` 重跑。启动失败会还原原目录和运行状态；停止超时不换文件，需先核对服务状态。备份/失败目录保留，不自动永久删除。
+- `-VerifyOnly -SourceDir <完整载荷>` 不需管理员，可先检查依赖和签名；`-Status` 查状态；`-Uninstall` 移除服务并保留数据。不要用 `-PurgeData` 清理本轮证据或共享驱动。
 - 装好后每个测试会话只需：标准用户跑 holder（`--token-file` 指向上述令牌）→ 带
   `SAYALL_TEST_PHONE_HID_PID=<持有者PID>` 启动 SayAll。
 
@@ -79,6 +79,32 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
   闭环——`locked=True → action=abort → right_alt=up → relay=lock-reconnect`，
   持有者 `session=aborted`，1 秒内自动重连；解锁 `locked=False → action=release →
   right_alt=up`；锁屏后新一轮 `session=end`。检测信号为 LogonUI 轮询（见上节校准）。
-  睡眠中止（Modern Standby 506/507）随合盖实测：合盖先触发锁屏链路中止+断链，入睡 506 → `suspended reason=power`、开盖 507 → `resumed` + 补发释放；**纯待机不锁屏**的场景并入同一订阅路径。
-- 升级/回滚的真机例行验证属发布流程，未在此文档重复（升级路径本机已多次实测：停-换-起、
-  执行者自动重连）。
+  睡眠中止（Modern Standby 506/507）随合盖实测：合盖先触发锁屏链路中止+断链，入睡 506 → `suspended reason=power`、开盖 507 → `resumed` + 补发释放；**纯待机不锁屏**只有实现路径，未单独真机验收。
+
+## 服务发布矩阵（2026-12-04，Windows 11 x64）
+
+本轮只验证显式测试服务，不发布正式应用。候选来源 `source_commit=73666fb95452cdd21dbea6ae1bf9ac3691a29429`、`dirty=true`，包含本轮未提交的服务修复；不是 Tag/分发候选。
+
+- 基线为原已安装完整载荷；服务 DLL SHA-256：`AABEA7D4F9ED4363E9576B783D4CC54D2804266EDA2C4987F33F8EE8C7D70A34`。
+- 候选服务 DLL SHA-256：`48E473DB0778571384CD4845E954FF48FB2CC0E935C070412EF7D82586BD2F7F`。
+- 构建：`dotnet publish tools/phone-hid-broker -c Release --self-contained true -r win-x64` 与同参数的 `tools/phone-hid-broker-service`，合并完整输出。下载超时后复用本机缓存的原版 SDK ZIP，仍通过固定 SHA-256 检查，没有跳过校验。
+
+| 层次 / 场景 | 实测结果 |
+| --- | --- |
+| 隔离安装状态机与生命周期守卫 | `test-install-service.ps1`，16/16 passed；含缺件、复制失败、重复、回滚、启动失败、恢复失败、首次安装失败、停止超时、旧日志不得冒充新启动、残留执行者阻断。SCM 接口为模拟。 |
+| 签名驱动 | `test-driver-package.ps1 -SourceDir <完整载荷>`，原版正例与 5 个拒绝反例 passed；SYS/INF 内核签名策略通过，无驱动或信任存储改动。 |
+| 协议 | `dotnet run --project tools/phone-hid-broker-tests -c Release`，Hold / Relay / SessionGate passed。 |
+| 真实进程参数 | `test-service-lifecycle.ps1`，带空格参数完整传给子进程；旧实现失败、新实现 passed。 |
+| 独立真实 SCM | 上述脚本加 `-Scm`；旧实现复现 StopPending；修复版三轮启停 292/265/265 ms，子进程均退出；子进程自行退出后服务停止。使用无 HID 夹具。 |
+| 现有服务升级 / 重复安装 / 回滚 / 再升级 | 四项 passed；每轮安装目录全部 283 个文件哈希符合对应载荷，服务仅一个 broker 子进程，现有 holder 自动重连。 |
+| 现有服务缺 DLL | passed：预检拒绝，服务 PID 不变，旧文件不变。 |
+| 现有服务启动失败恢复 | passed：在隔离候选中损坏 broker runtimeconfig，使真实子进程启动失败；自动恢复之前完整载荷和运行状态，holder 重新连接。 |
+| 换版后 iPhone→Windows 豆包语音输入 | passed：2026-12-04 操作人在恢复修复版服务后确认“语音输入是可以的”。此项为操作人真机确认，不以服务日志代替用户可见结果。 |
+
+真机换版前获操作人授权并要求松开语音键；每轮检查令牌内容、令牌/数据目录 ACL、服务 ACL/账户/启动类型不变，主程序与 holder 的 PID/启动时间不变，原签名 USB/IP 驱动版本不变。旧包、失败候选及回退目录保留在受保护本机目录；最终运行修复版。旧宿主的强制恢复仅作为获授权且核对身份的维护措施准备，本轮实际换版停止成功，未执行强制恢复。
+
+本地证据：`artifacts/phone-release/scm-test.log`（旧版失败）、`scm-fixed-test.log`（修复通过）、`live-matrix.log`（首次矩阵：启动失败已恢复，但测试断言未识别系统错误类型）、`live-matrix-r2.log`（纠正断言并改为有界启动观察后六项全通过）。原始日志和本机操作脚本不提交；测试断言不能只看退出码，必须核对上述文件、进程、重连及数据副作用。
+
+停止超时的保证是**不换载荷**，不保证服务仍在运行：它可能仍在 StopPending，也可能稍后停止；必须核对执行者是否退出后再维护。SCM 已停止但 broker 残留时也拒绝替换。服务宿主仍通过结束其 broker 子进程停止，不宣称按住中升级已实现优雅释放。
+
+**未覆盖**：按住中升级、正式 NSIS 集成、跨旧协议回滚、ARM64、其他 Windows/安全软件、纯不锁屏待机、多用户/RDP。本轮换版后语音输入已由操作人确认可用；未记录本轮次数、首尾字完整性或快速按放结果，不将此次确认扩大为这些场景均通过。
