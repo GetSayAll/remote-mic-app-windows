@@ -1,9 +1,9 @@
 name: Reconcile Windows CDN feeds
 
-# Release events can be suppressed when the release was created/published by
-# the repository GITHUB_TOKEN. This scheduled safety net compares the newest
-# published Windows release with the preview feed and dispatches the website
-# feed sync directly. It is a no-op when the feed is already current.
+# Release/feed sync can be missed or fail transiently. This scheduled safety
+# net compares the newest published preview/stable releases with both feeds
+# and dispatches the website feed sync directly. It is a no-op when both feeds
+# are current.
 on:
   schedule:
     - cron: '*/30 * * * *'
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   reconcile:
-    name: Reconcile newest release with preview feed
+    name: Reconcile newest releases with CDN feeds
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -27,40 +27,47 @@ jobs:
       TARGET_REPO: GetSayAll/sayall-private-platform
       SYNC_WORKFLOW: sync-windows-update-feeds.yml
     steps:
-      - name: Resolve newest published release
+      - name: Resolve newest published releases
         id: release
         shell: bash
         run: |
           set -euo pipefail
-          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+          preview="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '[.[] | select(.draft == false) | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort_by(.tag_name | ltrimstr("v") | split(".") | map(tonumber)) | last | .tag_name // ""')"
-          echo "tag=$latest" >> "$GITHUB_OUTPUT"
-          if [ -z "$latest" ]; then
-            echo "No published release found; nothing to reconcile."
-          else
-            echo "Newest published release: $latest"
-          fi
+          stable="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.draft == false and .prerelease == false) | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort_by(.tag_name | ltrimstr("v") | split(".") | map(tonumber)) | last | .tag_name // ""')"
+          echo "preview_tag=$preview" >> "$GITHUB_OUTPUT"
+          echo "stable_tag=$stable" >> "$GITHUB_OUTPUT"
+          echo "Newest published preview release: ${preview:-none}"
+          echo "Newest published stable release: ${stable:-none}"
 
-      - name: Compare newest release with preview feed
+      - name: Compare releases with both feeds
         id: drift
-        if: steps.release.outputs.tag != ''
         shell: bash
         run: |
           set -euo pipefail
-          tag="${{ steps.release.outputs.tag }}"
-          version="${tag#v}"
-          feed_version="$(curl -fsS --max-time 30 \
+          preview_tag="${{ steps.release.outputs.preview_tag }}"
+          stable_tag="${{ steps.release.outputs.stable_tag }}"
+          preview_version="${preview_tag#v}"
+          stable_version="${stable_tag#v}"
+          preview_feed="$(curl -fsS --max-time 30 \
             https://download.sayall.app/windows/channels/preview/latest.json \
             | jq -r '.version // ""')"
-          echo "release=$version feed=$feed_version"
-          if [ "$feed_version" != "$version" ]; then
-            echo "stale=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "stale=false" >> "$GITHUB_OUTPUT"
+          stable_feed="$(curl -fsS --max-time 30 \
+            https://download.sayall.app/windows/channels/stable/latest.json \
+            | jq -r '.version // ""')"
+          echo "preview_release=$preview_version preview_feed=$preview_feed"
+          echo "stable_release=$stable_version stable_feed=$stable_feed"
+          target=""
+          if [ -n "$preview_tag" ] && [ "$preview_feed" != "$preview_version" ]; then
+            target="$preview_tag"
+          elif [ -n "$stable_tag" ] && [ "$stable_feed" != "$stable_version" ]; then
+            target="$stable_tag"
           fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch website feed sync
-        if: steps.drift.outputs.stale == 'true'
+        if: steps.drift.outputs.target != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -68,9 +75,9 @@ jobs:
             echo "::error::Missing SAYALL_FEED_SYNC_TOKEN."
             exit 1
           }
-          tag="${{ steps.release.outputs.tag }}"
+          tag="${{ steps.drift.outputs.target }}"
           payload="$(jq -cn --arg tag "$tag" '{ref:"main",inputs:{expected_tag:$tag,mode:"sync"}}')"
-          echo "Preview feed is stale for $tag; dispatching $SYNC_WORKFLOW."
+          echo "CDN feed is stale for $tag; dispatching $SYNC_WORKFLOW."
           curl -fsS -X POST \
             -H "Authorization: Bearer $FEED_SYNC_TOKEN" \
             -H "Accept: application/vnd.github+json" \
