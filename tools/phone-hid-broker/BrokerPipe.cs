@@ -49,4 +49,30 @@ internal static class BrokerPipe
             PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None),
             64, 64, acl, HandleInheritability.None, (PipeAccessRights)0);
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafePipeHandle CreateFileW(string name, uint access, uint share,
+        IntPtr sa, uint disposition, uint flags, IntPtr template);
+
+    /// <summary>
+    /// M2 relay executor side: connect to the medium-integrity holder's relay pipe.
+    /// The holder must be PID-verified so we never relay key material to a squatter.
+    /// </summary>
+    public static NamedPipeClientStream OpenRelayClient(int holderPid)
+    {
+        var name = $@"\\.\pipe\{RelayProtocol.RelayPipePrefix}{holderPid}";
+        // Same client shape as the app: data access only, no sharing, overlapped + anonymous SQOS.
+        var handle = CreateFileW(name, 0x3, 0, IntPtr.Zero, 3, 0x40100000, IntPtr.Zero);
+        if (handle.IsInvalid)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "relay_connect_failed");
+        if (!GetNamedPipeServerProcessId(handle, out var actual) || actual != holderPid)
+        {
+            handle.Dispose();
+            throw new Win32Exception(0, "relay_server_identity_mismatch");
+        }
+        return new NamedPipeClientStream(PipeDirection.InOut, true, true, handle);
+    }
 }
