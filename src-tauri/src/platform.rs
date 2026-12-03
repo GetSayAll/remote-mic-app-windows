@@ -170,6 +170,9 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     /// 关闭「全按键支持」前的合成键清理：助手即将解除报告层钩子，合成键
     /// 若仍按着就会永久留在 OS 键态。默认实现为空操作。
     fn release_stuck_synth_before_capture_stop(&self) {}
+    /// 启动清理遗留助手前的合成键清理：与关闭路径同义，但日志触发点不同。
+    /// 默认实现为空操作。
+    fn release_stuck_synth_before_startup_reap(&self) {}
     /// 快捷键录入期间临时暂停增强捕获的报告层清键；fail-open，非 Windows 为 no-op。
     fn set_shortcut_capture_suspension(&self, _suspended: bool) {}
     fn button_mapping_snapshot(&self) -> sayall_windows::button_mapping::ButtonMappingSnapshot;
@@ -506,6 +509,10 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn release_stuck_synth_before_capture_stop(&self) {
         WindowsPlatform::release_stuck_synth_before_capture_stop(self)
+    }
+
+    fn release_stuck_synth_before_startup_reap(&self) {
+        WindowsPlatform::release_stuck_synth_before_startup_reap(self)
     }
 
     fn set_shortcut_capture_suspension(&self, suspended: bool) {

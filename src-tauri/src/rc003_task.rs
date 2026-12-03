@@ -371,7 +371,7 @@ pub fn enable_capture() -> Result<(), String> {
     }
     // 清掉可能残留的停用信号：否则"关开关（没助手在跑）→ 立刻再开"时，
     // 新助手一启动就见到信号当场退出，开关开着却永远连不上。
-    let _ = std::fs::remove_file(stop_signal_path());
+    clear_stop_signal()?;
     let helper = locate_helper_exe().ok_or_else(|| {
         format!(
             "找不到 {}（检查安装布局，或设置 SAYALL_RC003_HELPER 指向它）",
@@ -419,12 +419,52 @@ pub fn enable_capture() -> Result<(), String> {
 /// 信号**：写一个助手可见的标记，助手轮询到就自行退出（它有权限删自己）。
 /// task_stop 保留为兜底（对恰好还是当前实例的任务有效）。
 pub fn disable_capture() -> Result<(), String> {
-    if let Some(parent) = stop_signal_path().parent() {
+    write_stop_signal_to(&stop_signal_path())?;
+    task_stop()
+}
+
+/// 应用启动且开关为关时，清掉上一轮可能仍存活的助手。
+///
+/// 2026-12-03 现场：助手带 `--follow-app`，应用快速重启时桥接在宽限期内重连，
+/// 旧助手会继续存活；而语音键报告层合成不随捕获目标清除，豆包在“开关关闭”
+/// 状态下仍能收到合成右 Alt（见 `Bugs/2026-12-03-switch-off-residual-voice-synth.md`）。
+///
+/// 这里只写文件停止信号，不跑 `schtasks /end`：启动时没有用户动作，不应为了
+/// 一个可能不存在的实例去启动 `schtasks.exe`。幂等——没有助手时只留下一个
+/// 标记，`enable_capture` 会在下次开启前清掉它。
+///
+/// 边界：文件信号只对带 `--follow-app` 的助手生效（计划任务固定带该参数）。
+/// 旧版/手动启动的实例不读信号，需要走 `disable_capture` 的 `task_stop` 兜底。
+pub fn reap_residual_helper() -> Result<(), String> {
+    write_stop_signal_to(&stop_signal_path())
+}
+
+/// 清掉停用信号；返回是否真的删除了文件。
+///
+/// 启动时开关为开会用到：上一次“开关为关”的启动清理可能留下信号，如果本次
+/// 直接触发助手，助手一启动就会自行退出。开启路径本身也会清，但启动自动
+/// 拉起不经过 `enable_capture`，所以这里必须补一次。
+///
+/// `Err` 只表示删除失败（权限 / 文件被占用等），不包含路径；`Ok(false)` 表示
+/// 文件本来就不存在。两者必须区分：前者会让助手启动后立刻退出，不能静默。
+pub fn clear_stop_signal() -> Result<bool, String> {
+    clear_stop_signal_to(&stop_signal_path())
+}
+
+/// 写停用信号并确保父目录存在。抽成独立函数便于测试真实文件副作用。
+fn write_stop_signal_to(path: &std::path::Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    std::fs::write(stop_signal_path(), b"stop")
-        .map_err(|error| format!("写停用信号失败：{error}"))?;
-    task_stop()
+    std::fs::write(path, b"stop").map_err(|error| format!("写停用信号失败：{error}"))
+}
+
+fn clear_stop_signal_to(path: &std::path::Path) -> Result<bool, String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("清理停用信号失败：{error}")),
+    }
 }
 
 /// 停用信号文件：`%LOCALAPPDATA%\SayAll\rc003-capture-stop`。
@@ -830,6 +870,45 @@ mod tests {
         // 2026-09-24 的"开关关了还能映射"正是停止通道不可靠的结果。
         let path = stop_signal_path();
         assert!(path.ends_with(std::path::Path::new("SayAll").join("rc003-capture-stop")));
+    }
+
+    #[test]
+    fn stop_signal_write_creates_parent_and_is_idempotent() {
+        // 2026-12-03：启动清理与显式关闭共用同一条写信号路径。这里验证真实
+        // 文件副作用（父目录创建 + 内容），不启动助手。
+        let dir = std::env::temp_dir().join(format!(
+            "sayall-rc003-stop-signal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        let path = dir.join("nested").join("rc003-capture-stop");
+        write_stop_signal_to(&path).expect("第一次写停用信号");
+        assert_eq!(std::fs::read(&path).expect("读取停用信号"), b"stop");
+        write_stop_signal_to(&path).expect("重复写停用信号必须幂等");
+        assert_eq!(std::fs::read(&path).expect("再次读取停用信号"), b"stop");
+        assert_eq!(
+            clear_stop_signal_to(&path),
+            Ok(true),
+            "存在信号时必须报告已删除"
+        );
+        assert!(!path.exists(), "清理后停用信号不得残留");
+        assert_eq!(
+            clear_stop_signal_to(&path),
+            Ok(false),
+            "没有信号时清理必须幂等"
+        );
+        // 删除失败必须返回 Err，不能和“文件不存在”混成同一个 false：
+        // 启动时若残留信号删不掉，助手会启动后立即退出。
+        let dir_path = dir.join("not-a-file");
+        std::fs::create_dir_all(&dir_path).expect("创建目录占位");
+        assert!(
+            clear_stop_signal_to(&dir_path).is_err(),
+            "删除目录必须报错而不是静默成功"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

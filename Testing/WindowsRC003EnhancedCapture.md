@@ -645,3 +645,33 @@ grep -nF -e '[CANARY]' -e '[CONFIG]' -e '[SUMMARY]' "$LOG" | tail -20
   （2026-12-02，RC003 左键）**：shared `members=3 / other_keyboard=1`，
   `source_binding=verified`、`source_unverified=0`，遥控器左键只注入 Backspace，
   物理键盘左键保持原生左移；其余按键/RC001 仍 **deferred**。
+
+## 12. 开关关闭必须真正停掉语音合成（2026-12-03 增量）
+
+回归记录见 [Bugs/2026-12-03-switch-off-residual-voice-synth.md](../Bugs/2026-12-03-switch-off-residual-voice-synth.md)。
+2026-12-03 用本地测试包 `source_revision=a3544d43` 已在 RC003 + 豆包上执行到
+路径级；剩余项标 `deferred`：
+
+1. 开启全按键支持并确认助手连接；选择豆包，按住遥控器语音键，确认
+   `voice_attempt path=report_layer` 且语音条出现。
+   - **passed（路径级）**：11:19:15 / 11:19:25 `path=report_layer
+     synth_confirmed=true`、`voice_effect=replaced`、助手 `replace ok to=0xe6`；
+     语音条出字需用户目视确认（2.5 s `voice_verify` 仍报 `not_reacted`，但
+     `voice_heal skipped=reacted_late`）。
+2. 关闭开关；期望助手在数秒内退出，随后按住语音键为 `path=send_input`，
+   豆包不出字。
+   - **passed（路径级）**：11:18:49 / 11:18:54 两次 `fg_self=false` 尝试均为
+     `path=send_input`、`report_layer_inactive`、`voice_verify=not_reacted`；
+     同一窗口无 `synth:frame replace`。
+3. 在开关关闭状态重启应用；期望启动日志出现
+   `action=reap_residual_helper … terminal_result=passed`，助手不再连接，
+   豆包仍不出字。
+   - **部分**：11:18:40 `reap_residual_helper passed`；但安装器已在 11:18:35
+     停掉旧助手，没有“存活助手被 reap 停掉”的现场 → 该子场景 `deferred`。
+4. 再打开开关；期望 `action=clear_stop_signal … terminal_result=passed`，
+   语音键恢复 `path=report_layer`，豆包恢复出字。
+   - **passed（路径级）**：11:37:31 `clear_stop_signal passed removed=false`；
+     助手重连后继续 `report_layer`。
+5. 在语音键按住期间强杀应用再启动（开关关闭）；期望启动日志出现
+   `voice_synth_preflight trigger=startup_reap`，松开后不残留按住的 Alt。
+   - **deferred**：本轮未执行强杀场景。
