@@ -17,36 +17,55 @@ internal static class Program
     //     submits HID edges per framed session. See RelayProtocol for the frame layout.
     static async Task<int> Main(string[] args)
     {
-        var relayMode = args.Length >= 2 && args[0] == "--relay" && int.TryParse(args[1], out _);
+        // --service: the executor runs as the NT AUTHORITY\SYSTEM service account, which is
+        // not a member of BUILTIN\Administrators; the HID device ACL grants SYSTEM full
+        // access on its own. Only meaningful together with --relay.
+        var serviceMode = args.Contains("--service");
+        var effective = args.Where(a => a != "--service").ToArray();
+        var relayMode = effective.Length >= 2 && effective[0] == "--relay" && int.TryParse(effective[1], out _);
+        if (serviceMode && !relayMode)
+        {
+            Console.Error.WriteLine("--service is only valid with --relay");
+            return 2;
+        }
         string? tokenFile = null;
+        string? logFile = null;
         if (relayMode)
         {
-            for (var i = 2; i < args.Length; i += 2)
+            for (var i = 2; i < effective.Length; i += 2)
             {
-                if (i + 1 < args.Length && args[i] == "--token-file")
-                    tokenFile = args[i + 1];
+                if (i + 1 < effective.Length && effective[i] == "--token-file")
+                    tokenFile = effective[i + 1];
+                else if (i + 1 < effective.Length && effective[i] == "--log-file")
+                    logFile = effective[i + 1];
                 else
                 {
-                    Console.Error.WriteLine("Usage: PhoneHidBroker --relay <holderPid> [--token-file <path>]");
+                    Console.Error.WriteLine("Usage: PhoneHidBroker --relay <holderPid> [--token-file <path>] [--log-file <path>] [--service]");
                     return 2;
                 }
             }
         }
-        else if (args.Length != 1 || args[0].Length != 64 || !args[0].All(Uri.IsHexDigit))
+        else if (effective.Length != 1 || effective[0].Length != 64 || !effective[0].All(Uri.IsHexDigit))
         {
             Console.Error.WriteLine("Usage: PhoneHidBroker <trusted SayAll executable SHA256>");
-            Console.Error.WriteLine("       PhoneHidBroker --relay <holderPid> [--token-file <path>]");
+            Console.Error.WriteLine("       PhoneHidBroker --relay <holderPid> [--token-file <path>] [--log-file <path>] [--service]");
             return 2;
+        }
+        if (!string.IsNullOrEmpty(logFile))
+        {
+            var writer = new StreamWriter(logFile, append: true) { AutoFlush = true };
+            Console.SetOut(writer);
+            Console.SetError(writer);
         }
 
         using var me = WindowsIdentity.GetCurrent();
-        if (!new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator))
+        if (!serviceMode && !new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator))
         {
             Console.Error.WriteLine("Start the test broker in an elevated console.");
             return 2;
         }
 
-        var holderPid = relayMode ? int.Parse(args[1]) : 0;
+        var holderPid = relayMode ? int.Parse(effective[1]) : 0;
         var pid = 0;
         if (!relayMode)
         {
@@ -102,11 +121,17 @@ internal static class Program
             }
 
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; stopping.Cancel(); };
-            SystemEvents.SessionSwitch += (_, e) => {
-                if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff
-                    or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect) stopping.Cancel();
-            };
-            SystemEvents.PowerModeChanged += (_, e) => { if (e.Mode == PowerModes.Suspend) stopping.Cancel(); };
+            if (!serviceMode)
+            {
+                // SystemEvents semantics in session 0 are unreliable (the probe service was
+                // stopped by an immediate SessionSwitch on start); the service form will get
+                // its lock/sleep handling via a session-aware design in M2 follow-up.
+                SystemEvents.SessionSwitch += (_, e) => {
+                    if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff
+                        or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect) stopping.Cancel();
+                };
+                SystemEvents.PowerModeChanged += (_, e) => { if (e.Mode == PowerModes.Suspend) stopping.Cancel(); };
+            }
 
             if (relayMode)
             {
@@ -116,10 +141,15 @@ internal static class Program
                 try
                 {
                     await RelaySession.RunAsync(uplink, slot, SetKey, token, stopping.Token);
+                    Console.WriteLine("relay=loop-exit");
                 }
                 catch (IOException)
                 {
                     Console.WriteLine("relay=closed");
+                }
+                catch (OperationCanceledException)
+                {
+                    Console.WriteLine("relay=stopped");
                 }
                 return 0;
             }

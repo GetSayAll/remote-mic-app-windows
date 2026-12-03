@@ -27,3 +27,20 @@
 4. 标准用户启动 SayAll 并设置 `SAYALL_TEST_PHONE_HID_PID=<持有者PID>`。持有者对每个连接做 **PID + 可执行文件 SHA-256 + 会话**校验，替代人工 PID 批准；`END/ABORT` 帧保证异常断连不会吞入下一轮首字节；双实例 + 上游串行锁消除快速重连竞态。
 
 2026-12-03 本机真机：标准用户 SayAll 连续 4 轮按住/松开全部 `session=end`、`right_alt=down/up` 成对、App `chord_press/chord_release submitted`，豆包出字（操作人确认）。帧边界（含异常 ABORT）由 `tools/phone-hid-broker-tests` 的 Relay 场景覆盖；真机「按住时退出手机 App」的 ABORT 场景待补测。M2 剩余：安装器/服务化集成（Issue #479）。
+
+## M2 服务形态（Windows 服务承载执行者，2026-12-03 本机验证）
+
+要让执行者随开机运行且不暴露管理员控制台，M2 提供 `tools/phone-hid-broker-service` 服务宿主：
+真实的 SCM 服务（ServiceBase），内部拉起 `PhoneHidBroker.exe --relay <holderPid> --service --log-file <path>`
+子进程（broker 自身不做 SCM 握手，直接注册为服务会被 SCM 约 30 秒后终止）。
+
+- 服务账户为 SYSTEM（HID 设备 ACL 对 SYSTEM 放行；SYSTEM 不属于 Administrators 组，
+  故 broker 的 `--service` 模式跳过组检查，仅与 `--relay` 组合有效）。
+- 服务模式暂不订阅 `SystemEvents` 会话事件（session 0 语义不可靠，启动即被误触发停止，
+  已实证）；锁屏/睡眠释放由 HoldSession 10 秒租约兜底，会话感知属 M2 后续。
+- 持有者上游接受改为**双实例竞速**（执行者重试可能落到备用实例）。
+
+2026-12-03 本机真机（Windows 11 x64）：服务 `SayAllPhoneVoiceTestSvc`（SYSTEM）RUNNING →
+标准用户 SayAll → iPhone 按压 → 服务侧 `right_alt=down/up submitted` → App
+`chord_press/chord_release submitted`、`session=end`、**豆包语音条与出字经操作人确认**。
+服务化剩余：安装器自动化（服务注册 + 令牌布置 + 升级/回滚）与会话感知的锁屏/睡眠处理（Issue #479）。

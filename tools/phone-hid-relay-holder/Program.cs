@@ -74,16 +74,24 @@ internal static class Program
 
         // Wait for the executor and authenticate its token hello.
         using var executorDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        NamedPipeServerStream upstreamPipe;
         try
         {
-            await relay1.WaitForConnectionAsync(executorDeadline.Token);
+            // The executor may land on either instance (e.g. a retry after the first
+            // executor died leaves instance 1 occupied server-side); accept whichever
+            // arrives first and use it as the upstream link.
+            var t1 = relay1.WaitForConnectionAsync(executorDeadline.Token);
+            var t2 = relay2.WaitForConnectionAsync(executorDeadline.Token);
+            var winner = await Task.WhenAny(t1, t2);
+            await winner; // propagate cancellation / errors
+            upstreamPipe = winner == t1 ? relay1 : relay2;
         }
         catch (OperationCanceledException)
         {
             Console.Error.WriteLine("holder=no-executor");
             return 2;
         }
-        if (!await VerifyHello(relay1, token, executorDeadline.Token))
+        if (!await VerifyHello(upstreamPipe, token, executorDeadline.Token))
         {
             Console.Error.WriteLine("holder=token-rejected");
             return 2;
@@ -127,7 +135,7 @@ internal static class Program
                 var abnormal = false;
                 try
                 {
-                    await relay1.WriteAsync(new[] { RelayProtocol.FrameStart }, stopping.Token);
+                    await upstreamPipe.WriteAsync(new[] { RelayProtocol.FrameStart }, stopping.Token);
                     while (true)
                     {
                         var n = await pipe.ReadAsync(buffer, stopping.Token);
@@ -138,8 +146,8 @@ internal static class Program
                             abnormal = true; // protocol violation after U
                             break;
                         }
-                        await relay1.WriteAsync(buffer.AsMemory(0, 1), stopping.Token);
-                        var m = await relay1.ReadAsync(echo, stopping.Token);
+                        await upstreamPipe.WriteAsync(buffer.AsMemory(0, 1), stopping.Token);
+                        var m = await upstreamPipe.ReadAsync(echo, stopping.Token);
                         if (m == 0)
                         {
                             // Executor vanished mid-session; nothing left to serve.
@@ -162,7 +170,7 @@ internal static class Program
                         var frame = !abnormal && sawU
                             ? RelayProtocol.FrameEnd
                             : RelayProtocol.FrameAbort;
-                        await relay1.WriteAsync(new[] { frame }, CancellationToken.None);
+                        await upstreamPipe.WriteAsync(new[] { frame }, CancellationToken.None);
                     }
                     catch (Exception) { }
                     upstream.Release();
