@@ -9,27 +9,41 @@ internal sealed class SessionLockWatcher : IDisposable
 {
     readonly List<EventLogWatcher> watchers = new();
 
-    public SessionLockWatcher(SessionGate gate, Action<string>? note = null)
+    public SessionLockWatcher(Action<string>? note, Action onSuspend, Action onResume)
     {
-        // 24 = session locked, 23 = session logoff (LocalSessionManager/Operational).
+        // 24 = session locked, 23 = session logoff (LocalSessionManager/Operational);
+        // console lock never lands here on this machine (calibrated) but RDP does.
         TryWatch("Microsoft-Windows-TerminalServices-LocalSessionManager/Operational",
-            "*[System[(EventID=24 or EventID=23)]]", gate, note, "wts-lock");
-        // 42 = entering sleep (Kernel-Power).
+            "*[System[(EventID=24 or EventID=23)]]",
+            _ => { note?.Invoke("session-lock state suspended reason=wts"); onSuspend(); },
+            note, "wts-lock");
+        // Sleep/resume (Kernel-Power): 42/107 = S3 style; 506/507 = modern standby
+        // (calibrated: this laptop only logs 506/507, never 42/107).
         TryWatch("System",
-            "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=42)]]",
-            gate, note, "power-sleep");
+            "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=42 or EventID=107 or EventID=506 or EventID=507)]]",
+            record =>
+            {
+                if (record?.Id is 107 or 507)
+                {
+                    note?.Invoke($"session-lock state resumed reason=power id={record?.Id}");
+                    onResume();
+                }
+                else
+                {
+                    note?.Invoke($"session-lock state suspended reason=power id={record?.Id}");
+                    onSuspend();
+                }
+            },
+            note, "power");
     }
 
-    void TryWatch(string logName, string query, SessionGate gate, Action<string>? note, string reason)
+    void TryWatch(string logName, string query, Action<EventRecord?> handler,
+        Action<string>? note, string reason)
     {
         try
         {
             var watcher = new EventLogWatcher(new EventLogQuery(logName, PathType.LogName, query));
-            watcher.EventRecordWritten += (_, _) =>
-            {
-                note?.Invoke($"session-lock action=abort reason={reason}");
-                gate.Abort();
-            };
+            watcher.EventRecordWritten += (_, e) => handler(e.EventRecord);
             watcher.Enabled = true;
             watchers.Add(watcher);
         }

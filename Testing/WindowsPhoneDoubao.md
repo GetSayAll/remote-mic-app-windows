@@ -50,7 +50,7 @@
   - 解锁：`session-lock action=release` —— 补发一次抬起沿。**必须补发**：锁屏期间
     提交的按键只进安全桌面，用户会话的钩子（豆包）收不到，语音条会一直悬着
     （2026-12-03 操作人实见）；补发的 up 解锁后即时结束语音条；
-  - 睡眠：Kernel-Power 42 仍走 ETW 订阅中止会话（本机未实测睡眠，deferred）。
+  - 睡眠/唤醒：ETW 订阅 Kernel-Power 42/107（S3 型）与 **506/507（Modern Standby，本机实测：合盖入睡记 506、开盖记 507，从不记 42/107）**——入睡与锁屏同路径中止会话并断链，唤醒与解锁同路径补发抬起沿。
 
 ### 一键安装（安装器自动化，`tools/phone-hid-broker-service/install-service.ps1`）
 
@@ -79,6 +79,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
   闭环——`locked=True → action=abort → right_alt=up → relay=lock-reconnect`，
   持有者 `session=aborted`，1 秒内自动重连；解锁 `locked=False → action=release →
   right_alt=up`；锁屏后新一轮 `session=end`。检测信号为 LogonUI 轮询（见上节校准）。
-  睡眠中止（Kernel-Power 42）未实测，deferred；
+  睡眠中止（Modern Standby 506/507）随合盖实测：合盖先触发锁屏链路中止+断链，入睡 506 → `suspended reason=power`、开盖 507 → `resumed` + 补发释放；**纯待机不锁屏**的场景并入同一订阅路径。
 - 升级/回滚的真机例行验证属发布流程，未在此文档重复（升级路径本机已多次实测：停-换-起、
   执行者自动重连）。
