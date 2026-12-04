@@ -6906,45 +6906,47 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 }
             }
             "log" => {
-                // 语音帧结果只转发给主程序（2026-10-14 按下生效判据）；未鉴权不转发
-                // ——与 edges 同一条准入边界（未鉴权连接不得影响主程序状态）。
+                // 语音帧结果与白名单状态只接受已鉴权会话：这条 socket 本地任意
+                // 进程都能连，未鉴权连接不得影响主程序状态或目标集
+                // （与 edges 同一条准入边界）。
                 let msg = extract_str(line, "msg").unwrap_or_default();
-                // 旧代 agent 的来源白名单状态（新代 agent 不会打这些行）。
-                // learn/switch = 已锁定语音键来源，之后只处理该来源报告；
-                // clear(reason=source_closed) = 来源关闭，回到未学习。
-                if msg.starts_with("whitelist:learn") || msg.starts_with("whitelist:switch") {
-                    if !LEGACY_AGENT_WHITELIST_LEARNED.swap(true, Ordering::Relaxed) {
-                        logger.kv(
-                            "[SHARED-HOST]",
-                            &[
-                                (
-                                    "decision",
-                                    "legacy_agent_full_targets_whitelist_learned".into(),
-                                ),
-                                (
-                                    "note",
-                                    "旧代 agent 已锁定语音键来源：报告层只处理该来源，\
-                                     下发完整目标集（物理键盘不受影响，升级过渡免重启）"
-                                        .into(),
-                                ),
-                            ],
-                        );
-                    }
-                } else if msg.starts_with("whitelist:clear") {
-                    if LEGACY_AGENT_WHITELIST_LEARNED.swap(false, Ordering::Relaxed) {
-                        logger.kv(
-                            "[SHARED-HOST]",
-                            &[
-                                ("decision", "legacy_agent_whitelist_cleared".into()),
-                                (
-                                    "note",
-                                    "白名单来源已关闭，目标集回到安全态，等下次语音键学习".into(),
-                                ),
-                            ],
-                        );
-                    }
-                }
                 if session.authenticated {
+                    // 旧代 agent 的来源白名单状态（新代 agent 不会打这些行）。
+                    // learn/switch = 已锁定语音键来源，之后只处理该来源报告；
+                    // clear(reason=source_closed) = 来源关闭，回到未学习。
+                    if msg.starts_with("whitelist:learn") || msg.starts_with("whitelist:switch") {
+                        if !LEGACY_AGENT_WHITELIST_LEARNED.swap(true, Ordering::Relaxed) {
+                            logger.kv(
+                                "[SHARED-HOST]",
+                                &[
+                                    (
+                                        "decision",
+                                        "legacy_agent_full_targets_whitelist_learned".into(),
+                                    ),
+                                    (
+                                        "note",
+                                        "旧代 agent 已锁定语音键来源：报告层只处理该来源，\
+                                         下发完整目标集（物理键盘不受影响，升级过渡免重启）"
+                                            .into(),
+                                    ),
+                                ],
+                            );
+                        }
+                    } else if msg.starts_with("whitelist:clear") {
+                        if LEGACY_AGENT_WHITELIST_LEARNED.swap(false, Ordering::Relaxed) {
+                            logger.kv(
+                                "[SHARED-HOST]",
+                                &[
+                                    ("decision", "legacy_agent_whitelist_cleared".into()),
+                                    (
+                                        "note",
+                                        "白名单来源已关闭，目标集回到安全态，等下次语音键学习"
+                                            .into(),
+                                    ),
+                                ],
+                            );
+                        }
+                    }
                     if let (Some(frame), Some(bridge)) = (parse_agent_voice_frame(&msg), bridge) {
                         bridge.push_voice_frame(frame);
                     }
