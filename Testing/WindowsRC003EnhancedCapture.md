@@ -218,21 +218,28 @@ if (found.length === 0) return;      // ← 只含哨兵键的报告在这里就
 接管旧 tap——握手正常、命令照发、日志漂亮，只是行为还是旧的。所以新增了 `AGENT_BUILD`
 代次：接管到旧实例时日志会打 `[AGENT-STALE] running=… embedded=…`。
 **看到这一条，就必须先让宿主换新（重启机器最稳），再重跑验收，否则又是白跑一轮。**
-（2026-10-14 起助手会自动换代：同一"旧代→内嵌代"组合只自动刷新一次。
+（2026-10-14 起助手会自动换代。**独占宿主**：同一"旧代→内嵌代"组合只自动刷新一次。
 2026-11-21 起，新的 build 对首次刷新改用 **30 秒最小间隔**，不再等 1 小时
-全局冷却；同一组合仍只刷新一次。若 30 秒未到，`[AGENT-REFRESH]` 记
-`skipped reason=min_interval wait_ms=…`，由 `serve_connection` 在到期后重试，
-不依赖旧 agent 重新发 `[HELLO]`。否则本地升级后 WUDFHost 会长期停留在旧
-agent，遥控器/语音键全部失效。`[AGENT-REFRESH]` 以 `requested`+`completed`
-成对出现，跳过时带 `terminal_result=skipped
-reason=host_scan_failed|already_attempted_once|rc003_members_not_one|min_interval`。
-2026-11-12 起共享宿主不再只跳过：恰好一个 RC003 成员时走
-`recover_shared_host_device_node`——只 remove/scan RC003 设备节点，**不结束共享宿主**；
-日志 `mode=shared_device_node` → `[HOST] action=recover_device_node` →
-`new_host_ready` → `terminal_result=passed`。设备节点恢复自身的跳过原因是
-`shared_host_no_gadget|no_instance|bridge_down|cooldown`；其中 10 分钟
-`DEVICE_RECOVERY_COOLDOWN_SECS` 到期前的新 build 对不会自动重试，需要等待或
-重启。**该路径真机 deferred**；失败时仍需宿主重建/设备重连。）
+全局冷却。若 30 秒未到，`[AGENT-REFRESH]` 记 `skipped reason=min_interval
+wait_ms=…`，由 `serve_connection` 在到期后重试，不依赖旧 agent 重新发 `[HELLO]`。
+2026-12-04 起**共享宿主**不再"每组合一次"：设备节点恢复失败后按
+`DEVICE_RECOVERY_COOLDOWN_SECS`（10 分钟）冷却持续重试，冷却/枚举/桥接等
+可恢复条件只返回 `wait_ms` 不清掉重试状态；`host_scan_failed` /
+`rc003_members_not_one` 同样 60 秒后复查。**无键盘共享宿主**或**旧代 agent
+白名单已学习**时功能已可安全接管，不再主动 remove/scan（日志
+`reason=no_keyboard_member_legacy_agent_ok`），换代交给宿主自然重启。
+2026-11-12 起共享宿主的刷新动作是 `recover_shared_host_device_node`——只
+remove/scan RC003 设备节点，**不结束共享宿主**；日志 `mode=shared_device_node`
+→ `[HOST] action=recover_device_node` → `new_host_ready` →
+`terminal_result=passed`。设备节点恢复自身的跳过原因是
+`shared_host_no_gadget|no_instance|bridge_down|cooldown`。
+**白名单免重启路径（2026-12-04）**：旧代 agent（2026-11-27 起）自带语音键来源
+白名单，学习后只处理该来源报告（物理键盘被忽略）。助手解析 `whitelist:learn|
+switch|clear` 日志与已鉴权心跳里的 `remote_source_nm`（非 `-` = 已学习）维护
+放行状态，日志 `[SHARED-HOST] decision=legacy_agent_full_targets_whitelist_learned|
+legacy_agent_whitelist_restored|legacy_agent_whitelist_cleared`；重启后从心跳
+恢复，只有白名单被清空（设备重连）后才需要用户再按一次语音键。
+**该路径真机 deferred**；失败时仍需宿主重建/设备重连。）
 
 **修复已在真机上验证（2026-09-26 21:48，见 §3.1）**：`canary_hits` 会随主页键增长、
 `clears_ok` 从 0 涨到 14，同一轮里"未武装 → 武装"的对照闭合，E2 判据成立。
@@ -578,7 +585,8 @@ grep -nF -e '[CANARY]' -e '[CONFIG]' -e '[SUMMARY]' "$LOG" | tail -20
 | `[HELLO]` | `auth` `pid` `agent` **`build`（脚本代次）** `mode` `restore` `lease_ms` |
 | `[REJECT]` | `reason=token_mismatch\|host_pid_mismatch` `total` `agent_pid` `target_pid`（折叠：前 3 条 + 每 30 条一条；`host_pid_mismatch` = 另一支同型号遥控器宿主里的残留 agent 在重连，见 §10） |
 | `[AGENT-STALE]` | `running` `embedded` `host_pid` —— **出现即表示本轮接管的是旧脚本，新逻辑不会生效**（见 §0.1） |
-| `[AGENT-REFRESH]` | `phase=requested\|completed`、`mode=shared_device_node`（共享宿主）；completed 可带 `terminal_result=skipped reason=host_scan_failed\|already_attempted_once\|rc003_members_not_one\|shared_host_no_gadget\|shared_host_no_instance\|shared_host_bridge_down\|shared_host_cooldown`，失败带 `stage=recover_device_node\|inject` —— 同一代次组合只自动刷新一次；共享宿主只重建 RC003 节点、不结束宿主（2026-11-12） |
+| `[AGENT-REFRESH]` | `phase=requested\|completed`、`mode=shared_device_node`（共享宿主）；completed 可带 `terminal_result=skipped reason=host_scan_failed\|already_attempted_once\|rc003_members_not_one\|shared_host_no_gadget\|shared_host_no_instance\|shared_host_bridge_down\|shared_host_cooldown\|no_keyboard_member_legacy_agent_ok`，失败带 `stage=recover_device_node\|inject` —— 独占每代次组合只刷新一次；共享宿主按设备恢复冷却（10 分钟）持续重试；无键盘成员/白名单已学习时不再主动刷新、换代等宿主自然重启；只重建 RC003 节点、不结束宿主（2026-12-04） |
+| `[SHARED-HOST]` | `decision=legacy_agent_full_targets_no_keyboard_member\|legacy_agent_full_targets_whitelist_learned\|legacy_agent_whitelist_restored\|legacy_agent_whitelist_cleared`（`reason=heartbeat` 表示从已鉴权心跳恢复）—— 旧代 agent 的免重启放行路径（2026-12-04） |
 | `[TOKEN]` | `source=file\|generated\|explicit` |
 | `[PREP]` | `dll` `action=reuse\|overwrite\|skip_copy_attaching_existing_tap` `reason` |
 | `[TAP]` / `[ATTACH]` | 宿主内已有 tap 的**文件名** `in_runtime_dir=true\|false` / 接管决定（`skip_injection`） |
