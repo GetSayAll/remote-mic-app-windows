@@ -108,3 +108,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
 停止超时的保证是**不换载荷**，不保证服务仍在运行：它可能仍在 StopPending，也可能稍后停止；必须核对执行者是否退出后再维护。SCM 已停止但 broker 残留时也拒绝替换。服务宿主仍通过结束其 broker 子进程停止，不宣称按住中升级已实现优雅释放。
 
 **未覆盖**：按住中升级、正式 NSIS 集成、跨旧协议回滚、ARM64、其他 Windows/安全软件、纯不锁屏待机、多用户/RDP。本轮换版后语音输入已由操作人确认可用；未记录本轮次数、首尾字完整性或快速按放结果，不将此次确认扩大为这些场景均通过。
+
+## 有界回显与安装目录保护（2026-12-04 收口）
+
+- **有界中继（10 秒 hop 上限）**：持有者对每一跳（app→上游写、上游回显读、app 回写）都设 10 秒期限。空闲租约过期（K 心跳中断）时，迟到命令不会让会话永远卡在上游回显读上：持有者判定该会话异常（`session=aborted`）、回收上游链路（`holder=upstream-lost`），执行者在全新管道实例上重连（`holder=upstream-connected`），迟到字节随旧实例一起作废，下一轮会话干净可用。回归：`tools/phone-hid-relay-holder/integration-test.ps1`（假执行者 + 本进程作为被批准 app；无修复时该用例会卡死在等待 `session=aborted`）。
+- **安装目录保护校验**：`install-service.ps1` 新增 `Assert-DirectoryProtected`——部署前（已存在的安装目录）与激活后各校验一次：目录 ACL 中任何非管理员主体（除 SYSTEM/BUILTIN\Administrators/TrustedInstaller）持有写族权限（写数据/追加/写属性/删子项/删除/改权限/改所有者）即拒绝安装，防止标准用户替换 SYSTEM 执行者载荷。矩阵：`test-install-service.ps1` 新增 `unprotected-dir` 回滚用例；`test-install-dir-acl.ps1` 覆盖受保护基线接受与 Users-Modify / Everyone-Full / 当前用户-Write 三类拒绝。
+- 2026-12-04 本机矩阵：dotnet 协议（Hold/Relay/SessionGate）、holder 有界回显集成回归、安装器 17 例、驱动包 6 例（原始签名载荷 + 5 负例）、目录 ACL 4 例、服务生命周期（交互部分；SCM 部分沿用 2026-12-03 记录）全部通过。

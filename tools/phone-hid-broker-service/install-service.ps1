@@ -101,6 +101,33 @@ function Publish-DeploySource {
     return $serviceOut
 }
 
+function Assert-DirectoryProtected([string]$Path) {
+    # Service-binary protection (2026-12-04): non-administrators must not be able to
+    # replace binaries in the application directory, otherwise they could swap the
+    # SYSTEM executor payload. Fail on any Allow rule that grants write-family access
+    # to a principal other than the exempt administrative identities.
+    $exempt = @(
+        "S-1-5-18",                                          # SYSTEM
+        "S-1-5-32-544",                                      # BUILTIN\Administrators
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" # TrustedInstaller
+    )
+    $acl = Get-Acl -LiteralPath $Path
+    foreach ($rule in $acl.Access) {
+        if ($rule.AccessControlType -ne "Allow") { continue }
+        $sid = $null
+        try { $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $sid = $null }
+        if ($sid -and ($exempt -contains $sid)) { continue }
+        $rights = $rule.FileSystemRights
+        # Exact write-family mask: WriteData|AppendData|WriteExtendedAttributes|WriteAttributes|
+        # DeleteSubdirectoriesAndFiles|Delete|ChangePermissions|TakeOwnership. Matching whole
+        # composite rights like Modify with -band would wrongly hit shared READ bits.
+        $writeMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x100 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000
+        if (([int]$rights -band $writeMask) -ne 0) {
+            throw ("Application directory is writable by non-administrators: {0} ({1} {2})" -f $Path, $rule.IdentityReference, $rights)
+        }
+    }
+}
+
 function Assert-NoReparsePoint([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
     while ($item) {
@@ -187,7 +214,10 @@ function Install-Service {
     Assert-ServiceRegistration $binPath
     Assert-NoReparsePoint (Split-Path $installDir -Parent)
     $hadDirectory = Test-Path -LiteralPath $installDir
-    if ($hadDirectory) { Assert-NoReparsePoint $installDir }
+    if ($hadDirectory) {
+        Assert-NoReparsePoint $installDir
+        Assert-DirectoryProtected $installDir
+    }
     $svc = Get-SayAllService
     $hadService = $null -ne $svc
     $wasRunning = $hadService -and $svc.Status -ne "Stopped"
@@ -219,6 +249,7 @@ function Install-Service {
         if ($hadDirectory) { Move-Item -LiteralPath $installDir -Destination $backup; $movedOld = $true }
         Move-Item -LiteralPath $stage -Destination $installDir
         $activated = $true
+        Assert-DirectoryProtected $installDir
         if (-not $hadService) {
             New-Service -Name $serviceName -BinaryPathName $binPath -StartupType Automatic `
                 -DisplayName "SayAll Phone Voice Test (internal)" | Out-Null

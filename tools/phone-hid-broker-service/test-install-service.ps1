@@ -9,7 +9,7 @@ $definitions = $ast.FindAll({ param($node) $node -is [Management.Automation.Lang
 $root = Join-Path $env:TEMP ("sayall-service-tests-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $root | Out-Null
 $results = @()
-foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback", "copy-failure", "start-failure", "stop-timeout", "invalid-token", "rollback-start-failure", "fresh-start-failure")) {
+foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback", "copy-failure", "start-failure", "stop-timeout", "invalid-token", "rollback-start-failure", "fresh-start-failure", "unprotected-dir")) {
     try {
         & {
             foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
@@ -34,6 +34,9 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
             $tokenAcl = (Get-Acl -LiteralPath $tokenPath).Sddl
             function Assert-Admin { }
             function Assert-ServiceRegistration { }
+            function Assert-DirectoryProtected([string]$Path) {
+                if ($case -eq "unprotected-dir") { throw "fixture: application directory writable by non-administrators" }
+            }
             function Assert-DeploySource([string]$Path) {
                 foreach ($name in $required) {
                     if (-not (Test-Path -LiteralPath (Join-Path $Path $name) -PathType Leaf)) { throw "Missing payload: $name" }
@@ -95,6 +98,7 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
             if (-not $expectedFailure -and (Test-Path -LiteralPath (Join-Path $installDir "old-only.txt"))) { throw "Stale payload survived replacement" }
             if ($case -in @("missing-exe", "missing-dll", "copy-failure", "invalid-token") -and $state.Stops -ne 0) { throw "Preflight failure stopped the existing service" }
             if ($case -eq "rollback-start-failure" -and $failure.Exception.Message -notmatch "recovery failed") { throw "Recovery failure was hidden" }
+            if ($case -eq "unprotected-dir" -and $failure.Exception.Message -notmatch "non-administrators") { throw "Unprotected-directory failure was not surfaced" }
             if ((Get-FileHash -LiteralPath $tokenPath).Hash -ne $tokenHash -or (Get-Acl -LiteralPath $tokenPath).Sddl -ne $tokenAcl) { throw "Token content or ACL changed" }
         }
         $results += [pscustomobject]@{ Case = $case; Result = "PASS" }
