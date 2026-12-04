@@ -52,6 +52,20 @@ internal static class Program
         }
     }
 
+    // Bounded relay hop (2026-12-04): every interaction on a session waits at most
+    // HOP_TIMEOUT so an expired executor lease (missing keepalive echo) can never park
+    // the holder forever on the upstream read. On expiry the link is marked lost: the
+    // executor re-attaches on a FRESH pipe instance, which also discards any late echo
+    // bytes so they cannot poison the next session's first reply.
+    const int HopTimeoutSeconds = 10;
+
+    static CancellationTokenSource LinkedHop(UpstreamLink link, CancellationToken stopping)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(stopping, link.Lost.Token);
+        cts.CancelAfter(TimeSpan.FromSeconds(HopTimeoutSeconds));
+        return cts;
+    }
+
     static async Task<int> Main(string[] args)
     {
         string? tokenFile = null;
@@ -202,10 +216,13 @@ internal static class Program
                 var abnormal = false;
                 try
                 {
-                    await link.Pipe.WriteAsync(new[] { RelayProtocol.FrameStart }, stopping.Token);
+                    using (var hop = LinkedHop(link, stopping.Token))
+                        await link.Pipe.WriteAsync(new[] { RelayProtocol.FrameStart }, hop.Token);
                     while (true)
                     {
-                        var n = await pipe.ReadAsync(buffer, stopping.Token);
+                        int n;
+                        using (var hop = LinkedHop(link, stopping.Token))
+                            n = await pipe.ReadAsync(buffer, hop.Token);
                         if (n == 0)
                             break; // app disconnected
                         if (sawU)
@@ -213,23 +230,29 @@ internal static class Program
                             abnormal = true; // protocol violation after U
                             break;
                         }
-                        await link.Pipe.WriteAsync(buffer.AsMemory(0, 1), stopping.Token);
-                        var m = await link.Pipe.ReadAsync(echo, stopping.Token);
+                        using (var hop = LinkedHop(link, stopping.Token))
+                            await link.Pipe.WriteAsync(buffer.AsMemory(0, 1), hop.Token);
+                        int m;
+                        using (var hop = LinkedHop(link, stopping.Token))
+                            m = await link.Pipe.ReadAsync(echo, hop.Token);
                         if (m == 0)
                         {
                             MarkLost(link); // executor vanished mid-session
                             abnormal = true;
                             break;
                         }
-                        await pipe.WriteAsync(echo.AsMemory(0, 1), stopping.Token);
+                        using (var hop = LinkedHop(link, stopping.Token))
+                            await pipe.WriteAsync(echo.AsMemory(0, 1), hop.Token);
                         if (buffer[0] == 'U')
                             sawU = true;
                     }
                 }
                 catch (Exception) when (!stopping.IsCancellationRequested)
                 {
+                    // Hop timeout (expired lease / missing echo) or upstream failure:
+                    // recycle the link so late bytes cannot leak into the next session.
                     abnormal = true;
-                    MarkLost(link); // upstream write/read failed: the link is gone
+                    MarkLost(link);
                 }
                 finally
                 {
