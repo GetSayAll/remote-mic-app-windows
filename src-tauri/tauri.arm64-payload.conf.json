@@ -5,7 +5,8 @@
       "frida-gadget.dll",
       "sayall-helper-arm64.exe",
       "frida-gadget-arm64.dll",
-      "sayall-mcp.exe"
+      "sayall-mcp.exe",
+      "phone-service/"
     ]
   }
 }

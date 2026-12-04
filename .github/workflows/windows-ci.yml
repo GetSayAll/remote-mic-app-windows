@@ -199,6 +199,15 @@ jobs:
           SAYALL_REQUIRE_ARM64_PAYLOAD: "1"
         run: node scripts/stage-bundle-inputs.cjs
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # 手机语音服务载荷：安装包内携带自包含发布产物，安装器在 POSTINSTALL 里
+      # 自动部署服务并把 relay.allow 重钉到安装版 exe（换版后哈希变化无需手工重钉）。
+      - name: Stage phone voice service payload
+        run: node scripts/stage-phone-service.cjs
+
       - name: Build predecessor NSIS upgrade fixture
         shell: pwsh
         run: ./scripts/build-windows-upgrade-fixture.ps1
