@@ -261,6 +261,15 @@ mod imp {
     /// 不重启电脑就能恢复全按键支持的关键。`false` 一律按“可能有键盘”保守处理。
     static HOST_NO_OTHER_KEYBOARD: AtomicBool = AtomicBool::new(false);
 
+    /// 旧代 agent（1.9.13 系）的语音键来源白名单是否已学习。
+    ///
+    /// 旧 agent 不支持 ContainerID source_key，但 2026-11-27 起自带「语音键学习来源」
+    /// 白名单：学习后只处理该来源的报告（物理键盘报告被忽略）。此时下发完整目标集
+    /// 是安全的——升级过渡不需要重启电脑即可恢复全按键（2026-12-04 现场 2：
+    /// 共享宿主含键盘成员，`foreign_source_ignored` 已证明白名单在过滤键盘）。
+    /// 由 agent 的 `whitelist:learn|switch|clear` 日志维护；新连接重置，等下次学习。
+    static LEGACY_AGENT_WHITELIST_LEARNED: AtomicBool = AtomicBool::new(false);
+
     /// 当前连接的 agent 是否为本代（支持 source_key / 按设备来源绑定）。
     /// 旧 agent 不认识 source_key，会按 usage 清空全部来源；因此旧代次必须由
     /// helper 在下发前剔除高频键，不能把“扩展后的目标集”直接交给它。
@@ -1321,13 +1330,19 @@ mod imp {
         route == StaleRefreshRoute::ExclusiveHost && already_attempted
     }
 
-    /// 无键盘共享宿主上的旧代 agent 是否应把换代交给宿主自然重启（纯决策，单测覆盖）。
+    /// 无键盘共享宿主/白名单已学习的旧代 agent 是否应把换代交给宿主自然重启
+    /// （纯决策，单测覆盖）。
     ///
-    /// 这类宿主没有物理键盘可误伤，旧代 agent 已按完整目标集安全接管；而设备节点
-    /// 恢复在部分机器上会 12 秒超时，反复 remove/scan 只会短暂打断遥控器 HID 链路。
-    /// 主动刷新在这里没有收益，等宿主下次自然重启换代即可（2026-12-04）。
-    fn refresh_defer_to_natural_restart(route: StaleRefreshRoute, no_other_keyboard: bool) -> bool {
-        route == StaleRefreshRoute::SharedHostDeviceNode && no_other_keyboard
+    /// 这类宿主没有物理键盘可误伤，或旧 agent 已用白名单锁定来源、按完整目标集
+    /// 安全接管；而设备节点恢复在部分机器上会 12 秒超时，反复 remove/scan 只会
+    /// 短暂打断遥控器 HID 链路。主动刷新没有收益，换代交给宿主自然重启（2026-12-04）。
+    fn refresh_defer_to_natural_restart(
+        route: StaleRefreshRoute,
+        no_other_keyboard: bool,
+        legacy_whitelist_learned: bool,
+    ) -> bool {
+        route == StaleRefreshRoute::SharedHostDeviceNode
+            && (no_other_keyboard || legacy_whitelist_learned)
     }
 
     fn now_unix() -> u64 {
@@ -1541,7 +1556,11 @@ mod imp {
             log_refresh_skipped_already_attempted(logger, running_build, host_pid);
             return None;
         }
-        if refresh_defer_to_natural_restart(route, HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed)) {
+        if refresh_defer_to_natural_restart(
+            route,
+            HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed),
+            LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed),
+        ) {
             logger.kv(
                 "[AGENT-REFRESH]",
                 &[
@@ -4418,12 +4437,14 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     }
 
     /// 只有“新 agent + 来源摘要已就绪”或“宿主独占 RC003”或“宿主确认没有键盘成员”
-    /// 时，才下发目标集。
+    /// 或“旧 agent 的语音键白名单已学习”时，才下发目标集。
     ///
     /// - 新 agent + source：agent 按 ContainerID 过滤，物理键盘安全；
     /// - 独占宿主：只有 RC003，按 usage 清空也安全；
     /// - 共享宿主但确认没有键盘成员：按 usage 清空同样安全（没有物理键盘可误伤），
     ///   旧代 agent / 无来源摘要也允许完整接管（等价 1.9.7 行为，2026-12-04）；
+    /// - 旧代 agent 白名单已学习：2026-11-27 起的旧 agent 只处理语音键学习到的
+    ///   来源，物理键盘报告被忽略（现场 `foreign_source_ignored` 可证），同样安全；
     /// - 其余共享宿主：**不下发任何目标**。共享宿主里物理键盘可能产生
     ///   0x28/0x4A/0x35/0x65 等任何 usage，只剔除“高频键”仍会误吞键盘；
     ///   这里不再保留 PR #419 的部分让出逻辑，来源绑定未就绪就是明确的失败态。
@@ -4432,8 +4453,12 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         source_present: bool,
         exclusive_host: bool,
         no_other_keyboard: bool,
+        legacy_whitelist_learned: bool,
     ) -> bool {
-        exclusive_host || no_other_keyboard || (capable && source_present)
+        exclusive_host
+            || no_other_keyboard
+            || legacy_whitelist_learned
+            || (capable && source_present)
     }
 
     fn effective_agent_targets(
@@ -4441,9 +4466,16 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         source_present: bool,
         exclusive_host: bool,
         no_other_keyboard: bool,
+        legacy_whitelist_learned: bool,
         targets: &BridgeCaptureTargets,
     ) -> BridgeCaptureTargets {
-        if agent_source_ready(capable, source_present, exclusive_host, no_other_keyboard) {
+        if agent_source_ready(
+            capable,
+            source_present,
+            exclusive_host,
+            no_other_keyboard,
+            legacy_whitelist_learned,
+        ) {
             return targets.clone();
         }
         BridgeCaptureTargets {
@@ -6632,6 +6664,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 let build = extract_str(line, "build").unwrap_or_default();
                 AGENT_SOURCE_BINDING_CAPABLE
                     .store(!build.is_empty() && build == AGENT_BUILD, Ordering::Relaxed);
+                // 新连接的白名单状态未知（learn 只在按下语音键时报一次）：保守从
+                // false 开始，等 agent 的 whitelist 日志把它恢复。
+                LEGACY_AGENT_WHITELIST_LEARNED.store(false, Ordering::Relaxed);
                 let hello_host_pid = hello_pid as u32;
                 // 桥接 HELLO 之后设备可能才完成枚举/重连；agent 连接时再读一次，
                 // 避免 source_key 永久停在 None 让共享宿主的目标集一直不下发。
@@ -6874,6 +6909,41 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 // 语音帧结果只转发给主程序（2026-10-14 按下生效判据）；未鉴权不转发
                 // ——与 edges 同一条准入边界（未鉴权连接不得影响主程序状态）。
                 let msg = extract_str(line, "msg").unwrap_or_default();
+                // 旧代 agent 的来源白名单状态（新代 agent 不会打这些行）。
+                // learn/switch = 已锁定语音键来源，之后只处理该来源报告；
+                // clear(reason=source_closed) = 来源关闭，回到未学习。
+                if msg.starts_with("whitelist:learn") || msg.starts_with("whitelist:switch") {
+                    if !LEGACY_AGENT_WHITELIST_LEARNED.swap(true, Ordering::Relaxed) {
+                        logger.kv(
+                            "[SHARED-HOST]",
+                            &[
+                                (
+                                    "decision",
+                                    "legacy_agent_full_targets_whitelist_learned".into(),
+                                ),
+                                (
+                                    "note",
+                                    "旧代 agent 已锁定语音键来源：报告层只处理该来源，\
+                                     下发完整目标集（物理键盘不受影响，升级过渡免重启）"
+                                        .into(),
+                                ),
+                            ],
+                        );
+                    }
+                } else if msg.starts_with("whitelist:clear") {
+                    if LEGACY_AGENT_WHITELIST_LEARNED.swap(false, Ordering::Relaxed) {
+                        logger.kv(
+                            "[SHARED-HOST]",
+                            &[
+                                ("decision", "legacy_agent_whitelist_cleared".into()),
+                                (
+                                    "note",
+                                    "白名单来源已关闭，目标集回到安全态，等下次语音键学习".into(),
+                                ),
+                            ],
+                        );
+                    }
+                }
                 if session.authenticated {
                     if let (Some(frame), Some(bridge)) = (parse_agent_voice_frame(&msg), bridge) {
                         bridge.push_voice_frame(frame);
@@ -8841,13 +8911,20 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let source_present = host_source_key_present();
         let exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
         let no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
-        let source_ready =
-            agent_source_ready(capable, source_present, exclusive, no_other_keyboard);
+        let legacy_whitelist_learned = LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
+        let source_ready = agent_source_ready(
+            capable,
+            source_present,
+            exclusive,
+            no_other_keyboard,
+            legacy_whitelist_learned,
+        );
         let effective = effective_agent_targets(
             capable,
             source_present,
             exclusive,
             no_other_keyboard,
+            legacy_whitelist_learned,
             targets,
         );
         // 语音键 0x003E 与物理 F5 同 usage。共享宿主没有来源绑定时若仍下发
@@ -8986,6 +9063,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             host_source_key_present(),
             HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed),
             HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed),
+            LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed),
             targets,
         );
         let clear = clear_with_voice_key(&effective.usages);
@@ -9123,6 +9201,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         // 宿主"没有键盘成员"判定也会在连接期间变化（设备重连/枚举变化）；
         // 变化时必须补发 targets，否则旧代 agent 可能一直停在空目标集（或反之）。
         let mut sent_no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
+        // 旧代 agent 的白名单学习状态变化同样要补发：学习前空集、学习后完整目标集。
+        let mut sent_legacy_whitelist_learned =
+            LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
         let mut last_source_probe = Instant::now();
         loop {
             if stop_requested(stop) {
@@ -9207,10 +9288,13 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         HOST_SOURCE_KEY.lock().ok().and_then(|slot| slot.clone());
                     let current_source_exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
                     let current_no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
+                    let current_legacy_whitelist_learned =
+                        LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
                     if sent_targets.as_ref() != Some(&current)
                         || sent_source_key != current_source_key
                         || sent_source_exclusive != current_source_exclusive
                         || sent_no_other_keyboard != current_no_other_keyboard
+                        || sent_legacy_whitelist_learned != current_legacy_whitelist_learned
                     {
                         if let Err(error) = send_dynamic_targets(&mut stream, token, &current) {
                             log_write_failure(logger, "dynamic_targets", &error);
@@ -9220,6 +9304,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         sent_source_key = current_source_key;
                         sent_source_exclusive = current_source_exclusive;
                         sent_no_other_keyboard = current_no_other_keyboard;
+                        sent_legacy_whitelist_learned = current_legacy_whitelist_learned;
                         session.target_ack = None;
                         // 新配置 = 新一轮等待：重置计时与快节奏预算。
                         sent_at = Some(Instant::now());
@@ -9235,6 +9320,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         host_source_key_present(),
                         HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed),
                         HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed),
+                        LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed),
                     );
                     let synth_current = if synth_ready { synth_app } else { None };
                     if synth_dirty || sent_synth.as_ref() != Some(&synth_current) {
@@ -9364,6 +9450,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                                 HOST_SOURCE_KEY.lock().ok().and_then(|slot| slot.clone());
                             sent_source_exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
                             sent_no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
+                            sent_legacy_whitelist_learned =
+                                LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
                             sent_at = Some(Instant::now());
                             sent_synth = Some(bridge_synth.unwrap_or(None));
                         }
@@ -12419,7 +12507,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 generation: 7,
                 usages: vec![0x0028, 0x004F, 0x0035, 0x00F1],
             };
-            let restricted = effective_agent_targets(false, false, false, false, &targets);
+            let restricted = effective_agent_targets(false, false, false, false, false, &targets);
             assert_eq!(restricted.generation, 7);
             assert!(
                 restricted.usages.is_empty(),
@@ -12427,38 +12515,49 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             );
             // 新 agent 有来源摘要：完整目标集；没有来源摘要则不下发任何目标。
             assert_eq!(
-                effective_agent_targets(true, true, false, false, &targets),
+                effective_agent_targets(true, true, false, false, false, &targets),
                 targets
             );
-            let no_source = effective_agent_targets(true, false, false, false, &targets);
+            let no_source = effective_agent_targets(true, false, false, false, false, &targets);
             assert!(no_source.usages.is_empty());
             // 独占宿主按 usage 清空安全，旧/新 agent 都可以拿完整高频键。
             assert_eq!(
-                effective_agent_targets(false, false, true, false, &targets),
+                effective_agent_targets(false, false, true, false, false, &targets),
                 targets
             );
             assert_eq!(
-                effective_agent_targets(true, false, true, false, &targets),
+                effective_agent_targets(true, false, true, false, false, &targets),
                 targets
             );
             // 2026-12-04：共享宿主但**确认没有键盘成员**（other_keyboard=0）时，
             // 按 usage 清键不存在物理键盘误伤；旧代 agent / 无来源摘要也可以完整
             // 接管（等价 1.9.7 行为），升级过渡不需要用户重启电脑。
             assert_eq!(
-                effective_agent_targets(false, false, false, true, &targets),
+                effective_agent_targets(false, false, false, true, false, &targets),
                 targets
             );
             assert_eq!(
-                effective_agent_targets(true, false, false, true, &targets),
+                effective_agent_targets(true, false, false, true, false, &targets),
+                targets
+            );
+            // 2026-12-04 现场 2：共享宿主有键盘成员，但旧代 agent 的语音键白名单
+            // 已学习（只处理该来源、键盘报告被忽略）——完整目标集同样安全。
+            assert_eq!(
+                effective_agent_targets(false, false, false, false, true, &targets),
+                targets
+            );
+            assert_eq!(
+                effective_agent_targets(true, false, false, false, true, &targets),
                 targets
             );
             // 同一个就绪条件也门控语音合成：共享宿主无来源时物理 F5 不能被
-            // 0x00E6 替换；独占宿主或确认无键盘成员时即使没有摘要仍可安全合成。
-            assert!(!agent_source_ready(false, false, false, false));
-            assert!(!agent_source_ready(true, false, false, false));
-            assert!(agent_source_ready(true, true, false, false));
-            assert!(agent_source_ready(false, false, true, false));
-            assert!(agent_source_ready(false, false, false, true));
+            // 0x00E6 替换；独占宿主、确认无键盘成员或白名单已学习时可安全合成。
+            assert!(!agent_source_ready(false, false, false, false, false));
+            assert!(!agent_source_ready(true, false, false, false, false));
+            assert!(agent_source_ready(true, true, false, false, false));
+            assert!(agent_source_ready(false, false, true, false, false));
+            assert!(agent_source_ready(false, false, false, true, false));
+            assert!(agent_source_ready(false, false, false, false, true));
         }
 
         #[test]
@@ -12673,20 +12772,30 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         fn shared_host_without_keyboard_defers_refresh_to_natural_restart() {
             // 2026-12-04：无键盘共享宿主上旧代 agent 已安全接管；设备节点恢复在
             // 部分机器上会超时并短暂打断遥控器，不再主动刷新，换代等宿主自然重启。
+            // 白名单已学习（含键盘宿主）同理：功能已恢复，主动刷新只会打断链路。
             assert!(refresh_defer_to_natural_restart(
                 StaleRefreshRoute::SharedHostDeviceNode,
+                true,
+                false
+            ));
+            assert!(refresh_defer_to_natural_restart(
+                StaleRefreshRoute::SharedHostDeviceNode,
+                false,
                 true
             ));
             assert!(!refresh_defer_to_natural_restart(
                 StaleRefreshRoute::SharedHostDeviceNode,
+                false,
                 false
             ));
             assert!(!refresh_defer_to_natural_restart(
                 StaleRefreshRoute::ExclusiveHost,
+                true,
                 true
             ));
             assert!(!refresh_defer_to_natural_restart(
                 StaleRefreshRoute::Skip,
+                true,
                 true
             ));
         }
