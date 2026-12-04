@@ -89,9 +89,11 @@
   `cargo test -p sayall-windows --lib`（725 passed / 0 failed / 26 ignored）、
   `cargo test --workspace --lib`（core 108 / windows 725 / app 246 passed + 2 ignored）、
   `cargo test --workspace --exclude sayall-windows --lib`（含集成测试，356 个用例 ok）。
-- 环境限制（非结果缺口）：本机 `cargo test --workspace`（含 examples 全量链接）在链接
-  `sayall-windows` 测试二进制时命中 `LNK1102: out of memory`（当时空闲物理内存 3.3 GB /
-  15.5 GB），改用上述分档 + CI 的 `cargo test --workspace` 覆盖；`verify` 结果见 PR。
+- `scripts/ci-preflight.ps1`：**7/7 PASS**（含 `cargo test --workspace` 全量：sayall-windows
+  725 passed / 26 ignored、sayall-windows-app 246 passed / 2 ignored、sayall-core 108 passed、
+  集成测试各档全绿）。此前一次全量 `cargo test --workspace` 在链接阶段命中 `LNK1102: out of
+  memory`（本机空闲物理内存 3.3 GB / 15.5 GB，且与前端任务并发），降 `-j 2` 后通过——属机器
+  内存配额抖动，非代码问题。
 - `deferred`：
   - DSH 现场复现与 `voice_target` 实际落行——本机没有 DeepSeek Harness，需要报障人用
     带该行的构建复跑（或直接核对回眸：说话后回眸里有没有文字，可同时判别 UIPI 与
