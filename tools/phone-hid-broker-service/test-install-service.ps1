@@ -9,7 +9,7 @@ $definitions = $ast.FindAll({ param($node) $node -is [Management.Automation.Lang
 $root = Join-Path $env:TEMP ("sayall-service-tests-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $root | Out-Null
 $results = @()
-foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback", "copy-failure", "start-failure", "stop-timeout", "invalid-token", "rollback-start-failure", "fresh-start-failure", "unprotected-dir")) {
+foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback", "copy-failure", "start-failure", "stop-timeout", "invalid-token", "rollback-start-failure", "fresh-start-failure", "unprotected-dir", "allow-pinned")) {
     try {
         & {
             foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
@@ -20,6 +20,7 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
             $tokenPath = Join-Path $dataDir "relay.token"
             $logPath = Join-Path $dataDir "service.log"
             $serviceName = "SayAllInstallerFixture"
+            $RelayServerAllow = ""
             $DotnetExe = "unused"
             $state = @{ Present = $true; Running = $true; Stops = 0; Starts = 0; Deletes = 0; Creates = 0 }
             foreach ($directory in @($SourceDir, $installDir, $dataDir)) { New-Item -ItemType Directory -Path $directory | Out-Null }
@@ -71,6 +72,11 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
             }
             function Start-Sleep { }
             switch ($case) {
+                "allow-pinned" {
+                    $server = Join-Path $caseDir "relay-server.exe"
+                    [IO.File]::WriteAllText($server, "S")
+                    $RelayServerAllow = $server
+                }
                 "missing-exe" { Move-Item (Join-Path $SourceDir "PhoneHidBroker.exe") (Join-Path $caseDir "removed-exe") }
                 "missing-dll" { Move-Item (Join-Path $SourceDir "PhoneHidBroker.dll") (Join-Path $caseDir "removed-dll") }
                 "invalid-token" { [IO.File]::WriteAllText($tokenPath, "invalid"); $tokenHash = (Get-FileHash -LiteralPath $tokenPath).Hash }
@@ -78,9 +84,9 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
             }
             $failure = $null
             try { Install-Service } catch { $failure = $_ }
-            $expectedFailure = $case -notin @("upgrade", "repeat", "rollback")
+            $expectedFailure = $case -notin @("upgrade", "repeat", "rollback", "allow-pinned")
             if ($expectedFailure -ne ($null -ne $failure)) { throw "Unexpected failure state: $failure" }
-            if ($case -in @("repeat", "rollback")) {
+            if ($case -in @("repeat", "rollback", "allow-pinned")) {
                 foreach ($name in $required) { [IO.File]::WriteAllText((Join-Path $SourceDir $name), $(if ($case -eq "rollback") { "A" } else { "B" })) }
                 Install-Service
             }
@@ -99,6 +105,14 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
             if ($case -in @("missing-exe", "missing-dll", "copy-failure", "invalid-token") -and $state.Stops -ne 0) { throw "Preflight failure stopped the existing service" }
             if ($case -eq "rollback-start-failure" -and $failure.Exception.Message -notmatch "recovery failed") { throw "Recovery failure was hidden" }
             if ($case -eq "unprotected-dir" -and $failure.Exception.Message -notmatch "non-administrators") { throw "Unprotected-directory failure was not surfaced" }
+            if ($case -eq "allow-pinned") {
+                $pinned = Join-Path $dataDir "relay.allow"
+                if (-not (Test-Path -LiteralPath $pinned)) { throw "relay.allow was not written" }
+                $text = [IO.File]::ReadAllText($pinned)
+                $expectedHash = (Get-FileHash -LiteralPath (Join-Path $caseDir "relay-server.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($text -notmatch [regex]::Escape("sha256=$expectedHash")) { throw "relay.allow hash mismatch" }
+                if ($text -notmatch "path=") { throw "relay.allow path missing" }
+            }
             if ((Get-FileHash -LiteralPath $tokenPath).Hash -ne $tokenHash -or (Get-Acl -LiteralPath $tokenPath).Sddl -ne $tokenAcl) { throw "Token content or ACL changed" }
         }
         $results += [pscustomobject]@{ Case = $case; Result = "PASS" }

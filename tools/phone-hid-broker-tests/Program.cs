@@ -99,6 +99,39 @@ Console.WriteLine("Relay protocol tests passed");
         throw new Exception("gate abort replies: " + io.Replies);
     Console.WriteLine("Session gate tests passed");
 }
+
+// Relay server-direction authentication (2026-12-04): the executor only attaches to a
+// relay pipe owned by the installer-pinned executable. Verify the allowlist pins the
+// exact path AND hash, and any mismatch/missing config is rejected.
+{
+    var selfPath = System.Diagnostics.Process.GetCurrentProcess().MainModule!.FileName;
+    var selfHash = Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(selfPath))).ToLowerInvariant();
+    var allow = Path.Combine(Path.GetTempPath(), "relay-allow-" + Guid.NewGuid().ToString("N") + ".txt");
+    try
+    {
+        File.WriteAllText(allow, "sha256=" + selfHash + "\npath=" + selfPath + "\n");
+        if (!RelayProtocol.VerifyRelayServer(Environment.ProcessId, allow).Ok)
+            throw new Exception("auth: pinned server was rejected");
+        File.WriteAllText(allow, "sha256=" + new string('0', 64) + "\npath=" + selfPath + "\n");
+        var bad = RelayProtocol.VerifyRelayServer(Environment.ProcessId, allow);
+        if (bad.Ok || bad.Reason != "hash-mismatch")
+            throw new Exception("auth: hash mismatch was not rejected: " + bad.Reason);
+        File.WriteAllText(allow, "sha256=" + selfHash + "\npath=" + selfPath + ".other\n");
+        var badPath = RelayProtocol.VerifyRelayServer(Environment.ProcessId, allow);
+        if (badPath.Ok || badPath.Reason != "path-mismatch")
+            throw new Exception("auth: path mismatch was not rejected: " + badPath.Reason);
+        File.Delete(allow);
+        var missing = RelayProtocol.VerifyRelayServer(Environment.ProcessId, allow);
+        if (missing.Ok || !missing.Reason.StartsWith("auth-config:"))
+            throw new Exception("auth: missing allowlist was not rejected: " + missing.Reason);
+    }
+    finally
+    {
+        if (File.Exists(allow)) File.Delete(allow);
+    }
+    Console.WriteLine("Relay server auth tests passed");
+}
 return 0;
 
 sealed class ScriptedStream(string commands) : MemoryStream(Encoding.ASCII.GetBytes(commands)) {

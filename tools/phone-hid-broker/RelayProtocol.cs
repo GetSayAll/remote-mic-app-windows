@@ -27,6 +27,74 @@ internal static class RelayProtocol
     public static string DefaultTokenPath =>
         Path.Combine(DefaultTokenDirectory, DefaultTokenFileName);
 
+    public const string DefaultAllowFileName = "relay.allow";
+
+    public static string DefaultAllowPath =>
+        Path.Combine(DefaultTokenDirectory, DefaultAllowFileName);
+
+    /// <summary>
+    /// Installer-managed allowlist for the relay server direction: the executor only
+    /// attaches to a discovered relay pipe whose owning process matches this pinned
+    /// executable path AND SHA-256. Without it any same-user medium process could squat
+    /// the relay pipe name and drive the SYSTEM executor's key submission.
+    /// </summary>
+    public static (string Sha256, string Executable) ReadRelayServerAllow(string? path)
+    {
+        var resolved = string.IsNullOrWhiteSpace(path) ? DefaultAllowPath : path;
+        if (!File.Exists(resolved))
+            throw new FileNotFoundException($"relay server allowlist missing: {resolved}", resolved);
+        string? hash = null;
+        string? executable = null;
+        foreach (var line in File.ReadAllLines(resolved))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
+            var idx = trimmed.IndexOf('=');
+            if (idx <= 0) continue;
+            var key = trimmed[..idx].Trim();
+            var value = trimmed[(idx + 1)..].Trim();
+            if (key.Equals("sha256", StringComparison.OrdinalIgnoreCase)) hash = value;
+            else if (key.Equals("path", StringComparison.OrdinalIgnoreCase)) executable = value;
+        }
+        if (hash is null || hash.Length != 64 || !hash.All(Uri.IsHexDigit) || string.IsNullOrEmpty(executable))
+            throw new InvalidDataException(
+                "relay server allowlist must contain sha256=<64 hex> and path=<absolute exe path>");
+        return (hash.ToLowerInvariant(), executable);
+    }
+
+    /// <summary>0 = verified; otherwise a stable rejection reason for logs.</summary>
+    public static (bool Ok, string Reason) VerifyRelayServer(int pid, string? allowPath)
+    {
+        string pinnedHash;
+        string pinnedExe;
+        try
+        {
+            (pinnedHash, pinnedExe) = ReadRelayServerAllow(allowPath);
+        }
+        catch (Exception error)
+        {
+            return (false, "auth-config:" + error.GetType().Name);
+        }
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            var actual = process.MainModule?.FileName;
+            if (string.IsNullOrEmpty(actual))
+                return (false, "identity-unknown");
+            if (!string.Equals(Path.GetFullPath(actual), Path.GetFullPath(pinnedExe),
+                    StringComparison.OrdinalIgnoreCase))
+                return (false, "path-mismatch");
+            using var file = File.Open(actual, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var digest = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(file)).ToLowerInvariant();
+            return digest == pinnedHash ? (true, "ok") : (false, "hash-mismatch");
+        }
+        catch (Exception error)
+        {
+            return (false, "verify-error:" + error.GetType().Name);
+        }
+    }
+
     /// <summary>
     /// Relay pipes currently present; returns the newest holder pid (highest) or 0.
     /// Used by the executor's `--relay auto` discovery so the service survives holder

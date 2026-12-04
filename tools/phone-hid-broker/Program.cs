@@ -33,6 +33,7 @@ internal static class Program
         }
         string? tokenFile = null;
         string? logFile = null;
+        string? allowFile = null;
         if (relayMode)
         {
             for (var i = 2; i < effective.Length; i += 2)
@@ -41,9 +42,11 @@ internal static class Program
                     tokenFile = effective[i + 1];
                 else if (i + 1 < effective.Length && effective[i] == "--log-file")
                     logFile = effective[i + 1];
+                else if (i + 1 < effective.Length && effective[i] == "--allow-file")
+                    allowFile = effective[i + 1];
                 else
                 {
-                    Console.Error.WriteLine("Usage: PhoneHidBroker --relay <holderPid|auto> [--token-file <path>] [--log-file <path>] [--service]");
+                    Console.Error.WriteLine("Usage: PhoneHidBroker --relay <holderPid|auto> [--token-file <path>] [--log-file <path>] [--allow-file <path>] [--service]");
                     return 2;
                 }
             }
@@ -51,7 +54,7 @@ internal static class Program
         else if (effective.Length != 1 || effective[0].Length != 64 || !effective[0].All(Uri.IsHexDigit))
         {
             Console.Error.WriteLine("Usage: PhoneHidBroker <trusted SayAll executable SHA256>");
-            Console.Error.WriteLine("       PhoneHidBroker --relay <holderPid|auto> [--token-file <path>] [--log-file <path>] [--service]");
+            Console.Error.WriteLine("       PhoneHidBroker --relay <holderPid|auto> [--token-file <path>] [--log-file <path>] [--allow-file <path>] [--service]");
             return 2;
         }
         if (!string.IsNullOrEmpty(logFile))
@@ -177,11 +180,28 @@ internal static class Program
                     // restarts (install the service once; per session the operator only
                     // starts the medium-integrity holder and the app).
                     var waiting = false;
+                    string? lastRejectReason = null;
                     while (!stopping.IsCancellationRequested)
                     {
                         var candidate = RelayProtocol.DiscoverHolderPid();
                         if (candidate > 0)
                         {
+                            // Server-direction authentication: only attach to a relay pipe
+                            // owned by the installer-pinned executable; otherwise any
+                            // same-user medium process could squat the pipe name and drive
+                            // the SYSTEM executor's key submission.
+                            var (serverOk, serverReason) = RelayProtocol.VerifyRelayServer(candidate, allowFile);
+                            if (!serverOk)
+                            {
+                                if (lastRejectReason != serverReason + ":" + candidate)
+                                {
+                                    lastRejectReason = serverReason + ":" + candidate;
+                                    Console.WriteLine($"relay=server-rejected reason={serverReason} pid={candidate}");
+                                }
+                                try { await Task.Delay(TimeSpan.FromSeconds(1), stopping.Token); }
+                                catch (OperationCanceledException) { break; }
+                                continue;
+                            }
                             waiting = false;
                             using var linkAbort = new CancellationTokenSource();
                             activeLinkAbort[0] = linkAbort;
@@ -220,6 +240,12 @@ internal static class Program
                     return 0;
                 }
 
+                var (fixedOk, fixedReason) = RelayProtocol.VerifyRelayServer(holderPid, allowFile);
+                if (!fixedOk)
+                {
+                    Console.Error.WriteLine($"relay=server-rejected reason={fixedReason} pid={holderPid}");
+                    return 1;
+                }
                 using var uplink = BrokerPipe.OpenRelayClient(holderPid);
                 Console.WriteLine($"relay-client=ready holder={holderPid}");
                 try
