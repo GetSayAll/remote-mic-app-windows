@@ -723,6 +723,9 @@ struct CaptureTargets {
     enabled: bool,
     /// 已配置映射的按键位掩码；同上。
     mapped_mask: u64,
+    /// 三键（返回/音量±）是否仍由 legacy 转发（§5.10 owner 交接开关）。
+    /// `false` = 三键已交给 ETW（或意图关闭），目标集不再恒含三键。
+    three_key_forwarding: bool,
     /// 助手最近一次 HELLO 报告的宿主判决；`None` = 旧助手或尚未握手。
     host_sharing: Option<HostSharingInfo>,
 }
@@ -734,16 +737,23 @@ impl Default for CaptureTargets {
             usages: BTreeSet::new(),
             enabled: false,
             mapped_mask: 0,
+            three_key_forwarding: true,
             host_sharing: None,
         }
     }
 }
 
-fn capture_usages(enabled: bool, mapped_mask: u64) -> BTreeSet<u16> {
+fn capture_usages(enabled: bool, mapped_mask: u64, three_key_forwarding: bool) -> BTreeSet<u16> {
     if !enabled {
         return BTreeSet::new();
     }
-    let capture_mask = mapped_mask | always_captured_mask();
+    // §5.10：三键交给 ETW 期间，legacy 不得再恒持有三键（否则一次按压两个
+    // 派发者）；映射里显式配置的三键仍保留在目标集（用户映射意图不变）。
+    let capture_mask = if three_key_forwarding {
+        mapped_mask | always_captured_mask()
+    } else {
+        mapped_mask & !always_captured_mask()
+    };
     ENHANCED_CAPTURE_BUTTON_USAGES
         .iter()
         .filter_map(|(button, usage)| {
@@ -789,19 +799,24 @@ fn format_usage_payload(usages: &BTreeSet<u16>) -> String {
     }
 }
 
-/// 用当前策略输入（enabled + mapped_mask + 宿主判决）重算目标集，并在变化时
-/// 撤销旧所有权、投递释放、记录一条可供现场核对的结构化日志。
+/// 用当前策略输入（enabled + mapped_mask + 三键转发开关 + 宿主判决）重算目标集，
+/// 并在变化时撤销旧所有权、投递释放、记录一条可供现场核对的结构化日志。
 fn recompute_capture_targets(
     shared: &Arc<Mutex<BridgeShared>>,
     targets: &Arc<Mutex<CaptureTargets>>,
     sender: &Sender<EngineMessage>,
     reason: &str,
 ) {
-    let (enabled, mapped_mask, host_sharing) = {
+    let (enabled, mapped_mask, three_key_forwarding, host_sharing) = {
         let targets = lock(targets);
-        (targets.enabled, targets.mapped_mask, targets.host_sharing)
+        (
+            targets.enabled,
+            targets.mapped_mask,
+            targets.three_key_forwarding,
+            targets.host_sharing,
+        )
     };
-    let usages = capture_usages(enabled, mapped_mask);
+    let usages = capture_usages(enabled, mapped_mask, three_key_forwarding);
     let generation = {
         let mut targets = lock(targets);
         if targets.usages == usages {
@@ -822,11 +837,14 @@ fn recompute_capture_targets(
         .collect();
     let releases = apply_usages(shared, targets, &retained);
     for edge in releases {
-        let _ = sender.send(EngineMessage::GateEdge(edge));
+        let _ = sender.send(EngineMessage::SourceEdge {
+            source: crate::raw_input::InputSource::Legacy,
+            edge,
+        });
     }
     note(format!(
         "enhanced_capture event=targets_changed generation={generation} enabled={enabled} \
-         usages={} host={} members={} rc003_members={} other_keyboard={} \
+         three_key_forwarding={three_key_forwarding} usages={} host={} members={} rc003_members={} other_keyboard={} \
          source_key_present={} model={} reason={reason}",
         format_usage_payload(&usages),
         host_policy_label(host_sharing),
@@ -1197,6 +1215,21 @@ impl Rc003Bridge {
             targets.mapped_mask = mapped_mask;
         }
         recompute_capture_targets(&self.shared, &self.targets, &self.sender, "mapping");
+    }
+
+    /// §5.10 owner 交接：三键（返回/音量±）是否仍由 legacy 报告层转发。
+    ///
+    /// ETW 接管三键时置 `false`：目标集不再恒含三键（避免双派发）；用户
+    /// 显式映射的三键仍保留（映射意图不变）。ETW 失效回退时置 `true`。
+    pub fn set_three_key_forwarding(&self, forwarding: bool) {
+        {
+            let mut targets = lock(&self.targets);
+            if targets.three_key_forwarding == forwarding {
+                return;
+            }
+            targets.three_key_forwarding = forwarding;
+        }
+        recompute_capture_targets(&self.shared, &self.targets, &self.sender, "three_key_owner");
     }
     /// 更新语音键报告层合成目标（2026-09-29 产品化：配置来源 = app 的
     /// 「按住说话快捷键」设置，helper 不再单独设置）。
@@ -1761,7 +1794,13 @@ fn handle_connection(
                     let wanted: BTreeSet<u16> = usages.into_iter().collect();
                     let edges = apply_usages(shared, targets, &wanted);
                     for edge in edges {
-                        if sender.send(EngineMessage::GateEdge(edge)).is_err() {
+                        if sender
+                            .send(EngineMessage::SourceEdge {
+                                source: crate::raw_input::InputSource::Legacy,
+                                edge,
+                            })
+                            .is_err()
+                        {
                             drop_reason = "engine_gone";
                             break 'outer;
                         }
@@ -2057,7 +2096,10 @@ fn handle_connection(
             state.recovery_ended_at = None;
         }
         for edge in released {
-            let _ = sender.send(EngineMessage::GateEdge(edge));
+            let _ = sender.send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Legacy,
+                edge,
+            });
         }
     }
     // 语音合成门禁回落：连接不在了 ⇒ 报告层合成不再可靠，BLE 注入路径必须
@@ -2414,7 +2456,7 @@ mod tests {
 
         // PR #419 已撤回：共享宿主有键盘时也不再让出高频键；
         // 物理键盘安全改由 agent 的 ContainerID 来源过滤保证。
-        let usages = capture_usages(true, mapped);
+        let usages = capture_usages(true, mapped, true);
         for usage in [0x0028, 0x004F, 0x0050, 0x0051, 0x0052, 0x0035] {
             assert!(usages.contains(&usage), "usage 0x{usage:04x} 应留在报告层");
         }
@@ -2425,7 +2467,7 @@ mod tests {
         let mapped = [RemoteButton::Ok, RemoteButton::Up, RemoteButton::Down]
             .iter()
             .fold(0u64, |mask, button| mask | (1u64 << button.ordinal()));
-        let usages = capture_usages(true, mapped);
+        let usages = capture_usages(true, mapped, true);
         assert!(usages.contains(&0x0028), "OK/Enter 应留在报告层");
         assert!(usages.contains(&0x0052), "上方向应留在报告层");
         assert!(usages.contains(&0x0051), "下方向应留在报告层");
@@ -2437,6 +2479,28 @@ mod tests {
             other_keyboard: Some(true),
             source_key_present: true,
         };
+    }
+
+    #[test]
+    fn three_key_forwarding_toggle_excludes_unmapped_three_keys() {
+        // §5.10：三键交给 ETW 期间 legacy 不再持有三键（含已映射的三键——
+        // 映射动作由 ETW 边沿在同一引擎里执行，一个按压只能有一个派发者）。
+        let without = capture_usages(true, 0, false);
+        for usage in [0x00F1, 0x0080, 0x0081] {
+            assert!(!without.contains(&usage), "三键不应留在目标集");
+        }
+        let mapped_back = 1u64 << RemoteButton::Back.ordinal();
+        let with_mapped = capture_usages(true, mapped_back, false);
+        assert!(!with_mapped.contains(&0x00F1));
+        // 非三键的映射不受影响。
+        let mapped_ok = 1u64 << RemoteButton::Ok.ordinal();
+        let with_ok = capture_usages(true, mapped_ok, false);
+        assert!(with_ok.contains(&0x0028));
+        // 默认（legacy owner）恒含三键。
+        let legacy = capture_usages(true, 0, true);
+        for usage in [0x00F1, 0x0080, 0x0081] {
+            assert!(legacy.contains(&usage));
+        }
     }
 
     #[test]
@@ -2811,10 +2875,13 @@ mod tests {
             .expect("命名管道边沿必须送入映射引擎");
         assert!(matches!(
             edge,
-            EngineMessage::GateEdge(ButtonEdge {
-                button: RemoteButton::Back,
-                is_pressed: true
-            })
+            EngineMessage::SourceEdge {
+                source: _,
+                edge: ButtonEdge {
+                    button: RemoteButton::Back,
+                    is_pressed: true
+                }
+            }
         ));
         drop(bridge);
         let _ = std::fs::remove_dir_all(&dir);
@@ -3260,7 +3327,7 @@ mod tests {
         let mut second = Vec::new();
         for _ in 0..40 {
             match receiver.recv_timeout(Duration::from_millis(500)) {
-                Ok(EngineMessage::GateEdge(edge)) => {
+                Ok(EngineMessage::SourceEdge { source: _, edge }) => {
                     if edge.is_pressed {
                         if edge.button == crate::raw_input::RemoteButton::Back {
                             first.push(edge);
@@ -3285,7 +3352,9 @@ mod tests {
         let mut released = 0;
         for _ in 0..40 {
             match receiver.recv_timeout(Duration::from_millis(500)) {
-                Ok(EngineMessage::GateEdge(edge)) if !edge.is_pressed => released += 1,
+                Ok(EngineMessage::SourceEdge { source: _, edge }) if !edge.is_pressed => {
+                    released += 1
+                }
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -3341,10 +3410,13 @@ mod tests {
             .expect("主页边沿应被动态桥接");
         assert!(matches!(
             home,
-            EngineMessage::GateEdge(ButtonEdge {
-                button: RemoteButton::Home,
-                is_pressed: true
-            })
+            EngineMessage::SourceEdge {
+                source: _,
+                edge: ButtonEdge {
+                    button: RemoteButton::Home,
+                    is_pressed: true
+                }
+            }
         ));
 
         bridge.set_capture_targets(false, mask(&[RemoteButton::Home]));
@@ -3407,7 +3479,7 @@ mod tests {
         let mut saw_back = false;
         for _ in 0..40 {
             match receiver.recv_timeout(Duration::from_millis(500)) {
-                Ok(EngineMessage::GateEdge(edge))
+                Ok(EngineMessage::SourceEdge { source: _, edge })
                     if edge.is_pressed && edge.button == crate::raw_input::RemoteButton::Back =>
                 {
                     saw_back = true;
@@ -3430,7 +3502,7 @@ mod tests {
         let mut saw_volume = false;
         for _ in 0..40 {
             match receiver.recv_timeout(Duration::from_millis(500)) {
-                Ok(EngineMessage::GateEdge(edge))
+                Ok(EngineMessage::SourceEdge { source: _, edge })
                     if edge.is_pressed
                         && edge.button == crate::raw_input::RemoteButton::VolumeUp =>
                 {
@@ -3483,7 +3555,7 @@ mod tests {
         let mut pressed = false;
         for _ in 0..40 {
             match receiver.recv_timeout(Duration::from_millis(500)) {
-                Ok(EngineMessage::GateEdge(edge)) if edge.is_pressed => {
+                Ok(EngineMessage::SourceEdge { source: _, edge }) if edge.is_pressed => {
                     pressed = true;
                     break;
                 }
@@ -3504,7 +3576,7 @@ mod tests {
         let mut released = false;
         for _ in 0..60 {
             match receiver.recv_timeout(Duration::from_millis(500)) {
-                Ok(EngineMessage::GateEdge(edge)) if !edge.is_pressed => {
+                Ok(EngineMessage::SourceEdge { source: _, edge }) if !edge.is_pressed => {
                     released = true;
                     break;
                 }
