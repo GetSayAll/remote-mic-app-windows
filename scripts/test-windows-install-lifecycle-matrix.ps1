@@ -18,6 +18,8 @@ $appProcess = $null
 $normalUninstallCompleted = $false
 
 function Get-PropertyValue($object, [string] $name) {
+    # 机器 hive 枚举可能遇到不可读/瞬态键（Get-ItemProperty 返回空），不得炸整轮。
+    if ($null -eq $object) { return $null }
     $property = $object.PSObject.Properties[$name]
     if ($null -eq $property) { return $null }
     $property.Value
@@ -33,7 +35,8 @@ function Get-SayAllUninstallEntries {
     )) {
         if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
         foreach ($key in Get-ChildItem -LiteralPath $root) {
-            $entry = Get-ItemProperty -LiteralPath $key.PSPath
+            $entry = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction SilentlyContinue
+            if ($null -eq $entry) { continue }
             if (
                 (Get-PropertyValue $entry "DisplayName") -eq $productName -and
                 (Get-PropertyValue $entry "Publisher") -eq $publisher
