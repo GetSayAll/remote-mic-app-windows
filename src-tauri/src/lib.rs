@@ -1728,6 +1728,52 @@ fn get_capture_support() -> rc003_task::CaptureSupport {
     }
 }
 
+/// Phase 3：三键 ETW 生产门控状态（向导/诊断读取；**不暴露**意图开关本身）。
+///
+/// `gateReason`：`env_gate`（门禁环境变量在场，覆盖生产门控）> `open`；
+/// 其余为缺失原因（`not_requested` / `authorization_required` /
+/// `registry_not_configured`）。注册表读取只做只读探测。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Rc003EtwStatus {
+    requested: bool,
+    authorized: bool,
+    registry_configured: bool,
+    gate_reason: &'static str,
+    production_started: bool,
+}
+
+#[tauri::command]
+async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003EtwStatus, String> {
+    let settings = state
+        .settings
+        .load()
+        .map_err(|error| format!("读取三键 ETW 状态失败：{error}"))?;
+    let env_gate = matches!(
+        std::env::var(sayall_windows::rc003_etw_pipeline::ENV_GATE)
+            .ok()
+            .as_deref(),
+        Some("1") | Some("service")
+    );
+    let inputs = sayall_windows::rc003_etw_pipeline::EtwProductionInputs {
+        enabled: settings.rc003_etw_enabled,
+        authorized: settings.rc003_etw_config_authorized,
+        registry_configured: sayall_windows::bthport_etw::read_registry_state().configured(),
+    };
+    let gate_reason = if env_gate {
+        "env_gate"
+    } else {
+        inputs.gate_reason().unwrap_or("open")
+    };
+    Ok(Rc003EtwStatus {
+        requested: inputs.enabled,
+        authorized: inputs.authorized,
+        registry_configured: inputs.registry_configured,
+        gate_reason,
+        production_started: state.platform.rc003_etw_production_started(),
+    })
+}
+
 /// 助手经计划任务拉起时会在用户会话里短暂创建窗口（旧版：控制台黑框），
 /// 这个创建动作会把前台焦点从主程序抢走——窗口随即消失，焦点落在「无」上，
 /// 用户感觉"程序没反应了"。延迟把焦点还给主窗口即可；延迟要留足助手启动时间。
@@ -7377,6 +7423,7 @@ pub fn run() {
         get_rc003_bridge_snapshot,
         get_rc003_task_status,
         get_capture_support,
+        get_rc003_etw_status,
         enable_rc003_capture,
         disable_rc003_capture,
         start_raw_input,
@@ -7543,6 +7590,7 @@ pub fn run() {
         get_rc003_bridge_snapshot,
         get_rc003_task_status,
         get_capture_support,
+        get_rc003_etw_status,
         enable_rc003_capture,
         disable_rc003_capture,
         start_raw_input,
