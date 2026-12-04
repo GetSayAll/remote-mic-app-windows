@@ -7,7 +7,9 @@ param(
     [switch]$VerifyOnly,
     # Executable allowed to own the relay pipe (holder/app side). The executor refuses
     # to attach to any other process; the path+hash pair is written to relay.allow.
-    [string]$RelayServerAllow = ""
+    [string]$RelayServerAllow = "",
+    # Test-only: skip the USB/IP driver ensure step (fixtures have no driver payload).
+    [switch]$SkipDriverCheck
 )
 $ErrorActionPreference = "Stop"
 $serviceName = "SayAllPhoneVoiceTestSvc"
@@ -209,6 +211,16 @@ function Assert-ServiceRegistration([string]$ExpectedPath) {
     }
 }
 
+function Invoke-DriverEnsure([string]$ExecutorExe) {
+    # Headless ensure through the deployed broker: idempotent (the SDK skips an
+    # already-current install under a machine-wide lock) and reports what it did.
+    $output = & $ExecutorExe --install-driver 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $tail = (($output.Trim() -split "`n") | Select-Object -Last 1)
+    Write-Host ("[driver] " + $tail.Trim())
+    if ($code -ne 0) { throw ("USB/IP driver ensure failed (exit {0}): {1}" -f $code, $output.Trim()) }
+}
+
 function Install-Service {
     Assert-Admin
     if (-not $SourceDir) { $SourceDir = Publish-DeploySource }
@@ -260,6 +272,11 @@ function Install-Service {
     } else {
         Write-Warning "[allow] no -RelayServerAllow given; relay.allow was not updated (executor will reject unpinned servers)"
     }
+    if ($SkipDriverCheck) {
+        Write-Host "[driver] ensure skipped (-SkipDriverCheck)"
+    } else {
+        Invoke-DriverEnsure (Join-Path $installDir "PhoneHidBroker.exe")
+    }
     Write-Host "[deploy] staged files=$($files.Count) verified=true"
     Stop-SayAllService
     $movedOld = $false
@@ -297,6 +314,7 @@ function Uninstall-Service {
     Assert-Admin
     Remove-SayAllService
     Write-Host "[svc] $serviceName removed"
+    Write-Host "[driver] shared USB/IP driver left in place (other tools may use it)"
     if ($PurgeData) {
         foreach ($p in @($dataDir, $installDir)) {
             if (Test-Path $p) { Write-Host "[purge] $p"; Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
