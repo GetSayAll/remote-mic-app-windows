@@ -645,6 +645,22 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     nsExec::ExecToStack 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\phone-service\install-service.ps1" -SourceDir "$INSTDIR\phone-service\payload" -RelayServerAllow "$INSTDIR\sayall-windows-app.exe"'
     Pop $0 ; exit code
     Pop $1 ; captured output
+    ; 持久化部署日志：静默安装没有可控的可见输出，服务部署失败时必须能从磁盘
+    ; 还原现场（部署脚本的完整输出 + 退出码）。产品诊断用途，不含任何机密。
+    Push $R7
+    Push $R9
+    ReadEnvStr $R7 "ProgramData"
+    ${If} $R7 != ""
+      CreateDirectory "$R7\SayAllPhoneVoiceTest"
+      FileOpen $R9 "$R7\SayAllPhoneVoiceTest\install.log" w
+      ${If} $R9 != 0
+        FileWrite $R9 "phone-service setup exit=$0$\r$\n"
+        FileWrite $R9 $1
+        FileClose $R9
+      ${EndIf}
+    ${EndIf}
+    Pop $R9
+    Pop $R7
     ${If} $0 != 0
       DetailPrint "Phone voice service setup did not finish (exit $0). The app stays installed; phone voice remains off until it is set up."
     ${Else}
