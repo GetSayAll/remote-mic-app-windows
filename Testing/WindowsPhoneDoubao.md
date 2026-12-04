@@ -164,8 +164,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
   `PeekNamedPipe` 判活——健康空闲返回成功（0 字节照常等命令），客户端已消失则失败，
   记录 `relay_link result=idle-dead` 并回收实例，服务下个 1 秒重试自动重连。
 - 回归边界：会话中的 K 心跳 2 秒 < 5 秒探针周期，活跃会话不受影响；探针只读不消费，
-  不改协议字节流。真机验收：换新包并重钉 allow 后 `Restart-Service` →
-  ≤5s 内 `relay-client=ready`，按压出字。`cargo test -p sayall-windows` 722 通过。
+  不改协议字节流。`cargo test -p sayall-windows` 722 通过。
+- **真机验收（2026-12-04，1.9.28）**：应用（pid 33528）保持运行，服务换新二进制并重启
+  （客户端句柄随之断开）→ 用同一应用进程自动重连成功（`relay-client=ready holder=33528`），
+  无 `relay=closed` 空转、未重启应用即恢复；随后 iPhone 按压豆包出字（操作人确认）。
+
+## perMachine 安装器用户作用域修复（2026-12-04，Bug 记录见 Bugs/2026-12-04-permachine-installer-user-scope-signals.md）
+
+- perMachine 安装器在 `SetShellVarContext all` 下把 `$LOCALAPPDATA` 解析成
+  `C:\ProgramData`，rc003 停止信号/清理标记/重授权凭证全部写错目录，助手永远看不到
+  停止信号 → 1.9.27(perUser)→1.9.28(perMachine) 静默升级被卡死（安装器 exit 2，
+  Program Files 只剩空目录）。
+- 修复：`installer.nsi` 定义 `SayAllUserScopeBegin/End`（进入 current、按 INSTALLMODE
+  恢复），PREINSTALL/PREUNINSTALL 整体包裹；契约测试 12 项通过。
+- **真机验收（2026-12-04）**：修复后的 1.9.28 安装器在 RC003 助手运行中完成
+  perUser→perMachine 升级：installer exit 0、HKLM 1.9.28 落地、助手被正确停止
+  （helper-count=0）。旧 HKCU 1.9.27 条目按过渡计划清理（deferred，随打包项）。
 
 ## 驱动安装集成（2026-12-04，第 4 项）
 
@@ -174,10 +188,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
 - **broker 无头模式**：`--driver-status`（缺=exit 3/有=exit 0）与 `--install-driver`
   （幂等：已装 `action=skip`，缺失安装后复检并输出 `action=installed|failed`；均需管理员）。
 - **安装器**：`install-service.ps1` 在载荷激活并写入 allow 后、停旧服务前调用
-  `Invoke-DriverEnsure`（部署目录内的 `PhoneHidBroker.exe --install-driver`），失败走既有回滚；
-  测试用 `-SkipDriverCheck`。
+  `Invoke-DriverEnsure`（**暂存区**内的 `PhoneHidBroker.exe --install-driver`——首次覆盖
+  老部署必须用新 broker，旧二进制不认识该开关会让部署在激活前回滚，#494 真机实证），
+  失败走既有回滚；测试用 `-SkipDriverCheck`。
 - **服务端**：服务模式若仍缺驱动 → `driver=missing service=stop` 明确退出，不再等待 stdin。
 - **卸载**：默认**保留共享驱动**（其他 HIDMaestro 使用方可能依赖）；`-RemoveDriver` 未提供——
   SDK 的完全移除会全机清理 HIDMaestro 设备，需单独设计与授权，标记 deferred。
 - 矩阵：安装器 19 例（新增 `driver-fail` 回滚）；驱动包套件 6 例不变。
-- 真机：`--install-driver` 的「已装跳过」路径将随下一次服务部署自然验证（本轮 UAC 未确认，deferred）。
+- **真机验收（2026-12-04，1.9.28 服务换新）**：`driver=present action=skip`（幂等路径
+  通过）、283 文件 staged/哈希校验通过、服务成功换新并启动。
