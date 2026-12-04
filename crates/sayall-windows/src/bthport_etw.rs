@@ -243,6 +243,10 @@ pub struct KeyEdge {
 #[derive(Debug, Default)]
 pub struct KeyReportTracker {
     down: BTreeSet<u16>,
+    /// `held_since_recovery`：恢复后首份基线报告中仍按住的键——从未派发过
+    /// 它们的 DOWN，因此它们消失时也不得派发 UP（§5.8 恢复规则）。
+    suppressed: BTreeSet<u16>,
+    baseline_pending: bool,
 }
 
 impl KeyReportTracker {
@@ -250,17 +254,33 @@ impl KeyReportTracker {
         !self.down.is_empty()
     }
 
+    /// 声明"下一份报告只建立基线"（恢复/重新绑定后由调用方触发）。
+    pub fn baseline_next_report(&mut self) {
+        self.baseline_pending = true;
+    }
+
     /// 应用一帧报告，返回 usage 级边沿。重复按下/缺失抬起不会重复产生 DOWN。
+    ///
+    /// 基线模式（恢复后首份报告）：报告中仍按住的键进入 `suppressed`，
+    /// 不派发 DOWN；它们之后的消失也不派发 UP。下一个真实按下才恢复派发。
     pub fn apply(&mut self, usages: &[u16]) -> Vec<KeyEdge> {
+        let baseline = std::mem::take(&mut self.baseline_pending);
         let next: BTreeSet<u16> = usages.iter().copied().collect();
         let mut edges = Vec::new();
         for usage in self.down.difference(&next) {
+            if self.suppressed.remove(usage) {
+                continue;
+            }
             edges.push(KeyEdge {
                 usage: *usage,
                 down: false,
             });
         }
         for usage in next.difference(&self.down) {
+            if baseline {
+                self.suppressed.insert(*usage);
+                continue;
+            }
             edges.push(KeyEdge {
                 usage: *usage,
                 down: true,
@@ -271,16 +291,20 @@ impl KeyReportTracker {
     }
 
     /// 合成全部抬起（断连/来源失效/绑定重置；epoch 隔离由调用方保证）。
+    /// `suppressed` 中的键从未派发过 DOWN，不产生 UP。
     pub fn release_all(&mut self) -> Vec<KeyEdge> {
         let edges = self
             .down
             .iter()
+            .filter(|usage| !self.suppressed.contains(usage))
             .map(|usage| KeyEdge {
                 usage: *usage,
                 down: false,
             })
             .collect();
         self.down.clear();
+        self.suppressed.clear();
+        self.baseline_pending = false;
         edges
     }
 }
@@ -357,6 +381,8 @@ pub struct BindingState {
     /// 本地已验证（自身 GATT 探针）出现过的候选句柄；None = 未完成绑定。
     observed_candidates: BTreeSet<u16>,
     ambiguous: bool,
+    /// 恢复窗口：下一份可信报告只建立基线（§5.8 恢复规则）。
+    recovering: bool,
 }
 
 impl BindingState {
@@ -368,53 +394,97 @@ impl BindingState {
         self.bound
     }
 
+    /// 绑定完成且不在歧义/恢复窗口：ETW 可作为三键 owner 的判据之一。
+    pub fn is_dispatch_ready(&self) -> bool {
+        self.bound.is_some() && !self.ambiguous && !self.recovering
+    }
+
+    /// 进入恢复窗口：下一份可信报告只建立键态基线，不重放 DOWN（§5.8）。
+    pub fn mark_recovering(&mut self) {
+        self.recovering = true;
+        self.tracker.baseline_next_report();
+    }
+
     /// 观察一条帧：发现响应 → 尝试绑定；通知 → 仅在已绑定时产边沿。
     ///
     /// 返回值：`Some(edges)` 需要派发的按键边沿；`None` 表示本帧不产生动作
-    ///（未绑定/歧义/脱敏/发现帧）。
+    ///（未绑定/歧义/脱敏/发现帧/恢复窗口）。
     pub fn observe(&mut self, frame: &AttFrame<'_>) -> Option<Vec<KeyEdge>> {
         match frame.opcode {
             0x09 | 0x11 => {
                 if !discovery_mentions_rc003(frame) {
                     return None;
                 }
-                self.observed_candidates.insert(frame.connection);
-                if self.observed_candidates.len() > 1 {
-                    self.ambiguous = true;
-                }
-                if self.ambiguous {
-                    return None;
-                }
-                if self.bound != Some(frame.connection) {
-                    self.bound = Some(frame.connection);
-                    self.epoch = self.epoch.wrapping_add(1);
-                    self.tracker.release_all();
-                }
+                self.observe_discovery(frame.connection);
                 None
             }
             0x1B | 0x1D => {
                 if frame.attribute != KEY_REPORT_ATTRIBUTE {
                     return None;
                 }
-                // 脱敏（配置未生效）/未绑定/歧义：不派发，保持 fail-closed。
-                if frame.truncated || self.ambiguous {
-                    return None;
-                }
-                if self.bound != Some(frame.connection) {
-                    return None;
-                }
-                let usages = decode_report_usages(frame.payload)?;
-                Some(self.tracker.apply(&usages))
+                let usages = if frame.truncated {
+                    Vec::new()
+                } else {
+                    decode_report_usages(frame.payload)?
+                };
+                self.observe_notification(frame.connection, frame.truncated, &usages)
             }
             _ => None,
         }
     }
 
-    /// 来源失效（关开关/断连/会话停止/睡眠）：解绑并合成全部抬起。
+    /// 发现响应（已确认含 RC003 服务 UUID）→ 尝试绑定/记录候选。
+    pub fn observe_discovery(&mut self, connection: u16) {
+        self.observed_candidates.insert(connection);
+        if self.observed_candidates.len() > 1 {
+            self.ambiguous = true;
+        }
+        if self.ambiguous {
+            return;
+        }
+        if self.bound != Some(connection) {
+            self.bound = Some(connection);
+            self.epoch = self.epoch.wrapping_add(1);
+            self.tracker.release_all();
+        }
+    }
+
+    /// 0x0064 通知（usages 已解码）→ 已绑定且未脱敏时推进键态。
+    pub fn observe_notification(
+        &mut self,
+        connection: u16,
+        truncated: bool,
+        usages: &[u16],
+    ) -> Option<Vec<KeyEdge>> {
+        // 脱敏（配置未生效）/未绑定/歧义：不派发，保持 fail-closed。
+        if truncated || self.ambiguous {
+            return None;
+        }
+        if self.bound != Some(connection) {
+            return None;
+        }
+        if self.recovering {
+            // 恢复后的首份可信报告：只建基线（仍按住的键标记为
+            // held_since_recovery，不重放 DOWN，§5.8）。
+            self.recovering = false;
+            return Some(self.tracker.apply(usages));
+        }
+        Some(self.tracker.apply(usages))
+    }
+
+    /// 来源失效（关开关/断连/会话停止/睡眠/统计丢失）：解绑并合成全部抬起。
+    /// 调用方随后应 `mark_recovering()`，恢复后的首份报告只建基线。
     pub fn release(&mut self) -> Vec<KeyEdge> {
         self.bound = None;
         self.observed_candidates.clear();
         self.ambiguous = false;
+        self.recovering = false;
+        self.tracker.release_all()
+    }
+
+    /// 统计丢失等"链路仍在"的失效：保留绑定，只收尾已派发的手势，
+    /// 随后 `mark_recovering()` 进入基线窗口（§5.8）。
+    pub fn release_held_keep_binding(&mut self) -> Vec<KeyEdge> {
         self.tracker.release_all()
     }
 }
@@ -959,6 +1029,62 @@ mod tests {
         report_packet[1] = 0x20;
         let frame = parse_att_frame(&report_packet).unwrap();
         assert!(state.observe(&frame).is_none());
+    }
+
+    #[test]
+    fn recovery_baseline_suppresses_replay_and_phantom_ups() {
+        let mut state = BindingState::default();
+        state.observe_discovery(0x0200);
+        // 真实按下 → DOWN 派发。
+        assert_eq!(
+            state.observe_notification(0x0200, false, &[0x00F1]),
+            Some(vec![KeyEdge {
+                usage: 0x00F1,
+                down: true
+            }])
+        );
+        // 统计丢失（链路仍在）：保留绑定，只收尾已派发的手势。
+        let released = state.release_held_keep_binding();
+        assert_eq!(
+            released,
+            vec![KeyEdge {
+                usage: 0x00F1,
+                down: false
+            }]
+        );
+        assert_eq!(state.bound_handle(), Some(0x0200));
+        state.mark_recovering();
+        assert!(!state.is_dispatch_ready());
+        // 恢复后的首份可信报告仍按住 Back：只建基线，不重放 DOWN（§5.8）。
+        let edges = state
+            .observe_notification(0x0200, false, &[0x00F1])
+            .expect("baseline report");
+        assert!(edges.is_empty(), "基线不得重放 DOWN");
+        assert!(state.is_dispatch_ready());
+        // 随后松开：基线键不产生幻影 UP。
+        let edges = state
+            .observe_notification(0x0200, false, &[])
+            .expect("release report");
+        assert!(edges.is_empty(), "held_since_recovery 不得合成 UP");
+        // 下一次真实按下才恢复派发。
+        let edges = state
+            .observe_notification(0x0200, false, &[0x00F1])
+            .expect("real press");
+        assert_eq!(
+            edges,
+            vec![KeyEdge {
+                usage: 0x00F1,
+                down: true
+            }]
+        );
+    }
+
+    #[test]
+    fn release_all_never_emits_phantom_ups_for_baseline_keys() {
+        let mut tracker = KeyReportTracker::default();
+        tracker.baseline_next_report();
+        assert!(tracker.apply(&[0x00F1]).is_empty());
+        assert!(tracker.release_all().is_empty());
     }
 
     #[test]

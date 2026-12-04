@@ -62,6 +62,9 @@ pub mod key_host;
 pub mod phone_hid;
 #[cfg(windows)]
 pub mod phone_voice;
+/// RC003 三键 ETW 派发管线与 §5.10 owner 交接（Phase 2 Stage 2）。
+#[cfg(windows)]
+pub mod rc003_etw_pipeline;
 /// 回眸原始录音：WAV 写入、终态清理与 manifest。跨平台可单测，写入只在启用时发生。
 pub mod voice_recording;
 // 硬件信号脚本（仿真回放用；见模块注释）：解析模拟器导出的信号脚本。
@@ -800,6 +803,14 @@ impl Default for WindowsPlatform {
                 Arc::clone(&voice_hold_hotkey),
                 Arc::clone(&voice_input_tool),
                 Arc::clone(&enhanced_capture_enabled),
+            );
+            // RC003 三键 ETW 管线（Phase 2，开发/验证门禁 SAYALL_RC003_ETW=1；
+            // 未设置时完全不启动，行为与现状一致）。owner 交接见 §5.10。
+            rc003_etw_pipeline::spawn_from_env(
+                Arc::clone(&enhanced_capture_enabled),
+                Arc::clone(&rc003_bridge),
+                button_mapping.sender(),
+                runtime.state_handle(),
             );
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
