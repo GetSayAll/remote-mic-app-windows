@@ -439,12 +439,17 @@ impl SettingsStore {
                 }
             }
         }
-        serde_json::from_str::<ButtonMappings>(&contents)
+        // 逐条容错：单个按键/动作/档案损坏只保留（或丢弃）它自己，
+        // 不再让整份配置拒载（2026-12-04 用户反馈：一处问题导致整体丢失）。
+        let (mappings, repairs) = serde_json::from_str::<ButtonMappings>(&contents)
             .map_err(|error| format!("解析按键映射失败：{error}"))?
             // 旧文件（结构版本 < 1）按旧版自动连发行为迁移为显式开关，
-            // 再统一校验并盖章为当前版本。
+            // 再宽容修复单格残值，最后统一校验并盖章为当前版本。
             .migrate_legacy_hold_repeat()
             .migrate_preset_focus_profiles()
+            .repaired_for_load();
+        log_button_mapping_repairs(&repairs);
+        mappings
             .normalized()
             .map_err(|error| format!("按键映射无效：{error}"))
     }
@@ -593,15 +598,17 @@ impl SettingsStore {
                 configuration.format_version
             ));
         }
-        // 完整解析并规范化通过后才触碰应用配置，实现失败不改变现状。
-        // 旧导出（无显式开关）走与本地加载相同的迁移。导入是用户显式覆盖，
+        // 完整解析并宽容修复通过后才触碰应用配置，实现失败不改变现状。
+        // 旧导出（无显式开关）走与本地加载相同的迁移；单个坏槽位同样
+        // 只保留它自己，不让整份导入被拒。导入是用户显式覆盖，
         // 允许替换读不出的现有文件，但覆盖前同样留时间戳备份。
-        self.replace_button_mappings(
-            configuration
-                .button_mappings
-                .migrate_legacy_hold_repeat()
-                .migrate_preset_focus_profiles(),
-        )
+        let (mappings, repairs) = configuration
+            .button_mappings
+            .migrate_legacy_hold_repeat()
+            .migrate_preset_focus_profiles()
+            .repaired_for_load();
+        log_button_mapping_repairs(&repairs);
+        self.replace_button_mappings(mappings)
     }
 
     pub fn load_combined_actions(&self) -> Result<MacroLibraryDocument, String> {
@@ -911,6 +918,22 @@ fn log_onboarding_write_failure(reason: &str, retryable: bool) {
     ));
 }
 
+/// 按键映射加载期宽容处理的计数日志（只在确有修复时落一行）。
+fn log_button_mapping_repairs(repairs: &sayall_windows::send_input::MappingLoadRepairs) {
+    if repairs.total() == 0 {
+        return;
+    }
+    sayall_windows::gatt_note(format!(
+        "shortcut_settings feature=button_mapping action=lenient_load phase=completed terminal_result=passed \
+         invalid_actions={} clamped_mouse_amounts={} cleared_hold_repeat={} cleared_directional_hold={} dropped_applications={}",
+        repairs.invalid_actions,
+        repairs.clamped_mouse_amounts,
+        repairs.cleared_hold_repeat,
+        repairs.cleared_directional_hold,
+        repairs.dropped_applications
+    ));
+}
+
 fn parse_settings(contents: &str) -> Result<AppSettings, String> {
     serde_json::from_str(contents)
         .map(AppSettings::normalized)
@@ -936,6 +959,14 @@ fn merge_forward_compatible_extras(target: &mut ButtonMappings, existing: &Butto
     for (key, value) in &existing.extra {
         target
             .extra
+            .entry(key.clone())
+            .or_insert_with(|| value.clone());
+    }
+    // 未知按键（更高版本新增）无法在界面编辑，也不该因为一次经界面的
+    // 保存往返而丢失：磁盘上有、本次调用方没带上的条目补回来。
+    for (key, value) in &existing.unparsed_actions {
+        target
+            .unparsed_actions
             .entry(key.clone())
             .or_insert_with(|| value.clone());
     }
@@ -1017,9 +1048,13 @@ fn inspect_existing_button_mappings(path: &Path) -> Result<ExistingButtonMapping
             })
         }
     };
+    // 与加载路径同一口径：单格残值可修复的文件算「可读」，
+    // 普通保存不得因为一个坏槽位被拒绝（修复结果会随本次保存写回）。
     match mappings
         .migrate_legacy_hold_repeat()
         .migrate_preset_focus_profiles()
+        .repaired_for_load()
+        .0
         .normalized()
     {
         Ok(_) => Ok(ExistingButtonMappings::Readable),
@@ -2341,6 +2376,125 @@ mod tests {
             .get("oldLeftField")
             .is_none());
 
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 单个坏槽位不再让整份文件「读不出」：加载成功、其余配置可用，
+    /// 保存也不会被拒绝（坏槽位原文随保存写回，等更高版本处理）。
+    #[test]
+    fn partially_broken_mapping_file_loads_and_saves() {
+        use sayall_windows::raw_input::RemoteButton;
+        use sayall_windows::send_input::ButtonAction;
+
+        let base = mapping_test_dir("partial-broken");
+        let store = SettingsStore::new(base.join("app-settings.json"));
+        let path = store.button_mappings_path();
+        let broken = r#"{"schemaVersion":7,"enabled":true,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"double":{"type":"disabled"},"long":{"type":"disabled"}},"ok":{"single":{"type":"shortcut"},"double":{"type":"disabled"},"long":{"type":"disabled"},"holdRepeat":"triple"}}}"#;
+        std::fs::write(&path, broken).unwrap();
+
+        let loaded = store
+            .load_button_mappings()
+            .expect("单格损坏不得拒载整份配置");
+        assert_eq!(
+            loaded.actions(RemoteButton::Back).single,
+            ButtonAction::Shortcut {
+                chord: KeyChord {
+                    keys: vec![KeyCode::Delete],
+                },
+            },
+            "其它按键必须照常加载"
+        );
+
+        store
+            .save_button_mappings(loaded)
+            .expect("加载成功的配置必须能保存");
+        let persisted: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            persisted["actions"]["ok"]["single"]["type"].as_str(),
+            Some("shortcut"),
+            "坏槽位原文必须写回"
+        );
+        assert_eq!(
+            persisted["actions"]["ok"]["holdRepeat"].as_str(),
+            Some("triple"),
+            "无法识别的开关值也必须保留"
+        );
+        assert_eq!(
+            persisted["actions"]["back"]["single"]["type"].as_str(),
+            Some("shortcut")
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 磁盘上保留的非法开关原文（如 holdRepeat:"triple"）不得覆盖用户
+    /// 随后设置的有效值：保存前合并 extras 时当前选择优先（评审回归）。
+    #[test]
+    fn save_prefers_new_valid_switch_over_preserved_invalid_raw() {
+        use sayall_windows::raw_input::RemoteButton;
+        use sayall_windows::send_input::ButtonTrigger;
+
+        let base = mapping_test_dir("switch-raw-merge");
+        let store = SettingsStore::new(base.join("app-settings.json"));
+        let path = store.button_mappings_path();
+        let disk = r#"{"schemaVersion":7,"enabled":true,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"double":{"type":"disabled"},"long":{"type":"disabled"},"holdRepeat":"triple"}}}"#;
+        std::fs::write(&path, disk).unwrap();
+
+        let mut mappings = store.load_button_mappings().unwrap();
+        // 用户随后在界面把「按住连续触发」设为单击。
+        mappings
+            .actions
+            .get_mut(&RemoteButton::Back)
+            .unwrap()
+            .hold_repeat = Some(ButtonTrigger::Single);
+        store.save_button_mappings(mappings).unwrap();
+
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["actions"]["back"]["holdRepeat"].as_str(),
+            Some("single"),
+            "有效值必须覆盖磁盘上的非法原文"
+        );
+        assert_eq!(
+            store
+                .load_button_mappings()
+                .unwrap()
+                .actions(RemoteButton::Back)
+                .hold_repeat,
+            Some(ButtonTrigger::Single),
+            "回读仍必须是用户设置的值"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 未知按键（更高版本新增）经界面往返保存不丢：即使调用方没带
+    /// unparsed_actions，保存前也会从磁盘合并回来。
+    #[test]
+    fn save_merges_unknown_buttons_from_disk() {
+        let base = mapping_test_dir("merge-unknown-button");
+        let store = SettingsStore::new(base.join("app-settings.json"));
+        let path = store.button_mappings_path();
+        let original = r#"{"schemaVersion":9,"enabled":true,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"double":{"type":"disabled"},"long":{"type":"disabled"}},"air_mouse":{"single":{"type":"future_action"},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#;
+        std::fs::write(&path, original).unwrap();
+
+        let mut loaded = store.load_button_mappings().unwrap();
+        assert_eq!(loaded.unparsed_actions.len(), 1);
+        // 模拟界面没有把未知条目带回来。
+        loaded.unparsed_actions.clear();
+        store.save_button_mappings(loaded).unwrap();
+
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["actions"]["air_mouse"]["single"]["type"].as_str(),
+            Some("future_action"),
+            "未知按键必须从磁盘合并回来"
+        );
+        assert_eq!(
+            saved["actions"]["back"]["single"]["type"].as_str(),
+            Some("shortcut")
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 

@@ -239,7 +239,7 @@ jobs:
         timeout-minutes: 10
         run: ./scripts/test-windows-install-lifecycle-matrix.ps1
 
-      - name: Test silent current-user install and uninstall
+      - name: Test silent per-machine install and uninstall
         shell: pwsh
         timeout-minutes: 10
         run: ./scripts/test-windows-silent-install.ps1

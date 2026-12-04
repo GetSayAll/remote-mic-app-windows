@@ -102,6 +102,14 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
 对应 AI 工具里；换词会让 Mac 与 Windows 两份说明对不上。该卡片之外仍不得出现「令牌」，
 端口、进程、助手 / Helper、注入、提权等机制词在任何位置都不出现。
 
+**Mac 专有的权限与面板名不得进入 Windows 文案**（2026-12-04，issue #483）：「辅助功能权限」
+「输入监控」这类句子在 Windows 上找不到对应开关，用户照着找只会白费时间。对齐 Mac 文案时，
+凡是含 Mac 专有权限 / 设置名的句子都要改成 Windows 上真正可核对的表述；判据是「用户能在
+这台电脑上照着做完这一步」。Mac 的「系统设置」（System Settings）不等于 Windows 的「设置」，
+指代系统面板时写 Windows 的名字；存量里「请检查系统设置后重试」这类模糊句不阻塞本次修订，
+下次触及时改为「设置」或直接删掉。Windows UIA 走本应用现有权限，本来就没有
+单独权限提示（设计决定见 `docs/plan/2026-11-09-app-adaptation.md` 的「与 Mac 的刻意差异」表）。
+
 **用户必须知情的内容照写，但说结果、不说机制**：
 
 - 每次开启「全按键支持」都会弹一次授权窗口（2026-10-03 起）—— 写「系统授权」或
@@ -937,3 +945,9 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   `src/components/HelpQrDialog.vue`、`src/pages/OnboardingPage.vue`、
   `src/pages/SettingsPage.vue`、`src/lib/i18n/en/onboarding.ts`、
   `Testing/WindowsOnboardingWizard.md`、`Testing/WindowsRC003Preview.md`。
+- 2026-12-04（issue #483：删掉 Windows 上不存在的「辅助功能权限」措辞）：聚焦与翻页页的
+  翻页失败句改为「翻页没有成功，请确认目标 App 在前台后重试。」，输入框学习失败句改为
+  「没有识别到可用输入框，请确认点击位置后重试。」，英文同步；「只记录辅助功能特征」
+  这类**描述存了什么**的句子保留（UIA 特征在 Windows 同样成立），只删**要求用户去授权**
+  的句子。回归见 `src/pages/AppsPage.test.ts`，记录见
+  [Bugs/2026-12-04-issue-483-focus-copy-and-voice-uipi-diagnostics.md](../Bugs/2026-12-04-issue-483-focus-copy-and-voice-uipi-diagnostics.md)。
