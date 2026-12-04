@@ -709,6 +709,61 @@ describe("APP adaptation page", () => {
     expect(testScrollRegion).toHaveBeenCalledWith(target, "page_up");
     expect(wrapper.find(".scroll-message").text()).toContain("内容已移动，这个区域可以翻页。");
     expect(wrapper.find(".scroll-message").classes()).toContain("success");
+    wrapper.unmount();
+  });
+
+  // issue #483：Windows 没有「辅助功能权限」这个开关，Mac 原样搬来的失败文案会把用户
+  // 引去一个不存在的设置。失败文案只允许说 Windows 上真正可核对的东西。
+  it("keeps paging failure copy free of a permission Windows does not have", async () => {
+    const target = "C:\\Apps\\Cursor.exe";
+    configureMappings({
+      applications: [{ name: "Cursor", path: target }],
+      scrollRegions: {
+        [target]: {
+          controlType: "Document",
+          automationId: "RootWebArea",
+          normalizedRect: { x: 0, y: 0.1, width: 1, height: 0.8 },
+        },
+      },
+    });
+    vi.mocked(testScrollRegion).mockRejectedValueOnce(
+      new Error("scroll_region result=failed reason=not_accessible"),
+    );
+    const wrapper = await mountPage();
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "测试向下翻页")!
+      .trigger("click");
+    await flushPromises();
+
+    const message = wrapper.find(".scroll-message").text();
+    expect(message).not.toContain("辅助功能");
+    expect(message).toContain("请确认目标 App 在前台后重试");
+    wrapper.unmount();
+  });
+
+  it("keeps input-field learning failure copy free of a permission Windows does not have", async () => {
+    vi.mocked(learnFocusTarget).mockRejectedValueOnce(new Error("no_candidate"));
+    configureMappings({
+      applications: [{ name: "Cursor", path: "C:\\Apps\\Cursor.exe" }],
+    });
+    const wrapper = await mountPage();
+    await wrapper
+      .findAll(".focus-option")
+      .find((button) => button.text().includes("打开后自动聚焦"))!
+      .trigger("click");
+    await flushPromises();
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "开始学习输入框")!
+      .trigger("click");
+    await flushPromises();
+
+    const message = wrapper.find(".state-message").text();
+    expect(message).not.toContain("辅助功能");
+    expect(message).toContain("没有识别到可用输入框");
+    wrapper.unmount();
   });
 
   it("learns and clears a scroll region without touching focus profiles", async () => {

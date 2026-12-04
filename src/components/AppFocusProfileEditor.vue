@@ -159,7 +159,7 @@ async function startFocusLearning(): Promise<void> {
     const raw = error instanceof Error ? error.message : String(error);
     console.warn("learn focus target failed", raw);
     learnState.value = "error";
-    learnMessage.value = t("没有识别到可用输入框，请确认点击位置和辅助功能权限后重试。");
+    learnMessage.value = t("没有识别到可用输入框，请确认点击位置后重试。");
   }
 }
 
