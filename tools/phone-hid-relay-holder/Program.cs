@@ -24,7 +24,7 @@ using Microsoft.Win32.SafeHandles;
 // for the replacement executor.
 internal static class Program
 {
-    const string Usage = "Usage: phone-hid-relay-holder <trusted SayAll executable SHA256> [--token-file <path>]";
+    const string Usage = "Usage: phone-hid-relay-holder <trusted SayAll executable SHA256> [--token-file <path>] [--allow-unprotected-app-dir]";
 
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
@@ -69,11 +69,17 @@ internal static class Program
     static async Task<int> Main(string[] args)
     {
         string? tokenFile = null;
+        // Internal test override: LOCALAPPDATA test packages live in a user-writable
+        // directory; production requires the approved app to sit in an admin-protected
+        // directory so the hash pin cannot be paired with a planted payload.
+        var allowUnprotectedAppDir = false;
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--token-file" && i + 1 < args.Length)
                 tokenFile = args[++i];
+            else if (args[i] == "--allow-unprotected-app-dir")
+                allowUnprotectedAppDir = true;
             else
                 positional.Add(args[i]);
         }
@@ -192,7 +198,7 @@ internal static class Program
                 {
                     return;
                 }
-                var approved = ValidatePeer(pipe, expectedAppHash);
+                var approved = ValidatePeer(pipe, expectedAppHash, allowUnprotectedAppDir);
                 if (!approved)
                 {
                     Console.WriteLine("session=peer-rejected");
@@ -318,7 +324,47 @@ internal static class Program
         }
     }
 
-    static bool ValidatePeer(NamedPipeServerStream pipe, string expectedAppHash)
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> dirProtection =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    // Admin-protected means a standard user cannot create files there (replace the pinned
+    // executable or plant a DLL the app would load). Probed once per directory.
+    static bool DirectoryIsProtected(string directory) => dirProtection.GetOrAdd(directory, dir =>
+    {
+        // ACL scan, not a write probe: the holder itself may run elevated (CI), in which
+        // case every directory would look writable and a probe would reject the good case.
+        // We ask instead whether the DACL grants write-family access to any non-admin
+        // principal. CREATOR OWNER / OWNER RIGHTS inherit-only entries are exempt: they only
+        // apply to files the principal itself creates, which requires a directory-level
+        // create grant that is flagged on its own.
+        try
+        {
+            var acl = new DirectoryInfo(dir).GetAccessControl(AccessControlSections.Access);
+            const int writeMask = 0x2 | 0x4 | 0x10 | 0x100 | 0x40 | 0x10000 | 0x40000 | 0x80000;
+            string[] exempt =
+            {
+                "S-1-5-18",          // SYSTEM
+                "S-1-5-32-544",      // Administrators
+                "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", // TrustedInstaller
+                "S-1-3-0",           // CREATOR OWNER
+                "S-1-3-4",           // OWNER RIGHTS
+            };
+            foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                if (rule.AccessControlType != AccessControlType.Allow) continue;
+                var sid = rule.IdentityReference.Value;
+                if (Array.IndexOf(exempt, sid) >= 0) continue;
+                if (((int)rule.FileSystemRights & writeMask) != 0) return false;
+            }
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    });
+
+    static bool ValidatePeer(NamedPipeServerStream pipe, string expectedAppHash, bool allowUnprotectedAppDir)
     {
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid))
             return false;
@@ -332,8 +378,18 @@ internal static class Program
             if (string.IsNullOrEmpty(path) || new Uri(path).IsUnc)
                 return false;
             using var executable = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return Convert.ToHexString(SHA256.HashData(executable))
-                .Equals(expectedAppHash, StringComparison.OrdinalIgnoreCase);
+            if (!Convert.ToHexString(SHA256.HashData(executable))
+                    .Equals(expectedAppHash, StringComparison.OrdinalIgnoreCase))
+                return false;
+            var directory = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(directory))
+                return false;
+            if (!allowUnprotectedAppDir && !DirectoryIsProtected(directory))
+            {
+                Console.WriteLine("session=peer-rejected reason=app-dir-unprotected dir=" + directory);
+                return false;
+            }
+            return true;
         }
         catch (Exception)
         {

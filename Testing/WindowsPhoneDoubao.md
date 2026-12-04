@@ -127,3 +127,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
   不提供该参数时保留旧 allow 文件（执行者会拒绝未固定身份的服务器）。
 - 协议与矩阵：`tools/phone-hid-broker-tests` 覆盖固定路径+哈希通过、哈希不匹配拒绝、
   路径不匹配拒绝、allow 缺失拒绝；安装器矩阵新增 `allow-pinned` 用例（18 例）。
+
+## 应用目录保护（2026-12-04）
+
+产品形态要求被固定的应用/中继服务器位于**管理员保护目录**——仅哈希固定不足以防「把可执行文件换掉后又被批准」或「在同目录投放 DLL 劫持」。两部分：
+
+- **安装器**：`tauri.conf.json` 的 `nsis.installMode` 由 `currentUser` 切换为 `perMachine`（安装到 Program Files、需管理员）；自定义模板 `src-tauri/windows/installer.nsi` 早已支持该模式（`INSTALLMODE` 分支齐全）。旧 perUser 安装升级后建议手动卸载遗留条目一次（过渡期）。
+- **持有者**：`ValidatePeer` 在哈希通过后追加**目录 ACL 扫描**（非写探针——持有者可能以管理员运行，探针会把受保护目录误判为可写）：DACL 对任何非管理员主体（除 SYSTEM/Administrators/TrustedInstaller 及 CREATOR OWNER/OWNER RIGHTS 的继承 ACE）授予写族权限即拒绝，记 `session=peer-rejected reason=app-dir-unprotected`，按目录缓存。内部测试包位于用户可写目录时需显式 `--allow-unprotected-app-dir`。
+- 回归：`integration-test.ps1` 新增负例——TEMP 中的 powershell 副本作为“应用”被拒绝；主场景用 System32 的 powershell 走默认强制路径。
+
