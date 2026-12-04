@@ -79,11 +79,10 @@ internal static class Program
         }
         if (!subscribed)
         {
-            Console.Error.WriteLine($"no characteristic with handle 0x{handle:X4}");
-            return 5;
+            Console.WriteLine($"no characteristic with handle 0x{handle:X4}; staying connected for binding test");
         }
-        Console.WriteLine($"subscribed; press Back / Volume+ / Volume- within {seconds}s...");
+        Console.WriteLine($"subscribed={subscribed}; staying connected {seconds}s (press keys during capture)...");
         await Task.Delay(TimeSpan.FromSeconds(seconds));
-        return 0;
+        return subscribed ? 0 : 0;
     }
 }
