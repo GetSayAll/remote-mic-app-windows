@@ -112,7 +112,9 @@ function Assert-DirectoryProtected([string]$Path) {
     $exempt = @(
         "S-1-5-18",                                          # SYSTEM
         "S-1-5-32-544",                                      # BUILTIN\Administrators
-        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" # TrustedInstaller
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", # TrustedInstaller
+        "S-1-3-0",                                           # CREATOR OWNER (inherit-only; harmless without a create grant)
+        "S-1-3-4"                                            # OWNER RIGHTS
     )
     $acl = Get-Acl -LiteralPath $Path
     foreach ($rule in $acl.Access) {

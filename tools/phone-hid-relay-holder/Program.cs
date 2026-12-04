@@ -331,20 +331,36 @@ internal static class Program
     // executable or plant a DLL the app would load). Probed once per directory.
     static bool DirectoryIsProtected(string directory) => dirProtection.GetOrAdd(directory, dir =>
     {
-        var probe = Path.Combine(dir, ".sayall-protected-probe-" + Guid.NewGuid().ToString("N"));
+        // ACL scan, not a write probe: the holder itself may run elevated (CI), in which
+        // case every directory would look writable and a probe would reject the good case.
+        // We ask instead whether the DACL grants write-family access to any non-admin
+        // principal. CREATOR OWNER / OWNER RIGHTS inherit-only entries are exempt: they only
+        // apply to files the principal itself creates, which requires a directory-level
+        // create grant that is flagged on its own.
         try
         {
-            using (File.Create(probe)) { }
-            File.Delete(probe);
+            var acl = new DirectoryInfo(dir).GetAccessControl(AccessControlSections.Access);
+            const int writeMask = 0x2 | 0x4 | 0x10 | 0x100 | 0x40 | 0x10000 | 0x40000 | 0x80000;
+            string[] exempt =
+            {
+                "S-1-5-18",          // SYSTEM
+                "S-1-5-32-544",      // Administrators
+                "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", // TrustedInstaller
+                "S-1-3-0",           // CREATOR OWNER
+                "S-1-3-4",           // OWNER RIGHTS
+            };
+            foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                if (rule.AccessControlType != AccessControlType.Allow) continue;
+                var sid = rule.IdentityReference.Value;
+                if (Array.IndexOf(exempt, sid) >= 0) continue;
+                if (((int)rule.FileSystemRights & writeMask) != 0) return false;
+            }
+            return true;
+        }
+        catch (Exception)
+        {
             return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return true;
-        }
-        catch (IOException)
-        {
-            return true;
         }
     });
 
