@@ -75,11 +75,49 @@ function Read-Bytes([IO.Pipes.NamedPipeClientStream]$stream, [int]$count, [strin
 }
 
 $holder = $null
+$holderNegative = $null
 $link1 = $null
 $link2 = $null
 $app1 = $null
 $app2 = $null
 try {
+    # 0) Directory protection: an app executable living in a user-writable directory must
+    # be rejected without the internal-test override. The peering "app" here is a COPY of
+    # powershell.exe placed in TEMP (this script's own powershell lives in System32 and is
+    # therefore protected, which the main scenario below exercises by default).
+    $fakeAppDir = Join-Path $root "fake-app"
+    New-Item -ItemType Directory -Path $fakeAppDir | Out-Null
+    $fakeApp = Join-Path $fakeAppDir "powershell.exe"
+    Copy-Item -LiteralPath (Join-Path $PSHOME "powershell.exe") -Destination $fakeApp -Force
+    $fakeAppHash = (Get-FileHash -LiteralPath $fakeApp -Algorithm SHA256).Hash.ToLowerInvariant()
+    $negativeLog = Join-Path $root "holder-negative.log"
+    $negativeToken = Join-Path $root "relay-negative.token"
+    Copy-Item -LiteralPath $tokenPath -Destination $negativeToken
+    $holderNegative = Start-Process -FilePath $DotnetExe -ArgumentList @($holderDll, $fakeAppHash, "--token-file", $negativeToken) `
+        -RedirectStandardOutput $negativeLog -RedirectStandardError (Join-Path $root "holder-negative.err.log") -PassThru -WindowStyle Hidden
+    $negDeadline = [DateTime]::UtcNow.AddSeconds(20)
+    while ([DateTime]::UtcNow -lt $negDeadline) {
+        if ((Test-Path -LiteralPath $negativeLog) -and
+            ((Get-Content -LiteralPath $negativeLog -Raw -ErrorAction SilentlyContinue) -match "holder=ready pid=(\d+)")) { break }
+        Start-Sleep -Milliseconds 150
+    }
+    $negPid = [int](Select-String -LiteralPath $negativeLog -Pattern "holder=ready pid=(\d+)").Matches[0].Groups[1].Value
+    $negConnect = "[IO.Pipes.NamedPipeClientStream]::new('.', 'SayAll.PhoneDoubao.v1." + $negPid + "', [IO.Pipes.PipeDirection]::InOut).Connect(3000)"
+    $negChild = Start-Process -FilePath $fakeApp -ArgumentList @('-NoProfile', '-Command', $negConnect) -PassThru -WindowStyle Hidden
+    $negLimit = [DateTime]::UtcNow.AddSeconds(8)
+    $rejected = $false
+    while ([DateTime]::UtcNow -lt $negLimit) {
+        if ((Get-Content -LiteralPath $negativeLog -Raw -ErrorAction SilentlyContinue) -match "session=peer-rejected reason=app-dir-unprotected") {
+            $rejected = $true; break
+        }
+        Start-Sleep -Milliseconds 150
+    }
+    if (-not $negChild.HasExited) { try { Stop-Process -Id $negChild.Id -Force } catch { } }
+    if (-not $rejected) { throw "holder did not reject an app in a user-writable directory" }
+    try { Stop-Process -Id $holderNegative.Id -Force } catch { }
+    $holderNegative = $null
+    Write-Output "holder rejected unprotected app directory as expected"
+
     $holder = Start-Process -FilePath $DotnetExe -ArgumentList @($holderDll, $appHash, "--token-file", $tokenPath) `
         -RedirectStandardOutput $holderLog -RedirectStandardError $holderErr -PassThru -WindowStyle Hidden
     Wait-HolderLog "holder=ready pid=(\d+)" 20 | Out-Null
@@ -142,6 +180,7 @@ try {
 finally {
     foreach ($s in @($app1, $app2, $link1, $link2)) { if ($s) { try { $s.Dispose() } catch { } } }
     if ($holder -and -not $holder.HasExited) { try { Stop-Process -Id $holder.Id -Force } catch { } }
+    if ($holderNegative -and -not $holderNegative.HasExited) { try { Stop-Process -Id $holderNegative.Id -Force } catch { } }
     Start-Sleep -Milliseconds 300
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }

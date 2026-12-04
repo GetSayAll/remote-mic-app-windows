@@ -24,7 +24,7 @@ using Microsoft.Win32.SafeHandles;
 // for the replacement executor.
 internal static class Program
 {
-    const string Usage = "Usage: phone-hid-relay-holder <trusted SayAll executable SHA256> [--token-file <path>]";
+    const string Usage = "Usage: phone-hid-relay-holder <trusted SayAll executable SHA256> [--token-file <path>] [--allow-unprotected-app-dir]";
 
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
@@ -69,11 +69,17 @@ internal static class Program
     static async Task<int> Main(string[] args)
     {
         string? tokenFile = null;
+        // Internal test override: LOCALAPPDATA test packages live in a user-writable
+        // directory; production requires the approved app to sit in an admin-protected
+        // directory so the hash pin cannot be paired with a planted payload.
+        var allowUnprotectedAppDir = false;
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--token-file" && i + 1 < args.Length)
                 tokenFile = args[++i];
+            else if (args[i] == "--allow-unprotected-app-dir")
+                allowUnprotectedAppDir = true;
             else
                 positional.Add(args[i]);
         }
@@ -192,7 +198,7 @@ internal static class Program
                 {
                     return;
                 }
-                var approved = ValidatePeer(pipe, expectedAppHash);
+                var approved = ValidatePeer(pipe, expectedAppHash, allowUnprotectedAppDir);
                 if (!approved)
                 {
                     Console.WriteLine("session=peer-rejected");
@@ -318,7 +324,31 @@ internal static class Program
         }
     }
 
-    static bool ValidatePeer(NamedPipeServerStream pipe, string expectedAppHash)
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> dirProtection =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    // Admin-protected means a standard user cannot create files there (replace the pinned
+    // executable or plant a DLL the app would load). Probed once per directory.
+    static bool DirectoryIsProtected(string directory) => dirProtection.GetOrAdd(directory, dir =>
+    {
+        var probe = Path.Combine(dir, ".sayall-protected-probe-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using (File.Create(probe)) { }
+            File.Delete(probe);
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+    });
+
+    static bool ValidatePeer(NamedPipeServerStream pipe, string expectedAppHash, bool allowUnprotectedAppDir)
     {
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid))
             return false;
@@ -332,8 +362,18 @@ internal static class Program
             if (string.IsNullOrEmpty(path) || new Uri(path).IsUnc)
                 return false;
             using var executable = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return Convert.ToHexString(SHA256.HashData(executable))
-                .Equals(expectedAppHash, StringComparison.OrdinalIgnoreCase);
+            if (!Convert.ToHexString(SHA256.HashData(executable))
+                    .Equals(expectedAppHash, StringComparison.OrdinalIgnoreCase))
+                return false;
+            var directory = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(directory))
+                return false;
+            if (!allowUnprotectedAppDir && !DirectoryIsProtected(directory))
+            {
+                Console.WriteLine("session=peer-rejected reason=app-dir-unprotected dir=" + directory);
+                return false;
+            }
+            return true;
         }
         catch (Exception)
         {
