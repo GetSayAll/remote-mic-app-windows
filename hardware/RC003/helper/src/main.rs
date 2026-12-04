@@ -1330,6 +1330,19 @@ mod imp {
         route == StaleRefreshRoute::ExclusiveHost && already_attempted
     }
 
+    /// 旧代 agent 心跳里的 `remote_source_nm` → 白名单是否已学习（纯决策，单测覆盖）。
+    ///
+    /// 旧 agent 的白名单只存在它自己的内存里；helper/应用重启后不需要用户重新按
+    /// 语音键——从心跳恢复即可（2026-12-04 现场 2 的日志证明该字段可见）。
+    /// `None` = 字段缺失（更老的 agent/新代），保持现状。
+    fn legacy_whitelist_from_heartbeat(value: Option<&str>) -> Option<bool> {
+        match value {
+            Some(name) if !name.is_empty() && name != "-" => Some(true),
+            Some(_) => Some(false),
+            None => None,
+        }
+    }
+
     /// 无键盘共享宿主/白名单已学习的旧代 agent 是否应把换代交给宿主自然重启
     /// （纯决策，单测覆盖）。
     ///
@@ -6753,6 +6766,29 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             "hb" => {
                 if !session.authenticated {
                     return false;
+                }
+                // 旧代 agent 的白名单状态只存在它的内存里：helper/应用重启后
+                // 从心跳恢复，用户不必重新按语音键（新代没有该字段，保持现状）。
+                if let Some(learned) = legacy_whitelist_from_heartbeat(
+                    extract_str(line, "remote_source_nm").as_deref(),
+                ) {
+                    if LEGACY_AGENT_WHITELIST_LEARNED.swap(learned, Ordering::Relaxed) != learned {
+                        logger.kv(
+                            "[SHARED-HOST]",
+                            &[
+                                (
+                                    "decision",
+                                    if learned {
+                                        "legacy_agent_whitelist_restored"
+                                    } else {
+                                        "legacy_agent_whitelist_cleared"
+                                    }
+                                    .into(),
+                                ),
+                                ("reason", "heartbeat".into()),
+                            ],
+                        );
+                    }
                 }
                 let lease_ok = extract_bool(line, "lease_ok");
                 let handshake = extract_bool(line, "handshake");
@@ -12610,11 +12646,25 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     #[cfg(test)]
     mod agent_refresh_tests {
         use super::{
-            format_refresh_stamp, min_interval_remaining, parse_refresh_stamp, refresh_attempt_key,
-            refresh_blocked_by_attempt, refresh_defer_to_natural_restart,
-            should_auto_refresh_agent, should_refresh_stale_agent_host, stale_refresh_route,
-            AgentRefreshStamp, StaleRefreshRoute, AGENT_REFRESH_MIN_INTERVAL_SECS,
+            format_refresh_stamp, legacy_whitelist_from_heartbeat, min_interval_remaining,
+            parse_refresh_stamp, refresh_attempt_key, refresh_blocked_by_attempt,
+            refresh_defer_to_natural_restart, should_auto_refresh_agent,
+            should_refresh_stale_agent_host, stale_refresh_route, AgentRefreshStamp,
+            StaleRefreshRoute, AGENT_REFRESH_MIN_INTERVAL_SECS,
         };
+
+        #[test]
+        fn heartbeat_restores_legacy_whitelist_state() {
+            // 旧 agent 的白名单在它自己的内存里：helper/应用重启后从心跳恢复，
+            // 不需要用户重新按语音键；字段缺失时保持现状。
+            assert_eq!(
+                legacy_whitelist_from_heartbeat(Some("808fb508")),
+                Some(true)
+            );
+            assert_eq!(legacy_whitelist_from_heartbeat(Some("-")), Some(false));
+            assert_eq!(legacy_whitelist_from_heartbeat(Some("")), Some(false));
+            assert_eq!(legacy_whitelist_from_heartbeat(None), None);
+        }
 
         #[test]
         fn min_interval_remaining_schedules_a_retry_after_30s() {
