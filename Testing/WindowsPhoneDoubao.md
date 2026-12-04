@@ -215,5 +215,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
 - CI：verify job 只做占位（tauri-build 资源校验）；installer job 与 windows-release
   在 staging 后执行完整 `stage-phone-service.cjs`（setup-dotnet 10.0.x）。
 - 契约测试：`installer_owns_phone_voice_service_lifecycle`（13 项 installer_ 测试全过）。
-- 真机验收（1.9.30 注入包）：安装后 allow 自动钉到新 exe 哈希、服务自动就绪、
-  未手工执行 install-service.ps1；iPhone 按压出字。
+- 真机验收（2026-12-04，1.9.30→1.9.36 迭代）：
+  - 静默安装 POSTINSTALL 自动部署服务；`install.log` 记录退出码与完整输出
+    （`%ProgramData%\SayAllPhoneVoiceTest\install.log`）；
+  - **allow 自动重钉**：安装版 exe 哈希与 allow.sha256 逐次一致（1.9.34/1.9.35/1.9.36
+    均 MATCH=True），全程零手工重钉；
+  - 驱动 ensure 幂等 `action=skip`；旧版清理宏接管过渡（HKCU 1.9.25 条目与
+    %LOCALAPPDATA% 旧目录在 1.9.36 安装后自动消失）；
+  - 应用启动后 `relay-client=ready` 自动挂接；iPhone 按压豆包出字（操作人确认）。
+- 迭代中修复的三处真机问题：① hook 子进程 `ProgramW6432/ProgramFiles` 缺失或
+  WOW64 重定向 → 服务目录三级回退 + `[env]` 自记录；② 升级/维护卸载共用
+  PREUNINSTALL → 卸载宏用 `$EXEDIR != $INSTDIR` 门禁 + SCM 删除竞态轮询；
+  ③ PS5.1 按 ANSI 读无 BOM 脚本时多字节注释吞行 → 该脚本注释一律 ASCII。
+- deferred：卸载宏真机复验（需隔离机，本机执行会移除在用服务）、`-RemoveDriver`
+  （全机驱动移除需单独授权设计）。
