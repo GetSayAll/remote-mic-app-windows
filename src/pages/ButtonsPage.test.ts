@@ -3260,27 +3260,27 @@ describe("buttons mapping page", () => {
     }
   });
 
-  it("启动对账把开关关掉时说明原因（2026-10-15，issue #264 附加观察甲）", async () => {
-    // 升级后最常见：旧任务的形态让对账把开关回落，用户看到的是"开关自己关了"。
+  it("升级后开关保持开启、说明需要重新授权（2026-12-05 Phase 3 解耦后）", async () => {
+    // 授权对账不再回落开关：开关仍是开启态，提示改挂在开启态。
     vi.mocked(getRc003TaskStatus).mockResolvedValue({
       installed: true,
-      authorizationRequired: false,
-      enabled: false,
+      authorizationRequired: true,
+      enabled: true,
       helperPath: null,
       lastError: null,
     });
     vi.mocked(getRc003BridgeSnapshot).mockResolvedValue(
-      bridgeSnapshot("listening", "off", "task_power_policy_mismatch"),
+      bridgeSnapshot("listening", "off", "reauth_marker_present"),
     );
     const page = await mountPage("rc003");
     await vi.waitFor(
       () => {
-        expect(page.find(".page-subtitle").text()).toContain("重新打开一次");
+        expect(page.find(".page-subtitle").text()).toContain("关掉再打开一次");
       },
       { timeout: 3000 },
     );
     expect(page.find(".page-subtitle").text()).toBe(
-      "全按键支持因为系统授权需要重新确认，已经被关掉了；重新打开一次就能继续使用。",
+      "全按键支持需要重新确认系统授权才能生效；请把开关关掉再打开一次。",
     );
     expect(page.find(".page-subtitle").classes()).toContain("is-failure");
     // 不摊机制：任务、UAC、架构这些词一个都不许出现。
@@ -3289,11 +3289,11 @@ describe("buttons mapping page", () => {
     }
   });
 
-  it("开关已经开着时，陈旧的原因不再显示（重新开启即消解）", async () => {
+  it("开关关着时，陈旧的原因不再显示（意图关闭无需解释）", async () => {
     vi.mocked(getRc003TaskStatus).mockResolvedValue({
       installed: true,
       authorizationRequired: false,
-      enabled: true,
+      enabled: false,
       helperPath: null,
       lastError: null,
     });
