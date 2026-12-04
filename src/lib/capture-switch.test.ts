@@ -186,32 +186,33 @@ describe("normalizeCaptureUnavailable（2026-10-27：没生效原因载荷规范
   });
 });
 
-describe("「被应用自己关掉了」提示（2026-10-15，issue #264 附加观察甲）", () => {
+describe("「需要重新确认授权」提示（2026-10-15 立，2026-12-05 Phase 3 改为开启态）", () => {
   const NAME = "全按键支持";
 
-  it("只在开关处于关闭态、且后端确实报了回落原因时出现", () => {
+  it("只在开关处于开启态、且后端确实报了授权原因时出现", () => {
+    // 2026-12-05：对账不再回落开关（意图保留），提示改挂在开启态。
     expect(
-      shouldShowCaptureRevoked({ switchState: "off", revoked: "task_power_policy_mismatch" }),
+      shouldShowCaptureRevoked({ switchState: "on", revoked: "task_power_policy_mismatch" }),
     ).toBe(true);
-    expect(shouldShowCaptureRevoked({ switchState: "off", revoked: "task_missing" })).toBe(true);
-    expect(shouldShowCaptureRevoked({ switchState: "off", revoked: "task_unusable" })).toBe(true);
-    // 开关已经开着：原因已被重新开启消解，不再讲历史。
-    expect(shouldShowCaptureRevoked({ switchState: "on", revoked: "task_missing" })).toBe(false);
+    expect(shouldShowCaptureRevoked({ switchState: "on", revoked: "task_missing" })).toBe(true);
+    expect(shouldShowCaptureRevoked({ switchState: "on", revoked: "task_unusable" })).toBe(true);
+    // 开关关着：没有"开着却不生效"的歧义，不需要解释。
+    expect(shouldShowCaptureRevoked({ switchState: "off", revoked: "task_missing" })).toBe(false);
     // 正在操作 / 本机不可用：都不是"重新打开一次"能解决的。
     expect(shouldShowCaptureRevoked({ switchState: "busy", revoked: "task_missing" })).toBe(false);
     expect(
       shouldShowCaptureRevoked({ switchState: "unavailable", revoked: "unsupported" }),
     ).toBe(false);
     // 没有原因、读不到原因：一个字都不显示。
-    expect(shouldShowCaptureRevoked({ switchState: "off", revoked: "none" })).toBe(false);
-    expect(shouldShowCaptureRevoked({ switchState: "off", revoked: "unknown" })).toBe(false);
+    expect(shouldShowCaptureRevoked({ switchState: "on", revoked: "none" })).toBe(false);
+    expect(shouldShowCaptureRevoked({ switchState: "on", revoked: "unknown" })).toBe(false);
   });
 
   it("文案说清「为什么」和「怎么办」，且不出现机制词", () => {
     const text = captureRevokedText(NAME);
     expect(text).toContain(NAME);
     expect(text).toContain("系统授权");
-    expect(text).toContain("重新打开一次");
+    expect(text).toContain("关掉再打开一次");
     for (const bad of [
       "UAC",
       "提权",

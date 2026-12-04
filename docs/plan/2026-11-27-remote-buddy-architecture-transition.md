@@ -595,6 +595,10 @@ broker_active
   - 用户意图：`full_key_capture_requested`、`voice_compat_requested`
   - 授权：`etw_config_authorized`、`hid_broker_authorized`
   - 就绪：`etw_ready`、`broker_ready`
+  - 第一步已落地（2026-12-05）：旧「全按键」开关保留为**意图**——启动授权对账
+    不再回落为关闭（`CaptureRevoke` 只发布原因）；常驻对账在授权未就绪时待机
+    （`auto_trigger phase=standby reason=authorization_required`），不空转拉起助手；
+    界面在开启态提示"需要重新确认系统授权"。
 - 移除“支持更多输入工具 = 豆包必须开启”的文案
 - 向导：
   - 全按键步骤说明 ETW/UAC/重启

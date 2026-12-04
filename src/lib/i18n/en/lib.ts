@@ -224,8 +224,8 @@ export default {
   "开启没有成功，{name}保持关闭。": "{name} could not be turned on and stays off.",
   "{name}还没有生效，正在自动重试；如果一直不恢复，请把开关关掉再打开。":
     "{name} is not active yet and is retrying automatically. If it does not recover, turn the switch off and on again.",
-  "{name}因为系统授权需要重新确认，已经被关掉了；重新打开一次就能继续使用。":
-    "{name} was turned off because system authorization must be confirmed again. Turn it on again to keep using it.",
+  "{name}需要重新确认系统授权才能生效；请把开关关掉再打开一次。":
+    "{name} needs Windows authorization to be confirmed again before it can take effect. Turn the switch off and on again.",
 
   // 应用更新（Rust updater 返回的用户可见文案）
   "网络连接失败，请稍后重试": "Network connection failed. Try again later.",
