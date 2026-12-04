@@ -147,6 +147,10 @@ const phoneRemote = {
   "查看": "View",
   "查看说明": "View Details",
   "重新连接": "Reconnect",
+  "手机麦克风已就绪，按住手机上的麦克风键即可说话":
+    "Phone microphone is ready. Hold the microphone button on your phone to talk.",
+  "手机麦克风暂时不可用，请重新安装无线麦。":
+    "The phone microphone is unavailable. Please reinstall SayAll.",
 };
 
 export default phoneRemote;
