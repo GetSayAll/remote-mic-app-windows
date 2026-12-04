@@ -28,6 +28,9 @@ mod bluetooth_radio;
 /// 派发与来源交接由接线层负责（计划 §5.4/§5.8）。
 #[cfg(windows)]
 pub mod bthport_etw;
+/// RC003 ETW 中继（生产承载，§5.6）：应用侧管道服务器 + 记录解析。
+#[cfg(windows)]
+pub mod bthport_etw_relay;
 mod button_gestures;
 pub mod button_mapping;
 /// `.sayall` ??????????????????????
@@ -65,6 +68,9 @@ pub mod phone_voice;
 /// RC003 三键 ETW 派发管线与 §5.10 owner 交接（Phase 2 Stage 2）。
 #[cfg(windows)]
 pub mod rc003_etw_pipeline;
+/// 中继管道公共件（token/管道 DACL），手机语音与 ETW 中继共用。
+#[cfg(windows)]
+pub mod relay_common;
 /// 回眸原始录音：WAV 写入、终态清理与 manifest。跨平台可单测，写入只在启用时发生。
 pub mod voice_recording;
 // 硬件信号脚本（仿真回放用；见模块注释）：解析模拟器导出的信号脚本。

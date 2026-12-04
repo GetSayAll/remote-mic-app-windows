@@ -43,12 +43,27 @@ if (!placeholderOnly) {
       { cwd: root, stdio: "inherit" },
     );
   }
+  // RC003 ETW 采集器（Phase 2）：Rust 实现，随服务载荷一起分发；服务 shim 以
+  // `--etw-child` 启动它（缺失时 shim 容忍，手机语音不受影响）。
+  const cargo = process.env.CARGO || "cargo";
+  execFileSync(cargo, ["build", "-p", "sayall-bth-etw-collector", "--release"], {
+    cwd: root,
+    stdio: "inherit",
+  });
+  const collectorExe = path.join(root, "target", "release", "sayall-bth-etw-collector.exe");
+  if (!fs.existsSync(collectorExe)) {
+    throw new Error(`collector build incomplete: missing ${collectorExe}`);
+  }
+  fs.copyFileSync(collectorExe, path.join(payload, "sayall-bth-etw-collector.exe"));
   for (const script of ["install-service.ps1", "verify-driver-package.ps1"]) {
     fs.copyFileSync(path.join(serviceProject, script), path.join(target, script));
   }
   const brokerExe = path.join(payload, "PhoneHidBroker.exe");
   if (!fs.existsSync(brokerExe)) {
     throw new Error(`payload incomplete: missing ${brokerExe}`);
+  }
+  if (!fs.existsSync(path.join(payload, "sayall-bth-etw-collector.exe"))) {
+    throw new Error("payload incomplete: missing sayall-bth-etw-collector.exe");
   }
   const size = fs
     .readdirSync(payload, { withFileTypes: true })

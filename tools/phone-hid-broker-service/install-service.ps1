@@ -166,6 +166,11 @@ function Assert-DeploySource([string]$Path) {
     )) {
         if (-not (Test-Path -LiteralPath (Join-Path $Path $name) -PathType Leaf)) { throw "Missing deployment file: $name" }
     }
+    # RC003 ETW 采集器（Phase 2）：打包脚本强制包含；旧载荷部署时仅告警
+    # （shim 容忍缺失，手机语音不受影响）。
+    if (-not (Test-Path -LiteralPath (Join-Path $Path "sayall-bth-etw-collector.exe") -PathType Leaf)) {
+        Write-Warning "payload has no sayall-bth-etw-collector.exe; RC003 ETW capture stays unavailable"
+    }
     foreach ($name in @("PhoneHidBroker", "phone-hid-broker-service")) {
         $deps = Get-Content -LiteralPath (Join-Path $Path "$name.deps.json") -Raw | ConvertFrom-Json
         if ($deps.runtimeTarget.name -notmatch "/win-x64$") { throw "Expected self-contained win-x64 payload: $name" }
@@ -247,7 +252,7 @@ function Install-Service {
     $SourceDir = (Get-Item -LiteralPath $SourceDir).FullName.TrimEnd('\')
     Assert-DeploySource $SourceDir
     $binPath = '"' + (Join-Path $installDir "phone-hid-broker-service.exe") + '" --relay auto' +
-        ' --token-file "' + $tokenPath + '" --log-file "' + $logPath + '" --service'
+        ' --token-file "' + $tokenPath + '" --log-file "' + $logPath + '" --service --etw-child'
     Assert-ServiceRegistration $binPath
     Assert-NoReparsePoint (Split-Path $installDir -Parent)
     $hadDirectory = Test-Path -LiteralPath $installDir
