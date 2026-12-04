@@ -28,7 +28,7 @@ use windows::Win32::System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe, PeekN
 
 pub const PIPE_PREFIX: &str = r"\\.\pipe\SayAll.BthPortEtwRelay.v1.";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const IDLE_PROBE: Duration = Duration::from_millis(500);
+const IDLE_PROBE: Duration = Duration::from_millis(20);
 const INTENT_POLL: Duration = Duration::from_millis(500);
 
 const RECORD_DISCOVERY: u8 = b'D';
@@ -36,10 +36,15 @@ const RECORD_KEY: u8 = b'K';
 const RECORD_TRUSTED: u8 = b'T';
 const RECORD_LOSS: u8 = b'L';
 const RECORD_DISCONNECT: u8 = b'P';
+/// LE 连接完成：conn:2 + 对端地址:6（LE 字节序）。
+const RECORD_CONNECT: u8 = b'C';
 
 /// 记录编码（服务端采集器使用；与 [`RecordReader`] 严格互为逆）。
 pub mod encode {
-    use super::{RECORD_DISCONNECT, RECORD_DISCOVERY, RECORD_KEY, RECORD_LOSS, RECORD_TRUSTED};
+    use super::{
+        RECORD_CONNECT, RECORD_DISCONNECT, RECORD_DISCOVERY, RECORD_KEY, RECORD_LOSS,
+        RECORD_TRUSTED,
+    };
 
     pub fn discovery(connection: u16) -> [u8; 3] {
         let [low, high] = connection.to_le_bytes();
@@ -49,6 +54,16 @@ pub mod encode {
     pub fn disconnect(connection: u16) -> [u8; 3] {
         let [low, high] = connection.to_le_bytes();
         [RECORD_DISCONNECT, low, high]
+    }
+
+    pub fn connection(connection: u16, address: &[u8; 6]) -> [u8; 9] {
+        let [low, high] = connection.to_le_bytes();
+        let mut out = [0u8; 9];
+        out[0] = RECORD_CONNECT;
+        out[1] = low;
+        out[2] = high;
+        out[3..9].copy_from_slice(address);
+        out
     }
 
     /// 0x0064 通知记录；值最长 127 字节（长度打包进 flags 高 7 位）。
@@ -99,6 +114,19 @@ impl RecordReader {
             return Ok(None);
         };
         match kind {
+            RECORD_CONNECT => {
+                if buffer.len() < 9 {
+                    return Ok(None);
+                }
+                let connection = u16::from_le_bytes([buffer[1], buffer[2]]);
+                let mut address = [0u8; 6];
+                address.copy_from_slice(&buffer[3..9]);
+                events.push(PipelineEvent::Frame(EtwFrame::ConnectionComplete {
+                    connection,
+                    address,
+                }));
+                Ok(Some(9))
+            }
             RECORD_DISCOVERY | RECORD_DISCONNECT => {
                 if buffer.len() < 3 {
                     return Ok(None);
@@ -160,8 +188,16 @@ impl RecordReader {
     }
 }
 
+/// 中继附着成功时的补偿回调（生产：触发一次 BLE 重连，让 Uncached 服务发现
+/// 一定落在采集器就位之后——否则首连发现会先于管道建立，绑定永远错过）。
+pub type AttachNotify = Arc<dyn Fn() + Send + Sync>;
+
 /// 启动中继宿主线程；令牌缺失（服务未安装）时返回 false。
-pub(crate) fn spawn(intent: Arc<AtomicBool>, events: mpsc::Sender<PipelineEvent>) -> bool {
+pub(crate) fn spawn(
+    intent: Arc<AtomicBool>,
+    events: mpsc::Sender<PipelineEvent>,
+    on_attach: Option<AttachNotify>,
+) -> bool {
     let Some(token) = read_token() else {
         crate::ble::gatt_note(
             "three_key_etw result=disabled reason=relay_token_missing".to_owned(),
@@ -178,7 +214,7 @@ pub(crate) fn spawn(intent: Arc<AtomicBool>, events: mpsc::Sender<PipelineEvent>
     let name = format!("{}{}", PIPE_PREFIX, std::process::id());
     let spawned = thread::Builder::new()
         .name("bthport-etw-relay".to_owned())
-        .spawn(move || relay_loop(name, token, security, intent, events))
+        .spawn(move || relay_loop(name, token, security, intent, events, on_attach))
         .is_ok();
     if spawned {
         crate::ble::gatt_note("three_key_etw result=relay_host_started mode=service".to_owned());
@@ -192,6 +228,7 @@ fn relay_loop(
     security: PipeSecurity,
     intent: Arc<AtomicBool>,
     events: mpsc::Sender<PipelineEvent>,
+    on_attach: Option<AttachNotify>,
 ) {
     loop {
         if !intent.load(Ordering::Relaxed) {
@@ -221,6 +258,10 @@ fn relay_loop(
             continue;
         }
         crate::ble::gatt_note("bthport_etw_relay result=attached".to_owned());
+        if let Some(notify) = on_attach.as_ref() {
+            // 采集器已就位：重连一次补做 Uncached 服务发现（绑定前提，§5.4）。
+            notify();
+        }
         serve_link(&pipe, &intent, &events);
         unsafe {
             let _ = DisconnectNamedPipe(HANDLE(pipe.as_raw_handle() as _));

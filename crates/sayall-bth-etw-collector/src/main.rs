@@ -121,7 +121,19 @@ mod collector {
             overflowed: Arc::clone(&overflowed),
         };
 
-        let session = match EtwSession::start(Arc::new(move |frame| {
+        let probe_count = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let probe_logger = Arc::clone(&logger);
+        let session = match EtwSession::start(Arc::new(move |frame, event_time: i64| {
+            // 门禁探针：发现帧永远记录；其他帧前 40 条记录（定位绑定/派发链路）。
+            let is_discovery = matches!(frame, EtwFrame::Discovery { .. });
+            if is_discovery || probe_count.fetch_add(1, Ordering::Relaxed) < 40 {
+                let now_ft = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as i64 / 100 + 116_444_736_000_000_000)
+                    .unwrap_or(0);
+                let delta_ms = (now_ft - event_time) / 10_000;
+                probe_logger.log(&format!("probe frame={frame:?} delta_ms={delta_ms}"));
+            }
             let Some(record) = record_for_frame(frame) else {
                 return;
             };
@@ -189,7 +201,7 @@ mod collector {
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
-            let name = format!(r"\\.\pipe\{PIPE_PREFIX}{pid}");
+            let name = format!("{PIPE_PREFIX}{pid}");
             let mut link = match OpenOptions::new().read(true).write(true).open(&name) {
                 Ok(file) => file,
                 Err(error) => {
@@ -255,6 +267,10 @@ mod collector {
             }
             EtwFrame::Discovery { connection, .. } => Some(encode::discovery(connection).to_vec()),
             EtwFrame::Disconnected { connection } => Some(encode::disconnect(connection).to_vec()),
+            EtwFrame::ConnectionComplete {
+                connection,
+                address,
+            } => Some(encode::connection(connection, &address).to_vec()),
         }
     }
 
@@ -343,18 +359,41 @@ mod collector {
     }
 
     /// 发现最新的应用中继管道（取 pid 最大者，与手机中继同策略）。
+    ///
+    /// 管道命名空间用 `FindFirstFileW` 枚举：`std::fs::read_dir(r"\\.\pipe\")`
+    /// 在部分系统上不可靠（设备命名空间不保证按目录枚举）。`PIPE_PREFIX` 含
+    /// `\\.\pipe\` 前缀，而枚举结果只有名字部分，故剥离时用名字前缀。
     fn discover_relay_pid() -> Option<u32> {
-        let entries = std::fs::read_dir(r"\\.\pipe\").ok()?;
+        use windows::Win32::Storage::FileSystem::{
+            FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW,
+        };
+        const NAME_PREFIX: &str = "SayAll.BthPortEtwRelay.v1.";
+        let pattern: Vec<u16> = format!("{PIPE_PREFIX}*")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut data = WIN32_FIND_DATAW::default();
+        let handle =
+            unsafe { FindFirstFileW(windows::core::PCWSTR(pattern.as_ptr()), &mut data) }.ok()?;
         let mut best = 0u32;
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let Some(suffix) = name.strip_prefix(PIPE_PREFIX) else {
-                continue;
-            };
-            if let Ok(pid) = suffix.parse::<u32>() {
-                best = best.max(pid);
+        loop {
+            let name_length = data
+                .cFileName
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(data.cFileName.len());
+            let name = String::from_utf16_lossy(&data.cFileName[..name_length]);
+            if let Some(suffix) = name.strip_prefix(NAME_PREFIX) {
+                if let Ok(pid) = suffix.parse::<u32>() {
+                    best = best.max(pid);
+                }
             }
+            if unsafe { FindNextFileW(handle, &mut data) }.is_err() {
+                break;
+            }
+        }
+        unsafe {
+            let _ = FindClose(handle);
         }
         (best > 0).then_some(best)
     }

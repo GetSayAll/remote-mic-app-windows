@@ -13,7 +13,8 @@ using System.ServiceProcess;
 internal sealed class BrokerService : ServiceBase
 {
     Process? child;
-    Process? etwChild;
+
+    int etwChildPid;
 
     public string[] ServiceArguments { get; set; } = [];
 
@@ -46,12 +47,14 @@ internal sealed class BrokerService : ServiceBase
     static List<string> EtwArguments(List<string> arguments)
     {
         var etw = new List<string>();
+        var hasAllow = false;
         for (var i = 0; i < arguments.Count; i++)
         {
             switch (arguments[i])
             {
                 case "--token-file":
                 case "--allow-file":
+                    if (arguments[i] == "--allow-file") hasAllow = true;
                     if (i + 1 < arguments.Count)
                     {
                         etw.Add(arguments[i]);
@@ -61,11 +64,25 @@ internal sealed class BrokerService : ServiceBase
                 case "--log-file":
                     if (i + 1 < arguments.Count)
                     {
+                        _ = arguments[++i];
+                        // 用户会话内 ProgramData 只读：采集器日志放公共可写目录。
                         etw.Add("--log-file");
-                        etw.Add(arguments[++i] + "-etw");
+                        etw.Add(Path.Combine(
+                            Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments),
+                            "sayall-bth-etw.log"));
                     }
                     break;
             }
+        }
+        // 服务注册只用 --token-file/--log-file（allow 走默认路径）；采集器需要显式
+        // allow 参数，缺省时补上 RelayProtocol 的默认路径。
+        if (!hasAllow)
+        {
+            var dataDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "SayAllPhoneVoiceTest");
+            etw.Add("--allow-file");
+            etw.Add(Path.Combine(dataDir, "relay.allow"));
         }
         return etw;
     }
@@ -78,26 +95,13 @@ internal sealed class BrokerService : ServiceBase
             Console.WriteLine("etw-child=missing (collector binary not staged)");
             return;
         }
-        var startInfo = new ProcessStartInfo(collectorExe)
+        // 会话 0 的 SYSTEM 消费者有 ~1.3s ETW 投递延迟（2026-12-05 真机定位）；
+        // 采集器启动到活动用户会话（链接提权令牌），日志随环境写入用户临时目录。
+        etwChildPid = UserSessionLauncher.TryStart(
+            collectorExe, EtwArguments(arguments), AppContext.BaseDirectory);
+        if (etwChildPid == 0)
         {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = AppContext.BaseDirectory,
-        };
-        foreach (var argument in EtwArguments(arguments)) startInfo.ArgumentList.Add(argument);
-        try
-        {
-            etwChild = Process.Start(startInfo);
-            if (etwChild is not null)
-            {
-                etwChild.Exited += OnEtwChildExited;
-                etwChild.EnableRaisingEvents = true;
-            }
-        }
-        catch (Exception error)
-        {
-            // Never let the optional collector block phone voice.
-            Console.WriteLine($"etw-child=start-failed {error.GetType().Name}");
+            Console.WriteLine("etw-child=session-launch-failed (collector stays off)");
         }
     }
 
@@ -107,15 +111,14 @@ internal sealed class BrokerService : ServiceBase
         ThreadPool.QueueUserWorkItem(_ => Stop());
     }
 
-    void OnEtwChildExited(object? sender, EventArgs args)
-    {
-        // Optional child: log only; the service (and phone voice) keeps running.
-        Console.WriteLine("etw-child=exited");
-    }
-
     protected override void OnStop()
     {
-        StopChild(ref etwChild, detach: OnEtwChildExited);
+        if (etwChildPid != 0)
+        {
+            try { Process.GetProcessById(etwChildPid).Kill(entireProcessTree: true); }
+            catch (Exception) { /* already exited */ }
+            etwChildPid = 0;
+        }
         StopChild(ref child, detach: OnMainChildExited);
     }
 

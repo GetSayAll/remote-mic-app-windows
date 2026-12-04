@@ -128,8 +128,10 @@ pub(crate) fn create_pipe_instance(
                 | windows::Win32::System::Pipes::PIPE_READMODE_BYTE
                 | windows::Win32::System::Pipes::PIPE_WAIT,
             2,
-            64,
-            64,
+            // 4 KiB：ETW 记录（每次按键 down/up + 心跳）突发时不能靠 64 字节
+            // 缓冲硬扛——真机门禁实测按键到动作可延迟数秒（写端阻塞在满缓冲）。
+            4096,
+            4096,
             0,
             Some(&attributes),
         );
