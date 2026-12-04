@@ -64,7 +64,7 @@
 ## 验证
 
 - 本分支（`origin/main` + 本修复）：
-  - `cargo test --manifest-path hardware/RC003/helper/Cargo.toml`：103 passed / 0 failed
+  - `cargo test --manifest-path hardware/RC003/helper/Cargo.toml`：104 passed / 0 failed
     （含新增用例）。
   - `cargo fmt --manifest-path hardware/RC003/helper/Cargo.toml -- --check`：passed。
 - 本地测试包（主工作区 `8d202211` + 未提交开发态 + **同一修复逻辑**）：
@@ -86,6 +86,31 @@
   再决定是否修 ContainerID 读取或文案。
 - 通用句「关掉再打开」对来源绑定未就绪仍是无效建议；是否新增可区分原因的产品文案
   需按 `docs/product-copy.md` 单独决策。
+
+## 2026-12-04 用户现场（1.9.19 应用内升级，共享宿主）
+
+用户日志（`sayall-diagnostic` 4 份）显示两条本修复**未覆盖**的路径：
+
+1. 应用内更新到 1.9.19 后，升级清理为 `result=deferred_in_use`（共享宿主里旧 Gadget
+   删不掉，标记保留）；**每轮助手启动都重跑清理**，把运行时目录里可删的文件
+   （含 `agent-refresh.stamp`）删掉——同一代次组合每轮都"看起来没试过"，
+   刷新退化成 60 秒一次的重试，且重置 10 分钟设备恢复冷却；
+2. `recover_shared_host_device_node` 每次都在 12 秒超时
+   （`detail=12000 ms 内没有出现同一支 RC003 的新宿主`），旧 WUDFHost 不退出，
+   旧 Gadget 换不掉；应用把"助手被 accept 3 次仍无所有权"误判为
+   `helper_startup_failing`（截图文案「暂时没能启动，正在自动修复」），
+   并每 60 秒重启助手，形成无限循环。
+3. 补充修复（不需用户重启电脑）：
+   - **无键盘共享宿主直接恢复**：宿主已确认没有键盘成员
+     （`other_keyboard=Some(false)`）时，按 usage 清键不存在物理键盘误伤面，
+     旧代 agent / 无来源摘要也下发完整目标集（等价 1.9.7 行为），
+     `agent_source_ready` 增加 `no_other_keyboard` 条件；语音合成同样放开。
+     现场 `members=2 rc003_members=1 other_keyboard=0`，该条件成立，功能立即恢复。
+   - **升级清理保留重试状态**：`agent-refresh.stamp` / `device-recovery.stamp` /
+     `ble-device-restart.stamp` 在升级清理中豁免（卸载清理不豁免），
+     并把"目录里只剩状态文件"认作清理完成，使升级标记能在宿主重启后正常消费。
+4. 有键盘成员的共享宿主仍保持安全态（不下发目标集）；换代仍依赖宿主自然重启或
+   后续的"同容器安全结束宿主"增强（需真机验证）。
 
 ## 隐私检查
 
