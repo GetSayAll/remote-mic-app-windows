@@ -127,3 +127,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
   不提供该参数时保留旧 allow 文件（执行者会拒绝未固定身份的服务器）。
 - 协议与矩阵：`tools/phone-hid-broker-tests` 覆盖固定路径+哈希通过、哈希不匹配拒绝、
   路径不匹配拒绝、allow 缺失拒绝；安装器矩阵新增 `allow-pinned` 用例（18 例）。
+
+## M2.5：中继宿主并入应用（2026-12-04，去掉测试环境变量）
+
+- **应用自身即中继服务器**：`crates/sayall-windows/src/phone_hid.rs` 重写为进程内的
+  `PhoneRelayHost`——应用以标准用户创建 `SayAll.PhoneDoubaoRelay.v1.<pid>`
+  （DACL `0x12019F/USER+BA+SY`，标签沿用创建者 MEDIUM），`tools/phone-hid-broker-service`
+  按 auto 发现反连、经 `relay.allow` 固定本应用 exe、`H`+32 字节令牌握手后服务帧会话。
+- **删除 `SAYALL_TEST_PHONE_HID_PID`**：不再有独立 holder 进程与测试环境变量；每次按下
+  由应用内宿主直接与服务的持久链路交互（START/D/K/U/END/ABORT，10 秒 hop 上限，2 秒
+  K 心跳；异常即 ABORT+链路回收，服务自动重连）。
+- **令牌来源**：`C:\ProgramData\SayAllPhoneVoiceTest\relay.token`（安装器布置）；
+  缺失时手机+豆包路径不可用并有明确日志，其他输入工具不受影响。
+- **允许清单更新**：服务安装/升级时用 `install-service.ps1 -RelayServerAllow <应用 exe>`
+  固定新的应用构建；应用换版后未更新 allow 会被服务拒绝（`relay=server-rejected`）。
+- 单元：令牌解析用例通过；`cargo test -p sayall-windows --lib` 722 通过 / 25 ignored。
