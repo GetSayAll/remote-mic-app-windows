@@ -1,0 +1,21 @@
+[package]
+name = "sayall-bth-etw-collector"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sayall-bth-etw-collector"
+path = "src/main.rs"
+
+[dependencies]
+sayall-windows = { path = "../sayall-windows" }
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
+] }
