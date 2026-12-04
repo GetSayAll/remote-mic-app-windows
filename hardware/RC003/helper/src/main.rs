@@ -1321,6 +1321,15 @@ mod imp {
         route == StaleRefreshRoute::ExclusiveHost && already_attempted
     }
 
+    /// 无键盘共享宿主上的旧代 agent 是否应把换代交给宿主自然重启（纯决策，单测覆盖）。
+    ///
+    /// 这类宿主没有物理键盘可误伤，旧代 agent 已按完整目标集安全接管；而设备节点
+    /// 恢复在部分机器上会 12 秒超时，反复 remove/scan 只会短暂打断遥控器 HID 链路。
+    /// 主动刷新在这里没有收益，等宿主下次自然重启换代即可（2026-12-04）。
+    fn refresh_defer_to_natural_restart(route: StaleRefreshRoute, no_other_keyboard: bool) -> bool {
+        route == StaleRefreshRoute::SharedHostDeviceNode && no_other_keyboard
+    }
+
     fn now_unix() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1530,6 +1539,25 @@ mod imp {
         }
         if refresh_blocked_by_attempt(route, already_attempted) {
             log_refresh_skipped_already_attempted(logger, running_build, host_pid);
+            return None;
+        }
+        if refresh_defer_to_natural_restart(route, HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed)) {
+            logger.kv(
+                "[AGENT-REFRESH]",
+                &[
+                    ("phase", "completed".into()),
+                    ("terminal_result", "skipped".into()),
+                    ("reason", "no_keyboard_member_legacy_agent_ok".into()),
+                    ("host_pid", host_pid.to_string()),
+                    ("members", members.to_string()),
+                    (
+                        "note",
+                        "宿主没有键盘成员：旧代 agent 已按完整目标集安全接管，\
+                         不再 remove/scan 遥控器设备节点；换代等宿主自然重启"
+                            .into(),
+                    ),
+                ],
+            );
             return None;
         }
 
@@ -12482,9 +12510,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     mod agent_refresh_tests {
         use super::{
             format_refresh_stamp, min_interval_remaining, parse_refresh_stamp, refresh_attempt_key,
-            refresh_blocked_by_attempt, should_auto_refresh_agent, should_refresh_stale_agent_host,
-            stale_refresh_route, AgentRefreshStamp, StaleRefreshRoute,
-            AGENT_REFRESH_MIN_INTERVAL_SECS,
+            refresh_blocked_by_attempt, refresh_defer_to_natural_restart,
+            should_auto_refresh_agent, should_refresh_stale_agent_host, stale_refresh_route,
+            AgentRefreshStamp, StaleRefreshRoute, AGENT_REFRESH_MIN_INTERVAL_SECS,
         };
 
         #[test]
@@ -12638,6 +12666,28 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             assert!(!refresh_blocked_by_attempt(
                 StaleRefreshRoute::SharedHostDeviceNode,
                 false
+            ));
+        }
+
+        #[test]
+        fn shared_host_without_keyboard_defers_refresh_to_natural_restart() {
+            // 2026-12-04：无键盘共享宿主上旧代 agent 已安全接管；设备节点恢复在
+            // 部分机器上会超时并短暂打断遥控器，不再主动刷新，换代等宿主自然重启。
+            assert!(refresh_defer_to_natural_restart(
+                StaleRefreshRoute::SharedHostDeviceNode,
+                true
+            ));
+            assert!(!refresh_defer_to_natural_restart(
+                StaleRefreshRoute::SharedHostDeviceNode,
+                false
+            ));
+            assert!(!refresh_defer_to_natural_restart(
+                StaleRefreshRoute::ExclusiveHost,
+                true
+            ));
+            assert!(!refresh_defer_to_natural_restart(
+                StaleRefreshRoute::Skip,
+                true
             ));
         }
 
