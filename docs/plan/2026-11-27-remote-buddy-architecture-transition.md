@@ -599,6 +599,11 @@ broker_active
     不再回落为关闭（`CaptureRevoke` 只发布原因）；常驻对账在授权未就绪时待机
     （`auto_trigger phase=standby reason=authorization_required`），不空转拉起助手；
     界面在开启态提示"需要重新确认系统授权"。
+  - 第二步已落地（2026-12-05）：ETW 授权记录独立——设置新增 `rc003_etw_enabled`
+    与 `rc003_etw_config_authorized`；生产门控 = 意图 + 授权 + 注册表就绪
+    （`spawn_production`，`gate=production` 日志），与 Helper 授权无关。
+    地址绑定改由 `remote_target`（应用正在用的遥控器）动态提供，环境变量仅作门禁
+    覆盖。写入 HKLM 的 UAC 流程与重启提示由后续向导落地。
 - 移除“支持更多输入工具 = 豆包必须开启”的文案
 - 向导：
   - 全按键步骤说明 ETW/UAC/重启

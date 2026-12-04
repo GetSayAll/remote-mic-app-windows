@@ -43,6 +43,19 @@ fn expected_address_from_env() -> Option<[u8; 6]> {
     Some(bytes)
 }
 
+/// `BluetoothLEDevice` 地址（u64，显示序）→ BthPort 事件里的 6 字节 LE 地址。
+pub(crate) fn address_bytes_from_u64(address: u64) -> [u8; 6] {
+    let be = address.to_be_bytes();
+    [be[7], be[6], be[5], be[4], be[3], be[2]]
+}
+
+/// 生产地址来源（Phase 3）：环境变量（门禁）优先，否则用应用正在用的那支
+/// 遥控器（`remote_target`，随 BLE 会话发布/清除）。动态求值——BLE 会话
+/// 通常晚于管线线程就绪。
+fn current_expected_address() -> Option<[u8; 6]> {
+    expected_address_from_env().or_else(|| crate::remote_target::get().map(address_bytes_from_u64))
+}
+
 const FRAME_QUEUE: usize = 4096;
 const TICK: Duration = Duration::from_millis(200);
 const STATS_EVERY: Duration = Duration::from_secs(1);
@@ -130,12 +143,42 @@ impl OwnerTracker {
     }
 }
 
+/// 管线依赖快照（Phase 3：环境门禁与生产门控共用同一套线程与通道）。
+#[derive(Clone)]
+pub struct PipelineDeps {
+    pub intent: Arc<AtomicBool>,
+    pub bridge: Arc<crate::rc003_bridge::Rc003Bridge>,
+    pub engine: mpsc::Sender<EngineMessage>,
+    pub ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
+}
+
+/// Phase 3：生产门控输入——意图 / 授权 / 注册表就绪三者独立记录，
+/// 全部成立才启动生产采集（与 Helper 授权无关）。
+#[derive(Debug, Clone, Copy)]
+pub struct EtwProductionInputs {
+    pub enabled: bool,
+    pub authorized: bool,
+    pub registry_configured: bool,
+}
+
+impl EtwProductionInputs {
+    /// 门控关闭原因（None = 放行）。
+    pub fn gate_reason(&self) -> Option<&'static str> {
+        if !self.enabled {
+            Some("not_requested")
+        } else if !self.authorized {
+            Some("authorization_required")
+        } else if !self.registry_configured {
+            Some("registry_not_configured")
+        } else {
+            None
+        }
+    }
+}
+
 /// 按环境门禁启动管线；未开启/无权限时静默返回 `false`（行为与现状一致）。
 pub(crate) fn spawn_from_env(
-    intent: Arc<AtomicBool>,
-    bridge: Arc<crate::rc003_bridge::Rc003Bridge>,
-    engine: mpsc::Sender<EngineMessage>,
-    ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
+    deps: &PipelineDeps,
     discovery_refresh: Option<crate::bthport_etw_relay::AttachNotify>,
 ) -> bool {
     let mode = std::env::var(ENV_GATE).ok();
@@ -150,20 +193,15 @@ pub(crate) fn spawn_from_env(
             None => return false,
         }
     } else {
-        if !crate::bthport_etw_relay::spawn(Arc::clone(&intent), events, discovery_refresh) {
+        if !crate::bthport_etw_relay::spawn(Arc::clone(&deps.intent), events, discovery_refresh) {
             return false;
         }
         None
     };
-    let spawned = std::thread::Builder::new()
-        .name("rc003-etw-pipeline".to_owned())
-        .spawn(move || {
-            run_pipeline(receiver, intent, bridge, engine, ble_state, keep_alive);
-        })
-        .is_ok();
+    let spawned = spawn_pipeline_thread(deps.clone(), receiver, keep_alive).is_ok();
     if spawned {
         crate::ble::gatt_note(format!(
-            "three_key_etw result=started mode={}",
+            "three_key_etw result=started mode={} gate=env",
             if mode == Some("1") {
                 "in_process"
             } else {
@@ -172,6 +210,58 @@ pub(crate) fn spawn_from_env(
         ));
     }
     spawned
+}
+
+/// Phase 3 生产启动：环境门禁未启用时，按「意图 + 授权 + 注册表就绪」决定是否
+/// 启动服务中继采集。任一缺失只记一行原因（界面后续读取同一组字段）。
+pub fn spawn_production(deps: &PipelineDeps, inputs: EtwProductionInputs) -> bool {
+    if matches!(
+        std::env::var(ENV_GATE).ok().as_deref(),
+        Some("1") | Some("service")
+    ) {
+        crate::ble::gatt_note(
+            "three_key_etw result=skipped reason=env_gate_active mode=production".to_owned(),
+        );
+        return false;
+    }
+    if let Some(reason) = inputs.gate_reason() {
+        crate::ble::gatt_note(format!(
+            "three_key_etw result=disabled reason={reason} gate=production enabled={} authorized={} registry_configured={}",
+            inputs.enabled, inputs.authorized, inputs.registry_configured
+        ));
+        return false;
+    }
+    let (events, receiver) = mpsc::channel::<PipelineEvent>();
+    if !crate::bthport_etw_relay::spawn(Arc::clone(&deps.intent), events, None) {
+        return false;
+    }
+    let spawned = spawn_pipeline_thread(deps.clone(), receiver, None).is_ok();
+    if spawned {
+        crate::ble::gatt_note(
+            "three_key_etw result=started mode=service gate=production".to_owned(),
+        );
+    }
+    spawned
+}
+
+fn spawn_pipeline_thread(
+    deps: PipelineDeps,
+    receiver: mpsc::Receiver<PipelineEvent>,
+    keep_alive: Option<Arc<EtwSession>>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("rc003-etw-pipeline".to_owned())
+        .spawn(move || {
+            run_pipeline(
+                receiver,
+                deps.intent,
+                deps.bridge,
+                deps.engine,
+                deps.ble_state,
+                keep_alive,
+            );
+        })
+        .map(|_| ())
 }
 
 /// 进程内承载：ETW 会话 + 帧适配线程 + 统计适配线程，全部汇入统一事件通道。
@@ -262,16 +352,9 @@ fn run_pipeline(
     let mut trusted_runs: u32 = 0;
     let mut etw_ready = false;
     let mut truncated_logged = false;
+    let mut address_notice_logged = false;
     let mut seen = (false, false); // discovery, key（门禁诊断）
                                    // 门禁诊断：首次收到各类事件/绑定变更各落一行（生产可降级为诊断项）。
-
-    // 地址绑定（§5.4）：来自环境（门禁）或设置层注入（生产 Phase 3）。
-    let expected_address = expected_address_from_env();
-    if expected_address.is_none() {
-        crate::ble::gatt_note(
-            "three_key_etw notice=no_expected_address reason=discovery_binding_only".to_owned(),
-        );
-    }
 
     let send_edges =
         |edges: &[KeyEdge], engine: &mpsc::Sender<EngineMessage>, source_ready: bool| {
@@ -324,8 +407,20 @@ fn run_pipeline(
                 connection,
                 address,
             })) => {
-                if let Some(expected) = expected_address.as_ref() {
-                    binding.observe_connection_complete(connection, &address, expected);
+                // 地址动态求值：BLE 会话晚于管线就绪（生产由 remote_target 提供）。
+                match current_expected_address() {
+                    Some(expected) => {
+                        binding.observe_connection_complete(connection, &address, &expected);
+                    }
+                    None => {
+                        if !address_notice_logged {
+                            address_notice_logged = true;
+                            crate::ble::gatt_note(
+                                "three_key_etw notice=no_expected_address reason=no_env_and_no_remote_target"
+                                    .to_owned(),
+                            );
+                        }
+                    }
                 }
             }
             Ok(PipelineEvent::Frame(EtwFrame::KeyReport {
@@ -525,5 +620,48 @@ mod tests {
         let third = tracker.update(false, true, true, 8).expect("transition");
         assert_eq!(third.to, ThreeKeyOwner::Disabled);
         assert_eq!(third.reason, "intent_off");
+    }
+
+    #[test]
+    fn address_from_u64_matches_display_order() {
+        // c05d39c2d9db（显示序）→ 事件里的 LE 六字节。
+        assert_eq!(
+            address_bytes_from_u64(0xC05D_39C2_D9DB),
+            [0xDB, 0xD9, 0xC2, 0x39, 0x5D, 0xC0]
+        );
+    }
+
+    #[test]
+    fn production_gate_requires_all_three_inputs() {
+        let open = EtwProductionInputs {
+            enabled: true,
+            authorized: true,
+            registry_configured: true,
+        };
+        assert_eq!(open.gate_reason(), None);
+        assert_eq!(
+            EtwProductionInputs {
+                enabled: false,
+                ..open
+            }
+            .gate_reason(),
+            Some("not_requested")
+        );
+        assert_eq!(
+            EtwProductionInputs {
+                authorized: false,
+                ..open
+            }
+            .gate_reason(),
+            Some("authorization_required")
+        );
+        assert_eq!(
+            EtwProductionInputs {
+                registry_configured: false,
+                ..open
+            }
+            .gate_reason(),
+            Some("registry_not_configured")
+        );
     }
 }
