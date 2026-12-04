@@ -81,10 +81,16 @@ mod imp {
     const RC003_HARDWARE_TOKEN: &str = "vid&012717_pid&32b8_rev&00a4";
 
     /// 新 agent build 对的首次刷新最小间隔（2026-11-21）：用于避免多个宿主/多次
-    /// 快速安装在同一时刻连续结束宿主；同一"旧代→内嵌代"组合仍由 `tried` 保证
-    /// 只刷新一次。旧实现的 1 小时全局冷却会把本地升级后的新 build 对也挡住，
-    /// 导致 WUDFHost 长时间停留在旧 agent、遥控器/语音键失效。
+    /// 快速安装在同一时刻连续结束宿主；独占宿主的同一"旧代→内嵌代"组合仍由
+    /// `tried` 保证只刷新一次。旧实现的 1 小时全局冷却会把本地升级后的新 build 对
+    /// 也挡住，导致 WUDFHost 长时间停留在旧 agent、遥控器/语音键失效。
     const AGENT_REFRESH_MIN_INTERVAL_SECS: u64 = 30;
+    /// 共享宿主旧代 agent 的重试节奏（2026-12-04）：设备节点恢复不结束宿主，
+    /// 失败一次不能成为终局——否则升级过渡中旧 agent 永久占着宿主，来源绑定
+    /// 一直未就绪（空目标集 ⇒ 界面永远“还没有生效”，关开开关也无效）。
+    /// 真正发起恢复仍受 `DEVICE_RECOVERY_COOLDOWN_SECS` 约束；这里只是冷却期间
+    /// 回来复查的间隔，避免放弃。
+    const SHARED_REFRESH_RETRY_WAIT_SECS: u64 = 60;
     /// 自动刷新记录文件名（放运行时目录，跨助手进程重启仍生效）：
     /// `last_refresh` 供 30 秒最小间隔使用，`tried` 记录已尝试的 build 组合。
     const AGENT_REFRESH_STAMP: &str = "agent-refresh.stamp";
@@ -1299,6 +1305,15 @@ mod imp {
         }
     }
 
+    /// 已尝试过的旧代组合此刻是否应阻止刷新（纯决策，单测覆盖）。
+    ///
+    /// 独占宿主结束宿主代价大，保留"每组合一次"（2026-10-14：反复结束会让宿主
+    /// 与设备环反复重建）；共享宿主只恢复 RC003 设备节点、不结束宿主，失败一次
+    /// 不是终局——否则旧 agent 永久占着宿主，来源绑定永远未就绪（2026-12-04）。
+    fn refresh_blocked_by_attempt(route: StaleRefreshRoute, already_attempted: bool) -> bool {
+        route == StaleRefreshRoute::ExclusiveHost && already_attempted
+    }
+
     fn now_unix() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1440,10 +1455,6 @@ mod imp {
         if !is_elevated() || running_build.is_empty() || running_build == AGENT_BUILD {
             return None;
         }
-        if already_attempted {
-            log_refresh_skipped_already_attempted(logger, running_build, host_pid);
-            return None;
-        }
         let now = now_unix();
         if let Some(wait) = min_interval_remaining(stamp.last_refresh_unix, now) {
             logger.kv(
@@ -1458,11 +1469,14 @@ mod imp {
             );
             return Some(wait);
         }
+        // 是否"已尝试过"要结合路线判断：独占宿主每组合一次，共享宿主可周期重试
+        // （见 `refresh_blocked_by_attempt`）。因此这里把 already_attempted 固定
+        // 传 false，由下方按 route 决定是否返回终局。
         if !should_auto_refresh_agent(
             true,
             running_build,
             AGENT_BUILD,
-            already_attempted,
+            false,
             stamp.last_refresh_unix,
             now,
         ) {
@@ -1476,9 +1490,15 @@ mod imp {
                     ("terminal_result", "skipped".into()),
                     ("reason", "host_scan_failed".into()),
                     ("host_pid", host_pid.to_string()),
+                    (
+                        "wait_ms",
+                        (SHARED_REFRESH_RETRY_WAIT_SECS * 1000).to_string(),
+                    ),
                 ],
             );
-            return None;
+            // 枚举可能只是暂时失败（设备重连/枚举竞争）；保留 stale 记录，
+            // 否则旧 agent 的 socket 一直保持、不会重发 HELLO，就再也没人重试。
+            return Some(Duration::from_secs(SHARED_REFRESH_RETRY_WAIT_SECS));
         };
         let route = stale_refresh_route(members, rc003_members);
         if route == StaleRefreshRoute::Skip {
@@ -1491,8 +1511,18 @@ mod imp {
                     ("host_pid", host_pid.to_string()),
                     ("members", members.to_string()),
                     ("rc003_members", rc003_members.to_string()),
+                    (
+                        "wait_ms",
+                        (SHARED_REFRESH_RETRY_WAIT_SECS * 1000).to_string(),
+                    ),
                 ],
             );
+            // 0 个 RC003 常常是枚举暂时不完整；多个 RC003 则需要应用侧先选中
+            // 具体设备。两种情况都不动手，但都不放弃——60 秒后复查。
+            return Some(Duration::from_secs(SHARED_REFRESH_RETRY_WAIT_SECS));
+        }
+        if refresh_blocked_by_attempt(route, already_attempted) {
+            log_refresh_skipped_already_attempted(logger, running_build, host_pid);
             return None;
         }
 
@@ -1540,9 +1570,16 @@ mod imp {
                         ("members", members.to_string()),
                         ("rc003_members", rc003_members.to_string()),
                         ("gadget_maps", gadget_maps.to_string()),
+                        (
+                            "wait_ms",
+                            (SHARED_REFRESH_RETRY_WAIT_SECS * 1000).to_string(),
+                        ),
                     ],
                 );
-                return None;
+                // 这些条件都可能自行恢复（设备枚举、冷却到期、桥接重连、模块扫描
+                // 抖动），不能据此清掉 stale 记录；60 秒后复查，冷却到期后自然
+                // 再次发起。
+                return Some(Duration::from_secs(SHARED_REFRESH_RETRY_WAIT_SECS));
             }
             shared_instance = instance;
             shared_gadget_maps = gadget_maps;
@@ -1554,7 +1591,9 @@ mod imp {
         }
 
         stamp.last_refresh_unix = Some(now_unix());
-        stamp.tried.push(key);
+        if !already_attempted {
+            stamp.tried.push(key);
+        }
         write_refresh_stamp(&dir, &stamp);
         let logger = logger.fork();
         match route {
@@ -1604,7 +1643,8 @@ mod imp {
         None
     }
 
-    /// 同一组合已被尝试过：不再自动刷新，只折叠落日志（前 3 条 + 每 30 条一条）。
+    /// 独占宿主的同一组合已被尝试过：不再结束宿主，只折叠落日志
+    /// （前 3 条 + 每 30 条一条）。共享宿主不会走到这里——它按设备恢复冷却重试。
     static REFRESH_SKIPS: AtomicU64 = AtomicU64::new(0);
 
     fn log_refresh_skipped_already_attempted(logger: &Logger, running_build: &str, host_pid: u32) {
@@ -6535,8 +6575,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                             (
                                 "note",
                                 "宿主里跑的是上一代脚本（本轮接管的是旧实例）。\
-                                同一代次组合只自动刷新一次：独占宿主结束旧宿主，\
-                                共享宿主只恢复 RC003 设备节点、不结束宿主。\
+                                独占宿主结束旧宿主、每代次组合只自动刷新一次；\
+                                共享宿主只恢复 RC003 设备节点、不结束宿主，\
+                                按设备恢复冷却（10 分钟）持续重试直到新代接管。\
                                 若本条持续出现而功能未恢复，可重启机器或以管理员结束该 WUDFHost 进程。\
                                  另一条会因租约过期停清键，不适合做验收判据。"
                                     .into(),
@@ -12267,8 +12308,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     mod agent_refresh_tests {
         use super::{
             format_refresh_stamp, min_interval_remaining, parse_refresh_stamp, refresh_attempt_key,
-            should_auto_refresh_agent, should_refresh_stale_agent_host, stale_refresh_route,
-            AgentRefreshStamp, StaleRefreshRoute, AGENT_REFRESH_MIN_INTERVAL_SECS,
+            refresh_blocked_by_attempt, should_auto_refresh_agent, should_refresh_stale_agent_host,
+            stale_refresh_route, AgentRefreshStamp, StaleRefreshRoute,
+            AGENT_REFRESH_MIN_INTERVAL_SECS,
         };
 
         #[test]
@@ -12399,6 +12441,30 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             assert!(!should_refresh_stale_agent_host(2, 2));
             assert!(!should_refresh_stale_agent_host(1, 0));
             assert!(!should_refresh_stale_agent_host(0, 0));
+        }
+
+        #[test]
+        fn shared_host_refresh_retries_after_a_failed_attempt() {
+            // 2026-12-04：共享宿主的设备节点恢复不结束宿主，失败一次不是终局——
+            // 否则升级后旧代 agent 一旦首次替换失败，`tried` 会让它永久占着宿主，
+            // 来源绑定一直未就绪（空目标集）⇒ 界面永远显示“还没有生效”，
+            // 且“关掉再打开”只重启助手进程，无法恢复。
+            assert!(refresh_blocked_by_attempt(
+                StaleRefreshRoute::ExclusiveHost,
+                true
+            ));
+            assert!(!refresh_blocked_by_attempt(
+                StaleRefreshRoute::ExclusiveHost,
+                false
+            ));
+            assert!(!refresh_blocked_by_attempt(
+                StaleRefreshRoute::SharedHostDeviceNode,
+                true
+            ));
+            assert!(!refresh_blocked_by_attempt(
+                StaleRefreshRoute::SharedHostDeviceNode,
+                false
+            ));
         }
 
         #[test]
