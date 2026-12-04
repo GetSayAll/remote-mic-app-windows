@@ -275,7 +275,11 @@ function Install-Service {
     if ($SkipDriverCheck) {
         Write-Host "[driver] ensure skipped (-SkipDriverCheck)"
     } else {
-        Invoke-DriverEnsure (Join-Path $installDir "PhoneHidBroker.exe")
+        # The staged (new) broker, not the one still active in $installDir: the first
+        # rollout over an older deployment must not depend on the old binary knowing
+        # --install-driver (2026-12-04 real machine: old broker rejected the flag and
+        # aborted the whole deploy before activation).
+        Invoke-DriverEnsure (Join-Path $stage "PhoneHidBroker.exe")
     }
     Write-Host "[deploy] staged files=$($files.Count) verified=true"
     Stop-SayAllService
