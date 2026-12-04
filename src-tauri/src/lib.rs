@@ -8499,6 +8499,20 @@ mod tests {
             preuninstall.contains("!insertmacro SayAllRemovePhoneService"),
             "PREUNINSTALL 必须移除手机语音服务"
         );
+        // 过渡清理：perMachine 切换后接管旧 perUser 安装（静默卸载 + 兜底清注册项）。
+        let legacy = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyPerUserInstall");
+        for token in [
+            "HKCU \"${UNINSTKEY}\"",
+            "UninstallString",
+            "ExecWait",
+            "DeleteRegKey",
+        ] {
+            assert!(legacy.contains(token), "旧版清理宏缺少 `{token}`");
+        }
+        assert!(
+            postinstall.contains("!insertmacro SayAllRemoveLegacyPerUserInstall"),
+            "POSTINSTALL 必须接管旧 perUser 安装的清理"
+        );
     }
 
     /// 2026-10-08 产品决定（用户明确）：**卸载不再弹窗**——删不掉的东西由提权助手先做

@@ -709,7 +709,30 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ${EndIf}
 !macroend
 
+; 过渡清理（2026-12-04）：旧的 perUser 安装（HKCU 卸载项）与 perMachine 是
+; 两套独立安装；切换后旧条目/目录会残留。安装完成时用旧卸载器静默卸载一次
+; （其静默卸载不勾选删除应用数据，用户设置保留），再兜底清目录与注册项。
+; 失败一律非致命：清理只是整洁性问题，不能回滚已经成功的安装。
+!macro SayAllRemoveLegacyPerUserInstall
+  ReadRegStr $R1 HKCU "${UNINSTKEY}" "UninstallString"
+  ${If} $R1 != ""
+    IfFileExists "$R1" 0 sayall_legacy_registry_only
+      DetailPrint "Removing the previous per-user installation..."
+      ExecWait '"$R1" /S' $0
+      GetFullPathName $R2 "$R1\.."
+      RMDir /r "$R2"
+      Goto sayall_legacy_registry
+    sayall_legacy_registry_only:
+      DetailPrint "Previous per-user uninstaller is missing; removing its registry entry only."
+    sayall_legacy_registry:
+    DeleteRegKey HKCU "${UNINSTKEY}"
+    DeleteRegKey /ifempty HKCU "${MANUKEY}"
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
+  ; 旧 perUser 残留（升级过渡）；先清理再部署服务，避免两套安装并存。
+  !insertmacro SayAllRemoveLegacyPerUserInstall
   ; 手机语音服务：普通权限用户零介入（服务注册、allow 重钉、驱动确保一次完成）。
   !insertmacro SayAllEnsurePhoneService
   Push $R8
