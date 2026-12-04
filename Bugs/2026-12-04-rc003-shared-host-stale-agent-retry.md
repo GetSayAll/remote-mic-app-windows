@@ -78,6 +78,19 @@
 - 共享宿主（members>1）真机升级复现与新包自愈：deferred（需一台共享宿主机器；
   预期 `[AGENT-REFRESH]` 每 10 分钟冷却后重试，直到 `[HELLO] build` 变为当前代）。
 
+## 最终交付包与验证（2026-12-04）
+
+- 本地测试包：`target/release/bundle/nsis/无线麦 SayAll_1.9.25_x64-setup.exe`
+  （14,266,452 字节，SHA-256 `ac8bd122e63a102f19b5343f55c8b2439c56eebe8905f2e8efdfe6290fbc61ef`），
+  前端资源 20/20 嵌入校验 passed。
+- 安装校验：先卸载再全新安装（对已安装的同版本再次运行 setup 时 NSIS 返回退出码 2、
+  不覆盖文件，属预期）；helper/sayall-mcp/gadget 哈希一致，app exe 仅 UNK→NSS
+  3 字节差，内嵌修订号 `8d202211`，窗口截图 passed。
+- 启动回归（独占宿主）：`event=host_policy host=exclusive members=1`、
+  `enhanced_capture event=ownership_resumed usages=28,4a,4f,50,51,52,65,66,80,81,f1`、
+  `auto_trigger phase=completed terminal_result=passed reason=helper_connected`。
+- 共享宿主无键盘成员真机复验：deferred（本机 `members=1`）。
+
 ## 未覆盖边界
 
 - 若用户现场是「新 agent 已就绪、但 ContainerID 一直读不到」（`source_key_present=0`），
