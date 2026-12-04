@@ -91,6 +91,24 @@
   `auto_trigger phase=completed terminal_result=passed reason=helper_connected`。
 - 共享宿主无键盘成员真机复验：deferred（本机 `members=1`）。
 
+## 2026-12-04 现场 2（共享宿主含键盘成员，旧 agent 白名单免重启）
+
+- 1.9.13 → 1.9.19；`members=3 rc003_members=1 other_keyboard=1`；旧 agent
+  `2026-11-27.source-whitelist`；升级清理 `deferred_in_use`、设备节点恢复
+  每次 12 秒超时（与现场 1 相同）。
+- 现场证据：`[AGENT] msg=whitelist:learn source_nm=…`；HB
+  `foreign_source_ignored=108`（键盘报告被旧 agent 白名单忽略）；
+  1.9.19 给旧 agent 下发的 targets 是空集（`report= clear=`）。
+- 修复：helper 解析 agent 的 `whitelist:learn|switch|clear` 日志维护
+  `LEGACY_AGENT_WHITELIST_LEARNED`；已学习时 `agent_source_ready` 放行完整
+  目标集（旧 agent 只处理学习到的来源，物理键盘报告被忽略）；状态变化触发
+  targets 补发；已学习时不再主动 remove/scan（换代交给宿主自然重启）。
+- 用户操作：按一次语音键（日常操作）即触发学习并恢复；新连接保守从 false
+  开始，等下次学习。
+- 单测：白名单放行/清退、`refresh_defer_to_natural_restart` 扩为三参数。
+- 边界：若方向/OK/Enter 的报告句柄与语音键学习到的来源不同，这些键会被
+  fail-closed 忽略（不会误伤键盘），实际覆盖需现场复验（deferred）。
+
 ## 未覆盖边界
 
 - 若用户现场是「新 agent 已就绪、但 ContainerID 一直读不到」（`source_key_present=0`），
