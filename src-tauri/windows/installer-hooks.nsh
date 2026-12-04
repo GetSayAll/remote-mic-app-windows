@@ -187,6 +187,9 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  ; perMachine 下 $LOCALAPPDATA 会解析成 ProgramData；下面的信号/标记必须
+  ; 落在用户作用域（见 installer.nsi 的 SayAllUserScopeBegin 说明）。
+  !insertmacro SayAllUserScopeBegin
   ${IfNot} ${AtLeastBuild} ${SAYALL_MINIMUM_WINDOWS_BUILD}
     MessageBox MB_ICONSTOP|MB_OK "无线麦 SayAll 需要 Windows 10 1809（内部版本 17763）或更高版本。$\r$\nSayAll requires Windows 10 1809 (build 17763) or later."
     SetErrorLevel 1633
@@ -261,6 +264,7 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ; 任务本来就跨升级幸存）——升级恰恰要靠幸存的任务承载授权，helper 与
   ; 主程序同路径覆盖更新，幸存的任务指向的路径依然有效。安装路径不得
   ; 删任务。
+  !insertmacro SayAllUserScopeEnd
 !macroend
 
 ; ── 停止增强捕获助手并等它真正退出（2026-09-24）──────────────────────
@@ -541,6 +545,8 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ; 同 PREINSTALL：信号/标记文件必须落在用户作用域。
+  !insertmacro SayAllUserScopeBegin
   ; 卸载同样不得强杀正在连接的应用（AGENTS.md 同一条规则）。
   !insertmacro SayAllRequestGracefulExit uninstall
   ; MCP 是外部工具持有的只读服务；先停它，才能删除/覆盖 sayall-mcp.exe。
@@ -621,6 +627,7 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ; 非提权删除自己的任务通常被允许；即便个别环境拒绝，应用启动侧
   ; 还有"设置说开着但任务不存在 → 回落关闭"的对账兜底。
   nsExec::Exec 'schtasks /delete /f /tn "SayAll RC003 Helper"'
+  !insertmacro SayAllUserScopeEnd
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
