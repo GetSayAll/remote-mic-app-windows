@@ -150,32 +150,34 @@ export function captureFailureText(
 }
 
 /**
- * 「开关被应用自己关掉了」的一句解释（2026-10-15，issue #264 附加观察甲）。
+ * 「授权需要重新确认」的一句解释（2026-10-15 立，issue #264 附加观察甲；
+ * 2026-12-05 Phase 3 设置拆分后改写）。
  *
- * 启动对账会因授权/任务形态变化把开关回落（升级后最常见），但回落是静默的：
- * 用户只看到开关自己关了、功能没了，然后得出结论"升级后更差"。这句话只说
- * **为什么**与**怎么办**，不提任务、UAC、架构这些机制词（规范见
- * `docs/product-copy.md` §3）。
+ * 授权对账不再回落持久化开关（意图保留）：升级/任务缺失后开关仍显示开启，
+ * 但 Helper 能力未生效。这句话只说**为什么**与**怎么办**，不提任务、UAC、
+ * 架构这些机制词（规范见 `docs/product-copy.md` §3）。
  */
 export function captureRevokedText(name: string): string {
-  return t("{name}因为系统授权需要重新确认，已经被关掉了；重新打开一次就能继续使用。", {
+  return t("{name}需要重新确认系统授权才能生效；请把开关关掉再打开一次。", {
     name: localizedName(name),
   });
 }
 
 /**
- * 是否显示上面那句「被关掉了」的解释：开关在**关闭**态、且后端确实报了回落原因。
+ * 是否显示上面那句「需要重新确认授权」的解释：开关在**开启**态、且后端确实
+ * 报了授权原因。
  *
- * 开着的时候不显示（原因已被重新开启消解）；本机不可用（ARM64，switchState 为
- * `unavailable`）也不显示——那不是"重新打开一次"能解决的，本机不可用自有一句
- * （见 `captureFailureText`）。
+ * 2026-12-05（Phase 3 设置拆分）：开关不再被应用自己回落为关闭，所以判据从
+ * 「关闭态」改为「开启态」——关闭时没有"开着却不生效"的歧义，不需要解释。
+ * 本机不可用（ARM64，switchState 为 `unavailable`）也不显示——那不是"重新
+ * 打开一次"能解决的，本机不可用自有一句（见 `captureFailureText`）。
  */
 export function shouldShowCaptureRevoked(input: {
   switchState: CaptureSwitchState;
   revoked: Rc003CaptureRevoked | "unknown";
 }): boolean {
   return (
-    input.switchState === "off" &&
+    input.switchState === "on" &&
     input.revoked !== "none" &&
     input.revoked !== "unknown"
   );

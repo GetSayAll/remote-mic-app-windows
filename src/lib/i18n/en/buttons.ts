@@ -104,7 +104,7 @@ export default {
   "没能连接遥控器，请重试。": "Could not connect the remote. Try again.",
   "全按键支持没有切换成功。请关闭后重新开启；仍不行就先断开遥控器再重新配对。": "Full-key support could not be changed. Turn the switch off and on again; if that fails, disconnect the remote and pair it again.",
   "全按键支持还没有生效，正在自动重试。如果一直不恢复，请把开关关掉再打开。": "Full-key support has not taken effect. Retrying automatically; if it does not recover, turn the switch off and on again.",
-  "全按键支持因为系统授权需要重新确认，已经被关掉了；重新打开一次就能继续使用。": "Full-key support was turned off because Windows authorization needs to be confirmed again. Turn it on once to keep using it.",
+  "全按键支持需要重新确认系统授权才能生效；请把开关关掉再打开一次。": "Full-key support needs Windows authorization to be confirmed again before it can take effect. Turn the switch off and on again.",
   "返回": "Back",
   "调整常用语": "Edit Common Phrases",
   "按键映射": "Button Mapping",

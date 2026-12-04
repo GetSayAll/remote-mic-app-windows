@@ -586,6 +586,15 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   判据与文案：`src/lib/capture-switch.ts` 的 `shouldShowCaptureRevoked` / `captureRevokedText`；
   原因由 Rust 启动对账发布（`src-tauri/src/lib.rs` 的 `CaptureRevoke`，token 只进日志与诊断串，
   **不进用户文案**）。
+- 2026-12-05（Phase 3 设置拆分第一步：开关意图与助手授权解耦）：启动对账**不再**把
+  「全按键支持」/「支持更多输入工具」回落为关闭——开关保持用户的选择（意图），授权对账
+  只发布原因。因此提示句改为开启态显示：**「{名称}需要重新确认系统授权才能生效；
+  请把开关关掉再打开一次。」** 判据相应改为「开关在开启态 + 后端报了原因」
+  （关闭态、正在操作、本机不可用仍都不显示）；落点与优先级不变
+  （操作失败 > 需要重新授权 > 开着没生效）。英文：`{name} needs Windows authorization
+  to be confirmed again before it can take effect. Turn the switch off and on again.`。
+  同日行为：授权未就绪时常驻对账不空转触发助手（`auto_trigger phase=standby
+  reason=authorization_required`），避免每几秒一次必败的拉起。
 - 2026-10-19（组合动作界面/流程对齐 Mac，用户逐项标注）：新建即填默认名称「组合动作 N」
   （N 为当前库中第一个未占用的序号），不再以空名称进入向导；基本设置的动作卡增加选中态与「✓」，
   已选后在下方显示「已添加：<步骤类型> · 已有 N 个步骤，可在下一步修改顺序和参数。」；

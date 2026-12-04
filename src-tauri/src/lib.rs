@@ -2743,6 +2743,11 @@ fn rc003_auto_trigger_reconcile(
     let mut helper_accepts_seen: u64 = platform.rc003_bridge_snapshot().accepted_total;
     let mut helper_accept_streak: u32 = 0;
     let mut startup_failing_logged = false;
+    // Phase 3 设置拆分（2026-12-05）：(task_installed, reauth_required) 的缓存，
+    // 每 10 轮或唤醒时复查；`authorization_standby_logged` 只控制状态转换记一条。
+    let mut helper_authorization: Option<(bool, bool)> = None;
+    let mut helper_authorization_age: u32 = 0;
+    let mut authorization_standby_logged = false;
     loop {
         // 消费上一条睡眠的唤醒标记（每个分支只在本轮判一次，防陈旧）。
         let woken_early = std::mem::take(&mut last_sleep_woken);
@@ -2752,6 +2757,60 @@ fn rc003_auto_trigger_reconcile(
             .map(|settings| settings.rc003_capture_enabled)
             .unwrap_or(false);
         let snapshot = platform.rc003_bridge_snapshot();
+        // Phase 3 设置拆分（2026-12-05）：意图（开关）与 Helper 授权解耦。
+        // 任务缺失 / 授权需重确认时只保留意图，**不空转触发**——否则每几秒一次
+        // 必败的 `schtasks /run` 会刷屏，也可能撞上别的环境问题。授权状态 10 轮
+        // 复查一次（schtasks 查询有进程开销），开关命令的唤醒会立即复查。
+        let authorized = if enabled {
+            helper_authorization_age = helper_authorization_age.saturating_add(1);
+            let must_refresh = helper_authorization.is_none()
+                || helper_authorization_age >= 10
+                || woken_early
+                || resume_round;
+            if must_refresh {
+                helper_authorization_age = 0;
+                helper_authorization =
+                    Some((rc003_task::task_installed(), rc003_task::reauth_required()));
+            }
+            helper_authorization
+                .map(|(installed, reauth)| installed && !reauth)
+                .unwrap_or(false)
+        } else {
+            helper_authorization = None;
+            helper_authorization_age = 0;
+            false
+        };
+        if enabled && !authorized {
+            if !authorization_standby_logged {
+                let (installed, reauth) = helper_authorization.unwrap_or((false, false));
+                sayall_windows::gatt_note(format!(
+                    "rc003 feature=enhanced-capture action=auto_trigger phase=standby reason=authorization_required task_installed={installed} reauth_required={reauth}"
+                ));
+                authorization_standby_logged = true;
+                active_seen = false;
+            }
+            helper_accept_streak = 0;
+            helper_accepts_seen = snapshot.accepted_total;
+            startup_failing_logged = false;
+            consecutive = 0;
+            was_connected = false;
+            connected_since = None;
+            capture_inactive_logged = false;
+            capture_inactive_since = None;
+            capture_recover_last_at = None;
+            capture_recover_attempts = 0;
+            CaptureUnavailable::None.publish(&capture_unavailable);
+            CaptureHealth::Off.publish(&capture_health);
+            let wake = interruptible_reconcile_sleep(
+                AUTO_TRIGGER_IDLE_MS,
+                &mut wake_seen,
+                &mut resume_seen,
+            );
+            last_sleep_woken = wake == ReconcileWake::Command;
+            last_sleep_resume = wake == ReconcileWake::Resume;
+            continue;
+        }
+        authorization_standby_logged = false;
         // 「助手反复被接受却一次没接管」要在这里推进，而不是放在 Connected 分支：
         // 助手每轮活不过几秒时，对账多数轮次根本观察不到 Connected（快照从
         // Listening 直接变 Failed），只有累计接受次数能穿过这个抖动（issue #291）。
@@ -6533,20 +6592,22 @@ pub fn run() {
             // **先触发助手再写描述文件**会让助手读到上一轮主程序的过期端口，
             // 从此永远连不上（2026-09-27 真机复盘，「正在启动」永不结束的成因之一）。
             //
-            // 这里只做**授权对账**：卸载标记在 / 任务缺失 → 开关回落为关闭；
+            // 这里只做**授权对账**：卸载标记在 / 任务缺失 → 记录原因；
             // 是否触发不在这里定死——常驻对账每轮自己重读设置与桥接快照
             // （2026-10-04 起，见 rc003_auto_trigger_reconcile）。
-            // 「全按键支持」被主动关掉时的用户可见原因（2026-10-15，issue #264 附加观察甲）：
-            // 回落是静默的，界面必须能说出"为什么开关自己关了"，否则用户只会以为升级后变差。
+            // Phase 3 设置拆分（2026-12-05）：授权对账**不再回落持久化意图**——
+            // 「全按键支持」开关保持用户的选择，只在界面说明"需要重新确认授权"。
+            // 旧行为（save false）会让升级后的用户以为功能被移除了（issue #264），
+            // 也让与 Helper 无关的 ETW 三键路径被连坐关闭。
             let capture_revoked =
                 Arc::new(std::sync::atomic::AtomicU8::new(CaptureRevoke::None as u8));
             #[cfg(windows)]
             if saved_settings.rc003_capture_enabled {
                 let reauth_required = rc003_task::reauth_required();
                 let task_installed = rc003_task::task_installed();
-                // 架构 / 载荷前置：本机原生架构没有对应的助手与 Gadget 时，打开开关也永远
-                // 连不上（Issue #206：x64 助手对 ARM64 宿主）。先回落为关闭并落一条可分流
-                // 的日志，不做任何重试——界面据 get_capture_support 说明原因。
+                // 架构 / 载荷前置：本机原生架构没有对应的助手与 Gadget 时，助手路径
+                // 永远连不上（Issue #206：x64 助手对 ARM64 宿主）。意图保留，界面据
+                // get_capture_support 与下方原因说明不可用；不做任何重试。
                 let support = rc003_task::capture_support();
                 // 任务摘要：即使不回落也要落一行，否则"任务存在但助手不启动"的
                 // 现场只能靠反复试；字段只输出布尔/枚举，不输出路径或设备身份。
@@ -6579,12 +6640,11 @@ pub fn run() {
                 ));
                 if !support.available {
                     sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=revoked reason={} native_arch={} helper_expected={}",
+                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=not_effective reason={} native_arch={} helper_expected={}",
                         support.reason.as_deref().unwrap_or("unavailable"),
                         support.native_arch,
                         support.helper_expected
                     ));
-                    let _ = settings.save_rc003_capture_enabled(false);
                     CaptureRevoke::Unsupported.publish(&capture_revoked);
                 } else if task_snapshot
                     .as_ref()
@@ -6596,10 +6656,9 @@ pub fn run() {
                     // 但界面要空转约 25 秒才失败。这里回落开关，等用户拨一次开关重建任务——
                     // 重装任务要提权，不在启动时擅自弹 UAC（与"每次开启都重新授权"同源）。
                     sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=revoked reason=task_target_mismatch expected_helper={}",
+                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=not_effective reason=task_target_mismatch expected_helper={}",
                         support.helper_expected
                     ));
-                    let _ = settings.save_rc003_capture_enabled(false);
                     CaptureRevoke::TaskTargetMismatch.publish(&capture_revoked);
                 } else if let Some(issue) = task_snapshot.as_ref().and_then(|snapshot| snapshot.issue())
                 {
@@ -6608,7 +6667,7 @@ pub fn run() {
                     // 升级现场）。`schtasks /run` 仍可能返回成功，助手却不会出现；
                     // 回落开关并让用户拨一次重建，不能继续静默空转。
                     sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=revoked reason={} command_present={} command_exists={} command_matches={} task_enabled={} logon_type={} run_level={}",
+                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=not_effective reason={} command_present={} command_exists={} command_matches={} task_enabled={} logon_type={} run_level={}",
                         issue.as_str(),
                         bool_text(task_snapshot.as_ref().map(|snapshot| snapshot.command_present)),
                         bool_text(task_snapshot.as_ref().map(|snapshot| snapshot.command_exists)),
@@ -6623,7 +6682,6 @@ pub fn run() {
                             .and_then(|snapshot| snapshot.run_level.as_deref())
                             .unwrap_or("unknown"),
                     ));
-                    let _ = settings.save_rc003_capture_enabled(false);
                     CaptureRevoke::TaskUnusable.publish(&capture_revoked);
                 } else if task_snapshot
                     .as_ref()
@@ -6635,23 +6693,21 @@ pub fn run() {
                     // 调度器静默拦截任务动作，助手永远起不来。新版本用 XML 注册并显式
                     // 关闭；旧任务同样回落开关，等用户拨一次开关重建（重装要提权）。
                     sayall_windows::gatt_note(
-                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=revoked reason=task_power_policy_mismatch expected=battery_flags_off".to_owned(),
+                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=not_effective reason=task_power_policy_mismatch expected=battery_flags_off".to_owned(),
                     );
-                    let _ = settings.save_rc003_capture_enabled(false);
                     CaptureRevoke::TaskPowerPolicyMismatch.publish(&capture_revoked);
                 } else if reauth_required || !task_installed {
                     // 回落必须落诊断日志：开关在此被静默拉低，只打 stderr
                     // 意味着现场无法取证「回落有没有发生」（2026-09-28 复验
                     // 复盘的取证盲区）。reason 只陈述两个探针能支撑的结论。
                     sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=revoked reason={} reauth_required={reauth_required} task_installed={task_installed}",
+                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=not_effective reason={} reauth_required={reauth_required} task_installed={task_installed}",
                         if reauth_required {
                             "reauth_marker_present"
                         } else {
                             "task_missing"
                         }
                     ));
-                    let _ = settings.save_rc003_capture_enabled(false);
                     CaptureRevoke::publish(
                         if reauth_required {
                             CaptureRevoke::ReauthMarker
