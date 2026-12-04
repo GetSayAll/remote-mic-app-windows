@@ -131,7 +131,7 @@ pub mod voice_code {
     pub const AUDIO_UNAVAILABLE: &str = "voice_output_unavailable";
 }
 
-/// 设备层虚拟 HID 触发器（右 Alt）。
+/// 设备层虚拟 HID 触发器（手机：右 Alt；实体遥控器：左/右 Alt）。
 ///
 /// 豆包输入法会丢弃带 `LLKHF_INJECTED` 的按键（见
 /// `Bugs/2026-09-04-doubao-voice-hold-hotkey.md`），只能由可选 Helper 通过
@@ -141,6 +141,14 @@ pub trait VirtualHidTrigger: Send + Sync + std::fmt::Debug {
     fn available(&self) -> bool;
     /// Each press owns a separate connection. Closing it releases only this hold.
     fn press(&self) -> Result<Box<dyn VirtualHidHold>, String>;
+    /// 实体遥控器语音：按 `usage`（0x00E2 左 Alt / 0x00E6 右 Alt，白名单
+    /// 见 `rc003_bridge::VOICE_SYNTHABLE_USAGES`）按下设备级 Alt。默认实现
+    /// 沿用右 Alt，保证手机之外的既有实现无需改动；broker 实现必须显式
+    /// 覆盖，未知 usage 一律拒绝而不是静默换成右 Alt。
+    fn press_alt(&self, usage: u16) -> Result<Box<dyn VirtualHidHold>, String> {
+        let _ = usage;
+        self.press()
+    }
 }
 
 pub trait VirtualHidHold: Send + Sync + std::fmt::Debug {

@@ -761,6 +761,11 @@ impl Default for WindowsPlatform {
                 Arc::new(transcript_capture_windows::WindowsSnapshotProvider::default()),
                 transcript_capture::CaptureTimings::default(),
             ));
+            // 设备级虚拟键盘（机器级 broker）。手机语音与实体遥控器语音共用同一
+            // 中继宿主；未安装服务（无 token）时为 None，实体语音按 §5.11 留在
+            // 旧路径或明确不可用。
+            let virtual_hid = phone_hid::PhoneRelayHost::shared()
+                .map(|host| host as Arc<dyn phone_voice::VirtualHidTrigger>);
             let runtime = Arc::new(ble::BleRuntime::new(
                 Arc::clone(&audio),
                 Arc::clone(&usage),
@@ -769,6 +774,7 @@ impl Default for WindowsPlatform {
                 Arc::clone(&voice_input_tool),
                 Arc::clone(&gain_db),
                 Arc::clone(&transcript_capture),
+                virtual_hid,
             ));
             let voice_priority = Arc::new(voice_priority::VoicePriorityRuntime::new(
                 runtime.state_handle(),
@@ -781,6 +787,16 @@ impl Default for WindowsPlatform {
             // 提权助手读取后回连。没有这一段，RC003 的三键只会被"清空"（Windows 侧
             // 零事件），边沿永远送不进映射引擎 —— 表现为"能配置但按下去没反应"。
             let rc003_bridge = rc003_bridge::Rc003Bridge::start(button_mapping.sender());
+            let enhanced_capture_enabled = Arc::new(AtomicBool::new(false));
+            // 语音来源交接协调（§5.11）：broker 就绪/失效时在会话边界切换
+            // 报告层合成目标，绝不在按住会话中切走。
+            spawn_voice_broker_handoff(
+                runtime.state_handle(),
+                Arc::clone(&rc003_bridge),
+                Arc::clone(&voice_hold_hotkey),
+                Arc::clone(&voice_input_tool),
+                Arc::clone(&enhanced_capture_enabled),
+            );
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
             key_suppressor::set_remote_hid_activity_notify(Box::new(move || {
@@ -810,7 +826,7 @@ impl Default for WindowsPlatform {
                 audio,
                 raw_input,
                 rc003_bridge,
-                enhanced_capture_enabled: Arc::new(AtomicBool::new(false)),
+                enhanced_capture_enabled,
                 send_input,
                 transcript_capture,
             }
@@ -960,6 +976,70 @@ fn desired_voice_synth(
         return None;
     }
     hotkey.and_then(|chord| rc003_bridge::voice_synth_target(&chord))
+}
+
+/// 语音来源交接协调（§5.11，1B）：broker 就绪后旧报告层合成继续负责**当前**
+/// 按住会话，只在会话结束后的空闲窗口切到 broker；broker 失效时同样在空闲
+/// 窗口恢复旧合成（若仍获授权）。切换动作就是改写合成目标——目标 `None` =
+/// broker 拥有实体语音（助手停止改写），恢复 `Some` = legacy 接管。
+///
+/// 每拍比对「已下发的合成意图」（`key_gate::voice_synth_intended`）与当前应有
+/// 目标，不一致才落一行 `voice_owner_handoff` 并下发——这样既能响应服务
+/// 上线/掉线，也能在启动恢复设置（先按 legacy 下发）后补做交接。
+#[cfg(windows)]
+fn spawn_voice_broker_handoff(
+    state: Arc<Mutex<ConnectionSnapshot>>,
+    rc003_bridge: Arc<rc003_bridge::Rc003Bridge>,
+    voice_hold_hotkey: Arc<Mutex<Option<send_input::KeyChord>>>,
+    voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
+    enhanced_capture_enabled: Arc<AtomicBool>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("voice-broker-handoff".to_owned())
+        .spawn(move || {
+            const TICK: std::time::Duration = std::time::Duration::from_secs(3);
+            loop {
+                std::thread::sleep(TICK);
+                // 只在空闲窗口切换：按住中的会话必须由原 owner 收尾（§5.11）。
+                if lock(&state).voice_state != VoiceSessionState::Idle {
+                    continue;
+                }
+                let broker_ready =
+                    phone_hid::PhoneRelayHost::shared().is_some_and(|host| host.ready());
+                let _policy = lock(&ENHANCED_CAPTURE_POLICY_LOCK);
+                let hotkey = lock(&voice_hold_hotkey).clone();
+                let tool = *lock(&voice_input_tool);
+                let desired = desired_voice_synth(
+                    hotkey.clone(),
+                    tool,
+                    enhanced_capture_enabled.load(Ordering::Relaxed),
+                    SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed),
+                );
+                // 交接只覆盖 1B 范围（豆包 + 单 Alt）；其他工具的合成目标维持
+                // 既有策略（1C 再逐工具迁移）。
+                let broker_owns =
+                    broker_ready && ble::doubao_device_alt_usage(tool, hotkey.as_ref()).is_some();
+                let target = if broker_owns { None } else { desired };
+                if crate::key_gate::voice_synth_intended() == target.is_some() {
+                    continue;
+                }
+                rc003_bridge.set_voice_synth(target);
+                ble::gatt_note(format!(
+                    "voice_owner_handoff owner={} broker_ready={} tool={} target={} reason={}",
+                    if broker_owns { "broker" } else { "legacy" },
+                    broker_ready,
+                    ime::tool_label(tool),
+                    target
+                        .map(|usage| format!("0x{usage:04X}"))
+                        .unwrap_or_else(|| "off".to_owned()),
+                    if broker_ready {
+                        "broker_ready"
+                    } else {
+                        "broker_unavailable"
+                    }
+                ));
+            }
+        });
 }
 
 /// 快捷键录入暂停的平台侧完整语义（可离线单测）。

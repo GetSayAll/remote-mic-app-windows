@@ -8,6 +8,7 @@
 // next session:
 //   hello  : 'H' + 32-byte session token   (executor -> holder, once per connection)
 //   start  : 'S'                            (holder -> executor, session begins)
+//   key    : 'X' + selector                 (optional, holder -> executor, 1B)
 //   end    : 'E'                            (holder -> executor, clean session end)
 //   abort  : 'A'                            (holder -> executor, abnormal session end)
 // Inside a session the app's request/response bytes are relayed verbatim.
@@ -17,6 +18,15 @@ internal static class RelayProtocol
     public const byte FrameStart = (byte)'S';
     public const byte FrameEnd = (byte)'E';
     public const byte FrameAbort = (byte)'A';
+    /// <summary>
+    /// 1B key selection: 'X' followed by a selector byte opens a session for the
+    /// chosen device-level key. Right Alt needs no 'X' (old clients/executors stay
+    /// compatible); an executor that does not know 'X' treats it as a protocol
+    /// violation and releases immediately, so the client times out and falls back.
+    /// </summary>
+    public const byte FrameKey = (byte)'X';
+    public const byte KeyLeftAlt = 1;
+    public const byte KeyRightAlt = 2;
     public const int TokenLength = 32;
 
     public const string AppPipePrefix = "SayAll.PhoneDoubao.v1.";

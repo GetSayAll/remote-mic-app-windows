@@ -26,7 +26,7 @@ if (OperatingSystem.IsWindows() && args is ["--pipe", var expectedPid])
     await pipe.WaitForConnectionAsync(deadline.Token);
     if (!BrokerPipe.IsPeer(pipe, int.Parse(expectedPid))) return 2;
     var edges = new List<bool>();
-    await HoldSession.RunAsync(pipe, slot, edges.Add, deadline.Token);
+    await HoldSession.RunAsync(pipe, slot, (_, down) => edges.Add(down), deadline.Token);
     return edges.SequenceEqual([true, false]) ? 0 : 3;
 }
 
@@ -36,13 +36,13 @@ foreach (var (commands, replies, expected) in new[] {
     using var slot = new SemaphoreSlim(1, 1);
     using var io = new ScriptedStream(commands);
     var events = new List<string>();
-    await HoldSession.RunAsync(io, slot, down => events.Add(down ? "down" : "up"), CancellationToken.None);
+    await HoldSession.RunAsync(io, slot, (_, down) => events.Add(down ? "down" : "up"), CancellationToken.None);
     if (io.Replies != replies || string.Join(",", events) != expected || slot.CurrentCount != 1)
         throw new Exception("Unexpected outcome for " + commands);
 }
 using (var busy = new SemaphoreSlim(0, 1))
 using (var io = new ScriptedStream("D")) {
-    await HoldSession.RunAsync(io, busy, _ => throw new Exception("busy hold touched the keyboard"), CancellationToken.None);
+    await HoldSession.RunAsync(io, busy, (_, _) => throw new Exception("busy hold touched the keyboard"), CancellationToken.None);
     if (io.Replies.Length != 0) throw new Exception("busy press was acknowledged");
 }
 Console.WriteLine("Hold protocol tests passed");
@@ -50,21 +50,29 @@ Console.WriteLine("Hold protocol tests passed");
 // M2 relay framing: the holder prefixes sessions with S and terminates them with E
 // (clean) or A (abnormal). Stray bytes between sessions must never leak into the next
 // session; every session end must release the key.
+// 1B key selection: 'X' + selector (1 = left Alt, 2 = right Alt) opens the session for
+// that key; a bare 'D' keeps the right Alt default (old clients); an unknown selector is
+// not acknowledged and releases immediately (fail-closed).
 var relayToken = Encoding.ASCII.GetBytes(new string('x', RelayProtocol.TokenLength));
 var helloPrefix = "H" + new string('x', RelayProtocol.TokenLength);
 foreach (var (frames, repliesTail, expected) in new[] {
-    ("S" + "DKU", "DKU", "down,up"),
-    ("SD" + "A", "D", "down,up"),
-    ("SD" + "E", "D", "down,up"),
-    ("SD", "D", "down,up"),
+    ("S" + "DKU", "DKU", "2:down,2:up"),
+    ("SD" + "A", "D", "2:down,2:up"),
+    ("SD" + "E", "D", "2:down,2:up"),
+    ("SD", "D", "2:down,2:up"),
+    ("SX\u0001DKU", "X\u0001DKU", "1:down,1:up"),
+    ("SX\u0002DKU", "X\u0002DKU", "2:down,2:up"),
+    ("SX\u0009D", "X", ""),
     ("DU", "", ""),
-    ("SD" + "U" + "X" + "SD" + "U", "DUDU", "down,up,down,up"),
-    ("SD" + "U" + "A" + "SD" + "U", "DUDU", "down,up,down,up"),
+    ("SD" + "U" + "X" + "SD" + "U", "DUDU", "2:down,2:up,2:down,2:up"),
+    ("SD" + "U" + "A" + "SD" + "U", "DUDU", "2:down,2:up,2:down,2:up"),
 }) {
     using var slot = new SemaphoreSlim(1, 1);
     using var io = new ScriptedStream(frames);
     var events = new List<string>();
-    await RelaySession.RunAsync(io, slot, down => events.Add(down ? "down" : "up"), relayToken, CancellationToken.None);
+    await RelaySession.RunAsync(io, slot,
+        (key, down) => events.Add($"{key}:{(down ? "down" : "up")}"),
+        relayToken, CancellationToken.None);
     if (io.Replies != helloPrefix + repliesTail || string.Join(",", events) != expected || slot.CurrentCount != 1)
         throw new Exception("Unexpected relay outcome for " + frames);
 }
@@ -78,7 +86,7 @@ Console.WriteLine("Relay protocol tests passed");
     var io = new BlockingStream("SDK");
     var events = new List<string>();
     var run = RelaySession.RunAsync(io, slot,
-        down => { lock (events) events.Add(down ? "down" : "up"); },
+        (_, down) => { lock (events) events.Add(down ? "down" : "up"); },
         relayToken, CancellationToken.None, gate);
     var deadline = DateTime.UtcNow.AddSeconds(5);
     while (true) {

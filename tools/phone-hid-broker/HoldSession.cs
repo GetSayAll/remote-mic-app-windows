@@ -1,7 +1,9 @@
 // The connection is the lease. EOF, cancellation and protocol errors all release it.
+// The single-process server mode only ever submits the right Alt (the relay mode is
+// the product path and carries the key selector).
 internal static class HoldSession
 {
-    public static async Task RunAsync(Stream pipe, SemaphoreSlim slot, Action<bool> setRightAlt,
+    public static async Task RunAsync(Stream pipe, SemaphoreSlim slot, Action<byte, bool> setKey,
         CancellationToken stopping)
     {
         var buffer = new byte[1];
@@ -23,7 +25,7 @@ internal static class HoldSession
         bool held = true;
         try
         {
-            setRightAlt(true);
+            setKey(RelayProtocol.KeyRightAlt, true);
             await Acknowledge();
             while (true)
             {
@@ -33,7 +35,7 @@ internal static class HoldSession
                         await Acknowledge();
                         break;
                     case 'U':
-                        setRightAlt(false);
+                        setKey(RelayProtocol.KeyRightAlt, false);
                         held = false;
                         slot.Release();
                         await Acknowledge();
@@ -47,7 +49,7 @@ internal static class HoldSession
         {
             if (held)
             {
-                setRightAlt(false);
+                setKey(RelayProtocol.KeyRightAlt, false);
                 slot.Release();
             }
         }
