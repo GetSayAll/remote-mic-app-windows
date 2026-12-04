@@ -26,7 +26,10 @@ function Get-PropertyValue($object, [string] $name) {
 function Get-SayAllUninstallEntries {
     $entries = foreach ($root in @(
         "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
-        "HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+        "HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        # perMachine（2026-12-04，PR #488 起）：安装条目在机器 hive。
+        "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
     )) {
         if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
         foreach ($key in Get-ChildItem -LiteralPath $root) {
@@ -165,7 +168,8 @@ function Get-SingleInstallation([Version] $expectedVersion) {
 }
 
 function Assert-SingleShortcut {
-    $startMenuRoot = [Environment]::GetFolderPath("StartMenu")
+    # perMachine 安装器的快捷键落在公共开始菜单（SetShellVarContext all）。
+    $startMenuRoot = [Environment]::GetFolderPath("CommonStartMenu")
     $directory = Join-Path (Join-Path $startMenuRoot "Programs") $startMenuFolderName
     $shortcuts = @()
     if (Test-Path -LiteralPath $directory -PathType Container) {

@@ -24,7 +24,10 @@ function Get-PropertyValue($object, [string] $name) {
 function Get-SayAllUninstallEntries {
     $uninstallRoots = @(
         "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
-        "HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+        "HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        # perMachine（2026-12-04，PR #488 起）：安装条目在机器 hive。
+        "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
     )
     $entries = foreach ($root in $uninstallRoots) {
         if (-not (Test-Path -LiteralPath $root -PathType Container)) {
@@ -108,7 +111,7 @@ try {
 
     $entries = @(Get-SayAllUninstallEntries)
     if ($entries.Count -ne 1) {
-        throw "Expected one current-user SayAll uninstall entry after install, found $($entries.Count)"
+        throw "Expected one per-machine SayAll uninstall entry after install, found $($entries.Count)"
     }
     $entry = $entries[0]
     $registeredInstallLocation = Get-PropertyValue $entry "InstallLocation"
@@ -129,9 +132,10 @@ try {
     }
 
     $installLocation = [IO.Path]::GetFullPath($registeredInstallLocation.Trim().Trim('"')).TrimEnd('\')
-    $localAppDataRoot = [IO.Path]::GetFullPath($env:LOCALAPPDATA).TrimEnd('\')
-    if (-not $installLocation.StartsWith("$localAppDataRoot\", [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Current-user installer wrote outside LOCALAPPDATA: $installLocation"
+    $programFilesRoot = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+    $programFilesRoot = [IO.Path]::GetFullPath($programFilesRoot).TrimEnd('\')
+    if (-not $installLocation.StartsWith("$programFilesRoot\", [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Per-machine installer wrote outside Program Files: $installLocation"
     }
     if (-not (Test-Path -LiteralPath $installLocation -PathType Container)) {
         throw "Installed SayAll directory is missing: $installLocation"
@@ -141,7 +145,8 @@ try {
     # 升级路径，上一版留下的文件会让"缺件"看不出来。NSIS 压缩之后再没有别的办法看出来。
     & (Join-Path $PSScriptRoot "verify-installed-payload-set.ps1") -InstallDirectory $installLocation
 
-    $startMenuRoot = [Environment]::GetFolderPath("StartMenu")
+    # perMachine 安装器的快捷键落在公共开始菜单（SetShellVarContext all）。
+    $startMenuRoot = [Environment]::GetFolderPath("CommonStartMenu")
     $startMenuDirectory = Join-Path (Join-Path $startMenuRoot "Programs") $startMenuFolderName
     if (-not (Test-Path -LiteralPath $startMenuDirectory -PathType Container)) {
         throw "SayAll Start Menu folder is missing: $startMenuDirectory"

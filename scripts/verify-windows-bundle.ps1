@@ -17,8 +17,10 @@ if ($config.identifier -ne "app.getsayall.remote-mic.windows") {
 if ($config.bundle.publisher -ne "GetSayAll") {
     throw "Unexpected publisher: $($config.bundle.publisher)"
 }
-if ($config.bundle.windows.nsis.installMode -ne "currentUser") {
-    throw "NSIS installer must remain a current-user installation"
+# perMachine 迁移（2026-12-04，PR #488）：安装目录固定 Program Files，配合应用
+# 目录 ACL 保护；旧的"必须 currentUser"断言已随产品决策过期。
+if ($config.bundle.windows.nsis.installMode -ne "perMachine") {
+    throw "NSIS installer must remain a per-machine installation"
 }
 if ($config.bundle.windows.allowDowngrades -ne $false) {
     throw "Windows installer must reject downgrades"
@@ -26,6 +28,10 @@ if ($config.bundle.windows.allowDowngrades -ne $false) {
 $expectedInstallerHooks = "windows/installer-hooks.nsh"
 if ($config.bundle.windows.nsis.installerHooks -ne $expectedInstallerHooks) {
     throw "NSIS installer must reference $expectedInstallerHooks"
+}
+$configuredResources = @($config.bundle.resources)
+if ($configuredResources -notcontains "phone-service/") {
+    throw "bundle.resources must carry phone-service/ (phone voice service payload)"
 }
 $installerHooksPath = Join-Path (Split-Path -Parent $configPath) $expectedInstallerHooks
 if (-not (Test-Path -LiteralPath $installerHooksPath -PathType Leaf)) {
@@ -119,8 +125,11 @@ if ($stagedArm64.Count -eq $arm64PayloadNames.Count) {
             throw "arm64 payload override must declare $name"
         }
     }
-    if ($declaredPayloads.Count -ne $payloadNames.Count) {
-        throw "arm64 payload override must declare exactly $($payloadNames.Count) payloads, observed $($declaredPayloads.Count)"
+    if ($declaredPayloads -notcontains "phone-service/") {
+        throw "arm64 payload override must declare phone-service/ (phone voice service payload)"
+    }
+    if ($declaredPayloads.Count -ne ($payloadNames.Count + 1)) {
+        throw "arm64 payload override must declare exactly $($payloadNames.Count + 1) entries, observed $($declaredPayloads.Count)"
     }
 }
 if ($env:SAYALL_REQUIRE_ARM64_PAYLOAD -eq "1" -and $stagedArm64.Count -ne $arm64PayloadNames.Count) {
