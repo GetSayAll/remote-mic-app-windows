@@ -115,12 +115,14 @@ export default {
   // ---- Step 4: full-key support (optional) ----
   "开启全按键支持": "Turn on Full-key support",
   "建议开启": "Recommended",
-  "开启后，返回 / 音量+ / 音量− 才能自定义；豆包语音输入也需要它。":
-    "When on, Back, Volume+, and Volume− can be customized, and Doubao voice input needs it too.",
+  "开启后，返回 / 音量+ / 音量− 才能自定义。":
+    "When on, Back, Volume+, and Volume− can be customized.",
   "开启后，遥控器上的所有按键都能设置自定义功能，包括 Windows 默认收不到的返回 / 音量+ / 音量−。":
     "When it is on, every button on the remote can have its own action, including Back, Volume+, and Volume−, which Windows does not normally receive.",
   "已开启。返回 / 音量+ / 音量− 现在也能自定义。":
     "On. Back, Volume+, and Volume− can now be customized too.",
+  "首次开启后需要重启一次电脑，返回 / 音量+ / 音量− 才能使用；重启前这三个键暂时没有反应，其他按键和语音照常。":
+    "The first time you enable this, restart your PC once before Back, Volume+, and Volume− work. Until then those three keys do nothing; other keys and voice are unaffected.",
   "现在不开启也可以继续；以后可以在“按键”页随时打开。":
     "You can continue without turning it on and enable it later on the Buttons page.",
   "开启时 Windows 会弹出授权窗口，请选择“是”。":
@@ -224,6 +226,8 @@ export default {
   "本次设置": "This setup",
   "在豆包里把麦克风选为 CABLE Output；长按语音键保持右 Alt（出厂默认就是它）。":
     "In Doubao, set the microphone to CABLE Output. Keep the voice shortcut on Right Alt, which is the default.",
+  "第一次用豆包语音时，如果出现安装提示，请按提示完成，之后就能正常使用。":
+    "The first time you use Doubao voice, follow the install prompt if it appears; after that voice input works normally.",
   "支持更多输入工具": "More Input Tools",
   "每次开启都会弹出 Windows 授权窗口，请选择“是”。":
     "Each time you turn it on, Windows asks for authorization. Select Yes.",
