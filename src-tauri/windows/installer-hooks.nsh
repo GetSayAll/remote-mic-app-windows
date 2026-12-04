@@ -703,6 +703,7 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
       Delete "$R7\SayAllPhoneVoiceTest\relay.token"
       Delete "$R7\SayAllPhoneVoiceTest\relay.allow"
       Delete "$R7\SayAllPhoneVoiceTest\service.log"
+      Delete "$R7\SayAllPhoneVoiceTest\install.log"
       RMDir "$R7\SayAllPhoneVoiceTest"
     ${EndIf}
     Pop $R7
