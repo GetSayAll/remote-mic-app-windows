@@ -24,10 +24,11 @@ use windows::core::GUID;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, FILETIME, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::{
     ControlTraceW, EnableTraceEx2, OpenTraceW, ProcessTrace, StartTraceW, CONTROLTRACE_HANDLE,
-    EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_RECORD, EVENT_TRACE_CONTROL_QUERY,
-    EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_LOGFILEW_0, EVENT_TRACE_LOGFILEW_1,
-    EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, PROCESS_TRACE_MODE_EVENT_RECORD,
-    PROCESS_TRACE_MODE_REAL_TIME, TRACE_LEVEL_VERBOSE, WNODE_FLAG_TRACED_GUID,
+    EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_RECORD, EVENT_TRACE_CONTROL_FLUSH,
+    EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW,
+    EVENT_TRACE_LOGFILEW_0, EVENT_TRACE_LOGFILEW_1, EVENT_TRACE_PROPERTIES,
+    EVENT_TRACE_REAL_TIME_MODE, PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME,
+    TRACE_LEVEL_VERBOSE, WNODE_FLAG_TRACED_GUID,
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 
@@ -119,6 +120,23 @@ pub fn read_registry_state() -> RegistryState {
 pub fn parse_hci_disconnect(packet: &[u8]) -> Option<u16> {
     (packet.len() >= 5 && packet[0] == 0x05 && packet[1] == 0x04 && packet[2] == 0x00)
         .then(|| u16::from_le_bytes([packet[3], packet[4]]) & 0x0FFF)
+}
+
+/// LE Meta 连接完成（0x3E + 子事件 0x0E/0x0A，status 0）→（句柄，对端地址 LE）。
+///
+/// 参数布局：status:1 handle:2 role:1 peer_type:1 peer_addr:6 …
+/// （Enhanced 0x0A 的前 11 字节与 0x0E 相同；地址为 6 字节小端。）
+pub fn parse_le_connection_complete(packet: &[u8]) -> Option<(u16, [u8; 6])> {
+    if packet.len() < 11 || packet[0] != 0x3E || !matches!(packet[1], 0x0E | 0x0A) {
+        return None;
+    }
+    if packet[2] != 0x00 {
+        return None;
+    }
+    let connection = u16::from_le_bytes([packet[3], packet[4]]) & 0x0FFF;
+    let mut address = [0u8; 6];
+    address.copy_from_slice(&packet[6..12.min(packet.len())]);
+    Some((connection, address))
 }
 
 /// Event 402 的 raw UserData 布局（spike/上游一致）：kind 在 byte 3，
@@ -452,6 +470,30 @@ impl BindingState {
             self.bound = Some(connection);
             self.epoch = self.epoch.wrapping_add(1);
             self.tracker.release_all();
+            // 新绑定 = 干净基线：此前遗留的恢复窗口不得再压制派发
+            //（真机门禁：owner 初始化为 legacy 时的 release 曾永久置真）。
+            self.recovering = false;
+        }
+    }
+
+    /// LE 连接完成且对端地址等于预期遥控器 → 直接绑定该句柄（§5.4 正路）。
+    /// 地址不匹配的连接（其他 BLE 设备）被忽略；重新连接后旧句柄被替换。
+    pub fn observe_connection_complete(
+        &mut self,
+        connection: u16,
+        address: &[u8; 6],
+        expected: &[u8; 6],
+    ) {
+        if address != expected {
+            return;
+        }
+        self.observed_candidates.insert(connection);
+        self.ambiguous = false;
+        if self.bound != Some(connection) {
+            self.bound = Some(connection);
+            self.epoch = self.epoch.wrapping_add(1);
+            self.tracker.release_all();
+            self.recovering = false;
         }
     }
 
@@ -573,6 +615,8 @@ pub enum EtwFrame {
     },
     /// HCI 连接断开（采集侧观察，清理该连接的候选/绑定）。
     Disconnected { connection: u16 },
+    /// LE 连接完成：地址↔ACL 句柄（§5.4 身份绑定；重连不做 GATT 发现时的正路）。
+    ConnectionComplete { connection: u16, address: [u8; 6] },
 }
 
 /// 管线输入（两种承载共用：进程内会话适配器 / 机器级服务中继）。
@@ -595,7 +639,7 @@ pub enum EtwError {
     WorkerSpawn,
 }
 
-type FrameSink = Arc<dyn Fn(EtwFrame) + Send + Sync>;
+type FrameSink = Arc<dyn Fn(EtwFrame, i64) + Send + Sync>;
 
 struct CallbackContext {
     sink: FrameSink,
@@ -603,12 +647,31 @@ struct CallbackContext {
 
 /// 跨线程传递回调上下文所有权（raw pointer 不满足 Send；生命周期由
 /// 采集线程持有并在退出时释放）。
-struct SendContext(*mut CallbackContext);
-unsafe impl Send for SendContext {}
+/// 采集线程负载（raw pointer 整体跨线程；生命周期由 `run` 持有并在退出时释放）。
+struct WorkerPayload {
+    trace: windows::Win32::System::Diagnostics::Etw::PROCESSTRACE_HANDLE,
+    context: *mut CallbackContext,
+    name: Box<[u16]>,
+    logfile: Box<EVENT_TRACE_LOGFILEW>,
+}
+unsafe impl Send for WorkerPayload {}
 
-impl SendContext {
-    fn into_raw(self) -> *mut CallbackContext {
-        self.0
+impl WorkerPayload {
+    fn run(self) {
+        let handles = [self.trace];
+        let code = unsafe { ProcessTrace(&handles, None::<*const FILETIME>, None) };
+        crate::ble::gatt_note(format!("bthport_etw result=stopped status={}", code.0));
+        unsafe {
+            let _ = ControlTraceW(
+                CONTROLTRACE_HANDLE { Value: 0 },
+                windows::core::PWSTR(self.name.as_ptr() as *mut u16),
+                std::ptr::null_mut(),
+                EVENT_TRACE_CONTROL_STOP,
+            );
+            drop(Box::from_raw(self.context));
+        }
+        drop(self.logfile);
+        drop(self.name);
     }
 }
 
@@ -632,10 +695,22 @@ unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
         return;
     };
     let context = unsafe { &*(record.UserContext as *const CallbackContext) };
-    // HCI Disconnection Complete（event 0x05, len 4, status 0, handle LE）。
+    // HCI 事件（kind 2）：断开与 LE 连接完成（地址↔句柄的身份绑定，§5.4）。
     if kind == 2 {
         if let Some(connection) = parse_hci_disconnect(packet) {
-            (context.sink)(EtwFrame::Disconnected { connection });
+            let ts = record.EventHeader.TimeStamp;
+            (context.sink)(EtwFrame::Disconnected { connection }, ts);
+            return;
+        }
+        if let Some((connection, address)) = parse_le_connection_complete(packet) {
+            let ts = record.EventHeader.TimeStamp;
+            (context.sink)(
+                EtwFrame::ConnectionComplete {
+                    connection,
+                    address,
+                },
+                ts,
+            );
             return;
         }
     }
@@ -649,19 +724,27 @@ unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
             } else {
                 decode_report_usages(frame.payload).unwrap_or_default()
             };
-            (context.sink)(EtwFrame::KeyReport {
-                connection: frame.connection,
-                truncated: frame.truncated,
-                expected_value_len: frame.expected_value_len,
-                usages,
-            });
+            let ts = record.EventHeader.TimeStamp;
+            (context.sink)(
+                EtwFrame::KeyReport {
+                    connection: frame.connection,
+                    truncated: frame.truncated,
+                    expected_value_len: frame.expected_value_len,
+                    usages,
+                },
+                ts,
+            );
         }
         0x09 | 0x11 => {
             if discovery_mentions_rc003(&frame) {
-                (context.sink)(EtwFrame::Discovery {
-                    connection: frame.connection,
-                    mentions_rc003: true,
-                });
+                let ts = record.EventHeader.TimeStamp;
+                (context.sink)(
+                    EtwFrame::Discovery {
+                        connection: frame.connection,
+                        mentions_rc003: true,
+                    },
+                    ts,
+                );
             }
         }
         _ => {}
@@ -707,9 +790,31 @@ fn query_stats() -> Option<SessionStats> {
     })
 }
 
+/// 强制刷写实时会话缓冲。ETW 自动刷写只有整秒粒度（FlushTimer 最小 1s），
+/// 按键帧会压批等待 → 事件到回调约 1.3s；上游 Remote Buddy 用 100ms 周期
+/// `EVENT_TRACE_CONTROL_FLUSH` 对冲（同机 C# 对照：无 flush 1500-2020ms，
+/// 有 flush 114-207ms，2026-12-04 定位）。
+fn flush_session(handle: CONTROLTRACE_HANDLE) -> WIN32_ERROR {
+    let (mut holder, size) = properties_buffer();
+    let properties = holder.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
+    unsafe {
+        (*properties).Wnode.BufferSize = size as u32;
+        ControlTraceW(
+            handle,
+            windows::core::PCWSTR::null(),
+            properties,
+            EVENT_TRACE_CONTROL_FLUSH,
+        )
+    }
+}
+
+const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// 运行中的采集会话。Drop 时停止会话并等待处理线程退出。
 pub struct EtwSession {
     worker: Option<std::thread::JoinHandle<()>>,
+    flush_stop: Option<std::sync::mpsc::Sender<()>>,
+    flush_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl EtwSession {
@@ -723,6 +828,12 @@ impl EtwSession {
             (*properties).Wnode.BufferSize = size as u32;
             (*properties).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
             (*properties).LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+            // 低延时实时投递：小缓冲快速写满 + 1 秒定时刷写。默认 64 KB 缓冲
+            // 会让三键帧压在批次里等刷写（真机门禁实测按键到动作延迟数秒）。
+            (*properties).BufferSize = 1; // KB
+            (*properties).MinimumBuffers = 4;
+            (*properties).MaximumBuffers = 8;
+            (*properties).FlushTimer = 1;
         }
         let mut handle = CONTROLTRACE_HANDLE { Value: 0 };
         let mut status = unsafe {
@@ -777,58 +888,91 @@ impl EtwSession {
             return Err(EtwError::EnableProvider(enable));
         }
 
-        let context = SendContext(Box::into_raw(Box::new(CallbackContext { sink })));
-        // 仅整数拷贝，用于 spawn 失败时释放 Box（成功后由采集线程持有）。
-        let spawn_failure_cleanup = context.0;
-        let worker = std::thread::Builder::new()
-            .name("bthport-etw".to_owned())
-            .spawn(move || {
-                let context = context.into_raw();
-                let mut logfile = EVENT_TRACE_LOGFILEW {
-                    LoggerName: windows::core::PWSTR(name.as_ptr() as *mut u16),
-                    Anonymous1: EVENT_TRACE_LOGFILEW_0 {
-                        ProcessTraceMode: PROCESS_TRACE_MODE_REAL_TIME
-                            | PROCESS_TRACE_MODE_EVENT_RECORD,
-                    },
-                    Anonymous2: EVENT_TRACE_LOGFILEW_1 {
-                        EventRecordCallback: Some(event_record_callback),
-                    },
-                    Context: context as *mut core::ffi::c_void,
-                    ..Default::default()
-                };
-                let trace = unsafe { OpenTraceW(&mut logfile) };
-                if trace.Value == u64::MAX || trace.Value == 0 {
-                    let last = unsafe { windows::Win32::Foundation::GetLastError() };
-                    crate::ble::gatt_note(format!(
-                        "bthport_etw result=err reason=open_trace status={}",
-                        last.0
-                    ));
-                    unsafe { drop(Box::from_raw(context)) };
-                    return;
+        let context_ptr = Box::into_raw(Box::new(CallbackContext { sink }));
+        let name_box: Box<[u16]> = name.into_boxed_slice();
+        // OpenTrace 同步执行：失败必须能报告给调用方（否则会话存在却无人消费，
+        // 表面"已启动"、实际零事件——2026-12-04 真机门禁定位）。
+        let mut logfile = Box::new(EVENT_TRACE_LOGFILEW {
+            LoggerName: windows::core::PWSTR(name_box.as_ptr() as *mut u16),
+            Anonymous1: EVENT_TRACE_LOGFILEW_0 {
+                ProcessTraceMode: PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD,
+            },
+            Anonymous2: EVENT_TRACE_LOGFILEW_1 {
+                EventRecordCallback: Some(event_record_callback),
+            },
+            Context: context_ptr as *mut core::ffi::c_void,
+            ..Default::default()
+        });
+        let trace = unsafe { OpenTraceW(&mut *logfile) };
+        if trace.Value == u64::MAX || trace.Value == 0 {
+            let last = unsafe { windows::Win32::Foundation::GetLastError() };
+            unsafe {
+                let _ = ControlTraceW(
+                    handle,
+                    windows::core::PCWSTR(name_box.as_ptr()),
+                    properties,
+                    EVENT_TRACE_CONTROL_STOP,
+                );
+                drop(Box::from_raw(context_ptr));
+            }
+            return Err(EtwError::OpenTrace(last));
+        }
+        let worker = {
+            // spawn 失败时 closure 会被丢弃、payload 一起消失；上下文 Box 需单独兜底。
+            let context_cleanup = context_ptr;
+            let payload = WorkerPayload {
+                trace,
+                context: context_ptr,
+                name: name_box,
+                logfile,
+            };
+            let spawned = std::thread::Builder::new()
+                .name("bthport-etw".to_owned())
+                .spawn(move || payload.run());
+            match spawned {
+                Ok(worker) => Ok(worker),
+                Err(error) => {
+                    unsafe { drop(Box::from_raw(context_cleanup)) };
+                    Err(error)
                 }
-                crate::ble::gatt_note("bthport_etw result=started".to_owned());
-                let handles = [trace];
-                let code = unsafe { ProcessTrace(&handles, None::<*const FILETIME>, None) };
-                crate::ble::gatt_note(format!("bthport_etw result=stopped status={}", code.0));
-                unsafe {
-                    let _ = ControlTraceW(
-                        CONTROLTRACE_HANDLE { Value: 0 },
-                        windows::core::PWSTR(name.as_ptr() as *mut u16),
-                        std::ptr::null_mut(),
-                        EVENT_TRACE_CONTROL_STOP,
-                    );
-                    drop(Box::from_raw(context));
-                }
-            });
+            }
+        };
         let worker = match worker {
             Ok(worker) => worker,
             Err(_) => {
-                unsafe { drop(Box::from_raw(spawn_failure_cleanup)) };
+                unsafe {
+                    let name = session_name_wide();
+                    let (mut holder, _size) = properties_buffer();
+                    let properties = holder.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
+                    let _ = ControlTraceW(
+                        CONTROLTRACE_HANDLE { Value: 0 },
+                        windows::core::PCWSTR(name.as_ptr()),
+                        properties,
+                        EVENT_TRACE_CONTROL_STOP,
+                    );
+                    drop(Box::from_raw(context_ptr));
+                }
                 return Err(EtwError::WorkerSpawn);
             }
         };
+        crate::ble::gatt_note("bthport_etw result=started".to_owned());
+        let (flush_stop, flush_rx) = std::sync::mpsc::channel::<()>();
+        let flush_worker = std::thread::Builder::new()
+            .name("bthport-etw-flush".to_owned())
+            .spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    flush_rx.recv_timeout(FLUSH_INTERVAL)
+                {
+                    if flush_session(handle) != ERROR_SUCCESS {
+                        break;
+                    }
+                }
+            })
+            .ok();
         Ok(Self {
             worker: Some(worker),
+            flush_stop: Some(flush_stop),
+            flush_worker,
         })
     }
 
@@ -843,6 +987,12 @@ impl EtwSession {
     }
 
     fn stop_inner(&mut self) {
+        if let Some(flush_stop) = self.flush_stop.take() {
+            let _ = flush_stop.send(());
+        }
+        if let Some(flush_worker) = self.flush_worker.take() {
+            let _ = flush_worker.join();
+        }
         if let Some(worker) = self.worker.take() {
             let name = session_name_wide();
             let (mut holder, _size) = properties_buffer();

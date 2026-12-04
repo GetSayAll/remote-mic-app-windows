@@ -812,11 +812,14 @@ impl Default for WindowsPlatform {
             );
             // RC003 三键 ETW 管线（Phase 2，开发/验证门禁 SAYALL_RC003_ETW=1；
             // 未设置时完全不启动，行为与现状一致）。owner 交接见 §5.10。
+            // 发现证据由 Ready 后的 gatt_refresh 产生（ble.rs）；不再用
+            // attach 时断链补偿——它会立刻打断刚建立的绑定（真机门禁实测）。
             rc003_etw_pipeline::spawn_from_env(
                 Arc::clone(&enhanced_capture_enabled),
                 Arc::clone(&rc003_bridge),
                 button_mapping.sender(),
                 runtime.state_handle(),
+                None,
             );
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);

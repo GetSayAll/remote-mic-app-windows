@@ -17,7 +17,6 @@ use crate::bthport_etw::{
 };
 use crate::button_mapping::EngineMessage;
 use crate::raw_input::InputSource;
-use crate::ConnectionPhase;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -25,6 +24,24 @@ use std::time::Duration;
 
 /// 承载模式门禁：`1` = 进程内会话（开发）；`service` = 机器级服务中继（生产）。
 pub const ENV_GATE: &str = "SAYALL_RC003_ETW";
+/// 门禁/验证用：预期遥控器 BLE 地址（12 位十六进制，大小写不敏感，如
+/// `c05d39c2d9db`）。生产接线由设置层的所选设备地址提供（Phase 3）。
+pub const ENV_EXPECTED_ADDR: &str = "SAYALL_RC003_ADDR";
+
+/// 解析 `SAYALL_RC003_ADDR`：显示序十六进制 → 线上 LE 字节序。
+fn expected_address_from_env() -> Option<[u8; 6]> {
+    let text = std::env::var(ENV_EXPECTED_ADDR).ok()?;
+    let text: String = text.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if text.len() != 12 {
+        return None;
+    }
+    let mut bytes = [0u8; 6];
+    for (index, slot) in bytes.iter_mut().enumerate() {
+        let pair = &text[(5 - index) * 2..(5 - index) * 2 + 2];
+        *slot = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(bytes)
+}
 
 const FRAME_QUEUE: usize = 4096;
 const TICK: Duration = Duration::from_millis(200);
@@ -119,6 +136,7 @@ pub(crate) fn spawn_from_env(
     bridge: Arc<crate::rc003_bridge::Rc003Bridge>,
     engine: mpsc::Sender<EngineMessage>,
     ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
+    discovery_refresh: Option<crate::bthport_etw_relay::AttachNotify>,
 ) -> bool {
     let mode = std::env::var(ENV_GATE).ok();
     let mode = mode.as_deref();
@@ -132,7 +150,7 @@ pub(crate) fn spawn_from_env(
             None => return false,
         }
     } else {
-        if !crate::bthport_etw_relay::spawn(Arc::clone(&intent), events) {
+        if !crate::bthport_etw_relay::spawn(Arc::clone(&intent), events, discovery_refresh) {
             return false;
         }
         None
@@ -161,10 +179,12 @@ fn start_in_process_source(events: Sender<PipelineEvent>) -> Option<Arc<EtwSessi
     let (sender, receiver) = mpsc::sync_channel::<EtwFrame>(FRAME_QUEUE);
     let overflowed = Arc::new(AtomicBool::new(false));
     let sink_overflow = Arc::clone(&overflowed);
-    let session = match EtwSession::start(Arc::new(move |frame| match sender.try_send(frame) {
-        Ok(()) => {}
-        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-            sink_overflow.store(true, Ordering::Relaxed);
+    let session = match EtwSession::start(Arc::new(move |frame, _event_time: i64| {
+        match sender.try_send(frame) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                sink_overflow.store(true, Ordering::Relaxed);
+            }
         }
     })) {
         Ok(session) => Arc::new(session),
@@ -234,15 +254,24 @@ fn run_pipeline(
     intent: Arc<AtomicBool>,
     bridge: Arc<crate::rc003_bridge::Rc003Bridge>,
     engine: mpsc::Sender<EngineMessage>,
-    ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
+    _ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
     _keep_alive: Option<Arc<EtwSession>>,
 ) {
     let mut owner = OwnerTracker::default();
     let mut binding = BindingState::default();
     let mut trusted_runs: u32 = 0;
     let mut etw_ready = false;
-    let mut was_ble_ready = false;
     let mut truncated_logged = false;
+    let mut seen = (false, false); // discovery, key（门禁诊断）
+                                   // 门禁诊断：首次收到各类事件/绑定变更各落一行（生产可降级为诊断项）。
+
+    // 地址绑定（§5.4）：来自环境（门禁）或设置层注入（生产 Phase 3）。
+    let expected_address = expected_address_from_env();
+    if expected_address.is_none() {
+        crate::ble::gatt_note(
+            "three_key_etw notice=no_expected_address reason=discovery_binding_only".to_owned(),
+        );
+    }
 
     let send_edges =
         |edges: &[KeyEdge], engine: &mpsc::Sender<EngineMessage>, source_ready: bool| {
@@ -277,8 +306,26 @@ fn run_pipeline(
                 connection,
                 mentions_rc003,
             })) => {
+                if !seen.0 {
+                    seen.0 = true;
+                    crate::ble::gatt_note(format!(
+                        "three_key_etw notice=first_discovery conn={connection} mentions_rc003={mentions_rc003}"
+                    ));
+                }
                 if mentions_rc003 {
                     binding.observe_discovery(connection);
+                    crate::ble::gatt_note(format!(
+                        "three_key_etw bound conn={connection} epoch={}",
+                        binding.epoch()
+                    ));
+                }
+            }
+            Ok(PipelineEvent::Frame(EtwFrame::ConnectionComplete {
+                connection,
+                address,
+            })) => {
+                if let Some(expected) = expected_address.as_ref() {
+                    binding.observe_connection_complete(connection, &address, expected);
                 }
             }
             Ok(PipelineEvent::Frame(EtwFrame::KeyReport {
@@ -287,6 +334,16 @@ fn run_pipeline(
                 expected_value_len,
                 usages,
             })) => {
+                if !seen.1 {
+                    seen.1 = true;
+                    let recv_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|value| value.as_millis())
+                        .unwrap_or(0);
+                    crate::ble::gatt_note(format!(
+                        "three_key_etw notice=first_key_report conn={connection} usages={usages:?} truncated={truncated} recv_ms={recv_ms}"
+                    ));
+                }
                 if truncated && !truncated_logged {
                     truncated_logged = true;
                     crate::ble::gatt_note(format!(
@@ -304,9 +361,11 @@ fn run_pipeline(
             Ok(PipelineEvent::Frame(_)) => {}
             Ok(PipelineEvent::Trusted) => {
                 trusted_runs = trusted_runs.saturating_add(1);
-                if trusted_runs >= TRUSTED_RUNS_TO_RECOVER {
-                    etw_ready = binding.is_dispatch_ready();
-                }
+                crate::ble::gatt_note(format!(
+                    "three_key_etw notice=trusted run={trusted_runs} bound={} ready={}",
+                    binding.bound_handle().is_some(),
+                    binding.is_dispatch_ready()
+                ));
             }
             Ok(PipelineEvent::Loss(reason)) => {
                 trusted_runs = 0;
@@ -324,21 +383,16 @@ fn run_pipeline(
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        // BLE 链路断开（应用侧视角兜底）：解绑并收尾 ETW 手势。
-        let ble_ready = {
-            let snapshot = ble_state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            snapshot.phase == ConnectionPhase::Ready
-        };
-        if was_ble_ready && !ble_ready {
-            release_etw_full(&mut binding, &engine, "ble_disconnected");
-            etw_ready = false;
-            trusted_runs = 0;
-        }
-        was_ble_ready = ble_ready;
+        // 不再因「应用侧 BLE 语音链路断开」释放绑定/所有权：语音键结束后应用
+        // GATT 链路会断开（voice_attempt 后紧接 ble_disconnected），但 RC003 的
+        // 系统 HOGP 链路仍在（同 connection 句柄上的 ETW 按键帧持续到达，真机
+        // 门禁 2026-12-04 实测：语音键一按 owner 被误释放且永不恢复，三键失效）。
+        // 真正的遥控器链路丢失由 BthPort Disconnected 帧（hci_disconnected）处理。
 
         // §5.10 owner 选举（意图 = 全按键开关；ETW 就绪才接管）。
+        // `etw_ready` 每拍按"可信拍数 + 绑定状态"实时计算：绑定常发生在两次
+        // 心跳之间，只在 Trusted 事件里重算会永远错过这次交接（真机门禁实测）。
+        etw_ready = trusted_runs >= TRUSTED_RUNS_TO_RECOVER && binding.is_dispatch_ready();
         let intent_on = intent.load(Ordering::Relaxed);
         if let Some(transition) = owner.update(intent_on, true, etw_ready, binding.epoch()) {
             apply_transition(&transition, &mut binding, &bridge, &engine);

@@ -903,6 +903,12 @@ impl BleRuntime {
         let _ = self.sender.send(WorkerMessage::WakeReconnect);
     }
 
+    /// 强制重建一次 BLE 链路（语音空闲时）：采集器晚于首连就位后补做
+    /// Uncached 服务发现，供 RC003 ETW 绑定使用（§5.4）。尽力而为。
+    pub fn rediscover_now(&self) {
+        let _ = self.sender.send(WorkerMessage::RediscoverNow);
+    }
+
     /// 遥控器 HID 接口在 PnP 中重新出现触发的立即重连（`WM_INPUT_DEVICE_CHANGE`
     /// / `GIDC_ARRIVAL`，由 raw_input 消息线程调用；尽力而为，队列满即丢弃）。
     ///
@@ -1023,6 +1029,10 @@ pub(crate) enum WorkerMessage {
     ///
     /// 只提前、不门控：本信号缺失时重连行为与改造前完全一致。
     RemoteDeviceArrived,
+    /// 强制重建 BLE 链路（§5.4 绑定前提）：采集器/中继晚于首连就位时，
+    /// 断开重连让 Uncached 服务发现重新上线，绑定状态机才能拿到证据。
+    /// 仅在语音空闲时执行（按住会话不被打断）。
+    RediscoverNow,
     BatteryRead {
         connection_generation: u64,
         reading: crate::battery::BatteryReading,
@@ -1546,6 +1556,33 @@ fn worker_loop(
                 *lock(&state) = snapshot.clone();
                 apply_input_connection_phase(snapshot.phase);
                 let _ = reply.send(Ok(snapshot));
+            }
+            WorkerMessage::RediscoverNow => {
+                // 语音空闲才重建链路：采集器晚就位时补做一次 Uncached 发现（§5.4）。
+                if pipeline.state() == VoiceSessionState::Idle && preferred_device_id.is_some() {
+                    if let Err(error) = invalidate_connection(
+                        &mut session,
+                        &mut pipeline,
+                        &audio,
+                        &send_input,
+                        &mut typeless_tap,
+                        &mut held_hotkey,
+                        &mut held_virtual_hid,
+                        &mut connection_generation,
+                        &usage,
+                    ) {
+                        gatt_note(format!(
+                            "ble_rediscover action=teardown terminal_result=failed reason={error}"
+                        ));
+                    }
+                    backoff.reset();
+                    reconnect_deadline = Some(Instant::now());
+                    gatt_note("ble_rediscover action=teardown terminal_result=passed".to_owned());
+                } else {
+                    gatt_note(
+                        "ble_rediscover action=skipped reason=voice_busy_or_idle_link".to_owned(),
+                    );
+                }
             }
             WorkerMessage::WakeReconnect => {
                 // 遥控器 HID 活动（正在按键）：仅当无活动会话、有首选设备、
@@ -3544,6 +3581,11 @@ fn handle_control(
             if let Some(session) = session.as_ref() {
                 crate::remote_target::set(Some(session.address));
                 session.log_connection_parameters("ready");
+                // §5.4 绑定证据：主路径的 Uncached UUID 查询可能被 Windows
+                // 以 PnP 服务缓存直接应答（不上线路由）。这里用一个独立
+                // `BluetoothLEDevice` 做一次全服务枚举——实测会产生带 UUID 的
+                // ATT 发现响应，供 RC003 ETW 绑定（best-effort、异步、不阻塞）。
+                spawn_uncached_service_refresh(session.address);
             }
             let mut snapshot = lock(state);
             snapshot.phase = ConnectionPhase::Ready;
@@ -6279,6 +6321,40 @@ fn buffer_to_vec(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
     reader.ReadBytes(&mut bytes)?;
     let _ = reader.Close();
     Ok(bytes)
+}
+
+/// 独立设备的一次 Uncached 全服务枚举（§5.4 绑定证据，fire-and-forget）。
+///
+/// 应用主路径的 `GetGattServicesForUuidAsync(Uncached)` 可能被 Windows 直接
+/// 以 PnP 服务缓存应答（毫秒级、无线上流量）；EM 观测不到发现响应，RC003
+/// 绑定因此拿不到"地址/服务 UUID ↔ ACL 句柄"的证据。这里用新设备对象做
+/// 一次全枚举，实测会产生 Read By Group/Type 的线上响应（spike 轮 6）。
+fn spawn_uncached_service_refresh(address: u64) {
+    let _ = thread::Builder::new()
+        .name("gatt-refresh".to_owned())
+        .spawn(move || {
+            let outcome = (|| -> Result<usize, PlatformError> {
+                let operation =
+                    BluetoothLEDevice::FromBluetoothAddressAsync(address).map_err(windows_error)?;
+                let device = wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_refresh_device")?;
+                let operation = device
+                    .GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)
+                    .map_err(windows_error)?;
+                let result = wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_refresh_services")?;
+                let status = result.Status().map_err(windows_error)?;
+                require_success(status, "刷新 GATT 服务列表")?;
+                let count = result
+                    .Services()
+                    .ok()
+                    .and_then(|list| list.Size().ok())
+                    .unwrap_or(0);
+                Ok(count as usize)
+            })();
+            match outcome {
+                Ok(count) => gatt_note(format!("gatt_refresh result=passed services={count}")),
+                Err(error) => gatt_note(format!("gatt_refresh result=failed reason={error}")),
+            }
+        });
 }
 
 /// 有界等待 WinRT `IAsyncOperation`。

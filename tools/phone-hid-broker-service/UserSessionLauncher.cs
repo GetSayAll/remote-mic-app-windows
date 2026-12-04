@@ -1,0 +1,169 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+// Phase 2 延迟修复（2026-12-05 真机定位）：ETW 实时事件投递到 Session 0 的
+// SYSTEM 消费者约有 1.3 秒固有延迟；上游 Remote Buddy 在用户交互会话内消费
+// 没有此问题。服务因此把采集器启动到活动控制台会话：取该会话用户令牌的
+// 链接（提权）令牌，CreateProcessAsUser 到 winsta0\default。
+internal static class UserSessionLauncher
+{
+    const int TokenLinkedToken = 19; // TOKEN_INFORMATION_CLASS.TokenLinkedToken
+    const int SecurityImpersonation = 2;
+    const int TokenPrimary = 1;
+    const uint MAXIMUM_ALLOWED = 0x02000000;
+    const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+    const uint STARTF_USESHOWWINDOW = 0x00000001;
+    const short SW_HIDE = 0;
+
+    static readonly string LauncherLog = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments),
+        "sayall-etw-launcher.log");
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct STARTUPINFO
+    {
+        public uint cb;
+        public string? lpReserved;
+        public string? lpDesktop;
+        public string? lpTitle;
+        public uint dwX;
+        public uint dwY;
+        public uint dwXSize;
+        public uint dwYSize;
+        public uint dwXCountChars;
+        public uint dwYCountChars;
+        public uint dwFillAttribute;
+        public uint dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public uint dwProcessId;
+        public uint dwThreadId;
+    }
+
+    [DllImport("kernel32.dll")]
+    static extern uint WTSGetActiveConsoleSessionId();
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    static extern bool WTSQueryUserToken(uint sessionId, out IntPtr phToken);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool DuplicateTokenEx(IntPtr existingToken, uint access, IntPtr attrs,
+        int impLevel, int tokenType, out IntPtr newToken);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool GetTokenInformation(IntPtr token, int infoClass, out IntPtr info,
+        uint len, out uint retLen);
+
+    [DllImport("userenv.dll", SetLastError = true)]
+    static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
+
+    [DllImport("userenv.dll")]
+    static extern bool DestroyEnvironmentBlock(IntPtr env);
+
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateProcessAsUserW(IntPtr token, string? applicationName, string commandLine,
+        IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags,
+        IntPtr environment, string currentDirectory, ref STARTUPINFO startupInfo,
+        out PROCESS_INFORMATION processInformation);
+
+    static void Note(string line)
+    {
+        try
+        {
+            File.AppendAllText(LauncherLog, DateTime.Now.ToString("o") + " " + line + "\n");
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>启动到活动控制台会话；成功返回 pid，失败返回 0（原因写公共日志）。</summary>
+    public static int TryStart(string exe, List<string> arguments, string workingDirectory)
+    {
+        var sessionId = WTSGetActiveConsoleSessionId();
+        if (sessionId == 0xFFFFFFFF)
+        {
+            Note("failed reason=no_active_console");
+            return 0;
+        }
+        if (!WTSQueryUserToken(sessionId, out var userToken))
+        {
+            Note($"failed reason=wts_query err={Marshal.GetLastWin32Error()}");
+            return 0;
+        }
+        IntPtr elevated = IntPtr.Zero;
+        try
+        {
+            // 用户是管理员时取链接提权令牌（ETW 实时会话需要管理员权限）；
+            // 拿不到时退回普通用户令牌（采集会以访问拒绝失败并落日志）。
+            if (!GetTokenInformation(userToken, TokenLinkedToken, out elevated, (uint)IntPtr.Size, out _))
+            {
+                elevated = IntPtr.Zero;
+            }
+            var sourceToken = elevated != IntPtr.Zero ? elevated : userToken;
+            if (!DuplicateTokenEx(sourceToken, MAXIMUM_ALLOWED, IntPtr.Zero,
+                    SecurityImpersonation, TokenPrimary, out var primary))
+            {
+                Note($"failed reason=duplicate err={Marshal.GetLastWin32Error()}");
+                return 0;
+            }
+            try
+            {
+                CreateEnvironmentBlock(out var env, primary, false);
+                try
+                {
+                    var commandLine = "\"" + exe + "\" " + string.Join(" ", arguments.Select(Quote));
+                    var startup = new STARTUPINFO
+                    {
+                        cb = (uint)Marshal.SizeOf<STARTUPINFO>(),
+                        lpDesktop = @"winsta0\default",
+                        dwFlags = STARTF_USESHOWWINDOW,
+                        wShowWindow = SW_HIDE,
+                    };
+                    if (!CreateProcessAsUserW(primary, null, commandLine, IntPtr.Zero, IntPtr.Zero,
+                            false, CREATE_UNICODE_ENVIRONMENT, env, workingDirectory,
+                            ref startup, out var info))
+                    {
+                        Note($"failed reason=create err={Marshal.GetLastWin32Error()}");
+                        return 0;
+                    }
+                    CloseHandle(info.hThread);
+                    CloseHandle(info.hProcess);
+                    Note($"started pid={info.dwProcessId} session={sessionId}");
+                    return (int)info.dwProcessId;
+                }
+                finally
+                {
+                    if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
+                }
+            }
+            finally
+            {
+                CloseHandle(primary);
+            }
+        }
+        finally
+        {
+            if (elevated != IntPtr.Zero) CloseHandle(elevated);
+            CloseHandle(userToken);
+        }
+    }
+
+    static string Quote(string value) => value.Contains(' ')
+        ? "\"" + value.Replace("\"", "\\\"") + "\""
+        : value;
+}
