@@ -13,9 +13,12 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $serviceName = "SayAllPhoneVoiceTestSvc"
-# 宿主环境可能不完整：NSIS 安装器的子进程里 ProgramW6432 / ProgramFiles 可能
-# 缺失或被 WOW64 重定向成 "C:\Program Files (x86)"（2026-12-04 真机两连实证）。
-# 服务目录必须钉在 64 位 Program Files（非本地化目录名），Windows 上固定如此。
+# Host environments can be incomplete: in the NSIS installer's child PowerShell,
+# ProgramW6432 may exist while ProgramFiles is WOW64-redirected to
+# "C:\Program Files (x86)" (2026-12-04 real machine). Keep the service directory
+# pinned to the non-localized 64-bit "C:\Program Files". NOTE: comments in this
+# file must stay ASCII - PowerShell 5.1 reads BOM-less files as ANSI and
+# multi-byte comment bytes can swallow the following line break (2026-12-04).
 $programFilesRoot = $env:ProgramW6432
 if (-not $programFilesRoot) { $programFilesRoot = $env:ProgramFiles }
 if (-not $programFilesRoot) { $programFilesRoot = "C:\Program Files" }
@@ -214,9 +217,10 @@ function New-RelayToken {
 function Assert-ServiceRegistration([string]$ExpectedPath) {
     $registration = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
     if (-not $registration) { return }
-    # 升级路径：旧卸载器（维护卸载与升级共用 PREUNINSTALL）可能刚把服务标记
-    # 删除，SCM 在句柄全部关闭前仍返回一条 StartName 为空、State=StopPending
-    # 的记录；等它真正消失再判定，否则会误报注册不一致（2026-12-04 真机实证）。
+    # Upgrade path: the previous uninstaller (maintenance uninstall and upgrade
+    # share PREUNINSTALL) may have just marked the service for deletion; SCM keeps
+    # returning a row with an empty StartName and State=StopPending until every
+    # handle closes. Wait for it to vanish before judging a mismatch (2026-12-04).
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     while ($registration -and (-not $registration.StartName -or $registration.State -eq "StopPending") -and [DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 300
