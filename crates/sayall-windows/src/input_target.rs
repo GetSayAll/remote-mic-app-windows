@@ -186,6 +186,41 @@ pub fn uipi_blocks_injection(target: &TargetProbe) -> bool {
     uipi_blocks(own_integrity(), target.integrity)
 }
 
+/// `voice_target` 行（纯函数，单测覆盖）：语音和弦发出后输入法**未被确认触发**时的目标归因。
+///
+/// 与 `map_target` 的分工：映射注入有"注入回声"可判投递，语音和弦没有回声——只能靠
+/// 输入法侧判据（`voice_verify verdict=`）。两者共同的静默失败模式是 UIPI 丢弃
+/// （`SendInput` 照样返回成功、`GetLastError=0`），所以这里把本进程与目标的完整性
+/// 并排落出来：`uipi=blocked` = 普通权限发往提权窗口，`clear` = 可以排除这条，
+/// `unknown` = 至少一侧读不到，不得据此下结论。只在和弦真的走 `SendInput` 注入、且裁决
+/// 不是 reacted 时落——报告层合成由内核投递，本进程完整性挡不住它，那条路径落这行只会误导。
+pub fn format_voice_target(
+    session: u64,
+    tool: &str,
+    verdict: &str,
+    own: &str,
+    probe: &TargetProbe,
+) -> String {
+    let uipi = match (integrity_rank(own), integrity_rank(probe.integrity)) {
+        (0, _) | (_, 0) => "unknown",
+        (own_rank, target_rank) if target_rank > own_rank => "blocked",
+        _ => "clear",
+    };
+    format!(
+        "voice_target session={session} tool={tool} verdict={verdict} own_integrity={own} \
+         fg_pid={} fg_class={} fg_focus={} fg_integrity={} fg_elevated={} fg_visible={} \
+         fg_self={} uipi={}",
+        probe.fg_pid,
+        probe.fg_class,
+        probe.focus_class,
+        probe.integrity,
+        probe.elevated.as_str(),
+        probe.visible.as_str(),
+        probe.self_foreground,
+        uipi,
+    )
+}
+
 /// 当前连续被 UIPI 拦下的映射注入次数（成功一次即清零）。
 /// 提示只表达"最近一次映射注入被拦"，不是"本次运行曾发生过"。
 static UIPI_BLOCKED_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -599,5 +634,92 @@ mod tests {
         assert_eq!(uipi_blocked_total(), 2);
         clear_uipi_blocked();
         assert_eq!(uipi_blocked_total(), 0);
+    }
+
+    fn elevated_target() -> TargetProbe {
+        TargetProbe {
+            fg_pid: 11424,
+            fg_class: "dc007969".to_owned(),
+            fg_hkl: 0x0804_0804,
+            focus_class: "dc007969".to_owned(),
+            focus_pid: 11424,
+            integrity: "high",
+            elevated: Tri::True,
+            visible: Tri::True,
+            iconic: Tri::False,
+            self_foreground: false,
+        }
+    }
+
+    #[test]
+    fn voice_target_line_blames_uipi_when_the_target_runs_elevated() {
+        // issue #402/#483 现场：微信输入法和弦发出后 `voice_verify verdict=unknown`，
+        // 目标（DeepSeek Harness）以管理员运行。这一行必须把"谁发的、发给谁、拦没拦"
+        // 一次说清，否则报障只能停在 unknown。
+        let line = format_voice_target(95, "wetype", "unknown", "medium", &elevated_target());
+        assert!(
+            line.starts_with("voice_target session=95 tool=wetype verdict=unknown"),
+            "{line}"
+        );
+        assert!(line.contains("own_integrity=medium"), "{line}");
+        assert!(line.contains("fg_pid=11424"), "{line}");
+        assert!(line.contains("fg_integrity=high"), "{line}");
+        assert!(line.contains("fg_elevated=true"), "{line}");
+        assert!(line.contains("uipi=blocked"), "{line}");
+    }
+
+    #[test]
+    fn voice_target_line_clears_uipi_for_same_or_lower_integrity_targets() {
+        let same = format_voice_target(
+            7,
+            "wetype",
+            "not_reacted",
+            "medium",
+            &TargetProbe {
+                integrity: "medium",
+                elevated: Tri::False,
+                ..sample_target()
+            },
+        );
+        assert!(same.contains("uipi=clear"), "{same}");
+        let lower = format_voice_target(
+            7,
+            "wetype",
+            "not_reacted",
+            "high",
+            &TargetProbe {
+                integrity: "medium",
+                ..sample_target()
+            },
+        );
+        assert!(lower.contains("uipi=clear"), "{lower}");
+    }
+
+    #[test]
+    fn voice_target_line_reports_unknown_instead_of_guessing() {
+        let line = format_voice_target(
+            3,
+            "doubao",
+            "unknown",
+            "medium",
+            &TargetProbe {
+                fg_class: "none".to_owned(),
+                focus_class: "none".to_owned(),
+                integrity: "unknown",
+                ..Default::default()
+            },
+        );
+        assert!(line.contains("fg_integrity=unknown"), "{line}");
+        assert!(line.contains("uipi=unknown"), "{line}");
+        assert!(!line.contains("uipi=blocked"), "{line}");
+    }
+
+    #[test]
+    fn voice_target_line_never_carries_plaintext_window_class() {
+        let line = format_voice_target(95, "wetype", "unknown", "medium", &elevated_target());
+        for forbidden in ["Chrome_WidgetWin", "DeepSeek", "Notepad"] {
+            assert!(!line.contains(forbidden), "{line} leaked {forbidden}");
+        }
+        assert!(line.contains("fg_class=dc007969"), "{line}");
     }
 }

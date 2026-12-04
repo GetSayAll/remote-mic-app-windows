@@ -692,6 +692,7 @@ pub(crate) fn spawn_mic_verify(
     marker_baseline: u64,
     session_state: Arc<Mutex<ConnectionSnapshot>>,
     heal: Option<ImeHealContext>,
+    target: Option<crate::input_target::CapturedTarget>,
 ) {
     const SAMPLES_MS: [u64; 2] = [800, 2500];
     let _ = std::thread::Builder::new()
@@ -735,6 +736,21 @@ pub(crate) fn spawn_mic_verify(
                     } else {
                         "false"
                     },
+                ));
+            }
+            // "按了没反应"最贵的一格：输入法侧判据只能说明"没观察到开麦"，说明不了
+            // 和弦有没有进到目标窗口。这里补一行目标归因（issue #402/#483：
+            // DeepSeek Harness 全程 `verdict=unknown`、同机记事本正常，日志里
+            // 却读不出"发给谁、对方什么权限"）。`target` 只在 SendInput 和弦路径被填入——
+            // 报告层合成由内核投递、不受本进程完整性限制，那条路径不落行以免误导归因。
+            if let Some(target) = target.filter(|_| reaction != WetypeReaction::Reacted) {
+                let probe = crate::input_target::probe_captured(target);
+                crate::ble::gatt_note(crate::input_target::format_voice_target(
+                    session,
+                    tool,
+                    reaction_log_str(reaction),
+                    crate::input_target::own_integrity(),
+                    &probe,
                 ));
             }
             if reaction != WetypeReaction::NotReacted {

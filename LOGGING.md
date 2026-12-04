@@ -189,6 +189,28 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
 隐私：只落进程号、类名哈希、完整性级别、布局与错误码；不含窗口标题、可执行文件路径、
 用户名、输入文字或设备身份。
 
+### 语音和弦注入目标归因（2026-12-04，issue #402/#483）
+
+- `voice_target session=<n> tool=<wetype|doubao|…> verdict=<unknown|not_reacted> own_integrity=… fg_pid=<n> fg_class=<hash> fg_focus=<hash> fg_integrity=… fg_elevated=… fg_visible=… fg_self=… uipi=blocked|clear|unknown`
+  按下后 800/2500ms 两个采样点的合并裁决**不是 `reacted`** 时落一行；`voice_verify … verdict=reacted`
+  的正常按住不查令牌、不落该行（与 `map_target` 的按需落盘同一原则）。句柄与 pid 在按下这一瞬
+  捕获（`capture_target`），完整探测在验证线程里做——验证时前台可能已换窗口，但探测的是按下时
+  那个句柄，归因不漂移。
+- **只在 `voice_attempt … path=send_input` 的按住上出现**：报告层合成（`path=report_layer_synth`）
+  由 `WUDFHost` 投递，内核不受本进程完整性限制，"目标提权"在那条路径上不是失败原因，因此不落
+  `voice_target`，避免给出假线索。看到 `verdict=unknown` 而**没有** `voice_target` 行时，先按
+  `voice_attempt` 的 `path=`/`synth=` 判本轮走的是哪条注入路径。
+- 与 `map_target` 的分工：映射注入有 `echo_delta` 可判投递，语音和弦**没有回声**——marker/开麦/
+  录音会话三条判据只能说明"没观察到开麦"，说明不了"和弦有没有进目标窗口"。两者共同的静默失败
+  模式是 UIPI 丢弃（`SendInput` 返回满数、`GetLastError=0`）。
+- 判读：`verdict=unknown|not_reacted` + `uipi=blocked` → 目标以管理员身份运行，普通权限的无线麦
+  投不进和弦；解法与按键映射一致（取消「以管理员身份运行」并完全退出含托盘进程后重启该 App）。
+  `uipi=clear` 才继续查输入法侧（`ime_activation`、`wetype_check`、`voice_capture_input`）。
+  `uipi=unknown` = 至少一侧完整性读不到，不得据此下结论。
+- 本轮**只补日志与判读**：不改注入行为、不新增提权投递路径（与 2026-11-27 的产品边界一致），
+  界面也不加"目标提权"提示——等这条日志拿到真实样本后再决定是否上 UI。
+- 隐私：同 `map_target`，只落进程号、类名哈希、完整性级别与布尔量。
+
 ### 向导主按钮可见性（2026-11-24）
 
 - 步骤进入（DOM 更新后）、resize 去抖 250ms、点击主按钮时各落一条

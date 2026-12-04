@@ -3457,6 +3457,11 @@ fn handle_control(
             let verify_marker = crate::ime::mic_marker_for(attempt_tool);
             let verify_baseline = verify_marker.and_then(crate::wetype_revive::mic_observation_for);
             let fg_probe = crate::ime::foreground_probe();
+            // 和弦是发给"按下这一瞬的前台窗口"的：句柄与 pid 必须在注入前拿到，
+            // 验证线程 2.5 秒后才知道结果，那时前台可能已经换人（与映射注入同理）。
+            // 只在 SendInput 和弦路径取样——报告层合成由内核投递，不受本进程完整性
+            // 限制，那条路径上"目标提权"不是失败原因，落一行反而会误导归因。
+            let mut voice_target = None;
             // 2026-10-28：按住期间"遥控器语音键的键盘报告有没有进 OS"的基线。
             // 与开麦/存活标记同在注入前取样（之后取会把本次按住自己的边沿吃掉）。
             let f5_baseline = crate::key_suppressor::f5_snapshot();
@@ -3588,6 +3593,7 @@ fn handle_control(
                         lock(state).last_error = Some(error);
                     }
                 }
+                voice_target = Some(crate::input_target::capture_target());
                 if let Err(error) = send_input.press(&chord) {
                     gatt_note(format!(
                         "chord_press result=err session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
@@ -3662,6 +3668,7 @@ fn handle_control(
                     marker_baseline,
                     std::sync::Arc::clone(state),
                     heal,
+                    voice_target,
                 );
             }
             if let Err(error) = audio.begin_session(generation) {
