@@ -13,7 +13,12 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $serviceName = "SayAllPhoneVoiceTestSvc"
-$installDir = Join-Path $env:ProgramFiles "SayAllPhoneVoiceTest"
+# 32 位宿主（NSIS 安装器，或任何 WOW64 下的 PowerShell）里 $env:ProgramFiles
+# 会被文件系统重定向解析成 "C:\Program Files (x86)"；服务目录与注册路径必须
+# 钉在 64 位 Program Files，否则与既有注册比较不相等、拒绝部署
+# （2026-12-04 真机：静默安装里 "Existing service registration differs"）。
+$programFilesRoot = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+$installDir = Join-Path $programFilesRoot "SayAllPhoneVoiceTest"
 $dataDir = Join-Path $env:ProgramData "SayAllPhoneVoiceTest"
 $tokenPath = Join-Path $dataDir "relay.token"
 $logPath = Join-Path $dataDir "service.log"
