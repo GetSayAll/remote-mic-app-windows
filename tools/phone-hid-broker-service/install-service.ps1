@@ -4,7 +4,10 @@ param(
     [switch]$Uninstall,
     [switch]$PurgeData,
     [switch]$Status,
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    # Executable allowed to own the relay pipe (holder/app side). The executor refuses
+    # to attach to any other process; the path+hash pair is written to relay.allow.
+    [string]$RelayServerAllow = ""
 )
 $ErrorActionPreference = "Stop"
 $serviceName = "SayAllPhoneVoiceTestSvc"
@@ -240,6 +243,18 @@ function Install-Service {
     }
     Assert-DeploySource $stage
     New-RelayToken
+    if ($RelayServerAllow) {
+        if (-not (Test-Path -LiteralPath $RelayServerAllow -PathType Leaf)) { throw "RelayServerAllow executable not found: $RelayServerAllow" }
+        Assert-NoReparsePoint $RelayServerAllow
+        $allowPath = Join-Path $dataDir "relay.allow"
+        $allowHash = (Get-FileHash -LiteralPath $RelayServerAllow -Algorithm SHA256).Hash.ToLowerInvariant()
+        $allowExe = (Get-Item -LiteralPath $RelayServerAllow).FullName
+        $content = "# installer-managed relay server allowlist`r`nsha256=$allowHash`r`npath=$allowExe`r`n"
+        [IO.File]::WriteAllText($allowPath, $content, [Text.Encoding]::ASCII)
+        Write-Host "[allow] relay server pinned to $allowExe"
+    } else {
+        Write-Warning "[allow] no -RelayServerAllow given; relay.allow was not updated (executor will reject unpinned servers)"
+    }
     Write-Host "[deploy] staged files=$($files.Count) verified=true"
     Stop-SayAllService
     $movedOld = $false
