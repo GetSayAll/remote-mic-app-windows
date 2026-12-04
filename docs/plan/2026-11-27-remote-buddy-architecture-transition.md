@@ -1,7 +1,7 @@
 # SayAll Windows 全面转向 Remote Buddy 技术路线的开发计划
 
-- 状态：开发计划。本文定义迁移目标、交付顺序与验收条件。新路径尚待 SayAll 实现和真机验收。
-- 修订：2026-12-03。SayAll 主线 [`8c17483`](https://github.com/GetSayAll/remote-mic-app-windows/commit/8c17483f12009173b0831bc8f26094822cea18ad)，Remote Buddy Windows [`b05f38b`](https://github.com/zfdang/remote-buddy-windows/tree/b05f38bc7fe5138e82528e0493804e41f9c8a80d)。
+- 状态：开发计划。本文定义迁移目标、交付顺序与验收条件。手机首版（1A）已交付并在真机通过；实体语音（1B/1C）与按键（Phase 2）新路径尚待实现和真机验收。
+- 修订：2026-12-04。SayAll 主线 [`276b63e4`](https://github.com/GetSayAll/remote-mic-app-windows/commit/276b63e466229a0cc6b2b37b62c8763589e70c34)，Remote Buddy Windows [`b05f38b`](https://github.com/zfdang/remote-buddy-windows/tree/b05f38bc7fe5138e82528e0493804e41f9c8a80d)。
 - 交付范围：Windows 公开宿主、私有移动端运行时接线、可选机器级组件、安装与更新。产品继续支持小米 RC001、RC003 和已配对的 SayAll 移动端。
 - 路线：先交付 iPhone 在 Windows 上使用豆包，再迁实体遥控器语音和普通键、三键。目标是已支持的系统和型号在全新安装时可用新路径完成日常操作。升级用户按能力交接，最后退役旧 Helper。
 - 系统下限沿用已定方案：新架构最低 Windows 10 1903 x64，Windows 11 ARM64 独立验收。提高安装器下限前须先保护 1809 旧客户端的更新入口（§6.3）。
@@ -27,6 +27,7 @@
 | 复审 P2 独占/共享宿主 | §5.9 拆分独占宿主、共享有键盘/未知两种对照，记录实际 owner |
 | 复审 P2 1809 存量更新器 | §6.3 增加 OS 感知更新门禁/兼容入口；从已发布 1809 稳定/预览客户端验收 |
 | 复审 P2 手机快捷键范围 | §3.1 明确手机首版只支持豆包右 Alt，但右 Alt 仍需 hold token/epoch；其他工具左 Alt 仍走 SendInput；豆包左 Alt 明确拒绝 |
+| 1A 已交付（2026-12-04） | 手机豆包经本机中继 → 机器级服务 → HIDMaestro 上线（#478–#495），1.9.36 真机通过。§3/§3.1/§7/§9/§10 的“生产组装仍 `virtual_hid: None`”已按现状更新 |
 
 ## 1. 目标
 
@@ -66,13 +67,13 @@ iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input �
 | 能力 | 当前 | 目标 |
 |---|---|---|
 | 豆包物理遥控器语音 | RC003 Helper 注入 WUDFHost，把 `0x003E` 槽替换为 `0x00E6` | HIDMaestro 虚拟 USB 键盘发送右 Alt |
-| 豆包手机语音 | `PhoneVoiceAccess` 已合入；生产组装仍 `virtual_hid: None`，直接拒绝 | HIDMaestro `VirtualHidTrigger`，press/release + 释放凭据 |
+| 豆包手机语音 | 已交付：生产组装经 `phone_hid::PhoneRelayHost` 本机中继到机器级服务，设备级右 Alt；1.9.36 真机通过（#478–#495） | 保持；1C 扩展其他工具，豆包左 Alt 仍明确拒绝 |
 | 返回/音量± 捕获 | Helper Hook `0x80018483` 读取报告并上报 | BthPort ETW Event 402 读取 `0x0064` 报告 |
 | 三键清键 | Helper 在报告层清零 | **不需要**；三键在 `kbdhid` 已丢弃，无原生动作 |
 | 普通映射键抑制 | `key_gate` + Helper 报告层清键 | Raw Input + `key_gate`；Helper 退役前必须通过普通键新旧对照；未通过/未交接时保留 legacy 当前负责的普通键与三键 |
 | 语音键 F5 | Helper 清键/合成 + key_suppressor | HIDMaestro + 独立 F5 guard/key gate |
 | 设置 | `rc003_capture_enabled` 同时控制全按键和“支持更多输入工具” | 拆成用户意图、授权状态、就绪状态三组；旧开关只迁移意图，不自动授权 |
-| 权限 | 提权计划任务 + UAC + Frida 注入 | 普通权限主程序 + 提权 HIDMaestro broker；ETW 管理员配置；无注入 |
+| 权限 | 手机语音：普通权限主程序 + 机器级 broker（1A 已交付）；实体语音/按键：提权计划任务 + UAC + Frida 注入 | 普通权限主程序 + 提权 HIDMaestro broker；ETW 管理员配置；无注入 |
 | 维护 | 豆包/Windows/Helper/Gadget 版本耦合 | 依赖豆包公开的全局快捷键行为；ETW 受 Windows/蓝牙栈影响 |
 
 ### 3.1 首批迁移的语音快捷键与兼容行为
@@ -92,18 +93,18 @@ iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input �
 手机首版范围：
 
 - 手机首版的**设备级快捷键**只支持豆包 + 右 Alt；豆包 + 左 Alt 明确拒绝。手机 Typeless 保留 `voiceStart` / `voiceStop` 的两次右 Alt 点按，以及断连时的结束点按。其他工具沿用现有快捷键配置。
-- #443 已合入 `main`；`PhoneVoiceAccess` 和 `VirtualHidTrigger` 已存在，但生产组装仍是 `virtual_hid: None`。首版只接豆包右 Alt，不扩到左 Alt/其他工具。
-- 即使只做右 Alt，也需要**最小 hold token**（或等价的 session epoch）：press 返回 token，release(token) 只释放对应轮次，旧会话迟到 release 不得松开新按。若接口不能表达 token，手机路径不能安全验收。
-- 手机选择豆包时，当前主线按工具进入虚拟 HID 分支，而不是按热键形状进入 SendInput。因此手机“豆包 + 左 Alt”必须明确返回**不支持/限制配置**，不能静默发送右 Alt，也不能静默走注定无效的 SendInput。
+- #443 已合入 `main`；1A 已把生产组装接到 `phone_hid::PhoneRelayHost`（#478–#495），首版只接豆包右 Alt，未扩到左 Alt/其他工具。
+- **最小 hold token** 已实现：每次 press 返回独立连接（`VirtualHidHold`），release 只释放对应轮次，旧会话迟到的 release 不会松开新按；1.9.36 真机覆盖快速连按与断线重连。
+- 手机选择豆包时，主线按工具进入虚拟 HID 分支，而不是按热键形状进入 SendInput。手机“豆包 + 左 Alt”已明确返回**限制配置**（只接受精确右 Alt），不静默发送右 Alt，也不静默走注定无效的 SendInput。
 - 其他工具 + 左 Alt 仍走 `SendInput`；进入 1C 并扩展手机适配范围时，再把接口扩成 `press(trigger) -> hold token` 并单独验收。
-- 因此 §3.1 的完整矩阵适用于**物理遥控器**；手机只取“豆包 + 右 Alt”一行，但仍要求 token 级释放。物理遥控器可独立于手机 broker 验收。
+- 因此 §3.1 的完整矩阵适用于**物理遥控器**；手机只取“豆包 + 右 Alt”一行，但仍要求 token 级释放。物理遥控器复用同一 broker 通道，按 1B 独立验收。
 
 补充规则：
 
 - 物理语音键仍会以 F5 usage 上报；F5 guard/key gate 必须独立于 HIDMaestro 生效，HIDMaestro 本身不发送 F5。
 - 物理释放立即结束本轮；不引入“最短 hold”作为验收判据。
 - 每次语音会话有 epoch；旧会话迟到的 release 不得松开新一轮的键。快速按放、按住时断连、手机/遥控器交替触发都要覆盖。
-- 手机接口已随 #443 合入 `main`（`PhoneVoiceAccess` / `phone_voice.rs`），但生产组装仍传 `virtual_hid: None`。物理遥控器可先独立验证；手机路径先接 broker + 释放凭据，再做真机验收。
+- 手机路径已完成产品化接线与真机验收（2026-12-04，1.9.36）；实体遥控器按 1B 复用同一 broker 通道，独立验收。
 
 ### 3.2 豆包输入法选型：iPhone 与实体遥控器
 
@@ -114,9 +115,9 @@ iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input �
 | 用户承担什么成本？ | 已装旧助手的遥控器用户可继续听写。该路径依赖 HID 宿主、目标设备绑定和助手租约。 | 新增签名 USB/IP 驱动；上游要求管理员运行程序。SayAll 须另验普通权限主程序配合已授权本机 broker，承担安装、升级和释放按键的维护成本。 |
 | 哪项收益已知？ | 已有可工作的用户配置可作对照。当前手机选择豆包会返回 `voice_mobile_unsupported`。 | 最直接的收益是新增手机听写，也使遥控器摆脱对物理 F5 报告的依赖。两套方案都把音频交给豆包；尚无同机同版数据证明识别率、首按成功率或延迟更优。 |
 
-**实施判断。** 先在普通用户会话下完成 iPhone → Windows 豆包。私有手机运行时继续接收 `voiceStart`、音频和 `voiceStop`，仅 Windows 宿主可请求本机 broker。正常松手应保住尾词；手机断连须释放本轮按键。验收看 Windows 当前输入框实际出字，以及断连后的下一轮能否听写。该项可独立于遥控器和 ETW 交付。RC003 用户在新路径通过同机对照前沿用已工作的旧配置。
+**实施判断。** 先在普通用户会话下完成 iPhone → Windows 豆包。私有手机运行时继续接收 `voiceStart`、音频和 `voiceStop`，仅 Windows 宿主可请求本机 broker。正常松手应保住尾词；手机断连须释放本轮按键。验收看 Windows 当前输入框实际出字，以及断连后的下一轮能否听写。该项可独立于遥控器和 ETW 交付。RC003 用户在新路径通过同机对照前沿用已工作的旧配置。**状态（2026-12-04）**：该项已交付——手机经本机中继与机器级服务完成闲置首按、正常松手、快速连按、断线重连与锁屏恢复的真机验证（1.9.36）。
 
-依据：[SayAll 手机语音组装](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c17483/crates/sayall-windows/src/lib.rs#L1757-L1765)、[手机工具判定](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c17483/crates/sayall-windows/src/phone_voice.rs#L557-L566)、[实体按键替换范围](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c17483/crates/sayall-windows/src/rc003_bridge.rs#L115-L135)、[报告层失效记录](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c17483/Bugs/2026-11-25-onboarding-doubao-voice-bar-report-layer-inactive.md)、[Remote Buddy 豆包设置与实测](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/doubao-voice-hotkeys.md#L9-L21)。
+依据：[SayAll 手机语音组装](https://github.com/GetSayAll/remote-mic-app-windows/blob/276b63e4/crates/sayall-windows/src/lib.rs#L1766)、[手机工具判定](https://github.com/GetSayAll/remote-mic-app-windows/blob/276b63e4/crates/sayall-windows/src/phone_voice.rs#L274)、[实体按键替换范围](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c17483/crates/sayall-windows/src/rc003_bridge.rs#L115-L135)、[报告层失效记录](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c17483/Bugs/2026-11-25-onboarding-doubao-voice-bar-report-layer-inactive.md)、[Remote Buddy 豆包设置与实测](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/doubao-voice-hotkeys.md#L9-L21)。
 
 ### 3.3 连接与音频的实施和回归
 
@@ -460,24 +461,24 @@ broker_active
 - `crates/sayall-windows/src/ble.rs`
   - 语音键路径、`voice_synth` 门禁、SendInput fallback
 - `crates/sayall-windows/src/phone_voice.rs`（#443 已合入 `main`）
-  - `VirtualHidTrigger` 生产实现；当前生产组装仍为 `virtual_hid: None`
-  - 接入 broker + hold token/epoch 后，Doubao 不再因 `virtual_hid.is_none()` 直接失败
+  - `VirtualHidTrigger` 生产实现已接本机中继；hold token/epoch 已生效
+  - 生产组装经 `phone_hid::PhoneRelayHost`（#489–#495），Doubao 不再因 `virtual_hid.is_none()` 失败
 - `crates/sayall-windows/src/rc003_bridge.rs`
   - 目标：按型号/功能降级为 legacy fallback；不无条件删除
 - `crates/sayall-windows/src/key_gate.rs`
 - `crates/sayall-windows/src/key_suppressor.rs`
 - 新增 `crates/sayall-windows/src/bthport_etw.rs`（绑定、epoch、release 门禁）
 - 新增 `crates/sayall-windows/src/hidmaestro_broker_client.rs`
-- 新增 `src/bin/sayall-hid-broker`（或独立 .NET 工程）：高权限 HIDMaestro broker、named pipe、watchdog、只允许语音键
+- `tools/phone-hid-broker-service`（.NET 服务，1A 已交付）：高权限 HIDMaestro broker、本机中继、watchdog、白名单语音键
 
 ### 7.2 私有 Windows 运行时
 
 - `packages/windows-remote/host/hook.rs`
-  - `phone_voice::press(..., voice.virtual_hid.clone(), ...)`；对照私有构建锁定的版本核对实际调用点。公开宿主生产组装仍传 None
+  - `phone_voice::press(..., voice.virtual_hid.clone(), ...)`；公开宿主生产组装已接 `PhoneRelayHost`（1A）
 - `packages/windows-remote/src/*`
   - 不改变协议；voice error code 仍保持稳定
 - 语音工具选择与设置持久化
-- 手机接口已合入；当前生产组装仍为 `virtual_hid: None`，broker/释放凭据未完成前不能宣称手机语音通过
+- 手机接口已合入；生产组装已接 `PhoneRelayHost`，1.9.36 真机验收通过（2026-12-04）
 
 ### 7.3 Tauri / 前端
 
@@ -536,7 +537,11 @@ broker_active
 
 **退出条件**：标准用户在普通权限主程序下能完成豆包语音首按；非法客户端被拒绝；ETW 三键能绑定且能处理丢 UP；两种宿主下的普通键差异已量化。各项结果分别决定对应能力能否接入；失败项保留当前生产路径。
 
+**状态（2026-12-04）**：HIDMaestro 权限 spike 已随 1A 在真机覆盖（标准用户、普通权限主程序、闲置首按出字；服务位于 Program Files 且目录受 ACL 保护）。ETW 与普通键 spike 尚未开始。
+
 ### Phase 1：HIDMaestro 语音
+
+**状态（2026-12-04）**：1A 已交付并在 1.9.36 真机通过；1B/1C 待开工。
 
 - 实现 `sayall-hid-broker` + 机器级安装/服务/pipe 安全/客户端身份校验
 - Rust 侧 `VirtualHidTrigger` 实现；主程序普通权限
@@ -555,7 +560,7 @@ broker_active
 #### 1A 手机首个可交付版本
 
 1. 用已配对的 iPhone 和含私有运行时的 Windows 安装包，以豆包“全局唤起语音 / 持续模式”、右 Alt 和 CABLE Output 建立对照。
-2. 对齐 [#471](https://github.com/GetSayAll/remote-mic-app-windows/pull/471) 的三个入口：将 `mobile_voice_unsupported()` 的按工具拒绝改为按能力、配置和就绪状态判定；给生产 `PhoneVoiceAccess` 接入 broker；让私有运行时、连接页、移动端面板和向导读取同一结果。没有私有运行时的公开包继续隐藏手机入口。旧客户端在组件不可用时仍收到可识别的稳定错误码。
+2. 对齐 [#471](https://github.com/GetSayAll/remote-mic-app-windows/pull/471) 的三个入口：将 `mobile_voice_unsupported()` 的按工具拒绝改为按能力、配置和就绪状态判定；给生产 `PhoneVoiceAccess` 接入 broker；让私有运行时、连接页、移动端面板和向导读取同一结果。没有私有运行时的公开包继续隐藏手机入口。旧客户端在组件不可用时仍收到可识别的稳定错误码。（2026-12-04 已完成：生产 `PhoneVoiceAccess` 已接本机中继，运行时/界面/向导读取同一结果。）
 3. 在普通用户 Windows 桌面，以手机独立完成闲置首按、正常松手、快速连续两轮和按住断网。逐次观察文本落点与首尾词、语音条消失、断线重连后下一次可用；确认上一轮迟到的释放不打断新会话。iOS App 与微信小程序分别记录，未测客户端保持原提示。
 
 #### 1B 实体遥控器语音
@@ -668,7 +673,7 @@ broker_active
 - HKLM 写入记录/恢复；值被第三方修改时不覆盖
 - 派发 owner：同一键不会同时由 legacy 和 ETW 处理；拒绝授权/绑定失败时 legacy 继续
 - 全按键开关：拒绝 ETW→legacy→关开关→三键无动作→再开启恢复，完整往返
-- 手机语音：生产组装 `virtual_hid` 可用/不可用/错误码；接口已合入，未接 broker 不做通过结论
+- 手机语音：生产组装 `virtual_hid` 可用/不可用/错误码；已接 broker，1.9.36 真机通过；服务缺失、锁屏恢复、慢客户端有单独用例
 - 更新器：稳定与预览渠道分别覆盖 CDN 正常和 GitHub 回退，核对 §6.3 的版本选择结果
 - 构建：已退役范围不含 Gadget/agent/计划任务；未退役范围保留并标记 legacy
 
@@ -729,7 +734,7 @@ broker_active
 | Remote Buddy GPL | 许可证污染 | 只参考行为；使用 MIT HIDMaestro/BSD usbip；不复制 GPL 代码 |
 | HKLM 敏感日志被误改 | 隐私/其他 BLE 设备数据 | 明确同意；记录原值；只在未被第三方修改时恢复；共享值不声明所有权 |
 | 迁移残留/双派发 | 三键或语音动作重复 | 按型号/功能 owner；升级门禁；旧 Helper 与新路径互斥；卸载按所有权 |
-| 手机语音基线变化 | #443 已合入，但生产组装仍 `virtual_hid: None`；豆包左 Alt 路径有歧义 | 接 broker + hold token/epoch；首版仅豆包右 Alt；豆包左 Alt 明确拒绝，不静默走 SendInput/右 Alt |
+| 手机语音基线变化 | 1A 已交付（#478–#495，1.9.36 真机通过）；豆包左 Alt 仍明确拒绝 | 保持 hold token/epoch 释放；1C 扩展其他工具时另行验收 |
 | 旧物理语音升级后失效 | 已有豆包用户升级后拒绝新组件 | §5.11 legacy 持续到 broker 就绪；拒绝安装时旧路径继续；没有旧路径才明确不可用 |
 
 ## 11. 实施交付与回滚
@@ -788,11 +793,11 @@ broker_active
   - `sdk/HIDMaestro.Core/HMContext.cs` 的 `CreateController` / USB/IP 创建路径（v2.3.0）
 - usbip-win2: https://github.com/vadimgrn/usbip-win2
   - `README.md#requirements`（Windows 10 1903+ x64、Windows 11 ARM64）
-- PR #443（已合入 `main`；`PhoneVoiceAccess` / `phone_voice.rs` 已存在，生产组装仍 `virtual_hid: None`）
+- PR #443（已合入 `main`；1A 交付后生产组装经 `PhoneRelayHost`，见 #478–#495）
 - 当前实现：
   - `crates/sayall-windows/src/rc003_bridge.rs`（三键目标集合、语音合成回执与所有权租约）
-  - `crates/sayall-windows/src/lib.rs`（生产 `phone_voice_access` 仍传 `virtual_hid: None`）
-  - `crates/sayall-windows/src/phone_voice.rs`（#443 已合入；`VirtualHidTrigger` 无参数右 Alt）
+  - `crates/sayall-windows/src/lib.rs`（生产 `phone_voice_access` 已接 `phone_hid::PhoneRelayHost::shared()`）
+  - `crates/sayall-windows/src/phone_voice.rs`（#443 已合入；`VirtualHidTrigger`/`VirtualHidHold` 按住与 token 释放）
   - `crates/sayall-windows/src/ble.rs`
   - `crates/sayall-windows/src/key_gate.rs`
   - `crates/sayall-windows/src/remote_target.rs`
