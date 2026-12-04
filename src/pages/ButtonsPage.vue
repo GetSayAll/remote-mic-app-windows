@@ -2952,9 +2952,9 @@ const captureInactiveNote = computed(() =>
     : null,
 );
 /**
- * 「开关被应用自己关掉了」的解释（2026-10-15，issue #264 附加观察甲）：升级后对账
- * 会因系统授权需要重新确认而回落开关，界面必须说明原因，否则用户只看到"功能变差了"。
- * 与失败句、失效句同一位，优先级：操作失败 > 被关掉 > 开着没生效。
+ * 「授权需要重新确认」的解释（2026-10-15 立，issue #264；2026-12-05 Phase 3
+ * 设置拆分后：对账不再回落开关，仅在开启态说明需要重新授权）。
+ * 与失败句、失效句同一位，优先级：操作失败 > 需要重新授权 > 开着没生效。
  */
 const captureRevokedNote = computed(() =>
   shouldShowCaptureRevoked({
@@ -2963,7 +2963,7 @@ const captureRevokedNote = computed(() =>
   })
     ? effectiveLanguage.value === "zh-Hans"
       ? captureRevokedText(CAPTURE_FAILURE_NAME)
-      : t("全按键支持因为系统授权需要重新确认，已经被关掉了；重新打开一次就能继续使用。")
+      : t("全按键支持需要重新确认系统授权才能生效；请把开关关掉再打开一次。")
     : null,
 );
 /** 三键卡片/格子的置灰提示：本机开不了时不说「开启后恢复正常」。 */
