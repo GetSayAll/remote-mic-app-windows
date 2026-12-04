@@ -70,7 +70,7 @@
      （本进程与目标完整性并排 + `uipi=blocked|clear|unknown` 三态，读不到不猜）。
    - `crates/sayall-windows/src/ble.rs`：在真的调用 `send_input.press(&chord)` 之前
      `capture_target()` 取句柄与 pid（验证线程 2.5 秒后才知道结果，那时前台可能已换窗口），
-     以 `Option` 传入 `spawn_mic_verify`——报告层合成路径（`path=report_layer_synth`）由
+     以 `Option` 传入 `spawn_mic_verify`——报告层合成路径（`voice_attempt path=report_layer`）由
      内核投递、不受本进程完整性限制，那条路径不取样，避免落出假的 `uipi=blocked`。
    - `crates/sayall-windows/src/wetype_revive.rs`：合并裁决**不是 `reacted`** 且有注入目标时
      落一行 `voice_target …`；正常按住不查令牌、不多写（与 `map_target` 按需落盘同一原则）。
