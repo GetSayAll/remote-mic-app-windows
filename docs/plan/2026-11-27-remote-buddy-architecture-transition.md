@@ -599,11 +599,15 @@ broker_active
     不再回落为关闭（`CaptureRevoke` 只发布原因）；常驻对账在授权未就绪时待机
     （`auto_trigger phase=standby reason=authorization_required`），不空转拉起助手；
     界面在开启态提示"需要重新确认系统授权"。
-  - 第二步已落地（2026-12-05）：ETW 授权记录独立——设置新增 `rc003_etw_enabled`
-    与 `rc003_etw_config_authorized`；生产门控 = 意图 + 授权 + 注册表就绪
-    （`spawn_production`，`gate=production` 日志），与 Helper 授权无关。
-    地址绑定改由 `remote_target`（应用正在用的遥控器）动态提供，环境变量仅作门禁
-    覆盖。写入 HKLM 的 UAC 流程与重启提示由后续向导落地。
+  - 第二步已落地（2026-12-05）：ETW 授权记录独立——设置新增
+    `rc003_etw_config_authorized`（意图沿用「全按键」单一开关，不新增用户开关）；
+    生产门控 = 全按键意图 + 授权记录 + 注册表就绪（`spawn_production`，
+    `gate=production` 日志），与 Helper 授权无关。地址绑定改由 `remote_target`
+    （应用正在用的遥控器）动态提供，环境变量仅作门禁覆盖。
+  - 第三步已落地（2026-12-05）：开启开关的同一次 UAC 内，助手 `--install-task`
+    顺带写入 BthPort 敏感日志三项（幂等；重启后生效）；主程序读回注册表记录/
+    撤销授权（启动对账发现配置被还原即撤销）。新增 `get_rc003_etw_status`
+    只读状态（向导/诊断用；不暴露开关）。
 - 移除“支持更多输入工具 = 豆包必须开启”的文案
 - 向导：
   - 全按键步骤说明 ETW/UAC/重启

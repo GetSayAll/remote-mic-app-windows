@@ -1756,7 +1756,8 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
         Some("1") | Some("service")
     );
     let inputs = sayall_windows::rc003_etw_pipeline::EtwProductionInputs {
-        enabled: settings.rc003_etw_enabled,
+        // 单一意图开关（既定口径）：ETW 传输跟随「全按键」意图。
+        enabled: settings.rc003_capture_enabled,
         authorized: settings.rc003_etw_config_authorized,
         registry_configured: sayall_windows::bthport_etw::read_registry_state().configured(),
     };
@@ -2048,6 +2049,17 @@ async fn enable_rc003_capture(
         .save_rc003_capture_enabled(true)
         .map_err(|error| format!("保存全按键支持开关失败：{error}"))?;
     state.platform.set_enhanced_capture_enabled(true);
+    // Phase 3（2026-12-05）：本次 UAC 内助手已同时写好 BthPort 敏感日志配置
+    // （幂等；重启后生效）。读回注册表决定授权记录——写失败/被策略拦截时保持
+    // 未授权，生产门控维持关闭（只记原因，不假装已就绪）。
+    let etw_config_configured = sayall_windows::bthport_etw::read_registry_state().configured();
+    let _ = state
+        .settings
+        .save_rc003_etw_config_authorized(etw_config_configured);
+    sayall_windows::gatt_note(format!(
+        "rc003 feature=etw-config action=apply phase=completed terminal_result={} registry_configured={etw_config_configured}",
+        if etw_config_configured { "passed" } else { "pending" }
+    ));
     // 重新开启成功 = 任务已重建、授权已重确认：启动对账留下的"为什么自己关了"
     // 说明必须同时消失（否则界面会一边说"需要重新打开"，一边开关已经是开着的）。
     if CaptureRevoke::current(&state.capture_revoked) != CaptureRevoke::None {
@@ -6763,6 +6775,17 @@ pub fn run() {
                         &capture_revoked,
                     );
                 }
+                // Phase 3（2026-12-05）：授权记录与实际配置对账——注册表被还原/清理
+                // （或写入从未成功）时同步撤销授权记录，生产门控保持关闭。
+                if saved_settings.rc003_etw_config_authorized
+                    && !sayall_windows::bthport_etw::read_registry_state().configured()
+                {
+                    let _ = settings.save_rc003_etw_config_authorized(false);
+                    sayall_windows::gatt_note(
+                        "rc003 feature=etw-config action=reconcile phase=completed terminal_result=revoked reason=registry_not_configured"
+                            .to_owned(),
+                    );
+                }
             }
             // 启动时把持久化偏好同步到 Windows 当前用户登录启动项；失败只记录，
             // 不阻断主程序启动，用户可在“关于”页重试。
@@ -6795,7 +6818,8 @@ pub fn run() {
             // 环境变量在场时不重复启动）。门控关闭只落原因日志，等向导/设置接线。
             platform.set_rc003_etw_production(
                 sayall_windows::rc003_etw_pipeline::EtwProductionInputs {
-                    enabled: saved_settings.rc003_etw_enabled,
+                    // 单一意图开关（既定口径）：ETW 传输跟随「全按键」意图，不单独暴露。
+                    enabled: saved_settings.rc003_capture_enabled,
                     authorized: saved_settings.rc003_etw_config_authorized,
                     registry_configured: sayall_windows::bthport_etw::read_registry_state()
                         .configured(),
