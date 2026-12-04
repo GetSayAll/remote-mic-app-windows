@@ -252,7 +252,10 @@ function Install-Service {
         $allowHash = (Get-FileHash -LiteralPath $RelayServerAllow -Algorithm SHA256).Hash.ToLowerInvariant()
         $allowExe = (Get-Item -LiteralPath $RelayServerAllow).FullName
         $content = "# installer-managed relay server allowlist`r`nsha256=$allowHash`r`npath=$allowExe`r`n"
-        [IO.File]::WriteAllText($allowPath, $content, [Text.Encoding]::ASCII)
+        # UTF-8 without BOM: application paths may contain non-ASCII characters
+        # (ASCII encoding turned e.g. Chinese directory names into '?', so the executor
+        # rejected the real application at runtime).
+        [IO.File]::WriteAllText($allowPath, $content, (New-Object Text.UTF8Encoding($false)))
         Write-Host "[allow] relay server pinned to $allowExe"
     } else {
         Write-Warning "[allow] no -RelayServerAllow given; relay.allow was not updated (executor will reject unpinned servers)"
