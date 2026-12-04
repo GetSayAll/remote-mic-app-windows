@@ -57,7 +57,10 @@ function Get-PropertyValue($object, [string] $name) {
 function Get-SayAllUninstallEntries {
     $entries = foreach ($root in @(
             "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
-            "HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+            "HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+            # perMachine（2026-12-04，PR #488 起）：安装条目在机器 hive。
+            "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+            "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
         )) {
         if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
         foreach ($key in Get-ChildItem -LiteralPath $root) {
