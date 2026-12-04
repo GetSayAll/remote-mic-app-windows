@@ -716,6 +716,18 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 !macro SayAllRemoveLegacyPerUserInstall
   ReadRegStr $R1 HKCU "${UNINSTKEY}" "UninstallString"
   ${If} $R1 != ""
+    ; UninstallString is stored quote-wrapped ('"C:\...\uninstall.exe"');
+    ; strip the surrounding quotes before the file check (2026-12-04 real
+    ; machine: the quoted value made IfFileExists miss and only the registry
+    ; entry was removed while the old directory stayed behind).
+    StrCpy $R3 $R1 1
+    ${If} $R3 == '"'
+      StrCpy $R1 $R1 "" 1
+    ${EndIf}
+    StrCpy $R3 $R1 1 -1
+    ${If} $R3 == '"'
+      StrCpy $R1 $R1 -1
+    ${EndIf}
     IfFileExists "$R1" 0 sayall_legacy_registry_only
       DetailPrint "Removing the previous per-user installation..."
       ExecWait '"$R1" /S' $0
