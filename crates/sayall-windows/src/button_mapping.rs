@@ -215,8 +215,15 @@ pub enum EngineMessage {
     Keyboard(RawKeyboardEvent),
     /// 监听器观察到的一份 HID 报文 usage 集合（绝对状态）。
     HidUsages(BTreeSet<u16>),
-    /// 门控吞下的键盘边沿（已归因到遥控器）。
+    /// 门控吞下的键盘边沿（已归因到遥控器；RawInput 来源）。
     GateEdge(ButtonEdge),
+    /// 带来源标签的边沿（RC003 三键的 legacy/ETW 来源，§5.8/§5.10）。
+    SourceEdge {
+        source: crate::raw_input::InputSource,
+        edge: ButtonEdge,
+    },
+    /// 来源级释放：只取消该来源持有的按键手势，其他来源继续（§5.8）。
+    ReleaseSource(crate::raw_input::InputSource),
     /// Raw Input 监听器已停止：释放全部按住状态。
     ListenerStopped,
     /// 匹配的遥控器 HID 设备被移除（断连/睡眠）：释放全部按住状态。
@@ -1848,6 +1855,70 @@ fn engine_worker(
                     &mut directional_holds,
                     &mut pointer_motion,
                 );
+            }
+            EngineMessage::SourceEdge { source, edge } => {
+                let now = Instant::now();
+                let edges = merger.apply_source_edge(edge.button, edge.is_pressed, source);
+                // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
+                if edge.is_pressed {
+                    native_pending.remove(&edge.button);
+                }
+                handle_edges(
+                    edges,
+                    now,
+                    &mut merger,
+                    &mut recognizer,
+                    &mappings,
+                    &profile_overlay,
+                    &state,
+                    &snapshot,
+                    &edge_callbacks,
+                    &gesture_callbacks,
+                    &injector,
+                    &usage,
+                    &mut native_pending,
+                    &mut repeat_runs,
+                    &mut phrase_claimed,
+                    &mut last_remote_move_at,
+                    &macro_runtime,
+                    &mut app_switcher,
+                    &mut directional_holds,
+                    &mut pointer_motion,
+                );
+            }
+            EngineMessage::ReleaseSource(source) => {
+                let now = Instant::now();
+                let edges = merger.release_source(source);
+                if !edges.is_empty() {
+                    // §5.8：只收尾该来源持有的手势；普通键与其他来源不受影响。
+                    crate::ble::gatt_note(format!(
+                        "map_release_source source={} released={}",
+                        source.label(),
+                        edges.len()
+                    ));
+                    handle_edges(
+                        edges,
+                        now,
+                        &mut merger,
+                        &mut recognizer,
+                        &mappings,
+                        &profile_overlay,
+                        &state,
+                        &snapshot,
+                        &edge_callbacks,
+                        &gesture_callbacks,
+                        &injector,
+                        &usage,
+                        &mut native_pending,
+                        &mut repeat_runs,
+                        &mut phrase_claimed,
+                        &mut last_remote_move_at,
+                        &macro_runtime,
+                        &mut app_switcher,
+                        &mut directional_holds,
+                        &mut pointer_motion,
+                    );
+                }
             }
             EngineMessage::ListenerStopped | EngineMessage::DeviceRemoved => {
                 let reason = match message {
