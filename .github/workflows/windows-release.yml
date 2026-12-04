@@ -58,6 +58,15 @@ jobs:
           SAYALL_REQUIRE_ARM64_PAYLOAD: "1"
         run: node scripts/stage-bundle-inputs.cjs
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # 手机语音服务载荷：安装包内携带自包含发布产物，安装器在 POSTINSTALL 里
+      # 自动部署服务并把 relay.allow 重钉到安装版 exe（换版后哈希变化无需手工重钉）。
+      - name: Stage phone voice service payload (release)
+        run: node scripts/stage-phone-service.cjs
+
       - name: Build signed NSIS installer
         # arm64 覆盖配置：默认 tauri.conf.json 只声明 x64 两件（tauri-build 编译期
         # 校验资源存在，arm64 助手在没有 VS ARM64 工具集的机器上构建不出来），

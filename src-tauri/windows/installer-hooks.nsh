@@ -551,6 +551,8 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   !insertmacro SayAllRequestGracefulExit uninstall
   ; MCP 是外部工具持有的只读服务；先停它，才能删除/覆盖 sayall-mcp.exe。
   !insertmacro SayAllStopMcp uninstall 0
+  ; 手机语音服务：停服 + 注销 + 清数据目录（共享 USB/IP 驱动保留）。
+  !insertmacro SayAllRemovePhoneService
 
   ; ── 卸载清理标记：必须在停助手**之前**写 ────────────────────────────
   ; 运行时目录（%PROGRAMDATA%\SayAll\rc003-helper）是提权进程建的：ACL 只给普通用户
@@ -630,7 +632,122 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   !insertmacro SayAllUserScopeEnd
 !macroend
 
+; ── 手机语音服务随安装包部署（第 6 项，2026-12-04）────────────────────
+; 载荷随包分发到 $INSTDIR\phone-service（payload/ 自包含发布 + install-service.ps1）。
+; 安装器此时已提权：直接以 -SourceDir 模式部署——注册/换新服务、
+; relay.allow 重钉到安装版 exe 的路径 + SHA-256（每次换版自动更新，不再需要
+; 手工重钉）、驱动确保（幂等，已装即跳过）。
+; 失败**不回滚应用安装**：手机语音不可用时应用其余能力正常，连接页会给出
+; 可行动提示（产品化第 5 项）；日志留在安装输出里供排查。
+!macro SayAllEnsurePhoneService
+  IfFileExists "$INSTDIR\phone-service\payload\PhoneHidBroker.exe" 0 sayall_phone_service_absent
+    DetailPrint "Setting up the phone voice service..."
+    nsExec::ExecToStack 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\phone-service\install-service.ps1" -SourceDir "$INSTDIR\phone-service\payload" -RelayServerAllow "$INSTDIR\sayall-windows-app.exe"'
+    Pop $0 ; exit code
+    Pop $1 ; captured output
+    ; 持久化部署日志：静默安装没有可控的可见输出，服务部署失败时必须能从磁盘
+    ; 还原现场（部署脚本的完整输出 + 退出码）。产品诊断用途，不含任何机密。
+    Push $R7
+    Push $R9
+    ReadEnvStr $R7 "ProgramData"
+    ${If} $R7 != ""
+      CreateDirectory "$R7\SayAllPhoneVoiceTest"
+      FileOpen $R9 "$R7\SayAllPhoneVoiceTest\install.log" w
+      ${If} $R9 != 0
+        FileWrite $R9 "phone-service setup exit=$0$\r$\n"
+        FileWrite $R9 $1
+        FileClose $R9
+      ${EndIf}
+    ${EndIf}
+    Pop $R9
+    Pop $R7
+    ${If} $0 != 0
+      DetailPrint "Phone voice service setup did not finish (exit $0). The app stays installed; phone voice remains off until it is set up."
+    ${Else}
+      DetailPrint "Phone voice service is ready."
+    ${EndIf}
+    Goto sayall_phone_service_done
+  sayall_phone_service_absent:
+    DetailPrint "Phone voice service payload is not bundled; skipped."
+  sayall_phone_service_done:
+!macroend
+
+; 卸载：移除手机语音服务本体与数据（令牌 / 允许清单 / 诊断日志）。
+; **只在真卸载时移除**（$EXEDIR != $INSTDIR：Windows「设置 → 应用」/双击
+; uninstall.exe 都走临时目录副本）；原位调用（升级 / 维护模式卸载后重装）
+; 独占安装目录——此时删服务与令牌只会制造删除竞态并让 POSTINSTALL 重建，
+; 保留下一步 install-service 的换新更稳（2026-12-04 真机实证）。
+; **保留共享的 USB/IP 驱动**——其他 HIDMaestro 使用方可能依赖；
+; 全机移除需要单独设计与授权（-RemoveDriver，deferred）。
+!macro SayAllRemovePhoneService
+  ${If} $EXEDIR != $INSTDIR
+    nsExec::Exec 'sc.exe stop SayAllPhoneVoiceTestSvc'
+    Pop $0
+    StrCpy $R8 20
+    sayall_phone_service_delete:
+      nsExec::Exec 'sc.exe delete SayAllPhoneVoiceTestSvc'
+      Pop $0
+      ${If} $0 = 0
+        Goto sayall_phone_service_delete_done
+      ${EndIf}
+      Sleep 500
+      IntOp $R8 $R8 - 1
+      ${If} $R8 > 0
+        Goto sayall_phone_service_delete
+      ${EndIf}
+    sayall_phone_service_delete_done:
+    RMDir /r "$PROGRAMFILES64\SayAllPhoneVoiceTest"
+    Push $R7
+    ReadEnvStr $R7 "ProgramData"
+    ${If} $R7 != ""
+      Delete "$R7\SayAllPhoneVoiceTest\relay.token"
+      Delete "$R7\SayAllPhoneVoiceTest\relay.allow"
+      Delete "$R7\SayAllPhoneVoiceTest\service.log"
+      Delete "$R7\SayAllPhoneVoiceTest\install.log"
+      RMDir "$R7\SayAllPhoneVoiceTest"
+    ${EndIf}
+    Pop $R7
+  ${EndIf}
+!macroend
+
+; 过渡清理（2026-12-04）：旧的 perUser 安装（HKCU 卸载项）与 perMachine 是
+; 两套独立安装；切换后旧条目/目录会残留。安装完成时用旧卸载器静默卸载一次
+; （其静默卸载不勾选删除应用数据，用户设置保留），再兜底清目录与注册项。
+; 失败一律非致命：清理只是整洁性问题，不能回滚已经成功的安装。
+!macro SayAllRemoveLegacyPerUserInstall
+  ReadRegStr $R1 HKCU "${UNINSTKEY}" "UninstallString"
+  ${If} $R1 != ""
+    ; UninstallString is stored quote-wrapped ('"C:\...\uninstall.exe"');
+    ; strip the surrounding quotes before the file check (2026-12-04 real
+    ; machine: the quoted value made IfFileExists miss and only the registry
+    ; entry was removed while the old directory stayed behind).
+    StrCpy $R3 $R1 1
+    ${If} $R3 == '"'
+      StrCpy $R1 $R1 "" 1
+    ${EndIf}
+    StrCpy $R3 $R1 1 -1
+    ${If} $R3 == '"'
+      StrCpy $R1 $R1 -1
+    ${EndIf}
+    IfFileExists "$R1" 0 sayall_legacy_registry_only
+      DetailPrint "Removing the previous per-user installation..."
+      ExecWait '"$R1" /S' $0
+      GetFullPathName $R2 "$R1\.."
+      RMDir /r "$R2"
+      Goto sayall_legacy_registry
+    sayall_legacy_registry_only:
+      DetailPrint "Previous per-user uninstaller is missing; removing its registry entry only."
+    sayall_legacy_registry:
+    DeleteRegKey HKCU "${UNINSTKEY}"
+    DeleteRegKey /ifempty HKCU "${MANUKEY}"
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
+  ; 旧 perUser 残留（升级过渡）；先清理再部署服务，避免两套安装并存。
+  !insertmacro SayAllRemoveLegacyPerUserInstall
+  ; 手机语音服务：普通权限用户零介入（服务注册、allow 重钉、驱动确保一次完成）。
+  !insertmacro SayAllEnsurePhoneService
   Push $R8
   ReadRegStr $R8 HKLM "${SAYALL_VB_CABLE_SERVICE_KEY}" "DisplayName"
   ${If} $R8 == ""

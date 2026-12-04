@@ -8464,6 +8464,58 @@ mod tests {
         );
     }
 
+    /// 第 6 项（2026-12-04）：手机语音服务随安装包部署。安装器必须在 POSTINSTALL
+    /// 用 -SourceDir 模式部署服务并把 relay.allow 重钉到安装版 exe 的路径 + 哈希
+    /// （换版后哈希变化不再需要手工重钉）；卸载必须移除服务本体，共享 USB/IP 驱动
+    /// 保留（-RemoveDriver deferred）。
+    #[test]
+    fn installer_owns_phone_voice_service_lifecycle() {
+        let ensure = macro_body(INSTALLER_HOOKS, "SayAllEnsurePhoneService");
+        for token in [
+            "phone-service\\payload\\PhoneHidBroker.exe",
+            "-SourceDir",
+            "-RelayServerAllow \"$INSTDIR\\sayall-windows-app.exe\"",
+        ] {
+            assert!(ensure.contains(token), "服务部署宏缺少 `{token}`");
+        }
+        let postinstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_POSTINSTALL");
+        assert!(
+            postinstall.contains("!insertmacro SayAllEnsurePhoneService"),
+            "POSTINSTALL 必须部署手机语音服务"
+        );
+        let remove = macro_body(INSTALLER_HOOKS, "SayAllRemovePhoneService");
+        for token in [
+            "sc.exe stop",
+            "sc.exe delete",
+            "SayAllPhoneVoiceTestSvc",
+            "relay.allow",
+            "install.log",
+            // 只在真卸载时移除：原位调用（升级/维护卸载）删服务会制造删除竞态。
+            "$EXEDIR != $INSTDIR",
+        ] {
+            assert!(remove.contains(token), "服务卸载宏缺少 `{token}`");
+        }
+        let preuninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
+        assert!(
+            preuninstall.contains("!insertmacro SayAllRemovePhoneService"),
+            "PREUNINSTALL 必须移除手机语音服务"
+        );
+        // 过渡清理：perMachine 切换后接管旧 perUser 安装（静默卸载 + 兜底清注册项）。
+        let legacy = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyPerUserInstall");
+        for token in [
+            "HKCU \"${UNINSTKEY}\"",
+            "UninstallString",
+            "ExecWait",
+            "DeleteRegKey",
+        ] {
+            assert!(legacy.contains(token), "旧版清理宏缺少 `{token}`");
+        }
+        assert!(
+            postinstall.contains("!insertmacro SayAllRemoveLegacyPerUserInstall"),
+            "POSTINSTALL 必须接管旧 perUser 安装的清理"
+        );
+    }
+
     /// 2026-10-08 产品决定（用户明确）：**卸载不再弹窗**——删不掉的东西由提权助手先做
     /// 设备环释放锁、再删，仍删不掉的一律安排到重启后自动删除。这条断言防止有人
     /// 再把"未能立即删除"的提示加回来。

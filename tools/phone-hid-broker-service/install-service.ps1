@@ -13,8 +13,18 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $serviceName = "SayAllPhoneVoiceTestSvc"
-$installDir = Join-Path $env:ProgramFiles "SayAllPhoneVoiceTest"
+# Host environments can be incomplete: in the NSIS installer's child PowerShell,
+# ProgramW6432 may exist while ProgramFiles is WOW64-redirected to
+# "C:\Program Files (x86)" (2026-12-04 real machine). Keep the service directory
+# pinned to the non-localized 64-bit "C:\Program Files". NOTE: comments in this
+# file must stay ASCII - PowerShell 5.1 reads BOM-less files as ANSI and
+# multi-byte comment bytes can swallow the following line break (2026-12-04).
+$programFilesRoot = $env:ProgramW6432
+if (-not $programFilesRoot) { $programFilesRoot = $env:ProgramFiles }
+if (-not $programFilesRoot) { $programFilesRoot = "C:\Program Files" }
+$installDir = Join-Path $programFilesRoot "SayAllPhoneVoiceTest"
 $dataDir = Join-Path $env:ProgramData "SayAllPhoneVoiceTest"
+Write-Host ("[env] ProgramFiles={0} ProgramW6432={1} ProgramData={2} installDir={3}" -f $env:ProgramFiles, $env:ProgramW6432, $env:ProgramData, $installDir)
 $tokenPath = Join-Path $dataDir "relay.token"
 $logPath = Join-Path $dataDir "service.log"
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -206,6 +216,16 @@ function New-RelayToken {
 
 function Assert-ServiceRegistration([string]$ExpectedPath) {
     $registration = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+    if (-not $registration) { return }
+    # Upgrade path: the previous uninstaller (maintenance uninstall and upgrade
+    # share PREUNINSTALL) may have just marked the service for deletion; SCM keeps
+    # returning a row with an empty StartName and State=StopPending until every
+    # handle closes. Wait for it to vanish before judging a mismatch (2026-12-04).
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ($registration -and (-not $registration.StartName -or $registration.State -eq "StopPending") -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 300
+        $registration = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+    }
     if ($registration -and ($registration.PathName -ne $ExpectedPath -or $registration.StartName -ne "LocalSystem")) {
         throw "Existing service registration differs; no changes made"
     }
