@@ -1,0 +1,408 @@
+//! 机器级 RC003 ETW 采集器（Phase 2 生产承载，计划 §5.6）。
+//!
+//! 由 `phone-hid-broker-service` 以 SYSTEM 启动（`--etw-child`），职责：
+//! 1. 发现应用创建的中继管道 `SayAll.BthPortEtwRelay.v1.<pid>`；
+//! 2. 用与手机中继相同的 `relay.allow`（应用 exe 路径 + SHA-256）验证管道
+//!    属主——只把采集数据交给安装器钉住的那个应用；
+//! 3. 出示 `H` + 32 字节令牌 hello 后，把 BthPort ETW 记录单向推送给应用：
+//!    只转发 RC003 发现响应（AB5E/8A7A UUID）与 0x0064 报告、统计可信/丢失、
+//!    HCI 断开；其余 BLE 流量不出采集进程。
+//!
+//! 记录格式与服务端解析（`sayall-windows::bthport_etw_relay`）严格互逆。
+//! 用法：`sayall-bth-etw-collector --token-file <path> --allow-file <path>
+//! [--log-file <path>]`。
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("sayall-bth-etw-collector is Windows-only");
+}
+
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    collector::run()
+}
+
+#[cfg(windows)]
+mod collector {
+    use sayall_windows::bthport_etw::{
+        EtwFrame, EtwSession, LossDetector, LossReason, LossVerdict,
+    };
+    use sayall_windows::bthport_etw_relay::{encode, PIPE_PREFIX};
+    use sayall_windows::relay_common::{parse_token, TOKEN_HELLO, TOKEN_LEN};
+    use sha2::{Digest, Sha256};
+    use std::fs::{File, OpenOptions};
+    use std::io::{Read, Write};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    const QUEUE: usize = 4096;
+    const POLL: Duration = Duration::from_millis(500);
+    const STATS_EVERY: Duration = Duration::from_secs(1);
+
+    struct Logger {
+        file: Mutex<Option<File>>,
+    }
+
+    impl Logger {
+        fn new(path: Option<&str>) -> Self {
+            let file =
+                path.and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok());
+            Self {
+                file: Mutex::new(file),
+            }
+        }
+
+        fn log(&self, message: &str) {
+            let seconds = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|value| value.as_secs())
+                .unwrap_or(0);
+            let line = format!("[{seconds}] {message}\n");
+            if let Ok(mut slot) = self.file.lock() {
+                if let Some(file) = slot.as_mut() {
+                    let _ = file.write_all(line.as_bytes());
+                }
+            }
+            eprint!("{line}");
+        }
+    }
+
+    pub fn run() -> std::process::ExitCode {
+        let mut token_file: Option<String> = None;
+        let mut allow_file: Option<String> = None;
+        let mut log_file: Option<String> = None;
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--token-file" => token_file = args.next(),
+                "--allow-file" => allow_file = args.next(),
+                "--log-file" => log_file = args.next(),
+                other => {
+                    eprintln!("unknown argument: {other}");
+                    return std::process::ExitCode::from(2);
+                }
+            }
+        }
+        let Some(token_file) = token_file else {
+            eprintln!("--token-file is required");
+            return std::process::ExitCode::from(2);
+        };
+        let Some(allow_file) = allow_file else {
+            eprintln!("--allow-file is required");
+            return std::process::ExitCode::from(2);
+        };
+        let logger = Arc::new(Logger::new(log_file.as_deref()));
+        let Some(token) = std::fs::read(&token_file)
+            .ok()
+            .as_deref()
+            .and_then(parse_token)
+        else {
+            logger.log("result=err reason=token_missing");
+            return std::process::ExitCode::from(3);
+        };
+        let Some(allow) = AllowList::read(&allow_file) else {
+            logger.log("result=err reason=allow_invalid");
+            return std::process::ExitCode::from(3);
+        };
+
+        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(QUEUE);
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let queue = Queue {
+            sender: sender.clone(),
+            overflowed: Arc::clone(&overflowed),
+        };
+
+        let session = match EtwSession::start(Arc::new(move |frame| {
+            let Some(record) = record_for_frame(frame) else {
+                return;
+            };
+            match queue.sender.try_send(record) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                    queue.overflowed.store(true, Ordering::Relaxed);
+                }
+            }
+        })) {
+            Ok(session) => session,
+            Err(error) => {
+                logger.log(&format!(
+                    "result=err reason=session_start_failed detail={error:?}"
+                ));
+                return std::process::ExitCode::from(4);
+            }
+        };
+        logger.log("result=started");
+
+        // 统计心跳：Trusted / Loss（无基线不发信号；溢出单独映射为 Overflow）。
+        // 会话随统计线程存活（进程级生命周期）。
+        let logger_for_stats = Arc::clone(&logger);
+        let sender_for_stats = sender.clone();
+        let overflowed_for_stats = Arc::clone(&overflowed);
+        std::thread::spawn(move || {
+            let mut detector = LossDetector::default();
+            loop {
+                std::thread::sleep(STATS_EVERY);
+                if overflowed_for_stats.swap(false, Ordering::Relaxed)
+                    && sender_for_stats.send(encode::loss(4).to_vec()).is_err()
+                {
+                    return;
+                }
+                let record = match detector.observe(session.stats()) {
+                    LossVerdict::Trusted => Some(encode::trusted().to_vec()),
+                    LossVerdict::Untrusted(reason) => Some(
+                        encode::loss(match reason {
+                            LossReason::EventsLost => 1,
+                            LossReason::BuffersLost => 2,
+                            LossReason::Overflow => 4,
+                            LossReason::QueryFailed => 3,
+                        })
+                        .to_vec(),
+                    ),
+                    LossVerdict::NoBaseline => None,
+                };
+                if let Some(record) = record {
+                    if sender_for_stats.send(record).is_err() {
+                        return;
+                    }
+                }
+                let _ = &logger_for_stats;
+            }
+        });
+
+        // 主循环：发现 → 验证 → 连接 → 转发。
+        loop {
+            let Some(pid) = discover_relay_pid() else {
+                std::thread::sleep(POLL);
+                continue;
+            };
+            if let Err(reason) = allow.verify(pid) {
+                logger.log(&format!("relay=server-rejected pid={pid} reason={reason}"));
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            let name = format!(r"\\.\pipe\{PIPE_PREFIX}{pid}");
+            let mut link = match OpenOptions::new().read(true).write(true).open(&name) {
+                Ok(file) => file,
+                Err(error) => {
+                    logger.log(&format!("relay=open-failed pid={pid} reason={error}"));
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+            };
+            let mut hello = Vec::with_capacity(1 + TOKEN_LEN);
+            hello.push(TOKEN_HELLO);
+            hello.extend_from_slice(&token);
+            if link.write_all(&hello).is_err() {
+                logger.log("relay=hello-failed");
+                std::thread::sleep(POLL);
+                continue;
+            }
+            logger.log(&format!("relay=attached pid={pid}"));
+            // 丢弃断开期间积压的旧记录（按压不得跨链接迟到）。
+            while receiver.try_recv().is_ok() {}
+            loop {
+                match receiver.recv_timeout(POLL) {
+                    Ok(record) => {
+                        if link.write_all(&record).is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => {
+                        logger.log("result=stopped reason=queue_gone");
+                        return std::process::ExitCode::SUCCESS;
+                    }
+                }
+            }
+            logger.log("relay=detached");
+            std::thread::sleep(POLL);
+        }
+    }
+
+    struct Queue {
+        sender: SyncSender<Vec<u8>>,
+        overflowed: Arc<AtomicBool>,
+    }
+
+    fn record_for_frame(frame: EtwFrame) -> Option<Vec<u8>> {
+        match frame {
+            EtwFrame::KeyReport {
+                connection,
+                truncated,
+                usages,
+                ..
+            } => {
+                let value = if truncated {
+                    Vec::new()
+                } else {
+                    // 8 字节报告：修饰/保留位 0 + usage 槽 6。
+                    let mut report = [0u8; 8];
+                    for (slot, usage) in usages.iter().take(6).enumerate() {
+                        report[2 + slot] = *usage as u8;
+                    }
+                    report.to_vec()
+                };
+                encode::key_report(connection, truncated, &value)
+            }
+            EtwFrame::Discovery { connection, .. } => Some(encode::discovery(connection).to_vec()),
+            EtwFrame::Disconnected { connection } => Some(encode::disconnect(connection).to_vec()),
+        }
+    }
+
+    /// 读取 allow 文件：`sha256=<64 hex>` + `path=<应用 exe 绝对路径>`。
+    struct AllowList {
+        sha256: String,
+        path: String,
+    }
+
+    impl AllowList {
+        fn read(path: &str) -> Option<Self> {
+            let text = std::fs::read_to_string(path).ok()?;
+            let mut sha256 = None;
+            let mut exe = None;
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if let Some(value) = line.strip_prefix("sha256=") {
+                    sha256 = Some(value.trim().to_ascii_lowercase());
+                } else if let Some(value) = line.strip_prefix("path=") {
+                    exe = Some(value.trim().to_owned());
+                }
+            }
+            let sha256 = sha256?;
+            let exe = exe?;
+            if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            Some(Self { sha256, path: exe })
+        }
+
+        fn verify(&self, pid: u32) -> Result<(), &'static str> {
+            let actual = process_image_path(pid).ok_or("identity-unknown")?;
+            if !Path::new(&actual)
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&Path::new(&self.path).to_string_lossy().to_string())
+            {
+                return Err("path-mismatch");
+            }
+            let digest = file_sha256(&actual).ok_or("hash-read-failed")?;
+            if digest != self.sha256 {
+                return Err("hash-mismatch");
+            }
+            Ok(())
+        }
+    }
+
+    fn process_image_path(pid: u32) -> Option<String> {
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buffer = vec![0u16; 1024];
+            let mut size = buffer.len() as u32;
+            let result = QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut size,
+            );
+            let _ = CloseHandle(process);
+            result.ok()?;
+            buffer.truncate(size as usize);
+            Some(String::from_utf16_lossy(&buffer))
+        }
+    }
+
+    fn file_sha256(path: &str) -> Option<String> {
+        let mut file = File::open(path).ok()?;
+        let mut hasher = Sha256::new();
+        let mut buffer = [0u8; 65536];
+        loop {
+            let read = file.read(&mut buffer).ok()?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Some(
+            hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        )
+    }
+
+    /// 发现最新的应用中继管道（取 pid 最大者，与手机中继同策略）。
+    fn discover_relay_pid() -> Option<u32> {
+        let entries = std::fs::read_dir(r"\\.\pipe\").ok()?;
+        let mut best = 0u32;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(suffix) = name.strip_prefix(PIPE_PREFIX) else {
+                continue;
+            };
+            if let Ok(pid) = suffix.parse::<u32>() {
+                best = best.max(pid);
+            }
+        }
+        (best > 0).then_some(best)
+    }
+
+    /// 供单元测试复用（记录编码与帧转换）。
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use sayall_windows::bthport_etw::PipelineEvent;
+        use sayall_windows::bthport_etw_relay::RecordReader;
+
+        #[test]
+        fn frames_encode_into_readable_records() {
+            let records = [
+                record_for_frame(EtwFrame::Discovery {
+                    connection: 0x0200,
+                    mentions_rc003: true,
+                })
+                .unwrap(),
+                record_for_frame(EtwFrame::KeyReport {
+                    connection: 0x0200,
+                    truncated: false,
+                    expected_value_len: 8,
+                    usages: vec![0x00F1],
+                })
+                .unwrap(),
+                record_for_frame(EtwFrame::Disconnected { connection: 0x0200 }).unwrap(),
+            ];
+            let mut stream = Vec::new();
+            for record in &records {
+                stream.extend_from_slice(record);
+            }
+            let mut reader = RecordReader::default();
+            let events = reader.feed(&stream).unwrap();
+            assert!(matches!(
+                &events[0],
+                PipelineEvent::Frame(EtwFrame::Discovery { .. })
+            ));
+            assert!(matches!(
+                &events[1],
+                PipelineEvent::Frame(EtwFrame::KeyReport { usages, .. }) if usages == &[0x00F1]
+            ));
+            assert_eq!(events[2], PipelineEvent::Disconnected(0x0200));
+        }
+
+        #[test]
+        fn allowlist_parser_requires_both_fields() {
+            assert!(AllowList::read("missing.txt").is_none());
+        }
+    }
+}

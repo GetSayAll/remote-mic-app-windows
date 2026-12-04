@@ -15,29 +15,19 @@
 //! automatically.
 
 use crate::phone_voice::{VirtualHidHold, VirtualHidTrigger};
+use crate::relay_common::{create_pipe_instance, read_token, PipeSecurity, TOKEN_HELLO, TOKEN_LEN};
 use std::io::{Read, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
-use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows::Win32::Security::{
-    GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-};
-use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, PIPE_ACCESS_DUPLEX};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, DisconnectNamedPipe, GetNamedPipeClientProcessId, PeekNamedPipe,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 const RELAY_PIPE_PREFIX: &str = r"\\.\pipe\SayAll.PhoneDoubaoRelay.v1.";
-const DEFAULT_TOKEN_PATH: &str = r"C:\ProgramData\SayAllPhoneVoiceTest\relay.token";
 const FRAME_START: u8 = b'S';
 const FRAME_END: u8 = b'E';
 const FRAME_ABORT: u8 = b'A';
@@ -45,8 +35,6 @@ const FRAME_ABORT: u8 = b'A';
 const FRAME_KEY: u8 = b'X';
 const KEY_LEFT_ALT: u8 = 1;
 const KEY_RIGHT_ALT: u8 = 2;
-const TOKEN_HELLO: u8 = b'H';
-const TOKEN_LEN: usize = 32;
 /// Upper bound for one hop (a command write plus its echo read). Mirrors the holder's
 /// bounded echo; an expiry aborts the session and recycles the link.
 const HOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -59,118 +47,12 @@ const KEEPALIVE: Duration = Duration::from_secs(2);
 /// connected state; every re-attach then fails with pipe-busy and the relay stays deaf
 /// until the app restarts. A Peek on this interval turns that into a bounded recycle.
 const LINK_PROBE: Duration = Duration::from_secs(5);
-const FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
-
-/// Token file: 32 raw bytes or 64 hex characters (installer-provisioned).
-pub(crate) fn parse_token(raw: &[u8]) -> Option<[u8; TOKEN_LEN]> {
-    if raw.len() == TOKEN_LEN {
-        let mut token = [0u8; TOKEN_LEN];
-        token.copy_from_slice(raw);
-        return Some(token);
-    }
-    let text = std::str::from_utf8(raw).ok()?.trim();
-    if text.len() != TOKEN_LEN * 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut token = [0u8; TOKEN_LEN];
-    for (index, slot) in token.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
-    }
-    Some(token)
-}
-
-fn read_token() -> Option<[u8; TOKEN_LEN]> {
-    parse_token(&std::fs::read(DEFAULT_TOKEN_PATH).ok()?)
-}
-
-/// Current user SID string for the pipe DACL (`0x12019F` grants the creator
-/// FILE_CREATE_PIPE_INSTANCE plus data access, attributes, read control and synchronize).
-fn current_user_sid_string() -> Option<String> {
-    unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
-        let mut size = 0u32;
-        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut size);
-        let mut buffer = vec![0u8; size as usize];
-        let ok = GetTokenInformation(
-            token,
-            TokenUser,
-            Some(buffer.as_mut_ptr() as *mut _),
-            size,
-            &mut size,
-        );
-        let _ = CloseHandle(token);
-        ok.ok()?;
-        let user = &*(buffer.as_ptr() as *const TOKEN_USER);
-        let mut text = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut text).ok()?;
-        let value = text.to_string().ok();
-        let _ = LocalFree(Some(HLOCAL(text.0 as *mut _)));
-        value
-    }
-}
-
-struct PipeSecurity {
-    descriptor: *mut core::ffi::c_void,
-}
-
-unsafe impl Send for PipeSecurity {}
-
-impl PipeSecurity {
-    fn build() -> Option<Self> {
-        let sid = current_user_sid_string()?;
-        let sddl = format!("D:P(D;;GA;;;NU)(A;;GA;;;BA)(A;;GA;;;SY)(A;;0x12019F;;;{sid})");
-        let wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut descriptor = windows::Win32::Security::PSECURITY_DESCRIPTOR::default();
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR::from_raw(wide.as_ptr()),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                None,
-            )
-            .ok()?;
-        }
-        Some(Self {
-            descriptor: descriptor.0,
-        })
-    }
-}
-
-impl Drop for PipeSecurity {
-    fn drop(&mut self) {
-        if !self.descriptor.is_null() {
-            unsafe { LocalFree(Some(HLOCAL(self.descriptor))) };
-        }
-    }
-}
 
 fn create_relay_instance(security: &PipeSecurity) -> std::io::Result<std::fs::File> {
-    let name: Vec<u16> = format!("{}{}", RELAY_PIPE_PREFIX, std::process::id())
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: security.descriptor,
-        bInheritHandle: false.into(),
-    };
-    unsafe {
-        let handle = CreateNamedPipeW(
-            PCWSTR::from_raw(name.as_ptr()),
-            PIPE_ACCESS_DUPLEX | FILE_FLAGS_AND_ATTRIBUTES(FIRST_PIPE_INSTANCE),
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-            2,
-            64,
-            64,
-            0,
-            Some(&attributes),
-        );
-        if handle.is_invalid() {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(std::fs::File::from_raw_handle(handle.0 as _))
-    }
+    create_pipe_instance(
+        &format!("{}{}", RELAY_PIPE_PREFIX, std::process::id()),
+        security,
+    )
 }
 
 enum Wire {
@@ -522,17 +404,6 @@ impl VirtualHidHold for RelayHold {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn token_accepts_hex_and_raw_forms() {
-        let hex = "ab".repeat(TOKEN_LEN);
-        assert_eq!(parse_token(hex.as_bytes()), Some([0xab; TOKEN_LEN]));
-        let raw = vec![7u8; TOKEN_LEN];
-        assert_eq!(parse_token(&raw), Some([7u8; TOKEN_LEN]));
-        assert_eq!(parse_token(b"deadbeef"), None);
-        assert_eq!(parse_token(b""), None);
-        assert_eq!(parse_token("zz".repeat(TOKEN_LEN).as_bytes()), None);
-    }
 
     #[test]
     fn alt_selector_whitelists_left_and_right_alt_only() {

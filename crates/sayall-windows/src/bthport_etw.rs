@@ -115,6 +115,12 @@ pub fn read_registry_state() -> RegistryState {
 // 事件载荷解析（纯函数，单测）
 // ---------------------------------------------------------------------------
 
+/// HCI Disconnection Complete（event 0x05, 参数长 4, status 0, 句柄 LE）。
+pub fn parse_hci_disconnect(packet: &[u8]) -> Option<u16> {
+    (packet.len() >= 5 && packet[0] == 0x05 && packet[1] == 0x04 && packet[2] == 0x00)
+        .then(|| u16::from_le_bytes([packet[3], packet[4]]) & 0x0FFF)
+}
+
 /// Event 402 的 raw UserData 布局（spike/上游一致）：kind 在 byte 3，
 /// 长度在 bytes 4..8（LE），packet 在 bytes 8..
 pub fn parse_event_payload(user_data: &[u8]) -> Option<(u8, &[u8])> {
@@ -520,6 +526,8 @@ pub enum LossReason {
     EventsLost,
     BuffersLost,
     QueryFailed,
+    /// 采集侧帧队列溢出（进程内适配器；服务端记录里也可能上报）。
+    Overflow,
 }
 
 impl LossDetector {
@@ -563,6 +571,20 @@ pub enum EtwFrame {
         connection: u16,
         mentions_rc003: bool,
     },
+    /// HCI 连接断开（采集侧观察，清理该连接的候选/绑定）。
+    Disconnected { connection: u16 },
+}
+
+/// 管线输入（两种承载共用：进程内会话适配器 / 机器级服务中继）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PipelineEvent {
+    Frame(EtwFrame),
+    /// 统计采样"可信"（连续 Trusted 才允许 ETW 接管 owner）。
+    Trusted,
+    /// 统计丢失/查询失败（fail-closed：释放并进入恢复基线）。
+    Loss(LossReason),
+    /// HCI 连接断开（采集端观察；清理该连接绑定）。
+    Disconnected(u16),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -606,13 +628,20 @@ unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
     let user_data = unsafe {
         std::slice::from_raw_parts(record.UserData as *const u8, record.UserDataLength as usize)
     };
-    let Some((_kind, packet)) = parse_event_payload(user_data) else {
-        return;
-    };
-    let Some(frame) = parse_att_frame(packet) else {
+    let Some((kind, packet)) = parse_event_payload(user_data) else {
         return;
     };
     let context = unsafe { &*(record.UserContext as *const CallbackContext) };
+    // HCI Disconnection Complete（event 0x05, len 4, status 0, handle LE）。
+    if kind == 2 {
+        if let Some(connection) = parse_hci_disconnect(packet) {
+            (context.sink)(EtwFrame::Disconnected { connection });
+            return;
+        }
+    }
+    let Some(frame) = parse_att_frame(packet) else {
+        return;
+    };
     match frame.opcode {
         0x1B | 0x1D if frame.attribute == KEY_REPORT_ATTRIBUTE => {
             let usages = if frame.truncated {
@@ -1130,6 +1159,19 @@ mod tests {
         let mut bad = user_data.clone();
         bad[4] = 0xFF;
         assert!(parse_event_payload(&bad).is_none());
+    }
+
+    #[test]
+    fn hci_disconnect_is_parsed_and_ignores_other_events() {
+        // 连接句柄 0x0200 的 Disconnection Complete（LE 字节序 00 02）。
+        assert_eq!(parse_hci_disconnect(&hex_bytes("0504000002")), Some(0x0200));
+        // 参数长度不是 4 / 状态非零 / ATT 帧形状：都不算断开。
+        assert_eq!(parse_hci_disconnect(&hex_bytes("050600000200")), None);
+        assert_eq!(parse_hci_disconnect(&hex_bytes("0504010002")), None);
+        assert_eq!(
+            parse_hci_disconnect(&hex_bytes("00220f000b0004001b6400")),
+            None
+        );
     }
 
     #[test]

@@ -1,33 +1,34 @@
-//! RC003 三键 ETW 派发管线（Phase 2 Stage 2，§5.6/§5.8/§5.10）。
+//! RC003 三键 ETW 派发管线与 §5.10 owner 交接（Phase 2）。
 //!
-//! 本管线把 `bthport_etw` 的采集帧接到映射引擎：
-//! - 绑定/歧义/脱敏 → 不派发（fail-closed）；
-//! - 边沿带 `InputSource::Etw` 进入引擎；
-//! - 统计丢失/断连/关开关 → `ReleaseSource(Etw)` + 恢复基线（不重放 DOWN）；
-//! - §5.10 owner 选举：全按键开关为意图，ETW 就绪才接管，否则 legacy 继续。
+//! 管线只消费 [`PipelineEvent`]，与采集承载解耦：
+//! - `SAYALL_RC003_ETW=1`：**进程内**实时会话（开发/验证形态；需管理员）。
+//! - `SAYALL_RC003_ETW=service`：**机器级服务**中继（生产形态，§5.6）——
+//!   应用创建 `SayAll.BthPortEtwRelay.v1.<pid>` 管道，SYSTEM 服务反连并推送
+//!   过滤后的记录；采集进程只转发 RC003 发现响应与 0x0064 报告。
 //!
-//! **承载边界（§5.6）**：ETW 实时会话需要管理员；当前为开发/验证形态——
-//! 进程内会话由 `SAYALL_RC003_ETW=1` 显式开启（应用需以管理员运行）。
-//! 生产承载（独立授权的采集助手 + 管道）另行接线；本管线代码不假设运行位置。
+//! 管线职责（§5.8/§5.10）：绑定/歧义/脱敏 → 不派发；边沿带 `InputSource::Etw`
+//! 进入引擎；统计丢失/断连/关开关 → `ReleaseSource(Etw)` + 恢复基线；owner
+//! 选举以全按键开关为意图，ETW 就绪（已绑定、未歧义、未恢复、可信 ≥2 拍）
+//! 才接管，否则 legacy 继续。
 
 use crate::bthport_etw::{
-    button_for_usage, BindingState, EtwFrame, EtwSession, KeyEdge, LossDetector, LossVerdict,
-    USAGE_VOICE_F5,
+    button_for_usage, BindingState, EtwFrame, EtwSession, KeyEdge, LossDetector, LossReason,
+    LossVerdict, PipelineEvent, USAGE_VOICE_F5,
 };
 use crate::button_mapping::EngineMessage;
 use crate::raw_input::InputSource;
 use crate::ConnectionPhase;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// 显式开启门禁（开发/验证形态；生产由设置与采集助手替代）。
+/// 承载模式门禁：`1` = 进程内会话（开发）；`service` = 机器级服务中继（生产）。
 pub const ENV_GATE: &str = "SAYALL_RC003_ETW";
 
 const FRAME_QUEUE: usize = 4096;
 const TICK: Duration = Duration::from_millis(200);
-const STATS_EVERY_TICKS: u32 = 5; // 约 1s 采样一次会话统计
+const STATS_EVERY: Duration = Duration::from_secs(1);
 const TRUSTED_RUNS_TO_RECOVER: u32 = 2;
 
 /// §5.10 三键 owner。
@@ -112,11 +113,6 @@ impl OwnerTracker {
     }
 }
 
-struct FrameSinkState {
-    sender: SyncSender<EtwFrame>,
-    overflowed: AtomicBool,
-}
-
 /// 按环境门禁启动管线；未开启/无权限时静默返回 `false`（行为与现状一致）。
 pub(crate) fn spawn_from_env(
     intent: Arc<AtomicBool>,
@@ -124,55 +120,126 @@ pub(crate) fn spawn_from_env(
     engine: mpsc::Sender<EngineMessage>,
     ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
 ) -> bool {
-    if std::env::var(ENV_GATE).ok().as_deref() != Some("1") {
+    let mode = std::env::var(ENV_GATE).ok();
+    let mode = mode.as_deref();
+    if mode != Some("1") && mode != Some("service") {
         return false;
     }
-    let (sender, receiver) = mpsc::sync_channel::<EtwFrame>(FRAME_QUEUE);
-    let sink_state = Arc::new(FrameSinkState {
-        sender,
-        overflowed: AtomicBool::new(false),
-    });
-    let sink = Arc::clone(&sink_state);
-    let session =
-        match EtwSession::start(Arc::new(move |frame| match sink.sender.try_send(frame) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-                sink.overflowed.store(true, Ordering::Relaxed);
-            }
-        })) {
-            Ok(session) => session,
-            Err(error) => {
-                crate::ble::gatt_note(format!(
-                    "three_key_etw result=err reason=start_failed detail={error:?}"
-                ));
-                return false;
-            }
-        };
-    crate::ble::gatt_note("three_key_etw result=started mode=in_process".to_owned());
-    let _ = std::thread::Builder::new()
+    let (events, receiver) = mpsc::channel::<PipelineEvent>();
+    let keep_alive = if mode == Some("1") {
+        match start_in_process_source(events) {
+            Some(session) => Some(session),
+            None => return false,
+        }
+    } else {
+        if !crate::bthport_etw_relay::spawn(Arc::clone(&intent), events) {
+            return false;
+        }
+        None
+    };
+    let spawned = std::thread::Builder::new()
         .name("rc003-etw-pipeline".to_owned())
         .spawn(move || {
-            run_pipeline(
-                receiver, sink_state, intent, bridge, engine, ble_state, session,
-            );
+            run_pipeline(receiver, intent, bridge, engine, ble_state, keep_alive);
+        })
+        .is_ok();
+    if spawned {
+        crate::ble::gatt_note(format!(
+            "three_key_etw result=started mode={}",
+            if mode == Some("1") {
+                "in_process"
+            } else {
+                "service"
+            }
+        ));
+    }
+    spawned
+}
+
+/// 进程内承载：ETW 会话 + 帧适配线程 + 统计适配线程，全部汇入统一事件通道。
+fn start_in_process_source(events: Sender<PipelineEvent>) -> Option<Arc<EtwSession>> {
+    let (sender, receiver) = mpsc::sync_channel::<EtwFrame>(FRAME_QUEUE);
+    let overflowed = Arc::new(AtomicBool::new(false));
+    let sink_overflow = Arc::clone(&overflowed);
+    let session = match EtwSession::start(Arc::new(move |frame| match sender.try_send(frame) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+            sink_overflow.store(true, Ordering::Relaxed);
+        }
+    })) {
+        Ok(session) => Arc::new(session),
+        Err(error) => {
+            crate::ble::gatt_note(format!(
+                "three_key_etw result=err reason=start_failed detail={error:?}"
+            ));
+            return None;
+        }
+    };
+
+    // 帧适配：队列溢出 = 事件丢失（fail-closed）。
+    let frame_events = events.clone();
+    let _ = std::thread::Builder::new()
+        .name("bthport-etw-frames".to_owned())
+        .spawn(move || loop {
+            match receiver.recv_timeout(TICK) {
+                Ok(frame) => {
+                    let event = match frame {
+                        EtwFrame::Disconnected { connection } => {
+                            PipelineEvent::Disconnected(connection)
+                        }
+                        other => PipelineEvent::Frame(other),
+                    };
+                    if frame_events.send(event).is_err() {
+                        return;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            if overflowed.swap(false, Ordering::Relaxed)
+                && frame_events
+                    .send(PipelineEvent::Loss(LossReason::Overflow))
+                    .is_err()
+            {
+                return;
+            }
         });
-    true
+
+    // 统计适配：Trusted / Loss（无基线不发信号）。
+    let stats_session = Arc::clone(&session);
+    let stats_events = events;
+    let _ = std::thread::Builder::new()
+        .name("bthport-etw-stats".to_owned())
+        .spawn(move || {
+            let mut detector = LossDetector::default();
+            loop {
+                std::thread::sleep(STATS_EVERY);
+                let event = match detector.observe(stats_session.stats()) {
+                    LossVerdict::Trusted => Some(PipelineEvent::Trusted),
+                    LossVerdict::Untrusted(reason) => Some(PipelineEvent::Loss(reason)),
+                    LossVerdict::NoBaseline => None,
+                };
+                if let Some(event) = event {
+                    if stats_events.send(event).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    Some(session)
 }
 
 fn run_pipeline(
-    receiver: mpsc::Receiver<EtwFrame>,
-    sink_state: Arc<FrameSinkState>,
+    receiver: mpsc::Receiver<PipelineEvent>,
     intent: Arc<AtomicBool>,
     bridge: Arc<crate::rc003_bridge::Rc003Bridge>,
     engine: mpsc::Sender<EngineMessage>,
     ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
-    session: EtwSession,
+    _keep_alive: Option<Arc<EtwSession>>,
 ) {
     let mut owner = OwnerTracker::default();
     let mut binding = BindingState::default();
-    let mut loss = LossDetector::default();
     let mut trusted_runs: u32 = 0;
-    let mut stats_tick: u32 = 0;
     let mut etw_ready = false;
     let mut was_ble_ready = false;
     let mut truncated_logged = false;
@@ -206,20 +273,20 @@ fn run_pipeline(
 
     loop {
         match receiver.recv_timeout(TICK) {
-            Ok(EtwFrame::Discovery {
+            Ok(PipelineEvent::Frame(EtwFrame::Discovery {
                 connection,
                 mentions_rc003,
-            }) => {
+            })) => {
                 if mentions_rc003 {
                     binding.observe_discovery(connection);
                 }
             }
-            Ok(EtwFrame::KeyReport {
+            Ok(PipelineEvent::Frame(EtwFrame::KeyReport {
                 connection,
                 truncated,
                 expected_value_len,
                 usages,
-            }) => {
+            })) => {
                 if truncated && !truncated_logged {
                     truncated_logged = true;
                     crate::ble::gatt_note(format!(
@@ -232,18 +299,32 @@ fn run_pipeline(
                     send_edges(&edges, &engine, owner_is_etw);
                 }
             }
+            // 帧适配器把 Disconnected 归一为 PipelineEvent::Disconnected；
+            // 此处兜底任何未匹配的帧类型（防御性，不派发）。
+            Ok(PipelineEvent::Frame(_)) => {}
+            Ok(PipelineEvent::Trusted) => {
+                trusted_runs = trusted_runs.saturating_add(1);
+                if trusted_runs >= TRUSTED_RUNS_TO_RECOVER {
+                    etw_ready = binding.is_dispatch_ready();
+                }
+            }
+            Ok(PipelineEvent::Loss(reason)) => {
+                trusted_runs = 0;
+                etw_ready = false;
+                handle_untrusted(&mut binding, &engine, loss_reason_label(reason));
+            }
+            Ok(PipelineEvent::Disconnected(connection)) => {
+                if binding.bound_handle() == Some(connection) {
+                    release_etw_full(&mut binding, &engine, "hci_disconnected");
+                    trusted_runs = 0;
+                    etw_ready = false;
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        // 队列溢出 = 事件丢失（fail-closed，按不可信处理）。
-        if sink_state.overflowed.swap(false, Ordering::Relaxed) {
-            handle_untrusted(&mut binding, &engine, "queue_overflow");
-            trusted_runs = 0;
-            etw_ready = false;
-        }
-
-        // BLE 链路断开：解绑并收尾 ETW 手势（恢复后首份报告只建基线）。
+        // BLE 链路断开（应用侧视角兜底）：解绑并收尾 ETW 手势。
         let ble_ready = {
             let snapshot = ble_state
                 .lock()
@@ -253,30 +334,9 @@ fn run_pipeline(
         if was_ble_ready && !ble_ready {
             release_etw_full(&mut binding, &engine, "ble_disconnected");
             etw_ready = false;
+            trusted_runs = 0;
         }
         was_ble_ready = ble_ready;
-
-        // 统计丢失判定（§5.8）。
-        stats_tick += 1;
-        if stats_tick >= STATS_EVERY_TICKS {
-            stats_tick = 0;
-            match loss.observe(session.stats()) {
-                LossVerdict::Trusted => {
-                    trusted_runs = trusted_runs.saturating_add(1);
-                    if trusted_runs >= TRUSTED_RUNS_TO_RECOVER {
-                        etw_ready = binding.is_dispatch_ready();
-                    }
-                }
-                LossVerdict::Untrusted(reason) => {
-                    trusted_runs = 0;
-                    etw_ready = false;
-                    handle_untrusted(&mut binding, &engine, loss_reason_label(reason));
-                }
-                LossVerdict::NoBaseline => {
-                    etw_ready = false;
-                }
-            }
-        }
 
         // §5.10 owner 选举（意图 = 全按键开关；ETW 就绪才接管）。
         let intent_on = intent.load(Ordering::Relaxed);
@@ -285,15 +345,14 @@ fn run_pipeline(
         }
     }
     release_etw_full(&mut binding, &engine, "pipeline_stopped");
-    session.stop();
 }
 
-fn loss_reason_label(reason: crate::bthport_etw::LossReason) -> &'static str {
-    use crate::bthport_etw::LossReason;
+fn loss_reason_label(reason: LossReason) -> &'static str {
     match reason {
         LossReason::EventsLost => "events_lost",
         LossReason::BuffersLost => "buffers_lost",
         LossReason::QueryFailed => "stats_query_failed",
+        LossReason::Overflow => "queue_overflow",
     }
 }
 
