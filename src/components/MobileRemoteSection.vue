@@ -22,7 +22,12 @@ import {
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
 
-const props = defineProps<{ snapshot?: PhoneRemoteSnapshot | null; macStyle?: boolean }>();
+const props = defineProps<{
+  snapshot?: PhoneRemoteSnapshot | null;
+  macStyle?: boolean;
+  /** 手机语音链路是否就绪（RuntimeSnapshot.phoneDoubaoBrokerReady）；undefined 表示未知。 */
+  phoneVoiceReady?: boolean;
+}>();
 const emit = defineEmits<{ navigate: [page: string] }>();
 
 const useMacStyle = computed(() => props.macStyle === true);
@@ -78,10 +83,23 @@ watch(
   },
 );
 
+/**
+ * 手机麦克风提示：连接后告诉用户「按住手机麦克风键即可说话」。
+ * 链路未就绪时先静默观察 10 秒再给一句可行动提示——解锁/唤醒的瞬间
+ * 重连（≤5 秒）不应让用户看到闪一下就消失的错误。
+ */
+const PHONE_VOICE_DOWN_GRACE_SECONDS = 10;
+const phoneVoiceDownSeconds = ref(0);
+
 let clock: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
   clock = setInterval(() => {
     now.value = Math.floor(Date.now() / 1000);
+    if (local.value?.ios.state === "connected" && props.phoneVoiceReady === false) {
+      phoneVoiceDownSeconds.value += 1;
+    } else {
+      phoneVoiceDownSeconds.value = 0;
+    }
   }, 1000);
 });
 onUnmounted(() => {
@@ -96,6 +114,16 @@ const ios = computed<NearbyRemoteSnapshot>(() => local.value?.ios ?? emptyIos())
 const web = computed<WebRemoteSnapshot>(() => local.value?.web ?? emptyWeb());
 const approval = computed(() => local.value?.approval ?? null);
 const trustedCount = computed(() => local.value?.trustedDeviceCount ?? 0);
+
+const showPhoneVoiceReady = computed(
+  () => ios.value.state === "connected" && props.phoneVoiceReady === true,
+);
+const showPhoneVoiceUnavailable = computed(
+  () =>
+    ios.value.state === "connected" &&
+    props.phoneVoiceReady === false &&
+    phoneVoiceDownSeconds.value >= PHONE_VOICE_DOWN_GRACE_SECONDS,
+);
 
 const iosStatus = computed(() => {
   if (gated.value) return t("尚未开启");
@@ -540,6 +568,12 @@ async function onCopyAppStoreLink(): Promise<void> {
       <div class="mobile-remote-copy">
         <h3>{{ t("无线麦 SayAll iOS App") }}</h3>
         <p>{{ t("开启连接后，打开无线麦 SayAll 会优先自动连接，无需扫码。") }}</p>
+        <p v-if="showPhoneVoiceReady" class="mobile-voice-hint ready">
+          {{ t("手机麦克风已就绪，按住手机上的麦克风键即可说话") }}
+        </p>
+        <p v-else-if="showPhoneVoiceUnavailable" class="mobile-voice-hint warning">
+          {{ t("手机麦克风暂时不可用，请重新安装无线麦。") }}
+        </p>
         <div class="mobile-store-actions">
           <button class="secondary-button compact" type="button" @click="onOpenAppStore">
             {{ t("打开 App Store") }}
@@ -778,6 +812,18 @@ async function onCopyAppStoreLink(): Promise<void> {
   color: var(--muted);
   font-size: 12.5px;
   line-height: 1.5;
+}
+
+.mobile-voice-hint {
+  font-weight: 600;
+}
+
+.mobile-voice-hint.ready {
+  color: var(--dot-success);
+}
+
+.mobile-voice-hint.warning {
+  color: var(--dot-warning);
 }
 
 .mobile-store-actions {

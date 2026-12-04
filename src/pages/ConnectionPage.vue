@@ -1715,6 +1715,7 @@ onUnmounted(() => {
         <MobileRemoteSection
           v-if="usePrivateConnectionLayout"
           :snapshot="runtime?.phoneRemote ?? null"
+          :phone-voice-ready="runtime?.phoneDoubaoBrokerReady"
           mac-style
           @navigate="emit('navigate', $event)"
         />
@@ -2371,6 +2372,7 @@ onUnmounted(() => {
     <MobileRemoteSection
       v-if="!usePrivateConnectionLayout"
       :snapshot="runtime?.phoneRemote ?? null"
+      :phone-voice-ready="runtime?.phoneDoubaoBrokerReady"
       @navigate="emit('navigate', $event)"
     />
 

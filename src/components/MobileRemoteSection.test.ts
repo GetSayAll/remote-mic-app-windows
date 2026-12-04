@@ -448,4 +448,57 @@ describe("MobileRemoteSection", () => {
     expect(mocks.clearPhoneRemoteTrustedDevices).toHaveBeenCalledOnce();
     expect(wrapper.text()).toContain("0 台受信任设备");
   });
+
+  it("shows the phone microphone hint only while iOS is connected", () => {
+    const connected = snapshot({
+      ios: {
+        state: "connected",
+        expiresAt: null,
+        deviceName: "Andy 的 iPhone",
+        qrCode: null,
+      },
+    });
+    const ready = mount(MobileRemoteSection, {
+      props: { snapshot: connected, phoneVoiceReady: true },
+    });
+    expect(ready.text()).toContain("手机麦克风已就绪，按住手机上的麦克风键即可说话");
+    expect(ready.find(".mobile-voice-hint.ready").exists()).toBe(true);
+    ready.unmount();
+
+    const idle = mount(MobileRemoteSection, {
+      props: { snapshot: snapshot(), phoneVoiceReady: true },
+    });
+    expect(idle.find(".mobile-voice-hint").exists()).toBe(false);
+    idle.unmount();
+  });
+
+  it("waits ten seconds before reporting the phone microphone unavailable", async () => {
+    vi.useFakeTimers();
+    try {
+      const connected = snapshot({
+        ios: {
+          state: "connected",
+          expiresAt: null,
+          deviceName: "Andy 的 iPhone",
+          qrCode: null,
+        },
+      });
+      const wrapper = mount(MobileRemoteSection, {
+        props: { snapshot: connected, phoneVoiceReady: false },
+      });
+      expect(wrapper.find(".mobile-voice-hint").exists()).toBe(false);
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(wrapper.find(".mobile-voice-hint.warning").exists()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(wrapper.text()).toContain("手机麦克风暂时不可用，请重新安装无线麦。");
+
+      await wrapper.setProps({ phoneVoiceReady: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(wrapper.find(".mobile-voice-hint.warning").exists()).toBe(false);
+      expect(wrapper.text()).toContain("手机麦克风已就绪");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
