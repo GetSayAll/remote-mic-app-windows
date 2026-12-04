@@ -242,4 +242,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
 - 验证：`cargo test`（packages/windows-remote）119 passed；组合宿主构建通过。
 - **真机验收（2026-12-04，1.9.37 注入包）**：应用 staging 登录 → 小程序码扫码 →
   Windows 确认配对 → 小程序按住麦克风按钮 → 豆包出字（操作人确认）。
-- deferred：小程序端其它工具（微信/Typeless）对照、快速按放与断连矩阵。
+- **同日其它工具对照（操作人确认）**：Vokie、Typeless、微信输入法的语音输入在小程序
+  通道均正常（Typeless 的点按语义经 `phone_voice` 同路径生效）。
+- deferred：快速按放与断连/锁屏矩阵（小程序通道）。
