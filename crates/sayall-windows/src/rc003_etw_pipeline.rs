@@ -339,6 +339,16 @@ fn start_in_process_source(events: Sender<PipelineEvent>) -> Option<Arc<EtwSessi
     Some(session)
 }
 
+/// 门禁诊断探针开关（Phase 3 降级）：`trusted` 每拍、`first_*`、时间戳等
+/// 高频行只在两条路径输出——环境门禁（`SAYALL_RC003_ETW` 在场，保持现状）
+/// 或显式诊断（`SAYALL_RC003_ETW_DIAG=1`，供生产排查）。生产常态安静。
+fn probe_enabled() -> bool {
+    matches!(
+        std::env::var(ENV_GATE).ok().as_deref(),
+        Some("1") | Some("service")
+    ) || std::env::var("SAYALL_RC003_ETW_DIAG").is_ok_and(|value| value == "1")
+}
+
 fn run_pipeline(
     receiver: mpsc::Receiver<PipelineEvent>,
     intent: Arc<AtomicBool>,
@@ -353,8 +363,8 @@ fn run_pipeline(
     let mut etw_ready = false;
     let mut truncated_logged = false;
     let mut address_notice_logged = false;
+    let probe = probe_enabled();
     let mut seen = (false, false); // discovery, key（门禁诊断）
-                                   // 门禁诊断：首次收到各类事件/绑定变更各落一行（生产可降级为诊断项）。
 
     let send_edges =
         |edges: &[KeyEdge], engine: &mpsc::Sender<EngineMessage>, source_ready: bool| {
@@ -389,7 +399,7 @@ fn run_pipeline(
                 connection,
                 mentions_rc003,
             })) => {
-                if !seen.0 {
+                if probe && !seen.0 {
                     seen.0 = true;
                     crate::ble::gatt_note(format!(
                         "three_key_etw notice=first_discovery conn={connection} mentions_rc003={mentions_rc003}"
@@ -429,7 +439,7 @@ fn run_pipeline(
                 expected_value_len,
                 usages,
             })) => {
-                if !seen.1 {
+                if probe && !seen.1 {
                     seen.1 = true;
                     let recv_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -456,11 +466,13 @@ fn run_pipeline(
             Ok(PipelineEvent::Frame(_)) => {}
             Ok(PipelineEvent::Trusted) => {
                 trusted_runs = trusted_runs.saturating_add(1);
-                crate::ble::gatt_note(format!(
-                    "three_key_etw notice=trusted run={trusted_runs} bound={} ready={}",
-                    binding.bound_handle().is_some(),
-                    binding.is_dispatch_ready()
-                ));
+                if probe {
+                    crate::ble::gatt_note(format!(
+                        "three_key_etw notice=trusted run={trusted_runs} bound={} ready={}",
+                        binding.bound_handle().is_some(),
+                        binding.is_dispatch_ready()
+                    ));
+                }
             }
             Ok(PipelineEvent::Loss(reason)) => {
                 trusted_runs = 0;
