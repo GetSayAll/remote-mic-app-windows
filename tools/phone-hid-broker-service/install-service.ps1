@@ -13,13 +13,15 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $serviceName = "SayAllPhoneVoiceTestSvc"
-# 32 位宿主（NSIS 安装器，或任何 WOW64 下的 PowerShell）里 $env:ProgramFiles
-# 会被文件系统重定向解析成 "C:\Program Files (x86)"；服务目录与注册路径必须
-# 钉在 64 位 Program Files，否则与既有注册比较不相等、拒绝部署
-# （2026-12-04 真机：静默安装里 "Existing service registration differs"）。
-$programFilesRoot = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+# 宿主环境可能不完整：NSIS 安装器的子进程里 ProgramW6432 / ProgramFiles 可能
+# 缺失或被 WOW64 重定向成 "C:\Program Files (x86)"（2026-12-04 真机两连实证）。
+# 服务目录必须钉在 64 位 Program Files（非本地化目录名），Windows 上固定如此。
+$programFilesRoot = $env:ProgramW6432
+if (-not $programFilesRoot) { $programFilesRoot = $env:ProgramFiles }
+if (-not $programFilesRoot) { $programFilesRoot = "C:\Program Files" }
 $installDir = Join-Path $programFilesRoot "SayAllPhoneVoiceTest"
 $dataDir = Join-Path $env:ProgramData "SayAllPhoneVoiceTest"
+Write-Host ("[env] ProgramFiles={0} ProgramW6432={1} ProgramData={2} installDir={3}" -f $env:ProgramFiles, $env:ProgramW6432, $env:ProgramData, $installDir)
 $tokenPath = Join-Path $dataDir "relay.token"
 $logPath = Join-Path $dataDir "service.log"
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -211,6 +213,15 @@ function New-RelayToken {
 
 function Assert-ServiceRegistration([string]$ExpectedPath) {
     $registration = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+    if (-not $registration) { return }
+    # 升级路径：旧卸载器（维护卸载与升级共用 PREUNINSTALL）可能刚把服务标记
+    # 删除，SCM 在句柄全部关闭前仍返回一条 StartName 为空、State=StopPending
+    # 的记录；等它真正消失再判定，否则会误报注册不一致（2026-12-04 真机实证）。
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ($registration -and (-not $registration.StartName -or $registration.State -eq "StopPending") -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 300
+        $registration = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+    }
     if ($registration -and ($registration.PathName -ne $ExpectedPath -or $registration.StartName -ne "LocalSystem")) {
         throw "Existing service registration differs; no changes made"
     }

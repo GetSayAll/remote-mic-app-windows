@@ -673,34 +673,40 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 !macroend
 
 ; 卸载：移除手机语音服务本体与数据（令牌 / 允许清单 / 诊断日志）。
+; **只在真卸载时移除**（$EXEDIR != $INSTDIR：Windows「设置 → 应用」/双击
+; uninstall.exe 都走临时目录副本）；原位调用（升级 / 维护模式卸载后重装）
+; 独占安装目录——此时删服务与令牌只会制造删除竞态并让 POSTINSTALL 重建，
+; 保留下一步 install-service 的换新更稳（2026-12-04 真机实证）。
 ; **保留共享的 USB/IP 驱动**——其他 HIDMaestro 使用方可能依赖；
 ; 全机移除需要单独设计与授权（-RemoveDriver，deferred）。
 !macro SayAllRemovePhoneService
-  nsExec::Exec 'sc.exe stop SayAllPhoneVoiceTestSvc'
-  Pop $0
-  StrCpy $R8 20
-  sayall_phone_service_delete:
-    nsExec::Exec 'sc.exe delete SayAllPhoneVoiceTestSvc'
+  ${If} $EXEDIR != $INSTDIR
+    nsExec::Exec 'sc.exe stop SayAllPhoneVoiceTestSvc'
     Pop $0
-    ${If} $0 = 0
-      Goto sayall_phone_service_delete_done
+    StrCpy $R8 20
+    sayall_phone_service_delete:
+      nsExec::Exec 'sc.exe delete SayAllPhoneVoiceTestSvc'
+      Pop $0
+      ${If} $0 = 0
+        Goto sayall_phone_service_delete_done
+      ${EndIf}
+      Sleep 500
+      IntOp $R8 $R8 - 1
+      ${If} $R8 > 0
+        Goto sayall_phone_service_delete
+      ${EndIf}
+    sayall_phone_service_delete_done:
+    RMDir /r "$PROGRAMFILES64\SayAllPhoneVoiceTest"
+    Push $R7
+    ReadEnvStr $R7 "ProgramData"
+    ${If} $R7 != ""
+      Delete "$R7\SayAllPhoneVoiceTest\relay.token"
+      Delete "$R7\SayAllPhoneVoiceTest\relay.allow"
+      Delete "$R7\SayAllPhoneVoiceTest\service.log"
+      RMDir "$R7\SayAllPhoneVoiceTest"
     ${EndIf}
-    Sleep 500
-    IntOp $R8 $R8 - 1
-    ${If} $R8 > 0
-      Goto sayall_phone_service_delete
-    ${EndIf}
-  sayall_phone_service_delete_done:
-  RMDir /r "$PROGRAMFILES64\SayAllPhoneVoiceTest"
-  Push $R7
-  ReadEnvStr $R7 "ProgramData"
-  ${If} $R7 != ""
-    Delete "$R7\SayAllPhoneVoiceTest\relay.token"
-    Delete "$R7\SayAllPhoneVoiceTest\relay.allow"
-    Delete "$R7\SayAllPhoneVoiceTest\service.log"
-    RMDir "$R7\SayAllPhoneVoiceTest"
+    Pop $R7
   ${EndIf}
-  Pop $R7
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
