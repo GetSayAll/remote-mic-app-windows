@@ -1225,8 +1225,8 @@ fn get_runtime_snapshot(
         platform: state.platform.snapshot(),
         phone_remote: state.phone_remote.snapshot(),
         #[cfg(windows)]
-        phone_doubao_broker_ready: sayall_windows::phone_hid::PhoneHidBroker::configured()
-            .is_some_and(|broker| broker.listening()),
+        phone_doubao_broker_ready: sayall_windows::phone_hid::PhoneRelayHost::shared()
+            .is_some_and(|host| host.ready()),
         #[cfg(not(windows))]
         phone_doubao_broker_ready: false,
     }

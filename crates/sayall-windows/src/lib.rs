@@ -1762,8 +1762,9 @@ impl WindowsPlatform {
             audio: Arc::clone(&self.audio),
             hotkey: Arc::clone(&self.voice_hold_hotkey),
             tool: Arc::clone(&self.voice_input_tool),
-            virtual_hid: phone_hid::PhoneHidBroker::configured()
-                .map(|broker| Arc::new(broker) as _),
+            // M2.5：中继宿主在 App 内，服务反连并校验 relay.allow；不再依赖测试环境变量。
+            virtual_hid: phone_hid::PhoneRelayHost::shared()
+                .map(|host| host as Arc<dyn phone_voice::VirtualHidTrigger>),
             transcript: Some(Arc::clone(&self.transcript_capture)),
         }
     }

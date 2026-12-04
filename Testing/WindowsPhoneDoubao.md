@@ -136,3 +136,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
 - **持有者**：`ValidatePeer` 在哈希通过后追加**目录 ACL 扫描**（非写探针——持有者可能以管理员运行，探针会把受保护目录误判为可写）：DACL 对任何非管理员主体（除 SYSTEM/Administrators/TrustedInstaller 及 CREATOR OWNER/OWNER RIGHTS 的继承 ACE）授予写族权限即拒绝，记 `session=peer-rejected reason=app-dir-unprotected`，按目录缓存。内部测试包位于用户可写目录时需显式 `--allow-unprotected-app-dir`。
 - 回归：`integration-test.ps1` 新增负例——TEMP 中的 powershell 副本作为“应用”被拒绝；主场景用 System32 的 powershell 走默认强制路径。
 
+## M2.5：中继宿主并入应用（2026-12-04，去掉测试环境变量）
+
+- **应用自身即中继服务器**：`crates/sayall-windows/src/phone_hid.rs` 重写为进程内的
+  `PhoneRelayHost`——应用以标准用户创建 `SayAll.PhoneDoubaoRelay.v1.<pid>`
+  （DACL `0x12019F/USER+BA+SY`，标签沿用创建者 MEDIUM），`tools/phone-hid-broker-service`
+  按 auto 发现反连、经 `relay.allow` 固定本应用 exe、`H`+32 字节令牌握手后服务帧会话。
+- **删除 `SAYALL_TEST_PHONE_HID_PID`**：独立 holder 进程与测试环境变量不再参与该路径
+  （holder 工具保留供服务侧兼容与集成测试）；每次按下由应用内宿主直接与服务的持久链路交互
+  （START/D/K/U/END/ABORT，10 秒 hop 上限，2 秒 K 心跳；异常即 ABORT+链路回收，服务自动重连）。
+- **令牌来源**：`C:\ProgramData\SayAllPhoneVoiceTest\relay.token`（安装器布置）；
+  缺失时手机+豆包路径不可用并有明确日志，其他输入工具不受影响。
+- **允许清单更新**：服务安装/升级时用 `install-service.ps1 -RelayServerAllow <应用 exe>`
+  固定新的应用构建（allow 以 UTF-8 写入，支持中文路径）；应用换版后未更新 allow 会被服务拒绝
+  （`relay=server-rejected`）。
+- 单元：令牌解析用例通过；`cargo test -p sayall-windows --lib` 722 通过 / 25 ignored。
+- 真机（1.9.27 注入包）：无环境变量正常启动 → `relay_host started`/`relay_accept ok`/
+  `relay-client=ready` → iPhone 按压 → 豆包出字（操作人确认）。
