@@ -20,6 +20,9 @@ internal static class Program
         // --service: the executor runs as the NT AUTHORITY\SYSTEM service account, which is
         // not a member of BUILTIN\Administrators; the HID device ACL grants SYSTEM full
         // access on its own. Only meaningful together with --relay.
+        // Headless driver modes for the installer: probe or ensure the signed USB/IP host
+        // controller without any interactive prompt.
+        var driverMode = args.Length == 1 && (args[0] == "--driver-status" || args[0] == "--install-driver");
         var serviceMode = args.Contains("--service");
         var effective = args.Where(a => a != "--service").ToArray();
         var autoHolder = effective.Length >= 2 && effective[0] == "--relay"
@@ -51,9 +54,10 @@ internal static class Program
                 }
             }
         }
-        else if (effective.Length != 1 || effective[0].Length != 64 || !effective[0].All(Uri.IsHexDigit))
+        else if (!driverMode && (effective.Length != 1 || effective[0].Length != 64 || !effective[0].All(Uri.IsHexDigit)))
         {
             Console.Error.WriteLine("Usage: PhoneHidBroker <trusted SayAll executable SHA256>");
+            Console.Error.WriteLine("       PhoneHidBroker --driver-status | --install-driver");
             Console.Error.WriteLine("       PhoneHidBroker --relay <holderPid|auto> [--token-file <path>] [--log-file <path>] [--allow-file <path>] [--service]");
             return 2;
         }
@@ -69,6 +73,26 @@ internal static class Program
         {
             Console.Error.WriteLine("Start the test broker in an elevated console.");
             return 2;
+        }
+
+        if (driverMode)
+        {
+            using var driverContext = new HMContext(HMBackend.Usbip);
+            var present = driverContext.IsDriverInstalled;
+            if (args[0] == "--driver-status")
+            {
+                Console.WriteLine($"driver={(present ? "present" : "missing")}");
+                return present ? 0 : 3;
+            }
+            if (present)
+            {
+                Console.WriteLine("driver=present action=skip");
+                return 0;
+            }
+            driverContext.InstallDriver();
+            present = driverContext.IsDriverInstalled;
+            Console.WriteLine($"driver={(present ? "present" : "missing")} action={(present ? "installed" : "failed")}");
+            return present ? 0 : 1;
         }
 
         var holderPid = relayMode && !autoHolder ? int.Parse(effective[1]) : 0;
@@ -102,6 +126,13 @@ internal static class Program
             using var context = new HMContext(HMBackend.Usbip);
             if (!context.IsDriverInstalled)
             {
+                if (serviceMode)
+                {
+                    // The service installer ensures the driver before starting; a missing
+                    // driver here must stop the service instead of waiting on stdin.
+                    Console.Error.WriteLine("driver=missing service=stop error=driver_not_installed");
+                    return 2;
+                }
                 Console.WriteLine("Install the signed USB/IP host controller? Type INSTALL to continue.");
                 if (Console.ReadLine() != "INSTALL") return 2;
                 context.InstallDriver();

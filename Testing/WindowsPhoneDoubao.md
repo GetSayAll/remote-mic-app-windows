@@ -153,3 +153,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
 - 单元：令牌解析用例通过；`cargo test -p sayall-windows --lib` 722 通过 / 25 ignored。
 - 真机（1.9.27 注入包）：无环境变量正常启动 → `relay_host started`/`relay_accept ok`/
   `relay-client=ready` → iPhone 按压 → 豆包出字（操作人确认）。
+
+## 驱动安装集成（2026-12-04，第 4 项）
+
+- **载荷**：签名 USB/IP 驱动（`usbip2_ude.inf/.sys/.cat`，OSSign 微软认可签名）内嵌于
+  `HIDMaestro.Core.dll`，既有 `verify-driver-package.ps1` 哈希清单与驱动包套件照旧覆盖。
+- **broker 无头模式**：`--driver-status`（缺=exit 3/有=exit 0）与 `--install-driver`
+  （幂等：已装 `action=skip`，缺失安装后复检并输出 `action=installed|failed`；均需管理员）。
+- **安装器**：`install-service.ps1` 在载荷激活并写入 allow 后、停旧服务前调用
+  `Invoke-DriverEnsure`（部署目录内的 `PhoneHidBroker.exe --install-driver`），失败走既有回滚；
+  测试用 `-SkipDriverCheck`。
+- **服务端**：服务模式若仍缺驱动 → `driver=missing service=stop` 明确退出，不再等待 stdin。
+- **卸载**：默认**保留共享驱动**（其他 HIDMaestro 使用方可能依赖）；`-RemoveDriver` 未提供——
+  SDK 的完全移除会全机清理 HIDMaestro 设备，需单独设计与授权，标记 deferred。
+- 矩阵：安装器 19 例（新增 `driver-fail` 回滚）；驱动包套件 6 例不变。
+- 真机：`--install-driver` 的「已装跳过」路径将随下一次服务部署自然验证（本轮 UAC 未确认，deferred）。
