@@ -99,6 +99,20 @@ impl SettingsStore {
         })
     }
 
+    /// Phase 3：三键 ETW 生产路径意图（默认关闭；门禁环境变量不受影响）。
+    pub fn save_rc003_etw_enabled(&self, enabled: bool) -> Result<(), String> {
+        self.update("保存三键 ETW 开关", move |settings| {
+            settings.rc003_etw_enabled = enabled;
+        })
+    }
+
+    /// Phase 3：BthPort 敏感日志配置授权记录（与 Helper 授权相互独立）。
+    pub fn save_rc003_etw_config_authorized(&self, authorized: bool) -> Result<(), String> {
+        self.update("保存三键 ETW 配置授权", move |settings| {
+            settings.rc003_etw_config_authorized = authorized;
+        })
+    }
+
     /// 「锁定当前按键」界面偏好（按键页页脚开关，默认**开启**）。
     ///
     /// 2026-10-18 起持久化：页面挂载时读回、变更时保存，跨页面切换与跨重启

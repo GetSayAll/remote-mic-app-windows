@@ -121,6 +121,14 @@ pub struct AppSettings {
     /// 是两回事：关闭开关只结束助手、任务保留（授权保留，避免重复 UAC），
     /// 所以不能拿任务的存在与否当这个开关的状态。
     pub rc003_capture_enabled: bool,
+    /// Phase 3 设置拆分（2026-12-05）：三键走 ETW 生产路径的**意图**开关。
+    /// 默认关闭；与 `rc003_etw_config_authorized` 及注册表就绪共同决定是否
+    /// 启动生产 ETW 采集（SYSTEM 服务中继）。门禁环境变量不读这个字段。
+    pub rc003_etw_enabled: bool,
+    /// Phase 3：用户已同意 BthPort 敏感日志的 HKLM 配置并完成重启的授权记录。
+    /// 与 Helper 授权（计划任务/reauth 标记）相互独立——ETW 三键不依赖 Helper。
+    /// 默认关闭；写入流程（UAC + 重启提示）由后续向导落地，本字段先落记录。
+    pub rc003_etw_config_authorized: bool,
     /// 「锁定当前按键」（按键页页脚开关）。开启时操作实体遥控器不会切换正在编辑的
     /// 按键；默认 **开启**（对齐 Mac `MappingSelectionPolicy` 的默认值）。
     ///
@@ -177,6 +185,8 @@ impl Default for AppSettings {
             open_window_at_launch: true,
             check_prerelease_updates: false,
             rc003_capture_enabled: false,
+            rc003_etw_enabled: false,
+            rc003_etw_config_authorized: false,
             lock_mapping_selection: true,
             local_transcript_history_enabled: false,
             local_original_audio_recording_enabled: false,

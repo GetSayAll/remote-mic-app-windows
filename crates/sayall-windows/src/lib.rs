@@ -675,6 +675,12 @@ pub struct WindowsPlatform {
     rc003_bridge: Arc<rc003_bridge::Rc003Bridge>,
     #[cfg(windows)]
     enhanced_capture_enabled: Arc<AtomicBool>,
+    /// Phase 3：ETW 管线依赖（环境门禁启动一次；生产门控经
+    /// [`Self::start_rc003_etw_production`] 延迟启动一次）。
+    #[cfg(windows)]
+    etw_pipeline: Arc<rc003_etw_pipeline::PipelineDeps>,
+    #[cfg(windows)]
+    etw_production_started: Arc<AtomicBool>,
     #[cfg(windows)]
     send_input: Arc<send_input_windows::SendInputRuntime>,
     /// 回眸文字捕获（默认关闭；状态机跨平台可单测，UIA 后端仅 Windows）。
@@ -814,13 +820,15 @@ impl Default for WindowsPlatform {
             // 未设置时完全不启动，行为与现状一致）。owner 交接见 §5.10。
             // 发现证据由 Ready 后的 gatt_refresh 产生（ble.rs）；不再用
             // attach 时断链补偿——它会立刻打断刚建立的绑定（真机门禁实测）。
-            rc003_etw_pipeline::spawn_from_env(
-                Arc::clone(&enhanced_capture_enabled),
-                Arc::clone(&rc003_bridge),
-                button_mapping.sender(),
-                runtime.state_handle(),
-                None,
-            );
+            // Phase 3（2026-12-05）：意图/授权/注册表三分后，生产门控在 setup
+            // 里经 `start_rc003_etw_production` 延迟启动（见 src-tauri）。
+            let etw_pipeline = Arc::new(rc003_etw_pipeline::PipelineDeps {
+                intent: Arc::clone(&enhanced_capture_enabled),
+                bridge: Arc::clone(&rc003_bridge),
+                engine: button_mapping.sender(),
+                ble_state: runtime.state_handle(),
+            });
+            rc003_etw_pipeline::spawn_from_env(&etw_pipeline, None);
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
             key_suppressor::set_remote_hid_activity_notify(Box::new(move || {
@@ -851,6 +859,8 @@ impl Default for WindowsPlatform {
                 raw_input,
                 rc003_bridge,
                 enhanced_capture_enabled,
+                etw_pipeline,
+                etw_production_started: Arc::new(AtomicBool::new(false)),
                 send_input,
                 transcript_capture,
             }
@@ -1814,6 +1824,31 @@ impl WindowsPlatform {
         );
         #[cfg(not(windows))]
         let _ = enabled;
+    }
+
+    /// Phase 3：按「意图 + 授权 + 注册表就绪」启动一次生产 ETW 采集。
+    ///
+    /// 环境门禁（`SAYALL_RC003_ETW`）在场时由 `spawn_from_env` 已启动，这里
+    /// 只记跳过；门控未开也只记原因。启动成功后重复调用幂等。非 Windows no-op。
+    pub fn start_rc003_etw_production(
+        &self,
+        inputs: rc003_etw_pipeline::EtwProductionInputs,
+    ) -> bool {
+        #[cfg(windows)]
+        {
+            if self
+                .etw_production_started
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                return false;
+            }
+            rc003_etw_pipeline::spawn_production(&self.etw_pipeline, inputs)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = inputs;
+            false
+        }
     }
 
     /// 快捷键录入会话的临时暂停：**不改用户开关**，只让报告层在录入期间停止清键。

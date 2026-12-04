@@ -6744,6 +6744,17 @@ pub fn run() {
             // 恢复使用）。该机制已按产品决策移除（会断开全部蓝牙设备），
             // 不再预热、不再请求无线电控制权限。
             let platform = create_platform();
+            // Phase 3（2026-12-05）：三键 ETW 生产门控——意图/授权/注册表就绪
+            // 三者独立记录，全部成立才启动生产采集（与 Helper 授权无关；门禁
+            // 环境变量在场时不重复启动）。门控关闭只落原因日志，等向导/设置接线。
+            platform.set_rc003_etw_production(
+                sayall_windows::rc003_etw_pipeline::EtwProductionInputs {
+                    enabled: saved_settings.rc003_etw_enabled,
+                    authorized: saved_settings.rc003_etw_config_authorized,
+                    registry_configured: sayall_windows::bthport_etw::read_registry_state()
+                        .configured(),
+                },
+            );
             // 个人中心统计：平台层只排队，应用层每秒批量落盘；启动即开始消费，
             // 用户即使从不打开个人中心，按键与语音统计也会保留。
             // 旧版把统计写在 settings.json，首次启动迁移到独立文件后不再写回。
