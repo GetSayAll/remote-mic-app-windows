@@ -24,6 +24,10 @@ pub mod battery;
 mod ble;
 #[cfg(windows)]
 mod bluetooth_radio;
+/// BthPort ETW 三键捕获（Phase 2）：解析、绑定/epoch 状态机与 ETW 会话核心；
+/// 派发与来源交接由接线层负责（计划 §5.4/§5.8）。
+#[cfg(windows)]
+pub mod bthport_etw;
 mod button_gestures;
 pub mod button_mapping;
 /// `.sayall` ??????????????????????
