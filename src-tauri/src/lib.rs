@@ -3821,10 +3821,11 @@ fn button_mapping_log_summary(mappings: &ButtonMappings) -> String {
         }
     }
     format!(
-        "enabled={} schema_version={} button_count={} shortcut_count={shortcut_count} open_app_count={open_app_count} focus_input_count={focus_input_count} common_phrases_count={common_phrases_count} app_switcher_count={app_switcher_count} scroll_count={scroll_count} page_scroll_count={page_scroll_count} mouse_count={mouse_count} macro_count={macro_count} disabled_cell_count={disabled_count} unsupported_count={unsupported_count}",
+        "enabled={} schema_version={} button_count={} unparsed_button_count={} shortcut_count={shortcut_count} open_app_count={open_app_count} focus_input_count={focus_input_count} common_phrases_count={common_phrases_count} app_switcher_count={app_switcher_count} scroll_count={scroll_count} page_scroll_count={page_scroll_count} mouse_count={mouse_count} macro_count={macro_count} disabled_cell_count={disabled_count} unsupported_count={unsupported_count}",
         mappings.enabled,
         mappings.schema_version,
-        mappings.actions.len()
+        mappings.actions.len(),
+        mappings.unparsed_actions.len()
     )
 }
 

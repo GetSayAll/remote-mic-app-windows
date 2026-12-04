@@ -60,24 +60,32 @@ pub fn registered_target_is_installed(app_user_model_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 应用库条目上限（与 `normalize_library` 的错误文案一致）。
+pub const MAX_APPLICATIONS: usize = 2000;
+
+/// 单个应用条目的落盘校验（与 [`normalize_library`] 同一口径）。
+///
+/// 加载期逐条容错使用：坏条目只丢弃它自己，不使整份按键配置拒载。
+pub fn pick_is_valid(app: &CustomAppPick) -> bool {
+    let name = app.name.trim();
+    !name.is_empty()
+        && name.len() <= 1024
+        && app.path.len() <= 8192
+        && !app.path.chars().any(|c| c.is_control() || c == '"')
+        && (is_registered_target(&app.path) || is_file_target(&app.path))
+}
+
 pub fn normalize_library(apps: Vec<CustomAppPick>) -> Result<Vec<CustomAppPick>, String> {
-    if apps.len() > 2000 {
+    if apps.len() > MAX_APPLICATIONS {
         return Err("应用列表最多支持 2000 项".into());
     }
     let mut unique = std::collections::BTreeMap::new();
     for mut app in apps {
         app.name = app.name.trim().to_owned();
-        let lower = app.path.to_ascii_lowercase();
-        let file_target = is_file_target(&app.path);
-        if app.name.is_empty()
-            || app.name.len() > 1024
-            || app.path.len() > 8192
-            || app.path.chars().any(|c| c.is_control() || c == '"')
-            || !(is_registered_target(&app.path) || file_target)
-        {
+        if !pick_is_valid(&app) {
             return Err("应用列表包含无效的名称或启动目标".into());
         }
-        unique.entry(lower).or_insert(app);
+        unique.entry(app.path.to_ascii_lowercase()).or_insert(app);
     }
     let mut apps: Vec<_> = unique.into_values().collect();
     apps.sort_by_key(|app| (app.name.to_lowercase(), app.path.to_lowercase()));

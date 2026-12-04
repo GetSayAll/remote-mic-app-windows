@@ -750,24 +750,24 @@ impl<'de> Deserialize<'de> for ButtonAction {
     where
         D: serde::Deserializer<'de>,
     {
-        use serde::de::Error as _;
         use serde_json::Value;
 
         let value = Value::deserialize(deserializer)?;
-        let action_type = value
-            .get("type")
-            .and_then(Value::as_str)
-            .ok_or_else(|| D::Error::missing_field("type"))?
-            .to_owned();
-        let result = match action_type.as_str() {
+        let Some(action_type) = value.get("type").and_then(Value::as_str).map(str::to_owned) else {
+            // 缺 type 的损坏值不拖垮整份配置：原样保留，只让这一格不可执行。
+            return Ok(Self::Unsupported(UnsupportedAction {
+                action_type: "unparsed".to_owned(),
+                raw_json: value.to_string(),
+            }));
+        };
+        let parsed = match action_type.as_str() {
             "disabled" => Ok(Self::Disabled),
             "shortcut" => {
                 #[derive(Deserialize)]
                 struct Fields {
                     chord: KeyChord,
                 }
-                let fields: Fields = serde_json::from_value(value).map_err(D::Error::custom)?;
-                Ok(Self::Shortcut {
+                serde_json::from_value::<Fields>(value.clone()).map(|fields| Self::Shortcut {
                     chord: fields.chord,
                 })
             }
@@ -776,8 +776,7 @@ impl<'de> Deserialize<'de> for ButtonAction {
                 struct Fields {
                     target: String,
                 }
-                let fields: Fields = serde_json::from_value(value).map_err(D::Error::custom)?;
-                Ok(Self::OpenApp {
+                serde_json::from_value::<Fields>(value.clone()).map(|fields| Self::OpenApp {
                     target: fields.target,
                 })
             }
@@ -789,8 +788,7 @@ impl<'de> Deserialize<'de> for ButtonAction {
                     #[serde(default = "default_scroll_steps")]
                     steps: u16,
                 }
-                let fields: Fields = serde_json::from_value(value).map_err(D::Error::custom)?;
-                Ok(Self::Scroll {
+                serde_json::from_value::<Fields>(value.clone()).map(|fields| Self::Scroll {
                     direction: fields.direction,
                     steps: fields.steps,
                 })
@@ -800,8 +798,8 @@ impl<'de> Deserialize<'de> for ButtonAction {
                 struct Fields {
                     kind: MouseClickKind,
                 }
-                let fields: Fields = serde_json::from_value(value).map_err(D::Error::custom)?;
-                Ok(Self::MouseClick { kind: fields.kind })
+                serde_json::from_value::<Fields>(value.clone())
+                    .map(|fields| Self::MouseClick { kind: fields.kind })
             }
             "mouse_move" => {
                 #[derive(Deserialize)]
@@ -809,8 +807,7 @@ impl<'de> Deserialize<'de> for ButtonAction {
                     direction: MoveDirection,
                     distance: u16,
                 }
-                let fields: Fields = serde_json::from_value(value).map_err(D::Error::custom)?;
-                Ok(Self::MouseMove {
+                serde_json::from_value::<Fields>(value.clone()).map(|fields| Self::MouseMove {
                     direction: fields.direction,
                     distance: fields.distance,
                 })
@@ -823,8 +820,7 @@ impl<'de> Deserialize<'de> for ButtonAction {
                     #[serde(default)]
                     macro_version: String,
                 }
-                let fields: Fields = serde_json::from_value(value).map_err(D::Error::custom)?;
-                Ok(Self::RunMacro {
+                serde_json::from_value::<Fields>(value.clone()).map(|fields| Self::RunMacro {
                     macro_id: fields.macro_id,
                     macro_version: fields.macro_version,
                 })
@@ -835,12 +831,22 @@ impl<'de> Deserialize<'de> for ButtonAction {
             "page_down" => Ok(Self::PageDown),
             "scroll_to_top" => Ok(Self::ScrollToTop),
             "scroll_to_bottom" => Ok(Self::ScrollToBottom),
-            _ => Ok(Self::Unsupported(UnsupportedAction {
+            _ => {
+                return Ok(Self::Unsupported(UnsupportedAction {
+                    action_type,
+                    raw_json: value.to_string(),
+                }))
+            }
+        };
+        // 已知类型但字段损坏（和弦键名未知、target 缺失等）：保留原文，
+        // 只让这一格不可执行，其余按键/槽位照常加载（2026-12-04 用户反馈：
+        // 一处问题导致整份按键配置被拒载）。
+        Ok(parsed.unwrap_or_else(|_| {
+            Self::Unsupported(UnsupportedAction {
                 action_type,
                 raw_json: value.to_string(),
-            })),
-        };
-        result
+            })
+        }))
     }
 }
 
@@ -1129,6 +1135,12 @@ impl Serialize for ButtonActions {
             object.insert("okContextClick".to_owned(), Value::Bool(true));
         }
         for (key, raw) in &self.extra {
+            // 已知开关已有有效值时（例如用户刚设置成功），当前选择优先；
+            // 只有在没有有效值时才把保留的原始值（更高版本的未知取值）
+            // 写回，避免保存前合并磁盘 extras 时把有效值覆盖成无效原文。
+            if object.contains_key(key) {
+                continue;
+            }
             let parsed = serde_json::from_str::<Value>(&raw.0).map_err(S::Error::custom)?;
             object.insert(key.clone(), parsed);
         }
@@ -1141,33 +1153,38 @@ impl<'de> Deserialize<'de> for ButtonActions {
     where
         D: serde::Deserializer<'de>,
     {
-        use serde::de::Error as _;
         use serde_json::Value;
 
         let value = Value::deserialize(deserializer)?;
-        let object = value
-            .as_object()
-            .ok_or_else(|| D::Error::custom("按键动作必须是 JSON 对象"))?;
+        let Some(object) = value.as_object() else {
+            // 兼容旧版单动作文件：整个值就是一个 ButtonAction（现在不再失败，
+            // 损坏值会变成不可执行的 Unsupported 并原样写回）。非对象没有
+            // 可提取的未知字段。
+            let single =
+                serde_json::from_value::<ButtonAction>(value).unwrap_or(ButtonAction::Disabled);
+            return Ok(Self {
+                single,
+                ..Self::default()
+            });
+        };
         let is_cell = ["single", "double", "long"]
             .iter()
             .any(|key| object.contains_key(*key));
         if !is_cell {
             // 兼容旧版单动作文件：整个值就是一个 ButtonAction。更高版本
             // 若仍沿用这个形状并新增字段，也要把未知字段留下来。
-            let raw = value.clone();
-            let single = serde_json::from_value::<ButtonAction>(value).map_err(D::Error::custom)?;
+            let single = serde_json::from_value::<ButtonAction>(value.clone())
+                .unwrap_or(ButtonAction::Disabled);
             let mut action_extras = BTreeMap::new();
             if !matches!(single, ButtonAction::Unsupported(_)) {
-                if let Some(fields) = raw.as_object() {
-                    let known = action_known_fields(&single);
-                    let extras: BTreeMap<String, RawJson> = fields
-                        .iter()
-                        .filter(|(key, _)| !known.contains(&key.as_str()))
-                        .map(|(key, value)| (key.clone(), RawJson(value.to_string())))
-                        .collect();
-                    if !extras.is_empty() {
-                        action_extras.insert(ButtonTrigger::Single, extras);
-                    }
+                let known = action_known_fields(&single);
+                let extras: BTreeMap<String, RawJson> = object
+                    .iter()
+                    .filter(|(key, _)| !known.contains(&key.as_str()))
+                    .map(|(key, value)| (key.clone(), RawJson(value.to_string())))
+                    .collect();
+                if !extras.is_empty() {
+                    action_extras.insert(ButtonTrigger::Single, extras);
                 }
             }
             return Ok(Self {
@@ -1178,66 +1195,82 @@ impl<'de> Deserialize<'de> for ButtonActions {
         }
 
         let mut action_extras = BTreeMap::new();
-        let mut parse_action =
-            |trigger: ButtonTrigger, field: &str| -> Result<ButtonAction, D::Error> {
-                let raw = object
-                    .get(field)
-                    .cloned()
-                    .ok_or_else(|| D::Error::custom(format!("缺少 {field}")))?;
-                let action = serde_json::from_value::<ButtonAction>(raw.clone())
-                    .map_err(D::Error::custom)?;
-                if !matches!(action, ButtonAction::Unsupported(_)) {
-                    if let Some(fields) = raw.as_object() {
-                        let known = action_known_fields(&action);
-                        let extras: BTreeMap<String, RawJson> = fields
-                            .iter()
-                            .filter(|(key, _)| !known.contains(&key.as_str()))
-                            .map(|(key, value)| (key.clone(), RawJson(value.to_string())))
-                            .collect();
-                        if !extras.is_empty() {
-                            action_extras.insert(trigger, extras);
-                        }
+        let mut parse_action = |trigger: ButtonTrigger, field: &str| -> ButtonAction {
+            // 缺失/显式 null 的槽位按「未设置」：兼容其它工具写出的最小形状，
+            // 不能因为一个槽位缺失拒绝整份配置。
+            let Some(raw) = object.get(field) else {
+                return ButtonAction::Disabled;
+            };
+            if raw.is_null() {
+                return ButtonAction::Disabled;
+            }
+            let raw = raw.clone();
+            let action = serde_json::from_value::<ButtonAction>(raw.clone()).unwrap_or_else(|_| {
+                ButtonAction::Unsupported(UnsupportedAction {
+                    action_type: "unparsed".to_owned(),
+                    raw_json: raw.to_string(),
+                })
+            });
+            if !matches!(action, ButtonAction::Unsupported(_)) {
+                if let Some(fields) = raw.as_object() {
+                    let known = action_known_fields(&action);
+                    let extras: BTreeMap<String, RawJson> = fields
+                        .iter()
+                        .filter(|(key, _)| !known.contains(&key.as_str()))
+                        .map(|(key, value)| (key.clone(), RawJson(value.to_string())))
+                        .collect();
+                    if !extras.is_empty() {
+                        action_extras.insert(trigger, extras);
                     }
                 }
-                Ok(action)
-            };
-        let single = parse_action(ButtonTrigger::Single, "single")?;
-        let double = parse_action(ButtonTrigger::Double, "double")?;
-        let long = parse_action(ButtonTrigger::Long, "long")?;
+            }
+            action
+        };
+        let single = parse_action(ButtonTrigger::Single, "single");
+        let double = parse_action(ButtonTrigger::Double, "double");
+        let long = parse_action(ButtonTrigger::Long, "long");
+        // 开关字段同样逐项宽容：非法值不再拒绝整格，原样留在 extra 供更高
+        // 版本继续使用（保存时写回），当前版本按关闭处理。
+        let mut extra: BTreeMap<String, RawJson> = BTreeMap::new();
         let hold_repeat = match object.get("holdRepeat") {
             None | Some(Value::Null) => None,
-            Some(value) => Some(
-                serde_json::from_value::<ButtonTrigger>(value.clone()).map_err(D::Error::custom)?,
-            ),
+            Some(value) => match serde_json::from_value::<ButtonTrigger>(value.clone()) {
+                Ok(trigger) => Some(trigger),
+                Err(_) => {
+                    extra.insert("holdRepeat".to_owned(), RawJson(value.to_string()));
+                    None
+                }
+            },
         };
         let directional_hold = match object.get("directionalHold") {
             None | Some(Value::Null) => None,
-            Some(value) => Some(
-                serde_json::from_value::<DirectionalHold>(value.clone())
-                    .map_err(D::Error::custom)?,
-            ),
+            Some(value) => match serde_json::from_value::<DirectionalHold>(value.clone()) {
+                Ok(hold) => Some(hold),
+                Err(_) => {
+                    extra.insert("directionalHold".to_owned(), RawJson(value.to_string()));
+                    None
+                }
+            },
         };
         let ok_context_click = match object.get("okContextClick") {
-            None => false,
-            Some(value) => {
-                serde_json::from_value::<bool>(value.clone()).map_err(D::Error::custom)?
-            }
+            None | Some(Value::Null) => false,
+            Some(value) => match serde_json::from_value::<bool>(value.clone()) {
+                Ok(enabled) => enabled,
+                Err(_) => {
+                    extra.insert("okContextClick".to_owned(), RawJson(value.to_string()));
+                    false
+                }
+            },
         };
-        let extra = object
-            .iter()
-            .filter(|(key, _)| {
-                !matches!(
-                    key.as_str(),
-                    "single"
-                        | "double"
-                        | "long"
-                        | "holdRepeat"
-                        | "directionalHold"
-                        | "okContextClick"
-                )
-            })
-            .map(|(key, value)| (key.clone(), RawJson(value.to_string())))
-            .collect();
+        for (key, value) in object {
+            if matches!(
+                key.as_str(),
+                "single" | "double" | "long" | "holdRepeat" | "directionalHold" | "okContextClick"
+            ) {
+                continue;
+            }
+            extra.insert(key.clone(), RawJson(value.to_string()));
+        }
         Ok(Self {
             single,
             double,
@@ -1416,41 +1449,126 @@ fn normalize_timing_ms(value: u32, min: u32, max: u32) -> u32 {
 /// 但已发布的旧构建无法追溯获得该能力，所以仍不能只在需要迁移行为时才升版本。
 pub const BUTTON_MAPPINGS_SCHEMA_VERSION: u32 = 7;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ButtonMappings {
-    /// 配置结构版本：serde 缺省 0（旧文件）；程序内 `Default` 与
+    /// 配置结构版本：缺省 0（旧文件）；程序内 `Default` 与
     /// `normalized()` 输出一律为当前版本。
     pub schema_version: u32,
     /// 自定义按键功能总开关（UI 的"启用自定义按键功能"）。
     pub enabled: bool,
     pub actions: BTreeMap<RemoteButton, ButtonActions>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub applications: Vec<crate::app_launcher::CustomAppPick>,
     /// 聚焦档案：键 = `OpenApp` 的 target（预设 id 或自定义应用路径）。
     ///
     /// 与 `applications` 解耦：预置应用（如微信）也要能记录输入框，而且仓库扫描/
     /// 去重/删库都不应该影响已记录的档案。
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub focus_profiles: BTreeMap<String, crate::focus::AppFocusProfile>,
     /// 滚动区域档案：键与 `focus_profiles` 相同（预设 id 或应用路径）。
     ///
     /// 只保存 UIA 结构特征，不保存控件名称、窗口标题或内容文本。
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub scroll_regions: BTreeMap<String, crate::scroll_region::ScrollRegionTarget>,
     /// 普通按键手势识别时间；缺省 = 历史常量（300/550/350ms）。
     ///
     /// 与默认值相等时整段省略，保持旧文件形状不变。这是**旧版单值**字段：
     /// 仅在没有对应型号分桶时作为回落（见 [`Self::gesture_timing_for`]）。
-    #[serde(skip_serializing_if = "ButtonGestureTiming::is_default")]
     pub gesture_timing: ButtonGestureTiming,
     /// 按遥控器型号分桶的手势时间；键 = [`RemoteModel`] 的 serde token
     /// （`rc001` / `rc003`）。空表时整段省略，并回落到旧字段 `gestureTiming`。
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub gesture_timings_by_model: BTreeMap<String, ButtonGestureTiming>,
     /// 更高结构版本写入、当前构建不认识的顶层字段；保存时原样保留。
-    #[serde(flatten)]
     pub extra: BTreeMap<String, RawJson>,
+    /// 未知按键名（更高版本新增的按键）对应的原始配置。
+    ///
+    /// 当前版本不执行，但**绝不丢弃**：序列化时合并回 `actions` 写盘，
+    /// 升级到认识该按键的版本后继续生效。一个未知按键不再导致整份配置拒载。
+    pub unparsed_actions: BTreeMap<String, RawJson>,
+}
+
+/// `RemoteButton` 在 JSON 里的稳定键名（与 serde snake_case 表示一致）。
+fn button_wire_name(button: RemoteButton) -> &'static str {
+    match button {
+        RemoteButton::Back => "back",
+        RemoteButton::Ok => "ok",
+        RemoteButton::Tv => "tv",
+        RemoteButton::Home => "home",
+        RemoteButton::Right => "right",
+        RemoteButton::Left => "left",
+        RemoteButton::Down => "down",
+        RemoteButton::Up => "up",
+        RemoteButton::Menu => "menu",
+        RemoteButton::Power => "power",
+        RemoteButton::VolumeMute => "volume_mute",
+        RemoteButton::VolumeUp => "volume_up",
+        RemoteButton::VolumeDown => "volume_down",
+    }
+}
+
+/// `actions` 对象的序列化视图：已知按键按枚举顺序 + 未知键原样追加。
+struct ActionEntries<'a> {
+    actions: &'a BTreeMap<RemoteButton, ButtonActions>,
+    unparsed: &'a BTreeMap<String, RawJson>,
+}
+
+impl Serialize for ActionEntries<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::{Error as _, SerializeMap};
+        let mut map = serializer.serialize_map(Some(self.actions.len() + self.unparsed.len()))?;
+        let mut known_names = std::collections::BTreeSet::new();
+        for (button, actions) in self.actions {
+            let name = button_wire_name(*button);
+            known_names.insert(name);
+            map.serialize_entry(name, actions)?;
+        }
+        for (name, raw) in self.unparsed {
+            if known_names.contains(name.as_str()) {
+                continue;
+            }
+            map.serialize_entry(name, raw).map_err(S::Error::custom)?;
+        }
+        map.end()
+    }
+}
+
+impl Serialize for ButtonMappings {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("schemaVersion", &self.schema_version)?;
+        map.serialize_entry("enabled", &self.enabled)?;
+        map.serialize_entry(
+            "actions",
+            &ActionEntries {
+                actions: &self.actions,
+                unparsed: &self.unparsed_actions,
+            },
+        )?;
+        if !self.applications.is_empty() {
+            map.serialize_entry("applications", &self.applications)?;
+        }
+        if !self.focus_profiles.is_empty() {
+            map.serialize_entry("focusProfiles", &self.focus_profiles)?;
+        }
+        if !self.scroll_regions.is_empty() {
+            map.serialize_entry("scrollRegions", &self.scroll_regions)?;
+        }
+        if !self.gesture_timing.is_default() {
+            map.serialize_entry("gestureTiming", &self.gesture_timing)?;
+        }
+        if !self.gesture_timings_by_model.is_empty() {
+            map.serialize_entry("gestureTimingsByModel", &self.gesture_timings_by_model)?;
+        }
+        for (key, raw) in &self.extra {
+            map.serialize_entry(key, raw)?;
+        }
+        map.end()
+    }
 }
 
 fn default_enabled() -> bool {
@@ -1578,6 +1696,44 @@ pub fn clear_macro_references(mappings: &mut ButtonMappings, macro_id: &str) -> 
     cleared
 }
 
+/// 加载期修复计数（只含计数；供结构化日志定位"哪类问题被宽容处理"）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MappingLoadRepairs {
+    /// 非法和弦 / 非法组合动作引用 → 保留为不可执行的 `Unsupported`。
+    pub invalid_actions: usize,
+    /// 滚轮格数 / 指针移动距离越界 → 钳到 1..=100。
+    pub clamped_mouse_amounts: usize,
+    /// 非法的按住连续触发配置 → 关闭该开关，动作保留。
+    pub cleared_hold_repeat: usize,
+    /// 非法的方向键按住配置 → 关闭该开关，动作保留。
+    pub cleared_directional_hold: usize,
+    /// 无效的应用库条目 → 丢弃（其余条目保留）。
+    pub dropped_applications: usize,
+}
+
+impl MappingLoadRepairs {
+    pub fn total(&self) -> usize {
+        self.invalid_actions
+            + self.clamped_mouse_amounts
+            + self.cleared_hold_repeat
+            + self.cleared_directional_hold
+            + self.dropped_applications
+    }
+}
+
+/// 把当前构建判为无效的动作转成不可执行但可原样写回的形态。
+fn unsupported_from_action(action: &ButtonAction) -> ButtonAction {
+    let value = serde_json::to_value(action).unwrap_or(serde_json::Value::Null);
+    ButtonAction::Unsupported(UnsupportedAction {
+        action_type: value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unparsed")
+            .to_owned(),
+        raw_json: value.to_string(),
+    })
+}
+
 impl Default for ButtonMappings {
     fn default() -> Self {
         Self {
@@ -1590,8 +1746,21 @@ impl Default for ButtonMappings {
             gesture_timing: ButtonGestureTiming::DEFAULT,
             gesture_timings_by_model: BTreeMap::new(),
             extra: BTreeMap::new(),
+            unparsed_actions: BTreeMap::new(),
         }
     }
+}
+
+/// 逐条容错加载的计数（只含计数，不涉及用户数据；供结构化日志）。
+fn note_lenient_mapping_drop(field: &str, count: usize, disposition: &str) {
+    #[cfg(windows)]
+    if count > 0 {
+        crate::ble::gatt_note(format!(
+            "button_mappings action=lenient_load field={field} count={count} disposition={disposition}"
+        ));
+    }
+    #[cfg(not(windows))]
+    let _ = (field, count, disposition);
 }
 
 impl<'de> serde::Deserialize<'de> for ButtonMappings {
@@ -1599,20 +1768,28 @@ impl<'de> serde::Deserialize<'de> for ButtonMappings {
     where
         D: serde::Deserializer<'de>,
     {
+        use serde_json::Value;
+
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Wire {
+            /// 版本/开关也按原始 JSON 收下：单个字段类型不对只回落默认，
+            /// 不能让整份按键配置拒载。
             #[serde(default)]
-            schema_version: u32,
-            #[serde(default = "default_enabled")]
-            enabled: bool,
-            actions: Option<BTreeMap<RemoteButton, ButtonActions>>,
+            schema_version: Value,
             #[serde(default)]
-            applications: Vec<crate::app_launcher::CustomAppPick>,
+            enabled: Value,
+            /// 按键格逐键解析：未知按键名（更高版本新增）原样保留，
+            /// 不再使整份 `actions` 解析失败。
             #[serde(default)]
-            focus_profiles: BTreeMap<String, crate::focus::AppFocusProfile>,
+            actions: Value,
+            /// 应用库/档案逐条解析，坏条只丢弃它自己。
             #[serde(default)]
-            scroll_regions: BTreeMap<String, crate::scroll_region::ScrollRegionTarget>,
+            applications: Value,
+            #[serde(default)]
+            focus_profiles: Value,
+            #[serde(default)]
+            scroll_regions: Value,
             /// 手势时间按原始 JSON 收下再宽容解析：任何字段类型不对都只回落
             /// 该字段默认值，不能让整份映射加载失败。
             #[serde(default)]
@@ -1625,14 +1802,78 @@ impl<'de> serde::Deserialize<'de> for ButtonMappings {
             extra: BTreeMap<String, serde_json::Value>,
         }
         let wire = Wire::deserialize(deserializer)?;
-        let actions = wire.actions.unwrap_or_default();
+
+        let mut actions = BTreeMap::new();
+        let mut unparsed_actions = BTreeMap::new();
+        if let Some(cells) = wire.actions.as_object() {
+            for (name, cell) in cells {
+                match serde_json::from_value::<RemoteButton>(Value::String(name.clone())) {
+                    Ok(button) => {
+                        let parsed = serde_json::from_value::<ButtonActions>(cell.clone())
+                            .unwrap_or_default();
+                        actions.insert(button, parsed);
+                    }
+                    Err(_) => {
+                        unparsed_actions.insert(name.clone(), RawJson(cell.to_string()));
+                    }
+                }
+            }
+            note_lenient_mapping_drop("actions", unparsed_actions.len(), "kept_unparsed");
+        }
+
+        let mut applications = Vec::new();
+        if let Some(entries) = wire.applications.as_array() {
+            let mut dropped = 0;
+            for entry in entries {
+                match serde_json::from_value::<crate::app_launcher::CustomAppPick>(entry.clone()) {
+                    Ok(app) => applications.push(app),
+                    Err(_) => dropped += 1,
+                }
+            }
+            note_lenient_mapping_drop("applications", dropped, "dropped_invalid");
+        }
+
+        let mut focus_profiles = BTreeMap::new();
+        if let Some(entries) = wire.focus_profiles.as_object() {
+            let mut dropped = 0;
+            for (target, profile) in entries {
+                match serde_json::from_value::<crate::focus::AppFocusProfile>(profile.clone()) {
+                    Ok(profile) => {
+                        focus_profiles.insert(target.clone(), profile);
+                    }
+                    Err(_) => dropped += 1,
+                }
+            }
+            note_lenient_mapping_drop("focus_profiles", dropped, "dropped_invalid");
+        }
+
+        let mut scroll_regions = BTreeMap::new();
+        if let Some(entries) = wire.scroll_regions.as_object() {
+            let mut dropped = 0;
+            for (target, region) in entries {
+                match serde_json::from_value::<crate::scroll_region::ScrollRegionTarget>(
+                    region.clone(),
+                ) {
+                    Ok(region) => {
+                        scroll_regions.insert(target.clone(), region);
+                    }
+                    Err(_) => dropped += 1,
+                }
+            }
+            note_lenient_mapping_drop("scroll_regions", dropped, "dropped_invalid");
+        }
+
         Ok(Self {
-            schema_version: wire.schema_version,
-            enabled: wire.enabled,
+            schema_version: wire
+                .schema_version
+                .as_u64()
+                .map(|version| version.min(u64::from(u32::MAX)) as u32)
+                .unwrap_or(0),
+            enabled: wire.enabled.as_bool().unwrap_or_else(default_enabled),
             actions,
-            applications: wire.applications,
-            focus_profiles: wire.focus_profiles,
-            scroll_regions: wire.scroll_regions,
+            applications,
+            focus_profiles,
+            scroll_regions,
             gesture_timing: wire
                 .gesture_timing
                 .map(ButtonGestureTiming::from_json_lenient)
@@ -1647,6 +1888,7 @@ impl<'de> serde::Deserialize<'de> for ButtonMappings {
                 .into_iter()
                 .map(|(key, value)| (key, RawJson(value.to_string())))
                 .collect(),
+            unparsed_actions,
         })
     }
 }
@@ -1895,6 +2137,112 @@ impl ButtonMappings {
             }
         }
         Ok(this)
+    }
+
+    /// 加载期宽容修复：单个坏动作/坏开关只影响它自己，不拒绝整份映射。
+    ///
+    /// 与 [`Self::normalized`] 的分工：`normalized` 是保存路径的严格校验
+    /// （界面提交的数据必须完整有效）；本方法用于读盘/导入，把不可执行的
+    /// 残值保留为 [`ButtonAction::Unsupported`]（保存时原样写回），让其余
+    /// 按键配置照常生效（2026-12-04 用户反馈：一处问题导致整份按键配置丢失）。
+    pub fn repaired_for_load(mut self) -> (Self, MappingLoadRepairs) {
+        let mut repairs = MappingLoadRepairs::default();
+        for actions in self.actions.values_mut() {
+            for action in [&mut actions.single, &mut actions.double, &mut actions.long] {
+                let mut invalid_action = false;
+                match action {
+                    ButtonAction::Shortcut { chord } => {
+                        invalid_action = chord.clone().validated().is_err();
+                    }
+                    ButtonAction::RunMacro { macro_id, .. } => {
+                        // 与组合动作库同一套 ID 规则（单一来源）。
+                        invalid_action = !sayall_core::macros::is_valid_macro_id(macro_id);
+                    }
+                    ButtonAction::Scroll { steps, .. } => {
+                        let clamped = (*steps).clamp(1, MAX_MOUSE_AMOUNT);
+                        if clamped != *steps {
+                            *steps = clamped;
+                            repairs.clamped_mouse_amounts += 1;
+                        }
+                    }
+                    ButtonAction::MouseMove { distance, .. } => {
+                        let clamped = (*distance).clamp(1, MAX_MOUSE_AMOUNT);
+                        if clamped != *distance {
+                            *distance = clamped;
+                            repairs.clamped_mouse_amounts += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                if invalid_action {
+                    *action = unsupported_from_action(action);
+                    repairs.invalid_actions += 1;
+                }
+            }
+        }
+        for (button, actions) in self.actions.iter_mut() {
+            let Some(trigger) = actions.hold_repeat else {
+                continue;
+            };
+            let target = actions.trigger(trigger);
+            let invalid = if matches!(target, ButtonAction::Unsupported(_)) {
+                // 更高版本动作当前不执行；连发设置原样保留（同 normalized）。
+                false
+            } else {
+                trigger == ButtonTrigger::Double
+                    || button.repeat_interval().is_none()
+                    || (trigger == ButtonTrigger::Single
+                        && actions.long != ButtonAction::Disabled
+                        && !matches!(actions.long, ButtonAction::Unsupported(_)))
+                    || *target == ButtonAction::Disabled
+                    || !target.allows_repeat()
+            };
+            if invalid {
+                actions.hold_repeat = None;
+                repairs.cleared_hold_repeat += 1;
+            }
+        }
+        for (button, actions) in self.actions.iter_mut() {
+            let Some(hold) = actions.directional_hold else {
+                continue;
+            };
+            let mut invalid = actions.hold_repeat.is_some()
+                || !matches!(
+                    button,
+                    RemoteButton::Left
+                        | RemoteButton::Right
+                        | RemoteButton::VolumeUp
+                        | RemoteButton::VolumeDown
+                );
+            if !invalid {
+                let target = match hold {
+                    DirectionalHold::Single => &actions.single,
+                    DirectionalHold::Long => &actions.long,
+                };
+                if !matches!(target, ButtonAction::Unsupported(_)) {
+                    let valid_target = matches!(
+                        target,
+                        ButtonAction::Shortcut { chord }
+                            if chord.keys.len() == 1
+                                && matches!(chord.keys[0], KeyCode::Left | KeyCode::Right)
+                    );
+                    invalid = !valid_target;
+                }
+            }
+            if invalid {
+                actions.directional_hold = None;
+                repairs.cleared_directional_hold += 1;
+            }
+        }
+        let before_apps = self.applications.len();
+        self.applications
+            .retain(crate::registered_apps::pick_is_valid);
+        if self.applications.len() > crate::registered_apps::MAX_APPLICATIONS {
+            self.applications
+                .truncate(crate::registered_apps::MAX_APPLICATIONS);
+        }
+        repairs.dropped_applications = before_apps.saturating_sub(self.applications.len());
+        (self, repairs)
     }
 
     pub fn actions(&self, button: RemoteButton) -> ButtonActions {
@@ -3021,6 +3369,7 @@ mod tests {
             gesture_timing: ButtonGestureTiming::DEFAULT,
             gesture_timings_by_model: BTreeMap::new(),
             extra: BTreeMap::new(),
+            unparsed_actions: BTreeMap::new(),
         };
         assert_eq!(disabled.mapped_mask(), 0, "总开关关闭时不吞任何键");
     }
@@ -4328,5 +4677,285 @@ mod tests {
                 "holdRepeat 指向空槽或不可重复动作时必须判无效"
             );
         }
+    }
+
+    /// 未知按键名（更高版本新增按键）只保留自己，不阻断整份配置加载；
+    /// 写回时原样保留在 actions 中（2026-12-04 用户反馈：一处问题整体丢失）。
+    #[test]
+    fn unknown_button_names_are_kept_without_blocking_load() {
+        let json = r#"{"schemaVersion":8,"enabled":true,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"double":{"type":"disabled"},"long":{"type":"disabled"}},"air_mouse":{"single":{"type":"future_action","speed":3},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#;
+        let decoded: ButtonMappings = serde_json::from_str(json).unwrap();
+        assert_eq!(decoded.actions.len(), 1, "已知按键必须正常加载");
+        assert!(matches!(
+            decoded.action_for(RemoteButton::Back, ButtonTrigger::Single),
+            ButtonAction::Shortcut { .. }
+        ));
+        assert_eq!(decoded.unparsed_actions.len(), 1, "未知按键必须原样保留");
+
+        let encoded = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(
+            encoded["actions"]["air_mouse"]["single"]["type"].as_str(),
+            Some("future_action")
+        );
+        let roundtrip: ButtonMappings = serde_json::from_value(encoded).unwrap();
+        assert_eq!(roundtrip.unparsed_actions.len(), 1, "写回后再次加载仍保留");
+    }
+
+    /// 已知动作类型但字段损坏（如 shortcut 缺 chord、槽位是字符串）只影响
+    /// 这一格：保留为不可执行的 Unsupported，其它按键照常加载并写回原文。
+    #[test]
+    fn broken_known_action_slots_are_preserved_as_unsupported() {
+        let json = r#"{"enabled":true,"actions":{"back":{"single":{"type":"shortcut"},"double":"garbage","long":{"type":"disabled"}},"ok":{"single":{"type":"shortcut","chord":{"keys":["enter"]}},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#;
+        let decoded: ButtonMappings = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            decoded.actions(RemoteButton::Back).single,
+            ButtonAction::Unsupported(_)
+        ));
+        assert!(matches!(
+            decoded.actions(RemoteButton::Back).double,
+            ButtonAction::Unsupported(_)
+        ));
+        assert_eq!(
+            decoded.action_for(RemoteButton::Ok, ButtonTrigger::Single),
+            ButtonAction::Shortcut {
+                chord: chord(&[KeyCode::Enter])
+            },
+            "其它按键必须照常加载"
+        );
+        let encoded = serde_json::to_value(&decoded).unwrap();
+        assert!(encoded["actions"]["back"]["single"].get("chord").is_none());
+        assert_eq!(
+            encoded["actions"]["back"]["single"]["type"].as_str(),
+            Some("shortcut")
+        );
+        assert_eq!(
+            encoded["actions"]["back"]["double"].as_str(),
+            Some("garbage")
+        );
+    }
+
+    /// 损坏的开关值（holdRepeat / okContextClick）按关闭处理，但原文保留，
+    /// 更高版本读回时仍能用。
+    #[test]
+    fn invalid_cell_switches_fall_back_and_are_preserved() {
+        let json = r#"{"enabled":true,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"double":{"type":"disabled"},"long":{"type":"disabled"},"holdRepeat":"triple","okContextClick":"yes"}}}"#;
+        let decoded: ButtonMappings = serde_json::from_str(json).unwrap();
+        let actions = decoded.actions(RemoteButton::Back);
+        assert_eq!(actions.hold_repeat, None);
+        assert!(!actions.ok_context_click);
+        assert_eq!(
+            actions.single,
+            ButtonAction::Shortcut {
+                chord: chord(&[KeyCode::Delete])
+            }
+        );
+        let encoded = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(
+            encoded["actions"]["back"]["holdRepeat"].as_str(),
+            Some("triple")
+        );
+        assert_eq!(
+            encoded["actions"]["back"]["okContextClick"].as_str(),
+            Some("yes")
+        );
+    }
+
+    /// 保留的非法开关原文不得覆盖用户随后设置的有效值（评审发现）：
+    /// 有效值优先；该开关没有有效值时原文仍写回，未来版本数据不丢。
+    #[test]
+    fn preserved_switch_raw_does_not_override_valid_user_choice() {
+        let mut actions = ButtonActions {
+            single: ButtonAction::Shortcut {
+                chord: chord(&[KeyCode::Delete]),
+            },
+            hold_repeat: Some(ButtonTrigger::Single),
+            ..ButtonActions::default()
+        };
+        actions
+            .extra
+            .insert("holdRepeat".to_owned(), RawJson("\"triple\"".to_owned()));
+        actions
+            .extra
+            .insert("okContextClick".to_owned(), RawJson("\"yes\"".to_owned()));
+        let encoded = serde_json::to_value(&actions).unwrap();
+        assert_eq!(
+            encoded["holdRepeat"].as_str(),
+            Some("single"),
+            "用户刚设置的有效值必须优先"
+        );
+        assert_eq!(
+            encoded["okContextClick"].as_str(),
+            Some("yes"),
+            "没有有效值的开关仍保留原文"
+        );
+
+        actions.hold_repeat = None;
+        let encoded = serde_json::to_value(&actions).unwrap();
+        assert_eq!(
+            encoded["holdRepeat"].as_str(),
+            Some("triple"),
+            "关闭后保留的原文必须写回"
+        );
+    }
+
+    /// 单元格缺失/为 null 的触发槽位按「未设置」加载，不影响其它槽位。
+    #[test]
+    fn missing_or_null_trigger_slots_default_to_disabled() {
+        let json = r#"{"enabled":true,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"long":null}}}"#;
+        let decoded: ButtonMappings = serde_json::from_str(json).unwrap();
+        let actions = decoded.actions(RemoteButton::Back);
+        assert_eq!(actions.double, ButtonAction::Disabled);
+        assert_eq!(actions.long, ButtonAction::Disabled);
+        assert_eq!(
+            actions.single,
+            ButtonAction::Shortcut {
+                chord: chord(&[KeyCode::Delete])
+            }
+        );
+    }
+
+    /// 单个坏档案/坏应用条目不会让整份配置拒载。
+    #[test]
+    fn invalid_profiles_and_apps_are_dropped_per_entry() {
+        let json = r#"{"enabled":true,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"double":{"type":"disabled"},"long":{"type":"disabled"}}},"applications":[{"name":"Good","path":"shell:AppsFolder\\Good!App"},{"name":42,"path":true}],"focusProfiles":{"notepad":{"strategy":"open_only"},"broken":{"strategy":"future_strategy"}},"scrollRegions":{"notepad":{"controlType":"Document","automationId":"RootWebArea"},"bad":"not-an-object"}}"#;
+        let decoded: ButtonMappings = serde_json::from_str(json).unwrap();
+        assert_eq!(decoded.applications.len(), 1, "坏应用条目只丢弃自己");
+        assert_eq!(decoded.focus_profiles.len(), 1);
+        assert!(decoded.focus_profiles.contains_key("notepad"));
+        assert_eq!(decoded.scroll_regions.len(), 1);
+        assert!(
+            decoded.actions.contains_key(&RemoteButton::Back),
+            "坏档案不得拖垮按键配置"
+        );
+    }
+
+    /// repaired_for_load：非法和弦/组合动作引用 → Unsupported（可写回），
+    /// 越界鼠标量 → 钳制，其余配置原样；修复后严格 normalized 必须通过。
+    #[test]
+    fn repaired_for_load_keeps_bad_slots_local_and_normalizes() {
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Back,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: chord(&[KeyCode::Control, KeyCode::Control]),
+                },
+                ..ButtonActions::default()
+            },
+        );
+        mappings.actions.insert(
+            RemoteButton::Ok,
+            ButtonActions {
+                single: ButtonAction::Scroll {
+                    direction: ScrollDirection::Down,
+                    steps: 0,
+                },
+                double: ButtonAction::RunMacro {
+                    macro_id: "not a macro id".to_owned(),
+                    macro_version: "1.0.0".to_owned(),
+                },
+                long: ButtonAction::MouseMove {
+                    direction: MoveDirection::Left,
+                    distance: 500,
+                },
+                ..ButtonActions::default()
+            },
+        );
+        let (repaired, report) = mappings.repaired_for_load();
+        assert_eq!(report.invalid_actions, 2);
+        assert_eq!(report.clamped_mouse_amounts, 2);
+        assert!(matches!(
+            repaired.actions(RemoteButton::Back).single,
+            ButtonAction::Unsupported(_)
+        ));
+        assert_eq!(
+            repaired.action_for(RemoteButton::Ok, ButtonTrigger::Single),
+            ButtonAction::Scroll {
+                direction: ScrollDirection::Down,
+                steps: 1
+            }
+        );
+        assert!(matches!(
+            repaired.actions(RemoteButton::Ok).double,
+            ButtonAction::Unsupported(_)
+        ));
+        assert_eq!(
+            repaired.action_for(RemoteButton::Ok, ButtonTrigger::Long),
+            ButtonAction::MouseMove {
+                direction: MoveDirection::Left,
+                distance: MAX_MOUSE_AMOUNT
+            }
+        );
+        repaired.normalized().expect("修复后必须能通过严格校验");
+    }
+
+    /// repaired_for_load：非法 holdRepeat / directionalHold 只关掉开关本身，
+    /// 三列动作原样保留。
+    #[test]
+    fn repaired_for_load_clears_invalid_hold_switches() {
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Back,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: chord(&[KeyCode::Delete]),
+                },
+                long: ButtonAction::Shortcut {
+                    chord: chord(&[KeyCode::Escape]),
+                },
+                hold_repeat: Some(ButtonTrigger::Single),
+                ..ButtonActions::default()
+            },
+        );
+        mappings.actions.insert(
+            RemoteButton::Up,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: chord(&[KeyCode::Up]),
+                },
+                directional_hold: Some(DirectionalHold::Single),
+                ..ButtonActions::default()
+            },
+        );
+        let (repaired, report) = mappings.repaired_for_load();
+        assert_eq!(report.cleared_hold_repeat, 1);
+        assert_eq!(report.cleared_directional_hold, 1);
+        let back = repaired.actions(RemoteButton::Back);
+        assert_eq!(back.hold_repeat, None);
+        assert_eq!(
+            back.single,
+            ButtonAction::Shortcut {
+                chord: chord(&[KeyCode::Delete])
+            }
+        );
+        assert_eq!(
+            back.long,
+            ButtonAction::Shortcut {
+                chord: chord(&[KeyCode::Escape])
+            }
+        );
+        assert_eq!(repaired.actions(RemoteButton::Up).directional_hold, None);
+        repaired.normalized().expect("修复后必须能通过严格校验");
+    }
+
+    /// 应用库：坏条目只丢弃它自己。
+    #[test]
+    fn repaired_for_load_drops_invalid_applications_only() {
+        let mut mappings = ButtonMappings::default();
+        mappings.applications = vec![
+            crate::app_launcher::CustomAppPick {
+                name: "Good".to_owned(),
+                path: "shell:AppsFolder\\Good!App".to_owned(),
+            },
+            crate::app_launcher::CustomAppPick {
+                name: "Bad".to_owned(),
+                path: "not-a-launch-target".to_owned(),
+            },
+        ];
+        let (repaired, report) = mappings.repaired_for_load();
+        assert_eq!(report.dropped_applications, 1);
+        assert_eq!(repaired.applications.len(), 1);
+        assert_eq!(repaired.applications[0].name, "Good");
+        repaired.normalized().unwrap();
     }
 }
