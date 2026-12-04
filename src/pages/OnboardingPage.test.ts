@@ -453,7 +453,7 @@ describe("Onboarding wizard shell", () => {
     ).toBe(true);
   });
 
-  it("全按键支持说明页：默认可继续，并说明会同时打开支持更多输入工具", async () => {
+  it("全按键支持说明页：默认可继续，并说明首次开启需重启一次", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
     const wrapper = await mountWizard(connectedRuntime());
 
@@ -462,17 +462,20 @@ describe("Onboarding wizard shell", () => {
     expect(wrapper.text()).toContain(
       "开启后，遥控器上的所有按键都能设置自定义功能，包括 Windows 默认收不到的返回 / 音量+ / 音量−。",
     );
-    // 与开启确认弹窗共用同一句（同一个常量），必须保证豆包依赖可见。
-    expect(wrapper.text()).toContain(
-      "开启后会同时打开“支持更多输入工具”；只有打开它，才能用豆包输入法进行语音输入。",
-    );
-    // 可选但建议开启：强调条必须直接可见。
+    // 2026-12-05：豆包语音已迁到独立兼容组件，说明里不再声称豆包依赖全按键。
+    expect(wrapper.text()).not.toContain("豆包语音输入也需要它");
+    // 可选但建议开启：强调条必须直接可见，且只讲三键收益。
     expect(wrapper.text()).toContain("建议开启");
-    expect(wrapper.text()).toContain(
-      "开启后，返回 / 音量+ / 音量− 才能自定义；豆包语音输入也需要它。",
-    );
+    expect(wrapper.text()).toContain("开启后，返回 / 音量+ / 音量− 才能自定义。");
     expect(wrapper.text()).toContain("现在不开启也可以继续；以后可以在“按键”页随时打开。");
     expect(wrapper.text()).toContain("开启时 Windows 会弹出授权窗口，请选择“是”。");
+    // 大白话的重启说明：只讲影响面，不提配置/驱动等机制词。
+    expect(wrapper.text()).toContain(
+      "首次开启后需要重启一次电脑，返回 / 音量+ / 音量− 才能使用；重启前这三个键暂时没有反应，其他按键和语音照常。",
+    );
+    for (const bad of ["ETW", "BthPort", "注册表", "驱动", "内核", "组件"]) {
+      expect(wrapper.text()).not.toContain(bad);
+    }
     // 可选增强：不开启也能继续；本机支持时开关可点。
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("disabled")).toBeUndefined();
@@ -498,9 +501,9 @@ describe("Onboarding wizard shell", () => {
 
     // 每次开启都先确认（2026-10-03 定稿）：确认前不调用 IPC。
     expect(wrapper.text()).toContain("开启“全按键支持”？");
-    // 弹窗与说明页共用同一句：开启会同步打开“支持更多输入工具”，豆包语音依赖它。
+    // 弹窗提示首次开启需重启一次（2026-12-05 大白话版）。
     expect(wrapper.text()).toContain(
-      "开启后会同时打开“支持更多输入工具”；只有打开它，才能用豆包输入法进行语音输入。",
+      "第一次开启后需要重启一次电脑，返回 / 音量+ / 音量−才能使用；重启前这三个键暂时没有反应。",
     );
     expect(mocks.enableRc003Capture).not.toHaveBeenCalled();
     const confirm = wrapper.findAll("button").find((button) => button.text() === "开启");
@@ -1212,9 +1215,7 @@ describe("Onboarding wizard shell", () => {
     await flushPromises();
     expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("full_key");
     expect(wrapper.text()).toContain("开启全按键支持");
-    expect(wrapper.text()).toContain(
-      "开启后会同时打开“支持更多输入工具”；只有打开它，才能用豆包输入法进行语音输入。",
-    );
+    expect(wrapper.text()).toContain("开启时 Windows 会弹出授权窗口，请选择“是”。");
   });
 
   it("keeps a recoverable state-read error with a retry entry", async () => {

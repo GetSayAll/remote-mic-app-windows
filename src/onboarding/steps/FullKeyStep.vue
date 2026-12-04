@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { CAPTURE_MORE_INPUT_TOOLS_NOTE } from "../../lib/capture-switch";
 import { t } from "../../lib/i18n";
 
 /**
@@ -65,7 +64,7 @@ watch(
          为什么值得开启；开关本身仍可跳过。 -->
     <div class="onboarding-recommend" role="note">
       <span class="onboarding-recommend-tag">{{ t("建议开启") }}</span>
-      <span>{{ t("开启后，返回 / 音量+ / 音量− 才能自定义；豆包语音输入也需要它。") }}</span>
+      <span>{{ t("开启后，返回 / 音量+ / 音量− 才能自定义。") }}</span>
     </div>
 
     <div class="onboarding-card">
@@ -101,8 +100,14 @@ watch(
     </div>
 
     <ul class="onboarding-list">
-      <li>{{ t(CAPTURE_MORE_INPUT_TOOLS_NOTE) }}</li>
       <li>{{ t("开启时 Windows 会弹出授权窗口，请选择“是”。") }}</li>
+      <li>
+        {{
+          t(
+            "首次开启后需要重启一次电脑，返回 / 音量+ / 音量− 才能使用；重启前这三个键暂时没有反应，其他按键和语音照常。",
+          )
+        }}
+      </li>
       <li>{{ t("只读取这支遥控器的按键，不收集其他内容。") }}</li>
       <li>
         {{ t("个别游戏带有防作弊保护，玩这类游戏前建议先关闭全按键支持。") }}

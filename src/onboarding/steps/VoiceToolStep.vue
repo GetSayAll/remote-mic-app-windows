@@ -178,6 +178,7 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
     <div v-if="tool === 'doubao'" class="onboarding-card">
       <h4>{{ t("按住遥控器语音键 = {hotkey}", { hotkey: hotkeyLabel }) }}<span class="onboarding-tag">{{ t("本次设置") }}</span></h4>
       <p>{{ t("在豆包里把麦克风选为 CABLE Output；长按语音键保持右 Alt（出厂默认就是它）。") }}</p>
+      <p>{{ t("第一次用豆包语音时，如果出现安装提示，请按提示完成，之后就能正常使用。") }}</p>
       <div class="onboarding-switch-row">
         <label class="onboarding-switch">
           <span>{{ t("支持更多输入工具") }}</span>
