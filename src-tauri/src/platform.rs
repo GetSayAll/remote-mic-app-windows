@@ -32,6 +32,14 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     /// RC003 三键传输桥接状态（捕获链第 ② 段）。
     /// 仿真平台与没有该机制的平台返回 `Default`，即 `phase=stopped`。
     fn rc003_bridge_snapshot(&self) -> BridgeSnapshot;
+    /// Phase 3：按「意图 + 授权 + 注册表就绪」启动三键 ETW 生产采集（幂等）。
+    /// 默认空实现——仿真平台不参与。
+    fn set_rc003_etw_production(
+        &self,
+        inputs: sayall_windows::rc003_etw_pipeline::EtwProductionInputs,
+    ) {
+        let _ = inputs;
+    }
     fn start_raw_input(&self) -> Result<RawInputSnapshot, PlatformError>;
     fn stop_raw_input(&self) -> Result<RawInputSnapshot, PlatformError>;
     fn send_input_snapshot(&self) -> SendInputSnapshot;
@@ -281,6 +289,13 @@ impl PlatformRuntime for WindowsPlatform {
     fn rc003_bridge_snapshot(&self) -> BridgeSnapshot {
         // 显式走 inherent 方法，避免被解析成本 trait 方法（那会无限递归）。
         WindowsPlatform::rc003_bridge_snapshot(self)
+    }
+
+    fn set_rc003_etw_production(
+        &self,
+        inputs: sayall_windows::rc003_etw_pipeline::EtwProductionInputs,
+    ) {
+        let _ = WindowsPlatform::start_rc003_etw_production(self, inputs);
     }
 
     fn start_raw_input(&self) -> Result<RawInputSnapshot, PlatformError> {

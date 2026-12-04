@@ -121,12 +121,20 @@ mod collector {
             overflowed: Arc::clone(&overflowed),
         };
 
+        // 门禁诊断探针（Phase 3 降级）：`probe frame=... delta_ms=` 只在门禁
+        // （SAYALL_RC003_ETW，随服务进程环境）或显式诊断（SAYALL_RC003_ETW_DIAG=1）
+        // 打开时输出；生产常态不写高频行。发现帧在门禁下始终记录。
+        let probe_mode = matches!(
+            std::env::var("SAYALL_RC003_ETW").ok().as_deref(),
+            Some("1") | Some("service")
+        ) || std::env::var("SAYALL_RC003_ETW_DIAG")
+            .is_ok_and(|value| value == "1");
         let probe_count = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let probe_logger = Arc::clone(&logger);
         let session = match EtwSession::start(Arc::new(move |frame, event_time: i64| {
-            // 门禁探针：发现帧永远记录；其他帧前 40 条记录（定位绑定/派发链路）。
+            // 门禁探针：发现帧始终记录；其他帧前 40 条记录（定位绑定/派发链路）。
             let is_discovery = matches!(frame, EtwFrame::Discovery { .. });
-            if is_discovery || probe_count.fetch_add(1, Ordering::Relaxed) < 40 {
+            if probe_mode && (is_discovery || probe_count.fetch_add(1, Ordering::Relaxed) < 40) {
                 let now_ft = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_nanos() as i64 / 100 + 116_444_736_000_000_000)
