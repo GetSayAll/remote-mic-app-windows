@@ -81,10 +81,16 @@ mod imp {
     const RC003_HARDWARE_TOKEN: &str = "vid&012717_pid&32b8_rev&00a4";
 
     /// 新 agent build 对的首次刷新最小间隔（2026-11-21）：用于避免多个宿主/多次
-    /// 快速安装在同一时刻连续结束宿主；同一"旧代→内嵌代"组合仍由 `tried` 保证
-    /// 只刷新一次。旧实现的 1 小时全局冷却会把本地升级后的新 build 对也挡住，
-    /// 导致 WUDFHost 长时间停留在旧 agent、遥控器/语音键失效。
+    /// 快速安装在同一时刻连续结束宿主；独占宿主的同一"旧代→内嵌代"组合仍由
+    /// `tried` 保证只刷新一次。旧实现的 1 小时全局冷却会把本地升级后的新 build 对
+    /// 也挡住，导致 WUDFHost 长时间停留在旧 agent、遥控器/语音键失效。
     const AGENT_REFRESH_MIN_INTERVAL_SECS: u64 = 30;
+    /// 共享宿主旧代 agent 的重试节奏（2026-12-04）：设备节点恢复不结束宿主，
+    /// 失败一次不能成为终局——否则升级过渡中旧 agent 永久占着宿主，来源绑定
+    /// 一直未就绪（空目标集 ⇒ 界面永远“还没有生效”，关开开关也无效）。
+    /// 真正发起恢复仍受 `DEVICE_RECOVERY_COOLDOWN_SECS` 约束；这里只是冷却期间
+    /// 回来复查的间隔，避免放弃。
+    const SHARED_REFRESH_RETRY_WAIT_SECS: u64 = 60;
     /// 自动刷新记录文件名（放运行时目录，跨助手进程重启仍生效）：
     /// `last_refresh` 供 30 秒最小间隔使用，`tried` 记录已尝试的 build 组合。
     const AGENT_REFRESH_STAMP: &str = "agent-refresh.stamp";
@@ -247,6 +253,22 @@ mod imp {
     /// 目标宿主是否经核实为“独占 RC003”。共享宿主必须为 false，agent 不能使用
     /// 独占回退；来源解析失败时只能拒绝接管。
     static HOST_SOURCE_EXCLUSIVE: AtomicBool = AtomicBool::new(false);
+
+    /// 目标宿主除 RC003 外的成员已确认**没有键盘类 HID**（`other_keyboard=Some(false)`）。
+    ///
+    /// 此时按 usage 清键不存在“物理键盘同名键”的误伤面，旧代 agent（无来源绑定）
+    /// 也可以完整接管——这是 2026-12-04 升级过渡现场（1.9.7 旧 agent + 共享宿主）
+    /// 不重启电脑就能恢复全按键支持的关键。`false` 一律按“可能有键盘”保守处理。
+    static HOST_NO_OTHER_KEYBOARD: AtomicBool = AtomicBool::new(false);
+
+    /// 旧代 agent（1.9.13 系）的语音键来源白名单是否已学习。
+    ///
+    /// 旧 agent 不支持 ContainerID source_key，但 2026-11-27 起自带「语音键学习来源」
+    /// 白名单：学习后只处理该来源的报告（物理键盘报告被忽略）。此时下发完整目标集
+    /// 是安全的——升级过渡不需要重启电脑即可恢复全按键（2026-12-04 现场 2：
+    /// 共享宿主含键盘成员，`foreign_source_ignored` 已证明白名单在过滤键盘）。
+    /// 由 agent 的 `whitelist:learn|switch|clear` 日志维护；新连接重置，等下次学习。
+    static LEGACY_AGENT_WHITELIST_LEARNED: AtomicBool = AtomicBool::new(false);
 
     /// 当前连接的 agent 是否为本代（支持 source_key / 按设备来源绑定）。
     /// 旧 agent 不认识 source_key，会按 usage 清空全部来源；因此旧代次必须由
@@ -1299,6 +1321,43 @@ mod imp {
         }
     }
 
+    /// 已尝试过的旧代组合此刻是否应阻止刷新（纯决策，单测覆盖）。
+    ///
+    /// 独占宿主结束宿主代价大，保留"每组合一次"（2026-10-14：反复结束会让宿主
+    /// 与设备环反复重建）；共享宿主只恢复 RC003 设备节点、不结束宿主，失败一次
+    /// 不是终局——否则旧 agent 永久占着宿主，来源绑定永远未就绪（2026-12-04）。
+    fn refresh_blocked_by_attempt(route: StaleRefreshRoute, already_attempted: bool) -> bool {
+        route == StaleRefreshRoute::ExclusiveHost && already_attempted
+    }
+
+    /// 旧代 agent 心跳里的 `remote_source_nm` → 白名单是否已学习（纯决策，单测覆盖）。
+    ///
+    /// 旧 agent 的白名单只存在它自己的内存里；helper/应用重启后不需要用户重新按
+    /// 语音键——从心跳恢复即可（2026-12-04 现场 2 的日志证明该字段可见）。
+    /// `None` = 字段缺失（更老的 agent/新代），保持现状。
+    fn legacy_whitelist_from_heartbeat(value: Option<&str>) -> Option<bool> {
+        match value {
+            Some(name) if !name.is_empty() && name != "-" => Some(true),
+            Some(_) => Some(false),
+            None => None,
+        }
+    }
+
+    /// 无键盘共享宿主/白名单已学习的旧代 agent 是否应把换代交给宿主自然重启
+    /// （纯决策，单测覆盖）。
+    ///
+    /// 这类宿主没有物理键盘可误伤，或旧 agent 已用白名单锁定来源、按完整目标集
+    /// 安全接管；而设备节点恢复在部分机器上会 12 秒超时，反复 remove/scan 只会
+    /// 短暂打断遥控器 HID 链路。主动刷新没有收益，换代交给宿主自然重启（2026-12-04）。
+    fn refresh_defer_to_natural_restart(
+        route: StaleRefreshRoute,
+        no_other_keyboard: bool,
+        legacy_whitelist_learned: bool,
+    ) -> bool {
+        route == StaleRefreshRoute::SharedHostDeviceNode
+            && (no_other_keyboard || legacy_whitelist_learned)
+    }
+
     fn now_unix() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1440,10 +1499,6 @@ mod imp {
         if !is_elevated() || running_build.is_empty() || running_build == AGENT_BUILD {
             return None;
         }
-        if already_attempted {
-            log_refresh_skipped_already_attempted(logger, running_build, host_pid);
-            return None;
-        }
         let now = now_unix();
         if let Some(wait) = min_interval_remaining(stamp.last_refresh_unix, now) {
             logger.kv(
@@ -1458,11 +1513,14 @@ mod imp {
             );
             return Some(wait);
         }
+        // 是否"已尝试过"要结合路线判断：独占宿主每组合一次，共享宿主可周期重试
+        // （见 `refresh_blocked_by_attempt`）。因此这里把 already_attempted 固定
+        // 传 false，由下方按 route 决定是否返回终局。
         if !should_auto_refresh_agent(
             true,
             running_build,
             AGENT_BUILD,
-            already_attempted,
+            false,
             stamp.last_refresh_unix,
             now,
         ) {
@@ -1476,9 +1534,15 @@ mod imp {
                     ("terminal_result", "skipped".into()),
                     ("reason", "host_scan_failed".into()),
                     ("host_pid", host_pid.to_string()),
+                    (
+                        "wait_ms",
+                        (SHARED_REFRESH_RETRY_WAIT_SECS * 1000).to_string(),
+                    ),
                 ],
             );
-            return None;
+            // 枚举可能只是暂时失败（设备重连/枚举竞争）；保留 stale 记录，
+            // 否则旧 agent 的 socket 一直保持、不会重发 HELLO，就再也没人重试。
+            return Some(Duration::from_secs(SHARED_REFRESH_RETRY_WAIT_SECS));
         };
         let route = stale_refresh_route(members, rc003_members);
         if route == StaleRefreshRoute::Skip {
@@ -1491,6 +1555,39 @@ mod imp {
                     ("host_pid", host_pid.to_string()),
                     ("members", members.to_string()),
                     ("rc003_members", rc003_members.to_string()),
+                    (
+                        "wait_ms",
+                        (SHARED_REFRESH_RETRY_WAIT_SECS * 1000).to_string(),
+                    ),
+                ],
+            );
+            // 0 个 RC003 常常是枚举暂时不完整；多个 RC003 则需要应用侧先选中
+            // 具体设备。两种情况都不动手，但都不放弃——60 秒后复查。
+            return Some(Duration::from_secs(SHARED_REFRESH_RETRY_WAIT_SECS));
+        }
+        if refresh_blocked_by_attempt(route, already_attempted) {
+            log_refresh_skipped_already_attempted(logger, running_build, host_pid);
+            return None;
+        }
+        if refresh_defer_to_natural_restart(
+            route,
+            HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed),
+            LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed),
+        ) {
+            logger.kv(
+                "[AGENT-REFRESH]",
+                &[
+                    ("phase", "completed".into()),
+                    ("terminal_result", "skipped".into()),
+                    ("reason", "no_keyboard_member_legacy_agent_ok".into()),
+                    ("host_pid", host_pid.to_string()),
+                    ("members", members.to_string()),
+                    (
+                        "note",
+                        "宿主没有键盘成员：旧代 agent 已按完整目标集安全接管，\
+                         不再 remove/scan 遥控器设备节点；换代等宿主自然重启"
+                            .into(),
+                    ),
                 ],
             );
             return None;
@@ -1540,9 +1637,16 @@ mod imp {
                         ("members", members.to_string()),
                         ("rc003_members", rc003_members.to_string()),
                         ("gadget_maps", gadget_maps.to_string()),
+                        (
+                            "wait_ms",
+                            (SHARED_REFRESH_RETRY_WAIT_SECS * 1000).to_string(),
+                        ),
                     ],
                 );
-                return None;
+                // 这些条件都可能自行恢复（设备枚举、冷却到期、桥接重连、模块扫描
+                // 抖动），不能据此清掉 stale 记录；60 秒后复查，冷却到期后自然
+                // 再次发起。
+                return Some(Duration::from_secs(SHARED_REFRESH_RETRY_WAIT_SECS));
             }
             shared_instance = instance;
             shared_gadget_maps = gadget_maps;
@@ -1554,7 +1658,9 @@ mod imp {
         }
 
         stamp.last_refresh_unix = Some(now_unix());
-        stamp.tried.push(key);
+        if !already_attempted {
+            stamp.tried.push(key);
+        }
         write_refresh_stamp(&dir, &stamp);
         let logger = logger.fork();
         match route {
@@ -1604,7 +1710,8 @@ mod imp {
         None
     }
 
-    /// 同一组合已被尝试过：不再自动刷新，只折叠落日志（前 3 条 + 每 30 条一条）。
+    /// 独占宿主的同一组合已被尝试过：不再结束宿主，只折叠落日志
+    /// （前 3 条 + 每 30 条一条）。共享宿主不会走到这里——它按设备恢复冷却重试。
     static REFRESH_SKIPS: AtomicU64 = AtomicU64::new(0);
 
     fn log_refresh_skipped_already_attempted(logger: &Logger, running_build: &str, host_pid: u32) {
@@ -4342,24 +4449,46 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         usages: Vec<u16>,
     }
 
-    /// 只有“新 agent + 来源摘要已就绪”或“宿主独占 RC003”时，才下发目标集。
+    /// 只有“新 agent + 来源摘要已就绪”或“宿主独占 RC003”或“宿主确认没有键盘成员”
+    /// 或“旧 agent 的语音键白名单已学习”时，才下发目标集。
     ///
     /// - 新 agent + source：agent 按 ContainerID 过滤，物理键盘安全；
     /// - 独占宿主：只有 RC003，按 usage 清空也安全；
-    /// - 旧 agent 或共享宿主没有 source：**不下发任何目标**。共享宿主里物理键盘
-    ///   可能产生 0x28/0x4A/0x35/0x65 等任何 usage，只剔除“高频键”仍会误吞键盘；
+    /// - 共享宿主但确认没有键盘成员：按 usage 清空同样安全（没有物理键盘可误伤），
+    ///   旧代 agent / 无来源摘要也允许完整接管（等价 1.9.7 行为，2026-12-04）；
+    /// - 旧代 agent 白名单已学习：2026-11-27 起的旧 agent 只处理语音键学习到的
+    ///   来源，物理键盘报告被忽略（现场 `foreign_source_ignored` 可证），同样安全；
+    /// - 其余共享宿主：**不下发任何目标**。共享宿主里物理键盘可能产生
+    ///   0x28/0x4A/0x35/0x65 等任何 usage，只剔除“高频键”仍会误吞键盘；
     ///   这里不再保留 PR #419 的部分让出逻辑，来源绑定未就绪就是明确的失败态。
-    fn agent_source_ready(capable: bool, source_present: bool, exclusive_host: bool) -> bool {
-        exclusive_host || (capable && source_present)
+    fn agent_source_ready(
+        capable: bool,
+        source_present: bool,
+        exclusive_host: bool,
+        no_other_keyboard: bool,
+        legacy_whitelist_learned: bool,
+    ) -> bool {
+        exclusive_host
+            || no_other_keyboard
+            || legacy_whitelist_learned
+            || (capable && source_present)
     }
 
     fn effective_agent_targets(
         capable: bool,
         source_present: bool,
         exclusive_host: bool,
+        no_other_keyboard: bool,
+        legacy_whitelist_learned: bool,
         targets: &BridgeCaptureTargets,
     ) -> BridgeCaptureTargets {
-        if agent_source_ready(capable, source_present, exclusive_host) {
+        if agent_source_ready(
+            capable,
+            source_present,
+            exclusive_host,
+            no_other_keyboard,
+            legacy_whitelist_learned,
+        ) {
             return targets.clone();
         }
         BridgeCaptureTargets {
@@ -4988,17 +5117,56 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     #[cfg(not(windows))]
     fn recover_device_nodes(_instance_id: &str, _logger: &Logger) {}
 
+    /// 升级清理必须**保留**的状态文件：重试/冷却节奏。
+    ///
+    /// 2026-12-04 现场：共享宿主里旧 Gadget 删不掉时升级标记会保留、清理每轮重跑；
+    /// 若连 `agent-refresh.stamp` 也删掉，同一代次组合每轮都"看起来没试过"，
+    /// 刷新退化成每 60 秒一次的循环，且重置 10 分钟设备恢复冷却。
+    /// 卸载清理不保留（要求删干净）。
+    fn cleanup_preserved_state_file(name: &str) -> bool {
+        name.eq_ignore_ascii_case(AGENT_REFRESH_STAMP)
+            || name.eq_ignore_ascii_case(DEVICE_RECOVERY_STAMP)
+            || name.eq_ignore_ascii_case(BLE_DEVICE_RESTART_STAMP)
+    }
+
+    /// 目录里是否只剩升级清理保留的状态文件（含世代子目录）。
+    ///
+    /// 给升级清理的"完成"判定用：宿主重启后 Gadget 可删，目录里只剩 stamp 时
+    /// 必须认作完成并消费升级标记，否则标记永远保留、清理每轮重跑。
+    fn runtime_dir_only_state_files(dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                return false;
+            };
+            if file_type.is_dir() {
+                if !runtime_dir_only_state_files(&path) {
+                    return false;
+                }
+                continue;
+            }
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if !cleanup_preserved_state_file(&name) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// 删干净运行时目录（递归）。删不掉的文件（典型：宿主仍映射着那一代 Gadget）安排到
     /// 下次重启删除——这不是错误，只是要等设备断开或重启才真的消失。目录空了再把父目录
     /// `%PROGRAMDATA%\SayAll` 一并收掉：留个空壳同样算没清干净。
-    fn cleanup_runtime_dir(dir: &Path, logger: &Logger) -> CleanupReport {
+    fn cleanup_runtime_dir(dir: &Path, logger: &Logger, preserve_state: bool) -> CleanupReport {
         let mut report = CleanupReport {
             files_deleted: 0,
             files_pending_reboot: 0,
             dirs_deleted: 0,
             failures: Vec::new(),
         };
-        cleanup_dir_recursive(dir, &mut report, logger);
+        cleanup_dir_recursive(dir, &mut report, logger, preserve_state);
         // 目录本身也要收掉：只清空内容不算"删干净"（卸载后不留空壳）。
         if fs::remove_dir(dir).is_ok() {
             report.dirs_deleted += 1;
@@ -5035,7 +5203,12 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         report
     }
 
-    fn cleanup_dir_recursive(dir: &Path, report: &mut CleanupReport, logger: &Logger) {
+    fn cleanup_dir_recursive(
+        dir: &Path,
+        report: &mut CleanupReport,
+        logger: &Logger,
+        preserve_state: bool,
+    ) {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) => {
@@ -5050,11 +5223,17 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         for entry in entries.flatten() {
             let path = entry.path();
             if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                cleanup_dir_recursive(&path, report, logger);
+                cleanup_dir_recursive(&path, report, logger, preserve_state);
                 if fs::remove_dir(&path).is_ok() {
                     report.dirs_deleted += 1;
                 }
                 continue;
+            }
+            if preserve_state {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if cleanup_preserved_state_file(&name) {
+                    continue;
+                }
             }
             match fs::remove_file(&path) {
                 Ok(()) => report.files_deleted += 1,
@@ -5632,6 +5811,10 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             *slot = source_key.clone();
         }
         HOST_SOURCE_EXCLUSIVE.store(source_exclusive, Ordering::Relaxed);
+        HOST_NO_OTHER_KEYBOARD.store(
+            matches!(sharing.other_keyboard, Some(false)),
+            Ordering::Relaxed,
+        );
         logger.kv(
             "[APP-BRIDGE]",
             &[
@@ -5709,7 +5892,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 // 卸载场景：卸载器在停用之前写下清理标记。趁本进程还活着（而且本来就是提权的）
                 // 把运行时目录删干净——这样"功能开着的时候卸载"不需要再弹一次 UAC。
                 if take_stop_signal(&uninstall_cleanup_signal_path()) {
-                    let report = cleanup_runtime_dir(&runtime_dir, &logger);
+                    let report = cleanup_runtime_dir(&runtime_dir, &logger, false);
                     logger.line(&format!(
                         "[CLEANUP] 卸载清理（助手自清）：删除 {} 个文件 / {} 个目录，待重启删除 {} 个，失败 {} 项",
                         report.files_deleted,
@@ -6494,6 +6677,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 let build = extract_str(line, "build").unwrap_or_default();
                 AGENT_SOURCE_BINDING_CAPABLE
                     .store(!build.is_empty() && build == AGENT_BUILD, Ordering::Relaxed);
+                // 新连接的白名单状态未知（learn 只在按下语音键时报一次）：保守从
+                // false 开始，等 agent 的 whitelist 日志把它恢复。
+                LEGACY_AGENT_WHITELIST_LEARNED.store(false, Ordering::Relaxed);
                 let hello_host_pid = hello_pid as u32;
                 // 桥接 HELLO 之后设备可能才完成枚举/重连；agent 连接时再读一次，
                 // 避免 source_key 永久停在 None 让共享宿主的目标集一直不下发。
@@ -6504,6 +6690,37 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 }
                 HOST_SOURCE_EXCLUSIVE
                     .store(host_sharing_is_exclusive(&hello_sharing), Ordering::Relaxed);
+                HOST_NO_OTHER_KEYBOARD.store(
+                    matches!(hello_sharing.other_keyboard, Some(false)),
+                    Ordering::Relaxed,
+                );
+                if !AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed)
+                    && matches!(hello_sharing.other_keyboard, Some(false))
+                    && !host_sharing_is_exclusive(&hello_sharing)
+                {
+                    // 2026-12-04 现场：升级过渡里共享宿主仍跑旧代 agent，旧逻辑
+                    // 因"来源未就绪"下发空目标集 ⇒ 全按键支持一直不生效，只能靠
+                    // 重启电脑换宿主。宿主已确认没有键盘成员时按 usage 清键不会
+                    // 误伤物理键盘，旧代 agent 完整接管是安全的（等价 1.9.7 行为）。
+                    logger.kv(
+                        "[SHARED-HOST]",
+                        &[
+                            (
+                                "decision",
+                                "legacy_agent_full_targets_no_keyboard_member".into(),
+                            ),
+                            ("host", hello_sharing.host_label().into()),
+                            ("members", hello_sharing.members.to_string()),
+                            ("other_keyboard", "0".into()),
+                            (
+                                "note",
+                                "宿主确认没有键盘成员：旧代 agent 按 usage 清键不会误伤物理键盘，\
+                                 下发完整目标集（升级过渡免重启）"
+                                    .into(),
+                            ),
+                        ],
+                    );
+                }
                 if !build.is_empty() && build != AGENT_BUILD {
                     // 旧代 agent 不会自愈（脚本在宿主里只加载一次）：满足提权/独占
                     // 闸门与"每组合一次"条件时后台刷新——结束旧宿主、等新宿主、
@@ -6535,8 +6752,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                             (
                                 "note",
                                 "宿主里跑的是上一代脚本（本轮接管的是旧实例）。\
-                                同一代次组合只自动刷新一次：独占宿主结束旧宿主，\
-                                共享宿主只恢复 RC003 设备节点、不结束宿主。\
+                                独占宿主结束旧宿主、每代次组合只自动刷新一次；\
+                                共享宿主只恢复 RC003 设备节点、不结束宿主，\
+                                按设备恢复冷却（10 分钟）持续重试直到新代接管。\
                                 若本条持续出现而功能未恢复，可重启机器或以管理员结束该 WUDFHost 进程。\
                                  另一条会因租约过期停清键，不适合做验收判据。"
                                     .into(),
@@ -6548,6 +6766,29 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             "hb" => {
                 if !session.authenticated {
                     return false;
+                }
+                // 旧代 agent 的白名单状态只存在它的内存里：helper/应用重启后
+                // 从心跳恢复，用户不必重新按语音键（新代没有该字段，保持现状）。
+                if let Some(learned) = legacy_whitelist_from_heartbeat(
+                    extract_str(line, "remote_source_nm").as_deref(),
+                ) {
+                    if LEGACY_AGENT_WHITELIST_LEARNED.swap(learned, Ordering::Relaxed) != learned {
+                        logger.kv(
+                            "[SHARED-HOST]",
+                            &[
+                                (
+                                    "decision",
+                                    if learned {
+                                        "legacy_agent_whitelist_restored"
+                                    } else {
+                                        "legacy_agent_whitelist_cleared"
+                                    }
+                                    .into(),
+                                ),
+                                ("reason", "heartbeat".into()),
+                            ],
+                        );
+                    }
                 }
                 let lease_ok = extract_bool(line, "lease_ok");
                 let handshake = extract_bool(line, "handshake");
@@ -6701,10 +6942,47 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 }
             }
             "log" => {
-                // 语音帧结果只转发给主程序（2026-10-14 按下生效判据）；未鉴权不转发
-                // ——与 edges 同一条准入边界（未鉴权连接不得影响主程序状态）。
+                // 语音帧结果与白名单状态只接受已鉴权会话：这条 socket 本地任意
+                // 进程都能连，未鉴权连接不得影响主程序状态或目标集
+                // （与 edges 同一条准入边界）。
                 let msg = extract_str(line, "msg").unwrap_or_default();
                 if session.authenticated {
+                    // 旧代 agent 的来源白名单状态（新代 agent 不会打这些行）。
+                    // learn/switch = 已锁定语音键来源，之后只处理该来源报告；
+                    // clear(reason=source_closed) = 来源关闭，回到未学习。
+                    if msg.starts_with("whitelist:learn") || msg.starts_with("whitelist:switch") {
+                        if !LEGACY_AGENT_WHITELIST_LEARNED.swap(true, Ordering::Relaxed) {
+                            logger.kv(
+                                "[SHARED-HOST]",
+                                &[
+                                    (
+                                        "decision",
+                                        "legacy_agent_full_targets_whitelist_learned".into(),
+                                    ),
+                                    (
+                                        "note",
+                                        "旧代 agent 已锁定语音键来源：报告层只处理该来源，\
+                                         下发完整目标集（物理键盘不受影响，升级过渡免重启）"
+                                            .into(),
+                                    ),
+                                ],
+                            );
+                        }
+                    } else if msg.starts_with("whitelist:clear") {
+                        if LEGACY_AGENT_WHITELIST_LEARNED.swap(false, Ordering::Relaxed) {
+                            logger.kv(
+                                "[SHARED-HOST]",
+                                &[
+                                    ("decision", "legacy_agent_whitelist_cleared".into()),
+                                    (
+                                        "note",
+                                        "白名单来源已关闭，目标集回到安全态，等下次语音键学习"
+                                            .into(),
+                                    ),
+                                ],
+                            );
+                        }
+                    }
                     if let (Some(frame), Some(bridge)) = (parse_agent_voice_frame(&msg), bridge) {
                         bridge.push_voice_frame(frame);
                     }
@@ -6839,8 +7117,12 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         failures == 0 && files_pending_reboot > 0
     }
 
-    fn perform_runtime_cleanup(args: &Args, logger: &Logger) -> CleanupReport {
-        let mut report = cleanup_runtime_dir(&args.runtime_dir, logger);
+    fn perform_runtime_cleanup(
+        args: &Args,
+        logger: &Logger,
+        preserve_state: bool,
+    ) -> CleanupReport {
+        let mut report = cleanup_runtime_dir(&args.runtime_dir, logger, preserve_state);
         // 判据必须是**目录还在不在**，不能是 `report.is_clean()`：`is_clean` 只看 failures，
         // 被宿主锁住的文件会被记成 `files_pending_reboot`（不是失败），旧判据因此直接跳过
         // 设备环。2026-10-08 真机复测实证：那次卸载里设备环一次都没跑，两个 dll 仍留在
@@ -6882,7 +7164,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         .filter(|item| item.pid == pid && item.is_rc003)
                         .count();
                     if release_injected_host(pid, members, rc003_members, logger) {
-                        report = cleanup_runtime_dir(&args.runtime_dir, logger);
+                        report = cleanup_runtime_dir(&args.runtime_dir, logger, preserve_state);
                         // 删除只需要映射消失；设备节点的恢复放在删除之后做（要跑 pnputil，慢一拍）。
                         if let Some(instance) = entry.rc003_instance_id.clone() {
                             recover_device_nodes_after_host_release(&instance, logger);
@@ -7012,7 +7294,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 );
                 std::process::exit(0);
             }
-            let report = perform_runtime_cleanup(&args, &logger);
+            // 卸载清理不保留状态文件：目录必须删干净。
+            let report = perform_runtime_cleanup(&args, &logger, false);
             if report.is_clean() {
                 logger.line(&format!(
                     "[CLEANUP] 已清理运行时目录（删除 {} 个目录 / {} 个文件）",
@@ -7072,7 +7355,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                     let token_path = args.runtime_dir.join(TOKEN_FILE);
                     let saved_token = fs::read(&token_path).ok();
                     let report = if args.runtime_dir.exists() {
-                        perform_runtime_cleanup(&args, &logger)
+                        perform_runtime_cleanup(&args, &logger, true)
                     } else {
                         CleanupReport {
                             files_deleted: 0,
@@ -7099,7 +7382,12 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                             ("failures", report.failures.len().to_string()),
                         ],
                     );
-                    let complete = !args.runtime_dir.exists() && report.is_clean();
+                    // 升级清理保留了重试/冷却状态文件（见
+                    // `cleanup_preserved_state_file`）：目录里只剩它们时同样算完成，
+                    // 否则升级标记会永远保留、清理在每次启动时重跑。
+                    let only_state_files = !args.runtime_dir.exists()
+                        || runtime_dir_only_state_files(&args.runtime_dir);
+                    let complete = only_state_files && report.is_clean();
                     if complete {
                         let _ = fs::remove_file(&upgrade_marker);
                     } else if upgrade_cleanup_should_defer(
@@ -8660,8 +8948,23 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let capable = AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed);
         let source_present = host_source_key_present();
         let exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
-        let source_ready = agent_source_ready(capable, source_present, exclusive);
-        let effective = effective_agent_targets(capable, source_present, exclusive, targets);
+        let no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
+        let legacy_whitelist_learned = LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
+        let source_ready = agent_source_ready(
+            capable,
+            source_present,
+            exclusive,
+            no_other_keyboard,
+            legacy_whitelist_learned,
+        );
+        let effective = effective_agent_targets(
+            capable,
+            source_present,
+            exclusive,
+            no_other_keyboard,
+            legacy_whitelist_learned,
+            targets,
+        );
         // 语音键 0x003E 与物理 F5 同 usage。共享宿主没有来源绑定时若仍下发
         // synth，agent 会把物理 F5 槽替换成合成键；这里直接关闭合成，直到
         // ContainerID 绑定就绪或宿主确认独占。
@@ -8797,6 +9100,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed),
             host_source_key_present(),
             HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed),
+            HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed),
+            LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed),
             targets,
         );
         let clear = clear_with_voice_key(&effective.usages);
@@ -8931,6 +9236,12 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let mut sent_source_key: Option<String> =
             HOST_SOURCE_KEY.lock().ok().and_then(|slot| slot.clone());
         let mut sent_source_exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
+        // 宿主"没有键盘成员"判定也会在连接期间变化（设备重连/枚举变化）；
+        // 变化时必须补发 targets，否则旧代 agent 可能一直停在空目标集（或反之）。
+        let mut sent_no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
+        // 旧代 agent 的白名单学习状态变化同样要补发：学习前空集、学习后完整目标集。
+        let mut sent_legacy_whitelist_learned =
+            LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
         let mut last_source_probe = Instant::now();
         loop {
             if stop_requested(stop) {
@@ -8983,6 +9294,10 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 // 避免 “曾经独占” 的旧值让共享宿主继续走完整目标集。
                 let sharing = host_sharing_cached(host_pid);
                 HOST_SOURCE_EXCLUSIVE.store(host_sharing_is_exclusive(&sharing), Ordering::Relaxed);
+                HOST_NO_OTHER_KEYBOARD.store(
+                    matches!(sharing.other_keyboard, Some(false)),
+                    Ordering::Relaxed,
+                );
                 if let Some(key) = rc003_container_key(host_pid) {
                     let mut changed = false;
                     if let Ok(mut slot) = HOST_SOURCE_KEY.lock() {
@@ -9010,9 +9325,14 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                     let current_source_key =
                         HOST_SOURCE_KEY.lock().ok().and_then(|slot| slot.clone());
                     let current_source_exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
+                    let current_no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
+                    let current_legacy_whitelist_learned =
+                        LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
                     if sent_targets.as_ref() != Some(&current)
                         || sent_source_key != current_source_key
                         || sent_source_exclusive != current_source_exclusive
+                        || sent_no_other_keyboard != current_no_other_keyboard
+                        || sent_legacy_whitelist_learned != current_legacy_whitelist_learned
                     {
                         if let Err(error) = send_dynamic_targets(&mut stream, token, &current) {
                             log_write_failure(logger, "dynamic_targets", &error);
@@ -9021,6 +9341,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         sent_targets = Some(current);
                         sent_source_key = current_source_key;
                         sent_source_exclusive = current_source_exclusive;
+                        sent_no_other_keyboard = current_no_other_keyboard;
+                        sent_legacy_whitelist_learned = current_legacy_whitelist_learned;
                         session.target_ack = None;
                         // 新配置 = 新一轮等待：重置计时与快节奏预算。
                         sent_at = Some(Instant::now());
@@ -9035,6 +9357,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed),
                         host_source_key_present(),
                         HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed),
+                        HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed),
+                        LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed),
                     );
                     let synth_current = if synth_ready { synth_app } else { None };
                     if synth_dirty || sent_synth.as_ref() != Some(&synth_current) {
@@ -9163,6 +9487,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                             sent_source_key =
                                 HOST_SOURCE_KEY.lock().ok().and_then(|slot| slot.clone());
                             sent_source_exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
+                            sent_no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
+                            sent_legacy_whitelist_learned =
+                                LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
                             sent_at = Some(Instant::now());
                             sent_synth = Some(bridge_synth.unwrap_or(None));
                         }
@@ -11215,7 +11542,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let _ = fs::create_dir_all(&nested);
         let _ = fs::write(cleanup_root.join("session.token"), b"x");
         let _ = fs::write(nested.join("frida-gadget.dll"), b"x");
-        let report = cleanup_runtime_dir(&cleanup_root, logger);
+        let report = cleanup_runtime_dir(&cleanup_root, logger, false);
         check(
             "卸载清理：递归删除整个运行时目录（含世代子目录）",
             report.files_deleted == 2
@@ -12014,6 +12341,36 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         use super::*;
 
         #[test]
+        fn upgrade_cleanup_preserves_refresh_state_files() {
+            // 2026-12-04 现场：升级清理在共享宿主上会被反复重跑；删掉刷新戳
+            // 会让同一代次组合每轮"看起来没试过"，退化成 60 秒一次的重试循环。
+            let root =
+                std::env::temp_dir().join(format!("sayall-cleanup-state-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("session.token"), b"t").unwrap();
+            fs::write(root.join(AGENT_REFRESH_STAMP), b"last_refresh=1").unwrap();
+            fs::write(root.join(DEVICE_RECOVERY_STAMP), b"1").unwrap();
+            let logger = Logger::new(None);
+            let report = cleanup_runtime_dir(&root, &logger, true);
+            assert!(root.exists(), "保留状态文件时目录不应被删掉");
+            assert!(root.join(AGENT_REFRESH_STAMP).exists());
+            assert!(root.join(DEVICE_RECOVERY_STAMP).exists());
+            assert!(!root.join("session.token").exists());
+            assert_eq!(report.files_deleted, 1);
+            assert!(runtime_dir_only_state_files(&root));
+            // 目录里还有非状态文件（如被宿主映射的 Gadget）时不能认作完成。
+            fs::write(root.join("frida-gadget.dll"), b"d").unwrap();
+            assert!(!runtime_dir_only_state_files(&root));
+            // 卸载清理必须删干净，不保留状态文件。
+            let _ = fs::remove_file(root.join("frida-gadget.dll"));
+            let report = cleanup_runtime_dir(&root, &logger, false);
+            assert!(!root.exists(), "卸载清理要删除目录");
+            assert_eq!(report.files_deleted, 2);
+            let _ = fs::remove_dir_all(&root);
+        }
+
+        #[test]
         fn pending_listing_detects_an_existing_entry_case_insensitively() {
             let listing = "*1\\??\\C:\\ProgramData\\SayAll\\rc003-helper\\frida-gadget.dll\0\0";
             let path = PathBuf::from(r"c:\programdata\sayall\rc003-helper\frida-gadget.dll");
@@ -12188,7 +12545,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 generation: 7,
                 usages: vec![0x0028, 0x004F, 0x0035, 0x00F1],
             };
-            let restricted = effective_agent_targets(false, false, false, &targets);
+            let restricted = effective_agent_targets(false, false, false, false, false, &targets);
             assert_eq!(restricted.generation, 7);
             assert!(
                 restricted.usages.is_empty(),
@@ -12196,26 +12553,49 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             );
             // 新 agent 有来源摘要：完整目标集；没有来源摘要则不下发任何目标。
             assert_eq!(
-                effective_agent_targets(true, true, false, &targets),
+                effective_agent_targets(true, true, false, false, false, &targets),
                 targets
             );
-            let no_source = effective_agent_targets(true, false, false, &targets);
+            let no_source = effective_agent_targets(true, false, false, false, false, &targets);
             assert!(no_source.usages.is_empty());
             // 独占宿主按 usage 清空安全，旧/新 agent 都可以拿完整高频键。
             assert_eq!(
-                effective_agent_targets(false, false, true, &targets),
+                effective_agent_targets(false, false, true, false, false, &targets),
                 targets
             );
             assert_eq!(
-                effective_agent_targets(true, false, true, &targets),
+                effective_agent_targets(true, false, true, false, false, &targets),
+                targets
+            );
+            // 2026-12-04：共享宿主但**确认没有键盘成员**（other_keyboard=0）时，
+            // 按 usage 清键不存在物理键盘误伤；旧代 agent / 无来源摘要也可以完整
+            // 接管（等价 1.9.7 行为），升级过渡不需要用户重启电脑。
+            assert_eq!(
+                effective_agent_targets(false, false, false, true, false, &targets),
+                targets
+            );
+            assert_eq!(
+                effective_agent_targets(true, false, false, true, false, &targets),
+                targets
+            );
+            // 2026-12-04 现场 2：共享宿主有键盘成员，但旧代 agent 的语音键白名单
+            // 已学习（只处理该来源、键盘报告被忽略）——完整目标集同样安全。
+            assert_eq!(
+                effective_agent_targets(false, false, false, false, true, &targets),
+                targets
+            );
+            assert_eq!(
+                effective_agent_targets(true, false, false, false, true, &targets),
                 targets
             );
             // 同一个就绪条件也门控语音合成：共享宿主无来源时物理 F5 不能被
-            // 0x00E6 替换；独占宿主即使没有摘要仍可安全合成。
-            assert!(!agent_source_ready(false, false, false));
-            assert!(!agent_source_ready(true, false, false));
-            assert!(agent_source_ready(true, true, false));
-            assert!(agent_source_ready(false, false, true));
+            // 0x00E6 替换；独占宿主、确认无键盘成员或白名单已学习时可安全合成。
+            assert!(!agent_source_ready(false, false, false, false, false));
+            assert!(!agent_source_ready(true, false, false, false, false));
+            assert!(agent_source_ready(true, true, false, false, false));
+            assert!(agent_source_ready(false, false, true, false, false));
+            assert!(agent_source_ready(false, false, false, true, false));
+            assert!(agent_source_ready(false, false, false, false, true));
         }
 
         #[test]
@@ -12266,10 +12646,25 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     #[cfg(test)]
     mod agent_refresh_tests {
         use super::{
-            format_refresh_stamp, min_interval_remaining, parse_refresh_stamp, refresh_attempt_key,
-            should_auto_refresh_agent, should_refresh_stale_agent_host, stale_refresh_route,
-            AgentRefreshStamp, StaleRefreshRoute, AGENT_REFRESH_MIN_INTERVAL_SECS,
+            format_refresh_stamp, legacy_whitelist_from_heartbeat, min_interval_remaining,
+            parse_refresh_stamp, refresh_attempt_key, refresh_blocked_by_attempt,
+            refresh_defer_to_natural_restart, should_auto_refresh_agent,
+            should_refresh_stale_agent_host, stale_refresh_route, AgentRefreshStamp,
+            StaleRefreshRoute, AGENT_REFRESH_MIN_INTERVAL_SECS,
         };
+
+        #[test]
+        fn heartbeat_restores_legacy_whitelist_state() {
+            // 旧 agent 的白名单在它自己的内存里：helper/应用重启后从心跳恢复，
+            // 不需要用户重新按语音键；字段缺失时保持现状。
+            assert_eq!(
+                legacy_whitelist_from_heartbeat(Some("808fb508")),
+                Some(true)
+            );
+            assert_eq!(legacy_whitelist_from_heartbeat(Some("-")), Some(false));
+            assert_eq!(legacy_whitelist_from_heartbeat(Some("")), Some(false));
+            assert_eq!(legacy_whitelist_from_heartbeat(None), None);
+        }
 
         #[test]
         fn min_interval_remaining_schedules_a_retry_after_30s() {
@@ -12399,6 +12794,62 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             assert!(!should_refresh_stale_agent_host(2, 2));
             assert!(!should_refresh_stale_agent_host(1, 0));
             assert!(!should_refresh_stale_agent_host(0, 0));
+        }
+
+        #[test]
+        fn shared_host_refresh_retries_after_a_failed_attempt() {
+            // 2026-12-04：共享宿主的设备节点恢复不结束宿主，失败一次不是终局——
+            // 否则升级后旧代 agent 一旦首次替换失败，`tried` 会让它永久占着宿主，
+            // 来源绑定一直未就绪（空目标集）⇒ 界面永远显示“还没有生效”，
+            // 且“关掉再打开”只重启助手进程，无法恢复。
+            assert!(refresh_blocked_by_attempt(
+                StaleRefreshRoute::ExclusiveHost,
+                true
+            ));
+            assert!(!refresh_blocked_by_attempt(
+                StaleRefreshRoute::ExclusiveHost,
+                false
+            ));
+            assert!(!refresh_blocked_by_attempt(
+                StaleRefreshRoute::SharedHostDeviceNode,
+                true
+            ));
+            assert!(!refresh_blocked_by_attempt(
+                StaleRefreshRoute::SharedHostDeviceNode,
+                false
+            ));
+        }
+
+        #[test]
+        fn shared_host_without_keyboard_defers_refresh_to_natural_restart() {
+            // 2026-12-04：无键盘共享宿主上旧代 agent 已安全接管；设备节点恢复在
+            // 部分机器上会超时并短暂打断遥控器，不再主动刷新，换代等宿主自然重启。
+            // 白名单已学习（含键盘宿主）同理：功能已恢复，主动刷新只会打断链路。
+            assert!(refresh_defer_to_natural_restart(
+                StaleRefreshRoute::SharedHostDeviceNode,
+                true,
+                false
+            ));
+            assert!(refresh_defer_to_natural_restart(
+                StaleRefreshRoute::SharedHostDeviceNode,
+                false,
+                true
+            ));
+            assert!(!refresh_defer_to_natural_restart(
+                StaleRefreshRoute::SharedHostDeviceNode,
+                false,
+                false
+            ));
+            assert!(!refresh_defer_to_natural_restart(
+                StaleRefreshRoute::ExclusiveHost,
+                true,
+                true
+            ));
+            assert!(!refresh_defer_to_natural_restart(
+                StaleRefreshRoute::Skip,
+                true,
+                true
+            ));
         }
 
         #[test]
