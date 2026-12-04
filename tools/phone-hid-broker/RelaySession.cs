@@ -7,7 +7,7 @@
 // loop stays on the same uplink for the next session after the gate is re-armed.
 internal static class RelaySession
 {
-    public static async Task RunAsync(Stream stream, SemaphoreSlim slot, Action<bool> setRightAlt,
+    public static async Task RunAsync(Stream stream, SemaphoreSlim slot, Action<byte, bool> setKey,
         byte[] token, CancellationToken stopping, SessionGate? gate = null)
     {
         var buffer = new byte[1];
@@ -41,12 +41,26 @@ internal static class RelaySession
         // -1 = upstream closed, stop.
         async Task<int> RunHold(CancellationToken outer)
         {
-            if (await ReadByte(outer) != 'D' || !slot.Wait(0))
+            // Optional key selection ('X' + selector) precedes 'D'. Old clients open
+            // with 'D' directly and keep the right Alt default.
+            byte key = RelayProtocol.KeyRightAlt;
+            var first = await ReadByte(outer);
+            if (first == RelayProtocol.FrameKey)
+            {
+                await Ack(RelayProtocol.FrameKey, outer);
+                var selector = await ReadByte(outer);
+                if (selector != RelayProtocol.KeyLeftAlt && selector != RelayProtocol.KeyRightAlt)
+                    return 0; // unknown key: no ack; the client times out and falls back
+                key = (byte)selector;
+                await Ack(key, outer);
+                first = await ReadByte(outer);
+            }
+            if (first != 'D' || !slot.Wait(0))
                 return 0; // defensive: session did not open with D
             var held = true;
             try
             {
-                setRightAlt(true);
+                setKey(key, true);
                 await Ack((byte)'D', outer);
                 while (true)
                 {
@@ -58,7 +72,7 @@ internal static class RelaySession
                             await Ack((byte)'K', outer);
                             break;
                         case 'U':
-                            setRightAlt(false);
+                            setKey(key, false);
                             held = false;
                             slot.Release();
                             await Ack((byte)'U', outer);
@@ -76,7 +90,7 @@ internal static class RelaySession
             {
                 if (held)
                 {
-                    setRightAlt(false);
+                    setKey(key, false);
                     slot.Release();
                 }
             }

@@ -3,7 +3,11 @@
 //! discovers `\\.\pipe\SayAll.PhoneDoubaoRelay.v1.<pid>`, verifies this executable against
 //! the installer-pinned `relay.allow` (path + SHA-256), connects OUT, presents the shared
 //! token and serves framed sessions: the app writes START/END/ABORT plus command bytes
-//! (D/K/U), the service echoes every command and submits the device-level right Alt.
+//! (D/K/U), the service echoes every command and submits the device-level Alt.
+//!
+//! 1B（实体遥控器语音）：左 Alt 在 D 之前先发 `X` + 选择器（1=左 Alt / 2=右 Alt），
+//! 服务端回显两者即表示该会话使用所选键。右 Alt 不带 `X`，未升级的服务端也能
+//! 继续工作；未知选择器由服务端拒回声、客户端短超时回落（fail-closed）。
 //!
 //! This replaces the env-var test broker (`SAYALL_TEST_PHONE_HID_PID`) and the separate
 //! medium holder process. One hop (write + echo read) is bounded so an expired executor
@@ -37,11 +41,18 @@ const DEFAULT_TOKEN_PATH: &str = r"C:\ProgramData\SayAllPhoneVoiceTest\relay.tok
 const FRAME_START: u8 = b'S';
 const FRAME_END: u8 = b'E';
 const FRAME_ABORT: u8 = b'A';
+/// 会话键选择帧（1B）：`X` + 选择器。服务端回显两者才开始 hold。
+const FRAME_KEY: u8 = b'X';
+const KEY_LEFT_ALT: u8 = 1;
+const KEY_RIGHT_ALT: u8 = 2;
 const TOKEN_HELLO: u8 = b'H';
 const TOKEN_LEN: usize = 32;
 /// Upper bound for one hop (a command write plus its echo read). Mirrors the holder's
 /// bounded echo; an expiry aborts the session and recycles the link.
 const HOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// 键选择交换只用于确认服务端认识 `X`。旧服务会把 `X` 当协议违规并立刻结束
+/// 会话；短超时让客户端在 preflight 阶段就回落，而不是等满 `HOP_TIMEOUT`。
+const KEY_HOP_TIMEOUT: Duration = Duration::from_millis(1500);
 const KEEPALIVE: Duration = Duration::from_secs(2);
 /// While idle the serve thread must periodically check that the client end still exists.
 /// A dead client (service stopped/lock recycle) leaves this instance parked in the
@@ -386,12 +397,36 @@ impl PhoneRelayHost {
 
 static HOLD_TAKEN: AtomicBool = AtomicBool::new(false);
 
+/// HID usage → 线路选择器。白名单与 `rc003_bridge::VOICE_SYNTHABLE_USAGES`
+/// 相同（0x00E2 左 Alt / 0x00E6 右 Alt）；其他键一律不派发。
+pub(crate) fn alt_key_selector(usage: u16) -> Option<u8> {
+    match usage {
+        0x00E2 => Some(KEY_LEFT_ALT),
+        0x00E6 => Some(KEY_RIGHT_ALT),
+        _ => None,
+    }
+}
+
 impl VirtualHidTrigger for PhoneRelayHost {
     fn available(&self) -> bool {
         self.connected()
     }
 
     fn press(&self) -> Result<Box<dyn VirtualHidHold>, String> {
+        self.press_selector(None)
+    }
+
+    fn press_alt(&self, usage: u16) -> Result<Box<dyn VirtualHidHold>, String> {
+        let selector =
+            alt_key_selector(usage).ok_or_else(|| "relay_key_not_whitelisted".to_string())?;
+        // 右 Alt 走既有序列（不带 X），未升级的服务端继续可用；左 Alt 才需要
+        // 选择帧，服务端不认时短超时回落，绝不静默换成右 Alt。
+        self.press_selector((selector != KEY_RIGHT_ALT).then_some(selector))
+    }
+}
+
+impl PhoneRelayHost {
+    fn press_selector(&self, selector: Option<u8>) -> Result<Box<dyn VirtualHidHold>, String> {
         if !self.connected() {
             return Err("relay_unavailable".into());
         }
@@ -412,6 +447,10 @@ impl VirtualHidTrigger for PhoneRelayHost {
             .spawn(move || {
                 let outcome = (|| -> Result<(), String> {
                     host.frame(FRAME_START)?;
+                    if let Some(selector) = selector {
+                        host.exchange_quick(FRAME_KEY)?;
+                        host.exchange_quick(selector)?;
+                    }
                     host.exchange(b'D')?;
                     if ready.send(()).is_err() {
                         return Ok(());
@@ -451,6 +490,18 @@ impl VirtualHidTrigger for PhoneRelayHost {
             }
         }
     }
+
+    fn exchange_quick(&self, byte: u8) -> Result<(), String> {
+        let sender = self.sender()?;
+        let (reply, wait) = mpsc::sync_channel(1);
+        sender
+            .send(Wire::Exchange { byte, reply })
+            .map_err(|_| "relay_unavailable".to_string())?;
+        match wait.recv_timeout(KEY_HOP_TIMEOUT) {
+            Ok(outcome) => outcome,
+            Err(_) => Err("relay_echo_timeout".to_string()),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -481,5 +532,13 @@ mod tests {
         assert_eq!(parse_token(b"deadbeef"), None);
         assert_eq!(parse_token(b""), None);
         assert_eq!(parse_token("zz".repeat(TOKEN_LEN).as_bytes()), None);
+    }
+
+    #[test]
+    fn alt_selector_whitelists_left_and_right_alt_only() {
+        assert_eq!(alt_key_selector(0x00E2), Some(KEY_LEFT_ALT));
+        assert_eq!(alt_key_selector(0x00E6), Some(KEY_RIGHT_ALT));
+        assert_eq!(alt_key_selector(0x003E), None);
+        assert_eq!(alt_key_selector(0x0004), None);
     }
 }
