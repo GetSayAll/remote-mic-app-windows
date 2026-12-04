@@ -1760,16 +1760,16 @@ describe("connection page rc003 capture switch", () => {
     wrapper.unmount();
   });
 
-  it("启动对账把开关关掉时说明原因（2026-10-15，issue #264 附加观察甲）", async () => {
-    // 开关关闭态 + 后端报了回落原因 ⇒ 开关旁一句解释（本页名称是「支持更多输入工具」）。
-    mocks.getRc003TaskStatus.mockResolvedValue(taskStatus({ enabled: false }));
+  it("升级后开关保持开启、说明需要重新授权（2026-12-05 Phase 3 解耦后）", async () => {
+    // 开启态 + 后端报了授权原因 ⇒ 开关旁一句解释（本页名称是「支持更多输入工具」）。
+    mocks.getRc003TaskStatus.mockResolvedValue(taskStatus({ enabled: true }));
     mocks.getRc003BridgeSnapshot.mockResolvedValue(
-      bridgeSnapshot("listening", "off", "task_power_policy_mismatch"),
+      bridgeSnapshot("listening", "off", "reauth_marker_present"),
     );
     let wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
     expect(wrapper.text()).toContain(
-      "“支持更多输入工具”因为系统授权需要重新确认，已经被关掉了；重新打开一次就能继续使用。",
+      "“支持更多输入工具”需要重新确认系统授权才能生效；请把开关关掉再打开一次。",
     );
     wrapper.unmount();
 
@@ -1777,7 +1777,7 @@ describe("connection page rc003 capture switch", () => {
     mocks.getRc003BridgeSnapshot.mockResolvedValue(bridgeSnapshot("stopped", "off"));
     wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
-    expect(wrapper.text()).not.toContain("重新打开一次");
+    expect(wrapper.text()).not.toContain("关掉再打开一次");
     wrapper.unmount();
   });
 
