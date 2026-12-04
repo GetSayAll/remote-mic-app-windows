@@ -359,6 +359,11 @@ mod windows_impl {
     /// ble.rs 据此停用 SendInput 注入路径（防止同一语音会话双写互扰，
     /// 2026-09-29 run8 真机实证）。模块级原子与 ENHANCED_OWNED_MASK 同模式。
     static VOICE_SYNTH_ACTIVE: AtomicBool = AtomicBool::new(false);
+    /// 报告层合成目标是否已配置（下发过 `S <usage>` 且尚未关回）。与
+    /// `VOICE_SYNTH_ACTIVE`（回执生效门禁）不同：这里只表示"意图已下发"，
+    /// 用于覆盖回执尚未到达的窗口——期间 BLE 层不得改走设备级 broker，
+    /// 否则助手稍后应用目标时会出现报告层与虚拟键盘双写（§5.11 交接前提）。
+    static VOICE_SYNTH_INTENDED: AtomicBool = AtomicBool::new(false);
     static LISTENER_ACTIVE: AtomicBool = AtomicBool::new(false);
     static SWALLOWED_EDGES: AtomicU64 = AtomicU64::new(0);
     static LEAKED_DOWNS: AtomicU64 = AtomicU64::new(0);
@@ -1033,6 +1038,16 @@ mod windows_impl {
         VOICE_SYNTH_ACTIVE.load(Ordering::Relaxed)
     }
 
+    /// 报告层合成目标是否已配置（意图，不等回执）。写入方：rc003_bridge
+    /// `set_voice_synth`；读取方：ble.rs 的设备级路径裁决。
+    pub fn set_voice_synth_intended(intended: bool) {
+        VOICE_SYNTH_INTENDED.store(intended, Ordering::Relaxed);
+    }
+
+    pub fn voice_synth_intended() -> bool {
+        VOICE_SYNTH_INTENDED.load(Ordering::Relaxed)
+    }
+
     /// 同步遥控器在线状态（ble.rs 在连接相位提交点调用）：
     /// 在线时常驻抑制键接管（吞 + 引擎执行映射动作）；离线时恢复
     /// 原生透传（物理键盘 Home/` 不被劫持）。
@@ -1286,8 +1301,9 @@ pub use windows_impl::{
     observed_last_vk, persistent_swallow_total, phrase_panel_mask, set_app_switcher_mask,
     set_edge_sink, set_enhanced_owned_mask, set_listener_active, set_persistent_mask,
     set_phrase_panel_mask, set_remote_connected, set_shortcut_capture_active,
-    set_shortcut_capture_sink, set_voice_synth_active, swallowed_edge_count, voice_synth_active,
-    KeyGate, HOLD_LEAKED, HOLD_NONE, HOLD_SWALLOWED_ALL,
+    set_shortcut_capture_sink, set_voice_synth_active, set_voice_synth_intended,
+    swallowed_edge_count, voice_synth_active, voice_synth_intended, KeyGate, HOLD_LEAKED,
+    HOLD_NONE, HOLD_SWALLOWED_ALL,
 };
 
 /// 宿主消息路径（key_host 读线程调用；仅 crate 内可见）。
@@ -1388,6 +1404,10 @@ mod fallback {
 
     pub fn set_voice_synth_active(_active: bool) {}
     pub fn voice_synth_active() -> bool {
+        false
+    }
+    pub fn set_voice_synth_intended(_intended: bool) {}
+    pub fn voice_synth_intended() -> bool {
         false
     }
     pub fn is_gate_thread_alive() -> bool {

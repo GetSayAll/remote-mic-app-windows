@@ -1222,6 +1222,9 @@ impl Rc003Bridge {
             }
             *synth = to_usage;
         }
+        // 意图镜像先于下发日志更新：BLE 层据此在"回执未到"窗口继续按
+        // legacy 处理，避免报告层与设备级 broker 双写（§5.11）。
+        crate::key_gate::set_voice_synth_intended(to_usage.is_some());
         note(format!(
             "enhanced_capture event=voice_synth_configured to={}",
             to_usage

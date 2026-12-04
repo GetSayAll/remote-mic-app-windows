@@ -147,6 +147,86 @@ fn synth_label(target: Option<u16>) -> String {
     }
 }
 
+/// 实体遥控器「设备级语音」配置：豆包 + 单 Alt（左/右，白名单与
+/// `rc003_bridge::VOICE_SYNTHABLE_USAGES` 相同）。返回应由虚拟键盘发出的 usage。
+///
+/// 1B 只迁移豆包；其他工具保持各自现有路径（微信/和弦 SendInput、Typeless
+/// 两次点按），1C 再逐工具统一。
+pub(crate) fn doubao_device_alt_usage(
+    tool: Option<VoiceInputTool>,
+    hotkey: Option<&KeyChord>,
+) -> Option<u16> {
+    if !matches!(tool, Some(VoiceInputTool::Doubao)) {
+        return None;
+    }
+    hotkey.and_then(crate::rc003_bridge::voice_synth_target)
+}
+
+/// 实体语音（豆包 + 单 Alt）每轮会话的来源归属（计划 §5.11）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhysicalVoicePath {
+    /// 报告层合成（旧 voice_synth）继续负责本轮：已生效，或目标已下发、回执未到。
+    Legacy,
+    /// 设备级虚拟键盘（机器级 broker）负责本轮。
+    Broker,
+    /// 既无可用旧路径也无 broker：豆包明确不可用，不得静默改 SendInput。
+    Unavailable,
+}
+
+/// 判定本轮实体语音的派发来源（纯函数，单测覆盖）。
+///
+/// 交接规则（§5.11）：已授权且可工作的旧合成优先持续，直到目标确已关闭
+/// 且当前按住会话结束——`synth_gate`/`synth_intended` 任一为真都按 legacy
+/// 处理，绝不在同一轮与 broker 双写。broker 仅在旧路径完全未配置时接管；
+/// 两者都没有即明确不可用（豆包会丢弃注入键，不能假装成功）。
+pub(crate) fn physical_voice_path(
+    tool: Option<VoiceInputTool>,
+    hotkey: Option<&KeyChord>,
+    synth_gate: bool,
+    synth_intended: bool,
+    broker_ready: bool,
+) -> Option<(PhysicalVoicePath, u16)> {
+    let usage = doubao_device_alt_usage(tool, hotkey)?;
+    let path = if synth_gate || synth_intended {
+        PhysicalVoicePath::Legacy
+    } else if broker_ready {
+        PhysicalVoicePath::Broker
+    } else {
+        PhysicalVoicePath::Unavailable
+    };
+    Some((path, usage))
+}
+
+fn physical_voice_path_label(path: PhysicalVoicePath) -> &'static str {
+    match path {
+        PhysicalVoicePath::Legacy => "legacy",
+        PhysicalVoicePath::Broker => "broker",
+        PhysicalVoicePath::Unavailable => "unavailable",
+    }
+}
+
+/// 释放设备级虚拟键盘的手势（异步：hold 的释放会 join 中继线程，链路异常时
+/// 最长等一个 echo 超时；BLE 工作线程不能被它卡住）。进程被杀时由服务端
+/// 看门狗（keepalive 超时）兜底释放。
+fn release_virtual_hid_hold_async(
+    held: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    source: &'static str,
+) {
+    let Some(hold) = held.take() else {
+        return;
+    };
+    let _ = thread::Builder::new()
+        .name("voice-broker-release".into())
+        .spawn(move || match hold.release() {
+            Ok(()) => gatt_note(format!(
+                "chord_release result=ok source=broker_alt reason={source}"
+            )),
+            Err(error) => gatt_note(format!(
+                "chord_release result=err source=broker_alt reason={source} error={error}"
+            )),
+        });
+}
+
 /// 「按下生效判定」的检查延迟（毫秒）。
 ///
 /// 证据在本地环路即时产生：这个延迟只留足"应用先看到按下、帧结果随后到"的
@@ -407,6 +487,117 @@ mod voice_attempt_tests {
     }
 }
 
+/// 实体语音来源裁决（§5.11，1B）：legacy 优先持续、broker 只在旧路径完全
+/// 未配置时接管、两者都没有则明确不可用（不得静默 SendInput）。
+#[cfg(test)]
+mod physical_voice_path_tests {
+    use super::{doubao_device_alt_usage, physical_voice_path, PhysicalVoicePath};
+    use crate::send_input::{KeyChord, KeyCode};
+    use sayall_core::settings::VoiceInputTool;
+
+    fn single(key: KeyCode) -> Option<KeyChord> {
+        Some(KeyChord { keys: vec![key] })
+    }
+
+    #[test]
+    fn only_doubao_single_alt_enters_device_level_path() {
+        let right = single(KeyCode::RightAlt);
+        assert_eq!(
+            doubao_device_alt_usage(Some(VoiceInputTool::Doubao), right.as_ref()),
+            Some(0x00E6)
+        );
+        let left = single(KeyCode::LeftAlt);
+        assert_eq!(
+            doubao_device_alt_usage(Some(VoiceInputTool::Doubao), left.as_ref()),
+            Some(0x00E2)
+        );
+        // 其他工具 / 和弦 / 未配置快捷键：都不走设备级路径（维持既有分支）。
+        assert_eq!(
+            doubao_device_alt_usage(Some(VoiceInputTool::Wechat), right.as_ref()),
+            None
+        );
+        let chord = Some(KeyChord {
+            keys: vec![KeyCode::LeftControl, KeyCode::LeftWindows],
+        });
+        assert_eq!(
+            doubao_device_alt_usage(Some(VoiceInputTool::Doubao), chord.as_ref()),
+            None
+        );
+        assert_eq!(
+            doubao_device_alt_usage(Some(VoiceInputTool::Doubao), None),
+            None
+        );
+    }
+
+    #[test]
+    fn legacy_wins_while_synth_is_active_or_pending() {
+        let right = single(KeyCode::RightAlt);
+        // 已生效或目标已下发（回执未到）都留在 legacy，绝不与 broker 双写。
+        assert_eq!(
+            physical_voice_path(
+                Some(VoiceInputTool::Doubao),
+                right.as_ref(),
+                true,
+                false,
+                true
+            ),
+            Some((PhysicalVoicePath::Legacy, 0x00E6))
+        );
+        assert_eq!(
+            physical_voice_path(
+                Some(VoiceInputTool::Doubao),
+                right.as_ref(),
+                false,
+                true,
+                true
+            ),
+            Some((PhysicalVoicePath::Legacy, 0x00E6))
+        );
+    }
+
+    #[test]
+    fn broker_takes_over_only_when_legacy_is_off() {
+        let right = single(KeyCode::RightAlt);
+        assert_eq!(
+            physical_voice_path(
+                Some(VoiceInputTool::Doubao),
+                right.as_ref(),
+                false,
+                false,
+                true
+            ),
+            Some((PhysicalVoicePath::Broker, 0x00E6))
+        );
+        // 左 Alt 同样可交给 broker（真机需确认豆包接受）。
+        let left = single(KeyCode::LeftAlt);
+        assert_eq!(
+            physical_voice_path(
+                Some(VoiceInputTool::Doubao),
+                left.as_ref(),
+                false,
+                false,
+                true
+            ),
+            Some((PhysicalVoicePath::Broker, 0x00E2))
+        );
+    }
+
+    #[test]
+    fn no_legacy_and_no_broker_means_unavailable() {
+        let right = single(KeyCode::RightAlt);
+        assert_eq!(
+            physical_voice_path(
+                Some(VoiceInputTool::Doubao),
+                right.as_ref(),
+                false,
+                false,
+                false
+            ),
+            Some((PhysicalVoicePath::Unavailable, 0x00E6))
+        );
+    }
+}
+
 /// 电平统计的边界（2026-10-27）：静音不能被记成"有信号"，满幅必须计入削波。
 ///
 /// 这几条决定 `voice_level` 行能不能用来判断"是声音太小、太大、还是根本没进来"，
@@ -634,6 +825,7 @@ impl BleRuntime {
         voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
         gain_db: Arc<Mutex<f32>>,
         transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
+        virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
     ) -> Self {
         // 进程启动先清「正在用的遥控器」：地址只在会话真的建立后才有意义，
         // 上一轮的残留会把 Raw Input 绑定与助手选宿主的过滤条件带偏（2026-10-13）。
@@ -657,6 +849,7 @@ impl BleRuntime {
                     voice_input_tool,
                     gain_db,
                     worker_capture,
+                    virtual_hid,
                 )
             });
 
@@ -904,6 +1097,7 @@ fn worker_loop(
     voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
     gain_db: Arc<Mutex<f32>>,
     transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
+    virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
 ) {
     // 进程级资源基线（2026-09-16）：与后续 episode_start / system_resume 对比，
     // 区分"资源由本进程累积"与"进程一启动系统即已被占满"。
@@ -935,6 +1129,9 @@ fn worker_loop(
     let mut system_suspended = false;
     let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
     let mut held_hotkey: Option<KeyChord> = None;
+    // 设备级虚拟键盘（broker）持有的本轮语音手势；与 held_hotkey 一样必须
+    // 在停止/中止/断连/退出路径成对释放（§5.11 的来源隔离）。
+    let mut held_virtual_hid: Option<Box<dyn crate::phone_voice::VirtualHidHold>> = None;
     // Typeless「点按」会话：只有选中 Typeless 时进入非 Idle 阶段。
     let mut typeless_tap = TypelessTap::new();
     let mut extend_deadline: Option<Instant> = None;
@@ -999,6 +1196,7 @@ fn worker_loop(
                                     &send_input,
                                     &mut typeless_tap,
                                     &mut held_hotkey,
+                                    &mut held_virtual_hid,
                                     &mut active_voice_samples,
                                     failed_session,
                                     error,
@@ -1017,6 +1215,7 @@ fn worker_loop(
                                 &send_input,
                                 &mut typeless_tap,
                                 &mut held_hotkey,
+                                &mut held_virtual_hid,
                                 &mut connection_generation,
                                 &usage,
                             ) {
@@ -1055,6 +1254,7 @@ fn worker_loop(
                                     &send_input,
                                     &mut typeless_tap,
                                     &mut held_hotkey,
+                                    &mut held_virtual_hid,
                                     &mut session,
                                     &mut pipeline,
                                     &mut connection_generation,
@@ -1132,6 +1332,7 @@ fn worker_loop(
                                 &send_input,
                                 &mut typeless_tap,
                                 &mut held_hotkey,
+                                &mut held_virtual_hid,
                                 &mut active_voice_samples,
                                 session_id,
                                 "语音流已静默但未收到松开通知，已自动结束本次语音".to_owned(),
@@ -1200,6 +1401,7 @@ fn worker_loop(
                         &send_input,
                         &mut typeless_tap,
                         &mut held_hotkey,
+                        &mut held_virtual_hid,
                         &mut connection_generation,
                         &usage,
                     ) {
@@ -1240,6 +1442,7 @@ fn worker_loop(
                     &send_input,
                     &mut typeless_tap,
                     &mut held_hotkey,
+                    &mut held_virtual_hid,
                     &mut session,
                     &mut pipeline,
                     &mut connection_generation,
@@ -1292,6 +1495,7 @@ fn worker_loop(
                     &send_input,
                     &mut typeless_tap,
                     &mut held_hotkey,
+                    &mut held_virtual_hid,
                     &mut connection_generation,
                     &usage,
                 );
@@ -1469,6 +1673,8 @@ fn worker_loop(
                         &voice_input_tool,
                         &mut typeless_tap,
                         &mut held_hotkey,
+                        &mut held_virtual_hid,
+                        virtual_hid.as_deref(),
                         &usage,
                         &mut active_voice_samples,
                         &mut extend_deadline,
@@ -1505,6 +1711,7 @@ fn worker_loop(
                             &send_input,
                             &mut typeless_tap,
                             &mut held_hotkey,
+                            &mut held_virtual_hid,
                             &mut connection_generation,
                             &usage,
                         ) {
@@ -1541,6 +1748,7 @@ fn worker_loop(
                         &send_input,
                         &mut typeless_tap,
                         &mut held_hotkey,
+                        &mut held_virtual_hid,
                         &mut active_voice_samples,
                         &gain_db,
                         &mut voice_gain_log,
@@ -1593,6 +1801,7 @@ fn worker_loop(
                         &send_input,
                         &mut typeless_tap,
                         &mut held_hotkey,
+                        &mut held_virtual_hid,
                         &mut connection_generation,
                         &usage,
                     ) {
@@ -1654,6 +1863,7 @@ fn worker_loop(
                         &send_input,
                         &mut typeless_tap,
                         &mut held_hotkey,
+                        &mut held_virtual_hid,
                         &mut connection_generation,
                         &usage,
                     ) {
@@ -1720,6 +1930,7 @@ fn worker_loop(
                     &send_input,
                     &mut typeless_tap,
                     &mut held_hotkey,
+                    &mut held_virtual_hid,
                     &mut connection_generation,
                     &usage,
                 ) {
@@ -1776,6 +1987,7 @@ fn worker_loop(
             WorkerMessage::Shutdown { ack } => {
                 let _ = disconnect_loop.on_disconnected(Instant::now(), DisconnectCause::Shutdown);
                 release_voice_hold_hotkey(&send_input, &mut held_hotkey);
+                release_virtual_hid_hold_async(&mut held_virtual_hid, "shutdown");
                 // Typeless 第一次点按成功后可能仍在录音，退出前必须补第二次点按。
                 abort_typeless_tap(&mut typeless_tap, &send_input, &audio);
                 usage.finish_voice_session();
@@ -1891,6 +2103,7 @@ fn attempt_connection(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
+    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
     session: &mut Option<BleSession>,
     pipeline: &mut AtvvVoicePipeline,
     connection_generation: &mut u64,
@@ -1908,6 +2121,7 @@ fn attempt_connection(
         send_input,
         typeless_tap,
         held_hotkey,
+        held_virtual_hid,
         connection_generation,
         usage,
     )?;
@@ -2637,11 +2851,13 @@ fn invalidate_connection(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
+    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
     connection_generation: &mut u64,
     usage: &UsageCounters,
 ) -> Result<(), PlatformError> {
     *connection_generation = connection_generation.wrapping_add(1);
     release_voice_hold_hotkey(send_input, held_hotkey);
+    release_virtual_hid_hold_async(held_virtual_hid, "connection_reset");
     // 断连 / 睡眠 / 重连：Typeless 的第一次点按若已成功，必须补第二次点按，
     // 否则它会一直占用麦克风录音，后续语音输入全部失效。
     abort_typeless_tap(typeless_tap, send_input, audio);
@@ -3258,6 +3474,8 @@ fn handle_control(
     voice_input_tool: &Mutex<Option<VoiceInputTool>>,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
+    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    virtual_hid: Option<&dyn crate::phone_voice::VirtualHidTrigger>,
     usage: &UsageCounters,
     active_voice_samples: &mut u64,
     extend_deadline: &mut Option<Instant>,
@@ -3295,6 +3513,7 @@ fn handle_control(
             send_input,
             typeless_tap,
             held_hotkey,
+            held_virtual_hid,
             active_voice_samples,
             stale_session,
             "上一轮语音未收到松开通知，已自动结束并接受新的按下".to_owned(),
@@ -3447,6 +3666,22 @@ fn handle_control(
             let attempt_tool = *lock(voice_input_tool);
             let typeless_tool = is_typeless_tool(attempt_tool);
             let attempt_hotkey = lock(voice_hold_hotkey).clone();
+            // 实体语音（豆包 + 单 Alt）的本轮来源归属（§5.11）：legacy / broker /
+            // 明确不可用。其他配置返回 None，走下方既有分支（1C 再逐工具迁移）。
+            let broker_ready = virtual_hid
+                .as_ref()
+                .is_some_and(|trigger| trigger.available());
+            let physical_path = if typeless_tool {
+                None
+            } else {
+                physical_voice_path(
+                    attempt_tool,
+                    attempt_hotkey.as_ref(),
+                    synth_gate,
+                    crate::key_gate::voice_synth_intended(),
+                    broker_ready,
+                )
+            };
             let synth_target = if typeless_tool {
                 None
             } else {
@@ -3464,14 +3699,27 @@ fn handle_control(
             // "开麦盲判"与"真的没被触发"（marker_baseline 提前到两条注入路径之前，
             // 只会让基线更早、更不会把本次自己的标记算进去）。
             let marker_baseline = crate::key_suppressor::wetype_marker_count();
+            // `path=` 必须反映本轮真实派发路由（实体语音走 broker 时不能报成
+            // send_input）；`voice_owner=` 再给出 §5.11 的来源归属。
+            let attempt_path = if typeless_tool {
+                "tap".to_owned()
+            } else if let Some((path, _)) = physical_path {
+                match path {
+                    PhysicalVoicePath::Legacy if synth_gate => "report_layer".to_owned(),
+                    PhysicalVoicePath::Legacy => "report_layer_pending".to_owned(),
+                    PhysicalVoicePath::Broker => "broker_alt".to_owned(),
+                    PhysicalVoicePath::Unavailable => "unavailable".to_owned(),
+                }
+            } else {
+                press_path(synth_gate, attempt_hotkey.is_some()).to_owned()
+            };
             gatt_note(format!(
-                "voice_attempt session={session_id} tool={} path={} synth={} synth_confirmed={} fg_self={} fg_pid={} fg_class={} fg_hkl={:#010X} fg_focus={} since_tool_select_ms={} since_hotkey_change_ms={} since_ime_switch_ms={}",
+                "voice_attempt session={session_id} tool={} path={} voice_owner={} synth={} synth_confirmed={} fg_self={} fg_pid={} fg_class={} fg_hkl={:#010X} fg_focus={} since_tool_select_ms={} since_hotkey_change_ms={} since_ime_switch_ms={}",
                 crate::ime::tool_label(attempt_tool),
-                if typeless_tool {
-                    "tap"
-                } else {
-                    press_path(synth_gate, attempt_hotkey.is_some())
-                },
+                attempt_path,
+                physical_path
+                    .map(|(path, _)| physical_voice_path_label(path))
+                    .unwrap_or("existing"),
                 synth_label(synth_target),
                 synth_gate,
                 crate::ime::foreground_is_self(),
@@ -3499,6 +3747,7 @@ fn handle_control(
             // （LLKHF_INJECTED，见 docs/investigations/2026-09-04-avoid-driver-signing-input-paths.md），
             // 这一按必然出不了字。单列一行，让"按住语音键没反应"的报障一眼归因到路径。
             if press_path(synth_gate, attempt_hotkey.is_some()) == "send_input"
+                && physical_path.is_none()
                 && matches!(attempt_tool, Some(VoiceInputTool::Doubao))
             {
                 gatt_note(format!(
@@ -3522,6 +3771,7 @@ fn handle_control(
                         send_input,
                         typeless_tap,
                         held_hotkey,
+                        held_virtual_hid,
                         active_voice_samples,
                         Some(session_id),
                         "Typeless 需要点按触发，但全按键支持仍在改写语音键；请稍等片刻再按一次。"
@@ -3538,14 +3788,96 @@ fn handle_control(
                     typeless_phase_label(typeless_tap.phase()),
                     crate::typeless_tap::TYPELESS_START_DELAY.as_millis(),
                 ));
-            } else if synth_gate {
+            } else if matches!(physical_path, Some((PhysicalVoicePath::Unavailable, _))) {
+                let (_, alt_usage) = physical_path.expect("matched above");
+                // 豆包按设计丢弃注入键：既无旧合成也无 broker 时，静默 SendInput
+                // 只会让用户对着不出字的输入框说话。明确失败（§3.1）。
+                gatt_note(format!(
+                    "voice_path unavailable session={session_id} tool=doubao usage=0x{alt_usage:04X} reason=no_legacy_no_broker action=abort note=no_silent_sendinput"
+                ));
+                transcript_capture.cancel_audio();
+                voice_level.log_and_reset(&session_id.to_string(), "aborted_voice_unavailable");
+                abort_voice_session(
+                    session,
+                    pipeline,
+                    state,
+                    audio,
+                    send_input,
+                    typeless_tap,
+                    held_hotkey,
+                    held_virtual_hid,
+                    active_voice_samples,
+                    Some(session_id),
+                    "豆包会丢弃模拟按键，而当前既没有可用的语音兼容组件，也没有已生效的增强捕获。请重新运行无线麦 SayAll 安装包修复语音组件后再试。"
+                        .to_owned(),
+                    usage,
+                    true,
+                );
+                return;
+            } else if let Some((PhysicalVoicePath::Broker, alt_usage)) = physical_path {
+                let trigger = virtual_hid
+                    .as_ref()
+                    .expect("broker path requires a virtual HID trigger");
+                match trigger.press_alt(alt_usage) {
+                    Ok(hold) => {
+                        // 防御：正常路径下上一轮已在停止/中止时释放；若仍有残留
+                        // owner，先交还再覆盖，避免直接 drop 丢失释放线程。
+                        release_virtual_hid_hold_async(held_virtual_hid, "press_replaces_hold");
+                        *held_virtual_hid = Some(hold);
+                        gatt_note(format!(
+                            "chord_press result=ok path=broker_alt session={session_id} usage=0x{alt_usage:04X} epoch={epoch} note=device_level_key"
+                        ));
+                        if let Some(tool) = *lock(voice_input_tool) {
+                            if let Err(error) = crate::ime::ensure_session_ime(
+                                tool,
+                                crate::ime::ImeSwitchScope::VoicePress,
+                            ) {
+                                lock(state).last_error = Some(error);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        gatt_note(format!(
+                            "chord_press result=err path=broker_alt session={session_id} usage=0x{alt_usage:04X} reason={error} fallback=unavailable"
+                        ));
+                        transcript_capture.cancel_audio();
+                        voice_level
+                            .log_and_reset(&session_id.to_string(), "aborted_broker_press_failed");
+                        abort_voice_session(
+                            session,
+                            pipeline,
+                            state,
+                            audio,
+                            send_input,
+                            typeless_tap,
+                            held_hotkey,
+                            held_virtual_hid,
+                            active_voice_samples,
+                            Some(session_id),
+                            "语音兼容组件未能按下语音键。请重新运行无线麦 SayAll 安装包修复后再试。"
+                                .to_owned(),
+                            usage,
+                            true,
+                        );
+                        return;
+                    }
+                }
+            } else if synth_gate || matches!(physical_path, Some((PhysicalVoicePath::Legacy, _))) {
                 // 生效判据的按下时刻与基线：必须在此刻取——IME 切换等后续动作可能耗时，
                 // 之后取会把期间到达的帧证据误算进基线（见 spawn_voice_effect_check）。
                 let effect_press_at = Instant::now();
                 let effect_before = crate::rc003_bridge::voice_frame_stamp();
-                gatt_note(format!(
-                    "chord_press result=skipped reason=report_layer_synth_active session={session_id} note=OS 已在报告层收到合成快捷键，注入路径停用"
-                ));
+                if synth_gate {
+                    gatt_note(format!(
+                        "chord_press result=skipped reason=report_layer_synth_active session={session_id} note=OS 已在报告层收到合成快捷键，注入路径停用"
+                    ));
+                } else {
+                    // 目标已下发、回执未到：助手随时可能开始改写，本轮必须留在
+                    // legacy 侧等待证据，不能改走 broker（双写风险，§5.11）。
+                    gatt_note(format!(
+                        "chord_press result=skipped reason=report_layer_synth_pending session={session_id} note=合成目标已下发、回执未到，本轮仍按报告层负责，不注入"
+                    ));
+                }
                 if let Some(tool) = *lock(voice_input_tool) {
                     match crate::ime::ensure_session_ime(
                         tool,
@@ -3604,6 +3936,7 @@ fn handle_control(
                         send_input,
                         typeless_tap,
                         held_hotkey,
+                        held_virtual_hid,
                         active_voice_samples,
                         Some(session_id),
                         format!("按住说话快捷键注入失败：{error}"),
@@ -3677,6 +4010,7 @@ fn handle_control(
                     send_input,
                     typeless_tap,
                     held_hotkey,
+                    held_virtual_hid,
                     active_voice_samples,
                     Some(session_id),
                     error.to_string(),
@@ -3707,6 +4041,7 @@ fn handle_control(
             *extend_deadline = None;
             // 松手统一释放：无论音频排空是否成功，先释放按住的快捷键。
             release_voice_hold_hotkey(send_input, held_hotkey);
+            release_virtual_hid_hold_async(held_virtual_hid, "stream_stopped");
             {
                 let mut snapshot = lock(state);
                 snapshot.phase = ConnectionPhase::Draining;
@@ -3734,6 +4069,7 @@ fn handle_control(
                         send_input,
                         typeless_tap,
                         held_hotkey,
+                        held_virtual_hid,
                         active_voice_samples,
                         None,
                         error,
@@ -3751,6 +4087,7 @@ fn handle_control(
                     send_input,
                     typeless_tap,
                     held_hotkey,
+                    held_virtual_hid,
                     active_voice_samples,
                     None,
                     error.to_string(),
@@ -3911,6 +4248,7 @@ fn handle_audio(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
+    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
     active_voice_samples: &mut u64,
     gain_db: &Mutex<f32>,
     voice_gain_log: &mut Option<(u64, f32)>,
@@ -3953,6 +4291,7 @@ fn handle_audio(
             send_input,
             typeless_tap,
             held_hotkey,
+            held_virtual_hid,
             active_voice_samples,
             pipeline.session_id(),
             error,
@@ -3991,6 +4330,7 @@ fn handle_audio(
                         send_input,
                         typeless_tap,
                         held_hotkey,
+                        held_virtual_hid,
                         active_voice_samples,
                         pipeline.session_id(),
                         error.to_string(),
@@ -4020,6 +4360,7 @@ fn abort_voice_session(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
+    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
     active_voice_samples: &mut u64,
     session_id: Option<u8>,
     error: String,
@@ -4027,6 +4368,7 @@ fn abort_voice_session(
     release_synth: bool,
 ) {
     release_voice_hold_hotkey(send_input, held_hotkey);
+    release_virtual_hid_hold_async(held_virtual_hid, "session_aborted");
     // Typeless 只要第一次点按成功就已经在录音：中止路径必须补第二次点按。
     // 点按失败只记录，不阻断后续音频 / 管道清理（用户仍能重新按一次右 Alt 收尾）。
     abort_typeless_tap(typeless_tap, send_input, audio);

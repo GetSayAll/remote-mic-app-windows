@@ -143,12 +143,20 @@ internal static class Program
             // Process-lifetime token, also used by shutdown callbacks until process exit.
             var stopping = new CancellationTokenSource();
             using var slot = new SemaphoreSlim(1, 1);
-            void SetKey(bool down)
+            // Key of the most recent hold; ResumeRelease re-sends the matching key-up
+            // after unlock/resume (right Alt default, 'X' selector may switch to left).
+            byte lastKey = RelayProtocol.KeyRightAlt;
+            void SetKey(byte key, bool down)
             {
                 try
                 {
-                    keyboard.SubmitKeyboard(down ? HMKeyModifiers.RightAlt : HMKeyModifiers.None, []);
-                    Console.WriteLine(down ? "right_alt=down submitted" : "right_alt=up submitted");
+                    var modifiers = down
+                        ? (key == RelayProtocol.KeyLeftAlt ? HMKeyModifiers.LeftAlt : HMKeyModifiers.RightAlt)
+                        : HMKeyModifiers.None;
+                    if (down) lastKey = key;
+                    keyboard.SubmitKeyboard(modifiers, []);
+                    var name = key == RelayProtocol.KeyLeftAlt ? "left_alt" : "right_alt";
+                    Console.WriteLine(down ? $"{name}=down submitted" : $"{name}=up submitted");
                 }
                 catch
                 {
@@ -195,7 +203,7 @@ internal static class Program
                     // suspended HID device; re-send a key-up so user-session hooks end the
                     // voice bar right after unlock/resume.
                     Console.WriteLine("session-lock action=release");
-                    try { SetKey(false); } catch (Exception) { }
+                    try { SetKey(lastKey, false); } catch (Exception) { }
                 }
                 using var lockWatcher = gate is null
                     ? null
