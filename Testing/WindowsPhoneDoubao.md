@@ -229,3 +229,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
   ③ PS5.1 按 ANSI 读无 BOM 脚本时多字节注释吞行 → 该脚本注释一律 ASCII。
 - deferred：卸载宏真机复验（需隔离机，本机执行会移除在用服务）、`-RemoveDriver`
   （全机驱动移除需单独授权设计）。
+
+## 小程序（Web 通道）语音支持豆包（2026-12-04）
+
+- **缺口定位**：Web 语音链（小程序录音适配器 → relay 协议 `voiceStart/voiceStop` +
+  二进制帧 → 宿主语音机 → `phone_voice::press`）本已完整；私有 `host/hook.rs` 在
+  f4881235 里把虚拟 HID 限定给 Nearby iPhone（Web 通道 `virtual_hid = None`），
+  豆包路径因「必须有设备层按键」必然失败。当时前提是「右 Alt 中继还是测试工装」，
+  中继宿主产品化后前提已过时。
+- **修复**（私有仓 PR #700）：Web 与 Nearby 统一传 `virtual_hid`；中继不可用时
+  豆包仍按就绪度失败关闭（明确报错，不静默降级），其余工具路径不受影响。
+- 验证：`cargo test`（packages/windows-remote）119 passed；组合宿主构建通过。
+- **真机验收（2026-12-04，1.9.37 注入包）**：应用 staging 登录 → 小程序码扫码 →
+  Windows 确认配对 → 小程序按住麦克风按钮 → 豆包出字（操作人确认）。
+- deferred：小程序端其它工具（微信/Typeless）对照、快速按放与断连矩阵。
