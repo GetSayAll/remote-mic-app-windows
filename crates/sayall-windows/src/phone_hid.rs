@@ -43,6 +43,11 @@ const TOKEN_LEN: usize = 32;
 /// bounded echo; an expiry aborts the session and recycles the link.
 const HOP_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE: Duration = Duration::from_secs(2);
+/// While idle the serve thread must periodically check that the client end still exists.
+/// A dead client (service stopped/lock recycle) leaves this instance parked in the
+/// connected state; every re-attach then fails with pipe-busy and the relay stays deaf
+/// until the app restarts. A Peek on this interval turns that into a bounded recycle.
+const LINK_PROBE: Duration = Duration::from_secs(5);
 const FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
 
 /// Token file: 32 raw bytes or 64 hex characters (installer-provisioned).
@@ -250,7 +255,25 @@ fn accept_and_serve(token: [u8; TOKEN_LEN], security: PipeSecurity) {
         if let Ok(mut slot) = LINK_SENDER.lock() {
             *slot = Some(sender);
         }
-        'serve: while let Ok(wire) = receiver.recv() {
+        'serve: loop {
+            let wire = match receiver.recv_timeout(LINK_PROBE) {
+                Ok(wire) => wire,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Idle window: only a broken client may end the session here. Peek
+                    // succeeds on a healthy idle link and fails once the client end is
+                    // closed, so a dead peer is detected within LINK_PROBE.
+                    let handle = HANDLE(pipe.as_raw_handle() as _);
+                    let mut available = 0u32;
+                    if unsafe { PeekNamedPipe(handle, None, 0, None, Some(&mut available), None) }
+                        .is_err()
+                    {
+                        crate::gatt_note("relay_link result=idle-dead".to_string());
+                        break 'serve;
+                    }
+                    continue 'serve;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break 'serve,
+            };
             match wire {
                 Wire::Frame(frame) => {
                     if write_byte(&pipe, frame).is_err() {

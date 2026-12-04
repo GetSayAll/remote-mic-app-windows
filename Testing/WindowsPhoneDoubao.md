@@ -154,6 +154,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\phone-hid-broker-servi
 - 真机（1.9.27 注入包）：无环境变量正常启动 → `relay_host started`/`relay_accept ok`/
   `relay-client=ready` → iPhone 按压 → 豆包出字（操作人确认）。
 
+## 中继空闲探针（2026-12-04，修复锁屏/服务重启后中继永久失聪）
+
+- **现象**（1.9.27 真机日志实证）：服务端锁屏回收或服务重启后断开客户端句柄，应用侧
+  serve 线程停在 `mpsc::recv()` 从不发 I/O，实例被“已连接的死链路”占住；服务 1 秒重试
+  全部 `relay=closed error=Win32Exception`（探针实测 = `ERROR_SEM_TIMEOUT` pipe-busy），
+  中继失聪直到应用重启——违反「不让用户重启」。
+- **修复**：`PhoneRelayHost` serve 循环改为 `recv_timeout(LINK_PROBE=5s)`；空闲超时用
+  `PeekNamedPipe` 判活——健康空闲返回成功（0 字节照常等命令），客户端已消失则失败，
+  记录 `relay_link result=idle-dead` 并回收实例，服务下个 1 秒重试自动重连。
+- 回归边界：会话中的 K 心跳 2 秒 < 5 秒探针周期，活跃会话不受影响；探针只读不消费，
+  不改协议字节流。真机验收：换新包并重钉 allow 后 `Restart-Service` →
+  ≤5s 内 `relay-client=ready`，按压出字。`cargo test -p sayall-windows` 722 通过。
+
 ## 驱动安装集成（2026-12-04，第 4 项）
 
 - **载荷**：签名 USB/IP 驱动（`usbip2_ude.inf/.sys/.cat`，OSSign 微软认可签名）内嵌于
