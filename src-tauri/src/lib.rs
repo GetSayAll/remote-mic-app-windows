@@ -1755,11 +1755,13 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
             .as_deref(),
         Some("1") | Some("service")
     );
+    let registry_configured = sayall_windows::bthport_etw::read_registry_state().configured();
     let inputs = sayall_windows::rc003_etw_pipeline::EtwProductionInputs {
-        // 单一意图开关（既定口径）：ETW 传输跟随「全按键」意图。
-        enabled: settings.rc003_capture_enabled,
-        authorized: settings.rc003_etw_config_authorized,
-        registry_configured: sayall_windows::bthport_etw::read_registry_state().configured(),
+        // 2026-12-05 产品决定：三键安装即默认开启（与「全按键支持」开关解耦）；
+        // 安装器已写入 BthPort 配置，注册表就绪即视为已有授权（安装授权）。
+        enabled: settings.rc003_three_key_enabled,
+        authorized: settings.rc003_etw_config_authorized || registry_configured,
+        registry_configured,
     };
     let gate_reason = if env_gate {
         "env_gate"
@@ -6816,13 +6818,16 @@ pub fn run() {
             // Phase 3（2026-12-05）：三键 ETW 生产门控——意图/授权/注册表就绪
             // 三者独立记录，全部成立才启动生产采集（与 Helper 授权无关；门禁
             // 环境变量在场时不重复启动）。门控关闭只落原因日志，等向导/设置接线。
+            // 2026-12-05 产品决定：三键安装即默认开启——意图取独立设置
+            // `rc003_three_key_enabled`（默认 true），授权认可安装器写入的配置。
+            let etw_registry_configured =
+                sayall_windows::bthport_etw::read_registry_state().configured();
             platform.set_rc003_etw_production(
                 sayall_windows::rc003_etw_pipeline::EtwProductionInputs {
-                    // 单一意图开关（既定口径）：ETW 传输跟随「全按键」意图，不单独暴露。
-                    enabled: saved_settings.rc003_capture_enabled,
-                    authorized: saved_settings.rc003_etw_config_authorized,
-                    registry_configured: sayall_windows::bthport_etw::read_registry_state()
-                        .configured(),
+                    enabled: saved_settings.rc003_three_key_enabled,
+                    authorized: saved_settings.rc003_etw_config_authorized
+                        || etw_registry_configured,
+                    registry_configured: etw_registry_configured,
                 },
             );
             // 个人中心统计：平台层只排队，应用层每秒批量落盘；启动即开始消费，
@@ -8905,6 +8910,36 @@ mod tests {
             resolve_ins < clear_ins,
             "裁决必须先于过渡清理执行（顺序即语义，见裁决宏说明）"
         );
+    }
+
+    /// 三键默认开启（2026-12-05 产品决定）：安装授权内直接写 BthPort 敏感日志
+    /// 配置（与 `bthport_etw::read_registry_state` 的三项逐字一致），卸载撤销。
+    #[test]
+    fn installer_applies_bthport_config_for_default_on_three_keys() {
+        let post = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_POSTINSTALL");
+        for (name, value) in [
+            ("EtwLogSensitiveData", 1),
+            ("MaxEtwBytes", 1024),
+            ("EtwDropLargeEvents", 0),
+        ] {
+            let line = format!(
+                r#"WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "{name}" {value}"#
+            );
+            assert!(
+                post.contains(&line),
+                "POSTINSTALL 必须写入 BthPort 配置 {name}（三键默认开启）"
+            );
+        }
+        let uninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
+        for name in ["EtwLogSensitiveData", "MaxEtwBytes", "EtwDropLargeEvents"] {
+            let line = format!(
+                r#"DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "{name}""#
+            );
+            assert!(
+                uninstall.contains(&line),
+                "PREUNINSTALL 必须撤销 BthPort 配置 {name}"
+            );
+        }
     }
 
     /// `FindProcessCurrentUser` 只按**进程名**匹配：传全路径时它永远返回 1

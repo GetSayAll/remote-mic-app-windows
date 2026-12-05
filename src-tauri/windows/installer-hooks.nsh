@@ -628,6 +628,12 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ; 非提权删除自己的任务通常被允许；即便个别环境拒绝，应用启动侧
   ; 还有"设置说开着但任务不存在 → 回落关闭"的对账兜底。
   nsExec::Exec 'schtasks /delete /f /tn "SayAll RC003 Helper"'
+  ; ── 三键 ETW 配置随卸载撤销（2026-12-05）──────────────────────────
+  ; 安装器写入的 BthPort 敏感日志配置在卸载时删除，恢复系统默认（关闭）；
+  ; 升级/维护重装的下一步 POSTINSTALL 会重新写入（幂等）。
+  DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwLogSensitiveData"
+  DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "MaxEtwBytes"
+  DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwDropLargeEvents"
   !insertmacro SayAllUserScopeEnd
 !macroend
 
@@ -747,6 +753,14 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   !insertmacro SayAllRemoveLegacyPerUserInstall
   ; 手机语音服务：普通权限用户零介入（服务注册、allow 重钉、驱动确保一次完成）。
   !insertmacro SayAllEnsurePhoneService
+  ; ── 三键默认开启（2026-12-05 产品决定）────────────────────────────
+  ; 三键（返回 / 音量±）走 ETW 旁路采集：这三个键本来就被 Windows 丢弃，
+  ; 开启不改变系统或其他应用的行为。安装授权（本次提权）即视为同意，直接
+  ; 写入 BthPort 敏感日志配置；蓝牙栈开机时读取，重启后生效，重复安装幂等。
+  ; 与「全按键支持」开关（Helper 报告层，有副作用的增强捕获）相互独立。
+  WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwLogSensitiveData" 1
+  WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "MaxEtwBytes" 1024
+  WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwDropLargeEvents" 0
   Push $R8
   ReadRegStr $R8 HKLM "${SAYALL_VB_CABLE_SERVICE_KEY}" "DisplayName"
   ${If} $R8 == ""
