@@ -30,7 +30,7 @@
   快捷出包（`beforeBundleCommand` 置空的构建方式）。
 - 本地验证通过后必须停在“可发布”状态；不得自行创建发布 Tag、GitHub Release、发布草稿或上传发布资产。只有用户在收到验证结果后明确要求“发布预览版”，才获得本次发布授权。“继续”“做完”“合入 main”等指令本身不构成发布授权。
 - 发布源必须是已合入远端 `main` 的精确 SHA；开始前 `git fetch origin main`，发布 worktree 必须干净且与该 SHA 一致。
-- 发布成功后，在本仓库根目录 `updates.json` 补充对应 `windows` 条目（`version` 和 `channel=preview|release`）；官网仓库随后汇总。该补充是发布后的记录，不阻塞构建或 Release；正式版晋升成功后补 `release` 条目。
+- 发布成功后，在本仓库根目录 `updates.json` 补充对应 `windows` 条目（`version` 和 `channel=preview|release`）；官网仓库随后汇总。该补充是发布后的记录，不阻塞构建或 Release；正式版晋升成功后补 `release` 条目。`sync-windows-cdn-after-release` 在 release 事件后用 `scripts/update-updates-json.mjs` 自动生成只改 `updates.json` 的 PR；`reconcile-windows-cdn` 每 30 分钟的巡检会在事件被抑制时补记录。只有仓库启用 auto-merge 且分支保护允许时才自动合入，否则保留 PR 待人工处理；若组织策略禁止 GitHub Actions 创建 PR，则保留 `automation/updates-json` 分支并输出 compare 链接，由人工一键创建 PR。
 - `main` 不直接开发或 push，版本、Release Notes、脚本和文档均通过普通 PR 合入。
 - Preview 的 CI 未签名 NSIS artifact 只能用于受限验收，不能宣称为公开可信安装包；公开分发需同时满足 Authenticode（若流程已启用）、updater minisign 签名、SHA-256 和来源元数据要求。
 - Tag、Release Notes、资产和 `latest.json` 建立后视为不可变。内容变化回到普通 PR，使用新版本/Build；不得覆盖旧 Tag 或资产。
