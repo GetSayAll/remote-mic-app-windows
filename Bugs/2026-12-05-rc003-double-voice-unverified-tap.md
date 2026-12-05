@@ -76,7 +76,7 @@
   25 ignored；app 250 passed / 2 ignored；其余包全绿）、`cargo check --workspace`、
   `cargo check -p sayall-windows-app --features runtime-simulation`：`passed`。
 - 本机测试包：`无线麦 SayAll_1.9.42_x64-setup.exe`
-  （14,380,246 字节，SHA-256 `5bb8b5ae51e81df6…f71af0`，内嵌修订 `a71a7e3d`；
+  （14,377,293 字节，SHA-256 `8715d025c33f1fdf…998bb1`，内嵌修订 `4fe0538a`；
   前端 21 项嵌入校验与安装器许可页校验 `passed`；`.sig` 使用本机测试密钥，
   与发布 pubkey 不匹配属预期，**不可发布**）。覆盖安装/启动回归与本项真机复验仍为
   `deferred`（见下）。
