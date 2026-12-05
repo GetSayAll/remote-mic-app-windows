@@ -74,7 +74,11 @@
 - 主仓：`cargo fmt --all -- --check`、`cargo test --workspace`（sayall-windows 771 passed /
   25 ignored；app 250 passed / 2 ignored；其余包全绿）、`cargo check --workspace`、
   `cargo check -p sayall-windows-app --features runtime-simulation`：`passed`。
-- 本机测试包：`无线麦 SayAll_1.9.42_x64-setup.exe`（见交付说明）；覆盖安装/启动回归见包报告。
+- 本机测试包：`无线麦 SayAll_1.9.42_x64-setup.exe`
+  （14,379,931 字节，SHA-256 `0feb8e5dc3d1d7af…c8819a`，内嵌修订 `2f5399fd`；
+  前端 21 项嵌入校验与安装器许可页校验 `passed`；`.sig` 使用本机测试密钥，
+  与发布 pubkey 不匹配属预期，**不可发布**）。覆盖安装/启动回归与本项真机复验仍为
+  `deferred`（见下）。
 - **真机复验 `deferred`**：需要在用户现场（1.9.19 升级残留旧 tap）或一台同时承载
   RC003 + 其它 HID 成员的机器上，升级本包后确认：
   - `[LOCK] namespace=global`；若曾有残留助手，出现 `[RECLAIM] other_helpers_reclaimed found=N terminated=N`；
