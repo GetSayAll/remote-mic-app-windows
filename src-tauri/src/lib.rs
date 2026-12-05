@@ -1755,11 +1755,13 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
             .as_deref(),
         Some("1") | Some("service")
     );
+    let registry_configured = sayall_windows::bthport_etw::read_registry_state().configured();
     let inputs = sayall_windows::rc003_etw_pipeline::EtwProductionInputs {
-        // 单一意图开关（既定口径）：ETW 传输跟随「全按键」意图。
-        enabled: settings.rc003_capture_enabled,
-        authorized: settings.rc003_etw_config_authorized,
-        registry_configured: sayall_windows::bthport_etw::read_registry_state().configured(),
+        // 2026-12-05 产品决定：三键安装即默认开启（与「全按键支持」开关解耦）；
+        // 安装器已写入 BthPort 配置，注册表就绪即视为已有授权（安装授权）。
+        enabled: settings.rc003_three_key_enabled,
+        authorized: settings.rc003_etw_config_authorized || registry_configured,
+        registry_configured,
     };
     let gate_reason = if env_gate {
         "env_gate"
@@ -6816,13 +6818,16 @@ pub fn run() {
             // Phase 3（2026-12-05）：三键 ETW 生产门控——意图/授权/注册表就绪
             // 三者独立记录，全部成立才启动生产采集（与 Helper 授权无关；门禁
             // 环境变量在场时不重复启动）。门控关闭只落原因日志，等向导/设置接线。
+            // 2026-12-05 产品决定：三键安装即默认开启——意图取独立设置
+            // `rc003_three_key_enabled`（默认 true），授权认可安装器写入的配置。
+            let etw_registry_configured =
+                sayall_windows::bthport_etw::read_registry_state().configured();
             platform.set_rc003_etw_production(
                 sayall_windows::rc003_etw_pipeline::EtwProductionInputs {
-                    // 单一意图开关（既定口径）：ETW 传输跟随「全按键」意图，不单独暴露。
-                    enabled: saved_settings.rc003_capture_enabled,
-                    authorized: saved_settings.rc003_etw_config_authorized,
-                    registry_configured: sayall_windows::bthport_etw::read_registry_state()
-                        .configured(),
+                    enabled: saved_settings.rc003_three_key_enabled,
+                    authorized: saved_settings.rc003_etw_config_authorized
+                        || etw_registry_configured,
+                    registry_configured: etw_registry_configured,
                 },
             );
             // 个人中心统计：平台层只排队，应用层每秒批量落盘；启动即开始消费，
@@ -8710,9 +8715,10 @@ mod tests {
     ///    唯一判据是新鲜度，所以删除必须走 SayAllClearFreshReauthMarker
     ///    （fresh/legacy 才删），**不得**在 PREINSTALL 里无条件 Delete。
     ///    开关意图由 AppSettings 承载、启动对账回落——安装器不碰设置。
-    /// 3. 维护模式卸载（双击安装包 → 已安装页选「卸载」，与升级共用原位
-    ///    调用形态）写待决文件，PREINSTALL 按版本裁决：同版本（维护卸载
-    ///    后重装）→ 写撤销凭证；不同版本（升级）→ 删待决、授权保留——
+    /// 3. 原位卸载（双击安装包 → 已安装页选「卸载」，与升级共用原位调用
+    ///    形态）写待决文件；PREINSTALL 见待决即写撤销凭证（**不分版本**）：
+    ///    卸载器已经删除计划任务，按版本「保留授权」会留下 task_missing 且无
+    ///    重授权凭证的半状态（2026-12-05 真机修正）——
     ///    见 installer_resolves_maintenance_uninstall_via_pending_file。
     #[test]
     fn installer_preserves_capture_authorization_on_upgrade() {
@@ -8860,46 +8866,43 @@ mod tests {
         );
     }
 
-    /// 维护模式卸载（双击安装包 → 已安装页选「卸载」）在生成的 installer.nsi
+    /// 原位卸载（双击安装包 → 已安装页选「卸载」）在生成的 installer.nsi
     /// 里与升级共用同一原位调用形态（PageLeaveReinstall → reinst_uninstall，
     /// `_?=$INSTDIR`），且卸载成功后向导**继续走安装节**（不退出）。撤销只能
-    /// 由 PREINSTALL 裁决：待决版本 == 本版本（维护卸载 → 重装）→ 写撤销
-    /// 凭证；不同版本（升级）→ 删待决、授权保留（2026-09-28 Andy 现场报告
-    /// 「设置 → 应用卸载可以了，维护模式不行」的修复）。
+    /// 由 PREINSTALL 裁决：待决文件存在 = 原位卸载器已删除计划任务，必须写
+    /// 撤销凭证——**不分版本**（2026-12-05 真机：1.9.41 维护卸载 → 装 1.9.43
+    /// 曾按「升级」保留授权，留下 task_missing 且无重授权凭证的半状态）。
     #[test]
     fn installer_resolves_maintenance_uninstall_via_pending_file() {
         let resolve = macro_body(INSTALLER_HOOKS, "SayAllResolveUninstallPending");
-        // 裁决判据必须是「待决内容 == 本版本」的字符串精确比较
-        let branch = resolve
-            .find(r#"${If} $R9 == "pending-uninstall=${VERSION}""#)
-            .expect("裁决宏必须以待决内容 == 本版本为撤销判据");
-        let branch_end = resolve[branch..]
-            .find("${EndIf}")
-            .map(|offset| branch + offset)
-            .expect("同版本分支必须有 ${EndIf}");
-        // 撤销凭证必须且只能由同版本分支写出（新格式，任何安装不得删除）
+        // 裁决只认「待决文件是否存在」：版本号不能推翻「任务已删」的事实。
+        assert!(
+            !resolve.contains(r#"${If} $R9 == "pending-uninstall=${VERSION}""#),
+            "裁决宏不得再按待决版本分流：任何原位卸载都必须撤销授权"
+        );
+        let pending_read = resolve
+            .find(r#"FileOpen $0 "$LOCALAPPDATA\SayAll\rc003-uninstall-pending" r"#)
+            .expect("裁决宏必须以读取待决文件作为存在性判据");
+        // 撤销凭证必须在待决文件存在分支内写出（新格式，任何安装不得删除）。
         let marker = resolve
             .find(r#"FileWrite $0 "uninstalled=$R8""#)
-            .expect("维护卸载裁决必须写 uninstalled= 撤销凭证");
+            .expect("原位卸载裁决必须写 uninstalled= 撤销凭证");
         assert!(
-            marker > branch && marker < branch_end,
-            "撤销凭证必须只由同版本分支写出（升级分支不得碰标记）"
+            marker > pending_read,
+            "撤销凭证必须在确认待决文件存在之后写出"
         );
         // 待决文件必须无条件清理：它只是「原位卸载刚发生」的瞬时信号，
         // 不承载跨安装语义（跨安装凭证只有 uninstalled= 标记）
         let cleanup = resolve
             .find(r#"Delete "$LOCALAPPDATA\SayAll\rc003-uninstall-pending""#)
             .expect("待决文件必须在裁决后删除");
-        assert!(
-            cleanup > branch_end,
-            "待决文件清理必须位于版本分支之外（同版本/异版本两条出路都删）"
-        );
+        assert!(cleanup > marker, "待决文件清理必须位于撤销凭证之后");
         // PREINSTALL 必须先裁决、后过渡清理：裁决写下的凭证是 revoked 新格式，
         // 过渡清理（fresh/legacy 判据）不会碰它——顺序即语义。
         let install = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREINSTALL");
         let resolve_ins = install
             .find("!insertmacro SayAllResolveUninstallPending install")
-            .expect("PREINSTALL 必须执行维护卸载裁决");
+            .expect("PREINSTALL 必须执行原位卸载裁决");
         let clear_ins = install
             .find("!insertmacro SayAllClearFreshReauthMarker install")
             .expect("PREINSTALL 必须执行过渡清理");
@@ -8907,6 +8910,36 @@ mod tests {
             resolve_ins < clear_ins,
             "裁决必须先于过渡清理执行（顺序即语义，见裁决宏说明）"
         );
+    }
+
+    /// 三键默认开启（2026-12-05 产品决定）：安装授权内直接写 BthPort 敏感日志
+    /// 配置（与 `bthport_etw::read_registry_state` 的三项逐字一致），卸载撤销。
+    #[test]
+    fn installer_applies_bthport_config_for_default_on_three_keys() {
+        let post = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_POSTINSTALL");
+        for (name, value) in [
+            ("EtwLogSensitiveData", 1),
+            ("MaxEtwBytes", 1024),
+            ("EtwDropLargeEvents", 0),
+        ] {
+            let line = format!(
+                r#"WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "{name}" {value}"#
+            );
+            assert!(
+                post.contains(&line),
+                "POSTINSTALL 必须写入 BthPort 配置 {name}（三键默认开启）"
+            );
+        }
+        let uninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
+        for name in ["EtwLogSensitiveData", "MaxEtwBytes", "EtwDropLargeEvents"] {
+            let line = format!(
+                r#"DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "{name}""#
+            );
+            assert!(
+                uninstall.contains(&line),
+                "PREUNINSTALL 必须撤销 BthPort 配置 {name}"
+            );
+        }
     }
 
     /// `FindProcessCurrentUser` 只按**进程名**匹配：传全路径时它永远返回 1

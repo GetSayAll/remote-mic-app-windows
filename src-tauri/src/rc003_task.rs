@@ -223,6 +223,13 @@ pub fn task_trigger() -> Result<(), String> {
 /// 结束助手（免提权尝试；被拒时由调用方走提权路径）。
 /// **不移除任务**——授权保留，这是"只弹一次 UAC"的一部分。
 pub fn task_stop() -> Result<(), String> {
+    // 任务不存在时 `schtasks /end` 以「系统找不到指定的文件」失败，会把
+    // 本就达成的关闭误报成失败（2026-12-05 真机：维护卸载后任务已删，
+    // 开关关闭因此弹「关闭没有完成，仍是开启状态」）。没有任务 = 没有
+    // 助手可停；存在但未运行的任务 /end 按 schtasks 语义直接成功。
+    if schtasks(&["/query", "/tn", SCHEDULED_TASK_NAME]) == Some(false) {
+        return Ok(());
+    }
     run_schtasks(&["/end", "/tn", SCHEDULED_TASK_NAME], "停止")
 }
 

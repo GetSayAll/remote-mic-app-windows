@@ -573,16 +573,12 @@ function captureRow(page: VueWrapper) {
     .filter((row) => row.text().includes("全按键支持"))[0];
 }
 
-/** 2026-09-28 用户定稿：三键关闭态提示（不再带「提示：」前缀）。 */
-const TRI_KEY_HINT = "返回 / 音量+ / 音量−需要开启全按键支持才能使用";
+/** 2026-12-05 定稿：三键安装后默认可用，说明不随「全按键支持」开关变化。 */
+const TRI_KEY_NOTE = "返回 / 音量+ / 音量− 安装后默认可用，不需要开启全按键支持";
 
-/** 2026-10-03 用户定稿：关闭态三键卡片置灰禁用后的悬停提示。 */
-const TRI_KEY_GATED_TITLE = `${TRI_KEY_HINT}，开启后恢复正常`;
-
-/** 2026-09-28 用户定稿：开关悬停提示随开关状态切换。 */
-const CAPTURE_SWITCH_OFF_TITLE =
-  "开启后支持使用返回 / 音量+ / 音量−，其他按键将同步优化";
-const CAPTURE_SWITCH_ON_TITLE = "关闭后返回 / 音量+ / 音量−将不可映射";
+/** 2026-12-05：全按键支持只剩普通按键增强语义（三键默认开启）。 */
+const CAPTURE_SWITCH_OFF_TITLE = "遇到个别软件里按键不生效时，可以打开试试";
+const CAPTURE_SWITCH_ON_TITLE = "关闭后回到默认处理方式";
 
 /** 本机支持「全按键支持」（x64 等受支持平台）：回归基线。 */
 const SUPPORTED_CAPTURE: CaptureSupport = {
@@ -605,9 +601,6 @@ const CAPTURE_UNSUPPORTED_TITLE =
   "全按键支持在这台电脑上暂不可用；新版本支持后会恢复正常。";
 /** 2026-10-07 定稿：开关旁的短说明（≤ 40 字）。 */
 const CAPTURE_UNSUPPORTED_NOTE = "这台电脑暂不支持全按键支持，其他按键不受影响。";
-/** 2026-10-07 定稿：三键卡片/格子的不可用悬停提示（不写「开启后恢复正常」）。 */
-const TRI_KEY_UNSUPPORTED_TITLE =
-  "返回 / 音量+ / 音量−需要全按键支持；这台电脑暂不支持全按键支持，新版本支持后可配置。";
 
 /** 三键捕获开启前的确认弹窗（未弹出时为 undefined）。 */
 function confirmDialog(page: VueWrapper) {
@@ -2969,38 +2962,23 @@ describe("buttons mapping page", () => {
     expect(wrapper.find(".mapping-editor").text()).not.toContain("原生按键动作");
   });
 
-  it("全按键支持关闭时：返回/音量±置灰禁用并悬停指向开关（全型号一致）", async () => {
+  it("三键默认可用：全按键支持关闭时返回/音量±仍可编辑（全型号一致）", async () => {
     for (const model of ["rc003", "rc001", "unknown"] as const) {
       const wrapper = await mountPage(model);
       const backCard = wrapper
         .findAll(".mapping-card")
         .find((c) => c.find(".mapping-card-title strong").text() === "返回键")!;
-      expect(backCard.classes(), `${model} 返回卡片应置灰`).toContain("is-locked");
-      expect(backCard.attributes("title"), `${model} 返回卡片悬停提示`).toBe(TRI_KEY_GATED_TITLE);
+      expect(backCard.classes(), `${model} 返回卡片不应置灰`).not.toContain("is-locked");
       const backCell = backCard.findAll(".mapping-cell")[0]!;
-      expect((backCell.element as HTMLButtonElement).disabled, `${model} 返回格子应禁用`).toBe(true);
-      expect(backCell.attributes("title"), `${model} 返回格子悬停提示`).toBe(TRI_KEY_GATED_TITLE);
-      // 合成事件绕过原生 disabled：动作函数必须自守，不能打开编辑器。
-      await backCell.trigger("click");
-      expect(wrapper.find(".mapping-editor").exists(), `${model} 禁用格子不应打开编辑器`).toBe(false);
-
-      const volumeCard = wrapper
-        .findAll(".mapping-card")
-        .find((c) => c.find(".mapping-card-title strong").text().includes("音量"))!;
-      expect(volumeCard.classes(), `${model} 音量卡片应置灰`).toContain("is-locked");
       expect(
-        (volumeCard.findAll(".mapping-cell")[0]!.element as HTMLButtonElement).disabled,
-        `${model} 音量格子应禁用`,
+        (backCell.element as HTMLButtonElement).disabled,
+        `${model} 返回格子应可点`,
+      ).toBe(false);
+      await backCell.trigger("click");
+      expect(
+        wrapper.find(".mapping-editor").exists(),
+        `${model} 三键应可打开编辑器`,
       ).toBe(true);
-
-      // 其余按键不受影响：电源卡片照常可进编辑器。
-      const powerCard = wrapper
-        .findAll(".mapping-card")
-        .find((c) => c.find(".mapping-card-title strong").text() === "电源键")!;
-      expect(powerCard.classes(), `${model} 电源卡片不应置灰`).not.toContain("is-locked");
-      await powerCard.findAll(".mapping-cell")[0]!.trigger("click");
-      await showAllActions(wrapper);
-      expect(wrapper.find(".mapping-editor").exists(), `${model} 电源格子应可打开编辑器`).toBe(true);
       wrapper.unmount();
     }
   });
@@ -3026,9 +3004,8 @@ describe("buttons mapping page", () => {
     expect(wrapper.find(".mapping-editor").exists()).toBe(true);
   });
 
-  it("返回/音量±按型号如实标注源头捕获能力（不静默降级）", async () => {
-    // 关闭方向现场：开启态进入编辑器 → 现场关闭开关 → 三键说明切回关闭态整句。
-    // （关闭态下卡片已置灰禁用，这条路径是编辑器内关闭态说明的唯一入口。）
+  it("返回/音量±的说明固定为“默认可用”，不随全按键支持开关变化", async () => {
+    // 2026-12-05：三键由 ETW 捕获、安装即默认开启；开关只剩普通按键语义。
     vi.mocked(getRc003TaskStatus).mockResolvedValue({
       installed: true,
       authorizationRequired: false,
@@ -3036,38 +3013,38 @@ describe("buttons mapping page", () => {
       helperPath: null,
       lastError: null,
     });
-    const rc003Closing = await mountPage("rc003");
-    const closingBackCard = rc003Closing
+    const page = await mountPage("rc003");
+    const backCard = page
       .findAll(".mapping-card")
       .find((c) => c.text().includes("返回"))!;
-    await closingBackCard.findAll(".mapping-cell")[0]!.trigger("click");
-    await showAllActions(rc003Closing);
+    await backCard.findAll(".mapping-cell")[0]!.trigger("click");
+    await showAllActions(page);
     await vi.waitFor(
       () => {
-        expect(rc003Closing.find(".capability-note").text()).toContain("映射现在生效");
+        expect(page.find(".capability-note").text()).toBe(TRI_KEY_NOTE);
       },
       { timeout: 4000 },
     );
-    const closingSwitch = captureRow(rc003Closing)!.find('input[type="checkbox"]');
-    (closingSwitch.element as HTMLInputElement).checked = false;
-    await closingSwitch.trigger("change");
+
+    // 现场关掉开关：说明与可用性都不变（三键不再依赖它）。
+    const switchRow = captureRow(page)!.find('input[type="checkbox"]');
+    (switchRow.element as HTMLInputElement).checked = false;
+    await switchRow.trigger("change");
     await flushPromises();
     await vi.waitFor(
       () => {
-        // 2026-09-28 定稿：未开启时整句就是一句话（细节由确认弹窗承载）。
-        expect(rc003Closing.find(".capability-note").text()).toBe(TRI_KEY_HINT);
+        expect(page.find(".capability-note").text()).toBe(TRI_KEY_NOTE);
       },
       { timeout: 4000 },
     );
-    // 关闭后卡片同步置灰禁用（开启后恢复正常）。
     expect(
-      rc003Closing
+      page
         .findAll(".mapping-card")
         .find((c) => c.text().includes("返回"))!
         .classes(),
-    ).toContain("is-locked");
+    ).not.toContain("is-locked");
 
-    // 已授权：如实说"现在生效"，且绝不回到旧占位文案。
+    // 2026-09-28 定稿：开启态下其他按键走「已优化」口径。
     vi.mocked(getRc003TaskStatus).mockResolvedValue({
       installed: true,
       authorizationRequired: false,
@@ -3075,14 +3052,11 @@ describe("buttons mapping page", () => {
       helperPath: null,
       lastError: null,
     });
-    const rc003On = await mountPage("rc003");
-    // 上一段把关闭态写进了首帧缓存，第二次挂载的首帧仍是关闭态；等首次对账把
-    // 开关切回开启态（三键卡片解锁）再操作——否则点击会被守卫拦下（同真实界面：
-    // 缓存只是首帧优化，权威状态落地前不可交互）。
+    const onPage = await mountPage("rc003");
     await vi.waitFor(
       () => {
         expect(
-          rc003On
+          onPage
             .findAll(".mapping-card")
             .find((c) => c.find(".mapping-card-title strong").text() === "返回键")!
             .classes(),
@@ -3090,38 +3064,21 @@ describe("buttons mapping page", () => {
       },
       { timeout: 4000 },
     );
-    const rc003OnBack = rc003On
-      .findAll(".mapping-card")
-      .find((c) => c.text().includes("返回"))!
-      .findAll(".mapping-cell")[0]!;
-    await rc003OnBack.trigger("click");
-    await vi.waitFor(
-      () => {
-        expect(rc003On.find(".capability-note").text()).toContain("映射现在生效");
-      },
-      { timeout: 4000 },
-    );
-    expect(rc003On.find(".capability-note").text()).not.toContain(
-      "不进 Windows 输入栈",
-    );
-
-    // 2026-09-28 定稿：开启态下其他按键走「已优化」口径。
-    const rc003OnPower = rc003On
+    const onPower = onPage
       .findAll(".mapping-card")
       .find((c) => c.text().includes("电源"))!
       .findAll(".mapping-cell")[0]!;
-    await rc003OnPower.trigger("click");
+    await onPower.trigger("click");
     await vi.waitFor(
       () => {
-        expect(rc003On.find(".capability-note").text()).toBe(
+        expect(onPage.find(".capability-note").text()).toBe(
           "全按键支持已启用，此按键的映射已优化",
         );
       },
       { timeout: 4000 },
     );
 
-    // 型号不再区分（2026-09-24 产品决策）：RC001 上同一个开关状态驱动的
-    // 说明，RC001 专属文案（VK 0xFF）不回流。
+    // 型号不再区分（2026-09-24 产品决策）：RC001 上同一口径，不回流专属文案。
     const rc001 = await mountPage("rc001");
     const rc001Volume = rc001
       .findAll(".mapping-card")
@@ -3955,42 +3912,36 @@ describe("全按键支持在本机不可用（issue #206）", () => {
     page.unmount();
   });
 
-  it("三键卡片与格子置灰，悬停提示说清原因（不再写「开启后恢复正常」）", async () => {
+  it("本机不可用只影响开关，三键仍默认可用（2026-12-05）", async () => {
     vi.mocked(getCaptureSupport).mockResolvedValue(UNSUPPORTED_CAPTURE);
     const page = await mountPage("rc003");
     await flushPromises();
 
+    // 开关本身仍置灰并说明原因（本机不支持增强捕获）。
+    const row = captureRow(page)!;
+    expect((row.find('input[type="checkbox"]').element as HTMLInputElement).disabled).toBe(
+      true,
+    );
+
+    // 三键不置灰：它们走 ETW，默认开启，与增强捕获是否可用无关。
     const backCard = page
       .findAll(".mapping-card")
       .find((card) => card.find(".mapping-card-title strong").text() === "返回键")!;
-    expect(backCard.classes()).toContain("is-locked");
-    expect(backCard.attributes("title")).toBe(TRI_KEY_UNSUPPORTED_TITLE);
-    expect(backCard.attributes("title")).not.toContain("开启后恢复正常");
-    expect(backCard.attributes("title")).not.toContain("需要全按键支持才能使用");
+    expect(backCard.classes()).not.toContain("is-locked");
     const backCell = backCard.findAll(".mapping-cell")[0]!;
-    expect((backCell.element as HTMLButtonElement).disabled).toBe(true);
-    expect(backCell.attributes("title")).toBe(TRI_KEY_UNSUPPORTED_TITLE);
+    expect((backCell.element as HTMLButtonElement).disabled).toBe(false);
     await backCell.trigger("click");
-    expect(page.find(".mapping-editor").exists()).toBe(false);
+    expect(page.find(".mapping-editor").exists()).toBe(true);
 
-    const volumeCard = page
-      .findAll(".mapping-card")
-      .find((card) => card.find(".mapping-card-title strong").text().includes("音量"))!;
-    expect(volumeCard.classes()).toContain("is-locked");
-    expect(volumeCard.attributes("title")).toBe(TRI_KEY_UNSUPPORTED_TITLE);
-
-    // 其余按键不受影响（短说明里的「其他按键不受影响」必须是真的）。
+    // 其余按键照常。
     const powerCard = page
       .findAll(".mapping-card")
       .find((card) => card.find(".mapping-card-title strong").text() === "电源键")!;
     expect(powerCard.classes()).not.toContain("is-locked");
-    await powerCard.findAll(".mapping-cell")[0]!.trigger("click");
-    await showAllActions(page);
-    expect(page.find(".mapping-editor").exists()).toBe(true);
     page.unmount();
   });
 
-  it("available=true 时行为不变：开关可点、三键仍走「开启后恢复正常」口径", async () => {
+  it("available=true 时行为不变：开关可点、三键默认可用", async () => {
     vi.mocked(getCaptureSupport).mockResolvedValue(SUPPORTED_CAPTURE);
     const page = await mountPage("rc003");
     await flushPromises();
@@ -4005,8 +3956,8 @@ describe("全按键支持在本机不可用（issue #206）", () => {
     const backCard = page
       .findAll(".mapping-card")
       .find((card) => card.find(".mapping-card-title strong").text() === "返回键")!;
-    expect(backCard.classes()).toContain("is-locked");
-    expect(backCard.attributes("title")).toBe(TRI_KEY_GATED_TITLE);
+    expect(backCard.classes()).not.toContain("is-locked");
+    expect(backCard.findAll(".mapping-cell")[0]!.attributes("title")).toContain("返回键");
     page.unmount();
   });
 

@@ -123,8 +123,13 @@ pub struct AppSettings {
     pub rc003_capture_enabled: bool,
     /// Phase 3：用户已同意 BthPort 敏感日志的 HKLM 配置并完成重启的授权记录。
     /// 与 Helper 授权（计划任务/reauth 标记）相互独立——ETW 三键不依赖 Helper。
-    /// 默认关闭；写入流程（UAC + 重启提示）由后续向导落地，本字段先落记录。
+    /// 2026-12-05 起安装器在安装授权内直接写配置，门控同时认可「注册表已配置」；
+    /// 本字段保留作诊断与历史记录。
     pub rc003_etw_config_authorized: bool,
+    /// 「三键默认开启」（2026-12-05 产品决定）：安装授权即启用三键 ETW 捕获。
+    /// 默认 **开启**，与「全按键支持」开关（Helper 报告层）相互独立；老配置
+    /// 没有这个字段时按容器级 `#[serde(default)]` 落回开启。
+    pub rc003_three_key_enabled: bool,
     /// 「锁定当前按键」（按键页页脚开关）。开启时操作实体遥控器不会切换正在编辑的
     /// 按键；默认 **开启**（对齐 Mac `MappingSelectionPolicy` 的默认值）。
     ///
@@ -182,6 +187,7 @@ impl Default for AppSettings {
             check_prerelease_updates: false,
             rc003_capture_enabled: false,
             rc003_etw_config_authorized: false,
+            rc003_three_key_enabled: true,
             lock_mapping_selection: true,
             local_transcript_history_enabled: false,
             local_original_audio_recording_enabled: false,
@@ -467,6 +473,31 @@ mod tests {
         assert!(encoded.contains("\"open_window_at_launch\":false"));
         let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
         assert!(!decoded.normalized().open_window_at_launch);
+    }
+
+    /// 「三键默认开启」（2026-12-05 产品决定）。
+    ///
+    /// 新装 / 老配置（无此字段）默认**开启**：安装器已在安装授权内写好 BthPort
+    /// 配置，重启后三键即可用，不依赖「全按键支持」开关（Helper 报告层）。
+    #[test]
+    fn three_key_capture_defaults_on_and_round_trips() {
+        assert!(AppSettings::default().rc003_three_key_enabled);
+
+        // 老配置（含旧开关为开）没有新字段：落回默认开启。
+        let older: AppSettings = serde_json::from_str(
+            r#"{"schema_version":4,"gain_db":0.0,"voice_trigger_mode":"hold","rc003_capture_enabled":true}"#,
+        )
+        .unwrap();
+        assert!(older.rc003_three_key_enabled);
+
+        let settings = AppSettings {
+            rc003_three_key_enabled: false,
+            ..AppSettings::default()
+        };
+        let encoded = serde_json::to_string(&settings).unwrap();
+        assert!(encoded.contains("\"rc003_three_key_enabled\":false"));
+        let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
+        assert!(!decoded.normalized().rc003_three_key_enabled);
     }
 
     /// 「锁定当前按键」（按键页页脚开关，2026-10-18 用户定稿持久化）。

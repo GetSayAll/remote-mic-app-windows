@@ -121,20 +121,12 @@ describe("onboarding side panel", () => {
       "等待选择输入工具",
     ]);
 
-    const doubaoBlocked = buildSidePanel(
+    const doubao = buildSidePanel(
       "voice_tool",
       context({ tool: "doubao", hotkeyReady: true }),
     );
-    expect(doubaoBlocked.rows?.[2]).toEqual({
-      label: "「支持更多输入工具」已开启",
-      state: "warn",
-    });
-
-    const doubaoReady = buildSidePanel(
-      "voice_tool",
-      context({ tool: "doubao", hotkeyReady: true, captureEnabled: true }),
-    );
-    expect(doubaoReady.rows?.map((row) => row.state)).toEqual(["ok", "ok", "ok"]);
+    // 2026-12-05：豆包语音不再依赖捕获开关，右侧不再出现该检查项。
+    expect(doubao.rows?.map((row) => row.state)).toEqual(["ok", "ok"]);
 
     const wechat = buildSidePanel(
       "voice_tool",

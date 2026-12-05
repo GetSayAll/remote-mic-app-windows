@@ -7,7 +7,7 @@ export default {
 
   // 输入工具卡片与状态胶囊
   "豆包输入法": "Doubao",
-  "要开启“支持更多输入工具”": "Turn on “More Input Tools”",
+  "按住语音键说话，松开出字": "Hold the voice button, speak, then release to insert text",
   "微信输入法": "WeType",
   "用默认语音键，最省事": "Uses the default voice trigger key; simplest option",
   "Vokie": "Vokie",
@@ -220,14 +220,6 @@ export default {
   "左 Win": "Left Win",
   "左 Alt": "Left Alt",
   "不按键": "No key",
-  "支持更多输入工具": "More Input Tools",
-  "“支持更多输入工具”": "“More Input Tools”",
-  "微信输入法不需要“支持更多输入工具”开关。":
-    "WeType does not need the “More Input Tools” switch.",
-  "“支持更多输入工具”在这台电脑上暂不可用；新版本支持后会恢复正常。":
-    "“More Input Tools” is not available on this PC yet. It will work again in a version that supports it.",
-  "这台电脑暂不支持“支持更多输入工具”，其他按键不受影响。":
-    "This PC does not support “More Input Tools” yet. Other buttons are not affected.",
 
   // 照着做
   "照着做（只做一次）": "Follow these steps (once)",
@@ -254,8 +246,8 @@ export default {
   "常见问题（点开查看）": "FAQ (click to open)",
   "为什么语音键要“替你按一个键”？遥控器语音键不是键盘按键，输入法只认键盘按键，所以应用替你按住它。":
     "Why does the voice button press a key for me? The remote's voice button is not a keyboard key, and input tools only respond to keyboard keys, so SayAll holds that key for you.",
-  "“支持更多输入工具”和“按键”页的“全按键支持”是同一个开关，两处随时同步；每次开启都会弹出一次系统授权。":
-    "“More Input Tools” and “All Buttons” on the Buttons page are the same switch and stay in sync; turning it on always shows a system authorization prompt.",
+  "“全按键支持”在“按键”页开启，用来使用返回 / 音量+ / 音量− 等额外按键；每次开启都会弹出一次系统授权。豆包语音不需要它。":
+    "Turn on “Full-key support” on the Buttons page to use Back / Volume+ / Volume−. Windows asks for authorization each time you turn it on. Doubao voice does not need it.",
   "“替你按下的键”目前提供 左 Ctrl + 左 Win、右 Alt、左 Alt 和不按键四种；自由录入正在重做，暂未开放。":
     "“The key SayAll presses for you” currently offers Left Ctrl + Left Win, Right Alt, Left Alt, and no key. Free recording is being reworked and is not available yet.",
   "微信输入法要求按住约半秒以上（需要联网），快速点按不出字是它自己的要求，不是故障。":

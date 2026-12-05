@@ -265,29 +265,28 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
   assert(sendInput.submittedEvents === 4, "Ctrl+C 仿真没有生成四个按下/释放事件");
   steps.push("映射保存、热加载和 SendInput 记录器通过真实 Tauri IPC");
 
-  // 2026-10-03 关闭态语义：仿真设置目录每轮重建（「全按键支持」默认关闭），
-  // 返回 / 音量+ / 音量− 三张卡片整卡置灰、格子禁用、悬停给出开启指引——
-  // 这条在真实 WebView 里钉住（单元测试另有覆盖），也是下面改用「确定」键的原因。
-  // 用 waitFor 而不是即时断言：真实 WebView 的 localStorage 可能残留上一轮的
-  // 开关缓存（本机仿真就命中过：首帧按缓存渲染成开启、首次对账后才回落关闭），
-  // 权威状态落地前的过渡帧不是本步要验证的东西。
-  const gatedBackCard = await waitFor(() => {
+  // 2026-12-05 语义：三键由 ETW 捕获、安装即默认开启——仿真设置目录每轮重建
+  // （「全按键支持」默认关闭）时，返回 / 音量± 仍应可用（不再置灰）。这条在
+  // 真实 WebView 里钉住“关闭态三键可点、可打开编辑器”。
+  const backCard = await waitFor(() => {
     const card = Array.from(document.querySelectorAll<HTMLElement>(".mapping-card")).find(
       (candidate) => candidate.querySelector(".mapping-card-title strong")?.textContent?.includes("返回"),
     );
-    return card?.classList.contains("is-locked") ? card : null;
-  }, "关闭态返回卡片整卡置灰");
-  const gatedBackCell = gatedBackCard.querySelector<HTMLButtonElement>(".mapping-cell");
-  assert(gatedBackCell?.disabled === true, "关闭态返回格子没有禁用");
-  assert(
-    (gatedBackCell?.title ?? "").includes("需要开启全按键支持才能使用，开启后恢复正常"),
-    `关闭态返回格子悬停提示异常：${gatedBackCell?.title ?? ""}`,
+    if (!card) return null;
+    return card.classList.contains("is-locked") ? null : card;
+  }, "关闭态返回卡片仍可用（三键默认开启）");
+  const backCell = backCard.querySelector<HTMLButtonElement>(".mapping-cell");
+  assert(backCell?.disabled === false, "关闭态返回格子仍应可点（三键默认开启）");
+  backCell?.click();
+  await waitFor(
+    () => (document.querySelector(".mapping-editor") ? true : null),
+    "三键编辑器（关闭态）",
   );
-  steps.push("「全按键支持」关闭时返回/音量± 整卡置灰禁用并给出开启指引");
+  steps.push("「全按键支持」关闭时返回/音量± 仍可编辑（三键默认开启）");
 
   // 「聚焦输入框」入口于 2026-10-22 并入「自定义动作」录制按钮右侧。这里钉住芯片可见，
   // 随后仍经真实 IPC 写入并验证平台受理路径（不依赖芯片的选中细节）。
-  // 打开编辑器仍走「确定 · 单击」格子——关闭态下三键不可点击，上一步已钉住。
+  // 打开编辑器仍走「确定 · 单击」格子（上一步停在返回键编辑器，点确定会切换）。
   const focusCell = await waitFor(() => {
     const cell = Array.from(document.querySelectorAll<HTMLButtonElement>(".mapping-cell")).find(
       (candidate) =>

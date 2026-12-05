@@ -1,22 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
-import EnhancedCaptureConfirmDialog from "../components/EnhancedCaptureConfirmDialog.vue";
 import MobileRemoteSection from "../components/MobileRemoteSection.vue";
 import { privateFeaturePages } from "../private/feature-pages";
 import { VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
 import { reasonToken, reportFrontendEvent } from "../lib/frontend-diagnostics";
 import { t, tPage } from "../lib/i18n";
-import {
-  captureFailureText,
-  captureInactiveText,
-  captureRevokedText,
-  captureSwitchState as captureSwitchStateFn,
-  normalizeCaptureRevoked,
-  normalizeCaptureUnavailable,
-  shouldShowCaptureInactive,
-  shouldShowCaptureRevoked,
-} from "../lib/capture-switch";
 import {
   normalizeVoiceAudioHealth,
   shouldShowVoiceAudioDegraded,
@@ -32,14 +21,9 @@ import {
 import type {
   AudioEndpoint,
   AudioSnapshot,
-  CaptureSupport,
   ConnectionSnapshot,
   KeyChord,
   PairedRemote,
-  Rc003CaptureHealth,
-  Rc003CaptureRevoked,
-  Rc003CaptureUnavailable,
-  Rc003TaskStatus,
   RuntimeSnapshot,
   VoiceInputTool,
 } from "../lib/bridge";
@@ -47,16 +31,11 @@ import {
   audioPhaseLabel,
   connectRemote,
   connectionPhaseLabel,
-  disableRc003Capture,
   disconnectRemote,
-  enableRc003Capture,
   getAudioSnapshot,
-  getCaptureSupport,
   getConnectionSnapshot,
   getGainDb,
   getOtherVoiceHotkey,
-  getRc003BridgeSnapshot,
-  getRc003TaskStatus,
   getTypelessInstallation,
   getVoiceHoldHotkey,
   getVoiceInputTool,
@@ -252,7 +231,7 @@ const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
 
 /** 工具卡片顺序：豆包第一（2026-09-30 Andy 要求），Typeless / Vokie 在“其他工具”之前。 */
 const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
-  { id: "doubao", name: "豆包输入法", note: "要开启“支持更多输入工具”" },
+  { id: "doubao", name: "豆包输入法", note: "按住语音键说话，松开出字" },
   { id: "wechat", name: "微信输入法", note: "用默认语音键，最省事" },
   { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
   { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
@@ -626,233 +605,6 @@ async function applyVoiceHotkey(keys: string[]) {
   } finally {
     savingVoiceHotkey.value = false;
   }
-}
-
-// ---------------------------------------------------------------------------
-// 「支持更多输入工具」开关（2026-09-29 Andy 需求：连接页的第二入口）。
-//
-// **与按键页「全按键支持」是同一个设置项**（AppSettings.rc003_capture_enabled），
-// 不是新状态：两处开关操作同一对 IPC（enable/disable_rc003_capture），状态
-// 由每页挂载时的 getRc003TaskStatus 对账对齐——页面经 <component :is> 切换
-// 时组件重建，每次进页都对账一次，两个入口不会漂移。
-//
-// 判据与文案与 ButtonsPage.toggleRc003Capture 同源：2026-10-03 起**每次
-// 开启都先弹确认**（每次开启都会重新授权、都会弹 Windows 授权窗口），
-// 不再依赖授权判据；关闭方向永远直接执行。开关只在需要它的工具下面板里
-// 出现（豆包必须开、其他工具建议开、微信不需要——见 2026-09-30 设计稿 v3）。
-// ---------------------------------------------------------------------------
-
-const rc003CaptureEnabled = ref<boolean | null>(null);
-const rc003CaptureBusy = ref(false);
-const showCaptureConfirm = ref(false);
-const captureSwitchEl = ref<HTMLInputElement | null>(null);
-/** 失败原文（只进诊断日志与映射；界面显示映射后的用户语言，见 captureFailure）。 */
-const rc003CaptureHint = ref("");
-
-/**
- * 本机对「全按键支持」（本页叫「支持更多输入工具」）的支持情况（2026-10-07
- * issue #206）：`null` = 尚未读到，按可用处理，不因一次 IPC 失败把功能锁死。
- */
-const captureSupport = ref<CaptureSupport | null>(null);
-const captureUnsupported = computed(() => captureSupport.value?.available === false);
-
-/**
- * 本机不可用时的文案（与按键页同一句，名称随本页入口）：
- * 用户可见文案的规范来源是 docs/product-copy.md（§2 名称表 / §7 决定索引）。
- */
-const CAPTURE_UNSUPPORTED_TITLE = computed(() =>
-  captureSupport.value?.reason === "admin_required"
-    ? "“支持更多输入工具”需要管理员账户；请用管理员账户登录这台电脑后再开启。"
-    : "“支持更多输入工具”在这台电脑上暂不可用；新版本支持后会恢复正常。",
-);
-const CAPTURE_UNSUPPORTED_NOTE = computed(() =>
-  captureSupport.value?.reason === "admin_required"
-    ? "当前登录的账号不是管理员；“支持更多输入工具”需要管理员账户登录后开启，基础语音与其他按键不受影响。"
-    : "这台电脑暂不支持“支持更多输入工具”，其他按键不受影响。",
-);
-/** 失败文案里的名称（本页入口名，写法见 docs/product-copy.md §4）。 */
-const CAPTURE_FAILURE_NAME = "“支持更多输入工具”";
-
-/**
- * 开关状态（2026-10-10 Andy 定稿，见 docs/product-copy.md §4 与 2026-10-10 决定）：
- * 开关与状态提示合并成一个开关；只有三种状态（关闭 / 开启 / 正在操作），
- * 且**只有失败才显示文案**——状态字、状态圆点、"还差一步""建议开启"都淘汰。
- */
-const captureSwitchState = computed(() =>
-  captureSwitchStateFn({
-    enabled: rc003CaptureEnabled.value,
-    busy: rc003CaptureBusy.value,
-    unsupported: captureUnsupported.value,
-  }),
-);
-
-/** 失败时显示的一句用户语言；其余情况为 null（模板据此不渲染任何文字）。 */
-const captureFailure = computed(() =>
-  captureFailureText(rc003CaptureHint.value, t(CAPTURE_FAILURE_NAME)),
-);
-
-/**
- * 「全按键支持」实际生效状态（2026-10-13）：Rust 常驻对账发布，本页只读。
- * 开关开着 ≠ 生效——`inactive` 才显示提示（见 captureInactiveNote）。
- */
-const rc003CaptureHealth = ref<Rc003CaptureHealth>("off");
-
-/** 开着没生效的原因（2026-10-27，issue #291）：决定提示说"关掉再打开"还是"别的程序占着"。 */
-const rc003CaptureUnavailable = ref<Rc003CaptureUnavailable | "unknown">("none");
-
-/** 启动对账把开关关掉的原因（2026-10-15，issue #264 附加观察甲）：`none` = 没发生。 */
-const rc003CaptureRevoked = ref<Rc003CaptureRevoked | "unknown">("none");
-
-/**
- * 「开着但没生效」的提示（2026-10-13 Andy 定稿，文案见 captureInactiveText）：
- * 后端说 `inactive` 才出现，且只在**遥控器链路正常**时出现——链路本身断掉时
- * 页面已有连接状态与既有文案说明，不把用户往遥控器侧引（这条链断在 PC 内部）。
- * 与失败句同一位：失败句优先（那是用户刚做的动作），一次只显示一句。
- */
-const captureInactiveNote = computed(() =>
-  shouldShowCaptureInactive({
-    switchState: captureSwitchState.value,
-    health: rc003CaptureHealth.value,
-    linkReady: atvvReady.value,
-  })
-    ? captureInactiveText(t(CAPTURE_FAILURE_NAME), rc003CaptureUnavailable.value)
-    : null,
-);
-
-/**
- * 「开关被应用自己关掉了」的解释（2026-10-15，issue #264 附加观察甲）：升级后对账会
- * 因系统授权需要重新确认而回落开关，本页必须说明原因，否则用户只会觉得"升级后变差"。
- * 与失败句、失效句同一位：操作失败优先，其次这句，再次「开着没生效」。
- */
-const captureRevokedNote = computed(() =>
-  shouldShowCaptureRevoked({
-    switchState: captureSwitchState.value,
-    revoked: rc003CaptureRevoked.value,
-  })
-    ? captureRevokedText(t(CAPTURE_FAILURE_NAME))
-    : null,
-);
-
-/**
- * 把开关的 DOM 状态写回绑定值。原生复选框被点击的瞬间浏览器先翻了 checked，
- * 而操作失败（状态没变）时 Vue 判定 props 无变化、不会生成 DOM 补丁——
- * 会出现「状态是关、界面是开」（ButtonsPage 2026-09-25 真机实证，同法防御）。
- */
-function syncCaptureSwitchDom(): void {
-  const el = captureSwitchEl.value;
-  if (el) {
-    el.checked = rc003CaptureEnabled.value === true;
-  }
-}
-
-async function reconcileRc003Capture(): Promise<void> {
-  // 本机支持情况单独取、单独兜（2026-10-07 issue #206）：读不到就保持上一次的
-  // 值，不因为一次 IPC 失败把开关锁成不可用。
-  try {
-    const support = await getCaptureSupport();
-    captureSupport.value = support ?? null;
-  } catch {
-    // 读不到支持情况：保持当前值（按可用处理）。
-  }
-  try {
-    const status = await getRc003TaskStatus();
-    // 首次对账（null → 权威值）直接采纳；此后以本页用户操作为准，
-    // 不被每秒变化无关的 installed 抖动带偏（与 ButtonsPage 同策略）。
-    if (rc003CaptureEnabled.value === null) {
-      rc003CaptureEnabled.value = status.enabled;
-    }
-  } catch {
-    // 对账失败保持 null：开关显示占位符（不可点），不猜状态。
-  }
-  // 「全按键支持」实际生效状态（2026-10-13）：单独取、单独兜——任务状态读不到
-  // 不该连带把生效状态也冻住（反之亦然）。内存读，随既有轮询每秒刷新。
-  try {
-    const bridge = await getRc003BridgeSnapshot();
-    rc003CaptureHealth.value = bridge.captureHealth;
-    rc003CaptureUnavailable.value = normalizeCaptureUnavailable(
-      bridge.captureUnavailable,
-    );
-    rc003CaptureRevoked.value = normalizeCaptureRevoked(bridge.captureRevoked);
-  } catch {
-    // 读不到保持上一次的值，最多晚一秒反映。
-  }
-}
-
-async function toggleRc003Capture() {
-  if (rc003CaptureBusy.value) return;
-  // 本机不可用（ARM64，issue #206）：开关已置灰，这里再守一道——合成事件与
-  // 键盘操作都可能绕过原生 disabled。不弹确认、不动 IPC，把 DOM 写回绑定值。
-  if (captureUnsupported.value) {
-    syncCaptureSwitchDom();
-    return;
-  }
-  // 与 ButtonsPage.toggleRc003Capture 同源：每次开启都先弹确认
-  // （2026-10-03 定稿：每次开启都重新授权，都会弹 Windows 授权窗口）。
-  // 关闭方向永远直接执行。
-  if (rc003CaptureEnabled.value !== true) {
-    showCaptureConfirm.value = true;
-    // 开关 DOM 在点击瞬间已被浏览器翻转，先写回关闭，等确认后再真正执行。
-    syncCaptureSwitchDom();
-    return;
-  }
-  await applyCaptureToggle();
-}
-
-async function applyCaptureToggle() {
-  if (rc003CaptureBusy.value) return;
-  rc003CaptureBusy.value = true;
-  const wasEnabled = rc003CaptureEnabled.value;
-  try {
-    const next: Rc003TaskStatus =
-      wasEnabled === true ? await disableRc003Capture() : await enableRc003Capture();
-    if (next.lastError) {
-      rc003CaptureHint.value = next.lastError;
-      reportFrontendEvent({
-        event: "rc003_capture_toggle",
-        phase: "completed",
-        result: "failed",
-        // 结构化字段只放稳定 token（自由文本会被后端判为 invalid，见 reasonToken）。
-        reason: reasonToken("page_connection", "was_enabled", wasEnabled === true, "switch_failed"),
-      });
-      return;
-    }
-    rc003CaptureEnabled.value = next.enabled;
-    rc003CaptureHint.value = "";
-    reportFrontendEvent({
-      event: "rc003_capture_toggle",
-      phase: "completed",
-      result: "passed",
-      reason: reasonToken("page_connection", "enabled", next.enabled),
-    });
-  } catch (error) {
-    rc003CaptureHint.value = error instanceof Error ? error.message : String(error);
-    reportFrontendEvent({
-      event: "rc003_capture_toggle",
-      phase: "completed",
-      result: "failed",
-      reason: reasonToken("page_connection", "was_enabled", wasEnabled === true, "switch_reverted"),
-    });
-    // 同步回退到点击前的状态，并用权威状态校正一次（与 ButtonsPage 同源）。
-    rc003CaptureEnabled.value = wasEnabled === true;
-    void getRc003TaskStatus()
-      .then((status) => {
-        rc003CaptureEnabled.value = status.enabled;
-      })
-      .catch(() => {});
-  } finally {
-    rc003CaptureBusy.value = false;
-    syncCaptureSwitchDom();
-  }
-}
-
-function confirmCaptureDialog(): void {
-  showCaptureConfirm.value = false;
-  void applyCaptureToggle();
-}
-
-function closeCaptureDialog(): void {
-  showCaptureConfirm.value = false;
-  syncCaptureSwitchDom();
 }
 
 /**
@@ -1443,7 +1195,6 @@ onMounted(async () => {
   void refreshConnection();
   void initializeAudio();
   void initializeShortcutSettings();
-  void reconcileRc003Capture();
   void refreshVokieInstallation();
   void refreshTypelessInstallation();
   void getGainDb()
@@ -1457,9 +1208,6 @@ onMounted(async () => {
   pollTimer = setInterval(() => {
     void refreshConnection();
     void refreshAudio();
-    // 「全按键支持」实际生效状态随既有轮询刷新（内存读，开销可忽略）：
-    // 开关开着但没生效时要能在这里变成一句提示（2026-10-13）。
-    void reconcileRc003Capture();
   }, 1_000);
   const stopCaptureEdges = await subscribeShortcutCaptureEdges((edge) => {
     void acceptVoiceCaptureEdge(edge);
@@ -1907,45 +1655,9 @@ onUnmounted(() => {
                 {{ toolChordPill("doubao").label }}
               </span>
             </div>
-            <div class="switch-line">
-              <label
-                class="toggle-row"
-                for="capture-switch-doubao"
-                :title="captureUnsupported ? t(CAPTURE_UNSUPPORTED_TITLE) : undefined"
-              >
-                <span>{{ t("支持更多输入工具") }}</span>
-                <!-- 开关 + 状态提示合并成一个开关（2026-10-10 Andy 定稿，见
-                     docs/product-copy.md §4）：只有关闭 / 开启 / 正在操作三态，
-                     进行中=置灰 + 转圈且不配文字；只有失败才在下方显示一句原因。 -->
-                <span class="toggle-switch-slot">
-                  <span
-                    v-if="rc003CaptureEnabled === null"
-                    class="toggle-placeholder"
-                    aria-hidden="true"
-                  ></span>
-                  <input
-                    v-else
-                    id="capture-switch-doubao"
-                    ref="captureSwitchEl"
-                    type="checkbox"
-                    class="toggle-input capture-switch"
-                    :checked="rc003CaptureEnabled === true"
-                    :disabled="rc003CaptureBusy || captureUnsupported"
-                    @change="toggleRc003Capture"
-                  />
-                  <span
-                    v-if="captureSwitchState === 'busy'"
-                    class="toggle-spinner"
-                    aria-hidden="true"
-                  ></span>
-                </span>
-              </label>
-            </div>
-            <!-- 本机不可用（ARM64，issue #206）：先说清这台电脑用不了，再说别的。
-                 与按键页「全按键支持」同一句口径，只有名称随本页入口变化。 -->
-            <div v-if="captureUnsupported" class="info-callout warning callout-small">
-              {{ t(CAPTURE_UNSUPPORTED_NOTE) }}
-            </div>
+            <!-- 2026-12-05：豆包语音由安装包内置的设备级语音服务承载，不再需要
+                 「支持更多输入工具」/「全按键支持」开关；该开关只剩按键页入口
+                 （返回 / 音量± 等额外按键的捕获）。 -->
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
               {{ t("检测到 Vokie 正在运行：它和豆包用的是同一个快捷键（右 Alt），按住遥控器语音键可能唤起 Vokie。要用豆包，请先退出 Vokie。") }}
               <div class="button-row">
@@ -2042,12 +1754,6 @@ onUnmounted(() => {
                 {{ quitNotice }}
               </p>
             </div>
-            <p
-              v-if="captureFailure || captureRevokedNote || captureInactiveNote"
-              class="tiny capture-failure"
-            >
-              {{ captureFailure ?? captureRevokedNote ?? captureInactiveNote }}
-            </p>
           </div>
 
           <div v-else-if="voiceInputTool === 'wechat'" class="tool-panel">
@@ -2060,7 +1766,6 @@ onUnmounted(() => {
                 {{ toolChordPill("wechat").label }}
               </span>
             </div>
-            <p class="tiny muted">{{ t("微信输入法不需要“支持更多输入工具”开关。") }}</p>
           </div>
 
           <div v-else-if="voiceInputTool === 'vokie'" class="tool-panel">
@@ -2262,45 +1967,6 @@ onUnmounted(() => {
               </button>
               <button v-else class="chip" type="button" disabled>{{ t("自定义组合键（暂未开放）") }}</button>
             </div>
-            <div class="switch-line">
-              <label
-                class="toggle-row"
-                for="capture-switch-other"
-                :title="captureUnsupported ? t(CAPTURE_UNSUPPORTED_TITLE) : undefined"
-              >
-                <span>{{ t("支持更多输入工具") }}</span>
-                <span class="toggle-switch-slot">
-                  <span
-                    v-if="rc003CaptureEnabled === null"
-                    class="toggle-placeholder"
-                    aria-hidden="true"
-                  ></span>
-                  <input
-                    v-else
-                    id="capture-switch-other"
-                    ref="captureSwitchEl"
-                    type="checkbox"
-                    class="toggle-input capture-switch"
-                    :checked="rc003CaptureEnabled === true"
-                    :disabled="rc003CaptureBusy || captureUnsupported"
-                    @change="toggleRc003Capture"
-                  />
-                  <span
-                    v-if="captureSwitchState === 'busy'"
-                    class="toggle-spinner"
-                    aria-hidden="true"
-                  ></span>
-                </span>
-              </label>
-            </div>
-            <!-- 本机不可用（ARM64，issue #206）：说明句与豆包面板逐字一致。 -->
-            <p v-if="captureUnsupported" class="tiny muted">{{ t(CAPTURE_UNSUPPORTED_NOTE) }}</p>
-            <p
-              v-if="captureFailure || captureRevokedNote || captureInactiveNote"
-              class="tiny capture-failure"
-            >
-              {{ captureFailure ?? captureRevokedNote ?? captureInactiveNote }}
-            </p>
             <p v-if="capturingVoiceHotkey" class="capture-display voice-hotkey-capture">
               {{
                 voiceCaptureDisplay.length
@@ -2380,7 +2046,7 @@ onUnmounted(() => {
       <summary>{{ t("常见问题（点开查看）") }}</summary>
       <ul>
         <li>{{ t("为什么语音键要“替你按一个键”？遥控器语音键不是键盘按键，输入法只认键盘按键，所以应用替你按住它。") }}</li>
-        <li>{{ t("“支持更多输入工具”和“按键”页的“全按键支持”是同一个开关，两处随时同步；每次开启都会弹出一次系统授权。") }}</li>
+        <li>{{ t("“全按键支持”在“按键”页开启，用来使用返回 / 音量+ / 音量− 等额外按键；每次开启都会弹出一次系统授权。豆包语音不需要它。") }}</li>
         <li>{{ t("“替你按下的键”目前提供 左 Ctrl + 左 Win、右 Alt、左 Alt 和不按键四种；自由录入正在重做，暂未开放。") }}</li>
         <li>{{ t("微信输入法要求按住约半秒以上（需要联网），快速点按不出字是它自己的要求，不是故障。") }}</li>
         <li>{{ t("豆包要是当前输入法，否则按住遥控器语音键只会弹出 Windows 的 Alt 菜单（记事本里会出现“文件(F)、编辑(E)”这类字母）。应用会在你**按住语音键时**把输入法切到所选工具；刚切换过输入工具后的第一次按住如果没反应，松开再按一次即可（第一次那下用于切换输入法）。") }}</li>
@@ -2390,11 +2056,4 @@ onUnmounted(() => {
       </ul>
     </details>
   </section>
-  <!-- 授权确认弹窗：与 ButtonsPage 共用同一组件（同一设置项、同一授权流程）；
-       每次开启都先出现（toggleRc003Capture 决定，2026-10-03 起无授权判据）。 -->
-  <EnhancedCaptureConfirmDialog
-    v-if="showCaptureConfirm"
-    @confirm="confirmCaptureDialog"
-    @close="closeCaptureDialog"
-  />
 </template>

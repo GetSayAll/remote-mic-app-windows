@@ -2377,21 +2377,15 @@ const capabilityNote = computed<string | null>(() => {
   const button = editingTarget.value.button;
   // 2026-09-28 Andy 定稿：开启态按「三键 / 其他按键」分两句；关闭态三键
   // 一句话（与开关悬停提示同源），home/tv 与同键映射的关闭态说明保留原口径。
-  if (rc003CaptureEnabled.value === true) {
-    const isThreeKey =
-      button === "back" || button === "volume_up" || button === "volume_down";
-    return isThreeKey
-      ? t("全按键支持已启用，此按键的映射现在生效")
-      : t("全按键支持已启用，此按键的映射已优化");
+  // 2026-12-05：三键改由 ETW 捕获、安装即默认开启——说明固定为“默认可用”，
+  // 不再随「全按键支持」开关变化。
+  const isThreeKey =
+    button === "back" || button === "volume_up" || button === "volume_down";
+  if (isThreeKey) {
+    return t("返回 / 音量+ / 音量− 安装后默认可用，不需要开启全按键支持");
   }
-  if (button === "back" || button === "volume_up" || button === "volume_down") {
-    // 三键的映射路径对两个型号一致（下游同为映射引擎），界面不做型号区分：
-    // 文案只随开关状态走。RC001 的三键同样依赖增强捕获（2026-09-25 真机：
-    // 开=可映射、关=不映射），不再按"RC001 免助手"设计。
-    if (rc003CaptureEnabled.value === false) {
-      return triKeyCaptureHint.value;
-    }
-    return t("提示：正在确认按键状态…");
+  if (rc003CaptureEnabled.value === true) {
+    return t("全按键支持已启用，此按键的映射已优化");
   }
   const capability = shortcutCapability(button, "single", remoteModel.value);
   if (capability === "all") {
@@ -2421,8 +2415,8 @@ const captureSwitchTitle = computed(() =>
   captureUnsupported.value
     ? captureUnsupportedTitle.value
     : rc003CaptureEnabled.value === true
-      ? t("关闭后返回 / 音量+ / 音量−将不可映射")
-      : t("开启后支持使用返回 / 音量+ / 音量−，其他按键将同步优化"),
+      ? t("关闭后回到默认处理方式")
+      : t("遇到个别软件里按键不生效时，可以打开试试"),
 );
 
 let saveQueue: Promise<void> = Promise.resolve();
@@ -2985,12 +2979,11 @@ const captureRevokedNote = computed(() =>
  * 2026-10-07 增补：本机不可用（ARM64）时无条件置灰——开关这时也点不动，
  * 「开启后恢复正常」不成立（issue #206）。
  */
-function captureGated(button: RemoteButton): boolean {
-  const isThreeKey =
-    button === "back" || button === "volume_up" || button === "volume_down";
-  if (!isThreeKey) return false;
-  if (captureUnsupported.value) return true;
-  return rc003CaptureEnabled.value !== true;
+function captureGated(_button: RemoteButton): boolean {
+  // 2026-12-05：三键（返回 / 音量±）改由 ETW 捕获、安装即默认开启，不再
+  // 随「全按键支持」开关置灰；该开关只剩 Helper 报告层语义（普通按键增强）。
+  // 保留本函数作为动作守卫的统一入口（模板与 selectButton/openEditor 共用）。
+  return false;
 }
 
 // 开启成功但桥接段异步失败（助手起不来等）：开关已是开启态、不会再走
