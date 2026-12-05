@@ -2375,14 +2375,11 @@ const captureBridgeFailedText = computed(() =>
 const capabilityNote = computed<string | null>(() => {
   if (!editingTarget.value) return null;
   const button = editingTarget.value.button;
-  // 2026-09-28 Andy 定稿：开启态按「三键 / 其他按键」分两句。
-  // 2026-12-05：三键改由 ETW 捕获、安装即默认开启——说明固定为“默认可用”，
-  // 不再随「全按键支持」开关变化；其余按键的关闭态提示按 additive 口径
+  // 2026-12-05：三键由 ETW 捕获、安装即默认可用，按键页不再单独提示
+  //（用户决定删除固定说明）；其余按键的关闭态提示按 additive 口径
   //（原生效果与映射动作同时生效，同键映射合并单响应）。
-  const isThreeKey =
-    button === "back" || button === "volume_up" || button === "volume_down";
-  if (isThreeKey) {
-    return t("返回 / 音量+ / 音量− 安装后默认可用，不需要开启全按键支持");
+  if (button === "back" || button === "volume_up" || button === "volume_down") {
+    return null;
   }
   if (rc003CaptureEnabled.value === true) {
     return t("全按键支持已启用，此按键的映射已优化");

@@ -655,9 +655,8 @@ describe("Onboarding wizard shell", () => {
     expect(String(readyBlocked[0].detail)).toContain("p_r");
     expect(String(readyBlocked[0].detail)).toContain("raw_r");
     expect(wrapper.text()).toContain(
-      "连接已就绪。按一下遥控器上的除返回 / 音量+ / 音量−以外的键",
+      "连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。",
     );
-    expect(wrapper.text()).toContain("另外不要按语音键");
     expect(wrapper.find(".onboarding-block-hint--wrap").exists()).toBe(true);
 
     // 收到生产链路普通按键：门禁通过，恢复事件落日志。

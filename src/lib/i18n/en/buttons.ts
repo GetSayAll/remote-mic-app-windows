@@ -54,9 +54,6 @@ export default {
   "已关闭“按住时连续执行”": "Hold to Repeat is off",
   "已开启：长按后不松手会继续连续执行": "On: keep holding after the long press to repeat",
   "已开启：按住不放会连续执行": "On: holding the button repeats the action",
-  // 2026-12-05：三键默认可用；全按键支持只剩普通按键增强语义。
-  "返回 / 音量+ / 音量− 安装后默认可用，不需要开启全按键支持":
-    "Back, Volume+, and Volume− work by default after installation; Full-key support is not required",
   "关闭后回到默认处理方式": "Turn off to return to the default handling",
   "遇到个别软件里按键不生效时，可以打开试试":
     "Turn this on if a button does not work in some apps",

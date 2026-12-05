@@ -573,9 +573,6 @@ function captureRow(page: VueWrapper) {
     .filter((row) => row.text().includes("全按键支持"))[0];
 }
 
-/** 2026-12-05 定稿：三键安装后默认可用，说明不随「全按键支持」开关变化。 */
-const TRI_KEY_NOTE = "返回 / 音量+ / 音量− 安装后默认可用，不需要开启全按键支持";
-
 /** 2026-12-05：全按键支持只剩普通按键增强语义（三键默认开启）。 */
 const CAPTURE_SWITCH_OFF_TITLE = "遇到个别软件里按键不生效时，可以打开试试";
 const CAPTURE_SWITCH_ON_TITLE = "关闭后回到默认处理方式";
@@ -3004,8 +3001,9 @@ describe("buttons mapping page", () => {
     expect(wrapper.find(".mapping-editor").exists()).toBe(true);
   });
 
-  it("返回/音量±的说明固定为“默认可用”，不随全按键支持开关变化", async () => {
-    // 2026-12-05：三键由 ETW 捕获、安装即默认开启；开关只剩普通按键语义。
+  it("返回/音量±不再显示独立说明，开关变化不影响可用性", async () => {
+    // 2026-12-05：三键由 ETW 捕获、安装即默认开启；用户决定删除
+    //「安装后默认可用」这条固定说明（信息性提示不再显示）。
     vi.mocked(getRc003TaskStatus).mockResolvedValue({
       installed: true,
       authorizationRequired: false,
@@ -3019,24 +3017,15 @@ describe("buttons mapping page", () => {
       .find((c) => c.text().includes("返回"))!;
     await backCard.findAll(".mapping-cell")[0]!.trigger("click");
     await showAllActions(page);
-    await vi.waitFor(
-      () => {
-        expect(page.find(".capability-note").text()).toBe(TRI_KEY_NOTE);
-      },
-      { timeout: 4000 },
-    );
+    await flushPromises();
+    expect(page.find(".capability-note").exists()).toBe(false);
 
-    // 现场关掉开关：说明与可用性都不变（三键不再依赖它）。
+    // 现场关掉开关：可用性不变（三键不再依赖它），也不出现说明。
     const switchRow = captureRow(page)!.find('input[type="checkbox"]');
     (switchRow.element as HTMLInputElement).checked = false;
     await switchRow.trigger("change");
     await flushPromises();
-    await vi.waitFor(
-      () => {
-        expect(page.find(".capability-note").text()).toBe(TRI_KEY_NOTE);
-      },
-      { timeout: 4000 },
-    );
+    expect(page.find(".capability-note").exists()).toBe(false);
     expect(
       page
         .findAll(".mapping-card")
@@ -3085,7 +3074,9 @@ describe("buttons mapping page", () => {
       .find((c) => c.text().includes("音量"))!
       .findAll(".mapping-cell")[0]!;
     await rc001Volume.trigger("click");
-    expect(rc001.find(".capability-note").text()).not.toContain("VK 0xFF");
+    await flushPromises();
+    // 三键不再显示任何编辑器说明（2026-12-05 用户定稿），更不会出现型号专属文案。
+    expect(rc001.find(".capability-note").exists()).toBe(false);
   });
 
   it("全按键支持开关常驻页面头部，不依赖编辑面板（2026-09-27 挪至标题行）", async () => {
