@@ -2811,7 +2811,7 @@ export function shortcutCapability(
   if (button === "back" || button === "volume_up" || button === "volume_down") {
     return "all";
   }
-  // 武装族（确定/方向）：单击可配同键映射（对冲单响应）。
+  // 确定/方向/Home：单击可配同键映射（对冲单响应）。
   return trigger === "single" ? "identity" : "none";
 }
 

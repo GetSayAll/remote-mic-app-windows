@@ -2375,10 +2375,10 @@ const captureBridgeFailedText = computed(() =>
 const capabilityNote = computed<string | null>(() => {
   if (!editingTarget.value) return null;
   const button = editingTarget.value.button;
-  // 2026-09-28 Andy 定稿：开启态按「三键 / 其他按键」分两句；关闭态三键
-  // 一句话（与开关悬停提示同源），home/tv 与同键映射的关闭态说明保留原口径。
+  // 2026-09-28 Andy 定稿：开启态按「三键 / 其他按键」分两句。
   // 2026-12-05：三键改由 ETW 捕获、安装即默认开启——说明固定为“默认可用”，
-  // 不再随「全按键支持」开关变化。
+  // 不再随「全按键支持」开关变化；其余按键的关闭态提示按 additive 口径
+  //（原生效果与映射动作同时生效，同键映射合并单响应）。
   const isThreeKey =
     button === "back" || button === "volume_up" || button === "volume_down";
   if (isThreeKey) {
