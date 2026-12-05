@@ -59,7 +59,6 @@ export type OnboardingBlockCode =
   | "tool.not_selected"
   | "tool.conflict.vokie_running"
   | "tool.conflict.typeless_running"
-  | "tool.doubao.authorization_required"
   | "tool.vokie.not_installed"
   | "tool.vokie.not_running"
   | "tool.typeless.not_installed"
@@ -134,8 +133,6 @@ export interface OnboardingContext {
   };
   voiceTool: {
     tool: VoiceInputTool | null;
-    /** 豆包路径必需：「支持更多输入工具」（全按键支持）已开启且授权完成。 */
-    doubaoCaptureEnabled: boolean;
     vokieInstalled: boolean;
     vokieRunning: boolean;
     /** Typeless 已安装（未安装时给官网入口）。 */
@@ -238,15 +235,14 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
   }
   if (tool === "doubao") {
     // 同键冲突优先阻断：Typeless / Vokie 都会先响应 Right Alt，豆包收不到
-    // 语音键；再检查授权状态。
+    // 语音键。豆包语音由安装包内置的设备级语音服务承载，不再要求用户开启
+    // 「支持更多输入工具」/「全按键支持」（2026-12-05 语义修正：该开关只
+    // 控制返回 / 音量± 等额外按键的捕获）。
     if (voiceTool.typelessRunning) {
       return block("tool.conflict.typeless_running");
     }
     if (voiceTool.vokieRunning) {
       return block("tool.conflict.vokie_running");
-    }
-    if (!voiceTool.doubaoCaptureEnabled) {
-      return block("tool.doubao.authorization_required");
     }
     return pass();
   }

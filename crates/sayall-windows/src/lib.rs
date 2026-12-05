@@ -675,6 +675,9 @@ pub struct WindowsPlatform {
     rc003_bridge: Arc<rc003_bridge::Rc003Bridge>,
     #[cfg(windows)]
     enhanced_capture_enabled: Arc<AtomicBool>,
+    /// 「三键默认开启」（2026-12-05）：ETW 三键的意图，与「全按键支持」开关解耦。
+    #[cfg(windows)]
+    three_key_capture_enabled: Arc<AtomicBool>,
     /// Phase 3：ETW 管线依赖（环境门禁启动一次；生产门控经
     /// [`Self::start_rc003_etw_production`] 延迟启动一次）。
     #[cfg(windows)]
@@ -807,6 +810,9 @@ impl Default for WindowsPlatform {
             // 零事件），边沿永远送不进映射引擎 —— 表现为"能配置但按下去没反应"。
             let rc003_bridge = rc003_bridge::Rc003Bridge::start(button_mapping.sender());
             let enhanced_capture_enabled = Arc::new(AtomicBool::new(false));
+            // 「三键默认开启」（2026-12-05）：ETW 三键的意图与「全按键支持」开关
+            // 解耦——安装授权即开启（默认 true）；开关只管 Helper 报告层。
+            let three_key_capture_enabled = Arc::new(AtomicBool::new(true));
             // 语音来源交接协调（§5.11）：broker 就绪/失效时在会话边界切换
             // 报告层合成目标，绝不在按住会话中切走。
             spawn_voice_broker_handoff(
@@ -845,7 +851,8 @@ impl Default for WindowsPlatform {
                     });
             });
             let etw_pipeline = Arc::new(rc003_etw_pipeline::PipelineDeps {
-                intent: Arc::clone(&enhanced_capture_enabled),
+                // 2026-12-05：三键意图独立于「全按键支持」开关（默认开启）。
+                intent: Arc::clone(&three_key_capture_enabled),
                 bridge: Arc::clone(&rc003_bridge),
                 engine: button_mapping.sender(),
                 ble_state: runtime.state_handle(),
@@ -883,6 +890,7 @@ impl Default for WindowsPlatform {
                 raw_input,
                 rc003_bridge,
                 enhanced_capture_enabled,
+                three_key_capture_enabled,
                 etw_pipeline,
                 etw_production_started: Arc::new(AtomicBool::new(false)),
                 send_input,

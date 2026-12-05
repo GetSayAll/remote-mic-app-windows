@@ -54,6 +54,12 @@ export default {
   "已关闭“按住时连续执行”": "Hold to Repeat is off",
   "已开启：长按后不松手会继续连续执行": "On: keep holding after the long press to repeat",
   "已开启：按住不放会连续执行": "On: holding the button repeats the action",
+  // 2026-12-05：三键默认可用；全按键支持只剩普通按键增强语义。
+  "返回 / 音量+ / 音量− 安装后默认可用，不需要开启全按键支持":
+    "Back, Volume+, and Volume− work by default after installation; Full-key support is not required",
+  "关闭后回到默认处理方式": "Turn off to return to the default handling",
+  "遇到个别软件里按键不生效时，可以打开试试":
+    "Turn this on if a button does not work in some apps",
   "返回 / 音量+ / 音量−需要开启全按键支持才能使用": "Back / Volume+ / Volume− require Full-key support",
   "返回 / 音量+ / 音量−需要全按键支持；这台电脑暂不支持全按键支持，新版本支持后可配置。": "Back / Volume+ / Volume− require Full-key support. This PC does not support Full-key support yet; you can configure them after a future version adds support.",
   "{hint}，开启后恢复正常": "{hint}. Turn it on to restore normal behavior.",

@@ -3855,7 +3855,7 @@ fn handle_control(
                     held_virtual_hid,
                     active_voice_samples,
                     Some(session_id),
-                    "豆包会丢弃模拟按键，而当前既没有可用的语音兼容组件，也没有已生效的增强捕获。请重新运行无线麦 SayAll 安装包修复语音组件后再试。"
+                    "豆包会丢弃模拟按键；当前语音支持未就绪。请重新运行无线麦 SayAll 安装包修复后再试。"
                         .to_owned(),
                     usage,
                     true,
@@ -3901,7 +3901,7 @@ fn handle_control(
                             held_virtual_hid,
                             active_voice_samples,
                             Some(session_id),
-                            "语音兼容组件未能按下语音键。请重新运行无线麦 SayAll 安装包修复后再试。"
+                            "语音支持未能按下语音键。请重新运行无线麦 SayAll 安装包修复后再试。"
                                 .to_owned(),
                             usage,
                             true,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed } from "vue";
 import type {
   KeyCode,
   TypelessInstallation,
@@ -8,18 +8,12 @@ import type {
 } from "../../lib/bridge";
 import OptionCard from "../../components/onboarding/OptionCard.vue";
 import VoiceToolQuitControls from "../../components/onboarding/VoiceToolQuitControls.vue";
-import { captureFailureText } from "../../lib/capture-switch";
 import { t } from "../../lib/i18n";
 import type { VoiceToolQuitTarget } from "../../onboarding/voice-tool-quit";
 
 const props = defineProps<{
   tool: VoiceInputTool | null;
   hotkeyLabel: string;
-  captureEnabled: boolean;
-  captureBusy: boolean;
-  captureHint: string;
-  /** 「开着但还没生效」的提示（2026-11-25）：开关失败文字优先，其次这一句。 */
-  captureHealthHint: string;
   conflict: boolean;
   /** 仅当选择豆包且 Typeless 正在运行时为 true（Vokie 不受 Typeless 影响）。 */
   typelessRunning: boolean;
@@ -38,7 +32,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   selectTool: [tool: VoiceInputTool];
-  toggleCapture: [];
   openVokieSite: [];
   launchVokie: [];
   refreshVokie: [];
@@ -77,39 +70,6 @@ const OTHER_OPTIONS = computed<Array<{ label: string; keys: KeyCode[] }>>(() => 
   { label: t("左 Alt"), keys: ["left_alt"] },
   { label: t("不按键"), keys: [] },
 ]);
-
-/**
- * 「支持更多输入工具」开关的原生复选框：被点击的瞬间浏览器先翻 checked，
- * 而"每次开启都要先确认授权"期间状态未变，Vue 不会生成 DOM 补丁——会出现
- * 「状态是关、界面是开」。这里在 change 里先写回 props 的真值，等父组件完成
- * 后由 watch 同步（与连接页/按键页同款防御）。
- */
-const captureSwitchEl = ref<HTMLInputElement | null>(null);
-
-/**
- * 开关三态与失败文案（2026-10-10 Andy 定稿，与连接页/按键页同一条规范）：
- * 开关与状态提示合并成一个开关——只有关闭 / 开启 / 正在操作三态，进行中不配文字；
- * 只有失败才显示一句普通用户能读懂的原因（原文只进诊断日志）。
- * 名称按本页写法加引号（见 docs/product-copy.md §4）。
- */
-const captureFailureName = computed(() => t("“支持更多输入工具”"));
-const captureFailure = computed(() =>
-  captureFailureText(props.captureHint, captureFailureName.value),
-);
-
-function onCaptureChange(): void {
-  if (captureSwitchEl.value) {
-    captureSwitchEl.value.checked = props.captureEnabled;
-  }
-  emit("toggleCapture");
-}
-
-watch(
-  () => props.captureEnabled,
-  (value) => {
-    if (captureSwitchEl.value) captureSwitchEl.value.checked = value;
-  },
-);
 
 function isOtherKeySelected(keys: KeyCode[]): boolean {
   return JSON.stringify(props.otherKeys ?? null) === JSON.stringify(keys);
@@ -179,28 +139,6 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
       <h4>{{ t("按住遥控器语音键 = {hotkey}", { hotkey: hotkeyLabel }) }}<span class="onboarding-tag">{{ t("本次设置") }}</span></h4>
       <p>{{ t("在豆包里把麦克风选为 CABLE Output；长按语音键保持右 Alt（出厂默认就是它）。") }}</p>
       <p>{{ t("第一次用豆包语音时，如果出现安装提示，请按提示完成，之后就能正常使用。") }}</p>
-      <div class="onboarding-switch-row">
-        <label class="onboarding-switch">
-          <span>{{ t("支持更多输入工具") }}</span>
-          <span class="toggle-switch-slot">
-            <input
-              ref="captureSwitchEl"
-              type="checkbox"
-              class="toggle-input"
-              :checked="captureEnabled"
-              :disabled="captureBusy"
-              @change="onCaptureChange"
-            />
-            <span v-if="captureBusy" class="toggle-spinner" aria-hidden="true"></span>
-          </span>
-        </label>
-      </div>
-      <!-- 失败文案是开关旁唯一的文字（2026-10-10）：普通用户语言，其余情况不显示。 -->
-      <p v-if="captureFailure" class="onboarding-error">{{ captureFailure }}</p>
-      <p v-else-if="captureHealthHint" class="onboarding-capture-failure">
-        {{ captureHealthHint }}
-      </p>
-      <p class="onboarding-muted">{{ t("每次开启都会弹出 Windows 授权窗口，请选择“是”。") }}</p>
     </div>
 
     <div v-else-if="tool === 'wechat'" class="onboarding-card">
