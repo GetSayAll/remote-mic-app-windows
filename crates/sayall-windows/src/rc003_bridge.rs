@@ -1634,6 +1634,10 @@ fn handle_connection(
     // 上万行，把真正有用的行淹没。保留首条 + 每分钟一条（120 条 HB）的节奏，
     // 并在恢复时归零。
     let mut ownership_rejected_total = 0u64;
+    // 上一次被拒的 (generation, reported, expected)。降噪不能吞掉"拒绝原因变了"：
+    // 例如从空集换成另一个 usage 集合时，必须立刻留一条，否则现场只能看到
+    // 一分钟前的原因。
+    let mut last_ownership_rejection: Option<(u64, BTreeSet<u16>, BTreeSet<u16>)> = None;
     // 不用初值：所有出口都在 break 前赋值，给它一个"默认值"只会掩盖漏赋值的分支。
     let drop_reason: &str;
 
@@ -1864,6 +1868,7 @@ fn handle_connection(
                     let target = lock(targets).clone();
                     if generation == target.generation && reported == target.usages {
                         ownership_rejected_total = 0;
+                        last_ownership_rejection = None;
                         let new_mask = usage_mask(&reported);
                         let resumed = crate::key_gate::enhanced_owned_mask() == 0 && new_mask != 0;
                         {
@@ -1901,7 +1906,13 @@ fn handle_connection(
                         }
                     } else {
                         ownership_rejected_total += 1;
-                        if ownership_rejected_total == 1 || ownership_rejected_total % 120 == 0 {
+                        let rejection = (generation, reported.clone(), target.usages.clone());
+                        let changed = last_ownership_rejection.as_ref() != Some(&rejection);
+                        last_ownership_rejection = Some(rejection);
+                        if ownership_rejected_total == 1
+                            || changed
+                            || ownership_rejected_total % 120 == 0
+                        {
                             note(format!(
                                 "enhanced_capture event=ownership_rejected reported_generation={generation} expected_generation={} reported={} expected={} total={ownership_rejected_total}",
                                 target.generation,

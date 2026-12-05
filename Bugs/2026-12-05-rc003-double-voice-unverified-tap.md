@@ -54,8 +54,9 @@
      应用侧此时已撤销所有权、会走 SendInput，绝不允许两条路径同时改写语音键。
 4. **单实例升级为 `Global\` + 残留助手回收**：
    - 互斥体名改 `Global\SayAll.RC003Helper.SingleInstance`（创建不了全局对象时回退
-     会话级旧名）；启动时与每 15 s 按映像名回收其它 `sayall-helper*.exe`（只记 pid/映像名/
-     会话号，不碰其它进程）；旧助手的 agent 在租约（2 s）到期后自行停止清键/合成；
+     会话级旧名）；启动时 + **独立看守线程每 15 s**（agent 连接存活期间也生效）按映像名
+     回收其它 `sayall-helper*.exe`（只记 pid/映像名/会话号，不碰其它进程）；旧助手的
+     agent 在租约（2 s）到期后自行停止清键/合成；
    - 管理命令（`--install-task` / `--remove-task` / `--task-status` / `--uninstall-cleanup` /
      `--dry-run` / `--selftest`）在运行期持有 `SayAll.RC003Helper.Management` 标记；
      回收逻辑看到它即跳过，避免把正在注册计划任务或卸载清理的提权进程误杀
@@ -68,7 +69,7 @@
 
 ## 验证
 
-- 助手：`cargo test --manifest-path hardware/RC003/helper/Cargo.toml` **109 passed / 0 failed**
+- 助手：`cargo test --manifest-path hardware/RC003/helper/Cargo.toml` **110 passed / 0 failed**
   （新增 `helper_reclaim_tests`：映像名回收判定、`synth_send_allowed`、接管核验必须
   有 applied 证据）；`--selftest` **全部通过**（含更新后的接管核验真值表）。
 - 主仓：`cargo fmt --all -- --check`、`cargo test --workspace`（sayall-windows 771 passed /

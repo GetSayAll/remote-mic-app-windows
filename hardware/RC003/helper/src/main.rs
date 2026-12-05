@@ -6822,6 +6822,12 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         sent_payload: Option<BridgeCaptureTargets>,
         /// 本连接内 agent 已确认应用了最近一次下发的 effective 目标集。
         targets_applied: bool,
+        /// 本连接内**曾经**应用过我们的目标集（不随后续换目标集的重置而清零）。
+        ///
+        /// 接管核验与主循环的升级判定用这个：已验证过的连接若恰好在换目标集时断开，
+        /// 不能因为最后一刻 `targets_applied=false` 就把整轮接管判成失败——
+        /// 那会在健康连接断开后误触发"结束宿主"这类破坏性自愈。
+        targets_applied_ever: bool,
         /// 接管核验窗口到期仍未被 agent 应用；`serve_connection` 置位并收尾，
         /// 由主循环按既有自愈路径升级（旧世代 agent 鉴权成功 ≠ 能接管）。
         attach_verify_failed: bool,
@@ -7153,6 +7159,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                     .map(|payload| payload.generation)
                     .unwrap_or(0);
                 session.targets_applied = applied;
+                if applied {
+                    session.targets_applied_ever = true;
+                }
                 session.target_ack = Some(ack);
                 // 此前 ack 到达完全无日志，2026-09-28 排查"启动静默"时只能靠
                 // [AGENT] applied 计数间接推断；与 [TARGETS-RESEND] 成对出现，
@@ -8530,6 +8539,24 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         });
         let _ = retarget_handle;
 
+        // 残留助手看守线程（2026-12-05）：主循环在一次 agent 会话期间会被
+        // `serve_connection` 占住，**连接存活时轮不到**循环顶部的回收检查；
+        // 旧版本/另一个会话的应用可能在本次启动之后又拉起一支助手。独立线程每
+        // 15 s 扫一次，才与文档里的"每 15 s"一致。`--port` 探针模式不参与。
+        if !args.port_explicit {
+            let reclaim_stop = Arc::clone(&stop);
+            let reclaim_logger = Logger::with_shared(args.log.clone(), shared_log.clone());
+            std::thread::spawn(move || {
+                while !reclaim_stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_secs(15));
+                    if reclaim_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    reclaim_other_helpers(&reclaim_logger);
+                }
+            });
+        }
+
         logger.line("");
         logger.line(
             "已武装。主程序会动态下发已配置按键；[CONFIG] / [HB] 的 report_usages 是当前实际目标。",
@@ -8570,6 +8597,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             target_ack: None,
             sent_payload: None,
             targets_applied: false,
+            targets_applied_ever: false,
             attach_verify_failed: false,
             last_hb_log: None,
             stale_agent_build: None,
@@ -8610,19 +8638,10 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         // 设备节点恢复是否已经产生新宿主：产生之后旧 `target_pid` 不再是承载
         // RC003 的宿主，绝不能再对它走"同宿主再注一代"。
         let mut shared_device_recovery_produced_host = false;
-        // 周期性回收其它捕获助手：旧版本 / 另一个会话的应用可能在本次启动之后
-        // 又拉起一支（它不认全局互斥体）。15 s 一次的枚举成本可忽略，日志只在
-        // 真的找到/结束时写。
-        const HELPER_RECLAIM_INTERVAL: Duration = Duration::from_secs(15);
-        let mut last_helper_reclaim = Instant::now();
 
         loop {
             if stop_requested(&stop) {
                 break;
-            }
-            if !args.port_explicit && last_helper_reclaim.elapsed() >= HELPER_RECLAIM_INTERVAL {
-                last_helper_reclaim = Instant::now();
-                reclaim_other_helpers(&logger);
             }
             // 跟随主程序：桥接断连超过宽限期 ⇒ 主程序已经关了（或开关被关掉）
             // ⇒ 助手自行退出，不在系统里留下一个提权进程。
@@ -8698,7 +8717,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             }
             if attach_verification_expired(
                 attach_plan,
-                saw_targets_applied || session.targets_applied,
+                saw_targets_applied,
                 escalated_attach,
                 (Instant::now() - started).as_millis() as u64,
                 ATTACH_VERIFY_MS,
@@ -9041,6 +9060,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         target_ack: None,
                         sent_payload: None,
                         targets_applied: false,
+                        targets_applied_ever: false,
                         attach_verify_failed: false,
                         last_hb_log: None,
                         stale_agent_build: None,
@@ -9080,7 +9100,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                     if session.authenticated {
                         saw_authenticated = true;
                     }
-                    if session.targets_applied {
+                    if session.targets_applied_ever {
                         saw_targets_applied = true;
                     }
                     if let Ok(mut guard) = shared.lock() {
@@ -9577,9 +9597,10 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let mut sent_legacy_whitelist_learned =
             LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
         let mut last_source_probe = Instant::now();
-        // 接管核验的“已拿到接管证据”锁存：一旦本连接确认应用过我们的 effective
-        // 目标集，就不再因为后续目标变更（targets_applied 被重置）误判超时。
-        let mut attach_verified = session.targets_applied;
+        // 接管核验的“已拿到接管证据”锁存由 `session.targets_applied_ever` 承担：
+        // 一旦本连接确认应用过我们的 effective 目标集，就不再因为后续目标变更
+        // （targets_applied 被重置）误判超时——即使连接恰好在换目标集时断开，
+        // 主循环也不应把整轮接管判成失败。
         loop {
             if stop_requested(stop) {
                 return;
@@ -9598,16 +9619,13 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                     return; // 主循环会打 [TIMEUP] 并收尾
                 }
             }
-            if !attach_verified && session.targets_applied {
-                attach_verified = true;
-            }
             // 接管核验**必须在连接存活期间也生效**：旧世代 agent 可以一直保持
             // socket + HB（因此主循环永远走不到连接间的超时检查），却从不应用
             // 我们的目标集——现场就是“助手以为在接管、应用一直 ownership_rejected”。
             // 到点主动收尾，把控制权交回主循环去走既有自愈（结束宿主/设备节点恢复/
             // 新代注入）。
             if let Some(verify_deadline) = attach_verify_deadline {
-                if !attach_verified && Instant::now() >= verify_deadline {
+                if !session.targets_applied_ever && Instant::now() >= verify_deadline {
                     let ack_gen = session.target_ack.as_ref().map(|ack| ack.generation);
                     let ack_usages = session
                         .target_ack
@@ -9624,7 +9642,15 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         "[ATTACH]",
                         &[
                             ("verify", "failed".into()),
-                            ("reason", "targets_not_applied".into()),
+                            (
+                                "reason",
+                                if session.authenticated {
+                                    "targets_not_applied"
+                                } else {
+                                    "no_authenticated_agent"
+                                }
+                                .into(),
+                            ),
                             ("action", "escalate_after_verify".into()),
                             ("authenticated", session.authenticated.to_string()),
                             (
@@ -10856,6 +10882,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         target_ack: None,
                         sent_payload: None,
                         targets_applied: false,
+                        targets_applied_ever: false,
                         attach_verify_failed: false,
                         last_hb_log: None,
                         stale_agent_build: None,
@@ -11793,6 +11820,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                                 target_ack: None,
                                 sent_payload: None,
                                 targets_applied: false,
+                                targets_applied_ever: false,
                                 attach_verify_failed: false,
                                 last_hb_log: None,
                                 stale_agent_build: None,
@@ -13697,6 +13725,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 target_ack: None,
                 sent_payload: None,
                 targets_applied: false,
+                targets_applied_ever: false,
                 attach_verify_failed: false,
                 last_hb_log: None,
                 stale_agent_build: None,
