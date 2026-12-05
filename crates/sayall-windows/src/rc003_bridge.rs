@@ -1629,6 +1629,11 @@ fn handle_connection(
     let mut last_rx = Instant::now();
     // 本轮连接内实际投递给映射引擎的边沿数（用于"边沿到底有没有到"这个问题）。
     let mut session_edges = 0u64;
+    // 所有权被拒的日志降噪（2026-12-05）：共享宿主来源未就绪时助手按设计只下发
+    // 空目标集，应用侧每收到一条 HB（约 2 条/秒）就会拒一次——现场一天能刷出
+    // 上万行，把真正有用的行淹没。保留首条 + 每分钟一条（120 条 HB）的节奏，
+    // 并在恢复时归零。
+    let mut ownership_rejected_total = 0u64;
     // 不用初值：所有出口都在 break 前赋值，给它一个"默认值"只会掩盖漏赋值的分支。
     let drop_reason: &str;
 
@@ -1858,6 +1863,7 @@ fn handle_connection(
                     let reported: BTreeSet<u16> = usages.into_iter().collect();
                     let target = lock(targets).clone();
                     if generation == target.generation && reported == target.usages {
+                        ownership_rejected_total = 0;
                         let new_mask = usage_mask(&reported);
                         let resumed = crate::key_gate::enhanced_owned_mask() == 0 && new_mask != 0;
                         {
@@ -1894,12 +1900,15 @@ fn handle_connection(
                             ));
                         }
                     } else {
-                        note(format!(
-                            "enhanced_capture event=ownership_rejected reported_generation={generation} expected_generation={} reported={} expected={}",
-                            target.generation,
-                            format_usage_payload(&reported),
-                            format_usage_payload(&target.usages)
-                        ));
+                        ownership_rejected_total += 1;
+                        if ownership_rejected_total == 1 || ownership_rejected_total % 120 == 0 {
+                            note(format!(
+                                "enhanced_capture event=ownership_rejected reported_generation={generation} expected_generation={} reported={} expected={} total={ownership_rejected_total}",
+                                target.generation,
+                                format_usage_payload(&reported),
+                                format_usage_payload(&target.usages)
+                            ));
+                        }
                     }
                 }
                 BridgeLine::SynthAck { to } => {

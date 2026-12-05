@@ -331,6 +331,8 @@ mod imp {
         /// 单实例锁：创建具名互斥体。存在的**对象**即"已有实例在跑"，
         /// 不需要 WaitForSingleObject 抢所有权（进程退出时最后一个句柄关闭，对象自动销毁）。
         fn CreateMutexW(attr: *mut c_void, initial_owner: i32, name: *const u16) -> Handle;
+        /// 只打开已存在的具名互斥体（管理命令存活标记用；不存在返回 NULL）。
+        fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> Handle;
         /// 注册控制台事件处理器。第二参数非零 = 追加到链尾。
         /// 返回非零表示注册成功。
         fn SetConsoleCtrlHandler(handler: Option<extern "system" fn(u32) -> i32>, add: i32) -> i32;
@@ -473,9 +475,24 @@ mod imp {
     /// 为什么不能继续拿端口当锁：固定端口可能被**系统级保留**（WSL2 mirrored 把
     /// Linux 临时端口区间镜像成宿主内核保留区，见 #296），那种机器上永远绑不上，
     /// 锁也就永远"已被占用"——把可用性问题和互斥问题绑在一个判据上，两边都会失效。
-    /// 名字不加 `Global\` 前缀 = **会话内**命名空间：每个登录会话各允许一支助手，
-    /// 与 WUDFHost 的会话维度一致；跨会话互斥会误挡另一个用户的桌面。
-    const SINGLE_INSTANCE_MUTEX: &str = "SayAll.RC003Helper.SingleInstance";
+    /// 机器级单实例名（`Global\` 命名空间）。
+    ///
+    /// 互斥体默认落在**会话命名空间**：同一用户双会话（控制台 + RDP）、或不同用户
+    /// 各自登录时，两支助手都能拿到"自己的"锁，于是同时注入同一个 `WUDFHost`
+    /// （2026-12-05 语音重复上屏现场：两个助手都在续约各自的 tap）。RC003 的 HID
+    /// 宿主是全机器唯一的，产品语义只能是**全机器一支助手**。令牌不足时回退到
+    /// 旧的会话级名字（见 `acquire_single_instance`）。
+    const SINGLE_INSTANCE_MUTEX: &str = "Global\\SayAll.RC003Helper.SingleInstance";
+    /// 兼容回退名：旧版本 / 无法创建全局对象时的会话级互斥体。
+    const SINGLE_INSTANCE_MUTEX_LOCAL: &str = "SayAll.RC003Helper.SingleInstance";
+    /// 管理命令存活标记。
+    ///
+    /// 安装/移除计划任务、卸载清理、自检、dry-run 都会以 `sayall-helper.exe` 的身份短暂
+    /// 运行；捕获助手的 `reclaim_other_helpers` 若正好在那一刻扫到它，会把正在注册任务
+    /// 的提权进程杀掉（用户侧表现：开开关失败/偶发）。管理进程启动时持有这个互斥体，
+    /// 回收逻辑看到它就跳过本轮。`Global\` 优先、失败回退会话级（与单实例锁同哲学）。
+    const MANAGEMENT_MARKER_MUTEX: &str = "Global\\SayAll.RC003Helper.Management";
+    const MANAGEMENT_MARKER_MUTEX_LOCAL: &str = "SayAll.RC003Helper.Management";
     /// `CreateMutexW` 的返回值非空且 last error 为它 ⇒ 同名对象已存在（已有实例在跑）。
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const MAX_PATH_W: usize = 260;
@@ -2020,6 +2037,117 @@ mod imp {
         }
     }
 
+    /// 映像名是否是本产品的增强捕获助手（x64 / arm64 两种载荷名）。
+    fn is_helper_image_name(image_name: &str) -> bool {
+        let name = image_name.rsplit(['\\', '/']).next().unwrap_or(image_name);
+        name.eq_ignore_ascii_case("sayall-helper.exe")
+            || name.eq_ignore_ascii_case("sayall-helper-arm64.exe")
+    }
+
+    /// 纯判定：某个同名进程是否该被本实例回收（单测覆盖）。
+    ///
+    /// 不再限制"同一会话"：互斥体已升级为 `Global\`，但旧版本助手只认会话级名字，
+    /// 跨会话（控制台 + RDP / 不同登录用户）仍然能启动并续约自己的 tap。RC003 的
+    /// HID 宿主是全机器唯一的，第二支捕获助手必须让位，否则两条 tap 会同时改写
+    /// 语音键（2026-12-05：同一句话被写进输入框两次）。
+    fn should_reclaim_other_helper(image_name: &str, pid: u32, self_pid: u32) -> bool {
+        pid != 0 && pid != self_pid && is_helper_image_name(image_name)
+    }
+
+    /// 枚举本机所有名为 `sayall-helper*.exe` 的进程（pid, 映像名）。
+    fn enumerate_helper_processes() -> Vec<(u32, String)> {
+        let mut out = Vec::new();
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+                return out;
+            }
+            let mut entry: ProcessEntry32W = std::mem::zeroed();
+            entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+            let mut ok = Process32FirstW(snap, &mut entry);
+            while ok != 0 {
+                let name = from_wide(&entry.sz_exe_file);
+                if is_helper_image_name(&name) {
+                    out.push((entry.th32_process_id, name));
+                }
+                ok = Process32NextW(snap, &mut entry);
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
+
+    /// 回收其它捕获助手进程（本实例已持有单实例互斥体；调用方保证不是 `--port`
+    /// 并行探针模式）。旧版本助手不认新的全局互斥体，只能按进程名清掉；它的
+    /// agent 会在租约（2 s）到期后自行停止清键/合成，不会再成为第二个改写来源。
+    ///
+    /// 只按**映像名**匹配，不碰其它进程；日志只记 pid / 映像名 / 会话号。
+    fn reclaim_other_helpers(logger: &Logger) {
+        if management_instance_running() {
+            logger.kv(
+                "[RECLAIM]",
+                &[
+                    ("event", "skipped".into()),
+                    ("reason", "management_command_active".into()),
+                ],
+            );
+            return;
+        }
+        let self_pid = std::process::id();
+        let mut found = 0u32;
+        let mut terminated = 0u32;
+        let mut failed = 0u32;
+        for (pid, image) in enumerate_helper_processes() {
+            if !should_reclaim_other_helper(&image, pid, self_pid) {
+                continue;
+            }
+            found += 1;
+            logger.kv(
+                "[RECLAIM]",
+                &[
+                    ("event", "other_helper_found".into()),
+                    ("pid", pid.to_string()),
+                    ("image", image),
+                    (
+                        "session",
+                        process_session_id(pid)
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "-".into()),
+                    ),
+                ],
+            );
+            match terminate_process(pid) {
+                Ok(()) => terminated += 1,
+                Err(error) => {
+                    failed += 1;
+                    logger.kv(
+                        "[RECLAIM]",
+                        &[
+                            ("event", "other_helper_terminate_failed".into()),
+                            ("pid", pid.to_string()),
+                            ("detail", error),
+                        ],
+                    );
+                }
+            }
+        }
+        if found > 0 {
+            logger.kv(
+                "[RECLAIM]",
+                &[
+                    ("event", "other_helpers_reclaimed".into()),
+                    ("found", found.to_string()),
+                    ("terminated", terminated.to_string()),
+                    ("failed", failed.to_string()),
+                    (
+                        "note",
+                        "RC003 宿主全机器唯一：只允许一支捕获助手续约 tap".into(),
+                    ),
+                ],
+            );
+        }
+    }
+
     /// 结束占着固定端口的遗留助手，成功返回 true。
     ///
     /// 安全前提（调用方保证）：① 已持有单实例互斥体——同会话没有第二支**新版**助手，
@@ -3203,16 +3331,22 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         Ok(DllPlan::Canonical)
     }
 
-    /// 接管核验判据（纯函数，自检覆盖）：选了「接管常驻 tap」、窗口内**没有**拿到
-    /// 已鉴权的 agent 握手、且还没升级过 ⇒ 那份 tap 是旧世代，应当另起一代注入。
+    /// 接管核验（纯判定，单测覆盖）：Attach 只说明"宿主里有一份我们的 Gadget"，
+    /// 不说明"它握的令牌/目标集能对上"。
+    ///
+    /// 2026-12-05 现场修正：旧判据是「窗口内有没有**已鉴权**握手」。旧世代 agent
+    /// 可以用可复用令牌完成鉴权，却始终不 ACK 新目标集（targets 被拒 / 读循环卡住），
+    /// 应用侧于是永久 `ownership_rejected`，而助手以为接管成功、不再升级——两条
+    /// 日志线互相矛盾地同时存在。现在改为「窗口内有没有**应用我们的 effective
+    /// 目标集**的 ack」；只有鉴权没有应用，同样判核验失败并按既有路径自愈。
     fn attach_verification_expired(
         plan_is_attach: bool,
-        saw_authenticated: bool,
+        targets_applied: bool,
         escalated: bool,
         elapsed_ms: u64,
         verify_ms: u64,
     ) -> bool {
-        plan_is_attach && !saw_authenticated && !escalated && elapsed_ms >= verify_ms
+        plan_is_attach && !targets_applied && !escalated && elapsed_ms >= verify_ms
     }
 
     /// AttachStale（无令牌文件可复用）的**快速升级判据**（纯函数，单测覆盖）：
@@ -3750,28 +3884,72 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     ///
     /// 句柄刻意泄漏到进程退出：内核在最后一个句柄关闭时销毁对象，
     /// 因此被强杀（TerminateProcess）也不会留下"僵尸锁"。
-    fn acquire_single_instance() -> Result<Handle, String> {
-        let name: Vec<u16> = SINGLE_INSTANCE_MUTEX
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+    fn acquire_single_instance() -> Result<(Handle, &'static str), String> {
+        match try_create_mutex(SINGLE_INSTANCE_MUTEX) {
+            Ok(handle) => Ok((handle, SINGLE_INSTANCE_MUTEX)),
+            Err(error) if error == ERROR_ALREADY_EXISTS => Err(format!(
+                "已有另一个 sayall-helper 在运行（全局互斥体 {SINGLE_INSTANCE_MUTEX} 已存在）：\
+                 先结束上一次运行（它那个窗口里 Ctrl+C 或直接关掉）。"
+            )),
+            Err(global_error) => {
+                // 极少数环境创建不了 `Global\` 对象（令牌/安全策略）：退回旧的会话级
+                // 名字，至少保证同一会话不多开；跨会话的残留由 `reclaim_other_helpers`
+                // 按进程回收兜住。日志里会写明实际用的是哪一级。
+                match try_create_mutex(SINGLE_INSTANCE_MUTEX_LOCAL) {
+                    Ok(handle) => Ok((handle, SINGLE_INSTANCE_MUTEX_LOCAL)),
+                    Err(error) if error == ERROR_ALREADY_EXISTS => Err(format!(
+                        "已有另一个 sayall-helper 在运行（互斥体 {SINGLE_INSTANCE_MUTEX_LOCAL} 已存在）：\
+                         先结束上一次运行（它那个窗口里 Ctrl+C 或直接关掉）。"
+                    )),
+                    Err(local_error) => Err(format!(
+                        "创建单实例互斥体失败（global_error={global_error} local_error={local_error}）"
+                    )),
+                }
+            }
+        }
+    }
+
+    /// 创建具名互斥体；`Err` 为 Win32 错误码（`ERROR_ALREADY_EXISTS` 表示已在运行）。
+    fn try_create_mutex(name: &str) -> Result<Handle, u32> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         // `bInitialOwner = 0`：只要对象存在即可，不抢所有权（不需要 WaitForSingleObject）。
-        let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
+        let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, wide.as_ptr()) };
         if handle.is_null() {
-            return Err(format!("创建单实例互斥体失败 error={}", unsafe {
-                GetLastError()
-            }));
+            return Err(unsafe { GetLastError() });
         }
         // 必须紧接着读 last error：任何其它调用都可能把它覆盖掉。
         let last_error = unsafe { GetLastError() };
         if last_error == ERROR_ALREADY_EXISTS {
             unsafe { CloseHandle(handle) };
-            return Err(format!(
-                "已有另一个 sayall-helper 在运行（互斥体 {SINGLE_INSTANCE_MUTEX} 已存在）：\
-                 先结束上一次运行（它那个窗口里 Ctrl+C 或直接关掉）。"
-            ));
+            return Err(ERROR_ALREADY_EXISTS);
         }
         Ok(handle)
+    }
+
+    /// 管理命令（安装/移除任务、卸载清理、自检、dry-run）存活标记；`None` = 两级
+    /// 全局/会话对象都创建不了（极少见）。句柄由调用方持有到进程退出。
+    fn acquire_management_marker() -> Option<Handle> {
+        for name in [MANAGEMENT_MARKER_MUTEX, MANAGEMENT_MARKER_MUTEX_LOCAL] {
+            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, wide.as_ptr()) };
+            if !handle.is_null() {
+                return Some(handle);
+            }
+        }
+        None
+    }
+
+    /// 是否有管理命令正在跑（捕获助手的回收逻辑据此跳过，避免误杀提权注册/清理进程）。
+    fn management_instance_running() -> bool {
+        for name in [MANAGEMENT_MARKER_MUTEX, MANAGEMENT_MARKER_MUTEX_LOCAL] {
+            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            let handle = unsafe { OpenMutexW(SYNCHRONIZE, 0, wide.as_ptr()) };
+            if !handle.is_null() {
+                unsafe { CloseHandle(handle) };
+                return true;
+            }
+        }
+        false
     }
 
     /// 回退端口的记忆文件（运行时目录内）。
@@ -4553,6 +4731,16 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             || no_other_keyboard
             || legacy_whitelist_learned
             || (capable && source_present)
+    }
+
+    /// 是否允许向当前 agent 下发**合成目标**（纯判定，单测覆盖）。
+    ///
+    /// `off`（没有目标）永远允许：它只做关闭，任何状态都安全。`on` 必须等
+    /// `targets_ack` 证明这条 agent 会话已经应用了我们的 effective 目标集——
+    /// 鉴权只证明令牌对，不证明它接受目标/来源绑定。未确认就武装会让一条
+    /// 所有权被拒的旧世代 tap 继续改写语音键，与应用侧 SendInput 叠加成双触发。
+    fn synth_send_allowed(has_target: bool, targets_applied: bool) -> bool {
+        !has_target || targets_applied
     }
 
     fn effective_agent_targets(
@@ -6626,6 +6814,17 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         /// 接管后心跳一切正常、`edges` 却永远不会出现——最容易被误判成"注入没成功"。
         config_sent: bool,
         target_ack: Option<BridgeCaptureTargets>,
+        /// 最近一次**实际写给 agent** 的目标集（effective：已按来源安全态折算）。
+        ///
+        /// 与主程序意图分开记账（2026-12-05 语音重复上屏现场）：共享宿主来源未就绪时
+        /// effective 为空集，agent 只会 ack 空集；若拿主程序的完整目标集去比对，
+        /// ack 永远"不匹配"→ 每 10 s 无限重发，所有权也一直报 rejected。
+        sent_payload: Option<BridgeCaptureTargets>,
+        /// 本连接内 agent 已确认应用了最近一次下发的 effective 目标集。
+        targets_applied: bool,
+        /// 接管核验窗口到期仍未被 agent 应用；`serve_connection` 置位并收尾，
+        /// 由主循环按既有自愈路径升级（旧世代 agent 鉴权成功 ≠ 能接管）。
+        attach_verify_failed: bool,
         /// 上一次把心跳写进日志的时刻，以及当时的状态三元组（lease_ok / handshake /
         /// disarmed）。心跳降噪（2026-10-08）：agent 的 hb 实测约 2 条/秒，逐条落盘会
         /// 把日志刷爆；现在只在状态变化或每 `HB_LOG_EVERY` 记一条，
@@ -6945,6 +7144,15 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                     .collect::<Vec<_>>();
                 let ack = BridgeCaptureTargets { generation, usages };
                 let usage_count = ack.usages.len();
+                // 只认**当前实际下发的 effective 目标集**：共享宿主来源未就绪时
+                // 主程序意图是完整集、agent 只会 ack 空集（2026-12-05）。
+                let applied = session.sent_payload.as_ref() == Some(&ack);
+                let expected_generation = session
+                    .sent_payload
+                    .as_ref()
+                    .map(|payload| payload.generation)
+                    .unwrap_or(0);
+                session.targets_applied = applied;
                 session.target_ack = Some(ack);
                 // 此前 ack 到达完全无日志，2026-09-28 排查"启动静默"时只能靠
                 // [AGENT] applied 计数间接推断；与 [TARGETS-RESEND] 成对出现，
@@ -6954,6 +7162,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                     &[
                         ("gen", generation.to_string()),
                         ("usages", usage_count.to_string()),
+                        ("applied", applied.to_string()),
+                        ("expected_generation", expected_generation.to_string()),
                     ],
                 );
                 // ACK 只证明目标配置已经应用；必须等下一条 lease_ok=true 的 HB
@@ -7276,6 +7486,19 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 eprintln!("参数错误: {e}\n\n{}", usage());
                 std::process::exit(2);
             }
+        };
+        // 管理命令（非捕获运行）持有存活标记：捕获助手的残留回收看到它就跳过，
+        // 不会把正在注册计划任务 / 卸载清理的提权进程当成"另一支捕获助手"杀掉。
+        let _management_marker = if args.install_task
+            || args.remove_task
+            || args.task_status
+            || args.uninstall_cleanup
+            || args.dry_run
+            || args.selftest
+        {
+            acquire_management_marker()
+        } else {
+            None
         };
 
         // 计划任务触发的运行**没有启动器**替它传 --log。不给默认日志的话，
@@ -7926,13 +8149,27 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             );
         } else {
             match acquire_single_instance() {
-                Ok(_handle) => logger.kv(
-                    "[LOCK]",
-                    &[
-                        ("event", "single_instance_acquired".into()),
-                        ("mutex", SINGLE_INSTANCE_MUTEX.to_string()),
-                    ],
-                ),
+                Ok((_handle, mutex_name)) => {
+                    logger.kv(
+                        "[LOCK]",
+                        &[
+                            ("event", "single_instance_acquired".into()),
+                            ("mutex", mutex_name.to_string()),
+                            (
+                                "namespace",
+                                if mutex_name.starts_with("Global\\") {
+                                    "global"
+                                } else {
+                                    "session"
+                                }
+                                .into(),
+                            ),
+                        ],
+                    );
+                    // 清理其它会话/旧版本残留的捕获助手（旧版本只认会话级互斥体）。
+                    // 放在绑端口之前：它若占着记忆端口，结束它之后端口才可用。
+                    reclaim_other_helpers(&logger);
+                }
                 Err(e) => {
                     logger.line(&format!("[STOP] {e}"));
                     std::process::exit(8);
@@ -8331,6 +8568,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             authenticated: false,
             config_sent: false,
             target_ack: None,
+            sent_payload: None,
+            targets_applied: false,
+            attach_verify_failed: false,
             last_hb_log: None,
             stale_agent_build: None,
             stale_agent_host_pid: 0,
@@ -8347,9 +8587,13 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         };
         let mut no_hello = false;
         // 接管核验（见 ATTACH_VERIFY_MS）：Attach 只说明"宿主里有一份我们的 Gadget"，
-        // 不说明"它握的令牌与手上这份一致"——窗口内等不到已鉴权握手就升级为
-        // "结束宿主 + 干净首注"（AttachStale 一律走这里；Attach 失败同路）。
+        // 不说明"它握的令牌/目标集能对上"——窗口内等不到**应用我们 effective 目标集**
+        // 的 ack 就升级为自愈（结束宿主 / 设备节点恢复 / 新代注入）。只看"已鉴权"
+        // 会被旧世代 agent 骗过：它能鉴权、能发 HB，却从不应用新目标集（2026-12-05）。
         let attach_plan = matches!(plan, DllPlan::Attach | DllPlan::AttachStale);
+        let mut attach_verify_deadline =
+            attach_plan.then(|| started + Duration::from_millis(ATTACH_VERIFY_MS));
+        let mut saw_targets_applied = false;
         // AttachStale（无令牌文件可复用）时接管**必失败**：宿主里任何旧 agent 都不可能握着
         // 本进程刚生成的令牌，等核验窗口只是白等（2026-10-14 现场：旧 agent 若不重连，
         // 8 秒窗口会白白拖长恢复）。第一轮直接升级到干净首注。
@@ -8366,10 +8610,19 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         // 设备节点恢复是否已经产生新宿主：产生之后旧 `target_pid` 不再是承载
         // RC003 的宿主，绝不能再对它走"同宿主再注一代"。
         let mut shared_device_recovery_produced_host = false;
+        // 周期性回收其它捕获助手：旧版本 / 另一个会话的应用可能在本次启动之后
+        // 又拉起一支（它不认全局互斥体）。15 s 一次的枚举成本可忽略，日志只在
+        // 真的找到/结束时写。
+        const HELPER_RECLAIM_INTERVAL: Duration = Duration::from_secs(15);
+        let mut last_helper_reclaim = Instant::now();
 
         loop {
             if stop_requested(&stop) {
                 break;
+            }
+            if !args.port_explicit && last_helper_reclaim.elapsed() >= HELPER_RECLAIM_INTERVAL {
+                last_helper_reclaim = Instant::now();
+                reclaim_other_helpers(&logger);
             }
             // 跟随主程序：桥接断连超过宽限期 ⇒ 主程序已经关了（或开关被关掉）
             // ⇒ 助手自行退出，不在系统里留下一个提权进程。
@@ -8445,16 +8698,21 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             }
             if attach_verification_expired(
                 attach_plan,
-                saw_authenticated,
+                saw_targets_applied || session.targets_applied,
                 escalated_attach,
                 (Instant::now() - started).as_millis() as u64,
                 ATTACH_VERIFY_MS,
-            ) || (attach_plan && !saw_authenticated && !escalated_attach && mismatch_here)
+            ) || session.attach_verify_failed
+                || (attach_plan && !saw_targets_applied && !escalated_attach && mismatch_here)
                 || stale_escalate_now
             {
                 // "只升级一次"：不论下面走哪条路，这轮之后都不再重复判定（语义与原来一致）。
                 let escalated_before = escalated_attach;
                 escalated_attach = true;
+                // 升级动作（结束宿主 / 设备节点恢复 / 新代注入）本身可能耗时数十秒；
+                // 之后连上来的 agent 不应因为"窗口早已过期"被立刻断开——本轮核验
+                // 的结论已经落定，后续交给既有失效自愈路径。
+                attach_verify_deadline = None;
                 // 旧世代 tap 的动作选择：重算一次独占性与注入存在性（判据与启动时的
                 // `[EXCLUSIVE]` 同一口径；旧宿主可能此间换了 pid 或换了成员，不复用旧结论）。
                 let members: Vec<&HostEntry> =
@@ -8781,6 +9039,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         authenticated: false,
                         config_sent: false,
                         target_ack: None,
+                        sent_payload: None,
+                        targets_applied: false,
+                        attach_verify_failed: false,
                         last_hb_log: None,
                         stale_agent_build: None,
                         stale_agent_host_pid: 0,
@@ -8812,11 +9073,15 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         args.synth,
                         &stop,
                         deadline,
+                        attach_verify_deadline,
                         app_bridge.as_ref(),
                         &conn_stale,
                     );
                     if session.authenticated {
                         saw_authenticated = true;
+                    }
+                    if session.targets_applied {
+                        saw_targets_applied = true;
                     }
                     if let Ok(mut guard) = shared.lock() {
                         *guard = None;
@@ -9016,6 +9281,12 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     ///             最容易被误读成"注入失败"。
     /// - `mode`    让"这一轮用 clear 还是 observe"由**助手**决定，而不是 Gadget 加载时那份旧配置。
     /// - `restore` 同上，控制 onLeave 是否回写复原。
+    ///
+    /// 语音合成在鉴权时**一律先关**：旧世代 tap 可能还握着上一轮（甚至上一版本）
+    /// 的 `RightAlt` 合成配置，而它的租约可能仍在被另一支残留助手续着。先发
+    /// `synth off` 让本次连接上的 agent 回到已知关闭态；真正的目标只在
+    /// `targets_ack` 确认本连接已应用我们的目标集之后由动态块下发（2026-12-05，
+    /// 防止"未确认接管的 agent 也在改写语音键"造成同一次按下被两个来源触发）。
     fn send_session_config(
         stream: &mut TcpStream,
         logger: &Logger,
@@ -9024,8 +9295,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         restore: bool,
         canary: &[u16],
         targets: &BridgeCaptureTargets,
-        synth: Option<(u16, u16)>,
-    ) -> io::Result<()> {
+    ) -> io::Result<BridgeCaptureTargets> {
         // 清空集合 = 上报集合 ∪ 语音键（clear-only） ∪ 哨兵键。语音键不产生映射边沿，
         // 但必须清掉原生 F5；哨兵键把"清空到底有没有生效"变成外部可观测的实验
         // （详见 `--canary-usage` 的说明）。产品路径下目标来自主程序；无主程序时由
@@ -9035,13 +9305,6 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
         let no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
         let legacy_whitelist_learned = LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
-        let source_ready = agent_source_ready(
-            capable,
-            source_present,
-            exclusive,
-            no_other_keyboard,
-            legacy_whitelist_learned,
-        );
         let effective = effective_agent_targets(
             capable,
             source_present,
@@ -9050,10 +9313,6 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             legacy_whitelist_learned,
             targets,
         );
-        // 语音键 0x003E 与物理 F5 同 usage。共享宿主没有来源绑定时若仍下发
-        // synth，agent 会把物理 F5 槽替换成合成键；这里直接关闭合成，直到
-        // ContainerID 绑定就绪或宿主确认独占。
-        let synth = if source_ready { synth } else { None };
         let mut clear = effective.usages.clone();
         // 只在增强捕获开启（report 非空）时追加语音键；关闭时必须保持空 clear。
         if !clear.is_empty() {
@@ -9064,8 +9323,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 clear.push(*usage);
             }
         }
-        // 语音键热键合成（豆包支持）：agent 默认关闭，只在配置存在时下发。
-        let mut lines = vec![
+        let lines = vec![
             format!("{{\"type\":\"arm\",\"token\":\"{token}\"}}\n"),
             format!(
                 "{{\"type\":\"mode\",\"token\":\"{token}\",\"clear\":{}}}\n",
@@ -9079,15 +9337,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 usages_json(&clear),
                 source_binding_fields()
             ),
+            voice_synth_command_line(token, None),
         ];
-        let mut has_synth_line = false;
-        if let Some((from, to)) = synth {
-            lines.push(format!(
-                "{{\"type\":\"synth\",\"token\":\"{token}\",\"from\":{},\"to\":{}}}\n",
-                from, to
-            ));
-            has_synth_line = true;
-        }
         // 逐条记录**实际写出去没有**。协议里没有 ack，所以这些字段只能说"已写出"，
         // 不能说"已生效"——命名如实为 `*_sent`。
         //
@@ -9106,11 +9357,13 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             }
         }
         let flush_ok = write_error.is_none() && stream.flush().is_ok();
-        let mut config_fields: Vec<(&str, String)> = vec![
+        let config_fields: Vec<(&str, String)> = vec![
             ("arm_sent", sent[0].to_string()),
             ("mode_sent", sent[1].to_string()),
             ("restore_sent", sent[2].to_string()),
             ("targets_sent", sent[3].to_string()),
+            ("synth_sent", sent[4].to_string()),
+            ("synth", "off".into()),
             ("flush", flush_ok.to_string()),
             (
                 "mode",
@@ -9134,16 +9387,10 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             ),
             ("ack", "pending".into()),
         ];
-        if has_synth_line {
-            config_fields.insert(4, ("synth_sent", sent[4].to_string()));
-            if let Some((from, to)) = synth {
-                config_fields.insert(5, ("synth", format!("0x{from:04x}->0x{to:04x}")));
-            }
-        }
         logger.kv("[CONFIG]", &config_fields);
         match write_error {
             Some(error) => Err(error),
-            None => Ok(()),
+            None => Ok(effective),
         }
     }
 
@@ -9180,7 +9427,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         stream: &mut TcpStream,
         token: &str,
         targets: &BridgeCaptureTargets,
-    ) -> io::Result<()> {
+    ) -> io::Result<BridgeCaptureTargets> {
         let effective = effective_agent_targets(
             AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed),
             host_source_key_present(),
@@ -9197,7 +9444,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             usages_json(&clear),
             source_binding_fields()
         );
-        write_socket_line(stream, &line)
+        write_socket_line(stream, &line)?;
+        Ok(effective)
     }
 
     /// 语音合成命令的行编码（纯函数，单测钉住格式）：
@@ -9284,6 +9532,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         synth: Option<(u16, u16)>,
         stop: &Arc<AtomicBool>,
         deadline: Option<Instant>,
+        attach_verify_deadline: Option<Instant>,
         bridge: Option<&AppBridge>,
         conn_stale: &Arc<AtomicBool>,
     ) {
@@ -9328,6 +9577,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let mut sent_legacy_whitelist_learned =
             LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
         let mut last_source_probe = Instant::now();
+        // 接管核验的“已拿到接管证据”锁存：一旦本连接确认应用过我们的 effective
+        // 目标集，就不再因为后续目标变更（targets_applied 被重置）误判超时。
+        let mut attach_verified = session.targets_applied;
         loop {
             if stop_requested(stop) {
                 return;
@@ -9344,6 +9596,58 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             if let Some(d) = deadline {
                 if Instant::now() >= d {
                     return; // 主循环会打 [TIMEUP] 并收尾
+                }
+            }
+            if !attach_verified && session.targets_applied {
+                attach_verified = true;
+            }
+            // 接管核验**必须在连接存活期间也生效**：旧世代 agent 可以一直保持
+            // socket + HB（因此主循环永远走不到连接间的超时检查），却从不应用
+            // 我们的目标集——现场就是“助手以为在接管、应用一直 ownership_rejected”。
+            // 到点主动收尾，把控制权交回主循环去走既有自愈（结束宿主/设备节点恢复/
+            // 新代注入）。
+            if let Some(verify_deadline) = attach_verify_deadline {
+                if !attach_verified && Instant::now() >= verify_deadline {
+                    let ack_gen = session.target_ack.as_ref().map(|ack| ack.generation);
+                    let ack_usages = session
+                        .target_ack
+                        .as_ref()
+                        .map(|ack| ack.usages.len())
+                        .unwrap_or(0);
+                    let sent_gen = session.sent_payload.as_ref().map(|p| p.generation);
+                    let sent_usages = session
+                        .sent_payload
+                        .as_ref()
+                        .map(|p| p.usages.len())
+                        .unwrap_or(0);
+                    logger.kv(
+                        "[ATTACH]",
+                        &[
+                            ("verify", "failed".into()),
+                            ("reason", "targets_not_applied".into()),
+                            ("action", "escalate_after_verify".into()),
+                            ("authenticated", session.authenticated.to_string()),
+                            (
+                                "ack_generation",
+                                ack_gen.map(|g| g.to_string()).unwrap_or_else(|| "-".into()),
+                            ),
+                            ("ack_usages", ack_usages.to_string()),
+                            (
+                                "sent_generation",
+                                sent_gen
+                                    .map(|g| g.to_string())
+                                    .unwrap_or_else(|| "-".into()),
+                            ),
+                            ("sent_usages", sent_usages.to_string()),
+                            (
+                                "note",
+                                "agent 鉴权成功但未应用本次目标集；不再无限等待，按既有路径自愈"
+                                    .into(),
+                            ),
+                        ],
+                    );
+                    session.attach_verify_failed = true;
+                    return;
                 }
             }
 
@@ -9419,51 +9723,39 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         || sent_no_other_keyboard != current_no_other_keyboard
                         || sent_legacy_whitelist_learned != current_legacy_whitelist_learned
                     {
-                        if let Err(error) = send_dynamic_targets(&mut stream, token, &current) {
-                            log_write_failure(logger, "dynamic_targets", &error);
+                        let effective = match send_dynamic_targets(&mut stream, token, &current) {
+                            Ok(effective) => effective,
+                            Err(error) => {
+                                log_write_failure(logger, "dynamic_targets", &error);
+                                return;
+                            }
+                        };
+                        sent_targets = Some(current);
+                        session.sent_payload = Some(effective);
+                        session.targets_applied = false;
+                        session.target_ack = None;
+                        // 新目标集在确认前，旧目标集的合成仍可能在这个 agent 里生效；
+                        // 应用侧此时已撤销所有权（会走 SendInput）。先关合成，等新
+                        // ack 回来再按动态块重新武装，避免两条路径同时改写语音键。
+                        if let Err(error) = send_voice_synth(&mut stream, token, None) {
+                            log_write_failure(logger, "voice_synth_disarm", &error);
                             return;
                         }
-                        sent_targets = Some(current);
+                        sent_synth = Some(None);
+                        logger.kv(
+                            "[VOICE-SYNTH]",
+                            &[
+                                ("event", "disarmed".into()),
+                                ("reason", "new_targets_pending_ack".into()),
+                            ],
+                        );
                         sent_source_key = current_source_key;
                         sent_source_exclusive = current_source_exclusive;
                         sent_no_other_keyboard = current_no_other_keyboard;
                         sent_legacy_whitelist_learned = current_legacy_whitelist_learned;
-                        session.target_ack = None;
                         // 新配置 = 新一轮等待：重置计时与快节奏预算。
                         sent_at = Some(Instant::now());
                         resend_attempts = 0;
-                    }
-                    // 语音合成状态变更：主程序侧改了「按住说话快捷键」（含关闭）。
-                    // 单独一条 synth 命令，不重发整批 config（与 targets 的差异
-                    // 下发同哲学）；agent 侧幂等，重复应用无害。
-                    // 共享宿主来源未就绪时强制关闭：0x003E 与物理 F5 同 usage。
-                    let (synth_app, synth_dirty) = bridge.voice_synth_state();
-                    let synth_ready = agent_source_ready(
-                        AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed),
-                        host_source_key_present(),
-                        HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed),
-                        HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed),
-                        LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed),
-                    );
-                    let synth_current = if synth_ready { synth_app } else { None };
-                    if synth_dirty || sent_synth.as_ref() != Some(&synth_current) {
-                        if let Err(error) = send_voice_synth(&mut stream, token, synth_current) {
-                            log_write_failure(logger, "voice_synth", &error);
-                            return;
-                        }
-                        logger.kv(
-                            "[VOICE-SYNTH]",
-                            &[
-                                ("event", "agent_notified".into()),
-                                (
-                                    "to",
-                                    synth_current
-                                        .map(|usage| format!("0x{usage:04X}"))
-                                        .unwrap_or_else(|| "off".into()),
-                                ),
-                            ],
-                        );
-                        sent_synth = Some(synth_current);
                     }
                     // 门内延迟开关（主程序能力声明，2026-10-03）：与 synth 同哲学，
                     // 变更即单独补发一条 gate 命令；agent 侧幂等，仅影响按下帧的呈现时机。
@@ -9483,22 +9775,89 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         sent_gate = Some(gate_on);
                     }
                 }
+                // 语音合成状态变更：主程序侧改了「按住说话快捷键」（含关闭）。
+                // 单独一条 synth 命令，不重发整批 config（与 targets 的差异
+                // 下发同哲学）；agent 侧幂等，重复应用无害。
+                // 共享宿主来源未就绪时强制关闭：0x003E 与物理 F5 同 usage。
+                //
+                // **只有确认应用了本连接目标集的 agent 才允许武装合成**（2026-12-05）：
+                // 鉴权成功只证明它握对了令牌，不证明它接受我们的目标/来源绑定。
+                // 未确认就发 synth，会让一条"所有权一直被拒"的旧世代 tap 继续改写
+                // 语音键，而应用侧因门禁 false 同时走 SendInput —— 同一次按下被
+                // 两个来源触发（用户现场：一句话被写进输入框两次）。
+                // `synth off` 例外：它只做关闭，任何状态下都允许（鉴权批次已发过一次）。
+                let (synth_app, synth_dirty) = match bridge {
+                    Some(bridge) => bridge.voice_synth_state(),
+                    None => (synth.map(|(_, to)| to), false),
+                };
+                let synth_ready = agent_source_ready(
+                    AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed),
+                    host_source_key_present(),
+                    HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed),
+                    HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed),
+                    LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed),
+                );
+                let synth_current = if synth_ready { synth_app } else { None };
+                let synth_send_allowed =
+                    synth_send_allowed(synth_current.is_some(), session.targets_applied);
+                if synth_send_allowed {
+                    if synth_dirty || sent_synth.as_ref() != Some(&synth_current) {
+                        if let Err(error) = send_voice_synth(&mut stream, token, synth_current) {
+                            log_write_failure(logger, "voice_synth", &error);
+                            return;
+                        }
+                        logger.kv(
+                            "[VOICE-SYNTH]",
+                            &[
+                                ("event", "agent_notified".into()),
+                                (
+                                    "to",
+                                    synth_current
+                                        .map(|usage| format!("0x{usage:04X}"))
+                                        .unwrap_or_else(|| "off".into()),
+                                ),
+                                ("targets_applied", session.targets_applied.to_string()),
+                            ],
+                        );
+                        sent_synth = Some(synth_current);
+                    }
+                } else if synth_dirty {
+                    // 只在应用侧真的改了目标时留痕，避免每 50 ms 刷一条。
+                    logger.kv(
+                        "[VOICE-SYNTH]",
+                        &[
+                            ("event", "deferred".into()),
+                            ("reason", "await_targets_ack".into()),
+                            (
+                                "to",
+                                synth_current
+                                    .map(|usage| format!("0x{usage:04X}"))
+                                    .unwrap_or_else(|| "off".into()),
+                            ),
+                        ],
+                    );
+                }
             }
 
             // ack 超时自愈：targets 已写出但 agent 迟迟不回 `targets_ack` 时，
             // 重发同一份 targets（agent 侧幂等）。判据与节奏见 `targets_needs_resend`
             // 及 ACK_RESEND_* 常量注释；这是对 2026-09-28 启动整批静默（26s 吞键窗口）
             // 的修复——把恢复时机从"用户手动重发"提前到自动的秒级重发。
+            //
+            // 比对基准是 `session.sent_payload`（实际写出的 effective 集），不是主程序
+            // 意图：共享宿主来源未就绪时后者是完整集、agent 只会 ack 空集，拿意图比
+            // 会把"已确认的安全态"误判成丢包而无限重发（2026-12-05 现场）。
             if let Some(wait) = targets_needs_resend(
-                sent_targets.as_ref(),
+                session.sent_payload.as_ref(),
                 session.target_ack.as_ref(),
                 sent_at,
                 resend_attempts,
                 Instant::now(),
             ) {
-                let sent = sent_targets
-                    .as_ref()
-                    .expect("sent_at 有值 ⇒ sent_targets 必有值（两处发送路径同置）");
+                let sent = session
+                    .sent_payload
+                    .clone()
+                    .expect("sent_at 有值 ⇒ sent_payload 必有值（两处发送路径同置）");
                 resend_attempts += 1;
                 logger.line(&format!(
                     "[TARGETS-RESEND] gen={} attempt={} wait_ms={} | ack 未按时到达，重发 targets（agent 侧幂等，重复应用无害）。",
@@ -9506,10 +9865,23 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                     resend_attempts,
                     wait.as_millis()
                 ));
-                if let Err(error) = send_dynamic_targets(&mut stream, token, sent) {
-                    log_write_failure(logger, "targets_resend", &error);
+                match send_dynamic_targets(&mut stream, token, &sent) {
+                    Ok(effective) => {
+                        session.sent_payload = Some(effective);
+                        session.targets_applied = false;
+                    }
+                    Err(error) => {
+                        log_write_failure(logger, "targets_resend", &error);
+                        return;
+                    }
+                }
+                // ack 没到 = 我们无法确认这个 agent 的应用状态；上一条目标集的合成
+                // 可能仍在生效。应用侧此刻会回落到 SendInput，必须先关合成再重发。
+                if let Err(error) = send_voice_synth(&mut stream, token, None) {
+                    log_write_failure(logger, "voice_synth_disarm", &error);
                     return;
                 }
+                sent_synth = Some(None);
                 sent_at = Some(Instant::now());
             }
 
@@ -9545,17 +9917,10 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                                     generation: 0,
                                     usages: DEFAULT_TARGET_USAGES.to_vec(),
                                 });
-                            // 合成配置：有桥时以桥为唯一事实源（含"桥明确关闭"，
-                            // 产品语义 = app 的「按住说话快捷键」是唯一设置入口）；
-                            // CLI 只在无桥（run-helper.cmd 手动调试）时兜底。
-                            let bridge_synth: Option<Option<u16>> =
-                                bridge.map(|bridge| bridge.voice_synth_state().0);
-                            let synth = match bridge_synth {
-                                Some(Some(usage)) => Some((VOICE_KEY_HID_USAGE, usage)),
-                                Some(None) => None,
-                                None => synth,
-                            };
-                            if let Err(error) = send_session_config(
+                            // 鉴权批次只带 `synth off`（见 `send_session_config` 注释）：
+                            // 目标合成要等 `targets_ack` 证明这条 agent 会话真的应用了
+                            // 我们的目标集之后，再由动态块下发。
+                            let effective = match send_session_config(
                                 &mut stream,
                                 logger,
                                 token,
@@ -9563,12 +9928,17 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                                 restore,
                                 canary,
                                 &targets,
-                                synth,
                             ) {
-                                log_write_failure(logger, "session_config", &error);
-                                return;
-                            }
+                                Ok(effective) => effective,
+                                Err(error) => {
+                                    log_write_failure(logger, "session_config", &error);
+                                    return;
+                                }
+                            };
                             sent_targets = Some(targets);
+                            session.sent_payload = Some(effective);
+                            session.targets_applied = false;
+                            session.target_ack = None;
                             sent_source_key =
                                 HOST_SOURCE_KEY.lock().ok().and_then(|slot| slot.clone());
                             sent_source_exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
@@ -9576,7 +9946,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                             sent_legacy_whitelist_learned =
                                 LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
                             sent_at = Some(Instant::now());
-                            sent_synth = Some(bridge_synth.unwrap_or(None));
+                            sent_synth = Some(None);
                         }
                     }
                 }
@@ -10484,6 +10854,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         authenticated: false,
                         config_sent: false,
                         target_ack: None,
+                        sent_payload: None,
+                        targets_applied: false,
+                        attach_verify_failed: false,
                         last_hb_log: None,
                         stale_agent_build: None,
                         stale_agent_host_pid: 0,
@@ -10504,6 +10877,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         None,
                         &stop,
                         Some(t0 + Duration::from_millis(1500)),
+                        None,
                         // 自检不连主程序：桥接在自检里必须是 None，
                         // 否则"不需要设备、不需要提权、不碰网络"这条自检承诺就破了。
                         None,
@@ -10732,8 +11106,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             check(&format!("放置策略：{label}"), ok, detail);
         }
 
-        // 14b) 接管核验：Attach 等不到已鉴权握手 ⇒ 另起一代（2026-10-08 现场：卸载残留的
-        // 旧世代 tap 让"接管"永远接不上，三键与语音键全断，且界面显示正常）
+        // 14b) 接管核验：Attach 等不到**应用目标集**的 ack ⇒ 走自愈（2026-12-05：
+        // 旧世代 agent 可以用旧令牌鉴权、发 HB，却从不 ACK 新目标集；只看"已鉴权"
+        // 会把这种现场误判成接管成功，应用侧永久 ownership_rejected）。
         let attach_verify_cases: [(bool, bool, bool, u64, bool); 6] = [
             (true, false, false, ATTACH_VERIFY_MS, true),
             (true, false, false, 60_000, true),
@@ -10742,20 +11117,19 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             (true, false, true, 60_000, false),
             (false, false, false, 60_000, false),
         ];
-        let attach_ok =
-            attach_verify_cases
-                .iter()
-                .all(|(plan_is_attach, saw, escalated, elapsed, want)| {
-                    attach_verification_expired(
-                        *plan_is_attach,
-                        *saw,
-                        *escalated,
-                        *elapsed,
-                        ATTACH_VERIFY_MS,
-                    ) == *want
-                });
+        let attach_ok = attach_verify_cases.iter().all(
+            |(plan_is_attach, applied, escalated, elapsed, want)| {
+                attach_verification_expired(
+                    *plan_is_attach,
+                    *applied,
+                    *escalated,
+                    *elapsed,
+                    ATTACH_VERIFY_MS,
+                ) == *want
+            },
+        );
         check(
-            "接管核验：窗口内无鉴权握手即另起一代（旧世代 tap 自愈）",
+            "接管核验：窗口内未应用目标集即走自愈（旧世代 tap 自愈）",
             attach_ok,
             format!("{} 例", attach_verify_cases.len()),
         );
@@ -11417,6 +11791,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                                 authenticated: false,
                                 config_sent: false,
                                 target_ack: None,
+                                sent_payload: None,
+                                targets_applied: false,
+                                attach_verify_failed: false,
                                 last_hb_log: None,
                                 stale_agent_build: None,
                                 stale_agent_host_pid: 0,
@@ -11435,6 +11812,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                                 &[],
                                 None,
                                 &stop,
+                                None,
                                 None,
                                 None,
                                 &stale_flag,
@@ -12992,6 +13370,72 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     }
 
     #[cfg(test)]
+    mod helper_reclaim_tests {
+        use super::{
+            acquire_management_marker, attach_verification_expired, is_helper_image_name,
+            management_instance_running, should_reclaim_other_helper, synth_send_allowed,
+            ATTACH_VERIFY_MS,
+        };
+
+        #[test]
+        fn reclaims_only_other_helper_images() {
+            // 两种载荷名都算本产品助手；自己与其它程序不回收。
+            assert!(should_reclaim_other_helper("sayall-helper.exe", 100, 200));
+            assert!(should_reclaim_other_helper(
+                "C:\\Program Files\\SayAll\\sayall-helper-arm64.exe",
+                100,
+                200
+            ));
+            assert!(!should_reclaim_other_helper("sayall-helper.exe", 200, 200));
+            assert!(!should_reclaim_other_helper(
+                "C:\\Program Files\\Docker\\Docker Desktop.exe",
+                100,
+                200
+            ));
+            assert!(!should_reclaim_other_helper("sayall-helper.exe", 0, 200));
+            assert!(is_helper_image_name("SayAll-Helper.exe"));
+            assert!(!is_helper_image_name("sayall-helper-copy.exe"));
+        }
+
+        #[test]
+        fn synth_target_requires_targets_applied_but_off_is_always_allowed() {
+            // off 只做关闭，任何状态都允许；on 必须等本次连接确认应用了目标集。
+            assert!(synth_send_allowed(false, false));
+            assert!(synth_send_allowed(false, true));
+            assert!(!synth_send_allowed(true, false));
+            assert!(synth_send_allowed(true, true));
+        }
+
+        #[test]
+        fn management_marker_is_visible_while_held() {
+            // 管理命令存活期间，捕获助手的回收必须看到这个标记（否则会把正在
+            // 注册任务的提权进程当成残留助手杀掉）。
+            let _marker = acquire_management_marker().expect("管理标记应能创建");
+            assert!(management_instance_running());
+        }
+
+        #[test]
+        fn attach_verification_requires_targets_applied_not_just_authentication() {
+            // 鉴权成功（旧世代 agent 可以做到）不等于能接管：没有 applied 证据，
+            // 到点就必须自愈，否则应用侧会永久停在 ownership_rejected。
+            assert!(attach_verification_expired(
+                true,
+                false,
+                false,
+                ATTACH_VERIFY_MS,
+                ATTACH_VERIFY_MS
+            ));
+            assert!(!attach_verification_expired(
+                true,
+                true,
+                false,
+                ATTACH_VERIFY_MS * 2,
+                ATTACH_VERIFY_MS
+            ));
+        }
+    }
+
+    #[cfg(test)]
     mod shared_host_device_recovery_tests {
         use super::{
             device_recovery_cooldown_elapsed, should_recover_shared_host_device_node,
@@ -13251,6 +13695,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 authenticated: false,
                 config_sent: false,
                 target_ack: None,
+                sent_payload: None,
+                targets_applied: false,
+                attach_verify_failed: false,
                 last_hb_log: None,
                 stale_agent_build: None,
                 stale_agent_host_pid: 0,
