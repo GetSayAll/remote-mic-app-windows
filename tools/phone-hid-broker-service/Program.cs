@@ -16,6 +16,12 @@ internal sealed class BrokerService : ServiceBase
 
     int etwChildPid;
 
+    readonly object etwLock = new();
+
+    Thread? etwSupervisor;
+
+    CancellationTokenSource? etwStop;
+
     public string[] ServiceArguments { get; set; } = [];
 
     protected override void OnStart(string[] args)
@@ -96,12 +102,68 @@ internal sealed class BrokerService : ServiceBase
             return;
         }
         // 会话 0 的 SYSTEM 消费者有 ~1.3s ETW 投递延迟（2026-12-05 真机定位）；
-        // 采集器启动到活动用户会话（链接提权令牌），日志随环境写入用户临时目录。
-        etwChildPid = UserSessionLauncher.TryStart(
-            collectorExe, EtwArguments(arguments), AppContext.BaseDirectory);
-        if (etwChildPid == 0)
+        // 采集器启动到活动控制台会话（链接提权令牌）。
+        //
+        // 2026-12-05 真机：服务随开机电启动时用户尚未登录，WTSQueryUserToken 失败
+        // （err=1008）——一次失败后旧实现不再重试，整轮开机会话都没有采集器。
+        // 改为常驻看守：失败/退出后每 15s 重试，直到拿到用户会话或服务停止。
+        var etwArgs = EtwArguments(arguments);
+        etwStop = new CancellationTokenSource();
+        var token = etwStop.Token;
+        etwSupervisor = new Thread(() => EtwSupervisorLoop(collectorExe, etwArgs, token))
         {
-            Console.WriteLine("etw-child=session-launch-failed (collector stays off)");
+            IsBackground = true,
+            Name = "etw-child-supervisor",
+        };
+        etwSupervisor.Start();
+    }
+
+    void EtwSupervisorLoop(string collectorExe, List<string> arguments, CancellationToken token)
+    {
+        string? lastFailure = null;
+        var failures = 0;
+        while (!token.IsCancellationRequested)
+        {
+            var pid = 0;
+            lock (etwLock) pid = etwChildPid;
+            if (pid != 0)
+            {
+                var alive = false;
+                try { alive = !Process.GetProcessById(pid).HasExited; }
+                catch (Exception) { }
+                if (alive)
+                {
+                    token.WaitHandle.WaitOne(TimeSpan.FromSeconds(15));
+                    continue;
+                }
+                lock (etwLock) etwChildPid = 0;
+                Console.WriteLine("etw-child=exited (will retry)");
+            }
+            pid = UserSessionLauncher.TryStart(collectorExe, arguments, AppContext.BaseDirectory);
+            if (pid == 0)
+            {
+                failures += 1;
+                // 开机到登录之间会连续失败：首次与每 40 次（约 10 分钟）记一条。
+                if (lastFailure is null || failures % 40 == 0)
+                {
+                    Console.WriteLine($"etw-child=session-launch-failed attempts={failures} (retrying)");
+                }
+                lastFailure = "launch";
+                token.WaitHandle.WaitOne(TimeSpan.FromSeconds(15));
+                continue;
+            }
+            lock (etwLock) etwChildPid = pid;
+            failures = 0;
+            lastFailure = null;
+            Console.WriteLine($"etw-child=started pid={pid}");
+            token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+        }
+        int stopPid;
+        lock (etwLock) { stopPid = etwChildPid; etwChildPid = 0; }
+        if (stopPid != 0)
+        {
+            try { Process.GetProcessById(stopPid).Kill(entireProcessTree: true); }
+            catch (Exception) { /* already exited */ }
         }
     }
 
@@ -113,11 +175,12 @@ internal sealed class BrokerService : ServiceBase
 
     protected override void OnStop()
     {
-        if (etwChildPid != 0)
+        var stop = Interlocked.Exchange(ref etwStop, null);
+        if (stop is not null)
         {
-            try { Process.GetProcessById(etwChildPid).Kill(entireProcessTree: true); }
-            catch (Exception) { /* already exited */ }
-            etwChildPid = 0;
+            stop.Cancel();
+            etwSupervisor?.Join(TimeSpan.FromSeconds(5));
+            etwSupervisor = null;
         }
         StopChild(ref child, detach: OnMainChildExited);
     }
