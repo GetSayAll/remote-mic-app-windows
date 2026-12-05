@@ -150,6 +150,10 @@ pub struct PipelineDeps {
     pub bridge: Arc<crate::rc003_bridge::Rc003Bridge>,
     pub engine: mpsc::Sender<EngineMessage>,
     pub ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
+    /// 当前是否已绑定（管线每拍回写；attach 补偿据此跳过已绑定的会话）。
+    pub bound: Arc<AtomicBool>,
+    /// 中继附着回调：绑定窗口补偿（开机时 Discovery 可能早于采集器附着）。
+    pub on_attach: Option<crate::bthport_etw_relay::AttachNotify>,
 }
 
 /// Phase 3：生产门控输入——意图 / 授权 / 注册表就绪三者独立记录，
@@ -177,10 +181,7 @@ impl EtwProductionInputs {
 }
 
 /// 按环境门禁启动管线；未开启/无权限时静默返回 `false`（行为与现状一致）。
-pub(crate) fn spawn_from_env(
-    deps: &PipelineDeps,
-    discovery_refresh: Option<crate::bthport_etw_relay::AttachNotify>,
-) -> bool {
+pub(crate) fn spawn_from_env(deps: &PipelineDeps) -> bool {
     let mode = std::env::var(ENV_GATE).ok();
     let mode = mode.as_deref();
     if mode != Some("1") && mode != Some("service") {
@@ -193,7 +194,11 @@ pub(crate) fn spawn_from_env(
             None => return false,
         }
     } else {
-        if !crate::bthport_etw_relay::spawn(Arc::clone(&deps.intent), events, discovery_refresh) {
+        if !crate::bthport_etw_relay::spawn(
+            Arc::clone(&deps.intent),
+            events,
+            deps.on_attach.clone(),
+        ) {
             return false;
         }
         None
@@ -232,7 +237,7 @@ pub fn spawn_production(deps: &PipelineDeps, inputs: EtwProductionInputs) -> boo
         return false;
     }
     let (events, receiver) = mpsc::channel::<PipelineEvent>();
-    if !crate::bthport_etw_relay::spawn(Arc::clone(&deps.intent), events, None) {
+    if !crate::bthport_etw_relay::spawn(Arc::clone(&deps.intent), events, deps.on_attach.clone()) {
         return false;
     }
     let spawned = spawn_pipeline_thread(deps.clone(), receiver, None).is_ok();
@@ -258,6 +263,7 @@ fn spawn_pipeline_thread(
                 deps.bridge,
                 deps.engine,
                 deps.ble_state,
+                deps.bound,
                 keep_alive,
             );
         })
@@ -355,6 +361,7 @@ fn run_pipeline(
     bridge: Arc<crate::rc003_bridge::Rc003Bridge>,
     engine: mpsc::Sender<EngineMessage>,
     _ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
+    bound: Arc<AtomicBool>,
     _keep_alive: Option<Arc<EtwSession>>,
 ) {
     let mut owner = OwnerTracker::default();
@@ -495,6 +502,10 @@ fn run_pipeline(
         // 系统 HOGP 链路仍在（同 connection 句柄上的 ETW 按键帧持续到达，真机
         // 门禁 2026-12-04 实测：语音键一按 owner 被误释放且永不恢复，三键失效）。
         // 真正的遥控器链路丢失由 BthPort Disconnected 帧（hci_disconnected）处理。
+
+        // 绑定状态回写（attach 补偿据此外判）：每拍从当前绑定推导，
+        // 覆盖绑定/释放/断连等全部路径，不依赖单独事件。
+        bound.store(binding.bound_handle().is_some(), Ordering::Relaxed);
 
         // §5.10 owner 选举（意图 = 全按键开关；ETW 就绪才接管）。
         // `etw_ready` 每拍按"可信拍数 + 绑定状态"实时计算：绑定常发生在两次
