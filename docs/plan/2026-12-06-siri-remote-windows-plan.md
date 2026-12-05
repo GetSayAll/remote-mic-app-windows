@@ -6,6 +6,8 @@
 
 ## 阶段 0：验证报告是否可读
 
+阶段 0 已提供 [Windows 探针与验收步骤](../../Testing/WindowsSiriRemoteProbe.md)。探针通过公开 API 比较 Raw Input 和直接 HID 读取，输出集合类型、报告长度及事件计数。实际报告可读性仍待真机验证。
+
 在 Windows 11 x64 上用普通用户权限配对 A2854。记录 Windows Build、蓝牙适配器型号、遥控器固件版本（如可读）和测试提交。通过公开 HID 接口与 Raw Input 核对设备集合、事件来源、报告类别和可观测长度。
 
 | 操作 | 通过判据 |
