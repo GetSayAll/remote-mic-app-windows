@@ -18,6 +18,16 @@
   应用界面会变成目录列表，而哈希、签名、内嵌修订号全部正常（2026-10-03 本机实测）。
   该检查有阳性对照：对未嵌入的 exe 必须失败。
 - 默认交付物是本地测试包。先在本机生成测试安装器，报告其路径和校验值，并完成与改动风险相称的本地安装、升级、启动和功能验证。
+- **本地出包必须刷新服务载荷（2026-12-05 实测教训）**：本机快捷出包会一并把
+  `src-tauri/phone-service/payload` 打进安装包；跳过 staging 会让**旧版手机语音服务 /
+  ETW 采集器**入包（曾导致 ETW 派发回退到 1.3s：包里的采集器没有 100ms flush）。
+  出包前先运行 `node scripts/stage-phone-service.cjs`（dotnet + cargo 产物 + 采集器），
+  并用哈希核对：
+  `Get-FileHash src-tauri/phone-service/payload/sayall-bth-etw-collector.exe` 与
+  `target/release/sayall-bth-etw-collector.exe` 一致；服务侧改动还要确认
+  `payload/phone-hid-broker-service.exe` 的时间戳晚于最后一次服务代码改动。
+  CI 的 verify/installer/release 走完整 staging，不受此条影响——本条规定只针对本机
+  快捷出包（`beforeBundleCommand` 置空的构建方式）。
 - 本地验证通过后必须停在“可发布”状态；不得自行创建发布 Tag、GitHub Release、发布草稿或上传发布资产。只有用户在收到验证结果后明确要求“发布预览版”，才获得本次发布授权。“继续”“做完”“合入 main”等指令本身不构成发布授权。
 - 发布源必须是已合入远端 `main` 的精确 SHA；开始前 `git fetch origin main`，发布 worktree 必须干净且与该 SHA 一致。
 - 发布成功后，在本仓库根目录 `updates.json` 补充对应 `windows` 条目（`version` 和 `channel=preview|release`）；官网仓库随后汇总。该补充是发布后的记录，不阻塞构建或 Release；正式版晋升成功后补 `release` 条目。
