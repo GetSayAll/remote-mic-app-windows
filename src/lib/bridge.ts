@@ -1884,6 +1884,39 @@ export async function disableRc003Capture(): Promise<Rc003TaskStatus> {
   return invoke<Rc003TaskStatus>("disable_rc003_capture");
 }
 
+/**
+ * Phase 3：三键 ETW 生产门控状态（向导/诊断读取；**不是**开关——意图开关
+ * 不单独暴露给界面）。`gateReason`：`env_gate`（门禁环境变量在场，覆盖生产
+ * 门控）> `open`；其余为缺失原因。
+ */
+export type Rc003EtwGateReason =
+  | "open"
+  | "env_gate"
+  | "not_requested"
+  | "authorization_required"
+  | "registry_not_configured";
+
+export interface Rc003EtwStatus {
+  requested: boolean;
+  authorized: boolean;
+  registryConfigured: boolean;
+  gateReason: Rc003EtwGateReason;
+  productionStarted: boolean;
+}
+
+export async function getRc003EtwStatus(): Promise<Rc003EtwStatus> {
+  if (typeof window === "undefined" || !isTauriRuntime()) {
+    return {
+      requested: false,
+      authorized: false,
+      registryConfigured: false,
+      gateReason: "not_requested",
+      productionStarted: false,
+    };
+  }
+  return invoke<Rc003EtwStatus>("get_rc003_etw_status");
+}
+
 /** 本机无法使用「全按键支持」的原因（`available` 为 false 时一定有值）。 */
 export type CaptureUnsupportedReason =
   | "arch_unsupported"

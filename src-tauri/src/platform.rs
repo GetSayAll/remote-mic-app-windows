@@ -40,6 +40,10 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     ) {
         let _ = inputs;
     }
+    /// Phase 3：生产 ETW 采集是否已启动（诊断读取；默认 false）。
+    fn rc003_etw_production_started(&self) -> bool {
+        false
+    }
     fn start_raw_input(&self) -> Result<RawInputSnapshot, PlatformError>;
     fn stop_raw_input(&self) -> Result<RawInputSnapshot, PlatformError>;
     fn send_input_snapshot(&self) -> SendInputSnapshot;
@@ -296,6 +300,10 @@ impl PlatformRuntime for WindowsPlatform {
         inputs: sayall_windows::rc003_etw_pipeline::EtwProductionInputs,
     ) {
         let _ = WindowsPlatform::start_rc003_etw_production(self, inputs);
+    }
+
+    fn rc003_etw_production_started(&self) -> bool {
+        WindowsPlatform::rc003_etw_production_started(self)
     }
 
     fn start_raw_input(&self) -> Result<RawInputSnapshot, PlatformError> {

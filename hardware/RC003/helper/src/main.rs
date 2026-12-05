@@ -366,6 +366,14 @@ mod imp {
             len: *mut u32,
         ) -> i32;
         fn RegCloseKey(key: Handle) -> i32;
+        fn RegSetValueExW(
+            key: Handle,
+            name: *const u16,
+            reserved: u32,
+            ty: u32,
+            data: *const u8,
+            len: u32,
+        ) -> i32;
     }
 
     // 枚举设备节点的子节点并读属性（2026-11-25：仅用于判断共享宿主里是否有键盘类
@@ -427,6 +435,7 @@ mod imp {
 
     const HKEY_LOCAL_MACHINE: Handle = 0x8000_0002u64 as usize as Handle;
     const KEY_READ: u32 = 0x2_0019;
+    const KEY_SET_VALUE: u32 = 0x0002;
     const ERROR_SUCCESS: i32 = 0;
     const ERROR_NO_MORE_ITEMS: i32 = 259;
     const ERROR_FILE_NOT_FOUND: i32 = 2;
@@ -1031,6 +1040,78 @@ mod imp {
         } else {
             None
         }
+    }
+
+    /// Phase 3（2026-12-05）：把 BthPort 敏感日志三项写入注册表。
+    ///
+    /// 与计划任务安装共用同一次 UAC（`--install-task` 流程末尾调用）；写的是
+    /// `HKLM\\SYSTEM\\CurrentControlSet\\Services\\BthPort\\Parameters`：
+    /// `EtwLogSensitiveData=1` / `MaxEtwBytes=1024` / `EtwDropLargeEvents=0`。
+    /// 蓝牙栈在开机时读取这些值——写完后需重启一次才真正生效；重复执行幂等。
+    /// 失败只记日志、不影响任务安装本身（主程序读回注册表决定授权记录）。
+    fn apply_bthport_sensitive_config(logger: &Logger) -> bool {
+        const BT_PARAMS: &str = r"SYSTEM\CurrentControlSet\Services\BthPort\Parameters";
+        let path = to_wide(BT_PARAMS);
+        let mut key: Handle = std::ptr::null_mut();
+        let rc = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                path.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut key,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            logger.kv(
+                "[BTHPORT-CONFIG]",
+                &[
+                    ("ok", "false".to_string()),
+                    ("stage", "open".to_string()),
+                    ("rc", rc.to_string()),
+                ],
+            );
+            return false;
+        }
+        let mut ok = true;
+        for (name, value) in [
+            ("EtwLogSensitiveData", 1u32),
+            ("MaxEtwBytes", 1024u32),
+            ("EtwDropLargeEvents", 0u32),
+        ] {
+            let wide = to_wide(name);
+            let bytes = value.to_le_bytes();
+            let rc = unsafe {
+                RegSetValueExW(
+                    key,
+                    wide.as_ptr(),
+                    0,
+                    REG_DWORD,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                )
+            };
+            if rc != ERROR_SUCCESS {
+                ok = false;
+            }
+            logger.kv(
+                "[BTHPORT-CONFIG]",
+                &[
+                    ("name", name.to_string()),
+                    ("value", value.to_string()),
+                    ("rc", rc.to_string()),
+                ],
+            );
+        }
+        unsafe { RegCloseKey(key) };
+        logger.kv(
+            "[BTHPORT-CONFIG]",
+            &[
+                ("ok", ok.to_string()),
+                ("note", "需要重启一次后生效".to_string()),
+            ],
+        );
+        ok
     }
 
     // ---- HostPid 读取：类型/宽度感知 ----
@@ -6394,6 +6475,10 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             if !ok {
                 return false;
             }
+            // Phase 3（2026-12-05）：同一次 UAC 内把三键所需的 BthPort 敏感日志
+            // 配置写好（幂等、重启后生效）。失败不影响任务安装，主程序读回注册表
+            // 决定授权记录与门控状态。
+            let _config_ok = apply_bthport_sensitive_config(logger);
             logger.kv(
                 "[TASK-READY]",
                 &[
