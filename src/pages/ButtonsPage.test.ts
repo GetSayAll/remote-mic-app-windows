@@ -2938,7 +2938,8 @@ describe("buttons mapping page", () => {
     expect(await chipState(wrapper, "静音")).toBe(false);
     expect(await chipState(wrapper, "录入自定义快捷键")).toBe(false);
     expect(await chipState(wrapper, "添加应用")).toBe(false);
-    expect(wrapper.find(".mapping-editor").text()).toContain("这个键只执行你配置的动作");
+    expect(wrapper.find(".mapping-editor").text()).toContain("它原本的按键效果");
+    expect(wrapper.find(".mapping-editor").text()).toContain("「·」");
   });
 
   it("左键与其余方向键同样开放自定义并显示结构性泄漏提示", async () => {

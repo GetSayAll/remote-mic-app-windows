@@ -2766,9 +2766,9 @@ export function buttonTriggerLabel(trigger: ButtonTrigger): string {
 }
 
 /**
- * 武装族按键的"同键映射"表（对齐 crates/sayall-windows/src/send_input.rs
+ * 各按键的"原生按键效果"对应的稳定键（对齐 crates/sayall-windows/src/send_input.rs
  * 的 native_key）：映射动作与原生动作相同时，映射引擎的泄漏对冲保证
- * 冷首按单响应（原生动作已交付，引擎跳过注入）。
+ * 单响应（原生动作已交付，引擎跳过注入；additive 下每次按压都走原生）。
  */
 export const identityShortcutByButton: Partial<Record<RemoteButton, KeyCode>> = {
   ok: "enter",
@@ -2782,34 +2782,30 @@ export const identityShortcutByButton: Partial<Record<RemoteButton, KeyCode>> = 
 export type ShortcutCapability = "all" | "identity" | "none";
 
 /**
- * 按键 × 触发 × 型号 的"单响应能力"判定（2026-09-06 定稿；注入链路已由
- * examples/preset_inject_probe.rs 真机验证 36/36 全部正确——所有可见按键
- * 的所有配置均真实生效，本矩阵**只用于编辑器的信息提示**，不做门控）：
+ * 按键 × 触发 × 型号 的"单响应能力"判定（本矩阵**只用于编辑器的信息
+ * 提示**，不做门控）。2026-12-05 additive 口径：
  *
- * - **all**（直接归因族：电源 VK 0xFF/0x5F、菜单 VK_APPS）：原始键
- *   从不泄漏 → 任意配置严格单响应；
- * - **identity**（武装族常见物理 VK：确定/方向）：孤立冷首按原始键
- *   必泄漏（结构性武装死锁，公开 API 内不可根除）→ 同键映射由泄漏对冲
- *   保证单响应，其他映射"配置动作正常执行 + 冷首按附带一次原生动作"；
- * - **none**：TV（OEM_3 `~/~，同键映射不可表达）。返回/音量±现在保留为
- *   可配置按键；实际是否能收到边沿由底层设备捕获能力决定。
+ * - **all**：遥控器上没有原生按键效果的键（返回、电源、音量±）——映射
+ *   始终单响应；
+ * - **identity**（确定/方向/Home）：原生键存在（Enter/方向/Home）。
+ *   单击配成同键映射时单响应（泄漏对冲合并）；其他单击配置"映射动作 +
+ *   一次原生动作"同时生效；
+ * - **none**：原生效果无法用快捷键表达的键（菜单的右键菜单、TV 的
+ *   `~/「·」`）——任意配置都会附带原生效果。
  *
- * 2026-09-07 增补（方案 C"遥控器优先"落地，key_gate 常驻抑制族）：
- * Home/TV 已配置映射且遥控器连接期间原生按键被接管——任意按压（含孤立
- * 冷首按）严格单响应，本矩阵的 identity/none 标注对这两键仅剩编辑参考
- * 意义（见 ButtonsPage capabilityNote 的接管提示）。左键自 2026-09-08
- * 起恢复为与上/下/右/确定相同的逐键武装与泄漏对冲机制。
+ * 长按/双击一律**none**（原生无法交付组合语义/连发，配置动作总会执行，
+ * 原生单击效果同时保留）。
  */
 export function shortcutCapability(
   button: RemoteButton,
   trigger: ButtonTrigger,
   _model: RemoteModel,
 ): ShortcutCapability {
-  if (button === "power" || button === "menu") {
+  if (button === "power") {
     return "all";
   }
-  if (button === "tv") {
-    // TV 无同键映射可表达。
+  if (button === "menu" || button === "tv") {
+    // 菜单（右键菜单）/ TV（`~「·」）：原生效果无法用快捷键表达。
     return "none";
   }
   if (button === "back" || button === "volume_up" || button === "volume_down") {
