@@ -1,4 +1,6 @@
-#!/usr/bin/env node
+// Intentionally no shebang: Vitest's SSR transform fails when a CRLF checkout
+// has a hashbang (Vite issue #23034). Always run this file via `node`.
+//
 // Update the repository-root updates.json from a published GitHub Release.
 //
 // This script only records facts that already exist on an immutable release:
