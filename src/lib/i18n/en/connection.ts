@@ -7,7 +7,7 @@ export default {
 
   // 输入工具卡片与状态胶囊
   "豆包输入法": "Doubao",
-  "要开启“支持更多输入工具”": "Turn on “More Input Tools”",
+  "按住语音键说话，松开出字": "Hold the voice button, speak, then release to insert text",
   "微信输入法": "WeType",
   "用默认语音键，最省事": "Uses the default voice trigger key; simplest option",
   "Vokie": "Vokie",
@@ -220,14 +220,6 @@ export default {
   "左 Win": "Left Win",
   "左 Alt": "Left Alt",
   "不按键": "No key",
-  "支持更多输入工具": "More Input Tools",
-  "“支持更多输入工具”": "“More Input Tools”",
-  "微信输入法不需要“支持更多输入工具”开关。":
-    "WeType does not need the “More Input Tools” switch.",
-  "“支持更多输入工具”在这台电脑上暂不可用；新版本支持后会恢复正常。":
-    "“More Input Tools” is not available on this PC yet. It will work again in a version that supports it.",
-  "这台电脑暂不支持“支持更多输入工具”，其他按键不受影响。":
-    "This PC does not support “More Input Tools” yet. Other buttons are not affected.",
 
   // 照着做
   "照着做（只做一次）": "Follow these steps (once)",

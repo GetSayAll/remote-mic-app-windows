@@ -351,9 +351,9 @@ const fullKeyFailure = computed(() => {
 });
 
 /**
- * 「全按键支持 / 支持更多输入工具」的**实际生效状态**（2026-11-25）。
+ * 「全按键支持」的**实际生效状态**（2026-11-25）。
  *
- * 与连接页、按键页同一来源（`get_rc003_bridge_snapshot` 的 `captureHealth`）。
+ * 与按键页同一来源（`get_rc003_bridge_snapshot` 的 `captureHealth`）。
  * 向导以前只看 `enabled`（用户意图）与本机架构，助手根本没连上时仍显示「已开启」，
  * 第⑥步必然失败且卡片写错原因。这里 5 s 轮询一次，开着但没生效时在开关旁/测试页
  * 明确说一句（文案复用 `captureInactiveText`，不新增措辞）。

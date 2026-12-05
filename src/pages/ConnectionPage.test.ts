@@ -586,9 +586,9 @@ describe("VB-CABLE first-launch guidance", () => {
     const order = wrapper.findAll(".tool-card strong").map((node) => node.text());
     expect(order).toEqual(["豆包输入法", "微信输入法", "Typeless", "Vokie", "其他工具"]);
     expect(selectedToolCard(wrapper)).toBe("微信输入法");
-    // 微信不需要"支持更多输入工具"开关，面板不渲染它。
+    // 2026-12-05：该名称已停用，连接页不再出现任何相关开关或文案。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
-    expect(wrapper.text()).toContain("微信输入法不需要“支持更多输入工具”开关");
+    expect(wrapper.text()).not.toContain("支持更多输入工具");
     wrapper.unmount();
   });
 

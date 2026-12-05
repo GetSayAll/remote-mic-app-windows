@@ -231,7 +231,7 @@ const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
 
 /** 工具卡片顺序：豆包第一（2026-09-30 Andy 要求），Typeless / Vokie 在“其他工具”之前。 */
 const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
-  { id: "doubao", name: "豆包输入法", note: "要开启“支持更多输入工具”" },
+  { id: "doubao", name: "豆包输入法", note: "按住语音键说话，松开出字" },
   { id: "wechat", name: "微信输入法", note: "用默认语音键，最省事" },
   { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
   { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
@@ -1766,7 +1766,6 @@ onUnmounted(() => {
                 {{ toolChordPill("wechat").label }}
               </span>
             </div>
-            <p class="tiny muted">{{ t("微信输入法不需要“支持更多输入工具”开关。") }}</p>
           </div>
 
           <div v-else-if="voiceInputTool === 'vokie'" class="tool-panel">
