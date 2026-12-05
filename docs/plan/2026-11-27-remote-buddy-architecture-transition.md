@@ -304,6 +304,8 @@ Raw Input + `key_gate` 路径出现：闲置首按原生 ← 先到前台；4 �
 未映射 TV 键在两条路径都原生漏字符（既有边界）。结论：普通键 Helper 保留，
 Phase 4 不得退役普通键；三键（ETW）/语音（broker）迁移不受影响。
 详见 `Bugs/2026-12-05-rc003-ordinary-keys-gate.md`。
+去 Helper 的替代路线（additive/Interception/自研驱动）与已完成实验（含 HID GATT 否决）
+见 `docs/investigations/2026-12-05-rc003-ordinary-key-suppression-routes.md`。
 
 任一项未通过：保留旧 Helper（或该型号）当前负责的普通键，并按 §5.10 继续负责尚未交接的三键；语音/三键仍可独立迁移。通过后才允许把普通键退役列入清理阶段。
 
