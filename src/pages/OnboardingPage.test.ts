@@ -453,26 +453,22 @@ describe("Onboarding wizard shell", () => {
     ).toBe(true);
   });
 
-  it("全按键支持说明页：默认可继续，并说明首次开启需重启一次", async () => {
+  it("全按键支持说明页：默认可继续，三键已默认可用", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
     const wrapper = await mountWizard(connectedRuntime());
 
     expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("full_key");
     expect(wrapper.text()).toContain("开启全按键支持");
+    // 2026-12-05：三键由安装授权默认开启，本步只剩普通按键的增强接管。
     expect(wrapper.text()).toContain(
-      "开启后，遥控器上的所有按键都能设置自定义功能，包括 Windows 默认收不到的返回 / 音量+ / 音量−。",
+      "返回 / 音量+ / 音量− 已经默认可用。开启后，其他按键在个别软件里不生效时，会改用增强方式接管。",
     );
-    // 2026-12-05：豆包语音已迁到独立兼容组件，说明里不再声称豆包依赖全按键。
     expect(wrapper.text()).not.toContain("豆包语音输入也需要它");
-    // 可选但建议开启：强调条必须直接可见，且只讲三键收益。
-    expect(wrapper.text()).toContain("建议开启");
-    expect(wrapper.text()).toContain("开启后，返回 / 音量+ / 音量− 才能自定义。");
-    expect(wrapper.text()).toContain("现在不开启也可以继续；以后可以在“按键”页随时打开。");
+    expect(wrapper.text()).not.toContain("建议开启");
+    expect(wrapper.text()).toContain("不开启也可以继续，不影响返回 / 音量+ / 音量− 和语音。");
     expect(wrapper.text()).toContain("开启时 Windows 会弹出授权窗口，请选择“是”。");
-    // 大白话的重启说明：只讲影响面，不提配置/驱动等机制词。
-    expect(wrapper.text()).toContain(
-      "首次开启后需要重启一次电脑，返回 / 音量+ / 音量− 才能使用；重启前这三个键暂时没有反应，其他按键和语音照常。",
-    );
+    // 重启说明已随安装授权迁移（不再长在开关步骤里）。
+    expect(wrapper.text()).not.toContain("重启");
     for (const bad of ["ETW", "BthPort", "注册表", "驱动", "内核", "组件"]) {
       expect(wrapper.text()).not.toContain(bad);
     }
@@ -501,10 +497,6 @@ describe("Onboarding wizard shell", () => {
 
     // 每次开启都先确认（2026-10-03 定稿）：确认前不调用 IPC。
     expect(wrapper.text()).toContain("开启“全按键支持”？");
-    // 弹窗提示首次开启需重启一次（2026-12-05 大白话版）。
-    expect(wrapper.text()).toContain(
-      "第一次开启后需要重启一次电脑，返回 / 音量+ / 音量−才能使用；重启前这三个键暂时没有反应。",
-    );
     expect(mocks.enableRc003Capture).not.toHaveBeenCalled();
     const confirm = wrapper.findAll("button").find((button) => button.text() === "开启");
     expect(confirm).toBeDefined();
@@ -515,8 +507,8 @@ describe("Onboarding wizard shell", () => {
     expect((wrapper.find(".onboarding-switch input").element as HTMLInputElement).checked).toBe(
       true,
     );
-    expect(wrapper.text()).toContain("已开启。返回 / 音量+ / 音量− 现在也能自定义。");
-    expect(wrapper.text()).not.toContain("现在不开启也可以继续");
+    expect(wrapper.text()).toContain("已开启。其他按键会优先使用增强方式接管。");
+    expect(wrapper.text()).not.toContain("不开启也可以继续");
     // 授权日志按第④步记录，不得沿用第⑤步的 doubao 标记。
     const auth = onboardingEvents("authorization");
     expect(auth.map((p) => p.result)).toEqual(["unknown", "passed"]);
@@ -543,12 +535,12 @@ describe("Onboarding wizard shell", () => {
     const input = wrapper.find(".onboarding-switch input");
     expect(input.attributes("disabled")).toBeDefined();
     expect(wrapper.find(".toggle-spinner").exists()).toBe(true);
-    expect(wrapper.text()).not.toContain("现在不开启也可以继续");
-    expect(wrapper.text()).not.toContain("已开启。返回");
+    expect(wrapper.text()).not.toContain("不开启也可以继续");
+    expect(wrapper.text()).not.toContain("已开启。");
 
     resolveEnable({ ...mocks.rc003Disabled, enabled: true });
     await flushPromises();
-    expect(wrapper.text()).toContain("已开启。返回 / 音量+ / 音量− 现在也能自定义。");
+    expect(wrapper.text()).toContain("已开启。其他按键会优先使用增强方式接管。");
     wrapper.unmount();
   });
 
