@@ -818,17 +818,41 @@ impl Default for WindowsPlatform {
             );
             // RC003 三键 ETW 管线（Phase 2，开发/验证门禁 SAYALL_RC003_ETW=1；
             // 未设置时完全不启动，行为与现状一致）。owner 交接见 §5.10。
-            // 发现证据由 Ready 后的 gatt_refresh 产生（ble.rs）；不再用
-            // attach 时断链补偿——它会立刻打断刚建立的绑定（真机门禁实测）。
+            // 发现证据由 Ready 后的 gatt_refresh 产生（ble.rs）。
             // Phase 3（2026-12-05）：意图/授权/注册表三分后，生产门控在 setup
             // 里经 `start_rc003_etw_production` 延迟启动（见 src-tauri）。
+            //
+            // 绑定窗口补偿（2026-12-05）：开机时 BLE 可能先于采集器就绪，
+            // Discovery 落在中继附着之前。中继 attach 后给在途发现 3 秒宽限；
+            // 仍未绑定且语音空闲才重建一次链路（不打断刚建立的绑定——
+            // 早前立即补偿曾把 in-flight 绑定打断，真机门禁定位）。
+            let etw_bound = Arc::new(AtomicBool::new(false));
+            let attach_rediscover_runtime = Arc::clone(&runtime);
+            let attach_bound = Arc::clone(&etw_bound);
+            let etw_on_attach: crate::bthport_etw_relay::AttachNotify = Arc::new(move || {
+                let runtime = Arc::clone(&attach_rediscover_runtime);
+                let bound = Arc::clone(&attach_bound);
+                let _ = std::thread::Builder::new()
+                    .name("etw-attach-rebind".to_owned())
+                    .spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        if !bound.load(Ordering::Relaxed) {
+                            ble::gatt_note(
+                                "three_key_etw attach=unbound action=rediscover".to_owned(),
+                            );
+                            runtime.rediscover_now();
+                        }
+                    });
+            });
             let etw_pipeline = Arc::new(rc003_etw_pipeline::PipelineDeps {
                 intent: Arc::clone(&enhanced_capture_enabled),
                 bridge: Arc::clone(&rc003_bridge),
                 engine: button_mapping.sender(),
                 ble_state: runtime.state_handle(),
+                bound: etw_bound,
+                on_attach: Some(etw_on_attach),
             });
-            rc003_etw_pipeline::spawn_from_env(&etw_pipeline, None);
+            rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
             key_suppressor::set_remote_hid_activity_notify(Box::new(move || {
