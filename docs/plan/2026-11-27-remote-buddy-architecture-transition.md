@@ -1,5 +1,7 @@
 # SayAll Windows 全面转向 Remote Buddy 技术路线的开发计划
 
+开发接手请从[实现交接](2026-12-05-windows-frida-free-implementation.md)开始。[目标架构 HTML](2026-12-05-windows-target-architecture.html) 与[可编辑图稿](2026-12-05-windows-target-architecture.md)说明最终产品。下文保留按日期记录的迁移阶段与对照实验。
+
 - 状态：开发计划。本文定义迁移目标、交付顺序与验收条件。手机首版（1A）已交付并在真机通过；实体语音（1B/1C）与按键（Phase 2）新路径尚待实现和真机验收。
 - 修订：2026-12-04。SayAll 主线 [`276b63e4`](https://github.com/GetSayAll/remote-mic-app-windows/commit/276b63e466229a0cc6b2b37b62c8763589e70c34)，Remote Buddy Windows [`b05f38b`](https://github.com/zfdang/remote-buddy-windows/tree/b05f38bc7fe5138e82528e0493804e41f9c8a80d)。
 - 交付范围：Windows 公开宿主、私有移动端运行时接线、可选机器级组件、安装与更新。产品继续支持小米 RC001、RC003 和已配对的 SayAll 移动端。
