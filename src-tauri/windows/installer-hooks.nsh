@@ -246,11 +246,12 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ;     被拷进临时目录（$EXEDIR != $INSTDIR），直接写 `uninstalled=<tick>`。
   ;     卸载后重装（任意时距）：标记一律**保留**——应用启动对账据此把
   ;     开关回落为关闭，重开时强制重装任务（必弹 UAC）。
-  ;   * 维护模式卸载（双击安装包 → 已安装页选「卸载」）：旧卸载器被
-  ;     `_?=$INSTDIR` 原位调用，只写待决文件（pending-uninstall=旧版本）；
+  ;   * 原位卸载（双击安装包 → 已安装页选「卸载」）：旧卸载器被
+  ;     `_?=$INSTDIR` 原位调用，删除任务与运行时目录、只留待决文件；
   ;     向导随即继续重装（PageLeaveReinstall 成功路径不退出），走到本钩子
-  ;     由 SayAllResolveUninstallPending 裁决：待决版本 == 本版本 → 写撤销
-  ;     凭证；否则（升级）→ 删待决、授权保留。
+  ;     由 SayAllResolveUninstallPending 裁决：待决文件存在 → 写撤销凭证
+  ;     （**不分版本**——卸载器已经删了任务，版本号不能推翻这一事实；
+  ;     2026-12-05 真机修正，见该宏说明）。
   ;   * 过渡清理（只针对旧版卸载器）：877a3c5 时代及更早的卸载器没有
   ;     $EXEDIR 判断，升级路径也会写标记（裸 tick / 旧格式 reauth）——
   ;     fresh（≤120s）或 legacy 才删除，否则升级会把开关打回关闭。
@@ -359,45 +360,43 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   Pop $R9
 !macroend
 
-; ── 维护模式卸载的裁决（2026-09-28 二次定稿）────────────────────────
-; 原位调用的旧卸载器只会留下待决文件（见 SayAllStopHelper 的 Else 分支），
-; 本宏在 PREINSTALL 里裁决——能走到安装节 = 本轮安装必然继续，「卸载后
-; 向导被取消」的场景不会进入这里（待决文件留到下一次安装裁决）：
-;   * 待决文件不存在（真卸载的 revoked 标记、静默升级、全新安装、
-;     「不卸载」的升级/修复）→ 无操作；
-;   * 内容 == pending-uninstall=${VERSION}（同版本）→ 维护模式卸载后
-;     向导重装：写撤销凭证 `uninstalled=<tick>`（新格式，任何安装不得
-;     删除），应用启动据此回落开关，重开时必弹 UAC；
-;   * 内容是其他版本 → 升级路径的原位卸载：删待决文件，授权保留。
+; ── 原位卸载的裁决（2026-09-28 立；2026-12-05 修正跨版本语义）──────────
+; 原位调用（`_?=$INSTDIR`）的旧卸载器只会留下待决文件（见 SayAllStopHelper
+; 的 Else 分支），本宏在 PREINSTALL 里裁决——能走到安装节 = 本轮安装必然
+; 继续，「卸载后向导被取消」的场景不会进入这里（待决文件留到下一次安装裁决）：
+;   * 待决文件不存在（静默升级、全新安装、「不卸载」的升级/修复）→ 无操作；
+;   * 待决文件存在 → 原位卸载器已按卸载语义执行（删除任务与运行时目录、
+;     停用助手）；无论其版本号与本次安装是否相同，都写撤销凭证
+;     `uninstalled=<tick>`（新格式，任何安装不得删除），应用启动据此要求
+;     重新确认授权，重开开关时必弹 UAC 重建任务。
+; 2026-12-05 真机修正：旧裁决把「不同版本」当作升级并「授权保留」，但原位
+; 卸载器在两种版本下都删除了计划任务——1.9.41 维护卸载 → 装 1.9.43 后出现
+; task_missing 且没有重授权凭证的半状态。版本号不能推翻「任务已删」这一
+; 既成事实，故不再按版本分流。
 ; 待决文件无论哪条出路都会被删除——它只是「原位卸载刚发生」的瞬时信号，
 ; 不承载跨安装语义（跨安装凭证只有 uninstalled= 标记）。本宏必须先于
 ; SayAllClearFreshReauthMarker 执行：裁决写下的凭证是 revoked 新格式，
 ; 过渡清理不会碰它，顺序即语义。
 !macro SayAllResolveUninstallPending _uid
   Push $R8
-  Push $R9
   Push $0
   ClearErrors
   FileOpen $0 "$LOCALAPPDATA\SayAll\rc003-uninstall-pending" r
   ${If} ${Errors}
     Goto sayall_pending_done_${_uid}
   ${EndIf}
-  FileRead $0 $R9
   FileClose $0
-  ${If} $R9 == "pending-uninstall=${VERSION}"
-    ; 同版本：维护模式卸载 → 撤销授权（与真卸载同一凭证格式）
-    CreateDirectory "$LOCALAPPDATA\SayAll"
-    System::Call "kernel32::GetTickCount() i .R8"
-    FileOpen $0 "$LOCALAPPDATA\SayAll\rc003-reauth-required" w
-    ${If} $0 != 0
-      FileWrite $0 "uninstalled=$R8"
-      FileClose $0
-    ${EndIf}
+  ; 待决文件存在 = 原位卸载已删除计划任务：写撤销凭证（与真卸载同一格式）。
+  CreateDirectory "$LOCALAPPDATA\SayAll"
+  System::Call "kernel32::GetTickCount() i .R8"
+  FileOpen $0 "$LOCALAPPDATA\SayAll\rc003-reauth-required" w
+  ${If} $0 != 0
+    FileWrite $0 "uninstalled=$R8"
+    FileClose $0
   ${EndIf}
   Delete "$LOCALAPPDATA\SayAll\rc003-uninstall-pending"
   sayall_pending_done_${_uid}:
   Pop $0
-  Pop $R9
   Pop $R8
 !macroend
 
