@@ -145,10 +145,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
       ];
       switch (ctx.tool) {
         case "doubao":
-          rows.push({
-            label: t("「支持更多输入工具」已开启"),
-            state: ctx.captureEnabled ? "ok" : "warn",
-          });
+          // 豆包语音由设备级语音服务承载，不再有额外开关要求（2026-12-05）。
           break;
         case "vokie":
           rows.push({

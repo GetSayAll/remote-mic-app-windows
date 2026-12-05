@@ -37,7 +37,6 @@ function makeContext(
     },
     voiceTool: {
       tool: "wechat",
-      doubaoCaptureEnabled: false,
       vokieInstalled: false,
       vokieRunning: false,
       typelessInstalled: false,
@@ -132,17 +131,12 @@ describe("onboarding gates", () => {
     ["voice_tool", { voiceTool: { tool: null } }, "tool.not_selected"],
     [
       "voice_tool",
-      { voiceTool: { tool: "doubao", doubaoCaptureEnabled: false } },
-      "tool.doubao.authorization_required",
-    ],
-    [
-      "voice_tool",
-      { voiceTool: { tool: "doubao", doubaoCaptureEnabled: true, typelessRunning: true } },
+      { voiceTool: { tool: "doubao", typelessRunning: true } },
       "tool.conflict.typeless_running",
     ],
     [
       "voice_tool",
-      { voiceTool: { tool: "doubao", doubaoCaptureEnabled: true, vokieRunning: true } },
+      { voiceTool: { tool: "doubao", vokieRunning: true } },
       "tool.conflict.vokie_running",
     ],
     [
@@ -208,7 +202,6 @@ describe("onboarding gates", () => {
   it("keeps 豆包 blocked until both Vokie and Typeless are quit", () => {
     const base = {
       tool: "doubao" as const,
-      doubaoCaptureEnabled: true,
       vokieRunning: true,
       typelessRunning: true,
     };
@@ -282,7 +275,7 @@ describe("onboarding gates", () => {
     expect(
       evaluateGate(
         "voice_tool",
-        makeContext({ voiceTool: { tool: "doubao", doubaoCaptureEnabled: true, vokieRunning: false } }),
+        makeContext({ voiceTool: { tool: "doubao", vokieRunning: false } }),
       ),
     ).toEqual({ ok: true, code: null });
     expect(
@@ -300,11 +293,11 @@ describe("onboarding gates", () => {
     ).toEqual({ ok: true, code: null });
   });
 
-  it("checks conflict before authorization for doubao so the user fixes the tool clash first (D4)", () => {
+  it("checks the tool clash first for doubao (D4)", () => {
     const gate = evaluateGate(
       "voice_tool",
       makeContext({
-        voiceTool: { tool: "doubao", doubaoCaptureEnabled: false, vokieRunning: true },
+        voiceTool: { tool: "doubao", vokieRunning: true },
       }),
     );
     expect(gate.code).toBe("tool.conflict.vokie_running");

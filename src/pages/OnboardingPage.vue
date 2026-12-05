@@ -51,7 +51,6 @@ import {
   type RemoteButton,
   type RuntimeSnapshot,
   type TypelessInstallation,
-  type VoiceAudioHealth,
   type VoiceInputTool,
   type VokieInstallation,
 } from "../lib/bridge";
@@ -446,26 +445,6 @@ const fullKeyHealthText = computed<string | null>(() => {
     : null;
 });
 
-/** 第⑤/⑥步（已选豆包）的同一句提示：豆包语音键依赖报告层，没生效时先说明原因。 */
-const voiceCaptureHint = computed<string | null>(() => {
-  if (stagedTool.value !== "doubao") return null;
-  const health = captureHealth.value;
-  if (health === "unknown") return null;
-  const visible = shouldShowCaptureInactive({
-    switchState: captureSwitchState({
-      enabled: rc003Status.value?.enabled === true,
-      busy: captureBusy.value,
-      unsupported: captureSupportUnavailable.value,
-    }),
-    health,
-    linkReady: CONNECTED_PHASES.includes(
-      props.runtime?.platform.connection.phase ?? "idle",
-    ),
-  });
-  return visible
-    ? captureInactiveText(t("支持更多输入工具"), captureHealthReason.value)
-    : null;
-});
 const vokie = ref<VokieInstallation | null>(null);
 const typeless = ref<TypelessInstallation | null>(null);
 const typelessRunning = computed(() => typeless.value?.running === true);
@@ -528,10 +507,9 @@ const gateContext = computed<OnboardingContext>(() => {
         (audioSnapshot.value?.phase ?? platform?.audio.phase ?? "unconfigured") === "ready",
       lastError: audioSnapshot.value?.lastError ?? platform?.audio.lastError ?? null,
     },
-    // 输入工具步骤：工具/授权/运行状态都来自本向导会话内的实时探测。
+    // 输入工具步骤：工具与运行状态都来自本向导会话内的实时探测。
     voiceTool: {
       tool: stagedTool.value ?? configuredTool.value,
-      doubaoCaptureEnabled: rc003Status.value?.enabled === true,
       vokieInstalled: vokie.value?.installed === true,
       vokieRunning: vokie.value?.running === true,
       typelessInstalled: typeless.value?.installed === true,
@@ -621,8 +599,6 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "tool.conflict.vokie_running": "Vokie 正在运行，它会抢先响应右 Alt；请先退出 Vokie，再继续。",
   "tool.conflict.typeless_running":
     "Typeless 正在运行，它和豆包都用右 Alt；请先退出 Typeless，再继续。",
-  "tool.doubao.authorization_required":
-    "豆包需要开启「支持更多输入工具」：打开开关并按提示完成系统授权。",
   "tool.vokie.not_installed": "没有检测到 Vokie；从官网安装后回来重新检测。",
   "tool.vokie.not_running": "Vokie 没有运行；打开它再重新检测。",
   "tool.typeless.not_installed": "没有检测到 Typeless；从官网安装后回来重新检测。",
@@ -2664,43 +2640,6 @@ async function pollVoiceTest(): Promise<void> {
   }
 }
 
-/**
- * 失败瞬间现读捕获状态（2026-10-14 现场）：失败解释要用**当时**的事实，不能拿进入
- * 步骤时的旧值。读不到按 `unknown`（不加解释句、保留原排查文案）。
- * 仅 `voice.no_transcript` + 豆包（按设计忽略注入键、必须走报告层合成的工具）时调用。
- */
-async function readCaptureHealthForVoiceFailure(): Promise<Rc003CaptureHealth | "unknown"> {
-  try {
-    const snapshot = await getRc003BridgeSnapshot();
-    return normalizeCaptureHealth(snapshot?.captureHealth);
-  } catch {
-    return "unknown";
-  }
-}
-
-/**
- * 失败瞬间现读失败解释所需的全部事实（2026-10-24）：捕获状态只对豆包有意义，
- * 音频完整度对所有输入工具都适用。runtime 读失败按 unknown（不提示），
- * 不阻塞失败卡的基线文案。
- */
-async function readVoiceFailureEvidence(): Promise<{
-  captureHealth: Rc003CaptureHealth | "unknown";
-  audioHealth: VoiceAudioHealth;
-}> {
-  const [runtime, captureHealth] = await Promise.all([
-    getRuntimeSnapshot().catch(() => null),
-    stagedTool.value === "doubao"
-      ? readCaptureHealthForVoiceFailure()
-      : Promise.resolve("unknown" as const),
-  ]);
-  return {
-    captureHealth,
-    audioHealth: normalizeVoiceAudioHealth(
-      runtime?.platform.connection.voiceAudioHealth,
-    ),
-  };
-}
-
 function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
   voiceResult.value = terminal;
   voicePhase.value = "terminal";
@@ -2714,39 +2653,34 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
     const voiceAudioHealth = normalizeVoiceAudioHealth(
       props.runtime?.platform.connection.voiceAudioHealth,
     );
-    // 先落基线文案（同步、不留空窗）；「支持更多输入工具」未生效时的专门解释再异步细化
-    // （判据在**失败瞬间**现读，见 readCaptureHealthForVoiceFailure）。
+    // 豆包语音由设备级语音服务承载（2026-12-05），失败解释不再参考捕获开关状态。
     voiceFailureMessage.value = voiceFailureText(
       code,
-      "unknown",
       voiceAudioHealth,
       voiceToolTapMode.value,
     );
     if (code === "voice.no_transcript") {
-      // 陈旧保护用**会话世代**（voiceAttemptSerial）而不是对象引用：`voiceResult` 是
-      // `ref`，Vue 会把赋进去的对象深包装成独立 proxy——"原对象 === proxy" 恒为 false
-      // （2026-10-14 测试实证：首版实现因此被静默拦成"永远只显示基线文案"）。
+      // 音频完整度可能比 props 里的旧值更新：失败瞬间现读一次运行时快照。
+      // 会话世代作废迟到的回调（Vue ref 深代理陷阱，2026-10-14）。
       const attemptSerial = voiceAttemptSerial;
-      void readVoiceFailureEvidence().then(({ captureHealth, audioHealth }) => {
-        if (
-          attemptSerial === voiceAttemptSerial &&
-          voiceResult.value?.result === "failed" &&
-          !voiceLateAccepted.value
-        ) {
-          voiceFailureMessage.value = voiceFailureText(
-            code,
-            captureHealth,
-            audioHealth,
-            voiceToolTapMode.value,
+      void getRuntimeSnapshot()
+        .then((runtime) => {
+          const audioHealth = normalizeVoiceAudioHealth(
+            runtime?.platform.connection.voiceAudioHealth,
           );
-          // 分流采用了哪一支要留痕（2026-10-14 / LOGGING.md 的"一次报障一次日志"：
-          // 失败瞬间的 capture 值与几十秒后排查时的当前值可能不同，没有这行
-          // 就分不清"分流判错"还是"现场已变"）。
-          reportStepAction("voice_test", "failure_text_branch", "passed", {
-            detail: `capture_${captureHealth}_audio_${audioHealth}`,
-          });
-        }
-      });
+          if (
+            attemptSerial === voiceAttemptSerial &&
+            voiceResult.value?.result === "failed" &&
+            !voiceLateAccepted.value
+          ) {
+            voiceFailureMessage.value = voiceFailureText(
+              code,
+              audioHealth,
+              voiceToolTapMode.value,
+            );
+          }
+        })
+        .catch(() => {});
     }
   }
   reportOnboardingEvent({
@@ -2953,10 +2887,6 @@ async function retryVoiceTest(): Promise<void> {
             v-else-if="step === 'voice_tool'"
             :tool="stagedTool"
             :hotkey-label="hotkeyLabel"
-            :capture-enabled="rc003Status?.enabled === true"
-            :capture-busy="captureBusy"
-            :capture-hint="captureHint"
-            :capture-health-hint="voiceCaptureHint ?? ''"
             :conflict="stagedTool === 'doubao' && vokie?.running === true"
             :typeless-running="stagedTool === 'doubao' && typelessRunning"
             :vokie="vokie"
@@ -2971,7 +2901,6 @@ async function retryVoiceTest(): Promise<void> {
             :other-keys="otherKeys"
             :message="toolMessage"
             @select-tool="selectTool"
-            @toggle-capture="requestCaptureToggle"
             @open-vokie-site="openVokieSite"
             @launch-vokie="launchVokieApp"
             @refresh-vokie="refreshVokieState"
@@ -2995,7 +2924,6 @@ async function retryVoiceTest(): Promise<void> {
             :audio-text="voiceAudioText"
             :show-ime-checklist="voiceToolNeedsIme"
             :ime-hint="imeHint"
-            :capture-hint="voiceCaptureHint ?? ''"
             :tap-mode="voiceToolTapMode"
             @input="onVoiceInput"
             @focus="onVoiceBoxFocus"
