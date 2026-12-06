@@ -9509,7 +9509,16 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let shared = HOST_SHARED.load(Ordering::Relaxed);
         let no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
         let legacy_whitelist_learned = LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
-        if shared && !no_other_keyboard && !legacy_whitelist_learned {
+        let source_ready = agent_source_ready(
+            capable,
+            source_present,
+            exclusive,
+            no_other_keyboard,
+            legacy_whitelist_learned,
+        );
+        // 只有**真的走过滤分支**时才记这条；新代 + 来源就绪时即使宿主共享且有
+        // 键盘也不需要让出，误报会让现场误以为在降级运行（2026-12-06 评审）。
+        if shared && !no_other_keyboard && !source_ready {
             logger.kv(
                 "[SHARED-HOST]",
                 &[
