@@ -2122,6 +2122,49 @@ describe("buttons mapping page", () => {
     expect(wrapper.text()).toContain("上次聚焦失败：没有找到可用的输入框");
   });
 
+  it("打开应用失败时底部提示指向应用本身，而不是误报按键监听问题", async () => {
+    vi.mocked(getButtonMappingSnapshot).mockResolvedValueOnce({
+      enabled: true,
+      gateActive: true,
+      listenerActive: true,
+      swallowedEdges: 0,
+      leakedDowns: 0,
+      firedGestures: 1,
+      uipiBlocked: 0,
+      lastFired: null,
+      lastError: "打开应用失败：ShellExecuteW 返回 HINSTANCE(2)",
+    } as never);
+    const wrapper = await mountPage();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "没能打开这个应用。请确认它还在电脑上，或重新选择应用后再试。",
+    );
+    expect(wrapper.text()).not.toContain("按键监听遇到问题");
+    wrapper.unmount();
+  });
+
+  it("门控未运行时底部提示仍然引导重连遥控器", async () => {
+    vi.mocked(getButtonMappingSnapshot).mockResolvedValueOnce({
+      enabled: true,
+      gateActive: false,
+      listenerActive: true,
+      swallowedEdges: 0,
+      leakedDowns: 0,
+      firedGestures: 0,
+      uipiBlocked: 0,
+      lastFired: null,
+      lastError: "按键映射门控未运行，已保持观察模式（不注入，避免双输入）",
+    } as never);
+    const wrapper = await mountPage();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "按键监听遇到问题，请到连接页重新连接遥控器后再试。",
+    );
+    wrapper.unmount();
+  });
+
   it("opens the requested button editor from a navigation request", async () => {
     const wrapper = await mountPage("rc003", { button: "ok", trigger: "long" });
     await flushPromises();

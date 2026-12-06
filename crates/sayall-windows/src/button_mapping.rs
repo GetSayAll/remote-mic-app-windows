@@ -844,6 +844,11 @@ struct EngineState {
     fired_gestures: u64,
     last_fired: Option<FiredGesture>,
     last_error: Option<String>,
+    /// 写入 `last_error` 时的手势计数。之后的任意一次手势都会让
+    /// `fired_gestures` 增长；若那条手势没有再写入新错误，说明它没有失败，
+    /// 这条错误即过期，由 [`ButtonMappingRuntime::snapshot`] 清除
+    /// （2026-12-06：打开应用失败后红字常驻到重启，用户无法自行消除）。
+    last_error_gesture: u64,
     /// 向导等场景的临时暂挂：观察照旧，动作不执行。
     suspended: bool,
 }
@@ -1071,6 +1076,12 @@ impl ButtonMappingRuntime {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = mappings.clone();
         let _ = self.sender.send(EngineMessage::MappingsChanged);
+        // 配置已更新：上一次动作失败属于旧配置，页面不应再挂旧红字
+        // （2026-12-06：改完映射后旧错误仍在，用户会以为没保存成功）。
+        let had_error = lock_state(&self.state).last_error.take().is_some();
+        if had_error {
+            crate::ble::gatt_note("map_error action=cleared reason=mappings_updated".to_owned());
+        }
     }
 
     /// 更新键位方案覆盖层。
@@ -1145,9 +1156,18 @@ impl ButtonMappingRuntime {
     pub fn snapshot(&self) -> ButtonMappingSnapshot {
         let gate_active = key_gate::is_gate_thread_alive();
         let mut state = lock_state(&self.state);
-        let cleared = gate_active && state.last_error.as_deref() == Some(GATE_NOT_ALIVE_ERROR);
-        if cleared {
-            state.last_error = None;
+        let mut cleared = None;
+        if state.last_error.is_some() {
+            if gate_active && state.last_error.as_deref() == Some(GATE_NOT_ALIVE_ERROR) {
+                cleared = Some("gate_recovered");
+            } else if state.fired_gestures > state.last_error_gesture {
+                // 之后的手势都已被处理且没有再写入新错误：这条错误已过期
+                // （2026-12-06：打开应用失败的红字曾常驻到重启，用户无法消除）。
+                cleared = Some("newer_gesture");
+            }
+            if cleared.is_some() {
+                state.last_error = None;
+            }
         }
         let snapshot = ButtonMappingSnapshot {
             enabled: read_lock(&self.mappings).enabled,
@@ -1162,8 +1182,8 @@ impl ButtonMappingRuntime {
             last_focus: self.injector.focus_report(),
         };
         drop(state);
-        if cleared {
-            crate::ble::gatt_note("map_error action=cleared reason=gate_recovered".to_owned());
+        if let Some(reason) = cleared {
+            crate::ble::gatt_note(format!("map_error action=cleared reason={reason}"));
         }
         snapshot
     }
@@ -1451,8 +1471,10 @@ fn drain_app_switcher_end(session: &mut AppSwitcherSession, state: &Arc<Mutex<En
         end.confirmations
     ));
     if end.alt_still_down {
-        lock_state(state).last_error =
-            Some("应用切换器没能释放 Alt，请按一次键盘 Alt 键恢复".to_owned());
+        note_map_error(
+            state,
+            "应用切换器没能释放 Alt，请按一次键盘 Alt 键恢复".to_owned(),
+        );
     }
 }
 
@@ -2054,8 +2076,7 @@ fn engine_worker(
                                 "map_app_switcher phase={} result=failed source=macro error_domain=send_input retryable=true error={error}",
                                 if was_active { "tab" } else { "start" }
                             ));
-                            lock_state(&state).last_error =
-                                Some("打开应用切换器失败，请重试".to_owned());
+                            note_map_error(&state, "打开应用切换器失败，请重试".to_owned());
                         }
                     }
                     drain_app_switcher_end(&mut app_switcher, &state);
@@ -2276,7 +2297,7 @@ fn apply_directional_step(
                 crate::ble::gatt_note(format!(
                         "map_directional_hold phase=start result=failed button={button:?} error_domain=send_input retryable=true error={error}"
                     ));
-                lock_state(state).last_error = Some(format!("按住方向键失败：{error}"));
+                note_map_error(state, format!("按住方向键失败：{error}"));
             }
         },
         DirectionalHoldStep::Stop(button, chord) => {
@@ -2284,7 +2305,7 @@ fn apply_directional_step(
                 crate::ble::gatt_note(format!(
                     "map_directional_hold phase=stop result=failed button={button:?} error_domain=send_input retryable=true error={error}"
                 ));
-                lock_state(state).last_error = Some(format!("释放方向键失败：{error}"));
+                note_map_error(state, format!("释放方向键失败：{error}"));
             } else {
                 crate::ble::gatt_note(format!(
                     "map_directional_hold phase=stop result=ok button={button:?} chord={}",
@@ -2297,7 +2318,7 @@ fn apply_directional_step(
                 crate::ble::gatt_note(format!(
                     "map_directional_hold phase=tap result=failed button={button:?} error_domain=send_input retryable=true error={error}"
                 ));
-                lock_state(state).last_error = Some(format!("方向键点按失败：{error}"));
+                note_map_error(state, format!("方向键点按失败：{error}"));
             } else {
                 crate::ble::gatt_note(format!(
                     "map_directional_hold phase=tap result=ok button={button:?} chord={}",
@@ -2320,7 +2341,7 @@ fn release_directional_holds(
             crate::ble::gatt_note(format!(
                 "map_directional_hold phase=release_all result=failed reason={reason} button={button:?} error_domain=send_input retryable=true error={error}"
             ));
-            lock_state(state).last_error = Some(format!("释放方向键失败：{error}"));
+            note_map_error(state, format!("释放方向键失败：{error}"));
         } else {
             crate::ble::gatt_note(format!(
                 "map_directional_hold phase=release_all result=ok reason={reason} button={button:?} chord={}",
@@ -2499,8 +2520,7 @@ fn handle_edges(
                             app_switcher.operation_id(),
                             edge.button
                         ));
-                        lock_state(state).last_error =
-                            Some(format!("应用切换器按键发送失败：{error}"));
+                        note_map_error(state, format!("应用切换器按键发送失败：{error}"));
                     }
                     drain_app_switcher_end(app_switcher, state);
                     if result.claimed {
@@ -2793,6 +2813,7 @@ fn fire_gesture(
             ));
             let mut state = lock_state(state);
             state.last_error = Some(GATE_NOT_ALIVE_ERROR.to_owned());
+            state.last_error_gesture = state.fired_gestures;
         }
         return false;
     }
@@ -2853,8 +2874,7 @@ fn fire_gesture(
                             crate::ble::gatt_note(format!(
                                 "map_native_replay result=err button={button:?} error_domain=send_input reason=backend_rejected error={error}"
                             ));
-                            lock_state(state).last_error =
-                                Some(format!("回注原生键失败：{error}"));
+                            note_map_error(state, format!("回注原生键失败：{error}"));
                         }
                     }
                 }
@@ -2901,7 +2921,7 @@ fn fire_gesture(
                 "map_fire button={button:?} trigger={trigger:?} action=scroll direction={direction:?} steps={steps}"
             ));
             if let Err(error) = injector.scroll(direction, steps) {
-                lock_state(state).last_error = Some(format!("滚轮事件发送失败：{error}"));
+                note_map_error(state, format!("滚轮事件发送失败：{error}"));
             }
         }
         ButtonAction::PageUp
@@ -2932,7 +2952,7 @@ fn fire_gesture(
                         "map_scroll result=err command={} reason={error}",
                         command.as_str()
                     ));
-                    lock_state(state).last_error = Some(format!("翻页失败：{error}"));
+                    note_map_error(state, format!("翻页失败：{error}"));
                 }
             }
         }
@@ -2941,7 +2961,7 @@ fn fire_gesture(
                 "map_fire button={button:?} trigger={trigger:?} action=mouse_click kind={kind:?}"
             ));
             if let Err(error) = injector.mouse_click(kind) {
-                lock_state(state).last_error = Some(format!("鼠标点击失败：{error}"));
+                note_map_error(state, format!("鼠标点击失败：{error}"));
             }
         }
         ButtonAction::MouseMove {
@@ -2968,7 +2988,7 @@ fn fire_gesture(
             // 的窗口据此刷新（失败不刷新，见 map_ok_click 的 skip 日志）。
             match injector.mouse_move(direction, distance) {
                 Ok(()) => *last_remote_move_at = Some(Instant::now()),
-                Err(error) => lock_state(state).last_error = Some(format!("鼠标移动失败：{error}")),
+                Err(error) => note_map_error(state, format!("鼠标移动失败：{error}")),
             }
         }
         ButtonAction::Shortcut { chord } => {
@@ -3041,7 +3061,7 @@ fn fire_gesture(
                 }
                 Err(error) => {
                     crate::ble::gatt_note("map_inject result=err error_domain=send_input error_code=injection_failed reason=backend_rejected retryable=true".to_owned());
-                    lock_state(state).last_error = Some(format!("注入快捷键失败：{error}"));
+                    note_map_error(state, format!("注入快捷键失败：{error}"));
                 }
             }
         }
@@ -3073,7 +3093,7 @@ fn fire_gesture(
                         "map_launch result=err target_kind={} focus_strategy={} error_domain=shell error_code=launch_failed reason=target_unavailable retryable=true",
                         target_kind, strategy
                     ));
-                    lock_state(state).last_error = Some(format!("打开应用失败：{error}"));
+                    note_map_error(state, format!("打开应用失败：{error}"));
                     false
                 }
             };
@@ -3107,7 +3127,7 @@ fn fire_gesture(
                     crate::ble::gatt_note(format!(
                         "map_macro macro_id={macro_id} phase=requested terminal_result=failed reason={reason}"
                     ));
-                    lock_state(state).last_error = Some("组合动作未能开始执行".to_owned());
+                    note_map_error(state, "组合动作未能开始执行".to_owned());
                 }
             }
         }
@@ -3127,7 +3147,7 @@ fn fire_gesture(
                         "map_focus_input phase=requested terminal_result=failed reason=service_unavailable"
                             .to_owned(),
                     );
-                    lock_state(state).last_error = Some(format!("聚焦输入框失败：{error}"));
+                    note_map_error(state, format!("聚焦输入框失败：{error}"));
                 }
             }
         }
@@ -3161,7 +3181,7 @@ fn fire_gesture(
                         "map_fire button={button:?} trigger={trigger:?} action=app_switcher phase={} result=failed error_domain=send_input retryable=true error={error}",
                         if was_active { "tab" } else { "start" }
                     ));
-                    lock_state(state).last_error = Some("打开应用切换器失败，请重试".to_owned());
+                    note_map_error(state, "打开应用切换器失败，请重试".to_owned());
                 }
             }
             drain_app_switcher_end(app_switcher, state);
@@ -3202,8 +3222,10 @@ fn fire_gesture(
                 host.access()
             ));
             if !opened && !toggled_closed {
-                lock_state(state).last_error =
-                    Some("常用语当前不可用（需要会员，或未接入常用语组件）".to_owned());
+                note_map_error(
+                    state,
+                    "常用语当前不可用（需要会员，或未接入常用语组件）".to_owned(),
+                );
             }
         }
     }
@@ -3283,6 +3305,17 @@ fn lock_state(state: &Mutex<EngineState>) -> std::sync::MutexGuard<'_, EngineSta
     state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 记录一次映射动作失败，并钉住当前手势计数。
+///
+/// `last_error_gesture` 让快照能判断“这条错误是否已被后续手势越过”：
+/// 之后的任意一次手势都会让 `fired_gestures` 增长；若那条手势没有再写入
+/// 新错误，说明它没有失败，旧错误即过期（见 [`ButtonMappingRuntime::snapshot`]）。
+fn note_map_error(state: &Mutex<EngineState>, message: String) {
+    let mut guard = lock_state(state);
+    guard.last_error = Some(message);
+    guard.last_error_gesture = guard.fired_gestures;
 }
 
 fn lock_snapshot(
@@ -3379,7 +3412,7 @@ mod tests {
         app_switcher_commands: StdMutex<Vec<AppSwitcherCommand>>,
         app_switcher_present: std::sync::atomic::AtomicBool,
         app_switcher_alt_down: std::sync::atomic::AtomicBool,
-        fail: bool,
+        fail: std::sync::atomic::AtomicBool,
     }
 
     /// 常用语组件槽（`Arc<dyn CommonPhraseHost>` 无 Debug 实现，包一层，
@@ -3398,6 +3431,15 @@ mod tests {
         fn set_phrase_host(&self, host: Arc<dyn crate::common_phrases::CommonPhraseHost>) {
             *self.phrase_host.0.lock().unwrap() = Some(host);
         }
+
+        /// 让后续注入/启动全部失败（`false` 恢复）；用于错误提示生命周期用例。
+        fn set_fail(&self, fail: bool) {
+            self.fail.store(fail, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn failing(&self) -> bool {
+            self.fail.load(std::sync::atomic::Ordering::SeqCst)
+        }
     }
 
     /// 测试注入器收到的聚焦类调用（区分「只聚焦」与「打开+聚焦」）。
@@ -3412,7 +3454,7 @@ mod tests {
 
     impl MappingInjector for RecordingInjector {
         fn scroll(&self, direction: ScrollDirection, steps: u16) -> Result<(), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("wheel injection failed (test)".to_owned());
             }
             self.scrolls.lock().unwrap().push((direction, steps));
@@ -3420,7 +3462,7 @@ mod tests {
         }
 
         fn mouse_click(&self, kind: MouseClickKind) -> Result<(), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("mouse click failed (test)".to_owned());
             }
             self.clicks.lock().unwrap().push(kind);
@@ -3428,7 +3470,7 @@ mod tests {
         }
 
         fn mouse_move(&self, direction: MoveDirection, distance: u16) -> Result<(), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("mouse move failed (test)".to_owned());
             }
             self.moves.lock().unwrap().push((direction, distance));
@@ -3436,7 +3478,7 @@ mod tests {
         }
 
         fn mouse_move_by(&self, dx: i32, dy: i32) -> Result<(i32, i32), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("mouse move by failed (test)".to_owned());
             }
             self.moves_by.lock().unwrap().push((dx, dy));
@@ -3444,7 +3486,7 @@ mod tests {
         }
 
         fn tap(&self, chord: &KeyChord) -> Result<(), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("注入失败（测试）".to_owned());
             }
             self.taps.lock().unwrap().push(chord.clone());
@@ -3452,7 +3494,7 @@ mod tests {
         }
 
         fn key_down(&self, chord: &KeyChord) -> Result<(), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("按住注入失败（测试）".to_owned());
             }
             self.key_downs.lock().unwrap().push(chord.clone());
@@ -3460,7 +3502,7 @@ mod tests {
         }
 
         fn key_up(&self, chord: &KeyChord) -> Result<(), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("释放注入失败（测试）".to_owned());
             }
             self.key_ups.lock().unwrap().push(chord.clone());
@@ -3468,7 +3510,7 @@ mod tests {
         }
 
         fn launch_app(&self, target: &str) -> Result<(), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("打开应用失败（测试）".to_owned());
             }
             self.launches.lock().unwrap().push(target.to_owned());
@@ -3476,7 +3518,7 @@ mod tests {
         }
 
         fn focus_frontmost(&self) -> Result<(), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("聚焦服务不可用（测试）".to_owned());
             }
             self.focus_requests
@@ -3491,7 +3533,7 @@ mod tests {
             target: &str,
             profile: Option<&crate::focus::AppFocusProfile>,
         ) -> Result<(), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("打开应用失败（测试）".to_owned());
             }
             let strategy = profile
@@ -3508,7 +3550,7 @@ mod tests {
             Ok(())
         }
         fn learn_focus_target(&self) -> Result<crate::focus::RecordedFocusTarget, String> {
-            if self.fail {
+            if self.failing() {
                 return Err("学习输入框失败（测试）".to_owned());
             }
             self.learn_results.lock().unwrap().pop().unwrap_or_else(|| {
@@ -3530,7 +3572,7 @@ mod tests {
         }
 
         fn app_switcher_submit(&self, command: AppSwitcherCommand) -> Result<(), String> {
-            if self.fail {
+            if self.failing() {
                 return Err("app switcher injection failed (test)".to_owned());
             }
             self.app_switcher_commands.lock().unwrap().push(command);
@@ -4206,6 +4248,142 @@ mod tests {
             snapshot.last_error.is_none(),
             "门控恢复后旧错误必须清除，实际 {:?}",
             snapshot.last_error
+        );
+        drop(gate);
+    }
+
+    /// 动作失败写下的 `last_error` 不能常驻：之后任意一次手势被正常处理
+    /// （没有再写新错误）就要清除，页面红字随之消失。
+    ///
+    /// 现场（2026-12-06，1.9.19）：预设「打开 Chrome 浏览器」启动失败，写入
+    /// `打开应用失败：…`；页面底部却显示固定的“按键监听遇到问题，请到连接页
+    /// 重新连接遥控器”，用户照做无效，红字一直挂到重启应用。
+    #[cfg(windows)]
+    #[test]
+    fn stale_action_error_clears_after_next_gesture() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let gate = crate::key_gate::KeyGate::start();
+        assert!(crate::key_gate::is_gate_thread_alive());
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Ok,
+            ButtonActions {
+                single: ButtonAction::OpenApp {
+                    target: "probe_app".to_owned(),
+                },
+                ..ButtonActions::default()
+            },
+        );
+        runtime.set_mappings(mappings);
+        let sender = runtime.sender();
+        let press_release = || {
+            sender
+                .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+                .unwrap();
+            sender
+                .send(EngineMessage::HidUsages(BTreeSet::new()))
+                .unwrap();
+        };
+
+        injector.set_fail(true);
+        press_release();
+        assert!(
+            wait_until(
+                || runtime
+                    .snapshot()
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("打开应用失败")),
+                Duration::from_millis(800)
+            ),
+            "打开失败必须写入 last_error：{:?}",
+            runtime.snapshot().last_error
+        );
+
+        injector.set_fail(false);
+        press_release();
+        assert!(
+            wait_until(
+                || {
+                    runtime.snapshot().last_error.is_none()
+                        && injector
+                            .launches
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|target| target == "probe_app")
+                },
+                Duration::from_millis(800)
+            ),
+            "后续成功手势必须清除旧错误：last_error={:?} launches={:?}",
+            runtime.snapshot().last_error,
+            injector.launches.lock().unwrap(),
+        );
+        drop(gate);
+    }
+
+    /// 保存新映射后，上一次动作失败的红字立即消失（配置已变化，旧错误过期）。
+    #[cfg(windows)]
+    #[test]
+    fn mappings_update_clears_stale_action_error() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let gate = crate::key_gate::KeyGate::start();
+        assert!(crate::key_gate::is_gate_thread_alive());
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Ok,
+            ButtonActions {
+                single: ButtonAction::OpenApp {
+                    target: "probe_app".to_owned(),
+                },
+                ..ButtonActions::default()
+            },
+        );
+        runtime.set_mappings(mappings);
+        injector.set_fail(true);
+        let sender = runtime.sender();
+        sender
+            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .unwrap();
+        sender
+            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .unwrap();
+        assert!(
+            wait_until(
+                || runtime
+                    .snapshot()
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("打开应用失败")),
+                Duration::from_millis(800)
+            ),
+            "打开失败必须写入 last_error：{:?}",
+            runtime.snapshot().last_error
+        );
+
+        runtime.set_mappings(ButtonMappings::default());
+        assert!(
+            runtime.snapshot().last_error.is_none(),
+            "保存新映射后旧错误必须清除，实际 {:?}",
+            runtime.snapshot().last_error
         );
         drop(gate);
     }
