@@ -34,6 +34,7 @@ import {
   shouldShowCaptureInactive,
   shouldShowCaptureRevoked,
 } from "../lib/capture-switch";
+import { mappingActionErrorText } from "../lib/mapping-error";
 import {
   actionSummary,
   buttonFullLabels,
@@ -2452,12 +2453,20 @@ async function persist(
   return ok;
 }
 
-// 页面底部的快照错误只显示固定一句用户语言；原始错误留在控制台/后端日志。
+// 页面底部的快照错误只显示映射后的用户语言；原始错误留在控制台/后端日志。
 watch(
   () => mappingSnapshot.value?.lastError,
   (raw) => {
     if (raw) console.warn("button mapping snapshot error", raw);
   },
+);
+
+/**
+ * 页面底部的动作失败提示：按错误类别映射成普通用户能读懂的一句话
+ * （打开应用失败不再误报成“按键监听出问题”；见 mapping-error.ts）。
+ */
+const mappingActionError = computed(() =>
+  mappingActionErrorText(mappingSnapshot.value?.lastError),
 );
 
 async function restoreDefaults(): Promise<void> {
@@ -4416,7 +4425,7 @@ onUnmounted(() => {
     </div>
 
     <p v-if="statusMessage" class="operation-message mapping-status">{{ statusMessage }}</p>
-    <p v-if="mappingSnapshot?.lastError" class="error-text">{{ t("按键监听遇到问题，请到连接页重新连接遥控器后再试。") }}</p>
+    <p v-if="mappingActionError" class="error-text">{{ mappingActionError }}</p>
     <p v-if="(mappingSnapshot?.uipiBlocked ?? 0) > 0" class="operation-message mapping-status">
       {{ t("有按键没能送达：当前窗口的应用以管理员身份运行时，Windows 会拦截无线麦发送的按键。请取消它的“以管理员身份运行”后再试。") }}
     </p>

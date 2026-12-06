@@ -318,6 +318,11 @@ export default {
   "导入配置…": "Import Configuration…",
   "导出配置…": "Export Configuration…",
   "按键监听遇到问题，请到连接页重新连接遥控器后再试。": "Button monitoring ran into a problem. Reconnect the remote on the Connection page, then try again.",
+  "应用正在运行，但窗口收起来了。请点一下任务栏右下角它的图标（可能收在小箭头里），再试一次。":
+    "The app is running, but its window is hidden. Click its icon in the taskbar notification area (it may be under the small arrow), then try again.",
+  "没能打开这个应用。请确认它还在电脑上，或重新选择应用后再试。":
+    "Could not open this app. Check that it is still on this PC, or choose the app again and retry.",
+  "上一个按键动作没有完成，请再试一次。": "The last button action did not finish. Try again.",
   "有按键没能送达：当前窗口的应用以管理员身份运行时，Windows 会拦截无线麦发送的按键。请取消它的“以管理员身份运行”后再试。":
     "Some button presses could not be delivered: when the app in the current window runs as administrator, Windows blocks the keys SayAll sends. Turn off \u201cRun as administrator\u201d for that app and try again.",
 } as Record<string, string>;
