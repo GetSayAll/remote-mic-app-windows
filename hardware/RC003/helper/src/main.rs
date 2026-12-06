@@ -9968,6 +9968,10 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let mut sent_legacy_whitelist_learned =
             LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
         let mut last_source_probe = Instant::now();
+        // 周期刷新读不到 ContainerID 时的日志去重：读取失败多为枚举竞争，
+        // 保留上一份摘要（HELLO/成功刷新会更新），避免瞬时失败把目标集
+        // 在"完整/过滤"之间来回切换。
+        let mut source_missing_logged = false;
         // 接管核验的“已拿到接管证据”锁存由 `session.targets_applied_ever` 承担：
         // 一旦本连接确认应用过我们的 effective 目标集，就不再因为后续目标变更
         // （targets_applied 被重置）误判超时——即使连接恰好在换目标集时断开，
@@ -10099,6 +10103,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 }
                 match rc003_container_key(host_pid) {
                     Some(key) => {
+                        source_missing_logged = false;
                         let mut changed = false;
                         if let Ok(mut slot) = HOST_SOURCE_KEY.lock() {
                             if slot.as_deref() != Some(key.as_str()) {
@@ -10118,23 +10123,20 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                         }
                     }
                     None => {
-                        // 读不到时必须**清掉旧摘要**（不能沿用）：否则新代 agent 会收到
-                        // 一条过期 source_key，来源校验 mismatch 后 fail-closed；清空后
-                        // 走"来源未就绪"的安全态/方案 B。只在真正清掉时记一条，防刷屏。
-                        let had = HOST_SOURCE_KEY
-                            .lock()
-                            .ok()
-                            .and_then(|mut slot| slot.take())
-                            .is_some();
-                        if had {
+                        // 保留上一份摘要：读取失败多为枚举竞争，立刻清空会让新代
+                        // agent 的目标集在"完整/过滤"之间抖动（每次变化都要清键/
+                        // 重设）。HELLO 与下一次成功刷新都会更新摘要；这里只在
+                        // 状态变化时记一条，现场仍能看到"读不到"。
+                        if !source_missing_logged {
                             logger.kv(
                                 "[SOURCE]",
                                 &[
                                     ("event", "container_key_missing".into()),
                                     ("reason", "periodic_refresh".into()),
-                                    ("source_present", "0".into()),
+                                    ("source_kept", "1".into()),
                                 ],
                             );
+                            source_missing_logged = true;
                         }
                     }
                 }
@@ -13275,6 +13277,11 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             assert!(!root.join("session.token").exists());
             assert_eq!(report.files_deleted, 1);
             assert!(runtime_dir_only_state_files(&root));
+            // 日志口径：被保留的状态文件必须能在 `[CLEANUP] preserved=` 里看到。
+            let preserved = preserved_state_file_names(&root);
+            assert!(preserved.contains(&AGENT_REFRESH_STAMP.to_string()));
+            assert!(preserved.contains(&DEVICE_RECOVERY_STAMP.to_string()));
+            assert!(!preserved.contains(&"session.token".to_string()));
             // 目录里还有非状态文件（如被宿主映射的 Gadget）时不能认作完成。
             fs::write(root.join("frida-gadget.dll"), b"d").unwrap();
             assert!(!runtime_dir_only_state_files(&root));
