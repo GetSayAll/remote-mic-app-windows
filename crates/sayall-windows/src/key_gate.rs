@@ -1,8 +1,15 @@
 //! 按键映射门控（决策层；LL 钩子 2026-10-05 起由按键宿主进程承载）。
 //!
-//! 使命：已配置映射的遥控器按键，其原始键入被吞掉（替换语义，对齐 Mac 原版
-//! `KeyboardEventSuppressor` 的预测式武装模型），由映射引擎另行注入动作；
-//! 未配置映射的按键与物理键盘一律透传。
+//! 使命（2026-12-05 起为 additive 模型，对齐上游 Remote Buddy）：
+//! - **普通按键不再在钩子层吞键**。LL 钩子事件没有设备身份，任何按 VK 的
+//!   吞键都会连坐同名物理键（现场：TV 已映射时物理 `~` 被吞并执行映射；
+//!   4s 武装窗内的物理方向键被误判为遥控器）。普通键的归因与映射投递只走
+//!   Raw Input 监听器（按设备路径过滤，遥控器专属），映射引擎收到的是
+//!   "未被吞的遥控器键盘事件"：原生动作先交付，映射动作再注入（上游同款
+//!   双动作；同键映射由映射引擎的泄漏对冲跳过注入保持单响应）。
+//! - 钩子仍负责：快捷录入（设置页）、常用语面板 / 应用切换器会话遮蔽
+//!   （两者都是应用内 UI 会话，结束即 fail-open 清零）、物理键观察窗口、
+//!   修饰键跟踪。语音键 F5 由 `key_suppressor` 独立处理。
 //!
 //! 架构（2026-10-05 修订，根因见
 //! Bugs/2026-10-04-ll-hooks-break-in-app-ime-voice.md——"钩子所在进程 ==
@@ -12,34 +19,19 @@
 //!   本模块用既有状态（原子 + 读线程 thread-local 配对表）裁决吞/放。
 //! - 事件顺序：宿主单钩子线程串行发送，主进程单读线程串行处理 → DOWN/UP
 //!   配对语义与进程内钩子时代逐条等价。
-//! - **LL 钩子吞掉的事件不会再投递给 Raw Input**。因此被吞键盘事件的语义边沿
-//!   由门控直接喂给映射引擎（`ButtonEdge`），未被吞的由 Raw Input 监听器喂，
-//!   双源汇入引擎的 `ButtonStateMerger` 并集去重。
-//! - 归因（遥控器 vs 物理键盘）：钩子事件无设备信息。三条通路：
-//!   1. 直接归因族：VK 0xFF 族（厂商键：返回/电源/音量）物理键盘不会产生；
-//!      VK_APPS（0x5D 菜单键）与 VK_SLEEP（0x5F 电源键睡眠形态，均
-//!      2026-09-06 纳入）物理键盘实际极罕见。三者无需武装直接吞（见
-//!      docs/investigations/2026-09-06-left-double-response-arm-deadlock.md
-//!      的结构性武装死锁：孤立按压首沿在 60ms 有界等待内无法武装必泄漏）；
-//!   2. 常驻抑制族（"遥控器优先"，2026-09-07 用户选定方案 C 落地）：Home/TV
-//!      已映射且遥控器在线（`set_remote_connected`，ble.rs 相位提交点同步）
-//!      时无需武装直接吞——孤立首按不再泄漏，代价是物理键盘 Home/` 在
-//!      遥控器连接期间被接管（用户确认接受；断开连接或取消映射即恢复）；
-//!   3. 其余 VK（方向/Enter/音量 VK）需"武装"：Raw Input
-//!      监听器观察到该按键的 HID 报文（独立管线，不受键盘 LL 钩子影响）后
-//!      武装对应按键；决策在按下沿做 60ms 有界等待（key_suppressor 同款，
-//!      覆盖监听线程消息泵的调度延迟）。RIT 先投递 WM_INPUT 再调用钩子，
-//!      有界等待是跨线程交接的必要窗口。
+//! - 遮蔽族（常用语面板 / 应用切换器）吞下的边沿由门控直接喂给映射引擎
+//!   （`ButtonEdge`）；未被吞的由 Raw Input 监听器喂，双源汇入引擎的
+//!   `ButtonStateMerger` 并集去重。
 //! - 边沿配对防粘键（2026-09-05 会话复盘规则）：DOWN 漏进 OS 则 UP 必放行；
-//!   本次按住的所有 DOWN 沿都被吞下才吞对应 UP。
+//!   本次按住的所有 DOWN 沿都被吞下才吞对应 UP（只作用于遮蔽族）。
 //! - 注入免疫：LLKHF_INJECTED 事件一律放行（自家 SendInput 与其他程序注入）。
-//! - 护栏：决策路径内只做原子/短睡眠（有界 60ms），无 IO；配对表为
-//!   读线程 thread-local 私有（宿主消息在单一读线程上串行处理）。
+//! - 护栏：决策路径内只做原子操作，无 IO、无等待；配对表为读线程
+//!   thread-local 私有（宿主消息在单一读线程上串行处理）。
 //! - 链头 bump：2026-09-27 实证 LL 钩子链为 FIFO（重装只会退向链尾），
 //!   钩子只在宿主启动时安装一次，不再有周期性 bump。
 //!
 //! 与 `key_suppressor`（语音键 F5 会话抑制器）相互独立、并存运行：后者只管
-//! ATVV 语音会话期间的 F5，本模块只管已映射按键。
+//! ATVV 语音会话期间的 F5。
 
 use crate::send_input::KeyCode;
 use serde::Serialize;
@@ -292,34 +284,15 @@ pub fn capture_key_code(vk_code: u32, make_code: u16, extended: bool) -> Option<
 
 #[cfg(windows)]
 mod windows_impl {
-    use crate::raw_input::{button_for_keyboard, ButtonEdge, RemoteButton, ALL_BUTTONS};
+    use crate::raw_input::{button_for_keyboard, ButtonEdge, RemoteButton};
     use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, OnceLock};
-    use std::time::Instant;
     use windows::Win32::UI::WindowsAndMessaging::{
         KBDLLHOOKSTRUCT_FLAGS, LLKHF_EXTENDED, LLKHF_INJECTED,
     };
 
-    /// 按下沿等待武装归因的有界窗口（key_suppressor 实证参数）。
-    const BOUNDED_WAIT_MS: u64 = 60;
-    /// 监听器观察到遥控器按键活动后的武装宽限（覆盖同一次物理按键的
-    /// HID 报文→键盘事件跨线程交接与紧邻的重复事件）。
-    ///
-    /// 2026-09-06 提升至 4s（用户选定的修复策略，见
-    /// docs/investigations/2026-09-06-left-double-response-arm-deadlock.md）：
-    /// RC003 键盘孪生事件在钩子 60ms 有界等待内结构性无法武装（WM_INPUT
-    /// 在钩子链返回后才投递，hw_swallow_probe 实证），孤立按压的首沿必
-    /// 泄漏一次并经由 Raw Input 武装；此后 4s 内的后续按压（含吞键自我
-    /// 续期）全部正确吞下。代价：遥控器按键后 4s 内物理键盘同 VK 按压
-    /// 会被误吞（用户已确认接受）。
-    ///
-    /// 直接归因族（[`direct_attributed`]，VK 0xFF + VK_APPS + VK_SLEEP）
-    /// 不受此死锁约束：无需武装即可吞，孤立首按也不泄漏。方向/Enter/Home/TV 等
-    /// 常见物理键 VK 不能直接归因，>4s 间隔的孤立首按泄漏仍是结构性残留
-    /// （Helper 轨解决；同键映射的泄漏由映射引擎对冲，见 button_mapping.rs）。
-    const ARM_GRACE_MS: u64 = 4_000;
     static GATE_ACTIVE: AtomicBool = AtomicBool::new(false);
     /// 测试构建专用：KeyGate 句柄存活标记（生产构建不存在；测试二进制内
     /// 没有真实宿主进程，引擎测试靠它维持"门控运行中"的既有断言语义）。
@@ -336,14 +309,12 @@ mod windows_impl {
     /// preheld 键的边沿对录入不可见，此时按下的新组合会被静默截断成
     /// 半截组合（2026-09-27 真机实测根因之一）。
     static PREHELD_PENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static ENABLED: AtomicBool = AtomicBool::new(false);
-    static MAPPED_MASK: AtomicU64 = AtomicU64::new(0);
-    /// 已由报告层增强链路确认接管的按键。命中的按键不得再走全局键盘钩子，
-    /// 否则会把同名物理键盘按键也吞掉；增强所有权丢失时清零即恢复旧兜底。
+    /// 已由报告层增强链路确认接管的按键（所有权台账）。
+    ///
+    /// 2026-12-05 additive 变更后门控不再据此跳键（普通键一律透传），
+    /// 但 rc003_bridge 仍用 0→非 0 / 非 0→0 的沿判定 ownership_resumed /
+    /// ownership_released 并落日志快照，因此保留读写接口。
     static ENHANCED_OWNED_MASK: AtomicU64 = AtomicU64::new(0);
-    /// 常驻抑制掩码（"遥控器优先"）：遥 online 期间无需武装直接吞。
-    /// 由映射引擎在映射变化时写入（当前仅 Home/TV，见 button_mapping.rs）。
-    static PERSISTENT_MASK: AtomicU64 = AtomicU64::new(0);
     /// 常用语面板遮蔽掩码（见 `set_phrase_panel_mask`）：面板打开期间命中的按键
     /// 无论是否映射都直接吞掉。
     static PHRASE_PANEL_MASK: AtomicU64 = AtomicU64::new(0);
@@ -366,13 +337,17 @@ mod windows_impl {
     static VOICE_SYNTH_INTENDED: AtomicBool = AtomicBool::new(false);
     static LISTENER_ACTIVE: AtomicBool = AtomicBool::new(false);
     static SWALLOWED_EDGES: AtomicU64 = AtomicU64::new(0);
+    /// 有界武装等待超时的泄漏计数（历史口径）。
+    ///
+    /// 2026-12-05 additive 变更移除了按下沿的武装等待，此计数恒为 0；
+    /// 保留字段是因为映射快照/诊断（`leaked_downs`）与 `map_edges` 日志
+    /// 已把它当作契约字段输出。
     static LEAKED_DOWNS: AtomicU64 = AtomicU64::new(0);
-    /// 常驻抑制吞键累计（按下沿，每次按住的 DOWN 计一次）。只增不减。
-    /// 2026-09-28 TV 键偶发拦截调查：增强所有权丢失窗口（ownership_timeout /
-    /// ownership_released → ownership_resumed）内，方案 C 常驻抑制接管 TV，
-    /// 物理键盘同名键（反引号 VK 0xC0）随之被吞——该窗口此前只知起点不知
-    /// 终点与影响面。本计数由所有权沿日志（rc003_bridge）读快照，分析时
-    /// 做差即得窗口内被吞按压次数。钩子线程内只做 fetch_add（无锁无 IO）。
+    /// 常驻抑制吞键累计（历史口径）。
+    ///
+    /// 2026-12-05 additive 变更移除了 Home/TV 常驻抑制（物理键连坐的根因），
+    /// 此计数恒为 0；rc003_bridge 的 ownership 日志仍输出该快照字段，
+    /// 历史分析按版本对照即可。
     static PERSISTENT_SWALLOW_TOTAL: AtomicU64 = AtomicU64::new(0);
     /// 物理键观察窗口（第⑤步「手动输入检测」前置，探针④）：窗口内统计
     /// 「可能进入 OS 的物理按下沿」——非注入、未被门控吞下（被吞的遥控器
@@ -413,12 +388,6 @@ mod windows_impl {
         [ZERO; OBSERVATION_KEYS_MAX]
     };
     static OBSERVATION_WINDOW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    static ARMED_UNTIL_MS: [AtomicU64; ALL_BUTTONS.len()] = {
-        #[allow(clippy::declare_interior_mutable_const)]
-        const ZERO: AtomicU64 = AtomicU64::new(0);
-        [ZERO; ALL_BUTTONS.len()]
-    };
-    static CLOCK_BASE: OnceLock<Instant> = OnceLock::new();
     /// 录入会话期间进入捕获处理器的键盘事件数（钩子健康度探针：会话内用户
     /// 按键但该计数不涨 ⇒ 边沿根本没到本钩子，问题在钩子链位置/安装失败，
     /// 而非投递门控）。
@@ -469,25 +438,6 @@ mod windows_impl {
     /// 观察窗口计入键列表的容量（诊断口径；超出部分只计数不记键）。
     const OBSERVATION_KEYS_MAX: usize = 12;
 
-    pub const HOLD_NONE: u32 = 0;
-    pub const HOLD_SWALLOWED_ALL: u32 = 1;
-    pub const HOLD_LEAKED: u32 = 2;
-
-    fn now_ms() -> u64 {
-        CLOCK_BASE.get_or_init(Instant::now).elapsed().as_millis() as u64
-    }
-
-    fn mapped(button: RemoteButton) -> bool {
-        let mask = MAPPED_MASK.load(Ordering::Relaxed);
-        mask != 0 && (mask >> button.ordinal()) & 1 == 1
-    }
-
-    /// 常驻抑制键（"遥控器优先"）：位掩码由映射引擎写入（已映射的 Home/TV）。
-    fn persistent(button: RemoteButton) -> bool {
-        let mask = PERSISTENT_MASK.load(Ordering::Relaxed);
-        mask != 0 && (mask >> button.ordinal()) & 1 == 1
-    }
-
     /// 遥控器在线（BLE 连接相位推导，ble.rs 同步）。
     fn remote_connected() -> bool {
         REMOTE_CONNECTED.load(Ordering::Relaxed)
@@ -529,72 +479,6 @@ mod windows_impl {
         )
     }
 
-    /// 直接归因族（无需武装即可吞）：
-    /// - VK 0xFF（厂商键：返回/电源/音量）：物理键盘不会产生未分配 VK；
-    /// - VK_APPS 0x5D（菜单键）：物理键盘仅全尺寸键盘右 Ctrl 旁的上下文
-    ///   菜单键，实际极罕见。2026-09-06 纳入（用户报障：菜单键配置映射后
-    ///   原生上下文菜单与映射动作双执行）：RC003 上该键走键盘孪生事件，
-    ///   孤立按压首沿结构性无法武装（武装死锁），每次必泄漏原生菜单指令。
-    ///   代价：菜单键已映射且门控就绪期间，物理键盘的上下文菜单键按压
-    ///   同样被吞并触发映射动作（用户配置映射即表达替换意图；取消映射
-    ///   即恢复透传）。
-    /// - VK_SLEEP 0x5F（电源键 VK_SLEEP 形态，2026-09-06 纳入）：物理键盘
-    ///   罕见睡眠键；孤立按压泄漏原生 VK_SLEEP 会直接触发系统睡眠
-    ///   （2026-09-06 调查档案待决事项的落地，本机 RC003 电源键实测走
-    ///   VK 0xFF+make 0x5E 形态，本条覆盖其余固件形态）。
-    pub fn direct_attributed(vk_code: u32) -> bool {
-        vk_code == 0xFF || vk_code == 0x5D || vk_code == 0x5F
-    }
-
-    fn armed(button: RemoteButton) -> bool {
-        let until = ARMED_UNTIL_MS[button.ordinal()].load(Ordering::Relaxed);
-        until != 0 && now_ms() < until
-    }
-
-    fn gate_ready(button: RemoteButton) -> bool {
-        GATE_ACTIVE.load(Ordering::Relaxed)
-            && ENABLED.load(Ordering::Relaxed)
-            && LISTENER_ACTIVE.load(Ordering::Relaxed)
-            && mapped(button)
-            && !enhanced_owned(button)
-    }
-
-    fn enhanced_owned(button: RemoteButton) -> bool {
-        let mask = ENHANCED_OWNED_MASK.load(Ordering::Relaxed);
-        (mask >> button.ordinal()) & 1 == 1
-    }
-
-    /// 纯决策函数（单元测试覆盖）：给定钩子事件与归因状态，是否吞键。
-    ///
-    /// - 注入事件一律放行；
-    /// - 未映射/总开关关闭/监听器停止 → 放行（替换语义不生效=原始行为）；
-    /// - 无需武装即可归因（直接归因族 VK 0xFF/0x5D/0x5F，或常驻抑制键
-    ///   Home/TV 已映射且遥控器在线——调用方把两者折算进本参数）→ 吞；
-    /// - 其余按下沿按武装归因；
-    /// - 释放沿只看按住配对：本次按住的 DOWN 全被吞才吞 UP（防粘键规则）。
-    #[allow(clippy::too_many_arguments)]
-    pub fn decide(
-        _vk_code: u32,
-        _make_code: u16,
-        is_key_up: bool,
-        injected: bool,
-        direct_attributed: bool,
-        armed_now: bool,
-        hold_pairing: u32,
-        gate_ready: bool,
-    ) -> bool {
-        if injected {
-            return false;
-        }
-        if !gate_ready {
-            return false;
-        }
-        if is_key_up {
-            return hold_pairing == HOLD_SWALLOWED_ALL;
-        }
-        direct_attributed || armed_now
-    }
-
     fn track_down(current: Option<bool>, down_swallowed: bool) -> bool {
         match current {
             // 已有泄漏沿：本次按住污染，UP 必放行。
@@ -623,9 +507,7 @@ mod windows_impl {
     /// 期间——宿主始终转发），`HOOK_CALLS_INJECTED` 计数注入事件。门控失能
     /// （GATE_ACTIVE=false，宿主未报告钩子存活/已断开）时一律放行（fail-open）。
     ///
-    /// 注意：`handle_keyboard` 的按下沿可能做 60ms 有界等待（武装交接窗口），
-    /// 期间读线程不处理其他宿主消息——与进程内钩子时代"钩子线程被等待占用"
-    /// 等价；F5 抑制询问的超时预算（200ms）覆盖该占用。
+    /// 决策路径内无等待、无 IO（additive 后普通键直接透传，见 `handle_keyboard`）。
     pub(crate) fn handle_host_event(
         vk_code: u32,
         make_code: u16,
@@ -808,9 +690,8 @@ mod windows_impl {
         };
         if phrase_panel_owned(button) || app_switcher_owned(button) {
             // 常用语面板 / 应用切换器会话打开期间：这些键无论是否映射都在边沿处
-            // 直接吞，且跳过武装与门控总开关（未映射键的原生动作会漏进前台应用
-            // 或系统切换器）。释放沿沿用既有配对裁决：DOWN 全被吞才吞 UP
-            //（防粘键，2026-09-05 规则）。
+            // 直接吞（未映射键的原生动作会漏进前台应用或系统切换器）。释放沿
+            // 沿用既有配对裁决：DOWN 全被吞才吞 UP（防粘键，2026-09-05 规则）。
             let key_id = (vk_code as u16, make_code);
             if is_key_up {
                 let swallow =
@@ -830,75 +711,17 @@ mod windows_impl {
             feed_edge(button, true);
             return true;
         }
-        if !gate_ready(button) {
-            // 未映射按键：不吞、不记配对（原始行为透传）。
-            if !is_key_up {
-                observe_os_visible_down(vk_code);
-            }
-            return false;
+        // 普通映射按键：一律透传（2026-12-05 additive，对齐上游 Remote Buddy）。
+        //
+        // LL 钩子拿不到设备身份，任何按 VK 的吞键都会连坐同名物理键——现场：
+        // TV 已映射时物理 `~`（VK 0xC0）被常驻抑制吞下并执行 TV 动作；4s 武装
+        // 窗内的物理方向键/Home 被误判为遥控器。遥控器普通键的归因与映射投递
+        // 改由 Raw Input 监听器按设备路径完成（`EngineMessage::Keyboard`）：
+        // 原生动作先交付，映射动作再注入（上游同款双动作）；同键映射由映射
+        // 引擎的泄漏对冲跳过注入保持单响应。物理键盘因此零影响。
+        if !is_key_up {
+            observe_os_visible_down(vk_code);
         }
-
-        if is_key_up {
-            // UP 沿无论吞放都消费配对条目：泄漏污染只在"本次按住"内生效
-            //（2026-09-06 调查档案"后续发现"的修复——此前泄漏后的条目跨按住
-            // 残留，导致后续被正确吞下的按压仍漏出原生 UP）。
-            let swallow = HOLD_PAIRING.with(|pairing| {
-                take_up_pairing(&mut pairing.borrow_mut(), (vk_code as u16, make_code))
-            });
-            if swallow {
-                SWALLOWED_EDGES.fetch_add(1, Ordering::Relaxed);
-                feed_edge(button, false);
-            }
-            return swallow;
-        }
-
-        // 按下沿：直接归因族（VK 0xFF 厂商键 + VK_APPS 菜单键 + VK_SLEEP）与
-        // 常驻抑制键（Home/TV"遥控器优先"：已映射 + 遥控器在线）无需武装；
-        // 其余等待武装（有界 60ms）。常驻抑制键跳过有界等待，响应零额外延迟。
-        // 路径分类供 PERSISTENT_SWALLOW_TOTAL 计数：direct 族（0xFF/0x5D/0x5F）
-        // 与 TV/Home 的 VK（0xC0/0x24）不相交，via_persistent && !via_direct
-        // 恒等于"常驻抑制吞键"。
-        let via_direct = direct_attributed(vk_code);
-        let via_persistent = persistent(button) && remote_connected();
-        let attributed = if via_direct || via_persistent {
-            true
-        } else if armed(button) {
-            true
-        } else {
-            let deadline = now_ms() + BOUNDED_WAIT_MS;
-            let mut became_armed = false;
-            while now_ms() < deadline {
-                if armed(button) {
-                    became_armed = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            became_armed
-        };
-
-        // 配对状态：true=本次按住的 DOWN 全部被吞（供 UP 沿裁决）。
-        HOLD_PAIRING.with(|pairing| {
-            let mut pairing = pairing.borrow_mut();
-            let next = track_down(
-                pairing.get(&(vk_code as u16, make_code)).copied(),
-                attributed,
-            );
-            pairing.insert((vk_code as u16, make_code), next);
-        });
-        if attributed {
-            SWALLOWED_EDGES.fetch_add(1, Ordering::Relaxed);
-            if via_persistent && !via_direct {
-                PERSISTENT_SWALLOW_TOTAL.fetch_add(1, Ordering::Relaxed);
-            }
-            // 自我续期武装：覆盖同一次按住的后续事件（多键盘事件/未知固件形态）。
-            ARMED_UNTIL_MS[button.ordinal()].store(now_ms() + ARM_GRACE_MS, Ordering::Relaxed);
-            feed_edge(button, true);
-            return true;
-        }
-        // 有界等待超时：DOWN 泄漏进 OS（其 UP 沿届时按配对状态放行，防粘键）。
-        LEAKED_DOWNS.fetch_add(1, Ordering::Relaxed);
-        observe_os_visible_down(vk_code);
         false
     }
 
@@ -917,19 +740,13 @@ mod windows_impl {
     impl KeyGate {
         pub fn start() -> KeyGate {
             SHORTCUT_CAPTURE_ACTIVE.store(false, Ordering::Relaxed);
-            ENABLED.store(false, Ordering::Relaxed);
-            MAPPED_MASK.store(0, Ordering::Relaxed);
             ENHANCED_OWNED_MASK.store(0, Ordering::Relaxed);
-            PERSISTENT_MASK.store(0, Ordering::Relaxed);
             // 常用语面板遮蔽同样清零：门控重启（宿主重装钩子）后不得残留"六个键被吞"，
             // 清零是 fail-open，与 `set_phrase_panel_mask` 的文档承诺一致。
             PHRASE_PANEL_MASK.store(0, Ordering::Relaxed);
             APP_SWITCHER_MASK.store(0, Ordering::Relaxed);
             REMOTE_CONNECTED.store(false, Ordering::Relaxed);
             LISTENER_ACTIVE.store(false, Ordering::Relaxed);
-            for slot in &ARMED_UNTIL_MS {
-                slot.store(0, Ordering::Relaxed);
-            }
             #[cfg(test)]
             GATE_TEST_HANDLE_ALIVE.store(true, Ordering::Relaxed);
             KeyGate
@@ -946,20 +763,6 @@ mod windows_impl {
             #[cfg(test)]
             GATE_TEST_HANDLE_ALIVE.store(false, Ordering::Relaxed);
         }
-    }
-
-    /// 更新门控配置（映射引擎在映射变化时调用）：总开关 + 已映射按键位掩码。
-    /// 位掩码为 0 时门控对所有按键失效（透传）。
-    pub fn configure(enabled: bool, mapped_mask: u64) {
-        ENABLED.store(enabled, Ordering::Relaxed);
-        MAPPED_MASK.store(mapped_mask, Ordering::Relaxed);
-    }
-
-    /// 更新常驻抑制掩码（"遥控器优先"，映射引擎在映射变化时调用）：
-    /// 当前为已映射的 Home/TV 位。仅在掩码位命中且遥控器在线时，
-    /// 该键按下沿无需武装直接吞（跳过 60ms 有界等待，零额外延迟）。
-    pub fn set_persistent_mask(mask: u64) {
-        PERSISTENT_MASK.store(mask, Ordering::Relaxed);
     }
 
     /// 仅在 Helper 已确认相同代次、相同目标集合后设置。清零是 fail-open：
@@ -1049,34 +852,22 @@ mod windows_impl {
     }
 
     /// 同步遥控器在线状态（ble.rs 在连接相位提交点调用）：
-    /// 在线时常驻抑制键接管（吞 + 引擎执行映射动作）；离线时恢复
-    /// 原生透传（物理键盘 Home/` 不被劫持）。
+    /// 离线时遮蔽族 fail-open（应用切换器会话已不可继续），
+    /// 避免物理键盘的 OK/方向/返回被继续吞掉。
     pub fn set_remote_connected(connected: bool) {
         REMOTE_CONNECTED.store(connected, Ordering::Relaxed);
         if !connected {
-            // 遥控器离线即 fail-open：应用切换器会话已不可继续，清掉遮蔽，
-            // 避免物理键盘的 OK/方向/返回被继续吞掉。
             APP_SWITCHER_MASK.store(0, Ordering::Relaxed);
         }
     }
 
-    /// Raw Input 监听器起止：监听器停止时门控不吞任何键（无归因来源）。
+    /// Raw Input 监听器起止：监听器停止时应用切换器遮蔽 fail-open
+    /// （无归因来源，会话无法继续）。
     pub fn set_listener_active(active: bool) {
         LISTENER_ACTIVE.store(active, Ordering::Relaxed);
         if !active {
-            for slot in &ARMED_UNTIL_MS {
-                slot.store(0, Ordering::Relaxed);
-            }
-            // 监听停止后没有归因来源：应用切换器会话无法继续，遮蔽 fail-open。
             APP_SWITCHER_MASK.store(0, Ordering::Relaxed);
         }
-    }
-
-    /// 监听器观察到遥控器按键活动（HID 报文或透传键盘事件）后武装该按键：
-    /// 其键盘候选键在武装宽限内可被吞键归因。
-    pub fn arm_button(button: RemoteButton, grace_ms: u64) {
-        let until = now_ms() + grace_ms.max(1);
-        ARMED_UNTIL_MS[button.ordinal()].store(until, Ordering::Relaxed);
     }
 
     /// 注册被吞键盘边沿的投递端（映射引擎）。
@@ -1295,15 +1086,14 @@ mod windows_impl {
 
 #[cfg(windows)]
 pub use windows_impl::{
-    app_switcher_mask, arm_button, begin_key_observation, capture_diagnostics_summary, configure,
-    decide, end_key_observation, enhanced_owned_mask, hook_calls_total, injected_echo_since,
-    injected_event_count, is_gate_thread_alive, leaked_down_count, listener_active, observed_keys,
-    observed_last_vk, persistent_swallow_total, phrase_panel_mask, set_app_switcher_mask,
-    set_edge_sink, set_enhanced_owned_mask, set_listener_active, set_persistent_mask,
-    set_phrase_panel_mask, set_remote_connected, set_shortcut_capture_active,
-    set_shortcut_capture_sink, set_voice_synth_active, set_voice_synth_intended,
-    swallowed_edge_count, voice_synth_active, voice_synth_intended, KeyGate, HOLD_LEAKED,
-    HOLD_NONE, HOLD_SWALLOWED_ALL,
+    app_switcher_mask, begin_key_observation, capture_diagnostics_summary, end_key_observation,
+    enhanced_owned_mask, hook_calls_total, injected_echo_since, injected_event_count,
+    is_gate_thread_alive, leaked_down_count, listener_active, observed_keys, observed_last_vk,
+    persistent_swallow_total, phrase_panel_mask, set_app_switcher_mask, set_edge_sink,
+    set_enhanced_owned_mask, set_listener_active, set_phrase_panel_mask, set_remote_connected,
+    set_shortcut_capture_active, set_shortcut_capture_sink, set_voice_synth_active,
+    set_voice_synth_intended, swallowed_edge_count, voice_synth_active, voice_synth_intended,
+    KeyGate,
 };
 
 /// 宿主消息路径（key_host 读线程调用；仅 crate 内可见）。
@@ -1317,8 +1107,7 @@ pub(crate) use fallback::{handle_host_event, report_host_disconnected, report_ho
 
 #[cfg(not(windows))]
 mod fallback {
-    use crate::raw_input::{ButtonEdge, RemoteButton};
-    use std::sync::mpsc;
+    use crate::raw_input::ButtonEdge;
 
     #[derive(Debug, Default)]
     pub struct KeyGate;
@@ -1332,8 +1121,6 @@ mod fallback {
         }
     }
 
-    pub fn configure(_enabled: bool, _mapped_mask: u64) {}
-    pub fn set_persistent_mask(_mask: u64) {}
     pub fn set_phrase_panel_mask(_mask: u64) {}
     pub fn set_app_switcher_mask(_mask: u64) {}
     pub fn app_switcher_mask() -> u64 {
@@ -1348,7 +1135,6 @@ mod fallback {
     }
     pub fn set_remote_connected(_connected: bool) {}
     pub fn set_listener_active(_active: bool) {}
-    pub fn arm_button(_button: RemoteButton, _grace_ms: u64) {}
     pub fn set_edge_sink(_sink: std::sync::Arc<dyn Fn(ButtonEdge) + Send + Sync>) {}
     pub fn set_shortcut_capture_sink(_sink: super::ShortcutCaptureCallback) {}
     pub fn set_shortcut_capture_active(_active: bool) -> bool {
@@ -1500,85 +1286,6 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn unmapped_injected_and_unarmed_keys_pass_through() {
-        // 注入事件一律放行。
-        assert!(!decide(
-            0x0D, 0x1C, false, true, false, false, HOLD_NONE, true
-        ));
-        // 门控未就绪（未映射/关闭/监听器停止）一律放行。
-        assert!(!decide(
-            0x0D, 0x1C, false, false, false, true, HOLD_NONE, false
-        ));
-        // 已映射但未武装且非 0xFF：按下沿放行（泄漏，由监听器喂边沿）。
-        assert!(!decide(
-            0x0D, 0x1C, false, false, false, false, HOLD_NONE, true
-        ));
-        // 已武装：吞。
-        assert!(decide(
-            0x0D, 0x1C, false, false, false, true, HOLD_NONE, true
-        ));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn vendor_vk_family_is_directly_attributed_without_arming() {
-        // 返回键 VK 0xFF + make 0x6A：物理键盘不产生未分配 VK，直接归因吞键。
-        assert!(decide(
-            0xFF, 0x6A, false, false, true, false, HOLD_NONE, true
-        ));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn menu_vk_apps_is_directly_attributed_without_arming() {
-        // VK_APPS（0x5D）菜单键：物理键盘极罕见，纳入直接归因族——
-        // 孤立首按（无武装）也吞，原生上下文菜单指令不再泄漏进 OS
-        //（RC003 武装死锁的结构性残留，2026-09-06 用户报障菜单键双响应）。
-        assert!(windows_impl::direct_attributed(0x5D));
-        // 直接归因 → 未武装也吞。
-        assert!(decide(
-            0x5D, 0x5D, false, false, true, false, HOLD_NONE, true
-        ));
-        // 与 0xFF 族同款：注入的 VK_APPS 一律放行（防自吞反馈环）。
-        assert!(!decide(
-            0x5D, 0x5D, false, true, true, false, HOLD_NONE, true
-        ));
-        // 常见物理键 VK 不纳入直接归因（Home 0x24 / TV OEM_3 0xC0 / Enter 0x0D）。
-        assert!(!windows_impl::direct_attributed(0x24));
-        assert!(!windows_impl::direct_attributed(0xC0));
-        assert!(!windows_impl::direct_attributed(0x0D));
-        assert!(windows_impl::direct_attributed(0xFF));
-        // 电源键 VK_SLEEP 形态：罕见物理键，直接归因（防孤立泄漏触发系统睡眠）。
-        assert!(windows_impl::direct_attributed(0x5F));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn persistent_suppression_folds_into_no_arm_attribution() {
-        // 常驻抑制键（Home/TV"遥控器优先"）在钩子层折算进"无需武装归因"参数：
-        // 已映射 + 遥控器在线 → 未武装也吞（孤立冷首按单响应，2026-09-07 方案 C）。
-        assert!(decide(
-            0xC0, 0x35, false, false, true, false, HOLD_NONE, true
-        ));
-        // UP 沿仍按配对裁决：DOWN 全吞 → UP 吞（防粘键规则不变）。
-        assert!(decide(
-            0xC0,
-            0x35,
-            true,
-            false,
-            true,
-            false,
-            HOLD_SWALLOWED_ALL,
-            true
-        ));
-        // 注入一律放行（自家注入与其他程序注入不受常驻抑制影响）。
-        assert!(!decide(
-            0xC0, 0x35, false, true, true, false, HOLD_NONE, true
-        ));
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn up_edge_consumes_pairing_entry_even_when_leaked() {
         // UP 沿无论吞放都消费配对条目（take_up_pairing）：
         // 泄漏污染只在"本次按住"内生效，不跨按住残留。
@@ -1593,37 +1300,6 @@ mod tests {
         assert!(pairing.is_empty(), "全吞条目同样在 UP 沿清除");
         // 配对未知（钩子中途启动）→ 放行。
         assert!(!windows_impl::take_up_pairing(&mut pairing, (0x5D, 0x5D)));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn up_edge_follows_down_pairing_only() {
-        // DOWN 全吞 → UP 吞。
-        assert!(decide(
-            0x0D,
-            0x1C,
-            true,
-            false,
-            false,
-            false,
-            HOLD_SWALLOWED_ALL,
-            true
-        ));
-        // DOWN 泄漏（等待武装超时）→ UP 必放行，即使已武装（防粘键规则）。
-        assert!(!decide(
-            0x0D,
-            0x1C,
-            true,
-            false,
-            false,
-            true,
-            HOLD_LEAKED,
-            true
-        ));
-        // 配对未知（钩子中途启动）→ UP 放行。
-        assert!(!decide(
-            0x0D, 0x1C, true, false, false, true, HOLD_NONE, true
-        ));
     }
 
     #[cfg(windows)]
@@ -1836,7 +1512,6 @@ mod tests {
     fn fallback_gate_is_inert_off_windows() {
         let gate = super::KeyGate::start();
         assert!(!gate.is_active());
-        super::configure(true, u64::MAX);
         assert_eq!(super::swallowed_edge_count(), 0);
     }
 

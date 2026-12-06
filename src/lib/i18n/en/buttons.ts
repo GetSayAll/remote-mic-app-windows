@@ -54,9 +54,6 @@ export default {
   "已关闭“按住时连续执行”": "Hold to Repeat is off",
   "已开启：长按后不松手会继续连续执行": "On: keep holding after the long press to repeat",
   "已开启：按住不放会连续执行": "On: holding the button repeats the action",
-  // 2026-12-05：三键默认可用；全按键支持只剩普通按键增强语义。
-  "返回 / 音量+ / 音量− 安装后默认可用，不需要开启全按键支持":
-    "Back, Volume+, and Volume− work by default after installation; Full-key support is not required",
   "关闭后回到默认处理方式": "Turn off to return to the default handling",
   "遇到个别软件里按键不生效时，可以打开试试":
     "Turn this on if a button does not work in some apps",
@@ -69,8 +66,9 @@ export default {
   "全按键支持已启用，此按键的映射现在生效": "Full-key support is on. This button's mapping is now active",
   "全按键支持已启用，此按键的映射已优化": "Full-key support is on. This button's mapping is optimized",
   "提示：正在确认按键状态…": "Note: checking button status…",
-  "提示：保存后，遥控器连接期间这个键只执行你配置的动作；同时物理键盘上的对应按键（Home / `）也会执行同样的动作。断开遥控器或删除本键映射即恢复原样。": "Note: after saving, while the remote is connected, this button runs only your configured action. The matching physical keyboard key (Home / `) also runs the same action. Disconnect the remote or remove this button's mapping to restore the original behavior.",
-  "提示：闲置约 4 秒后第一次按这个键，可能同时出现一次它原本的按键效果；这段时间内连按不受影响。单击动作若就是该键本身（{label}），多出的那一次会被自动合并。": "Note: the first press after about 4 seconds idle may also perform the key's original action once; rapid presses during that time are not affected. If the single-click action is the key itself ({label}), the extra press is merged automatically.",
+  "提示：保存后，按遥控器这个键时，它原本的按键效果和你配置的动作会同时生效；若单击动作就是这个键本身（{label}），单击只会生效一次。": "Note: after saving, pressing this button on the remote performs both the key's original effect and your configured action; if the single-click action is the key itself ({label}), a single click takes effect once.",
+  "提示：保存后，按遥控器这个键时，它原本的按键效果和你配置的动作会同时生效。（TV 键原本会输入「·」）": "Note: after saving, pressing this button on the remote performs both the key's original effect and your configured action. (The TV key originally types ·.)",
+  "提示：保存后，按遥控器这个键时，它原本的按键效果和你配置的动作会同时生效。": "Note: after saving, pressing this button on the remote performs both the key's original effect and your configured action.",
   "关闭后返回 / 音量+ / 音量−将不可映射": "When off, Back / Volume+ / Volume− cannot be mapped",
   "开启后支持使用返回 / 音量+ / 音量−，其他按键将同步优化": "Turn on to use Back / Volume+ / Volume−; other buttons are optimized too",
   "没能保存按键映射，请重试。": "Could not save button mappings. Try again.",

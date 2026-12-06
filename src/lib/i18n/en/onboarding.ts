@@ -411,8 +411,8 @@ export default {
   "按键监听正在启动，请稍等一下。": "Button detection is starting. Wait a moment.",
   "Windows 还没有识别到这支遥控器的按键通道。打开蓝牙设置重新配对。":
     "Windows has not detected this remote's button channel. Open Bluetooth settings and pair the remote again.",
-  "连接已就绪。按一下遥控器上的除返回 / 音量+ / 音量−以外的键（如主页、OK、方向键），这三键要等后面开启全按键支持后才能使用，另外不要按语音键。":
-    "The connection is ready. Press a key on the remote other than Back, Volume+, and Volume− (such as Home, OK, or an arrow key). Those three keys work only after Full-key support is turned on later. Do not press the voice button.",
+  "连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。":
+    "The connection is ready. Press any button on the remote other than the voice button (for example, the Home button).",
   "完成一次真实的语音上屏测试，再继续。":
     "Complete one real voice-to-text test to continue.",
   "按 3 个不同的普通按键（推荐主页 / OK / 方向键），再继续。":

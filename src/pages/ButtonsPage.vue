@@ -2360,10 +2360,11 @@ const captureBridgeFailedText = computed(() =>
 );
 
 /**
- * 编辑器提示（信息性）：Home/TV 已落地"遥控器优先"（2026-09-07 方案 C）——
- * 已配置映射且遥控器连接期间原生按键被接管，任意按压（含闲置后首次）严格
- * 单响应；确定/方向的同键映射仍由泄漏对冲保证单响应，其余配置冷首按附带
- * 一次原生动作（结构性泄漏）。
+ * 编辑器提示（信息性，2026-12-05 additive 口径）：关闭全按键支持时，遥控器
+ * 普通键不再被吞——按键效果和映射动作会同时出现（上游 Remote Buddy 同款，
+ * 物理键盘零影响）；单击动作与该键原本效果相同时只生效一次（映射引擎合并）。
+ * 返回/电源没有原生按键效果，始终单响应；菜单/TV 的原本效果（右键菜单/
+ * 「·」）无法用快捷键表达，映射总是附带原生效果。
  *
  * 2026-09-23 增补（返回/音量± 产品策略改为"启用"）：三键已恢复可配置，
  * 但能否真正收到边沿取决于型号——界面按型号如实说明，不做静默降级。
@@ -2374,27 +2375,29 @@ const captureBridgeFailedText = computed(() =>
 const capabilityNote = computed<string | null>(() => {
   if (!editingTarget.value) return null;
   const button = editingTarget.value.button;
-  // 2026-09-28 Andy 定稿：开启态按「三键 / 其他按键」分两句；关闭态三键
-  // 一句话（与开关悬停提示同源），home/tv 与同键映射的关闭态说明保留原口径。
-  // 2026-12-05：三键改由 ETW 捕获、安装即默认开启——说明固定为“默认可用”，
-  // 不再随「全按键支持」开关变化。
-  const isThreeKey =
-    button === "back" || button === "volume_up" || button === "volume_down";
-  if (isThreeKey) {
-    return t("返回 / 音量+ / 音量− 安装后默认可用，不需要开启全按键支持");
+  // 2026-12-05：三键由 ETW 捕获、安装即默认可用，按键页不再单独提示
+  //（用户决定删除固定说明）；其余按键的关闭态提示按 additive 口径
+  //（原生效果与映射动作同时生效，同键映射合并单响应）。
+  if (button === "back" || button === "volume_up" || button === "volume_down") {
+    return null;
   }
   if (rc003CaptureEnabled.value === true) {
     return t("全按键支持已启用，此按键的映射已优化");
   }
-  if (button === "home" || button === "tv") {
-    return t("提示：保存后，遥控器连接期间这个键只执行你配置的动作；同时物理键盘上的对应按键（Home / `）也会执行同样的动作。断开遥控器或删除本键映射即恢复原样。");
+  const capability = shortcutCapability(button, "single", remoteModel.value);
+  if (capability === "all") {
+    // 返回 / 电源 / 音量在遥控器上没有原生按键效果：映射始终单响应。
+    return null;
   }
-  if (shortcutCapability(button, "single", remoteModel.value) === "identity") {
+  if (capability === "identity") {
     const identity = identityShortcutByButton[button];
     const label = identity ? chordLabel({ keys: [identity] }) : "";
-    return t("提示：闲置约 4 秒后第一次按这个键，可能同时出现一次它原本的按键效果；这段时间内连按不受影响。单击动作若就是该键本身（{label}），多出的那一次会被自动合并。", { label });
+    return t("提示：保存后，按遥控器这个键时，它原本的按键效果和你配置的动作会同时生效；若单击动作就是这个键本身（{label}），单击只会生效一次。", { label });
   }
-  return null;
+  if (button === "tv") {
+    return t("提示：保存后，按遥控器这个键时，它原本的按键效果和你配置的动作会同时生效。（TV 键原本会输入「·」）");
+  }
+  return t("提示：保存后，按遥控器这个键时，它原本的按键效果和你配置的动作会同时生效。");
 });
 
 /**
