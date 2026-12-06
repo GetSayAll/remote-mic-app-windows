@@ -319,11 +319,12 @@
      `capture=unavailable`，不得据此重发和弦。原报障记录见
      `Bugs/2026-11-28-onboarding-wetype-capture-false-negative.md`。
 13. **失败卡期间直接再按语音键 = 自动重试（2026-12-06）**：
-   - 任意一次失败（`voice.manual_input` 实测）后**不点「重新测试」**、直接再按遥控器
-     语音键 → 应自动重开一轮验证：日志先 `step_retry reason=voice_session_after_failure`，
-     再 `voice_attempt result=unknown reason=armed detail=id_<N>`；文字上屏后正常判通过。
-   - `voice.manual_input` 失败瞬间输入框被清空；同一会话仍在 streaming（边按住边打字）
-     时不得重开，阴性对照不放松。原记录见
+   - 任意一次失败（现场实测 `voice.manual_input`；`voice.no_transcript` 走迟到接受）
+     后**不点「重新测试」**、直接再按遥控器语音键 → 应自动重开一轮验证：日志先
+     `step_retry reason=voice_session_after_failure`，再
+     `voice_attempt result=unknown reason=armed detail=id_<N>`；文字上屏后正常判通过。
+   - 失败瞬间输入框被清空（`voice.no_transcript` 除外，其迟到接受依赖现值）；
+     同一会话仍在 streaming（边按住边打字）时不得重开，阴性对照不放松。原记录见
      `Bugs/2026-12-06-onboarding-manual-input-foreground-and-retry.md`。
 
 ## 分步日志（卡住定位速查，2026-10-05 起）

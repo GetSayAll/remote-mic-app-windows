@@ -70,8 +70,9 @@
   `observed_foreground_skips` 透传；`src-tauri/src/lib.rs` 的
   `input_observation action=end` 日志新增 `fg_skipped=`。
 - `src/pages/OnboardingPage.vue`：
-  - `voice.manual_input` 失败时清空输入框（旧文字不得复用为下一次的转写）、
-    保留轮询；
+  - 除 `voice.no_transcript`（走已有的迟到接受通道，不清空）外，任何失败都
+    清空输入框（旧文字不得复用为下一轮的转写）并保留轮询——失败文案对每种
+    失败都写着「再试一次」，不能只修 `voice.manual_input` 一条路径；
   - 失败卡期间轮询检测「失败会话已回到 idle → 又出现非 idle（新按下）」→ 以
     `step_retry reason=voice_session_after_failure` 自动重开一次全新 attempt；
     自动路径**不清空**输入框（新会话可能已上屏）。同一会话仍在 streaming 时

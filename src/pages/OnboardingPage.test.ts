@@ -2099,6 +2099,41 @@ describe("Onboarding voice test step", () => {
     wrapper.unmount();
   });
 
+  // 自动重开不按失败码分流：任何失败后直接再按语音键，都应开新一轮验证
+  // （失败文案对每种失败都写着「再试一次」）。这里用 no_samples 作代表。
+  it("re-arms after any failure code, not only manual_input", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    queueSnapshots(
+      runtimeWith(), // 开测 arm 快照
+      streamingFrame({ decodedSamples: 0, submittedSamples: 0 }), // 会话进行中（无采样）
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        audioPhase: "ready",
+        decodedSamples: 0,
+        submittedSamples: 0,
+      }), // 会话结束 → voice.no_samples
+      streamingFrame({ decodedSamples: 100, submittedSamples: 200 }), // 用户再按语音键：新会话
+      runtimeWith(), // 自动重开的 arm 快照
+    );
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200); // 会话开始帧
+    await vi.advanceTimersByTimeAsync(200); // 结束帧 → no_samples 失败
+    await flushPromises();
+    expect(wrapper.text()).toContain("没有声音数据");
+
+    await vi.advanceTimersByTimeAsync(200); // 监视：新语音会话 → 自动重开
+    await flushPromises();
+    expect(
+      onboardingEvents("step_retry").some((p) => p.reason === "voice_session_after_failure"),
+    ).toBe(true);
+    expect(onboardingEvents("voice_attempt").filter((p) => p.reason === "armed")).toHaveLength(2);
+    wrapper.unmount();
+  });
+
   // 阴性对照不放松：边按住语音键边打字被判 manual_input 时，那次会话还在 streaming，
   // 不得把「同一个会话还没松开」当成用户重新按下了语音键。
   it("does not re-arm while the failed session is still streaming", async () => {
