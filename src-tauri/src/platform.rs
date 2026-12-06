@@ -214,6 +214,11 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn observed_keys(&self) -> Vec<u32> {
         Vec::new()
     }
+    /// 观察窗口诊断：因前台不是本应用被跳过的、本可计入的按键数
+    /// （0 = 无或不可用）。
+    fn observed_foreground_skips(&self) -> u64 {
+        0
+    }
 
     /// 退出前优雅关闭（2026-09-16）：关闭 BLE 会话并在**有界时间**内等待其完成
     /// （`ble_session_cleanup` 落盘）后才返回。
@@ -514,6 +519,10 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn observed_keys(&self) -> Vec<u32> {
         WindowsPlatform::observed_keys(self)
+    }
+
+    fn observed_foreground_skips(&self) -> u64 {
+        WindowsPlatform::observed_foreground_skips(self)
     }
 
     fn set_enhanced_capture_enabled(&self, enabled: bool) {

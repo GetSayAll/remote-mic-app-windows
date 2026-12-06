@@ -52,6 +52,7 @@ import {
   type RuntimeSnapshot,
   type TypelessInstallation,
   type VoiceInputTool,
+  type VoiceSessionState,
   type VokieInstallation,
 } from "../lib/bridge";
 import {
@@ -2230,6 +2231,16 @@ const VOICE_SNAPSHOT_SLOW_MS = 1_000;
 let voiceTerminalAt = 0;
 /** 迟到文字被物理键计数否掉后不再翻案（同一 attempt 只裁决一次）。 */
 let voiceLateRefusedManual = false;
+/**
+ * 最近一帧快照里的语音会话状态（判定失败瞬间"那次会话是否仍在进行"的依据）。
+ */
+let voiceLastObservedVoiceState: VoiceSessionState = "idle";
+/**
+ * 失败卡期间的自动重开状态（2026-12-06 现场）：只有先看到失败会话回到 idle、
+ * 之后又出现非 idle（= 用户重新按下了遥控器语音键），才把新会话当作一次重试。
+ * 失败发生在会话进行中（边按住边打字的阴性对照）时不得把同一会话当成重试。
+ */
+let voiceIdleAfterFailure = false;
 
 /** 第⑥步结果卡：迟到接受后按通过显示（attempt 本身的终态记录不改写）。 */
 const voiceStepResult = computed<"passed" | "failed" | null>(() =>
@@ -2381,7 +2392,10 @@ async function startVoiceTestSession(): Promise<void> {
     return;
   }
   const tracker = createVoiceAttemptTracker({ attemptId: voiceAttemptCount });
-  tracker.arm(voiceAttemptInput(snapshot), Date.now());
+  const armedInput = voiceAttemptInput(snapshot);
+  tracker.arm(armedInput, Date.now());
+  voiceLastObservedVoiceState = armedInput.voiceState;
+  voiceIdleAfterFailure = false;
   voiceTracker = tracker;
   reportOnboardingEvent({
     kind: "voice_attempt",
@@ -2526,6 +2540,14 @@ async function pollVoiceTest(): Promise<void> {
       if (voiceResult.value?.code === "voice.no_transcript" && !voiceLateAccepted.value) {
         const late = voiceTestRef.value?.readValue() ?? "";
         if (late.trim() !== "") await settleLateTranscript();
+        return;
+      }
+      // 失败卡期间再按遥控器语音键 = 用户想再试一次（2026-12-06 现场）：文字会
+      // 照常上屏，但页面已到终态，「继续」永远不亮。检测到新语音会话就自动
+      // 重开一次 attempt（判定仍走完整链路，不靠文字反推）。失败码文案里
+      // 「再试一次」对每种失败都适用，这里不按失败码分流。
+      if (!voiceLateAccepted.value) {
+        await maybeRearmAfterFailure(serial, tracker);
       }
       return;
     }
@@ -2547,6 +2569,7 @@ async function pollVoiceTest(): Promise<void> {
       return;
     }
     const frame = voiceAttemptInput(snapshot);
+    voiceLastObservedVoiceState = frame.voiceState;
     const now = Date.now();
     const stateNow = tracker.state();
     if (
@@ -2691,7 +2714,17 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
     detail: `d${terminal.evidence.decodedSamples}_s${terminal.evidence.submittedSamples}_q${terminal.evidence.queuedEnd}_drain${terminal.evidence.drainObserved ? 1 : 0}${terminal.evidence.endFrameTorn ? "_torn1" : ""}`,
     elapsedMs: terminal.elapsedMs,
   });
-  if (terminal.code === "voice.no_transcript") {
+  if (terminal.result !== "passed") {
+    voiceIdleAfterFailure = voiceLastObservedVoiceState === "idle";
+    if (terminal.code !== "voice.no_transcript") {
+      // 失败卡期间再按遥控器语音键 = 自动重开一轮（2026-12-06 现场，见
+      // maybeRearmAfterFailure）：清空输入框（旧文字不得复用为下一轮的转写）、
+      // 保留轮询监视新的语音会话。失败文案对每种失败都写着「再试一次」，
+      // 这里不按失败码分流。
+      voiceTestRef.value?.clearBox();
+      void closeVoiceObservation();
+      return;
+    }
     // 迟到文字仍可翻案（见 settleLateTranscript）：保留轮询作迟到监视、保留物理键
     // 观察窗口，才能区分"用户自己打字"与"工具迟到上屏"。
     return;
@@ -2701,6 +2734,45 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
     voicePollTimer = null;
   }
   void closeVoiceObservation();
+}
+
+/**
+ * 失败卡期间的「再按一次语音键」自动重开（2026-12-06 现场）。
+ *
+ * 判定失败后页面已到终态，但遥控器语音链路仍然工作：用户再按语音键时文字
+ * 会照常上屏，「继续」却不会亮（现场原话：上屏了但按钮没变）。判定线索只认
+ * 「新的一次按下」：先看到失败会话回到 idle，之后又出现非 idle。同一会话仍
+ * 在进行（边按住边打字的阴性对照）时不得重开。
+ */
+async function maybeRearmAfterFailure(
+  serial: number,
+  tracker: NonNullable<typeof voiceTracker>,
+): Promise<void> {
+  try {
+    const snapshot = await getRuntimeSnapshot();
+    if (serial !== voiceAttemptSerial || voiceTracker !== tracker || step.value !== "voice_test") {
+      return;
+    }
+    if (voiceResult.value?.result !== "failed") return;
+    const state = snapshot.platform.connection.voiceState;
+    if (state === "idle") {
+      voiceIdleAfterFailure = true;
+      return;
+    }
+    if (!voiceIdleAfterFailure) return;
+    // 与点「重新测试」同一路径，但**不清空输入框**：失败瞬间已清过一次，
+    // 新会话可能已经上屏，这里再清会把刚到文字丢掉。
+    reportOnboardingEvent({
+      kind: "step_retry",
+      result: "passed",
+      reason: "voice_session_after_failure",
+      step: "voice_test",
+    });
+    void refreshCaptureHealth(false);
+    await startVoiceTestSession();
+  } catch {
+    // 快照读失败：下一轮轮询重试（与活跃轮询的 fail-silent 口径一致）。
+  }
 }
 
 async function onVoiceInput(): Promise<void> {

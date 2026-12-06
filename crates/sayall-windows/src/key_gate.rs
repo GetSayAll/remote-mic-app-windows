@@ -387,6 +387,13 @@ mod windows_impl {
         const ZERO: AtomicU32 = AtomicU32::new(0);
         [ZERO; OBSERVATION_KEYS_MAX]
     };
+    /// 窗口内因「前台不是本应用」被跳过的、本可计入的按键数（诊断）。
+    ///
+    /// 2026-12-06 现场：用户在向导等待期间用键盘在系统搜索里输入 "doubao shuru"
+    /// 切换输入法（58 个按下沿），被旧口径算成"往测试输入框打字"，一次成功的
+    /// 语音会话被判 `voice.manual_input`。别的窗口里的打字不可能落进我们的输入框
+    /// （前台判据见 `observe_os_visible_down`），跳过数进日志供现场一次归因。
+    static OBSERVATION_FOREGROUND_SKIPS: AtomicU64 = AtomicU64::new(0);
     static OBSERVATION_WINDOW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     /// 录入会话期间进入捕获处理器的键盘事件数（钩子健康度探针：会话内用户
     /// 按键但该计数不涨 ⇒ 边沿根本没到本钩子，问题在钩子链位置/安装失败，
@@ -976,22 +983,38 @@ mod windows_impl {
     /// 只在透传/泄漏路径调用：门控吞下的边沿到不了输入框，注入事件在
     /// 调用点已排除（钩子线程只做原子操作）。
     pub(super) fn observe_os_visible_down(vk_code: u32) {
+        if OBSERVATION_ACTIVE.load(Ordering::Relaxed) {
+            observe_os_visible_down_in(vk_code, crate::foreground::own_process_is_foreground());
+        }
+    }
+
+    /// 计数的可测核心（前台判据由调用方给出，纯逻辑单测覆盖）。
+    ///
+    /// 只在"可能成为往**测试输入框**打字"时计入：
+    /// - 键本身要能产生文字（修饰键/功能键/方向键/媒体键不算）；
+    /// - 按下当时不得有 Ctrl/Alt/Win 按住（那是系统/工具热键，例如截图
+    ///   Win+Shift+S：Win、Shift、S 三个按下沿，旧口径把 S 计入 → 假阳性）。
+    /// - **前台窗口必须是本应用**（2026-12-06 现场）：用户切输入法时在系统搜索/
+    ///   设置里打字（"doubao shuru" 共 58 个按下沿），别的窗口的按键不可能落进
+    ///   我们的输入框，旧口径把它算成手动输入、把成功的语音会话判死。跳过的键
+    ///   计入 `OBSERVATION_FOREGROUND_SKIPS` 供现场归因。
+    /// 阴性对照（在我们的输入框里直接用键盘打字）不受影响：那时前台就是本应用，
+    /// 字母/数字/空格等没有修饰键按住时照常计入。
+    pub(super) fn observe_os_visible_down_in(vk_code: u32, foreground_is_own: bool) {
         if !OBSERVATION_ACTIVE.load(Ordering::Relaxed) {
             return;
         }
         if OBSERVATION_EXCLUDED_VK[(vk_code & 0xFF) as usize].load(Ordering::Relaxed) {
             return;
         }
-        // 只在"可能成为往输入框打字"时计入（2026-10-13 现场误报修复）：
-        // - 键本身要能产生文字（修饰键/功能键/方向键/媒体键不算）；
-        // - 按下当时不得有 Ctrl/Alt/Win 按住（那是系统/工具热键，例如截图
-        //   Win+Shift+S：Win、Shift、S 三个按下沿，旧口径把 S 计入 → 假阳性）。
-        // 阴性对照（不碰遥控器、直接用键盘打字）不受影响：字母/数字/空格
-        // 等没有修饰键按住时照常计入。
         if !text_capable_vk(vk_code) {
             return;
         }
         if HELD_HOTKEY_MODS.load(Ordering::Relaxed) != 0 {
+            return;
+        }
+        if !foreground_is_own {
+            OBSERVATION_FOREGROUND_SKIPS.fetch_add(1, Ordering::Relaxed);
             return;
         }
         OBSERVATION_LAST_VK.store(vk_code as u64, Ordering::Relaxed);
@@ -1016,6 +1039,7 @@ mod windows_impl {
         }
         OBSERVATION_PHYSICAL_DOWNS.store(0, Ordering::Relaxed);
         OBSERVATION_LAST_VK.store(u64::MAX, Ordering::Relaxed);
+        OBSERVATION_FOREGROUND_SKIPS.store(0, Ordering::Relaxed);
         for slot in &OBSERVATION_KEYS {
             slot.store(0, Ordering::Relaxed);
         }
@@ -1066,6 +1090,12 @@ mod windows_impl {
             .collect()
     }
 
+    /// 诊断：窗口内因「前台不是本应用」被跳过的、本可计入的按键数。
+    /// 与 `observed_last_vk` 同一读取时机（`end_key_observation` 之后）。
+    pub fn observed_foreground_skips() -> u64 {
+        OBSERVATION_FOREGROUND_SKIPS.load(Ordering::Relaxed)
+    }
+
     /// 门控是否"运行中"：
     /// - 生产构建 = 宿主进程钩子存活（`GATE_ACTIVE`，由宿主安装报告驱动，
     ///   宿主退出/断连即回落 false → 全透传 fail-open）；
@@ -1088,12 +1118,12 @@ mod windows_impl {
 pub use windows_impl::{
     app_switcher_mask, begin_key_observation, capture_diagnostics_summary, end_key_observation,
     enhanced_owned_mask, hook_calls_total, injected_echo_since, injected_event_count,
-    is_gate_thread_alive, leaked_down_count, listener_active, observed_keys, observed_last_vk,
-    persistent_swallow_total, phrase_panel_mask, set_app_switcher_mask, set_edge_sink,
-    set_enhanced_owned_mask, set_listener_active, set_phrase_panel_mask, set_remote_connected,
-    set_shortcut_capture_active, set_shortcut_capture_sink, set_voice_synth_active,
-    set_voice_synth_intended, swallowed_edge_count, voice_synth_active, voice_synth_intended,
-    KeyGate,
+    is_gate_thread_alive, leaked_down_count, listener_active, observed_foreground_skips,
+    observed_keys, observed_last_vk, persistent_swallow_total, phrase_panel_mask,
+    set_app_switcher_mask, set_edge_sink, set_enhanced_owned_mask, set_listener_active,
+    set_phrase_panel_mask, set_remote_connected, set_shortcut_capture_active,
+    set_shortcut_capture_sink, set_voice_synth_active, set_voice_synth_intended,
+    swallowed_edge_count, voice_synth_active, voice_synth_intended, KeyGate,
 };
 
 /// 宿主消息路径（key_host 读线程调用；仅 crate 内可见）。
@@ -1184,6 +1214,10 @@ mod fallback {
 
     pub fn observed_keys() -> Vec<u32> {
         Vec::new()
+    }
+
+    pub fn observed_foreground_skips() -> u64 {
+        0
     }
 
     pub fn track_hotkey_mods(_vk_code: u32, _is_key_up: bool) {}
@@ -1364,9 +1398,9 @@ mod tests {
         );
         assert!(windows_impl::observed_keys().is_empty());
         // 普通字母按下沿：计数（会进入 OS，可能是手动输入）。
-        windows_impl::observe_os_visible_down(0x41);
+        windows_impl::observe_os_visible_down_in(0x41, true);
         // 排除集内的合成和弦键：不计（它必须到达输入法/工具）。
-        windows_impl::observe_os_visible_down(0x48);
+        windows_impl::observe_os_visible_down_in(0x48, true);
         assert_eq!(
             windows_impl::observed_last_vk(),
             Some(0x41),
@@ -1384,7 +1418,7 @@ mod tests {
     fn observation_window_rotates_ids_and_resets_excludes() {
         let _lock = lock_observation_tests();
         let first = windows_impl::begin_key_observation(&[0x53]);
-        windows_impl::observe_os_visible_down(0x53); // 旧窗内被排除
+        windows_impl::observe_os_visible_down_in(0x53, true); // 旧窗内被排除
         assert_eq!(windows_impl::observed_last_vk(), None);
         let second = windows_impl::begin_key_observation(&[]);
         assert!(second > first, "新窗 id 单调递增");
@@ -1394,7 +1428,7 @@ mod tests {
             "旧窗 id 不得读取或关闭新窗"
         );
         // 排除集随窗口重置：新窗未排除 0x53，计数生效。
-        windows_impl::observe_os_visible_down(0x53);
+        windows_impl::observe_os_visible_down_in(0x53, true);
         assert_eq!(windows_impl::observed_last_vk(), Some(0x53));
         assert_eq!(windows_impl::end_key_observation(second), Some(1));
     }
@@ -1407,40 +1441,40 @@ mod tests {
         let _lock = lock_observation_tests();
         // 纯修饰键按下沿（Win / Shift / Ctrl）：不算打字。
         let id = windows_impl::begin_key_observation(&[]);
-        windows_impl::observe_os_visible_down(0x5B);
-        windows_impl::observe_os_visible_down(0xA0);
-        windows_impl::observe_os_visible_down(0x11);
+        windows_impl::observe_os_visible_down_in(0x5B, true);
+        windows_impl::observe_os_visible_down_in(0xA0, true);
+        windows_impl::observe_os_visible_down_in(0x11, true);
         assert_eq!(windows_impl::observed_last_vk(), None);
         assert_eq!(windows_impl::end_key_observation(id), Some(0));
 
         // Win+Shift+S（现场形态）：S 在 Win 按住期间按下 → 不算。
         let id = windows_impl::begin_key_observation(&[]);
         windows_impl::track_hotkey_mods(0x5B, false);
-        windows_impl::observe_os_visible_down(0x53);
+        windows_impl::observe_os_visible_down_in(0x53, true);
         assert_eq!(windows_impl::end_key_observation(id), Some(0));
         // 对照：放开 Win 之后再按 S，算打字（同一实现、不同按住状态）。
         let id = windows_impl::begin_key_observation(&[]);
         windows_impl::track_hotkey_mods(0x5B, true);
-        windows_impl::observe_os_visible_down(0x53);
+        windows_impl::observe_os_visible_down_in(0x53, true);
         assert_eq!(windows_impl::end_key_observation(id), Some(1));
 
         // Shift+字母（打大写）算打字：Shift 不抑制计数。
         let id = windows_impl::begin_key_observation(&[]);
         windows_impl::track_hotkey_mods(0x10, false);
-        windows_impl::observe_os_visible_down(0x54);
+        windows_impl::observe_os_visible_down_in(0x54, true);
         assert_eq!(windows_impl::end_key_observation(id), Some(1));
         windows_impl::track_hotkey_mods(0x10, true);
 
         // 功能键 / 方向键 / 截图键（裸 PrintScreen）：不算。
         let id = windows_impl::begin_key_observation(&[]);
-        windows_impl::observe_os_visible_down(0x74);
-        windows_impl::observe_os_visible_down(0x25);
-        windows_impl::observe_os_visible_down(0x2C);
+        windows_impl::observe_os_visible_down_in(0x74, true);
+        windows_impl::observe_os_visible_down_in(0x25, true);
+        windows_impl::observe_os_visible_down_in(0x2C, true);
         assert_eq!(windows_impl::end_key_observation(id), Some(0));
 
         // 掩码随窗清零：上一窗遗留的 Win 位不得泄漏到下一窗。
         let id = windows_impl::begin_key_observation(&[]);
-        windows_impl::observe_os_visible_down(0x53);
+        windows_impl::observe_os_visible_down_in(0x53, true);
         assert_eq!(windows_impl::end_key_observation(id), Some(1));
     }
 
@@ -1450,11 +1484,40 @@ mod tests {
     fn observation_records_counted_key_list() {
         let _lock = lock_observation_tests();
         let id = windows_impl::begin_key_observation(&[]);
-        windows_impl::observe_os_visible_down(0x48);
-        windows_impl::observe_os_visible_down(0x10); // Shift：不计
-        windows_impl::observe_os_visible_down(0x4A);
+        windows_impl::observe_os_visible_down_in(0x48, true);
+        windows_impl::observe_os_visible_down_in(0x10, true); // Shift：不计
+        windows_impl::observe_os_visible_down_in(0x4A, true);
         assert_eq!(windows_impl::observed_keys(), vec![0x48, 0x4A]);
         assert_eq!(windows_impl::end_key_observation(id), Some(2));
+    }
+
+    /// 2026-12-06 现场误报回归：向导等待期间用键盘在**别的窗口**（系统搜索/设置）
+    /// 里输入 "doubao shuru" 切换输入法，58 个按下沿把一次成功的语音会话判成
+    /// `voice.manual_input`。观察窗口只统计前台是本应用时的按键；阴性对照
+    /// （在我们的输入框里打字）不受影响，跳过的键要有诊断计数。
+    #[cfg(windows)]
+    #[test]
+    fn observation_ignores_typing_while_another_app_is_foreground() {
+        let _lock = lock_observation_tests();
+        let id = windows_impl::begin_key_observation(&[]);
+        windows_impl::observe_os_visible_down_in(0x44, false); // D
+        windows_impl::observe_os_visible_down_in(0x4F, false); // O
+        assert_eq!(windows_impl::observed_last_vk(), None);
+        assert!(windows_impl::observed_keys().is_empty());
+        assert_eq!(
+            windows_impl::observed_foreground_skips(),
+            2,
+            "被前台判据跳过的键要留痕，供现场一次日志归因"
+        );
+        // 前台是我们的窗口（真实输入框打字）：照常计入（阴性对照不放松）。
+        windows_impl::observe_os_visible_down_in(0x42, true);
+        assert_eq!(windows_impl::observed_last_vk(), Some(0x42));
+        assert_eq!(windows_impl::end_key_observation(id), Some(1));
+
+        // 诊断计数随窗清零。
+        let id = windows_impl::begin_key_observation(&[]);
+        assert_eq!(windows_impl::observed_foreground_skips(), 0);
+        assert_eq!(windows_impl::end_key_observation(id), Some(0));
     }
 
     #[cfg(windows)]
