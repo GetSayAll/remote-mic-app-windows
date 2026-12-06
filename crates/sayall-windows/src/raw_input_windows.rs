@@ -1,8 +1,8 @@
 use crate::button_mapping::EngineMessage;
 use crate::key_gate;
 use crate::raw_input::{
-    button_for_usage, decode_report_usages, normalize_device_path, parse_raw_hid_body,
-    select_single_device_path, DevicePathError, RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
+    decode_report_usages, normalize_device_path, parse_raw_hid_body, select_single_device_path,
+    DevicePathError, RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
 };
 use crate::PlatformError;
 use std::cell::RefCell;
@@ -31,11 +31,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
-/// 监听器观察到遥控器活动后武装 key_gate 的宽限（毫秒）。
-/// 2026-09-06 与 key_gate::ARM_GRACE_MS 一致提升为 4s：RC003 键盘孪生
-/// 孤立按压首沿泄漏后由此武装，4s 内后续按压不再泄漏（修复左键双响应，
-/// 见 docs/investigations/2026-09-06-left-double-response-arm-deadlock.md）。
-const GATE_ARM_GRACE_MS: u64 = 4_000;
 /// WM_INPUT_DEVICE_CHANGE 的 wParam 取值（windows crate 未导出）：
 /// GIDC_ARRIVAL=1（设备接入）、GIDC_REMOVAL=2（设备移除）。
 const GIDC_ARRIVAL: u32 = 1;
@@ -973,22 +968,12 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 context.remote_voice_f5_pressed = pressed;
                 crate::key_suppressor::observe_remote_voice_f5(wake_reconnect);
             }
-            // 透传的键盘事件交给引擎合并；同时武装 key_gate
-            // （覆盖键盘-only 按键的重复沿与首沿泄漏后的续期）。
-            if let Some(button) = event.button() {
-                key_gate::arm_button(button, GATE_ARM_GRACE_MS);
-            }
+            // 设备已归因的键盘事件交给引擎（additive：普通键的映射投递
+            // 只走本通道，钩子不再按 VK 吞键）。
             let _ = context.engine.send(EngineMessage::Keyboard(event));
         } else if header.dwType == RIM_TYPEHID.0 {
             for report in parse_raw_hid_body(body).map_err(|error| error.to_string())? {
                 let usages = decode_report_usages(report).map_err(|error| error.to_string())?;
-                // HID 报文（独立管线，不受键盘 LL 钩子影响）到达即武装
-                // 对应按键：其键盘孪生事件在钩子里据此归因吞键。
-                for usage in &usages {
-                    if let Some(button) = button_for_usage(*usage) {
-                        key_gate::arm_button(button, GATE_ARM_GRACE_MS);
-                    }
-                }
                 let _ = context.engine.send(EngineMessage::HidUsages(usages));
             }
         }

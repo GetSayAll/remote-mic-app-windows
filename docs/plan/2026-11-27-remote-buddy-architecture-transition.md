@@ -305,6 +305,15 @@ Raw Input + `key_gate` 路径出现：闲置首按原生 ← 先到前台；4 �
 Phase 4 不得退役普通键；三键（ETW）/语音（broker）迁移不受影响。
 详见 `Bugs/2026-12-05-rc003-ordinary-keys-gate.md`。
 
+**2026-12-05 additive 落地（用户拍板选项 b）：钩子层不再吞普通键。**
+物理键连坐的根因是 LL 钩子没有设备身份（常驻抑制吞物理 `~`/Home、4s 武装窗
+误判物理方向键/Enter）。普通键映射投递改为只走按设备路径过滤的 Raw Input
+通道；遥控器普通键"原生动作 + 映射动作"双发（同键映射由泄漏对冲合并），
+对齐上游 Remote Buddy；全按键支持（Helper 清键）仍是单响应替换路径。
+详见 `docs/investigations/2026-12-05-rc003-additive-ordinary-keys.md`。
+A 路线（Interceptor 内核过滤）验证记录见
+`docs/investigations/2026-12-05-interceptor-a-route-validation.md`（生产接线暂停）。
+
 任一项未通过：保留旧 Helper（或该型号）当前负责的普通键，并按 §5.10 继续负责尚未交接的三键；语音/三键仍可独立迁移。通过后才允许把普通键退役列入清理阶段。
 
 保留 legacy 时必须做**按能力隔离**，但隔离时机取决于三键交接状态：

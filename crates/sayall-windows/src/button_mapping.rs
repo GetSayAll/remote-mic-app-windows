@@ -1,28 +1,27 @@
 //! 按键映射引擎：语义边沿 → 手势识别 → 动作注入。
 //!
-//! 输入双源（见 key_gate.rs 与
-//! docs/investigations/2026-09-05-ll-swallow-vs-raw-input.md 的实证）：
-//! 1. Raw Input 监听线程：HID 报文（usage 集合，绝对状态）与未被吞的键盘事件；
-//! 2. key_gate 钩子线程：被吞键盘事件的边沿。
-//! 两源汇入本引擎线程的 `ButtonStateMerger`（键盘/ HID 双源并集去重），
-//! 输出语义边沿驱动 [`GestureRecognizer`]。
+//! 输入通路（2026-12-05 additive 后）：
+//! 1. Raw Input 监听线程：HID 报文（usage 集合，绝对状态）与遥控器键盘事件
+//!    （按设备路径过滤，物理键盘不进）——普通键映射的唯一投递来源；
+//! 2. key_gate 钩子线程：仅常用语面板 / 应用切换器会话遮蔽族吞下的边沿
+//!    （`GateEdge`），以及 RC003 三键的 legacy/ETW 来源边沿。
+//! 各源汇入本引擎线程的 `ButtonStateMerger`（并集去重），输出语义边沿驱动
+//! [`GestureRecognizer`]。
 //!
 //! 动作语义对齐 Mac 原版：全部为 tap（DOWN+UP 连发），无按住保持；
 //! 按住 = 长按动作（一次 tap）或连发 tap。注入失败记录到快照，不中断引擎。
 //!
 //! 护栏：
-//! - 注入只在门控存活时进行（key_gate 钩子线程未运行 → 不吞键 → 原始键照常
-//!   进系统；此时注入会造成双输入，因此引擎保持观察模式）；
+//! - 注入只在钩子宿主存活时进行（门控失能时不注入；钩子宿主随应用常驻）；
 //! - 监听器停止/设备移除 → 释放全部按住状态并取消计时（不触发动作）；
 //! - 语音键不参与映射（RemoteButton 无语音键条目，保持 ATVV 实时生命周期）。
 //!
-//! 泄漏对冲（2026-09-06 调查档案修复记录，结构性武装死锁的缓解）：常见
-//! 物理 VK（方向/Enter/Home/TV）不能直接归因（见 key_gate.rs），孤立首按
-//! 的原始键必泄漏进 OS。泄漏路径（[`EngineMessage::Keyboard`]，监听器按
-//! 设备路径过滤，只含遥控器事件）的按压会把该键标记为"原生已交付"：
-//! 若映射动作与原生动作相同（右→右 等，见 [`native_key`]），该次 Single
-//! 跳过注入——冷首按单响应；Long/Double 与按住连发始终注入（原生无法
-//! 交付组合语义/连发）。
+//! 泄漏对冲（additive 下即"原生动作已交付"标记）：普通键不再被钩子吞下，
+//! 遥控器键盘事件（[`EngineMessage::Keyboard`]，监听器按设备路径过滤）的
+//! 按压会把该键标记为"原生已交付"。若映射动作与原生动作相同（右→右 等，
+//! 见 [`native_key`]），该次 Single 跳过注入——单响应；其余情况原生动作与
+//! 映射动作双发（上游 Remote Buddy 同款体验）。Long/Double 与按住连发始终
+//! 注入（原生无法交付组合语义/连发）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -849,17 +848,6 @@ struct EngineState {
     suspended: bool,
 }
 
-/// 常驻抑制（"遥控器优先"）掩码：已映射按键中需要接管原生输入的键位。
-///
-/// 2026-09-07 用户选定方案 C 落地（见 2026-09-06 调查档案"竞品佐证"与
-/// "方案空间"节）：仅 Home/TV——物理键盘 Home/` 低频，遥控器在线期间的
-/// 接管代价可接受，换取这两键孤立冷首按也严格单响应（无需武装直接吞，
-/// 跳过 60ms 有界等待，零额外延迟）。方向/Enter 等物理高频键不纳入
-///（接管=劫持物理键盘；左键与其他方向键使用逐键武装机制）。
-pub(crate) fn persistent_suppress_mask(mapped_mask: u64) -> u64 {
-    mapped_mask & ((1u64 << RemoteButton::Home.ordinal()) | (1u64 << RemoteButton::Tv.ordinal()))
-}
-
 /// 基础映射 + 键位方案覆盖层。
 ///
 /// 覆盖层赢过同键基础动作；未出现在覆盖层的键继续走基础映射。
@@ -880,23 +868,6 @@ fn merged_mappings(base: &ButtonMappings, overlay: Option<&ButtonMappings>) -> B
         }
     }
     merged
-}
-
-/// key_gate 需要吞掉的按键集合。
-///
-/// 覆盖层里的 `Disabled` 是「消费本次按键」而不是「回落到基础映射」：
-/// 即使 `any_configured()` 为假，也必须把该键并入吞键掩码，否则原始键会
-/// 漏进前台应用。
-fn effective_button_mask(base: &ButtonMappings, overlay: Option<&ButtonMappings>) -> u64 {
-    let mut mask = merged_mappings(base, overlay).mapped_mask();
-    if base.enabled {
-        if let Some(overlay) = overlay {
-            for button in overlay.actions.keys() {
-                mask |= 1u64 << button.ordinal();
-            }
-        }
-    }
-    mask
 }
 
 /// 单个手势的有效动作：覆盖层优先，否则基础映射。
@@ -1090,17 +1061,15 @@ impl ButtonMappingRuntime {
         receiver.recv_timeout(timeout).is_ok()
     }
 
-    /// 更新按键映射：热加载到引擎 + 同步门控吞键配置。
+    /// 更新按键映射：热加载到引擎。
+    ///
+    /// 2026-12-05 additive 后门控不再需要映射掩码：普通键一律透传，
+    /// 映射投递只走设备过滤的 Raw Input 通道。
     pub fn set_mappings(&self, mappings: ButtonMappings) {
         *self
             .mappings
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = mappings.clone();
-        let overlay = read_lock(&self.profile_overlay).clone();
-        let merged = merged_mappings(&mappings, overlay.as_ref());
-        let mask = effective_button_mask(&mappings, overlay.as_ref());
-        key_gate::configure(merged.enabled, mask);
-        key_gate::set_persistent_mask(persistent_suppress_mask(mask));
         let _ = self.sender.send(EngineMessage::MappingsChanged);
     }
 
@@ -1116,12 +1085,6 @@ impl ButtonMappingRuntime {
             .profile_overlay
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = overlay;
-        let base = self.mappings();
-        let overlay = read_lock(&self.profile_overlay).clone();
-        let merged = merged_mappings(&base, overlay.as_ref());
-        let mask = effective_button_mask(&base, overlay.as_ref());
-        key_gate::configure(merged.enabled, mask);
-        key_gate::set_persistent_mask(persistent_suppress_mask(mask));
         let _ = self.sender.send(EngineMessage::ProfileOverlayChanged);
     }
 
@@ -1579,10 +1542,11 @@ fn engine_worker(
     let initial_mappings = merged_mappings(&read_lock(&mappings).clone(), initial_overlay.as_ref());
     let initial_timing = initial_mappings.gesture_timing_for(*read_lock(&active_model));
     recognizer.configure_with_timing(&initial_mappings, initial_timing);
-    // 泄漏对冲标记：本次按住的原始键已泄漏进 OS（原生动作已交付）的按键。
-    // 由 [`EngineMessage::Keyboard`]（泄漏路径）的按压边沿置位，Single 同键
-    // 映射触发时消费并跳过注入；门控吞下的按压（[`EngineMessage::GateEdge`]）
-    // 置位前清除。见模块文档"泄漏对冲"。
+    // 泄漏对冲标记：本次按住的原始键已交付原生动作（additive：遥控器
+    // 键盘事件都会先经过 OS）。由 [`EngineMessage::Keyboard`] 的按压边沿
+    // 置位，Single 同键映射触发时消费并跳过注入；遮蔽族/来源边沿
+    // （[`EngineMessage::GateEdge`] / `SourceEdge`）置位前清除。见模块
+    // 文档"泄漏对冲"。
     let mut native_pending: BTreeSet<RemoteButton> = BTreeSet::new();
     // 「按住连续触发」统计：起拍建条目，释放/复位时聚合落一行。
     let mut repeat_runs: RepeatRuns = BTreeMap::new();
@@ -1771,7 +1735,7 @@ fn engine_worker(
             EngineMessage::Keyboard(event) => {
                 let now = Instant::now();
                 let edges = merger.update_keyboard(event);
-                // 泄漏路径的按压边沿：原生动作已进 OS，标记待对冲。
+                // 遥控器键盘事件的按压边沿：原生动作已进 OS，标记待对冲。
                 for edge in &edges {
                     if edge.is_pressed {
                         native_pending.insert(edge.button);
@@ -2905,10 +2869,11 @@ fn fire_gesture(
         }
         return false;
     }
-    // 泄漏对冲：该按住的原始键已泄漏进 OS（原生动作已交付）。Single 且映射
-    // 动作与原生动作相同（右→右 等）时跳过注入（原生已交付，注入即双响应）；
-    // 其余触发（Long/Double/连发/不同动作）始终注入——原生无法交付组合
-    // 语义与连发。标记在此消费，对冲只作用于本次按住的首个 Single。
+    // 泄漏对冲：该按住的原始键已交付原生动作（additive 下遥控器键盘事件
+    // 均先经 OS）。Single 且映射动作与原生动作相同（右→右 等）时跳过注入
+    //（原生已交付，注入即双响应）；其余触发（Long/Double/连发/不同动作）
+    // 始终注入——原生无法交付组合语义与连发。标记在此消费，对冲只作用于
+    // 本次按住的首个 Single。
     if native_pending.remove(&button) {
         if trigger == ButtonTrigger::Single {
             let native_covers = matches!(&action, ButtonAction::Shortcut { chord }
@@ -3620,7 +3585,8 @@ mod tests {
         BTreeSet::from([usage])
     }
 
-    /// 泄漏路径的遥控器键盘事件（监听器按设备路径过滤后投递给引擎的形态）。
+    /// 遥控器键盘事件（监听器按设备路径过滤后投递给引擎的形态；additive
+    /// 后普通键的映射投递只走此路径）。
     fn keyboard_event(virtual_key: u16, message: u32) -> RawKeyboardEvent {
         RawKeyboardEvent {
             make_code: 0,
@@ -5375,29 +5341,9 @@ mod tests {
     }
 
     #[test]
-    fn persistent_suppress_mask_covers_only_home_and_tv() {
-        // 常驻抑制（"遥控器优先"）只覆盖 Home/TV：已映射时接管，未映射不吞；
-        // 方向/Enter 等物理高频键即使已映射也不纳入（接管=劫持物理键盘）。
-        let mapped = (1u64 << RemoteButton::Home.ordinal())
-            | (1u64 << RemoteButton::Tv.ordinal())
-            | (1u64 << RemoteButton::Ok.ordinal())
-            | (1u64 << RemoteButton::Up.ordinal());
-        assert_eq!(
-            persistent_suppress_mask(mapped),
-            (1u64 << RemoteButton::Home.ordinal()) | (1u64 << RemoteButton::Tv.ordinal()),
-        );
-        assert_eq!(
-            persistent_suppress_mask(1u64 << RemoteButton::Ok.ordinal()),
-            0,
-            "未纳入常驻抑制族的键位掩码必须为空"
-        );
-        assert_eq!(persistent_suppress_mask(0), 0);
-    }
-
-    #[test]
-    fn set_mappings_preserves_back_and_volume_buttons_and_sets_persistent_mask() {
+    fn set_mappings_preserves_back_and_volume_buttons() {
         let _gate_lock = crate::key_gate::lock_gate_tests();
-        // 返回/音量±现在属于可配置按键；左键映射也必须保留并进入普通逐键武装机制。
+        // 返回/音量±现在属于可配置按键；左键映射也必须保留。
         let runtime = ButtonMappingRuntime::new(
             Arc::new(RecordingInjector::default()) as Arc<dyn MappingInjector>,
             Arc::new(UsageCounters::default()),
@@ -6255,29 +6201,6 @@ mod tests {
             effective_action(&base, Some(&overlay), RemoteButton::Ok, ButtonTrigger::Long),
             ButtonAction::Disabled,
             "方案只支持单击：长按必须被覆盖层显式关闭"
-        );
-    }
-
-    #[test]
-    fn overlay_disabled_still_swallows_the_key() {
-        let base = ButtonMappings::default();
-        let mut overlay = ButtonMappings::default();
-        overlay
-            .actions
-            .insert(RemoteButton::Ok, ButtonActions::default());
-        let bit = 1u64 << RemoteButton::Ok.ordinal();
-        assert_eq!(
-            effective_button_mask(&base, Some(&overlay)) & bit,
-            bit,
-            "方案里的不执行操作必须消费原始按键，而不是让原生键漏过去"
-        );
-
-        let mut disabled_base = base;
-        disabled_base.enabled = false;
-        assert_eq!(
-            effective_button_mask(&disabled_base, Some(&overlay)) & bit,
-            0,
-            "基础总开关关闭时覆盖层不得单独吞键"
         );
     }
 
