@@ -2043,6 +2043,86 @@ describe("Onboarding voice test step", () => {
     wrapper.unmount();
   });
 
+  // 2026-12-06 现场（sayall-diagnostic(3)）：失败卡出现后用户直接用遥控器语音键
+  // 再试一次（没有先点「重新测试」）——文字照常上屏，但页面已到终态，「继续」
+  // 永远不亮，用户只能再点一次按钮。新的语音会话必须自动重开一次 attempt。
+  it("re-arms automatically when the user presses the voice key again after a manual-input failure", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.endKeyObservation.mockResolvedValueOnce(1).mockResolvedValue(0);
+    queueSnapshots(
+      runtimeWith(), // 开测 arm 快照
+      streamingFrame({ decodedSamples: 120, submittedSamples: 320 }), // 第 1 次会话进行中
+      runtimeWith({ decodedSamples: 160, submittedSamples: 640, audioPhase: "ready" }), // 失败会话已结束（监视帧）
+      streamingFrame({ decodedSamples: 200, submittedSamples: 400 }), // 用户再按语音键：新会话开始
+      streamingFrame({ decodedSamples: 220, submittedSamples: 480 }), // 自动重开时的 arm 快照（会话已在跑）
+      streamingFrame({ decodedSamples: 260, submittedSamples: 520 }), // 新 attempt 会话中
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        audioPhase: "ready",
+        decodedSamples: 300,
+        submittedSamples: 700,
+        queuedSamples: 0,
+      }), // 新 attempt 收尾
+    );
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200); // 会话开始帧
+
+    await wrapper.find("input.onboarding-voice-input").setValue("手打的字");
+    await flushPromises();
+    expect(wrapper.text()).toContain("检测到键盘输入");
+    // 失败瞬间清空输入框：上一次的文字不能被下一次 attempt 当成转写。
+    expect(
+      (wrapper.find("input.onboarding-voice-input").element as HTMLInputElement).value,
+    ).toBe("");
+
+    await vi.advanceTimersByTimeAsync(200); // 监视：失败会话已结束（idle）
+    await vi.advanceTimersByTimeAsync(200); // 监视：新语音会话 → 自动重开
+    await flushPromises();
+    expect(
+      onboardingEvents("step_retry").some((p) => p.reason === "voice_session_after_failure"),
+    ).toBe(true);
+    expect(onboardingEvents("voice_attempt").filter((p) => p.reason === "armed")).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(200); // 新 attempt 会话中
+    await wrapper.find("input.onboarding-voice-input").setValue("你好");
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(200); // 收尾帧 → 通过
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("成功：文字已经出现在输入框里");
+    const continueButton = wrapper.find(".onboarding-actions .primary-button");
+    expect(continueButton.attributes("data-gate-ready")).toBe("true");
+    wrapper.unmount();
+  });
+
+  // 阴性对照不放松：边按住语音键边打字被判 manual_input 时，那次会话还在 streaming，
+  // 不得把「同一个会话还没松开」当成用户重新按下了语音键。
+  it("does not re-arm while the failed session is still streaming", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.endKeyObservation.mockResolvedValue(1);
+    queueSnapshots(runtimeWith(), streamingFrame({ decodedSamples: 120, submittedSamples: 320 }));
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200);
+    await wrapper.find("input.onboarding-voice-input").setValue("手打的字");
+    await flushPromises();
+    expect(wrapper.text()).toContain("检测到键盘输入");
+
+    await vi.advanceTimersByTimeAsync(600);
+    await flushPromises();
+    expect(onboardingEvents("step_retry")).toHaveLength(0);
+    expect(wrapper.text()).toContain("检测到键盘输入");
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-code")).toBe(
+      "voice_test.not_verified",
+    );
+    wrapper.unmount();
+  });
+
   // 2026-10-24 现场：语音条出现、音频只剩约 1/3。向导第⑥步也要说明真实原因，
   // 不能再说「语音链路正常，但输入工具没有写出文字」。
   it("no_transcript 失败 + 音频降级：给蓝牙共存提示", async () => {

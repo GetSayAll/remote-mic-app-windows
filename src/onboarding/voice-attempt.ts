@@ -21,6 +21,9 @@
  * 页面层对 `voice.no_transcript` 另有一条受控的「迟到接受」通道（2026-10-13，对齐
  * Mac 按输入框现值实时复算的门禁）：晚到的文字在物理键计数为 0 时把「继续」放开，
  * 用 `late_transcript` 单独留痕；attempt 记录本身仍保持 no_transcript。
+ * 页面层对 `voice.manual_input` 有一条「失败卡期间再按语音键自动重开」通道
+ * （2026-12-06 现场）：失败会话回到 idle 后又出现新会话 → 重开一次全新 attempt，
+ * 旧 attempt 记录保持 manual_input，不以文字反推通过。
  */
 import type { AudioPhase, VoiceSessionState } from "../lib/bridge";
 

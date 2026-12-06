@@ -260,6 +260,11 @@
    纯修饰键、功能键 / 方向键 / 截图键（如裸 PrintScreen）、以及 Ctrl/Alt/Win 组合热键（如截图 Win+Shift+S）都不算；
    打大写字母（Shift+字母）与裸字母照常计入，阴性对照不放松。反例复核：⑥步停留期间按一次截图热键，
    再完成一次正常语音会话 → 应通过（日志 `input_observation … action=end count=0 keys=none`）。
+   判定口径（2026-12-06 补充，现场误报修复）：只有**前台是本应用**时的按键才计入——用户在系统搜索 /
+   设置 / 任务栏里打字（例如搜索输入法名称）不可能落进我们的输入框。复测：⑥步等待期间在系统搜索里
+   打字切输入法，再走一次正常语音会话 → 应通过，日志 `action=end count=0 … fg_skipped>0`；
+   在输入框里直接打字仍应判失败（阴性对照不放松）。原记录见
+   `Bugs/2026-12-06-onboarding-manual-input-foreground-and-retry.md`。
 5. 焦点用例：先点输入框以外的地方（失焦）再按住语音键 →
    预期：失败文案「输入框没有聚焦。先点一下输入框…」；测试过程中输入框**真的**失去焦点（点到别处）→
    预期：失败文案「测试过程中输入框失去了焦点…」。
@@ -313,6 +318,13 @@
    - 活动会话 `pid=0` 或会话标识不是可执行文件路径时，日志应为
      `capture=unavailable`，不得据此重发和弦。原报障记录见
      `Bugs/2026-11-28-onboarding-wetype-capture-false-negative.md`。
+13. **失败卡期间直接再按语音键 = 自动重试（2026-12-06）**：
+   - 任意一次失败（`voice.manual_input` 实测）后**不点「重新测试」**、直接再按遥控器
+     语音键 → 应自动重开一轮验证：日志先 `step_retry reason=voice_session_after_failure`，
+     再 `voice_attempt result=unknown reason=armed detail=id_<N>`；文字上屏后正常判通过。
+   - `voice.manual_input` 失败瞬间输入框被清空；同一会话仍在 streaming（边按住边打字）
+     时不得重开，阴性对照不放松。原记录见
+     `Bugs/2026-12-06-onboarding-manual-input-foreground-and-retry.md`。
 
 ## 分步日志（卡住定位速查，2026-10-05 起）
 

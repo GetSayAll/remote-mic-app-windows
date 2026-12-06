@@ -3386,12 +3386,16 @@ fn end_key_observation(window_id: u64, state: tauri::State<'_, AppState>) -> Opt
     } else {
         observed.join(",")
     };
+    // 2026-12-06 现场：用户在系统搜索里打字切输入法被算成手动输入
+    // （"doubao shuru" 58 个按下沿）。修掉计入口径后，被前台判据跳过的键
+    // 也要留痕——真机验收看这一项：同一操作应 count=0 且 fg_skipped>0。
+    let fg_skipped = state.platform.observed_foreground_skips();
     match count {
         Some(count) => sayall_windows::gatt_note(format!(
-            "input_observation feature=physical_keys action=end window={window_id} count={count} last_vk={last_vk} keys={keys} phase=completed terminal_result=passed"
+            "input_observation feature=physical_keys action=end window={window_id} count={count} last_vk={last_vk} keys={keys} fg_skipped={fg_skipped} phase=completed terminal_result=passed"
         )),
         None => sayall_windows::gatt_note(format!(
-            "input_observation feature=physical_keys action=end window={window_id} last_vk={last_vk} keys={keys} phase=completed terminal_result=failed error_domain=hook error_code=window_unreliable retryable=true"
+            "input_observation feature=physical_keys action=end window={window_id} last_vk={last_vk} keys={keys} fg_skipped={fg_skipped} phase=completed terminal_result=failed error_domain=hook error_code=window_unreliable retryable=true"
         )),
     }
     count

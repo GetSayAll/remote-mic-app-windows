@@ -2049,6 +2049,12 @@ impl WindowsPlatform {
         key_gate::observed_keys()
     }
 
+    /// 观察窗口诊断（见 `key_gate::observed_foreground_skips`）：窗口内因前台
+    /// 不是本应用被跳过的、本可计入的按键数（2026-12-06 误报修复的验收依据）。
+    pub fn observed_foreground_skips(&self) -> u64 {
+        key_gate::observed_foreground_skips()
+    }
+
     pub fn scan_paired_remotes(&self) -> Result<Vec<PairedRemote>, PlatformError> {
         scan_paired_remotes()
     }
