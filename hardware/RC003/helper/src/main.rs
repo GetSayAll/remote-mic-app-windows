@@ -261,6 +261,16 @@ mod imp {
     /// 不重启电脑就能恢复全按键支持的关键。`false` 一律按“可能有键盘”保守处理。
     static HOST_NO_OTHER_KEYBOARD: AtomicBool = AtomicBool::new(false);
 
+    /// 目标宿主已确认是共享宿主（`members > 1`）。`false` = 独占或未知。
+    ///
+    /// 2026-12-06 方案 B：旧代 agent + 共享宿主且未确认无键盘时，按 1.9.13 的
+    /// 让出策略剔除高频键（方向/OK/Enter），其余键走报告层——零操作可用、
+    /// 不误吞物理键盘；白名单学习后仍自动恢复全键。
+    static HOST_SHARED: AtomicBool = AtomicBool::new(false);
+
+    /// 1.9.13 式的"高频键让出"集合（OK/Enter、方向键）。
+    const HIGH_FREQUENCY_CAPTURE_USAGES: [u16; 5] = [0x0028, 0x004F, 0x0050, 0x0051, 0x0052];
+
     /// 旧代 agent（1.9.13 系）的语音键来源白名单是否已学习。
     ///
     /// 旧 agent 不支持 ContainerID source_key，但 2026-11-27 起自带「语音键学习来源」
@@ -4798,6 +4808,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         capable: bool,
         source_present: bool,
         exclusive_host: bool,
+        shared_host: bool,
         no_other_keyboard: bool,
         legacy_whitelist_learned: bool,
         targets: &BridgeCaptureTargets,
@@ -4810,6 +4821,20 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             legacy_whitelist_learned,
         ) {
             return targets.clone();
+        }
+        // 2026-12-06 方案 B（升级过渡兜底）：旧代 agent / 来源未就绪，且宿主
+        // 是共享宿主又未确认无键盘成员时，按 1.9.13 策略剔除高频键（方向/OK/
+        // Enter 走原生），其余键继续走报告层。白名单学习后走上面的完整放行。
+        if shared_host && !no_other_keyboard {
+            return BridgeCaptureTargets {
+                generation: targets.generation,
+                usages: targets
+                    .usages
+                    .iter()
+                    .copied()
+                    .filter(|usage| !HIGH_FREQUENCY_CAPTURE_USAGES.contains(usage))
+                    .collect(),
+            };
         }
         BridgeCaptureTargets {
             generation: targets.generation,
@@ -6159,6 +6184,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             *slot = source_key.clone();
         }
         HOST_SOURCE_EXCLUSIVE.store(source_exclusive, Ordering::Relaxed);
+        HOST_SHARED.store(sharing.shared(), Ordering::Relaxed);
         HOST_NO_OTHER_KEYBOARD.store(
             matches!(sharing.other_keyboard, Some(false)),
             Ordering::Relaxed,
@@ -7091,6 +7117,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 }
                 HOST_SOURCE_EXCLUSIVE
                     .store(host_sharing_is_exclusive(&hello_sharing), Ordering::Relaxed);
+                HOST_SHARED.store(hello_sharing.shared(), Ordering::Relaxed);
                 HOST_NO_OTHER_KEYBOARD.store(
                     matches!(hello_sharing.other_keyboard, Some(false)),
                     Ordering::Relaxed,
@@ -9479,12 +9506,28 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         let capable = AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed);
         let source_present = host_source_key_present();
         let exclusive = HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed);
+        let shared = HOST_SHARED.load(Ordering::Relaxed);
         let no_other_keyboard = HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed);
         let legacy_whitelist_learned = LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed);
+        if shared && !no_other_keyboard && !legacy_whitelist_learned {
+            logger.kv(
+                "[SHARED-HOST]",
+                &[
+                    ("decision", "legacy_agent_restrict_high_frequency".into()),
+                    (
+                        "note",
+                        "旧代 agent/来源未就绪 + 共享宿主：方向/OK/Enter 让出给原生，\
+                         其余键走报告层（1.9.13 策略）；白名单学习后自动全键"
+                            .into(),
+                    ),
+                ],
+            );
+        }
         let effective = effective_agent_targets(
             capable,
             source_present,
             exclusive,
+            shared,
             no_other_keyboard,
             legacy_whitelist_learned,
             targets,
@@ -9608,6 +9651,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             AGENT_SOURCE_BINDING_CAPABLE.load(Ordering::Relaxed),
             host_source_key_present(),
             HOST_SOURCE_EXCLUSIVE.load(Ordering::Relaxed),
+            HOST_SHARED.load(Ordering::Relaxed),
             HOST_NO_OTHER_KEYBOARD.load(Ordering::Relaxed),
             LEGACY_AGENT_WHITELIST_LEARNED.load(Ordering::Relaxed),
             targets,
@@ -9865,6 +9909,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 // 避免 “曾经独占” 的旧值让共享宿主继续走完整目标集。
                 let sharing = host_sharing_cached(host_pid);
                 HOST_SOURCE_EXCLUSIVE.store(host_sharing_is_exclusive(&sharing), Ordering::Relaxed);
+                HOST_SHARED.store(sharing.shared(), Ordering::Relaxed);
                 HOST_NO_OTHER_KEYBOARD.store(
                     matches!(sharing.other_keyboard, Some(false)),
                     Ordering::Relaxed,
@@ -13210,7 +13255,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 generation: 7,
                 usages: vec![0x0028, 0x004F, 0x0035, 0x00F1],
             };
-            let restricted = effective_agent_targets(false, false, false, false, false, &targets);
+            let restricted =
+                effective_agent_targets(false, false, false, false, false, false, &targets);
             assert_eq!(restricted.generation, 7);
             assert!(
                 restricted.usages.is_empty(),
@@ -13218,41 +13264,56 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             );
             // 新 agent 有来源摘要：完整目标集；没有来源摘要则不下发任何目标。
             assert_eq!(
-                effective_agent_targets(true, true, false, false, false, &targets),
+                effective_agent_targets(true, true, false, false, false, false, &targets),
                 targets
             );
-            let no_source = effective_agent_targets(true, false, false, false, false, &targets);
+            let no_source =
+                effective_agent_targets(true, false, false, false, false, false, &targets);
             assert!(no_source.usages.is_empty());
             // 独占宿主按 usage 清空安全，旧/新 agent 都可以拿完整高频键。
             assert_eq!(
-                effective_agent_targets(false, false, true, false, false, &targets),
+                effective_agent_targets(false, false, true, false, false, false, &targets),
                 targets
             );
             assert_eq!(
-                effective_agent_targets(true, false, true, false, false, &targets),
+                effective_agent_targets(true, false, true, false, false, false, &targets),
                 targets
             );
             // 2026-12-04：共享宿主但**确认没有键盘成员**（other_keyboard=0）时，
             // 按 usage 清键不存在物理键盘误伤；旧代 agent / 无来源摘要也可以完整
             // 接管（等价 1.9.7 行为），升级过渡不需要用户重启电脑。
             assert_eq!(
-                effective_agent_targets(false, false, false, true, false, &targets),
+                effective_agent_targets(false, false, false, false, true, false, &targets),
                 targets
             );
             assert_eq!(
-                effective_agent_targets(true, false, false, true, false, &targets),
+                effective_agent_targets(true, false, false, false, true, false, &targets),
                 targets
             );
             // 2026-12-04 现场 2：共享宿主有键盘成员，但旧代 agent 的语音键白名单
             // 已学习（只处理该来源、键盘报告被忽略）——完整目标集同样安全。
             assert_eq!(
-                effective_agent_targets(false, false, false, false, true, &targets),
+                effective_agent_targets(false, false, false, false, false, true, &targets),
                 targets
             );
             assert_eq!(
-                effective_agent_targets(true, false, false, false, true, &targets),
+                effective_agent_targets(true, false, false, false, false, true, &targets),
                 targets
             );
+            // 2026-12-06 方案 B（升级过渡兜底）：旧代 agent / 来源未就绪 + 共享宿主
+            // 且未确认无键盘成员时，按 1.9.13 策略剔除高频键（方向/OK/Enter 走原生），
+            // 其余键继续走报告层——零操作可用，且不误吞物理键盘。
+            let filtered =
+                effective_agent_targets(false, false, false, true, false, false, &targets);
+            assert_eq!(filtered.generation, 7);
+            assert_eq!(
+                filtered.usages,
+                vec![0x0035, 0x00F1],
+                "方向/OK/Enter 应剔除，其余目标键保留"
+            );
+            let filtered =
+                effective_agent_targets(true, false, false, true, false, false, &targets);
+            assert_eq!(filtered.usages, vec![0x0035, 0x00F1]);
             // 同一个就绪条件也门控语音合成：共享宿主无来源时物理 F5 不能被
             // 0x00E6 替换；独占宿主、确认无键盘成员或白名单已学习时可安全合成。
             assert!(!agent_source_ready(false, false, false, false, false));
