@@ -1907,6 +1907,16 @@ fn handle_connection(
                     ) {
                         OwnershipOutcome::Rejected => {
                             ownership_rejected_total += 1;
+                            // 拒绝原因分开记录：代次不符（helper 重发窗口的正常竞态）、
+                            // 空集（旧 agent 目标集没被接管）、超集（越权/来源污染），
+                            // 现场看一条日志就能区分，不必猜。
+                            let reason = if generation != target.generation {
+                                "generation_mismatch"
+                            } else if reported.is_empty() {
+                                "empty"
+                            } else {
+                                "superset"
+                            };
                             let rejection = (generation, reported.clone(), target.usages.clone());
                             let changed = last_ownership_rejection.as_ref() != Some(&rejection);
                             last_ownership_rejection = Some(rejection);
@@ -1915,7 +1925,7 @@ fn handle_connection(
                                 || ownership_rejected_total % 120 == 0
                             {
                                 note(format!(
-                                    "enhanced_capture event=ownership_rejected reported_generation={generation} expected_generation={} reported={} expected={} total={ownership_rejected_total}",
+                                    "enhanced_capture event=ownership_rejected reported_generation={generation} expected_generation={} reported={} expected={} total={ownership_rejected_total} reason={reason}",
                                     target.generation,
                                     format_usage_payload(&reported),
                                     format_usage_payload(&target.usages)
