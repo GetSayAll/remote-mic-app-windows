@@ -113,7 +113,6 @@ export default {
   "无法打开蓝牙设置，请重试。": "Could not open Bluetooth settings. Try again.",
 
   // ---- Step 4: full-key support (optional; 2026-12-05: three keys default on) ----
-  "开启全按键支持": "Turn on Full-key support",
   "返回 / 音量+ / 音量− 已经默认可用。开启后，其他按键在个别软件里不生效时，会改用增强方式接管。":
     "Back, Volume+, and Volume− already work by default. Turn this on if other buttons do not work in certain apps; SayAll will use the enhanced capture path for them.",
   "已开启。其他按键会优先使用增强方式接管。":
@@ -124,12 +123,6 @@ export default {
     "When you turn it on, Windows asks for authorization. Select Yes.",
   "只读取这支遥控器的按键，不收集其他内容。":
     "SayAll reads only this remote's buttons and collects nothing else.",
-  "个别游戏带有防作弊保护，玩这类游戏前建议先关闭全按键支持。":
-    "Some games use anti-cheat protection. Turn off Full-key support before playing them.",
-  "读取全按键支持状态失败；可以重新进入这一步，或先继续。":
-    "Could not read the Full-key support status. Re-enter this step or continue for now.",
-  "全按键支持已开启": "Full-key support is on",
-  "这台电脑暂不支持全按键支持": "Full-key support is not available on this PC",
 
   // ---- Step 3: audio device ----
   "选择语音设备": "Choose an audio device",

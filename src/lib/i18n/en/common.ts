@@ -12,14 +12,14 @@ export default {
   // 自定义标题栏
   "最小化": "Minimize",
   "最大化/还原": "Maximize / Restore",
-  // 全按键支持确认弹窗
-  "开启“全按键支持”？": "Enable Full-key support?",
-  "开启后，无线麦会直接读取遥控器上已配置的按键，避免影响物理键盘上的同名按键；个别软件里按键不生效时也可以打开它。每次开启都会弹出 Windows 授权窗口，请选择“是”；关闭开关即停。":
-    "When on, SayAll reads this remote's configured keys directly, so they do not affect same-named keys on a physical keyboard. Turn it on if some buttons do not work in certain apps. Every time you turn it on, Windows asks for authorization—choose Yes. Turn the switch off to stop.",
+  // 「自定义按键」确认弹窗
+  "开启“自定义按键”？": "Turn on “Custom button”?",
+  "打开后，按这个键时只执行你设置的动作，不再执行它原本的按键效果；物理键盘上的同名按键不受影响。打开时会弹出 Windows 授权窗口，请选择“是”；关闭开关即停。":
+    "Once on, pressing this button runs only your action and no longer performs its original key effect. Same-named keys on a physical keyboard are unaffected. Windows asks for authorization when you turn it on—choose Yes. Turn the switch off to stop.",
   "个别杀毒软件可能把这个功能当成风险，拦截或关闭它，导致按键失灵、开启失败。":
     "Some antivirus apps may treat this feature as a risk and block or turn it off, which can make the keys stop working or prevent it from turning on.",
-  "个别游戏带有防作弊保护，可能和这个功能合不来：表现为按键失灵、游戏打不开等。玩这类游戏前，建议先把全按键支持关掉。":
-    "Some games use anti-cheat protection that may conflict with this feature, causing keys to stop working or the game to fail to open. Turn off Full-key support before playing these games.",
+  "个别游戏带有防作弊保护，可能和这个功能合不来：表现为按键失灵、游戏打不开等。玩这类游戏前，建议先把「自定义按键」关掉。":
+    "Some games use anti-cheat protection that may conflict with this feature, causing keys to stop working or the game to fail to open. Turn off “Custom button” before playing these games.",
   "无线麦只读取这个遥控器的按键，不收集、不上传任何其他信息。随时可以关闭，关闭后一切恢复原样。":
     "SayAll only reads this remote's keys. It does not collect or upload any other information. You can turn it off at any time; everything returns to normal.",
   "开启": "Enable",
