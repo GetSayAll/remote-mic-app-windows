@@ -59,6 +59,47 @@ export default {
   "同一账号，多端使用": "One account, across devices",
   "切换账号": "Switch account",
   "在微信中支付": "Pay in WeChat",
+  "支付宝": "Alipay",
+  "支付宝二维码": "Alipay QR code",
+  "支付宝二维码加载失败": "Couldn't load the Alipay QR code",
+  "使用支付宝扫码": "Scan with Alipay",
+  "重新生成支付宝": "Generate a new Alipay QR code",
+  "重新生成微信": "Generate a new WeChat QR code",
+  "当前暂无可用支付方式": "No payment method is available right now",
+  "微信支付和支付宝暂不可用。请稍后重试，或联系支持。":
+    "WeChat Pay and Alipay are unavailable. Try again later or contact support.",
+  "你已拥有该 Plus 方案，无需重复购买。":
+    "You already own this Plus plan. No need to purchase again.",
+  "重复付款需要人工处理，请联系客服。":
+    "The duplicate payment needs manual review. Contact support.",
+  "支付结果正在人工核对，请联系客服。":
+    "The payment result is under manual review. Contact support.",
+  "付款已确认，正在同步会员权益":
+    "Payment confirmed. Syncing membership benefits.",
+  "正在加载二维码…": "Loading QR code…",
+  "正在生成新的支付宝二维码…": "Generating a new Alipay QR code…",
+  "正在生成新的微信二维码…": "Generating a new WeChat QR code…",
+  "联系客服": "Contact support",
+  "支付宝入口已失效，请重新发起购买。":
+    "The Alipay payment entry has expired. Start the purchase again.",
+  "支付宝入口正在创建，请稍后再试。":
+    "The Alipay payment entry is being created. Try again shortly.",
+  "支付宝入口创建超时，请重试。":
+    "Creating the Alipay payment entry timed out. Try again.",
+  "支付宝入口不存在，请重新发起购买。":
+    "The Alipay payment entry doesn't exist. Start the purchase again.",
+  "支付宝二维码加载失败，请重新生成。":
+    "The Alipay QR code failed to load. Generate a new one.",
+  "当前账号暂时无法使用支付宝，请使用微信支付。":
+    "Alipay isn't available for this account right now. Use WeChat Pay instead.",
+  "支付宝暂时不可用，请稍后重试或使用微信支付。":
+    "Alipay is temporarily unavailable. Try again later or use WeChat Pay.",
+  "当前没有可用的支付方式，请刷新后重试。":
+    "No payment method is available right now. Refresh and try again.",
+  "登录状态不完整，请退出登录后重新登录再购买。":
+    "Your sign-in state is incomplete. Sign out, sign in again, and then purchase.",
+  "操作没有完成，请稍后重试。":
+    "The action didn't finish. Try again shortly.",
   "在微信中继续使用无线麦 SayAll App": "Keep using SayAll App in WeChat",
   "大版本说明": "About major versions",
   "安全支付 · 完成后自动开通": "Secure payment · activates automatically",

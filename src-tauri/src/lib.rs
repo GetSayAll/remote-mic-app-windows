@@ -42,8 +42,8 @@ mod usage;
 
 use diagnostics::DiagnosticReport;
 use membership::{
-    EmailCodeDelivery, MembershipCatalog, MembershipPaymentHandoff, MembershipPurchase,
-    MembershipRuntime, MembershipSnapshot,
+    EmailCodeDelivery, MembershipAlipayPurchase, MembershipCatalog, MembershipPaymentHandoff,
+    MembershipPurchase, MembershipRuntime, MembershipSnapshot,
 };
 use platform::PlatformRuntime;
 use recommendations::{
@@ -1100,6 +1100,40 @@ async fn expire_membership_payment_handoff(
 ) -> Result<(), String> {
     let membership = Arc::clone(&state.membership);
     run_membership(move || membership.expire_payment_handoff()).await
+}
+
+/// 创建（或复用）支付宝（NowPay）购买入口；返回二维码与价格。
+#[tauri::command]
+async fn create_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+    product_id: String,
+) -> Result<MembershipAlipayPurchase, String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.create_alipay_purchase(&product_id)).await
+}
+
+/// 查询当前支付宝入口状态；成功后宿主已刷新签名权益。
+#[tauri::command]
+async fn refresh_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+) -> Result<MembershipAlipayPurchase, String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.refresh_alipay_purchase()).await
+}
+
+/// 当前支付宝入口；关闭弹窗后用来恢复「继续支付」。
+#[tauri::command]
+fn get_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+) -> Option<MembershipAlipayPurchase> {
+    state.membership.alipay_purchase()
+}
+
+/// 在服务端过期当前支付宝入口；重新生成或退出登录时使用。
+#[tauri::command]
+async fn expire_membership_alipay_purchase(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.expire_alipay_purchase()).await
 }
 
 /// 打开当前订单的托管收银台。
@@ -7431,6 +7465,10 @@ pub fn run() {
         open_membership_payment_scheme,
         clear_membership_payment_handoff,
         expire_membership_payment_handoff,
+        create_membership_alipay_purchase,
+        refresh_membership_alipay_purchase,
+        get_membership_alipay_purchase,
+        expire_membership_alipay_purchase,
         open_membership_link,
         open_membership_external_url,
         get_system_accent_color,
@@ -7598,6 +7636,10 @@ pub fn run() {
         open_membership_payment_scheme,
         clear_membership_payment_handoff,
         expire_membership_payment_handoff,
+        create_membership_alipay_purchase,
+        refresh_membership_alipay_purchase,
+        get_membership_alipay_purchase,
+        expire_membership_alipay_purchase,
         open_membership_link,
         open_membership_external_url,
         get_system_accent_color,
