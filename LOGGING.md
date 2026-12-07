@@ -236,6 +236,17 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
   报告被别的来源认领 / 来源解析失败"的直接物证；配合应用侧 `suppressor_ask` 泄漏行与
   `voice_attempt/voice_effect` 的出现次序，可把"按住没启动"分成设备侧、来源判定侧与
   工具侧三段。历史 369k 份异源报告里 0 次命中 0x003E，正常情况下该行不应出现。
+- `voice_verify session=… tool=other marker=generic at_ms=800|2500 mic=unknown capture=active_cable|inactive|unavailable verdict=…`
+  「其他工具」（如闪电说 + 自配豆包流式）没有 ConsentStore 条目，开麦判据完全来自
+  WASAPI 录音会话：CABLE 端点上的 Active 会话即"工具真的在录音"（`active_cable`，
+  本进程会话已排除；其它端点不做进程归因）。`active_cable` → `verdict=reacted`；
+  仍在 Streaming 且过了 2.5 s 稳定采样点仍 `inactive` → `verdict=not_reacted`
+  （仅日志：tool=other 没有救回目标，不触发热键重放/焦点往返）；未到稳定点或
+  `unavailable` → `verdict=unknown`，不得据此推断。
+- `voice_path fallback session=… tool=<label> reason=report_layer_inactive note=tool_ignores_injected_keys|send_input_fallback`
+  所有走 SendInput 兜底的按压都落一行（2026-12-07 起不再只限豆包；豆包保持已知
+  note，其他工具给中性 note）。看到这行 = 本次按下的报告层合成没生效（增强捕获
+  未接管/门禁关闭），工具若不接受注入键就必然"按了没反应"。
 - 隐私：句柄值/槽位/FNV 摘要均为既有 `diag:src` 同款字段，不含设备名、地址、路径或
   用户名。
 

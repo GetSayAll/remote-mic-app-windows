@@ -808,6 +808,19 @@ pub(crate) fn mic_marker_for(tool: Option<VoiceInputTool>) -> Option<&'static st
     }
 }
 
+/// `voice_verify` 的观测标记（2026-12-07 起覆盖无 ConsentStore 条目的工具）。
+///
+/// 已知工具沿用其 ConsentStore 条目片段；「其他工具」没有可依赖的条目，用
+/// `generic` 标记改走 WASAPI 录音会话判据（见 `wetype_revive::generic_capture_evidence`）。
+/// 未选择工具时无从核验，返回 None（不启动 `spawn_mic_verify`）。
+pub(crate) fn verify_marker_for(tool: Option<VoiceInputTool>) -> Option<&'static str> {
+    match tool {
+        None => None,
+        Some(VoiceInputTool::Other) => Some("generic"),
+        Some(other) => mic_marker_for(Some(other)),
+    }
+}
+
 #[cfg(test)]
 mod press_context_tests {
     use super::*;
@@ -830,6 +843,21 @@ mod press_context_tests {
         );
         assert_eq!(mic_marker_for(Some(VoiceInputTool::Other)), None);
         assert_eq!(mic_marker_for(None), None);
+    }
+
+    #[test]
+    fn verify_marker_adds_generic_for_markerless_tools() {
+        // 2026-12-07：「其他工具」没有 ConsentStore 条目，voice_verify 用
+        // `generic` 标记改走 WASAPI 录音会话判据；未选工具不核验。
+        assert_eq!(
+            verify_marker_for(Some(VoiceInputTool::Doubao)),
+            Some("doubao")
+        );
+        assert_eq!(
+            verify_marker_for(Some(VoiceInputTool::Other)),
+            Some("generic")
+        );
+        assert_eq!(verify_marker_for(None), None);
     }
 
     #[test]

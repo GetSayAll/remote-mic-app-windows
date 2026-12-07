@@ -33,17 +33,26 @@
   - 应用（`crates/sayall-windows/src/key_suppressor.rs`）：`suppressor_ask dir=down`
     追加 `session/link_guard/armed`，`dir=up` 追加 `session`；泄漏行直接给出
     "裁决当时有无 ATVV 语音会话"。
+  - 通用开麦核验（后续工作项，2026-12-07 同日）：`tool=other` 用 `marker=generic`
+    启动 `voice_verify`，判据来自 WASAPI 录音会话（CABLE 端点 Active 会话 =
+    工具在录音；本进程会话排除；`unavailable` 不判负）；`tool=other` 无救回目标，
+    只落日志。`voice_path fallback` 从仅豆包扩展到所有 SendInput 兜底按压
+    （豆包保留 `tool_ignores_injected_keys`，其他工具 `send_input_fallback`）。
   - 规范与判读：`LOGGING.md`「语音键边沿与来源绑定形态（2026-12-07）」。
 - 验证：
   - `node hardware/RC003/helper/agent/agent_logic_test.mjs`：148/148 passed
   - `cargo fmt --all -- --check`：passed
-  - `cargo test -p sayall-windows key_suppressor`：8/8 passed
+  - `cargo test -p sayall-windows`：776 passed / 0 failed
+  - `cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`：passed
   - 真机复现与按新日志判读：deferred（等下一次现场）
-- 下次现场判读：
-  - `voice_key_unattributed kind=mismatch|unverified voice=1` 与 `suppressor_ask
+- 下次现场判读（三行定位）：
+  - `voice_key_unattributed … voice=1`（kind=mismatch|unverified）与 `suppressor_ask
     dir=down swallow=0` 同刻出现 → 遥控器报告被来源判定放行：走来源绑定兜底/重试方向修；
-  - `source_binding` 全 `verified` 但仍无反应 → 先做用户侧决定性实验（物理右 Alt 直按、
-    蓝牙耳机断开对照），再判断是闪电说自身还是空口争用；
-  - `suppressor_ask … session=1` 后无 `voice_effect` → 查 ATVV/合成路径。
+  - `voice_path fallback … note=send_input_fallback` 出现 → 本次按在 SendInput 兜底上
+    （增强捕获未接管期），工具不接受注入键时会"按了没反应"；
+  - `voice_verify … marker=generic capture=active_cable verdict=reacted` → OS 与工具
+    都正常，问题在工具内部（如豆包流式建连）或用户感知；`capture=inactive
+    verdict=not_reacted`（Streaming 且过 2.5s）→ 快捷键已到 OS 但工具没开录，查工具
+    热键/进程状态；`unavailable` → 观测不到，先做物理右 Alt/蓝牙耳机对照实验。
 - 隐私检查：新增字段仅计数、FNV 摘要、句柄值、槽位与布尔量；不含设备地址、HID 路径、
   用户名、语音内容。日志附件未入库。
