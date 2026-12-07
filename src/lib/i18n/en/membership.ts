@@ -101,7 +101,7 @@ export default {
   "登录状态不完整，请退出登录后重新登录再购买。":
     "Your sign-in state is incomplete. Sign out, sign in again, and then purchase.",
   "操作没有完成，请稍后重试。":
-    "The action didn't finish. Try again shortly.",
+    "The action did not complete. Try again later.",
   "在微信中继续使用无线麦 SayAll App": "Keep using SayAll App in WeChat",
   "大版本说明": "About major versions",
   "安全支付 · 完成后自动开通": "Secure payment · activates automatically",
