@@ -3731,8 +3731,9 @@ fn handle_control(
                     .as_ref()
                     .and_then(crate::rc003_bridge::voice_synth_target)
             };
-            let verify_marker = crate::ime::mic_marker_for(attempt_tool);
-            let verify_baseline = verify_marker.and_then(crate::wetype_revive::mic_observation_for);
+            let verify_marker = crate::ime::verify_marker_for(attempt_tool);
+            let verify_baseline =
+                verify_marker.and_then(crate::wetype_revive::voice_verify_observation);
             let fg_probe = crate::ime::foreground_probe();
             // 和弦是发给"按下这一瞬的前台窗口"的：句柄与 pid 必须在注入前拿到，
             // 验证线程 2.5 秒后才知道结果，那时前台可能已经换人（与映射注入同理）。
@@ -3793,12 +3794,23 @@ fn handle_control(
             // 2026-10-13 现场：报告层没生效时走 SendInput 注入——**豆包按设计丢弃注入键**
             // （LLKHF_INJECTED，见 docs/investigations/2026-09-04-avoid-driver-signing-input-paths.md），
             // 这一按必然出不了字。单列一行，让"按住语音键没反应"的报障一眼归因到路径。
-            if press_path(synth_gate, attempt_hotkey.is_some()) == "send_input"
+            // 2026-12-07：兜底路径对所有工具都留痕（1.9.19 现场：无标记工具遇到
+            // 增强捕获未接管期整段按在 SendInput 上，日志里看不出来）。
+            // 必须与下面的派发链同构：Typeless 走点按路径（即使残留了按住快捷键
+            // 设置也不经过 SendInput 和弦），不能记成兜底。
+            // `tool_ignores_injected_keys` 只对豆包是已知事实，其他工具给中性 note。
+            if !typeless_tool
+                && press_path(synth_gate, attempt_hotkey.is_some()) == "send_input"
                 && physical_path.is_none()
-                && matches!(attempt_tool, Some(VoiceInputTool::Doubao))
             {
+                let fallback_note = if matches!(attempt_tool, Some(VoiceInputTool::Doubao)) {
+                    "tool_ignores_injected_keys"
+                } else {
+                    "send_input_fallback"
+                };
                 gatt_note(format!(
-                    "voice_path fallback session={session_id} tool=doubao reason=report_layer_inactive note=tool_ignores_injected_keys"
+                    "voice_path fallback session={session_id} tool={} reason=report_layer_inactive note={fallback_note}",
+                    crate::ime::tool_label(attempt_tool)
                 ));
             }
             if typeless_tool {
