@@ -3075,7 +3075,8 @@ describe("buttons mapping page", () => {
     });
     await vi.waitFor(() => {
       const last = vi.mocked(saveButtonMappings).mock.lastCall?.[0] as ButtonMappings | undefined;
-      expect(last?.replace).toEqual(["ok"]);
+      // 8 个键共用同一个设置：打开任意一个 = 全部同步打开（2026-12-08）。
+      expect(last?.replace).toEqual(["up", "down", "left", "right", "ok", "home", "menu", "tv"]);
     });
     await vi.waitFor(() => {
       expect(
@@ -3086,7 +3087,7 @@ describe("buttons mapping page", () => {
     page.unmount();
   });
 
-  it("助手已在运行：打开其他键直接生效，不再次弹窗/授权", async () => {
+  it("助手已在运行：打开任意一个键，全部同步打开且不再次弹窗/授权", async () => {
     vi.mocked(enableRc003Capture).mockClear();
     vi.mocked(getRc003TaskStatus).mockResolvedValue({
       installed: true,
@@ -3105,24 +3106,26 @@ describe("buttons mapping page", () => {
     expect(vi.mocked(enableRc003Capture)).not.toHaveBeenCalled();
     await vi.waitFor(() => {
       const last = vi.mocked(saveButtonMappings).mock.lastCall?.[0] as ButtonMappings | undefined;
-      expect(last?.replace).toEqual(["menu"]);
+      expect(last?.replace).toEqual(["up", "down", "left", "right", "ok", "home", "menu", "tv"]);
+    });
+    // 其他键的开关同步为开：打开确定键编辑器直接可见。
+    await openCell(page, "确定", 0);
+    await vi.waitFor(() => {
+      expect(
+        (page.find(".editor-replace-toggle input").element as HTMLInputElement).checked,
+      ).toBe(true);
     });
     page.unmount();
   });
 
-  it("关掉最后一个开关：保存后结束助手；还有别的开关时不动助手", async () => {
+  it("关闭任意一个：全部同步关闭并结束助手", async () => {
     vi.mocked(disableRc003Capture).mockClear();
     vi.mocked(getButtonMappings).mockResolvedValue({
       enabled: true,
-      replace: ["ok", "menu"],
+      replace: ["up", "down", "left", "right", "ok", "home", "menu", "tv"],
       actions: {
         ok: {
           single: { type: "shortcut", chord: { keys: ["enter"] } },
-          double: { type: "disabled" },
-          long: { type: "disabled" },
-        },
-        menu: {
-          single: { type: "shortcut", chord: { keys: ["backspace"] } },
           double: { type: "disabled" },
           long: { type: "disabled" },
         },
@@ -3140,20 +3143,9 @@ describe("buttons mapping page", () => {
     const input = page.find(".editor-replace-toggle input");
     expect((input.element as HTMLInputElement).checked).toBe(true);
 
-    // 还有菜单键开着：关确定键不动助手。
+    // 关掉确定键：8 个开关同步关闭，保存后结束助手。
     (input.element as HTMLInputElement).checked = false;
     await input.trigger("change");
-    await vi.waitFor(() => {
-      const last = vi.mocked(saveButtonMappings).mock.lastCall?.[0] as ButtonMappings | undefined;
-      expect(last?.replace).toEqual(["menu"]);
-    });
-    expect(vi.mocked(disableRc003Capture)).not.toHaveBeenCalled();
-
-    // 关掉菜单键（最后一个）：保存后结束助手。
-    await openCell(page, "菜单", 0);
-    const menuInput = page.find(".editor-replace-toggle input");
-    (menuInput.element as HTMLInputElement).checked = false;
-    await menuInput.trigger("change");
     await vi.waitFor(() => {
       expect(vi.mocked(disableRc003Capture)).toHaveBeenCalledTimes(1);
     });

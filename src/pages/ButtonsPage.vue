@@ -2344,7 +2344,9 @@ const captureBridgeFailedText = computed(() =>
  * 只执行映射动作，不再触发遥控器原本的按键效果。
  *
  * 电源/返回/音量± 在遥控器上没有原生按键效果，始终单响应，不显示开关。
- * 开关开着但该键没有任何动作时**不清键**（见按钮映射 `capture_replace_mask`），
+ * 8 个键共用同一个设置（2026-12-08 用户要求）：打开任意一个键的开关，全部同步
+ * 打开；关闭任意一个，全部同步关闭——等同原来的全局开关，只是放在每个按键卡片上。
+ * 开关开着但某键没有任何动作时**不清键**（见按钮映射 `capture_replace_mask`），
  * 避免留下按下去毫无反应的"死键"。
  */
 const REPLACE_CAPABLE_BUTTONS: ReadonlySet<RemoteButton> = new Set([
@@ -3182,17 +3184,18 @@ function closeCaptureDialog(): void {
   replaceSwitchEpoch.value += 1;
 }
 
-/** 把按键写进/移出持久化的「自定义按键」集合；失败时回退并显示原因。 */
-async function persistReplace(button: RemoteButton, on: boolean): Promise<boolean> {
-  const before = new Set(mappings.value.replace ?? []);
-  const next = new Set(before);
-  if (on) next.add(button);
-  else next.delete(button);
-  const ordered = REPLACE_BUTTON_ORDER.filter((candidate) => next.has(candidate));
+/**
+ * 「自定义按键」是 8 个键共用的一个设置（2026-12-08 用户要求）：
+ * 打开任意一个键的开关 = 全部同步打开；关闭任意一个 = 全部同步关闭。
+ * 持久化失败时回退到操作前的集合并显示原因。
+ */
+async function persistReplaceAll(on: boolean): Promise<boolean> {
+  const before = [...(mappings.value.replace ?? [])];
+  const ordered = on ? [...REPLACE_BUTTON_ORDER] : [];
   mappings.value = { ...mappings.value, enabled: true, replace: ordered };
   const ok = await persist();
   if (!ok) {
-    mappings.value = { ...mappings.value, replace: [...before] };
+    mappings.value = { ...mappings.value, replace: before };
   }
   return ok;
 }
@@ -3215,11 +3218,11 @@ async function applyReplace(button: RemoteButton, on: boolean): Promise<void> {
         rc003CaptureEnabled.value = next.enabled;
         if (next.enabled !== true) return;
       }
-      await persistReplace(button, true);
+      await persistReplaceAll(true);
     } else {
-      const saved = await persistReplace(button, false);
+      const saved = await persistReplaceAll(false);
       if (!saved) return;
-      // 最后一个开关关掉 → 结束助手（开关全关 = 不再需要报告层清键）。
+      // 全部关闭（8 个开关同步） → 结束助手（开关全关 = 不再需要报告层清键）。
       if ((mappings.value.replace?.length ?? 0) === 0 && rc003CaptureEnabled.value === true) {
         const next = await disableRc003Capture().catch((error: unknown) => {
           rc003CaptureFailureRaw.value =

@@ -2,7 +2,7 @@
 
 ## 逐键「自定义按键」改版（2026-12-07，用户设计稿拍板）
 
-- [x] 按键页删除头部「自定义按键」总开关与「全按键支持」开关；映射配置恒生效。8 个有原生按键效果的键（↑ ↓ ← →、确定、主页、菜单、TV）的设置卡片标题行增加逐键「自定义按键」开关，说明块按"没打开时两件事都会发生 / 打开后只执行你设置的动作"白话展示；电源/返回/音量± 无原生效果不显示开关。实现：`src/pages/ButtonsPage.vue`、`src/components/EnhancedCaptureConfirmDialog.vue`、`src/styles.css`（本地样式）、`docs/product/button-behavior.md` §3。
+- [x] 按键页删除头部「自定义按键」总开关与「全按键支持」开关；映射配置恒生效。8 个有原生按键效果的键（↑ ↓ ← →、确定、主页、菜单、TV）的设置卡片标题行增加「自定义按键」开关（**8 键共用同一设置**：开任意一个全部同步开、关任意一个全部同步关，2026-12-08 用户要求），说明块按"没打开时两件事都会发生 / 打开后只执行你设置的动作"白话展示；电源/返回/音量± 无原生效果不显示开关。实现：`src/pages/ButtonsPage.vue`、`src/components/EnhancedCaptureConfirmDialog.vue`、`src/styles.css`（本地样式）、`docs/product/button-behavior.md` §3。
 - [x] 数据与目标集：`button-mappings.json` 升到 schema 8，新增 `replace` 集合（空集省略）；报告层清键目标 = 三键恒接管 ∪ 开了开关且确实有动作的键（无动作不清键，防死键）。旧全局「全按键支持」开启用户在加载时把 8 个可见键搬进集合，行为不变；映射总开关 `enabled` 迁移后恒 true；导入配置不携带 `replace`。实现：`send_input.rs`、`lib.rs`、`rc003_bridge.rs`（目标集口径不变）、`src-tauri/settings.rs`。
 - [x] 打开流程：冷启动先弹确认（「开启“自定义按键”？」）再走一次 Windows 授权，成功后写入集合；助手已在运行时再开其他键直接生效不弹窗；关掉最后一个开关结束助手；恢复默认/导入清空集合后同样结束助手。失败/授权失效/开着没生效沿用 `capture-switch.ts` 用户语言，名称改为「自定义按键」。
 - [x] 向导第④步「全按键支持」整步删除（`FullKeyStep.vue` 删除；旧进度 `step=full_key` 自动前进一步到输入工具，Rust/前端双侧迁移）；连接页常见问题与安装/验收文档同步为逐键口径。
