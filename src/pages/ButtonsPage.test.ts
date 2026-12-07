@@ -2826,6 +2826,8 @@ describe("buttons mapping page", () => {
       "没打开时：按「确定键」会执行你设置的动作，同时还会敲一下回车，两件事都会发生。",
     );
     expect(note.text()).toContain("打开后：只执行你设置的动作，不会再敲回车。");
+    // 默认单击就是 Enter 本身：引擎会合并成单响应，说明块补一句（2026-12-05 口径）。
+    expect(note.text()).toContain("若单击动作就是这个键本身（Enter），单击只会生效一次。");
   });
 
   it("确定·双击与 TV：说明块按各自原生效果换词", async () => {
@@ -2834,6 +2836,7 @@ describe("buttons mapping page", () => {
     const okNote = wrapper.find(".replace-note");
     expect(okNote.text()).toContain("敲一下回车");
     expect(okNote.text()).toContain("两件事都会发生");
+    expect(okNote.text()).not.toContain("单击只会生效一次");
 
     await openCell(wrapper, "TV", 0);
     const tvNote = wrapper.find(".replace-note");
@@ -3156,6 +3159,47 @@ describe("buttons mapping page", () => {
     });
     const last = vi.mocked(saveButtonMappings).mock.lastCall?.[0] as ButtonMappings | undefined;
     expect(last?.replace).toEqual([]);
+    page.unmount();
+  });
+
+  it("恢复默认/导入清空集合后：顺手结束助手（开关全关 = 不再需要清键）", async () => {
+    vi.mocked(disableRc003Capture).mockClear();
+    vi.mocked(getButtonMappings).mockResolvedValue({
+      enabled: true,
+      replace: ["ok"],
+      actions: {
+        ok: {
+          single: { type: "shortcut", chord: { keys: ["enter"] } },
+          double: { type: "disabled" },
+          long: { type: "disabled" },
+        },
+      },
+    });
+    vi.mocked(getRc003TaskStatus).mockResolvedValue({
+      installed: true,
+      authorizationRequired: false,
+      enabled: true,
+      helperPath: null,
+      lastError: null,
+    });
+    const page = await mountPage("rc003");
+    // 等映射加载完成（打开确定键编辑器，开关应为开态）。
+    await openCell(page, "确定", 0);
+    await vi.waitFor(() => {
+      expect(
+        (page.find(".editor-replace-toggle input").element as HTMLInputElement).checked,
+      ).toBe(true);
+    });
+
+    // 恢复默认：集合清空 → 结束助手。
+    const footer = page.find(".mapping-footer");
+    const restore = footer
+      .findAll("button")
+      .find((button) => button.text() === "恢复默认")!;
+    await restore.trigger("click");
+    await vi.waitFor(() => {
+      expect(vi.mocked(disableRc003Capture)).toHaveBeenCalledTimes(1);
+    });
     page.unmount();
   });
 

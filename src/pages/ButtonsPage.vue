@@ -513,6 +513,8 @@ function writeSwitchCache(lockSelection: boolean): void {
 const switchCache = readSwitchCache();
 // 2026-12-07 起界面不再有映射总开关：`enabled` 恒为 true（后端加载迁移同步保证）。
 const mappings = ref<ButtonMappings>({ enabled: true, actions: {} });
+/** 映射是否已从设置读回：就绪前禁用逐键开关，避免用空数据覆盖磁盘配置。 */
+const mappingsLoaded = ref(false);
 const savedSnapshot = ref<ButtonMappings>({ enabled: true, actions: {} });
 /** 已安装的预设应用（打开应用动作可选列表）。 */
 const presetApps = ref<PresetAppInfo[]>([]);
@@ -2359,17 +2361,8 @@ function replaceCapable(button: RemoteButton): boolean {
   return REPLACE_CAPABLE_BUTTONS.has(button);
 }
 
-/** 「自定义按键」集合落盘的固定顺序（diff 稳定、便于人工核对）。 */
-const REPLACE_BUTTON_ORDER: readonly RemoteButton[] = [
-  "up",
-  "down",
-  "left",
-  "right",
-  "ok",
-  "home",
-  "menu",
-  "tv",
-];
+/** 「自定义按键」集合落盘的固定顺序（Set 的插入顺序；diff 稳定、便于核对）。 */
+const REPLACE_BUTTON_ORDER: readonly RemoteButton[] = [...REPLACE_CAPABLE_BUTTONS];
 
 /** 每个键的原生按键效果（白话；否定式用于「不会再…」句式）。 */
 function nativeEffect(button: RemoteButton): { effect: string; neg: string } {
@@ -2399,11 +2392,25 @@ function nativeEffect(button: RemoteButton): { effect: string; neg: string } {
 
 /** 该键是否配置了任意触发方式的动作（没有动作就不讨论双发，也不清键）。 */
 function hasAnyAction(button: RemoteButton): boolean {
-  const actions = mappings.value.actions?.[button];
-  if (!actions) return false;
+  // 与界面显示同一口径：键位方案作用域下看方案覆盖后的动作。
+  const actions = actionsOf(button);
   return [actions.single, actions.double, actions.long].some(
     (action) => action.type !== "disabled",
   );
+}
+
+/**
+ * 单击动作可能就是该键本身（例如 确定→回车、↑→↑）：映射引擎会把原生沿与
+ * 注入沿对冲，单击只生效一次——说明块里补一句，避免"两件事都会发生"在
+ * 同键映射时失真（2026-12-05 起旧提示同款口径）。只在单击编辑页提示。
+ */
+function identitySingleClause(button: RemoteButton, trigger: ButtonTrigger): string | null {
+  if (trigger !== "single") return null;
+  const identity = identityShortcutByButton[button];
+  if (!identity) return null;
+  return t("若单击动作就是这个键本身（{label}），单击只会生效一次。", {
+    label: chordLabel({ keys: [identity] }),
+  });
 }
 
 /** 「自定义按键」当前是否打开（持久化的逐键集合）。 */
@@ -2455,6 +2462,7 @@ const replaceNote = computed<{ lines: string[]; warning: boolean } | null>(() =>
       warning: false,
     };
   }
+  const clause = identitySingleClause(button, editingTarget.value?.trigger ?? "single");
   return {
     lines: [
       t("没打开时：按「{button}」会执行你设置的动作，同时还会{effect}，两件事都会发生。", {
@@ -2462,6 +2470,7 @@ const replaceNote = computed<{ lines: string[]; warning: boolean } | null>(() =>
         effect,
       }),
       t("打开后：只执行你设置的动作，不会再{effect}。", { effect: neg }),
+      ...(clause ? [clause] : []),
     ],
     warning: false,
   };
@@ -3137,7 +3146,13 @@ async function toggleReplace(button: RemoteButton, event: Event): Promise<void> 
     input.checked = replaceOn(button);
     return;
   }
-  // 本机不可用（ARM64）：开关已置灰，这里再守一道（合成事件可绕过 disabled）。
+  // 映射未读回（IPC 未返回）：开关已置灰，这里再守一道——合成事件可绕过
+  // disabled，带着空映射去保存会覆盖磁盘上的动作。
+  if (!mappingsLoaded.value) {
+    input.checked = replaceOn(button);
+    return;
+  }
+  // 本机不可用（ARM64）：同上，再守一道。
   if (captureUnsupported.value) {
     input.checked = replaceOn(button);
     return;
@@ -3278,6 +3293,7 @@ onMounted(async () => {
   }
   mappings.value = loaded;
   savedSnapshot.value = JSON.parse(JSON.stringify(loaded)) as ButtonMappings;
+  mappingsLoaded.value = true;
   mappingSnapshot.value = snapshot;
   if (props.initialProfileId && profileScope) {
     await profileScope.load();
@@ -3755,7 +3771,7 @@ onUnmounted(() => {
                 class="toggle-input"
                 type="checkbox"
                 :checked="replaceOn(editingTarget.button)"
-                :disabled="replaceBusy || captureUnsupported"
+                :disabled="replaceBusy || captureUnsupported || !mappingsLoaded"
                 @change="toggleReplace(editingTarget.button, $event)"
               />
             </label>
