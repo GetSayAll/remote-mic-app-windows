@@ -1131,7 +1131,9 @@ fn get_membership_alipay_purchase(
 
 /// 在服务端过期当前支付宝入口；重新生成或退出登录时使用。
 #[tauri::command]
-async fn expire_membership_alipay_purchase(state: tauri::State<'_, AppState>) -> Result<(), String> {
+async fn expire_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     let membership = Arc::clone(&state.membership);
     run_membership(move || membership.expire_alipay_purchase()).await
 }
