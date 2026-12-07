@@ -96,12 +96,8 @@ export default {
     "Alipay is temporarily unavailable. Try again later or use WeChat Pay.",
   "当前没有可用的支付方式，请刷新后重试。":
     "No payment method is available right now. Refresh and try again.",
-  "你已拥有该 Plus 方案，无需重复购买。":
-    "You already own this Plus plan. No need to purchase again.",
   "购买入口还没完成，请刷新后重试。":
     "The payment entry isn't ready yet. Refresh and try again.",
-  "购买方案已更新，请重新选择。":
-    "The plans have changed. Select one again.",
   "登录状态不完整，请退出登录后重新登录再购买。":
     "Your sign-in state is incomplete. Sign out, sign in again, and then purchase.",
   "操作没有完成，请稍后重试。":
