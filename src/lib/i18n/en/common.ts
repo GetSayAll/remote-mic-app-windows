@@ -14,8 +14,9 @@ export default {
   "最大化/还原": "Maximize / Restore",
   // 「自定义按键」确认弹窗
   "开启“自定义按键”？": "Turn on “Custom button”?",
-  "打开后，按这个键时只执行你设置的动作，不再执行它原本的按键效果；物理键盘上的同名按键不受影响。打开时会弹出 Windows 授权窗口，请选择“是”；关闭开关即停。":
-    "Once on, pressing this button runs only your action and no longer performs its original key effect. Same-named keys on a physical keyboard are unaffected. Windows asks for authorization when you turn it on—choose Yes. Turn the switch off to stop.",
+  "打开后，下面这些按键只执行你设置的动作，不再执行它们原本的按键效果：": "Once on, these buttons run only your action and no longer perform their original key effects:",
+  "方向键（上、下、左、右）、确定键、主页键、菜单键、TV 键。": "the arrow keys (Up, Down, Left, Right), OK, Home, Menu, and TV.",
+  "这 8 个键共用同一个开关：打开后一起生效，关闭后一起恢复原来。物理键盘上的同名按键不受影响。打开时会弹出 Windows 授权窗口，请选择“是”。": "All 8 buttons share one switch: they turn on together and return to their original behavior together. Same-named keys on a physical keyboard are unaffected. Windows asks for authorization when you turn it on — choose Yes.",
   "个别杀毒软件可能把这个功能当成风险，拦截或关闭它，导致按键失灵、开启失败。":
     "Some antivirus apps may treat this feature as a risk and block or turn it off, which can make the keys stop working or prevent it from turning on.",
   "个别游戏带有防作弊保护，可能和这个功能合不来：表现为按键失灵、游戏打不开等。玩这类游戏前，建议先把「自定义按键」关掉。":

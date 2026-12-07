@@ -3319,6 +3319,9 @@ describe("逐键「自定义按键」确认弹窗（2026-12-07）", () => {
     expect(dialog.exists()).toBe(true);
     expect(dialog.text()).toContain("开启“自定义按键”？");
     expect(dialog.text()).toContain("只执行你设置的动作");
+    // 列举受影响的按键 + 共用开关口径（2026-12-08 用户要求）。
+    expect(dialog.text()).toContain("方向键（上、下、左、右）、确定键、主页键、菜单键、TV 键");
+    expect(dialog.text()).toContain("这 8 个键共用同一个开关");
     expect(dialog.text()).toContain("Windows 授权窗口");
     expect(dialog.text()).toContain("物理键盘");
     expect(dialog.text()).toContain("杀毒软件");
