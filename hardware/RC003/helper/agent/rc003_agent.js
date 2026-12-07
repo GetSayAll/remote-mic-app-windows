@@ -335,7 +335,7 @@ function sourceBindingStatus(kind) {
    是不是同一台设备、落在哪个 u16 槽。这里只读报告内容补形态字段（不改任何
    判定/清键/边沿行为），与 diag:src 的 `nm=` 同口径只落 FNV 摘要，不落
    ContainerID 原文或设备身份。 */
-function sourceReportShape(args, outPtr, key) {
+function sourceReportShape(outPtr, key) {
   var shape = { voice: 0, slot: -1, src_hash: '-' };
   try {
     if (key !== null && key !== undefined) shape.src_hash = diagHash(String(key));
@@ -1753,7 +1753,7 @@ function installHook() {
           var boundSource = copySource(args);
           if (boundSource === null) {
             stat.source_unverified++;
-            var unverifiedShape = sourceReportShape(args, outPtr, null);
+            var unverifiedShape = sourceReportShape(outPtr, null);
             if (stat.source_unverified === 1 || stat.source_unverified % 100 === 0) {
               logLine('source_binding unverified n=' + stat.source_unverified
                 + ' voice=' + unverifiedShape.voice
@@ -1768,7 +1768,7 @@ function installHook() {
           }
           if (boundSource.kind === 'other') {
             stat.source_mismatch++;
-            var mismatchShape = sourceReportShape(args, outPtr, boundSource.key);
+            var mismatchShape = sourceReportShape(outPtr, boundSource.key);
             if (stat.source_mismatch === 1 || stat.source_mismatch % 100 === 0) {
               logLine('source_binding mismatch n=' + stat.source_mismatch
                 + ' src_hash=' + mismatchShape.src_hash

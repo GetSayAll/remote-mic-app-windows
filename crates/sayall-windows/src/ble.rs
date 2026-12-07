@@ -3796,8 +3796,11 @@ fn handle_control(
             // 这一按必然出不了字。单列一行，让"按住语音键没反应"的报障一眼归因到路径。
             // 2026-12-07：兜底路径对所有工具都留痕（1.9.19 现场：无标记工具遇到
             // 增强捕获未接管期整段按在 SendInput 上，日志里看不出来）。
+            // 必须与下面的派发链同构：Typeless 走点按路径（即使残留了按住快捷键
+            // 设置也不经过 SendInput 和弦），不能记成兜底。
             // `tool_ignores_injected_keys` 只对豆包是已知事实，其他工具给中性 note。
-            if press_path(synth_gate, attempt_hotkey.is_some()) == "send_input"
+            if !typeless_tool
+                && press_path(synth_gate, attempt_hotkey.is_some()) == "send_input"
                 && physical_path.is_none()
             {
                 let fallback_note = if matches!(attempt_tool, Some(VoiceInputTool::Doubao)) {
