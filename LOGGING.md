@@ -214,6 +214,31 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
   界面也不加"目标提权"提示——等这条日志拿到真实样本后再决定是否上 UI。
 - 隐私：同 `map_target`，只落进程号、类名哈希、完整性级别与布尔量。
 
+### 语音键边沿与来源绑定形态（2026-12-07）
+
+现场（用户 `sayall-diagnostic(5).log`，1.9.19 + RC001 +「其他」语音工具=闪电说）：按住语音键
+偶尔没有启动语音输入；日志里 201 次会话全部 `voice_effect replaced`、音频满速率，唯一可疑
+的是一次 `suppressor_ask dir=down swallow=0`（F5 泄漏进 OS）且当时没有任何 ATVV 会话，
+但 helper 侧只有 `source_binding mismatch` 总数——无法回答"漏掉的报告里有没有语音键、
+是不是同一台设备、槽位落在哪"。本次补两类**只读**日志（不改判定/清键/边沿行为）：
+
+- `suppressor_ask dir=down swallow=… session=<0|1> link_guard=<0|1> armed=<0|1> remote_present=…`
+  （UP 行同样追加 `session=`）：`session` = 裁决当时的 ATVV 语音会话状态。
+  泄漏（`swallow=0`）时这一行直接回答"当时有没有语音会话、链路守卫/武装是否也不在"，
+  不需要再与时间戳人工对齐。判读：`swallow=0 session=0` = 按了但没有任何会话配合；
+  `swallow=1` 而后续无 `voice_attempt` = 会话侧没起来。
+- `source_binding mismatch n=… src_hash=<8位FNV> sel_hash=<8位FNV> voice=<0|1> slot=<0-2|-1> h=<句柄> entry=<来源入口状态>`
+  与 `source_binding unverified n=… voice=… slot=… h=… entry=…`：落点行携带报告形态。
+  `voice=1` = 这份异源/未认领报告里含语音键 0x003E；`slot` = 命中的 u16 槽；
+  `src_hash/sel_hash` 与 `diag:src` 的 `nm=` 同口径只落 FNV 摘要，不含 ContainerID/设备身份。
+- `voice_key_unattributed n=… kind=mismatch|unverified src_hash=… slot=… h=… entry=…`：
+  异源/未认领报告含语音键时独立计数（前 10 次逐条，之后每 20 次一条）。这是"遥控器
+  报告被别的来源认领 / 来源解析失败"的直接物证；配合应用侧 `suppressor_ask` 泄漏行与
+  `voice_attempt/voice_effect` 的出现次序，可把"按住没启动"分成设备侧、来源判定侧与
+  工具侧三段。历史 369k 份异源报告里 0 次命中 0x003E，正常情况下该行不应出现。
+- 隐私：句柄值/槽位/FNV 摘要均为既有 `diag:src` 同款字段，不含设备名、地址、路径或
+  用户名。
+
 ### 向导主按钮可见性（2026-11-24）
 
 - 步骤进入（DOM 更新后）、resize 去抖 250ms、点击主按钮时各落一条

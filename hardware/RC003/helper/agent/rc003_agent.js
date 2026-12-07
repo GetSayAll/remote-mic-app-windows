@@ -227,6 +227,11 @@ var stat = {
   source_verified: 0,
   source_unverified: 0,
   source_mismatch: 0,
+  /* 异源/未认领报告里出现语音键（0x003E）的次数（2026-12-07）。
+     现场：语音键按住偶尔无反应时，OS 侧只看到 F5 泄漏、helper 侧只有 mismatch
+     总数，无法回答"漏掉的那份报告是不是语音键"。>0 即"遥控器报告被别的来源
+     认领"或"来源解析失败"的直接物证（历史 369k 份异源报告里 0 次）。 */
+  voice_unattributed: 0,
   target_hits: 0,
   /* 只含额外清空键（clearUsages 里不属于 reportUsages）的报告数。
      语音键 0x003E 是产品路径的 clear-only 目标，不算哨兵键。 */
@@ -322,6 +327,41 @@ var sourceVtables = new Map();
 /* 对外状态口径：device 是内部来源分支，验收与心跳统一写成 verified。 */
 function sourceBindingStatus(kind) {
   return kind === 'device' ? 'verified' : kind;
+}
+
+/* -------------------------------------------------- 异源报告形态（2026-12-07） */
+/* 现场（RC001 按住语音键偶尔无反应）：应用侧只看到"F5 泄漏进 OS + 没有会话"，
+   helper 侧只有 mismatch 总数——无法回答三件事：漏掉的报告里有没有语音键、
+   是不是同一台设备、落在哪个 u16 槽。这里只读报告内容补形态字段（不改任何
+   判定/清键/边沿行为），与 diag:src 的 `nm=` 同口径只落 FNV 摘要，不落
+   ContainerID 原文或设备身份。 */
+function sourceReportShape(args, outPtr, key) {
+  var shape = { voice: 0, slot: -1, src_hash: '-' };
+  try {
+    if (key !== null && key !== undefined) shape.src_hash = diagHash(String(key));
+    var bytes = new Uint8Array(outPtr.readByteArray(REMOTE_REPORT_LEN));
+    if (hasVoiceKey(bytes)) {
+      shape.voice = 1;
+      shape.slot = firstMatchedSlot(bytes, [VOICE_KEY_HID_USAGE]);
+    }
+  } catch (e) {
+    /* fail-open：诊断字段失败不得影响来源判定。 */
+  }
+  return shape;
+}
+
+/* 语音键出现在异源/未认领报告里 = "遥控器报告被别的来源认领了"的直接物证。
+   前 10 次逐条落盘（现场级事件足够罕见），之后每 20 次一条防刷屏。 */
+function noteVoiceUnattributed(kind, shape, handle) {
+  stat.voice_unattributed++;
+  if (stat.voice_unattributed <= 10 || stat.voice_unattributed % 20 === 0) {
+    logLine('voice_key_unattributed n=' + stat.voice_unattributed
+      + ' kind=' + kind
+      + ' src_hash=' + shape.src_hash
+      + ' slot=' + shape.slot
+      + ' h=' + String(handle)
+      + ' entry=' + sourceEntryStatus);
+  }
 }
 
 function hasVoiceKey(bytes) {
@@ -1713,16 +1753,33 @@ function installHook() {
           var boundSource = copySource(args);
           if (boundSource === null) {
             stat.source_unverified++;
+            var unverifiedShape = sourceReportShape(args, outPtr, null);
             if (stat.source_unverified === 1 || stat.source_unverified % 100 === 0) {
               logLine('source_binding unverified n=' + stat.source_unverified
+                + ' voice=' + unverifiedShape.voice
+                + ' slot=' + unverifiedShape.slot
+                + ' h=' + String(args[0])
                 + ' entry=' + sourceEntryStatus);
+            }
+            if (unverifiedShape.voice) {
+              noteVoiceUnattributed('unverified', unverifiedShape, args[0]);
             }
             return;
           }
           if (boundSource.kind === 'other') {
             stat.source_mismatch++;
+            var mismatchShape = sourceReportShape(args, outPtr, boundSource.key);
             if (stat.source_mismatch === 1 || stat.source_mismatch % 100 === 0) {
-              logLine('source_binding mismatch n=' + stat.source_mismatch);
+              logLine('source_binding mismatch n=' + stat.source_mismatch
+                + ' src_hash=' + mismatchShape.src_hash
+                + ' sel_hash=' + diagHash(String(selectedSourceKey))
+                + ' voice=' + mismatchShape.voice
+                + ' slot=' + mismatchShape.slot
+                + ' h=' + String(args[0])
+                + ' entry=' + sourceEntryStatus);
+            }
+            if (mismatchShape.voice) {
+              noteVoiceUnattributed('mismatch', mismatchShape, args[0]);
             }
             return;
           }
