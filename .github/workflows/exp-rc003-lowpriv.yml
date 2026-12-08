@@ -1,0 +1,96 @@
+# Temporary experiment workflow. Lives only on branch exp/rc003-lowpriv-20261209.
+# Runs a throwaway harness against a virtual keyboard on hosted Windows runners.
+# No repository secrets, no release / CDN side effects, read-only token.
+name: exp-rc003-lowpriv (temporary)
+
+on:
+  push:
+    branches:
+      - 'exp/rc003-lowpriv-20261209'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exp-rc003-lowpriv-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  inspect:
+    name: inbox drivers (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect inbox HID / BLE HID drivers
+        shell: pwsh
+        run: ./experiments/2026-12-09-rc003-lowpriv/inspect-inbox.ps1
+
+  etw:
+    name: ETW delivery latency
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build probe
+        shell: pwsh
+        run: dotnet publish experiments/2026-12-09-rc003-lowpriv/Probe/Probe.csproj -c Release -o C:\sxp\app --nologo -v q
+      - name: Measure
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\sxp\out | Out-Null
+          C:\sxp\app\Probe.exe etw --out C:\sxp\out\etw.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: etw
+          path: C:\sxp\out
+          if-no-files-found: ignore
+
+  hid:
+    name: virtual keyboard (${{ matrix.os }}, ${{ matrix.backend }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, backend: umdf2 }
+          - { os: windows-2025, backend: usbip }
+          - { os: windows-2022, backend: umdf2 }
+          - { os: windows-2022, backend: usbip }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build probe
+        shell: pwsh
+        run: dotnet publish experiments/2026-12-09-rc003-lowpriv/Probe/Probe.csproj -c Release -o C:\sxp\app --nologo -v q
+      - name: Run experiment
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\sxp\out | Out-Null
+          icacls C:\sxp /grant '*S-1-1-0:(OI)(CI)F' /T /Q | Out-Null
+          C:\sxp\app\Probe.exe run --backend ${{ matrix.backend }} --out C:\sxp\out
+          Write-Output "probe exit code: $LASTEXITCODE"
+      - name: Device tree after run
+        if: always()
+        shell: pwsh
+        run: |
+          pnputil /enum-devices /class Keyboard 2>&1 | Select-Object -First 60
+          pnputil /enum-devices /class HIDClass 2>&1 | Select-Object -First 80
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hid-${{ matrix.os }}-${{ matrix.backend }}
+          path: C:\sxp\out
+          if-no-files-found: ignore
