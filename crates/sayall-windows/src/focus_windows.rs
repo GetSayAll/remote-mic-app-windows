@@ -251,7 +251,7 @@ mod imp {
             return false;
         }
         // GUI_INMENUMODE=0x4, GUI_SYSTEMMENUMODE=0x8, GUI_POPUPMENUMODE=0x10
-        (info.flags & 0x1C) != 0 || !info.hwndMenuOwner.0.is_null()
+        (info.flags.0 & 0x1C) != 0 || !info.hwndMenuOwner.0.is_null()
     }
 
     /// 当前前台进程的完整可执行文件路径（读不到为 `None`）。
