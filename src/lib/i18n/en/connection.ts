@@ -246,8 +246,8 @@ export default {
   "常见问题（点开查看）": "FAQ (click to open)",
   "为什么语音键要“替你按一个键”？遥控器语音键不是键盘按键，输入法只认键盘按键，所以应用替你按住它。":
     "Why does the voice button press a key for me? The remote's voice button is not a keyboard key, and input tools only respond to keyboard keys, so SayAll holds that key for you.",
-  "“全按键支持”在“按键”页开启，用来使用返回 / 音量+ / 音量− 等额外按键；每次开启都会弹出一次系统授权。豆包语音不需要它。":
-    "Turn on “Full-key support” on the Buttons page to use Back / Volume+ / Volume−. Windows asks for authorization each time you turn it on. Doubao voice does not need it.",
+  "返回 / 音量+ / 音量− 等额外按键可以在按键页直接设置；想让某个键只执行你设置的动作、不再执行它原本的按键效果时，在那个键的设置卡片里打开「自定义按键」（会弹出一次 Windows 授权）。豆包语音不需要它。":
+    "Back / Volume+ / Volume− and other extra buttons can be set on the Buttons page. To make a button run only your action instead of its original key effect, turn on “Custom button” in that button’s settings (Windows asks for authorization once). Doubao voice does not need it.",
   "“替你按下的键”目前提供 左 Ctrl + 左 Win、右 Alt、左 Alt 和不按键四种；自由录入正在重做，暂未开放。":
     "“The key SayAll presses for you” currently offers Left Ctrl + Left Win, Right Alt, Left Alt, and no key. Free recording is being reworked and is not available yet.",
   "微信输入法要求按住约半秒以上（需要联网），快速点按不出字是它自己的要求，不是故障。":

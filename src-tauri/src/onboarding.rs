@@ -36,14 +36,13 @@ pub const INSTALL_EVIDENCE_FILES: [&str; 4] = [
     "other-voice-hotkey.json",
 ];
 
-/// 向导步骤（前端决定导航顺序；2026-11-05 起「全按键支持」在语音设备之后）。
+/// 向导步骤（前端决定导航顺序；2026-12-07 起删除原「全按键支持」说明步骤）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnboardingStep {
     Welcome,
     Remote,
     Audio,
-    FullKey,
     VoiceTool,
     VoiceTest,
     Controls,
@@ -56,7 +55,6 @@ impl OnboardingStep {
             Self::Welcome => "welcome",
             Self::Remote => "remote",
             Self::Audio => "audio",
-            Self::FullKey => "full_key",
             Self::VoiceTool => "voice_tool",
             Self::VoiceTest => "voice_test",
             Self::Controls => "controls",
@@ -68,6 +66,8 @@ impl OnboardingStep {
 impl<'de> Deserialize<'de> for OnboardingStep {
     /// 未知值（更旧/更新版本写入）一律归一化为「欢迎」，不允许一个陌生步骤名
     /// 把整份状态打成解析失败（设计稿 §6：旧 step 可解码、中断可续接）。
+    /// 2026-12-07 例外：已删除的 `full_key` 归一化为它的下一步 `voice_tool`，
+    /// 升级用户不会被送回欢迎页重走。
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -76,7 +76,8 @@ impl<'de> Deserialize<'de> for OnboardingStep {
         Ok(match value.as_str() {
             "welcome" => Self::Welcome,
             "remote" => Self::Remote,
-            "full_key" => Self::FullKey,
+            // 已删除步骤的续接迁移（2026-12-07）：停在旧第④步的进度直接前进一步。
+            "full_key" => Self::VoiceTool,
             "audio" => Self::Audio,
             "voice_tool" => Self::VoiceTool,
             "voice_test" => Self::VoiceTest,
@@ -92,7 +93,6 @@ pub fn parse_step(value: &str) -> Option<OnboardingStep> {
     Some(match value {
         "welcome" => OnboardingStep::Welcome,
         "remote" => OnboardingStep::Remote,
-        "full_key" => OnboardingStep::FullKey,
         "audio" => OnboardingStep::Audio,
         "voice_tool" => OnboardingStep::VoiceTool,
         "voice_test" => OnboardingStep::VoiceTest,
@@ -255,12 +255,13 @@ mod tests {
         let decoded: OnboardingState = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, state);
 
-        // 新步骤（2026-11-05）必须能持久化与恢复，不能回落成 Welcome。
-        state.step = OnboardingStep::FullKey;
-        let encoded = serde_json::to_string(&state).unwrap();
-        assert!(encoded.contains("\"step\":\"full_key\""));
-        let decoded: OnboardingState = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded.step, OnboardingStep::FullKey);
+        // 已删除步骤（原第④步 full_key）的旧进度前进一步，不回落成 Welcome。
+        let decoded: OnboardingState = serde_json::from_str(
+            r#"{"flow_version":1,"completed_version":0,"step":"full_key","migration_version":1}"#,
+        )
+        .unwrap();
+        assert_eq!(decoded.step, OnboardingStep::VoiceTool);
+        assert!(decoded.is_active());
 
         // 陌生步骤名不允许把整份状态打成解析失败：归一化为 Welcome，其余字段保留。
         let decoded: OnboardingState = serde_json::from_str(
@@ -306,7 +307,7 @@ mod tests {
     #[test]
     fn parse_step_rejects_unknown_values_for_ipc() {
         assert_eq!(parse_step("voice_tool"), Some(OnboardingStep::VoiceTool));
-        assert_eq!(parse_step("full_key"), Some(OnboardingStep::FullKey));
+        assert_eq!(parse_step("full_key"), None);
         assert_eq!(parse_step("complete"), Some(OnboardingStep::Complete));
         assert_eq!(parse_step("legacy_step"), None);
         assert_eq!(parse_step(""), None);

@@ -508,6 +508,12 @@ export interface ButtonMappings {
   /** 配置结构版本（Rust 侧写入并校验；界面原样回传）。 */
   schemaVersion?: number;
   enabled: boolean;
+  /**
+   * 逐按键「自定义按键」（2026-12-07）：打开 = 帮助程序清掉这个键，只执行
+   * 映射动作；缺省 = 映射动作与遥控器原生效果同时发生（additive）。
+   * 只对拥有原生按键效果的按键有意义（方向/确定/主页/菜单/TV）。
+   */
+  replace?: RemoteButton[];
   actions: Partial<Record<RemoteButton, ButtonActions>>;
   applications?: CustomAppPick[];
   /** 聚焦档案：键 = `open_app` 的 target（预设 id 或自定义应用路径）。 */
