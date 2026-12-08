@@ -1,5 +1,13 @@
 # TODO
 
+## iPhone 触控板控制 Windows（2026-12-08，方案待实现）
+
+- [ ] 在 Windows Nearby 宣告 `pointerEventsV1`，解析 `pointerMove` / `pointerButton`，复用现有加密 TCP 会话。
+- [ ] Windows 使用 `SendInput` 注入相对鼠标移动、左键单击和拖动；断连、取消、睡眠和退出必须释放左键。
+- [ ] 新增 Windows 光标光圈：透明、置顶、点击穿透，按 Mac 36pt 双环规格实现。
+- [ ] 真机验收：Windows 10/11、Bonjour/扫码、首次校验码、多屏缩放、管理员窗口、独占全屏、语音并发、重连和异常释放。
+- 方案：[docs/plan/2026-12-08-iphone-touchpad-pointer.md](docs/plan/2026-12-08-iphone-touchpad-pointer.md)。全屏触控板 UI 仍在 iPhone；本次不涉及微信小程序/网页中继。
+
 ## 安装器许可页（2026-12-03）
 
 - [x] Windows NSIS 安装器增加许可页，正文照搬 Mac PKG 安装器使用的隐私政策快照（简体中文 / English），按安装器语言选择；用户必须勾选“我接受”后才能继续。实现：`src-tauri/windows/installer.nsi`（Tauri 2.12.4 模板的唯一本地改动）+ `installer-hooks.nsh` 的 `LicenseLangString`；不使用 `bundle.licenseFile`，避免正文双来源。快照、来源提交与正文 SHA-256 见 `src-tauri/windows/license/license.lock.json`。
