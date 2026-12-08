@@ -3,6 +3,8 @@ export default {
   // 通用操作失败（原始 IPC/后端错误只进控制台）
   "操作没有完成，请稍后重试。": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",
+  "暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。":
+    "The remote was not found. Press any button on it to wake it up faster.",
   "语音设备出现问题，请稍后重试。": "There is an audio device problem. Try again later.",
 
   // 输入工具卡片与状态胶囊

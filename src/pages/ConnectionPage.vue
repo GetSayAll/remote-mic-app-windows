@@ -968,6 +968,11 @@ const phaseDetail = computed(() => {
       loggedConnectionError = connection.value.lastError;
       console.error("[connection] connection_snapshot", connection.value.lastError);
     }
+    // 空口探测已证明「无线电在工作、遥控器不在广播」（2026-12-09）：
+    // 通用文案帮不上忙，换成用户能照做的一句话。
+    if (connection.value.remoteAbsent) {
+      return t("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    }
     return t("连接出现问题，请稍后重试。");
   }
   loggedConnectionError = null;

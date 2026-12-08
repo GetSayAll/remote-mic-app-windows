@@ -414,6 +414,11 @@ pub struct ConnectionSnapshot {
     pub reconnect_attempt: u32,
     pub power_notifications_available: bool,
     pub last_error: Option<String>,
+    /// 最近一次空口探测确认「无线电在工作、但目标遥控器不在广播」（2026-12-09）。
+    /// 界面据此把通用失败文案换成「按一下遥控器任意键」的唤醒提示；
+    /// 连接成功后清零，新的探测结论会改写它。
+    #[serde(default)]
+    pub remote_absent: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -621,6 +626,7 @@ impl Default for ConnectionSnapshot {
             reconnect_attempt: 0,
             power_notifications_available: false,
             last_error: None,
+            remote_absent: false,
         }
     }
 }
@@ -2481,6 +2487,7 @@ mod tests {
         let snapshot = serde_json::to_value(ConnectionSnapshot::default()).unwrap();
         assert_eq!(snapshot["voiceAudioHealth"], "unknown");
         assert!(snapshot["voiceAudioRateHz"].is_null());
+        assert_eq!(snapshot["remoteAbsent"], false);
     }
 
     #[test]

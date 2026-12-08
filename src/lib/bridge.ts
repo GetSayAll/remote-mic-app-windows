@@ -619,6 +619,11 @@ export interface ConnectionSnapshot {
   reconnectAttempt: number;
   powerNotificationsAvailable: boolean;
   lastError: string | null;
+  /**
+   * 最近一次空口探测确认遥控器不在广播（Rust `remote_absent`，2026-12-09）。
+   * `true` 时界面显示“按一下遥控器任意键”的唤醒提示；老快照没有此字段按 `false` 处理。
+   */
+  remoteAbsent?: boolean;
 }
 
 /** 与 Rust `VoiceAudioHealth` 逐字对应。 */
