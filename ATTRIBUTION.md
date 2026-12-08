@@ -520,3 +520,34 @@
 - 对这份**未修改、签名有效的上游载荷**，不需要自行购买 EV 证书或重新签驱动；不等于 SayAll 应用/安装器的 Authenticode、SmartScreen、其他系统或 ARM64 已验收。验证脚本不安装驱动、不添加信任证书、不修改 Secure Boot 或测试签名设置；SDK/驱动变更必须重新选型和验证。
 - 权限边界：本机早期 UMDF2 实验涉及自签证书和控制器权限，不能泛化为所有后端的 Windows 平台结论；本次固定 USB/IP 路线，不依赖该实验的自签证书。实际形态为标准用户管道持有者 + SYSTEM 执行者，SayAll 主程序保持标准用户。普通用户安装集成和执行者授权审查仍由 Issue #479 跟踪。
 
+
+## 2026-12-09 RC003 免 Frida 低权限方案调研来源
+
+结论与边界见 [`docs/investigations/2026-12-09-rc003-frida-free-low-privilege-conclusion.md`](docs/investigations/2026-12-09-rc003-frida-free-low-privilege-conclusion.md)。
+**全部为只读参考，未复制任何代码；本轮没有 Windows 实测，下列来源支撑的判断状态均为 `deferred`。**
+
+- [Remote Buddy Windows](https://github.com/zfdang/remote-buddy-windows) HEAD `4b265262`（GPL-3.0）：
+  `XiaomiRemoteDefinition.cs`、`RemoteVoiceKeyGuard.cs`、`docs/windows-ble-input-layers.md`、`docs/input-and-hotkeys.md`。
+  用于核对"上游是否解决方向键 / OK 双发"——结论为否（上游把这些键锁成只走原生）。适用边界：只说明上游现状，
+  不构成本仓库的实现依据。
+- [Stack Overflow 53761417](https://stackoverflow.com/q/53761417)（RbMm 对 Windows 10 1809 `hidclass.sys` /
+  `kbdhid.sys` 的分析）：键盘集合读权限打开的拦截点位于 `kbdhid` 的创建处理函数。适用边界：第三方逆向结论，
+  且与微软工程师在 [Microsoft Q&A 694733](https://learn.microsoft.com/en-us/answers/questions/694733/beginner-advice-for-usb-hid-filter-driver)
+  的说法（`hidclass` 自身也拦）不一致，**不得作为"改绑后可直读"的结论引用**，须以实验为准。
+- [HIDSharp 论坛帖](https://swforum.seekye.com/topic/10122/)（2019–2023）：其中 2022-06 一位用户报告把
+  驱动从 HID Keyboard 改成 HID-compliant device 后应用仍打不开读取流。适用边界：单条第一手报告，
+  缺 Windows 版本、改绑是否生效、请求权限等细节；只用于把"改绑后直读"的预期调低，不构成结论。
+- [Microsoft Q&A 4070460](https://learn.microsoft.com/en-us/answers/questions/4070460/unable-to-disable-internal-keyboard-windows-11)：
+  微软社区支持给出的"把 HID Keyboard Device 改选为 HID-compliant device 以停用键盘"的步骤。适用边界：
+  USB / 内置键盘场景；BLE 遥控器须真机确认。
+- 微软文档：[Installing a UMDF Filter Driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/installing-a-umdf-filter-driver)、
+  [Specifying WDF Directives in INF Files](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/specifying-wdf-directives-in-inf-files)。
+  用于判断"在系统自带 UMDF 驱动之上加自有 UMDF2 过滤驱动"在规则上是否允许。
+- `hidbthle.inf` 的[第三方转储](https://www.runonpc.com/bluetooth-low-energy-gatt-compliant-hid-device-driver-downloads-update/)
+  （`UmdfLibraryVersion=2.15.0`）。来源权威性低，须在真实 Windows 上读回核对后才能引用。
+- `EVENT_TRACE_USE_MS_FLUSH_TIMER`（`0x10`）：System Informer `phnt/include/ntwmi.h` 与微软
+  [FirewallEventMonitor](https://github.com/microsoft/FirewallEventMonitor) `ntlEtwReader.hpp` 的定义和用法。
+  该标志不在公开的 Logging Mode Constants 文档页中；用于 ETW 投递延迟实验的设计，未实测。
+- [HIDMaestro v2.3.0](https://github.com/hifihedgehog/HIDMaestro)（MIT）`Internal/DriverSigningPolicy.cs` 的注释：
+  自签 UMDF2 驱动包在 x64 的 19044 / 26100 可通过校验，在 ARM64 与 S 模式被拒。上游说法，本仓库未验证；
+  与上一节"固定 USB/IP 路线，不依赖自签证书"的选型不冲突。
