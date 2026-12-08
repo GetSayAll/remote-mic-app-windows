@@ -520,3 +520,11 @@
 - 对这份**未修改、签名有效的上游载荷**，不需要自行购买 EV 证书或重新签驱动；不等于 SayAll 应用/安装器的 Authenticode、SmartScreen、其他系统或 ARM64 已验收。验证脚本不安装驱动、不添加信任证书、不修改 Secure Boot 或测试签名设置；SDK/驱动变更必须重新选型和验证。
 - 权限边界：本机早期 UMDF2 实验涉及自签证书和控制器权限，不能泛化为所有后端的 Windows 平台结论；本次固定 USB/IP 路线，不依赖该实验的自签证书。实际形态为标准用户管道持有者 + SYSTEM 执行者，SayAll 主程序保持标准用户。普通用户安装集成和执行者授权审查仍由 Issue #479 跟踪。
 
+
+## 2026-12-08 iPhone 触控板指针与光标光圈来源
+
+- 协议字段与发送端：`GetSayAll/sayall-ios-app` 提交 `8434dee7ca1b542884b2d1f03192b78b898abea3` 的 `Sources/RemoteWireMessage.swift`、`Sources/RemoteMacConnection.swift`、`Sources/TrackpadView.swift`。Windows 端只移植 `pointerEventsV1`、`pointerMove`（`dx`/`dy`）与 `pointerButton`（`left` + `press|release`）的线协议；1.8 倍增益仍只在 iOS 端应用。
+- Mac 参考实现：`GetSayAll/remote-mic-app` 本地验收工作树 `mac-phone-pointer-20261208`（基线 `f93fb635eda99a571a3ff3fd2fa1fc717b793852`，指针改动当时为未提交工作区）中的 `Sources/RemoteMic/SiriRemoteCursorFeedbackController.swift`、`Sources/RemoteMic/PhonePointerInjector.swift` 与对应测试；iOS 附近服务的指针消息处理参考 `GetSayAll/sayall-private-platform` 提交 `3f18e0c4c15c26c4ba70965d23360e583797cf9d` 的 `packages/macos-remote/Sources/SayAllMacRemoteCore/PhonePointerEvent.swift`。
+- 复用范围：双环视觉常量（基准直径 36pt、外环 7pt/0.22、内环 2pt/0.9）、速度 2–70 → 1.0–2.2 的 smoothstep、亚像素位移余量、左键按下/释放幂等、释放失败后重试，以及“会话结束必须释放”的边界。
+- Windows 实现差异：使用 `SendInput` 相对移动和 `MOUSEEVENTF_LEFTDOWN/LEFTUP`，不使用 `SetCursorPos`；光圈使用原生 `WS_EX_LAYERED` 分层窗口与手写 anti-alias 双环，不复制 AppKit/CoreGraphics 代码。私有 `windows-remote` 只在附近直连的 `ready` 中宣告 `pointerEventsV1`；微信小程序/网页中继不加入触控板。
+- 验证边界：自动化覆盖协议校验、能力协商、代次隔离、左键配对/重试与光圈几何；Windows 真机、多显示器/DPI、管理员窗口 UIPI、独占全屏与锁屏/睡眠恢复仍为 `deferred`，见 `Testing/WindowsPhonePointer.md`。

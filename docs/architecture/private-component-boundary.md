@@ -34,7 +34,7 @@
 - `snapshot()` 必须**非阻塞**（界面按秒轮询）。
 - 所有返回 `Result` 的操作失败时只回**稳定错误码**，不把服务端文案或不透明标识带到前端。
 - `PhoneRemoteRuntime` 的非 `snapshot()` 操作返回 `Result`；公开空实现统一返回 `phone_remote_unavailable`。
-- `PhoneRemoteAccess` 只在私有构建的 `hook.rs` 中消费：携带 `PlatformRuntime`、`MembershipRuntime`、安装包版本、审批窗口前台回调，以及 Windows 上的音频、按键引擎和语音会话句柄。运行时都是应用已经在用的**同一份实例**，不是拷贝；公开实现忽略它们。
+- `PhoneRemoteAccess` 只在私有构建的 `hook.rs` 中消费：携带 `PlatformRuntime`、`MembershipRuntime`、安装包版本、审批窗口前台回调，以及 Windows 上的音频、按键引擎、语音会话与手机触控板指针句柄。运行时都是应用已经在用的**同一份实例**，不是拷贝；公开实现忽略它们。
 - `PhoneRemoteSnapshot` 只含展示派生值；二维码/小程序码是 data URL，**邀请 token、join token、IP、端口、设备指纹一律不越过 Rust 边界**。
 - iOS 与小程序必须分别有开始/停止入口；审批用 `request_id` 拒绝迟到结果。
 - `shutdown()` 幂等；公开实现是 no-op。窗口隐藏/退出不得留下监听、连接、按住的快捷键或音频会话。

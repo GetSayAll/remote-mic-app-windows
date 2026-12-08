@@ -1,11 +1,11 @@
 # TODO
 
-## iPhone 触控板控制 Windows（2026-12-08，方案待实现）
+## iPhone 触控板控制 Windows（2026-12-08，实现完成，真机待验收）
 
-- [ ] 在 Windows Nearby 宣告 `pointerEventsV1`，解析 `pointerMove` / `pointerButton`，复用现有加密 TCP 会话。
-- [ ] Windows 使用 `SendInput` 注入相对鼠标移动、左键单击和拖动；断连、取消、睡眠和退出必须释放左键。
-- [ ] 新增 Windows 光标光圈：透明、置顶、点击穿透，按 Mac 36pt 双环规格实现。
-- [ ] 真机验收：Windows 10/11、Bonjour/扫码、首次校验码、多屏缩放、管理员窗口、独占全屏、语音并发、重连和异常释放。
+- [x] 在 Windows Nearby 宣告 `pointerEventsV1`，解析 `pointerMove` / `pointerButton`，复用现有加密 TCP 会话。私有 `windows-remote` 已实现能力协商、字段校验、会话代次与断连释放；公开宿主只通过现有注入边界消费。
+- [x] Windows 使用 `SendInput` 注入相对鼠标移动、左键单击和拖动；断连、取消、睡眠和退出必须释放左键。实现位于 `crates/sayall-windows/src/phone_pointer.rs`；锁屏/睡眠/显示变化/退出与断连路径统一 `release_all`，失败保留 `needs_release` 并在下一事件前重试。
+- [x] 新增 Windows 光标光圈：透明、置顶、点击穿透，按 Mac 36pt 双环规格实现。Windows 原生分层窗口；速度 2–70 → 1.0–2.2（smoothstep），未按下停止移动 240ms 收起。
+- [ ] 真机验收：Windows 10/11、Bonjour/扫码、首次校验码、多屏缩放、管理员窗口、独占全屏、语音并发、重连和异常释放。**自动化与 Windows 交叉编译 passed；真机 deferred**，按 [Testing/WindowsPhonePointer.md](Testing/WindowsPhonePointer.md) 执行。
 - 方案：[docs/plan/2026-12-08-iphone-touchpad-pointer.md](docs/plan/2026-12-08-iphone-touchpad-pointer.md)。全屏触控板 UI 仍在 iPhone；本次不涉及微信小程序/网页中继。
 
 ## 安装器许可页（2026-12-03）

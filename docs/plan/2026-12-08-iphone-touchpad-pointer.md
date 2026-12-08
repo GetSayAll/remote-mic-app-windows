@@ -1,7 +1,7 @@
 # iPhone 触控板控制 Windows：开发方案
 
-- 状态：方案，未实现。本 PR 只记录开发内容和验收边界，不包含生产代码。
-- 基线：Windows 公共宿主 `main` `42740f7b`；私有网络组件 commit `3f18e0c4`；iOS `main` `8434dee`。
+- 状态：已实现，等待 Windows 真机验收。协议、注入、光圈与会话释放已有自动化测试；Windows 10/11、真实 iPhone、多显示器/缩放、管理员窗口与独占全屏仍为 `deferred`。
+- 基线：Windows 公共宿主 `main` `42740f7b`；私有网络组件 commit `3f18e0c4`；iOS `main` `8434dee`。实现分支从本方案分支建立。
 - 目标链路：iPhone 原生 App → 局域网 TCP → Windows Nearby 直连服务。
 - 非目标：微信小程序/网页中继、Windows 自身触控板 UI、Mac 改动。
 
@@ -152,3 +152,12 @@ pointerButton:
 - Windows Nearby 的现有安全配对和会话状态机必须保持不变；新增指针不得绕过授权。
 - 私有组件和公共宿主的版本对齐需要一次注入构建；两边未同步时不得合并公共仓代码。
 - 光圈是否在 Windows 首发范围内，需要产品确认；本方案按“触控板功能包含光圈”编写。
+
+## 十、实现记录（2026-12-08）
+
+- 私有 `windows-remote`：nearby `ready` 按宿主能力追加 `pointerEventsV1`；`pointerMove` / `pointerButton` 只接受有限且 ≤4096 的位移与 `left` + `press|release`；每次确认连接分配一个指针代次，断连、停止和系统收尾分别结束/释放；中继通道不宣告指针能力。
+- 公共宿主：`PhoneRemoteAccess` 增加 Windows 指针句柄；`PlatformRuntime` 暴露同一份 `PhonePointerRuntime`；退出收尾先释放左键并收回光圈。
+- `crates/sayall-windows/src/phone_pointer.rs`：纯状态机负责代次、亚像素余量、左键配对与释放重试；Windows 侧使用 `SendInput` 相对移动和左键注入；光圈是透明、置顶、点击穿透、不进任务栏的原生分层窗口，按目标显示器 DPI 重绘双环。
+- 系统事件：光圈线程注册 `WM_WTSSESSION_CHANGE`（锁屏/注销）、`WM_POWERBROADCAST`（挂起）、`WM_DISPLAYCHANGE` / `WM_DPICHANGED` 与 `WM_ENDSESSION`；只释放按住、保留当前代次，解锁/唤醒后同一 phone 会话可继续。
+- 自动化：私有 `windows-remote` 119 tests、fmt、clippy `-D warnings` passed；公共 `phone_pointer` 13 tests（独立测试工装）passed；`cargo xwin check -p sayall-windows` 与注入私有 `windows-remote` 后的 `sayall-windows-app` + `runtime-simulation` Windows 交叉编译 passed。
+- 未覆盖：Windows 10/11 真机、真实 iPhone、多显示器/缩放、管理员窗口 UIPI、独占全屏、锁屏/睡眠恢复与光圈视觉；全部标记 `deferred`，按 [Testing/WindowsPhonePointer.md](../Testing/WindowsPhonePointer.md) 执行。

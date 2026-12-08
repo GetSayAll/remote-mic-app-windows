@@ -139,6 +139,13 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn phone_remote_voice(&self) -> Option<sayall_windows::phone_voice::PhoneVoiceAccess> {
         None
     }
+    /// 手机触控板的指针注入与光圈句柄；默认无（仿真与无手机遥控的平台）。
+    #[cfg(windows)]
+    fn phone_remote_pointer(
+        &self,
+    ) -> Option<Arc<sayall_windows::phone_pointer::PhonePointerRuntime>> {
+        None
+    }
     /// 键位方案覆盖层（私有组件注入后调用；公开构建永不调用）。
     /// 默认 no-op：仿真与不支持方案覆盖的平台保持基础映射。
     fn set_button_profile_overlay(
@@ -450,6 +457,12 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn phone_remote_voice(&self) -> Option<sayall_windows::phone_voice::PhoneVoiceAccess> {
         Some(WindowsPlatform::phone_voice_access(self))
+    }
+
+    fn phone_remote_pointer(
+        &self,
+    ) -> Option<Arc<sayall_windows::phone_pointer::PhonePointerRuntime>> {
+        Some(WindowsPlatform::phone_pointer_runtime(self))
     }
 
     fn set_button_profile_overlay(
