@@ -199,6 +199,8 @@ pub struct CommonPhrasePanelSnapshot {
     /// 一次性失败提示的原因 key（读取即消费；界面按 key 分叉文案）。
     pub notice: Option<String>,
     pub entries: Vec<CommonPhrasePanelEntryWire>,
+    /// 「按应用信任」确认提示（自绘应用没有可访问输入框时）。
+    pub trust_prompt: Option<CommonPhraseTrustPromptWire>,
 }
 
 /// 面板一个位置（前端契约；button 为 `ok`/`left`/`up`/`right`/`down`）。
@@ -207,6 +209,13 @@ pub struct CommonPhrasePanelSnapshot {
 pub struct CommonPhrasePanelEntryWire {
     pub button: String,
     pub label: String,
+}
+
+/// 「按应用信任」确认提示（前端契约）。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommonPhraseTrustPromptWire {
+    pub app_name: String,
 }
 
 fn access_label(access: CommonPhraseAccess) -> &'static str {
@@ -238,6 +247,11 @@ pub fn common_phrase_panel_snapshot() -> CommonPhrasePanelSnapshot {
                     })
                 })
                 .collect(),
+            trust_prompt: host
+                .trust_prompt()
+                .map(|prompt| CommonPhraseTrustPromptWire {
+                    app_name: prompt.app_name,
+                }),
         },
         None => CommonPhrasePanelSnapshot {
             available,
@@ -246,6 +260,7 @@ pub fn common_phrase_panel_snapshot() -> CommonPhrasePanelSnapshot {
             preview_mode: false,
             notice: None,
             entries: Vec::new(),
+            trust_prompt: None,
         },
     }
 }

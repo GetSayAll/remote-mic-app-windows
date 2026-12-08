@@ -17,6 +17,44 @@ use crate::focus::{
 #[cfg(windows)]
 use crate::focus_service::{AttemptResult, FocusFailure};
 
+/// 常用语插入前的焦点分类（跨平台纯逻辑，便于单测）。
+///
+/// `NoAccessibleInput` 专门描述「前台应用根本没有可访问的文本输入」——
+/// 自绘界面（如微信 MMUI）连 UIA 焦点元素都只有窗口壳、没有 Edit/Document/
+/// TextPattern 子节点。调用方据此走「按应用信任」的确认流程；其它失败仍按
+/// 「光标不在输入框中」处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusInputState {
+    /// 前台进程的聚焦元素是可用输入框（可编辑、非密码、非只读）。
+    Available,
+    /// 有可访问树，但聚焦元素不是可用输入框（菜单、按钮、只读区等）。
+    NotEditable,
+    /// 前台应用没有可访问的文本输入（自绘界面，聚焦元素只是窗口壳）。
+    NoAccessibleInput,
+    /// 焦点在别的进程（用户已经切走）。
+    FocusElsewhere,
+    /// 目标进程已退出或找不到可交互窗口。
+    TargetExited,
+    /// UIA 本身不可用（取不到窗口根或焦点元素）。
+    NotAccessible,
+}
+
+/// 纯判定：把 UIA 观测结果折算成分类。
+fn classify_focus_state(
+    passes_gate: bool,
+    focused_is_window_root: bool,
+    has_text_control: bool,
+) -> FocusInputState {
+    if passes_gate {
+        return FocusInputState::Available;
+    }
+    if focused_is_window_root && !has_text_control {
+        FocusInputState::NoAccessibleInput
+    } else {
+        FocusInputState::NotEditable
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -730,35 +768,119 @@ mod imp {
     /// 返回 `Ok(false)` = 当前没有可用输入目标（无焦点、焦点在别的进程、只读或密码框）；
     /// `Err` = 目标进程不存在或 UIA 不可用（应用没有无障碍树）。
     pub fn focused_input_available(pid: u32) -> Result<bool, FocusFailure> {
+        match focused_input_state(pid) {
+            FocusInputState::Available => Ok(true),
+            FocusInputState::TargetExited => Err(FocusFailure::TargetExited),
+            FocusInputState::NotAccessible => Err(FocusFailure::NotAccessible),
+            _ => Ok(false),
+        }
+    }
+
+    /// 常用语插入前的只读分类（供「按应用信任」区分自绘应用）。
+    ///
+    /// 判定顺序：目标进程/窗口 → 聚焦元素归属 → 硬门槛。未通过硬门槛时再看
+    /// 聚焦元素是不是**窗口根**：
+    /// - 是，且窗口子树里没有任何 Edit/Document/TextPattern 控件 → 自绘应用
+    ///   （微信 MMUI 只有 Qt 壳 + 渲染子窗口）→ `NoAccessibleInput`；
+    /// - 是，但子树里有文本控件 → 只是焦点不在输入框（如焦点落在窗口空白）→ `NotEditable`；
+    /// - 不是根（菜单、按钮、只读区等）→ `NotEditable`。
+    pub fn focused_input_state(pid: u32) -> FocusInputState {
         if !process_alive(pid) {
-            return Err(FocusFailure::TargetExited);
+            return FocusInputState::TargetExited;
         }
         let Some((hwnd, _)) = target_window(pid) else {
-            return Err(FocusFailure::TargetExited);
+            return FocusInputState::TargetExited;
         };
         let raw = hwnd.0 as isize;
         submit(move |session| {
             let hwnd = hwnd_from_raw(raw);
             let Ok(root) = (unsafe { session.automation.ElementFromHandle(hwnd) }) else {
-                return Ok(false);
+                return FocusInputState::NotAccessible;
             };
             let window_frame = unsafe { root.CurrentBoundingRectangle() }
                 .ok()
                 .and_then(|rect| sane_rect(&rect));
             let Ok(focused) = (unsafe { session.automation.GetFocusedElement() }) else {
-                return Ok(false);
+                return FocusInputState::NotAccessible;
             };
             let focused_pid = unsafe { focused.CurrentProcessId() }
                 .map(|value| value as u32)
                 .unwrap_or(0);
             if focused_pid != pid {
                 // 焦点在别的应用（例如用户已经切走）：不得把文本插到别处。
-                return Ok(false);
+                return FocusInputState::FocusElsewhere;
             }
             let candidate = snapshot_candidate(&ElementProbe::new(&focused, false), window_frame);
-            Ok(candidate.passes_hard_gate())
+            if candidate.passes_hard_gate() {
+                return FocusInputState::Available;
+            }
+            let focused_is_root = same_element(session, &root, &focused);
+            let has_text = has_text_control_descendant(session, &root);
+            classify_focus_state(false, focused_is_root, has_text)
         })
-        .unwrap_or(Err(FocusFailure::NotAccessible))
+        .unwrap_or(FocusInputState::NotAccessible)
+    }
+
+    /// 聚焦元素是否就是窗口根（部分 provider 每次返回新的包装对象，不能只比指针）。
+    fn same_element(
+        session: &Session,
+        root: &IUIAutomationElement,
+        focused: &IUIAutomationElement,
+    ) -> bool {
+        if let (Ok(left), Ok(right)) = (unsafe { root.GetRuntimeId() }, unsafe {
+            focused.GetRuntimeId()
+        }) {
+            let same = unsafe { session.automation.CompareRuntimeIds(left, right) }
+                .map(|flag| flag.as_bool())
+                .unwrap_or(false);
+            // UIA 每次调用都返回新数组，所有权归调用方（MS Learn: GetRuntimeId）。
+            unsafe {
+                let _ = SafeArrayDestroy(left);
+                let _ = SafeArrayDestroy(right);
+            }
+            if same {
+                return true;
+            }
+        }
+        let root_probe = ElementProbe::new(root, false);
+        let focused_probe = ElementProbe::new(focused, false);
+        root_probe.control_type_name() == focused_probe.control_type_name()
+            && root_probe.class_name() == focused_probe.class_name()
+            && root_probe.name() == focused_probe.name()
+    }
+
+    /// 窗口子树里是否存在文本类控件（Edit/Document 或带 TextPattern 的元素）。
+    ///
+    /// 只用于「聚焦在窗口根」的分支：普通应用即使当前焦点不在输入框，子树里
+    /// 也会有文本控件，从而保持严格拒绝；自绘应用（微信）子树为空壳 → 可进入
+    /// 按应用信任流程。查询失败按「有文本控件」处理（保守：不触发信任提示）。
+    fn has_text_control_descendant(session: &Session, root: &IUIAutomationElement) -> bool {
+        let automation = &session.automation;
+        let text_value = variant_bool(true);
+        let Ok(text_condition) = (unsafe {
+            automation.CreatePropertyCondition(UIA_IsTextPatternAvailablePropertyId, &text_value)
+        }) else {
+            return true;
+        };
+        let mut conditions = vec![Some(text_condition)];
+        for control_type in [UIA_EditControlTypeId, UIA_DocumentControlTypeId] {
+            let value = variant_i4(control_type.0);
+            if let Ok(condition) =
+                unsafe { automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &value) }
+            {
+                conditions.push(Some(condition));
+            }
+        }
+        let Ok(condition) = (unsafe { automation.CreateOrConditionFromNativeArray(&conditions) })
+        else {
+            return true;
+        };
+        match unsafe { root.FindAll(TreeScope_Descendants, &condition) } {
+            Ok(found) => unsafe { found.Length() }
+                .map(|length| length > 0)
+                .unwrap_or(true),
+            Err(_) => true,
+        }
     }
 
     /// 读回判定：目标元素当前是否持有键盘焦点。
@@ -1099,9 +1221,9 @@ mod imp {
 #[cfg(windows)]
 pub use imp::{
     capture_focused_target, capture_for_process, current_process_id, focus_best, focus_target,
-    focused_input_available, foreground_executable_path, foreground_process_id,
-    foreground_title_len, process_alive, scan_candidates, window_of_process, FocusAttempt,
-    WindowsFocusBackend,
+    focused_input_available, focused_input_state, foreground_executable_path,
+    foreground_process_id, foreground_title_len, process_alive, scan_candidates, window_of_process,
+    FocusAttempt, WindowsFocusBackend,
 };
 
 /// 复用共享 UIA 工作线程（Per-Monitor V2、MTA）执行只读 UIA 任务的入口。
@@ -1112,4 +1234,49 @@ pub(crate) use imp::{with_automation, with_automation_timeout};
 #[cfg(not(windows))]
 pub fn unsupported() -> FocusFailure {
     FocusFailure::NotAccessible
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_pass_is_available() {
+        assert_eq!(
+            classify_focus_state(true, true, false),
+            FocusInputState::Available
+        );
+        assert_eq!(
+            classify_focus_state(true, false, true),
+            FocusInputState::Available
+        );
+    }
+
+    #[test]
+    fn window_root_without_text_control_is_the_custom_drawn_case() {
+        assert_eq!(
+            classify_focus_state(false, true, false),
+            FocusInputState::NoAccessibleInput
+        );
+    }
+
+    #[test]
+    fn window_root_with_text_control_stays_strict() {
+        assert_eq!(
+            classify_focus_state(false, true, true),
+            FocusInputState::NotEditable
+        );
+    }
+
+    #[test]
+    fn non_root_failure_is_not_editable() {
+        assert_eq!(
+            classify_focus_state(false, false, false),
+            FocusInputState::NotEditable
+        );
+        assert_eq!(
+            classify_focus_state(false, false, true),
+            FocusInputState::NotEditable
+        );
+    }
 }

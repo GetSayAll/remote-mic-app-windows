@@ -23,6 +23,19 @@ export default {
   "没能在输入框里完成粘贴，请重试": "Couldn't paste into the text field. Try again.",
   "没能插入常用语，请重试": "Couldn't insert the common phrase. Try again.",
 
+  // ===== 按应用信任（自绘应用没有可访问输入框） =====
+  "无法确认当前应用的输入框位置，仍要插入吗？":
+    "Can't confirm where this app's input box is. Insert the phrase anyway?",
+  "插入一次": "Insert once",
+  "总是允许": "Always allow",
+  "取消": "Cancel",
+  "按返回键取消": "Press Back to cancel",
+  "已允许直接插入的应用": "Apps allowed to insert directly",
+  "移除": "Remove",
+  "还没有允许任何应用": "No apps are allowed yet",
+  "移除后，这些应用会恢复输入框检测。":
+    "After removal, these apps go back to input-box checks.",
+
   // ===== 设置页三栏编辑器 =====
   "登录会员后可使用常用语。": "Sign in as a member to use Common Phrases.",
   "常用语无法加载。请重新安装；已有内容可从导出的文件恢复。":
