@@ -29,6 +29,10 @@ pub enum FocusInputState {
     Available,
     /// 有可访问树，但聚焦元素不是可用输入框（菜单、按钮、只读区等）。
     NotEditable,
+    /// 聚焦元素是菜单/菜单项（原生 Menu 键或右键菜单打开）。调用方可先按 Esc
+    /// 收起后重试校验；Win32 的 GetGUIThreadInfo 看不到 XAML/自绘菜单，UIA 的
+    /// 控件类型是更可靠的判据。
+    MenuOpen,
     /// 前台应用没有可访问的文本输入（自绘界面，聚焦元素只是窗口壳）。
     NoAccessibleInput,
     /// 焦点在别的进程（用户已经切走）。
@@ -80,8 +84,9 @@ mod imp {
         UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
         UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
         UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsPasswordPropertyId,
-        UIA_IsTextPatternAvailablePropertyId, UIA_NamePropertyId, UIA_TextPatternId,
-        UIA_ValuePatternId, UIA_CONTROLTYPE_ID, UIA_PATTERN_ID,
+        UIA_IsTextPatternAvailablePropertyId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
+        UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_TextPatternId, UIA_ValuePatternId,
+        UIA_CONTROLTYPE_ID, UIA_PATTERN_ID,
     };
     use windows::Win32::UI::HiDpi::{
         GetThreadDpiAwarenessContext, SetThreadDpiAwarenessContext,
@@ -845,11 +850,26 @@ mod imp {
             if candidate.passes_learning_gate() {
                 return FocusInputState::Available;
             }
+            // 菜单/菜单项：原生 Menu 键与右键菜单都会把焦点放到这里。Win32 的
+            // GetGUIThreadInfo 对 XAML/自绘菜单不可靠，UIA 控件类型是更稳的判据。
+            if focused_is_menu(&focused) {
+                return FocusInputState::MenuOpen;
+            }
             let focused_is_root = same_element(session, &root, &focused);
             let has_text = has_text_control_descendant(session, &root);
             classify_focus_state(false, focused_is_root, has_text)
         })
         .unwrap_or(FocusInputState::NotAccessible)
+    }
+
+    /// 聚焦元素是否是菜单/菜单项/菜单栏。
+    fn focused_is_menu(element: &IUIAutomationElement) -> bool {
+        let Ok(control_type) = (unsafe { element.CurrentControlType() }) else {
+            return false;
+        };
+        control_type == UIA_MenuItemControlTypeId
+            || control_type == UIA_MenuControlTypeId
+            || control_type == UIA_MenuBarControlTypeId
     }
 
     /// 聚焦元素是否就是窗口根（部分 provider 每次返回新的包装对象，不能只比指针）。
