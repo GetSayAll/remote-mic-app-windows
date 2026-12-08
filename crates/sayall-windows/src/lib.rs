@@ -138,8 +138,6 @@ mod key_suppressor;
 mod lock_open_with_guard;
 /// 组合动作执行器（模型/校验在 sayall-core；平台步骤经 MacroStepper 注入）。
 pub mod macro_runtime;
-/// 宿主主线程执行器（OLE 剪贴板等必须在窗口 STA 线程调用的任务经此投递）。
-pub mod main_thread;
 /// 本机的原生系统架构（x64 / arm64），与"本进程的仿真架构"区分开。
 pub mod os_arch;
 /// 鼠标连续移动 PoC（issue #407）：方向键按住时的速度积分状态机。

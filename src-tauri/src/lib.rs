@@ -6505,18 +6505,6 @@ pub fn run() {
                 configure_main_webview_zoom(&webview);
             }
             // 常用语浮层窗口（可选私有组件）：窗口先建好并隐藏；组件未注入时能力不可用。
-            // OLE 剪贴板对象必须在主线程（STA）上创建/恢复：注册主线程执行器，
-            // 私有组件的快照/恢复经它投递（否则 phrases-insert 线程跨线程使用会崩溃）。
-            {
-                let main_thread_handle = app.handle().clone();
-                sayall_windows::main_thread::set_main_thread_executor(std::sync::Arc::new(
-                    move |task: sayall_windows::main_thread::MainThreadTask| {
-                        main_thread_handle
-                            .run_on_main_thread(move || task())
-                            .is_ok()
-                    },
-                ));
-            }
             let common_phrases_available = common_phrase_panel::install(app.handle());
             sayall_windows::gatt_note(format!(
                 "COMMON_PHRASES COMPONENT phase=installed result={}",
