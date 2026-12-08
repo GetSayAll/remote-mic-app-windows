@@ -249,6 +249,15 @@ pub trait MembershipRuntime: std::fmt::Debug + Send + Sync {
     /// 主动刷新（进入前台、用户点刷新）。失败返回稳定错误码。
     fn refresh(&self) -> Result<MembershipSnapshot, MembershipError>;
 
+    /// 被动刷新（自动读取：进入会员页、支付成功后的跟进）。
+    ///
+    /// 与 [`Self::refresh`] 相同，但沿用服务端的 NowPay 访问缓存：产品基线
+    /// 规定只有用户手动刷新才触发强制对账。默认实现退回主动刷新，未升级的
+    /// 私有组件无需改动即可继续工作。
+    fn refresh_passive(&self) -> Result<MembershipSnapshot, MembershipError> {
+        self.refresh()
+    }
+
     /// 给邮箱发一封登录验证码。
     fn start_email_login(&self, _email: &str) -> Result<EmailCodeDelivery, MembershipError> {
         Err(MembershipError::new("membership_unavailable"))
