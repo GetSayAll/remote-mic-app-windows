@@ -20,9 +20,10 @@ use sayall_windows::raw_input::RemoteButton;
 pub const PANEL_WINDOW_LABEL: &str = "common-phrases-panel";
 /// 浮层窗口页面（vite 的第二入口，见 `common-phrases-panel.html`）。
 const PANEL_WINDOW_PAGE: &str = "common-phrases-panel.html";
-/// 窗口逻辑尺寸：面板本体 300×360，四周留出一点余量给圆角阴影。
+/// 窗口逻辑尺寸：面板本体 300×360，四周留出一点余量给圆角阴影；
+/// 高度多留 20px，保证顶部失败提示换行后仍在窗口内（2026-12-08）。
 const PANEL_WINDOW_WIDTH: f64 = 300.0;
-const PANEL_WINDOW_HEIGHT: f64 = 372.0;
+const PANEL_WINDOW_HEIGHT: f64 = 392.0;
 
 /// 已安装的常用语组件（`None` = 未注入私有组件，能力不可用）。
 static PANEL_HOST: OnceLock<Option<Arc<dyn CommonPhraseHost>>> = OnceLock::new();

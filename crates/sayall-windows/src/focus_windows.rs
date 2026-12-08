@@ -778,8 +778,12 @@ mod imp {
 
     /// 常用语插入前的只读分类（供「按应用信任」区分自绘应用）。
     ///
-    /// 判定顺序：目标进程/窗口 → 聚焦元素归属 → 硬门槛。未通过硬门槛时再看
-    /// 聚焦元素是不是**窗口根**：
+    /// 判定顺序：目标进程/窗口 → 聚焦元素归属 → 门槛。插入是用户主动选中常用语
+    /// 后的明确意图，因此用**学习门槛**（[`FocusCandidate::passes_learning_gate`]）：
+    /// 地址栏、命令面板这类「自动聚焦时排除」的控件也允许插入（对齐 Mac：用户把
+    /// 光标放哪就往哪插）；密码框、敏感字段、只读区、禁用/不可聚焦仍然拒绝。
+    ///
+    /// 未通过门槛时再看聚焦元素是不是**窗口根**：
     /// - 是，且窗口子树里没有任何 Edit/Document/TextPattern 控件 → 自绘应用
     ///   （微信 MMUI 只有 Qt 壳 + 渲染子窗口）→ `NoAccessibleInput`；
     /// - 是，但子树里有文本控件 → 只是焦点不在输入框（如焦点落在窗口空白）→ `NotEditable`；
@@ -811,7 +815,7 @@ mod imp {
                 return FocusInputState::FocusElsewhere;
             }
             let candidate = snapshot_candidate(&ElementProbe::new(&focused, false), window_frame);
-            if candidate.passes_hard_gate() {
+            if candidate.passes_learning_gate() {
                 return FocusInputState::Available;
             }
             let focused_is_root = same_element(session, &root, &focused);
