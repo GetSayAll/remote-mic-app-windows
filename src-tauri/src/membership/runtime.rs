@@ -160,6 +160,10 @@ pub struct MembershipOffer {
     pub source_major_version: Option<i64>,
     pub offer_kind: String,
     pub sales_revision: i64,
+    /// 服务端授权的支付渠道（合同版本 3 起含 `alipay`）。旧服务端可能缺省为空。
+    pub payment_channels: Vec<String>,
+    /// 支付宝提供方；只有 `nowpay` 可被本应用驱动。
+    pub alipay_provider: Option<String>,
 }
 
 /// 会员页的目录：账号状态 + 展示商品 + 唯一可购买方案。
@@ -216,6 +220,23 @@ pub struct MembershipPaymentHandoff {
     pub open_scheme: Option<String>,
 }
 
+/// 支付宝（即刻收 NowPay）购买入口。
+///
+/// `code_data_url` 是宿主用服务端返回的 `purchase_url` 在本地渲染的二维码；
+/// 页面不接触 access token 或支付宝链接原文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipAlipayPurchase {
+    pub purchase_id: String,
+    pub product_id: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub status: String,
+    pub expires_at: String,
+    pub purchase_expires_at: Option<String>,
+    pub code_data_url: Option<String>,
+}
+
 /// 宿主访问会员功能的唯一接口。
 ///
 /// 线程约定：`snapshot()` 会被主线程按秒调用，**必须立刻返回**；其余方法都会走
@@ -227,6 +248,15 @@ pub trait MembershipRuntime: std::fmt::Debug + Send + Sync {
 
     /// 主动刷新（进入前台、用户点刷新）。失败返回稳定错误码。
     fn refresh(&self) -> Result<MembershipSnapshot, MembershipError>;
+
+    /// 被动刷新（自动读取：进入会员页、支付成功后的跟进）。
+    ///
+    /// 与 [`Self::refresh`] 相同，但沿用服务端的 NowPay 访问缓存：产品基线
+    /// 规定只有用户手动刷新才触发强制对账。默认实现退回主动刷新，未升级的
+    /// 私有组件无需改动即可继续工作。
+    fn refresh_passive(&self) -> Result<MembershipSnapshot, MembershipError> {
+        self.refresh()
+    }
 
     /// 给邮箱发一封登录验证码。
     fn start_email_login(&self, _email: &str) -> Result<EmailCodeDelivery, MembershipError> {
@@ -306,6 +336,29 @@ pub trait MembershipRuntime: std::fmt::Debug + Send + Sync {
     /// 丢失当前支付交接（退出登录等）；服务端交接过期后自行清理。
     fn clear_payment_handoff(&self) {}
 
+    /// 为当前账号创建（或复用）支付宝（NowPay）购买入口；返回二维码与价格。
+    fn create_alipay_purchase(
+        &self,
+        _product_id: &str,
+    ) -> Result<MembershipAlipayPurchase, MembershipError> {
+        Err(MembershipError::new("membership_unavailable"))
+    }
+
+    /// 查询当前支付宝入口状态；成功后应已刷新签名权益。
+    fn refresh_alipay_purchase(&self) -> Result<MembershipAlipayPurchase, MembershipError> {
+        Err(MembershipError::new("membership_unavailable"))
+    }
+
+    /// 当前支付宝入口；关闭弹窗后用来恢复「继续支付」。
+    fn alipay_purchase(&self) -> Option<MembershipAlipayPurchase> {
+        None
+    }
+
+    /// 在服务端过期当前支付宝入口并本地丢弃。
+    fn expire_alipay_purchase(&self) -> Result<(), MembershipError> {
+        Err(MembershipError::new("membership_unavailable"))
+    }
+
     /// 主窗口重新获得焦点。默认不做事。
     fn on_foreground(&self) {}
 
@@ -356,10 +409,24 @@ mod tests {
                 .expire_payment_handoff()
                 .expect_err("expire handoff")
                 .code,
+            runtime
+                .create_alipay_purchase("plus-v2-cn")
+                .expect_err("create alipay")
+                .code,
+            runtime
+                .refresh_alipay_purchase()
+                .expect_err("refresh alipay")
+                .code,
+            runtime
+                .expire_alipay_purchase()
+                .expect_err("expire alipay")
+                .code,
         ] {
             assert_eq!(code, "membership_unavailable");
         }
         assert_eq!(runtime.checkout_url(), None);
+        assert_eq!(runtime.payment_handoff(), None);
+        assert_eq!(runtime.alipay_purchase(), None);
         assert!(!runtime.is_test_environment());
         runtime.clear_purchase();
     }

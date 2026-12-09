@@ -39,11 +39,12 @@ mod startup;
 mod transcripts;
 mod updater;
 mod usage;
+mod webview_memory;
 
 use diagnostics::DiagnosticReport;
 use membership::{
-    EmailCodeDelivery, MembershipCatalog, MembershipPaymentHandoff, MembershipPurchase,
-    MembershipRuntime, MembershipSnapshot,
+    EmailCodeDelivery, MembershipAlipayPurchase, MembershipCatalog, MembershipPaymentHandoff,
+    MembershipPurchase, MembershipRuntime, MembershipSnapshot,
 };
 use platform::PlatformRuntime;
 use recommendations::{
@@ -951,6 +952,20 @@ async fn refresh_membership(
     Ok(snapshot)
 }
 
+/// 被动刷新会员状态（自动读取：进入会员页、支付成功后的跟进）。
+///
+/// 与 [`refresh_membership`] 相同，但不触发 NowPay 强制对账：沿用服务端
+/// 访问缓存（产品基线：只有用户手动刷新才发送强制校验头）。
+#[tauri::command]
+async fn refresh_membership_passive(
+    state: tauri::State<'_, AppState>,
+) -> Result<MembershipSnapshot, String> {
+    let membership = Arc::clone(&state.membership);
+    let snapshot = run_membership(move || membership.refresh_passive()).await?;
+    button_profiles::apply_membership(&snapshot);
+    Ok(snapshot)
+}
+
 /// 给邮箱发一封登录验证码（2026-10-15）。
 #[tauri::command]
 async fn start_membership_email_login(
@@ -1100,6 +1115,42 @@ async fn expire_membership_payment_handoff(
 ) -> Result<(), String> {
     let membership = Arc::clone(&state.membership);
     run_membership(move || membership.expire_payment_handoff()).await
+}
+
+/// 创建（或复用）支付宝（NowPay）购买入口；返回二维码与价格。
+#[tauri::command]
+async fn create_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+    product_id: String,
+) -> Result<MembershipAlipayPurchase, String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.create_alipay_purchase(&product_id)).await
+}
+
+/// 查询当前支付宝入口状态；成功后宿主已刷新签名权益。
+#[tauri::command]
+async fn refresh_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+) -> Result<MembershipAlipayPurchase, String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.refresh_alipay_purchase()).await
+}
+
+/// 当前支付宝入口；关闭弹窗后用来恢复「继续支付」。
+#[tauri::command]
+fn get_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+) -> Option<MembershipAlipayPurchase> {
+    state.membership.alipay_purchase()
+}
+
+/// 在服务端过期当前支付宝入口；重新生成或退出登录时使用。
+#[tauri::command]
+async fn expire_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.expire_alipay_purchase()).await
 }
 
 /// 打开当前订单的托管收银台。
@@ -1482,8 +1533,58 @@ fn hide_main_window_with_source(app: tauri::AppHandle, source: &str) -> Result<(
         if result.is_ok() { "passed" } else { "failed" },
         started.elapsed().as_millis()
     ));
+    if main_window_hidden(&app) {
+        MINIMIZE_TRANSITION.clear();
+        suspend_hidden_webviews(&app, "hide_to_tray");
+    }
     result
 }
+
+/// 挂起主窗口、推荐页和已隐藏的常用语面板。面板自身可见时由
+/// `suspend_if_hidden` 跳过，因此隐藏到托盘和最小化都可以安全复用。
+#[cfg(windows)]
+fn suspend_hidden_webviews(app: &tauri::AppHandle, reason: &'static str) {
+    if let Some(webview) = main_webview(app) {
+        webview_memory::suspend(&webview, "main", reason, true);
+    }
+    recommendations::suspend_for_parent_hidden(app, reason);
+    common_phrase_panel::suspend_if_hidden(app, reason);
+}
+
+/// 主窗口是否「真正」不可见（Win32 状态，不采信 tao 的缓存）。
+///
+/// `window.hide()` 的返回值只表示消息已投递；`is_visible()` 缓存也可能与实际
+/// Win32 状态漂移（本文件多处注释记录过）。挂起要求 controller 不可见，否则
+/// `TrySuspend` 会失败，严重时会把仍可见的页面挂成空白，因此这里读真实状态。
+#[cfg(windows)]
+pub(crate) fn main_window_hidden(app: &tauri::AppHandle) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    let Some(window) = main_window(app) else {
+        return false;
+    };
+    match window.hwnd() {
+        // Tauri 自带的是 windows 0.61 的 HWND（tao 依赖），本 crate 用 0.62；
+        // 跨版本只传裸句柄值（与 show_main_window 相同做法）。
+        Ok(hwnd) => !unsafe { IsWindowVisible(HWND(hwnd.0 as *mut core::ffi::c_void)) }.as_bool(),
+        Err(_) => !window.is_visible().unwrap_or(true),
+    }
+}
+
+/// 恢复因隐藏/最小化而挂起的 WebView；推荐页只在自身仍处于可见状态时恢复，
+/// 否则会把子 WebView 盖到当前页面上。
+#[cfg(windows)]
+fn resume_webviews_after_show(app: &tauri::AppHandle, reason: &'static str) {
+    if let Some(webview) = main_webview(app) {
+        webview_memory::resume(&webview, "main", reason, true);
+    }
+    recommendations::resume_if_active(app, reason);
+}
+
+#[cfg(windows)]
+static MINIMIZE_TRANSITION: webview_memory::MinimizeTransition =
+    webview_memory::MinimizeTransition::new();
 
 /// 设置页「应用图标」的当前选择（默认内置应用图标）。
 #[tauri::command]
@@ -1755,11 +1856,13 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
             .as_deref(),
         Some("1") | Some("service")
     );
+    let registry_configured = sayall_windows::bthport_etw::read_registry_state().configured();
     let inputs = sayall_windows::rc003_etw_pipeline::EtwProductionInputs {
-        // 单一意图开关（既定口径）：ETW 传输跟随「全按键」意图。
-        enabled: settings.rc003_capture_enabled,
-        authorized: settings.rc003_etw_config_authorized,
-        registry_configured: sayall_windows::bthport_etw::read_registry_state().configured(),
+        // 2026-12-05 产品决定：三键安装即默认开启（与「全按键支持」开关解耦）；
+        // 安装器已写入 BthPort 配置，注册表就绪即视为已有授权（安装授权）。
+        enabled: settings.rc003_three_key_enabled,
+        authorized: settings.rc003_etw_config_authorized || registry_configured,
+        registry_configured,
     };
     let gate_reason = if env_gate {
         "env_gate"
@@ -1893,6 +1996,9 @@ fn show_main_window(app: &tauri::AppHandle, trigger: &str) {
             win32_restore = "attempted";
         }
     }
+    // 窗口重新可见后恢复隐藏期间挂起的 WebView（托盘/最小化两条路径都会到这里）。
+    MINIMIZE_TRANSITION.clear();
+    resume_webviews_after_show(app, "show_main_window");
     let _ = window.set_focus();
 
     // 有界复核：读回 Win32 真实状态（恢复可见是功能判据；前台只是诊断字段）。
@@ -1943,6 +2049,11 @@ fn show_main_window(app: &tauri::AppHandle, trigger: &str) {
         show_result.is_ok(),
         win32_restore,
     ));
+    if terminal_result != "passed" {
+        // 显示失败（仍隐藏/仍最小化）：撤回之前为显示做的恢复，避免挂起的
+        // WebView 在用户看不到窗口时继续占用内存。
+        suspend_hidden_webviews(app, "show_failed");
+    }
 }
 
 /// 工作区小于设计窗口（1066.67×800 逻辑像素）时最大化。只在“即将显示窗口”
@@ -3384,12 +3495,16 @@ fn end_key_observation(window_id: u64, state: tauri::State<'_, AppState>) -> Opt
     } else {
         observed.join(",")
     };
+    // 2026-12-06 现场：用户在系统搜索里打字切输入法被算成手动输入
+    // （"doubao shuru" 58 个按下沿）。修掉计入口径后，被前台判据跳过的键
+    // 也要留痕——真机验收看这一项：同一操作应 count=0 且 fg_skipped>0。
+    let fg_skipped = state.platform.observed_foreground_skips();
     match count {
         Some(count) => sayall_windows::gatt_note(format!(
-            "input_observation feature=physical_keys action=end window={window_id} count={count} last_vk={last_vk} keys={keys} phase=completed terminal_result=passed"
+            "input_observation feature=physical_keys action=end window={window_id} count={count} last_vk={last_vk} keys={keys} fg_skipped={fg_skipped} phase=completed terminal_result=passed"
         )),
         None => sayall_windows::gatt_note(format!(
-            "input_observation feature=physical_keys action=end window={window_id} last_vk={last_vk} keys={keys} phase=completed terminal_result=failed error_domain=hook error_code=window_unreliable retryable=true"
+            "input_observation feature=physical_keys action=end window={window_id} last_vk={last_vk} keys={keys} fg_skipped={fg_skipped} phase=completed terminal_result=failed error_domain=hook error_code=window_unreliable retryable=true"
         )),
     }
     count
@@ -6422,6 +6537,12 @@ pub fn run() {
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
             {
                 configure_main_webview_zoom(webview);
+                // 隐藏状态下加载完成（启动即隐藏/后台重载）：兜底挂起。启动早期
+                // controller 尚未就绪或 hide 可见性缓存漂移时，setup 里的那次
+                // 挂起可能没有生效；页面加载完成后 WebView2 一定可用。
+                if main_window_hidden(webview.app_handle()) {
+                    suspend_hidden_webviews(webview.app_handle(), "loaded_hidden");
+                }
             }
         })
         .setup(|app| {
@@ -6448,7 +6569,8 @@ pub fn run() {
             if let Some(webview) = main_webview(app.handle()) {
                 configure_main_webview_zoom(&webview);
             }
-            // 常用语浮层窗口（可选私有组件）：窗口先建好并隐藏；组件未注入时能力不可用。
+            // 常用语浮层窗口（可选私有组件）：只有私有组件注入后才创建；
+            // 组件未注入时能力不可用。
             let common_phrases_available = common_phrase_panel::install(app.handle());
             sayall_windows::gatt_note(format!(
                 "COMMON_PHRASES COMPONENT phase=installed result={}",
@@ -6632,6 +6754,9 @@ pub fn run() {
                         visible_after,
                         saved_settings.open_window_at_launch
                     ));
+                    if main_window_hidden(app.handle()) {
+                        suspend_hidden_webviews(app.handle(), "startup_hidden");
+                    }
                 }
             }
             // RC003 三键：用户开过开关（设置里 enabled 且任务在系统里）才自动拉起
@@ -6816,13 +6941,16 @@ pub fn run() {
             // Phase 3（2026-12-05）：三键 ETW 生产门控——意图/授权/注册表就绪
             // 三者独立记录，全部成立才启动生产采集（与 Helper 授权无关；门禁
             // 环境变量在场时不重复启动）。门控关闭只落原因日志，等向导/设置接线。
+            // 2026-12-05 产品决定：三键安装即默认开启——意图取独立设置
+            // `rc003_three_key_enabled`（默认 true），授权认可安装器写入的配置。
+            let etw_registry_configured =
+                sayall_windows::bthport_etw::read_registry_state().configured();
             platform.set_rc003_etw_production(
                 sayall_windows::rc003_etw_pipeline::EtwProductionInputs {
-                    // 单一意图开关（既定口径）：ETW 传输跟随「全按键」意图，不单独暴露。
-                    enabled: saved_settings.rc003_capture_enabled,
-                    authorized: saved_settings.rc003_etw_config_authorized,
-                    registry_configured: sayall_windows::bthport_etw::read_registry_state()
-                        .configured(),
+                    enabled: saved_settings.rc003_three_key_enabled,
+                    authorized: saved_settings.rc003_etw_config_authorized
+                        || etw_registry_configured,
+                    registry_configured: etw_registry_configured,
                 },
             );
             // 个人中心统计：平台层只排队，应用层每秒批量落盘；启动即开始消费，
@@ -7076,10 +7204,33 @@ pub fn run() {
             // 失败只记日志：实时跟随不可用但首次读取仍有效，不影响语音链路。
             {
                 let accent_handle = app.handle().clone();
-                let watcher_registered =
-                    accent::spawn_change_watcher(Arc::new(move |color| {
+                #[cfg(windows)]
+                let accent_pointer = platform.phone_remote_pointer();
+                #[cfg(windows)]
+                let accent_callback: Arc<dyn Fn(accent::AccentColor) + Send + Sync> =
+                    Arc::new(move |color| {
+                        if let Some(pointer) = accent_pointer.as_ref() {
+                            pointer.set_accent_color(color.r, color.g, color.b);
+                        }
                         let _ = accent_handle.emit("system-accent-changed", color);
-                    }));
+                    });
+                #[cfg(not(windows))]
+                let accent_callback: Arc<dyn Fn(accent::AccentColor) + Send + Sync> =
+                    Arc::new(move |color| {
+                        let _ = accent_handle.emit("system-accent-changed", color);
+                    });
+                let watcher_registered = accent::spawn_change_watcher(accent_callback);
+                // 首次读取放到独立线程：只影响光标光圈的初始颜色，不阻塞启动。
+                #[cfg(windows)]
+                if let Some(pointer) = platform.phone_remote_pointer() {
+                    let _ = std::thread::Builder::new()
+                        .name("sayall-pointer-accent".to_owned())
+                        .spawn(move || {
+                            if let Some(color) = accent::read_system_accent_color() {
+                                pointer.set_accent_color(color.r, color.g, color.b);
+                            }
+                        });
+                }
                 sayall_windows::gatt_note(format!(
                     "accent_color action=watcher_register phase=completed terminal_result={} reason={}",
                     if watcher_registered { "passed" } else { "failed" },
@@ -7228,6 +7379,8 @@ pub fn run() {
                 button_mapping: platform.phone_remote_button_mapping(),
                 #[cfg(windows)]
                 voice: platform.phone_remote_voice(),
+                #[cfg(windows)]
+                pointer: platform.phone_remote_pointer(),
             });
             // 键位方案私有组件（可选）：未注入时空壳返回 false，入口不出现。
             button_profiles::install(
@@ -7348,6 +7501,10 @@ pub fn run() {
                     sayall_windows::gatt_note(format!(
                         "window_close action=hide_to_tray label=main hide_result={hide_result:?} visible_before={visible_before} visible_after={visible_after} prevent_close=true"
                     ));
+                    if main_window_hidden(window.app_handle()) {
+                        MINIMIZE_TRANSITION.clear();
+                        suspend_hidden_webviews(window.app_handle(), "hide_to_tray");
+                    }
                     api.prevent_close();
                 }
             } else if let tauri::WindowEvent::Focused(true) = event {
@@ -7357,6 +7514,15 @@ pub fn run() {
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
                         state.membership.on_foreground();
                     }
+                    // 回焦后恢复正常内存目标（失焦期间允许 WebView2 回收缓存）。
+                    if let Some(webview) = main_webview(window.app_handle()) {
+                        webview_memory::set_memory_level(&webview, "main", "focus_gained", false);
+                    }
+                    recommendations::set_memory_level_if_active(
+                        window.app_handle(),
+                        "focus_gained",
+                        false,
+                    );
                 }
             } else if let tauri::WindowEvent::Focused(false) = event {
                 // 工具选择后的一次性输入法对齐（2026-10-03）：用户刚在连接页选过工具、
@@ -7378,6 +7544,16 @@ pub fn run() {
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
                         state.platform.align_ime_after_tool_selection();
                     }
+                    // 窗口仍可见但用户切到其它应用：让 WebView2 回收缓存；
+                    // 回焦时恢复 NORMAL。真正隐藏/最小化走 suspend，级别也是 LOW。
+                    if let Some(webview) = main_webview(window.app_handle()) {
+                        webview_memory::set_memory_level(&webview, "main", "focus_lost", true);
+                    }
+                    recommendations::set_memory_level_if_active(
+                        window.app_handle(),
+                        "focus_lost",
+                        true,
+                    );
                 }
             } else if window.label() == "main"
                 && matches!(
@@ -7385,6 +7561,18 @@ pub fn run() {
                     tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
                 )
             {
+                if matches!(event, tauri::WindowEvent::Resized(_)) {
+                    let minimized = window.is_minimized().unwrap_or(false);
+                    match MINIMIZE_TRANSITION.transition(minimized) {
+                        Some(true) => {
+                            suspend_hidden_webviews(window.app_handle(), "minimized")
+                        }
+                        Some(false) => {
+                            resume_webviews_after_show(window.app_handle(), "restored")
+                        }
+                        None => {}
+                    }
+                }
                 // 推荐页子 WebView 的位置/尺寸不是 CSS 布局的一部分；窗口缩放和
                 // 跨屏 DPI 变化后按固定侧栏宽度重新贴边（页面未显示时是 no-op）。
                 recommendations::relayout(window.app_handle());
@@ -7406,6 +7594,7 @@ pub fn run() {
         start_phone_remote_web,
         stop_phone_remote_web,
         refresh_membership,
+        refresh_membership_passive,
         start_membership_email_login,
         verify_membership_email_login,
         logout_membership,
@@ -7422,6 +7611,10 @@ pub fn run() {
         open_membership_payment_scheme,
         clear_membership_payment_handoff,
         expire_membership_payment_handoff,
+        create_membership_alipay_purchase,
+        refresh_membership_alipay_purchase,
+        get_membership_alipay_purchase,
+        expire_membership_alipay_purchase,
         open_membership_link,
         open_membership_external_url,
         get_system_accent_color,
@@ -7573,6 +7766,7 @@ pub fn run() {
         start_phone_remote_web,
         stop_phone_remote_web,
         refresh_membership,
+        refresh_membership_passive,
         start_membership_email_login,
         verify_membership_email_login,
         logout_membership,
@@ -7589,6 +7783,10 @@ pub fn run() {
         open_membership_payment_scheme,
         clear_membership_payment_handoff,
         expire_membership_payment_handoff,
+        create_membership_alipay_purchase,
+        refresh_membership_alipay_purchase,
+        get_membership_alipay_purchase,
+        expire_membership_alipay_purchase,
         open_membership_link,
         open_membership_external_url,
         get_system_accent_color,
@@ -8710,9 +8908,10 @@ mod tests {
     ///    唯一判据是新鲜度，所以删除必须走 SayAllClearFreshReauthMarker
     ///    （fresh/legacy 才删），**不得**在 PREINSTALL 里无条件 Delete。
     ///    开关意图由 AppSettings 承载、启动对账回落——安装器不碰设置。
-    /// 3. 维护模式卸载（双击安装包 → 已安装页选「卸载」，与升级共用原位
-    ///    调用形态）写待决文件，PREINSTALL 按版本裁决：同版本（维护卸载
-    ///    后重装）→ 写撤销凭证；不同版本（升级）→ 删待决、授权保留——
+    /// 3. 原位卸载（双击安装包 → 已安装页选「卸载」，与升级共用原位调用
+    ///    形态）写待决文件；PREINSTALL 见待决即写撤销凭证（**不分版本**）：
+    ///    卸载器已经删除计划任务，按版本「保留授权」会留下 task_missing 且无
+    ///    重授权凭证的半状态（2026-12-05 真机修正）——
     ///    见 installer_resolves_maintenance_uninstall_via_pending_file。
     #[test]
     fn installer_preserves_capture_authorization_on_upgrade() {
@@ -8860,46 +9059,43 @@ mod tests {
         );
     }
 
-    /// 维护模式卸载（双击安装包 → 已安装页选「卸载」）在生成的 installer.nsi
+    /// 原位卸载（双击安装包 → 已安装页选「卸载」）在生成的 installer.nsi
     /// 里与升级共用同一原位调用形态（PageLeaveReinstall → reinst_uninstall，
     /// `_?=$INSTDIR`），且卸载成功后向导**继续走安装节**（不退出）。撤销只能
-    /// 由 PREINSTALL 裁决：待决版本 == 本版本（维护卸载 → 重装）→ 写撤销
-    /// 凭证；不同版本（升级）→ 删待决、授权保留（2026-09-28 Andy 现场报告
-    /// 「设置 → 应用卸载可以了，维护模式不行」的修复）。
+    /// 由 PREINSTALL 裁决：待决文件存在 = 原位卸载器已删除计划任务，必须写
+    /// 撤销凭证——**不分版本**（2026-12-05 真机：1.9.41 维护卸载 → 装 1.9.43
+    /// 曾按「升级」保留授权，留下 task_missing 且无重授权凭证的半状态）。
     #[test]
     fn installer_resolves_maintenance_uninstall_via_pending_file() {
         let resolve = macro_body(INSTALLER_HOOKS, "SayAllResolveUninstallPending");
-        // 裁决判据必须是「待决内容 == 本版本」的字符串精确比较
-        let branch = resolve
-            .find(r#"${If} $R9 == "pending-uninstall=${VERSION}""#)
-            .expect("裁决宏必须以待决内容 == 本版本为撤销判据");
-        let branch_end = resolve[branch..]
-            .find("${EndIf}")
-            .map(|offset| branch + offset)
-            .expect("同版本分支必须有 ${EndIf}");
-        // 撤销凭证必须且只能由同版本分支写出（新格式，任何安装不得删除）
+        // 裁决只认「待决文件是否存在」：版本号不能推翻「任务已删」的事实。
+        assert!(
+            !resolve.contains(r#"${If} $R9 == "pending-uninstall=${VERSION}""#),
+            "裁决宏不得再按待决版本分流：任何原位卸载都必须撤销授权"
+        );
+        let pending_read = resolve
+            .find(r#"FileOpen $0 "$LOCALAPPDATA\SayAll\rc003-uninstall-pending" r"#)
+            .expect("裁决宏必须以读取待决文件作为存在性判据");
+        // 撤销凭证必须在待决文件存在分支内写出（新格式，任何安装不得删除）。
         let marker = resolve
             .find(r#"FileWrite $0 "uninstalled=$R8""#)
-            .expect("维护卸载裁决必须写 uninstalled= 撤销凭证");
+            .expect("原位卸载裁决必须写 uninstalled= 撤销凭证");
         assert!(
-            marker > branch && marker < branch_end,
-            "撤销凭证必须只由同版本分支写出（升级分支不得碰标记）"
+            marker > pending_read,
+            "撤销凭证必须在确认待决文件存在之后写出"
         );
         // 待决文件必须无条件清理：它只是「原位卸载刚发生」的瞬时信号，
         // 不承载跨安装语义（跨安装凭证只有 uninstalled= 标记）
         let cleanup = resolve
             .find(r#"Delete "$LOCALAPPDATA\SayAll\rc003-uninstall-pending""#)
             .expect("待决文件必须在裁决后删除");
-        assert!(
-            cleanup > branch_end,
-            "待决文件清理必须位于版本分支之外（同版本/异版本两条出路都删）"
-        );
+        assert!(cleanup > marker, "待决文件清理必须位于撤销凭证之后");
         // PREINSTALL 必须先裁决、后过渡清理：裁决写下的凭证是 revoked 新格式，
         // 过渡清理（fresh/legacy 判据）不会碰它——顺序即语义。
         let install = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREINSTALL");
         let resolve_ins = install
             .find("!insertmacro SayAllResolveUninstallPending install")
-            .expect("PREINSTALL 必须执行维护卸载裁决");
+            .expect("PREINSTALL 必须执行原位卸载裁决");
         let clear_ins = install
             .find("!insertmacro SayAllClearFreshReauthMarker install")
             .expect("PREINSTALL 必须执行过渡清理");
@@ -8907,6 +9103,36 @@ mod tests {
             resolve_ins < clear_ins,
             "裁决必须先于过渡清理执行（顺序即语义，见裁决宏说明）"
         );
+    }
+
+    /// 三键默认开启（2026-12-05 产品决定）：安装授权内直接写 BthPort 敏感日志
+    /// 配置（与 `bthport_etw::read_registry_state` 的三项逐字一致），卸载撤销。
+    #[test]
+    fn installer_applies_bthport_config_for_default_on_three_keys() {
+        let post = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_POSTINSTALL");
+        for (name, value) in [
+            ("EtwLogSensitiveData", 1),
+            ("MaxEtwBytes", 1024),
+            ("EtwDropLargeEvents", 0),
+        ] {
+            let line = format!(
+                r#"WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "{name}" {value}"#
+            );
+            assert!(
+                post.contains(&line),
+                "POSTINSTALL 必须写入 BthPort 配置 {name}（三键默认开启）"
+            );
+        }
+        let uninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
+        for name in ["EtwLogSensitiveData", "MaxEtwBytes", "EtwDropLargeEvents"] {
+            let line = format!(
+                r#"DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "{name}""#
+            );
+            assert!(
+                uninstall.contains(&line),
+                "PREUNINSTALL 必须撤销 BthPort 配置 {name}"
+            );
+        }
     }
 
     /// `FindProcessCurrentUser` 只按**进程名**匹配：传全路径时它永远返回 1

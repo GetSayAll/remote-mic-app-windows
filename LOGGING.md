@@ -214,6 +214,48 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
   界面也不加"目标提权"提示——等这条日志拿到真实样本后再决定是否上 UI。
 - 隐私：同 `map_target`，只落进程号、类名哈希、完整性级别与布尔量。
 
+### 语音键边沿与来源绑定形态（2026-12-07）
+
+现场（用户 `sayall-diagnostic(5).log`，1.9.19 + RC001 +「其他」语音工具=闪电说）：按住语音键
+偶尔没有启动语音输入；日志里 201 次会话全部 `voice_effect replaced`、音频满速率，唯一可疑
+的是一次 `suppressor_ask dir=down swallow=0`（F5 泄漏进 OS）且当时没有任何 ATVV 会话，
+但 helper 侧只有 `source_binding mismatch` 总数——无法回答"漏掉的报告里有没有语音键、
+是不是同一台设备、槽位落在哪"。本次补两类**只读**日志（不改判定/清键/边沿行为）：
+
+- `suppressor_ask dir=down swallow=… session=<0|1> link_guard=<0|1> armed=<0|1> remote_present=…`
+  （UP 行同样追加 `session=`）：`session` = 裁决当时的 ATVV 语音会话状态。
+  泄漏（`swallow=0`）时这一行直接回答"当时有没有语音会话、链路守卫/武装是否也不在"，
+  不需要再与时间戳人工对齐。判读：`swallow=0 session=0` = 按了但没有任何会话配合；
+  `swallow=1` 而后续无 `voice_attempt` = 会话侧没起来。
+- `source_binding mismatch n=… src_hash=<8位FNV> sel_hash=<8位FNV> voice=<0|1> slot=<0-2|-1> h=<句柄> entry=<来源入口状态>`
+  与 `source_binding unverified n=… voice=… slot=… h=… entry=…`：落点行携带报告形态。
+  `voice=1` = 这份异源/未认领报告里含语音键 0x003E；`slot` = 命中的 u16 槽；
+  `src_hash/sel_hash` 与 `diag:src` 的 `nm=` 同口径只落 FNV 摘要，不含 ContainerID/设备身份。
+- `voice_key_unattributed n=… kind=mismatch|unverified src_hash=… slot=… h=… entry=…`：
+  异源/未认领报告含语音键时独立计数（前 10 次逐条，之后每 20 次一条）。这是"遥控器
+  报告被别的来源认领 / 来源解析失败"的直接物证；配合应用侧 `suppressor_ask` 泄漏行与
+  `voice_attempt/voice_effect` 的出现次序，可把"按住没启动"分成设备侧、来源判定侧与
+  工具侧三段。历史 369k 份异源报告里 0 次命中 0x003E，正常情况下该行不应出现。
+- `voice_verify session=… tool=other marker=generic at_ms=800|2500 mic=unknown capture=active_cable|inactive|unavailable verdict=…`
+  「其他工具」（如闪电说 + 自配豆包流式）没有 ConsentStore 条目，开麦判据完全来自
+  WASAPI 录音会话：CABLE 端点上的 Active 会话即"工具真的在录音"（`active_cable`，
+  本进程会话已排除；其它端点不做进程归因）。`active_cable` → `verdict=reacted`；
+  仍在 Streaming 且过了 2.5 s 稳定采样点仍 `inactive` → `verdict=not_reacted`
+  （仅日志：tool=other 没有救回目标，不触发热键重放/焦点往返）；未到稳定点或
+  `unavailable` → `verdict=unknown`，不得据此推断。
+- `voice_path fallback session=… tool=<label> reason=report_layer_inactive note=tool_ignores_injected_keys|send_input_fallback`
+  所有走 SendInput 兜底的按压都落一行（2026-12-07 起不再只限豆包；豆包保持已知
+  note，其他工具给中性 note）。看到这行 = 本次按下的报告层合成没生效（增强捕获
+  未接管/门禁关闭），工具若不接受注入键就必然"按了没反应"。
+- **判读前置分流**（2026-12-07 用户回答：失败时工具录音提示完全不出现，问题必在
+  "触发"环节）：先看会话有没有起来——`voice_attempt/voice_effect` 缺失或只有一条
+  泄漏 F5 → 合成侧（看 `voice_key_unattributed` 形态与 `suppressor_ask` 泄漏行）；
+  会话齐全但 `voice_verify … capture=inactive`（采样时仍 Streaming、过 2.5 s）→
+  工具侧（热键被抢/进程异常/ASR 建连失败）；会话齐全且 `capture=active_cable` →
+  触发与录音正常，查识别链或用户感知。
+- 隐私：句柄值/槽位/FNV 摘要均为既有 `diag:src` 同款字段，不含设备名、地址、路径或
+  用户名。
+
 ### 向导主按钮可见性（2026-11-24）
 
 - 步骤进入（DOM 更新后）、resize 去抖 250ms、点击主按钮时各落一条
@@ -350,6 +392,19 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
   用户点“忽略此提醒”；只用于判断提示是否打扰，不代表问题已解决。
 - 不记录适配器名称、USB 路径、接口编号或用户选择；换口后恢复仍以 `ble_connect`、
   `ble_link` 和 `raw_input` 为准。空口/适配器事实见 `ble_adv` 与 `ble_adapter`。
+
+### 遥控器缺席唤醒提示（2026-12-09）
+
+连续失败的空口探测（`ble_adv`）判为 `target_absent` 后，连接快照带
+`remote_absent=true`，连接页把通用的「连接出现问题，请稍后重试。」换成
+「暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。」。无线电全静默
+（`total_advertisements=0`）不触发——那指向适配器而不是遥控器休眠。
+
+- `frontend event=remote_absent_hint phase=shown result=unknown reason=scope_connection_attempt_<n>`：
+  提示首次出现；每个缺席区间只记一条（快照 `remoteAbsent` 从 false→true），`attempt`
+  与 `ble_connect` 对齐。用于确认提示真的到达用户，不改变重连或 GATT 决策。
+- 快照字段随 IPC 契约输出（`connection.remoteAbsent`）；连接成功后清零，新的空口
+  探测结论会改写它。不记录蓝牙地址、名称或扫描到的设备。
 
 ### BLE 连接参数 A/B 诊断开关（2026-11-30）
 

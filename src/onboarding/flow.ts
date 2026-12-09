@@ -4,9 +4,9 @@
  * 规范来源：Mac 仓 origin/main `feature/first-run-onboarding/PRODUCT_SPEC.md`
  * 与 Windows 设计稿 `artifacts/design/2026-10-04-onboarding-design.html`：
  * - 步骤顺序按 D1 确认的 Mac 可见顺序（欢迎 → 遥控器 → 语音设备 → 输入工具
- *   → 按住说话验证 → 普通按键体验 → 完成）；2026-11-05 在语音设备之后加入
- *   「全按键支持」说明页（可选增强，不阻断继续；2026-11-21 评估过前置到连接之前，
- *   最终保持原位——连接页改用“请按返回 / 音量±以外的键”的提示）；
+ *   → 按住说话验证 → 普通按键体验 → 完成）。2026-12-07 起删除原第④步
+ *   「全按键支持」说明页：该能力改为按键页每个按键设置卡片里的「自定义按键」
+ *   开关，向导不再承载。旧进度文件里的 `full_key` 归一化为下一步（voice_tool）。
  * - 每一步「能否继续」都由实时能力状态决定（页面访问与点击不是通过条件）；
  * - 阻断一律返回稳定失败码（小写 token），供页面显示与结构化日志使用。
  */
@@ -16,7 +16,6 @@ export type OnboardingStep =
   | "welcome"
   | "remote"
   | "audio"
-  | "full_key"
   | "voice_tool"
   | "voice_test"
   | "controls"
@@ -29,7 +28,6 @@ export const ONBOARDING_STEPS: readonly OnboardingStep[] = [
   "welcome",
   "remote",
   "audio",
-  "full_key",
   "voice_tool",
   "voice_test",
   "controls",
@@ -40,7 +38,6 @@ const PHASES: Record<OnboardingStep, OnboardingPhase> = {
   welcome: "prepare",
   remote: "setup",
   audio: "setup",
-  full_key: "setup",
   voice_tool: "setup",
   voice_test: "try_it",
   controls: "try_it",
@@ -59,7 +56,6 @@ export type OnboardingBlockCode =
   | "tool.not_selected"
   | "tool.conflict.vokie_running"
   | "tool.conflict.typeless_running"
-  | "tool.doubao.authorization_required"
   | "tool.vokie.not_installed"
   | "tool.vokie.not_running"
   | "tool.typeless.not_installed"
@@ -80,6 +76,9 @@ export function isOnboardingStep(value: unknown): value is OnboardingStep {
 
 /** 未知步骤（更旧/更新版本写入）归一化为欢迎，不把用户留在空白页（设计稿 §6）。 */
 export function normalizeStep(value: unknown): OnboardingStep {
+  // 2026-12-07：旧进度文件可能停在第④步「全按键支持」（步骤已删除）；
+  // 归一化为它的下一步，避免升级用户被送回欢迎页重走流程。
+  if (value === "full_key") return "voice_tool";
   return isOnboardingStep(value) ? value : "welcome";
 }
 
@@ -134,8 +133,6 @@ export interface OnboardingContext {
   };
   voiceTool: {
     tool: VoiceInputTool | null;
-    /** 豆包路径必需：「支持更多输入工具」（全按键支持）已开启且授权完成。 */
-    doubaoCaptureEnabled: boolean;
     vokieInstalled: boolean;
     vokieRunning: boolean;
     /** Typeless 已安装（未安装时给官网入口）。 */
@@ -175,10 +172,6 @@ export function evaluateGate(step: OnboardingStep, context: OnboardingContext): 
       return pass();
     case "remote":
       return evaluateRemote(context.remote);
-    case "full_key":
-      // 全按键支持是可选增强：基础语音与普通按键不依赖系统授权。这里只做说明与
-      // 引导，开关状态不参与「继续」判定（ARM64 等不可用场景也必须能走完向导）。
-      return pass();
     case "audio":
       return evaluateAudio(context.audio);
     case "voice_tool":
@@ -238,15 +231,14 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
   }
   if (tool === "doubao") {
     // 同键冲突优先阻断：Typeless / Vokie 都会先响应 Right Alt，豆包收不到
-    // 语音键；再检查授权状态。
+    // 语音键。豆包语音由安装包内置的设备级语音服务承载，不再要求用户开启
+    // 「支持更多输入工具」/「全按键支持」（2026-12-05 语义修正：该开关只
+    // 控制返回 / 音量± 等额外按键的捕获）。
     if (voiceTool.typelessRunning) {
       return block("tool.conflict.typeless_running");
     }
     if (voiceTool.vokieRunning) {
       return block("tool.conflict.vokie_running");
-    }
-    if (!voiceTool.doubaoCaptureEnabled) {
-      return block("tool.doubao.authorization_required");
     }
     return pass();
   }

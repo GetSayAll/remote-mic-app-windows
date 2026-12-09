@@ -877,6 +877,39 @@ fn synth_gate_active(confirmed: bool, owned_usages: usize) -> bool {
     confirmed && owned_usages > 0
 }
 
+/// 所有权 ack 的判定（纯函数，单测覆盖）。
+///
+/// 2026-12-06 方案 B：helper 在「旧代 agent + 共享宿主且未确认无键盘」时按
+/// 1.9.13 策略剔除高频键（方向/OK/Enter）后再下发，agent ack 是应用下发集合
+/// 的非空子集。把它当作**部分所有权**接受（key_gate 只挂接管的子集，高频键
+/// 走原生），否则应用会持续 `ownership_rejected`、捕获被误判未生效。
+/// 空集、超集、代次不符仍然拒绝（保持旧行为可观测）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnershipOutcome {
+    Accepted,
+    Partial,
+    Rejected,
+}
+
+fn classify_ownership(
+    reported_generation: u64,
+    expected_generation: u64,
+    reported: &BTreeSet<u16>,
+    expected: &BTreeSet<u16>,
+) -> OwnershipOutcome {
+    if reported_generation != expected_generation
+        || reported.is_empty()
+        || !reported.is_subset(expected)
+    {
+        return OwnershipOutcome::Rejected;
+    }
+    if reported == expected {
+        OwnershipOutcome::Accepted
+    } else {
+        OwnershipOutcome::Partial
+    }
+}
+
 /// 改动合成门禁，并在**真正变化**时留一条日志（状态迁移可回溯，不做逐次刷屏）。
 fn set_synth_gate(active: bool, reason: &str) {
     let before = crate::key_gate::voice_synth_active();
@@ -1629,6 +1662,15 @@ fn handle_connection(
     let mut last_rx = Instant::now();
     // 本轮连接内实际投递给映射引擎的边沿数（用于"边沿到底有没有到"这个问题）。
     let mut session_edges = 0u64;
+    // 所有权被拒的日志降噪（2026-12-05）：共享宿主来源未就绪时助手按设计只下发
+    // 空目标集，应用侧每收到一条 HB（约 2 条/秒）就会拒一次——现场一天能刷出
+    // 上万行，把真正有用的行淹没。保留首条 + 每分钟一条（120 条 HB）的节奏，
+    // 并在恢复时归零。
+    let mut ownership_rejected_total = 0u64;
+    // 上一次被拒的 (generation, reported, expected)。降噪不能吞掉"拒绝原因变了"：
+    // 例如从空集换成另一个 usage 集合时，必须立刻留一条，否则现场只能看到
+    // 一分钟前的原因。
+    let mut last_ownership_rejection: Option<(u64, BTreeSet<u16>, BTreeSet<u16>)> = None;
     // 不用初值：所有出口都在 break 前赋值，给它一个"默认值"只会掩盖漏赋值的分支。
     let drop_reason: &str;
 
@@ -1857,49 +1899,92 @@ fn handle_connection(
                 BridgeLine::Ownership { generation, usages } => {
                     let reported: BTreeSet<u16> = usages.into_iter().collect();
                     let target = lock(targets).clone();
-                    if generation == target.generation && reported == target.usages {
-                        let new_mask = usage_mask(&reported);
-                        let resumed = crate::key_gate::enhanced_owned_mask() == 0 && new_mask != 0;
-                        {
-                            let mut state = lock(shared);
-                            state.owned = reported.clone();
-                            state.ownership_last_rx = Some(Instant::now());
+                    match classify_ownership(
+                        generation,
+                        target.generation,
+                        &reported,
+                        &target.usages,
+                    ) {
+                        OwnershipOutcome::Rejected => {
+                            ownership_rejected_total += 1;
+                            // 拒绝原因分开记录：代次不符（helper 重发窗口的正常竞态）、
+                            // 空集（旧 agent 目标集没被接管）、超集（越权/来源污染），
+                            // 现场看一条日志就能区分，不必猜。
+                            let reason = if generation != target.generation {
+                                "generation_mismatch"
+                            } else if reported.is_empty() {
+                                "empty"
+                            } else {
+                                "superset"
+                            };
+                            let rejection = (generation, reported.clone(), target.usages.clone());
+                            let changed = last_ownership_rejection.as_ref() != Some(&rejection);
+                            last_ownership_rejection = Some(rejection);
+                            if ownership_rejected_total == 1
+                                || changed
+                                || ownership_rejected_total % 120 == 0
+                            {
+                                note(format!(
+                                    "enhanced_capture event=ownership_rejected reported_generation={generation} expected_generation={} reported={} expected={} total={ownership_rejected_total} reason={reason}",
+                                    target.generation,
+                                    format_usage_payload(&reported),
+                                    format_usage_payload(&target.usages)
+                                ));
+                            }
                         }
-                        crate::key_gate::set_enhanced_owned_mask(new_mask);
-                        // 门禁与所有权**双向**绑定（issue #264）：所有权（重新）到手时，
-                        // 若配置回执仍是同一份（同一 agent 会话内幂等），报告层确实又会
-                        // 改写，门禁可以复归；回执被作废过（超时 / S 行变更）则等下一次
-                        // `A` 行，绝不凭"同一条旧回执"把门禁举起来。
-                        // 「回执已确认」不等于「报告层会改写」：off 的回执（`A -`）也
-                        // 置 synth_confirmed（用于停止重发），但当前期望目标是 None 时
-                        // 报告层不改写任何键——2026-10-20 现场（切微信后语音条不出现）
-                        // 就是所有权续约凭 off 回执把门禁重新举起、注入路径被整体跳过。
-                        set_synth_gate(
-                            synth_gate_active(
-                                synth_confirmed && lock(voice_synth_to).is_some(),
-                                reported.len(),
-                            ),
-                            "ownership",
-                        );
-                        if resumed {
-                            // 恢复沿（此前静默——2026-09-28 TV 键偶发拦截调查：
-                            // "fallback=legacy 窗口"只有起点没有终点，窗口时长
-                            // 与窗口内物理键被吞次数都不可观测）。
-                            note(format!(
-                                "enhanced_capture event=ownership_resumed usages={} \
-                                 persistent_swallow={} model={}",
-                                format_usage_payload(&reported),
-                                crate::key_gate::persistent_swallow_total(),
-                                remote_model_label()
-                            ));
+                        outcome => {
+                            ownership_rejected_total = 0;
+                            last_ownership_rejection = None;
+                            // 部分所有权（方案 B）：helper 剔除了高频键。只在集合变化时
+                            // 记一条，避免每 500ms 心跳刷屏。
+                            if outcome == OwnershipOutcome::Partial {
+                                let changed = lock(shared).owned != reported;
+                                if changed {
+                                    note(format!(
+                                        "enhanced_capture event=ownership_partial reported={} expected={} model={} note=旧代 agent 按 1.9.13 让出高频键（方案 B）；白名单学习后自动全键",
+                                        format_usage_payload(&reported),
+                                        format_usage_payload(&target.usages),
+                                        remote_model_label()
+                                    ));
+                                }
+                            }
+                            let new_mask = usage_mask(&reported);
+                            let resumed =
+                                crate::key_gate::enhanced_owned_mask() == 0 && new_mask != 0;
+                            {
+                                let mut state = lock(shared);
+                                state.owned = reported.clone();
+                                state.ownership_last_rx = Some(Instant::now());
+                            }
+                            crate::key_gate::set_enhanced_owned_mask(new_mask);
+                            // 门禁与所有权**双向**绑定（issue #264）：所有权（重新）到手时，
+                            // 若配置回执仍是同一份（同一 agent 会话内幂等），报告层确实又会
+                            // 改写，门禁可以复归；回执被作废过（超时 / S 行变更）则等下一次
+                            // `A` 行，绝不凭"同一条旧回执"把门禁举起来。
+                            // 「回执已确认」不等于「报告层会改写」：off 的回执（`A -`）也
+                            // 置 synth_confirmed（用于停止重发），但当前期望目标是 None 时
+                            // 报告层不改写任何键——2026-10-20 现场（切微信后语音条不出现）
+                            // 就是所有权续约凭 off 回执把门禁重新举起、注入路径被整体跳过。
+                            set_synth_gate(
+                                synth_gate_active(
+                                    synth_confirmed && lock(voice_synth_to).is_some(),
+                                    reported.len(),
+                                ),
+                                "ownership",
+                            );
+                            if resumed {
+                                // 恢复沿（此前静默——2026-09-28 TV 键偶发拦截调查：
+                                // "fallback=legacy 窗口"只有起点没有终点，窗口时长
+                                // 与窗口内物理键被吞次数都不可观测）。
+                                note(format!(
+                                    "enhanced_capture event=ownership_resumed usages={} \
+                                     persistent_swallow={} model={}",
+                                    format_usage_payload(&reported),
+                                    crate::key_gate::persistent_swallow_total(),
+                                    remote_model_label()
+                                ));
+                            }
                         }
-                    } else {
-                        note(format!(
-                            "enhanced_capture event=ownership_rejected reported_generation={generation} expected_generation={} reported={} expected={}",
-                            target.generation,
-                            format_usage_payload(&reported),
-                            format_usage_payload(&target.usages)
-                        ));
                     }
                 }
                 BridgeLine::SynthAck { to } => {
@@ -2275,6 +2360,38 @@ mod tests {
     use crate::raw_input::RemoteButton;
     use crate::send_input::{KeyChord, KeyCode};
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn ownership_accepts_partial_subset_from_legacy_agent() {
+        let expected: BTreeSet<u16> = [0x0028, 0x004F, 0x0035, 0x00F1].into_iter().collect();
+        // 方案 B：helper 剔除高频键后，agent ack 非空子集 → 部分接受
+        // （key_gate 只挂子集，高频键走原生），否则会持续 ownership_rejected。
+        let reported: BTreeSet<u16> = [0x0035, 0x00F1].into_iter().collect();
+        assert_eq!(
+            classify_ownership(7, 7, &reported, &expected),
+            OwnershipOutcome::Partial
+        );
+        // 完整集合 → Accepted。
+        assert_eq!(
+            classify_ownership(7, 7, &expected, &expected),
+            OwnershipOutcome::Accepted
+        );
+        // 空集（旧 agent 无目标）/超集/代次不符 → 仍拒绝。
+        assert_eq!(
+            classify_ownership(7, 7, &BTreeSet::new(), &expected),
+            OwnershipOutcome::Rejected
+        );
+        let mut superset = expected.clone();
+        superset.insert(0x0065);
+        assert_eq!(
+            classify_ownership(7, 7, &superset, &expected),
+            OwnershipOutcome::Rejected
+        );
+        assert_eq!(
+            classify_ownership(6, 7, &reported, &expected),
+            OwnershipOutcome::Rejected
+        );
+    }
 
     fn chord(keys: &[KeyCode]) -> KeyChord {
         KeyChord {

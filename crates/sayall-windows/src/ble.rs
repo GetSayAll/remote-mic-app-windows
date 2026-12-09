@@ -2129,6 +2129,15 @@ fn should_probe_advertisement(reconnecting: bool, reconnect_attempt: u32) -> boo
                 && reconnect_attempt % ADVERTISEMENT_PROBE_INTERVAL == 0))
 }
 
+/// 下一次尝试是否维持「遥控器不在空口」标记（纯判定，单测覆盖）。
+///
+/// 本次探测给出结论就以探测为准（看到目标、或无线电全静默，都会清掉旧标记——
+/// 后者指向适配器而不是遥控器休眠）；本次没探测则沿用旧结论，直到连接成功
+/// （快照按默认值重建）或新的探测改写它。
+fn next_remote_absent(probe: Option<bool>, previous: Option<&ConnectionSnapshot>) -> bool {
+    probe.unwrap_or_else(|| previous.is_some_and(|snapshot| snapshot.remote_absent))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn attempt_connection(
     device_id: &str,
@@ -2164,13 +2173,18 @@ fn attempt_connection(
     )?;
     // 连续失败达到诊断阈值时做一次被动空口扫描（2026-11-25）：只读，不改变
     // 重连/GATT 决策；用于区分「遥控器不在空口」与「在空口但 Windows 连不上」。
+    // 探测结论同时写进快照（2026-12-09），界面据此显示“按一下遥控器任意键”的唤醒提示。
+    let mut probed_remote_absent: Option<bool> = None;
     if should_probe_advertisement(reconnecting, reconnect_attempt) {
         spawn_adapter_capability_probe(AdapterProbeTrigger::FailureStreak {
             attempt: reconnect_attempt,
         });
         if let Some(address) = bluetooth_address_from_device_id(device_id) {
             match advertisement_probe::probe_with_timeout(reconnect_attempt, address) {
-                Ok(observation) => gatt_note(advertisement_probe::probe_note(&observation)),
+                Ok(observation) => {
+                    probed_remote_absent = Some(observation.target_absent());
+                    gatt_note(advertisement_probe::probe_note(&observation));
+                }
                 Err(failure) => {
                     gatt_note(advertisement_probe::probe_failure_note(
                         reconnect_attempt,
@@ -2199,6 +2213,7 @@ fn attempt_connection(
         // 决定，与连接阶段无关；重建快照时若不带，界面就认不出"已连接那一支"是哪一行。
         remote_token: Some(crate::device_token(device_id)),
         reconnect_attempt,
+        remote_absent: next_remote_absent(probed_remote_absent, previous.as_ref()),
         ..ConnectionSnapshot::default()
     };
     apply_input_connection_phase(if reconnecting {
@@ -3731,8 +3746,9 @@ fn handle_control(
                     .as_ref()
                     .and_then(crate::rc003_bridge::voice_synth_target)
             };
-            let verify_marker = crate::ime::mic_marker_for(attempt_tool);
-            let verify_baseline = verify_marker.and_then(crate::wetype_revive::mic_observation_for);
+            let verify_marker = crate::ime::verify_marker_for(attempt_tool);
+            let verify_baseline =
+                verify_marker.and_then(crate::wetype_revive::voice_verify_observation);
             let fg_probe = crate::ime::foreground_probe();
             // 和弦是发给"按下这一瞬的前台窗口"的：句柄与 pid 必须在注入前拿到，
             // 验证线程 2.5 秒后才知道结果，那时前台可能已经换人（与映射注入同理）。
@@ -3793,12 +3809,23 @@ fn handle_control(
             // 2026-10-13 现场：报告层没生效时走 SendInput 注入——**豆包按设计丢弃注入键**
             // （LLKHF_INJECTED，见 docs/investigations/2026-09-04-avoid-driver-signing-input-paths.md），
             // 这一按必然出不了字。单列一行，让"按住语音键没反应"的报障一眼归因到路径。
-            if press_path(synth_gate, attempt_hotkey.is_some()) == "send_input"
+            // 2026-12-07：兜底路径对所有工具都留痕（1.9.19 现场：无标记工具遇到
+            // 增强捕获未接管期整段按在 SendInput 上，日志里看不出来）。
+            // 必须与下面的派发链同构：Typeless 走点按路径（即使残留了按住快捷键
+            // 设置也不经过 SendInput 和弦），不能记成兜底。
+            // `tool_ignores_injected_keys` 只对豆包是已知事实，其他工具给中性 note。
+            if !typeless_tool
+                && press_path(synth_gate, attempt_hotkey.is_some()) == "send_input"
                 && physical_path.is_none()
-                && matches!(attempt_tool, Some(VoiceInputTool::Doubao))
             {
+                let fallback_note = if matches!(attempt_tool, Some(VoiceInputTool::Doubao)) {
+                    "tool_ignores_injected_keys"
+                } else {
+                    "send_input_fallback"
+                };
                 gatt_note(format!(
-                    "voice_path fallback session={session_id} tool=doubao reason=report_layer_inactive note=tool_ignores_injected_keys"
+                    "voice_path fallback session={session_id} tool={} reason=report_layer_inactive note={fallback_note}",
+                    crate::ime::tool_label(attempt_tool)
                 ));
             }
             if typeless_tool {
@@ -3855,7 +3882,7 @@ fn handle_control(
                     held_virtual_hid,
                     active_voice_samples,
                     Some(session_id),
-                    "豆包会丢弃模拟按键，而当前既没有可用的语音兼容组件，也没有已生效的增强捕获。请重新运行无线麦 SayAll 安装包修复语音组件后再试。"
+                    "豆包会丢弃模拟按键；当前语音支持未就绪。请重新运行无线麦 SayAll 安装包修复后再试。"
                         .to_owned(),
                     usage,
                     true,
@@ -3901,7 +3928,7 @@ fn handle_control(
                             held_virtual_hid,
                             active_voice_samples,
                             Some(session_id),
-                            "语音兼容组件未能按下语音键。请重新运行无线麦 SayAll 安装包修复后再试。"
+                            "语音支持未能按下语音键。请重新运行无线麦 SayAll 安装包修复后再试。"
                                 .to_owned(),
                             usage,
                             true,
@@ -7104,6 +7131,31 @@ mod tests {
         let second = lock(&state).clone();
         assert_eq!(second.reconnect_attempt, 2);
         assert!(second.last_error.unwrap().contains("4 秒后"));
+    }
+
+    #[test]
+    fn remote_absence_hint_carries_until_new_probe_or_success() {
+        let mut absent = ConnectionSnapshot::default();
+        absent.remote_absent = true;
+        // 没探测：沿用上次结论，提示不闪断。
+        assert!(next_remote_absent(None, Some(&absent)));
+        // 新探测看到目标、或无线电全静默：清掉（后者指向适配器，不是遥控器休眠）。
+        assert!(!next_remote_absent(Some(false), Some(&absent)));
+        // 新探测再次确认缺席。
+        assert!(next_remote_absent(Some(true), Some(&absent)));
+        // 首次连接没有历史快照。
+        assert!(!next_remote_absent(None, None));
+    }
+
+    #[test]
+    fn reconnect_schedule_preserves_remote_absence_flag() {
+        let mut snapshot = ConnectionSnapshot::default();
+        snapshot.remote_absent = true;
+        let state = Arc::new(Mutex::new(snapshot));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut deadline = None;
+        schedule_reconnect(&state, &mut backoff, &mut deadline, "模拟断连");
+        assert!(lock(&state).remote_absent);
     }
 
     #[test]

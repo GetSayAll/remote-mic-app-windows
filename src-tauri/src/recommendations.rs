@@ -275,6 +275,8 @@ fn arm_navigation_timeout(app: &AppHandle, navigation_id: u64) {
                     }
                 });
                 let _ = webview.hide();
+                #[cfg(windows)]
+                crate::webview_memory::suspend(&webview, "recommendations", "timeout", true);
             }
             let generation = state.generation.load(Ordering::Acquire);
             emit_failed(&timeout_app, generation, "timeout");
@@ -631,9 +633,24 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
                     let _ = webview.set_position(position);
                     let _ = webview.set_size(size);
                 }
+                // 离开页面时子 WebView 已挂起；重新打开前先恢复（可见时会自动恢复，
+                // 这里显式调用保证 controller 也被重新置为可见）。
+                #[cfg(windows)]
+                crate::webview_memory::resume(&webview, "recommendations", "shown", true);
                 webview
                     .show()
                     .map_err(|error| format!("无法显示推荐页面: {error}"))?;
+                // 主窗口隐藏时（启动即隐藏/后台恢复页面）子 WebView 仍会创建；
+                // 立刻挂起，等主窗口显示时由 resume_if_active 恢复。
+                #[cfg(windows)]
+                if crate::main_window_hidden(&app) {
+                    crate::webview_memory::suspend(
+                        &webview,
+                        "recommendations",
+                        "parent_hidden",
+                        true,
+                    );
+                }
                 emit_ready(&app, generation);
                 log(format!(
                     "event=show phase=completed result=passed mode=retained phase=ready generation={generation} theme={theme} language={language} accent={accent_label} can_go_back={}",
@@ -644,6 +661,13 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
             ShowIntent::RetainedFailed => {
                 state.visible.store(false, Ordering::Release);
                 let _ = webview.hide();
+                #[cfg(windows)]
+                crate::webview_memory::suspend(
+                    &webview,
+                    "recommendations",
+                    "retained_failure",
+                    true,
+                );
                 emit_failed(&app, generation, "retained_failure");
                 log(format!(
                     "event=show phase=completed result=passed mode=retained phase=failed generation={generation} theme={theme} language={language} accent={accent_label}"
@@ -810,6 +834,7 @@ pub fn hide_recommendations(app: AppHandle) -> Result<(), String> {
             .hide()
             .map_err(|error| format!("无法隐藏推荐页面: {error}"))?;
         // 离开页面时停止本次加载，避免挂起的导航在后台继续占用网络/渲染资源。
+        // Stop 可能触发 WebView 自动恢复，因此挂起必须放在它之后（消息按序执行）。
         if phase == PHASE_LOADING {
             stopped = true;
             let _ = webview.with_webview(|platform| unsafe {
@@ -818,12 +843,51 @@ pub fn hide_recommendations(app: AppHandle) -> Result<(), String> {
                 }
             });
         }
+        #[cfg(windows)]
+        crate::webview_memory::suspend(&webview, "recommendations", "hidden", true);
     }
     log(format!(
         "event=hide phase=completed result=passed generation={generation} phase={} stopped={stopped}",
         phase_label(phase)
     ));
     Ok(())
+}
+
+/// 主窗口隐藏/最小化后挂起推荐页子 WebView：父窗口不可见时它一定不可见。
+#[cfg(windows)]
+pub fn suspend_for_parent_hidden(app: &AppHandle, reason: &'static str) {
+    if let Some(webview) = app.get_webview(LABEL) {
+        crate::webview_memory::suspend(&webview, "recommendations", reason, true);
+    }
+}
+
+/// 主窗口恢复后，仅当推荐页自身仍处于可见状态时恢复；否则会把子 WebView
+/// 盖到当前页面上。
+#[cfg(windows)]
+pub fn resume_if_active(app: &AppHandle, reason: &'static str) {
+    let Some(state) = app.try_state::<RecommendationsState>() else {
+        return;
+    };
+    if !state.visible.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(webview) = app.get_webview(LABEL) {
+        crate::webview_memory::resume(&webview, "recommendations", reason, true);
+    }
+}
+
+/// 主窗口失焦/回焦时同步推荐页的内存目标级别（页面仍可见，不挂起）。
+#[cfg(windows)]
+pub fn set_memory_level_if_active(app: &AppHandle, reason: &'static str, low: bool) {
+    let Some(state) = app.try_state::<RecommendationsState>() else {
+        return;
+    };
+    if !state.visible.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(webview) = app.get_webview(LABEL) {
+        crate::webview_memory::set_memory_level(&webview, "recommendations", reason, low);
+    }
 }
 
 #[tauri::command]
@@ -1054,6 +1118,13 @@ fn attach_navigation_observers(webview: &Webview, app: AppHandle) -> Result<(), 
                     state.visible.store(false, Ordering::Release);
                     if let Some(webview) = completed_app.get_webview(LABEL) {
                         let _ = webview.hide();
+                        #[cfg(windows)]
+                        crate::webview_memory::suspend(
+                            &webview,
+                            "recommendations",
+                            "navigation_failed",
+                            true,
+                        );
                     }
                     let reason = if http_ok {
                         "navigation_failed"
@@ -1165,6 +1236,16 @@ fn attach_navigation_observers(webview: &Webview, app: AppHandle) -> Result<(), 
                                     let _ = webview.set_size(size);
                                 }
                                 let _ = webview.show();
+                                // 与 RetainedReady 同理：主窗口隐藏时立刻挂起。
+                                #[cfg(windows)]
+                                if crate::main_window_hidden(&probe_app) {
+                                    crate::webview_memory::suspend(
+                                        &webview,
+                                        "recommendations",
+                                        "parent_hidden",
+                                        true,
+                                    );
+                                }
                             }
                             emit_ready(&probe_app, generation);
                             log(format!(
@@ -1176,6 +1257,13 @@ fn attach_navigation_observers(webview: &Webview, app: AppHandle) -> Result<(), 
                             state.visible.store(false, Ordering::Release);
                             if let Some(webview) = probe_app.get_webview(LABEL) {
                                 let _ = webview.hide();
+                                #[cfg(windows)]
+                                crate::webview_memory::suspend(
+                                    &webview,
+                                    "recommendations",
+                                    "page_script_failed",
+                                    true,
+                                );
                             }
                             emit_failed(&probe_app, generation, "page_script");
                             log(format!(
@@ -1302,6 +1390,13 @@ fn attach_navigation_observers(webview: &Webview, app: AppHandle) -> Result<(), 
                     state.visible.store(false, Ordering::Release);
                     if let Some(webview) = failed_app.get_webview(LABEL) {
                         let _ = webview.hide();
+                        #[cfg(windows)]
+                        crate::webview_memory::suspend(
+                            &webview,
+                            "recommendations",
+                            "process_failed",
+                            true,
+                        );
                     }
                     emit_failed(&failed_app, generation, "process_failed");
                 }
@@ -1693,7 +1788,7 @@ mod tests {
         ));
         let stylesheet = include_str!("../../src/styles.css");
         assert!(
-            stylesheet.contains("padding: 10px 13.5px 0 22px;"),
+            stylesheet.contains("padding: 18px 13.5px 0 22px;"),
             "src/styles.css 的 `.content` 右内边距已变化，推荐页右侧留白需要同步"
         );
     }

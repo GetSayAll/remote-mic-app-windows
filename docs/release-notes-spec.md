@@ -80,3 +80,20 @@ macOS 端规范允许在条目内用一句自然语言说明未完成验证的�
 > 载体说明：macOS 端的版本记录随 App 一起分发，因此放在 `Resources/`。
 > 本仓库当前没有应用内「版本历史」界面，Release Notes 的实际载体是 GitHub Release 正文；
 > 若未来新增应用内版本历史页，应在本仓库内新增对应资源文件，并按本规范维护。
+
+## 七、可选的更新摘要块（2026-12-05）
+
+Release 正文可以包含一个可选 HTML 注释块，供
+`scripts/update-updates-json.mjs` 在发布后生成 `updates.json` 双语摘要：
+
+```markdown
+<!-- sayall-updates
+zh: 一句话中文摘要。
+en: One-sentence English summary.
+-->
+```
+
+- 该块是可选的，旧 Release 缺失时脚本从「`## 新增`」段落首个条目提取中文摘要，
+  英文使用不虚构的通用摘要。
+- 该块不改变 Release Notes 正文的不可变约定；发布后仍不得修改旧 Release 正文。
+- 摘要只写用户可观察的变化，并遵守本文第二节的内容红线。

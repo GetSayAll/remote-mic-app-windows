@@ -185,7 +185,7 @@ pub fn press(
         ));
         return Err(PhoneVoiceError::new(
             voice_code::INJECTION_FAILED,
-            "豆包会丢弃模拟按键。请改用微信输入法，或打开“支持更多输入工具”并安装增强组件。",
+            "豆包语音暂时不可用。请重新运行无线麦 SayAll 安装包修复语音支持后再试。",
         ));
     }
     // Typeless 只认「按一下开始、再按一下结束」，不能沿用按住和弦。
@@ -302,7 +302,7 @@ fn press_virtual_hid(
 ) -> Result<Box<dyn VirtualHidHold>, PhoneVoiceError> {
     let hold = trigger.press().map_err(|error| {
         gatt_note(format!("chord_press result=err source=phone session={session_id} trigger=virtual_hid reason={error}"));
-        PhoneVoiceError::new(voice_code::INJECTION_FAILED, "本机语音组件未能按下右 Alt。")
+        PhoneVoiceError::new(voice_code::INJECTION_FAILED, "本机语音暂时无法按下右 Alt，请重试。")
     })?;
     gatt_note(format!(
         "chord_press result=submitted source=phone session={session_id} trigger=virtual_hid"

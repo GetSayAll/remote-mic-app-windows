@@ -112,29 +112,17 @@ export default {
     "Bluetooth settings opened. After pairing, come back and select Scan for Paired Devices.",
   "无法打开蓝牙设置，请重试。": "Could not open Bluetooth settings. Try again.",
 
-  // ---- Step 4: full-key support (optional) ----
-  "开启全按键支持": "Turn on Full-key support",
-  "建议开启": "Recommended",
-  "开启后，返回 / 音量+ / 音量− 才能自定义。":
-    "When on, Back, Volume+, and Volume− can be customized.",
-  "开启后，遥控器上的所有按键都能设置自定义功能，包括 Windows 默认收不到的返回 / 音量+ / 音量−。":
-    "When it is on, every button on the remote can have its own action, including Back, Volume+, and Volume−, which Windows does not normally receive.",
-  "已开启。返回 / 音量+ / 音量− 现在也能自定义。":
-    "On. Back, Volume+, and Volume− can now be customized too.",
-  "首次开启后需要重启一次电脑，返回 / 音量+ / 音量− 才能使用；重启前这三个键暂时没有反应，其他按键和语音照常。":
-    "The first time you enable this, restart your PC once before Back, Volume+, and Volume− work. Until then those three keys do nothing; other keys and voice are unaffected.",
-  "现在不开启也可以继续；以后可以在“按键”页随时打开。":
-    "You can continue without turning it on and enable it later on the Buttons page.",
+  // ---- Step 4: full-key support (optional; 2026-12-05: three keys default on) ----
+  "返回 / 音量+ / 音量− 已经默认可用。开启后，其他按键在个别软件里不生效时，会改用增强方式接管。":
+    "Back, Volume+, and Volume− already work by default. Turn this on if other buttons do not work in certain apps; SayAll will use the enhanced capture path for them.",
+  "已开启。其他按键会优先使用增强方式接管。":
+    "On. Other buttons will prefer the enhanced capture path.",
+  "不开启也可以继续，不影响返回 / 音量+ / 音量− 和语音。":
+    "You can continue without it. Back, Volume+, Volume−, and voice are unaffected.",
   "开启时 Windows 会弹出授权窗口，请选择“是”。":
     "When you turn it on, Windows asks for authorization. Select Yes.",
   "只读取这支遥控器的按键，不收集其他内容。":
     "SayAll reads only this remote's buttons and collects nothing else.",
-  "个别游戏带有防作弊保护，玩这类游戏前建议先关闭全按键支持。":
-    "Some games use anti-cheat protection. Turn off Full-key support before playing them.",
-  "读取全按键支持状态失败；可以重新进入这一步，或先继续。":
-    "Could not read the Full-key support status. Re-enter this step or continue for now.",
-  "全按键支持已开启": "Full-key support is on",
-  "这台电脑暂不支持全按键支持": "Full-key support is not available on this PC",
 
   // ---- Step 3: audio device ----
   "选择语音设备": "Choose an audio device",
@@ -416,8 +404,8 @@ export default {
   "按键监听正在启动，请稍等一下。": "Button detection is starting. Wait a moment.",
   "Windows 还没有识别到这支遥控器的按键通道。打开蓝牙设置重新配对。":
     "Windows has not detected this remote's button channel. Open Bluetooth settings and pair the remote again.",
-  "连接已就绪。按一下遥控器上的除返回 / 音量+ / 音量−以外的键（如主页、OK、方向键），这三键要等后面开启全按键支持后才能使用，另外不要按语音键。":
-    "The connection is ready. Press a key on the remote other than Back, Volume+, and Volume− (such as Home, OK, or an arrow key). Those three keys work only after Full-key support is turned on later. Do not press the voice button.",
+  "连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。":
+    "The connection is ready. Press any button on the remote other than the voice button (for example, the Home button).",
   "完成一次真实的语音上屏测试，再继续。":
     "Complete one real voice-to-text test to continue.",
   "按 3 个不同的普通按键（推荐主页 / OK / 方向键），再继续。":

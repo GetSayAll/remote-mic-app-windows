@@ -508,6 +508,12 @@ export interface ButtonMappings {
   /** 配置结构版本（Rust 侧写入并校验；界面原样回传）。 */
   schemaVersion?: number;
   enabled: boolean;
+  /**
+   * 逐按键「自定义按键」（2026-12-07）：打开 = 帮助程序清掉这个键，只执行
+   * 映射动作；缺省 = 映射动作与遥控器原生效果同时发生（additive）。
+   * 只对拥有原生按键效果的按键有意义（方向/确定/主页/菜单/TV）。
+   */
+  replace?: RemoteButton[];
   actions: Partial<Record<RemoteButton, ButtonActions>>;
   applications?: CustomAppPick[];
   /** 聚焦档案：键 = `open_app` 的 target（预设 id 或自定义应用路径）。 */
@@ -613,6 +619,11 @@ export interface ConnectionSnapshot {
   reconnectAttempt: number;
   powerNotificationsAvailable: boolean;
   lastError: string | null;
+  /**
+   * 最近一次空口探测确认遥控器不在广播（Rust `remote_absent`，2026-12-09）。
+   * `true` 时界面显示“按一下遥控器任意键”的唤醒提示；老快照没有此字段按 `false` 处理。
+   */
+  remoteAbsent?: boolean;
 }
 
 /** 与 Rust `VoiceAudioHealth` 逐字对应。 */
@@ -2364,11 +2375,11 @@ export async function restoreVoiceInputTool(tool: VoiceInputTool): Promise<Voice
 }
 
 /**
- * 「锁定当前按键」（按键页页脚开关，2026-10-18 持久化到应用设置）。
+ * 「锁定当前按键」的持久化接口（2026-10-18 引入）。
  *
- * 开启时操作实体遥控器不会切换正在编辑的按键；默认开启（对齐 Mac
- * `MappingSelectionPolicy` 的默认值）。设置文件是权威值：页面切换会重建
- * 组件，挂载时必须从这里读回；浏览器预览回落"开启"且不落盘（设置类一致口径）。
+ * 2026-12-09 起界面不再提供用户设置（按键页底栏删除），按键页固定按「开启」
+ * 处理：操作实体遥控器不会切换正在编辑的按键。接口保留给旧版本/诊断使用；
+ * 浏览器预览回落"开启"且不落盘。
  */
 export async function getLockMappingSelection(): Promise<boolean> {
   if (!isTauriRuntime()) {
@@ -2766,9 +2777,9 @@ export function buttonTriggerLabel(trigger: ButtonTrigger): string {
 }
 
 /**
- * 武装族按键的"同键映射"表（对齐 crates/sayall-windows/src/send_input.rs
+ * 各按键的"原生按键效果"对应的稳定键（对齐 crates/sayall-windows/src/send_input.rs
  * 的 native_key）：映射动作与原生动作相同时，映射引擎的泄漏对冲保证
- * 冷首按单响应（原生动作已交付，引擎跳过注入）。
+ * 单响应（原生动作已交付，引擎跳过注入；additive 下每次按压都走原生）。
  */
 export const identityShortcutByButton: Partial<Record<RemoteButton, KeyCode>> = {
   ok: "enter",
@@ -2782,40 +2793,36 @@ export const identityShortcutByButton: Partial<Record<RemoteButton, KeyCode>> = 
 export type ShortcutCapability = "all" | "identity" | "none";
 
 /**
- * 按键 × 触发 × 型号 的"单响应能力"判定（2026-09-06 定稿；注入链路已由
- * examples/preset_inject_probe.rs 真机验证 36/36 全部正确——所有可见按键
- * 的所有配置均真实生效，本矩阵**只用于编辑器的信息提示**，不做门控）：
+ * 按键 × 触发 × 型号 的"单响应能力"判定（本矩阵**只用于编辑器的信息
+ * 提示**，不做门控）。2026-12-05 additive 口径：
  *
- * - **all**（直接归因族：电源 VK 0xFF/0x5F、菜单 VK_APPS）：原始键
- *   从不泄漏 → 任意配置严格单响应；
- * - **identity**（武装族常见物理 VK：确定/方向）：孤立冷首按原始键
- *   必泄漏（结构性武装死锁，公开 API 内不可根除）→ 同键映射由泄漏对冲
- *   保证单响应，其他映射"配置动作正常执行 + 冷首按附带一次原生动作"；
- * - **none**：TV（OEM_3 `~/~，同键映射不可表达）。返回/音量±现在保留为
- *   可配置按键；实际是否能收到边沿由底层设备捕获能力决定。
+ * - **all**：遥控器上没有原生按键效果的键（返回、电源、音量±）——映射
+ *   始终单响应；
+ * - **identity**（确定/方向/Home）：原生键存在（Enter/方向/Home）。
+ *   单击配成同键映射时单响应（泄漏对冲合并）；其他单击配置"映射动作 +
+ *   一次原生动作"同时生效；
+ * - **none**：原生效果无法用快捷键表达的键（菜单的右键菜单、TV 的
+ *   `~/「·」`）——任意配置都会附带原生效果。
  *
- * 2026-09-07 增补（方案 C"遥控器优先"落地，key_gate 常驻抑制族）：
- * Home/TV 已配置映射且遥控器连接期间原生按键被接管——任意按压（含孤立
- * 冷首按）严格单响应，本矩阵的 identity/none 标注对这两键仅剩编辑参考
- * 意义（见 ButtonsPage capabilityNote 的接管提示）。左键自 2026-09-08
- * 起恢复为与上/下/右/确定相同的逐键武装与泄漏对冲机制。
+ * 长按/双击一律**none**（原生无法交付组合语义/连发，配置动作总会执行，
+ * 原生单击效果同时保留）。
  */
 export function shortcutCapability(
   button: RemoteButton,
   trigger: ButtonTrigger,
   _model: RemoteModel,
 ): ShortcutCapability {
-  if (button === "power" || button === "menu") {
+  if (button === "power") {
     return "all";
   }
-  if (button === "tv") {
-    // TV 无同键映射可表达。
+  if (button === "menu" || button === "tv") {
+    // 菜单（右键菜单）/ TV（`~「·」）：原生效果无法用快捷键表达。
     return "none";
   }
   if (button === "back" || button === "volume_up" || button === "volume_down") {
     return "all";
   }
-  // 武装族（确定/方向）：单击可配同键映射（对冲单响应）。
+  // 确定/方向/Home：单击可配同键映射（对冲单响应）。
   return trigger === "single" ? "identity" : "none";
 }
 
@@ -3470,6 +3477,13 @@ export interface CommonPhrasePanelSnapshot {
   /** 一次性失败提示的原因 key（**读取即消费**，Rust 侧读取后清空）；无提示为 null。 */
   notice: string | null;
   entries: CommonPhrasePanelEntry[];
+  /** 「按应用信任」确认提示（自绘应用没有可访问输入框时）。 */
+  trustPrompt: CommonPhraseTrustPrompt | null;
+}
+
+/** 「按应用信任」确认提示：按键映射由宿主处理，界面只负责展示。 */
+export interface CommonPhraseTrustPrompt {
+  appName: string;
 }
 
 /** 空快照：未注入私有组件或浏览器预览环境的回落值。 */
@@ -3481,6 +3495,7 @@ export function emptyCommonPhrasePanelSnapshot(): CommonPhrasePanelSnapshot {
     previewMode: false,
     notice: null,
     entries: [],
+    trustPrompt: null,
   };
 }
 
@@ -3578,6 +3593,19 @@ export interface CommonPhraseEditorSnapshot {
   entries: CommonPhraseEditorEntry[];
   /** 五个位置（ok/left/up/right/down）→ 条目 id；无分配的键位缺键。 */
   assignments: Record<string, string>;
+  /** 已允许「直接插入」的应用（自绘应用没有可访问输入框时由用户确认加入）。 */
+  trustedApps: CommonPhraseTrustedApp[];
+}
+
+/** 已允许直接插入的应用。 */
+export interface CommonPhraseTrustedApp {
+  path: string;
+  name: string;
+}
+
+/** 从信任列表移除应用；之后该应用恢复输入框检测。 */
+export async function removeTrustedApp(path: string): Promise<void> {
+  await dispatchCommonPhrase("trust_remove", { path });
 }
 
 /** 读取编辑器快照。未接通时抛错（调用方按会员提示处理）。 */

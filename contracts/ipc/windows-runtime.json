@@ -29,7 +29,8 @@
       "generation": 7,
       "reconnectAttempt": 2,
       "powerNotificationsAvailable": true,
-      "lastError": null
+      "lastError": null,
+      "remoteAbsent": false
     },
     "audio": {
       "phase": "ready",

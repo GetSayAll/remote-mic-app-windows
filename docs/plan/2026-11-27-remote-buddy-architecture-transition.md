@@ -1,3 +1,5 @@
+> **历史记录（2026-12-09）**：本计划已被最终落地方案 G（键盘子设备改绑 HIDClass + BthPort ETW 派发）取代，仅供追溯，不再作为实现依据。最终记录见 `docs/investigations/2026-12-09-rc003-double-fire-prior-art.md`。
+
 # SayAll Windows 全面转向 Remote Buddy 技术路线的开发计划
 
 开发接手请从[实现交接](2026-12-05-windows-frida-free-implementation.md)开始。[目标架构 HTML](2026-12-05-windows-target-architecture.html) 与[可编辑图稿](2026-12-05-windows-target-architecture.md)说明最终产品。下文保留按日期记录的迁移阶段与对照实验。
@@ -309,7 +311,16 @@ Phase 4 不得退役普通键；三键（ETW）/语音（broker）迁移不受�
 去 Helper 的替代路线（additive/Interception/自研驱动）与已完成实验（含 HID GATT 否决）
 见 `docs/investigations/2026-12-05-rc003-ordinary-key-suppression-routes.md`。
 
-普通键按两个型号整体切换。任一项未通过，现有版本继续承担普通键，候选实现限于测试包。两个型号均通过后，在同一变更中接入唯一的普通键来源并删除旧普通键清键与时间窗归因分支。下文的 legacy 交接步骤描述切换前的版本。
+**2026-12-05 additive 落地（用户拍板选项 b）：钩子层不再吞普通键。**
+物理键连坐的根因是 LL 钩子没有设备身份（常驻抑制吞物理 `~`/Home、4s 武装窗
+误判物理方向键/Enter）。普通键映射投递改为只走按设备路径过滤的 Raw Input
+通道；遥控器普通键"原生动作 + 映射动作"双发（同键映射由泄漏对冲合并），
+对齐上游 Remote Buddy；全按键支持（Helper 清键）仍是单响应替换路径。
+详见 `docs/investigations/2026-12-05-rc003-additive-ordinary-keys.md`。
+A 路线（Interceptor 内核过滤）验证记录见
+`docs/investigations/2026-12-05-interceptor-a-route-validation.md`（生产接线暂停）。
+
+任一项未通过：保留旧 Helper（或该型号）当前负责的普通键，并按 §5.10 继续负责尚未交接的三键；语音/三键仍可独立迁移。通过后才允许把普通键退役列入清理阶段。
 
 保留 legacy 时必须做**按能力隔离**，但隔离时机取决于三键交接状态：
 
@@ -805,7 +816,6 @@ broker_active
 ## 14. 参考
 
 - 上游核对版本的[按键与音频分工](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/windows-remote-input.md)、[虚拟键盘实现](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/src/RemoteBuddy.Platform.Windows/Input/DoubaoUsbKeyboard.cs#L25-L85)、[普通映射与快捷键边界](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/input-and-hotkeys.md)。实施 PR 在 `ATTRIBUTION.md` 登记采用的接口、版本和许可。
-
 
 - Remote Buddy:
   - https://github.com/zfdang/remote-buddy-windows

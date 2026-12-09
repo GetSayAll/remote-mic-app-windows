@@ -202,10 +202,11 @@ describe("common phrases action（公开构建兼容与可用性）", () => {
 });
 
 describe("mapping capability matrix（单响应判定，用于信息提示）", () => {
-  it("直接归因族（电源/菜单）全部触发单响应", () => {
+  it("无原生效果的电源全部触发单响应；菜单附带右键菜单", () => {
     expect(shortcutCapability("power", "long", "rc003")).toBe("all");
     expect(shortcutCapability("power", "single", "rc003")).toBe("all");
-    expect(shortcutCapability("menu", "double", "rc003")).toBe("all");
+    expect(shortcutCapability("menu", "single", "rc003")).toBe("none");
+    expect(shortcutCapability("menu", "double", "rc003")).toBe("none");
   });
 
   it("武装族（确定/方向/主页）单击可同键对冲，双击/长按判定为附带原生动作", () => {

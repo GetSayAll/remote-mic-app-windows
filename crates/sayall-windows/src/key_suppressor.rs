@@ -278,11 +278,12 @@ mod windows_impl {
             }
             HostSuppressorMessage::F5Up => {
                 let hold = HOLD_PAIRING.swap(HOLD_NONE, Ordering::Relaxed);
+                let session = session_active();
                 let remote_present = crate::key_gate::listener_active();
                 let swallow = decide(
                     VK_F5,
                     true,
-                    session_active(),
+                    session,
                     LINK_GUARD_ACTIVE.load(Ordering::Relaxed),
                     remote_present,
                     armed(),
@@ -290,9 +291,12 @@ mod windows_impl {
                 );
                 // 功能点日志：F5 边沿级别的吞/放裁决（每语音会话约 2 条），
                 // 首按失败类报障可直接定位"泄漏/等待超时/配对"环节。
+                // `session=` 给出裁决当时的 ATVV 语音会话状态（2026-12-07）：
+                // 泄漏行与"当时有没有语音会话"直接对着读，不再需要人工对齐时间戳。
                 crate::ble::gatt_note(format!(
-                    "suppressor_ask dir=up swallow={} hold={hold} remote_present={}",
+                    "suppressor_ask dir=up swallow={} hold={hold} session={} remote_present={}",
                     if swallow { 1 } else { 0 },
+                    if session { 1 } else { 0 },
                     if remote_present { 1 } else { 0 }
                 ));
                 Some(swallow)
@@ -318,10 +322,12 @@ mod windows_impl {
                 // LAST_SWALLOWED_DOWN_MS 更新之前计算，避免把本次吞下的沿算进
                 // hold_latched；这样 remote_present/latch_only 反映实际裁决时的状态。
                 let remote_present = crate::key_gate::listener_active();
+                let session = session_active();
                 let link_guard =
                     link_guard_effective(LINK_GUARD_ACTIVE.load(Ordering::Relaxed), remote_present);
+                let armed_now = armed();
                 // 诊断：本条 DOWN 沿是否仅靠按住锁存吞下（会话/建链/武装都已失效）。
-                let latch_only = hold_latched() && !session_active() && !link_guard && !armed();
+                let latch_only = hold_latched() && !session && !link_guard && !armed_now;
                 if waited && swallowed {
                     F5_DOWN_WAITED_ARMED_LATE.fetch_add(1, Ordering::Relaxed);
                 }
@@ -335,11 +341,17 @@ mod windows_impl {
                 let hold = HOLD_PAIRING.load(Ordering::Relaxed);
                 let next = track_down(hold, swallowed);
                 HOLD_PAIRING.store(next, Ordering::Relaxed);
+                // `session/link_guard/armed` = 裁决当时决定吞/放的三个输入（2026-12-07）。
+                // 泄漏（swallow=0）时凭这一行即可回答"当时有没有 ATVV 语音会话、
+                // 链路守卫/武装是否也不在"，不必再与时间戳人工对齐。
                 crate::ble::gatt_note(format!(
-                    "suppressor_ask dir=down swallow={} waited_late={} hold={next} latch_only={} remote_present={}",
+                    "suppressor_ask dir=down swallow={} waited_late={} hold={next} latch_only={} session={} link_guard={} armed={} remote_present={}",
                     if swallowed { 1 } else { 0 },
                     if waited && swallowed { 1 } else { 0 },
                     if latch_only && swallowed { 1 } else { 0 },
+                    if session { 1 } else { 0 },
+                    if link_guard { 1 } else { 0 },
+                    if armed_now { 1 } else { 0 },
                     if remote_present { 1 } else { 0 }
                 ));
                 Some(swallowed)
