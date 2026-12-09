@@ -25,7 +25,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(windows)]
 mod collector {
     use sayall_windows::bthport_etw::{
-        EtwFrame, EtwSession, LossDetector, LossReason, LossVerdict,
+        address_u64, EtwFrame, EtwSession, LossDetector, LossReason, LossVerdict,
     };
     use sayall_windows::bthport_etw_relay::{encode, PIPE_PREFIX};
     use sayall_windows::d2_binding::{
@@ -34,6 +34,7 @@ mod collector {
     };
     use sayall_windows::relay_common::{parse_token, TOKEN_HELLO, TOKEN_LEN};
     use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
     use std::path::Path;
@@ -196,10 +197,19 @@ mod collector {
         let probe_count = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let probe_logger = Arc::clone(&logger);
         let frames_paused_sink = Arc::clone(&frames_paused);
+        let connection_filter = Arc::new(Mutex::new(ConnectionFilter::default()));
+        let filter_sink = Arc::clone(&connection_filter);
         let session = match EtwSession::start(Arc::new(move |frame, event_time: i64| {
             // 锁屏期间丢弃帧：设备已恢复原生，应用若同时消费会双发。
             if frames_paused_sink.load(Ordering::Relaxed) {
                 return;
+            }
+            {
+                let mut filter = filter_sink.lock().unwrap();
+                filter.observe(&frame);
+                if filter.suppresses(&frame) {
+                    return;
+                }
             }
             // 门禁探针：发现帧始终记录；其他帧前 40 条记录（定位绑定/派发链路）。
             let is_discovery = matches!(frame, EtwFrame::Discovery { .. });
@@ -285,6 +295,7 @@ mod collector {
                 &mut pause_retry,
                 &frames_paused,
                 &mut last_target,
+                &connection_filter,
                 &logger,
             );
             let Some(pid) = discover_pipe_pid(PIPE_PREFIX) else {
@@ -338,6 +349,7 @@ mod collector {
                                 &mut pause_retry,
                                 &frames_paused,
                                 &mut last_target,
+                                &connection_filter,
                                 &logger,
                             );
                             last_guard_tick = Instant::now();
@@ -357,6 +369,7 @@ mod collector {
                             &mut pause_retry,
                             &frames_paused,
                             &mut last_target,
+                            &connection_filter,
                             &logger,
                         );
                         last_guard_tick = Instant::now();
@@ -378,6 +391,7 @@ mod collector {
                 &mut pause_retry,
                 &frames_paused,
                 &mut last_target,
+                &connection_filter,
                 &logger,
             );
             std::thread::sleep(POLL);
@@ -410,6 +424,56 @@ mod collector {
                 }
                 std::process::exit(0);
             });
+    }
+
+    /// 多遥控器连接级过滤：按意图目标地址把 BLE 地址映射到 HCI 连接句柄，
+    /// 只转发目标连接的按键/发现帧（连接完成/断开帧始终转发）。
+    /// 尚未看到目标连接完成事件时不过滤（回落，应用侧仍有地址绑定兜底）。
+    #[derive(Default)]
+    struct ConnectionFilter {
+        target: Option<u64>,
+        by_address: BTreeMap<u64, u16>,
+        by_connection: BTreeMap<u16, u64>,
+    }
+
+    impl ConnectionFilter {
+        fn set_target(&mut self, target: Option<u64>) {
+            self.target = target;
+        }
+
+        fn observe(&mut self, frame: &EtwFrame) {
+            match frame {
+                EtwFrame::ConnectionComplete {
+                    connection,
+                    address,
+                } => {
+                    let value = address_u64(address);
+                    self.by_address.insert(value, *connection);
+                    self.by_connection.insert(*connection, value);
+                }
+                EtwFrame::Disconnected { connection } => {
+                    if let Some(value) = self.by_connection.remove(connection) {
+                        self.by_address.remove(&value);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn suppresses(&self, frame: &EtwFrame) -> bool {
+            let Some(target) = self.target else {
+                return false;
+            };
+            let Some(&target_connection) = self.by_address.get(&target) else {
+                return false;
+            };
+            match frame {
+                EtwFrame::KeyReport { connection, .. } | EtwFrame::Discovery { connection, .. } => {
+                    *connection != target_connection
+                }
+                _ => false,
+            }
+        }
     }
 
     /// 意图管道发现状态：连接存活期间 intent=on；断开/属主校验失败即 off。
@@ -472,6 +536,7 @@ mod collector {
         allow: &AllowList,
         attached: bool,
         last_target: &mut Option<IntentTarget>,
+        connection_filter: &Arc<Mutex<ConnectionFilter>>,
         logger: &Logger,
     ) {
         let Some(guard) = guard.as_mut() else {
@@ -483,6 +548,9 @@ mod collector {
             IntentTarget::Address(address) => Some(address),
             _ => None,
         };
+        if let Ok(mut filter) = connection_filter.lock() {
+            filter.set_target(target_address);
+        }
         // 首次按 Legacy 比较；目标切换/应用断开时先恢复旧目标，再按新目标重绑。
         let changed = last_target.map_or(target != IntentTarget::Legacy, |previous| {
             previous != target
@@ -518,6 +586,7 @@ mod collector {
         next_retry: &mut Instant,
         frames_paused: &AtomicBool,
         last_target: &mut Option<IntentTarget>,
+        connection_filter: &Arc<Mutex<ConnectionFilter>>,
         logger: &Logger,
     ) {
         let locked =
@@ -546,12 +615,28 @@ mod collector {
             if let Some(guard) = guard.as_mut() {
                 guard.resync();
             }
-            d2_tick(guard, intent, allow, attached, last_target, logger);
+            d2_tick(
+                guard,
+                intent,
+                allow,
+                attached,
+                last_target,
+                connection_filter,
+                logger,
+            );
             frames_paused.store(false, Ordering::SeqCst);
             logger.log("d2_guard phase=resume reason=session_unlock");
             return;
         }
-        d2_tick(guard, intent, allow, attached, last_target, logger);
+        d2_tick(
+            guard,
+            intent,
+            allow,
+            attached,
+            last_target,
+            connection_filter,
+            logger,
+        );
     }
 
     fn d2_stop_requested(handle: Option<HANDLE>) -> bool {
@@ -841,6 +926,42 @@ mod collector {
         use super::*;
         use sayall_windows::bthport_etw::PipelineEvent;
         use sayall_windows::bthport_etw_relay::RecordReader;
+
+        #[test]
+        fn connection_filter_drops_other_devices_when_target_mapped() {
+            use sayall_windows::bthport_etw::address_bytes;
+            let mut filter = ConnectionFilter::default();
+            let target = 0xE855_40B1_B76B;
+            filter.set_target(Some(target));
+            filter.observe(&EtwFrame::ConnectionComplete {
+                connection: 7,
+                address: address_bytes(target),
+            });
+            assert!(!filter.suppresses(&EtwFrame::KeyReport {
+                connection: 7,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x0028],
+            }));
+            assert!(filter.suppresses(&EtwFrame::KeyReport {
+                connection: 9,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x0028],
+            }));
+            assert!(filter.suppresses(&EtwFrame::Discovery {
+                connection: 9,
+                mentions_rc003: true,
+            }));
+            filter.observe(&EtwFrame::Disconnected { connection: 7 });
+            // 目标断开后回落到不过滤（应用侧地址绑定兜底）。
+            assert!(!filter.suppresses(&EtwFrame::KeyReport {
+                connection: 9,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x0028],
+            }));
+        }
 
         #[test]
         fn frames_encode_into_readable_records() {

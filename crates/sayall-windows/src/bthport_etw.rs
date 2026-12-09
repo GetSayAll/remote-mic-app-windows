@@ -163,6 +163,19 @@ pub fn parse_hci_disconnect(packet: &[u8]) -> Option<u16> {
 ///
 /// 参数布局：status:1 handle:2 role:1 peer_type:1 peer_addr:6 …
 /// （Enhanced 0x0A 的前 11 字节与 0x0E 相同；地址为 6 字节小端。）
+/// 显示序 u64（BluetoothLEDevice 地址）→ BthPort 事件里的 6 字节 LE 地址。
+pub fn address_bytes(address: u64) -> [u8; 6] {
+    let be = address.to_be_bytes();
+    [be[7], be[6], be[5], be[4], be[3], be[2]]
+}
+
+/// BthPort 事件里的 6 字节 LE 地址 → 显示序 u64。
+pub fn address_u64(bytes: &[u8; 6]) -> u64 {
+    u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], 0, 0,
+    ])
+}
+
 pub fn parse_le_connection_complete(packet: &[u8]) -> Option<(u16, [u8; 6])> {
     if packet.len() < 11 || packet[0] != 0x3E || !matches!(packet[1], 0x0E | 0x0A) {
         return None;
@@ -444,6 +457,9 @@ pub struct BindingState {
     ambiguous: bool,
     /// 恢复窗口：下一份可信报告只建立基线（§5.8 恢复规则）。
     recovering: bool,
+    /// 已按“预期地址”绑定的权威句柄：此后其他连接的发现响应一律忽略，
+    /// 避免多遥控器同时连接时被非目标设备拖入 ambiguous（fail-closed）。
+    authoritative: Option<u16>,
 }
 
 impl BindingState {
@@ -495,7 +511,11 @@ impl BindingState {
     }
 
     /// 发现响应（已确认含 RC003 服务 UUID）→ 尝试绑定/记录候选。
+    /// 已按预期地址绑定权威句柄后，其他连接的发现不再参与候选。
     pub fn observe_discovery(&mut self, connection: u16) {
+        if self.authoritative.is_some_and(|bound| bound != connection) {
+            return;
+        }
         self.observed_candidates.insert(connection);
         if self.observed_candidates.len() > 1 {
             self.ambiguous = true;
@@ -524,6 +544,7 @@ impl BindingState {
         if address != expected {
             return;
         }
+        self.authoritative = Some(connection);
         self.observed_candidates.insert(connection);
         self.ambiguous = false;
         if self.bound != Some(connection) {
@@ -564,6 +585,7 @@ impl BindingState {
         self.observed_candidates.clear();
         self.ambiguous = false;
         self.recovering = false;
+        self.authoritative = None;
         self.tracker.release_all()
     }
 
@@ -1223,6 +1245,28 @@ mod tests {
         let edges = state.release();
         assert!(edges.is_empty());
         assert_eq!(state.bound_handle(), None);
+    }
+
+    #[test]
+    fn authoritative_binding_ignores_other_connection_discovery() {
+        let mut state = BindingState::default();
+        let expected = [0x6B, 0xB7, 0xB1, 0x40, 0x55, 0xE8];
+        state.observe_connection_complete(0x0200, &expected, &expected);
+        assert_eq!(state.bound_handle(), Some(0x0200));
+        assert!(state.is_dispatch_ready());
+
+        // 另一台遥控器的发现响应不得把状态拖入 ambiguous（fail-closed）。
+        state.observe_discovery(0x0300);
+        assert_eq!(state.bound_handle(), Some(0x0200));
+        assert!(state.is_dispatch_ready());
+
+        // 非目标连接的 0x0064 通知不产生边沿；目标连接正常。
+        assert!(state
+            .observe_notification(0x0300, false, &[0x0028])
+            .is_none());
+        assert!(state
+            .observe_notification(0x0200, false, &[0x0028])
+            .is_some());
     }
 
     #[test]
