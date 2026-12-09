@@ -31,8 +31,12 @@ jobs:
         run: ./experiments/2026-12-09-rc003-lowpriv/inspect-inbox.ps1
 
   etw:
-    name: ETW delivery latency
-    runs-on: windows-2025
+    name: ETW delivery latency (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +54,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: etw
+          name: etw-${{ matrix.os }}
           path: C:\sxp\out
           if-no-files-found: ignore
 
@@ -79,7 +83,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force C:\sxp\out | Out-Null
           icacls C:\sxp /grant '*S-1-1-0:(OI)(CI)F' /T /Q | Out-Null
-          C:\sxp\app\Probe.exe run --backend ${{ matrix.backend }} --out C:\sxp\out
+          $script = Join-Path $env:GITHUB_WORKSPACE 'experiments\2026-12-09-rc003-lowpriv\remote-keyboard-binding.ps1'
+          C:\sxp\app\Probe.exe run --backend ${{ matrix.backend }} --out C:\sxp\out --bind-script $script
           Write-Output "probe exit code: $LASTEXITCODE"
       - name: Device tree after run
         if: always()

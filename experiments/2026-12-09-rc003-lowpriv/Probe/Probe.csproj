@@ -17,7 +17,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="HIDMaestro.Core" HintPath="$(SdkDir)/HIDMaestro.Core.dll" />
-    <None Update="profiles/exp-keyboard.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="profiles/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="profiles-control/*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="PrepareHidSdk" BeforeTargets="ResolveAssemblyReferences">
     <MakeDir Directories="$(SdkDir)" />

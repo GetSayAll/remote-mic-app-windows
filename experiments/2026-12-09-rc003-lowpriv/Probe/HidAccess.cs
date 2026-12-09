@@ -212,6 +212,14 @@ internal static unsafe class Pnp
         }
     }
 
+    /// <summary>CM_DRP_CAPABILITIES of a devnode (0x40 = CM_DEVCAP_RAWDEVICEOK), or -1 when unavailable.</summary>
+    public static long Capabilities(uint devInst)
+    {
+        uint value = 0;
+        uint length = 4;
+        return Native.CM_Get_DevNode_Registry_PropertyW(devInst, Native.CM_DRP_CAPABILITIES, out _, (byte*)&value, ref length, 0) == 0 ? value : -1;
+    }
+
     public static string FirstHardwareId(string instanceId)
     {
         uint dev = Locate(instanceId);
@@ -236,7 +244,12 @@ internal static unsafe class Pnp
         sb.AppendLine($"  compatids  = {Property(dev, Native.CM_DRP_COMPATIBLEIDS)}");
         sb.AppendLine($"  upper      = {Property(dev, Native.CM_DRP_UPPERFILTERS)}");
         sb.AppendLine($"  lower      = {Property(dev, Native.CM_DRP_LOWERFILTERS)}");
-        sb.Append($"  status     = 0x{status:X8} problem={problem}");
+        long caps = Capabilities(dev);
+        string capsText = caps < 0 ? "n/a" : "0x" + caps.ToString("X");
+        string rawOk = caps < 0 ? "n/a" : ((caps & 0x40) != 0).ToString();
+        sb.AppendLine($"  caps       = {capsText} raw_device_ok={rawOk}");
+        // 0x8 = DN_STARTED, 0x2 = DN_DRIVER_LOADED, 0x2000 = DN_DISABLEABLE, 0x400 = DN_HAS_PROBLEM
+        sb.Append($"  status     = 0x{status:X8} started={(status & 0x8) != 0} disableable={(status & 0x2000) != 0} problem={problem}");
         return sb.ToString();
     }
 

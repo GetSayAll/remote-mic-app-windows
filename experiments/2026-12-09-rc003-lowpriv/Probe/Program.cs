@@ -10,7 +10,8 @@ using HIDMaestro;
 /// </summary>
 internal static class Program
 {
-    private const ushort Vid = 0xFFFF, Pid = 0x0E01;
+    private const ushort Vid = 0xFFFF, Pid = 0x0E01, ControlPid = 0x0E02;
+    private const string KeyboardIdentity = "exp-remote-keyboard";
     private static TextWriter s_log = Console.Out;
     private static string s_outDir = ".";
 
@@ -18,7 +19,7 @@ internal static class Program
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("usage: Probe env | etw [--out file] | run --backend umdf2|usbip [--out dir] | hidread --seconds N --out file");
+            Console.Error.WriteLine("usage: Probe env | etw [--out file] | run --backend umdf2|usbip [--out dir] [--bind-script file] | hidread --seconds N --pid P --out file");
             return 2;
         }
         string Arg(string name, string fallback)
@@ -44,14 +45,14 @@ internal static class Program
                     });
                 }
                 case "hidread":
-                    return HidReadChild(int.Parse(Arg("--seconds", "5")), Arg("--out", "hidread.txt"));
+                    return HidReadChild(int.Parse(Arg("--seconds", "5")), Arg("--out", "hidread.txt"), ushort.Parse(Arg("--pid", Pid.ToString())));
                 case "run":
                 {
                     s_outDir = Path.GetFullPath(Arg("--out", "out"));
                     Directory.CreateDirectory(s_outDir);
                     using var tee = new Tee(Path.Combine(s_outDir, "run.log"));
                     s_log = tee;
-                    return Guarded(() => Run(Arg("--backend", "umdf2")));
+                    return Guarded(() => Run(Arg("--backend", "umdf2"), Arg("--bind-script", "")));
                 }
                 default:
                     Console.Error.WriteLine("unknown command " + args[0]);
@@ -107,6 +108,23 @@ internal static class Program
         }
     }
 
+    /// <summary>One raw 8-byte frame for the vendor-defined control device (no report id in its descriptor).</summary>
+    private static void SendRaw(HMController device, byte marker)
+    {
+        Span<byte> frame = stackalloc byte[8];
+        frame.Clear();
+        frame[2] = marker;
+        Timeline.Add("SEND", $"raw marker=0x{marker:X2}");
+        try
+        {
+            device.SubmitRawReport(frame);
+        }
+        catch (Exception e)
+        {
+            Timeline.Add("SENDERR", e.GetType().Name + ": " + e.Message);
+        }
+    }
+
     private sealed record TapResult(byte Usage, int LlDown, int LlUp, int RawDownOurs, int RawUpOurs, int RawOther, int RawHid, int HidRead, int SendErrors, long FirstLlUs, long FirstRawUs, long FirstRawHidUs, long FirstHidUs, string Vks);
 
     private static TapResult Tap(byte usage, int holdMs = 80, int settleMs = 420)
@@ -137,6 +155,27 @@ internal static class Program
         return result;
     }
 
+    /// <summary>Key events that reached the OS input path for a set of taps: hook plus Raw Input, any device.</summary>
+    private static int Reached(IEnumerable<TapResult> taps) =>
+        taps.Sum(r => r.LlDown + r.LlUp + r.RawDownOurs + r.RawUpOurs + r.RawOther);
+
+    /// <summary>Taps one ordinary key until it reaches both the hook and Raw Input again.</summary>
+    private static bool WaitKeysBack(int timeoutMs, out long elapsedMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            var r = Tap(0x4F, 60, 240);
+            if (r.LlDown >= 1 && r.RawDownOurs + r.RawOther >= 1)
+            {
+                elapsedMs = sw.ElapsedMilliseconds;
+                return true;
+            }
+        }
+        elapsedMs = sw.ElapsedMilliseconds;
+        return false;
+    }
+
     private static void Phase(string title)
     {
         s_log.WriteLine();
@@ -144,20 +183,21 @@ internal static class Program
         s_log.Flush();
     }
 
-    private static HidInterface? WaitForKeyboardInterface(int timeoutMs)
+    private static HidInterface? WaitForInterface(ushort pid, int timeoutMs)
     {
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < timeoutMs)
         {
-            var all = HidAccess.Find(Vid, Pid);
-            var keyboard = all.FirstOrDefault(i => i.UsagePage == 1 && i.Usage == 6) ?? all.FirstOrDefault();
-            if (keyboard != null)
+            var all = HidAccess.Find(Vid, pid);
+            var first = all.FirstOrDefault(i => i.UsagePage == 1 && i.Usage == 6) ?? all.FirstOrDefault();
+            if (first != null)
             {
-                s_log.WriteLine($"  hid interface found after {sw.ElapsedMilliseconds} ms: usagePage=0x{keyboard.UsagePage:X} usage=0x{keyboard.Usage:X} inputLen={keyboard.InputLength} total_matching={all.Count}");
-                return keyboard;
+                s_log.WriteLine($"  hid interface found after {sw.ElapsedMilliseconds} ms: usagePage=0x{first.UsagePage:X} usage=0x{first.Usage:X} inputLen={first.InputLength} total_matching={all.Count}");
+                return first;
             }
             Thread.Sleep(250);
         }
+        s_log.WriteLine($"  no hid interface with pid 0x{pid:X4} within {timeoutMs} ms");
         return null;
     }
 
@@ -216,8 +256,8 @@ internal static class Program
         return (run == 0, "scheduled task as SYSTEM");
     }
 
-    /// <summary>Starts `hidread` under another token, sends a few keys once it reports ready, prints what it saw.</summary>
-    private static void ChildRead(string label, string tag, Func<string, (bool Ok, string Detail)> launch, byte[] keys)
+    /// <summary>Starts `hidread` under another token, runs the stimulus once it reports ready, prints what it saw.</summary>
+    private static void ChildRead(string label, string tag, ushort pid, Func<string, (bool Ok, string Detail)> launch, Action stimulus)
     {
         string exe = Environment.ProcessPath!;
         string childOut = Path.Combine(s_outDir, tag + ".txt");
@@ -226,14 +266,14 @@ internal static class Program
             s_log.WriteLine($"  [{label}] skipped: paths with spaces are not supported by this harness");
             return;
         }
-        var (ok, detail) = launch($"{exe} hidread --seconds 8 --out {childOut}");
+        var (ok, detail) = launch($"{exe} hidread --seconds 8 --pid {pid} --out {childOut}");
         s_log.WriteLine($"  [{label}] launch ok={ok} {detail}");
         if (!ok) return;
         var sw = Stopwatch.StartNew();
         while (!File.Exists(childOut + ".ready") && !File.Exists(childOut) && sw.ElapsedMilliseconds < 25_000) Thread.Sleep(200);
         s_log.WriteLine($"  [{label}] child ready after {sw.ElapsedMilliseconds} ms (ready_file={File.Exists(childOut + ".ready")})");
         Thread.Sleep(300);
-        foreach (byte usage in keys) Tap(usage);
+        stimulus();
         sw.Restart();
         while (!File.Exists(childOut) && sw.ElapsedMilliseconds < 20_000) Thread.Sleep(250);
         Thread.Sleep(300);
@@ -245,7 +285,7 @@ internal static class Program
 
     // --------------------------------------------------------------- phases
 
-    private static int Run(string backendName)
+    private static int Run(string backendName, string bindScript)
     {
         Native.timeBeginPeriod(1);
         HMBackend backend = backendName.Equals("usbip", StringComparison.OrdinalIgnoreCase) ? HMBackend.Usbip : HMBackend.Umdf2;
@@ -258,13 +298,26 @@ internal static class Program
         var installTimer = Stopwatch.StartNew();
         context.InstallDriver();
         s_log.WriteLine($"  InstallDriver done in {installTimer.ElapsedMilliseconds} ms; installed now: {context.IsDriverInstalled}");
-        context.LoadProfilesFromDirectory(Path.Combine(AppContext.BaseDirectory, "profiles"));
-        var profile = context.GetProfile("exp-remote-keyboard") ?? throw new InvalidDataException("experiment profile missing");
-        using var keyboard = context.CreateController(profile, "exp-remote-keyboard", backend);
-        s_keyboard = keyboard;
+        int loaded = context.LoadProfilesFromDirectory(Path.Combine(AppContext.BaseDirectory, "profiles"));
+        s_log.WriteLine($"  profiles loaded: {loaded}");
+        var profile = context.GetProfile(KeyboardIdentity) ?? throw new InvalidDataException("experiment profile missing");
+        s_keyboard = context.CreateController(profile, KeyboardIdentity, backend);
         s_log.WriteLine("  controller created");
+        try
+        {
+            return RunPhases(context, profile, backend, bindScript);
+        }
+        finally
+        {
+            try { s_keyboard?.Dispose(); }
+            catch (Exception e) { s_log.WriteLine("  controller dispose: " + e.Message); }
+            s_keyboard = null;
+        }
+    }
 
-        var itf = WaitForKeyboardInterface(30_000);
+    private static int RunPhases(HMContext context, HMProfile profile, HMBackend backend, string bindScript)
+    {
+        var itf = WaitForInterface(Pid, 30_000);
         if (itf == null)
         {
             s_log.WriteLine("  RESULT P1: FAILED - no HID interface with the experiment VID/PID appeared");
@@ -305,96 +358,120 @@ internal static class Program
 
         Phase("P3 baseline: user-mode HID open while kbdhid owns the collection");
         s_log.WriteLine($"  open matrix (elevated admin): {HidAccess.OpenMatrix(itf.Path)}");
-        ChildRead("P3 SYSTEM, kbdhid bound", "p3-system", LaunchSystem, sample);
+        ChildRead("P3 SYSTEM, kbdhid bound", "p3-system", Pid, LaunchSystem, () => { foreach (byte u in sample) Tap(u); });
 
-        Phase("P4 disable only the keyboard child devnode");
-        Tool("pnputil.exe", $"/disable-device \"{childId}\"");
-        Thread.Sleep(2500);
-        Inventory("child disabled", childId);
-        var disabled = ordinary.Take(3).Select(u => Tap(u)).ToList();
-        s_log.WriteLine($"  RESULT P4: keys reaching OS while child disabled = {disabled.Sum(r => r.LlDown + r.RawDownOurs)} (expect 0); send errors = {disabled.Sum(r => r.SendErrors)}");
-        s_log.WriteLine($"  hid interfaces present while disabled: {HidAccess.Find(Vid, Pid).Count}");
-        Tool("pnputil.exe", $"/enable-device \"{childId}\"");
-        Thread.Sleep(3500);
-        var reenabled = ordinary.Take(3).Select(u => Tap(u)).ToList();
-        s_log.WriteLine($"  RESULT P4: keys back after re-enable = {reenabled.All(r => r.LlDown >= 1 && r.RawDownOurs >= 1)}");
-
-        Phase("P5 retarget the keyboard child to the inbox raw HID driver (input.inf)");
-        bool retargeted = Retarget(childHwid, "input.inf");
-        Thread.Sleep(3500);
-        Inventory("after retarget", childId);
-        var rawItf = WaitForKeyboardInterface(15_000);
-        if (rawItf == null)
+        Phase("P4 disable only the keyboard child devnode (while kbdhid is bound)");
+        int disableBound = Tool("pnputil.exe", $"/disable-device \"{childId}\"");
+        if (disableBound != 0)
         {
-            s_log.WriteLine("  RESULT P5: no HID interface after retarget");
+            s_log.WriteLine($"  RESULT P4: the keyboard child cannot be disabled while kbdhid is bound (pnputil exit=0x{disableBound:X8})");
         }
         else
         {
-            s_log.WriteLine($"  interface path = {rawItf.Path}");
-            s_log.WriteLine($"  open matrix (elevated admin, Raw Input registered for keyboards): {HidAccess.OpenMatrix(rawItf.Path)}");
-
-            Phase("P5a no reader: do retargeted keys still reach the OS / Raw Input?");
-            var noReader = ordinary.Concat(dropped).Select(u => Tap(u)).ToList();
-            s_log.WriteLine($"  RESULT P5a: retargeted={retargeted} native keys reaching OS = {noReader.Sum(r => r.LlDown + r.RawDownOurs)} (expect 0); Raw Input HID-type messages = {noReader.Sum(r => r.RawHid)}; send errors = {noReader.Sum(r => r.SendErrors)}");
-
-            Phase("P5b elevated reader via CreateFile/ReadFile");
-            using (var readerB = HidReader.TryStart(rawItf, out int readErrorB))
-            {
-                s_log.WriteLine($"  elevated read handle: {(readerB != null ? "ok" : "err" + readErrorB)}");
-                var raw = ordinary.Concat(dropped).Select(u => Tap(u)).ToList();
-                s_log.WriteLine($"  RESULT P5b: native keys reaching OS = {raw.Sum(r => r.LlDown + r.RawDownOurs)} (expect 0)");
-                s_log.WriteLine($"  RESULT P5b: reports read in user mode per tap = {string.Join(", ", raw.Select(r => $"0x{r.Usage:X2}:{r.HidRead}"))} (expect 2 each: press + release)");
-                s_log.WriteLine($"  RESULT P5b: Raw Input HID-type messages = {raw.Sum(r => r.RawHid)}; read latency us (send->ReadFile) = {string.Join(",", raw.Select(r => r.FirstHidUs))}");
-            }
-
-            Phase("P5c reader with Raw Input registration removed (isolates RIM from hidclass policy)");
-            s_log.WriteLine($"  raw input unregistered: {InputTap.SetRawRegistration(false)}");
-            Thread.Sleep(500);
-            s_log.WriteLine($"  open matrix (elevated admin, no Raw Input registration in this process): {HidAccess.OpenMatrix(rawItf.Path)}");
-            using (var readerC = HidReader.TryStart(rawItf, out int readErrorC))
-            {
-                s_log.WriteLine($"  elevated read handle: {(readerC != null ? "ok" : "err" + readErrorC)}");
-                var rawC = sample.Select(u => Tap(u)).ToList();
-                s_log.WriteLine($"  RESULT P5c: reports per tap = {string.Join(", ", rawC.Select(r => $"0x{r.Usage:X2}:{r.HidRead}"))}");
-            }
-            s_log.WriteLine($"  raw input re-registered: {InputTap.SetRawRegistration(true)}");
-            Thread.Sleep(500);
-
-            Phase("P5d reduced-privilege child (admin group deny-only, medium integrity)");
-            ChildRead("P5d restricted", "p5d-restricted", LaunchRestricted, sample);
-
-            Phase("P5e SYSTEM child");
-            ChildRead("P5e SYSTEM", "p5e-system", LaunchSystem, sample);
-
-            Phase("P5f revert to keyboard.inf");
-            Retarget(childHwid, "keyboard.inf");
-            Thread.Sleep(3500);
-            Inventory("after revert", childId);
-            var reverted = ordinary.Take(3).Select(u => Tap(u)).ToList();
-            s_log.WriteLine($"  RESULT P5f: keys back after revert = {reverted.All(r => r.LlDown >= 1 && r.RawDownOurs >= 1)}");
-
-            Phase("P6 persistence: retarget again, restart the parent device, check binding");
-            Retarget(childHwid, "input.inf");
-            Thread.Sleep(3000);
-            string? parentId = Pnp.Parent(childId);
-            if (parentId != null)
-            {
-                Tool("pnputil.exe", $"/restart-device \"{parentId}\"");
-                Thread.Sleep(5000);
-                Inventory("after parent restart", childId);
-                var again = WaitForKeyboardInterface(10_000);
-                if (again != null)
-                {
-                    s_log.WriteLine($"  open matrix after parent restart: {HidAccess.OpenMatrix(again.Path)}");
-                    using var readerP6 = HidReader.TryStart(again, out int readErrorP6);
-                    s_log.WriteLine($"  read handle after parent restart: {(readerP6 != null ? "ok" : "err" + readErrorP6)}");
-                    var after = sample.Select(u => Tap(u)).ToList();
-                    s_log.WriteLine($"  RESULT P6: after parent restart native={after.Sum(r => r.LlDown + r.RawDownOurs)} reports={after.Sum(r => r.HidRead)} senderr={after.Sum(r => r.SendErrors)} (stimulus may be lost if the virtual device link did not survive the restart)");
-                }
-                else s_log.WriteLine("  RESULT P6: no HID interface after parent restart");
-            }
-            Retarget(childHwid, "keyboard.inf");
+            Thread.Sleep(2500);
+            Inventory("child disabled", childId);
+            var disabled = ordinary.Take(3).Select(u => Tap(u)).ToList();
+            s_log.WriteLine($"  RESULT P4: key events reaching OS while child disabled = {Reached(disabled)} (expect 0); send errors = {disabled.Sum(r => r.SendErrors)}");
+            Tool("pnputil.exe", $"/enable-device \"{childId}\"");
+            bool backAfterEnable = WaitKeysBack(15_000, out long enableMs);
+            s_log.WriteLine($"  RESULT P4: keys back after re-enable = {backAfterEnable} after {enableMs} ms");
         }
+
+        Phase("P5 retarget the keyboard child to the inbox raw HID driver (input.inf)");
+        bool retargeted = Retarget(childHwid, "input.inf");
+        Thread.Sleep(3000);
+        Inventory("after retarget", childId);
+        var rawItf = WaitForInterface(Pid, 6_000);
+
+        Phase("P5a after retarget: do keys still reach the OS / Raw Input?");
+        var afterRetarget = ordinary.Concat(dropped).Select(u => Tap(u)).ToList();
+        s_log.WriteLine($"  RESULT P5a: retargeted={retargeted} key events reaching OS (hook + Raw Input) = {Reached(afterRetarget)} (expect 0); Raw Input HID-type messages = {afterRetarget.Sum(r => r.RawHid)}; send errors = {afterRetarget.Sum(r => r.SendErrors)}");
+
+        if (rawItf != null)
+        {
+            DirectReadPhases(rawItf, ordinary, dropped, sample);
+        }
+        else
+        {
+            s_log.WriteLine("  RESULT P5b: direct read not possible - the retargeted collection exposes no device interface");
+
+            Phase("P5g can the retargeted collection be started or toggled?");
+            Tool("pnputil.exe", $"/restart-device \"{childId}\"");
+            Thread.Sleep(2500);
+            Inventory("after child restart", childId);
+            s_log.WriteLine($"  hid interfaces after child restart: {HidAccess.Find(Vid, Pid).Count}");
+            int disableRaw = Tool("pnputil.exe", $"/disable-device \"{childId}\"");
+            Thread.Sleep(1500);
+            Inventory("after disable (retargeted)", childId);
+            int enableRaw = Tool("pnputil.exe", $"/enable-device \"{childId}\"");
+            Thread.Sleep(2500);
+            Inventory("after enable (retargeted)", childId);
+            var toggled = sample.Select(u => Tap(u)).ToList();
+            s_log.WriteLine($"  RESULT P5g: disable exit=0x{disableRaw:X8} enable exit=0x{enableRaw:X8}; key events reaching OS after toggling = {Reached(toggled)} (expect 0); hid interfaces = {HidAccess.Find(Vid, Pid).Count}");
+        }
+
+        Phase("P5f revert to keyboard.inf");
+        bool reverted = Retarget(childHwid, "keyboard.inf");
+        bool backAfterRevert = WaitKeysBack(15_000, out long revertMs);
+        Inventory("after revert", childId);
+        s_log.WriteLine($"  RESULT P5f: revert ok={reverted}; keys back = {backAfterRevert} within {revertMs} ms of the revert call returning");
+
+        Phase("P6 persistence: retarget again, restart the parent, then remove and re-create the device");
+        Retarget(childHwid, "input.inf");
+        Thread.Sleep(2500);
+        string? parentId = Pnp.Parent(childId);
+        if (parentId != null)
+        {
+            Tool("pnputil.exe", $"/restart-device \"{parentId}\"");
+            Thread.Sleep(5000);
+            Inventory("after parent restart", childId);
+            var afterParent = sample.Select(u => Tap(u)).ToList();
+            s_log.WriteLine($"  RESULT P6a: key events reaching OS after parent restart = {Reached(afterParent)} (expect 0); hid interfaces = {HidAccess.Find(Vid, Pid).Count}; send errors = {afterParent.Sum(r => r.SendErrors)}");
+        }
+        s_log.WriteLine("  disposing the virtual device (the device goes away, like a remote that is switched off)");
+        try { s_keyboard?.Dispose(); }
+        catch (Exception e) { s_log.WriteLine("  controller dispose: " + e.Message); }
+        s_keyboard = null;
+        Thread.Sleep(3000);
+        Inventory("device absent", childId);
+        s_keyboard = context.CreateController(profile, KeyboardIdentity, backend);
+        s_log.WriteLine("  controller re-created with the same identity");
+        Thread.Sleep(4000);
+        var present = HidAccess.Find(Vid, Pid);
+        s_log.WriteLine($"  hid interfaces after re-arrival: {present.Count} {string.Join(" ", present.Select(p => p.InstanceId + (p.InstanceId.Equals(childId, StringComparison.OrdinalIgnoreCase) ? "(same instance)" : "(NEW instance)")))}");
+        Inventory("after re-arrival", childId);
+        var afterArrival = sample.Select(u => Tap(u)).ToList();
+        s_log.WriteLine($"  RESULT P6b: key events reaching OS after the device came back = {Reached(afterArrival)} (0 = the raw binding survived; >0 = Windows went back to the keyboard driver); send errors = {afterArrival.Sum(r => r.SendErrors)}");
+        Retarget(childHwid, "keyboard.inf");
+        bool backAtEnd = WaitKeysBack(15_000, out long endMs);
+        s_log.WriteLine($"  RESULT P6c: keys back after final revert = {backAtEnd} within {endMs} ms");
+
+        if (bindScript.Length > 0 && File.Exists(bindScript))
+        {
+            Phase("P8 helper script against the virtual keyboard (Windows PowerShell 5.1)");
+            const string match = "VID_FFFF&PID_0E01";
+            string Script(string tail) => $"-NoProfile -ExecutionPolicy Bypass -File \"{bindScript}\" {tail}";
+            Tool("powershell.exe", Script($"-Action Status -Match \"{match}\""));
+            int dry = Tool("powershell.exe", Script($"-Action Bind -Match \"{match}\""));
+            var afterDry = sample.Select(u => Tap(u)).ToList();
+            s_log.WriteLine($"  RESULT P8a: dry run exit={dry}; key events still reaching OS = {Reached(afterDry)} (expect > 0: a dry run must change nothing)");
+            int refused = Tool("powershell.exe", Script("-Action Bind -Match \"HID_DEVICE_SYSTEM_KEYBOARD\" -Apply"));
+            var afterRefused = sample.Select(u => Tap(u)).ToList();
+            s_log.WriteLine($"  RESULT P8b: generic match exit={refused} (expect non-zero); key events still reaching OS = {Reached(afterRefused)} (expect > 0)");
+            int bind = Tool("powershell.exe", Script($"-Action Bind -Match \"{match}\" -Apply"));
+            Thread.Sleep(2500);
+            var afterBind = sample.Select(u => Tap(u)).ToList();
+            s_log.WriteLine($"  RESULT P8c: bind exit={bind}; key events reaching OS = {Reached(afterBind)} (expect 0)");
+            int restore = Tool("powershell.exe", Script($"-Action Restore -Match \"{match}\" -Apply"));
+            bool backAfterScript = WaitKeysBack(15_000, out long scriptMs);
+            s_log.WriteLine($"  RESULT P8d: restore exit={restore}; keys back = {backAfterScript} within {scriptMs} ms");
+        }
+        else
+        {
+            s_log.WriteLine($"  P8 skipped: helper script not supplied or missing ({bindScript})");
+        }
+
+        ControlDevicePhase(context, backend);
 
         Phase("P7 timeline dump");
         string timeline = Path.Combine(s_outDir, "timeline.txt");
@@ -406,9 +483,116 @@ internal static class Program
         return 0;
     }
 
+    /// <summary>Only reached if the retargeted keyboard collection still exposes an interface.</summary>
+    private static void DirectReadPhases(HidInterface rawItf, byte[] ordinary, byte[] dropped, byte[] sample)
+    {
+        s_log.WriteLine($"  interface path = {rawItf.Path}");
+        s_log.WriteLine($"  open matrix (elevated admin, Raw Input registered for keyboards): {HidAccess.OpenMatrix(rawItf.Path)}");
+
+        Phase("P5b elevated reader via CreateFile/ReadFile");
+        using (var readerB = HidReader.TryStart(rawItf, out int readErrorB))
+        {
+            s_log.WriteLine($"  elevated read handle: {(readerB != null ? "ok" : "err" + readErrorB)}");
+            var raw = ordinary.Concat(dropped).Select(u => Tap(u)).ToList();
+            s_log.WriteLine($"  RESULT P5b: key events reaching OS = {Reached(raw)} (expect 0)");
+            s_log.WriteLine($"  RESULT P5b: reports read in user mode per tap = {string.Join(", ", raw.Select(r => $"0x{r.Usage:X2}:{r.HidRead}"))} (expect 2 each: press + release)");
+            s_log.WriteLine($"  RESULT P5b: Raw Input HID-type messages = {raw.Sum(r => r.RawHid)}; read latency us (send->ReadFile) = {string.Join(",", raw.Select(r => r.FirstHidUs))}");
+        }
+
+        Phase("P5c reader with Raw Input registration removed (isolates RIM from hidclass policy)");
+        s_log.WriteLine($"  raw input unregistered: {InputTap.SetRawRegistration(false)}");
+        Thread.Sleep(500);
+        s_log.WriteLine($"  open matrix (elevated admin, no Raw Input registration in this process): {HidAccess.OpenMatrix(rawItf.Path)}");
+        using (var readerC = HidReader.TryStart(rawItf, out int readErrorC))
+        {
+            s_log.WriteLine($"  elevated read handle: {(readerC != null ? "ok" : "err" + readErrorC)}");
+            var rawC = sample.Select(u => Tap(u)).ToList();
+            s_log.WriteLine($"  RESULT P5c: reports per tap = {string.Join(", ", rawC.Select(r => $"0x{r.Usage:X2}:{r.HidRead}"))}");
+        }
+        s_log.WriteLine($"  raw input re-registered: {InputTap.SetRawRegistration(true)}");
+        Thread.Sleep(500);
+
+        Phase("P5d reduced-privilege child (admin group deny-only, medium integrity)");
+        ChildRead("P5d restricted", "p5d-restricted", Pid, LaunchRestricted, () => { foreach (byte u in sample) Tap(u); });
+
+        Phase("P5e SYSTEM child");
+        ChildRead("P5e SYSTEM", "p5e-system", Pid, LaunchSystem, () => { foreach (byte u in sample) Tap(u); });
+    }
+
+    /// <summary>
+    /// Positive control: a vendor-defined top-level collection on the same virtual transport, which Windows
+    /// installs with the very same null-service section of input.inf. Shows what a raw-capable collection
+    /// looks like (started, readable) so the keyboard result can be attributed to the keyboard usage.
+    /// </summary>
+    private static void ControlDevicePhase(HMContext context, HMBackend backend)
+    {
+        Phase("C1 control: vendor-defined collection, same null-service binding, not a keyboard");
+        try
+        {
+            // Loaded here, from their own directory, so a refused control profile cannot disturb the main phases.
+            int loaded = context.LoadProfilesFromDirectory(Path.Combine(AppContext.BaseDirectory, "profiles-control"));
+            s_log.WriteLine($"  control profiles loaded: {loaded}");
+        }
+        catch (Exception e)
+        {
+            s_log.WriteLine($"  RESULT C1: control profiles could not be loaded: {e.GetType().Name}: {e.Message}");
+            return;
+        }
+        foreach (string id in new[] { "exp-vendor-control", "exp-vendor-control-kbd" })
+        {
+            try
+            {
+                var controlProfile = context.GetProfile(id);
+                if (controlProfile == null)
+                {
+                    s_log.WriteLine($"  control profile {id}: not loaded");
+                    continue;
+                }
+                using var device = context.CreateController(controlProfile, id, backend);
+                s_log.WriteLine($"  control profile {id}: controller created");
+                var controlItf = WaitForInterface(ControlPid, 20_000);
+                if (controlItf == null)
+                {
+                    s_log.WriteLine($"  RESULT C1 ({id}): no HID interface appeared");
+                    continue;
+                }
+                Inventory("control", controlItf.InstanceId);
+                s_log.WriteLine($"  open matrix (elevated admin): {HidAccess.OpenMatrix(controlItf.Path)}");
+                Action stimulus = () =>
+                {
+                    for (byte marker = 1; marker <= 3; marker++)
+                    {
+                        SendRaw(device, marker);
+                        Thread.Sleep(80);
+                        SendRaw(device, 0);
+                        Thread.Sleep(300);
+                    }
+                };
+                using (var reader = HidReader.TryStart(controlItf, out int readError))
+                {
+                    s_log.WriteLine($"  elevated read handle: {(reader != null ? "ok" : "err" + readError)}");
+                    int mark = Timeline.Mark();
+                    stimulus();
+                    Thread.Sleep(300);
+                    var seen = Timeline.Since(mark);
+                    s_log.WriteLine($"  RESULT C1 ({id}): elevated reader got {seen.Count(e => e.Src == "HIDREAD")} reports for 6 frames sent; send errors = {seen.Count(e => e.Src == "SENDERR")}");
+                    foreach (var e in seen.Where(e => e.Src is "HIDREAD" or "HIDREADERR" or "SENDERR").Take(8))
+                        s_log.WriteLine($"      {e.Us,10} {e.Src} {e.Detail}");
+                }
+                ChildRead("C1 restricted", "c1-restricted", ControlPid, LaunchRestricted, stimulus);
+                ChildRead("C1 SYSTEM", "c1-system", ControlPid, LaunchSystem, stimulus);
+                return;
+            }
+            catch (Exception e)
+            {
+                s_log.WriteLine($"  RESULT C1 ({id}): control device failed: {e.GetType().Name}: {e.Message}");
+            }
+        }
+    }
+
     // ------------------------------------------------------------- hidread
 
-    private static int HidReadChild(int seconds, string outFile)
+    private static int HidReadChild(int seconds, string outFile, ushort pid)
     {
         var lines = new List<string>();
         try
@@ -420,7 +604,7 @@ internal static class Program
             var (_, groups) = Pnp.Run("whoami.exe", "/groups /fo csv /nh", 15_000);
             foreach (var line in groups.Split('\n').Where(l => l.Contains("Mandatory Label") || l.Contains("S-1-5-32-544")))
                 lines.Add("whoami: " + line.Trim());
-            var all = HidAccess.Find(Vid, Pid);
+            var all = HidAccess.Find(Vid, pid);
             lines.Add($"matching interfaces: {all.Count}");
             var itf = all.FirstOrDefault(i => i.UsagePage == 1 && i.Usage == 6) ?? all.FirstOrDefault();
             if (itf == null)

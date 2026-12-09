@@ -39,6 +39,11 @@ internal static unsafe class EtwLatency
             new Config("H_1k_mstimer10", 1, 10, EVENT_TRACE_USE_MS_FLUSH_TIMER, 0, false),
             new Config("I_1k_mstimer1", 1, 1, EVENT_TRACE_USE_MS_FLUSH_TIMER, 0, false),
             new Config("J_1k_mstimer1_noperproc", 1, 1, EVENT_TRACE_USE_MS_FLUSH_TIMER | EVENT_TRACE_NO_PER_PROCESSOR_BUFFERING, 0, false),
+            new Config("K_1k_mstimer2", 1, 2, EVENT_TRACE_USE_MS_FLUSH_TIMER, 0, false),
+            new Config("L_1k_mstimer5", 1, 5, EVENT_TRACE_USE_MS_FLUSH_TIMER, 0, false),
+            new Config("M_1k_mstimer20", 1, 20, EVENT_TRACE_USE_MS_FLUSH_TIMER, 0, false),
+            new Config("N_64k_mstimer10", 64, 10, EVENT_TRACE_USE_MS_FLUSH_TIMER, 0, false),
+            new Config("O_1k_mstimer10_plus_periodic100ms", 1, 10, EVENT_TRACE_USE_MS_FLUSH_TIMER, 100, false),
         };
         uint rc = Native.EventRegister(ref s_provider, IntPtr.Zero, IntPtr.Zero, out ulong reg);
         log.WriteLine($"etw: EventRegister rc={rc}");

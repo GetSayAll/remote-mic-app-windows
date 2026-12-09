@@ -81,7 +81,7 @@ internal static unsafe class Native
 
     public const uint CM_DRP_DEVICEDESC = 1, CM_DRP_HARDWAREID = 2, CM_DRP_COMPATIBLEIDS = 3, CM_DRP_SERVICE = 5,
         CM_DRP_CLASS = 8, CM_DRP_DRIVER = 10, CM_DRP_MFG = 12, CM_DRP_FRIENDLYNAME = 13,
-        CM_DRP_UPPERFILTERS = 18, CM_DRP_LOWERFILTERS = 19;
+        CM_DRP_CAPABILITIES = 16, CM_DRP_UPPERFILTERS = 18, CM_DRP_LOWERFILTERS = 19;
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     public static extern uint CM_Locate_DevNodeW(out uint devInst, string id, uint flags);
     [DllImport("cfgmgr32.dll")]
