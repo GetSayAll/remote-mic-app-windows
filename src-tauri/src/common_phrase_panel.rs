@@ -39,23 +39,35 @@ pub fn install(app: &AppHandle) -> bool {
         Ok(dir) => dir,
         Err(_) => return false,
     };
-    let window = match panel_window(app) {
-        Ok(window) => window,
-        Err(_) => return false,
-    };
     let panel = Arc::new(AppPanelWindow {
         app: app.clone(),
-        window,
+        window: OnceLock::new(),
     });
-    let installed = sayall_windows_common_phrases::install(state_dir, Some(panel));
-    let available = installed.is_some();
-    if let Some(host) = installed {
-        sayall_windows::common_phrases::set_common_phrase_host(Arc::clone(&host));
-        let _ = PANEL_HOST.set(Some(host));
-    } else {
+    let panel_host: Arc<dyn PhrasePanelWindow> = panel.clone();
+    let installed = sayall_windows_common_phrases::install(state_dir, Some(panel_host));
+    let Some(host) = installed else {
         let _ = PANEL_HOST.set(None);
+        return false;
+    };
+    // 私有组件先注册、窗口随后创建：组件在 install 期间同步打开面板的极端情况
+    // 会因窗口尚未就绪而失败（show 会记录 window_missing），用户之后打开正常。
+    // 窗口创建失败则视为能力不可用，不注册全局 host。
+    // 只有私有组件已注入才需要这个窗口；公开构建不创建第三个 WebView。
+    match panel_window(app) {
+        Ok(window) => {
+            let _ = panel.window.set(window);
+        }
+        Err(error) => {
+            sayall_windows::gatt_note(format!(
+                "COMMON_PHRASES PANEL phase=install terminal_result=failed reason=window_create_failed detail={error}"
+            ));
+            let _ = PANEL_HOST.set(None);
+            return false;
+        }
     }
-    available
+    sayall_windows::common_phrases::set_common_phrase_host(Arc::clone(&host));
+    let _ = PANEL_HOST.set(Some(host));
+    true
 }
 
 /// 当前组件（未注入时为 `None`）。
@@ -66,6 +78,17 @@ pub fn host() -> Option<Arc<dyn CommonPhraseHost>> {
 /// 组件是否已注入（公开构建恒为 `false`）。
 pub fn is_available() -> bool {
     host().is_some()
+}
+
+/// 面板窗口是否「真正」可见（Win32 状态；tao 的可见性缓存可能滞后）。
+fn window_truly_visible(window: &WebviewWindow) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    match window.hwnd() {
+        Ok(hwnd) => unsafe { IsWindowVisible(HWND(hwnd.0 as *mut core::ffi::c_void)) }.as_bool(),
+        Err(_) => window.is_visible().unwrap_or(true),
+    }
 }
 
 fn panel_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
@@ -91,6 +114,15 @@ fn panel_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     // 把 NOACTIVATE 抹掉，用户一鼠标点面板浮层就变成前台窗口，粘贴会落错地方。
     .focusable(false)
     .visible(false)
+    .on_page_load(|window, payload| {
+        if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+            // 预建窗口只为首次打开快；页面加载完成且窗口仍隐藏时立刻挂起，
+            // 托盘驻留不再为未打开的面板保留活跃渲染器。
+            if !window_truly_visible(&window) {
+                crate::webview_memory::suspend(window.as_ref(), "panel", "loaded_hidden", true);
+            }
+        }
+    })
     .build()?;
     apply_no_activate(window.hwnd().map(|handle| handle.0 as isize).ok());
     Ok(window)
@@ -123,13 +155,18 @@ fn apply_no_activate(hwnd: Option<isize>) {
 /// 浮层窗口的宿主实现。
 struct AppPanelWindow {
     app: AppHandle,
-    window: WebviewWindow,
+    window: OnceLock<WebviewWindow>,
 }
 
 impl PhrasePanelWindow for AppPanelWindow {
     fn show(&self) {
+        let Some(window) = self.window.get().cloned() else {
+            sayall_windows::gatt_note(
+                "COMMON_PHRASES PANEL phase=shown result=failed reason=window_missing".to_owned(),
+            );
+            return;
+        };
         let app = self.app.clone();
-        let window = self.window.clone();
         let dispatched = app.clone().run_on_main_thread(move || {
             // 显示前的前台进程（判据：show 不得改变前台窗口）。
             let before = sayall_windows::focus_windows::foreground_process_id();
@@ -150,6 +187,8 @@ impl PhrasePanelWindow for AppPanelWindow {
                     let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
                 }
             }
+            // 面板平时是挂起的（加载完成即挂起/每次隐藏后挂起），先恢复再显示。
+            crate::webview_memory::resume(window.as_ref(), "panel", "panel_shown", true);
             let _ = window.show();
             let _ = window.emit(PANEL_REFRESH_EVENT, ());
             // 真机判据：面板显示与鼠标点选都不得抢走前台焦点（前后进程号应一致，
@@ -171,10 +210,19 @@ impl PhrasePanelWindow for AppPanelWindow {
     }
 
     fn hide(&self) {
+        let Some(window) = self.window.get().cloned() else {
+            sayall_windows::gatt_note(
+                "COMMON_PHRASES PANEL phase=hidden result=done reason=window_missing".to_owned(),
+            );
+            return;
+        };
         let app = self.app.clone();
-        let window = self.window.clone();
         let dispatched = app.clone().run_on_main_thread(move || {
             let _ = window.hide();
+            // hide 未生效（窗口仍可见）时不得挂起，否则会留下一个空白面板。
+            if !window_truly_visible(&window) {
+                crate::webview_memory::suspend(window.as_ref(), "panel", "panel_hidden", true);
+            }
             sayall_windows::gatt_note("COMMON_PHRASES PANEL phase=hidden result=done".to_owned());
         });
         if let Err(error) = dispatched {
@@ -186,6 +234,17 @@ impl PhrasePanelWindow for AppPanelWindow {
         }
         sayall_windows::gatt_note("COMMON_PHRASES PANEL phase=hidden result=requested".to_owned());
     }
+}
+
+/// 主窗口隐藏到托盘时挂起面板：面板自身已隐藏才挂起，独立可见时不打扰。
+pub fn suspend_if_hidden(app: &AppHandle, reason: &'static str) {
+    let Some(window) = app.get_webview_window(PANEL_WINDOW_LABEL) else {
+        return;
+    };
+    if window_truly_visible(&window) {
+        return;
+    }
+    crate::webview_memory::suspend(window.as_ref(), "panel", reason, true);
 }
 
 /// 浮层面板快照：门禁状态 + 五个位置的短显示（只含短显示，不含完整句）。
