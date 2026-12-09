@@ -1788,7 +1788,7 @@ mod tests {
         ));
         let stylesheet = include_str!("../../src/styles.css");
         assert!(
-            stylesheet.contains("padding: 10px 13.5px 0 22px;"),
+            stylesheet.contains("padding: 18px 13.5px 0 22px;"),
             "src/styles.css 的 `.content` 右内边距已变化，推荐页右侧留白需要同步"
         );
     }
