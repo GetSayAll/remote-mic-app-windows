@@ -1,3 +1,5 @@
+> **历史记录（2026-12-09）**：本计划已被最终落地方案 G（键盘子设备改绑 HIDClass + BthPort ETW 派发）取代，仅供追溯，不再作为实现依据。最终记录见 `docs/investigations/2026-12-09-rc003-double-fire-prior-art.md`。
+
 ---
 title: 无线麦 SayAll Windows 版 · 目标技术架构
 subtitle: 遥控器完整改键、手机听写与无 Frida 迁移

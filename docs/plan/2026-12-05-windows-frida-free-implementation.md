@@ -1,3 +1,5 @@
+> **历史记录（2026-12-09）**：本计划已被最终落地方案 G（键盘子设备改绑 HIDClass + BthPort ETW 派发）取代，仅供追溯，不再作为实现依据。最终记录见 `docs/investigations/2026-12-09-rc003-double-fire-prior-art.md`。
+
 # SayAll Windows 无 Frida 迁移 · 开发交接
 
 先读[目标架构图的文字版](2026-12-05-windows-target-architecture.md)。[同一份 HTML](2026-12-05-windows-target-architecture.html) 可下载后用浏览器离线打开。本文给接手实现的开发者，覆盖代码入口、输入契约、交付顺序和验收。既有[分阶段计划](2026-11-27-remote-buddy-architecture-transition.md)记录了历次迁移。最终交付以本文的**双型号整体切换、完整自定义、无 Frida**三项条件为准。
