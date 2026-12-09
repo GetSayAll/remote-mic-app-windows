@@ -28,7 +28,7 @@ pub const ENV_GATE: &str = "SAYALL_RC003_ETW";
 /// `c05d39c2d9db`）。生产接线由设置层的所选设备地址提供（Phase 3）。
 pub const ENV_EXPECTED_ADDR: &str = "SAYALL_RC003_ADDR";
 
-/// 原型：`1` 时把改绑后的 8 个普通键也交给 ETW 派发。
+/// 原型：`1` 时把改绑后的全部可映射键也交给 ETW 派发。
 ///
 /// 只在遥控器键盘子设备已被改绑为 HID-compliant device（Raw Input 键盘路径
 /// 缺席）时生效；正常键盘模式下不启用，避免与原生动作双发。
@@ -38,7 +38,11 @@ fn etw_ordinary_requested() -> bool {
     std::env::var(ENV_ORDINARY).is_ok_and(|value| value == "1")
 }
 
-/// 原型纳入 ETW 派发的 8 个普通键（方向/确定/主页/菜单/TV）。
+/// 原型纳入 ETW 派发且需要 D2 安全门的 8 个原生效果键：
+/// 方向/确定/主页/菜单/TV（与 [`crate::send_input::REPLACE_CAPABLE_BUTTONS`] 一致）。
+///
+/// 只有在遥控器键盘子设备改绑（Raw Input 键盘路径缺席）后才允许 ETW 派发；
+/// 正常键盘模式下原生键由 OS 交付，再派发即双发。
 fn is_etw_ordinary_gated(button: RemoteButton) -> bool {
     matches!(
         button,
@@ -53,12 +57,17 @@ fn is_etw_ordinary_gated(button: RemoteButton) -> bool {
     )
 }
 
-/// 原型白名单：8 个普通键 + 既有三键；Power/Mute 不纳入，避免改变既有语义。
+/// 原型白名单：全部 13 个可映射键（语音键由 ATVV 处理，不在表内）。
+/// 返回/电源/音量±/Mute 无原生按键效果，沿用既有直通；8 个原生效果键走 D2 安全门。
 fn is_etw_ordinary_button(button: RemoteButton) -> bool {
     is_etw_ordinary_gated(button)
         || matches!(
             button,
-            RemoteButton::Back | RemoteButton::VolumeUp | RemoteButton::VolumeDown
+            RemoteButton::Back
+                | RemoteButton::VolumeUp
+                | RemoteButton::VolumeDown
+                | RemoteButton::VolumeMute
+                | RemoteButton::Power
         )
 }
 
@@ -736,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn etw_ordinary_maps_eight_keys_only_when_requested() {
+    fn etw_ordinary_maps_all_buttons_when_requested() {
         let ordinary = [
             (0x0052, RemoteButton::Up),
             (0x0051, RemoteButton::Down),
@@ -749,12 +758,12 @@ mod tests {
             (0x00F1, RemoteButton::Back),
             (0x0080, RemoteButton::VolumeUp),
             (0x0081, RemoteButton::VolumeDown),
+            (0x0066, RemoteButton::Power),
+            (0x007F, RemoteButton::VolumeMute),
         ];
         for (usage, button) in ordinary {
             assert_eq!(etw_button_for_usage(usage, true), Some(button));
         }
-        assert_eq!(etw_button_for_usage(0x0066, true), None); // Power 不纳入原型
-        assert_eq!(etw_button_for_usage(0x007F, true), None); // Mute 不纳入原型
         assert_eq!(etw_button_for_usage(0x003E, true), None); // 语音由 ATVV 处理
 
         assert_eq!(etw_button_for_usage(0x0052, false), None);

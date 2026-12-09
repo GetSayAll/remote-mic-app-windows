@@ -4191,6 +4191,107 @@ mod tests {
         drop(gate);
     }
 
+    /// D2（RC003 键盘节点改绑 HID-compliant，原生按键不再交付）回归：
+    /// ETW 成为唯一按键来源时，无动作（Disabled）键必须回注原生键，
+    /// 包括方向键与菜单键——否则遥控器出现死键（2026-12-09 真机
+    /// Home 仍应回到行首，是正确语义）。与上一条用例的泄漏路径相反：
+    /// ETW 接管时原生键未进 OS，回注不会双输入。无原生效果的键
+    /// （如 Mute）不跟踪、不回注。
+    #[test]
+    fn etw_owned_disabled_gesture_replays_native() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let mut gate: Option<crate::key_gate::KeyGate> = Some(crate::key_gate::KeyGate::start());
+        let ensure_gate = |gate: &mut Option<crate::key_gate::KeyGate>| {
+            if !crate::key_gate::is_gate_thread_alive() {
+                *gate = None;
+                std::thread::sleep(Duration::from_millis(50));
+                *gate = Some(crate::key_gate::KeyGate::start());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let buttons = [
+            RemoteButton::Home,
+            RemoteButton::Up,
+            RemoteButton::Right,
+            RemoteButton::Menu,
+            RemoteButton::VolumeMute,
+        ];
+        let mut mappings = ButtonMappings::default();
+        for button in buttons {
+            mappings.actions.insert(button, ButtonActions::default());
+        }
+        runtime.set_mappings(mappings);
+        let sender = runtime.sender();
+
+        for button in buttons {
+            ensure_gate(&mut gate);
+            sender
+                .send(EngineMessage::SourceEdge {
+                    source: crate::raw_input::InputSource::Etw,
+                    edge: ButtonEdge {
+                        button,
+                        is_pressed: true,
+                    },
+                })
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            sender
+                .send(EngineMessage::SourceEdge {
+                    source: crate::raw_input::InputSource::Etw,
+                    edge: ButtonEdge {
+                        button,
+                        is_pressed: false,
+                    },
+                })
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        // 对照：普通键盘路径（原生已进 OS）的全 Disabled 键不得回注。
+        ensure_gate(&mut gate);
+        sender
+            .send(EngineMessage::Keyboard(keyboard_event(0x24, KEYDOWN)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        sender
+            .send(EngineMessage::Keyboard(keyboard_event(0x24, KEYUP)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+
+        let taps = injector.taps.lock().unwrap().clone();
+        assert_eq!(
+            taps.as_slice(),
+            &[
+                KeyChord {
+                    keys: vec![KeyCode::Home]
+                },
+                KeyChord {
+                    keys: vec![KeyCode::Up]
+                },
+                KeyChord {
+                    keys: vec![KeyCode::Right]
+                },
+                KeyChord {
+                    keys: vec![KeyCode::Apps]
+                },
+            ],
+            "ETW 接管的 Disabled 键必须逐个回注原生键（含方向/菜单；Mute 无原生不回注），实际 {taps:?}"
+        );
+
+        drop(runtime);
+        drop(gate);
+    }
+
     #[test]
     fn hid_press_release_drives_single_action_tap() {
         // 门控是进程级单例：持串行锁，保证本用例期间没有别的用例启停真实门控
