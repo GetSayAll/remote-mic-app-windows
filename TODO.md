@@ -1,5 +1,26 @@
 # TODO
 
+## 连接页常见问题删除（2026-12-09）
+
+- [x] 删除连接页底部「常见问题（点开查看）」折叠模块，以及仅它使用的 `.usage-hint-details` / `.faq` 样式与英文词条；页面其余引导文案不变。自动化 `pnpm test` 791 passed / 10 skipped、`pnpm build` 通过。
+- [ ] `deferred`：安装包/真机目视确认连接页底部不再显示常见问题。
+
+## 按键页底栏简化（2026-12-09，实现完成，本地测试包待验）
+
+- [x] 删除按键页底部整块（保存配置 / 导入配置 / 导出配置 / 恢复默认 / 锁定当前按键 / 监听启停）。按键配置仍修改即自动保存；导入导出移到设置 → 通用「个性化配置」，沿用原 `.json` 导入导出与热加载，导入后没有逐键「自定义按键」时结束不再需要的增强捕获。
+- [x] 「锁定当前按键」固定开启：不再提供用户设置，也不再读取旧设置值；按实体遥控器始终保留当前编辑项，按键高亮与语音不受影响。
+- [x] 顶部遥控器信息卡片上下内边距 9→14px（高度 +10px），卡片阴影下移累计 12px；顶部固定区高度 +8px（顶部到语音键间距 +8px），按键卡片高度 78→82（外层不变；内部灰色动作块高度 −2px，上下各 1px）；编辑/速度卡片去掉投影以消除卡片间阴影带，滚动区底部留白 8px；所有侧边栏页面主标题距内容顶部统一 18px（对齐推荐页嵌入站点）；窗口默认/最小高度 800→772。
+- [x] 自动化 `passed`（2026-12-09）：`pnpm test` 791 passed / 10 skipped；`pnpm build`（含 `vue-tsc`）通过；`cargo check -p sayall-windows-app`、`cargo fmt --all -- --check`、`tauri.conf.json` 解析通过。
+- [ ] `deferred`：本地测试包安装后的视觉与交互验收（底栏消失、设置页「个性化配置」导入导出、锁定常开、各页标题距离、772 高度）；遥控器真机按键/高亮回归。
+
+## iPhone 触控板控制 Windows（2026-12-08，实现完成，真机待验收）
+
+- [x] 在 Windows Nearby 宣告 `pointerEventsV1`，解析 `pointerMove` / `pointerButton`，复用现有加密 TCP 会话。私有 `windows-remote` 已实现能力协商、字段校验、会话代次与断连释放；公开宿主只通过现有注入边界消费。
+- [x] Windows 使用 `SendInput` 注入相对鼠标移动、左键单击和拖动；断连、取消、睡眠和退出必须释放左键。实现位于 `crates/sayall-windows/src/phone_pointer.rs`；锁屏/睡眠/显示变化/退出与断连路径统一 `release_all`，失败保留 `needs_release` 并在下一事件前重试。
+- [x] 新增 Windows 光标光圈：透明、置顶、点击穿透，按 Mac 36pt 双环规格实现。Windows 原生分层窗口；速度 2–70 → 1.0–2.2（smoothstep），未按下停止移动 240ms 收起。
+- [ ] 真机验收：Windows 10/11、Bonjour/扫码、首次校验码、多屏缩放、管理员窗口、独占全屏、语音并发、重连和异常释放。**自动化与 Windows 交叉编译 passed；真机 deferred**，按 [Testing/WindowsPhonePointer.md](Testing/WindowsPhonePointer.md) 执行。
+- 方案：[docs/plan/2026-12-08-iphone-touchpad-pointer.md](docs/plan/2026-12-08-iphone-touchpad-pointer.md)。全屏触控板 UI 仍在 iPhone；本次不涉及微信小程序/网页中继。
+
 ## 逐键「自定义按键」改版（2026-12-07，用户设计稿拍板）
 
 - [x] 按键页删除头部「自定义按键」总开关与「全按键支持」开关；映射配置恒生效。8 个有原生按键效果的键（↑ ↓ ← →、确定、主页、菜单、TV）的设置卡片标题行增加「自定义按键」开关（**8 键共用同一设置**：开任意一个全部同步开、关任意一个全部同步关，2026-12-08 用户要求），说明块按"没打开时两件事都会发生 / 打开后只执行你设置的动作"白话展示；电源/返回/音量± 无原生效果不显示开关。实现：`src/pages/ButtonsPage.vue`、`src/components/EnhancedCaptureConfirmDialog.vue`、`src/styles.css`（本地样式）、`docs/product/button-behavior.md` §3。

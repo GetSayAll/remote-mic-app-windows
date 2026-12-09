@@ -63,6 +63,9 @@ pub mod instance_signal;
 pub mod key_host;
 #[cfg(windows)]
 pub mod phone_hid;
+/// 手机触控板指针注入与光标光圈：纯状态机跨平台可单测，Windows 注入与分层窗口
+/// 只在 `cfg(windows)` 下编译。
+pub mod phone_pointer;
 #[cfg(windows)]
 pub mod phone_voice;
 /// RC003 三键 ETW 派发管线与 §5.10 owner 交接（Phase 2 Stage 2）。
@@ -692,6 +695,9 @@ pub struct WindowsPlatform {
     etw_production_started: Arc<AtomicBool>,
     #[cfg(windows)]
     send_input: Arc<send_input_windows::SendInputRuntime>,
+    /// 手机触控板指针：SendInput 相对移动、左键成对释放与光标光圈。
+    #[cfg(windows)]
+    pointer: Arc<phone_pointer::PhonePointerRuntime>,
     /// 回眸文字捕获（默认关闭；状态机跨平台可单测，UIA 后端仅 Windows）。
     transcript_capture: Arc<transcript_capture::TranscriptCaptureRuntime>,
 }
@@ -755,6 +761,7 @@ impl Default for WindowsPlatform {
             let _ = power::disable_background_power_throttling();
             let audio = Arc::new(audio::AudioRuntime::new());
             let send_input = Arc::new(send_input_windows::SendInputRuntime::new());
+            let pointer = phone_pointer::PhonePointerRuntime::new();
             let injector: Arc<dyn MappingInjector> = Arc::new(
                 button_mapping::SendInputInjector::new(Arc::clone(&send_input)),
             );
@@ -900,6 +907,7 @@ impl Default for WindowsPlatform {
                 etw_pipeline,
                 etw_production_started: Arc::new(AtomicBool::new(false)),
                 send_input,
+                pointer,
                 transcript_capture,
             }
         }
@@ -1264,6 +1272,8 @@ impl WindowsPlatform {
     /// （见 `graceful_exit` 模块头部的证据）。
     #[cfg(windows)]
     pub fn shutdown_ble_for_exit(&self, timeout: std::time::Duration) -> Result<(), PlatformError> {
+        // 手机触控板可能正按着左键：退出路径不执行析构，必须在这里显式释放并收回光圈。
+        self.pointer.shutdown();
         // 退出前先抬起可能仍按着的合成修饰键：助手会随应用退出（`--follow-app`），
         // 报告层解除钩子后没有任何通道还能改写 HID 报告（2026-11-26）。
         self.release_stuck_synth_before_capture_stop();
@@ -1944,6 +1954,12 @@ impl WindowsPlatform {
                 .map(|host| host as Arc<dyn phone_voice::VirtualHidTrigger>),
             transcript: Some(Arc::clone(&self.transcript_capture)),
         }
+    }
+
+    /// 手机触控板指针：同一份运行时，不是拷贝。
+    #[cfg(windows)]
+    pub fn phone_pointer_runtime(&self) -> Arc<phone_pointer::PhonePointerRuntime> {
+        Arc::clone(&self.pointer)
     }
 
     /// UI「测试」按钮：聚焦当前前台应用输入框（异步受理，结果在快照的 `last_focus`）。

@@ -24,6 +24,9 @@ export default {
 
   // 通用
   "通用": "General",
+  "个性化配置": "Personal Configuration",
+  "导入或导出按键映射配置文件。导入会替换当前按键映射并立即生效。":
+    "Import or export a button mapping configuration file. Importing replaces the current button mappings and applies them immediately.",
   "外观": "Appearance",
   "系统": "System",
   "浅色": "Light",

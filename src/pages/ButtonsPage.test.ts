@@ -158,18 +158,6 @@ vi.mock("../lib/bridge", async (importOriginal) => {
       windowHeight: 800,
     })),
     testAppFocus: vi.fn(async () => undefined),
-    exportButtonMappingConfiguration: vi.fn(async () => true),
-    importButtonMappingConfiguration: vi.fn(async () => ({
-      enabled: false,
-      actions: {
-        power: {
-          single: { type: "shortcut", chord: { keys: ["escape"] } },
-          double: { type: "disabled" },
-          long: { type: "disabled" },
-        },
-      },
-    })),
-    resetButtonMappings: vi.fn(async () => ({ enabled: true, actions: {} })),
     // 组合动作分组候选（2026-10-15）：默认给一条动作，个别用例覆盖为空库。
     getCombinedActions: vi.fn(async () => ({
       formatVersion: 1,
@@ -273,9 +261,6 @@ vi.mock("../lib/bridge", async (importOriginal) => {
       notice: null,
       entries: [],
     })),
-    // 「锁定当前按键」偏好（2026-10-18 持久化）：默认开启；用例内按需覆盖。
-    getLockMappingSelection: vi.fn(async () => true),
-    saveLockMappingSelection: vi.fn(async (locked: boolean) => locked),
     setMappingSuspension: vi.fn(async () => true),
   };
 });
@@ -283,7 +268,6 @@ vi.mock("../lib/bridge", async (importOriginal) => {
 import {
   activateAppForLearning,
   connectRemote,
-  exportButtonMappingConfiguration,
   getButtonMappings,
   getButtonMappingSnapshot,
   getCaptureSupport,
@@ -291,16 +275,13 @@ import {
   getCommonPhrasePanelSnapshot,
   enableRc003Capture,
   disableRc003Capture,
-  getLockMappingSelection,
   getRc003BridgeSnapshot,
   getRc003TaskStatus,
-  importButtonMappingConfiguration,
   learnFocusPoint,
   learnFocusTarget,
   listPresetApps,
   resolvePresetTarget,
   pickCustomApp,
-  saveLockMappingSelection,
   setMappingSuspension,
   scanPairedRemotes,
   subscribeButtonEdges,
@@ -479,8 +460,6 @@ beforeEach(() => {
     windowWidth: 1200,
     windowHeight: 800,
   });
-  vi.mocked(exportButtonMappingConfiguration).mockClear();
-  vi.mocked(importButtonMappingConfiguration).mockClear();
   vi.mocked(startShortcutCapture).mockClear();
   vi.mocked(stopShortcutCapture).mockClear();
   // mockClear 只清调用记录，**不清实现**：前面用例留下的 mockRejectedValue /
@@ -542,11 +521,6 @@ beforeEach(() => {
     entries: [],
     trustPrompt: null,
   });
-  // 「锁定当前按键」偏好（2026-10-18）：同样显式重置实现（mockReset 清实现，再给默认值）。
-  vi.mocked(getLockMappingSelection).mockReset();
-  vi.mocked(getLockMappingSelection).mockResolvedValue(true);
-  vi.mocked(saveLockMappingSelection).mockReset();
-  vi.mocked(saveLockMappingSelection).mockImplementation(async (locked: boolean) => locked);
   vi.mocked(setMappingSuspension).mockReset();
   vi.mocked(setMappingSuspension).mockResolvedValue(true);
 });
@@ -1015,17 +989,17 @@ describe("buttons mapping page", () => {
     intervalSpy.mockRestore();
   });
 
-  it("keeps the switches rendered while combined actions are still loading", async () => {
+  it("keeps the mapping content rendered while combined actions are still loading", async () => {
     // 2026-10-28：`getCombinedActions` 曾在映射赋值之前被 `await`，`listPresetApps`
-    // 也挤在同一条 Promise.all 里（实测 379 ms 探测已安装应用）——两者一起把开关与
-    // 配置内容推迟到一两秒之后。这条用例把它挂在"永不返回"：开关仍必须已经渲染出来，
+    // 也挤在同一条 Promise.all 里（实测 379 ms 探测已安装应用）——两者一起把配置内容
+    // 推迟到一两秒之后。这条用例把它挂在"永不返回"：按键卡片仍必须已经渲染出来，
     // 否则就是把非首帧数据又塞回首帧链上了。
     vi.mocked(getCombinedActions).mockReturnValueOnce(new Promise(() => {}) as never);
 
     const wrapper = mount(ButtonsPage, { props: { runtime } });
     await flushPromises();
 
-    expect(wrapper.findAll('input[type="checkbox"]').length).toBeGreaterThan(0);
+    expect(wrapper.findAll(".mapping-card").length).toBeGreaterThan(0);
     wrapper.unmount();
   });
 
@@ -1048,29 +1022,6 @@ describe("buttons mapping page", () => {
     expect(subscribeButtonGestures).not.toHaveBeenCalled();
     expect(intervalSpy).not.toHaveBeenCalled();
     intervalSpy.mockRestore();
-  });
-
-  it("saves, exports and imports a versioned mapping configuration from the footer", async () => {
-    const wrapper = await mountPage();
-    const button = (label: string) =>
-      wrapper.findAll(".mapping-footer button").find((item) => item.text() === label)!;
-
-    await button("保存配置").trigger("click");
-    await vi.waitFor(() => expect(saveButtonMappings).toHaveBeenCalled());
-    await flushPromises();
-    expect(wrapper.text()).toContain("配置已保存并生效");
-
-    await button("导出配置…").trigger("click");
-    await vi.waitFor(() => expect(exportButtonMappingConfiguration).toHaveBeenCalledOnce());
-    expect(wrapper.text()).toContain("按键映射配置已导出");
-
-    await button("导入配置…").trigger("click");
-    await vi.waitFor(() => expect(importButtonMappingConfiguration).toHaveBeenCalledOnce());
-    expect(wrapper.text()).toContain("按键映射配置已导入并生效");
-    const powerCard = wrapper
-      .findAll(".mapping-card")
-      .find((card) => card.text().includes("电源"))!;
-    expect(powerCard.text()).toContain("Esc");
   });
 
   it("marks configured cells and opens the editor with the correct target", async () => {
@@ -2514,7 +2465,7 @@ describe("buttons mapping page", () => {
     });
   });
 
-  it("keeps the selection locked while pressing the remote unless unlocked", async () => {
+  it("keeps the selection locked by default while pressing the remote", async () => {
     const wrapper = await mountPage();
     // 默认锁定：按下"返回"不改变当前选中（未选中任何键时仍为空）。
     edgeHandler!({ button: "back", isPressed: true });
@@ -2524,53 +2475,6 @@ describe("buttons mapping page", () => {
       if (!backCard()!.classes().includes("active")) throw new Error("未高亮");
     });
     expect(backCard()!.classes()).not.toContain("selected");
-
-    // 解锁后：按下即选中该键的编辑。
-    const toggles = wrapper.findAll(".toggle-row");
-    const lockToggle = toggles.find((row) => row.text().includes("锁定当前按键"));
-    const input = lockToggle!.find("input");
-    await input.setValue(false);
-    edgeHandler!({ button: "back", isPressed: true });
-    await vi.waitFor(() => {
-      if (!backCard()!.classes().includes("selected")) throw new Error("未跟随选中");
-    });
-  });
-
-  /** 页脚的「锁定当前按键」开关（每次重新查找元素：Vue 重渲染后旧引用会失效）。 */
-  function lockToggleInput(wrapper: VueWrapper) {
-    const row = wrapper
-      .findAll(".toggle-row")
-      .find((candidate) => candidate.text().includes("锁定当前按键"));
-    if (!row) throw new Error("未找到锁定当前按键开关");
-    return row.find("input");
-  }
-
-  /** 页头开关行（按行内文字定位，供"就绪前占位符"用例共用）。 */
-  function toggleRowByText(wrapper: VueWrapper, text: string) {
-    const row = wrapper
-      .findAll(".toggle-row")
-      .find((candidate) => candidate.text().includes(text));
-    if (!row) throw new Error(`未找到开关行：${text}`);
-    return row;
-  }
-
-  it("uses the cached lock switch value on the very first frame", async () => {
-    // 2026-10-28：值来自 IPC，首帧拿不到，只能先占位再跳出来。缓存让开关第一帧
-    // 就是上次的状态；2026-12-07 起缓存只剩「锁定当前按键」（总开关已取消）。
-    // 这里两个 IPC 永不返回，页面仍应显示缓存里的"关闭"。
-    localStorage.setItem(
-      "sayall.buttons.switches.v1",
-      JSON.stringify({ lockSelection: false }),
-    );
-    vi.mocked(getButtonMappings).mockImplementationOnce(() => new Promise<ButtonMappings>(() => {}));
-    vi.mocked(getLockMappingSelection).mockImplementationOnce(() => new Promise<boolean>(() => {}));
-
-    const wrapper = mount(ButtonsPage, { props: { runtime } });
-    mountedPages.push(wrapper);
-    await flushPromises();
-
-    const lock = toggleRowByText(wrapper, "锁定当前按键").find("input");
-    expect((lock.element as HTMLInputElement).checked).toBe(false);
   });
 
   it("头部不再渲染映射总开关与全按键支持开关（2026-12-07 逐键改版）", async () => {
@@ -2583,139 +2487,6 @@ describe("buttons mapping page", () => {
     expect(
       wrapper.findAll(".toggle-row").filter((row) => row.text().includes("自定义按键")),
     ).toHaveLength(0);
-  });
-
-  it("底部状态提示显示 8 秒后自动关闭", async () => {
-    const wrapper = await mountPage();
-    const footer = wrapper.find(".mapping-footer");
-    const status = () => wrapper.find(".mapping-status");
-    expect(footer.exists()).toBe(true);
-    const save = footer
-      .findAll("button")
-      .find((button) => button.text() === "保存配置")!;
-    vi.useFakeTimers();
-    await save.trigger("click");
-    await flushPromises();
-    expect(status().text()).toContain("配置已保存并生效");
-
-    vi.advanceTimersByTime(7_999);
-    await flushPromises();
-    expect(status().exists()).toBe(true);
-
-    vi.advanceTimersByTime(1);
-    await flushPromises();
-    expect(status().exists()).toBe(false);
-    expect(footer.exists()).toBe(true);
-    wrapper.unmount();
-  });
-
-  it("renders the lock switch immediately but keeps it disabled until the persisted value is loaded", async () => {
-    let releaseLock: (value: boolean) => void = () => {};
-    vi.mocked(getLockMappingSelection).mockImplementationOnce(
-      () => new Promise<boolean>((resolve) => { releaseLock = resolve; }),
-    );
-    const wrapper = mount(ButtonsPage, { props: { runtime } });
-    mountedPages.push(wrapper);
-    await flushPromises();
-
-    const row = () => toggleRowByText(wrapper, "锁定当前按键");
-    const pending = row().find("input");
-    expect(pending.exists()).toBe(true);
-    expect((pending.element as HTMLInputElement).disabled).toBe(true);
-
-    releaseLock(false);
-    await flushPromises();
-    await vi.waitFor(() => {
-      const input = row().find("input");
-      if (!input.exists()) throw new Error("就绪后开关不存在");
-      if ((input.element as HTMLInputElement).disabled) throw new Error("就绪后开关仍被禁用");
-      if ((input.element as HTMLInputElement).checked) {
-        throw new Error("开关没有采用持久化的真值（应为关）");
-      }
-    });
-  });
-
-  it("applies the persisted lock selection when the page mounts", async () => {
-    // 关过开关的用户再打开按键页：必须读回「关闭」，而不是回落默认「开启」。
-    vi.mocked(getLockMappingSelection).mockResolvedValue(false);
-    const wrapper = await mountPage();
-    await vi.waitFor(() => {
-      if ((lockToggleInput(wrapper).element as HTMLInputElement).checked) {
-        throw new Error("未应用持久化的关闭状态");
-      }
-    });
-
-    // 关闭状态下：按下遥控器键即选中该键（锁定语义随持久化值生效）。
-    edgeHandler!({ button: "back", isPressed: true });
-    const backCard = wrapper.findAll(".mapping-card").find((card) => card.text().includes("返回"))!;
-    await vi.waitFor(() => {
-      if (!backCard.classes().includes("selected")) throw new Error("未跟随选中");
-    });
-  });
-
-  it("persists the lock toggle so it stays off across page switches", async () => {
-    // 内存值模拟设置文件：get 返回已落盘值，save 写入并返回。
-    let persisted = true;
-    vi.mocked(getLockMappingSelection).mockImplementation(async () => persisted);
-    vi.mocked(saveLockMappingSelection).mockImplementation(async (locked: boolean) => {
-      persisted = locked;
-      return locked;
-    });
-
-    const first = await mountPage();
-    await lockToggleInput(first).setValue(false);
-    await vi.waitFor(() => {
-      if (!vi.mocked(saveLockMappingSelection).mock.calls.some(([value]) => value === false)) {
-        throw new Error("关闭动作未落盘");
-      }
-    });
-    first.unmount();
-
-    // 切到其他页再回来 = 重新挂载组件（本 Bug 的原始复现路径），开关必须保持关闭。
-    const second = await mountPage();
-    await vi.waitFor(() => {
-      if ((lockToggleInput(second).element as HTMLInputElement).checked) {
-        throw new Error("切页回来后又被打开了");
-      }
-    });
-  });
-
-  it("reverts the lock toggle and reports when saving fails", async () => {
-    const wrapper = await mountPage();
-    vi.mocked(saveLockMappingSelection).mockRejectedValueOnce(
-      new Error("保存锁定当前按键设置失败，请稍后重试"),
-    );
-    await lockToggleInput(wrapper).setValue(false);
-    await vi.waitFor(() => {
-      if (!(lockToggleInput(wrapper).element as HTMLInputElement).checked) {
-        throw new Error("保存失败后未回退到原状态");
-      }
-    });
-    await vi.waitFor(() => {
-      if (!wrapper.text().includes("保存锁定当前按键设置失败")) throw new Error("未显示失败提示");
-    });
-  });
-
-  it("falls back to locked and reports when the preference read fails", async () => {
-    vi.mocked(getLockMappingSelection).mockRejectedValueOnce(new Error("ipc down"));
-    const wrapper = await mountPage();
-    await vi.waitFor(() => {
-      if (!(lockToggleInput(wrapper).element as HTMLInputElement).checked) {
-        throw new Error("读取失败应回落默认（开启）");
-      }
-    });
-    await vi.waitFor(() => {
-      const reported = reportFrontendEventSpy.mock.calls
-        .map(([event]) => event as Record<string, unknown>)
-        .find((event) => event.event === "mapping_selection_lock");
-      if (!reported) throw new Error("读取失败未落结构化日志");
-      expect(reported).toMatchObject({
-        event: "mapping_selection_lock",
-        phase: "completed",
-        result: "failed",
-        reason: "load_failed",
-      });
-    });
   });
 
   it("logs the button-edge highlight timing for the highlight-latency ground truth", async () => {
@@ -3154,47 +2925,6 @@ describe("buttons mapping page", () => {
     });
     const last = vi.mocked(saveButtonMappings).mock.lastCall?.[0] as ButtonMappings | undefined;
     expect(last?.replace).toEqual([]);
-    page.unmount();
-  });
-
-  it("恢复默认/导入清空集合后：顺手结束助手（开关全关 = 不再需要清键）", async () => {
-    vi.mocked(disableRc003Capture).mockClear();
-    vi.mocked(getButtonMappings).mockResolvedValue({
-      enabled: true,
-      replace: ["ok"],
-      actions: {
-        ok: {
-          single: { type: "shortcut", chord: { keys: ["enter"] } },
-          double: { type: "disabled" },
-          long: { type: "disabled" },
-        },
-      },
-    });
-    vi.mocked(getRc003TaskStatus).mockResolvedValue({
-      installed: true,
-      authorizationRequired: false,
-      enabled: true,
-      helperPath: null,
-      lastError: null,
-    });
-    const page = await mountPage("rc003");
-    // 等映射加载完成（打开确定键编辑器，开关应为开态）。
-    await openCell(page, "确定", 0);
-    await vi.waitFor(() => {
-      expect(
-        (page.find(".editor-replace-toggle input").element as HTMLInputElement).checked,
-      ).toBe(true);
-    });
-
-    // 恢复默认：集合清空 → 结束助手。
-    const footer = page.find(".mapping-footer");
-    const restore = footer
-      .findAll("button")
-      .find((button) => button.text() === "恢复默认")!;
-    await restore.trigger("click");
-    await vi.waitFor(() => {
-      expect(vi.mocked(disableRc003Capture)).toHaveBeenCalledTimes(1);
-    });
     page.unmount();
   });
 
