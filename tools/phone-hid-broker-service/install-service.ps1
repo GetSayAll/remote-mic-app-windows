@@ -139,22 +139,38 @@ function Remove-LegacyInstallDir {
 
 function Migrate-LegacyData {
     if (-not (Test-Path -LiteralPath $legacyDataDir)) { return }
+    $hadLegacyToken = Test-Path -LiteralPath (Join-Path $legacyDataDir "relay.token")
+    $moved = $false
     if (-not (Test-Path -LiteralPath $dataDir)) {
         Write-Host "[legacy] moving data dir to $dataDir"
         try {
             Move-Item -LiteralPath $legacyDataDir -Destination $dataDir -ErrorAction Stop
-            return
+            $moved = $true
         } catch {
             Write-Host ("[legacy] move failed (" + $_.Exception.Message + "); copying required files")
         }
     }
-    # New dir already exists (or move failed): carry over the files a fresh service needs.
-    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-    foreach ($name in @("relay.token", "relay.allow", "d2.state", "etw-reboot-pending")) {
-        $source = Join-Path $legacyDataDir $name
-        $target = Join-Path $dataDir $name
-        if ((Test-Path -LiteralPath $source) -and -not (Test-Path -LiteralPath $target)) {
-            Copy-Item -LiteralPath $source -Destination $target -Force -ErrorAction SilentlyContinue
+    if (-not $moved) {
+        # New dir already exists (or move failed): carry over the files a fresh service needs.
+        New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+        foreach ($name in @("relay.token", "relay.allow", "d2.state", "etw-reboot-pending")) {
+            $source = Join-Path $legacyDataDir $name
+            $target = Join-Path $dataDir $name
+            if ((Test-Path -LiteralPath $source) -and -not (Test-Path -LiteralPath $target)) {
+                Copy-Item -LiteralPath $source -Destination $target -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    # Pre-rename app builds still read the legacy token path; keep a copy of the
+    # canonical token there so an older app (or a dev build left running) keeps
+    # authenticating against the renamed service. Remove once supported app
+    # versions all read the SayAllService path.
+    if ($hadLegacyToken) {
+        $canonical = Join-Path $dataDir "relay.token"
+        if (Test-Path -LiteralPath $canonical) {
+            New-Item -ItemType Directory -Force -Path $legacyDataDir | Out-Null
+            Copy-Item -LiteralPath $canonical -Destination (Join-Path $legacyDataDir "relay.token") -Force
+            Write-Host "[legacy] kept token compatibility copy at $legacyDataDir"
         }
     }
 }
