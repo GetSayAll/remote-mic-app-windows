@@ -41,6 +41,8 @@ pub mod button_profiles;
 /// 平台实现见 `clipboard_windows` 与 `phrase_insert_windows`。
 pub mod common_phrases;
 pub mod compatibility;
+/// RC003 D2 改绑生命周期守卫（采集器专用；状态机跨平台可单测）。
+pub mod d2_binding;
 mod diagnostic_log;
 pub mod file_dialog;
 /// 聚焦输入框的纯逻辑（跨平台可编译、可单测）。

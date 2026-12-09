@@ -28,20 +28,23 @@ mod collector {
         EtwFrame, EtwSession, LossDetector, LossReason, LossVerdict,
     };
     use sayall_windows::bthport_etw_relay::{encode, PIPE_PREFIX};
+    use sayall_windows::d2_binding::{
+        BindingBackend, D2Guard, DryRunBackend, GuardEvent, SetupApiBackend,
+    };
     use sayall_windows::relay_common::{parse_token, TOKEN_HELLO, TOKEN_LEN};
     use sha2::{Digest, Sha256};
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, SystemTime};
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::CloseHandle;
+    use std::time::{Duration, Instant, SystemTime};
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenEventW, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
     };
 
     const QUEUE: usize = 4096;
@@ -80,12 +83,18 @@ mod collector {
         let mut token_file: Option<String> = None;
         let mut allow_file: Option<String> = None;
         let mut log_file: Option<String> = None;
+        let mut d2_intent_file: Option<String> = None;
+        let mut d2_state_file: Option<String> = None;
+        let mut d2_stop_event: Option<String> = None;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--token-file" => token_file = args.next(),
                 "--allow-file" => allow_file = args.next(),
                 "--log-file" => log_file = args.next(),
+                "--d2-intent-file" => d2_intent_file = args.next(),
+                "--d2-state-file" => d2_state_file = args.next(),
+                "--d2-stop-event" => d2_stop_event = args.next(),
                 other => {
                     eprintln!("unknown argument: {other}");
                     return std::process::ExitCode::from(2);
@@ -113,6 +122,39 @@ mod collector {
             logger.log("result=err reason=allow_invalid");
             return std::process::ExitCode::from(3);
         };
+
+        // D2 改绑守卫（可选）：意图文件存在 + 应用在线 → 改绑；否则恢复键盘。
+        // 状态文件存在 = 上一次可能已改绑，启动后先按「已改绑」处理（fail-open）。
+        let d2_files = match (d2_intent_file, d2_state_file) {
+            (Some(intent), Some(state)) => Some((PathBuf::from(intent), PathBuf::from(state))),
+            (None, None) => None,
+            _ => {
+                eprintln!("--d2-intent-file and --d2-state-file must be used together");
+                return std::process::ExitCode::from(2);
+            }
+        };
+        let d2_stop = d2_stop_event.as_deref().and_then(|name| {
+            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())).ok() }
+        });
+        if d2_stop_event.is_some() && d2_stop.is_none() {
+            logger.log("d2_guard notice=stop_event_missing");
+        }
+        let d2_dry_run = std::env::var("SAYALL_RC003_D2_DRY_RUN").is_ok_and(|value| value == "1");
+        let mut d2_guard = d2_files.map(|(intent, state)| {
+            let backend: Box<dyn BindingBackend> = if d2_dry_run {
+                Box::new(DryRunBackend)
+            } else {
+                Box::new(SetupApiBackend)
+            };
+            logger.log(&format!(
+                "d2_guard enabled=1 dry_run={} intent={} state={}",
+                i32::from(d2_dry_run),
+                intent.display(),
+                state.display()
+            ));
+            (D2Guard::new(backend, state), intent)
+        });
 
         let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(QUEUE);
         let overflowed = Arc::new(AtomicBool::new(false));
@@ -200,6 +242,10 @@ mod collector {
 
         // 主循环：发现 → 验证 → 连接 → 转发。
         loop {
+            if d2_stop_requested(d2_stop) {
+                return d2_stop_and_restore(&mut d2_guard, &logger);
+            }
+            d2_tick(&mut d2_guard, false, &logger);
             let Some(pid) = discover_relay_pid() else {
                 std::thread::sleep(POLL);
                 continue;
@@ -229,14 +275,29 @@ mod collector {
             logger.log(&format!("relay=attached pid={pid}"));
             // 丢弃断开期间积压的旧记录（按压不得跨链接迟到）。
             while receiver.try_recv().is_ok() {}
+            let mut last_guard_tick = Instant::now();
             loop {
                 match receiver.recv_timeout(POLL) {
                     Ok(record) => {
                         if link.write_all(&record).is_err() {
                             break;
                         }
+                        // 连续记录流也不能饿死 D2 守卫（灭停/恢复检查）。
+                        if last_guard_tick.elapsed() >= POLL {
+                            if d2_stop_requested(d2_stop) {
+                                return d2_stop_and_restore(&mut d2_guard, &logger);
+                            }
+                            d2_tick(&mut d2_guard, true, &logger);
+                            last_guard_tick = Instant::now();
+                        }
                     }
-                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Timeout) => {
+                        if d2_stop_requested(d2_stop) {
+                            return d2_stop_and_restore(&mut d2_guard, &logger);
+                        }
+                        d2_tick(&mut d2_guard, true, &logger);
+                        last_guard_tick = Instant::now();
+                    }
                     Err(RecvTimeoutError::Disconnected) => {
                         logger.log("result=stopped reason=queue_gone");
                         return std::process::ExitCode::SUCCESS;
@@ -244,7 +305,54 @@ mod collector {
                 }
             }
             logger.log("relay=detached");
+            d2_tick(&mut d2_guard, false, &logger);
             std::thread::sleep(POLL);
+        }
+    }
+
+    fn d2_tick(guard: &mut Option<(D2Guard, PathBuf)>, attached: bool, logger: &Logger) {
+        let Some((guard, intent)) = guard.as_mut() else {
+            return;
+        };
+        let events = guard.tick(intent.exists(), attached, Instant::now());
+        for event in events {
+            logger.log(&d2_event_line(&event));
+        }
+    }
+
+    fn d2_stop_requested(handle: Option<HANDLE>) -> bool {
+        handle.is_some_and(|handle| unsafe { WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 })
+    }
+
+    fn d2_stop_and_restore(
+        guard: &mut Option<(D2Guard, PathBuf)>,
+        logger: &Logger,
+    ) -> std::process::ExitCode {
+        if let Some((guard, _)) = guard.as_mut() {
+            for event in guard.shutdown() {
+                logger.log(&d2_event_line(&event));
+            }
+        }
+        logger.log("result=stopped reason=d2_stop_event");
+        std::process::ExitCode::SUCCESS
+    }
+
+    fn d2_event_line(event: &GuardEvent) -> String {
+        match event {
+            GuardEvent::RebindStarting => "d2_guard phase=rebind starting=1".to_owned(),
+            GuardEvent::Rebound { instance } => {
+                format!("d2_guard phase=rebind result=ok instance={instance}")
+            }
+            GuardEvent::RebindFailed { reason } => {
+                format!("d2_guard phase=rebind result=err reason={reason}")
+            }
+            GuardEvent::Restored { instance } => {
+                format!("d2_guard phase=restore result=ok instance={instance}")
+            }
+            GuardEvent::RestoreFailed { reason } => {
+                format!("d2_guard phase=restore result=err reason={reason}")
+            }
+            GuardEvent::DeviceMissing => "d2_guard notice=device_missing".to_owned(),
         }
     }
 

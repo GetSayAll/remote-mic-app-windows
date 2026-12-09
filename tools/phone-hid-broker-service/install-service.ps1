@@ -252,7 +252,7 @@ function Install-Service {
     $SourceDir = (Get-Item -LiteralPath $SourceDir).FullName.TrimEnd('\')
     Assert-DeploySource $SourceDir
     $binPath = '"' + (Join-Path $installDir "phone-hid-broker-service.exe") + '" --relay auto' +
-        ' --token-file "' + $tokenPath + '" --log-file "' + $logPath + '" --service --etw-child'
+        ' --token-file "' + $tokenPath + '" --log-file "' + $logPath + '" --service --etw-child --d2-guard'
     Assert-ServiceRegistration $binPath
     Assert-NoReparsePoint (Split-Path $installDir -Parent)
     $hadDirectory = Test-Path -LiteralPath $installDir

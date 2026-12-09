@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.ServiceProcess;
 
 // M2 service shim: a real SCM-speaking host that runs PhoneHidBroker.exe as its child.
@@ -22,14 +24,18 @@ internal sealed class BrokerService : ServiceBase
 
     CancellationTokenSource? etwStop;
 
+    // D2 改绑守卫的停机事件：OnStop 先置位，让采集器在被打死前恢复键盘。
+    EventWaitHandle? d2Stop;
+
     public string[] ServiceArguments { get; set; } = [];
 
     protected override void OnStart(string[] args)
     {
         var arguments = ServiceArguments.ToList();
         var etwRequested = arguments.Remove("--etw-child");
+        var d2GuardRequested = arguments.Remove("--d2-guard");
         StartMainChild(arguments);
-        if (etwRequested) StartEtwChild(arguments);
+        if (etwRequested) StartEtwChild(arguments, d2GuardRequested);
     }
 
     void StartMainChild(List<string> arguments)
@@ -50,7 +56,7 @@ internal sealed class BrokerService : ServiceBase
 
     /// Builds the collector arguments from the paired service flags. The collector
     /// writes its own log (`<log>-etw`) so the two children never interleave.
-    static List<string> EtwArguments(List<string> arguments)
+    static List<string> EtwArguments(List<string> arguments, bool d2Guard)
     {
         var etw = new List<string>();
         var hasAllow = false;
@@ -82,18 +88,49 @@ internal sealed class BrokerService : ServiceBase
         }
         // 服务注册只用 --token-file/--log-file（allow 走默认路径）；采集器需要显式
         // allow 参数，缺省时补上 RelayProtocol 的默认路径。
+        var dataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "SayAllPhoneVoiceTest");
         if (!hasAllow)
         {
-            var dataDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "SayAllPhoneVoiceTest");
             etw.Add("--allow-file");
             etw.Add(Path.Combine(dataDir, "relay.allow"));
+        }
+        if (d2Guard)
+        {
+            etw.Add("--d2-intent-file");
+            etw.Add(Path.Combine(dataDir, "d2.intent"));
+            etw.Add("--d2-state-file");
+            etw.Add(Path.Combine(dataDir, "d2.state"));
+            etw.Add("--d2-stop-event");
+            etw.Add(@"Global\SayAll.Rc003D2Stop");
         }
         return etw;
     }
 
-    void StartEtwChild(List<string> arguments)
+    /// 跨会话停机事件：认证用户只需 SYNCHRONIZE，服务自己保留置位权限。
+    static EventWaitHandle? CreateD2StopEvent()
+    {
+        try
+        {
+            var handle = new EventWaitHandle(false, EventResetMode.ManualReset,
+                @"Global\SayAll.Rc003D2Stop", out _);
+            var security = new EventWaitHandleSecurity();
+            security.AddAccessRule(new EventWaitHandleAccessRule(
+                new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+                EventWaitHandleRights.Synchronize,
+                AccessControlType.Allow));
+            handle.SetAccessControl(security);
+            return handle;
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine($"d2-guard=event-failed detail={error.Message}");
+            return null;
+        }
+    }
+
+    void StartEtwChild(List<string> arguments, bool d2Guard)
     {
         var collectorExe = Path.Combine(AppContext.BaseDirectory, "sayall-bth-etw-collector.exe");
         if (!File.Exists(collectorExe))
@@ -101,13 +138,14 @@ internal sealed class BrokerService : ServiceBase
             Console.WriteLine("etw-child=missing (collector binary not staged)");
             return;
         }
+        d2Stop = d2Guard ? CreateD2StopEvent() : null;
         // 会话 0 的 SYSTEM 消费者有 ~1.3s ETW 投递延迟（2026-12-05 真机定位）；
         // 采集器启动到活动控制台会话（链接提权令牌）。
         //
         // 2026-12-05 真机：服务随开机电启动时用户尚未登录，WTSQueryUserToken 失败
         // （err=1008）——一次失败后旧实现不再重试，整轮开机会话都没有采集器。
         // 改为常驻看守：失败/退出后每 15s 重试，直到拿到用户会话或服务停止。
-        var etwArgs = EtwArguments(arguments);
+        var etwArgs = EtwArguments(arguments, d2Guard);
         etwStop = new CancellationTokenSource();
         var token = etwStop.Token;
         etwSupervisor = new Thread(() => EtwSupervisorLoop(collectorExe, etwArgs, token))
@@ -162,7 +200,13 @@ internal sealed class BrokerService : ServiceBase
         lock (etwLock) { stopPid = etwChildPid; etwChildPid = 0; }
         if (stopPid != 0)
         {
-            try { Process.GetProcessById(stopPid).Kill(entireProcessTree: true); }
+            try
+            {
+                var process = Process.GetProcessById(stopPid);
+                // D2 守卫：停机事件已置位，等采集器恢复键盘后再兜底强杀。
+                if (d2Stop is not null) process.WaitForExit(6000);
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+            }
             catch (Exception) { /* already exited */ }
         }
     }
@@ -175,14 +219,19 @@ internal sealed class BrokerService : ServiceBase
 
     protected override void OnStop()
     {
+        // 先让采集器恢复键盘（D2 改绑不会留到关机）；它每 500ms 检查一次。
+        try { d2Stop?.Set(); }
+        catch (Exception) { /* 事件已失效时继续正常停机 */ }
         var stop = Interlocked.Exchange(ref etwStop, null);
         if (stop is not null)
         {
             stop.Cancel();
-            etwSupervisor?.Join(TimeSpan.FromSeconds(5));
+            etwSupervisor?.Join(TimeSpan.FromSeconds(8));
             etwSupervisor = null;
         }
         StopChild(ref child, detach: OnMainChildExited);
+        d2Stop?.Dispose();
+        d2Stop = null;
     }
 
     static void StopChild(ref Process? slot, EventHandler detach)
