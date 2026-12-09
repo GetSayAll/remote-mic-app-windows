@@ -463,6 +463,9 @@ pub struct BindingState {
     /// 观察到的连接↔地址（LE 6 字节）。预期地址晚于连接完成发布时，
     /// 用它在下一拍直接绑定目标连接，不依赖 discovery（切换遥控器场景）。
     connections: BTreeMap<u16, [u8; 6]>,
+    /// 会话切换时由“预期刚发布 + 最新发现”建立的绑定：此后其他连接的
+    /// 迟到发现一律忽略（直到下一次会话/释放），避免旧候选拖入歧义。
+    session_bound: bool,
 }
 
 impl BindingState {
@@ -513,10 +516,30 @@ impl BindingState {
         }
     }
 
+    /// 带“预期遥控器已知”信息的发现：应用已有明确目标时以最新发现为准
+    ///（切换会话的新链路），不因上一会话旧候选把调度拖入 fail-closed。
+    /// 权威连接（按预期地址确认）存在时仍只认它。
+    pub fn observe_discovery_expected(&mut self, connection: u16, expected_known: bool) {
+        if expected_known && self.authoritative.is_none() {
+            self.observed_candidates.clear();
+            self.bound = Some(connection);
+            self.epoch = self.epoch.wrapping_add(1);
+            self.tracker.release_all();
+            self.recovering = false;
+            self.ambiguous = false;
+            self.session_bound = true;
+            self.observed_candidates.insert(connection);
+            return;
+        }
+        self.observe_discovery(connection);
+    }
+
     /// 发现响应（已确认含 RC003 服务 UUID）→ 尝试绑定/记录候选。
     /// 已按预期地址绑定权威句柄后，其他连接的发现不再参与候选。
     pub fn observe_discovery(&mut self, connection: u16) {
-        if self.authoritative.is_some_and(|bound| bound != connection) {
+        if (self.authoritative.is_some() || self.session_bound)
+            && self.bound.is_some_and(|bound| bound != connection)
+        {
             return;
         }
         self.observed_candidates.insert(connection);
@@ -631,6 +654,7 @@ impl BindingState {
         self.ambiguous = false;
         self.recovering = false;
         self.authoritative = None;
+        self.session_bound = false;
         self.tracker.release_all()
     }
 
@@ -1290,6 +1314,22 @@ mod tests {
         let edges = state.release();
         assert!(edges.is_empty());
         assert_eq!(state.bound_handle(), None);
+    }
+
+    #[test]
+    fn expected_known_discovery_prefers_latest_and_clears_ambiguity() {
+        let mut state = BindingState::default();
+        // 上一会话的旧发现成为候选并绑定。
+        state.observe_discovery_expected(0x0200, true);
+        assert_eq!(state.bound_handle(), Some(0x0200));
+        // 切换会话后的新链路发现：预期已知 → 直接改绑最新连接，不判歧义。
+        state.observe_discovery_expected(0x0300, true);
+        assert_eq!(state.bound_handle(), Some(0x0300));
+        assert!(state.is_dispatch_ready());
+        // 非目标连接的迟到发现不得再拖入歧义（会话绑定后忽略其他连接）。
+        state.observe_discovery_expected(0x0200, false);
+        assert_eq!(state.bound_handle(), Some(0x0300));
+        assert!(state.is_dispatch_ready());
     }
 
     #[test]
