@@ -7211,10 +7211,33 @@ pub fn run() {
             // 失败只记日志：实时跟随不可用但首次读取仍有效，不影响语音链路。
             {
                 let accent_handle = app.handle().clone();
-                let watcher_registered =
-                    accent::spawn_change_watcher(Arc::new(move |color| {
+                #[cfg(windows)]
+                let accent_pointer = platform.phone_remote_pointer();
+                #[cfg(windows)]
+                let accent_callback: Arc<dyn Fn(accent::AccentColor) + Send + Sync> =
+                    Arc::new(move |color| {
+                        if let Some(pointer) = accent_pointer.as_ref() {
+                            pointer.set_accent_color(color.r, color.g, color.b);
+                        }
                         let _ = accent_handle.emit("system-accent-changed", color);
-                    }));
+                    });
+                #[cfg(not(windows))]
+                let accent_callback: Arc<dyn Fn(accent::AccentColor) + Send + Sync> =
+                    Arc::new(move |color| {
+                        let _ = accent_handle.emit("system-accent-changed", color);
+                    });
+                let watcher_registered = accent::spawn_change_watcher(accent_callback);
+                // 首次读取放到独立线程：只影响光标光圈的初始颜色，不阻塞启动。
+                #[cfg(windows)]
+                if let Some(pointer) = platform.phone_remote_pointer() {
+                    let _ = std::thread::Builder::new()
+                        .name("sayall-pointer-accent".to_owned())
+                        .spawn(move || {
+                            if let Some(color) = accent::read_system_accent_color() {
+                                pointer.set_accent_color(color.r, color.g, color.b);
+                            }
+                        });
+                }
                 sayall_windows::gatt_note(format!(
                     "accent_color action=watcher_register phase=completed terminal_result={} reason={}",
                     if watcher_registered { "passed" } else { "failed" },
@@ -7363,6 +7386,8 @@ pub fn run() {
                 button_mapping: platform.phone_remote_button_mapping(),
                 #[cfg(windows)]
                 voice: platform.phone_remote_voice(),
+                #[cfg(windows)]
+                pointer: platform.phone_remote_pointer(),
             });
             // 键位方案私有组件（可选）：未注入时空壳返回 false，入口不出现。
             button_profiles::install(
