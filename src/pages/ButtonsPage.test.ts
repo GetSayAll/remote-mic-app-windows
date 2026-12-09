@@ -131,6 +131,14 @@ vi.mock("../lib/bridge", async (importOriginal) => {
       lastFired: null,
       lastError: null,
     })),
+    getRc003EtwStatus: vi.fn(async () => ({
+      requested: true,
+      authorized: true,
+      registryConfigured: true,
+      gateReason: "open" as const,
+      productionStarted: true,
+      rebootRequired: false,
+    })),
     saveButtonMappings: vi.fn(async (mappings: unknown) => mappings),
     resolvePresetTarget: vi.fn(async () => null),
     listPresetApps: vi.fn(async () => [
@@ -285,6 +293,7 @@ import {
   connectRemote,
   exportButtonMappingConfiguration,
   getButtonMappings,
+  getRc003EtwStatus,
   getButtonMappingSnapshot,
   getCaptureSupport,
   getCombinedActions,
@@ -3066,8 +3075,9 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
     const page = mount(ButtonsPage, { props: { runtime: d2 } });
     await flushPromises();
     const footer = page.find(".mapping-footer-status");
-    expect(footer.text()).toContain("已连接（按键只生效一次）");
+    expect(footer.text()).toContain("已连接");
     expect(footer.text()).not.toContain("等待遥控器连接");
+    expect(footer.text()).not.toContain("按键只生效一次");
     expect(footer.find(".status-dot").classes()).toContain("success");
     page.unmount();
 
@@ -3092,6 +3102,26 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
     const page2 = mount(ButtonsPage, { props: { runtime: offline } });
     await flushPromises();
     expect(page2.find(".mapping-footer-status").text()).toContain("等待遥控器连接");
+    page2.unmount();
+  });
+
+  it("首次安装未重启：按键页显示一次重启提示；已重启则不显示", async () => {
+    vi.mocked(getRc003EtwStatus).mockResolvedValueOnce({
+      requested: true,
+      authorized: true,
+      registryConfigured: true,
+      gateReason: "open",
+      productionStarted: true,
+      rebootRequired: true,
+    });
+    const page = await mountPage();
+    await flushPromises();
+    expect(page.find(".reboot-hint").text()).toContain("重启一次电脑");
+    page.unmount();
+
+    const page2 = await mountPage();
+    await flushPromises();
+    expect(page2.find(".reboot-hint").exists()).toBe(false);
     page2.unmount();
   });
 

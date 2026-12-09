@@ -75,7 +75,7 @@ export default {
   "监听启动失败（自动重试中）": "Button monitoring failed to start (retrying automatically)",
   "监听已停止": "Button monitoring stopped",
   "等待遥控器连接": "Waiting for the remote",
-  "已连接（按键只生效一次）": "Connected (each key acts once)",
+  "遥控器按键需要重启一次电脑后生效；语音功能不受影响。": "Remote buttons take effect after one computer restart; voice is unaffected.",
   "当前环境暂不支持": "Not supported in this environment",
   "正在读取状态": "Reading status",
   "监听已停止；映射与高亮暂停（按住说话不受影响）": "Monitoring stopped; mappings and highlights are paused (hold-to-talk is unaffected)",

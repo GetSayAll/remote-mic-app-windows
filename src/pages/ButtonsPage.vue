@@ -77,6 +77,7 @@ import {
   stopRawInput,
   stopShortcutCapture,
   subscribeButtonEdges,
+  getRc003EtwStatus,
   subscribeButtonGestures,
   subscribeShortcutCaptureEdges,
   type ButtonAction,
@@ -2838,12 +2839,14 @@ const singleResponseMode = computed(
 );
 const listenerStatusText = computed(() =>
   singleResponseMode.value
-    ? t("已连接（按键只生效一次）")
+    ? t("已连接")
     : phaseLabel(rawInput.value?.phase),
 );
 const listenerStatusTone = computed(() =>
   rawInput.value?.phase === "ready" || singleResponseMode.value ? "success" : "pending",
 );
+/** 安装器刚写入 BthPort 配置、尚未重启：按键要等重启后才生效。 */
+const etwRebootRequired = ref(false);
 const reconnectBusy = ref(false);const reconnectLabel = computed(() =>
   reconnectBusy.value
     ? t("连接中…")
@@ -3282,6 +3285,14 @@ onMounted(async () => {
   window.addEventListener("keydown", handleCaptureKeydown, true);
   window.addEventListener("keyup", handleCaptureKeyup, true);
   window.addEventListener("blur", handleCaptureBlur);
+  // 首次安装后蓝牙栈要等重启才读到敏感日志配置：给出一次明确提示。
+  void getRc003EtwStatus()
+    .then((status) => {
+      etwRebootRequired.value = status.rebootRequired;
+    })
+    .catch(() => {
+      // 读取失败不提示（旧后端或缺省）。
+    });
   // 授权/桥接对账**尽早启动**（与映射加载并行）：缓存只负责首帧渲染，
   // 权威纠正（卸载后重装回落、授权变化）越早落地越好。
   const rc003ReconcileStarted = reconcileRc003Task();
@@ -3516,6 +3527,10 @@ onUnmounted(() => {
         </div>
       </div>
     </header>
+
+    <p v-if="etwRebootRequired" class="reboot-hint" role="status">
+      {{ t("遥控器按键需要重启一次电脑后生效；语音功能不受影响。") }}
+    </p>
 
     <div
       v-if="profileScopeAvailable"
@@ -4620,31 +4635,16 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 600;
 }
-/* 2026-12-07：标题行内的逐键「自定义按键」开关（名称后、与「停用此动作」同一排）。 */
-.editor-replace-toggle {
-  margin-left: 8px;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-/* 说明块：现在没打开时哪两件事会发生 / 打开后只执行什么。 */
-.replace-note {
-  margin-top: 10px;
-  padding: 9px 12px 10px;
+/* 首次安装后需重启一次才生效的按键提示（2026-12-09 D2）。 */
+.reboot-hint {
+  margin: 0 0 16px;
+  padding: 10px 14px;
   border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
   background: color-mix(in srgb, var(--accent) 6%, transparent);
   border-radius: 10px;
-}
-.replace-note p {
-  margin: 0;
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--text-secondary);
-}
-.replace-note p + p { margin-top: 4px; }
-.replace-note.is-warning {
-  border-color: color-mix(in srgb, var(--delete-text) 30%, transparent);
-  background: color-mix(in srgb, var(--delete-text) 6%, transparent);
 }
 .card-title-row .button-row { align-items: center; }
 /* 动作分类胶囊：位置和顺序对齐 Mac 按键页。 */

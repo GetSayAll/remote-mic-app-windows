@@ -1842,6 +1842,8 @@ struct Rc003EtwStatus {
     registry_configured: bool,
     gate_reason: &'static str,
     production_started: bool,
+    /// 安装器刚写入 BthPort 配置、尚未重启：按键要等重启后才生效。
+    reboot_required: bool,
 }
 
 #[tauri::command]
@@ -1875,6 +1877,7 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
         registry_configured: inputs.registry_configured,
         gate_reason,
         production_started: state.platform.rc003_etw_production_started(),
+        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending(),
     })
 }
 
@@ -8815,6 +8818,20 @@ mod tests {
         ] {
             assert!(remove.contains(token), "服务卸载宏缺少 `{token}`");
         }
+        // v1（2026-12-09）：升级安装清理旧 Helper 计划任务与运行目录。
+        let legacy_helper = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyHelper");
+        for token in ["SayAll RC003 Helper", "rc003-helper", "schtasks /delete"] {
+            assert!(legacy_helper.contains(token), "旧助手清理宏缺少 `{token}`");
+        }
+        assert!(
+            macro_body(INSTALLER_HOOKS, "NSIS_HOOK_POSTINSTALL")
+                .contains("!insertmacro SayAllRemoveLegacyHelper"),
+            "POSTINSTALL 必须清理旧 Helper 残留"
+        );
+        assert!(
+            macro_body(INSTALLER_HOOKS, "NSIS_HOOK_POSTINSTALL").contains("etw-reboot-pending"),
+            "POSTINSTALL 首次写入 ETW 配置时必须留下重启标记"
+        );
         let preuninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
         assert!(
             preuninstall.contains("!insertmacro SayAllRemovePhoneService"),

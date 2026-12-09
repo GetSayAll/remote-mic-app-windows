@@ -761,9 +761,27 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ${EndIf}
 !macroend
 
+; v1（2026-12-09）：Helper 按键路径退役——升级安装时清掉旧计划任务与运行目录。
+; 旧助手随旧应用退出；任务不存在时 schtasks 返回非 0，忽略即可。
+!macro SayAllRemoveLegacyHelper
+  nsExec::Exec 'schtasks /end /tn "SayAll RC003 Helper"'
+  Pop $0
+  nsExec::Exec 'schtasks /delete /tn "SayAll RC003 Helper" /f'
+  Pop $0
+  Sleep 800
+  Push $R7
+  ReadEnvStr $R7 "ProgramData"
+  ${If} $R7 != ""
+    RMDir /r "$R7\SayAll\rc003-helper"
+  ${EndIf}
+  Pop $R7
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   ; 旧 perUser 残留（升级过渡）；先清理再部署服务，避免两套安装并存。
   !insertmacro SayAllRemoveLegacyPerUserInstall
+  ; v1（2026-12-09）：Helper 按键路径退役，升级安装清掉旧计划任务与运行目录。
+  !insertmacro SayAllRemoveLegacyHelper
   ; 手机语音服务：普通权限用户零介入（服务注册、allow 重钉、驱动确保一次完成）。
   !insertmacro SayAllEnsurePhoneService
   ; ── 三键默认开启（2026-12-05 产品决定）────────────────────────────
@@ -771,9 +789,26 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ; 开启不改变系统或其他应用的行为。安装授权（本次提权）即视为同意，直接
   ; 写入 BthPort 敏感日志配置；蓝牙栈开机时读取，重启后生效，重复安装幂等。
   ; 与「全按键支持」开关（Helper 报告层，有副作用的增强捕获）相互独立。
+  Push $R9
+  ReadRegDWORD $R9 HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwLogSensitiveData"
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwLogSensitiveData" 1
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "MaxEtwBytes" 1024
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwDropLargeEvents" 0
+  ; 首次写入（原本不是 1）：蓝牙栈要等下次开机才读到，落标记让应用提示重启一次。
+  ${If} $R9 != 1
+    Push $R7
+    ReadEnvStr $R7 "ProgramData"
+    ${If} $R7 != ""
+      CreateDirectory "$R7\SayAllPhoneVoiceTest"
+      FileOpen $R8 "$R7\SayAllPhoneVoiceTest\etw-reboot-pending" w
+      ${If} $R8 != 0
+        FileWrite $R8 "pending"
+        FileClose $R8
+      ${EndIf}
+    ${EndIf}
+    Pop $R7
+  ${EndIf}
+  Pop $R9
   Push $R8
   ReadRegStr $R8 HKLM "${SAYALL_VB_CABLE_SERVICE_KEY}" "DisplayName"
   ${If} $R8 == ""

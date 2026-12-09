@@ -45,6 +45,43 @@ const HCIRAW_KEYWORD: u64 = 0x8000_0000_0000_0000;
 const L2CAP_CID_ATT: u16 = 4;
 const REG_PARAMETERS_PATH: &str = r"SYSTEM\CurrentControlSet\Services\BthPort\Parameters";
 
+/// 安装器首次写入 BthPort 敏感日志配置时留下的「需重启生效」标记。
+pub const ETW_REBOOT_MARKER: &str = r"C:\ProgramData\SayAllPhoneVoiceTest\etw-reboot-pending";
+
+fn boot_time() -> Option<std::time::SystemTime> {
+    let uptime_ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    std::time::SystemTime::now().checked_sub(std::time::Duration::from_millis(uptime_ms))
+}
+
+/// 纯判据：标记晚于本次开机时间 → 还没重启过（蓝牙栈尚未读到配置）。
+pub fn reboot_pending_from_times(
+    marker_mtime: Option<std::time::SystemTime>,
+    boot_time: Option<std::time::SystemTime>,
+) -> bool {
+    match (marker_mtime, boot_time) {
+        (Some(marker), Some(boot)) => marker > boot,
+        _ => false,
+    }
+}
+
+/// 存在安装器标记且尚未重启 → 遥控器按键要等重启后才生效。
+pub fn etw_reboot_pending() -> bool {
+    let path = std::path::Path::new(ETW_REBOOT_MARKER);
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    let mtime = metadata.modified().ok();
+    let boot = boot_time();
+    let pending = reboot_pending_from_times(mtime, boot);
+    if let (Some(mtime), Some(boot)) = (mtime, boot) {
+        if mtime <= boot && !pending {
+            // 已重启：配置已生效，清掉标记（失败无影响）。
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    pending
+}
+
 /// RC003 的服务 UUID（线上字节序 = 128 位 UUID 的小端表示，spike 实测原样）：
 /// ATVV 服务 `ab5e0001-5a21-4f05-bc7d-af01f617b664` 与小米供应商服务
 /// `8a7a0001-2c42-c2a2-0f36-41928c259b78`。绑定只用「发现响应里出现这些
@@ -1019,6 +1056,17 @@ impl Drop for EtwSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reboot_marker_newer_than_boot_means_pending() {
+        let boot = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let before_boot = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(90);
+        let after_boot = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(110);
+        assert!(reboot_pending_from_times(Some(after_boot), Some(boot)));
+        assert!(!reboot_pending_from_times(Some(before_boot), Some(boot)));
+        assert!(!reboot_pending_from_times(None, Some(boot)));
+        assert!(!reboot_pending_from_times(Some(after_boot), None));
+    }
 
     fn full_packet(connection: u16, att: &[u8]) -> Vec<u8> {
         let mut packet = Vec::new();

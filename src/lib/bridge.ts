@@ -1913,6 +1913,8 @@ export interface Rc003EtwStatus {
   registryConfigured: boolean;
   gateReason: Rc003EtwGateReason;
   productionStarted: boolean;
+  /** 安装器刚写入 BthPort 配置、尚未重启：按键要等重启后才生效。 */
+  rebootRequired: boolean;
 }
 
 export async function getRc003EtwStatus(): Promise<Rc003EtwStatus> {
@@ -1923,6 +1925,7 @@ export async function getRc003EtwStatus(): Promise<Rc003EtwStatus> {
       registryConfigured: false,
       gateReason: "not_requested",
       productionStarted: false,
+      rebootRequired: false,
     };
   }
   return invoke<Rc003EtwStatus>("get_rc003_etw_status");
