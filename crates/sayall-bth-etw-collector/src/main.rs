@@ -464,15 +464,24 @@ mod collector {
             let Some(target) = self.target else {
                 return false;
             };
-            let Some(&target_connection) = self.by_address.get(&target) else {
-                return false;
-            };
-            match frame {
+            let connection = match frame {
                 EtwFrame::KeyReport { connection, .. } | EtwFrame::Discovery { connection, .. } => {
-                    *connection != target_connection
+                    *connection
                 }
-                _ => false,
+                _ => return false,
+            };
+            // 已知属于其他地址的连接：一律不转发。目标映射缺失（旧链路在采集器
+            // 启动前建立）时，也不能让非目标设备的发现帧在切换窗口内被应用误绑。
+            if let Some(&address) = self.by_connection.get(&connection) {
+                if address != target {
+                    return true;
+                }
             }
+            // 目标连接已映射：只放行目标连接。
+            if let Some(&target_connection) = self.by_address.get(&target) {
+                return connection != target_connection;
+            }
+            false
         }
     }
 
@@ -929,6 +938,29 @@ mod collector {
         use super::*;
         use sayall_windows::bthport_etw::PipelineEvent;
         use sayall_windows::bthport_etw_relay::RecordReader;
+
+        #[test]
+        fn connection_filter_drops_known_other_discovery_without_target_mapping() {
+            use sayall_windows::bthport_etw::address_bytes;
+            let mut filter = ConnectionFilter::default();
+            let target = 0xE855_40B1_B76B;
+            let other = 0x0123_4567_89AB;
+            filter.set_target(Some(target));
+            // 只观察到“另一台”的连接映射；目标自身没有 ConnectionComplete。
+            filter.observe(&EtwFrame::ConnectionComplete {
+                connection: 9,
+                address: address_bytes(other),
+            });
+            // 另一台的发现帧必须被丢弃；未知连接仍放行（应用侧兜底）。
+            assert!(filter.suppresses(&EtwFrame::Discovery {
+                connection: 9,
+                mentions_rc003: true,
+            }));
+            assert!(!filter.suppresses(&EtwFrame::Discovery {
+                connection: 12,
+                mentions_rc003: true,
+            }));
+        }
 
         #[test]
         fn connection_filter_drops_other_devices_when_target_mapped() {

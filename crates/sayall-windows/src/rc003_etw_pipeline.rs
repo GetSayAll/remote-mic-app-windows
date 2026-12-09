@@ -512,11 +512,12 @@ fn run_pipeline(
                     ));
                 }
                 if mentions_rc003 {
-                    let expected_fresh = current_expected_address().is_some()
+                    let expected = current_expected_address();
+                    let expected_fresh = expected.is_some()
                         && crate::remote_target::updated_recently(std::time::Duration::from_secs(
                             3,
                         ));
-                    binding.observe_discovery_expected(connection, expected_fresh);
+                    binding.observe_discovery_expected(connection, expected, expected_fresh);
                     crate::ble::gatt_note(format!(
                         "three_key_etw bound conn={connection} epoch={}",
                         binding.epoch()

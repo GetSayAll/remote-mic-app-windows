@@ -519,8 +519,19 @@ impl BindingState {
     /// 带“预期遥控器已知”信息的发现：应用已有明确目标时以最新发现为准
     ///（切换会话的新链路），不因上一会话旧候选把调度拖入 fail-closed。
     /// 权威连接（按预期地址确认）存在时仍只认它。
-    pub fn observe_discovery_expected(&mut self, connection: u16, expected_known: bool) {
-        if expected_known && self.authoritative.is_none() {
+    pub fn observe_discovery_expected(
+        &mut self,
+        connection: u16,
+        expected: Option<[u8; 6]>,
+        fresh: bool,
+    ) {
+        // 已知属于其他地址的连接：不参与候选/改绑（切换窗口内防误绑）。
+        if let (Some(expected), Some(&address)) = (expected, self.connections.get(&connection)) {
+            if address != expected {
+                return;
+            }
+        }
+        if fresh && expected.is_some() && self.authoritative.is_none() {
             self.observed_candidates.clear();
             self.bound = Some(connection);
             self.epoch = self.epoch.wrapping_add(1);
@@ -1317,17 +1328,22 @@ mod tests {
     }
 
     #[test]
-    fn expected_known_discovery_prefers_latest_and_clears_ambiguity() {
+    fn expected_known_discovery_prefers_latest_and_rejects_known_other() {
         let mut state = BindingState::default();
-        // 上一会话的旧发现成为候选并绑定。
-        state.observe_discovery_expected(0x0200, true);
-        assert_eq!(state.bound_handle(), Some(0x0200));
-        // 切换会话后的新链路发现：预期已知 → 直接改绑最新连接，不判歧义。
-        state.observe_discovery_expected(0x0300, true);
+        let target = [0x6B, 0xB7, 0xB1, 0x40, 0x55, 0xE8];
+        let other = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        // 另一台遥控器的连接已知（映射到 other 地址，但预期地址是 target）。
+        state.observe_connection_complete(0x0200, &other, &target);
+        // 未知连接的新发现（预期刚发布）→ 直接改绑。
+        state.observe_discovery_expected(0x0300, Some(target), true);
         assert_eq!(state.bound_handle(), Some(0x0300));
         assert!(state.is_dispatch_ready());
-        // 非目标连接的迟到发现不得再拖入歧义（会话绑定后忽略其他连接）。
-        state.observe_discovery_expected(0x0200, false);
+        // 已知非目标连接的发现不得把绑定抢走。
+        state.observe_discovery_expected(0x0200, Some(target), true);
+        assert_eq!(state.bound_handle(), Some(0x0300));
+        assert!(state.is_dispatch_ready());
+        // 会话绑定后，非目标的迟到发现忽略。
+        state.observe_discovery_expected(0x0400, Some(target), false);
         assert_eq!(state.bound_handle(), Some(0x0300));
         assert!(state.is_dispatch_ready());
     }
