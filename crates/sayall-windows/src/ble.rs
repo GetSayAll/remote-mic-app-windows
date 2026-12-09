@@ -4648,6 +4648,7 @@ impl PendingBleConnection {
 
     fn finish(mut self, name: String, model: RemoteModel) -> BleSession {
         self.release_diagnostic_link_observer("success");
+        set_active_remote_address(self.address);
         BleSession {
             connection_generation: self.connection_generation,
             battery_monitor: None,
@@ -5591,6 +5592,7 @@ fn hex_value(value: u8) -> Option<u8> {
 impl Drop for BleSession {
     fn drop(&mut self) {
         let _ = self.close();
+        clear_active_remote_address(self.address);
     }
 }
 
@@ -5610,6 +5612,28 @@ pub struct DiagnosticLogMetadata {
     pub source_revision: String,
     pub build_channel: String,
     pub release_tag: String,
+}
+
+/// 当前连接遥控器的 BLE 地址（低 48 位）；0 = 未连接。
+/// 意图通道用它定向 D2 改绑（多台小米遥控器共享同一 VID/PID，不能按第一个匹配）。
+static ACTIVE_REMOTE_ADDRESS: AtomicU64 = AtomicU64::new(0);
+
+pub fn active_remote_address() -> Option<u64> {
+    let value = ACTIVE_REMOTE_ADDRESS.load(Ordering::Relaxed);
+    (value != 0).then_some(value)
+}
+
+fn set_active_remote_address(address: u64) {
+    ACTIVE_REMOTE_ADDRESS.store(address & 0xFFFF_FFFF_FFFF, Ordering::Relaxed);
+}
+
+fn clear_active_remote_address(address: u64) {
+    let _ = ACTIVE_REMOTE_ADDRESS.compare_exchange(
+        address & 0xFFFF_FFFF_FFFF,
+        0,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    );
 }
 
 static DIAGNOSTIC_LOG_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();

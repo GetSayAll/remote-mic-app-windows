@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -86,29 +87,63 @@ internal sealed class D2Controller : IDisposable
 
     string Handle(string? command)
     {
-        switch ((command ?? "").Trim().ToUpperInvariant())
+        var text = (command ?? "").Trim();
+        if (text.Equals("STATUS", StringComparison.OrdinalIgnoreCase))
         {
-            case "STATUS":
-                lock (gate) return File.Exists(markerPath) ? "OK generic" : "OK native";
-            case "REBIND":
-                return Rebind();
-            case "RESTORE":
-                return Restore("request");
-            default:
-                return "ERR bad_command";
+            lock (gate) return File.Exists(markerPath) ? "OK generic" : "OK native";
         }
+        if (text.Equals("REBIND", StringComparison.OrdinalIgnoreCase)) return Rebind(null);
+        if (text.StartsWith("REBIND ", StringComparison.OrdinalIgnoreCase))
+        {
+            var value = text.Substring("REBIND ".Length).Trim();
+            return ulong.TryParse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture,
+                out var address)
+                ? Rebind(address & 0xFFFF_FFFF_FFFF)
+                : "ERR bad_command";
+        }
+        if (text.Equals("RESTORE", StringComparison.OrdinalIgnoreCase)) return Restore("request");
+        return "ERR bad_command";
     }
 
-    string Rebind()
+    /// 标记内容：旧版 "1"（首个匹配）或 "addr=<12 位 HEX>"（定向）。
+    ulong? ReadMarkerAddress()
+    {
+        try
+        {
+            var text = File.ReadAllText(markerPath).Trim();
+            if (text.StartsWith("addr=", StringComparison.OrdinalIgnoreCase) &&
+                ulong.TryParse(text.AsSpan("addr=".Length), NumberStyles.HexNumber,
+                    CultureInfo.InvariantCulture, out var value))
+            {
+                return value & 0xFFFF_FFFF_FFFF;
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return null;
+    }
+
+    string Rebind(ulong? address)
     {
         lock (gate)
         {
+            if (File.Exists(markerPath))
+            {
+                var bound = ReadMarkerAddress();
+                if (bound == address)
+                {
+                    intendedGeneric = true;
+                    return "OK";
+                }
+                // 应用切换了连接的遥控器：先把旧设备恢复，再定向绑新目标。
+                RestoreInternal("switch");
+            }
             intendedGeneric = true;
-            if (File.Exists(markerPath)) return "OK";
-            string? instance = D2Binding.FindKeyboardInstance();
+            string? instance = D2Binding.FindKeyboardInstance(address);
             if (instance is null) return "ERR device_missing";
             Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
-            File.WriteAllText(markerPath, "1");
+            File.WriteAllText(markerPath, address is ulong target ? $"addr={target:X12}" : "1");
             var result = D2Binding.Install(instance, true);
             if (!result.Ok)
             {
@@ -122,26 +157,29 @@ internal sealed class D2Controller : IDisposable
 
     string Restore(string reason)
     {
-        lock (gate)
+        lock (gate) return RestoreInternal(reason);
+    }
+
+    string RestoreInternal(string reason)
+    {
+        intendedGeneric = false;
+        if (!File.Exists(markerPath)) return "OK";
+        var bound = ReadMarkerAddress();
+        string? instance = D2Binding.FindKeyboardInstance(bound);
+        if (instance is null)
         {
-            intendedGeneric = false;
-            if (!File.Exists(markerPath)) return "OK";
-            string? instance = D2Binding.FindKeyboardInstance();
-            if (instance is null)
-            {
-                log($"d2-control=restore reason={reason} result=deferred device_missing");
-                return "ERR device_missing";
-            }
-            var result = D2Binding.Install(instance, false);
-            if (!result.Ok)
-            {
-                log($"d2-control=restore result=err error={result.Error}");
-                return $"ERR install_{result.Error}";
-            }
-            TryDeleteMarker();
-            log($"d2-control=restore reason={reason} result=ok");
-            return result.NeedReboot ? "OK need_reboot" : "OK";
+            log($"d2-control=restore reason={reason} result=deferred device_missing");
+            return "ERR device_missing";
         }
+        var result = D2Binding.Install(instance, false);
+        if (!result.Ok)
+        {
+            log($"d2-control=restore result=err error={result.Error}");
+            return $"ERR install_{result.Error}";
+        }
+        TryDeleteMarker();
+        log($"d2-control=restore reason={reason} result=ok");
+        return result.NeedReboot ? "OK need_reboot" : "OK";
     }
 
     /// <summary>采集器已不在（注销/会话终止杀掉会话进程，或长时间拉不起来）：

@@ -91,10 +91,13 @@ internal static class D2Binding
     const int SPDIT_CLASSDRIVER = 2;
 
     /// <summary>First present device whose instance id carries the remote marker.</summary>
-    public static string? FindKeyboardInstance()
+    /// <summary>找键盘子设备；address = 遥控器 BLE 地址（低 48 位）时只匹配该设备
+    /// （多台小米遥控器共享同一 VID/PID，不能取第一个匹配）。</summary>
+    public static string? FindKeyboardInstance(ulong? address = null)
     {
         IntPtr set = SetupDiGetClassDevsW(IntPtr.Zero, null, IntPtr.Zero, DIGCF_ALLCLASSES | DIGCF_PRESENT);
         if (set == IntPtr.Zero || set == new IntPtr(-1)) return null;
+        var needle = address is ulong target ? "_" + target.ToString("X12") : null;
         try
         {
             for (int index = 0; ; index++)
@@ -102,11 +105,11 @@ internal static class D2Binding
                 var current = new SP_DEVINFO_DATA { cbSize = Marshal.SizeOf(typeof(SP_DEVINFO_DATA)) };
                 if (!SetupDiEnumDeviceInfo(set, index, ref current)) break;
                 var id = new StringBuilder(1024);
-                if (SetupDiGetDeviceInstanceIdW(set, ref current, id, id.Capacity, out _) &&
-                    id.ToString().Contains(InstanceMarker, StringComparison.OrdinalIgnoreCase))
-                {
-                    return id.ToString();
-                }
+                if (!SetupDiGetDeviceInstanceIdW(set, ref current, id, id.Capacity, out _)) continue;
+                var text = id.ToString();
+                if (!text.Contains(InstanceMarker, StringComparison.OrdinalIgnoreCase)) continue;
+                if (needle is not null && !text.Contains(needle, StringComparison.OrdinalIgnoreCase)) continue;
+                return text;
             }
             return null;
         }

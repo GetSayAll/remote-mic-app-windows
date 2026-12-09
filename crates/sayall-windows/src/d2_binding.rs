@@ -56,7 +56,8 @@ pub fn guard_action(intent: bool, attached: bool, binding: GuardBinding) -> Guar
 /// dry-run/单元测试用内存实现。
 pub trait BindingBackend {
     fn status(&mut self) -> Result<GuardBinding, String>;
-    fn rebind(&mut self) -> Result<InstallOutcome, String>;
+    /// `target` = Some(12 位 BLE 地址) 时只改绑该设备；None = 沿用第一个匹配（v1 兼容）。
+    fn rebind(&mut self, target: Option<u64>) -> Result<InstallOutcome, String>;
     fn restore(&mut self) -> Result<InstallOutcome, String>;
 }
 
@@ -104,8 +105,14 @@ impl D2Guard {
         }
     }
 
-    /// 采集器每拍调用。`intent` = 意图管道存活；`attached` = 应用中继在线。
-    pub fn tick(&mut self, intent: bool, attached: bool, now: Instant) -> Vec<GuardEvent> {
+    /// 采集器每拍调用。`intent` = 意图管道存活（且目标可用）；`attached` = 应用中继在线。
+    pub fn tick(
+        &mut self,
+        intent: bool,
+        attached: bool,
+        target: Option<u64>,
+        now: Instant,
+    ) -> Vec<GuardEvent> {
         let mut events = Vec::new();
         if self.next_retry.is_some_and(|deadline| now < deadline) {
             return events;
@@ -114,7 +121,7 @@ impl D2Guard {
             GuardAction::Noop => {}
             GuardAction::Rebind => {
                 events.push(GuardEvent::RebindStarting);
-                match self.backend.rebind() {
+                match self.backend.rebind(target) {
                     Ok(_) => {
                         self.binding = GuardBinding::Generic;
                         self.missing_reported = false;
@@ -210,6 +217,20 @@ pub const INTENT_PIPE_NAME_PREFIX: &str = r"\\.\pipe\SayAll.Rc003D2Intent.v1.";
 /// 客户端（采集器）在连接后必须读到的握手行，用于确认协议而不是同名管道。
 pub const INTENT_GREETING: &[u8] = b"SayAllD2Intent/1\n";
 
+/// v2 握手：第一行同上版本号，第二行 `addr=<12 位 HEX>` 或 `addr=`（应用未连接）。
+pub const INTENT_GREETING_V2: &[u8] = b"SayAllD2Intent/2\n";
+
+/// 意图通道声明的改绑目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntentTarget {
+    /// v1 应用不带地址：沿用「第一个共享 VID/PID 匹配实例」（兼容旧版本）。
+    Legacy,
+    /// 应用当前连接遥控器的 BLE 地址（低 48 位）。
+    Address(u64),
+    /// v2 应用明确没有连接遥控器：不保持改绑（有标记则恢复）。
+    None,
+}
+
 /// 清理原型遗留的意图文件（文件已被管道取代）。返回是否真的删除了文件。
 pub fn clear_legacy_intent_file() -> bool {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
@@ -287,11 +308,17 @@ fn intent_server_loop(name: String, raw: usize) {
                 continue;
             }
         }
+        let greeting = intent_greeting();
         unsafe {
-            let _ = WriteFile(handle, Some(INTENT_GREETING), None, None);
+            let _ = WriteFile(handle, Some(&greeting), None, None);
         }
+        let sent = greeting;
         loop {
             std::thread::sleep(Duration::from_millis(500));
+            // 连接目标变化（切换/断开遥控器）：断开让采集器重读握手，按新地址定向。
+            if intent_greeting() != sent {
+                break;
+            }
             if unsafe { PeekNamedPipe(handle, None, 0, None, None, None) }.is_err() {
                 break;
             }
@@ -314,34 +341,63 @@ fn wait_pipe(name: &str) -> windows::Win32::Foundation::HANDLE {
     }
 }
 
+/// 应用侧握手：v2 + 当前连接遥控器地址（无连接时 `addr=` 空值）。
+#[cfg(windows)]
+fn intent_greeting() -> Vec<u8> {
+    let mut greeting = Vec::from(INTENT_GREETING_V2);
+    match crate::ble::active_remote_address() {
+        Some(address) => greeting.extend_from_slice(format!("addr={address:012X}\n").as_bytes()),
+        None => greeting.extend_from_slice(b"addr=\n"),
+    }
+    greeting
+}
+
 /// 采集器侧：已校验属主的意图连接；断开后 `alive()` 变 false。
 #[cfg(windows)]
 pub struct IntentLink {
     file: std::fs::File,
     pid: u32,
+    target: IntentTarget,
 }
 
 #[cfg(windows)]
 impl IntentLink {
     pub fn open(pid: u32) -> Result<Self, String> {
-        use std::io::Read;
         let name = format!("{INTENT_PIPE_NAME_PREFIX}{pid}");
         let mut file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&name)
             .map_err(|error| format!("open: {error}"))?;
-        let mut greeting = [0u8; INTENT_GREETING.len()];
-        file.read_exact(&mut greeting)
-            .map_err(|error| format!("greeting: {error}"))?;
-        if greeting != INTENT_GREETING {
+        let first = read_greeting_line(&mut file)?;
+        let target = if first == INTENT_GREETING {
+            IntentTarget::Legacy
+        } else if first == INTENT_GREETING_V2 {
+            let second = read_greeting_line(&mut file)?;
+            let text = std::str::from_utf8(&second).map_err(|_| "greeting_mismatch".to_owned())?;
+            let value = text
+                .trim_end()
+                .strip_prefix("addr=")
+                .ok_or_else(|| "greeting_mismatch".to_owned())?;
+            if value.is_empty() {
+                IntentTarget::None
+            } else {
+                let address =
+                    u64::from_str_radix(value, 16).map_err(|_| "greeting_mismatch".to_owned())?;
+                IntentTarget::Address(address & 0xFFFF_FFFF_FFFF)
+            }
+        } else {
             return Err("greeting_mismatch".to_owned());
-        }
-        Ok(Self { file, pid })
+        };
+        Ok(Self { file, pid, target })
     }
 
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    pub fn target(&self) -> IntentTarget {
+        self.target
     }
 
     /// 服务器进程退出/管道断开时返回 false。
@@ -351,6 +407,24 @@ impl IntentLink {
         use windows::Win32::System::Pipes::PeekNamedPipe;
         let handle = HANDLE(self.file.as_raw_handle() as *mut std::ffi::c_void);
         unsafe { PeekNamedPipe(handle, None, 0, None, None, None) }.is_ok()
+    }
+}
+
+#[cfg(windows)]
+fn read_greeting_line(file: &mut std::fs::File) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut line = Vec::with_capacity(32);
+    let mut byte = [0u8; 1];
+    loop {
+        file.read_exact(&mut byte)
+            .map_err(|error| format!("greeting: {error}"))?;
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            return Ok(line);
+        }
+        if line.len() > 64 {
+            return Err("greeting_mismatch".to_owned());
+        }
     }
 }
 
@@ -403,8 +477,12 @@ impl BindingBackend for ServiceBackend {
         }
     }
 
-    fn rebind(&mut self) -> Result<InstallOutcome, String> {
-        match self.call("REBIND")? {
+    fn rebind(&mut self, target: Option<u64>) -> Result<InstallOutcome, String> {
+        let command = match target {
+            Some(address) => format!("REBIND {address:012X}"),
+            None => "REBIND".to_owned(),
+        };
+        match self.call(&command)? {
             reply if reply.starts_with("OK") => Ok(InstallOutcome {
                 need_reboot: reply.contains("need_reboot"),
             }),
@@ -442,7 +520,7 @@ impl BindingBackend for DryRunBackend {
         Ok(self.binding)
     }
 
-    fn rebind(&mut self) -> Result<InstallOutcome, String> {
+    fn rebind(&mut self, _target: Option<u64>) -> Result<InstallOutcome, String> {
         self.binding = GuardBinding::Generic;
         Ok(InstallOutcome { need_reboot: false })
     }
@@ -728,6 +806,33 @@ mod tests {
         assert!(link.alive());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn intent_pipe_v2_carries_address_target() {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Storage::FileSystem::WriteFile;
+        use windows::Win32::System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe};
+        let pid = std::process::id() ^ 0x5A5A;
+        let name = format!("{INTENT_PIPE_NAME_PREFIX}{pid}");
+        let handle = create_intent_pipe(&name).expect("create test pipe");
+        let raw = handle.0 as usize;
+        let server = std::thread::spawn(move || {
+            let handle = HANDLE(raw as *mut std::ffi::c_void);
+            let _ = unsafe { ConnectNamedPipe(handle, None) };
+            let greeting = b"SayAllD2Intent/2
+addr=E85540B1B76B
+";
+            let _ = unsafe { WriteFile(handle, Some(greeting), None, None) };
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = unsafe { DisconnectNamedPipe(handle) };
+            let _ = unsafe { CloseHandle(handle) };
+        });
+        let link = IntentLink::open(pid).expect("open v2 intent pipe");
+        assert_eq!(link.target(), IntentTarget::Address(0xE855_40B1_B76B));
+        drop(link);
+        let _ = server.join();
+    }
+
     struct FakeBackend {
         binding: GuardBinding,
         rebind_error: Option<&'static str>,
@@ -758,7 +863,7 @@ mod tests {
             Ok(self.binding)
         }
 
-        fn rebind(&mut self) -> Result<InstallOutcome, String> {
+        fn rebind(&mut self, _target: Option<u64>) -> Result<InstallOutcome, String> {
             self.calls.push("rebind");
             match self.rebind_error {
                 Some(reason) => Err(reason.to_owned()),
@@ -818,9 +923,9 @@ mod tests {
     fn rebinds_when_attached_and_restores_on_detach() {
         let mut guard = guard_with(FakeBackend::native());
         let now = Instant::now();
-        assert!(guard.tick(false, false, now).is_empty());
-        assert!(guard.tick(true, false, now).is_empty());
-        let events = guard.tick(true, true, now);
+        assert!(guard.tick(false, false, None, now).is_empty());
+        assert!(guard.tick(true, false, None, now).is_empty());
+        let events = guard.tick(true, true, None, now);
         assert_eq!(
             events,
             vec![GuardEvent::RebindStarting, GuardEvent::Rebound]
@@ -828,9 +933,9 @@ mod tests {
         assert_eq!(guard.binding(), GuardBinding::Generic);
 
         assert!(guard
-            .tick(true, true, now + Duration::from_secs(1))
+            .tick(true, true, None, now + Duration::from_secs(1))
             .is_empty());
-        let events = guard.tick(true, false, now + Duration::from_secs(2));
+        let events = guard.tick(true, false, None, now + Duration::from_secs(2));
         assert_eq!(events, vec![GuardEvent::Restored]);
         assert_eq!(guard.binding(), GuardBinding::Native);
     }
@@ -839,11 +944,14 @@ mod tests {
     fn service_state_generic_restores_when_idle_and_keeps_when_attached() {
         let now = Instant::now();
         let mut guard = guard_with(FakeBackend::generic());
-        assert_eq!(guard.tick(false, false, now), vec![GuardEvent::Restored]);
+        assert_eq!(
+            guard.tick(false, false, None, now),
+            vec![GuardEvent::Restored]
+        );
         assert_eq!(guard.binding(), GuardBinding::Native);
 
         let mut guard = guard_with(FakeBackend::generic());
-        assert!(guard.tick(true, true, now).is_empty());
+        assert!(guard.tick(true, true, None, now).is_empty());
         assert_eq!(guard.binding(), GuardBinding::Generic);
     }
 
@@ -862,7 +970,7 @@ mod tests {
             Ok(*self.0.lock().unwrap())
         }
 
-        fn rebind(&mut self) -> Result<InstallOutcome, String> {
+        fn rebind(&mut self, _target: Option<u64>) -> Result<InstallOutcome, String> {
             *self.0.lock().unwrap() = GuardBinding::Generic;
             Ok(InstallOutcome { need_reboot: false })
         }
@@ -893,7 +1001,7 @@ mod tests {
         };
         let mut guard = guard_with(backend);
         let now = Instant::now();
-        let events = guard.tick(true, true, now);
+        let events = guard.tick(true, true, None, now);
         assert_eq!(
             events,
             vec![
@@ -907,10 +1015,15 @@ mod tests {
 
         // 退避期内不重试。
         assert!(guard
-            .tick(true, true, now + Duration::from_secs(1))
+            .tick(true, true, None, now + Duration::from_secs(1))
             .is_empty());
         // 退避期满重试。
-        let events = guard.tick(true, true, now + DEFAULT_RETRY + Duration::from_secs(1));
+        let events = guard.tick(
+            true,
+            true,
+            None,
+            now + DEFAULT_RETRY + Duration::from_secs(1),
+        );
         assert_eq!(events.first(), Some(&GuardEvent::RebindStarting));
     }
 
@@ -923,14 +1036,19 @@ mod tests {
         let mut guard = guard_with(backend);
         let now = Instant::now();
         assert_eq!(
-            guard.tick(true, true, now),
+            guard.tick(true, true, None, now),
             vec![GuardEvent::RebindStarting, GuardEvent::DeviceMissing]
         );
         assert!(guard
-            .tick(true, true, now + Duration::from_secs(1))
+            .tick(true, true, None, now + Duration::from_secs(1))
             .is_empty());
         assert_eq!(guard.binding(), GuardBinding::Native);
-        let events = guard.tick(true, true, now + DEFAULT_RETRY + Duration::from_secs(1));
+        let events = guard.tick(
+            true,
+            true,
+            None,
+            now + DEFAULT_RETRY + Duration::from_secs(1),
+        );
         assert_eq!(events, vec![GuardEvent::RebindStarting]);
     }
 
@@ -948,7 +1066,7 @@ mod tests {
             fn status(&mut self) -> Result<GuardBinding, String> {
                 Ok(self.binding)
             }
-            fn rebind(&mut self) -> Result<InstallOutcome, String> {
+            fn rebind(&mut self, _target: Option<u64>) -> Result<InstallOutcome, String> {
                 if self.missing.load(Ordering::Relaxed) {
                     Err("device_missing".to_owned())
                 } else {
@@ -971,14 +1089,19 @@ mod tests {
         );
         let now = Instant::now();
         assert_eq!(
-            guard.tick(true, true, now),
+            guard.tick(true, true, None, now),
             vec![GuardEvent::RebindStarting, GuardEvent::DeviceMissing]
         );
         assert_eq!(guard.binding(), GuardBinding::Native);
 
         // 用户在这段时间里连上了遥控器（键盘子设备节点出现）。
         missing.store(false, Ordering::Relaxed);
-        let events = guard.tick(true, true, now + DEFAULT_RETRY + Duration::from_secs(1));
+        let events = guard.tick(
+            true,
+            true,
+            None,
+            now + DEFAULT_RETRY + Duration::from_secs(1),
+        );
         assert_eq!(
             events,
             vec![GuardEvent::RebindStarting, GuardEvent::Rebound]

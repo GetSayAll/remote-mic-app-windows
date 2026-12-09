@@ -29,7 +29,7 @@ mod collector {
     };
     use sayall_windows::bthport_etw_relay::{encode, PIPE_PREFIX};
     use sayall_windows::d2_binding::{
-        BindingBackend, D2Guard, DryRunBackend, GuardBinding, GuardEvent, IntentLink,
+        BindingBackend, D2Guard, DryRunBackend, GuardBinding, GuardEvent, IntentLink, IntentTarget,
         ServiceBackend, SetupApiBackend, INTENT_PIPE_NAME_PREFIX,
     };
     use sayall_windows::relay_common::{parse_token, TOKEN_HELLO, TOKEN_LEN};
@@ -270,6 +270,7 @@ mod collector {
         // 主循环：发现 → 验证 → 连接 → 转发。
         let mut lock_paused = false;
         let mut pause_retry = Instant::now();
+        let mut last_target: Option<IntentTarget> = None;
         loop {
             if d2_stop_requested(d2_stop) {
                 return d2_stop_and_restore(&mut d2_guard, &logger);
@@ -283,6 +284,7 @@ mod collector {
                 &mut lock_paused,
                 &mut pause_retry,
                 &frames_paused,
+                &mut last_target,
                 &logger,
             );
             let Some(pid) = discover_pipe_pid(PIPE_PREFIX) else {
@@ -335,6 +337,7 @@ mod collector {
                                 &mut lock_paused,
                                 &mut pause_retry,
                                 &frames_paused,
+                                &mut last_target,
                                 &logger,
                             );
                             last_guard_tick = Instant::now();
@@ -353,6 +356,7 @@ mod collector {
                             &mut lock_paused,
                             &mut pause_retry,
                             &frames_paused,
+                            &mut last_target,
                             &logger,
                         );
                         last_guard_tick = Instant::now();
@@ -373,6 +377,7 @@ mod collector {
                 &mut lock_paused,
                 &mut pause_retry,
                 &frames_paused,
+                &mut last_target,
                 &logger,
             );
             std::thread::sleep(POLL);
@@ -415,10 +420,10 @@ mod collector {
     }
 
     impl IntentWatch {
-        fn alive(&mut self, allow: &AllowList, logger: &Logger) -> bool {
+        fn state(&mut self, allow: &AllowList, logger: &Logger) -> (bool, IntentTarget) {
             if let Some(link) = &self.link {
                 if link.alive() {
-                    return true;
+                    return (true, link.target());
                 }
                 self.link = None;
             }
@@ -426,17 +431,21 @@ mod collector {
                 if allow.verify(pid).is_ok() {
                     match IntentLink::open(pid) {
                         Ok(link) => {
-                            logger.log(&format!("d2_intent state=on pid={pid}"));
+                            let target = link.target();
+                            logger.log(&format!(
+                                "d2_intent state=on pid={pid} target={}",
+                                intent_target_label(target)
+                            ));
                             self.logged = Some(true);
                             self.link = Some(link);
-                            return true;
+                            return (true, target);
                         }
                         Err(reason) => {
                             if self.logged != Some(false) {
                                 logger.log(&format!("d2_intent state=off reason=open:{reason}"));
                                 self.logged = Some(false);
                             }
-                            return false;
+                            return (false, IntentTarget::None);
                         }
                     }
                 }
@@ -445,7 +454,15 @@ mod collector {
                 logger.log("d2_intent state=off");
                 self.logged = Some(false);
             }
-            false
+            (false, IntentTarget::None)
+        }
+    }
+
+    fn intent_target_label(target: IntentTarget) -> &'static str {
+        match target {
+            IntentTarget::Legacy => "legacy",
+            IntentTarget::Address(_) => "address",
+            IntentTarget::None => "none",
         }
     }
 
@@ -454,13 +471,34 @@ mod collector {
         intent: &mut IntentWatch,
         allow: &AllowList,
         attached: bool,
+        last_target: &mut Option<IntentTarget>,
         logger: &Logger,
     ) {
         let Some(guard) = guard.as_mut() else {
             return;
         };
-        let intent_on = intent.alive(allow, logger);
-        let events = guard.tick(intent_on, attached, Instant::now());
+        let (intent_on, target) = intent.state(allow, logger);
+        let target_present = !matches!(target, IntentTarget::None);
+        let target_address = match target {
+            IntentTarget::Address(address) => Some(address),
+            _ => None,
+        };
+        // 首次按 Legacy 比较；目标切换/应用断开时先恢复旧目标，再按新目标重绑。
+        let changed = last_target.map_or(target != IntentTarget::Legacy, |previous| {
+            previous != target
+        });
+        if changed && guard.binding() == GuardBinding::Generic {
+            for event in guard.shutdown() {
+                logger.log(&d2_event_line(&event));
+            }
+        }
+        *last_target = Some(target);
+        let events = guard.tick(
+            intent_on && target_present,
+            attached,
+            target_address,
+            Instant::now(),
+        );
         for event in events {
             logger.log(&d2_event_line(&event));
         }
@@ -479,6 +517,7 @@ mod collector {
         paused: &mut bool,
         next_retry: &mut Instant,
         frames_paused: &AtomicBool,
+        last_target: &mut Option<IntentTarget>,
         logger: &Logger,
     ) {
         let locked =
@@ -507,12 +546,12 @@ mod collector {
             if let Some(guard) = guard.as_mut() {
                 guard.resync();
             }
-            d2_tick(guard, intent, allow, attached, logger);
+            d2_tick(guard, intent, allow, attached, last_target, logger);
             frames_paused.store(false, Ordering::SeqCst);
             logger.log("d2_guard phase=resume reason=session_unlock");
             return;
         }
-        d2_tick(guard, intent, allow, attached, logger);
+        d2_tick(guard, intent, allow, attached, last_target, logger);
     }
 
     fn d2_stop_requested(handle: Option<HANDLE>) -> bool {
