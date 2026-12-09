@@ -20,9 +20,10 @@ use sayall_windows::raw_input::RemoteButton;
 pub const PANEL_WINDOW_LABEL: &str = "common-phrases-panel";
 /// 浮层窗口页面（vite 的第二入口，见 `common-phrases-panel.html`）。
 const PANEL_WINDOW_PAGE: &str = "common-phrases-panel.html";
-/// 窗口逻辑尺寸：面板本体 300×360，四周留出一点余量给圆角阴影。
+/// 窗口逻辑尺寸：面板本体 300×360，四周留出一点余量给圆角阴影；
+/// 高度多留 20px，保证顶部失败提示换行后仍在窗口内（2026-12-08）。
 const PANEL_WINDOW_WIDTH: f64 = 300.0;
-const PANEL_WINDOW_HEIGHT: f64 = 372.0;
+const PANEL_WINDOW_HEIGHT: f64 = 392.0;
 
 /// 已安装的常用语组件（`None` = 未注入私有组件，能力不可用）。
 static PANEL_HOST: OnceLock<Option<Arc<dyn CommonPhraseHost>>> = OnceLock::new();
@@ -258,6 +259,8 @@ pub struct CommonPhrasePanelSnapshot {
     /// 一次性失败提示的原因 key（读取即消费；界面按 key 分叉文案）。
     pub notice: Option<String>,
     pub entries: Vec<CommonPhrasePanelEntryWire>,
+    /// 「按应用信任」确认提示（自绘应用没有可访问输入框时）。
+    pub trust_prompt: Option<CommonPhraseTrustPromptWire>,
 }
 
 /// 面板一个位置（前端契约；button 为 `ok`/`left`/`up`/`right`/`down`）。
@@ -266,6 +269,13 @@ pub struct CommonPhrasePanelSnapshot {
 pub struct CommonPhrasePanelEntryWire {
     pub button: String,
     pub label: String,
+}
+
+/// 「按应用信任」确认提示（前端契约）。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommonPhraseTrustPromptWire {
+    pub app_name: String,
 }
 
 fn access_label(access: CommonPhraseAccess) -> &'static str {
@@ -297,6 +307,11 @@ pub fn common_phrase_panel_snapshot() -> CommonPhrasePanelSnapshot {
                     })
                 })
                 .collect(),
+            trust_prompt: host
+                .trust_prompt()
+                .map(|prompt| CommonPhraseTrustPromptWire {
+                    app_name: prompt.app_name,
+                }),
         },
         None => CommonPhrasePanelSnapshot {
             available,
@@ -305,6 +320,7 @@ pub fn common_phrase_panel_snapshot() -> CommonPhrasePanelSnapshot {
             preview_mode: false,
             notice: None,
             entries: Vec::new(),
+            trust_prompt: None,
         },
     }
 }

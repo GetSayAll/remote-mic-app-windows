@@ -540,6 +540,7 @@ beforeEach(() => {
     previewMode: false,
     notice: null,
     entries: [],
+    trustPrompt: null,
   });
   // 「锁定当前按键」偏好（2026-10-18）：同样显式重置实现（mockReset 清实现，再给默认值）。
   vi.mocked(getLockMappingSelection).mockReset();
@@ -916,6 +917,7 @@ describe("buttons mapping page", () => {
       previewMode: false,
       notice: null,
       entries: [],
+      trustPrompt: null,
     });
     const wrapper = await mountPage();
     await flushPromises();
@@ -956,6 +958,7 @@ describe("buttons mapping page", () => {
       previewMode: false,
       notice: null,
       entries: [],
+      trustPrompt: null,
     });
     const wrapper = await mountPage();
     await flushPromises();

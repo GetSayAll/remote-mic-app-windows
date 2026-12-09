@@ -3472,6 +3472,13 @@ export interface CommonPhrasePanelSnapshot {
   /** 一次性失败提示的原因 key（**读取即消费**，Rust 侧读取后清空）；无提示为 null。 */
   notice: string | null;
   entries: CommonPhrasePanelEntry[];
+  /** 「按应用信任」确认提示（自绘应用没有可访问输入框时）。 */
+  trustPrompt: CommonPhraseTrustPrompt | null;
+}
+
+/** 「按应用信任」确认提示：按键映射由宿主处理，界面只负责展示。 */
+export interface CommonPhraseTrustPrompt {
+  appName: string;
 }
 
 /** 空快照：未注入私有组件或浏览器预览环境的回落值。 */
@@ -3483,6 +3490,7 @@ export function emptyCommonPhrasePanelSnapshot(): CommonPhrasePanelSnapshot {
     previewMode: false,
     notice: null,
     entries: [],
+    trustPrompt: null,
   };
 }
 
@@ -3580,6 +3588,19 @@ export interface CommonPhraseEditorSnapshot {
   entries: CommonPhraseEditorEntry[];
   /** 五个位置（ok/left/up/right/down）→ 条目 id；无分配的键位缺键。 */
   assignments: Record<string, string>;
+  /** 已允许「直接插入」的应用（自绘应用没有可访问输入框时由用户确认加入）。 */
+  trustedApps: CommonPhraseTrustedApp[];
+}
+
+/** 已允许直接插入的应用。 */
+export interface CommonPhraseTrustedApp {
+  path: string;
+  name: string;
+}
+
+/** 从信任列表移除应用；之后该应用恢复输入框检测。 */
+export async function removeTrustedApp(path: string): Promise<void> {
+  await dispatchCommonPhrase("trust_remove", { path });
 }
 
 /** 读取编辑器快照。未接通时抛错（调用方按会员提示处理）。 */

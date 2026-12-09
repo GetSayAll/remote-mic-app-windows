@@ -48,6 +48,13 @@ pub struct CommonPhrasePanelEntry {
     pub label: String,
 }
 
+/// 常用语插入的「按应用信任」提示（自绘应用没有可访问输入框时）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommonPhraseTrustPrompt {
+    /// 需要确认的应用显示名（如 `Weixin`）。
+    pub app_name: String,
+}
+
 /// 可选常用语组件适配接口。所有方法都有默认实现（不可用 + 不认领），
 /// 因此未接入私有组件时引擎行为与改动前完全一致。
 pub trait CommonPhraseHost: Send + Sync {
@@ -136,6 +143,11 @@ pub trait CommonPhraseHost: Send + Sync {
     /// 面板是否处于「常用语示例」（只读预览）模式。
     fn panel_preview_mode(&self) -> bool {
         false
+    }
+
+    /// 「按应用信任」确认提示；无待确认的应用时返回 `None`。
+    fn trust_prompt(&self) -> Option<CommonPhraseTrustPrompt> {
+        None
     }
 
     /// 下行命令通道：编辑器（"调整常用语"）等扩展能力走这里，公开侧用一条
