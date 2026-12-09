@@ -29,10 +29,6 @@ pub enum FocusInputState {
     Available,
     /// 有可访问树，但聚焦元素不是可用输入框（菜单、按钮、只读区等）。
     NotEditable,
-    /// 聚焦元素是菜单/菜单项（原生 Menu 键或右键菜单打开）。调用方可先按 Esc
-    /// 收起后重试校验；Win32 的 GetGUIThreadInfo 看不到 XAML/自绘菜单，UIA 的
-    /// 控件类型是更可靠的判据。
-    MenuOpen,
     /// 前台应用没有可访问的文本输入（自绘界面，聚焦元素只是窗口壳）。
     NoAccessibleInput,
     /// 焦点在别的进程（用户已经切走）。
@@ -84,17 +80,16 @@ mod imp {
         UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
         UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
         UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsPasswordPropertyId,
-        UIA_IsTextPatternAvailablePropertyId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
-        UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_TextPatternId, UIA_ValuePatternId,
-        UIA_CONTROLTYPE_ID, UIA_PATTERN_ID,
+        UIA_IsTextPatternAvailablePropertyId, UIA_NamePropertyId, UIA_TextPatternId,
+        UIA_ValuePatternId, UIA_CONTROLTYPE_ID, UIA_PATTERN_ID,
     };
     use windows::Win32::UI::HiDpi::{
         GetThreadDpiAwarenessContext, SetThreadDpiAwarenessContext,
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetForegroundWindow, GetGUIThreadInfo, GetPhysicalCursorPos,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, GUITHREADINFO,
+        EnumWindows, GetForegroundWindow, GetPhysicalCursorPos, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible,
     };
 
     /// 单次遍历的元素上限（防止异常应用把树撑爆）。
@@ -230,33 +225,6 @@ mod imp {
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         (pid != 0).then_some(pid)
-    }
-
-    /// 前台线程当前是否处于原生菜单循环（Menu 键/右键菜单弹层）。
-    ///
-    /// 只读查询：`GUI_INMENUMODE`/`GUI_SYSTEMMENUMODE`/`GUI_POPUPMENUMODE`
-    /// 任一置位，或线程持有 `hwndMenuOwner`，都视为菜单打开。常用语插入前由
-    /// 调用方决定是否先按 Esc 收起（原生 Menu 键在「全按键支持」关闭时仍会
-    /// 送达前台应用，菜单会抢走输入焦点）。
-    pub fn foreground_menu_open() -> bool {
-        let hwnd = unsafe { GetForegroundWindow() };
-        if hwnd.is_invalid() {
-            return false;
-        }
-        let mut pid = 0u32;
-        let thread_id = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if thread_id == 0 {
-            return false;
-        }
-        let mut info = GUITHREADINFO {
-            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        if unsafe { GetGUIThreadInfo(thread_id, &mut info) }.is_err() {
-            return false;
-        }
-        // GUI_INMENUMODE=0x4, GUI_SYSTEMMENUMODE=0x8, GUI_POPUPMENUMODE=0x10
-        (info.flags.0 & 0x1C) != 0 || !info.hwndMenuOwner.0.is_null()
     }
 
     /// 当前前台进程的完整可执行文件路径（读不到为 `None`）。
@@ -850,26 +818,11 @@ mod imp {
             if candidate.passes_learning_gate() {
                 return FocusInputState::Available;
             }
-            // 菜单/菜单项：原生 Menu 键与右键菜单都会把焦点放到这里。Win32 的
-            // GetGUIThreadInfo 对 XAML/自绘菜单不可靠，UIA 控件类型是更稳的判据。
-            if focused_is_menu(&focused) {
-                return FocusInputState::MenuOpen;
-            }
             let focused_is_root = same_element(session, &root, &focused);
             let has_text = has_text_control_descendant(session, &root);
             classify_focus_state(false, focused_is_root, has_text)
         })
         .unwrap_or(FocusInputState::NotAccessible)
-    }
-
-    /// 聚焦元素是否是菜单/菜单项/菜单栏。
-    fn focused_is_menu(element: &IUIAutomationElement) -> bool {
-        let Ok(control_type) = (unsafe { element.CurrentControlType() }) else {
-            return false;
-        };
-        control_type == UIA_MenuItemControlTypeId
-            || control_type == UIA_MenuControlTypeId
-            || control_type == UIA_MenuBarControlTypeId
     }
 
     /// 聚焦元素是否就是窗口根（部分 provider 每次返回新的包装对象，不能只比指针）。
@@ -1272,7 +1225,7 @@ mod imp {
 #[cfg(windows)]
 pub use imp::{
     capture_focused_target, capture_for_process, current_process_id, focus_best, focus_target,
-    focused_input_available, focused_input_state, foreground_executable_path, foreground_menu_open,
+    focused_input_available, focused_input_state, foreground_executable_path,
     foreground_process_id, foreground_title_len, process_alive, scan_candidates, window_of_process,
     FocusAttempt, WindowsFocusBackend,
 };
