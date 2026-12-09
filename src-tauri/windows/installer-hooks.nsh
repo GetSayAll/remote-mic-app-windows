@@ -701,6 +701,19 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
         Goto sayall_phone_service_delete
       ${EndIf}
     sayall_phone_service_delete_done:
+    ; D2 fail-open: if the service was already stopped while the remote stayed
+    ; on the HID-compliant binding, restore the normal keyboard driver before
+    ; the payload goes away. The uninstaller is elevated; keep the state marker
+    ; when the remote is absent so a later reinstall still restores it.
+    IfFileExists "$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" 0 sayall_d2_restore_absent
+      nsExec::Exec '"$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" --d2-restore'
+      Pop $0
+      DetailPrint "D2 keyboard restore exit=$0"
+      ${If} $0 = 0
+        Delete "$LOCALAPPDATA\SayAll\d2.state"
+      ${EndIf}
+    sayall_d2_restore_absent:
+    Delete "$LOCALAPPDATA\SayAll\d2.intent"
     RMDir /r "$PROGRAMFILES64\SayAllPhoneVoiceTest"
     Push $R7
     ReadEnvStr $R7 "ProgramData"

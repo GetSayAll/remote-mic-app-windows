@@ -219,6 +219,15 @@ function New-RelayToken {
     Write-Host "[token] provisioned"
 }
 
+function Get-CommandExe([string]$CommandLine) {
+    $text = $CommandLine.Trim()
+    if ($text.StartsWith('"')) {
+        $end = $text.IndexOf('"', 1)
+        if ($end -gt 1) { return $text.Substring(1, $end - 1) }
+    }
+    return ($text -split '\s+')[0]
+}
+
 function Assert-ServiceRegistration([string]$ExpectedPath) {
     $registration = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
     if (-not $registration) { return }
@@ -232,6 +241,16 @@ function Assert-ServiceRegistration([string]$ExpectedPath) {
         $registration = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
     }
     if ($registration -and ($registration.PathName -ne $ExpectedPath -or $registration.StartName -ne "LocalSystem")) {
+        # Same binary but changed service flags (e.g. a new --d2-guard argument):
+        # treat as an upgrade, re-register instead of failing the install. Never
+        # replace a registration that points at a different executable or account.
+        $sameExe = $registration.StartName -eq "LocalSystem" -and
+            ((Get-CommandExe $registration.PathName) -ieq (Get-CommandExe $ExpectedPath))
+        if ($sameExe) {
+            Write-Host "[svc] service flags changed; re-registering"
+            Remove-SayAllService
+            return
+        }
         throw "Existing service registration differs; no changes made"
     }
 }
@@ -339,9 +358,32 @@ function Install-Service {
     }
 }
 
+function Restore-D2Keyboard {
+    $restoreExe = Join-Path $installDir "sayall-bth-etw-collector.exe"
+    $exit = 1
+    if (Test-Path -LiteralPath $restoreExe -PathType Leaf) {
+        & $restoreExe --d2-restore | Out-Host
+        $exit = $LASTEXITCODE
+        Write-Host ("[d2] keyboard restore exit=" + $exit)
+    }
+    if ($exit -eq 0) {
+        if ($env:LOCALAPPDATA) {
+            foreach ($name in @("d2.state", "d2.intent")) {
+                $path = Join-Path $env:LOCALAPPDATA ("SayAll\" + $name)
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+            }
+        }
+    } else {
+        # Device absent or restore failed: keep the marker so a later reinstall
+        # still fail-open restores the keyboard when the remote reappears.
+        Write-Warning "[d2] restore incomplete (exit $exit); state marker kept"
+    }
+}
+
 function Uninstall-Service {
     Assert-Admin
     Remove-SayAllService
+    Restore-D2Keyboard
     Write-Host "[svc] $serviceName removed"
     Write-Host "[driver] shared USB/IP driver left in place (other tools may use it)"
     if ($PurgeData) {

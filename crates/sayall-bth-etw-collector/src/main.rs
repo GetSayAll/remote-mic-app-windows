@@ -29,7 +29,8 @@ mod collector {
     };
     use sayall_windows::bthport_etw_relay::{encode, PIPE_PREFIX};
     use sayall_windows::d2_binding::{
-        BindingBackend, D2Guard, DryRunBackend, GuardEvent, SetupApiBackend,
+        BindingBackend, D2Guard, DryRunBackend, GuardEvent, IntentLink, SetupApiBackend,
+        INTENT_PIPE_NAME_PREFIX,
     };
     use sayall_windows::relay_common::{parse_token, TOKEN_HELLO, TOKEN_LEN};
     use sha2::{Digest, Sha256};
@@ -80,10 +81,13 @@ mod collector {
     }
 
     pub fn run() -> std::process::ExitCode {
+        // 卸载器兜底：恢复键盘绑定即可退出（无需 token/ETW，需管理员）。
+        if std::env::args().skip(1).any(|arg| arg == "--d2-restore") {
+            return restore_binding_cli();
+        }
         let mut token_file: Option<String> = None;
         let mut allow_file: Option<String> = None;
         let mut log_file: Option<String> = None;
-        let mut d2_intent_file: Option<String> = None;
         let mut d2_state_file: Option<String> = None;
         let mut d2_stop_event: Option<String> = None;
         let mut d2_guard_flag = false;
@@ -93,7 +97,6 @@ mod collector {
                 "--token-file" => token_file = args.next(),
                 "--allow-file" => allow_file = args.next(),
                 "--log-file" => log_file = args.next(),
-                "--d2-intent-file" => d2_intent_file = args.next(),
                 "--d2-state-file" => d2_state_file = args.next(),
                 "--d2-stop-event" => d2_stop_event = args.next(),
                 "--d2-guard" => d2_guard_flag = true,
@@ -125,25 +128,17 @@ mod collector {
             return std::process::ExitCode::from(3);
         };
 
-        // D2 改绑守卫（可选）：意图文件存在 + 应用在线 → 改绑；否则恢复键盘。
-        // 状态文件存在 = 上一次可能已改绑，启动后先按「已改绑」处理（fail-open）。
-        // 默认路径取用户环境块的 %LOCALAPPDATA%\\SayAll（采集器以用户提权令牌
-        // 运行并继承用户环境），应用侧同路径写意图。
-        let d2_files = match (d2_intent_file, d2_state_file) {
-            (Some(intent), Some(state)) => Some((PathBuf::from(intent), PathBuf::from(state))),
-            (None, None) if d2_guard_flag => std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .map(|base| {
-                    let dir = base.join("SayAll");
-                    (dir.join("d2.intent"), dir.join("d2.state"))
-                }),
-            (None, None) => None,
-            _ => {
-                eprintln!("--d2-intent-file and --d2-state-file must be used together");
-                return std::process::ExitCode::from(2);
-            }
+        // D2 改绑守卫（可选）：意图管道（属主经 relay.allow 校验）+ 应用在线
+        // → 改绑；否则恢复键盘。状态文件存在 = 上一次可能已改绑，启动后先按
+        // 「已改绑」处理（fail-open）。状态文件取用户环境块的
+        // %LOCALAPPDATA%\\SayAll（采集器以用户提权令牌运行并继承用户环境）。
+        let d2_state = match d2_state_file {
+            Some(state) => Some(PathBuf::from(state)),
+            None if d2_guard_flag => std::env::var_os("LOCALAPPDATA")
+                .map(|base| PathBuf::from(base).join("SayAll").join("d2.state")),
+            None => None,
         };
-        if d2_guard_flag && d2_files.is_none() {
+        if d2_guard_flag && d2_state.is_none() {
             logger.log("d2_guard enabled=0 reason=localappdata_missing");
         }
         let d2_stop = d2_stop_event.as_deref().and_then(|name| {
@@ -154,20 +149,20 @@ mod collector {
             logger.log("d2_guard notice=stop_event_missing");
         }
         let d2_dry_run = std::env::var("SAYALL_RC003_D2_DRY_RUN").is_ok_and(|value| value == "1");
-        let mut d2_guard = d2_files.map(|(intent, state)| {
+        let mut d2_guard = d2_state.map(|state| {
             let backend: Box<dyn BindingBackend> = if d2_dry_run {
                 Box::new(DryRunBackend)
             } else {
                 Box::new(SetupApiBackend)
             };
             logger.log(&format!(
-                "d2_guard enabled=1 dry_run={} intent={} state={}",
+                "d2_guard enabled=1 dry_run={} intent=pipe state={}",
                 i32::from(d2_dry_run),
-                intent.display(),
                 state.display()
             ));
-            (D2Guard::new(backend, state), intent)
+            D2Guard::new(backend, state)
         });
+        let mut d2_intent = IntentWatch::default();
 
         let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(QUEUE);
         let overflowed = Arc::new(AtomicBool::new(false));
@@ -258,8 +253,8 @@ mod collector {
             if d2_stop_requested(d2_stop) {
                 return d2_stop_and_restore(&mut d2_guard, &logger);
             }
-            d2_tick(&mut d2_guard, false, &logger);
-            let Some(pid) = discover_relay_pid() else {
+            d2_tick(&mut d2_guard, &mut d2_intent, &allow, false, &logger);
+            let Some(pid) = discover_pipe_pid(PIPE_PREFIX) else {
                 std::thread::sleep(POLL);
                 continue;
             };
@@ -300,7 +295,7 @@ mod collector {
                             if d2_stop_requested(d2_stop) {
                                 return d2_stop_and_restore(&mut d2_guard, &logger);
                             }
-                            d2_tick(&mut d2_guard, true, &logger);
+                            d2_tick(&mut d2_guard, &mut d2_intent, &allow, true, &logger);
                             last_guard_tick = Instant::now();
                         }
                     }
@@ -308,7 +303,7 @@ mod collector {
                         if d2_stop_requested(d2_stop) {
                             return d2_stop_and_restore(&mut d2_guard, &logger);
                         }
-                        d2_tick(&mut d2_guard, true, &logger);
+                        d2_tick(&mut d2_guard, &mut d2_intent, &allow, true, &logger);
                         last_guard_tick = Instant::now();
                     }
                     Err(RecvTimeoutError::Disconnected) => {
@@ -318,16 +313,65 @@ mod collector {
                 }
             }
             logger.log("relay=detached");
-            d2_tick(&mut d2_guard, false, &logger);
+            d2_tick(&mut d2_guard, &mut d2_intent, &allow, false, &logger);
             std::thread::sleep(POLL);
         }
     }
 
-    fn d2_tick(guard: &mut Option<(D2Guard, PathBuf)>, attached: bool, logger: &Logger) {
-        let Some((guard, intent)) = guard.as_mut() else {
+    /// 意图管道发现状态：连接存活期间 intent=on；断开/属主校验失败即 off。
+    #[derive(Default)]
+    struct IntentWatch {
+        link: Option<IntentLink>,
+        logged: Option<bool>,
+    }
+
+    impl IntentWatch {
+        fn alive(&mut self, allow: &AllowList, logger: &Logger) -> bool {
+            if let Some(link) = &self.link {
+                if link.alive() {
+                    return true;
+                }
+                self.link = None;
+            }
+            if let Some(pid) = discover_pipe_pid(INTENT_PIPE_NAME_PREFIX) {
+                if allow.verify(pid).is_ok() {
+                    match IntentLink::open(pid) {
+                        Ok(link) => {
+                            logger.log(&format!("d2_intent state=on pid={pid}"));
+                            self.logged = Some(true);
+                            self.link = Some(link);
+                            return true;
+                        }
+                        Err(reason) => {
+                            if self.logged != Some(false) {
+                                logger.log(&format!("d2_intent state=off reason=open:{reason}"));
+                                self.logged = Some(false);
+                            }
+                            return false;
+                        }
+                    }
+                }
+            }
+            if self.logged != Some(false) {
+                logger.log("d2_intent state=off");
+                self.logged = Some(false);
+            }
+            false
+        }
+    }
+
+    fn d2_tick(
+        guard: &mut Option<D2Guard>,
+        intent: &mut IntentWatch,
+        allow: &AllowList,
+        attached: bool,
+        logger: &Logger,
+    ) {
+        let Some(guard) = guard.as_mut() else {
             return;
         };
-        let events = guard.tick(intent.exists(), attached, Instant::now());
+        let intent_on = intent.alive(allow, logger);
+        let events = guard.tick(intent_on, attached, Instant::now());
         for event in events {
             logger.log(&d2_event_line(&event));
         }
@@ -337,17 +381,40 @@ mod collector {
         handle.is_some_and(|handle| unsafe { WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 })
     }
 
-    fn d2_stop_and_restore(
-        guard: &mut Option<(D2Guard, PathBuf)>,
-        logger: &Logger,
-    ) -> std::process::ExitCode {
-        if let Some((guard, _)) = guard.as_mut() {
+    fn d2_stop_and_restore(guard: &mut Option<D2Guard>, logger: &Logger) -> std::process::ExitCode {
+        if let Some(guard) = guard.as_mut() {
             for event in guard.shutdown() {
                 logger.log(&d2_event_line(&event));
             }
         }
         logger.log("result=stopped reason=d2_stop_event");
         std::process::ExitCode::SUCCESS
+    }
+
+    /// 卸载器兜底：不依赖 token/ETW，直接把设备恢复为 keyboard.inf。
+    /// 卸载器兜底：不依赖 token/ETW，直接把设备恢复为 keyboard.inf。
+    /// 退出码：0=已恢复，2=设备不在场（无法判断/恢复），1=恢复失败。
+    fn restore_binding_cli() -> std::process::ExitCode {
+        let mut backend = SetupApiBackend;
+        match backend.find() {
+            Some(instance) => match backend.install_keyboard(&instance) {
+                Ok(outcome) => {
+                    eprintln!(
+                        "d2_restore result=ok need_reboot={}",
+                        i32::from(outcome.need_reboot)
+                    );
+                    std::process::ExitCode::SUCCESS
+                }
+                Err(reason) => {
+                    eprintln!("d2_restore result=err reason={reason}");
+                    std::process::ExitCode::from(1)
+                }
+            },
+            None => {
+                eprintln!("d2_restore result=absent");
+                std::process::ExitCode::from(2)
+            }
+        }
     }
 
     fn d2_event_line(event: &GuardEvent) -> String {
@@ -488,16 +555,17 @@ mod collector {
     }
 
     /// 发现最新的应用中继管道（取 pid 最大者，与手机中继同策略）。
+    /// 按管道名前缀发现应用进程（relay / D2 意图共用）。
     ///
     /// 管道命名空间用 `FindFirstFileW` 枚举：`std::fs::read_dir(r"\\.\pipe\")`
-    /// 在部分系统上不可靠（设备命名空间不保证按目录枚举）。`PIPE_PREFIX` 含
-    /// `\\.\pipe\` 前缀，而枚举结果只有名字部分，故剥离时用名字前缀。
-    fn discover_relay_pid() -> Option<u32> {
+    /// 在部分系统上不可靠（设备命名空间不保证按目录枚举）。前缀含
+    /// `\\.\pipe\`，而枚举结果只有名字部分，故剥离时用名字前缀。
+    fn discover_pipe_pid(pipe_prefix: &str) -> Option<u32> {
         use windows::Win32::Storage::FileSystem::{
             FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW,
         };
-        const NAME_PREFIX: &str = "SayAll.BthPortEtwRelay.v1.";
-        let pattern: Vec<u16> = format!("{PIPE_PREFIX}*")
+        let name_prefix = pipe_prefix.trim_start_matches(r"\\.\pipe\");
+        let pattern: Vec<u16> = format!("{pipe_prefix}*")
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -512,7 +580,7 @@ mod collector {
                 .position(|unit| *unit == 0)
                 .unwrap_or(data.cFileName.len());
             let name = String::from_utf16_lossy(&data.cFileName[..name_length]);
-            if let Some(suffix) = name.strip_prefix(NAME_PREFIX) {
+            if let Some(suffix) = name.strip_prefix(name_prefix) {
                 if let Ok(pid) = suffix.parse::<u32>() {
                     best = best.max(pid);
                 }

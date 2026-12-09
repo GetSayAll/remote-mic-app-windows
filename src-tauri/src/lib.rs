@@ -8803,6 +8803,9 @@ mod tests {
             "SayAllPhoneVoiceTestSvc",
             "relay.allow",
             "install.log",
+            // 死键兜底：卸载时用随包采集器恢复键盘，并清理意图状态文件。
+            "--d2-restore",
+            "d2.state",
             // 只在真卸载时移除：原位调用（升级/维护卸载）删服务会制造删除竞态。
             "$EXEDIR != $INSTDIR",
         ] {

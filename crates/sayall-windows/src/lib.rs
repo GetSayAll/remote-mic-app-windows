@@ -869,15 +869,22 @@ impl Default for WindowsPlatform {
                 on_attach: Some(etw_on_attach),
             });
             rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
-            // 原型 D2 意图：采集器看守据此决定是否保持键盘改绑（防死键）。
-            match crate::d2_binding::sync_app_intent() {
-                Ok(enabled) => ble::gatt_note(format!(
-                    "d2_intent result=ok enabled={}",
-                    i32::from(enabled)
-                )),
-                Err(reason) => {
-                    ble::gatt_note(format!("d2_intent result=err reason={reason}"));
+            // 生产意图通道：本进程持有按 PID 命名的意图管道，采集器校验属主
+            //（relay.allow 路径 + SHA-256）后才保持 D2 改绑；进程退出即恢复。
+            if crate::d2_binding::clear_legacy_intent_file() {
+                ble::gatt_note("d2_intent legacy_file=removed".to_owned());
+            }
+            if crate::d2_binding::intent_requested() {
+                match crate::d2_binding::start_intent_server() {
+                    Ok(()) => ble::gatt_note("d2_intent channel=pipe result=ok".to_owned()),
+                    Err(reason) => {
+                        ble::gatt_note(format!(
+                            "d2_intent channel=pipe result=err reason={reason}"
+                        ));
+                    }
                 }
+            } else {
+                ble::gatt_note("d2_intent channel=pipe result=disabled".to_owned());
             }
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);

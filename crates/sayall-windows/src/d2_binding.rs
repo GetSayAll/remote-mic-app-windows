@@ -245,25 +245,163 @@ pub fn mask_instance(instance: &str) -> String {
     out
 }
 
-/// 原型意图接线：`SAYALL_RC003_ETW_ORDINARY=1` 时写
-/// `%LOCALAPPDATA%\SayAll\d2.intent`，否则清掉上次留下的意图文件。
+/// 生产意图通道：应用进程持有、按 PID 命名的意图管道。
 ///
-/// 采集器以同一用户（提权）令牌运行、继承用户环境块，因此能读到该文件；
-/// 生产应改为带 ACL 的控制管道并由设置页驱动。
-pub fn sync_app_intent() -> Result<bool, String> {
-    let local = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .ok_or_else(|| "localappdata_missing".to_owned())?;
-    let dir = local.join("SayAll");
-    let intent = dir.join("d2.intent");
-    let requested = std::env::var("SAYALL_RC003_ETW_ORDINARY").is_ok_and(|value| value == "1");
-    if requested {
-        fs::create_dir_all(&dir).map_err(|error| format!("intent_dir: {error}"))?;
-        fs::write(&intent, b"1").map_err(|error| format!("intent_write: {error}"))?;
-    } else if intent.exists() {
-        let _ = fs::remove_file(&intent);
+/// 采集器按前缀发现管道、用 `relay.allow`（路径 + SHA-256）校验属主进程，
+/// 只有校验通过的管道存在期间才保持 D2 改绑；应用退出/崩溃 → 管道关闭 →
+/// 恢复键盘。原型时期的 `d2.intent` 文件已废弃（启动时清理）。
+pub const INTENT_PIPE_NAME_PREFIX: &str = r"\\.\pipe\SayAll.Rc003D2Intent.v1.";
+
+/// 客户端（采集器）在连接后必须读到的握手行，用于确认协议而不是同名管道。
+pub const INTENT_GREETING: &[u8] = b"SayAllD2Intent/1\n";
+
+/// 原型门控：D2 意图开关（设置页接线前由环境变量触发）。
+pub fn intent_requested() -> bool {
+    std::env::var("SAYALL_RC003_ETW_ORDINARY").is_ok_and(|value| value == "1")
+}
+
+/// 清理原型遗留的意图文件（文件已被管道取代）。返回是否真的删除了文件。
+pub fn clear_legacy_intent_file() -> bool {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return false;
+    };
+    let intent = PathBuf::from(local).join("SayAll").join("d2.intent");
+    intent.exists() && fs::remove_file(&intent).is_ok()
+}
+
+/// 应用侧：启动意图管道服务器（进程生命周期，一旦启动不再停止）。
+///
+/// 第一条实例同步创建，创建失败会返回错误；后台线程负责接受采集器连接、
+/// 发握手行并在客户端断开后重建实例（采集器重启后可重连）。
+#[cfg(windows)]
+pub fn start_intent_server() -> Result<(), String> {
+    let name = format!("{INTENT_PIPE_NAME_PREFIX}{}", std::process::id());
+    let first = create_intent_pipe(&name)?;
+    // HANDLE 是裸指针、不实现 Send：把句柄值当 usize 传进线程。
+    let raw = first.0 as usize;
+    std::thread::Builder::new()
+        .name("d2-intent-pipe".to_owned())
+        .spawn(move || intent_server_loop(name, raw))
+        .map_err(|error| format!("spawn: {error}"))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn create_intent_pipe(name: &str) -> Result<windows::Win32::Foundation::HANDLE, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows::Win32::System::Pipes::{
+        CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let handle = unsafe {
+        CreateNamedPipeW(
+            PCWSTR(wide.as_ptr()),
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_UNLIMITED_INSTANCES,
+            64,
+            64,
+            0,
+            None,
+        )
+    };
+    if handle.is_invalid() {
+        Err(format!(
+            "CreateNamedPipe: {}",
+            std::io::Error::last_os_error()
+        ))
+    } else {
+        Ok(handle)
     }
-    Ok(requested)
+}
+
+#[cfg(windows)]
+fn intent_server_loop(name: String, raw: usize) {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Storage::FileSystem::WriteFile;
+    use windows::Win32::System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe, PeekNamedPipe};
+    let mut handle = HANDLE(raw as *mut std::ffi::c_void);
+    // HRESULT_FROM_WIN32(ERROR_PIPE_CONNECTED=535)：客户端在 ConnectNamedPipe 前
+    // 已连上，属于正常路径。
+    const HR_PIPE_CONNECTED: i32 = 0x8007_0217u32 as i32;
+    loop {
+        match unsafe { ConnectNamedPipe(handle, None) } {
+            Ok(()) => {}
+            Err(error) if error.code().0 == HR_PIPE_CONNECTED => {}
+            Err(_) => {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                handle = wait_pipe(&name);
+                continue;
+            }
+        }
+        unsafe {
+            let _ = WriteFile(handle, Some(INTENT_GREETING), None, None);
+        }
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if unsafe { PeekNamedPipe(handle, None, 0, None, None, None) }.is_err() {
+                break;
+            }
+        }
+        unsafe {
+            let _ = DisconnectNamedPipe(handle);
+            let _ = CloseHandle(handle);
+        }
+        handle = wait_pipe(&name);
+    }
+}
+
+#[cfg(windows)]
+fn wait_pipe(name: &str) -> windows::Win32::Foundation::HANDLE {
+    loop {
+        match create_intent_pipe(name) {
+            Ok(handle) => return handle,
+            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+    }
+}
+
+/// 采集器侧：已校验属主的意图连接；断开后 `alive()` 变 false。
+#[cfg(windows)]
+pub struct IntentLink {
+    file: std::fs::File,
+    pid: u32,
+}
+
+#[cfg(windows)]
+impl IntentLink {
+    pub fn open(pid: u32) -> Result<Self, String> {
+        use std::io::Read;
+        let name = format!("{INTENT_PIPE_NAME_PREFIX}{pid}");
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .map_err(|error| format!("open: {error}"))?;
+        let mut greeting = [0u8; INTENT_GREETING.len()];
+        file.read_exact(&mut greeting)
+            .map_err(|error| format!("greeting: {error}"))?;
+        if greeting != INTENT_GREETING {
+            return Err("greeting_mismatch".to_owned());
+        }
+        Ok(Self { file, pid })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// 服务器进程退出/管道断开时返回 false。
+    pub fn alive(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Pipes::PeekNamedPipe;
+        let handle = HANDLE(self.file.as_raw_handle() as *mut std::ffi::c_void);
+        unsafe { PeekNamedPipe(handle, None, 0, None, None, None) }.is_ok()
+    }
 }
 
 /// dry-run 后端：只走状态机与日志，不触碰真实设备（无管理员时自测用）。
@@ -529,6 +667,38 @@ mod setupapi {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// 意图管道握手 + 客户端断开后重连（采集器重启场景）。
+    #[cfg(windows)]
+    #[test]
+    fn intent_pipe_handshake_and_reconnect() {
+        start_intent_server().expect("start intent server");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut link = loop {
+            match IntentLink::open(std::process::id()) {
+                Ok(link) => break link,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => panic!("open intent pipe: {error}"),
+            }
+        };
+        assert!(link.alive());
+        assert_eq!(link.pid(), std::process::id());
+        drop(link);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let link = loop {
+            match IntentLink::open(std::process::id()) {
+                Ok(link) => break link,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => panic!("reopen intent pipe: {error}"),
+            }
+        };
+        assert!(link.alive());
+    }
 
     static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
