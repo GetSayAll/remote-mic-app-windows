@@ -611,8 +611,10 @@ mod setupapi {
                 .ok()?;
         let set = DeviceSet(set);
         enumerate_instance_ids(set.0).into_iter().find(|id| {
-            id.to_ascii_uppercase()
-                .contains(RC003_KEYBOARD_INSTANCE_MARKER)
+            // 只认 HID 子设备：BTHLEDEVICE 服务实例本来就属 HIDClass，会漏掉键盘子设备。
+            id.to_ascii_uppercase().starts_with("HID\\")
+                && id.to_ascii_uppercase()
+                    .contains(RC003_KEYBOARD_INSTANCE_MARKER)
         })
     }
 

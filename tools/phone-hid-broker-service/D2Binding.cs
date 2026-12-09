@@ -107,6 +107,9 @@ internal static class D2Binding
                 var id = new StringBuilder(1024);
                 if (!SetupDiGetDeviceInstanceIdW(set, ref current, id, id.Capacity, out _)) continue;
                 var text = id.ToString();
+                // 只认 HID 子设备：BTHLEDEVICE 服务实例本来就属 HIDClass，装驱动等于
+                // 空操作，会把真正的键盘子设备漏掉（RC001 真机实证）。
+                if (!text.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase)) continue;
                 if (!text.Contains(InstanceMarker, StringComparison.OrdinalIgnoreCase)) continue;
                 if (needle is not null && !text.Contains(needle, StringComparison.OrdinalIgnoreCase)) continue;
                 return text;
