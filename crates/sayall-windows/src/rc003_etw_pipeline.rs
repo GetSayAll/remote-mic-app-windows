@@ -445,49 +445,59 @@ fn run_pipeline(
     let probe = probe_enabled();
     let mut seen = (false, false); // discovery, key（门禁诊断）
 
-    let send_edges =
-        |edges: &[KeyEdge], engine: &mpsc::Sender<EngineMessage>, source_ready: bool| {
-            if !source_ready {
-                return;
+    let send_edges = |edges: &[KeyEdge],
+                      engine: &mpsc::Sender<EngineMessage>,
+                      source_ready: bool| {
+        if !source_ready {
+            return;
+        }
+        for edge in edges {
+            if edge.usage == USAGE_VOICE_F5 {
+                // 语音键：Phase 2 只留痕，由语音会话链路处理。
+                crate::ble::gatt_note(format!(
+                    "voice_key_etw seen={}",
+                    if edge.down { "down" } else { "up" }
+                ));
+                continue;
             }
-            for edge in edges {
-                if edge.usage == USAGE_VOICE_F5 {
-                    // 语音键：Phase 2 只留痕，由语音会话链路处理。
-                    crate::ble::gatt_note(format!(
-                        "voice_key_etw seen={}",
-                        if edge.down { "down" } else { "up" }
-                    ));
-                    continue;
-                }
-                let Some(button) = etw_button_for_usage(edge.usage, ordinary_requested) else {
-                    continue;
-                };
-                let gated = ordinary_requested && is_etw_ordinary_gated(button);
-                if gated
-                    && edge.down
-                    && !ordinary_dispatch_allowed(&raw_input_snapshot, ordinary_requested)
-                {
-                    crate::ble::gatt_note(format!(
-                        "etw_ordinary skip usage=0x{:04X} button={button:?} reason=gate",
+            let Some(button) = etw_button_for_usage(edge.usage, ordinary_requested) else {
+                continue;
+            };
+            let gated = ordinary_requested && is_etw_ordinary_gated(button);
+            if gated
+                && edge.down
+                && !ordinary_dispatch_allowed(&raw_input_snapshot, ordinary_requested)
+            {
+                let (phase, matched) = raw_input_snapshot
+                    .lock()
+                    .map(|snapshot| {
+                        (
+                            format!("{:?}", snapshot.phase),
+                            snapshot.matched_device_count,
+                        )
+                    })
+                    .unwrap_or_else(|_| ("unknown".to_owned(), 0));
+                crate::ble::gatt_note(format!(
+                        "etw_ordinary skip usage=0x{:04X} button={button:?} reason=gate                          raw_phase={phase} matched_device_count={matched}",
                         edge.usage
                     ));
-                    continue;
-                }
-                if gated {
-                    crate::ble::gatt_note(format!(
-                        "etw_ordinary edge usage=0x{:04X} button={button:?} down={}",
-                        edge.usage, edge.down
-                    ));
-                }
-                let _ = engine.send(EngineMessage::SourceEdge {
-                    source: InputSource::Etw,
-                    edge: crate::raw_input::ButtonEdge {
-                        button,
-                        is_pressed: edge.down,
-                    },
-                });
+                continue;
             }
-        };
+            if gated {
+                crate::ble::gatt_note(format!(
+                    "etw_ordinary edge usage=0x{:04X} button={button:?} down={}",
+                    edge.usage, edge.down
+                ));
+            }
+            let _ = engine.send(EngineMessage::SourceEdge {
+                source: InputSource::Etw,
+                edge: crate::raw_input::ButtonEdge {
+                    button,
+                    is_pressed: edge.down,
+                },
+            });
+        }
+    };
 
     loop {
         match receiver.recv_timeout(TICK) {

@@ -791,12 +791,9 @@ fn audit_binding() {
                 ));
             }
             Err(crate::raw_input::DevicePathError::Missing) => {
-                if !context.binding_present {
-                    // 已经处于等待态，不重复处理、不重复写日志。
-                    return;
-                }
-                context.binding_present = false;
-                context.selected_path.clear();
+                // 快照必须先归位：服务/采集器重启会让设备瞬态重枚举，审计此前
+                // 可能已 unbound（binding_present=false）而 phase 仍停在 Ready，
+                // 提前返回会让 D2 安全门永久关闭（按键全死，直到重启应用）。
                 let stale_remote_event_count = {
                     let mut state = context.snapshot.lock().unwrap();
                     state.phase = RawInputPhase::Awaiting;
@@ -804,6 +801,12 @@ fn audit_binding() {
                     state.last_error = Some(AWAITING_DEVICE_MESSAGE.to_owned());
                     state.stale_remote_event_count
                 };
+                if !context.binding_present {
+                    // 已经处于等待态：状态已对齐，不重复处理、不重复写日志。
+                    return;
+                }
+                context.binding_present = false;
+                context.selected_path.clear();
                 // 接口消失：让引擎释放按住状态，避免留下永远等不到配对的按下边沿。
                 let _ = context.engine.send(EngineMessage::DeviceRemoved);
                 key_gate::set_listener_active(false);
