@@ -523,8 +523,10 @@
 
 ## 2026-12-09 RC003 免 Frida 低权限方案调研来源
 
-结论与边界见 [`docs/investigations/2026-12-09-rc003-frida-free-low-privilege-conclusion.md`](docs/investigations/2026-12-09-rc003-frida-free-low-privilege-conclusion.md)。
-**全部为只读参考，未复制任何代码；本轮没有 Windows 实测，下列来源支撑的判断状态均为 `deferred`。**
+结论与边界见 [`docs/investigations/2026-12-09-rc003-frida-free-low-privilege-conclusion.md`](docs/investigations/2026-12-09-rc003-frida-free-low-privilege-conclusion.md)，
+实验读回见 [`docs/investigations/evidence/2026-12-09-rc003-lowpriv-runner-experiments.md`](docs/investigations/evidence/2026-12-09-rc003-lowpriv-runner-experiments.md)。
+**全部为只读参考，未复制任何代码。** 2026-12-09 的实验只覆盖"虚拟键盘 + GitHub 托管的 Windows Server 2022 / 2025"；
+凡涉及真实遥控器、蓝牙、Windows 10 / 11 客户端的判断，状态仍为 `deferred`。
 
 - [Remote Buddy Windows](https://github.com/zfdang/remote-buddy-windows) HEAD `4b265262`（GPL-3.0）：
   `XiaomiRemoteDefinition.cs`、`RemoteVoiceKeyGuard.cs`、`docs/windows-ble-input-layers.md`、`docs/input-and-hotkeys.md`。
@@ -533,21 +535,38 @@
 - [Stack Overflow 53761417](https://stackoverflow.com/q/53761417)（RbMm 对 Windows 10 1809 `hidclass.sys` /
   `kbdhid.sys` 的分析）：键盘集合读权限打开的拦截点位于 `kbdhid` 的创建处理函数。适用边界：第三方逆向结论，
   且与微软工程师在 [Microsoft Q&A 694733](https://learn.microsoft.com/en-us/answers/questions/694733/beginner-advice-for-usb-hid-filter-driver)
-  的说法（`hidclass` 自身也拦）不一致，**不得作为"改绑后可直读"的结论引用**，须以实验为准。
+  的说法（`hidclass` 自身也拦）不一致，**不得作为"改绑后可直读"的结论引用**。实验结果：改绑后节点不启动、
+  没有设备接口，直读不成立（虚拟键盘 `failed`）。
 - [HIDSharp 论坛帖](https://swforum.seekye.com/topic/10122/)（2019–2023）：其中 2022-06 一位用户报告把
   驱动从 HID Keyboard 改成 HID-compliant device 后应用仍打不开读取流。适用边界：单条第一手报告，
   缺 Windows 版本、改绑是否生效、请求权限等细节；只用于把"改绑后直读"的预期调低，不构成结论。
+  实验结果与它方向一致。
 - [Microsoft Q&A 4070460](https://learn.microsoft.com/en-us/answers/questions/4070460/unable-to-disable-internal-keyboard-windows-11)：
   微软社区支持给出的"把 HID Keyboard Device 改选为 HID-compliant device 以停用键盘"的步骤。适用边界：
-  USB / 内置键盘场景；BLE 遥控器须真机确认。
+  USB / 内置键盘场景；虚拟键盘上已复现（改绑后按键为 0），BLE 遥控器须真机确认。
 - 微软文档：[Installing a UMDF Filter Driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/installing-a-umdf-filter-driver)、
   [Specifying WDF Directives in INF Files](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/specifying-wdf-directives-in-inf-files)。
   用于判断"在系统自带 UMDF 驱动之上加自有 UMDF2 过滤驱动"在规则上是否允许。
 - `hidbthle.inf` 的[第三方转储](https://www.runonpc.com/bluetooth-low-energy-gatt-compliant-hid-device-driver-downloads-update/)
-  （`UmdfLibraryVersion=2.15.0`）。来源权威性低，须在真实 Windows 上读回核对后才能引用。
+  （`UmdfLibraryVersion=2.15.0`）。来源权威性低；已在 Server 2022 / 2025 的系统自带 INF 上读回核对，取值一致。
+  Windows 10 / 11 客户端未核对。
 - `EVENT_TRACE_USE_MS_FLUSH_TIMER`（`0x10`）：System Informer `phnt/include/ntwmi.h` 与微软
   [FirewallEventMonitor](https://github.com/microsoft/FirewallEventMonitor) `ntlEtwReader.hpp` 的定义和用法。
-  该标志不在公开的 Logging Mode Constants 文档页中；用于 ETW 投递延迟实验的设计，未实测。
+  该标志不在微软公开的 [Logging Mode Constants](https://learn.microsoft.com/en-us/windows/win32/etw/logging-mode-constants)
+  文档页中（2026-12-09 核对）；[Geoff Chappell 的整理](https://www.geoffchappell.com/studies/windows/km/ntoskrnl/api/etw/traceapi/wmi_logger_information/logfilemode.htm)
+  称它自 6.1 内核起存在。实验在 Server 2022 / 2025 上读回模式位并量到延迟随定时器值变化；测的是自建 provider，
+  不是 BthPort。适用边界：产品采用前必须带读回校验与"加密主动刷新"的回退，并先在真机 BthPort 上实测。
 - [HIDMaestro v2.3.0](https://github.com/hifihedgehog/HIDMaestro)（MIT）`Internal/DriverSigningPolicy.cs` 的注释：
   自签 UMDF2 驱动包在 x64 的 19044 / 26100 可通过校验，在 ARM64 与 S 模式被拒。上游说法，本仓库未验证；
-  与上一节"固定 USB/IP 路线，不依赖自签证书"的选型不冲突。
+  与上一节"固定 USB/IP 路线，不依赖自签证书"的选型不冲突。实验另把它当作虚拟键盘来源：引用上游
+  发布包（与 `tools/phone-hid-broker` 相同的固定版本与哈希，`usbip` 与 `umdf2` 两种后端各跑一遍），读了公开
+  源码以确认调用方式，未复制代码；实验程序只在临时实验分支上，不进产品构建。
+- 微软文档 [Install a Null Driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/installing-a-null-driver)
+  与 [DEVICE_CAPABILITIES](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_device_capabilities)
+  的 `RawDeviceOK`：装了空驱动的设备只有能以 raw 模式运行时才会被启动。用于解释"键盘集合改绑到通用 HID 后
+  不启动"——键盘集合不带该标记是实验读回的，没有找到公开说明。
+- [OSR NTDEV 106809](https://community.osr.com/discussion/106809)（Doron Holan，2007）：HID 集合节点
+  "marked as raw"。适用边界：说的是一般集合；与实验里厂商自定义集合的读回一致，不适用于键盘集合。
+- 微软文档 [UpdateDriverForPlugAndPlayDevicesW](https://learn.microsoft.com/en-us/windows/win32/api/newdev/nf-newdev-updatedriverforplugandplaydevicesw)：
+  实验与辅助脚本用它做改绑 / 恢复。适用边界：文档建议 INF 位于厂商目录而不是系统 INF 目录，实验直接传系统
+  INF 目录并在两个系统版本上生效；它按硬件 ID 匹配且只作用于在场设备。产品实现时应评估 `DiInstallDevice`。
