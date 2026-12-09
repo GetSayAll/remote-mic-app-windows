@@ -1,0 +1,12 @@
+{
+  "id": "exp-remote-keyboard",
+  "name": "SayAll Experiment Remote Keyboard",
+  "vendor": "SayAll",
+  "vid": "0xFFFF",
+  "pid": "0x0E01",
+  "manufacturerString": "SayAll",
+  "productString": "SayAll Experiment Remote Keyboard",
+  "type": "keyboard",
+  "connection": "usb",
+  "descriptor": "05010906A101050719E029E715002501750195088102750895018101190029FF150026FF00750895068100C0"
+}
