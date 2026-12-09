@@ -342,8 +342,7 @@ const VOICE_PLACEMENT: Placement = {
   button: "ok", // 语音卡不对应 RemoteButton；占位仅用于定位。
   side: "right",
   anchor: [0.63, 0.099],
-  // 2026-12-09：顶部与语音键卡片的间距 +4px（画布高固定 570）。
-  targetY: 0.07 + 4 / CANVAS_HEIGHT,
+  targetY: 0.07,
 };
 const TRIGGERS: ButtonTrigger[] = ["single", "double", "long"];
 
