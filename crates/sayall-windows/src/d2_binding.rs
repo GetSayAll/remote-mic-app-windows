@@ -347,7 +347,7 @@ impl IntentLink {
 }
 
 /// SYSTEM 服务控制管道名（与 phone-hid-broker-service 的 D2Controller 一致）。
-pub const D2_CONTROL_PIPE: &str = r"\\.\pipe\SayAllPhoneVoiceTest.D2Control.v1";
+pub const D2_CONTROL_PIPE: &str = r"\\.\pipe\SayAllService.D2Control.v1";
 
 /// 生产后端：把改绑/恢复/状态请求交给已安装的 SYSTEM 服务（安装外零 UAC）。
 pub struct ServiceBackend;

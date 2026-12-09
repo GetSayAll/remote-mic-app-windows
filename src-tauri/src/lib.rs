@@ -8807,7 +8807,8 @@ mod tests {
         for token in [
             "sc.exe stop",
             "sc.exe delete",
-            "SayAllPhoneVoiceTestSvc",
+            "SayAllService",
+            "SayAllPhoneVoiceTestSvc", // legacy identity removed on uninstall
             "relay.allow",
             "install.log",
             // 死键兜底：卸载时用随包采集器恢复键盘，并清理意图状态文件。

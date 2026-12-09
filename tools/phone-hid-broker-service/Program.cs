@@ -41,7 +41,7 @@ internal sealed class BrokerService : ServiceBase
         var d2GuardRequested = arguments.Remove("--d2-guard");
         var dataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "SayAllPhoneVoiceTest");
+            "SayAllService");
         // 标准账号 D2 实验：用 SYSTEM 令牌在用户会话采集（ETW 不依赖用户提权）。
         var useSystemToken = File.Exists(Path.Combine(dataDir, "etw-system-token.flag"));
         if (d2GuardRequested)
@@ -116,7 +116,7 @@ internal sealed class BrokerService : ServiceBase
         // allow 参数，缺省时补上 RelayProtocol 的默认路径。
         var dataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "SayAllPhoneVoiceTest");
+            "SayAllService");
         if (!hasAllow)
         {
             etw.Add("--allow-file");

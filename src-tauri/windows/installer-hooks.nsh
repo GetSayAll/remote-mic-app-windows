@@ -656,8 +656,8 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     Push $R9
     ReadEnvStr $R7 "ProgramData"
     ${If} $R7 != ""
-      CreateDirectory "$R7\SayAllPhoneVoiceTest"
-      FileOpen $R9 "$R7\SayAllPhoneVoiceTest\install.log" w
+      CreateDirectory "$R7\SayAllService"
+      FileOpen $R9 "$R7\SayAllService\install.log" w
       ${If} $R9 != 0
         FileWrite $R9 "phone-service setup exit=$0$\r$\n"
         FileWrite $R9 $1
@@ -686,21 +686,45 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 ; 全机移除需要单独设计与授权（-RemoveDriver，deferred）。
 !macro SayAllRemovePhoneService
   ${If} $EXEDIR != $INSTDIR
-    nsExec::Exec 'sc.exe stop SayAllPhoneVoiceTestSvc'
+    ; 2026-12-09 rename: remove both the new identity and the legacy one.
+    nsExec::Exec 'sc.exe query SayAllService'
     Pop $0
-    StrCpy $R8 20
-    sayall_phone_service_delete:
-      nsExec::Exec 'sc.exe delete SayAllPhoneVoiceTestSvc'
+    ${If} $0 = 0
+      nsExec::Exec 'sc.exe stop SayAllService'
       Pop $0
-      ${If} $0 = 0
-        Goto sayall_phone_service_delete_done
-      ${EndIf}
-      Sleep 500
-      IntOp $R8 $R8 - 1
-      ${If} $R8 > 0
-        Goto sayall_phone_service_delete
-      ${EndIf}
-    sayall_phone_service_delete_done:
+      StrCpy $R8 20
+      sayall_service_delete:
+        nsExec::Exec 'sc.exe delete SayAllService'
+        Pop $0
+        ${If} $0 = 0
+          Goto sayall_service_delete_done
+        ${EndIf}
+        Sleep 500
+        IntOp $R8 $R8 - 1
+        ${If} $R8 > 0
+          Goto sayall_service_delete
+        ${EndIf}
+      sayall_service_delete_done:
+    ${EndIf}
+    nsExec::Exec 'sc.exe query SayAllPhoneVoiceTestSvc'
+    Pop $0
+    ${If} $0 = 0
+      nsExec::Exec 'sc.exe stop SayAllPhoneVoiceTestSvc'
+      Pop $0
+      StrCpy $R8 20
+      sayall_legacy_service_delete:
+        nsExec::Exec 'sc.exe delete SayAllPhoneVoiceTestSvc'
+        Pop $0
+        ${If} $0 = 0
+          Goto sayall_legacy_service_delete_done
+        ${EndIf}
+        Sleep 500
+        IntOp $R8 $R8 - 1
+        ${If} $R8 > 0
+          Goto sayall_legacy_service_delete
+        ${EndIf}
+      sayall_legacy_service_delete_done:
+    ${EndIf}
     ; D2 fail-open: if the service was already stopped while the remote stayed
     ; on the HID-compliant binding, restore the normal keyboard driver before
     ; the payload goes away. The uninstaller is elevated; keep the state marker
@@ -714,14 +738,26 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
       ${EndIf}
     sayall_d2_restore_absent:
     Delete "$LOCALAPPDATA\SayAll\d2.intent"
+    RMDir /r "$PROGRAMFILES64\SayAllService"
     RMDir /r "$PROGRAMFILES64\SayAllPhoneVoiceTest"
     Push $R7
     ReadEnvStr $R7 "ProgramData"
     ${If} $R7 != ""
+      Delete "$R7\SayAllService\relay.token"
+      Delete "$R7\SayAllService\relay.allow"
+      Delete "$R7\SayAllService\service.log"
+      Delete "$R7\SayAllService\install.log"
+      Delete "$R7\SayAllService\d2.state"
+      Delete "$R7\SayAllService\d2.log"
+      Delete "$R7\SayAllService\etw-reboot-pending"
+      RMDir "$R7\SayAllService"
       Delete "$R7\SayAllPhoneVoiceTest\relay.token"
       Delete "$R7\SayAllPhoneVoiceTest\relay.allow"
       Delete "$R7\SayAllPhoneVoiceTest\service.log"
       Delete "$R7\SayAllPhoneVoiceTest\install.log"
+      Delete "$R7\SayAllPhoneVoiceTest\d2.state"
+      Delete "$R7\SayAllPhoneVoiceTest\d2.log"
+      Delete "$R7\SayAllPhoneVoiceTest\etw-reboot-pending"
       RMDir "$R7\SayAllPhoneVoiceTest"
     ${EndIf}
     Pop $R7
@@ -825,8 +861,8 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     Push $R7
     ReadEnvStr $R7 "ProgramData"
     ${If} $R7 != ""
-      CreateDirectory "$R7\SayAllPhoneVoiceTest"
-      FileOpen $R8 "$R7\SayAllPhoneVoiceTest\etw-reboot-pending" w
+      CreateDirectory "$R7\SayAllService"
+      FileOpen $R8 "$R7\SayAllService\etw-reboot-pending" w
       ${If} $R8 != 0
         FileWrite $R8 "pending"
         FileClose $R8

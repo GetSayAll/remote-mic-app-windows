@@ -12,7 +12,9 @@ param(
     [switch]$SkipDriverCheck
 )
 $ErrorActionPreference = "Stop"
-$serviceName = "SayAllPhoneVoiceTestSvc"
+# 2026-12-09: service identity no longer "phone only" (voice + ETW capture + D2).
+$serviceName = "SayAllService"
+$legacyServiceName = "SayAllPhoneVoiceTestSvc"
 # Host environments can be incomplete: in the NSIS installer's child PowerShell,
 # ProgramW6432 may exist while ProgramFiles is WOW64-redirected to
 # "C:\Program Files (x86)" (2026-12-04 real machine). Keep the service directory
@@ -22,8 +24,10 @@ $serviceName = "SayAllPhoneVoiceTestSvc"
 $programFilesRoot = $env:ProgramW6432
 if (-not $programFilesRoot) { $programFilesRoot = $env:ProgramFiles }
 if (-not $programFilesRoot) { $programFilesRoot = "C:\Program Files" }
-$installDir = Join-Path $programFilesRoot "SayAllPhoneVoiceTest"
-$dataDir = Join-Path $env:ProgramData "SayAllPhoneVoiceTest"
+$installDir = Join-Path $programFilesRoot "SayAllService"
+$dataDir = Join-Path $env:ProgramData "SayAllService"
+$legacyInstallDir = Join-Path $programFilesRoot "SayAllPhoneVoiceTest"
+$legacyDataDir = Join-Path $env:ProgramData "SayAllPhoneVoiceTest"
 Write-Host ("[env] ProgramFiles={0} ProgramW6432={1} ProgramData={2} installDir={3}" -f $env:ProgramFiles, $env:ProgramW6432, $env:ProgramData, $installDir)
 $tokenPath = Join-Path $dataDir "relay.token"
 $logPath = Join-Path $dataDir "service.log"
@@ -100,6 +104,58 @@ function Remove-SayAllService {
             Start-Sleep -Milliseconds 200
         } while ([DateTime]::UtcNow -lt $deadline)
         throw "Service deletion did not finish within 20 seconds"
+    }
+}
+
+# 2026-12-09 rename migration: old "SayAllPhoneVoiceTest" service/dirs -> SayAllService.
+function Remove-LegacyServiceRegistration {
+    $legacy = Get-Service -Name $legacyServiceName -ErrorAction SilentlyContinue
+    if (-not $legacy) { return }
+    Write-Host "[legacy] stopping $legacyServiceName"
+    try {
+        if ($legacy.Status -ne "Stopped") {
+            if ($legacy.Status -ne "StopPending") { $legacy.Stop() }
+            $legacy.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(40))
+        }
+    } finally {
+        $legacy.Dispose()
+    }
+    Write-Host "[legacy] deleting $legacyServiceName"
+    & sc.exe delete $legacyServiceName | Out-Host
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (-not (Get-Service -Name $legacyServiceName -ErrorAction SilentlyContinue)) { return }
+        Start-Sleep -Milliseconds 300
+    }
+    throw "Legacy service deletion did not finish"
+}
+
+function Remove-LegacyInstallDir {
+    if (Test-Path -LiteralPath $legacyInstallDir) {
+        Write-Host "[legacy] removing $legacyInstallDir"
+        Remove-Item -LiteralPath $legacyInstallDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Migrate-LegacyData {
+    if (-not (Test-Path -LiteralPath $legacyDataDir)) { return }
+    if (-not (Test-Path -LiteralPath $dataDir)) {
+        Write-Host "[legacy] moving data dir to $dataDir"
+        try {
+            Move-Item -LiteralPath $legacyDataDir -Destination $dataDir -ErrorAction Stop
+            return
+        } catch {
+            Write-Host ("[legacy] move failed (" + $_.Exception.Message + "); copying required files")
+        }
+    }
+    # New dir already exists (or move failed): carry over the files a fresh service needs.
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    foreach ($name in @("relay.token", "relay.allow", "d2.state", "etw-reboot-pending")) {
+        $source = Join-Path $legacyDataDir $name
+        $target = Join-Path $dataDir $name
+        if ((Test-Path -LiteralPath $source) -and -not (Test-Path -LiteralPath $target)) {
+            Copy-Item -LiteralPath $source -Destination $target -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -270,6 +326,10 @@ function Install-Service {
     if (-not $SourceDir) { $SourceDir = Publish-DeploySource }
     $SourceDir = (Get-Item -LiteralPath $SourceDir).FullName.TrimEnd('\')
     Assert-DeploySource $SourceDir
+    # 2026-12-09 rename migration: stop/remove the old identity, carry data over.
+    Remove-LegacyServiceRegistration
+    Remove-LegacyInstallDir
+    Migrate-LegacyData
     $binPath = '"' + (Join-Path $installDir "phone-hid-broker-service.exe") + '" --relay auto' +
         ' --token-file "' + $tokenPath + '" --log-file "' + $logPath + '" --service --etw-child --d2-guard'
     Assert-ServiceRegistration $binPath
@@ -337,7 +397,7 @@ function Install-Service {
         Assert-DirectoryProtected $installDir
         if (-not $hadService) {
             New-Service -Name $serviceName -BinaryPathName $binPath -StartupType Automatic `
-                -DisplayName "SayAll Phone Voice Test (internal)" | Out-Null
+                -DisplayName "SayAll Service (internal)" | Out-Null
             $createdService = $true
         }
         Start-SayAllService
@@ -360,6 +420,9 @@ function Install-Service {
 
 function Restore-D2Keyboard {
     $restoreExe = Join-Path $installDir "sayall-bth-etw-collector.exe"
+    if (-not (Test-Path -LiteralPath $restoreExe -PathType Leaf)) {
+        $restoreExe = Join-Path $legacyInstallDir "sayall-bth-etw-collector.exe"
+    }
     $exit = 1
     if (Test-Path -LiteralPath $restoreExe -PathType Leaf) {
         & $restoreExe --d2-restore | Out-Host
@@ -383,11 +446,13 @@ function Restore-D2Keyboard {
 function Uninstall-Service {
     Assert-Admin
     Remove-SayAllService
+    Remove-LegacyServiceRegistration
+    Remove-LegacyInstallDir
     Restore-D2Keyboard
     Write-Host "[svc] $serviceName removed"
     Write-Host "[driver] shared USB/IP driver left in place (other tools may use it)"
     if ($PurgeData) {
-        foreach ($p in @($dataDir, $installDir)) {
+        foreach ($p in @($dataDir, $installDir, $legacyDataDir, $legacyInstallDir)) {
             if (Test-Path $p) { Write-Host "[purge] $p"; Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
         }
     } else {

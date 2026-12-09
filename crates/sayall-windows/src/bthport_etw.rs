@@ -46,7 +46,7 @@ const L2CAP_CID_ATT: u16 = 4;
 const REG_PARAMETERS_PATH: &str = r"SYSTEM\CurrentControlSet\Services\BthPort\Parameters";
 
 /// 安装器首次写入 BthPort 敏感日志配置时留下的「需重启生效」标记。
-pub const ETW_REBOOT_MARKER: &str = r"C:\ProgramData\SayAllPhoneVoiceTest\etw-reboot-pending";
+pub const ETW_REBOOT_MARKER: &str = r"C:\ProgramData\SayAllService\etw-reboot-pending";
 
 fn boot_time() -> Option<std::time::SystemTime> {
     let uptime_ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };

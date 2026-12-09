@@ -11,7 +11,7 @@ using System.Text;
 // service stop / shutdown.
 internal sealed class D2Controller : IDisposable
 {
-    public const string PipeName = "SayAllPhoneVoiceTest.D2Control.v1";
+    public const string PipeName = "SayAllService.D2Control.v1";
 
     readonly string markerPath;
     readonly Action<string> log;
