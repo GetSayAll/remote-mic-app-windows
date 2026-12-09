@@ -2921,10 +2921,12 @@ fn rc003_auto_trigger_reconcile(
         // 消费上一条睡眠的唤醒标记（每个分支只在本轮判一次，防陈旧）。
         let woken_early = std::mem::take(&mut last_sleep_woken);
         let resume_round = std::mem::take(&mut last_sleep_resume);
-        let enabled = settings
+        // v1（2026-12-09）：Helper 按键路径退役——常驻对账不再依据持久化
+        // 意图拉起助手（旧配置的 rc003_capture_enabled 被忽略）。
+        let _persisted = settings
             .load()
-            .map(|settings| settings.rc003_capture_enabled)
-            .unwrap_or(false);
+            .map(|settings| settings.rc003_capture_enabled);
+        let enabled = false;
         let snapshot = platform.rc003_bridge_snapshot();
         // Phase 3 设置拆分（2026-12-05）：意图（开关）与 Helper 授权解耦。
         // 任务缺失 / 授权需重确认时只保留意图，**不空转触发**——否则每几秒一次
@@ -7023,12 +7025,14 @@ pub fn run() {
                 }
             };
             platform.set_macro_library(combined_actions);
-            // 授权对账可能已把持久化意图回落为 false，因此这里重新读取最终值，
-            // 不使用 setup 开头那份可能已经过期的 saved_settings。
-            let capture_enabled = settings
+            // 授权对账可能已把持久化意图回落为 false，因此这里重新读取最终值。
+            // v1（2026-12-09）：逐键「自定义按键」开关已删除，Helper 按键路径
+            // 退役——忽略持久化意图，启动即按「关闭」处理（清理残留助手）。
+            let _persisted_capture = settings
                 .load()
                 .map(|settings| settings.rc003_capture_enabled)
                 .unwrap_or(false);
+            let capture_enabled = false;
             platform.set_enhanced_capture_enabled(capture_enabled);
 
             // 开关为开时清掉上一次“开关为关”的启动清理留下的停用信号；本次

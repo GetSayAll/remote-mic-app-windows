@@ -2356,13 +2356,11 @@ impl ButtonMappings {
             .fold(0u64, |mask, button| mask | (1u64 << button.ordinal()))
     }
 
-    /// 报告层清键目标 = 「自定义按键」集合里**确实配置了动作**的按键
-    /// （2026-12-07 起替代原来的"全部已映射按键"）。
-    ///
-    /// 没配动作的键不进目标集：否则开关开着而动作被清空时会留下一个
-    /// 按下去毫无反应的"死键"（设计约定见按键页开关说明）。
+    /// v1（2026-12-09）：逐键「自定义按键」开关已移除，报告层不再清键——
+    /// 单响应由 D2（键盘子设备改绑 + ETW）负责。恒返回 0，避免旧配置里的
+    /// `replace` 集合把 Helper 重新武装。
     pub fn capture_replace_mask(&self) -> u64 {
-        self.mapped_mask() & self.replace_mask()
+        0
     }
 }
 
@@ -3489,8 +3487,8 @@ mod tests {
         );
         assert_eq!(
             mappings.capture_replace_mask(),
-            1u64 << RemoteButton::Ok.ordinal(),
-            "只有开关 + 有动作的键才会被报告层清掉"
+            0,
+            "v1：报告层不再清键，单响应由 D2 负责"
         );
 
         let json = serde_json::to_string(&mappings).unwrap();

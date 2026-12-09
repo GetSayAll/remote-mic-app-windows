@@ -3002,8 +3002,8 @@ mod tests {
         bridge.set_voice_synth(Some(0x00E6));
         assert_eq!(
             bridge.snapshot().target_usages,
-            vec![0x004A, 0x0080, 0x0081, 0x00F1],
-            "开态目标集应为开了「自定义按键」的 Home + 三键"
+            vec![0x0080, 0x0081, 0x00F1],
+            "v1：报告层不再清键，开态目标集只剩三键（Home 由 D2 负责）"
         );
         assert_eq!(bridge.voice_synth_usage_for_test(), Some(0x00E6));
 
@@ -3021,8 +3021,8 @@ mod tests {
         apply_shortcut_capture_suspension(false, &enabled, &engine, &bridge, &hotkey, &tool);
         assert_eq!(
             bridge.snapshot().target_usages,
-            vec![0x004A, 0x0080, 0x0081, 0x00F1],
-            "恢复必须按当前映射重新下发目标"
+            vec![0x0080, 0x0081, 0x00F1],
+            "恢复必须按当前映射重新下发目标（v1：仅三键）"
         );
         assert_eq!(
             bridge.voice_synth_usage_for_test(),

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
-import EnhancedCaptureConfirmDialog from "../components/EnhancedCaptureConfirmDialog.vue";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MembershipRequiredButton from "../components/MembershipRequiredButton.vue";
 import {
@@ -3762,22 +3761,6 @@ onUnmounted(() => {
             <h2>{{ buttonFullLabels[editingTarget.button] }}</h2>
             <span class="editor-title-separator"> · </span>
             <span class="editor-trigger-pill">{{ buttonTriggerLabel(editingTarget.trigger) }}</span>
-            <!-- 2026-12-07：有原生按键效果的键在名称后显示「自定义按键」开关；
-                 打开后由帮助程序清掉这个键，只执行映射动作（说明见下方说明块）。 -->
-            <label
-              v-if="replaceCapable(editingTarget.button)"
-              class="toggle-row editor-replace-toggle"
-            >
-              <span>{{ t("自定义按键") }}</span>
-              <input
-                :key="replaceSwitchEpoch"
-                class="toggle-input"
-                type="checkbox"
-                :checked="replaceOn(editingTarget.button)"
-                :disabled="replaceBusy || captureUnsupported || !mappingsLoaded"
-                @change="toggleReplace(editingTarget.button, $event)"
-              />
-            </label>
           </div>
           <p v-if="!profileBindingState" class="muted">{{ t("当前：{summary}", { summary: mappingActionSummary(editingTarget.button, editingTarget.trigger) }) }}</p>
           <div v-if="profileBindingState" class="profile-binding-source">
@@ -3836,11 +3819,6 @@ onUnmounted(() => {
             />
           </label>
         </div>
-      </div>
-      <!-- 逐键「自定义按键」说明块（2026-12-07 用户设计稿）：没打开时讲清
-           哪两件事会发生与该键原本的效果；打开后讲清只执行你设置的动作。 -->
-      <div v-if="replaceNote" class="replace-note" :class="{ 'is-warning': replaceNote.warning }">
-        <p v-for="(line, index) in replaceNote.lines" :key="index">{{ line }}</p>
       </div>
       <div class="action-sections">
         <p
@@ -4466,7 +4444,6 @@ onUnmounted(() => {
       {{ t("有按键没能送达：当前窗口的应用以管理员身份运行时，Windows 会拦截无线麦发送的按键。请取消它的“以管理员身份运行”后再试。") }}
     </p>
     <RegisteredAppsDialog v-if="appPickerOpen" :known-apps="mappings.applications ?? []" :saving="busy" :save-error="appPickerError" @close="appPickerOpen = false; unsupportedReplaceArmed = false" @select="selectApp" />
-    <EnhancedCaptureConfirmDialog v-if="showCaptureConfirm" @confirm="confirmCaptureDialog" @close="closeCaptureDialog" />
     <div v-if="showProfileSaveDialog" class="profile-save-overlay" @click.self="closeProfileSaveDialog">
       <div class="profile-save-dialog" role="dialog" aria-modal="true">
         <h2>{{ profileSaveDialogTitle }}</h2>
