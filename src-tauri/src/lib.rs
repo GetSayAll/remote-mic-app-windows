@@ -8820,7 +8820,14 @@ mod tests {
         }
         // v1（2026-12-09）：升级安装清理旧 Helper 计划任务与运行目录。
         let legacy_helper = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyHelper");
-        for token in ["SayAll RC003 Helper", "rc003-helper", "schtasks /delete"] {
+        for token in [
+            "SayAll RC003 Helper",
+            "rc003-helper",
+            "schtasks /delete",
+            "--cleanup-helper",
+            // 只有发现旧 Helper 痕迹才处理，新机器完全跳过。
+            "System32\\Tasks\\SayAll RC003 Helper",
+        ] {
             assert!(legacy_helper.contains(token), "旧助手清理宏缺少 `{token}`");
         }
         assert!(

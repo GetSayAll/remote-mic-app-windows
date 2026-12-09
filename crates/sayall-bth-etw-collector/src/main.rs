@@ -82,8 +82,15 @@ mod collector {
     }
 
     pub fn run() -> std::process::ExitCode {
+        let raw_args: Vec<String> = std::env::args().skip(1).collect();
+        // 升级安装清理旧 Helper 运行目录：被 WUDFHost 映射的 Gadget 删不掉时
+        // 改名并登记「下次重启删除」（无需为此单独要求用户重启）。
+        if let Some(index) = raw_args.iter().position(|arg| arg == "--cleanup-helper") {
+            let path = raw_args.get(index + 1).map(String::as_str).unwrap_or("");
+            return cleanup_helper_dir(path);
+        }
         // 卸载器兜底：恢复键盘绑定即可退出（无需 token/ETW，需管理员）。
-        if std::env::args().skip(1).any(|arg| arg == "--d2-restore") {
+        if raw_args.iter().any(|arg| arg == "--d2-restore") {
             return restore_binding_cli();
         }
         let mut token_file: Option<String> = None;
@@ -412,6 +419,77 @@ mod collector {
         }
         logger.log("result=stopped reason=d2_stop_event");
         std::process::ExitCode::SUCCESS
+    }
+
+    /// 旧 Helper 运行目录清理：能删就删；被 WUDFHost 映射的 DLL 改名到
+    /// `<dir>.old` 并用 MoveFileEx 登记「下次重启删除」。输出结构化结果，
+    /// 便于安装日志追溯；不额外要求用户为清理重启。
+    fn cleanup_helper_dir(path: &str) -> std::process::ExitCode {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+        fn schedule(path: &std::path::Path) -> bool {
+            let wide: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe { MoveFileExW(PCWSTR(wide.as_ptr()), None, MOVEFILE_DELAY_UNTIL_REBOOT).is_ok() }
+        }
+        let root = std::path::Path::new(path);
+        if path.is_empty() || !root.exists() {
+            eprintln!("cleanup result=absent");
+            return std::process::ExitCode::SUCCESS;
+        }
+        if std::fs::remove_dir_all(root).is_ok() {
+            eprintln!("cleanup result=removed");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let mut tomb = root.to_path_buf();
+        tomb.set_extension("old");
+        if !tomb.exists() {
+            let _ = std::fs::rename(root, &tomb);
+        }
+        let base = if tomb.exists() { tomb.as_path() } else { root };
+        let mut stack = vec![base.to_path_buf()];
+        let mut dirs = Vec::new();
+        let mut files = 0u32;
+        let mut queued = 0u32;
+        let mut failed = 0u32;
+        while let Some(dir) = stack.pop() {
+            dirs.push(dir.clone());
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    files += 1;
+                    if schedule(&path) {
+                        queued += 1;
+                    } else {
+                        failed += 1;
+                    }
+                }
+            }
+        }
+        for dir in dirs.iter().rev() {
+            if schedule(dir) {
+                queued += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        eprintln!(
+            "cleanup result=scheduled files={files} queued={queued} failed={failed} root={}",
+            base.display()
+        );
+        if failed == 0 {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::from(1)
+        }
     }
 
     /// 卸载器兜底：不依赖 token/ETW，直接把设备恢复为 keyboard.inf。

@@ -762,18 +762,44 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 !macroend
 
 ; v1（2026-12-09）：Helper 按键路径退役——升级安装时清掉旧计划任务与运行目录。
-; 旧助手随旧应用退出；任务不存在时 schtasks 返回非 0，忽略即可。
+; 先探测是否存在旧 Helper 痕迹（计划任务文件 / 运行目录）：都没有就完全跳过，
+; 不在新机器上做任何多余动作。任务文件位置与 rc003_task 的注册路径一致。
 !macro SayAllRemoveLegacyHelper
-  nsExec::Exec 'schtasks /end /tn "SayAll RC003 Helper"'
-  Pop $0
-  nsExec::Exec 'schtasks /delete /tn "SayAll RC003 Helper" /f'
-  Pop $0
-  Sleep 800
   Push $R7
+  Push $R8
+  Push $R9
   ReadEnvStr $R7 "ProgramData"
+  StrCpy $R8 "0" ; 发现任一痕迹即置 1
+  StrCpy $R9 "0" ; 是否存在计划任务
+  IfFileExists "$WINDIR\System32\Tasks\SayAll RC003 Helper" 0 sayall_legacy_helper_task_absent
+    StrCpy $R8 "1"
+    StrCpy $R9 "1"
+  sayall_legacy_helper_task_absent:
   ${If} $R7 != ""
-    RMDir /r "$R7\SayAll\rc003-helper"
+    IfFileExists "$R7\SayAll\rc003-helper\*.*" 0 sayall_legacy_helper_dir_absent
+      StrCpy $R8 "1"
+    sayall_legacy_helper_dir_absent:
   ${EndIf}
+  ${If} $R8 == "1"
+    ${If} $R9 == "1"
+      nsExec::Exec 'schtasks /end /tn "SayAll RC003 Helper"'
+      Pop $0
+      nsExec::Exec 'schtasks /delete /tn "SayAll RC003 Helper" /f'
+      Pop $0
+      Sleep 800
+    ${EndIf}
+    ${If} $R7 != ""
+      RMDir /r "$R7\SayAll\rc003-helper"
+      ; 旧宿主可能仍映射 frida-gadget.dll（管理员也删不掉）：改名并登记重启删除。
+      IfFileExists "$R7\SayAll\rc003-helper\*.*" 0 sayall_legacy_helper_clean
+        nsExec::Exec '"$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" --cleanup-helper "$R7\SayAll\rc003-helper"'
+        Pop $0
+        DetailPrint "Legacy helper cleanup exit=$0"
+      sayall_legacy_helper_clean:
+    ${EndIf}
+  ${EndIf}
+  Pop $R9
+  Pop $R8
   Pop $R7
 !macroend
 
