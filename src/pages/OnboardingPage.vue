@@ -9,6 +9,7 @@ import {
   getAudioSnapshot,
   getOnboardingState,
   getOtherVoiceHotkey,
+  getRc003EtwStatus,
   getRuntimeSnapshot,
   getTypelessInstallation,
   getVokieInstallation,
@@ -96,6 +97,8 @@ const emit = defineEmits<{ completed: [] }>();
 const step = ref<OnboardingStep>("welcome");
 const stateReadFailed = ref(false);
 const saveMessage = ref("");
+/** 首次安装未重启：遥控器按键还收不到，顶部提示一次。 */
+const etwRebootRequired = ref(false);
 // 「配置有问题？」二维码弹窗：只在本页打开/关闭，不写任何状态。
 const helpDialogOpen = ref(false);
 const wizardStartedAt = Math.round(performance.now());
@@ -610,6 +613,15 @@ onMounted(async () => {
   window.addEventListener("resize", scheduleLayoutReport);
   window.visualViewport?.addEventListener("resize", scheduleLayoutReport);
   window.addEventListener("focus", handleVoiceToolWindowFocus);
+  // 首次安装后蓝牙栈要等重启才读到敏感日志配置：向导里的"按普通按键"会
+  // 一直收不到键，必须在顶部明确说明，避免用户误以为配对失败。
+  void getRc003EtwStatus()
+    .then((status) => {
+      etwRebootRequired.value = status.rebootRequired;
+    })
+    .catch(() => {
+      // 读取失败不提示。
+    });
   await restoreStep();
 });
 
@@ -2583,6 +2595,10 @@ async function retryVoiceTest(): Promise<void> {
       </span>
     </header>
 
+    <p v-if="etwRebootRequired" class="etw-reboot-hint" role="status">
+      {{ t("遥控器按键需要重启一次电脑后生效；重启后重新打开无线麦即可继续。语音功能不受影响。") }}
+    </p>
+
     <main class="onboarding-body">
       <div class="onboarding-main">
         <button
@@ -2819,6 +2835,16 @@ async function retryVoiceTest(): Promise<void> {
   background: var(--accent);
   border-radius: 0 2px 2px 0;
   transition: width 0.25s ease;
+}
+.etw-reboot-hint {
+  margin: 12px 24px 0;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
 }
 .onboarding-body {
   flex: 1 1 auto;

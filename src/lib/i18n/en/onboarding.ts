@@ -38,6 +38,7 @@ export default {
   "已配对的小米蓝牙语音遥控器": "Paired Xiaomi Bluetooth Voice Remote",
   "正在连接…": "Connecting…",
   "已连接": "Connected",
+  "遥控器按键需要重启一次电脑后生效；重启后重新打开无线麦即可继续。语音功能不受影响。": "Remote buttons take effect after one computer restart; reopen SayAll after restarting to continue. Voice is unaffected.",
   "连接": "Connect",
   "已收到遥控器按键": "Remote button received",
   "等待控制按键": "Waiting for a control button",
