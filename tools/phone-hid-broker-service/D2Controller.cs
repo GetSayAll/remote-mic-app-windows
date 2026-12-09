@@ -144,6 +144,24 @@ internal sealed class D2Controller : IDisposable
         }
     }
 
+    /// <summary>采集器已不在（注销/会话终止杀掉会话进程，或长时间拉不起来）：
+    /// 服务不能再假定 D2 意图，按标记 fail-open 恢复键盘。设备不在场时保留标记，
+    /// 由 watchdog 每 5s 继续重试。只应在采集器已死时调用（否则会与采集器
+    /// 本地守卫的改绑状态不一致，原生键与 ETW 帧同时下发）。</summary>
+    public void CollectorLost(string reason)
+    {
+        lock (gate) intendedGeneric = false;
+        log($"d2-control=collector_lost reason={reason}");
+        try
+        {
+            Restore(reason);
+        }
+        catch (Exception error)
+        {
+            log($"d2-control=collector_lost reason={reason} error={error.Message}");
+        }
+    }
+
     void WatchdogLoop()
     {
         while (!stopping)

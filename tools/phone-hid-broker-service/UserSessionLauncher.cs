@@ -167,14 +167,16 @@ internal static class UserSessionLauncher
     /// `useSystemToken` = 用服务自身的 SYSTEM 令牌（改成本会话）启动：标准用户
     /// 拿不到提权令牌，但 ETW 会话由 SYSTEM 启动就不依赖用户权限。</summary>
     public static int TryStart(string exe, List<string> arguments, string workingDirectory,
-        bool useSystemToken = true)
+        out int launchedSession, bool useSystemToken = true)
     {
+        launchedSession = 0;
         var sessionId = WTSGetActiveConsoleSessionId();
         if (sessionId == 0xFFFFFFFF)
         {
             Note("failed reason=no_active_console");
             return 0;
         }
+        launchedSession = (int)sessionId;
         if (useSystemToken)
         {
             var pid = TryStartSystemToken(exe, arguments, workingDirectory, sessionId);
@@ -247,4 +249,15 @@ internal static class UserSessionLauncher
     static string Quote(string value) => value.Contains(' ')
         ? "\"" + value.Replace("\"", "\\\"") + "\""
         : value;
+
+    /// <summary>该会话当前是否有已登录用户（注销后为 false，登录屏只剩 winlogon）。
+    /// 采集器退出时用它区分「普通崩溃（会话仍在→重启用）」与「注销/会话终止
+    /// （→服务侧 fail-open 恢复键盘）」。</summary>
+    public static bool HasLoggedOnUser(int sessionId)
+    {
+        if (sessionId <= 0) return false;
+        if (!WTSQueryUserToken((uint)sessionId, out var token)) return false;
+        CloseHandle(token);
+        return true;
+    }
 }

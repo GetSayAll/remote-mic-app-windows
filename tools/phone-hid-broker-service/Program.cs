@@ -18,6 +18,9 @@ internal sealed class BrokerService : ServiceBase
 
     int etwChildPid;
 
+    // 采集器所在的用户会话：注销后该会话不再有已登录用户，用它判定 fail-open。
+    int etwChildSession;
+
     readonly object etwLock = new();
 
     Thread? etwSupervisor;
@@ -190,7 +193,12 @@ internal sealed class BrokerService : ServiceBase
         while (!token.IsCancellationRequested)
         {
             var pid = 0;
-            lock (etwLock) pid = etwChildPid;
+            var session = 0;
+            lock (etwLock)
+            {
+                pid = etwChildPid;
+                session = etwChildSession;
+            }
             if (pid != 0)
             {
                 var alive = false;
@@ -198,13 +206,26 @@ internal sealed class BrokerService : ServiceBase
                 catch (Exception) { }
                 if (alive)
                 {
-                    token.WaitHandle.WaitOne(TimeSpan.FromSeconds(15));
+                    token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
                     continue;
                 }
-                lock (etwLock) etwChildPid = 0;
+                lock (etwLock) { etwChildPid = 0; etwChildSession = 0; }
                 Console.WriteLine("etw-child=exited (will retry)");
+                // 会话里已没有登录用户 = 注销/会话终止（采集器被会话一起杀掉，
+                // 来不及自行恢复键盘）：按标记 fail-open 恢复，登录屏也能按键。
+                // 普通崩溃（用户仍在）只重启采集器，D2 状态与中继自动续上。
+                if (!UserSessionLauncher.HasLoggedOnUser(session))
+                {
+                    Console.WriteLine($"etw-child=gone session={session} (user session ended)");
+                    try { d2?.CollectorLost("session_ended"); }
+                    catch (Exception error)
+                    {
+                        Console.WriteLine($"d2=fail_open error={error.Message}");
+                    }
+                }
             }
-            pid = UserSessionLauncher.TryStart(collectorExe, arguments, AppContext.BaseDirectory, useSystemToken: true);
+            pid = UserSessionLauncher.TryStart(collectorExe, arguments, AppContext.BaseDirectory,
+                out var launchedSession, useSystemToken: true);
             if (pid == 0)
             {
                 failures += 1;
@@ -213,18 +234,28 @@ internal sealed class BrokerService : ServiceBase
                 {
                     Console.WriteLine($"etw-child=session-launch-failed attempts={failures} (retrying)");
                 }
+                // 长时间拉不起采集器（如登录屏拿不到可启动会话）而有改绑标记：
+                // 服务侧兜底恢复，避免键盘一直停在改绑态。
+                if (failures == 4 || failures % 40 == 0)
+                {
+                    try { d2?.CollectorLost("launch_failed"); }
+                    catch (Exception error)
+                    {
+                        Console.WriteLine($"d2=fail_open error={error.Message}");
+                    }
+                }
                 lastFailure = "launch";
                 token.WaitHandle.WaitOne(TimeSpan.FromSeconds(15));
                 continue;
             }
-            lock (etwLock) etwChildPid = pid;
+            lock (etwLock) { etwChildPid = pid; etwChildSession = launchedSession; }
             failures = 0;
             lastFailure = null;
-            Console.WriteLine($"etw-child=started pid={pid}");
+            Console.WriteLine($"etw-child=started pid={pid} session={launchedSession}");
             token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
         }
         int stopPid;
-        lock (etwLock) { stopPid = etwChildPid; etwChildPid = 0; }
+        lock (etwLock) { stopPid = etwChildPid; etwChildPid = 0; etwChildSession = 0; }
         if (stopPid != 0)
         {
             try
