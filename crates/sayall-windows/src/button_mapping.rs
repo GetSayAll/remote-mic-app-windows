@@ -39,7 +39,7 @@ use crate::pointer_motion::{
     self, MotionBegin, MotionEnd, MotionProgress, MotionStart, MotionTickOutcome, PointerMotion,
 };
 use crate::raw_input::{
-    ButtonEdge, ButtonStateMerger, RawInputSnapshot, RawKeyboardEvent, RemoteButton,
+    ButtonEdge, ButtonStateMerger, InputSource, RawInputSnapshot, RawKeyboardEvent, RemoteButton,
 };
 use crate::send_input::{
     native_key, ButtonAction, ButtonActions, ButtonMappings, ButtonTrigger, DirectionalHold,
@@ -1574,6 +1574,9 @@ fn engine_worker(
     // （[`EngineMessage::GateEdge`] / `SourceEdge`）置位前清除。见模块
     // 文档"泄漏对冲"。
     let mut native_pending: BTreeSet<RemoteButton> = BTreeSet::new();
+    // ETW 来源已接管的按键（普通键 ETW 原型）：Disabled 手势不回注原生键。
+    // 与 native_pending 分开：ETW 按键并未交付原生动作，泄漏对冲不能消费它。
+    let mut etw_pending: BTreeSet<RemoteButton> = BTreeSet::new();
     // 「按住连续触发」统计：起拍建条目，释放/复位时聚合落一行。
     let mut repeat_runs: RepeatRuns = BTreeMap::new();
     // 常用语面板认领的按下（公开侧自持配对，2026-10-15 评审 M2）：被认领的
@@ -1681,6 +1684,7 @@ fn engine_worker(
                             &gesture_callbacks,
                             &injector,
                             &mut native_pending,
+                            &mut etw_pending,
                             &mut last_remote_move_at,
                             &mut pointer_motion,
                             continuous,
@@ -1701,6 +1705,7 @@ fn engine_worker(
                                 &snapshot,
                                 &edge_callbacks,
                                 &mut native_pending,
+                                &mut etw_pending,
                                 &injector,
                                 &mut pointer_motion,
                             );
@@ -1781,6 +1786,7 @@ fn engine_worker(
                     &injector,
                     &usage,
                     &mut native_pending,
+                    &mut etw_pending,
                     &mut repeat_runs,
                     &mut phrase_claimed,
                     &mut last_remote_move_at,
@@ -1807,6 +1813,7 @@ fn engine_worker(
                     &injector,
                     &usage,
                     &mut native_pending,
+                    &mut etw_pending,
                     &mut repeat_runs,
                     &mut phrase_claimed,
                     &mut last_remote_move_at,
@@ -1837,6 +1844,7 @@ fn engine_worker(
                     &injector,
                     &usage,
                     &mut native_pending,
+                    &mut etw_pending,
                     &mut repeat_runs,
                     &mut phrase_claimed,
                     &mut last_remote_move_at,
@@ -1853,6 +1861,10 @@ fn engine_worker(
                 if edge.is_pressed {
                     native_pending.remove(&edge.button);
                 }
+                // ETW 已接管的普通键：标记来源持有，Disabled 手势不回注原生键。
+                if source == InputSource::Etw && edge.is_pressed {
+                    etw_pending.insert(edge.button);
+                }
                 handle_edges(
                     edges,
                     now,
@@ -1867,6 +1879,7 @@ fn engine_worker(
                     &injector,
                     &usage,
                     &mut native_pending,
+                    &mut etw_pending,
                     &mut repeat_runs,
                     &mut phrase_claimed,
                     &mut last_remote_move_at,
@@ -1900,6 +1913,7 @@ fn engine_worker(
                         &injector,
                         &usage,
                         &mut native_pending,
+                        &mut etw_pending,
                         &mut repeat_runs,
                         &mut phrase_claimed,
                         &mut last_remote_move_at,
@@ -1942,6 +1956,7 @@ fn engine_worker(
                 recognizer.release_all();
                 let edges = merger.release_all();
                 native_pending.clear();
+                etw_pending.clear();
                 finish_all_repeat_runs(&mut repeat_runs, "reset");
                 let now = Instant::now();
                 handle_edges(
@@ -1958,6 +1973,7 @@ fn engine_worker(
                     &injector,
                     &usage,
                     &mut native_pending,
+                    &mut etw_pending,
                     &mut repeat_runs,
                     &mut phrase_claimed,
                     &mut last_remote_move_at,
@@ -1998,6 +2014,7 @@ fn engine_worker(
                 // 配置变化重置全部手势状态：挂起的泄漏对冲标记一并失效。
                 // 常用语认领集合保留：正被认领按住的键仍靠它的释放沿配对消费。
                 native_pending.clear();
+                etw_pending.clear();
                 finish_all_repeat_runs(&mut repeat_runs, "reconfigure");
                 let configured = crate::raw_input::ALL_BUTTONS
                     .iter()
@@ -2438,6 +2455,7 @@ fn handle_edges(
     injector: &Arc<dyn MappingInjector>,
     usage: &Arc<UsageCounters>,
     native_pending: &mut BTreeSet<RemoteButton>,
+    etw_pending: &mut BTreeSet<RemoteButton>,
     repeat_runs: &mut RepeatRuns,
     phrase_claimed: &mut BTreeSet<RemoteButton>,
     last_remote_move_at: &mut Option<Instant>,
@@ -2683,6 +2701,7 @@ fn handle_edges(
                 gesture_callbacks,
                 injector,
                 native_pending,
+                etw_pending,
                 last_remote_move_at,
                 pointer_motion,
                 continuous,
@@ -2703,6 +2722,7 @@ fn handle_edges(
                     snapshot,
                     edge_callbacks,
                     native_pending,
+                    etw_pending,
                     injector,
                     pointer_motion,
                 );
@@ -2723,6 +2743,7 @@ fn reset_after_terminal_action(
     snapshot: &Arc<Mutex<RawInputSnapshot>>,
     edge_callbacks: &Arc<RwLock<Vec<ButtonEdgeCallback>>>,
     native_pending: &mut BTreeSet<RemoteButton>,
+    etw_pending: &mut BTreeSet<RemoteButton>,
     injector: &Arc<dyn MappingInjector>,
     pointer_motion: &mut PointerMotion,
 ) {
@@ -2736,6 +2757,7 @@ fn reset_after_terminal_action(
     recognizer.release_all();
     let releases = merger.release_all();
     native_pending.clear();
+    etw_pending.clear();
     finish_all_repeat_runs(repeat_runs, "reset");
     crate::ble::gatt_note(format!(
         "map_reset source=terminal_action reason={reason} synthetic_releases={}",
@@ -2786,6 +2808,7 @@ fn fire_gesture(
     gesture_callbacks: &Arc<RwLock<Vec<ButtonGestureCallback>>>,
     injector: &Arc<dyn MappingInjector>,
     native_pending: &mut BTreeSet<RemoteButton>,
+    etw_pending: &mut BTreeSet<RemoteButton>,
     last_remote_move_at: &mut Option<Instant>,
     pointer_motion: &mut PointerMotion,
     continuous: bool,
@@ -2806,6 +2829,9 @@ fn fire_gesture(
     if suspended {
         return false;
     }
+    // ETW 已接管本次按住的键：Disabled 手势不得回注原生键（Home 回行首
+    // 就是该路径）。消费标记，后续非 Disabled 动作照常注入。
+    let etw_owned = etw_pending.remove(&button);
 
     let mappings = read_lock(mappings).clone();
     // 门控未运行时不注入：原始键未被吞（或无法归因），注入会造成双输入。
@@ -2864,7 +2890,13 @@ fn fire_gesture(
         // 该键）原生已交付，保持跳过防双输入。厂商键（Back/Power）无原生
         // 对应，维持既有「无动作即无输出」语义。已知边界：Double 触发被吞时
         // 只回注一次按压；gate 线程死亡且报告层仍接管的异常窗口不在此补。
-        if !native_pending.contains(&button) {
+        // ETW 来源已接管（普通键 ETW 原型）：原生键根本没有交付，也不应回注；
+        // 否则无动作的 Home/Menu 会被凭空补出原生动作。
+        if etw_owned {
+            crate::ble::gatt_note(format!(
+                "map_skip_inject reason=action_disabled button={button:?} trigger={trigger:?} note=source_owned source=etw"
+            ));
+        } else if !native_pending.contains(&button) {
             match native_key(button) {
                 Some(native) => {
                     let chord = KeyChord {
@@ -4185,6 +4217,62 @@ mod tests {
             ],
             "厂商键无原生键可回注，维持不注入，实际 {:?}",
             taps()
+        );
+
+        drop(runtime);
+        drop(gate);
+    }
+
+    #[test]
+    fn etw_owned_disabled_gesture_does_not_replay_native() {
+        // 普通键 ETW 原型：Home 等键在无动作时由 Disabled 分支处理。ETW 已接管
+        // 本次按住时，原生键从未交付，也不得回注（否则 Home 会凭空回行首）。
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let gate = crate::key_gate::KeyGate::start();
+        std::thread::sleep(Duration::from_millis(50));
+
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut mappings = ButtonMappings::default();
+        mappings.enabled = true;
+        mappings
+            .actions
+            .insert(RemoteButton::Home, ButtonActions::default());
+        runtime.set_mappings(mappings);
+
+        let sender = runtime.sender();
+        sender
+            .send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Etw,
+                edge: ButtonEdge {
+                    button: RemoteButton::Home,
+                    is_pressed: true,
+                },
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        sender
+            .send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Etw,
+                edge: ButtonEdge {
+                    button: RemoteButton::Home,
+                    is_pressed: false,
+                },
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+
+        assert!(
+            injector.taps.lock().unwrap().is_empty(),
+            "ETW 接管的 Disabled Home 不得回注原生键，实际 {:?}",
+            injector.taps.lock().unwrap()
         );
 
         drop(runtime);
