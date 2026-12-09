@@ -591,6 +591,7 @@ fn run_pipeline(
                 );
             }
             Ok(PipelineEvent::Disconnected(connection)) => {
+                binding.forget_connection(connection);
                 if binding.bound_handle() == Some(connection) {
                     release_etw_full(
                         &mut binding,
@@ -602,7 +603,14 @@ fn run_pipeline(
                     etw_ready = false;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                // 切换遥控器时连接完成早于地址发布：按预期地址与观察到的
+                // 连接表对齐绑定（不依赖 discovery，避开采集器过滤窗口）。
+                let edges = binding.reconcile(current_expected_address());
+                if !edges.is_empty() {
+                    send_edges(&edges, &engine, owner.current() == ThreeKeyOwner::Etw);
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => break,
         }
 

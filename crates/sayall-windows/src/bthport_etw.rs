@@ -18,7 +18,7 @@
 //! ```
 
 use crate::raw_input::RemoteButton;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use windows::core::GUID;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, FILETIME, WIN32_ERROR};
@@ -460,6 +460,9 @@ pub struct BindingState {
     /// 已按“预期地址”绑定的权威句柄：此后其他连接的发现响应一律忽略，
     /// 避免多遥控器同时连接时被非目标设备拖入 ambiguous（fail-closed）。
     authoritative: Option<u16>,
+    /// 观察到的连接↔地址（LE 6 字节）。预期地址晚于连接完成发布时，
+    /// 用它在下一拍直接绑定目标连接，不依赖 discovery（切换遥控器场景）。
+    connections: BTreeMap<u16, [u8; 6]>,
 }
 
 impl BindingState {
@@ -541,6 +544,7 @@ impl BindingState {
         address: &[u8; 6],
         expected: &[u8; 6],
     ) {
+        self.connections.insert(connection, *address);
         if address != expected {
             return;
         }
@@ -576,6 +580,40 @@ impl BindingState {
             return Some(self.tracker.apply(usages));
         }
         Some(self.tracker.apply(usages))
+    }
+
+    /// 与“应用正在用的遥控器”对齐：预期地址已知且观察到其连接完成时，
+    /// 直接绑定该连接（无需 discovery）。用于切换遥控器时连接完成早于地址
+    /// 发布（旧目标地址/空值导致 observe_connection_complete 当时未绑定）。
+    /// 返回需要补发的释放边沿（切换前按住状态）。
+    pub fn reconcile(&mut self, expected: Option<[u8; 6]>) -> Vec<KeyEdge> {
+        let Some(expected) = expected else {
+            return Vec::new();
+        };
+        let Some((&connection, _)) = self
+            .connections
+            .iter()
+            .find(|(_, address)| **address == expected)
+        else {
+            return Vec::new();
+        };
+        if self.bound == Some(connection) {
+            return Vec::new();
+        }
+        let released = self.tracker.release_all();
+        self.bound = Some(connection);
+        self.authoritative = Some(connection);
+        self.ambiguous = false;
+        self.recovering = false;
+        self.observed_candidates.clear();
+        self.observed_candidates.insert(connection);
+        self.epoch = self.epoch.wrapping_add(1);
+        released
+    }
+
+    /// 断开某连接：清掉地址映射；返回是否需要释放绑定（调用方据此收尾）。
+    pub fn forget_connection(&mut self, connection: u16) {
+        self.connections.remove(&connection);
     }
 
     /// 来源失效（关开关/断连/会话停止/睡眠/统计丢失）：解绑并合成全部抬起。
@@ -1244,6 +1282,27 @@ mod tests {
 
         let edges = state.release();
         assert!(edges.is_empty());
+        assert_eq!(state.bound_handle(), None);
+    }
+
+    #[test]
+    fn reconcile_binds_expected_connection_without_discovery() {
+        let mut state = BindingState::default();
+        let target = [0x6B, 0xB7, 0xB1, 0x40, 0x55, 0xE8];
+        let other = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        // 连接完成早于预期地址发布：当时 expected 是旧地址/空，未绑定。
+        state.observe_connection_complete(0x0200, &target, &other);
+        assert_eq!(state.bound_handle(), None);
+        // 地址发布后的下一拍 reconcile 直接绑定目标连接。
+        let _ = state.reconcile(Some(target));
+        assert_eq!(state.bound_handle(), Some(0x0200));
+        assert!(state.is_dispatch_ready());
+        // 已绑定后重复 reconcile 不再产生副作用。
+        assert!(state.reconcile(Some(target)).is_empty());
+        // 断开清理连接表；再次 reconcile 不绑定。
+        state.forget_connection(0x0200);
+        state.release();
+        let _ = state.reconcile(Some(target));
         assert_eq!(state.bound_handle(), None);
     }
 

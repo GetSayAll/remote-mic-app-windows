@@ -3595,6 +3595,7 @@ fn handle_control(
             // 发布在 Ready 而不是连接握手更早的时刻——此时的地址确实已经在用。
             if let Some(session) = session.as_ref() {
                 crate::remote_target::set(Some(session.address));
+                crate::button_mapping::note_session_active(true);
                 session.log_connection_parameters("ready");
                 // §5.4 绑定证据：主路径的 Uncached UUID 查询可能被 Windows
                 // 以 PnP 服务缓存直接应答（不上线路由）。这里用一个独立
@@ -5412,6 +5413,8 @@ impl BleSession {
         ));
         if !self.cleanup_started {
             self.cleanup_started = true;
+            // 断开/切换：旧遥控器的迟到按键不得再触发映射动作。
+            crate::button_mapping::note_session_active(false);
             self.battery_monitor.take();
             let mut best_effort_failures = 0u32;
             let link_status = self.device.ConnectionStatus().ok();

@@ -236,6 +236,9 @@ pub enum EngineMessage {
     /// 临时暂挂（向导第⑥步"只看不动"）：仍观察边沿与手势，但不执行任何动作。
     /// 内存态、不落盘；进程结束自然消失。
     SetSuspended(bool),
+    /// 遥控器会话活跃态：false = 应用已断开当前遥控器（切换/断开），在下一个
+    /// 会话 Ready 前不执行任何映射——旧遥控器的迟到按键不得再触发动作。
+    SessionActive(bool),
     /// 语音键开始（MIC_OPEN / STREAM_START）：应用切换器会话必须释放 Alt，
     /// 否则按住说话快捷键会带着按住的 Alt 进入输入法。
     VoiceSessionStarted,
@@ -851,6 +854,8 @@ struct EngineState {
     last_error_gesture: u64,
     /// 向导等场景的临时暂挂：观察照旧，动作不执行。
     suspended: bool,
+    /// 遥控器会话是否已结束（断开/切换中）：true 时观察照旧但不执行动作。
+    session_inactive: bool,
     /// 常用语面板最近一次切换（按钮 + 时刻）。同一物理按键会被 RC003（ETW）
     /// 与 HID 两条通道各送达一次（2026-12-08 实测间隔约 150–200ms）；短窗口
     /// 内的第二次切换按重复事件忽略，否则面板刚打开就被同一次按键收起。
@@ -993,6 +998,10 @@ impl ButtonMappingRuntime {
         }
         // 组合动作里的 Alt+Tab 经同一引擎通道启动应用切换器会话。
         if let Ok(mut slot) = app_switcher_sender_slot().lock() {
+            *slot = Some(sender.clone());
+        }
+        // BLE 会话断开/Ready 经这个端点暂停/恢复映射执行。
+        if let Ok(mut slot) = session_sender_slot().lock() {
             *slot = Some(sender.clone());
         }
 
@@ -1486,6 +1495,23 @@ fn drain_app_switcher_end(session: &mut AppSwitcherSession, state: &Arc<Mutex<En
 ///
 /// 为什么需要：语音键不经过按键映射引擎；按住说话快捷键必须在没有 Alt 按住的
 /// 状态下注入，否则输入法可能把组合键判成 Alt 系快捷键。未创建引擎时是空操作。
+/// 遥控器会话活跃态（断开/切换时 false，新会话 Ready 时 true）。
+/// 未创建引擎时是空操作。
+pub(crate) fn note_session_active(active: bool) {
+    if let Ok(slot) = session_sender_slot().lock() {
+        if let Some(sender) = slot.as_ref() {
+            let _ = sender.send(EngineMessage::SessionActive(active));
+        }
+    }
+}
+
+static SESSION_SENDER: std::sync::OnceLock<Mutex<Option<Sender<EngineMessage>>>> =
+    std::sync::OnceLock::new();
+
+fn session_sender_slot() -> &'static Mutex<Option<Sender<EngineMessage>>> {
+    SESSION_SENDER.get_or_init(|| Mutex::new(None))
+}
+
 pub(crate) fn note_voice_session_started() {
     if let Ok(slot) = voice_session_sender_slot().lock() {
         if let Some(sender) = slot.as_ref() {
@@ -2037,6 +2063,27 @@ fn engine_worker(
                 finish_all_repeat_runs(&mut repeat_runs, "suspension");
                 lock_state(&state).suspended = suspended;
                 crate::ble::gatt_note(format!("map_suspension suspended={suspended}"));
+            }
+            EngineMessage::SessionActive(active) => {
+                if !active {
+                    // 会话已结束（切换/断开）：取消切换器、释放按住与指针，
+                    // 旧遥控器的迟到按键在下一会话 Ready 前不执行任何动作。
+                    let io = InjectorAppSwitcherIo(injector.as_ref());
+                    app_switcher.cancel(EndReason::DeviceRemoved, Instant::now(), &io);
+                    drain_app_switcher_end(&mut app_switcher, &state);
+                    release_directional_holds(
+                        &mut directional_holds,
+                        injector.as_ref(),
+                        &state,
+                        "session_inactive",
+                    );
+                    stop_pointer_motion(&mut pointer_motion, &injector, "session_inactive");
+                    last_remote_move_at = None;
+                }
+                recognizer.release_all();
+                finish_all_repeat_runs(&mut repeat_runs, "session_inactive");
+                lock_state(&state).session_inactive = !active;
+                crate::ble::gatt_note(format!("map_session active={active}"));
             }
             EngineMessage::VoiceSessionStarted => {
                 let io = InjectorAppSwitcherIo(injector.as_ref());
@@ -2793,17 +2840,18 @@ fn fire_gesture(
     app_switcher: &mut AppSwitcherSession,
 ) -> bool {
     let fired = FiredGesture { button, trigger };
-    let suspended = {
+    let (suspended, session_inactive) = {
         let mut state = lock_state(state);
         state.fired_gestures = state.fired_gestures.saturating_add(1);
         state.last_fired = Some(fired);
-        state.suspended
+        (state.suspended, state.session_inactive)
     };
     for callback in read_callbacks(gesture_callbacks).iter() {
         callback(fired);
     }
-    // 暂挂（向导第⑥步）：手势仍被观察与广播，但不执行任何注入/动作。
-    if suspended {
+    // 暂挂（向导第⑥步）或遥控器会话已结束：手势仍被观察与广播，
+    // 但不执行任何注入/动作（旧遥控器的迟到按键不得触发 OpenApp 等动作）。
+    if suspended || session_inactive {
         return false;
     }
 
