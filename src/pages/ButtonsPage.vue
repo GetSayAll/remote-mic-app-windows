@@ -302,7 +302,7 @@ void profileScope?.load();
  * （右列 6 个间隔）加高 24px。 */
 const CANVAS_MIN_WIDTH = 800;
 const CANVAS_BASE_HEIGHT = 570;
-const CARD_GAP_EXTRA = 4;
+const CARD_GAP_EXTRA = 5;
 const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
 // 遥控器实物图尺寸（2026-10-07 放大到可见约 115×480）：PNG 为 404×820，含透明边
 // ——可见遥控器只占图内 187×768（46.3%×93.7%），所以容器比可见尺寸大：
@@ -310,7 +310,7 @@ const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
 // 不裁掉可见像素）。锚点/橙点/连线一律用归一化比例 × 本尺寸，故全部按比例跟随。
 const REMOTE_WIDTH = 250;
 const REMOTE_HEIGHT = 508;
-const CARD_HEIGHT = 78;
+const CARD_HEIGHT = 82;
 const REMOTE_TOP = (CANVAS_BASE_HEIGHT - REMOTE_HEIGHT) / 2;
 
 const canvasEl = ref<HTMLElement | null>(null);
@@ -402,9 +402,14 @@ function photoAnchorPoint(placement: Placement): { x: number; y: number } {
   };
 }
 
+/** 卡片高度 78→82 后中心下移 2px，保持第一排卡片上沿不跳；不额外拉开中心距。 */
+const CARD_CENTER_OFFSET = 2;
+
 function placementCenterY(placement: Placement): number {
   return (
-    placement.targetY * CANVAS_BASE_HEIGHT + placement.gapIndex * CARD_GAP_EXTRA
+    placement.targetY * CANVAS_BASE_HEIGHT +
+    placement.gapIndex * CARD_GAP_EXTRA +
+    CARD_CENTER_OFFSET
   );
 }
 

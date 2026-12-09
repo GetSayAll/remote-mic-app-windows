@@ -669,7 +669,7 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
   width: 100%;
   min-width: 800px;
   height: 570px;
-  margin-bottom: calc(-594px * (1 - var(--map-scale)) + 5px);
+  margin-bottom: calc(-600px * (1 - var(--map-scale)) + 5px);
   flex: 0 0 auto;
   --map-scale: min(1, (100vw - 152px) / 800px, 100vh / 640px);
   transform: scale(var(--map-scale));
@@ -698,7 +698,7 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
    卡上出现两种时序。 */
 .anchor-dot { position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--pressed); opacity: 0; pointer-events: none; }
 .anchor-dot.visible { opacity: 1; }
-.mapping-card { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; height: 78px; padding: 4px 8px 8px; border-radius: 10px; border: 1px solid var(--border-strong); background: #fff; cursor: pointer; }
+.mapping-card { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; height: 82px; padding: 4px 8px 8px; border-radius: 10px; border: 1px solid var(--border-strong); background: #fff; cursor: pointer; }
 html[data-theme="dark"] .mapping-card { background: var(--card); }
 .mapping-card.left { left: 0; }
 .mapping-card.right { right: 0; }
@@ -851,9 +851,6 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .safe-capture-hint { margin-left: 2px; font-size: 12.5px; }
 .editor-note { margin-top: 10px; font-size: 12.5px; }
 .mapping-status { margin: 10px 0 0; }
-.usage-hint-details { margin-top: 10px; font-size: 13px; }
-.usage-hint-details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-.usage-hint-details ol { margin: 8px 0 0; padding-left: 18px; line-height: 1.6; font-size: 13px; color: var(--text-subtle-strong); }
 .voice-hotkey-row { margin-top: 10px; }
 .voice-hotkey-row p { margin: 0; font-size: 13px; }
 .voice-hotkey-presets { justify-content: flex-start; margin-top: 8px; }
@@ -882,6 +879,8 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 /* ---- 连接页 Mac 风格概览（2026-11-29）----
    左：遥控器状态与真机图 + 设备选择；右：移动端 + 语音设备；
    语音输入设置保持原来的通栏横向三列。 */
+/* 2026-12-09：连接页底部留 8px，与推荐页内容区一致。 */
+.connection-page { padding-bottom: 8px; }
 .connection-overview {
   display: grid;
   grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.65fr);
@@ -1156,14 +1155,6 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   line-height: 1.4;
 }
 .checklist .mark { color: var(--muted); font-size: 12.5px; font-weight: 600; text-align: right; }
-.faq { margin-top: 12px; }
-.faq ul {
-  margin: 8px 0 0;
-  padding-left: 18px;
-  line-height: 1.55;
-  font-size: 13px;
-  color: var(--text-subtle-strong);
-}
 /* 开关对账中的占位（与按键页 / 关于页同尺寸；本页样式集中在全局表）。 */
 .toggle-placeholder { width: 34px; height: 20px; flex: none; }
 
@@ -1272,13 +1263,13 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mapping-canvas { margin-bottom: calc(-594px * (1 - var(--map-scale)) + 5px); }
+.mapping-canvas { margin-bottom: calc(-600px * (1 - var(--map-scale)) + 5px); }
 .mapping-card {
   position: absolute;
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  height: 78px;
+  height: 82px;
   padding: 4px 8px 8px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
