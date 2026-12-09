@@ -43,7 +43,6 @@ import {
   chordLabel,
   connectRemote,
   connectionPhaseLabel,
-  exportButtonMappingConfiguration,
   getButtonMappingSnapshot,
   getButtonMappings,
   getCombinedActions,
@@ -51,11 +50,9 @@ import {
   enableRc003Capture,
   getCaptureSupport,
   getCommonPhrasePanelSnapshot,
-  getLockMappingSelection,
   getRc003BridgeSnapshot,
   getRc003TaskStatus,
   identityShortcutByButton,
-  importButtonMappingConfiguration,
   listPresetApps,
   resolvePresetTarget,
   mouseClickLabels,
@@ -67,15 +64,11 @@ import {
   registerMacroNames,
   latestMacroDefinitions,
   remoteModelLabel,
-  resetButtonMappings,
   saveButtonMappings,
-  saveLockMappingSelection,
   setMappingSuspension,
   scanPairedRemotes,
   shortcutCapability,
-  startRawInput,
   startShortcutCapture,
-  stopRawInput,
   stopShortcutCapture,
   subscribeButtonEdges,
   subscribeButtonGestures,
@@ -96,7 +89,6 @@ import {
   type MacroDefinition,
   type PairedRemote,
   type PresetAppInfo,
-  type RawInputPhase,
   type Rc003BridgePhase,
   type Rc003CaptureHealth,
   type Rc003CaptureRevoked,
@@ -475,42 +467,6 @@ const buttonIcons: Record<RemoteButton, string[]> = {
 const VOICE_ICON_FILLED = "M12 2.8a3.4 3.4 0 0 1 3.4 3.4v5.6a3.4 3.4 0 0 1-6.8 0V6.2A3.4 3.4 0 0 1 12 2.8z";
 const VOICE_ICON_STROKES = ["M6.3 11.5a5.7 5.7 0 0 0 11.4 0", "M12 17.2v3.8"];
 
-/**
- * 「锁定当前按键」的上次已知值（2026-10-28；2026-12-07 总开关取消后只剩它）。
- *
- * 为什么要单独缓存：这只开关的值来自 IPC，而 IPC 必然异步——首帧只能先渲染占位，
- * 等数据回来再挂开关本体，用户看到的就是"先空白、再跳出来"（2026-10-28 反馈）。
- * 把上次的值同步写进 localStorage，首帧就能直接渲染成正确状态；IPC 返回的权威值
- * 通常与缓存一致，于是没有可见跳变。首次安装没有缓存时开关仍会从默认值改成真实值，
- * 那一次跳变无法避免。
- *
- * 只存一个布尔值，不含任何用户数据（旧缓存里的 enabled 字段被忽略）。
- */
-const SWITCH_CACHE_KEY = "sayall.buttons.switches.v1";
-
-function readSwitchCache(): { lockSelection: boolean } | null {
-  try {
-    const raw = localStorage.getItem(SWITCH_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { lockSelection?: unknown };
-    if (typeof parsed.lockSelection !== "boolean") {
-      return null;
-    }
-    return { lockSelection: parsed.lockSelection };
-  } catch {
-    return null;
-  }
-}
-
-function writeSwitchCache(lockSelection: boolean): void {
-  try {
-    localStorage.setItem(SWITCH_CACHE_KEY, JSON.stringify({ lockSelection }));
-  } catch {
-    // 存储不可用时只是少一次首帧加速，不影响功能与保存。
-  }
-}
-
-const switchCache = readSwitchCache();
 // 2026-12-07 起界面不再有映射总开关：`enabled` 恒为 true（后端加载迁移同步保证）。
 const mappings = ref<ButtonMappings>({ enabled: true, actions: {} });
 /** 映射是否已从设置读回：就绪前禁用逐键开关，避免用空数据覆盖磁盘配置。 */
@@ -604,7 +560,6 @@ function resetEditorSaveStatus(): void {
 function retryEditorSave(): void {
   editorSaveRetry.value?.();
 }
-const lockSelection = ref(switchCache?.lockSelection ?? true);
 const activeButtons = ref<Set<RemoteButton>>(new Set());
 const lastFired = ref<FiredGesture | null>(null);
 const firedFlash = ref<{ button: RemoteButton; trigger: ButtonTrigger } | null>(null);
@@ -715,52 +670,10 @@ let unmounted = false;
 let resourcesReady = false;
 
 /**
- * 「锁定当前按键」持久化（2026-10-18，用户定稿：跨页面切换与跨重启保持）。
- *
- * 背景：本开关此前只是页面局部状态，切页重建组件后回到默认「开启」，用户侧表现
- * 为"关不掉"。现在落进应用设置文件（`lock_mapping_selection`）：挂载时读回、
- * 变更时保存；保存失败回退到最近落盘值并把错误显示在页脚提示里。
- *
- * 2026-10-18 追加（Andy 报"每次进页面开关都滑动"）：就绪前用同尺寸占位符顶位、
- * 就绪后才创建开关本体——元素创建即带正确 checked，从不存在属性变更，因此不会
- * 有关→开的滑动过渡（同设置页「登录时自动启动」与同页「全按键支持」，见
- * SettingsPage.vue 2026-09-28 定稿注释：只禁用过渡不行，Vue 的 DOM 更新与
- * nextTick 同批早于绘制，过渡照常触发）。
+ * 「锁定当前按键」偏好（2026-10-18 起持久化；2026-12-09 按键页页脚移除后
+ * 不再有界面开关，但已保存的选择继续生效）：挂载时读回，按键处理按它决定
+ * 实体遥控器是否切换正在编辑的按键。
  */
-let lockSelectionPersisted = true;
-/** 开关值是否已读回：false 期间渲染占位符，不渲染开关本体（防滑入动画）。 */
-const lockSelectionReady = ref(false);
-/** 保存串行队列：执行时取当前值，快速往返（关→开）收敛到最后一次选择。 */
-let lockSelectionSaveQueue: Promise<void> = Promise.resolve();
-
-async function persistLockSelection(): Promise<void> {
-  const task = lockSelectionSaveQueue.then(async () => {
-    const value = lockSelection.value;
-    if (value === lockSelectionPersisted) return; // 加载回填 / 失败回退的重入：无需落盘
-    try {
-      lockSelectionPersisted = await saveLockMappingSelection(value);
-      writeSwitchCache(lockSelectionPersisted);
-    } catch (error) {
-      // 只有用户没有再改时才回退开关，避免覆盖更新的选择。
-      if (lockSelection.value === value) {
-        lockSelection.value = lockSelectionPersisted;
-        statusMessage.value = operationErrorText(
-          "lock mapping selection save failed",
-          error,
-          "保存锁定当前按键设置失败，请重试。",
-        );
-      }
-    }
-  });
-  lockSelectionSaveQueue = task;
-  await task;
-}
-
-watch(lockSelection, () => {
-  // 每次变更都过一遍持久化（回填/回退的重入在执行时被"值与落盘值相等"拦下），
-  // 这样"关闭中又马上打开"也不会停在中间值。
-  void persistLockSelection();
-});
 
 /**
  * 松开沿结束本次按压的闪烁反馈（与按下高亮、连线**同灭**）。
@@ -1151,7 +1064,6 @@ async function selectApp(app: CustomAppPick): Promise<void> {
     const saved = await saveButtonMappings(next);
     mappings.value = saved;
     savedSnapshot.value = JSON.parse(JSON.stringify(saved)) as ButtonMappings;
-    writeSwitchCache(lockSelection.value);
     customAppsOpen.value = true;
     appPickerOpen.value = false;
     statusMessage.value =
@@ -2493,7 +2405,6 @@ async function persist(
     try {
       const saved = await saveButtonMappings(payload);
       savedSnapshot.value = JSON.parse(JSON.stringify(saved)) as ButtonMappings;
-      writeSwitchCache(lockSelection.value);
       if (request === saveRequest) {
         mappings.value = saved;
         if (message) statusMessage.value = message;
@@ -2532,87 +2443,6 @@ watch(
 const mappingActionError = computed(() =>
   mappingActionErrorText(mappingSnapshot.value?.lastError),
 );
-
-async function restoreDefaults(): Promise<void> {
-  busy.value = true;
-  statusMessage.value = null;
-  try {
-    const saved = await resetButtonMappings();
-    mappings.value = saved;
-    savedSnapshot.value = JSON.parse(JSON.stringify(saved)) as ButtonMappings;
-    // 恢复默认会清空逐键「自定义按键」集合；助手已经不需要了，顺手结束
-    //（开关全关 = 不再需要报告层清键）。
-    await stopCaptureIfIdle();
-    statusMessage.value = t("已恢复默认（全部按键保持原始行为）");
-  } catch (error) {
-    statusMessage.value = operationErrorText(
-      "restore default button mappings failed",
-      error,
-      "没能恢复默认设置，请重试。",
-    );
-  } finally {
-    busy.value = false;
-  }
-}
-
-/** 没有任何键开着「自定义按键」时结束助手（幂等；失败只记文案不打断流程）。 */
-async function stopCaptureIfIdle(): Promise<void> {
-  if ((mappings.value.replace?.length ?? 0) > 0) return;
-  if (rc003CaptureEnabled.value !== true) return;
-  try {
-    const next = await disableRc003Capture();
-    rc003Task.value = next;
-    if (!next.lastError) rc003CaptureEnabled.value = next.enabled;
-    else rc003CaptureFailureRaw.value = next.lastError;
-  } catch (error) {
-    rc003CaptureFailureRaw.value = error instanceof Error ? error.message : String(error);
-  }
-}
-
-async function saveConfiguration(): Promise<void> {
-  await persist(t("配置已保存并生效"));
-}
-
-async function exportConfiguration(): Promise<void> {
-  busy.value = true;
-  statusMessage.value = null;
-  try {
-    const exported = await exportButtonMappingConfiguration();
-    if (exported) statusMessage.value = t("按键映射配置已导出");
-  } catch (error) {
-    statusMessage.value = operationErrorText(
-      "export button mappings failed",
-      error,
-      "没能导出配置，请重试。",
-    );
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function importConfiguration(): Promise<void> {
-  busy.value = true;
-  statusMessage.value = null;
-  try {
-    const imported = await importButtonMappingConfiguration();
-    if (!imported) return;
-    mappings.value = imported;
-    savedSnapshot.value = JSON.parse(JSON.stringify(imported)) as ButtonMappings;
-    editingTarget.value = null;
-    mappingSnapshot.value = await getButtonMappingSnapshot();
-    // 导入会清空逐键「自定义按键」集合（与系统授权绑定，不随配置迁移）。
-    await stopCaptureIfIdle();
-    statusMessage.value = t("按键映射配置已导入并生效");
-  } catch (error) {
-    statusMessage.value = operationErrorText(
-      "import button mappings failed",
-      error,
-      "没能导入配置，请重试。",
-    );
-  } finally {
-    busy.value = false;
-  }
-}
 
 /** KeyboardEvent.code → KeyCode（serde snake_case）。 */
 const selectedCaptureModifiers = reactive(new Set<KeyCode>());
@@ -2771,48 +2601,6 @@ watch(editingTarget, async (target) => {
   await nextTick();
   editorScrollHost.value?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 });
-
-function phaseLabel(phase: RawInputPhase | undefined): string {
-  switch (phase) {
-    case "ready":
-      return t("按键监听已就绪");
-    case "starting":
-      return t("正在启动监听");
-    case "failed":
-      return t("监听启动失败（自动重试中）");
-    case "stopped":
-      return t("监听已停止");
-    case "awaiting":
-      return t("等待遥控器连接");
-    case "unsupported":
-      return t("当前环境暂不支持");
-    default:
-      return t("正在读取状态");
-  }
-}
-
-/** 手动启停监听：自动启动之外保留显式控制（停止后自动重试不生效）。 */
-async function toggleListener(): Promise<void> {
-  busy.value = true;
-  statusMessage.value = null;
-  try {
-    if (rawInput.value?.phase === "ready") {
-      await stopRawInput();
-      statusMessage.value = t("监听已停止；映射与高亮暂停（按住说话不受影响）");
-    } else {
-      await startRawInput();
-      statusMessage.value = t("监听已启动");
-    }
-  } catch (error) {
-    statusMessage.value = operationErrorText(
-      "toggle raw input listener failed",
-      error,
-      "没能切换按键监听状态，请重试。",
-    );
-  } finally {
-    busy.value = false;
-  }
-}
 
 const rawInput = computed(() => props.runtime?.platform.rawInput);
 const connectionInfo = computed(() => props.runtime?.platform.connection);
@@ -3272,24 +3060,14 @@ onMounted(async () => {
   // 授权/桥接对账**尽早启动**（与映射加载并行）：缓存只负责首帧渲染，
   // 权威纠正（卸载后重装回落、授权变化）越早落地越好。
   const rc003ReconcileStarted = reconcileRc003Task();
-  // 首帧只等三项**必需**数据：映射、快照、锁定偏好——它们决定那两个开关的初值与
-  // 配置内容的首次渲染。其余三项（应用候选、常用语入口、组合动作芯片）不影响首帧
-  // 布局，之前却挤在同一条链上：`listPresetApps` 实测 379 ms（要探测已安装应用），
-  // 而 `getCombinedActions` 还额外 `await` 在映射赋值之前——于是"开关和配置内容都要
-  // 等上一两秒"（2026-10-28 用户反馈）。现在它们就绪后各自补齐。
-  const [loaded, snapshot, persistedLockSelection] = await Promise.all([
+  // 首帧只等两项**必需**数据：映射与快照——它们决定配置内容的首次渲染。
+  // 其余三项（应用候选、常用语入口、组合动作芯片）不影响首帧布局，之前却挤在
+  // 同一条链上：`listPresetApps` 实测 379 ms（要探测已安装应用），而
+  // `getCombinedActions` 还额外 `await` 在映射赋值之前——于是"配置内容要等上一两秒"
+  // （2026-10-28 用户反馈）。现在它们就绪后各自补齐。
+  const [loaded, snapshot] = await Promise.all([
     getButtonMappings(),
     getButtonMappingSnapshot(),
-    // 「锁定当前按键」偏好：读取失败回落默认（开启）并留一条前端事件，不阻断页面。
-    getLockMappingSelection().catch(() => {
-      reportFrontendEvent({
-        event: "mapping_selection_lock",
-        phase: "completed",
-        result: "failed",
-        reason: "load_failed",
-      });
-      return true;
-    }),
   ]);
   if (unmounted) {
     return;
@@ -3302,17 +3080,12 @@ onMounted(async () => {
     await profileScope.load();
     profileScope.select(props.initialProfileId);
   }
-  // 「锁定当前按键」的就绪与真值在同一渲染批次生效：本批次才创建开关本体，
-  // 创建即带正确 checked，不产生属性变更，因此没有"状态回来后开→关"的滑动过渡。
   if (props.initialEditor) {
     selectedButton.value = props.initialEditor.button;
     editingTarget.value = { ...props.initialEditor };
   }
-  lockSelectionPersisted = persistedLockSelection;
-  lockSelection.value = persistedLockSelection;
-  lockSelectionReady.value = true;
-  // 权威值回写缓存：下次首帧直接用它渲染，不必再等 IPC。
-  writeSwitchCache(persistedLockSelection);
+  // 2026-12-09 起「锁定当前按键」固定开启：操作实体遥控器不会切换正在编辑的
+  // 按键，不再提供用户设置，也不再读取旧设置值。
 
   // 以下三项都不阻塞首帧，就绪后各自补齐（页面已卸载则丢弃）。
   void listPresetApps()
@@ -3355,9 +3128,6 @@ onMounted(async () => {
       next.delete(edge.button);
     }
     activeButtons.value = next;
-    if (!lockSelection.value && edge.isPressed) {
-      selectedButton.value = edge.button;
-    }
     if (!edge.isPressed) endFiredFlash(edge.button);
     // 高亮时序取证（2026-10-13 现场反馈"有时快、有时有延迟、卡片和线条不一起亮"）：
     // 每次按下/松开各落一行，elapsed_ms = "收到边沿 → 下一帧"。与同一时刻的引擎
@@ -4418,46 +4188,6 @@ onUnmounted(() => {
     </article>
     </div>
 
-    <footer class="mapping-footer">
-      <div class="mapping-footer-status">
-        <span class="status-dot" :class="rawInput?.phase === 'ready' ? 'success' : 'pending'"></span>
-        <span>{{ phaseLabel(rawInput?.phase) }}</span>
-        <button
-          v-if="rawInput?.phase === 'ready' || rawInput?.phase === 'stopped' || rawInput?.phase === 'failed'"
-          class="secondary-button footer-listener-toggle"
-          type="button"
-          :disabled="busy"
-          @click="toggleListener"
-        >
-          {{ rawInput?.phase === "ready" ? t("停止监听") : t("启动监听") }}
-        </button>
-      </div>
-      <label class="toggle-row" :title="t('开启后，操作实体遥控器不会切换正在编辑的按键。')">
-        <span>{{ t("锁定当前按键") }}</span>
-        <!-- 始终渲染、先用上次已知值，数据未到前禁用。 -->
-        <input
-          v-model="lockSelection"
-          type="checkbox"
-          class="toggle-input"
-          :disabled="!lockSelectionReady"
-        />
-      </label>
-      <span class="muted lock-hint">{{ t("按遥控器时保持当前编辑项") }}</span>
-      <div class="button-row">
-        <button class="secondary-button" type="button" :disabled="busy" @click="saveConfiguration">
-          {{ t("保存配置") }}
-        </button>
-        <button class="secondary-button" type="button" :disabled="busy" @click="importConfiguration">
-          {{ t("导入配置…") }}
-        </button>
-        <button class="secondary-button" type="button" :disabled="busy" @click="exportConfiguration">
-          {{ t("导出配置…") }}
-        </button>
-        <button class="secondary-button" type="button" :disabled="busy" @click="restoreDefaults">
-          {{ t("恢复默认") }}
-        </button>
-      </div>
-    </footer>
     </div>
 
     <p v-if="statusMessage" class="operation-message mapping-status">{{ statusMessage }}</p>
