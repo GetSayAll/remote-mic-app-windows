@@ -45,7 +45,8 @@ mod collector {
     use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{
         OpenEventW, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
-        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        SYNCHRONIZATION_SYNCHRONIZE,
     };
 
     const QUEUE: usize = 4096;
@@ -89,6 +90,7 @@ mod collector {
         let mut allow_file: Option<String> = None;
         let mut log_file: Option<String> = None;
         let mut d2_stop_event: Option<String> = None;
+        let mut parent_pid: Option<u32> = None;
         let mut d2_guard_flag = false;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -98,6 +100,7 @@ mod collector {
                 "--log-file" => log_file = args.next(),
                 "--d2-stop-event" => d2_stop_event = args.next(),
                 "--d2-guard" => d2_guard_flag = true,
+                "--parent-pid" => parent_pid = args.next().and_then(|value| value.parse().ok()),
                 other => {
                     eprintln!("unknown argument: {other}");
                     return std::process::ExitCode::from(2);
@@ -152,6 +155,9 @@ mod collector {
             D2Guard::new(backend, initial)
         });
         let mut d2_intent = IntentWatch::default();
+        if let Some(parent) = parent_pid {
+            spawn_parent_watchdog(parent, d2_guard_flag, Arc::clone(&logger));
+        }
 
         let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(QUEUE);
         let overflowed = Arc::new(AtomicBool::new(false));
@@ -305,6 +311,34 @@ mod collector {
             d2_tick(&mut d2_guard, &mut d2_intent, &allow, false, &logger);
             std::thread::sleep(POLL);
         }
+    }
+
+    /// 服务进程消失（崩溃/强杀）时：就地恢复键盘并退出，避免无主采集器继续
+    /// 消费中继或留下改绑态。正常停机由服务先置事件并等待，不走这里。
+    fn spawn_parent_watchdog(parent_pid: u32, restore: bool, logger: Arc<Logger>) {
+        let _ = std::thread::Builder::new()
+            .name("parent-watch".to_owned())
+            .spawn(move || {
+                let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) })
+                else {
+                    logger.log("parent_watch=unavailable");
+                    return;
+                };
+                unsafe { WaitForSingleObject(handle, u32::MAX) };
+                logger.log("result=stopped reason=service_gone");
+                if restore {
+                    match SetupApiBackend::restore_first() {
+                        Ok(outcome) => logger.log(&format!(
+                            "d2_guard phase=restore result=ok reason=service_gone need_reboot={}",
+                            i32::from(outcome.need_reboot)
+                        )),
+                        Err(reason) => logger.log(&format!(
+                            "d2_guard phase=restore result=err reason={reason} trigger=service_gone"
+                        )),
+                    }
+                }
+                std::process::exit(0);
+            });
     }
 
     /// 意图管道发现状态：连接存活期间 intent=on；断开/属主校验失败即 off。

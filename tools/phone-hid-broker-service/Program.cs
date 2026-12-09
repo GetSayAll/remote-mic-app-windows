@@ -117,6 +117,9 @@ internal sealed class BrokerService : ServiceBase
             etw.Add("--d2-stop-event");
             etw.Add(@"Global\SayAll.Rc003D2Stop");
         }
+        // 服务崩溃/强杀时采集器要能自查并恢复后退出（避免无主消费者）。
+        etw.Add("--parent-pid");
+        etw.Add(Environment.ProcessId.ToString());
         return etw;
     }
 
