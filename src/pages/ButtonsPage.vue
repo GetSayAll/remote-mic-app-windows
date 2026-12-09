@@ -294,12 +294,16 @@ function membershipRoute(): void {
 
 void profileScope?.load();
 
-/** 画布几何：对齐 Mac RemoteMappingCanvas——高度固定 570，宽度流式
+/** 画布几何：对齐 Mac RemoteMappingCanvas——基础高度 570，宽度流式
  * （占满容器，ResizeObserver 观测）；卡宽 = clamp((宽-260)/2, 270, 300)，
  * 与 Mac cardWidth(for:) 同公式；容器不足最小画布 800px 时由 CSS
- * --map-scale 连续缩放兜底（小于最小窗口的恢复态窗口）。 */
+ * --map-scale 连续缩放兜底（小于最小窗口的恢复态窗口）。
+ * 2026-12-09：相邻按键卡片纵向间距统一 +4px，画布高度按最长一列
+ * （右列 6 个间隔）加高 24px。 */
 const CANVAS_MIN_WIDTH = 800;
-const CANVAS_HEIGHT = 570;
+const CANVAS_BASE_HEIGHT = 570;
+const CARD_GAP_EXTRA = 4;
+const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
 // 遥控器实物图尺寸（2026-10-07 放大到可见约 115×480）：PNG 为 404×820，含透明边
 // ——可见遥控器只占图内 187×768（46.3%×93.7%），所以容器比可见尺寸大：
 // 250×508 ⇒ 可见 ≈ 115.9×475.8（缩放约 1.24×，图与容器同比例，object-fit: cover
@@ -307,7 +311,7 @@ const CANVAS_HEIGHT = 570;
 const REMOTE_WIDTH = 250;
 const REMOTE_HEIGHT = 508;
 const CARD_HEIGHT = 78;
-const REMOTE_TOP = (CANVAS_HEIGHT - REMOTE_HEIGHT) / 2;
+const REMOTE_TOP = (CANVAS_BASE_HEIGHT - REMOTE_HEIGHT) / 2;
 
 const canvasEl = ref<HTMLElement | null>(null);
 const canvasWidth = ref(CANVAS_MIN_WIDTH);
@@ -321,28 +325,31 @@ interface Placement {
   side: "left" | "right";
   anchor: [number, number];
   targetY: number;
+  /** 所在列的卡片序号（0 起）；相邻卡片额外增加 CARD_GAP_EXTRA 的纵向间距。 */
+  gapIndex: number;
 }
 
 /** 按键卡片布局表：对齐 Mac RemoteMappingLayout.buttonPlacements。 */
 const PLACEMENTS: Placement[] = [
-  { button: "power", side: "left", anchor: [0.386, 0.099], targetY: 0.08 },
-  { button: "up", side: "left", anchor: [0.502, 0.179], targetY: 0.23 },
-  { button: "left", side: "left", anchor: [0.362, 0.246], targetY: 0.38 },
-  { button: "back", side: "left", anchor: [0.406, 0.389], targetY: 0.53 },
-  { button: "home", side: "left", anchor: [0.406, 0.479], targetY: 0.68 },
-  { button: "menu", side: "left", anchor: [0.406, 0.569], targetY: 0.83 },
-  { button: "right", side: "right", anchor: [0.638, 0.246], targetY: 0.215 },
-  { button: "ok", side: "right", anchor: [0.502, 0.246], targetY: 0.36 },
-  { button: "down", side: "right", anchor: [0.502, 0.317], targetY: 0.505 },
-  { button: "volume_up", side: "right", anchor: [0.604, 0.39], targetY: 0.65 },
-  { button: "volume_down", side: "right", anchor: [0.604, 0.48], targetY: 0.795 },
-  { button: "tv", side: "right", anchor: [0.604, 0.569], targetY: 0.94 },
+  { button: "power", side: "left", anchor: [0.386, 0.099], targetY: 0.08, gapIndex: 0 },
+  { button: "up", side: "left", anchor: [0.502, 0.179], targetY: 0.23, gapIndex: 1 },
+  { button: "left", side: "left", anchor: [0.362, 0.246], targetY: 0.38, gapIndex: 2 },
+  { button: "back", side: "left", anchor: [0.406, 0.389], targetY: 0.53, gapIndex: 3 },
+  { button: "home", side: "left", anchor: [0.406, 0.479], targetY: 0.68, gapIndex: 4 },
+  { button: "menu", side: "left", anchor: [0.406, 0.569], targetY: 0.83, gapIndex: 5 },
+  { button: "right", side: "right", anchor: [0.638, 0.246], targetY: 0.215, gapIndex: 1 },
+  { button: "ok", side: "right", anchor: [0.502, 0.246], targetY: 0.36, gapIndex: 2 },
+  { button: "down", side: "right", anchor: [0.502, 0.317], targetY: 0.505, gapIndex: 3 },
+  { button: "volume_up", side: "right", anchor: [0.604, 0.39], targetY: 0.65, gapIndex: 4 },
+  { button: "volume_down", side: "right", anchor: [0.604, 0.48], targetY: 0.795, gapIndex: 5 },
+  { button: "tv", side: "right", anchor: [0.604, 0.569], targetY: 0.94, gapIndex: 6 },
 ];
 const VOICE_PLACEMENT: Placement = {
   button: "ok", // 语音卡不对应 RemoteButton；占位仅用于定位。
   side: "right",
   anchor: [0.63, 0.099],
   targetY: 0.07,
+  gapIndex: 0,
 };
 const TRIGGERS: ButtonTrigger[] = ["single", "double", "long"];
 
@@ -395,15 +402,21 @@ function photoAnchorPoint(placement: Placement): { x: number; y: number } {
   };
 }
 
+function placementCenterY(placement: Placement): number {
+  return (
+    placement.targetY * CANVAS_BASE_HEIGHT + placement.gapIndex * CARD_GAP_EXTRA
+  );
+}
+
 function cardTop(placement: Placement): number {
-  return placement.targetY * CANVAS_HEIGHT - CARD_HEIGHT / 2;
+  return placementCenterY(placement) - CARD_HEIGHT / 2;
 }
 
 /** 卡片朝向遥控器一侧的边缘中点（箭头/连线的落点基准）。 */
 function cardEdgePoint(placement: Placement): { x: number; y: number } {
   return {
     x: placement.side === "left" ? cardWidth.value : canvasWidth.value - cardWidth.value,
-    y: placement.targetY * CANVAS_HEIGHT,
+    y: placementCenterY(placement),
   };
 }
 

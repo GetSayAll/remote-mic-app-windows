@@ -669,7 +669,7 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
   width: 100%;
   min-width: 800px;
   height: 570px;
-  margin-bottom: calc(-570px * (1 - var(--map-scale)) + 5px);
+  margin-bottom: calc(-594px * (1 - var(--map-scale)) + 5px);
   flex: 0 0 auto;
   --map-scale: min(1, (100vw - 152px) / 800px, 100vh / 640px);
   transform: scale(var(--map-scale));
@@ -1222,7 +1222,8 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .mapping-fixed-top {
   flex: 0 0 auto;
   z-index: 5;
-  padding-bottom: 6px;
+  /* 2026-12-09：顶部固定区高度 +8px（边界阴影随之下移），内容由固定区推动。 */
+  padding-bottom: 14px;
   background: var(--surface-canvas);
   box-shadow: 0 10px 10px -10px rgba(0, 0, 0, 0.18);
 }
@@ -1232,10 +1233,10 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  /* 2026-12-09：整张映射画布（含所有按键卡片）统一下移 8px；
-     底栏删除后给内容底部留出与卡片一致的呼吸空间。 */
-  padding-top: 14px;
-  padding-bottom: 16px;
+  /* 2026-12-09：顶部固定区已增高 8px，这里保留原有 10px 起始间距；
+     底栏删除后给内容底部留 8px 呼吸空间。 */
+  padding-top: 10px;
+  padding-bottom: 8px;
 }
 .mapping-header-copy {
   flex: 1 1 auto;
@@ -1271,7 +1272,7 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mapping-canvas { margin-bottom: calc(-570px * (1 - var(--map-scale)) + 5px); }
+.mapping-canvas { margin-bottom: calc(-594px * (1 - var(--map-scale)) + 5px); }
 .mapping-card {
   position: absolute;
   display: flex;
