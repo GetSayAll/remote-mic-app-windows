@@ -260,4 +260,43 @@ internal static class UserSessionLauncher
         CloseHandle(token);
         return true;
     }
+
+    /// <summary>当前活动控制台会话；无控制台时返回 0。</summary>
+    public static int ActiveConsoleSession()
+    {
+        var session = WTSGetActiveConsoleSessionId();
+        return session == 0xFFFFFFFF ? 0 : (int)session;
+    }
+
+    /// <summary>会话当前是否锁定：有已登录用户（登录屏没有用户令牌）且锁屏界面
+    /// LogonUI 运行在该会话。服务在会话已锁定时重启，用它恢复暂停态。</summary>
+    public static bool IsSessionLocked(int sessionId)
+    {
+        if (!HasLoggedOnUser(sessionId)) return false;
+        return LogonUiInSession(sessionId);
+    }
+
+    static bool LogonUiInSession(int sessionId)
+    {
+        try
+        {
+            foreach (var process in Process.GetProcessesByName("LogonUI"))
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if (process.SessionId == sessionId) return true;
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return false;
+    }
 }

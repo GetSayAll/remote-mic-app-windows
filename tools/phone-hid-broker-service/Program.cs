@@ -217,6 +217,23 @@ internal sealed class BrokerService : ServiceBase
                 }
             }
         }
+        else if (reason == SessionChangeReason.SessionLogon && d2Pause is not null)
+        {
+            // 锁定期间重启服务后直接注销再登录：登录会话不清暂停会一直不重绑。
+            var active = UserSessionLauncher.ActiveConsoleSession();
+            if (active != 0 && changeDescription.SessionId == active)
+            {
+                try
+                {
+                    d2Pause.Reset();
+                    d2?.LogEvent($"d2-lock=logon-reset session={active}");
+                }
+                catch (Exception error)
+                {
+                    d2?.LogEvent($"d2-lock=error detail={error.Message}");
+                }
+            }
+        }
         base.OnSessionChange(changeDescription);
     }
 
@@ -230,6 +247,15 @@ internal sealed class BrokerService : ServiceBase
         }
         d2Stop = d2Guard ? CreateD2StopEvent() : null;
         d2Pause = d2Guard ? CreateD2PauseEvent() : null;
+        if (d2Pause is not null)
+        {
+            // 服务在会话已锁定时重启（安装/升级）：恢复暂停态，避免采集器按
+            // 意图把键盘改绑到登录屏不可用。登录屏没有用户令牌，不会误判。
+            var initialSession = UserSessionLauncher.ActiveConsoleSession();
+            var locked = UserSessionLauncher.IsSessionLocked(initialSession);
+            if (locked) d2Pause.Set();
+            d2?.LogEvent($"d2-lock=initial locked={(locked ? 1 : 0)} session={initialSession}");
+        }
         // 会话 0 的 SYSTEM 消费者有 ~1.3s ETW 投递延迟（2026-12-05 真机定位）；
         // 采集器默认用服务自身的 SYSTEM 令牌启动到活动控制台会话：标准账号
         // 没有提权令牌，ETW 会话由 SYSTEM 建立即可（启动失败回落用户令牌）。
