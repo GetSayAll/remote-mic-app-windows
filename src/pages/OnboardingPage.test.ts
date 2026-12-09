@@ -453,134 +453,13 @@ describe("Onboarding wizard shell", () => {
     ).toBe(true);
   });
 
-  it("全按键支持说明页：默认可继续，三键已默认可用", async () => {
+  it("旧进度停在已删除的第④步时：前进一步到输入工具步骤并写回（2026-12-07）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
     const wrapper = await mountWizard(connectedRuntime());
 
-    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("full_key");
-    expect(wrapper.text()).toContain("开启全按键支持");
-    // 2026-12-05：三键由安装授权默认开启，本步只剩普通按键的增强接管。
-    expect(wrapper.text()).toContain(
-      "返回 / 音量+ / 音量− 已经默认可用。开启后，其他按键在个别软件里不生效时，会改用增强方式接管。",
-    );
-    expect(wrapper.text()).not.toContain("豆包语音输入也需要它");
-    expect(wrapper.text()).not.toContain("建议开启");
-    expect(wrapper.text()).toContain("不开启也可以继续，不影响返回 / 音量+ / 音量− 和语音。");
-    expect(wrapper.text()).toContain("开启时 Windows 会弹出授权窗口，请选择“是”。");
-    // 重启说明已随安装授权迁移（不再长在开关步骤里）。
-    expect(wrapper.text()).not.toContain("重启");
-    for (const bad of ["ETW", "BthPort", "注册表", "驱动", "内核", "组件"]) {
-      expect(wrapper.text()).not.toContain(bad);
-    }
-    // 可选增强：不开启也能继续；本机支持时开关可点。
-    const continueButton = wrapper.find(".onboarding-actions .primary-button");
-    expect(continueButton.attributes("disabled")).toBeUndefined();
-    const input = wrapper.find(".onboarding-switch input");
-    expect(input.attributes("disabled")).toBeUndefined();
-    expect((input.element as HTMLInputElement).checked).toBe(false);
-    // 右栏检查卡展示同一事实。
-    expect(wrapper.text()).toContain("全按键支持已开启");
-    // 读取状态是一次可诊断动作（begin → end）。
-    const reads = onboardingEvents("action").filter(
-      (p) => p.step === "full_key" && p.reason === "read_capture_state",
-    );
-    expect(reads.map((p) => p.result)).toEqual(["unknown", "passed"]);
-    wrapper.unmount();
-  });
-
-  it("在全按键支持步骤打开开关：先弹确认，确认后才写状态", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
-    const wrapper = await mountWizard(connectedRuntime());
-
-    await wrapper.find(".onboarding-switch input").trigger("change");
-    await flushPromises();
-
-    // 每次开启都先确认（2026-10-03 定稿）：确认前不调用 IPC。
-    expect(wrapper.text()).toContain("开启“全按键支持”？");
-    expect(mocks.enableRc003Capture).not.toHaveBeenCalled();
-    const confirm = wrapper.findAll("button").find((button) => button.text() === "开启");
-    expect(confirm).toBeDefined();
-    await confirm!.trigger("click");
-    await flushPromises();
-
-    expect(mocks.enableRc003Capture).toHaveBeenCalledTimes(1);
-    expect((wrapper.find(".onboarding-switch input").element as HTMLInputElement).checked).toBe(
-      true,
-    );
-    expect(wrapper.text()).toContain("已开启。其他按键会优先使用增强方式接管。");
-    expect(wrapper.text()).not.toContain("不开启也可以继续");
-    // 授权日志按第④步记录，不得沿用第⑤步的 doubao 标记。
-    const auth = onboardingEvents("authorization");
-    expect(auth.map((p) => p.result)).toEqual(["unknown", "passed"]);
-    expect(auth.every((p) => p.step === "full_key" && p.detail === "full_key")).toBe(true);
-    wrapper.unmount();
-  });
-
-  it("开关操作进行中只显示置灰与转圈，不显示状态文案", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
-    let resolveEnable!: (value: typeof mocks.rc003Disabled) => void;
-    mocks.enableRc003Capture.mockImplementation(
-      () =>
-        new Promise<typeof mocks.rc003Disabled>((resolve) => {
-          resolveEnable = resolve;
-        }),
-    );
-    const wrapper = await mountWizard(connectedRuntime());
-
-    await wrapper.find(".onboarding-switch input").trigger("change");
-    await flushPromises();
-    await wrapper.findAll("button").find((button) => button.text() === "开启")!.trigger("click");
-    await flushPromises();
-
-    const input = wrapper.find(".onboarding-switch input");
-    expect(input.attributes("disabled")).toBeDefined();
-    expect(wrapper.find(".toggle-spinner").exists()).toBe(true);
-    expect(wrapper.text()).not.toContain("不开启也可以继续");
-    expect(wrapper.text()).not.toContain("已开启。");
-
-    resolveEnable({ ...mocks.rc003Disabled, enabled: true });
-    await flushPromises();
-    expect(wrapper.text()).toContain("已开启。其他按键会优先使用增强方式接管。");
-    wrapper.unmount();
-  });
-
-  it("本机不支持全按键支持时：开关置灰、说明原因，仍可继续", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
-    mocks.getCaptureSupport.mockResolvedValue(CAPTURE_UNSUPPORTED);
-    const wrapper = await mountWizard(connectedRuntime());
-
-    const input = wrapper.find(".onboarding-switch input");
-    expect(input.attributes("disabled")).toBeDefined();
-    expect(wrapper.text()).toContain("这台电脑暂不支持全按键支持，其他按键不受影响。");
-    expect(wrapper.find(".onboarding-actions .primary-button").attributes("disabled")).toBeUndefined();
-    expect(wrapper.text()).toContain("这台电脑暂不支持全按键支持");
-
-    // 合成事件也绕不过守卫：不弹确认、不动 IPC。
-    await input.trigger("change");
-    await flushPromises();
-    expect(wrapper.text()).not.toContain("开启“全按键支持”？");
-    expect(mocks.enableRc003Capture).not.toHaveBeenCalled();
-    wrapper.unmount();
-  });
-
-  it("开启失败时显示用户可读原因，且不阻断继续", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
-    mocks.enableRc003Capture.mockResolvedValue({
-      ...mocks.rc003Disabled,
-      enabled: false,
-      lastError: "启用全按键支持失败：授权未完成（UAC 被取消）。",
-    });
-    const wrapper = await mountWizard(connectedRuntime());
-
-    await wrapper.find(".onboarding-switch input").trigger("change");
-    await flushPromises();
-    await wrapper.findAll("button").find((button) => button.text() === "开启")!.trigger("click");
-    await flushPromises();
-
-    // 原文只进日志；界面只显示映射后的用户语言。
-    expect(wrapper.text()).toContain("没有完成系统授权，全按键支持保持关闭。");
-    expect(wrapper.text()).not.toContain("UAC");
-    expect(wrapper.find(".onboarding-actions .primary-button").attributes("disabled")).toBeUndefined();
+    // normalizeStep 把已删除的 full_key 归一化为 voice_tool，向导不会被送回欢迎页。
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("voice_tool");
+    expect(wrapper.text()).not.toContain("全按键支持");
     wrapper.unmount();
   });
 
@@ -1201,12 +1080,12 @@ describe("Onboarding wizard shell", () => {
     expect(continueButton.attributes("data-gate-ready")).toBe("true");
     expect(continueButton.attributes("disabled")).toBeUndefined();
 
-    // 继续 → 第④步（全按键支持说明）；再继续才进入第⑤步输入工具。
+    // 继续 → 直接进入输入工具步骤（原第④步「全按键支持」已于 2026-12-07 删除）。
     await continueButton.trigger("click");
     await flushPromises();
-    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("full_key");
-    expect(wrapper.text()).toContain("开启全按键支持");
-    expect(wrapper.text()).toContain("开启时 Windows 会弹出授权窗口，请选择“是”。");
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("voice_tool");
+    expect(wrapper.text()).toContain("选择你要用的输入工具");
+    expect(wrapper.text()).not.toContain("全按键支持");
   });
 
   it("keeps a recoverable state-read error with a retry entry", async () => {

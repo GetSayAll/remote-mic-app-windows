@@ -851,6 +851,10 @@ struct EngineState {
     last_error_gesture: u64,
     /// 向导等场景的临时暂挂：观察照旧，动作不执行。
     suspended: bool,
+    /// 常用语面板最近一次切换（按钮 + 时刻）。同一物理按键会被 RC003（ETW）
+    /// 与 HID 两条通道各送达一次（2026-12-08 实测间隔约 150–200ms）；短窗口
+    /// 内的第二次切换按重复事件忽略，否则面板刚打开就被同一次按键收起。
+    phrase_toggle: Option<(RemoteButton, Instant)>,
 }
 
 /// 基础映射 + 键位方案覆盖层。
@@ -3200,6 +3204,18 @@ fn fire_gesture(
                 ));
                 return false;
             }
+            {
+                // 同一次物理按键会被 RC003（ETW）与 HID 各送达一次：
+                // 短窗口内的第二次切换是重复事件，消费掉但不改面板状态。
+                let mut engine = lock_state(state);
+                if phrase_toggle_is_duplicate(engine.phrase_toggle, button, now) {
+                    crate::ble::gatt_note(format!(
+                        "map_fire button={button:?} trigger={trigger:?} action=open_common_phrases result=ignored reason=duplicate_toggle"
+                    ));
+                    return true;
+                }
+                engine.phrase_toggle = Some((button, now));
+            }
             let host = injector.common_phrase_host();
             // 同一按键再按 = 收起面板（对齐 macOS：isVisible 且来源相同 → close(toggle_button)）。
             // 面板打开时也消费这次按键（不重复触发打开动作）。
@@ -3307,6 +3323,19 @@ fn lock_state(state: &Mutex<EngineState>) -> std::sync::MutexGuard<'_, EngineSta
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// `OpenCommonPhrases` 的重复切换判定：RC003 与 HID 双通道会把同一次物理
+/// 按键各送一遍，短窗口内的第二次切换必须忽略，否则打开即被收起。
+fn phrase_toggle_is_duplicate(
+    last: Option<(RemoteButton, Instant)>,
+    button: RemoteButton,
+    now: Instant,
+) -> bool {
+    const DEDUPE_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
+    last.is_some_and(|(last_button, last_at)| {
+        last_button == button && now.duration_since(last_at) < DEDUPE_WINDOW
+    })
+}
+
 /// 记录一次映射动作失败，并钉住当前手势计数。
 ///
 /// `last_error_gesture` 让快照能判断“这条错误是否已被后续手势越过”：
@@ -3333,6 +3362,31 @@ mod tests {
     use crate::send_input::{ButtonAction, ButtonActions, KeyCode};
     use std::sync::Mutex as StdMutex;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_duplicate_phrase_toggle_from_the_second_input_path_is_ignored() {
+        let now = Instant::now();
+        assert!(phrase_toggle_is_duplicate(
+            Some((RemoteButton::Menu, now)),
+            RemoteButton::Menu,
+            now + Duration::from_millis(180),
+        ));
+    }
+
+    #[test]
+    fn a_later_or_different_phrase_toggle_is_not_duplicate() {
+        let now = Instant::now();
+        assert!(!phrase_toggle_is_duplicate(
+            Some((RemoteButton::Menu, now)),
+            RemoteButton::Menu,
+            now + Duration::from_millis(600),
+        ));
+        assert!(!phrase_toggle_is_duplicate(
+            Some((RemoteButton::Menu, now)),
+            RemoteButton::Up,
+            now + Duration::from_millis(100),
+        ));
+    }
 
     /// 应用切换器启动前必须撤掉自身置顶位。
     ///

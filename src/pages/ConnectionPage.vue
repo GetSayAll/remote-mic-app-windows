@@ -949,6 +949,24 @@ function dismissUsbPortHint(): void {
   reportUsbPortHintDismissed("connection", connection.value.reconnectAttempt);
 }
 
+/**
+ * 空口探测提示的曝光事件（2026-12-09）：监视稳定的 `remoteAbsent`（探测结论），
+ * 而不是包含 `lastError` 的显示条件——每次尝试瞬间快照会清空 `lastError`，
+ * 轮询落在该窗口会让曝光重复。每个缺席区间只在 false→true 时记一条。
+ */
+watch(
+  () => connection.value.remoteAbsent === true,
+  (shown, previous) => {
+    if (!shown || previous === true) return;
+    reportFrontendEvent({
+      event: "remote_absent_hint",
+      phase: "shown",
+      result: "unknown",
+      reason: reasonToken("scope", "connection", "attempt", connection.value.reconnectAttempt),
+    });
+  },
+);
+
 const phaseTone = computed(() => {
   if (connection.value.phase === "failed") return "error";
   if (connection.value.phase === "streaming") return "active";
@@ -967,6 +985,11 @@ const phaseDetail = computed(() => {
     if (loggedConnectionError !== connection.value.lastError) {
       loggedConnectionError = connection.value.lastError;
       console.error("[connection] connection_snapshot", connection.value.lastError);
+    }
+    // 空口探测已证明「无线电在工作、遥控器不在广播」（2026-12-09）：
+    // 通用文案帮不上忙，换成用户能照做的一句话。
+    if (connection.value.remoteAbsent) {
+      return t("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
     }
     return t("连接出现问题，请稍后重试。");
   }
@@ -1656,8 +1679,7 @@ onUnmounted(() => {
               </span>
             </div>
             <!-- 2026-12-05：豆包语音由安装包内置的设备级语音服务承载，不再需要
-                 「支持更多输入工具」/「全按键支持」开关；该开关只剩按键页入口
-                 （返回 / 音量± 等额外按键的捕获）。 -->
+                 额外开关。2026-12-07 起按键页的捕获意图改为逐键「自定义按键」。 -->
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
               {{ t("检测到 Vokie 正在运行：它和豆包用的是同一个快捷键（右 Alt），按住遥控器语音键可能唤起 Vokie。要用豆包，请先退出 Vokie。") }}
               <div class="button-row">
@@ -2046,7 +2068,7 @@ onUnmounted(() => {
       <summary>{{ t("常见问题（点开查看）") }}</summary>
       <ul>
         <li>{{ t("为什么语音键要“替你按一个键”？遥控器语音键不是键盘按键，输入法只认键盘按键，所以应用替你按住它。") }}</li>
-        <li>{{ t("“全按键支持”在“按键”页开启，用来使用返回 / 音量+ / 音量− 等额外按键；每次开启都会弹出一次系统授权。豆包语音不需要它。") }}</li>
+        <li>{{ t("返回 / 音量+ / 音量− 等额外按键可以在按键页直接设置；想让某个键只执行你设置的动作、不再执行它原本的按键效果时，在那个键的设置卡片里打开「自定义按键」（会弹出一次 Windows 授权）。豆包语音不需要它。") }}</li>
         <li>{{ t("“替你按下的键”目前提供 左 Ctrl + 左 Win、右 Alt、左 Alt 和不按键四种；自由录入正在重做，暂未开放。") }}</li>
         <li>{{ t("微信输入法要求按住约半秒以上（需要联网），快速点按不出字是它自己的要求，不是故障。") }}</li>
         <li>{{ t("豆包要是当前输入法，否则按住遥控器语音键只会弹出 Windows 的 Alt 菜单（记事本里会出现“文件(F)、编辑(E)”这类字母）。应用会在你**按住语音键时**把输入法切到所选工具；刚切换过输入工具后的第一次按住如果没反应，松开再按一次即可（第一次那下用于切换输入法）。") }}</li>

@@ -39,11 +39,12 @@ mod startup;
 mod transcripts;
 mod updater;
 mod usage;
+mod webview_memory;
 
 use diagnostics::DiagnosticReport;
 use membership::{
-    EmailCodeDelivery, MembershipCatalog, MembershipPaymentHandoff, MembershipPurchase,
-    MembershipRuntime, MembershipSnapshot,
+    EmailCodeDelivery, MembershipAlipayPurchase, MembershipCatalog, MembershipPaymentHandoff,
+    MembershipPurchase, MembershipRuntime, MembershipSnapshot,
 };
 use platform::PlatformRuntime;
 use recommendations::{
@@ -951,6 +952,20 @@ async fn refresh_membership(
     Ok(snapshot)
 }
 
+/// 被动刷新会员状态（自动读取：进入会员页、支付成功后的跟进）。
+///
+/// 与 [`refresh_membership`] 相同，但不触发 NowPay 强制对账：沿用服务端
+/// 访问缓存（产品基线：只有用户手动刷新才发送强制校验头）。
+#[tauri::command]
+async fn refresh_membership_passive(
+    state: tauri::State<'_, AppState>,
+) -> Result<MembershipSnapshot, String> {
+    let membership = Arc::clone(&state.membership);
+    let snapshot = run_membership(move || membership.refresh_passive()).await?;
+    button_profiles::apply_membership(&snapshot);
+    Ok(snapshot)
+}
+
 /// 给邮箱发一封登录验证码（2026-10-15）。
 #[tauri::command]
 async fn start_membership_email_login(
@@ -1100,6 +1115,42 @@ async fn expire_membership_payment_handoff(
 ) -> Result<(), String> {
     let membership = Arc::clone(&state.membership);
     run_membership(move || membership.expire_payment_handoff()).await
+}
+
+/// 创建（或复用）支付宝（NowPay）购买入口；返回二维码与价格。
+#[tauri::command]
+async fn create_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+    product_id: String,
+) -> Result<MembershipAlipayPurchase, String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.create_alipay_purchase(&product_id)).await
+}
+
+/// 查询当前支付宝入口状态；成功后宿主已刷新签名权益。
+#[tauri::command]
+async fn refresh_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+) -> Result<MembershipAlipayPurchase, String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.refresh_alipay_purchase()).await
+}
+
+/// 当前支付宝入口；关闭弹窗后用来恢复「继续支付」。
+#[tauri::command]
+fn get_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+) -> Option<MembershipAlipayPurchase> {
+    state.membership.alipay_purchase()
+}
+
+/// 在服务端过期当前支付宝入口；重新生成或退出登录时使用。
+#[tauri::command]
+async fn expire_membership_alipay_purchase(
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.expire_alipay_purchase()).await
 }
 
 /// 打开当前订单的托管收银台。
@@ -1482,8 +1533,58 @@ fn hide_main_window_with_source(app: tauri::AppHandle, source: &str) -> Result<(
         if result.is_ok() { "passed" } else { "failed" },
         started.elapsed().as_millis()
     ));
+    if main_window_hidden(&app) {
+        MINIMIZE_TRANSITION.clear();
+        suspend_hidden_webviews(&app, "hide_to_tray");
+    }
     result
 }
+
+/// 挂起主窗口、推荐页和已隐藏的常用语面板。面板自身可见时由
+/// `suspend_if_hidden` 跳过，因此隐藏到托盘和最小化都可以安全复用。
+#[cfg(windows)]
+fn suspend_hidden_webviews(app: &tauri::AppHandle, reason: &'static str) {
+    if let Some(webview) = main_webview(app) {
+        webview_memory::suspend(&webview, "main", reason, true);
+    }
+    recommendations::suspend_for_parent_hidden(app, reason);
+    common_phrase_panel::suspend_if_hidden(app, reason);
+}
+
+/// 主窗口是否「真正」不可见（Win32 状态，不采信 tao 的缓存）。
+///
+/// `window.hide()` 的返回值只表示消息已投递；`is_visible()` 缓存也可能与实际
+/// Win32 状态漂移（本文件多处注释记录过）。挂起要求 controller 不可见，否则
+/// `TrySuspend` 会失败，严重时会把仍可见的页面挂成空白，因此这里读真实状态。
+#[cfg(windows)]
+pub(crate) fn main_window_hidden(app: &tauri::AppHandle) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    let Some(window) = main_window(app) else {
+        return false;
+    };
+    match window.hwnd() {
+        // Tauri 自带的是 windows 0.61 的 HWND（tao 依赖），本 crate 用 0.62；
+        // 跨版本只传裸句柄值（与 show_main_window 相同做法）。
+        Ok(hwnd) => !unsafe { IsWindowVisible(HWND(hwnd.0 as *mut core::ffi::c_void)) }.as_bool(),
+        Err(_) => !window.is_visible().unwrap_or(true),
+    }
+}
+
+/// 恢复因隐藏/最小化而挂起的 WebView；推荐页只在自身仍处于可见状态时恢复，
+/// 否则会把子 WebView 盖到当前页面上。
+#[cfg(windows)]
+fn resume_webviews_after_show(app: &tauri::AppHandle, reason: &'static str) {
+    if let Some(webview) = main_webview(app) {
+        webview_memory::resume(&webview, "main", reason, true);
+    }
+    recommendations::resume_if_active(app, reason);
+}
+
+#[cfg(windows)]
+static MINIMIZE_TRANSITION: webview_memory::MinimizeTransition =
+    webview_memory::MinimizeTransition::new();
 
 /// 设置页「应用图标」的当前选择（默认内置应用图标）。
 #[tauri::command]
@@ -1895,6 +1996,9 @@ fn show_main_window(app: &tauri::AppHandle, trigger: &str) {
             win32_restore = "attempted";
         }
     }
+    // 窗口重新可见后恢复隐藏期间挂起的 WebView（托盘/最小化两条路径都会到这里）。
+    MINIMIZE_TRANSITION.clear();
+    resume_webviews_after_show(app, "show_main_window");
     let _ = window.set_focus();
 
     // 有界复核：读回 Win32 真实状态（恢复可见是功能判据；前台只是诊断字段）。
@@ -1945,6 +2049,11 @@ fn show_main_window(app: &tauri::AppHandle, trigger: &str) {
         show_result.is_ok(),
         win32_restore,
     ));
+    if terminal_result != "passed" {
+        // 显示失败（仍隐藏/仍最小化）：撤回之前为显示做的恢复，避免挂起的
+        // WebView 在用户看不到窗口时继续占用内存。
+        suspend_hidden_webviews(app, "show_failed");
+    }
 }
 
 /// 工作区小于设计窗口（1066.67×800 逻辑像素）时最大化。只在“即将显示窗口”
@@ -6428,6 +6537,12 @@ pub fn run() {
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
             {
                 configure_main_webview_zoom(webview);
+                // 隐藏状态下加载完成（启动即隐藏/后台重载）：兜底挂起。启动早期
+                // controller 尚未就绪或 hide 可见性缓存漂移时，setup 里的那次
+                // 挂起可能没有生效；页面加载完成后 WebView2 一定可用。
+                if main_window_hidden(webview.app_handle()) {
+                    suspend_hidden_webviews(webview.app_handle(), "loaded_hidden");
+                }
             }
         })
         .setup(|app| {
@@ -6454,7 +6569,8 @@ pub fn run() {
             if let Some(webview) = main_webview(app.handle()) {
                 configure_main_webview_zoom(&webview);
             }
-            // 常用语浮层窗口（可选私有组件）：窗口先建好并隐藏；组件未注入时能力不可用。
+            // 常用语浮层窗口（可选私有组件）：只有私有组件注入后才创建；
+            // 组件未注入时能力不可用。
             let common_phrases_available = common_phrase_panel::install(app.handle());
             sayall_windows::gatt_note(format!(
                 "COMMON_PHRASES COMPONENT phase=installed result={}",
@@ -6638,6 +6754,9 @@ pub fn run() {
                         visible_after,
                         saved_settings.open_window_at_launch
                     ));
+                    if main_window_hidden(app.handle()) {
+                        suspend_hidden_webviews(app.handle(), "startup_hidden");
+                    }
                 }
             }
             // RC003 三键：用户开过开关（设置里 enabled 且任务在系统里）才自动拉起
@@ -7382,6 +7501,10 @@ pub fn run() {
                     sayall_windows::gatt_note(format!(
                         "window_close action=hide_to_tray label=main hide_result={hide_result:?} visible_before={visible_before} visible_after={visible_after} prevent_close=true"
                     ));
+                    if main_window_hidden(window.app_handle()) {
+                        MINIMIZE_TRANSITION.clear();
+                        suspend_hidden_webviews(window.app_handle(), "hide_to_tray");
+                    }
                     api.prevent_close();
                 }
             } else if let tauri::WindowEvent::Focused(true) = event {
@@ -7391,6 +7514,15 @@ pub fn run() {
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
                         state.membership.on_foreground();
                     }
+                    // 回焦后恢复正常内存目标（失焦期间允许 WebView2 回收缓存）。
+                    if let Some(webview) = main_webview(window.app_handle()) {
+                        webview_memory::set_memory_level(&webview, "main", "focus_gained", false);
+                    }
+                    recommendations::set_memory_level_if_active(
+                        window.app_handle(),
+                        "focus_gained",
+                        false,
+                    );
                 }
             } else if let tauri::WindowEvent::Focused(false) = event {
                 // 工具选择后的一次性输入法对齐（2026-10-03）：用户刚在连接页选过工具、
@@ -7412,6 +7544,16 @@ pub fn run() {
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
                         state.platform.align_ime_after_tool_selection();
                     }
+                    // 窗口仍可见但用户切到其它应用：让 WebView2 回收缓存；
+                    // 回焦时恢复 NORMAL。真正隐藏/最小化走 suspend，级别也是 LOW。
+                    if let Some(webview) = main_webview(window.app_handle()) {
+                        webview_memory::set_memory_level(&webview, "main", "focus_lost", true);
+                    }
+                    recommendations::set_memory_level_if_active(
+                        window.app_handle(),
+                        "focus_lost",
+                        true,
+                    );
                 }
             } else if window.label() == "main"
                 && matches!(
@@ -7419,6 +7561,18 @@ pub fn run() {
                     tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
                 )
             {
+                if matches!(event, tauri::WindowEvent::Resized(_)) {
+                    let minimized = window.is_minimized().unwrap_or(false);
+                    match MINIMIZE_TRANSITION.transition(minimized) {
+                        Some(true) => {
+                            suspend_hidden_webviews(window.app_handle(), "minimized")
+                        }
+                        Some(false) => {
+                            resume_webviews_after_show(window.app_handle(), "restored")
+                        }
+                        None => {}
+                    }
+                }
                 // 推荐页子 WebView 的位置/尺寸不是 CSS 布局的一部分；窗口缩放和
                 // 跨屏 DPI 变化后按固定侧栏宽度重新贴边（页面未显示时是 no-op）。
                 recommendations::relayout(window.app_handle());
@@ -7440,6 +7594,7 @@ pub fn run() {
         start_phone_remote_web,
         stop_phone_remote_web,
         refresh_membership,
+        refresh_membership_passive,
         start_membership_email_login,
         verify_membership_email_login,
         logout_membership,
@@ -7456,6 +7611,10 @@ pub fn run() {
         open_membership_payment_scheme,
         clear_membership_payment_handoff,
         expire_membership_payment_handoff,
+        create_membership_alipay_purchase,
+        refresh_membership_alipay_purchase,
+        get_membership_alipay_purchase,
+        expire_membership_alipay_purchase,
         open_membership_link,
         open_membership_external_url,
         get_system_accent_color,
@@ -7607,6 +7766,7 @@ pub fn run() {
         start_phone_remote_web,
         stop_phone_remote_web,
         refresh_membership,
+        refresh_membership_passive,
         start_membership_email_login,
         verify_membership_email_login,
         logout_membership,
@@ -7623,6 +7783,10 @@ pub fn run() {
         open_membership_payment_scheme,
         clear_membership_payment_handoff,
         expire_membership_payment_handoff,
+        create_membership_alipay_purchase,
+        refresh_membership_alipay_purchase,
+        get_membership_alipay_purchase,
+        expire_membership_alipay_purchase,
         open_membership_link,
         open_membership_external_url,
         get_system_accent_color,

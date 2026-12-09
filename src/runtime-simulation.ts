@@ -265,24 +265,24 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
   assert(sendInput.submittedEvents === 4, "Ctrl+C 仿真没有生成四个按下/释放事件");
   steps.push("映射保存、热加载和 SendInput 记录器通过真实 Tauri IPC");
 
-  // 2026-12-05 语义：三键由 ETW 捕获、安装即默认开启——仿真设置目录每轮重建
-  // （「全按键支持」默认关闭）时，返回 / 音量± 仍应可用（不再置灰）。这条在
-  // 真实 WebView 里钉住“关闭态三键可点、可打开编辑器”。
+  // 2026-12-07 语义：按键页不再有「全按键支持」总开关，三键（返回/音量±）
+  // 由 ETW 捕获、安装即默认开启——仿真设置目录每轮重建时，返回 / 音量±
+  // 仍应可用。这条在真实 WebView 里钉住“三键可点、可打开编辑器”。
   const backCard = await waitFor(() => {
     const card = Array.from(document.querySelectorAll<HTMLElement>(".mapping-card")).find(
       (candidate) => candidate.querySelector(".mapping-card-title strong")?.textContent?.includes("返回"),
     );
     if (!card) return null;
     return card.classList.contains("is-locked") ? null : card;
-  }, "关闭态返回卡片仍可用（三键默认开启）");
+  }, "返回卡片可用（三键默认开启）");
   const backCell = backCard.querySelector<HTMLButtonElement>(".mapping-cell");
-  assert(backCell?.disabled === false, "关闭态返回格子仍应可点（三键默认开启）");
+  assert(backCell?.disabled === false, "返回格子应可点（三键默认开启）");
   backCell?.click();
   await waitFor(
     () => (document.querySelector(".mapping-editor") ? true : null),
-    "三键编辑器（关闭态）",
+    "三键编辑器",
   );
-  steps.push("「全按键支持」关闭时返回/音量± 仍可编辑（三键默认开启）");
+  steps.push("没有捕获总开关时返回/音量± 仍可编辑（三键默认开启）");
 
   // 「聚焦输入框」入口于 2026-10-22 并入「自定义动作」录制按钮右侧。这里钉住芯片可见，
   // 随后仍经真实 IPC 写入并验证平台受理路径（不依赖芯片的选中细节）。

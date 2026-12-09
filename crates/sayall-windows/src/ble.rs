@@ -2129,6 +2129,15 @@ fn should_probe_advertisement(reconnecting: bool, reconnect_attempt: u32) -> boo
                 && reconnect_attempt % ADVERTISEMENT_PROBE_INTERVAL == 0))
 }
 
+/// 下一次尝试是否维持「遥控器不在空口」标记（纯判定，单测覆盖）。
+///
+/// 本次探测给出结论就以探测为准（看到目标、或无线电全静默，都会清掉旧标记——
+/// 后者指向适配器而不是遥控器休眠）；本次没探测则沿用旧结论，直到连接成功
+/// （快照按默认值重建）或新的探测改写它。
+fn next_remote_absent(probe: Option<bool>, previous: Option<&ConnectionSnapshot>) -> bool {
+    probe.unwrap_or_else(|| previous.is_some_and(|snapshot| snapshot.remote_absent))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn attempt_connection(
     device_id: &str,
@@ -2164,13 +2173,18 @@ fn attempt_connection(
     )?;
     // 连续失败达到诊断阈值时做一次被动空口扫描（2026-11-25）：只读，不改变
     // 重连/GATT 决策；用于区分「遥控器不在空口」与「在空口但 Windows 连不上」。
+    // 探测结论同时写进快照（2026-12-09），界面据此显示“按一下遥控器任意键”的唤醒提示。
+    let mut probed_remote_absent: Option<bool> = None;
     if should_probe_advertisement(reconnecting, reconnect_attempt) {
         spawn_adapter_capability_probe(AdapterProbeTrigger::FailureStreak {
             attempt: reconnect_attempt,
         });
         if let Some(address) = bluetooth_address_from_device_id(device_id) {
             match advertisement_probe::probe_with_timeout(reconnect_attempt, address) {
-                Ok(observation) => gatt_note(advertisement_probe::probe_note(&observation)),
+                Ok(observation) => {
+                    probed_remote_absent = Some(observation.target_absent());
+                    gatt_note(advertisement_probe::probe_note(&observation));
+                }
                 Err(failure) => {
                     gatt_note(advertisement_probe::probe_failure_note(
                         reconnect_attempt,
@@ -2199,6 +2213,7 @@ fn attempt_connection(
         // 决定，与连接阶段无关；重建快照时若不带，界面就认不出"已连接那一支"是哪一行。
         remote_token: Some(crate::device_token(device_id)),
         reconnect_attempt,
+        remote_absent: next_remote_absent(probed_remote_absent, previous.as_ref()),
         ..ConnectionSnapshot::default()
     };
     apply_input_connection_phase(if reconnecting {
@@ -7116,6 +7131,31 @@ mod tests {
         let second = lock(&state).clone();
         assert_eq!(second.reconnect_attempt, 2);
         assert!(second.last_error.unwrap().contains("4 秒后"));
+    }
+
+    #[test]
+    fn remote_absence_hint_carries_until_new_probe_or_success() {
+        let mut absent = ConnectionSnapshot::default();
+        absent.remote_absent = true;
+        // 没探测：沿用上次结论，提示不闪断。
+        assert!(next_remote_absent(None, Some(&absent)));
+        // 新探测看到目标、或无线电全静默：清掉（后者指向适配器，不是遥控器休眠）。
+        assert!(!next_remote_absent(Some(false), Some(&absent)));
+        // 新探测再次确认缺席。
+        assert!(next_remote_absent(Some(true), Some(&absent)));
+        // 首次连接没有历史快照。
+        assert!(!next_remote_absent(None, None));
+    }
+
+    #[test]
+    fn reconnect_schedule_preserves_remote_absence_flag() {
+        let mut snapshot = ConnectionSnapshot::default();
+        snapshot.remote_absent = true;
+        let state = Arc::new(Mutex::new(snapshot));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut deadline = None;
+        schedule_reconnect(&state, &mut backoff, &mut deadline, "模拟断连");
+        assert!(lock(&state).remote_absent);
     }
 
     #[test]

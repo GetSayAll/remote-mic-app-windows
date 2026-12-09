@@ -23,7 +23,7 @@
 | `src-tauri/src/membership/runtime.rs` | `MembershipRuntime` 接口、`MembershipSnapshot`、`EmailCodeDelivery`、`MembershipCatalog`、`MembershipPurchase`、`MembershipError` 与公开空实现 `UnavailableMembershipRuntime` |
 | `src-tauri/src/membership/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
 | `src-tauri/src/membership/mod.rs` | `install(usage_statistics_path, app_version)`：拿到 `hook` 的运行时，拿不到就用空实现；路径是公开宿主的 `usage-statistics.json`，仅供私有上传器读取；`app_version` 来自运行期 `package_info()`（`tauri.conf.json` 的唯一版本源），不得改用编译期 `CARGO_PKG_VERSION` |
-| `src-tauri/src/lib.rs` | 把运行时放进 `AppState`；生命周期接线：`get_membership_snapshot`、`refresh_membership`、`start_membership_email_login`、`verify_membership_email_login`、`logout_membership`、`get_membership_catalog`、`purchase_membership`、`refresh_membership_purchase`、`clear_membership_purchase`、`open_membership_checkout`、窗口获得焦点、`RunEvent::ExitRequested` |
+| `src-tauri/src/lib.rs` | 把运行时放进 `AppState`；生命周期接线：`get_membership_snapshot`、`refresh_membership`（用户手动刷新，允许私有实现触发强制对账）、`refresh_membership_passive`（页面自动读取：进页与支付成功后的跟进，沿用服务端缓存）、登录/目录/购买/微信与支付宝支付入口命令（完整清单见 `generate_handler!`）、窗口获得焦点、`RunEvent::ExitRequested` |
 | `src-tauri/src/remote/runtime.rs` | `PhoneRemoteRuntime` 接口、`PhoneRemoteSnapshot` 与公开空实现 `UnavailablePhoneRemoteRuntime`；只暴露派生展示值，不暴露邀请/小程序 token |
 | `src-tauri/src/remote/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
 | `src-tauri/src/remote/mod.rs` | `install()`：拿到 `hook` 的运行时，拿不到就用空实现；快照随 `get_runtime_snapshot` 每秒返回，公开构建 `availability=unavailable` |

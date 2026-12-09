@@ -417,6 +417,11 @@ pub struct ConnectionSnapshot {
     pub reconnect_attempt: u32,
     pub power_notifications_available: bool,
     pub last_error: Option<String>,
+    /// 最近一次空口探测确认「无线电在工作、但目标遥控器不在广播」（2026-12-09）。
+    /// 界面据此把通用失败文案换成「按一下遥控器任意键」的唤醒提示；
+    /// 连接成功后清零，新的探测结论会改写它。
+    #[serde(default)]
+    pub remote_absent: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -624,6 +629,7 @@ impl Default for ConnectionSnapshot {
             reconnect_attempt: 0,
             power_notifications_available: false,
             last_error: None,
+            remote_absent: false,
         }
     }
 }
@@ -996,7 +1002,7 @@ pub(crate) fn apply_enhanced_capture_state(
     rc003_bridge.set_capture_targets(
         effective,
         if effective {
-            button_mapping.mappings().mapped_mask()
+            button_mapping.mappings().capture_replace_mask()
         } else {
             0
         },
@@ -1145,7 +1151,7 @@ pub(crate) fn apply_shortcut_capture_suspension(
     rc003_bridge.set_capture_targets(
         effective,
         if effective {
-            button_mapping.mappings().mapped_mask()
+            button_mapping.mappings().capture_replace_mask()
         } else {
             0
         },
@@ -1792,7 +1798,7 @@ impl WindowsPlatform {
     /// 更新按键映射：持久化由 Tauri 层负责，这里热加载到引擎并同步门控配置。
     pub fn set_button_mappings(&self, mappings: send_input::ButtonMappings) {
         #[cfg(windows)]
-        let mapped_mask = mappings.mapped_mask();
+        let mapped_mask = mappings.capture_replace_mask();
         #[cfg(windows)]
         {
             // 组合动作执行器读的聚焦档案镜像：与映射同一次热加载更新。
@@ -2497,6 +2503,7 @@ mod tests {
         let snapshot = serde_json::to_value(ConnectionSnapshot::default()).unwrap();
         assert_eq!(snapshot["voiceAudioHealth"], "unknown");
         assert!(snapshot["voiceAudioRateHz"].is_null());
+        assert_eq!(snapshot["remoteAbsent"], false);
     }
 
     #[test]
@@ -2817,10 +2824,25 @@ mod tests {
             ))),
         );
         let mut mappings = engine.mappings();
-        // UI「总开关」保存路径恒为 true；按键映射功能与全按键支持开关解耦。
+        // UI「总开关」保存路径恒为 true；按键映射功能与逐键「自定义按键」解耦。
         mappings.enabled = true;
         mappings.actions.insert(
             raw_input::RemoteButton::Back,
+            send_input::ButtonActions {
+                long: send_input::ButtonAction::Shortcut {
+                    chord: send_input::KeyChord {
+                        keys: vec![send_input::KeyCode::Escape],
+                    },
+                },
+                ..send_input::ButtonActions::default()
+            },
+        );
+        // 2026-12-07 逐键「自定义按键」：只有 replace 集合里的键会被清键。
+        // 同时钉住正反两侧——返回在集合里（且三键恒接管）；Home 已映射但不在
+        // 集合里，绝不能出现在目标集（否则就是把键无声替换掉）。
+        mappings.replace.insert(raw_input::RemoteButton::Back);
+        mappings.actions.insert(
+            raw_input::RemoteButton::Home,
             send_input::ButtonActions {
                 long: send_input::ButtonAction::Shortcut {
                     chord: send_input::KeyChord {
@@ -2866,7 +2888,11 @@ mod tests {
         assert_eq!(
             snapshot.target_usages,
             vec![0x0080, 0x0081, 0x00F1],
-            "enable 后目标集必须含已映射按键与三键的 usage"
+            "enable 后目标集 = 三键 + 开了「自定义按键」的已映射按键"
+        );
+        assert!(
+            !snapshot.target_usages.contains(&0x004A),
+            "已映射但没开「自定义按键」的 Home 不得进目标集"
         );
         assert_eq!(
             bridge.voice_synth_usage_for_test(),
@@ -2952,6 +2978,7 @@ mod tests {
         );
         let mut mappings = engine.mappings();
         mappings.enabled = true;
+        mappings.replace.insert(raw_input::RemoteButton::Home);
         mappings.actions.insert(
             raw_input::RemoteButton::Home,
             send_input::ButtonActions {
@@ -2977,7 +3004,7 @@ mod tests {
         assert_eq!(
             bridge.snapshot().target_usages,
             vec![0x004A, 0x0080, 0x0081, 0x00F1],
-            "开态目标集应为 Home + 三键"
+            "开态目标集应为开了「自定义按键」的 Home + 三键"
         );
         assert_eq!(bridge.voice_synth_usage_for_test(), Some(0x00E6));
 
