@@ -29,7 +29,7 @@ describe("按键页结构与样式同步", () => {
   });
 
   it("按键卡与动作格不再使用旧的固定高度/单行省略规则", () => {
-    expect(styles).toContain("height: 78px");
+    expect(styles).toContain("height: 82px");
     expect(styles).toContain("-webkit-line-clamp: 2");
   });
 });

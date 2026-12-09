@@ -2378,11 +2378,11 @@ export async function restoreVoiceInputTool(tool: VoiceInputTool): Promise<Voice
 }
 
 /**
- * 「锁定当前按键」（按键页页脚开关，2026-10-18 持久化到应用设置）。
+ * 「锁定当前按键」的持久化接口（2026-10-18 引入）。
  *
- * 开启时操作实体遥控器不会切换正在编辑的按键；默认开启（对齐 Mac
- * `MappingSelectionPolicy` 的默认值）。设置文件是权威值：页面切换会重建
- * 组件，挂载时必须从这里读回；浏览器预览回落"开启"且不落盘（设置类一致口径）。
+ * 2026-12-09 起界面不再提供用户设置（按键页底栏删除），按键页固定按「开启」
+ * 处理：操作实体遥控器不会切换正在编辑的按键。接口保留给旧版本/诊断使用；
+ * 浏览器预览回落"开启"且不落盘。
  */
 export async function getLockMappingSelection(): Promise<boolean> {
   if (!isTauriRuntime()) {

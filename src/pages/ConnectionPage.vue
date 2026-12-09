@@ -1256,7 +1256,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section>
+  <section class="connection-page">
     <header class="page-header">
       <div>
         <h1>{{ tPage("连接") }}</h1>
@@ -2064,18 +2064,5 @@ onUnmounted(() => {
       @navigate="emit('navigate', $event)"
     />
 
-    <details class="usage-hint-details faq">
-      <summary>{{ t("常见问题（点开查看）") }}</summary>
-      <ul>
-        <li>{{ t("为什么语音键要“替你按一个键”？遥控器语音键不是键盘按键，输入法只认键盘按键，所以应用替你按住它。") }}</li>
-        <li>{{ t("返回 / 音量+ / 音量− 等额外按键可以在按键页直接设置；想让某个键只执行你设置的动作、不再执行它原本的按键效果时，在那个键的设置卡片里打开「自定义按键」（会弹出一次 Windows 授权）。豆包语音不需要它。") }}</li>
-        <li>{{ t("“替你按下的键”目前提供 左 Ctrl + 左 Win、右 Alt、左 Alt 和不按键四种；自由录入正在重做，暂未开放。") }}</li>
-        <li>{{ t("微信输入法要求按住约半秒以上（需要联网），快速点按不出字是它自己的要求，不是故障。") }}</li>
-        <li>{{ t("豆包要是当前输入法，否则按住遥控器语音键只会弹出 Windows 的 Alt 菜单（记事本里会出现“文件(F)、编辑(E)”这类字母）。应用会在你**按住语音键时**把输入法切到所选工具；刚切换过输入工具后的第一次按住如果没反应，松开再按一次即可（第一次那下用于切换输入法）。") }}</li>
-        <li>{{ t("Vokie、微信输入法或豆包如果没有单独的麦克风选项，把系统默认录音设备设为 CABLE Output。") }}</li>
-        <li>{{ t("Typeless 本身只认“按一下开始、再按一下结束”，无线麦会替你发两次右 Alt 点按；请先把 Typeless 的“语音输入”改为右 Alt。用遥控器时按住说话即可。") }}</li>
-        <li>{{ t("Vokie 的优先级最高：它运行时，即使 Typeless 也开着，右 Alt 仍由 Vokie 响应；用 Typeless 时请先退出 Vokie。豆包和 Typeless / Vokie 都会抢同一个右 Alt，用豆包时这两者都要退出。") }}</li>
-      </ul>
-    </details>
   </section>
 </template>
