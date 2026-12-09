@@ -863,6 +863,7 @@ impl Default for WindowsPlatform {
                 engine: button_mapping.sender(),
                 ble_state: runtime.state_handle(),
                 bound: etw_bound,
+                raw_input_snapshot: Arc::clone(&raw_input_snapshot),
                 on_attach: Some(etw_on_attach),
             });
             rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
