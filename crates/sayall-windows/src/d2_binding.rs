@@ -895,6 +895,58 @@ mod tests {
         assert_eq!(events, vec![GuardEvent::RebindStarting]);
     }
 
+    /// 「先装 App、后连遥控器」：设备缺失时守卫每 5s 重试；设备节点出现后
+    /// 下一次 tick 立即改绑（不要求重启应用）。
+    #[test]
+    fn device_missing_recovers_when_remote_connects_later() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        struct LateBackend {
+            missing: Arc<AtomicBool>,
+            binding: GuardBinding,
+        }
+        impl BindingBackend for LateBackend {
+            fn status(&mut self) -> Result<GuardBinding, String> {
+                Ok(self.binding)
+            }
+            fn rebind(&mut self) -> Result<InstallOutcome, String> {
+                if self.missing.load(Ordering::Relaxed) {
+                    Err("device_missing".to_owned())
+                } else {
+                    self.binding = GuardBinding::Generic;
+                    Ok(InstallOutcome { need_reboot: false })
+                }
+            }
+            fn restore(&mut self) -> Result<InstallOutcome, String> {
+                self.binding = GuardBinding::Native;
+                Ok(InstallOutcome { need_reboot: false })
+            }
+        }
+        let missing = Arc::new(AtomicBool::new(true));
+        let mut guard = D2Guard::new(
+            Box::new(LateBackend {
+                missing: Arc::clone(&missing),
+                binding: GuardBinding::Native,
+            }),
+            GuardBinding::Native,
+        );
+        let now = Instant::now();
+        assert_eq!(
+            guard.tick(true, true, now),
+            vec![GuardEvent::RebindStarting, GuardEvent::DeviceMissing]
+        );
+        assert_eq!(guard.binding(), GuardBinding::Native);
+
+        // 用户在这段时间里连上了遥控器（键盘子设备节点出现）。
+        missing.store(false, Ordering::Relaxed);
+        let events = guard.tick(true, true, now + DEFAULT_RETRY + Duration::from_secs(1));
+        assert_eq!(
+            events,
+            vec![GuardEvent::RebindStarting, GuardEvent::Rebound]
+        );
+        assert_eq!(guard.binding(), GuardBinding::Generic);
+    }
+
     #[test]
     fn mask_instance_hides_bluetooth_address() {
         let instance = r"HID\{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&012717_PID&32B8_REV&00A4_C05D39C2D9DB\A&1518333&3&0000";
