@@ -27,6 +27,11 @@ internal sealed class BrokerService : ServiceBase
     // D2 改绑守卫的停机事件：OnStop 先置位，让采集器在被打死前恢复键盘。
     EventWaitHandle? d2Stop;
 
+    // SYSTEM 侧 D2 owner：改绑/恢复/状态标记在这里执行（安装外零 UAC）。
+    D2Controller? d2;
+
+    int shutdownDone;
+
     public string[] ServiceArguments { get; set; } = [];
 
     protected override void OnStart(string[] args)
@@ -34,6 +39,14 @@ internal sealed class BrokerService : ServiceBase
         var arguments = ServiceArguments.ToList();
         var etwRequested = arguments.Remove("--etw-child");
         var d2GuardRequested = arguments.Remove("--d2-guard");
+        if (d2GuardRequested)
+        {
+            var dataDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "SayAllPhoneVoiceTest");
+            d2 = new D2Controller(dataDir, Console.WriteLine);
+            d2.Start();
+        }
         StartMainChild(arguments);
         if (etwRequested) StartEtwChild(arguments, d2GuardRequested);
     }
@@ -216,9 +229,15 @@ internal sealed class BrokerService : ServiceBase
         ThreadPool.QueueUserWorkItem(_ => Stop());
     }
 
-    protected override void OnStop()
+    protected override void OnStop() => ShutdownCore();
+
+    // System shutdown does not call OnStop; run the same fail-open path.
+    protected override void OnShutdown() => ShutdownCore();
+
+    void ShutdownCore()
     {
-        // 先让采集器恢复键盘（D2 改绑不会留到关机）；它每 500ms 检查一次。
+        if (Interlocked.Exchange(ref shutdownDone, 1) != 0) return;
+        // 先让采集器收尾（D2 改绑不会留到关机）；它每 500ms 检查一次。
         try { d2Stop?.Set(); }
         catch (Exception) { /* 事件已失效时继续正常停机 */ }
         var stop = Interlocked.Exchange(ref etwStop, null);
@@ -229,6 +248,10 @@ internal sealed class BrokerService : ServiceBase
             etwSupervisor = null;
         }
         StopChild(ref child, detach: OnMainChildExited);
+        // 服务侧兜底恢复（采集器已被强杀/未响应时也生效）；设备不在场时保留
+        // 状态标记，下次启动 watchdog 或卸载器 --d2-restore 继续。
+        d2?.Dispose();
+        d2 = null;
         d2Stop?.Dispose();
         d2Stop = null;
     }

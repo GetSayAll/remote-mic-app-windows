@@ -52,48 +52,40 @@ pub fn guard_action(intent: bool, attached: bool, binding: GuardBinding) -> Guar
     }
 }
 
-/// 驱动改绑后端。生产实现是 SetupAPI；测试与 dry-run 用内存/日志实现。
+/// 改绑后端。生产实现通过 SYSTEM 服务控制管道执行 SetupAPI；
+/// dry-run/单元测试用内存实现。
 pub trait BindingBackend {
-    fn find(&mut self) -> Option<String>;
-    fn install_generic(&mut self, instance: &str) -> Result<InstallOutcome, String>;
-    fn install_keyboard(&mut self, instance: &str) -> Result<InstallOutcome, String>;
+    fn status(&mut self) -> Result<GuardBinding, String>;
+    fn rebind(&mut self) -> Result<InstallOutcome, String>;
+    fn restore(&mut self) -> Result<InstallOutcome, String>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardEvent {
     RebindStarting,
-    Rebound { instance: String },
+    Rebound,
     RebindFailed { reason: String },
-    Restored { instance: String },
+    Restored,
     RestoreFailed { reason: String },
     DeviceMissing,
 }
 
-/// 驱动改绑守卫。`marker` 是本地状态文件：存在 = 设备可能处于改绑态。
+/// 改绑守卫：只有「意图 + 中继在线」才保持改绑；驱动操作与状态标记由后端
+/// （SYSTEM 服务）负责，采集器不再直接调用 SetupAPI。
 pub struct D2Guard {
     backend: Box<dyn BindingBackend>,
-    marker: PathBuf,
     binding: GuardBinding,
-    instance: Option<String>,
     next_retry: Option<Instant>,
     missing_reported: bool,
     retry: Duration,
 }
 
 impl D2Guard {
-    pub fn new(backend: Box<dyn BindingBackend>, marker: PathBuf) -> Self {
-        // 有标记就按「可能已改绑」处理；若设备其实还是键盘，下一次 tick 的
-        // 恢复动作会幂等重装 keyboard.inf 并清掉标记。
-        let binding = if marker.exists() {
-            GuardBinding::Generic
-        } else {
-            GuardBinding::Native
-        };
+    /// `initial` 来自后端 `status()`（服务侧：有状态标记 = 可能已改绑）。
+    pub fn new(backend: Box<dyn BindingBackend>, initial: GuardBinding) -> Self {
         Self {
             backend,
-            marker,
-            binding,
-            instance: None,
+            binding: initial,
             next_retry: None,
             missing_reported: false,
             retry: DEFAULT_RETRY,
@@ -104,114 +96,69 @@ impl D2Guard {
         self.binding
     }
 
-    /// 采集器每拍调用。`intent` = D2 意图文件存在；`attached` = 应用中继在线。
+    /// 采集器每拍调用。`intent` = 意图管道存活；`attached` = 应用中继在线。
     pub fn tick(&mut self, intent: bool, attached: bool, now: Instant) -> Vec<GuardEvent> {
         let mut events = Vec::new();
         if self.next_retry.is_some_and(|deadline| now < deadline) {
             return events;
         }
         match guard_action(intent, attached, self.binding) {
-            GuardAction::Noop => {
-                // 改绑失败/放弃后残留的标记：回到原生且当前无需改绑时清掉。
-                if self.binding == GuardBinding::Native && self.marker.exists() {
-                    let _ = fs::remove_file(&self.marker);
-                }
-            }
+            GuardAction::Noop => {}
             GuardAction::Rebind => {
-                let Some(instance) = self.ensure_instance(&mut events) else {
-                    return events;
-                };
-                if let Err(reason) = self.write_marker() {
-                    events.push(GuardEvent::RebindFailed { reason });
-                    self.backoff(now);
-                    return events;
-                }
                 events.push(GuardEvent::RebindStarting);
-                match self.backend.install_generic(&instance) {
+                match self.backend.rebind() {
                     Ok(_) => {
                         self.binding = GuardBinding::Generic;
                         self.missing_reported = false;
-                        events.push(GuardEvent::Rebound {
-                            instance: mask_instance(&instance),
-                        });
+                        events.push(GuardEvent::Rebound);
                     }
-                    Err(reason) => {
-                        self.instance = None;
-                        events.push(GuardEvent::RebindFailed { reason });
-                        self.backoff(now);
-                    }
+                    Err(reason) => self.push_failure(&mut events, true, reason, now),
                 }
             }
-            GuardAction::Restore => {
-                let Some(instance) = self.ensure_instance(&mut events) else {
-                    return events;
-                };
-                match self.backend.install_keyboard(&instance) {
-                    Ok(_) => {
-                        self.binding = GuardBinding::Native;
-                        let _ = fs::remove_file(&self.marker);
-                        events.push(GuardEvent::Restored {
-                            instance: mask_instance(&instance),
-                        });
-                    }
-                    Err(reason) => {
-                        self.instance = None;
-                        events.push(GuardEvent::RestoreFailed { reason });
-                        self.backoff(now);
-                    }
+            GuardAction::Restore => match self.backend.restore() {
+                Ok(_) => {
+                    self.binding = GuardBinding::Native;
+                    self.missing_reported = false;
+                    events.push(GuardEvent::Restored);
                 }
-            }
+                Err(reason) => self.push_failure(&mut events, false, reason, now),
+            },
         }
         events
     }
 
-    /// 服务停止 / 看守退出：无条件尝试恢复键盘，避免把改绑态留到下次开机。
+    /// 看守退出：尝试恢复键盘（服务停机路径也会自行恢复，双保险）。
     pub fn shutdown(&mut self) -> Vec<GuardEvent> {
-        let mut events = Vec::new();
         if self.binding != GuardBinding::Generic {
-            return events;
+            return Vec::new();
         }
-        let Some(instance) = self.ensure_instance(&mut events) else {
-            return events;
-        };
-        match self.backend.install_keyboard(&instance) {
+        match self.backend.restore() {
             Ok(_) => {
                 self.binding = GuardBinding::Native;
-                let _ = fs::remove_file(&self.marker);
-                events.push(GuardEvent::Restored {
-                    instance: mask_instance(&instance),
-                });
+                vec![GuardEvent::Restored]
             }
-            Err(reason) => events.push(GuardEvent::RestoreFailed { reason }),
-        }
-        events
-    }
-
-    fn ensure_instance(&mut self, events: &mut Vec<GuardEvent>) -> Option<String> {
-        if let Some(instance) = &self.instance {
-            return Some(instance.clone());
-        }
-        match self.backend.find() {
-            Some(instance) => {
-                self.instance = Some(instance.clone());
-                self.missing_reported = false;
-                Some(instance)
-            }
-            None => {
-                if !self.missing_reported {
-                    self.missing_reported = true;
-                    events.push(GuardEvent::DeviceMissing);
-                }
-                None
-            }
+            Err(reason) => vec![GuardEvent::RestoreFailed { reason }],
         }
     }
 
-    fn write_marker(&self) -> Result<(), String> {
-        if let Some(parent) = self.marker.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("marker_dir: {error}"))?;
+    fn push_failure(
+        &mut self,
+        events: &mut Vec<GuardEvent>,
+        rebind: bool,
+        reason: String,
+        now: Instant,
+    ) {
+        if reason == "device_missing" {
+            if !self.missing_reported {
+                self.missing_reported = true;
+                events.push(GuardEvent::DeviceMissing);
+            }
+        } else if rebind {
+            events.push(GuardEvent::RebindFailed { reason });
+        } else {
+            events.push(GuardEvent::RestoreFailed { reason });
         }
-        fs::write(&self.marker, b"1").map_err(|error| format!("marker_write: {error}"))
+        self.backoff(now);
     }
 
     fn backoff(&mut self, now: Instant) {
@@ -249,16 +196,11 @@ pub fn mask_instance(instance: &str) -> String {
 ///
 /// 采集器按前缀发现管道、用 `relay.allow`（路径 + SHA-256）校验属主进程，
 /// 只有校验通过的管道存在期间才保持 D2 改绑；应用退出/崩溃 → 管道关闭 →
-/// 恢复键盘。原型时期的 `d2.intent` 文件已废弃（启动时清理）。
+/// 恢复键盘。v1 常开（无用户开关）；原型时期的 `d2.intent` 文件已废弃。
 pub const INTENT_PIPE_NAME_PREFIX: &str = r"\\.\pipe\SayAll.Rc003D2Intent.v1.";
 
 /// 客户端（采集器）在连接后必须读到的握手行，用于确认协议而不是同名管道。
 pub const INTENT_GREETING: &[u8] = b"SayAllD2Intent/1\n";
-
-/// 原型门控：D2 意图开关（设置页接线前由环境变量触发）。
-pub fn intent_requested() -> bool {
-    std::env::var("SAYALL_RC003_ETW_ORDINARY").is_ok_and(|value| value == "1")
-}
 
 /// 清理原型遗留的意图文件（文件已被管道取代）。返回是否真的删除了文件。
 pub fn clear_legacy_intent_file() -> bool {
@@ -404,19 +346,101 @@ impl IntentLink {
     }
 }
 
-/// dry-run 后端：只走状态机与日志，不触碰真实设备（无管理员时自测用）。
-pub struct DryRunBackend;
+/// SYSTEM 服务控制管道名（与 phone-hid-broker-service 的 D2Controller 一致）。
+pub const D2_CONTROL_PIPE: &str = r"\\.\pipe\SayAllPhoneVoiceTest.D2Control.v1";
 
-impl BindingBackend for DryRunBackend {
-    fn find(&mut self) -> Option<String> {
-        Some(r"HID\VID&012717_PID&32B8&MI_01\dry-run".to_owned())
+/// 生产后端：把改绑/恢复/状态请求交给已安装的 SYSTEM 服务（安装外零 UAC）。
+pub struct ServiceBackend;
+
+impl ServiceBackend {
+    fn call(&self, command: &str) -> Result<String, String> {
+        use std::io::{BufRead, BufReader, Write};
+        let mut last = String::new();
+        for attempt in 0..5 {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(D2_CONTROL_PIPE)
+            {
+                Ok(mut pipe) => {
+                    if writeln!(pipe, "{command}").is_err() {
+                        last = "write_failed".to_owned();
+                    } else {
+                        let mut line = String::new();
+                        match BufReader::new(pipe).read_line(&mut line) {
+                            Ok(_) if !line.trim().is_empty() => {
+                                return Ok(line.trim().to_owned());
+                            }
+                            Ok(_) => last = "empty_reply".to_owned(),
+                            Err(error) => last = format!("read: {error}"),
+                        }
+                    }
+                }
+                Err(error) => last = format!("open: {error}"),
+            }
+            if attempt < 4 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        Err(last)
+    }
+}
+
+impl BindingBackend for ServiceBackend {
+    fn status(&mut self) -> Result<GuardBinding, String> {
+        match self.call("STATUS")?.as_str() {
+            "OK generic" => Ok(GuardBinding::Generic),
+            "OK native" => Ok(GuardBinding::Native),
+            other => Err(format!("status_reply: {other}")),
+        }
     }
 
-    fn install_generic(&mut self, _instance: &str) -> Result<InstallOutcome, String> {
+    fn rebind(&mut self) -> Result<InstallOutcome, String> {
+        match self.call("REBIND")? {
+            reply if reply.starts_with("OK") => Ok(InstallOutcome {
+                need_reboot: reply.contains("need_reboot"),
+            }),
+            reply if reply.ends_with("device_missing") => Err("device_missing".to_owned()),
+            reply => Err(format!("rebind_reply: {reply}")),
+        }
+    }
+
+    fn restore(&mut self) -> Result<InstallOutcome, String> {
+        match self.call("RESTORE")? {
+            reply if reply.starts_with("OK") => Ok(InstallOutcome {
+                need_reboot: reply.contains("need_reboot"),
+            }),
+            reply if reply.ends_with("device_missing") => Err("device_missing".to_owned()),
+            reply => Err(format!("restore_reply: {reply}")),
+        }
+    }
+}
+
+/// dry-run 后端：只走状态机与日志，不触碰真实设备（无管理员时自测用）。
+pub struct DryRunBackend {
+    binding: GuardBinding,
+}
+
+impl Default for DryRunBackend {
+    fn default() -> Self {
+        Self {
+            binding: GuardBinding::Native,
+        }
+    }
+}
+
+impl BindingBackend for DryRunBackend {
+    fn status(&mut self) -> Result<GuardBinding, String> {
+        Ok(self.binding)
+    }
+
+    fn rebind(&mut self) -> Result<InstallOutcome, String> {
+        self.binding = GuardBinding::Generic;
         Ok(InstallOutcome { need_reboot: false })
     }
 
-    fn install_keyboard(&mut self, _instance: &str) -> Result<InstallOutcome, String> {
+    fn restore(&mut self) -> Result<InstallOutcome, String> {
+        self.binding = GuardBinding::Native;
         Ok(InstallOutcome { need_reboot: false })
     }
 }
@@ -426,7 +450,7 @@ pub use setupapi::SetupApiBackend;
 
 #[cfg(windows)]
 mod setupapi {
-    use super::{mask_instance, BindingBackend, InstallOutcome, RC003_KEYBOARD_INSTANCE_MARKER};
+    use super::{mask_instance, InstallOutcome, RC003_KEYBOARD_INSTANCE_MARKER};
     use windows::core::{BOOL, PCWSTR};
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
         DiInstallDevice, SetupDiBuildDriverInfoList, SetupDiDestroyDeviceInfoList,
@@ -440,20 +464,17 @@ mod setupapi {
     /// windows crate 的 `SPDIT_CLASSDRIVER` 常量与实测不符，不能直接用。
     const SPDIT_CLASSDRIVER_EMPIRICAL: SETUP_DI_DRIVER_TYPE = SETUP_DI_DRIVER_TYPE(2);
 
-    /// 真机验证过的 SetupAPI 流程（移植自 `.build/phase-g-20261209/` 的 spike）。
+    /// 服务外的 SetupAPI 入口：仅供卸载器兜底 `--d2-restore` 与硬件诊断使用。
+    /// 正常改绑/恢复走 SYSTEM 服务（ServiceBackend）。
     pub struct SetupApiBackend;
 
-    impl BindingBackend for SetupApiBackend {
-        fn find(&mut self) -> Option<String> {
-            unsafe { find_rc003_keyboard() }
-        }
-
-        fn install_generic(&mut self, instance: &str) -> Result<InstallOutcome, String> {
-            unsafe { install_driver(instance, true) }
-        }
-
-        fn install_keyboard(&mut self, instance: &str) -> Result<InstallOutcome, String> {
-            unsafe { install_driver(instance, false) }
+    impl SetupApiBackend {
+        /// 找到 RC003 键盘子设备并恢复 keyboard.inf（设备不在场返回 device_missing）。
+        pub fn restore_first() -> Result<InstallOutcome, String> {
+            match unsafe { find_rc003_keyboard() } {
+                Some(instance) => unsafe { install_driver(&instance, false) },
+                None => Err("device_missing".to_owned()),
+            }
         }
     }
 
@@ -666,7 +687,6 @@ mod setupapi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
 
     /// 意图管道握手 + 客户端断开后重连（采集器重启场景）。
     #[cfg(windows)]
@@ -700,57 +720,62 @@ mod tests {
         assert!(link.alive());
     }
 
-    static NEXT_ID: AtomicU32 = AtomicU32::new(0);
-
-    fn temp_marker() -> PathBuf {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("sayall-d2-test-{}-{id}.state", std::process::id()))
-    }
-
     struct FakeBackend {
-        found: bool,
-        generic_ok: bool,
-        keyboard_ok: bool,
+        binding: GuardBinding,
+        rebind_error: Option<&'static str>,
+        restore_error: Option<&'static str>,
         calls: Vec<&'static str>,
     }
 
     impl FakeBackend {
-        fn ok() -> Self {
+        fn native() -> Self {
             Self {
-                found: true,
-                generic_ok: true,
-                keyboard_ok: true,
+                binding: GuardBinding::Native,
+                rebind_error: None,
+                restore_error: None,
                 calls: Vec::new(),
+            }
+        }
+
+        fn generic() -> Self {
+            Self {
+                binding: GuardBinding::Generic,
+                ..Self::native()
             }
         }
     }
 
     impl BindingBackend for FakeBackend {
-        fn find(&mut self) -> Option<String> {
-            if self.found {
-                Some(r"HID\VID&012717_PID&32B8_REV_0001_C05D39C2D9DB\demo".to_owned())
-            } else {
-                None
+        fn status(&mut self) -> Result<GuardBinding, String> {
+            Ok(self.binding)
+        }
+
+        fn rebind(&mut self) -> Result<InstallOutcome, String> {
+            self.calls.push("rebind");
+            match self.rebind_error {
+                Some(reason) => Err(reason.to_owned()),
+                None => {
+                    self.binding = GuardBinding::Generic;
+                    Ok(InstallOutcome { need_reboot: false })
+                }
             }
         }
 
-        fn install_generic(&mut self, _instance: &str) -> Result<InstallOutcome, String> {
-            self.calls.push("generic");
-            if self.generic_ok {
-                Ok(InstallOutcome { need_reboot: false })
-            } else {
-                Err("denied".to_owned())
+        fn restore(&mut self) -> Result<InstallOutcome, String> {
+            self.calls.push("restore");
+            match self.restore_error {
+                Some(reason) => Err(reason.to_owned()),
+                None => {
+                    self.binding = GuardBinding::Native;
+                    Ok(InstallOutcome { need_reboot: false })
+                }
             }
         }
+    }
 
-        fn install_keyboard(&mut self, _instance: &str) -> Result<InstallOutcome, String> {
-            self.calls.push("keyboard");
-            if self.keyboard_ok {
-                Ok(InstallOutcome { need_reboot: false })
-            } else {
-                Err("denied".to_owned())
-            }
-        }
+    fn guard_with(backend: FakeBackend) -> D2Guard {
+        let initial = backend.binding;
+        D2Guard::new(Box::new(backend), initial)
     }
 
     #[test]
@@ -783,64 +808,62 @@ mod tests {
 
     #[test]
     fn rebinds_when_attached_and_restores_on_detach() {
-        let marker = temp_marker();
-        let mut guard = D2Guard::new(Box::new(FakeBackend::ok()), marker.clone());
-
+        let mut guard = guard_with(FakeBackend::native());
         let now = Instant::now();
         assert!(guard.tick(false, false, now).is_empty());
         assert!(guard.tick(true, false, now).is_empty());
         let events = guard.tick(true, true, now);
-        assert!(matches!(
-            events.as_slice(),
-            [GuardEvent::RebindStarting, GuardEvent::Rebound { .. }]
-        ));
+        assert_eq!(
+            events,
+            vec![GuardEvent::RebindStarting, GuardEvent::Rebound]
+        );
         assert_eq!(guard.binding(), GuardBinding::Generic);
-        assert!(marker.exists(), "改绑前必须写状态标记");
 
         assert!(guard
             .tick(true, true, now + Duration::from_secs(1))
             .is_empty());
         let events = guard.tick(true, false, now + Duration::from_secs(2));
-        assert!(matches!(events.as_slice(), [GuardEvent::Restored { .. }]));
+        assert_eq!(events, vec![GuardEvent::Restored]);
         assert_eq!(guard.binding(), GuardBinding::Native);
-        assert!(!marker.exists(), "恢复成功后必须清掉标记");
     }
 
     #[test]
-    fn startup_with_marker_restores_native_fail_open() {
-        let marker = temp_marker();
-        fs::write(&marker, b"1").unwrap();
-        let mut guard = D2Guard::new(Box::new(FakeBackend::ok()), marker.clone());
-        assert_eq!(guard.binding(), GuardBinding::Generic);
-
+    fn service_state_generic_restores_when_idle_and_keeps_when_attached() {
         let now = Instant::now();
-        let events = guard.tick(false, false, now);
-        assert!(matches!(events.as_slice(), [GuardEvent::Restored { .. }]));
+        let mut guard = guard_with(FakeBackend::generic());
+        assert_eq!(guard.tick(false, false, now), vec![GuardEvent::Restored]);
         assert_eq!(guard.binding(), GuardBinding::Native);
-        assert!(!marker.exists());
 
-        // 应用已在线且仍想 D2：保留改绑，不回原生。
-        fs::write(&marker, b"1").unwrap();
-        let mut guard = D2Guard::new(Box::new(FakeBackend::ok()), marker.clone());
+        let mut guard = guard_with(FakeBackend::generic());
         assert!(guard.tick(true, true, now).is_empty());
         assert_eq!(guard.binding(), GuardBinding::Generic);
-        let _ = fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn shutdown_restores_generic_binding() {
+        let mut guard = guard_with(FakeBackend::generic());
+        assert_eq!(guard.shutdown(), vec![GuardEvent::Restored]);
+        assert_eq!(guard.binding(), GuardBinding::Native);
     }
 
     #[test]
     fn failed_rebind_keeps_native_and_backs_off() {
-        let marker = temp_marker();
         let backend = FakeBackend {
-            generic_ok: false,
-            ..FakeBackend::ok()
+            rebind_error: Some("denied"),
+            ..FakeBackend::native()
         };
-        let mut guard = D2Guard::new(Box::new(backend), marker.clone());
+        let mut guard = guard_with(backend);
         let now = Instant::now();
         let events = guard.tick(true, true, now);
-        assert!(matches!(
-            events.as_slice(),
-            [GuardEvent::RebindStarting, GuardEvent::RebindFailed { .. }]
-        ));
+        assert_eq!(
+            events,
+            vec![
+                GuardEvent::RebindStarting,
+                GuardEvent::RebindFailed {
+                    reason: "denied".to_owned()
+                }
+            ]
+        );
         assert_eq!(guard.binding(), GuardBinding::Native);
 
         // 退避期内不重试。
@@ -849,26 +872,27 @@ mod tests {
             .is_empty());
         // 退避期满重试。
         let events = guard.tick(true, true, now + DEFAULT_RETRY + Duration::from_secs(1));
-        assert!(matches!(events.first(), Some(GuardEvent::RebindStarting)));
-        let _ = fs::remove_file(&marker);
+        assert_eq!(events.first(), Some(&GuardEvent::RebindStarting));
     }
 
     #[test]
     fn missing_device_reported_once_and_retried() {
-        let marker = temp_marker();
         let backend = FakeBackend {
-            found: false,
-            ..FakeBackend::ok()
+            rebind_error: Some("device_missing"),
+            ..FakeBackend::native()
         };
-        let mut guard = D2Guard::new(Box::new(backend), marker.clone());
+        let mut guard = guard_with(backend);
         let now = Instant::now();
-        let events = guard.tick(true, true, now);
-        assert_eq!(events, vec![GuardEvent::DeviceMissing]);
+        assert_eq!(
+            guard.tick(true, true, now),
+            vec![GuardEvent::RebindStarting, GuardEvent::DeviceMissing]
+        );
         assert!(guard
             .tick(true, true, now + Duration::from_secs(1))
             .is_empty());
         assert_eq!(guard.binding(), GuardBinding::Native);
-        let _ = fs::remove_file(&marker);
+        let events = guard.tick(true, true, now + DEFAULT_RETRY + Duration::from_secs(1));
+        assert_eq!(events, vec![GuardEvent::RebindStarting]);
     }
 
     #[test]

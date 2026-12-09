@@ -29,14 +29,14 @@ mod collector {
     };
     use sayall_windows::bthport_etw_relay::{encode, PIPE_PREFIX};
     use sayall_windows::d2_binding::{
-        BindingBackend, D2Guard, DryRunBackend, GuardEvent, IntentLink, SetupApiBackend,
-        INTENT_PIPE_NAME_PREFIX,
+        BindingBackend, D2Guard, DryRunBackend, GuardBinding, GuardEvent, IntentLink,
+        ServiceBackend, SetupApiBackend, INTENT_PIPE_NAME_PREFIX,
     };
     use sayall_windows::relay_common::{parse_token, TOKEN_HELLO, TOKEN_LEN};
     use sha2::{Digest, Sha256};
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
     use std::sync::{Arc, Mutex};
@@ -88,7 +88,6 @@ mod collector {
         let mut token_file: Option<String> = None;
         let mut allow_file: Option<String> = None;
         let mut log_file: Option<String> = None;
-        let mut d2_state_file: Option<String> = None;
         let mut d2_stop_event: Option<String> = None;
         let mut d2_guard_flag = false;
         let mut args = std::env::args().skip(1);
@@ -97,7 +96,6 @@ mod collector {
                 "--token-file" => token_file = args.next(),
                 "--allow-file" => allow_file = args.next(),
                 "--log-file" => log_file = args.next(),
-                "--d2-state-file" => d2_state_file = args.next(),
                 "--d2-stop-event" => d2_stop_event = args.next(),
                 "--d2-guard" => d2_guard_flag = true,
                 other => {
@@ -129,18 +127,8 @@ mod collector {
         };
 
         // D2 改绑守卫（可选）：意图管道（属主经 relay.allow 校验）+ 应用在线
-        // → 改绑；否则恢复键盘。状态文件存在 = 上一次可能已改绑，启动后先按
-        // 「已改绑」处理（fail-open）。状态文件取用户环境块的
-        // %LOCALAPPDATA%\\SayAll（采集器以用户提权令牌运行并继承用户环境）。
-        let d2_state = match d2_state_file {
-            Some(state) => Some(PathBuf::from(state)),
-            None if d2_guard_flag => std::env::var_os("LOCALAPPDATA")
-                .map(|base| PathBuf::from(base).join("SayAll").join("d2.state")),
-            None => None,
-        };
-        if d2_guard_flag && d2_state.is_none() {
-            logger.log("d2_guard enabled=0 reason=localappdata_missing");
-        }
+        // → 请求改绑；否则请求恢复。驱动操作与状态标记由 SYSTEM 服务执行
+        //（安装外零 UAC；开机/停机由服务自行 fail-open 恢复）。
         let d2_stop = d2_stop_event.as_deref().and_then(|name| {
             let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
             unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())).ok() }
@@ -149,18 +137,19 @@ mod collector {
             logger.log("d2_guard notice=stop_event_missing");
         }
         let d2_dry_run = std::env::var("SAYALL_RC003_D2_DRY_RUN").is_ok_and(|value| value == "1");
-        let mut d2_guard = d2_state.map(|state| {
-            let backend: Box<dyn BindingBackend> = if d2_dry_run {
-                Box::new(DryRunBackend)
+        let mut d2_guard = d2_guard_flag.then(|| {
+            let mut backend: Box<dyn BindingBackend> = if d2_dry_run {
+                Box::new(DryRunBackend::default())
             } else {
-                Box::new(SetupApiBackend)
+                Box::new(ServiceBackend)
             };
+            let initial = backend.status().unwrap_or(GuardBinding::Native);
             logger.log(&format!(
-                "d2_guard enabled=1 dry_run={} intent=pipe state={}",
+                "d2_guard enabled=1 dry_run={} intent=pipe control=service initial={:?}",
                 i32::from(d2_dry_run),
-                state.display()
+                initial
             ));
-            D2Guard::new(backend, state)
+            D2Guard::new(backend, initial)
         });
         let mut d2_intent = IntentWatch::default();
 
@@ -392,27 +381,23 @@ mod collector {
     }
 
     /// 卸载器兜底：不依赖 token/ETW，直接把设备恢复为 keyboard.inf。
-    /// 卸载器兜底：不依赖 token/ETW，直接把设备恢复为 keyboard.inf。
     /// 退出码：0=已恢复，2=设备不在场（无法判断/恢复），1=恢复失败。
     fn restore_binding_cli() -> std::process::ExitCode {
-        let mut backend = SetupApiBackend;
-        match backend.find() {
-            Some(instance) => match backend.install_keyboard(&instance) {
-                Ok(outcome) => {
-                    eprintln!(
-                        "d2_restore result=ok need_reboot={}",
-                        i32::from(outcome.need_reboot)
-                    );
-                    std::process::ExitCode::SUCCESS
-                }
-                Err(reason) => {
-                    eprintln!("d2_restore result=err reason={reason}");
-                    std::process::ExitCode::from(1)
-                }
-            },
-            None => {
+        match SetupApiBackend::restore_first() {
+            Ok(outcome) => {
+                eprintln!(
+                    "d2_restore result=ok need_reboot={}",
+                    i32::from(outcome.need_reboot)
+                );
+                std::process::ExitCode::SUCCESS
+            }
+            Err(reason) if reason == "device_missing" => {
                 eprintln!("d2_restore result=absent");
                 std::process::ExitCode::from(2)
+            }
+            Err(reason) => {
+                eprintln!("d2_restore result=err reason={reason}");
+                std::process::ExitCode::from(1)
             }
         }
     }
@@ -420,15 +405,11 @@ mod collector {
     fn d2_event_line(event: &GuardEvent) -> String {
         match event {
             GuardEvent::RebindStarting => "d2_guard phase=rebind starting=1".to_owned(),
-            GuardEvent::Rebound { instance } => {
-                format!("d2_guard phase=rebind result=ok instance={instance}")
-            }
+            GuardEvent::Rebound => "d2_guard phase=rebind result=ok".to_owned(),
             GuardEvent::RebindFailed { reason } => {
                 format!("d2_guard phase=rebind result=err reason={reason}")
             }
-            GuardEvent::Restored { instance } => {
-                format!("d2_guard phase=restore result=ok instance={instance}")
-            }
+            GuardEvent::Restored => "d2_guard phase=restore result=ok".to_owned(),
             GuardEvent::RestoreFailed { reason } => {
                 format!("d2_guard phase=restore result=err reason={reason}")
             }

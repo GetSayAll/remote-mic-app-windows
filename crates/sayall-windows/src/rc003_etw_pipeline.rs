@@ -28,14 +28,12 @@ pub const ENV_GATE: &str = "SAYALL_RC003_ETW";
 /// `c05d39c2d9db`）。生产接线由设置层的所选设备地址提供（Phase 3）。
 pub const ENV_EXPECTED_ADDR: &str = "SAYALL_RC003_ADDR";
 
-/// 原型：`1` 时把改绑后的全部可映射键也交给 ETW 派发。
+/// v1：全部可映射键都交给 ETW 派发（无用户开关）。
 ///
-/// 只在遥控器键盘子设备已被改绑为 HID-compliant device（Raw Input 键盘路径
-/// 缺席）时生效；正常键盘模式下不启用，避免与原生动作双发。
-pub const ENV_ORDINARY: &str = "SAYALL_RC003_ETW_ORDINARY";
-
+/// 安全门仍是「键盘子设备已改绑为 HID-compliant device（Raw Input 键盘路径
+/// 缺席）」——正常键盘模式下不派发，避免与原生动作双发。
 fn etw_ordinary_requested() -> bool {
-    std::env::var(ENV_ORDINARY).is_ok_and(|value| value == "1")
+    true
 }
 
 /// 原型纳入 ETW 派发且需要 D2 安全门的 8 个原生效果键：

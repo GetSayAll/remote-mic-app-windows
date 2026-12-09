@@ -1,0 +1,199 @@
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+
+// SYSTEM-side D2 owner. The user-session collector decides when the device may
+// be rebound (app relay + intent pipe) and sends REBIND/RESTORE over this pipe;
+// the driver operations themselves run here with the service's SYSTEM token,
+// so an admin install is the only UAC. The controller also fail-open restores
+// the keyboard at service start (marker present, e.g. after reboot) and at
+// service stop / shutdown.
+internal sealed class D2Controller : IDisposable
+{
+    public const string PipeName = "SayAllPhoneVoiceTest.D2Control.v1";
+
+    readonly string markerPath;
+    readonly Action<string> log;
+    readonly object gate = new();
+    volatile bool stopping;
+    volatile bool intendedGeneric;
+    Thread? acceptThread;
+    Thread? watchdogThread;
+    int disposed;
+
+    public D2Controller(string dataDir, Action<string> log)
+    {
+        markerPath = Path.Combine(dataDir, "d2.state");
+        this.log = log;
+    }
+
+    public void Start()
+    {
+        stopping = false;
+        if (File.Exists(markerPath)) log("d2-control=start marker=pending");
+        acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "d2-control" };
+        acceptThread.Start();
+        watchdogThread = new Thread(WatchdogLoop) { IsBackground = true, Name = "d2-watchdog" };
+        watchdogThread.Start();
+        log("d2-control=started");
+    }
+
+    void AcceptLoop()
+    {
+        while (!stopping)
+        {
+            try
+            {
+                using var server = CreateServer();
+                using var wait = new CancellationTokenSource(1000);
+                try
+                {
+                    server.WaitForConnectionAsync(wait.Token).GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException)
+                {
+                    continue;
+                }
+                using var reader = new StreamReader(server, Encoding.ASCII);
+                using var writer = new StreamWriter(server, Encoding.ASCII) { AutoFlush = true };
+                string reply = Handle(reader.ReadLine());
+                writer.WriteLine(reply);
+            }
+            catch (Exception error)
+            {
+                if (!stopping)
+                {
+                    log($"d2-control=error detail={error.Message}");
+                    Thread.Sleep(500);
+                }
+            }
+        }
+    }
+
+    static NamedPipeServerStream CreateServer()
+    {
+        var security = new PipeSecurity();
+        security.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Allow));
+        return NamedPipeServerStreamAcl.Create(PipeName, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.None, 0, 0, security);
+    }
+
+    string Handle(string? command)
+    {
+        switch ((command ?? "").Trim().ToUpperInvariant())
+        {
+            case "STATUS":
+                lock (gate) return File.Exists(markerPath) ? "OK generic" : "OK native";
+            case "REBIND":
+                return Rebind();
+            case "RESTORE":
+                return Restore("request");
+            default:
+                return "ERR bad_command";
+        }
+    }
+
+    string Rebind()
+    {
+        lock (gate)
+        {
+            intendedGeneric = true;
+            if (File.Exists(markerPath)) return "OK";
+            string? instance = D2Binding.FindKeyboardInstance();
+            if (instance is null) return "ERR device_missing";
+            Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
+            File.WriteAllText(markerPath, "1");
+            var result = D2Binding.Install(instance, true);
+            if (!result.Ok)
+            {
+                log($"d2-control=rebind result=err error={result.Error}");
+                return $"ERR install_{result.Error}";
+            }
+            log("d2-control=rebind result=ok");
+            return result.NeedReboot ? "OK need_reboot" : "OK";
+        }
+    }
+
+    string Restore(string reason)
+    {
+        lock (gate)
+        {
+            intendedGeneric = false;
+            if (!File.Exists(markerPath)) return "OK";
+            string? instance = D2Binding.FindKeyboardInstance();
+            if (instance is null)
+            {
+                log($"d2-control=restore reason={reason} result=deferred device_missing");
+                return "ERR device_missing";
+            }
+            var result = D2Binding.Install(instance, false);
+            if (!result.Ok)
+            {
+                log($"d2-control=restore result=err error={result.Error}");
+                return $"ERR install_{result.Error}";
+            }
+            TryDeleteMarker();
+            log($"d2-control=restore reason={reason} result=ok");
+            return result.NeedReboot ? "OK need_reboot" : "OK";
+        }
+    }
+
+    void WatchdogLoop()
+    {
+        while (!stopping)
+        {
+            Thread.Sleep(5000);
+            if (stopping) break;
+            try
+            {
+                bool pending;
+                lock (gate) pending = !intendedGeneric && File.Exists(markerPath);
+                if (pending) Restore("fail_open");
+            }
+            catch (Exception error)
+            {
+                log($"d2-control=watchdog error={error.Message}");
+            }
+        }
+    }
+
+    public void Stop()
+    {
+        stopping = true;
+        acceptThread?.Join(TimeSpan.FromSeconds(2));
+        watchdogThread?.Join(TimeSpan.FromSeconds(1));
+        try
+        {
+            Restore("stop");
+        }
+        catch (Exception error)
+        {
+            log($"d2-control=stop error={error.Message}");
+        }
+        log("d2-control=stopped");
+    }
+
+    void TryDeleteMarker()
+    {
+        try
+        {
+            if (File.Exists(markerPath)) File.Delete(markerPath);
+        }
+        catch (Exception error)
+        {
+            log($"d2-control=marker error={error.Message}");
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        Stop();
+    }
+}
