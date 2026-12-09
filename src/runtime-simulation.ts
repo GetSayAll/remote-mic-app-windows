@@ -232,11 +232,14 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
 
   mark("buttons_page");
   await openPage("按键", "按键映射");
-  await waitFor(
-    () => (document.body.textContent?.includes("按键监听已就绪") ? true : null),
+  // 按键页底栏已删除，「按键监听已就绪」不再是可见文案；直接轮询 IPC 快照。
+  const rawInput = await waitFor(
+    async () => {
+      const snapshot = await getRawInputSnapshot();
+      return snapshot.phase === "ready" ? snapshot : null;
+    },
     "Raw Input 就绪状态（随应用自愈启动）",
   );
-  const rawInput = await getRawInputSnapshot();
   assert(rawInput.phase === "ready", "仿真 Raw Input 没有进入就绪");
   assert(rawInput.semanticEdgeCount === 2, "仿真 Raw Input 语义边沿数量异常");
   steps.push("按键页面随应用启动展示 Raw Input 仿真状态");

@@ -67,9 +67,9 @@ describe("根元素不参与滚动（触摸板拖出空白）", () => {
     expect(css).not.toMatch(/\.app-shell\s*\{[^}]*[{;]\s*height:\s*100vh/);
   });
 
-  it("所有侧边栏页面共用左 22px / 右 13.5px 内容留白", () => {
+  it("所有侧边栏页面共用左 22px / 右 13.5px 内容留白，顶部对齐推荐页标题", () => {
     expect(css).toMatch(
-      /\.content\s*\{[^}]*padding:\s*10px\s+13\.5px\s+0\s+22px/,
+      /\.content\s*\{[^}]*padding:\s*18px\s+13\.5px\s+0\s+22px/,
     );
   });
 
