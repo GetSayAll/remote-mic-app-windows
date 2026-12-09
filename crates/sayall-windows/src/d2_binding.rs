@@ -245,6 +245,27 @@ pub fn mask_instance(instance: &str) -> String {
     out
 }
 
+/// 原型意图接线：`SAYALL_RC003_ETW_ORDINARY=1` 时写
+/// `%LOCALAPPDATA%\SayAll\d2.intent`，否则清掉上次留下的意图文件。
+///
+/// 采集器以同一用户（提权）令牌运行、继承用户环境块，因此能读到该文件；
+/// 生产应改为带 ACL 的控制管道并由设置页驱动。
+pub fn sync_app_intent() -> Result<bool, String> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| "localappdata_missing".to_owned())?;
+    let dir = local.join("SayAll");
+    let intent = dir.join("d2.intent");
+    let requested = std::env::var("SAYALL_RC003_ETW_ORDINARY").is_ok_and(|value| value == "1");
+    if requested {
+        fs::create_dir_all(&dir).map_err(|error| format!("intent_dir: {error}"))?;
+        fs::write(&intent, b"1").map_err(|error| format!("intent_write: {error}"))?;
+    } else if intent.exists() {
+        let _ = fs::remove_file(&intent);
+    }
+    Ok(requested)
+}
+
 /// dry-run 后端：只走状态机与日志，不触碰真实设备（无管理员时自测用）。
 pub struct DryRunBackend;
 

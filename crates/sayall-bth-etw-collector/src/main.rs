@@ -86,6 +86,7 @@ mod collector {
         let mut d2_intent_file: Option<String> = None;
         let mut d2_state_file: Option<String> = None;
         let mut d2_stop_event: Option<String> = None;
+        let mut d2_guard_flag = false;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -95,6 +96,7 @@ mod collector {
                 "--d2-intent-file" => d2_intent_file = args.next(),
                 "--d2-state-file" => d2_state_file = args.next(),
                 "--d2-stop-event" => d2_stop_event = args.next(),
+                "--d2-guard" => d2_guard_flag = true,
                 other => {
                     eprintln!("unknown argument: {other}");
                     return std::process::ExitCode::from(2);
@@ -125,14 +127,25 @@ mod collector {
 
         // D2 改绑守卫（可选）：意图文件存在 + 应用在线 → 改绑；否则恢复键盘。
         // 状态文件存在 = 上一次可能已改绑，启动后先按「已改绑」处理（fail-open）。
+        // 默认路径取用户环境块的 %LOCALAPPDATA%\\SayAll（采集器以用户提权令牌
+        // 运行并继承用户环境），应用侧同路径写意图。
         let d2_files = match (d2_intent_file, d2_state_file) {
             (Some(intent), Some(state)) => Some((PathBuf::from(intent), PathBuf::from(state))),
+            (None, None) if d2_guard_flag => std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .map(|base| {
+                    let dir = base.join("SayAll");
+                    (dir.join("d2.intent"), dir.join("d2.state"))
+                }),
             (None, None) => None,
             _ => {
                 eprintln!("--d2-intent-file and --d2-state-file must be used together");
                 return std::process::ExitCode::from(2);
             }
         };
+        if d2_guard_flag && d2_files.is_none() {
+            logger.log("d2_guard enabled=0 reason=localappdata_missing");
+        }
         let d2_stop = d2_stop_event.as_deref().and_then(|name| {
             let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
             unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())).ok() }

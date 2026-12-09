@@ -869,6 +869,16 @@ impl Default for WindowsPlatform {
                 on_attach: Some(etw_on_attach),
             });
             rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
+            // 原型 D2 意图：采集器看守据此决定是否保持键盘改绑（防死键）。
+            match crate::d2_binding::sync_app_intent() {
+                Ok(enabled) => ble::gatt_note(format!(
+                    "d2_intent result=ok enabled={}",
+                    i32::from(enabled)
+                )),
+                Err(reason) => {
+                    ble::gatt_note(format!("d2_intent result=err reason={reason}"));
+                }
+            }
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
             key_suppressor::set_remote_hid_activity_notify(Box::new(move || {

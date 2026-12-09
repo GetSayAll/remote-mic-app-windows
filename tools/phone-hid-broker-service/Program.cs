@@ -98,10 +98,9 @@ internal sealed class BrokerService : ServiceBase
         }
         if (d2Guard)
         {
-            etw.Add("--d2-intent-file");
-            etw.Add(Path.Combine(dataDir, "d2.intent"));
-            etw.Add("--d2-state-file");
-            etw.Add(Path.Combine(dataDir, "d2.state"));
+            // 采集器继承用户环境块：意图/状态文件由它按 %LOCALAPPDATA%\SayAll
+            // 解析；服务只传开关与跨会话停机事件。
+            etw.Add("--d2-guard");
             etw.Add("--d2-stop-event");
             etw.Add(@"Global\SayAll.Rc003D2Stop");
         }
