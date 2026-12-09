@@ -4648,7 +4648,7 @@ impl PendingBleConnection {
 
     fn finish(mut self, name: String, model: RemoteModel) -> BleSession {
         self.release_diagnostic_link_observer("success");
-        set_active_remote_address(self.address);
+        set_active_remote_address(self.address, self.connection_generation);
         BleSession {
             connection_generation: self.connection_generation,
             battery_monitor: None,
@@ -5592,7 +5592,7 @@ fn hex_value(value: u8) -> Option<u8> {
 impl Drop for BleSession {
     fn drop(&mut self) {
         let _ = self.close();
-        clear_active_remote_address(self.address);
+        clear_active_remote_address(self.connection_generation);
     }
 }
 
@@ -5616,20 +5616,32 @@ pub struct DiagnosticLogMetadata {
 
 /// 当前连接遥控器的 BLE 地址（低 48 位）；0 = 未连接。
 /// 意图通道用它定向 D2 改绑（多台小米遥控器共享同一 VID/PID，不能按第一个匹配）。
+///
+/// 与 [`crate::remote_target`] 刻意分开：remote_target 在会话 Ready 发布、
+/// 断开后保留上次值（供 Raw Input/助手消歧）；D2 意图要求“应用已断开 ⇒ 不保持
+/// 改绑”，因此这里以 BleSession 生命周期为准（finish 写入、Drop 严格清除）。
 static ACTIVE_REMOTE_ADDRESS: AtomicU64 = AtomicU64::new(0);
+/// 写入代次：同地址快速重连时，旧会话的迟到 Drop 不得清掉新会话的地址。
+static ACTIVE_REMOTE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub fn active_remote_address() -> Option<u64> {
-    let value = ACTIVE_REMOTE_ADDRESS.load(Ordering::Relaxed);
+    if ACTIVE_REMOTE_GENERATION.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    let value = ACTIVE_REMOTE_ADDRESS.load(Ordering::Acquire);
     (value != 0).then_some(value)
 }
 
-fn set_active_remote_address(address: u64) {
-    ACTIVE_REMOTE_ADDRESS.store(address & 0xFFFF_FFFF_FFFF, Ordering::Relaxed);
+fn set_active_remote_address(address: u64, generation: u64) {
+    // 先写地址再写代次（Release/Acquire 配对），读者看到新代次即看到新地址。
+    ACTIVE_REMOTE_ADDRESS.store(address & 0xFFFF_FFFF_FFFF, Ordering::Release);
+    ACTIVE_REMOTE_GENERATION.store(generation.max(1), Ordering::Release);
 }
 
-fn clear_active_remote_address(address: u64) {
-    let _ = ACTIVE_REMOTE_ADDRESS.compare_exchange(
-        address & 0xFFFF_FFFF_FFFF,
+fn clear_active_remote_address(generation: u64) {
+    // 仅当全局仍是该会话的代次时清零（旧会话迟到 Drop 不得清掉新会话）。
+    let _ = ACTIVE_REMOTE_GENERATION.compare_exchange(
+        generation.max(1),
         0,
         Ordering::SeqCst,
         Ordering::SeqCst,

@@ -559,6 +559,9 @@ mod collector {
             for event in guard.shutdown() {
                 logger.log(&d2_event_line(&event));
             }
+            // 旧目标不在场时服务会保留标记并拒绝恢复：本地仍须按未改绑继续，
+            // 下一拍按新目标重绑（服务 Rebind 内部完成旧→新的切换）。
+            guard.reset_binding();
         }
         *last_target = Some(target);
         let events = guard.tick(

@@ -105,6 +105,15 @@ impl D2Guard {
         }
     }
 
+    /// 目标切换：旧目标恢复失败（设备不在场，服务保留标记）时也必须按
+    /// “未改绑”继续——下一拍按新目标请求重绑，切换由服务内部完成
+    ///（先恢复旧目标再绑新目标）。
+    pub fn reset_binding(&mut self) {
+        self.binding = GuardBinding::Native;
+        self.next_retry = None;
+        self.missing_reported = false;
+    }
+
     /// 采集器每拍调用。`intent` = 意图管道存活（且目标可用）；`attached` = 应用中继在线。
     pub fn tick(
         &mut self,
@@ -613,7 +622,8 @@ mod setupapi {
         enumerate_instance_ids(set.0).into_iter().find(|id| {
             // 只认 HID 子设备：BTHLEDEVICE 服务实例本来就属 HIDClass，会漏掉键盘子设备。
             id.to_ascii_uppercase().starts_with("HID\\")
-                && id.to_ascii_uppercase()
+                && id
+                    .to_ascii_uppercase()
                     .contains(RC003_KEYBOARD_INSTANCE_MARKER)
         })
     }
@@ -981,6 +991,17 @@ addr=E85540B1B76B
             *self.0.lock().unwrap() = GuardBinding::Native;
             Ok(InstallOutcome { need_reboot: false })
         }
+    }
+
+    #[test]
+    fn reset_binding_forces_rebind_on_next_tick() {
+        let mut guard = guard_with(FakeBackend::generic());
+        guard.reset_binding();
+        assert_eq!(guard.binding(), GuardBinding::Native);
+        assert_eq!(
+            guard.tick(true, true, None, Instant::now()),
+            vec![GuardEvent::RebindStarting, GuardEvent::Rebound]
+        );
     }
 
     #[test]
