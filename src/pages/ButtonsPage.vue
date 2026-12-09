@@ -2829,8 +2829,22 @@ const connectionTone = computed(() =>
       ? "success"
       : "pending",
 );
-const reconnectBusy = ref(false);
-const reconnectLabel = computed(() =>
+/**
+ * D2 v1：键盘子设备改绑后 Raw Input 进入 awaiting，但 BLE 已连接、按键由
+ * 应用经 ETW 派发。此时底部状态不是“等待遥控器连接”，而是单响应已生效。
+ */
+const singleResponseMode = computed(
+  () => rawInput.value?.phase === "awaiting" && connectionReady.value,
+);
+const listenerStatusText = computed(() =>
+  singleResponseMode.value
+    ? t("已连接（按键只生效一次）")
+    : phaseLabel(rawInput.value?.phase),
+);
+const listenerStatusTone = computed(() =>
+  rawInput.value?.phase === "ready" || singleResponseMode.value ? "success" : "pending",
+);
+const reconnectBusy = ref(false);const reconnectLabel = computed(() =>
   reconnectBusy.value
     ? t("连接中…")
     : connectionReady.value
@@ -4398,8 +4412,8 @@ onUnmounted(() => {
 
     <footer class="mapping-footer">
       <div class="mapping-footer-status">
-        <span class="status-dot" :class="rawInput?.phase === 'ready' ? 'success' : 'pending'"></span>
-        <span>{{ phaseLabel(rawInput?.phase) }}</span>
+        <span class="status-dot" :class="listenerStatusTone"></span>
+        <span>{{ listenerStatusText }}</span>
         <button
           v-if="rawInput?.phase === 'ready' || rawInput?.phase === 'stopped' || rawInput?.phase === 'failed'"
           class="secondary-button footer-listener-toggle"

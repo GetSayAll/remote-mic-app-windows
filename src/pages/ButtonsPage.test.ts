@@ -3051,6 +3051,50 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
     page2.unmount();
   });
 
+  it("D2 改绑后（Raw Input awaiting + BLE 已连接）底部显示单响应已连接，不等待", async () => {
+    const d2 = {
+      ...runtime,
+      platform: {
+        ...runtime.platform,
+        rawInput: {
+          ...runtime.platform.rawInput,
+          phase: "awaiting" as const,
+          matchedDeviceCount: 0,
+        },
+      },
+    };
+    const page = mount(ButtonsPage, { props: { runtime: d2 } });
+    await flushPromises();
+    const footer = page.find(".mapping-footer-status");
+    expect(footer.text()).toContain("已连接（按键只生效一次）");
+    expect(footer.text()).not.toContain("等待遥控器连接");
+    expect(footer.find(".status-dot").classes()).toContain("success");
+    page.unmount();
+
+    // BLE 未连接时仍是等待文案（awaiting 的原始含义）。
+    const offline = {
+      ...runtime,
+      platform: {
+        ...runtime.platform,
+        connection: {
+          ...runtime.platform.connection,
+          phase: "idle" as const,
+          remoteModel: "unknown" as const,
+          remoteName: null,
+        },
+        rawInput: {
+          ...runtime.platform.rawInput,
+          phase: "awaiting" as const,
+          matchedDeviceCount: 0,
+        },
+      },
+    };
+    const page2 = mount(ButtonsPage, { props: { runtime: offline } });
+    await flushPromises();
+    expect(page2.find(".mapping-footer-status").text()).toContain("等待遥控器连接");
+    page2.unmount();
+  });
+
   it("已连接时按钮写「重新连接」，未连接时写「立即连接」", async () => {
     const page = await mountPage();
     expect(page.find(".remote-info-card button").text()).toBe("重新连接");
