@@ -1,5 +1,14 @@
 # TODO
 
+## 个性化配置跨平台对齐（2026-12-09，实现完成，待真机验收）
+
+- [x] 「设置 → 通用 → 个性化配置」与 Mac 端统一文件格式（`formatVersion: 1`，Mac `PersonalizedConfiguration` 为公共核心）：Windows 导出同时写入 Mac 可导入的核心字段、`buttonMappings`（旧版 Windows 仍可导入）与 `windows` 扩展段（音频端点、外观、图标、登录启动、语音输入工具等平台独有设置）。
+- [x] Mac 导出的配置可直接在 Windows 导入并自动转换：按键名（`mute` ↔ `volume_mute`）、Command↔Ctrl、语义快捷键（复制/粘贴/方向/音量/切换应用等）、双击/长按槽位、打开应用预设；Mac 独有的自定义应用路径、语音键模式、音频设备等逐项跳过并在状态行下给出橙色摘要（对齐 Mac「部分导入」提示）。
+- [x] 兼容旧版：旧 Windows 导出（只有 `formatVersion` + `buttonMappings`）继续可导入；新文件保留 `buttonMappings`，旧版 Windows 构建按 serde 忽略未知字段仍可导入按键映射部分；导入仍清空与系统授权绑定的逐键「自定义按键」集合。
+- [x] 导入后热应用：按键映射、增益、音频端点、登录自启动、应用图标立即生效；主题与应用语言通过现有保存/应用入口回写界面。
+- [x] 自动化 `passed`（2026-12-09）：`cargo test -p sayall-windows-app personalized_configuration` 7 passed、settings 模块 48 passed；`pnpm exec vitest run src/pages/SettingsPage.test.ts` 35 passed；`cargo fmt --all -- --check` 通过。
+- [ ] `deferred`：真机安装包验收（Windows→Windows 往返、Mac 导出文件导入、部分导入摘要显示、导入后主题/语言/图标/登录启动生效）。
+
 ## 连接页常见问题删除（2026-12-09）
 
 - [x] 删除连接页底部「常见问题（点开查看）」折叠模块，以及仅它使用的 `.usage-hint-details` / `.faq` 样式与英文词条；页面其余引导文案不变。自动化 `pnpm test` 791 passed / 10 skipped、`pnpm build` 通过。

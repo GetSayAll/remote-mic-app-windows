@@ -25,8 +25,33 @@ export default {
   // 通用
   "通用": "General",
   "个性化配置": "Personal Configuration",
-  "导入或导出按键映射配置文件。导入会替换当前按键映射并立即生效。":
-    "Import or export a button mapping configuration file. Importing replaces the current button mappings and applies them immediately.",
+  "导入或导出个性化配置。导入会替换当前设置并立即生效。":
+    "Import or export a personal configuration file. Importing replaces the current settings and applies them immediately.",
+  "导入配置…": "Import Configuration…",
+  "导出配置…": "Export Configuration…",
+  // 个性化配置：导入/导出结果与「已跳过」摘要（与 Mac 文案同口径）
+  "配置已导出": "Configuration exported",
+  "导出失败：无法写入文件": "Export failed: couldn't write the file",
+  "配置已导入并应用": "Configuration imported and applied",
+  "已导入，部分内容未通过检查": "Imported with some items skipped",
+  "导入失败：不支持此配置版本": "Import failed: this configuration version isn't supported",
+  "导入失败：配置文件无效": "Import failed: the configuration file is invalid",
+  "没能导入配置，请重试。": "Could not import the configuration. Try again.",
+  "音频设备设置不适用于这台电脑，已跳过。":
+    "The audio device setting doesn't apply to this PC and was skipped.",
+  "有 {count} 个自定义应用只适用于另一台电脑，已跳过。":
+    "{count} custom apps only exist on the other computer and were skipped.",
+  "自定义应用设置只适用于另一台电脑，已跳过。":
+    "Custom app settings only apply to the other computer and were skipped.",
+  "语音键设置与另一平台不同，已保留本机设置。":
+    "Voice key settings differ on the other platform, so this PC's settings were kept.",
+  "有 {count} 个动作在这台电脑上不可用，已跳过。":
+    "{count} actions aren't available on this PC and were skipped.",
+  "部分动作在这台电脑上不可用，已跳过。":
+    "Some actions aren't available on this PC and were skipped.",
+  "配置来自关闭自定义按键的设备，按键映射未导入。":
+    "The configuration comes from a device with custom buttons turned off, so button mappings weren't imported.",
+  "部分内容未通过检查，已跳过。": "Some items didn't pass the checks and were skipped.",
   "外观": "Appearance",
   "系统": "System",
   "浅色": "Light",

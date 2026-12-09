@@ -40,8 +40,20 @@ const bridge = vi.hoisted(() => ({
   setAppIcon: vi.fn<(identifier: "standard" | "faceted-duck") => Promise<"standard" | "faceted-duck">>(),
   restartOnboarding: vi.fn<() => Promise<{ flowVersion: number; completedVersion: number; step: string; isActive: boolean }>>(),
   getMembershipAccountSummary: vi.fn<() => Promise<unknown>>(),
-  exportButtonMappingConfiguration: vi.fn<() => Promise<boolean>>(),
-  importButtonMappingConfiguration: vi.fn<() => Promise<{ replace?: string[] } | null>>(),
+  exportPersonalizedConfiguration: vi.fn<() => Promise<boolean>>(),
+  importPersonalizedConfiguration: vi.fn<() => Promise<{
+    status: "imported" | "unsupportedVersion" | "invalidFile";
+    buttonMappings?: { replace?: string[] };
+    settings?: {
+      applicationLanguage: "system" | "zh-Hans" | "en";
+      themePreference: "system" | "light" | "dark";
+      appIcon: "standard" | "faceted-duck";
+      launchAtLogin: boolean;
+      openWindowAtLaunch: boolean;
+      checkPrereleaseUpdates: boolean;
+    };
+    notices: Array<{ code: string; count?: number }>;
+  } | null>>(),
   disableRc003Capture: vi.fn<() => Promise<unknown>>(),
 }));
 
@@ -197,8 +209,8 @@ describe("settings page", () => {
       accountSignedIn: false,
       syncState: "unavailable",
     });
-    bridge.exportButtonMappingConfiguration.mockReset().mockResolvedValue(true);
-    bridge.importButtonMappingConfiguration.mockReset().mockResolvedValue(null);
+    bridge.exportPersonalizedConfiguration.mockReset().mockResolvedValue(true);
+    bridge.importPersonalizedConfiguration.mockReset().mockResolvedValue(null);
     bridge.disableRc003Capture.mockReset();
     // 常用语设置区默认按「公开空壳」口径（无私有组件 → 不显示区块）。
     privateUi.settingsComponent.mockReset();
@@ -371,68 +383,126 @@ describe("settings page", () => {
     const firstRow = wrapper.findAll(".settings-group")[0].findAll(".settings-row")[0];
     expect(firstRow.text()).toContain("个性化配置");
     expect(firstRow.findAll("button").map((button) => button.text())).toEqual([
-      "导入配置…",
       "导出配置…",
+      "导入配置…",
     ]);
-    expect(firstRow.get("strong").attributes("title")).toContain("导入或导出按键映射配置文件");
+    expect(firstRow.get("strong").attributes("title")).toContain("导入或导出个性化配置");
   });
 
-  it("导出按键映射配置：成功才提示，取消不提示", async () => {
+  it("导出个性化配置：成功才提示，取消不提示", async () => {
     const wrapper = mount(SettingsPage, { props: { runtime } });
     await flushPromises();
     const exportButton = () =>
       wrapper.findAll("button").find((button) => button.text() === "导出配置…")!;
 
-    bridge.exportButtonMappingConfiguration.mockResolvedValueOnce(false);
+    bridge.exportPersonalizedConfiguration.mockResolvedValueOnce(false);
     await exportButton().trigger("click");
     await flushPromises();
     expect(wrapper.find(".mapping-configuration-status").exists()).toBe(false);
 
-    bridge.exportButtonMappingConfiguration.mockResolvedValueOnce(true);
+    bridge.exportPersonalizedConfiguration.mockResolvedValueOnce(true);
     await exportButton().trigger("click");
     await flushPromises();
-    expect(wrapper.get(".mapping-configuration-status").text()).toBe("按键映射配置已导出");
+    expect(wrapper.get(".mapping-configuration-status").text()).toBe("配置已导出");
   });
 
-  it("导入按键映射配置：生效提示；集合为空时结束增强捕获，取消不提示", async () => {
+  it("导入个性化配置：应用导入设置；集合为空时结束增强捕获，取消不提示", async () => {
     const wrapper = mount(SettingsPage, { props: { runtime } });
     await flushPromises();
     const importButton = () =>
       wrapper.findAll("button").find((button) => button.text() === "导入配置…")!;
+    const importedSnapshot = {
+      applicationLanguage: "en" as const,
+      themePreference: "dark" as const,
+      appIcon: "standard" as const,
+      launchAtLogin: false,
+      openWindowAtLaunch: true,
+      checkPrereleaseUpdates: true,
+    };
 
-    bridge.importButtonMappingConfiguration.mockResolvedValueOnce(null);
+    bridge.importPersonalizedConfiguration.mockResolvedValueOnce(null);
     await importButton().trigger("click");
     await flushPromises();
     expect(wrapper.find(".mapping-configuration-status").exists()).toBe(false);
     expect(bridge.disableRc003Capture).not.toHaveBeenCalled();
 
-    bridge.importButtonMappingConfiguration.mockResolvedValueOnce({ replace: [] });
+    bridge.importPersonalizedConfiguration.mockResolvedValueOnce({
+      status: "imported",
+      buttonMappings: { replace: [] },
+      settings: importedSnapshot,
+      notices: [],
+    });
     await importButton().trigger("click");
     await flushPromises();
     expect(wrapper.get(".mapping-configuration-status").text()).toBe(
-      "按键映射配置已导入并生效",
+      "配置已导入并应用",
     );
     expect(bridge.disableRc003Capture).toHaveBeenCalledTimes(1);
+    // 导入的设置立即回写界面：外观与应用语言走现有保存/应用入口。
+    expect(setThemePreference).toHaveBeenCalledWith("dark");
+    expect(setLanguagePreference).toHaveBeenCalledWith("en");
 
-    // 导入的配置仍有逐键「自定义按键」时，增强捕获不能被顺手关掉。
-    bridge.importButtonMappingConfiguration.mockResolvedValueOnce({ replace: ["ok"] });
+    // 导入的配置仍有逐键「自定义按键」时，增强捕获不能被顺手关掉；
+    // 无法迁移的内容给橙色摘要。
+    bridge.importPersonalizedConfiguration.mockResolvedValueOnce({
+      status: "imported",
+      buttonMappings: { replace: ["ok"] },
+      settings: importedSnapshot,
+      notices: [{ code: "audio_device" }, { code: "unsupported_actions", count: 2 }],
+    });
     await importButton().trigger("click");
     await flushPromises();
     expect(bridge.disableRc003Capture).toHaveBeenCalledTimes(1);
+    expect(wrapper.get(".mapping-configuration-status").text()).toBe(
+      "已导入，部分内容未通过检查",
+    );
+    expect(wrapper.findAll(".mapping-configuration-notices li").map((item) => item.text())).toEqual([
+      "音频设备设置不适用于这台电脑，已跳过。",
+      "有 2 个动作在这台电脑上不可用，已跳过。",
+    ]);
   });
 
-  it("按键映射配置导入或导出失败时给出可重试提示", async () => {
+  it("导入失败按 Mac 文案区分版本与文件错误", async () => {
     const wrapper = mount(SettingsPage, { props: { runtime } });
     await flushPromises();
     const button = (label: string) =>
       wrapper.findAll("button").find((item) => item.text() === label)!;
 
-    bridge.exportButtonMappingConfiguration.mockRejectedValueOnce(new Error("write failed"));
+    bridge.importPersonalizedConfiguration.mockResolvedValueOnce({
+      status: "unsupportedVersion",
+      notices: [],
+    });
+    await button("导入配置…").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".mapping-configuration-status").text()).toBe(
+      "导入失败：不支持此配置版本",
+    );
+
+    bridge.importPersonalizedConfiguration.mockResolvedValueOnce({
+      status: "invalidFile",
+      notices: [],
+    });
+    await button("导入配置…").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".mapping-configuration-status").text()).toBe(
+      "导入失败：配置文件无效",
+    );
+  });
+
+  it("个性化配置导入或导出失败时给出可重试提示", async () => {
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+    const button = (label: string) =>
+      wrapper.findAll("button").find((item) => item.text() === label)!;
+
+    bridge.exportPersonalizedConfiguration.mockRejectedValueOnce(new Error("write failed"));
     await button("导出配置…").trigger("click");
     await flushPromises();
-    expect(wrapper.get(".mapping-configuration-status").text()).toBe("没能导出配置，请重试。");
+    expect(wrapper.get(".mapping-configuration-status").text()).toBe(
+      "导出失败：无法写入文件",
+    );
 
-    bridge.importButtonMappingConfiguration.mockRejectedValueOnce(new Error("read failed"));
+    bridge.importPersonalizedConfiguration.mockRejectedValueOnce(new Error("read failed"));
     await button("导入配置…").trigger("click");
     await flushPromises();
     expect(wrapper.get(".mapping-configuration-status").text()).toBe("没能导入配置，请重试。");

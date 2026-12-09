@@ -8,15 +8,19 @@ import type {
 } from "../lib/bridge";
 import {
   disableRc003Capture,
-  exportButtonMappingConfiguration,
+  exportPersonalizedConfiguration,
   getAppIcon,
   getLaunchAtLogin,
   getOpenWindowAtLaunch,
-  importButtonMappingConfiguration,
+  importPersonalizedConfiguration,
   restartOnboarding,
   setAppIcon,
   setLaunchAtLogin,
   setOpenWindowAtLaunch,
+} from "../lib/bridge";
+import type {
+  PersonalizedConfigurationImportNotice,
+  PersonalizedConfigurationImportSettings,
 } from "../lib/bridge";
 import DiagnosticsSection from "./settings/DiagnosticsSection.vue";
 import PermissionsSection from "./settings/PermissionsSection.vue";
@@ -275,36 +279,74 @@ async function onAppIconChange(event: Event): Promise<void> {
 }
 
 /**
- * 按键映射配置的导入/导出（2026-12-09 从按键页页脚迁入设置 → 通用）。
+ * 个性化配置的导入/导出（2026-12-09 从按键页页脚迁入设置 → 通用；
+ * 2026-12-09 与 Mac 端统一文件格式：Mac 导出的配置可直接导入，Windows
+ * 导出的文件 Mac 也能导入）。
  *
  * 导入沿用原页脚的行为：后端完整校验并落盘后才热加载，取消选择不报错；
  * 导入会清空逐键「自定义按键」集合（与系统授权绑定，不随配置迁移），
- * 没有任何键需要清键时顺手结束增强捕获。
+ * 没有任何键需要清键时顺手结束增强捕获。部分内容无法迁移时给橙色摘要。
  */
 const mappingConfigurationBusy = ref(false);
 const mappingConfigurationStatus = ref("");
-const mappingConfigurationTone = ref<"success" | "error">("success");
+const mappingConfigurationNotices = ref<string[]>([]);
+const mappingConfigurationTone = ref<"success" | "error" | "warning">("success");
 
 function setMappingConfigurationStatus(
   text: string,
-  tone: "success" | "error" = "success",
+  tone: "success" | "error" | "warning" = "success",
 ): void {
   mappingConfigurationStatus.value = text;
   mappingConfigurationTone.value = tone;
+}
+
+function importNoticeText(notice: PersonalizedConfigurationImportNotice): string {
+  const count = notice.count ?? 0;
+  switch (notice.code) {
+    case "audio_device":
+      return t("音频设备设置不适用于这台电脑，已跳过。");
+    case "custom_applications":
+      return count > 0
+        ? t("有 {count} 个自定义应用只适用于另一台电脑，已跳过。", { count })
+        : t("自定义应用设置只适用于另一台电脑，已跳过。");
+    case "voice_key_settings":
+      return t("语音键设置与另一平台不同，已保留本机设置。");
+    case "unsupported_actions":
+      return count > 0
+        ? t("有 {count} 个动作在这台电脑上不可用，已跳过。", { count })
+        : t("部分动作在这台电脑上不可用，已跳过。");
+    case "mappings_disabled":
+      return t("配置来自关闭自定义按键的设备，按键映射未导入。");
+    default:
+      return t("部分内容未通过检查，已跳过。");
+  }
+}
+
+/** 导入成功后把界面刷成新设置（主题/语言走现有应用入口，其余回写本地状态）。 */
+async function applyImportedSettings(
+  snapshot: PersonalizedConfigurationImportSettings,
+): Promise<void> {
+  appIcon.value = snapshot.appIcon;
+  launchAtLogin.value = snapshot.launchAtLogin;
+  openWindowAtLaunch.value = snapshot.openWindowAtLaunch;
+  void loadUpdatePreferences();
+  await setThemePreference(snapshot.themePreference);
+  await setLanguagePreference(snapshot.applicationLanguage);
 }
 
 async function onExportMappingConfiguration(): Promise<void> {
   if (mappingConfigurationBusy.value) return;
   mappingConfigurationBusy.value = true;
   mappingConfigurationStatus.value = "";
+  mappingConfigurationNotices.value = [];
   try {
-    const exported = await exportButtonMappingConfiguration();
-    if (exported) setMappingConfigurationStatus(t("按键映射配置已导出"));
+    const exported = await exportPersonalizedConfiguration();
+    if (exported) setMappingConfigurationStatus(t("配置已导出"));
   } catch (error) {
     console.warn(
-      `export button mappings failed: ${error instanceof Error ? error.message : String(error)}`,
+      `export personalized configuration failed: ${error instanceof Error ? error.message : String(error)}`,
     );
-    setMappingConfigurationStatus(t("没能导出配置，请重试。"), "error");
+    setMappingConfigurationStatus(t("导出失败：无法写入文件"), "error");
   } finally {
     mappingConfigurationBusy.value = false;
   }
@@ -314,10 +356,20 @@ async function onImportMappingConfiguration(): Promise<void> {
   if (mappingConfigurationBusy.value) return;
   mappingConfigurationBusy.value = true;
   mappingConfigurationStatus.value = "";
+  mappingConfigurationNotices.value = [];
   try {
-    const imported = await importButtonMappingConfiguration();
-    if (!imported) return;
-    if ((imported.replace?.length ?? 0) === 0) {
+    const result = await importPersonalizedConfiguration();
+    if (!result) return;
+    if (result.status === "unsupportedVersion") {
+      setMappingConfigurationStatus(t("导入失败：不支持此配置版本"), "error");
+      return;
+    }
+    if (result.status === "invalidFile") {
+      setMappingConfigurationStatus(t("导入失败：配置文件无效"), "error");
+      return;
+    }
+    const mappings = result.buttonMappings;
+    if ((mappings?.replace?.length ?? 0) === 0) {
       try {
         await disableRc003Capture();
       } catch (error) {
@@ -326,10 +378,16 @@ async function onImportMappingConfiguration(): Promise<void> {
         );
       }
     }
-    setMappingConfigurationStatus(t("按键映射配置已导入并生效"));
+    if (result.settings) await applyImportedSettings(result.settings);
+    mappingConfigurationNotices.value = result.notices.map(importNoticeText);
+    if (mappingConfigurationNotices.value.length > 0) {
+      setMappingConfigurationStatus(t("已导入，部分内容未通过检查"), "warning");
+    } else {
+      setMappingConfigurationStatus(t("配置已导入并应用"));
+    }
   } catch (error) {
     console.warn(
-      `import button mappings failed: ${error instanceof Error ? error.message : String(error)}`,
+      `import personalized configuration failed: ${error instanceof Error ? error.message : String(error)}`,
     );
     setMappingConfigurationStatus(t("没能导入配置，请重试。"), "error");
   } finally {
@@ -526,7 +584,7 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
           </span>
           <div class="settings-row-text">
             <strong
-              :title="t('导入或导出按键映射配置文件。导入会替换当前按键映射并立即生效。')"
+              :title="t('导入或导出个性化配置。导入会替换当前设置并立即生效。')"
             >{{ t("个性化配置") }}</strong>
           </div>
           <div class="mapping-configuration-actions">
@@ -534,17 +592,17 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
               class="secondary-button"
               type="button"
               :disabled="mappingConfigurationBusy"
-              @click="onImportMappingConfiguration"
+              @click="onExportMappingConfiguration"
             >
-              {{ t("导入配置…") }}
+              {{ t("导出配置…") }}
             </button>
             <button
               class="secondary-button"
               type="button"
               :disabled="mappingConfigurationBusy"
-              @click="onExportMappingConfiguration"
+              @click="onImportMappingConfiguration"
             >
-              {{ t("导出配置…") }}
+              {{ t("导入配置…") }}
             </button>
           </div>
         </div>
@@ -556,6 +614,12 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
         >
           {{ mappingConfigurationStatus }}
         </p>
+        <ul
+          v-if="mappingConfigurationNotices.length > 0"
+          class="mapping-configuration-notices"
+        >
+          <li v-for="notice in mappingConfigurationNotices" :key="notice">{{ notice }}</li>
+        </ul>
 
         <div class="settings-row">
           <span class="settings-row-icon" aria-hidden="true">
@@ -853,6 +917,14 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
 }
 .mapping-configuration-status.success { color: var(--success-text); }
 .mapping-configuration-status.error { color: var(--error-text); }
+.mapping-configuration-status.warning { color: var(--warning-text); }
+.mapping-configuration-notices {
+  margin: -4px 0 8px 50px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
 .settings-row {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) auto;
