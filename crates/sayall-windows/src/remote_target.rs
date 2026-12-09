@@ -24,11 +24,20 @@ pub const TARGET_FILE_NAME: &str = "rc003-target.ini";
 
 /// 0 = 未知（没有过滤条件，保持旧行为：唯一候选才绑定、多候选仍拒绝）。
 static TARGET_ADDRESS: AtomicU64 = AtomicU64::new(0);
+/// 最近一次发布的时间（Unix ms）：会话切换时判定“预期刚变”。
+static TARGET_UPDATED_MS: AtomicU64 = AtomicU64::new(0);
 
 /// 发布/清除「正在用的遥控器」。`None` 或 0 = 未知。
 pub fn set(address: Option<u64>) {
     let next = address.filter(|value| *value != 0).unwrap_or(0);
     let previous = TARGET_ADDRESS.swap(next, Ordering::Relaxed);
+    TARGET_UPDATED_MS.store(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_millis() as u64)
+            .unwrap_or(0),
+        Ordering::Relaxed,
+    );
     if previous == next {
         return;
     }
@@ -54,6 +63,19 @@ fn note(message: String) {
 }
 
 /// 当前目标（`None` = 未知）。
+/// 预期地址是否在最近 `window` 内刚发布（会话切换窗口）。
+pub fn updated_recently(window: std::time::Duration) -> bool {
+    let updated = TARGET_UPDATED_MS.load(Ordering::Relaxed);
+    if updated == 0 {
+        return false;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis() as u64)
+        .unwrap_or(0);
+    now.saturating_sub(updated) <= window.as_millis() as u64
+}
+
 pub fn get() -> Option<u64> {
     match TARGET_ADDRESS.load(Ordering::Relaxed) {
         0 => None,

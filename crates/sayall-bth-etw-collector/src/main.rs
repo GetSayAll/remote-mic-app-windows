@@ -25,23 +25,29 @@ fn main() -> std::process::ExitCode {
 #[cfg(windows)]
 mod collector {
     use sayall_windows::bthport_etw::{
-        EtwFrame, EtwSession, LossDetector, LossReason, LossVerdict,
+        address_u64, EtwFrame, EtwSession, LossDetector, LossReason, LossVerdict,
     };
     use sayall_windows::bthport_etw_relay::{encode, PIPE_PREFIX};
+    use sayall_windows::d2_binding::{
+        BindingBackend, D2Guard, DryRunBackend, GuardBinding, GuardEvent, IntentLink, IntentTarget,
+        ServiceBackend, SetupApiBackend, INTENT_PIPE_NAME_PREFIX,
+    };
     use sayall_windows::relay_common::{parse_token, TOKEN_HELLO, TOKEN_LEN};
     use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, SystemTime};
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::CloseHandle;
+    use std::time::{Duration, Instant, SystemTime};
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenEventW, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        SYNCHRONIZATION_SYNCHRONIZE,
     };
 
     const QUEUE: usize = 4096;
@@ -77,15 +83,34 @@ mod collector {
     }
 
     pub fn run() -> std::process::ExitCode {
+        let raw_args: Vec<String> = std::env::args().skip(1).collect();
+        // 升级安装清理旧 Helper 运行目录：被 WUDFHost 映射的 Gadget 删不掉时
+        // 改名并登记「下次重启删除」（无需为此单独要求用户重启）。
+        if let Some(index) = raw_args.iter().position(|arg| arg == "--cleanup-helper") {
+            let path = raw_args.get(index + 1).map(String::as_str).unwrap_or("");
+            return cleanup_helper_dir(path);
+        }
+        // 卸载器兜底：恢复键盘绑定即可退出（无需 token/ETW，需管理员）。
+        if raw_args.iter().any(|arg| arg == "--d2-restore") {
+            return restore_binding_cli();
+        }
         let mut token_file: Option<String> = None;
         let mut allow_file: Option<String> = None;
         let mut log_file: Option<String> = None;
+        let mut d2_stop_event: Option<String> = None;
+        let mut d2_pause_event: Option<String> = None;
+        let mut parent_pid: Option<u32> = None;
+        let mut d2_guard_flag = false;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--token-file" => token_file = args.next(),
                 "--allow-file" => allow_file = args.next(),
                 "--log-file" => log_file = args.next(),
+                "--d2-stop-event" => d2_stop_event = args.next(),
+                "--d2-pause-event" => d2_pause_event = args.next(),
+                "--d2-guard" => d2_guard_flag = true,
+                "--parent-pid" => parent_pid = args.next().and_then(|value| value.parse().ok()),
                 other => {
                     eprintln!("unknown argument: {other}");
                     return std::process::ExitCode::from(2);
@@ -114,6 +139,46 @@ mod collector {
             return std::process::ExitCode::from(3);
         };
 
+        // D2 改绑守卫（可选）：意图管道（属主经 relay.allow 校验）+ 应用在线
+        // → 请求改绑；否则请求恢复。驱动操作与状态标记由 SYSTEM 服务执行
+        //（安装外零 UAC；开机/停机由服务自行 fail-open 恢复）。
+        let d2_stop = d2_stop_event.as_deref().and_then(|name| {
+            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())).ok() }
+        });
+        if d2_stop_event.is_some() && d2_stop.is_none() {
+            logger.log("d2_guard notice=stop_event_missing");
+        }
+        // 锁屏暂停事件（服务在 WTS_SESSION_LOCK 置位、UNLOCK 复位）：
+        // 锁屏时恢复键盘并暂停帧转发（登录屏要的是原生键），解锁后先重绑再恢复。
+        let d2_pause = d2_pause_event.as_deref().and_then(|name| {
+            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())).ok() }
+        });
+        if d2_pause_event.is_some() && d2_pause.is_none() {
+            logger.log("d2_guard notice=pause_event_missing");
+        }
+        let frames_paused = Arc::new(AtomicBool::new(false));
+        let d2_dry_run = std::env::var("SAYALL_RC003_D2_DRY_RUN").is_ok_and(|value| value == "1");
+        let mut d2_guard = d2_guard_flag.then(|| {
+            let mut backend: Box<dyn BindingBackend> = if d2_dry_run {
+                Box::new(DryRunBackend::default())
+            } else {
+                Box::new(ServiceBackend)
+            };
+            let initial = backend.status().unwrap_or(GuardBinding::Native);
+            logger.log(&format!(
+                "d2_guard enabled=1 dry_run={} intent=pipe control=service initial={:?}",
+                i32::from(d2_dry_run),
+                initial
+            ));
+            D2Guard::new(backend, initial)
+        });
+        let mut d2_intent = IntentWatch::default();
+        if let Some(parent) = parent_pid {
+            spawn_parent_watchdog(parent, d2_guard_flag, Arc::clone(&logger));
+        }
+
         let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(QUEUE);
         let overflowed = Arc::new(AtomicBool::new(false));
         let queue = Queue {
@@ -131,7 +196,21 @@ mod collector {
             .is_ok_and(|value| value == "1");
         let probe_count = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let probe_logger = Arc::clone(&logger);
+        let frames_paused_sink = Arc::clone(&frames_paused);
+        let connection_filter = Arc::new(Mutex::new(ConnectionFilter::default()));
+        let filter_sink = Arc::clone(&connection_filter);
         let session = match EtwSession::start(Arc::new(move |frame, event_time: i64| {
+            // 锁屏期间丢弃帧：设备已恢复原生，应用若同时消费会双发。
+            if frames_paused_sink.load(Ordering::Relaxed) {
+                return;
+            }
+            {
+                let mut filter = filter_sink.lock().unwrap();
+                filter.observe(&frame);
+                if filter.suppresses(&frame) {
+                    return;
+                }
+            }
             // 门禁探针：发现帧始终记录；其他帧前 40 条记录（定位绑定/派发链路）。
             let is_discovery = matches!(frame, EtwFrame::Discovery { .. });
             if probe_mode && (is_discovery || probe_count.fetch_add(1, Ordering::Relaxed) < 40) {
@@ -199,8 +278,27 @@ mod collector {
         });
 
         // 主循环：发现 → 验证 → 连接 → 转发。
+        let mut lock_paused = false;
+        let mut pause_retry = Instant::now();
+        let mut last_target: Option<IntentTarget> = None;
         loop {
-            let Some(pid) = discover_relay_pid() else {
+            if d2_stop_requested(d2_stop) {
+                return d2_stop_and_restore(&mut d2_guard, &logger);
+            }
+            d2_beat(
+                &mut d2_guard,
+                &mut d2_intent,
+                &allow,
+                false,
+                d2_pause,
+                &mut lock_paused,
+                &mut pause_retry,
+                &frames_paused,
+                &mut last_target,
+                &connection_filter,
+                &logger,
+            );
+            let Some(pid) = discover_pipe_pid(PIPE_PREFIX) else {
                 std::thread::sleep(POLL);
                 continue;
             };
@@ -229,14 +327,53 @@ mod collector {
             logger.log(&format!("relay=attached pid={pid}"));
             // 丢弃断开期间积压的旧记录（按压不得跨链接迟到）。
             while receiver.try_recv().is_ok() {}
+            let mut last_guard_tick = Instant::now();
             loop {
                 match receiver.recv_timeout(POLL) {
                     Ok(record) => {
                         if link.write_all(&record).is_err() {
                             break;
                         }
+                        // 连续记录流也不能饿死 D2 守卫（灭停/恢复检查）。
+                        if last_guard_tick.elapsed() >= POLL {
+                            if d2_stop_requested(d2_stop) {
+                                return d2_stop_and_restore(&mut d2_guard, &logger);
+                            }
+                            d2_beat(
+                                &mut d2_guard,
+                                &mut d2_intent,
+                                &allow,
+                                true,
+                                d2_pause,
+                                &mut lock_paused,
+                                &mut pause_retry,
+                                &frames_paused,
+                                &mut last_target,
+                                &connection_filter,
+                                &logger,
+                            );
+                            last_guard_tick = Instant::now();
+                        }
                     }
-                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Timeout) => {
+                        if d2_stop_requested(d2_stop) {
+                            return d2_stop_and_restore(&mut d2_guard, &logger);
+                        }
+                        d2_beat(
+                            &mut d2_guard,
+                            &mut d2_intent,
+                            &allow,
+                            true,
+                            d2_pause,
+                            &mut lock_paused,
+                            &mut pause_retry,
+                            &frames_paused,
+                            &mut last_target,
+                            &connection_filter,
+                            &logger,
+                        );
+                        last_guard_tick = Instant::now();
+                    }
                     Err(RecvTimeoutError::Disconnected) => {
                         logger.log("result=stopped reason=queue_gone");
                         return std::process::ExitCode::SUCCESS;
@@ -244,7 +381,395 @@ mod collector {
                 }
             }
             logger.log("relay=detached");
+            d2_beat(
+                &mut d2_guard,
+                &mut d2_intent,
+                &allow,
+                false,
+                d2_pause,
+                &mut lock_paused,
+                &mut pause_retry,
+                &frames_paused,
+                &mut last_target,
+                &connection_filter,
+                &logger,
+            );
             std::thread::sleep(POLL);
+        }
+    }
+
+    /// 服务进程消失（崩溃/强杀）时：就地恢复键盘并退出，避免无主采集器继续
+    /// 消费中继或留下改绑态。正常停机由服务先置事件并等待，不走这里。
+    fn spawn_parent_watchdog(parent_pid: u32, restore: bool, logger: Arc<Logger>) {
+        let _ = std::thread::Builder::new()
+            .name("parent-watch".to_owned())
+            .spawn(move || {
+                let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) })
+                else {
+                    logger.log("parent_watch=unavailable");
+                    return;
+                };
+                unsafe { WaitForSingleObject(handle, u32::MAX) };
+                logger.log("result=stopped reason=service_gone");
+                if restore {
+                    match SetupApiBackend::restore_first() {
+                        Ok(outcome) => logger.log(&format!(
+                            "d2_guard phase=restore result=ok reason=service_gone need_reboot={}",
+                            i32::from(outcome.need_reboot)
+                        )),
+                        Err(reason) => logger.log(&format!(
+                            "d2_guard phase=restore result=err reason={reason} trigger=service_gone"
+                        )),
+                    }
+                }
+                std::process::exit(0);
+            });
+    }
+
+    /// 多遥控器连接级过滤：按意图目标地址把 BLE 地址映射到 HCI 连接句柄，
+    /// 只转发目标连接的按键/发现帧（连接完成/断开帧始终转发）。
+    /// 尚未看到目标连接完成事件时不过滤（回落，应用侧仍有地址绑定兜底）。
+    #[derive(Default)]
+    struct ConnectionFilter {
+        target: Option<u64>,
+        by_address: BTreeMap<u64, u16>,
+        by_connection: BTreeMap<u16, u64>,
+    }
+
+    impl ConnectionFilter {
+        fn set_target(&mut self, target: Option<u64>) {
+            self.target = target;
+        }
+
+        fn observe(&mut self, frame: &EtwFrame) {
+            match frame {
+                EtwFrame::ConnectionComplete {
+                    connection,
+                    address,
+                } => {
+                    let value = address_u64(address);
+                    self.by_address.insert(value, *connection);
+                    self.by_connection.insert(*connection, value);
+                }
+                EtwFrame::Disconnected { connection } => {
+                    if let Some(value) = self.by_connection.remove(connection) {
+                        self.by_address.remove(&value);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn suppresses(&self, frame: &EtwFrame) -> bool {
+            let Some(target) = self.target else {
+                return false;
+            };
+            let connection = match frame {
+                EtwFrame::KeyReport { connection, .. } | EtwFrame::Discovery { connection, .. } => {
+                    *connection
+                }
+                _ => return false,
+            };
+            // 已知属于其他地址的连接：一律不转发。目标映射缺失（旧链路在采集器
+            // 启动前建立）时，也不能让非目标设备的发现帧在切换窗口内被应用误绑。
+            if let Some(&address) = self.by_connection.get(&connection) {
+                if address != target {
+                    return true;
+                }
+            }
+            // 目标连接已映射：只放行目标连接。
+            if let Some(&target_connection) = self.by_address.get(&target) {
+                return connection != target_connection;
+            }
+            false
+        }
+    }
+
+    /// 意图管道发现状态：连接存活期间 intent=on；断开/属主校验失败即 off。
+    #[derive(Default)]
+    struct IntentWatch {
+        link: Option<IntentLink>,
+        logged: Option<bool>,
+    }
+
+    impl IntentWatch {
+        fn state(&mut self, allow: &AllowList, logger: &Logger) -> (bool, IntentTarget) {
+            if let Some(link) = &self.link {
+                if link.alive() {
+                    return (true, link.target());
+                }
+                self.link = None;
+            }
+            if let Some(pid) = discover_pipe_pid(INTENT_PIPE_NAME_PREFIX) {
+                if allow.verify(pid).is_ok() {
+                    match IntentLink::open(pid) {
+                        Ok(link) => {
+                            let target = link.target();
+                            logger.log(&format!(
+                                "d2_intent state=on pid={pid} target={}",
+                                intent_target_label(target)
+                            ));
+                            self.logged = Some(true);
+                            self.link = Some(link);
+                            return (true, target);
+                        }
+                        Err(reason) => {
+                            if self.logged != Some(false) {
+                                logger.log(&format!("d2_intent state=off reason=open:{reason}"));
+                                self.logged = Some(false);
+                            }
+                            return (false, IntentTarget::None);
+                        }
+                    }
+                }
+            }
+            if self.logged != Some(false) {
+                logger.log("d2_intent state=off");
+                self.logged = Some(false);
+            }
+            (false, IntentTarget::None)
+        }
+    }
+
+    fn intent_target_label(target: IntentTarget) -> &'static str {
+        match target {
+            IntentTarget::Legacy => "legacy",
+            IntentTarget::Address(_) => "address",
+            IntentTarget::None => "none",
+        }
+    }
+
+    fn d2_tick(
+        guard: &mut Option<D2Guard>,
+        intent: &mut IntentWatch,
+        allow: &AllowList,
+        attached: bool,
+        last_target: &mut Option<IntentTarget>,
+        connection_filter: &Arc<Mutex<ConnectionFilter>>,
+        logger: &Logger,
+    ) {
+        let Some(guard) = guard.as_mut() else {
+            return;
+        };
+        let (intent_on, target) = intent.state(allow, logger);
+        let target_present = !matches!(target, IntentTarget::None);
+        let target_address = match target {
+            IntentTarget::Address(address) => Some(address),
+            _ => None,
+        };
+        if let Ok(mut filter) = connection_filter.lock() {
+            filter.set_target(target_address);
+        }
+        // 首次按 Legacy 比较；目标切换/应用断开时先恢复旧目标，再按新目标重绑。
+        let changed = last_target.map_or(target != IntentTarget::Legacy, |previous| {
+            previous != target
+        });
+        if changed && guard.binding() == GuardBinding::Generic {
+            for event in guard.shutdown() {
+                logger.log(&d2_event_line(&event));
+            }
+            // 旧目标不在场时服务会保留标记并拒绝恢复：本地仍须按未改绑继续，
+            // 下一拍按新目标重绑（服务 Rebind 内部完成旧→新的切换）。
+            guard.reset_binding();
+        }
+        *last_target = Some(target);
+        let events = guard.tick(
+            intent_on && target_present,
+            attached,
+            target_address,
+            Instant::now(),
+        );
+        for event in events {
+            logger.log(&d2_event_line(&event));
+        }
+    }
+
+    /// 带锁屏暂停的守卫拍：锁定会话（服务置位暂停事件）时恢复键盘并丢弃帧，
+    /// 登录屏用原生键；解锁后先重绑再恢复帧转发，缩小原生+ETW 双发窗口。
+    /// 暂停期间每 5s 与服务标记对齐（看门狗可能在设备回来时完成恢复）。
+    #[allow(clippy::too_many_arguments)]
+    fn d2_beat(
+        guard: &mut Option<D2Guard>,
+        intent: &mut IntentWatch,
+        allow: &AllowList,
+        attached: bool,
+        pause: Option<HANDLE>,
+        paused: &mut bool,
+        next_retry: &mut Instant,
+        frames_paused: &AtomicBool,
+        last_target: &mut Option<IntentTarget>,
+        connection_filter: &Arc<Mutex<ConnectionFilter>>,
+        logger: &Logger,
+    ) {
+        let locked =
+            pause.is_some_and(|handle| unsafe { WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 });
+        if locked {
+            if !*paused {
+                *paused = true;
+                logger.log("d2_guard phase=pause reason=session_lock");
+            }
+            if Instant::now() >= *next_retry {
+                *next_retry = Instant::now() + Duration::from_secs(5);
+                if let Some(guard) = guard.as_mut() {
+                    guard.resync();
+                    if guard.binding() != GuardBinding::Native {
+                        for event in guard.shutdown() {
+                            logger.log(&d2_event_line(&event));
+                        }
+                    }
+                }
+            }
+            frames_paused.store(true, Ordering::SeqCst);
+            return;
+        }
+        if *paused {
+            *paused = false;
+            if let Some(guard) = guard.as_mut() {
+                guard.resync();
+            }
+            d2_tick(
+                guard,
+                intent,
+                allow,
+                attached,
+                last_target,
+                connection_filter,
+                logger,
+            );
+            frames_paused.store(false, Ordering::SeqCst);
+            logger.log("d2_guard phase=resume reason=session_unlock");
+            return;
+        }
+        d2_tick(
+            guard,
+            intent,
+            allow,
+            attached,
+            last_target,
+            connection_filter,
+            logger,
+        );
+    }
+
+    fn d2_stop_requested(handle: Option<HANDLE>) -> bool {
+        handle.is_some_and(|handle| unsafe { WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 })
+    }
+
+    fn d2_stop_and_restore(guard: &mut Option<D2Guard>, logger: &Logger) -> std::process::ExitCode {
+        if let Some(guard) = guard.as_mut() {
+            for event in guard.shutdown() {
+                logger.log(&d2_event_line(&event));
+            }
+        }
+        logger.log("result=stopped reason=d2_stop_event");
+        std::process::ExitCode::SUCCESS
+    }
+
+    /// 旧 Helper 运行目录清理：能删就删；被 WUDFHost 映射的 DLL 改名到
+    /// `<dir>.old` 并用 MoveFileEx 登记「下次重启删除」。输出结构化结果，
+    /// 便于安装日志追溯；不额外要求用户为清理重启。
+    fn cleanup_helper_dir(path: &str) -> std::process::ExitCode {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+        fn schedule(path: &std::path::Path) -> bool {
+            let wide: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe { MoveFileExW(PCWSTR(wide.as_ptr()), None, MOVEFILE_DELAY_UNTIL_REBOOT).is_ok() }
+        }
+        let root = std::path::Path::new(path);
+        if path.is_empty() || !root.exists() {
+            eprintln!("cleanup result=absent");
+            return std::process::ExitCode::SUCCESS;
+        }
+        if std::fs::remove_dir_all(root).is_ok() {
+            eprintln!("cleanup result=removed");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let mut tomb = root.to_path_buf();
+        tomb.set_extension("old");
+        if !tomb.exists() {
+            let _ = std::fs::rename(root, &tomb);
+        }
+        let base = if tomb.exists() { tomb.as_path() } else { root };
+        let mut stack = vec![base.to_path_buf()];
+        let mut dirs = Vec::new();
+        let mut files = 0u32;
+        let mut queued = 0u32;
+        let mut failed = 0u32;
+        while let Some(dir) = stack.pop() {
+            dirs.push(dir.clone());
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    files += 1;
+                    if schedule(&path) {
+                        queued += 1;
+                    } else {
+                        failed += 1;
+                    }
+                }
+            }
+        }
+        for dir in dirs.iter().rev() {
+            if schedule(dir) {
+                queued += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        eprintln!(
+            "cleanup result=scheduled files={files} queued={queued} failed={failed} root={}",
+            base.display()
+        );
+        if failed == 0 {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::from(1)
+        }
+    }
+
+    /// 卸载器兜底：不依赖 token/ETW，直接把设备恢复为 keyboard.inf。
+    /// 退出码：0=已恢复，2=设备不在场（无法判断/恢复），1=恢复失败。
+    fn restore_binding_cli() -> std::process::ExitCode {
+        match SetupApiBackend::restore_first() {
+            Ok(outcome) => {
+                eprintln!(
+                    "d2_restore result=ok need_reboot={}",
+                    i32::from(outcome.need_reboot)
+                );
+                std::process::ExitCode::SUCCESS
+            }
+            Err(reason) if reason == "device_missing" => {
+                eprintln!("d2_restore result=absent");
+                std::process::ExitCode::from(2)
+            }
+            Err(reason) => {
+                eprintln!("d2_restore result=err reason={reason}");
+                std::process::ExitCode::from(1)
+            }
+        }
+    }
+
+    fn d2_event_line(event: &GuardEvent) -> String {
+        match event {
+            GuardEvent::RebindStarting => "d2_guard phase=rebind starting=1".to_owned(),
+            GuardEvent::Rebound => "d2_guard phase=rebind result=ok".to_owned(),
+            GuardEvent::RebindFailed { reason } => {
+                format!("d2_guard phase=rebind result=err reason={reason}")
+            }
+            GuardEvent::Restored => "d2_guard phase=restore result=ok".to_owned(),
+            GuardEvent::RestoreFailed { reason } => {
+                format!("d2_guard phase=restore result=err reason={reason}")
+            }
+            GuardEvent::DeviceMissing => "d2_guard notice=device_missing".to_owned(),
         }
     }
 
@@ -367,16 +892,17 @@ mod collector {
     }
 
     /// 发现最新的应用中继管道（取 pid 最大者，与手机中继同策略）。
+    /// 按管道名前缀发现应用进程（relay / D2 意图共用）。
     ///
     /// 管道命名空间用 `FindFirstFileW` 枚举：`std::fs::read_dir(r"\\.\pipe\")`
-    /// 在部分系统上不可靠（设备命名空间不保证按目录枚举）。`PIPE_PREFIX` 含
-    /// `\\.\pipe\` 前缀，而枚举结果只有名字部分，故剥离时用名字前缀。
-    fn discover_relay_pid() -> Option<u32> {
+    /// 在部分系统上不可靠（设备命名空间不保证按目录枚举）。前缀含
+    /// `\\.\pipe\`，而枚举结果只有名字部分，故剥离时用名字前缀。
+    fn discover_pipe_pid(pipe_prefix: &str) -> Option<u32> {
         use windows::Win32::Storage::FileSystem::{
             FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW,
         };
-        const NAME_PREFIX: &str = "SayAll.BthPortEtwRelay.v1.";
-        let pattern: Vec<u16> = format!("{PIPE_PREFIX}*")
+        let name_prefix = pipe_prefix.trim_start_matches(r"\\.\pipe\");
+        let pattern: Vec<u16> = format!("{pipe_prefix}*")
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -391,7 +917,7 @@ mod collector {
                 .position(|unit| *unit == 0)
                 .unwrap_or(data.cFileName.len());
             let name = String::from_utf16_lossy(&data.cFileName[..name_length]);
-            if let Some(suffix) = name.strip_prefix(NAME_PREFIX) {
+            if let Some(suffix) = name.strip_prefix(name_prefix) {
                 if let Ok(pid) = suffix.parse::<u32>() {
                     best = best.max(pid);
                 }
@@ -412,6 +938,65 @@ mod collector {
         use super::*;
         use sayall_windows::bthport_etw::PipelineEvent;
         use sayall_windows::bthport_etw_relay::RecordReader;
+
+        #[test]
+        fn connection_filter_drops_known_other_discovery_without_target_mapping() {
+            use sayall_windows::bthport_etw::address_bytes;
+            let mut filter = ConnectionFilter::default();
+            let target = 0xE855_40B1_B76B;
+            let other = 0x0123_4567_89AB;
+            filter.set_target(Some(target));
+            // 只观察到“另一台”的连接映射；目标自身没有 ConnectionComplete。
+            filter.observe(&EtwFrame::ConnectionComplete {
+                connection: 9,
+                address: address_bytes(other),
+            });
+            // 另一台的发现帧必须被丢弃；未知连接仍放行（应用侧兜底）。
+            assert!(filter.suppresses(&EtwFrame::Discovery {
+                connection: 9,
+                mentions_rc003: true,
+            }));
+            assert!(!filter.suppresses(&EtwFrame::Discovery {
+                connection: 12,
+                mentions_rc003: true,
+            }));
+        }
+
+        #[test]
+        fn connection_filter_drops_other_devices_when_target_mapped() {
+            use sayall_windows::bthport_etw::address_bytes;
+            let mut filter = ConnectionFilter::default();
+            let target = 0xE855_40B1_B76B;
+            filter.set_target(Some(target));
+            filter.observe(&EtwFrame::ConnectionComplete {
+                connection: 7,
+                address: address_bytes(target),
+            });
+            assert!(!filter.suppresses(&EtwFrame::KeyReport {
+                connection: 7,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x0028],
+            }));
+            assert!(filter.suppresses(&EtwFrame::KeyReport {
+                connection: 9,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x0028],
+            }));
+            assert!(filter.suppresses(&EtwFrame::Discovery {
+                connection: 9,
+                mentions_rc003: true,
+            }));
+            filter.observe(&EtwFrame::Disconnected { connection: 7 });
+            // 目标断开后回落到不过滤（应用侧地址绑定兜底）。
+            assert!(!filter.suppresses(&EtwFrame::KeyReport {
+                connection: 9,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x0028],
+            }));
+        }
 
         #[test]
         fn frames_encode_into_readable_records() {

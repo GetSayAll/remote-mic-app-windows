@@ -656,8 +656,8 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     Push $R9
     ReadEnvStr $R7 "ProgramData"
     ${If} $R7 != ""
-      CreateDirectory "$R7\SayAllPhoneVoiceTest"
-      FileOpen $R9 "$R7\SayAllPhoneVoiceTest\install.log" w
+      CreateDirectory "$R7\SayAllService"
+      FileOpen $R9 "$R7\SayAllService\install.log" w
       ${If} $R9 != 0
         FileWrite $R9 "phone-service setup exit=$0$\r$\n"
         FileWrite $R9 $1
@@ -686,29 +686,78 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 ; 全机移除需要单独设计与授权（-RemoveDriver，deferred）。
 !macro SayAllRemovePhoneService
   ${If} $EXEDIR != $INSTDIR
-    nsExec::Exec 'sc.exe stop SayAllPhoneVoiceTestSvc'
+    ; 2026-12-09 rename: remove both the new identity and the legacy one.
+    nsExec::Exec 'sc.exe query SayAllService'
     Pop $0
-    StrCpy $R8 20
-    sayall_phone_service_delete:
-      nsExec::Exec 'sc.exe delete SayAllPhoneVoiceTestSvc'
+    ${If} $0 = 0
+      nsExec::Exec 'sc.exe stop SayAllService'
       Pop $0
+      StrCpy $R8 20
+      sayall_service_delete:
+        nsExec::Exec 'sc.exe delete SayAllService'
+        Pop $0
+        ${If} $0 = 0
+          Goto sayall_service_delete_done
+        ${EndIf}
+        Sleep 500
+        IntOp $R8 $R8 - 1
+        ${If} $R8 > 0
+          Goto sayall_service_delete
+        ${EndIf}
+      sayall_service_delete_done:
+    ${EndIf}
+    nsExec::Exec 'sc.exe query SayAllPhoneVoiceTestSvc'
+    Pop $0
+    ${If} $0 = 0
+      nsExec::Exec 'sc.exe stop SayAllPhoneVoiceTestSvc'
+      Pop $0
+      StrCpy $R8 20
+      sayall_legacy_service_delete:
+        nsExec::Exec 'sc.exe delete SayAllPhoneVoiceTestSvc'
+        Pop $0
+        ${If} $0 = 0
+          Goto sayall_legacy_service_delete_done
+        ${EndIf}
+        Sleep 500
+        IntOp $R8 $R8 - 1
+        ${If} $R8 > 0
+          Goto sayall_legacy_service_delete
+        ${EndIf}
+      sayall_legacy_service_delete_done:
+    ${EndIf}
+    ; D2 fail-open: if the service was already stopped while the remote stayed
+    ; on the HID-compliant binding, restore the normal keyboard driver before
+    ; the payload goes away. The uninstaller is elevated; keep the state marker
+    ; when the remote is absent so a later reinstall still restores it.
+    IfFileExists "$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" 0 sayall_d2_restore_absent
+      nsExec::Exec '"$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" --d2-restore'
+      Pop $0
+      DetailPrint "D2 keyboard restore exit=$0"
       ${If} $0 = 0
-        Goto sayall_phone_service_delete_done
+        Delete "$LOCALAPPDATA\SayAll\d2.state"
       ${EndIf}
-      Sleep 500
-      IntOp $R8 $R8 - 1
-      ${If} $R8 > 0
-        Goto sayall_phone_service_delete
-      ${EndIf}
-    sayall_phone_service_delete_done:
+    sayall_d2_restore_absent:
+    Delete "$LOCALAPPDATA\SayAll\d2.intent"
+    RMDir /r "$PROGRAMFILES64\SayAllService"
     RMDir /r "$PROGRAMFILES64\SayAllPhoneVoiceTest"
     Push $R7
     ReadEnvStr $R7 "ProgramData"
     ${If} $R7 != ""
+      Delete "$R7\SayAllService\relay.token"
+      Delete "$R7\SayAllService\relay.allow"
+      Delete "$R7\SayAllService\service.log"
+      Delete "$R7\SayAllService\install.log"
+      Delete "$R7\SayAllService\d2.state"
+      Delete "$R7\SayAllService\d2.log"
+      Delete "$R7\SayAllService\etw-reboot-pending"
+      RMDir "$R7\SayAllService"
       Delete "$R7\SayAllPhoneVoiceTest\relay.token"
       Delete "$R7\SayAllPhoneVoiceTest\relay.allow"
       Delete "$R7\SayAllPhoneVoiceTest\service.log"
       Delete "$R7\SayAllPhoneVoiceTest\install.log"
+      Delete "$R7\SayAllPhoneVoiceTest\d2.state"
+      Delete "$R7\SayAllPhoneVoiceTest\d2.log"
+      Delete "$R7\SayAllPhoneVoiceTest\etw-reboot-pending"
       RMDir "$R7\SayAllPhoneVoiceTest"
     ${EndIf}
     Pop $R7
@@ -748,9 +797,53 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ${EndIf}
 !macroend
 
+; v1（2026-12-09）：Helper 按键路径退役——升级安装时清掉旧计划任务与运行目录。
+; 先探测是否存在旧 Helper 痕迹（计划任务文件 / 运行目录）：都没有就完全跳过，
+; 不在新机器上做任何多余动作。任务文件位置与 rc003_task 的注册路径一致。
+!macro SayAllRemoveLegacyHelper
+  Push $R7
+  Push $R8
+  Push $R9
+  ReadEnvStr $R7 "ProgramData"
+  StrCpy $R8 "0" ; 发现任一痕迹即置 1
+  StrCpy $R9 "0" ; 是否存在计划任务
+  IfFileExists "$WINDIR\System32\Tasks\SayAll RC003 Helper" 0 sayall_legacy_helper_task_absent
+    StrCpy $R8 "1"
+    StrCpy $R9 "1"
+  sayall_legacy_helper_task_absent:
+  ${If} $R7 != ""
+    IfFileExists "$R7\SayAll\rc003-helper\*.*" 0 sayall_legacy_helper_dir_absent
+      StrCpy $R8 "1"
+    sayall_legacy_helper_dir_absent:
+  ${EndIf}
+  ${If} $R8 == "1"
+    ${If} $R9 == "1"
+      nsExec::Exec 'schtasks /end /tn "SayAll RC003 Helper"'
+      Pop $0
+      nsExec::Exec 'schtasks /delete /tn "SayAll RC003 Helper" /f'
+      Pop $0
+      Sleep 800
+    ${EndIf}
+    ${If} $R7 != ""
+      RMDir /r "$R7\SayAll\rc003-helper"
+      ; 旧宿主可能仍映射 frida-gadget.dll（管理员也删不掉）：改名并登记重启删除。
+      IfFileExists "$R7\SayAll\rc003-helper\*.*" 0 sayall_legacy_helper_clean
+        nsExec::Exec '"$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" --cleanup-helper "$R7\SayAll\rc003-helper"'
+        Pop $0
+        DetailPrint "Legacy helper cleanup exit=$0"
+      sayall_legacy_helper_clean:
+    ${EndIf}
+  ${EndIf}
+  Pop $R9
+  Pop $R8
+  Pop $R7
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   ; 旧 perUser 残留（升级过渡）；先清理再部署服务，避免两套安装并存。
   !insertmacro SayAllRemoveLegacyPerUserInstall
+  ; v1（2026-12-09）：Helper 按键路径退役，升级安装清掉旧计划任务与运行目录。
+  !insertmacro SayAllRemoveLegacyHelper
   ; 手机语音服务：普通权限用户零介入（服务注册、allow 重钉、驱动确保一次完成）。
   !insertmacro SayAllEnsurePhoneService
   ; ── 三键默认开启（2026-12-05 产品决定）────────────────────────────
@@ -758,9 +851,26 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ; 开启不改变系统或其他应用的行为。安装授权（本次提权）即视为同意，直接
   ; 写入 BthPort 敏感日志配置；蓝牙栈开机时读取，重启后生效，重复安装幂等。
   ; 与「全按键支持」开关（Helper 报告层，有副作用的增强捕获）相互独立。
+  Push $R9
+  ReadRegDWORD $R9 HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwLogSensitiveData"
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwLogSensitiveData" 1
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "MaxEtwBytes" 1024
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwDropLargeEvents" 0
+  ; 首次写入（原本不是 1）：蓝牙栈要等下次开机才读到，落标记让应用提示重启一次。
+  ${If} $R9 != 1
+    Push $R7
+    ReadEnvStr $R7 "ProgramData"
+    ${If} $R7 != ""
+      CreateDirectory "$R7\SayAllService"
+      FileOpen $R8 "$R7\SayAllService\etw-reboot-pending" w
+      ${If} $R8 != 0
+        FileWrite $R8 "pending"
+        FileClose $R8
+      ${EndIf}
+    ${EndIf}
+    Pop $R7
+  ${EndIf}
+  Pop $R9
   Push $R8
   ReadRegStr $R8 HKLM "${SAYALL_VB_CABLE_SERVICE_KEY}" "DisplayName"
   ${If} $R8 == ""
