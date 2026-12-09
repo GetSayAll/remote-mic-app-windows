@@ -598,6 +598,13 @@ impl BindingState {
             return Vec::new();
         };
         if self.bound == Some(connection) {
+            // 已绑定的正是预期连接：确认权威并清除历史候选造成的歧义
+            //（切换遥控器时两台设备的 discovery 各成候选 → ambiguous 会把
+            // 调度永久拖在 fail-closed，直到重启应用）。
+            self.authoritative = Some(connection);
+            self.ambiguous = false;
+            self.observed_candidates.clear();
+            self.observed_candidates.insert(connection);
             return Vec::new();
         }
         let released = self.tracker.release_all();
@@ -1283,6 +1290,22 @@ mod tests {
         let edges = state.release();
         assert!(edges.is_empty());
         assert_eq!(state.bound_handle(), None);
+    }
+
+    #[test]
+    fn reconcile_clears_ambiguity_for_expected_connection() {
+        let mut state = BindingState::default();
+        let target = [0x6B, 0xB7, 0xB1, 0x40, 0x55, 0xE8];
+        let other = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        state.observe_connection_complete(0x0300, &target, &other);
+        // 两台遥控器的发现响应各成候选 → ambiguous（fail-closed）。
+        state.observe_discovery(0x0200);
+        state.observe_discovery(0x0300);
+        assert!(!state.is_dispatch_ready());
+        // 预期地址确认后，歧义清除、权威确立、调度就绪。
+        let _ = state.reconcile(Some(target));
+        assert_eq!(state.bound_handle(), Some(0x0300));
+        assert!(state.is_dispatch_ready());
     }
 
     #[test]
