@@ -364,12 +364,12 @@ describe("settings page", () => {
     expect(toggle.element.checked).toBe(true);
   });
 
-  it("通用首行提供按键映射的导入与导出（2026-12-09 从按键页迁入）", async () => {
+  it("通用首行提供个性化配置的导入与导出（2026-12-09 从按键页迁入）", async () => {
     const wrapper = mount(SettingsPage, { props: { runtime } });
     await flushPromises();
 
     const firstRow = wrapper.findAll(".settings-group")[0].findAll(".settings-row")[0];
-    expect(firstRow.text()).toContain("按键映射");
+    expect(firstRow.text()).toContain("个性化配置");
     expect(firstRow.findAll("button").map((button) => button.text())).toEqual([
       "导入配置…",
       "导出配置…",

@@ -527,7 +527,7 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
           <div class="settings-row-text">
             <strong
               :title="t('导入或导出按键映射配置文件。导入会替换当前按键映射并立即生效。')"
-            >{{ t("按键映射") }}</strong>
+            >{{ t("个性化配置") }}</strong>
           </div>
           <div class="mapping-configuration-actions">
             <button
