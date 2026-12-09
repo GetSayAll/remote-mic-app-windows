@@ -44,7 +44,18 @@ internal sealed class BrokerService : ServiceBase
             var dataDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                 "SayAllPhoneVoiceTest");
-            d2 = new D2Controller(dataDir, Console.WriteLine);
+            // SCM 下 Console 输出不可见：D2 生命周期同时落盘（无设备身份）。
+            var d2Log = Path.Combine(dataDir, "d2.log");
+            void LogD2(string line)
+            {
+                try
+                {
+                    File.AppendAllText(d2Log, DateTime.Now.ToString("o") + " " + line + Environment.NewLine);
+                }
+                catch (Exception) { /* 日志失败不影响改绑 */ }
+                Console.WriteLine(line);
+            }
+            d2 = new D2Controller(dataDir, LogD2);
             d2.Start();
         }
         StartMainChild(arguments);
