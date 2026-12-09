@@ -8,9 +8,13 @@ using System.Runtime.InteropServices;
 internal static class UserSessionLauncher
 {
     const int TokenLinkedToken = 19; // TOKEN_INFORMATION_CLASS.TokenLinkedToken
+    const int TokenSessionId = 12; // TOKEN_INFORMATION_CLASS.TokenSessionId
     const int SecurityImpersonation = 2;
     const int TokenPrimary = 1;
     const uint MAXIMUM_ALLOWED = 0x02000000;
+    const uint TOKEN_ASSIGN_PRIMARY = 0x0001;
+    const uint TOKEN_DUPLICATE = 0x0002;
+    const uint TOKEN_QUERY = 0x0008;
     const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
     const uint STARTF_USESHOWWINDOW = 0x00000001;
     const short SW_HIDE = 0;
@@ -54,6 +58,16 @@ internal static class UserSessionLauncher
     [DllImport("kernel32.dll")]
     static extern uint WTSGetActiveConsoleSessionId();
 
+    [DllImport("kernel32.dll")]
+    static extern IntPtr GetCurrentProcess();
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetTokenInformation(IntPtr tokenHandle, int tokenInformationClass,
+        ref uint tokenInformation, uint tokenInformationLength);
+
     [DllImport("wtsapi32.dll", SetLastError = true)]
     static extern bool WTSQueryUserToken(uint sessionId, out IntPtr phToken);
 
@@ -91,14 +105,79 @@ internal static class UserSessionLauncher
         }
     }
 
-    /// <summary>启动到活动控制台会话；成功返回 pid，失败返回 0（原因写公共日志）。</summary>
-    public static int TryStart(string exe, List<string> arguments, string workingDirectory)
+    /// 用服务自身的 SYSTEM 令牌启动到控制台会话。权限路径：OpenProcessToken
+    /// → DuplicateTokenEx → SetTokenInformation(TokenSessionId, 需 SeTcb)
+    /// → CreateProcessAsUser(winsta0\default)。ETW 由 SYSTEM 建立，标准用户
+    /// 也能获得低延迟采集（不依赖用户的提权令牌）。
+    static int TryStartSystemToken(string exe, List<string> arguments, string workingDirectory, uint sessionId)
+    {
+        IntPtr processToken = IntPtr.Zero;
+        IntPtr primary = IntPtr.Zero;
+        IntPtr env = IntPtr.Zero;
+        try
+        {
+            if (!OpenProcessToken(GetCurrentProcess(),
+                    TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, out processToken))
+            {
+                Note($"failed reason=open_process_token err={Marshal.GetLastWin32Error()}");
+                return 0;
+            }
+            if (!DuplicateTokenEx(processToken, MAXIMUM_ALLOWED, IntPtr.Zero,
+                    SecurityImpersonation, TokenPrimary, out primary))
+            {
+                Note($"failed reason=duplicate_system err={Marshal.GetLastWin32Error()}");
+                return 0;
+            }
+            var session = sessionId;
+            if (!SetTokenInformation(primary, TokenSessionId, ref session, sizeof(uint)))
+            {
+                Note($"failed reason=set_session err={Marshal.GetLastWin32Error()}");
+                return 0;
+            }
+            if (!CreateEnvironmentBlock(out env, primary, false)) env = IntPtr.Zero;
+            var commandLine = "\"" + exe + "\" " + string.Join(" ", arguments.Select(Quote));
+            var startup = new STARTUPINFO
+            {
+                cb = (uint)Marshal.SizeOf<STARTUPINFO>(),
+                lpDesktop = @"winsta0\default",
+                dwFlags = STARTF_USESHOWWINDOW,
+                wShowWindow = SW_HIDE,
+            };
+            if (!CreateProcessAsUserW(primary, null, commandLine, IntPtr.Zero, IntPtr.Zero,
+                    false, CREATE_UNICODE_ENVIRONMENT, env, workingDirectory,
+                    ref startup, out var info))
+            {
+                Note($"failed reason=create_system err={Marshal.GetLastWin32Error()}");
+                return 0;
+            }
+            CloseHandle(info.hThread);
+            CloseHandle(info.hProcess);
+            Note($"started pid={info.dwProcessId} session={sessionId} token=system");
+            return (int)info.dwProcessId;
+        }
+        finally
+        {
+            if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
+            if (primary != IntPtr.Zero) CloseHandle(primary);
+            if (processToken != IntPtr.Zero) CloseHandle(processToken);
+        }
+    }
+
+    /// <summary>启动到活动控制台会话；成功返回 pid，失败返回 0（原因写公共日志）。
+    /// `useSystemToken` = 用服务自身的 SYSTEM 令牌（改成本会话）启动：标准用户
+    /// 拿不到提权令牌，但 ETW 会话由 SYSTEM 启动就不依赖用户权限。</summary>
+    public static int TryStart(string exe, List<string> arguments, string workingDirectory,
+        bool useSystemToken = false)
     {
         var sessionId = WTSGetActiveConsoleSessionId();
         if (sessionId == 0xFFFFFFFF)
         {
             Note("failed reason=no_active_console");
             return 0;
+        }
+        if (useSystemToken)
+        {
+            return TryStartSystemToken(exe, arguments, workingDirectory, sessionId);
         }
         if (!WTSQueryUserToken(sessionId, out var userToken))
         {

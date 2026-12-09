@@ -39,11 +39,13 @@ internal sealed class BrokerService : ServiceBase
         var arguments = ServiceArguments.ToList();
         var etwRequested = arguments.Remove("--etw-child");
         var d2GuardRequested = arguments.Remove("--d2-guard");
+        var dataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "SayAllPhoneVoiceTest");
+        // 标准账号 D2 实验：用 SYSTEM 令牌在用户会话采集（ETW 不依赖用户提权）。
+        var useSystemToken = File.Exists(Path.Combine(dataDir, "etw-system-token.flag"));
         if (d2GuardRequested)
         {
-            var dataDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "SayAllPhoneVoiceTest");
             // SCM 下 Console 输出不可见：D2 生命周期同时落盘（无设备身份）。
             var d2Log = Path.Combine(dataDir, "d2.log");
             void LogD2(string line)
@@ -59,7 +61,7 @@ internal sealed class BrokerService : ServiceBase
             d2.Start();
         }
         StartMainChild(arguments);
-        if (etwRequested) StartEtwChild(arguments, d2GuardRequested);
+        if (etwRequested) StartEtwChild(arguments, d2GuardRequested, useSystemToken);
     }
 
     void StartMainChild(List<string> arguments)
@@ -156,7 +158,7 @@ internal sealed class BrokerService : ServiceBase
         }
     }
 
-    void StartEtwChild(List<string> arguments, bool d2Guard)
+    void StartEtwChild(List<string> arguments, bool d2Guard, bool useSystemToken)
     {
         var collectorExe = Path.Combine(AppContext.BaseDirectory, "sayall-bth-etw-collector.exe");
         if (!File.Exists(collectorExe))
@@ -166,7 +168,7 @@ internal sealed class BrokerService : ServiceBase
         }
         d2Stop = d2Guard ? CreateD2StopEvent() : null;
         // 会话 0 的 SYSTEM 消费者有 ~1.3s ETW 投递延迟（2026-12-05 真机定位）；
-        // 采集器启动到活动控制台会话（链接提权令牌）。
+        // 采集器启动到活动控制台会话（默认链接用户提权令牌；实验开关下用 SYSTEM）。
         //
         // 2026-12-05 真机：服务随开机电启动时用户尚未登录，WTSQueryUserToken 失败
         // （err=1008）——一次失败后旧实现不再重试，整轮开机会话都没有采集器。
@@ -174,7 +176,7 @@ internal sealed class BrokerService : ServiceBase
         var etwArgs = EtwArguments(arguments, d2Guard);
         etwStop = new CancellationTokenSource();
         var token = etwStop.Token;
-        etwSupervisor = new Thread(() => EtwSupervisorLoop(collectorExe, etwArgs, token))
+        etwSupervisor = new Thread(() => EtwSupervisorLoop(collectorExe, etwArgs, token, useSystemToken))
         {
             IsBackground = true,
             Name = "etw-child-supervisor",
@@ -182,7 +184,8 @@ internal sealed class BrokerService : ServiceBase
         etwSupervisor.Start();
     }
 
-    void EtwSupervisorLoop(string collectorExe, List<string> arguments, CancellationToken token)
+    void EtwSupervisorLoop(string collectorExe, List<string> arguments, CancellationToken token,
+        bool useSystemToken)
     {
         string? lastFailure = null;
         var failures = 0;
@@ -203,7 +206,7 @@ internal sealed class BrokerService : ServiceBase
                 lock (etwLock) etwChildPid = 0;
                 Console.WriteLine("etw-child=exited (will retry)");
             }
-            pid = UserSessionLauncher.TryStart(collectorExe, arguments, AppContext.BaseDirectory);
+            pid = UserSessionLauncher.TryStart(collectorExe, arguments, AppContext.BaseDirectory, useSystemToken);
             if (pid == 0)
             {
                 failures += 1;
