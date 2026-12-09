@@ -393,6 +393,19 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
 - 不记录适配器名称、USB 路径、接口编号或用户选择；换口后恢复仍以 `ble_connect`、
   `ble_link` 和 `raw_input` 为准。空口/适配器事实见 `ble_adv` 与 `ble_adapter`。
 
+### 遥控器缺席唤醒提示（2026-12-09）
+
+连续失败的空口探测（`ble_adv`）判为 `target_absent` 后，连接快照带
+`remote_absent=true`，连接页把通用的「连接出现问题，请稍后重试。」换成
+「暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。」。无线电全静默
+（`total_advertisements=0`）不触发——那指向适配器而不是遥控器休眠。
+
+- `frontend event=remote_absent_hint phase=shown result=unknown reason=scope_connection_attempt_<n>`：
+  提示首次出现；每个缺席区间只记一条（快照 `remoteAbsent` 从 false→true），`attempt`
+  与 `ble_connect` 对齐。用于确认提示真的到达用户，不改变重连或 GATT 决策。
+- 快照字段随 IPC 契约输出（`connection.remoteAbsent`）；连接成功后清零，新的空口
+  探测结论会改写它。不记录蓝牙地址、名称或扫描到的设备。
+
 ### BLE 连接参数 A/B 诊断开关（2026-11-30）
 
 用于区分“15 ms / 2 s 超时导致掉链”与“Windows 空闲断开链路”。两个开关默认都不改变

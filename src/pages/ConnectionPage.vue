@@ -949,6 +949,24 @@ function dismissUsbPortHint(): void {
   reportUsbPortHintDismissed("connection", connection.value.reconnectAttempt);
 }
 
+/**
+ * 空口探测提示的曝光事件（2026-12-09）：监视稳定的 `remoteAbsent`（探测结论），
+ * 而不是包含 `lastError` 的显示条件——每次尝试瞬间快照会清空 `lastError`，
+ * 轮询落在该窗口会让曝光重复。每个缺席区间只在 false→true 时记一条。
+ */
+watch(
+  () => connection.value.remoteAbsent === true,
+  (shown, previous) => {
+    if (!shown || previous === true) return;
+    reportFrontendEvent({
+      event: "remote_absent_hint",
+      phase: "shown",
+      result: "unknown",
+      reason: reasonToken("scope", "connection", "attempt", connection.value.reconnectAttempt),
+    });
+  },
+);
+
 const phaseTone = computed(() => {
   if (connection.value.phase === "failed") return "error";
   if (connection.value.phase === "streaming") return "active";
