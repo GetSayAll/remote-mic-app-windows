@@ -42,8 +42,6 @@ internal sealed class BrokerService : ServiceBase
         var dataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "SayAllService");
-        // 标准账号 D2 实验：用 SYSTEM 令牌在用户会话采集（ETW 不依赖用户提权）。
-        var useSystemToken = File.Exists(Path.Combine(dataDir, "etw-system-token.flag"));
         if (d2GuardRequested)
         {
             // SCM 下 Console 输出不可见：D2 生命周期同时落盘（无设备身份）。
@@ -61,7 +59,7 @@ internal sealed class BrokerService : ServiceBase
             d2.Start();
         }
         StartMainChild(arguments);
-        if (etwRequested) StartEtwChild(arguments, d2GuardRequested, useSystemToken);
+        if (etwRequested) StartEtwChild(arguments, d2GuardRequested);
     }
 
     void StartMainChild(List<string> arguments)
@@ -158,7 +156,7 @@ internal sealed class BrokerService : ServiceBase
         }
     }
 
-    void StartEtwChild(List<string> arguments, bool d2Guard, bool useSystemToken)
+    void StartEtwChild(List<string> arguments, bool d2Guard)
     {
         var collectorExe = Path.Combine(AppContext.BaseDirectory, "sayall-bth-etw-collector.exe");
         if (!File.Exists(collectorExe))
@@ -168,7 +166,8 @@ internal sealed class BrokerService : ServiceBase
         }
         d2Stop = d2Guard ? CreateD2StopEvent() : null;
         // 会话 0 的 SYSTEM 消费者有 ~1.3s ETW 投递延迟（2026-12-05 真机定位）；
-        // 采集器启动到活动控制台会话（默认链接用户提权令牌；实验开关下用 SYSTEM）。
+        // 采集器默认用服务自身的 SYSTEM 令牌启动到活动控制台会话：标准账号
+        // 没有提权令牌，ETW 会话由 SYSTEM 建立即可（启动失败回落用户令牌）。
         //
         // 2026-12-05 真机：服务随开机电启动时用户尚未登录，WTSQueryUserToken 失败
         // （err=1008）——一次失败后旧实现不再重试，整轮开机会话都没有采集器。
@@ -176,7 +175,7 @@ internal sealed class BrokerService : ServiceBase
         var etwArgs = EtwArguments(arguments, d2Guard);
         etwStop = new CancellationTokenSource();
         var token = etwStop.Token;
-        etwSupervisor = new Thread(() => EtwSupervisorLoop(collectorExe, etwArgs, token, useSystemToken))
+        etwSupervisor = new Thread(() => EtwSupervisorLoop(collectorExe, etwArgs, token))
         {
             IsBackground = true,
             Name = "etw-child-supervisor",
@@ -184,8 +183,7 @@ internal sealed class BrokerService : ServiceBase
         etwSupervisor.Start();
     }
 
-    void EtwSupervisorLoop(string collectorExe, List<string> arguments, CancellationToken token,
-        bool useSystemToken)
+    void EtwSupervisorLoop(string collectorExe, List<string> arguments, CancellationToken token)
     {
         string? lastFailure = null;
         var failures = 0;
@@ -206,7 +204,7 @@ internal sealed class BrokerService : ServiceBase
                 lock (etwLock) etwChildPid = 0;
                 Console.WriteLine("etw-child=exited (will retry)");
             }
-            pid = UserSessionLauncher.TryStart(collectorExe, arguments, AppContext.BaseDirectory, useSystemToken);
+            pid = UserSessionLauncher.TryStart(collectorExe, arguments, AppContext.BaseDirectory, useSystemToken: true);
             if (pid == 0)
             {
                 failures += 1;
@@ -265,12 +263,57 @@ internal sealed class BrokerService : ServiceBase
             etwSupervisor = null;
         }
         StopChild(ref child, detach: OnMainChildExited);
+        // 采集器已停；若它被强杀/卡在停止路径，兜底清掉实时 ETW 会话（SYSTEM 权限）。
+        StopOrphanEtwSession();
         // 服务侧兜底恢复（采集器已被强杀/未响应时也生效）；设备不在场时保留
         // 状态标记，下次启动 watchdog 或卸载器 --d2-restore 继续。
         d2?.Dispose();
         d2 = null;
         d2Stop?.Dispose();
         d2Stop = null;
+    }
+
+    /// 强杀采集器会留下实时会话（kernel 对象不随进程退出）：用 logman 停掉同名
+    /// 会话。固定会话名，无用户输入；失败只记录，不阻塞停机。
+    static void StopOrphanEtwSession()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("logman.exe", "stop SayAllBthPortEtw -ets")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using var process = Process.Start(psi);
+            if (process is null) return;
+            if (!process.WaitForExit(5000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch (Exception) { }
+            }
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "SayAllService");
+            try
+            {
+                File.AppendAllText(Path.Combine(dir, "etw-session-stop.log"),
+                    DateTime.Now.ToString("o") + $" exit={process.ExitCode}\n");
+            }
+            catch (Exception) { }
+        }
+        catch (Exception error)
+        {
+            try
+            {
+                var dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    "SayAllService");
+                File.AppendAllText(Path.Combine(dir, "etw-session-stop.log"),
+                    DateTime.Now.ToString("o") + " error=" + error.Message + "\n");
+            }
+            catch (Exception) { }
+        }
     }
 
     static void StopChild(ref Process? slot, EventHandler detach)

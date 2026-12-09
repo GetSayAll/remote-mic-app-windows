@@ -1034,13 +1034,19 @@ impl EtwSession {
             let name = session_name_wide();
             let (mut holder, _size) = properties_buffer();
             let properties = holder.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
-            unsafe {
-                let _ = ControlTraceW(
+            let code = unsafe {
+                ControlTraceW(
                     CONTROLTRACE_HANDLE { Value: 0 },
                     windows::core::PCWSTR(name.as_ptr()),
                     properties,
                     EVENT_TRACE_CONTROL_STOP,
-                );
+                )
+            };
+            if code != ERROR_SUCCESS {
+                crate::ble::gatt_note(format!(
+                    "bthport_etw result=err reason=session_stop_failed status={}",
+                    code.0
+                ));
             }
             let _ = worker.join();
         }
