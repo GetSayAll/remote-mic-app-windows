@@ -96,6 +96,14 @@ impl D2Guard {
         self.binding
     }
 
+    /// 锁屏暂停期间与后端（服务标记）重新对齐本地绑定状态：服务看门狗可能
+    /// 在设备回来时完成恢复，本地不能停留在旧的 `Generic`。
+    pub fn resync(&mut self) {
+        if let Ok(binding) = self.backend.status() {
+            self.binding = binding;
+        }
+    }
+
     /// 采集器每拍调用。`intent` = 意图管道存活；`attached` = 应用中继在线。
     pub fn tick(&mut self, intent: bool, attached: bool, now: Instant) -> Vec<GuardEvent> {
         let mut events = Vec::new();
@@ -843,6 +851,37 @@ mod tests {
     fn shutdown_restores_generic_binding() {
         let mut guard = guard_with(FakeBackend::generic());
         assert_eq!(guard.shutdown(), vec![GuardEvent::Restored]);
+        assert_eq!(guard.binding(), GuardBinding::Native);
+    }
+
+    /// 服务侧看门狗可在锁屏期间完成恢复（设备回来时），本地状态要跟上。
+    struct SharedBackend(std::sync::Arc<std::sync::Mutex<GuardBinding>>);
+
+    impl BindingBackend for SharedBackend {
+        fn status(&mut self) -> Result<GuardBinding, String> {
+            Ok(*self.0.lock().unwrap())
+        }
+
+        fn rebind(&mut self) -> Result<InstallOutcome, String> {
+            *self.0.lock().unwrap() = GuardBinding::Generic;
+            Ok(InstallOutcome { need_reboot: false })
+        }
+
+        fn restore(&mut self) -> Result<InstallOutcome, String> {
+            *self.0.lock().unwrap() = GuardBinding::Native;
+            Ok(InstallOutcome { need_reboot: false })
+        }
+    }
+
+    #[test]
+    fn resync_picks_up_backend_state() {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(GuardBinding::Generic));
+        let mut guard = D2Guard::new(
+            Box::new(SharedBackend(std::sync::Arc::clone(&shared))),
+            GuardBinding::Generic,
+        );
+        *shared.lock().unwrap() = GuardBinding::Native;
+        guard.resync();
         assert_eq!(guard.binding(), GuardBinding::Native);
     }
 

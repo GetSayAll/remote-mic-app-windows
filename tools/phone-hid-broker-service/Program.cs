@@ -30,10 +30,19 @@ internal sealed class BrokerService : ServiceBase
     // D2 改绑守卫的停机事件：OnStop 先置位，让采集器在被打死前恢复键盘。
     EventWaitHandle? d2Stop;
 
+    // 锁屏暂停事件：WTS_SESSION_LOCK 置位（恢复键盘、暂停帧转发），解锁复位。
+    EventWaitHandle? d2Pause;
+
     // SYSTEM 侧 D2 owner：改绑/恢复/状态标记在这里执行（安装外零 UAC）。
     D2Controller? d2;
 
     int shutdownDone;
+
+    public BrokerService()
+    {
+        // 订阅会话锁屏/解锁事件（用于 D2 暂停与恢复）。
+        CanHandleSessionChangeEvent = true;
+    }
 
     public string[] ServiceArguments { get; set; } = [];
 
@@ -130,6 +139,9 @@ internal sealed class BrokerService : ServiceBase
             etw.Add("--d2-guard");
             etw.Add("--d2-stop-event");
             etw.Add(@"Global\SayAll.Rc003D2Stop");
+            // 锁屏暂停事件：解锁后采集器先重绑再恢复帧转发。
+            etw.Add("--d2-pause-event");
+            etw.Add(@"Global\SayAll.Rc003D2LockPause");
         }
         // 服务崩溃/强杀时采集器要能自查并恢复后退出（避免无主消费者）。
         etw.Add("--parent-pid");
@@ -159,6 +171,55 @@ internal sealed class BrokerService : ServiceBase
         }
     }
 
+    /// 锁屏暂停事件：服务在锁屏会话变更时置位/复位，采集器只读等待。
+    static EventWaitHandle? CreateD2PauseEvent()
+    {
+        try
+        {
+            var handle = new EventWaitHandle(false, EventResetMode.ManualReset,
+                @"Global\SayAll.Rc003D2LockPause", out _);
+            var security = new EventWaitHandleSecurity();
+            security.AddAccessRule(new EventWaitHandleAccessRule(
+                new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+                EventWaitHandleRights.Synchronize,
+                AccessControlType.Allow));
+            handle.SetAccessControl(security);
+            return handle;
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine($"d2-lock=event-failed detail={error.Message}");
+            return null;
+        }
+    }
+
+    protected override void OnSessionChange(SessionChangeDescription changeDescription)
+    {
+        // 锁屏：恢复键盘并暂停帧转发（登录屏需要原生键）；解锁：采集器重绑后
+        // 恢复转发。只处理采集器所在的会话（快速用户切换的其他会话不影响 D2）。
+        var reason = changeDescription.Reason;
+        if (reason is SessionChangeReason.SessionLock or SessionChangeReason.SessionUnlock)
+        {
+            var session = 0;
+            lock (etwLock) session = etwChildSession;
+            var pause = d2Pause;
+            if (session != 0 && changeDescription.SessionId == session && pause is not null)
+            {
+                try
+                {
+                    if (reason == SessionChangeReason.SessionLock) pause.Set();
+                    else pause.Reset();
+                    d2?.LogEvent($"d2-lock={(reason == SessionChangeReason.SessionLock ? "set" : "reset")} session={session}");
+                }
+                catch (Exception error)
+                {
+                    d2?.LogEvent($"d2-lock=error detail={error.Message}");
+                }
+            }
+        }
+        base.OnSessionChange(changeDescription);
+    }
+
     void StartEtwChild(List<string> arguments, bool d2Guard)
     {
         var collectorExe = Path.Combine(AppContext.BaseDirectory, "sayall-bth-etw-collector.exe");
@@ -168,6 +229,7 @@ internal sealed class BrokerService : ServiceBase
             return;
         }
         d2Stop = d2Guard ? CreateD2StopEvent() : null;
+        d2Pause = d2Guard ? CreateD2PauseEvent() : null;
         // 会话 0 的 SYSTEM 消费者有 ~1.3s ETW 投递延迟（2026-12-05 真机定位）；
         // 采集器默认用服务自身的 SYSTEM 令牌启动到活动控制台会话：标准账号
         // 没有提权令牌，ETW 会话由 SYSTEM 建立即可（启动失败回落用户令牌）。
@@ -302,6 +364,8 @@ internal sealed class BrokerService : ServiceBase
         d2 = null;
         d2Stop?.Dispose();
         d2Stop = null;
+        d2Pause?.Dispose();
+        d2Pause = null;
     }
 
     /// 强杀采集器会留下实时会话（kernel 对象不随进程退出）：用 logman 停掉同名

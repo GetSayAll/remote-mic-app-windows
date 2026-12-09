@@ -162,6 +162,9 @@ internal sealed class D2Controller : IDisposable
         }
     }
 
+    /// <summary>D2 生命周期相关事件写同一日志（如锁屏暂停置位/复位）。</summary>
+    public void LogEvent(string line) => log(line);
+
     void WatchdogLoop()
     {
         while (!stopping)

@@ -97,6 +97,7 @@ mod collector {
         let mut allow_file: Option<String> = None;
         let mut log_file: Option<String> = None;
         let mut d2_stop_event: Option<String> = None;
+        let mut d2_pause_event: Option<String> = None;
         let mut parent_pid: Option<u32> = None;
         let mut d2_guard_flag = false;
         let mut args = std::env::args().skip(1);
@@ -106,6 +107,7 @@ mod collector {
                 "--allow-file" => allow_file = args.next(),
                 "--log-file" => log_file = args.next(),
                 "--d2-stop-event" => d2_stop_event = args.next(),
+                "--d2-pause-event" => d2_pause_event = args.next(),
                 "--d2-guard" => d2_guard_flag = true,
                 "--parent-pid" => parent_pid = args.next().and_then(|value| value.parse().ok()),
                 other => {
@@ -146,6 +148,16 @@ mod collector {
         if d2_stop_event.is_some() && d2_stop.is_none() {
             logger.log("d2_guard notice=stop_event_missing");
         }
+        // 锁屏暂停事件（服务在 WTS_SESSION_LOCK 置位、UNLOCK 复位）：
+        // 锁屏时恢复键盘并暂停帧转发（登录屏要的是原生键），解锁后先重绑再恢复。
+        let d2_pause = d2_pause_event.as_deref().and_then(|name| {
+            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())).ok() }
+        });
+        if d2_pause_event.is_some() && d2_pause.is_none() {
+            logger.log("d2_guard notice=pause_event_missing");
+        }
+        let frames_paused = Arc::new(AtomicBool::new(false));
         let d2_dry_run = std::env::var("SAYALL_RC003_D2_DRY_RUN").is_ok_and(|value| value == "1");
         let mut d2_guard = d2_guard_flag.then(|| {
             let mut backend: Box<dyn BindingBackend> = if d2_dry_run {
@@ -183,7 +195,12 @@ mod collector {
             .is_ok_and(|value| value == "1");
         let probe_count = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let probe_logger = Arc::clone(&logger);
+        let frames_paused_sink = Arc::clone(&frames_paused);
         let session = match EtwSession::start(Arc::new(move |frame, event_time: i64| {
+            // 锁屏期间丢弃帧：设备已恢复原生，应用若同时消费会双发。
+            if frames_paused_sink.load(Ordering::Relaxed) {
+                return;
+            }
             // 门禁探针：发现帧始终记录；其他帧前 40 条记录（定位绑定/派发链路）。
             let is_discovery = matches!(frame, EtwFrame::Discovery { .. });
             if probe_mode && (is_discovery || probe_count.fetch_add(1, Ordering::Relaxed) < 40) {
@@ -251,11 +268,23 @@ mod collector {
         });
 
         // 主循环：发现 → 验证 → 连接 → 转发。
+        let mut lock_paused = false;
+        let mut pause_retry = Instant::now();
         loop {
             if d2_stop_requested(d2_stop) {
                 return d2_stop_and_restore(&mut d2_guard, &logger);
             }
-            d2_tick(&mut d2_guard, &mut d2_intent, &allow, false, &logger);
+            d2_beat(
+                &mut d2_guard,
+                &mut d2_intent,
+                &allow,
+                false,
+                d2_pause,
+                &mut lock_paused,
+                &mut pause_retry,
+                &frames_paused,
+                &logger,
+            );
             let Some(pid) = discover_pipe_pid(PIPE_PREFIX) else {
                 std::thread::sleep(POLL);
                 continue;
@@ -297,7 +326,17 @@ mod collector {
                             if d2_stop_requested(d2_stop) {
                                 return d2_stop_and_restore(&mut d2_guard, &logger);
                             }
-                            d2_tick(&mut d2_guard, &mut d2_intent, &allow, true, &logger);
+                            d2_beat(
+                                &mut d2_guard,
+                                &mut d2_intent,
+                                &allow,
+                                true,
+                                d2_pause,
+                                &mut lock_paused,
+                                &mut pause_retry,
+                                &frames_paused,
+                                &logger,
+                            );
                             last_guard_tick = Instant::now();
                         }
                     }
@@ -305,7 +344,17 @@ mod collector {
                         if d2_stop_requested(d2_stop) {
                             return d2_stop_and_restore(&mut d2_guard, &logger);
                         }
-                        d2_tick(&mut d2_guard, &mut d2_intent, &allow, true, &logger);
+                        d2_beat(
+                            &mut d2_guard,
+                            &mut d2_intent,
+                            &allow,
+                            true,
+                            d2_pause,
+                            &mut lock_paused,
+                            &mut pause_retry,
+                            &frames_paused,
+                            &logger,
+                        );
                         last_guard_tick = Instant::now();
                     }
                     Err(RecvTimeoutError::Disconnected) => {
@@ -315,7 +364,17 @@ mod collector {
                 }
             }
             logger.log("relay=detached");
-            d2_tick(&mut d2_guard, &mut d2_intent, &allow, false, &logger);
+            d2_beat(
+                &mut d2_guard,
+                &mut d2_intent,
+                &allow,
+                false,
+                d2_pause,
+                &mut lock_paused,
+                &mut pause_retry,
+                &frames_paused,
+                &logger,
+            );
             std::thread::sleep(POLL);
         }
     }
@@ -405,6 +464,55 @@ mod collector {
         for event in events {
             logger.log(&d2_event_line(&event));
         }
+    }
+
+    /// 带锁屏暂停的守卫拍：锁定会话（服务置位暂停事件）时恢复键盘并丢弃帧，
+    /// 登录屏用原生键；解锁后先重绑再恢复帧转发，缩小原生+ETW 双发窗口。
+    /// 暂停期间每 5s 与服务标记对齐（看门狗可能在设备回来时完成恢复）。
+    #[allow(clippy::too_many_arguments)]
+    fn d2_beat(
+        guard: &mut Option<D2Guard>,
+        intent: &mut IntentWatch,
+        allow: &AllowList,
+        attached: bool,
+        pause: Option<HANDLE>,
+        paused: &mut bool,
+        next_retry: &mut Instant,
+        frames_paused: &AtomicBool,
+        logger: &Logger,
+    ) {
+        let locked =
+            pause.is_some_and(|handle| unsafe { WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 });
+        if locked {
+            if !*paused {
+                *paused = true;
+                logger.log("d2_guard phase=pause reason=session_lock");
+            }
+            if Instant::now() >= *next_retry {
+                *next_retry = Instant::now() + Duration::from_secs(5);
+                if let Some(guard) = guard.as_mut() {
+                    guard.resync();
+                    if guard.binding() != GuardBinding::Native {
+                        for event in guard.shutdown() {
+                            logger.log(&d2_event_line(&event));
+                        }
+                    }
+                }
+            }
+            frames_paused.store(true, Ordering::SeqCst);
+            return;
+        }
+        if *paused {
+            *paused = false;
+            if let Some(guard) = guard.as_mut() {
+                guard.resync();
+            }
+            d2_tick(guard, intent, allow, attached, logger);
+            frames_paused.store(false, Ordering::SeqCst);
+            logger.log("d2_guard phase=resume reason=session_unlock");
+            return;
+        }
+        d2_tick(guard, intent, allow, attached, logger);
     }
 
     fn d2_stop_requested(handle: Option<HANDLE>) -> bool {
