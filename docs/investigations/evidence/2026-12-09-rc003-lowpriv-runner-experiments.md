@@ -25,8 +25,11 @@
 
 - 分支：`exp/rc003-lowpriv-20261209`（临时实验分支，从当时的 `origin/main` `8792c04e` 创建）。
 - 代码：`experiments/2026-12-09-rc003-lowpriv/`（`Probe/` 实验程序、`inspect-inbox.ps1`、
-  `remote-keyboard-binding.ps1`）与 `.github/workflows/exp-rc003-lowpriv.yml`。工作流只在该分支 push 时触发，
-  令牌只读，不引用任何 secrets。
+  `remote-keyboard-binding.ps1`）与 `.github/workflows/exp-rc003-lowpriv.yml`。两轮运行时，工作流在该分支
+  每次 push 时触发；令牌只读，不引用任何 secrets。
+- 两轮之后（2026-12-09）：调研文档（含本文）合入了同一个分支。合入时 `experiments/` 与第二轮的提交
+  `58cbc359` 相同；工作流的触发条件同时收窄为"`experiments/` 下有改动的 push"，按这个配置，只改文档的
+  push 不会产生新的运行。
 - 第一轮里"改绑后的按键 / 恢复 / 保持"几步被写在"找到设备接口"的分支内，而改绑后恰好没有接口，所以没执行；
   第二轮调整结构后全部执行，并新增对照设备、能力位读回、辅助脚本自测。第二轮覆盖了第一轮的全部内容，
   两轮重合部分结果一致。下文数字取自第二轮。
