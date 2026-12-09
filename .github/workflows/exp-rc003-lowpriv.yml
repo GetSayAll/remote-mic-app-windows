@@ -7,6 +7,10 @@ on:
   push:
     branches:
       - 'exp/rc003-lowpriv-20261209'
+    # The investigation docs live on this branch too (merged 2026-12-09). Re-run the experiments
+    # only when the experiment code changes; a docs-only push must not start a run.
+    paths:
+      - 'experiments/**'
 
 permissions:
   contents: read
