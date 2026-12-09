@@ -8,7 +8,7 @@ import {
   shortcutPresetHint,
   type ShortcutPresetItem,
 } from "../lib/shortcut-presets";
-import { reportFrontendEvent, reasonToken } from "../lib/frontend-diagnostics";
+import { reportFrontendEvent } from "../lib/frontend-diagnostics";
 import { t, tPage } from "../lib/i18n";
 import { effectiveLanguage } from "../lib/language-state";
 import { COMBINATION_ACTIONS_ENABLED } from "../lib/feature-flags";
@@ -23,16 +23,6 @@ import {
   focusStrategyLabel,
   scrollRegionForTarget,
 } from "../lib/app-adaptation";
-import {
-  captureFailureText,
-  captureInactiveText,
-  captureRevokedText,
-  captureSwitchState as captureSwitchStateFn,
-  normalizeCaptureRevoked,
-  normalizeCaptureUnavailable,
-  shouldShowCaptureInactive,
-  shouldShowCaptureRevoked,
-} from "../lib/capture-switch";
 import { mappingActionErrorText } from "../lib/mapping-error";
 import {
   actionSummary,
@@ -46,13 +36,8 @@ import {
   getButtonMappingSnapshot,
   getButtonMappings,
   getCombinedActions,
-  disableRc003Capture,
-  enableRc003Capture,
-  getCaptureSupport,
   getCommonPhrasePanelSnapshot,
   getLockMappingSelection,
-  getRc003BridgeSnapshot,
-  getRc003TaskStatus,
   identityShortcutByButton,
   importButtonMappingConfiguration,
   listPresetApps,
@@ -87,7 +72,6 @@ import {
   type ButtonMappingSnapshot,
   type ButtonMappings,
   type ButtonTrigger,
-  type CaptureSupport,
   type CommonPhraseAccess,
   type CustomAppPick,
   type AppFocusProfile,
@@ -97,11 +81,6 @@ import {
   type PairedRemote,
   type PresetAppInfo,
   type RawInputPhase,
-  type Rc003BridgePhase,
-  type Rc003CaptureHealth,
-  type Rc003CaptureRevoked,
-  type Rc003CaptureUnavailable,
-  type Rc003TaskStatus,
   type RemoteButton,
   type RemoteModel,
   type RuntimeSnapshot,
@@ -2316,168 +2295,6 @@ function selectHoldRepeat(choice: HoldRepeatChoice): void {
   save();
 }
 
-/**
- * 本机不可用（ARM64，2026-10-07 issue #206）时说不得「开启后恢复正常」——
- * 这台电脑根本开不了。三句都只讲用户能懂的事：哪个开关、为什么、怎么办。
- * 用户可见文案的规范来源是 docs/product-copy.md（§2 名称表 / §7 决定索引）。
- * 2026-12-07 起页面只有逐键「自定义按键」开关，本机不可用时开关置灰并在
- * 说明块里给原因。
- */
-const captureUnsupportedNote = computed(() =>
-  captureSupport.value?.reason === "admin_required"
-    ? t("当前登录的账号不是管理员；「自定义按键」需要管理员账户登录后开启，其他按键不受影响。")
-    : t("这台电脑暂不支持「自定义按键」，其他按键不受影响。"),
-);
-/**
- * 失败文案（2026-10-10 Andy 定稿）：只有失败才显示；其余情况一个字都不显示。
- * 本页名称不带引号，与既有短说明同口径（见 docs/product-copy.md §7 2026-10-07 与
- * 2026-10-10 两条）。
- */
-const CAPTURE_FAILURE_NAME = "自定义按键";
-const captureBridgeFailedText = computed(() =>
-  t("「自定义按键」没有启动成功。请把开关关掉再打开；仍不行就先断开遥控器再重新配对。"),
-);
-
-/**
- * 有原生按键效果、会出现「双发」的按键（2026-12-07 用户设计稿）：按键设置
- * 卡片头部显示「自定义按键」开关，打开后由帮助程序在报告层清掉这个键，
- * 只执行映射动作，不再触发遥控器原本的按键效果。
- *
- * 电源/返回/音量± 在遥控器上没有原生按键效果，始终单响应，不显示开关。
- * 8 个键共用同一个设置（2026-12-08 用户要求）：打开任意一个键的开关，全部同步
- * 打开；关闭任意一个，全部同步关闭——等同原来的全局开关，只是放在每个按键卡片上。
- * 开关开着但某键没有任何动作时**不清键**（见按钮映射 `capture_replace_mask`），
- * 避免留下按下去毫无反应的"死键"。
- */
-const REPLACE_CAPABLE_BUTTONS: ReadonlySet<RemoteButton> = new Set([
-  "up",
-  "down",
-  "left",
-  "right",
-  "ok",
-  "home",
-  "menu",
-  "tv",
-]);
-function replaceCapable(button: RemoteButton): boolean {
-  return REPLACE_CAPABLE_BUTTONS.has(button);
-}
-
-/** 「自定义按键」集合落盘的固定顺序（Set 的插入顺序；diff 稳定、便于核对）。 */
-const REPLACE_BUTTON_ORDER: readonly RemoteButton[] = [...REPLACE_CAPABLE_BUTTONS];
-
-/** 每个键的原生按键效果（白话；否定式用于「不会再…」句式）。 */
-function nativeEffect(button: RemoteButton): { effect: string; neg: string } {
-  switch (button) {
-    case "up":
-      return { effect: t("让光标往上移动"), neg: t("让光标往上移动") };
-    case "down":
-      return { effect: t("让光标往下移动"), neg: t("让光标往下移动") };
-    case "left":
-      return { effect: t("让光标往左移动"), neg: t("让光标往左移动") };
-    case "right":
-      return { effect: t("让光标往右移动"), neg: t("让光标往右移动") };
-    case "home":
-      return {
-        effect: t("执行 Home 键的效果（比如让网页跳回最上面）"),
-        neg: t("执行 Home 键的效果"),
-      };
-    case "menu":
-      return { effect: t("弹出右键菜单"), neg: t("弹出右键菜单") };
-    case "tv":
-      return { effect: t("打出一个「·」"), neg: t("打出「·」") };
-    default:
-      // ok
-      return { effect: t("敲一下回车"), neg: t("敲回车") };
-  }
-}
-
-/** 该键是否配置了任意触发方式的动作（没有动作就不讨论双发，也不清键）。 */
-function hasAnyAction(button: RemoteButton): boolean {
-  // 与界面显示同一口径：键位方案作用域下看方案覆盖后的动作。
-  const actions = actionsOf(button);
-  return [actions.single, actions.double, actions.long].some(
-    (action) => action.type !== "disabled",
-  );
-}
-
-/**
- * 单击动作可能就是该键本身（例如 确定→回车、↑→↑）：映射引擎会把原生沿与
- * 注入沿对冲，单击只生效一次——说明块里补一句，避免"两件事都会发生"在
- * 同键映射时失真（2026-12-05 起旧提示同款口径）。只在单击编辑页提示。
- */
-function identitySingleClause(button: RemoteButton, trigger: ButtonTrigger): string | null {
-  if (trigger !== "single") return null;
-  const identity = identityShortcutByButton[button];
-  if (!identity) return null;
-  return t("若单击动作就是这个键本身（{label}），单击只会生效一次。", {
-    label: chordLabel({ keys: [identity] }),
-  });
-}
-
-/** 「自定义按键」当前是否打开（持久化的逐键集合）。 */
-function replaceOn(button: RemoteButton): boolean {
-  return mappings.value.replace?.includes(button) ?? false;
-}
-
-/**
- * 编辑器顶部的「自定义按键」说明块（2026-12-07）：用普通用户能读懂的话
- * 讲清现状——没打开时哪两件事会发生、这个键原本会做什么、打开后变什么样；
- * 打开但没生效（授权失效/助手没起来）时优先显示原因。本机不可用时一直显示原因。
- */
-const replaceNote = computed<{ lines: string[]; warning: boolean } | null>(() => {
-  const button = editingTarget.value?.button;
-  if (!button || !replaceCapable(button)) return null;
-  const { effect, neg } = nativeEffect(button);
-  const on = replaceOn(button);
-  // 打开动作失败（授权被取消等）即使开关仍是关闭态也要说出来——那是用户刚做的操作；
-  // 「开着但没生效 / 需要重新授权」只在开态才有意义。
-  if (captureFailure.value) {
-    return { lines: [captureFailure.value], warning: true };
-  }
-  const warning = captureRevokedNote.value ?? captureInactiveNote.value ?? null;
-  if (on && warning) {
-    return { lines: [warning], warning: true };
-  }
-  if (captureUnsupported.value) {
-    return { lines: [captureUnsupportedNote.value], warning: true };
-  }
-  if (!hasAnyAction(button)) {
-    return {
-      lines: [
-        t("这个键现在按下去会{effect}。给它设置一个动作后，这里会按你设置的动作执行。", {
-          effect,
-        }),
-      ],
-      warning: false,
-    };
-  }
-  const name = buttonFullLabels[button];
-  if (on) {
-    return {
-      lines: [
-        t("已打开：按「{button}」只执行你设置的动作，不会再{effect}。", {
-          button: name,
-          effect: neg,
-        }),
-      ],
-      warning: false,
-    };
-  }
-  const clause = identitySingleClause(button, editingTarget.value?.trigger ?? "single");
-  return {
-    lines: [
-      t("没打开时：按「{button}」会执行你设置的动作，同时还会{effect}，两件事都会发生。", {
-        button: name,
-        effect,
-      }),
-      t("打开后：只执行你设置的动作，不会再{effect}。", { effect: neg }),
-      ...(clause ? [clause] : []),
-    ],
-    warning: false,
-  };
-});
-
 let saveQueue: Promise<void> = Promise.resolve();
 let saveRequest = 0;
 async function persist(
@@ -2540,9 +2357,6 @@ async function restoreDefaults(): Promise<void> {
     const saved = await resetButtonMappings();
     mappings.value = saved;
     savedSnapshot.value = JSON.parse(JSON.stringify(saved)) as ButtonMappings;
-    // 恢复默认会清空逐键「自定义按键」集合；助手已经不需要了，顺手结束
-    //（开关全关 = 不再需要报告层清键）。
-    await stopCaptureIfIdle();
     statusMessage.value = t("已恢复默认（全部按键保持原始行为）");
   } catch (error) {
     statusMessage.value = operationErrorText(
@@ -2552,20 +2366,6 @@ async function restoreDefaults(): Promise<void> {
     );
   } finally {
     busy.value = false;
-  }
-}
-
-/** 没有任何键开着「自定义按键」时结束助手（幂等；失败只记文案不打断流程）。 */
-async function stopCaptureIfIdle(): Promise<void> {
-  if ((mappings.value.replace?.length ?? 0) > 0) return;
-  if (rc003CaptureEnabled.value !== true) return;
-  try {
-    const next = await disableRc003Capture();
-    rc003Task.value = next;
-    if (!next.lastError) rc003CaptureEnabled.value = next.enabled;
-    else rc003CaptureFailureRaw.value = next.lastError;
-  } catch (error) {
-    rc003CaptureFailureRaw.value = error instanceof Error ? error.message : String(error);
   }
 }
 
@@ -2600,8 +2400,6 @@ async function importConfiguration(): Promise<void> {
     savedSnapshot.value = JSON.parse(JSON.stringify(imported)) as ButtonMappings;
     editingTarget.value = null;
     mappingSnapshot.value = await getButtonMappingSnapshot();
-    // 导入会清空逐键「自定义按键」集合（与系统授权绑定，不随配置迁移）。
-    await stopCaptureIfIdle();
     statusMessage.value = t("按键映射配置已导入并生效");
   } catch (error) {
     statusMessage.value = operationErrorText(
@@ -2915,359 +2713,6 @@ async function reconnectRemote(): Promise<void> {
   }
 }
 
-/**
- * RC003 三键的传输桥接状态（捕获链第 ② 段）。
- *
- * 三个键按不动时，这一行直接说出卡在哪一段：主程序已就绪 = 在等提权助手；
- * 助手已连接 = 传输段通了（再没反应就该查第 ① 段的捕获）。
- *
- * 两个型号统一展示（产品决策 2026-09-24：三键映射逻辑不分型号，
- * 界面不做区分；RC001 开着增强捕获只是多一个不参与其按键路径的助手）。
- */
-/** 三键捕获的授权状态（= 系统里的计划任务）。 */
-/**
- * 开关与圆点的「上次已知状态」缓存。只服务**首帧**（2026-09-28 Andy 要求：
- * 进按键页不要「开关延迟出现 + 圆点灰→绿」）：setup 阶段同步读出终值渲染，
- * 挂载后的对账以权威状态为准，不一致时采信对账并回写（卸载后重装回落关闭
- * 会在约一次 IPC 内纠正首帧，属可接受的最终一致）。
- */
-const RC003_UI_CACHE_KEY = "sayall.rc003Capture.uiCache";
-const RC003_BRIDGE_PHASES: readonly Rc003BridgePhase[] = [
-  "stopped",
-  "listening",
-  "connected",
-  "failed",
-];
-
-function readRc003UiCache(): { enabled: boolean | null; phase: Rc003BridgePhase | null } {
-  try {
-    const raw = localStorage.getItem(RC003_UI_CACHE_KEY);
-    if (!raw) return { enabled: null, phase: null };
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return { enabled: null, phase: null };
-    const record = parsed as Record<string, unknown>;
-    return {
-      enabled: typeof record.enabled === "boolean" ? record.enabled : null,
-      phase:
-        typeof record.phase === "string" &&
-        RC003_BRIDGE_PHASES.includes(record.phase as Rc003BridgePhase)
-          ? (record.phase as Rc003BridgePhase)
-          : null,
-    };
-  } catch {
-    // 解析失败（版本垃圾/手工改动）：忽略缓存，回落旧的对账行为。
-    return { enabled: null, phase: null };
-  }
-}
-
-function writeRc003UiCache(enabled: boolean | null, phase: Rc003BridgePhase | null): void {
-  try {
-    localStorage.setItem(RC003_UI_CACHE_KEY, JSON.stringify({ enabled, phase }));
-  } catch {
-    // localStorage 满/被禁：缓存只是首帧优化，静默降级。
-  }
-}
-
-const rc003UiCache = readRc003UiCache();
-const rc003Task = ref<Rc003TaskStatus | null>(null);
-const rc003CaptureBusy = ref(false);
-/**
- * 开关的显示状态：**事件驱动**，`null` = 尚未初始化。
- *
- * 为什么不用「任务是否存在」当真相源：关闭开关只结束助手、**任务保留**
- * （提权任务普通权限删不掉；授权视为作废，下次开启必弹 UAC）——任务还在，
- * 若读任务，开关会立刻弹回开启，「已停用」的提示与三键恢复原生行为全都
- * 对不上（2026-09-23 首次 UI 验收正是这个形状）。因此轮询只在首次对账一次，
- * 之后以用户的开关操作为准。
- */
-const rc003CaptureEnabled = ref<boolean | null>(rc003UiCache.enabled);
-/** 桥接相位（从快照中提取）：首帧可由缓存给出终值，后续随对账刷新。失败时进开关文案。 */
-const rc003BridgePhase = ref<Rc003BridgePhase | null>(rc003UiCache.phase);
-/** 桥接段失败（开关已开、助手没起来）：作为「开启失败」进开关下方文案。 */
-const rc003BridgeFailed = ref(false);
-/**
- * 「全按键支持」实际生效状态（2026-10-13）：由 Rust 的常驻对账发布，本页只读。
- * 开关开着 ≠ 生效——`inactive` 才显示提示（见 captureInactiveNote）。
- */
-const rc003CaptureHealth = ref<Rc003CaptureHealth>("off");
-/** 开着没生效的原因（2026-10-27，issue #291）：决定提示说"关掉再打开"还是"别的程序占着"。 */
-const rc003CaptureUnavailable = ref<Rc003CaptureUnavailable | "unknown">("none");
-/** 启动对账把开关关掉的原因（2026-10-15，issue #264 附加观察甲）：`none` = 没发生。 */
-const rc003CaptureRevoked = ref<Rc003CaptureRevoked | "unknown">("none");
-/** 上一次开关操作失败的**原文**：只进日志与映射，界面显示映射后的用户语言。 */
-const rc003CaptureFailureRaw = ref<string | null>(null);
-
-/**
- * 「全按键支持」在本机是否可用（2026-10-07 issue #206，Windows 11 ARM64）。
- *
- * `null` = 尚未读到（首帧、或对账失败）：按可用处理——宁可暂时给出可点的开关，
- * 也不因一次 IPC 失败把功能锁死；真不可用时后端启动即把开启意图回落为关闭，
- * 开关也不会显示成开启。
- */
-const captureSupport = ref<CaptureSupport | null>(null);
-const captureUnsupported = computed(() => captureSupport.value?.available === false);
-
-/**
- * 开关三态（2026-10-10 Andy 定稿）：关闭 / 开启 / 正在操作；本机不可用时置灰。
- * 状态提示不再单列——进行中由开关自身的置灰 + 转圈表达，不配文字。
- */
-const captureSwitchState = computed(() =>
-  captureSwitchStateFn({
-    enabled: rc003CaptureEnabled.value,
-    busy: rc003CaptureBusy.value,
-    unsupported: captureUnsupported.value,
-  }),
-);
-/**
- * 失败文案（唯一允许出现在开关旁的文字）：操作失败显示映射后的原因；桥接段
- * 失败（开启后助手没起来）显示固定一句。其余情况为 null —— 一个字都不显示。
- */
-const captureFailure = computed(() => {
-  if (rc003BridgeFailed.value) return captureBridgeFailedText.value;
-  const raw = rc003CaptureFailureRaw.value;
-  if (!raw) return null;
-  if (effectiveLanguage.value === "zh-Hans") {
-    return captureFailureText(raw, CAPTURE_FAILURE_NAME);
-  }
-  // 英文界面只给固定一句，原始错误留在诊断日志里。
-  return t("「自定义按键」没有切换成功。请把开关关掉再打开；仍不行就先断开遥控器再重新配对。");
-});
-
-// 开关操作的原始错误只进日志/诊断，不直接显示（中文界面由 captureFailureText 映射）。
-watch(rc003CaptureFailureRaw, (raw) => {
-  if (raw) console.warn("rc003 capture toggle failed", raw);
-});
-/**
- * 「开着但没生效」的提示（2026-10-13 定稿）：后端说 `inactive` 才出现，且**只在
- * 遥控器链路正常时**出现——链路本身断掉时由头部连接状态与连接页既有文案说明，
- * 这里不重复、也不把用户往遥控器侧引（这条链断在 PC 内部，现场已证伪按遥控器有用）。
- */
-const captureInactiveNote = computed(() =>
-  !capturingShortcut.value &&
-  !captureStarting.value &&
-  shouldShowCaptureInactive({
-    switchState: captureSwitchState.value,
-    health: rc003CaptureHealth.value,
-    linkReady: connectionReady.value,
-  })
-    ? captureInactiveText(CAPTURE_FAILURE_NAME, rc003CaptureUnavailable.value)
-    : null,
-);
-/**
- * 「授权需要重新确认」的解释（2026-10-15 立，issue #264；2026-12-05 Phase 3
- * 设置拆分后：对账不再回落开关，仅在开启态说明需要重新授权）。
- * 与失败句、失效句同一位，优先级：操作失败 > 需要重新授权 > 开着没生效。
- */
-const captureRevokedNote = computed(() =>
-  shouldShowCaptureRevoked({
-    switchState: captureSwitchState.value,
-    revoked: rc003CaptureRevoked.value,
-  })
-    ? effectiveLanguage.value === "zh-Hans"
-      ? captureRevokedText(CAPTURE_FAILURE_NAME)
-      : t("「自定义按键」需要重新确认系统授权才能生效；请把开关关掉再打开一次。")
-    : null,
-);
-// 开启成功但桥接段异步失败（助手起不来等）：开关已是开启态、不会再走
-// applyCaptureToggle 的失败分支，必须在这里把失败变成开关下方的文案，
-// 否则用户只看到一个不再变化的开关（2026-10-10：状态圆点已并入开关）。
-watch(rc003BridgePhase, (phase, previous) => {
-  if (phase === "connected") {
-    rc003BridgeFailed.value = false;
-    return;
-  }
-  if (phase === "failed" && previous !== "failed") {
-    rc003BridgeFailed.value = true;
-    reportFrontendEvent({
-      event: "rc003_capture_bridge_failed",
-      phase: "completed",
-      result: "failed",
-      reason: reasonToken("bridge_phase", phase),
-    });
-  }
-});
-
-// 缓存回写：状态或圆点相位每次落定都记录，供下次进页首帧直接渲染终值。
-watch([rc003CaptureEnabled, rc003BridgePhase], ([enabled, phase]) => {
-  writeRc003UiCache(enabled, phase);
-});
-
-/**
- * 授权与桥接状态对账（挂载开头启动一次 + 每秒一次）。不能只靠 interval：
- * 首跳在挂载 1 秒后才跑，期间开关一直 disabled——真机上用户进页面头 1 秒
- * 点不动、无解释；CI 慢机上 waitFor 默认 1000ms 被压线超时（PR #132 实测）。
- *
- * 首次对账以权威状态为准：缓存只是首帧优化（见 rc003UiCache），授权变化
- * （卸载后重装回落关闭、启动对账回落）必须采信；之后以用户的开关操作为准
- * （理由见 rc003CaptureEnabled 注释）。桥接快照在此一并拉取（内存读，开销
- * 可忽略），圆点相位因此不再依赖 1 秒轮询首跳——消除「灰点→绿点」跳变。
- */
-let rc003FirstReconcile = true;
-const reconcileRc003Task = async (): Promise<void> => {
-  // 本机支持情况单独取、单独兜（2026-10-07 issue #206）：读不到就保持上一次的
-  // 值，不因为一次 IPC 失败把开关锁成不可用。开销是一次内存读，随既有轮询刷新。
-  const support = await getCaptureSupport().catch(() => null);
-  if (support) captureSupport.value = support;
-  try {
-    const [task, bridge] = await Promise.all([
-      getRc003TaskStatus(),
-      getRc003BridgeSnapshot().catch(() => null),
-    ]);
-    rc003Task.value = task;
-    if (rc003FirstReconcile) {
-      rc003FirstReconcile = false;
-      if (!rc003CaptureBusy.value) {
-        rc003CaptureEnabled.value = task.enabled;
-      }
-    }
-    if (bridge) {
-      rc003BridgePhase.value = bridge.phase;
-      rc003CaptureHealth.value = bridge.captureHealth;
-      rc003CaptureUnavailable.value = normalizeCaptureUnavailable(
-        bridge.captureUnavailable,
-      );
-      rc003CaptureRevoked.value = normalizeCaptureRevoked(bridge.captureRevoked);
-    }
-  } catch {
-    // 对账失败：状态保持当前值（缓存或 null），等下一秒轮询重试
-    //（与既有 interval 行为一致）。
-  }
-};
-
-/**
- * 逐键「自定义按键」开关（2026-12-07 用户设计稿）。
- *
- * 打开任意一个键的开关都需要帮助程序在报告层清键：
- * - 助手还没起来（冷启动）：先弹确认弹窗，再走一次 Windows 授权（enable 会
- *   等待授权流程结束）；成功后**才**把这个键写进集合，避免"授权失败但界面已开"。
- * - 助手已在运行：直接写集合（保存映射即重算目标集），不重复弹窗/授权。
- * - 关掉最后一个开着的键：顺手结束助手（开关全关 = 不再需要报告层清键）。
- *
- * 开关是"意图 + 实际生效"分离的：集合里的键即使助手暂时没生效也保持开态，
- * 由说明块里的失败/失效/需重新授权文案解释（captureFailure 等）。
- */
-const showCaptureConfirm = ref(false);
-const pendingReplaceButton = ref<RemoteButton | null>(null);
-const replaceBusy = ref(false);
-/**
- * 开关输入框的校正代次（同 2026-09-25 的原生复选框教训）：浏览器在点击瞬间
- * 先翻转 checked；操作被取消/失败时绑定值前后不变，Vue 判定无变化、不会生成
- * DOM 补丁，界面就会显示成"已开"。取消或失败后递增代次，输入框按持久化值
- * 重建，比手工改 DOM 更确定（jsdom 与真机一致）。
- */
-const replaceSwitchEpoch = ref(0);
-
-async function toggleReplace(button: RemoteButton, event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement | null;
-  if (!input) return;
-  if (replaceBusy.value) {
-    input.checked = replaceOn(button);
-    return;
-  }
-  // 映射未读回（IPC 未返回）：开关已置灰，这里再守一道——合成事件可绕过
-  // disabled，带着空映射去保存会覆盖磁盘上的动作。
-  if (!mappingsLoaded.value) {
-    input.checked = replaceOn(button);
-    return;
-  }
-  // 本机不可用（ARM64）：同上，再守一道。
-  if (captureUnsupported.value) {
-    input.checked = replaceOn(button);
-    return;
-  }
-  const next = input.checked;
-  if (next && rc003CaptureEnabled.value !== true) {
-    // 冷启动：先确认 + 授权，成功后才真正打开那个键的开关。
-    pendingReplaceButton.value = button;
-    showCaptureConfirm.value = true;
-    input.checked = false;
-    return;
-  }
-  await applyReplace(button, next);
-}
-
-function confirmCaptureDialog(): void {
-  showCaptureConfirm.value = false;
-  const button = pendingReplaceButton.value;
-  pendingReplaceButton.value = null;
-  if (button) void applyReplace(button, true);
-}
-
-function closeCaptureDialog(): void {
-  showCaptureConfirm.value = false;
-  pendingReplaceButton.value = null;
-  // 不开启：开关 DOM 在点击瞬间已被浏览器翻转；按持久化值重建输入框。
-  replaceSwitchEpoch.value += 1;
-}
-
-/**
- * 「自定义按键」是 8 个键共用的一个设置（2026-12-08 用户要求）：
- * 打开任意一个键的开关 = 全部同步打开；关闭任意一个 = 全部同步关闭。
- * 持久化失败时回退到操作前的集合并显示原因。
- */
-async function persistReplaceAll(on: boolean): Promise<boolean> {
-  const before = [...(mappings.value.replace ?? [])];
-  const ordered = on ? [...REPLACE_BUTTON_ORDER] : [];
-  mappings.value = { ...mappings.value, enabled: true, replace: ordered };
-  const ok = await persist();
-  if (!ok) {
-    mappings.value = { ...mappings.value, replace: before };
-  }
-  return ok;
-}
-
-async function applyReplace(button: RemoteButton, on: boolean): Promise<void> {
-  if (replaceBusy.value) return;
-  replaceBusy.value = true;
-  rc003CaptureBusy.value = true;
-  rc003CaptureFailureRaw.value = null;
-  rc003BridgeFailed.value = false;
-  try {
-    if (on) {
-      if (rc003CaptureEnabled.value !== true) {
-        const next = await enableRc003Capture();
-        rc003Task.value = next;
-        if (next.lastError) {
-          rc003CaptureFailureRaw.value = next.lastError;
-          return;
-        }
-        rc003CaptureEnabled.value = next.enabled;
-        if (next.enabled !== true) return;
-      }
-      await persistReplaceAll(true);
-    } else {
-      const saved = await persistReplaceAll(false);
-      if (!saved) return;
-      // 全部关闭（8 个开关同步） → 结束助手（开关全关 = 不再需要报告层清键）。
-      if ((mappings.value.replace?.length ?? 0) === 0 && rc003CaptureEnabled.value === true) {
-        const next = await disableRc003Capture().catch((error: unknown) => {
-          rc003CaptureFailureRaw.value =
-            error instanceof Error ? error.message : String(error);
-          return null;
-        });
-        if (next) {
-          rc003Task.value = next;
-          if (!next.lastError) rc003CaptureEnabled.value = next.enabled;
-          else rc003CaptureFailureRaw.value = next.lastError;
-        }
-      }
-    }
-    reportFrontendEvent({
-      event: "rc003_capture_toggle",
-      phase: "completed",
-      result: "passed",
-      reason: reasonToken("replace_button", on ? "enabled" : "disabled"),
-    });
-  } catch (error) {
-    rc003CaptureFailureRaw.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    replaceBusy.value = false;
-    rc003CaptureBusy.value = false;
-    // 实际状态与操作目标不一致（取消/失败）时重建输入框，纠正被浏览器翻转的 DOM。
-    if (replaceOn(button) !== on) replaceSwitchEpoch.value += 1;
-  }
-}
-
 /** 页面挂载：读取授权/桥接对账、映射与偏好，并订阅边沿与手势事件。 */
 onMounted(async () => {
   const setupStarted = performance.now();
@@ -3293,9 +2738,6 @@ onMounted(async () => {
     .catch(() => {
       // 读取失败不提示（旧后端或缺省）。
     });
-  // 授权/桥接对账**尽早启动**（与映射加载并行）：缓存只负责首帧渲染，
-  // 权威纠正（卸载后重装回落、授权变化）越早落地越好。
-  const rc003ReconcileStarted = reconcileRc003Task();
   // 首帧只等三项**必需**数据：映射、快照、锁定偏好——它们决定那两个开关的初值与
   // 配置内容的首次渲染。其余三项（应用候选、常用语入口、组合动作芯片）不影响首帧
   // 布局，之前却挤在同一条链上：`listPresetApps` 实测 379 ms（要探测已安装应用），
@@ -3437,12 +2879,8 @@ onMounted(async () => {
   }
   unlistenShortcutCapture = stopShortcutCaptureEvents;
 
-  // 对账函数定义在 onMounted 之前（挂载开头就启动它，与映射加载并行）。
-  await rc003ReconcileStarted;
-
   snapshotTimer = window.setInterval(async () => {
     mappingSnapshot.value = await getButtonMappingSnapshot();
-    await reconcileRc003Task();
     // 按住集合对账：快照是并集真值（覆盖漏事件漂移）。
     if (rawInput.value?.activeButtons) {
       activeButtons.value = new Set(rawInput.value.activeButtons);
