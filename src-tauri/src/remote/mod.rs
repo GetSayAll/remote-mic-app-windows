@@ -19,7 +19,7 @@ pub use runtime::{
 /// 私有运行时需要的公开宿主能力。
 ///
 /// 私有实现只能通过这些接口读取会员与平台状态；Windows 额外携带音频、按键
-/// 引擎与语音会话句柄，避免私有层复制一套下游。前端拿不到这些类型。
+/// 引擎、语音会话与手机触控板指针句柄，避免私有层复制一套下游。前端拿不到这些类型。
 #[allow(dead_code)]
 pub struct PhoneRemoteAccess {
     pub platform: Arc<dyn crate::platform::PlatformRuntime>,
@@ -37,6 +37,9 @@ pub struct PhoneRemoteAccess {
     pub button_mapping: Option<Arc<sayall_windows::button_mapping::ButtonMappingRuntime>>,
     #[cfg(windows)]
     pub voice: Option<sayall_windows::phone_voice::PhoneVoiceAccess>,
+    /// 手机触控板的 SendInput 注入与光标光圈；仿真/公开构建为 `None`。
+    #[cfg(windows)]
+    pub pointer: Option<Arc<sayall_windows::phone_pointer::PhonePointerRuntime>>,
 }
 
 pub fn install(access: PhoneRemoteAccess) -> Arc<dyn PhoneRemoteRuntime> {
