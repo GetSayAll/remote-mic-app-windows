@@ -2,7 +2,8 @@
 
 - 发现日期：2026-12-10（用户现场；日志取证窗口 2026-12-10T01:33Z–01:54Z，取这份快照时
   重连仍在继续，`ble_connect` 最后一次失败在 01:58Z）
-- 状态：已修复（前端提示），等待真机验证
+- 状态：已修复；**根因与恢复路径真机 `passed`（RC001，2026-12-10T03:13Z）**；
+  RC003 未验证（`deferred`）；排查卡 UI 仅自动化覆盖（见「验证」）
 - 影响范围：1.9.19（`3914a31c`）；Windows 10.0.19041 x64；RC001 真机；连接页
   （非首次设置向导）
 - 功能点：连接页状态文案与长时间重连排查提示
@@ -78,8 +79,31 @@
 - 全量前端：`vitest run` → `passed`（57 个测试文件 / 770 通过 / 10 跳过；基线为
   同步 main 1.9.86 之后的版本）
 - `vue-tsc --noEmit`：`passed`（退出码 0，无输出）
-- 真机：`deferred`——需要把 RC001/RC003 拿到另一台电脑配对后带回，确认卡片在约 60 秒
-  出现、删除配对并重新配对后能恢复；本次只有日志证据，没有做到现场复现。
+
+### 真机（2026-12-10T03:12–03:13Z，RC001，`pid=10896`）
+
+用户按「删除配对 → 重新配对」操作，日志给出完整前后对照：
+
+| 时间 | 事实 |
+| --- | --- |
+| 01:33–03:12 | 重连继续失败；`ble_device phase=access … is_paired=yes`（03:12:31 之前一直是 yes） |
+| 03:12:31.689 | **`is_paired=no`** —— 本机配对记录已被删除（此前的候选清单里从未出现过这个值） |
+| 03:12:39.972 | 删除后的最后一次失败：`attempt=10 error_code=gatt_unreachable`（旧地址仍在重试） |
+| 03:12:58.693 | 连接页扫描：`ble_scan filter total_paired_count=1 supported_count=1` / `found_count=1` —— **重新配对已生效** |
+| 03:12:59.904 | `raw_input scan … matched_device_count=1 target_known=yes reason=matched` + `device_change action=device_arrived phase=ready` —— 遥控器按键通道回来了 |
+| 03:13:00.124 | `ble_connect_stage stage=device_from_address passed`；`ble_device phase=created link_status=connected`；`is_paired=yes` |
+| 03:13:01.140 | `ble_service_path … characteristic_probe terminal_result=passed` |
+| 03:13:02.267 | **`ble_connect phase=completed terminal_result=passed attempt=0`** |
+| 03:13:36–03:13:38 | `remote_battery level=59 connection_generation=589`、`map_edges`/`map_fire button=Back`、`map_inject echo_delta=2` —— 按键与映射恢复正常 |
+
+结论：**根因判定 `passed`**（旧配对记录失效 → 删除并重新配对即恢复），与 01:33 段落里
+「`is_paired=yes` 但 `ble_link observed` 全段为 0、`ble_adv target_absent`」的判据闭合。
+`attempt=0` 且 `reconnecting=false` 说明这次是用户主动连接成功，不是重连自愈——与
+「没有纯软件恢复路径」的判断一致。
+
+- 排查卡 UI：`deferred` —— 本次是用户直接按经验操作，没等到第 5 次重连（60 秒）观察卡片
+  是否出现，界面部分仍只有自动化覆盖（`ConnectionPage.test.ts` 的 3 例 + 优先级 1 例）。
+- RC003：`deferred` —— 未做同一实验（需要第二支遥控器在另一台主机上配对）。
 
 ## 未做（下一步候选）
 
