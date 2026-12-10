@@ -48,6 +48,12 @@ describe("排查卡文案", () => {
     expect(RECONNECT_REPAIR_STEPS[1]).toContain("重新配对");
   });
 
+  it("第二步先在 Windows 删除配对，再重置遥控器（2026-12-10 用户指定顺序）", () => {
+    const step = RECONNECT_REPAIR_STEPS[1];
+    expect(step.indexOf("删除")).toBeLessThan(step.indexOf("重置"));
+    expect(step).toContain("「主页」+「菜单」");
+  });
+
   it("英文界面有对应翻译", () => {
     expect(ENGLISH_TRANSLATIONS[RECONNECT_REPAIR_TITLE]).toBeTruthy();
     expect(ENGLISH_TRANSLATIONS[RECONNECT_REPAIR_LEAD]).toContain("pair");

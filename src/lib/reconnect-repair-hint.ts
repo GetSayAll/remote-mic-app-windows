@@ -22,7 +22,7 @@ export const RECONNECT_REPAIR_LEAD =
   "如果这支遥控器最近在别的电脑、手机或电视上配对过，这台电脑里的配对记录已经失效，它不会自己连回来。";
 export const RECONNECT_REPAIR_STEPS = [
   "先按一下遥控器的任意键唤醒它，等 10 秒看是否自动恢复。",
-  "仍不行：同时长按「主页」+「菜单」重置遥控器，在 Windows 蓝牙设置里删除这支遥控器，再按「TV」键约 3 秒重新配对。",
+  "在 Windows 蓝牙设置里先删除这支遥控器 → 同时长按「主页」+「菜单」重置蓝牙，重新配对连接",
 ] as const;
 
 export interface ReconnectRepairHintInput {
