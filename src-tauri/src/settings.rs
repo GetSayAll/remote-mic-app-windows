@@ -448,12 +448,19 @@ impl SettingsStore {
         }
         // 逐条容错：单个按键/动作/档案损坏只保留（或丢弃）它自己，
         // 不再让整份配置拒载（2026-12-04 用户反馈：一处问题导致整体丢失）。
+        // 结构版本 < 8 还需要旧全局「全按键支持」意图（settings.json）迁移成
+        // 逐键「自定义按键」集合；同一把锁保护，读设置不会产生嵌套锁。
+        let legacy_capture_on = self
+            .load_unlocked()
+            .map(|settings| settings.rc003_capture_enabled)
+            .unwrap_or(false);
         let (mappings, repairs) = serde_json::from_str::<ButtonMappings>(&contents)
             .map_err(|error| format!("解析按键映射失败：{error}"))?
             // 旧文件（结构版本 < 1）按旧版自动连发行为迁移为显式开关，
             // 再宽容修复单格残值，最后统一校验并盖章为当前版本。
             .migrate_legacy_hold_repeat()
             .migrate_preset_focus_profiles()
+            .migrate_per_button_replace(legacy_capture_on)
             .repaired_for_load();
         log_button_mapping_repairs(&repairs);
         mappings
@@ -609,11 +616,15 @@ impl SettingsStore {
         // 旧导出（无显式开关）走与本地加载相同的迁移；单个坏槽位同样
         // 只保留它自己，不让整份导入被拒。导入是用户显式覆盖，
         // 允许替换读不出的现有文件，但覆盖前同样留时间戳备份。
-        let (mappings, repairs) = configuration
+        // 「自定义按键」开关与这台电脑的系统授权绑定，不随配置文件迁移：
+        // 导入只搬动作与档案，避免在未授权/另一台电脑上悄悄清键。
+        let (mut mappings, repairs) = configuration
             .button_mappings
             .migrate_legacy_hold_repeat()
             .migrate_preset_focus_profiles()
+            .migrate_per_button_replace(false)
             .repaired_for_load();
+        mappings.replace.clear();
         log_button_mapping_repairs(&repairs);
         self.replace_button_mappings(mappings)
     }
@@ -2615,6 +2626,64 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(on_disk.schema_version, BUTTON_MAPPINGS_SCHEMA_VERSION);
 
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 2026-12-07：结构版本 < 8 的加载迁移——旧全局「全按键支持」意图搬进逐键
+    /// replace 集合，映射总开关恒 true；旧开关关闭时 replace 保持空集。
+    #[test]
+    fn load_migrates_legacy_capture_intent_into_per_button_replace() {
+        let base = mapping_test_dir("replace-migration");
+        let store = SettingsStore::new(base.join("settings.json"));
+        std::fs::write(
+            store.button_mappings_path(),
+            r#"{"schemaVersion":7,"enabled":false,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#,
+        )
+        .unwrap();
+        store.save_rc003_capture_enabled(true).unwrap();
+
+        let loaded = store.load_button_mappings().unwrap();
+        assert!(loaded.enabled, "总开关取消后加载迁移恒 true");
+        assert_eq!(loaded.schema_version, BUTTON_MAPPINGS_SCHEMA_VERSION);
+        assert_eq!(
+            loaded.replace.len(),
+            sayall_windows::send_input::REPLACE_CAPABLE_BUTTONS.len(),
+            "旧开启意图搬进 8 个可见键的 replace，升级前后行为不变"
+        );
+        assert!(loaded
+            .replace
+            .contains(&sayall_windows::raw_input::RemoteButton::Ok));
+
+        let base2 = mapping_test_dir("replace-migration-off");
+        let store2 = SettingsStore::new(base2.join("settings.json"));
+        std::fs::write(
+            store2.button_mappings_path(),
+            r#"{"schemaVersion":7,"enabled":false,"actions":{}}"#,
+        )
+        .unwrap();
+        store2.save_rc003_capture_enabled(false).unwrap();
+        let loaded2 = store2.load_button_mappings().unwrap();
+        assert!(loaded2.enabled);
+        assert!(loaded2.replace.is_empty(), "旧开关关闭时不搬替换意图");
+
+        let _ = std::fs::remove_dir_all(base);
+        let _ = std::fs::remove_dir_all(base2);
+    }
+
+    /// 「自定义按键」与这台电脑的系统授权绑定，不随配置文件迁移：导入清空 replace。
+    #[test]
+    fn import_clears_per_button_replace() {
+        let base = mapping_test_dir("import-replace");
+        let store = SettingsStore::new(base.join("settings.json"));
+        let path = base.join("import.json");
+        std::fs::write(
+            &path,
+            r#"{"formatVersion":1,"buttonMappings":{"schemaVersion":8,"enabled":true,"replace":["ok"],"actions":{}}}"#,
+        )
+        .unwrap();
+        let imported = store.import_button_mappings(&path).unwrap();
+        assert!(imported.replace.is_empty(), "导入不携带逐键清键意图");
+        assert!(imported.enabled);
         let _ = std::fs::remove_dir_all(base);
     }
 

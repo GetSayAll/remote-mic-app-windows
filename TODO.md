@@ -7,8 +7,9 @@
   零次状态变化、`raw_input reason=no_remote_hid`。
 - [x] 修复（仅提示）：连接页新增排查卡「遥控器没有响应这台电脑」——条件式说明
   「如果最近在别的电脑、手机或电视上配对过……」，按钮「打开蓝牙设置」，步骤为
-  ①按键唤醒 ②重置 + 删除本机配对 + 「TV」键 3 秒重新配对；重连期间状态行改为
-  「正在寻找遥控器（第 N 次自动重试）…」。记录见
+  ①按键唤醒 ②重置 + 删除本机配对 + 「TV」键 3 秒重新配对。状态行按 2026-12-09 的
+  空口探测结论优先：`remoteAbsent=true` 用「暂时没找到遥控器…」，只有在探测尚未确认
+  缺席且仍在重连时才改用「正在寻找遥控器（第 N 次自动重试）…」。记录见
   `Bugs/2026-12-10-remote-paired-on-other-host.md`。
 - [x] 自动化 `passed`：`vitest run` 57 文件 / 832 通过 / 10 跳过。
 - [ ] 真机 `deferred`：RC001 与 RC003 各一次「拿去别的电脑配对 → 带回」复现，确认
@@ -16,6 +17,37 @@
 - [ ] 候选改进（未做，需产品决定）：应用内「一键重新配对」
   （`UnpairAsync` + 扫描 + `PairAsync`）。删除配对不可逆、且遥控器必须先进入配对模式，
   只能由用户显式点击，不能自动执行；是否值得做取决于真机复现频率。
+
+## 连接页常见问题删除（2026-12-09）
+
+- [x] 删除连接页底部「常见问题（点开查看）」折叠模块，以及仅它使用的 `.usage-hint-details` / `.faq` 样式与英文词条；页面其余引导文案不变。自动化 `pnpm test` 791 passed / 10 skipped、`pnpm build` 通过。
+- [ ] `deferred`：安装包/真机目视确认连接页底部不再显示常见问题。
+
+## 按键页底栏简化（2026-12-09，实现完成，本地测试包待验）
+
+- [x] 删除按键页底部整块（保存配置 / 导入配置 / 导出配置 / 恢复默认 / 锁定当前按键 / 监听启停）。按键配置仍修改即自动保存；导入导出移到设置 → 通用「个性化配置」，沿用原 `.json` 导入导出与热加载，导入后没有逐键「自定义按键」时结束不再需要的增强捕获。
+- [x] 「锁定当前按键」固定开启：不再提供用户设置，也不再读取旧设置值；按实体遥控器始终保留当前编辑项，按键高亮与语音不受影响。
+- [x] 顶部遥控器信息卡片上下内边距 9→14px（高度 +10px），卡片阴影下移累计 12px；顶部固定区高度 +8px（顶部到语音键间距 +8px），按键卡片高度 78→82（外层不变；内部灰色动作块高度 −2px，上下各 1px）；编辑/速度卡片去掉投影以消除卡片间阴影带，滚动区底部留白 8px；所有侧边栏页面主标题距内容顶部统一 18px（对齐推荐页嵌入站点）；窗口默认/最小高度 800→772。
+- [x] 自动化 `passed`（2026-12-09）：`pnpm test` 791 passed / 10 skipped；`pnpm build`（含 `vue-tsc`）通过；`cargo check -p sayall-windows-app`、`cargo fmt --all -- --check`、`tauri.conf.json` 解析通过。
+- [ ] `deferred`：本地测试包安装后的视觉与交互验收（底栏消失、设置页「个性化配置」导入导出、锁定常开、各页标题距离、772 高度）；遥控器真机按键/高亮回归。
+
+## iPhone 触控板控制 Windows（2026-12-08，实现完成，真机待验收）
+
+- [x] 在 Windows Nearby 宣告 `pointerEventsV1`，解析 `pointerMove` / `pointerButton`，复用现有加密 TCP 会话。私有 `windows-remote` 已实现能力协商、字段校验、会话代次与断连释放；公开宿主只通过现有注入边界消费。
+- [x] Windows 使用 `SendInput` 注入相对鼠标移动、左键单击和拖动；断连、取消、睡眠和退出必须释放左键。实现位于 `crates/sayall-windows/src/phone_pointer.rs`；锁屏/睡眠/显示变化/退出与断连路径统一 `release_all`，失败保留 `needs_release` 并在下一事件前重试。
+- [x] 新增 Windows 光标光圈：透明、置顶、点击穿透，按 Mac 36pt 双环规格实现。Windows 原生分层窗口；速度 2–70 → 1.0–2.2（smoothstep），未按下停止移动 240ms 收起。
+- [ ] 真机验收：Windows 10/11、Bonjour/扫码、首次校验码、多屏缩放、管理员窗口、独占全屏、语音并发、重连和异常释放。**自动化与 Windows 交叉编译 passed；真机 deferred**，按 [Testing/WindowsPhonePointer.md](Testing/WindowsPhonePointer.md) 执行。
+- 方案：[docs/plan/2026-12-08-iphone-touchpad-pointer.md](docs/plan/2026-12-08-iphone-touchpad-pointer.md)。全屏触控板 UI 仍在 iPhone；本次不涉及微信小程序/网页中继。
+
+## 逐键「自定义按键」改版（2026-12-07，用户设计稿拍板）
+
+- [x] 按键页删除头部「自定义按键」总开关与「全按键支持」开关；映射配置恒生效。8 个有原生按键效果的键（↑ ↓ ← →、确定、主页、菜单、TV）的设置卡片标题行增加「自定义按键」开关（**8 键共用同一设置**：开任意一个全部同步开、关任意一个全部同步关，2026-12-08 用户要求），说明块按"没打开时两件事都会发生 / 打开后只执行你设置的动作"白话展示；电源/返回/音量± 无原生效果不显示开关。实现：`src/pages/ButtonsPage.vue`、`src/components/EnhancedCaptureConfirmDialog.vue`、`src/styles.css`（本地样式）、`docs/product/button-behavior.md` §3。
+- [x] 数据与目标集：`button-mappings.json` 升到 schema 8，新增 `replace` 集合（空集省略）；报告层清键目标 = 三键恒接管 ∪ 开了开关且确实有动作的键（无动作不清键，防死键）。旧全局「全按键支持」开启用户在加载时把 8 个可见键搬进集合，行为不变；映射总开关 `enabled` 迁移后恒 true；导入配置不携带 `replace`。实现：`send_input.rs`、`lib.rs`、`rc003_bridge.rs`（目标集口径不变）、`src-tauri/settings.rs`。
+- [x] 打开流程：冷启动先弹确认（「开启“自定义按键”？」）再走一次 Windows 授权，成功后写入集合；助手已在运行时再开其他键直接生效不弹窗；关掉最后一个开关结束助手；恢复默认/导入清空集合后同样结束助手。失败/授权失效/开着没生效沿用 `capture-switch.ts` 用户语言，名称改为「自定义按键」。
+- [x] 向导第④步「全按键支持」整步删除（`FullKeyStep.vue` 删除；旧进度 `step=full_key` 自动前进一步到输入工具，Rust/前端双侧迁移）；连接页常见问题与安装/验收文档同步为逐键口径。
+- [x] 自动化 `passed`（2026-12-07）：`pnpm vitest run` 全量通过（56 文件，含新逐键开关/弹窗/迁移用例）；`pnpm exec vue-tsc --noEmit`、`pnpm build` 通过；`cargo test -p sayall-windows --lib` 774 passed；`cargo test -p sayall-windows-app --lib` 253 passed；`cargo fmt --check` 通过。`src/runtime-simulation.ts` 针对新的无总开关页面更新断言。
+- [ ] `deferred`：RC001 / RC003 真机验收（逐键开关的冷启动授权、助手已运行加开、关最后一个结束助手、开着没动作不死键、升级迁移后旧用户行为不变）；本机测试包出包与安装验收。
+- [ ] `deferred`：公开宿主与私有 `windows-button-profiles` 注入组合的联合走查（按键页逐键开关与键位方案作用域并存）。
 
 ## 安装器许可页（2026-12-03）
 

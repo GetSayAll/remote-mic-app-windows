@@ -393,6 +393,19 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
 - 不记录适配器名称、USB 路径、接口编号或用户选择；换口后恢复仍以 `ble_connect`、
   `ble_link` 和 `raw_input` 为准。空口/适配器事实见 `ble_adv` 与 `ble_adapter`。
 
+### 遥控器缺席唤醒提示（2026-12-09）
+
+连续失败的空口探测（`ble_adv`）判为 `target_absent` 后，连接快照带
+`remote_absent=true`，连接页把通用的「连接出现问题，请稍后重试。」换成
+「暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。」。无线电全静默
+（`total_advertisements=0`）不触发——那指向适配器而不是遥控器休眠。
+
+- `frontend event=remote_absent_hint phase=shown result=unknown reason=scope_connection_attempt_<n>`：
+  提示首次出现；每个缺席区间只记一条（快照 `remoteAbsent` 从 false→true），`attempt`
+  与 `ble_connect` 对齐。用于确认提示真的到达用户，不改变重连或 GATT 决策。
+- 快照字段随 IPC 契约输出（`connection.remoteAbsent`）；连接成功后清零，新的空口
+  探测结论会改写它。不记录蓝牙地址、名称或扫描到的设备。
+
 ### 重连排查卡（2026-12-10）
 
 现场（`Bugs/2026-12-10-remote-paired-on-other-host.md`）：遥控器在另一台电脑上配对过，
@@ -406,8 +419,10 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
   `awaiting` + `matchedDeviceCount=0`」，阈值与向导重连排查卡一致（第 5 次 ≈ 60 秒）。
 - `frontend event=repair_hint phase=dismissed result=unknown reason=scope_connection_attempt_<n>_user_dismissed`：
   用户点「忽略此提醒」，只用于判断提示是否打扰，不代表问题已解决。
-- 同一份现场还改了连接页状态行：`reconnecting` 相位不再显示「连接出现问题，请稍后重试。」，
-  改为「正在寻找遥控器（第 N 次自动重试）…」；该文案是界面文案，不新增日志字段。
+- 状态行优先级（同日再次确认）：`remote_absent=true` 时仍用上面 2026-12-09 的
+  「暂时没找到遥控器…」；只有**探测尚未确认缺席**且仍在 `reconnecting` 时，才用
+  「正在寻找遥控器（第 N 次自动重试）…」取代「连接出现问题，请稍后重试。」。
+  该文案是界面文案，不新增日志字段；排查卡与状态行互相独立。
 - 判读顺序：先看 `ble_link phase=observed` 有没有出现过——整段为 0 说明链路从未建立
   （配对/在空口状态问题），不是连上后掉链；再看 `ble_adv reason=target_absent` 与
   `raw_input reason=no_remote_hid` 复核目标是否在向本机广播、按键通道是否在场。

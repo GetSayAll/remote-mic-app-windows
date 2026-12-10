@@ -41,6 +41,8 @@ pub mod button_profiles;
 /// 平台实现见 `clipboard_windows` 与 `phrase_insert_windows`。
 pub mod common_phrases;
 pub mod compatibility;
+/// RC003 D2 改绑生命周期守卫（采集器专用；状态机跨平台可单测）。
+pub mod d2_binding;
 mod diagnostic_log;
 pub mod file_dialog;
 /// 聚焦输入框的纯逻辑（跨平台可编译、可单测）。
@@ -63,6 +65,9 @@ pub mod instance_signal;
 pub mod key_host;
 #[cfg(windows)]
 pub mod phone_hid;
+/// 手机触控板指针注入与光标光圈：纯状态机跨平台可单测，Windows 注入与分层窗口
+/// 只在 `cfg(windows)` 下编译。
+pub mod phone_pointer;
 #[cfg(windows)]
 pub mod phone_voice;
 /// RC003 三键 ETW 派发管线与 §5.10 owner 交接（Phase 2 Stage 2）。
@@ -414,6 +419,11 @@ pub struct ConnectionSnapshot {
     pub reconnect_attempt: u32,
     pub power_notifications_available: bool,
     pub last_error: Option<String>,
+    /// 最近一次空口探测确认「无线电在工作、但目标遥控器不在广播」（2026-12-09）。
+    /// 界面据此把通用失败文案换成「按一下遥控器任意键」的唤醒提示；
+    /// 连接成功后清零，新的探测结论会改写它。
+    #[serde(default)]
+    pub remote_absent: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -621,6 +631,7 @@ impl Default for ConnectionSnapshot {
             reconnect_attempt: 0,
             power_notifications_available: false,
             last_error: None,
+            remote_absent: false,
         }
     }
 }
@@ -686,6 +697,9 @@ pub struct WindowsPlatform {
     etw_production_started: Arc<AtomicBool>,
     #[cfg(windows)]
     send_input: Arc<send_input_windows::SendInputRuntime>,
+    /// 手机触控板指针：SendInput 相对移动、左键成对释放与光标光圈。
+    #[cfg(windows)]
+    pointer: Arc<phone_pointer::PhonePointerRuntime>,
     /// 回眸文字捕获（默认关闭；状态机跨平台可单测，UIA 后端仅 Windows）。
     transcript_capture: Arc<transcript_capture::TranscriptCaptureRuntime>,
 }
@@ -749,6 +763,7 @@ impl Default for WindowsPlatform {
             let _ = power::disable_background_power_throttling();
             let audio = Arc::new(audio::AudioRuntime::new());
             let send_input = Arc::new(send_input_windows::SendInputRuntime::new());
+            let pointer = phone_pointer::PhonePointerRuntime::new();
             let injector: Arc<dyn MappingInjector> = Arc::new(
                 button_mapping::SendInputInjector::new(Arc::clone(&send_input)),
             );
@@ -857,9 +872,22 @@ impl Default for WindowsPlatform {
                 engine: button_mapping.sender(),
                 ble_state: runtime.state_handle(),
                 bound: etw_bound,
+                raw_input_snapshot: Arc::clone(&raw_input_snapshot),
                 on_attach: Some(etw_on_attach),
             });
             rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
+            // 生产意图通道：本进程持有按 PID 命名的意图管道，采集器校验属主
+            //（relay.allow 路径 + SHA-256）后才保持 D2 改绑；进程退出即恢复。
+            // v1 常开（无用户开关）；管道只在采集器可用时才产生实际改绑。
+            if crate::d2_binding::clear_legacy_intent_file() {
+                ble::gatt_note("d2_intent legacy_file=removed".to_owned());
+            }
+            match crate::d2_binding::start_intent_server() {
+                Ok(()) => ble::gatt_note("d2_intent channel=pipe result=ok".to_owned()),
+                Err(reason) => {
+                    ble::gatt_note(format!("d2_intent channel=pipe result=err reason={reason}"));
+                }
+            }
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
             key_suppressor::set_remote_hid_activity_notify(Box::new(move || {
@@ -894,6 +922,7 @@ impl Default for WindowsPlatform {
                 etw_pipeline,
                 etw_production_started: Arc::new(AtomicBool::new(false)),
                 send_input,
+                pointer,
                 transcript_capture,
             }
         }
@@ -988,7 +1017,7 @@ pub(crate) fn apply_enhanced_capture_state(
     rc003_bridge.set_capture_targets(
         effective,
         if effective {
-            button_mapping.mappings().mapped_mask()
+            button_mapping.mappings().capture_replace_mask()
         } else {
             0
         },
@@ -1137,7 +1166,7 @@ pub(crate) fn apply_shortcut_capture_suspension(
     rc003_bridge.set_capture_targets(
         effective,
         if effective {
-            button_mapping.mappings().mapped_mask()
+            button_mapping.mappings().capture_replace_mask()
         } else {
             0
         },
@@ -1258,6 +1287,8 @@ impl WindowsPlatform {
     /// （见 `graceful_exit` 模块头部的证据）。
     #[cfg(windows)]
     pub fn shutdown_ble_for_exit(&self, timeout: std::time::Duration) -> Result<(), PlatformError> {
+        // 手机触控板可能正按着左键：退出路径不执行析构，必须在这里显式释放并收回光圈。
+        self.pointer.shutdown();
         // 退出前先抬起可能仍按着的合成修饰键：助手会随应用退出（`--follow-app`），
         // 报告层解除钩子后没有任何通道还能改写 HID 报告（2026-11-26）。
         self.release_stuck_synth_before_capture_stop();
@@ -1782,7 +1813,7 @@ impl WindowsPlatform {
     /// 更新按键映射：持久化由 Tauri 层负责，这里热加载到引擎并同步门控配置。
     pub fn set_button_mappings(&self, mappings: send_input::ButtonMappings) {
         #[cfg(windows)]
-        let mapped_mask = mappings.mapped_mask();
+        let mapped_mask = mappings.capture_replace_mask();
         #[cfg(windows)]
         {
             // 组合动作执行器读的聚焦档案镜像：与映射同一次热加载更新。
@@ -1938,6 +1969,12 @@ impl WindowsPlatform {
                 .map(|host| host as Arc<dyn phone_voice::VirtualHidTrigger>),
             transcript: Some(Arc::clone(&self.transcript_capture)),
         }
+    }
+
+    /// 手机触控板指针：同一份运行时，不是拷贝。
+    #[cfg(windows)]
+    pub fn phone_pointer_runtime(&self) -> Arc<phone_pointer::PhonePointerRuntime> {
+        Arc::clone(&self.pointer)
     }
 
     /// UI「测试」按钮：聚焦当前前台应用输入框（异步受理，结果在快照的 `last_focus`）。
@@ -2481,6 +2518,7 @@ mod tests {
         let snapshot = serde_json::to_value(ConnectionSnapshot::default()).unwrap();
         assert_eq!(snapshot["voiceAudioHealth"], "unknown");
         assert!(snapshot["voiceAudioRateHz"].is_null());
+        assert_eq!(snapshot["remoteAbsent"], false);
     }
 
     #[test]
@@ -2801,10 +2839,25 @@ mod tests {
             ))),
         );
         let mut mappings = engine.mappings();
-        // UI「总开关」保存路径恒为 true；按键映射功能与全按键支持开关解耦。
+        // UI「总开关」保存路径恒为 true；按键映射功能与逐键「自定义按键」解耦。
         mappings.enabled = true;
         mappings.actions.insert(
             raw_input::RemoteButton::Back,
+            send_input::ButtonActions {
+                long: send_input::ButtonAction::Shortcut {
+                    chord: send_input::KeyChord {
+                        keys: vec![send_input::KeyCode::Escape],
+                    },
+                },
+                ..send_input::ButtonActions::default()
+            },
+        );
+        // 2026-12-07 逐键「自定义按键」：只有 replace 集合里的键会被清键。
+        // 同时钉住正反两侧——返回在集合里（且三键恒接管）；Home 已映射但不在
+        // 集合里，绝不能出现在目标集（否则就是把键无声替换掉）。
+        mappings.replace.insert(raw_input::RemoteButton::Back);
+        mappings.actions.insert(
+            raw_input::RemoteButton::Home,
             send_input::ButtonActions {
                 long: send_input::ButtonAction::Shortcut {
                     chord: send_input::KeyChord {
@@ -2850,7 +2903,11 @@ mod tests {
         assert_eq!(
             snapshot.target_usages,
             vec![0x0080, 0x0081, 0x00F1],
-            "enable 后目标集必须含已映射按键与三键的 usage"
+            "enable 后目标集 = 三键 + 开了「自定义按键」的已映射按键"
+        );
+        assert!(
+            !snapshot.target_usages.contains(&0x004A),
+            "已映射但没开「自定义按键」的 Home 不得进目标集"
         );
         assert_eq!(
             bridge.voice_synth_usage_for_test(),
@@ -2936,6 +2993,7 @@ mod tests {
         );
         let mut mappings = engine.mappings();
         mappings.enabled = true;
+        mappings.replace.insert(raw_input::RemoteButton::Home);
         mappings.actions.insert(
             raw_input::RemoteButton::Home,
             send_input::ButtonActions {
@@ -2960,8 +3018,8 @@ mod tests {
         bridge.set_voice_synth(Some(0x00E6));
         assert_eq!(
             bridge.snapshot().target_usages,
-            vec![0x004A, 0x0080, 0x0081, 0x00F1],
-            "开态目标集应为 Home + 三键"
+            vec![0x0080, 0x0081, 0x00F1],
+            "v1：报告层不再清键，开态目标集只剩三键（Home 由 D2 负责）"
         );
         assert_eq!(bridge.voice_synth_usage_for_test(), Some(0x00E6));
 
@@ -2979,8 +3037,8 @@ mod tests {
         apply_shortcut_capture_suspension(false, &enabled, &engine, &bridge, &hotkey, &tool);
         assert_eq!(
             bridge.snapshot().target_usages,
-            vec![0x004A, 0x0080, 0x0081, 0x00F1],
-            "恢复必须按当前映射重新下发目标"
+            vec![0x0080, 0x0081, 0x00F1],
+            "恢复必须按当前映射重新下发目标（v1：仅三键）"
         );
         assert_eq!(
             bridge.voice_synth_usage_for_test(),

@@ -2129,6 +2129,15 @@ fn should_probe_advertisement(reconnecting: bool, reconnect_attempt: u32) -> boo
                 && reconnect_attempt % ADVERTISEMENT_PROBE_INTERVAL == 0))
 }
 
+/// 下一次尝试是否维持「遥控器不在空口」标记（纯判定，单测覆盖）。
+///
+/// 本次探测给出结论就以探测为准（看到目标、或无线电全静默，都会清掉旧标记——
+/// 后者指向适配器而不是遥控器休眠）；本次没探测则沿用旧结论，直到连接成功
+/// （快照按默认值重建）或新的探测改写它。
+fn next_remote_absent(probe: Option<bool>, previous: Option<&ConnectionSnapshot>) -> bool {
+    probe.unwrap_or_else(|| previous.is_some_and(|snapshot| snapshot.remote_absent))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn attempt_connection(
     device_id: &str,
@@ -2164,13 +2173,18 @@ fn attempt_connection(
     )?;
     // 连续失败达到诊断阈值时做一次被动空口扫描（2026-11-25）：只读，不改变
     // 重连/GATT 决策；用于区分「遥控器不在空口」与「在空口但 Windows 连不上」。
+    // 探测结论同时写进快照（2026-12-09），界面据此显示“按一下遥控器任意键”的唤醒提示。
+    let mut probed_remote_absent: Option<bool> = None;
     if should_probe_advertisement(reconnecting, reconnect_attempt) {
         spawn_adapter_capability_probe(AdapterProbeTrigger::FailureStreak {
             attempt: reconnect_attempt,
         });
         if let Some(address) = bluetooth_address_from_device_id(device_id) {
             match advertisement_probe::probe_with_timeout(reconnect_attempt, address) {
-                Ok(observation) => gatt_note(advertisement_probe::probe_note(&observation)),
+                Ok(observation) => {
+                    probed_remote_absent = Some(observation.target_absent());
+                    gatt_note(advertisement_probe::probe_note(&observation));
+                }
                 Err(failure) => {
                     gatt_note(advertisement_probe::probe_failure_note(
                         reconnect_attempt,
@@ -2199,6 +2213,7 @@ fn attempt_connection(
         // 决定，与连接阶段无关；重建快照时若不带，界面就认不出"已连接那一支"是哪一行。
         remote_token: Some(crate::device_token(device_id)),
         reconnect_attempt,
+        remote_absent: next_remote_absent(probed_remote_absent, previous.as_ref()),
         ..ConnectionSnapshot::default()
     };
     apply_input_connection_phase(if reconnecting {
@@ -3580,6 +3595,7 @@ fn handle_control(
             // 发布在 Ready 而不是连接握手更早的时刻——此时的地址确实已经在用。
             if let Some(session) = session.as_ref() {
                 crate::remote_target::set(Some(session.address));
+                crate::button_mapping::note_session_active(true);
                 session.log_connection_parameters("ready");
                 // §5.4 绑定证据：主路径的 Uncached UUID 查询可能被 Windows
                 // 以 PnP 服务缓存直接应答（不上线路由）。这里用一个独立
@@ -4633,6 +4649,7 @@ impl PendingBleConnection {
 
     fn finish(mut self, name: String, model: RemoteModel) -> BleSession {
         self.release_diagnostic_link_observer("success");
+        set_active_remote_address(self.address, self.connection_generation);
         BleSession {
             connection_generation: self.connection_generation,
             battery_monitor: None,
@@ -5396,6 +5413,8 @@ impl BleSession {
         ));
         if !self.cleanup_started {
             self.cleanup_started = true;
+            // 断开/切换：旧遥控器的迟到按键不得再触发映射动作。
+            crate::button_mapping::note_session_active(false);
             self.battery_monitor.take();
             let mut best_effort_failures = 0u32;
             let link_status = self.device.ConnectionStatus().ok();
@@ -5576,6 +5595,7 @@ fn hex_value(value: u8) -> Option<u8> {
 impl Drop for BleSession {
     fn drop(&mut self) {
         let _ = self.close();
+        clear_active_remote_address(self.connection_generation);
     }
 }
 
@@ -5595,6 +5615,40 @@ pub struct DiagnosticLogMetadata {
     pub source_revision: String,
     pub build_channel: String,
     pub release_tag: String,
+}
+
+/// 当前连接遥控器的 BLE 地址（低 48 位）；0 = 未连接。
+/// 意图通道用它定向 D2 改绑（多台小米遥控器共享同一 VID/PID，不能按第一个匹配）。
+///
+/// 与 [`crate::remote_target`] 刻意分开：remote_target 在会话 Ready 发布、
+/// 断开后保留上次值（供 Raw Input/助手消歧）；D2 意图要求“应用已断开 ⇒ 不保持
+/// 改绑”，因此这里以 BleSession 生命周期为准（finish 写入、Drop 严格清除）。
+static ACTIVE_REMOTE_ADDRESS: AtomicU64 = AtomicU64::new(0);
+/// 写入代次：同地址快速重连时，旧会话的迟到 Drop 不得清掉新会话的地址。
+static ACTIVE_REMOTE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn active_remote_address() -> Option<u64> {
+    if ACTIVE_REMOTE_GENERATION.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    let value = ACTIVE_REMOTE_ADDRESS.load(Ordering::Acquire);
+    (value != 0).then_some(value)
+}
+
+fn set_active_remote_address(address: u64, generation: u64) {
+    // 先写地址再写代次（Release/Acquire 配对），读者看到新代次即看到新地址。
+    ACTIVE_REMOTE_ADDRESS.store(address & 0xFFFF_FFFF_FFFF, Ordering::Release);
+    ACTIVE_REMOTE_GENERATION.store(generation.max(1), Ordering::Release);
+}
+
+fn clear_active_remote_address(generation: u64) {
+    // 仅当全局仍是该会话的代次时清零（旧会话迟到 Drop 不得清掉新会话）。
+    let _ = ACTIVE_REMOTE_GENERATION.compare_exchange(
+        generation.max(1),
+        0,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    );
 }
 
 static DIAGNOSTIC_LOG_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
@@ -7116,6 +7170,31 @@ mod tests {
         let second = lock(&state).clone();
         assert_eq!(second.reconnect_attempt, 2);
         assert!(second.last_error.unwrap().contains("4 秒后"));
+    }
+
+    #[test]
+    fn remote_absence_hint_carries_until_new_probe_or_success() {
+        let mut absent = ConnectionSnapshot::default();
+        absent.remote_absent = true;
+        // 没探测：沿用上次结论，提示不闪断。
+        assert!(next_remote_absent(None, Some(&absent)));
+        // 新探测看到目标、或无线电全静默：清掉（后者指向适配器，不是遥控器休眠）。
+        assert!(!next_remote_absent(Some(false), Some(&absent)));
+        // 新探测再次确认缺席。
+        assert!(next_remote_absent(Some(true), Some(&absent)));
+        // 首次连接没有历史快照。
+        assert!(!next_remote_absent(None, None));
+    }
+
+    #[test]
+    fn reconnect_schedule_preserves_remote_absence_flag() {
+        let mut snapshot = ConnectionSnapshot::default();
+        snapshot.remote_absent = true;
+        let state = Arc::new(Mutex::new(snapshot));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut deadline = None;
+        schedule_reconnect(&state, &mut backoff, &mut deadline, "模拟断连");
+        assert!(lock(&state).remote_absent);
     }
 
     #[test]

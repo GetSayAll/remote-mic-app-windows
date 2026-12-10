@@ -44,6 +44,14 @@ pub(crate) struct AdvertisementProbe {
     pub elapsed_ms: u64,
 }
 
+impl AdvertisementProbe {
+    /// 判读表里的 `target_absent`：无线电收到了其它广告，但目标从未出现。
+    /// 无线电全静默（`total_count == 0`）不算——那指向适配器/扫描，而不是遥控器休眠。
+    pub(crate) fn target_absent(&self) -> bool {
+        !self.target_seen && self.total_count > 0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProbeStartFailure {
     pub error_code: &'static str,
@@ -387,6 +395,14 @@ mod tests {
             other_devices.contains("total_advertisements=9"),
             "{other_devices}"
         );
+    }
+
+    #[test]
+    fn target_absence_requires_radio_activity_but_no_target() {
+        assert!(observation(false, 0, 45).target_absent());
+        // 无线电全静默指向适配器/扫描，不应归因为“遥控器休眠”。
+        assert!(!observation(false, 0, 0).target_absent());
+        assert!(!observation(true, 3, 12).target_absent());
     }
 
     #[test]

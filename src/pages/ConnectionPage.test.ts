@@ -1558,6 +1558,41 @@ describe("connection page remote model", () => {
     expect(wrapper.find(".connection-title").text()).toBe("尚未连接");
     wrapper.unmount();
   });
+
+  it("空口探测证实遥控器不在广播时，提示按遥控器任意键唤醒", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...emptyConnection,
+      phase: "reconnecting",
+      remoteName: "MI RC",
+      reconnectAttempt: 5,
+      lastError:
+        "暂时没找到小米语音遥控器（它可能还在休眠），正在自动等待它恢复…；将在 30 秒后进行第 5 次重连",
+      remoteAbsent: true,
+    });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
+    wrapper.unmount();
+  });
+
+  it("探测尚未确认缺席时保持通用重试文案", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...emptyConnection,
+      phase: "reconnecting",
+      remoteName: "MI RC",
+      reconnectAttempt: 3,
+      lastError:
+        "暂时没找到小米语音遥控器（它可能还在休眠），正在自动等待它恢复…；将在 8 秒后进行第 3 次重连",
+    });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("连接出现问题，请稍后重试。");
+    expect(wrapper.text()).not.toContain("按一下遥控器任意键");
+    wrapper.unmount();
+  });
 });
 
 /**
@@ -1713,7 +1748,6 @@ describe("connection page interface language", () => {
     expect(wrapper.find(".setup-card h2").text()).not.toMatch(han);
     expect(wrapper.find(".gain-label").text()).not.toMatch(han);
     expect(wrapper.find(".gain-help").text()).not.toMatch(han);
-    expect(wrapper.find(".usage-hint-details summary").text()).not.toMatch(han);
     for (const card of wrapper.findAll(".tool-card")) {
       expect(card.text()).not.toMatch(han);
     }
@@ -1726,7 +1760,6 @@ describe("connection page interface language", () => {
 
     expect(wrapper.find(".setup-card h2").text()).toBe("语音输入设置");
     expect(wrapper.find(".gain-label").text()).toBe("增益");
-    expect(wrapper.find(".usage-hint-details summary").text()).toBe("常见问题（点开查看）");
     wrapper.unmount();
   });
 

@@ -8,6 +8,12 @@ const pageSource = readFileSync(join(process.cwd(), "src/pages/ButtonsPage.vue")
 const styles = readFileSync(join(process.cwd(), "src/styles.css"), "utf8");
 
 describe("按键页结构与样式同步", () => {
+  it("逐键开关样式已移除；重启提示有本地样式（2026-12-09 v1）", () => {
+    expect(pageSource).not.toContain("editor-replace-toggle");
+    expect(pageSource).not.toContain(".replace-note");
+    expect(pageSource).toContain(".reboot-hint");
+  });
+
   it("固定头部、滚动容器和按住摘要都有公开样式", () => {
     expect(pageSource).toContain("buttons-page mapping-page");
     expect(styles).toContain(".buttons-page.mapping-page");
@@ -15,7 +21,6 @@ describe("按键页结构与样式同步", () => {
       "mapping-fixed-top",
       "mapping-scroll-area",
       "mapping-header-copy",
-      "mapping-toggle-row",
       "mapping-hold-chip",
     ]) {
       expect(pageSource).toContain(className);
@@ -24,7 +29,7 @@ describe("按键页结构与样式同步", () => {
   });
 
   it("按键卡与动作格不再使用旧的固定高度/单行省略规则", () => {
-    expect(styles).toContain("height: 78px");
+    expect(styles).toContain("height: 82px");
     expect(styles).toContain("-webkit-line-clamp: 2");
   });
 });

@@ -291,7 +291,8 @@ nav { display: grid; gap: 4px; }
   margin: 0 8px 8px 0;
   /* 内容本身能在 800px 内放下时不再让 .content 产生页面滚动；
      底部/右侧的 8px 面板留白仍由外边距保留。 */
-  padding: 10px 13.5px 0 22px;
+  /* 2026-12-09：顶部留白对齐推荐页官网标题（嵌入站点距内容顶部 18px）。 */
+  padding: 18px 13.5px 0 22px;
   border-radius: 10px;
   background: var(--surface-canvas);
   overflow: auto;
@@ -546,8 +547,9 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
 .page-subtitle.is-failure { color: var(--warning-text); font-weight: 600; }
 /* 遥控器信息卡片（2026-10-04，对标 Mac mappingPage 右上卡片）：
    型号 + 状态/电量 + 重新连接；三种连接态高度一致，不插行、不抖动画布。
-   （2026-10-04 Andy：去掉左侧遥控器图标，卡片只留文字与操作。） */
-.remote-info-card { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: 0 8px 26px var(--shadow-card); }
+   （2026-10-04 Andy：去掉左侧遥控器图标，卡片只留文字与操作。
+   2026-12-09 Andy：顶部模块拉长 10px，上下内边距 9 → 14；阴影下移累计 12px。） */
+.remote-info-card { display: flex; align-items: center; gap: 12px; padding: 14px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: 0 20px 26px var(--shadow-card); }
 .remote-info-main { min-width: 0; display: grid; gap: 3px; }
 .remote-info-main strong { font-size: 13.5px; white-space: nowrap; }
 .remote-info-status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
@@ -689,7 +691,7 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
   width: 100%;
   min-width: 800px;
   height: 570px;
-  margin-bottom: calc(-570px * (1 - var(--map-scale)) + 5px);
+  margin-bottom: calc(-600px * (1 - var(--map-scale)) + 5px);
   flex: 0 0 auto;
   --map-scale: min(1, (100vw - 152px) / 800px, 100vh / 640px);
   transform: scale(var(--map-scale));
@@ -718,7 +720,7 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
    卡上出现两种时序。 */
 .anchor-dot { position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--pressed); opacity: 0; pointer-events: none; }
 .anchor-dot.visible { opacity: 1; }
-.mapping-card { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; height: 78px; padding: 4px 8px 8px; border-radius: 10px; border: 1px solid var(--border-strong); background: #fff; cursor: pointer; }
+.mapping-card { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; height: 82px; padding: 4px 8px 8px; border-radius: 10px; border: 1px solid var(--border-strong); background: #fff; cursor: pointer; }
 html[data-theme="dark"] .mapping-card { background: var(--card); }
 .mapping-card.left { left: 0; }
 .mapping-card.right { right: 0; }
@@ -781,7 +783,8 @@ html[lang="en"] .mapping-cell span {
   text-overflow: clip;
 }
 .mapping-icon { width: 15px; height: 15px; flex: 0 0 auto; color: var(--accent-text); }
-.mapping-cells { display: grid; flex: 1; min-height: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+/* 2026-12-09：外层卡片高度不变，灰色动作块高度 -2px（上下各留 1px）。 */
+.mapping-cells { display: grid; flex: 1; min-height: 0; margin: 1px 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .mapping-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 0; padding: 2px 3px; border: 0; border-radius: 6px; background: var(--mapping-neutral); text-align: center; cursor: pointer; transition: background-color 0.15s ease, box-shadow 0.15s ease; }
 .mapping-cell:hover { background: var(--accent-surface); box-shadow: inset 0 0 0 1px var(--accent-surface-strong); }
 .mapping-cell small { display: block; font-size: 10px; font-weight: 500; color: var(--muted); line-height: 1.1; }
@@ -832,7 +835,9 @@ html[lang="en"] .mapping-cell span {
 .voice-badge { margin-left: auto; font-size: 12px; font-weight: 600; min-height: 20px; padding: 2px 6px; }
 .voice-badge.active { color: var(--pressed-text); background: var(--pressed-surface); }
 .voice-note { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.3; }
-.mapping-editor { margin-top: 10px; }
+/* 2026-12-09：编辑卡与速度卡之间只留背景色；卡片自带阴影会在 8px
+   间隙里叠成一条灰色阴影带（用户反馈"像多了一条白色阴影条"）。 */
+.mapping-editor { margin-top: 10px; box-shadow: none; }
 .mapping-editor h2 { margin: 0 0 3px; }
 .mapping-editor .muted { font-size: 13px; margin: 0; }
 .preset-groups { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
@@ -868,17 +873,7 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .safe-capture-toggle { margin-top: 10px; white-space: normal; }
 .safe-capture-hint { margin-left: 2px; font-size: 12.5px; }
 .editor-note { margin-top: 10px; font-size: 12.5px; }
-.mapping-footer { margin-top: 6px; margin-bottom: 6px; display: flex; align-items: center; gap: 12px; padding: 11px 16px; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
-html[data-theme="dark"] .mapping-footer { background: var(--card); }
-.mapping-footer-status { display: flex; align-items: center; gap: 7px; font-size: 13px; flex-wrap: wrap; }
-.mapping-footer-status small { color: var(--muted); font-size: 12.5px; }
-.lock-hint { font-size: 12.5px; }
-.footer-listener-toggle { min-height: 24px; padding: 2px 10px; font-size: 12.5px; }
-.mapping-footer .button-row { margin-left: auto; }
 .mapping-status { margin: 10px 0 0; }
-.usage-hint-details { margin-top: 10px; font-size: 13px; }
-.usage-hint-details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-.usage-hint-details ol { margin: 8px 0 0; padding-left: 18px; line-height: 1.6; font-size: 13px; color: var(--text-subtle-strong); }
 .voice-hotkey-row { margin-top: 10px; }
 .voice-hotkey-row p { margin: 0; font-size: 13px; }
 .voice-hotkey-presets { justify-content: flex-start; margin-top: 8px; }
@@ -907,6 +902,8 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
 /* ---- 连接页 Mac 风格概览（2026-11-29）----
    左：遥控器状态与真机图 + 设备选择；右：移动端 + 语音设备；
    语音输入设置保持原来的通栏横向三列。 */
+/* 2026-12-09：连接页底部留 8px，与推荐页内容区一致。 */
+.connection-page { padding-bottom: 8px; }
 .connection-overview {
   display: grid;
   grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.65fr);
@@ -1181,19 +1178,11 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
   line-height: 1.4;
 }
 .checklist .mark { color: var(--muted); font-size: 12.5px; font-weight: 600; text-align: right; }
-.faq { margin-top: 12px; }
-.faq ul {
-  margin: 8px 0 0;
-  padding-left: 18px;
-  line-height: 1.55;
-  font-size: 13px;
-  color: var(--text-subtle-strong);
-}
 /* 开关对账中的占位（与按键页 / 关于页同尺寸；本页样式集中在全局表）。 */
 .toggle-placeholder { width: 34px; height: 20px; flex: none; }
 
 @media (max-width: 1020px) {
-  .content { padding: 20px 13.5px 26px 22px; }
+  .content { padding: 18px 13.5px 26px 22px; }
   .two-column { grid-template-columns: 1fr; }
   .connection-overview,
   .connection-overview.is-legacy { grid-template-columns: 1fr; }
@@ -1210,7 +1199,7 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
 }
 
 @media (max-height: 760px) {
-  .content { padding-top: 16px; padding-bottom: 18px; }
+  .content { padding-top: 18px; padding-bottom: 18px; }
   .page-header { margin-bottom: 10px; }
   .card { padding: 12px; }
   .setting-row { padding: 7px 0; }
@@ -1247,7 +1236,8 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
 .mapping-fixed-top {
   flex: 0 0 auto;
   z-index: 5;
-  padding-bottom: 6px;
+  /* 2026-12-09：顶部固定区高度 +8px（边界阴影随之下移），内容由固定区推动。 */
+  padding-bottom: 14px;
   background: var(--surface-canvas);
   box-shadow: 0 10px 10px -10px rgba(0, 0, 0, 0.18);
 }
@@ -1257,8 +1247,10 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding-top: 6px;
-  padding-bottom: 0;
+  /* 2026-12-09：顶部固定区已增高 8px，这里保留原有 10px 起始间距；
+     底栏删除后给内容底部留 8px 呼吸空间。 */
+  padding-top: 10px;
+  padding-bottom: 8px;
 }
 .mapping-header-copy {
   flex: 1 1 auto;
@@ -1294,13 +1286,13 @@ html[data-theme="dark"] .mapping-footer { background: var(--card); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mapping-canvas { margin-bottom: calc(-570px * (1 - var(--map-scale)) + 5px); }
+.mapping-canvas { margin-bottom: calc(-600px * (1 - var(--map-scale)) + 5px); }
 .mapping-card {
   position: absolute;
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  height: 78px;
+  height: 82px;
   padding: 4px 8px 8px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
@@ -1360,7 +1352,8 @@ html[lang="en"] .mapping-cell span {
   overflow: hidden;
   text-overflow: clip;
 }
-.mapping-cells { display: grid; flex: 1; min-height: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+/* 2026-12-09：外层卡片高度不变，灰色动作块高度 -2px（上下各留 1px）。 */
+.mapping-cells { display: grid; flex: 1; min-height: 0; margin: 1px 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .mapping-cell {
   display: flex;
   flex-direction: column;
@@ -1389,16 +1382,3 @@ html[lang="en"] .mapping-cell span {
   white-space: normal;
 }
 .voice-card { cursor: default; justify-content: center; }
-.mapping-footer {
-  margin-top: 6px;
-  margin-bottom: 6px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 11px 16px;
-  flex-wrap: wrap;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: #fff;
-}
-html[data-theme="dark"] .mapping-footer { background: var(--card); }

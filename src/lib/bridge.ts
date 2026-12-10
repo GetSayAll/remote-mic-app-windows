@@ -508,6 +508,12 @@ export interface ButtonMappings {
   /** 配置结构版本（Rust 侧写入并校验；界面原样回传）。 */
   schemaVersion?: number;
   enabled: boolean;
+  /**
+   * 逐按键「自定义按键」（2026-12-07）：打开 = 帮助程序清掉这个键，只执行
+   * 映射动作；缺省 = 映射动作与遥控器原生效果同时发生（additive）。
+   * 只对拥有原生按键效果的按键有意义（方向/确定/主页/菜单/TV）。
+   */
+  replace?: RemoteButton[];
   actions: Partial<Record<RemoteButton, ButtonActions>>;
   applications?: CustomAppPick[];
   /** 聚焦档案：键 = `open_app` 的 target（预设 id 或自定义应用路径）。 */
@@ -613,6 +619,11 @@ export interface ConnectionSnapshot {
   reconnectAttempt: number;
   powerNotificationsAvailable: boolean;
   lastError: string | null;
+  /**
+   * 最近一次空口探测确认遥控器不在广播（Rust `remote_absent`，2026-12-09）。
+   * `true` 时界面显示“按一下遥控器任意键”的唤醒提示；老快照没有此字段按 `false` 处理。
+   */
+  remoteAbsent?: boolean;
 }
 
 /** 与 Rust `VoiceAudioHealth` 逐字对应。 */
@@ -1902,6 +1913,8 @@ export interface Rc003EtwStatus {
   registryConfigured: boolean;
   gateReason: Rc003EtwGateReason;
   productionStarted: boolean;
+  /** 安装器刚写入 BthPort 配置、尚未重启：按键要等重启后才生效。 */
+  rebootRequired: boolean;
 }
 
 export async function getRc003EtwStatus(): Promise<Rc003EtwStatus> {
@@ -1912,6 +1925,7 @@ export async function getRc003EtwStatus(): Promise<Rc003EtwStatus> {
       registryConfigured: false,
       gateReason: "not_requested",
       productionStarted: false,
+      rebootRequired: false,
     };
   }
   return invoke<Rc003EtwStatus>("get_rc003_etw_status");
@@ -2364,11 +2378,11 @@ export async function restoreVoiceInputTool(tool: VoiceInputTool): Promise<Voice
 }
 
 /**
- * 「锁定当前按键」（按键页页脚开关，2026-10-18 持久化到应用设置）。
+ * 「锁定当前按键」的持久化接口（2026-10-18 引入）。
  *
- * 开启时操作实体遥控器不会切换正在编辑的按键；默认开启（对齐 Mac
- * `MappingSelectionPolicy` 的默认值）。设置文件是权威值：页面切换会重建
- * 组件，挂载时必须从这里读回；浏览器预览回落"开启"且不落盘（设置类一致口径）。
+ * 2026-12-09 起界面不再提供用户设置（按键页底栏删除），按键页固定按「开启」
+ * 处理：操作实体遥控器不会切换正在编辑的按键。接口保留给旧版本/诊断使用；
+ * 浏览器预览回落"开启"且不落盘。
  */
 export async function getLockMappingSelection(): Promise<boolean> {
   if (!isTauriRuntime()) {
@@ -3466,6 +3480,13 @@ export interface CommonPhrasePanelSnapshot {
   /** 一次性失败提示的原因 key（**读取即消费**，Rust 侧读取后清空）；无提示为 null。 */
   notice: string | null;
   entries: CommonPhrasePanelEntry[];
+  /** 「按应用信任」确认提示（自绘应用没有可访问输入框时）。 */
+  trustPrompt: CommonPhraseTrustPrompt | null;
+}
+
+/** 「按应用信任」确认提示：按键映射由宿主处理，界面只负责展示。 */
+export interface CommonPhraseTrustPrompt {
+  appName: string;
 }
 
 /** 空快照：未注入私有组件或浏览器预览环境的回落值。 */
@@ -3477,6 +3498,7 @@ export function emptyCommonPhrasePanelSnapshot(): CommonPhrasePanelSnapshot {
     previewMode: false,
     notice: null,
     entries: [],
+    trustPrompt: null,
   };
 }
 
@@ -3574,6 +3596,19 @@ export interface CommonPhraseEditorSnapshot {
   entries: CommonPhraseEditorEntry[];
   /** 五个位置（ok/left/up/right/down）→ 条目 id；无分配的键位缺键。 */
   assignments: Record<string, string>;
+  /** 已允许「直接插入」的应用（自绘应用没有可访问输入框时由用户确认加入）。 */
+  trustedApps: CommonPhraseTrustedApp[];
+}
+
+/** 已允许直接插入的应用。 */
+export interface CommonPhraseTrustedApp {
+  path: string;
+  name: string;
+}
+
+/** 从信任列表移除应用；之后该应用恢复输入框检测。 */
+export async function removeTrustedApp(path: string): Promise<void> {
+  await dispatchCommonPhrase("trust_remove", { path });
 }
 
 /** 读取编辑器快照。未接通时抛错（调用方按会员提示处理）。 */

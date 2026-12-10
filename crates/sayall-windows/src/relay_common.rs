@@ -19,7 +19,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 pub const TOKEN_HELLO: u8 = b'H';
 pub const TOKEN_LEN: usize = 32;
-pub(crate) const DEFAULT_TOKEN_PATH: &str = r"C:\ProgramData\SayAllPhoneVoiceTest\relay.token";
+pub(crate) const DEFAULT_TOKEN_PATH: &str = r"C:\ProgramData\SayAllService\relay.token";
 /// Pipe DACL 0x12019F：创建实例 + 读写数据 + 属性 + 读控制 + 同步。
 const PIPE_INSTANCE_ACCESS: u32 = 0x0001_2019;
 const FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;

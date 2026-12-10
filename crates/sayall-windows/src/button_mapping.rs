@@ -236,6 +236,9 @@ pub enum EngineMessage {
     /// 临时暂挂（向导第⑥步"只看不动"）：仍观察边沿与手势，但不执行任何动作。
     /// 内存态、不落盘；进程结束自然消失。
     SetSuspended(bool),
+    /// 遥控器会话活跃态：false = 应用已断开当前遥控器（切换/断开），在下一个
+    /// 会话 Ready 前不执行任何映射——旧遥控器的迟到按键不得再触发动作。
+    SessionActive(bool),
     /// 语音键开始（MIC_OPEN / STREAM_START）：应用切换器会话必须释放 Alt，
     /// 否则按住说话快捷键会带着按住的 Alt 进入输入法。
     VoiceSessionStarted,
@@ -851,6 +854,12 @@ struct EngineState {
     last_error_gesture: u64,
     /// 向导等场景的临时暂挂：观察照旧，动作不执行。
     suspended: bool,
+    /// 遥控器会话是否已结束（断开/切换中）：true 时观察照旧但不执行动作。
+    session_inactive: bool,
+    /// 常用语面板最近一次切换（按钮 + 时刻）。同一物理按键会被 RC003（ETW）
+    /// 与 HID 两条通道各送达一次（2026-12-08 实测间隔约 150–200ms）；短窗口
+    /// 内的第二次切换按重复事件忽略，否则面板刚打开就被同一次按键收起。
+    phrase_toggle: Option<(RemoteButton, Instant)>,
 }
 
 /// 基础映射 + 键位方案覆盖层。
@@ -989,6 +998,10 @@ impl ButtonMappingRuntime {
         }
         // 组合动作里的 Alt+Tab 经同一引擎通道启动应用切换器会话。
         if let Ok(mut slot) = app_switcher_sender_slot().lock() {
+            *slot = Some(sender.clone());
+        }
+        // BLE 会话断开/Ready 经这个端点暂停/恢复映射执行。
+        if let Ok(mut slot) = session_sender_slot().lock() {
             *slot = Some(sender.clone());
         }
 
@@ -1482,6 +1495,23 @@ fn drain_app_switcher_end(session: &mut AppSwitcherSession, state: &Arc<Mutex<En
 ///
 /// 为什么需要：语音键不经过按键映射引擎；按住说话快捷键必须在没有 Alt 按住的
 /// 状态下注入，否则输入法可能把组合键判成 Alt 系快捷键。未创建引擎时是空操作。
+/// 遥控器会话活跃态（断开/切换时 false，新会话 Ready 时 true）。
+/// 未创建引擎时是空操作。
+pub(crate) fn note_session_active(active: bool) {
+    if let Ok(slot) = session_sender_slot().lock() {
+        if let Some(sender) = slot.as_ref() {
+            let _ = sender.send(EngineMessage::SessionActive(active));
+        }
+    }
+}
+
+static SESSION_SENDER: std::sync::OnceLock<Mutex<Option<Sender<EngineMessage>>>> =
+    std::sync::OnceLock::new();
+
+fn session_sender_slot() -> &'static Mutex<Option<Sender<EngineMessage>>> {
+    SESSION_SENDER.get_or_init(|| Mutex::new(None))
+}
+
 pub(crate) fn note_voice_session_started() {
     if let Ok(slot) = voice_session_sender_slot().lock() {
         if let Some(sender) = slot.as_ref() {
@@ -2033,6 +2063,27 @@ fn engine_worker(
                 finish_all_repeat_runs(&mut repeat_runs, "suspension");
                 lock_state(&state).suspended = suspended;
                 crate::ble::gatt_note(format!("map_suspension suspended={suspended}"));
+            }
+            EngineMessage::SessionActive(active) => {
+                if !active {
+                    // 会话已结束（切换/断开）：取消切换器、释放按住与指针，
+                    // 旧遥控器的迟到按键在下一会话 Ready 前不执行任何动作。
+                    let io = InjectorAppSwitcherIo(injector.as_ref());
+                    app_switcher.cancel(EndReason::DeviceRemoved, Instant::now(), &io);
+                    drain_app_switcher_end(&mut app_switcher, &state);
+                    release_directional_holds(
+                        &mut directional_holds,
+                        injector.as_ref(),
+                        &state,
+                        "session_inactive",
+                    );
+                    stop_pointer_motion(&mut pointer_motion, &injector, "session_inactive");
+                    last_remote_move_at = None;
+                }
+                recognizer.release_all();
+                finish_all_repeat_runs(&mut repeat_runs, "session_inactive");
+                lock_state(&state).session_inactive = !active;
+                crate::ble::gatt_note(format!("map_session active={active}"));
             }
             EngineMessage::VoiceSessionStarted => {
                 let io = InjectorAppSwitcherIo(injector.as_ref());
@@ -2789,17 +2840,18 @@ fn fire_gesture(
     app_switcher: &mut AppSwitcherSession,
 ) -> bool {
     let fired = FiredGesture { button, trigger };
-    let suspended = {
+    let (suspended, session_inactive) = {
         let mut state = lock_state(state);
         state.fired_gestures = state.fired_gestures.saturating_add(1);
         state.last_fired = Some(fired);
-        state.suspended
+        (state.suspended, state.session_inactive)
     };
     for callback in read_callbacks(gesture_callbacks).iter() {
         callback(fired);
     }
-    // 暂挂（向导第⑥步）：手势仍被观察与广播，但不执行任何注入/动作。
-    if suspended {
+    // 暂挂（向导第⑥步）或遥控器会话已结束：手势仍被观察与广播，
+    // 但不执行任何注入/动作（旧遥控器的迟到按键不得触发 OpenApp 等动作）。
+    if suspended || session_inactive {
         return false;
     }
 
@@ -3200,6 +3252,18 @@ fn fire_gesture(
                 ));
                 return false;
             }
+            {
+                // 同一次物理按键会被 RC003（ETW）与 HID 各送达一次：
+                // 短窗口内的第二次切换是重复事件，消费掉但不改面板状态。
+                let mut engine = lock_state(state);
+                if phrase_toggle_is_duplicate(engine.phrase_toggle, button, now) {
+                    crate::ble::gatt_note(format!(
+                        "map_fire button={button:?} trigger={trigger:?} action=open_common_phrases result=ignored reason=duplicate_toggle"
+                    ));
+                    return true;
+                }
+                engine.phrase_toggle = Some((button, now));
+            }
             let host = injector.common_phrase_host();
             // 同一按键再按 = 收起面板（对齐 macOS：isVisible 且来源相同 → close(toggle_button)）。
             // 面板打开时也消费这次按键（不重复触发打开动作）。
@@ -3307,6 +3371,19 @@ fn lock_state(state: &Mutex<EngineState>) -> std::sync::MutexGuard<'_, EngineSta
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// `OpenCommonPhrases` 的重复切换判定：RC003 与 HID 双通道会把同一次物理
+/// 按键各送一遍，短窗口内的第二次切换必须忽略，否则打开即被收起。
+fn phrase_toggle_is_duplicate(
+    last: Option<(RemoteButton, Instant)>,
+    button: RemoteButton,
+    now: Instant,
+) -> bool {
+    const DEDUPE_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
+    last.is_some_and(|(last_button, last_at)| {
+        last_button == button && now.duration_since(last_at) < DEDUPE_WINDOW
+    })
+}
+
 /// 记录一次映射动作失败，并钉住当前手势计数。
 ///
 /// `last_error_gesture` 让快照能判断“这条错误是否已被后续手势越过”：
@@ -3333,6 +3410,31 @@ mod tests {
     use crate::send_input::{ButtonAction, ButtonActions, KeyCode};
     use std::sync::Mutex as StdMutex;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_duplicate_phrase_toggle_from_the_second_input_path_is_ignored() {
+        let now = Instant::now();
+        assert!(phrase_toggle_is_duplicate(
+            Some((RemoteButton::Menu, now)),
+            RemoteButton::Menu,
+            now + Duration::from_millis(180),
+        ));
+    }
+
+    #[test]
+    fn a_later_or_different_phrase_toggle_is_not_duplicate() {
+        let now = Instant::now();
+        assert!(!phrase_toggle_is_duplicate(
+            Some((RemoteButton::Menu, now)),
+            RemoteButton::Menu,
+            now + Duration::from_millis(600),
+        ));
+        assert!(!phrase_toggle_is_duplicate(
+            Some((RemoteButton::Menu, now)),
+            RemoteButton::Up,
+            now + Duration::from_millis(100),
+        ));
+    }
 
     /// 应用切换器启动前必须撤掉自身置顶位。
     ///
@@ -4131,6 +4233,107 @@ mod tests {
             ],
             "厂商键无原生键可回注，维持不注入，实际 {:?}",
             taps()
+        );
+
+        drop(runtime);
+        drop(gate);
+    }
+
+    /// D2（RC003 键盘节点改绑 HID-compliant，原生按键不再交付）回归：
+    /// ETW 成为唯一按键来源时，无动作（Disabled）键必须回注原生键，
+    /// 包括方向键与菜单键——否则遥控器出现死键（2026-12-09 真机
+    /// Home 仍应回到行首，是正确语义）。与上一条用例的泄漏路径相反：
+    /// ETW 接管时原生键未进 OS，回注不会双输入。无原生效果的键
+    /// （如 Mute）不跟踪、不回注。
+    #[test]
+    fn etw_owned_disabled_gesture_replays_native() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let mut gate: Option<crate::key_gate::KeyGate> = Some(crate::key_gate::KeyGate::start());
+        let ensure_gate = |gate: &mut Option<crate::key_gate::KeyGate>| {
+            if !crate::key_gate::is_gate_thread_alive() {
+                *gate = None;
+                std::thread::sleep(Duration::from_millis(50));
+                *gate = Some(crate::key_gate::KeyGate::start());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let buttons = [
+            RemoteButton::Home,
+            RemoteButton::Up,
+            RemoteButton::Right,
+            RemoteButton::Menu,
+            RemoteButton::VolumeMute,
+        ];
+        let mut mappings = ButtonMappings::default();
+        for button in buttons {
+            mappings.actions.insert(button, ButtonActions::default());
+        }
+        runtime.set_mappings(mappings);
+        let sender = runtime.sender();
+
+        for button in buttons {
+            ensure_gate(&mut gate);
+            sender
+                .send(EngineMessage::SourceEdge {
+                    source: crate::raw_input::InputSource::Etw,
+                    edge: ButtonEdge {
+                        button,
+                        is_pressed: true,
+                    },
+                })
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            sender
+                .send(EngineMessage::SourceEdge {
+                    source: crate::raw_input::InputSource::Etw,
+                    edge: ButtonEdge {
+                        button,
+                        is_pressed: false,
+                    },
+                })
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        // 对照：普通键盘路径（原生已进 OS）的全 Disabled 键不得回注。
+        ensure_gate(&mut gate);
+        sender
+            .send(EngineMessage::Keyboard(keyboard_event(0x24, KEYDOWN)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        sender
+            .send(EngineMessage::Keyboard(keyboard_event(0x24, KEYUP)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+
+        let taps = injector.taps.lock().unwrap().clone();
+        assert_eq!(
+            taps.as_slice(),
+            &[
+                KeyChord {
+                    keys: vec![KeyCode::Home]
+                },
+                KeyChord {
+                    keys: vec![KeyCode::Up]
+                },
+                KeyChord {
+                    keys: vec![KeyCode::Right]
+                },
+                KeyChord {
+                    keys: vec![KeyCode::Apps]
+                },
+            ],
+            "ETW 接管的 Disabled 键必须逐个回注原生键（含方向/菜单；Mute 无原生不回注），实际 {taps:?}"
         );
 
         drop(runtime);
