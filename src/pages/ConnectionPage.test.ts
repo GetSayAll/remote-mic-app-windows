@@ -225,8 +225,11 @@ beforeEach(() => {
   });
 });
 
-describe("VB-CABLE first-launch guidance", () => {
-  beforeEach(() => {
+/**
+ * 连接页挂载时用到的桥接桩。抽成函数是因为本文件有多个 `describe`，各自都要独立
+ * 可跑（2026-12-10 评审：新增用例原先依赖上一个 describe 的残留桩，`-t` 单跑会挂）。
+ */
+function stubConnectionPageBridge(): void {
     mocks.endpoints = [];
     mocks.captureEdgeHandler = null;
     mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
@@ -270,7 +273,10 @@ describe("VB-CABLE first-launch guidance", () => {
         return () => {};
       },
     );
-  });
+}
+
+describe("VB-CABLE first-launch guidance", () => {
+  beforeEach(stubConnectionPageBridge);
 
   afterEach(() => {
     vi.clearAllMocks();
@@ -1798,6 +1804,8 @@ describe("遥控器没有响应时的排查卡", () => {
   };
 
   beforeEach(() => {
+    // 独立可跑：不依赖其他 describe 留下的桩（评审发现单跑会因 getVokieInstallation 未桩而挂）。
+    stubConnectionPageBridge();
     effectiveLanguage.value = "zh-Hans";
     mocks.getConnectionSnapshot.mockResolvedValue(reconnectingConnection);
     mocks.getAudioSnapshot.mockResolvedValue(emptyAudio);
