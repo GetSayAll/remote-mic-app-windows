@@ -9,7 +9,7 @@ import { t } from "../lib/i18n";
  * 页面重新挂载不会再弹。纯展示组件，点「好」或按 Esc 都只发 `close`，
  * 由父级清掉版本号来卸载本组件。
  */
-const props = defineProps<{ version: string }>();
+const props = defineProps<{ version: string; rebootNote?: string }>();
 const emit = defineEmits<{ close: [] }>();
 const dialog = ref<HTMLDialogElement | null>(null);
 
@@ -28,7 +28,10 @@ onMounted(() => {
     @cancel.prevent="emit('close')"
   >
     <h3 id="update-completed-title">{{ t("无线麦已更新") }}</h3>
-    <p class="update-completed-message">{{ t("已成功更新到版本 {version}。", { version: props.version }) }}</p>
+    <p class="update-completed-message" :class="{ 'with-reboot': props.rebootNote }">
+      {{ t("已成功更新到版本 {version}。", { version: props.version }) }}
+    </p>
+    <p v-if="props.rebootNote" class="update-completed-reboot">{{ props.rebootNote }}</p>
     <footer class="update-completed-footer">
       <button type="button" class="primary-button" @click="emit('close')">{{ t("好") }}</button>
     </footer>
@@ -56,6 +59,18 @@ onMounted(() => {
 .update-completed-message {
   margin: 0 0 18px;
   font-size: 13px;
+  line-height: 1.6;
+}
+.update-completed-message.with-reboot {
+  margin-bottom: 8px;
+}
+.update-completed-reboot {
+  margin: 0 0 18px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  font-size: 12.5px;
   line-height: 1.6;
 }
 .update-completed-footer {

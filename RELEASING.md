@@ -5,11 +5,15 @@
 ## 发布不变量
 
 - **出包/编译前置**：`src-tauri/tauri.conf.json` 的 `bundle.resources` 声明了
-  `sayall-helper.exe` 与 `frida-gadget.dll`，而这两个文件**不入库**（见 `.gitignore`）。
+  `sayall-mcp.exe` 与 `phone-service/`，其中 MCP 可执行文件**不入库**（见 `.gitignore`）。
   tauri-build 在**编译期**就校验资源路径存在，所以任何会编译 `src-tauri` 的环境
   （本机出包、CI verify、发布流程）都必须先执行 `node scripts/stage-bundle-inputs.cjs`
-  ——它构建助手、按锁文件获取并校验 Gadget、再复用 `stage-bundle-resources.cjs` 落地。
-  漏掉这一步的报错是 `resource path 'sayall-helper.exe' doesn't exist`（2026-09-27 实测）。
+  ——它构建只读 MCP 服务并复用 `stage-bundle-resources.cjs` 落地。
+  **2026-12-10 起安装包彻底 frida-free**：Frida Helper 增强轨
+  （`sayall-helper*.exe` / `frida-gadget*.dll` / arm64 双载荷）已退役，
+  `bundle.resources`、staging 与安装器都不得再引用或携带这些文件；
+  `scripts/verify-windows-bundle.ps1` 与 `scripts/verify-installed-payload-set.ps1`
+  都含负向断言（详见下方「彻底 frida-free」节）。
 - **前端资源必须嵌入主程序**：出包后必须运行 `scripts/verify-frontend-embedded.ps1`
   （本机出包用 `-Executable` / `-FrontendDirectory` 指向实际产物与 `dist-build-*`；
   CI verify / installer / release 三个 workflow 已各自接入同一脚本）。补丁
@@ -53,46 +57,34 @@
 - 边界：`/S`、被动更新（`/P`）和命令行安装不会显示许可页，不能作为用户已同意的证据；
   许可页只在图形安装器中生效。
 
-## 双载荷：x64 + arm64（2026-10-07 issue206）
+## 彻底 frida-free（2026-12-10）
 
-- **交付形态不变**：主程序、安装器和更新通道仍是 **x64 单包单通道**；变的是安装包
-  同时携带**两份助手与两份 Gadget**，运行时按系统原生架构选一份：
-  - x64：`sayall-helper.exe`、`frida-gadget.dll`
-  - arm64：`sayall-helper-arm64.exe`、`frida-gadget-arm64.dll`
-  原因：Windows 11 ARM64 上"全按键支持"只能注入原生 ARM64 的 `WUDFHost.exe`，
-  x64 助手进不去（见 `docs/decisions/0003-arm64-enhanced-capture-scope.md`）。
-- **默认 `src-tauri/tauri.conf.json` 的 `bundle.resources` 必须保持只有 x64 两件**。
-  tauri-build 在**编译期**校验资源路径存在（见 `scripts/stage-bundle-inputs.cjs` 顶部
-  2026-09-27 实测记录），而 arm64 助手要链接成 `aarch64-pc-windows-msvc` 就需要 VS 的
-  `Microsoft.VisualStudio.Component.VC.Tools.ARM64` —— 本机与部分环境没有它。写进默认
-  配置会让任何 `cargo check` / `cargo test` 直接失败，破坏全仓库日常验证回路。
-- **arm64 走覆盖式声明**：只有 arm64 两件真的暂存到 `src-tauri/` 之后，出包/CI 才追加
-  `--config src-tauri/tauri.arm64-payload.conf.json`（把 `bundle.resources` 覆盖成四件）。
-  tauri 的 `--config` **可重复**，按 RFC 7396 顺序合并、数组整体覆盖（2026-10-07 用
-  tauri-cli 2.11.4 实测：两个 `--config` 都被接受，且其 `helpers/config.rs` 用
-  `json_patch::merge`），所以它可以与 `tauri.local-build.conf.json` 叠加。
-- **强制变量 `SAYALL_REQUIRE_ARM64_PAYLOAD=1`**：arm64 载荷缺失时让 staging 与落地
-  步骤**非零退出**（退出码 3），而不是打印警告后继续。发布路径（CI `installer` job）
-  必须设置它——发布不允许静默退化成单载荷包。默认不带该变量时允许跳过并打印明确
-  警告（本机缺工具集是正常情况）。
-- **工具链判据**（两条都要满足，否则视为"缺 arm64"）：`rustup target list --installed`
-  含 `aarch64-pc-windows-msvc`，且 vswhere 能查到 `Microsoft.VisualStudio.Component.VC.Tools.ARM64`
-  （注意 vswhere 查不到时**仍以 0 退出**、输出为空，判据是 stdout 非空而不是退出码）。
-  诊断命令：`node scripts/stage-bundle-inputs.cjs --check-arm64`（不构建任何东西）。
-- **CI 分工**：`verify` job 装 aarch64 目标并跑
-  `cargo check --target aarch64-pc-windows-msvc --manifest-path hardware/RC003/helper/Cargo.toml`
-  （`cargo check` 不调用链接器，因此不依赖 VS ARM64 工具集，只为让 arm64 助手的编译
-  路径在 CI 里被真实覆盖）；`installer` job 设 `SAYALL_REQUIRE_ARM64_PAYLOAD=1` 并以
-  `--config src-tauri/tauri.arm64-payload.conf.json` 出包。
-- **校验判据（集合一致）**：`scripts/verify-windows-bundle.ps1` 断言暂存集合与 arm64
-  覆盖配置声明的集合一致，且 `SAYALL_REQUIRE_ARM64_PAYLOAD=1` 时 arm64 必须真的暂存到；
-  `scripts/verify-local-test-install.ps1` 对**已暂存**的 arm64 两件做安装目录哈希对齐。
-  未暂存时两者都不得误报失败（否则 ARM64 机器上从双载荷包升级到单载荷包时会误判）。
-- **安装器钩子覆盖两个名字**：`src-tauri/windows/installer-hooks.nsh` 的进程查找、
-  映像写锁探测与升级前等待同时覆盖 `sayall-helper.exe` 与 `sayall-helper-arm64.exe`，
-  否则 ARM64 机器上正在运行的助手会被漏掉、覆盖安装撞上"无法打开要写入的文件"。
-- **边界（deferred）**：本机没有 ARM64 硬件，"ARM64 上真的能跑"必须由真机验收给出，
-  不得用 x64 主机上的构建/校验结果代替。
+- **交付形态**：主程序、安装器和更新通道仍是 **x64 单包单通道**（Windows 11 ARM64 以
+  仿真运行）。安装包只携带主程序、只读 MCP 服务与 `phone-service/`；
+  **不携带**任何 Frida Gadget、注入式助手或 arm64 双载荷。
+- **普通键/三键/语音主路径**：D2（键盘子设备改绑 HIDClass + BthPort ETW +
+  SayAllService/采集器）与 ATVV 语音链路；不再依赖 `WUDFHost` 内的 Frida 注入。
+- **打包与校验**：
+  - `src-tauri/tauri.conf.json` 的 `bundle.resources` 不得出现
+    `sayall-helper*.exe` / `frida-gadget*.dll`；
+  - `tauri.arm64-payload.conf.json` 已删除，`SAYALL_REQUIRE_ARM64_PAYLOAD`
+    不再适用（设了会硬失败，防止旧流水线误用）；
+  - `scripts/verify-windows-bundle.ps1` 对配置与暂存目录做负向断言；
+  - `scripts/verify-installed-payload-set.ps1` 对安装目录做负向断言
+    （fresh install 与旧 perMachine 覆盖升级共用），并正向校验 MCP 与
+    SayAllService/采集器载荷。
+- **升级/卸载清理（覆盖安装、应用内升级、卸载同一套）**：
+  - 阶段一（PREINSTALL）：发现旧痕迹时写停用信号、`schtasks /end`、有界等待，
+    再以提权 `taskkill` 兜底并删除 `SayAll RC003 Helper` 计划任务；
+  - 阶段二（POSTINSTALL / PREUNINSTALL）：调用随包采集器
+    `--cleanup-frida-host` 驱逐**仍映射 `frida-gadget*.dll` 的 WUDFHost**
+    （只触碰真正加载过旧 Gadget 的宿主；结论写入
+    `%ProgramData%\SayAllService\legacy-frida-cleanup.log`），随后删除运行目录
+    （含历史 `rc003-helper.old` 墓碑）、`rc003-bridge.ini` 与退役信号，并删除
+    `$INSTDIR` 下四个旧载荷；被占用的用 `Delete /REBOOTOK` 登记下次重启删除。
+  - 新机器/已清理机器：宿主扫描零命中，文件删除全部空操作；不产生额外重启提示。
+- **边界（deferred）**：Windows 11 ARM64 上的 D2 改绑/ETW 尚未真机验收；
+  RC001/RC003 真机回归仍按 `Testing/` 下的用例逐型号记录。
 
 ## 版本号唯一来源（2026-09-30 收敛）
 

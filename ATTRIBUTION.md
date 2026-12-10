@@ -406,7 +406,12 @@
   仅按公开 IOCTL 行为独立编写）。产品若采用路线 A，注入框架（含 Frida Gadget）须按
   ADR 0002 修订记录**固定版本 + 校验 SHA256 + 在本文件登记来源与许可**后再引入
   —— 该登记见下一条。
-- **产品注入载体登记：Frida Gadget 17.18.0（2026-09-23，路线 A 助手产品化 spike）**。
+- **产品注入载体登记：Frida Gadget 17.18.0（2026-09-23，路线 A 助手产品化 spike；
+  2026-12-10 已退役）**。
+  **状态（2026-12-10）**：Frida Helper 增强轨随 D2（BthPort ETW + SayallService）
+  落地而整体退役；产品与安装包不再携带 Frida Gadget / 注入式助手
+  （`RELEASING.md`「彻底 frida-free」节）。以下条目仅保留为历史合规记录与
+  `hardware/RC003/helper` 开发期源码参考，**不再随产品分发**。
   按 ADR 0002 §3 修订记录的要求完成"固定版本 + 校验 SHA256 + 登记来源与许可"三件事。
   - **来源**：`frida/frida` 发行 tag `17.18.0`（2026-09-09），资产
     `frida-gadget-17.18.0-windows-x86_64.dll.xz`，
@@ -430,9 +435,12 @@
     一并分发。在此之前该组件**仅用于开发期与增强轨验证**。
   - **使用边界**：基础语音主路径不得依赖本组件（`AGENTS.md` 架构边界条款）。助手只承载
     "按设备源头捕获"这一可选增强轨，未就绪时按键回到 Windows 原生行为。
-- **产品注入载体登记（arm64 架构）：Frida Gadget 17.18.0（2026-10-07，Issue #206 / ADR 0003）**。
-  与上一条同一发行 tag，按架构各登记一条（ADR 0003 §6）。本机无 ARM64 主机、无 ARM64
-  工具集，本条目只登记来源与完整性；ARM64 上的实际可用性尚未验证（deferred）。
+- **产品注入载体登记（arm64 架构）：Frida Gadget 17.18.0（2026-10-07，Issue #206 / ADR 0003；
+  2026-12-10 已退役）**。
+  与上一条同一发行 tag，按架构各登记一条（ADR 0003 §6）。2026-12-10 起 arm64 双载荷随
+  Frida Helper 增强轨一并退役，产品与安装包不再携带该组件；以下条目仅保留为历史记录。
+  本机无 ARM64 主机、无 ARM64 工具集，本条目只登记来源与完整性；ARM64 上的实际可用性
+  从未验证（deferred，且已不再需要）。
   - **来源**：`frida/frida` 发行 tag `17.18.0`，资产
     `frida-gadget-17.18.0-windows-arm64.dll.xz`，
     下载地址 `https://github.com/frida/frida/releases/download/17.18.0/frida-gadget-17.18.0-windows-arm64.dll.xz`。

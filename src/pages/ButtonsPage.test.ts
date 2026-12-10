@@ -197,62 +197,9 @@ vi.mock("../lib/bridge", async (importOriginal) => {
       shortcutCaptureHandler = handler;
       return () => {};
     }),
-    // 三键捕获：默认「未授权，开启会触发 UAC」；个别用例用 mockResolvedValue 覆盖。
-    // authorizationRequired 与 Rust enable_capture 的授权判定同源
-    // （任务未注册，或安装/升级写下了重授权标记）。
-    getRc003TaskStatus: vi.fn(async () => ({
-      installed: false,
-      authorizationRequired: true,
-      enabled: false,
-      helperPath: null,
-      lastError: null,
-    })),
-    enableRc003Capture: vi.fn(async () => ({
-      installed: true,
-      authorizationRequired: false,
-      enabled: true,
-      helperPath: null,
-      lastError: null,
-    })),
-    disableRc003Capture: vi.fn(async () => ({
-      // 关闭不移除任务：授权保留（与真实语义一致）。
-      installed: true,
-      authorizationRequired: false,
-      enabled: false,
-      helperPath: null,
-      lastError: null,
-    })),
-    getRc003BridgeSnapshot: vi.fn(async () => ({
-      phase: "stopped",
-      port: 0,
-      helperPid: 0,
-      acceptedTotal: 0,
-      deniedTotal: 0,
-      replacedTotal: 0,
-      edgesApplied: 0,
-      usagesDropped: 0,
-      malformedTotal: 0,
-      watchdogReleaseTotal: 0,
-      pressedUsages: [],
-      lastRxAgeMs: null,
-      targetGeneration: 0,
-      targetUsages: [],
-      ownedUsages: [],
-      captureHealth: "off",
-      captureUnavailable: "none",
-      captureRevoked: "none",
-    })),
     // 遥控器信息卡片上的「重新连接」：扫描已配对设备 + 连接（默认空列表，用例内按需覆盖）。
     scanPairedRemotes: vi.fn(async () => []),
     connectRemote: vi.fn(async () => runtime.platform.connection),
-    // 本机对「全按键支持」的支持情况：默认可用（x64 真机 / 受支持的平台），
-    // 不可用的分支由「全按键支持在本机不可用（issue #206）」用例覆盖。
-    getCaptureSupport: vi.fn(async () => ({
-      nativeArch: "x64" as const,
-      helperExpected: "sayall-helper.exe",
-      available: true,
-      reason: null,
-    })),
     // 常用语组件可用性：默认不可用（公开构建口径）；可用分支由专门用例覆盖。
     getCommonPhrasePanelSnapshot: vi.fn(async () => ({
       available: false,
@@ -270,13 +217,8 @@ import {
   connectRemote,
   getButtonMappings,
   getButtonMappingSnapshot,
-  getCaptureSupport,
   getCombinedActions,
   getCommonPhrasePanelSnapshot,
-  enableRc003Capture,
-  disableRc003Capture,
-  getRc003BridgeSnapshot,
-  getRc003TaskStatus,
   learnFocusPoint,
   learnFocusTarget,
   listPresetApps,
@@ -292,9 +234,7 @@ import {
 } from "../lib/bridge";
 import type {
   ButtonMappings,
-  CaptureSupport,
   PairedRemote,
-  Rc003BridgeSnapshot,
   RuntimeSnapshot,
 } from "../lib/bridge";
 
@@ -465,31 +405,6 @@ beforeEach(() => {
   // mockClear 只清调用记录，**不清实现**：前面用例留下的 mockRejectedValue /
   // mockResolvedValue 会渗进后面的用例，必须显式重置。
   localStorage.clear();
-  vi.mocked(getRc003TaskStatus).mockResolvedValue({
-    installed: false,
-    authorizationRequired: true,
-    enabled: false,
-    helperPath: null,
-    lastError: null,
-  });
-  vi.mocked(enableRc003Capture).mockResolvedValue({
-    installed: true,
-    authorizationRequired: false,
-    enabled: true,
-    helperPath: null,
-    lastError: null,
-  });
-  vi.mocked(disableRc003Capture).mockResolvedValue({
-    installed: true,
-    authorizationRequired: false,
-    enabled: false,
-    helperPath: null,
-    lastError: null,
-  });
-  // 桥接快照同样要重置实现（mockClear 不清实现，见上）。
-  vi.mocked(getRc003BridgeSnapshot).mockResolvedValue(bridgeSnapshot("stopped"));
-  // 「全按键支持」的支持情况同样要重置（默认可用，回归基线）。
-  vi.mocked(getCaptureSupport).mockResolvedValue(SUPPORTED_CAPTURE);
   // 映射数据同样要复位默认实现：前面用例的 mockResolvedValue（例如带
   // replace 集合的夹具）会渗进后面的用例，让逐键开关首帧就是开态。
   vi.mocked(getButtonMappings).mockReset();
@@ -524,58 +439,6 @@ beforeEach(() => {
   vi.mocked(setMappingSuspension).mockReset();
   vi.mocked(setMappingSuspension).mockResolvedValue(true);
 });
-
-/** 构造一份指定相位的桥接快照（其余计数字段对 UI 无关，取零值）。 */
-function bridgeSnapshot(
-  phase: Rc003BridgeSnapshot["phase"],
-  captureHealth: Rc003BridgeSnapshot["captureHealth"] = "off",
-  captureRevoked: Rc003BridgeSnapshot["captureRevoked"] = "none",
-  captureUnavailable: Rc003BridgeSnapshot["captureUnavailable"] = "none",
-): Rc003BridgeSnapshot {
-  return {
-    phase,
-    port: 0,
-    helperPid: 0,
-    acceptedTotal: 0,
-    deniedTotal: 0,
-    replacedTotal: 0,
-    edgesApplied: 0,
-    usagesDropped: 0,
-    malformedTotal: 0,
-    watchdogReleaseTotal: 0,
-    pressedUsages: [],
-    lastRxAgeMs: null,
-    targetGeneration: 0,
-    targetUsages: [],
-    ownedUsages: [],
-    captureHealth,
-    captureUnavailable,
-    captureRevoked,
-  };
-}
-
-/** 本机支持「全按键支持」（x64 等受支持平台）：回归基线。 */
-const SUPPORTED_CAPTURE: CaptureSupport = {
-  nativeArch: "x64",
-  helperExpected: "sayall-helper.exe",
-  available: true,
-  reason: null,
-};
-
-/** 本机不支持（Windows 11 ARM64，issue #206）：界面必须置灰并说明原因。 */
-const UNSUPPORTED_CAPTURE: CaptureSupport = {
-  nativeArch: "arm64",
-  helperExpected: "sayall-helper-arm64.exe",
-  available: false,
-  reason: "arch_unsupported",
-};
-
-/** 三键捕获开启前的确认弹窗（未弹出时为 undefined）。 */
-function confirmDialog(page: VueWrapper) {
-  return page
-    .findAll("dialog")
-    .find((dialog) => dialog.classes().includes("capture-confirm-dialog"));
-}
 
 describe("buttons mapping page", () => {
   it("selecting a scanned app adds it to the library and binds the current button", async () => {
@@ -2730,27 +2593,6 @@ describe("buttons mapping page", () => {
       ).toBe(true);
       wrapper.unmount();
     }
-  });
-
-  it("开启全按键支持后：返回/音量±立即恢复正常（可点击、提示恢复按键信息）", async () => {
-    vi.mocked(getRc003TaskStatus).mockResolvedValue({
-      installed: true,
-      authorizationRequired: false,
-      enabled: true,
-      helperPath: null,
-      lastError: null,
-    });
-    const wrapper = await mountPage("rc003");
-    const backCard = wrapper
-      .findAll(".mapping-card")
-      .find((c) => c.find(".mapping-card-title strong").text() === "返回键")!;
-    expect(backCard.classes()).not.toContain("is-locked");
-    expect(backCard.attributes("title")).toBeUndefined();
-    const backCell = backCard.findAll(".mapping-cell")[0]!;
-    expect((backCell.element as HTMLButtonElement).disabled).toBe(false);
-    expect(backCell.attributes("title")).toContain("返回键 · 单击");
-    await backCell.trigger("click");
-    expect(wrapper.find(".mapping-editor").exists()).toBe(true);
   });
 
   it("返回/音量±与电源：没有开关也没有说明（无原生效果，始终单响应）", async () => {

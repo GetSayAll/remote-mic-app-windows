@@ -2,10 +2,10 @@
 #
 # 背景（2026-09-05）：CI verify 曾因 rustfmt 格式漂移连续 10 次失败（run
 # #64-#73），而 CI 全量流水线约 19 分钟，反馈太慢。本脚本镜像 CI 的快速
-# 步骤（默认 7 步，失败时按 CI 步骤名报告）——本地过 = CI 的这些步骤必过
+# 步骤（默认 8 步，失败时按 CI 步骤名报告）——本地过 = CI 的这些步骤必过
 # （同一命令、同一仓库根）。
 #
-# 2026-09-21 补充：默认加入 runtime-simulation 的**编译检查**（CI 第 7 步的轻量版）。
+# 2026-09-21 补充：默认加入 runtime-simulation 的**编译检查**（与 CI verify 的对应步骤同源）。
 # 此前默认只跑前 6 步，而 `cargo check --workspace` 不带 feature，覆盖不到
 # feature-gated 的 simulation 模块；#98 的 E0063 恰好只在这条路径上暴露，
 # 于是"本地 6/6 通过 + CI 红灯"并存了三个提交。
@@ -83,6 +83,12 @@ Invoke-Step "Build frontend" {
 
 Invoke-Step "Check Rust formatting" {
     cargo fmt --all -- --check
+}
+
+# 与 CI verify 一致：tauri.conf 的 bundle.resources 在编译期校验存在，
+# sayall-mcp.exe 不入库，干净检出必须先暂存（2026-12-10 起不再有 helper/gadget）。
+Invoke-Step "Stage bundle resources" {
+    node (Join-Path $repo "scripts\stage-bundle-inputs.cjs")
 }
 
 Invoke-Step "Test Rust workspace" {

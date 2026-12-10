@@ -280,4 +280,45 @@ describe("RemoteStep 重置遥控器指引（2026-11-21）", () => {
     );
     wrapper.unmount();
   });
+
+  // 2026-12-10 审计：首次安装未重启时，Raw Input 的 awaiting 不是配对故障；
+  // 修复卡必须改成“先装 VB-CABLE，再一起重启一次”，不能引导用户重新配对。
+  it("首次安装未重启且 VB 未装：修复卡引导先装 VB 再重启一次", () => {
+    const wrapper = mount(RemoteStep, {
+      props: {
+        ...baseProps,
+        runtime: runtime("ready", 0, "awaiting"),
+        gateCode: "remote.hid_interface_missing",
+        rebootPending: true,
+        vbCableInstalled: false,
+      },
+    });
+    expect(wrapper.text()).toContain("按键要等重启一次电脑后生效");
+    expect(wrapper.text()).toContain("先安装 VB-CABLE");
+    expect(wrapper.text()).toContain("只需要重启这一次");
+    expect(wrapper.text()).toContain("重启一次电脑后再按按键；重启前按键暂时不能用。");
+    expect(wrapper.text()).not.toContain(
+      "先按一下普通按键；仍无反应时，按下面的步骤重新配对。",
+    );
+    expect(wrapper.text()).toContain("打开 VB-CABLE 下载页");
+    expect(wrapper.text()).not.toContain(
+      "应用已经连上遥控器，但 Windows 还没有提供它的按键通道",
+    );
+    wrapper.unmount();
+  });
+
+  it("首次安装未重启且 VB 已装：只提示重启一次，不再给下载入口", () => {
+    const wrapper = mount(RemoteStep, {
+      props: {
+        ...baseProps,
+        runtime: runtime("ready", 0, "awaiting"),
+        gateCode: "remote.hid_interface_missing",
+        rebootPending: true,
+        vbCableInstalled: true,
+      },
+    });
+    expect(wrapper.text()).toContain("重启一次电脑后，遥控器按键就能用");
+    expect(wrapper.text()).not.toContain("打开 VB-CABLE 下载页");
+    wrapper.unmount();
+  });
 });

@@ -116,18 +116,12 @@ pub struct AppSettings {
     /// 仍会显示主面板（判定见 `sayall_windows_app` 的启动可见性）。
     pub open_window_at_launch: bool,
     pub check_prerelease_updates: bool,
-    /// RC003 三键增强捕获的用户意图（按键页开关）。默认 **关闭**——
-    /// 只有用户主动打开过才为 true。注意它与「计划任务是否还在系统里」
-    /// 是两回事：关闭开关只结束助手、任务保留（授权保留，避免重复 UAC），
-    /// 所以不能拿任务的存在与否当这个开关的状态。
-    pub rc003_capture_enabled: bool,
     /// Phase 3：用户已同意 BthPort 敏感日志的 HKLM 配置并完成重启的授权记录。
-    /// 与 Helper 授权（计划任务/reauth 标记）相互独立——ETW 三键不依赖 Helper。
-    /// 2026-12-05 起安装器在安装授权内直接写配置，门控同时认可「注册表已配置」；
-    /// 本字段保留作诊断与历史记录。
+    /// ETW 三键/普通键不依赖已退役的 Helper。2026-12-05 起安装器在安装授权内
+    /// 直接写配置，门控同时认可「注册表已配置」；本字段保留作诊断与历史记录。
     pub rc003_etw_config_authorized: bool,
     /// 「三键默认开启」（2026-12-05 产品决定）：安装授权即启用三键 ETW 捕获。
-    /// 默认 **开启**，与「全按键支持」开关（Helper 报告层）相互独立；老配置
+    /// 默认 **开启**；老配置
     /// 没有这个字段时按容器级 `#[serde(default)]` 落回开启。
     pub rc003_three_key_enabled: bool,
     /// 「锁定当前按键」（按键页页脚开关）。开启时操作实体遥控器不会切换正在编辑的
@@ -185,7 +179,6 @@ impl Default for AppSettings {
             launch_at_login: false,
             open_window_at_launch: true,
             check_prerelease_updates: false,
-            rc003_capture_enabled: false,
             rc003_etw_config_authorized: false,
             rc003_three_key_enabled: true,
             lock_mapping_selection: true,
@@ -478,7 +471,7 @@ mod tests {
     /// 「三键默认开启」（2026-12-05 产品决定）。
     ///
     /// 新装 / 老配置（无此字段）默认**开启**：安装器已在安装授权内写好 BthPort
-    /// 配置，重启后三键即可用，不依赖「全按键支持」开关（Helper 报告层）。
+    /// 配置，重启后三键即可用；不依赖任何用户开关。
     #[test]
     fn three_key_capture_defaults_on_and_round_trips() {
         assert!(AppSettings::default().rc003_three_key_enabled);

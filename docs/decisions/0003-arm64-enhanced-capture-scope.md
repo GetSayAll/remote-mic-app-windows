@@ -1,6 +1,9 @@
 # ADR 0003：ARM64 上「全按键支持」的支持范围与分发方式
 
-- 状态：Accepted（2026-10-07，Andy 拍板；实施中，待 ARM64 真机验证）
+> **已废止（2026-12-10）**：Frida Helper 增强轨整体退役，arm64 双载荷不再随包分发；
+> 决策与实现由 D2（BthPort ETW + SayAllService）取代。本文仅作历史记录。
+
+- 状态：Superseded（2026-12-10，Frida Helper 退役）
 - 日期：2026-10-07
 - 关联：Issue #206、ADR 0002（双轨注入 / 可选 Helper）、
   [Bugs/2026-10-07-issue206-arm64-unsupported.md](../../Bugs/2026-10-07-issue206-arm64-unsupported.md)

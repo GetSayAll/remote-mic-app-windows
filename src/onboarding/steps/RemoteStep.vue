@@ -22,30 +22,40 @@ import {
 } from "../reset-guidance";
 import { reportUsbPortHintShown, USB_PORT_HINT_TEXT } from "../../lib/usb-port-hint";
 
-const props = defineProps<{
-  runtime: RuntimeSnapshot | null;
-  devices: PairedRemote[];
-  scanning: boolean;
-  scanMessage: string;
-  connectingDeviceId: string;
-  /** 本向导会话里连接成功的那台设备 id（启动恢复的连接拿不到，按目标状态即可）。 */
-  connectedDeviceId: string;
-  operationMessage: string;
-  buttonObserved: boolean;
-  voiceKeyMistake: boolean;
-  /** 当前门禁失败码（只用于显示修复卡；判据仍由 flow.evaluateGate 独裁）。 */
-  gateCode: string | null;
-  /**
-   * 等待按键期间收到过"另一支遥控器"的报文（Raw Input 按目标地址过滤后剩下的那些，
-   * 2026-10-13 现场：两支遥控器名字相同、用户按错一支时界面完全没解释）。
-   */
-  otherRemoteActivity: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    runtime: RuntimeSnapshot | null;
+    devices: PairedRemote[];
+    scanning: boolean;
+    scanMessage: string;
+    connectingDeviceId: string;
+    /** 本向导会话里连接成功的那台设备 id（启动恢复的连接拿不到，按目标状态即可）。 */
+    connectedDeviceId: string;
+    operationMessage: string;
+    buttonObserved: boolean;
+    voiceKeyMistake: boolean;
+    /** 当前门禁失败码（只用于显示修复卡；判据仍由 flow.evaluateGate 独裁）。 */
+    gateCode: string | null;
+    /**
+     * 等待按键期间收到过"另一支遥控器"的报文（Raw Input 按目标地址过滤后剩下的那些，
+     * 2026-10-13 现场：两支遥控器名字相同、用户按错一支时界面完全没解释）。
+     */
+    otherRemoteActivity: boolean;
+    /** 安装器刚写入按键配置、尚未重启：此时的 awaiting 不是配对故障。 */
+    rebootPending?: boolean;
+    /** VB-CABLE 服务键已存在（端点在重启前可能还没出现）。 */
+    vbCableInstalled?: boolean;
+    /** 点「打开 VB-CABLE 下载页」后的结果提示。 */
+    vbCableFeedback?: string;
+  }>(),
+  { rebootPending: false, vbCableInstalled: false, vbCableFeedback: "" },
+);
 
 defineEmits<{
   scan: [];
   connect: [device: PairedRemote];
   openBluetoothSettings: [];
+  openVbCablePage: [];
 }>();
 
 const CONNECTED_PHASES = ["ready", "streaming", "draining"] as const;
@@ -192,6 +202,10 @@ function isConnectedDevice(device: PairedRemote): boolean {
  */
 const buttonRowDesc = computed(() => {
   if (!props.buttonObserved) {
+    // 首次安装/升级未重启：按键要到重启后才可用，别再让用户反复按/重新配对。
+    if (rebootFixActive.value) {
+      return t("重启一次电脑后再按按键；重启前按键暂时不能用。");
+    }
     // 监听器在跑、但系统里没有匹配这支遥控器的按键接口时，再按也不会到达；
     // 这里只给动作，具体原因由下方修复卡说明（2026-11-06 现场：这句话此前一直写
     // "按一下"，用户按了很多次都没有反馈）。
@@ -246,15 +260,21 @@ const FIX_TITLES: Record<string, string> = {
   "remote.hid_interface_missing": "没有识别到遥控器的按键通道",
 };
 
+const rebootFixActive = computed(
+  () => props.rebootPending && props.gateCode === "remote.hid_interface_missing",
+);
+
 const fixTitle = computed(() => {
+  if (rebootFixActive.value) return t("按键要等重启一次电脑后生效");
   const source = props.gateCode ? FIX_TITLES[props.gateCode] : null;
   return source ? t(source) : null;
 });
 const fixPrefersSettings = computed(
   () =>
-    props.gateCode === "bluetooth.unavailable" ||
-    props.gateCode === "remote.pairing_required" ||
-    props.gateCode === "remote.hid_interface_missing",
+    !rebootFixActive.value &&
+    (props.gateCode === "bluetooth.unavailable" ||
+      props.gateCode === "remote.pairing_required" ||
+      props.gateCode === "remote.hid_interface_missing"),
 );
 const fixShowsSettings = computed(() => props.gateCode !== "remote.connect_failed");
 
@@ -337,6 +357,28 @@ watch(
     <p class="onboarding-lede">
       {{ t("无线麦只支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 / RC003）。") }}
     </p>
+
+    <!-- 2026-12-10：首次安装未重启时，把重启/装 VB 的卡片放在最上面，
+         1066×800 下不用先滚动就能看到下载入口；普通修复卡仍在页面底部。 -->
+    <div v-if="rebootFixActive" class="onboarding-card warn">
+      <h4>{{ fixTitle }}</h4>
+      <div v-if="!vbCableInstalled" class="onboarding-chips">
+        <button
+          class="onboarding-chip strong"
+          type="button"
+          @click="$emit('openVbCablePage')"
+        >
+          {{ t("打开 VB-CABLE 下载页") }}
+        </button>
+      </div>
+      <p v-if="!vbCableInstalled">
+        {{ t("先安装 VB-CABLE，装好后重启一次电脑；语音和遥控器按键会一起准备好，只需要重启这一次。") }}
+      </p>
+      <p v-else>
+        {{ t("重启一次电脑后，遥控器按键就能用；语音不受影响。") }}
+      </p>
+      <p v-if="vbCableFeedback" class="onboarding-muted">{{ vbCableFeedback }}</p>
+    </div>
 
     <!-- 「扫描已配对设备」保持常显（2026-10-13 现场），下方留出间距；
          「打开蓝牙设置」入口已移到第①步的配对流程（失败修复卡里仍保留一份，见文件底部）。 -->
@@ -550,7 +592,7 @@ watch(
       <p>{{ t("请按遥控器上除语音键以外的普通按键（比如主页键）。") }}</p>
     </div>
 
-    <div v-if="fixTitle" class="onboarding-card warn">
+    <div v-if="fixTitle && !rebootFixActive" class="onboarding-card warn">
       <h4>{{ fixTitle }}</h4>
       <!-- 动作先于长说明：1066×800 最小窗口下内容区可能只露出卡片上半部分；
            把「打开蓝牙设置」放在步骤说明之前，用户不用先滚动才能操作。 -->

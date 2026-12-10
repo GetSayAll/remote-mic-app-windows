@@ -196,11 +196,11 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
   的正常按住不查令牌、不落该行（与 `map_target` 的按需落盘同一原则）。句柄与 pid 在按下这一瞬
   捕获（`capture_target`），完整探测在验证线程里做——验证时前台可能已换窗口，但探测的是按下时
   那个句柄，归因不漂移。
-- **只在 `voice_attempt … path=send_input` 的按住上出现**：报告层合成（`voice_attempt path=report_layer`，
-  `chord_press reason=report_layer_synth_active`）由 `WUDFHost` 投递，内核不受本进程完整性限制，
-  "目标提权"在那条路径上不是失败原因，因此不落
+- **只在 `voice_attempt … path=send_input` 的按住上出现**：设备级虚拟键盘（`path=broker_alt`，
+  经 SayAllService 中继）由机器级虚拟 HID 投递，"目标提权"不是失败原因，因此不落
   `voice_target`，避免给出假线索。看到 `verdict=unknown` 而**没有** `voice_target` 行时，先按
-  `voice_attempt` 的 `path=`/`synth=` 判本轮走的是哪条注入路径。
+  `voice_attempt` 的 `path=`/`voice_owner=` 判本轮走的是哪条注入路径。
+  （2026-12-10：报告层合成与 `voice_effect` 已随 Frida Helper 退役，旧日志字段仅作历史对照。）
 - 目标在验证线程探测前已关闭时（例如用户按完就退出 App）：`fg_class=none`、
   `fg_integrity=unknown`、`uipi=unknown`——句柄失效只能读成这样，不代表"目标隐藏"。
 - 与 `map_target` 的分工：映射注入有 `echo_delta` 可判投递，语音和弦**没有回声**——marker/开麦/
@@ -215,6 +215,9 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
 - 隐私：同 `map_target`，只落进程号、类名哈希、完整性级别与布尔量。
 
 ### 语音键边沿与来源绑定形态（2026-12-07）
+
+> 2026-12-10：报告层合成、`voice_effect` 与 Helper 来源绑定已随 Frida Helper 退役；
+> 本节相关字段仅用于历史日志对照，新日志以 `voice_attempt path=send_input|broker_alt` 为准。
 
 现场（用户 `sayall-diagnostic(5).log`，1.9.19 + RC001 +「其他」语音工具=闪电说）：按住语音键
 偶尔没有启动语音输入；日志里 201 次会话全部 `voice_effect replaced`、音频满速率，唯一可疑
@@ -243,10 +246,10 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
   仍在 Streaming 且过了 2.5 s 稳定采样点仍 `inactive` → `verdict=not_reacted`
   （仅日志：tool=other 没有救回目标，不触发热键重放/焦点往返）；未到稳定点或
   `unavailable` → `verdict=unknown`，不得据此推断。
-- `voice_path fallback session=… tool=<label> reason=report_layer_inactive note=tool_ignores_injected_keys|send_input_fallback`
-  所有走 SendInput 兜底的按压都落一行（2026-12-07 起不再只限豆包；豆包保持已知
-  note，其他工具给中性 note）。看到这行 = 本次按下的报告层合成没生效（增强捕获
-  未接管/门禁关闭），工具若不接受注入键就必然"按了没反应"。
+- `voice_path fallback session=… tool=<label> reason=send_input_path note=tool_ignores_injected_keys|send_input_fallback`
+  所有走 SendInput 的按压都落一行（豆包保持已知 note，其他工具给中性 note）。
+  看到这行 = 本轮没有走设备级虚拟键盘（豆包非单 Alt/和弦或中继不可用），工具若
+  不接受注入键就必然"按了没反应"。
 - **判读前置分流**（2026-12-07 用户回答：失败时工具录音提示完全不出现，问题必在
   "触发"环节）：先看会话有没有起来——`voice_attempt/voice_effect` 缺失或只有一条
   泄漏 F5 → 合成侧（看 `voice_key_unattributed` 形态与 `suppressor_ask` 泄漏行）；

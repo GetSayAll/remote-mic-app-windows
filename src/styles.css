@@ -527,6 +527,57 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
 }
 .update-banner .link-button:hover { background: var(--accent-hover); }
 
+/* ---- 按键待重启全局横幅（2026-12-10）----
+   覆盖升级/应用内升级后，在任何页面都显示；restart 后标记清除、横幅消失。
+   与 .update-banner 不同，它挂在 .content 之外，保证侧栏页面、推荐页子和
+   设置页都能看到。 */
+.reboot-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.reboot-banner-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+.reboot-banner-copy strong {
+  font-weight: 600;
+}
+.reboot-banner-feedback {
+  color: var(--text-secondary);
+}
+.reboot-banner-action {
+  flex: none;
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.reboot-banner-action:hover {
+  background: var(--accent-hover);
+}
+.reboot-banner-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* ---- 按键映射页（Mac RemoteMappingCanvas 对标） ---- */
 /* 头部对齐 Mac mappingPage：标题、副标题、自定义按键开关纵向排列，遥控器状态最右。 */
 .mapping-title-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
