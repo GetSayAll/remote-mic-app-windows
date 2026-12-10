@@ -225,8 +225,11 @@ beforeEach(() => {
   });
 });
 
-describe("VB-CABLE first-launch guidance", () => {
-  beforeEach(() => {
+/**
+ * 连接页挂载时用到的桥接桩。抽成函数是因为本文件有多个 `describe`，各自都要独立
+ * 可跑（2026-12-10 评审：新增用例原先依赖上一个 describe 的残留桩，`-t` 单跑会挂）。
+ */
+function stubConnectionPageBridge(): void {
     mocks.endpoints = [];
     mocks.captureEdgeHandler = null;
     mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
@@ -270,7 +273,10 @@ describe("VB-CABLE first-launch guidance", () => {
         return () => {};
       },
     );
-  });
+}
+
+describe("VB-CABLE first-launch guidance", () => {
+  beforeEach(stubConnectionPageBridge);
 
   afterEach(() => {
     vi.clearAllMocks();
@@ -1577,7 +1583,7 @@ describe("connection page remote model", () => {
     wrapper.unmount();
   });
 
-  it("探测尚未确认缺席时保持通用重试文案", async () => {
+  it("探测尚未确认缺席时只陈述还在重试，不误报遥控器缺席", async () => {
     mocks.getConnectionSnapshot.mockResolvedValue({
       ...emptyConnection,
       phase: "reconnecting",
@@ -1589,8 +1595,12 @@ describe("connection page remote model", () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
-    expect(wrapper.text()).toContain("连接出现问题，请稍后重试。");
+    // 2026-12-10：不再用「连接出现问题，请稍后重试。」，改为陈述重试次数；
+    // 但「暂时没找到 / 按键唤醒」这类结论只留给空口探测确认缺席之后。
+    expect(wrapper.text()).toContain("正在寻找遥控器（第 3 次自动重试）");
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
     expect(wrapper.text()).not.toContain("按一下遥控器任意键");
+    expect(wrapper.text()).not.toContain("暂时没找到遥控器");
     wrapper.unmount();
   });
 });
@@ -1777,6 +1787,100 @@ describe("connection page interface language", () => {
     expect(summary).not.toMatch(/[\u4e00-\u9fff]/);
     // 整页在英文模式下不得残留中文（设备名、型号等数据本身是英文/数字）。
     expect(wrapper.text()).not.toMatch(/[\u4e00-\u9fff]/);
+    wrapper.unmount();
+  });
+});
+
+/**
+ * 2026-12-10 现场：遥控器在别的电脑上配对过，拿回来以后本机连续 18 次重连全部失败
+ * （链路一次都没建立、按键通道不在场），连接页却只有一句「连接出现问题，请稍后重试。」。
+ */
+describe("遥控器没有响应时的排查卡", () => {
+  const reconnectingConnection: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "reconnecting",
+    reconnectAttempt: 6,
+    lastError: "发现 ATVV 服务返回状态 1",
+  };
+
+  beforeEach(() => {
+    // 独立可跑：不依赖其他 describe 留下的桩（评审发现单跑会因 getVokieInstallation 未桩而挂）。
+    stubConnectionPageBridge();
+    effectiveLanguage.value = "zh-Hans";
+    mocks.getConnectionSnapshot.mockResolvedValue(reconnectingConnection);
+    mocks.getAudioSnapshot.mockResolvedValue(emptyAudio);
+    mocks.listAudioEndpoints.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mountReconnecting(rawInputPhase: RuntimeSnapshot["platform"]["rawInput"]["phase"], matchedDeviceCount: number) {
+    return mount(ConnectionPage, {
+      props: {
+        runtime: {
+          ...runtime,
+          platform: {
+            ...runtime.platform,
+            connection: reconnectingConnection,
+            rawInput: {
+              ...runtime.platform.rawInput,
+              phase: rawInputPhase,
+              matchedDeviceCount,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  it("按键通道缺席时给出删除配对后重新配对的可执行步骤", async () => {
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    const card = wrapper.find(".reconnect-repair-hint");
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain("遥控器没有响应这台电脑");
+    expect(card.text()).toContain("别的电脑");
+    expect(card.text()).toContain("删除这支遥控器");
+    expect(card.text()).toContain("打开蓝牙设置");
+    // 状态行不再是无信息量的「连接出现问题」。
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
+    expect(wrapper.text()).toContain("正在寻找遥控器（第 6 次自动重试）");
+    wrapper.unmount();
+  });
+
+  it("按键通道已就绪时不打扰用户", async () => {
+    const wrapper = mountReconnecting("ready", 1);
+    await flushPromises();
+
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("空口探测已确认缺席时，具体文案优先于重试计数", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...reconnectingConnection,
+      remoteAbsent: true,
+    });
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    expect(wrapper.text()).not.toContain("正在寻找遥控器（第");
+    // 具体状态文案不替代排查卡：删除配对的步骤仍然在场。
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("用户忽略后不再显示", async () => {
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    await wrapper.find(".reconnect-repair-hint .usb-port-hint-dismiss").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
     wrapper.unmount();
   });
 });
