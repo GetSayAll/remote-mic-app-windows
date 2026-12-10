@@ -3,10 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AudioEndpoint,
   AudioSnapshot,
-  CaptureSupport,
   ConnectionSnapshot,
   PhoneRemoteSnapshot,
-  Rc003BridgeSnapshot,
   RuntimeSnapshot,
 } from "../lib/bridge";
 import { VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
@@ -115,20 +113,20 @@ const cableEndpoint: AudioEndpoint = {
   isVirtualCableCandidate: true,
 };
 
-/** 本机支持「全按键支持」（x64 等受支持平台）：连接页回归基线。 */
-const supportedCaptureSupport = (): CaptureSupport => ({
+/** 本机支持「全按键支持」（x64 等受支持平台）：历史 mock 夹具（组件已不再消费）。 */
+const supportedCaptureSupport = () => ({
   nativeArch: "x64",
   helperExpected: "sayall-helper.exe",
   available: true,
   reason: null,
 });
 
-/** 本机不支持（Windows 11 ARM64，issue #206）：开关必须置灰并说明原因。 */
-const unsupportedCaptureSupport = (): CaptureSupport => ({
+/** 本机不支持（Windows 11 ARM64，issue #206）：历史 mock 夹具（组件已不再消费）。 */
+const unsupportedCaptureSupport = () => ({
   nativeArch: "arm64",
   helperExpected: "sayall-helper-arm64.exe",
   available: false,
-  reason: "arch_unsupported",
+  reason: "arch_unsupported" as const,
 });
 
 const mocks = vi.hoisted(() => ({

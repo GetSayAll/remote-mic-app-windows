@@ -1,20 +1,18 @@
 //! 「应用正在用的那支遥控器」的单一来源（2026-10-13 现场）。
 //!
-//! 现场：同一台电脑上同时有两支同型号遥控器在线时，两条链路**都**拒绝盲选——
-//! Raw Input 枚举到多个候选直接判失败（`DevicePathError::Ambiguous`），增强捕获
-//! 助手也因「定位到多个候选宿主」退出（助手自检 note 里点名要 `--target-pid`）。
-//! 结果是普通按键与「全按键支持」全断、界面没有任何解释；用户以为是自己刚更新的
-//! 版本坏了（2026-10-13 报障原话）。
+//! 现场：同一台电脑上同时有两支同型号遥控器在线时，链路**拒绝盲选**——
+//! Raw Input 枚举到多个候选直接判失败（`DevicePathError::Ambiguous`）。
+//! 结果是普通按键全断、界面没有任何解释；用户以为是自己刚更新的版本坏了
+//! （2026-10-13 报障原话）。
 //!
 //! 但应用**自己明确知道**正在用哪一支（BLE 会话持有的 `BluetoothLEDevice`），
-//! 所以歧义是可消解的：把它的蓝牙地址发布给两个消费者——
+//! 所以歧义是可消解的：把它的蓝牙地址发布给消费者——
 //! 1. 进程内：Raw Input 绑定与审计按地址过滤候选（[`matches_address`]）；
-//! 2. 进程外：提权助手读 [`TARGET_FILE_NAME`] 指向的文件，在多个候选宿主之间
-//!    选出属于这支遥控器的那一个（助手侧同源实现，格式见 [`file_body`]）。
+//! 2. 进程外：D2 意图管道把目标地址发给 SayAllService（见 `d2_binding`）；
+//!    [`TARGET_FILE_NAME`] 保留给本机诊断/开发工具读取。
 //!
 //! 隐私：地址**不进日志**（日志只记"有没有值"与结果），文件落在
-//! `%LOCALAPPDATA%\SayAll\`——与桥接描述文件同目录、同可见范围，不进仓库、
-//! 不进用户可见文案、不进诊断摘要。
+//! `%LOCALAPPDATA%\SayAll\`，不进仓库、不进用户可见文案、不进诊断摘要。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -130,7 +128,11 @@ pub fn read_file(path: &Path) -> Option<u64> {
 }
 
 pub fn target_file_path() -> PathBuf {
-    crate::rc003_bridge::default_bridge_dir().join(TARGET_FILE_NAME)
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
+        let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string());
+        format!("{home}\\AppData\\Local")
+    });
+    PathBuf::from(base).join("SayAll").join(TARGET_FILE_NAME)
 }
 
 /// 写目标文件；`address == 0` 时删除（未知 = 没有过滤条件）。

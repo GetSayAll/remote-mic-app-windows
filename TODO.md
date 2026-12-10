@@ -30,6 +30,13 @@
   写入的是「…；将在 N 秒后进行第 K 次重连」）。若将来把面向用户的语义文案写进
   `ConnectionSnapshot.last_error`，前端会静默吞掉，届时应改为结构化 `last_error_kind`。
 
+## 彻底 frida-free：Frida Helper 增强轨退役（2026-12-10，实现完成，本地测试包待验）
+
+- [x] 产品与 UI：删除 `get_rc003_task_status` / `get_capture_support` / `enable_rc003_capture` / `disable_rc003_capture` / `get_rc003_bridge_snapshot` 五条 IPC 与 `rc003_task` 计划任务模块；删除 `rc003_bridge` 传输层、报告层语音合成/录音效果判定与快捷键录入暂停接线；启动/常驻对账不再拉起或清理旧助手。普通键/三键/语音保持在 D2（ETW + SayAllService）与 ATVV 路径。
+- [x] 打包与安装器：`bundle.resources`、staging、`tauri.arm64-payload.conf.json`、bundle/payload 校验脚本与 CI/release workflow 全部移除 helper/gadget 载荷与 arm64 双载荷；`installer-hooks.nsh` 两阶段清理：PREINSTALL 停旧助手/删计划任务，POSTINSTALL 与 PREUNINSTALL 调用采集器 `--cleanup-frida-host` 驱逐仍映射旧 Gadget 的 WUDFHost，并删除运行目录（含 `.old`）、桥接描述文件与安装目录四个旧载荷（占用时 `Delete /REBOOTOK`）。覆盖安装、应用内升级与卸载共用同一清理宏。
+- [x] 自动化 `passed`：`cargo test --workspace`（sayall-windows 761、app 205、collector 6 等全部通过）、`cargo check -p sayall-windows-app --features runtime-simulation`、`pnpm test` 759 passed / 10 skipped、`pnpm build` 通过；安装器脚本用 makensis 探针编译通过；负向断言由 `verify-windows-bundle.ps1` / `verify-installed-payload-set.ps1` / Rust 契约测试覆盖。
+- [ ] `deferred`：本地测试包安装与“旧 perMachine（1.9.86，含 frida/helper）覆盖升级后安装目录无 frida/helper”的真机验证（需管理员安装；按 `scripts/verify-local-test-install.ps1` 与新发布核心场景脚本执行）。
+- [ ] `deferred`：RC001 / RC003 真机回归（语音、三键、普通键 D2 单响应、锁屏/注销/睡眠 fail-open）与 VB-CABLE 安装 + 安装器 UAC/ETW 合计一次重启的联合场景。
 ## 连接页常见问题删除（2026-12-09）
 
 - [x] 删除连接页底部「常见问题（点开查看）」折叠模块，以及仅它使用的 `.usage-hint-details` / `.faq` 样式与英文词条；页面其余引导文案不变。自动化 `pnpm test` 791 passed / 10 skipped、`pnpm build` 通过。

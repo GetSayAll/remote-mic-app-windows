@@ -63,8 +63,6 @@
       }
     },
     "resources": [
-      "sayall-helper.exe",
-      "frida-gadget.dll",
       "sayall-mcp.exe",
       "phone-service/"
     ]

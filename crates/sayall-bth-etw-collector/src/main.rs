@@ -90,6 +90,11 @@ mod collector {
             let path = raw_args.get(index + 1).map(String::as_str).unwrap_or("");
             return cleanup_helper_dir(path);
         }
+        // 2026-12-10：彻底 frida-free——升级/卸载时驱逐仍加载旧 Frida Gadget 的
+        // WUDFHost 宿主。只触碰真正映射了 frida-gadget*.dll 的宿主；新机器零命中。
+        if raw_args.iter().any(|arg| arg == "--cleanup-frida-host") {
+            return cleanup_frida_host();
+        }
         // 卸载器兜底：恢复键盘绑定即可退出（无需 token/ETW，需管理员）。
         if raw_args.iter().any(|arg| arg == "--d2-restore") {
             return restore_binding_cli();
@@ -736,6 +741,308 @@ mod collector {
         }
     }
 
+    /// 驱逐仍加载旧 Frida Gadget 的 WUDFHost 宿主（2026-12-10，彻底 frida-free）。
+    ///
+    /// 旧版 Helper 会把 `frida-gadget*.dll` 注入承载遥控器的 WUDFHost：只删文件
+    /// 不会卸载已映射的 DLL，agent 也仍在宿主内运行。这里按模块名精确匹配，
+    /// 只终止真正加载了 `frida-gadget.dll` / `frida-gadget-arm64.dll` 的
+    /// WUDFHost（PnP 随后会按需重建宿主）；新机器/已清理机器零命中。
+    ///
+    /// 结论同时写 `%ProgramData%\SayAllService\legacy-frida-cleanup.log`，
+    /// 供静默/被动（应用内升级）安装事后核对。
+    fn cleanup_frida_host() -> std::process::ExitCode {
+        let privilege = enable_se_debug_privilege();
+        let outcome = scan_and_kill_frida_hosts();
+        let line = format!(
+            "cleanup_frida_host debug_privilege={privilege} scanned_hosts={} matched={} killed={} failed={} module_scan_failed={} helpers_terminated={} helpers_failed={}",
+            outcome.scanned_hosts,
+            outcome.matched,
+            outcome.killed,
+            outcome.failed,
+            outcome.module_scan_failed,
+            outcome.helpers_terminated,
+            outcome.helpers_failed
+        );
+        eprintln!("{line}");
+        write_cleanup_log(&line);
+        if outcome.failed > 0 || outcome.helpers_failed > 0 || outcome.module_scan_failed > 0 {
+            std::process::ExitCode::from(1)
+        } else {
+            std::process::ExitCode::SUCCESS
+        }
+    }
+
+    struct FridaHostOutcome {
+        scanned_hosts: u32,
+        matched: u32,
+        killed: u32,
+        failed: u32,
+        module_scan_failed: u32,
+        helpers_terminated: u32,
+        helpers_failed: u32,
+    }
+
+    fn wide_array_to_string(wide: &[u16]) -> String {
+        let end = wide
+            .iter()
+            .position(|value| *value == 0)
+            .unwrap_or(wide.len());
+        String::from_utf16_lossy(&wide[..end])
+    }
+
+    /// 只认旧 Helper 注入过的两个 Gadget 文件名（大小写不敏感）。
+    fn is_frida_module_name(name: &str) -> bool {
+        name.eq_ignore_ascii_case("frida-gadget.dll")
+            || name.eq_ignore_ascii_case("frida-gadget-arm64.dll")
+    }
+
+    fn is_legacy_helper_image(name: &str) -> bool {
+        name.eq_ignore_ascii_case("sayall-helper.exe")
+            || name.eq_ignore_ascii_case("sayall-helper-arm64.exe")
+    }
+
+    /// 进程映像全路径的文件名是否等于期望名（PID 复用防护；大小写不敏感）。
+    fn image_name_matches(path: &str, expected: &str) -> bool {
+        path.rsplit(|value| value == '\\' || value == '/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(expected))
+    }
+
+    fn write_cleanup_log(line: &str) {
+        let base = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".to_owned());
+        let dir = std::path::Path::new(&base).join("SayAllService");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("legacy-frida-cleanup.log"))
+        {
+            let seconds = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|value| value.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(file, "[{seconds}] {line}");
+        }
+    }
+
+    /// 安装器/卸载器已提权；WUDFHost 通常以 SYSTEM 运行，枚举其模块需要
+    /// SeDebugPrivilege。失败时仍尝试（部分宿主可读），结果写入日志供分流。
+    fn enable_se_debug_privilege() -> bool {
+        use windows::Win32::Foundation::{GetLastError, ERROR_NOT_ALL_ASSIGNED, LUID};
+        use windows::Win32::Security::{
+            AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES,
+            SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                &mut token,
+            )
+            .is_err()
+            {
+                return false;
+            }
+            let mut luid = LUID::default();
+            let enabled = LookupPrivilegeValueW(
+                PCWSTR::null(),
+                windows::core::w!("SeDebugPrivilege"),
+                &mut luid,
+            )
+            .is_ok()
+                && {
+                    let privileges = TOKEN_PRIVILEGES {
+                        PrivilegeCount: 1,
+                        Privileges: [LUID_AND_ATTRIBUTES {
+                            Luid: luid,
+                            Attributes: SE_PRIVILEGE_ENABLED,
+                        }],
+                    };
+                    AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None).is_ok()
+                        && GetLastError() != ERROR_NOT_ALL_ASSIGNED
+                };
+            let _ = CloseHandle(token);
+            enabled
+        }
+    }
+
+    /// 结束一个进程（SeDebugPrivilege 下可跨会话；失败只计数）。
+    /// 进程在快照与动作之间自行退出不算失败。
+    unsafe fn process_image_name(handle: HANDLE) -> Option<String> {
+        let mut buffer = [0u16; 1024];
+        let mut size = buffer.len() as u32;
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        )
+        .ok()?;
+        Some(String::from_utf16_lossy(&buffer[..size as usize]))
+    }
+
+    /// 结束一个指定映像名的进程：先核对映像名，避免快照与动作之间 PID
+    /// 复用导致误杀无关进程。进程已退出/被复用都视为完成。
+    unsafe fn terminate_pid(pid: u32, expected_image: &str) -> bool {
+        use windows::Win32::Foundation::{GetLastError, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        };
+        match OpenProcess(
+            PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        ) {
+            Ok(handle) => {
+                let same_image = process_image_name(handle)
+                    .is_some_and(|path| image_name_matches(&path, expected_image));
+                let done = if same_image {
+                    let mut killed = TerminateProcess(handle, 0).is_ok();
+                    if !killed {
+                        killed = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+                    }
+                    killed
+                } else {
+                    // 映像名不符（PID 复用）或读不到：不杀；已退出才算完成。
+                    WaitForSingleObject(handle, 0) == WAIT_OBJECT_0
+                };
+                let _ = CloseHandle(handle);
+                done
+            }
+            Err(_) => GetLastError() == ERROR_INVALID_PARAMETER,
+        }
+    }
+
+    fn host_has_frida(pid: u32) -> Result<bool, ()> {
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W,
+            TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32,
+        };
+        unsafe {
+            let snapshot =
+                match CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) {
+                    Ok(snapshot) => snapshot,
+                    Err(_) => {
+                        // 进程可能在快照与检查之间已退出：能打开查询句柄才算
+                        // "枚举失败"，否则视为已消失（没有残留可清理）。
+                        use windows::Win32::Foundation::ERROR_INVALID_PARAMETER;
+                        use windows::Win32::System::Threading::{
+                            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                        };
+                        let gone = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                        {
+                            Ok(handle) => {
+                                let _ = CloseHandle(handle);
+                                false
+                            }
+                            Err(_) => {
+                                windows::Win32::Foundation::GetLastError()
+                                    == ERROR_INVALID_PARAMETER
+                            }
+                        };
+                        return if gone { Ok(false) } else { Err(()) };
+                    }
+                };
+            let mut entry = MODULEENTRY32W {
+                dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut found = false;
+            if Module32FirstW(snapshot, &mut entry).is_ok() {
+                loop {
+                    let name = wide_array_to_string(&entry.szModule);
+                    if is_frida_module_name(&name) {
+                        found = true;
+                        break;
+                    }
+                    if Module32NextW(snapshot, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snapshot);
+            Ok(found)
+        }
+    }
+
+    fn scan_and_kill_frida_hosts() -> FridaHostOutcome {
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+
+        let mut outcome = FridaHostOutcome {
+            scanned_hosts: 0,
+            matched: 0,
+            killed: 0,
+            failed: 0,
+            module_scan_failed: 0,
+            helpers_terminated: 0,
+            helpers_failed: 0,
+        };
+
+        // 先快照一遍进程表，再分两阶段动作：先结束助手（避免它在宿主重建后
+        // 再注入），再驱逐仍映射旧 Gadget 的宿主。
+        let mut processes: Vec<(u32, String)> = Vec::new();
+        unsafe {
+            let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                outcome.failed += 1;
+                return outcome;
+            };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snapshot, &mut entry).is_ok() {
+                loop {
+                    processes.push((entry.th32ProcessID, wide_array_to_string(&entry.szExeFile)));
+                    if Process32NextW(snapshot, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            } else {
+                outcome.failed += 1;
+            }
+            let _ = CloseHandle(snapshot);
+        }
+
+        for (pid, name) in &processes {
+            if is_legacy_helper_image(name) {
+                if unsafe { terminate_pid(*pid, name) } {
+                    outcome.helpers_terminated += 1;
+                } else {
+                    outcome.helpers_failed += 1;
+                }
+            }
+        }
+        if outcome.helpers_terminated > 0 {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+
+        for (pid, name) in &processes {
+            if !name.eq_ignore_ascii_case("WUDFHost.exe") {
+                continue;
+            }
+            outcome.scanned_hosts += 1;
+            match host_has_frida(*pid) {
+                Ok(true) => {
+                    outcome.matched += 1;
+                    if unsafe { terminate_pid(*pid, "WUDFHost.exe") } {
+                        outcome.killed += 1;
+                    } else {
+                        outcome.failed += 1;
+                    }
+                }
+                Ok(false) => {}
+                Err(()) => outcome.module_scan_failed += 1,
+            }
+        }
+        outcome
+    }
+
     /// 卸载器兜底：不依赖 token/ETW，直接把设备恢复为 keyboard.inf。
     /// 退出码：0=已恢复，2=设备不在场（无法判断/恢复），1=恢复失败。
     fn restore_binding_cli() -> std::process::ExitCode {
@@ -1035,6 +1342,42 @@ mod collector {
         #[test]
         fn allowlist_parser_requires_both_fields() {
             assert!(AllowList::read("missing.txt").is_none());
+        }
+
+        #[test]
+        fn frida_module_matching_is_exact_and_case_insensitive() {
+            assert!(is_frida_module_name("frida-gadget.dll"));
+            assert!(is_frida_module_name("FRIDA-GADGET.DLL"));
+            assert!(is_frida_module_name("frida-gadget-arm64.dll"));
+            assert!(!is_frida_module_name("frida-gadget.dll.bak"));
+            assert!(!is_frida_module_name("sayall-helper.exe"));
+            assert!(!is_frida_module_name("kernel32.dll"));
+        }
+
+        #[test]
+        fn wide_names_stop_at_the_terminator() {
+            let wide = [b'W' as u16, b'U' as u16, 0, b'X' as u16];
+            assert_eq!(wide_array_to_string(&wide), "WU");
+        }
+
+        #[test]
+        fn image_name_matching_uses_the_basename() {
+            assert!(image_name_matches(
+                r"C:\Windows\System32\WUDFHost.exe",
+                "WUDFHost.exe"
+            ));
+            assert!(image_name_matches(
+                r"C:\Program Files\SayAll\sayall-helper.exe",
+                "SAYALL-HELPER.EXE"
+            ));
+            assert!(!image_name_matches(
+                r"C:\Other\not-sayall-helper.exe",
+                "sayall-helper.exe"
+            ));
+            assert!(!image_name_matches(
+                r"C:\Windows\System32\other.exe",
+                "WUDFHost.exe"
+            ));
         }
     }
 }

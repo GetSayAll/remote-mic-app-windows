@@ -4,14 +4,41 @@ import type {
   AudioEndpoint,
   AudioPhase,
   AudioSnapshot,
-  CaptureSupport,
   ConnectionPhase,
   RawInputPhase,
-  Rc003BridgeSnapshot,
   RuntimeSnapshot,
   VoiceAudioHealth,
   VoiceSessionState,
 } from "../lib/bridge";
+
+/** 历史 mock 夹具（捕获 IPC 已退役，仅保留测试设置的形状）。 */
+type Rc003BridgeSnapshot = {
+  phase: string;
+  port: number;
+  helperPid: number;
+  acceptedTotal: number;
+  deniedTotal: number;
+  replacedTotal: number;
+  edgesApplied: number;
+  usagesDropped: number;
+  malformedTotal: number;
+  watchdogReleaseTotal: number;
+  pressedUsages: number[];
+  lastRxAgeMs: number | null;
+  targetGeneration: number;
+  targetUsages: number[];
+  ownedUsages: number[];
+  captureHealth: string;
+  captureUnavailable: string;
+  captureRevoked: string;
+};
+
+type CaptureSupport = {
+  nativeArch: string;
+  helperExpected: string;
+  available: boolean;
+  reason: string | null;
+};
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import OnboardingPage from "./OnboardingPage.vue";

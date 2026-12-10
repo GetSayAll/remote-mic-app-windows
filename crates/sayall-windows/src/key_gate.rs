@@ -309,12 +309,6 @@ mod windows_impl {
     /// preheld 键的边沿对录入不可见，此时按下的新组合会被静默截断成
     /// 半截组合（2026-09-27 真机实测根因之一）。
     static PREHELD_PENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
-    /// 已由报告层增强链路确认接管的按键（所有权台账）。
-    ///
-    /// 2026-12-05 additive 变更后门控不再据此跳键（普通键一律透传），
-    /// 但 rc003_bridge 仍用 0→非 0 / 非 0→0 的沿判定 ownership_resumed /
-    /// ownership_released 并落日志快照，因此保留读写接口。
-    static ENHANCED_OWNED_MASK: AtomicU64 = AtomicU64::new(0);
     /// 常用语面板遮蔽掩码（见 `set_phrase_panel_mask`）：面板打开期间命中的按键
     /// 无论是否映射都直接吞掉。
     static PHRASE_PANEL_MASK: AtomicU64 = AtomicU64::new(0);
@@ -325,16 +319,6 @@ mod windows_impl {
     /// 遥控器在线状态（BLE 连接相位推导，ble.rs 在相位提交点同步）。
     /// 常驻抑制键仅在线时接管；离线恢复物理键盘原生透传（不劫持）。
     static REMOTE_CONNECTED: AtomicBool = AtomicBool::new(false);
-    /// 语音键报告层合成生效门禁（2026-09-29）：rc003_bridge 在「助手已连接
-    /// 且 S 行（合成目标）写出成功」时置位，连接收尾/桥 Drop 时回落。
-    /// ble.rs 据此停用 SendInput 注入路径（防止同一语音会话双写互扰，
-    /// 2026-09-29 run8 真机实证）。模块级原子与 ENHANCED_OWNED_MASK 同模式。
-    static VOICE_SYNTH_ACTIVE: AtomicBool = AtomicBool::new(false);
-    /// 报告层合成目标是否已配置（下发过 `S <usage>` 且尚未关回）。与
-    /// `VOICE_SYNTH_ACTIVE`（回执生效门禁）不同：这里只表示"意图已下发"，
-    /// 用于覆盖回执尚未到达的窗口——期间 BLE 层不得改走设备级 broker，
-    /// 否则助手稍后应用目标时会出现报告层与虚拟键盘双写（§5.11 交接前提）。
-    static VOICE_SYNTH_INTENDED: AtomicBool = AtomicBool::new(false);
     static LISTENER_ACTIVE: AtomicBool = AtomicBool::new(false);
     static SWALLOWED_EDGES: AtomicU64 = AtomicU64::new(0);
     /// 有界武装等待超时的泄漏计数（历史口径）。
@@ -346,8 +330,7 @@ mod windows_impl {
     /// 常驻抑制吞键累计（历史口径）。
     ///
     /// 2026-12-05 additive 变更移除了 Home/TV 常驻抑制（物理键连坐的根因），
-    /// 此计数恒为 0；rc003_bridge 的 ownership 日志仍输出该快照字段，
-    /// 历史分析按版本对照即可。
+    /// 此计数恒为 0；诊断快照仍输出该字段，历史分析按版本对照即可。
     static PERSISTENT_SWALLOW_TOTAL: AtomicU64 = AtomicU64::new(0);
     /// 物理键观察窗口（第⑤步「手动输入检测」前置，探针④）：窗口内统计
     /// 「可能进入 OS 的物理按下沿」——非注入、未被门控吞下（被吞的遥控器
@@ -747,7 +730,6 @@ mod windows_impl {
     impl KeyGate {
         pub fn start() -> KeyGate {
             SHORTCUT_CAPTURE_ACTIVE.store(false, Ordering::Relaxed);
-            ENHANCED_OWNED_MASK.store(0, Ordering::Relaxed);
             // 常用语面板遮蔽同样清零：门控重启（宿主重装钩子）后不得残留"六个键被吞"，
             // 清零是 fail-open，与 `set_phrase_panel_mask` 的文档承诺一致。
             PHRASE_PANEL_MASK.store(0, Ordering::Relaxed);
@@ -770,12 +752,6 @@ mod windows_impl {
             #[cfg(test)]
             GATE_TEST_HANDLE_ALIVE.store(false, Ordering::Relaxed);
         }
-    }
-
-    /// 仅在 Helper 已确认相同代次、相同目标集合后设置。清零是 fail-open：
-    /// 报告层失联时立刻恢复既有 Raw Input + 全局钩子路径。
-    pub fn set_enhanced_owned_mask(mask: u64) {
-        ENHANCED_OWNED_MASK.store(mask, Ordering::Relaxed);
     }
 
     /// 常用语面板遮蔽掩码（面板打开期间由私有常用语组件置位，关闭时清零）。
@@ -832,30 +808,6 @@ mod windows_impl {
             return false;
         }
         (APP_SWITCHER_MASK.load(Ordering::Relaxed) >> button.ordinal()) & 1 == 1
-    }
-
-    pub fn enhanced_owned_mask() -> u64 {
-        ENHANCED_OWNED_MASK.load(Ordering::Relaxed)
-    }
-
-    /// 语音键报告层合成门禁（见 VOICE_SYNTH_ACTIVE 注释）。
-    /// 写入方：rc003_bridge（鉴权后置位 / 变更 / 收尾回落）；读取方：ble.rs。
-    pub fn set_voice_synth_active(active: bool) {
-        VOICE_SYNTH_ACTIVE.store(active, Ordering::Relaxed);
-    }
-
-    pub fn voice_synth_active() -> bool {
-        VOICE_SYNTH_ACTIVE.load(Ordering::Relaxed)
-    }
-
-    /// 报告层合成目标是否已配置（意图，不等回执）。写入方：rc003_bridge
-    /// `set_voice_synth`；读取方：ble.rs 的设备级路径裁决。
-    pub fn set_voice_synth_intended(intended: bool) {
-        VOICE_SYNTH_INTENDED.store(intended, Ordering::Relaxed);
-    }
-
-    pub fn voice_synth_intended() -> bool {
-        VOICE_SYNTH_INTENDED.load(Ordering::Relaxed)
     }
 
     /// 同步遥控器在线状态（ble.rs 在连接相位提交点调用）：
@@ -1117,13 +1069,11 @@ mod windows_impl {
 #[cfg(windows)]
 pub use windows_impl::{
     app_switcher_mask, begin_key_observation, capture_diagnostics_summary, end_key_observation,
-    enhanced_owned_mask, hook_calls_total, injected_echo_since, injected_event_count,
-    is_gate_thread_alive, leaked_down_count, listener_active, observed_foreground_skips,
-    observed_keys, observed_last_vk, persistent_swallow_total, phrase_panel_mask,
-    set_app_switcher_mask, set_edge_sink, set_enhanced_owned_mask, set_listener_active,
-    set_phrase_panel_mask, set_remote_connected, set_shortcut_capture_active,
-    set_shortcut_capture_sink, set_voice_synth_active, set_voice_synth_intended,
-    swallowed_edge_count, voice_synth_active, voice_synth_intended, KeyGate,
+    hook_calls_total, injected_echo_since, injected_event_count, is_gate_thread_alive,
+    leaked_down_count, listener_active, observed_foreground_skips, observed_keys, observed_last_vk,
+    persistent_swallow_total, phrase_panel_mask, set_app_switcher_mask, set_edge_sink,
+    set_listener_active, set_phrase_panel_mask, set_remote_connected, set_shortcut_capture_active,
+    set_shortcut_capture_sink, swallowed_edge_count, KeyGate,
 };
 
 /// 宿主消息路径（key_host 读线程调用；仅 crate 内可见）。

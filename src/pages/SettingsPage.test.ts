@@ -42,7 +42,6 @@ const bridge = vi.hoisted(() => ({
   getMembershipAccountSummary: vi.fn<() => Promise<unknown>>(),
   exportButtonMappingConfiguration: vi.fn<() => Promise<boolean>>(),
   importButtonMappingConfiguration: vi.fn<() => Promise<{ replace?: string[] } | null>>(),
-  disableRc003Capture: vi.fn<() => Promise<unknown>>(),
 }));
 
 vi.mock("../lib/app-update", async (importOriginal) => {
@@ -199,7 +198,6 @@ describe("settings page", () => {
     });
     bridge.exportButtonMappingConfiguration.mockReset().mockResolvedValue(true);
     bridge.importButtonMappingConfiguration.mockReset().mockResolvedValue(null);
-    bridge.disableRc003Capture.mockReset();
     // 常用语设置区默认按「公开空壳」口径（无私有组件 → 不显示区块）。
     privateUi.settingsComponent.mockReset();
     privateUi.settingsComponent.mockReturnValue(null);
@@ -394,7 +392,7 @@ describe("settings page", () => {
     expect(wrapper.get(".mapping-configuration-status").text()).toBe("按键映射配置已导出");
   });
 
-  it("导入按键映射配置：生效提示；集合为空时结束增强捕获，取消不提示", async () => {
+  it("导入按键映射配置：生效提示，取消不提示", async () => {
     const wrapper = mount(SettingsPage, { props: { runtime } });
     await flushPromises();
     const importButton = () =>
@@ -404,21 +402,14 @@ describe("settings page", () => {
     await importButton().trigger("click");
     await flushPromises();
     expect(wrapper.find(".mapping-configuration-status").exists()).toBe(false);
-    expect(bridge.disableRc003Capture).not.toHaveBeenCalled();
 
+    // 旧配置里的 replace 集合随 Helper 退役不再触发任何侧路命令。
     bridge.importButtonMappingConfiguration.mockResolvedValueOnce({ replace: [] });
     await importButton().trigger("click");
     await flushPromises();
     expect(wrapper.get(".mapping-configuration-status").text()).toBe(
       "按键映射配置已导入并生效",
     );
-    expect(bridge.disableRc003Capture).toHaveBeenCalledTimes(1);
-
-    // 导入的配置仍有逐键「自定义按键」时，增强捕获不能被顺手关掉。
-    bridge.importButtonMappingConfiguration.mockResolvedValueOnce({ replace: ["ok"] });
-    await importButton().trigger("click");
-    await flushPromises();
-    expect(bridge.disableRc003Capture).toHaveBeenCalledTimes(1);
   });
 
   it("按键映射配置导入或导出失败时给出可重试提示", async () => {

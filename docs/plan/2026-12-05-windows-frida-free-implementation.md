@@ -1,4 +1,10 @@
 > **历史记录（2026-12-09）**：本计划已被最终落地方案 G（键盘子设备改绑 HIDClass + BthPort ETW 派发）取代，仅供追溯，不再作为实现依据。最终记录见 `docs/investigations/2026-12-09-rc003-double-fire-prior-art.md`。
+>
+> **完成记录（2026-12-10）**：§4「退役旧依赖和安装验收」已落地——产品/UI 的 Helper
+> 入口、计划任务、自动修复、语音报告层合成与三键转发全部删除；安装包与安装目录
+> 彻底 frida-free（fresh + 旧 perMachine 覆盖升级的负向断言见
+> `scripts/verify-installed-payload-set.ps1`）；D2/ETW/SayAllService 保持功能。
+> 发布说明见 `RELEASING.md`「彻底 frida-free」节。
 
 # SayAll Windows 无 Frida 迁移 · 开发交接
 

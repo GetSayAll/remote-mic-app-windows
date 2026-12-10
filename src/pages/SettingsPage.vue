@@ -7,7 +7,6 @@ import type {
   ThemePreference,
 } from "../lib/bridge";
 import {
-  disableRc003Capture,
   exportButtonMappingConfiguration,
   getAppIcon,
   getLaunchAtLogin,
@@ -277,9 +276,7 @@ async function onAppIconChange(event: Event): Promise<void> {
 /**
  * 按键映射配置的导入/导出（2026-12-09 从按键页页脚迁入设置 → 通用）。
  *
- * 导入沿用原页脚的行为：后端完整校验并落盘后才热加载，取消选择不报错；
- * 导入会清空逐键「自定义按键」集合（与系统授权绑定，不随配置迁移），
- * 没有任何键需要清键时顺手结束增强捕获。
+ * 导入沿用原页脚的行为：后端完整校验并落盘后才热加载，取消选择不报错。
  */
 const mappingConfigurationBusy = ref(false);
 const mappingConfigurationStatus = ref("");
@@ -317,15 +314,6 @@ async function onImportMappingConfiguration(): Promise<void> {
   try {
     const imported = await importButtonMappingConfiguration();
     if (!imported) return;
-    if ((imported.replace?.length ?? 0) === 0) {
-      try {
-        await disableRc003Capture();
-      } catch (error) {
-        console.warn(
-          `stop enhanced capture failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
     setMappingConfigurationStatus(t("按键映射配置已导入并生效"));
   } catch (error) {
     console.warn(
