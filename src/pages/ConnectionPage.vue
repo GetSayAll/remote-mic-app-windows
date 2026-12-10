@@ -998,22 +998,6 @@ let loggedConnectionError: string | null = null;
 let loggedAudioError: string | null = null;
 
 const phaseDetail = computed(() => {
-  if (connection.value.phase === "reconnecting") {
-    // 2026-12-10 现场：连续 21 分钟只显示「连接出现问题，请稍后重试。」——这句话既没有
-    // 说明状态，也和「应用正在自动恢复」自相矛盾。重连期间改为陈述事实 + 次数，
-    // 真正可执行的步骤由排查卡（`showReconnectRepairHint`）给出。
-    if (connection.value.lastError) {
-      if (loggedConnectionError !== connection.value.lastError) {
-        loggedConnectionError = connection.value.lastError;
-        console.error("[connection] connection_snapshot", connection.value.lastError);
-      }
-    } else {
-      loggedConnectionError = null;
-    }
-    return t("正在寻找遥控器（第 {attempt} 次自动重试）…", {
-      attempt: Math.max(connection.value.reconnectAttempt, 1),
-    });
-  }
   if (connection.value.lastError) {
     // 原始错误只进控制台（排查用），界面显示与当前语言一致的一句短句。
     if (loggedConnectionError !== connection.value.lastError) {
@@ -1021,9 +1005,18 @@ const phaseDetail = computed(() => {
       console.error("[connection] connection_snapshot", connection.value.lastError);
     }
     // 空口探测已证明「无线电在工作、遥控器不在广播」（2026-12-09）：
-    // 通用文案帮不上忙，换成用户能照做的一句话。
+    // 这是最具体的一档，优先于下面的重连计数。
     if (connection.value.remoteAbsent) {
       return t("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    }
+    // 2026-12-10 现场：21 分钟里只显示「连接出现问题，请稍后重试。」——这句话既没有
+    // 说明状态，也和「应用正在自动恢复」自相矛盾。重连期间改为陈述事实 + 次数，
+    // 真正可执行的步骤由排查卡（`showReconnectRepairHint`）给出。探测尚未确认缺席时
+    // 不写「没找到」，只陈述还在重试。
+    if (connection.value.phase === "reconnecting") {
+      return t("正在寻找遥控器（第 {attempt} 次自动重试）…", {
+        attempt: Math.max(connection.value.reconnectAttempt, 1),
+      });
     }
     return t("连接出现问题，请稍后重试。");
   }

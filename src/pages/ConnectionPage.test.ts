@@ -1577,7 +1577,7 @@ describe("connection page remote model", () => {
     wrapper.unmount();
   });
 
-  it("探测尚未确认缺席时保持通用重试文案", async () => {
+  it("探测尚未确认缺席时只陈述还在重试，不误报遥控器缺席", async () => {
     mocks.getConnectionSnapshot.mockResolvedValue({
       ...emptyConnection,
       phase: "reconnecting",
@@ -1589,8 +1589,12 @@ describe("connection page remote model", () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
-    expect(wrapper.text()).toContain("连接出现问题，请稍后重试。");
+    // 2026-12-10：不再用「连接出现问题，请稍后重试。」，改为陈述重试次数；
+    // 但「暂时没找到 / 按键唤醒」这类结论只留给空口探测确认缺席之后。
+    expect(wrapper.text()).toContain("正在寻找遥控器（第 3 次自动重试）");
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
     expect(wrapper.text()).not.toContain("按一下遥控器任意键");
+    expect(wrapper.text()).not.toContain("暂时没找到遥控器");
     wrapper.unmount();
   });
 });
@@ -1844,6 +1848,21 @@ describe("遥控器没有响应时的排查卡", () => {
     await flushPromises();
 
     expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("空口探测已确认缺席时，具体文案优先于重试计数", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...reconnectingConnection,
+      remoteAbsent: true,
+    });
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    expect(wrapper.text()).not.toContain("正在寻找遥控器（第");
+    // 具体状态文案不替代排查卡：删除配对的步骤仍然在场。
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(true);
     wrapper.unmount();
   });
 

@@ -1,6 +1,7 @@
 # 遥控器在别的电脑上配对后，本机无限重连且只提示「连接出现问题」
 
-- 发现日期：2026-12-10（用户现场，日志时间段 2026-12-10T01:33Z–01:54Z）
+- 发现日期：2026-12-10（用户现场；日志取证窗口 2026-12-10T01:33Z–01:54Z，取这份快照时
+  重连仍在继续，`ble_connect` 最后一次失败在 01:58Z）
 - 状态：已修复（前端提示），等待真机验证
 - 影响范围：1.9.19（`3914a31c`）；Windows 10.0.19041 x64；RC001 真机；连接页
   （非首次设置向导）
@@ -24,7 +25,7 @@
 | 服务发现失败 | `01:33:15 ble_service_path … terminal_result=failed error_code=gatt_unreachable gatt_status=1`；`raw_error=发现 ATVV 服务返回状态 1` |
 | 目标不在空口广播 | `01:34:27 ble_adv phase=completed reason=target_absent seen=no target_advertisements=0 total_advertisements=29`（同一窗口内其它设备 29 条广告 → 无线电正常） |
 | 遥控器按键通道不在场 | `01:33:12 raw_input scan … remote_paths=0 matched_device_count=0 target_known=yes reason=no_remote_hid` |
-| 规模 | 01:33:15–01:54:23 共 **39 次**重连失败，全部 `error_code=gatt_unreachable`，无一次成功 |
+| 规模 | 01:33:15–01:54:23 共 **39 次**重连失败（截至取证快照；此后继续失败），全部 `error_code=gatt_unreachable`，无一次成功 |
 | 用户重启过一次应用 | `01:34:28 pid=9724 app_lifecycle event=process_start` → `single_instance … result=failed`（已有实例在跑，重启没生效） |
 
 对照：2026-12-07 同一支遥控器的健康恢复是 `ble_device phase=created link_status=connected`
@@ -37,7 +38,7 @@
 以可连接状态面向本机（`target_absent`），所以既没有 `connected` 也没有断链事件。
 这种情况下任何重试都不可能成功，必须在遥控器进入配对模式时重新做一次配对交换。
 
-已确认（应用侧）：即便这种情况已经持续 21 分钟，连接页仍只显示
+已确认（应用侧）：即便这种情况已经持续 25 分钟（取证快照时仍在继续），连接页仍只显示
 `连接出现问题，请稍后重试。`（`src/pages/ConnectionPage.vue` 的 `phaseDetail` 只要
 `lastError` 非空就返回这一句），既没有说明状态，也没有给出删除配对的步骤。
 首次设置向导第②步早已有同类排查卡（含「在 Windows 蓝牙设置里删除这支遥控器」），
@@ -73,7 +74,8 @@
   「第一步不含删除」「删除只出现在条件分支」、英文翻译齐全）
 - `vitest run src/pages/ConnectionPage.test.ts`：`passed`（58 例，含新增 3 例：
   按键通道缺席时卡片与步骤出现且状态行不再是无信息量文案、通道就绪不打扰、忽略后消失）
-- 全量前端：`vitest run` → `passed`（57 个测试文件 / 832 通过 / 10 跳过）
+- 全量前端：`vitest run` → `passed`（57 个测试文件 / 770 通过 / 10 跳过；基线为
+  同步 main 1.9.86 之后的版本）
 - `vue-tsc --noEmit`：`passed`（退出码 0，无输出）
 - 真机：`deferred`——需要把 RC001/RC003 拿到另一台电脑配对后带回，确认卡片在约 60 秒
   出现、删除配对并重新配对后能恢复；本次只有日志证据，没有做到现场复现。
