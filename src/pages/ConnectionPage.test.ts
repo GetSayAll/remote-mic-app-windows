@@ -1747,3 +1747,80 @@ describe("connection page interface language", () => {
     wrapper.unmount();
   });
 });
+
+/**
+ * 2026-12-10 现场：遥控器在别的电脑上配对过，拿回来以后本机连续 18 次重连全部失败
+ * （链路一次都没建立、按键通道不在场），连接页却只有一句「连接出现问题，请稍后重试。」。
+ */
+describe("遥控器没有响应时的排查卡", () => {
+  const reconnectingConnection: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "reconnecting",
+    reconnectAttempt: 6,
+    lastError: "发现 ATVV 服务返回状态 1",
+  };
+
+  beforeEach(() => {
+    effectiveLanguage.value = "zh-Hans";
+    mocks.getConnectionSnapshot.mockResolvedValue(reconnectingConnection);
+    mocks.getAudioSnapshot.mockResolvedValue(emptyAudio);
+    mocks.listAudioEndpoints.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mountReconnecting(rawInputPhase: RuntimeSnapshot["platform"]["rawInput"]["phase"], matchedDeviceCount: number) {
+    return mount(ConnectionPage, {
+      props: {
+        runtime: {
+          ...runtime,
+          platform: {
+            ...runtime.platform,
+            connection: reconnectingConnection,
+            rawInput: {
+              ...runtime.platform.rawInput,
+              phase: rawInputPhase,
+              matchedDeviceCount,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  it("按键通道缺席时给出删除配对后重新配对的可执行步骤", async () => {
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    const card = wrapper.find(".reconnect-repair-hint");
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain("遥控器没有响应这台电脑");
+    expect(card.text()).toContain("别的电脑");
+    expect(card.text()).toContain("删除这支遥控器");
+    expect(card.text()).toContain("打开蓝牙设置");
+    // 状态行不再是无信息量的「连接出现问题」。
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
+    expect(wrapper.text()).toContain("正在寻找遥控器（第 6 次自动重试）");
+    wrapper.unmount();
+  });
+
+  it("按键通道已就绪时不打扰用户", async () => {
+    const wrapper = mountReconnecting("ready", 1);
+    await flushPromises();
+
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("用户忽略后不再显示", async () => {
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    await wrapper.find(".reconnect-repair-hint .usb-port-hint-dismiss").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+});

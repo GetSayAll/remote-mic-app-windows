@@ -3,6 +3,15 @@ export default {
   // 通用操作失败（原始 IPC/后端错误只进控制台）
   "操作没有完成，请稍后重试。": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",
+  "正在寻找遥控器（第 {attempt} 次自动重试）…":
+    "Looking for the remote (automatic retry {attempt})…",
+  "遥控器没有响应这台电脑": "The remote is not responding to this PC",
+  "如果这支遥控器最近在别的电脑、手机或电视上配对过，这台电脑里的配对记录已经失效，它不会自己连回来。":
+    "If this remote was recently paired with another computer, phone, or TV, the pairing stored on this PC is no longer valid and the remote will not reconnect on its own.",
+  "先按一下遥控器的任意键唤醒它，等 10 秒看是否自动恢复。":
+    "Press any button on the remote to wake it, then wait 10 seconds to see if it reconnects.",
+  "仍不行：同时长按「主页」+「菜单」重置遥控器，在 Windows 蓝牙设置里删除这支遥控器，再按「TV」键约 3 秒重新配对。":
+    "Still nothing: hold Home + Menu on the remote to reset it, remove the remote in Windows Bluetooth settings, then hold the TV button for about 3 seconds to pair it again.",
   "语音设备出现问题，请稍后重试。": "There is an audio device problem. Try again later.",
 
   // 输入工具卡片与状态胶囊

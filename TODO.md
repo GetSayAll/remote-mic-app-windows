@@ -1,5 +1,22 @@
 # TODO
 
+## 遥控器在别的电脑上配对后无限重连（2026-12-10 用户现场，提示已修）
+
+- [x] 现象：遥控器拿到另一台电脑配对后带回，本机持续自动重连但不恢复，连接页只有
+  「连接出现问题，请稍后重试。」；日志 21 分钟 39 次 `gatt_unreachable`、`ble_link`
+  零次状态变化、`raw_input reason=no_remote_hid`。
+- [x] 修复（仅提示）：连接页新增排查卡「遥控器没有响应这台电脑」——条件式说明
+  「如果最近在别的电脑、手机或电视上配对过……」，按钮「打开蓝牙设置」，步骤为
+  ①按键唤醒 ②重置 + 删除本机配对 + 「TV」键 3 秒重新配对；重连期间状态行改为
+  「正在寻找遥控器（第 N 次自动重试）…」。记录见
+  `Bugs/2026-12-10-remote-paired-on-other-host.md`。
+- [x] 自动化 `passed`：`vitest run` 57 文件 / 832 通过 / 10 跳过。
+- [ ] 真机 `deferred`：RC001 与 RC003 各一次「拿去别的电脑配对 → 带回」复现，确认
+  约 60 秒出现卡片、删除配对并重新配对后恢复。
+- [ ] 候选改进（未做，需产品决定）：应用内「一键重新配对」
+  （`UnpairAsync` + 扫描 + `PairAsync`）。删除配对不可逆、且遥控器必须先进入配对模式，
+  只能由用户显式点击，不能自动执行；是否值得做取决于真机复现频率。
+
 ## 安装器许可页（2026-12-03）
 
 - [x] Windows NSIS 安装器增加许可页，正文照搬 Mac PKG 安装器使用的隐私政策快照（简体中文 / English），按安装器语言选择；用户必须勾选“我接受”后才能继续。实现：`src-tauri/windows/installer.nsi`（Tauri 2.12.4 模板的唯一本地改动）+ `installer-hooks.nsh` 的 `LicenseLangString`；不使用 `bundle.licenseFile`，避免正文双来源。快照、来源提交与正文 SHA-256 见 `src-tauri/windows/license/license.lock.json`。

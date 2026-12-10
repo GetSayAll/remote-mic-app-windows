@@ -11,13 +11,15 @@ import {
   shouldShowVoiceAudioDegraded,
   voiceAudioDegradedText,
 } from "../lib/voice-audio-health";
+import { USB_PORT_HINT_TEXT } from "../lib/usb-port-hint";
 import {
-  reportUsbPortHintDismissed,
-  reportUsbPortHintShown,
-  shouldShowUsbPortHint,
-  USB_PORT_HINT_TEXT,
-  USB_PORT_HINT_TITLE,
-} from "../lib/usb-port-hint";
+  RECONNECT_REPAIR_LEAD,
+  RECONNECT_REPAIR_STEPS,
+  RECONNECT_REPAIR_TITLE,
+  reportReconnectRepairHintDismissed,
+  reportReconnectRepairHintShown,
+  shouldShowReconnectRepairHint,
+} from "../lib/reconnect-repair-hint";
 import type {
   AudioEndpoint,
   AudioSnapshot,
@@ -43,6 +45,7 @@ import {
   isRecommendedVoiceEndpoint,
   listAudioEndpoints,
   openVbCableDownloadPage,
+  openWindowsSettings,
   launchTypeless,
   launchVokie,
   openTypelessHomepage,
@@ -912,42 +915,57 @@ function dismissVoiceAudioDegradedNote(): void {
 }
 
 /**
- * 长时间重连 + HID 接口缺席时的 USB 接口建议（2026-11-26）。
+ * 长时间重连 + HID 接口缺席时的排查卡（2026-12-10 用户现场）。
  *
- * 它不是 USB 3.0 检测：应用只看到蓝牙链路和 HID 是否在场，无法判断物理接口代际。
- * 文案是条件句；换口后连接恢复即可，不改变任何重连策略。
+ * 现场：遥控器被拿到另一台电脑上配对过，回来后本机 21 分钟里 39 次重连全部失败，
+ * 而连接页只有一句「连接出现问题，请稍后重试。」——用户既不知道要删配对，
+ * 也不知道要不要继续等。卡里的第一步仍是按键唤醒（休眠也会是这个现象），
+ * 删除配对只写在「最近在别处配对过」的分支里；判据不改变重连节奏。
  */
-const usbPortHintDismissed = ref(false);
-watch(
-  () => connection.value.phase,
-  (phase) => {
-    if (phase !== "reconnecting") {
-      usbPortHintDismissed.value = false;
-    }
-  },
+const reconnectRepairDismissed = ref(false);
+const reconnectRepairVisible = computed(() =>
+  shouldShowReconnectRepairHint({
+    reconnecting: connection.value.phase === "reconnecting",
+    reconnectAttempt: connection.value.reconnectAttempt,
+    rawInputPhase: props.runtime?.platform.rawInput.phase ?? "stopped",
+    matchedDeviceCount: props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+  }),
 );
-const showUsbPortHint = computed(
-  () =>
-    !usbPortHintDismissed.value &&
-    shouldShowUsbPortHint({
-      reconnecting: connection.value.phase === "reconnecting",
-      reconnectAttempt: connection.value.reconnectAttempt,
-      rawInputPhase: props.runtime?.platform.rawInput.phase ?? "stopped",
-      matchedDeviceCount: props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
-    }),
+const showReconnectRepairHint = computed(
+  () => reconnectRepairVisible.value && !reconnectRepairDismissed.value,
 );
-watch(showUsbPortHint, (shown, previous) => {
+watch(showReconnectRepairHint, (shown, previous) => {
   if (!shown || previous === true) return;
-  reportUsbPortHintShown(
-    "connection",
+  reportReconnectRepairHintShown(
     connection.value.reconnectAttempt,
     props.runtime?.platform.rawInput.phase ?? "stopped",
   );
 });
-function dismissUsbPortHint(): void {
-  usbPortHintDismissed.value = true;
-  reportUsbPortHintDismissed("connection", connection.value.reconnectAttempt);
+function dismissReconnectRepairHint(): void {
+  reconnectRepairDismissed.value = true;
+  reportReconnectRepairHintDismissed(connection.value.reconnectAttempt);
 }
+async function openBluetoothSettings(): Promise<void> {
+  try {
+    await openWindowsSettings("bluetooth");
+  } catch (error) {
+    operationMessage.value = actionErrorText("open_windows_settings", error);
+  }
+}
+
+/**
+ * 2026-12-10：原先这里单独渲染一张「可以换一个 USB 接口再试」的提示卡（2026-11-26）。
+ * 现在 USB 那句话作为排查卡的最后一步出现，两者判据相同——并排渲染只会让用户看到
+ * 两张互相竞争的提示，所以连接页不再单独维护这一张。
+ */
+watch(
+  () => connection.value.phase,
+  (phase) => {
+    if (phase !== "reconnecting") {
+      reconnectRepairDismissed.value = false;
+    }
+  },
+);
 
 const phaseTone = computed(() => {
   if (connection.value.phase === "failed") return "error";
@@ -962,6 +980,22 @@ let loggedConnectionError: string | null = null;
 let loggedAudioError: string | null = null;
 
 const phaseDetail = computed(() => {
+  if (connection.value.phase === "reconnecting") {
+    // 2026-12-10 现场：连续 21 分钟只显示「连接出现问题，请稍后重试。」——这句话既没有
+    // 说明状态，也和「应用正在自动恢复」自相矛盾。重连期间改为陈述事实 + 次数，
+    // 真正可执行的步骤由排查卡（`showReconnectRepairHint`）给出。
+    if (connection.value.lastError) {
+      if (loggedConnectionError !== connection.value.lastError) {
+        loggedConnectionError = connection.value.lastError;
+        console.error("[connection] connection_snapshot", connection.value.lastError);
+      }
+    } else {
+      loggedConnectionError = null;
+    }
+    return t("正在寻找遥控器（第 {attempt} 次自动重试）…", {
+      attempt: Math.max(connection.value.reconnectAttempt, 1),
+    });
+  }
   if (connection.value.lastError) {
     // 原始错误只进控制台（排查用），界面显示与当前语言一致的一句短句。
     if (loggedConnectionError !== connection.value.lastError) {
@@ -1321,18 +1355,26 @@ onUnmounted(() => {
           </div>
 
           <div
-            v-if="showUsbPortHint"
-            class="info-callout warning callout-small usb-port-hint"
+            v-if="showReconnectRepairHint"
+            class="info-callout warning callout-small reconnect-repair-hint"
             role="status"
           >
-            <strong>{{ t(USB_PORT_HINT_TITLE) }}</strong>
-            <p>
-              {{ t(USB_PORT_HINT_TEXT) }}
-            </p>
+            <strong>{{ t(RECONNECT_REPAIR_TITLE) }}</strong>
+            <p>{{ t(RECONNECT_REPAIR_LEAD) }}</p>
+            <!-- 动作先于长说明（2026-11-06 最小窗口教训）：内容区可能只露出卡片上半部分。 -->
+            <div class="reconnect-repair-actions">
+              <button class="primary-button" type="button" @click="openBluetoothSettings">
+                {{ t("打开蓝牙设置") }}
+              </button>
+            </div>
+            <ol>
+              <li v-for="step in RECONNECT_REPAIR_STEPS" :key="step">{{ t(step) }}</li>
+            </ol>
+            <p class="reconnect-repair-usb">{{ t(USB_PORT_HINT_TEXT) }}</p>
             <button
               class="usb-port-hint-dismiss"
               type="button"
-              @click="dismissUsbPortHint"
+              @click="dismissReconnectRepairHint"
             >
               {{ t("忽略此提醒") }}
             </button>
@@ -1391,18 +1433,25 @@ onUnmounted(() => {
           <p v-if="operationMessage" class="operation-message">{{ operationMessage }}</p>
 
           <div
-            v-if="showUsbPortHint"
-            class="info-callout warning callout-small usb-port-hint"
+            v-if="showReconnectRepairHint"
+            class="info-callout warning callout-small reconnect-repair-hint"
             role="status"
           >
-            <strong>{{ t(USB_PORT_HINT_TITLE) }}</strong>
-            <p>
-              {{ t(USB_PORT_HINT_TEXT) }}
-            </p>
+            <strong>{{ t(RECONNECT_REPAIR_TITLE) }}</strong>
+            <p>{{ t(RECONNECT_REPAIR_LEAD) }}</p>
+            <div class="reconnect-repair-actions">
+              <button class="primary-button" type="button" @click="openBluetoothSettings">
+                {{ t("打开蓝牙设置") }}
+              </button>
+            </div>
+            <ol>
+              <li v-for="step in RECONNECT_REPAIR_STEPS" :key="step">{{ t(step) }}</li>
+            </ol>
+            <p class="reconnect-repair-usb">{{ t(USB_PORT_HINT_TEXT) }}</p>
             <button
               class="usb-port-hint-dismiss"
               type="button"
-              @click="dismissUsbPortHint"
+              @click="dismissReconnectRepairHint"
             >
               {{ t("忽略此提醒") }}
             </button>

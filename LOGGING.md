@@ -393,6 +393,26 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
 - 不记录适配器名称、USB 路径、接口编号或用户选择；换口后恢复仍以 `ble_connect`、
   `ble_link` 和 `raw_input` 为准。空口/适配器事实见 `ble_adv` 与 `ble_adapter`。
 
+### 重连排查卡（2026-12-10）
+
+现场（`Bugs/2026-12-10-remote-paired-on-other-host.md`）：遥控器在另一台电脑上配对过，
+本机 21 分钟 39 次重连全部 `gatt_unreachable`、`ble_link phase=observed` 为 0 条，
+连接页却只有一句「连接出现问题，请稍后重试。」。该现场与「遥控器休眠/没电/超范围」
+在应用侧完全同形，因此提示写成条件句（第一步按键唤醒，删除配对只写在「最近在别处
+配对过」的分支），不宣称已判定配对失效。
+
+- `frontend event=repair_hint phase=shown result=unknown reason=scope_connection_attempt_<n>_hid_<phase>`：
+  排查卡首次出现。`attempt` 与 `ble_connect` 对齐；判据为「持续重连 + Raw Input
+  `awaiting` + `matchedDeviceCount=0`」，阈值与向导重连排查卡一致（第 5 次 ≈ 60 秒）。
+- `frontend event=repair_hint phase=dismissed result=unknown reason=scope_connection_attempt_<n>_user_dismissed`：
+  用户点「忽略此提醒」，只用于判断提示是否打扰，不代表问题已解决。
+- 同一份现场还改了连接页状态行：`reconnecting` 相位不再显示「连接出现问题，请稍后重试。」，
+  改为「正在寻找遥控器（第 N 次自动重试）…」；该文案是界面文案，不新增日志字段。
+- 判读顺序：先看 `ble_link phase=observed` 有没有出现过——整段为 0 说明链路从未建立
+  （配对/在空口状态问题），不是连上后掉链；再看 `ble_adv reason=target_absent` 与
+  `raw_input reason=no_remote_hid` 复核目标是否在向本机广播、按键通道是否在场。
+- 隐私：同上一节，只落尝试次数与稳定 token。
+
 ### BLE 连接参数 A/B 诊断开关（2026-11-30）
 
 用于区分“15 ms / 2 s 超时导致掉链”与“Windows 空闲断开链路”。两个开关默认都不改变

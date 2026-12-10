@@ -1002,3 +1002,15 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   这类**描述存了什么**的句子保留（UIA 特征在 Windows 同样成立），只删**要求用户去授权**
   的句子。回归见 `src/pages/AppsPage.test.ts`，记录见
   [Bugs/2026-12-04-issue-483-focus-copy-and-voice-uipi-diagnostics.md](../Bugs/2026-12-04-issue-483-focus-copy-and-voice-uipi-diagnostics.md)。
+- 2026-12-10（遥控器在别的电脑上配对过之后的连接提示，用户现场）：连接页新增排查卡
+  「遥控器没有响应这台电脑」，说明句只写条件分支：「如果这支遥控器最近在别的电脑、
+  手机或电视上配对过，这台电脑里的配对记录已经失效，它不会自己连回来。」；按钮
+  「打开蓝牙设置」；两步为「先按一下遥控器的任意键唤醒它，等 10 秒看是否自动恢复。」
+  与「仍不行：同时长按「主页」+「菜单」重置遥控器，在 Windows 蓝牙设置里删除这支
+  遥控器，再按「TV」键约 3 秒重新配对。」。重连期间状态行由「连接出现问题，请稍后
+  重试。」改为「正在寻找遥控器（第 N 次自动重试）…」。删除配对只在条件分支里出现
+  （遥控器休眠也有同样现象，不能让用户白白删掉有效记录）；不写蓝牙地址、绑定、
+  密钥等机制词。原「可以换一个 USB 接口再试」提示卡并入该卡最后一行。落点：
+  `src/lib/reconnect-repair-hint.ts`、`src/pages/ConnectionPage.vue`、
+  `src/lib/i18n/en/connection.ts`；日志见 `LOGGING.md` 的 `repair_hint`，
+  记录见 [Bugs/2026-12-10-remote-paired-on-other-host.md](../Bugs/2026-12-10-remote-paired-on-other-host.md)。
