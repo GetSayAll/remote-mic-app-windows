@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "product": "windows",
-  "updatedAt": "2026-12-02",
+  "updatedAt": "2026-12-10",
   "entries": [
     {
       "id": "2026-11-24-windows-1-9-7",
@@ -98,6 +98,30 @@
         "en": "Windows 1.9.19 feature and stability updates."
       },
       "href": "https://github.com/GetSayAll/remote-mic-app-windows/releases/tag/v1.9.19"
+    },
+    {
+      "id": "2026-12-10-windows-1-9-89",
+      "order": 1,
+      "date": "2026-12-10",
+      "categories": [
+        "windows"
+      ],
+      "tag": {
+        "zh": "预览版",
+        "en": "Preview"
+      },
+      "version": "1.9.89",
+      "channel": "preview",
+      "featured": false,
+      "title": {
+        "zh": "Windows 1.9.89 预览版",
+        "en": "Windows 1.9.89 Preview"
+      },
+      "summary": {
+        "zh": "按键页支持为小米蓝牙语音遥控器 2 与 2 Pro 分别学习双击、长按阈值；方向键可设置「按住连续移动」，动作分类与自定义应用滚动同步更新。",
+        "en": "Windows 1.9.89 feature and stability updates."
+      },
+      "href": "https://github.com/GetSayAll/remote-mic-app-windows/releases/tag/v1.9.89"
     }
   ]
 }
