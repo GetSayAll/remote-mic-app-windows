@@ -210,7 +210,6 @@ impl OwnerTracker {
 #[derive(Clone)]
 pub struct PipelineDeps {
     pub intent: Arc<AtomicBool>,
-    pub bridge: Arc<crate::rc003_bridge::Rc003Bridge>,
     pub engine: mpsc::Sender<EngineMessage>,
     pub ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
     /// 当前是否已绑定（管线每拍回写；attach 补偿据此跳过已绑定的会话）。
@@ -223,7 +222,7 @@ pub struct PipelineDeps {
 }
 
 /// Phase 3：生产门控输入——意图 / 授权 / 注册表就绪三者独立记录，
-/// 全部成立才启动生产采集（与 Helper 授权无关）。
+/// 全部成立才启动生产采集。
 #[derive(Debug, Clone, Copy)]
 pub struct EtwProductionInputs {
     pub enabled: bool,
@@ -326,7 +325,6 @@ fn spawn_pipeline_thread(
             run_pipeline(
                 receiver,
                 deps.intent,
-                deps.bridge,
                 deps.engine,
                 deps.ble_state,
                 deps.bound,
@@ -425,7 +423,6 @@ fn probe_enabled() -> bool {
 fn run_pipeline(
     receiver: mpsc::Receiver<PipelineEvent>,
     intent: Arc<AtomicBool>,
-    bridge: Arc<crate::rc003_bridge::Rc003Bridge>,
     engine: mpsc::Sender<EngineMessage>,
     _ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
     bound: Arc<AtomicBool>,
@@ -635,13 +632,7 @@ fn run_pipeline(
         etw_ready = trusted_runs >= TRUSTED_RUNS_TO_RECOVER && binding.is_dispatch_ready();
         let intent_on = intent.load(Ordering::Relaxed);
         if let Some(transition) = owner.update(intent_on, true, etw_ready, binding.epoch()) {
-            apply_transition(
-                &transition,
-                &mut binding,
-                &bridge,
-                &engine,
-                ordinary_requested,
-            );
+            apply_transition(&transition, &mut binding, &engine, ordinary_requested);
         }
     }
     release_etw_full(
@@ -725,7 +716,6 @@ fn handle_untrusted(
 fn apply_transition(
     transition: &OwnerTransition,
     binding: &mut BindingState,
-    bridge: &crate::rc003_bridge::Rc003Bridge,
     engine: &mpsc::Sender<EngineMessage>,
     ordinary_requested: bool,
 ) {
@@ -738,17 +728,15 @@ fn apply_transition(
     ));
     match transition.to {
         ThreeKeyOwner::Etw => {
-            // 旧 owner 先收尾：停止 legacy 三键转发并释放它持有的手势。
-            bridge.set_three_key_forwarding(false);
+            // 旧 legacy 来源先收尾并释放它持有的手势。Helper 已退役，
+            // legacy 只是 ETW 未就绪时的空来源。
             let _ = engine.send(EngineMessage::ReleaseSource(InputSource::Legacy));
         }
         ThreeKeyOwner::Legacy => {
             release_etw_keep_binding(binding, engine, "owner_legacy", ordinary_requested);
-            bridge.set_three_key_forwarding(true);
         }
         ThreeKeyOwner::Disabled => {
             release_etw_keep_binding(binding, engine, "owner_disabled", ordinary_requested);
-            bridge.set_three_key_forwarding(true);
         }
     }
 }

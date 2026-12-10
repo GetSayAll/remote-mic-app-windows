@@ -41,11 +41,11 @@ pub const ALL_BUTTONS: [RemoteButton; 13] = [
     RemoteButton::VolumeDown,
 ];
 
-/// Report ID 1 中可由增强捕获链路接管的全部语义按键。
+/// Report ID 1 中可进入按键映射引擎的全部语义按键。
 ///
 /// 语音键（usage 0x003E）不属于按键映射系统，必须继续由 ATVV 会话处理，
-/// 因此不在此表中。该表是应用、Helper 与 agent 的协议白名单来源。
-pub const ENHANCED_CAPTURE_BUTTON_USAGES: [(RemoteButton, u16); 13] = [
+/// 因此不在此表中。该表是 Raw Input 与 BthPort ETW（D2）共用的协议白名单。
+pub const REMOTE_BUTTON_USAGES: [(RemoteButton, u16); 13] = [
     (RemoteButton::Back, 0x00F1),
     (RemoteButton::Ok, 0x0028),
     (RemoteButton::Tv, 0x0035),
@@ -381,13 +381,13 @@ pub fn parse_raw_hid_body(body: &[u8]) -> Result<Vec<&[u8]>, RawInputDecodeError
 }
 
 pub fn button_for_usage(usage: u16) -> Option<RemoteButton> {
-    ENHANCED_CAPTURE_BUTTON_USAGES
+    REMOTE_BUTTON_USAGES
         .iter()
         .find_map(|(button, candidate)| (*candidate == usage).then_some(*button))
 }
 
 pub fn usage_for_button(button: RemoteButton) -> u16 {
-    ENHANCED_CAPTURE_BUTTON_USAGES
+    REMOTE_BUTTON_USAGES
         .iter()
         .find_map(|(candidate, usage)| (*candidate == button).then_some(*usage))
         .expect("enhanced capture table covers every RemoteButton variant")
@@ -770,9 +770,9 @@ mod tests {
     }
 
     #[test]
-    fn enhanced_capture_usage_table_is_a_complete_bijection() {
-        assert_eq!(ENHANCED_CAPTURE_BUTTON_USAGES.len(), ALL_BUTTONS.len());
-        let usages: BTreeSet<_> = ENHANCED_CAPTURE_BUTTON_USAGES
+    fn remote_button_usage_table_is_a_complete_bijection() {
+        assert_eq!(REMOTE_BUTTON_USAGES.len(), ALL_BUTTONS.len());
+        let usages: BTreeSet<_> = REMOTE_BUTTON_USAGES
             .iter()
             .map(|(_, usage)| *usage)
             .collect();

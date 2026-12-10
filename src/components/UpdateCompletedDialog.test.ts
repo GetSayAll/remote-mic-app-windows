@@ -26,4 +26,12 @@ describe("update completed dialog", () => {
     wrapper.unmount();
     await flushPromises();
   });
+
+  it("升级后若有按键待重启，补一句待重启说明", () => {
+    const wrapper = mount(UpdateCompletedDialog, {
+      props: { version: "1.0.0", rebootNote: "遥控器按键需要重启一次电脑后生效。" },
+    });
+    expect(wrapper.get(".update-completed-reboot").text()).toContain("重启一次");
+    wrapper.unmount();
+  });
 });

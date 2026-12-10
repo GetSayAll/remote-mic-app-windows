@@ -1,18 +1,16 @@
-﻿# 本地测试包：构建（助手 + 前端 + NSIS + updater 签名）并跑嵌入校验。
+﻿# 本地测试包：构建（MCP + 服务载荷 + 前端 + NSIS + updater 签名）并跑嵌入校验。
+#
+# 2026-12-10：Frida Helper 增强轨已退役——不再构建/打包 sayall-helper*.exe /
+# frida-gadget*.dll / arm64 双载荷；安装包必须彻底 frida-free。
 #
 # 背景与坑（2026-10-03 全量实证；每一条都曾让出包静默出错）：
 # 1) `--config '{...}'` 内联 JSON 在 PowerShell → pnpm shim 之间会被剥掉引号，
 #    tauri 报 "key must be a string" ⇒ 统一走 src-tauri/tauri.local-build.conf.json 文件形态；
 # 2) frontendDist 只能写相对 src-tauri 的路径；Windows 绝对路径会被 url crate 解析成
 #    单字母 scheme（d:）→ 前端不嵌入、界面变目录列表，而哈希与签名全部正常；
-# 3) staging 脚本按 hardware/RC003/helper/target/release 取助手 ⇒ 跑 staging 时不要设
-#    CARGO_TARGET_DIR；应用构建可用 -CargoTargetDir 指向已有缓存的 target 目录；
+# 3) 应用构建可用 -CargoTargetDir 指向已有缓存的 target 目录；
 # 4) TAURI_CONFIG 不进 cargo 指纹 ⇒ 构建前 touch src-tauri/src/lib.rs，避免复用旧内嵌；
-# 5) 嵌入校验对象必须是**裸构建 exe**（NSIS setup 是压缩包装，明文路径查不到、否则必误报）；
-# 6) 双载荷（2026-10-07）：arm64 两件**只有 staging 真落地**时才用 `--config
-#    src-tauri/tauri.arm64-payload.conf.json` 覆盖式声明；`--config` 可重复，按
-#    RFC 7396 顺序合并（数组整体覆盖），因此两份配置叠加是安全的。默认
-#    src-tauri/tauri.conf.json 必须保持 x64 单载荷，理由见 RELEASING.md。
+# 5) 嵌入校验对象必须是**裸构建 exe**（NSIS setup 是压缩包装，明文路径查不到、否则必误报）。
 #
 # 签名：默认读取本机测试密钥 %LOCALAPPDATA%\SayAll\local-test-updater.key；口令取
 # -SigningKeyPassword → 环境变量 TAURI_SIGNING_PRIVATE_KEY_PASSWORD → 本机测试约定
@@ -76,13 +74,18 @@ Write-Host "[1/6] pnpm install --frozen-lockfile"
 Invoke-Pnpm @("install", "--frozen-lockfile")
 if ($LASTEXITCODE -ne 0) { throw "pnpm install 失败" }
 
-# ---- 2/6 frida-gadget：按锁定文件校验（缺失则下载），绝不落未校验的 DLL ----
-Write-Host "[2/6] 校验 frida-gadget（vendor 锁定文件）"
-& python (Join-Path $repo "hardware\RC003\helper\vendor\fetch_frida_gadget.py")
-if ($LASTEXITCODE -ne 0) { throw "frida-gadget 校验失败" }
+# ---- 2/6 服务载荷：手机语音/ETW 采集器完整暂存（2026-12-05 实测教训） ----
+Write-Host "[2/6] stage-phone-service（dotnet + cargo 产物 + 采集器）"
+$dotnetExe = if ($env:DOTNET) { $env:DOTNET } else { (Get-Command dotnet -ErrorAction SilentlyContinue).Source }
+$dotnetSdks = if ($dotnetExe) { & $dotnetExe --list-sdks 2>$null } else { $null }
+if (-not $dotnetSdks) {
+    throw "缺少可用的 .NET SDK（net10）：请设置 DOTNET 指向便携 SDK（例如 D:\Apps\dotnet10\dotnet.exe）后再出包；服务载荷必须用最新源码暂存，不能沿用旧 payload。"
+}
+& node (Join-Path $repo "scripts\stage-phone-service.cjs")
+if ($LASTEXITCODE -ne 0) { throw "phone-service 暂存失败" }
 
-# ---- 3/6 staging：构建助手并落地 src-tauri（注意：本步不要设 CARGO_TARGET_DIR） ----
-Write-Host "[3/6] stage-bundle-inputs（助手 release + gadget 落地；arm64 载荷视本机工具链而定）"
+# ---- 3/6 staging：构建只读 MCP 服务并落地 src-tauri（本步不要设 CARGO_TARGET_DIR） ----
+Write-Host "[3/6] stage-bundle-inputs（MCP release 落地）"
 Remove-Item Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 & node (Join-Path $repo "scripts\stage-bundle-inputs.cjs")
 if ($LASTEXITCODE -ne 0) { throw "staging 失败" }
@@ -107,20 +110,7 @@ if (Test-Path $SigningKeyPath) {
 } else {
     Write-Host "[5/6] 未找到本机测试密钥，跳过 updater 签名"
 }
-# arm64 双载荷：只有 staging 真的把两件都落到 src-tauri 之后，才用 --config 覆盖式
-# 声明它们（默认 src-tauri/tauri.conf.json 必须保持 x64 单载荷：tauri-build 在编译期
-# 校验资源存在，而 arm64 助手在本机缺 VS ARM64 工具集时根本构建不出来——写进默认
-# 配置会让全仓库的 cargo check / cargo test 直接失败）。理由与接口见 RELEASING.md。
-$arm64PayloadNames = @("sayall-helper-arm64.exe", "frida-gadget-arm64.dll")
-$arm64Missing = @($arm64PayloadNames | Where-Object { -not (Test-Path (Join-Path $repo ("src-tauri\" + $_))) })
 $tauriArgs = @("tauri", "build", "--bundles", "nsis", "--ci", "--config", "src-tauri/tauri.local-build.conf.json")
-if ($arm64Missing.Count -eq 0) {
-    $tauriArgs += @("--config", "src-tauri/tauri.arm64-payload.conf.json")
-    Write-Host "[5/6] 本包含 arm64 载荷（追加 --config src-tauri/tauri.arm64-payload.conf.json）"
-} else {
-    Write-Host ("[5/6] 警告：本包不含 arm64 载荷（缺 " + ($arm64Missing -join ", ") + "）")
-    Write-Host "[5/6] 警告：ARM64 机器上安装后应用会明确提示不支持「全按键支持」；语音路径不受影响"
-}
 Invoke-Pnpm $tauriArgs
 if ($LASTEXITCODE -ne 0) { throw "tauri build 失败" }
 
@@ -134,6 +124,16 @@ if ($LASTEXITCODE -ne 0) { throw "前端嵌入校验失败" }
 $generatedInstallerNsi = Join-Path $targetRoot "release\nsis\x64\installer.nsi"
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "scripts\verify-installer-license.ps1") -GeneratedInstallerNsi $generatedInstallerNsi
 if ($LASTEXITCODE -ne 0) { throw "安装器许可页校验失败" }
+# 本地测试包同样必须彻底 frida-free：直接检查生成的安装脚本会写哪些文件。
+$generatedNsi = Get-Content -Raw -Encoding UTF8 $generatedInstallerNsi
+foreach ($retired in @("sayall-helper.exe", "sayall-helper-arm64.exe", "frida-gadget.dll", "frida-gadget-arm64.dll")) {
+    if ($generatedNsi -match [regex]::Escape($retired)) {
+        throw "本地测试包的安装脚本仍会写入退役载荷：$retired"
+    }
+}
+if ($generatedNsi -notmatch [regex]::Escape("sayall-mcp.exe")) {
+    throw "本地测试包的安装脚本缺少 sayall-mcp.exe"
+}
 $setup = Get-ChildItem (Join-Path $targetRoot "release\bundle\nsis") -Filter "*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $setup) { throw "找不到 NSIS 产物" }
 $sha = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()

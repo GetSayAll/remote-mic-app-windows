@@ -108,14 +108,6 @@ const MICROPHONE_EXTEND_INTERVAL: Duration = Duration::from_millis(2500);
 /// 取 8 秒而不是 5 秒：覆盖冷启动后首个音频帧到达较慢的现场，同时仍能在
 /// 用户明显感到“卡住”之前释放键盘。正常会话的首帧在 1 秒内到达。
 const VOICE_AUDIO_STALL_TIMEOUT: Duration = Duration::from_secs(8);
-/// 报告层合成释放保险的宽限期（2026-10-23 尾字丢失现场调整）。
-///
-/// helper 在语音键释放帧上会先保持 200ms（`RELEASE_HOLD_MS`），让应用把
-/// 最后一段音频排空到虚拟声卡、豆包继续收音；应用侧必须晚于这个保持窗
-/// 再检查键态，否则会在 helper 放行前抢先把合成的右 Alt 抬起，尾音仍会被
-/// 截断。300ms = helper 200ms + 音频排空/调度余量。
-const VOICE_SYNTH_RELEASE_GRACE_MS: u64 = 300;
-
 /// 微信输入法专属的会话激活/休眠恢复只能用于它自己的默认语音热键。
 ///
 /// 其它输入工具（尤其豆包的 RightAlt）即使在报告层合成暂时不可用、回落到
@@ -129,29 +121,18 @@ fn is_wetype_voice_hotkey(chord: &KeyChord) -> bool {
 
 /// 本次按下将走的注入路径（与下方 `chord_press` 分支条件严格同源；供日志与单测，
 /// 避免日志判据与分支判据各写一遍后漂移）。
-fn press_path(synth_gate: bool, has_hotkey: bool) -> &'static str {
-    if synth_gate {
-        "report_layer"
-    } else if has_hotkey {
+fn press_path(has_hotkey: bool) -> &'static str {
+    if has_hotkey {
         "send_input"
     } else {
         "none"
     }
 }
 
-/// 报告层合成目标标签（日志 `synth=`）：`off` 或具体 HID usage。
-fn synth_label(target: Option<u16>) -> String {
-    match target {
-        Some(usage) => format!("0x{usage:04X}"),
-        None => "off".to_owned(),
-    }
-}
-
-/// 实体遥控器「设备级语音」配置：豆包 + 单 Alt（左/右，白名单与
-/// `rc003_bridge::VOICE_SYNTHABLE_USAGES` 相同）。返回应由虚拟键盘发出的 usage。
+/// 实体遥控器「设备级语音」配置：豆包 + 单 Alt（左/右）。返回应由虚拟键盘
+/// 发出的 HID usage（0x00E2 = 左 Alt，0x00E6 = 右 Alt）。
 ///
-/// 1B 只迁移豆包；其他工具保持各自现有路径（微信/和弦 SendInput、Typeless
-/// 两次点按），1C 再逐工具统一。
+/// 其他工具保持各自现有路径（微信/和弦 SendInput、Typeless 两次点按）。
 pub(crate) fn doubao_device_alt_usage(
     tool: Option<VoiceInputTool>,
     hotkey: Option<&KeyChord>,
@@ -159,37 +140,36 @@ pub(crate) fn doubao_device_alt_usage(
     if !matches!(tool, Some(VoiceInputTool::Doubao)) {
         return None;
     }
-    hotkey.and_then(crate::rc003_bridge::voice_synth_target)
+    let chord = hotkey?;
+    if chord.keys.len() != 1 {
+        return None;
+    }
+    match chord.keys[0].hid_usage()? {
+        0x00E2 | 0x00E6 => chord.keys[0].hid_usage(),
+        _ => None,
+    }
 }
 
-/// 实体语音（豆包 + 单 Alt）每轮会话的来源归属（计划 §5.11）。
+/// 实体语音（豆包 + 单 Alt）每轮会话的来源归属。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhysicalVoicePath {
-    /// 报告层合成（旧 voice_synth）继续负责本轮：已生效，或目标已下发、回执未到。
-    Legacy,
     /// 设备级虚拟键盘（机器级 broker）负责本轮。
     Broker,
-    /// 既无可用旧路径也无 broker：豆包明确不可用，不得静默改 SendInput。
+    /// broker 不可用：豆包明确不可用，不得静默改 SendInput。
     Unavailable,
 }
 
 /// 判定本轮实体语音的派发来源（纯函数，单测覆盖）。
 ///
-/// 交接规则（§5.11）：已授权且可工作的旧合成优先持续，直到目标确已关闭
-/// 且当前按住会话结束——`synth_gate`/`synth_intended` 任一为真都按 legacy
-/// 处理，绝不在同一轮与 broker 双写。broker 仅在旧路径完全未配置时接管；
-/// 两者都没有即明确不可用（豆包会丢弃注入键，不能假装成功）。
+/// broker 可用即由它接管；不可用则明确不可用（豆包会丢弃注入键，
+/// 不能假装成功）。
 pub(crate) fn physical_voice_path(
     tool: Option<VoiceInputTool>,
     hotkey: Option<&KeyChord>,
-    synth_gate: bool,
-    synth_intended: bool,
     broker_ready: bool,
 ) -> Option<(PhysicalVoicePath, u16)> {
     let usage = doubao_device_alt_usage(tool, hotkey)?;
-    let path = if synth_gate || synth_intended {
-        PhysicalVoicePath::Legacy
-    } else if broker_ready {
+    let path = if broker_ready {
         PhysicalVoicePath::Broker
     } else {
         PhysicalVoicePath::Unavailable
@@ -199,7 +179,6 @@ pub(crate) fn physical_voice_path(
 
 fn physical_voice_path_label(path: PhysicalVoicePath) -> &'static str {
     match path {
-        PhysicalVoicePath::Legacy => "legacy",
         PhysicalVoicePath::Broker => "broker",
         PhysicalVoicePath::Unavailable => "unavailable",
     }
@@ -323,28 +302,6 @@ mod voice_audio_rate_tests {
     }
 }
 
-const VOICE_EFFECT_CHECK_MS: u64 = 500;
-/// 允许"证据先于按下被应用看到"的容差（毫秒）。
-///
-/// 报告层改写发生在本地（即时），本应用通常晚一个 BLE 往返才看到 ATVV 按下通知——
-/// 证据时间落在按下之前一点点是正常竞态，不是失败。
-const VOICE_EFFECT_SLACK_MS: u64 = 500;
-
-/// 本次按下的报告层生效判定（纯函数，单测覆盖）。
-///
-/// 2026-10-14 现场：配置回执（`synth_confirmed`）全绿 ≠ 本次按下真的改写过——
-/// 错宿主 agent 能把配置答得满分，而一次 `replace` 都没有（界面全绿、语音条拉不起）。
-/// 判据只看 agent 的帧证据：
-/// - `latest.seq > before.seq`：按下之后有新帧结果 → 按它的种类定性；
-/// - 或 `latest.at` 落在按下之前的容差内：本地改写先发生、通知晚到的正常竞态；
-/// - 都不能证明 → `Missing`（显式失败，不再静默）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum VoiceEffectVerdict {
-    Replaced,
-    Skipped(String),
-    Missing,
-}
-
 /// 每次语音会话的音频电平统计（2026-10-27）。
 ///
 /// 为什么需要：用户报"识别不准"时，日志里只有按键链路、时长与泵指标，**没有任何音频
@@ -443,47 +400,14 @@ fn dbfs_from_magnitude(magnitude: f64) -> f32 {
     (20.0 * (magnitude / 32768.0).log10()) as f32
 }
 
-fn voice_effect_verdict(
-    before: Option<crate::rc003_bridge::VoiceFrameStamp>,
-    latest: Option<crate::rc003_bridge::VoiceFrameStamp>,
-    press_at: Instant,
-    slack: Duration,
-) -> VoiceEffectVerdict {
-    let Some(latest) = latest else {
-        return VoiceEffectVerdict::Missing;
-    };
-    let fresh = before
-        .map(|baseline| latest.seq > baseline.seq)
-        .unwrap_or(true)
-        || latest.at + slack >= press_at;
-    if !fresh {
-        return VoiceEffectVerdict::Missing;
-    }
-    if latest.replaced {
-        VoiceEffectVerdict::Replaced
-    } else {
-        VoiceEffectVerdict::Skipped(latest.reason)
-    }
-}
-
 #[cfg(test)]
 mod voice_attempt_tests {
-    use super::{press_path, synth_label};
+    use super::press_path;
 
     #[test]
     fn attempt_path_mirrors_branch_precedence() {
-        // 门禁优先：合成生效时 SendInput 分支必须不可达（双写互扰，2026-09-29）。
-        assert_eq!(press_path(true, true), "report_layer");
-        assert_eq!(press_path(true, false), "report_layer");
-        assert_eq!(press_path(false, true), "send_input");
-        assert_eq!(press_path(false, false), "none");
-    }
-
-    #[test]
-    fn synth_state_label_formats_usage_or_off() {
-        assert_eq!(synth_label(None), "off");
-        assert_eq!(synth_label(Some(0x00E6)), "0x00E6");
-        assert_eq!(synth_label(Some(0x00E2)), "0x00E2");
+        assert_eq!(press_path(true), "send_input");
+        assert_eq!(press_path(false), "none");
     }
 }
 
@@ -530,69 +454,25 @@ mod physical_voice_path_tests {
     }
 
     #[test]
-    fn legacy_wins_while_synth_is_active_or_pending() {
-        let right = single(KeyCode::RightAlt);
-        // 已生效或目标已下发（回执未到）都留在 legacy，绝不与 broker 双写。
-        assert_eq!(
-            physical_voice_path(
-                Some(VoiceInputTool::Doubao),
-                right.as_ref(),
-                true,
-                false,
-                true
-            ),
-            Some((PhysicalVoicePath::Legacy, 0x00E6))
-        );
-        assert_eq!(
-            physical_voice_path(
-                Some(VoiceInputTool::Doubao),
-                right.as_ref(),
-                false,
-                true,
-                true
-            ),
-            Some((PhysicalVoicePath::Legacy, 0x00E6))
-        );
-    }
-
-    #[test]
-    fn broker_takes_over_only_when_legacy_is_off() {
+    fn broker_takes_over_when_available() {
         let right = single(KeyCode::RightAlt);
         assert_eq!(
-            physical_voice_path(
-                Some(VoiceInputTool::Doubao),
-                right.as_ref(),
-                false,
-                false,
-                true
-            ),
+            physical_voice_path(Some(VoiceInputTool::Doubao), right.as_ref(), true),
             Some((PhysicalVoicePath::Broker, 0x00E6))
         );
         // 左 Alt 同样可交给 broker（真机需确认豆包接受）。
         let left = single(KeyCode::LeftAlt);
         assert_eq!(
-            physical_voice_path(
-                Some(VoiceInputTool::Doubao),
-                left.as_ref(),
-                false,
-                false,
-                true
-            ),
+            physical_voice_path(Some(VoiceInputTool::Doubao), left.as_ref(), true),
             Some((PhysicalVoicePath::Broker, 0x00E2))
         );
     }
 
     #[test]
-    fn no_legacy_and_no_broker_means_unavailable() {
+    fn no_broker_means_unavailable() {
         let right = single(KeyCode::RightAlt);
         assert_eq!(
-            physical_voice_path(
-                Some(VoiceInputTool::Doubao),
-                right.as_ref(),
-                false,
-                false,
-                false
-            ),
+            physical_voice_path(Some(VoiceInputTool::Doubao), right.as_ref(), false),
             Some((PhysicalVoicePath::Unavailable, 0x00E6))
         );
     }
@@ -666,146 +546,6 @@ mod voice_level_tests {
         let second = meter.take();
         assert_eq!(second.frames, 0);
         assert_eq!(second.samples, 0);
-    }
-}
-
-/// 本次按下的报告层生效判定（纯函数，单测覆盖；输入 = 按下前后的帧证据快照）。
-#[cfg(test)]
-mod voice_effect_verdict_tests {
-    use super::{voice_effect_verdict, VoiceEffectVerdict};
-    use crate::rc003_bridge::VoiceFrameStamp;
-    use std::time::{Duration, Instant};
-
-    fn frame(seq: u64, replaced: bool, reason: &str, at: Instant) -> VoiceFrameStamp {
-        VoiceFrameStamp {
-            seq,
-            replaced,
-            reason: reason.to_owned(),
-            at,
-        }
-    }
-
-    #[test]
-    fn no_evidence_is_missing() {
-        let press = Instant::now();
-        let slack = Duration::from_millis(500);
-        assert_eq!(
-            voice_effect_verdict(None, None, press, slack),
-            VoiceEffectVerdict::Missing
-        );
-    }
-
-    #[test]
-    fn evidence_from_an_earlier_press_is_missing() {
-        // 上一按的证据（3 秒前）与本次无关：不得当成生效。
-        let press = Instant::now();
-        let slack = Duration::from_millis(500);
-        let old = frame(
-            7,
-            true,
-            "",
-            press
-                .checked_sub(Duration::from_millis(3_000))
-                .expect("测试时钟回退溢出"),
-        );
-        assert_eq!(
-            voice_effect_verdict(Some(old.clone()), Some(old), press, slack),
-            VoiceEffectVerdict::Missing
-        );
-    }
-
-    #[test]
-    fn new_replace_after_the_press_is_replaced() {
-        let press = Instant::now();
-        let slack = Duration::from_millis(500);
-        let before = frame(
-            7,
-            true,
-            "",
-            press
-                .checked_sub(Duration::from_millis(3_000))
-                .expect("测试时钟回退溢出"),
-        );
-        let now = frame(8, true, "", press + Duration::from_millis(120));
-        assert_eq!(
-            voice_effect_verdict(Some(before), Some(now), press, slack),
-            VoiceEffectVerdict::Replaced
-        );
-    }
-
-    #[test]
-    fn new_skip_after_the_press_reports_its_reason() {
-        let press = Instant::now();
-        let slack = Duration::from_millis(500);
-        let now = frame(9, false, "lease", press + Duration::from_millis(60));
-        assert_eq!(
-            voice_effect_verdict(None, Some(now), press, slack),
-            VoiceEffectVerdict::Skipped("lease".to_owned())
-        );
-    }
-
-    #[test]
-    fn evidence_arriving_before_the_app_noticed_the_press_still_counts() {
-        // 报告层改写在本地即时发生，ATVV 通知晚到 ⇒ 证据可能"先于"按下被应用看到
-        // （seq 已包含它，时间在按下之前不久）。容差内必须算生效。
-        let press = Instant::now();
-        let slack = Duration::from_millis(500);
-        let before = frame(
-            8,
-            true,
-            "",
-            press
-                .checked_sub(Duration::from_millis(100))
-                .expect("测试时钟回退溢出"),
-        );
-        assert_eq!(
-            voice_effect_verdict(Some(before.clone()), Some(before), press, slack),
-            VoiceEffectVerdict::Replaced
-        );
-    }
-
-    #[test]
-    fn stale_pre_arrival_outside_slack_is_missing() {
-        let press = Instant::now();
-        let slack = Duration::from_millis(500);
-        let before = frame(
-            8,
-            true,
-            "",
-            press
-                .checked_sub(Duration::from_millis(900))
-                .expect("测试时钟回退溢出"),
-        );
-        assert_eq!(
-            voice_effect_verdict(Some(before.clone()), Some(before), press, slack),
-            VoiceEffectVerdict::Missing
-        );
-    }
-}
-
-/// 语音会话结束后是否应该补发合成键抬起。
-///
-/// 判据与输入工具无关（2026-11-26）：合成目标是「按住说话快捷键」的
-/// HID usage 决定的，豆包 / Vokie / 「其他工具 → 右 Alt」走的是同一条
-/// 报告层路径；只按豆包补发会让其余工具在释放报告丢失时永久粘住
-/// （修饰键按住 = 任何输入框都打不出字，含系统授权窗口）。
-/// 纯判定便于单测；真实键态读取与 SendInput 由调用方执行。
-fn should_release_stuck_voice_synth(report_layer_active: bool, key_down: bool) -> bool {
-    report_layer_active && key_down
-}
-
-#[cfg(test)]
-mod stuck_voice_synth_tests {
-    use super::should_release_stuck_voice_synth;
-
-    #[test]
-    fn releases_whenever_report_layer_is_active_and_key_is_down() {
-        // 工具无关：合成目标由按住说话快捷键决定，豆包 / Vokie / 未选工具
-        // 都走同一条报告层路径，释放丢失时都必须补发。
-        assert!(should_release_stuck_voice_synth(true, true));
-        assert!(!should_release_stuck_voice_synth(false, true));
-        assert!(!should_release_stuck_voice_synth(true, false));
-        assert!(!should_release_stuck_voice_synth(false, false));
     }
 }
 
@@ -1211,7 +951,6 @@ fn worker_loop(
                                     failed_session,
                                     error,
                                     &usage,
-                                    true,
                                 );
                             }
                             continue;
@@ -1347,7 +1086,6 @@ fn worker_loop(
                                 session_id,
                                 "语音流已静默但未收到松开通知，已自动结束本次语音".to_owned(),
                                 &usage,
-                                true,
                             );
                             extend_deadline = None;
                             last_voice_audio_at = None;
@@ -2913,19 +2651,6 @@ fn invalidate_connection(
     // 断连 / 睡眠 / 重连：Typeless 的第一次点按若已成功，必须补第二次点按，
     // 否则它会一直占用麦克风录音，后续语音输入全部失效。
     abort_typeless_tap(typeless_tap, send_input, audio);
-    // 断连/重连时遥控器的 HID 报告已停：报告层合成的修饰键不会再有后续报告
-    // 把它带回抬起态（agent 租约到期只会解除钩子）。这里补一次，避免修饰键
-    // 粘在 OS 键态里（2026-11-26）。
-    let synth_outcome = release_stuck_voice_synth_now(send_input);
-    if synth_outcome.attempted {
-        gatt_note(format!(
-            "voice_synth_release source=connection_reset right_alt={} left_alt={} action=release still_down={} terminal_result={}",
-            synth_outcome.right_alt_before,
-            synth_outcome.left_alt_before,
-            synth_outcome.still_down,
-            if synth_outcome.still_down { "failed" } else { "passed" }
-        ));
-    }
     usage.finish_voice_session();
     let mut cleanup_errors = Vec::new();
     if let Err(error) = audio.interrupt_session() {
@@ -3570,7 +3295,6 @@ fn handle_control(
             stale_session,
             "上一轮语音未收到松开通知，已自动结束并接受新的按下".to_owned(),
             usage,
-            false,
         );
         *last_voice_audio_at = None;
     }
@@ -3705,47 +3429,24 @@ fn handle_control(
             // 仅在确有泄漏时放行到 OS——恰好只在需要时生效。
             send_input.release_stuck_f5();
             std::thread::sleep(Duration::from_millis(20));
-            // 按住说话快捷键：两条互斥路径，由报告层合成门禁二选一（判据显式，
-            // 不允许叠加——双写互扰 2026-09-29 run8 真机实证）：
-            // * 报告层合成生效（rc003 桥已连接且 S 行下发成功）：OS 在报告层
-            //   直接收到合成的快捷键 usage（injected=0），这里跳过注入分支与
-            //   chord_retry。输入法仍按用户选的工具兜底切一次：合成在报告层到达时
-            //   就已改写（早于本应用知情一个 BLE 往返），本次按下可能来不及——
-            //   这在**换工具**场景已由"选中即对齐"消除（2026-10-03），剩余场景
-            //  （用户手动改走输入法）这一次切换为**下一次**按下生效，并以
-            //   `voice_hold action=switch_after_chord` 显式留痕。
-            // * 合成不生效（和弦 / 白名单外 / 助手断线回落）：走既有 SendInput
-            //   注入路径，行为与 2026-09-28 之前一致。
+            // 按住说话快捷键：实体语音（豆包 + 单 Alt）走设备级虚拟键盘（broker）；
+            // 其他工具的快捷键走下方 SendInput / Typeless 既有路径。
             // 2026-10-09 诊断（Andy：日志需要增加；失败样本全部来自"切完工具、快速
-            // 切到目标窗口"）：按下这一瞬的路径、合成门禁、以及三个"新鲜度"年龄
+            // 切到目标窗口"）：按下这一瞬的路径与三个"新鲜度"年龄
             // （距选工具 / 距快捷键变更 / 距上次会话切换）合并成一行；配合
             // `voice_verify`（输入法是否真的开麦）即可在复现窗口一次定位。
-            let synth_gate = crate::key_gate::voice_synth_active();
             let attempt_tool = *lock(voice_input_tool);
             let typeless_tool = is_typeless_tool(attempt_tool);
             let attempt_hotkey = lock(voice_hold_hotkey).clone();
-            // 实体语音（豆包 + 单 Alt）的本轮来源归属（§5.11）：legacy / broker /
-            // 明确不可用。其他配置返回 None，走下方既有分支（1C 再逐工具迁移）。
+            // 实体语音（豆包 + 单 Alt）的本轮来源归属：broker / 明确不可用。
+            // 其他配置返回 None，走下方既有分支。
             let broker_ready = virtual_hid
                 .as_ref()
                 .is_some_and(|trigger| trigger.available());
             let physical_path = if typeless_tool {
                 None
             } else {
-                physical_voice_path(
-                    attempt_tool,
-                    attempt_hotkey.as_ref(),
-                    synth_gate,
-                    crate::key_gate::voice_synth_intended(),
-                    broker_ready,
-                )
-            };
-            let synth_target = if typeless_tool {
-                None
-            } else {
-                attempt_hotkey
-                    .as_ref()
-                    .and_then(crate::rc003_bridge::voice_synth_target)
+                physical_voice_path(attempt_tool, attempt_hotkey.as_ref(), broker_ready)
             };
             let verify_marker = crate::ime::verify_marker_for(attempt_tool);
             let verify_baseline =
@@ -3769,23 +3470,19 @@ fn handle_control(
                 "tap".to_owned()
             } else if let Some((path, _)) = physical_path {
                 match path {
-                    PhysicalVoicePath::Legacy if synth_gate => "report_layer".to_owned(),
-                    PhysicalVoicePath::Legacy => "report_layer_pending".to_owned(),
                     PhysicalVoicePath::Broker => "broker_alt".to_owned(),
                     PhysicalVoicePath::Unavailable => "unavailable".to_owned(),
                 }
             } else {
-                press_path(synth_gate, attempt_hotkey.is_some()).to_owned()
+                press_path(attempt_hotkey.is_some()).to_owned()
             };
             gatt_note(format!(
-                "voice_attempt session={session_id} tool={} path={} voice_owner={} synth={} synth_confirmed={} fg_self={} fg_pid={} fg_class={} fg_hkl={:#010X} fg_focus={} since_tool_select_ms={} since_hotkey_change_ms={} since_ime_switch_ms={}",
+                "voice_attempt session={session_id} tool={} path={} voice_owner={} fg_self={} fg_pid={} fg_class={} fg_hkl={:#010X} fg_focus={} since_tool_select_ms={} since_hotkey_change_ms={} since_ime_switch_ms={}",
                 crate::ime::tool_label(attempt_tool),
                 attempt_path,
                 physical_path
                     .map(|(path, _)| physical_voice_path_label(path))
                     .unwrap_or("existing"),
-                synth_label(synth_target),
-                synth_gate,
                 crate::ime::foreground_is_self(),
                 fg_probe.pid,
                 fg_probe.class_token,
@@ -3796,7 +3493,7 @@ fn handle_control(
                 crate::ime::age_label(crate::ime::last_switch_age_ms()),
             ));
             // 输入法的「自动检测」跟的是**系统默认录音设备**；它若不是 CABLE Output，
-            // 识别就会落到内置麦克风阵列或「立体声混音」上——按键链路、报告层合成、
+            // 识别就会落到内置麦克风阵列或「立体声混音」上——按键链路、语音会话、
             // 录音时长全都正常，只有识别结果对不上（2026-10-27 现场，用户改设备后
             // 立刻恢复）。这行日志就是"下次一眼定位"的那条证据。
             if let Some((default_capture, is_cable_output)) =
@@ -3807,16 +3504,15 @@ fn handle_control(
                 ));
             }
 
-            // 2026-10-13 现场：报告层没生效时走 SendInput 注入——**豆包按设计丢弃注入键**
+            // 未走设备级虚拟键盘时落到 SendInput 注入——**豆包按设计丢弃注入键**
             // （LLKHF_INJECTED，见 docs/investigations/2026-09-04-avoid-driver-signing-input-paths.md），
             // 这一按必然出不了字。单列一行，让"按住语音键没反应"的报障一眼归因到路径。
-            // 2026-12-07：兜底路径对所有工具都留痕（1.9.19 现场：无标记工具遇到
-            // 增强捕获未接管期整段按在 SendInput 上，日志里看不出来）。
+            // 2026-12-07：兜底路径对所有工具都留痕。
             // 必须与下面的派发链同构：Typeless 走点按路径（即使残留了按住快捷键
             // 设置也不经过 SendInput 和弦），不能记成兜底。
             // `tool_ignores_injected_keys` 只对豆包是已知事实，其他工具给中性 note。
             if !typeless_tool
-                && press_path(synth_gate, attempt_hotkey.is_some()) == "send_input"
+                && press_path(attempt_hotkey.is_some()) == "send_input"
                 && physical_path.is_none()
             {
                 let fallback_note = if matches!(attempt_tool, Some(VoiceInputTool::Doubao)) {
@@ -3825,37 +3521,12 @@ fn handle_control(
                     "send_input_fallback"
                 };
                 gatt_note(format!(
-                    "voice_path fallback session={session_id} tool={} reason=report_layer_inactive note={fallback_note}",
+                    "voice_path fallback session={session_id} tool={} reason=send_input_path note={fallback_note}",
                     crate::ime::tool_label(attempt_tool)
                 ));
             }
             if typeless_tool {
-                // Typeless 是「按一下开始、再按一下结束」，不能沿用报告层合成的
-                // 按住语义（那只会让它开始，松开时没有第二次点按）。选择工具时
-                // 已经关闭合成；这里仍做一次 fail-closed 判定，避免助手状态
-                // 滞后（或用户刚开启全按键支持）时两条路径同时改写语音键。
-                if synth_gate {
-                    gatt_note(format!(
-                        "typeless_tap action=session_start session={session_id} result=failed reason=report_layer_synth_active"
-                    ));
-                    abort_voice_session(
-                        session,
-                        pipeline,
-                        state,
-                        audio,
-                        send_input,
-                        typeless_tap,
-                        held_hotkey,
-                        held_virtual_hid,
-                        active_voice_samples,
-                        Some(session_id),
-                        "Typeless 需要点按触发，但全按键支持仍在改写语音键；请稍等片刻再按一次。"
-                            .to_owned(),
-                        usage,
-                        true,
-                    );
-                    return;
-                }
+                // Typeless 是「按一下开始、再按一下结束」：走两次点按路径。
                 let now = Instant::now();
                 typeless_tap.begin(generation, now);
                 gatt_note(format!(
@@ -3885,9 +3556,7 @@ fn handle_control(
                     Some(session_id),
                     "豆包会丢弃模拟按键；当前语音支持未就绪。请重新运行无线麦 SayAll 安装包修复后再试。"
                         .to_owned(),
-                    usage,
-                    true,
-                );
+                    usage,);
                 return;
             } else if let Some((PhysicalVoicePath::Broker, alt_usage)) = physical_path {
                 let trigger = virtual_hid
@@ -3932,51 +3601,10 @@ fn handle_control(
                             "语音支持未能按下语音键。请重新运行无线麦 SayAll 安装包修复后再试。"
                                 .to_owned(),
                             usage,
-                            true,
                         );
                         return;
                     }
                 }
-            } else if synth_gate || matches!(physical_path, Some((PhysicalVoicePath::Legacy, _))) {
-                // 生效判据的按下时刻与基线：必须在此刻取——IME 切换等后续动作可能耗时，
-                // 之后取会把期间到达的帧证据误算进基线（见 spawn_voice_effect_check）。
-                let effect_press_at = Instant::now();
-                let effect_before = crate::rc003_bridge::voice_frame_stamp();
-                if synth_gate {
-                    gatt_note(format!(
-                        "chord_press result=skipped reason=report_layer_synth_active session={session_id} note=OS 已在报告层收到合成快捷键，注入路径停用"
-                    ));
-                } else {
-                    // 目标已下发、回执未到：助手随时可能开始改写，本轮必须留在
-                    // legacy 侧等待证据，不能改走 broker（双写风险，§5.11）。
-                    gatt_note(format!(
-                        "chord_press result=skipped reason=report_layer_synth_pending session={session_id} note=合成目标已下发、回执未到，本轮仍按报告层负责，不注入"
-                    ));
-                }
-                if let Some(tool) = *lock(voice_input_tool) {
-                    match crate::ime::ensure_session_ime(
-                        tool,
-                        crate::ime::ImeSwitchScope::VoicePress,
-                    ) {
-                        Ok(
-                            crate::ime::ImeActivation::Switched
-                            | crate::ime::ImeActivation::SwitchedUnverified,
-                        ) => {
-                            // 竞态标注（2026-10-03）：合成已先于切换发出，本按赶不上
-                            // ——按设计为下一次按下生效；换工具来源已由"选中即对齐"覆盖。
-                            // SwitchedUnverified 也按“切过”处理：读回不可靠，不能据此
-                            // 判定没切；后续读回探针会给实际状态。
-                            gatt_note(format!(
-                                "voice_hold action=switch_after_chord session={session_id} note=本按的合成早于切换完成，按下一次生效"
-                            ));
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            lock(state).last_error = Some(error);
-                        }
-                    }
-                }
-                spawn_voice_effect_check(session_id, attempt_tool, effect_before, effect_press_at);
             } else if let Some(chord) = lock(voice_hold_hotkey).clone() {
                 let wetype_hotkey = is_wetype_voice_hotkey(&chord);
                 let mic_baseline = wetype_hotkey.then(wetype_mic_observation).flatten();
@@ -4017,7 +3645,6 @@ fn handle_control(
                         Some(session_id),
                         format!("按住说话快捷键注入失败：{error}"),
                         usage,
-                        true,
                     );
                     return;
                 }
@@ -4092,7 +3719,6 @@ fn handle_control(
                     Some(session_id),
                     error.to_string(),
                     usage,
-                    true,
                 );
                 return;
             }
@@ -4151,7 +3777,6 @@ fn handle_control(
                         None,
                         error,
                         usage,
-                        true,
                     );
                     return;
                 }
@@ -4169,7 +3794,6 @@ fn handle_control(
                     None,
                     error.to_string(),
                     usage,
-                    true,
                 );
                 return;
             }
@@ -4200,111 +3824,10 @@ fn handle_control(
                 apply_input_connection_phase(snapshot.phase);
                 snapshot.voice_state = VoiceSessionState::Idle;
             }
-            // 报告层合成的右 Alt 保险（2026-10-23）：遥控器偶发不发/丢失
-            // 语音键的 HID 释放报告，合成键会一直处于按下（豆包语音条不消失）。
-            // 给真实报告一个宽限期后检查 OS 键态，确认仍按下才补发抬起。
-            spawn_voice_synth_guard(
-                Arc::clone(send_input),
-                Arc::clone(voice_session_epoch),
-                generation,
-            );
         }
         PipelineOutput::DecoderSynchronized { .. }
         | PipelineOutput::UnknownControl { .. }
         | PipelineOutput::Samples { .. } => {}
-    }
-}
-
-/// 报告层合成键的松手保险（2026-10-23 现场）。
-///
-/// 背景：报告层把遥控器语音键（0x003E）槽内替换成右 Alt（0x00E6），OS 的
-/// 键态完全由 HID 报告驱动。实测偶发松手后没有收到 HID 释放报告，右 Alt
-/// 在 OS 里持续按下 60 多秒，豆包语音条跟着不消失；而 ATVV STOP 正常到达。
-/// 这里在会话结束后给真实报告 250ms 宽限期，再读 `GetAsyncKeyState`；
-/// 若仍按下，就用 SendInput 补一次右 Alt UP。2026-10-23 真机验证：语音条
-/// 会立即消失，且注入的 UP 不会让豆包重新开麦。
-///
-/// 纪元检查防止迟到补发打断 250ms 内重新开始的新会话（AGENTS.md 的
-/// "迟到回调不得覆盖新一代会话"）。
-fn spawn_voice_synth_guard(
-    send_input: Arc<SendInputRuntime>,
-    voice_session_epoch: Arc<AtomicU64>,
-    generation: u64,
-) {
-    // 工具无关（2026-11-26）：合成目标由「按住说话快捷键」决定，豆包 /
-    // Vokie / 「其他工具 → 右 Alt」同一条路径；只给豆包兜底会让其余工具
-    // 在释放报告丢失时永久粘住修饰键。
-    if !crate::key_gate::voice_synth_active() {
-        return;
-    }
-    let epoch = voice_session_epoch.load(Ordering::SeqCst);
-    let _ = thread::Builder::new()
-        .name("sayall-voice-synth-guard".to_owned())
-        .spawn(move || {
-            thread::sleep(Duration::from_millis(VOICE_SYNTH_RELEASE_GRACE_MS));
-            if voice_session_epoch.load(Ordering::SeqCst) != epoch {
-                gatt_note(format!(
-                    "voice_synth_guard generation={generation} epoch={epoch} action=skipped reason=session_replaced"
-                ));
-                return;
-            }
-            let outcome = release_stuck_voice_synth_now(&send_input);
-            if !outcome.attempted {
-                gatt_note(format!(
-                    "voice_synth_guard generation={generation} epoch={epoch} report_layer={} right_alt={} left_alt={} action=none",
-                    crate::key_gate::voice_synth_active(),
-                    outcome.right_alt_before,
-                    outcome.left_alt_before
-                ));
-                return;
-            }
-            gatt_note(format!(
-                "voice_synth_guard generation={generation} epoch={epoch} report_layer=true right_alt={} left_alt={} action=release still_down={} terminal_result={}",
-                outcome.right_alt_before,
-                outcome.left_alt_before,
-                outcome.still_down,
-                if outcome.still_down { "failed" } else { "passed" }
-            ));
-        });
-}
-
-/// 一次补发的结果（供松手保险与中止路径共用；日志字段一一对应）。
-struct SynthReleaseOutcome {
-    right_alt_before: bool,
-    left_alt_before: bool,
-    attempted: bool,
-    still_down: bool,
-}
-
-/// 补发报告层合成修饰键的抬起并读回。
-///
-/// 合成白名单是 `0x00E2 → VK_LMENU` / `0x00E6 → VK_RMENU`
-/// （`rc003_bridge::VOICE_SYNTHABLE_USAGES`），所以右/左 Alt 分别判定；
-/// 只有报告层合成门禁为真时才动作，避免碰用户正按住的物理键。
-/// `still_down` 是补发后的 OS 键态读回：SendInput 在提权窗口前台时会被
-/// UIPI 丢弃，那一次补发会失败——调用方必须把这个事实写进日志。
-fn release_stuck_voice_synth_now(send_input: &SendInputRuntime) -> SynthReleaseOutcome {
-    let synth_active = crate::key_gate::voice_synth_active();
-    let right_alt_before = crate::send_input_windows::right_alt_down();
-    let left_alt_before = crate::send_input_windows::left_alt_down();
-    let mut attempted = false;
-    for (key, down) in [
-        (KeyCode::RightAlt, right_alt_before),
-        (KeyCode::LeftAlt, left_alt_before),
-    ] {
-        if !should_release_stuck_voice_synth(synth_active, down) {
-            continue;
-        }
-        attempted = true;
-        let _ = send_input.release(&KeyChord { keys: vec![key] });
-    }
-    let still_down =
-        crate::send_input_windows::right_alt_down() || crate::send_input_windows::left_alt_down();
-    SynthReleaseOutcome {
-        right_alt_before,
-        left_alt_before,
-        attempted,
-        still_down,
     }
 }
 
@@ -4373,7 +3896,6 @@ fn handle_audio(
             pipeline.session_id(),
             error,
             usage,
-            true,
         );
         return;
     }
@@ -4412,7 +3934,6 @@ fn handle_audio(
                         pipeline.session_id(),
                         error.to_string(),
                         usage,
-                        true,
                     );
                     return;
                 }
@@ -4442,30 +3963,12 @@ fn abort_voice_session(
     session_id: Option<u8>,
     error: String,
     usage: &UsageCounters,
-    release_synth: bool,
 ) {
     release_voice_hold_hotkey(send_input, held_hotkey);
     release_virtual_hid_hold_async(held_virtual_hid, "session_aborted");
     // Typeless 只要第一次点按成功就已经在录音：中止路径必须补第二次点按。
     // 点按失败只记录，不阻断后续音频 / 管道清理（用户仍能重新按一次右 Alt 收尾）。
     abort_typeless_tap(typeless_tap, send_input, audio);
-    // 合成路径下 `held_hotkey` 从未赋值（按下被报告层接管），上面那次释放
-    // 对合成键是空操作。中止/音视频失败是终态：立刻补发一次抬起，不能让
-    // 修饰键留到"下一次按下"去赌（2026-10-21 现场：右 Alt 粘住 = 键盘不可用）。
-    // `stream_replaced` 例外：后面紧接新会话，新按下的合成键正被 HID 报告
-    // 保持，此时补发会打断新会话。
-    if release_synth {
-        let outcome = release_stuck_voice_synth_now(send_input);
-        if outcome.attempted {
-            gatt_note(format!(
-                "voice_synth_release source=session_aborted right_alt={} left_alt={} action=release still_down={} terminal_result={}",
-                outcome.right_alt_before,
-                outcome.left_alt_before,
-                outcome.still_down,
-                if outcome.still_down { "failed" } else { "passed" }
-            ));
-        }
-    }
     usage.finish_voice_session();
     if let (Some(connected), Some(capabilities), Some(session_id)) =
         (session.as_mut(), pipeline.capabilities(), session_id)
@@ -5120,7 +4623,6 @@ impl BleSession {
             snapshot.remote_token = Some(crate::device_token(device_id));
             snapshot.last_error = None;
         }
-        crate::rc003_bridge::set_remote_model(model);
         let service_result =
             connect_stage(reconnecting, reconnect_attempt, "service_discovery", || {
                 gatt_discovery::discover_atvv_service(
@@ -5266,7 +4768,6 @@ impl BleSession {
                 Some(model) => {
                     connected.model = model;
                     lock(state).remote_model = model;
-                    crate::rc003_bridge::set_remote_model(model);
                     gatt_note(format!(
                         "ble_model phase=completed terminal_result=passed source=gatt_2a24 model={model:?} connection_generation={connection_generation}"
                     ));
@@ -6054,58 +5555,6 @@ fn spawn_wetype_check(
             });
         })
         .ok();
-}
-
-/// 每次"报告层按下"后的生效判定（2026-10-14）。
-///
-/// 在固定延迟点读取帧证据快照，与按下前快照比对，落
-/// `voice_effect session=… result=replaced|missing …`；`missing` 计入桥的连续缺失数
-/// ——`lib.rs` 对账据此把健康面降到 `inactive`（界面显示既有提示、到阈值自动重来
-/// 一次助手），「界面全绿、按下无效」不再有静默态。
-fn spawn_voice_effect_check(
-    session_id: u8,
-    tool: Option<VoiceInputTool>,
-    before: Option<crate::rc003_bridge::VoiceFrameStamp>,
-    press_at: Instant,
-) {
-    let _ = std::thread::Builder::new()
-        .name("sayall-voice-effect".to_owned())
-        .spawn(move || {
-            std::thread::sleep(Duration::from_millis(VOICE_EFFECT_CHECK_MS));
-            let verdict = voice_effect_verdict(
-                before,
-                crate::rc003_bridge::voice_frame_stamp(),
-                press_at,
-                Duration::from_millis(VOICE_EFFECT_SLACK_MS),
-            );
-            match verdict {
-                VoiceEffectVerdict::Replaced => {
-                    crate::rc003_bridge::note_voice_effect_verdict(true);
-                    gatt_note(format!(
-                        "voice_effect session={session_id} result=replaced window_ms={VOICE_EFFECT_CHECK_MS}"
-                    ));
-                }
-                VoiceEffectVerdict::Skipped(reason) => {
-                    crate::rc003_bridge::note_voice_effect_verdict(false);
-                    gatt_note(format!(
-                        "voice_effect session={session_id} result=missing reason=agent_skip skip_reason={reason} window_ms={VOICE_EFFECT_CHECK_MS}"
-                    ));
-                }
-                VoiceEffectVerdict::Missing => {
-                    crate::rc003_bridge::note_voice_effect_verdict(false);
-                    // 豆包按设计丢弃注入键：缺失即"本次按下必然没生效"，没有可用的
-                    // 注入兜底（token 与既有 fallback 行一致，供日志分流）。
-                    let note = if matches!(tool, Some(VoiceInputTool::Doubao)) {
-                        " note=tool_ignores_injected_keys"
-                    } else {
-                        ""
-                    };
-                    gatt_note(format!(
-                        "voice_effect session={session_id} result=missing reason=no_frame window_ms={VOICE_EFFECT_CHECK_MS}{note}"
-                    ));
-                }
-            }
-        });
 }
 
 fn subscribe(

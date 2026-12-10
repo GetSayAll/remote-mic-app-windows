@@ -9,8 +9,8 @@ import {
   getAudioSnapshot,
   getOnboardingState,
   getOtherVoiceHotkey,
-  getRc003EtwStatus,
   getRuntimeSnapshot,
+  getSetupRequirements,
   getTypelessInstallation,
   getVokieInstallation,
   getVoiceHoldHotkey,
@@ -42,12 +42,14 @@ import {
   type PairedRemote,
   type RemoteButton,
   type RuntimeSnapshot,
+  type SetupRequirements,
   type TypelessInstallation,
   type VoiceInputTool,
   type VoiceSessionState,
   type VokieInstallation,
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
+import { buildSetupNotice } from "../lib/setup-readiness";
 import { reportOnboardingEvent } from "../onboarding/diagnostics";
 import { voiceFailureText } from "../onboarding/voice-failure-text";
 import { normalizeVoiceAudioHealth } from "../lib/voice-audio-health";
@@ -97,8 +99,14 @@ const emit = defineEmits<{ completed: [] }>();
 const step = ref<OnboardingStep>("welcome");
 const stateReadFailed = ref(false);
 const saveMessage = ref("");
-/** 首次安装未重启：遥控器按键还收不到，顶部提示一次。 */
-const etwRebootRequired = ref(false);
+/** 首次安装/升级后：一次重启是否同时覆盖语音设备和遥控器按键。 */
+const setupRequirements = ref<SetupRequirements | null>(null);
+const setupFeedback = ref("");
+const rebootPending = computed(() => setupRequirements.value?.rebootRequired === true);
+const vbCableServiceInstalled = computed(
+  () => setupRequirements.value?.vbCableServiceInstalled === true,
+);
+const setupNotice = computed(() => buildSetupNotice(setupRequirements.value, "onboarding"));
 // 「配置有问题？」二维码弹窗：只在本页打开/关闭，不写任何状态。
 const helpDialogOpen = ref(false);
 const wizardStartedAt = Math.round(performance.now());
@@ -303,6 +311,52 @@ const audioMessage = ref("");
 const selectingEndpointId = ref("");
 const openingVbCablePage = ref(false);
 
+let setupRefreshGeneration = 0;
+
+/** 联合准备状态：按键待重启 / VB-CABLE 未装 / 已装待重启 / 已就绪。 */
+async function refreshSetupRequirements(): Promise<void> {
+  const generation = ++setupRefreshGeneration;
+  try {
+    const next = await getSetupRequirements();
+    if (generation !== setupRefreshGeneration) return;
+    setupRequirements.value = next;
+  } catch {
+    // 读取失败保留上一次结果；准备提示不是功能路径，不打断向导。
+  }
+}
+
+function handleSetupWindowFocus(): void {
+  const current = setupRequirements.value;
+  // 已重启且语音就绪时无需再枚举音频端点；其余状态（含首次读取失败）在
+  // 从 VB-CABLE 安装器返回后刷新一次。
+  if (current && !current.rebootRequired && current.vbCableEndpointPresent) return;
+  void refreshSetupRequirements();
+}
+
+/** 顶部联合提示里的「打开 VB-CABLE 下载页」；安装完成后靠窗口焦点回来刷新。 */
+async function openSetupVbCablePage(): Promise<void> {
+  if (openingVbCablePage.value) return;
+  openingVbCablePage.value = true;
+  setupFeedback.value = "";
+  const started = performance.now();
+  reportStepAction(step.value, "open_vb_cable_page", "unknown");
+  try {
+    await openVbCableDownloadPage();
+    setupFeedback.value = t("已打开官方下载页；安装需要管理员权限，完成后请重启电脑");
+    reportStepAction(step.value, "open_vb_cable_page", "passed", {
+      elapsedMs: actionElapsed(started),
+    });
+  } catch (error) {
+    logRawError("open_vb_cable_page", error);
+    setupFeedback.value = t("无法打开下载页，请重试。");
+    reportStepAction(step.value, "open_vb_cable_page", "failed", {
+      elapsedMs: actionElapsed(started),
+    });
+  } finally {
+    openingVbCablePage.value = false;
+  }
+}
+
 // ---- 输入工具步骤 ----
 const stagedTool = ref<VoiceInputTool | null>(null);
 /** 本次加载是否已读过输入工具配置（重启后落在⑥步时补读一次，见步骤 watcher）。 */
@@ -400,8 +454,29 @@ const blockMessage = computed(() => {
   ) {
     return t("Vokie 和 Typeless 正在运行，都会抢右 Alt；请先退出它们，再继续。");
   }
+  // 首次安装/升级未重启时，Raw Input 的 awaiting 不是配对故障，而是按键
+  // 配置尚未生效：别再引导用户去重新配对（2026-12-10 审计）。
+  if (gate.value.code === "remote.hid_interface_missing" && rebootPending.value) {
+    return vbCableServiceInstalled.value
+      ? t("按键要等重启一次电脑后才能用；重启前按键暂时不能用。")
+      : t("按键要等重启一次电脑后才能用；先安装 VB-CABLE，再一起重启，只需这一次。");
+  }
+  if (gate.value.code === "audio.install_required" && vbCableServiceInstalled.value) {
+    return t("重启一次电脑后再继续。");
+  }
   return gate.value.code ? t(BLOCK_COPY[gate.value.code]) : "";
 });
+/** 第②步/第③步已有同内容的步骤卡时，不再重复显示全局提示（只保留一处下载入口）。 */
+const setupNoticeVisible = computed(
+  () =>
+    setupNotice.value !== null &&
+    !(
+      step.value === "remote" &&
+      gate.value.code === "remote.hid_interface_missing" &&
+      rebootPending.value
+    ) &&
+    !(step.value === "audio" && gate.value.code === "audio.install_required"),
+);
 const continueEnabled = computed(() => {
   if (!gate.value.ok) return false;
   if (step.value === "complete") return true;
@@ -613,15 +688,10 @@ onMounted(async () => {
   window.addEventListener("resize", scheduleLayoutReport);
   window.visualViewport?.addEventListener("resize", scheduleLayoutReport);
   window.addEventListener("focus", handleVoiceToolWindowFocus);
-  // 首次安装后蓝牙栈要等重启才读到敏感日志配置：向导里的"按普通按键"会
-  // 一直收不到键，必须在顶部明确说明，避免用户误以为配对失败。
-  void getRc003EtwStatus()
-    .then((status) => {
-      etwRebootRequired.value = status.rebootRequired;
-    })
-    .catch(() => {
-      // 读取失败不提示。
-    });
+  window.addEventListener("focus", handleSetupWindowFocus);
+  // 首次安装/升级后：联合判断“按键待重启 + VB-CABLE 已装/未装”，
+  // 避免在欢迎页就把用户推去为按键重启、到语音设备步骤再重启第二次。
+  void refreshSetupRequirements();
   await restoreStep();
 });
 
@@ -635,6 +705,7 @@ onUnmounted(() => {
   window.removeEventListener("resize", scheduleLayoutReport);
   window.visualViewport?.removeEventListener("resize", scheduleLayoutReport);
   window.removeEventListener("focus", handleVoiceToolWindowFocus);
+  window.removeEventListener("focus", handleSetupWindowFocus);
   voiceToolFocusCheckGeneration += 1;
   if (layoutReportTimer !== null) {
     window.clearTimeout(layoutReportTimer);
@@ -1091,7 +1162,9 @@ async function refreshAudioDevices(autoSelect: boolean): Promise<void> {
     } else {
       audioMessage.value = recommended.length
         ? t("已检测到 {count} 个 VB-CABLE 语音设备", { count: recommended.length })
-        : t("没有检测到 VB-CABLE；安装完成后要重启电脑，再回来重新检测");
+        : vbCableServiceInstalled.value
+          ? t("暂未检测到语音设备。")
+          : t("没有检测到 VB-CABLE；安装完成后要重启电脑，再回来重新检测");
     }
     reportAudioRoute();
     reportStepAction("audio", "refresh_endpoints", "passed", {
@@ -2595,9 +2668,27 @@ async function retryVoiceTest(): Promise<void> {
       </span>
     </header>
 
-    <p v-if="etwRebootRequired" class="etw-reboot-hint" role="status">
-      {{ t("遥控器按键需要重启一次电脑后生效；重启后重新打开无线麦即可继续。语音功能不受影响。") }}
-    </p>
+    <section
+      v-if="setupNoticeVisible && setupNotice"
+      class="setup-notice"
+      :class="`setup-notice--${setupNotice.kind}`"
+      role="status"
+    >
+      <div class="setup-notice-copy">
+        <strong>{{ t(setupNotice.title) }}</strong>
+        <p>{{ t(setupNotice.body) }}</p>
+        <p v-if="setupFeedback" class="setup-notice-feedback">{{ setupFeedback }}</p>
+      </div>
+      <button
+        v-if="setupNotice.actionLabel"
+        class="setup-notice-action"
+        type="button"
+        :disabled="openingVbCablePage"
+        @click="openSetupVbCablePage"
+      >
+        {{ openingVbCablePage ? t("正在打开…") : t(setupNotice.actionLabel) }}
+      </button>
+    </section>
 
     <main class="onboarding-body">
       <div class="onboarding-main">
@@ -2645,9 +2736,13 @@ async function retryVoiceTest(): Promise<void> {
             :other-remote-activity="otherRemoteActivity"
             :voice-key-mistake="voiceKeyMistake"
             :gate-code="gate.code"
+            :reboot-pending="rebootPending"
+            :vb-cable-installed="vbCableServiceInstalled"
+            :vb-cable-feedback="setupFeedback"
             @scan="scanRemotes"
             @connect="connectDevice"
             @open-bluetooth-settings="openBluetoothSettings"
+            @open-vb-cable-page="openSetupVbCablePage"
           />
           <AudioStep
             v-else-if="step === 'audio'"
@@ -2658,6 +2753,8 @@ async function retryVoiceTest(): Promise<void> {
             :selecting-endpoint-id="selectingEndpointId"
             :opening-vb-cable-page="openingVbCablePage"
             :gate-code="gate.code"
+            :vb-cable-installed="vbCableServiceInstalled"
+            :reboot-pending="rebootPending"
             @select="chooseEndpoint"
             @refresh="refreshAudioDevices(false)"
             @open-download="openDownloadPage"
@@ -2836,15 +2933,55 @@ async function retryVoiceTest(): Promise<void> {
   border-radius: 0 2px 2px 0;
   transition: width 0.25s ease;
 }
-.etw-reboot-hint {
+.setup-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
   margin: 12px 24px 0;
-  padding: 10px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  padding: 11px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
   border-radius: 10px;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.55;
   color: var(--text-secondary);
+}
+.setup-notice-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.setup-notice-copy strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+}
+.setup-notice-copy p {
+  margin: 0;
+}
+.setup-notice-feedback {
+  margin-top: 4px !important;
+  color: var(--accent-text);
+}
+.setup-notice-action {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.setup-notice-action:hover {
+  background: var(--accent-hover);
+}
+.setup-notice-action:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .onboarding-body {
   flex: 1 1 auto;
