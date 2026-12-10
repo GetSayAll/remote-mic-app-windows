@@ -41,6 +41,8 @@ pub mod button_profiles;
 /// 平台实现见 `clipboard_windows` 与 `phrase_insert_windows`。
 pub mod common_phrases;
 pub mod compatibility;
+/// RC003 D2 改绑生命周期守卫（采集器专用；状态机跨平台可单测）。
+pub mod d2_binding;
 mod diagnostic_log;
 pub mod file_dialog;
 /// 聚焦输入框的纯逻辑（跨平台可编译、可单测）。
@@ -870,9 +872,22 @@ impl Default for WindowsPlatform {
                 engine: button_mapping.sender(),
                 ble_state: runtime.state_handle(),
                 bound: etw_bound,
+                raw_input_snapshot: Arc::clone(&raw_input_snapshot),
                 on_attach: Some(etw_on_attach),
             });
             rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
+            // 生产意图通道：本进程持有按 PID 命名的意图管道，采集器校验属主
+            //（relay.allow 路径 + SHA-256）后才保持 D2 改绑；进程退出即恢复。
+            // v1 常开（无用户开关）；管道只在采集器可用时才产生实际改绑。
+            if crate::d2_binding::clear_legacy_intent_file() {
+                ble::gatt_note("d2_intent legacy_file=removed".to_owned());
+            }
+            match crate::d2_binding::start_intent_server() {
+                Ok(()) => ble::gatt_note("d2_intent channel=pipe result=ok".to_owned()),
+                Err(reason) => {
+                    ble::gatt_note(format!("d2_intent channel=pipe result=err reason={reason}"));
+                }
+            }
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
             key_suppressor::set_remote_hid_activity_notify(Box::new(move || {
@@ -3003,8 +3018,8 @@ mod tests {
         bridge.set_voice_synth(Some(0x00E6));
         assert_eq!(
             bridge.snapshot().target_usages,
-            vec![0x004A, 0x0080, 0x0081, 0x00F1],
-            "开态目标集应为开了「自定义按键」的 Home + 三键"
+            vec![0x0080, 0x0081, 0x00F1],
+            "v1：报告层不再清键，开态目标集只剩三键（Home 由 D2 负责）"
         );
         assert_eq!(bridge.voice_synth_usage_for_test(), Some(0x00E6));
 
@@ -3022,8 +3037,8 @@ mod tests {
         apply_shortcut_capture_suspension(false, &enabled, &engine, &bridge, &hotkey, &tool);
         assert_eq!(
             bridge.snapshot().target_usages,
-            vec![0x004A, 0x0080, 0x0081, 0x00F1],
-            "恢复必须按当前映射重新下发目标"
+            vec![0x0080, 0x0081, 0x00F1],
+            "恢复必须按当前映射重新下发目标（v1：仅三键）"
         );
         assert_eq!(
             bridge.voice_synth_usage_for_test(),

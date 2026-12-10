@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
   getRc003TaskStatus: vi.fn(),
+  getRc003EtwStatus: vi.fn(),
   getRc003BridgeSnapshot: vi.fn(),
   getCaptureSupport: vi.fn(),
   enableRc003Capture: vi.fn(),
@@ -89,6 +90,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
     getRc003TaskStatus: mocks.getRc003TaskStatus,
+    getRc003EtwStatus: mocks.getRc003EtwStatus,
     getRc003BridgeSnapshot: mocks.getRc003BridgeSnapshot,
     getCaptureSupport: mocks.getCaptureSupport,
     enableRc003Capture: mocks.enableRc003Capture,
@@ -283,6 +285,15 @@ function resetWizardMocks(): void {
     mocks.getOtherVoiceHotkey.mockReset();
     mocks.setOtherVoiceHotkey.mockReset();
     mocks.getRc003TaskStatus.mockReset();
+    mocks.getRc003EtwStatus.mockReset();
+    mocks.getRc003EtwStatus.mockResolvedValue({
+      requested: true,
+      authorized: true,
+      registryConfigured: true,
+      gateReason: "open",
+      productionStarted: true,
+      rebootRequired: false,
+    });
     mocks.getRc003BridgeSnapshot.mockReset();
     mocks.getCaptureSupport.mockReset();
     mocks.enableRc003Capture.mockReset();
@@ -416,10 +427,23 @@ describe("Onboarding wizard shell", () => {
     expect(onboardingEvents("step_entered").some((p) => p.step === "remote")).toBe(true);
   });
 
+  it("首次安装未重启：向导顶部显示重启提示", async () => {
+    mocks.getRc003EtwStatus.mockResolvedValueOnce({
+      requested: true,
+      authorized: true,
+      registryConfigured: true,
+      gateReason: "open",
+      productionStarted: true,
+      rebootRequired: true,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+    expect(wrapper.find(".etw-reboot-hint").text()).toContain("重启一次电脑");
+  });
+
   it("advances from welcome to remote and persists the new step", async () => {
     const wrapper = await mountWizard(runtimeWith());
-    expect(wrapper.text()).toContain("欢迎使用无线麦 SayAll");
-    // 标题位置稳定（2026-10-05 要求）：第①步没有上一步，但保留同高占位，
+    expect(wrapper.text()).toContain("欢迎使用无线麦 SayAll");    // 标题位置稳定（2026-10-05 要求）：第①步没有上一步，但保留同高占位，
     // 各步标题固定在同一位置、切换时不抖动。
     expect(wrapper.find(".onboarding-back--placeholder").exists()).toBe(true);
 

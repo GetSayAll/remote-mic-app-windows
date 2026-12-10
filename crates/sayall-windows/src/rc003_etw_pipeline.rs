@@ -16,7 +16,7 @@ use crate::bthport_etw::{
     LossVerdict, PipelineEvent, USAGE_VOICE_F5,
 };
 use crate::button_mapping::EngineMessage;
-use crate::raw_input::InputSource;
+use crate::raw_input::{InputSource, RawInputPhase, RawInputSnapshot, RemoteButton};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -27,6 +27,69 @@ pub const ENV_GATE: &str = "SAYALL_RC003_ETW";
 /// 门禁/验证用：预期遥控器 BLE 地址（12 位十六进制，大小写不敏感，如
 /// `c05d39c2d9db`）。生产接线由设置层的所选设备地址提供（Phase 3）。
 pub const ENV_EXPECTED_ADDR: &str = "SAYALL_RC003_ADDR";
+
+/// v1：全部可映射键都交给 ETW 派发（无用户开关）。
+///
+/// 安全门仍是「键盘子设备已改绑为 HID-compliant device（Raw Input 键盘路径
+/// 缺席）」——正常键盘模式下不派发，避免与原生动作双发。
+fn etw_ordinary_requested() -> bool {
+    true
+}
+
+/// 原型纳入 ETW 派发且需要 D2 安全门的 8 个原生效果键：
+/// 方向/确定/主页/菜单/TV（与 [`crate::send_input::REPLACE_CAPABLE_BUTTONS`] 一致）。
+///
+/// 只有在遥控器键盘子设备改绑（Raw Input 键盘路径缺席）后才允许 ETW 派发；
+/// 正常键盘模式下原生键由 OS 交付，再派发即双发。
+fn is_etw_ordinary_gated(button: RemoteButton) -> bool {
+    matches!(
+        button,
+        RemoteButton::Up
+            | RemoteButton::Down
+            | RemoteButton::Left
+            | RemoteButton::Right
+            | RemoteButton::Ok
+            | RemoteButton::Home
+            | RemoteButton::Menu
+            | RemoteButton::Tv
+    )
+}
+
+/// 原型白名单：全部 13 个可映射键（语音键由 ATVV 处理，不在表内）。
+/// 返回/电源/音量±/Mute 无原生按键效果，沿用既有直通；8 个原生效果键走 D2 安全门。
+fn is_etw_ordinary_button(button: RemoteButton) -> bool {
+    is_etw_ordinary_gated(button)
+        || matches!(
+            button,
+            RemoteButton::Back
+                | RemoteButton::VolumeUp
+                | RemoteButton::VolumeDown
+                | RemoteButton::VolumeMute
+                | RemoteButton::Power
+        )
+}
+
+fn etw_button_for_usage(usage: u16, requested: bool) -> Option<RemoteButton> {
+    if !requested {
+        return button_for_usage(usage);
+    }
+    crate::raw_input::button_for_usage(usage).filter(|button| is_etw_ordinary_button(*button))
+}
+
+/// 普通键 ETW 派发的安全门：只在「Raw Input 监听器已运行但找不到遥控器
+/// 键盘接口」（即键盘子设备已改绑）时启用；正常键盘模式下保持关闭，
+/// 防止 ETW + 原生的双动作。
+fn ordinary_dispatch_allowed(snapshot: &Arc<Mutex<RawInputSnapshot>>, requested: bool) -> bool {
+    if !requested {
+        return false;
+    }
+    snapshot
+        .lock()
+        .map(|snapshot| {
+            snapshot.phase == RawInputPhase::Awaiting && snapshot.matched_device_count == 0
+        })
+        .unwrap_or(false)
+}
 
 /// 解析 `SAYALL_RC003_ADDR`：显示序十六进制 → 线上 LE 字节序。
 fn expected_address_from_env() -> Option<[u8; 6]> {
@@ -152,6 +215,9 @@ pub struct PipelineDeps {
     pub ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
     /// 当前是否已绑定（管线每拍回写；attach 补偿据此跳过已绑定的会话）。
     pub bound: Arc<AtomicBool>,
+    /// Raw Input 监听器快照：普通键 ETW 原型的安全门依据（键盘改绑后
+    /// Raw Input 键盘路径缺席；正常模式下不派发普通键）。
+    pub raw_input_snapshot: Arc<Mutex<RawInputSnapshot>>,
     /// 中继附着回调：绑定窗口补偿（开机时 Discovery 可能早于采集器附着）。
     pub on_attach: Option<crate::bthport_etw_relay::AttachNotify>,
 }
@@ -264,6 +330,7 @@ fn spawn_pipeline_thread(
                 deps.engine,
                 deps.ble_state,
                 deps.bound,
+                deps.raw_input_snapshot,
                 keep_alive,
             );
         })
@@ -362,8 +429,13 @@ fn run_pipeline(
     engine: mpsc::Sender<EngineMessage>,
     _ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
     bound: Arc<AtomicBool>,
+    raw_input_snapshot: Arc<Mutex<RawInputSnapshot>>,
     _keep_alive: Option<Arc<EtwSession>>,
 ) {
+    let ordinary_requested = etw_ordinary_requested();
+    if ordinary_requested {
+        crate::ble::gatt_note("etw_ordinary requested=1 gate=raw_input_keyboard_absent".to_owned());
+    }
     let mut owner = OwnerTracker::default();
     let mut binding = BindingState::default();
     let mut trusted_runs: u32 = 0;
@@ -373,32 +445,59 @@ fn run_pipeline(
     let probe = probe_enabled();
     let mut seen = (false, false); // discovery, key（门禁诊断）
 
-    let send_edges =
-        |edges: &[KeyEdge], engine: &mpsc::Sender<EngineMessage>, source_ready: bool| {
-            if !source_ready {
-                return;
+    let send_edges = |edges: &[KeyEdge],
+                      engine: &mpsc::Sender<EngineMessage>,
+                      source_ready: bool| {
+        if !source_ready {
+            return;
+        }
+        for edge in edges {
+            if edge.usage == USAGE_VOICE_F5 {
+                // 语音键：Phase 2 只留痕，由语音会话链路处理。
+                crate::ble::gatt_note(format!(
+                    "voice_key_etw seen={}",
+                    if edge.down { "down" } else { "up" }
+                ));
+                continue;
             }
-            for edge in edges {
-                if edge.usage == USAGE_VOICE_F5 {
-                    // 语音键：Phase 2 只留痕，由语音会话链路处理。
-                    crate::ble::gatt_note(format!(
-                        "voice_key_etw seen={}",
-                        if edge.down { "down" } else { "up" }
+            let Some(button) = etw_button_for_usage(edge.usage, ordinary_requested) else {
+                continue;
+            };
+            let gated = ordinary_requested && is_etw_ordinary_gated(button);
+            if gated
+                && edge.down
+                && !ordinary_dispatch_allowed(&raw_input_snapshot, ordinary_requested)
+            {
+                let (phase, matched) = raw_input_snapshot
+                    .lock()
+                    .map(|snapshot| {
+                        (
+                            format!("{:?}", snapshot.phase),
+                            snapshot.matched_device_count,
+                        )
+                    })
+                    .unwrap_or_else(|_| ("unknown".to_owned(), 0));
+                crate::ble::gatt_note(format!(
+                        "etw_ordinary skip usage=0x{:04X} button={button:?} reason=gate                          raw_phase={phase} matched_device_count={matched}",
+                        edge.usage
                     ));
-                    continue;
-                }
-                let Some(button) = button_for_usage(edge.usage) else {
-                    continue;
-                };
-                let _ = engine.send(EngineMessage::SourceEdge {
-                    source: InputSource::Etw,
-                    edge: crate::raw_input::ButtonEdge {
-                        button,
-                        is_pressed: edge.down,
-                    },
-                });
+                continue;
             }
-        };
+            if gated {
+                crate::ble::gatt_note(format!(
+                    "etw_ordinary edge usage=0x{:04X} button={button:?} down={}",
+                    edge.usage, edge.down
+                ));
+            }
+            let _ = engine.send(EngineMessage::SourceEdge {
+                source: InputSource::Etw,
+                edge: crate::raw_input::ButtonEdge {
+                    button,
+                    is_pressed: edge.down,
+                },
+            });
+        }
+    };
 
     loop {
         match receiver.recv_timeout(TICK) {
@@ -413,7 +512,12 @@ fn run_pipeline(
                     ));
                 }
                 if mentions_rc003 {
-                    binding.observe_discovery(connection);
+                    let expected = current_expected_address();
+                    let expected_fresh = expected.is_some()
+                        && crate::remote_target::updated_recently(std::time::Duration::from_secs(
+                            3,
+                        ));
+                    binding.observe_discovery_expected(connection, expected, expected_fresh);
                     crate::ble::gatt_note(format!(
                         "three_key_etw bound conn={connection} epoch={}",
                         binding.epoch()
@@ -484,16 +588,34 @@ fn run_pipeline(
             Ok(PipelineEvent::Loss(reason)) => {
                 trusted_runs = 0;
                 etw_ready = false;
-                handle_untrusted(&mut binding, &engine, loss_reason_label(reason));
+                handle_untrusted(
+                    &mut binding,
+                    &engine,
+                    loss_reason_label(reason),
+                    ordinary_requested,
+                );
             }
             Ok(PipelineEvent::Disconnected(connection)) => {
+                binding.forget_connection(connection);
                 if binding.bound_handle() == Some(connection) {
-                    release_etw_full(&mut binding, &engine, "hci_disconnected");
+                    release_etw_full(
+                        &mut binding,
+                        &engine,
+                        "hci_disconnected",
+                        ordinary_requested,
+                    );
                     trusted_runs = 0;
                     etw_ready = false;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                // 切换遥控器时连接完成早于地址发布：按预期地址与观察到的
+                // 连接表对齐绑定（不依赖 discovery，避开采集器过滤窗口）。
+                let edges = binding.reconcile(current_expected_address());
+                if !edges.is_empty() {
+                    send_edges(&edges, &engine, owner.current() == ThreeKeyOwner::Etw);
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
@@ -513,10 +635,21 @@ fn run_pipeline(
         etw_ready = trusted_runs >= TRUSTED_RUNS_TO_RECOVER && binding.is_dispatch_ready();
         let intent_on = intent.load(Ordering::Relaxed);
         if let Some(transition) = owner.update(intent_on, true, etw_ready, binding.epoch()) {
-            apply_transition(&transition, &mut binding, &bridge, &engine);
+            apply_transition(
+                &transition,
+                &mut binding,
+                &bridge,
+                &engine,
+                ordinary_requested,
+            );
         }
     }
-    release_etw_full(&mut binding, &engine, "pipeline_stopped");
+    release_etw_full(
+        &mut binding,
+        &engine,
+        "pipeline_stopped",
+        ordinary_requested,
+    );
 }
 
 fn loss_reason_label(reason: LossReason) -> &'static str {
@@ -533,9 +666,10 @@ fn release_etw_full(
     binding: &mut BindingState,
     engine: &mpsc::Sender<EngineMessage>,
     reason: &'static str,
+    ordinary_requested: bool,
 ) {
     let edges = binding.release();
-    send_release_edges(&edges, engine);
+    send_release_edges(&edges, engine, ordinary_requested);
     let _ = engine.send(EngineMessage::ReleaseSource(InputSource::Etw));
     binding.mark_recovering();
     crate::ble::gatt_note(format!("three_key_etw action=release reason={reason}"));
@@ -547,20 +681,25 @@ fn release_etw_keep_binding(
     binding: &mut BindingState,
     engine: &mpsc::Sender<EngineMessage>,
     reason: &'static str,
+    ordinary_requested: bool,
 ) {
     let edges = binding.release_held_keep_binding();
-    send_release_edges(&edges, engine);
+    send_release_edges(&edges, engine, ordinary_requested);
     let _ = engine.send(EngineMessage::ReleaseSource(InputSource::Etw));
     binding.mark_recovering();
     crate::ble::gatt_note(format!("three_key_etw action=release reason={reason}"));
 }
 
-fn send_release_edges(edges: &[KeyEdge], engine: &mpsc::Sender<EngineMessage>) {
+fn send_release_edges(
+    edges: &[KeyEdge],
+    engine: &mpsc::Sender<EngineMessage>,
+    ordinary_requested: bool,
+) {
     for edge in edges {
         if edge.down {
             continue;
         }
-        let Some(button) = button_for_usage(edge.usage) else {
+        let Some(button) = etw_button_for_usage(edge.usage, ordinary_requested) else {
             continue;
         };
         let _ = engine.send(EngineMessage::SourceEdge {
@@ -577,8 +716,9 @@ fn handle_untrusted(
     binding: &mut BindingState,
     engine: &mpsc::Sender<EngineMessage>,
     reason: &str,
+    ordinary_requested: bool,
 ) {
-    release_etw_keep_binding(binding, engine, "loss_detected");
+    release_etw_keep_binding(binding, engine, "loss_detected", ordinary_requested);
     crate::ble::gatt_note(format!("three_key_etw untrusted reason={reason}"));
 }
 
@@ -587,6 +727,7 @@ fn apply_transition(
     binding: &mut BindingState,
     bridge: &crate::rc003_bridge::Rc003Bridge,
     engine: &mpsc::Sender<EngineMessage>,
+    ordinary_requested: bool,
 ) {
     crate::ble::gatt_note(format!(
         "three_key_owner from={} to={} epoch={} reason={}",
@@ -602,11 +743,11 @@ fn apply_transition(
             let _ = engine.send(EngineMessage::ReleaseSource(InputSource::Legacy));
         }
         ThreeKeyOwner::Legacy => {
-            release_etw_keep_binding(binding, engine, "owner_legacy");
+            release_etw_keep_binding(binding, engine, "owner_legacy", ordinary_requested);
             bridge.set_three_key_forwarding(true);
         }
         ThreeKeyOwner::Disabled => {
-            release_etw_keep_binding(binding, engine, "owner_disabled");
+            release_etw_keep_binding(binding, engine, "owner_disabled", ordinary_requested);
             bridge.set_three_key_forwarding(true);
         }
     }
@@ -622,6 +763,62 @@ mod tests {
         assert_eq!(elect_owner(true, true, true), ThreeKeyOwner::Etw);
         assert_eq!(elect_owner(true, true, false), ThreeKeyOwner::Legacy);
         assert_eq!(elect_owner(true, false, true), ThreeKeyOwner::Legacy);
+    }
+
+    #[test]
+    fn etw_ordinary_maps_all_buttons_when_requested() {
+        let ordinary = [
+            (0x0052, RemoteButton::Up),
+            (0x0051, RemoteButton::Down),
+            (0x0050, RemoteButton::Left),
+            (0x004F, RemoteButton::Right),
+            (0x0028, RemoteButton::Ok),
+            (0x004A, RemoteButton::Home),
+            (0x0065, RemoteButton::Menu),
+            (0x0035, RemoteButton::Tv),
+            (0x00F1, RemoteButton::Back),
+            (0x0080, RemoteButton::VolumeUp),
+            (0x0081, RemoteButton::VolumeDown),
+            (0x0066, RemoteButton::Power),
+            (0x007F, RemoteButton::VolumeMute),
+        ];
+        for (usage, button) in ordinary {
+            assert_eq!(etw_button_for_usage(usage, true), Some(button));
+        }
+        assert_eq!(etw_button_for_usage(0x003E, true), None); // 语音由 ATVV 处理
+
+        assert_eq!(etw_button_for_usage(0x0052, false), None);
+        assert_eq!(etw_button_for_usage(0x0028, false), None);
+        assert_eq!(
+            etw_button_for_usage(0x00F1, false),
+            Some(RemoteButton::Back)
+        );
+    }
+
+    #[test]
+    fn ordinary_gate_requires_awaiting_without_remote_keyboard() {
+        let snapshot = Arc::new(Mutex::new(RawInputSnapshot::default()));
+        assert!(!ordinary_dispatch_allowed(&snapshot, false));
+        assert!(!ordinary_dispatch_allowed(&snapshot, true));
+
+        {
+            let mut snapshot = snapshot.lock().unwrap();
+            snapshot.phase = RawInputPhase::Awaiting;
+            snapshot.matched_device_count = 0;
+        }
+        assert!(ordinary_dispatch_allowed(&snapshot, true));
+
+        {
+            let mut snapshot = snapshot.lock().unwrap();
+            snapshot.matched_device_count = 1;
+        }
+        assert!(!ordinary_dispatch_allowed(&snapshot, true));
+
+        {
+            let mut snapshot = snapshot.lock().unwrap();
+            snapshot.phase = RawInputPhase::Ready;
+        }
+        assert!(!ordinary_dispatch_allowed(&snapshot, true));
     }
 
     #[test]

@@ -1842,6 +1842,8 @@ struct Rc003EtwStatus {
     registry_configured: bool,
     gate_reason: &'static str,
     production_started: bool,
+    /// 安装器刚写入 BthPort 配置、尚未重启：按键要等重启后才生效。
+    reboot_required: bool,
 }
 
 #[tauri::command]
@@ -1875,6 +1877,7 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
         registry_configured: inputs.registry_configured,
         gate_reason,
         production_started: state.platform.rc003_etw_production_started(),
+        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending(),
     })
 }
 
@@ -2921,10 +2924,12 @@ fn rc003_auto_trigger_reconcile(
         // 消费上一条睡眠的唤醒标记（每个分支只在本轮判一次，防陈旧）。
         let woken_early = std::mem::take(&mut last_sleep_woken);
         let resume_round = std::mem::take(&mut last_sleep_resume);
-        let enabled = settings
+        // v1（2026-12-09）：Helper 按键路径退役——常驻对账不再依据持久化
+        // 意图拉起助手（旧配置的 rc003_capture_enabled 被忽略）。
+        let _persisted = settings
             .load()
-            .map(|settings| settings.rc003_capture_enabled)
-            .unwrap_or(false);
+            .map(|settings| settings.rc003_capture_enabled);
+        let enabled = false;
         let snapshot = platform.rc003_bridge_snapshot();
         // Phase 3 设置拆分（2026-12-05）：意图（开关）与 Helper 授权解耦。
         // 任务缺失 / 授权需重确认时只保留意图，**不空转触发**——否则每几秒一次
@@ -7023,12 +7028,14 @@ pub fn run() {
                 }
             };
             platform.set_macro_library(combined_actions);
-            // 授权对账可能已把持久化意图回落为 false，因此这里重新读取最终值，
-            // 不使用 setup 开头那份可能已经过期的 saved_settings。
-            let capture_enabled = settings
+            // 授权对账可能已把持久化意图回落为 false，因此这里重新读取最终值。
+            // v1（2026-12-09）：逐键「自定义按键」开关已删除，Helper 按键路径
+            // 退役——忽略持久化意图，启动即按「关闭」处理（清理残留助手）。
+            let _persisted_capture = settings
                 .load()
                 .map(|settings| settings.rc003_capture_enabled)
                 .unwrap_or(false);
+            let capture_enabled = false;
             platform.set_enhanced_capture_enabled(capture_enabled);
 
             // 开关为开时清掉上一次“开关为关”的启动清理留下的停用信号；本次
@@ -8825,14 +8832,39 @@ mod tests {
         for token in [
             "sc.exe stop",
             "sc.exe delete",
-            "SayAllPhoneVoiceTestSvc",
+            "SayAllService",
+            "SayAllPhoneVoiceTestSvc", // legacy identity removed on uninstall
             "relay.allow",
             "install.log",
+            // 死键兜底：卸载时用随包采集器恢复键盘，并清理意图状态文件。
+            "--d2-restore",
+            "d2.state",
             // 只在真卸载时移除：原位调用（升级/维护卸载）删服务会制造删除竞态。
             "$EXEDIR != $INSTDIR",
         ] {
             assert!(remove.contains(token), "服务卸载宏缺少 `{token}`");
         }
+        // v1（2026-12-09）：升级安装清理旧 Helper 计划任务与运行目录。
+        let legacy_helper = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyHelper");
+        for token in [
+            "SayAll RC003 Helper",
+            "rc003-helper",
+            "schtasks /delete",
+            "--cleanup-helper",
+            // 只有发现旧 Helper 痕迹才处理，新机器完全跳过。
+            "System32\\Tasks\\SayAll RC003 Helper",
+        ] {
+            assert!(legacy_helper.contains(token), "旧助手清理宏缺少 `{token}`");
+        }
+        assert!(
+            macro_body(INSTALLER_HOOKS, "NSIS_HOOK_POSTINSTALL")
+                .contains("!insertmacro SayAllRemoveLegacyHelper"),
+            "POSTINSTALL 必须清理旧 Helper 残留"
+        );
+        assert!(
+            macro_body(INSTALLER_HOOKS, "NSIS_HOOK_POSTINSTALL").contains("etw-reboot-pending"),
+            "POSTINSTALL 首次写入 ETW 配置时必须留下重启标记"
+        );
         let preuninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
         assert!(
             preuninstall.contains("!insertmacro SayAllRemovePhoneService"),

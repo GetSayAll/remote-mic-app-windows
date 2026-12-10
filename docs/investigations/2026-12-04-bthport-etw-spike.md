@@ -32,6 +32,11 @@ BthPort ETW（Event 402）读到，以及载荷是否完整。
 - RC003 为 **BLE HOGP** 形态（HID 子设备 InstanceId 前缀 `HID\{00001812-...}`），
   0x0064 不在 WinRT 可见 GATT 表中（HID 服务由系统占用，报告经 kbdhid 的
   CCCD 订阅流入），与上游结论一致。
+  - **2026-12-09 注（已真机判定）**：「经 kbdhid 的 CCCD 订阅」是对现象的
+    间接描述，不是订阅者归属结论。当日 Phase 1b/2 把键盘子设备改绑为
+    `HID-compliant device`（null service）后，ETW 仍收到 0x0064 的全部 8 键/
+    三键/语音报告；订阅由 HOGP 传输层维持，不依赖 `kbdhid`。详见
+    `2026-12-09-rc003-double-fire-prior-art.md` §4.1/§4.2。
 
 ## 待办（关闭 spike 前）
 

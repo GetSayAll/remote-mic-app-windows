@@ -83,7 +83,15 @@ impl GestureConfig {
         timing: ButtonGestureTiming,
     ) -> Option<Self> {
         let actions = mappings.actions(button);
-        if !mappings.enabled || !actions.any_configured() {
+        if !mappings.enabled {
+            return None;
+        }
+        // 8 个有原生效果的键即使全 Disabled 也保持跟踪：ETW/D2 接管
+        // （键盘节点改绑、原生键未进 OS）时，释放沿要按 Disabled 分支
+        // 回注原生键防死键；其余键无原生效果，不需要回注。
+        if !actions.any_configured()
+            && !crate::send_input::REPLACE_CAPABLE_BUTTONS.contains(&button)
+        {
             return None;
         }
         let timing = timing.normalized();
@@ -1069,22 +1077,37 @@ mod tests {
     }
 
     #[test]
-    fn unconfigured_and_disabled_buttons_are_ignored() {
+    fn unconfigured_non_native_buttons_ignored_and_disabled_native_keys_tracked() {
+        // 无原生效果的键（返回/电源/音量±/Mute）未配置动作时不跟踪。
         let t0 = Instant::now();
         let mut recognizer = GestureRecognizer::new();
         recognizer.configure(&ButtonMappings::default());
-        assert_eq!(recognizer.press(RemoteButton::Ok, t0), vec![]);
-        assert_eq!(recognizer.release(RemoteButton::Ok, t0), vec![]);
+        for button in [
+            RemoteButton::Back,
+            RemoteButton::Power,
+            RemoteButton::VolumeUp,
+            RemoteButton::VolumeDown,
+            RemoteButton::VolumeMute,
+        ] {
+            assert_eq!(recognizer.press(button, t0), vec![]);
+            assert_eq!(recognizer.release(button, t0), vec![]);
+        }
         assert_eq!(recognizer.advance(t0 + Duration::from_secs(5)), vec![]);
         assert_eq!(recognizer.next_deadline(), None);
 
-        // 只有禁用动作的按键同样被忽略。
+        // 8 个有原生效果的键即使全 Disabled 也保持跟踪：释放沿给出 Single，
+        // 是否真正回注由引擎的 Disabled 分支按 native_pending 判定
+        //（原生已交付则跳过；ETW/D2 接管时回注防死键）。
         let mut mappings = ButtonMappings::default();
         mappings
             .actions
             .insert(RemoteButton::Ok, ButtonActions::default());
         recognizer.configure(&mappings);
         assert_eq!(recognizer.press(RemoteButton::Ok, t0), vec![]);
+        assert_eq!(
+            recognizer.release(RemoteButton::Ok, t0),
+            vec![ButtonTrigger::Single]
+        );
     }
 
     #[test]

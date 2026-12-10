@@ -20,6 +20,12 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
             $tokenPath = Join-Path $dataDir "relay.token"
             $logPath = Join-Path $dataDir "service.log"
             $serviceName = "SayAllInstallerFixture"
+            # 2026-12-09 rename migration fixtures: legacy identity must exist as
+            # variables for dot-sourced installer functions (no-op paths here).
+            # Fixture-only name: never touch a real legacy service on a dev machine.
+            $legacyServiceName = "SayAllInstallerLegacyFixture"
+            $legacyInstallDir = Join-Path $caseDir "legacy-installed"
+            $legacyDataDir = Join-Path $caseDir "legacy-data"
             $RelayServerAllow = ""
             $SkipDriverCheck = $false
             $DotnetExe = "unused"
