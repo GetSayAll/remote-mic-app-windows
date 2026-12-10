@@ -1783,6 +1783,33 @@ export async function getRc003EtwStatus(): Promise<Rc003EtwStatus> {
   return invoke<Rc003EtwStatus>("get_rc003_etw_status");
 }
 
+/** 首次设置/升级后的联合准备状态（运行态只读探测）。 */
+export interface SetupRequirements {
+  /** 安装器刚写入按键配置、尚未重启。 */
+  rebootRequired: boolean;
+  /** VB-CABLE 服务键存在（驱动已装；端点可能还要等重启）。 */
+  vbCableServiceInstalled: boolean;
+  /** 系统已有带「推荐」条件的 CABLE 渲染端点（语音当下可用）。 */
+  vbCableEndpointPresent: boolean;
+}
+
+export async function getSetupRequirements(): Promise<SetupRequirements> {
+  if (typeof window === "undefined" || !isTauriRuntime()) {
+    return {
+      rebootRequired: false,
+      vbCableServiceInstalled: false,
+      vbCableEndpointPresent: false,
+    };
+  }
+  return invoke<SetupRequirements>("get_setup_requirements");
+}
+
+/** 连接页用：只读 VB-CABLE 服务键，不触发音频枚举。 */
+export async function getVbCableServiceInstalled(): Promise<boolean> {
+  if (typeof window === "undefined" || !isTauriRuntime()) return false;
+  return invoke<boolean>("get_vb_cable_service_installed");
+}
+
 export async function startRawInput(): Promise<RawInputSnapshot> {
   if (!isTauriRuntime()) {
     throw new Error("当前是浏览器预览，无法启动按键监听");

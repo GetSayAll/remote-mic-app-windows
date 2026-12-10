@@ -39,6 +39,7 @@ import {
   getGainDb,
   getOtherVoiceHotkey,
   getTypelessInstallation,
+  getVbCableServiceInstalled,
   getVoiceHoldHotkey,
   getVoiceInputTool,
   getVokieInstallation,
@@ -130,6 +131,8 @@ const audioEndpoints = ref<AudioEndpoint[]>([]);
 const showEndpointList = ref(false);
 const scanningAudio = ref(false);
 const audioScanComplete = ref(false);
+/** VB-CABLE 服务键已存在（端点可能只是还没重启出现）。 */
+const vbCableServiceInstalled = ref(false);
 const selectingEndpointId = ref("");
 const openingVbCablePage = ref(false);
 const audioMessage = ref("");
@@ -1141,11 +1144,24 @@ async function disconnect() {
   }
 }
 
+async function refreshVbCableServiceInstalled(): Promise<void> {
+  try {
+    vbCableServiceInstalled.value = await getVbCableServiceInstalled();
+  } catch {
+    // 读不到就维持上一次结果；语音设备列表本身仍按端点显示。
+  }
+}
+
 async function detectAudioEndpoints(autoSelectVirtualCable: boolean) {
   scanningAudio.value = true;
   audioMessage.value = t("正在读取语音设备…");
   try {
-    audioEndpoints.value = await listAudioEndpoints();
+    const [endpoints, serviceInstalled] = await Promise.all([
+      listAudioEndpoints(),
+      getVbCableServiceInstalled().catch(() => vbCableServiceInstalled.value),
+    ]);
+    audioEndpoints.value = endpoints;
+    vbCableServiceInstalled.value = serviceInstalled;
     audioScanComplete.value = true;
     const virtualCables = audioEndpoints.value.filter(
       (endpoint) => endpoint.isVirtualCableCandidate,
@@ -1156,7 +1172,9 @@ async function detectAudioEndpoints(autoSelectVirtualCable: boolean) {
     }
     audioMessage.value = virtualCables.length
       ? t("已检测到 {count} 个 VB-CABLE 语音设备", { count: virtualCables.length })
-      : t("未检测到 VB-CABLE；安装完成后需要重启电脑，再重新检测");
+      : vbCableServiceInstalled.value
+        ? t("暂未检测到语音设备。")
+        : t("未检测到 VB-CABLE；安装完成后需要重启电脑，再重新检测");
   } catch (error) {
     audioEndpoints.value = [];
     audioScanComplete.value = true;
@@ -1244,6 +1262,7 @@ onMounted(async () => {
   window.addEventListener("blur", handleVoiceCaptureBlur);
   void refreshConnection();
   void initializeAudio();
+  void refreshVbCableServiceInstalled();
   void initializeShortcutSettings();
   void refreshVokieInstallation();
   void refreshTypelessInstallation();
@@ -1623,11 +1642,23 @@ onUnmounted(() => {
 
         <div v-if="audioScanComplete && !virtualCableInstalled" class="info-callout warning vb-cable-callout">
           <div>
-            <strong>{{ t("需要安装 VB-CABLE") }}</strong>
-            <p>{{ t("由 VB-Audio 提供的免费虚拟声卡。安装需要管理员权限，完成后需重启电脑。") }}</p>
+            <strong>{{ vbCableServiceInstalled ? t("VB-CABLE 已经装好") : t("需要安装 VB-CABLE") }}</strong>
+            <p>
+              {{
+                vbCableServiceInstalled
+                  ? t("重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。")
+                  : t("由 VB-Audio 提供的免费虚拟声卡。安装需要管理员权限，完成后需重启电脑。")
+              }}
+            </p>
           </div>
           <div class="button-row">
-            <button class="primary-button" type="button" :disabled="openingVbCablePage" @click="openVbCablePage">
+            <button
+              v-if="!vbCableServiceInstalled"
+              class="primary-button"
+              type="button"
+              :disabled="openingVbCablePage"
+              @click="openVbCablePage"
+            >
               {{ openingVbCablePage ? t("正在打开…") : t("打开官方下载页") }}
             </button>
             <button class="secondary-button" type="button" :disabled="scanningAudio" @click="scanAudio()">

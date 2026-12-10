@@ -37,6 +37,15 @@
 - [x] 自动化 `passed`：`cargo test --workspace`（sayall-windows 761、app 205、collector 6 等全部通过）、`cargo check -p sayall-windows-app --features runtime-simulation`、`pnpm test` 759 passed / 10 skipped、`pnpm build` 通过；安装器脚本用 makensis 探针编译通过；负向断言由 `verify-windows-bundle.ps1` / `verify-installed-payload-set.ps1` / Rust 契约测试覆盖。
 - [ ] `deferred`：本地测试包安装与“旧 perMachine（1.9.86，含 frida/helper）覆盖升级后安装目录无 frida/helper”的真机验证（需管理员安装；按 `scripts/verify-local-test-install.ps1` 与新发布核心场景脚本执行）。
 - [ ] `deferred`：RC001 / RC003 真机回归（语音、三键、普通键 D2 单响应、锁屏/注销/睡眠 fail-open）与 VB-CABLE 安装 + 安装器 UAC/ETW 合计一次重启的联合场景。
+
+## 首次安装/升级的单次重启 UX（2026-12-10，实现完成，真机待验）
+
+- [x] 向导联合准备卡（方案 A）：`get_setup_requirements` 同时返回按键待重启、VB-CABLE 服务键已装、推荐端点已出现；欢迎页/顶部按“未装/已装待重启/已就绪”显示不同文案，统一引导“先装 VB-CABLE，装好后只重启一次”。第②步在未重启且 Raw Input awaiting 时改为“先装 VB 再一起重启”的顶部修复卡，不再引导重新配对；语音设备/按键两处入口共用同一套检测。第③步与连接页在“已装但端点未出现”时也改为“重启一次后出现”，不再提示重复安装。
+- [x] 老用户覆盖安装/应用内升级：主界面所有页面顶部显示联合横幅（含 VB 未装时的官方下载入口）；「无线麦已更新」弹窗补一句待重启说明；按键页原 hint 保留。未重启期间保持 fail-closed，语音键/ATVV 不受影响。
+- [x] 安装器：`etw-reboot-pending` 标记改为 `EtwLogSensitiveData/MaxEtwBytes/EtwDropLargeEvents` 三项任一不满足或缺失即落下；VB-CABLE 交互弹框说明“这一次重启也会让遥控器按键一并生效”。RC001/RC003 不做型号区分（Andy 2026-12-10 明确两者一致）。
+- [x] 自动化 `passed`：`pnpm test` 775 passed / 10 skipped；`pnpm build`（含 `vue-tsc`）通过；`cargo fmt --all -- --check` 通过；`cargo test --workspace` 全部通过（sayall-windows 763、app 205、collector 7 等）；`cargo check -p sayall-windows-app --features runtime-simulation` 通过；NSIS 条件语法探针通过。
+- [ ] `deferred`：真机/新机验证——新用户“装 SayAll → 装 VB-CABLE → 只重启一次”全流程；老用户覆盖升级/应用内升级的横幅与更新弹窗；未重启期间 RC001/RC003 按键与语音的实际表现；快速启动“关机再开机”是否与“重启”一致清除提示。
+
 ## 连接页常见问题删除（2026-12-09）
 
 - [x] 删除连接页底部「常见问题（点开查看）」折叠模块，以及仅它使用的 `.usage-hint-details` / `.faq` 样式与英文词条；页面其余引导文案不变。自动化 `pnpm test` 791 passed / 10 skipped、`pnpm build` 通过。

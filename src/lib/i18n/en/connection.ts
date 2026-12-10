@@ -194,6 +194,8 @@ export default {
     "VB-CABLE audio devices found: {count}",
   "未检测到 VB-CABLE；安装完成后需要重启电脑，再重新检测":
     "VB-CABLE was not found. After installing it, restart your computer and check again.",
+  "重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。":
+    "After one computer restart, the voice device will appear in the list. Then select Rescan.",
   "正在打开语音设备…": "Opening audio device…",
   "已自动选择 {name}": "Selected {name} automatically",
   "已选择 {name}": "Selected {name}",

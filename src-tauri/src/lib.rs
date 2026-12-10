@@ -1769,6 +1769,58 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
     })
 }
 
+/// 首次设置/升级后的联合准备状态：一次重启是否同时覆盖语音设备和遥控器按键。
+///
+/// - `reboot_required`：安装器刚写了 BthPort 配置，尚未重启；
+/// - `vb_cable_service_installed`：VB-CABLE 驱动已装（服务键存在），端点可能
+///   还要等重启才出现；
+/// - `vb_cable_endpoint_present`：系统里已经有带「推荐」条件的 CABLE 渲染端，
+///   语音链路当下可用（音频枚举失败按 false 处理，不影响重启提示）。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetupRequirements {
+    reboot_required: bool,
+    vb_cable_service_installed: bool,
+    vb_cable_endpoint_present: bool,
+}
+
+#[tauri::command]
+async fn get_setup_requirements(
+    state: tauri::State<'_, AppState>,
+) -> Result<SetupRequirements, String> {
+    let platform = Arc::clone(&state.platform);
+    // 音频枚举失败（或工作线程异常）只按“端点未出现”处理：不能让语音侧故障
+    // 把“按键待重启”这个关键提示一起吞掉。
+    let vb_cable_endpoint_present =
+        tauri::async_runtime::spawn_blocking(move || platform.list_audio_endpoints())
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+            .is_some_and(|list| {
+                list.iter().any(|endpoint| {
+                    sayall_windows::is_recommended_voice_endpoint_name(&endpoint.name)
+                })
+            });
+    let requirements = SetupRequirements {
+        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending(),
+        vb_cable_service_installed: sayall_windows::vb_cable::service_installed(),
+        vb_cable_endpoint_present,
+    };
+    sayall_windows::gatt_note(format!(
+        "setup action=requirements phase=completed reboot_required={} vb_cable_service={} vb_cable_endpoint={}",
+        requirements.reboot_required,
+        requirements.vb_cable_service_installed,
+        requirements.vb_cable_endpoint_present
+    ));
+    Ok(requirements)
+}
+
+/// 仅探测 VB-CABLE 服务键（连接页用；不枚举音频端点）。
+#[tauri::command]
+fn get_vb_cable_service_installed() -> bool {
+    sayall_windows::vb_cable::service_installed()
+}
+
 /// 同步/后台步骤（例如导入配置后重新应用映射）可能短暂抢走前台焦点，
 /// 窗口随即消失时焦点落在「无」上，用户感觉"程序没反应了"。
 /// 延迟把焦点还给主窗口即可；延迟是留给可能的外部动作收尾的廉价保险。
@@ -5961,6 +6013,8 @@ pub fn run() {
         select_audio_endpoint,
         get_raw_input_snapshot,
         get_rc003_etw_status,
+        get_setup_requirements,
+        get_vb_cable_service_installed,
         start_raw_input,
         stop_raw_input,
         set_mapping_suspension,
@@ -6128,6 +6182,8 @@ pub fn run() {
         select_audio_endpoint,
         get_raw_input_snapshot,
         get_rc003_etw_status,
+        get_setup_requirements,
+        get_vb_cable_service_installed,
         start_raw_input,
         stop_raw_input,
         set_mapping_suspension,
@@ -6740,6 +6796,39 @@ mod tests {
                 "POSTINSTALL 必须写入 BthPort 配置 {name}（三键默认开启）"
             );
         }
+        // 重启标记必须覆盖三项：只查 EtwLogSensitiveData 会漏掉另外两项被清理、
+        // 但蓝牙栈仍需重启才能读到新值的情况（2026-12-10 审计）。
+        for (register, name) in [
+            ("$R9", "EtwLogSensitiveData"),
+            ("$R6", "MaxEtwBytes"),
+            ("$R5", "EtwDropLargeEvents"),
+        ] {
+            let line = format!(
+                r#"ReadRegDWORD {register} HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "{name}""#
+            );
+            assert!(
+                post.contains(&line),
+                "POSTINSTALL 必须读取 BthPort 配置 {name} 判断是否需要重启标记"
+            );
+        }
+        assert!(
+            post.contains("${OrIf} $R6 < 1024") && post.contains("${OrIf} $R5 != 0"),
+            "重启标记必须在 MaxEtwBytes/EtwDropLargeEvents 不满足时也落下"
+        );
+        assert!(
+            post.contains(r#"${OrIf} $R6 == """#) && post.contains(r#"${OrIf} $R5 == """#),
+            "重启标记必须把缺失（空值）按“配置不全”处理"
+        );
+        assert!(
+            post.contains("StrCpy $R9 -1")
+                && post.contains("StrCpy $R6 -1")
+                && post.contains("StrCpy $R5 -1"),
+            "读取前必须把三项归为 -1，缺失值才按“配置不全”落重启标记"
+        );
+        assert!(
+            post.contains("这一次重启也会让遥控器按键一并生效"),
+            "VB-CABLE 安装提示必须说明同一次重启会覆盖遥控器按键"
+        );
         let uninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
         for name in ["EtwLogSensitiveData", "MaxEtwBytes", "EtwDropLargeEvents"] {
             let line = format!(

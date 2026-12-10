@@ -615,13 +615,29 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ; 写入 BthPort 敏感日志配置；蓝牙栈开机时读取，重启后生效，重复安装幂等。
   ; 与语音/普通键映射路径相互独立；重复安装幂等。
   Push $R9
+  Push $R6
+  Push $R5
+  ; 先置 -1：任何一项缺失都要按“配置不全”落重启标记（三项齐全且正确才跳过）。
+  StrCpy $R9 -1
+  StrCpy $R6 -1
+  StrCpy $R5 -1
   ReadRegDWORD $R9 HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwLogSensitiveData"
+  ReadRegDWORD $R6 HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "MaxEtwBytes"
+  ReadRegDWORD $R5 HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwDropLargeEvents"
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwLogSensitiveData" 1
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "MaxEtwBytes" 1024
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwDropLargeEvents" 0
-  ; 首次写入（原本不是 1）：蓝牙栈要等下次开机才读到，落标记让应用提示重启一次。
+  ; 三项中任一项原本不满足/缺失：蓝牙栈要等下次开机才读到，落标记让应用提示重启一次。
+  ; 只查 EtwLogSensitiveData 会漏掉“另外两项被清理/还原”但仍需重启的情况
+  ; （App 的 RegistryState::configured 要求三项同时满足）；ReadRegDWORD 缺失时
+  ; 可能把变量置空，所以空值也要显式按“不全”处理。
   ${If} $R9 != 1
+  ${OrIf} $R6 == ""
+  ${OrIf} $R6 < 1024
+  ${OrIf} $R5 == ""
+  ${OrIf} $R5 != 0
     Push $R7
+    Push $R8
     ReadEnvStr $R7 "ProgramData"
     ${If} $R7 != ""
       CreateDirectory "$R7\SayAllService"
@@ -631,14 +647,17 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
         FileClose $R8
       ${EndIf}
     ${EndIf}
+    Pop $R8
     Pop $R7
   ${EndIf}
+  Pop $R5
+  Pop $R6
   Pop $R9
   Push $R8
   ReadRegStr $R8 HKLM "${SAYALL_VB_CABLE_SERVICE_KEY}" "DisplayName"
   ${If} $R8 == ""
     ${IfNot} ${Silent}
-      MessageBox MB_ICONINFORMATION|MB_YESNO "无线麦需要 VB-CABLE 把遥控器语音传给输入法和语音软件。VB-CABLE 由 VB-Audio 提供，属于 Donationware，安装需要管理员权限，完成后必须重启 Windows。$\r$\n$\r$\n是否现在打开 VB-CABLE 官方下载页面？$\r$\n$\r$\nSayAll requires VB-CABLE for speech input. Installation requires administrator permission and a Windows restart. Open the official download page now?" IDYES sayall_vb_cable_open IDNO sayall_vb_cable_done
+      MessageBox MB_ICONINFORMATION|MB_YESNO "无线麦需要 VB-CABLE 把遥控器语音传给输入法和语音软件。VB-CABLE 由 VB-Audio 提供，属于 Donationware，安装需要管理员权限，完成后必须重启 Windows。如果现在就安装，这一次重启也会让遥控器按键一并生效，之后不用再为按键重启。$\r$\n$\r$\n是否现在打开 VB-CABLE 官方下载页面？$\r$\n$\r$\nSayAll requires VB-CABLE for speech input. VB-CABLE is provided by VB-Audio (Donationware). Installation requires administrator permission and a Windows restart. If you install it now, that same restart will also make the remote buttons work; no second restart is needed for them. Open the official download page now?" IDYES sayall_vb_cable_open IDNO sayall_vb_cable_done
 sayall_vb_cable_open:
       ExecShell "open" "${SAYALL_VB_CABLE_DOWNLOAD_URL}"
 sayall_vb_cable_done:

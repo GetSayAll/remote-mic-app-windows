@@ -76,6 +76,8 @@ pub mod rc003_etw_pipeline;
 /// 中继管道公共件（token/管道 DACL），手机语音与 ETW 中继共用。
 #[cfg(windows)]
 pub mod relay_common;
+/// VB-CABLE 安装检测（服务键；端点是否出现由调用方另行判断）。
+pub mod vb_cable;
 /// 回眸原始录音：WAV 写入、终态清理与 manifest。跨平台可单测，写入只在启用时发生。
 pub mod voice_recording;
 // 硬件信号脚本（仿真回放用；见模块注释）：解析模拟器导出的信号脚本。
@@ -1848,6 +1850,15 @@ pub fn is_virtual_cable_output_name(raw_name: &str) -> bool {
     normalized.contains("cable input") || normalized.contains("vb-audio virtual cable")
 }
 
+/// 界面「推荐」判据的 Rust 版本：只认能把声音送到 CABLE Output 的经典/16 通道
+/// 渲染端点（与 `src/lib/bridge.ts` 的 `isRecommendedVoiceEndpoint` 一致）；
+/// VB-CABLE A/B 不带 "VB-Audio Virtual Cable"，不算推荐。
+pub fn is_recommended_voice_endpoint_name(raw_name: &str) -> bool {
+    let normalized = raw_name.trim().to_lowercase();
+    normalized.contains("vb-audio virtual cable")
+        && (normalized.contains("cable input") || normalized.contains("cable in"))
+}
+
 #[cfg(windows)]
 fn scan_paired_remotes() -> Result<Vec<PairedRemote>, PlatformError> {
     use std::future::IntoFuture;
@@ -2129,6 +2140,22 @@ mod tests {
         ));
         assert!(is_virtual_cable_output_name("VB-Audio Virtual Cable"));
         assert!(!is_virtual_cable_output_name("Speakers (Realtek Audio)"));
+    }
+
+    #[test]
+    fn recommended_voice_endpoint_matches_frontend_filter() {
+        assert!(is_recommended_voice_endpoint_name(
+            "CABLE Input (VB-Audio Virtual Cable)"
+        ));
+        assert!(is_recommended_voice_endpoint_name(
+            "CABLE In 16 Ch (2- VB-Audio Virtual Cable)"
+        ));
+        assert!(!is_recommended_voice_endpoint_name(
+            "CABLE-A Input (VB-Audio Cable A)"
+        ));
+        assert!(!is_recommended_voice_endpoint_name(
+            "Speakers (Realtek Audio)"
+        ));
     }
 
     #[test]

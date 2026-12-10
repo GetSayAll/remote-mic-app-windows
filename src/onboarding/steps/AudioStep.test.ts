@@ -1,0 +1,49 @@
+import { mount } from "@vue/test-utils";
+import { describe, expect, it } from "vitest";
+import type { AudioEndpoint } from "../../lib/bridge";
+import AudioStep from "./AudioStep.vue";
+
+const baseProps = {
+  endpoints: [] as AudioEndpoint[],
+  audio: null,
+  scanning: false,
+  message: "",
+  selectingEndpointId: "",
+  openingVbCablePage: false,
+  gateCode: "audio.install_required",
+};
+
+describe("AudioStep 安装/待重启文案", () => {
+  it("未装 VB-CABLE：给下载入口和安装步骤", () => {
+    const wrapper = mount(AudioStep, { props: baseProps });
+    expect(wrapper.text()).toContain("这台电脑还没有 VB-CABLE 语音设备");
+    expect(wrapper.text()).toContain("打开官方下载页");
+    expect(wrapper.text()).not.toContain("VB-CABLE 已经装好");
+    wrapper.unmount();
+  });
+
+  it("VB-CABLE 已装但端点未出现：不再给下载入口，只提示重启后重新检测", () => {
+    const wrapper = mount(AudioStep, {
+      props: { ...baseProps, vbCableInstalled: true },
+    });
+    expect(wrapper.text()).toContain("VB-CABLE 已经装好");
+    expect(wrapper.text()).toContain("重启一次电脑后，语音设备就会出现在列表里");
+    expect(wrapper.text()).not.toContain("打开官方下载页");
+    expect(wrapper.text()).toContain("重新检测");
+    wrapper.unmount();
+  });
+
+  it("同时有待重启的按键配置：说明同一次重启覆盖语音和按键", () => {
+    const pending = mount(AudioStep, {
+      props: { ...baseProps, vbCableInstalled: true, rebootPending: true },
+    });
+    expect(pending.text()).toContain("语音设备和遥控器按键都会生效");
+    pending.unmount();
+
+    const missing = mount(AudioStep, {
+      props: { ...baseProps, rebootPending: true },
+    });
+    expect(missing.text()).toContain("这次重启也会让遥控器按键生效");
+    missing.unmount();
+  });
+});
