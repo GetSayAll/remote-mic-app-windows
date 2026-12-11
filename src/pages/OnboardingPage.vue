@@ -2375,7 +2375,11 @@ function maybeRevealDelayedVoiceFailure(serial: number, tracker: VoiceAttemptTra
   const waited = Date.now() - voiceTerminalAt;
   if (waited < VOICE_FAILURE_CARD_DELAY_MS) return;
   voiceFailureCardVisible.value = true;
-  reportStepAction("voice_test", "failure_card_revealed", "unknown", {
+  reportOnboardingEvent({
+    kind: "voice_attempt",
+    result: "unknown",
+    reason: "failure_card_revealed",
+    step: "voice_test",
     detail: `after_${Math.round(waited)}`,
   });
 }

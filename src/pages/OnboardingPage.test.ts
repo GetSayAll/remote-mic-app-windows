@@ -2447,7 +2447,7 @@ describe("Onboarding voice test step", () => {
     expect(wrapper.text()).not.toContain("还在等文字出现");
     expect(wrapper.findAll("button").some((b) => b.text() === "重新测试")).toBe(true);
     expect(
-      onboardingEvents("action").some((p) => p.reason === "failure_card_revealed"),
+      onboardingEvents("voice_attempt").some((p) => p.reason === "failure_card_revealed"),
     ).toBe(true);
     wrapper.unmount();
   });
