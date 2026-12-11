@@ -59,7 +59,10 @@ D2 改绑/重连过渡后不成立——设备节点仍被枚举（Ready/matched
 
 ## 验证
 
-- `cargo test -p sayall-windows --lib`：767 passed（含新增 5 例门控决策/活性窗口单测）。
+- `cargo test -p sayall-windows --lib`：769 passed（含 7 例新单测，其中两例经真实
+  `send_edges` 回放现场状态：`zombie_enumeration_without_keyboard_reports_still_dispatches`
+  ——枚举 Ready/1 且无键盘报文时必须派发；`native_delivery_suppresses_etw_for_the_same_press`
+  ——键盘报文刚到达时同一次按压必须全部跳过）。
 - `cargo test -p sayall-windows`（IPC 契约）、`cargo check --workspace`、
   `cargo check -p sayall-windows-app --features runtime-simulation`、
   `cargo fmt --all -- --check`：passed。
@@ -80,6 +83,10 @@ D2 改绑/重连过渡后不成立——设备节点仍被枚举（Ready/matched
   正常路径不会发生），该次按压会先由 ETW 派发、随后 raw 到达被合并去重；
   自定义动作仍单响应，无动作键在释放时可能原生+回放各一次。概率极低，
   未额外加延迟缓冲（会引入确定性的首按延迟，收益不成比例）。
+- 过渡窗口丢按：若 D2 改绑恰好落在用户上一次原生按键后 1s 内，活性窗尚未
+  过期，这几次按压会被跳过（原生已死、ETW 未发），随后自动恢复（下次按压
+  前 >1s 即走 ETW）。窗口取 1s 是为覆盖 SYSTEM 服务中继的批量刷写抖动；
+  相比修复前的“永久死键”属有界退化，真机复测时观察是否可感知。
 
 ## 隐私检查
 
