@@ -1,6 +1,0 @@
-# 安装器许可正文按字节校验（去 BOM 后 SHA-256），必须保持 LF；
-# 否则 Windows checkout 的 CRLF 转换会让正文哈希与 Mac 快照不一致。
-src-tauri/windows/license/*.txt text eol=lf
-
-# Tauri NSIS 模板保持上游 LF，升级时便于与上游逐行对照。
-src-tauri/windows/installer.nsi text eol=lf

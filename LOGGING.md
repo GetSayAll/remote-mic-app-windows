@@ -485,9 +485,11 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
   `position_hz=<端点每秒推进的样本数>`、`position_ms=<端点累计播放毫秒>`。
   读不到播放时钟时都写 `unknown`，不得据此判负。PCM 的 `IAudioClock` 位置单位是**字节率**
   （16 kHz 单声道 = 32000/s），换算样本要除 block align。
-- 入队失败按 error 拆成两个 reason（原来共用 `aborted_enqueue_rejected`，现场分不出来）：
-  `aborted_enqueue_overflow`（容量）与 `aborted_enqueue_mismatch`（相位/代次不匹配），
-  其余仍为 `aborted_enqueue_rejected`。
+- 入队失败按 error 拆分（原来共用 `aborted_enqueue_rejected`，现场分不出来）：
+  `aborted_enqueue_overflow`（容量）、`aborted_enqueue_mismatch`（相位/代次不匹配），
+  其余仍为 `aborted_enqueue_rejected`。注意：上面两条已让队列满不再中止会话，当前版本
+  入队路径只会返回 `aborted_enqueue_rejected`（worker 失联 `AudioWorkerUnavailable`）；
+  前两个 reason 属防御性映射，只在对应错误重新从入队路径返回时才会落盘。
 - 判读：`position_hz` 与 `written`/`queued_samples` 一起掉 ⇒ 端点侧；
   `position_hz` 正常而队列仍涨 ⇒ 我们没写进去（看 `available_frames`、`pump_calls`）。
   溢出时间 ≈ `32000 / (输入速率 − 端点速率)` 秒，可用来反推掉速幅度。

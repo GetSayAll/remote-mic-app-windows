@@ -1,7 +1,7 @@
 # WASAPI PCM 队列溢出：端点停止排空还是 worker 阻塞
 
 - 发现日期：2026-10-21
-- 状态：根因已定位（2026-12-10），已改为「丢最旧」并补诊断；真机复验进行中
+- 状态：已修复（2026-12-10 丢最旧 + 消息通道不中止 + 端点时钟诊断），1.9.91 真机复验 passed（2026-12-11）
 - 影响范围：SayAll Windows 当前构建、RC003、VB-CABLE；长语音会话或 CABLE 下游停读时可能触发
 - 功能点：WASAPI PCM 队列与 `AudioSink::pump`（`crates/sayall-windows/src/audio.rs`）
 - 现象：界面报 `WASAPI PCM queue exceeded its bounded capacity`，日志为 `error_code=queue_overflow`；旧构建随后永久停在 `endpoint_not_selected`
