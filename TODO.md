@@ -36,7 +36,7 @@
 - [x] 打包与安装器：`bundle.resources`、staging、`tauri.arm64-payload.conf.json`、bundle/payload 校验脚本与 CI/release workflow 全部移除 helper/gadget 载荷与 arm64 双载荷；`installer-hooks.nsh` 两阶段清理：PREINSTALL 停旧助手/删计划任务，POSTINSTALL 与 PREUNINSTALL 调用采集器 `--cleanup-frida-host` 驱逐仍映射旧 Gadget 的 WUDFHost，并删除运行目录（含 `.old`）、桥接描述文件与安装目录四个旧载荷（占用时 `Delete /REBOOTOK`）。覆盖安装、应用内升级与卸载共用同一清理宏。
 - [x] 自动化 `passed`：`cargo test --workspace`（sayall-windows 761、app 205、collector 6 等全部通过）、`cargo check -p sayall-windows-app --features runtime-simulation`、`pnpm test` 759 passed / 10 skipped、`pnpm build` 通过；安装器脚本用 makensis 探针编译通过；负向断言由 `verify-windows-bundle.ps1` / `verify-installed-payload-set.ps1` / Rust 契约测试覆盖。
 - [ ] `deferred`：本地测试包安装与“旧 perMachine（1.9.86，含 frida/helper）覆盖升级后安装目录无 frida/helper”的真机验证（需管理员安装；按 `scripts/verify-local-test-install.ps1` 与新发布核心场景脚本执行）。
-- [ ] `deferred`：RC001 / RC003 真机回归（语音、三键、普通键 D2 单响应、锁屏/注销/睡眠 fail-open）与 VB-CABLE 安装 + 安装器 UAC/ETW 合计一次重启的联合场景。
+- [ ] `deferred`：RC001 / RC003 真机回归（语音、三键、普通键 D2 单响应、锁屏/注销/睡眠 fail-open）与 VB-CABLE 安装 + 安装器 UAC/ETW 合计一次重启的联合场景。2026-12-11：普通键安全门从「Raw Input 枚举到键盘」改为「遥控器键盘报文活性」（1.9.89 现场：重连过渡后设备仍被枚举但原生交付已死，8 键 ETW 全被跳过；见 `Bugs/2026-12-11-rc003-ordinary-gate-raw-enumeration-stale.md`），本行真机矩阵需追加「冷唤醒连按 / 蓝牙关开 / 原生模式无双发」复测。
 
 ## 首次安装/升级的单次重启 UX（2026-12-10，实现完成，真机待验）
 

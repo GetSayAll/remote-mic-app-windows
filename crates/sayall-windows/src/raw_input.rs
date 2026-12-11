@@ -188,6 +188,16 @@ pub struct RawInputSnapshot {
     /// - 持续增长 → 设备在发报文，是**绑定失效**（可自动重绑解决）；
     /// - 恒为 0 而按键无效 → 报文根本没到，问题在**设备/HID 通道**（应用无法自愈）。
     pub stale_remote_event_count: u64,
+    /// 最近一次收到遥控器**键盘报文**的时刻（2026-12-11，D2 安全门的真实依据）。
+    ///
+    /// 为什么不再用「枚举到键盘接口」当门控依据：2026-12-11 现场（1.9.89）证明
+    /// 设备节点可以枚举在位、但原生交付已经死了——D2 改绑/重连过渡后 Raw Input
+    /// 仍列出遥控器键盘（`raw_phase=Ready matched_device_count=1`），ETW 边沿被
+    /// 安全门全部跳过，方向/OK/主页/菜单/TV 全死而返回/音量正常。反过来，健康
+    /// D2（已改绑）下全程**零**键盘报文；健康原生下每次按键都会先到这里。
+    /// 所以「键盘报文是否仍在到达」才是"原生交付是否真的在发生"的直接证据。
+    #[serde(skip)]
+    pub last_keyboard_report_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
