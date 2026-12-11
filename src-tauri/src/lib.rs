@@ -5805,11 +5805,21 @@ pub fn run() {
             // `window.hide()` 被判为"无差异"而跳过——窗口关不进托盘（2026-09-16
             // 真机实测）。这里用 tao 的 `show()` 把缓存置回"可见"；窗口已可见时为
             // 幂等无副作用。显示与隐藏同走一条事件队列，FIFO 保证同步在前。
+            //
+            // 同一入口还必须恢复隐藏期间挂起的 WebView：`ShowWindow` 只让窗口可见，
+            // 不会调用 `resume_webviews_after_show`；漏掉时窗口已显示、页面停在白屏
+            // （2026-12-11 现场：主页键 → 打开无线麦，8 秒内 suspend 仍报
+            // already_suspended，且全程没有 resume 日志）。
             {
                 let handle = app.handle().clone();
                 sayall_windows::app_launcher::set_self_show_sync(move || {
                     if let Some(window) = main_window(&handle) {
                         let _ = window.show();
+                    }
+                    #[cfg(windows)]
+                    if !main_window_hidden(&handle) {
+                        MINIMIZE_TRANSITION.clear();
+                        resume_webviews_after_show(&handle, "self_shown");
                     }
                 });
             }
@@ -7145,6 +7155,28 @@ mod ui_hint_tests {
         assert!(
             source[setup_start..setup_end].contains("request_self_drop_topmost()"),
             "启动时必须主动撤掉历史遗留的置顶位"
+        );
+    }
+
+    /// 按键映射「打开无线麦」（如主页键 → 预设 `sayall`）走 `app_launcher` 的
+    /// Win32 `ShowWindow`，不经过 `show_main_window`。启动时注册的自身显示同步
+    /// 回调必须同时恢复隐藏期间挂起的 WebView，否则窗口已经显示、页面却停在
+    /// 白屏（2026-12-11 现场：托盘隐藏后经按键打开，窗口显示 8 秒内 `suspend`
+    /// 仍报 already_suspended，且没有任何 resume 日志）。
+    #[test]
+    fn self_show_sync_resumes_webviews_suspended_in_tray() {
+        let source = include_str!("lib.rs");
+        let start = source
+            .find("set_self_show_sync")
+            .expect("启动时必须注册自身窗口显示同步回调");
+        let end = source[start..]
+            .find("set_self_drop_topmost")
+            .map(|offset| start + offset)
+            .expect("注册自身显示同步回调后必须有撤顶回调");
+        assert!(
+            source[start..end].contains("resume_webviews_after_show"),
+            "自身窗口经 app_launcher ShowWindow 显示后必须恢复挂起的 WebView，\
+             否则托盘隐藏再经按键打开会白屏"
         );
     }
 }
