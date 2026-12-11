@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::onboarding::{self, OnboardingState, OnboardingStep};
+use crate::personalized_configuration::{
+    ImportNotice, ImportedMappings, PersonalizedConfigurationError, SettingAdoption,
+};
 
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
@@ -20,14 +23,18 @@ pub struct SettingsStore {
     access: Arc<Mutex<()>>,
 }
 
-const BUTTON_MAPPING_EXPORT_VERSION: u32 = 1;
-const MAX_BUTTON_MAPPING_IMPORT_BYTES: u64 = 1024 * 1024;
+/// 个性化配置导入结果：整份拒收与成功分开，让界面给出与 Mac 对齐的提示。
+pub enum PersonalizedImportResult {
+    Imported(PersonalizedImportOutcome),
+    UnsupportedVersion,
+    InvalidFile,
+}
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ButtonMappingConfiguration {
-    format_version: u32,
-    button_mappings: ButtonMappings,
+pub struct PersonalizedImportOutcome {
+    pub adoption: SettingAdoption,
+    pub notices: Vec<ImportNotice>,
+    pub button_mappings: ButtonMappings,
+    pub settings: AppSettings,
 }
 
 impl SettingsStore {
@@ -560,60 +567,158 @@ impl SettingsStore {
         Ok(mappings)
     }
 
-    pub fn export_button_mappings(
+    /// 导出个性化配置（Mac 公共核心 + `buttonMappings` + `windows` 扩展）。
+    pub fn export_personalized_configuration(
         &self,
         path: &Path,
-        mappings: ButtonMappings,
-    ) -> Result<(), String> {
-        // 与加载/导入同一口径：旧结构先迁移再校验盖章，避免把 v0 直接写成
-        // v1 却丢掉「旧版自动连发」语义（2026-10-05 评审发现 4）。
-        let mappings = mappings
-            .migrate_legacy_hold_repeat()
-            .migrate_preset_focus_profiles()
-            .normalized()
-            .map_err(|error| format!("按键映射无效：{error}"))?;
-        let configuration = ButtonMappingConfiguration {
-            format_version: BUTTON_MAPPING_EXPORT_VERSION,
-            button_mappings: mappings,
-        };
-        // serde_json::Value 的对象键按序输出，使同一配置便于比对和版本管理。
-        let value = serde_json::to_value(configuration)
-            .map_err(|error| format!("序列化按键映射配置失败：{error}"))?;
-        let contents = serde_json::to_vec_pretty(&value)
-            .map_err(|error| format!("序列化按键映射配置失败：{error}"))?;
-        fs::write(path, contents).map_err(|error| format!("写入按键映射配置失败：{error}"))
+    ) -> Result<crate::personalized_configuration::ExportOutcome, String> {
+        let settings = self.load()?;
+        let mappings = self.load_button_mappings()?;
+        let outcome = crate::personalized_configuration::build_export(&settings, &mappings);
+        let contents = serde_json::to_vec_pretty(&outcome.file)
+            .map_err(|error| format!("序列化个性化配置失败：{error}"))?;
+        fs::write(path, contents).map_err(|error| format!("写入个性化配置失败：{error}"))?;
+        Ok(outcome)
     }
 
-    pub fn import_button_mappings(&self, path: &Path) -> Result<ButtonMappings, String> {
+    pub fn import_personalized_configuration(
+        &self,
+        path: &Path,
+    ) -> Result<PersonalizedImportResult, String> {
         let metadata =
-            fs::metadata(path).map_err(|error| format!("读取按键映射配置失败：{error}"))?;
-        if metadata.len() > MAX_BUTTON_MAPPING_IMPORT_BYTES {
-            return Err("按键映射配置文件过大".to_owned());
+            fs::metadata(path).map_err(|error| format!("读取个性化配置失败：{error}"))?;
+        if metadata.len() > crate::personalized_configuration::MAX_IMPORT_BYTES {
+            return Ok(PersonalizedImportResult::InvalidFile);
         }
-        let contents = fs::read(path).map_err(|error| format!("读取按键映射配置失败：{error}"))?;
-        let configuration: ButtonMappingConfiguration = serde_json::from_slice(&contents)
-            .map_err(|error| format!("解析按键映射配置失败：{error}"))?;
-        if configuration.format_version != BUTTON_MAPPING_EXPORT_VERSION {
-            return Err(format!(
-                "不支持的按键映射配置版本：{}",
-                configuration.format_version
-            ));
-        }
+        let contents = fs::read(path).map_err(|error| format!("读取个性化配置失败：{error}"))?;
+        let parsed = match crate::personalized_configuration::parse_import(&contents) {
+            Ok(parsed) => parsed,
+            Err(PersonalizedConfigurationError::UnsupportedVersion) => {
+                return Ok(PersonalizedImportResult::UnsupportedVersion)
+            }
+            Err(PersonalizedConfigurationError::InvalidFile) => {
+                return Ok(PersonalizedImportResult::InvalidFile)
+            }
+        };
+        let crate::personalized_configuration::ParsedPersonalizedConfiguration {
+            adoption,
+            notices,
+            mappings: imported_mappings,
+        } = parsed;
+
         // 完整解析并宽容修复通过后才触碰应用配置，实现失败不改变现状。
-        // 旧导出（无显式开关）走与本地加载相同的迁移；单个坏槽位同样
-        // 只保留它自己，不让整份导入被拒。导入是用户显式覆盖，
+        // 旧导出（无显式开关）走与本地加载相同的迁移；Mac 核心转换结果同样
+        // 过一遍逐条修复，单个坏槽位只影响它自己。导入是用户显式覆盖，
         // 允许替换读不出的现有文件，但覆盖前同样留时间戳备份。
         // 「自定义按键」开关与这台电脑的系统授权绑定，不随配置文件迁移：
         // 导入只搬动作与档案，避免在未授权/另一台电脑上悄悄清键。
-        let (mut mappings, repairs) = configuration
-            .button_mappings
-            .migrate_legacy_hold_repeat()
-            .migrate_preset_focus_profiles()
-            .migrate_per_button_replace()
-            .repaired_for_load();
+        let mappings = match imported_mappings {
+            ImportedMappings::Legacy(mappings) => {
+                let (mappings, repairs) = mappings
+                    .migrate_legacy_hold_repeat()
+                    .migrate_preset_focus_profiles()
+                    .migrate_per_button_replace()
+                    .repaired_for_load();
+                log_button_mapping_repairs(&repairs);
+                mappings
+            }
+            ImportedMappings::Converted(mappings) => {
+                let (mappings, repairs) = mappings.repaired_for_load();
+                if repairs.total() > 0 {
+                    sayall_windows::gatt_note(format!(
+                        "personalized_configuration action=import phase=convert result=repaired count={}",
+                        repairs.total()
+                    ));
+                }
+                mappings
+            }
+        };
+        let mut mappings = mappings;
         mappings.replace.clear();
-        log_button_mapping_repairs(&repairs);
-        self.replace_button_mappings(mappings)
+        let mappings = match mappings.normalized() {
+            Ok(mappings) => mappings,
+            Err(_) => return Ok(PersonalizedImportResult::InvalidFile),
+        };
+
+        let previous_mappings = self.load_button_mappings().unwrap_or_default();
+        self.replace_button_mappings(mappings.clone())?;
+
+        let adoption_for_update = adoption.clone();
+        let update_result = self.update("导入个性化配置", move |settings| {
+            let adoption = adoption_for_update;
+            if let Some(gain) = adoption.gain_db {
+                settings.gain_db = gain;
+            }
+            if let Some(language) = adoption.application_language {
+                settings.application_language = language;
+            }
+            if let Some(value) = adoption.open_window_at_launch {
+                settings.open_window_at_launch = value;
+            }
+            if let Some(value) = adoption.check_prerelease_updates {
+                settings.check_prerelease_updates = value;
+            }
+            if let Some((id, name)) = adoption.audio_endpoint {
+                settings.audio_endpoint_id = Some(id);
+                settings.audio_endpoint_name = Some(name);
+            }
+            if let Some(value) = adoption.theme_preference {
+                settings.theme_preference = value;
+            }
+            if let Some(value) = adoption.app_icon {
+                settings.app_icon = value;
+            }
+            if let Some(value) = adoption.voice_input_tool {
+                settings.voice_input_tool = Some(value);
+            }
+            if let Some(value) = adoption.lock_mapping_selection {
+                settings.lock_mapping_selection = value;
+            }
+            if let Some(value) = adoption.local_transcript_history_enabled {
+                settings.local_transcript_history_enabled = value;
+            }
+            if let Some(value) = adoption.local_original_audio_recording_enabled {
+                settings.local_original_audio_recording_enabled = value;
+            }
+        });
+        if let Err(error) = update_result {
+            // 失败不改变现状：映射回滚到导入前。
+            let _ = self.replace_button_mappings(previous_mappings);
+            return Err(error);
+        }
+
+        // 登录自启动同时涉及系统启动项与设置：沿用 set_launch_at_login 的顺序
+        // （先系统后设置，失败互相回滚），失败只记日志、不否定其余已导入内容。
+        if let Some(enabled) = adoption.launch_at_login {
+            let previous = crate::startup::is_enabled().unwrap_or(false);
+            match crate::startup::set_enabled(enabled) {
+                Ok(()) => {
+                    if self.save_launch_at_login(enabled).is_err() {
+                        let _ = crate::startup::set_enabled(previous);
+                        sayall_windows::gatt_note(
+                            "personalized_configuration action=import field=launch_at_login phase=apply terminal_result=failed reason=settings_save_failed retryable=true"
+                                .to_owned(),
+                        );
+                    }
+                }
+                Err(_) => {
+                    sayall_windows::gatt_note(
+                        "personalized_configuration action=import field=launch_at_login phase=apply terminal_result=failed reason=startup_update_failed retryable=true"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+
+        let settings = self.load()?;
+        Ok(PersonalizedImportResult::Imported(
+            PersonalizedImportOutcome {
+                adoption,
+                notices,
+                button_mappings: mappings,
+                settings,
+            },
+        ))
     }
 
     pub fn load_combined_actions(&self) -> Result<MacroLibraryDocument, String> {
@@ -1805,26 +1910,20 @@ mod tests {
     }
 
     #[test]
-    fn exported_button_mapping_configuration_is_stable_versioned_and_rejects_before_mutation() {
+    fn personalized_configuration_export_import_contract() {
         use sayall_windows::raw_input::RemoteButton;
         use sayall_windows::send_input::{ButtonAction, ButtonActions, KeyChord, KeyCode};
 
         let base = std::env::temp_dir().join(format!(
-            "sayall-test-button-mapping-config-{}",
+            "sayall-test-personalized-config-{}",
             std::process::id()
         ));
         let settings_path = base.join("settings.json");
-        let export_path = base.join("mapping.json");
+        let export_path = base.join("config.json");
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let store = SettingsStore::new(settings_path);
         let mut mappings = ButtonMappings::default();
-        mappings
-            .applications
-            .push(sayall_windows::app_launcher::CustomAppPick {
-                name: "Example".into(),
-                path: "shell:AppsFolder\\Example!App".into(),
-            });
         mappings.actions.insert(
             RemoteButton::Power,
             ButtonActions {
@@ -1833,38 +1932,129 @@ mod tests {
                         keys: vec![KeyCode::Escape],
                     },
                 },
-                double: ButtonAction::Disabled,
-                long: ButtonAction::Disabled,
-                hold_repeat: None,
-                ok_context_click: false,
                 ..ButtonActions::default()
             },
         );
-
+        store.save_button_mappings(mappings.clone()).unwrap();
         store
-            .export_button_mappings(&export_path, mappings.clone())
+            .save_application_language(AppLanguage::English)
             .unwrap();
+        store.save_open_window_at_launch(false).unwrap();
+
+        let outcome = store
+            .export_personalized_configuration(&export_path)
+            .unwrap();
+        assert_eq!(outcome.unconvertible_actions, 0);
         let exported: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&export_path).unwrap()).unwrap();
         assert_eq!(exported["formatVersion"], 1);
         assert!(exported.get("buttonMappings").is_some());
+        assert_eq!(exported["applicationLanguage"], "en");
+        assert_eq!(exported["openMainWindowAtLaunch"], false);
+        // 同一 Mac 语义动作映射（Windows 的 Escape 快捷键 → Mac `escape`）。
+        assert_eq!(exported["buttonBindings"]["power"], "escape");
+
         let first_export = std::fs::read(&export_path).unwrap();
         store
-            .export_button_mappings(&export_path, mappings.clone())
+            .export_personalized_configuration(&export_path)
             .unwrap();
         assert_eq!(std::fs::read(&export_path).unwrap(), first_export);
-        assert_eq!(
-            store.import_button_mappings(&export_path).unwrap(),
-            mappings
-        );
 
+        let result = store
+            .import_personalized_configuration(&export_path)
+            .unwrap();
+        let PersonalizedImportResult::Imported(outcome) = result else {
+            panic!("新格式必须可导入");
+        };
+        assert_eq!(outcome.button_mappings.actions, mappings.actions);
+        assert!(!outcome
+            .notices
+            .iter()
+            .any(|notice| notice.code == "unsupported_actions"));
+
+        // 不支持的版本：整份拒收，现有配置保持不变。
         std::fs::write(
             &export_path,
             br#"{"formatVersion":99,"buttonMappings":{"enabled":false,"actions":{}}}"#,
         )
         .unwrap();
-        assert!(store.import_button_mappings(&export_path).is_err());
-        assert_eq!(store.load_button_mappings().unwrap(), mappings);
+        assert!(matches!(
+            store
+                .import_personalized_configuration(&export_path)
+                .unwrap(),
+            PersonalizedImportResult::UnsupportedVersion
+        ));
+        assert_eq!(
+            store.load_button_mappings().unwrap().actions,
+            mappings.actions
+        );
+
+        // 结构不完整的文件按无效处理。
+        std::fs::write(&export_path, br#"{"formatVersion":1}"#).unwrap();
+        assert!(matches!(
+            store
+                .import_personalized_configuration(&export_path)
+                .unwrap(),
+            PersonalizedImportResult::InvalidFile
+        ));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn import_converts_mac_export_and_adopts_core_settings() {
+        let base =
+            std::env::temp_dir().join(format!("sayall-test-mac-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let store = SettingsStore::new(base.join("settings.json"));
+        let import_path = base.join("mac-config.json");
+        std::fs::write(
+            &import_path,
+            r#"{
+                "formatVersion": 1,
+                "gainDB": 12.0,
+                "selectedAudioDeviceUID": "",
+                "customMappingEnabled": true,
+                "buttonBindings": { "back": "deleteBackward" },
+                "buttonShortcuts": {},
+                "secondaryButtonBindings": {},
+                "applicationLanguage": "zh-Hans",
+                "showDockIcon": true,
+                "openMainWindowAtLaunch": false,
+                "checksForPreReleaseUpdates": true
+            }"#,
+        )
+        .unwrap();
+
+        let result = store
+            .import_personalized_configuration(&import_path)
+            .unwrap();
+        let PersonalizedImportResult::Imported(outcome) = result else {
+            panic!("mac 核心文件必须可导入");
+        };
+        assert!(outcome.notices.is_empty());
+        assert_eq!(outcome.settings.gain_db, 12.0);
+        assert_eq!(
+            outcome.settings.application_language,
+            AppLanguage::SimplifiedChinese
+        );
+        assert!(!outcome.settings.open_window_at_launch);
+        assert!(outcome.settings.check_prerelease_updates);
+        // 落盘同样生效（重新读取仍是导入值）。
+        let persisted = store.load().unwrap();
+        assert_eq!(persisted.gain_db, 12.0);
+        assert_eq!(
+            persisted.application_language,
+            AppLanguage::SimplifiedChinese
+        );
+        assert_eq!(
+            outcome.button_mappings.actions[&sayall_windows::raw_input::RemoteButton::Back].single,
+            sayall_windows::send_input::ButtonAction::Shortcut {
+                chord: KeyChord {
+                    keys: vec![KeyCode::Backspace],
+                }
+            }
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -2240,9 +2430,17 @@ mod tests {
             r#"{"formatVersion":1,"buttonMappings":{"enabled":true,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}}"#,
         )
         .unwrap();
-        let imported = store.import_button_mappings(&legacy_export).unwrap();
+        let result = store
+            .import_personalized_configuration(&legacy_export)
+            .unwrap();
+        let PersonalizedImportResult::Imported(outcome) = result else {
+            panic!("旧导出必须可导入");
+        };
         assert_eq!(
-            imported.actions(RemoteButton::Back).hold_repeat,
+            outcome
+                .button_mappings
+                .actions(RemoteButton::Back)
+                .hold_repeat,
             Some(ButtonTrigger::Single),
             "旧导出导入按加载同一规则迁移"
         );
@@ -2656,9 +2854,15 @@ mod tests {
             r#"{"formatVersion":1,"buttonMappings":{"schemaVersion":8,"enabled":true,"replace":["ok"],"actions":{}}}"#,
         )
         .unwrap();
-        let imported = store.import_button_mappings(&path).unwrap();
-        assert!(imported.replace.is_empty(), "导入不携带逐键清键意图");
-        assert!(imported.enabled);
+        let result = store.import_personalized_configuration(&path).unwrap();
+        let PersonalizedImportResult::Imported(outcome) = result else {
+            panic!("旧版文件必须可导入");
+        };
+        assert!(
+            outcome.button_mappings.replace.is_empty(),
+            "导入不携带逐键清键意图"
+        );
+        assert!(outcome.button_mappings.enabled);
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -2690,13 +2894,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let store = SettingsStore::new(base.join("app-settings.json"));
-        let mappings: ButtonMappings = serde_json::from_str(
+        std::fs::write(
+            store.button_mappings_path(),
             r#"{"schemaVersion":9,"enabled":true,"actions":{"up":{"single":{"type":"future_action","nested":{"keep":true}},"double":{"type":"disabled"},"long":{"type":"disabled"}},"down":{"single":{"type":"shortcut","chord":{"keys":["delete"]},"futureActionField":1},"double":{"type":"disabled"},"long":{"type":"disabled"}}},"futureTopLevel":"keep"}"#,
         )
         .unwrap();
 
         let target = base.join("export.json");
-        store.export_button_mappings(&target, mappings).unwrap();
+        store.export_personalized_configuration(&target).unwrap();
         let exported: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
         let buttons = &exported["buttonMappings"];
@@ -2724,13 +2929,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let store = SettingsStore::new(base.join("app-settings.json"));
-        let legacy: ButtonMappings = serde_json::from_str(
+        std::fs::write(
+            store.button_mappings_path(),
             r#"{"enabled":true,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#,
         )
         .unwrap();
 
         let target = base.join("export.json");
-        store.export_button_mappings(&target, legacy).unwrap();
+        store.export_personalized_configuration(&target).unwrap();
         let exported = std::fs::read_to_string(&target).unwrap();
         assert!(
             exported.contains("\"holdRepeat\": \"single\""),

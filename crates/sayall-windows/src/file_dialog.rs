@@ -1,18 +1,26 @@
 use std::path::PathBuf;
 
-/// 选择要导入的 SayAll 按键映射 JSON 文件。
+/// 选择要导入的 SayAll 个性化配置 JSON 文件（Mac 导出的同格式文件也可选）。
 ///
 /// 对话框运行在短命 STA 线程；`Ok(None)` 仅表示用户取消，Windows API
 /// 初始化或调用失败会保留为错误，供上层写入去标识化日志。
 #[cfg(windows)]
-pub fn pick_button_mapping_import_path() -> Result<Option<PathBuf>, String> {
-    pick_dialog(DialogKind::Open, DialogFlavor::Mapping, None)
+pub fn pick_personalized_configuration_import_path() -> Result<Option<PathBuf>, String> {
+    pick_dialog(
+        DialogKind::Open,
+        DialogFlavor::PersonalizedConfiguration,
+        None,
+    )
 }
 
-/// 选择按键映射 JSON 的导出位置。
+/// 选择个性化配置 JSON 的导出位置。
 #[cfg(windows)]
-pub fn pick_button_mapping_export_path() -> Result<Option<PathBuf>, String> {
-    pick_dialog(DialogKind::Save, DialogFlavor::Mapping, None)
+pub fn pick_personalized_configuration_export_path() -> Result<Option<PathBuf>, String> {
+    pick_dialog(
+        DialogKind::Save,
+        DialogFlavor::PersonalizedConfiguration,
+        None,
+    )
 }
 
 /// 选择 `.sayall` 键位方案的导入文件（私有组件使用；公开构建不调用）。
@@ -63,12 +71,12 @@ pub fn pick_combined_actions_export_path() -> Result<Option<PathBuf>, String> {
 }
 
 #[cfg(not(windows))]
-pub fn pick_button_mapping_import_path() -> Result<Option<PathBuf>, String> {
+pub fn pick_personalized_configuration_import_path() -> Result<Option<PathBuf>, String> {
     Err("文件选择器仅在 Windows 上可用".to_owned())
 }
 
 #[cfg(not(windows))]
-pub fn pick_button_mapping_export_path() -> Result<Option<PathBuf>, String> {
+pub fn pick_personalized_configuration_export_path() -> Result<Option<PathBuf>, String> {
     Err("文件选择器仅在 Windows 上可用".to_owned())
 }
 
@@ -115,7 +123,7 @@ enum DialogKind {
 #[cfg(windows)]
 #[derive(Clone, Copy)]
 enum DialogFlavor {
-    Mapping,
+    PersonalizedConfiguration,
     Sayall,
     ButtonProfile,
     ButtonProfileExport,
@@ -180,14 +188,14 @@ fn run_dialog(
 
         let (title_text, filter_name_text, filter_spec_text, default_name_text, extension_text) =
             match flavor {
-                DialogFlavor::Mapping => (
+                DialogFlavor::PersonalizedConfiguration => (
                     match kind {
-                        DialogKind::Open => "导入按键映射配置",
-                        DialogKind::Save => "导出按键映射配置",
+                        DialogKind::Open => "导入个性化配置",
+                        DialogKind::Save => "导出个性化配置",
                     },
-                    "SayAll 按键映射配置 (*.json)",
+                    "SayAll 个性化配置 (*.json)",
                     "*.json",
-                    "SayAll-按键映射.json",
+                    "SayAll-个性化配置.json",
                     "json",
                 ),
                 DialogFlavor::Sayall => (

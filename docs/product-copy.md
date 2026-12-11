@@ -54,7 +54,7 @@
 | 语音音量（连接页「语音设备」卡） | 增益；读数写“12 dB”；说明“0 dB 保持原始音量；数值越大声音越响，也会放大环境噪声。建议先从 6–12 dB 开始。”（对齐 Mac `audio.gain.*`） | `ConnectionPage.vue`、`AppSettings.gain_db` |
 | 常用语（会员能力：按键动作 + 浮层面板） | 常用语；动作名「打开常用语」；缺私有组件时已保存的绑定显示「打开常用语（当前不可用）」；失败提示按原因分叉（见 §7 2026-10-15 条） | `src/lib/bridge.ts`（`actionSummary`）、`ButtonsPage.vue`、`SettingsPage.vue`；面板内文案在私有组件 |
 | 启动行为第二项（设置页「通用」） | 启动时自动打开主面板（对齐 Mac `about.preferences.open_main_window_at_launch`）；悬停提示“关闭后普通启动仅保留托盘入口；更新完成后仍会显示主面板。”；新装与老配置默认开启（2026-10-19 用户定稿「照 Mac 原样」）；通用模块不显示行副标题 | `SettingsPage.vue`、`AppSettings.open_window_at_launch` |
-| 个性化配置（设置页「通用」，2026-12-09） | 行标题「个性化配置」；按钮「导入配置… / 导出配置…」；成功「按键映射配置已导出」「按键映射配置已导入并生效」；导入替换当前按键映射并立即生效；原按键页底栏已删除 | `SettingsPage.vue`、`src-tauri/src/lib.rs` |
+| 个性化配置（设置页「通用」，2026-12-09） | 行标题「个性化配置」；按钮「导出配置… / 导入配置…」（顺序对齐 Mac）；悬停提示「导入或导出个性化配置。导入会替换当前设置并立即生效。」；导出成功「配置已导出」、失败「导出失败：无法写入文件」；导入成功「配置已导入并应用」、部分导入「已导入，部分内容未通过检查」（下方列出跳过项：音频设备、自定义应用、语音键设置、不支持的动作、自定义按键未启用的来源）；失败「导入失败：不支持此配置版本」「导入失败：配置文件无效」「没能导入配置，请重试。」；文件格式与 Mac 端通用（见 TODO「个性化配置跨平台对齐」）；导入替换当前按键映射并立即生效；原按键页底栏已删除 | `SettingsPage.vue`、`src-tauri/src/lib.rs`、`src-tauri/src/personalized_configuration.rs` |
 | 应用语言（设置页「通用」，2026-10-24） | 应用语言；三档「跟随系统」「简体中文」「English」；通用模块不显示行副标题；持久化 `application_language`（`system` / `zh-Hans` / `en`，对齐 Mac `AppLanguage`）；**全界面**跟随语言即时切换：侧栏、六个页面、向导 ①–⑧、弹窗、错误文案、托盘菜单与窗口标题；英文术语对齐 Mac（Routines / Full-key support / Doubao / WeType / App Language / System Default） | `SettingsPage.vue`、`AppSettings.application_language`、`src/lib/language.ts`、`src/lib/i18n.ts`、`src-tauri/src/lib.rs`（`apply_native_language`） |
 | 更新完成提示（启动时一次性） | 标题「无线麦已更新」、正文「已成功更新到版本 {版本号}。」、按钮「好」（对齐 Mac `update.completed.*`，原样移植）；只在“本次启动前刚完成更新”时出现一次 | `UpdateCompletedDialog.vue`、`launch_state.rs` |
 | 组合动作（侧边栏页 + 按键页动作分组） | 组合动作；步骤类型写「打开应用」「等待应用」「单键或快捷键」「聚焦输入框」「聚焦学习过的输入框」「打开网址」「执行已有组合动作」（对齐 Mac `macro.step.*`；「系统与媒体动作」不再作为新步骤提供，旧数据仍可显示与执行）；终态写「组合动作执行成功」「组合动作已执行，但无法确认第三方 App 的结果」「组合动作已取消」「组合动作执行超时」等（对齐 Mac `macro.status.execution.*`） | `MacrosPage.vue`、`ButtonsPage.vue`、`src/lib/bridge.ts`（`macroActionLabel` / `macroTerminalLabel` / `macroStepSummary`） |
@@ -1052,6 +1052,12 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   阴影下移累计 12px；顶部固定区高度 +8px（顶部到语音键 +8px），按键卡片高度 78→82（外层不变；内部灰色动作块高度 −2px，上下各 1px）；
   编辑/速度卡片去掉投影，滚动区底部留白 8px。验收见 `TODO.md` 与本地测试包；
   真机安装验收待完成。
+- 2026-12-09：个性化配置与 Mac 端统一文件格式（公共核心 = Mac
+  `PersonalizedConfiguration` formatVersion 1；Windows 扩展 `buttonMappings` 与
+  `windows` 段）。按钮改为「导出配置… / 导入配置…」（顺序对齐 Mac），状态文案对齐
+  Mac「配置已导出 / 配置已导入并应用 / 已导入，部分内容未通过检查 / 导入失败：…」；
+  部分导入时在状态行下方按原因列出跳过项。旧版 Windows 导出文件继续可导入；新版
+  文件保留 `buttonMappings`，旧版构建仍可导入按键映射部分。
 
 - 2026-12-10（遥控器在别的电脑上配对过之后的连接提示，用户现场）：连接页新增排查卡
   「遥控器没有响应这台电脑」，说明句只写条件分支：「如果这支遥控器最近在别的电脑、

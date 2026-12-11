@@ -28,6 +28,7 @@ mod diagnostics;
 mod launch_state;
 mod membership;
 mod onboarding;
+mod personalized_configuration;
 mod platform;
 mod recommendations;
 mod remote;
@@ -2264,87 +2265,217 @@ async fn reset_button_mappings(
     result
 }
 
+/// 个性化配置导入的 IPC 结果：状态与 Mac 的三种提示（成功 / 不支持版本 /
+/// 无效文件）一一对应；`notices` 是「已导入但跳过了某些内容」的用户摘要。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersonalizedConfigurationImportIpc {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    button_mappings: Option<ButtonMappings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings: Option<ImportedSettingsSnapshot>,
+    notices: Vec<personalized_configuration::ImportNotice>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportedSettingsSnapshot {
+    application_language: AppLanguage,
+    theme_preference: ThemePreference,
+    app_icon: AppIconIdentifier,
+    launch_at_login: bool,
+    open_window_at_launch: bool,
+    check_prerelease_updates: bool,
+}
+
+enum ImportCommandOutcome {
+    Cancelled,
+    UnsupportedVersion,
+    InvalidFile,
+    Imported(settings::PersonalizedImportOutcome),
+}
+
 #[tauri::command]
-async fn export_button_mapping_configuration(
+async fn export_personalized_configuration(
     state: tauri::State<'_, AppState>,
 ) -> Result<bool, String> {
     let started = std::time::Instant::now();
     sayall_windows::gatt_note(
-        "shortcut_settings feature=button_mapping action=export phase=requested".to_owned(),
+        "shortcut_settings feature=personalized_configuration action=export phase=requested"
+            .to_owned(),
     );
     let settings = state.settings.clone();
-    let mappings = state.platform.button_mappings();
-    let result = match tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
-        let Some(path) = sayall_windows::file_dialog::pick_button_mapping_export_path()? else {
-            return Ok(false);
+    let result =
+        match tauri::async_runtime::spawn_blocking(move || -> Result<Option<u32>, String> {
+            let Some(path) =
+                sayall_windows::file_dialog::pick_personalized_configuration_export_path()?
+            else {
+                return Ok(None);
+            };
+            let outcome = settings.export_personalized_configuration(&path)?;
+            Ok(Some(outcome.unconvertible_actions))
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("导出个性化配置任务失败：{error}")),
         };
-        settings.export_button_mappings(&path, mappings)?;
-        Ok(true)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => Err(format!("导出按键映射配置任务失败：{error}")),
-    };
     sayall_windows::gatt_note(match &result {
-        Ok(true) => format!(
-            "shortcut_settings feature=button_mapping action=export phase=completed terminal_result=passed elapsed_ms={}",
+        Ok(Some(unconvertible)) => format!(
+            "shortcut_settings feature=personalized_configuration action=export phase=completed terminal_result=passed unconvertible_actions={unconvertible} elapsed_ms={}",
             started.elapsed().as_millis()
         ),
-        Ok(false) => format!(
-            "shortcut_settings feature=button_mapping action=export phase=completed terminal_result=cancelled elapsed_ms={}",
+        Ok(None) => format!(
+            "shortcut_settings feature=personalized_configuration action=export phase=completed terminal_result=cancelled elapsed_ms={}",
             started.elapsed().as_millis()
         ),
         Err(_) => format!(
-            "shortcut_settings feature=button_mapping action=export phase=completed terminal_result=failed error_domain=settings error_code=export_failed reason=dialog_or_write_failed retryable=true elapsed_ms={}",
+            "shortcut_settings feature=personalized_configuration action=export phase=completed terminal_result=failed error_domain=settings error_code=export_failed reason=dialog_or_write_failed retryable=true elapsed_ms={}",
             started.elapsed().as_millis()
         ),
     });
-    result
+    result.map(|value| value.is_some())
 }
 
 #[tauri::command]
-async fn import_button_mapping_configuration(
+async fn import_personalized_configuration(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-) -> Result<Option<ButtonMappings>, String> {
+) -> Result<Option<PersonalizedConfigurationImportIpc>, String> {
     let started = std::time::Instant::now();
     sayall_windows::gatt_note(
-        "shortcut_settings feature=button_mapping action=import phase=requested".to_owned(),
+        "shortcut_settings feature=personalized_configuration action=import phase=requested"
+            .to_owned(),
     );
     let settings = state.settings.clone();
-    let platform = Arc::clone(&state.platform);
     let result = match tauri::async_runtime::spawn_blocking(
-        move || -> Result<Option<ButtonMappings>, String> {
-            let Some(path) = sayall_windows::file_dialog::pick_button_mapping_import_path()? else {
-                return Ok(None);
+        move || -> Result<ImportCommandOutcome, String> {
+            let Some(path) =
+                sayall_windows::file_dialog::pick_personalized_configuration_import_path()?
+            else {
+                return Ok(ImportCommandOutcome::Cancelled);
             };
-            let imported = settings.import_button_mappings(&path)?;
-            // 文件完整校验并持久化成功后才热加载，失败时运行态保持原值。
-            platform.set_button_mappings(imported.clone());
-            Ok(Some(imported))
+            Ok(match settings.import_personalized_configuration(&path)? {
+                settings::PersonalizedImportResult::Imported(outcome) => {
+                    ImportCommandOutcome::Imported(outcome)
+                }
+                settings::PersonalizedImportResult::UnsupportedVersion => {
+                    ImportCommandOutcome::UnsupportedVersion
+                }
+                settings::PersonalizedImportResult::InvalidFile => {
+                    ImportCommandOutcome::InvalidFile
+                }
+            })
         },
     )
     .await
     {
         Ok(result) => result,
-        Err(error) => Err(format!("导入按键映射配置任务失败：{error}")),
+        Err(error) => Err(format!("导入个性化配置任务失败：{error}")),
     };
-    sayall_windows::gatt_note(match &result {
-        Ok(Some(imported)) => format!(
-            "shortcut_settings feature=button_mapping action=import phase=completed terminal_result=passed {} elapsed_ms={}",
-            button_mapping_log_summary(imported),
-            started.elapsed().as_millis()
-        ),
-        Ok(None) => format!(
-            "shortcut_settings feature=button_mapping action=import phase=completed terminal_result=cancelled elapsed_ms={}",
-            started.elapsed().as_millis()
-        ),
-        Err(_) => format!(
-            "shortcut_settings feature=button_mapping action=import phase=completed terminal_result=failed error_domain=settings error_code=import_failed reason=dialog_read_parse_validation_or_persistence_failed retryable=true elapsed_ms={}",
-            started.elapsed().as_millis()
-        ),
-    });
-    result
+
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            sayall_windows::gatt_note(
+                "shortcut_settings feature=personalized_configuration action=import phase=completed terminal_result=failed error_domain=settings error_code=import_failed reason=dialog_or_persistence_failed retryable=true"
+                    .to_owned(),
+            );
+            return Err(error);
+        }
+    };
+
+    match outcome {
+        ImportCommandOutcome::Cancelled => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=personalized_configuration action=import phase=completed terminal_result=cancelled elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Ok(None)
+        }
+        ImportCommandOutcome::UnsupportedVersion => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=personalized_configuration action=import phase=completed terminal_result=rejected reason=unsupported_version elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Ok(Some(PersonalizedConfigurationImportIpc {
+                status: "unsupportedVersion",
+                button_mappings: None,
+                settings: None,
+                notices: Vec::new(),
+            }))
+        }
+        ImportCommandOutcome::InvalidFile => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=personalized_configuration action=import phase=completed terminal_result=rejected reason=invalid_file elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Ok(Some(PersonalizedConfigurationImportIpc {
+                status: "invalidFile",
+                button_mappings: None,
+                settings: None,
+                notices: Vec::new(),
+            }))
+        }
+        ImportCommandOutcome::Imported(outcome) => {
+            let platform = Arc::clone(&state.platform);
+            // 文件完整校验并持久化成功后才热加载，失败时运行态保持原值。
+            platform.set_button_mappings(outcome.button_mappings.clone());
+            platform.set_gain_db(outcome.settings.gain_db);
+            // 语音输入工具与回眸开关写进设置文件后，运行态也要跟着换，
+            // 否则要重启才生效（与各自的保存命令同一应用口径）。
+            if let Some(tool) = outcome.adoption.voice_input_tool {
+                platform.restore_voice_input_tool(Some(tool));
+            }
+            if let Some(enabled) = outcome.adoption.local_transcript_history_enabled {
+                platform.set_transcript_capture_enabled(enabled);
+            }
+            if let Some(enabled) = outcome.adoption.local_original_audio_recording_enabled {
+                platform.set_transcript_audio_recording_enabled(enabled);
+            }
+            #[cfg(windows)]
+            if let Some((endpoint_id, endpoint_name)) = outcome.adoption.audio_endpoint.clone() {
+                let platform_for_audio = Arc::clone(&platform);
+                // 恢复音频端点最坏要几秒（端点被别的程序占着），不挡 IPC。
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if platform_for_audio
+                        .restore_audio_endpoint(endpoint_id, endpoint_name)
+                        .is_err()
+                    {
+                        sayall_windows::gatt_note(
+                            "personalized_configuration action=import field=audio_endpoint phase=apply terminal_result=failed reason=platform_rejected retryable=true"
+                                .to_owned(),
+                        );
+                    }
+                })
+                .await;
+            }
+            if let Some(identifier) = outcome.adoption.app_icon {
+                app_icon::apply(&app, identifier);
+            }
+            let notices = outcome.notices;
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=personalized_configuration action=import phase=completed terminal_result=passed notice_count={} {} elapsed_ms={}",
+                notices.len(),
+                button_mapping_log_summary(&outcome.button_mappings),
+                started.elapsed().as_millis()
+            ));
+            Ok(Some(PersonalizedConfigurationImportIpc {
+                status: "imported",
+                settings: Some(ImportedSettingsSnapshot {
+                    application_language: outcome.settings.application_language,
+                    theme_preference: outcome.settings.theme_preference,
+                    app_icon: outcome.settings.app_icon,
+                    launch_at_login: outcome.settings.launch_at_login,
+                    open_window_at_launch: outcome.settings.open_window_at_launch,
+                    check_prerelease_updates: outcome.settings.check_prerelease_updates,
+                }),
+                button_mappings: Some(outcome.button_mappings),
+                notices,
+            }))
+        }
+    }
 }
 
 // ===== 组合动作 IPC（对齐 mac 组合动作页的库/编辑/测试三段交互）=====
@@ -6110,8 +6241,8 @@ pub fn run() {
         get_effective_button_mappings,
         save_button_mappings,
         reset_button_mappings,
-        export_button_mapping_configuration,
-        import_button_mapping_configuration,
+        export_personalized_configuration,
+        import_personalized_configuration,
         button_profiles::button_profiles_snapshot,
         button_profiles::button_profiles_access,
         button_profiles::button_profiles_pick_import_file,
@@ -6282,8 +6413,8 @@ pub fn run() {
         get_effective_button_mappings,
         save_button_mappings,
         reset_button_mappings,
-        export_button_mapping_configuration,
-        import_button_mapping_configuration,
+        export_personalized_configuration,
+        import_personalized_configuration,
         button_profiles::button_profiles_snapshot,
         button_profiles::button_profiles_access,
         button_profiles::button_profiles_pick_import_file,

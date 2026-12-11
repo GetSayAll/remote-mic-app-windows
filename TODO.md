@@ -1,5 +1,15 @@
 # TODO
 
+## 个性化配置跨平台对齐（2026-12-09，实现完成，待真机验收）
+
+- [x] 「设置 → 通用 → 个性化配置」与 Mac 端统一文件格式（`formatVersion: 1`，Mac `PersonalizedConfiguration` 为公共核心）：Windows 导出同时写入 Mac 可导入的核心字段、`buttonMappings`（旧版 Windows 仍可导入）与 `windows` 扩展段（音频端点、外观、图标、登录启动、语音输入工具等平台独有设置）。
+- [x] Mac 导出的配置可直接在 Windows 导入并自动转换：按键名（`mute` ↔ `volume_mute`）、Command↔Ctrl、语义快捷键（复制/粘贴/方向/音量/切换应用等）、双击/长按槽位、打开应用预设；Mac 独有的自定义应用路径、语音键模式、音频设备等逐项跳过并在状态行下给出橙色摘要（对齐 Mac「部分导入」提示）。
+- [x] 兼容旧版：旧 Windows 导出（只有 `formatVersion` + `buttonMappings`）继续可导入；新文件保留 `buttonMappings`，旧版 Windows 构建按 serde 忽略未知字段仍可导入按键映射部分；导入仍清空与系统授权绑定的逐键「自定义按键」集合。
+- [x] 导入后热应用：按键映射、增益、音频端点、登录自启动、应用图标、语音输入工具与回眸开关立即生效；主题与应用语言通过现有保存/应用入口回写界面。
+- [x] 自动化 `passed`（2026-12-09）：`cargo test -p sayall-windows-app personalized_configuration` 7 passed、settings 模块 48 passed；`pnpm exec vitest run src/pages/SettingsPage.test.ts` 35 passed；`cargo fmt --all -- --check` 通过。
+- [x] 真机自验 `passed`（2026-12-11，公开包 1.9.94，源码 `321881e8` = `954b48d8` + 本 PR）：真实文件对话框导出→清除配置→导入还原（设置/映射逐字段核对 25/25）；Mac 格式样本导入（橙色「部分导入」+4 条摘要、转换 12/12、Command→Ctrl / mute↔volume_mute / showDesktop / 打开应用等）；旧版导出文件（`官方截图按键配置.json`，formatVersion 1 + buttonMappings）导入成功且 12 键动作一致、设置不动；版本 99 →「导入失败：不支持此配置版本」、坏文件 →「导入失败：配置文件无效」；导入后主题/语言/图标即时刷新；测试后已按备份还原原配置（settings.json 哈希一致）。
+- [ ] `deferred`：全量注入包复验（需点名授权生产证明密钥）与用户真机验收。
+
 ## 遥控器在别的电脑上配对后无限重连（2026-12-10 用户现场，提示已修）
 
 - [x] 现象：遥控器拿到另一台电脑配对后带回，本机持续自动重连但不恢复，连接页只有
