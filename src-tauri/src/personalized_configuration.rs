@@ -375,14 +375,13 @@ struct MacConverter {
 
 impl MacConverter {
     fn configured_action(&mut self, action: &ButtonAction) -> Option<ConvertedAction> {
-        if let ButtonAction::Disabled = action {
-            return Some(ConvertedAction {
+        // 崩溃红线：任何输入都只允许返回值，不允许 panic（此处不再用
+        // unreachable! —— 即使上游判定变化也必须安全降级）。
+        let converted = match action {
+            ButtonAction::Disabled => Some(ConvertedAction {
                 action: "disabled".to_owned(),
                 shortcut: None,
-            });
-        }
-        let converted = match action {
-            ButtonAction::Disabled => unreachable!(),
+            }),
             ButtonAction::Shortcut { chord } => {
                 // 先尝试折叠成 Mac 的语义动作（复制/粘贴/方向键等），
                 // 不能折叠时保留为自定义快捷键。
@@ -529,11 +528,21 @@ pub fn parse_import(
     let mut notices = Vec::new();
 
     let windows = file.windows.clone().unwrap_or_default();
+    // Identifier/display bounds mirror the Mac importer: a device id or name that
+    // long is corrupt or hostile, not a real endpoint; keep the local device.
+    const MAX_AUDIO_ENDPOINT_ID: usize = 512;
+    const MAX_AUDIO_ENDPOINT_NAME: usize = 512;
     let audio_endpoint = match (
         windows.audio_endpoint_id.clone(),
         windows.audio_endpoint_name.clone(),
     ) {
-        (Some(id), name) if !id.trim().is_empty() => {
+        (Some(id), name)
+            if !id.trim().is_empty()
+                && id.len() <= MAX_AUDIO_ENDPOINT_ID
+                && name
+                    .as_ref()
+                    .is_none_or(|value| value.len() <= MAX_AUDIO_ENDPOINT_NAME) =>
+        {
             let name = name.unwrap_or_else(|| id.clone());
             Some((id, name))
         }
@@ -1048,12 +1057,14 @@ fn chord_to_mac_shortcut(chord: &KeyChord) -> Option<MacKeyboardShortcut> {
     }
     // 独立修饰键：Mac 记录为对应物理修饰键本身。
     if chord.keys.len() == 1 {
-        if let Some((code, label)) = standalone_modifier_shortcut(chord.keys[0]) {
-            return Some(MacKeyboardShortcut {
-                key_code: code,
-                modifier_flags_raw_value: standalone_modifier_flag(code),
-                key_label: label.to_owned(),
-            });
+        if let Some(key) = chord.keys.first() {
+            if let Some((code, label)) = standalone_modifier_shortcut(*key) {
+                return Some(MacKeyboardShortcut {
+                    key_code: code,
+                    modifier_flags_raw_value: standalone_modifier_flag(code),
+                    key_label: label.to_owned(),
+                });
+            }
         }
     }
     let key = chord.keys.last()?;

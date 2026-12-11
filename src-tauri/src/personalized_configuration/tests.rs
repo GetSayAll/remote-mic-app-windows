@@ -372,3 +372,71 @@ fn mac_file_with_mapping_switch_off_skips_bindings() {
     };
     assert!(mappings.actions.is_empty());
 }
+
+#[test]
+fn oversized_audio_endpoint_is_ignored() {
+    let mut value = mac_file_json();
+    value["windows"] = json!({
+        "audioEndpointId": "x".repeat(600),
+        "audioEndpointName": "Speaker"
+    });
+    let parsed = parse_import(value.to_string().as_bytes()).unwrap();
+    assert!(
+        parsed.adoption.audio_endpoint.is_none(),
+        "too-long id ignored"
+    );
+
+    let mut ok_value = mac_file_json();
+    ok_value["windows"] = json!({
+        "audioEndpointId": "{0.0.0.00000000}.{7b2beeda-f591-466a-84b9-f25b93d9267e}",
+        "audioEndpointName": "CABLE In 16ch"
+    });
+    let parsed = parse_import(ok_value.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        parsed.adoption.audio_endpoint,
+        Some((
+            "{0.0.0.00000000}.{7b2beeda-f591-466a-84b9-f25b93d9267e}".to_owned(),
+            "CABLE In 16ch".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn hostile_inputs_never_panic() {
+    // Crash red line: parsing is untrusted input; every payload must return
+    // Ok or Err, never panic (no unwrap/index/overflow reachable from here).
+    let payloads: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        b"{".to_vec(),
+        b"null".to_vec(),
+        b"[]".to_vec(),
+        b"\xff\xfe\x00\x7b".to_vec(),
+        br#"{"formatVersion":-1}"#.to_vec(),
+        br#"{"formatVersion":1.5}"#.to_vec(),
+        br#"{"formatVersion":1}"#.to_vec(),
+        br#"{"formatVersion":1,"gainDB":"loud","buttonMappings":{"actions":{}}}"#.to_vec(),
+        br#"{"formatVersion":1,"gainDB":1e400}"#.to_vec(),
+        br#"{"formatVersion":1,"gainDB":0,"buttonMappings":{"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":[]}}}}}}"#.to_vec(),
+        br#"{"formatVersion":1,"gainDB":0,"buttonMappings":{"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["unknown_key","unknown_key"]}}}}}}"#.to_vec(),
+        br#"{"formatVersion":1,"gainDB":0,"buttonMappings":{"actions":{"back":"not-an-object"}},"applications":42,"focusProfiles":[],"scrollRegions":"x"}"#.to_vec(),
+        br#"{"formatVersion":1,"gainDB":0,"customMappingEnabled":true,"buttonBindings":{"back":"arrowUp"},"buttonShortcuts":{"back":"not-an-object"},"secondaryButtonBindings":{},"applicationLanguage":"system","showDockIcon":true}"#.to_vec(),
+        br#"{"formatVersion":1,"gainDB":0,"customMappingEnabled":true,"buttonBindings":{"back":5},"buttonShortcuts":{},"secondaryButtonBindings":{},"applicationLanguage":"en","showDockIcon":true}"#.to_vec(),
+        br#"{"formatVersion":1,"gainDB":0,"customMappingEnabled":true,"buttonBindings":{},"buttonShortcuts":{},"secondaryButtonBindings":{"ok":{"doubleClick":{"action":"customShortcut","shortcut":{"keyCode":9999,"modifierFlagsRawValue":1,"keyLabel":"x"}}}},"applicationLanguage":"system","showDockIcon":true}"#.to_vec(),
+        br#"{"formatVersion":1,"gainDB":0,"windows":{"audioEndpointId":"\ud83d\ude00\ud83d\ude00","themePreference":["x"],"appIcon":{"a":1},"voiceInputTool":"future_tool"}}"#.to_vec(),
+    ];
+    for payload in payloads {
+        let _ = parse_import(&payload);
+    }
+    // Deep nesting must be rejected by serde's recursion limit, not overflow the stack.
+    let deep = format!(
+        "{{\"formatVersion\":1,\"customApplicationProfiles\":{}null{}}}",
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let _ = parse_import(deep.as_bytes());
+    let long = format!(
+        "{{\"formatVersion\":1,\"windows\":{{\"audioEndpointName\":\"{}\"}}}}",
+        "n".repeat(900_000)
+    );
+    let _ = parse_import(long.as_bytes());
+}

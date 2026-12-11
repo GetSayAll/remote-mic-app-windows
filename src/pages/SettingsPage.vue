@@ -607,7 +607,7 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
           v-if="mappingConfigurationNotices.length > 0"
           class="mapping-configuration-notices"
         >
-          <li v-for="notice in mappingConfigurationNotices" :key="notice">{{ notice }}</li>
+          <li v-for="(notice, index) in mappingConfigurationNotices" :key="index">{{ notice }}</li>
         </ul>
 
         <div class="settings-row">

@@ -2375,6 +2375,17 @@ async fn import_personalized_configuration(
             // 文件完整校验并持久化成功后才热加载，失败时运行态保持原值。
             platform.set_button_mappings(outcome.button_mappings.clone());
             platform.set_gain_db(outcome.settings.gain_db);
+            // 语音输入工具与回眸开关写进设置文件后，运行态也要跟着换，
+            // 否则要重启才生效（与各自的保存命令同一应用口径）。
+            if let Some(tool) = outcome.adoption.voice_input_tool {
+                platform.restore_voice_input_tool(Some(tool));
+            }
+            if let Some(enabled) = outcome.adoption.local_transcript_history_enabled {
+                platform.set_transcript_capture_enabled(enabled);
+            }
+            if let Some(enabled) = outcome.adoption.local_original_audio_recording_enabled {
+                platform.set_transcript_audio_recording_enabled(enabled);
+            }
             #[cfg(windows)]
             if let Some((endpoint_id, endpoint_name)) = outcome.adoption.audio_endpoint.clone() {
                 let platform_for_audio = Arc::clone(&platform);
