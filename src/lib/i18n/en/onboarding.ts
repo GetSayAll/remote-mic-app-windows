@@ -292,6 +292,7 @@ export default {
   "正在接收你说的话…": "Listening to you…",
   "正在收尾…": "Finishing up…",
   "正在等文字出现…": "Waiting for text…",
+  "还在等文字出现，稍等一下…": "Still waiting for text, one moment…",
   "等待你按住遥控器语音键。": "Press and hold the remote's voice button.",
   "等待你按一下遥控器语音键。": "Tap the remote's voice button.",
   "没有检测到语音会话。按一下语音键开始，再按一下结束，再试一次。":

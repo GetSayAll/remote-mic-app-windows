@@ -7,6 +7,11 @@ const props = defineProps<{
   phase: VoiceAttemptState;
   result: "passed" | "failed" | null;
   failureMessage: string;
+  /**
+   * 等待期（2026-12-12）：判定已超时但失败卡延迟展示，给迟到文字一个翻案窗口。
+   * 为真时状态行显示等待文案，不显示失败卡。
+   */
+  waitingDelayedFailure: boolean;
   focused: boolean;
   toolLabel: string;
   hotkeyText: string;
@@ -39,6 +44,9 @@ const emit = defineEmits<{ input: []; focus: []; blur: []; retry: [] }>();
 const box = ref<HTMLInputElement | null>(null);
 
 const statusText = computed(() => {
+  if (props.waitingDelayedFailure) {
+    return t("还在等文字出现，稍等一下…");
+  }
   switch (props.phase) {
     case "streaming":
       return t("正在接收你说的话…");

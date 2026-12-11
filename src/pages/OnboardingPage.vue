@@ -2004,7 +2004,7 @@ const voiceLateAccepted = ref(false);
 /**
  * 失败卡是否已展示（2026-12-12 客户现场：微信输入法出字 2.4–10 s，3 s 判定后
  * 失败卡先弹出、10 s 后才被迟到文字翻案，用户看到的是"失败后又变通过"）。
- * `voice.no_transcript` 终态后先隐藏失败卡等 7 s，给迟到文字一个无声翻案窗口；
+ * `voice.no_transcript` 终态后先隐藏失败卡等 3 s，给迟到文字一个无声翻案窗口；
  * 其余失败码立即展示。判定与日志仍按 3 s 窗口记 no_transcript。
  */
 const voiceFailureCardVisible = ref(true);
@@ -2024,10 +2024,10 @@ let voiceTornEndLogged = false;
 const VOICE_SNAPSHOT_SLOW_MS = 1_000;
 /**
  * 失败卡延迟展示（2026-12-12 客户现场）：3 s 判定出 `voice.no_transcript` 后，
- * 失败卡先等 7 s 再展示——工具出字慢（2.4–10 s）时文字可在等待期内无声翻案。
+ * 失败卡先等 3 s 再展示——工具出字慢（2.4–10 s）时文字可在等待期内无声翻案。
  * 复用迟到监视轮询计时，不新增定时器；到期展示时记 `failure_card_revealed`。
  */
-const VOICE_FAILURE_CARD_DELAY_MS = 7_000;
+const VOICE_FAILURE_CARD_DELAY_MS = 3_000;
 /** 终态时刻（迟到延迟毫秒的证据起点）。 */
 let voiceTerminalAt = 0;
 /** 迟到文字被物理键计数否掉后不再翻案（同一 attempt 只裁决一次）。 */
@@ -2071,6 +2071,17 @@ const voiceStepTerminalCode = computed(() => {
     return null;
   }
   return terminal?.code ?? null;
+});
+
+/** 等待期（2026-12-12）：no_transcript 终态已记、失败卡尚未展示，页面显示等待文案。 */
+const voiceFailureCardPending = computed(() => {
+  const terminal = voiceResult.value;
+  return (
+    !voiceLateAccepted.value &&
+    terminal?.result === "failed" &&
+    terminal.code === "voice.no_transcript" &&
+    !voiceFailureCardVisible.value
+  );
 });
 
 const voiceToolLabel = computed(() => {
@@ -2856,6 +2867,7 @@ async function retryVoiceTest(): Promise<void> {
             :phase="voicePhase"
             :result="voiceStepResult"
             :failure-message="voiceFailureMessage"
+            :waiting-delayed-failure="voiceFailureCardPending"
             :focused="voiceFocused"
             :tool-label="voiceToolLabel"
             :hotkey-text="hotkeyLabel"
