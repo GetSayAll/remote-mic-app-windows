@@ -1236,6 +1236,16 @@ async fn get_system_accent_color() -> Option<accent::AccentColor> {
     }
 }
 
+/// 按键捕获监听状态：诊断上传用它跟踪 `permission/key_capture` 跳变。
+/// 旧的逐键捕获开关退役后，`listener_active` 是唯一的等价事实来源。
+fn capture_health() -> &'static str {
+    if sayall_windows::key_gate::listener_active() {
+        "active"
+    } else {
+        "inactive"
+    }
+}
+
 #[tauri::command]
 fn get_runtime_snapshot(
     app: tauri::AppHandle,
@@ -1251,7 +1261,7 @@ fn get_runtime_snapshot(
     state.diagnostic_upload.observe_runtime(
         &app_version,
         &platform,
-        CaptureHealth::current(&state.capture_health).as_str(),
+        capture_health(),
     );
     RuntimeSnapshot {
         // 版本统一取 package_info（tauri.conf.json 的 version，与安装包/更新器
@@ -4208,7 +4218,7 @@ fn report_frontend_event(
     state.diagnostic_upload.observe_runtime(
         &app_version,
         &platform,
-        CaptureHealth::current(&state.capture_health).as_str(),
+        capture_health(),
     );
     state.diagnostic_upload.record_frontend_voice_attempt(
         &report.event,
