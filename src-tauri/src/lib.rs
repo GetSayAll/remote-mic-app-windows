@@ -1258,11 +1258,9 @@ fn get_runtime_snapshot(
     let app_version = app.package_info().version.to_string();
     let platform = state.platform.snapshot();
     // 只在私有传输层注入时收集可上传事件；公开构建是 no-op。
-    state.diagnostic_upload.observe_runtime(
-        &app_version,
-        &platform,
-        capture_health(),
-    );
+    state
+        .diagnostic_upload
+        .observe_runtime(&app_version, &platform, capture_health());
     RuntimeSnapshot {
         // 版本统一取 package_info（tauri.conf.json 的 version，与安装包/更新器
         // 比较同源）。此前用编译期 CARGO_PKG_VERSION（Cargo.toml），两者在
@@ -4215,11 +4213,9 @@ fn report_frontend_event(
     // 前端下一次 1 秒轮询，否则首条事件可能被语义过滤器丢弃。
     let app_version = app.package_info().version.to_string();
     let platform = state.platform.snapshot();
-    state.diagnostic_upload.observe_runtime(
-        &app_version,
-        &platform,
-        capture_health(),
-    );
+    state
+        .diagnostic_upload
+        .observe_runtime(&app_version, &platform, capture_health());
     state.diagnostic_upload.record_frontend_voice_attempt(
         &report.event,
         &report.phase,
