@@ -941,6 +941,90 @@ mod tests {
         );
     }
 
+    fn snapshot_with(
+        phase: crate::raw_input::RawInputPhase,
+        matched: u32,
+        report_at: Option<Instant>,
+    ) -> Arc<Mutex<RawInputSnapshot>> {
+        let mut snapshot = RawInputSnapshot {
+            phase,
+            ..RawInputSnapshot::default()
+        };
+        snapshot.matched_device_count = matched;
+        snapshot.last_keyboard_report_at = report_at;
+        Arc::new(Mutex::new(snapshot))
+    }
+
+    fn dispatch_through_send_edges(
+        snapshot: &Arc<Mutex<RawInputSnapshot>>,
+        edges: &[KeyEdge],
+        gate: &mut OrdinaryGate,
+    ) -> Vec<(RemoteButton, bool)> {
+        let (sender, receiver) = mpsc::channel();
+        send_edges(edges, &sender, true, true, snapshot, gate);
+        let mut dispatched = Vec::new();
+        while let Ok(message) = receiver.try_recv() {
+            if let EngineMessage::SourceEdge {
+                source: InputSource::Etw,
+                edge,
+            } = message
+            {
+                dispatched.push((edge.button, edge.is_pressed));
+            }
+        }
+        dispatched
+    }
+
+    #[test]
+    fn zombie_enumeration_without_keyboard_reports_still_dispatches() {
+        // 2026-12-11 客户现场的确切状态：Raw Input 枚举显示遥控器键盘在位
+        // （Ready / matched=1），但键盘报文从未到达——原生交付已死。旧门控
+        // 在这里把 8 个原生效果键全部跳过（全死）；新门控必须以 ETW 派发，
+        // 否则用户按多少次都没反应。
+        let snapshot = snapshot_with(crate::raw_input::RawInputPhase::Ready, 1, None);
+        let mut gate = OrdinaryGate::default();
+        let edges = [
+            KeyEdge {
+                usage: 0x0052,
+                down: true,
+            },
+            KeyEdge {
+                usage: 0x0052,
+                down: false,
+            },
+        ];
+        assert_eq!(
+            dispatch_through_send_edges(&snapshot, &edges, &mut gate),
+            vec![(RemoteButton::Up, true), (RemoteButton::Up, false)]
+        );
+    }
+
+    #[test]
+    fn native_delivery_suppresses_etw_for_the_same_press() {
+        // 反方向保护：键盘报文刚刚到达（原生交付在发生）时，同一次按压的
+        // ETW 边沿必须全部跳过，不能双发。
+        let snapshot = snapshot_with(
+            crate::raw_input::RawInputPhase::Ready,
+            1,
+            Some(Instant::now()),
+        );
+        let mut gate = OrdinaryGate::default();
+        let edges = [
+            KeyEdge {
+                usage: 0x0028,
+                down: true,
+            },
+            KeyEdge {
+                usage: 0x0028,
+                down: false,
+            },
+        ];
+        assert_eq!(
+            dispatch_through_send_edges(&snapshot, &edges, &mut gate),
+            Vec::new()
+        );
+    }
+
     #[test]
     fn raw_keyboard_liveness_window_semantics() {
         let now = Instant::now();
