@@ -1955,20 +1955,13 @@ fn attempt_connection(
     gatt_note(format!(
         "ble_connect phase=requested reconnecting={reconnecting} attempt={reconnect_attempt} resumed_from_sleep={resumed_from_sleep}"
     ));
-    invalidate_connection(
-        session,
-        pipeline,
-        audio,
-        send_input,
-        typeless_tap,
-        held_hotkey,
-        held_virtual_hid,
-        connection_generation,
-        usage,
-    )?;
     // 连续失败达到诊断阈值时做一次被动空口扫描（2026-11-25）：只读，不改变
     // 重连/GATT 决策；用于区分「遥控器不在空口」与「在空口但 Windows 连不上」。
     // 探测结论同时写进快照（2026-12-09），界面据此显示“按一下遥控器任意键”的唤醒提示。
+    //
+    // **扫描必须排在 `invalidate_connection` 之前**（2026-12-12 00:42 现场）：
+    // 缺席态是每秒一轮的连续扫描，若先清理会话，每一轮都会落一条
+    // `audio_session action=interrupt` 并重建链路对象——纯扫描轮次不该碰会话状态。
     let mut probed_remote_absent: Option<bool> = None;
     // 睡眠恢复的第 1 轮：见到目标就立刻收敛，别为了凑满窗口多等 2 秒。
     let stop_probe_on_target = resumed_from_sleep && reconnect_attempt == 0;
@@ -2030,6 +2023,17 @@ fn attempt_connection(
         GATE_SKIPPED.store(true, std::sync::atomic::Ordering::Relaxed);
         return Err(skip_error);
     }
+    invalidate_connection(
+        session,
+        pipeline,
+        audio,
+        send_input,
+        typeless_tap,
+        held_hotkey,
+        held_virtual_hid,
+        connection_generation,
+        usage,
+    )?;
     let previous = reconnecting.then(|| lock(state).clone());
     *lock(state) = ConnectionSnapshot {
         phase: if reconnecting {
