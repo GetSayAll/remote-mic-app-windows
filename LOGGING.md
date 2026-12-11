@@ -465,6 +465,34 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
   `resource_in_use` 直接指向适配器或资源；`ble_adv target_absent` 说明遥控器当时不广播。
   日志不含设备地址、HID 路径或名称。
 
+## PCM 队列溢出：丢最旧与端点时钟（2026-12-10）
+
+现场（`Bugs/2026-10-21-wasapi-pcm-queue-overflow-diagnostics.md`）：豆包长按 9.16 s 时
+`error_code=queue_overflow` 中止整段。核算与独立探针（`examples/cable_drain_probe.rs`）
+证明瓶颈是**端点播放时钟被系统争用拖慢**（实测 11.9k/s vs 输入 15.4k/s），不是 worker、
+队列上限、端点失效，也不是输入法录音端读得慢。
+
+- **溢出策略改为丢最旧**：`enqueue_samples` 超过 `MAX_QUEUE_SAMPLES`（2 s）时丢弃最旧的
+  样本、保留最近 2 s，会话继续，不再中止整段。落一行（**每秒最多一条**，累积计数）：
+  `audio_queue_dropped dropped_samples=<本秒> kept_samples=32000 drop_policy=oldest reason=endpoint_slow`。
+- **消息队列同样不中止**（2026-12-10 第二次现场）：`AudioRuntime::enqueue_samples` 的
+  32 深同步通道在 CPU 争用下会**先于** PCM 队列满（PCM 实测全程 32000 没超），
+  原来返回 `AudioQueueOverflow` 中止整段。现改为丢这一帧（15 ms）并落
+  `audio_frame_dropped dropped_samples=<本秒> reason=worker_busy retryable=true`（同样每秒最多一条）；
+  通道深度同时由 32 提到 256（≈3.8 s 音频），用于扛过短暂的调度饥饿。
+  判读：看到 `audio_frame_dropped` = worker 拿不到 CPU，不是端点慢。
+- `audio_pump phase=progress` 追加两项，回答"是端点慢还是我们喂不进"：
+  `position_hz=<端点每秒推进的样本数>`、`position_ms=<端点累计播放毫秒>`。
+  读不到播放时钟时都写 `unknown`，不得据此判负。PCM 的 `IAudioClock` 位置单位是**字节率**
+  （16 kHz 单声道 = 32000/s），换算样本要除 block align。
+- 入队失败按 error 拆成两个 reason（原来共用 `aborted_enqueue_rejected`，现场分不出来）：
+  `aborted_enqueue_overflow`（容量）与 `aborted_enqueue_mismatch`（相位/代次不匹配），
+  其余仍为 `aborted_enqueue_rejected`。
+- 判读：`position_hz` 与 `written`/`queued_samples` 一起掉 ⇒ 端点侧；
+  `position_hz` 正常而队列仍涨 ⇒ 我们没写进去（看 `available_frames`、`pump_calls`）。
+  溢出时间 ≈ `32000 / (输入速率 − 端点速率)` 秒，可用来反推掉速幅度。
+- 隐私：只落样本数、速率与毫秒，不含音频内容、端点名称或设备身份。
+
 ## 隐私红线
 
 不得记录语音或转写正文、用户输入、剪贴板、用户名/邮箱/手机号、完整路径、窗口标题、蓝牙 MAC/UUID/序列号、HID 路径、IP、Token/API Key/密码/私钥/证书、第三方 App 私有状态或原始音频字节。不要用敏感值的稳定哈希替代脱敏。允许记录稳定产品分类、布尔结果、错误 domain/code、采样率、帧数、耗时和脱敏计数。

@@ -3920,7 +3920,14 @@ fn handle_audio(
                     let level_session = pipeline
                         .session_id()
                         .map_or_else(|| "unknown".to_owned(), |id| id.to_string());
-                    voice_level.log_and_reset(&level_session, "aborted_enqueue_rejected");
+                    // 2026-12-10：原来两种失败共用 `aborted_enqueue_rejected`，现场分不出
+                    // 「队列满」与「代次/状态不匹配」，只能靠猜。这里按 error 拆开。
+                    let reason = match &error {
+                        PlatformError::AudioQueueOverflow => "aborted_enqueue_overflow",
+                        PlatformError::AudioSessionMismatch => "aborted_enqueue_mismatch",
+                        _ => "aborted_enqueue_rejected",
+                    };
+                    voice_level.log_and_reset(&level_session, reason);
                     abort_voice_session(
                         session,
                         pipeline,
