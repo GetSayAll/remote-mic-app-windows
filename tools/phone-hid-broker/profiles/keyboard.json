@@ -5,7 +5,7 @@
   "vid": "0xFFFF",
   "pid": "0x0002",
   "manufacturerString": "SayAll",
-  "productString": "SayAll Voice Test Keyboard",
+  "productString": "无线麦 SayAll 语音键盘",
   "type": "keyboard",
   "connection": "usb",
   "backend": "usbip",
