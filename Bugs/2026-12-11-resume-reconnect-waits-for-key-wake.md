@@ -1,7 +1,7 @@
 # 睡眠唤醒后重连空等到按键才成功（131 秒）
 
 - 发现日期：2026-12-11
-- 状态：已修复（自动化 passed；真机睡眠唤醒复现 **deferred**）
+- 状态：已修复（自动化 passed；真机 4 小时 15 分睡眠复现 **passed**：唤醒→连上 31.9 秒）
 - 影响范围：1.9.90，Windows 10 19041，RC001；长期睡眠（本次 7 小时 34 分）后唤醒
 - 功能点：BLE 重连退避、空口探测、连接页「按一下任意键」提示
 - 现象：早上唤醒电脑后连接断开并持续重连，按普通键无任何反应；用语音键后才恢复。
@@ -67,8 +67,23 @@
 - 契约同步：`contracts/ipc/windows-runtime.json`、`src/lib/bridge.ts`、
   `crates/sayall-windows/tests/ipc_contract.rs`、`src/lib/ipc-contract.test.ts`。
 
+**修复 D（同日 20:15 真机现场追加）**：
+
+真机 4 小时 15 分睡眠复现后，唤醒→连上从 131 秒降到 **31.9 秒**，但其中 21 秒仍是空转：
+第 1 轮盲开连接门 13.4 秒（5.7 秒建链 + 7.7 秒服务发现超时）→ 2 秒等待 → 第 2 轮先扫描
+2.5 秒才得出 `target_absent`。因此「按一下遥控器任意键」直到 **18.0 秒**才出现。
+
+- `ble.rs::should_probe_advertisement` 新增 `resumed_from_sleep` 参数：睡眠恢复的第 1 轮
+  （attempt 0）也先做空口探测，2.5 秒内就能给出「在不在广播」的结论。
+- `advertisement_probe::probe` / `probe_with_timeout` 新增 `stop_on_target_seen`：
+  恢复链第 1 轮见到目标广告即提前结束扫描（遥控器清醒时整套恢复仍约 3 秒），
+  其余探测保持扫满 2.5 秒窗口（诊断需要总广告数）。日志追加 `stop_on_seen=`。
+- `schedule_reconnect` 的 3 秒上限条件从「仅 `remote_absent`」扩为
+  「`remote_absent` 或 `resumed_from_sleep`」：睡醒链路的第一次调度不再等探测结论
+  （真机第 1 次调度仍是 `cap_ms=30000`，第 2 次才压到 3000）。
+
 **未包含在本修复内**（后续）：恢复期两次 5 秒清理超时并行化；缺席态改为「先扫描、
-见到目标才开门」。
+见到目标才开门」（当前仍是先开门再探测，单轮 13.4 秒的盲开门无法避免）。
 
 ## 验证
 
@@ -83,8 +98,15 @@
   `vue-tsc --noEmit` → **passed**。
 - 改动文件 `rustfmt --edition 2021 --check` → **passed**（仓库整体 fmt 仍有既存漂移，
   在未跟踪文件 `crates/sayall-windows/examples/cable_drain_probe.rs`，与本次无关）。
-- 真机复现（睡一夜 → 唤醒 → 观察 10 秒内是否出现按键提示、按一次键是否 ≤3 秒连上、
-  第 5 次尝试时是否不再出现「删除配对」卡）→ **deferred**，需要一次真实长睡眠窗口。
+- 真机复现（2026-12-11 20:15，4 小时 15 分睡眠）→ **passed（部分）**：`resumed_from_sleep=true`
+  从 attempt 0 起、全程无「删除配对」卡（第 20 次门槛生效）、唤醒→连上 **31.9 秒**（原 131 秒）。
+  仍不合格的两点：`cap_ms=3000` 到 attempt 2 才生效、「按一下任意键」18.0 秒才出现 →
+  已由修复 D 处理，**待下一次睡眠窗口复验**（目标：提示 ≤3 秒、唤醒→连上 ≤15 秒）。
+- 修复 D 的自动化：`cargo test -p sayall-windows --lib -- probe` → **passed**（25 passed），
+  含新增 `resume_probes_before_the_first_blind_connect`；
+  `cargo test -p sayall-windows --lib -- reconnect` → **passed**（13 passed），
+  含新增 `resume_caps_the_first_reconnect_wait_without_waiting_for_a_probe`；
+  `cargo test -p sayall-windows --lib` → **passed**（767 passed / 0 failed / 26 ignored）。
 
 ## 隐私检查
 

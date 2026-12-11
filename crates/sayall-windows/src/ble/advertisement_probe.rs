@@ -74,6 +74,7 @@ struct TargetAdvertisement {
 pub(crate) fn probe_with_timeout(
     attempt: u32,
     target_address: u64,
+    stop_on_target_seen: bool,
 ) -> Result<AdvertisementProbe, ProbeStartFailure> {
     let started = Instant::now();
     let (sender, receiver) = mpsc::channel();
@@ -82,7 +83,7 @@ pub(crate) fn probe_with_timeout(
         .spawn(move || {
             let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
             let result = if initialized {
-                let result = probe(attempt, target_address);
+                let result = probe(attempt, target_address, stop_on_target_seen);
                 unsafe { RoUninitialize() };
                 result
             } else {
@@ -120,10 +121,11 @@ pub(crate) fn probe_with_timeout(
 pub(crate) fn probe(
     attempt: u32,
     target_address: u64,
+    stop_on_target_seen: bool,
 ) -> Result<AdvertisementProbe, ProbeStartFailure> {
     super::gatt_note(format!(
         "ble_adv phase=requested attempt={attempt} window_ms={} scan_mode=passive \
-         trigger=failure_streak",
+         trigger=failure_streak stop_on_seen={stop_on_target_seen}",
         PROBE_WINDOW.as_millis()
     ));
     let started = Instant::now();
@@ -206,6 +208,11 @@ pub(crate) fn probe(
             Ok(target) => {
                 target_count = target_count.saturating_add(1);
                 last_target = Some(target);
+                // 睡眠恢复的第 1 轮先扫描：见到目标即可开始连接，不必凑满窗口
+                // （2026-12-11 现场，遥控器清醒时整套恢复只需 3 秒）。
+                if stop_on_target_seen {
+                    break;
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
