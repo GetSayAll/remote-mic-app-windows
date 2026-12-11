@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ENGLISH_TRANSLATIONS } from "./i18n";
 import {
   RECONNECT_REPAIR_ATTEMPT,
+  RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME,
   RECONNECT_REPAIR_LEAD,
   RECONNECT_REPAIR_STEPS,
   RECONNECT_REPAIR_TITLE,
@@ -36,6 +37,37 @@ describe("shouldShowReconnectRepairHint", () => {
 
   it("不在重连相位时不显示", () => {
     expect(shouldShowReconnectRepairHint({ ...base, reconnecting: false })).toBe(false);
+  });
+});
+
+describe("由睡眠恢复发起的重连（2026-12-11 现场）", () => {
+  it("第 5 次尝试时不显示——遥控器可能只是睡着了", () => {
+    expect(
+      shouldShowReconnectRepairHint({ ...base, resumedFromSleep: true }),
+    ).toBe(false);
+  });
+
+  it("门槛提高到 20 次，之前仍不显示", () => {
+    expect(
+      shouldShowReconnectRepairHint({
+        ...base,
+        resumedFromSleep: true,
+        reconnectAttempt: RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME - 1,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowReconnectRepairHint({
+        ...base,
+        resumedFromSleep: true,
+        reconnectAttempt: RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME,
+      }),
+    ).toBe(true);
+  });
+
+  it("非睡眠恢复、以及没有该字段的老快照，维持第 5 次门槛", () => {
+    expect(shouldShowReconnectRepairHint({ ...base, resumedFromSleep: false })).toBe(true);
+    expect(shouldShowReconnectRepairHint(base)).toBe(true);
+    expect(RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME).toBeGreaterThan(RECONNECT_REPAIR_ATTEMPT);
   });
 });
 

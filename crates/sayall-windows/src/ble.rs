@@ -1761,6 +1761,10 @@ fn worker_loop(
                         remote_name: previous.remote_name,
                         remote_model: previous.remote_model,
                         remote_token: previous.remote_token,
+                        // 这一轮重连的成因是睡眠恢复：界面据此把「删除配对」
+                        // 推到更晚（遥控器多半只是睡着了），见
+                        // `RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME`。
+                        resumed_from_sleep: true,
                         last_error: Some("Windows 已恢复，正在重新连接小米语音遥控器".to_owned()),
                         ..ConnectionSnapshot::default()
                     };
@@ -1906,8 +1910,11 @@ fn attempt_connection(
     usage: &Arc<UsageCounters>,
 ) -> Result<ConnectionSnapshot, PlatformError> {
     let attempt_started = Instant::now();
+    // 成因只在重连链上沿用：主动连接（`reconnecting=false`）一律按非睡眠恢复处理，
+    // 否则一次睡醒之后的所有后续断连都会用更高的排查门槛。
+    let resumed_from_sleep = reconnecting && lock(state).resumed_from_sleep;
     gatt_note(format!(
-        "ble_connect phase=requested reconnecting={reconnecting} attempt={reconnect_attempt}"
+        "ble_connect phase=requested reconnecting={reconnecting} attempt={reconnect_attempt} resumed_from_sleep={resumed_from_sleep}"
     ));
     invalidate_connection(
         session,
@@ -1963,6 +1970,7 @@ fn attempt_connection(
         remote_token: Some(crate::device_token(device_id)),
         reconnect_attempt,
         remote_absent: next_remote_absent(probed_remote_absent, previous.as_ref()),
+        resumed_from_sleep,
         ..ConnectionSnapshot::default()
     };
     apply_input_connection_phase(if reconnecting {
@@ -3943,7 +3951,14 @@ fn handle_audio(
                     let level_session = pipeline
                         .session_id()
                         .map_or_else(|| "unknown".to_owned(), |id| id.to_string());
-                    voice_level.log_and_reset(&level_session, "aborted_enqueue_rejected");
+                    // 2026-12-10：原来两种失败共用 `aborted_enqueue_rejected`，现场分不出
+                    // 「队列满」与「代次/状态不匹配」，只能靠猜。这里按 error 拆开。
+                    let reason = match &error {
+                        PlatformError::AudioQueueOverflow => "aborted_enqueue_overflow",
+                        PlatformError::AudioSessionMismatch => "aborted_enqueue_mismatch",
+                        _ => "aborted_enqueue_rejected",
+                    };
+                    voice_level.log_and_reset(&level_session, reason);
                     abort_voice_session(
                         session,
                         pipeline,

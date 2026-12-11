@@ -423,6 +423,11 @@ pub struct ConnectionSnapshot {
     /// 连接成功后清零，新的探测结论会改写它。
     #[serde(default)]
     pub remote_absent: bool,
+    /// 本次重连是否由「系统睡眠恢复」发起（2026-12-11 用户现场）。
+    /// 睡眠唤醒后遥控器往往只是睡着了，界面的「删除配对」语言会误导用户；
+    /// 该标记只在重连链上存在：连接成功、主动连接或新进程启动都回到 `false`。
+    #[serde(default)]
+    pub resumed_from_sleep: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -631,6 +636,7 @@ impl Default for ConnectionSnapshot {
             power_notifications_available: false,
             last_error: None,
             remote_absent: false,
+            resumed_from_sleep: false,
         }
     }
 }
@@ -2021,6 +2027,7 @@ mod tests {
         assert_eq!(snapshot["voiceAudioHealth"], "unknown");
         assert!(snapshot["voiceAudioRateHz"].is_null());
         assert_eq!(snapshot["remoteAbsent"], false);
+        assert_eq!(snapshot["resumedFromSleep"], false);
     }
 
     #[test]

@@ -924,6 +924,9 @@ function dismissVoiceAudioDegradedNote(): void {
  * 而连接页只有一句「连接出现问题，请稍后重试。」——用户既不知道要删配对，
  * 也不知道要不要继续等。卡里的第一步仍是按键唤醒（休眠也会是这个现象），
  * 删除配对只写在「最近在别处配对过」的分支里；判据不改变重连节奏。
+ *
+ * 2026-12-11 追加：由睡眠恢复发起的那次重连把门槛提到第 20 次——睡醒后遥控器
+ * 多半只是睡着了，与「配对被覆盖」在前几分钟完全同形，不能让用户先去删有效配对。
  */
 const reconnectRepairDismissed = ref(false);
 const reconnectRepairVisible = computed(() =>
@@ -932,6 +935,7 @@ const reconnectRepairVisible = computed(() =>
     reconnectAttempt: connection.value.reconnectAttempt,
     rawInputPhase: props.runtime?.platform.rawInput.phase ?? "stopped",
     matchedDeviceCount: props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+    resumedFromSleep: connection.value.resumedFromSleep === true,
   }),
 );
 const showReconnectRepairHint = computed(

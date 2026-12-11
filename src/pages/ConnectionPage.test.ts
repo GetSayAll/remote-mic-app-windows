@@ -1829,14 +1829,21 @@ describe("遥控器没有响应时的排查卡", () => {
     vi.clearAllMocks();
   });
 
-  function mountReconnecting(rawInputPhase: RuntimeSnapshot["platform"]["rawInput"]["phase"], matchedDeviceCount: number) {
+  function mountReconnecting(
+    rawInputPhase: RuntimeSnapshot["platform"]["rawInput"]["phase"],
+    matchedDeviceCount: number,
+    connectionOverrides: Partial<ConnectionSnapshot> = {},
+  ) {
+    const connection = { ...reconnectingConnection, ...connectionOverrides };
+    // 组件会轮询连接快照；不把同一份覆盖喂给桩，轮询会把 props 里的值盖回去。
+    mocks.getConnectionSnapshot.mockResolvedValue(connection);
     return mount(ConnectionPage, {
       props: {
         runtime: {
           ...runtime,
           platform: {
             ...runtime.platform,
-            connection: reconnectingConnection,
+            connection,
             rawInput: {
               ...runtime.platform.rawInput,
               phase: rawInputPhase,
@@ -1873,11 +1880,7 @@ describe("遥控器没有响应时的排查卡", () => {
   });
 
   it("空口探测已确认缺席时，具体文案优先于重试计数", async () => {
-    mocks.getConnectionSnapshot.mockResolvedValue({
-      ...reconnectingConnection,
-      remoteAbsent: true,
-    });
-    const wrapper = mountReconnecting("awaiting", 0);
+    const wrapper = mountReconnecting("awaiting", 0, { remoteAbsent: true });
     await flushPromises();
 
     expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
@@ -1894,6 +1897,33 @@ describe("遥控器没有响应时的排查卡", () => {
     await wrapper.find(".reconnect-repair-hint .usb-port-hint-dismiss").trigger("click");
     await flushPromises();
     expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  /**
+   * 2026-12-11 现场：睡一夜唤醒后遥控器只是睡着了，第 5 次尝试（压短退避后约 53 秒）
+   * 就弹出「配对已失效、去删除重配」——删配对不可逆，而实际按一下键就恢复了。
+   */
+  it("睡眠恢复发起的重连在第 6 次尝试时不弹删除配对卡", async () => {
+    const wrapper = mountReconnecting("awaiting", 0, { resumedFromSleep: true });
+    await flushPromises();
+
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    // 状态行仍然陈述事实，不是让用户干等的不明状态。
+    expect(wrapper.text()).toContain("正在寻找遥控器（第 6 次自动重试）");
+    wrapper.unmount();
+  });
+
+  it("睡眠恢复发起、持续到第 20 次尝试后仍给出重新配对的步骤", async () => {
+    const wrapper = mountReconnecting("awaiting", 0, {
+      resumedFromSleep: true,
+      reconnectAttempt: 20,
+    });
+    await flushPromises();
+
+    const card = wrapper.find(".reconnect-repair-hint");
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain("删除这支遥控器");
     wrapper.unmount();
   });
 });

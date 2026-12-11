@@ -54,7 +54,21 @@
     界面据此在 10 秒内显示「按一下遥控器任意键」；`attempt 0` 仍不探测，
     不给正常首连凭空加 2.5 秒扫描。
 
-**未包含在本修复内**（后续）：睡眠恢复场景抑制「删除配对」排查卡；恢复期两次 5 秒清理超时并行化。
+**修复 C（同一现场，2026-12-11 追加）**：
+
+- `crates/sayall-windows/src/lib.rs`：快照新增 `resumed_from_sleep`（`serde(default)`，
+  默认 `false`）。该标记只在重连链上存在——`SystemResumed` 重建快照时置 `true`，
+  `attempt_connection` 仅在 `reconnecting` 时沿用，连接成功与主动连接都回到默认 `false`。
+- `crates/sayall-windows/src/ble.rs`：`ble_connect phase=requested` 日志追加
+  `resumed_from_sleep=`，使「这一轮是不是睡醒引发的」可从日志直接判读。
+- `src/lib/reconnect-repair-hint.ts`：`RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME = 20`，
+  睡眠恢复发起时排查卡门槛从第 5 次提到第 20 次（缺席态 3 秒退避下约 3.6 分钟）。
+  非睡眠恢复与没有该字段的老快照仍是第 5 次。
+- 契约同步：`contracts/ipc/windows-runtime.json`、`src/lib/bridge.ts`、
+  `crates/sayall-windows/tests/ipc_contract.rs`、`src/lib/ipc-contract.test.ts`。
+
+**未包含在本修复内**（后续）：恢复期两次 5 秒清理超时并行化；缺席态改为「先扫描、
+见到目标才开门」。
 
 ## 验证
 
@@ -62,11 +76,15 @@
   含新增 `reconnect::tests::absent_target_cap_keeps_the_next_attempt_short`、
   `ble::tests::absent_target_caps_the_reconnect_wait_to_seconds`、
   `ble::tests::advertisement_probe_runs_from_the_first_failure_onward`。
+- `cargo test --workspace` → **passed**（0 失败；含 `tests/ipc_contract` 与 kebab-case 字段校验）。
+- `cargo check --workspace` 与 `cargo check -p sayall-windows-app --features runtime-simulation` → **passed**。
+- 前端 `vitest run` → **passed**（59 文件 / 791 passed / 10 skipped），含新增
+  `reconnect-repair-hint.test.ts` 睡眠恢复 3 例与 `ConnectionPage.test.ts` 第 6/第 20 次尝试两例；
+  `vue-tsc --noEmit` → **passed**。
 - 改动文件 `rustfmt --edition 2021 --check` → **passed**（仓库整体 fmt 仍有既存漂移，
   在未跟踪文件 `crates/sayall-windows/examples/cable_drain_probe.rs`，与本次无关）。
-- `cargo test --workspace` / `cargo check --workspace` → 见交付说明。
-- 真机复现（睡一夜 → 唤醒 → 观察 10 秒内是否出现按键提示、按一次键是否 ≤3 秒连上）→ **deferred**，
-  需要一次真实长睡眠窗口。
+- 真机复现（睡一夜 → 唤醒 → 观察 10 秒内是否出现按键提示、按一次键是否 ≤3 秒连上、
+  第 5 次尝试时是否不再出现「删除配对」卡）→ **deferred**，需要一次真实长睡眠窗口。
 
 ## 隐私检查
 
