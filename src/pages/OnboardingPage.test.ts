@@ -2147,7 +2147,8 @@ describe("Onboarding voice test step", () => {
     const wrapper = await mountWizard(connectedRuntime(), { attach: true });
     await vi.advanceTimersByTimeAsync(200);
     await vi.advanceTimersByTimeAsync(200);
-    await vi.advanceTimersByTimeAsync(3_200);
+    // 3 s 判定 + 7 s 失败卡延迟展示（2026-12-12 现场：慢转写先等待再弹卡）。
+    await vi.advanceTimersByTimeAsync(3_200 + 7_200);
     await flushPromises();
 
     expect(wrapper.text()).toContain("遥控器这次只分到一部分声音");
@@ -2189,6 +2190,7 @@ describe("Onboarding voice test step", () => {
     await vi.advanceTimersByTimeAsync(200); // streaming 帧
     await vi.advanceTimersByTimeAsync(200); // 撕裂结束帧 → waiting_transcript
     await vi.advanceTimersByTimeAsync(3_200); // 转写窗口到期 → no_transcript
+    await vi.advanceTimersByTimeAsync(7_200); // 失败卡延迟展示到期（2026-12-12）
     await flushPromises();
 
     expect(wrapper.text()).toContain("语音链路正常");
@@ -2352,6 +2354,140 @@ describe("Onboarding voice test step", () => {
     wrapper.unmount();
   });
 
+  // 2026-12-12 客户现场（1.9.7 + 微信输入法，日志 after_10072）：会话/采样/投递全绿，
+  // 工具出字 2.4–10 s。判定窗口保持 3 s（Mac 同款），但失败卡延迟 7 s 展示——
+  // 等待期内文字到达直接通过，不再先闪一次失败卡。
+  it("慢转写 7 秒内文字到达：先等待、不弹失败卡，直接通过（2026-12-12 客户现场）", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
+    mocks.getRc003BridgeSnapshot.mockResolvedValue(
+      rc003BridgeSnapshot({ captureHealth: "active" }),
+    );
+    queueSnapshots(
+      runtimeWith(),
+      streamingFrame({ decodedSamples: 120, submittedSamples: 320 }),
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        audioPhase: "ready",
+        decodedSamples: 160,
+        submittedSamples: 640,
+        queuedSamples: 0,
+      }),
+    );
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200); // 开始帧
+    await vi.advanceTimersByTimeAsync(200); // 收尾帧 → waiting_transcript
+    await vi.advanceTimersByTimeAsync(4_000); // 3 s 窗口到期 → 判定 no_transcript（终态照记）
+    await flushPromises();
+
+    // 等待期：失败卡尚未展示，继续保持禁用，判定本身已留痕。
+    expect(wrapper.text()).not.toContain("输入工具没有写出文字");
+    expect(wrapper.findAll("button").some((b) => b.text() === "重新测试")).toBe(false);
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+      "false",
+    );
+    expect(
+      onboardingEvents("voice_attempt").some((p) => p.reason === "voice.no_transcript"),
+    ).toBe(true);
+
+    // 第 5 秒文字到达：翻案通过，失败卡全程未出现。
+    await wrapper.find("input.onboarding-voice-input").setValue("你好");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("成功：文字已经出现在输入框里");
+    expect(wrapper.text()).not.toContain("输入工具没有写出文字");
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+      "true",
+    );
+    expect(
+      onboardingEvents("voice_attempt").some((p) => p.reason === "late_transcript"),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("失败卡延迟 7 秒展示：到期才出现并留痕（failure_card_revealed）", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
+    mocks.getRc003BridgeSnapshot.mockResolvedValue(
+      rc003BridgeSnapshot({ captureHealth: "active" }),
+    );
+    queueSnapshots(
+      runtimeWith(),
+      streamingFrame({ decodedSamples: 120, submittedSamples: 320 }),
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        audioPhase: "ready",
+        decodedSamples: 160,
+        submittedSamples: 640,
+        queuedSamples: 0,
+      }),
+    );
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("输入工具没有写出文字");
+
+    await vi.advanceTimersByTimeAsync(7_200); // 等待期结束
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("输入工具没有写出文字");
+    expect(wrapper.findAll("button").some((b) => b.text() === "重新测试")).toBe(true);
+    expect(
+      onboardingEvents("action").some((p) => p.reason === "failure_card_revealed"),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("等待期用户开始打字：立即展示失败卡，不等满 7 秒", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
+    mocks.getRc003BridgeSnapshot.mockResolvedValue(
+      rc003BridgeSnapshot({ captureHealth: "active" }),
+    );
+    queueSnapshots(
+      runtimeWith(),
+      streamingFrame({ decodedSamples: 120, submittedSamples: 320 }),
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        audioPhase: "ready",
+        decodedSamples: 160,
+        submittedSamples: 640,
+        queuedSamples: 0,
+      }),
+    );
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("输入工具没有写出文字");
+
+    // 等待期用户自己打字：物理键计数 > 0，不再等待，立即按失败展示。
+    mocks.endKeyObservation.mockResolvedValueOnce(1);
+    await wrapper.find("input.onboarding-voice-input").setValue("手打的字");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("输入工具没有写出文字");
+    expect(
+      onboardingEvents("voice_attempt").some((p) => p.reason === "late_transcript_manual"),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
   it("accepts a late transcript after the failed 3s window（2026-10-13 报告：文字出现但无法继续；对齐 Mac 现值门禁）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
     mocks.getVoiceInputTool.mockResolvedValue("doubao");
@@ -2379,8 +2515,12 @@ describe("Onboarding voice test step", () => {
     await vi.advanceTimersByTimeAsync(200); // 开始帧
     await vi.advanceTimersByTimeAsync(200); // 收尾帧 → waiting_transcript
 
-    // 3 秒窗口内没有文字 → 超时失败（现场截图：文字行 "!"）。
+    // 3 秒窗口内没有文字 → 超时失败（现场截图：文字行 "!"），但失败卡延迟 7 秒展示：
+    // 等待期内不闪失败（2026-12-12 客户现场：工具出字 2.4–10 s）。
     await vi.advanceTimersByTimeAsync(4_000);
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("输入工具没有写出文字");
+    await vi.advanceTimersByTimeAsync(7_200);
     await flushPromises();
     expect(wrapper.text()).toContain("输入工具没有写出文字");
 
@@ -2428,7 +2568,7 @@ describe("Onboarding voice test step", () => {
     const wrapper = await mountWizard(connectedRuntime(), { attach: true });
     await vi.advanceTimersByTimeAsync(200);
     await vi.advanceTimersByTimeAsync(200);
-    await vi.advanceTimersByTimeAsync(4_000);
+    await vi.advanceTimersByTimeAsync(4_000 + 7_200);
     await flushPromises();
     expect(wrapper.text()).toContain("输入工具没有写出文字");
 
@@ -2514,7 +2654,7 @@ describe("Onboarding voice test step", () => {
     const wrapper = await mountWizard(connectedRuntime(), { attach: true });
     await vi.advanceTimersByTimeAsync(200);
     await vi.advanceTimersByTimeAsync(200);
-    await vi.advanceTimersByTimeAsync(4_000);
+    await vi.advanceTimersByTimeAsync(4_000 + 7_200);
     await flushPromises();
     expect(wrapper.text()).toContain("输入工具没有写出文字");
 
