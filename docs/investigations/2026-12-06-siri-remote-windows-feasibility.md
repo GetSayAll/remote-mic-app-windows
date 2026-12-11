@@ -1,6 +1,6 @@
 # Siri Remote 第三代 Windows 可行性研究
 
-首个验证对象为 Apple Siri Remote 第三代 USB-C（A2854）。公开实现已在 Linux 上读取按键、触摸和麦克风数据。SayAll Windows 尚未验证能否以普通用户权限取得这些报告，三项能力均为 `deferred`。
+首个验证对象为 Apple Siri Remote 第三代 USB-C（A2854）。公开实现已在 Linux 上读取按键、触摸和麦克风数据。2026-12-11 在 Windows 11 真机完成首次普通用户权限验证：公开用户态接口下三项能力均不可读（详见下文「Windows 真机验证」）。
 
 配套文档见 [Windows 开发计划](../plan/2026-12-06-siri-remote-windows-plan.md)。
 
@@ -24,5 +24,16 @@
 | 语音 | 按住、松开可观测，且可取得完整音频帧。确认采样率、帧长度与断流恢复。 | 第三代参考为 48 kHz 单声道 Opus。解码和重采样后可验证现有 [16 kHz WASAPI 输出](../../crates/sayall-windows/src/audio.rs)。[ATVV 入口](../../crates/sayall-windows/src/ble.rs)仍用于原有遥控器。 |
 
 先验证公开 Windows HID 接口与 Raw Input。若按键可读而触摸或音频不可读，按能力单独记录结果，再决定原生支持范围。需要新增驱动或外部桥接设备时，先单独评估用户安装、签名、设备隔离和维护成本。
+
+## Windows 真机验证（2026-12-11）
+
+在 Windows 11（10.0.26300）与 MediaTek Bluetooth Adapter 上对一只 A2854 完成普通用户权限验证，测试细节见 [探针验收](../../Testing/WindowsSiriRemoteProbe.md)。
+
+- 配对广播与参考实现一致：Apple 厂商数据以 `07 0D` 开头并携带 HID 服务 `0x1812`，系统可完成 BLE 配对（加密保护级别）。
+- Windows 的 HID over GATT 驱动（`hidbthle.inf` / `mshidumdf`）对该设备启动失败（Code 10，状态 `0xC00000B9`），Raw Input 无法枚举到对应 HID 集合；公开论坛亦有同类现象报告（[EEVblog 讨论](https://www.eevblog.com/forum/projects/repurposing-the-apple-siri-remote-3rd-gen/)）。
+- 应用直接访问 GATT 时，`0x1812` 与 `0x181E` 被系统占用（`AccessDenied`）；厂商服务 `8341f2b4-…` 可读，但其通知特征在持续按键与触摸期间无数据。
+- 因此按键、触摸与语音三项能力在 Windows 公开用户态接口下均不可读。Linux 参考项目通过 BlueZ 直接读取 HID 报告，macOS 依赖 IOHIDManager，两者的既有实现不能直接推广到 Windows。
+
+后续若继续支持该型号，需要单独评估内核级 HID 主机/过滤驱动、厂商私有服务协议逆向，或等待 Windows 驱动修复；这些路径的成本、签名与维护边界需另行立项。
 
 以上为公开资料和源码对照。后续引用代码时须核对具体文件的许可证，并记录来源、提交和模块。目前结论仅覆盖 A2854 的研究范围。
