@@ -197,6 +197,21 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
 html { scrollbar-width: none; }
 html::-webkit-scrollbar { display: none; }
 button, input { font: inherit; }
+/* 2026-12-11 Andy：应用是原生窗口形态，界面文字不应被拖选/双击选中
+   （误拖会整屏高亮，看起来像网页而不是应用）。全局关闭选择，仅保留
+   需要输入或复制的内容：输入框、可编辑区（各组件另行声明 user-select:
+   text 的转写正文/分享码、以及下方 .diagnostic-output 同样保留）。 */
+html, body {
+  user-select: none;
+  -webkit-user-select: none;
+}
+input,
+textarea,
+select,
+[contenteditable="true"] {
+  user-select: text;
+  -webkit-user-select: text;
+}
 /* 焦点环：默认保留浏览器原生 :focus-visible 行为（纯键盘、辅助技术或从未
    使用指针的环境都能看到焦点指示），仅在最近一次交互是指针时抑制——
    body.pointer-nav 由 src/lib/focus-modality.ts 维护。
@@ -481,6 +496,9 @@ button:disabled { cursor: default; opacity: 0.55; }
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* 诊断日志是给用户/客服复制排查用的，全局禁止选择之外单独保留。 */
+  user-select: text;
+  -webkit-user-select: text;
 }
 /* 设置页顶部标识卡与通用分组：布局细节在 SettingsPage.vue 的 scoped 样式里，
    这里只保留跨页复用的应用图标尺寸。 */
@@ -1275,6 +1293,11 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   height: calc(100% - var(--update-banner-offset, 0px));
   min-height: 0;
   overflow: hidden;
+  /* 2026-12-11：按键触发时卡片外扩 2px 的橙色闪烁描边会被本容器的裁剪边
+     切掉（两列卡片贴左右边）。负外边距 + 等量内边距把裁剪边界对称外扩
+     3px、画进 .content 的页面留白里，内容盒宽度与卡片位置都不变。 */
+  margin-inline: -3px;
+  padding-inline: 3px;
 }
 .mapping-fixed-top {
   flex: 0 0 auto;
@@ -1291,9 +1314,11 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   min-height: 0;
   overflow-y: auto;
   /* 2026-12-09：顶部固定区已增高 8px，这里保留原有 10px 起始间距；
-     底栏删除后给内容底部留 8px 呼吸空间。 */
-  padding-top: 10px;
-  padding-bottom: 8px;
+     底栏删除后给内容底部留 8px 呼吸空间。
+     2026-12-11：与 .buttons-page.mapping-page 同法把裁剪边界外扩 3px，
+     让卡片闪烁描边完整显示；内边距抵消外边距，内容位置不变。 */
+  margin-inline: -3px;
+  padding: 10px 3px 8px;
 }
 .mapping-header-copy {
   flex: 1 1 auto;
