@@ -1,7 +1,7 @@
 # 电源键收进托盘后，主页键打开无线麦白屏
 
 - 发现日期：2026-12-11
-- 状态：已修复（自动化 passed；真机复测 deferred）
+- 状态：已修复（自动化 + 生产路径端到端 passed；RC001/RC003 真机复测 deferred）
 - 影响范围：1.9.92 本地包（含 WebView2 托盘内存回收 `a21076d7` 起的构建）；Windows 11；
   RC003；按键映射为「电源键 → 组合快捷键 Ctrl+W」「主页键 → 打开应用：无线麦 SayAll」
 - 功能点：按键映射「打开无线麦」+ 隐藏到托盘时的 WebView2 挂起
@@ -36,6 +36,15 @@
   - `cargo test -p sayall-windows-app --lib`：206 passed / 0 failed（2 ignored）
   - `cargo check -p sayall-windows-app --features runtime-simulation`：passed
   - `cargo fmt --all -- --check`：passed
+  - **生产路径端到端（2026-12-11，本地 1.9.93，`388dc6e3` + 本文档补充）**：通过组合动作
+    运行时（生产 `send_shortcut` / `open_application` 步骤，与真机同为 SendInput + `activate_or_launch`）
+    连跑两轮「Ctrl+W → 等计算器 → 打开无线麦」。日志依次出现
+    `window_close source=ctrl_w` → `suspend role=main reason=hide_to_tray passed` →
+    `app_launcher show_and_force_foreground self_window=true took_show_path=true` →
+    `webview feature=memory action=resume role=main reason=self_shown passed`，宏
+    `terminal_result=completed`；`PrintWindow` 截图页面正常渲染（设置页，无白屏）。
+    第二轮从「经 app_launcher 显示后」的状态再次 Ctrl+W 仍能收进托盘，确认 tao 可见性
+    缓存同步未回归。
   - 真机复测（同一按键映射执行 电源 → 主页）：**deferred**，需以含本修复的本地包在
     RC001/RC003 上分别执行；判据为窗口显示后紧跟
     `webview feature=memory action=resume role=main reason=self_shown` 且无白屏。
