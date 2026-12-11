@@ -1,0 +1,223 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'Testing/**'
+      - 'artifacts/**'
+      - 'Screenshots/**'
+      - '.gitignore'
+      - 'LICENSE'
+  pull_request:
+    # 2026-10-03 用户决定：纯文档 PR 恢复 paths-ignore，不产生任何 workflow run。
+    # 此前（2026-09-21）为避开“必需检查 gate 永不出现”而让文档 PR 也跑 gate；
+    # gate 必需检查已同步移除，纯文档改动的 CI 开销归零（见 BRANCH_MANAGEMENT.md）。
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'Testing/**'
+      - 'artifacts/**'
+      - 'Screenshots/**'
+      - '.gitignore'
+      - 'LICENSE'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# tauri.conf.json 配置 updater pubkey 后，bundle 构建需要 TAURI_SIGNING_PRIVATE_KEY；
+# Secret 未配置（PR/fork）时由 ensure-updater-signing-key.ps1 生成一次性临时密钥兜底。
+env:
+  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+
+concurrency:
+  group: windows-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # 触发本 workflow 即代表包含非文档改动（纯文档已在触发器被 paths-ignore 过滤）：
+  # verify 无条件运行完整校验。
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Ensure updater signing key (CI fallback for missing secret)
+        shell: pwsh
+        run: ./scripts/ensure-updater-signing-key.ps1
+
+      - name: Test frontend
+        run: pnpm test
+
+      - name: Build frontend
+        run: pnpm build
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Verify optional phone HID test broker
+        run: |
+          dotnet run --project tools/phone-hid-broker-tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tools/phone-hid-broker -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tools/phone-hid-relay-holder -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tools/phone-hid-broker-service -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:SAYALL_TEST_HID_FIXTURE = (Resolve-Path tools/phone-hid-broker-tests/bin/Debug/net10.0/ProtocolTests.dll).Path
+          cargo test -p sayall-windows --lib desktop_client_uses_dotnet_broker -- --ignored
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/phone-hid-relay-holder/integration-test.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/phone-hid-broker-service/test-install-service.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/phone-hid-broker-service/test-install-dir-acl.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      # tauri.conf 的 bundle.resources 声明了 sayall-mcp.exe，该文件不入库
+      # ⇒ tauri-build 在编译期就会校验路径存在，先暂存再编译（2026-09-27 PR #127 实测）。
+      # 2026-12-10 起彻底 frida-free：staging 只构建 MCP 服务，不再有 helper/gadget。
+      - name: Stage bundle resources (sayall-mcp; frida-free)
+        run: node scripts/stage-bundle-inputs.cjs
+
+      - name: Test Rust workspace
+        run: cargo test --workspace
+
+      - name: Check Windows Tauri host
+        run: cargo check --workspace
+
+      - name: Build Windows runtime simulation
+        shell: pwsh
+        run: |
+          $env:VITE_SAYALL_RUNTIME_SIMULATION = "1"
+          pnpm tauri build --no-bundle --features runtime-simulation
+
+      # 防回归（2026-10-03 本机实证）：补丁 build.frontendDist 误用 Windows 绝对路径时，
+      # tauri 会把它当单字母 scheme 的 URL，前端资源不嵌入、界面变成目录列表，
+      # 而哈希/签名/内嵌修订号全部正常——只有对 exe 做“资源键是否在二进制里”的检查才能发现。
+      - name: Verify frontend assets are embedded in the executable
+        shell: pwsh
+        run: ./scripts/verify-frontend-embedded.ps1
+
+      - name: Test Windows Tauri WebView and IPC runtime simulation
+        shell: pwsh
+        timeout-minutes: 3
+        run: ./scripts/test-windows-runtime-simulation.ps1
+
+  # 安装器构建与生命周期矩阵只在合入 main 后或人工点跑时执行。
+  # PR 仍由 verify 覆盖前端、Rust 和 runtime simulation，避免每次提交都重复
+  # 构建 NSIS 并执行耗时的安装、升级、降级和卸载测试。
+  installer:
+    name: Verify Windows installer lifecycle
+    needs: verify
+    if: >-
+      needs.verify.result == 'success' &&
+      github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Ensure updater signing key (CI fallback for missing secret)
+        shell: pwsh
+        run: ./scripts/ensure-updater-signing-key.ps1
+
+      # 2026-12-10 起彻底 frida-free：不再有 helper/gadget 与 arm64 双载荷；
+      # staging 只构建只读 MCP 服务。verify-windows-bundle.ps1 会对
+      # bundle.resources 与暂存目录做负向断言（任何 helper/frida 残留即失败）。
+      - name: Stage bundle resources (sayall-mcp; frida-free)
+        run: node scripts/stage-bundle-inputs.cjs
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # 手机语音服务载荷：安装包内携带自包含发布产物，安装器在 POSTINSTALL 里
+      # 自动部署服务并把 relay.allow 重钉到安装版 exe（换版后哈希变化无需手工重钉）。
+      - name: Stage phone voice service payload
+        run: node scripts/stage-phone-service.cjs
+
+      - name: Build predecessor NSIS upgrade fixture
+        shell: pwsh
+        run: ./scripts/build-windows-upgrade-fixture.ps1
+
+      - name: Build unsigned NSIS preview installer
+        run: pnpm tauri build --bundles nsis
+
+      # 防回归（2026-10-03 本机实证）：见 verify job 中同名步骤的注释。
+      - name: Verify frontend assets are embedded in the executable
+        shell: pwsh
+        run: ./scripts/verify-frontend-embedded.ps1
+
+      - name: Verify runtime simulation is absent from production build
+        shell: pwsh
+        run: ./scripts/verify-runtime-simulation-isolation.ps1
+
+      - name: Verify installer identity and create checksums
+        shell: pwsh
+        run: ./scripts/verify-windows-bundle.ps1
+
+      - name: Verify public repository boundary
+        shell: pwsh
+        run: ./scripts/verify-public-boundary.ps1
+
+      - name: Test install upgrade downgrade and uninstall matrix
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./scripts/test-windows-install-lifecycle-matrix.ps1
+
+      - name: Test silent per-machine install and uninstall
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./scripts/test-windows-silent-install.ps1
+
+      - name: Test installer graceful exit while the app is running
+        shell: pwsh
+        timeout-minutes: 12
+        run: ./scripts/test-windows-installer-graceful-exit.ps1
+
+      - name: Upload unsigned preview installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: sayall-windows-unsigned-preview-${{ github.sha }}
+          path: artifacts/windows-preview/
+          if-no-files-found: error
+          retention-days: 14

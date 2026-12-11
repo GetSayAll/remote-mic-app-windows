@@ -1,0 +1,221 @@
+name: Sync Windows CDN after release
+run-name: sync-windows-cdn ${{ github.event.release.tag_name || inputs.tag }}
+
+on:
+  release:
+    # Subscribe to every publish-like action. The job is idempotent, so a
+    # duplicate trigger is harmless. Releases created/published with the
+    # repository GITHUB_TOKEN can be suppressed by GitHub; the scheduled
+    # reconcile-windows-cdn workflow is the safety net for that case.
+    types: [published, prereleased, released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing published Windows release tag to sync
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-cdn-sync-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Trigger and verify website CDN sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      TARGET_REPO: GetSayAll/sayall-private-platform
+      SYNC_WORKFLOW: sync-windows-update-feeds.yml
+      FEED_SYNC_TOKEN: ${{ secrets.SAYALL_FEED_SYNC_TOKEN }}
+      GH_TOKEN: ${{ secrets.SAYALL_FEED_SYNC_TOKEN }}
+    steps:
+      - name: Validate tag and token
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Unsupported release tag: $TAG"
+            exit 1
+          }
+          test -n "$FEED_SYNC_TOKEN" || {
+            echo "::error::Missing SAYALL_FEED_SYNC_TOKEN. Add a fine-grained PAT with Actions: Read and write on $TARGET_REPO."
+            exit 1
+          }
+
+      - name: Dispatch website feed sync
+        id: dispatch
+        shell: bash
+        run: |
+          set -euo pipefail
+          before="$(gh run list --repo "$TARGET_REPO" --workflow "$SYNC_WORKFLOW" --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+          payload="$(jq -cn --arg tag "$TAG" '{ref:"main",inputs:{expected_tag:$tag,mode:"sync"}}')"
+          curl -fsS -X POST \
+            -H "Authorization: Bearer $FEED_SYNC_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/$TARGET_REPO/actions/workflows/$SYNC_WORKFLOW/dispatches" \
+            -d "$payload"
+          echo "Dispatched $SYNC_WORKFLOW for $TAG"
+
+      - name: Wait for website sync
+        shell: bash
+        env:
+          BEFORE: ${{ steps.dispatch.outputs.before }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 36); do
+            latest="$(gh run list --repo "$TARGET_REPO" --workflow "$SYNC_WORKFLOW" --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
+            if [ "$latest" != "$BEFORE" ] && [ "$latest" != "0" ]; then
+              gh run watch "$latest" --repo "$TARGET_REPO" --exit-status --interval 30
+              exit $?
+            fi
+            sleep 10
+          done
+          echo "::error::Timed out waiting for website feed sync run"
+          exit 1
+
+  updates-json:
+    name: Record published release in updates.json
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    # Serialize with reconcile-windows-cdn.yml. Both workflows use this group so
+    # they never create competing updates.json branches.
+    concurrency:
+      group: windows-updates-json
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout main (not the release tag)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Resolve release payload
+        id: release
+        shell: bash
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          if jq -e '.release.tag_name' "${GITHUB_EVENT_PATH:-/dev/null}" >/dev/null 2>&1; then
+            cp "$GITHUB_EVENT_PATH" release-event.json
+          else
+            [[ "$EVENT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              echo "::error::Unsupported release tag: $EVENT_TAG"
+              exit 1
+            }
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$EVENT_TAG" > release-event.json
+          fi
+          tag="$(jq -r '.release.tag_name // .tag_name' release-event.json)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Resolved release payload for $tag"
+
+      - name: Update updates.json
+        id: update
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check scripts/update-updates-json.mjs
+          node scripts/update-updates-json.mjs --event release-event.json
+          if git diff --quiet -- updates.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "updates.json is already current"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const data = JSON.parse(readFileSync("updates.json", "utf8"));
+            if (data.schemaVersion !== 1 || data.product !== "windows" || !Array.isArray(data.entries)) {
+              throw new Error("invalid updates.json");
+            }
+          '
+
+      - name: Create or update reviewable PR
+        if: steps.update.outputs.changed == 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          branch="automation/updates-json"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            # Reuse the open automation branch without force-pushing: merge main,
+            # then let the idempotent generator add only what is still missing.
+            git restore -- updates.json
+            git fetch origin "$branch"
+            git checkout -B "$branch" "origin/$branch"
+            git merge --no-edit origin/main
+            node scripts/update-updates-json.mjs --event release-event.json
+          else
+            git checkout -b "$branch"
+          fi
+
+          if git diff --quiet -- updates.json; then
+            echo "No updates.json change after rebasing on the automation branch"
+          else
+            git add updates.json
+            git commit -m "chore(updates): record Windows releases"
+          fi
+
+          git push origin "HEAD:refs/heads/$branch"
+
+          changed_files="$(git diff --name-only "origin/main...HEAD")"
+          if [ "$changed_files" != "updates.json" ]; then
+            echo "::error::Automation branch changed unexpected files: $changed_files"
+            exit 1
+          fi
+
+          pr_number="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // ""')"
+          if [ -z "$pr_number" ]; then
+            body="$(printf 'Automated record of published Windows releases in `updates.json`.\n\n- Release: %s\n- Generator: `scripts/update-updates-json.mjs`\n- This is a post-release record; it does not gate publishing.\n' "$TAG")"
+            if create_output="$(gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "chore(updates): record Windows releases" \
+              --body "$body" 2>&1)"; then
+              echo "Created PR: $create_output"
+              pr_number="$(gh pr view "$branch" --json number --jq .number)"
+            elif grep -q "organization does not allow GitHub Actions" <<<"$create_output"; then
+              compare_url="https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
+              echo "::warning::GitHub Actions cannot create PRs under the current organization policy."
+              echo "::notice::Open the prepared updates.json PR: $compare_url"
+              {
+                echo "### updates.json branch ready for review"
+                echo ""
+                echo "The organization policy blocks GitHub Actions from creating pull requests."
+                echo ""
+                echo "Open the PR: $compare_url"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            else
+              echo "$create_output"
+              exit 1
+            fi
+          fi
+          pr_url="https://github.com/$GITHUB_REPOSITORY/pull/$pr_number"
+          echo "updates.json PR: $pr_url"
+
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq '.allow_auto_merge')" = "true" ]; then
+            if gh pr merge "$pr_number" --squash --auto --delete-branch; then
+              echo "Auto-merge requested for $pr_url"
+            else
+              echo "::notice::Auto-merge could not be enabled (branch protection or checks); PR left open: $pr_url"
+            fi
+          else
+            echo "::notice::Auto-merge is disabled for this repository; PR left open: $pr_url"
+          fi
