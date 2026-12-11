@@ -1895,6 +1895,22 @@ fn should_probe_advertisement(
             && reconnect_attempt % ADVERTISEMENT_PROBE_INTERVAL == 0)
 }
 
+/// 本轮是否必须先扫描（纯逻辑，单测覆盖）。
+///
+/// 缺席态下**每一轮**都要有本轮的扫描结论：结论决定这一轮开不开门
+/// （见 `attempt_connection` 的 `target_absent_gate`）。没有结论就开门会退回
+/// 13.4 秒的盲开门空转；其余轮次沿用 `should_probe_advertisement` 的节律。
+fn probe_due_now(
+    reconnecting: bool,
+    reconnect_attempt: u32,
+    resumed_from_sleep: bool,
+    absent_known: bool,
+) -> bool {
+    reconnecting
+        && (absent_known
+            || should_probe_advertisement(reconnecting, reconnect_attempt, resumed_from_sleep))
+}
+
 /// 下一次尝试是否维持「遥控器不在空口」标记（纯判定，单测覆盖）。
 ///
 /// 本次探测给出结论就以探测为准（看到目标、或无线电全静默，都会清掉旧标记——
@@ -1946,7 +1962,15 @@ fn attempt_connection(
     let mut probed_remote_absent: Option<bool> = None;
     // 睡眠恢复的第 1 轮：见到目标就立刻收敛，别为了凑满窗口多等 2 秒。
     let stop_probe_on_target = resumed_from_sleep && reconnect_attempt == 0;
-    if should_probe_advertisement(reconnecting, reconnect_attempt, resumed_from_sleep) {
+    // 已确认缺席时每轮都要重新扫描（2026-12-11 20:15 现场）：这一轮的扫描结论
+    // 决定「要不要开门」——没有新结论就不能开门，否则又退回盲开。
+    let absent_known = reconnecting && lock(state).remote_absent;
+    if probe_due_now(
+        reconnecting,
+        reconnect_attempt,
+        resumed_from_sleep,
+        absent_known,
+    ) {
         spawn_adapter_capability_probe(AdapterProbeTrigger::FailureStreak {
             attempt: reconnect_attempt,
         });
@@ -1954,7 +1978,7 @@ fn attempt_connection(
             match advertisement_probe::probe_with_timeout(
                 reconnect_attempt,
                 address,
-                stop_probe_on_target,
+                stop_probe_on_target || absent_known,
             ) {
                 Ok(observation) => {
                     probed_remote_absent = Some(observation.target_absent());
@@ -1970,6 +1994,21 @@ fn attempt_connection(
         } else {
             gatt_note(advertisement_probe::probe_skipped_note(reconnect_attempt));
         }
+    }
+    // 探测已证明「无线电在工作、遥控器不在广播」时**不再开门**（2026-12-11 20:15）。
+    //
+    // 一轮盲开门的实测成本是 13.4 秒（5.7 秒建链 + 7.7 秒服务发现超时），而目标
+    // 不在广播时这一轮必定空转；用户按键唤醒遥控器的那一刻，我们只要在扫描里
+    // 见到它的广告就能在 0.1 秒内把门打开。因此缺席态改为「先扫描、见到才开门」。
+    // 探测失败（拿不到结论）时保持旧行为，开门兜底，避免扫描不可用导致死循环。
+    if reconnecting && probed_remote_absent == Some(true) {
+        let skip_error =
+            PlatformError::GattUnreachable("遥控器当前不在空口广播，本轮跳过开连接门".to_owned());
+        gatt_note(format!(
+            "ble_connect phase=skipped reason=target_absent_gate attempt={reconnect_attempt} elapsed_ms={}",
+            attempt_started.elapsed().as_millis()
+        ));
+        return Err(skip_error);
     }
     let previous = reconnecting.then(|| lock(state).clone());
     *lock(state) = ConnectionSnapshot {
@@ -6373,6 +6412,28 @@ mod tests {
                 "attempt {attempt} 不该探测"
             );
         }
+    }
+
+    #[test]
+    fn absent_state_scans_every_round_before_opening_the_door() {
+        // 2026-12-11 20:15 现场：缺席态仍盲开 13.4 秒的连接门，两轮才建链。
+        // 缺席时每一轮都必须先拿到本轮的扫描结论，再决定开不开门。
+        for attempt in [0, 1, 2, 3, 7, 8, 11, 25] {
+            assert!(
+                probe_due_now(true, attempt, false, true),
+                "attempt {attempt} 缺席态必须扫描"
+            );
+            assert!(
+                probe_due_now(true, attempt, true, true),
+                "attempt {attempt} 恢复链缺席态同样必须扫描"
+            );
+        }
+        // 非缺席时回到原节律：非恢复链 attempt 0 不扫，attempt 1 扫。
+        assert!(!probe_due_now(true, 0, false, false));
+        assert!(probe_due_now(true, 1, false, false));
+        assert!(!probe_due_now(true, 3, false, false));
+        // 主动连接永不扫描（与 `should_probe_advertisement` 同口径）。
+        assert!(!probe_due_now(false, 0, false, true));
     }
 
     #[test]
