@@ -18,7 +18,7 @@
 //! ```
 
 use crate::raw_input::RemoteButton;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use windows::core::GUID;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, FILETIME, WIN32_ERROR};
@@ -44,6 +44,43 @@ const EVENT_ID_PACKET: u16 = 402;
 const HCIRAW_KEYWORD: u64 = 0x8000_0000_0000_0000;
 const L2CAP_CID_ATT: u16 = 4;
 const REG_PARAMETERS_PATH: &str = r"SYSTEM\CurrentControlSet\Services\BthPort\Parameters";
+
+/// 安装器首次写入 BthPort 敏感日志配置时留下的「需重启生效」标记。
+pub const ETW_REBOOT_MARKER: &str = r"C:\ProgramData\SayAllService\etw-reboot-pending";
+
+fn boot_time() -> Option<std::time::SystemTime> {
+    let uptime_ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    std::time::SystemTime::now().checked_sub(std::time::Duration::from_millis(uptime_ms))
+}
+
+/// 纯判据：标记晚于本次开机时间 → 还没重启过（蓝牙栈尚未读到配置）。
+pub fn reboot_pending_from_times(
+    marker_mtime: Option<std::time::SystemTime>,
+    boot_time: Option<std::time::SystemTime>,
+) -> bool {
+    match (marker_mtime, boot_time) {
+        (Some(marker), Some(boot)) => marker > boot,
+        _ => false,
+    }
+}
+
+/// 存在安装器标记且尚未重启 → 遥控器按键要等重启后才生效。
+pub fn etw_reboot_pending() -> bool {
+    let path = std::path::Path::new(ETW_REBOOT_MARKER);
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    let mtime = metadata.modified().ok();
+    let boot = boot_time();
+    let pending = reboot_pending_from_times(mtime, boot);
+    if let (Some(mtime), Some(boot)) = (mtime, boot) {
+        if mtime <= boot && !pending {
+            // 已重启：配置已生效，清掉标记（失败无影响）。
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    pending
+}
 
 /// RC003 的服务 UUID（线上字节序 = 128 位 UUID 的小端表示，spike 实测原样）：
 /// ATVV 服务 `ab5e0001-5a21-4f05-bc7d-af01f617b664` 与小米供应商服务
@@ -126,6 +163,19 @@ pub fn parse_hci_disconnect(packet: &[u8]) -> Option<u16> {
 ///
 /// 参数布局：status:1 handle:2 role:1 peer_type:1 peer_addr:6 …
 /// （Enhanced 0x0A 的前 11 字节与 0x0E 相同；地址为 6 字节小端。）
+/// 显示序 u64（BluetoothLEDevice 地址）→ BthPort 事件里的 6 字节 LE 地址。
+pub fn address_bytes(address: u64) -> [u8; 6] {
+    let be = address.to_be_bytes();
+    [be[7], be[6], be[5], be[4], be[3], be[2]]
+}
+
+/// BthPort 事件里的 6 字节 LE 地址 → 显示序 u64。
+pub fn address_u64(bytes: &[u8; 6]) -> u64 {
+    u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], 0, 0,
+    ])
+}
+
 pub fn parse_le_connection_complete(packet: &[u8]) -> Option<(u16, [u8; 6])> {
     if packet.len() < 11 || packet[0] != 0x3E || !matches!(packet[1], 0x0E | 0x0A) {
         return None;
@@ -407,6 +457,15 @@ pub struct BindingState {
     ambiguous: bool,
     /// 恢复窗口：下一份可信报告只建立基线（§5.8 恢复规则）。
     recovering: bool,
+    /// 已按“预期地址”绑定的权威句柄：此后其他连接的发现响应一律忽略，
+    /// 避免多遥控器同时连接时被非目标设备拖入 ambiguous（fail-closed）。
+    authoritative: Option<u16>,
+    /// 观察到的连接↔地址（LE 6 字节）。预期地址晚于连接完成发布时，
+    /// 用它在下一拍直接绑定目标连接，不依赖 discovery（切换遥控器场景）。
+    connections: BTreeMap<u16, [u8; 6]>,
+    /// 会话切换时由“预期刚发布 + 最新发现”建立的绑定：此后其他连接的
+    /// 迟到发现一律忽略（直到下一次会话/释放），避免旧候选拖入歧义。
+    session_bound: bool,
 }
 
 impl BindingState {
@@ -457,8 +516,43 @@ impl BindingState {
         }
     }
 
+    /// 带“预期遥控器已知”信息的发现：应用已有明确目标时以最新发现为准
+    ///（切换会话的新链路），不因上一会话旧候选把调度拖入 fail-closed。
+    /// 权威连接（按预期地址确认）存在时仍只认它。
+    pub fn observe_discovery_expected(
+        &mut self,
+        connection: u16,
+        expected: Option<[u8; 6]>,
+        fresh: bool,
+    ) {
+        // 已知属于其他地址的连接：不参与候选/改绑（切换窗口内防误绑）。
+        if let (Some(expected), Some(&address)) = (expected, self.connections.get(&connection)) {
+            if address != expected {
+                return;
+            }
+        }
+        if fresh && expected.is_some() && self.authoritative.is_none() {
+            self.observed_candidates.clear();
+            self.bound = Some(connection);
+            self.epoch = self.epoch.wrapping_add(1);
+            self.tracker.release_all();
+            self.recovering = false;
+            self.ambiguous = false;
+            self.session_bound = true;
+            self.observed_candidates.insert(connection);
+            return;
+        }
+        self.observe_discovery(connection);
+    }
+
     /// 发现响应（已确认含 RC003 服务 UUID）→ 尝试绑定/记录候选。
+    /// 已按预期地址绑定权威句柄后，其他连接的发现不再参与候选。
     pub fn observe_discovery(&mut self, connection: u16) {
+        if (self.authoritative.is_some() || self.session_bound)
+            && self.bound.is_some_and(|bound| bound != connection)
+        {
+            return;
+        }
         self.observed_candidates.insert(connection);
         if self.observed_candidates.len() > 1 {
             self.ambiguous = true;
@@ -484,9 +578,11 @@ impl BindingState {
         address: &[u8; 6],
         expected: &[u8; 6],
     ) {
+        self.connections.insert(connection, *address);
         if address != expected {
             return;
         }
+        self.authoritative = Some(connection);
         self.observed_candidates.insert(connection);
         self.ambiguous = false;
         if self.bound != Some(connection) {
@@ -520,6 +616,47 @@ impl BindingState {
         Some(self.tracker.apply(usages))
     }
 
+    /// 与“应用正在用的遥控器”对齐：预期地址已知且观察到其连接完成时，
+    /// 直接绑定该连接（无需 discovery）。用于切换遥控器时连接完成早于地址
+    /// 发布（旧目标地址/空值导致 observe_connection_complete 当时未绑定）。
+    /// 返回需要补发的释放边沿（切换前按住状态）。
+    pub fn reconcile(&mut self, expected: Option<[u8; 6]>) -> Vec<KeyEdge> {
+        let Some(expected) = expected else {
+            return Vec::new();
+        };
+        let Some((&connection, _)) = self
+            .connections
+            .iter()
+            .find(|(_, address)| **address == expected)
+        else {
+            return Vec::new();
+        };
+        if self.bound == Some(connection) {
+            // 已绑定的正是预期连接：确认权威并清除历史候选造成的歧义
+            //（切换遥控器时两台设备的 discovery 各成候选 → ambiguous 会把
+            // 调度永久拖在 fail-closed，直到重启应用）。
+            self.authoritative = Some(connection);
+            self.ambiguous = false;
+            self.observed_candidates.clear();
+            self.observed_candidates.insert(connection);
+            return Vec::new();
+        }
+        let released = self.tracker.release_all();
+        self.bound = Some(connection);
+        self.authoritative = Some(connection);
+        self.ambiguous = false;
+        self.recovering = false;
+        self.observed_candidates.clear();
+        self.observed_candidates.insert(connection);
+        self.epoch = self.epoch.wrapping_add(1);
+        released
+    }
+
+    /// 断开某连接：清掉地址映射；返回是否需要释放绑定（调用方据此收尾）。
+    pub fn forget_connection(&mut self, connection: u16) {
+        self.connections.remove(&connection);
+    }
+
     /// 来源失效（关开关/断连/会话停止/睡眠/统计丢失）：解绑并合成全部抬起。
     /// 调用方随后应 `mark_recovering()`，恢复后的首份报告只建基线。
     pub fn release(&mut self) -> Vec<KeyEdge> {
@@ -527,6 +664,8 @@ impl BindingState {
         self.observed_candidates.clear();
         self.ambiguous = false;
         self.recovering = false;
+        self.authoritative = None;
+        self.session_bound = false;
         self.tracker.release_all()
     }
 
@@ -997,13 +1136,19 @@ impl EtwSession {
             let name = session_name_wide();
             let (mut holder, _size) = properties_buffer();
             let properties = holder.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
-            unsafe {
-                let _ = ControlTraceW(
+            let code = unsafe {
+                ControlTraceW(
                     CONTROLTRACE_HANDLE { Value: 0 },
                     windows::core::PCWSTR(name.as_ptr()),
                     properties,
                     EVENT_TRACE_CONTROL_STOP,
-                );
+                )
+            };
+            if code != ERROR_SUCCESS {
+                crate::ble::gatt_note(format!(
+                    "bthport_etw result=err reason=session_stop_failed status={}",
+                    code.0
+                ));
             }
             let _ = worker.join();
         }
@@ -1019,6 +1164,17 @@ impl Drop for EtwSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reboot_marker_newer_than_boot_means_pending() {
+        let boot = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let before_boot = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(90);
+        let after_boot = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(110);
+        assert!(reboot_pending_from_times(Some(after_boot), Some(boot)));
+        assert!(!reboot_pending_from_times(Some(before_boot), Some(boot)));
+        assert!(!reboot_pending_from_times(None, Some(boot)));
+        assert!(!reboot_pending_from_times(Some(after_boot), None));
+    }
 
     fn full_packet(connection: u16, att: &[u8]) -> Vec<u8> {
         let mut packet = Vec::new();
@@ -1169,6 +1325,86 @@ mod tests {
         let edges = state.release();
         assert!(edges.is_empty());
         assert_eq!(state.bound_handle(), None);
+    }
+
+    #[test]
+    fn expected_known_discovery_prefers_latest_and_rejects_known_other() {
+        let mut state = BindingState::default();
+        let target = [0x6B, 0xB7, 0xB1, 0x40, 0x55, 0xE8];
+        let other = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        // 另一台遥控器的连接已知（映射到 other 地址，但预期地址是 target）。
+        state.observe_connection_complete(0x0200, &other, &target);
+        // 未知连接的新发现（预期刚发布）→ 直接改绑。
+        state.observe_discovery_expected(0x0300, Some(target), true);
+        assert_eq!(state.bound_handle(), Some(0x0300));
+        assert!(state.is_dispatch_ready());
+        // 已知非目标连接的发现不得把绑定抢走。
+        state.observe_discovery_expected(0x0200, Some(target), true);
+        assert_eq!(state.bound_handle(), Some(0x0300));
+        assert!(state.is_dispatch_ready());
+        // 会话绑定后，非目标的迟到发现忽略。
+        state.observe_discovery_expected(0x0400, Some(target), false);
+        assert_eq!(state.bound_handle(), Some(0x0300));
+        assert!(state.is_dispatch_ready());
+    }
+
+    #[test]
+    fn reconcile_clears_ambiguity_for_expected_connection() {
+        let mut state = BindingState::default();
+        let target = [0x6B, 0xB7, 0xB1, 0x40, 0x55, 0xE8];
+        let other = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        state.observe_connection_complete(0x0300, &target, &other);
+        // 两台遥控器的发现响应各成候选 → ambiguous（fail-closed）。
+        state.observe_discovery(0x0200);
+        state.observe_discovery(0x0300);
+        assert!(!state.is_dispatch_ready());
+        // 预期地址确认后，歧义清除、权威确立、调度就绪。
+        let _ = state.reconcile(Some(target));
+        assert_eq!(state.bound_handle(), Some(0x0300));
+        assert!(state.is_dispatch_ready());
+    }
+
+    #[test]
+    fn reconcile_binds_expected_connection_without_discovery() {
+        let mut state = BindingState::default();
+        let target = [0x6B, 0xB7, 0xB1, 0x40, 0x55, 0xE8];
+        let other = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        // 连接完成早于预期地址发布：当时 expected 是旧地址/空，未绑定。
+        state.observe_connection_complete(0x0200, &target, &other);
+        assert_eq!(state.bound_handle(), None);
+        // 地址发布后的下一拍 reconcile 直接绑定目标连接。
+        let _ = state.reconcile(Some(target));
+        assert_eq!(state.bound_handle(), Some(0x0200));
+        assert!(state.is_dispatch_ready());
+        // 已绑定后重复 reconcile 不再产生副作用。
+        assert!(state.reconcile(Some(target)).is_empty());
+        // 断开清理连接表；再次 reconcile 不绑定。
+        state.forget_connection(0x0200);
+        state.release();
+        let _ = state.reconcile(Some(target));
+        assert_eq!(state.bound_handle(), None);
+    }
+
+    #[test]
+    fn authoritative_binding_ignores_other_connection_discovery() {
+        let mut state = BindingState::default();
+        let expected = [0x6B, 0xB7, 0xB1, 0x40, 0x55, 0xE8];
+        state.observe_connection_complete(0x0200, &expected, &expected);
+        assert_eq!(state.bound_handle(), Some(0x0200));
+        assert!(state.is_dispatch_ready());
+
+        // 另一台遥控器的发现响应不得把状态拖入 ambiguous（fail-closed）。
+        state.observe_discovery(0x0300);
+        assert_eq!(state.bound_handle(), Some(0x0200));
+        assert!(state.is_dispatch_ready());
+
+        // 非目标连接的 0x0064 通知不产生边沿；目标连接正常。
+        assert!(state
+            .observe_notification(0x0300, false, &[0x0028])
+            .is_none());
+        assert!(state
+            .observe_notification(0x0200, false, &[0x0028])
+            .is_some());
     }
 
     #[test]

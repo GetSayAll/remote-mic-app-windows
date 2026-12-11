@@ -10,14 +10,18 @@ import {
   getMembershipAccountSummary,
   getOnboardingState,
   getRuntimeSnapshot,
+  getSetupRequirements,
   hideMainWindow,
+  openVbCableDownloadPage,
   subscribeButtonProfileOpenFile,
   takeButtonProfilesOpenFile,
   takeUpdateCompletedVersion,
   type AppIconIdentifier,
   type RuntimeSnapshot,
+  type SetupRequirements,
 } from "./lib/bridge";
 import { profileAccountLabel } from "./lib/profile";
+import { buildSetupNotice } from "./lib/setup-readiness";
 import { reportFrontendEvent } from "./lib/frontend-diagnostics";
 import { readOnboardingStateWithRetry } from "./lib/onboarding-startup";
 import { useAppUpdate } from "./lib/app-update";
@@ -119,6 +123,8 @@ function onAppIconChanged(event: Event): void {
 
 /** 未完成首次设置时进入向导（激活开关见 ONBOARDING_WIZARD_ENABLED）。 */
 const showOnboarding = ref(false);
+/** 向导状态读取完成前不显示主界面横幅，避免新用户启动时闪一下。 */
+const onboardingStateResolved = ref(false);
 
 /**
  * 「无线麦已更新」（2026-10-19，对齐 Mac `showUpdateCompletedAlert`）：
@@ -138,6 +144,68 @@ function closeUpdateCompletedDialog(): void {
 }
 
 /**
+ * 覆盖升级/应用内升级后的按键待重启提示（2026-12-10）：只要本机还没重启过，
+ * 就在所有页面顶部显示；文案按 VB-CABLE 已装/未装区分，避免把用户推去重启两次。
+ */
+const setupRequirements = ref<SetupRequirements | null>(null);
+const rebootBannerFeedback = ref("");
+const openingRebootBannerPage = ref(false);
+let setupRefreshGeneration = 0;
+
+const rebootBannerNotice = computed(() =>
+  buildSetupNotice(setupRequirements.value, "main"),
+);
+const rebootBannerVisible = computed(
+  () =>
+    onboardingStateResolved.value &&
+    !showOnboarding.value &&
+    rebootBannerNotice.value !== null,
+);
+
+async function refreshSetupRequirements(): Promise<void> {
+  const generation = ++setupRefreshGeneration;
+  try {
+    const next = await getSetupRequirements();
+    if (generation !== setupRefreshGeneration) return;
+    setupRequirements.value = next;
+  } catch {
+    // 读取失败保持上一次结果；升级提示不是功能路径。
+  }
+}
+
+function handleSetupWindowFocus(): void {
+  // 没有待重启的按键配置时，主界面不需要再枚举音频端点。
+  if (setupRequirements.value && !setupRequirements.value.rebootRequired) return;
+  void refreshSetupRequirements();
+}
+
+async function openRebootBannerDownload(): Promise<void> {
+  if (openingRebootBannerPage.value) return;
+  openingRebootBannerPage.value = true;
+  rebootBannerFeedback.value = "";
+  try {
+    await openVbCableDownloadPage();
+    reportFrontendEvent({
+      event: "setup_banner",
+      phase: "completed",
+      result: "passed",
+      reason: "open_vb_cable_page",
+    });
+    rebootBannerFeedback.value = t("已打开官方下载页；安装完成后重启一次电脑");
+  } catch {
+    reportFrontendEvent({
+      event: "setup_banner",
+      phase: "completed",
+      result: "failed",
+      reason: "open_vb_cable_page_failed",
+    });
+    rebootBannerFeedback.value = t("无法打开下载页，请重试。");
+  } finally {
+    openingRebootBannerPage.value = false;
+  }
+}
+
+/**
  * 运行时仿真冒烟（构建期 `VITE_SAYALL_RUNTIME_SIMULATION=1`）跑的是**主界面**旅程
  * （`src/runtime-simulation.ts`：连接 / 按键 / 设置等页面 + IPC），不是首启体验。
  * 它用全新的隔离状态目录启动，状态判定必然走向导；向导一渲染，旅程等待的导航与
@@ -152,6 +220,8 @@ function onOnboardingCompleted(): void {
   // 完成后落到「连接」页：先看到四项就绪状态，再开始日常使用。
   // 完成事件由向导壳在提交成功处上报（带耗时），这里不重复上报。
   activePage.value = "connection";
+  // 向导完成后主界面接管：再读一次，确保“按键待重启”不会因向导卸载而静默消失。
+  void refreshSetupRequirements();
 }
 
 /** 设置页「重新运行向导」：向导状态已由设置页重置为进行中，这里切回向导。 */
@@ -307,6 +377,10 @@ onMounted(async () => {
   }
   window.addEventListener("keydown", handleWindowKeydown, true);
   window.addEventListener(APP_ICON_CHANGED_EVENT, onAppIconChanged);
+  window.addEventListener("focus", handleSetupWindowFocus);
+  // 首次安装/覆盖升级后：读取一次联合准备状态；焦点回来时再刷新
+  //（用户在安装器里装完 VB-CABLE 回到应用，文案要变成“重启一次即可”）。
+  void refreshSetupRequirements();
   // 首次使用向导：读取向导状态决定是否进入向导模式。启动早期 IPC 可能尚未就绪，
   // 读取做有界重试（2026-12-01，见 lib/onboarding-startup.ts）；仍失败不阻断启动
   // （日志已记录失败原因，用户仍可用主界面）。仿真冒烟构建跳过（见上方说明）。
@@ -316,6 +390,7 @@ onMounted(async () => {
       showOnboarding.value = onboardingState.isActive;
     }
   }
+  onboardingStateResolved.value = true;
   // 更新完成提示（对齐 Mac `showUpdateCompletedAlert`）：只在「本次启动前刚完成更新」
   // 时出现一次。Mac 在窗口显示后立即弹（向导未完成时同样弹），这里也照做；
   // 版本号由 Rust 取走即清空，所以重载页面不会重复弹。
@@ -370,6 +445,7 @@ onUnmounted(() => {
   if (profileLabelTimer) clearInterval(profileLabelTimer);
   window.removeEventListener("keydown", handleWindowKeydown, true);
   window.removeEventListener(APP_ICON_CHANGED_EVENT, onAppIconChanged);
+  window.removeEventListener("focus", handleSetupWindowFocus);
   window.removeEventListener("scroll", keepWindowAtTop);
 });
 </script>
@@ -377,6 +453,28 @@ onUnmounted(() => {
 <template>
   <div class="window-frame">
     <WindowTitleBar />
+    <section
+      v-if="rebootBannerVisible && rebootBannerNotice"
+      class="reboot-banner"
+      role="status"
+    >
+      <div class="reboot-banner-copy">
+        <strong>{{ t(rebootBannerNotice.title) }}</strong>
+        <span>{{ t(rebootBannerNotice.body) }}</span>
+        <span v-if="rebootBannerFeedback" class="reboot-banner-feedback">
+          {{ rebootBannerFeedback }}
+        </span>
+      </div>
+      <button
+        v-if="rebootBannerNotice.actionLabel"
+        class="reboot-banner-action"
+        type="button"
+        :disabled="openingRebootBannerPage"
+        @click="openRebootBannerDownload"
+      >
+        {{ openingRebootBannerPage ? t("正在打开…") : t(rebootBannerNotice.actionLabel) }}
+      </button>
+    </section>
     <OnboardingPage
       v-if="showOnboarding"
       class="window-body"
@@ -417,6 +515,7 @@ onUnmounted(() => {
     <UpdateCompletedDialog
       v-if="updateCompletedVersion"
       :version="updateCompletedVersion"
+      :reboot-note="rebootBannerNotice ? t(rebootBannerNotice.body) : ''"
       @close="closeUpdateCompletedDialog"
     />
   </div>

@@ -4,17 +4,13 @@ import {
   beginKeyObservation,
   completeOnboarding,
   connectRemote,
-  disableRc003Capture,
-  enableRc003Capture,
   endKeyObservation,
   getImeStatus,
   getAudioSnapshot,
-  getCaptureSupport,
   getOnboardingState,
   getOtherVoiceHotkey,
-  getRc003BridgeSnapshot,
-  getRc003TaskStatus,
   getRuntimeSnapshot,
+  getSetupRequirements,
   getTypelessInstallation,
   getVokieInstallation,
   getVoiceHoldHotkey,
@@ -41,28 +37,19 @@ import {
   type AudioEndpoint,
   type AudioSnapshot,
   type ButtonEdge,
-  type CaptureSupport,
   type KeyChord,
   type KeyCode,
   type PairedRemote,
-  type Rc003CaptureHealth,
-  type Rc003CaptureUnavailable,
-  type Rc003TaskStatus,
   type RemoteButton,
   type RuntimeSnapshot,
+  type SetupRequirements,
   type TypelessInstallation,
   type VoiceInputTool,
+  type VoiceSessionState,
   type VokieInstallation,
 } from "../lib/bridge";
-import {
-  captureFailureText,
-  captureInactiveText,
-  captureSwitchState,
-  normalizeCaptureHealth,
-  normalizeCaptureUnavailable,
-  shouldShowCaptureInactive,
-} from "../lib/capture-switch";
 import { t } from "../lib/i18n";
+import { buildSetupNotice } from "../lib/setup-readiness";
 import { reportOnboardingEvent } from "../onboarding/diagnostics";
 import { voiceFailureText } from "../onboarding/voice-failure-text";
 import { normalizeVoiceAudioHealth } from "../lib/voice-audio-health";
@@ -100,13 +87,11 @@ import {
 import AudioStep from "../onboarding/steps/AudioStep.vue";
 import CompleteStep from "../onboarding/steps/CompleteStep.vue";
 import ControlsStep from "../onboarding/steps/ControlsStep.vue";
-import FullKeyStep from "../onboarding/steps/FullKeyStep.vue";
 import RemoteStep from "../onboarding/steps/RemoteStep.vue";
 import VoiceTestStep from "../onboarding/steps/VoiceTestStep.vue";
 import VoiceToolStep from "../onboarding/steps/VoiceToolStep.vue";
 import WelcomeStep from "../onboarding/steps/WelcomeStep.vue";
 import { isOnboardingControlButton } from "../onboarding/control-buttons";
-import EnhancedCaptureConfirmDialog from "../components/EnhancedCaptureConfirmDialog.vue";
 
 const props = defineProps<{ runtime: RuntimeSnapshot | null }>();
 const emit = defineEmits<{ completed: [] }>();
@@ -114,6 +99,14 @@ const emit = defineEmits<{ completed: [] }>();
 const step = ref<OnboardingStep>("welcome");
 const stateReadFailed = ref(false);
 const saveMessage = ref("");
+/** 首次安装/升级后：一次重启是否同时覆盖语音设备和遥控器按键。 */
+const setupRequirements = ref<SetupRequirements | null>(null);
+const setupFeedback = ref("");
+const rebootPending = computed(() => setupRequirements.value?.rebootRequired === true);
+const vbCableServiceInstalled = computed(
+  () => setupRequirements.value?.vbCableServiceInstalled === true,
+);
+const setupNotice = computed(() => buildSetupNotice(setupRequirements.value, "onboarding"));
 // 「配置有问题？」二维码弹窗：只在本页打开/关闭，不写任何状态。
 const helpDialogOpen = ref(false);
 const wizardStartedAt = Math.round(performance.now());
@@ -178,10 +171,6 @@ function heartbeatDetail(): string | undefined {
       // 连接阶段 / BLE 语音 / Raw Input 阶段 / 接口数 / 报文与边沿计数 / 重连次数 /
       // 设备数 / 按键观察 / 错误位，全部脱敏为稳定 token。
       return currentRemoteState();
-    case "full_key":
-      return `capture_${rc003Status.value?.enabled ? 1 : 0}_available_${
-        captureSupport.value?.available === false ? 0 : 1
-      }`;
     case "controls":
       return `d_${observedButtons.value.size}_${currentRemoteState({
         includeDeviceCount: false,
@@ -322,6 +311,52 @@ const audioMessage = ref("");
 const selectingEndpointId = ref("");
 const openingVbCablePage = ref(false);
 
+let setupRefreshGeneration = 0;
+
+/** 联合准备状态：按键待重启 / VB-CABLE 未装 / 已装待重启 / 已就绪。 */
+async function refreshSetupRequirements(): Promise<void> {
+  const generation = ++setupRefreshGeneration;
+  try {
+    const next = await getSetupRequirements();
+    if (generation !== setupRefreshGeneration) return;
+    setupRequirements.value = next;
+  } catch {
+    // 读取失败保留上一次结果；准备提示不是功能路径，不打断向导。
+  }
+}
+
+function handleSetupWindowFocus(): void {
+  const current = setupRequirements.value;
+  // 已重启且语音就绪时无需再枚举音频端点；其余状态（含首次读取失败）在
+  // 从 VB-CABLE 安装器返回后刷新一次。
+  if (current && !current.rebootRequired && current.vbCableEndpointPresent) return;
+  void refreshSetupRequirements();
+}
+
+/** 顶部联合提示里的「打开 VB-CABLE 下载页」；安装完成后靠窗口焦点回来刷新。 */
+async function openSetupVbCablePage(): Promise<void> {
+  if (openingVbCablePage.value) return;
+  openingVbCablePage.value = true;
+  setupFeedback.value = "";
+  const started = performance.now();
+  reportStepAction(step.value, "open_vb_cable_page", "unknown");
+  try {
+    await openVbCableDownloadPage();
+    setupFeedback.value = t("已打开官方下载页；安装需要管理员权限，完成后请重启电脑");
+    reportStepAction(step.value, "open_vb_cable_page", "passed", {
+      elapsedMs: actionElapsed(started),
+    });
+  } catch (error) {
+    logRawError("open_vb_cable_page", error);
+    setupFeedback.value = t("无法打开下载页，请重试。");
+    reportStepAction(step.value, "open_vb_cable_page", "failed", {
+      elapsedMs: actionElapsed(started),
+    });
+  } finally {
+    openingVbCablePage.value = false;
+  }
+}
+
 // ---- 输入工具步骤 ----
 const stagedTool = ref<VoiceInputTool | null>(null);
 /** 本次加载是否已读过输入工具配置（重启后落在⑥步时补读一次，见步骤 watcher）。 */
@@ -330,121 +365,6 @@ let voiceToolStateLoaded = false;
 const configuredTool = ref<VoiceInputTool | null>(null);
 const currentHotkey = ref<KeyChord | null>(null);
 const otherKeys = ref<KeyCode[] | null>(null);
-const rc003Status = ref<Rc003TaskStatus | null>(null);
-const captureBusy = ref(false);
-const showCaptureConfirm = ref(false);
-const captureHint = ref("");
-/** 「全按键支持」本机支持情况；null = 尚未读到，按可用处理（与按键页同口径）。 */
-const captureSupport = ref<CaptureSupport | null>(null);
-const captureStatusLoading = ref(false);
-const captureLoadFailed = ref(false);
-/** 迟到回调保护：每次进入第④步都换一代，旧读取结果不得覆盖新状态。 */
-let fullKeyLoadGeneration = 0;
-const CAPTURE_FAILURE_NAME = "全按键支持";
-const captureSupportUnavailable = computed(() => captureSupport.value?.available === false);
-/** 第④步开关旁唯一允许出现的文字：操作失败优先，其次读取失败。 */
-const fullKeyFailure = computed(() => {
-  if (captureLoadFailed.value) {
-    return t("读取全按键支持状态失败；可以重新进入这一步，或先继续。");
-  }
-  return captureFailureText(captureHint.value, CAPTURE_FAILURE_NAME);
-});
-
-/**
- * 「全按键支持」的**实际生效状态**（2026-11-25）。
- *
- * 与按键页同一来源（`get_rc003_bridge_snapshot` 的 `captureHealth`）。
- * 向导以前只看 `enabled`（用户意图）与本机架构，助手根本没连上时仍显示「已开启」，
- * 第⑥步必然失败且卡片写错原因。这里 5 s 轮询一次，开着但没生效时在开关旁/测试页
- * 明确说一句（文案复用 `captureInactiveText`，不新增措辞）。
- */
-const captureHealth = ref<Rc003CaptureHealth | "unknown">("unknown");
-const captureHealthReason = ref<Rc003CaptureUnavailable | "unknown">("unknown");
-let captureHealthTimer: number | null = null;
-let captureHealthSerial = 0;
-let lastCaptureHealthLog = "";
-
-const CAPTURE_HEALTH_POLL_MS = 5_000;
-
-function captureHealthDetail(): string {
-  return `health_${captureHealth.value}_reason_${captureHealthReason.value}`;
-}
-
-async function refreshCaptureHealth(forceReadLog = false): Promise<void> {
-  const serial = ++captureHealthSerial;
-  try {
-    const snapshot = await getRc003BridgeSnapshot();
-    if (serial !== captureHealthSerial) return;
-    captureHealth.value = normalizeCaptureHealth(snapshot?.captureHealth);
-    captureHealthReason.value = normalizeCaptureUnavailable(snapshot?.captureUnavailable);
-    const token = captureHealthDetail();
-    if (forceReadLog || lastCaptureHealthLog !== token) {
-      lastCaptureHealthLog = token;
-      reportOnboardingEvent({
-        kind: "capture",
-        result: "passed",
-        reason: forceReadLog ? "read" : "changed",
-        step: step.value,
-        detail: token,
-      });
-    }
-  } catch {
-    if (serial !== captureHealthSerial) return;
-    captureHealth.value = "unknown";
-    captureHealthReason.value = "unknown";
-    // 读不到只留一次：5 s 轮询失败不能把日志刷满；下一次成功会重置。
-    if (lastCaptureHealthLog !== "read_failed") {
-      lastCaptureHealthLog = "read_failed";
-      reportOnboardingEvent({
-        kind: "capture",
-        result: "failed",
-        reason: "read_failed",
-        step: step.value,
-      });
-    }
-  }
-}
-
-/** 第④/⑤/⑥步需要看捕获是否真的生效；进入时立即读一次，之后 5 s 复查。 */
-function startCaptureHealthPolling(): void {
-  stopCaptureHealthPolling();
-  lastCaptureHealthLog = "";
-  void refreshCaptureHealth(true);
-  captureHealthTimer = window.setInterval(
-    () => void refreshCaptureHealth(false),
-    CAPTURE_HEALTH_POLL_MS,
-  );
-}
-
-function stopCaptureHealthPolling(): void {
-  // 离开步骤时让在途读取失效：迟到的捕获状态不得写进下一步或新会话。
-  captureHealthSerial += 1;
-  if (captureHealthTimer !== null) {
-    window.clearInterval(captureHealthTimer);
-    captureHealthTimer = null;
-  }
-}
-
-/** 第④步开关旁的「开着但没生效」提示；其余状态沿用原「已开启 / 可继续」。 */
-const fullKeyHealthText = computed<string | null>(() => {
-  const health = captureHealth.value;
-  if (health === "unknown") return null;
-  const visible = shouldShowCaptureInactive({
-    switchState: captureSwitchState({
-      enabled: rc003Status.value?.enabled === true,
-      busy: captureBusy.value,
-      unsupported: captureSupportUnavailable.value,
-    }),
-    health,
-    linkReady: CONNECTED_PHASES.includes(
-      props.runtime?.platform.connection.phase ?? "idle",
-    ),
-  });
-  return visible
-    ? captureInactiveText(t(CAPTURE_FAILURE_NAME), captureHealthReason.value)
-    : null;
-});
-
 const vokie = ref<VokieInstallation | null>(null);
 const typeless = ref<TypelessInstallation | null>(null);
 const typelessRunning = computed(() => typeless.value?.running === true);
@@ -534,8 +454,29 @@ const blockMessage = computed(() => {
   ) {
     return t("Vokie 和 Typeless 正在运行，都会抢右 Alt；请先退出它们，再继续。");
   }
+  // 首次安装/升级未重启时，Raw Input 的 awaiting 不是配对故障，而是按键
+  // 配置尚未生效：别再引导用户去重新配对（2026-12-10 审计）。
+  if (gate.value.code === "remote.hid_interface_missing" && rebootPending.value) {
+    return vbCableServiceInstalled.value
+      ? t("按键要等重启一次电脑后才能用；重启前按键暂时不能用。")
+      : t("按键要等重启一次电脑后才能用；先安装 VB-CABLE，再一起重启，只需这一次。");
+  }
+  if (gate.value.code === "audio.install_required" && vbCableServiceInstalled.value) {
+    return t("重启一次电脑后再继续。");
+  }
   return gate.value.code ? t(BLOCK_COPY[gate.value.code]) : "";
 });
+/** 第②步/第③步已有同内容的步骤卡时，不再重复显示全局提示（只保留一处下载入口）。 */
+const setupNoticeVisible = computed(
+  () =>
+    setupNotice.value !== null &&
+    !(
+      step.value === "remote" &&
+      gate.value.code === "remote.hid_interface_missing" &&
+      rebootPending.value
+    ) &&
+    !(step.value === "audio" && gate.value.code === "audio.install_required"),
+);
 const continueEnabled = computed(() => {
   if (!gate.value.ok) return false;
   if (step.value === "complete") return true;
@@ -565,9 +506,6 @@ const sidePanel = computed(() => {
     scanningAudio: scanningAudio.value,
     tool,
     hotkeyReady: tool !== null && (tool !== "other" || otherKeys.value !== null),
-    captureEnabled: rc003Status.value?.enabled === true,
-    captureAvailable: captureSupport.value?.available !== false,
-    captureAdminRequired: captureSupport.value?.reason === "admin_required",
     vokieRunning: vokie.value?.running === true,
     typelessRunning: typelessRunning.value,
     voicePhase: voicePhase.value,
@@ -591,7 +529,7 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "remote.hid_interface_missing":
     "Windows 还没有识别到这支遥控器的按键通道。打开蓝牙设置重新配对。",
   "remote.button_not_ready":
-    "连接已就绪。按一下遥控器上的除返回 / 音量+ / 音量−以外的键（如主页、OK、方向键），这三键要等后面开启全按键支持后才能使用，另外不要按语音键。",
+    "连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。",
   "audio.install_required": "这台电脑还没有 VB-CABLE 语音设备，先安装再继续。",
   "audio.not_selected": "选择带「推荐」标记的语音设备，再继续。",
   "audio.not_ready": "语音设备没准备好；重新选择或刷新设备列表后再试。",
@@ -685,9 +623,6 @@ watch(
     if (current === "remote" || current === "controls") {
       void startButtonObservation();
     }
-    if (current === "full_key") {
-      void prepareFullKeyStep();
-    }
     if (current === "audio") {
       void refreshAudioDevices(true);
     }
@@ -701,11 +636,6 @@ watch(
         void prepareVoiceToolStep();
       }
       void startVoiceTestSession();
-    }
-    if (current === "full_key" || current === "voice_tool" || current === "voice_test") {
-      startCaptureHealthPolling();
-    } else {
-      stopCaptureHealthPolling();
     }
     // 离开第⑤步后，启动成功后的自动复查不能再把状态写回来。
     if (current !== "voice_tool") {
@@ -758,6 +688,10 @@ onMounted(async () => {
   window.addEventListener("resize", scheduleLayoutReport);
   window.visualViewport?.addEventListener("resize", scheduleLayoutReport);
   window.addEventListener("focus", handleVoiceToolWindowFocus);
+  window.addEventListener("focus", handleSetupWindowFocus);
+  // 首次安装/升级后：联合判断“按键待重启 + VB-CABLE 已装/未装”，
+  // 避免在欢迎页就把用户推去为按键重启、到语音设备步骤再重启第二次。
+  void refreshSetupRequirements();
   await restoreStep();
 });
 
@@ -771,6 +705,7 @@ onUnmounted(() => {
   window.removeEventListener("resize", scheduleLayoutReport);
   window.visualViewport?.removeEventListener("resize", scheduleLayoutReport);
   window.removeEventListener("focus", handleVoiceToolWindowFocus);
+  window.removeEventListener("focus", handleSetupWindowFocus);
   voiceToolFocusCheckGeneration += 1;
   if (layoutReportTimer !== null) {
     window.clearTimeout(layoutReportTimer);
@@ -782,7 +717,6 @@ onUnmounted(() => {
   }
   stopButtonObservation();
   stopVoiceTestSession();
-  stopCaptureHealthPolling();
   stopVoiceToolLaunchPoll("cancelled");
   // 安全网：向导卸载（完成/退出）时恢复映射执行；进程退出后内存态自然复位。
   if (mappingSuspended.value) {
@@ -1228,7 +1162,9 @@ async function refreshAudioDevices(autoSelect: boolean): Promise<void> {
     } else {
       audioMessage.value = recommended.length
         ? t("已检测到 {count} 个 VB-CABLE 语音设备", { count: recommended.length })
-        : t("没有检测到 VB-CABLE；安装完成后要重启电脑，再回来重新检测");
+        : vbCableServiceInstalled.value
+          ? t("暂未检测到语音设备。")
+          : t("没有检测到 VB-CABLE；安装完成后要重启电脑，再回来重新检测");
     }
     reportAudioRoute();
     reportStepAction("audio", "refresh_endpoints", "passed", {
@@ -1309,58 +1245,6 @@ async function openDownloadPage(): Promise<void> {
   }
 }
 
-// ---- 全按键支持步骤（可选增强）----
-
-/**
- * 进入第④步时读取开关与本机支持情况。读取失败不阻断继续（这一步是可选增强），
- * 但要在开关旁说明；迟到结果按代数丢弃，不得覆盖重新进入后的新状态。
- */
-async function prepareFullKeyStep(): Promise<void> {
-  const generation = ++fullKeyLoadGeneration;
-  captureStatusLoading.value = true;
-  captureLoadFailed.value = false;
-  captureHint.value = "";
-  const started = performance.now();
-  reportStepAction("full_key", "read_capture_state", "unknown");
-  try {
-    const [status, support] = await Promise.all([
-      getRc003TaskStatus(),
-      getCaptureSupport().catch(() => null),
-    ]);
-    if (generation !== fullKeyLoadGeneration || step.value !== "full_key") {
-      // 用户已离开：迟到结果丢弃，但仍要给本次 action 一个终态（begin/end 必须成对）。
-      reportStepAction("full_key", "read_capture_state", "passed", {
-        detail: "stale",
-        elapsedMs: actionElapsed(started),
-      });
-      return;
-    }
-    rc003Status.value = status;
-    if (support) captureSupport.value = support;
-    reportStepAction("full_key", "read_capture_state", "passed", {
-      detail: `enabled_${status.enabled ? 1 : 0}_available_${support?.available === false ? 0 : 1}`,
-      elapsedMs: actionElapsed(started),
-    });
-  } catch (error) {
-    if (generation !== fullKeyLoadGeneration || step.value !== "full_key") {
-      reportStepAction("full_key", "read_capture_state", "failed", {
-        detail: "stale",
-        elapsedMs: actionElapsed(started),
-      });
-      return;
-    }
-    logRawError("read_capture_state", error);
-    captureLoadFailed.value = true;
-    reportStepAction("full_key", "read_capture_state", "failed", {
-      elapsedMs: actionElapsed(started),
-    });
-  } finally {
-    if (generation === fullKeyLoadGeneration) {
-      captureStatusLoading.value = false;
-    }
-  }
-}
-
 // ---- 输入工具步骤 ----
 
 /** 各工具的固定语音键（与连接页同一口径：选卡即自动落该组合）。 */
@@ -1386,18 +1270,16 @@ async function prepareVoiceToolStep(): Promise<void> {
   // 该调用同时服务第⑤步与第⑥步（重启后直接落在第⑥步时补读配置），故按当前步骤记录。
   reportStepAction(step.value, "read_tool_state", "unknown");
   try {
-    const [tool, hotkey, other, rc003, vokieState, typelessState] = await Promise.all([
+    const [tool, hotkey, other, vokieState, typelessState] = await Promise.all([
       getVoiceInputTool(),
       getVoiceHoldHotkey(),
       getOtherVoiceHotkey(),
-      getRc003TaskStatus().catch(() => null),
       getVokieInstallation().catch(() => null),
       getTypelessInstallation().catch(() => null),
     ]);
     stagedTool.value = tool;
     currentHotkey.value = hotkey;
     otherKeys.value = other;
-    rc003Status.value = rc003;
     vokie.value = vokieState;
     typeless.value = typelessState;
     reportStepAction(step.value, "read_tool_state", "passed", {
@@ -1516,93 +1398,6 @@ async function chooseOtherKeys(keys: KeyCode[]): Promise<void> {
       elapsedMs: actionElapsed(started),
     });
   }
-}
-
-/**
- * 开关操作日志的目标（2026-11-05）：同一个开关现在有两个入口——第④步说明页
- * 与第⑤步豆包卡片。按发起时所在步骤记录，别把第④步的操作记成 doubao。
- */
-function captureLogTarget(): { step: OnboardingStep; detail: string } {
-  return step.value === "full_key"
-    ? { step: "full_key", detail: "full_key" }
-    : { step: "voice_tool", detail: "doubao" };
-}
-
-function requestCaptureToggle(): void {
-  if (captureBusy.value) return;
-  // 本机不可用（ARM64）：开关已置灰，合成事件也绕不过。
-  if (captureSupportUnavailable.value) return;
-  // 每次开启都先弹确认（2026-10-03 定稿）；关闭方向直接执行。
-  if (rc003Status.value?.enabled !== true) {
-    showCaptureConfirm.value = true;
-    return;
-  }
-  void applyCaptureToggle();
-}
-
-async function applyCaptureToggle(): Promise<void> {
-  if (captureBusy.value) return;
-  captureBusy.value = true;
-  const target = captureLogTarget();
-  const wasEnabled = rc003Status.value?.enabled === true;
-  reportOnboardingEvent({
-    kind: "authorization",
-    result: "unknown",
-    reason: wasEnabled ? "disable_requested" : "enable_requested",
-    step: target.step,
-    detail: target.detail,
-  });
-  try {
-    const next = wasEnabled ? await disableRc003Capture() : await enableRc003Capture();
-    rc003Status.value = next;
-    captureLoadFailed.value = false;
-    if (next.lastError) {
-      captureHint.value = next.lastError;
-      reportOnboardingEvent({
-        kind: "authorization",
-        result: "failed",
-        reason: "switch_failed",
-        step: target.step,
-        detail: target.detail,
-      });
-      return;
-    }
-    captureHint.value = "";
-    reportOnboardingEvent({
-      kind: "authorization",
-      result: "passed",
-      reason: next.enabled ? "enabled" : "disabled",
-      step: target.step,
-      detail: target.detail,
-    });
-  } catch (error) {
-    captureHint.value = error instanceof Error ? error.message : String(error);
-    try {
-      rc003Status.value = await getRc003TaskStatus();
-    } catch {
-      // 读取失败保持旧状态；错误已在上面显示。
-    }
-    reportOnboardingEvent({
-      kind: "authorization",
-      result: "failed",
-      reason: "switch_error",
-      step: target.step,
-      detail: target.detail,
-    });
-  } finally {
-    captureBusy.value = false;
-    // 开关动作即改变"开着但没生效"的判断，立刻读一次；失败时也读，避免沿用旧值。
-    void refreshCaptureHealth(false);
-  }
-}
-
-function confirmCaptureDialog(): void {
-  showCaptureConfirm.value = false;
-  void applyCaptureToggle();
-}
-
-function closeCaptureDialog(): void {
-  showCaptureConfirm.value = false;
 }
 
 function resetVoiceToolQuitState(): void {
@@ -2035,12 +1830,6 @@ async function refreshCompleteState(): Promise<void> {
     trackFailure("typeless");
   }
   try {
-    rc003Status.value = await getRc003TaskStatus();
-  } catch {
-    // 同上。
-    trackFailure("capture");
-  }
-  try {
     audioEndpoints.value = await listAudioEndpoints();
     audioSnapshot.value = await getAudioSnapshot();
   } catch {
@@ -2230,6 +2019,16 @@ const VOICE_SNAPSHOT_SLOW_MS = 1_000;
 let voiceTerminalAt = 0;
 /** 迟到文字被物理键计数否掉后不再翻案（同一 attempt 只裁决一次）。 */
 let voiceLateRefusedManual = false;
+/**
+ * 最近一帧快照里的语音会话状态（判定失败瞬间"那次会话是否仍在进行"的依据）。
+ */
+let voiceLastObservedVoiceState: VoiceSessionState = "idle";
+/**
+ * 失败卡期间的自动重开状态（2026-12-06 现场）：只有先看到失败会话回到 idle、
+ * 之后又出现非 idle（= 用户重新按下了遥控器语音键），才把新会话当作一次重试。
+ * 失败发生在会话进行中（边按住边打字的阴性对照）时不得把同一会话当成重试。
+ */
+let voiceIdleAfterFailure = false;
 
 /** 第⑥步结果卡：迟到接受后按通过显示（attempt 本身的终态记录不改写）。 */
 const voiceStepResult = computed<"passed" | "failed" | null>(() =>
@@ -2381,7 +2180,10 @@ async function startVoiceTestSession(): Promise<void> {
     return;
   }
   const tracker = createVoiceAttemptTracker({ attemptId: voiceAttemptCount });
-  tracker.arm(voiceAttemptInput(snapshot), Date.now());
+  const armedInput = voiceAttemptInput(snapshot);
+  tracker.arm(armedInput, Date.now());
+  voiceLastObservedVoiceState = armedInput.voiceState;
+  voiceIdleAfterFailure = false;
   voiceTracker = tracker;
   reportOnboardingEvent({
     kind: "voice_attempt",
@@ -2526,6 +2328,14 @@ async function pollVoiceTest(): Promise<void> {
       if (voiceResult.value?.code === "voice.no_transcript" && !voiceLateAccepted.value) {
         const late = voiceTestRef.value?.readValue() ?? "";
         if (late.trim() !== "") await settleLateTranscript();
+        return;
+      }
+      // 失败卡期间再按遥控器语音键 = 用户想再试一次（2026-12-06 现场）：文字会
+      // 照常上屏，但页面已到终态，「继续」永远不亮。检测到新语音会话就自动
+      // 重开一次 attempt（判定仍走完整链路，不靠文字反推）。失败码文案里
+      // 「再试一次」对每种失败都适用，这里不按失败码分流。
+      if (!voiceLateAccepted.value) {
+        await maybeRearmAfterFailure(serial, tracker);
       }
       return;
     }
@@ -2547,6 +2357,7 @@ async function pollVoiceTest(): Promise<void> {
       return;
     }
     const frame = voiceAttemptInput(snapshot);
+    voiceLastObservedVoiceState = frame.voiceState;
     const now = Date.now();
     const stateNow = tracker.state();
     if (
@@ -2691,7 +2502,17 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
     detail: `d${terminal.evidence.decodedSamples}_s${terminal.evidence.submittedSamples}_q${terminal.evidence.queuedEnd}_drain${terminal.evidence.drainObserved ? 1 : 0}${terminal.evidence.endFrameTorn ? "_torn1" : ""}`,
     elapsedMs: terminal.elapsedMs,
   });
-  if (terminal.code === "voice.no_transcript") {
+  if (terminal.result !== "passed") {
+    voiceIdleAfterFailure = voiceLastObservedVoiceState === "idle";
+    if (terminal.code !== "voice.no_transcript") {
+      // 失败卡期间再按遥控器语音键 = 自动重开一轮（2026-12-06 现场，见
+      // maybeRearmAfterFailure）：清空输入框（旧文字不得复用为下一轮的转写）、
+      // 保留轮询监视新的语音会话。失败文案对每种失败都写着「再试一次」，
+      // 这里不按失败码分流。
+      voiceTestRef.value?.clearBox();
+      void closeVoiceObservation();
+      return;
+    }
     // 迟到文字仍可翻案（见 settleLateTranscript）：保留轮询作迟到监视、保留物理键
     // 观察窗口，才能区分"用户自己打字"与"工具迟到上屏"。
     return;
@@ -2701,6 +2522,44 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
     voicePollTimer = null;
   }
   void closeVoiceObservation();
+}
+
+/**
+ * 失败卡期间的「再按一次语音键」自动重开（2026-12-06 现场）。
+ *
+ * 判定失败后页面已到终态，但遥控器语音链路仍然工作：用户再按语音键时文字
+ * 会照常上屏，「继续」却不会亮（现场原话：上屏了但按钮没变）。判定线索只认
+ * 「新的一次按下」：先看到失败会话回到 idle，之后又出现非 idle。同一会话仍
+ * 在进行（边按住边打字的阴性对照）时不得重开。
+ */
+async function maybeRearmAfterFailure(
+  serial: number,
+  tracker: NonNullable<typeof voiceTracker>,
+): Promise<void> {
+  try {
+    const snapshot = await getRuntimeSnapshot();
+    if (serial !== voiceAttemptSerial || voiceTracker !== tracker || step.value !== "voice_test") {
+      return;
+    }
+    if (voiceResult.value?.result !== "failed") return;
+    const state = snapshot.platform.connection.voiceState;
+    if (state === "idle") {
+      voiceIdleAfterFailure = true;
+      return;
+    }
+    if (!voiceIdleAfterFailure) return;
+    // 与点「重新测试」同一路径，但**不清空输入框**：失败瞬间已清过一次，
+    // 新会话可能已经上屏，这里再清会把刚到文字丢掉。
+    reportOnboardingEvent({
+      kind: "step_retry",
+      result: "passed",
+      reason: "voice_session_after_failure",
+      step: "voice_test",
+    });
+    await startVoiceTestSession();
+  } catch {
+    // 快照读失败：下一轮轮询重试（与活跃轮询的 fail-silent 口径一致）。
+  }
 }
 
 async function onVoiceInput(): Promise<void> {
@@ -2790,7 +2649,6 @@ async function retryVoiceTest(): Promise<void> {
     step: "voice_test",
   });
   voiceTestRef.value?.clearBox();
-  void refreshCaptureHealth(false);
   await startVoiceTestSession();
 }
 </script>
@@ -2809,6 +2667,28 @@ async function retryVoiceTest(): Promise<void> {
         <span class="onboarding-progress-fill" :style="{ width: `${progressPercent}%` }"></span>
       </span>
     </header>
+
+    <section
+      v-if="setupNoticeVisible && setupNotice"
+      class="setup-notice"
+      :class="`setup-notice--${setupNotice.kind}`"
+      role="status"
+    >
+      <div class="setup-notice-copy">
+        <strong>{{ t(setupNotice.title) }}</strong>
+        <p>{{ t(setupNotice.body) }}</p>
+        <p v-if="setupFeedback" class="setup-notice-feedback">{{ setupFeedback }}</p>
+      </div>
+      <button
+        v-if="setupNotice.actionLabel"
+        class="setup-notice-action"
+        type="button"
+        :disabled="openingVbCablePage"
+        @click="openSetupVbCablePage"
+      >
+        {{ openingVbCablePage ? t("正在打开…") : t(setupNotice.actionLabel) }}
+      </button>
+    </section>
 
     <main class="onboarding-body">
       <div class="onboarding-main">
@@ -2856,19 +2736,13 @@ async function retryVoiceTest(): Promise<void> {
             :other-remote-activity="otherRemoteActivity"
             :voice-key-mistake="voiceKeyMistake"
             :gate-code="gate.code"
+            :reboot-pending="rebootPending"
+            :vb-cable-installed="vbCableServiceInstalled"
+            :vb-cable-feedback="setupFeedback"
             @scan="scanRemotes"
             @connect="connectDevice"
             @open-bluetooth-settings="openBluetoothSettings"
-          />
-          <FullKeyStep
-            v-else-if="step === 'full_key'"
-            :enabled="rc003Status?.enabled === true"
-            :available="!captureSupportUnavailable"
-            :busy="captureBusy"
-            :loading="captureStatusLoading"
-            :failure-text="fullKeyFailure"
-            :health-text="fullKeyHealthText"
-            @toggle="requestCaptureToggle"
+            @open-vb-cable-page="openSetupVbCablePage"
           />
           <AudioStep
             v-else-if="step === 'audio'"
@@ -2879,6 +2753,8 @@ async function retryVoiceTest(): Promise<void> {
             :selecting-endpoint-id="selectingEndpointId"
             :opening-vb-cable-page="openingVbCablePage"
             :gate-code="gate.code"
+            :vb-cable-installed="vbCableServiceInstalled"
+            :reboot-pending="rebootPending"
             @select="chooseEndpoint"
             @refresh="refreshAudioDevices(false)"
             @open-download="openDownloadPage"
@@ -3000,11 +2876,6 @@ async function retryVoiceTest(): Promise<void> {
 
     <p v-if="saveMessage" class="onboarding-error">{{ saveMessage }}</p>
 
-    <EnhancedCaptureConfirmDialog
-      v-if="showCaptureConfirm"
-      @confirm="confirmCaptureDialog"
-      @close="closeCaptureDialog"
-    />
     <HelpQrDialog v-if="helpDialogOpen" @close="helpDialogOpen = false" />
   </div>
 </template>
@@ -3061,6 +2932,56 @@ async function retryVoiceTest(): Promise<void> {
   background: var(--accent);
   border-radius: 0 2px 2px 0;
   transition: width 0.25s ease;
+}
+.setup-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin: 12px 24px 0;
+  padding: 11px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.setup-notice-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.setup-notice-copy strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+}
+.setup-notice-copy p {
+  margin: 0;
+}
+.setup-notice-feedback {
+  margin-top: 4px !important;
+  color: var(--accent-text);
+}
+.setup-notice-action {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.setup-notice-action:hover {
+  background: var(--accent-hover);
+}
+.setup-notice-action:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .onboarding-body {
   flex: 1 1 auto;
@@ -3752,21 +3673,6 @@ async function retryVoiceTest(): Promise<void> {
      取舍说明：本框自动聚焦、步骤文案已引导用户点击，键盘用户不依赖该焦点环；
      其余控件的全局焦点环约定不变。 */
   outline: none;
-}
-
-/* ---- 全按键支持页（第④步）---- */
-/* 开关旁只允许一句状态文案（与 2026-10-10 定稿一致）：失败原因用告警色，
-   已开启用成功色，其余沿用正文的次要色。 */
-.onboarding-card .onboarding-capture-note,
-.onboarding-card .onboarding-capture-failure {
-  margin-top: 12px;
-}
-.onboarding-card .onboarding-capture-ok {
-  color: var(--success-text, #1a7f4b);
-  font-weight: 600;
-}
-.onboarding-card .onboarding-capture-failure {
-  color: var(--error-text, #b3261e);
 }
 
 /* ---- 输入工具页 ---- */

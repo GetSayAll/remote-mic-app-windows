@@ -50,12 +50,11 @@ function makeContext(
 }
 
 describe("onboarding step order", () => {
-  it("keeps the optional full-key step after the audio device (2026-11-21 决定)", () => {
+  it("runs welcome → remote → audio → voice tool → voice test → controls → complete (2026-12-07 删除全按键支持步骤)", () => {
     expect(ONBOARDING_STEPS).toEqual([
       "welcome",
       "remote",
       "audio",
-      "full_key",
       "voice_tool",
       "voice_test",
       "controls",
@@ -67,7 +66,6 @@ describe("onboarding step order", () => {
     expect(phaseOf("welcome")).toBe("prepare");
     expect(phaseOf("remote")).toBe("setup");
     expect(phaseOf("audio")).toBe("setup");
-    expect(phaseOf("full_key")).toBe("setup");
     expect(phaseOf("voice_tool")).toBe("setup");
     expect(phaseOf("voice_test")).toBe("try_it");
     expect(phaseOf("controls")).toBe("try_it");
@@ -78,10 +76,8 @@ describe("onboarding step order", () => {
     expect(previousStep("welcome")).toBeNull();
     expect(nextStep("welcome")).toBe("remote");
     expect(nextStep("remote")).toBe("audio");
-    expect(nextStep("audio")).toBe("full_key");
-    expect(nextStep("full_key")).toBe("voice_tool");
-    expect(previousStep("full_key")).toBe("audio");
-    expect(previousStep("voice_tool")).toBe("full_key");
+    expect(nextStep("audio")).toBe("voice_tool");
+    expect(previousStep("voice_tool")).toBe("audio");
     expect(previousStep("audio")).toBe("remote");
     expect(nextStep("controls")).toBe("complete");
     expect(nextStep("complete")).toBeNull();
@@ -97,13 +93,14 @@ describe("onboarding step order", () => {
     expect(percentages[0]).toBeGreaterThan(0);
     expect(percentages.at(-1)).toBe(100);
     expect(stepProgressPercent("welcome")).toBe(4);
-    expect(stepProgressPercent("remote")).toBe(18);
-    expect(stepProgressPercent("full_key")).toBe(45);
+    expect(stepProgressPercent("remote")).toBe(20);
     expect(stepProgressPercent("complete")).toBe(100);
   });
 
-  it("normalizes unknown persisted steps to welcome (older/newer writers must not strand the flow)", () => {
+  it("normalizes unknown persisted steps to welcome, and migrates the removed full-key step forward", () => {
     expect(normalizeStep("voice_test")).toBe("voice_test");
+    // 2026-12-07：删除的第④步进度直接前进一步，不把升级用户送回欢迎页。
+    expect(normalizeStep("full_key")).toBe("voice_tool");
     expect(normalizeStep("legacy_step")).toBe("welcome");
     expect(normalizeStep("")).toBe("welcome");
     expect(normalizeStep(null)).toBe("welcome");
@@ -260,11 +257,6 @@ describe("onboarding gates", () => {
     for (const step of ONBOARDING_STEPS) {
       expect(evaluateGate(step, makeContext()).ok).toBe(true);
     }
-  });
-
-  it("never blocks the optional full-key step (the switch is guidance, not a gate)", () => {
-    // 基础语音与普通按键不依赖系统授权；拒绝授权或 ARM64 不可用时也必须能走完向导。
-    expect(evaluateGate("full_key", makeContext())).toEqual({ ok: true, code: null });
   });
 
   it("treats wechat as immediately satisfied and doubao as needing both capture and no Vokie conflict", () => {

@@ -8,14 +8,15 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use wasapi::{
-    AudioClient, AudioRenderClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat,
+    AudioClient, AudioClock, AudioRenderClient, DeviceEnumerator, Direction, SampleType,
+    StreamMode, WaveFormat,
 };
 
 const SOURCE_SAMPLE_RATE: usize = 16_000;
 const SOURCE_CHANNELS: usize = 1;
 const PREBUFFER_SAMPLES: usize = 480;
 const MAX_QUEUE_SAMPLES: usize = SOURCE_SAMPLE_RATE * 2;
-const MESSAGE_QUEUE_CAPACITY: usize = 32;
+const MESSAGE_QUEUE_CAPACITY: usize = 256;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -237,15 +238,21 @@ impl AudioRuntime {
     }
 
     pub fn enqueue_samples(&self, generation: u64, samples: Vec<i16>) -> Result<(), PlatformError> {
-        self.sender
-            .try_send(AudioMessage::Samples {
-                generation,
-                samples,
-            })
-            .map_err(|error| match error {
-                mpsc::TrySendError::Full(_) => PlatformError::AudioQueueOverflow,
-                mpsc::TrySendError::Disconnected(_) => PlatformError::AudioWorkerUnavailable,
-            })
+        match self.sender.try_send(AudioMessage::Samples {
+            generation,
+            samples,
+        }) {
+            Ok(()) => Ok(()),
+            // 2026-12-10 第二次现场：worker 被系统争用压住时，32 深的消息队列会**先于**
+            // PCM 队列满（PCM 全程 32000 没超），原来的做法是返回 AudioQueueOverflow
+            // 中止整段。这里只丢这一帧（15 ms），会话继续。
+            Err(mpsc::TrySendError::Full(AudioMessage::Samples { samples, .. })) => {
+                log_frame_drop(samples.len() as u64);
+                Ok(())
+            }
+            Err(mpsc::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err(PlatformError::AudioWorkerUnavailable),
+        }
     }
 
     pub fn finish_session(&self, generation: u64) -> Result<AudioSnapshot, PlatformError> {
@@ -1130,12 +1137,77 @@ fn enqueue_samples(
             return Err(PlatformError::AudioSessionMismatch);
         }
     }
-    if queue.len().saturating_add(samples.len()) > MAX_QUEUE_SAMPLES {
-        return Err(PlatformError::AudioQueueOverflow);
+    // 2026-12-10 现场：端点时钟被系统争用拖慢（实测 11.9k/s vs 输入 15.4k/s）时，2 s 队列
+    // 必然填满。原来的做法是 `AudioQueueOverflow` 中止整段，用户从头到尾一句话全丢；
+    // 现在改为丢最旧、保留最近 2 s，会话继续——牺牲开头，保住后面还在说的话。
+    let mut samples = samples;
+    if samples.len() > MAX_QUEUE_SAMPLES {
+        let skipped = samples.len() - MAX_QUEUE_SAMPLES;
+        samples.drain(..skipped);
+        log_queue_drop(skipped as u64);
+    }
+    let total = queue.len().saturating_add(samples.len());
+    if total > MAX_QUEUE_SAMPLES {
+        let drop_count = total - MAX_QUEUE_SAMPLES;
+        let dropped = queue.drain(..drop_count).count();
+        log_queue_drop(dropped as u64);
     }
     queue.extend(samples);
     lock(state).queued_samples = queue.len() as u64;
     Ok(())
+}
+
+/// 丢样本日志的节流器：同一类事件每秒最多一条，累积计数不丢。
+struct DropLog {
+    pending: AtomicU64,
+    last_ms: AtomicU64,
+}
+
+impl DropLog {
+    const fn new() -> Self {
+        Self {
+            pending: AtomicU64::new(0),
+            last_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn record(&self, drop_count: u64, build: impl FnOnce(u64) -> String) {
+        self.pending.fetch_add(drop_count, Ordering::Relaxed);
+        static LOG_BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let now_ms = LOG_BASE.get_or_init(Instant::now).elapsed().as_millis() as u64;
+        let last = self.last_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(last) < 1000 {
+            return;
+        }
+        if self
+            .last_ms
+            .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let dropped = self.pending.swap(0, Ordering::Relaxed);
+        crate::ble::gatt_note(build(dropped));
+    }
+}
+
+static QUEUE_DROP_LOG: DropLog = DropLog::new();
+static FRAME_DROP_LOG: DropLog = DropLog::new();
+
+/// 丢最旧（PCM 队列满）。
+fn log_queue_drop(drop_count: u64) {
+    QUEUE_DROP_LOG.record(drop_count, |dropped| {
+        format!(
+            "audio_queue_dropped dropped_samples={dropped} kept_samples={MAX_QUEUE_SAMPLES} drop_policy=oldest reason=endpoint_slow"
+        )
+    });
+}
+
+/// 丢整帧（消息队列满，worker 被系统争用压住）。
+fn log_frame_drop(drop_count: u64) {
+    FRAME_DROP_LOG.record(drop_count, |dropped| {
+        format!("audio_frame_dropped dropped_samples={dropped} reason=worker_busy retryable=true")
+    });
 }
 
 fn finish_drain(
@@ -1237,6 +1309,14 @@ struct AudioSink {
     last_pump_progress: Instant,
     /// `OnSessionDisconnected` 写入的原因码；0 = 未断开。
     disconnected_reason: Arc<AtomicU8>,
+    /// 端点播放游标。`GetPosition` 的单位对 PCM 是**字节率**（16 kHz 单声道 = 32000/s），
+    /// 换算成样本要除以 block align。2026-12-10 现场用它证明「端点时钟掉速」而非我们写不进去。
+    ///
+    /// **只作诊断**：拿不到 `IAudioClock`（个别驱动/端点不支持）时保持 `None`，
+    /// 日志写 `position_hz=unknown`，绝不因此让端点打不开——原本能用的机器必须照旧能用。
+    clock: Option<AudioClock>,
+    /// 上次进度行时的游标（样本）与其对应时刻，用于算每秒推进量。
+    last_position_samples: u64,
     /// 持有订阅注册；drop 时自动 `UnregisterAudioSessionNotification`。
     _session_events: Option<wasapi::EventRegistration>,
 }
@@ -1381,6 +1461,20 @@ impl AudioSink {
         let render_client = client
             .get_audiorenderclient()
             .map_err(|error| wasapi_audio_error("创建 WASAPI 渲染客户端", error))?;
+        // 诊断用播放时钟：拿不到就降级成 unknown，不能让一个只读探针把端点打开搞失败。
+        let clock = match client.get_audioclock() {
+            Ok(clock) => Some(clock),
+            Err(error) => {
+                let hresult = match &error {
+                    wasapi::WasapiError::Windows(inner) => inner.code().0 as u32,
+                    _ => 0,
+                };
+                crate::ble::gatt_note(format!(
+                    "audio_clock phase=unavailable reason=get_service_failed hresult=0x{hresult:08X} retryable=false"
+                ));
+                None
+            }
+        };
         let disconnected_reason = Arc::new(AtomicU8::new(DISCONNECT_REASON_NONE));
         let session_events = match session_control {
             Some(control) => {
@@ -1406,6 +1500,8 @@ impl AudioSink {
             zero_space_polls: 0,
             last_pump_progress: Instant::now(),
             disconnected_reason,
+            clock,
+            last_position_samples: 0,
             _session_events: session_events,
         };
         sink.ensure_session_unmuted("open", true)?;
@@ -1415,6 +1511,15 @@ impl AudioSink {
     fn invalidated_reason(&self) -> Option<&'static str> {
         let code = self.disconnected_reason.load(Ordering::SeqCst);
         (code != DISCONNECT_REASON_NONE).then(|| disconnect_reason_name(code))
+    }
+
+    /// 端点播放游标换算成样本数（PCM 位置单位是字节率，要除以 block align）。
+    fn position_samples(&self) -> Option<u64> {
+        self.clock
+            .as_ref()?
+            .get_position()
+            .ok()
+            .map(|pair| pair.0 / (SOURCE_CHANNELS as u64 * 2))
     }
 
     fn ensure_unmuted(&mut self, checkpoint: &'static str) -> Result<(), PlatformError> {
@@ -1519,9 +1624,23 @@ impl AudioSink {
             self.zero_space_polls = self.zero_space_polls.saturating_add(1);
         }
         if self.last_pump_progress.elapsed() >= PUMP_PROGRESS_INTERVAL {
+            let interval = self.last_pump_progress.elapsed();
             self.last_pump_progress = Instant::now();
+            // 端点推进速率：它与 `queued_samples` 一起才能把「端点慢」和「我们喂不进」分开。
+            let (position_hz, position_ms) = match self.position_samples() {
+                Some(position) => {
+                    let delta = position.saturating_sub(self.last_position_samples);
+                    self.last_position_samples = position;
+                    let hz = delta as f64 / interval.as_secs_f64().max(0.001);
+                    (
+                        format!("{hz:.0}"),
+                        (position * 1000 / SOURCE_SAMPLE_RATE as u64).to_string(),
+                    )
+                }
+                None => ("unknown".to_owned(), "unknown".to_owned()),
+            };
             crate::ble::gatt_note(format!(
-                "audio_pump phase=progress available_frames={available} queued_samples={} pump_calls={} zero_space_polls={} stream_started={} draining={draining}",
+                "audio_pump phase=progress available_frames={available} queued_samples={} pump_calls={} zero_space_polls={} stream_started={} draining={draining} position_hz={position_hz} position_ms={position_ms}",
                 queue.len(),
                 self.pump_calls,
                 self.zero_space_polls,
@@ -1574,6 +1693,9 @@ impl AudioSink {
         self.started = false;
         self.pump_calls = 0;
         self.zero_space_polls = 0;
+        // 以当前游标为新基线：`Reset` 不保证把位置清零，否则新会话第一行会出现假尖峰。
+        let baseline = self.position_samples().unwrap_or(0);
+        self.last_position_samples = baseline;
         self.last_pump_progress = Instant::now();
         Ok(())
     }
@@ -1844,14 +1966,23 @@ mod tests {
     }
 
     #[test]
-    fn pcm_queue_fails_closed_at_its_bounded_capacity() {
+    fn pcm_queue_drops_the_oldest_when_the_endpoint_falls_behind() {
+        // 2026-12-10：端点掉速时不再 `AudioQueueOverflow` 中止整段，改为丢最旧、留最近 2 s。
         let state = streaming_state(1);
-        let mut queue = VecDeque::from(vec![0; MAX_QUEUE_SAMPLES]);
-        assert_eq!(
-            enqueue_samples(&mut queue, &state, 1, vec![1]),
-            Err(PlatformError::AudioQueueOverflow)
-        );
+        let mut queue: VecDeque<i16> = (0..MAX_QUEUE_SAMPLES as i16).collect();
+        enqueue_samples(&mut queue, &state, 1, vec![1, 2, 3]).unwrap();
         assert_eq!(queue.len(), MAX_QUEUE_SAMPLES);
+        assert_eq!(queue.front().copied(), Some(3));
+        assert_eq!(queue.get(MAX_QUEUE_SAMPLES - 3).copied(), Some(1));
+        assert_eq!(queue.get(MAX_QUEUE_SAMPLES - 2).copied(), Some(2));
+        assert_eq!(queue.back().copied(), Some(3));
+
+        // 单批就超过上限时只保留最新的一截，队列不会撑破上限。
+        let mut batch_queue = VecDeque::new();
+        let oversized: Vec<i16> = (0..(MAX_QUEUE_SAMPLES + 10) as i16).collect();
+        enqueue_samples(&mut batch_queue, &state, 1, oversized).unwrap();
+        assert_eq!(batch_queue.len(), MAX_QUEUE_SAMPLES);
+        assert_eq!(batch_queue.front().copied(), Some(10));
     }
 
     #[test]

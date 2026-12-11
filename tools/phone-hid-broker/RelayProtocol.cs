@@ -31,7 +31,7 @@ internal static class RelayProtocol
 
     public const string AppPipePrefix = "SayAll.PhoneDoubao.v1.";
     public const string RelayPipePrefix = "SayAll.PhoneDoubaoRelay.v1.";
-    public const string DefaultTokenDirectory = @"C:\ProgramData\SayAllPhoneVoiceTest";
+    public const string DefaultTokenDirectory = @"C:\ProgramData\SayAllService";
     public const string DefaultTokenFileName = "relay.token";
 
     public static string DefaultTokenPath =>

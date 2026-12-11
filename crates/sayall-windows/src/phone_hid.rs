@@ -279,8 +279,8 @@ impl PhoneRelayHost {
 
 static HOLD_TAKEN: AtomicBool = AtomicBool::new(false);
 
-/// HID usage → 线路选择器。白名单与 `rc003_bridge::VOICE_SYNTHABLE_USAGES`
-/// 相同（0x00E2 左 Alt / 0x00E6 右 Alt）；其他键一律不派发。
+/// HID usage → 线路选择器。只允许设备级语音使用的两个 Alt usage
+/// （0x00E2 左 Alt / 0x00E6 右 Alt）；其他键一律不派发。
 pub(crate) fn alt_key_selector(usage: u16) -> Option<u8> {
     match usage {
         0x00E2 => Some(KEY_LEFT_ALT),

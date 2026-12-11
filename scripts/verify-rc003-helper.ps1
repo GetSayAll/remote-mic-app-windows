@@ -1,4 +1,6 @@
-﻿# RC003 助手区本地快速验证（无需真机 / 提权 / frida）：
+﻿# RC003 助手区**开发期历史**快速验证（Frida Helper 已于 2026-12-10 退役）：
+# 本脚本只验证 hardware/RC003/helper 的历史源码与 agent 逻辑，不参与 CI、出包或
+# 安装器流程；生产主路径为 D2（键盘子设备改绑 + BthPort ETW + SayAllService）。
 #   1) agent 逻辑台：vm 挂具直跑真实 agent 脚本（gate 门内延迟 / targets / 合成 / 清键 / 代次）
 #   2) 助手 cargo test（路由、协议、桥接行解析、代次一致性自检）
 #   3) fmt 检查（workspace + 助手独立清单）

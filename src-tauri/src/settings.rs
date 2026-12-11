@@ -92,14 +92,7 @@ impl SettingsStore {
         })
     }
 
-    /// RC003 三键增强捕获的用户意图（按键页开关，默认关闭）。
-    pub fn save_rc003_capture_enabled(&self, enabled: bool) -> Result<(), String> {
-        self.update("保存三键增强捕获开关", move |settings| {
-            settings.rc003_capture_enabled = enabled;
-        })
-    }
-
-    /// Phase 3：BthPort 敏感日志配置授权记录（与 Helper 授权相互独立）。
+    /// Phase 3：BthPort 敏感日志配置授权记录。
     pub fn save_rc003_etw_config_authorized(&self, authorized: bool) -> Result<(), String> {
         self.update("保存三键 ETW 配置授权", move |settings| {
             settings.rc003_etw_config_authorized = authorized;
@@ -454,6 +447,7 @@ impl SettingsStore {
             // 再宽容修复单格残值，最后统一校验并盖章为当前版本。
             .migrate_legacy_hold_repeat()
             .migrate_preset_focus_profiles()
+            .migrate_per_button_replace()
             .repaired_for_load();
         log_button_mapping_repairs(&repairs);
         mappings
@@ -609,11 +603,15 @@ impl SettingsStore {
         // 旧导出（无显式开关）走与本地加载相同的迁移；单个坏槽位同样
         // 只保留它自己，不让整份导入被拒。导入是用户显式覆盖，
         // 允许替换读不出的现有文件，但覆盖前同样留时间戳备份。
-        let (mappings, repairs) = configuration
+        // 「自定义按键」开关与这台电脑的系统授权绑定，不随配置文件迁移：
+        // 导入只搬动作与档案，避免在未授权/另一台电脑上悄悄清键。
+        let (mut mappings, repairs) = configuration
             .button_mappings
             .migrate_legacy_hold_repeat()
             .migrate_preset_focus_profiles()
+            .migrate_per_button_replace()
             .repaired_for_load();
+        mappings.replace.clear();
         log_button_mapping_repairs(&repairs);
         self.replace_button_mappings(mappings)
     }
@@ -2615,6 +2613,52 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(on_disk.schema_version, BUTTON_MAPPINGS_SCHEMA_VERSION);
 
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 2026-12-07：结构版本 < 8 的加载迁移——映射总开关恒 true；
+    /// 旧版逐键清键集合（`replace`）随 Helper 退役不再迁移。
+    #[test]
+    fn load_migrates_legacy_schema_to_always_enabled_mappings() {
+        let base = mapping_test_dir("replace-migration");
+        let store = SettingsStore::new(base.join("settings.json"));
+        std::fs::write(
+            store.button_mappings_path(),
+            r#"{"schemaVersion":7,"enabled":false,"actions":{"back":{"single":{"type":"shortcut","chord":{"keys":["delete"]}},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#,
+        )
+        .unwrap();
+
+        let loaded = store.load_button_mappings().unwrap();
+        assert!(loaded.enabled, "总开关取消后加载迁移恒 true");
+        assert_eq!(loaded.schema_version, BUTTON_MAPPINGS_SCHEMA_VERSION);
+        assert!(
+            loaded.replace.is_empty(),
+            "旧清键集合不再迁移（单响应由 D2 负责）"
+        );
+        assert!(matches!(
+            loaded
+                .actions
+                .get(&sayall_windows::raw_input::RemoteButton::Back),
+            Some(_)
+        ));
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 「自定义按键」与这台电脑的系统授权绑定，不随配置文件迁移：导入清空 replace。
+    #[test]
+    fn import_clears_per_button_replace() {
+        let base = mapping_test_dir("import-replace");
+        let store = SettingsStore::new(base.join("settings.json"));
+        let path = base.join("import.json");
+        std::fs::write(
+            &path,
+            r#"{"formatVersion":1,"buttonMappings":{"schemaVersion":8,"enabled":true,"replace":["ok"],"actions":{}}}"#,
+        )
+        .unwrap();
+        let imported = store.import_button_mappings(&path).unwrap();
+        assert!(imported.replace.is_empty(), "导入不携带逐键清键意图");
+        assert!(imported.enabled);
         let _ = std::fs::remove_dir_all(base);
     }
 

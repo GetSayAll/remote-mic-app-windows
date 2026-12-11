@@ -1,5 +1,82 @@
 # TODO
 
+## 遥控器在别的电脑上配对后无限重连（2026-12-10 用户现场，提示已修）
+
+- [x] 现象：遥控器拿到另一台电脑配对后带回，本机持续自动重连但不恢复，连接页只有
+  「连接出现问题，请稍后重试。」；日志 21 分钟 39 次 `gatt_unreachable`、`ble_link`
+  零次状态变化、`raw_input reason=no_remote_hid`。
+- [x] 修复（仅提示）：连接页新增排查卡「遥控器没有响应这台电脑」——条件式说明
+  「如果最近在别的电脑、手机或电视上配对过……」，按钮「打开蓝牙设置」，步骤为
+  ①按键唤醒 ②在 Windows 里先删除这支遥控器 → 同时长按「主页」+「菜单」重置蓝牙、
+  重新配对连接（2026-12-10 用户指定顺序）。状态行按 2026-12-09 的
+  空口探测结论优先：`remoteAbsent=true` 用「暂时没找到遥控器…」，只有在探测尚未确认
+  缺席且仍在重连时才改用「正在寻找遥控器（第 N 次自动重试）…」。记录见
+  `Bugs/2026-12-10-remote-paired-on-other-host.md`。
+- [x] 自动化 `passed`：`vitest run` 57 文件 / 770 通过 / 10 跳过（同步 main 1.9.86 后
+  的基线）；`vue-tsc --noEmit` 通过。
+- [x] 真机恢复路径 `passed`（RC001，2026-12-10T03:12–03:13Z）：用户删除本机配对
+  （`is_paired=no`）→ 重新配对 → `ble_scan found_count=1`、`device_arrived`、
+  `ble_connect terminal_result=passed`、电量与按键映射恢复；完整时间线见 Bug 记录
+  「真机」一节。
+- [ ] `deferred`：① RC003 做同一实验（需要第二支遥控器在另一台主机配对）；
+  ② 排查卡在连续重连第 5 次（约 60 秒）后的实际出现，以及点「打开蓝牙设置」的界面验证
+  ——本次用户直接按经验操作，没有观察卡片，界面仍只有自动化覆盖。
+- [ ] 候选改进（未做，需产品决定）：应用内「一键重新配对」
+  （`UnpairAsync` + 扫描 + `PairAsync`）。删除配对不可逆、且遥控器必须先进入配对模式，
+  只能由用户显式点击，不能自动执行；是否值得做取决于真机复现频率。
+- [ ] 已知边界（评审记录）：① 用户手动点「连接」失败（`phase=failed`、
+  `reconnecting=false`）仍显示「连接出现问题，请稍后重试。」，本次未覆盖；
+  ② 状态行依赖「重连期间的 `last_error` 是技术串」这一后端事实（`schedule_reconnect`
+  写入的是「…；将在 N 秒后进行第 K 次重连」）。若将来把面向用户的语义文案写进
+  `ConnectionSnapshot.last_error`，前端会静默吞掉，届时应改为结构化 `last_error_kind`。
+
+## 彻底 frida-free：Frida Helper 增强轨退役（2026-12-10，实现完成，本地测试包待验）
+
+- [x] 产品与 UI：删除 `get_rc003_task_status` / `get_capture_support` / `enable_rc003_capture` / `disable_rc003_capture` / `get_rc003_bridge_snapshot` 五条 IPC 与 `rc003_task` 计划任务模块；删除 `rc003_bridge` 传输层、报告层语音合成/录音效果判定与快捷键录入暂停接线；启动/常驻对账不再拉起或清理旧助手。普通键/三键/语音保持在 D2（ETW + SayAllService）与 ATVV 路径。
+- [x] 打包与安装器：`bundle.resources`、staging、`tauri.arm64-payload.conf.json`、bundle/payload 校验脚本与 CI/release workflow 全部移除 helper/gadget 载荷与 arm64 双载荷；`installer-hooks.nsh` 两阶段清理：PREINSTALL 停旧助手/删计划任务，POSTINSTALL 与 PREUNINSTALL 调用采集器 `--cleanup-frida-host` 驱逐仍映射旧 Gadget 的 WUDFHost，并删除运行目录（含 `.old`）、桥接描述文件与安装目录四个旧载荷（占用时 `Delete /REBOOTOK`）。覆盖安装、应用内升级与卸载共用同一清理宏。
+- [x] 自动化 `passed`：`cargo test --workspace`（sayall-windows 761、app 205、collector 6 等全部通过）、`cargo check -p sayall-windows-app --features runtime-simulation`、`pnpm test` 759 passed / 10 skipped、`pnpm build` 通过；安装器脚本用 makensis 探针编译通过；负向断言由 `verify-windows-bundle.ps1` / `verify-installed-payload-set.ps1` / Rust 契约测试覆盖。
+- [ ] `deferred`：本地测试包安装与“旧 perMachine（1.9.86，含 frida/helper）覆盖升级后安装目录无 frida/helper”的真机验证（需管理员安装；按 `scripts/verify-local-test-install.ps1` 与新发布核心场景脚本执行）。
+- [ ] `deferred`：RC001 / RC003 真机回归（语音、三键、普通键 D2 单响应、锁屏/注销/睡眠 fail-open）与 VB-CABLE 安装 + 安装器 UAC/ETW 合计一次重启的联合场景。2026-12-11：普通键安全门从「Raw Input 枚举到键盘」改为「遥控器键盘报文活性」（1.9.89 现场：重连过渡后设备仍被枚举但原生交付已死，8 键 ETW 全被跳过；见 `Bugs/2026-12-11-rc003-ordinary-gate-raw-enumeration-stale.md`），本行真机矩阵需追加「冷唤醒连按 / 蓝牙关开 / 原生模式无双发」复测。
+
+## 首次安装/升级的单次重启 UX（2026-12-10，实现完成，真机待验）
+
+- [x] 向导联合准备卡（方案 A）：`get_setup_requirements` 同时返回按键待重启、VB-CABLE 服务键已装、推荐端点已出现；欢迎页/顶部按“未装/已装待重启/已就绪”显示不同文案，统一引导“先装 VB-CABLE，装好后只重启一次”。第②步在未重启且 Raw Input awaiting 时改为“先装 VB 再一起重启”的顶部修复卡，不再引导重新配对；语音设备/按键两处入口共用同一套检测。第③步与连接页在“已装但端点未出现”时也改为“重启一次后出现”，不再提示重复安装。
+- [x] 老用户覆盖安装/应用内升级：主界面所有页面顶部显示联合横幅（含 VB 未装时的官方下载入口）；「无线麦已更新」弹窗补一句待重启说明；按键页原 hint 保留。未重启期间保持 fail-closed，语音键/ATVV 不受影响。
+- [x] 安装器：`etw-reboot-pending` 标记改为 `EtwLogSensitiveData/MaxEtwBytes/EtwDropLargeEvents` 三项任一不满足或缺失即落下；VB-CABLE 交互弹框说明“这一次重启也会让遥控器按键一并生效”。RC001/RC003 不做型号区分（Andy 2026-12-10 明确两者一致）。
+- [x] 自动化 `passed`：`pnpm test` 775 passed / 10 skipped；`pnpm build`（含 `vue-tsc`）通过；`cargo fmt --all -- --check` 通过；`cargo test --workspace` 全部通过（sayall-windows 763、app 205、collector 7 等）；`cargo check -p sayall-windows-app --features runtime-simulation` 通过；NSIS 条件语法探针通过。
+- [ ] `deferred`：真机/新机验证——新用户“装 SayAll → 装 VB-CABLE → 只重启一次”全流程；老用户覆盖升级/应用内升级的横幅与更新弹窗；未重启期间 RC001/RC003 按键与语音的实际表现；快速启动“关机再开机”是否与“重启”一致清除提示。
+
+## 连接页常见问题删除（2026-12-09）
+
+- [x] 删除连接页底部「常见问题（点开查看）」折叠模块，以及仅它使用的 `.usage-hint-details` / `.faq` 样式与英文词条；页面其余引导文案不变。自动化 `pnpm test` 791 passed / 10 skipped、`pnpm build` 通过。
+- [ ] `deferred`：安装包/真机目视确认连接页底部不再显示常见问题。
+
+## 按键页底栏简化（2026-12-09，实现完成，本地测试包待验）
+
+- [x] 删除按键页底部整块（保存配置 / 导入配置 / 导出配置 / 恢复默认 / 锁定当前按键 / 监听启停）。按键配置仍修改即自动保存；导入导出移到设置 → 通用「个性化配置」，沿用原 `.json` 导入导出与热加载，导入后没有逐键「自定义按键」时结束不再需要的增强捕获。
+- [x] 「锁定当前按键」固定开启：不再提供用户设置，也不再读取旧设置值；按实体遥控器始终保留当前编辑项，按键高亮与语音不受影响。
+- [x] 顶部遥控器信息卡片上下内边距 9→14px（高度 +10px），卡片阴影下移累计 12px；顶部固定区高度 +8px（顶部到语音键间距 +8px），按键卡片高度 78→82（外层不变；内部灰色动作块高度 −2px，上下各 1px）；编辑/速度卡片去掉投影以消除卡片间阴影带，滚动区底部留白 8px；所有侧边栏页面主标题距内容顶部统一 18px（对齐推荐页嵌入站点）；窗口默认/最小高度 800→772。
+- [x] 自动化 `passed`（2026-12-09）：`pnpm test` 791 passed / 10 skipped；`pnpm build`（含 `vue-tsc`）通过；`cargo check -p sayall-windows-app`、`cargo fmt --all -- --check`、`tauri.conf.json` 解析通过。
+- [ ] `deferred`：本地测试包安装后的视觉与交互验收（底栏消失、设置页「个性化配置」导入导出、锁定常开、各页标题距离、772 高度）；遥控器真机按键/高亮回归。
+
+## iPhone 触控板控制 Windows（2026-12-08，实现完成，真机待验收）
+
+- [x] 在 Windows Nearby 宣告 `pointerEventsV1`，解析 `pointerMove` / `pointerButton`，复用现有加密 TCP 会话。私有 `windows-remote` 已实现能力协商、字段校验、会话代次与断连释放；公开宿主只通过现有注入边界消费。
+- [x] Windows 使用 `SendInput` 注入相对鼠标移动、左键单击和拖动；断连、取消、睡眠和退出必须释放左键。实现位于 `crates/sayall-windows/src/phone_pointer.rs`；锁屏/睡眠/显示变化/退出与断连路径统一 `release_all`，失败保留 `needs_release` 并在下一事件前重试。
+- [x] 新增 Windows 光标光圈：透明、置顶、点击穿透，按 Mac 36pt 双环规格实现。Windows 原生分层窗口；速度 2–70 → 1.0–2.2（smoothstep），未按下停止移动 240ms 收起。
+- [ ] 真机验收：Windows 10/11、Bonjour/扫码、首次校验码、多屏缩放、管理员窗口、独占全屏、语音并发、重连和异常释放。**自动化与 Windows 交叉编译 passed；真机 deferred**，按 [Testing/WindowsPhonePointer.md](Testing/WindowsPhonePointer.md) 执行。
+- 方案：[docs/plan/2026-12-08-iphone-touchpad-pointer.md](docs/plan/2026-12-08-iphone-touchpad-pointer.md)。全屏触控板 UI 仍在 iPhone；本次不涉及微信小程序/网页中继。
+
+## 逐键「自定义按键」改版（2026-12-07，用户设计稿拍板）
+
+- [x] 按键页删除头部「自定义按键」总开关与「全按键支持」开关；映射配置恒生效。8 个有原生按键效果的键（↑ ↓ ← →、确定、主页、菜单、TV）的设置卡片标题行增加「自定义按键」开关（**8 键共用同一设置**：开任意一个全部同步开、关任意一个全部同步关，2026-12-08 用户要求），说明块按"没打开时两件事都会发生 / 打开后只执行你设置的动作"白话展示；电源/返回/音量± 无原生效果不显示开关。实现：`src/pages/ButtonsPage.vue`、`src/components/EnhancedCaptureConfirmDialog.vue`、`src/styles.css`（本地样式）、`docs/product/button-behavior.md` §3。
+- [x] 数据与目标集：`button-mappings.json` 升到 schema 8，新增 `replace` 集合（空集省略）；报告层清键目标 = 三键恒接管 ∪ 开了开关且确实有动作的键（无动作不清键，防死键）。旧全局「全按键支持」开启用户在加载时把 8 个可见键搬进集合，行为不变；映射总开关 `enabled` 迁移后恒 true；导入配置不携带 `replace`。实现：`send_input.rs`、`lib.rs`、`rc003_bridge.rs`（目标集口径不变）、`src-tauri/settings.rs`。
+- [x] 打开流程：冷启动先弹确认（「开启“自定义按键”？」）再走一次 Windows 授权，成功后写入集合；助手已在运行时再开其他键直接生效不弹窗；关掉最后一个开关结束助手；恢复默认/导入清空集合后同样结束助手。失败/授权失效/开着没生效沿用 `capture-switch.ts` 用户语言，名称改为「自定义按键」。
+- [x] 向导第④步「全按键支持」整步删除（`FullKeyStep.vue` 删除；旧进度 `step=full_key` 自动前进一步到输入工具，Rust/前端双侧迁移）；连接页常见问题与安装/验收文档同步为逐键口径。
+- [x] 自动化 `passed`（2026-12-07）：`pnpm vitest run` 全量通过（56 文件，含新逐键开关/弹窗/迁移用例）；`pnpm exec vue-tsc --noEmit`、`pnpm build` 通过；`cargo test -p sayall-windows --lib` 774 passed；`cargo test -p sayall-windows-app --lib` 253 passed；`cargo fmt --check` 通过。`src/runtime-simulation.ts` 针对新的无总开关页面更新断言。
+- [ ] `deferred`：RC001 / RC003 真机验收（逐键开关的冷启动授权、助手已运行加开、关最后一个结束助手、开着没动作不死键、升级迁移后旧用户行为不变）；本机测试包出包与安装验收。
+- [ ] `deferred`：公开宿主与私有 `windows-button-profiles` 注入组合的联合走查（按键页逐键开关与键位方案作用域并存）。
+
 ## 安装器许可页（2026-12-03）
 
 - [x] Windows NSIS 安装器增加许可页，正文照搬 Mac PKG 安装器使用的隐私政策快照（简体中文 / English），按安装器语言选择；用户必须勾选“我接受”后才能继续。实现：`src-tauri/windows/installer.nsi`（Tauri 2.12.4 模板的唯一本地改动）+ `installer-hooks.nsh` 的 `LicenseLangString`；不使用 `bundle.licenseFile`，避免正文双来源。快照、来源提交与正文 SHA-256 见 `src-tauri/windows/license/license.lock.json`。
@@ -73,6 +150,16 @@
   健康应看到 `capture=active_cable`/`capture=active` 且无 `wetype_revive`；
   若仍 `capture=inactive`，说明 WeType 确实没有在 CABLE Output 上开麦。
   记录见 `Bugs/2026-11-28-onboarding-wetype-capture-false-negative.md`。
+
+## 语音期间切换输入法麦克风（2026-11-30 预研，待产品决策）
+
+- [ ] 用户澄清后的目标：**不要切系统默认设备，要切输入法的麦克风**；恢复时机是**输入法录音结束**；用户当前已经在微信输入法里手动选 `CABLE Output`。预研文档：`docs/investigations/2026-11-30-auto-switch-default-capture.md`。
+- 直接切输入法麦克风：**没有公开、稳定的 API**。输入法的麦克风选择是私有状态；Windows 11 的按应用设备选择只覆盖输出，SDK 没有公开的按应用输入路由；仓库禁止读取/修改私有配置、内存或协议；UI 自动化太慢且 WeType/豆包运行时 UI 无可用 UIA provider。
+- 系统默认切换（原方案）：Windows 无公开 setter，`IPolicyConfig` 本机 `passed`（切三个角色 31.0 ms、恢复 13.5 ms），但用户明确不接受，降级为备选 A。
+- 当前首选候选 B（虚拟麦克风直通）：输入法固定选 `CABLE Output`；应用常驻采集系统麦克风并写入 `CABLE Input`，空闲时输入法听系统麦克风，按下遥控器语音键时切换成遥控器音频，录音结束换回系统麦克风。不改系统默认，不改输入法设置，其他应用不受影响。
+- B 的主要代价：应用必须常驻采集系统麦克风（Windows 麦克风提示、CPU/耗电）；应用退出/崩溃后选 `CABLE Output` 的输入法会静音；多几十毫秒延迟；只适用于有独立麦克风选择的输入法；常驻采集的隐私披露必须明确。
+- 关键 `deferred`：B 的常驻采集 CPU/耗电/麦克风提示、空闲时输入法听系统麦克风的音质/延迟/回声、遥控器语音开始/结束切换是否丢字/爆音、RC001/RC003 冷态首用、快速连按、断连/睡眠/退出、Windows 10 1809/21H2、ARM64；以及“输入法只能跟随系统默认”的场景是否用备选 A 或驱动。
+- 待产品决策：是否接受方案 B；是否接受常驻采集；是否要求输入法设置项本身变化（若是，则只能驱动/放弃）；是否投入虚拟麦克风驱动；B 与 macOS“不改默认设备”承诺不冲突，但常驻采集是新的隐私披露。实现前需 ADR。
 
 ## 蓝牙共存提示（2026-11-22 用户反馈）
 
@@ -197,7 +284,7 @@
   - 2026-10-25 用户指定：侧栏「推荐」移到「连接」上方，当前顺序「按键、组合动作、推荐、连接、回眸、权限、设置、个人中心」。`Sidebar.test.ts` 与 runtime simulation 覆盖顺序。
   - ✅ 2026-10-24 按 Mac 对齐推荐页 P1+P2：已就绪文档保留（切回保留筛选/详情/滚动）、离开停止加载、重试当前页（保留 `item`）、站外导航仅用户点击才开浏览器、读取 `window.sayallWebPageState` 就绪信号、每次导航 20s 原生看门狗、渲染进程失败页、ready 且可后退时显示「返回上一页」条；主题切换用 `location.replace` 不新增后退条目、首次加载等待外观初始化。前端 487 passed、Rust 推荐页 11 单测通过；调试构建与安装版逐项实测（含 CDP 挂起/崩溃/外链/子 frame、真实断网/5xx/DNS、离开即停止、窗口缩放、托盘恢复、深色启动/主题切换无返回条）。本地测试包 `0BD9020C…`（13,008,260 字节）已安装验证；深色启动无返回条记录见 `Bugs/2026-10-24-theme-switch-shows-back-bar.md`。规范与证据见 `docs/product/recommendations.md` 同日 P1+P2 节。**deferred**：跨屏 DPI（本机单显示器）、加载期间显示网页（Windows 规范保留隐藏 + 加载提示）。
   - ✅ 2026-10-24 应用语言 + 推荐页英文版：设置页「通用」新增「应用语言」（跟随系统 / 简体中文 / English，持久化 `application_language`，与 Mac `AppLanguage` 同值域）；推荐页按有效语言选择 `/en/recommendations/` 或 `/recommendations/`，固定文案（加载/失败/重试/返回）对齐 Mac 英文；主题或语言切换保留当前详情、用 `location.replace` 不新增后退条目；首次加载等待主题+语言初始化。**同日追加**：重试、非 ready 状态的应用内导航和首次创建成功后调用 `Page.resetNavigationHistory`，失败页/旧页不再成为「返回上一页」目标（`history_reset passed can_go_back=false`，`history_reset_pending` 防闪）；页内普通 reload/同 URL 实测不新增历史；设置页「通用」删除全部行副标题（必要说明只保留控件 `title`）。前端 29 文件 487 passed、`vue-tsc` 通过；Rust 推荐页 11 单测与全 workspace 通过；调试构建实测三档语言、英文失败页/`Back` 返回条/切回中文、重启持久化、三类重试无返回条。本地测试包 `377F510D…`（12,985,755 字节，按当时本地工作区构建）已安装验证（启动 `history_reset passed`、UIA 无返回条）。记录见 `Bugs/2026-10-24-retry-shows-back-bar.md`。**同日全量界面中英切换**：`t("中文原文")` + `nav.*` 上下文词表 + 9 个英文 fragment（1029 条）；侧栏、六个页面、向导 ①–⑦、弹窗、错误文案、托盘菜单、窗口标题与 WebView 崩溃提示全部即时切换，向导/页面不重挂载；托盘每次用新的 `Menu/MenuItem` 重建（规避 Mac 2026-08-01 重复挂载），连续 12 次中英切换后菜单仍只有两项。自动化：前 30 文件 497 passed / 10 skipped、`vue-tsc`、`vite build`、`cargo fmt --check`、`ci-preflight` 7/7、Rust 系统语言映射单测。本地测试包 `9A67503E…`（13,049,280 字节）安装后实测：英文/中文窗口标题与托盘菜单、Show Main Window/Quit 事件、English 持久化重启、System Default 解析回中文、12 次切换无重复菜单；页面级英文覆盖见 `Testing/WindowsUiLanguage.md`。真机向导逐页与 Windows 英文显示语言下的 System 模式为 **deferred**（automated/语言映射单测已覆盖）。**?????? Mac ???2026-10-24?**???????? **Picks**?????? Mac ? Connection & Voice?Permissions & Privacy?Button Mapping??????? Voice Button / Voice Typing Check / Single Press / Double Press / Choose / Not Set / Back / Continue / Restore Defaults / Voice devices??????? Mac ?????? Routines?Windows ??? Full-key support ?????
-  - ⏳ 2026-12-03 推荐页右侧留白 + 强调色 + 更新弹窗（用户报告）：官网嵌入式样式按 Mac 口径给 `.rec-root` 左右各 22px，而 Windows `.content` 右内边距是 13.5px，右栏卡片到窗口边缘多出 8.5px；官网按默认蓝色渲染，应用强调色（本机 `#F7630C`）没有传给网页；安装更新后「无线麦已更新」是主 WebView 的模态 `<dialog>`，被推荐页子 WebView 盖住，只剩 `::backdrop` 遮罩使侧栏变暗且不可点。修复：仅对 `data-rec-platform=windows` 注入 `padding-right: 13.5px`；宿主读取 Windows 系统强调色并追加 `accent=RRGGBB`（读取失败回退内置 `5F62DB`；系统强调色变化时原地更新 `--rec-accent` 并同步 URL，不重新导航，主题/语言切换或重新进入时也替换；初始化脚本提前设置嵌入标记并隐藏官网 header/footer，避免右上角闪出主题切换和菜单；「打开官网」去掉该参数）；更新提示出现前若在推荐页则先切到设置页，关闭后恢复推荐页。验证：Rust 推荐页 15 passed、全量前端 832 passed | 10 skipped、`vue-tsc` exit 0、`cargo check --features runtime-simulation` exit 0；浏览器 928px 实测右缘 22→13.5px、`accent=F7630C` 时按钮/链接为 `rgb(247, 99, 12)`；本地测试包 1.9.21（当前脏工作区构建，SHA-256 `8C732A5D…`，PR 源版本保持 `origin/main` 的 1.9.19）安装验证 PASS，WebView2 History 命中 `accent=F7630C`，UIA 实测更新弹窗可见、关闭后回到推荐页；系统强调色热切换由前端单测覆盖，安装版热切换待新包复验。**安装版正常窗口尺寸目视 deferred**：测试机 1440×900/200% 下窗口低于设计尺寸，PrintWindow 无法可靠呈现右侧栏；用户正常尺寸下确认即可。记录见 `Bugs/2026-12-03-recommendations-accent-and-update-dialog.md`。
+  - ⏳ 2026-12-03 推荐页右侧留白 + 强调色 + 更新弹窗（用户报告）：官网嵌入式样式按 Mac 口径给 `.rec-root` 左右各 22px，而 Windows `.content` 右内边距是 13.5px，右栏卡片到窗口边缘多出 8.5px；官网按默认蓝色渲染，应用强调色（本机 `#F7630C`）没有传给网页；安装更新后「无线麦已更新」是主 WebView 的模态 `<dialog>`，被推荐页子 WebView 盖住，只剩 `::backdrop` 遮罩使侧栏变暗且不可点。修复：仅对 `data-rec-platform=windows` 注入 `padding-right: 13.5px`；宿主读取 Windows 系统强调色并追加 `accent=RRGGBB`（读取失败回退内置 `5F62DB`；系统强调色变化时原地更新 `--rec-accent` 并同步 URL，不重新导航，主题/语言切换或重新进入时也替换；初始化脚本提前设置嵌入标记并隐藏官网 header/footer，避免右上角闪出主题切换和菜单，同时对 documentElement 判空/重试，避免首帧空节点中止圆角与右留白注入；「打开官网」去掉该参数）；更新提示出现前若在推荐页则先切到设置页，关闭后恢复推荐页。验证：Rust 推荐页 16 passed、全量前端 832 passed | 10 skipped、`vue-tsc` exit 0、`cargo check --features runtime-simulation` exit 0；浏览器 928px 实测右缘 22→13.5px、`accent=F7630C` 时按钮/链接为 `rgb(247, 99, 12)`；本地测试包 1.9.24 已构建安装（SHA-256 `DBB28D3D…`，source_revision `8d202211`，前端嵌入 20/20，二进制含 `--rec-accent` / `update_recommendations_accent` 标记，安装校验 PASS，截图确认内容面板圆角恢复；WebView2 History 显示当前页面为 dark/`0078D4`、当前系统色 `BF0077` 未产生新导航条目，符合原地 `replaceState`；切换强调色无闪动与右侧 13.5px 留白待用户正常窗口目视确认）。**安装版正常窗口尺寸目视 deferred**：测试机 1440×900/200% 下窗口低于设计尺寸，PrintWindow 无法可靠呈现右侧栏；用户正常尺寸下确认即可。记录见 `Bugs/2026-12-03-recommendations-accent-and-update-dialog.md`。
 - [ ] 增加首次使用 Onboarding 流程页面：参考 Mac App 的步骤顺序和完成条件，覆盖遥控器连接、语音输出设备、目标输入法选择、按住说话验证与失败恢复；支持中断后继续、完成后重新进入，并为关键状态、分支和外部调用补齐结构化日志。
   - ⏳ 2026-10-04 第⑤步「按住说话验证」根因定位并修复：主进程内的两个 LL 键盘钩子与前台窗口同进程时，豆包语音热键在本窗口失效；修复=两钩子迁至独立按键宿主进程（切片 1–3，`0cbb0e3`/`0cb4158`/`ae76177`）。**真机验收 deferred**：待用本分支验收包按 `Testing/WindowsOnboardingWizard.md` 用例三第 6/7 项执行（右 Alt 语音条 + 门控回归）；记录见 `Bugs/2026-10-04-ll-hooks-break-in-app-ime-voice.md`。
   - ⏳ 2026-10-05 向导分步日志（每步可定位卡点）：`phase=action` begin/end 成对（外部调用）、`phase=heartbeat` 30s 心跳（step + 门禁码 + 等待摘要）、各步骤领域事件补齐；脱敏只落稳定 token 与计数（自动化断言遥控器/端点身份字段绝不出现）。速查表见 `Testing/WindowsOnboardingWizard.md`「分步日志」；`pnpm test` 245 passed。**真机日志抽查 deferred**（随验收包一次跑）。

@@ -3,10 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AudioEndpoint,
   AudioSnapshot,
-  CaptureSupport,
   ConnectionSnapshot,
   PhoneRemoteSnapshot,
-  Rc003BridgeSnapshot,
   RuntimeSnapshot,
 } from "../lib/bridge";
 import { VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
@@ -115,20 +113,20 @@ const cableEndpoint: AudioEndpoint = {
   isVirtualCableCandidate: true,
 };
 
-/** 本机支持「全按键支持」（x64 等受支持平台）：连接页回归基线。 */
-const supportedCaptureSupport = (): CaptureSupport => ({
+/** 本机支持「全按键支持」（x64 等受支持平台）：历史 mock 夹具（组件已不再消费）。 */
+const supportedCaptureSupport = () => ({
   nativeArch: "x64",
   helperExpected: "sayall-helper.exe",
   available: true,
   reason: null,
 });
 
-/** 本机不支持（Windows 11 ARM64，issue #206）：开关必须置灰并说明原因。 */
-const unsupportedCaptureSupport = (): CaptureSupport => ({
+/** 本机不支持（Windows 11 ARM64，issue #206）：历史 mock 夹具（组件已不再消费）。 */
+const unsupportedCaptureSupport = () => ({
   nativeArch: "arm64",
   helperExpected: "sayall-helper-arm64.exe",
   available: false,
-  reason: "arch_unsupported",
+  reason: "arch_unsupported" as const,
 });
 
 const mocks = vi.hoisted(() => ({
@@ -138,6 +136,7 @@ const mocks = vi.hoisted(() => ({
   getAudioSnapshot: vi.fn(),
   listAudioEndpoints: vi.fn(),
   selectAudioEndpoint: vi.fn(),
+  getVbCableServiceInstalled: vi.fn(),
   getGainDb: vi.fn(),
   setGainDb: vi.fn(),
   openVbCableDownloadPage: vi.fn(),
@@ -175,6 +174,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     getAudioSnapshot: mocks.getAudioSnapshot,
     listAudioEndpoints: mocks.listAudioEndpoints,
     selectAudioEndpoint: mocks.selectAudioEndpoint,
+    getVbCableServiceInstalled: mocks.getVbCableServiceInstalled,
     getGainDb: mocks.getGainDb,
     setGainDb: mocks.setGainDb,
     openVbCableDownloadPage: mocks.openVbCableDownloadPage,
@@ -206,6 +206,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
 });
 
 beforeEach(() => {
+  mocks.getVbCableServiceInstalled.mockResolvedValue(false);
   // Typeless 默认已安装但没运行：选择它时会出现启动提示；冲突用例自行覆盖。
   mocks.getTypelessRunning.mockResolvedValue({ running: false });
   mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
@@ -225,8 +226,11 @@ beforeEach(() => {
   });
 });
 
-describe("VB-CABLE first-launch guidance", () => {
-  beforeEach(() => {
+/**
+ * 连接页挂载时用到的桥接桩。抽成函数是因为本文件有多个 `describe`，各自都要独立
+ * 可跑（2026-12-10 评审：新增用例原先依赖上一个 describe 的残留桩，`-t` 单跑会挂）。
+ */
+function stubConnectionPageBridge(): void {
     mocks.endpoints = [];
     mocks.captureEdgeHandler = null;
     mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
@@ -270,7 +274,10 @@ describe("VB-CABLE first-launch guidance", () => {
         return () => {};
       },
     );
-  });
+}
+
+describe("VB-CABLE first-launch guidance", () => {
+  beforeEach(stubConnectionPageBridge);
 
   afterEach(() => {
     vi.clearAllMocks();
@@ -459,6 +466,18 @@ describe("VB-CABLE first-launch guidance", () => {
     await wrapper.get(".vb-cable-callout .primary-button").trigger("click");
     await flushPromises();
     expect(mocks.openVbCableDownloadPage).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it("VB-CABLE 已安装但端点未出现：提示重启一次，不再显示安装下载", async () => {
+    mocks.getVbCableServiceInstalled.mockResolvedValue(true);
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("VB-CABLE 已经装好");
+    expect(wrapper.text()).toContain("重启一次电脑后，语音设备就会出现在列表里");
+    expect(wrapper.text()).not.toContain("需要安装 VB-CABLE");
+    expect(wrapper.find(".vb-cable-callout .primary-button").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -1558,6 +1577,45 @@ describe("connection page remote model", () => {
     expect(wrapper.find(".connection-title").text()).toBe("尚未连接");
     wrapper.unmount();
   });
+
+  it("空口探测证实遥控器不在广播时，提示按遥控器任意键唤醒", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...emptyConnection,
+      phase: "reconnecting",
+      remoteName: "MI RC",
+      reconnectAttempt: 5,
+      lastError:
+        "暂时没找到小米语音遥控器（它可能还在休眠），正在自动等待它恢复…；将在 30 秒后进行第 5 次重连",
+      remoteAbsent: true,
+    });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
+    wrapper.unmount();
+  });
+
+  it("探测尚未确认缺席时只陈述还在重试，不误报遥控器缺席", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...emptyConnection,
+      phase: "reconnecting",
+      remoteName: "MI RC",
+      reconnectAttempt: 3,
+      lastError:
+        "暂时没找到小米语音遥控器（它可能还在休眠），正在自动等待它恢复…；将在 8 秒后进行第 3 次重连",
+    });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    // 2026-12-10：不再用「连接出现问题，请稍后重试。」，改为陈述重试次数；
+    // 但「暂时没找到 / 按键唤醒」这类结论只留给空口探测确认缺席之后。
+    expect(wrapper.text()).toContain("正在寻找遥控器（第 3 次自动重试）");
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
+    expect(wrapper.text()).not.toContain("按一下遥控器任意键");
+    expect(wrapper.text()).not.toContain("暂时没找到遥控器");
+    wrapper.unmount();
+  });
 });
 
 /**
@@ -1713,7 +1771,6 @@ describe("connection page interface language", () => {
     expect(wrapper.find(".setup-card h2").text()).not.toMatch(han);
     expect(wrapper.find(".gain-label").text()).not.toMatch(han);
     expect(wrapper.find(".gain-help").text()).not.toMatch(han);
-    expect(wrapper.find(".usage-hint-details summary").text()).not.toMatch(han);
     for (const card of wrapper.findAll(".tool-card")) {
       expect(card.text()).not.toMatch(han);
     }
@@ -1726,7 +1783,6 @@ describe("connection page interface language", () => {
 
     expect(wrapper.find(".setup-card h2").text()).toBe("语音输入设置");
     expect(wrapper.find(".gain-label").text()).toBe("增益");
-    expect(wrapper.find(".usage-hint-details summary").text()).toBe("常见问题（点开查看）");
     wrapper.unmount();
   });
 
@@ -1744,6 +1800,100 @@ describe("connection page interface language", () => {
     expect(summary).not.toMatch(/[\u4e00-\u9fff]/);
     // 整页在英文模式下不得残留中文（设备名、型号等数据本身是英文/数字）。
     expect(wrapper.text()).not.toMatch(/[\u4e00-\u9fff]/);
+    wrapper.unmount();
+  });
+});
+
+/**
+ * 2026-12-10 现场：遥控器在别的电脑上配对过，拿回来以后本机连续 18 次重连全部失败
+ * （链路一次都没建立、按键通道不在场），连接页却只有一句「连接出现问题，请稍后重试。」。
+ */
+describe("遥控器没有响应时的排查卡", () => {
+  const reconnectingConnection: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "reconnecting",
+    reconnectAttempt: 6,
+    lastError: "发现 ATVV 服务返回状态 1",
+  };
+
+  beforeEach(() => {
+    // 独立可跑：不依赖其他 describe 留下的桩（评审发现单跑会因 getVokieInstallation 未桩而挂）。
+    stubConnectionPageBridge();
+    effectiveLanguage.value = "zh-Hans";
+    mocks.getConnectionSnapshot.mockResolvedValue(reconnectingConnection);
+    mocks.getAudioSnapshot.mockResolvedValue(emptyAudio);
+    mocks.listAudioEndpoints.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mountReconnecting(rawInputPhase: RuntimeSnapshot["platform"]["rawInput"]["phase"], matchedDeviceCount: number) {
+    return mount(ConnectionPage, {
+      props: {
+        runtime: {
+          ...runtime,
+          platform: {
+            ...runtime.platform,
+            connection: reconnectingConnection,
+            rawInput: {
+              ...runtime.platform.rawInput,
+              phase: rawInputPhase,
+              matchedDeviceCount,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  it("按键通道缺席时给出删除配对后重新配对的可执行步骤", async () => {
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    const card = wrapper.find(".reconnect-repair-hint");
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain("遥控器没有响应这台电脑");
+    expect(card.text()).toContain("别的电脑");
+    expect(card.text()).toContain("删除这支遥控器");
+    expect(card.text()).toContain("打开蓝牙设置");
+    // 状态行不再是无信息量的「连接出现问题」。
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
+    expect(wrapper.text()).toContain("正在寻找遥控器（第 6 次自动重试）");
+    wrapper.unmount();
+  });
+
+  it("按键通道已就绪时不打扰用户", async () => {
+    const wrapper = mountReconnecting("ready", 1);
+    await flushPromises();
+
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("空口探测已确认缺席时，具体文案优先于重试计数", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...reconnectingConnection,
+      remoteAbsent: true,
+    });
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    expect(wrapper.text()).not.toContain("正在寻找遥控器（第");
+    // 具体状态文案不替代排查卡：删除配对的步骤仍然在场。
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("用户忽略后不再显示", async () => {
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    await wrapper.find(".reconnect-repair-hint .usb-port-hint-dismiss").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
     wrapper.unmount();
   });
 });

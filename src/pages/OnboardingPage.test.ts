@@ -4,14 +4,41 @@ import type {
   AudioEndpoint,
   AudioPhase,
   AudioSnapshot,
-  CaptureSupport,
   ConnectionPhase,
   RawInputPhase,
-  Rc003BridgeSnapshot,
   RuntimeSnapshot,
   VoiceAudioHealth,
   VoiceSessionState,
 } from "../lib/bridge";
+
+/** 历史 mock 夹具（捕获 IPC 已退役，仅保留测试设置的形状）。 */
+type Rc003BridgeSnapshot = {
+  phase: string;
+  port: number;
+  helperPid: number;
+  acceptedTotal: number;
+  deniedTotal: number;
+  replacedTotal: number;
+  edgesApplied: number;
+  usagesDropped: number;
+  malformedTotal: number;
+  watchdogReleaseTotal: number;
+  pressedUsages: number[];
+  lastRxAgeMs: number | null;
+  targetGeneration: number;
+  targetUsages: number[];
+  ownedUsages: number[];
+  captureHealth: string;
+  captureUnavailable: string;
+  captureRevoked: string;
+};
+
+type CaptureSupport = {
+  nativeArch: string;
+  helperExpected: string;
+  available: boolean;
+  reason: string | null;
+};
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import OnboardingPage from "./OnboardingPage.vue";
@@ -34,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
   getRc003TaskStatus: vi.fn(),
+  getSetupRequirements: vi.fn(),
   getRc003BridgeSnapshot: vi.fn(),
   getCaptureSupport: vi.fn(),
   enableRc003Capture: vi.fn(),
@@ -89,6 +117,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
     getRc003TaskStatus: mocks.getRc003TaskStatus,
+    getSetupRequirements: mocks.getSetupRequirements,
     getRc003BridgeSnapshot: mocks.getRc003BridgeSnapshot,
     getCaptureSupport: mocks.getCaptureSupport,
     enableRc003Capture: mocks.enableRc003Capture,
@@ -283,6 +312,12 @@ function resetWizardMocks(): void {
     mocks.getOtherVoiceHotkey.mockReset();
     mocks.setOtherVoiceHotkey.mockReset();
     mocks.getRc003TaskStatus.mockReset();
+    mocks.getSetupRequirements.mockReset();
+    mocks.getSetupRequirements.mockResolvedValue({
+      rebootRequired: false,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: true,
+    });
     mocks.getRc003BridgeSnapshot.mockReset();
     mocks.getCaptureSupport.mockReset();
     mocks.enableRc003Capture.mockReset();
@@ -416,10 +451,38 @@ describe("Onboarding wizard shell", () => {
     expect(onboardingEvents("step_entered").some((p) => p.step === "remote")).toBe(true);
   });
 
+  it("首次安装未重启：顶部联合提示先装 VB-CABLE，再只重启一次", async () => {
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: true,
+      vbCableServiceInstalled: false,
+      vbCableEndpointPresent: false,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+    const notice = wrapper.find(".setup-notice");
+    expect(notice.exists()).toBe(true);
+    expect(notice.text()).toContain("先把语音和按键一起准备好");
+    expect(notice.text()).toContain("先安装 VB-CABLE");
+    expect(notice.text()).toContain("只需要重启这一次");
+    expect(notice.find(".setup-notice-action").text()).toContain("打开 VB-CABLE 下载页");
+  });
+
+  it("联合提示的下载按钮打开官方页面", async () => {
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: true,
+      vbCableServiceInstalled: false,
+      vbCableEndpointPresent: false,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+    await wrapper.find(".setup-notice-action").trigger("click");
+    await flushPromises();
+    expect(mocks.openVbCableDownloadPage).toHaveBeenCalledTimes(1);
+  });
+
   it("advances from welcome to remote and persists the new step", async () => {
     const wrapper = await mountWizard(runtimeWith());
-    expect(wrapper.text()).toContain("欢迎使用无线麦 SayAll");
-    // 标题位置稳定（2026-10-05 要求）：第①步没有上一步，但保留同高占位，
+    expect(wrapper.text()).toContain("欢迎使用无线麦 SayAll");    // 标题位置稳定（2026-10-05 要求）：第①步没有上一步，但保留同高占位，
     // 各步标题固定在同一位置、切换时不抖动。
     expect(wrapper.find(".onboarding-back--placeholder").exists()).toBe(true);
 
@@ -453,134 +516,13 @@ describe("Onboarding wizard shell", () => {
     ).toBe(true);
   });
 
-  it("全按键支持说明页：默认可继续，三键已默认可用", async () => {
+  it("旧进度停在已删除的第④步时：前进一步到输入工具步骤并写回（2026-12-07）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
     const wrapper = await mountWizard(connectedRuntime());
 
-    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("full_key");
-    expect(wrapper.text()).toContain("开启全按键支持");
-    // 2026-12-05：三键由安装授权默认开启，本步只剩普通按键的增强接管。
-    expect(wrapper.text()).toContain(
-      "返回 / 音量+ / 音量− 已经默认可用。开启后，其他按键在个别软件里不生效时，会改用增强方式接管。",
-    );
-    expect(wrapper.text()).not.toContain("豆包语音输入也需要它");
-    expect(wrapper.text()).not.toContain("建议开启");
-    expect(wrapper.text()).toContain("不开启也可以继续，不影响返回 / 音量+ / 音量− 和语音。");
-    expect(wrapper.text()).toContain("开启时 Windows 会弹出授权窗口，请选择“是”。");
-    // 重启说明已随安装授权迁移（不再长在开关步骤里）。
-    expect(wrapper.text()).not.toContain("重启");
-    for (const bad of ["ETW", "BthPort", "注册表", "驱动", "内核", "组件"]) {
-      expect(wrapper.text()).not.toContain(bad);
-    }
-    // 可选增强：不开启也能继续；本机支持时开关可点。
-    const continueButton = wrapper.find(".onboarding-actions .primary-button");
-    expect(continueButton.attributes("disabled")).toBeUndefined();
-    const input = wrapper.find(".onboarding-switch input");
-    expect(input.attributes("disabled")).toBeUndefined();
-    expect((input.element as HTMLInputElement).checked).toBe(false);
-    // 右栏检查卡展示同一事实。
-    expect(wrapper.text()).toContain("全按键支持已开启");
-    // 读取状态是一次可诊断动作（begin → end）。
-    const reads = onboardingEvents("action").filter(
-      (p) => p.step === "full_key" && p.reason === "read_capture_state",
-    );
-    expect(reads.map((p) => p.result)).toEqual(["unknown", "passed"]);
-    wrapper.unmount();
-  });
-
-  it("在全按键支持步骤打开开关：先弹确认，确认后才写状态", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
-    const wrapper = await mountWizard(connectedRuntime());
-
-    await wrapper.find(".onboarding-switch input").trigger("change");
-    await flushPromises();
-
-    // 每次开启都先确认（2026-10-03 定稿）：确认前不调用 IPC。
-    expect(wrapper.text()).toContain("开启“全按键支持”？");
-    expect(mocks.enableRc003Capture).not.toHaveBeenCalled();
-    const confirm = wrapper.findAll("button").find((button) => button.text() === "开启");
-    expect(confirm).toBeDefined();
-    await confirm!.trigger("click");
-    await flushPromises();
-
-    expect(mocks.enableRc003Capture).toHaveBeenCalledTimes(1);
-    expect((wrapper.find(".onboarding-switch input").element as HTMLInputElement).checked).toBe(
-      true,
-    );
-    expect(wrapper.text()).toContain("已开启。其他按键会优先使用增强方式接管。");
-    expect(wrapper.text()).not.toContain("不开启也可以继续");
-    // 授权日志按第④步记录，不得沿用第⑤步的 doubao 标记。
-    const auth = onboardingEvents("authorization");
-    expect(auth.map((p) => p.result)).toEqual(["unknown", "passed"]);
-    expect(auth.every((p) => p.step === "full_key" && p.detail === "full_key")).toBe(true);
-    wrapper.unmount();
-  });
-
-  it("开关操作进行中只显示置灰与转圈，不显示状态文案", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
-    let resolveEnable!: (value: typeof mocks.rc003Disabled) => void;
-    mocks.enableRc003Capture.mockImplementation(
-      () =>
-        new Promise<typeof mocks.rc003Disabled>((resolve) => {
-          resolveEnable = resolve;
-        }),
-    );
-    const wrapper = await mountWizard(connectedRuntime());
-
-    await wrapper.find(".onboarding-switch input").trigger("change");
-    await flushPromises();
-    await wrapper.findAll("button").find((button) => button.text() === "开启")!.trigger("click");
-    await flushPromises();
-
-    const input = wrapper.find(".onboarding-switch input");
-    expect(input.attributes("disabled")).toBeDefined();
-    expect(wrapper.find(".toggle-spinner").exists()).toBe(true);
-    expect(wrapper.text()).not.toContain("不开启也可以继续");
-    expect(wrapper.text()).not.toContain("已开启。");
-
-    resolveEnable({ ...mocks.rc003Disabled, enabled: true });
-    await flushPromises();
-    expect(wrapper.text()).toContain("已开启。其他按键会优先使用增强方式接管。");
-    wrapper.unmount();
-  });
-
-  it("本机不支持全按键支持时：开关置灰、说明原因，仍可继续", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
-    mocks.getCaptureSupport.mockResolvedValue(CAPTURE_UNSUPPORTED);
-    const wrapper = await mountWizard(connectedRuntime());
-
-    const input = wrapper.find(".onboarding-switch input");
-    expect(input.attributes("disabled")).toBeDefined();
-    expect(wrapper.text()).toContain("这台电脑暂不支持全按键支持，其他按键不受影响。");
-    expect(wrapper.find(".onboarding-actions .primary-button").attributes("disabled")).toBeUndefined();
-    expect(wrapper.text()).toContain("这台电脑暂不支持全按键支持");
-
-    // 合成事件也绕不过守卫：不弹确认、不动 IPC。
-    await input.trigger("change");
-    await flushPromises();
-    expect(wrapper.text()).not.toContain("开启“全按键支持”？");
-    expect(mocks.enableRc003Capture).not.toHaveBeenCalled();
-    wrapper.unmount();
-  });
-
-  it("开启失败时显示用户可读原因，且不阻断继续", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("full_key"));
-    mocks.enableRc003Capture.mockResolvedValue({
-      ...mocks.rc003Disabled,
-      enabled: false,
-      lastError: "启用全按键支持失败：授权未完成（UAC 被取消）。",
-    });
-    const wrapper = await mountWizard(connectedRuntime());
-
-    await wrapper.find(".onboarding-switch input").trigger("change");
-    await flushPromises();
-    await wrapper.findAll("button").find((button) => button.text() === "开启")!.trigger("click");
-    await flushPromises();
-
-    // 原文只进日志；界面只显示映射后的用户语言。
-    expect(wrapper.text()).toContain("没有完成系统授权，全按键支持保持关闭。");
-    expect(wrapper.text()).not.toContain("UAC");
-    expect(wrapper.find(".onboarding-actions .primary-button").attributes("disabled")).toBeUndefined();
+    // normalizeStep 把已删除的 full_key 归一化为 voice_tool，向导不会被送回欢迎页。
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("voice_tool");
+    expect(wrapper.text()).not.toContain("全按键支持");
     wrapper.unmount();
   });
 
@@ -655,9 +597,8 @@ describe("Onboarding wizard shell", () => {
     expect(String(readyBlocked[0].detail)).toContain("p_r");
     expect(String(readyBlocked[0].detail)).toContain("raw_r");
     expect(wrapper.text()).toContain(
-      "连接已就绪。按一下遥控器上的除返回 / 音量+ / 音量−以外的键",
+      "连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。",
     );
-    expect(wrapper.text()).toContain("另外不要按语音键");
     expect(wrapper.find(".onboarding-block-hint--wrap").exists()).toBe(true);
 
     // 收到生产链路普通按键：门禁通过，恢复事件落日志。
@@ -1171,6 +1112,11 @@ describe("Onboarding wizard shell", () => {
 
   it("shows the VB-CABLE install path when no recommended endpoint exists", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: false,
+      vbCableServiceInstalled: false,
+      vbCableEndpointPresent: false,
+    });
     const wrapper = await mountWizard(runtimeWith());
 
     expect(wrapper.text()).toContain("还没有 VB-CABLE");
@@ -1180,6 +1126,22 @@ describe("Onboarding wizard shell", () => {
       .trigger("click");
     await flushPromises();
     expect(mocks.openVbCableDownloadPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("VB-CABLE 已装但端点未出现：第③步提示重启一次，不再给安装入口", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: false,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: false,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("VB-CABLE 已经装好");
+    expect(wrapper.text()).toContain("重启一次电脑后，语音设备就会出现在列表里");
+    expect(wrapper.text()).not.toContain("打开官方下载页");
+    expect(wrapper.text()).toContain("重启一次电脑后再继续。");
   });
 
   it("auto-selects the only recommended endpoint and unlocks the audio gate when ready", async () => {
@@ -1202,12 +1164,12 @@ describe("Onboarding wizard shell", () => {
     expect(continueButton.attributes("data-gate-ready")).toBe("true");
     expect(continueButton.attributes("disabled")).toBeUndefined();
 
-    // 继续 → 第④步（全按键支持说明）；再继续才进入第⑤步输入工具。
+    // 继续 → 直接进入输入工具步骤（原第④步「全按键支持」已于 2026-12-07 删除）。
     await continueButton.trigger("click");
     await flushPromises();
-    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("full_key");
-    expect(wrapper.text()).toContain("开启全按键支持");
-    expect(wrapper.text()).toContain("开启时 Windows 会弹出授权窗口，请选择“是”。");
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("voice_tool");
+    expect(wrapper.text()).toContain("选择你要用的输入工具");
+    expect(wrapper.text()).not.toContain("全按键支持");
   });
 
   it("keeps a recoverable state-read error with a retry entry", async () => {
@@ -2040,6 +2002,121 @@ describe("Onboarding voice test step", () => {
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("data-gate-code")).toBe("voice_test.not_verified");
     expect(wrapper.findAll("button").some((button) => button.text() === "重新测试")).toBe(true);
+    wrapper.unmount();
+  });
+
+  // 2026-12-06 现场（sayall-diagnostic(3)）：失败卡出现后用户直接用遥控器语音键
+  // 再试一次（没有先点「重新测试」）——文字照常上屏，但页面已到终态，「继续」
+  // 永远不亮，用户只能再点一次按钮。新的语音会话必须自动重开一次 attempt。
+  it("re-arms automatically when the user presses the voice key again after a manual-input failure", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.endKeyObservation.mockResolvedValueOnce(1).mockResolvedValue(0);
+    queueSnapshots(
+      runtimeWith(), // 开测 arm 快照
+      streamingFrame({ decodedSamples: 120, submittedSamples: 320 }), // 第 1 次会话进行中
+      runtimeWith({ decodedSamples: 160, submittedSamples: 640, audioPhase: "ready" }), // 失败会话已结束（监视帧）
+      streamingFrame({ decodedSamples: 200, submittedSamples: 400 }), // 用户再按语音键：新会话开始
+      streamingFrame({ decodedSamples: 220, submittedSamples: 480 }), // 自动重开时的 arm 快照（会话已在跑）
+      streamingFrame({ decodedSamples: 260, submittedSamples: 520 }), // 新 attempt 会话中
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        audioPhase: "ready",
+        decodedSamples: 300,
+        submittedSamples: 700,
+        queuedSamples: 0,
+      }), // 新 attempt 收尾
+    );
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200); // 会话开始帧
+
+    await wrapper.find("input.onboarding-voice-input").setValue("手打的字");
+    await flushPromises();
+    expect(wrapper.text()).toContain("检测到键盘输入");
+    // 失败瞬间清空输入框：上一次的文字不能被下一次 attempt 当成转写。
+    expect(
+      (wrapper.find("input.onboarding-voice-input").element as HTMLInputElement).value,
+    ).toBe("");
+
+    await vi.advanceTimersByTimeAsync(200); // 监视：失败会话已结束（idle）
+    await vi.advanceTimersByTimeAsync(200); // 监视：新语音会话 → 自动重开
+    await flushPromises();
+    expect(
+      onboardingEvents("step_retry").some((p) => p.reason === "voice_session_after_failure"),
+    ).toBe(true);
+    expect(onboardingEvents("voice_attempt").filter((p) => p.reason === "armed")).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(200); // 新 attempt 会话中
+    await wrapper.find("input.onboarding-voice-input").setValue("你好");
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(200); // 收尾帧 → 通过
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("成功：文字已经出现在输入框里");
+    const continueButton = wrapper.find(".onboarding-actions .primary-button");
+    expect(continueButton.attributes("data-gate-ready")).toBe("true");
+    wrapper.unmount();
+  });
+
+  // 自动重开不按失败码分流：任何失败后直接再按语音键，都应开新一轮验证
+  // （失败文案对每种失败都写着「再试一次」）。这里用 no_samples 作代表。
+  it("re-arms after any failure code, not only manual_input", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    queueSnapshots(
+      runtimeWith(), // 开测 arm 快照
+      streamingFrame({ decodedSamples: 0, submittedSamples: 0 }), // 会话进行中（无采样）
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        audioPhase: "ready",
+        decodedSamples: 0,
+        submittedSamples: 0,
+      }), // 会话结束 → voice.no_samples
+      streamingFrame({ decodedSamples: 100, submittedSamples: 200 }), // 用户再按语音键：新会话
+      runtimeWith(), // 自动重开的 arm 快照
+    );
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200); // 会话开始帧
+    await vi.advanceTimersByTimeAsync(200); // 结束帧 → no_samples 失败
+    await flushPromises();
+    expect(wrapper.text()).toContain("没有声音数据");
+
+    await vi.advanceTimersByTimeAsync(200); // 监视：新语音会话 → 自动重开
+    await flushPromises();
+    expect(
+      onboardingEvents("step_retry").some((p) => p.reason === "voice_session_after_failure"),
+    ).toBe(true);
+    expect(onboardingEvents("voice_attempt").filter((p) => p.reason === "armed")).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  // 阴性对照不放松：边按住语音键边打字被判 manual_input 时，那次会话还在 streaming，
+  // 不得把「同一个会话还没松开」当成用户重新按下了语音键。
+  it("does not re-arm while the failed session is still streaming", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.endKeyObservation.mockResolvedValue(1);
+    queueSnapshots(runtimeWith(), streamingFrame({ decodedSamples: 120, submittedSamples: 320 }));
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200);
+    await wrapper.find("input.onboarding-voice-input").setValue("手打的字");
+    await flushPromises();
+    expect(wrapper.text()).toContain("检测到键盘输入");
+
+    await vi.advanceTimersByTimeAsync(600);
+    await flushPromises();
+    expect(onboardingEvents("step_retry")).toHaveLength(0);
+    expect(wrapper.text()).toContain("检测到键盘输入");
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-code")).toBe(
+      "voice_test.not_verified",
+    );
     wrapper.unmount();
   });
 

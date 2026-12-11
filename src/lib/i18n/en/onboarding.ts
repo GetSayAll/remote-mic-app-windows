@@ -113,7 +113,6 @@ export default {
   "无法打开蓝牙设置，请重试。": "Could not open Bluetooth settings. Try again.",
 
   // ---- Step 4: full-key support (optional; 2026-12-05: three keys default on) ----
-  "开启全按键支持": "Turn on Full-key support",
   "返回 / 音量+ / 音量− 已经默认可用。开启后，其他按键在个别软件里不生效时，会改用增强方式接管。":
     "Back, Volume+, and Volume− already work by default. Turn this on if other buttons do not work in certain apps; SayAll will use the enhanced capture path for them.",
   "已开启。其他按键会优先使用增强方式接管。":
@@ -124,12 +123,6 @@ export default {
     "When you turn it on, Windows asks for authorization. Select Yes.",
   "只读取这支遥控器的按键，不收集其他内容。":
     "SayAll reads only this remote's buttons and collects nothing else.",
-  "个别游戏带有防作弊保护，玩这类游戏前建议先关闭全按键支持。":
-    "Some games use anti-cheat protection. Turn off Full-key support before playing them.",
-  "读取全按键支持状态失败；可以重新进入这一步，或先继续。":
-    "Could not read the Full-key support status. Re-enter this step or continue for now.",
-  "全按键支持已开启": "Full-key support is on",
-  "这台电脑暂不支持全按键支持": "Full-key support is not available on this PC",
 
   // ---- Step 3: audio device ----
   "选择语音设备": "Choose an audio device",
@@ -411,8 +404,8 @@ export default {
   "按键监听正在启动，请稍等一下。": "Button detection is starting. Wait a moment.",
   "Windows 还没有识别到这支遥控器的按键通道。打开蓝牙设置重新配对。":
     "Windows has not detected this remote's button channel. Open Bluetooth settings and pair the remote again.",
-  "连接已就绪。按一下遥控器上的除返回 / 音量+ / 音量−以外的键（如主页、OK、方向键），这三键要等后面开启全按键支持后才能使用，另外不要按语音键。":
-    "The connection is ready. Press a key on the remote other than Back, Volume+, and Volume− (such as Home, OK, or an arrow key). Those three keys work only after Full-key support is turned on later. Do not press the voice button.",
+  "连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。":
+    "The connection is ready. Press any button on the remote other than the voice button (for example, the Home button).",
   "完成一次真实的语音上屏测试，再继续。":
     "Complete one real voice-to-text test to continue.",
   "按 3 个不同的普通按键（推荐主页 / OK / 方向键），再继续。":
@@ -425,6 +418,43 @@ export default {
   "无法完成设置，请重试。": "Could not finish setup. Try again.",
   "已打开日志目录；把其中的日志文件发给开发者。":
     "The log folder is open. Send its log files to the developer.",
+
+  // ---- 首次安装/升级的联合准备提示（2026-12-10）----
+  "先把语音和按键一起准备好": "Get voice and buttons ready together",
+  "这台电脑还没有安装 VB-CABLE。请先安装 VB-CABLE（需要管理员权限），装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前遥控器按键暂时不能用。":
+    "VB-CABLE is not installed on this PC yet. Install VB-CABLE first (administrator permission is required), then restart the computer once. Voice and the remote buttons will both be ready after that single restart. The remote buttons will not work until you restart.",
+  "重启一次就能用了": "One restart and you're set",
+  "VB-CABLE 已经装好。重启一次电脑后，语音设备和遥控器按键都会生效；重启前遥控器按键暂时不能用。":
+    "VB-CABLE is already installed. Restart the computer once to make both the voice device and the remote buttons work. The remote buttons will not work until you restart.",
+  "遥控器按键需要重启一次": "Remote buttons need one restart",
+  "重启一次电脑后，遥控器按键就能用；重启前按键暂时不能用，语音不受影响。":
+    "After one computer restart, the remote buttons will work. Until then, the buttons will not work; voice is unaffected.",
+  "还差语音设备": "One more thing: the voice device",
+  "这台电脑还没有安装 VB-CABLE。先安装 VB-CABLE（需要管理员权限），装好后重启一次电脑，再回来点「重新检测」。":
+    "VB-CABLE is not installed on this PC yet. Install it first (administrator permission is required), restart the computer once, then come back and select Rescan.",
+  "语音设备需要重启一次": "The voice device needs one restart",
+  "VB-CABLE 已经装好；重启一次电脑后语音设备就会出现在列表里。":
+    "VB-CABLE is already installed. After one computer restart, the voice device will appear in the list.",
+  "打开 VB-CABLE 下载页": "Open VB-CABLE Download Page",
+  "按键要等重启一次电脑后才能用；重启前按键暂时不能用。":
+    "Buttons will work after one computer restart. Until then, the buttons will not work.",
+  "按键要等重启一次电脑后才能用；先安装 VB-CABLE，再一起重启，只需这一次。":
+    "Buttons will work after one computer restart. If VB-CABLE is not installed yet, install it first and restart once; that single restart covers both.",
+  "按键要等重启一次电脑后生效": "Buttons take effect after one computer restart",
+  "先安装 VB-CABLE，装好后重启一次电脑；语音和遥控器按键会一起准备好，只需要重启这一次。":
+    "Install VB-CABLE first, then restart the computer once. Voice and the remote buttons will both be ready after that single restart.",
+  "重启一次电脑后，遥控器按键就能用；语音不受影响。":
+    "After one computer restart, the remote buttons will work; voice is unaffected.",
+  "重启一次电脑后再按按键；重启前按键暂时不能用。":
+    "Restart the computer once, then press a button. Until then, the buttons will not work.",
+  "重启一次电脑后再继续。": "Restart the computer once to continue.",
+  "暂未检测到语音设备。": "No voice device detected yet.",
+  "重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。":
+    "After one computer restart, the voice device will appear in the list. Then select Rescan.",
+  "重启一次电脑后，语音设备和遥控器按键都会生效；重启后再点「重新检测」。":
+    "After one computer restart, both the voice device and the remote buttons will work. Then select Rescan.",
+  "安装完成后重启电脑；这次重启也会让遥控器按键生效，再回来点「重新检测」。":
+    "After installation, restart the computer; that same restart will also make the remote buttons work. Then come back and select Rescan.",
 
   // ---- Voice test helpers ----
   "你选的输入工具": "your voice app",

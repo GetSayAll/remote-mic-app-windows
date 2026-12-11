@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::thread;
 use std::time::Duration;
 use thiserror::Error;
@@ -453,14 +453,11 @@ impl KeyCode {
 
     /// 单键和弦的 HID 键盘 usage（`None` = 该键没有标准键盘 usage）。
     ///
-    /// 用途：语音键报告层合成（helper 在 WUDFHost 报告层把语音键 usage 替换为
-    /// 该 usage，`injected=0`，第三方输入法热键才收得到）。报告层一次只能替换
-    /// **一个** usage 槽，因此这里只提供单键查询；和弦（多键）不适用报告层合成。
+    /// 用途：设备级虚拟键盘（broker）需要具体 usage 来按下/释放语音快捷键
+    /// （例如豆包的单 Alt：0x00E2 / 0x00E6）。
     ///
-    /// ⚠️ 这张表只是客观映射（KeyCode → USB HID Keyboard/Keypad usage），
-    /// **不等于该 usage 可以被合成**——替换 usage 会在翻译链最上游重新推
-    /// VK/扫描码，必须逐键实测（见 agent 的 SYNTH_TO_WHITELIST 与探针
-    /// wudf_ioctl_synth.py）。能否合成由调用方白名单过滤，本表不回答。
+    /// 这张表是客观映射（KeyCode → USB HID Keyboard/Keypad usage），
+    /// 不表达"某个 usage 能否被第三方工具识别"。
     pub fn hid_usage(&self) -> Option<u16> {
         let usage = match self {
             // 修饰键（0xE0-0xE7）。无侧别的别名按左侧语义（SendInput 同）。
@@ -1441,21 +1438,48 @@ fn normalize_timing_ms(value: u32, min: u32, max: u32) -> u32 {
 ///     回写时丢失；因此按约定递增版本，让旧构建保存前先备份原文件。
 /// 7 = 新增按键手势时间：旧版单值 `gestureTiming` 与按型号分桶
 ///     `gestureTimingsByModel`。旧版本会忽略这两个字段并在保存时丢掉。
+/// 8 = 新增逐按键「自定义按键」集合（`replace`）；同时取消界面上的映射总开关
+///     （`enabled` 恒 true）。旧版本读到该字段会忽略并在保存时丢掉。
 ///
 /// **任何新增持久化字段都必须递增本版本号**：更旧的构建读取同版本文件时会忽略
 /// 未知字段，并在下次保存时把它们丢掉（与 2026-10-25 统计字段丢失同类；
 /// 2026-11-11 评审）。自 2026-11-11 起，包含前向兼容读取的构建会把未知动作
 /// 保留为 `Unsupported`（不执行、不丢弃），并对未知顶层/每格字段做 round-trip；
 /// 但已发布的旧构建无法追溯获得该能力，所以仍不能只在需要迁移行为时才升版本。
-pub const BUTTON_MAPPINGS_SCHEMA_VERSION: u32 = 7;
+pub const BUTTON_MAPPINGS_SCHEMA_VERSION: u32 = 8;
+
+/// 有原生按键效果、界面上会出现逐键「自定义按键」开关的按键（2026-12-07）。
+///
+/// 顺序固定（UI 落盘与迁移共用）；返回/电源/音量± 没有原生效果，不在此列。
+pub const REPLACE_CAPABLE_BUTTONS: [RemoteButton; 8] = [
+    RemoteButton::Up,
+    RemoteButton::Down,
+    RemoteButton::Left,
+    RemoteButton::Right,
+    RemoteButton::Ok,
+    RemoteButton::Home,
+    RemoteButton::Menu,
+    RemoteButton::Tv,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ButtonMappings {
     /// 配置结构版本：缺省 0（旧文件）；程序内 `Default` 与
     /// `normalized()` 输出一律为当前版本。
     pub schema_version: u32,
-    /// 自定义按键功能总开关（UI 的"启用自定义按键功能"）。
+    /// 自定义按键功能总开关（UI 的"启用自定义按键功能"）。2026-12-07 起界面
+    /// 不再提供入口（总开关取消），加载迁移后恒为 true；字段保留以兼容旧文件。
     pub enabled: bool,
+    /// 逐按键「自定义按键」开关（2026-12-07）：打开 = 帮助程序在报告层清掉
+    /// 这个键，只执行映射动作，不再触发遥控器原本的按键效果；缺省/关闭 =
+    /// additive（映射动作与原生效果同时发生）。
+    ///
+    /// 只对真正拥有原生按键效果的按键有意义（见 [`REPLACE_CAPABLE_BUTTONS`]）；
+    /// 返回/电源/音量± 没有原生效果，即使写入也观察不到差异。旧版全局
+    /// 「全按键支持」开启的用户在加载迁移时把 8 个可见键搬进本集合，行为不变
+    /// （其余键的边沿本来就走设备过滤的 Raw Input，不需要清键）。
+    /// 序列化为稳定按键名数组，空集整段省略（旧文件形状不变）。
+    pub replace: BTreeSet<RemoteButton>,
     pub actions: BTreeMap<RemoteButton, ButtonActions>,
     pub applications: Vec<crate::app_launcher::CustomAppPick>,
     /// 聚焦档案：键 = `OpenApp` 的 target（预设 id 或自定义应用路径）。
@@ -1542,6 +1566,14 @@ impl Serialize for ButtonMappings {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("schemaVersion", &self.schema_version)?;
         map.serialize_entry("enabled", &self.enabled)?;
+        if !self.replace.is_empty() {
+            let names: Vec<&'static str> = self
+                .replace
+                .iter()
+                .map(|button| button_wire_name(*button))
+                .collect();
+            map.serialize_entry("replace", &names)?;
+        }
         map.serialize_entry(
             "actions",
             &ActionEntries {
@@ -1739,6 +1771,7 @@ impl Default for ButtonMappings {
         Self {
             schema_version: BUTTON_MAPPINGS_SCHEMA_VERSION,
             enabled: true,
+            replace: BTreeSet::new(),
             actions: BTreeMap::new(),
             applications: Vec::new(),
             focus_profiles: BTreeMap::new(),
@@ -1779,6 +1812,9 @@ impl<'de> serde::Deserialize<'de> for ButtonMappings {
             schema_version: Value,
             #[serde(default)]
             enabled: Value,
+            /// 逐按键「自定义按键」集合：按键名数组；未知名字逐条丢弃（不拒载）。
+            #[serde(default)]
+            replace: Value,
             /// 按键格逐键解析：未知按键名（更高版本新增）原样保留，
             /// 不再使整份 `actions` 解析失败。
             #[serde(default)]
@@ -1819,6 +1855,22 @@ impl<'de> serde::Deserialize<'de> for ButtonMappings {
                 }
             }
             note_lenient_mapping_drop("actions", unparsed_actions.len(), "kept_unparsed");
+        }
+
+        let mut replace = BTreeSet::new();
+        if let Some(entries) = wire.replace.as_array() {
+            let mut dropped = 0;
+            for entry in entries {
+                match entry.as_str().and_then(|name| {
+                    serde_json::from_value::<RemoteButton>(Value::String(name.to_owned())).ok()
+                }) {
+                    Some(button) => {
+                        replace.insert(button);
+                    }
+                    None => dropped += 1,
+                }
+            }
+            note_lenient_mapping_drop("replace", dropped, "dropped_unknown");
         }
 
         let mut applications = Vec::new();
@@ -1870,6 +1922,7 @@ impl<'de> serde::Deserialize<'de> for ButtonMappings {
                 .map(|version| version.min(u64::from(u32::MAX)) as u32)
                 .unwrap_or(0),
             enabled: wire.enabled.as_bool().unwrap_or_else(default_enabled),
+            replace,
             actions,
             applications,
             focus_profiles,
@@ -1993,6 +2046,23 @@ impl ButtonMappings {
                 )
             });
         }
+        self
+    }
+
+    /// 结构版本 < 8 的加载迁移（2026-12-07，按键页逐键「自定义按键」改版）：
+    /// 界面总开关取消 —— `enabled` 恒 true。旧文件里关闭态（映射不执行）
+    /// 在升级后恢复执行；这是产品拍板的迁移边界，之后不再有"全局停用"状态。
+    ///
+    /// 旧版逐键清键集合（`replace`）随 Helper 退役失去作用，只保留反序列化
+    /// 兼容；迁移不再搬移旧开关键（单响应由 D2 负责）。
+    ///
+    /// 幂等：只对结构版本 < 8 生效；`normalized()` 会盖章为当前版本，保存后
+    /// 不再迁移。幂等性对"加载迁移但用户尚未保存"的重复加载同样成立。
+    pub fn migrate_per_button_replace(mut self) -> Self {
+        if self.schema_version >= 8 {
+            return self;
+        }
+        self.enabled = true;
         self
     }
 
@@ -3362,6 +3432,7 @@ mod tests {
         let disabled = ButtonMappings {
             schema_version: BUTTON_MAPPINGS_SCHEMA_VERSION,
             enabled: false,
+            replace: BTreeSet::new(),
             actions: mappings.actions.clone(),
             applications: Vec::new(),
             focus_profiles: BTreeMap::new(),
@@ -3372,6 +3443,51 @@ mod tests {
             unparsed_actions: BTreeMap::new(),
         };
         assert_eq!(disabled.mapped_mask(), 0, "总开关关闭时不吞任何键");
+    }
+
+    #[test]
+    fn legacy_replace_set_still_round_trips_for_old_configs() {
+        // `replace` 是旧版逐键开关的配置字段：功能已随 Helper 退役，
+        // 但旧配置文件必须仍能读取并原样写回，避免导入/导出丢字段。
+        let mut mappings = ButtonMappings::default();
+        mappings.replace.insert(RemoteButton::Ok);
+        mappings.replace.insert(RemoteButton::Home);
+
+        let json = serde_json::to_string(&mappings).unwrap();
+        assert!(json.contains("\"replace\":[\"ok\",\"home\"]"), "{json}");
+        let decoded: ButtonMappings = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.replace, mappings.replace);
+        // 空集合整段省略：旧文件形状不变。
+        let default_json = serde_json::to_string(&ButtonMappings::default()).unwrap();
+        assert!(!default_json.contains("\"replace\""), "{default_json}");
+    }
+
+    #[test]
+    fn replace_field_is_lenient_for_unknown_buttons() {
+        let json =
+            r#"{"schemaVersion":8,"enabled":true,"replace":["ok","future_button"],"actions":{}}"#;
+        let decoded: ButtonMappings = serde_json::from_str(json).unwrap();
+        assert_eq!(decoded.replace.len(), 1);
+        assert!(decoded.replace.contains(&RemoteButton::Ok));
+    }
+
+    #[test]
+    fn replace_migration_forces_enabled_and_keeps_legacy_replace_inert() {
+        let mut legacy = ButtonMappings::default();
+        legacy.schema_version = 7;
+        legacy.enabled = false;
+
+        // 结构版本 < 8：总开关恒 true；旧清键集合不再迁移（Helper 已退役）。
+        let migrated = legacy.clone().migrate_per_button_replace();
+        assert!(migrated.enabled);
+        assert!(migrated.replace.is_empty());
+
+        // 已是当前版本：不改动（幂等）。
+        let mut current = ButtonMappings::default();
+        current.replace.insert(RemoteButton::Ok);
+        current.enabled = false;
+        let untouched = current.clone().migrate_per_button_replace();
+        assert_eq!(untouched, current);
     }
 
     #[test]
@@ -3875,7 +3991,7 @@ mod tests {
             normalized.action_for(RemoteButton::Tv, ButtonTrigger::Single),
             ButtonAction::AppSwitcher
         );
-        assert_eq!(BUTTON_MAPPINGS_SCHEMA_VERSION, 7);
+        assert_eq!(BUTTON_MAPPINGS_SCHEMA_VERSION, 8);
     }
 
     #[test]
@@ -3907,7 +4023,7 @@ mod tests {
             "ScrollViewer"
         );
         let normalized = decoded.normalized().unwrap();
-        assert_eq!(normalized.schema_version, 7);
+        assert_eq!(normalized.schema_version, 8);
         assert_eq!(normalized.scroll_regions.len(), 1);
     }
 

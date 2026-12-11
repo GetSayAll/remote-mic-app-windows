@@ -1,4 +1,8 @@
+> **历史记录（2026-12-09）**：本计划已被最终落地方案 G（键盘子设备改绑 HIDClass + BthPort ETW 派发）取代，仅供追溯，不再作为实现依据。最终记录见 `docs/investigations/2026-12-09-rc003-double-fire-prior-art.md`。
+
 # SayAll Windows 全面转向 Remote Buddy 技术路线的开发计划
+
+开发接手请从[实现交接](2026-12-05-windows-frida-free-implementation.md)开始。[目标架构 HTML](2026-12-05-windows-target-architecture.html) 与[可编辑图稿](2026-12-05-windows-target-architecture.md)说明最终产品。下文保留按日期记录的迁移阶段与对照实验。
 
 - 状态：开发计划。本文定义迁移目标、交付顺序与验收条件。手机首版（1A）已交付并在真机通过；实体语音（1B/1C）与按键（Phase 2）新路径尚待实现和真机验收。
 - 修订：2026-12-04。SayAll 主线 [`276b63e4`](https://github.com/GetSayAll/remote-mic-app-windows/commit/276b63e466229a0cc6b2b37b62c8763589e70c34)，Remote Buddy Windows [`b05f38b`](https://github.com/zfdang/remote-buddy-windows/tree/b05f38bc7fe5138e82528e0493804e41f9c8a80d)。
@@ -38,7 +42,7 @@ Remote Buddy 把按键采集、语音快捷键输出和麦克风音频分开。S
 | BLE 与音频 | 复用 WinRT GATT、ATVV、ADPCM 解码和 WASAPI；对照上游检查闲置首用、首音缓存、尾音排空与断连清理。用录音端点和真实听写确认差异后再改时序。 | RC001、RC003 分别在冷态首按和连续会话听全首尾词。 |
 | 手机 | 已配对的 iOS App 发送开始、音频和结束。私有运行时复用公开宿主的音频与本机语音快捷键输出，处理断连。 | 无实体遥控器时，iPhone 说话仍在 Windows 当前输入框出字。 |
 | 语音快捷键 | 由独立授权的本机助手（broker）通过 HIDMaestro 和 usbip-win2 持有虚拟键盘；先做豆包右 Alt，再迁已支持工具的按住及点按手势。 | 各工具按既有用户配置唤起、收音、结束。普通用户桌面上的主程序可用。 |
-| 遥控器按键 | 普通键按来源走 Raw Input 和现有映射；RC003 返回、音量加减从 BthPort ETW 补取。RC001 单独验证。保留物理键盘同名键与原生动作语义。 | 每次手势恰好派发一次。关闭映射后恢复预期行为。 |
+| 遥控器按键 | 已映射普通键按设备抑制原生边沿并交给现有映射引擎（方案待 §5.9 验证）；RC003 返回、音量加减从 BthPort ETW 补取。RC001 单独验证。保留物理键盘同名键与原生动作语义。 | 每次手势恰好派发一次。关闭映射后恢复预期行为。 |
 | 安装与诊断 | 将基础音频、虚拟键盘与 ETW 分别检测、授权和修复；升级保留映射并在空闲时交接。 | 在全新安装、拒绝新组件、覆盖升级、降级和卸载后，均能从界面和脱敏日志核对实际路径。 |
 
 ```text
@@ -46,7 +50,7 @@ Remote Buddy 把按键采集、语音快捷键输出和麦克风音频分开。S
 iPhone 按住/松开 → 已配对会话 ──┴→ SayAll Windows → 本机 broker → 虚拟键盘 → 豆包全局快捷键
 遥控器麦克风 → ATVV 解码 ──────┐
 iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input → CABLE Output → 豆包 → Windows 输入框
-普通键 → Raw Input ────────────┐
+普通映射键 → 按设备过滤（待验）─┐
 返回/音量 → 已绑定设备的 ETW ───┴→ 按设备派发 → SayAll 现有映射与动作
 ```
 
@@ -70,7 +74,7 @@ iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input �
 | 豆包手机语音 | 已交付：生产组装经 `phone_hid::PhoneRelayHost` 本机中继到机器级服务，设备级右 Alt；1.9.36 真机通过（#478–#495） | 保持；1C 扩展其他工具，豆包左 Alt 仍明确拒绝 |
 | 返回/音量± 捕获 | Helper Hook `0x80018483` 读取报告并上报 | BthPort ETW Event 402 读取 `0x0064` 报告 |
 | 三键清键 | Helper 在报告层清零 | **不需要**；三键在 `kbdhid` 已丢弃，无原生动作 |
-| 普通映射键抑制 | `key_gate` + Helper 报告层清键 | Raw Input + `key_gate`；Helper 退役前必须通过普通键新旧对照；未通过/未交接时保留 legacy 当前负责的普通键与三键 |
+| 普通映射键抑制 | `key_gate` + Helper 报告层清键 | 按设备过滤候选；Helper 退役前必须通过普通键新旧对照；未通过/未交接时保留 legacy 当前负责的普通键与三键 |
 | 语音键 F5 | Helper 清键/合成 + key_suppressor | HIDMaestro + 独立 F5 guard/key gate |
 | 设置 | `rc003_capture_enabled` 同时控制全按键和“支持更多输入工具” | 拆成用户意图、授权状态、就绪状态三组；旧开关只迁移意图，不自动授权 |
 | 权限 | 手机语音：普通权限主程序 + 机器级 broker（1A 已交付）；实体语音/按键：提权计划任务 + UAC + Frida 注入 | 普通权限主程序 + 提权 HIDMaestro broker；ETW 管理员配置；无注入 |
@@ -157,7 +161,7 @@ Remote Buddy 文档和实现：
 
 - Raw Input 是监听接口，Windows 仍可能向前台交付原生键
 - Remote Buddy 的三键路径不需要清；普通键也没有我们的报告层清键保证
-- 我们继续保留 `key_gate` 做普通键抑制，管理员前台窗口的 UIPI 边界需要单独验收
+- 小米六个原生键在上游跳过自定义派发；SayAll 要保留已有配置，按 §5.9 验证设备级替换，管理员前台窗口的 UIPI 边界需要单独验收
 
 ## 5. ETW 环境依赖（详细）
 
@@ -272,7 +276,7 @@ ETW 采集进程的运行权限须与注册表配置权限分别验证。用标�
 
 ### 5.9 普通键退役门禁（评审 P1）
 
-当前增强路径由 Helper 在报告层清掉已映射的普通键；低级键盘钩子和 Raw Input 都拿不到足够可靠的“物理来源”身份来只吞遥控器。`key_gate` 用时间窗近似，已知会出现：
+当前增强路径由 Helper 在报告层清掉已映射的普通键；Raw Input 有设备身份，低级钩子的吞键决定缺少与该身份精确配对的依据。`key_gate` 用时间窗近似，已知会出现：
 
 - 闲置后的第一个方向键或 Enter 先送到前台；
 - 遥控器活动后约 4 秒内，物理键盘的同名键可能被误吞；
@@ -284,7 +288,7 @@ ETW 采集进程的运行权限须与注册表配置权限分别验证。用标�
 2. 紧接着按物理键盘同名键，不被吞、不触发遥控器动作。
 3. 映射 Home/TV 后，物理键盘对应键仍正常。
 4. 标准用户 + 普通窗口 + 管理员前台窗口分别记录结果；UIPI 边界单独判定。
-5. 旧版（Helper 清键）与新版（Raw Input + key_gate）逐项对照，记录差异。
+5. 分别运行旧版对照包与候选测试包。用同一份旧配置记录两者的前台效果。Raw Input + key_gate 的失败记录保留作回归用例。
 
 **普通键验收按宿主和来源绑定状态分别记录**。主线已按所选设备的 ContainerID 区分共享宿主内的输入来源。
 
@@ -304,6 +308,17 @@ Raw Input + `key_gate` 路径出现：闲置首按原生 ← 先到前台；4 �
 未映射 TV 键在两条路径都原生漏字符（既有边界）。结论：普通键 Helper 保留，
 Phase 4 不得退役普通键；三键（ETW）/语音（broker）迁移不受影响。
 详见 `Bugs/2026-12-05-rc003-ordinary-keys-gate.md`。
+去 Helper 的替代路线（additive/Interception/自研驱动）与已完成实验（含 HID GATT 否决）
+见 `docs/investigations/2026-12-05-rc003-ordinary-key-suppression-routes.md`。
+
+**2026-12-05 additive 落地（用户拍板选项 b）：钩子层不再吞普通键。**
+物理键连坐的根因是 LL 钩子没有设备身份（常驻抑制吞物理 `~`/Home、4s 武装窗
+误判物理方向键/Enter）。普通键映射投递改为只走按设备路径过滤的 Raw Input
+通道；遥控器普通键"原生动作 + 映射动作"双发（同键映射由泄漏对冲合并），
+对齐上游 Remote Buddy；全按键支持（Helper 清键）仍是单响应替换路径。
+详见 `docs/investigations/2026-12-05-rc003-additive-ordinary-keys.md`。
+A 路线（Interceptor 内核过滤）验证记录见
+`docs/investigations/2026-12-05-interceptor-a-route-validation.md`（生产接线暂停）。
 
 任一项未通过：保留旧 Helper（或该型号）当前负责的普通键，并按 §5.10 继续负责尚未交接的三键；语音/三键仍可独立迁移。通过后才允许把普通键退役列入清理阶段。
 
@@ -595,7 +610,7 @@ broker_active
 
 #### 普通键迁移
 
-在 Raw Input 入口做来源确认，复用现有按键映射、连按与长按配置。先执行 §5.9 的共同用例，在同一台机器上分别启用旧助手和新路径，观察目标窗口收到的原生动作及映射动作。按设备、键和窗口权限记录重复、泄漏或误吞；已通过的组合交给新路径，保留失败组合的已授权旧能力。三键和普通键可以独立验收。
+在候选过滤层确认设备来源并消费已映射原键，复用现有映射引擎。覆盖升级后的所有自定义行为，含方向、确定、菜单的单击、双击与长按。先执行 §5.9 的共同用例，在同一台机器上分别启用旧助手和新路径，观察目标窗口收到的原生动作及映射动作。按设备、键和窗口权限记录重复、泄漏或误吞。两种型号共用一套普通键映射与手势逻辑。现成驱动与自研驱动是互斥候选；先在隔离测试包验证设备绑定、完整配置和安装维护条件，再决定是否接入。任何一项未通过就推迟普通键切换。发布包中不按键、不按型号切换新旧普通键后端，也不在失败时启动 Frida 兜底。
 
 ### Phase 3：设置、迁移与升级门禁
 
@@ -640,15 +655,15 @@ broker_active
 
 ### Phase 4：条件退役旧路径
 
-- 只删除已通过门禁的型号/功能的 Frida/Helper 路径；未通过部分保留
+- 普通键按 §5.9 同时完成两种型号的切换与旧实现删除。其他能力的迁移期记录见 §5.10–§5.11。
 - 按 §5.9–§5.11 分别退役普通键、三键和语音。ETW 接手三键后，仍由 legacy 负责的普通键或语音能力继续工作
 - 删除对应 `hardware/RC003/helper` 资产、Gadget、agent、计划任务
-- `rc003_bridge.rs` 降级为按型号 legacy，而非全局删除
+- `rc003_bridge.rs` 仅在迁移期间服务仍依赖它的能力；最后一个调用方迁出时删除
 - 删除已迁移功能的 `set_capture_targets` / `voice_synth` 生产依赖
 - 更新 ATTRIBUTION、LOGGING、DEBUGGING、产品文案
 - 卸载清理：计划任务、ProgramData、旧 Gadget 映射（需重启）
 - 共享 usbip/HIDMaestro 驱动不自动删除；只清理 SayAll 创建的虚拟键盘/会话/任务
-- 退出条件：已退役范围内无 helper 进程、无计划任务、无 Frida 文件；未退役范围有明确 owner 和用户可见状态；没有任何键同时由两个来源派发
+- 退出条件：两个型号的全新安装与旧版升级都通过；生产代码、安装包和运行中的系统均无旧 Frida Helper、Gadget、agent 或旧计划任务。尚有依赖即保持本阶段未完成
 
 ### Phase 5：验收与灰度
 
@@ -744,12 +759,12 @@ broker_active
 | HIDMaestro 创建要求管理员 | 标准用户无法直接创建虚拟键盘 | 独立 broker 服务/最高权限任务；主程序普通权限；Phase 0 验证标准用户首按 |
 | broker 当前 per-user 安装/未签名 | 服务二进制可被替换或无法证明客户端 | broker 放 Program Files；机器级安装；正式包 Authenticode；本地包测试证书/哈希 allowlist；Phase 0 用实际打包产物 |
 | broker 高权限输入面 | 权限提升/滥用风险 | 仅白名单语音键、同用户/会话 ACL、客户端校验、无网络、审计、最小权限 |
-| 普通键只有时间窗抑制 | 首按泄漏、物理同名键被吞 | §5.9 分独占/共享宿主新旧对照；未通过保留 legacy；不随语音/三键一起删 |
+| 普通键只有时间窗抑制 | 首按泄漏、物理同名键被吞 | §5.9 分独占/共享宿主新旧版本对照；两种型号都通过后整体切换 |
 | RC001/ARM64 未验证 | 兼容性回归 | 分型号门禁；未验证型号保留 legacy 或禁用承诺 |
 | Windows 10 1809/ARM64 不满足新路径 | 旧系统/架构豆包不可用 | 已定最低 1903 x64；1809 停留最后兼容版本；更新器需 OS 门禁；Win10 ARM64 不承诺；Win11 ARM64 单独验 |
 | HIDMaestro 驱动安装失败/杀软 | 豆包不可用 | 明确状态；WeChat/其他工具不受影响；提供诊断 |
 | 虚拟键盘粘键 | 用户按键卡住 | 客户端崩溃/注销/睡眠释放、epoch 隔离、broker watchdog；不以“最短 hold”作为判据 |
-| ETW 只读，普通键原生透传 | 双动作 | `key_gate`；管理员 UIPI 边界文档化；未通过门禁保留 legacy |
+| ETW 只读，普通键原生透传 | 双动作 | 按 §5.9 验证候选输入来源；记录管理员前台行为，失败则延后切换 |
 | ETW 会话冲突/残留 | 采集失败 | 唯一会话名、启动清理、崩溃恢复 |
 | HIDMaestro .NET broker 体积 | 安装包/启动 | NativeAOT/self-contained；延迟启动 |
 | Remote Buddy GPL | 许可证污染 | 只参考行为；使用 MIT HIDMaestro/BSD usbip；不复制 GPL 代码 |
@@ -765,9 +780,9 @@ broker_active
 | 0 | 基线与 Windows 可行性验证 | 同版参考测试包、OS/架构/设备矩阵、签名与标准用户可用性；分别记录音频、按键和真实出字 | 仅阻塞失败的能力，保留原默认值 |
 | 1A | 机器级组件与本机协议；手机运行时与界面接线 | 实际本地安装包、已配对 iPhone、无遥控器、闲置首按出字且断线恢复 | 手机恢复明确的不可用状态 |
 | 1B / 1C | 两型号的豆包交接；其他语音工具分批迁移 | 同机对照、用户配置升级、语音工具切换、断连释放 | 按工具和型号回到最近通过的路径 |
-| 2 | ETW 三键；Raw Input 普通键 | 同名物理键盘、共享宿主、丢边沿、睡眠恢复、关开关，每次按键只有一个来源执行动作 | 停用失败来源，切回已有授权路径 |
+| 2 | ETW 三键；按设备替换普通键（待验） | 同名物理键盘、共享宿主、丢边沿、睡眠恢复、关开关，每次按键只有一个来源执行动作 | 停用失败来源，切回已有授权路径 |
 | 3 | 向导、安装升级、权限与兼容更新入口 | 从上一稳定版覆盖升级，再降级；映射和用户设置可读，旧客户端仍可获取兼容包 | 保留旧包与兼容清单，暂停提高最低版本 |
-| 4 / 5 | 逐型号退役 Helper；全新安装与升级验收 | 全新系统无旧组件仍通过该型号完整矩阵；旧版升级、拒绝授权、卸载后共享设备可继续使用 | 保留对应资产与回退入口，列明尚欠的实测 |
+| 4 / 5 | 退役 Helper；全新安装与升级验收 | 两种型号在无旧组件时均通过完整矩阵；旧版升级、拒绝授权、卸载后共享设备可继续使用 | 延后迁移版本；已交付版本的问题按版本回滚 |
 
 实现遵循仓库 TDD 流程。Rust 改动运行 `cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check --workspace`；平台接线另跑 runtime-simulation 和对应场景。Vue 改动跑 `pnpm test`、`pnpm build`，安装升级改动跑相应 PowerShell 用例。每次现场记录包的提交、Windows 构建与架构、型号/手机来源、工具版本、授权状态、实际输出、失败环节与恢复结果。只记结论和脱敏事件，不记音频内容、输入文本或设备标识。
 
@@ -801,7 +816,6 @@ broker_active
 ## 14. 参考
 
 - 上游核对版本的[按键与音频分工](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/windows-remote-input.md)、[虚拟键盘实现](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/src/RemoteBuddy.Platform.Windows/Input/DoubaoUsbKeyboard.cs#L25-L85)、[普通映射与快捷键边界](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/input-and-hotkeys.md)。实施 PR 在 `ATTRIBUTION.md` 登记采用的接口、版本和许可。
-
 
 - Remote Buddy:
   - https://github.com/zfdang/remote-buddy-windows

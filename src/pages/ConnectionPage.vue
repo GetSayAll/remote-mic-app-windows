@@ -11,13 +11,15 @@ import {
   shouldShowVoiceAudioDegraded,
   voiceAudioDegradedText,
 } from "../lib/voice-audio-health";
+import { USB_PORT_HINT_TEXT } from "../lib/usb-port-hint";
 import {
-  reportUsbPortHintDismissed,
-  reportUsbPortHintShown,
-  shouldShowUsbPortHint,
-  USB_PORT_HINT_TEXT,
-  USB_PORT_HINT_TITLE,
-} from "../lib/usb-port-hint";
+  RECONNECT_REPAIR_LEAD,
+  RECONNECT_REPAIR_STEPS,
+  RECONNECT_REPAIR_TITLE,
+  reportReconnectRepairHintDismissed,
+  reportReconnectRepairHintShown,
+  shouldShowReconnectRepairHint,
+} from "../lib/reconnect-repair-hint";
 import type {
   AudioEndpoint,
   AudioSnapshot,
@@ -37,12 +39,14 @@ import {
   getGainDb,
   getOtherVoiceHotkey,
   getTypelessInstallation,
+  getVbCableServiceInstalled,
   getVoiceHoldHotkey,
   getVoiceInputTool,
   getVokieInstallation,
   isRecommendedVoiceEndpoint,
   listAudioEndpoints,
   openVbCableDownloadPage,
+  openWindowsSettings,
   launchTypeless,
   launchVokie,
   openTypelessHomepage,
@@ -127,6 +131,8 @@ const audioEndpoints = ref<AudioEndpoint[]>([]);
 const showEndpointList = ref(false);
 const scanningAudio = ref(false);
 const audioScanComplete = ref(false);
+/** VB-CABLE 服务键已存在（端点可能只是还没重启出现）。 */
+const vbCableServiceInstalled = ref(false);
 const selectingEndpointId = ref("");
 const openingVbCablePage = ref(false);
 const audioMessage = ref("");
@@ -912,42 +918,75 @@ function dismissVoiceAudioDegradedNote(): void {
 }
 
 /**
- * 长时间重连 + HID 接口缺席时的 USB 接口建议（2026-11-26）。
+ * 长时间重连 + HID 接口缺席时的排查卡（2026-12-10 用户现场）。
  *
- * 它不是 USB 3.0 检测：应用只看到蓝牙链路和 HID 是否在场，无法判断物理接口代际。
- * 文案是条件句；换口后连接恢复即可，不改变任何重连策略。
+ * 现场：遥控器被拿到另一台电脑上配对过，回来后本机 21 分钟里 39 次重连全部失败，
+ * 而连接页只有一句「连接出现问题，请稍后重试。」——用户既不知道要删配对，
+ * 也不知道要不要继续等。卡里的第一步仍是按键唤醒（休眠也会是这个现象），
+ * 删除配对只写在「最近在别处配对过」的分支里；判据不改变重连节奏。
  */
-const usbPortHintDismissed = ref(false);
-watch(
-  () => connection.value.phase,
-  (phase) => {
-    if (phase !== "reconnecting") {
-      usbPortHintDismissed.value = false;
-    }
-  },
+const reconnectRepairDismissed = ref(false);
+const reconnectRepairVisible = computed(() =>
+  shouldShowReconnectRepairHint({
+    reconnecting: connection.value.phase === "reconnecting",
+    reconnectAttempt: connection.value.reconnectAttempt,
+    rawInputPhase: props.runtime?.platform.rawInput.phase ?? "stopped",
+    matchedDeviceCount: props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+  }),
 );
-const showUsbPortHint = computed(
-  () =>
-    !usbPortHintDismissed.value &&
-    shouldShowUsbPortHint({
-      reconnecting: connection.value.phase === "reconnecting",
-      reconnectAttempt: connection.value.reconnectAttempt,
-      rawInputPhase: props.runtime?.platform.rawInput.phase ?? "stopped",
-      matchedDeviceCount: props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
-    }),
+const showReconnectRepairHint = computed(
+  () => reconnectRepairVisible.value && !reconnectRepairDismissed.value,
 );
-watch(showUsbPortHint, (shown, previous) => {
+watch(showReconnectRepairHint, (shown, previous) => {
   if (!shown || previous === true) return;
-  reportUsbPortHintShown(
-    "connection",
+  reportReconnectRepairHintShown(
     connection.value.reconnectAttempt,
     props.runtime?.platform.rawInput.phase ?? "stopped",
   );
 });
-function dismissUsbPortHint(): void {
-  usbPortHintDismissed.value = true;
-  reportUsbPortHintDismissed("connection", connection.value.reconnectAttempt);
+function dismissReconnectRepairHint(): void {
+  reconnectRepairDismissed.value = true;
+  reportReconnectRepairHintDismissed(connection.value.reconnectAttempt);
 }
+async function openBluetoothSettings(): Promise<void> {
+  try {
+    await openWindowsSettings("bluetooth");
+  } catch (error) {
+    operationMessage.value = actionErrorText("open_windows_settings", error);
+  }
+}
+
+/**
+ * 2026-12-10：原先这里单独渲染一张「可以换一个 USB 接口再试」的提示卡（2026-11-26）。
+ * 现在 USB 那句话作为排查卡的最后一步出现，两者判据相同——并排渲染只会让用户看到
+ * 两张互相竞争的提示，所以连接页不再单独维护这一张。
+ */
+watch(
+  () => connection.value.phase,
+  (phase) => {
+    if (phase !== "reconnecting") {
+      reconnectRepairDismissed.value = false;
+    }
+  },
+);
+
+/**
+ * 空口探测提示的曝光事件（2026-12-09）：监视稳定的 `remoteAbsent`（探测结论），
+ * 而不是包含 `lastError` 的显示条件——每次尝试瞬间快照会清空 `lastError`，
+ * 轮询落在该窗口会让曝光重复。每个缺席区间只在 false→true 时记一条。
+ */
+watch(
+  () => connection.value.remoteAbsent === true,
+  (shown, previous) => {
+    if (!shown || previous === true) return;
+    reportFrontendEvent({
+      event: "remote_absent_hint",
+      phase: "shown",
+      result: "unknown",
+      reason: reasonToken("scope", "connection", "attempt", connection.value.reconnectAttempt),
+    });
+  },
+);
 
 const phaseTone = computed(() => {
   if (connection.value.phase === "failed") return "error";
@@ -967,6 +1006,20 @@ const phaseDetail = computed(() => {
     if (loggedConnectionError !== connection.value.lastError) {
       loggedConnectionError = connection.value.lastError;
       console.error("[connection] connection_snapshot", connection.value.lastError);
+    }
+    // 空口探测已证明「无线电在工作、遥控器不在广播」（2026-12-09）：
+    // 这是最具体的一档，优先于下面的重连计数。
+    if (connection.value.remoteAbsent) {
+      return t("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    }
+    // 2026-12-10 现场：21 分钟里只显示「连接出现问题，请稍后重试。」——这句话既没有
+    // 说明状态，也和「应用正在自动恢复」自相矛盾。重连期间改为陈述事实 + 次数，
+    // 真正可执行的步骤由排查卡（`showReconnectRepairHint`）给出。探测尚未确认缺席时
+    // 不写「没找到」，只陈述还在重试。
+    if (connection.value.phase === "reconnecting") {
+      return t("正在寻找遥控器（第 {attempt} 次自动重试）…", {
+        attempt: Math.max(connection.value.reconnectAttempt, 1),
+      });
     }
     return t("连接出现问题，请稍后重试。");
   }
@@ -1091,11 +1144,24 @@ async function disconnect() {
   }
 }
 
+async function refreshVbCableServiceInstalled(): Promise<void> {
+  try {
+    vbCableServiceInstalled.value = await getVbCableServiceInstalled();
+  } catch {
+    // 读不到就维持上一次结果；语音设备列表本身仍按端点显示。
+  }
+}
+
 async function detectAudioEndpoints(autoSelectVirtualCable: boolean) {
   scanningAudio.value = true;
   audioMessage.value = t("正在读取语音设备…");
   try {
-    audioEndpoints.value = await listAudioEndpoints();
+    const [endpoints, serviceInstalled] = await Promise.all([
+      listAudioEndpoints(),
+      getVbCableServiceInstalled().catch(() => vbCableServiceInstalled.value),
+    ]);
+    audioEndpoints.value = endpoints;
+    vbCableServiceInstalled.value = serviceInstalled;
     audioScanComplete.value = true;
     const virtualCables = audioEndpoints.value.filter(
       (endpoint) => endpoint.isVirtualCableCandidate,
@@ -1106,7 +1172,9 @@ async function detectAudioEndpoints(autoSelectVirtualCable: boolean) {
     }
     audioMessage.value = virtualCables.length
       ? t("已检测到 {count} 个 VB-CABLE 语音设备", { count: virtualCables.length })
-      : t("未检测到 VB-CABLE；安装完成后需要重启电脑，再重新检测");
+      : vbCableServiceInstalled.value
+        ? t("暂未检测到语音设备。")
+        : t("未检测到 VB-CABLE；安装完成后需要重启电脑，再重新检测");
   } catch (error) {
     audioEndpoints.value = [];
     audioScanComplete.value = true;
@@ -1194,6 +1262,7 @@ onMounted(async () => {
   window.addEventListener("blur", handleVoiceCaptureBlur);
   void refreshConnection();
   void initializeAudio();
+  void refreshVbCableServiceInstalled();
   void initializeShortcutSettings();
   void refreshVokieInstallation();
   void refreshTypelessInstallation();
@@ -1233,7 +1302,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section>
+  <section class="connection-page">
     <header class="page-header">
       <div>
         <h1>{{ tPage("连接") }}</h1>
@@ -1321,18 +1390,26 @@ onUnmounted(() => {
           </div>
 
           <div
-            v-if="showUsbPortHint"
-            class="info-callout warning callout-small usb-port-hint"
+            v-if="showReconnectRepairHint"
+            class="info-callout warning callout-small reconnect-repair-hint"
             role="status"
           >
-            <strong>{{ t(USB_PORT_HINT_TITLE) }}</strong>
-            <p>
-              {{ t(USB_PORT_HINT_TEXT) }}
-            </p>
+            <strong>{{ t(RECONNECT_REPAIR_TITLE) }}</strong>
+            <p>{{ t(RECONNECT_REPAIR_LEAD) }}</p>
+            <!-- 动作先于长说明（2026-11-06 最小窗口教训）：内容区可能只露出卡片上半部分。 -->
+            <div class="reconnect-repair-actions">
+              <button class="primary-button" type="button" @click="openBluetoothSettings">
+                {{ t("打开蓝牙设置") }}
+              </button>
+            </div>
+            <ol>
+              <li v-for="step in RECONNECT_REPAIR_STEPS" :key="step">{{ t(step) }}</li>
+            </ol>
+            <p class="reconnect-repair-usb">{{ t(USB_PORT_HINT_TEXT) }}</p>
             <button
               class="usb-port-hint-dismiss"
               type="button"
-              @click="dismissUsbPortHint"
+              @click="dismissReconnectRepairHint"
             >
               {{ t("忽略此提醒") }}
             </button>
@@ -1391,18 +1468,25 @@ onUnmounted(() => {
           <p v-if="operationMessage" class="operation-message">{{ operationMessage }}</p>
 
           <div
-            v-if="showUsbPortHint"
-            class="info-callout warning callout-small usb-port-hint"
+            v-if="showReconnectRepairHint"
+            class="info-callout warning callout-small reconnect-repair-hint"
             role="status"
           >
-            <strong>{{ t(USB_PORT_HINT_TITLE) }}</strong>
-            <p>
-              {{ t(USB_PORT_HINT_TEXT) }}
-            </p>
+            <strong>{{ t(RECONNECT_REPAIR_TITLE) }}</strong>
+            <p>{{ t(RECONNECT_REPAIR_LEAD) }}</p>
+            <div class="reconnect-repair-actions">
+              <button class="primary-button" type="button" @click="openBluetoothSettings">
+                {{ t("打开蓝牙设置") }}
+              </button>
+            </div>
+            <ol>
+              <li v-for="step in RECONNECT_REPAIR_STEPS" :key="step">{{ t(step) }}</li>
+            </ol>
+            <p class="reconnect-repair-usb">{{ t(USB_PORT_HINT_TEXT) }}</p>
             <button
               class="usb-port-hint-dismiss"
               type="button"
-              @click="dismissUsbPortHint"
+              @click="dismissReconnectRepairHint"
             >
               {{ t("忽略此提醒") }}
             </button>
@@ -1558,11 +1642,23 @@ onUnmounted(() => {
 
         <div v-if="audioScanComplete && !virtualCableInstalled" class="info-callout warning vb-cable-callout">
           <div>
-            <strong>{{ t("需要安装 VB-CABLE") }}</strong>
-            <p>{{ t("由 VB-Audio 提供的免费虚拟声卡。安装需要管理员权限，完成后需重启电脑。") }}</p>
+            <strong>{{ vbCableServiceInstalled ? t("VB-CABLE 已经装好") : t("需要安装 VB-CABLE") }}</strong>
+            <p>
+              {{
+                vbCableServiceInstalled
+                  ? t("重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。")
+                  : t("由 VB-Audio 提供的免费虚拟声卡。安装需要管理员权限，完成后需重启电脑。")
+              }}
+            </p>
           </div>
           <div class="button-row">
-            <button class="primary-button" type="button" :disabled="openingVbCablePage" @click="openVbCablePage">
+            <button
+              v-if="!vbCableServiceInstalled"
+              class="primary-button"
+              type="button"
+              :disabled="openingVbCablePage"
+              @click="openVbCablePage"
+            >
               {{ openingVbCablePage ? t("正在打开…") : t("打开官方下载页") }}
             </button>
             <button class="secondary-button" type="button" :disabled="scanningAudio" @click="scanAudio()">
@@ -1656,8 +1752,7 @@ onUnmounted(() => {
               </span>
             </div>
             <!-- 2026-12-05：豆包语音由安装包内置的设备级语音服务承载，不再需要
-                 「支持更多输入工具」/「全按键支持」开关；该开关只剩按键页入口
-                 （返回 / 音量± 等额外按键的捕获）。 -->
+                 额外开关。2026-12-07 起按键页的捕获意图改为逐键「自定义按键」。 -->
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
               {{ t("检测到 Vokie 正在运行：它和豆包用的是同一个快捷键（右 Alt），按住遥控器语音键可能唤起 Vokie。要用豆包，请先退出 Vokie。") }}
               <div class="button-row">
@@ -2042,18 +2137,5 @@ onUnmounted(() => {
       @navigate="emit('navigate', $event)"
     />
 
-    <details class="usage-hint-details faq">
-      <summary>{{ t("常见问题（点开查看）") }}</summary>
-      <ul>
-        <li>{{ t("为什么语音键要“替你按一个键”？遥控器语音键不是键盘按键，输入法只认键盘按键，所以应用替你按住它。") }}</li>
-        <li>{{ t("“全按键支持”在“按键”页开启，用来使用返回 / 音量+ / 音量− 等额外按键；每次开启都会弹出一次系统授权。豆包语音不需要它。") }}</li>
-        <li>{{ t("“替你按下的键”目前提供 左 Ctrl + 左 Win、右 Alt、左 Alt 和不按键四种；自由录入正在重做，暂未开放。") }}</li>
-        <li>{{ t("微信输入法要求按住约半秒以上（需要联网），快速点按不出字是它自己的要求，不是故障。") }}</li>
-        <li>{{ t("豆包要是当前输入法，否则按住遥控器语音键只会弹出 Windows 的 Alt 菜单（记事本里会出现“文件(F)、编辑(E)”这类字母）。应用会在你**按住语音键时**把输入法切到所选工具；刚切换过输入工具后的第一次按住如果没反应，松开再按一次即可（第一次那下用于切换输入法）。") }}</li>
-        <li>{{ t("Vokie、微信输入法或豆包如果没有单独的麦克风选项，把系统默认录音设备设为 CABLE Output。") }}</li>
-        <li>{{ t("Typeless 本身只认“按一下开始、再按一下结束”，无线麦会替你发两次右 Alt 点按；请先把 Typeless 的“语音输入”改为右 Alt。用遥控器时按住说话即可。") }}</li>
-        <li>{{ t("Vokie 的优先级最高：它运行时，即使 Typeless 也开着，右 Alt 仍由 Vokie 响应；用 Typeless 时请先退出 Vokie。豆包和 Typeless / Vokie 都会抢同一个右 Alt，用豆包时这两者都要退出。") }}</li>
-      </ul>
-    </details>
   </section>
 </template>

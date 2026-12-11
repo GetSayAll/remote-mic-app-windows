@@ -3,6 +3,17 @@ export default {
   // 通用操作失败（原始 IPC/后端错误只进控制台）
   "操作没有完成，请稍后重试。": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",
+  "正在寻找遥控器（第 {attempt} 次自动重试）…":
+    "Looking for the remote (automatic retry {attempt})…",
+  "遥控器没有响应这台电脑": "The remote is not responding to this PC",
+  "如果这支遥控器最近在别的电脑、手机或电视上配对过，这台电脑里的配对记录已经失效，它不会自己连回来。":
+    "If this remote was recently paired with another computer, phone, or TV, the pairing stored on this PC is no longer valid and the remote will not reconnect on its own.",
+  "先按一下遥控器的任意键唤醒它，等 10 秒看是否自动恢复。":
+    "Press any button on the remote to wake it, then wait 10 seconds to see if it reconnects.",
+  "在 Windows 蓝牙设置里先删除这支遥控器 → 同时长按「主页」+「菜单」重置蓝牙，重新配对连接":
+    "Remove this remote in Windows Bluetooth settings first → then hold Home + Menu together to reset Bluetooth and pair it again",
+  "暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。":
+    "The remote was not found. Press any button on it to wake it up faster.",
   "语音设备出现问题，请稍后重试。": "There is an audio device problem. Try again later.",
 
   // 输入工具卡片与状态胶囊
@@ -183,6 +194,8 @@ export default {
     "VB-CABLE audio devices found: {count}",
   "未检测到 VB-CABLE；安装完成后需要重启电脑，再重新检测":
     "VB-CABLE was not found. After installing it, restart your computer and check again.",
+  "重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。":
+    "After one computer restart, the voice device will appear in the list. Then select Rescan.",
   "正在打开语音设备…": "Opening audio device…",
   "已自动选择 {name}": "Selected {name} automatically",
   "已选择 {name}": "Selected {name}",
@@ -242,20 +255,4 @@ export default {
   "切到该输入法后，按住遥控器语音键说话":
     "Switch to that input tool, then hold the remote's voice button and speak",
 
-  // 常见问题
-  "常见问题（点开查看）": "FAQ (click to open)",
-  "为什么语音键要“替你按一个键”？遥控器语音键不是键盘按键，输入法只认键盘按键，所以应用替你按住它。":
-    "Why does the voice button press a key for me? The remote's voice button is not a keyboard key, and input tools only respond to keyboard keys, so SayAll holds that key for you.",
-  "“全按键支持”在“按键”页开启，用来使用返回 / 音量+ / 音量− 等额外按键；每次开启都会弹出一次系统授权。豆包语音不需要它。":
-    "Turn on “Full-key support” on the Buttons page to use Back / Volume+ / Volume−. Windows asks for authorization each time you turn it on. Doubao voice does not need it.",
-  "“替你按下的键”目前提供 左 Ctrl + 左 Win、右 Alt、左 Alt 和不按键四种；自由录入正在重做，暂未开放。":
-    "“The key SayAll presses for you” currently offers Left Ctrl + Left Win, Right Alt, Left Alt, and no key. Free recording is being reworked and is not available yet.",
-  "微信输入法要求按住约半秒以上（需要联网），快速点按不出字是它自己的要求，不是故障。":
-    "WeType requires holding for about half a second or longer (it needs a network connection). Quick taps not producing text is its own requirement, not a fault.",
-  "豆包要是当前输入法，否则按住遥控器语音键只会弹出 Windows 的 Alt 菜单（记事本里会出现“文件(F)、编辑(E)”这类字母）。应用会在你**按住语音键时**把输入法切到所选工具；刚切换过输入工具后的第一次按住如果没反应，松开再按一次即可（第一次那下用于切换输入法）。":
-    "Doubao must be the current input tool; otherwise holding the remote's voice button only opens the Windows Alt menu (Notepad shows letters such as “File (F), Edit (E)”). When you **hold the voice button**, SayAll switches the input tool to the one you selected. If the first hold right after switching tools does nothing, release and hold again (the first one is used to switch input tools).",
-  "Vokie、微信输入法或豆包如果没有单独的麦克风选项，把系统默认录音设备设为 CABLE Output。":
-    "If Vokie, WeType, or Doubao has no separate microphone option, set the system default recording device to CABLE Output.",
-  "Vokie 和豆包用的是同一个快捷键（右 Alt），同一时间只会有一个在响应：Vokie 要在运行中，豆包要是当前输入法；两个同时开着时 Vokie 会抢先。":
-    "Vokie and Doubao use the same shortcut (Right Alt), so only one responds at a time: Vokie must be running and Doubao must be the current input tool. If both are open, Vokie takes priority.",
 } as Record<string, string>;

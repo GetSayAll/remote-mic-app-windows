@@ -23,7 +23,7 @@
 | `src-tauri/src/membership/runtime.rs` | `MembershipRuntime` 接口、`MembershipSnapshot`、`EmailCodeDelivery`、`MembershipCatalog`、`MembershipPurchase`、`MembershipError` 与公开空实现 `UnavailableMembershipRuntime` |
 | `src-tauri/src/membership/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
 | `src-tauri/src/membership/mod.rs` | `install(usage_statistics_path, app_version)`：拿到 `hook` 的运行时，拿不到就用空实现；路径是公开宿主的 `usage-statistics.json`，仅供私有上传器读取；`app_version` 来自运行期 `package_info()`（`tauri.conf.json` 的唯一版本源），不得改用编译期 `CARGO_PKG_VERSION` |
-| `src-tauri/src/lib.rs` | 把运行时放进 `AppState`；生命周期接线：`get_membership_snapshot`、`refresh_membership`、`start_membership_email_login`、`verify_membership_email_login`、`logout_membership`、`get_membership_catalog`、`purchase_membership`、`refresh_membership_purchase`、`clear_membership_purchase`、`open_membership_checkout`、窗口获得焦点、`RunEvent::ExitRequested` |
+| `src-tauri/src/lib.rs` | 把运行时放进 `AppState`；生命周期接线：`get_membership_snapshot`、`refresh_membership`（用户手动刷新，允许私有实现触发强制对账）、`refresh_membership_passive`（页面自动读取：进页与支付成功后的跟进，沿用服务端缓存）、登录/目录/购买/微信与支付宝支付入口命令（完整清单见 `generate_handler!`）、窗口获得焦点、`RunEvent::ExitRequested` |
 | `src-tauri/src/remote/runtime.rs` | `PhoneRemoteRuntime` 接口、`PhoneRemoteSnapshot` 与公开空实现 `UnavailablePhoneRemoteRuntime`；只暴露派生展示值，不暴露邀请/小程序 token |
 | `src-tauri/src/remote/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
 | `src-tauri/src/remote/mod.rs` | `install()`：拿到 `hook` 的运行时，拿不到就用空实现；快照随 `get_runtime_snapshot` 每秒返回，公开构建 `availability=unavailable` |
@@ -34,7 +34,7 @@
 - `snapshot()` 必须**非阻塞**（界面按秒轮询）。
 - 所有返回 `Result` 的操作失败时只回**稳定错误码**，不把服务端文案或不透明标识带到前端。
 - `PhoneRemoteRuntime` 的非 `snapshot()` 操作返回 `Result`；公开空实现统一返回 `phone_remote_unavailable`。
-- `PhoneRemoteAccess` 只在私有构建的 `hook.rs` 中消费：携带 `PlatformRuntime`、`MembershipRuntime`、安装包版本、审批窗口前台回调，以及 Windows 上的音频、按键引擎和语音会话句柄。运行时都是应用已经在用的**同一份实例**，不是拷贝；公开实现忽略它们。
+- `PhoneRemoteAccess` 只在私有构建的 `hook.rs` 中消费：携带 `PlatformRuntime`、`MembershipRuntime`、安装包版本、审批窗口前台回调，以及 Windows 上的音频、按键引擎、语音会话与手机触控板指针句柄。运行时都是应用已经在用的**同一份实例**，不是拷贝；公开实现忽略它们。
 - `PhoneRemoteSnapshot` 只含展示派生值；二维码/小程序码是 data URL，**邀请 token、join token、IP、端口、设备指纹一律不越过 Rust 边界**。
 - iOS 与小程序必须分别有开始/停止入口；审批用 `request_id` 拒绝迟到结果。
 - `shutdown()` 幂等；公开实现是 no-op。窗口隐藏/退出不得留下监听、连接、按住的快捷键或音频会话。

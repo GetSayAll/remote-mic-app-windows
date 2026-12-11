@@ -9,7 +9,7 @@
 //! 钩子回调把可能被吞的按键作为**同步询问**（ASK/VERDICT，有界等待）发给主进程，
 //! 其余事件异步转发；任何失败（写入失败/等待超时/主进程缺席）一律放行 = fail-open。
 //!
-//! 协议（行分隔文本，风格与 `rc003_bridge` 一致，便于日志与抓包排查）：
+//! 协议（行分隔文本，便于日志与抓包排查）：
 //! - host→app: `HELLO v=1 pid=<pid> token=<token>`
 //! - app→host: `OK` | `DENY`
 //! - app→host: `PING` → host→app: `PONG`
@@ -350,8 +350,8 @@ fn install_gate_hook(current: &mut Option<HHOOK>) -> Result<(), u32> {
 }
 
 /// 门控钩子回调：对每条键盘事件同步询问主进程（决策在主进程
-/// `key_gate::handle_host_event`；含 60ms 有界武装等待）。fail-open：任何
-/// 失败（降级/超时/主进程缺席）按放行。
+/// `key_gate::handle_host_event`；普通键直接放行，仅遮蔽族/录入期吞键）。
+/// fail-open：任何失败（降级/超时/主进程缺席）按放行。
 unsafe extern "system" fn gate_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         // WM_KEYDOWN=0x0100 / WM_SYSKEYDOWN=0x0104 / WM_KEYUP=0x0101 / WM_SYSKEYUP=0x0105

@@ -1,7 +1,7 @@
 # WASAPI PCM 队列溢出：端点停止排空还是 worker 阻塞
 
 - 发现日期：2026-10-21
-- 状态：调查中（已加诊断与失效早检；根因待现场日志确认）
+- 状态：已修复（2026-12-10 丢最旧 + 消息通道不中止 + 端点时钟诊断），1.9.91 真机复验 passed（2026-12-11）
 - 影响范围：SayAll Windows 当前构建、RC003、VB-CABLE；长语音会话或 CABLE 下游停读时可能触发
 - 功能点：WASAPI PCM 队列与 `AudioSink::pump`（`crates/sayall-windows/src/audio.rs`）
 - 现象：界面报 `WASAPI PCM queue exceeded its bounded capacity`，日志为 `error_code=queue_overflow`；旧构建随后永久停在 `endpoint_not_selected`
@@ -39,3 +39,73 @@
 ## 隐私检查
 
 未包含用户名、主机名、蓝牙地址、HID 路径、端点 GUID、语音内容或凭据。
+
+## 2026-12-10：现场复现与根因
+
+用户报告「豆包语音输入自己断开」。`sayall-diagnostic.log`（1.9.89，豆包，`path=broker_alt`）
+现场：长按 9.16 s，`error_code=queue_overflow queued_samples=31968 submitted_samples=109152`，
+随后 `voice_level reason=aborted_audio_failure` + `chord_release reason=session_aborted`。
+
+定量：输入 15.4k 样本/s、端点只接受 11.9k/s（缺口 23%）；`pump` 每次把可用空间写满，
+队列全程有数千样本，因此「写入量 = 端点接受量」。溢出时间 ≈ `32000 / 3500 ≈ 9.1 s`，
+与实测 9.16 s 吻合 ⇒ **按下那一刻端点就已经在掉速**。
+
+独立探针 `crates/sayall-windows/examples/cable_drain_probe.rs`（与 App 同参数）六组实测：
+
+| 组 | 条件 | written_hz | 端点时钟 |
+|---|---|---|---|
+| 1 | 无捕获客户端 | 15977 | 满速 |
+| 2 | 捕获端实时读 | 15992 | 满速 |
+| 3 | 捕获端只读 75% | 15930 | 满速 |
+| 4 | +3/4 线程 CPU 满载 | 14801–15251 | 掉到 11.4–11.9k/s |
+| 5 | 同一 client 复用 5 轮后再测 | 15988 | 满速 |
+
+结论：**慢读的下游不会堵虚拟线**（引擎对慢客户端直接丢弃）、**无消费端也满速**、
+**client 复用不退化**；唯一能复现现场签名的是 **CPU 争用导致端点播放时钟掉速**。
+真机复现：8 线程打满 4 核后按住语音键，5.3 s 即 `queue_overflow`（队列 2958→29360）。
+
+## 修复（2026-12-10）
+
+- `enqueue_samples` 超 2 s 上限时**丢最旧、保留最近 2 s**，会话继续；
+  落 `audio_queue_dropped dropped_samples=… kept_samples=32000 drop_policy=oldest reason=endpoint_slow`（每秒最多一条）。
+- `audio_pump phase=progress` 追加 `position_hz` / `position_ms`（`IAudioClock`，单位是字节率）。
+- 入队失败拆成 `aborted_enqueue_overflow` / `aborted_enqueue_mismatch` / `aborted_enqueue_rejected`。
+- 单测：`pcm_queue_drops_the_oldest_when_the_endpoint_falls_behind`。
+- 现场验证：**deferred** —— 需在 CPU 满载下再按住 20 s，确认只丢开头、不再中止。
+
+## 1.9.90 真机复验（2026-12-10 22:26）与第二个队列
+
+8 线程打满 4 核、按住 33.2 s：PCM 队列峰值稳定在 **32000**（丢最旧生效，共丢 203250 样本），
+但会话仍在 22:27:22 中止，新 reason 为 `aborted_enqueue_overflow`。
+
+定位：**不是 PCM 队列**（峰值 32000 没超），是 `AudioRuntime::enqueue_samples` 的
+32 深 **同步消息通道**满了 —— worker 被 CPU 争用压住时，一帧 15 ms 的消息积压
+0.5 s 就会满。`audio_pump` 新增的 `position_hz` 在同一段里为 16000（burn 结束后），
+说明端点时钟正常，问题在调度而不是端点。
+
+修复（1.9.91）：
+
+- 消息通道 32 → **256**（≈3.8 s）；
+- 满时**丢这一帧**并落 `audio_frame_dropped dropped_samples=… reason=worker_busy`（每秒最多一条），
+  不再返回 `AudioQueueOverflow` 中止会话。
+
+## 1.9.91 真机复验：passed（2026-12-11 09:41）
+
+同一实验（8 线程打满 4 核、豆包、`path=broker_alt`），按住 **28.09 s**：
+
+```
+01:41:20  voice_attempt session=43
+01:41:29  audio_queue_dropped dropped_samples=38118 kept_samples=32000   ← 每秒一条共 13 条
+          position_hz=7499 / 8675 / 5766 / 7421 / 9095 / 7498            ← 端点时钟只有 ~50% 实时
+01:41:46  chord_release reason=stream_stopped                             ← 正常松手，不是中止
+01:41:48  voice_audio_rate result=full samples=397920 duration_ms=28090
+01:41:48  voice_level session=43 reason=stopped frames=1658
+```
+
+- `aborted_*` / `queue_overflow` / `audio_frame_dropped` 计数均为 **0**；消息通道 256 深全程没满。
+- 代价：本次共丢 181506 样本（≈11.3 s，占 28 s 的 40%）——8 线程满载把端点时钟压到 7.5k/s，
+  是极端工况；19:56 现场是 11.9k/s（74%），同等时长只会丢 1–2 s。
+- `position_hz` 在这段里首次给出端点时钟的直接读数，机制不再是推断。
+
+已知边界：端点时钟 <50% 实时时，丢最旧只能保证"会话不断"，识别质量必然下降；
+若将来需要"宁可断也不残缺"，应改成用户可选项而不是默认。

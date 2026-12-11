@@ -134,15 +134,15 @@ pub mod voice_code {
 /// 设备层虚拟 HID 触发器（手机：右 Alt；实体遥控器：左/右 Alt）。
 ///
 /// 豆包输入法会丢弃带 `LLKHF_INJECTED` 的按键（见
-/// `Bugs/2026-09-04-doubao-voice-hold-hotkey.md`），只能由可选 Helper 通过
-/// 虚拟 HID 设备发出真实报告。未安装/未启用时没有实现；此时豆包路径必须
-/// 返回明确错误，不能退回到注定无效的 `SendInput` 并假装成功。
+/// `Bugs/2026-09-04-doubao-voice-hold-hotkey.md`），只能由 SayAllService 的
+/// 机器级中继宿主通过虚拟 HID 设备发出真实报告。服务未安装/未启用时没有实现；
+/// 此时豆包路径必须返回明确错误，不能退回到注定无效的 `SendInput` 并假装成功。
 pub trait VirtualHidTrigger: Send + Sync + std::fmt::Debug {
     fn available(&self) -> bool;
     /// Each press owns a separate connection. Closing it releases only this hold.
     fn press(&self) -> Result<Box<dyn VirtualHidHold>, String>;
-    /// 实体遥控器语音：按 `usage`（0x00E2 左 Alt / 0x00E6 右 Alt，白名单
-    /// 见 `rc003_bridge::VOICE_SYNTHABLE_USAGES`）按下设备级 Alt。默认实现
+    /// 实体遥控器语音：按 `usage`（仅 0x00E2 左 Alt / 0x00E6 右 Alt）
+    /// 按下设备级 Alt。默认实现
     /// 沿用右 Alt，保证手机之外的既有实现无需改动；broker 实现必须显式
     /// 覆盖，未知 usage 一律拒绝而不是静默换成右 Alt。
     fn press_alt(&self, usage: u16) -> Result<Box<dyn VirtualHidHold>, String> {
@@ -537,7 +537,7 @@ pub fn interrupt(
 /// 特意共享 `Mutex` 句柄：用户中途改设置，下一次按下就取到新值，不需要重连手机
 /// （此前这里存的是构造时的快照，导致切换输入工具后手机仍按旧工具注入）。
 ///
-/// `virtual_hid` 由可选 Helper 提供；未安装时为 `None`，豆包路径会明确失败。
+/// `virtual_hid` 由 SayAllService 的中继宿主提供；服务不可用时为 `None`，豆包路径会明确失败。
 /// `transcript` 与实体遥控器共用回眸捕获运行时：手机语音也必须出现在回眸里。
 #[derive(Clone)]
 pub struct PhoneVoiceAccess {

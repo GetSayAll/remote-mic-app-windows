@@ -156,7 +156,7 @@
     6. **工程细节参考**：RawKeyboardEdgeTracker（keysDown 集合按扫描码身份 add/remove，防钩子/Raw Input/驱动多源双触发）；长按 650ms、连发起始 420ms/间隔 80ms；TV=Win+Tab 任务视图且"方向键仅任务视图激活期间执行映射动作"（拥抱原生效果而非对抗）；动作执行回执（真实 SendInput 结果而非排队即成功）。
 - `mwlt/Voice_VibeCoding`，提交 `c89410aed3b274fee5e571128b82c9c6e6689715`：Rust/Tauri 模块划分、windows-rs API、音频生命周期和托盘窗口工程经验；其语音键按住注入的 Hold 语义（按下先快捷键 DOWN、松手统一释放、SendInput 互斥降级）是本仓库按住说话快捷键注入时序的参考。Round 1 拆解补充其 **LL 钩子吞键工程细节**（本仓库吞键层设计的参考，非逐行复用）：时序窗吞键（音量 recent 200ms、back/home/menu/tv/power 250ms、方向/OK 200ms 或 tap_ready+自定义位图）、钩子链头 bump（重叠安装：先挂新钩再卸旧钩，消除 LL 吞键空窗）、F5 语音键状态机（sticky/correlate 120ms/tail 3s；DOWN 漏进 OS 则 UP 必放行，防粘键）、音量防双格（Tap 转发 + SendInput VK_VOLUME_* + 200ms 吞固件残留）、Alt 和弦用 SendMessageTimeoutW 直发前台避免系统菜单、自家注入放行（EXTRA_INFO 标记或 INJECTED→CallNextHookEx），及 bump 空窗/sticky 粘键/60ms 去抖门等已踩坑清单。本仓库只使用 SendInput 公共 API，不引入其 WinUHid 虚拟键盘驱动。
 - `cgutman/WinUHid`（MIT 许可）：用户态 UMDF 虚拟 HID 键盘/鼠标驱动框架（C++/Win32），无预编译 Release，需自建并签名后使用；ADR 0002 增强轨驱动来源的第一候选（须先审计）。签名成本调研结论（**已闭合，2026-09-04**：UMDF 分发不需硬件计划/EV，OV 级 catalog 签名为最低门槛——三层官方原文支撑，`docs\investigations\evidence\g\signing-policy.md`；残余含混=无单句官方原文直书此结论，装机实测 deferred（调查护栏限制））记录于 `docs\investigations\2026-09-04-avoid-driver-signing-input-paths.md`。未经审计的 WinUHid 二进制不进入仓库。
-- `QL-4/RemoteMapper`，main 提交 `25ca0c13cf2ff2caf7caae3d9690f9629b7c0df0`（另有 `driverless-keymap` 分支）：小米蓝牙遥控器 → 微信输入法（WeType）语音录入的完整端到端先例——按住语音键唤起 WeType 录入并送入音频，松开结束录入并恢复系统原默认麦克风。可借鉴结论：(1) **双分支分层**：`main` 含 KMDF HID lower filter（需 TESTSIGNING），`driverless-keymap` 无驱动直接交付、但缺返回/音量±三个键（被 kbdhid.sys 丢弃）且 LL 钩子映射会误吞物理键盘同名键——印证本仓库"基础路径免驱动 + 增强轨驱动"分层与"LL 钩子无来源设备 ID"的既有判断；(2) **MiRemoteHidFilter 驱动做法**：extension INF 精确绑定 VID 0x2717 / PID 0x32B8（不匹配其他键盘），修复 kbdhid.sys 丢弃的 usage 0x80/0x81/0xF1，并把普通键改写为 F13–F19、语音键 HID F5 改写为 F20，从源头规避误吞物理键盘同名键；实现为转发 `IRP_MJ_READ`、下层完成后原地等长改写 Report ID 0x01 的 `report[3]`（实测报告格式 `01 00 00 <usage> 00 ...`，report[1]=modifiers、report[2]=reserved），不改 Report Descriptor / Report ID / 报告长度；HVCI 开启下 Windows 11 x64 八键验收通过（KMDF 1.15 + WDK 10.0.26100，过 PREfast/InfVerif/ApiValidator/Inf2Cat）；其"KMDF 正式发布需 Hardware Dev Center attestation/WHCP、UMDF 2 迁移未实现"的结论与本仓库 ADR 0002 签名成本结论互证；(3) **VB-Cable 音频路径**：遥控器音频经 CABLE Input/Output 转发、临时切换系统默认录音设备喂给 WeType——依赖第三方虚拟声卡驱动和默认设备切换，违反本仓库基础路径边界，仅作增强轨/目标 App 适配参考。排除项：其语音键支持单击/双击/长按配置，违反本仓库"语音键只支持按下开始、释放结束"规则，语音键不借鉴；`keymap.json` + 托盘双击映射面板（单击/双击/长按可配、保存即生效、旧 `keymap.txt` 自动迁移）可作普通键映射产品化参考。
+- `QL-4/RemoteMapper`，main 提交 `25ca0c13cf2ff2caf7caae3d9690f9629b7c0df0`（另有 `driverless-keymap` 分支）：小米蓝牙遥控器 → 微信输入法（WeType）语音录入的完整端到端先例——按住语音键唤起 WeType 录入并送入音频，松开结束录入并恢复系统原默认麦克风。可借鉴结论：(1) **双分支分层**：`main` 含 KMDF HID lower filter（需 TESTSIGNING），`driverless-keymap` 无驱动直接交付、但缺返回/音量±三个键（被 kbdhid.sys 丢弃）且 LL 钩子映射会误吞物理键盘同名键——印证本仓库"基础路径免驱动 + 增强轨驱动"分层与"LL 钩子无来源设备 ID"的既有判断；(2) **MiRemoteHidFilter 驱动做法**：extension INF 精确绑定 VID 0x2717 / PID 0x32B8（不匹配其他键盘），修复 kbdhid.sys 丢弃的 usage 0x80/0x81/0xF1，并把普通键改写为 F13–F19、语音键 HID F5 改写为 F20，从源头规避误吞物理键盘同名键；实现为转发 `IRP_MJ_READ`、下层完成后原地等长改写 Report ID 0x01 的 `report[3]`（实测报告格式 `01 00 00 <usage> 00 ...`，report[1]=modifiers、report[2]=reserved），不改 Report Descriptor / Report ID / 报告长度；HVCI 开启下 Windows 11 x64 八键验收通过（KMDF 1.15 + WDK 10.0.26100，过 PREfast/InfVerif/ApiValidator/Inf2Cat）；其"KMDF 正式发布需 Hardware Dev Center attestation/WHCP、UMDF 2 迁移未实现"的结论与本仓库 ADR 0002 签名成本结论互证；(3) **VB-Cable 音频路径**：遥控器音频经 CABLE Input/Output 转发、临时切换系统默认录音设备喂给 WeType——依赖第三方虚拟声卡驱动和默认设备切换；其 `DeviceSwitch` 是 2026-11-30「语音期间临时切换系统默认麦克风」预研的直接先例（2026-11-30 核对 `main` HEAD `be8b57330c26a70d8b8ec9ff1e60c23251a2fc31`；`IPolicyConfig` CLSID `{870af99c-171d-4f9e-af0d-e63df40c2bc9}`、IID `{f8679f50-850a-41cf-9c72-430f290290c8}`、`SetDefaultEndpoint` 为第 11 个方法；先切换后注入、松开后恢复、三个角色都切），默认设备切换是否进入基础路径仍待产品决策，见 `docs/investigations/2026-11-30-auto-switch-default-capture.md`。排除项：其语音键支持单击/双击/长按配置，违反本仓库"语音键只支持按下开始、释放结束"规则，语音键不借鉴；`keymap.json` + 托盘双击映射面板（单击/双击/长按可配、保存即生效、旧 `keymap.txt` 自动迁移）可作普通键映射产品化参考。
 - `wasapi-rs` 0.24.0：MIT 许可的 Windows Core Audio 安全封装，用于端点枚举、共享模式渲染与 padding 查询。
 - **CABLE Input 端点静音自愈（2026-09-07）**：依据 Microsoft Core Audio `IAudioEndpointVolume` / Endpoint Volume Controls 公共 API（`learn.microsoft.com/windows/win32/api/endpointvolume/nn-endpointvolume-iaudioendpointvolume`、`learn.microsoft.com/windows/win32/coreaudio/endpoint-volume-controls`），共享模式端点的主静音属于端点级状态，不是应用 WASAPI 写入成功即可证明可听。本仓库仅对名称确认的 VB-CABLE 渲染端点在打开时及每次语音会话开始前调用 `GetMute` → 必要时 `SetMute(FALSE)` → `GetMute` 读回确认；不修改物理输出设备，也不覆盖用户音量标量。调用结果、检查点和耗时写入结构化 GATT 诊断日志。
 - **SayAll 会话静音自愈（2026-09-07）**：用户现场观察到音量合成器左侧 CABLE Input 端点未静音，但右侧“无线麦 SayAll”应用会话在开始推流后很快重新静音。依据 Microsoft `IAudioClient::Initialize` 文档，渲染会话默认会跨应用重启持久化音量与静音状态；依据 `ISimpleAudioVolume::GetMute/SetMute`，应用会话静音独立于端点主静音。实现使用 `IAudioSessionManager2::GetSessionEnumerator` + `IAudioSessionControl2::GetProcessId`，只锁定当前 SayAll 进程在用户已选 CABLE 端点上的会话；初始化、语音会话开始、`IAudioClient::Start` 后读回，并在推流期间每 100ms 低频检查，发现静音才解除，不修改会话音量、不碰系统声音或其他进程。初始化时另以 `IAudioSessionControl2::SetDuckingPreference(TRUE)` 让 SayAll 会话退出 Windows 默认通信自动压低机制；该预防措施不作为外部静音来源已经归因的证据。官方依据：`learn.microsoft.com/windows/win32/api/audioclient/nf-audioclient-iaudioclient-initialize`、`learn.microsoft.com/windows/win32/api/audioclient/nf-audioclient-isimpleaudiovolume-setmute`、`learn.microsoft.com/windows/win32/api/audiopolicy/nf-audiopolicy-iaudiosessionmanager2-getsessionenumerator`、`learn.microsoft.com/windows/win32/api/audiopolicy/nf-audiopolicy-iaudiosessioncontrol2-getprocessid`、`learn.microsoft.com/windows/win32/api/audiopolicy/nf-audiopolicy-iaudiosessioncontrol2-setduckingpreference`。
@@ -411,7 +411,12 @@
   仅按公开 IOCTL 行为独立编写）。产品若采用路线 A，注入框架（含 Frida Gadget）须按
   ADR 0002 修订记录**固定版本 + 校验 SHA256 + 在本文件登记来源与许可**后再引入
   —— 该登记见下一条。
-- **产品注入载体登记：Frida Gadget 17.18.0（2026-09-23，路线 A 助手产品化 spike）**。
+- **产品注入载体登记：Frida Gadget 17.18.0（2026-09-23，路线 A 助手产品化 spike；
+  2026-12-10 已退役）**。
+  **状态（2026-12-10）**：Frida Helper 增强轨随 D2（BthPort ETW + SayallService）
+  落地而整体退役；产品与安装包不再携带 Frida Gadget / 注入式助手
+  （`RELEASING.md`「彻底 frida-free」节）。以下条目仅保留为历史合规记录与
+  `hardware/RC003/helper` 开发期源码参考，**不再随产品分发**。
   按 ADR 0002 §3 修订记录的要求完成"固定版本 + 校验 SHA256 + 登记来源与许可"三件事。
   - **来源**：`frida/frida` 发行 tag `17.18.0`（2026-09-09），资产
     `frida-gadget-17.18.0-windows-x86_64.dll.xz`，
@@ -435,9 +440,12 @@
     一并分发。在此之前该组件**仅用于开发期与增强轨验证**。
   - **使用边界**：基础语音主路径不得依赖本组件（`AGENTS.md` 架构边界条款）。助手只承载
     "按设备源头捕获"这一可选增强轨，未就绪时按键回到 Windows 原生行为。
-- **产品注入载体登记（arm64 架构）：Frida Gadget 17.18.0（2026-10-07，Issue #206 / ADR 0003）**。
-  与上一条同一发行 tag，按架构各登记一条（ADR 0003 §6）。本机无 ARM64 主机、无 ARM64
-  工具集，本条目只登记来源与完整性；ARM64 上的实际可用性尚未验证（deferred）。
+- **产品注入载体登记（arm64 架构）：Frida Gadget 17.18.0（2026-10-07，Issue #206 / ADR 0003；
+  2026-12-10 已退役）**。
+  与上一条同一发行 tag，按架构各登记一条（ADR 0003 §6）。2026-12-10 起 arm64 双载荷随
+  Frida Helper 增强轨一并退役，产品与安装包不再携带该组件；以下条目仅保留为历史记录。
+  本机无 ARM64 主机、无 ARM64 工具集，本条目只登记来源与完整性；ARM64 上的实际可用性
+  从未验证（deferred，且已不再需要）。
   - **来源**：`frida/frida` 发行 tag `17.18.0`，资产
     `frida-gadget-17.18.0-windows-arm64.dll.xz`，
     下载地址 `https://github.com/frida/frida/releases/download/17.18.0/frida-gadget-17.18.0-windows-arm64.dll.xz`。
@@ -506,6 +514,14 @@
 - Windows 实现差异：没有 Fn 键，改用 **两次 Right Alt 点按**（要求用户先把 Typeless “语音输入”从默认 Left Alt + Z 改为 Right Alt；2026-11-28 本机用户已改）；只使用公开 `SendInput`，不依赖管理员权限、驱动或进程注入；选中 Typeless 时关闭 RC003 报告层单键合成（无法表达两次点按）；未实现 Typeless 安装/运行检测与自定义触发键。
 - 验证边界：2026-11-28 本机手动注入已确认 Typeless v2.13.0 接受 `Left Alt + Z` 开始、`Right Alt` 结束（默认配置；记事本出现转录文字；副作用是裸 Right Alt 打开菜单栏）；用户改为 Right Alt 后的两次点按产品路径、完整 SayAll → CABLE Output 音频路由、首尾字完整性、快速连按、断连/睡眠与 RC001/RC003 仍需分别真机验收；自动化只覆盖状态机与 UI。
 
+## 2026-11-30 临时切换系统默认录音设备预研来源
+
+- `QL-4/RemoteMapper`（MIT，`main` 提交 `be8b57330c26a70d8b8ec9ff1e60c23251a2fc31`）：`src/RemoteMic.cs` 的 `DeviceSwitch` 是“按住语音键时临时把系统默认录音设备切到 `CABLE Output`、松开恢复”的直接先例。其实现要点：`IPolicyConfig` CLSID `{870af99c-171d-4f9e-af0d-e63df40c2bc9}`、IID `{f8679f50-850a-41cf-9c72-430f290290c8}`，`SetDefaultEndpoint` 为第 11 个方法；先保存 `eConsole` 原设备，再对 `eConsole`/`eMultimedia`/`eCommunications` 三个角色切换；先切换后注入快捷键，松开后先释放快捷键再恢复；每次调用创建临时 STA 线程；没有读回、回滚、租约或崩溃恢复。`DEPLOY.md` 说明可通过注释 HOLD/RELEASE 分支关闭该行为。本仓库未复制其代码，仅记录接口事实、时序和工程边界。
+- `HD838A/remote-mic-app`（本机 clone，HEAD `c1840de92be4e74dd4404d6592e8e72b7b9278ff`）的默认输入回退语义（未复制 Swift 代码）：`Sources/RemoteMic/AudioOutput.swift` 的 `DefaultInputFallbackPolicy` 与 `BridgeAppModel.swift` 的 `managedDefaultInputTransition` / `restoreManagedDefaultInputIfAppropriate` 只在“虚拟麦克风本身是默认设备且遥控器断开”时临时回退到物理麦克风；恢复前要求当前默认仍等于它管理的回退设备，并记住用户最近一次手动选择的非虚拟输入。macOS `README.md` / `TECHNICAL.md` 明确“不为语音输入自动修改默认输入或输出设备”，因此 2026-11-30 的按会话切换是 Windows 侧新产品方向，不是 macOS 对齐项；可复用其用户覆盖保护与恢复条件。
+- Microsoft `IMMDeviceEnumerator::GetDefaultAudioEndpoint`（`learn.microsoft.com/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-immdeviceenumerator-getdefaultaudioendpoint`）只提供读取；本机 Windows SDK 10.0.26100 头文件与元数据未发现公开的默认端点 setter、`IPolicyConfig`、`IAudioPolicyConfigFactory` 或 `SetPersistedDefaultAudioEndpoint`。因此本功能只能选择未公开的 `IPolicyConfig`，或改用虚拟麦克风/驱动方案；该例外必须在 ADR 中明确。
+- 本机实测（2026-11-30，Windows 11 25H2 build 26200.9974）与风险清单见 `docs/investigations/2026-11-30-auto-switch-default-capture.md`；实测只用于接口/时序验证，未读取或修改微信输入法的私有配置。
+- 2026-11-30 用户澄清：不要切系统默认设备，要切输入法的麦克风；恢复时机是录音结束。系统默认切换因此只作备选 A。首选候选 B 为“输入法固定 `CABLE Output`，应用切换 CABLE 里的声音（系统麦克风 ↔ 遥控器麦克风）”；它不引入新的第三方来源，但需要应用常驻采集系统麦克风，隐私/CPU 披露见预研文档 §4.0。
+
 ## 2026-12-03 iPhone 豆包测试组件
 
 参考 [Remote Buddy Windows 的豆包验收记录](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/doubao-voice-hotkeys.md) 中的全局长按快捷键、设备级右 Alt 与 VB-CABLE 路由。测试助手和 IPC 独立实现。使用 [HIDMaestro v2.3.0](https://github.com/hifihedgehog/HIDMaestro/releases/tag/v2.3.0) 的公开 USB/IP 后端及打包的签名驱动；项目在构建时校验 x64 发布包 SHA-256，输出包含该包的许可证与第三方声明。此组件仅供独立启用的本地测试，系统驱动安装单独确认。
@@ -517,3 +533,60 @@
 - 对这份**未修改、签名有效的上游载荷**，不需要自行购买 EV 证书或重新签驱动；不等于 SayAll 应用/安装器的 Authenticode、SmartScreen、其他系统或 ARM64 已验收。验证脚本不安装驱动、不添加信任证书、不修改 Secure Boot 或测试签名设置；SDK/驱动变更必须重新选型和验证。
 - 权限边界：本机早期 UMDF2 实验涉及自签证书和控制器权限，不能泛化为所有后端的 Windows 平台结论；本次固定 USB/IP 路线，不依赖该实验的自签证书。实际形态为标准用户管道持有者 + SYSTEM 执行者，SayAll 主程序保持标准用户。普通用户安装集成和执行者授权审查仍由 Issue #479 跟踪。
 
+
+## 2026-12-08 iPhone 触控板指针与光标光圈来源
+
+- 协议字段与发送端：`GetSayAll/sayall-ios-app` 提交 `8434dee7ca1b542884b2d1f03192b78b898abea3` 的 `Sources/RemoteWireMessage.swift`、`Sources/RemoteMacConnection.swift`、`Sources/TrackpadView.swift`。Windows 端只移植 `pointerEventsV1`、`pointerMove`（`dx`/`dy`）与 `pointerButton`（`left` + `press|release`）的线协议；1.8 倍增益仍只在 iOS 端应用。
+- Mac 参考实现：`GetSayAll/remote-mic-app` 本地验收工作树 `mac-phone-pointer-20261208`（基线 `f93fb635eda99a571a3ff3fd2fa1fc717b793852`，指针改动当时为未提交工作区）中的 `Sources/RemoteMic/SiriRemoteCursorFeedbackController.swift`、`Sources/RemoteMic/PhonePointerInjector.swift` 与对应测试；iOS 附近服务的指针消息处理参考 `GetSayAll/sayall-private-platform` 提交 `3f18e0c4c15c26c4ba70965d23360e583797cf9d` 的 `packages/macos-remote/Sources/SayAllMacRemoteCore/PhonePointerEvent.swift`。
+- 复用范围：双环视觉常量（基准直径 36pt、外环 7pt/0.22、内环 2pt/0.9）、速度 2–70 → 1.0–2.2 的 smoothstep、亚像素位移余量、左键按下/释放幂等、释放失败后重试，以及“会话结束必须释放”的边界。
+- Windows 实现差异：使用 `SendInput` 相对移动和 `MOUSEEVENTF_LEFTDOWN/LEFTUP`，不使用 `SetCursorPos`；光圈使用原生 `WS_EX_LAYERED` 分层窗口与手写 anti-alias 双环，不复制 AppKit/CoreGraphics 代码。私有 `windows-remote` 只在附近直连的 `ready` 中宣告 `pointerEventsV1`；微信小程序/网页中继不加入触控板。
+- 验证边界：自动化覆盖协议校验、能力协商、代次隔离、左键配对/重试与光圈几何；Windows 真机、多显示器/DPI、管理员窗口 UIPI、独占全屏与锁屏/睡眠恢复仍为 `deferred`，见 `Testing/WindowsPhonePointer.md`。
+## 2026-12-09 RC003 免 Frida 低权限方案调研来源
+
+结论与边界见 [`docs/investigations/2026-12-09-rc003-frida-free-low-privilege-conclusion.md`](docs/investigations/2026-12-09-rc003-frida-free-low-privilege-conclusion.md)，
+实验读回见 [`docs/investigations/evidence/2026-12-09-rc003-lowpriv-runner-experiments.md`](docs/investigations/evidence/2026-12-09-rc003-lowpriv-runner-experiments.md)。
+**全部为只读参考，未复制任何代码。** 2026-12-09 的实验只覆盖"虚拟键盘 + GitHub 托管的 Windows Server 2022 / 2025"；
+凡涉及真实遥控器、蓝牙、Windows 10 / 11 客户端的判断，状态仍为 `deferred`。
+
+- [Remote Buddy Windows](https://github.com/zfdang/remote-buddy-windows) HEAD `4b265262`（GPL-3.0）：
+  `XiaomiRemoteDefinition.cs`、`RemoteVoiceKeyGuard.cs`、`docs/windows-ble-input-layers.md`、`docs/input-and-hotkeys.md`。
+  用于核对"上游是否解决方向键 / OK 双发"——结论为否（上游把这些键锁成只走原生）。适用边界：只说明上游现状，
+  不构成本仓库的实现依据。
+- [Stack Overflow 53761417](https://stackoverflow.com/q/53761417)（RbMm 对 Windows 10 1809 `hidclass.sys` /
+  `kbdhid.sys` 的分析）：键盘集合读权限打开的拦截点位于 `kbdhid` 的创建处理函数。适用边界：第三方逆向结论，
+  且与微软工程师在 [Microsoft Q&A 694733](https://learn.microsoft.com/en-us/answers/questions/694733/beginner-advice-for-usb-hid-filter-driver)
+  的说法（`hidclass` 自身也拦）不一致，**不得作为"改绑后可直读"的结论引用**。实验结果：改绑后节点不启动、
+  没有设备接口，直读不成立（虚拟键盘 `failed`）。
+- [HIDSharp 论坛帖](https://swforum.seekye.com/topic/10122/)（2019–2023）：其中 2022-06 一位用户报告把
+  驱动从 HID Keyboard 改成 HID-compliant device 后应用仍打不开读取流。适用边界：单条第一手报告，
+  缺 Windows 版本、改绑是否生效、请求权限等细节；只用于把"改绑后直读"的预期调低，不构成结论。
+  实验结果与它方向一致。
+- [Microsoft Q&A 4070460](https://learn.microsoft.com/en-us/answers/questions/4070460/unable-to-disable-internal-keyboard-windows-11)：
+  微软社区支持给出的"把 HID Keyboard Device 改选为 HID-compliant device 以停用键盘"的步骤。适用边界：
+  USB / 内置键盘场景；虚拟键盘上已复现（改绑后按键为 0），BLE 遥控器须真机确认。
+- 微软文档：[Installing a UMDF Filter Driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/installing-a-umdf-filter-driver)、
+  [Specifying WDF Directives in INF Files](https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/specifying-wdf-directives-in-inf-files)。
+  用于判断"在系统自带 UMDF 驱动之上加自有 UMDF2 过滤驱动"在规则上是否允许。
+- `hidbthle.inf` 的[第三方转储](https://www.runonpc.com/bluetooth-low-energy-gatt-compliant-hid-device-driver-downloads-update/)
+  （`UmdfLibraryVersion=2.15.0`）。来源权威性低；已在 Server 2022 / 2025 的系统自带 INF 上读回核对，取值一致。
+  Windows 10 / 11 客户端未核对。
+- `EVENT_TRACE_USE_MS_FLUSH_TIMER`（`0x10`）：System Informer `phnt/include/ntwmi.h` 与微软
+  [FirewallEventMonitor](https://github.com/microsoft/FirewallEventMonitor) `ntlEtwReader.hpp` 的定义和用法。
+  该标志不在微软公开的 [Logging Mode Constants](https://learn.microsoft.com/en-us/windows/win32/etw/logging-mode-constants)
+  文档页中（2026-12-09 核对）；[Geoff Chappell 的整理](https://www.geoffchappell.com/studies/windows/km/ntoskrnl/api/etw/traceapi/wmi_logger_information/logfilemode.htm)
+  称它自 6.1 内核起存在。实验在 Server 2022 / 2025 上读回模式位并量到延迟随定时器值变化；测的是自建 provider，
+  不是 BthPort。适用边界：产品采用前必须带读回校验与"加密主动刷新"的回退，并先在真机 BthPort 上实测。
+- [HIDMaestro v2.3.0](https://github.com/hifihedgehog/HIDMaestro)（MIT）`Internal/DriverSigningPolicy.cs` 的注释：
+  自签 UMDF2 驱动包在 x64 的 19044 / 26100 可通过校验，在 ARM64 与 S 模式被拒。上游说法，本仓库未验证；
+  与上一节"固定 USB/IP 路线，不依赖自签证书"的选型不冲突。实验另把它当作虚拟键盘来源：引用上游
+  发布包（与 `tools/phone-hid-broker` 相同的固定版本与哈希，`usbip` 与 `umdf2` 两种后端各跑一遍），读了公开
+  源码以确认调用方式，未复制代码；实验程序只在临时实验分支上，不进产品构建。
+- 微软文档 [Install a Null Driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/installing-a-null-driver)
+  与 [DEVICE_CAPABILITIES](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_device_capabilities)
+  的 `RawDeviceOK`：装了空驱动的设备只有能以 raw 模式运行时才会被启动。用于解释"键盘集合改绑到通用 HID 后
+  不启动"——键盘集合不带该标记是实验读回的，没有找到公开说明。
+- [OSR NTDEV 106809](https://community.osr.com/discussion/106809)（Doron Holan，2007）：HID 集合节点
+  "marked as raw"。适用边界：说的是一般集合；与实验里厂商自定义集合的读回一致，不适用于键盘集合。
+- 微软文档 [UpdateDriverForPlugAndPlayDevicesW](https://learn.microsoft.com/en-us/windows/win32/api/newdev/nf-newdev-updatedriverforplugandplaydevicesw)：
+  实验与辅助脚本用它做改绑 / 恢复。适用边界：文档建议 INF 位于厂商目录而不是系统 INF 目录，实验直接传系统
+  INF 目录并在两个系统版本上生效；它按硬件 ID 匹配且只作用于在场设备。产品实现时应评估 `DiInstallDevice`。

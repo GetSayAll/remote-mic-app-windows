@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import type { SetupRequirements } from "./bridge";
+import { buildSetupNotice } from "./setup-readiness";
+
+const base: SetupRequirements = {
+  rebootRequired: false,
+  vbCableServiceInstalled: false,
+  vbCableEndpointPresent: false,
+};
+
+describe("setup readiness notices", () => {
+  it("新用户：按键待重启且 VB 未装时，引导先装 VB 再重启一次", () => {
+    const notice = buildSetupNotice({ ...base, rebootRequired: true }, "onboarding");
+    expect(notice?.kind).toBe("reboot-vb-missing");
+    expect(notice?.body).toContain("先安装 VB-CABLE");
+    expect(notice?.body).toContain("只需要重启这一次");
+    expect(notice?.actionLabel).toBe("打开 VB-CABLE 下载页");
+  });
+
+  it("VB 已装但端点未出现：一次重启同时覆盖语音和按键", () => {
+    const notice = buildSetupNotice(
+      { ...base, rebootRequired: true, vbCableServiceInstalled: true },
+      "onboarding",
+    );
+    expect(notice?.kind).toBe("reboot-vb-pending");
+    expect(notice?.body).toContain("语音设备和遥控器按键都会生效");
+    expect(notice?.actionLabel).toBeNull();
+  });
+
+  it("VB 已就绪：只提示按键待重启，并说明语音不受影响", () => {
+    const notice = buildSetupNotice(
+      { ...base, rebootRequired: true, vbCableServiceInstalled: true, vbCableEndpointPresent: true },
+      "main",
+    );
+    expect(notice?.kind).toBe("reboot-only");
+    expect(notice?.body).toContain("语音不受影响");
+    expect(notice?.actionLabel).toBeNull();
+  });
+
+  it("老用户主界面在无待重启时不打扰", () => {
+    expect(
+      buildSetupNotice(
+        { ...base, vbCableServiceInstalled: true, vbCableEndpointPresent: true },
+        "main",
+      ),
+    ).toBeNull();
+  });
+
+  it("向导在没有待重启时仍提示 VB 未装/待重启", () => {
+    const missing = buildSetupNotice(base, "onboarding");
+    expect(missing?.kind).toBe("vb-missing");
+    expect(missing?.actionLabel).toBe("打开 VB-CABLE 下载页");
+
+    const pending = buildSetupNotice(
+      { ...base, vbCableServiceInstalled: true },
+      "onboarding",
+    );
+    expect(pending?.kind).toBe("vb-pending");
+    expect(pending?.actionLabel).toBeNull();
+  });
+
+  it("完全没有缺口时向导也不显示提示", () => {
+    expect(
+      buildSetupNotice(
+        { ...base, vbCableServiceInstalled: true, vbCableEndpointPresent: true },
+        "onboarding",
+      ),
+    ).toBeNull();
+  });
+
+  it("主界面与向导的下载按钮文案分开", () => {
+    const main = buildSetupNotice({ ...base, rebootRequired: true }, "main");
+    expect(main?.actionLabel).toBe("打开官方下载页");
+  });
+});
