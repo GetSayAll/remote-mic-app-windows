@@ -1,26 +1,26 @@
 ﻿# 本地测试包：静默安装 + 静态校验（哈希 / 修订号 / 行为标记）+ 启动截图 + 诊断日志尾部。
 #
 # 判据（全部用可观察副作用，而不是安装器退出码）：
-# - 安装后的 app exe / helper / gadget 与构建产物对齐；app exe 允许 3 字节 UNK→NSS 安装期补丁差；
+# - 安装后的 app exe 与构建产物对齐；app exe 允许 3 字节 UNK→NSS 安装期补丁差；
 # - -ExpectRevision 断言内嵌修订号 = 当前 HEAD（bundle 内嵌的是构建时的 git HEAD）；
-# - -ExpectAppMarker / -ExpectHelperMarker 断言二进制里含指定行为标记字符串；
-# - 被占用文件（如正在运行的 helper）会被安装器静默跳过且退出码仍 0 ⇒ 哈希不符时自动跑第二遍；
-# - 载荷集合：安装目录里实际存在的载荷必须与**出包时暂存到 src-tauri 的集合**一致。
-#   arm64 两件是可选的（本机没有 VS ARM64 工具集就暂存不到），未暂存时**不得**误报失败；
-#   暂存到了就必须在安装目录里逐件校验到（2026-10-07 issue206）。
+# - -ExpectAppMarker 断言二进制里含指定行为标记字符串；
+# - **彻底 frida-free**（2026-12-10）：安装目录不得存在 sayall-helper*.exe /
+#   frida-gadget*.dll（verify-installed-payload-set.ps1 负向断言）；
+#   同时保留 sayall-mcp 与 SayAllService/采集器载荷的正向校验。
+#
+# 前置：perMachine 安装（Program Files）需要管理员权限；同一版本重装会被安装器拒绝
+# （exit 2），所以升级测试请让包版本高于已安装版本。本脚本会先请已安装实例优雅退出。
 #
 # 依赖一次成功构建的同仓库产物：target\release\sayall-windows-app.exe、
-# src-tauri\sayall-helper.exe（staging 落地）、hardware\RC003\helper\vendor\frida-gadget.dll；
-# arm64 两件（src-tauri\sayall-helper-arm64.exe / src-tauri\frida-gadget-arm64.dll）可选。
+# src-tauri\sayall-mcp.exe（staging 落地）；phone-service 完整载荷可选。
 #
-# 用法：
+# 用法（管理员 PowerShell）：
 #   powershell -File scripts\verify-local-test-install.ps1 -ExpectRevision
-#   powershell -File scripts\verify-local-test-install.ps1 -ExpectRevision -ExpectAppMarker voice_gate_sent -ExpectHelperMarker synth:gate
+#   powershell -File scripts\verify-local-test-install.ps1 -ExpectRevision -ExpectAppMarker voice_gate_sent
 param(
     [string]$Setup = "",
     [switch]$ExpectRevision,
     [string[]]$ExpectAppMarker = @(),
-    [string[]]$ExpectHelperMarker = @(),
     [int]$ScreenshotWidth = 1150,
     [int]$ScreenshotHeight = 1500,
     [switch]$NoLaunch
@@ -38,7 +38,7 @@ function Check([string]$Name, [bool]$Ok, [string]$Detail = "") {
     Write-Host ("  [{0}] {1} {2}" -f $tag, $Name, $Detail)
 }
 
-# ---- 1. 找安装包与安装目录 ----
+# ---- 1. 找安装包与安装目录（perMachine：Program Files + 卸载表） ----
 if (-not $Setup) {
     $setupDir = Join-Path $repo "target\release\bundle\nsis"
     $Setup = (Get-ChildItem $setupDir -Filter "*.exe" -ErrorAction SilentlyContinue |
@@ -47,84 +47,90 @@ if (-not $Setup) {
 if (-not $Setup -or -not (Test-Path $Setup)) { throw "找不到安装包：$Setup" }
 Write-Host ("SETUP : " + $Setup)
 
-$appDir = Get-ChildItem $env:LOCALAPPDATA -Directory |
-    Where-Object { Test-Path (Join-Path $_.FullName "sayall-windows-app.exe") } |
-    Select-Object -First 1
-if (-not $appDir) { throw "在 %LOCALAPPDATA% 下找不到已安装的 sayall-windows-app.exe" }
-Write-Host ("APPDIR: " + $appDir.FullName)
+$config = Get-Content -Raw -Encoding UTF8 (Join-Path $repo "src-tauri\tauri.conf.json") | ConvertFrom-Json
+function Get-InstallLocationFromUninstallEntry {
+    $roots = @(
+        "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+    )
+    foreach ($root in $roots) {
+        if (-not (Test-Path $root)) { continue }
+        foreach ($key in Get-ChildItem $root -ErrorAction SilentlyContinue) {
+            $entry = Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue
+            if ($null -eq $entry) { continue }
+            if ($entry.DisplayName -eq $config.productName -and $entry.Publisher -eq $config.bundle.publisher) {
+                if ($entry.InstallLocation) {
+                    return [IO.Path]::GetFullPath($entry.InstallLocation.Trim().Trim('"')).TrimEnd('\')
+                }
+            }
+        }
+    }
+    $fallback = Join-Path $env:ProgramFiles $config.productName
+    if (Test-Path (Join-Path $fallback "sayall-windows-app.exe")) { return $fallback }
+    return $null
+}
 
-# ---- 2. 静默安装（currentUser，无 UAC） ----
+$appDir = Get-InstallLocationFromUninstallEntry
+if (-not $appDir -or -not (Test-Path (Join-Path $appDir "sayall-windows-app.exe"))) {
+    throw "找不到已安装的 SayAll（Program Files 或卸载表）"
+}
+Write-Host ("APPDIR: " + $appDir)
+
+# ---- 2. 请已安装实例优雅退出后静默安装（同一版本重装会被拒绝） ----
+$running = @(Get-CimInstance Win32_Process -Filter "Name='sayall-windows-app.exe'" -ErrorAction SilentlyContinue)
+if ($running.Count -gt 0) {
+    Write-Host "检测到正在运行的 SayAll，先请求优雅退出（安装器同名事件）…"
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class SayAllExitEvent {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr OpenEvent(uint access, bool inherit, string name);
+  [DllImport("kernel32.dll")] public static extern bool SetEvent(IntPtr handle);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+}
+"@
+    $evt = [SayAllExitEvent]::OpenEvent(0x0002, $false, "Local\SayAll-GracefulExit")
+    if ($evt -ne [IntPtr]::Zero) {
+        [void][SayAllExitEvent]::SetEvent($evt)
+        [void][SayAllExitEvent]::CloseHandle($evt)
+    }
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline -and @(Get-CimInstance Win32_Process -Filter "Name='sayall-windows-app.exe'" -ErrorAction SilentlyContinue).Count -gt 0) {
+        Start-Sleep -Milliseconds 500
+    }
+    @(Get-CimInstance Win32_Process -Filter "Name='sayall-windows-app.exe'" -ErrorAction SilentlyContinue) | ForEach-Object {
+        if ($_.ExecutablePath -like (Join-Path $appDir '*')) { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 $p = Start-Process -FilePath $Setup -ArgumentList "/S" -Wait -PassThru
 Write-Host ("INSTALL_RC=" + $p.ExitCode + "（仅记录；成败以哈希判据为准）")
-Start-Sleep -Seconds 8
+Start-Sleep -Seconds 6
 
-$instExe = Join-Path $appDir.FullName "sayall-windows-app.exe"
-$instHelper = Join-Path $appDir.FullName "sayall-helper.exe"
-$instGadget = Join-Path $appDir.FullName "frida-gadget.dll"
-$instHelperArm64 = Join-Path $appDir.FullName "sayall-helper-arm64.exe"
-$instGadgetArm64 = Join-Path $appDir.FullName "frida-gadget-arm64.dll"
-$instMcp = Join-Path $appDir.FullName "sayall-mcp.exe"
+$instExe = Join-Path $appDir "sayall-windows-app.exe"
+$instMcp = Join-Path $appDir "sayall-mcp.exe"
 $srcExe = Join-Path $repo "target\release\sayall-windows-app.exe"
-$srcHelper = Join-Path $repo "src-tauri\sayall-helper.exe"
-$srcGadget = Join-Path $repo "hardware\RC003\helper\vendor\frida-gadget.dll"
-$srcHelperArm64 = Join-Path $repo "src-tauri\sayall-helper-arm64.exe"
-$srcGadgetArm64 = Join-Path $repo "src-tauri\frida-gadget-arm64.dll"
-$srcMcp = Join-Path $repo "target\release\sayall-mcp.exe"
+# 以“出包时实际暂存”的文件为判据（出包机可能已清理 target\release，但包内仍携带 MCP）。
+$srcMcp = Join-Path $repo "src-tauri\sayall-mcp.exe"
 
-# ---- 3. 二进制对齐（含被占用文件的重试安装） ----
+# ---- 3. 二进制对齐 ----
 Write-Host "二进制对齐："
-$h1 = & python $py sha $instHelper
-$h2 = & python $py sha $srcHelper
-if ($h1 -ne $h2) {
-    Write-Host "  helper 哈希不符（可能被运行中的助手占用）→ 等 20s 后跑第二遍安装"
-    Start-Sleep -Seconds 20
-    $p2 = Start-Process -FilePath $Setup -ArgumentList "/S" -Wait -PassThru
-    Write-Host ("  INSTALL_RC2=" + $p2.ExitCode)
-    Start-Sleep -Seconds 10
-    $h1 = & python $py sha $instHelper
-}
-Check "helper 哈希对齐" ($h1 -eq $h2)
-$g1 = & python $py sha $instGadget
-$g2 = & python $py sha $srcGadget
-Check "gadget 哈希对齐" ($g1 -eq $g2)
-# 只读 MCP 服务（回眸「本地 Agent 访问」）：与主程序同目录，配置里写绝对路径。
+$diff = (& python $py diff $instExe $srcExe) | Out-String
+Check "app exe 差 3 字节（UNK→NSS）" ($diff -match "differing_bytes=3") ($diff.Trim())
 if (Test-Path $srcMcp) {
     $m1 = & python $py sha $instMcp
     $m2 = & python $py sha $srcMcp
     Check "sayall-mcp 哈希对齐" ($m1 -eq $m2) ("installed=" + $m1 + " staged=" + $m2)
 } else {
-    Check "sayall-mcp 已随包安装" (-not (Test-Path $instMcp)) "出包未构建 sayall-mcp.exe（target\release 缺失），安装目录也不应有残留"
+    Check "sayall-mcp 未随包安装" (-not (Test-Path $instMcp)) "出包未暂存 sayall-mcp.exe，安装目录也不应有残留"
 }
-$diff = (& python $py diff $instExe $srcExe) | Out-String
-$diffOk = $diff -match "differing_bytes=3"
-Check "app exe 差 3 字节（UNK→NSS）" $diffOk ($diff.Trim())
 
-# ---- 3b. arm64 载荷集合：只在**出包时真的暂存了**才校验 ----
-# 为什么不做"必须不存在"的反向断言：升级安装不会删除旧包留下的文件，而 NSIS 只覆盖
-# 本包声明的资源——ARM64 机器上从双载荷包升级到单载荷包时，旧 arm64 文件会留在
-# 安装目录里，"不存在"断言会把这种情况误报成失败（2026-10-07 issue206）。
-$arm64Pairs = @(
-    @{ Name = "helper-arm64 哈希对齐"; Installed = $instHelperArm64; Staged = $srcHelperArm64 },
-    @{ Name = "gadget-arm64 哈希对齐"; Installed = $instGadgetArm64; Staged = $srcGadgetArm64 }
-)
-$arm64StagedCount = 0
-foreach ($pair in $arm64Pairs) {
-    if (-not (Test-Path $pair.Staged)) {
-        Write-Host ("  [skip] " + $pair.Name + " —— 本次出包未暂存 arm64 载荷")
-        continue
-    }
-    $arm64StagedCount++
-    if (-not (Test-Path $pair.Installed)) {
-        Check $pair.Name $false "出包暂存了 arm64 载荷，但安装目录里没有该文件"
-        continue
-    }
-    $a = & python $py sha $pair.Installed
-    $b = & python $py sha $pair.Staged
-    Check $pair.Name ($a -eq $b) ("installed=" + $a + " staged=" + $b)
-}
-if ($arm64StagedCount -eq 0) {
-    Write-Host "  本包为单载荷包（只有 x64 两件）；ARM64 机器上应用会明确提示不支持「全按键支持」"
-}
+# ---- 3b. frida-free 与 D2 载荷集合（fresh install 与升级共用同一断言） ----
+# 独立进程调用：子脚本失败退出码必须真实反映到这里，不依赖同会话 $LASTEXITCODE。
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "verify-installed-payload-set.ps1") -InstallDirectory $appDir
+if ($LASTEXITCODE -ne 0) { $failures += "frida-free 载荷集合断言" }
 
 # ---- 4. 修订号与行为标记 ----
 if ($ExpectRevision) {
@@ -135,10 +141,6 @@ if ($ExpectRevision) {
 foreach ($m in $ExpectAppMarker) {
     $cnt = [int](& python $py count $instExe $m)
     Check ("app 标记 " + $m) ($cnt -ge 1) ("count=" + $cnt)
-}
-foreach ($m in $ExpectHelperMarker) {
-    $cnt = [int](& python $py count $instHelper $m)
-    Check ("helper 标记 " + $m) ($cnt -ge 1) ("count=" + $cnt)
 }
 
 # ---- 5. 启动 + 窗口截图（PrintWindow，不合成输入） ----
@@ -203,5 +205,5 @@ if ($failures.Count -gt 0) {
     Write-Host ("FAILED：" + ($failures -join "; ")) -ForegroundColor Red
     exit 1
 }
-Write-Host "PASS：安装校验全部通过"
+Write-Host "PASS：安装校验全部通过（frida-free）"
 exit 0

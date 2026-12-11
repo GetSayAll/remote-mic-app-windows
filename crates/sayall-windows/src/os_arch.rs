@@ -2,9 +2,8 @@
 //!
 //! 为什么单独有这个模块：x64 程序在 ARM64 Windows 上以仿真方式运行，凡是"看自己"的办法
 //! 都会给出误导性的答案——`std::env::consts::ARCH` 是**编译期**常量（x64 构建永远是
-//! `x86_64`），`PROCESSOR_ARCHITECTURE` 环境变量同样报 `AMD64`。而增强捕获必须知道**系统**
-//! 架构：承载遥控器的宿主 `WUDFHost.exe` 在 ARM64 系统上是原生 ARM64 进程，只有 arm64 助手
-//! 与 arm64 Gadget 能注入它（Issue #206：x64 助手在 ARM64 上必然失败）。
+//! `x86_64`），`PROCESSOR_ARCHITECTURE` 环境变量同样报 `AMD64`。诊断日志需要记录
+//! 真实的系统架构，才能区分"x64 主机"与"ARM64 主机上的仿真运行"。
 //!
 //! 取值口径：`IsWow64Process2` 的 `nativeMachine`（Windows 10 1709+；本产品最低要求
 //! build 17763，故正常情况下一定可用）。调用失败时归 `Unknown`，调用方按"维持现状"处理
@@ -39,37 +38,6 @@ impl NativeArch {
             NativeArch::Arm64 => "arm64",
             NativeArch::Other | NativeArch::Unknown => "unknown",
         }
-    }
-
-    /// 随安装包分发的助手文件名（两种架构各一份，见 ADR 0003）。
-    pub const fn helper_file_name(self) -> &'static str {
-        match self {
-            NativeArch::Arm64 => "sayall-helper-arm64.exe",
-            _ => "sayall-helper.exe",
-        }
-    }
-
-    /// 随安装包分发的 Gadget 文件名（与助手的架构一一对应）。
-    pub const fn gadget_file_name(self) -> &'static str {
-        match self {
-            NativeArch::Arm64 => "frida-gadget-arm64.dll",
-            _ => "frida-gadget.dll",
-        }
-    }
-
-    /// 是否按"架构专属载荷"路径选择助手与 Gadget。
-    /// `Unknown` 也走 x64 那一份：这是探测失败时的"维持现状"口径（与升级前行为一致）。
-    pub const fn uses_arch_specific_payload(self) -> bool {
-        matches!(
-            self,
-            NativeArch::X64 | NativeArch::Arm64 | NativeArch::Unknown
-        )
-    }
-
-    /// 明确不受支持的原生架构（例如 32 位 ARM 的 Windows）。`Unknown` 不算：
-    /// 探测失败不等于不支持。
-    pub const fn is_explicitly_unsupported(self) -> bool {
-        matches!(self, NativeArch::Other)
     }
 }
 
@@ -136,33 +104,6 @@ mod tests {
         assert_eq!(NativeArch::Unknown.as_str(), "unknown");
     }
 
-    /// 载荷文件名必须与打包脚本、锁文件、助手默认查找名逐字一致。
-    #[test]
-    fn payload_names_match_the_frozen_bundle_names() {
-        assert_eq!(NativeArch::X64.helper_file_name(), "sayall-helper.exe");
-        assert_eq!(
-            NativeArch::Arm64.helper_file_name(),
-            "sayall-helper-arm64.exe"
-        );
-        assert_eq!(NativeArch::X64.gadget_file_name(), "frida-gadget.dll");
-        assert_eq!(
-            NativeArch::Arm64.gadget_file_name(),
-            "frida-gadget-arm64.dll"
-        );
-        // 探测失败时维持升级前的 x64 行为
-        assert_eq!(NativeArch::Unknown.helper_file_name(), "sayall-helper.exe");
-        assert_eq!(NativeArch::Unknown.gadget_file_name(), "frida-gadget.dll");
-    }
-
-    #[test]
-    fn only_other_is_explicitly_unsupported() {
-        assert!(!NativeArch::X64.is_explicitly_unsupported());
-        assert!(!NativeArch::Arm64.is_explicitly_unsupported());
-        // 探测失败不等于不支持
-        assert!(!NativeArch::Unknown.is_explicitly_unsupported());
-        assert!(NativeArch::Other.is_explicitly_unsupported());
-    }
-
     /// 真实探测的不变量：能跑起本产品的 Windows 机器，原生架构必然是 x64 或 ARM64。
     ///
     /// 刻意**不**断言"等于编译架构"——x64 构建在 ARM64 机器上以仿真运行是本方案的常态，
@@ -172,7 +113,7 @@ mod tests {
         if cfg!(windows) {
             let probed = native_arch();
             assert!(
-                !probed.is_explicitly_unsupported() && probed != NativeArch::Unknown,
+                probed == NativeArch::X64 || probed == NativeArch::Arm64,
                 "真实 Windows 机器应当探得到 x64 或 arm64，实际 {probed}"
             );
         }

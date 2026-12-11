@@ -54,7 +54,6 @@ const bridge = vi.hoisted(() => ({
     };
     notices: Array<{ code: string; count?: number }>;
   } | null>>(),
-  disableRc003Capture: vi.fn<() => Promise<unknown>>(),
 }));
 
 vi.mock("../lib/app-update", async (importOriginal) => {
@@ -211,7 +210,6 @@ describe("settings page", () => {
     });
     bridge.exportPersonalizedConfiguration.mockReset().mockResolvedValue(true);
     bridge.importPersonalizedConfiguration.mockReset().mockResolvedValue(null);
-    bridge.disableRc003Capture.mockReset();
     // 常用语设置区默认按「公开空壳」口径（无私有组件 → 不显示区块）。
     privateUi.settingsComponent.mockReset();
     privateUi.settingsComponent.mockReturnValue(null);
@@ -406,7 +404,7 @@ describe("settings page", () => {
     expect(wrapper.get(".mapping-configuration-status").text()).toBe("配置已导出");
   });
 
-  it("导入个性化配置：应用导入设置；集合为空时结束增强捕获，取消不提示", async () => {
+  it("导入个性化配置：应用导入设置，取消不提示", async () => {
     const wrapper = mount(SettingsPage, { props: { runtime } });
     await flushPromises();
     const importButton = () =>
@@ -424,7 +422,6 @@ describe("settings page", () => {
     await importButton().trigger("click");
     await flushPromises();
     expect(wrapper.find(".mapping-configuration-status").exists()).toBe(false);
-    expect(bridge.disableRc003Capture).not.toHaveBeenCalled();
 
     bridge.importPersonalizedConfiguration.mockResolvedValueOnce({
       status: "imported",
@@ -437,13 +434,12 @@ describe("settings page", () => {
     expect(wrapper.get(".mapping-configuration-status").text()).toBe(
       "配置已导入并应用",
     );
-    expect(bridge.disableRc003Capture).toHaveBeenCalledTimes(1);
     // 导入的设置立即回写界面：外观与应用语言走现有保存/应用入口。
     expect(setThemePreference).toHaveBeenCalledWith("dark");
     expect(setLanguagePreference).toHaveBeenCalledWith("en");
 
-    // 导入的配置仍有逐键「自定义按键」时，增强捕获不能被顺手关掉；
-    // 无法迁移的内容给橙色摘要。
+    // 无法迁移的内容给橙色摘要（旧配置里的 replace 集合随 Helper 退役不再
+    // 触发任何侧路命令，只作为数据被清空）。
     bridge.importPersonalizedConfiguration.mockResolvedValueOnce({
       status: "imported",
       buttonMappings: { replace: ["ok"] },
@@ -452,7 +448,6 @@ describe("settings page", () => {
     });
     await importButton().trigger("click");
     await flushPromises();
-    expect(bridge.disableRc003Capture).toHaveBeenCalledTimes(1);
     expect(wrapper.get(".mapping-configuration-status").text()).toBe(
       "已导入，部分内容未通过检查",
     );

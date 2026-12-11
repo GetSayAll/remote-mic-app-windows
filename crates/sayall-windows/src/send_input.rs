@@ -453,14 +453,11 @@ impl KeyCode {
 
     /// 单键和弦的 HID 键盘 usage（`None` = 该键没有标准键盘 usage）。
     ///
-    /// 用途：语音键报告层合成（helper 在 WUDFHost 报告层把语音键 usage 替换为
-    /// 该 usage，`injected=0`，第三方输入法热键才收得到）。报告层一次只能替换
-    /// **一个** usage 槽，因此这里只提供单键查询；和弦（多键）不适用报告层合成。
+    /// 用途：设备级虚拟键盘（broker）需要具体 usage 来按下/释放语音快捷键
+    /// （例如豆包的单 Alt：0x00E2 / 0x00E6）。
     ///
-    /// ⚠️ 这张表只是客观映射（KeyCode → USB HID Keyboard/Keypad usage），
-    /// **不等于该 usage 可以被合成**——替换 usage 会在翻译链最上游重新推
-    /// VK/扫描码，必须逐键实测（见 agent 的 SYNTH_TO_WHITELIST 与探针
-    /// wudf_ioctl_synth.py）。能否合成由调用方白名单过滤，本表不回答。
+    /// 这张表是客观映射（KeyCode → USB HID Keyboard/Keypad usage），
+    /// 不表达"某个 usage 能否被第三方工具识别"。
     pub fn hid_usage(&self) -> Option<u16> {
         let usage = match self {
             // 修饰键（0xE0-0xE7）。无侧别的别名按左侧语义（SendInput 同）。
@@ -2053,23 +2050,19 @@ impl ButtonMappings {
     }
 
     /// 结构版本 < 8 的加载迁移（2026-12-07，按键页逐键「自定义按键」改版）：
+    /// 界面总开关取消 —— `enabled` 恒 true。旧文件里关闭态（映射不执行）
+    /// 在升级后恢复执行；这是产品拍板的迁移边界，之后不再有"全局停用"状态。
     ///
-    /// 1. 界面总开关取消 —— `enabled` 恒 true。旧文件里关闭态（映射不执行）
-    ///    在升级后恢复执行；这是产品拍板的迁移边界，之后不再有"全局停用"状态。
-    /// 2. 旧全局「全按键支持」开启的用户（`legacy_capture_on` 取自 settings.json
-    ///    的 `rc003_capture_enabled`）把 8 个可见键的替换意图搬进 `replace`，
-    ///    升级前后行为一致；关闭态保持空集（additive 双发，与升级前一致）。
+    /// 旧版逐键清键集合（`replace`）随 Helper 退役失去作用，只保留反序列化
+    /// 兼容；迁移不再搬移旧开关键（单响应由 D2 负责）。
     ///
     /// 幂等：只对结构版本 < 8 生效；`normalized()` 会盖章为当前版本，保存后
     /// 不再迁移。幂等性对"加载迁移但用户尚未保存"的重复加载同样成立。
-    pub fn migrate_per_button_replace(mut self, legacy_capture_on: bool) -> Self {
+    pub fn migrate_per_button_replace(mut self) -> Self {
         if self.schema_version >= 8 {
             return self;
         }
         self.enabled = true;
-        if legacy_capture_on {
-            self.replace = REPLACE_CAPABLE_BUTTONS.iter().copied().collect();
-        }
         self
     }
 
@@ -2347,22 +2340,6 @@ impl ButtonMappings {
             }
         }
         mask
-    }
-
-    /// 逐按键「自定义按键」集合的位掩码（与 [`Self::mapped_mask`] 同口径）。
-    pub fn replace_mask(&self) -> u64 {
-        self.replace
-            .iter()
-            .fold(0u64, |mask, button| mask | (1u64 << button.ordinal()))
-    }
-
-    /// 报告层清键目标 = 「自定义按键」集合里**确实配置了动作**的按键
-    /// （2026-12-07 起替代原来的"全部已映射按键"）。
-    ///
-    /// 没配动作的键不进目标集：否则开关开着而动作被清空时会留下一个
-    /// 按下去毫无反应的"死键"（设计约定见按键页开关说明）。
-    pub fn capture_replace_mask(&self) -> u64 {
-        self.mapped_mask() & self.replace_mask()
     }
 }
 
@@ -3469,29 +3446,12 @@ mod tests {
     }
 
     #[test]
-    fn replace_set_round_trips_and_capture_mask_requires_action() {
+    fn legacy_replace_set_still_round_trips_for_old_configs() {
+        // `replace` 是旧版逐键开关的配置字段：功能已随 Helper 退役，
+        // 但旧配置文件必须仍能读取并原样写回，避免导入/导出丢字段。
         let mut mappings = ButtonMappings::default();
         mappings.replace.insert(RemoteButton::Ok);
         mappings.replace.insert(RemoteButton::Home);
-        mappings.actions.insert(
-            RemoteButton::Ok,
-            actions_with(
-                ButtonAction::Shortcut {
-                    chord: chord(&[KeyCode::Enter]),
-                },
-                None,
-            ),
-        );
-        // 开了开关但没有任何动作的 Home 不进清键目标集（防"死键"）。
-        assert_eq!(
-            mappings.replace_mask(),
-            (1u64 << RemoteButton::Ok.ordinal()) | (1u64 << RemoteButton::Home.ordinal())
-        );
-        assert_eq!(
-            mappings.capture_replace_mask(),
-            1u64 << RemoteButton::Ok.ordinal(),
-            "只有开关 + 有动作的键才会被报告层清掉"
-        );
 
         let json = serde_json::to_string(&mappings).unwrap();
         assert!(json.contains("\"replace\":[\"ok\",\"home\"]"), "{json}");
@@ -3512,29 +3472,21 @@ mod tests {
     }
 
     #[test]
-    fn replace_migration_moves_legacy_capture_intent_and_forces_enabled() {
+    fn replace_migration_forces_enabled_and_keeps_legacy_replace_inert() {
         let mut legacy = ButtonMappings::default();
         legacy.schema_version = 7;
         legacy.enabled = false;
 
-        // 旧全局「全按键支持」开启：8 个可见键搬进 replace，总开关恒 true。
-        let on = legacy.clone().migrate_per_button_replace(true);
-        assert!(on.enabled);
-        assert_eq!(on.replace.len(), REPLACE_CAPABLE_BUTTONS.len());
-        for button in REPLACE_CAPABLE_BUTTONS {
-            assert!(on.replace.contains(&button), "缺少 {button:?}");
-        }
-
-        // 旧开关关闭：不搬替换意图，但总开关同样恒 true（界面已无总开关）。
-        let off = legacy.clone().migrate_per_button_replace(false);
-        assert!(off.enabled);
-        assert!(off.replace.is_empty());
+        // 结构版本 < 8：总开关恒 true；旧清键集合不再迁移（Helper 已退役）。
+        let migrated = legacy.clone().migrate_per_button_replace();
+        assert!(migrated.enabled);
+        assert!(migrated.replace.is_empty());
 
         // 已是当前版本：不改动（幂等）。
         let mut current = ButtonMappings::default();
         current.replace.insert(RemoteButton::Ok);
         current.enabled = false;
-        let untouched = current.clone().migrate_per_button_replace(true);
+        let untouched = current.clone().migrate_per_button_replace();
         assert_eq!(untouched, current);
     }
 

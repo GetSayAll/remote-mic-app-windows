@@ -1,8 +1,6 @@
 use base64::Engine as _;
 use sayall_core::{MacroDefinition, MacroLibraryDocument};
-use sayall_windows::button_mapping::{ButtonEdgeCallback, ButtonGestureCallback};
 use sayall_windows::raw_input::{RawInputSnapshot, RemoteButton};
-use sayall_windows::rc003_bridge::{BridgePhase, BridgeSnapshot};
 use sayall_windows::send_input::{
     ButtonAction, ButtonMappings, ButtonTrigger, KeyChord, SendInputSnapshot,
 };
@@ -15,9 +13,9 @@ use settings::SettingsStore;
 #[cfg(windows)]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 #[cfg(windows)]
 use std::sync::OnceLock;
-use std::sync::{Arc, RwLock};
 use tauri::{Emitter, Manager};
 
 mod accent;
@@ -31,7 +29,6 @@ mod membership;
 mod onboarding;
 mod personalized_configuration;
 mod platform;
-mod rc003_task;
 mod recommendations;
 mod remote;
 mod settings;
@@ -594,18 +591,13 @@ unsafe extern "system" fn window_min_size_subclass(
         return DefSubclassProc(hwnd, message, wparam, lparam);
     }
 
-    // 比 SM_SHUTTINGDOWN 更早的关机信号：helper 常驻对账在关机开始时可能
-    // 仍会醒来，先置标志让 run_schtasks() 拒绝拉起 schtasks.exe。
     // 必须继续走 DefSubclassProc：不改变窗口对系统关机询问的应答。
     if message == WM_QUERYENDSESSION {
-        crate::rc003_task::note_query_end_session();
         sayall_windows::gatt_note(
             "app_exit session_end phase=observed reason=query_end_session".to_owned(),
         );
     } else if message == WM_ENDSESSION {
         if wparam.0 == 0 {
-            // 关机被其他应用取消：清除标志，恢复常驻对账。
-            crate::rc003_task::clear_query_end_session();
             sayall_windows::gatt_note(
                 "app_exit session_end phase=cancelled reason=end_session_cancelled".to_owned(),
             );
@@ -835,17 +827,10 @@ struct AppState {
     settings: SettingsStore,
     /// 本机使用统计的批量落盘器（个人中心）。
     usage: Arc<UsageSync>,
-    /// 「全按键支持」实际生效状态（2026-10-13）：常驻对账线程发布，界面只读。
-    capture_health: Arc<std::sync::atomic::AtomicU8>,
-    /// 「开着但没生效」的用户可见原因（2026-10-27，issue #291）：界面据此选文案。
-    capture_unavailable: Arc<std::sync::atomic::AtomicU8>,
     /// 会员组件（2026-10-15）：公开构建是空实现，私有构建注入真实运行时。
     membership: Arc<dyn MembershipRuntime>,
     /// 移动端连接（iOS / 微信小程序）：公开构建返回 unavailable，私有构建注入。
     phone_remote: Arc<dyn remote::PhoneRemoteRuntime>,
-    /// 启动对账**主动关掉**开关的原因（2026-10-15，issue #264 附加观察甲）：只用于
-    /// 界面说明与诊断块，判据只此一处（见 `CaptureRevoke`）。
-    capture_revoked: Arc<std::sync::atomic::AtomicU8>,
     /// check_app_update 暂存的待安装更新（install_app_update 取走）。
     /// tauri_plugin_updater::Update 未实现 Debug，用手写 impl 只呈现存在性。
     pending_update: std::sync::Mutex<Option<tauri_plugin_updater::Update>>,
@@ -866,18 +851,6 @@ impl std::fmt::Debug for AppState {
             .field("settings", &self.settings)
             .field("usage", &self.usage)
             .field("membership", &self.membership)
-            .field(
-                "capture_health",
-                &CaptureHealth::current(&self.capture_health).as_str(),
-            )
-            .field(
-                "capture_unavailable",
-                &CaptureUnavailable::current(&self.capture_unavailable).as_str(),
-            )
-            .field(
-                "capture_revoked",
-                &CaptureRevoke::current(&self.capture_revoked).as_str(),
-            )
             .field(
                 "pending_update",
                 &if self
@@ -1745,91 +1718,6 @@ async fn get_raw_input_snapshot(
         .map_err(|error| format!("读取 Raw Input 状态失败：{error}"))
 }
 
-/// 桥接快照 + 「全按键支持」实际生效状态（界面用；2026-10-13）。
-///
-/// 合在一条命令里返回：界面本来就每秒读一次桥接快照（内存读），再开一条 IPC 只是
-/// 多一次往返；生效状态由常驻对账线程发布，判据只此一处（见 `CaptureHealth`）。
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Rc003BridgeView {
-    #[serde(flatten)]
-    bridge: BridgeSnapshot,
-    /// `off` / `starting` / `active` / `inactive`（前端 `Rc003CaptureHealth` 逐字对应）。
-    capture_health: &'static str,
-    /// 「开着但没生效」的原因：`none` / `startup_failing`（前端 `Rc003CaptureUnavailable`
-    /// 逐字对应）。只在 `capture_health = inactive` 时有意义，界面据此选文案。
-    capture_unavailable: &'static str,
-    /// 启动对账主动关掉开关的原因（`none` = 没发生；前端 `Rc003CaptureRevoked` 逐字对应）。
-    capture_revoked: &'static str,
-}
-
-/// RC003 三键传输桥接状态（捕获链第 ② 段）。
-///
-/// 单独开一条命令而不是塞进 `RawInputSnapshot`：后者是既有的 IPC 契约，
-/// 有序列化夹具与回归测试，为了一个全新机制去动它不划算。
-#[tauri::command]
-async fn get_rc003_bridge_snapshot(
-    state: tauri::State<'_, AppState>,
-) -> Result<Rc003BridgeView, String> {
-    let platform = Arc::clone(&state.platform);
-    let capture_health = CaptureHealth::current(&state.capture_health).as_str();
-    let capture_unavailable = CaptureUnavailable::current(&state.capture_unavailable).as_str();
-    let capture_revoked = CaptureRevoke::current(&state.capture_revoked).as_str();
-    let bridge = tauri::async_runtime::spawn_blocking(move || platform.rc003_bridge_snapshot())
-        .await
-        .map_err(|error| format!("读取 RC003 桥接状态失败：{error}"))?;
-    Ok(Rc003BridgeView {
-        bridge,
-        capture_health,
-        capture_unavailable,
-        capture_revoked,
-    })
-}
-
-/// 全按键支持 Helper 的计划任务状态（授权 = 任务在系统里）。
-fn rc003_capture_enabled(state: &AppState) -> bool {
-    state
-        .settings
-        .load()
-        .map(|settings| settings.rc003_capture_enabled)
-        .unwrap_or(false)
-}
-
-#[tauri::command]
-async fn get_rc003_task_status(
-    state: tauri::State<'_, AppState>,
-) -> Result<rc003_task::TaskStatus, String> {
-    let enabled = rc003_capture_enabled(&state);
-    tauri::async_runtime::spawn_blocking(move || rc003_task::status(enabled))
-        .await
-        .map_err(|error| format!("读取 RC003 任务状态失败：{error}"))
-}
-
-/// 全按键支持在本机的可用性：原生架构（x64 / arm64）与对应载荷是否存在。
-///
-/// 界面据此在"本机根本用不了"时置灰开关并说明原因，而不是让用户打开后永远停在
-/// 「正在启动」（Issue #206：ARM64 上的 x64 助手必然注入失败）。
-///
-/// 仿真构建恒返回"可用"：仿真跑在开发机 / CI 上，那里未必有助手的 release 产物，
-/// 若按真实探测置灰，会把既有的全按键支持界面回归流程一起锁死。可用性判定本身
-/// （两种不可用原因）由 `rc003_task` 的纯函数单测覆盖。
-#[tauri::command]
-fn get_capture_support() -> rc003_task::CaptureSupport {
-    #[cfg(feature = "runtime-simulation")]
-    {
-        rc003_task::CaptureSupport {
-            native_arch: "x64".to_string(),
-            helper_expected: "sayall-helper.exe".to_string(),
-            available: true,
-            reason: None,
-        }
-    }
-    #[cfg(not(feature = "runtime-simulation"))]
-    {
-        rc003_task::capture_support()
-    }
-}
-
 /// Phase 3：三键 ETW 生产门控状态（向导/诊断读取；**不暴露**意图开关本身）。
 ///
 /// `gateReason`：`env_gate`（门禁环境变量在场，覆盖生产门控）> `open`；
@@ -1843,6 +1731,8 @@ struct Rc003EtwStatus {
     registry_configured: bool,
     gate_reason: &'static str,
     production_started: bool,
+    /// 安装器刚写入 BthPort 配置、尚未重启：按键要等重启后才生效。
+    reboot_required: bool,
 }
 
 #[tauri::command]
@@ -1876,18 +1766,65 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
         registry_configured: inputs.registry_configured,
         gate_reason,
         production_started: state.platform.rc003_etw_production_started(),
+        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending(),
     })
 }
 
-/// 助手经计划任务拉起时会在用户会话里短暂创建窗口（旧版：控制台黑框），
-/// 这个创建动作会把前台焦点从主程序抢走——窗口随即消失，焦点落在「无」上，
-/// 用户感觉"程序没反应了"。延迟把焦点还给主窗口即可；延迟要留足助手启动时间。
+/// 首次设置/升级后的联合准备状态：一次重启是否同时覆盖语音设备和遥控器按键。
 ///
-/// 2026-10-04 起助手是 **GUI 子系统**程序（计划任务 / 提权拉起都不创建任何窗口，
-/// 见 `hardware/RC003/helper/src/main.rs` 的 `bootstrap_console`），本兜底理论上
-/// 已无对象可还——保留是因为：升级过渡期可能仍拉起旧版控制台助手，且"抢焦点"
-/// 若来自其它环节，这里是廉价保险。真实机器验证「打开开关全程无焦点扰动」后
-/// 可以连同本注释一起删除。
+/// - `reboot_required`：安装器刚写了 BthPort 配置，尚未重启；
+/// - `vb_cable_service_installed`：VB-CABLE 驱动已装（服务键存在），端点可能
+///   还要等重启才出现；
+/// - `vb_cable_endpoint_present`：系统里已经有带「推荐」条件的 CABLE 渲染端，
+///   语音链路当下可用（音频枚举失败按 false 处理，不影响重启提示）。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetupRequirements {
+    reboot_required: bool,
+    vb_cable_service_installed: bool,
+    vb_cable_endpoint_present: bool,
+}
+
+#[tauri::command]
+async fn get_setup_requirements(
+    state: tauri::State<'_, AppState>,
+) -> Result<SetupRequirements, String> {
+    let platform = Arc::clone(&state.platform);
+    // 音频枚举失败（或工作线程异常）只按“端点未出现”处理：不能让语音侧故障
+    // 把“按键待重启”这个关键提示一起吞掉。
+    let vb_cable_endpoint_present =
+        tauri::async_runtime::spawn_blocking(move || platform.list_audio_endpoints())
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+            .is_some_and(|list| {
+                list.iter().any(|endpoint| {
+                    sayall_windows::is_recommended_voice_endpoint_name(&endpoint.name)
+                })
+            });
+    let requirements = SetupRequirements {
+        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending(),
+        vb_cable_service_installed: sayall_windows::vb_cable::service_installed(),
+        vb_cable_endpoint_present,
+    };
+    sayall_windows::gatt_note(format!(
+        "setup action=requirements phase=completed reboot_required={} vb_cable_service={} vb_cable_endpoint={}",
+        requirements.reboot_required,
+        requirements.vb_cable_service_installed,
+        requirements.vb_cable_endpoint_present
+    ));
+    Ok(requirements)
+}
+
+/// 仅探测 VB-CABLE 服务键（连接页用；不枚举音频端点）。
+#[tauri::command]
+fn get_vb_cable_service_installed() -> bool {
+    sayall_windows::vb_cable::service_installed()
+}
+
+/// 同步/后台步骤（例如导入配置后重新应用映射）可能短暂抢走前台焦点，
+/// 窗口随即消失时焦点落在「无」上，用户感觉"程序没反应了"。
+/// 延迟把焦点还给主窗口即可；延迟是留给可能的外部动作收尾的廉价保险。
 fn refocus_main_window_soon(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(900));
@@ -2100,1327 +2037,6 @@ fn maximize_main_window_if_work_area_is_small(
         }
     ));
     result.is_ok() && maximized
-}
-
-/// 开关打开：**每次都重新授权**（弹一次 UAC 重新注册任务），然后触发助手。
-/// 2026-10-03 Andy 定稿：每次开启都重新弹窗 + 重新授权（见 rc003_task）。
-#[tauri::command]
-async fn enable_rc003_capture(
-    state: tauri::State<'_, AppState>,
-    app: tauri::AppHandle,
-) -> Result<rc003_task::TaskStatus, String> {
-    // 尝试与结局都落诊断日志：「UAC 选了否，开关却变成开」这类争议
-    // 只能靠这里的记录裁决（2026-09-24 真机争议：日志证明当时 UAC 是
-    // 被允许的——任务重建于同一秒，没有日志就只能各说各话）。
-    // 提权形态进日志（2026-11-26）：`standard_user` 时下面的 support 检查会
-    // 直接拒绝；这条让"用户点了开关却没弹授权窗口"一次日志可归因。
-    sayall_windows::gatt_note(format!(
-        "rc003 feature=enhanced-capture action=enable phase=started elevation={}",
-        sayall_windows::user_account::elevation_kind().as_str()
-    ));
-    // 授权窗口前的合成键清理（2026-11-26）：提权窗口一旦前台，SendInput 会被
-    // UIPI 丢弃，届时再补发修饰键抬起已经来不及；而修饰键按住会让授权窗口里
-    // 的账号密码输入变成组合键。只在「我们合成的 Alt 补发后仍按着」时中止。
-    if !state.platform.release_stuck_synth_before_elevation() {
-        sayall_windows::gatt_note(
-            "rc003 feature=enhanced-capture action=enable phase=completed terminal_result=failed \
-             error_domain=keyboard_state error_code=synth_key_stuck retryable=true"
-                .to_owned(),
-        );
-        return Err(
-            "键盘的 Alt 键还处于按下状态，系统授权窗口会无法输入。已尝试自动恢复一次；\
-             请再点一次开关，仍不行就退出无线麦后重新打开。"
-                .to_owned(),
-        );
-    }
-    // spawn_blocking 带回的是**双层 Result**：外层 JoinError、内层闭包的
-    // Result<(), String>。只对外层用 `?` 会把内层错误**静默丢掉**——
-    // 真机代价：UAC 取消被正确识别了，命令却照旧报 passed、开关翻成开启
-    // （编译器一直有 `unused Result` 告警，被忽略了整整一天）。
-    let outcome = tauri::async_runtime::spawn_blocking(rc003_task::enable_capture)
-        .await
-        .map_err(|error| {
-            sayall_windows::gatt_note(
-                "rc003 feature=enhanced-capture action=enable phase=completed terminal_result=failed"
-                    .to_owned(),
-            );
-            format!("启用全按键支持失败：{error}")
-        })?;
-    outcome.map_err(|error| {
-        sayall_windows::gatt_note(
-            "rc003 feature=enhanced-capture action=enable phase=completed terminal_result=failed"
-                .to_owned(),
-        );
-        format!("启用全按键支持失败：{error}")
-    })?;
-    // 意图**成功后**才落盘。此前是先落盘再执行——UAC 被取消时设置里残留
-    // enabled=true，下次打开页面开关假显示"已开启"却没有助手（意图与系统
-    // 状态脱节）。失败时不动设置：开关是什么样就保持什么样。
-    state
-        .settings
-        .save_rc003_capture_enabled(true)
-        .map_err(|error| format!("保存全按键支持开关失败：{error}"))?;
-    state.platform.set_enhanced_capture_enabled(true);
-    // Phase 3（2026-12-05）：本次 UAC 内助手已同时写好 BthPort 敏感日志配置
-    // （幂等；重启后生效）。读回注册表决定授权记录——写失败/被策略拦截时保持
-    // 未授权，生产门控维持关闭（只记原因，不假装已就绪）。
-    let etw_config_configured = sayall_windows::bthport_etw::read_registry_state().configured();
-    let _ = state
-        .settings
-        .save_rc003_etw_config_authorized(etw_config_configured);
-    sayall_windows::gatt_note(format!(
-        "rc003 feature=etw-config action=apply phase=completed terminal_result={} registry_configured={etw_config_configured}",
-        if etw_config_configured { "passed" } else { "pending" }
-    ));
-    // 重新开启成功 = 任务已重建、授权已重确认：启动对账留下的"为什么自己关了"
-    // 说明必须同时消失（否则界面会一边说"需要重新打开"，一边开关已经是开着的）。
-    if CaptureRevoke::current(&state.capture_revoked) != CaptureRevoke::None {
-        sayall_windows::gatt_note(format!(
-            "rc003 feature=enhanced-capture action=revoke_notice phase=completed \
-             terminal_result=cleared reason=re_enabled previous={}",
-            CaptureRevoke::current(&state.capture_revoked).as_str()
-        ));
-        CaptureRevoke::None.publish(&state.capture_revoked);
-    }
-    sayall_windows::gatt_note(
-        "rc003 feature=enhanced-capture action=enable phase=completed terminal_result=passed"
-            .to_owned(),
-    );
-    // 对账线程立刻重查（2026-10-14）：不等它把 30 秒的空闲周期睡满——用户刚点开
-    // 开关就该进入快速重试（现场实测曾要等 9.1 秒才等到下一个 tick 才触发重试）。
-    wake_capture_reconcile();
-    refocus_main_window_soon(app);
-    Ok(rc003_task::status(true))
-}
-
-/// 开关关闭：结束助手；**任务保留**（授权保留，符合"只弹一次 UAC"）。
-#[tauri::command]
-async fn disable_rc003_capture(
-    state: tauri::State<'_, AppState>,
-    app: tauri::AppHandle,
-) -> Result<rc003_task::TaskStatus, String> {
-    // 关闭后助手会解除报告层钩子，之后没有任何东西还能改写 HID 报告：
-    // 合成键若仍按着就是永久粘住（修饰键按住 = 键盘打不出字）。先补发一次。
-    state.platform.release_stuck_synth_before_capture_stop();
-    // 先恢复旧输入路径，再结束 Helper。即使 Helper 停止失败，其 agent 租约也会
-    // fail-open；其它按键不会因为关闭增强能力而跟三键一样变成完全不可用。
-    state.platform.set_enhanced_capture_enabled(false);
-    state
-        .settings
-        .save_rc003_capture_enabled(false)
-        .map_err(|error| format!("保存全按键支持开关失败：{error}"))?;
-    // 对账线程立刻重查（2026-10-14 复核调整时机）：设置已落盘为关闭——对账只认 settings，
-    // 立即发布 Off，界面状态不该比用户动作慢半拍；即使随后的停用助手失败（写停用信号
-    // 失败会早退），"开关已关"这个事实也已被对账看到。
-    wake_capture_reconcile();
-    let outcome = tauri::async_runtime::spawn_blocking(rc003_task::disable_capture)
-        .await
-        .map_err(|error| format!("停用全按键支持失败：{error}"))?;
-    // 同上：内层 Result 必须自己判，否则停用失败也会静默成功。
-    outcome.map_err(|error| format!("停用全按键支持失败：{error}"))?;
-    // 结束助手同样可能抢走前台（taskkill / 控制台进程退出），一并还焦点。
-    refocus_main_window_soon(app);
-    Ok(rc003_task::status(false))
-}
-
-/// 启动自动拉起助手的单轮判定（纯函数，便于测试）。
-///
-/// 判据是**桥接快照**（独立外部观察），不是 `schtasks /run` 的退出码：
-/// 触发命令成功 ≠ 助手真的连上了桥（2026-09-27 真机：`/run` 被单实例
-/// 策略静默拒绝、或助手读了过期描述文件，桥永远停在 listening）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AutoTriggerCheck {
-    /// 助手已连接：收工。
-    Connected,
-    /// 桥在监听、助手未连上：继续触发。
-    Retry,
-    /// 桥不在监听（failed/stopped）：触发无意义，等待重查。
-    Abort,
-}
-
-fn classify_auto_trigger(snapshot: &BridgeSnapshot) -> AutoTriggerCheck {
-    match snapshot.phase {
-        BridgePhase::Connected => AutoTriggerCheck::Connected,
-        BridgePhase::Listening => AutoTriggerCheck::Retry,
-        BridgePhase::Failed | BridgePhase::Stopped => AutoTriggerCheck::Abort,
-    }
-}
-
-/// 捕获是否「该生效却一直没生效」（纯判定，单测覆盖）。
-///
-/// `target_usages` = 应用下发给 agent 的目标集合；`owned_usages` = agent 已 ACK
-/// 且仍在租约内的集合。下发过目标、宽限期内一个都没被接管，说明捕获链没通——
-/// 典型原因：宿主里是旧世代的 tap（令牌接不上）、注入失败、或 agent 读不到配置。
-fn capture_inactive_due_to_missing_ownership(
-    target_usages: usize,
-    owned_usages: usize,
-    connected_ms: u64,
-    grace_ms: u64,
-) -> bool {
-    target_usages > 0 && owned_usages == 0 && connected_ms >= grace_ms
-}
-
-/// 连续多少次"按下后报告层没有真的改写"才判"没生效"（2026-10-14）。
-///
-/// 单次缺失可能只是检查窗口里的一次抖动，连续缺失才足以说明链路坏了——
-/// 与"一次报障 + 一次日志拉取"的定位判据对齐。
-const VOICE_EFFECT_MISSING_STREAK_THRESHOLD: u64 = 2;
-
-/// 纯判定（单测覆盖）：帧证据连续缺失达到阈值 ⇒ 捕获没生效。
-///
-/// 输入来自 `BridgeSnapshot::voice_frames_missing_streak`（BLE 层按下判定线程写入；
-/// 助手重新鉴权时清零）。判定与日志、界面提示共用这一条判据。
-fn capture_inactive_due_to_missing_voice_effect(missing_streak: u64) -> bool {
-    missing_streak >= VOICE_EFFECT_MISSING_STREAK_THRESHOLD
-}
-
-/// 「捕获该生效却没生效」持续多久后，应用**自己重来一次助手**（纯判定，单测覆盖）。
-///
-/// 2026-10-13 现场（诊断日志实测）：设备宿主进程被系统重建后，宿主里的 agent 随之
-/// 消失，而**助手进程还活着**——对账停在「助手已连接」分支只能观察，永远不会重新
-/// 解析宿主并注入。用户侧表现是「开关开着、按键与语音键全断、界面没有任何提示」，
-/// 静默失效 2.5 天；用户把开关关开一次（= 起一个新助手实例）立刻恢复。本常量把
-/// 那次手动操作交给应用自己：持续这么久没有所有权就 `/end` + `/run` 换一个新实例。
-const CAPTURE_RECOVER_AFTER_MS: u64 = 60_000;
-/// 助手主动做**设备节点级**恢复（`pnputil remove-device` + `scan-devices`）时，
-/// 给它的最长免重启窗口。真机实测 `remove-device` 可能耗时 60 秒以上；这期间
-/// `/end` 会打断恢复，而且下一轮助手会因冷却跳过设备操作，反而永远恢复不了。
-const CAPTURE_RECOVER_RECOVERY_GRACE_MS: u64 = 180_000;
-/// 恢复结束后的尾巴：新宿主已就绪但 agent 还在注入/握手，这段时间同样不能重启。
-/// 助手默认给 agent 的握手窗口是 30 秒（`DEFAULT_AWAIT_HELLO_S`）；尾巴必须覆盖它，
-/// 否则刚注入完就会被 `capture_recover` 结束掉，10 分钟冷却又拦住下一次设备恢复。
-const CAPTURE_RECOVER_RECOVERY_TAIL_MS: u64 = 45_000;
-/// 前几次「自动重来」之间的最短间隔（防抖；新助手注入 + 握手本身也要时间）。
-const CAPTURE_RECOVER_MIN_INTERVAL_MS: u64 = 60_000;
-/// 连续多次「自动重来」仍无效后的间隔：不修链路，但也不每 60 秒反复重启。
-const CAPTURE_RECOVER_STEADY_MS: u64 = 300_000;
-/// 快速间隔用在前几次尝试上。
-const CAPTURE_RECOVER_RAPID_ATTEMPTS: u32 = 3;
-
-/// 第 `attempts` 次之后，「自动重来」两轮之间的最小间隔（纯函数）。
-fn capture_recover_interval_ms(attempts: u32) -> u64 {
-    if attempts < CAPTURE_RECOVER_RAPID_ATTEMPTS {
-        CAPTURE_RECOVER_MIN_INTERVAL_MS
-    } else {
-        CAPTURE_RECOVER_STEADY_MS
-    }
-}
-
-/// 「此前生效过、现在所有权空了」时的恢复阈值（2026-10-15 现场，issue #264）。
-///
-/// 现场：睡眠唤醒后宿主被系统重建，agent 随之退出、所有权立刻释放，而
-/// `capture_recover` 仍要等满 `CAPTURE_RECOVER_AFTER_MS`（60 秒）才动手；加上
-/// 重新注入与握手，用户从睡眠到语音键可用共等 **84 秒**。
-///
-/// 判据不是"多久没生效"，而是**"从来没起来"还是"起来过又断了"**：
-/// 前者可能是设备还没枚举完、助手正在注入/握手（值得等）；后者只可能是链路或
-/// 宿主断了（等没有收益，只会让用户以为坏了）。
-const CAPTURE_RECOVER_AFTER_RELAPSE_MS: u64 = 8_000;
-
-/// 失效期间的对账节奏：观察周期从 15 秒缩到 2 秒，让"看到恢复"与"动手重启"
-/// 都不必等满一个完整观察窗（界面提示与 `capture_resumed` 也随之变快）。
-const CAPTURE_WATCH_INACTIVE_MS: u64 = 2_000;
-
-/// 本轮该按哪个「失效多久才动手」的阈值（纯函数，单测覆盖）。
-///
-/// `ever_active` = 本次开启以来真的接管过（见 `CaptureHealth::Active`）。
-fn capture_recover_after_ms(ever_active: bool, owned_usages: usize) -> u64 {
-    if ever_active && owned_usages == 0 {
-        CAPTURE_RECOVER_AFTER_RELAPSE_MS
-    } else {
-        CAPTURE_RECOVER_AFTER_MS
-    }
-}
-
-/// 助手正在设备节点恢复时，是否应暂缓「捕获失效 → 重启助手」（纯函数，单测覆盖）。
-///
-/// 恢复动作由助手主动上报（桥接 `R 1` / `R 0`）。超过上限仍没结束按"不再等"处理：
-/// 助手可能挂死，必须保留应用侧的最后兜底。
-fn capture_recovery_grace_active(
-    recovering: bool,
-    recovery_age_ms: Option<u64>,
-    recovery_ended_age_ms: Option<u64>,
-) -> bool {
-    if recovering {
-        recovery_age_ms
-            .map(|age| age < CAPTURE_RECOVER_RECOVERY_GRACE_MS)
-            .unwrap_or(true)
-    } else {
-        recovery_ended_age_ms
-            .map(|age| age < CAPTURE_RECOVER_RECOVERY_TAIL_MS)
-            .unwrap_or(false)
-    }
-}
-
-/// 助手重新连上时，是否**重发**「等它接管」的宽限锚点（纯函数，单测覆盖）。
-///
-/// 宽限是为"新助手要重新解析宿主 → 注入 → 握手"留的（`AUTO_TRIGGER_CAPTURE_GRACE_MS`）。
-/// 有两种情况它必须重新起算，否则会把"刚起来的实例"判成失效：
-/// * 本次开启还没生效过（`!ever_active`）：设备可能晚到、注入可能还没做完；
-/// * 我们刚主动重启过助手（`recover_attempts > 0`）：新实例正在注入。
-///
-/// 其余情况（**本次开启生效过、只是断了**）不得重发：唤醒时桥往往正好处在
-/// "掉线 → 重连"的窗口里，重发锚点等于把 20 秒宽限重新塞回用户等待路径上
-/// ——issue #264 的 84 秒里就有一部分来自这种"重新起算"。
-fn capture_grace_anchor_moves(ever_active: bool, recover_attempts: u32) -> bool {
-    !ever_active || recover_attempts > 0
-}
-
-/// 这一轮「助手掉线后重连」是否保留原宽限锚点（纯函数，单测覆盖）。
-///
-/// 只在**系统唤醒后的第一轮**放宽：睡眠前捕获是好的（`ever_active`）、我们也没
-/// 主动重启过助手（`attempts == 0`），此时的重连不是"新实例首次注入"，而是同一代
-/// 助手跟着系统一起醒过来——再等 20 秒宽限纯属浪费（issue #264）。
-/// 其他掉线（助手崩溃、`/end`+`/run` 之后）一律重发锚点，免得把正在注入的新实例
-/// 判成失效。
-fn capture_grace_survives_resume(resume_round: bool, ever_active: bool, attempts: u32) -> bool {
-    resume_round && ever_active && attempts == 0
-}
-
-/// `/end` 之后最多等旧助手这么久再 `/run`（issue #264 小项）。
-///
-/// `schtasks /end` 只表示"结束请求已被接受"，既不等进程退出，也不释放它监听的端口；
-/// 实测新实例要连撞 5 次 `listen_retry reason=address_in_use`（约 0.76 秒）才绑上。
-/// 有上限、读不到 pid 就直接放行——等待失败只影响速度，不影响正确性（新实例自己会重试）。
-const CAPTURE_RECOVER_EXIT_WAIT_MS: u64 = 2_000;
-
-/// 等指定进程退出（真 = 已退出 / 等到了上限）。非 Windows 恒真：那边没有这个机制。
-#[cfg(windows)]
-fn wait_helper_exit(pid: u32, limit: u64) -> bool {
-    if pid == 0 {
-        return true;
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(limit);
-    loop {
-        if !sayall_windows::focus_windows::process_alive(pid) {
-            return true;
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(40));
-    }
-}
-
-#[cfg(not(windows))]
-fn wait_helper_exit(_pid: u32, _limit: u64) -> bool {
-    true
-}
-
-/// 是否该「自动重来一次助手」（纯判定，单测覆盖）。
-///
-/// `inactive_ms` = 捕获连续失效了多久；`since_last_attempt_ms` = 距上次自动重来多久
-/// （`None` = 还没试过）；`attempts` = 已经自动重来过几次；`after_ms` = 本轮阈值
-/// （见 [`capture_recover_after_ms`]）。两个条件都满足才动作：先给足时间（助手可能
-/// 正在注入 / 握手），再按尝试次数做防抖。
-fn capture_should_restart_helper(
-    inactive_ms: u64,
-    since_last_attempt_ms: Option<u64>,
-    attempts: u32,
-    after_ms: u64,
-) -> bool {
-    inactive_ms >= after_ms
-        && since_last_attempt_ms.map_or(true, |age| age >= capture_recover_interval_ms(attempts))
-}
-
-/// 「全按键支持」的**实际生效状态**（发布给界面：开关开着 ≠ 生效）。
-///
-/// 2026-10-13 现场：开关一直显示已开启，而宿主里的 agent 早已消失、功能静默失效
-/// 2.5 天，界面没有任何提示。判据（桥接快照 + 宽限）只存在于常驻对账这一处，因此
-/// 由它发布、界面只读——「多久算没生效」绝不前后端各写一份（口径漂移正是 0.8.1
-/// 的教训：界面显示已开启、链路却死着）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum CaptureHealth {
-    /// 开关关着（对账 standby）。
-    Off = 0,
-    /// 开关开着、助手还没连上，或刚连上还在宽限期内：启动中，界面不显示任何文案。
-    Starting = 1,
-    /// 过了宽限仍没有所有权：开着但没生效（界面显示一句用户语言的提示）。
-    Inactive = 2,
-    /// agent 已接管：真的在生效。
-    Active = 3,
-}
-
-impl CaptureHealth {
-    /// 发布到界面读的那份值（`AtomicU8`，不需要锁）。
-    fn publish(self, slot: &std::sync::atomic::AtomicU8) {
-        slot.store(self as u8, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// 读取当前发布值（未知编码按 `Off` 处理，界面不显示文案）。
-    fn current(slot: &std::sync::atomic::AtomicU8) -> Self {
-        match slot.load(std::sync::atomic::Ordering::Relaxed) {
-            2 => Self::Inactive,
-            3 => Self::Active,
-            1 => Self::Starting,
-            _ => Self::Off,
-        }
-    }
-
-    /// IPC token（前端 `Rc003CaptureHealth` 逐字对应）。
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Starting => "starting",
-            Self::Inactive => "inactive",
-            Self::Active => "active",
-        }
-    }
-}
-
-/// 本轮发布给界面的生效状态（纯判定，单测覆盖）。
-///
-/// `inactive_by_grace` 用与日志同一条判据（`capture_inactive_due_to_missing_ownership`），
-/// 免得界面与日志各有一套「没生效」的定义。
-fn capture_health_for_round(
-    enabled: bool,
-    bridge_connected: bool,
-    owned_usages: usize,
-    inactive_by_grace: bool,
-) -> CaptureHealth {
-    if !enabled {
-        return CaptureHealth::Off;
-    }
-    // 「没生效」优先于「有所有权」：所有权只说明三键接管成立；报告层合成的按下
-    // 生效判定连续失败时（2026-10-14），功能其实没生效，界面必须显示提示。
-    if bridge_connected && inactive_by_grace {
-        return CaptureHealth::Inactive;
-    }
-    if bridge_connected && owned_usages > 0 {
-        return CaptureHealth::Active;
-    }
-    CaptureHealth::Starting
-}
-
-/// 「助手反复连上就断」的计数推进（纯函数，单测覆盖）。
-///
-/// 输入是桥接快照里**累计**的接受次数，所以只看增量：应用启动前（上一次安装/上次运行）
-/// 的接受不该算进本次开启。桥重启会让累计值回退，此时只把基线跟上去，不清计数——
-/// 计数表达的是"本次开启以来失败了几次"。
-///
-/// 拿到所有权就清零：那是"助手真的起来了"的唯一证据（配置回执不算，见 #264）。
-fn advance_helper_accept_streak(
-    streak: u32,
-    last_seen: u64,
-    total: u64,
-    owned_usages: usize,
-) -> (u32, u64) {
-    if total < last_seen {
-        return (streak, total);
-    }
-    if owned_usages > 0 {
-        return (0, total);
-    }
-    let delta = (total - last_seen).min(u32::MAX as u64) as u32;
-    (streak.saturating_add(delta), total)
-}
-
-/// 接受次数是否已达「助手根本没起来」的阈值（纯函数，单测覆盖）。
-fn helper_startup_failing(streak: u32) -> bool {
-    streak >= HELPER_STARTUP_FAILURE_ACCEPTS
-}
-
-/// 桥在监听、但连续多少轮都等不到助手连接 ⇒ 判定"助手根本没启动"。
-///
-/// 与 `HELPER_STARTUP_FAILURE_ACCEPTS` 互补：后者要求"握手成功过一瞬"；
-/// 2026-11-25 现场是助手连一次都没连上（accepts 恒为 0、日志里除一次升级清理外
-/// 没有任何 `[ENV]`/`[APP-BRIDGE]`），只能看触发轮数。5 轮 = 第一次
-/// `/end`+`/run` 兜底（`AUTO_TRIGGER_ESCALATE_ATTEMPT`），约 25–30 s；
-/// 再晚（10 轮约 2.5 分钟）用户可能已经走完向导第⑥步，提示就失去意义。
-/// 此时界面必须从 `starting`（不显示文案）进入 `inactive`，否则用户只看到
-/// "开关开着、豆包没反应、没有任何提示"。
-const HELPER_NOT_CONNECTED_INACTIVE_ROUNDS: u32 = 5;
-
-fn helper_not_connected_failing(consecutive: u32) -> bool {
-    consecutive >= HELPER_NOT_CONNECTED_INACTIVE_ROUNDS
-}
-
-/// 把"助手反复启动失败"叠到本轮生效状态上（纯函数，单测覆盖）。
-///
-/// 只在**没有所有权**时生效：一旦真的接管，界面必须立刻回到 `active`——
-/// 否则一次偶发误判会把提示挂到功能恢复之后（0.8.1 的老毛病：判据只看失败条件
-/// 消失与否）。`Inactive` 的语义因此扩成两条来源：过了宽限仍无所有权，
-/// 或本次开启以来助手反复被接受却一次都没接管——两者的用户含义相同（开着没生效）。
-fn capture_health_with_startup_failure(
-    base: CaptureHealth,
-    startup_failing: bool,
-    owned_usages: usize,
-) -> CaptureHealth {
-    // 开关关着就没有"是不是启动失败"可言：这条判定只属于开启态
-    // （关着还发布 Inactive 会让界面在开关关闭时显示提示）。
-    if matches!(base, CaptureHealth::Off) {
-        return base;
-    }
-    if startup_failing && owned_usages == 0 {
-        CaptureHealth::Inactive
-    } else {
-        base
-    }
-}
-
-/// 「开着但没生效」的**用户可见原因**（2026-10-27，issue #291）。
-///
-/// `CaptureHealth` 只回答"生效了吗"，界面据此决定显不显示提示；这一层回答
-/// "为什么没生效"，界面据此选哪一句话。两者刻意分开：health 是四态枚举、被多处
-/// 复用，往里加值等于改前端契约；原因只在 `inactive` 时有意义，单开一条通道不会
-/// 把状态机搅乱。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum CaptureUnavailable {
-    None = 0,
-    /// 助手反复启动失败：通常是这台电脑上别的程序占着它需要的东西（#291 的端口被
-    /// 系统保留就属于这一类）。对这类原因，"关掉再打开开关"是**无效建议**（现场已试过），
-    /// 必须换一句话，否则提示本身就在误导用户。
-    StartupFailing = 1,
-}
-
-impl CaptureUnavailable {
-    fn publish(self, slot: &std::sync::atomic::AtomicU8) {
-        slot.store(self as u8, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    fn current(slot: &std::sync::atomic::AtomicU8) -> Self {
-        match slot.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => Self::StartupFailing,
-            _ => Self::None,
-        }
-    }
-
-    /// IPC token（前端 `Rc003CaptureUnavailable` 逐字对应）。
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::StartupFailing => "startup_failing",
-        }
-    }
-
-    /// 本轮是否处于"助手反复启动失败"（纯函数，单测覆盖）。
-    ///
-    /// 与 `CaptureHealth::Inactive` 同进同出，但两者发布时机不同：health 每轮都会被
-    /// 覆盖（`starting` / `active` / `inactive`），原因必须能跨轮保持，否则提示会
-    /// 在"失败一轮、抖动一轮"之间闪。
-    fn from_startup_failing(startup_failing: bool) -> Self {
-        if startup_failing {
-            Self::StartupFailing
-        } else {
-            Self::None
-        }
-    }
-}
-
-/// 「全按键支持」在启动对账里被**主动关掉**的原因（2026-10-15，issue #264 附加观察甲）。
-///
-/// 这些回落不弹窗、不报错，只是把开关拉低；界面若不说明，用户看到的就是"升级后
-/// 功能自己变差了、重启也没用"。界面只按"有原因"显示一句用户语言（系统授权需要
-/// 重新确认），内部 token 只进日志与诊断串——两者都不许出现任务/UAC 这类机制词。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum CaptureRevoke {
-    None = 0,
-    /// 计划任务不在系统里（卸载残留标记 / 被清理）。
-    TaskMissing = 1,
-    /// 卸载器留下的「需重新授权」标记。
-    ReauthMarker = 2,
-    /// 计划任务指向另一个架构的助手（覆盖安装保留了旧任务，issue #206）。
-    TaskTargetMismatch = 3,
-    /// 旧任务的电池策略会让调度器在电池供电时静默跳过（issue #206 第三轮）。
-    TaskPowerPolicyMismatch = 4,
-    /// 本机原生架构没有对应载荷（界面走"本机不可用"，不显示重新开启的提示）。
-    Unsupported = 5,
-    /// 任务存在但不能真正拉起助手：命令路径缺失/指向别的助手、任务被停用，
-    /// 或登录类型/运行级别已不是助手注册时的形态（2026-11-25 保留数据升级现场）。
-    /// 具体原因只进日志（`TaskIssue::as_str`），界面统一显示"重新打开一次"。
-    TaskUnusable = 6,
-}
-
-impl CaptureRevoke {
-    /// 发布给界面读的那份值（`AtomicU8`，不需要锁）。
-    fn publish(self, slot: &std::sync::atomic::AtomicU8) {
-        slot.store(self as u8, Ordering::Relaxed);
-    }
-
-    /// 读取当前发布值（未知编码按 `None` 处理：不显示任何文案）。
-    fn current(slot: &std::sync::atomic::AtomicU8) -> Self {
-        match slot.load(Ordering::Relaxed) {
-            1 => Self::TaskMissing,
-            2 => Self::ReauthMarker,
-            3 => Self::TaskTargetMismatch,
-            4 => Self::TaskPowerPolicyMismatch,
-            5 => Self::Unsupported,
-            6 => Self::TaskUnusable,
-            _ => Self::None,
-        }
-    }
-
-    /// IPC token（前端 `Rc003CaptureRevoked` 逐字对应）。
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::TaskMissing => "task_missing",
-            Self::ReauthMarker => "reauth_marker_present",
-            Self::TaskTargetMismatch => "task_target_mismatch",
-            Self::TaskPowerPolicyMismatch => "task_power_policy_mismatch",
-            Self::Unsupported => "unsupported",
-            Self::TaskUnusable => "task_unusable",
-        }
-    }
-}
-
-/// 常驻对账的节奏参数（纯常量，测试钉住）。
-///
-/// 2026-10-04 用户要求「重启后自动恢复全按键支持」。旧实现是**一次性**的：
-/// 4 轮 × 5s + 兜底一次，约 25s 后放弃并把结果交给按键页。结构上必然失败的
-/// 场景：电脑重启后应用随登录自启，此刻 RC003 往往还没被 Windows 枚举
-/// （遥控器未唤醒/未连接）——助手会以退出码 11 直接退出（[STOP] 读到 WUDF
-/// 宿主但都不是承载 RC003 的实例，见 helper 的 `resolve_target`）。一次性
-/// 重试全部落空后**不再拉起**：开关开着、界面永远停在「正在启动」，用户
-/// 只能手动关开一次（还要再弹一次 UAC）。产品规则是「用户侧零介入」，
-/// 恢复必须由应用在设备晚到、助手崩溃、宿主重启等场景下自己完成。
-const AUTO_TRIGGER_RAPID_MS: u64 = 5_000;
-/// 稳态重试间隔：设备晚到时最迟一个间隔内自动恢复，又不会把日志刷爆。
-const AUTO_TRIGGER_STEADY_MS: u64 = 30_000;
-/// 已连接后的观察间隔：助手掉线（崩溃 / 宿主重启）要能被发现并重新拉起。
-const AUTO_TRIGGER_WATCH_MS: u64 = 15_000;
-/// 「桥连上了」到「捕获真的在生效」之间允许的宽限。
-///
-/// 桥连接只说明助手进程活着；捕获要生效还需要 agent 拿到所有权（ACK）。
-/// 2026-10-08 现场：卸载残留的旧世代 tap 让 agent 永远握不上手，三键与语音键
-/// 全断，而当时日志里只有一条 `reason=helper_connected` 的"成功"——界面于是
-/// 显示"已开启"却按不动。超过本宽限仍没有所有权就落一条可分流的
-/// `capture_inactive`，恢复时再落一条 `capture_resumed`。
-const AUTO_TRIGGER_CAPTURE_GRACE_MS: u64 = 20_000;
-/// 开关关闭 / 桥不在监听时的复查间隔（不触发，只等待状态变化）。
-const AUTO_TRIGGER_IDLE_MS: u64 = 30_000;
-/// 前几轮快速重试的轮数。
-const AUTO_TRIGGER_RAPID_ATTEMPTS: u32 = 4;
-/// 第几轮做 `/end` + `/run` 兜底（清可能卡住的任务实例）。
-const AUTO_TRIGGER_ESCALATE_ATTEMPT: u32 = 5;
-/// 稳态期每多少轮再兜底一次（防同一个卡实例问题复发）。
-const AUTO_TRIGGER_REESCALATE_EVERY: u32 = 10;
-/// 连续失败时的日志折叠：前 3 轮与每 10 轮各留一条。
-const AUTO_TRIGGER_LOG_EVERY: u32 = 10;
-
-/// 同一次开启期间，助手被接受多少次而**一次都没拿到所有权** ⇒ 判定"助手根本没起来"。
-///
-/// 为什么要这条判据（issue #291）：助手因外部环境（端口被系统保留 / 被别的进程占住）
-/// 每轮启动即退出时，桥接握手仍会成功一瞬，于是对账在 `Connected → Trigger` 之间
-/// 反复横跳、`consecutive` 每次都被清零，**既到不了第 5 轮兜底，也永远过不了 20 s
-/// 生效宽限**——界面停在 `starting`（不显示任何文案），用户看到的就是"开关开着、
-/// 按键没反应、也没有任何提示"。接受的次数只增不减，正好能穿过这个抖动。
-const HELPER_STARTUP_FAILURE_ACCEPTS: u32 = 3;
-
-/// 第 `consecutive` 轮失败后的等待时长（纯函数）。
-///
-/// 快速期 = 前 `AUTO_TRIGGER_RAPID_ATTEMPTS` 轮，加上第
-/// `AUTO_TRIGGER_ESCALATE_ATTEMPT` 轮本身（兜底轮后仍快速复查一次）；
-/// 此后进入稳态。
-fn auto_trigger_retry_delay_ms(consecutive: u32) -> u64 {
-    if consecutive <= AUTO_TRIGGER_RAPID_ATTEMPTS || consecutive == AUTO_TRIGGER_ESCALATE_ATTEMPT {
-        AUTO_TRIGGER_RAPID_MS
-    } else {
-        AUTO_TRIGGER_STEADY_MS
-    }
-}
-
-/// 这一轮是否值得写一条触发日志（前 3 轮 + 每 10 轮）：
-/// 稳态每 30 秒一轮，逐轮写会把诊断日志刷满；而 `attempt=` 字段保证
-/// 任何时刻都能从日志恢复出「已经连续重试了多少轮」。
-fn auto_trigger_attempt_should_log(consecutive: u32) -> bool {
-    consecutive <= 3 || consecutive % AUTO_TRIGGER_LOG_EVERY == 0
-}
-
-/// 这一轮是否做兜底（`/end` 清掉可能卡住的实例后再 `/run`）。
-///
-/// 只在计划轮次发生：`IgnoreNew` 下卡实例会让每次 `/run` 都被拒，兜底必须
-/// 存在；但每轮都 `/end` 会干扰一个可能正在正常注入 / 等待 hello 的助手，
-/// 所以第 5 轮一次、稳态每 10 轮一次。
-fn auto_trigger_should_escalate(consecutive: u32) -> bool {
-    consecutive == AUTO_TRIGGER_ESCALATE_ATTEMPT
-        || (consecutive > AUTO_TRIGGER_ESCALATE_ATTEMPT
-            && consecutive % AUTO_TRIGGER_REESCALATE_EVERY == 0)
-}
-
-/// 对账线程的唤醒信号（2026-10-14 现场）：每次 enable / disable 命令**成功改变开关**后
-/// 自增一代，常驻对账的睡眠随即提前结束、马上重查。缺了它，开关动作要等最长一个
-/// Standby/Watch 周期（30 秒）才被对账看见——实测现场"启用后 9.1 秒才等到下一个 tick"
-/// 才触发重试；关闭方向则是界面状态慢半拍。
-static CAPTURE_RECONCILE_WAKE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// 由开关命令调用：唤醒常驻对账。幂等——多调用只会多一轮重查，不改变任何状态。
-fn wake_capture_reconcile() {
-    CAPTURE_RECONCILE_WAKE.fetch_add(1, Ordering::Relaxed);
-}
-
-/// 对账"可打断睡眠"的轮询粒度：唤醒信号在 ≤250 ms 内被看到，又不至于忙轮询。
-/// 成本：只有**睡眠期间**每 250 ms 醒一次做两个原子读（无锁、无分配）——与原本
-/// 30 秒一次的调度相比仍是可忽略开销（2026-10-14 复核确认）。
-const RECONCILE_WAKE_POLL_MS: u64 = 250;
-
-/// 单次轮询的纯判定（单测覆盖）：唤醒信号变了、或已到点，都要结束睡眠。
-fn reconcile_sleep_step(now_gen: u64, seen_gen: u64, now_ms: u64, deadline_ms: u64) -> bool {
-    now_gen != seen_gen || now_ms >= deadline_ms
-}
-
-/// 睡眠为什么提前结束（`Timeout` = 正常到点）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReconcileWake {
-    Timeout,
-    /// 开关动作（enable / disable）改了状态，等下一次轮询没有意义。
-    Command,
-    /// 系统刚从睡眠唤醒：宿主可能被重建，必须立刻重查（issue #264）。
-    Resume,
-}
-
-/// 两个唤醒信号 → 唤醒原因（纯函数，单测覆盖）。开关动作优先于唤醒：
-/// 它带着用户的明确意图，日志里应当报"用户动作"而不是"系统事件"。
-fn classify_reconcile_wake(command_changed: bool, resume_changed: bool) -> ReconcileWake {
-    if command_changed {
-        ReconcileWake::Command
-    } else if resume_changed {
-        ReconcileWake::Resume
-    } else {
-        ReconcileWake::Timeout
-    }
-}
-
-/// 可被 [`wake_capture_reconcile`] 或系统唤醒打断的睡眠：语义与 `sleep(ms)` 相同，
-/// 只是会提前返回，并指出**为什么**结束。
-///
-/// 开关动作（`Command`）与系统唤醒（`Resume`）分开上报：Trigger 分支只应跳过
-/// "开关动作唤醒轮"的重复 `/run`（那次 enable 自己已经触发过），系统唤醒不能
-/// 跳过——唤醒后助手多半已经不在，正是最该触发的时候。
-/// `wake_seen` / `resume_seen` 由调用方跨轮持有，记录"已经消化到哪一代"。
-fn interruptible_reconcile_sleep(
-    ms: u64,
-    wake_seen: &mut u64,
-    resume_seen: &mut u64,
-) -> ReconcileWake {
-    let started = std::time::Instant::now();
-    loop {
-        let now_gen = CAPTURE_RECONCILE_WAKE.load(Ordering::Relaxed);
-        let resume_gen = sayall_windows::wake_signal::resume_generation();
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-        let command_changed = now_gen != *wake_seen;
-        let resume_changed = resume_gen != *resume_seen;
-        if command_changed
-            || resume_changed
-            || reconcile_sleep_step(now_gen, *wake_seen, elapsed_ms, ms)
-        {
-            *wake_seen = now_gen;
-            *resume_seen = resume_gen;
-            return classify_reconcile_wake(command_changed, resume_changed);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(RECONCILE_WAKE_POLL_MS));
-    }
-}
-
-/// 常驻对账的单轮动作（纯函数输出，测试钉住）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReconcileAction {
-    /// 开关未开：不触发，按空闲节奏复查（绝不顶掉用户的「关闭」意图）。
-    Standby,
-    /// 桥不在监听（failed/stopped）：触发无意义，按空闲节奏复查。
-    WaitBridge,
-    /// 助手已连接：转入观察。
-    Connected,
-    /// 桥在监听但助手未连上：触发助手。
-    Trigger,
-}
-
-/// 开关与桥接快照 → 本轮动作。
-fn decide_reconcile_round(enabled: bool, check: AutoTriggerCheck) -> ReconcileAction {
-    if !enabled {
-        return ReconcileAction::Standby;
-    }
-    match check {
-        AutoTriggerCheck::Connected => ReconcileAction::Connected,
-        AutoTriggerCheck::Abort => ReconcileAction::WaitBridge,
-        AutoTriggerCheck::Retry => ReconcileAction::Trigger,
-    }
-}
-
-/// 助手自动拉起的**常驻对账**（2026-10-04 起从「一次性重试」改为常驻，
-/// 原因见上面常量注释；2026-09-27 真机复盘确立的判据不变：以桥接快照这个
-/// 独立外部观察为准，而不是 `schtasks /run` 的退出码）。
-///
-/// 应用存活期间一直运行的循环，每轮重读设置与桥接快照：
-/// * 开关关着 → 不触发（`Standby`）；
-/// * 桥 failed/stopped → 触发无意义，只重查（`WaitBridge`）；
-/// * 助手已连接 → 观察，掉线后重新进入恢复（重新来一轮快速期）；
-///   助手活着但**捕获没生效**（agent 拿不到所有权）持续到阈值 → 自己
-///   `/end` + `/run` 重来一次助手（等价于用户手动关开一次开关）。阈值按"本次开启
-///   起来过没有"分叉：起来过又断了 8 秒就动手，从没起来过仍等 60 秒
-///   （见 `capture_recover_after_ms`），仍无效则降速重试；
-/// * 桥在监听、助手未连上 → 触发：前 4 轮每 5 秒，第 5 轮 `/end` + `/run`
-///   兜底一次，此后每 30 秒稳态重试，稳态期每 10 轮再兜底一次。
-fn rc003_auto_trigger_reconcile(
-    platform: Arc<dyn PlatformRuntime>,
-    settings: SettingsStore,
-    capture_health: Arc<std::sync::atomic::AtomicU8>,
-    capture_unavailable: Arc<std::sync::atomic::AtomicU8>,
-) {
-    // 本机没有对应架构的载荷时，重试多少次也连不上（Issue #206：x64 助手对 ARM64 宿主）。
-    // 启动对账已把开关回落，这里再兜一次：将来若有人从别处调用本函数，也不会空转——
-    // 常驻对账尤其不能每 30 秒去撞一条必然连不上的路径。
-    let support = rc003_task::capture_support();
-    if !support.available {
-        sayall_windows::gatt_note(format!(
-            "rc003 feature=enhanced-capture action=auto_trigger phase=completed terminal_result=skipped \
-             reason={} native_arch={} helper_expected={} retryable=false",
-            support.reason.as_deref().unwrap_or("unavailable"),
-            support.native_arch,
-            support.helper_expected
-        ));
-        return;
-    }
-    sayall_windows::gatt_note(
-        "rc003 feature=enhanced-capture action=auto_trigger phase=started reason=app_startup"
-            .to_owned(),
-    );
-    // 连续「开关开着、桥在监听、但助手没连上」的轮数；连上或用户关闭即清零。
-    let mut consecutive: u32 = 0;
-    let mut was_connected = false;
-    // 已经"消化"过哪一代唤醒信号（2026-10-14）：开关命令唤醒后，下一轮重查立即发生。
-    let mut wake_seen = CAPTURE_RECONCILE_WAKE.load(Ordering::Relaxed);
-    // 同理，已经消化过哪一代**系统唤醒**（issue #264）：睡眠唤醒后宿主可能已被
-    // 重建，必须立刻重查，而不是等满一个观察窗。
-    let mut resume_seen = sayall_windows::wake_signal::resume_generation();
-    // 本次开启以来是否**真的接管过**（`Active`）。恢复阈值据此区分"从来没起来"
-    // 与"起来过又断了"（见 `capture_recover_after_ms`）。
-    let mut ever_active = false;
-    // 上一条睡眠是否**被唤醒提前结束**：Trigger 分支据此跳过"唤醒轮"的重复 /run——
-    // enable 自己已经 task_trigger 过，立刻再触发会在 IgnoreNew 下被拒、留下误导性的
-    // failed 行，还会让 consecutive 提前起算（2026-10-14 复核）。
-    let mut last_sleep_woken = false;
-    // 上一轮睡眠是否由**系统唤醒**结束（issue #264）：唤醒造成的重连不该重发宽限。
-    let mut last_sleep_resume = false;
-    // 以下标志只控制「状态刚变化时记一条」，避免空闲期重复刷屏。
-    let mut bridge_unavailable_logged = false;
-    let mut active_seen = false;
-    // 捕获是否真的在生效：桥连上 ≠ 捕获生效（见 AUTO_TRIGGER_CAPTURE_GRACE_MS）。
-    let mut connected_since: Option<std::time::Instant> = None;
-    let mut capture_inactive_logged = false;
-    // 失效是从哪一刻开始连续的、上次自动重来是什么时候、已经重来过几次
-    // （2026-10-13：静默失效不再只写日志，见 CAPTURE_RECOVER_AFTER_MS）。
-    let mut capture_inactive_since: Option<std::time::Instant> = None;
-    let mut capture_recover_last_at: Option<std::time::Instant> = None;
-    let mut capture_recover_attempts: u32 = 0;
-    // 助手正在设备节点恢复时只记一条"暂缓重启"，避免每 2 秒刷屏。
-    let mut capture_recovery_wait_logged = false;
-    // 本次开启以来「助手被接受」的累计判断（issue #291）。基线取当前累计值：
-    // 计数只算本次开启之后的增量，不把上次运行的接受算进来。
-    let mut helper_accepts_seen: u64 = platform.rc003_bridge_snapshot().accepted_total;
-    let mut helper_accept_streak: u32 = 0;
-    let mut startup_failing_logged = false;
-    // Phase 3 设置拆分（2026-12-05）：(task_installed, reauth_required) 的缓存，
-    // 每 10 轮或唤醒时复查；`authorization_standby_logged` 只控制状态转换记一条。
-    let mut helper_authorization: Option<(bool, bool)> = None;
-    let mut helper_authorization_age: u32 = 0;
-    let mut authorization_standby_logged = false;
-    loop {
-        // 消费上一条睡眠的唤醒标记（每个分支只在本轮判一次，防陈旧）。
-        let woken_early = std::mem::take(&mut last_sleep_woken);
-        let resume_round = std::mem::take(&mut last_sleep_resume);
-        let enabled = settings
-            .load()
-            .map(|settings| settings.rc003_capture_enabled)
-            .unwrap_or(false);
-        let snapshot = platform.rc003_bridge_snapshot();
-        // Phase 3 设置拆分（2026-12-05）：意图（开关）与 Helper 授权解耦。
-        // 任务缺失 / 授权需重确认时只保留意图，**不空转触发**——否则每几秒一次
-        // 必败的 `schtasks /run` 会刷屏，也可能撞上别的环境问题。授权状态 10 轮
-        // 复查一次（schtasks 查询有进程开销），开关命令的唤醒会立即复查。
-        let authorized = if enabled {
-            helper_authorization_age = helper_authorization_age.saturating_add(1);
-            let must_refresh = helper_authorization.is_none()
-                || helper_authorization_age >= 10
-                || woken_early
-                || resume_round;
-            if must_refresh {
-                helper_authorization_age = 0;
-                helper_authorization =
-                    Some((rc003_task::task_installed(), rc003_task::reauth_required()));
-            }
-            helper_authorization
-                .map(|(installed, reauth)| installed && !reauth)
-                .unwrap_or(false)
-        } else {
-            helper_authorization = None;
-            helper_authorization_age = 0;
-            false
-        };
-        if enabled && !authorized {
-            if !authorization_standby_logged {
-                let (installed, reauth) = helper_authorization.unwrap_or((false, false));
-                sayall_windows::gatt_note(format!(
-                    "rc003 feature=enhanced-capture action=auto_trigger phase=standby reason=authorization_required task_installed={installed} reauth_required={reauth}"
-                ));
-                authorization_standby_logged = true;
-                active_seen = false;
-            }
-            helper_accept_streak = 0;
-            helper_accepts_seen = snapshot.accepted_total;
-            startup_failing_logged = false;
-            consecutive = 0;
-            was_connected = false;
-            connected_since = None;
-            capture_inactive_logged = false;
-            capture_inactive_since = None;
-            capture_recover_last_at = None;
-            capture_recover_attempts = 0;
-            CaptureUnavailable::None.publish(&capture_unavailable);
-            CaptureHealth::Off.publish(&capture_health);
-            let wake = interruptible_reconcile_sleep(
-                AUTO_TRIGGER_IDLE_MS,
-                &mut wake_seen,
-                &mut resume_seen,
-            );
-            last_sleep_woken = wake == ReconcileWake::Command;
-            last_sleep_resume = wake == ReconcileWake::Resume;
-            continue;
-        }
-        authorization_standby_logged = false;
-        // 「助手反复被接受却一次没接管」要在这里推进，而不是放在 Connected 分支：
-        // 助手每轮活不过几秒时，对账多数轮次根本观察不到 Connected（快照从
-        // Listening 直接变 Failed），只有累计接受次数能穿过这个抖动（issue #291）。
-        let startup_failing = if !enabled {
-            // 关闭即重置"本次开启"的计数：下一次开启是一次全新的尝试。
-            helper_accept_streak = 0;
-            helper_accepts_seen = snapshot.accepted_total;
-            if startup_failing_logged {
-                startup_failing_logged = false;
-            }
-            CaptureUnavailable::None.publish(&capture_unavailable);
-            false
-        } else {
-            let (next_streak, next_seen) = advance_helper_accept_streak(
-                helper_accept_streak,
-                helper_accepts_seen,
-                snapshot.accepted_total,
-                snapshot.owned_usages.len(),
-            );
-            helper_accept_streak = next_streak;
-            helper_accepts_seen = next_seen;
-            let accept_failing = helper_startup_failing(helper_accept_streak);
-            let not_connected_failing = helper_not_connected_failing(consecutive);
-            let failing = accept_failing || not_connected_failing;
-            let failure_reason = if accept_failing {
-                "helper_startup_failing"
-            } else {
-                "helper_not_connected"
-            };
-            // 原因与 health 同轮发布：界面只在 `inactive` 时读它，但两者必须一致，
-            // 否则会出现"提示说启动失败、状态却是 active"的错位。
-            CaptureUnavailable::from_startup_failing(failing).publish(&capture_unavailable);
-            if failing && !startup_failing_logged {
-                // hint 说**下一步动作**：这条断在 PC 内部的环境冲突上（端口被系统保留 /
-                // 被别的进程占住），继续按遥控器或重开开关都可能无效，先看环境。
-                // `rounds=` 让"一次都没连上"（accepts=0）与"连上就断"（accepts>0）可区分。
-                sayall_windows::gatt_note(format!(
-                    "rc003 feature=enhanced-capture action=capture_unavailable phase=completed \
-                     terminal_result=failed reason={failure_reason} accepts={helper_accept_streak} \
-                     rounds={consecutive} owned_usages=0 retryable=true hint=check_environment_conflict {}",
-                    bridge_health_summary(&snapshot)
-                ));
-                startup_failing_logged = true;
-            } else if !failing && startup_failing_logged {
-                // 只有真的拿到所有权才会走到这里（计数在 owned>0 时清零）。
-                sayall_windows::gatt_note(
-                    "rc003 feature=enhanced-capture action=capture_unavailable phase=cleared \
-                     terminal_result=passed reason=ownership_acquired"
-                        .to_owned(),
-                );
-                startup_failing_logged = false;
-            }
-            failing
-        };
-        match decide_reconcile_round(enabled, classify_auto_trigger(&snapshot)) {
-            ReconcileAction::Standby => {
-                if active_seen {
-                    // 用户关闭开关（关闭动作自己已有日志）：对账转入等待，
-                    // 用户之后再次打开时由这里或 enable 命令重新拉起。
-                    sayall_windows::gatt_note(
-                        "rc003 feature=enhanced-capture action=auto_trigger phase=standby reason=disabled_by_user"
-                            .to_owned(),
-                    );
-                    active_seen = false;
-                }
-                consecutive = 0;
-                was_connected = false;
-                bridge_unavailable_logged = false;
-                connected_since = None;
-                capture_inactive_logged = false;
-                capture_inactive_since = None;
-                capture_recover_last_at = None;
-                capture_recover_attempts = 0;
-                CaptureHealth::Off.publish(&capture_health);
-                ever_active = false;
-                let wake = interruptible_reconcile_sleep(
-                    AUTO_TRIGGER_IDLE_MS,
-                    &mut wake_seen,
-                    &mut resume_seen,
-                );
-                last_sleep_woken = wake == ReconcileWake::Command;
-                last_sleep_resume = wake == ReconcileWake::Resume;
-            }
-            ReconcileAction::WaitBridge => {
-                if !bridge_unavailable_logged {
-                    sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=auto_trigger phase=completed terminal_result=failed reason=bridge_not_listening retryable=true {}",
-                        bridge_health_summary(&snapshot)
-                    ));
-                    bridge_unavailable_logged = true;
-                }
-                active_seen = true;
-                was_connected = false;
-                consecutive = 0;
-                // 桥自己不在监听（只会发生在我们刚 /end+/run 之后）：新实例要重新注入，
-                // 宽限必须重发。若本次开启生效过且没重启过助手，则保留原锚点
-                // （桥掉一下不代表捕获失效过）。
-                if capture_grace_anchor_moves(ever_active, capture_recover_attempts) {
-                    connected_since = None;
-                }
-                capture_inactive_logged = false;
-                capture_inactive_since = None;
-                capture_recover_last_at = None;
-                capture_recover_attempts = 0;
-                capture_recovery_wait_logged = false;
-                capture_health_with_startup_failure(
-                    CaptureHealth::Starting,
-                    startup_failing,
-                    snapshot.owned_usages.len(),
-                )
-                .publish(&capture_health);
-                let wake = interruptible_reconcile_sleep(
-                    AUTO_TRIGGER_IDLE_MS,
-                    &mut wake_seen,
-                    &mut resume_seen,
-                );
-                last_sleep_woken = wake == ReconcileWake::Command;
-                last_sleep_resume = wake == ReconcileWake::Resume;
-            }
-            ReconcileAction::Connected => {
-                if !was_connected {
-                    sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=auto_trigger phase=completed terminal_result=passed reason=helper_connected trigger_attempts={consecutive}"
-                    ));
-                    // 锚点只在"首次启用"与"我们刚重启过助手"时重发（见
-                    // `capture_grace_anchor_moves`）：生效过又断开的情况不该再等一次宽限。
-                    if connected_since.is_none()
-                        || capture_grace_anchor_moves(ever_active, capture_recover_attempts)
-                    {
-                        connected_since = Some(std::time::Instant::now());
-                    }
-                    capture_inactive_logged = false;
-                    capture_inactive_since = None;
-                }
-                // 「助手连上」不等于「捕获生效」：agent 没拿到所有权时按键一条都不过桥。
-                // 超过宽限仍未接管就落一条可分流的失败日志（含去向提示），恢复时补一条
-                // 成功——不让「显示已开启、实际按不动」成为静默状态（2026-10-08 现场）。
-                //
-                // 也不能停在日志上（2026-10-13 现场）：宿主进程被系统重建后 agent 消失、
-                // 助手进程却还活着，这个分支永远等不到恢复——功能静默失效 2.5 天，用户
-                // 把开关关开一次才好。持续失效到阈值就自己重来一次助手（等价于那次手动
-                // 关开），恢复不了就按尝试次数降速重试，不把结果留给用户。
-                let connected_ms = connected_since
-                    .map(|since| since.elapsed().as_millis() as u64)
-                    .unwrap_or(0);
-                let inactive_by_grace = capture_inactive_due_to_missing_ownership(
-                    snapshot.target_usages.len(),
-                    snapshot.owned_usages.len(),
-                    connected_ms,
-                    AUTO_TRIGGER_CAPTURE_GRACE_MS,
-                ) || capture_inactive_due_to_missing_voice_effect(
-                    snapshot.voice_frames_missing_streak,
-                );
-                // 真的接管过就把"起来过"记下来（关开关才清零）：它是"起来过又断了"与
-                // "从来没起来"的唯一区分依据（issue #264：唤醒后宿主重建属于前者）。
-                if !snapshot.owned_usages.is_empty() {
-                    ever_active = true;
-                }
-                let after_ms = capture_recover_after_ms(ever_active, snapshot.owned_usages.len());
-                // 失效原因只按事实分叉：所有权一个都没拿到 vs 拿得到、但按下的报告层
-                // 改写连续缺失（2026-10-14 现场形态）。
-                let inactive_reason = if snapshot.owned_usages.is_empty() {
-                    "agent_never_acked"
-                } else {
-                    "voice_synth_no_effect"
-                };
-                // 界面读的就是这一份：`Active` = 真的接管了，`Inactive` = 开着却没生效
-                // （界面据此显示一句用户语言的提示，2026-10-13）。
-                capture_health_with_startup_failure(
-                    capture_health_for_round(
-                        true,
-                        true,
-                        snapshot.owned_usages.len(),
-                        inactive_by_grace,
-                    ),
-                    startup_failing,
-                    snapshot.owned_usages.len(),
-                )
-                .publish(&capture_health);
-                if inactive_by_grace {
-                    let inactive_since =
-                        *capture_inactive_since.get_or_insert_with(std::time::Instant::now);
-                    if !capture_inactive_logged {
-                        // hint 说**下一步动作**，不是猜测：这条线断在 PC 内部（助手 ↔ 宿主内
-                        // agent），遥控器侧动作对它无效。原文案曾写 `reconnect_remote`
-                        // （2026-10-08 同型现场时的判断），2026-10-13 现场证伪——用户在失效
-                        // 期间按了多次遥控器，恢复只发生在换新助手实例那一刻（见
-                        // Bugs/2026-10-13-rc003-capture-silent-inactive.md）。
-                        sayall_windows::gatt_note(format!(
-                            "rc003 feature=enhanced-capture action=capture_inactive phase=completed \
-                             terminal_result=failed reason={inactive_reason} retryable=true \
-                             elapsed_ms={connected_ms} hint=auto_restart_helper {}",
-                            bridge_health_summary(&snapshot)
-                        ));
-                        capture_inactive_logged = true;
-                    }
-                    let inactive_ms = inactive_since.elapsed().as_millis() as u64;
-                    let since_last_ms =
-                        capture_recover_last_at.map(|at| at.elapsed().as_millis() as u64);
-                    let recovery_grace = capture_recovery_grace_active(
-                        snapshot.recovering,
-                        snapshot.recovery_age_ms,
-                        snapshot.recovery_ended_age_ms,
-                    );
-                    if !recovery_grace {
-                        capture_recovery_wait_logged = false;
-                    }
-                    if recovery_grace {
-                        // 助手正在 `pnputil remove-device` / `scan-devices`，或刚结束、
-                        // agent 还在注入/握手：此时 `/end` 会打断恢复，冷却又会拦住下一轮。
-                        if !capture_recovery_wait_logged {
-                            sayall_windows::gatt_note(format!(
-                                "rc003 feature=enhanced-capture action=capture_recover phase=waiting \
-                                 reason=helper_device_recovery recovery_age_ms={} \
-                                 recovery_ended_age_ms={} grace_ms={} tail_ms={} \
-                                 inactive_ms={inactive_ms} {}",
-                                snapshot.recovery_age_ms.unwrap_or(0),
-                                snapshot.recovery_ended_age_ms.unwrap_or(0),
-                                CAPTURE_RECOVER_RECOVERY_GRACE_MS,
-                                CAPTURE_RECOVER_RECOVERY_TAIL_MS,
-                                bridge_health_summary(&snapshot)
-                            ));
-                            capture_recovery_wait_logged = true;
-                        }
-                    } else if capture_should_restart_helper(
-                        inactive_ms,
-                        since_last_ms,
-                        capture_recover_attempts,
-                        after_ms,
-                    ) {
-                        capture_recover_attempts += 1;
-                        let attempt = capture_recover_attempts;
-                        sayall_windows::gatt_note(format!(
-                            "rc003 feature=enhanced-capture action=capture_recover phase=started \
-                             reason={inactive_reason} attempt={attempt} inactive_ms={inactive_ms} \
-                             after_ms={after_ms} ever_active={ever_active} \
-                             next_interval_ms={} {}",
-                            capture_recover_interval_ms(attempt),
-                            bridge_health_summary(&snapshot)
-                        ));
-                        // 此刻助手进程活着但拿不到所有权（在它手里这条链路已是死路），
-                        // `/end` 清掉它不会误杀正在工作的助手；`/run` 起新实例，新实例
-                        // 重新解析宿主 → 注入或接管 → 所有权回来即恢复。
-                        //
-                        // `/end` 之后要等旧实例真的退出（issue #264：它退得慢，新实例
-                        // 会先撞几次端口占用）。拿不到 pid 就照旧直接 `/run`。
-                        let previous_helper_pid = snapshot.helper_pid;
-                        let restarted = rc003_task::task_stop().and_then(|()| {
-                            let exited = wait_helper_exit(
-                                previous_helper_pid,
-                                CAPTURE_RECOVER_EXIT_WAIT_MS,
-                            );
-                            sayall_windows::gatt_note(format!(
-                                "rc003 feature=enhanced-capture action=capture_recover \
-                                 phase=previous_helper_wait terminal_result={} attempt={attempt} \
-                                 previous_pid={previous_helper_pid} waited_ms={CAPTURE_RECOVER_EXIT_WAIT_MS}",
-                                if exited { "passed" } else { "timeout" }
-                            ));
-                            rc003_task::task_trigger()
-                        });
-                        match restarted {
-                            Ok(()) => sayall_windows::gatt_note(format!(
-                                "rc003 feature=enhanced-capture action=capture_recover \
-                                 phase=helper_restarted terminal_result=passed attempt={attempt}"
-                            )),
-                            Err(error) => sayall_windows::gatt_note(format!(
-                                "rc003 feature=enhanced-capture action=capture_recover \
-                                 phase=helper_restarted terminal_result=failed attempt={attempt} \
-                                 detail={error}"
-                            )),
-                        }
-                        capture_recover_last_at = Some(std::time::Instant::now());
-                        // 新助手要重新注入 / 握手：从头计时，别连环干掉刚起来的实例。
-                        capture_inactive_since = Some(std::time::Instant::now());
-                        capture_recovery_wait_logged = false;
-                    }
-                } else if capture_inactive_logged && !snapshot.owned_usages.is_empty() {
-                    // 只有真的拿回所有权才算恢复。若此时恰好是"用户把增强键全部取消映射"
-                    // （target 清空、owned 也为空），记 capture_resumed 同样是假阳性——
-                    // 与 0.8.1 的教训同型：判据必须是"确实生效"，不是"失败条件消失"。
-                    // `recover_attempts` 让"这次恢复是自愈救回来的"在日志里可判。
-                    sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=capture_resumed phase=completed \
-                         terminal_result=passed owned_usages={} elapsed_ms={connected_ms} \
-                         recover_attempts={capture_recover_attempts}",
-                        snapshot.owned_usages.len()
-                    ));
-                    capture_inactive_logged = false;
-                    capture_inactive_since = None;
-                    capture_recover_last_at = None;
-                    capture_recover_attempts = 0;
-                    capture_recovery_wait_logged = false;
-                }
-                active_seen = true;
-                was_connected = true;
-                consecutive = 0;
-                bridge_unavailable_logged = false;
-                // 失效期间提速：15 秒观察窗会让"看到恢复"和"动手重启"都慢半拍。
-                let watch_ms = if inactive_by_grace {
-                    CAPTURE_WATCH_INACTIVE_MS
-                } else {
-                    AUTO_TRIGGER_WATCH_MS
-                };
-                let wake =
-                    interruptible_reconcile_sleep(watch_ms, &mut wake_seen, &mut resume_seen);
-                if wake == ReconcileWake::Resume {
-                    // 唤醒轮单独留一条：现场需要能一眼看出"是系统唤醒叫醒了它"，
-                    // 而不是又等满了一整个观察窗。
-                    sayall_windows::gatt_note(
-                        "rc003 feature=enhanced-capture action=auto_trigger phase=recheck \
-                         reason=system_resume"
-                            .to_owned(),
-                    );
-                }
-                last_sleep_woken = wake == ReconcileWake::Command;
-                last_sleep_resume = wake == ReconcileWake::Resume;
-            }
-            ReconcileAction::Trigger => {
-                bridge_unavailable_logged = false;
-                capture_health_with_startup_failure(
-                    CaptureHealth::Starting,
-                    startup_failing,
-                    snapshot.owned_usages.len(),
-                )
-                .publish(&capture_health);
-                if was_connected {
-                    // 助手掉线（崩溃 / 宿主重启 / 被系统回收）：重新进入恢复，
-                    // 先来一轮快速期。
-                    sayall_windows::gatt_note(
-                        "rc003 feature=enhanced-capture action=auto_trigger phase=started reason=helper_disconnected"
-                            .to_owned(),
-                    );
-                    was_connected = false;
-                    consecutive = 0;
-                    // 系统唤醒后的首轮重连保留原宽限锚点（睡眠前捕获是好的，这不是
-                    // "新实例首次注入"）；其余掉线照旧重发，等新实例注入完。
-                    if !capture_grace_survives_resume(
-                        resume_round,
-                        ever_active,
-                        capture_recover_attempts,
-                    ) {
-                        connected_since = None;
-                    }
-                    capture_inactive_logged = false;
-                    capture_inactive_since = None;
-                    capture_recover_last_at = None;
-                    capture_recover_attempts = 0;
-                    capture_recovery_wait_logged = false;
-                }
-                active_seen = true;
-                if woken_early {
-                    // 刚被唤醒的轮次（2026-10-14 复核）：开关动作本身已及时处理——
-                    // enable 命令里已经 `task_trigger` 过，这里立刻再 /run 会在
-                    // `IgnoreNew` 下被拒、留下误导性的 failed 行，还会让 consecutive
-                    // 提前起算（第 5 轮兜底从 ~50s 提前到 ~25s，可能结束一个慢启动但
-                    // 健康的助手）。本轮只作一次观察；真正的重复触发留给下一轮正常节奏。
-                    sayall_windows::gatt_note(
-                        "rc003 feature=enhanced-capture action=auto_trigger phase=recheck \
-                         terminal_result=passed reason=wake"
-                            .to_owned(),
-                    );
-                } else {
-                    consecutive += 1;
-                    let escalate = auto_trigger_should_escalate(consecutive);
-                    let loggable = auto_trigger_attempt_should_log(consecutive);
-                    if escalate {
-                        // 很可能是上一次任务实例还挂着（`IgnoreNew` 下每次 `/run`
-                        // 都被拒）：此刻快照是「桥在监听、没有已连接助手」，
-                        // `/end` 清掉当前实例不会误杀正在工作的助手。
-                        sayall_windows::gatt_note(format!(
-                            "rc003 feature=enhanced-capture action=auto_trigger_escalate phase=started reason=helper_not_connected_after_retries attempt={consecutive}"
-                        ));
-                        match rc003_task::task_stop() {
-                            Ok(()) => sayall_windows::gatt_note(
-                                "rc003 feature=enhanced-capture action=auto_trigger_escalate phase=task_ended terminal_result=passed".to_owned(),
-                            ),
-                            Err(error) => sayall_windows::gatt_note(format!(
-                                "rc003 feature=enhanced-capture action=auto_trigger_escalate phase=task_ended terminal_result=failed detail={error}"
-                            )),
-                        }
-                    } else if loggable {
-                        sayall_windows::gatt_note(format!(
-                            "rc003 feature=enhanced-capture action=auto_trigger phase=trigger attempt={consecutive}"
-                        ));
-                    }
-                    if escalate || loggable {
-                        match rc003_task::task_trigger() {
-                            Ok(()) => sayall_windows::gatt_note(format!(
-                                "rc003 feature=enhanced-capture action=auto_trigger{} phase={} terminal_result=passed attempt={consecutive}",
-                                if escalate { "_escalate" } else { "" },
-                                if escalate { "retriggered" } else { "triggered" }
-                            )),
-                            Err(error) => sayall_windows::gatt_note(format!(
-                                "rc003 feature=enhanced-capture action=auto_trigger{} phase={} terminal_result=failed attempt={consecutive} detail={error} {}",
-                                if escalate { "_escalate" } else { "" },
-                                if escalate { "retriggered" } else { "triggered" },
-                                bridge_health_summary(&snapshot)
-                            )),
-                        }
-                    } else {
-                        // 折叠轮：仍要触发，只是不写日志（防止稳态每 30 秒刷屏；
-                        // 每 10 轮的 loggable 轮会把状态与健康摘要写全）。
-                        let _ = rc003_task::task_trigger();
-                    }
-                }
-                let wake = interruptible_reconcile_sleep(
-                    auto_trigger_retry_delay_ms(consecutive),
-                    &mut wake_seen,
-                    &mut resume_seen,
-                );
-                last_sleep_woken = wake == ReconcileWake::Command;
-                last_sleep_resume = wake == ReconcileWake::Resume;
-            }
-        }
-    }
-}
-
-/// 兜底失败时的桥接对账摘要（纯函数，字段逐一可断言）。
-///
-/// 存在的理由（2026-10-01 用户现场）：兜底只落一句 `helper_still_not_connected`
-/// 时，日志读不出**差在哪一步**——助手根本没连上来、连接到了被拒、还是桥自己
-/// 出了问题，三者在那一行里完全相同。摘要把「有没有连接被接受 / 有没有被拒 /
-/// 有没有坏行」与相位、端口一起钉在失败行上，一次拉取即可分流。
-fn bridge_health_summary(snapshot: &BridgeSnapshot) -> String {
-    let phase = match snapshot.phase {
-        BridgePhase::Stopped => "stopped",
-        BridgePhase::Listening => "listening",
-        BridgePhase::Connected => "connected",
-        BridgePhase::Failed => "failed",
-    };
-    format!(
-        "bridge_phase={phase} bridge_port={} accepted_total={} denied_total={} replaced_total={} malformed_total={} helper_pid={} voice_frames_missing_streak={}",
-        snapshot.port,
-        snapshot.accepted_total,
-        snapshot.denied_total,
-        snapshot.replaced_total,
-        snapshot.malformed_total,
-        snapshot.helper_pid,
-        snapshot.voice_frames_missing_streak
-    )
 }
 
 #[tauri::command]
@@ -4460,7 +3076,6 @@ fn claim_shortcut_capture_finish(expected: Option<u64>) -> bool {
 #[tauri::command]
 fn start_shortcut_capture(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
 ) -> Result<Vec<sayall_windows::send_input::KeyCode>, String> {
     let started = std::time::Instant::now();
     let mic_baseline = sayall_windows::capture_mic_baseline();
@@ -4468,15 +3083,6 @@ fn start_shortcut_capture(
         Ok(mut guard) => *guard = mic_baseline,
         Err(poisoned) => *poisoned.into_inner() = mic_baseline,
     }
-    // 录入期间暂停报告层清键（2026-11-15）：增强捕获可能把同一 WUDFHost 里
-    // 笔记本键盘的 Enter / 方向 / Home / 音量等目标 usage 当成遥控器按键清掉，
-    // 导致低级键盘钩子完全收不到。录入是前台短会话，遥控器此时不参与；先让
-    // 报告层停止清键，stop 时按当前开关与映射恢复。fail-open：失败不影响录入。
-    state.platform.set_shortcut_capture_suspension(true);
-    sayall_windows::gatt_note(
-        "shortcut_capture action=suspend_enhanced_capture phase=requested terminal_result=pending suspended=true"
-            .to_owned(),
-    );
     sayall_windows::gatt_note(format!(
         "shortcut_capture action=start phase=requested suppression=global_paired_edges capture_mode=main_key_only ime_yield=pending mic_baseline={mic_baseline:?}",
     ));
@@ -4497,11 +3103,6 @@ fn start_shortcut_capture(
         {
             sayall_windows::gatt_note(note);
         }
-        state.platform.set_shortcut_capture_suspension(false);
-        sayall_windows::gatt_note(
-            "shortcut_capture action=suspend_enhanced_capture phase=rollback suspended=false reason=gate_unavailable"
-                .to_owned(),
-        );
         sayall_windows::gatt_note(format!(
             "shortcut_capture action=start phase=completed terminal_result=failed error_domain=keyboard_hook error_code=gate_unavailable reason=hook_not_active retryable=true elapsed_ms={}",
             started.elapsed().as_millis()
@@ -4576,11 +3177,8 @@ fn finish_shortcut_capture(
     };
     let wetype_voice = sayall_windows::capture_mic_verdict(mic_baseline);
     let _ = sayall_windows::key_gate::set_shortcut_capture_active(false);
-    if let Some(state) = app.try_state::<AppState>() {
-        state.platform.set_shortcut_capture_suspension(false);
-    }
     sayall_windows::gatt_note(format!(
-        "shortcut_capture action=suspend_enhanced_capture phase=requested suspended=false reason={reason}"
+        "shortcut_capture action=finish phase=completed reason={reason}"
     ));
     // 恢复录入前的输入区域布局（让位撤销，输入法回到该窗口会话）。
     match run_ime_yield_on_window_thread(app, sayall_windows::restore_input_method_after_capture) {
@@ -6879,158 +5477,16 @@ pub fn run() {
                     }
                 }
             }
-            // RC003 三键：用户开过开关（设置里 enabled 且任务在系统里）才自动拉起
-            // 助手。默认关闭——开关是用户的选择，持久化在设置里，而不是拿
-            // 「任务装没装」当状态。
-            //
-            // 对账兜底：授权**跨升级保留**、随卸载撤销（2026-09-27 Andy 拍板，
-            // 取代 2026-09-24「不跨安装保留」）。升级不写「需重新授权」标记，
-            // 幸存的计划任务承载授权——启动对账通过，开关保持原状态，助手由
-            // 本对账自动拉起。仍要回落为关闭的两种情况：卸载/重装留下的标记
-            // （卸载器写入），以及任务意外缺失。用户重新打开时 enable 会强制
-            // 重装任务（必弹 UAC）并清除标记。
-            //
-            // 实际触发放在 platform 创建之后（见下方常驻对账的启动）：bridge 的
-            // 描述文件（命名管道 + 兼容端口 + 令牌）由 platform 创建时写出，
-            // **先触发助手再写描述文件**会让助手读到上一轮主程序的过期端口，
-            // 从此永远连不上（2026-09-27 真机复盘，「正在启动」永不结束的成因之一）。
-            //
-            // 这里只做**授权对账**：卸载标记在 / 任务缺失 → 记录原因；
-            // 是否触发不在这里定死——常驻对账每轮自己重读设置与桥接快照
-            // （2026-10-04 起，见 rc003_auto_trigger_reconcile）。
-            // Phase 3 设置拆分（2026-12-05）：授权对账**不再回落持久化意图**——
-            // 「全按键支持」开关保持用户的选择，只在界面说明"需要重新确认授权"。
-            // 旧行为（save false）会让升级后的用户以为功能被移除了（issue #264），
-            // 也让与 Helper 无关的 ETW 三键路径被连坐关闭。
-            let capture_revoked =
-                Arc::new(std::sync::atomic::AtomicU8::new(CaptureRevoke::None as u8));
-            #[cfg(windows)]
-            if saved_settings.rc003_capture_enabled {
-                let reauth_required = rc003_task::reauth_required();
-                let task_installed = rc003_task::task_installed();
-                // 架构 / 载荷前置：本机原生架构没有对应的助手与 Gadget 时，助手路径
-                // 永远连不上（Issue #206：x64 助手对 ARM64 宿主）。意图保留，界面据
-                // get_capture_support 与下方原因说明不可用；不做任何重试。
-                let support = rc003_task::capture_support();
-                // 任务摘要：即使不回落也要落一行，否则"任务存在但助手不启动"的
-                // 现场只能靠反复试；字段只输出布尔/枚举，不输出路径或设备身份。
-                let helper_path = rc003_task::locate_helper_exe();
-                let task_snapshot = helper_path.as_deref().and_then(|helper| {
-                    rc003_task::task_snapshot(helper, &support.helper_expected, task_installed)
-                });
-                let bool_text = |value: Option<bool>| match value {
-                    Some(true) => "true",
-                    Some(false) => "false",
-                    None => "unknown",
-                };
-                sayall_windows::gatt_note(format!(
-                    "rc003 feature=enhanced-capture action=reconcile task_installed={task_installed} helper_path_known={} task_command_present={} task_command_exists={} task_command_matches={} task_file_matches={} task_enabled={} task_logon_type={} task_run_level={} task_power_policy={}",
-                    helper_path.is_some(),
-                    bool_text(task_snapshot.as_ref().map(|snapshot| snapshot.command_present)),
-                    bool_text(task_snapshot.as_ref().map(|snapshot| snapshot.command_exists)),
-                    bool_text(task_snapshot.as_ref().and_then(|snapshot| snapshot.command_matches)),
-                    bool_text(task_snapshot.as_ref().and_then(|snapshot| snapshot.target_file_matches)),
-                    bool_text(task_snapshot.as_ref().and_then(|snapshot| snapshot.enabled)),
-                    task_snapshot
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.logon_type.as_deref())
-                        .unwrap_or("unknown"),
-                    task_snapshot
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.run_level.as_deref())
-                        .unwrap_or("unknown"),
-                    bool_text(task_snapshot.as_ref().and_then(|snapshot| snapshot.power_policy)),
-                ));
-                if !support.available {
-                    sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=not_effective reason={} native_arch={} helper_expected={}",
-                        support.reason.as_deref().unwrap_or("unavailable"),
-                        support.native_arch,
-                        support.helper_expected
-                    ));
-                    CaptureRevoke::Unsupported.publish(&capture_revoked);
-                } else if task_snapshot
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.target_file_matches)
-                    == Some(false)
-                {
-                    // 计划任务指向的是**另一个架构**的助手（覆盖安装保留了旧版注册的任务，
-                    // 2026-10-07 报障人 ARM64 实测）：启动自动拉起会去跑它，架构闸门会拦下，
-                    // 但界面要空转约 25 秒才失败。这里回落开关，等用户拨一次开关重建任务——
-                    // 重装任务要提权，不在启动时擅自弹 UAC（与"每次开启都重新授权"同源）。
-                    sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=not_effective reason=task_target_mismatch expected_helper={}",
-                        support.helper_expected
-                    ));
-                    CaptureRevoke::TaskTargetMismatch.publish(&capture_revoked);
-                } else if let Some(issue) = task_snapshot.as_ref().and_then(|snapshot| snapshot.issue())
-                {
-                    // 任务存在、目标文件名也对，但命令路径已失效 / 任务被停用 /
-                    // 登录类型或运行级别不再是助手注册时的形态（2026-11-25 保留数据
-                    // 升级现场）。`schtasks /run` 仍可能返回成功，助手却不会出现；
-                    // 回落开关并让用户拨一次重建，不能继续静默空转。
-                    sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=not_effective reason={} command_present={} command_exists={} command_matches={} task_enabled={} logon_type={} run_level={}",
-                        issue.as_str(),
-                        bool_text(task_snapshot.as_ref().map(|snapshot| snapshot.command_present)),
-                        bool_text(task_snapshot.as_ref().map(|snapshot| snapshot.command_exists)),
-                        bool_text(task_snapshot.as_ref().and_then(|snapshot| snapshot.command_matches)),
-                        bool_text(task_snapshot.as_ref().and_then(|snapshot| snapshot.enabled)),
-                        task_snapshot
-                            .as_ref()
-                            .and_then(|snapshot| snapshot.logon_type.as_deref())
-                            .unwrap_or("unknown"),
-                        task_snapshot
-                            .as_ref()
-                            .and_then(|snapshot| snapshot.run_level.as_deref())
-                            .unwrap_or("unknown"),
-                    ));
-                    CaptureRevoke::TaskUnusable.publish(&capture_revoked);
-                } else if task_snapshot
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.power_policy)
-                    == Some(false)
-                {
-                    // 旧版任务带电池策略（`schtasks /create` 命令行形态固定写 true，
-                    // 2026-10-13 issue #206 第三轮报障人对照实验定位）：电池供电时
-                    // 调度器静默拦截任务动作，助手永远起不来。新版本用 XML 注册并显式
-                    // 关闭；旧任务同样回落开关，等用户拨一次开关重建（重装要提权）。
-                    sayall_windows::gatt_note(
-                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=not_effective reason=task_power_policy_mismatch expected=battery_flags_off".to_owned(),
-                    );
-                    CaptureRevoke::TaskPowerPolicyMismatch.publish(&capture_revoked);
-                } else if reauth_required || !task_installed {
-                    // 回落必须落诊断日志：开关在此被静默拉低，只打 stderr
-                    // 意味着现场无法取证「回落有没有发生」（2026-09-28 复验
-                    // 复盘的取证盲区）。reason 只陈述两个探针能支撑的结论。
-                    sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=reconcile phase=completed terminal_result=not_effective reason={} reauth_required={reauth_required} task_installed={task_installed}",
-                        if reauth_required {
-                            "reauth_marker_present"
-                        } else {
-                            "task_missing"
-                        }
-                    ));
-                    CaptureRevoke::publish(
-                        if reauth_required {
-                            CaptureRevoke::ReauthMarker
-                        } else {
-                            CaptureRevoke::TaskMissing
-                        },
-                        &capture_revoked,
-                    );
-                }
-                // Phase 3（2026-12-05）：授权记录与实际配置对账——注册表被还原/清理
-                // （或写入从未成功）时同步撤销授权记录，生产门控保持关闭。
-                if saved_settings.rc003_etw_config_authorized
-                    && !sayall_windows::bthport_etw::read_registry_state().configured()
-                {
-                    let _ = settings.save_rc003_etw_config_authorized(false);
-                    sayall_windows::gatt_note(
-                        "rc003 feature=etw-config action=reconcile phase=completed terminal_result=revoked reason=registry_not_configured"
-                            .to_owned(),
-                    );
-                }
+            // Phase 3（2026-12-05）：ETW 授权记录与实际配置对账——注册表被还原/
+            // 清理（或写入从未成功）时同步撤销授权记录，生产门控保持关闭。
+            if saved_settings.rc003_etw_config_authorized
+                && !sayall_windows::bthport_etw::read_registry_state().configured()
+            {
+                let _ = settings.save_rc003_etw_config_authorized(false);
+                sayall_windows::gatt_note(
+                    "rc003 feature=etw-config action=reconcile phase=completed terminal_result=revoked reason=registry_not_configured"
+                        .to_owned(),
+                );
             }
             // 启动时把持久化偏好同步到 Windows 当前用户登录启动项；失败只记录，
             // 不阻断主程序启动，用户可在“关于”页重试。
@@ -7059,8 +5515,8 @@ pub fn run() {
             // 不再预热、不再请求无线电控制权限。
             let platform = create_platform();
             // Phase 3（2026-12-05）：三键 ETW 生产门控——意图/授权/注册表就绪
-            // 三者独立记录，全部成立才启动生产采集（与 Helper 授权无关；门禁
-            // 环境变量在场时不重复启动）。门控关闭只落原因日志，等向导/设置接线。
+            // 三者独立记录，全部成立才启动生产采集（门禁环境变量在场时不重复
+            // 启动）。门控关闭只落原因日志，等向导/设置接线。
             // 2026-12-05 产品决定：三键安装即默认开启——意图取独立设置
             // `rc003_three_key_enabled`（默认 true），授权认可安装器写入的配置。
             let etw_registry_configured =
@@ -7143,59 +5599,6 @@ pub fn run() {
                 }
             };
             platform.set_macro_library(combined_actions);
-            // 授权对账可能已把持久化意图回落为 false，因此这里重新读取最终值，
-            // 不使用 setup 开头那份可能已经过期的 saved_settings。
-            let capture_enabled = settings
-                .load()
-                .map(|settings| settings.rc003_capture_enabled)
-                .unwrap_or(false);
-            platform.set_enhanced_capture_enabled(capture_enabled);
-
-            // 开关为开时清掉上一次“开关为关”的启动清理留下的停用信号；本次
-            // 启动自动拉起不经过 enable_capture，必须在这里补清，否则助手一
-            // 启动就会自行退出。
-            // 仿真构建只走脚本信号，不碰真实的停用信号文件/助手；避免开发机
-            // 跑走查时把正在使用的正式助手停掉。
-            #[cfg(all(windows, not(feature = "runtime-simulation")))]
-            if capture_enabled {
-                match rc003_task::clear_stop_signal() {
-                    Ok(removed) => sayall_windows::gatt_note(format!(
-                        "rc003 feature=enhanced-capture action=clear_stop_signal phase=completed terminal_result=passed removed={removed} reason=switch_on_at_startup"
-                    )),
-                    Err(_) => sayall_windows::gatt_note(
-                        "rc003 feature=enhanced-capture action=clear_stop_signal phase=completed terminal_result=failed reason=switch_on_at_startup error_domain=fs error_code=delete_failed retryable=true".to_owned(),
-                    ),
-                }
-            }
-
-            // 助手自动恢复的**常驻对账**（2026-10-04 起：设备晚到、助手掉线都
-            // 要能自愈，见 rc003_auto_trigger_reconcile 的注释）。启动点必须在
-            // platform 之后：描述文件已写出，助手读到的端口/令牌一定是本轮的
-            // （2026-09-27 真机复盘）；开关关闭时它只安静等待用户意图变化。
-            // 「全按键支持」实际生效状态（界面用：开关开着 ≠ 生效；2026-10-13）：
-            // 常驻对账线程是唯一的判据来源，它发布、界面只读。
-            let capture_health =
-                Arc::new(std::sync::atomic::AtomicU8::new(CaptureHealth::Off as u8));
-            // 「开着但没生效」的原因（2026-10-27）：只在 inactive 时被界面读取，
-            // 用来决定说"关掉再打开"还是"别的程序占着它的东西"。
-            let capture_unavailable =
-                Arc::new(std::sync::atomic::AtomicU8::new(CaptureUnavailable::None as u8));
-            #[cfg(windows)]
-            {
-                let platform_for_trigger = Arc::clone(&platform);
-                let settings_for_trigger = settings.clone();
-                let health_for_trigger = Arc::clone(&capture_health);
-                let unavailable_for_trigger = Arc::clone(&capture_unavailable);
-                std::thread::spawn(move || {
-                    rc003_auto_trigger_reconcile(
-                        platform_for_trigger,
-                        settings_for_trigger,
-                        health_for_trigger,
-                        unavailable_for_trigger,
-                    );
-                });
-            }
-
             #[cfg(windows)]
             if let (Some(endpoint_id), Some(endpoint_name)) = (
                 saved_settings.audio_endpoint_id.clone(),
@@ -7276,31 +5679,6 @@ pub fn run() {
                     );
                     eprintln!("{error}");
                 }
-            }
-
-            // 开关为关时清掉上一轮可能仍存活的助手（2026-12-03）。
-            //
-            // 放在快捷键/工具装载之后：`release_stuck_synth_before_startup_reap`
-            // 要靠当前「按住说话快捷键」判断是否需要补发一次 Alt 抬起。上一次
-            // 应用被强杀/崩溃时若合成键还按着，助手退出后没有任何东西还能改写
-            // HID 报告，修饰键会永久留在 OS 键态（键盘打不出字）。
-            //
-            // 助手带 `--follow-app`，应用快速重启时它会在桥接断连宽限期内继续
-            // 存活并重连；只清捕获目标不会关掉语音键报告层合成，豆包在“开关
-            // 关闭”状态下仍能收到右 Alt。启动时补一次停止信号，让“关闭”真正
-            // 回到 legacy 路径。见 Bugs/2026-12-03-switch-off-residual-voice-synth.md。
-            // 仿真构建只走脚本信号，不碰真实的停用信号文件/助手；避免开发机
-            // 跑走查时把正在使用的正式助手停掉。
-            #[cfg(all(windows, not(feature = "runtime-simulation")))]
-            if !capture_enabled {
-                // 与关闭路径同义，但日志 trigger 用 startup_reap。
-                platform.release_stuck_synth_before_startup_reap();
-                let outcome = rc003_task::reap_residual_helper();
-                sayall_windows::gatt_note(if outcome.is_ok() {
-                    "rc003 feature=enhanced-capture action=reap_residual_helper phase=completed terminal_result=passed reason=switch_off_at_startup".to_owned()
-                } else {
-                    "rc003 feature=enhanced-capture action=reap_residual_helper phase=completed terminal_result=failed reason=switch_off_at_startup error_domain=fs error_code=write_failed retryable=true".to_owned()
-                });
             }
 
             // 增益（对齐 Mac：0 dB = 原始音量）。启动即把持久化值推给平台，
@@ -7513,11 +5891,8 @@ pub fn run() {
                 platform,
                 settings,
                 usage,
-                capture_health,
-                capture_unavailable,
                 membership: membership_runtime,
                 phone_remote: phone_remote_runtime,
-                capture_revoked,
                 pending_update: std::sync::Mutex::new(None),
                 update_completed_version: std::sync::Mutex::new(
                     completed_update.then(|| app.package_info().version.to_string()),
@@ -7550,11 +5925,21 @@ pub fn run() {
             // `window.hide()` 被判为"无差异"而跳过——窗口关不进托盘（2026-09-16
             // 真机实测）。这里用 tao 的 `show()` 把缓存置回"可见"；窗口已可见时为
             // 幂等无副作用。显示与隐藏同走一条事件队列，FIFO 保证同步在前。
+            //
+            // 同一入口还必须恢复隐藏期间挂起的 WebView：`ShowWindow` 只让窗口可见，
+            // 不会调用 `resume_webviews_after_show`；漏掉时窗口已显示、页面停在白屏
+            // （2026-12-11 现场：主页键 → 打开无线麦，8 秒内 suspend 仍报
+            // already_suspended，且全程没有 resume 日志）。
             {
                 let handle = app.handle().clone();
                 sayall_windows::app_launcher::set_self_show_sync(move || {
                     if let Some(window) = main_window(&handle) {
                         let _ = window.show();
+                    }
+                    #[cfg(windows)]
+                    if !main_window_hidden(&handle) {
+                        MINIMIZE_TRANSITION.clear();
+                        resume_webviews_after_show(&handle, "self_shown");
                     }
                 });
             }
@@ -7757,12 +6142,9 @@ pub fn run() {
         get_audio_snapshot,
         select_audio_endpoint,
         get_raw_input_snapshot,
-        get_rc003_bridge_snapshot,
-        get_rc003_task_status,
-        get_capture_support,
         get_rc003_etw_status,
-        enable_rc003_capture,
-        disable_rc003_capture,
+        get_setup_requirements,
+        get_vb_cable_service_installed,
         start_raw_input,
         stop_raw_input,
         set_mapping_suspension,
@@ -7929,12 +6311,9 @@ pub fn run() {
         get_audio_snapshot,
         select_audio_endpoint,
         get_raw_input_snapshot,
-        get_rc003_bridge_snapshot,
-        get_rc003_task_status,
-        get_capture_support,
         get_rc003_etw_status,
-        enable_rc003_capture,
-        disable_rc003_capture,
+        get_setup_requirements,
+        get_vb_cable_service_installed,
         start_raw_input,
         stop_raw_input,
         set_mapping_suspension,
@@ -8146,63 +6525,6 @@ mod tests {
     /// 安装器从未实现）。
     const INSTALLER_HOOKS: &str = include_str!("../windows/installer-hooks.nsh");
 
-    fn snapshot_with_phase(phase: BridgePhase) -> BridgeSnapshot {
-        BridgeSnapshot {
-            phase,
-            ..Default::default()
-        }
-    }
-
-    /// 自动拉起的单轮判定（2026-09-27 真机回归）：判据必须是**桥接快照**
-    /// 而非触发命令的退出码——`/run` 成功但助手读了过期描述文件时，桥
-    /// 停在 listening，只有快照能区分「还在等」与「已连上」。
-    #[test]
-    fn auto_trigger_check_routes_by_bridge_phase() {
-        assert_eq!(
-            classify_auto_trigger(&snapshot_with_phase(BridgePhase::Connected)),
-            AutoTriggerCheck::Connected
-        );
-        assert_eq!(
-            classify_auto_trigger(&snapshot_with_phase(BridgePhase::Listening)),
-            AutoTriggerCheck::Retry
-        );
-        // failed（端口占用）与 stopped（非 Windows/仿真）下重试无意义，
-        // 尤其不能在 runtime-simulation 的 CI 里去碰真实的计划任务。
-        assert_eq!(
-            classify_auto_trigger(&snapshot_with_phase(BridgePhase::Failed)),
-            AutoTriggerCheck::Abort
-        );
-        assert_eq!(
-            classify_auto_trigger(&snapshot_with_phase(BridgePhase::Stopped)),
-            AutoTriggerCheck::Abort
-        );
-    }
-
-    /// 「桥连上」不等于「捕获生效」（2026-10-08 现场：卸载残留的旧世代 tap 让 agent
-    /// 永远握不上手，界面显示"已开启"、三键与语音键全断，而日志里只有一条成功）。
-    /// 判据：下发过捕获目标 + agent 一个都没接管 + 过了宽限 ⇒ 判捕获未生效。
-    #[test]
-    fn capture_inactive_needs_targets_without_ownership_after_grace() {
-        assert!(capture_inactive_due_to_missing_ownership(
-            3, 0, 20_000, 20_000
-        ));
-        assert!(capture_inactive_due_to_missing_ownership(
-            3, 0, 60_000, 20_000
-        ));
-        // 宽限内不算：助手刚连上、agent 还在握手。
-        assert!(!capture_inactive_due_to_missing_ownership(
-            3, 0, 19_999, 20_000
-        ));
-        // agent 已接管 ⇒ 正常，不报。
-        assert!(!capture_inactive_due_to_missing_ownership(
-            3, 3, 60_000, 20_000
-        ));
-        // 没有下发目标（用户没映射增强键）⇒ 不适用，不许误报。
-        assert!(!capture_inactive_due_to_missing_ownership(
-            0, 0, 60_000, 20_000
-        ));
-    }
-
     /// 静默失效必须自己恢复，且在日志判据之外真做了动作（2026-10-13 现场：宿主进程重建
     /// 后 agent 消失、助手进程还活着，「全按键支持」静默失效 2.5 天，用户手动关开一次
     /// 开关才恢复）。判据两段：先给足时间（助手可能正在注入 / 握手），再按尝试次数防抖。
@@ -8250,539 +6572,6 @@ mod tests {
             take_pending_update_completed_version(&std::sync::Mutex::new(None)),
             None
         );
-    }
-
-    #[test]
-    fn capture_restarts_helper_only_after_inactive_grace_and_throttled() {
-        let patient = CAPTURE_RECOVER_AFTER_MS;
-        // 还没到阈值：不动。
-        assert!(!capture_should_restart_helper(59_999, None, 0, patient));
-        // 到阈值且从未重来过：动。
-        assert!(capture_should_restart_helper(60_000, None, 0, patient));
-        // 距上次重来太近：不动（新助手要重新注入 / 握手）。
-        assert!(!capture_should_restart_helper(
-            120_000,
-            Some(59_999),
-            1,
-            patient
-        ));
-        assert!(capture_should_restart_helper(
-            120_000,
-            Some(60_000),
-            1,
-            patient
-        ));
-        // 连续多次无效后降速：同样的"失效很久"不再允许 60 秒一次的快速间隔。
-        assert!(!capture_should_restart_helper(
-            400_000,
-            Some(60_000),
-            3,
-            patient
-        ));
-        assert!(capture_should_restart_helper(
-            400_000,
-            Some(300_000),
-            3,
-            patient
-        ));
-        // 快速档同样受"防抖间隔"约束：第一次动手后不会在 8 秒内再掀一次桌子。
-        let fast = CAPTURE_RECOVER_AFTER_RELAPSE_MS;
-        assert!(capture_should_restart_helper(fast, None, 0, fast));
-        assert!(!capture_should_restart_helper(
-            fast * 2,
-            Some(fast),
-            1,
-            fast
-        ));
-        // 分档常量钉住（前几次快速、之后慢速）。
-        assert_eq!(
-            capture_recover_interval_ms(0),
-            CAPTURE_RECOVER_MIN_INTERVAL_MS
-        );
-        assert_eq!(
-            capture_recover_interval_ms(2),
-            CAPTURE_RECOVER_MIN_INTERVAL_MS
-        );
-        assert_eq!(capture_recover_interval_ms(3), CAPTURE_RECOVER_STEADY_MS);
-        // 阈值本身必须大于「宽限 + 观察间隔」，否则会在助手还在握手时就动手。
-        assert!(CAPTURE_RECOVER_AFTER_MS > AUTO_TRIGGER_CAPTURE_GRACE_MS);
-        assert!(CAPTURE_RECOVER_AFTER_MS >= AUTO_TRIGGER_WATCH_MS);
-    }
-
-    /// 启动对账"为什么把开关关掉"的发布通道（issue #264 附加观察甲）。
-    ///
-    /// 判据只此一处：界面只问"有没有原因"，原因 token 只进日志与诊断串。
-    #[test]
-    fn capture_revoke_round_trips_through_the_published_slot() {
-        let slot = std::sync::atomic::AtomicU8::new(0);
-        assert_eq!(CaptureRevoke::current(&slot), CaptureRevoke::None);
-        for revoke in [
-            CaptureRevoke::TaskMissing,
-            CaptureRevoke::ReauthMarker,
-            CaptureRevoke::TaskTargetMismatch,
-            CaptureRevoke::TaskPowerPolicyMismatch,
-            CaptureRevoke::Unsupported,
-            CaptureRevoke::TaskUnusable,
-        ] {
-            revoke.publish(&slot);
-            assert_eq!(CaptureRevoke::current(&slot), revoke);
-            assert_ne!(revoke.as_str(), "none", "有原因就必须给出 token");
-        }
-        // 未知编码按"没发生"处理：界面一个字都不显示，绝不猜原因。
-        slot.store(200, Ordering::Relaxed);
-        assert_eq!(CaptureRevoke::current(&slot), CaptureRevoke::None);
-        // 重新开启成功后回到 none（界面提示随之消失）。
-        CaptureRevoke::None.publish(&slot);
-        assert_eq!(CaptureRevoke::current(&slot).as_str(), "none");
-    }
-
-    /// `/end` 之后等旧助手退出：必须有上限，且读不到 pid 不白等（issue #264 小项）。
-    #[cfg(windows)]
-    #[test]
-    fn helper_exit_wait_is_bounded_and_reads_liveness() {
-        // 本进程一定活着：等不到，但必须在上限附近返回 false（不能挂住对账线程）。
-        let started = std::time::Instant::now();
-        assert!(!wait_helper_exit(std::process::id(), 120));
-        assert!(started.elapsed() >= std::time::Duration::from_millis(100));
-        // 进程号 0 = 读不到 pid：直接放行，不白等。
-        let started = std::time::Instant::now();
-        assert!(wait_helper_exit(0, 5_000));
-        assert!(started.elapsed() < std::time::Duration::from_millis(200));
-        // 不存在的进程号：立刻判"已退出"。
-        assert!(wait_helper_exit(0xFFFF_FFFE, 500));
-    }
-
-    /// 界面读的「实际生效状态」按**所有权**判，不按开关位置（2026-10-13 现场：
-    /// 开关显示已开启、功能静默失效 2.5 天）。界面只在 `inactive` 时显示提示，
-    /// 所以这一档的边界必须钉死：`active` 要有所有权、`starting` 不给文案。
-    #[test]
-    fn capture_health_reflects_ownership_not_switch_position() {
-        // 开关关着：off（对账 standby）。
-        assert_eq!(
-            capture_health_for_round(false, true, 12, true),
-            CaptureHealth::Off
-        );
-        // 真接管：active。
-        assert_eq!(
-            capture_health_for_round(true, true, 12, false),
-            CaptureHealth::Active
-        );
-        // 「没生效」优先于「有所有权」：所有权只说明三键接管成立；报告层合成的
-        // 按下生效判定失败时（2026-10-14），功能其实没生效，界面必须显示提示。
-        assert_eq!(
-            capture_health_for_round(true, true, 12, true),
-            CaptureHealth::Inactive
-        );
-        // 有目标、过宽限仍没人接管：inactive（界面此时才显示提示）。
-        assert_eq!(
-            capture_health_for_round(true, true, 0, true),
-            CaptureHealth::Inactive
-        );
-        // 助手刚连上、还在宽限内：starting（不显示文案）。
-        assert_eq!(
-            capture_health_for_round(true, true, 0, false),
-            CaptureHealth::Starting
-        );
-        // 助手没连上 / 桥不在监听：starting。
-        assert_eq!(
-            capture_health_for_round(true, false, 0, true),
-            CaptureHealth::Starting
-        );
-        // 发布 → 读取往返，且 token 与前端 `Rc003CaptureHealth` 逐字对应。
-        let slot = std::sync::atomic::AtomicU8::new(0);
-        CaptureHealth::Inactive.publish(&slot);
-        assert_eq!(CaptureHealth::current(&slot), CaptureHealth::Inactive);
-        assert_eq!(CaptureHealth::current(&slot).as_str(), "inactive");
-        assert_eq!(CaptureHealth::Off.as_str(), "off");
-        assert_eq!(CaptureHealth::Starting.as_str(), "starting");
-        assert_eq!(CaptureHealth::Active.as_str(), "active");
-    }
-
-    /// 助手反复「连上就走」必须能被累计接受次数识别（issue #291）。
-    ///
-    /// 现场形态：助手每轮启动 → 握手成功 → 因端口绑不上退出，对账在
-    /// `Connected → Trigger` 之间横跳，`consecutive` 每次归零（既到不了兜底轮，
-    /// 也永远过不了 20 s 生效宽限），界面于是长期停在"不显示文案"的 `starting`。
-    #[test]
-    fn helper_accept_streak_detects_startup_that_never_takes_ownership() {
-        // 正常启动：第一次被接受就拿到所有权 → 计数必须归零。这也是阳性对照：
-        // 若这里不为 0，说明判据只看"有没有增长"，会把健康启动报成失败。
-        assert_eq!(advance_helper_accept_streak(0, 0, 1, 3), (0, 1));
-        // 反复失败：每轮增长一次，所有权始终为空。
-        let (streak, seen) = advance_helper_accept_streak(0, 0, 1, 0);
-        assert_eq!((streak, seen), (1, 1));
-        let (streak, seen) = advance_helper_accept_streak(streak, seen, 2, 0);
-        assert_eq!((streak, seen), (2, 2));
-        // 两轮还不够：这是"助手慢启动中"与"根本没起来"的边界。
-        assert!(!helper_startup_failing(2));
-        let (streak, seen) = advance_helper_accept_streak(streak, seen, 3, 0);
-        assert_eq!((streak, seen), (3, 3));
-        assert!(helper_startup_failing(streak));
-        // 一旦接管过（任何所有权），失败史必须清零：否则提示会挂在恢复之后。
-        assert_eq!(advance_helper_accept_streak(streak, seen, 4, 3), (0, 4));
-        // 桥重启让累计值回退：只跟基线、不清计数，否则永远攒不到阈值。
-        assert_eq!(advance_helper_accept_streak(2, 9, 4, 0), (2, 4));
-        // 同一个累计值重复观察不重复计数（对账每轮都会读同一个快照）。
-        assert_eq!(advance_helper_accept_streak(1, 5, 5, 0), (1, 5));
-    }
-
-    /// 2026-11-25：助手一次都没连上（accepted_total 恒 0、没有任何 [ENV]/[APP-BRIDGE]）
-    /// 时，接受次数判据永远不触发；必须看连续触发轮数，否则界面永远停在 starting
-    /// （不显示文案），用户只看到"开关开着、豆包没反应"。
-    #[test]
-    fn helper_not_connected_failing_starts_after_planned_rounds() {
-        assert!(!helper_not_connected_failing(0));
-        assert!(!helper_not_connected_failing(
-            HELPER_NOT_CONNECTED_INACTIVE_ROUNDS - 1
-        ));
-        assert!(helper_not_connected_failing(
-            HELPER_NOT_CONNECTED_INACTIVE_ROUNDS
-        ));
-        assert!(helper_not_connected_failing(
-            HELPER_NOT_CONNECTED_INACTIVE_ROUNDS + 1
-        ));
-        assert_eq!(HELPER_NOT_CONNECTED_INACTIVE_ROUNDS, 5);
-    }
-
-    /// 启动失败只压「没有所有权」的轮次（issue #291）。
-    ///
-    /// 界面只在 `inactive` 时出文案，所以这条边界必须钉死：把助手反复启动失败
-    /// 变成 `inactive` 才能让用户看到提示，而接管成功后必须立刻回 `active`。
-    #[test]
-    fn startup_failure_only_overrides_health_without_ownership() {
-        // 开着、桥没连上：正常是 starting（无文案）→ 反复失败后必须是 inactive。
-        assert_eq!(
-            capture_health_with_startup_failure(CaptureHealth::Starting, true, 0),
-            CaptureHealth::Inactive
-        );
-        // 已经接管：保持 active，不能被失败史压住。
-        assert_eq!(
-            capture_health_with_startup_failure(CaptureHealth::Active, true, 3),
-            CaptureHealth::Active
-        );
-        // 开关关着：保持 off（关着不显示提示）。
-        assert_eq!(
-            capture_health_with_startup_failure(CaptureHealth::Off, true, 0),
-            CaptureHealth::Off
-        );
-        // 没有失败史：原样返回（不会把正常启动误报成 inactive）。
-        assert_eq!(
-            capture_health_with_startup_failure(CaptureHealth::Starting, false, 0),
-            CaptureHealth::Starting
-        );
-        assert_eq!(HELPER_STARTUP_FAILURE_ACCEPTS, 3);
-    }
-
-    /// 「没生效的原因」必须与前端类型逐字对应，且只在助手反复启动失败时为真（#291）。
-    ///
-    /// 这条通道决定界面说"关掉再打开"还是"别的程序占用了它需要的东西"——两者对
-    /// 端口被系统保留的机器是完全不同的建议，token 写错会让提示重新变成误导。
-    #[test]
-    fn capture_unavailable_token_matches_frontend_contract() {
-        assert_eq!(
-            CaptureUnavailable::from_startup_failing(false),
-            CaptureUnavailable::None
-        );
-        assert_eq!(
-            CaptureUnavailable::from_startup_failing(true),
-            CaptureUnavailable::StartupFailing
-        );
-        // 与前端 `Rc003CaptureUnavailable` 逐字对应。
-        assert_eq!(CaptureUnavailable::None.as_str(), "none");
-        assert_eq!(
-            CaptureUnavailable::StartupFailing.as_str(),
-            "startup_failing"
-        );
-        // 发布 → 读取往返（界面读的就是这条通道）。
-        let slot = std::sync::atomic::AtomicU8::new(CaptureUnavailable::None as u8);
-        CaptureUnavailable::StartupFailing.publish(&slot);
-        assert_eq!(
-            CaptureUnavailable::current(&slot),
-            CaptureUnavailable::StartupFailing
-        );
-        CaptureUnavailable::None.publish(&slot);
-        assert_eq!(CaptureUnavailable::current(&slot), CaptureUnavailable::None);
-    }
-
-    /// 「按下后报告层没有真的改写」也算"没生效"（2026-10-14）：连续缺失达到阈值时，
-    /// 界面提示与自动重来必须能触发——即使所有权心跳一切正常（2026-10-14 现场形态：
-    /// hb lease 全绿、ownership_resumed，但一次 replace 都没有，语音键静默失效）。
-    #[test]
-    fn capture_inactive_requires_consecutive_missing_voice_effects() {
-        // 单次缺失不算（可能是检查窗口内的一次抖动），连续两次才算。
-        assert!(!capture_inactive_due_to_missing_voice_effect(0));
-        assert!(!capture_inactive_due_to_missing_voice_effect(1));
-        assert!(capture_inactive_due_to_missing_voice_effect(2));
-        assert!(capture_inactive_due_to_missing_voice_effect(5));
-        assert_eq!(VOICE_EFFECT_MISSING_STREAK_THRESHOLD, 2);
-    }
-
-    /// 兜底失败行必须自带"差在哪一步"的对账字段（2026-10-01 现场教训：
-    /// 只有 `helper_still_not_connected` 时，读日志分不出"助手没来"和
-    /// "来了被拒"）。字段名与取值在这里钉死，防止有人精简掉。
-    #[test]
-    fn bridge_health_summary_keeps_rejection_and_connection_counters() {
-        let snapshot = BridgeSnapshot {
-            phase: BridgePhase::Listening,
-            port: 6056,
-            helper_pid: 0,
-            accepted_total: 2,
-            denied_total: 3,
-            replaced_total: 1,
-            malformed_total: 0,
-            ..BridgeSnapshot::default()
-        };
-        let line = bridge_health_summary(&snapshot);
-        assert!(line.contains("bridge_phase=listening"), "{line}");
-        assert!(line.contains("bridge_port=6056"), "{line}");
-        assert!(line.contains("accepted_total=2"), "{line}");
-        assert!(line.contains("denied_total=3"), "{line}");
-        assert!(line.contains("replaced_total=1"), "{line}");
-        assert!(line.contains("malformed_total=0"), "{line}");
-        assert!(line.contains("helper_pid=0"), "{line}");
-        // 隐私边界：不含路径、不含 token。
-        assert!(!line.contains(":\\"), "{line}");
-        assert!(!line.contains("token"), "{line}");
-    }
-
-    /// 仿真平台的桥快照恒为 `stopped`：自动拉起必须在触发前就判定放弃，
-    /// 保证 CI 的 runtime-simulation 不会执行真实的 `schtasks /run`。
-    #[test]
-    fn auto_trigger_check_aborts_on_simulation_default_snapshot() {
-        assert_eq!(
-            classify_auto_trigger(&BridgeSnapshot::default()),
-            AutoTriggerCheck::Abort
-        );
-    }
-
-    /// 常驻对账的单轮路由（2026-10-04「重启后自动恢复」）：
-    /// 用户意图优先——开关关着时即便桥在监听也绝不触发（不得顶掉「关闭」）；
-    /// 桥不在监听时触发无意义（也保证 CI 仿真不去碰真实计划任务）。
-    #[test]
-    fn reconcile_round_requires_enabled_switch_and_listening_bridge() {
-        assert_eq!(
-            decide_reconcile_round(false, AutoTriggerCheck::Retry),
-            ReconcileAction::Standby
-        );
-        assert_eq!(
-            decide_reconcile_round(false, AutoTriggerCheck::Connected),
-            ReconcileAction::Standby
-        );
-        assert_eq!(
-            decide_reconcile_round(false, AutoTriggerCheck::Abort),
-            ReconcileAction::Standby
-        );
-        assert_eq!(
-            decide_reconcile_round(true, AutoTriggerCheck::Retry),
-            ReconcileAction::Trigger
-        );
-        assert_eq!(
-            decide_reconcile_round(true, AutoTriggerCheck::Connected),
-            ReconcileAction::Connected
-        );
-        assert_eq!(
-            decide_reconcile_round(true, AutoTriggerCheck::Abort),
-            ReconcileAction::WaitBridge
-        );
-    }
-
-    /// 常驻对账的节奏：前几轮 5 秒快速重试，兜底轮之后进入 30 秒稳态——
-    /// 重启后设备晚到（遥控器未唤醒）时不再一次性放弃（旧实现约 25 秒后
-    /// 就不再拉起，开关会永远停在「正在启动」）。
-    #[test]
-    fn auto_trigger_rhythm_is_rapid_then_steady() {
-        for attempt in 1..=AUTO_TRIGGER_RAPID_ATTEMPTS {
-            assert_eq!(
-                auto_trigger_retry_delay_ms(attempt),
-                AUTO_TRIGGER_RAPID_MS,
-                "attempt={attempt}"
-            );
-        }
-        assert_eq!(
-            auto_trigger_retry_delay_ms(AUTO_TRIGGER_ESCALATE_ATTEMPT),
-            AUTO_TRIGGER_RAPID_MS,
-            "兜底轮仍按快速节奏，之后才进入稳态"
-        );
-        assert_eq!(
-            auto_trigger_retry_delay_ms(AUTO_TRIGGER_ESCALATE_ATTEMPT + 1),
-            AUTO_TRIGGER_STEADY_MS
-        );
-        assert_eq!(
-            auto_trigger_retry_delay_ms(u32::MAX),
-            AUTO_TRIGGER_STEADY_MS
-        );
-        assert!(AUTO_TRIGGER_STEADY_MS >= AUTO_TRIGGER_RAPID_MS);
-    }
-
-    /// 兜底只在计划轮次发生：第 5 轮与稳态每 10 轮。既不放过卡住的任务实例
-    /// （`IgnoreNew` 下每次 `/run` 都被拒），也不每轮都 `/end` 干扰一个可能
-    /// 正在正常注入 / 等待 hello 的助手。
-    #[test]
-    fn auto_trigger_escalates_only_at_planned_rounds() {
-        for attempt in 1..AUTO_TRIGGER_ESCALATE_ATTEMPT {
-            assert!(!auto_trigger_should_escalate(attempt), "attempt={attempt}");
-        }
-        assert!(auto_trigger_should_escalate(AUTO_TRIGGER_ESCALATE_ATTEMPT));
-        for attempt in (AUTO_TRIGGER_ESCALATE_ATTEMPT + 1)..AUTO_TRIGGER_REESCALATE_EVERY {
-            assert!(!auto_trigger_should_escalate(attempt), "attempt={attempt}");
-        }
-        assert!(auto_trigger_should_escalate(AUTO_TRIGGER_REESCALATE_EVERY));
-        assert!(auto_trigger_should_escalate(
-            AUTO_TRIGGER_REESCALATE_EVERY * 5
-        ));
-    }
-
-    /// 日志折叠：前 3 轮与每 10 轮各一条，稳态不刷屏；`attempt=` 字段保证
-    /// 任何时刻都能从日志恢复出「已经连续重试了多少轮」。
-    #[test]
-    fn auto_trigger_logging_folds_but_stays_auditable() {
-        assert!(auto_trigger_attempt_should_log(1));
-        assert!(auto_trigger_attempt_should_log(2));
-        assert!(auto_trigger_attempt_should_log(3));
-        for folded in 4..AUTO_TRIGGER_LOG_EVERY {
-            assert!(!auto_trigger_attempt_should_log(folded), "attempt={folded}");
-        }
-        assert!(auto_trigger_attempt_should_log(AUTO_TRIGGER_LOG_EVERY));
-        assert!(auto_trigger_attempt_should_log(AUTO_TRIGGER_LOG_EVERY * 3));
-    }
-
-    /// 对账睡眠可被打断（2026-10-14 现场）：enable/disable 命令发出唤醒信号后，对账线程
-    /// 必须立刻醒来重查状态，而不是把最长 30 秒的 Standby/Watch 睡满——否则"刚开启要等
-    /// 半分钟才触发重试"（现场实测 9.1 秒才等到又一个 tick）、"刚关闭界面状态慢半拍"。
-    #[test]
-    fn reconcile_sleep_wakes_on_signal_and_expires_on_deadline() {
-        // 信号未变、未到点 → 继续睡。
-        assert!(!reconcile_sleep_step(5, 5, 0, 1_000));
-        // 信号变化 → 立刻醒（哪怕还剩整段时长）。
-        assert!(reconcile_sleep_step(6, 5, 0, 1_000));
-        // 到点 / 超时 → 醒。
-        assert!(reconcile_sleep_step(5, 5, 1_000, 1_000));
-        assert!(reconcile_sleep_step(5, 5, 1_200, 1_000));
-        // 两个条件同时满足 → 醒。
-        assert!(reconcile_sleep_step(6, 5, 2_000, 1_000));
-    }
-
-    /// `interruptible_reconcile_sleep` 的运行时语义（2026-10-14 复核补充，2026-10-15
-    /// 增加唤醒原因）：到点 = `Timeout`；开关动作 = `Command`；系统唤醒 = `Resume`。
-    /// 用全局计数——仅本测试触碰它们（对账线程不在测试里跑）。
-    #[test]
-    fn interruptible_sleep_wakes_early_and_reports_why() {
-        let mut seen = CAPTURE_RECONCILE_WAKE.load(Ordering::Relaxed);
-        let mut resume = sayall_windows::wake_signal::resume_generation();
-
-        // 到点路径：没有任何唤醒信号 → 正常到点。
-        let started = std::time::Instant::now();
-        assert_eq!(
-            interruptible_reconcile_sleep(50, &mut seen, &mut resume),
-            ReconcileWake::Timeout
-        );
-        assert!(started.elapsed() >= std::time::Duration::from_millis(50));
-
-        // 开关动作路径：10 秒的睡眠在 ~100ms 后被打断。
-        let handle = std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            wake_capture_reconcile();
-        });
-        let started = std::time::Instant::now();
-        assert_eq!(
-            interruptible_reconcile_sleep(10_000, &mut seen, &mut resume),
-            ReconcileWake::Command
-        );
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
-        handle.join().unwrap();
-
-        // 系统唤醒路径（issue #264）：短信标与开关动作同样能提前结束睡眠。
-        let handle = std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            sayall_windows::wake_signal::note_system_resume();
-        });
-        let started = std::time::Instant::now();
-        assert_eq!(
-            interruptible_reconcile_sleep(10_000, &mut seen, &mut resume),
-            ReconcileWake::Resume
-        );
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
-        handle.join().unwrap();
-    }
-
-    /// 唤醒原因的分类优先级（纯函数）：开关动作带用户意图，优先于系统事件。
-    #[test]
-    fn reconcile_wake_reason_prefers_user_command() {
-        assert_eq!(classify_reconcile_wake(true, true), ReconcileWake::Command);
-        assert_eq!(classify_reconcile_wake(false, true), ReconcileWake::Resume);
-        assert_eq!(
-            classify_reconcile_wake(false, false),
-            ReconcileWake::Timeout
-        );
-    }
-
-    /// 恢复阈值的分叉（纯函数，issue #264）：**"起来过又断了"不该等 60 秒**。
-    ///
-    /// 现场：睡眠唤醒后宿主被重建，agent 退出、所有权立刻释放；检测只花了 0.66 秒，
-    /// 却因为阈值是固定的 60 秒，用户从睡眠到语音键可用共等 84 秒。
-    #[test]
-    fn capture_recover_waits_long_only_when_it_never_worked() {
-        // 从来没接管过（设备还没枚举、助手正在注入/握手）：耐心等满 60 秒。
-        assert_eq!(capture_recover_after_ms(false, 0), CAPTURE_RECOVER_AFTER_MS);
-        // 接管过、现在所有权空了（宿主重建 / agent 退出）：快速动手。
-        assert_eq!(
-            capture_recover_after_ms(true, 0),
-            CAPTURE_RECOVER_AFTER_RELAPSE_MS
-        );
-        assert!(CAPTURE_RECOVER_AFTER_RELAPSE_MS < CAPTURE_RECOVER_AFTER_MS);
-        // 所有权还在（`voice_synth_no_effect` 形态：链路在、改写没发生）：仍按长阈值，
-        // 避免两次快速按下就掀桌子。
-        assert_eq!(capture_recover_after_ms(true, 4), CAPTURE_RECOVER_AFTER_MS);
-        // 失效期间的观察节奏必须快于正常观察窗，否则"看到恢复"仍要等 15 秒。
-        assert!(CAPTURE_WATCH_INACTIVE_MS < AUTO_TRIGGER_WATCH_MS);
-    }
-
-    /// 助手设备节点恢复期间暂缓重启（2026-10-21）：`remove-device` 可能 60 秒以上，
-    /// 不能按 60 秒的捕获失效阈值把正在恢复的助手 `/end` 掉；但恢复挂死时必须保留兜底。
-    #[test]
-    fn helper_device_recovery_suspends_capture_restart_for_a_bounded_window() {
-        // 恢复进行中：年龄未到上限都等；没有年龄（旧助手没上报）也按"正在恢复"处理。
-        assert!(capture_recovery_grace_active(true, Some(0), None));
-        assert!(capture_recovery_grace_active(true, None, None));
-        assert!(!capture_recovery_grace_active(
-            true,
-            Some(CAPTURE_RECOVER_RECOVERY_GRACE_MS),
-            None
-        ));
-        // 恢复刚结束：留一段尾巴给注入/握手。
-        assert!(capture_recovery_grace_active(false, None, Some(0)));
-        assert!(!capture_recovery_grace_active(
-            false,
-            None,
-            Some(CAPTURE_RECOVER_RECOVERY_TAIL_MS)
-        ));
-        // 没恢复过：恢复正常判定。
-        assert!(!capture_recovery_grace_active(false, None, None));
-        // 两个窗口的量级关系：宽限必须覆盖 60 秒失效阈值；尾巴必须覆盖助手
-        // 默认 30 秒 agent 握手窗口，且短于宽限。
-        assert!(CAPTURE_RECOVER_RECOVERY_GRACE_MS > CAPTURE_RECOVER_AFTER_MS);
-        assert!(CAPTURE_RECOVER_RECOVERY_TAIL_MS >= 30_000);
-        assert!(CAPTURE_RECOVER_RECOVERY_TAIL_MS < CAPTURE_RECOVER_RECOVERY_GRACE_MS);
-    }
-
-    /// 唤醒后的重连不该重发"等新实例注入"的宽限（issue #264）。
-    ///
-    /// 现场：唤醒后 0.4 秒助手就重连了，对账这一轮多半正好停在"桥在监听、助手没连上"
-    /// 的窗口里；若照旧把 20 秒宽限重新起算，用户等于又被关在门外 20 秒。
-    #[test]
-    fn wake_reconnect_keeps_the_grace_clock_it_already_served() {
-        // 唤醒轮 + 睡眠前生效过 + 没重启过助手 ⇒ 保留锚点（不重发宽限）。
-        assert!(capture_grace_survives_resume(true, true, 0));
-        // 不是唤醒轮（助手崩溃 / 被结束）⇒ 重发，等新实例注入。
-        assert!(!capture_grace_survives_resume(false, true, 0));
-        // 睡眠前也没生效过 ⇒ 重发（本来就没给出过宽限）。
-        assert!(!capture_grace_survives_resume(true, false, 0));
-        // 我们刚重启过助手 ⇒ 重发（新实例正在注入，不能立刻判失效）。
-        assert!(!capture_grace_survives_resume(true, true, 1));
-        // 锚点重发规则本身：首次启用 / 刚重启过才重发。
-        assert!(capture_grace_anchor_moves(false, 0));
-        assert!(capture_grace_anchor_moves(true, 1));
-        assert!(!capture_grace_anchor_moves(true, 0));
     }
 
     /// 版本号唯一来源（2026-09-30 收敛）：安装包名、exe 版本资源、关于页显示、
@@ -8905,20 +6694,101 @@ mod tests {
         }
     }
 
-    /// 2026-11-26 现场：覆盖安装保留旧 WUDFHost Gadget，全键支持永久
-    /// `no_authenticated_agent`；卸载重装（`[TAP] resident=0`）才恢复。
-    /// 安装器必须在覆盖文件后留下升级清理标记，让新助手第一次启动时
-    /// 释放旧宿主/设备环并重建运行时目录。
+    /// 2026-12-10：彻底 frida-free。升级安装必须显式删除旧版本留下的
+    /// sayall-helper*.exe / frida-gadget*.dll 与计划任务/运行目录；新机器无痕迹
+    /// 时整段跳过。安装目录的负向断言见 verify-installed-payload-set.ps1。
     #[test]
-    fn installer_marks_upgrade_for_a_clean_helper_runtime() {
+    fn installer_removes_legacy_frida_helper_payload() {
+        // 阶段一（PREINSTALL）：拷贝新文件前停旧助手并删任务。
+        let stop = macro_body(INSTALLER_HOOKS, "SayAllStopLegacyHelper");
+        for token in [
+            "SayAll RC003 Helper",
+            "rc003-capture-stop",
+            "schtasks /end",
+            "schtasks /delete",
+            "taskkill /F /IM \"${SAYALL_HELPER_IMAGE}\"",
+        ] {
+            assert!(stop.contains(token), "旧 Helper 停止宏缺少 `{token}`");
+        }
         let preinstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREINSTALL");
         assert!(
-            preinstall.contains("rc003-upgrade-cleanup"),
-            "覆盖升级必须写 rc003-upgrade-cleanup 标记，和卸载清理走同一条宿主释放路径"
+            preinstall.contains("!insertmacro SayAllStopLegacyHelper install"),
+            "PREINSTALL 必须在拷贝文件前停止旧 Helper"
+        );
+
+        // 痕迹探测（两阶段共用）：只有发现旧 Helper 痕迹才处理，新机器文件删除零动作。
+        let detect = macro_body(INSTALLER_HOOKS, "SayAllDetectLegacyHelper");
+        assert!(
+            detect.contains("System32\\Tasks\\SayAll RC003 Helper"),
+            "旧 Helper 痕迹探测必须检查计划任务文件"
+        );
+
+        // 阶段二（POSTINSTALL / PREUNINSTALL）：驱逐 Frida 宿主并删旧载荷。
+        let helper = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyHelper");
+        for token in [
+            "SayAll RC003 Helper",
+            "rc003-helper",
+            "rc003-helper.old",
+            "schtasks /delete",
+            "--cleanup-helper",
+            // 只删文件不够：仍映射旧 Gadget 的 WUDFHost 必须被驱逐。
+            "--cleanup-frida-host",
+            // 升级/卸载后安装目录不得残留任何旧载荷；锁住的登记到重启删除。
+            "Delete /REBOOTOK \"$INSTDIR\\${SAYALL_HELPER_IMAGE}\"",
+            "Delete /REBOOTOK \"$INSTDIR\\${SAYALL_HELPER_IMAGE_ARM64}\"",
+            "Delete /REBOOTOK \"$INSTDIR\\${SAYALL_GADGET_IMAGE}\"",
+            "Delete /REBOOTOK \"$INSTDIR\\${SAYALL_GADGET_IMAGE_ARM64}\"",
+            "taskkill /F /IM \"${SAYALL_HELPER_IMAGE}\"",
+            "rc003-reauth-required",
+            "rc003-bridge.ini",
+        ] {
+            assert!(helper.contains(token), "旧 Helper 清理宏缺少 `{token}`");
+        }
+        assert!(
+            macro_body(INSTALLER_HOOKS, "NSIS_HOOK_POSTINSTALL")
+                .contains("!insertmacro SayAllRemoveLegacyHelper install"),
+            "POSTINSTALL 必须驱逐 Frida 宿主并删除旧载荷（覆盖/应用内升级同路径）"
         );
         assert!(
-            preinstall.contains("SayAllStopHelper install 0"),
-            "写标记前必须让旧助手退出，避免它继续 attach 旧 tap"
+            macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL")
+                .contains("!insertmacro SayAllRemoveLegacyHelper uninstall"),
+            "PREUNINSTALL 必须执行同一套宿主驱逐与旧载荷删除"
+        );
+        assert!(
+            !INSTALLER_HOOKS.contains("SayAllStopHelper"),
+            "退役的 SayAllStopHelper（为覆盖新助手而停止旧助手）不得留在安装器里"
+        );
+        for retired in [
+            "SayAllReauthMarkerAge",
+            "SayAllClearFreshReauthMarker",
+            "SayAllResolveUninstallPending",
+        ] {
+            assert!(
+                !INSTALLER_HOOKS.contains(retired),
+                "退役的授权标记链路 `{retired}` 不得留在安装器里"
+            );
+        }
+    }
+
+    /// 2026-12-10：只删文件不够——旧版注入到 WUDFHost 的 Frida Gadget 必须
+    /// 由随包采集器的 `--cleanup-frida-host` 驱逐。安装器与采集器两侧的
+    /// 命令名/模块名在这里交叉钉住，改名即红。
+    #[test]
+    fn installer_evicts_frida_injected_hosts_via_collector() {
+        const COLLECTOR_SOURCE: &str =
+            include_str!("../../crates/sayall-bth-etw-collector/src/main.rs");
+        assert!(
+            INSTALLER_HOOKS.contains("--cleanup-frida-host"),
+            "安装器必须调用采集器驱逐仍加载旧 Gadget 的 WUDFHost"
+        );
+        assert!(
+            COLLECTOR_SOURCE.contains("\"--cleanup-frida-host\""),
+            "采集器必须实现 --cleanup-frida-host"
+        );
+        assert!(
+            COLLECTOR_SOURCE.contains("frida-gadget.dll")
+                && COLLECTOR_SOURCE.contains("frida-gadget-arm64.dll"),
+            "采集器必须按旧 Gadget 的两个文件名精确匹配"
         );
     }
 
@@ -8945,14 +6815,22 @@ mod tests {
         for token in [
             "sc.exe stop",
             "sc.exe delete",
-            "SayAllPhoneVoiceTestSvc",
+            "SayAllService",
+            "SayAllPhoneVoiceTestSvc", // legacy identity removed on uninstall
             "relay.allow",
             "install.log",
+            // 死键兜底：卸载时用随包采集器恢复键盘，并清理意图状态文件。
+            "--d2-restore",
+            "d2.state",
             // 只在真卸载时移除：原位调用（升级/维护卸载）删服务会制造删除竞态。
             "$EXEDIR != $INSTDIR",
         ] {
             assert!(remove.contains(token), "服务卸载宏缺少 `{token}`");
         }
+        assert!(
+            postinstall.contains("etw-reboot-pending"),
+            "POSTINSTALL 首次写入 ETW 配置时必须留下重启标记"
+        );
         let preuninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
         assert!(
             preuninstall.contains("!insertmacro SayAllRemovePhoneService"),
@@ -8965,6 +6843,8 @@ mod tests {
             "UninstallString",
             "ExecWait",
             "DeleteRegKey",
+            // 旧目录里可能残留 frida/helper 载荷：删不掉时交给随包采集器登记重启删除。
+            "--cleanup-helper",
         ] {
             assert!(legacy.contains(token), "旧版清理宏缺少 `{token}`");
         }
@@ -8974,9 +6854,9 @@ mod tests {
         );
     }
 
-    /// 2026-10-08 产品决定（用户明确）：**卸载不再弹窗**——删不掉的东西由提权助手先做
-    /// 设备环释放锁、再删，仍删不掉的一律安排到重启后自动删除。这条断言防止有人
-    /// 再把"未能立即删除"的提示加回来。
+    /// 2026-10-08 产品决定（用户明确）：**卸载不再弹窗**——删不掉的东西登记到
+    /// 重启后自动删除。2026-12-10：退役 Helper 的清理统一走
+    /// SayAllRemoveLegacyHelper（含采集器兜底），不再有 runas 拉起旧助手的路径。
     #[test]
     fn uninstall_never_shows_a_cleanup_message_box() {
         let uninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
@@ -8984,19 +6864,29 @@ mod tests {
             !uninstall.contains("MessageBox"),
             "卸载路径不允许出现 MessageBox（2026-10-08：不把「断开遥控器」推给用户，也不弹窗）"
         );
-        // 清理链路的关键环节仍在：标记 + 提权助手。
         assert!(
-            uninstall.contains("rc003-uninstall-cleanup"),
-            "卸载必须写清理标记，让运行中的助手自清（零 UAC）"
+            uninstall.contains("!insertmacro SayAllRemoveLegacyHelper uninstall"),
+            "卸载必须走统一的旧 Helper 清理宏"
         );
         assert!(
-            uninstall.contains("--uninstall-cleanup"),
-            "卸载必须能拉起提权助手做清理（含需要时的设备环）"
+            !INSTALLER_HOOKS.contains("--uninstall-cleanup"),
+            "退役的提权助手清理通道（runas helper --uninstall-cleanup）不得留在安装器里"
         );
+        let helper = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyHelper");
         assert!(
-            uninstall.contains("rc003-upgrade-cleanup"),
-            "卸载必须删除一次性的覆盖升级清理标记，避免留给下一次安装"
+            helper.contains("--cleanup-helper"),
+            "运行目录删不掉时必须由随包采集器改名 + 登记重启删除"
         );
+        for signal in [
+            "rc003-uninstall-cleanup",
+            "rc003-upgrade-cleanup",
+            "rc003-uninstall-pending",
+        ] {
+            assert!(
+                helper.contains(signal),
+                "退役流程的一次性信号 `{signal}` 必须被清理"
+            );
+        }
     }
 
     /// 安装器宽限必须**明显大于**应用自己的收尾预算，否则应用会在清理完成前被强杀，
@@ -9018,213 +6908,6 @@ mod tests {
         );
     }
 
-    /// 授权语义（2026-09-28 Andy 拍板）：升级/覆盖安装保留授权，卸载撤销，
-    /// 卸载后的重装回落为关闭。实现要点：
-    ///
-    /// 1. 安装路径停助手用 revoke=0，不写标记；卸载路径 revoke=1 写标记
-    ///    （内容 = 卸载时刻 GetTickCount），且不删任务（普通权限删不掉）。
-    /// 2. PREINSTALL 只删除「新鲜」标记——交互升级的旧卸载器先于本钩子运行、
-    ///    秒级前刚写下标记；卸载后重装到达本钩子时的系统状态与升级完全一致，
-    ///    唯一判据是新鲜度，所以删除必须走 SayAllClearFreshReauthMarker
-    ///    （fresh/legacy 才删），**不得**在 PREINSTALL 里无条件 Delete。
-    ///    开关意图由 AppSettings 承载、启动对账回落——安装器不碰设置。
-    /// 3. 原位卸载（双击安装包 → 已安装页选「卸载」，与升级共用原位调用
-    ///    形态）写待决文件；PREINSTALL 见待决即写撤销凭证（**不分版本**）：
-    ///    卸载器已经删除计划任务，按版本「保留授权」会留下 task_missing 且无
-    ///    重授权凭证的半状态（2026-12-05 真机修正）——
-    ///    见 installer_resolves_maintenance_uninstall_via_pending_file。
-    #[test]
-    fn installer_preserves_capture_authorization_on_upgrade() {
-        let install = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREINSTALL");
-        assert!(
-            install.contains("!insertmacro SayAllStopHelper install 0"),
-            "安装路径停助手必须以保留授权的方式（revoke=0），写标记会把开关打回关闭"
-        );
-        assert!(
-            !install.contains("schtasks /delete"),
-            "安装路径不得删授权任务：普通权限删不掉，升级必须保留任务"
-        );
-        // 标记删除必须走带新鲜度判据的宏：无条件 Delete 会把「卸载后重装」
-        // 的撤销凭证一并清掉（幸存任务把授权复活，违背 2026-09-28 语义）。
-        assert!(
-            install.contains("!insertmacro SayAllClearFreshReauthMarker install"),
-            "PREINSTALL 必须经 SayAllClearFreshReauthMarker 删除旧卸载器写下的标记"
-        );
-        assert!(
-            !install.contains(r#"Delete "$LOCALAPPDATA\SayAll\rc003-reauth-required""#),
-            "PREINSTALL 不得无条件 Delete 重授权标记——必须走新鲜度判据宏"
-        );
-        let clear = macro_body(INSTALLER_HOOKS, "SayAllClearFreshReauthMarker");
-        let fresh = clear
-            .find(r#""fresh""#)
-            .expect("清除宏必须按 fresh 判据放行删除");
-        let legacy = clear
-            .find(r#""legacy""#)
-            .expect("清除宏必须兼容旧格式标记（旧版卸载器只出现在本次升级的旧卸载段）");
-        let delete = clear
-            .find(r#"Delete "$LOCALAPPDATA\SayAll\rc003-reauth-required""#)
-            .expect("清除宏应包含标记删除");
-        assert!(
-            fresh < delete && legacy < delete,
-            "标记删除必须位于 fresh/legacy 判据之后"
-        );
-        // 新格式（真卸载凭证）必须被识别为 revoked，且**不进入**可删除集合：
-        // 它是「卸载后重装必须回落关闭」的唯一凭证，删除它授权就会复活。
-        let age = macro_body(INSTALLER_HOOKS, "SayAllReauthMarkerAge");
-        assert!(
-            age.contains("StrCpy $R8 $R9 12") && age.contains(r#""uninstalled=""#),
-            "新鲜度宏必须按 uninstalled= 前缀识别真卸载标记（不依赖 IntOp 对非数字的隐式归零）"
-        );
-        assert!(
-            age.contains(r#""revoked""#),
-            "新鲜度宏必须输出 revoked（真卸载凭证，任何安装不得删除）"
-        );
-        assert!(
-            !clear.contains(r#""revoked""#),
-            "清除宏不得把 revoked（真卸载凭证）纳入删除集合"
-        );
-        let uninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
-        assert!(
-            uninstall.contains("!insertmacro SayAllStopHelper uninstall 1"),
-            "卸载路径必须撤销授权（revoke=1）"
-        );
-        // 重授权标记的写入必须被锁在 revoke=1 的编译期分支里：宏被两条路径
-        // 共享，无条件写入会让升级路径也把开关回落为关闭。
-        let stop = macro_body(INSTALLER_HOOKS, "SayAllStopHelper");
-        let branch = stop
-            .find("!if ${_revoke_auth} == 1")
-            .expect("StopHelper 的重授权标记写入必须用 !if ${{_revoke_auth}} == 1 编译期分支");
-        let endif = stop[branch..]
-            .find("!endif")
-            .map(|offset| branch + offset)
-            .expect("revoke 分支必须有 !endif");
-        let marker = stop
-            .find("rc003-reauth-required")
-            .expect("StopHelper 应包含重授权标记路径（与应用侧逐字符一致）");
-        assert!(
-            marker > branch && marker < endif,
-            "重授权标记写入必须位于 revoke=1 分支内"
-        );
-        // 2026-09-28 真机复测修正：升级路径根本不得写标记——旧卸载器由安装器
-        // 以 `_?=$INSTDIR` 原位调用（$EXEDIR == $INSTDIR），真卸载时 NSIS 先把
-        // 卸载器拷进临时目录（$EXEDIR != $INSTDIR）。
-        let guard = stop[branch..endif]
-            .find("${If} $EXEDIR != $INSTDIR")
-            .map(|offset| branch + offset)
-            .expect("必须用 $EXEDIR != $INSTDIR 区分真卸载与升级原位调用");
-        assert!(
-            marker > guard,
-            "标记写入必须位于 $EXEDIR 守卫之内（升级原位调用不得写标记）"
-        );
-        // 标记内容必须是新格式 `uninstalled=<tick>`：PREINSTALL 见到它必须
-        // 保留，与升级产物（旧格式）不可混淆。
-        assert!(
-            stop[guard..endif].contains(r#"FileWrite $0 "uninstalled=$R8""#),
-            "真卸载标记内容必须是新格式 uninstalled=<tick>"
-        );
-        // 标记内容必须携带卸载时刻的 GetTickCount（新鲜度判据的数据来源）。
-        let tick = stop
-            .find("kernel32::GetTickCount")
-            .expect("卸载器写标记必须记录卸载时刻的 GetTickCount");
-        assert!(
-            tick > guard && tick < endif,
-            "GetTickCount 必须写在 revoke 分支的 $EXEDIR 守卫内（安装路径不写标记）"
-        );
-        // 2026-09-28 二次定稿：原位调用（升级卸载 / 维护卸载共用形态）写
-        // 待决文件而非标记——直接写标记会让升级把授权打回关闭，什么都不写
-        // 会让维护卸载的撤销丢失。真卸载分支还要清掉残留待决（被撤销凭证
-        // 取代）。
-        let else_branch = stop[guard..endif]
-            .find("${Else}")
-            .map(|offset| guard + offset)
-            .expect("原位调用必须有 ${Else} 分支处理待决文件");
-        let pending_write = stop
-            .find(r#"FileWrite $0 "pending-uninstall=${VERSION}""#)
-            .expect("原位调用必须写待决文件 pending-uninstall=<版本>");
-        assert!(
-            pending_write > else_branch && pending_write < endif,
-            "待决文件写入必须位于 $EXEDIR == $INSTDIR（Else）分支内——真卸载分支写的是撤销凭证"
-        );
-        let pending_delete = stop
-            .find(r#"Delete "$LOCALAPPDATA\SayAll\rc003-uninstall-pending""#)
-            .expect("真卸载分支必须清掉残留的待决文件");
-        assert!(
-            pending_delete > guard && pending_delete < else_branch,
-            "待决文件清理必须位于真卸载分支（撤销凭证取代一切待决）"
-        );
-    }
-
-    /// 提权 Helper 可能不被普通权限安装器的 `FindProcessCurrentUser` 枚举到。
-    /// 只看进程就继续覆盖会落进 NSIS 自带的“无法打开要写入的文件”弹窗；
-    /// StopHelper 必须再以安装目标本身的写锁作为最终外部判据。
-    #[test]
-    fn installer_waits_for_helper_image_lock_before_overwrite() {
-        let stop = macro_body(INSTALLER_HOOKS, "SayAllStopHelper");
-        let process_probe = stop
-            .rfind("FindProcessCurrentUser")
-            .expect("StopHelper 必须保留进程退出探测");
-        let existing_guard = stop
-            .find(r#"IfFileExists "$INSTDIR\sayall-helper.exe""#)
-            .expect("首次安装不得为探测写锁而创建空 helper，必须先检查文件存在");
-        let lock_probe = stop
-            .find(r#"FileOpen $0 "$INSTDIR\sayall-helper.exe" a"#)
-            .expect("StopHelper 必须直接探测目标 helper 的写锁");
-        assert!(
-            process_probe < existing_guard && existing_guard < lock_probe,
-            "文件锁探测必须在进程等待之后，并受文件存在判据保护"
-        );
-        assert!(
-            stop[lock_probe..].contains("Abort"),
-            "写锁在预算内仍未释放时必须中止，不得继续到覆盖写弹窗"
-        );
-    }
-
-    /// 原位卸载（双击安装包 → 已安装页选「卸载」）在生成的 installer.nsi
-    /// 里与升级共用同一原位调用形态（PageLeaveReinstall → reinst_uninstall，
-    /// `_?=$INSTDIR`），且卸载成功后向导**继续走安装节**（不退出）。撤销只能
-    /// 由 PREINSTALL 裁决：待决文件存在 = 原位卸载器已删除计划任务，必须写
-    /// 撤销凭证——**不分版本**（2026-12-05 真机：1.9.41 维护卸载 → 装 1.9.43
-    /// 曾按「升级」保留授权，留下 task_missing 且无重授权凭证的半状态）。
-    #[test]
-    fn installer_resolves_maintenance_uninstall_via_pending_file() {
-        let resolve = macro_body(INSTALLER_HOOKS, "SayAllResolveUninstallPending");
-        // 裁决只认「待决文件是否存在」：版本号不能推翻「任务已删」的事实。
-        assert!(
-            !resolve.contains(r#"${If} $R9 == "pending-uninstall=${VERSION}""#),
-            "裁决宏不得再按待决版本分流：任何原位卸载都必须撤销授权"
-        );
-        let pending_read = resolve
-            .find(r#"FileOpen $0 "$LOCALAPPDATA\SayAll\rc003-uninstall-pending" r"#)
-            .expect("裁决宏必须以读取待决文件作为存在性判据");
-        // 撤销凭证必须在待决文件存在分支内写出（新格式，任何安装不得删除）。
-        let marker = resolve
-            .find(r#"FileWrite $0 "uninstalled=$R8""#)
-            .expect("原位卸载裁决必须写 uninstalled= 撤销凭证");
-        assert!(
-            marker > pending_read,
-            "撤销凭证必须在确认待决文件存在之后写出"
-        );
-        // 待决文件必须无条件清理：它只是「原位卸载刚发生」的瞬时信号，
-        // 不承载跨安装语义（跨安装凭证只有 uninstalled= 标记）
-        let cleanup = resolve
-            .find(r#"Delete "$LOCALAPPDATA\SayAll\rc003-uninstall-pending""#)
-            .expect("待决文件必须在裁决后删除");
-        assert!(cleanup > marker, "待决文件清理必须位于撤销凭证之后");
-        // PREINSTALL 必须先裁决、后过渡清理：裁决写下的凭证是 revoked 新格式，
-        // 过渡清理（fresh/legacy 判据）不会碰它——顺序即语义。
-        let install = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREINSTALL");
-        let resolve_ins = install
-            .find("!insertmacro SayAllResolveUninstallPending install")
-            .expect("PREINSTALL 必须执行原位卸载裁决");
-        let clear_ins = install
-            .find("!insertmacro SayAllClearFreshReauthMarker install")
-            .expect("PREINSTALL 必须执行过渡清理");
-        assert!(
-            resolve_ins < clear_ins,
-            "裁决必须先于过渡清理执行（顺序即语义，见裁决宏说明）"
-        );
-    }
-
     /// 三键默认开启（2026-12-05 产品决定）：安装授权内直接写 BthPort 敏感日志
     /// 配置（与 `bthport_etw::read_registry_state` 的三项逐字一致），卸载撤销。
     #[test]
@@ -9243,6 +6926,39 @@ mod tests {
                 "POSTINSTALL 必须写入 BthPort 配置 {name}（三键默认开启）"
             );
         }
+        // 重启标记必须覆盖三项：只查 EtwLogSensitiveData 会漏掉另外两项被清理、
+        // 但蓝牙栈仍需重启才能读到新值的情况（2026-12-10 审计）。
+        for (register, name) in [
+            ("$R9", "EtwLogSensitiveData"),
+            ("$R6", "MaxEtwBytes"),
+            ("$R5", "EtwDropLargeEvents"),
+        ] {
+            let line = format!(
+                r#"ReadRegDWORD {register} HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "{name}""#
+            );
+            assert!(
+                post.contains(&line),
+                "POSTINSTALL 必须读取 BthPort 配置 {name} 判断是否需要重启标记"
+            );
+        }
+        assert!(
+            post.contains("${OrIf} $R6 < 1024") && post.contains("${OrIf} $R5 != 0"),
+            "重启标记必须在 MaxEtwBytes/EtwDropLargeEvents 不满足时也落下"
+        );
+        assert!(
+            post.contains(r#"${OrIf} $R6 == """#) && post.contains(r#"${OrIf} $R5 == """#),
+            "重启标记必须把缺失（空值）按“配置不全”处理"
+        );
+        assert!(
+            post.contains("StrCpy $R9 -1")
+                && post.contains("StrCpy $R6 -1")
+                && post.contains("StrCpy $R5 -1"),
+            "读取前必须把三项归为 -1，缺失值才按“配置不全”落重启标记"
+        );
+        assert!(
+            post.contains("这一次重启也会让遥控器按键一并生效"),
+            "VB-CABLE 安装提示必须说明同一次重启会覆盖遥控器按键"
+        );
         let uninstall = macro_body(INSTALLER_HOOKS, "NSIS_HOOK_PREUNINSTALL");
         for name in ["EtwLogSensitiveData", "MaxEtwBytes", "EtwDropLargeEvents"] {
             let line = format!(
@@ -9317,17 +7033,24 @@ mod tests {
         }
     }
 
-    /// 安装器钩子**不得**自己引入强杀。Tauri 模板在钩子之后跑
+    /// 安装器钩子**不得**自己引入强杀应用。Tauri 模板在钩子之后跑
     /// `CheckIfAppIsRunning`；只要应用已退出，那一步自然落空。
     ///
-    /// 唯一例外是独立的只读 MCP 服务：它不持有 BLE、音频或按键会话，且不在
-    /// 主程序退出链路内（2026-11-14 升级现场）。该例外必须**只存在于**
-    /// `SayAllStopMcp` 宏中；宏外出现任何强杀仍按原规则失败。
+    /// 两处允许的例外（都必须**只存在于各自宏内**，宏外任何强杀仍失败）：
+    /// * `SayAllStopMcp`：独立的只读 MCP 服务，不持有 BLE/音频/按键会话；
+    /// * `SayAllRemoveLegacyHelper`：退役的 Frida Helper（2026-12-10）。它不持有
+    ///   BLE 会话（会话在主程序），且旧版本可能不认停用信号、锁住旧载荷导致升级
+    ///   失败；安装器已提权，强停我们自己的退役组件是安全且有界的。
     #[test]
     fn installer_hook_never_force_kills_the_app() {
         let mcp_stop = strip_comments(&macro_body(INSTALLER_HOOKS, "SayAllStopMcp"));
+        let legacy_stop = strip_comments(&macro_body(INSTALLER_HOOKS, "SayAllStopLegacyHelper"));
+        let legacy_helper =
+            strip_comments(&macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyHelper"));
         let code = strip_comments(INSTALLER_HOOKS)
             .replace(&mcp_stop, "")
+            .replace(&legacy_stop, "")
+            .replace(&legacy_helper, "")
             .to_ascii_lowercase();
         for token in [
             "killprocess",
@@ -9337,7 +7060,7 @@ mod tests {
         ] {
             assert!(
                 !code.contains(token),
-                "安装器钩子在 MCP 宏之外出现强杀 `{token}`：强杀会留下未关闭的 GATT 会话并楔死系统蓝牙栈"
+                "安装器钩子在 MCP/退役 Helper 宏之外出现强杀 `{token}`：强杀主程序会留下未关闭的 GATT 会话并楔死系统蓝牙栈"
             );
         }
     }
@@ -9498,79 +7221,12 @@ mod ui_hint_tests {
         assert_eq!(app_language_from_ui_language(0x0411), AppLanguage::English);
     }
 
-    /// 主窗口查找只能用 `get_window`（见 `main_window` 的说明）。
-    ///
-    /// Tauri 2.11 的 `get_webview_window` 依赖 `Window::is_webview_window`：窗口下
-    /// **所有** webview 的 label 都必须等于窗口 label。推荐页建了子 WebView
-    /// （`recommendations`）之后，以 `main` 查 webview 窗口恒为 `None`，而调用点
-    /// 只落一条 `reason=window_missing` 的日志、功能静默失效——2026-10-20
-    /// 「托盘点了没反应 / 双击图标没反应」的实测根因。
-    ///
-    /// 契约测试读源码：这两个文件里再出现 webview 窗口查找即红灯。若将来确有
-    /// 需要查**非主窗口**的 webview 窗口，请把断言收窄到只禁 `main` 参数，并在
-    /// 评审里说明理由。
-    #[test]
-    fn shortcut_capture_suspends_and_restores_enhanced_capture() {
-        let source = include_str!("lib.rs");
-        let start = source
-            .find("fn start_shortcut_capture(")
-            .expect("start_shortcut_capture must exist");
-        let stop = source
-            .find("fn stop_shortcut_capture(")
-            .expect("stop_shortcut_capture must exist");
-        let start_block = &source[start..stop];
-        assert!(
-            start_block.contains("set_shortcut_capture_suspension(true)"),
-            "start must suspend enhanced capture before arming the hook"
-        );
-        assert!(
-            start_block.contains("set_shortcut_capture_suspension(false)"),
-            "start failure path must roll the suspension back"
-        );
-        assert!(
-            source[stop..].contains("set_shortcut_capture_suspension(false)"),
-            "stop must restore enhanced capture"
-        );
-    }
-
     #[test]
     fn shortcut_capture_finish_claim_rejects_stale_generation() {
         let base = SHORTCUT_CAPTURE_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
         assert!(claim_shortcut_capture_finish(Some(base)));
         assert!(!claim_shortcut_capture_finish(Some(base)));
         assert!(claim_shortcut_capture_finish(None));
-    }
-
-    /// 2026-12-03：启动路径必须按开关状态分别“清残留停用信号”与“清理遗留
-    /// 助手”，且清理顺序必须在热键/工具装载之后、增益恢复之前。
-    ///
-    /// 这是源码契约测试：`reap_residual_helper`/`clear_stop_signal` 的真实
-    /// 文件副作用在 `rc003_task` 单测里覆盖；这里锁住启动接线，防止后续重构
-    /// 把分支删掉或把顺序改回“清理赶在热键装载之前”。
-    #[cfg(all(windows, not(feature = "runtime-simulation")))]
-    #[test]
-    fn startup_capture_signal_policy_is_wired() {
-        let source = include_str!("lib.rs");
-        let clear = source
-            .find("// 开关为开时清掉上一次")
-            .expect("startup clear-stop-signal block must exist");
-        let reap = source
-            .find("// 开关为关时清掉上一轮")
-            .expect("startup reap-residual-helper block must exist");
-        let gain = source
-            .find("// 增益（对齐 Mac")
-            .expect("gain restore must follow startup cleanup");
-        assert!(
-            clear < reap && reap < gain,
-            "启动顺序必须是：清停用信号 → 装载热键/工具并清理助手 → 恢复增益"
-        );
-        let clear_block = &source[clear..reap];
-        let reap_block = &source[reap..gain];
-        assert!(clear_block.contains("if capture_enabled"));
-        assert!(clear_block.contains("rc003_task::clear_stop_signal"));
-        assert!(reap_block.contains("if !capture_enabled"));
-        assert!(reap_block.contains("release_stuck_synth_before_startup_reap"));
-        assert!(reap_block.contains("rc003_task::reap_residual_helper"));
     }
 
     #[test]
@@ -9619,6 +7275,28 @@ mod ui_hint_tests {
         assert!(
             source[setup_start..setup_end].contains("request_self_drop_topmost()"),
             "启动时必须主动撤掉历史遗留的置顶位"
+        );
+    }
+
+    /// 按键映射「打开无线麦」（如主页键 → 预设 `sayall`）走 `app_launcher` 的
+    /// Win32 `ShowWindow`，不经过 `show_main_window`。启动时注册的自身显示同步
+    /// 回调必须同时恢复隐藏期间挂起的 WebView，否则窗口已经显示、页面却停在
+    /// 白屏（2026-12-11 现场：托盘隐藏后经按键打开，窗口显示 8 秒内 `suspend`
+    /// 仍报 already_suspended，且没有任何 resume 日志）。
+    #[test]
+    fn self_show_sync_resumes_webviews_suspended_in_tray() {
+        let source = include_str!("lib.rs");
+        let start = source
+            .find("set_self_show_sync")
+            .expect("启动时必须注册自身窗口显示同步回调");
+        let end = source[start..]
+            .find("set_self_drop_topmost")
+            .map(|offset| start + offset)
+            .expect("注册自身显示同步回调后必须有撤顶回调");
+        assert!(
+            source[start..end].contains("resume_webviews_after_show"),
+            "自身窗口经 app_launcher ShowWindow 显示后必须恢复挂起的 WebView，\
+             否则托盘隐藏再经按键打开会白屏"
         );
     }
 }

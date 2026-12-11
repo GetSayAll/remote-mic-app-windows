@@ -7,7 +7,6 @@ import type {
   ThemePreference,
 } from "../lib/bridge";
 import {
-  disableRc003Capture,
   exportPersonalizedConfiguration,
   getAppIcon,
   getLaunchAtLogin,
@@ -284,8 +283,8 @@ async function onAppIconChange(event: Event): Promise<void> {
  * 导出的文件 Mac 也能导入）。
  *
  * 导入沿用原页脚的行为：后端完整校验并落盘后才热加载，取消选择不报错；
- * 导入会清空逐键「自定义按键」集合（与系统授权绑定，不随配置迁移），
- * 没有任何键需要清键时顺手结束增强捕获。部分内容无法迁移时给橙色摘要。
+ * 导入会清空逐键「自定义按键」集合（与系统授权绑定，不随配置迁移）。
+ * 部分内容无法迁移时给橙色摘要。
  */
 const mappingConfigurationBusy = ref(false);
 const mappingConfigurationStatus = ref("");
@@ -367,16 +366,6 @@ async function onImportMappingConfiguration(): Promise<void> {
     if (result.status === "invalidFile") {
       setMappingConfigurationStatus(t("导入失败：配置文件无效"), "error");
       return;
-    }
-    const mappings = result.buttonMappings;
-    if ((mappings?.replace?.length ?? 0) === 0) {
-      try {
-        await disableRc003Capture();
-      } catch (error) {
-        console.warn(
-          `stop enhanced capture failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
     }
     if (result.settings) await applyImportedSettings(result.settings);
     mappingConfigurationNotices.value = result.notices.map(importNoticeText);

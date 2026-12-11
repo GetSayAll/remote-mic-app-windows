@@ -4,14 +4,41 @@ import type {
   AudioEndpoint,
   AudioPhase,
   AudioSnapshot,
-  CaptureSupport,
   ConnectionPhase,
   RawInputPhase,
-  Rc003BridgeSnapshot,
   RuntimeSnapshot,
   VoiceAudioHealth,
   VoiceSessionState,
 } from "../lib/bridge";
+
+/** 历史 mock 夹具（捕获 IPC 已退役，仅保留测试设置的形状）。 */
+type Rc003BridgeSnapshot = {
+  phase: string;
+  port: number;
+  helperPid: number;
+  acceptedTotal: number;
+  deniedTotal: number;
+  replacedTotal: number;
+  edgesApplied: number;
+  usagesDropped: number;
+  malformedTotal: number;
+  watchdogReleaseTotal: number;
+  pressedUsages: number[];
+  lastRxAgeMs: number | null;
+  targetGeneration: number;
+  targetUsages: number[];
+  ownedUsages: number[];
+  captureHealth: string;
+  captureUnavailable: string;
+  captureRevoked: string;
+};
+
+type CaptureSupport = {
+  nativeArch: string;
+  helperExpected: string;
+  available: boolean;
+  reason: string | null;
+};
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import OnboardingPage from "./OnboardingPage.vue";
@@ -34,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
   getRc003TaskStatus: vi.fn(),
+  getSetupRequirements: vi.fn(),
   getRc003BridgeSnapshot: vi.fn(),
   getCaptureSupport: vi.fn(),
   enableRc003Capture: vi.fn(),
@@ -89,6 +117,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
     getRc003TaskStatus: mocks.getRc003TaskStatus,
+    getSetupRequirements: mocks.getSetupRequirements,
     getRc003BridgeSnapshot: mocks.getRc003BridgeSnapshot,
     getCaptureSupport: mocks.getCaptureSupport,
     enableRc003Capture: mocks.enableRc003Capture,
@@ -283,6 +312,12 @@ function resetWizardMocks(): void {
     mocks.getOtherVoiceHotkey.mockReset();
     mocks.setOtherVoiceHotkey.mockReset();
     mocks.getRc003TaskStatus.mockReset();
+    mocks.getSetupRequirements.mockReset();
+    mocks.getSetupRequirements.mockResolvedValue({
+      rebootRequired: false,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: true,
+    });
     mocks.getRc003BridgeSnapshot.mockReset();
     mocks.getCaptureSupport.mockReset();
     mocks.enableRc003Capture.mockReset();
@@ -416,10 +451,38 @@ describe("Onboarding wizard shell", () => {
     expect(onboardingEvents("step_entered").some((p) => p.step === "remote")).toBe(true);
   });
 
+  it("首次安装未重启：顶部联合提示先装 VB-CABLE，再只重启一次", async () => {
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: true,
+      vbCableServiceInstalled: false,
+      vbCableEndpointPresent: false,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+    const notice = wrapper.find(".setup-notice");
+    expect(notice.exists()).toBe(true);
+    expect(notice.text()).toContain("先把语音和按键一起准备好");
+    expect(notice.text()).toContain("先安装 VB-CABLE");
+    expect(notice.text()).toContain("只需要重启这一次");
+    expect(notice.find(".setup-notice-action").text()).toContain("打开 VB-CABLE 下载页");
+  });
+
+  it("联合提示的下载按钮打开官方页面", async () => {
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: true,
+      vbCableServiceInstalled: false,
+      vbCableEndpointPresent: false,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+    await wrapper.find(".setup-notice-action").trigger("click");
+    await flushPromises();
+    expect(mocks.openVbCableDownloadPage).toHaveBeenCalledTimes(1);
+  });
+
   it("advances from welcome to remote and persists the new step", async () => {
     const wrapper = await mountWizard(runtimeWith());
-    expect(wrapper.text()).toContain("欢迎使用无线麦 SayAll");
-    // 标题位置稳定（2026-10-05 要求）：第①步没有上一步，但保留同高占位，
+    expect(wrapper.text()).toContain("欢迎使用无线麦 SayAll");    // 标题位置稳定（2026-10-05 要求）：第①步没有上一步，但保留同高占位，
     // 各步标题固定在同一位置、切换时不抖动。
     expect(wrapper.find(".onboarding-back--placeholder").exists()).toBe(true);
 
@@ -1049,6 +1112,11 @@ describe("Onboarding wizard shell", () => {
 
   it("shows the VB-CABLE install path when no recommended endpoint exists", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: false,
+      vbCableServiceInstalled: false,
+      vbCableEndpointPresent: false,
+    });
     const wrapper = await mountWizard(runtimeWith());
 
     expect(wrapper.text()).toContain("还没有 VB-CABLE");
@@ -1058,6 +1126,22 @@ describe("Onboarding wizard shell", () => {
       .trigger("click");
     await flushPromises();
     expect(mocks.openVbCableDownloadPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("VB-CABLE 已装但端点未出现：第③步提示重启一次，不再给安装入口", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: false,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: false,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("VB-CABLE 已经装好");
+    expect(wrapper.text()).toContain("重启一次电脑后，语音设备就会出现在列表里");
+    expect(wrapper.text()).not.toContain("打开官方下载页");
+    expect(wrapper.text()).toContain("重启一次电脑后再继续。");
   });
 
   it("auto-selects the only recommended endpoint and unlocks the audio gate when ready", async () => {

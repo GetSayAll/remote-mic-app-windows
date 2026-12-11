@@ -197,62 +197,9 @@ vi.mock("../lib/bridge", async (importOriginal) => {
       shortcutCaptureHandler = handler;
       return () => {};
     }),
-    // 三键捕获：默认「未授权，开启会触发 UAC」；个别用例用 mockResolvedValue 覆盖。
-    // authorizationRequired 与 Rust enable_capture 的授权判定同源
-    // （任务未注册，或安装/升级写下了重授权标记）。
-    getRc003TaskStatus: vi.fn(async () => ({
-      installed: false,
-      authorizationRequired: true,
-      enabled: false,
-      helperPath: null,
-      lastError: null,
-    })),
-    enableRc003Capture: vi.fn(async () => ({
-      installed: true,
-      authorizationRequired: false,
-      enabled: true,
-      helperPath: null,
-      lastError: null,
-    })),
-    disableRc003Capture: vi.fn(async () => ({
-      // 关闭不移除任务：授权保留（与真实语义一致）。
-      installed: true,
-      authorizationRequired: false,
-      enabled: false,
-      helperPath: null,
-      lastError: null,
-    })),
-    getRc003BridgeSnapshot: vi.fn(async () => ({
-      phase: "stopped",
-      port: 0,
-      helperPid: 0,
-      acceptedTotal: 0,
-      deniedTotal: 0,
-      replacedTotal: 0,
-      edgesApplied: 0,
-      usagesDropped: 0,
-      malformedTotal: 0,
-      watchdogReleaseTotal: 0,
-      pressedUsages: [],
-      lastRxAgeMs: null,
-      targetGeneration: 0,
-      targetUsages: [],
-      ownedUsages: [],
-      captureHealth: "off",
-      captureUnavailable: "none",
-      captureRevoked: "none",
-    })),
     // 遥控器信息卡片上的「重新连接」：扫描已配对设备 + 连接（默认空列表，用例内按需覆盖）。
     scanPairedRemotes: vi.fn(async () => []),
     connectRemote: vi.fn(async () => runtime.platform.connection),
-    // 本机对「全按键支持」的支持情况：默认可用（x64 真机 / 受支持的平台），
-    // 不可用的分支由「全按键支持在本机不可用（issue #206）」用例覆盖。
-    getCaptureSupport: vi.fn(async () => ({
-      nativeArch: "x64" as const,
-      helperExpected: "sayall-helper.exe",
-      available: true,
-      reason: null,
-    })),
     // 常用语组件可用性：默认不可用（公开构建口径）；可用分支由专门用例覆盖。
     getCommonPhrasePanelSnapshot: vi.fn(async () => ({
       available: false,
@@ -270,13 +217,8 @@ import {
   connectRemote,
   getButtonMappings,
   getButtonMappingSnapshot,
-  getCaptureSupport,
   getCombinedActions,
   getCommonPhrasePanelSnapshot,
-  enableRc003Capture,
-  disableRc003Capture,
-  getRc003BridgeSnapshot,
-  getRc003TaskStatus,
   learnFocusPoint,
   learnFocusTarget,
   listPresetApps,
@@ -292,9 +234,7 @@ import {
 } from "../lib/bridge";
 import type {
   ButtonMappings,
-  CaptureSupport,
   PairedRemote,
-  Rc003BridgeSnapshot,
   RuntimeSnapshot,
 } from "../lib/bridge";
 
@@ -465,31 +405,6 @@ beforeEach(() => {
   // mockClear 只清调用记录，**不清实现**：前面用例留下的 mockRejectedValue /
   // mockResolvedValue 会渗进后面的用例，必须显式重置。
   localStorage.clear();
-  vi.mocked(getRc003TaskStatus).mockResolvedValue({
-    installed: false,
-    authorizationRequired: true,
-    enabled: false,
-    helperPath: null,
-    lastError: null,
-  });
-  vi.mocked(enableRc003Capture).mockResolvedValue({
-    installed: true,
-    authorizationRequired: false,
-    enabled: true,
-    helperPath: null,
-    lastError: null,
-  });
-  vi.mocked(disableRc003Capture).mockResolvedValue({
-    installed: true,
-    authorizationRequired: false,
-    enabled: false,
-    helperPath: null,
-    lastError: null,
-  });
-  // 桥接快照同样要重置实现（mockClear 不清实现，见上）。
-  vi.mocked(getRc003BridgeSnapshot).mockResolvedValue(bridgeSnapshot("stopped"));
-  // 「全按键支持」的支持情况同样要重置（默认可用，回归基线）。
-  vi.mocked(getCaptureSupport).mockResolvedValue(SUPPORTED_CAPTURE);
   // 映射数据同样要复位默认实现：前面用例的 mockResolvedValue（例如带
   // replace 集合的夹具）会渗进后面的用例，让逐键开关首帧就是开态。
   vi.mocked(getButtonMappings).mockReset();
@@ -524,58 +439,6 @@ beforeEach(() => {
   vi.mocked(setMappingSuspension).mockReset();
   vi.mocked(setMappingSuspension).mockResolvedValue(true);
 });
-
-/** 构造一份指定相位的桥接快照（其余计数字段对 UI 无关，取零值）。 */
-function bridgeSnapshot(
-  phase: Rc003BridgeSnapshot["phase"],
-  captureHealth: Rc003BridgeSnapshot["captureHealth"] = "off",
-  captureRevoked: Rc003BridgeSnapshot["captureRevoked"] = "none",
-  captureUnavailable: Rc003BridgeSnapshot["captureUnavailable"] = "none",
-): Rc003BridgeSnapshot {
-  return {
-    phase,
-    port: 0,
-    helperPid: 0,
-    acceptedTotal: 0,
-    deniedTotal: 0,
-    replacedTotal: 0,
-    edgesApplied: 0,
-    usagesDropped: 0,
-    malformedTotal: 0,
-    watchdogReleaseTotal: 0,
-    pressedUsages: [],
-    lastRxAgeMs: null,
-    targetGeneration: 0,
-    targetUsages: [],
-    ownedUsages: [],
-    captureHealth,
-    captureUnavailable,
-    captureRevoked,
-  };
-}
-
-/** 本机支持「全按键支持」（x64 等受支持平台）：回归基线。 */
-const SUPPORTED_CAPTURE: CaptureSupport = {
-  nativeArch: "x64",
-  helperExpected: "sayall-helper.exe",
-  available: true,
-  reason: null,
-};
-
-/** 本机不支持（Windows 11 ARM64，issue #206）：界面必须置灰并说明原因。 */
-const UNSUPPORTED_CAPTURE: CaptureSupport = {
-  nativeArch: "arm64",
-  helperExpected: "sayall-helper-arm64.exe",
-  available: false,
-  reason: "arch_unsupported",
-};
-
-/** 三键捕获开启前的确认弹窗（未弹出时为 undefined）。 */
-function confirmDialog(page: VueWrapper) {
-  return page
-    .findAll("dialog")
-    .find((dialog) => dialog.classes().includes("capture-confirm-dialog"));
-}
 
 describe("buttons mapping page", () => {
   it("selecting a scanned app adds it to the library and binds the current button", async () => {
@@ -2583,42 +2446,7 @@ describe("buttons mapping page", () => {
     await showAllActions(wrapper);
   }
 
-  it("确定·单击：名称后显示逐键「自定义按键」开关 + 双发说明（2026-12-07 设计稿）", async () => {
-    const wrapper = await mountPage();
-    await openCell(wrapper, "确定", 0);
-    expect(await chipState(wrapper, "Enter")).toBe(false);
-    expect(await chipState(wrapper, "录入自定义快捷键")).toBe(false);
-    expect(await chipState(wrapper, "添加应用")).toBe(false);
-    const toggle = wrapper.find(".editor-replace-toggle");
-    expect(toggle.exists()).toBe(true);
-    expect(toggle.text()).toContain("自定义按键");
-    expect((toggle.find('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false);
-    // 说明块：没打开时两件事都会发生 + 具体原生效果；打开后的承诺。
-    const note = wrapper.find(".replace-note");
-    expect(note.exists()).toBe(true);
-    expect(note.text()).toContain(
-      "没打开时：按「确定键」会执行你设置的动作，同时还会敲一下回车，两件事都会发生。",
-    );
-    expect(note.text()).toContain("打开后：只执行你设置的动作，不会再敲回车。");
-    // 默认单击就是 Enter 本身：引擎会合并成单响应，说明块补一句（2026-12-05 口径）。
-    expect(note.text()).toContain("若单击动作就是这个键本身（Enter），单击只会生效一次。");
-  });
 
-  it("确定·双击与 TV：说明块按各自原生效果换词", async () => {
-    const wrapper = await mountPage();
-    await openCell(wrapper, "确定", 1);
-    const okNote = wrapper.find(".replace-note");
-    expect(okNote.text()).toContain("敲一下回车");
-    expect(okNote.text()).toContain("两件事都会发生");
-    expect(okNote.text()).not.toContain("单击只会生效一次");
-
-    await openCell(wrapper, "TV", 0);
-    const tvNote = wrapper.find(".replace-note");
-    expect(tvNote.text()).toContain("打出一个「·」");
-    expect(
-      (wrapper.find(".editor-replace-toggle input").element as HTMLInputElement).checked,
-    ).toBe(false);
-  });
 
   it("预设芯片显示实际按键组合，功能描述退为悬停提示", async () => {
     const wrapper = await mountPage();
@@ -2735,20 +2563,6 @@ describe("buttons mapping page", () => {
     expect(summary).not.toContain("切换应用");
   });
 
-  it("方向键有开关，电源/返回没有（无原生效果不显示开关）", async () => {
-    const wrapper = await mountPage();
-    await openCell(wrapper, "左", 0);
-    expect(wrapper.find(".replace-note").text()).toContain("让光标往左移动");
-    expect(wrapper.find(".editor-replace-toggle").exists()).toBe(true);
-
-    await openCell(wrapper, "电源", 0);
-    expect(wrapper.find(".replace-note").exists()).toBe(false);
-    expect(wrapper.find(".editor-replace-toggle").exists()).toBe(false);
-
-    await openCell(wrapper, "返回", 0);
-    expect(wrapper.find(".replace-note").exists()).toBe(false);
-    expect(wrapper.find(".editor-replace-toggle").exists()).toBe(false);
-  });
 
   it("电源（直接归因族）全开放且无单响应提示", async () => {
     const wrapper = await mountPage();
@@ -2781,27 +2595,6 @@ describe("buttons mapping page", () => {
     }
   });
 
-  it("开启全按键支持后：返回/音量±立即恢复正常（可点击、提示恢复按键信息）", async () => {
-    vi.mocked(getRc003TaskStatus).mockResolvedValue({
-      installed: true,
-      authorizationRequired: false,
-      enabled: true,
-      helperPath: null,
-      lastError: null,
-    });
-    const wrapper = await mountPage("rc003");
-    const backCard = wrapper
-      .findAll(".mapping-card")
-      .find((c) => c.find(".mapping-card-title strong").text() === "返回键")!;
-    expect(backCard.classes()).not.toContain("is-locked");
-    expect(backCard.attributes("title")).toBeUndefined();
-    const backCell = backCard.findAll(".mapping-cell")[0]!;
-    expect((backCell.element as HTMLButtonElement).disabled).toBe(false);
-    expect(backCell.attributes("title")).toContain("返回键 · 单击");
-    await backCell.trigger("click");
-    expect(wrapper.find(".mapping-editor").exists()).toBe(true);
-  });
-
   it("返回/音量±与电源：没有开关也没有说明（无原生效果，始终单响应）", async () => {
     const page = await mountPage("rc003");
     for (const label of ["返回", "音量", "电源"]) {
@@ -2815,291 +2608,13 @@ describe("buttons mapping page", () => {
     }
   });
 
-  it("冷启动打开逐键开关：先弹确认，确认后授权并保存集合；取消则保持关闭", async () => {
-    const page = await mountPage("rc003");
-    await openCell(page, "确定", 0);
-    const toggle = () => page.find(".editor-replace-toggle input");
-    (toggle().element as HTMLInputElement).checked = true;
-    await toggle().trigger("change");
-    await flushPromises();
-    const dialog = confirmDialog(page);
-    expect(dialog).toBeDefined();
-    expect(vi.mocked(enableRc003Capture)).not.toHaveBeenCalled();
 
-    // 取消：不开启、不保存集合，开关回到关闭、说明块回到「没打开时」。
-    await dialog!.findAll("button").find((b) => b.text() === "取消")!.trigger("click");
-    await flushPromises();
-    expect(vi.mocked(enableRc003Capture)).not.toHaveBeenCalled();
-    expect(vi.mocked(saveButtonMappings)).not.toHaveBeenCalled();
-    expect(
-      (page.find(".editor-replace-toggle input").element as HTMLInputElement).checked,
-    ).toBe(false);
-    expect(page.find(".replace-note").text()).toContain("没打开时");
 
-    // 再来一次并确认：先授权，再保存 replace 集合。
-    (page.find(".editor-replace-toggle input").element as HTMLInputElement).checked = true;
-    await page.find(".editor-replace-toggle input").trigger("change");
-    await flushPromises();
-    await confirmDialog(page)!
-      .findAll("button")
-      .find((b) => b.text() === "开启")!
-      .trigger("click");
-    await vi.waitFor(() => {
-      expect(vi.mocked(enableRc003Capture)).toHaveBeenCalledTimes(1);
-    });
-    await vi.waitFor(() => {
-      const last = vi.mocked(saveButtonMappings).mock.lastCall?.[0] as ButtonMappings | undefined;
-      // 8 个键共用同一个设置：打开任意一个 = 全部同步打开（2026-12-08）。
-      expect(last?.replace).toEqual(["up", "down", "left", "right", "ok", "home", "menu", "tv"]);
-    });
-    await vi.waitFor(() => {
-      expect(
-        (page.find(".editor-replace-toggle input").element as HTMLInputElement).checked,
-      ).toBe(true);
-    });
-    expect(page.find(".replace-note").text()).toContain("已打开");
-    page.unmount();
-  });
 
-  it("助手已在运行：打开任意一个键，全部同步打开且不再次弹窗/授权", async () => {
-    vi.mocked(enableRc003Capture).mockClear();
-    vi.mocked(getRc003TaskStatus).mockResolvedValue({
-      installed: true,
-      authorizationRequired: false,
-      enabled: true,
-      helperPath: null,
-      lastError: null,
-    });
-    const page = await mountPage("rc003");
-    await openCell(page, "菜单", 0);
-    const input = page.find(".editor-replace-toggle input");
-    (input.element as HTMLInputElement).checked = true;
-    await input.trigger("change");
-    await flushPromises();
-    expect(confirmDialog(page)).toBeUndefined();
-    expect(vi.mocked(enableRc003Capture)).not.toHaveBeenCalled();
-    await vi.waitFor(() => {
-      const last = vi.mocked(saveButtonMappings).mock.lastCall?.[0] as ButtonMappings | undefined;
-      expect(last?.replace).toEqual(["up", "down", "left", "right", "ok", "home", "menu", "tv"]);
-    });
-    // 其他键的开关同步为开：打开确定键编辑器直接可见。
-    await openCell(page, "确定", 0);
-    await vi.waitFor(() => {
-      expect(
-        (page.find(".editor-replace-toggle input").element as HTMLInputElement).checked,
-      ).toBe(true);
-    });
-    page.unmount();
-  });
 
-  it("关闭任意一个：全部同步关闭并结束助手", async () => {
-    vi.mocked(disableRc003Capture).mockClear();
-    vi.mocked(getButtonMappings).mockResolvedValue({
-      enabled: true,
-      replace: ["up", "down", "left", "right", "ok", "home", "menu", "tv"],
-      actions: {
-        ok: {
-          single: { type: "shortcut", chord: { keys: ["enter"] } },
-          double: { type: "disabled" },
-          long: { type: "disabled" },
-        },
-      },
-    });
-    vi.mocked(getRc003TaskStatus).mockResolvedValue({
-      installed: true,
-      authorizationRequired: false,
-      enabled: true,
-      helperPath: null,
-      lastError: null,
-    });
-    const page = await mountPage("rc003");
-    await openCell(page, "确定", 0);
-    const input = page.find(".editor-replace-toggle input");
-    expect((input.element as HTMLInputElement).checked).toBe(true);
 
-    // 关掉确定键：8 个开关同步关闭，保存后结束助手。
-    (input.element as HTMLInputElement).checked = false;
-    await input.trigger("change");
-    await vi.waitFor(() => {
-      expect(vi.mocked(disableRc003Capture)).toHaveBeenCalledTimes(1);
-    });
-    const last = vi.mocked(saveButtonMappings).mock.lastCall?.[0] as ButtonMappings | undefined;
-    expect(last?.replace).toEqual([]);
-    page.unmount();
-  });
-
-  it("开着但没生效：说明块给一句可执行的重试文案", async () => {
-    vi.mocked(getButtonMappings).mockResolvedValue({
-      enabled: true,
-      replace: ["ok"],
-      actions: {
-        ok: {
-          single: { type: "shortcut", chord: { keys: ["enter"] } },
-          double: { type: "disabled" },
-          long: { type: "disabled" },
-        },
-      },
-    });
-    vi.mocked(getRc003TaskStatus).mockResolvedValue({
-      installed: true,
-      authorizationRequired: false,
-      enabled: true,
-      helperPath: null,
-      lastError: null,
-    });
-    vi.mocked(getRc003BridgeSnapshot).mockResolvedValue(bridgeSnapshot("connected", "inactive"));
-    const page = await mountPage("rc003");
-    await openCell(page, "确定", 0);
-    await vi.waitFor(() => {
-      expect(page.find(".replace-note").text()).toContain("还没有生效");
-    });
-    expect(page.find(".replace-note").text()).toContain("关掉再打开");
-    expect(page.find(".replace-note").classes()).toContain("is-warning");
-    // 副标题保持默认引导句（提示已移到按键说明块里）。
-    expect(page.find(".page-subtitle").text()).toBe("点击按键进行设置");
-  });
-
-  it("升级/重装后开着但需要重新授权：说明块指出关掉再打开一次", async () => {
-    vi.mocked(getButtonMappings).mockResolvedValue({
-      enabled: true,
-      replace: ["ok"],
-      actions: {
-        ok: {
-          single: { type: "shortcut", chord: { keys: ["enter"] } },
-          double: { type: "disabled" },
-          long: { type: "disabled" },
-        },
-      },
-    });
-    vi.mocked(getRc003TaskStatus).mockResolvedValue({
-      installed: true,
-      authorizationRequired: true,
-      enabled: true,
-      helperPath: null,
-      lastError: null,
-    });
-    vi.mocked(getRc003BridgeSnapshot).mockResolvedValue(
-      bridgeSnapshot("listening", "off", "reauth_marker_present"),
-    );
-    const page = await mountPage("rc003");
-    await openCell(page, "确定", 0);
-    await vi.waitFor(() => {
-      expect(page.find(".replace-note").text()).toContain("需要重新确认系统授权才能生效");
-    });
-    for (const bad of ["UAC", "任务", "架构", "提权"]) {
-      expect(page.find(".replace-note").text()).not.toContain(bad);
-    }
-  });
-
-  it("桥接段启动失败：说明块给用户语言，恢复后收回", async () => {
-    vi.mocked(getButtonMappings).mockResolvedValue({
-      enabled: true,
-      replace: ["ok"],
-      actions: {
-        ok: {
-          single: { type: "shortcut", chord: { keys: ["enter"] } },
-          double: { type: "disabled" },
-          long: { type: "disabled" },
-        },
-      },
-    });
-    vi.mocked(getRc003TaskStatus).mockResolvedValue({
-      installed: true,
-      authorizationRequired: false,
-      enabled: true,
-      helperPath: null,
-      lastError: null,
-    });
-    const page = await mountPage("rc003");
-    vi.mocked(getRc003BridgeSnapshot).mockResolvedValue(bridgeSnapshot("failed"));
-    await openCell(page, "确定", 0);
-    await vi.waitFor(() => {
-      expect(page.find(".replace-note").text()).toContain("没有启动成功");
-    });
-    expect(page.find(".replace-note").text()).toContain("重新配对");
-    vi.mocked(getRc003BridgeSnapshot).mockResolvedValue(bridgeSnapshot("connected"));
-    // 状态轮询每秒一次（CI 慢机上等待要留余量），恢复后失败句收回。
-    await vi.waitFor(
-      () => {
-        expect(page.find(".replace-note").text()).toContain("已打开：按「确定键」");
-      },
-      { timeout: 4000 },
-    );
-  });
 });
 
-describe("逐键「自定义按键」确认弹窗（2026-12-07）", () => {
-  async function openOkEditor(page: VueWrapper) {
-    const card = page.findAll(".mapping-card").find((c) => c.text().includes("确定"))!;
-    await card.findAll(".mapping-cell")[0]!.trigger("click");
-    await showAllActions(page);
-    await flushPromises();
-  }
-
-  beforeEach(() => {
-    vi.mocked(enableRc003Capture).mockClear();
-    vi.mocked(disableRc003Capture).mockClear();
-  });
-
-  it("冷启动开启会先弹确认：文案面向普通用户，不出现内部视角", async () => {
-    const page = await mountPage("rc003");
-    await openOkEditor(page);
-    const input = () => page.find(".editor-replace-toggle input");
-    (input().element as HTMLInputElement).checked = true;
-    await input().trigger("change");
-    await flushPromises();
-    const dialog = confirmDialog(page)!;
-    expect(dialog.exists()).toBe(true);
-    expect(dialog.text()).toContain("开启“自定义按键”？");
-    expect(dialog.text()).toContain("只执行你设置的动作");
-    // 列举受影响的按键 + 共用开关口径（2026-12-08 用户要求）。
-    expect(dialog.text()).toContain("方向键（上、下、左、右）、确定键、主页键、菜单键、TV 键");
-    expect(dialog.text()).toContain("这 8 个键共用同一个开关");
-    expect(dialog.text()).toContain("Windows 授权窗口");
-    expect(dialog.text()).toContain("物理键盘");
-    expect(dialog.text()).toContain("杀毒软件");
-    expect(dialog.text()).toContain("防作弊");
-    for (const bad of ["Tauri", "任务计划", "退出码", "sayall-helper"]) {
-      expect(dialog.text()).not.toContain(bad);
-    }
-    // 取消后：不路由授权、开关仍关、说明块回到未打开口径。
-    await dialog.findAll("button").find((b) => b.text() === "取消")!.trigger("click");
-    await flushPromises();
-    expect(vi.mocked(enableRc003Capture)).not.toHaveBeenCalled();
-    await vi.waitFor(() => {
-      expect(
-        (page.find(".editor-replace-toggle input").element as HTMLInputElement).checked,
-      ).toBe(false);
-    });
-    expect(page.find(".replace-note").text()).toContain("没打开时");
-  });
-
-  it("UAC 被取消：开关保持关闭、说明块显示授权失败原因", async () => {
-    vi.mocked(enableRc003Capture).mockRejectedValue(
-      new Error("启用 RC003 三键捕获失败：授权未完成（UAC 被取消或安装失败）"),
-    );
-    const page = await mountPage("rc003");
-    await openOkEditor(page);
-    const input = page.find(".editor-replace-toggle input");
-    (input.element as HTMLInputElement).checked = true;
-    await input.trigger("change");
-    await flushPromises();
-    await confirmDialog(page)!
-      .findAll("button")
-      .find((b) => b.text() === "开启")!
-      .trigger("click");
-    await vi.waitFor(() => {
-      expect(page.find(".replace-note").text()).toContain("没有完成系统授权");
-    });
-    expect(page.find(".replace-note").classes()).toContain("is-warning");
-    await vi.waitFor(() => {
-      expect(
-        (page.find(".editor-replace-toggle input").element as HTMLInputElement).checked,
-      ).toBe(false);
-    });
-    expect(page.text()).not.toContain("UAC");
-  });
-});
 
 describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", () => {
   // 2026-10-01 Andy 要求：头部显示遥控器型号（而不是蓝牙广播名）；
@@ -3269,85 +2784,6 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
  * 现场形状：旧全局开关打开后界面永久停在「全按键支持已开启，正在启动」。本组
  * 用例钉住：逐键开关置灰、说明块给出原因，且可用平台上（available=true）行为不变。
  */
-describe("「自定义按键」在本机不可用（issue #206）", () => {
-  async function openOkEditor(page: VueWrapper) {
-    const card = page.findAll(".mapping-card").find((c) => c.text().includes("确定"))!;
-    await card.findAll(".mapping-cell")[0]!.trigger("click");
-    await showAllActions(page);
-    await flushPromises();
-  }
-
-  it("开关置灰并给出原因：不弹确认、不动授权", async () => {
-    vi.mocked(enableRc003Capture).mockClear();
-    vi.mocked(disableRc003Capture).mockClear();
-    vi.mocked(getCaptureSupport).mockResolvedValue(UNSUPPORTED_CAPTURE);
-    vi.mocked(getRc003TaskStatus).mockResolvedValue({
-      installed: true,
-      authorizationRequired: false,
-      enabled: false,
-      helperPath: null,
-      lastError: null,
-    });
-    const page = await mountPage("rc003");
-    await openOkEditor(page);
-
-    const input = page.find(".editor-replace-toggle input");
-    expect((input.element as HTMLInputElement).disabled, "不可用时开关必须置灰").toBe(true);
-    // 合成事件会绕过原生 disabled：这里再守一道——不弹确认、不路由授权。
-    await input.trigger("change");
-    await flushPromises();
-    expect(confirmDialog(page)).toBeUndefined();
-    expect(vi.mocked(enableRc003Capture)).not.toHaveBeenCalled();
-    expect(vi.mocked(disableRc003Capture)).not.toHaveBeenCalled();
-
-    const note = page.find(".replace-note");
-    expect(note.exists(), "不可用时必须就地说明").toBe(true);
-    expect(note.text()).toContain("这台电脑暂不支持「自定义按键」");
-    expect(note.text()).toContain("其他按键不受影响");
-    expect(note.classes()).toContain("is-warning");
-    page.unmount();
-  });
-
-  it("标准用户（admin_required）：说需要管理员账户，不说成「这台电脑不支持」", async () => {
-    vi.mocked(getCaptureSupport).mockResolvedValue({
-      nativeArch: "x64",
-      helperExpected: "sayall-helper.exe",
-      available: false,
-      reason: "admin_required",
-    });
-    const page = await mountPage("rc003");
-    await openOkEditor(page);
-
-    const input = page.find(".editor-replace-toggle input");
-    expect((input.element as HTMLInputElement).disabled, "标准用户必须置灰").toBe(true);
-    const note = page.find(".replace-note");
-    expect(note.text()).toContain("需要管理员账户登录后开启");
-    expect(note.text()).not.toContain("这台电脑暂不支持");
-    page.unmount();
-  });
-
-  it("本机不可用只影响开关，三键仍默认可用（2026-12-05）", async () => {
-    vi.mocked(getCaptureSupport).mockResolvedValue(UNSUPPORTED_CAPTURE);
-    const page = await mountPage("rc003");
-    const backCard = page
-      .findAll(".mapping-card")
-      .find((c) => c.find(".mapping-card-title strong").text() === "返回键")!;
-    expect(backCard.classes()).not.toContain("is-locked");
-    const backCell = backCard.findAll(".mapping-cell")[0]!;
-    expect((backCell.element as HTMLButtonElement).disabled).toBe(false);
-    await backCell.trigger("click");
-    expect(page.find(".mapping-editor").exists()).toBe(true);
-  });
-
-  it("支持情况读不到（IPC 失败）时不置灰：不因一次失败把功能锁死", async () => {
-    vi.mocked(getCaptureSupport).mockRejectedValue(new Error("ipc failed"));
-    const page = await mountPage("rc003");
-    await openOkEditor(page);
-    const input = page.find(".editor-replace-toggle input");
-    expect((input.element as HTMLInputElement).disabled).toBe(false);
-    page.unmount();
-  });
-});
 
 describe("目标以管理员身份运行时的按键提示（2026-11-27）", () => {
   it("counts UIPI drops into a user-facing hint", async () => {

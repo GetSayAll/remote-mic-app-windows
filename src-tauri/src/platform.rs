@@ -1,6 +1,5 @@
 use sayall_core::VoiceInputTool;
 use sayall_windows::raw_input::RawInputSnapshot;
-use sayall_windows::rc003_bridge::BridgeSnapshot;
 use sayall_windows::send_input::{ButtonAction, KeyChord, ScrollDirection, SendInputSnapshot};
 use sayall_windows::transcript_capture::CapturedTranscript;
 use sayall_windows::{
@@ -29,9 +28,6 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     ) -> Result<AudioSnapshot, PlatformError>;
     fn audio_snapshot(&self) -> AudioSnapshot;
     fn raw_input_snapshot(&self) -> RawInputSnapshot;
-    /// RC003 三键传输桥接状态（捕获链第 ② 段）。
-    /// 仿真平台与没有该机制的平台返回 `Default`，即 `phase=stopped`。
-    fn rc003_bridge_snapshot(&self) -> BridgeSnapshot;
     /// Phase 3：按「意图 + 授权 + 注册表就绪」启动三键 ETW 生产采集（幂等）。
     /// 默认空实现——仿真平台不参与。
     fn set_rc003_etw_production(
@@ -178,22 +174,6 @@ pub trait PlatformRuntime: Debug + Send + Sync {
             report: None,
         }
     }
-    fn set_enhanced_capture_enabled(&self, _enabled: bool) {}
-    /// 弹系统授权窗口前的合成键清理（2026-11-26）。
-    ///
-    /// 返回 `false` = 报告层合成的修饰键补发后仍按着，提权窗口将无法输入
-    /// 账号密码，调用方应中止本次授权。默认实现（仿真/其它平台）恒为 `true`。
-    fn release_stuck_synth_before_elevation(&self) -> bool {
-        true
-    }
-    /// 关闭「全按键支持」前的合成键清理：助手即将解除报告层钩子，合成键
-    /// 若仍按着就会永久留在 OS 键态。默认实现为空操作。
-    fn release_stuck_synth_before_capture_stop(&self) {}
-    /// 启动清理遗留助手前的合成键清理：与关闭路径同义，但日志触发点不同。
-    /// 默认实现为空操作。
-    fn release_stuck_synth_before_startup_reap(&self) {}
-    /// 快捷键录入期间临时暂停增强捕获的报告层清键；fail-open，非 Windows 为 no-op。
-    fn set_shortcut_capture_suspension(&self, _suspended: bool) {}
     fn button_mapping_snapshot(&self) -> sayall_windows::button_mapping::ButtonMappingSnapshot;
     fn subscribe_button_edges(&self, callback: sayall_windows::button_mapping::ButtonEdgeCallback);
     fn subscribe_button_gestures(
@@ -300,11 +280,6 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn raw_input_snapshot(&self) -> RawInputSnapshot {
         self.raw_input_snapshot()
-    }
-
-    fn rc003_bridge_snapshot(&self) -> BridgeSnapshot {
-        // 显式走 inherent 方法，避免被解析成本 trait 方法（那会无限递归）。
-        WindowsPlatform::rc003_bridge_snapshot(self)
     }
 
     fn set_rc003_etw_production(
@@ -536,32 +511,6 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn observed_foreground_skips(&self) -> u64 {
         WindowsPlatform::observed_foreground_skips(self)
-    }
-
-    fn set_enhanced_capture_enabled(&self, enabled: bool) {
-        // 必须是**纯委托**：开关的平台侧语义（key_gate enabled 位、原子量 store、
-        // 动态目标下发）全部收敛在 WindowsPlatform::set_enhanced_capture_enabled
-        // 的唯一实现里。2026-09-28 真机回归（Bugs/2026-09-28-enhanced-capture-
-        // targets-never-pushed.md）的根因就是这一层被改成"自己实现一半"——
-        // 翻转 mappings.enabled 却不 store 原子量，set_button_mappings 读到恒为
-        // false 的原子量，目标集永远为空，按键边沿全部被丢弃。
-        WindowsPlatform::set_enhanced_capture_enabled(self, enabled)
-    }
-
-    fn release_stuck_synth_before_elevation(&self) -> bool {
-        WindowsPlatform::release_stuck_synth_before_elevation(self)
-    }
-
-    fn release_stuck_synth_before_capture_stop(&self) {
-        WindowsPlatform::release_stuck_synth_before_capture_stop(self)
-    }
-
-    fn release_stuck_synth_before_startup_reap(&self) {
-        WindowsPlatform::release_stuck_synth_before_startup_reap(self)
-    }
-
-    fn set_shortcut_capture_suspension(&self, suspended: bool) {
-        WindowsPlatform::set_shortcut_capture_suspension(self, suspended)
     }
 
     fn shutdown_for_exit(&self, timeout: std::time::Duration) -> Result<(), PlatformError> {
@@ -1029,11 +978,6 @@ mod simulation {
             lock(&self.state).raw_input.clone()
         }
 
-        fn rc003_bridge_snapshot(&self) -> BridgeSnapshot {
-            // 仿真平台不承载这条桥：返回"不存在"，前端据此不渲染这一行。
-            BridgeSnapshot::default()
-        }
-
         fn start_raw_input(&self) -> Result<RawInputSnapshot, PlatformError> {
             let mut state = lock(&self.state);
             state.raw_input = RawInputSnapshot {
@@ -1048,6 +992,7 @@ mod simulation {
                 // 模拟一次全新绑定：尚未出现"报文到了、但路径与当前绑定不符"而被
                 // 丢弃的事件，因此陈旧报文计数从 0 起（2026-09-18 新增字段）。
                 stale_remote_event_count: 0,
+                last_keyboard_report_at: None,
             };
             Ok(state.raw_input.clone())
         }

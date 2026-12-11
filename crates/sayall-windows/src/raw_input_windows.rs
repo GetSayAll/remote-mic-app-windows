@@ -791,12 +791,9 @@ fn audit_binding() {
                 ));
             }
             Err(crate::raw_input::DevicePathError::Missing) => {
-                if !context.binding_present {
-                    // 已经处于等待态，不重复处理、不重复写日志。
-                    return;
-                }
-                context.binding_present = false;
-                context.selected_path.clear();
+                // 快照必须先归位：服务/采集器重启会让设备瞬态重枚举，审计此前
+                // 可能已 unbound（binding_present=false）而 phase 仍停在 Ready，
+                // 提前返回会让 D2 安全门永久关闭（按键全死，直到重启应用）。
                 let stale_remote_event_count = {
                     let mut state = context.snapshot.lock().unwrap();
                     state.phase = RawInputPhase::Awaiting;
@@ -804,6 +801,12 @@ fn audit_binding() {
                     state.last_error = Some(AWAITING_DEVICE_MESSAGE.to_owned());
                     state.stale_remote_event_count
                 };
+                if !context.binding_present {
+                    // 已经处于等待态：状态已对齐，不重复处理、不重复写日志。
+                    return;
+                }
+                context.binding_present = false;
+                context.selected_path.clear();
                 // 接口消失：让引擎释放按住状态，避免留下永远等不到配对的按下边沿。
                 let _ = context.engine.send(EngineMessage::DeviceRemoved);
                 key_gate::set_listener_active(false);
@@ -889,6 +892,11 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 let (count, first) = {
                     let mut state = context.snapshot.lock().unwrap();
                     state.stale_remote_event_count += 1;
+                    // 路径失配但确实是遥控器键盘：原生交付仍在发生，D2 安全门
+                    // 同样据此让行（归因失败不等于系统没收到键）。
+                    if header.dwType == RIM_TYPEKEYBOARD.0 {
+                        state.last_keyboard_report_at = Some(Instant::now());
+                    }
                     (
                         state.stale_remote_event_count,
                         state.stale_remote_event_count == 1,
@@ -929,15 +937,18 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 );
             }
         }
+        let now = Instant::now();
         let raw_event_count = {
             let mut state = context.snapshot.lock().unwrap();
             state.raw_event_count += 1;
+            if header.dwType == RIM_TYPEKEYBOARD.0 {
+                state.last_keyboard_report_at = Some(now);
+            }
             state.raw_event_count
         };
         // 报告流活性（2026-11-15）：设备节点在位不代表报告还在到。首条报告或
         // 距上一条 ≥ REPORT_FLOW_LOG_GAP 时落一行，下一次拉日志就能把
         // “用户没按键 / 报告流停了 N 秒后才恢复 / 从来没恢复”分开。
-        let now = Instant::now();
         if let Some(gap_ms) =
             crate::raw_input::report_flow_gap_ms(context.last_report_at, now, REPORT_FLOW_LOG_GAP)
         {

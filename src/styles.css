@@ -197,6 +197,21 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
 html { scrollbar-width: none; }
 html::-webkit-scrollbar { display: none; }
 button, input { font: inherit; }
+/* 2026-12-11 Andy：应用是原生窗口形态，界面文字不应被拖选/双击选中
+   （误拖会整屏高亮，看起来像网页而不是应用）。全局关闭选择，仅保留
+   需要输入或复制的内容：输入框、可编辑区（各组件另行声明 user-select:
+   text 的转写正文/分享码、以及下方 .diagnostic-output 同样保留）。 */
+html, body {
+  user-select: none;
+  -webkit-user-select: none;
+}
+input,
+textarea,
+select,
+[contenteditable="true"] {
+  user-select: text;
+  -webkit-user-select: text;
+}
 /* 焦点环：默认保留浏览器原生 :focus-visible 行为（纯键盘、辅助技术或从未
    使用指针的环境都能看到焦点指示），仅在最近一次交互是指针时抑制——
    body.pointer-nav 由 src/lib/focus-modality.ts 维护。
@@ -397,7 +412,8 @@ button:disabled { cursor: default; opacity: 0.55; }
 .voice-audio-callout .voice-audio-dismiss:hover { text-decoration: underline; }
 .usb-port-hint strong { color: var(--warning-strong); }
 .usb-port-hint p { margin: 3px 0 0; }
-.usb-port-hint .usb-port-hint-dismiss {
+.usb-port-hint .usb-port-hint-dismiss,
+.reconnect-repair-hint .usb-port-hint-dismiss {
   margin-top: 5px;
   padding: 0;
   border: 0;
@@ -406,7 +422,20 @@ button:disabled { cursor: default; opacity: 0.55; }
   font: inherit;
   cursor: pointer;
 }
-.usb-port-hint .usb-port-hint-dismiss:hover { text-decoration: underline; }
+.usb-port-hint .usb-port-hint-dismiss:hover,
+.reconnect-repair-hint .usb-port-hint-dismiss:hover { text-decoration: underline; }
+/* 遥控器没有响应时的排查卡（2026-12-10）：动作在长说明之前，说明在步骤之前。 */
+.reconnect-repair-hint strong { color: var(--warning-strong); }
+.reconnect-repair-hint p { margin: 3px 0 0; }
+.reconnect-repair-hint .reconnect-repair-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.reconnect-repair-hint ol { margin: 8px 0 0; padding-left: 18px; }
+.reconnect-repair-hint li { margin-top: 3px; }
+.reconnect-repair-hint .reconnect-repair-usb { color: var(--muted); }
 .vb-cable-callout .button-row { flex: 0 0 auto; justify-content: flex-start; }
 .metric-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 18px; }
 .metric-card span { display: block; color: var(--muted); font-size: 13px; }
@@ -467,6 +496,9 @@ button:disabled { cursor: default; opacity: 0.55; }
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* 诊断日志是给用户/客服复制排查用的，全局禁止选择之外单独保留。 */
+  user-select: text;
+  -webkit-user-select: text;
 }
 /* 设置页顶部标识卡与通用分组：布局细节在 SettingsPage.vue 的 scoped 样式里，
    这里只保留跨页复用的应用图标尺寸。 */
@@ -512,6 +544,57 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
   font-weight: 600;
 }
 .update-banner .link-button:hover { background: var(--accent-hover); }
+
+/* ---- 按键待重启全局横幅（2026-12-10）----
+   覆盖升级/应用内升级后，在任何页面都显示；restart 后标记清除、横幅消失。
+   与 .update-banner 不同，它挂在 .content 之外，保证侧栏页面、推荐页子和
+   设置页都能看到。 */
+.reboot-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.reboot-banner-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+.reboot-banner-copy strong {
+  font-weight: 600;
+}
+.reboot-banner-feedback {
+  color: var(--text-secondary);
+}
+.reboot-banner-action {
+  flex: none;
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.reboot-banner-action:hover {
+  background: var(--accent-hover);
+}
+.reboot-banner-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 
 /* ---- 按键映射页（Mac RemoteMappingCanvas 对标） ---- */
 /* 头部对齐 Mac mappingPage：标题、副标题、自定义按键开关纵向排列，遥控器状态最右。 */
@@ -1210,6 +1293,11 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   height: calc(100% - var(--update-banner-offset, 0px));
   min-height: 0;
   overflow: hidden;
+  /* 2026-12-11：按键触发时卡片外扩 2px 的橙色闪烁描边会被本容器的裁剪边
+     切掉（两列卡片贴左右边）。负外边距 + 等量内边距把裁剪边界对称外扩
+     3px、画进 .content 的页面留白里，内容盒宽度与卡片位置都不变。 */
+  margin-inline: -3px;
+  padding-inline: 3px;
 }
 .mapping-fixed-top {
   flex: 0 0 auto;
@@ -1226,9 +1314,11 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   min-height: 0;
   overflow-y: auto;
   /* 2026-12-09：顶部固定区已增高 8px，这里保留原有 10px 起始间距；
-     底栏删除后给内容底部留 8px 呼吸空间。 */
-  padding-top: 10px;
-  padding-bottom: 8px;
+     底栏删除后给内容底部留 8px 呼吸空间。
+     2026-12-11：与 .buttons-page.mapping-page 同法把裁剪边界外扩 3px，
+     让卡片闪烁描边完整显示；内边距抵消外边距，内容位置不变。 */
+  margin-inline: -3px;
+  padding: 10px 3px 8px;
 }
 .mapping-header-copy {
   flex: 1 1 auto;

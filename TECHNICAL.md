@@ -3,11 +3,11 @@
 ## 支持范围
 
 - Windows 10 1809（build 17763）及更高版本；
-- 架构：**x64 是完整支持的目标**（主程序、安装器与更新通道均为 x64 单包）；
-  **ARM64 上基础语音与基础按键可用**，「全按键支持」（增强捕获）需要安装包内按架构
-  携带的 arm64 助手与 Gadget，运行时按系统原生架构（`IsWow64Process2` 的 `nativeMachine`）
-  选择；助手或 Gadget 缺失时该功能明确提示暂不可用，基础路径不受影响。范围与依据见
-  [docs/decisions/0003-arm64-enhanced-capture-scope.md](docs/decisions/0003-arm64-enhanced-capture-scope.md)；
+- 架构：**x64 单包单通道**（主程序、安装器与更新通道均为 x64）；Windows 11 ARM64
+  上以 x64 仿真运行。2026-12-10 起安装包彻底 frida-free：不再携带
+  Frida Helper / Gadget 与 arm64 双载荷；普通键/三键/语音由 D2
+  （键盘子设备改绑 + BthPort ETW + SayAllService）与 ATVV 承担。
+  历史范围记录见 [docs/decisions/0003-arm64-enhanced-capture-scope.md](docs/decisions/0003-arm64-enhanced-capture-scope.md)（已随 Helper 退役）；
 - 小米蓝牙遥控器 2 / RC001 与小米蓝牙遥控器 2 Pro / RC003；
 - Rust + Tauri 2 + Vue 3；Windows 平台 API 只位于 `sayall-windows`。
 
@@ -20,17 +20,24 @@
 | `src-tauri` | Tauri 命令、诊断、更新器和应用生命周期 |
 | `src/` | Vue 页面、IPC 客户端和用户可见状态 |
 
-基础语音路径不得依赖 Frida、管理员权限或虚拟 HID 驱动。需要提权的增强能力必须是显式启动的独立 Helper，不得改变普通用户主路径。
+基础语音路径不得依赖 Frida、管理员权限或虚拟 HID 驱动。产品已不含 Frida / 注入式
+助手：D2 的键盘子设备改绑由随包的 SYSTEM 服务（SayAllService）执行，主程序保持
+普通用户权限；服务不可用或改绑失败时按键回到 Windows 原生行为。
 
 ## 语音与按键
 
 语音键只有按下开始、释放结束的实时生命周期；快捷键注入只叠加在 ATVV 会话上，断连、睡眠、取消和退出必须统一释放。普通按键映射可使用 Raw Input 与公开 SendInput；不能读取第三方 App 私有配置、数据库、内存或协议，也不能以进程注入作为稳定路径。
 
-Typeless 是唯一不按「按住说话」工作的内置工具：它只接受「按一下开始、再按一下结束」。Typeless 与豆包、Vokie 共用 Right Alt，因此连接页/向导通过只读进程名检测 `Typeless.exe`：运行中时选豆包或 Vokie 会提示/阻断，直到退出 Typeless。选中 Typeless 时，`sayall-windows::typeless_tap` 把遥控器语音键的生命周期翻译成**两次 Right Alt 点按**（用户需先把 Typeless“语音输入”改为 Right Alt；先缓冲 pre-roll，松开后先排空 CABLE 再发第二次点按；失败、断连、睡眠和退出都要补关闭），同时关闭 RC003 报告层单键合成（无法表达两次点按）。手机遥控（iOS App / 小程序）在 `sayall-windows::phone_voice` 复用同一状态机：`voiceStart` 立即发第一次点按，`voiceStop` 先排空再发第二次；手机路径不缓存 pre-roll，因为本机在启动回报前不读取音频消息，TCP 顺序会保留它们。实现与验收边界见 [Testing/WindowsTypeless.md](Testing/WindowsTypeless.md)。
+Typeless 是唯一不按「按住说话」工作的内置工具：它只接受「按一下开始、再按一下结束」。Typeless 与豆包、Vokie 共用 Right Alt，因此连接页/向导通过只读进程名检测 `Typeless.exe`：运行中时选豆包或 Vokie 会提示/阻断，直到退出 Typeless。选中 Typeless 时，`sayall-windows::typeless_tap` 把遥控器语音键的生命周期翻译成**两次 Right Alt 点按**（用户需先把 Typeless“语音输入”改为 Right Alt；先缓冲 pre-roll，松开后先排空 CABLE 再发第二次点按；失败、断连、睡眠和退出都要补关闭）。手机遥控（iOS App / 小程序）在 `sayall-windows::phone_voice` 复用同一状态机：`voiceStart` 立即发第一次点按，`voiceStop` 先排空再发第二次；手机路径不缓存 pre-roll，因为本机在启动回报前不读取音频消息，TCP 顺序会保留它们。实现与验收边界见 [Testing/WindowsTypeless.md](Testing/WindowsTypeless.md)。
 
 连接页冲突卡的「退出 Vokie / 退出 Typeless」是显式用户动作：只按精确进程名结束同用户进程（`Vokie.exe` / `Typeless.exe`），不请求提权、不读进程路径、窗口内容或第三方配置；`OpenProcess` 被拒绝时返回 `access_denied`，由界面提示手动退出；退出后自动重新检测。实现见 `sayall-windows::vokie::terminate_processes_matching` 与 `Testing/WindowsVoiceToolQuit.md`。
 
-“全按键支持”开启时，独立 Helper 只接管当前已配置映射的 13 个普通按键，并通过带代次的 ACK/心跳把逐键所有权交给主程序；主程序只有在所有权有效时才停用该键的旧全局键盘门控。关闭、失联、超时或映射移除必须先撤销所有权并恢复旧 Raw Input/门控逻辑。语音键不参与；返回/音量±在功能关闭时维持既有不可用边界，其它按键必须继续可用。
+D2（方案 G）运行时由 SayAllService 把当前遥控器的键盘子设备改绑为
+`HID-compliant device`，BthPort ETW 采集器把报告转发给主程序：普通键、三键与
+Raw Input 的安全门在同一条派发链里处理，未映射键回注原生动作防死键。应用退出、
+崩溃、锁屏、注销或服务停用必须恢复键盘驱动（fail-open）；语音键不参与 ETW 派发，
+由 ATVV 链路处理。RC001/RC003 的具体行为与真机边界见
+`docs/investigations/2026-12-09-rc003-double-fire-prior-art.md`。
 
 动作「聚焦输入框」把键盘焦点放到**当前前台应用**的可编辑控件（不切换应用、不注入文字），只用公开 UI Automation 读取控件语义（类型 / AutomationId / ClassName / 是否可聚焦 / 是否只读 / 是否密码框 / 相对矩形），不读取任何输入内容；候选必须可聚焦、非只读、非密码且语义不含敏感词。聚焦请求交给单一后台线程串行执行，带重试与总预算，聚焦后必须用系统焦点读回确认；「打开应用」可选择只打开、注入该应用自己的聚焦快捷键或聚焦用户记录的输入框。记录的输入框特征（含 `name` 与窗口标题）属本地配置数据，只写本机配置文件，不进日志、不随诊断上传。目标以管理员身份运行时不可读（UIPI），按失败提示处理，不要求用户提权；无 UIA 树的应用不做位置点击兜底。
 
