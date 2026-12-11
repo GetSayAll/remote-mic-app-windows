@@ -21,7 +21,14 @@ fn production_default_log_path_writes_structured_metadata_without_environment_ov
     ));
     gatt_note("diagnostic_test phase=completed terminal_result=passed".to_owned());
 
-    let contents = std::fs::read_to_string(&path).expect("default diagnostic log was not written");
+    let bytes = std::fs::read(&path).expect("default diagnostic log was not written");
+    if bytes.starts_with(b"RMLG2\n") {
+        // 私有加密构建：同一路径写 RMLG2 信封，不得包含明文。
+        assert!(!String::from_utf8_lossy(&bytes).contains("diagnostic_test"));
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let contents = String::from_utf8(bytes).expect("public diagnostic log is UTF-8");
     let _ = std::fs::remove_file(path);
     assert!(
         contents.starts_with("20"),

@@ -23,6 +23,7 @@ mod agent_access;
 mod app_icon;
 mod button_profiles;
 mod common_phrase_panel;
+mod diagnostic_upload;
 mod diagnostics;
 mod launch_state;
 mod membership;
@@ -39,6 +40,7 @@ mod updater;
 mod usage;
 mod webview_memory;
 
+use diagnostic_upload::{DiagnosticUploadService, DiagnosticUploadState};
 use diagnostics::DiagnosticReport;
 use membership::{
     EmailCodeDelivery, MembershipAlipayPurchase, MembershipCatalog, MembershipPaymentHandoff,
@@ -841,6 +843,8 @@ struct AppState {
     transcripts: Arc<transcripts::TranscriptStore>,
     /// 回眸「本地 Agent 访问」的授权状态（`%LOCALAPPDATA%\SayAll\mcp\v1`）。
     agent_access: Arc<agent_access::AgentAccessStore>,
+    /// 用户主动触发的诊断上传（公开构建无传输层，界面不显示入口）。
+    diagnostic_upload: Arc<DiagnosticUploadService>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -877,6 +881,7 @@ impl std::fmt::Debug for AppState {
                     "None"
                 },
             )
+            .field("diagnostic_upload", &self.diagnostic_upload.state())
             .finish()
     }
 }
@@ -1232,6 +1237,16 @@ async fn get_system_accent_color() -> Option<accent::AccentColor> {
     }
 }
 
+/// 按键捕获监听状态：诊断上传用它跟踪 `permission/key_capture` 跳变。
+/// 旧的逐键捕获开关退役后，`listener_active` 是唯一的等价事实来源。
+fn capture_health() -> &'static str {
+    if sayall_windows::key_gate::listener_active() {
+        "active"
+    } else {
+        "inactive"
+    }
+}
+
 #[tauri::command]
 fn get_runtime_snapshot(
     app: tauri::AppHandle,
@@ -1241,13 +1256,19 @@ fn get_runtime_snapshot(
     // 也是界面提示（窗口标题）写出与恢复的判据。
     #[cfg(windows)]
     note_frontend_signal(&app);
+    let app_version = app.package_info().version.to_string();
+    let platform = state.platform.snapshot();
+    // 只在私有传输层注入时收集可上传事件；公开构建是 no-op。
+    state
+        .diagnostic_upload
+        .observe_runtime(&app_version, &platform, capture_health());
     RuntimeSnapshot {
         // 版本统一取 package_info（tauri.conf.json 的 version，与安装包/更新器
         // 比较同源）。此前用编译期 CARGO_PKG_VERSION（Cargo.toml），两者在
         // "--config 覆盖版本"的本地构建/预发布场景会漂移（2026-09-06 实证：
         // 安装 0.2.0 构建而关于页显示 0.1.0）。
-        app_version: app.package_info().version.to_string(),
-        platform: state.platform.snapshot(),
+        app_version,
+        platform,
         phone_remote: state.phone_remote.snapshot(),
         #[cfg(windows)]
         phone_doubao_broker_ready: sayall_windows::phone_hid::PhoneRelayHost::shared()
@@ -1324,6 +1345,13 @@ fn stop_phone_remote_web(
 }
 
 #[tauri::command]
+fn record_diagnostic_summary_copied() {
+    sayall_windows::gatt_note(
+        "settings_diagnostics action=copy_summary phase=completed result=passed".to_owned(),
+    );
+}
+
+#[tauri::command]
 async fn get_diagnostic_report(app: tauri::AppHandle) -> DiagnosticReport {
     // 参数只留 `AppHandle`（owned）：Tauri 的 async 命令若含引用参数必须返回
     // `Result`，而这份报告的 IPC 形状要保持"直接是报告对象"（前端 `invoke<T>`）。
@@ -1355,6 +1383,26 @@ async fn get_diagnostic_report(app: tauri::AppHandle) -> DiagnosticReport {
         Ok(report) => report,
         // 任务失败（线程池/panic）不能吞掉整份诊断：退回"输入法不可用"的一次采集。
         Err(_) => DiagnosticReport::capture(&app_version, &platform, &send_input, None),
+    }
+}
+
+#[tauri::command]
+fn get_diagnostic_upload_state(state: tauri::State<'_, AppState>) -> DiagnosticUploadState {
+    state.diagnostic_upload.state()
+}
+
+/// 用户主动发送诊断事件。阻塞的 HTTP 提交放线程池，不占窗口线程。
+/// 失败只回稳定错误码；事件保留，可再次尝试。
+#[tauri::command]
+async fn send_diagnostic_logs(state: tauri::State<'_, AppState>) -> Result<usize, String> {
+    let service = Arc::clone(&state.diagnostic_upload);
+    match tauri::async_runtime::spawn_blocking(move || {
+        service.send().map_err(|error| error.code().to_owned())
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err("upload_failed".to_owned()),
     }
 }
 
@@ -4287,7 +4335,25 @@ struct FrontendDiagnosticEvent {
 }
 
 #[tauri::command]
-fn report_frontend_event(report: FrontendDiagnosticEvent) {
+fn report_frontend_event(
+    app: tauri::AppHandle,
+    report: FrontendDiagnosticEvent,
+    state: tauri::State<'_, AppState>,
+) {
+    // 先同步观测一次运行态：onboarding 语音事件要求音频设备类型，不能只等
+    // 前端下一次 1 秒轮询，否则首条事件可能被语义过滤器丢弃。
+    let app_version = app.package_info().version.to_string();
+    let platform = state.platform.snapshot();
+    state
+        .diagnostic_upload
+        .observe_runtime(&app_version, &platform, capture_health());
+    state.diagnostic_upload.record_frontend_voice_attempt(
+        &report.event,
+        &report.phase,
+        &report.result,
+        &report.reason,
+        report.elapsed_ms,
+    );
     let mut tokens = String::new();
     for (name, value) in [
         ("step", report.step.as_deref()),
@@ -5863,6 +5929,12 @@ pub fn run() {
 
             // 版本号唯一来源是 tauri.conf.json；私有会员/匿名上传组件必须拿到
             // 同一个 package_info 值，不能再用编译期 CARGO_PKG_VERSION（占位 0.0.0）。
+            let diagnostic_upload = Arc::new(DiagnosticUploadService::new(
+                diagnostic_upload::DiagnosticUploadMetadata {
+                    voice_tool: saved_settings.voice_input_tool,
+                    app_language: saved_settings.application_language,
+                },
+            ));
             let membership_runtime = membership::install(
                 usage_statistics_path.clone(),
                 app.package_info().version.to_string(),
@@ -5910,6 +5982,7 @@ pub fn run() {
                 ),
                 transcripts: transcript_store,
                 agent_access: agent_access_store,
+                diagnostic_upload,
             });
             app.manage(recommendations::RecommendationsState::default());
             // 按键宿主进程（切片 1：骨架/握手/生命周期；钩子迁移见后续切片）：
@@ -6135,6 +6208,9 @@ pub fn run() {
         open_membership_external_url,
         get_system_accent_color,
         get_diagnostic_report,
+        record_diagnostic_summary_copied,
+        get_diagnostic_upload_state,
+        send_diagnostic_logs,
         open_log_directory,
         open_windows_settings,
         hide_main_window,
@@ -6304,6 +6380,9 @@ pub fn run() {
         open_membership_external_url,
         get_system_accent_color,
         get_diagnostic_report,
+        record_diagnostic_summary_copied,
+        get_diagnostic_upload_state,
+        send_diagnostic_logs,
         open_log_directory,
         open_windows_settings,
         hide_main_window,

@@ -378,31 +378,42 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
   steps.push("设置页按「权限 / 通用 / 首次设置 / 诊断与日志」分组呈现");
 
   // 诊断摘要 2026-10-31 从侧栏「权限」页并入设置页「诊断与日志」分组：
-  // 状态与取证入口同页，用户看到某一项不对时不必跳页。
-  await clickButton("生成摘要");
-  await waitFor(
-    () =>
-      document.querySelector(".diagnostic-output")?.textContent?.includes("windows-ci-simulation")
-        ? true
-        : null,
-    "诊断摘要渲染",
+  // 状态与取证入口同页，用户看到某一项不对时不必跳页。2026-12-01 起对齐 Mac
+  // 样式：摘要只在点击「复制诊断摘要」时生成并写入剪贴板，不在页面里展开。
+  const statusText = () =>
+    document.querySelector(".diagnostics-status")?.textContent?.trim() ?? "";
+  const statusBeforeCopy = statusText();
+  await clickButton("复制诊断摘要");
+  const copyStatus = await waitFor(
+    () => {
+      const text = statusText();
+      return text && text !== statusBeforeCopy && text !== "正在读取当前运行状态…"
+        ? text
+        : null;
+    },
+    "诊断摘要复制入口返回终态",
+  );
+  assert(
+    copyStatus.includes("诊断摘要") || copyStatus.includes("剪贴板"),
+    `诊断摘要复制入口返回了非预期文案：${copyStatus}`,
   );
   const diagnostic = await getDiagnosticReport();
   assert(diagnostic.platform === "windows-ci-simulation", "诊断摘要没有来自仿真平台");
   assert(diagnostic.capabilities.bleVoiceReady, "诊断摘要没有反映 ATVV 就绪");
   assert(diagnostic.capabilities.wasapiReady, "诊断摘要没有反映 WASAPI 就绪");
   assert(diagnostic.capabilities.rawInputReady, "诊断摘要没有反映 Raw Input 就绪");
-  steps.push("设置页权限分组呈现三项状态，诊断与日志分组生成去标识化运行诊断摘要");
+  steps.push("设置页权限分组呈现三项状态，诊断与日志分组复制去标识化运行诊断摘要");
 
   // "打开日志目录"刻意**不作成败断言**：它经 ShellExecuteW 交给资源管理器，
   // CI runner 是否有可用的 shell 桌面不在本仓库控制范围内，拿它当门禁只会
   // 制造与本产品无关的红灯。这里只证明 WebView → IPC → Rust → shell 的往返
   // 真的走通（按钮回到可用、消息落在终态），并把结果如实记入步骤文本。
+  const statusBeforeOpen = statusText();
   await clickButton("打开日志目录");
   const logDirectoryMessage = await waitFor(
     () => {
-      const text = document.querySelector(".log-directory-message")?.textContent?.trim();
-      return text && text !== "正在打开日志目录…" ? text : null;
+      const text = statusText();
+      return text && text !== statusBeforeOpen && text !== "正在打开日志目录…" ? text : null;
     },
     "日志目录入口返回终态",
   );

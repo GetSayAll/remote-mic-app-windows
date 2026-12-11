@@ -28,6 +28,11 @@
 | `src-tauri/src/remote/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
 | `src-tauri/src/remote/mod.rs` | `install()`：拿到 `hook` 的运行时，拿不到就用空实现；快照随 `get_runtime_snapshot` 每秒返回，公开构建 `availability=unavailable` |
 | `src-tauri/src/lib.rs` | 移动端命令接线：`start_phone_remote_ios`、`stop_phone_remote_ios`、`approve_phone_remote`、`deny_phone_remote`、`clear_phone_remote_trusted_devices`、`start_phone_remote_web`、`stop_phone_remote_web`；退出收尾调用 `phone_remote.shutdown()` |
+| `src-tauri/src/diagnostic_upload/runtime.rs` | `DiagnosticUploadRuntime` 接口、`DiagnosticUploadState`、稳定错误码；公开构建没有运行时 |
+| `src-tauri/src/diagnostic_upload/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
+| `src-tauri/src/diagnostic_upload/mod.rs` | `DiagnosticUploadService`：进程内有界事件仓库（256 条）、状态跳变观察、最终过滤与「发送诊断信息」入口；公开构建 `available=false` |
+| `crates/sayall-windows/src/diagnostic_log.rs` | 公开构建的明文日志实现；注入 `windows-diagnostics` 后由私有实现替换为 RMLG2 加密 `.rmlog` 会话文件 |
+| `src-tauri/src/lib.rs` | 诊断命令接线：`get_diagnostic_upload_state`、`send_diagnostic_logs`；`get_runtime_snapshot` 观察连接/音频/语音/捕获状态跳变，`report_frontend_event` 记录向导语音测试终态 |
 
 接口契约：
 
@@ -49,6 +54,17 @@
 - 订单状态 `pending` / `paid` / `failed` / `refunded` /
   `refund_pending_settlement` / `closed` 原样交给页面；只有 `paid` 伴随一次签名
   权益刷新。
+- 诊断上传只接受公开宿主构造的 `PUBLIC_EVENT` 行（schema 1，最多 256 条内存事件）。
+  公开宿主先执行字段白名单与 Mac 风格语义白名单；私有传输层在发送前再次执行同一套
+  语义检查，不能只做允许键校验；事件只含稳定 token、计数与毫秒，不含设备地址、
+  窗口标题、输入内容、路径或凭据。**不上传 `sayall-diagnostic.log` 或 `.rmlog` 原文。**
+- 通过白名单的 `PUBLIC_EVENT` 同时写本地日志；私有构建写加密 `.rmlog`，公开构建写
+  明文日志。诊断摘要复制只写 `settings_diagnostics` 审计行，不写摘要正文。
+- 诊断 DSN 由私有传输层在编译期嵌入（`option_env!("SAYALL_SENTRY_DSN")`）；公开清单、
+  公开二进制与公开构建环境都不得出现 DSN 或 Sentry 依赖。
+- 加密日志公钥由私有传输层在编译期嵌入（`option_env!("SAYALL_DIAGNOSTIC_PUBLIC_KEY_BASE64")`）；
+  公开构建保持明文日志，不链接 X25519/AES 依赖。公钥可公开，私钥只在受控支持环境；
+  私有实现绝不回退明文。
 
 私有构建要做的事：
 
@@ -58,6 +74,10 @@
 3. 私有实现自行负责：网络、凭据加密存储（DPAPI）、权益验签、刷新串行化与代次丢弃。
 4. 匿名用量上传也只存在于私有 `hook.rs`：公开宿主只传本地统计文件路径，不新增
    上传接口、域名、协议或权限。
+5. 诊断上传同样只替换 `diagnostic_upload/hook.rs`：公开宿主负责事件收集与最终过滤，
+   私有实现只负责 Sentry 客户端、DSN 与网络提交；公开清单不新增依赖。
+6. 加密日志替换 `crates/sayall-windows/src/diagnostic_log.rs` 并给该 crate 追加私有
+   依赖；公开构建的明文实现、日志路径与「打开日志目录」行为不变。
 
 ## 前端接入点
 
