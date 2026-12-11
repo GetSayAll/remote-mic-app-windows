@@ -3560,6 +3560,7 @@ fn handle_control(
                     Some(session_id),
                     "豆包会丢弃模拟按键；当前语音支持未就绪。请重新运行无线麦 SayAll 安装包修复后再试。"
                         .to_owned(),
+                    "voice_key_press_failed",
                     usage,);
                 return;
             } else if let Some((PhysicalVoicePath::Broker, alt_usage)) = physical_path {
@@ -3604,6 +3605,7 @@ fn handle_control(
                             Some(session_id),
                             "语音支持未能按下语音键。请重新运行无线麦 SayAll 安装包修复后再试。"
                                 .to_owned(),
+                            "voice_key_press_failed",
                             usage,
                         );
                         return;
