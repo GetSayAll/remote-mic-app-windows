@@ -16,8 +16,12 @@ const bluetoothStatus = computed(() => {
 });
 
 const inputStatus = computed(() => {
-  if (props.runtime?.platform.rawInputReady) return { tone: "success", label: t("已运行") };
-  if (props.runtime?.platform.windowsApiAvailable) return { tone: "warning", label: t("待验证") };
+  const platform = props.runtime?.platform;
+  // D2（RC003/RC001 键盘子设备改绑）：Raw Input 进入 awaiting，但按键由 ETW
+  // 正常派发；已连接时同样视为“按键监听运行中”，不再误报待验证。
+  const d2Active = platform?.rawInput?.phase === "awaiting" && platform?.bleVoiceReady;
+  if (platform?.rawInputReady || d2Active) return { tone: "success", label: t("已运行") };
+  if (platform?.windowsApiAvailable) return { tone: "warning", label: t("待验证") };
   return { tone: "pending", label: t("当前电脑不支持") };
 });
 

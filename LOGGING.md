@@ -240,6 +240,76 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
 隐私：只落进程号、类名哈希、完整性级别、布局与错误码；不含窗口标题、可执行文件路径、
 用户名、输入文字或设备身份。
 
+### 语音和弦注入目标归因（2026-12-04，issue #402/#483）
+
+- `voice_target session=<n> tool=<wetype|doubao|…> verdict=<unknown|not_reacted> own_integrity=… fg_pid=<n> fg_class=<hash> fg_focus=<hash> fg_integrity=… fg_elevated=… fg_visible=… fg_self=… uipi=blocked|clear|unknown`
+  按下后 800/2500ms 两个采样点的合并裁决**不是 `reacted`** 时落一行；`voice_verify … verdict=reacted`
+  的正常按住不查令牌、不落该行（与 `map_target` 的按需落盘同一原则）。句柄与 pid 在按下这一瞬
+  捕获（`capture_target`），完整探测在验证线程里做——验证时前台可能已换窗口，但探测的是按下时
+  那个句柄，归因不漂移。
+- **只在 `voice_attempt … path=send_input` 的按住上出现**：设备级虚拟键盘（`path=broker_alt`，
+  经 SayAllService 中继）由机器级虚拟 HID 投递，"目标提权"不是失败原因，因此不落
+  `voice_target`，避免给出假线索。看到 `verdict=unknown` 而**没有** `voice_target` 行时，先按
+  `voice_attempt` 的 `path=`/`voice_owner=` 判本轮走的是哪条注入路径。
+  （2026-12-10：报告层合成与 `voice_effect` 已随 Frida Helper 退役，旧日志字段仅作历史对照。）
+- 目标在验证线程探测前已关闭时（例如用户按完就退出 App）：`fg_class=none`、
+  `fg_integrity=unknown`、`uipi=unknown`——句柄失效只能读成这样，不代表"目标隐藏"。
+- 与 `map_target` 的分工：映射注入有 `echo_delta` 可判投递，语音和弦**没有回声**——marker/开麦/
+  录音会话三条判据只能说明"没观察到开麦"，说明不了"和弦有没有进目标窗口"。两者共同的静默失败
+  模式是 UIPI 丢弃（`SendInput` 返回满数、`GetLastError=0`）。
+- 判读：`verdict=unknown|not_reacted` + `uipi=blocked` → 目标以管理员身份运行，普通权限的无线麦
+  投不进和弦；解法与按键映射一致（取消「以管理员身份运行」并完全退出含托盘进程后重启该 App）。
+  `uipi=clear` 才继续查输入法侧（`ime_activation`、`wetype_check`、`voice_capture_input`）。
+  `uipi=unknown` = 至少一侧完整性读不到，不得据此下结论。
+- 本轮**只补日志与判读**：不改注入行为、不新增提权投递路径（与 2026-11-27 的产品边界一致），
+  界面也不加"目标提权"提示——等这条日志拿到真实样本后再决定是否上 UI。
+- 隐私：同 `map_target`，只落进程号、类名哈希、完整性级别与布尔量。
+
+### 语音键边沿与来源绑定形态（2026-12-07）
+
+> 2026-12-10：报告层合成、`voice_effect` 与 Helper 来源绑定已随 Frida Helper 退役；
+> 本节相关字段仅用于历史日志对照，新日志以 `voice_attempt path=send_input|broker_alt` 为准。
+
+现场（用户 `sayall-diagnostic(5).log`，1.9.19 + RC001 +「其他」语音工具=闪电说）：按住语音键
+偶尔没有启动语音输入；日志里 201 次会话全部 `voice_effect replaced`、音频满速率，唯一可疑
+的是一次 `suppressor_ask dir=down swallow=0`（F5 泄漏进 OS）且当时没有任何 ATVV 会话，
+但 helper 侧只有 `source_binding mismatch` 总数——无法回答"漏掉的报告里有没有语音键、
+是不是同一台设备、槽位落在哪"。本次补两类**只读**日志（不改判定/清键/边沿行为）：
+
+- `suppressor_ask dir=down swallow=… session=<0|1> link_guard=<0|1> armed=<0|1> remote_present=…`
+  （UP 行同样追加 `session=`）：`session` = 裁决当时的 ATVV 语音会话状态。
+  泄漏（`swallow=0`）时这一行直接回答"当时有没有语音会话、链路守卫/武装是否也不在"，
+  不需要再与时间戳人工对齐。判读：`swallow=0 session=0` = 按了但没有任何会话配合；
+  `swallow=1` 而后续无 `voice_attempt` = 会话侧没起来。
+- `source_binding mismatch n=… src_hash=<8位FNV> sel_hash=<8位FNV> voice=<0|1> slot=<0-2|-1> h=<句柄> entry=<来源入口状态>`
+  与 `source_binding unverified n=… voice=… slot=… h=… entry=…`：落点行携带报告形态。
+  `voice=1` = 这份异源/未认领报告里含语音键 0x003E；`slot` = 命中的 u16 槽；
+  `src_hash/sel_hash` 与 `diag:src` 的 `nm=` 同口径只落 FNV 摘要，不含 ContainerID/设备身份。
+- `voice_key_unattributed n=… kind=mismatch|unverified src_hash=… slot=… h=… entry=…`：
+  异源/未认领报告含语音键时独立计数（前 10 次逐条，之后每 20 次一条）。这是"遥控器
+  报告被别的来源认领 / 来源解析失败"的直接物证；配合应用侧 `suppressor_ask` 泄漏行与
+  `voice_attempt/voice_effect` 的出现次序，可把"按住没启动"分成设备侧、来源判定侧与
+  工具侧三段。历史 369k 份异源报告里 0 次命中 0x003E，正常情况下该行不应出现。
+- `voice_verify session=… tool=other marker=generic at_ms=800|2500 mic=unknown capture=active_cable|inactive|unavailable verdict=…`
+  「其他工具」（如闪电说 + 自配豆包流式）没有 ConsentStore 条目，开麦判据完全来自
+  WASAPI 录音会话：CABLE 端点上的 Active 会话即"工具真的在录音"（`active_cable`，
+  本进程会话已排除；其它端点不做进程归因）。`active_cable` → `verdict=reacted`；
+  仍在 Streaming 且过了 2.5 s 稳定采样点仍 `inactive` → `verdict=not_reacted`
+  （仅日志：tool=other 没有救回目标，不触发热键重放/焦点往返）；未到稳定点或
+  `unavailable` → `verdict=unknown`，不得据此推断。
+- `voice_path fallback session=… tool=<label> reason=send_input_path note=tool_ignores_injected_keys|send_input_fallback`
+  所有走 SendInput 的按压都落一行（豆包保持已知 note，其他工具给中性 note）。
+  看到这行 = 本轮没有走设备级虚拟键盘（豆包非单 Alt/和弦或中继不可用），工具若
+  不接受注入键就必然"按了没反应"。
+- **判读前置分流**（2026-12-07 用户回答：失败时工具录音提示完全不出现，问题必在
+  "触发"环节）：先看会话有没有起来——`voice_attempt/voice_effect` 缺失或只有一条
+  泄漏 F5 → 合成侧（看 `voice_key_unattributed` 形态与 `suppressor_ask` 泄漏行）；
+  会话齐全但 `voice_verify … capture=inactive`（采样时仍 Streaming、过 2.5 s）→
+  工具侧（热键被抢/进程异常/ASR 建连失败）；会话齐全且 `capture=active_cable` →
+  触发与录音正常，查识别链或用户感知。
+- 隐私：句柄值/槽位/FNV 摘要均为既有 `diag:src` 同款字段，不含设备名、地址、路径或
+  用户名。
+
 ### 向导主按钮可见性（2026-11-24）
 
 - 步骤进入（DOM 更新后）、resize 去抖 250ms、点击主按钮时各落一条
@@ -377,6 +447,41 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
 - 不记录适配器名称、USB 路径、接口编号或用户选择；换口后恢复仍以 `ble_connect`、
   `ble_link` 和 `raw_input` 为准。空口/适配器事实见 `ble_adv` 与 `ble_adapter`。
 
+### 遥控器缺席唤醒提示（2026-12-09）
+
+连续失败的空口探测（`ble_adv`）判为 `target_absent` 后，连接快照带
+`remote_absent=true`，连接页把通用的「连接出现问题，请稍后重试。」换成
+「暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。」。无线电全静默
+（`total_advertisements=0`）不触发——那指向适配器而不是遥控器休眠。
+
+- `frontend event=remote_absent_hint phase=shown result=unknown reason=scope_connection_attempt_<n>`：
+  提示首次出现；每个缺席区间只记一条（快照 `remoteAbsent` 从 false→true），`attempt`
+  与 `ble_connect` 对齐。用于确认提示真的到达用户，不改变重连或 GATT 决策。
+- 快照字段随 IPC 契约输出（`connection.remoteAbsent`）；连接成功后清零，新的空口
+  探测结论会改写它。不记录蓝牙地址、名称或扫描到的设备。
+
+### 重连排查卡（2026-12-10）
+
+现场（`Bugs/2026-12-10-remote-paired-on-other-host.md`）：遥控器在另一台电脑上配对过，
+本机 21 分钟 39 次重连全部 `gatt_unreachable`、`ble_link phase=observed` 为 0 条，
+连接页却只有一句「连接出现问题，请稍后重试。」。该现场与「遥控器休眠/没电/超范围」
+在应用侧完全同形，因此提示写成条件句（第一步按键唤醒，删除配对只写在「最近在别处
+配对过」的分支），不宣称已判定配对失效。
+
+- `frontend event=repair_hint phase=shown result=unknown reason=scope_connection_attempt_<n>_hid_<phase>`：
+  排查卡首次出现。`attempt` 与 `ble_connect` 对齐；判据为「持续重连 + Raw Input
+  `awaiting` + `matchedDeviceCount=0`」，阈值与向导重连排查卡一致（第 5 次 ≈ 60 秒）。
+- `frontend event=repair_hint phase=dismissed result=unknown reason=scope_connection_attempt_<n>_user_dismissed`：
+  用户点「忽略此提醒」，只用于判断提示是否打扰，不代表问题已解决。
+- 状态行优先级（同日再次确认）：`remote_absent=true` 时仍用上面 2026-12-09 的
+  「暂时没找到遥控器…」；只有**探测尚未确认缺席**且仍在 `reconnecting` 时，才用
+  「正在寻找遥控器（第 N 次自动重试）…」取代「连接出现问题，请稍后重试。」。
+  该文案是界面文案，不新增日志字段；排查卡与状态行互相独立。
+- 判读顺序：先看 `ble_link phase=observed` 有没有出现过——整段为 0 说明链路从未建立
+  （配对/在空口状态问题），不是连上后掉链；再看 `ble_adv reason=target_absent` 与
+  `raw_input reason=no_remote_hid` 复核目标是否在向本机广播、按键通道是否在场。
+- 隐私：同上一节，只落尝试次数与稳定 token。
+
 ### BLE 连接参数 A/B 诊断开关（2026-11-30）
 
 用于区分“15 ms / 2 s 超时导致掉链”与“Windows 空闲断开链路”。两个开关默认都不改变
@@ -410,6 +515,36 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
   `ble_session_status error=device_not_connected` 只说明链路已断，`radio_not_available`/
   `resource_in_use` 直接指向适配器或资源；`ble_adv target_absent` 说明遥控器当时不广播。
   日志不含设备地址、HID 路径或名称。
+
+## PCM 队列溢出：丢最旧与端点时钟（2026-12-10）
+
+现场（`Bugs/2026-10-21-wasapi-pcm-queue-overflow-diagnostics.md`）：豆包长按 9.16 s 时
+`error_code=queue_overflow` 中止整段。核算与独立探针（`examples/cable_drain_probe.rs`）
+证明瓶颈是**端点播放时钟被系统争用拖慢**（实测 11.9k/s vs 输入 15.4k/s），不是 worker、
+队列上限、端点失效，也不是输入法录音端读得慢。
+
+- **溢出策略改为丢最旧**：`enqueue_samples` 超过 `MAX_QUEUE_SAMPLES`（2 s）时丢弃最旧的
+  样本、保留最近 2 s，会话继续，不再中止整段。落一行（**每秒最多一条**，累积计数）：
+  `audio_queue_dropped dropped_samples=<本秒> kept_samples=32000 drop_policy=oldest reason=endpoint_slow`。
+- **消息队列同样不中止**（2026-12-10 第二次现场）：`AudioRuntime::enqueue_samples` 的
+  32 深同步通道在 CPU 争用下会**先于** PCM 队列满（PCM 实测全程 32000 没超），
+  原来返回 `AudioQueueOverflow` 中止整段。现改为丢这一帧（15 ms）并落
+  `audio_frame_dropped dropped_samples=<本秒> reason=worker_busy retryable=true`（同样每秒最多一条）；
+  通道深度同时由 32 提到 256（≈3.8 s 音频），用于扛过短暂的调度饥饿。
+  判读：看到 `audio_frame_dropped` = worker 拿不到 CPU，不是端点慢。
+- `audio_pump phase=progress` 追加两项，回答"是端点慢还是我们喂不进"：
+  `position_hz=<端点每秒推进的样本数>`、`position_ms=<端点累计播放毫秒>`。
+  读不到播放时钟时都写 `unknown`，不得据此判负。PCM 的 `IAudioClock` 位置单位是**字节率**
+  （16 kHz 单声道 = 32000/s），换算样本要除 block align。
+- 入队失败按 error 拆分（原来共用 `aborted_enqueue_rejected`，现场分不出来）：
+  `aborted_enqueue_overflow`（容量）、`aborted_enqueue_mismatch`（相位/代次不匹配），
+  其余仍为 `aborted_enqueue_rejected`。注意：上面两条已让队列满不再中止会话，当前版本
+  入队路径只会返回 `aborted_enqueue_rejected`（worker 失联 `AudioWorkerUnavailable`）；
+  前两个 reason 属防御性映射，只在对应错误重新从入队路径返回时才会落盘。
+- 判读：`position_hz` 与 `written`/`queued_samples` 一起掉 ⇒ 端点侧；
+  `position_hz` 正常而队列仍涨 ⇒ 我们没写进去（看 `available_frames`、`pump_calls`）。
+  溢出时间 ≈ `32000 / (输入速率 − 端点速率)` 秒，可用来反推掉速幅度。
+- 隐私：只落样本数、速率与毫秒，不含音频内容、端点名称或设备身份。
 
 ## 隐私红线
 

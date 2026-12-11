@@ -118,6 +118,28 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   RequestExecutionLevel user
 !endif
 
+; ── 用户作用域文件操作（perMachine 修复，2026-12-04）─────────────────
+; perMachine 安装器运行在 SetShellVarContext all 下，NSIS 会把
+; $LOCALAPPDATA 解析成 C:\ProgramData；而应用与 RC003 助手都以用户身份
+; 读写 %LOCALAPPDATA%\SayAll\...。安装器与它们之间的信号/标记文件必须
+; 落在用户作用域，否则 perMachine 升级停不掉运行中的助手（停止信号写进
+; ProgramData，助手永远看不到），重授权凭证与升级清理标记也全部写错位置。
+; 真机实证：1.9.27(perUser) → 1.9.28(perMachine) 静默升级被助手停止等待
+; 卡死，安装器以 Abort 退出（码 2），Program Files 下只剩空目录。
+; 钩子文件在本文件前部被 include，但这些宏在钩子宏**展开期**才解析——
+; 展开点在下面各 Section 里，晚于本定义，因此可用。
+!if "${INSTALLMODE}" == "currentUser"
+  !define SAYALL_INSTALLER_SHELL_CONTEXT current
+!else
+  !define SAYALL_INSTALLER_SHELL_CONTEXT all
+!endif
+!macro SayAllUserScopeBegin
+  SetShellVarContext current
+!macroend
+!macro SayAllUserScopeEnd
+  SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
+!macroend
+
 !if "${INSTALLMODE}" == "both"
   !define MULTIUSER_MUI
   !define MULTIUSER_INSTALLMODE_INSTDIR "${PRODUCTNAME}"

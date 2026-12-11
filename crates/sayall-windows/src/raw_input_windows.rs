@@ -1,8 +1,8 @@
 use crate::button_mapping::EngineMessage;
 use crate::key_gate;
 use crate::raw_input::{
-    button_for_usage, decode_report_usages, normalize_device_path, parse_raw_hid_body,
-    select_single_device_path, DevicePathError, RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
+    decode_report_usages, normalize_device_path, parse_raw_hid_body, select_single_device_path,
+    DevicePathError, RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
 };
 use crate::PlatformError;
 use std::cell::RefCell;
@@ -31,11 +31,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
-/// 监听器观察到遥控器活动后武装 key_gate 的宽限（毫秒）。
-/// 2026-09-06 与 key_gate::ARM_GRACE_MS 一致提升为 4s：RC003 键盘孪生
-/// 孤立按压首沿泄漏后由此武装，4s 内后续按压不再泄漏（修复左键双响应，
-/// 见 docs/investigations/2026-09-06-left-double-response-arm-deadlock.md）。
-const GATE_ARM_GRACE_MS: u64 = 4_000;
 /// WM_INPUT_DEVICE_CHANGE 的 wParam 取值（windows crate 未导出）：
 /// GIDC_ARRIVAL=1（设备接入）、GIDC_REMOVAL=2（设备移除）。
 const GIDC_ARRIVAL: u32 = 1;
@@ -796,12 +791,9 @@ fn audit_binding() {
                 ));
             }
             Err(crate::raw_input::DevicePathError::Missing) => {
-                if !context.binding_present {
-                    // 已经处于等待态，不重复处理、不重复写日志。
-                    return;
-                }
-                context.binding_present = false;
-                context.selected_path.clear();
+                // 快照必须先归位：服务/采集器重启会让设备瞬态重枚举，审计此前
+                // 可能已 unbound（binding_present=false）而 phase 仍停在 Ready，
+                // 提前返回会让 D2 安全门永久关闭（按键全死，直到重启应用）。
                 let stale_remote_event_count = {
                     let mut state = context.snapshot.lock().unwrap();
                     state.phase = RawInputPhase::Awaiting;
@@ -809,6 +801,12 @@ fn audit_binding() {
                     state.last_error = Some(AWAITING_DEVICE_MESSAGE.to_owned());
                     state.stale_remote_event_count
                 };
+                if !context.binding_present {
+                    // 已经处于等待态：状态已对齐，不重复处理、不重复写日志。
+                    return;
+                }
+                context.binding_present = false;
+                context.selected_path.clear();
                 // 接口消失：让引擎释放按住状态，避免留下永远等不到配对的按下边沿。
                 let _ = context.engine.send(EngineMessage::DeviceRemoved);
                 key_gate::set_listener_active(false);
@@ -894,6 +892,11 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 let (count, first) = {
                     let mut state = context.snapshot.lock().unwrap();
                     state.stale_remote_event_count += 1;
+                    // 路径失配但确实是遥控器键盘：原生交付仍在发生，D2 安全门
+                    // 同样据此让行（归因失败不等于系统没收到键）。
+                    if header.dwType == RIM_TYPEKEYBOARD.0 {
+                        state.last_keyboard_report_at = Some(Instant::now());
+                    }
                     (
                         state.stale_remote_event_count,
                         state.stale_remote_event_count == 1,
@@ -934,15 +937,18 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 );
             }
         }
+        let now = Instant::now();
         let raw_event_count = {
             let mut state = context.snapshot.lock().unwrap();
             state.raw_event_count += 1;
+            if header.dwType == RIM_TYPEKEYBOARD.0 {
+                state.last_keyboard_report_at = Some(now);
+            }
             state.raw_event_count
         };
         // 报告流活性（2026-11-15）：设备节点在位不代表报告还在到。首条报告或
         // 距上一条 ≥ REPORT_FLOW_LOG_GAP 时落一行，下一次拉日志就能把
         // “用户没按键 / 报告流停了 N 秒后才恢复 / 从来没恢复”分开。
-        let now = Instant::now();
         if let Some(gap_ms) =
             crate::raw_input::report_flow_gap_ms(context.last_report_at, now, REPORT_FLOW_LOG_GAP)
         {
@@ -973,22 +979,12 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 context.remote_voice_f5_pressed = pressed;
                 crate::key_suppressor::observe_remote_voice_f5(wake_reconnect);
             }
-            // 透传的键盘事件交给引擎合并；同时武装 key_gate
-            // （覆盖键盘-only 按键的重复沿与首沿泄漏后的续期）。
-            if let Some(button) = event.button() {
-                key_gate::arm_button(button, GATE_ARM_GRACE_MS);
-            }
+            // 设备已归因的键盘事件交给引擎（additive：普通键的映射投递
+            // 只走本通道，钩子不再按 VK 吞键）。
             let _ = context.engine.send(EngineMessage::Keyboard(event));
         } else if header.dwType == RIM_TYPEHID.0 {
             for report in parse_raw_hid_body(body).map_err(|error| error.to_string())? {
                 let usages = decode_report_usages(report).map_err(|error| error.to_string())?;
-                // HID 报文（独立管线，不受键盘 LL 钩子影响）到达即武装
-                // 对应按键：其键盘孪生事件在钩子里据此归因吞键。
-                for usage in &usages {
-                    if let Some(button) = button_for_usage(*usage) {
-                        key_gate::arm_button(button, GATE_ARM_GRACE_MS);
-                    }
-                }
                 let _ = context.engine.send(EngineMessage::HidUsages(usages));
             }
         }

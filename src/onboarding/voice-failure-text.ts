@@ -1,13 +1,12 @@
 /**
  * 第⑥步失败卡文案（2026-10-14 现场；2026-11-05 新增全按键支持步骤后为第⑥步）。
  *
- * 失败码 → 文案表从 `OnboardingPage.vue` 移到这里（随纯函数一起可单测），并新增一层
- * 分流：`voice.no_transcript` 不总是"麦克风 / 工具配置错"——「支持更多输入工具」还没
- * 生效时（`starting` 准备中 / `inactive` 过了宽限），豆包收不到报告层合成出的语音键，
- * 原文案「语音链路正常…」在此场景**不成立且误导**。按失败瞬间的捕获状态给专门解释；
- * `active` / `unknown` / `off` 时保持原排查文案（麦克风 / 语音键 / 工具三件套仍适用）。
+ * 失败码 → 文案表从 `OnboardingPage.vue` 移到这里（随纯函数一起可单测）。
+ * `voice.no_transcript` 的分流只看**音频完整度**（2026-10-24 蓝牙共存降级）：
+ * 豆包语音由设备级语音服务承载（2026-12-05），不再按「全按键支持」的捕获状态
+ * 解释失败——该开关与语音无关。
  */
-import type { Rc003CaptureHealth, VoiceAudioHealth } from "../lib/bridge";
+import type { VoiceAudioHealth } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import { voiceAudioDegradedText } from "../lib/voice-audio-health";
 import type { VoiceAttemptFailureCode } from "./voice-attempt";
@@ -28,16 +27,11 @@ export const VOICE_FAILURE_COPY: Record<VoiceAttemptFailureCode, string> = {
 };
 
 /**
- * 生成失败卡文案。`captureHealth` 与 `voiceAudioHealth` 只在 `voice.no_transcript`
- * 上生效——都取**失败瞬间**的事实（读不到传 `"unknown"`，不猜测、不加解释句）。
- *
- * 分流顺序：报告层没生效（starting / inactive / off）优先——那是豆包直接收不到
- * 语音键，比音频完整度更接近根因；其次是 2026-10-24 的蓝牙共存降级；最后才是
- * 原有的输入工具三件套排查句。
+ * 生成失败卡文案。`voiceAudioHealth` 只在 `voice.no_transcript` 上生效——
+ * 取**失败瞬间**的事实（读不到传 `"unknown"`，不猜测、不加解释句）。
  */
 export function voiceFailureText(
   code: VoiceAttemptFailureCode | null,
-  captureHealth: Rc003CaptureHealth | "unknown",
   voiceAudioHealth: VoiceAudioHealth = "unknown",
   tapMode = false,
 ): string {
@@ -55,31 +49,13 @@ export function voiceFailureText(
       if (voiceAudioHealth === "degraded") {
         return voiceAudioDegradedText();
       }
-      // Typeless 走 SendInput 双点按，不依赖「支持更多输入工具」的报告层
-      // 合成；报告层状态与本失败无关，不能沿用豆包的分支。
+      // Typeless 走 SendInput 双点按，与报告层 / 捕获开关无关。
       return t(
         "Typeless 没有写出文字。确认 Typeless 正在运行、麦克风选 CABLE Output，并把“语音输入”快捷键改为右 Alt。",
       );
     }
   }
   if (code === "voice.no_transcript") {
-    if (captureHealth === "starting") {
-      return t(
-        "“支持更多输入工具”还在准备中（刚开启时通常几秒）。等几秒后点“重新测试”再试一次。",
-      );
-    }
-    if (captureHealth === "inactive") {
-      return t(
-        "“支持更多输入工具”还没有生效，正在自动重试；如果一直不恢复，请把开关关掉再打开，然后重新测试。",
-      );
-    }
-    if (captureHealth === "off") {
-      // 豆包 + 报告层关闭 = 必然收不到文字（语音键走了它按设计忽略的注入回退）。
-      // 常规向导路径到不了这里（步骤④会拦），但用户中途去别的页面关掉开关是可达路径。
-      return t(
-        "“支持更多输入工具”现在是关闭的，请先打开它，再点“重新测试”。",
-      );
-    }
     if (voiceAudioHealth === "degraded") {
       // 2026-10-24 现场：语音条出现、音频只剩 1/3，豆包自然写不出字。
       // 不再说“语音链路正常”——那是误导。

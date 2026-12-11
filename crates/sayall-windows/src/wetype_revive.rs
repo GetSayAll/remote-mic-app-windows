@@ -177,18 +177,44 @@ pub(crate) fn wetype_capture_evidence() -> CaptureEvidence {
     result
 }
 
-/// 只有微信输入法适用录音会话判据；其他输入工具保持原裁决语义。
+/// 只有微信输入法适用录音会话判据；其他输入工具按其核验标记选择通道。
+///
+/// 2026-12-07：`generic`（「其他工具」）走通用 CABLE 端点核验——向导要求所有
+/// 输入工具的麦克风选 CABLE Output，有线/无线断言统一成立；豆包/Vokie/Typeless
+/// 维持原语义（没有可依赖的录音会话判据，`NotApplicable`）。
 pub(crate) fn capture_for_marker(marker: &str) -> CaptureEvidence {
-    if marker == "wetype" {
-        wetype_capture_evidence()
-    } else {
-        CaptureEvidence::NotApplicable
+    match marker {
+        "wetype" => wetype_capture_evidence(),
+        GENERIC_MARKER => generic_capture_evidence(),
+        _ => CaptureEvidence::NotApplicable,
     }
+}
+
+/// 通用开麦核验（2026-12-07）：「其他工具」（如闪电说 + 自配豆包流式）没有
+/// ConsentStore 条目，用 WASAPI 录音会话判断工具是否真的开始录音。
+///
+/// CABLE 端点上的 Active 会话即正面证据（`trust_any_active`：不要求进程名归因，
+/// 本进程会话在 `device_session_evidence` 里已排除）；其它端点不做归因——进程名
+/// 不认识时不能判负。枚举失败返回 `Unavailable`，调用方不得据此推断。
+pub(crate) fn generic_capture_evidence() -> CaptureEvidence {
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if initialized.is_err() {
+        return CaptureEvidence::Unavailable;
+    }
+    let result = capture_evidence_for(|_| false);
+    unsafe {
+        CoUninitialize();
+    }
+    result
 }
 
 /// 录音会话从按下到出现 Active 的稳定观察点（本机 2026-11-26 实测 1.02s；
 /// 取 2.5s 留出冷启动/输入法切换余量）。早于该点的"Inactive"只能算未知。
 pub(crate) const CAPTURE_SETTLE_MS: u64 = 2500;
+
+/// 「其他工具」的通用核验标记（2026-12-07）；无 ConsentStore 条目，
+/// 观测完全依赖 CABLE 端点的 WASAPI 录音会话。
+pub(crate) const GENERIC_MARKER: &str = "generic";
 
 /// 单个录音端点上的会话判定。`trust_any_active` = 这是虚拟声卡端点：只要
 /// 有活动会话就返回 `Hit(Endpoint)`，不再要求进程名归因。
@@ -221,6 +247,11 @@ fn device_session_evidence(
         // 程序占用它的概率低；宁可少做一次自动恢复，也不拆掉正在进行的会话。
         if trust_any_active {
             if let Ok(process_id) = session.get_process_id() {
+                if process_id == std::process::id() {
+                    // 本进程自己的录音会话不算“工具在录音”（当前没有此类会话，
+                    // 防御未来诊断/转写功能复用 WASAPI 采集）；继续看下一条会话。
+                    continue;
+                }
                 if process_id != 0 {
                     if let Some(path) = crate::app_launcher::process_image_path(process_id) {
                         if matches_process(&path) {
@@ -654,6 +685,17 @@ fn wait_session_end(state: &Arc<Mutex<ConnectionSnapshot>>, budget_ms: u64) -> b
     }
 }
 
+/// `voice_verify` 的开麦观测入口：`generic` 标记没有 ConsentStore 条目，直接
+/// None（通用核验只看录音会话，见 `generic_capture_evidence`）；其余标记沿用
+/// ConsentStore 观测。基线与采样点共用，避免 `generic` 误扫注册表命中无关条目。
+pub(crate) fn voice_verify_observation(marker: &str) -> Option<MicObservation> {
+    if marker == GENERIC_MARKER {
+        None
+    } else {
+        mic_observation_for(marker)
+    }
+}
+
 /// 每次语音按下的"输入法是否真的开麦"验证（2026-10-09 Andy：日志需要增加）。
 ///
 /// 在固定延迟点读回 ConsentStore 观测，与按下前的基线比对，落
@@ -683,6 +725,9 @@ fn wait_session_end(state: &Arc<Mutex<ConnectionSnapshot>>, budget_ms: u64) -> b
 /// 2026-11-26：`voice_verify` 同步记录 `capture=`（WASAPI 录音会话）。
 /// 会话已经结束（短按/已松手）时，录音会话消失属于正常收尾，不能当"没响应"
 /// 的证据；只有仍处于 Streaming 的稳定采样点才允许用 `capture=inactive` 判负。
+///
+/// 2026-12-07：「其他工具」（如闪电说）没有 ConsentStore 条目，`marker=generic`
+/// 时开麦判据全部来自录音会话（`generic_capture_evidence`），救回仍为 None。
 pub(crate) fn spawn_mic_verify(
     session: u64,
     tool: &'static str,
@@ -692,6 +737,7 @@ pub(crate) fn spawn_mic_verify(
     marker_baseline: u64,
     session_state: Arc<Mutex<ConnectionSnapshot>>,
     heal: Option<ImeHealContext>,
+    target: Option<crate::input_target::CapturedTarget>,
 ) {
     const SAMPLES_MS: [u64; 2] = [800, 2500];
     let _ = std::thread::Builder::new()
@@ -704,7 +750,7 @@ pub(crate) fn spawn_mic_verify(
                 if elapsed < delay {
                     std::thread::sleep(std::time::Duration::from_millis(delay - elapsed));
                 }
-                let mic = response_since(baseline, mic_observation_for(marker));
+                let mic = response_since(baseline, voice_verify_observation(marker));
                 let streaming = {
                     let snapshot = session_state
                         .lock()
@@ -737,6 +783,21 @@ pub(crate) fn spawn_mic_verify(
                     },
                 ));
             }
+            // "按了没反应"最贵的一格：输入法侧判据只能说明"没观察到开麦"，说明不了
+            // 和弦有没有进到目标窗口。这里补一行目标归因（issue #402/#483：
+            // DeepSeek Harness 全程 `verdict=unknown`、同机记事本正常，日志里
+            // 却读不出"发给谁、对方什么权限"）。`target` 只在 SendInput 和弦路径被填入——
+            // 报告层合成由内核投递、不受本进程完整性限制，那条路径不落行以免误导归因。
+            if let Some(target) = target.filter(|_| reaction != WetypeReaction::Reacted) {
+                let probe = crate::input_target::probe_captured(target);
+                crate::ble::gatt_note(crate::input_target::format_voice_target(
+                    session,
+                    tool,
+                    reaction_log_str(reaction),
+                    crate::input_target::own_integrity(),
+                    &probe,
+                ));
+            }
             if reaction != WetypeReaction::NotReacted {
                 // 被唤起过（或观测不足以下结论）：救回计数归零，且绝不动作。
                 IME_HEAL_STEPS.store(0, Ordering::Relaxed);
@@ -757,7 +818,7 @@ pub(crate) fn spawn_mic_verify(
             // 把语音拉起来了（用户一直按着）。迟到的正面证据必须否决动作，
             // 否则会把刚起来的会话拆掉（10-20 教训）。
             let recheck = reaction_verdict(
-                response_since(baseline, mic_observation_for(marker)),
+                response_since(baseline, voice_verify_observation(marker)),
                 marker_baseline,
                 crate::key_suppressor::wetype_marker_count(),
                 capture_for_marker(marker),
@@ -931,6 +992,45 @@ mod tests {
         assert_eq!(CaptureEvidence::ActiveCable.as_log_str(), "active_cable");
         assert!(!CaptureEvidence::ActiveCable.can_convict(true));
         assert!(!CaptureEvidence::ActiveCable.can_convict(false));
+    }
+
+    /// 2026-12-07：「其他工具」（如闪电说）没有 ConsentStore 条目（mic=unknown、
+    /// marker 不前进），合并裁决完全依赖 CABLE 端点录音会话。本用例锁定
+    /// generic 标记的四态映射——只判分落日志，不触发任何救回动作。
+    #[test]
+    fn generic_capture_is_the_only_judge_for_markerless_tools() {
+        // CABLE 端点有活动会话 = 工具确实在录音 → Reacted（正面证据）。
+        assert_eq!(
+            reaction_verdict(
+                MicResponse::Unknown,
+                5,
+                5,
+                CaptureEvidence::ActiveCable,
+                false
+            ),
+            WetypeReaction::Reacted
+        );
+        // 仍在按住（Streaming）、过了稳定观察点且端点无活动会话 → NotReacted。
+        assert_eq!(
+            reaction_verdict(MicResponse::Unknown, 5, 5, CaptureEvidence::Inactive, true),
+            WetypeReaction::NotReacted
+        );
+        // 未到稳定观察点：工具开录约需 1 秒，过早的不存在不是负面证据。
+        assert_eq!(
+            reaction_verdict(MicResponse::Unknown, 5, 5, CaptureEvidence::Inactive, false),
+            WetypeReaction::Unknown
+        );
+        // 观测不可用（COM/端点枚举失败）→ 不得推断。
+        assert_eq!(
+            reaction_verdict(
+                MicResponse::Unknown,
+                5,
+                5,
+                CaptureEvidence::Unavailable,
+                true
+            ),
+            WetypeReaction::Unknown
+        );
     }
 
     #[test]

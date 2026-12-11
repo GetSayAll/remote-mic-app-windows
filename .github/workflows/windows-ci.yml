@@ -58,10 +58,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-          # arm64 助手的**编译路径**要在 CI 里被真实覆盖（本机常常没有 VS 的 ARM64
-          # 工具集，那条路径永远不会被执行到），因此显式装 aarch64 目标供下方
-          # `cargo check --target` 使用。
-          targets: aarch64-pc-windows-msvc
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -76,34 +72,40 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Verify optional phone HID test broker
+        run: |
+          dotnet run --project tools/phone-hid-broker-tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tools/phone-hid-broker -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tools/phone-hid-relay-holder -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tools/phone-hid-broker-service -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:SAYALL_TEST_HID_FIXTURE = (Resolve-Path tools/phone-hid-broker-tests/bin/Debug/net10.0/ProtocolTests.dll).Path
+          cargo test -p sayall-windows --lib desktop_client_uses_dotnet_broker -- --ignored
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/phone-hid-relay-holder/integration-test.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/phone-hid-broker-service/test-install-service.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/phone-hid-broker-service/test-install-dir-acl.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
-      # tauri.conf 的 bundle.resources 声明了 helper 与 gadget，而这两个文件不入库
+      # tauri.conf 的 bundle.resources 声明了 sayall-mcp.exe，该文件不入库
       # ⇒ tauri-build 在编译期就会校验路径存在，先暂存再编译（2026-09-27 PR #127 实测）。
-      # 本 job 不设 SAYALL_REQUIRE_ARM64_PAYLOAD：arm64 载荷在 verify 里是**可选**的
-      # （runner 具备 ARM64 工具集时会一并构建并暂存，缺了也不算失败；发布路径的强制
-      # 要求设在 installer job 的 staging 步骤）。
-      - name: Stage bundle resources (helper + frida gadget; arm64 optional here)
+      # 2026-12-10 起彻底 frida-free：staging 只构建 MCP 服务，不再有 helper/gadget。
+      - name: Stage bundle resources (sayall-mcp; frida-free)
         run: node scripts/stage-bundle-inputs.cjs
 
       - name: Test Rust workspace
         run: cargo test --workspace
-
-      # 助手 crate 不在 workspace 里（`hardware/RC003/helper` 自带 Cargo.toml），上面那条
-      # `cargo test --workspace` **覆盖不到它**：此前它的 70+ 项单测只有人手跑过，
-      # 等于没有门禁（2026-10-25 补）。这些测试不需要设备、不需要提权；
-      # 需要设备/提权的判据走 `--selftest` 与真机验收。
-      - name: Test RC003 helper
-        run: cargo test --manifest-path hardware/RC003/helper/Cargo.toml
-
-      # arm64 助手的编译路径必须被真实覆盖：本机与部分环境没有 VS ARM64 工具集，
-      # 那条路径平时永远不会被执行到（issue206 的根因之一）。
-      # `cargo check` 只做类型检查并产出元数据，**不调用链接器**，因此不依赖
-      # Microsoft.VisualStudio.Component.VC.Tools.ARM64；真正需要该组件的是 installer
-      # job 的 staging 步骤（`cargo build --target aarch64-pc-windows-msvc`）。
-      - name: Check RC003 helper compiles for Windows on ARM (aarch64)
-        run: cargo check --target aarch64-pc-windows-msvc --manifest-path hardware/RC003/helper/Cargo.toml
 
       - name: Check Windows Tauri host
         run: cargo check --workspace
@@ -150,11 +152,6 @@ jobs:
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          # staging 要 **构建** arm64 助手（cargo build --target aarch64-...），因此本
-          # job 也必须装 aarch64 目标；链接器由 windows-2025 镜像自带的 VS ARM64
-          # 工具集提供（见下方 staging 步骤的注释）。
-          targets: aarch64-pc-windows-msvc
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -163,27 +160,27 @@ jobs:
         shell: pwsh
         run: ./scripts/ensure-updater-signing-key.ps1
 
-      # arm64 双载荷（2026-10-07 issue206）：默认 src-tauri/tauri.conf.json 只声明 x64
-      # 两件，因为 tauri-build 在**编译期**校验资源存在，而 arm64 助手需要 VS 的
-      # Microsoft.VisualStudio.Component.VC.Tools.ARM64 才能构建（本机没有它 ⇒ 写进
-      # 默认配置会让任何 cargo check / cargo test 都直接失败）。
-      # windows-2025 托管镜像自带 ARM64 构建工具（actions/runner-images 的 Windows2025
-      # 组件表里 Microsoft.VisualStudio.Component.VC.Tools.ARM64 在列），因此发布路径
-      # **强制**要求 arm64 载荷：这里设 SAYALL_REQUIRE_ARM64_PAYLOAD=1，缺失即让 staging
-      # 非零退出，不允许静默产出一个在 Windows 11 ARM64 上缺载荷的安装包。
-      - name: Stage bundle resources (helper + frida gadget, x64 + arm64)
-        env:
-          SAYALL_REQUIRE_ARM64_PAYLOAD: "1"
+      # 2026-12-10 起彻底 frida-free：不再有 helper/gadget 与 arm64 双载荷；
+      # staging 只构建只读 MCP 服务。verify-windows-bundle.ps1 会对
+      # bundle.resources 与暂存目录做负向断言（任何 helper/frida 残留即失败）。
+      - name: Stage bundle resources (sayall-mcp; frida-free)
         run: node scripts/stage-bundle-inputs.cjs
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # 手机语音服务载荷：安装包内携带自包含发布产物，安装器在 POSTINSTALL 里
+      # 自动部署服务并把 relay.allow 重钉到安装版 exe（换版后哈希变化无需手工重钉）。
+      - name: Stage phone voice service payload
+        run: node scripts/stage-phone-service.cjs
 
       - name: Build predecessor NSIS upgrade fixture
         shell: pwsh
         run: ./scripts/build-windows-upgrade-fixture.ps1
 
-      # arm64 覆盖配置（tauri 的 --config 可重复，按 RFC 7396 顺序合并，数组整体覆盖）：
-      # staging 已保证四件载荷都在 src-tauri/，这里把 bundle.resources 覆盖成四件。
       - name: Build unsigned NSIS preview installer
-        run: pnpm tauri build --bundles nsis --config src-tauri/tauri.arm64-payload.conf.json
+        run: pnpm tauri build --bundles nsis
 
       # 防回归（2026-10-03 本机实证）：见 verify job 中同名步骤的注释。
       - name: Verify frontend assets are embedded in the executable
@@ -207,7 +204,7 @@ jobs:
         timeout-minutes: 10
         run: ./scripts/test-windows-install-lifecycle-matrix.ps1
 
-      - name: Test silent current-user install and uninstall
+      - name: Test silent per-machine install and uninstall
         shell: pwsh
         timeout-minutes: 10
         run: ./scripts/test-windows-silent-install.ps1

@@ -1012,6 +1012,83 @@ if (typeof ctx.sourceKeyOf === 'function') {
     `hit=${unresolved.self.hit} buf3=0x${unresolved.ptr.buf[3].toString(16)}`);
 }
 
+/* ------------- 21. 异源/未认领报告形态（2026-12-07：按住没反应归因） ------------- */
+/* 现场：RC001 语音键按住偶尔无反应；日志里只有 F5 泄漏进 OS + mismatch 总数，
+   无法回答"异源报告里有没有语音键、是不是同一台设备、槽位落在哪"。
+   这里断言 mismatch/unverified 行带形态字段，且语音键单独计数落行。 */
+{
+  const selected = 'd'.repeat(64);
+  ctx.handleCommand(JSON.stringify({
+    type: 'targets', generation: 170,
+    report: [0x0028], clear: [0x0028],
+    source_key: selected, source_binding_revision: 1, source_exclusive: false,
+  }));
+  ctx.activeSource = null;
+  ctx.pressed = {};
+  ctx.sourceFrames.clear();
+
+  function pressShape(source, key, ...usages) {
+    const ptr = fakePtr(report(...usages));
+    const args = fakeArgs(ptr, source);
+    ctx.sourceFrames.set(1, key === null ? [] : [{
+      handle: args[0], metadata: args[6], buffer: args[8],
+      inputLength: 8, outputLength: 9, key,
+    }]);
+    const self = {};
+    handlers.onEnter.call(self, args);
+    return { ptr, self };
+  }
+
+  const logFrom = sentLines.length;
+  const voiceBefore = ctx.stat.voice_unattributed || 0;
+  /* mismatch 行按 1/100 节流（避免异源设备刷屏）：把计数拨到周期落点，
+     让本次报告命中 n=100 的日志点——测的是"落点时带什么字段"，不是节流本身。 */
+  ctx.stat.source_mismatch = 99;
+  const mismatchBefore = 99;
+
+  /* 异源来源的语音键报告：mismatch 行带形态，且独立落 voice_key_unattributed。 */
+  const foreignVoice = pressShape('shape-kbd', 'e'.repeat(64), 0x003e);
+  const lines1 = sentLines.slice(logFrom).join('\n');
+  check('形态日志：异源语音键不碰缓冲区（fail-closed）',
+    foreignVoice.ptr.buf[3] === 0x3e && (ctx.stat.source_mismatch || 0) === mismatchBefore + 1,
+    `buf3=0x${foreignVoice.ptr.buf[3].toString(16)} mismatch=${ctx.stat.source_mismatch}`);
+  check('形态日志：mismatch 行带 src_hash/sel_hash/voice/slot/h',
+    lines1.includes('source_binding mismatch') &&
+      lines1.includes('src_hash=') && lines1.includes('sel_hash=') &&
+      lines1.includes('voice=1') && lines1.includes('slot=0') &&
+      lines1.includes('h=shape-kbd') && lines1.includes('entry='),
+    lines1.split('\n').filter((l) => l.includes('source_binding mismatch')).join(' | '));
+  check('形态日志：异源语音键落 voice_key_unattributed（kind=mismatch）',
+    lines1.includes('voice_key_unattributed') && lines1.includes('kind=mismatch') &&
+      lines1.includes('src_hash=') && lines1.includes('slot=0'),
+    lines1.split('\n').filter((l) => l.includes('voice_key_unattributed')).join(' | '));
+  check('形态日志：voice_unattributed 计数 +1',
+    (ctx.stat.voice_unattributed || 0) === voiceBefore + 1,
+    `voice_unattributed=${ctx.stat.voice_unattributed}`);
+
+  /* 非语音键的异源报告：计数照常，不得落 voice_key_unattributed。 */
+  const logFrom2 = sentLines.length;
+  const plainForeign = pressShape('shape-kbd', 'e'.repeat(64), 0x0028);
+  const lines2 = sentLines.slice(logFrom2).join('\n');
+  check('形态日志：非语音键异源报告不碰缓冲区', plainForeign.ptr.buf[3] === 0x28);
+  check('形态日志：非语音键异源报告不落 voice_key_unattributed',
+    !lines2.includes('voice_key_unattributed') &&
+      (ctx.stat.voice_unattributed || 0) === voiceBefore + 1,
+    `lines=${lines2.length} voice_unattributed=${ctx.stat.voice_unattributed}`);
+
+  /* 未认领来源（解析为空）的语音键：单独计数并以 kind=unverified 落行。 */
+  const logFrom3 = sentLines.length;
+  const ghostVoice = pressShape('shape-ghost', null, 0x003e);
+  const lines3 = sentLines.slice(logFrom3).join('\n');
+  check('形态日志：解析为空时语音键不清键（fail-closed）',
+    ghostVoice.ptr.buf[3] === 0x3e && ghostVoice.self.hit !== true,
+    `buf3=0x${ghostVoice.ptr.buf[3].toString(16)}`);
+  check('形态日志：未认领语音键落 voice_key_unattributed（kind=unverified）',
+    lines3.includes('voice_key_unattributed') && lines3.includes('kind=unverified') &&
+      lines3.includes('src_hash=-') && lines3.includes('slot=0'),
+    lines3.split('\n').filter((l) => l.includes('voice_key_unattributed')).join(' | '));
+}
+
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {
   console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? '  -- ' + r.detail : ''}`);

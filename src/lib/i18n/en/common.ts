@@ -12,16 +12,15 @@ export default {
   // 自定义标题栏
   "最小化": "Minimize",
   "最大化/还原": "Maximize / Restore",
-  // 全按键支持确认弹窗
-  "开启“全按键支持”？": "Enable Full-key support?",
-  "开启后，无线麦会直接读取遥控器上已配置的按键，避免影响物理键盘上的同名按键；返回 / 音量+ / 音量−也需要开启后才能使用。每次开启都会弹出 Windows 授权窗口，请选择“是”；关闭开关即停。":
-    "When on, SayAll reads this remote's configured keys directly, so they do not affect same-named keys on a physical keyboard. Back, Volume +, and Volume − also require this setting. Every time you turn it on, Windows asks for authorization—choose Yes. Turn the switch off to stop.",
-  "开启后会同时打开“支持更多输入工具”；只有打开它，才能用豆包输入法进行语音输入。":
-    "Turning this on also turns on “More Input Tools”. Doubao can only take voice input while it is on.",
+  // 「自定义按键」确认弹窗
+  "开启“自定义按键”？": "Turn on “Custom button”?",
+  "打开后，下面这些按键只执行你设置的动作，不再执行它们原本的按键效果：": "Once on, these buttons run only your action and no longer perform their original key effects:",
+  "方向键（上、下、左、右）、确定键、主页键、菜单键、TV 键。": "the arrow keys (Up, Down, Left, Right), OK, Home, Menu, and TV.",
+  "这 8 个键共用同一个开关：打开后一起生效，关闭后一起恢复原来。物理键盘上的同名按键不受影响。打开时会弹出 Windows 授权窗口，请选择“是”。": "All 8 buttons share one switch: they turn on together and return to their original behavior together. Same-named keys on a physical keyboard are unaffected. Windows asks for authorization when you turn it on — choose Yes.",
   "个别杀毒软件可能把这个功能当成风险，拦截或关闭它，导致按键失灵、开启失败。":
     "Some antivirus apps may treat this feature as a risk and block or turn it off, which can make the keys stop working or prevent it from turning on.",
-  "个别游戏带有防作弊保护，可能和这个功能合不来：表现为按键失灵、游戏打不开等。玩这类游戏前，建议先把全按键支持关掉。":
-    "Some games use anti-cheat protection that may conflict with this feature, causing keys to stop working or the game to fail to open. Turn off Full-key support before playing these games.",
+  "个别游戏带有防作弊保护，可能和这个功能合不来：表现为按键失灵、游戏打不开等。玩这类游戏前，建议先把「自定义按键」关掉。":
+    "Some games use anti-cheat protection that may conflict with this feature, causing keys to stop working or the game to fail to open. Turn off “Custom button” before playing these games.",
   "无线麦只读取这个遥控器的按键，不收集、不上传任何其他信息。随时可以关闭，关闭后一切恢复原样。":
     "SayAll only reads this remote's keys. It does not collect or upload any other information. You can turn it off at any time; everything returns to normal.",
   "开启": "Enable",
@@ -37,6 +36,12 @@ export default {
   // 更新完成提示（对齐 Mac update.completed.*）
   "无线麦已更新": "SayAll Updated",
   "已成功更新到版本 {version}。": "Successfully updated to version {version}.",
+  // 覆盖升级/应用内升级后的按键待重启全局横幅（2026-12-10）。
+  "如果还要用语音输入，请先安装 VB-CABLE，装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前遥控器按键暂时不能用。":
+    "If you also use voice input, install VB-CABLE first, then restart the computer once. Voice and the remote buttons will both be ready after that single restart. The remote buttons will not work until you restart.",
+  "已打开官方下载页；安装完成后重启一次电脑":
+    "The official download page is open. Restart the computer once after installation.",
+  "VB-CABLE 已经装好": "VB-CABLE is installed",
   // 应用选择器（单一选择）
   "选择应用": "Choose App",
   "从本机扫描或手动选择程序。一次只能选择一个应用。":

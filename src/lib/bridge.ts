@@ -193,76 +193,6 @@ export interface RawInputSnapshot {
   staleRemoteEventCount: number;
 }
 
-/**
- * 全按键增强捕获传输桥接（捕获链第 ② 段）的状态。
- *
- * 背景：RC003 的返回 / 音量± 在 Windows 侧零事件（`kbdhid` 丢弃了这三个 usage），
- * 增强模式由提权助手在报告层拦下已映射按键、再经这条桥接送回主程序。所以按键无响应有
- * 多种原因，这一份快照用来区分它们：`listening` = 主程序已就绪、在等助手；
- * `connected` 且 `edgesApplied` 增长 = 边沿真的过了桥。
- */
-export interface Rc003BridgeSnapshot {
-  phase: Rc003BridgePhase;
-  port: number;
-  helperPid: number;
-  acceptedTotal: number;
-  deniedTotal: number;
-  replacedTotal: number;
-  edgesApplied: number;
-  usagesDropped: number;
-  malformedTotal: number;
-  watchdogReleaseTotal: number;
-  pressedUsages: number[];
-  lastRxAgeMs: number | null;
-  targetGeneration: number;
-  targetUsages: number[];
-  ownedUsages: number[];
-  /**
-   * 「全按键支持」的**实际生效状态**（2026-10-13）：开关开着 ≠ 生效。
-   *
-   * Rust 的常驻对账线程发布（判据只此一处，界面只读，见 `CaptureHealth`）：
-   * `off` 开关关着 / `starting` 助手没连上或还在宽限期内（不显示文案）/
-   * `active` agent 已接管 / `inactive` 过了宽限仍没有所有权——此时界面显示
-   * 一句「还没有生效…」的用户语言（文案见 `captureInactiveText`）。
-   */
-  captureHealth: Rc003CaptureHealth;
-  /**
-   * 「开着但没生效」的**原因**（2026-10-27，issue #291）：只在 `captureHealth` 为
-   * `inactive` 时有意义，界面据此选哪一句话。
-   *
-   * `startup_failing` = 助手反复启动不起来（典型原因：这台电脑上别的程序占着它需要
-   * 的东西）。对这类原因「关掉再打开」是无效建议，必须换文案——见
-   * `captureInactiveText` 的第二个参数。
-   */
-  captureUnavailable: Rc003CaptureUnavailable;
-  /**
-   * 启动时被应用**主动关掉**的原因（2026-10-15，issue #264 附加观察甲）：
-   * `none` = 没发生；其余取值表示开关是被回落拉低的，界面要让用户看懂"为什么
-   * 自己关了"（文案见 `captureRevokedText`）。token 与 Rust `CaptureRevoke::as_str`
-   * 逐字对应。
-   */
-  captureRevoked: Rc003CaptureRevoked;
-}
-
-/** `captureHealth` 的取值（与 Rust `CaptureHealth::as_str` 逐字对应）。 */
-export type Rc003CaptureHealth = "off" | "starting" | "active" | "inactive";
-
-/** `captureUnavailable` 的取值（与 Rust `CaptureUnavailable::as_str` 逐字对应）。 */
-export type Rc003CaptureUnavailable = "none" | "startup_failing";
-
-/** `captureRevoked` 的取值（与 Rust `CaptureRevoke::as_str` 逐字对应）。 */
-export type Rc003CaptureRevoked =
-  | "none"
-  | "task_missing"
-  | "reauth_marker_present"
-  | "task_target_mismatch"
-  | "task_power_policy_mismatch"
-  | "unsupported"
-  | "task_unusable";
-
-/** `stopped` = 该平台没有这个机制（非 Windows），或桥接未启用。 */
-export type Rc003BridgePhase = "stopped" | "listening" | "connected" | "failed";
-
 export type KeyCode = string;
 
 export interface KeyChord {
@@ -508,6 +438,11 @@ export interface ButtonMappings {
   /** 配置结构版本（Rust 侧写入并校验；界面原样回传）。 */
   schemaVersion?: number;
   enabled: boolean;
+  /**
+   * 旧版逐键「自定义按键」集合（Frida Helper 已退役，字段只保留配置兼容，
+   * 不再触发任何清键行为；单响应由 D2 负责）。
+   */
+  replace?: RemoteButton[];
   actions: Partial<Record<RemoteButton, ButtonActions>>;
   applications?: CustomAppPick[];
   /** 聚焦档案：键 = `open_app` 的 target（预设 id 或自定义应用路径）。 */
@@ -613,6 +548,11 @@ export interface ConnectionSnapshot {
   reconnectAttempt: number;
   powerNotificationsAvailable: boolean;
   lastError: string | null;
+  /**
+   * 最近一次空口探测确认遥控器不在广播（Rust `remote_absent`，2026-12-09）。
+   * `true` 时界面显示“按一下遥控器任意键”的唤醒提示；老快照没有此字段按 `false` 处理。
+   */
+  remoteAbsent?: boolean;
 }
 
 /** 与 Rust `VoiceAudioHealth` 逐字对应。 */
@@ -699,6 +639,7 @@ export interface RuntimeSnapshot {
   platform: PlatformSnapshot;
   /** 移动端连接；旧快照或公开构建可能没有该字段。 */
   phoneRemote?: PhoneRemoteSnapshot;
+  phoneDoubaoBrokerReady?: boolean;
 }
 
 export interface DiagnosticReport {
@@ -1577,6 +1518,15 @@ export async function hideRecommendationsPage(): Promise<void> {
 }
 
 /**
+ * 系统强调色变化：已就绪的嵌入页原地更新 `--rec-accent` 与 URL 参数，
+ * 不重新导航（整页重载会闪出官网 header 和缩放布局）。
+ */
+export async function updateRecommendationsAccent(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("update_recommendations_accent");
+}
+
+/**
  * 失败后重试：重新加载**当前**推荐页（保留 `?item=` 详情参数），
  * 而不是回到列表；generation 语义与 `showRecommendationsPage` 相同。
  */
@@ -1827,128 +1777,67 @@ export async function endKeyObservation(windowId: number): Promise<number | null
   return invoke<number | null>("end_key_observation", { windowId });
 }
 
-/** 浏览器 / 仿真环境没有这个机制：恒为 "不存在"，前端据此不显示这一条目。 */
-const BROWSER_RC003_BRIDGE: Rc003BridgeSnapshot = {
-  phase: "stopped",
-  port: 0,
-  helperPid: 0,
-  acceptedTotal: 0,
-  deniedTotal: 0,
-  replacedTotal: 0,
-  edgesApplied: 0,
-  usagesDropped: 0,
-  malformedTotal: 0,
-  watchdogReleaseTotal: 0,
-  pressedUsages: [],
-  lastRxAgeMs: null,
-  targetGeneration: 0,
-  targetUsages: [],
-  ownedUsages: [],
-  captureHealth: "off",
-  captureUnavailable: "none",
-  captureRevoked: "none",
-};
-
-export async function getRc003BridgeSnapshot(): Promise<Rc003BridgeSnapshot> {
-  // `typeof window` 这一层不能省：组件卸载后轮询仍可能再触发一次，
-  // 而测试环境在 teardown 之后 window 已不可用 —— 直接调 `isTauriRuntime()`
-  // 会抛 ReferenceError，表现为一个与被测功能无关的 unhandled rejection。
-  if (typeof window === "undefined" || !isTauriRuntime()) {
-    return BROWSER_RC003_BRIDGE;
-  }
-  return invoke<Rc003BridgeSnapshot>("get_rc003_bridge_snapshot");
-}
-
 /**
- * 三键捕获的计划任务状态。`installed` = 用户已授权（任务在系统里），
- * 这是开关的真相源——主程序每次启动时会自动拉起已授权的助手，
- * 所以**不需要**额外的持久化字段。
+ * Phase 3：三键 ETW 生产门控状态（向导/诊断读取；**不是**开关——意图开关
+ * 不单独暴露给界面）。`gateReason`：`env_gate`（门禁环境变量在场，覆盖生产
+ * 门控）> `open`；其余为缺失原因。
  */
-export interface Rc003TaskStatus {
-  installed: boolean;
-  /**
-   * 这次打开开关会触发系统授权（UAC）。2026-10-03 起恒为 true：每次开启都会
-   * 重新注册任务并弹一次 Windows 授权窗口。字段保留给诊断与类型兼容，
-   * 前端弹窗判据已不依赖它（每次开启都弹确认，只有关闭方向直接执行）。
-   */
-  authorizationRequired: boolean;
-  /** 用户意图（持久化，默认关闭）。开关显示读它，而不是读 installed。 */
-  enabled: boolean;
-  helperPath: string | null;
-  lastError: string | null;
+export type Rc003EtwGateReason =
+  | "open"
+  | "env_gate"
+  | "not_requested"
+  | "authorization_required"
+  | "registry_not_configured";
+
+export interface Rc003EtwStatus {
+  requested: boolean;
+  authorized: boolean;
+  registryConfigured: boolean;
+  gateReason: Rc003EtwGateReason;
+  productionStarted: boolean;
+  /** 安装器刚写入 BthPort 配置、尚未重启：按键要等重启后才生效。 */
+  rebootRequired: boolean;
 }
 
-/**
- * 开关打开：**每次都重新授权**（弹一次 UAC 重新注册任务，主程序会等它完成），
- * 然后触发助手；开关关闭：结束助手，任务留在系统里但授权视为作废
- * （提权任务普通权限删不掉），下次开启必弹 UAC（2026-10-03 Andy 定稿）。
- */
-export async function getRc003TaskStatus(): Promise<Rc003TaskStatus> {
+export async function getRc003EtwStatus(): Promise<Rc003EtwStatus> {
   if (typeof window === "undefined" || !isTauriRuntime()) {
-    return { installed: false, authorizationRequired: true, enabled: false, helperPath: null, lastError: null };
+    return {
+      requested: false,
+      authorized: false,
+      registryConfigured: false,
+      gateReason: "not_requested",
+      productionStarted: false,
+      rebootRequired: false,
+    };
   }
-  return invoke<Rc003TaskStatus>("get_rc003_task_status");
+  return invoke<Rc003EtwStatus>("get_rc003_etw_status");
 }
 
-export async function enableRc003Capture(): Promise<Rc003TaskStatus> {
+/** 首次设置/升级后的联合准备状态（运行态只读探测）。 */
+export interface SetupRequirements {
+  /** 安装器刚写入按键配置、尚未重启。 */
+  rebootRequired: boolean;
+  /** VB-CABLE 服务键存在（驱动已装；端点可能还要等重启）。 */
+  vbCableServiceInstalled: boolean;
+  /** 系统已有带「推荐」条件的 CABLE 渲染端点（语音当下可用）。 */
+  vbCableEndpointPresent: boolean;
+}
+
+export async function getSetupRequirements(): Promise<SetupRequirements> {
   if (typeof window === "undefined" || !isTauriRuntime()) {
-    return { installed: false, authorizationRequired: true, enabled: false, helperPath: null, lastError: null };
+    return {
+      rebootRequired: false,
+      vbCableServiceInstalled: false,
+      vbCableEndpointPresent: false,
+    };
   }
-  return invoke<Rc003TaskStatus>("enable_rc003_capture");
+  return invoke<SetupRequirements>("get_setup_requirements");
 }
 
-export async function disableRc003Capture(): Promise<Rc003TaskStatus> {
-  if (typeof window === "undefined" || !isTauriRuntime()) {
-    return { installed: false, authorizationRequired: true, enabled: false, helperPath: null, lastError: null };
-  }
-  return invoke<Rc003TaskStatus>("disable_rc003_capture");
-}
-
-/** 本机无法使用「全按键支持」的原因（`available` 为 false 时一定有值）。 */
-export type CaptureUnsupportedReason =
-  | "arch_unsupported"
-  | "helper_missing"
-  /** 当前登录账号是标准用户：提权要输别的管理员凭据，而任务绑定那个账户的登录会话，起不来（2026-11-26）。 */
-  | "admin_required";
-
-/**
- * 「全按键支持」在这台电脑上是否可用（2026-10-07 issue #206）。
- *
- * 背景：Windows 11 ARM64 上增强捕获起不来（产品只提供 x64 载荷，ARM64 上加载
- * 不了），后端因此在启动时把已持久化的开启意图回落为关闭、并停止重试空转；
- * 界面据此把开关与三键卡片置灰、说明原因与恢复方式，不再让页面永久停在
- * 「正在启动」。`available=false` 时桥接相位是 `stopped`（状态点不显示）。
- */
-export interface CaptureSupport {
-  /** 本机原生架构。 */
-  nativeArch: "x64" | "arm64" | "unknown";
-  /** 本机架构对应的载荷文件名（诊断信息，不进用户可见文案）。 */
-  helperExpected: string;
-  /** false = 本机无法使用「全按键支持」：界面必须置灰入口并说明原因。 */
-  available: boolean;
-  reason: CaptureUnsupportedReason | null;
-}
-
-/** 浏览器预览没有真实平台：按「可用」渲染，保证界面能完整走查。 */
-const BROWSER_CAPTURE_SUPPORT: CaptureSupport = {
-  nativeArch: "unknown",
-  helperExpected: "sayall-helper.exe",
-  available: true,
-  reason: null,
-};
-
-/**
- * 读取本机的支持情况（挂载时一次 + 随页面既有轮询刷新）。
- *
- * 与 `getRc003TaskStatus` 同口径：非 Tauri 环境返回浏览器预览值，Tauri 环境
- * IPC 失败时抛错，由调用方 `.catch` 后保持上一次的值（读不到就不置灰，
- * 不因为一次 IPC 失败把功能锁死）。
- */
-export async function getCaptureSupport(): Promise<CaptureSupport> {
-  if (typeof window === "undefined" || !isTauriRuntime()) {
-    return BROWSER_CAPTURE_SUPPORT;
-  }
-  return invoke<CaptureSupport>("get_capture_support");
+/** 连接页用：只读 VB-CABLE 服务键，不触发音频枚举。 */
+export async function getVbCableServiceInstalled(): Promise<boolean> {
+  if (typeof window === "undefined" || !isTauriRuntime()) return false;
+  return invoke<boolean>("get_vb_cable_service_installed");
 }
 
 export async function startRawInput(): Promise<RawInputSnapshot> {
@@ -2351,11 +2240,11 @@ export async function restoreVoiceInputTool(tool: VoiceInputTool): Promise<Voice
 }
 
 /**
- * 「锁定当前按键」（按键页页脚开关，2026-10-18 持久化到应用设置）。
+ * 「锁定当前按键」的持久化接口（2026-10-18 引入）。
  *
- * 开启时操作实体遥控器不会切换正在编辑的按键；默认开启（对齐 Mac
- * `MappingSelectionPolicy` 的默认值）。设置文件是权威值：页面切换会重建
- * 组件，挂载时必须从这里读回；浏览器预览回落"开启"且不落盘（设置类一致口径）。
+ * 2026-12-09 起界面不再提供用户设置（按键页底栏删除），按键页固定按「开启」
+ * 处理：操作实体遥控器不会切换正在编辑的按键。接口保留给旧版本/诊断使用；
+ * 浏览器预览回落"开启"且不落盘。
  */
 export async function getLockMappingSelection(): Promise<boolean> {
   if (!isTauriRuntime()) {
@@ -2753,9 +2642,9 @@ export function buttonTriggerLabel(trigger: ButtonTrigger): string {
 }
 
 /**
- * 武装族按键的"同键映射"表（对齐 crates/sayall-windows/src/send_input.rs
+ * 各按键的"原生按键效果"对应的稳定键（对齐 crates/sayall-windows/src/send_input.rs
  * 的 native_key）：映射动作与原生动作相同时，映射引擎的泄漏对冲保证
- * 冷首按单响应（原生动作已交付，引擎跳过注入）。
+ * 单响应（原生动作已交付，引擎跳过注入；additive 下每次按压都走原生）。
  */
 export const identityShortcutByButton: Partial<Record<RemoteButton, KeyCode>> = {
   ok: "enter",
@@ -2769,40 +2658,36 @@ export const identityShortcutByButton: Partial<Record<RemoteButton, KeyCode>> = 
 export type ShortcutCapability = "all" | "identity" | "none";
 
 /**
- * 按键 × 触发 × 型号 的"单响应能力"判定（2026-09-06 定稿；注入链路已由
- * examples/preset_inject_probe.rs 真机验证 36/36 全部正确——所有可见按键
- * 的所有配置均真实生效，本矩阵**只用于编辑器的信息提示**，不做门控）：
+ * 按键 × 触发 × 型号 的"单响应能力"判定（本矩阵**只用于编辑器的信息
+ * 提示**，不做门控）。2026-12-05 additive 口径：
  *
- * - **all**（直接归因族：电源 VK 0xFF/0x5F、菜单 VK_APPS）：原始键
- *   从不泄漏 → 任意配置严格单响应；
- * - **identity**（武装族常见物理 VK：确定/方向）：孤立冷首按原始键
- *   必泄漏（结构性武装死锁，公开 API 内不可根除）→ 同键映射由泄漏对冲
- *   保证单响应，其他映射"配置动作正常执行 + 冷首按附带一次原生动作"；
- * - **none**：TV（OEM_3 `~/~，同键映射不可表达）。返回/音量±现在保留为
- *   可配置按键；实际是否能收到边沿由底层设备捕获能力决定。
+ * - **all**：遥控器上没有原生按键效果的键（返回、电源、音量±）——映射
+ *   始终单响应；
+ * - **identity**（确定/方向/Home）：原生键存在（Enter/方向/Home）。
+ *   单击配成同键映射时单响应（泄漏对冲合并）；其他单击配置"映射动作 +
+ *   一次原生动作"同时生效；
+ * - **none**：原生效果无法用快捷键表达的键（菜单的右键菜单、TV 的
+ *   `~/「·」`）——任意配置都会附带原生效果。
  *
- * 2026-09-07 增补（方案 C"遥控器优先"落地，key_gate 常驻抑制族）：
- * Home/TV 已配置映射且遥控器连接期间原生按键被接管——任意按压（含孤立
- * 冷首按）严格单响应，本矩阵的 identity/none 标注对这两键仅剩编辑参考
- * 意义（见 ButtonsPage capabilityNote 的接管提示）。左键自 2026-09-08
- * 起恢复为与上/下/右/确定相同的逐键武装与泄漏对冲机制。
+ * 长按/双击一律**none**（原生无法交付组合语义/连发，配置动作总会执行，
+ * 原生单击效果同时保留）。
  */
 export function shortcutCapability(
   button: RemoteButton,
   trigger: ButtonTrigger,
   _model: RemoteModel,
 ): ShortcutCapability {
-  if (button === "power" || button === "menu") {
+  if (button === "power") {
     return "all";
   }
-  if (button === "tv") {
-    // TV 无同键映射可表达。
+  if (button === "menu" || button === "tv") {
+    // 菜单（右键菜单）/ TV（`~「·」）：原生效果无法用快捷键表达。
     return "none";
   }
   if (button === "back" || button === "volume_up" || button === "volume_down") {
     return "all";
   }
-  // 武装族（确定/方向）：单击可配同键映射（对冲单响应）。
+  // 确定/方向/Home：单击可配同键映射（对冲单响应）。
   return trigger === "single" ? "identity" : "none";
 }
 
@@ -3457,6 +3342,13 @@ export interface CommonPhrasePanelSnapshot {
   /** 一次性失败提示的原因 key（**读取即消费**，Rust 侧读取后清空）；无提示为 null。 */
   notice: string | null;
   entries: CommonPhrasePanelEntry[];
+  /** 「按应用信任」确认提示（自绘应用没有可访问输入框时）。 */
+  trustPrompt: CommonPhraseTrustPrompt | null;
+}
+
+/** 「按应用信任」确认提示：按键映射由宿主处理，界面只负责展示。 */
+export interface CommonPhraseTrustPrompt {
+  appName: string;
 }
 
 /** 空快照：未注入私有组件或浏览器预览环境的回落值。 */
@@ -3468,6 +3360,7 @@ export function emptyCommonPhrasePanelSnapshot(): CommonPhrasePanelSnapshot {
     previewMode: false,
     notice: null,
     entries: [],
+    trustPrompt: null,
   };
 }
 
@@ -3565,6 +3458,19 @@ export interface CommonPhraseEditorSnapshot {
   entries: CommonPhraseEditorEntry[];
   /** 五个位置（ok/left/up/right/down）→ 条目 id；无分配的键位缺键。 */
   assignments: Record<string, string>;
+  /** 已允许「直接插入」的应用（自绘应用没有可访问输入框时由用户确认加入）。 */
+  trustedApps: CommonPhraseTrustedApp[];
+}
+
+/** 已允许直接插入的应用。 */
+export interface CommonPhraseTrustedApp {
+  path: string;
+  name: string;
+}
+
+/** 从信任列表移除应用；之后该应用恢复输入框检测。 */
+export async function removeTrustedApp(path: string): Promise<void> {
+  await dispatchCommonPhrase("trust_remove", { path });
 }
 
 /** 读取编辑器快照。未接通时抛错（调用方按会员提示处理）。 */

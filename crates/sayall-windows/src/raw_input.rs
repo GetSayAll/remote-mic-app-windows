@@ -41,11 +41,11 @@ pub const ALL_BUTTONS: [RemoteButton; 13] = [
     RemoteButton::VolumeDown,
 ];
 
-/// Report ID 1 中可由增强捕获链路接管的全部语义按键。
+/// Report ID 1 中可进入按键映射引擎的全部语义按键。
 ///
 /// 语音键（usage 0x003E）不属于按键映射系统，必须继续由 ATVV 会话处理，
-/// 因此不在此表中。该表是应用、Helper 与 agent 的协议白名单来源。
-pub const ENHANCED_CAPTURE_BUTTON_USAGES: [(RemoteButton, u16); 13] = [
+/// 因此不在此表中。该表是 Raw Input 与 BthPort ETW（D2）共用的协议白名单。
+pub const REMOTE_BUTTON_USAGES: [(RemoteButton, u16); 13] = [
     (RemoteButton::Back, 0x00F1),
     (RemoteButton::Ok, 0x0028),
     (RemoteButton::Tv, 0x0035),
@@ -127,6 +127,29 @@ pub struct ButtonEdge {
     pub is_pressed: bool,
 }
 
+/// 按键边沿的归因来源（§5.8：释放必须能按来源收尾，不能全局清掉别人的手势）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputSource {
+    /// Raw Input / key_gate 门控路径（普通键、方向、OK 等）。
+    #[default]
+    RawInput,
+    /// 旧报告层助手（RC003 三键的 legacy 转发，§5.10）。
+    Legacy,
+    /// BthPort ETW（§5.8，Phase 2）。
+    Etw,
+}
+
+impl InputSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RawInput => "raw_input",
+            Self::Legacy => "legacy",
+            Self::Etw => "etw",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RawInputPhase {
@@ -165,6 +188,16 @@ pub struct RawInputSnapshot {
     /// - 持续增长 → 设备在发报文，是**绑定失效**（可自动重绑解决）；
     /// - 恒为 0 而按键无效 → 报文根本没到，问题在**设备/HID 通道**（应用无法自愈）。
     pub stale_remote_event_count: u64,
+    /// 最近一次收到遥控器**键盘报文**的时刻（2026-12-11，D2 安全门的真实依据）。
+    ///
+    /// 为什么不再用「枚举到键盘接口」当门控依据：2026-12-11 现场（1.9.89）证明
+    /// 设备节点可以枚举在位、但原生交付已经死了——D2 改绑/重连过渡后 Raw Input
+    /// 仍列出遥控器键盘（`raw_phase=Ready matched_device_count=1`），ETW 边沿被
+    /// 安全门全部跳过，方向/OK/主页/菜单/TV 全死而返回/音量正常。反过来，健康
+    /// D2（已改绑）下全程**零**键盘报文；健康原生下每次按键都会先到这里。
+    /// 所以「键盘报文是否仍在到达」才是"原生交付是否真的在发生"的直接证据。
+    #[serde(skip)]
+    pub last_keyboard_report_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,13 +391,13 @@ pub fn parse_raw_hid_body(body: &[u8]) -> Result<Vec<&[u8]>, RawInputDecodeError
 }
 
 pub fn button_for_usage(usage: u16) -> Option<RemoteButton> {
-    ENHANCED_CAPTURE_BUTTON_USAGES
+    REMOTE_BUTTON_USAGES
         .iter()
         .find_map(|(button, candidate)| (*candidate == usage).then_some(*button))
 }
 
 pub fn usage_for_button(button: RemoteButton) -> u16 {
-    ENHANCED_CAPTURE_BUTTON_USAGES
+    REMOTE_BUTTON_USAGES
         .iter()
         .find_map(|(candidate, usage)| (*candidate == button).then_some(*usage))
         .expect("enhanced capture table covers every RemoteButton variant")
@@ -402,6 +435,8 @@ pub fn button_for_keyboard(virtual_key: u16, make_code: u16) -> Option<RemoteBut
 #[derive(Debug, Default)]
 pub struct ButtonStateMerger {
     keyboard: BTreeSet<RemoteButton>,
+    legacy: BTreeSet<RemoteButton>,
+    etw: BTreeSet<RemoteButton>,
     hid: BTreeSet<RemoteButton>,
 }
 
@@ -435,7 +470,41 @@ impl ButtonStateMerger {
         edges_between(&before, &self.active_buttons())
     }
 
-    /// 当前按下的语义按键集合（两个来源的并集）。
+    /// 应用带来源标签的边沿（RC003 三键的 legacy/ETW 来源；§5.8/§5.10）。
+    /// 与 `keyboard` 合并为并集：同一按键任一来源按住即视为按住。
+    pub fn apply_source_edge(
+        &mut self,
+        button: RemoteButton,
+        is_pressed: bool,
+        source: InputSource,
+    ) -> Vec<ButtonEdge> {
+        if source == InputSource::RawInput {
+            return self.apply_keyboard_button_edge(button, is_pressed);
+        }
+        let before = self.active_buttons();
+        let bucket = self.source_bucket(source);
+        if is_pressed {
+            bucket.insert(button);
+        } else {
+            bucket.remove(&button);
+        }
+        edges_between(&before, &self.active_buttons())
+    }
+
+    /// 来源级释放：只取消该来源持有的按键，其他来源的手势不受影响
+    /// （§5.8：不得用全局 `release_all` 收尾 ETW 手势）。
+    pub fn release_source(&mut self, source: InputSource) -> Vec<ButtonEdge> {
+        if source == InputSource::RawInput {
+            let before = self.active_buttons();
+            self.keyboard.clear();
+            return edges_between(&before, &self.active_buttons());
+        }
+        let before = self.active_buttons();
+        self.source_bucket(source).clear();
+        edges_between(&before, &self.active_buttons())
+    }
+
+    /// 当前按下的语义按键集合（全部来源的并集）。
     pub fn active_button_set(&self) -> BTreeSet<RemoteButton> {
         self.active_buttons()
     }
@@ -458,6 +527,8 @@ impl ButtonStateMerger {
     pub fn release_all(&mut self) -> Vec<ButtonEdge> {
         let active = self.active_buttons();
         self.keyboard.clear();
+        self.legacy.clear();
+        self.etw.clear();
         self.hid.clear();
         active
             .into_iter()
@@ -468,8 +539,21 @@ impl ButtonStateMerger {
             .collect()
     }
 
+    fn source_bucket(&mut self, source: InputSource) -> &mut BTreeSet<RemoteButton> {
+        match source {
+            InputSource::RawInput => &mut self.keyboard,
+            InputSource::Legacy => &mut self.legacy,
+            InputSource::Etw => &mut self.etw,
+        }
+    }
+
     fn active_buttons(&self) -> BTreeSet<RemoteButton> {
-        self.keyboard.union(&self.hid).copied().collect()
+        self.keyboard
+            .union(&self.legacy)
+            .chain(self.etw.iter())
+            .chain(self.hid.iter())
+            .copied()
+            .collect()
     }
 }
 
@@ -492,6 +576,49 @@ fn edges_between(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_source_only_touches_its_own_bucket() {
+        let mut merger = ButtonStateMerger::default();
+        assert_eq!(
+            merger.apply_source_edge(RemoteButton::Back, true, InputSource::Legacy),
+            vec![ButtonEdge {
+                button: RemoteButton::Back,
+                is_pressed: true
+            }]
+        );
+        merger.apply_keyboard_button_edge(RemoteButton::Left, true);
+        // 释放 ETW：没有任何变化。
+        assert!(merger.release_source(InputSource::Etw).is_empty());
+        // 释放 legacy：只抬起 Back，RawInput 的 Left 仍按住（§5.8）。
+        assert_eq!(
+            merger.release_source(InputSource::Legacy),
+            vec![ButtonEdge {
+                button: RemoteButton::Back,
+                is_pressed: false
+            }]
+        );
+        assert!(merger.active_button_set().contains(&RemoteButton::Left));
+    }
+
+    #[test]
+    fn etw_and_legacy_edges_share_union_state() {
+        let mut merger = ButtonStateMerger::default();
+        merger.apply_source_edge(RemoteButton::Back, true, InputSource::Legacy);
+        merger.apply_source_edge(RemoteButton::Back, true, InputSource::Etw);
+        // 一个来源松开：并集仍含该键（另一个来源还按着）→ 无边沿。
+        assert!(merger
+            .apply_source_edge(RemoteButton::Back, false, InputSource::Etw)
+            .is_empty());
+        // 最后一位持有者松开才产生 UP。
+        assert_eq!(
+            merger.release_source(InputSource::Legacy),
+            vec![ButtonEdge {
+                button: RemoteButton::Back,
+                is_pressed: false
+            }]
+        );
+    }
 
     #[test]
     fn report_path_accepted_follows_the_current_target() {
@@ -653,9 +780,9 @@ mod tests {
     }
 
     #[test]
-    fn enhanced_capture_usage_table_is_a_complete_bijection() {
-        assert_eq!(ENHANCED_CAPTURE_BUTTON_USAGES.len(), ALL_BUTTONS.len());
-        let usages: BTreeSet<_> = ENHANCED_CAPTURE_BUTTON_USAGES
+    fn remote_button_usage_table_is_a_complete_bijection() {
+        assert_eq!(REMOTE_BUTTON_USAGES.len(), ALL_BUTTONS.len());
+        let usages: BTreeSet<_> = REMOTE_BUTTON_USAGES
             .iter()
             .map(|(_, usage)| *usage)
             .collect();

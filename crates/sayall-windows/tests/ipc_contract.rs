@@ -42,6 +42,7 @@ fn rust_serialization_matches_the_shared_windows_runtime_contract() {
                 reconnect_attempt: 2,
                 power_notifications_available: true,
                 last_error: None,
+                remote_absent: false,
             },
             audio: AudioSnapshot {
                 phase: AudioPhase::Ready,
@@ -62,6 +63,7 @@ fn rust_serialization_matches_the_shared_windows_runtime_contract() {
                 active_buttons: vec![RemoteButton::Home],
                 last_error: None,
                 stale_remote_event_count: 0,
+                last_keyboard_report_at: None,
             },
             button_mapping: ButtonMappingSnapshot {
                 enabled: true,

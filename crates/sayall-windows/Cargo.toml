@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[example]]
+name = "siri_remote_probe"
+test = true
+
 [dependencies]
 sayall-core = { path = "../sayall-core" }
 chrono.workspace = true
@@ -36,6 +40,7 @@ windows = { version = "0.62", features = [
     "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
     "Win32_Media",
@@ -49,14 +54,17 @@ windows = { version = "0.62", features = [
     "Win32_System_Pipes",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
+    "Win32_System_Diagnostics_Etw",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_UI_Accessibility",

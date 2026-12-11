@@ -40,6 +40,8 @@ const bridge = vi.hoisted(() => ({
   setAppIcon: vi.fn<(identifier: "standard" | "faceted-duck") => Promise<"standard" | "faceted-duck">>(),
   restartOnboarding: vi.fn<() => Promise<{ flowVersion: number; completedVersion: number; step: string; isActive: boolean }>>(),
   getMembershipAccountSummary: vi.fn<() => Promise<unknown>>(),
+  exportButtonMappingConfiguration: vi.fn<() => Promise<boolean>>(),
+  importButtonMappingConfiguration: vi.fn<() => Promise<{ replace?: string[] } | null>>(),
 }));
 
 vi.mock("../lib/app-update", async (importOriginal) => {
@@ -194,6 +196,8 @@ describe("settings page", () => {
       accountSignedIn: false,
       syncState: "unavailable",
     });
+    bridge.exportButtonMappingConfiguration.mockReset().mockResolvedValue(true);
+    bridge.importButtonMappingConfiguration.mockReset().mockResolvedValue(null);
     // 常用语设置区默认按「公开空壳」口径（无私有组件 → 不显示区块）。
     privateUi.settingsComponent.mockReset();
     privateUi.settingsComponent.mockReturnValue(null);
@@ -356,6 +360,73 @@ describe("settings page", () => {
     expect(wrapper.text()).toContain("无法保存启动页面设置");
     // 保存失败不回写本地状态：界面仍显示实际生效值（开启）。
     expect(toggle.element.checked).toBe(true);
+  });
+
+  it("通用首行提供个性化配置的导入与导出（2026-12-09 从按键页迁入）", async () => {
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+
+    const firstRow = wrapper.findAll(".settings-group")[0].findAll(".settings-row")[0];
+    expect(firstRow.text()).toContain("个性化配置");
+    expect(firstRow.findAll("button").map((button) => button.text())).toEqual([
+      "导入配置…",
+      "导出配置…",
+    ]);
+    expect(firstRow.get("strong").attributes("title")).toContain("导入或导出按键映射配置文件");
+  });
+
+  it("导出按键映射配置：成功才提示，取消不提示", async () => {
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+    const exportButton = () =>
+      wrapper.findAll("button").find((button) => button.text() === "导出配置…")!;
+
+    bridge.exportButtonMappingConfiguration.mockResolvedValueOnce(false);
+    await exportButton().trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".mapping-configuration-status").exists()).toBe(false);
+
+    bridge.exportButtonMappingConfiguration.mockResolvedValueOnce(true);
+    await exportButton().trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".mapping-configuration-status").text()).toBe("按键映射配置已导出");
+  });
+
+  it("导入按键映射配置：生效提示，取消不提示", async () => {
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+    const importButton = () =>
+      wrapper.findAll("button").find((button) => button.text() === "导入配置…")!;
+
+    bridge.importButtonMappingConfiguration.mockResolvedValueOnce(null);
+    await importButton().trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".mapping-configuration-status").exists()).toBe(false);
+
+    // 旧配置里的 replace 集合随 Helper 退役不再触发任何侧路命令。
+    bridge.importButtonMappingConfiguration.mockResolvedValueOnce({ replace: [] });
+    await importButton().trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".mapping-configuration-status").text()).toBe(
+      "按键映射配置已导入并生效",
+    );
+  });
+
+  it("按键映射配置导入或导出失败时给出可重试提示", async () => {
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+    const button = (label: string) =>
+      wrapper.findAll("button").find((item) => item.text() === label)!;
+
+    bridge.exportButtonMappingConfiguration.mockRejectedValueOnce(new Error("write failed"));
+    await button("导出配置…").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".mapping-configuration-status").text()).toBe("没能导出配置，请重试。");
+
+    bridge.importButtonMappingConfiguration.mockRejectedValueOnce(new Error("read failed"));
+    await button("导入配置…").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".mapping-configuration-status").text()).toBe("没能导入配置，请重试。");
   });
 
   it("初始状态显示手动检查入口", () => {

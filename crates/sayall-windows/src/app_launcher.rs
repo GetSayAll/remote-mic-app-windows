@@ -49,6 +49,12 @@ pub const DEFAULT_PRESET_IDS: &[&str] = &[
     "vokie",
     "notepad",
     "qq",
+    "claude",
+    "jianying",
+    "douyin",
+    "wps",
+    "qoder",
+    "deepseek",
 ];
 
 /// 预设应用表（对齐 Mac 预设 + Windows 常见项）。无线麦自身排首位
@@ -100,8 +106,15 @@ pub const PRESET_APPS: &[PresetApp] = &[
         id: "chrome",
         name: "Chrome 浏览器",
         exe_names: &["chrome.exe"],
-        install_paths: &[],
-        shortcut_names: &[],
+        // Chrome 默认装在 Program Files；企业/便携安装还可能落在用户目录。
+        // 只有 App Paths 时，64 位进程的 ShellExecute 解析不到 32 位安装器
+        // 写入的注册表视图（2026-12-06 现场：列表显示已安装却打不开）。
+        install_paths: &[
+            "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe",
+            "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe",
+            "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe",
+        ],
+        shortcut_names: &["Google Chrome"],
     },
     PresetApp {
         id: "notepad",
@@ -200,6 +213,60 @@ pub const PRESET_APPS: &[PresetApp] = &[
             "%LOCALAPPDATA%\\hermes\\hermes-agent\\apps\\desktop\\release\\win-unpacked\\Hermes.exe",
         ],
         shortcut_names: &["Hermes"],
+    },
+    PresetApp {
+        id: "claude",
+        name: "Claude",
+        exe_names: &["Claude.exe"],
+        install_paths: &[
+            "%LOCALAPPDATA%\\AnthropicClaude\\Claude.exe",
+            "%LOCALAPPDATA%\\Programs\\Claude\\Claude.exe",
+        ],
+        shortcut_names: &["Claude"],
+    },
+    PresetApp {
+        id: "jianying",
+        name: "剪映专业版",
+        exe_names: &["JianyingPro.exe", "CapCut.exe"],
+        install_paths: &[
+            "%LOCALAPPDATA%\\Programs\\JianyingPro\\JianyingPro.exe",
+            "%ProgramFiles%\\JianyingPro\\JianyingPro.exe",
+        ],
+        shortcut_names: &["剪映专业版", "JianyingPro"],
+    },
+    PresetApp {
+        id: "douyin",
+        name: "抖音",
+        exe_names: &["Douyin.exe", "Aweme.exe"],
+        install_paths: &["%LOCALAPPDATA%\\Programs\\Douyin\\Douyin.exe"],
+        shortcut_names: &["抖音", "Douyin"],
+    },
+    PresetApp {
+        id: "wps",
+        name: "WPS 演示",
+        exe_names: &["wpp.exe", "wps.exe"],
+        install_paths: &[
+            "%ProgramFiles%\\Kingsoft\\WPS Office\\office6\\wpp.exe",
+            "%ProgramFiles(x86)%\\Kingsoft\\WPS Office\\office6\\wpp.exe",
+        ],
+        shortcut_names: &["WPS 演示", "WPS Presentation"],
+    },
+    PresetApp {
+        id: "qoder",
+        name: "Qoder",
+        exe_names: &["Qoder.exe"],
+        install_paths: &[
+            "%LOCALAPPDATA%\\Programs\\Qoder\\Qoder.exe",
+            "%ProgramFiles%\\Qoder\\Qoder.exe",
+        ],
+        shortcut_names: &["Qoder"],
+    },
+    PresetApp {
+        id: "deepseek",
+        name: "DeepSeek",
+        exe_names: &["DeepSeek.exe", "dsh.exe"],
+        install_paths: &["%LOCALAPPDATA%\\Programs\\DeepSeek\\DeepSeek.exe"],
+        shortcut_names: &["DeepSeek"],
     },
 ];
 
@@ -1065,6 +1132,23 @@ pub fn activate_or_launch(id: &str) -> Result<(), String> {
                 app.id
             ));
             return crate::registered_apps::launch_registered_app(&target);
+        }
+        // 安装探测与 ShellExecute 的 App Paths 查找口径不一致：探测显式读 32 位
+        // 视图（WOW6432Node），64 位进程的 ShellExecuteW 只解析本进程视图。
+        // 结果是“列表显示已安装、按一下却打不开”（2026-12-06 现场：预设
+        // Chrome 启动返回 `launch_failed reason=target_unavailable`）。探测
+        // 能解析出的路径必须同时用于启动；裸 exe 名只作最后兜底。
+        for exe in app.exe_names {
+            let Some(path) = app_paths_executable(exe) else {
+                continue;
+            };
+            crate::ble::gatt_note(format!(
+                "app_launcher action=activate_or_launch preset={} phase=launch_target source=app_paths",
+                app.id
+            ));
+            let launched = launch_explicit(&path, None, None, true);
+            launched?;
+            return foreground_after_launch(app);
         }
         launch_new(app.exe_names)?;
         return foreground_after_launch(app);
@@ -3430,6 +3514,11 @@ fn launch_new(exe_names: &[&str]) -> Result<(), String> {
                     }
                     return Ok(());
                 }
+                // 只记返回码（≤32 的 SE_ERR_*），不落文件名以外的东西。
+                crate::ble::gatt_note(format!(
+                    "app_launcher action=launch_new phase=shell_execute terminal_result=failed code={}",
+                    result.0 as usize
+                ));
                 last_error = format!("ShellExecuteW 返回 {result:?}");
             }
             unsafe {
@@ -4463,6 +4552,12 @@ pub(crate) mod tests {
             ("vokie", "Vokie"),
             ("notepad", "记事本"),
             ("qq", "QQ"),
+            ("claude", "Claude"),
+            ("jianying", "剪映专业版"),
+            ("douyin", "抖音"),
+            ("wps", "WPS 演示"),
+            ("qoder", "Qoder"),
+            ("deepseek", "DeepSeek"),
         ];
         assert_eq!(DEFAULT_PRESET_IDS.len(), expected.len());
         for (index, (id, name)) in expected.iter().enumerate() {
@@ -4497,6 +4592,29 @@ pub(crate) mod tests {
         assert!(
             app.shortcut_names.contains(&"微信"),
             "微信需要开始菜单快捷方式兜底探测"
+        );
+    }
+
+    /// Chrome 的安装探测能看到 32 位注册表视图里的 App Paths，但 64 位进程的
+    /// ShellExecuteW 解析不到——启动必须能落到标准安装目录或开始菜单快捷方式，
+    /// 不能只靠裸 `chrome.exe`（2026-12-06 现场：预设 Chrome 显示已安装却打不开）。
+    #[test]
+    fn chrome_preset_covers_standard_install_locations() {
+        let app = preset_app("chrome").expect("Chrome 预设");
+        let joined = app.install_paths.join("|");
+        for expected in [
+            r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+            r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+            r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+        ] {
+            assert!(
+                joined.contains(expected),
+                "Chrome 预设需要标准安装路径 {expected}，实际 {joined}"
+            );
+        }
+        assert!(
+            app.shortcut_names.contains(&"Google Chrome"),
+            "Chrome 需要开始菜单快捷方式兜底探测"
         );
     }
 

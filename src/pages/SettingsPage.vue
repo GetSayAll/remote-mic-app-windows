@@ -7,9 +7,11 @@ import type {
   ThemePreference,
 } from "../lib/bridge";
 import {
+  exportButtonMappingConfiguration,
   getAppIcon,
   getLaunchAtLogin,
   getOpenWindowAtLaunch,
+  importButtonMappingConfiguration,
   restartOnboarding,
   setAppIcon,
   setLaunchAtLogin,
@@ -271,6 +273,58 @@ async function onAppIconChange(event: Event): Promise<void> {
   }
 }
 
+/**
+ * 按键映射配置的导入/导出（2026-12-09 从按键页页脚迁入设置 → 通用）。
+ *
+ * 导入沿用原页脚的行为：后端完整校验并落盘后才热加载，取消选择不报错。
+ */
+const mappingConfigurationBusy = ref(false);
+const mappingConfigurationStatus = ref("");
+const mappingConfigurationTone = ref<"success" | "error">("success");
+
+function setMappingConfigurationStatus(
+  text: string,
+  tone: "success" | "error" = "success",
+): void {
+  mappingConfigurationStatus.value = text;
+  mappingConfigurationTone.value = tone;
+}
+
+async function onExportMappingConfiguration(): Promise<void> {
+  if (mappingConfigurationBusy.value) return;
+  mappingConfigurationBusy.value = true;
+  mappingConfigurationStatus.value = "";
+  try {
+    const exported = await exportButtonMappingConfiguration();
+    if (exported) setMappingConfigurationStatus(t("按键映射配置已导出"));
+  } catch (error) {
+    console.warn(
+      `export button mappings failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    setMappingConfigurationStatus(t("没能导出配置，请重试。"), "error");
+  } finally {
+    mappingConfigurationBusy.value = false;
+  }
+}
+
+async function onImportMappingConfiguration(): Promise<void> {
+  if (mappingConfigurationBusy.value) return;
+  mappingConfigurationBusy.value = true;
+  mappingConfigurationStatus.value = "";
+  try {
+    const imported = await importButtonMappingConfiguration();
+    if (!imported) return;
+    setMappingConfigurationStatus(t("按键映射配置已导入并生效"));
+  } catch (error) {
+    console.warn(
+      `import button mappings failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    setMappingConfigurationStatus(t("没能导入配置，请重试。"), "error");
+  } finally {
+    mappingConfigurationBusy.value = false;
+  }
+}
+
 onMounted(() => {
   void loadUpdatePreferences();
   void getLaunchAtLogin()
@@ -300,6 +354,10 @@ onMounted(() => {
 
 /** 行内图标：形状对齐 Mac 设置页各行的 SF Symbols（Windows 无 SF Symbols）。 */
 const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
+  mapping: {
+    // SF "arrow.up.arrow.down"：上下两个箭头，表示导入/导出
+    strokes: ["M8 20V4.4", "M4.6 7.8L8 4.4l3.4 3.4", "M16 4v15.6", "M12.6 16.2L16 19.6l3.4-3.4"],
+  },
   appearance: {
     // SF "circle.lefthalf.filled"：圆 + 右半填充
     strokes: ["M12 3.2a8.8 8.8 0 1 0 0 17.6 8.8 8.8 0 0 0 0-17.6z"],
@@ -440,6 +498,53 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
     <section class="settings-section">
       <h2 class="section-title">{{ t("通用") }}</h2>
       <div class="card settings-group">
+        <div class="settings-row">
+          <span class="settings-row-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path
+                v-for="(path, index) in ROW_ICONS.mapping.strokes"
+                :key="`mf${index}`"
+                :d="path"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </span>
+          <div class="settings-row-text">
+            <strong
+              :title="t('导入或导出按键映射配置文件。导入会替换当前按键映射并立即生效。')"
+            >{{ t("个性化配置") }}</strong>
+          </div>
+          <div class="mapping-configuration-actions">
+            <button
+              class="secondary-button"
+              type="button"
+              :disabled="mappingConfigurationBusy"
+              @click="onImportMappingConfiguration"
+            >
+              {{ t("导入配置…") }}
+            </button>
+            <button
+              class="secondary-button"
+              type="button"
+              :disabled="mappingConfigurationBusy"
+              @click="onExportMappingConfiguration"
+            >
+              {{ t("导出配置…") }}
+            </button>
+          </div>
+        </div>
+        <p
+          v-if="mappingConfigurationStatus"
+          class="mapping-configuration-status"
+          :class="mappingConfigurationTone"
+          role="status"
+        >
+          {{ mappingConfigurationStatus }}
+        </p>
+
         <div class="settings-row">
           <span class="settings-row-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none">
@@ -723,6 +828,19 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
    `.settings-section` / `.section-title` 放在全局 styles.css：子组件也会输出
    这两个类，scoped 样式不会作用到子组件内部的标题。 */
 .settings-group { padding: 4px 16px; }
+.mapping-configuration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.mapping-configuration-status {
+  margin: 0 0 8px 50px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.mapping-configuration-status.success { color: var(--success-text); }
+.mapping-configuration-status.error { color: var(--error-text); }
 .settings-row {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) auto;

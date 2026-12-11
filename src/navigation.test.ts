@@ -5,6 +5,7 @@ import {
   isWindowCloseAccelerator,
   loadPersistedPage,
   navigationItems,
+  pageForUpdateCompletedDialog,
   persistActivePage,
   publicNavigationItems,
   touchLiveness,
@@ -47,6 +48,15 @@ describe("Windows navigation", () => {
     const macros = navigationItems.find((item) => item.id === "macros");
     expect(macros?.label).toBe("组合动作");
     expect(macros?.icon).toBe("layers");
+  });
+});
+
+describe("update completed dialog z-order", () => {
+  it("暂时离开推荐页，避免子 WebView 盖住模态弹窗", () => {
+    expect(pageForUpdateCompletedDialog("recommendations")).toBe("settings");
+    for (const page of ["buttons", "connection", "settings", "profile"]) {
+      expect(pageForUpdateCompletedDialog(page)).toBe(page);
+    }
   });
 });
 

@@ -14,8 +14,9 @@ mod runtime;
 /// rustc 判为 unused import。私有实现需要其余类型时，走 `super::runtime::{...}`
 /// （见 `hook.rs`）。
 pub use runtime::{
-    EmailCodeDelivery, MembershipAvailability, MembershipCatalog, MembershipError,
-    MembershipPaymentHandoff, MembershipPurchase, MembershipRuntime, MembershipSnapshot,
+    EmailCodeDelivery, MembershipAlipayPurchase, MembershipAvailability, MembershipCatalog,
+    MembershipError, MembershipPaymentHandoff, MembershipPurchase, MembershipRuntime,
+    MembershipSnapshot,
 };
 
 /// `app_version` 必须来自运行期 `package_info().version`（`tauri.conf.json` 是唯一

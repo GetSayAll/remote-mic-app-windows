@@ -3,10 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AudioEndpoint,
   AudioSnapshot,
-  CaptureSupport,
   ConnectionSnapshot,
   PhoneRemoteSnapshot,
-  Rc003BridgeSnapshot,
   RuntimeSnapshot,
 } from "../lib/bridge";
 import { VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
@@ -115,20 +113,20 @@ const cableEndpoint: AudioEndpoint = {
   isVirtualCableCandidate: true,
 };
 
-/** 本机支持「全按键支持」（x64 等受支持平台）：连接页回归基线。 */
-const supportedCaptureSupport = (): CaptureSupport => ({
+/** 本机支持「全按键支持」（x64 等受支持平台）：历史 mock 夹具（组件已不再消费）。 */
+const supportedCaptureSupport = () => ({
   nativeArch: "x64",
   helperExpected: "sayall-helper.exe",
   available: true,
   reason: null,
 });
 
-/** 本机不支持（Windows 11 ARM64，issue #206）：开关必须置灰并说明原因。 */
-const unsupportedCaptureSupport = (): CaptureSupport => ({
+/** 本机不支持（Windows 11 ARM64，issue #206）：历史 mock 夹具（组件已不再消费）。 */
+const unsupportedCaptureSupport = () => ({
   nativeArch: "arm64",
   helperExpected: "sayall-helper-arm64.exe",
   available: false,
-  reason: "arch_unsupported",
+  reason: "arch_unsupported" as const,
 });
 
 const mocks = vi.hoisted(() => ({
@@ -138,6 +136,7 @@ const mocks = vi.hoisted(() => ({
   getAudioSnapshot: vi.fn(),
   listAudioEndpoints: vi.fn(),
   selectAudioEndpoint: vi.fn(),
+  getVbCableServiceInstalled: vi.fn(),
   getGainDb: vi.fn(),
   setGainDb: vi.fn(),
   openVbCableDownloadPage: vi.fn(),
@@ -175,6 +174,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     getAudioSnapshot: mocks.getAudioSnapshot,
     listAudioEndpoints: mocks.listAudioEndpoints,
     selectAudioEndpoint: mocks.selectAudioEndpoint,
+    getVbCableServiceInstalled: mocks.getVbCableServiceInstalled,
     getGainDb: mocks.getGainDb,
     setGainDb: mocks.setGainDb,
     openVbCableDownloadPage: mocks.openVbCableDownloadPage,
@@ -206,6 +206,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
 });
 
 beforeEach(() => {
+  mocks.getVbCableServiceInstalled.mockResolvedValue(false);
   // Typeless 默认已安装但没运行：选择它时会出现启动提示；冲突用例自行覆盖。
   mocks.getTypelessRunning.mockResolvedValue({ running: false });
   mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
@@ -225,8 +226,11 @@ beforeEach(() => {
   });
 });
 
-describe("VB-CABLE first-launch guidance", () => {
-  beforeEach(() => {
+/**
+ * 连接页挂载时用到的桥接桩。抽成函数是因为本文件有多个 `describe`，各自都要独立
+ * 可跑（2026-12-10 评审：新增用例原先依赖上一个 describe 的残留桩，`-t` 单跑会挂）。
+ */
+function stubConnectionPageBridge(): void {
     mocks.endpoints = [];
     mocks.captureEdgeHandler = null;
     mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
@@ -270,7 +274,10 @@ describe("VB-CABLE first-launch guidance", () => {
         return () => {};
       },
     );
-  });
+}
+
+describe("VB-CABLE first-launch guidance", () => {
+  beforeEach(stubConnectionPageBridge);
 
   afterEach(() => {
     vi.clearAllMocks();
@@ -462,6 +469,18 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
+  it("VB-CABLE 已安装但端点未出现：提示重启一次，不再显示安装下载", async () => {
+    mocks.getVbCableServiceInstalled.mockResolvedValue(true);
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("VB-CABLE 已经装好");
+    expect(wrapper.text()).toContain("重启一次电脑后，语音设备就会出现在列表里");
+    expect(wrapper.text()).not.toContain("需要安装 VB-CABLE");
+    expect(wrapper.find(".vb-cable-callout .primary-button").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("recommends only the standard VB-Audio CABLE Input, never the other endpoints", async () => {
     const cableA: AudioEndpoint = {
       id: "cable-a",
@@ -586,9 +605,9 @@ describe("VB-CABLE first-launch guidance", () => {
     const order = wrapper.findAll(".tool-card strong").map((node) => node.text());
     expect(order).toEqual(["豆包输入法", "微信输入法", "Typeless", "Vokie", "其他工具"]);
     expect(selectedToolCard(wrapper)).toBe("微信输入法");
-    // 微信不需要"支持更多输入工具"开关，面板不渲染它。
+    // 2026-12-05：该名称已停用，连接页不再出现任何相关开关或文案。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
-    expect(wrapper.text()).toContain("微信输入法不需要“支持更多输入工具”开关");
+    expect(wrapper.text()).not.toContain("支持更多输入工具");
     wrapper.unmount();
   });
 
@@ -623,7 +642,8 @@ describe("VB-CABLE first-launch guidance", () => {
       "2豆包长按语音键选 右 Alt",
       "3切到豆包后，按住遥控器语音键说话",
     ]);
-    expect(wrapper.find(".capture-switch").exists()).toBe(true);
+    // 2026-12-05：豆包语音不再依赖捕获开关，语音面板不再显示该开关。
+    expect(wrapper.find(".capture-switch").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -1557,386 +1577,50 @@ describe("connection page remote model", () => {
     expect(wrapper.find(".connection-title").text()).toBe("尚未连接");
     wrapper.unmount();
   });
+
+  it("空口探测证实遥控器不在广播时，提示按遥控器任意键唤醒", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...emptyConnection,
+      phase: "reconnecting",
+      remoteName: "MI RC",
+      reconnectAttempt: 5,
+      lastError:
+        "暂时没找到小米语音遥控器（它可能还在休眠），正在自动等待它恢复…；将在 30 秒后进行第 5 次重连",
+      remoteAbsent: true,
+    });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
+    wrapper.unmount();
+  });
+
+  it("探测尚未确认缺席时只陈述还在重试，不误报遥控器缺席", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...emptyConnection,
+      phase: "reconnecting",
+      remoteName: "MI RC",
+      reconnectAttempt: 3,
+      lastError:
+        "暂时没找到小米语音遥控器（它可能还在休眠），正在自动等待它恢复…；将在 8 秒后进行第 3 次重连",
+    });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    // 2026-12-10：不再用「连接出现问题，请稍后重试。」，改为陈述重试次数；
+    // 但「暂时没找到 / 按键唤醒」这类结论只留给空口探测确认缺席之后。
+    expect(wrapper.text()).toContain("正在寻找遥控器（第 3 次自动重试）");
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
+    expect(wrapper.text()).not.toContain("按一下遥控器任意键");
+    expect(wrapper.text()).not.toContain("暂时没找到遥控器");
+    wrapper.unmount();
+  });
 });
 
 /**
  * 「支持更多输入工具」开关（2026-09-29）：与按键页「全按键支持」同一设置项
  * 的连接页入口。判据（授权确认、失败回退、权威对账）与 ButtonsPage 同源。
- */
-describe("connection page rc003 capture switch", () => {
-  const taskStatus = (
-    overrides: Partial<import("../lib/bridge").Rc003TaskStatus> = {},
-  ) => ({
-    installed: true,
-    authorizationRequired: false,
-    enabled: false,
-    helperPath: null,
-    lastError: null,
-    ...overrides,
-  });
-  /** 桥接快照夹具（本页只关心 phase 与 captureHealth，其余字段按"空"填）。 */
-  const bridgeSnapshot = (
-    phase: Rc003BridgeSnapshot["phase"],
-    captureHealth: Rc003BridgeSnapshot["captureHealth"] = "off",
-    captureRevoked: Rc003BridgeSnapshot["captureRevoked"] = "none",
-    captureUnavailable: Rc003BridgeSnapshot["captureUnavailable"] = "none",
-  ): Rc003BridgeSnapshot => ({
-    phase,
-    port: 0,
-    helperPid: 0,
-    acceptedTotal: 0,
-    deniedTotal: 0,
-    replacedTotal: 0,
-    edgesApplied: 0,
-    usagesDropped: 0,
-    malformedTotal: 0,
-    watchdogReleaseTotal: 0,
-    pressedUsages: [],
-    lastRxAgeMs: null,
-    targetGeneration: 0,
-    targetUsages: [],
-    ownedUsages: [],
-    captureHealth,
-    captureUnavailable,
-    captureRevoked,
-  });
-
-  afterEach(() => {
-    // 本 describe 不继承上面 VB-CABLE describe 的 afterEach（作用域只在
-    // 各自 describe 内）；没有它，spy 调用计数跨用例累计，"未被调用"
-    // 断言会吃到上一个用例的调用记录（本次失败实证）。
-    vi.clearAllMocks();
-  });
-
-  beforeEach(() => {
-    // vi.clearAllMocks 只清调用记录不清实现（ButtonsPage 2026-09-28 教训）：
-    // 每个 beforeEach 显式重置实现。
-    mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
-    mocks.getAudioSnapshot.mockResolvedValue(emptyAudio);
-    mocks.listAudioEndpoints.mockResolvedValue([]);
-    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_control", "left_windows"] });
-    mocks.setVoiceHoldHotkey.mockImplementation(async (hotkey) => hotkey);
-    // 开关只在需要它的工具面板里渲染：这里固定为豆包（要求开启）。
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
-    mocks.setVoiceInputTool.mockImplementation(async (tool) => tool);
-    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
-    mocks.getOtherVoiceHotkey.mockResolvedValue(null);
-    mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
-    mocks.openVokieHomepage.mockResolvedValue(undefined);
-    mocks.startShortcutCapture.mockResolvedValue([]);
-    // 本机支持情况：默认可用；不可用分支由 issue #206 的用例覆盖。
-    mocks.getCaptureSupport.mockResolvedValue(supportedCaptureSupport());
-    mocks.stopShortcutCapture.mockResolvedValue(undefined);
-    mocks.subscribeShortcutCaptureEdges.mockImplementation(
-      async (handler: ShortcutCaptureHandler) => {
-        mocks.captureEdgeHandler = handler;
-        return () => {};
-      },
-    );
-    mocks.getGainDb.mockResolvedValue(0);
-    mocks.setGainDb.mockImplementation(async (gainDb: number) => gainDb);
-    mocks.getRc003TaskStatus.mockResolvedValue(taskStatus());
-    mocks.enableRc003Capture.mockResolvedValue(taskStatus({ enabled: true }));
-    mocks.disableRc003Capture.mockResolvedValue(taskStatus({ enabled: false }));
-    // 生效状态默认"没开"（关闭态）：开着却没生效的分支由 2026-10-13 的用例覆盖。
-    mocks.getRc003BridgeSnapshot.mockResolvedValue(bridgeSnapshot("stopped", "off"));
-  });
-
-  it("助手反复启动失败时换文案：自动修复 + 一步兜底（#291，2026-11-30 修订）", async () => {
-    mocks.getRc003TaskStatus.mockResolvedValue(taskStatus({ enabled: true }));
-    mocks.getConnectionSnapshot.mockResolvedValue({ ...emptyConnection, phase: "ready" });
-    // 桥在监听（助手每次起来就退出）→ 后端报 inactive + startup_failing。
-    mocks.getRc003BridgeSnapshot.mockResolvedValue(
-      bridgeSnapshot("listening", "inactive", "none", "startup_failing"),
-    );
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.text()).toContain("“支持更多输入工具”暂时没能启动");
-    expect(wrapper.text()).toContain("自动修复");
-    // 2026-11-30：助手会自动重启 RC003 的 BLE 父节点重建 HID 通道；
-    // 文案只保留“关开一次”这一步兜底，不再把重启电脑当默认方案。
-    expect(wrapper.text()).not.toContain("重启这台电脑");
-    // 关键断言：不能让用户去找"是哪个程序"（他无从定位，2026-10-27 反馈）。
-    expect(wrapper.text()).not.toContain("其他程序");
-    wrapper.unmount();
-  });
-
-  it("「开着但没生效」给一句用户语言（2026-10-13）：只在后端说没生效时出现", async () => {
-    mocks.getRc003TaskStatus.mockResolvedValue(taskStatus({ enabled: true }));
-    // 遥控器链路正常（语音功能就绪）+ 后端说没生效 → 显示提示句。
-    mocks.getConnectionSnapshot.mockResolvedValue({ ...emptyConnection, phase: "ready" });
-    mocks.getRc003BridgeSnapshot.mockResolvedValue(
-      bridgeSnapshot("connected", "inactive"),
-    );
-    let wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.text()).toContain(
-      "“支持更多输入工具”还没有生效，正在自动重试；如果一直不恢复，请把开关关掉再打开。",
-    );
-    wrapper.unmount();
-
-    // active：真的生效 → 收回提示（本页提示只在开关旁那一位）。
-    mocks.getRc003BridgeSnapshot.mockResolvedValue(bridgeSnapshot("connected", "active"));
-    wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.text()).not.toContain("还没有生效");
-    wrapper.unmount();
-
-    // 遥控器链路本身断掉（idle）：不显示这句——那种情形由连接区的既有文案说明，
-    // 也不把用户往遥控器侧引（2026-10-13 定稿）。
-    mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
-    mocks.getRc003BridgeSnapshot.mockResolvedValue(
-      bridgeSnapshot("connected", "inactive"),
-    );
-    wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.text()).not.toContain("还没有生效");
-    wrapper.unmount();
-  });
-
-  // 2026-10-24 现场：遥控器 + 另一支 BLE 键盘共存时，音频只剩约 1/3，
-  // 豆包语音条出现却写不出字。连接页要给一句能执行的提示，不能只留在日志里。
-  // 2026-11-22：提示不再要求关闭其他设备，并且可以忽略。
-  it("最近一次语音音频降级：连接页显示蓝牙共存提示（满速时不显示）", async () => {
-    mocks.getConnectionSnapshot.mockResolvedValue({
-      ...emptyConnection,
-      phase: "ready",
-      voiceAudioHealth: "degraded",
-    });
-    let wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.text()).toContain("最近一次语音可能不完整");
-    expect(wrapper.text()).toContain("不用关闭其他设备");
-    expect(wrapper.text()).not.toContain("关闭或移开同时连接的其他蓝牙设备");
-    wrapper.unmount();
-
-    mocks.getConnectionSnapshot.mockResolvedValue({
-      ...emptyConnection,
-      phase: "ready",
-      voiceAudioHealth: "full",
-    });
-    wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.text()).not.toContain("最近一次语音可能不完整");
-    wrapper.unmount();
-  });
-
-  it("蓝牙共存提示可以忽略（2026-11-22 用户反馈：不要反复要求关闭设备）", async () => {
-    mocks.getConnectionSnapshot.mockResolvedValue({
-      ...emptyConnection,
-      phase: "ready",
-      voiceAudioHealth: "degraded",
-    });
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.text()).toContain("最近一次语音可能不完整");
-
-    await wrapper.find(".voice-audio-dismiss").trigger("click");
-    expect(wrapper.text()).not.toContain("最近一次语音可能不完整");
-    wrapper.unmount();
-  });
-
-  it("重连 5 次且 HID 缺席时提示尝试 USB 2.0 接口，并可忽略", async () => {
-    mocks.getConnectionSnapshot.mockResolvedValue({
-      ...emptyConnection,
-      phase: "reconnecting",
-      reconnectAttempt: 5,
-    });
-    const reconnectingRuntime: RuntimeSnapshot = {
-      ...runtime,
-      platform: {
-        ...runtime.platform,
-        rawInput: { ...runtime.platform.rawInput, phase: "awaiting", matchedDeviceCount: 0 },
-      },
-    };
-    const wrapper = mount(ConnectionPage, { props: { runtime: reconnectingRuntime } });
-    await flushPromises();
-
-    expect(wrapper.text()).toContain("可以换一个 USB 接口再试");
-    expect(wrapper.text()).toContain("USB 2.0");
-
-    await wrapper.find(".usb-port-hint-dismiss").trigger("click");
-    expect(wrapper.text()).not.toContain("可以换一个 USB 接口再试");
-    wrapper.unmount();
-  });
-
-  it("启动对账把开关关掉时说明原因（2026-10-15，issue #264 附加观察甲）", async () => {
-    // 开关关闭态 + 后端报了回落原因 ⇒ 开关旁一句解释（本页名称是「支持更多输入工具」）。
-    mocks.getRc003TaskStatus.mockResolvedValue(taskStatus({ enabled: false }));
-    mocks.getRc003BridgeSnapshot.mockResolvedValue(
-      bridgeSnapshot("listening", "off", "task_power_policy_mismatch"),
-    );
-    let wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.text()).toContain(
-      "“支持更多输入工具”因为系统授权需要重新确认，已经被关掉了；重新打开一次就能继续使用。",
-    );
-    wrapper.unmount();
-
-    // 没有原因（none）：一个字都不显示。
-    mocks.getRc003BridgeSnapshot.mockResolvedValue(bridgeSnapshot("stopped", "off"));
-    wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.text()).not.toContain("重新打开一次");
-    wrapper.unmount();
-  });
-
-  it("挂载对账后开关显示权威状态，对账失败显示占位符", async () => {
-    mocks.getRc003TaskStatus.mockResolvedValue(taskStatus({ enabled: true }));
-    let wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.find(".capture-switch").exists()).toBe(true);
-    expect((wrapper.find(".capture-switch").element as HTMLInputElement).checked).toBe(
-      true,
-    );
-    wrapper.unmount();
-
-    // 对账失败（IPC 抛错）：开关不猜状态，渲染占位符且不出可点的 input。
-    mocks.getRc003TaskStatus.mockRejectedValue(new Error("ipc down"));
-    wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.find(".capture-switch").exists()).toBe(false);
-    expect(wrapper.find(".toggle-placeholder").exists()).toBe(true);
-    wrapper.unmount();
-  });
-
-  it("开关与状态提示合并成一个开关（2026-10-10）：未开启时没有状态字、也不劝开启", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    // 关闭态：开关本身即状态，一个字都不显示。
-    expect(wrapper.find(".capture-switch").exists()).toBe(true);
-    expect(wrapper.find(".switch-state").exists()).toBe(false);
-    expect(wrapper.text()).not.toContain("需要开启");
-    expect(wrapper.text()).not.toContain("未开启");
-    expect(wrapper.text()).not.toContain("还差一步");
-    expect(wrapper.text()).not.toContain("建议开启");
-
-    await wrapper.find(".capture-switch").setValue(true);
-    await flushPromises();
-    // 2026-10-03 起每次开启都先弹确认（与按键页同源）：确认后才真正开启。
-    await wrapper
-      .findComponent({ name: "EnhancedCaptureConfirmDialog" })
-      .vm.$emit("confirm");
-    await flushPromises();
-    // 开启态同样没有状态字（「已开启」不再渲染）。
-    expect((wrapper.find(".capture-switch").element as HTMLInputElement).checked).toBe(true);
-    expect(wrapper.find(".switch-state").exists()).toBe(false);
-    expect(wrapper.text()).not.toContain("已开启");
-    wrapper.unmount();
-  });
-
-  it("正在操作：开关置灰并出现转圈，且不配任何文字（2026-10-10）", async () => {
-    // enable 挂起 = 操作进行中（真机上这一段是授权窗口期间）。
-    let release!: (value: Awaited<ReturnType<typeof mocks.enableRc003Capture>>) => void;
-    mocks.enableRc003Capture.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = resolve;
-        }),
-    );
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    await wrapper.find(".capture-switch").setValue(true);
-    await flushPromises();
-    await wrapper
-      .findComponent({ name: "EnhancedCaptureConfirmDialog" })
-      .vm.$emit("confirm");
-    await flushPromises();
-
-    const input = wrapper.find<HTMLInputElement>(".capture-switch");
-    expect(input.element.disabled, "进行中必须置灰").toBe(true);
-    expect(wrapper.find(".toggle-switch-slot .toggle-spinner").exists()).toBe(true);
-    expect(wrapper.text()).not.toContain("正在操作");
-    expect(wrapper.text()).not.toContain("正在启动");
-
-    release(taskStatus({ enabled: true }));
-    await flushPromises();
-    expect(wrapper.find(".toggle-spinner").exists()).toBe(false);
-    wrapper.unmount();
-  });
-
-  it("每次开启都先弹确认：已授权（authorizationRequired=false）也一样，确认后才 enable", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-    await wrapper.find(".capture-switch").setValue(true);
-    await flushPromises();
-
-    // 未确认：不开确认弹窗前不调 enable，开关 DOM 写回关闭。
-    const dialog = wrapper.findComponent({ name: "EnhancedCaptureConfirmDialog" });
-    expect(dialog.exists()).toBe(true);
-    expect(mocks.enableRc003Capture).not.toHaveBeenCalled();
-    expect(mocks.disableRc003Capture).not.toHaveBeenCalled();
-    expect((wrapper.find(".capture-switch").element as HTMLInputElement).checked).toBe(
-      false,
-    );
-
-    await dialog.vm.$emit("confirm");
-    await flushPromises();
-    expect(mocks.enableRc003Capture).toHaveBeenCalledTimes(1);
-    expect((wrapper.find(".capture-switch").element as HTMLInputElement).checked).toBe(
-      true,
-    );
-    wrapper.unmount();
-  });
-
-  it("需要授权时先弹确认弹窗，确认后才调用 enable", async () => {
-    mocks.getRc003TaskStatus.mockResolvedValue(
-      taskStatus({ installed: false, authorizationRequired: true }),
-    );
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-
-    await wrapper.find(".capture-switch").setValue(true);
-    await flushPromises();
-    // 未确认：不调 enable，开关 DOM 写回关闭。
-    expect(mocks.enableRc003Capture).not.toHaveBeenCalled();
-    const dialog = wrapper.findComponent({ name: "EnhancedCaptureConfirmDialog" });
-    expect(dialog.exists()).toBe(true);
-    expect((wrapper.find(".capture-switch").element as HTMLInputElement).checked).toBe(
-      false,
-    );
-
-    // 确认后走 enable，开关随结果开启。
-    await dialog.vm.$emit("confirm");
-    await flushPromises();
-    expect(mocks.enableRc003Capture).toHaveBeenCalledTimes(1);
-    expect((wrapper.find(".capture-switch").element as HTMLInputElement).checked).toBe(
-      true,
-    );
-    wrapper.unmount();
-  });
-
-  it("操作失败（lastError）：开关回退原状态，并只显示普通用户能读懂的原因（2026-10-10）", async () => {
-    mocks.enableRc003Capture.mockResolvedValue(
-      taskStatus({ enabled: false, lastError: "授权未完成（UAC 被取消）" }),
-    );
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-
-    await wrapper.find(".capture-switch").setValue(true);
-    await flushPromises();
-    // 每次开启都先弹确认：确认后 enable 失败（UAC 被取消）才走到失败回退。
-    await wrapper
-      .findComponent({ name: "EnhancedCaptureConfirmDialog" })
-      .vm.$emit("confirm");
-    await flushPromises();
-
-    expect((wrapper.find(".capture-switch").element as HTMLInputElement).checked).toBe(
-      false,
-    );
-    // 失败文案是映射后的用户语言：说清结果与下一步，不带内部原文。
-    expect(wrapper.find(".capture-failure").text()).toBe(
-      "没有完成系统授权，“支持更多输入工具”保持关闭。",
-    );
-    expect(wrapper.text()).not.toContain("UAC");
-    expect(wrapper.text()).not.toContain("授权未完成");
-    wrapper.unmount();
-  });
-});
-
-/**
- * 语音增益（对齐 Mac 设置页「增益」滑块）：0 dB = 原始音量，0–24 dB 步进 1。
- * 拖动只改显示，松手（change）才走 IPC；保存失败必须回到上一次生效值并给原因。
  */
 describe("connection page audio gain", () => {
   beforeEach(() => {
@@ -2031,165 +1715,6 @@ describe("connection page audio gain", () => {
  * 与按键页「全按键支持」同一个设置项，必须同样置灰并说清原因与恢复方式，
  * 文案与按键页互相一致（见 docs/product-copy.md §2 名称表与 §7 决定索引）。
  */
-describe("connection page capture support unavailable (issue #206)", () => {
-  /** 2026-10-07 定稿：本机不可用时的开关悬停提示（原因 + 恢复方式）。 */
-  const UNSUPPORTED_TITLE =
-    "“支持更多输入工具”在这台电脑上暂不可用；新版本支持后会恢复正常。";
-  /** 2026-10-07 定稿：本机不可用时的就地说明（与按键页同一句，仅名称随本页）。 */
-  const UNSUPPORTED_NOTE = "这台电脑暂不支持“支持更多输入工具”，其他按键不受影响。";
-
-  const taskStatus = (
-    overrides: Partial<import("../lib/bridge").Rc003TaskStatus> = {},
-  ) => ({
-    installed: true,
-    authorizationRequired: false,
-    enabled: false,
-    helperPath: null,
-    lastError: null,
-    ...overrides,
-  });
-
-  beforeEach(() => {
-    mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
-    mocks.getAudioSnapshot.mockResolvedValue(emptyAudio);
-    mocks.listAudioEndpoints.mockResolvedValue([]);
-    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_control", "left_windows"] });
-    mocks.setVoiceHoldHotkey.mockImplementation(async (hotkey) => hotkey);
-    // 开关只在需要它的工具面板里渲染：这里固定为豆包（要求开启）。
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
-    mocks.setVoiceInputTool.mockImplementation(async (tool) => tool);
-    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
-    mocks.getOtherVoiceHotkey.mockResolvedValue(null);
-    mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
-    mocks.openVokieHomepage.mockResolvedValue(undefined);
-    mocks.getGainDb.mockResolvedValue(0);
-    mocks.setGainDb.mockImplementation(async (gainDb: number) => gainDb);
-    mocks.getRc003TaskStatus.mockResolvedValue(taskStatus());
-    mocks.enableRc003Capture.mockResolvedValue(taskStatus({ enabled: true }));
-    mocks.disableRc003Capture.mockResolvedValue(taskStatus({ enabled: false }));
-    mocks.startShortcutCapture.mockResolvedValue([]);
-    mocks.stopShortcutCapture.mockResolvedValue(undefined);
-    mocks.subscribeShortcutCaptureEdges.mockImplementation(
-      async (handler: ShortcutCaptureHandler) => {
-        mocks.captureEdgeHandler = handler;
-        return () => {};
-      },
-    );
-    // 本机不支持：本组用例的基线。
-    mocks.getCaptureSupport.mockResolvedValue(unsupportedCaptureSupport());
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it("开关置灰、保留「本机暂不支持」说明；不再有状态字与劝开启文案（2026-10-10）", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-
-    const label = wrapper.find('label[for="capture-switch-doubao"]');
-    expect(label.attributes("title"), "开关悬停提示指向原因与恢复方式").toBe(
-      UNSUPPORTED_TITLE,
-    );
-    const input = wrapper.find<HTMLInputElement>(".capture-switch");
-    expect(input.element.disabled, "不可用时开关必须置灰").toBe(true);
-    // 状态字已并入开关；本机不可用仍保留一句能力边界说明（issue #206 承诺）。
-    expect(wrapper.find(".switch-state").exists()).toBe(false);
-    expect(wrapper.text()).toContain(UNSUPPORTED_NOTE);
-    expect(wrapper.text()).not.toContain("需要开启");
-    expect(wrapper.text()).not.toContain("还差一步");
-
-    // 合成事件会绕过原生 disabled：动作入口必须自守，不弹确认、不动 IPC。
-    input.element.checked = true;
-    await input.trigger("change");
-    await flushPromises();
-    expect(mocks.enableRc003Capture).not.toHaveBeenCalled();
-    expect(mocks.disableRc003Capture).not.toHaveBeenCalled();
-    expect(
-      wrapper.findComponent({ name: "EnhancedCaptureConfirmDialog" }).exists(),
-    ).toBe(false);
-    wrapper.unmount();
-  });
-
-  it("标准用户（admin_required）：说需要管理员账户，不说成「本机暂不支持」", async () => {
-    // 2026-11-26：标准用户提权要输别的管理员凭据，任务又绑在那个账户的
-    // 登录会话上——入口直接说明，不把人送进凭据窗口。
-    mocks.getCaptureSupport.mockResolvedValue({
-      nativeArch: "x64",
-      helperExpected: "sayall-helper.exe",
-      available: false,
-      reason: "admin_required",
-    });
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-
-    const label = wrapper.find('label[for="capture-switch-doubao"]');
-    expect(label.attributes("title")).toBe(
-      "“支持更多输入工具”需要管理员账户；请用管理员账户登录这台电脑后再开启。",
-    );
-    expect(wrapper.find<HTMLInputElement>(".capture-switch").element.disabled).toBe(true);
-    expect(wrapper.text()).toContain(
-      "当前登录的账号不是管理员；“支持更多输入工具”需要管理员账户登录后开启，基础语音与其他按键不受影响。",
-    );
-    wrapper.unmount();
-  });
-
-  it("「其他工具」面板的开关同样置灰并说明；说明句与豆包面板一致", async () => {
-    mocks.getVoiceInputTool.mockResolvedValue("other");
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-
-    const label = wrapper.find('label[for="capture-switch-other"]');
-    expect(label.attributes("title")).toBe(UNSUPPORTED_TITLE);
-    expect(wrapper.find<HTMLInputElement>(".capture-switch").element.disabled).toBe(true);
-    expect(wrapper.text()).toContain(UNSUPPORTED_NOTE);
-    expect(wrapper.text()).not.toContain("建议开启");
-    wrapper.unmount();
-  });
-
-  it("available=true 时：开关可点、无状态字，开启路径照旧", async () => {
-    mocks.getCaptureSupport.mockResolvedValue(supportedCaptureSupport());
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-
-    const label = wrapper.find('label[for="capture-switch-doubao"]');
-    expect(label.attributes("title")).toBeUndefined();
-    expect(wrapper.find<HTMLInputElement>(".capture-switch").element.disabled).toBe(false);
-    expect(wrapper.find(".switch-state").exists()).toBe(false);
-    expect(wrapper.find(".capture-failure").exists()).toBe(false);
-    expect(wrapper.text()).not.toContain(UNSUPPORTED_NOTE);
-
-    // 开启路径照旧（每次开启先弹确认）。
-    await wrapper.find(".capture-switch").setValue(true);
-    await flushPromises();
-    await wrapper
-      .findComponent({ name: "EnhancedCaptureConfirmDialog" })
-      .vm.$emit("confirm");
-    await flushPromises();
-    expect(mocks.enableRc003Capture).toHaveBeenCalledTimes(1);
-    expect((wrapper.find(".capture-switch").element as HTMLInputElement).checked).toBe(true);
-    expect(wrapper.find(".switch-state").exists()).toBe(false);
-    // 一次成功的操作不留任何文案（"其余情况不显示文案"）。
-    expect(wrapper.find(".capture-failure").exists()).toBe(false);
-    wrapper.unmount();
-  });
-
-  it("支持情况读不到（IPC 失败）时不置灰：不因一次失败把功能锁死", async () => {
-    mocks.getCaptureSupport.mockRejectedValue(new Error("ipc unavailable"));
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
-    await flushPromises();
-
-    expect(wrapper.find<HTMLInputElement>(".capture-switch").element.disabled).toBe(false);
-    expect(wrapper.find(".switch-state").exists()).toBe(false);
-    expect(wrapper.find(".capture-failure").exists()).toBe(false);
-    wrapper.unmount();
-  });
-});
-
-/**
- * 界面语言（2026-10-24 全界面 i18n）：t() 读取全局有效语言，模板中的调用
- * 会随语言变化重渲染；默认 zh-Hans 下既有中文断言不受影响。
- */
 describe("connection page interface language", () => {
   beforeEach(() => {
     mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
@@ -2246,7 +1771,6 @@ describe("connection page interface language", () => {
     expect(wrapper.find(".setup-card h2").text()).not.toMatch(han);
     expect(wrapper.find(".gain-label").text()).not.toMatch(han);
     expect(wrapper.find(".gain-help").text()).not.toMatch(han);
-    expect(wrapper.find(".usage-hint-details summary").text()).not.toMatch(han);
     for (const card of wrapper.findAll(".tool-card")) {
       expect(card.text()).not.toMatch(han);
     }
@@ -2259,7 +1783,6 @@ describe("connection page interface language", () => {
 
     expect(wrapper.find(".setup-card h2").text()).toBe("语音输入设置");
     expect(wrapper.find(".gain-label").text()).toBe("增益");
-    expect(wrapper.find(".usage-hint-details summary").text()).toBe("常见问题（点开查看）");
     wrapper.unmount();
   });
 
@@ -2277,6 +1800,100 @@ describe("connection page interface language", () => {
     expect(summary).not.toMatch(/[\u4e00-\u9fff]/);
     // 整页在英文模式下不得残留中文（设备名、型号等数据本身是英文/数字）。
     expect(wrapper.text()).not.toMatch(/[\u4e00-\u9fff]/);
+    wrapper.unmount();
+  });
+});
+
+/**
+ * 2026-12-10 现场：遥控器在别的电脑上配对过，拿回来以后本机连续 18 次重连全部失败
+ * （链路一次都没建立、按键通道不在场），连接页却只有一句「连接出现问题，请稍后重试。」。
+ */
+describe("遥控器没有响应时的排查卡", () => {
+  const reconnectingConnection: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "reconnecting",
+    reconnectAttempt: 6,
+    lastError: "发现 ATVV 服务返回状态 1",
+  };
+
+  beforeEach(() => {
+    // 独立可跑：不依赖其他 describe 留下的桩（评审发现单跑会因 getVokieInstallation 未桩而挂）。
+    stubConnectionPageBridge();
+    effectiveLanguage.value = "zh-Hans";
+    mocks.getConnectionSnapshot.mockResolvedValue(reconnectingConnection);
+    mocks.getAudioSnapshot.mockResolvedValue(emptyAudio);
+    mocks.listAudioEndpoints.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mountReconnecting(rawInputPhase: RuntimeSnapshot["platform"]["rawInput"]["phase"], matchedDeviceCount: number) {
+    return mount(ConnectionPage, {
+      props: {
+        runtime: {
+          ...runtime,
+          platform: {
+            ...runtime.platform,
+            connection: reconnectingConnection,
+            rawInput: {
+              ...runtime.platform.rawInput,
+              phase: rawInputPhase,
+              matchedDeviceCount,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  it("按键通道缺席时给出删除配对后重新配对的可执行步骤", async () => {
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    const card = wrapper.find(".reconnect-repair-hint");
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain("遥控器没有响应这台电脑");
+    expect(card.text()).toContain("别的电脑");
+    expect(card.text()).toContain("删除这支遥控器");
+    expect(card.text()).toContain("打开蓝牙设置");
+    // 状态行不再是无信息量的「连接出现问题」。
+    expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
+    expect(wrapper.text()).toContain("正在寻找遥控器（第 6 次自动重试）");
+    wrapper.unmount();
+  });
+
+  it("按键通道已就绪时不打扰用户", async () => {
+    const wrapper = mountReconnecting("ready", 1);
+    await flushPromises();
+
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("空口探测已确认缺席时，具体文案优先于重试计数", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...reconnectingConnection,
+      remoteAbsent: true,
+    });
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    expect(wrapper.text()).not.toContain("正在寻找遥控器（第");
+    // 具体状态文案不替代排查卡：删除配对的步骤仍然在场。
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("用户忽略后不再显示", async () => {
+    const wrapper = mountReconnecting("awaiting", 0);
+    await flushPromises();
+
+    await wrapper.find(".reconnect-repair-hint .usb-port-hint-dismiss").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
     wrapper.unmount();
   });
 });

@@ -24,6 +24,13 @@ pub mod battery;
 mod ble;
 #[cfg(windows)]
 mod bluetooth_radio;
+/// BthPort ETW 三键捕获（Phase 2）：解析、绑定/epoch 状态机与 ETW 会话核心；
+/// 派发与来源交接由接线层负责（计划 §5.4/§5.8）。
+#[cfg(windows)]
+pub mod bthport_etw;
+/// RC003 ETW 中继（生产承载，§5.6）：应用侧管道服务器 + 记录解析。
+#[cfg(windows)]
+pub mod bthport_etw_relay;
 mod button_gestures;
 pub mod button_mapping;
 /// `.sayall` ??????????????????????
@@ -34,6 +41,8 @@ pub mod button_profiles;
 /// 平台实现见 `clipboard_windows` 与 `phrase_insert_windows`。
 pub mod common_phrases;
 pub mod compatibility;
+/// RC003 D2 改绑生命周期守卫（采集器专用；状态机跨平台可单测）。
+pub mod d2_binding;
 mod diagnostic_log;
 pub mod file_dialog;
 /// 聚焦输入框的纯逻辑（跨平台可编译、可单测）。
@@ -55,7 +64,20 @@ pub mod instance_signal;
 /// 按键宿主进程（LL 钩子迁出主进程；见 Bugs/2026-10-04-ll-hooks-break-in-app-ime-voice.md）。
 pub mod key_host;
 #[cfg(windows)]
+pub mod phone_hid;
+/// 手机触控板指针注入与光标光圈：纯状态机跨平台可单测，Windows 注入与分层窗口
+/// 只在 `cfg(windows)` 下编译。
+pub mod phone_pointer;
+#[cfg(windows)]
 pub mod phone_voice;
+/// RC003 三键 ETW 派发管线与 §5.10 owner 交接（Phase 2 Stage 2）。
+#[cfg(windows)]
+pub mod rc003_etw_pipeline;
+/// 中继管道公共件（token/管道 DACL），手机语音与 ETW 中继共用。
+#[cfg(windows)]
+pub mod relay_common;
+/// VB-CABLE 安装检测（服务键；端点是否出现由调用方另行判断）。
+pub mod vb_cable;
 /// 回眸原始录音：WAV 写入、终态清理与 manifest。跨平台可单测，写入只在启用时发生。
 pub mod voice_recording;
 // 硬件信号脚本（仿真回放用；见模块注释）：解析模拟器导出的信号脚本。
@@ -135,13 +157,10 @@ mod power;
 pub mod raw_input;
 #[cfg(windows)]
 mod raw_input_windows;
-/// RC003 三键传输桥接。跨平台可编译（便于单测），但只在 Windows 平台上启动。
-#[cfg_attr(not(windows), allow(dead_code))]
-pub mod rc003_bridge;
 #[cfg(any(windows, test))]
 mod reconnect;
 /// 「应用正在用的那支遥控器」的单一来源（2026-10-13）：把 BLE 会话的地址发布给
-/// Raw Input 绑定与提权助手，用来消解"两台同型号遥控器同时在线"造成的歧义。
+/// Raw Input 绑定与 D2 采集器，用来消解"两台同型号遥控器同时在线"造成的歧义。
 /// 跨平台可编译（便于单测）；非 Windows 上没有消费者。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod remote_target;
@@ -402,6 +421,11 @@ pub struct ConnectionSnapshot {
     pub reconnect_attempt: u32,
     pub power_notifications_available: bool,
     pub last_error: Option<String>,
+    /// 最近一次空口探测确认「无线电在工作、但目标遥控器不在广播」（2026-12-09）。
+    /// 界面据此把通用失败文案换成「按一下遥控器任意键」的唤醒提示；
+    /// 连接成功后清零，新的探测结论会改写它。
+    #[serde(default)]
+    pub remote_absent: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -609,6 +633,7 @@ impl Default for ConnectionSnapshot {
             reconnect_attempt: 0,
             power_notifications_available: false,
             last_error: None,
+            remote_absent: false,
         }
     }
 }
@@ -655,16 +680,17 @@ pub struct WindowsPlatform {
     audio: Arc<audio::AudioRuntime>,
     #[cfg(windows)]
     raw_input: Arc<raw_input_windows::RawInputRuntime>,
-    /// RC003 三键传输桥接：把提权助手手里的按键边沿送进 `button_mapping` 引擎。
-    ///
-    /// 与 `key_gate` 同样是"持有即运行"：`Rc003Bridge::drop` 会停止监听并删除描述文件，
-    /// 因此它必须随平台生命周期保活。诊断见 [`Self::rc003_bridge_snapshot`]。
+    /// Phase 3：ETW 管线依赖（环境门禁启动一次；生产门控经
+    /// [`Self::start_rc003_etw_production`] 延迟启动一次）。
     #[cfg(windows)]
-    rc003_bridge: Arc<rc003_bridge::Rc003Bridge>,
+    etw_pipeline: Arc<rc003_etw_pipeline::PipelineDeps>,
     #[cfg(windows)]
-    enhanced_capture_enabled: Arc<AtomicBool>,
+    etw_production_started: Arc<AtomicBool>,
     #[cfg(windows)]
     send_input: Arc<send_input_windows::SendInputRuntime>,
+    /// 手机触控板指针：SendInput 相对移动、左键成对释放与光标光圈。
+    #[cfg(windows)]
+    pointer: Arc<phone_pointer::PhonePointerRuntime>,
     /// 回眸文字捕获（默认关闭；状态机跨平台可单测，UIA 后端仅 Windows）。
     transcript_capture: Arc<transcript_capture::TranscriptCaptureRuntime>,
 }
@@ -728,6 +754,7 @@ impl Default for WindowsPlatform {
             let _ = power::disable_background_power_throttling();
             let audio = Arc::new(audio::AudioRuntime::new());
             let send_input = Arc::new(send_input_windows::SendInputRuntime::new());
+            let pointer = phone_pointer::PhonePointerRuntime::new();
             let injector: Arc<dyn MappingInjector> = Arc::new(
                 button_mapping::SendInputInjector::new(Arc::clone(&send_input)),
             );
@@ -762,6 +789,11 @@ impl Default for WindowsPlatform {
                 Arc::new(transcript_capture_windows::WindowsSnapshotProvider::default()),
                 transcript_capture::CaptureTimings::default(),
             ));
+            // 设备级虚拟键盘（机器级 broker）。手机语音与实体遥控器语音共用同一
+            // 中继宿主；未安装服务（无 token）时为 None，实体语音按 §5.11 留在
+            // 旧路径或明确不可用。
+            let virtual_hid = phone_hid::PhoneRelayHost::shared()
+                .map(|host| host as Arc<dyn phone_voice::VirtualHidTrigger>);
             let runtime = Arc::new(ble::BleRuntime::new(
                 Arc::clone(&audio),
                 Arc::clone(&usage),
@@ -770,6 +802,7 @@ impl Default for WindowsPlatform {
                 Arc::clone(&voice_input_tool),
                 Arc::clone(&gain_db),
                 Arc::clone(&transcript_capture),
+                virtual_hid,
             ));
             let voice_priority = Arc::new(voice_priority::VoicePriorityRuntime::new(
                 runtime.state_handle(),
@@ -778,10 +811,58 @@ impl Default for WindowsPlatform {
                 Arc::clone(&raw_input_snapshot),
                 button_mapping.sender(),
             ));
-            // RC003 三键传输桥接（捕获链第 ② 段）：主程序监听随机端口并写出描述文件，
-            // 提权助手读取后回连。没有这一段，RC003 的三键只会被"清空"（Windows 侧
-            // 零事件），边沿永远送不进映射引擎 —— 表现为"能配置但按下去没反应"。
-            let rc003_bridge = rc003_bridge::Rc003Bridge::start(button_mapping.sender());
+            // 「三键默认开启」（2026-12-05）：安装授权即开启（默认 true）。
+            let three_key_capture_enabled = Arc::new(AtomicBool::new(true));
+            // RC003 三键 ETW 管线（Phase 2，开发/验证门禁 SAYALL_RC003_ETW=1；
+            // 未设置时完全不启动，行为与现状一致）。owner 交接见 §5.10。
+            // 发现证据由 Ready 后的 gatt_refresh 产生（ble.rs）。
+            // Phase 3（2026-12-05）：意图/授权/注册表三分后，生产门控在 setup
+            // 里经 `start_rc003_etw_production` 延迟启动（见 src-tauri）。
+            //
+            // 绑定窗口补偿（2026-12-05）：开机时 BLE 可能先于采集器就绪，
+            // Discovery 落在中继附着之前。中继 attach 后给在途发现 3 秒宽限；
+            // 仍未绑定且语音空闲才重建一次链路（不打断刚建立的绑定——
+            // 早前立即补偿曾把 in-flight 绑定打断，真机门禁定位）。
+            let etw_bound = Arc::new(AtomicBool::new(false));
+            let attach_rediscover_runtime = Arc::clone(&runtime);
+            let attach_bound = Arc::clone(&etw_bound);
+            let etw_on_attach: crate::bthport_etw_relay::AttachNotify = Arc::new(move || {
+                let runtime = Arc::clone(&attach_rediscover_runtime);
+                let bound = Arc::clone(&attach_bound);
+                let _ = std::thread::Builder::new()
+                    .name("etw-attach-rebind".to_owned())
+                    .spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        if !bound.load(Ordering::Relaxed) {
+                            ble::gatt_note(
+                                "three_key_etw attach=unbound action=rediscover".to_owned(),
+                            );
+                            runtime.rediscover_now();
+                        }
+                    });
+            });
+            let etw_pipeline = Arc::new(rc003_etw_pipeline::PipelineDeps {
+                // 2026-12-05：三键意图（默认开启）。
+                intent: Arc::clone(&three_key_capture_enabled),
+                engine: button_mapping.sender(),
+                ble_state: runtime.state_handle(),
+                bound: etw_bound,
+                raw_input_snapshot: Arc::clone(&raw_input_snapshot),
+                on_attach: Some(etw_on_attach),
+            });
+            rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
+            // 生产意图通道：本进程持有按 PID 命名的意图管道，采集器校验属主
+            //（relay.allow 路径 + SHA-256）后才保持 D2 改绑；进程退出即恢复。
+            // v1 常开（无用户开关）；管道只在采集器可用时才产生实际改绑。
+            if crate::d2_binding::clear_legacy_intent_file() {
+                ble::gatt_note("d2_intent legacy_file=removed".to_owned());
+            }
+            match crate::d2_binding::start_intent_server() {
+                Ok(()) => ble::gatt_note("d2_intent channel=pipe result=ok".to_owned()),
+                Err(reason) => {
+                    ble::gatt_note(format!("d2_intent channel=pipe result=err reason={reason}"));
+                }
+            }
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
             key_suppressor::set_remote_hid_activity_notify(Box::new(move || {
@@ -810,9 +891,10 @@ impl Default for WindowsPlatform {
                 voice_priority,
                 audio,
                 raw_input,
-                rc003_bridge,
-                enhanced_capture_enabled: Arc::new(AtomicBool::new(false)),
+                etw_pipeline,
+                etw_production_started: Arc::new(AtomicBool::new(false)),
                 send_input,
+                pointer,
                 transcript_capture,
             }
         }
@@ -850,149 +932,6 @@ impl Default for WindowsPlatform {
     }
 }
 
-/// 全按键支持开关的平台侧**完整**语义（唯一实现）：
-///
-/// 1. `enhanced_capture_enabled` 原子量 store——`set_button_mappings` 推送目标集时
-///    读它，任何后续映射保存都必须沿用当前开关意图；
-/// 2. `set_capture_targets` 把目标集下发给报告层：**三键恒在内**（返回/音量±，
-///    恒接管的理由见 `rc003_bridge::ALWAYS_CAPTURED_BUTTONS`）∪ 已启用映射的按键。
-///    漏掉这一步就是 2026-09-28 真机回归（见
-///    `WindowsPlatform::set_enhanced_capture_enabled` 文档）。
-///
-/// **刻意不翻 `mappings.enabled`**（2026-09-28 第二次真机回归的修复）：那是按键
-/// 映射功能自己的总开关（UI「总开关」，保存路径恒 true），驱动映射引擎注入、
-/// `mapped_mask()`、key_gate 吞键配置与 Home/TV「遥控器优先」常驻抑制。全按键
-/// 支持开关只选择捕获通道——报告层增强 vs 原有 Raw Input + 键盘门控兜底；翻转
-/// 它会把关闭态的原有逻辑一并拆掉：`mapped_mask()` 归零 → PERSISTENT_MASK 归零
-/// → 遥控器 TV 键原生 VK_OEM_3 不再被吞、直接漏成 `·` 字符，与「关闭 = 回到
-/// 原有逻辑」的语义相反。
-///
-/// 独立成自由函数是为了离线单测：真实 `WindowsPlatform` 会写 `%LOCALAPPDATA%`
-/// 桥接描述文件并启动 WASAPI/钩子线程，不能进单测；本函数可在测试里用
-/// `Rc003Bridge::start_in` + 测试注入器驱动完整链路。
-#[cfg(windows)]
-pub(crate) fn apply_enhanced_capture_state(
-    enhanced_capture_enabled: &AtomicBool,
-    button_mapping: &ButtonMappingRuntime,
-    rc003_bridge: &rc003_bridge::Rc003Bridge,
-    enabled: bool,
-) {
-    enhanced_capture_enabled.store(enabled, Ordering::Relaxed);
-    let effective =
-        effective_enhanced_capture(enabled, SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed));
-    rc003_bridge.set_capture_targets(
-        effective,
-        if effective {
-            button_mapping.mappings().mapped_mask()
-        } else {
-            0
-        },
-    );
-}
-
-/// 快捷键录入会话期间临时暂停增强捕获（报告层清键）。
-///
-/// 录入时用户在前台配置快捷键，遥控器并不参与；此时必须让内置键盘/外接键盘的
-/// 所有按键原样到达低级键盘钩子。否则增强捕获 agent 可能把同一 `WUDFHost` 里
-/// 笔记本键盘的 Enter / 方向 / Home / 音量等目标 usage 当成遥控器按键清掉
-/// （2026-11-15 现场：内置键盘录入无反应，外接键盘正常，重启后复发）。
-static SHORTCUT_CAPTURE_SUSPENDED: AtomicBool = AtomicBool::new(false);
-
-/// 增强捕获实际是否应向报告层下发清键目标：用户开着、且不在快捷键录入期间。
-fn effective_enhanced_capture(enabled: bool, suspended: bool) -> bool {
-    enabled && !suspended
-}
-
-/// 按当前工具决定报告层语音键合成目标。
-///
-/// Typeless 需要两次独立点按（开始与结束都用 Right Alt，用户先把 Typeless
-/// “语音输入”改为 Right Alt）；报告层单键合成只能表达“按住”，无法表达两次
-/// 点按，因此选中 Typeless 时必须关闭合成，改走 SendInput 两次点按。
-#[cfg(windows)]
-fn desired_voice_synth(
-    hotkey: Option<send_input::KeyChord>,
-    tool: Option<VoiceInputTool>,
-) -> Option<u16> {
-    if matches!(tool, Some(VoiceInputTool::Typeless)) {
-        return None;
-    }
-    hotkey.and_then(|chord| rc003_bridge::voice_synth_target(&chord))
-}
-
-/// 快捷键录入暂停的平台侧完整语义（可离线单测）。
-///
-/// 与 [`apply_enhanced_capture_state`] 同一个理由：真实 `WindowsPlatform` 会写
-/// `%LOCALAPPDATA%` 描述文件并启动钩子/WASAPI/原始输入线程，不能进单测。本函数
-/// 接收同样的部件，测试可用 `Rc003Bridge::start_in` + 测试注入器验证**真实**
-/// 目标集与语音合成状态的变化，而不是只断言纯函数或源码文本。
-///
-/// 暂停时先关语音合成再清目标：F5 的报告层合成也必须停，否则录入 F5 时 agent
-/// 会把它替换成右 Alt，前端只看到修饰键、永远等不到主键。恢复时按当时保存的
-/// 「按住说话快捷键」重新下发，避免覆盖用户在录入期间改的设置。
-#[cfg(windows)]
-pub(crate) fn apply_shortcut_capture_suspension(
-    suspended: bool,
-    enhanced_capture_enabled: &AtomicBool,
-    button_mapping: &ButtonMappingRuntime,
-    rc003_bridge: &rc003_bridge::Rc003Bridge,
-    voice_hold_hotkey: &Mutex<Option<send_input::KeyChord>>,
-    voice_input_tool: &Mutex<Option<VoiceInputTool>>,
-) {
-    SHORTCUT_CAPTURE_SUSPENDED.store(suspended, Ordering::Relaxed);
-    if suspended {
-        rc003_bridge.set_voice_synth(None);
-    }
-    let enabled = enhanced_capture_enabled.load(Ordering::Relaxed);
-    let effective = effective_enhanced_capture(enabled, suspended);
-    rc003_bridge.set_capture_targets(
-        effective,
-        if effective {
-            button_mapping.mappings().mapped_mask()
-        } else {
-            0
-        },
-    );
-    if !suspended {
-        let hotkey = (*lock(voice_hold_hotkey)).clone();
-        let tool = *lock(voice_input_tool);
-        rc003_bridge.set_voice_synth(desired_voice_synth(hotkey, tool));
-    }
-    crate::ble::gatt_note(format!(
-        "shortcut_capture_suspend phase=requested terminal_result=pending suspended={suspended} enhanced_capture_enabled={enabled} effective={effective}"
-    ));
-}
-
-/// 弹系统授权窗口前是否应该补发合成修饰键抬起（纯判定，单测覆盖）。
-///
-/// 为什么必须赶在授权窗口之前（2026-11-26 客户反馈）：UAC 一旦前台，普通
-/// 权限进程的 `SendInput` 会被 UIPI 丢弃，届时再补发已经晚了；而修饰键
-/// 处于按下态时，授权窗口里的账号密码输入会被当成组合键——用户看到的就是
-/// "无法输入账号密码"。
-///
-/// `synth_intended` = 报告层合成已生效，或当前「按住说话快捷键」本来就会
-/// 走报告层合成（单键 Alt）。后者覆盖"应用刚启动、助手还没 ACK"的窗口。
-/// `voice_idle` 保证不打断正在进行的语音会话。
-pub fn should_release_synth_before_elevation(
-    synth_intended: bool,
-    voice_idle: bool,
-    key_down: bool,
-) -> bool {
-    synth_intended && voice_idle && key_down
-}
-
-#[cfg(test)]
-mod synth_preflight_tests {
-    use super::should_release_synth_before_elevation;
-
-    #[test]
-    fn releases_only_when_synth_is_intended_idle_and_key_down() {
-        assert!(should_release_synth_before_elevation(true, true, true));
-        assert!(!should_release_synth_before_elevation(false, true, true));
-        assert!(!should_release_synth_before_elevation(true, false, true));
-        assert!(!should_release_synth_before_elevation(true, true, false));
-    }
-}
-
 /// 运行时快照单次耗时的慢调用阈值（2026-11-25）。
 ///
 /// 前端语音测试每 200 ms 轮询一次 `get_runtime_snapshot`；主线程被阻塞时
@@ -1027,26 +966,6 @@ impl WindowsPlatform {
         Arc::clone(&self.usage)
     }
 
-    /// RC003 三键传输桥接的诊断快照：阶段、端口、助手进程号与投递计数。
-    ///
-    /// 是用来回答"三键还是按不动，到底卡在哪一段"的入口：`phase=listening`
-    /// 说明主程序已就绪、在等助手；`phase=connected` 且 `edges_applied` 增长
-    /// 才说明第 ② 段真的通了。
-    ///
-    /// **刻意做成跨平台**：非 Windows 恒返回 `Default`（即 `phase=stopped`），
-    /// 这样上层（Tauri 命令）不必自己写 cfg 分支，也不会因为平台差异
-    /// 出现"某个平台上这个命令不存在"的裂缝。
-    pub fn rc003_bridge_snapshot(&self) -> rc003_bridge::BridgeSnapshot {
-        #[cfg(windows)]
-        {
-            self.rc003_bridge.snapshot()
-        }
-        #[cfg(not(windows))]
-        {
-            rc003_bridge::BridgeSnapshot::default()
-        }
-    }
-
     /// 当前「语音优先」运行状态；非 Windows 恒为 Off。该能力在遥控器在线期间自动生效，
     /// 没有用户开关。
     pub fn voice_priority_snapshot(&self) -> VoicePrioritySnapshot {
@@ -1068,9 +987,8 @@ impl WindowsPlatform {
     /// （见 `graceful_exit` 模块头部的证据）。
     #[cfg(windows)]
     pub fn shutdown_ble_for_exit(&self, timeout: std::time::Duration) -> Result<(), PlatformError> {
-        // 退出前先抬起可能仍按着的合成修饰键：助手会随应用退出（`--follow-app`），
-        // 报告层解除钩子后没有任何通道还能改写 HID 报告（2026-11-26）。
-        self.release_stuck_synth_before_capture_stop();
+        // 手机触控板可能正按着左键：退出路径不执行析构，必须在这里显式释放并收回光圈。
+        self.pointer.shutdown();
         // 先恢复被「语音优先」改过的键鼠参数，再关闭 BLE 会话；两步各自有界。
         // 恢复最多等 800 ms；即使工作线程正忙，进程退出关闭句柄也会让 HID 栈
         // 回到默认参数（2026-11-22 实测），不占用 BLE 清理的预算。
@@ -1149,110 +1067,13 @@ impl WindowsPlatform {
         lock(&self.voice_hold_hotkey).clone()
     }
 
-    /// 更新「按住说话快捷键」，并联动语音键报告层合成配置（2026-09-29 产品化：
-    /// **单一事实源 = 这个设置**，helper 不再有独立的快捷键配置）。
-    ///
-    /// 联动规则（判据都能失败、都能从日志定位）：
-    /// * 和弦恰为**单键**且该键的 HID usage 在已实测合成白名单
-    ///   （[`VOICE_SYNTHABLE_USAGES`]）内 → 桥下发 `S <usage>`，助手在报告层
-    ///   把语音键（F5 usage）替换为该键；BLE 层的 SendInput 注入路径随
-    ///   `voice_synth_active` 门禁自动停用。
-    /// * 和弦（≥2 键）、无 usage 的键、或白名单外的单键 → **不下发**合成，
-    ///   BLE 层继续走既有 SendInput 注入路径（和弦无法用单报告槽表达；
-    ///   白名单外的 usage 未逐键实测，替换可能产出意外 VK——见探针
-    ///   wudf_ioctl_synth.py 的方法论约束）。
-    /// * `None`（快捷键清空）→ 下发 `S -` 关闭合成。
+    /// 更新「按住说话快捷键」。语音键注入由应用侧（SendInput / 设备级虚拟键盘）
+    /// 完成，不再联动已退役的报告层合成。
     pub fn set_voice_hold_hotkey(&self, hotkey: Option<send_input::KeyChord>) {
-        // 诊断时间基线（2026-10-09）：按下时"距快捷键（合成目标）变更多久"进
-        // `voice_attempt`；任何一次 set 都算（含清空与启动时的配置装载）。
+        // 诊断时间基线（2026-10-09）：按下时"距快捷键变更多久"进 `voice_attempt`；
+        // 任何一次 set 都算（含清空与启动时的配置装载）。
         ime::note_hotkey_change();
-        *lock(&self.voice_hold_hotkey) = hotkey.clone();
-        #[cfg(windows)]
-        {
-            // 快捷键录入期间只暂停、不重配：录入结束后由 set_shortcut_capture_suspension(false)
-            // 按当时的热键重新下发，避免用户改快捷键导致暂停被意外解除。
-            if !SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed) {
-                let tool = *lock(&self.voice_input_tool);
-                let synth_to = desired_voice_synth(hotkey, tool);
-                self.rc003_bridge.set_voice_synth(synth_to);
-            }
-        }
-    }
-
-    /// 弹系统授权窗口前的合成键清理（Windows）。
-    ///
-    /// 返回 `false` 只表示「报告层合成的 Alt 在补发后仍按着」——这种状态会让
-    /// UAC 窗口无法输入账号密码，调用方应中止本次提权并提示用户。物理键按住
-    /// 或其它通道残留只记录、不阻断（`synth_active=false` 时恒返回 `true`）。
-    ///
-    /// 必须在 `ShellExecuteExW(runas)` **之前**调用：提权窗口前台时
-    /// `SendInput` 会被 UIPI 丢弃，事后补发无效。
-    #[cfg(windows)]
-    pub fn release_stuck_synth_before_elevation(&self) -> bool {
-        self.release_stuck_synth("enable_capture", true)
-    }
-
-    #[cfg(not(windows))]
-    pub fn release_stuck_synth_before_elevation(&self) -> bool {
-        true
-    }
-
-    /// 关闭「全按键支持」前的合成键清理（Windows）。
-    ///
-    /// 关闭会先让助手解除报告层钩子，之后没有任何东西还能改写 HID 报告；
-    /// 若此时合成键仍按下，它就会永久留在 OS 键态。这里不要求会话空闲
-    /// （关闭是显式停止，正在进行的会话马上也会被结束）。
-    #[cfg(windows)]
-    pub fn release_stuck_synth_before_capture_stop(&self) {
-        let _ = self.release_stuck_synth("disable_capture", false);
-    }
-
-    #[cfg(not(windows))]
-    pub fn release_stuck_synth_before_capture_stop(&self) {}
-
-    #[cfg(windows)]
-    fn release_stuck_synth(&self, trigger: &str, require_idle: bool) -> bool {
-        let synth_active = rc003_bridge::Rc003Bridge::voice_synth_active();
-        let synth_intended = synth_active
-            || self
-                .voice_hold_hotkey()
-                .is_some_and(|chord| rc003_bridge::voice_synth_target(&chord).is_some());
-        let voice_idle = matches!(
-            self.connection_snapshot().voice_state,
-            VoiceSessionState::Idle
-        );
-        let right_before = send_input_windows::right_alt_down();
-        let left_before = send_input_windows::left_alt_down();
-        let allowed = |key_down: bool| {
-            if require_idle {
-                should_release_synth_before_elevation(synth_intended, voice_idle, key_down)
-            } else {
-                synth_intended && key_down
-            }
-        };
-        let mut released = false;
-        for (key, key_down) in [
-            (send_input::KeyCode::RightAlt, right_before),
-            (send_input::KeyCode::LeftAlt, left_before),
-        ] {
-            if !allowed(key_down) {
-                continue;
-            }
-            released = true;
-            let _ = self
-                .send_input
-                .release(&send_input::KeyChord { keys: vec![key] });
-        }
-        let right_after = send_input_windows::right_alt_down();
-        let left_after = send_input_windows::left_alt_down();
-        // 只有「我们自己合成的键还按着」才算不安全：物理按住（合成未生效）
-        // 属于用户操作，不阻断授权。
-        let safe = !(synth_active && (right_after || left_after));
-        gatt_note(format!(
-            "voice_synth_preflight trigger={trigger} require_idle={require_idle} synth_active={synth_active} synth_intended={synth_intended} voice_idle={voice_idle} down_before=right:{right_before},left:{left_before} released={released} down_after=right:{right_after},left:{left_after} terminal_result={}",
-            if safe { "passed" } else { "failed" }
-        ));
-        safe
+        *lock(&self.voice_hold_hotkey) = hotkey;
     }
 
     /// 启动/迁移恢复「你在用的输入工具」：只恢复按下语音键时的兜底切换目标，
@@ -1266,31 +1087,10 @@ impl WindowsPlatform {
     pub fn restore_voice_input_tool(&self, tool: Option<VoiceInputTool>) {
         ime::note_tool_select();
         Self::apply_restored_voice_tool(&self.voice_input_tool, &self.ime_align_pending, tool);
-        #[cfg(windows)]
-        self.refresh_voice_synth_for_tool(tool);
         crate::ble::gatt_note(format!(
             "ime_tool_select action=restored tool={}",
             ime::tool_label(tool)
         ));
-    }
-
-    /// 按当前工具重新下发报告层语音键合成目标。
-    ///
-    /// 除 Typeless 外，合成目标仍由「按住说话快捷键」决定（单一事实源）；
-    /// Typeless 需要两次独立点按，必须显式关闭报告层合成（`S -`）。
-    #[cfg(windows)]
-    fn refresh_voice_synth_for_tool(&self, tool: Option<VoiceInputTool>) {
-        if SHORTCUT_CAPTURE_SUSPENDED.load(Ordering::Relaxed) {
-            return;
-        }
-        let hotkey = lock(&self.voice_hold_hotkey).clone();
-        let target = desired_voice_synth(hotkey, tool);
-        self.rc003_bridge.set_voice_synth(target);
-        if matches!(tool, Some(VoiceInputTool::Typeless)) {
-            crate::ble::gatt_note(
-                "typeless_tap action=synth_disable trigger=tool_select result=passed".to_owned(),
-            );
-        }
     }
 
     /// 恢复工具时的状态写入：只写目标并清掉待对齐布防，不调用任何 TSF API。
@@ -1326,10 +1126,6 @@ impl WindowsPlatform {
         // 切换覆盖新选择（Issue #367 的 readback/迟到激活后续）。
         ime::invalidate_activation_generation();
         *lock(&self.voice_input_tool) = tool;
-        // Typeless 的两次点按不能与报告层「按住右 Alt」合成叠加；其余工具
-        // 恢复按当前热键下发（用户可能刚从 Typeless 切回来）。
-        #[cfg(windows)]
-        self.refresh_voice_synth_for_tool(tool);
         let Some(tool) = tool else {
             *lock(&self.ime_align_pending) = None;
             return;
@@ -1569,8 +1365,6 @@ impl WindowsPlatform {
     /// 更新按键映射：持久化由 Tauri 层负责，这里热加载到引擎并同步门控配置。
     pub fn set_button_mappings(&self, mappings: send_input::ButtonMappings) {
         #[cfg(windows)]
-        let mapped_mask = mappings.mapped_mask();
-        #[cfg(windows)]
         {
             // 组合动作执行器读的聚焦档案镜像：与映射同一次热加载更新。
             // 预设应用没有显式档案时补产品默认值，使组合动作与按键页复用同一聚焦方式。
@@ -1592,11 +1386,6 @@ impl WindowsPlatform {
         self.button_mapping
             .set_active_model(self.connection_snapshot().remote_model);
         self.button_mapping.set_mappings(mappings);
-        #[cfg(windows)]
-        self.rc003_bridge.set_capture_targets(
-            self.enhanced_capture_enabled.load(Ordering::Relaxed),
-            mapped_mask,
-        );
     }
 
     /// 安装/清除键位方案覆盖层（私有组件经公开宿主调用）。
@@ -1615,48 +1404,41 @@ impl WindowsPlatform {
         Arc::clone(&self.macro_runtime)
     }
 
-    /// 同步用户的“全按键支持”意图：只切换捕获通道（报告层增强 vs 原有
-    /// Raw Input + 键盘门控兜底），**不动**按键映射功能自身的总开关
-    /// （`mappings.enabled`）——关闭后映射引擎、key_gate 与 Home/TV
-    /// 「遥控器优先」常驻抑制照常工作，三键保持其既有不可用语义。
-    ///
-    /// 开关的**全部**平台侧语义收敛在 [`apply_enhanced_capture_state`] 一个实现里，
-    /// 本方法与 src-tauri 的 trait 实现都只做委托。2026-09-28 真机回归
-    /// （Bugs/2026-09-28-enhanced-capture-targets-never-pushed.md）：同一语义曾被
-    /// 拆成两份各写一半（trait 层只翻转 mappings.enabled、不 store 原子量），
-    /// 动态目标集永远为空，助手上报的边沿被主程序整批丢弃——"开关打开但
-    /// 按键全部无响应"。
-    pub fn set_enhanced_capture_enabled(&self, enabled: bool) {
+    /// Phase 3：生产 ETW 采集是否已启动（诊断读取；非 Windows 恒 false）。
+    pub fn rc003_etw_production_started(&self) -> bool {
         #[cfg(windows)]
-        apply_enhanced_capture_state(
-            &self.enhanced_capture_enabled,
-            &self.button_mapping,
-            &self.rc003_bridge,
-            enabled,
-        );
-        #[cfg(not(windows))]
-        let _ = enabled;
-    }
-
-    /// 快捷键录入会话的临时暂停：**不改用户开关**，只让报告层在录入期间停止清键。
-    ///
-    /// 与 [`Self::set_enhanced_capture_enabled`] 同一套收敛点：恢复时重新下发当前
-    /// 映射的 `mapped_mask()`。录入结束、启动失败、页面取消或应用退出都必须成对
-    /// 调用 `false`；重复调用幂等。非 Windows 为 no-op。
-    pub fn set_shortcut_capture_suspension(&self, suspended: bool) {
-        #[cfg(windows)]
-        apply_shortcut_capture_suspension(
-            suspended,
-            &self.enhanced_capture_enabled,
-            &self.button_mapping,
-            &self.rc003_bridge,
-            &self.voice_hold_hotkey,
-            &self.voice_input_tool,
-        );
+        {
+            self.etw_production_started
+                .load(std::sync::atomic::Ordering::Relaxed)
+        }
         #[cfg(not(windows))]
         {
-            SHORTCUT_CAPTURE_SUSPENDED.store(suspended, Ordering::Relaxed);
-            let _ = suspended;
+            false
+        }
+    }
+
+    /// Phase 3：按「意图 + 授权 + 注册表就绪」启动一次生产 ETW 采集。
+    ///
+    /// 环境门禁（`SAYALL_RC003_ETW`）在场时由 `spawn_from_env` 已启动，这里
+    /// 只记跳过；门控未开也只记原因。启动成功后重复调用幂等。非 Windows no-op。
+    pub fn start_rc003_etw_production(
+        &self,
+        inputs: rc003_etw_pipeline::EtwProductionInputs,
+    ) -> bool {
+        #[cfg(windows)]
+        {
+            if self
+                .etw_production_started
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                return false;
+            }
+            rc003_etw_pipeline::spawn_production(&self.etw_pipeline, inputs)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = inputs;
+            false
         }
     }
 
@@ -1688,9 +1470,17 @@ impl WindowsPlatform {
             audio: Arc::clone(&self.audio),
             hotkey: Arc::clone(&self.voice_hold_hotkey),
             tool: Arc::clone(&self.voice_input_tool),
-            virtual_hid: None,
+            // M2.5：中继宿主在 App 内，服务反连并校验 relay.allow；不再依赖测试环境变量。
+            virtual_hid: phone_hid::PhoneRelayHost::shared()
+                .map(|host| host as Arc<dyn phone_voice::VirtualHidTrigger>),
             transcript: Some(Arc::clone(&self.transcript_capture)),
         }
+    }
+
+    /// 手机触控板指针：同一份运行时，不是拷贝。
+    #[cfg(windows)]
+    pub fn phone_pointer_runtime(&self) -> Arc<phone_pointer::PhonePointerRuntime> {
+        Arc::clone(&self.pointer)
     }
 
     /// UI「测试」按钮：聚焦当前前台应用输入框（异步受理，结果在快照的 `last_focus`）。
@@ -1802,6 +1592,12 @@ impl WindowsPlatform {
         key_gate::observed_keys()
     }
 
+    /// 观察窗口诊断（见 `key_gate::observed_foreground_skips`）：窗口内因前台
+    /// 不是本应用被跳过的、本可计入的按键数（2026-12-06 误报修复的验收依据）。
+    pub fn observed_foreground_skips(&self) -> u64 {
+        key_gate::observed_foreground_skips()
+    }
+
     pub fn scan_paired_remotes(&self) -> Result<Vec<PairedRemote>, PlatformError> {
         scan_paired_remotes()
     }
@@ -1827,13 +1623,8 @@ impl WindowsPlatform {
             // 刚点连接而能力协商还没回来的那段时间里，两支遥控器同时在线就又会
             // 歧义失败（现场：`raw_input_listener` 每 10 秒失败一次，向导卡在
             // `remote.listener_not_ready`）。
-            // 目标刚变：立刻叫醒助手的 watchdog（`R` 行），不必等它自己的 2 秒轮询——
-            // 换机后"按下就赶不上"的窗口由此从秒级压到毫秒级（2026-10-13 现场）。
             let address = crate::bluetooth_address_from_device_id(&device_id);
             crate::remote_target::set(address);
-            if address.is_some() {
-                self.rc003_bridge.request_retarget();
-            }
             self.runtime.connect(device_id)
         }
 
@@ -1861,13 +1652,8 @@ impl WindowsPlatform {
         {
             // 启动时按已保存的选择立刻发布（同 `connect_remote` 的理由）：
             // 不等会话 Ready，Raw Input 就能在"两支同型号同时在位"时绑对那一支。
-            // 目标刚变：立刻叫醒助手的 watchdog（`R` 行），不必等它自己的 2 秒轮询——
-            // 换机后"按下就赶不上"的窗口由此从秒级压到毫秒级（2026-10-13 现场）。
             let address = crate::bluetooth_address_from_device_id(&device_id);
             crate::remote_target::set(address);
-            if address.is_some() {
-                self.rc003_bridge.request_retarget();
-            }
             self.runtime.restore(device_id)
         }
 
@@ -2067,6 +1853,15 @@ pub fn is_virtual_cable_output_name(raw_name: &str) -> bool {
     normalized.contains("cable input") || normalized.contains("vb-audio virtual cable")
 }
 
+/// 界面「推荐」判据的 Rust 版本：只认能把声音送到 CABLE Output 的经典/16 通道
+/// 渲染端点（与 `src/lib/bridge.ts` 的 `isRecommendedVoiceEndpoint` 一致）；
+/// VB-CABLE A/B 不带 "VB-Audio Virtual Cable"，不算推荐。
+pub fn is_recommended_voice_endpoint_name(raw_name: &str) -> bool {
+    let normalized = raw_name.trim().to_lowercase();
+    normalized.contains("vb-audio virtual cable")
+        && (normalized.contains("cable input") || normalized.contains("cable in"))
+}
+
 #[cfg(windows)]
 fn scan_paired_remotes() -> Result<Vec<PairedRemote>, PlatformError> {
     use std::future::IntoFuture;
@@ -2228,6 +2023,7 @@ mod tests {
         let snapshot = serde_json::to_value(ConnectionSnapshot::default()).unwrap();
         assert_eq!(snapshot["voiceAudioHealth"], "unknown");
         assert!(snapshot["voiceAudioRateHz"].is_null());
+        assert_eq!(snapshot["remoteAbsent"], false);
     }
 
     #[test]
@@ -2347,6 +2143,22 @@ mod tests {
         ));
         assert!(is_virtual_cable_output_name("VB-Audio Virtual Cable"));
         assert!(!is_virtual_cable_output_name("Speakers (Realtek Audio)"));
+    }
+
+    #[test]
+    fn recommended_voice_endpoint_matches_frontend_filter() {
+        assert!(is_recommended_voice_endpoint_name(
+            "CABLE Input (VB-Audio Virtual Cable)"
+        ));
+        assert!(is_recommended_voice_endpoint_name(
+            "CABLE In 16 Ch (2- VB-Audio Virtual Cable)"
+        ));
+        assert!(!is_recommended_voice_endpoint_name(
+            "CABLE-A Input (VB-Audio Cable A)"
+        ));
+        assert!(!is_recommended_voice_endpoint_name(
+            "Speakers (Realtek Audio)"
+        ));
     }
 
     #[test]
@@ -2513,224 +2325,6 @@ mod tests {
         }
     }
 
-    /// 全按键支持开关的平台侧完整语义（离线复刻 2026-09-28 两次真机回归，
-    /// Bugs/2026-09-28-enhanced-capture-targets-never-pushed.md）。
-    ///
-    /// 阳性对照一（第一次回归）：修复前 trait 路径翻转 enabled 位却不 store
-    /// 原子量、目标集恒空，"enable 后目标集必须含已映射按键"红在真机死掉的环节。
-    /// 阳性对照二（第二次回归）：开关若翻转 `mappings.enabled`，关闭态会把
-    /// 映射引擎 / key_gate / Home/TV「遥控器优先」常驻抑制一并拆掉
-    /// （`mapped_mask()` 在 enabled=false 时恒 0 → PERSISTENT_MASK 归零），
-    /// 遥控器 TV 键原生 VK_OEM_3 泄漏成 `·` 字符——所以关闭后
-    /// `mappings.enabled` 必须保持 true（原有逻辑继续接手）。
-    #[cfg(windows)]
-    #[test]
-    fn enhanced_capture_enable_pushes_targets_and_disable_clears() {
-        use std::sync::mpsc;
-
-        let _gate_lock = key_gate::lock_gate_tests();
-        let (sender, _receiver) = mpsc::channel();
-        let dir = std::env::temp_dir().join(format!(
-            "sayall-enhanced-capture-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock after epoch")
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let bridge = rc003_bridge::Rc003Bridge::start_in(dir.clone(), sender);
-        let engine = ButtonMappingRuntime::new(
-            Arc::new(NoopInjector),
-            Arc::new(UsageCounters::default()),
-            Arc::new(Mutex::new(RawInputSnapshot::default())),
-            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
-                crate::macro_runtime::UnsupportedStepperSource,
-            ))),
-        );
-        let mut mappings = engine.mappings();
-        // UI「总开关」保存路径恒为 true；按键映射功能与全按键支持开关解耦。
-        mappings.enabled = true;
-        mappings.actions.insert(
-            raw_input::RemoteButton::Back,
-            send_input::ButtonActions {
-                long: send_input::ButtonAction::Shortcut {
-                    chord: send_input::KeyChord {
-                        keys: vec![send_input::KeyCode::Escape],
-                    },
-                },
-                ..send_input::ButtonActions::default()
-            },
-        );
-        engine.set_mappings(mappings);
-        let atomic = Arc::new(AtomicBool::new(false));
-
-        // 初始关闭：目标集必须为空。
-        apply_enhanced_capture_state(&atomic, &engine, &bridge, false);
-        let snapshot = bridge.snapshot();
-        assert!(
-            snapshot.target_usages.is_empty(),
-            "关闭时不得有动态目标，实际 {:?}",
-            snapshot.target_usages
-        );
-
-        // 开启：已映射按键（返回=0x00F1，真机 first_edge 同值）与**恒接管的三键**
-        // （返回/音量±，2026-10-13 现场反馈：零配置时按下也要有事件，卡片才高亮）
-        // 必须一起进入目标集。
-        apply_enhanced_capture_state(&atomic, &engine, &bridge, true);
-        let snapshot = bridge.snapshot();
-        assert_eq!(
-            snapshot.target_usages,
-            vec![0x0080, 0x0081, 0x00F1],
-            "enable 后目标集必须含已映射按键与三键的 usage"
-        );
-        assert!(
-            atomic.load(Ordering::Relaxed),
-            "原子量必须被 store——set_button_mappings 后续推送目标集时读它"
-        );
-        assert!(
-            engine.mappings().enabled,
-            "开启不得触碰映射功能总开关（映射引擎与 key_gate 配置保持原状）"
-        );
-
-        // 关闭：目标集清空，但映射功能总开关必须保持 true——原有
-        // Raw Input + 键盘门控 + 遥控器优先常驻抑制逻辑继续接手。
-        apply_enhanced_capture_state(&atomic, &engine, &bridge, false);
-        let snapshot = bridge.snapshot();
-        assert!(
-            snapshot.target_usages.is_empty(),
-            "disable 后目标集必须清空，实际 {:?}",
-            snapshot.target_usages
-        );
-        assert!(!atomic.load(Ordering::Relaxed));
-        assert!(
-            engine.mappings().enabled,
-            "关闭全按键支持不得拆掉映射引擎/常驻抑制（真机 TV 键泄漏 `·` 的根因）"
-        );
-
-        drop(bridge);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// 2026-11-15 修复的真实桥接级回归：暂停必须清空**实际下发**的目标集并
-    /// 关闭语音合成；恢复必须按当前映射与「按住说话快捷键」重新下发。
-    ///
-    /// 纯函数与源码契约测试证明不了这一点。这里用 `Rc003Bridge::start_in` +
-    /// 测试注入器走与 `WindowsPlatform::set_shortcut_capture_suspension` 相同的
-    /// `apply_shortcut_capture_suspension` 实现，直接读 `BridgeSnapshot` 与桥内
-    /// 合成目标。
-    ///
-    /// `SHORTCUT_CAPTURE_SUSPENDED` 是进程级全局（P2-3）：与 key_gate 测试共用
-    /// 串行锁，并用 drop guard 复位，断言失败也不会把暂停态留给其他用例。
-    #[cfg(windows)]
-    #[test]
-    fn shortcut_capture_suspension_drives_real_bridge_targets_and_synth() {
-        use std::sync::mpsc;
-
-        struct ResetSuspension;
-        impl Drop for ResetSuspension {
-            fn drop(&mut self) {
-                SHORTCUT_CAPTURE_SUSPENDED.store(false, Ordering::Relaxed);
-            }
-        }
-
-        let _gate_lock = key_gate::lock_gate_tests();
-        let _reset = ResetSuspension;
-        SHORTCUT_CAPTURE_SUSPENDED.store(false, Ordering::Relaxed);
-
-        let (sender, _receiver) = mpsc::channel();
-        let dir = std::env::temp_dir().join(format!(
-            "sayall-suspension-bridge-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock after epoch")
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let bridge = rc003_bridge::Rc003Bridge::start_in(dir.clone(), sender);
-        let engine = ButtonMappingRuntime::new(
-            Arc::new(NoopInjector),
-            Arc::new(UsageCounters::default()),
-            Arc::new(Mutex::new(RawInputSnapshot::default())),
-            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
-                crate::macro_runtime::UnsupportedStepperSource,
-            ))),
-        );
-        let mut mappings = engine.mappings();
-        mappings.enabled = true;
-        mappings.actions.insert(
-            raw_input::RemoteButton::Home,
-            send_input::ButtonActions {
-                long: send_input::ButtonAction::Shortcut {
-                    chord: send_input::KeyChord {
-                        keys: vec![send_input::KeyCode::Escape],
-                    },
-                },
-                ..send_input::ButtonActions::default()
-            },
-        );
-        engine.set_mappings(mappings);
-
-        let enabled = AtomicBool::new(true);
-        let hotkey = Mutex::new(Some(send_input::KeyChord {
-            keys: vec![send_input::KeyCode::RightAlt],
-        }));
-        let tool = Mutex::new(None);
-
-        // 先建立「全按键支持已开启 + 语音合成已配置」的真实状态。
-        apply_enhanced_capture_state(&enabled, &engine, &bridge, true);
-        bridge.set_voice_synth(Some(0x00E6));
-        assert_eq!(
-            bridge.snapshot().target_usages,
-            vec![0x004A, 0x0080, 0x0081, 0x00F1],
-            "开态目标集应为 Home + 三键"
-        );
-        assert_eq!(bridge.voice_synth_usage_for_test(), Some(0x00E6));
-
-        apply_shortcut_capture_suspension(true, &enabled, &engine, &bridge, &hotkey, &tool);
-        assert!(
-            bridge.snapshot().target_usages.is_empty(),
-            "暂停必须清空真实桥接目标"
-        );
-        assert_eq!(
-            bridge.voice_synth_usage_for_test(),
-            None,
-            "暂停必须关闭语音键报告层合成"
-        );
-
-        apply_shortcut_capture_suspension(false, &enabled, &engine, &bridge, &hotkey, &tool);
-        assert_eq!(
-            bridge.snapshot().target_usages,
-            vec![0x004A, 0x0080, 0x0081, 0x00F1],
-            "恢复必须按当前映射重新下发目标"
-        );
-        assert_eq!(
-            bridge.voice_synth_usage_for_test(),
-            Some(0x00E6),
-            "恢复必须按当前按住说话快捷键重配合成"
-        );
-
-        // Typeless 必须关闭报告层合成：否则按住语音键只会在报告层产生一次
-        // Right Alt 按下/抬起，Typeless 只会开始录音，不会结束。
-        *lock(&tool) = Some(VoiceInputTool::Typeless);
-        apply_shortcut_capture_suspension(false, &enabled, &engine, &bridge, &hotkey, &tool);
-        assert_eq!(
-            bridge.voice_synth_usage_for_test(),
-            None,
-            "Typeless 选中时报告层合成为关闭"
-        );
-
-        *lock(&tool) = Some(VoiceInputTool::Doubao);
-        apply_shortcut_capture_suspension(false, &enabled, &engine, &bridge, &hotkey, &tool);
-        assert_eq!(
-            bridge.voice_synth_usage_for_test(),
-            Some(0x00E6),
-            "切回豆包后应恢复报告层合成"
-        );
-
-        drop(bridge);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     #[cfg(not(windows))]
     #[test]
     fn non_windows_host_reports_unsupported_instead_of_fake_devices() {
@@ -2749,77 +2343,6 @@ mod tests {
             Err(PlatformError::UnsupportedPlatform)
         );
         assert_eq!(platform.audio_snapshot().phase, AudioPhase::Unsupported);
-    }
-
-    /// Issue #367：启动/迁移恢复输入工具只能写“按下时兜底切换”的目标，
-    /// 不能留下 `ime_align_pending`——否则主窗口第一次失焦就会用
-    /// `TF_IPPMF_FORSESSION` 切换整个桌面的输入法。
-    #[test]
-    fn shortcut_capture_suspension_only_changes_effective_targets() {
-        assert!(effective_enhanced_capture(true, false));
-        assert!(!effective_enhanced_capture(true, true));
-        assert!(!effective_enhanced_capture(false, false));
-        assert!(!effective_enhanced_capture(false, true));
-    }
-
-    #[test]
-    fn shortcut_capture_suspension_also_mutes_voice_synth() {
-        let source = include_str!("lib.rs");
-        let helper_start = source
-            .find("fn apply_shortcut_capture_suspension(")
-            .expect("suspension helper must exist");
-        let helper_end = source[helper_start..]
-            .find("impl WindowsPlatform {")
-            .map(|offset| helper_start + offset)
-            .expect("suspension helper must end before the platform impl");
-        let block = &source[helper_start..helper_end];
-        assert!(block.contains("set_voice_synth(None)"));
-        assert!(block.contains("desired_voice_synth"));
-
-        let method_start = source
-            .find("pub fn set_shortcut_capture_suspension")
-            .expect("suspension method must exist");
-        let method_end = source[method_start..]
-            .find("pub fn button_mappings")
-            .map(|offset| method_start + offset)
-            .expect("suspension method must end before button_mappings");
-        assert!(
-            source[method_start..method_end].contains("apply_shortcut_capture_suspension"),
-            "the platform method must delegate to the tested helper"
-        );
-
-        let hotkey_start = source
-            .find("pub fn set_voice_hold_hotkey")
-            .expect("voice hold hotkey setter must exist");
-        let hotkey_end = source[hotkey_start..]
-            .find("pub fn restore_voice_input_tool")
-            .map(|offset| hotkey_start + offset)
-            .expect("voice hold hotkey setter must end before restore_voice_input_tool");
-        assert!(
-            source[hotkey_start..hotkey_end].contains("SHORTCUT_CAPTURE_SUSPENDED"),
-            "changing the hotkey during capture must not re-enable the synth"
-        );
-    }
-
-    #[test]
-    fn typeless_disables_report_layer_voice_synthesis() {
-        let right_alt = Some(send_input::KeyChord {
-            keys: vec![send_input::KeyCode::RightAlt],
-        });
-        assert_eq!(
-            desired_voice_synth(right_alt.clone(), Some(VoiceInputTool::Doubao)),
-            Some(0x00E6)
-        );
-        assert_eq!(
-            desired_voice_synth(right_alt.clone(), Some(VoiceInputTool::Typeless)),
-            None,
-            "Typeless 的双点按不能与报告层按住合成叠加"
-        );
-        assert_eq!(
-            desired_voice_synth(right_alt, None),
-            Some(0x00E6),
-            "未选工具时保持旧行为"
-        );
     }
 
     #[test]

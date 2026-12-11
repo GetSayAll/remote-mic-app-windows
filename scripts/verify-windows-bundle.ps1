@@ -17,8 +17,10 @@ if ($config.identifier -ne "app.getsayall.remote-mic.windows") {
 if ($config.bundle.publisher -ne "GetSayAll") {
     throw "Unexpected publisher: $($config.bundle.publisher)"
 }
-if ($config.bundle.windows.nsis.installMode -ne "currentUser") {
-    throw "NSIS installer must remain a current-user installation"
+# perMachine 迁移（2026-12-04，PR #488）：安装目录固定 Program Files，配合应用
+# 目录 ACL 保护；旧的"必须 currentUser"断言已随产品决策过期。
+if ($config.bundle.windows.nsis.installMode -ne "perMachine") {
+    throw "NSIS installer must remain a per-machine installation"
 }
 if ($config.bundle.windows.allowDowngrades -ne $false) {
     throw "Windows installer must reject downgrades"
@@ -26,6 +28,10 @@ if ($config.bundle.windows.allowDowngrades -ne $false) {
 $expectedInstallerHooks = "windows/installer-hooks.nsh"
 if ($config.bundle.windows.nsis.installerHooks -ne $expectedInstallerHooks) {
     throw "NSIS installer must reference $expectedInstallerHooks"
+}
+$configuredResources = @($config.bundle.resources)
+if ($configuredResources -notcontains "phone-service/") {
+    throw "bundle.resources must carry phone-service/ (phone voice service payload)"
 }
 $installerHooksPath = Join-Path (Split-Path -Parent $configPath) $expectedInstallerHooks
 if (-not (Test-Path -LiteralPath $installerHooksPath -PathType Leaf)) {
@@ -80,53 +86,59 @@ if ($LASTEXITCODE -ne 0) {
     throw "Installer license page verification failed"
 }
 
-# ── 载荷集合一致性（2026-10-07 issue206，arm64 双载荷）──────────────────
-# 判据：出包时**暂存到 src-tauri/ 的载荷集合**就是安装包实际携带的集合——资源条目
-# 写的是裸文件名，落盘路径即安装根目录（见 stage-bundle-resources.cjs 顶部）。
-# arm64 两件是可选的：本机/部分环境没有 VS ARM64 工具集时暂存不到，不得因此误报
-# 失败；但只要暂存到了，构建就必须用 arm64 覆盖配置声明它们，否则安装包会静默地
-# 只带 x64——那正是 issue206 要消除的失败模式。
+# ── 载荷集合一致性：彻底 frida-free（2026-12-10）────────────────────────
+# Frida Helper 增强轨已退役：安装包只允许携带主程序、只读 MCP 服务与
+# phone-service 资源目录。这里同时做正向（mcp 已暂存）与负向（安装包声明与
+# 暂存目录都不得出现 helper/gadget）断言——负向断言是发布门禁的核心。
 $srcTauriDir = Split-Path -Parent $configPath
-$payloadNames = @(
+$retiredPayloadNames = @(
     "sayall-helper.exe",
-    "frida-gadget.dll",
-    "sayall-mcp.exe",
     "sayall-helper-arm64.exe",
+    "frida-gadget.dll",
     "frida-gadget-arm64.dll"
 )
-$stagedPayloads = @($payloadNames | Where-Object { Test-Path -LiteralPath (Join-Path $srcTauriDir $_) -PathType Leaf })
-if (
-    $stagedPayloads -notcontains "sayall-helper.exe" -or
-    $stagedPayloads -notcontains "frida-gadget.dll" -or
-    $stagedPayloads -notcontains "sayall-mcp.exe"
-) {
-    throw "x64 bundle resources were not staged in src-tauri: $srcTauriDir"
+if ($env:SAYALL_REQUIRE_ARM64_PAYLOAD -eq "1") {
+    throw "SAYALL_REQUIRE_ARM64_PAYLOAD is obsolete: the arm64 helper/gadget payloads were retired with the Frida Helper track"
 }
-$arm64PayloadNames = @("sayall-helper-arm64.exe", "frida-gadget-arm64.dll")
-$stagedArm64 = @($arm64PayloadNames | Where-Object { $stagedPayloads -contains $_ })
-if ($stagedArm64.Count -ne 0 -and $stagedArm64.Count -ne $arm64PayloadNames.Count) {
-    throw "Incomplete arm64 payload staging: $($stagedArm64 -join ', ')"
-}
-$arm64PayloadConfigPath = Join-Path $srcTauriDir "tauri.arm64-payload.conf.json"
-if ($stagedArm64.Count -eq $arm64PayloadNames.Count) {
-    if (-not (Test-Path -LiteralPath $arm64PayloadConfigPath -PathType Leaf)) {
-        throw "arm64 payloads are staged but tauri.arm64-payload.conf.json is missing: the installer would silently omit them"
+foreach ($name in $retiredPayloadNames) {
+    if ($configuredResources -contains $name) {
+        throw "bundle.resources must not carry the retired Frida Helper payload: $name"
     }
-    $arm64PayloadConfig = Get-Content -Raw -Encoding UTF8 $arm64PayloadConfigPath | ConvertFrom-Json
-    $declaredPayloads = @($arm64PayloadConfig.bundle.resources)
-    foreach ($name in $payloadNames) {
-        if ($declaredPayloads -notcontains $name) {
-            throw "arm64 payload override must declare $name"
+    if (Test-Path -LiteralPath (Join-Path $srcTauriDir $name) -PathType Leaf) {
+        throw "retired Frida Helper payload is still staged in src-tauri: $name"
+    }
+}
+# 递归兜底：防止有人把旧载荷塞进 phone-service/ 等会被整目录打包的子目录。
+foreach ($pattern in @("sayall-helper*", "frida-gadget*")) {
+    foreach ($item in @(Get-ChildItem -LiteralPath $srcTauriDir -Filter $pattern -File -Recurse -ErrorAction SilentlyContinue)) {
+        throw "retired Frida Helper payload is still staged under src-tauri: $($item.FullName)"
+    }
+}
+if (-not (Test-Path -LiteralPath (Join-Path $srcTauriDir "sayall-mcp.exe") -PathType Leaf)) {
+    throw "sayall-mcp.exe was not staged in src-tauri: $srcTauriDir"
+}
+if (-not (Test-Path -LiteralPath (Join-Path $srcTauriDir "phone-service") -PathType Container)) {
+    throw "phone-service/ resource directory is missing in src-tauri: $srcTauriDir"
+}
+if (Test-Path -LiteralPath (Join-Path $srcTauriDir "tauri.arm64-payload.conf.json")) {
+    throw "tauri.arm64-payload.conf.json is obsolete and must not exist"
+}
+# 生成版安装脚本（NSIS）是“安装包实际会写哪些文件”的直接证据：不得含旧载荷，
+# 且必须包含 MCP。只在构建后存在（本机快速出包/CI 均会生成）。
+if (Test-Path -LiteralPath $generatedInstallerNsi -PathType Leaf) {
+    $generatedNsi = Get-Content -Raw -Encoding UTF8 $generatedInstallerNsi
+    foreach ($name in $retiredPayloadNames) {
+        if ($generatedNsi -match [regex]::Escape($name)) {
+            throw "generated installer script still copies the retired payload: $name ($generatedInstallerNsi)"
         }
     }
-    if ($declaredPayloads.Count -ne $payloadNames.Count) {
-        throw "arm64 payload override must declare exactly $($payloadNames.Count) payloads, observed $($declaredPayloads.Count)"
+    if ($generatedNsi -notmatch [regex]::Escape("sayall-mcp.exe")) {
+        throw "generated installer script does not copy sayall-mcp.exe: $generatedInstallerNsi"
     }
+} else {
+    Write-Host "warn：未找到生成的 installer.nsi（构建前运行），跳过安装脚本载荷断言"
 }
-if ($env:SAYALL_REQUIRE_ARM64_PAYLOAD -eq "1" -and $stagedArm64.Count -ne $arm64PayloadNames.Count) {
-    throw "SAYALL_REQUIRE_ARM64_PAYLOAD=1 but arm64 payloads were not staged: the published installer must carry them"
-}
-Write-Host "Verified bundle payload set ($($stagedPayloads.Count)): $($stagedPayloads -join ', ')"
+Write-Host "Verified frida-free bundle resources: $($configuredResources -join ', ')"
 
 if (-not (Test-Path -LiteralPath $applicationPath -PathType Leaf)) {
     throw "Release application executable is missing: $applicationPath"

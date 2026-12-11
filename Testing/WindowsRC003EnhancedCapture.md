@@ -1,5 +1,26 @@
 # RC003 按设备源头捕获验收（E1–E6）
 
+> **2026-12-10 已退役**：Frida Helper 增强轨（本手册的验收对象）已整体移除，
+> 安装包不再携带 `sayall-helper*.exe` / `frida-gadget*.dll`；普通键/三键/语音由
+> D2（键盘子设备改绑 + BthPort ETW + SayAllService）与 ATVV 承担。本文仅供历史追溯；
+> 新验收按 `Testing/WindowsReleaseCoreScenarios.md` 与 D2 相关用例执行。
+>
+> **2026-12-07 UI 改版（与下文历史步骤冲突时以本节为准）**：按键页头部不再有
+> 「全按键支持」/「自定义按键」总开关，改为**逐键「自定义按键」**——有原生按键效果的
+> 8 个键（↑ ↓ ← →、确定、主页、菜单、TV）的设置卡片标题行各有一只开关：
+> - 打开任意一个键 = 一次冷启动确认框 + Windows 授权（助手未运行时）；助手已在运行时
+>   再打开其他键只更新目标集，**不重复弹窗/授权**；关掉最后一个开关会结束助手。
+> - **8 个键共用同一个设置（2026-12-08 用户要求）**：打开任意一个键，全部同步打开；
+>   关闭任意一个，全部同步关闭。开启前的确认弹窗改为列出受影响的按键：方向键
+>   （上、下、左、右）、确定键、主页键、菜单键、TV 键，并说明 8 键共用一个开关。
+> - 目标集 = 三键（恒接管）∪ **开了开关且确实配置了动作**的按键；开关开着但没有动作的键
+>   不清键（防死键）。
+> - 日志判据（`[RETARGET]`/`[HELLO]`/`target_generation`/所有权交接）不变；开关操作日志
+>   `reason=replace_button`。
+> - 向导第④步「全按键支持」已删除；旧进度 `step=full_key` 自动前进一步到 `voice_tool`。
+> - 旧全局开关开启的用户在加载时把意图整体搬进逐键集合（`button-mappings.json`
+>   `schemaVersion 8` 的 `replace` 字段），升级前后行为一致；总开关取消后映射配置恒生效。
+
 本手册最初覆盖「返回 / 音量+ / 音量−」三键在 RC003 上的**按设备源头捕获**（提权助手 + HID 宿主内 tap）。2026-09-27 起产品实现已扩展为全部 13 个可映射按键的动态目标捕获；旧证据仍只证明其记录的三键范围，不自动扩大。
 
 ## 换遥控器后的自动重选宿主（2026-10-13 起）
@@ -26,7 +47,8 @@
 6. 交接期端口竞争（2026-10-13 真机回归后加固，2026-10-25 修订）：换机重启时新旧实例短暂重叠，
    接班人可能撞上**旧实例还没释放的端口**——应看到 `[WAIT] event=listen_retry … outcome=bound`
    并在旧实例退出后接管。单实例自 2026-10-25 起由**互斥体**判定
-   （`[LOCK] event=single_instance_acquired`，名字 `SayAll.RC003Helper.SingleInstance`），
+   （`[LOCK] event=single_instance_acquired`；2026-12-05 起为机器级
+   `Global\SayAll.RC003Helper.SingleInstance`，创建不了全局对象时回退会话级旧名），
    端口只负责传输：真正的重复启动会出现 `[STOP] 已有另一个 sayall-helper 在运行`；
    而端口被占用不再等于"上一轮在跑"，此时先看 `[PORT] event=probe` 的结论（见 §10）。
 7. （2026-10-14 追加）单实例连接位只接受**目标宿主**的 agent：另一支同型号遥控器宿主里的
@@ -46,7 +68,7 @@
 - 修复后的判定顺序（按日志逐条看，**2026-10-27 修订**）：
   1. `[LOCK] event=single_instance_acquired` —— 单实例由互斥体保证，与端口无关。
   2. 固定端口绑不上 → `[PORT] event=probe result=…`（`refused` 幻影保留 / `listening` 有人应答 / `inconclusive` 判不清）。
-  3. `[PORT] event=holder port=47831 holder=nobody|other_program|unknown|own_helper pid=… image=… decision=fallback|stop` —— **决策在这一行**：`nobody` / `other_program` / `unknown` 一律 `fallback`；`own_helper`（另一支 sayall-helper，多为旧版本残留）走 `stop` 分支，但**先尝试回收它**：`[RECLAIM] event=stale_helper_terminated pid=…` → 2 s 内 `[WAIT] … outcome=bound` + `[RECLAIM] event=fixed_port_reclaimed`，然后正常继续；只有回收失败（`stale_helper_terminate_failed`，权限/已退出竞态之外）才 `[STOP]` 退出码 8。回收只在**已持有单实例互斥体**时发生——显式 `--port`（自检/并行探针）永不结束别的实例；另外还要求**同一登录会话**（互斥体是会话级的、端口是全局的，多用户切换时另一个会话的助手不能被当成残留）。
+  3. `[PORT] event=holder port=47831 holder=nobody|other_program|unknown|own_helper pid=… image=… decision=fallback|stop` —— **决策在这一行**：`nobody` / `other_program` / `unknown` 一律 `fallback`；`own_helper`（另一支 sayall-helper，多为旧版本残留）走 `stop` 分支，但**先尝试回收它**：`[RECLAIM] event=stale_helper_terminated pid=…` → 2 s 内 `[WAIT] … outcome=bound` + `[RECLAIM] event=fixed_port_reclaimed`，然后正常继续；只有回收失败（`stale_helper_terminate_failed`，权限/已退出竞态之外）才 `[STOP]` 退出码 8。回收只在**已持有单实例互斥体**时发生——显式 `--port`（自检/并行探针）永不结束别的实例。2026-12-05 起互斥体是**机器级**（`Global\SayAll.RC003Helper.SingleInstance`，创建不了全局对象时回退会话级），启动时 + **独立看守线程每 15 s**（agent 连接存活期间也生效）还会按映像名回收**其它会话/旧版本**的 `sayall-helper*.exe`（`[RECLAIM] other_helpers_reclaimed found/terminated/failed`）——RC003 的 HID 宿主全机器唯一，只允许一支捕获助手。
   4. `[FALLBACK] event=listen_fallback_ephemeral fixed_port=47831 reused_remembered=false|true`，随后 `[LISTEN] addr=… requested_port=47831`。
   5. 首轮应看到 `[PREP] port=<回退端口>` → `[HELLO] auth=true` → 语音键走 `path=report_layer`（豆包出字）。
 - **真机必须覆盖"第二次启动"（当前 `deferred`）**：这是回退路径的关键差异点——agent 的端口在注入时写死，只有复用 `session.port` 才能让接管握手成立。判据：
@@ -218,21 +240,28 @@ if (found.length === 0) return;      // ← 只含哨兵键的报告在这里就
 接管旧 tap——握手正常、命令照发、日志漂亮，只是行为还是旧的。所以新增了 `AGENT_BUILD`
 代次：接管到旧实例时日志会打 `[AGENT-STALE] running=… embedded=…`。
 **看到这一条，就必须先让宿主换新（重启机器最稳），再重跑验收，否则又是白跑一轮。**
-（2026-10-14 起助手会自动换代：同一"旧代→内嵌代"组合只自动刷新一次。
+（2026-10-14 起助手会自动换代。**独占宿主**：同一"旧代→内嵌代"组合只自动刷新一次。
 2026-11-21 起，新的 build 对首次刷新改用 **30 秒最小间隔**，不再等 1 小时
-全局冷却；同一组合仍只刷新一次。若 30 秒未到，`[AGENT-REFRESH]` 记
-`skipped reason=min_interval wait_ms=…`，由 `serve_connection` 在到期后重试，
-不依赖旧 agent 重新发 `[HELLO]`。否则本地升级后 WUDFHost 会长期停留在旧
-agent，遥控器/语音键全部失效。`[AGENT-REFRESH]` 以 `requested`+`completed`
-成对出现，跳过时带 `terminal_result=skipped
-reason=host_scan_failed|already_attempted_once|rc003_members_not_one|min_interval`。
-2026-11-12 起共享宿主不再只跳过：恰好一个 RC003 成员时走
-`recover_shared_host_device_node`——只 remove/scan RC003 设备节点，**不结束共享宿主**；
-日志 `mode=shared_device_node` → `[HOST] action=recover_device_node` →
-`new_host_ready` → `terminal_result=passed`。设备节点恢复自身的跳过原因是
-`shared_host_no_gadget|no_instance|bridge_down|cooldown`；其中 10 分钟
-`DEVICE_RECOVERY_COOLDOWN_SECS` 到期前的新 build 对不会自动重试，需要等待或
-重启。**该路径真机 deferred**；失败时仍需宿主重建/设备重连。）
+全局冷却。若 30 秒未到，`[AGENT-REFRESH]` 记 `skipped reason=min_interval
+wait_ms=…`，由 `serve_connection` 在到期后重试，不依赖旧 agent 重新发 `[HELLO]`。
+2026-12-04 起**共享宿主**不再"每组合一次"：设备节点恢复失败后按
+`DEVICE_RECOVERY_COOLDOWN_SECS`（10 分钟）冷却持续重试，冷却/枚举/桥接等
+可恢复条件只返回 `wait_ms` 不清掉重试状态；`host_scan_failed` /
+`rc003_members_not_one` 同样 60 秒后复查。**无键盘共享宿主**或**旧代 agent
+白名单已学习**时功能已可安全接管，不再主动 remove/scan（日志
+`reason=no_keyboard_member_legacy_agent_ok`），换代交给宿主自然重启。
+2026-11-12 起共享宿主的刷新动作是 `recover_shared_host_device_node`——只
+remove/scan RC003 设备节点，**不结束共享宿主**；日志 `mode=shared_device_node`
+→ `[HOST] action=recover_device_node` → `new_host_ready` →
+`terminal_result=passed`。设备节点恢复自身的跳过原因是
+`shared_host_no_gadget|no_instance|bridge_down|cooldown`。
+**白名单免重启路径（2026-12-04）**：旧代 agent（2026-11-27 起）自带语音键来源
+白名单，学习后只处理该来源报告（物理键盘被忽略）。助手解析 `whitelist:learn|
+switch|clear` 日志与已鉴权心跳里的 `remote_source_nm`（非 `-` = 已学习）维护
+放行状态，日志 `[SHARED-HOST] decision=legacy_agent_full_targets_whitelist_learned|
+legacy_agent_whitelist_restored|legacy_agent_whitelist_cleared`；重启后从心跳
+恢复，只有白名单被清空（设备重连）后才需要用户再按一次语音键。
+**该路径真机 deferred**；失败时仍需宿主重建/设备重连。）
 
 **修复已在真机上验证（2026-09-26 21:48，见 §3.1）**：`canary_hits` 会随主页键增长、
 `clears_ok` 从 0 涨到 14，同一轮里"未武装 → 武装"的对照闭合，E2 判据成立。
@@ -578,16 +607,20 @@ grep -nF -e '[CANARY]' -e '[CONFIG]' -e '[SUMMARY]' "$LOG" | tail -20
 | `[HELLO]` | `auth` `pid` `agent` **`build`（脚本代次）** `mode` `restore` `lease_ms` |
 | `[REJECT]` | `reason=token_mismatch\|host_pid_mismatch` `total` `agent_pid` `target_pid`（折叠：前 3 条 + 每 30 条一条；`host_pid_mismatch` = 另一支同型号遥控器宿主里的残留 agent 在重连，见 §10） |
 | `[AGENT-STALE]` | `running` `embedded` `host_pid` —— **出现即表示本轮接管的是旧脚本，新逻辑不会生效**（见 §0.1） |
-| `[AGENT-REFRESH]` | `phase=requested\|completed`、`mode=shared_device_node`（共享宿主）；completed 可带 `terminal_result=skipped reason=host_scan_failed\|already_attempted_once\|rc003_members_not_one\|shared_host_no_gadget\|shared_host_no_instance\|shared_host_bridge_down\|shared_host_cooldown`，失败带 `stage=recover_device_node\|inject` —— 同一代次组合只自动刷新一次；共享宿主只重建 RC003 节点、不结束宿主（2026-11-12） |
+| `[AGENT-REFRESH]` | `phase=requested\|completed`、`mode=shared_device_node`（共享宿主）；completed 可带 `terminal_result=skipped reason=host_scan_failed\|already_attempted_once\|rc003_members_not_one\|shared_host_no_gadget\|shared_host_no_instance\|shared_host_bridge_down\|shared_host_cooldown\|no_keyboard_member_legacy_agent_ok`，失败带 `stage=recover_device_node\|inject` —— 独占每代次组合只刷新一次；共享宿主按设备恢复冷却（10 分钟）持续重试；无键盘成员/白名单已学习时不再主动刷新、换代等宿主自然重启；只重建 RC003 节点、不结束宿主（2026-12-04） |
+| `[SHARED-HOST]` | `decision=legacy_agent_full_targets_no_keyboard_member\|legacy_agent_full_targets_whitelist_learned\|legacy_agent_whitelist_restored\|legacy_agent_whitelist_cleared`（`reason=heartbeat` 表示从已鉴权心跳恢复）—— 旧代 agent 的免重启放行路径（2026-12-04） |
 | `[TOKEN]` | `source=file\|generated\|explicit` |
 | `[PREP]` | `dll` `action=reuse\|overwrite\|skip_copy_attaching_existing_tap` `reason` |
-| `[TAP]` / `[ATTACH]` | 宿主内已有 tap 的**文件名** `in_runtime_dir=true\|false` / 接管决定（`skip_injection`） |
+| `[TAP]` / `[ATTACH]` | 宿主内已有 tap 的**文件名** `in_runtime_dir=true\|false` / 接管决定（`skip_injection`）。2026-12-05 起核验看 `targets_ack`：8 s 内没有**应用本次 effective 目标集**的证据即 `[ATTACH] verify=failed reason=targets_not_applied\|no_authenticated_agent action=escalate_after_verify`（`reason=targets_not_applied` 且 `authenticated=true` = 旧 agent 能鉴权但不应用新目标集），随后按既有自愈路径（结束宿主 / 设备节点恢复 / 新代注入）处理 |
+| `[TARGETS-ACK]` | `gen` `usages` `applied=true\|false` `expected_generation` —— `applied` 是"ACK 等于当前实际下发的 effective 集"；共享宿主来源未就绪时下发空集，ACK 空集也算 `applied=true`（安全态），**不是**丢包 |
+| `[VOICE-SYNTH]` | `event=agent_notified`（真正下发了 synth，带 `targets_applied`）/ `deferred reason=await_targets_ack`（目标集未确认，合成暂不武装）/ `disarmed reason=new_targets_pending_ack`（换目标集/重发前先关合成）——`synth off` 不受 `applied` 限制 |
+| `[RECLAIM]` | `event=other_helper_found\|other_helper_terminate_failed\|other_helpers_reclaimed`（pid/映像名/会话号；机器级单实例与残留回收，2026-12-05）。`event=skipped reason=management_command_active` = 有安装/移除任务、卸载清理、自检或 dry-run 正在跑，本轮不回收 |
 | `[DLL]` | `dll` `reused_existing` `sha256_verified` `copied` `plan` |
 | `[LISTEN]` | `addr` |
 | `[INJECT]` | `pid` `dll` `wait` `hmodule` `loaded` |
 | `[VERIFY-MODULE]` | `gadget_modules_in_host`（**核实用它，不要信 `LoadLibraryW` 返回值**） |
 | `[HELLO]` | `auth` `pid` `agent` `mode` `lease_ms` |
-| `[CONFIG]` | `arm_sent` `mode_sent` `restore_sent` `targets_sent` `flush` `mode` `restore` `report_usages` `clear_usages` `canary` `ack=n/a` |
+| `[CONFIG]` | `arm_sent` `mode_sent` `restore_sent` `targets_sent` `synth_sent` `synth=off` `flush` `mode` `restore` `report_usages` `clear_usages` `canary` `ack=pending`。2026-12-05 起鉴权批次只发 `synth off`，目标合成要等 `[TARGETS-ACK] applied=true` 后由动态块下发（见 `[VOICE-SYNTH]`） |
 | `[EDGE]` | `buttons` `raw=t=… usages=0x00F1,… buttons=… n=…` |
 | `[HB]` | agent 心跳：`mode` `report_usages` `clear_usages` `lease_ok` `last_report_age_ms` `host_pid` `stat{reports_seen…}`。`reports_seen=0` 时 age 无意义；`reports_seen` 不涨但 `foreign_reports` 涨 = 宿主只收到别的设备；`reports_seen` 不涨而 `ioctl_calls` 涨 = 报告形状/IOCTL 变了 |
 | `[AGENT]` | agent 侧 `logLine` 通道；`targets:applied clear=… canary=…` 在这里 |
@@ -609,7 +642,7 @@ grep -nF -e '[CANARY]' -e '[CONFIG]' -e '[SUMMARY]' "$LOG" | tail -20
 
 | 现象 | 含义 | 处置 |
 | --- | --- | --- |
-| `[STOP] 已有另一个 sayall-helper 在运行` + 退出码 8 | 同会话里已有一支助手（互斥体 `SayAll.RC003Helper.SingleInstance` 已存在） | 先结束上一个助手窗口；或等 `--duration` 到期。**别靠换端口绕过**：`--port` 会跳过单实例锁，只留给自检与并行探针 |
+| `[STOP] 已有另一个 sayall-helper 在运行` + 退出码 8 | 已有另一支捕获助手（2026-12-05 起是机器级互斥体 `Global\SayAll.RC003Helper.SingleInstance`；创建不了全局对象时回退会话级旧名） | 先结束上一个助手窗口；或等 `--duration` 到期。旧版本残留会由新实例的 `[RECLAIM]` 自动回收。**别靠换端口绕过**：`--port` 会跳过单实例锁，只留给自检与并行探针 |
 | `[STOP] 绑定 127.0.0.1:47831 失败 … 该端口被占用` + 退出码 8 | 2026-10-27 起**只在** `[PORT] event=holder holder=own_helper` 时出现：另一支 sayall-helper（多为旧版本没退干净）占着端口 | 结束那一支；或给它 `--port` 换个端口。别的程序占着（`holder=other_program`）已不再报这个错，会自动换端口 |
 | `[FALLBACK] event=listen_fallback_ephemeral` | 固定端口被系统级保留（典型：WSL2 `networkingMode=mirrored` 把 Linux 临时端口区间镜像成宿主内核保留区，#296），且探头明确被拒 | 无需处置：已改用系统分配端口并写进 `session.port`，下次重启复用同一个端口。**若改了端口**（首次回退、或记忆端口被别人占走），宿主里的 agent 连不回来，会出现 `[ATTACH] verify=failed` 后结束宿主重建——判据见「2026-10-25 增量」 |
 | `[STOP] 复制 Gadget 失败 … os error 32` | 宿主仍映射着运行时目录那份 DLL | 更新版已不会这样：会走 `[ATTACH]` 接管或 `[STALE-TAP]` 提示 |
@@ -618,6 +651,7 @@ grep -nF -e '[CANARY]' -e '[CONFIG]' -e '[SUMMARY]' "$LOG" | tail -20
 | `[REJECT] reason=host_pid_mismatch`（折叠） | 另一支同型号遥控器宿主里的残留 agent 在抢连接位；含宿主 pid 不变量的版本会拒绝它，功能不受影响 | 无需处置。修复前（≤ 0.8.6）它会**静默占位**——配置回执与心跳全绿、`synth:frame` 零条，按键/语音全失效；升级即可。记录见 `Bugs/2026-10-14-foreign-host-agent-takes-slot.md` |
 | `voice_effect … result=missing reason=no_frame` 连发（≥2 次）+ `capture_inactive reason=voice_synth_no_effect` | 按下没有**生效证据**（本支遥控器对应的报告层改写没发生）：典型是宿主里跑着不产生帧结果的 agent；健康面会降级并在界面提示，60 s 后自动重来一次 | 无需手动处置（自动重来 + 界面提示）；若长时间不恢复，查同段 `helper_pid` 与 `[REJECT]` 行、确认包内含 `F` 行转发（helper 标记 `synth:frame replace ok`）。判据本体见 `Bugs/2026-10-14-foreign-host-agent-takes-slot.md`「跟进」 |
 | 按了键但一条 `[EDGE]` 都没有 | 可能是设备没上报，也可能是探针/链路坏了 | **先做阳性对照**：用哨兵键或 `observe` 模式确认同一设备上已知可用的键（确定/主页）能出来 |
+| 一句话被写进输入框两次（前段少 2–3 字/无润色、后段完整） | 2026-12-05 现场：旧世代 tap 未确认接管却被 `synth` 武装（仍在改写语音键），应用侧同时走 SendInput（报告层门禁 false）⇒ 同一次按下两个来源 | 升级到含本修复的版本；日志应见 `[VOICE-SYNTH] deferred/disarmed`、`[ATTACH] reason=targets_not_applied`（agent 拒不应用新目标集时），且不再有长期 `ownership_rejected` 刷屏。若宿主是共享且来源未就绪，`[TARGETS-ACK] applied=true`（空集安全态）属正常。记录见 `Bugs/2026-12-05-rc003-double-voice-unverified-tap.md` |
 | `[EDGE]` 有、但主程序里三键映射不触发 | 清空与转发是两件事：第 ② 段（桥接）没通 | 看 `[SUMMARY] app_bridge=`：`connects=0` → 启动主程序并确认 `%LOCALAPPDATA%\SayAll\rc003-bridge.ini` 存在；据 `app_bridge_last_error` 定位（`descriptor_missing` / `rejected(DENY…)` / `version_mismatch`）。判据见 §7.5 |
 | 语音能出字但**内容对不上**（`voice_attempt` / `voice_effect` 全绿） | 输入法的麦克风选了「自动检测」，跟随系统默认录音设备——本机默认可能落到内置麦克风阵列或「立体声混音」，录到的不是 `CABLE Output` 这一路 | 看同一段的 `voice_capture_input default=<名> is_cable_output=false`；把输入法麦克风改成 `CABLE Output` 即可（2026-10-27 现场验证，改完立刻恢复）。再用 `voice_level peak_dbfs=… rms_dbfs=… clipped=…` 区分"声音太小 / 削波 / 音频没进来"。记录见 `Bugs/2026-10-27-voice-accuracy-input-device-auto-detect.md` |
 | 哨兵键不恢复 | fail-open 失效——**这是真问题** | 立刻按 Ctrl+C / 关窗；仍不恢复就断开重配对 RC003；把日志留档 |
@@ -645,3 +679,33 @@ grep -nF -e '[CANARY]' -e '[CONFIG]' -e '[SUMMARY]' "$LOG" | tail -20
   （2026-12-02，RC003 左键）**：shared `members=3 / other_keyboard=1`，
   `source_binding=verified`、`source_unverified=0`，遥控器左键只注入 Backspace，
   物理键盘左键保持原生左移；其余按键/RC001 仍 **deferred**。
+
+## 12. 开关关闭必须真正停掉语音合成（2026-12-03 增量）
+
+回归记录见 [Bugs/2026-12-03-switch-off-residual-voice-synth.md](../Bugs/2026-12-03-switch-off-residual-voice-synth.md)。
+2026-12-03 用本地测试包 `source_revision=a3544d43` 已在 RC003 + 豆包上执行到
+路径级；剩余项标 `deferred`：
+
+1. 开启全按键支持并确认助手连接；选择豆包，按住遥控器语音键，确认
+   `voice_attempt path=report_layer` 且语音条出现。
+   - **passed（路径级）**：11:19:15 / 11:19:25 `path=report_layer
+     synth_confirmed=true`、`voice_effect=replaced`、助手 `replace ok to=0xe6`；
+     语音条出字需用户目视确认（2.5 s `voice_verify` 仍报 `not_reacted`，但
+     `voice_heal skipped=reacted_late`）。
+2. 关闭开关；期望助手在数秒内退出，随后按住语音键为 `path=send_input`，
+   豆包不出字。
+   - **passed（路径级）**：11:18:49 / 11:18:54 两次 `fg_self=false` 尝试均为
+     `path=send_input`、`report_layer_inactive`、`voice_verify=not_reacted`；
+     同一窗口无 `synth:frame replace`。
+3. 在开关关闭状态重启应用；期望启动日志出现
+   `action=reap_residual_helper … terminal_result=passed`，助手不再连接，
+   豆包仍不出字。
+   - **部分**：11:18:40 `reap_residual_helper passed`；但安装器已在 11:18:35
+     停掉旧助手，没有“存活助手被 reap 停掉”的现场 → 该子场景 `deferred`。
+4. 再打开开关；期望 `action=clear_stop_signal … terminal_result=passed`，
+   语音键恢复 `path=report_layer`，豆包恢复出字。
+   - **passed（路径级）**：11:37:31 `clear_stop_signal passed removed=false`；
+     助手重连后继续 `report_layer`。
+5. 在语音键按住期间强杀应用再启动（开关关闭）；期望启动日志出现
+   `voice_synth_preflight trigger=startup_reap`，松开后不残留按住的 Alt。
+   - **deferred**：本轮未执行强杀场景。

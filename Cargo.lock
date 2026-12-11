@@ -3154,6 +3154,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sayall-bth-etw-collector"
+version = "0.0.0"
+dependencies = [
+ "sayall-windows",
+ "sha2",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "sayall-core"
 version = "0.0.0"
 dependencies = [

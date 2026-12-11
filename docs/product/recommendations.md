@@ -21,14 +21,27 @@
   右侧与底部再让出主内容的 8px 圆角留白；窗口缩放与跨屏 DPI 变化时重新贴边
   （2026-10-31 侧栏紧凑化后由 108px 改为 136px，2026-11-06 按 Mac 内容测量口径调为 130px，
   同日加入主内容圆角面板的 8px 留白）。
-- 加载地址：`https://sayall.app/recommendations/?embed=app&appPlatform=windows&theme=light|dark`。
+- 加载地址：`https://sayall.app/recommendations/?embed=app&appPlatform=windows&theme=light|dark&accent=RRGGBB`。
   - `embed=app` 让官网隐藏自身导航和页脚，只保留推荐内容；
   - `appPlatform=windows` 是平台标记；当前官网按 `website` 内容面渲染；
   - `theme` 跟随 App 当前浅色/深色外观；切换外观时重新加载同一页面；
+  - `accent` 跟随 Windows 系统强调色（应用 UI 同源，6 位大写十六进制、不带 `#`）；
+    读取失败时回退到 App 内置强调色 `5F62DB`，不退回官网默认蓝色；系统强调色变化时
+    原地更新官网 `.rec-root` 的 `--rec-accent` 并用 `history.replaceState` 同步 URL，
+    不重新导航（整页重载会闪出官网 header 和缩放布局）；重新进入或切换外观/语言时
+    再按当前强调色替换；
   - 注入 `html` 侧栏色和 `body` 的 `--surface-canvas` 色，`body` 最小高度为视口高度，
     圆角外露侧栏色，页面空白区域也填到内容区底部。
+  - 初始化脚本在官网自己的 JS 之前设置 `data-rec-embedded=app` /
+    `data-rec-platform=windows`，并兜底隐藏 `.site-header` / `.site-footer`；
+    否则重导航时右上角会先闪出官网的主题切换和菜单。
+  - 官网嵌入式样式使用 Mac 口径的 22px 左右内容留白；Windows 注入
+    `padding-right: 13.5px`，与 `.content` 右内边距一致，右栏卡片边缘与其他页面对齐。
 - 页面内部的列表/详情导航由官网自己的 `?item=<slug>` 与浏览器历史处理；
   容器不重复实现推荐详情。
+- 推荐页子 WebView 始终位于主 WebView 之上：主 WebView 的模态 `<dialog>`
+  （例如「无线麦已更新」）会被网页盖住，只剩遮罩挡住侧栏。弹窗前先切到设置页，
+  关闭后恢复推荐页，保证弹窗可见且侧栏可操作。
 - 子 WebView 不向官网暴露 Tauri 原生调用或文件访问能力。
 
 ## 加载、失败与跳转

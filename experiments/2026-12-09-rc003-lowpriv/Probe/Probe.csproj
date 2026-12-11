@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Temporary experiment harness (branch exp/rc003-lowpriv-20261209). Not part of the product build. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CA1416;CS8981;SYSLIB1054</NoWarn>
+    <!-- Same pinned SDK archive and hash as tools/phone-hid-broker/PhoneHidBroker.csproj. -->
+    <SdkDir>$(MSBuildProjectDirectory)/obj/hidmaestro-2.3.0</SdkDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="HIDMaestro.Core" HintPath="$(SdkDir)/HIDMaestro.Core.dll" />
+    <None Update="profiles/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="profiles-control/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="PrepareHidSdk" BeforeTargets="ResolveAssemblyReferences">
+    <MakeDir Directories="$(SdkDir)" />
+    <DownloadFile SourceUrl="https://github.com/hifihedgehog/HIDMaestro/releases/download/v2.3.0/HIDMaestro-v2.3.0.zip"
+                  DestinationFolder="$(SdkDir)" DestinationFileName="sdk.zip" Condition="!Exists('$(SdkDir)/sdk.zip')" />
+    <VerifyFileHash File="$(SdkDir)/sdk.zip" Algorithm="SHA256" Hash="FDDB61B76D076AA2CF508A46C1E30E23AA75B4AE622D52B15E7259959FD12295" />
+    <Unzip SourceFiles="$(SdkDir)/sdk.zip" DestinationFolder="$(SdkDir)" />
+  </Target>
+</Project>

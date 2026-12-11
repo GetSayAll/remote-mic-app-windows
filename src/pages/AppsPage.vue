@@ -182,12 +182,12 @@ function scrollRegionErrorLabel(error: unknown, context: "learn" | "test"): stri
   if (code.includes("target_exited")) {
     return context === "learn"
       ? t("目标应用已关闭，请重试。")
-      : t("翻页没有成功，请确认目标 App 在前台并已授予辅助功能权限。");
+      : t("翻页没有成功，请确认目标 App 在前台后重试。");
   }
   if (code.includes("not_accessible")) {
     return context === "learn"
       ? t("没有识别到可滚动区域，请点内容区（消息列表、正文或终端）后重试。")
-      : t("翻页没有成功，请确认目标 App 在前台并已授予辅助功能权限。");
+      : t("翻页没有成功，请确认目标 App 在前台后重试。");
   }
   if (code.includes("own_process")) return t("请先切到目标 App 再测试翻页。");
   if (code.includes("pattern_unavailable")) {
@@ -203,7 +203,7 @@ function scrollRegionErrorLabel(error: unknown, context: "learn" | "test"): stri
   }
   return context === "learn"
     ? t("没有识别到可滚动区域，请点内容区（消息列表、正文或终端）后重试。")
-    : t("翻页没有成功，请确认目标 App 在前台并已授予辅助功能权限。");
+    : t("翻页没有成功，请确认目标 App 在前台后重试。");
 }
 
 function scrollRegionMessage(
