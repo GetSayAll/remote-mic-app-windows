@@ -1,0 +1,72 @@
+# 睡眠唤醒后重连空等到按键才成功（131 秒）
+
+- 发现日期：2026-12-11
+- 状态：已修复（自动化 passed；真机睡眠唤醒复现 **deferred**）
+- 影响范围：1.9.90，Windows 10 19041，RC001；长期睡眠（本次 7 小时 34 分）后唤醒
+- 功能点：BLE 重连退避、空口探测、连接页「按一下任意键」提示
+- 现象：早上唤醒电脑后连接断开并持续重连，按普通键无任何反应；用语音键后才恢复。
+  用户侧感受是「要等很久」「只有语音键能连上」。
+- 复现条件：遥控器长时间闲置（电量保持、未主动按键）→ 电脑睡眠 → 电源键唤醒。
+- 正常预期：唤醒后 ≤15 秒恢复；若遥控器在休眠，应用应在 10 秒内明确提示按键唤醒。
+
+## 证据（应用诊断日志 + 系统日志，均为本地时间）
+
+- 系统：`Power-Troubleshooter` 事件 1 —— 睡眠 01:25:45，唤醒 08:59:23，唤醒源=电源按钮；
+  `BTHUSB` 事件 18 于 08:59:24 记录无线电恢复。
+- 08:59:23.4 → 08:59:38.7：`ble_session_cleanup` 收尾睡眠前旧会话，两次
+  `async_wait label=gatt_disable_notify ... reason=timeout timeout_ms=5000`（串行，15.5 秒纯等待）。
+- 08:59:38.7 起 5 轮连接全部失败，每轮 `ble_service_path path=device_uuid_uncached`
+  耗时 7687–7692 ms 后 `gatt_status=1`，其余 4 条服务发现路径以 `reason=link_disconnected`
+  跳过；退避 2/4/8/16/30 秒。
+- 09:00:48：`frontend event=repair_hint phase=shown reason=scope_connection_attempt_5_hid_awaiting`
+  —— 弹出「遥控器没有响应这台电脑」排查卡（第 2 步指导删除配对）。
+- 09:01:17.9 第 6 轮：`ble_adv phase=completed ... reason=target_absent seen=no
+  target_advertisements=0 total_advertisements=28` —— 无线电正常，目标一次都没广播。
+- 09:01:26.741 `ble_link phase=observed status=connected`（第 6 轮在 09:01:20.5 打开的
+  连接请求挂到此刻成功）；09:01:28.1 首个 HID 报告；09:01:30.174 首个语音键边沿
+  `chord_press ... usage=0x00E6`。**建链早于语音键 3.4 秒**。
+- 附带排除：`commit_kb/commit_limit_kb = 0.475`（内存失盲判据阈值 0.5 以下）、
+  磁盘可用 12.9 GB、`ble_adapter radio_state=on low_energy=yes` —— 与本仓库已知的
+  提交水位失盲无关，也与 `2026-12-10-remote-paired-on-other-host.md`（目标长期缺席 21 分钟）不同源。
+
+## 根因
+
+1. 遥控器睡了一夜，处于「不广播」状态；能建链的前提是它被**一次按键**唤醒
+   （本次触发键在日志里不可见：链路建立前的按键没有任何 HID 通路，系统与应用都收不到）。
+2. 应用每轮只把连接请求「开」7.7–7.8 秒（Windows 对不可达 BLE 设备的固定放弃窗口），
+   随后按 2/4/8/16/30 秒退避关闭。**成功率完全取决于按键时刻是否落在开门窗口内**。
+   第 6 轮成功只是因为它在 6 秒窗口内撞上了按键。
+3. 「按普通键没用」是上述机制的直接后果，不是普通键不支持：断连期间
+   `raw_input scan ... remote_paths=0 reason=no_remote_hid` 全程成立，按键不产生任何事件。
+4. 提示时序：空口探测只在第 5 次尝试（约 102 秒）触发，「按一下任意键」提示出现 6 秒后链路即建立，
+   前 100 秒用户没有任何可执行信息；第 85 秒先出现的是会让用户删除有效配对的排查卡。
+
+## 修复（最小改动）
+
+- `crates/sayall-windows/src/reconnect.rs`：`ReconnectBackoff::schedule_next_capped(cap)`；
+  原 `schedule_next()` 委托给它，序列行为不变。
+- `crates/sayall-windows/src/ble.rs`：
+  - 新增 `RECONNECT_ABSENT_MAX_DELAY = 3s`；`schedule_reconnect` 读快照 `remote_absent`，
+    缺席态把退避上限压到 3 秒（每轮 7.8 秒开门 + 3 秒关门，按键才可能落在窗口内），
+    日志追加 `cap_ms=`。目标在场时序列保持 2/4/8/16/30 秒不变。
+  - `ADVERTISEMENT_PROBE_FIRST_ATTEMPT` 5 → 1：第 1 次失败（约 10 秒）就出「不在广播」结论，
+    界面据此在 10 秒内显示「按一下遥控器任意键」；`attempt 0` 仍不探测，
+    不给正常首连凭空加 2.5 秒扫描。
+
+**未包含在本修复内**（后续）：睡眠恢复场景抑制「删除配对」排查卡；恢复期两次 5 秒清理超时并行化。
+
+## 验证
+
+- `cargo test -p sayall-windows --lib` → **passed**（765 passed / 0 failed / 26 ignored），
+  含新增 `reconnect::tests::absent_target_cap_keeps_the_next_attempt_short`、
+  `ble::tests::absent_target_caps_the_reconnect_wait_to_seconds`、
+  `ble::tests::advertisement_probe_runs_from_the_first_failure_onward`。
+- 改动文件 `rustfmt --edition 2021 --check` → **passed**（仓库整体 fmt 仍有既存漂移，
+  在未跟踪文件 `crates/sayall-windows/examples/cable_drain_probe.rs`，与本次无关）。
+- `cargo test --workspace` / `cargo check --workspace` → 见交付说明。
+- 真机复现（睡一夜 → 唤醒 → 观察 10 秒内是否出现按键提示、按一次键是否 ≤3 秒连上）→ **deferred**，
+  需要一次真实长睡眠窗口。
+
+## 隐私检查
+
+- 未记录蓝牙地址、设备名、HID 路径、语音内容、个人目录或凭据；时间已统一为本地时间。

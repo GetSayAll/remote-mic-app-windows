@@ -70,9 +70,13 @@ const BATTERY_LEVEL_UUID: GUID = GUID::from_u128(0x00002a1900001000800000805f9b3
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CAPABILITIES_TIMEOUT: Duration = Duration::from_secs(10);
 const ADAPTER_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
-/// 连续失败后的空口探测节流（2026-11-25）：第 5 次重连（约 60 秒失败）做第一次，
+/// 连续失败后的空口探测节流：第 1 次失败（约 10 秒）就做第一次结论，
 /// 之后每 10 次做一次。只读探测；不改变重连/GATT 决策。
-const ADVERTISEMENT_PROBE_FIRST_ATTEMPT: u32 = 5;
+///
+/// 2026-12-11 现场把首次探测从第 5 次（约 102 秒）提前到第 1 次：那次链路在
+/// 「按一下任意键」提示出现 6 秒后就建立了，用户在此之前 100 秒没有任何
+/// 可执行信息。首次连接（attempt 0）仍不探测——不给正常首连凭空加 2.5 秒扫描。
+const ADVERTISEMENT_PROBE_FIRST_ATTEMPT: u32 = 1;
 const ADVERTISEMENT_PROBE_INTERVAL: u32 = 10;
 /// WinRT 异步操作的硬上限（2026-10-21 现场）：旧的半死链路上
 /// `BluetoothLEDevice` 已经拿到、`Name()` 也能读，但随后的 GATT 查询
@@ -90,6 +94,13 @@ const GATT_ASYNC_TIMEOUT: Duration = Duration::from_secs(5);
 const GATT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_BASE_DELAY: Duration = Duration::from_secs(2);
 const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(30);
+/// 已确认「无线电正常、遥控器不在广播」时的退避上限（2026-12-11 现场）。
+///
+/// 遥控器睡了一夜、只在按键瞬间醒一下时，失败与链路/驱动无关，唯一变量是
+/// 用户何时按键；此时 30 秒空档占掉了 131 秒恢复时间里的大部分，而第 6 轮能
+/// 成功只是因为它恰好与按键重叠。压到 3 秒后连接请求近乎常开：每轮 7.8 秒
+/// 开门 + 3 秒关门，按一次键就能撞上，同时仍留出等待、不退化成忙循环。
+const RECONNECT_ABSENT_MAX_DELAY: Duration = Duration::from_secs(3);
 /// 提前重连的安静窗下限（2026-10-13，issue #206 第三轮报障人真机实测）：
 /// 失败尝试**本身**会引发一条新的 HID arrival（`device_arrived`），而 arrival
 /// 每次都会清零退避——不加下限时两者互相喂养，形成 ~2 次/秒、18 分钟 2317 次
@@ -2785,10 +2796,22 @@ fn schedule_reconnect(
     reconnect_deadline: &mut Option<Instant>,
     reason: &str,
 ) {
-    let (attempt, delay) = backoff.schedule_next();
+    // 空口探测已经证明「无线电在工作、遥控器不在广播」时，唯一的出路是用户
+    // 按键唤醒它，等待没有收益——把上限压到秒级，让连接请求近乎常开
+    // （2026-12-11 现场，见 `RECONNECT_ABSENT_MAX_DELAY`）。
+    let cap = {
+        let snapshot = lock(state);
+        if snapshot.remote_absent {
+            RECONNECT_ABSENT_MAX_DELAY
+        } else {
+            RECONNECT_MAX_DELAY
+        }
+    };
+    let (attempt, delay) = backoff.schedule_next_capped(cap);
     gatt_note(format!(
-        "ble_reconnect phase=scheduled attempt={attempt} delay_ms={} reason_code=connection_failed",
-        delay.as_millis()
+        "ble_reconnect phase=scheduled attempt={attempt} delay_ms={} cap_ms={} reason_code=connection_failed",
+        delay.as_millis(),
+        cap.as_millis()
     ));
     *reconnect_deadline = Some(Instant::now() + delay);
     let mut snapshot = lock(state);
@@ -3920,14 +3943,7 @@ fn handle_audio(
                     let level_session = pipeline
                         .session_id()
                         .map_or_else(|| "unknown".to_owned(), |id| id.to_string());
-                    // 2026-12-10：原来两种失败共用 `aborted_enqueue_rejected`，现场分不出
-                    // 「队列满」与「代次/状态不匹配」，只能靠猜。这里按 error 拆开。
-                    let reason = match &error {
-                        PlatformError::AudioQueueOverflow => "aborted_enqueue_overflow",
-                        PlatformError::AudioSessionMismatch => "aborted_enqueue_mismatch",
-                        _ => "aborted_enqueue_rejected",
-                    };
-                    voice_level.log_and_reset(&level_session, reason);
+                    voice_level.log_and_reset(&level_session, "aborted_enqueue_rejected");
                     abort_voice_session(
                         session,
                         pipeline,
@@ -6290,24 +6306,27 @@ mod tests {
     }
 
     #[test]
-    fn advertisement_probe_runs_only_after_a_failure_streak() {
-        // 初始连接不做探测；第 5 次重连（约 60 秒失败）做第一次，之后每 10 次一次。
-        assert!(!should_probe_advertisement(false, 5));
+    fn advertisement_probe_runs_from_the_first_failure_onward() {
+        // 2026-12-11 现场：提示「按一下遥控器任意键」在第 5 次尝试（约 102 秒）
+        // 才出现，而链路在提示出现 6 秒后就建立——用户在前 100 秒没有任何
+        // 可执行信息。改为第 1 次失败（约 10 秒）就探测一次。
+        // 首次连接（attempt 0）仍不探测：不给正常首连凭空加 2.5 秒扫描。
+        assert!(!should_probe_advertisement(false, 1));
         assert!(!should_probe_advertisement(true, 0));
-        for attempt in 1..ADVERTISEMENT_PROBE_FIRST_ATTEMPT {
+        assert!(should_probe_advertisement(true, 1), "第 1 次失败就要出结论");
+        for attempt in [2, 3, 4, 5, 6, 9] {
             assert!(
                 !should_probe_advertisement(true, attempt),
-                "attempt {attempt} 不该探测"
+                "attempt {attempt} 不该重复探测"
             );
         }
-        assert!(should_probe_advertisement(true, 5));
         for attempt in [10, 20, 30, 40] {
             assert!(
                 should_probe_advertisement(true, attempt),
                 "attempt {attempt} 应该探测"
             );
         }
-        for attempt in [6, 7, 8, 9, 11, 15, 25] {
+        for attempt in [7, 8, 11, 15, 25] {
             assert!(
                 !should_probe_advertisement(true, attempt),
                 "attempt {attempt} 不该探测"
@@ -6651,6 +6670,50 @@ mod tests {
         let mut deadline = None;
         schedule_reconnect(&state, &mut backoff, &mut deadline, "模拟断连");
         assert!(lock(&state).remote_absent);
+    }
+
+    #[test]
+    fn absent_target_caps_the_reconnect_wait_to_seconds() {
+        // 已确认目标不在空口时，连接请求必须近乎常开：用户按一次键就能撞上，
+        // 而不是等完 30 秒空档才轮到自己（2026-12-11 现场，第 6 轮才撞上）。
+        let absent = Arc::new(Mutex::new(ConnectionSnapshot {
+            phase: ConnectionPhase::Reconnecting,
+            remote_absent: true,
+            ..ConnectionSnapshot::default()
+        }));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut deadline = None;
+        for _ in 0..6 {
+            schedule_reconnect(&absent, &mut backoff, &mut deadline, "模拟断连");
+        }
+        let remaining = deadline
+            .expect("必须排定下一次重连")
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining <= RECONNECT_ABSENT_MAX_DELAY,
+            "缺席态第 6 次仍要 ≤ {:?}，实际 {remaining:?}",
+            RECONNECT_ABSENT_MAX_DELAY
+        );
+        assert!(
+            remaining > Duration::from_millis(500),
+            "仍须留出等待，不能退化成忙循环（实际 {remaining:?}）"
+        );
+        assert_eq!(lock(&absent).reconnect_attempt, 6, "次数照常累加");
+
+        // 目标在场（未探测到缺席）时保持原退避：不得无条件把 30 秒压成 3 秒。
+        let present = Arc::new(Mutex::new(ConnectionSnapshot::default()));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut deadline = None;
+        for _ in 0..6 {
+            schedule_reconnect(&present, &mut backoff, &mut deadline, "模拟断连");
+        }
+        let remaining = deadline
+            .expect("必须排定下一次重连")
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining >= Duration::from_secs(29),
+            "在场时保持原退避上限，实际 {remaining:?}"
+        );
     }
 
     #[test]
