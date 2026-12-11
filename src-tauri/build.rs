@@ -19,10 +19,17 @@ fn main() {
         })
         .unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=SAYALL_SOURCE_REVISION={revision}");
+    let app_build = std::env::var("SAYALL_APP_BUILD")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| revision.chars().take(12).collect());
+    println!("cargo:rustc-env=SAYALL_APP_BUILD={app_build}");
     println!("cargo:rerun-if-changed=../.git/HEAD");
     println!("cargo:rerun-if-changed=../.git/refs");
     println!("cargo:rerun-if-changed=../.git/packed-refs");
     println!("cargo:rerun-if-env-changed=SAYALL_SOURCE_REVISION");
+    println!("cargo:rerun-if-env-changed=SAYALL_APP_BUILD");
     println!("cargo:rerun-if-env-changed=SAYALL_BUILD_CHANNEL");
     println!("cargo:rerun-if-env-changed=SAYALL_RELEASE_TAG");
     tauri_build::build()

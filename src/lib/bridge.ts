@@ -1290,6 +1290,36 @@ export async function getDiagnosticReport(): Promise<DiagnosticReport> {
   return invoke<DiagnosticReport>("get_diagnostic_report");
 }
 
+export type DiagnosticUploadConfiguration = "unavailable" | "configured" | "invalid";
+
+/**
+ * 诊断上传入口的可用性。公开构建 `available=false`，界面不渲染「发送诊断信息」；
+ * 只有私有构建注入 Sentry 传输层后才出现。
+ */
+export interface DiagnosticUploadState {
+  available: boolean;
+  configuration: DiagnosticUploadConfiguration;
+}
+
+export async function getDiagnosticUploadState(): Promise<DiagnosticUploadState> {
+  if (!isTauriRuntime()) {
+    return { available: false, configuration: "unavailable" };
+  }
+  return invoke<DiagnosticUploadState>("get_diagnostic_upload_state");
+}
+
+/** 记录摘要复制审计行；不携带摘要正文。 */
+export async function recordDiagnosticSummaryCopied(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("record_diagnostic_summary_copied");
+}
+
+/** 用户主动发送诊断信息；解析为实际提交的事件条数。失败时抛稳定错误码。 */
+export async function sendDiagnosticLogs(): Promise<number> {
+  if (!isTauriRuntime()) throw new Error("service_not_configured");
+  return invoke<number>("send_diagnostic_logs");
+}
+
 export function formatDiagnosticReport(
   report: DiagnosticReport,
   generatedAt = new Date().toISOString(),
