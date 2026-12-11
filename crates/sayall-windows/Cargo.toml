@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[example]]
+name = "siri_remote_probe"
+test = true
+
 [dependencies]
 sayall-core = { path = "../sayall-core" }
 chrono.workspace = true
