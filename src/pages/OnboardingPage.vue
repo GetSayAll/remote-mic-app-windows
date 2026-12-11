@@ -2001,6 +2001,13 @@ let imeCheckRunning = false;
  * 一类失败保留翻案通道，见 `settleLateTranscript`。
  */
 const voiceLateAccepted = ref(false);
+/**
+ * 失败卡是否已展示（2026-12-12 客户现场：微信输入法出字 2.4–10 s，3 s 判定后
+ * 失败卡先弹出、10 s 后才被迟到文字翻案，用户看到的是"失败后又变通过"）。
+ * `voice.no_transcript` 终态后先隐藏失败卡等 3 s，给迟到文字一个无声翻案窗口；
+ * 其余失败码立即展示。判定与日志仍按 3 s 窗口记 no_transcript。
+ */
+const voiceFailureCardVisible = ref(true);
 let voiceTracker: VoiceAttemptTracker | null = null;
 let voicePollTimer: number | null = null;
 let voicePollBusy = false;
@@ -2015,6 +2022,12 @@ let voiceTornEndLogged = false;
  * 超过 1 s 必须留痕（2026-11-25 现场 15–23 s 无任何日志可定位）。
  */
 const VOICE_SNAPSHOT_SLOW_MS = 1_000;
+/**
+ * 失败卡延迟展示（2026-12-12 客户现场）：3 s 判定出 `voice.no_transcript` 后，
+ * 失败卡先等 3 s 再展示——工具出字慢（2.4–10 s）时文字可在等待期内无声翻案。
+ * 复用迟到监视轮询计时，不新增定时器；到期展示时记 `failure_card_revealed`。
+ */
+const VOICE_FAILURE_CARD_DELAY_MS = 3_000;
 /** 终态时刻（迟到延迟毫秒的证据起点）。 */
 let voiceTerminalAt = 0;
 /** 迟到文字被物理键计数否掉后不再翻案（同一 attempt 只裁决一次）。 */
@@ -2031,14 +2044,45 @@ let voiceLastObservedVoiceState: VoiceSessionState = "idle";
 let voiceIdleAfterFailure = false;
 
 /** 第⑥步结果卡：迟到接受后按通过显示（attempt 本身的终态记录不改写）。 */
-const voiceStepResult = computed<"passed" | "failed" | null>(() =>
-  voiceLateAccepted.value ? "passed" : (voiceResult.value?.result ?? null),
-);
+const voiceStepResult = computed<"passed" | "failed" | null>(() => {
+  if (voiceLateAccepted.value) return "passed";
+  const terminal = voiceResult.value;
+  if (!terminal) return null;
+  // 等待期（2026-12-12）：no_transcript 终态已记，但失败卡先不展示。
+  if (
+    terminal.result === "failed" &&
+    terminal.code === "voice.no_transcript" &&
+    !voiceFailureCardVisible.value
+  ) {
+    return null;
+  }
+  return terminal.result;
+});
 
 /** 侧栏与诊断块共用的终态码：迟到接受后写 late_transcript（attempt 记录不变）。 */
-const voiceStepTerminalCode = computed(() =>
-  voiceLateAccepted.value ? "late_transcript" : (voiceResult.value?.code ?? null),
-);
+const voiceStepTerminalCode = computed(() => {
+  if (voiceLateAccepted.value) return "late_transcript";
+  const terminal = voiceResult.value;
+  if (
+    terminal?.result === "failed" &&
+    terminal.code === "voice.no_transcript" &&
+    !voiceFailureCardVisible.value
+  ) {
+    return null;
+  }
+  return terminal?.code ?? null;
+});
+
+/** 等待期（2026-12-12）：no_transcript 终态已记、失败卡尚未展示，页面显示等待文案。 */
+const voiceFailureCardPending = computed(() => {
+  const terminal = voiceResult.value;
+  return (
+    !voiceLateAccepted.value &&
+    terminal?.result === "failed" &&
+    terminal.code === "voice.no_transcript" &&
+    !voiceFailureCardVisible.value
+  );
+});
 
 const voiceToolLabel = computed(() => {
   switch (stagedTool.value) {
@@ -2156,6 +2200,7 @@ async function startVoiceTestSession(): Promise<void> {
   voiceLateRefusedManual = false;
   voiceTerminalAt = 0;
   voiceFailureMessage.value = "";
+  voiceFailureCardVisible.value = true;
   voicePhase.value = "waiting_start";
   voiceSnapshotErrorLogged = false;
   voiceTornEndLogged = false;
@@ -2288,6 +2333,8 @@ async function settleLateTranscript(): Promise<void> {
     });
   } else if (count > 0) {
     voiceLateRefusedManual = true;
+    // 用户自己打了字：不再等待迟到文字，失败卡立即展示（2026-12-12）。
+    voiceFailureCardVisible.value = true;
     reportOnboardingEvent({
       kind: "voice_attempt",
       result: "failed",
@@ -2316,6 +2363,27 @@ async function settleLateTranscript(): Promise<void> {
   }
 }
 
+/**
+ * 失败卡延迟展示到期（2026-12-12 客户现场）：`voice.no_transcript` 终态后先等
+ * `VOICE_FAILURE_CARD_DELAY_MS`，迟到的文字可在等待期内无声翻案；到期仍无文字
+ * 才把失败卡展示出来。复用迟到监视轮询，不新增定时器（离开步骤由轮询清理收口）。
+ */
+function maybeRevealDelayedVoiceFailure(serial: number, tracker: VoiceAttemptTracker): void {
+  if (voiceFailureCardVisible.value) return;
+  if (serial !== voiceAttemptSerial || voiceTracker !== tracker) return;
+  if (voiceResult.value?.result !== "failed" || voiceLateAccepted.value) return;
+  const waited = Date.now() - voiceTerminalAt;
+  if (waited < VOICE_FAILURE_CARD_DELAY_MS) return;
+  voiceFailureCardVisible.value = true;
+  reportOnboardingEvent({
+    kind: "voice_attempt",
+    result: "unknown",
+    reason: "failure_card_revealed",
+    step: "voice_test",
+    detail: `after_${Math.round(waited)}`,
+  });
+}
+
 async function pollVoiceTest(): Promise<void> {
   if (voicePollBusy) return;
   const tracker = voiceTracker;
@@ -2327,7 +2395,11 @@ async function pollVoiceTest(): Promise<void> {
       // 迟到监视：只读输入框现值（不发快照 IPC）；仅「没看到文字」的失败可翻案。
       if (voiceResult.value?.code === "voice.no_transcript" && !voiceLateAccepted.value) {
         const late = voiceTestRef.value?.readValue() ?? "";
-        if (late.trim() !== "") await settleLateTranscript();
+        if (late.trim() !== "") {
+          await settleLateTranscript();
+          return;
+        }
+        maybeRevealDelayedVoiceFailure(serial, tracker);
         return;
       }
       // 失败卡期间再按遥控器语音键 = 用户想再试一次（2026-12-06 现场）：文字会
@@ -2452,6 +2524,11 @@ async function pollVoiceTest(): Promise<void> {
 }
 
 function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
+  // 2026-12-12 客户现场：慢转写时 no_transcript 先进入无声等待期，失败卡延迟展示
+  // （见 VOICE_FAILURE_CARD_DELAY_MS）；判定与日志仍按 3 s 窗口记终态。
+  voiceFailureCardVisible.value = !(
+    terminal.result === "failed" && terminal.code === "voice.no_transcript"
+  );
   voiceResult.value = terminal;
   voicePhase.value = "terminal";
   voiceTerminalAt = Date.now();
@@ -2794,6 +2871,7 @@ async function retryVoiceTest(): Promise<void> {
             :phase="voicePhase"
             :result="voiceStepResult"
             :failure-message="voiceFailureMessage"
+            :waiting-delayed-failure="voiceFailureCardPending"
             :focused="voiceFocused"
             :tool-label="voiceToolLabel"
             :hotkey-text="hotkeyLabel"
