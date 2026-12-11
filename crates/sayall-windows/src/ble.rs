@@ -889,6 +889,8 @@ fn worker_loop(
     let mut preferred_device_id: Option<String> = None;
     let mut system_suspended = false;
     let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+    // 缺席态连续短扫描的计数（每 N 次折算一次「重连次数」，见 `schedule_absent_scan`）。
+    let mut gate_scans: u32 = 0;
     let mut held_hotkey: Option<KeyChord> = None;
     // 设备级虚拟键盘（broker）持有的本轮语音手势；与 held_hotkey 一样必须
     // 在停止/中止/断连/退出路径成对释放（§5.11 的来源隔离）。
@@ -1041,6 +1043,14 @@ fn worker_loop(
                                             &mut backoff,
                                             &mut reconnect_deadline,
                                             &error,
+                                        );
+                                    } else if take_gate_skipped() {
+                                        // 扫描门跳过：连续短扫描，不退避空等。
+                                        schedule_absent_scan(
+                                            &state,
+                                            &mut backoff,
+                                            &mut reconnect_deadline,
+                                            &mut gate_scans,
                                         );
                                     } else {
                                         schedule_reconnect(
@@ -1975,10 +1985,17 @@ fn attempt_connection(
             attempt: reconnect_attempt,
         });
         if let Some(address) = bluetooth_address_from_device_id(device_id) {
+            // 缺席态用短窗口：这一轮本来就不开门，扫描只为「见到广告立即连」。
+            let probe_window = if absent_known {
+                advertisement_probe::PROBE_WINDOW_ABSENT
+            } else {
+                advertisement_probe::PROBE_WINDOW
+            };
             match advertisement_probe::probe_with_timeout(
                 reconnect_attempt,
                 address,
                 stop_probe_on_target || absent_known,
+                probe_window,
             ) {
                 Ok(observation) => {
                     probed_remote_absent = Some(observation.target_absent());
@@ -2008,6 +2025,9 @@ fn attempt_connection(
             "ble_connect phase=skipped reason=target_absent_gate attempt={reconnect_attempt} elapsed_ms={}",
             attempt_started.elapsed().as_millis()
         ));
+        // 标记「这次失败是扫描门跳过的，不是真的连不上」：调用方据此改用短间隔
+        // 连续扫描，而不是按 2/3 秒退避空等（2026-12-11 22:51 现场）。
+        GATE_SKIPPED.store(true, std::sync::atomic::Ordering::Relaxed);
         return Err(skip_error);
     }
     let previous = reconnecting.then(|| lock(state).clone());
@@ -2854,6 +2874,47 @@ fn default_connection_error_text(error: &PlatformError, reconnecting: bool) -> S
         }
         _ => error.to_string(),
     }
+}
+
+/// 本轮失败是「扫描门跳过」而不是真的连不上（见 `attempt_connection` 的
+/// `target_absent_gate`）。只有一个 BLE worker 线程读写它。
+static GATE_SKIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn take_gate_skipped() -> bool {
+    GATE_SKIPPED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 缺席态连续扫描的重试间隔。扫描本身已经占满窗口，这里只留一点让无线电喘息；
+/// 与 `PROBE_WINDOW_ABSENT` 合起来一轮约 1 秒（2026-12-11 22:51 现场：
+/// 原来一轮 = 2.5 秒扫描 + 2/3 秒退避，用户按键最多要多等 5 秒）。
+const GATE_RETRY_DELAY: Duration = Duration::from_millis(150);
+/// 每 N 次短扫描推进一次「重连次数」。保持与旧节奏（约 5.5 秒一轮）同一时间尺度，
+/// 这样「删除配对」排查卡的 attempt 门槛不会因为扫描变快而提前触发。
+const GATE_SCANS_PER_ATTEMPT: u32 = 6;
+
+/// 缺席态的下一轮：短间隔连续扫描，不计一次「真正的失败」。
+fn schedule_absent_scan(
+    state: &Arc<Mutex<ConnectionSnapshot>>,
+    backoff: &mut ReconnectBackoff,
+    reconnect_deadline: &mut Option<Instant>,
+    gate_scans: &mut u32,
+) {
+    *gate_scans = gate_scans.saturating_add(1);
+    let attempt = if *gate_scans >= GATE_SCANS_PER_ATTEMPT {
+        *gate_scans = 0;
+        backoff.schedule_next_capped(RECONNECT_ABSENT_MAX_DELAY).0
+    } else {
+        lock(state).reconnect_attempt
+    };
+    *reconnect_deadline = Some(Instant::now() + GATE_RETRY_DELAY);
+    let mut snapshot = lock(state);
+    snapshot.phase = ConnectionPhase::Reconnecting;
+    apply_input_connection_phase(snapshot.phase);
+    snapshot.remote_absent = true;
+    snapshot.reconnect_attempt = attempt;
+    snapshot.last_error = Some(
+        "暂时没找到小米语音遥控器（它可能还在休眠）。按一下遥控器任意键即可立即唤醒。".to_owned(),
+    );
 }
 
 fn schedule_reconnect(
@@ -6412,6 +6473,26 @@ mod tests {
                 "attempt {attempt} 不该探测"
             );
         }
+    }
+
+    #[test]
+    fn absent_scan_cadence_keeps_the_repair_card_timing() {
+        // 短扫描不能让「删除配对」排查卡提前触发：6 次短扫描 ≈ 6.3 秒，
+        // 与旧的 2.5 秒扫描 + 3 秒退避同一时间尺度（2026-12-11 22:51 现场）。
+        let per_round = advertisement_probe::PROBE_WINDOW_ABSENT + GATE_RETRY_DELAY;
+        let cadence = per_round * GATE_SCANS_PER_ATTEMPT;
+        assert!(
+            cadence >= Duration::from_secs(3) && cadence <= Duration::from_secs(9),
+            "折算节奏 {cadence:?} 偏离旧节奏太多"
+        );
+        assert!(
+            GATE_RETRY_DELAY >= Duration::from_millis(50),
+            "仍须留出间隔，不能退化成忙循环"
+        );
+        assert!(
+            advertisement_probe::PROBE_WINDOW_ABSENT < advertisement_probe::PROBE_WINDOW,
+            "缺席态窗口必须短于常规探测窗口"
+        );
     }
 
     #[test]

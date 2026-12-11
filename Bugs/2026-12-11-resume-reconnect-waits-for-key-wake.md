@@ -96,6 +96,19 @@
   避免扫描不可用导致死循环。
 - 见到目标广告时不跳过，继续正常连接流程——门在 0.1 秒内打开。
 
+**修复 F（同日 22:51 真机现场追加）**：
+
+第三次真机睡眠（18.4 分钟）显示修复 E 生效：两轮 `ble_connect phase=skipped
+reason=target_absent_gate`，唤醒→连上 12.2 秒、→就绪 14.4 秒。但每轮之间仍按 2/3 秒退避
+空等，用户按键最多要多等一个完整周期。
+
+- `advertisement_probe` 新增 `PROBE_WINDOW_ABSENT = 900ms`，缺席态用短窗口扫描；
+  `AdvertisementProbe` 增加 `window_ms` 字段，日志能区分两种窗口。
+- `attempt_connection` 的扫描门跳过会置 `GATE_SKIPPED` 标记；worker 据此走
+  `schedule_absent_scan`：**150 ms 后立即重扫**，不再退避空等。每 6 次短扫描折算一次
+  「重连次数」（约 6.3 秒，与旧的 2.5s 扫描 + 3s 退避同一尺度），保证「删除配对」排查卡
+  的 attempt 门槛不因扫描变快而提前触发。
+
 **未包含在本修复内**（后续）：① 恢复期两次 5 秒清理超时并行化；② 恢复期内的语音键仍会被
 `link_guard` 吞掉（真机 13:40:51.8 与 52.0 两次按下全部 `swallow=1 session=0`，且无任何提示）。
 自动补一次会话在协议上不成立——遥控器的 ATVV `start` 只在本机已建立控制通道时才发出，
