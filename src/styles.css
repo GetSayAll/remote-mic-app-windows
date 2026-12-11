@@ -1291,9 +1291,11 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   min-height: 0;
   overflow-y: auto;
   /* 2026-12-09：顶部固定区已增高 8px，这里保留原有 10px 起始间距；
-     底栏删除后给内容底部留 8px 呼吸空间。 */
-  padding-top: 10px;
-  padding-bottom: 8px;
+     底栏删除后给内容底部留 8px 呼吸空间。
+     2026-12-11：左右各留 3px。两列卡片贴画布边（left/right: 0），而本容器
+     overflow 的裁剪边就是自身 padding box 边——按键触发时卡片外扩 2px 的
+     橙色闪烁描边会被左右裁掉（外侧按下的框看起来缺一条边）。 */
+  padding: 10px 3px 8px;
 }
 .mapping-header-copy {
   flex: 1 1 auto;
