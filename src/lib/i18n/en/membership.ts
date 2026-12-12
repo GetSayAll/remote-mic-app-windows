@@ -15,7 +15,6 @@ export default {
   "一次购买，解锁当前版本的 Plus 权益":
     "One purchase unlocks Plus for the current version",
   "一键输入常用文字": "Enter saved text with one button",
-  "会员即将到期": "Membership expiring soon",
   "会员服务已更新，请升级应用后再试。":
     "The membership service has been updated. Upgrade the app and try again.",
   "会员服务返回的数据不完整，请点「刷新」重试。":
