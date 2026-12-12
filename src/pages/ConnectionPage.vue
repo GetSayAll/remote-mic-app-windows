@@ -1013,6 +1013,16 @@ const phaseDetail = computed(() => {
       ? t("刚才那一下没赶上连接建立，现在已经就绪，再按一次语音键即可。")
       : t("正在连接，刚才按下的那一下没赶上；稍等一下再按语音键。");
   }
+  // 链路正在建立（遥控器已经在场）：这时绝不能说「暂时没找到遥控器」——
+  // 那句会让人反复按键去「唤醒」一个正在连接中的遥控器（2026-12-13 01:51 现场：
+  // 唤醒后 3.6 秒的建立期里，界面显示的是「没找到」，用户连按三次）。
+  if (
+    connection.value.phase === "connecting" ||
+    connection.value.phase === "discovering" ||
+    connection.value.phase === "awaiting_capabilities"
+  ) {
+    return t("正在连接遥控器，约 3 秒后就绪；稍等一下再按语音键。");
+  }
   if (connection.value.lastError) {
     // 原始错误只进控制台（排查用），界面显示与当前语言一致的一句短句。
     if (loggedConnectionError !== connection.value.lastError) {

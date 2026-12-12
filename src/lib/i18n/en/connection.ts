@@ -164,6 +164,8 @@ export default {
   "睡眠唤醒后自动重连": "Reconnects after sleep",
   "语音功能已就绪，按住遥控器语音键就能说话":
     "Voice is ready. Hold the remote's voice button and speak.",
+  "正在连接遥控器，约 3 秒后就绪；稍等一下再按语音键。":
+    "Connecting to the remote — ready in about 3 seconds. Wait a moment before pressing the voice button.",
   "正在连接，刚才按下的那一下没赶上；稍等一下再按语音键。":
     "Still connecting — that press arrived too early. Please wait a moment, then press the voice button again.",
   "刚才那一下没赶上连接建立，现在已经就绪，再按一次语音键即可。":
