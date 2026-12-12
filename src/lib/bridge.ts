@@ -6,14 +6,12 @@ import { effectiveLanguage, type EffectiveLanguage } from "./language-state";
 
 export const VB_CABLE_DOWNLOAD_URL = "https://vb-audio.com/Cable/";
 
-/** iOS App Store 入口；与 Mac `AppLinks.iOSAppStore(for:)` 同一条链接。 */
-export const IOS_APP_STORE_URL_ZH =
-  "https://apps.apple.com/app/%E6%97%A0%E7%BA%BF%E9%BA%A6/id6797208067";
-export const IOS_APP_STORE_URL_EN =
-  "https://apps.apple.com/app/sayall/id6797208067";
+/** iOS App Store 入口（2026-12-12 用户指定：统一使用 cn 商店链接）。 */
+export const IOS_APP_STORE_URL =
+  "https://apps.apple.com/cn/app/sayall/id6797208067";
 
 export function iosAppStoreUrl(): string {
-  return effectiveLanguage.value === "en" ? IOS_APP_STORE_URL_EN : IOS_APP_STORE_URL_ZH;
+  return IOS_APP_STORE_URL;
 }
 
 export async function openIOSAppStore(): Promise<void> {

@@ -314,6 +314,8 @@ export default {
   "没能打开这个应用。请确认它还在电脑上，或重新选择应用后再试。":
     "Could not open this app. Check that it is still on this PC, or choose the app again and retry.",
   "上一个按键动作没有完成，请再试一次。": "The last button action did not finish. Try again.",
+  "打开常用语需要 Plus 会员，开通会员后就能使用。":
+    "Open Common Phrases requires Plus membership. Subscribe to use it.",
   "有按键没能送达：当前窗口的应用以管理员身份运行时，Windows 会拦截无线麦发送的按键。请取消它的“以管理员身份运行”后再试。":
     "Some button presses could not be delivered: when the app in the current window runs as administrator, Windows blocks the keys SayAll sends. Turn off \u201cRun as administrator\u201d for that app and try again.",
 } as Record<string, string>;

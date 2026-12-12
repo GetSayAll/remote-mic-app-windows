@@ -172,6 +172,8 @@ pub struct RecommendationsState {
     theme: Mutex<String>,
     /// 当前页面使用的语言（`zh-Hans` / `en`）；切语言必须重新导航。
     language: Mutex<String>,
+    /// 用户在推荐页点击的商务合作 mailto；等待弹窗里的动作消费。
+    pending_mailto: Mutex<Option<String>>,
     /// 本次 App 发起的导航成功后是否清空 WebView 历史。
     ///
     /// 重试/应用内换主题或语言/首次加载不是「用户浏览过的上一页」，不应成为
@@ -211,6 +213,87 @@ struct PageStateEvent {
     status: &'static str,
     reason: Option<&'static str>,
     can_go_back: Option<bool>,
+}
+
+/// 推荐页商务合作 mailto：交给主界面弹窗确认，不直接打开系统处理器。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MailtoFallbackEvent {
+    email: String,
+    subject: Option<String>,
+}
+
+/// mailto 地址与主题（供弹窗展示与后续打开）。
+fn mailto_parts(url: &Url) -> Option<(String, Option<String>)> {
+    if url.scheme() != "mailto" {
+        return None;
+    }
+    let email = url.path().trim().trim_matches('/');
+    if email.is_empty() || email.len() > 320 {
+        return None;
+    }
+    let subject = url
+        .query_pairs()
+        .find(|(key, _)| key == "subject")
+        .map(|(_, value)| value.into_owned());
+    Some((email.to_owned(), subject))
+}
+
+/// 把 mailto 点击转成主界面弹窗事件：保存待处理地址并通知前端。
+fn queue_mailto_fallback(app: &AppHandle, url: &Url) {
+    let Some((email, subject)) = mailto_parts(url) else {
+        log(format!(
+            "event=mailto_fallback phase=queued result=failed reason=invalid_mailto"
+        ));
+        return;
+    };
+    let state = app.state::<RecommendationsState>();
+    if let Ok(mut slot) = state.pending_mailto.lock() {
+        *slot = Some(url.as_str().to_owned());
+    }
+    let _ = app.emit(
+        "recommendations-mailto",
+        MailtoFallbackEvent {
+            email: email.clone(),
+            subject,
+        },
+    );
+    log(format!(
+        "event=mailto_fallback phase=queued result=passed email={email}"
+    ));
+}
+
+/// 弹窗动作：打开邮件应用 / 打开默认应用设置 / 取消。
+#[tauri::command]
+pub fn open_recommendations_mailto(app: AppHandle, action: String) -> Result<(), String> {
+    let state = app.state::<RecommendationsState>();
+    let pending = state
+        .pending_mailto
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    match action.as_str() {
+        "open" => {
+            let url = pending.ok_or_else(|| "no_pending_mailto".to_owned())?;
+            app.opener()
+                .open_url(url, None::<&str>)
+                .map_err(|_| "open_mailto_failed".to_owned())?;
+            log("event=mailto_fallback action=open result=passed".to_owned());
+            Ok(())
+        }
+        "settings" => {
+            app.opener()
+                .open_url("ms-settings:defaultapps", None::<&str>)
+                .map_err(|_| "open_mail_settings_failed".to_owned())?;
+            log("event=mailto_fallback action=settings result=passed".to_owned());
+            Ok(())
+        }
+        "dismiss" => {
+            log("event=mailto_fallback action=dismiss result=passed".to_owned());
+            Ok(())
+        }
+        _ => Err("unknown_mailto_action".to_owned()),
+    }
 }
 
 fn log(message: String) {
@@ -480,22 +563,46 @@ fn browser_destination(current: Option<&Url>, language: &str) -> Url {
     target
 }
 
+/// 站外链接是否允许交给系统打开：https 与 mailto（推荐页「商务合作」是
+/// `mailto:support@sayall.app`，对齐 Mac 用系统默认邮件客户端）。
+fn is_openable_external(url: &Url) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match url.scheme() {
+        "https" => url.host_str().is_some(),
+        // 邮件地址在 path 里；不允许空地址或只带 query 的 mailto。
+        "mailto" => !url.path().is_empty(),
+        _ => false,
+    }
+}
+
+/// 站外导航分流：mailto 走弹窗确认，其余 https 交给系统浏览器。
+fn handle_external_navigation(app: &AppHandle, url: &Url) {
+    if url.scheme() == "mailto" {
+        queue_mailto_fallback(app, url);
+    } else {
+        open_external(app, url);
+    }
+}
+
 fn open_external(app: &AppHandle, url: &Url) {
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
+    if !is_openable_external(url) {
         log(format!(
             "event=navigation_blocked result=blocked reason=unsupported_url scheme={}",
             url.scheme()
         ));
         return;
     }
+    let action = if url.scheme() == "mailto" {
+        "mail"
+    } else {
+        "browser"
+    };
     match app.opener().open_url(url.as_str(), None::<&str>) {
-        Ok(()) => log("event=external_link action=browser result=passed".to_owned()),
+        Ok(()) => log(format!("event=external_link action={action} result=passed")),
         Err(error) => log(format!(
-            "event=external_link action=browser result=failed error={error}"
+            "event=external_link action={action} result=failed error={error}"
         )),
     }
 }
@@ -757,7 +864,7 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
         // 交给系统浏览器（见 attach_navigation_observers），这里不再自动开浏览器。
         .on_navigation(|url| is_allowed_navigation(url))
         .on_new_window(move |url, _features| {
-            open_external(&new_window_app, &url);
+            handle_external_navigation(&new_window_app, &url);
             tauri::webview::NewWindowResponse::Deny
         });
 
@@ -1064,7 +1171,7 @@ fn attach_navigation_observers(webview: &Webview, app: AppHandle) -> Result<(), 
                 let user_gesture = user_initiated_read && user_initiated.as_bool();
                 if user_gesture {
                     if let Ok(url) = parsed.as_ref() {
-                        open_external(&starting_app, url);
+                        handle_external_navigation(&starting_app, url);
                     }
                 }
                 log(format!(
@@ -1604,6 +1711,33 @@ mod tests {
             browser_destination(Some(&blank), "en").as_str(),
             "https://sayall.app/en/recommendations/"
         );
+    }
+
+    #[test]
+    fn external_links_allow_https_and_safe_mailto_only() {
+        for allowed in [
+            "https://sayall.app/",
+            "https://github.com/GetSayAll/sayall-market",
+            "mailto:support@sayall.app",
+            "mailto:support@sayall.app?subject=SayAll%20%E5%95%86%E5%8A%A1%E5%90%88%E4%BD%9C",
+        ] {
+            assert!(
+                is_openable_external(&Url::parse(allowed).unwrap()),
+                "{allowed}"
+            );
+        }
+        for blocked in [
+            "http://sayall.app/",
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+            "mailto:",
+            "https://user:pass@sayall.app/",
+        ] {
+            assert!(
+                !is_openable_external(&Url::parse(blocked).unwrap()),
+                "{blocked}"
+            );
+        }
     }
 
     /// 迟到/不匹配的完成事件不能清掉当前等待中的导航。

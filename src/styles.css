@@ -1,11 +1,13 @@
-/* 品牌字：与 Mac `BrandFont` 同源（Oxanium SemiBold）。中文按后两级回退到
+/* 品牌字：Oxanium（与 Mac `BrandFont` 同源）。中文按后两级回退到
    Segoe UI / 微软雅黑，拉丁字（SayAll）使用 Oxanium。字体文件与 OFL 许可见
-   `public/fonts/`，第三方声明见 THIRD_PARTY_NOTICES.md。 */
+   `public/fonts/`，第三方声明见 THIRD_PARTY_NOTICES.md。
+   可变字重 600–800：品牌标记维持 SemiBold（600），标题里的 SayAll 跟随
+   相邻中文取 Bold（700），不再出现和雅黑粗体不一致的笔画粗细。 */
 @font-face {
   font-family: "Oxanium";
-  src: url("/fonts/oxanium-semibold.ttf") format("truetype");
+  src: url("/fonts/oxanium-wght.ttf") format("truetype");
   font-style: normal;
-  font-weight: 600;
+  font-weight: 600 800;
   font-display: swap;
 }
 
