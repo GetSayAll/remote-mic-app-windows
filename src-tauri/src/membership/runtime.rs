@@ -249,13 +249,21 @@ pub trait MembershipRuntime: std::fmt::Debug + Send + Sync {
     /// 主动刷新（进入前台、用户点刷新）。失败返回稳定错误码。
     fn refresh(&self) -> Result<MembershipSnapshot, MembershipError>;
 
-    /// 被动刷新（自动读取：进入会员页、支付成功后的跟进）。
+    /// 被动刷新（自动读取：支付成功后的跟进）。
     ///
     /// 与 [`Self::refresh`] 相同，但沿用服务端的 NowPay 访问缓存：产品基线
     /// 规定只有用户手动刷新才触发强制对账。默认实现退回主动刷新，未升级的
     /// 私有组件无需改动即可继续工作。
     fn refresh_passive(&self) -> Result<MembershipSnapshot, MembershipError> {
         self.refresh()
+    }
+
+    /// 进入会员页的自动读取（Mac 7 天租约机制）。
+    ///
+    /// 已验签租约仍有效时不联网，直接返回宿主缓存；只有到期续期或发现窗口
+    /// 才走被动刷新。默认实现退回被动刷新，旧私有组件保持原来的进页读取行为。
+    fn refresh_if_due(&self) -> Result<MembershipSnapshot, MembershipError> {
+        self.refresh_passive()
     }
 
     /// 给邮箱发一封登录验证码。
