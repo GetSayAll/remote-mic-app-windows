@@ -15,8 +15,12 @@ Set-StrictMode -Version Latest
 #   1. perMachine + 旧 perUser 残留  -> 删除
 #   2. perMachine + 其他 App 的关联   -> 不动
 #   3. perMachine + 没有任何关联      -> 空操作
-#   4. perUser 构建 + 旧路径关联      -> 不动（perUser 的有效关联）
-# 另外静态断言清理宏已挂进 NSIS_HOOK_POSTINSTALL。
+#   4. currentUser 构建 + 旧路径关联 -> 不动（perUser 安装的有效关联）
+# 另外静态断言清理宏已挂进 NSIS_HOOK_POSTINSTALL，且位于旧 perUser 清理之后。
+#
+# 夹具的 include/!define 顺序与真实 installer.nsi 一致（先 include 钩子，
+# 后定义 PRODUCTNAME/INSTALLMODE 等）：钩子宏体内的 !if 必须延迟到插入期
+# 求值，否则 perMachine 分支会静默消失、清理永远不执行。
 #
 # 脚本会保存并恢复当前用户的 HKCU\Software\Classes\.sayall 默认值；测试用的
 # ProgID 使用随机名，不会碰用户的真实关联。
@@ -110,6 +114,8 @@ function New-Harness([string]$name, [string]$installMode) {
     $nsiPath = Join-Path $workDirectory ($name + ".nsi")
     $exePath = Join-Path $workDirectory ($name + ".exe")
     $hooksInclude = $hooksPath.Replace("/", "\")
+    # 与 installer.nsi 一致：钩子先 include，!define 在后。宏体内的 !if 与
+    # 变量必须在插入期解析，这个顺序把"定义期求值"的退化路径暴露成本用例失败。
     $lines = @(
         'Unicode true'
         '!include "LogicLib.nsh"'
@@ -118,13 +124,13 @@ function New-Harness([string]$name, [string]$installMode) {
         'InstallDir "$TEMP\SayAllFileAssociationHarness"'
         'RequestExecutionLevel user'
         'SilentInstall silent'
+        ('!include "{0}"' -f $hooksInclude)
         ('!define PRODUCTNAME "{0}"' -f $productName)
         '!define MAINBINARYNAME "sayall-windows-app"'
         ('!define INSTALLMODE "{0}"' -f $installMode)
         '!define UNINSTKEY "Software\SayAllFileAssociationHarness\Uninstall"'
         '!define MANUKEY "Software\SayAllFileAssociationHarness"'
         '!define MANUPRODUCTKEY "Software\SayAllFileAssociationHarness\Product"'
-        ('!include "{0}"' -f $hooksInclude)
         'Section "Main"'
         '  DetailPrint "SayAll file association harness"'
         '  !insertmacro SayAllRemoveLegacyUserFileAssociation'
@@ -134,8 +140,9 @@ function New-Harness([string]$name, [string]$installMode) {
     [IO.File]::WriteAllText($nsiPath, $content, (New-Object System.Text.UTF8Encoding($true)))
     $stdoutPath = Join-Path $workDirectory ($name + ".stdout.log")
     $stderrPath = Join-Path $workDirectory ($name + ".stderr.log")
+    # Start-Process 不自动给参数加引号：路径含空格时必须自己带引号。
     $process = Start-Process -FilePath $makensis `
-        -ArgumentList @("/INPUTCHARSET", "UTF8", "/V2", $nsiPath) `
+        -ArgumentList @("/INPUTCHARSET", "UTF8", "/V2", ('"{0}"' -f $nsiPath)) `
         -Wait -PassThru -NoNewWindow `
         -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
     if ($process.ExitCode -ne 0) {
@@ -195,11 +202,14 @@ try {
         $postBody = $hooksText.Substring($postIndex, $postEnd - $postIndex)
     }
     Assert ($hooksText.Contains("!macro SayAllRemoveLegacyUserFileAssociation")) "installer-hooks.nsh 定义了清理宏"
-    Assert ($postBody.Contains("!insertmacro SayAllRemoveLegacyUserFileAssociation")) "POSTINSTALL 调用了清理宏"
+    $legacyCallIndex = $postBody.IndexOf("!insertmacro SayAllRemoveLegacyPerUserInstall")
+    $cleanupCallIndex = $postBody.IndexOf("!insertmacro SayAllRemoveLegacyUserFileAssociation")
+    Assert ($cleanupCallIndex -ge 0) "POSTINSTALL 调用了清理宏"
+    Assert ($legacyCallIndex -ge 0 -and $cleanupCallIndex -gt $legacyCallIndex) "清理排在旧 perUser 清理之后"
 
-    Write-Host "[2/6] 编译安装器夹具（perMachine / perUser）"
+    Write-Host "[2/6] 编译安装器夹具（perMachine / currentUser）"
     $machineHarness = New-Harness "harness-permachine" "perMachine"
-    $userHarness = New-Harness "harness-peruser" "perUser"
+    $userHarness = New-Harness "harness-currentuser" "currentUser"
     Write-Host ("  编译通过：{0} / {1}" -f (Split-Path -Leaf $machineHarness), (Split-Path -Leaf $userHarness))
 
     Write-Host "[3/6] perMachine + 旧 perUser 残留 -> 应删除"
@@ -221,11 +231,11 @@ try {
     Assert ($null -eq (Get-SayallExtensionDefault)) "没有关联时保持无默认值"
     Assert (-not (Test-RegistryKeyExists ("Software\Classes\" + $testProgId))) "没有关联时不产生 ProgID"
 
-    Write-Host "[6/6] perUser 构建 + 旧路径关联 -> 不动"
+    Write-Host "[6/6] currentUser 构建 + 旧路径关联 -> 不动"
     Set-AssociationFixture $testProgId $legacyCommand
     Invoke-Harness $userHarness
-    Assert ((Get-SayallExtensionDefault) -eq $testProgId) "perUser 构建不清理关联"
-    Assert ((Get-AssociationCommand $testProgId) -eq $legacyCommand) "perUser 构建不改动打开命令"
+    Assert ((Get-SayallExtensionDefault) -eq $testProgId) "currentUser 构建不清理关联"
+    Assert ((Get-AssociationCommand $testProgId) -eq $legacyCommand) "currentUser 构建不改动打开命令"
     Remove-AssociationFixture $testProgId
 } finally {
     try { Remove-AssociationFixture $testProgId } catch { }
