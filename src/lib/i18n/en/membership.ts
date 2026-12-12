@@ -112,8 +112,6 @@ export default {
   "已开通": "Active",
   "已购用户的权益继续有效；请稍后重新加载。":
     "Existing purchases remain active. Reload later.",
-  "已退出登录。会员权益不受影响。":
-    "Signed out. Your membership is unaffected.",
   "常用语": "Common Phrases",
   "常用语、键位方案与微信小程序":
     "Common phrases, button profiles, and WeChat Mini Program",
@@ -265,6 +263,4 @@ export default {
   "测试环境": "Test environment",
   "iPhone 目前仅支持中国大陆地区苹果账号支付":
     "iPhone purchases currently support only Apple accounts from mainland China.",
-  "已在本机退出登录。网络恢复后，将完成账号退出。":
-    "Signed out on this PC. Account sign-out will finish when the connection returns.",
 } as Record<string, string>;
