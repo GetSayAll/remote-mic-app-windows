@@ -601,9 +601,48 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ${EndIf}
 !macroend
 
+; ── 旧 perUser 版 `.sayall` 关联残留清理（2026-12-13）──────────────────────
+;
+; perUser 版安装器的文件关联写在 HKCU；切换到 perMachine 后正式关联写在 HKLM。
+; Explorer 解析双击时 HKCU 优先，旧命令指向已被删除的 `%LOCALAPPDATA%` 旧 exe，
+; 用户双击 `.sayall` 毫无反应（2026-12-13 现场：HKCU 指向已删除的
+; `%LOCALAPPDATA%\无线麦 SayAll\sayall-windows-app.exe`，盖住 HKLM 的正式关联）。
+; 只在命令与 perUser 默认安装路径逐字一致时删除；用户自定义关联、指向当前
+; 安装的关联一律不动。只对 perMachine 构建生效：perUser 安装的 $INSTDIR 本身
+; 就在 `%LOCALAPPDATA%`，无差别清理会把用户自己的有效关联删掉。
+;
+; 注意：本宏用 `ReadEnvStr LOCALAPPDATA` 而不是 `$LOCALAPPDATA`——perMachine
+; 安装器运行在 `SetShellVarContext all` 下，NSIS 会把 `$LOCALAPPDATA` 解析成
+; `C:\ProgramData`（见 installer.nsi 的 SayAllUserScopeBegin 注释）。
+!macro SayAllRemoveLegacyUserFileAssociation
+  !if "${INSTALLMODE}" == "perMachine"
+    Push $R1
+    Push $R2
+    Push $R3
+    ReadEnvStr $R3 "LOCALAPPDATA"
+    ReadRegStr $R1 HKCU "Software\Classes\.sayall" ""
+    ${If} $R1 != ""
+      ReadRegStr $R2 HKCU "Software\Classes\$R1\shell\open\command" ""
+      StrCmpS $R2 "$\"$R3\${PRODUCTNAME}\${MAINBINARYNAME}.exe$\" $\"%1$\"" sayall_stale_assoc_hit sayall_stale_assoc_done
+    sayall_stale_assoc_hit:
+      DetailPrint "Removing a stale per-user .sayall file association..."
+      DeleteRegKey HKCU "Software\Classes\$R1"
+      DeleteRegValue HKCU "Software\Classes\.sayall" ""
+      DeleteRegValue HKCU "Software\Classes\.sayall" "$R1_backup"
+      DeleteRegKey /ifempty HKCU "Software\Classes\.sayall"
+    sayall_stale_assoc_done:
+    ${EndIf}
+    Pop $R3
+    Pop $R2
+    Pop $R1
+  !endif
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   ; 旧 perUser 残留（升级过渡）；先清理再部署服务，避免两套安装并存。
   !insertmacro SayAllRemoveLegacyPerUserInstall
+  ; 2026-12-13：旧 perUser 版在 HKCU 残留的 `.sayall` 关联会盖住 HKLM 正式关联。
+  !insertmacro SayAllRemoveLegacyUserFileAssociation
   ; 2026-12-10：新包文件已就位——用随包采集器驱逐仍映射旧 Frida Gadget 的
   ; WUDFHost，并删除旧运行目录/安装目录载荷（覆盖升级与应用内升级同路径）。
   !insertmacro SayAllRemoveLegacyHelper install
