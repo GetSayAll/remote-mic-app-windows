@@ -3878,8 +3878,8 @@ onUnmounted(() => {
 
 :deep(.scope-membership-cta .membership-required-icon),
 :deep(.common-phrases-cta .membership-required-icon) {
-  width: 16px;
-  height: 16px;
+  width: 19px;
+  height: 19px;
 }
 
 .mapping-action-filter {

@@ -906,8 +906,8 @@ async function onCopyAppStoreLink(): Promise<void> {
 }
 
 .crown-icon {
-  width: 14px;
-  height: 14px;
+  width: 17px;
+  height: 17px;
 }
 
 .mobile-qr-panel {
