@@ -14,11 +14,11 @@ The RC001 product photo bundled as `public/RC001-remote-photo@2x.webp` is derive
 
 ## Oxanium
 
-- Project: Oxanium (<https://github.com/sevmeyer/oxanium>)
-- Source: copied from the SayAll macOS repository `Resources/Fonts/oxanium-semibold.ttf` at commit `efa09bc3`; upstream project is Oxanium.
+- Project: Oxanium (<https://github.com/sevmeyer/oxanium>, distributed via <https://github.com/google/fonts/tree/main/ofl/oxanium>)
+- Source: variable-weight font `Oxanium[wght].ttf`, unmodified, downloaded from the Google Fonts repository.
 - License: SIL Open Font License 1.1 (`OFL-1.1`)
 
-The sidebar and Settings brand names use the bundled Oxanium SemiBold font (weight 600). The font file is `public/fonts/oxanium-semibold.ttf`; the license text is included in `public/fonts/OFL.txt`. No modifications were made to the font file.
+The sidebar and Settings brand names use the bundled Oxanium font at SemiBold (weight 600); headings render the brand word at Bold (weight 700). The font file is `public/fonts/oxanium-wght.ttf`; the license text is included in `public/fonts/OFL.txt`. No modifications were made to the font file.
 
 ## Tauri, Vue and Rust dependencies
 

@@ -29,5 +29,8 @@ export function mappingActionErrorText(
   if (text.includes("打开应用") || text.includes("应用不存在")) {
     return t("没能打开这个应用。请确认它还在电脑上，或重新选择应用后再试。");
   }
+  if (text.includes("需要 Plus 会员")) {
+    return t("打开常用语需要 Plus 会员，开通会员后就能使用。");
+  }
   return t("上一个按键动作没有完成，请再试一次。");
 }

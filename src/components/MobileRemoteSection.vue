@@ -224,7 +224,8 @@ const webAction = computed(() => {
   ) {
     return t("显示二维码");
   }
-  if (gated.value) return t("查看");
+  // 2026-12-12：与 iOS 行一致，未开通会员时按钮直接说明用途并跳会员页。
+  if (gated.value) return t("点击开通会员功能");
   return t("连接");
 });
 
@@ -392,6 +393,10 @@ async function onWebAction(): Promise<void> {
   actionError.value = "";
   if (web.value.state === "connected") {
     await onDisconnectWeb();
+    return;
+  }
+  if (gated.value) {
+    emit("navigate", "membership");
     return;
   }
   showWebDialog.value = true;
@@ -888,11 +893,21 @@ async function onCopyAppStoreLink(): Promise<void> {
   align-items: center;
   justify-content: center;
   gap: 5px;
+  /* 与按键页「开通 Plus 会员」同款：系统主题色实心按钮。 */
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+}
+
+.mobile-action.crown-action:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--accent-dark, var(--accent));
+  color: #fff;
 }
 
 .crown-icon {
-  width: 14px;
-  height: 14px;
+  width: 17px;
+  height: 17px;
 }
 
 .mobile-qr-panel {

@@ -51,7 +51,7 @@ describe("phone remote browser preview state", () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     await openIOSAppStore();
     expect(open).toHaveBeenCalledWith(
-      "https://apps.apple.com/app/%E6%97%A0%E7%BA%BF%E9%BA%A6/id6797208067",
+      "https://apps.apple.com/cn/app/sayall/id6797208067",
       "_blank",
       "noopener,noreferrer",
     );

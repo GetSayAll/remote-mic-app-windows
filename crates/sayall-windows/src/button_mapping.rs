@@ -3286,10 +3286,7 @@ fn fire_gesture(
                 host.access()
             ));
             if !opened && !toggled_closed {
-                note_map_error(
-                    state,
-                    "常用语当前不可用（需要会员，或未接入常用语组件）".to_owned(),
-                );
+                note_map_error(state, phrase_unavailable_error(host.access()).to_owned());
             }
         }
     }
@@ -3384,6 +3381,17 @@ fn phrase_toggle_is_duplicate(
     })
 }
 
+/// `OpenCommonPhrases` 打开失败时的原始错误。
+///
+/// 会员租约失效（`Denied`）要给用户一条「开通会员」的明确指引；
+/// 组件缺失（`Unavailable`，公开构建）没有可操作路径，沿用通用不可用文案。
+fn phrase_unavailable_error(access: crate::common_phrases::CommonPhraseAccess) -> &'static str {
+    match access {
+        crate::common_phrases::CommonPhraseAccess::Denied => "打开常用语需要 Plus 会员",
+        _ => "常用语当前不可用（需要会员，或未接入常用语组件）",
+    }
+}
+
 /// 记录一次映射动作失败，并钉住当前手势计数。
 ///
 /// `last_error_gesture` 让快照能判断“这条错误是否已被后续手势越过”：
@@ -3419,6 +3427,28 @@ mod tests {
             RemoteButton::Menu,
             now + Duration::from_millis(180),
         ));
+    }
+
+    /// 非会员触发「打开常用语」时要报「需要 Plus 会员」，
+    /// 不能把用户引向通用的「动作没有完成」；组件缺失仍走不可用文案。
+    #[test]
+    fn denied_phrase_open_reports_membership_requirement() {
+        use crate::common_phrases::CommonPhraseAccess;
+        assert_eq!(
+            phrase_unavailable_error(CommonPhraseAccess::Denied),
+            "打开常用语需要 Plus 会员"
+        );
+        for access in [
+            CommonPhraseAccess::Unavailable,
+            CommonPhraseAccess::Allowed {
+                valid_until_unix: None,
+            },
+        ] {
+            assert_eq!(
+                phrase_unavailable_error(access),
+                "常用语当前不可用（需要会员，或未接入常用语组件）"
+            );
+        }
     }
 
     #[test]

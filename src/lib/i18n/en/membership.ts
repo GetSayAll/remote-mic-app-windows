@@ -15,8 +15,6 @@ export default {
   "一次购买，解锁当前版本的 Plus 权益":
     "One purchase unlocks Plus for the current version",
   "一键输入常用文字": "Enter saved text with one button",
-  "会员即将到期": "Membership expiring soon",
-  "会员有效": "Membership active",
   "会员服务已更新，请升级应用后再试。":
     "The membership service has been updated. Upgrade the app and try again.",
   "会员服务返回的数据不完整，请点「刷新」重试。":
@@ -77,8 +75,8 @@ export default {
   "付款已确认，正在同步会员权益":
     "Payment confirmed. Syncing membership benefits.",
   "正在加载二维码…": "Loading QR code…",
-  "正在生成新的支付宝二维码…": "Generating a new Alipay QR code…",
-  "正在生成新的微信二维码…": "Generating a new WeChat QR code…",
+  "正在生成支付宝二维码…": "Generating Alipay QR code…",
+  "正在生成微信二维码…": "Generating WeChat QR code…",
   "联系客服": "Contact support",
   "支付宝入口已失效，请重新发起购买。":
     "The Alipay payment entry has expired. Start the purchase again.",
@@ -112,13 +110,10 @@ export default {
   "已开通": "Active",
   "已购用户的权益继续有效；请稍后重新加载。":
     "Existing purchases remain active. Reload later.",
-  "已退出登录。会员权益不受影响。":
-    "Signed out. Your membership is unaffected.",
   "常用语": "Common Phrases",
   "常用语、键位方案与微信小程序":
     "Common phrases, button profiles, and WeChat Mini Program",
   "常用语示例": "Common Phrases Example",
-  "当前为 Free": "Free plan",
   "当前会员等级更高，无需兑换。":
     "Your current membership is higher; no redemption is needed.",
   "当前大版本": "Current major version",
@@ -159,7 +154,6 @@ export default {
   "支持直接粘贴兑换码。": "You can paste your code here.",
   "无线麦 SayAll": "SayAll",
   "无线麦 SayAll Plus": "SayAll Plus",
-  "暂时无法同步会员状态": "Can't sync membership right now",
   "暂时无法获取 Plus 方案": "Can't load Plus plans right now",
   "有一笔未完成的支付 · {amount}": "An unfinished payment · {amount}",
   "有效期至 {date}": "Valid until {date}",
@@ -168,7 +162,6 @@ export default {
     "Use different shortcuts for different apps",
   "正在创建支付入口…": "Creating payment entry…",
   "正在刷新…": "Refreshing…",
-  "正在同步会员状态…": "Syncing membership…",
   "正在登录…": "Signing in…",
   "正在确认账号和价格": "Confirming account and price",
   "正在读取购买方案…": "Loading plans…",
@@ -194,7 +187,6 @@ export default {
     "Your session isn't ready. Select Refresh and try again.",
   "确定退出当前账号吗？退出不会删除账号或已购权益。":
     "Sign out of this account? Your account and purchases will be kept.",
-  "离线使用中": "Offline",
   "等待支付完成": "Waiting for payment",
   "继续支付": "Continue payment",
   "获取支持": "Get support",
@@ -265,6 +257,4 @@ export default {
   "测试环境": "Test environment",
   "iPhone 目前仅支持中国大陆地区苹果账号支付":
     "iPhone purchases currently support only Apple accounts from mainland China.",
-  "已在本机退出登录。网络恢复后，将完成账号退出。":
-    "Signed out on this PC. Account sign-out will finish when the connection returns.",
 } as Record<string, string>;

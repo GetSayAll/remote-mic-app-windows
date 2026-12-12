@@ -48,8 +48,9 @@ use membership::{
 };
 use platform::PlatformRuntime;
 use recommendations::{
-    go_back_recommendations, hide_recommendations, open_recommendations_website,
-    retry_recommendations, show_recommendations, update_recommendations_accent,
+    go_back_recommendations, hide_recommendations, open_recommendations_mailto,
+    open_recommendations_website, retry_recommendations, show_recommendations,
+    update_recommendations_accent,
 };
 use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
 use updater::{
@@ -931,7 +932,7 @@ async fn refresh_membership(
     Ok(snapshot)
 }
 
-/// 被动刷新会员状态（自动读取：进入会员页、支付成功后的跟进）。
+/// 被动刷新会员状态（自动读取：支付成功后的跟进）。
 ///
 /// 与 [`refresh_membership`] 相同，但不触发 NowPay 强制对账：沿用服务端
 /// 访问缓存（产品基线：只有用户手动刷新才发送强制校验头）。
@@ -941,6 +942,20 @@ async fn refresh_membership_passive(
 ) -> Result<MembershipSnapshot, String> {
     let membership = Arc::clone(&state.membership);
     let snapshot = run_membership(move || membership.refresh_passive()).await?;
+    button_profiles::apply_membership(&snapshot);
+    Ok(snapshot)
+}
+
+/// 进入会员页的自动读取（Mac 7 天租约机制）。
+///
+/// 已验签租约仍有效时直接返回宿主缓存，不联网；只有到期续期或发现窗口才走
+/// 被动刷新。手动刷新、登录、兑换和支付后的跟进使用各自的命令。
+#[tauri::command]
+async fn refresh_membership_if_due(
+    state: tauri::State<'_, AppState>,
+) -> Result<MembershipSnapshot, String> {
+    let membership = Arc::clone(&state.membership);
+    let snapshot = run_membership(move || membership.refresh_if_due()).await?;
     button_profiles::apply_membership(&snapshot);
     Ok(snapshot)
 }
@@ -1162,11 +1177,12 @@ async fn open_membership_checkout(
 async fn open_membership_link(app: tauri::AppHandle, link: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let url = match link.as_str() {
-        "agreement" => "https://getsayall.com/terms/",
-        "privacy" => "https://getsayall.com/privacy/",
-        "refund" => "https://getsayall.com/refund/",
+        // 与 Mac 最新版同源：固定说明页统一走 sayall.app，不再依赖 getsayall.com。
+        "agreement" => "https://sayall.app/terms/",
+        "privacy" => "https://sayall.app/privacy/",
+        "refund" => "https://sayall.app/refund/",
         // 大版本说明有独立页面（与 Mac 的「大版本说明」同源）。
-        "version" => "https://getsayall.com/plus-version/",
+        "version" => "https://sayall.app/plus-version/",
         // 键位方案市场使用公开 GitHub 仓库，与 Mac 共用同一入口。
         "market" => "https://github.com/GetSayAll/sayall-market",
         _ => return Err("unknown_membership_link".to_string()),
@@ -6184,6 +6200,7 @@ pub fn run() {
         stop_phone_remote_web,
         refresh_membership,
         refresh_membership_passive,
+        refresh_membership_if_due,
         start_membership_email_login,
         verify_membership_email_login,
         logout_membership,
@@ -6220,6 +6237,7 @@ pub fn run() {
         update_recommendations_accent,
         hide_recommendations,
         open_recommendations_website,
+        open_recommendations_mailto,
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
@@ -6356,6 +6374,7 @@ pub fn run() {
         stop_phone_remote_web,
         refresh_membership,
         refresh_membership_passive,
+        refresh_membership_if_due,
         start_membership_email_login,
         verify_membership_email_login,
         logout_membership,
@@ -6392,6 +6411,7 @@ pub fn run() {
         update_recommendations_accent,
         hide_recommendations,
         open_recommendations_website,
+        open_recommendations_mailto,
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
