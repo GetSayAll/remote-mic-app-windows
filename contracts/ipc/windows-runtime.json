@@ -30,7 +30,9 @@
       "reconnectAttempt": 2,
       "powerNotificationsAvailable": true,
       "lastError": null,
-      "remoteAbsent": false
+      "remoteAbsent": false,
+      "resumedFromSleep": false,
+      "voicePressReadyHint": false
     },
     "audio": {
       "phase": "ready",

@@ -402,8 +402,16 @@ mod windows_impl {
     /// 进程唯一 Raw Input 监听器确认语音 F5 来自小米遥控器后调用：刷新
     /// 抑制宽限，并唤醒 BLE 退避重连。只转发语音 F5，避免方向键长按的
     /// typematic 重复沿灌满重连消息队列。
+    /// 最近一次观察到遥控器语音键的时刻（`now_ms`，0=从未）。
+    ///
+    /// 只用于「遥控器此刻是否在工作」这一判断（见 `remote_voice_activity_within`）：
+    /// 广播缺席不等于不在场（2026-12-12 14:26 现场：系统已连上就不广播），
+    /// 而真实按键是更强的在场证据。方向键的 typematic 不刷新它。
+    static LAST_REMOTE_F5_MS: AtomicU64 = AtomicU64::new(0);
+
     pub fn observe_remote_voice_f5(wake_reconnect: bool) {
         REMOTE_F5_RAW_OBSERVED.fetch_add(1, Ordering::Relaxed);
+        LAST_REMOTE_F5_MS.store(now_ms().max(1), Ordering::Relaxed);
         arm_grace();
         if wake_reconnect {
             crate::ble::gatt_note(
@@ -413,6 +421,16 @@ mod windows_impl {
                 notify();
             }
         }
+    }
+
+    /// 最近 `window` 内是否观察到遥控器语音键（「它此刻确实在工作」）。
+    ///
+    /// 与 `key_gate::listener_active()` 的区别：后者只说明 Raw Input 绑定着 HID
+    /// 设备节点，遥控器睡着时该节点仍可能在（2026-12-12 08:05 现场：HID 在场但
+    /// GATT 不可达，开门的 10.9 秒全空转）。真实按键才是可靠的活动证据。
+    pub fn remote_voice_activity_within(window: std::time::Duration) -> bool {
+        let last = LAST_REMOTE_F5_MS.load(Ordering::Relaxed);
+        last != 0 && now_ms().saturating_sub(last) <= window.as_millis() as u64
     }
 
     /// BLE 连接建立/重连窗口临时保护遥控器原生 F5。就绪、失败、挂起或
@@ -460,8 +478,8 @@ mod windows_impl {
 
 #[cfg(windows)]
 pub use windows_impl::{
-    arm_grace, observe_remote_voice_f5, set_link_guard_active, set_remote_hid_activity_notify,
-    set_session_active, VoiceKeySuppressor,
+    arm_grace, observe_remote_voice_f5, remote_voice_activity_within, set_link_guard_active,
+    set_remote_hid_activity_notify, set_session_active, VoiceKeySuppressor,
 };
 
 #[cfg(windows)]

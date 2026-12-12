@@ -553,6 +553,17 @@ export interface ConnectionSnapshot {
    * `true` 时界面显示“按一下遥控器任意键”的唤醒提示；老快照没有此字段按 `false` 处理。
    */
   remoteAbsent?: boolean;
+  /**
+   * 本次重连是否由「系统睡眠恢复」发起（Rust `resumed_from_sleep`，2026-12-11）。
+   * 睡眠唤醒后遥控器多半只是睡着了，排查卡因此把「删除配对」推后；
+   * 老快照没有此字段按 `false` 处理。
+   */
+  resumedFromSleep?: boolean;
+  /**
+   * 建立连接期间按过语音键、但那一下没赶上语音通道：远端不会补发 MIC_OPEN，
+   * 界面的「已就绪」文案要改成明确的「再按一次」。
+   */
+  voicePressReadyHint?: boolean;
 }
 
 /** 与 Rust `VoiceAudioHealth` 逐字对应。 */

@@ -924,6 +924,9 @@ function dismissVoiceAudioDegradedNote(): void {
  * 而连接页只有一句「连接出现问题，请稍后重试。」——用户既不知道要删配对，
  * 也不知道要不要继续等。卡里的第一步仍是按键唤醒（休眠也会是这个现象），
  * 删除配对只写在「最近在别处配对过」的分支里；判据不改变重连节奏。
+ *
+ * 2026-12-11 追加：由睡眠恢复发起的那次重连把门槛提到第 20 次——睡醒后遥控器
+ * 多半只是睡着了，与「配对被覆盖」在前几分钟完全同形，不能让用户先去删有效配对。
  */
 const reconnectRepairDismissed = ref(false);
 const reconnectRepairVisible = computed(() =>
@@ -932,6 +935,7 @@ const reconnectRepairVisible = computed(() =>
     reconnectAttempt: connection.value.reconnectAttempt,
     rawInputPhase: props.runtime?.platform.rawInput.phase ?? "stopped",
     matchedDeviceCount: props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+    resumedFromSleep: connection.value.resumedFromSleep === true,
   }),
 );
 const showReconnectRepairHint = computed(
@@ -1025,6 +1029,11 @@ const phaseDetail = computed(() => {
   }
   loggedConnectionError = null;
   if (connection.value.capabilities) {
+    // 建立期间按过语音键、那一下没赶上语音通道（远端不补发 MIC_OPEN）：
+    // 直接说清楚要再按一次，不要让用户对着沉默的应用反复猜（2026-12-12 现场）。
+    if (connection.value.voicePressReadyHint) {
+      return t("刚才那一下没赶上连接建立，现在已经就绪，再按一次语音键即可。");
+    }
     return voiceInputTool.value === "typeless"
       ? t("语音功能已就绪，按一下遥控器语音键就能说话")
       : t("语音功能已就绪，按住遥控器语音键就能说话");

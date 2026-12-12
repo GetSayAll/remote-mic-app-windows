@@ -71,9 +71,13 @@ const BATTERY_LEVEL_UUID: GUID = GUID::from_u128(0x00002a1900001000800000805f9b3
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CAPABILITIES_TIMEOUT: Duration = Duration::from_secs(10);
 const ADAPTER_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
-/// 连续失败后的空口探测节流（2026-11-25）：第 5 次重连（约 60 秒失败）做第一次，
+/// 连续失败后的空口探测节流：第 1 次失败（约 10 秒）就做第一次结论，
 /// 之后每 10 次做一次。只读探测；不改变重连/GATT 决策。
-const ADVERTISEMENT_PROBE_FIRST_ATTEMPT: u32 = 5;
+///
+/// 2026-12-11 现场把首次探测从第 5 次（约 102 秒）提前到第 1 次：那次链路在
+/// 「按一下任意键」提示出现 6 秒后就建立了，用户在此之前 100 秒没有任何
+/// 可执行信息。首次连接（attempt 0）仍不探测——不给正常首连凭空加 2.5 秒扫描。
+const ADVERTISEMENT_PROBE_FIRST_ATTEMPT: u32 = 1;
 const ADVERTISEMENT_PROBE_INTERVAL: u32 = 10;
 /// WinRT 异步操作的硬上限（2026-10-21 现场）：旧的半死链路上
 /// `BluetoothLEDevice` 已经拿到、`Name()` 也能读，但随后的 GATT 查询
@@ -91,6 +95,13 @@ const GATT_ASYNC_TIMEOUT: Duration = Duration::from_secs(5);
 const GATT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_BASE_DELAY: Duration = Duration::from_secs(2);
 const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(30);
+/// 已确认「无线电正常、遥控器不在广播」时的退避上限（2026-12-11 现场）。
+///
+/// 遥控器睡了一夜、只在按键瞬间醒一下时，失败与链路/驱动无关，唯一变量是
+/// 用户何时按键；此时 30 秒空档占掉了 131 秒恢复时间里的大部分，而第 6 轮能
+/// 成功只是因为它恰好与按键重叠。压到 3 秒后连接请求近乎常开：每轮 7.8 秒
+/// 开门 + 3 秒关门，按一次键就能撞上，同时仍留出等待、不退化成忙循环。
+const RECONNECT_ABSENT_MAX_DELAY: Duration = Duration::from_secs(3);
 /// 提前重连的安静窗下限（2026-10-13，issue #206 第三轮报障人真机实测）：
 /// 失败尝试**本身**会引发一条新的 HID arrival（`device_arrived`），而 arrival
 /// 每次都会清零退避——不加下限时两者互相喂养，形成 ~2 次/秒、18 分钟 2317 次
@@ -879,6 +890,8 @@ fn worker_loop(
     let mut preferred_device_id: Option<String> = None;
     let mut system_suspended = false;
     let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+    // 缺席态连续短扫描的计数（每 N 次折算一次「重连次数」，见 `schedule_absent_scan`）。
+    let mut gate_scans: u32 = 0;
     let mut held_hotkey: Option<KeyChord> = None;
     // 设备级虚拟键盘（broker）持有的本轮语音手势；与 held_hotkey 一样必须
     // 在停止/中止/断连/退出路径成对释放（§5.11 的来源隔离）。
@@ -1032,6 +1045,14 @@ fn worker_loop(
                                             &mut backoff,
                                             &mut reconnect_deadline,
                                             &error,
+                                        );
+                                    } else if take_gate_skipped() {
+                                        // 扫描门跳过：连续短扫描，不退避空等。
+                                        schedule_absent_scan(
+                                            &state,
+                                            &mut backoff,
+                                            &mut reconnect_deadline,
+                                            &mut gate_scans,
                                         );
                                     } else {
                                         schedule_reconnect(
@@ -1753,6 +1774,10 @@ fn worker_loop(
                         remote_name: previous.remote_name,
                         remote_model: previous.remote_model,
                         remote_token: previous.remote_token,
+                        // 这一轮重连的成因是睡眠恢复：界面据此把「删除配对」
+                        // 推到更晚（遥控器多半只是睡着了），见
+                        // `RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME`。
+                        resumed_from_sleep: true,
                         last_error: Some("Windows 已恢复，正在重新连接小米语音遥控器".to_owned()),
                         ..ConnectionSnapshot::default()
                     };
@@ -1861,13 +1886,42 @@ fn is_stream_start(bytes: &[u8]) -> bool {
 
 /// 连续失败后是否做一次空口探测（纯逻辑，单测覆盖）。
 ///
-/// 第 5 次重连约在连续失败 60 秒后（2/4/8/16/30 秒退避），与向导排查卡的
-/// 60 秒门槛对齐；之后每 10 次采样一次，避免每次失败都扫无线电。
-fn should_probe_advertisement(reconnecting: bool, reconnect_attempt: u32) -> bool {
+/// 第 1 次重连（约 10 秒）就出第一次结论，之后每 10 次采样一次，避免每次失败
+/// 都扫无线电（2026-12-11：原第 5 次约 102 秒才提示，用户前 100 秒无信息）。
+///
+/// **睡眠恢复的第 1 轮（attempt 0）也要探测**（2026-12-11 20:15 现场）：第 1 轮
+/// 不探测时，13.4 秒的盲连 + 2 秒等待 + 第 2 轮的 2.5 秒扫描，让「按一下任意键」
+/// 拖到唤醒后 18 秒；先扫描则 2.5～3 秒就能出结论（见到目标时提前收敛）。
+fn should_probe_advertisement(
+    reconnecting: bool,
+    reconnect_attempt: u32,
+    resumed_from_sleep: bool,
+) -> bool {
+    if !reconnecting {
+        return false;
+    }
+    if resumed_from_sleep && reconnect_attempt == 0 {
+        return true;
+    }
+    reconnect_attempt == ADVERTISEMENT_PROBE_FIRST_ATTEMPT
+        || (reconnect_attempt > ADVERTISEMENT_PROBE_FIRST_ATTEMPT
+            && reconnect_attempt % ADVERTISEMENT_PROBE_INTERVAL == 0)
+}
+
+/// 本轮是否必须先扫描（纯逻辑，单测覆盖）。
+///
+/// 缺席态下**每一轮**都要有本轮的扫描结论：结论决定这一轮开不开门
+/// （见 `attempt_connection` 的 `target_absent_gate`）。没有结论就开门会退回
+/// 13.4 秒的盲开门空转；其余轮次沿用 `should_probe_advertisement` 的节律。
+fn probe_due_now(
+    reconnecting: bool,
+    reconnect_attempt: u32,
+    resumed_from_sleep: bool,
+    absent_known: bool,
+) -> bool {
     reconnecting
-        && (reconnect_attempt == ADVERTISEMENT_PROBE_FIRST_ATTEMPT
-            || (reconnect_attempt > ADVERTISEMENT_PROBE_FIRST_ATTEMPT
-                && reconnect_attempt % ADVERTISEMENT_PROBE_INTERVAL == 0))
+        && (absent_known
+            || should_probe_advertisement(reconnecting, reconnect_attempt, resumed_from_sleep))
 }
 
 /// 下一次尝试是否维持「遥控器不在空口」标记（纯判定，单测覆盖）。
@@ -1898,30 +1952,55 @@ fn attempt_connection(
     usage: &Arc<UsageCounters>,
 ) -> Result<ConnectionSnapshot, PlatformError> {
     let attempt_started = Instant::now();
+    // 成因只在重连链上沿用：主动连接（`reconnecting=false`）一律按非睡眠恢复处理，
+    // 否则一次睡醒之后的所有后续断连都会用更高的排查门槛。
+    let resumed_from_sleep = reconnecting && lock(state).resumed_from_sleep;
     gatt_note(format!(
-        "ble_connect phase=requested reconnecting={reconnecting} attempt={reconnect_attempt}"
+        "ble_connect phase=requested reconnecting={reconnecting} attempt={reconnect_attempt} resumed_from_sleep={resumed_from_sleep}"
     ));
-    invalidate_connection(
-        session,
-        pipeline,
-        audio,
-        send_input,
-        typeless_tap,
-        held_hotkey,
-        held_virtual_hid,
-        connection_generation,
-        usage,
-    )?;
     // 连续失败达到诊断阈值时做一次被动空口扫描（2026-11-25）：只读，不改变
     // 重连/GATT 决策；用于区分「遥控器不在空口」与「在空口但 Windows 连不上」。
     // 探测结论同时写进快照（2026-12-09），界面据此显示“按一下遥控器任意键”的唤醒提示。
+    //
+    // **扫描必须排在 `invalidate_connection` 之前**（2026-12-12 00:42 现场）：
+    // 缺席态是每秒一轮的连续扫描，若先清理会话，每一轮都会落一条
+    // `audio_session action=interrupt` 并重建链路对象——纯扫描轮次不该碰会话状态。
     let mut probed_remote_absent: Option<bool> = None;
-    if should_probe_advertisement(reconnecting, reconnect_attempt) {
+    // 睡眠恢复的第 1 轮：见到目标就立刻收敛，别为了凑满窗口多等 2 秒。
+    let stop_probe_on_target = resumed_from_sleep && reconnect_attempt == 0;
+    // 已确认缺席时每轮都要重新扫描（2026-12-11 20:15 现场）：这一轮的扫描结论
+    // 决定「要不要开门」——没有新结论就不能开门，否则又退回盲开。
+    let absent_known = reconnecting && lock(state).remote_absent;
+    // 「遥控器此刻确实在工作」：最近 3 秒内 Raw Input 真的见到语音键。比
+    // `key_gate::listener_active()`（HID 设备节点是否绑定）严格——遥控器睡着时
+    // 节点仍可能在，那时开门只会空转 10.9 秒（2026-12-12 08:05 现场）。
+    // 命中时不做扫描直接开门：用户已经在按了，缺的是链路而不是证据。
+    let remote_active_recently =
+        crate::key_suppressor::remote_voice_activity_within(Duration::from_secs(3));
+    if !remote_active_recently
+        && probe_due_now(
+            reconnecting,
+            reconnect_attempt,
+            resumed_from_sleep,
+            absent_known,
+        )
+    {
         spawn_adapter_capability_probe(AdapterProbeTrigger::FailureStreak {
             attempt: reconnect_attempt,
         });
         if let Some(address) = bluetooth_address_from_device_id(device_id) {
-            match advertisement_probe::probe_with_timeout(reconnect_attempt, address) {
+            // 缺席态用短窗口：这一轮本来就不开门，扫描只为「见到广告立即连」。
+            let probe_window = if absent_known {
+                advertisement_probe::PROBE_WINDOW_ABSENT
+            } else {
+                advertisement_probe::PROBE_WINDOW
+            };
+            match advertisement_probe::probe_with_timeout(
+                reconnect_attempt,
+                address,
+                stop_probe_on_target || absent_known,
+                probe_window,
+            ) {
                 Ok(observation) => {
                     probed_remote_absent = Some(observation.target_absent());
                     gatt_note(advertisement_probe::probe_note(&observation));
@@ -1937,6 +2016,50 @@ fn attempt_connection(
             gatt_note(advertisement_probe::probe_skipped_note(reconnect_attempt));
         }
     }
+    // 探测已证明「无线电在工作、遥控器不在广播」时**不再开门**（2026-12-11 20:15）。
+    //
+    // 一轮盲开门的实测成本是 13.4 秒（5.7 秒建链 + 7.7 秒服务发现超时），而目标
+    // 不在广播时这一轮必定空转；用户按键唤醒遥控器的那一刻，我们只要在扫描里
+    // 见到它的广告就能在 0.1 秒内把门打开。因此缺席态改为「先扫描、见到才开门」。
+    // 探测失败（拿不到结论）时保持旧行为，开门兜底，避免扫描不可用导致死循环。
+    //
+    // **例外：遥控器刚有真实按键时不许跳过**（2026-12-12 14:26 现场，P0 回归）：
+    // 遥控器被 Windows 自己连上后就不再广播，扫描必然一直报 `target_absent`；
+    // 此时跳过开门会永远连不上，而 `link_guard` 又把用户按键全部吞掉。
+    // 判据用「最近 3 秒内见过语音键」而不是 HID 节点存在：节点可能是残留的
+    // （08:05 现场：HID 在场但 GATT 不可达，开门 10.9 秒全空转）。
+    //
+    // 另外给一条时间兜底：连续跳过超过 `GATE_MAX_SKIPS_BEFORE_DOOR` 后恢复开门，
+    // 避免「按键与广播两条判据都没有」时永久卡死。
+    if should_skip_absent_connect(
+        reconnecting,
+        probed_remote_absent,
+        remote_active_recently,
+        resumed_from_sleep,
+        reconnect_attempt,
+    ) {
+        let skip_error =
+            PlatformError::GattUnreachable("遥控器当前不在空口广播，本轮跳过开连接门".to_owned());
+        gatt_note(format!(
+            "ble_connect phase=skipped reason=target_absent_gate attempt={reconnect_attempt} elapsed_ms={}",
+            attempt_started.elapsed().as_millis()
+        ));
+        // 标记「这次失败是扫描门跳过的，不是真的连不上」：调用方据此改用短间隔
+        // 连续扫描，而不是按 2/3 秒退避空等（2026-12-11 22:51 现场）。
+        GATE_SKIPPED.store(true, std::sync::atomic::Ordering::Relaxed);
+        return Err(skip_error);
+    }
+    invalidate_connection(
+        session,
+        pipeline,
+        audio,
+        send_input,
+        typeless_tap,
+        held_hotkey,
+        held_virtual_hid,
+        connection_generation,
+        usage,
+    )?;
     let previous = reconnecting.then(|| lock(state).clone());
     *lock(state) = ConnectionSnapshot {
         phase: if reconnecting {
@@ -1955,6 +2078,7 @@ fn attempt_connection(
         remote_token: Some(crate::device_token(device_id)),
         reconnect_attempt,
         remote_absent: next_remote_absent(probed_remote_absent, previous.as_ref()),
+        resumed_from_sleep,
         ..ConnectionSnapshot::default()
     };
     apply_input_connection_phase(if reconnecting {
@@ -2782,16 +2906,98 @@ fn default_connection_error_text(error: &PlatformError, reconnecting: bool) -> S
     }
 }
 
+/// 本轮失败是「扫描门跳过」而不是真的连不上（见 `attempt_connection` 的
+/// `target_absent_gate`）。只有一个 BLE worker 线程读写它。
+static GATE_SKIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn take_gate_skipped() -> bool {
+    GATE_SKIPPED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 缺席态连续扫描的重试间隔。扫描本身已经占满窗口，这里只留一点让无线电喘息；
+/// 与 `PROBE_WINDOW_ABSENT` 合起来一轮约 1 秒（2026-12-11 22:51 现场：
+/// 原来一轮 = 2.5 秒扫描 + 2/3 秒退避，用户按键最多要多等 5 秒）。
+const GATE_RETRY_DELAY: Duration = Duration::from_millis(150);
+/// 每 N 次短扫描推进一次「重连次数」。保持与旧节奏（约 5.5 秒一轮）同一时间尺度，
+/// 这样「删除配对」排查卡的 attempt 门槛不会因为扫描变快而提前触发。
+const GATE_SCANS_PER_ATTEMPT: u32 = 6;
+
+/// 连续跳过开门的最大 attempt 数（约 6 次扫描 × 6 = 36 次扫描 ≈ 40 秒）。
+/// 超过就恢复开门兜底：HID 判据与广播都看不见时，不能永久卡在「等广播」。
+const GATE_MAX_SKIPS_BEFORE_DOOR: u32 = 6;
+
+/// 缺席态是否跳过开连接门（纯逻辑，单测覆盖）。
+///
+/// 2026-12-12 18:26 现场：遥控器睡 38 分钟后醒来，全程零广告，靠「静默重连」
+/// 回来——`device_arrived` 先到，我们的连接请求 5.8 秒后才完成。这种唤醒路径
+/// 扫描根本看不见；若按「不在广播就跳过」，唤醒后前 40 秒没有任何连接请求在等
+/// 它，用户连按几次都落在空档里。因此恢复链（`resumed_from_sleep`）一律不跳过：
+/// 广播只用来「提前」，不用来「否决」。
+fn should_skip_absent_connect(
+    reconnecting: bool,
+    probed_absent: Option<bool>,
+    remote_active_recently: bool,
+    resumed_from_sleep: bool,
+    reconnect_attempt: u32,
+) -> bool {
+    reconnecting
+        && probed_absent == Some(true)
+        && !remote_active_recently
+        && !resumed_from_sleep
+        && reconnect_attempt < GATE_MAX_SKIPS_BEFORE_DOOR
+}
+
+/// 缺席态的下一轮：短间隔连续扫描，不计一次「真正的失败」。
+fn schedule_absent_scan(
+    state: &Arc<Mutex<ConnectionSnapshot>>,
+    backoff: &mut ReconnectBackoff,
+    reconnect_deadline: &mut Option<Instant>,
+    gate_scans: &mut u32,
+) {
+    *gate_scans = gate_scans.saturating_add(1);
+    let attempt = if *gate_scans >= GATE_SCANS_PER_ATTEMPT {
+        *gate_scans = 0;
+        backoff.schedule_next_capped(RECONNECT_ABSENT_MAX_DELAY).0
+    } else {
+        lock(state).reconnect_attempt
+    };
+    *reconnect_deadline = Some(Instant::now() + GATE_RETRY_DELAY);
+    let mut snapshot = lock(state);
+    snapshot.phase = ConnectionPhase::Reconnecting;
+    apply_input_connection_phase(snapshot.phase);
+    snapshot.remote_absent = true;
+    snapshot.reconnect_attempt = attempt;
+    snapshot.last_error = Some(
+        "暂时没找到小米语音遥控器（它可能还在休眠）。按一下遥控器任意键即可立即唤醒。".to_owned(),
+    );
+}
+
 fn schedule_reconnect(
     state: &Arc<Mutex<ConnectionSnapshot>>,
     backoff: &mut ReconnectBackoff,
     reconnect_deadline: &mut Option<Instant>,
     reason: &str,
 ) {
-    let (attempt, delay) = backoff.schedule_next();
+    // 空口探测已经证明「无线电在工作、遥控器不在广播」时，唯一的出路是用户
+    // 按键唤醒它，等待没有收益——把上限压到秒级，让连接请求近乎常开
+    // （2026-12-11 现场，见 `RECONNECT_ABSENT_MAX_DELAY`）。
+    //
+    // 睡眠恢复这一轮同样直接压到秒级：整条恢复链由一次睡醒发起时，遥控器大概率
+    // 也一起睡了，等探测结论再压上限会白白多等一轮 2～30 秒（2026-12-11 20:15：
+    // 第 1 次调度仍是 `cap_ms=30000`）。
+    let cap = {
+        let snapshot = lock(state);
+        if snapshot.remote_absent || snapshot.resumed_from_sleep {
+            RECONNECT_ABSENT_MAX_DELAY
+        } else {
+            RECONNECT_MAX_DELAY
+        }
+    };
+    let (attempt, delay) = backoff.schedule_next_capped(cap);
     gatt_note(format!(
-        "ble_reconnect phase=scheduled attempt={attempt} delay_ms={} reason_code=connection_failed",
-        delay.as_millis()
+        "ble_reconnect phase=scheduled attempt={attempt} delay_ms={} cap_ms={} reason_code=connection_failed",
+        delay.as_millis(),
+        cap.as_millis()
     ));
     *reconnect_deadline = Some(Instant::now() + delay);
     let mut snapshot = lock(state);
@@ -3336,6 +3542,10 @@ fn handle_control(
             apply_input_connection_phase(snapshot.phase);
             snapshot.capabilities = Some(capabilities);
             snapshot.voice_state = VoiceSessionState::Idle;
+            // 建立期间按过语音键 → 这一下的声音已经来不及了（远端不会补发
+            // MIC_OPEN），界面要在「已就绪」时直接说清楚，而不是保持沉默。
+            snapshot.voice_press_ready_hint =
+                crate::key_suppressor::remote_voice_activity_within(Duration::from_secs(4));
             // 2026-10-13 现场：②步"下面写着已连接、上面两行都没标出来"这类归因，一眼要看
             // 出"Ready 那一刻令牌在不在"。只记布尔，不记身份（与脱敏口径一致）。
             gatt_note(format!(
@@ -3352,6 +3562,8 @@ fn handle_control(
             let Some(capabilities) = pipeline.capabilities() else {
                 return;
             };
+            // 语音真的开始了：上次「按了没赶上」的提示到此为止。
+            lock(state).voice_press_ready_hint = false;
             // 语音键开始：应用切换器（Alt+Tab）会话必须释放 Alt，否则按住说话
             // 快捷键会带着按住的 Alt 进入输入法（对齐 Mac：语音开始取消切换器）。
             crate::button_mapping::note_voice_session_started();
@@ -5928,7 +6140,7 @@ fn buffer_to_vec(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
 /// 以 PnP 服务缓存应答（毫秒级、无线上流量）；EM 观测不到发现响应，RC003
 /// 绑定因此拿不到"地址/服务 UUID ↔ ACL 句柄"的证据。这里用新设备对象做
 /// 一次全枚举，实测会产生 Read By Group/Type 的线上响应（spike 轮 6）。
-fn spawn_uncached_service_refresh(address: u64) {
+pub(crate) fn spawn_uncached_service_refresh(address: u64) {
     let _ = thread::Builder::new()
         .name("gatt-refresh".to_owned())
         .spawn(move || {
@@ -6360,29 +6572,162 @@ mod tests {
     }
 
     #[test]
-    fn advertisement_probe_runs_only_after_a_failure_streak() {
-        // 初始连接不做探测；第 5 次重连（约 60 秒失败）做第一次，之后每 10 次一次。
-        assert!(!should_probe_advertisement(false, 5));
-        assert!(!should_probe_advertisement(true, 0));
-        for attempt in 1..ADVERTISEMENT_PROBE_FIRST_ATTEMPT {
+    fn advertisement_probe_runs_from_the_first_failure_onward() {
+        // 2026-12-11 现场：提示「按一下遥控器任意键」在第 5 次尝试（约 102 秒）
+        // 才出现，而链路在提示出现 6 秒后就建立——用户在前 100 秒没有任何
+        // 可执行信息。改为第 1 次失败（约 10 秒）就探测一次。
+        // 普通重连的 attempt 0 仍不探测：不给正常首连凭空加 2.5 秒扫描。
+        assert!(!should_probe_advertisement(false, 1, false));
+        assert!(!should_probe_advertisement(true, 0, false));
+        assert!(
+            should_probe_advertisement(true, 1, false),
+            "第 1 次失败就要出结论"
+        );
+        for attempt in [2, 3, 4, 5, 6, 9] {
             assert!(
-                !should_probe_advertisement(true, attempt),
-                "attempt {attempt} 不该探测"
+                !should_probe_advertisement(true, attempt, false),
+                "attempt {attempt} 不该重复探测"
             );
         }
-        assert!(should_probe_advertisement(true, 5));
         for attempt in [10, 20, 30, 40] {
             assert!(
-                should_probe_advertisement(true, attempt),
+                should_probe_advertisement(true, attempt, false),
                 "attempt {attempt} 应该探测"
             );
         }
-        for attempt in [6, 7, 8, 9, 11, 15, 25] {
+        for attempt in [7, 8, 11, 15, 25] {
             assert!(
-                !should_probe_advertisement(true, attempt),
+                !should_probe_advertisement(true, attempt, false),
                 "attempt {attempt} 不该探测"
             );
         }
+    }
+
+    #[test]
+    fn absent_scan_cadence_keeps_the_repair_card_timing() {
+        // 短扫描不能让「删除配对」排查卡提前触发：6 次短扫描 ≈ 6.3 秒，
+        // 与旧的 2.5 秒扫描 + 3 秒退避同一时间尺度（2026-12-11 22:51 现场）。
+        let per_round = advertisement_probe::PROBE_WINDOW_ABSENT + GATE_RETRY_DELAY;
+        let cadence = per_round * GATE_SCANS_PER_ATTEMPT;
+        assert!(
+            cadence >= Duration::from_secs(3) && cadence <= Duration::from_secs(9),
+            "折算节奏 {cadence:?} 偏离旧节奏太多"
+        );
+        assert!(
+            GATE_RETRY_DELAY >= Duration::from_millis(50),
+            "仍须留出间隔，不能退化成忙循环"
+        );
+        assert!(
+            advertisement_probe::PROBE_WINDOW_ABSENT < advertisement_probe::PROBE_WINDOW,
+            "缺席态窗口必须短于常规探测窗口"
+        );
+    }
+
+    #[test]
+    fn absent_state_scans_every_round_before_opening_the_door() {
+        // 2026-12-11 20:15 现场：缺席态仍盲开 13.4 秒的连接门，两轮才建链。
+        // 缺席时每一轮都必须先拿到本轮的扫描结论，再决定开不开门。
+        for attempt in [0, 1, 2, 3, 7, 8, 11, 25] {
+            assert!(
+                probe_due_now(true, attempt, false, true),
+                "attempt {attempt} 缺席态必须扫描"
+            );
+            assert!(
+                probe_due_now(true, attempt, true, true),
+                "attempt {attempt} 恢复链缺席态同样必须扫描"
+            );
+        }
+        // 非缺席时回到原节律：非恢复链 attempt 0 不扫，attempt 1 扫。
+        assert!(!probe_due_now(true, 0, false, false));
+        assert!(probe_due_now(true, 1, false, false));
+        assert!(!probe_due_now(true, 3, false, false));
+        // 主动连接永不扫描（与 `should_probe_advertisement` 同口径）。
+        assert!(!probe_due_now(false, 0, false, true));
+    }
+
+    #[test]
+    fn resume_never_skips_the_absent_gate() {
+        // 2026-12-12 18:26 现场：遥控器睡 38 分钟后全程零广告，靠静默重连回来；
+        // 若恢复链也按「不在广播就跳过」，唤醒后前 40 秒没有连接请求在等它，
+        // 用户连按几次都白按。恢复链一律不跳过。
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(true),
+            false,
+            true,
+            0
+        ));
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(true),
+            false,
+            true,
+            5
+        ));
+        // 非恢复链保持原行为：缺席且无按键 → 跳过；超过兜底次数 → 开门。
+        assert!(should_skip_absent_connect(
+            true,
+            Some(true),
+            false,
+            false,
+            0
+        ));
+        assert!(should_skip_absent_connect(
+            true,
+            Some(true),
+            false,
+            false,
+            5
+        ));
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(true),
+            false,
+            false,
+            GATE_MAX_SKIPS_BEFORE_DOOR
+        ));
+        // 其余三档都不跳过：有真实按键 / 未确认缺席 / 本来就不是重连。
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(true),
+            true,
+            false,
+            0
+        ));
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(false),
+            false,
+            false,
+            0
+        ));
+        assert!(!should_skip_absent_connect(
+            false,
+            Some(true),
+            false,
+            false,
+            0
+        ));
+    }
+
+    #[test]
+    fn resume_probes_before_the_first_blind_connect() {
+        // 2026-12-11 20:15 现场：唤醒后第 1 轮不探测，13.4 秒盲连 + 2 秒等待 +
+        // 第 2 轮扫描，提示拖到 18 秒才出现。睡眠恢复的第 1 轮必须先扫描。
+        assert!(
+            should_probe_advertisement(true, 0, true),
+            "睡醒第 1 轮要先出「在不在广播」的结论"
+        );
+        assert!(
+            !should_probe_advertisement(false, 0, true),
+            "主动连接不是恢复链，不该扫"
+        );
+        // 恢复链的后续轮次仍按原节律，不在每轮都扫。
+        assert!(
+            !should_probe_advertisement(true, 3, true),
+            "恢复链第 4 轮不该重复扫描"
+        );
+        assert!(should_probe_advertisement(true, 10, true));
     }
 
     #[test]
@@ -6721,6 +7066,93 @@ mod tests {
         let mut deadline = None;
         schedule_reconnect(&state, &mut backoff, &mut deadline, "模拟断连");
         assert!(lock(&state).remote_absent);
+    }
+
+    #[test]
+    fn absent_target_caps_the_reconnect_wait_to_seconds() {
+        // 已确认目标不在空口时，连接请求必须近乎常开：用户按一次键就能撞上，
+        // 而不是等完 30 秒空档才轮到自己（2026-12-11 现场，第 6 轮才撞上）。
+        let absent = Arc::new(Mutex::new(ConnectionSnapshot {
+            phase: ConnectionPhase::Reconnecting,
+            remote_absent: true,
+            ..ConnectionSnapshot::default()
+        }));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut deadline = None;
+        for _ in 0..6 {
+            schedule_reconnect(&absent, &mut backoff, &mut deadline, "模拟断连");
+        }
+        let remaining = deadline
+            .expect("必须排定下一次重连")
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining <= RECONNECT_ABSENT_MAX_DELAY,
+            "缺席态第 6 次仍要 ≤ {:?}，实际 {remaining:?}",
+            RECONNECT_ABSENT_MAX_DELAY
+        );
+        assert!(
+            remaining > Duration::from_millis(500),
+            "仍须留出等待，不能退化成忙循环（实际 {remaining:?}）"
+        );
+        assert_eq!(lock(&absent).reconnect_attempt, 6, "次数照常累加");
+
+        // 目标在场（未探测到缺席）时保持原退避：不得无条件把 30 秒压成 3 秒。
+        let present = Arc::new(Mutex::new(ConnectionSnapshot::default()));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut deadline = None;
+        for _ in 0..6 {
+            schedule_reconnect(&present, &mut backoff, &mut deadline, "模拟断连");
+        }
+        let remaining = deadline
+            .expect("必须排定下一次重连")
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining >= Duration::from_secs(29),
+            "在场时保持原退避上限，实际 {remaining:?}"
+        );
+    }
+
+    #[test]
+    fn resume_caps_the_first_reconnect_wait_without_waiting_for_a_probe() {
+        // 2026-12-11 20:15 现场：睡醒后的第一次调度仍是 `cap_ms=30000`（探测还没跑），
+        // 要等第 2 次才压到 3 秒。恢复链本身就说明遥控器大概率也睡了，直接压上限。
+        let resumed = Arc::new(Mutex::new(ConnectionSnapshot {
+            phase: ConnectionPhase::Reconnecting,
+            resumed_from_sleep: true,
+            ..ConnectionSnapshot::default()
+        }));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut deadline = None;
+        for _ in 0..6 {
+            schedule_reconnect(&resumed, &mut backoff, &mut deadline, "模拟睡醒断连");
+        }
+        let remaining = deadline
+            .expect("必须排定下一次重连")
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining <= RECONNECT_ABSENT_MAX_DELAY,
+            "恢复链第 6 次仍要 ≤ {:?}，实际 {remaining:?}",
+            RECONNECT_ABSENT_MAX_DELAY
+        );
+        assert!(
+            remaining > Duration::from_millis(500),
+            "仍须留出等待，不能退化成忙循环（实际 {remaining:?}）"
+        );
+
+        // 非恢复链、且目标在场时必须保持原退避（与上一条用例的「在场」分支同义）。
+        let ordinary = Arc::new(Mutex::new(ConnectionSnapshot::default()));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut deadline = None;
+        for _ in 0..6 {
+            schedule_reconnect(&ordinary, &mut backoff, &mut deadline, "模拟断连");
+        }
+        let remaining = deadline
+            .expect("必须排定下一次重连")
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining >= Duration::from_secs(29),
+            "普通重连保持原上限，实际 {remaining:?}"
+        );
     }
 
     #[test]

@@ -155,6 +155,8 @@ describe("Rust and TypeScript IPC contract", () => {
       "powerNotificationsAvailable",
       "lastError",
       "remoteAbsent",
+      "resumedFromSleep",
+      "voicePressReadyHint",
     ]);
     expectExactKeys(platformSnapshot.connection.capabilities!, [
       "version",
