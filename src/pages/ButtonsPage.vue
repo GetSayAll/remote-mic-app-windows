@@ -3319,8 +3319,16 @@ onUnmounted(() => {
             <button
               class="chip"
               type="button"
-              :title="t('编辑常用语内容与五键分配')"
-              @click="showCommonPhraseEditor = true"
+              :title="
+                commonPhraseAllowed
+                  ? t('编辑常用语内容与五键分配')
+                  : t('登录会员后可使用常用语')
+              "
+              @click="
+                commonPhraseAllowed
+                  ? (showCommonPhraseEditor = true)
+                  : emit('navigate', 'membership')
+              "
             >
               <svg class="chip-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <g stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
@@ -3846,10 +3854,21 @@ onUnmounted(() => {
 /* 全局 .mapping-editor 自带 10px 上边距；分类行与编辑卡之间的实际间距
    只保留 host 的 8px gap，避免 8 + 10 变成 18px。 */
 .mapping-editor-host > .mapping-editor { margin-top: 0; }
-:deep(.scope-membership-cta.membership-required-button),
-:deep(.common-phrases-cta.membership-required-button) {
+:deep(.scope-membership-cta.membership-required-button) {
   height: 26px;
   min-height: 26px;
+  padding: 0 12px;
+  border-radius: 6px;
+  background: var(--accent);
+  font-size: 13px;
+  line-height: 1;
+}
+
+/* 2026-12-12：与同排的「打开常用语」等 chip（min-height 30）保持等高并垂直居中。 */
+:deep(.common-phrases-cta.membership-required-button) {
+  align-self: center;
+  height: 30px;
+  min-height: 30px;
   padding: 0 12px;
   border-radius: 6px;
   background: var(--accent);
