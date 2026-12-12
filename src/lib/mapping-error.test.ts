@@ -38,6 +38,12 @@ describe("mappingActionErrorText（按键页动作失败文案）", () => {
     );
   });
 
+  it("非会员触发打开常用语：提示开通 Plus 会员", () => {
+    expect(mappingActionErrorText("打开常用语需要 Plus 会员")).toBe(
+      "打开常用语需要 Plus 会员，开通会员后就能使用。",
+    );
+  });
+
   it("发送按键/组合动作等其余失败：回落一句可重试的话", () => {
     expect(mappingActionErrorText("注入快捷键失败：SendInput 提交数为 0")).toBe(
       "上一个按键动作没有完成，请再试一次。",
