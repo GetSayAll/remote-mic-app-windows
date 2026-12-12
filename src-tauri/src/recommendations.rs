@@ -13,6 +13,14 @@
 //! 参考 Mac 侧产品规范 `docs/product/recommendations.md`（私有平台仓库
 //! `9845c01`）与 `RemoteWebPageView` / `RecommendationsWebPage`（`725061f`）；
 //! 未复制其代码。
+//!
+//! 构建约束：窗口配置 `app.windows[].additionalBrowserArgs` 不能出现在包里。
+//! 主 WebView 与这里的子 WebView 共享同一 WebView2 用户数据目录，WebView2 要求
+//! 两个实例的 `CoreWebView2EnvironmentOptions` 一致；窗口级配置只会作用于主
+//! WebView，子 WebView 由 `add_child` 以默认参数创建，两者不一致时推荐页稳定
+//! 报 `0x8007139F`（2026-12-12 1.9.95 现场）。调试端口请用
+//! `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 环境变量，它不进入 wry 的
+//! options 比较。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -755,7 +763,15 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
 
     let webview = window
         .add_child(builder, LogicalPosition::new(OFFSCREEN_X, 0.0), size)
-        .map_err(|error| format!("无法创建推荐页面容器: {error}"))?;
+        .map_err(|error| {
+            // 2026-12-12 1.9.95 现场：窗口配置里的 `additionalBrowserArgs` 让主
+            // WebView 与子 WebView 的 WebView2 环境选项不一致，第二个 WebView
+            // 稳定报 0x8007139F。错误只进结构化日志，前端保持固定失败文案。
+            log(format!(
+                "event=show phase=completed result=failed stage=create_webview generation={generation} error={error}"
+            ));
+            format!("无法创建推荐页面容器: {error}")
+        })?;
     webview
         .hide()
         .map_err(|error| format!("无法隐藏推荐页面容器: {error}"))?;
@@ -1820,6 +1836,33 @@ mod tests {
             assert!(
                 stylesheet.contains(fragment),
                 "src/styles.css 缺少「{fragment}」，与推荐页注入规则不再同源"
+            );
+        }
+    }
+
+    /// 构建配置不能覆盖 WebView2 环境参数。
+    ///
+    /// 推荐页子 WebView 由 `add_child` 创建，不带窗口级 `additionalBrowserArgs`；
+    /// 主窗口一旦在 `tauri.conf.json` 里配置该字段，两个 WebView 的
+    /// `CoreWebView2EnvironmentOptions` 就不一致。WebView2 对同一用户数据目录
+    /// 只允许 options 相同的实例共存，推荐页会稳定报 `0x8007139F`
+    /// （2026-12-12 1.9.95 现场）。调试远程调试端口请用
+    /// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 环境变量——它不进入 wry 的
+    /// environment options 比较，主/子 WebView 仍然一致。
+    #[test]
+    fn tauri_config_does_not_override_webview2_environment_options() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json 必须是合法 JSON");
+        let windows = config["app"]["windows"]
+            .as_array()
+            .expect("tauri.conf.json 必须包含 app.windows 数组");
+        for window in windows {
+            assert!(
+                window.get("additionalBrowserArgs").is_none(),
+                "app.windows[].additionalBrowserArgs 会让主 WebView 与推荐页子 WebView \
+                 的 WebView2 环境选项不一致，同一用户数据目录下推荐页创建失败\
+                 （HRESULT 0x8007139F）；调试端口请改用 \
+                 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 环境变量"
             );
         }
     }
