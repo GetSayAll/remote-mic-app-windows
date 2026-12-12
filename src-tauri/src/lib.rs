@@ -1162,11 +1162,12 @@ async fn open_membership_checkout(
 async fn open_membership_link(app: tauri::AppHandle, link: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let url = match link.as_str() {
-        "agreement" => "https://getsayall.com/terms/",
-        "privacy" => "https://getsayall.com/privacy/",
-        "refund" => "https://getsayall.com/refund/",
+        // 与 Mac 最新版同源：固定说明页统一走 sayall.app，不再依赖 getsayall.com。
+        "agreement" => "https://sayall.app/terms/",
+        "privacy" => "https://sayall.app/privacy/",
+        "refund" => "https://sayall.app/refund/",
         // 大版本说明有独立页面（与 Mac 的「大版本说明」同源）。
-        "version" => "https://getsayall.com/plus-version/",
+        "version" => "https://sayall.app/plus-version/",
         // 键位方案市场使用公开 GitHub 仓库，与 Mac 共用同一入口。
         "market" => "https://github.com/GetSayAll/sayall-market",
         _ => return Err("unknown_membership_link".to_string()),
