@@ -838,13 +838,8 @@ impl Default for WindowsPlatform {
                 let _ = std::thread::Builder::new()
                     .name("etw-attach-rebind".to_owned())
                     .spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(3));
-                        if !bound.load(Ordering::Relaxed) {
-                            ble::gatt_note(
-                                "three_key_etw attach=unbound action=rediscover".to_owned(),
-                            );
-                            runtime.rediscover_now();
-                        }
+                        let state = runtime.state_handle();
+                        etw_rebind_watchdog(&runtime, &state, &bound);
                     });
             });
             let etw_pipeline = Arc::new(rc003_etw_pipeline::PipelineDeps {
@@ -2006,9 +2001,121 @@ impl PlatformError {
     }
 }
 
+/// 三键 ETW 绑定补偿的计时锚点等待上限：链路迟迟不 Ready（例如一直连不上）
+/// 时退回中继 attach 时刻，不让看门狗永久沉默。
+#[cfg(windows)]
+const ETW_ANCHOR_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// 链路 Ready 之后的绑定宽限。
+///
+/// 旧实现从中继 attach 起算固定 3 秒，但 attach 往往早于链路建立与发现
+/// （2026-12-12 真机：attach≈45.7、Ready 48.6、绑定 49.9）——看门狗在绑定前
+/// 456ms 到期，把一条健康链路拆了重建，界面「绿→黄→绿」闪一次。
+#[cfg(windows)]
+const ETW_REBIND_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+/// 软重试窗口：补一次无缓存服务刷新后，观察多久再决定是否拆链。
+#[cfg(windows)]
+const ETW_SOFT_REFRESH_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(windows)]
+const ETW_WATCHDOG_TICK: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// 看门狗下一步（纯逻辑，单测覆盖）。`since_soft_refresh` 为 `None` 表示还没
+/// 做过软重试；`Some` 表示已做过，并给出距软重试的时长。
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EtwRebindStep {
+    KeepWaiting,
+    SoftRefresh,
+    Teardown,
+    Done,
+}
+
+/// 宽限的起算点：优先「链路 Ready 被观察到的时刻」，没有就退回 attach。
+#[cfg(windows)]
+fn etw_rebind_anchor(attach: Instant, ready_seen: Option<Instant>) -> Instant {
+    ready_seen.unwrap_or(attach)
+}
+
+#[cfg(windows)]
+fn etw_rebind_step(
+    bound: bool,
+    since_anchor: std::time::Duration,
+    since_soft_refresh: Option<std::time::Duration>,
+) -> EtwRebindStep {
+    if bound {
+        return EtwRebindStep::Done;
+    }
+    match since_soft_refresh {
+        None if since_anchor >= ETW_REBIND_GRACE => EtwRebindStep::SoftRefresh,
+        None => EtwRebindStep::KeepWaiting,
+        Some(elapsed) if elapsed >= ETW_SOFT_REFRESH_WINDOW => EtwRebindStep::Teardown,
+        Some(_) => EtwRebindStep::KeepWaiting,
+    }
+}
+
+#[cfg(windows)]
+fn link_reached_ready(phase: ConnectionPhase) -> bool {
+    matches!(phase, ConnectionPhase::Ready | ConnectionPhase::Streaming)
+}
+
+/// 三键 ETW 绑定看门狗（2026-12-12 修正）。
+///
+/// 它只负责一件事：让 RC003 的返回/音量± 三键能用——这三键不进 Windows HID
+/// 输入栈，只能靠 BthPort ETW 在「空口发现响应」上绑定（中继的 `D` 记录）。
+/// 绑定不上不影响连接、语音或其它按键，所以这是可以等的事，不该拿健康链路去换。
+/// 流程：等链路 Ready → 宽限 3 秒 → 未绑定先补一次无缓存发现（不拆链）→
+/// 仍绑定不上才拆链重建。
+#[cfg(windows)]
+fn etw_rebind_watchdog(
+    runtime: &ble::BleRuntime,
+    state: &Arc<Mutex<ConnectionSnapshot>>,
+    bound: &Arc<AtomicBool>,
+) {
+    let attach = Instant::now();
+    let mut ready_seen = None;
+    while attach.elapsed() < ETW_ANCHOR_WAIT {
+        if bound.load(Ordering::Relaxed) {
+            return;
+        }
+        if link_reached_ready(lock(state).phase) {
+            ready_seen = Some(Instant::now());
+            break;
+        }
+        std::thread::sleep(ETW_WATCHDOG_TICK);
+    }
+    let anchor = etw_rebind_anchor(attach, ready_seen);
+    let mut soft_started: Option<Instant> = None;
+    loop {
+        match etw_rebind_step(
+            bound.load(Ordering::Relaxed),
+            anchor.elapsed(),
+            soft_started.map(|started| started.elapsed()),
+        ) {
+            EtwRebindStep::Done => return,
+            EtwRebindStep::KeepWaiting => std::thread::sleep(ETW_WATCHDOG_TICK),
+            EtwRebindStep::SoftRefresh => {
+                ble::gatt_note("three_key_etw attach=unbound action=soft_refresh".to_owned());
+                match remote_target::get() {
+                    Some(address) => ble::spawn_uncached_service_refresh(address),
+                    None => ble::gatt_note(
+                        "three_key_etw soft_refresh=skipped reason=no_target".to_owned(),
+                    ),
+                }
+                soft_started = Some(Instant::now());
+            }
+            EtwRebindStep::Teardown => {
+                ble::gatt_note("three_key_etw attach=unbound action=rediscover".to_owned());
+                runtime.rediscover_now();
+                return;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use std::time::Duration;
 
     #[test]
     fn voice_audio_health_serializes_to_stable_snapshot_tokens() {
@@ -2383,5 +2490,74 @@ mod tests {
         assert!(note.contains("send_input_ms=4"));
         assert!(note.contains("button_mapping_ms=5"));
         assert!(note.contains("voice_priority_ms=6"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn etw_rebind_anchor_follows_the_link_not_the_relay_attach() {
+        // 2026-12-12 真机：中继 attach≈45.7、链路 Ready 48.6、绑定落地 49.9。
+        // 旧实现从 attach 起算 3 秒，在绑定前 456ms 到期 → 误拆健康链路。
+        let attach = Instant::now();
+        let ready = attach + Duration::from_millis(2200);
+        assert_eq!(etw_rebind_anchor(attach, Some(ready)), ready);
+        // 迟迟不 Ready 时退回 attach，避免看门狗永久沉默。
+        assert_eq!(etw_rebind_anchor(attach, None), attach);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn etw_rebind_lets_a_late_binding_finish_without_tearing_down() {
+        // 与真机同尺度：attach→Ready 2.2 秒，Ready→绑定 1.3 秒（合计 3.5 秒）。
+        let attach = Instant::now();
+        let ready = attach + Duration::from_millis(2200);
+        let anchor = etw_rebind_anchor(attach, Some(ready));
+        let bound_at = attach + Duration::from_millis(3500);
+        let mut steps = Vec::new();
+        let mut now = attach;
+        while now < bound_at {
+            steps.push(etw_rebind_step(
+                now >= bound_at,
+                now.saturating_duration_since(anchor),
+                None,
+            ));
+            now += Duration::from_millis(100);
+        }
+        assert!(!steps.contains(&EtwRebindStep::SoftRefresh), "{steps:?}");
+        assert!(!steps.contains(&EtwRebindStep::Teardown), "{steps:?}");
+        assert_eq!(
+            etw_rebind_step(true, Duration::from_secs(9), None),
+            EtwRebindStep::Done
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn etw_rebind_soft_refresh_precedes_teardown() {
+        // 宽限内等待；到期先补一次无缓存刷新（不拆链）；窗口过了仍未绑定才拆。
+        assert_eq!(
+            etw_rebind_step(false, Duration::from_secs(1), None),
+            EtwRebindStep::KeepWaiting
+        );
+        assert_eq!(
+            etw_rebind_step(false, ETW_REBIND_GRACE, None),
+            EtwRebindStep::SoftRefresh
+        );
+        assert_eq!(
+            etw_rebind_step(false, ETW_REBIND_GRACE, Some(Duration::from_millis(500))),
+            EtwRebindStep::KeepWaiting
+        );
+        assert_eq!(
+            etw_rebind_step(
+                false,
+                ETW_REBIND_GRACE + ETW_SOFT_REFRESH_WINDOW,
+                Some(ETW_SOFT_REFRESH_WINDOW)
+            ),
+            EtwRebindStep::Teardown
+        );
+        // 软重试期间绑定成功 → 收工，不拆链。
+        assert_eq!(
+            etw_rebind_step(true, ETW_REBIND_GRACE, Some(ETW_SOFT_REFRESH_WINDOW)),
+            EtwRebindStep::Done
+        );
     }
 }

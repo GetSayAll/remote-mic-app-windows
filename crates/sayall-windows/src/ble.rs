@@ -6111,7 +6111,7 @@ fn buffer_to_vec(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
 /// 以 PnP 服务缓存应答（毫秒级、无线上流量）；EM 观测不到发现响应，RC003
 /// 绑定因此拿不到"地址/服务 UUID ↔ ACL 句柄"的证据。这里用新设备对象做
 /// 一次全枚举，实测会产生 Read By Group/Type 的线上响应（spike 轮 6）。
-fn spawn_uncached_service_refresh(address: u64) {
+pub(crate) fn spawn_uncached_service_refresh(address: u64) {
     let _ = thread::Builder::new()
         .name("gatt-refresh".to_owned())
         .spawn(move || {

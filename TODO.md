@@ -1,5 +1,17 @@
 # TODO
 
+## 启动后「绿→黄→绿」闪一次（2026-12-12 用户现场，已修）
+
+- [x] 根因：三键 ETW 绑定看门狗从中继 **attach** 起算 3 秒，而 attach 早于链路
+  Ready 与空口发现（真机 attach≈45.7、Ready 48.6、绑定 49.9），在真正绑定前
+  456ms 到期 → 把健康链路拆了重建。详见
+  `Bugs/2026-12-12-startup-etw-rebind-teardown-flap.md`。
+- [x] 修复：宽限从「链路首次 Ready」起算；到期先补一次
+  `spawn_uncached_service_refresh`（不拆链，日志 `action=soft_refresh`），观察
+  2 秒后仍未绑定才 `action=rediscover`。自动化 `passed`（778 passed，新增 3 条）。
+- [ ] `deferred`：真机启动验证（打开应用不再闪黄、日志出现 `action=soft_refresh`），
+  需一次完整启动（含中继 attach）。
+
 ## 睡眠唤醒后重连要等按键才成功（2026-12-11 用户现场，退避与提示已修）
 
 - [x] 现象：长期睡眠（7 小时 34 分）后唤醒，连接页持续重连；按普通键无反应，
