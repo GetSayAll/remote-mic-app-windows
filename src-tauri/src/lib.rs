@@ -931,7 +931,7 @@ async fn refresh_membership(
     Ok(snapshot)
 }
 
-/// 被动刷新会员状态（自动读取：进入会员页、支付成功后的跟进）。
+/// 被动刷新会员状态（自动读取：支付成功后的跟进）。
 ///
 /// 与 [`refresh_membership`] 相同，但不触发 NowPay 强制对账：沿用服务端
 /// 访问缓存（产品基线：只有用户手动刷新才发送强制校验头）。
@@ -941,6 +941,20 @@ async fn refresh_membership_passive(
 ) -> Result<MembershipSnapshot, String> {
     let membership = Arc::clone(&state.membership);
     let snapshot = run_membership(move || membership.refresh_passive()).await?;
+    button_profiles::apply_membership(&snapshot);
+    Ok(snapshot)
+}
+
+/// 进入会员页的自动读取（Mac 7 天租约机制）。
+///
+/// 已验签租约仍有效时直接返回宿主缓存，不联网；只有到期续期或发现窗口才走
+/// 被动刷新。手动刷新、登录、兑换和支付后的跟进使用各自的命令。
+#[tauri::command]
+async fn refresh_membership_if_due(
+    state: tauri::State<'_, AppState>,
+) -> Result<MembershipSnapshot, String> {
+    let membership = Arc::clone(&state.membership);
+    let snapshot = run_membership(move || membership.refresh_if_due()).await?;
     button_profiles::apply_membership(&snapshot);
     Ok(snapshot)
 }
@@ -6184,6 +6198,7 @@ pub fn run() {
         stop_phone_remote_web,
         refresh_membership,
         refresh_membership_passive,
+        refresh_membership_if_due,
         start_membership_email_login,
         verify_membership_email_login,
         logout_membership,
@@ -6356,6 +6371,7 @@ pub fn run() {
         stop_phone_remote_web,
         refresh_membership,
         refresh_membership_passive,
+        refresh_membership_if_due,
         start_membership_email_login,
         verify_membership_email_login,
         logout_membership,
