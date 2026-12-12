@@ -9,8 +9,10 @@
 - [x] 修复：宽限从「链路首次 Ready」起算；到期先补一次
   `spawn_uncached_service_refresh`（不拆链，日志 `action=soft_refresh`），观察
   2 秒后仍未绑定才 `action=rediscover`。自动化 `passed`（778 passed，新增 3 条）。
-- [ ] `deferred`：真机启动验证（打开应用不再闪黄、日志出现 `action=soft_refresh`），
-  需一次完整启动（含中继 attach）。
+- [x] 真机启动验证 `passed`（1.9.99，2026-12-12 17:40）：中继 attach 21.366、
+  首连 24.973、绑定 25.595（比旧 3 秒宽限的到期点 24.366 晚，但新锚点在 Ready）；
+  本次 `requested=1 / completed=1`，`action=rediscover=0`、`action=soft_refresh=0`、
+  `teardown=0`，界面无闪烁。
 
 ## 睡眠唤醒后重连要等按键才成功（2026-12-11 用户现场，退避与提示已修）
 

@@ -1,7 +1,7 @@
 # 启动后「已就绪 → 连接中 → 已就绪」闪一次（三键 ETW 绑定看门狗误拆健康链路）
 
 - 发现日期：2026-12-12
-- 状态：已修复（自动化 passed；真机启动复现 **deferred**）
+- 状态：已修复（自动化 passed；真机启动复现 **passed**：1.9.99 启动全程只有 1 次连接，无 `rediscover`）
 - 影响范围：1.9.90 起所有版本，Windows 10 19041；每次应用启动（中继 attach 后绑定未在 3 秒内完成时）
 - 功能点：RC003 三键 ETW 绑定补偿（`lib.rs` `etw_on_attach` → `rediscover_now`）
 - 现象：打开应用，界面先显示绿色「已就绪」，约 0.8 秒后转黄「连接中」，约 3 秒后
@@ -56,8 +56,21 @@
   `etw_rebind_soft_refresh_precedes_teardown`。
 - `cargo test -p sayall-windows --test ipc_contract` → **passed**。
 - 改动文件 `rustfmt --edition 2021 --check` → **passed**。
-- 真机启动复现（打开应用不再闪黄、日志出现 `action=soft_refresh` 而非
-  `action=rediscover`）→ **deferred**，需下一次完整启动（含中继 attach）。
+- 真机启动复现（1.9.99，2026-12-12 17:40）→ **passed**：
+
+```text
+09:40:21.366 three_key_etw result=relay_host_started / started gate=production
+09:40:21.615 three_key_etw action=release reason=owner_legacy
+09:40:24.973 ble_connect phase=completed passed elapsed_ms=3593        ← 首连（绿）
+09:40:25.595 three_key_etw bound conn=3585 epoch=1                     ← 绑定早于宽限
+09:40:25.640 gatt_refresh result=passed services=9
+```
+
+  本次绑定发生在 attach 后 4.2 秒（21.366 → 25.595），旧实现会在 24.366 到期拆链；
+  新实现以 Ready（24.973）起算，判定点在 27.97，绑定已完成 → 看门狗直接收工。
+  统计：本次启动 `ble_connect requested=1`、`completed=1`，
+  `action=rediscover=0`、`action=soft_refresh=0`、`ble_rediscover teardown=0`。
+  界面未再出现「绿→黄→绿」，用户侧确认无闪烁。
 
 ## 已知代价
 
