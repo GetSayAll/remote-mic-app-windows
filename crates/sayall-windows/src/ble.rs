@@ -2031,11 +2031,13 @@ fn attempt_connection(
     //
     // 另外给一条时间兜底：连续跳过超过 `GATE_MAX_SKIPS_BEFORE_DOOR` 后恢复开门，
     // 避免「按键与广播两条判据都没有」时永久卡死。
-    if reconnecting
-        && probed_remote_absent == Some(true)
-        && !remote_active_recently
-        && reconnect_attempt < GATE_MAX_SKIPS_BEFORE_DOOR
-    {
+    if should_skip_absent_connect(
+        reconnecting,
+        probed_remote_absent,
+        remote_active_recently,
+        resumed_from_sleep,
+        reconnect_attempt,
+    ) {
         let skip_error =
             PlatformError::GattUnreachable("遥控器当前不在空口广播，本轮跳过开连接门".to_owned());
         gatt_note(format!(
@@ -2924,6 +2926,27 @@ const GATE_SCANS_PER_ATTEMPT: u32 = 6;
 /// 超过就恢复开门兜底：HID 判据与广播都看不见时，不能永久卡在「等广播」。
 const GATE_MAX_SKIPS_BEFORE_DOOR: u32 = 6;
 
+/// 缺席态是否跳过开连接门（纯逻辑，单测覆盖）。
+///
+/// 2026-12-12 18:26 现场：遥控器睡 38 分钟后醒来，全程零广告，靠「静默重连」
+/// 回来——`device_arrived` 先到，我们的连接请求 5.8 秒后才完成。这种唤醒路径
+/// 扫描根本看不见；若按「不在广播就跳过」，唤醒后前 40 秒没有任何连接请求在等
+/// 它，用户连按几次都落在空档里。因此恢复链（`resumed_from_sleep`）一律不跳过：
+/// 广播只用来「提前」，不用来「否决」。
+fn should_skip_absent_connect(
+    reconnecting: bool,
+    probed_absent: Option<bool>,
+    remote_active_recently: bool,
+    resumed_from_sleep: bool,
+    reconnect_attempt: u32,
+) -> bool {
+    reconnecting
+        && probed_absent == Some(true)
+        && !remote_active_recently
+        && !resumed_from_sleep
+        && reconnect_attempt < GATE_MAX_SKIPS_BEFORE_DOOR
+}
+
 /// 缺席态的下一轮：短间隔连续扫描，不计一次「真正的失败」。
 fn schedule_absent_scan(
     state: &Arc<Mutex<ConnectionSnapshot>>,
@@ -3519,6 +3542,10 @@ fn handle_control(
             apply_input_connection_phase(snapshot.phase);
             snapshot.capabilities = Some(capabilities);
             snapshot.voice_state = VoiceSessionState::Idle;
+            // 建立期间按过语音键 → 这一下的声音已经来不及了（远端不会补发
+            // MIC_OPEN），界面要在「已就绪」时直接说清楚，而不是保持沉默。
+            snapshot.voice_press_ready_hint =
+                crate::key_suppressor::remote_voice_activity_within(Duration::from_secs(4));
             // 2026-10-13 现场：②步"下面写着已连接、上面两行都没标出来"这类归因，一眼要看
             // 出"Ready 那一刻令牌在不在"。只记布尔，不记身份（与脱敏口径一致）。
             gatt_note(format!(
@@ -3535,6 +3562,8 @@ fn handle_control(
             let Some(capabilities) = pipeline.capabilities() else {
                 return;
             };
+            // 语音真的开始了：上次「按了没赶上」的提示到此为止。
+            lock(state).voice_press_ready_hint = false;
             // 语音键开始：应用切换器（Alt+Tab）会话必须释放 Alt，否则按住说话
             // 快捷键会带着按住的 Alt 进入输入法（对齐 Mac：语音开始取消切换器）。
             crate::button_mapping::note_voice_session_started();
@@ -6614,6 +6643,71 @@ mod tests {
         assert!(!probe_due_now(true, 3, false, false));
         // 主动连接永不扫描（与 `should_probe_advertisement` 同口径）。
         assert!(!probe_due_now(false, 0, false, true));
+    }
+
+    #[test]
+    fn resume_never_skips_the_absent_gate() {
+        // 2026-12-12 18:26 现场：遥控器睡 38 分钟后全程零广告，靠静默重连回来；
+        // 若恢复链也按「不在广播就跳过」，唤醒后前 40 秒没有连接请求在等它，
+        // 用户连按几次都白按。恢复链一律不跳过。
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(true),
+            false,
+            true,
+            0
+        ));
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(true),
+            false,
+            true,
+            5
+        ));
+        // 非恢复链保持原行为：缺席且无按键 → 跳过；超过兜底次数 → 开门。
+        assert!(should_skip_absent_connect(
+            true,
+            Some(true),
+            false,
+            false,
+            0
+        ));
+        assert!(should_skip_absent_connect(
+            true,
+            Some(true),
+            false,
+            false,
+            5
+        ));
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(true),
+            false,
+            false,
+            GATE_MAX_SKIPS_BEFORE_DOOR
+        ));
+        // 其余三档都不跳过：有真实按键 / 未确认缺席 / 本来就不是重连。
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(true),
+            true,
+            false,
+            0
+        ));
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(false),
+            false,
+            false,
+            0
+        ));
+        assert!(!should_skip_absent_connect(
+            false,
+            Some(true),
+            false,
+            false,
+            0
+        ));
     }
 
     #[test]

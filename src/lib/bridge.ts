@@ -559,6 +559,11 @@ export interface ConnectionSnapshot {
    * 老快照没有此字段按 `false` 处理。
    */
   resumedFromSleep?: boolean;
+  /**
+   * 建立连接期间按过语音键、但那一下没赶上语音通道：远端不会补发 MIC_OPEN，
+   * 界面的「已就绪」文案要改成明确的「再按一次」。
+   */
+  voicePressReadyHint?: boolean;
 }
 
 /** 与 Rust `VoiceAudioHealth` 逐字对应。 */

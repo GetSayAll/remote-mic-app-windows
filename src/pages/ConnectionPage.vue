@@ -1029,6 +1029,11 @@ const phaseDetail = computed(() => {
   }
   loggedConnectionError = null;
   if (connection.value.capabilities) {
+    // 建立期间按过语音键、那一下没赶上语音通道（远端不补发 MIC_OPEN）：
+    // 直接说清楚要再按一次，不要让用户对着沉默的应用反复猜（2026-12-12 现场）。
+    if (connection.value.voicePressReadyHint) {
+      return t("刚才那一下没赶上连接建立，现在已经就绪，再按一次语音键即可。");
+    }
     return voiceInputTool.value === "typeless"
       ? t("语音功能已就绪，按一下遥控器语音键就能说话")
       : t("语音功能已就绪，按住遥控器语音键就能说话");

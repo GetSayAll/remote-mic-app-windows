@@ -31,7 +31,8 @@
       "powerNotificationsAvailable": true,
       "lastError": null,
       "remoteAbsent": false,
-      "resumedFromSleep": false
+      "resumedFromSleep": false,
+      "voicePressReadyHint": false
     },
     "audio": {
       "phase": "ready",

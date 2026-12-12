@@ -164,6 +164,8 @@ export default {
   "睡眠唤醒后自动重连": "Reconnects after sleep",
   "语音功能已就绪，按住遥控器语音键就能说话":
     "Voice is ready. Hold the remote's voice button and speak.",
+  "刚才那一下没赶上连接建立，现在已经就绪，再按一次语音键即可。":
+    "That press arrived before the link was ready. It is ready now — press the voice button once more.",
   "连接后即可使用遥控器语音键": "Connect the remote to use its voice button.",
   "正在寻找小米遥控器…": "Looking for Xiaomi remotes…",
   "找到 {count} 个已配对的小米遥控器":
