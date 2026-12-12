@@ -1,12 +1,21 @@
 # Siri Remote 第三代 Windows 开发计划
 
-目标是在无线麦 SayAll Windows 版验证 Apple Siri Remote 第三代 USB-C（A2854）的按键自定义、触摸和按住说话。先确认报告在 Windows 上可读，再按能力交付。三项真机验证均为 `deferred`。
+目标是在无线麦 SayAll Windows 版验证 Apple Siri Remote 第三代 USB-C（A2854）的按键自定义、触摸和按住说话。先确认报告在 Windows 上可读，再按能力交付。2026-12-11 完成首次 Windows 真机验证（见阶段 0）：配对广播与配对通过，但系统 HID 驱动启动失败、应用直连 GATT 被系统拒绝，三项能力在公开用户态接口下均不可读，判定 `failed`。
 
 证据与参考仓库见 [可行性研究](../investigations/2026-12-06-siri-remote-windows-feasibility.md)。
 
 ## 阶段 0：验证报告是否可读
 
-阶段 0 已提供 [Windows 探针与验收步骤](../../Testing/WindowsSiriRemoteProbe.md)。探针通过公开 API 比较 Raw Input 和直接 HID 读取，输出集合类型、报告长度及事件计数。实际报告可读性仍待真机验证。
+阶段 0 已提供 [Windows 探针与验收步骤](../../Testing/WindowsSiriRemoteProbe.md)。探针通过公开 API 比较 Raw Input 和直接 HID 读取，输出集合类型、报告长度及事件计数。
+
+2026-12-11 在 Windows 11（10.0.26300）与 MediaTek Bluetooth Adapter 上以普通用户权限完成真机验证：配对广播和 BLE 配对通过；HID over GATT 驱动启动失败（Code 10，状态 `0xC00000B9`），探针输出 `no_candidate_collection`；应用直连 GATT 时 `0x1812` 返回 `AccessDenied`，厂商服务可读但在按键与触摸期间无通知数据。阶段 0 判定 `failed`（公开用户态接口）。完整记录见 [探针验收结果](../../Testing/WindowsSiriRemoteProbe.md#2026-12-11-真机结果)。
+
+阶段 1–3 的进入条件暂不满足，不进入开发。后续决策点：
+
+- 缩小范围：Windows 版不支持 A2854；
+- 或单独评估其他接入方式：内核级 HID 主机/过滤驱动，或厂商私有服务协议逆向。两者都涉及签名、兼容与维护成本，需单独立项评审。
+
+原始真机验收步骤（供后续复测或换环境验证使用）：
 
 在 Windows 11 x64 上用普通用户权限配对 A2854。记录 Windows Build、蓝牙适配器型号、遥控器固件版本（如可读）和测试提交。通过公开 HID 接口与 Raw Input 核对设备集合、事件来源、报告类别和可观测长度。
 
