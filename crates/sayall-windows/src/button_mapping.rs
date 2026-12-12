@@ -5059,7 +5059,14 @@ mod tests {
             "OK 应确认并释放 Alt：{:?}",
             commands()
         );
-        assert_eq!(crate::key_gate::app_switcher_mask(), 0);
+        assert!(
+            wait_until(
+                || crate::key_gate::app_switcher_mask() == 0,
+                Duration::from_millis(500)
+            ),
+            "确认后应用切换器遮蔽必须清零：{}",
+            crate::key_gate::app_switcher_mask()
+        );
 
         drop(runtime);
         drop(gate);

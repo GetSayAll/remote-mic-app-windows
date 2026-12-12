@@ -23,10 +23,12 @@ mod agent_access;
 mod app_icon;
 mod button_profiles;
 mod common_phrase_panel;
+mod diagnostic_upload;
 mod diagnostics;
 mod launch_state;
 mod membership;
 mod onboarding;
+mod personalized_configuration;
 mod platform;
 mod recommendations;
 mod remote;
@@ -38,6 +40,7 @@ mod updater;
 mod usage;
 mod webview_memory;
 
+use diagnostic_upload::{DiagnosticUploadService, DiagnosticUploadState};
 use diagnostics::DiagnosticReport;
 use membership::{
     EmailCodeDelivery, MembershipAlipayPurchase, MembershipCatalog, MembershipPaymentHandoff,
@@ -840,6 +843,8 @@ struct AppState {
     transcripts: Arc<transcripts::TranscriptStore>,
     /// 回眸「本地 Agent 访问」的授权状态（`%LOCALAPPDATA%\SayAll\mcp\v1`）。
     agent_access: Arc<agent_access::AgentAccessStore>,
+    /// 用户主动触发的诊断上传（公开构建无传输层，界面不显示入口）。
+    diagnostic_upload: Arc<DiagnosticUploadService>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -876,6 +881,7 @@ impl std::fmt::Debug for AppState {
                     "None"
                 },
             )
+            .field("diagnostic_upload", &self.diagnostic_upload.state())
             .finish()
     }
 }
@@ -1231,6 +1237,16 @@ async fn get_system_accent_color() -> Option<accent::AccentColor> {
     }
 }
 
+/// 按键捕获监听状态：诊断上传用它跟踪 `permission/key_capture` 跳变。
+/// 旧的逐键捕获开关退役后，`listener_active` 是唯一的等价事实来源。
+fn capture_health() -> &'static str {
+    if sayall_windows::key_gate::listener_active() {
+        "active"
+    } else {
+        "inactive"
+    }
+}
+
 #[tauri::command]
 fn get_runtime_snapshot(
     app: tauri::AppHandle,
@@ -1240,13 +1256,19 @@ fn get_runtime_snapshot(
     // 也是界面提示（窗口标题）写出与恢复的判据。
     #[cfg(windows)]
     note_frontend_signal(&app);
+    let app_version = app.package_info().version.to_string();
+    let platform = state.platform.snapshot();
+    // 只在私有传输层注入时收集可上传事件；公开构建是 no-op。
+    state
+        .diagnostic_upload
+        .observe_runtime(&app_version, &platform, capture_health());
     RuntimeSnapshot {
         // 版本统一取 package_info（tauri.conf.json 的 version，与安装包/更新器
         // 比较同源）。此前用编译期 CARGO_PKG_VERSION（Cargo.toml），两者在
         // "--config 覆盖版本"的本地构建/预发布场景会漂移（2026-09-06 实证：
         // 安装 0.2.0 构建而关于页显示 0.1.0）。
-        app_version: app.package_info().version.to_string(),
-        platform: state.platform.snapshot(),
+        app_version,
+        platform,
         phone_remote: state.phone_remote.snapshot(),
         #[cfg(windows)]
         phone_doubao_broker_ready: sayall_windows::phone_hid::PhoneRelayHost::shared()
@@ -1323,6 +1345,13 @@ fn stop_phone_remote_web(
 }
 
 #[tauri::command]
+fn record_diagnostic_summary_copied() {
+    sayall_windows::gatt_note(
+        "settings_diagnostics action=copy_summary phase=completed result=passed".to_owned(),
+    );
+}
+
+#[tauri::command]
 async fn get_diagnostic_report(app: tauri::AppHandle) -> DiagnosticReport {
     // 参数只留 `AppHandle`（owned）：Tauri 的 async 命令若含引用参数必须返回
     // `Result`，而这份报告的 IPC 形状要保持"直接是报告对象"（前端 `invoke<T>`）。
@@ -1354,6 +1383,26 @@ async fn get_diagnostic_report(app: tauri::AppHandle) -> DiagnosticReport {
         Ok(report) => report,
         // 任务失败（线程池/panic）不能吞掉整份诊断：退回"输入法不可用"的一次采集。
         Err(_) => DiagnosticReport::capture(&app_version, &platform, &send_input, None),
+    }
+}
+
+#[tauri::command]
+fn get_diagnostic_upload_state(state: tauri::State<'_, AppState>) -> DiagnosticUploadState {
+    state.diagnostic_upload.state()
+}
+
+/// 用户主动发送诊断事件。阻塞的 HTTP 提交放线程池，不占窗口线程。
+/// 失败只回稳定错误码；事件保留，可再次尝试。
+#[tauri::command]
+async fn send_diagnostic_logs(state: tauri::State<'_, AppState>) -> Result<usize, String> {
+    let service = Arc::clone(&state.diagnostic_upload);
+    match tauri::async_runtime::spawn_blocking(move || {
+        service.send().map_err(|error| error.code().to_owned())
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err("upload_failed".to_owned()),
     }
 }
 
@@ -2216,87 +2265,217 @@ async fn reset_button_mappings(
     result
 }
 
+/// 个性化配置导入的 IPC 结果：状态与 Mac 的三种提示（成功 / 不支持版本 /
+/// 无效文件）一一对应；`notices` 是「已导入但跳过了某些内容」的用户摘要。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersonalizedConfigurationImportIpc {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    button_mappings: Option<ButtonMappings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings: Option<ImportedSettingsSnapshot>,
+    notices: Vec<personalized_configuration::ImportNotice>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportedSettingsSnapshot {
+    application_language: AppLanguage,
+    theme_preference: ThemePreference,
+    app_icon: AppIconIdentifier,
+    launch_at_login: bool,
+    open_window_at_launch: bool,
+    check_prerelease_updates: bool,
+}
+
+enum ImportCommandOutcome {
+    Cancelled,
+    UnsupportedVersion,
+    InvalidFile,
+    Imported(settings::PersonalizedImportOutcome),
+}
+
 #[tauri::command]
-async fn export_button_mapping_configuration(
+async fn export_personalized_configuration(
     state: tauri::State<'_, AppState>,
 ) -> Result<bool, String> {
     let started = std::time::Instant::now();
     sayall_windows::gatt_note(
-        "shortcut_settings feature=button_mapping action=export phase=requested".to_owned(),
+        "shortcut_settings feature=personalized_configuration action=export phase=requested"
+            .to_owned(),
     );
     let settings = state.settings.clone();
-    let mappings = state.platform.button_mappings();
-    let result = match tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
-        let Some(path) = sayall_windows::file_dialog::pick_button_mapping_export_path()? else {
-            return Ok(false);
+    let result =
+        match tauri::async_runtime::spawn_blocking(move || -> Result<Option<u32>, String> {
+            let Some(path) =
+                sayall_windows::file_dialog::pick_personalized_configuration_export_path()?
+            else {
+                return Ok(None);
+            };
+            let outcome = settings.export_personalized_configuration(&path)?;
+            Ok(Some(outcome.unconvertible_actions))
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("导出个性化配置任务失败：{error}")),
         };
-        settings.export_button_mappings(&path, mappings)?;
-        Ok(true)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => Err(format!("导出按键映射配置任务失败：{error}")),
-    };
     sayall_windows::gatt_note(match &result {
-        Ok(true) => format!(
-            "shortcut_settings feature=button_mapping action=export phase=completed terminal_result=passed elapsed_ms={}",
+        Ok(Some(unconvertible)) => format!(
+            "shortcut_settings feature=personalized_configuration action=export phase=completed terminal_result=passed unconvertible_actions={unconvertible} elapsed_ms={}",
             started.elapsed().as_millis()
         ),
-        Ok(false) => format!(
-            "shortcut_settings feature=button_mapping action=export phase=completed terminal_result=cancelled elapsed_ms={}",
+        Ok(None) => format!(
+            "shortcut_settings feature=personalized_configuration action=export phase=completed terminal_result=cancelled elapsed_ms={}",
             started.elapsed().as_millis()
         ),
         Err(_) => format!(
-            "shortcut_settings feature=button_mapping action=export phase=completed terminal_result=failed error_domain=settings error_code=export_failed reason=dialog_or_write_failed retryable=true elapsed_ms={}",
+            "shortcut_settings feature=personalized_configuration action=export phase=completed terminal_result=failed error_domain=settings error_code=export_failed reason=dialog_or_write_failed retryable=true elapsed_ms={}",
             started.elapsed().as_millis()
         ),
     });
-    result
+    result.map(|value| value.is_some())
 }
 
 #[tauri::command]
-async fn import_button_mapping_configuration(
+async fn import_personalized_configuration(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-) -> Result<Option<ButtonMappings>, String> {
+) -> Result<Option<PersonalizedConfigurationImportIpc>, String> {
     let started = std::time::Instant::now();
     sayall_windows::gatt_note(
-        "shortcut_settings feature=button_mapping action=import phase=requested".to_owned(),
+        "shortcut_settings feature=personalized_configuration action=import phase=requested"
+            .to_owned(),
     );
     let settings = state.settings.clone();
-    let platform = Arc::clone(&state.platform);
     let result = match tauri::async_runtime::spawn_blocking(
-        move || -> Result<Option<ButtonMappings>, String> {
-            let Some(path) = sayall_windows::file_dialog::pick_button_mapping_import_path()? else {
-                return Ok(None);
+        move || -> Result<ImportCommandOutcome, String> {
+            let Some(path) =
+                sayall_windows::file_dialog::pick_personalized_configuration_import_path()?
+            else {
+                return Ok(ImportCommandOutcome::Cancelled);
             };
-            let imported = settings.import_button_mappings(&path)?;
-            // 文件完整校验并持久化成功后才热加载，失败时运行态保持原值。
-            platform.set_button_mappings(imported.clone());
-            Ok(Some(imported))
+            Ok(match settings.import_personalized_configuration(&path)? {
+                settings::PersonalizedImportResult::Imported(outcome) => {
+                    ImportCommandOutcome::Imported(outcome)
+                }
+                settings::PersonalizedImportResult::UnsupportedVersion => {
+                    ImportCommandOutcome::UnsupportedVersion
+                }
+                settings::PersonalizedImportResult::InvalidFile => {
+                    ImportCommandOutcome::InvalidFile
+                }
+            })
         },
     )
     .await
     {
         Ok(result) => result,
-        Err(error) => Err(format!("导入按键映射配置任务失败：{error}")),
+        Err(error) => Err(format!("导入个性化配置任务失败：{error}")),
     };
-    sayall_windows::gatt_note(match &result {
-        Ok(Some(imported)) => format!(
-            "shortcut_settings feature=button_mapping action=import phase=completed terminal_result=passed {} elapsed_ms={}",
-            button_mapping_log_summary(imported),
-            started.elapsed().as_millis()
-        ),
-        Ok(None) => format!(
-            "shortcut_settings feature=button_mapping action=import phase=completed terminal_result=cancelled elapsed_ms={}",
-            started.elapsed().as_millis()
-        ),
-        Err(_) => format!(
-            "shortcut_settings feature=button_mapping action=import phase=completed terminal_result=failed error_domain=settings error_code=import_failed reason=dialog_read_parse_validation_or_persistence_failed retryable=true elapsed_ms={}",
-            started.elapsed().as_millis()
-        ),
-    });
-    result
+
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            sayall_windows::gatt_note(
+                "shortcut_settings feature=personalized_configuration action=import phase=completed terminal_result=failed error_domain=settings error_code=import_failed reason=dialog_or_persistence_failed retryable=true"
+                    .to_owned(),
+            );
+            return Err(error);
+        }
+    };
+
+    match outcome {
+        ImportCommandOutcome::Cancelled => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=personalized_configuration action=import phase=completed terminal_result=cancelled elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Ok(None)
+        }
+        ImportCommandOutcome::UnsupportedVersion => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=personalized_configuration action=import phase=completed terminal_result=rejected reason=unsupported_version elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Ok(Some(PersonalizedConfigurationImportIpc {
+                status: "unsupportedVersion",
+                button_mappings: None,
+                settings: None,
+                notices: Vec::new(),
+            }))
+        }
+        ImportCommandOutcome::InvalidFile => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=personalized_configuration action=import phase=completed terminal_result=rejected reason=invalid_file elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Ok(Some(PersonalizedConfigurationImportIpc {
+                status: "invalidFile",
+                button_mappings: None,
+                settings: None,
+                notices: Vec::new(),
+            }))
+        }
+        ImportCommandOutcome::Imported(outcome) => {
+            let platform = Arc::clone(&state.platform);
+            // 文件完整校验并持久化成功后才热加载，失败时运行态保持原值。
+            platform.set_button_mappings(outcome.button_mappings.clone());
+            platform.set_gain_db(outcome.settings.gain_db);
+            // 语音输入工具与回眸开关写进设置文件后，运行态也要跟着换，
+            // 否则要重启才生效（与各自的保存命令同一应用口径）。
+            if let Some(tool) = outcome.adoption.voice_input_tool {
+                platform.restore_voice_input_tool(Some(tool));
+            }
+            if let Some(enabled) = outcome.adoption.local_transcript_history_enabled {
+                platform.set_transcript_capture_enabled(enabled);
+            }
+            if let Some(enabled) = outcome.adoption.local_original_audio_recording_enabled {
+                platform.set_transcript_audio_recording_enabled(enabled);
+            }
+            #[cfg(windows)]
+            if let Some((endpoint_id, endpoint_name)) = outcome.adoption.audio_endpoint.clone() {
+                let platform_for_audio = Arc::clone(&platform);
+                // 恢复音频端点最坏要几秒（端点被别的程序占着），不挡 IPC。
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if platform_for_audio
+                        .restore_audio_endpoint(endpoint_id, endpoint_name)
+                        .is_err()
+                    {
+                        sayall_windows::gatt_note(
+                            "personalized_configuration action=import field=audio_endpoint phase=apply terminal_result=failed reason=platform_rejected retryable=true"
+                                .to_owned(),
+                        );
+                    }
+                })
+                .await;
+            }
+            if let Some(identifier) = outcome.adoption.app_icon {
+                app_icon::apply(&app, identifier);
+            }
+            let notices = outcome.notices;
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=personalized_configuration action=import phase=completed terminal_result=passed notice_count={} {} elapsed_ms={}",
+                notices.len(),
+                button_mapping_log_summary(&outcome.button_mappings),
+                started.elapsed().as_millis()
+            ));
+            Ok(Some(PersonalizedConfigurationImportIpc {
+                status: "imported",
+                settings: Some(ImportedSettingsSnapshot {
+                    application_language: outcome.settings.application_language,
+                    theme_preference: outcome.settings.theme_preference,
+                    app_icon: outcome.settings.app_icon,
+                    launch_at_login: outcome.settings.launch_at_login,
+                    open_window_at_launch: outcome.settings.open_window_at_launch,
+                    check_prerelease_updates: outcome.settings.check_prerelease_updates,
+                }),
+                button_mappings: Some(outcome.button_mappings),
+                notices,
+            }))
+        }
+    }
 }
 
 // ===== 组合动作 IPC（对齐 mac 组合动作页的库/编辑/测试三段交互）=====
@@ -4156,7 +4335,25 @@ struct FrontendDiagnosticEvent {
 }
 
 #[tauri::command]
-fn report_frontend_event(report: FrontendDiagnosticEvent) {
+fn report_frontend_event(
+    app: tauri::AppHandle,
+    report: FrontendDiagnosticEvent,
+    state: tauri::State<'_, AppState>,
+) {
+    // 先同步观测一次运行态：onboarding 语音事件要求音频设备类型，不能只等
+    // 前端下一次 1 秒轮询，否则首条事件可能被语义过滤器丢弃。
+    let app_version = app.package_info().version.to_string();
+    let platform = state.platform.snapshot();
+    state
+        .diagnostic_upload
+        .observe_runtime(&app_version, &platform, capture_health());
+    state.diagnostic_upload.record_frontend_voice_attempt(
+        &report.event,
+        &report.phase,
+        &report.result,
+        &report.reason,
+        report.elapsed_ms,
+    );
     let mut tokens = String::new();
     for (name, value) in [
         ("step", report.step.as_deref()),
@@ -5732,6 +5929,12 @@ pub fn run() {
 
             // 版本号唯一来源是 tauri.conf.json；私有会员/匿名上传组件必须拿到
             // 同一个 package_info 值，不能再用编译期 CARGO_PKG_VERSION（占位 0.0.0）。
+            let diagnostic_upload = Arc::new(DiagnosticUploadService::new(
+                diagnostic_upload::DiagnosticUploadMetadata {
+                    voice_tool: saved_settings.voice_input_tool,
+                    app_language: saved_settings.application_language,
+                },
+            ));
             let membership_runtime = membership::install(
                 usage_statistics_path.clone(),
                 app.package_info().version.to_string(),
@@ -5779,6 +5982,7 @@ pub fn run() {
                 ),
                 transcripts: transcript_store,
                 agent_access: agent_access_store,
+                diagnostic_upload,
             });
             app.manage(recommendations::RecommendationsState::default());
             // 按键宿主进程（切片 1：骨架/握手/生命周期；钩子迁移见后续切片）：
@@ -5805,11 +6009,21 @@ pub fn run() {
             // `window.hide()` 被判为"无差异"而跳过——窗口关不进托盘（2026-09-16
             // 真机实测）。这里用 tao 的 `show()` 把缓存置回"可见"；窗口已可见时为
             // 幂等无副作用。显示与隐藏同走一条事件队列，FIFO 保证同步在前。
+            //
+            // 同一入口还必须恢复隐藏期间挂起的 WebView：`ShowWindow` 只让窗口可见，
+            // 不会调用 `resume_webviews_after_show`；漏掉时窗口已显示、页面停在白屏
+            // （2026-12-11 现场：主页键 → 打开无线麦，8 秒内 suspend 仍报
+            // already_suspended，且全程没有 resume 日志）。
             {
                 let handle = app.handle().clone();
                 sayall_windows::app_launcher::set_self_show_sync(move || {
                     if let Some(window) = main_window(&handle) {
                         let _ = window.show();
+                    }
+                    #[cfg(windows)]
+                    if !main_window_hidden(&handle) {
+                        MINIMIZE_TRANSITION.clear();
+                        resume_webviews_after_show(&handle, "self_shown");
                     }
                 });
             }
@@ -5994,6 +6208,9 @@ pub fn run() {
         open_membership_external_url,
         get_system_accent_color,
         get_diagnostic_report,
+        record_diagnostic_summary_copied,
+        get_diagnostic_upload_state,
+        send_diagnostic_logs,
         open_log_directory,
         open_windows_settings,
         hide_main_window,
@@ -6024,8 +6241,8 @@ pub fn run() {
         get_effective_button_mappings,
         save_button_mappings,
         reset_button_mappings,
-        export_button_mapping_configuration,
-        import_button_mapping_configuration,
+        export_personalized_configuration,
+        import_personalized_configuration,
         button_profiles::button_profiles_snapshot,
         button_profiles::button_profiles_access,
         button_profiles::button_profiles_pick_import_file,
@@ -6163,6 +6380,9 @@ pub fn run() {
         open_membership_external_url,
         get_system_accent_color,
         get_diagnostic_report,
+        record_diagnostic_summary_copied,
+        get_diagnostic_upload_state,
+        send_diagnostic_logs,
         open_log_directory,
         open_windows_settings,
         hide_main_window,
@@ -6193,8 +6413,8 @@ pub fn run() {
         get_effective_button_mappings,
         save_button_mappings,
         reset_button_mappings,
-        export_button_mapping_configuration,
-        import_button_mapping_configuration,
+        export_personalized_configuration,
+        import_personalized_configuration,
         button_profiles::button_profiles_snapshot,
         button_profiles::button_profiles_access,
         button_profiles::button_profiles_pick_import_file,
@@ -7145,6 +7365,28 @@ mod ui_hint_tests {
         assert!(
             source[setup_start..setup_end].contains("request_self_drop_topmost()"),
             "启动时必须主动撤掉历史遗留的置顶位"
+        );
+    }
+
+    /// 按键映射「打开无线麦」（如主页键 → 预设 `sayall`）走 `app_launcher` 的
+    /// Win32 `ShowWindow`，不经过 `show_main_window`。启动时注册的自身显示同步
+    /// 回调必须同时恢复隐藏期间挂起的 WebView，否则窗口已经显示、页面却停在
+    /// 白屏（2026-12-11 现场：托盘隐藏后经按键打开，窗口显示 8 秒内 `suspend`
+    /// 仍报 already_suspended，且没有任何 resume 日志）。
+    #[test]
+    fn self_show_sync_resumes_webviews_suspended_in_tray() {
+        let source = include_str!("lib.rs");
+        let start = source
+            .find("set_self_show_sync")
+            .expect("启动时必须注册自身窗口显示同步回调");
+        let end = source[start..]
+            .find("set_self_drop_topmost")
+            .map(|offset| start + offset)
+            .expect("注册自身显示同步回调后必须有撤顶回调");
+        assert!(
+            source[start..end].contains("resume_webviews_after_show"),
+            "自身窗口经 app_launcher ShowWindow 显示后必须恢复挂起的 WebView，\
+             否则托盘隐藏再经按键打开会白屏"
         );
     }
 }

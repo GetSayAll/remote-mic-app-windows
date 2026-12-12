@@ -43,6 +43,15 @@
   （例如「无线麦已更新」）会被网页盖住，只剩遮罩挡住侧栏。弹窗前先切到设置页，
   关闭后恢复推荐页，保证弹窗可见且侧栏可操作。
 - 子 WebView 不向官网暴露 Tauri 原生调用或文件访问能力。
+- **构建约束**：任何构建通道（正式、预览、本地测试包、私有注入构建）都不得在
+  `tauri.conf.json` 的 `app.windows[]` 配置 `additionalBrowserArgs`。该字段只作用于
+  主 WebView，会让主 WebView 与推荐页子 WebView 的 WebView2 环境选项不一致；
+  WebView2 对同一用户数据目录只允许 options 相同的实例共存，推荐页会稳定报
+  `0x8007139F`（2026-12-12 1.9.95 现场，见
+  [Bugs/2026-12-12-recommendations-webview-invalid-state.md](../../Bugs/2026-12-12-recommendations-webview-invalid-state.md)）。
+  调试需要远程调试端口时，用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 环境变量；
+  守卫测试 `tauri_config_does_not_override_webview2_environment_options` 会拦截
+  该字段进入本仓配置。
 
 ## 加载、失败与跳转
 

@@ -1290,6 +1290,36 @@ export async function getDiagnosticReport(): Promise<DiagnosticReport> {
   return invoke<DiagnosticReport>("get_diagnostic_report");
 }
 
+export type DiagnosticUploadConfiguration = "unavailable" | "configured" | "invalid";
+
+/**
+ * 诊断上传入口的可用性。公开构建 `available=false`，界面不渲染「发送诊断信息」；
+ * 只有私有构建注入 Sentry 传输层后才出现。
+ */
+export interface DiagnosticUploadState {
+  available: boolean;
+  configuration: DiagnosticUploadConfiguration;
+}
+
+export async function getDiagnosticUploadState(): Promise<DiagnosticUploadState> {
+  if (!isTauriRuntime()) {
+    return { available: false, configuration: "unavailable" };
+  }
+  return invoke<DiagnosticUploadState>("get_diagnostic_upload_state");
+}
+
+/** 记录摘要复制审计行；不携带摘要正文。 */
+export async function recordDiagnosticSummaryCopied(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("record_diagnostic_summary_copied");
+}
+
+/** 用户主动发送诊断信息；解析为实际提交的事件条数。失败时抛稳定错误码。 */
+export async function sendDiagnosticLogs(): Promise<number> {
+  if (!isTauriRuntime()) throw new Error("service_not_configured");
+  return invoke<number>("send_diagnostic_logs");
+}
+
 export function formatDiagnosticReport(
   report: DiagnosticReport,
   generatedAt = new Date().toISOString(),
@@ -1852,19 +1882,51 @@ export async function resetButtonMappings(): Promise<ButtonMappings> {
 }
 
 /** 返回 false 表示用户在系统文件选择器中取消。 */
-export async function exportButtonMappingConfiguration(): Promise<boolean> {
+export async function exportPersonalizedConfiguration(): Promise<boolean> {
   if (!isTauriRuntime()) {
-    throw new Error("当前是浏览器预览，无法导出按键映射配置");
+    throw new Error("当前是浏览器预览，无法导出个性化配置");
   }
-  return invoke<boolean>("export_button_mapping_configuration");
+  return invoke<boolean>("export_personalized_configuration");
+}
+
+/**
+ * 「已导入但跳过」的用户摘要。`code` 稳定，文案由界面负责（en 词典有对应项）：
+ * - audio_device：Mac 音频设备 ID 在本机不可用；
+ * - custom_applications：Mac 自定义应用只适用于另一台电脑；
+ * - voice_key_settings：语音键设置与另一平台不同（保留本机）；
+ * - unsupported_actions：部分动作在 Windows 没有等价能力；
+ * - mappings_disabled：来源设备关闭了自定义按键，按键映射未导入。
+ */
+export interface PersonalizedConfigurationImportNotice {
+  code: string;
+  count?: number;
+}
+
+/** 导入后写回的设置快照（设置页据此刷新界面）。 */
+export interface PersonalizedConfigurationImportSettings {
+  applicationLanguage: AppLanguagePreference;
+  themePreference: ThemePreference;
+  appIcon: AppIconIdentifier;
+  launchAtLogin: boolean;
+  openWindowAtLaunch: boolean;
+  checkPrereleaseUpdates: boolean;
+}
+
+export interface PersonalizedConfigurationImportResult {
+  status: "imported" | "unsupportedVersion" | "invalidFile";
+  buttonMappings?: ButtonMappings;
+  settings?: PersonalizedConfigurationImportSettings;
+  notices: PersonalizedConfigurationImportNotice[];
 }
 
 /** 返回 null 表示用户在系统文件选择器中取消。 */
-export async function importButtonMappingConfiguration(): Promise<ButtonMappings | null> {
+export async function importPersonalizedConfiguration(): Promise<PersonalizedConfigurationImportResult | null> {
   if (!isTauriRuntime()) {
-    throw new Error("当前是浏览器预览，无法导入按键映射配置");
+    throw new Error("当前是浏览器预览，无法导入个性化配置");
   }
-  return invoke<ButtonMappings | null>("import_button_mapping_configuration");
+  return invoke<PersonalizedConfigurationImportResult | null>(
+    "import_personalized_configuration",
+  );
 }
 
 /**

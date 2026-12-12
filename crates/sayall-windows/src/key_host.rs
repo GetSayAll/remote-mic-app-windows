@@ -1107,6 +1107,11 @@ fn spawn_host(port: u16, token: &str) -> Result<Child, String> {
     if let Some(path) = crate::ble::diagnostic_log_path() {
         command.env("SAYALL_GATT_LOG", path);
     }
+    // 私有加密日志构建按进程写会话文件；助手只继承目录，不继承主进程的文件密钥。
+    if let Some(directory) = crate::ble::diagnostic_log_directory() {
+        command.env("SAYALL_DIAGNOSTIC_LOG_DIR", directory);
+    }
+    command.env("SAYALL_DIAGNOSTIC_LOG_HELPER", "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
