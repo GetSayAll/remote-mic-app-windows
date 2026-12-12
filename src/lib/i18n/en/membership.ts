@@ -204,8 +204,8 @@ export default {
   "账号状态待同步": "Account status pending",
   "购买 Plus": "Buy Plus",
   "购买方案": "Plans",
-  "购买方案已更新，请重新选择。":
-    "The plans have changed. Select one again.",
+  "购买方案已更新，请确认新的价格。":
+    "The purchase offer changed. Confirm the new price.",
   "输入收到的兑换码，即可开通 Plus。":
     "Enter the code you received to activate Plus.",
   "这个方案当前不可购买，请刷新后重试。":
