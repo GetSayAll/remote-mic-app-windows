@@ -472,22 +472,37 @@ fn browser_destination(current: Option<&Url>, language: &str) -> Url {
     target
 }
 
+/// 站外链接是否允许交给系统打开：https 与 mailto（推荐页「商务合作」是
+/// `mailto:support@sayall.app`，对齐 Mac 用系统默认邮件客户端）。
+fn is_openable_external(url: &Url) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match url.scheme() {
+        "https" => url.host_str().is_some(),
+        // 邮件地址在 path 里；不允许空地址或只带 query 的 mailto。
+        "mailto" => !url.path().is_empty(),
+        _ => false,
+    }
+}
+
 fn open_external(app: &AppHandle, url: &Url) {
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
+    if !is_openable_external(url) {
         log(format!(
             "event=navigation_blocked result=blocked reason=unsupported_url scheme={}",
             url.scheme()
         ));
         return;
     }
+    let action = if url.scheme() == "mailto" {
+        "mail"
+    } else {
+        "browser"
+    };
     match app.opener().open_url(url.as_str(), None::<&str>) {
-        Ok(()) => log("event=external_link action=browser result=passed".to_owned()),
+        Ok(()) => log(format!("event=external_link action={action} result=passed")),
         Err(error) => log(format!(
-            "event=external_link action=browser result=failed error={error}"
+            "event=external_link action={action} result=failed error={error}"
         )),
     }
 }
@@ -1588,6 +1603,33 @@ mod tests {
             browser_destination(Some(&blank), "en").as_str(),
             "https://sayall.app/en/recommendations/"
         );
+    }
+
+    #[test]
+    fn external_links_allow_https_and_safe_mailto_only() {
+        for allowed in [
+            "https://sayall.app/",
+            "https://github.com/GetSayAll/sayall-market",
+            "mailto:support@sayall.app",
+            "mailto:support@sayall.app?subject=SayAll%20%E5%95%86%E5%8A%A1%E5%90%88%E4%BD%9C",
+        ] {
+            assert!(
+                is_openable_external(&Url::parse(allowed).unwrap()),
+                "{allowed}"
+            );
+        }
+        for blocked in [
+            "http://sayall.app/",
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+            "mailto:",
+            "https://user:pass@sayall.app/",
+        ] {
+            assert!(
+                !is_openable_external(&Url::parse(blocked).unwrap()),
+                "{blocked}"
+            );
+        }
     }
 
     /// 迟到/不匹配的完成事件不能清掉当前等待中的导航。
