@@ -1971,12 +1971,20 @@ fn attempt_connection(
     // 已确认缺席时每轮都要重新扫描（2026-12-11 20:15 现场）：这一轮的扫描结论
     // 决定「要不要开门」——没有新结论就不能开门，否则又退回盲开。
     let absent_known = reconnecting && lock(state).remote_absent;
-    if probe_due_now(
-        reconnecting,
-        reconnect_attempt,
-        resumed_from_sleep,
-        absent_known,
-    ) {
+    // 「遥控器此刻确实在工作」：最近 3 秒内 Raw Input 真的见到语音键。比
+    // `key_gate::listener_active()`（HID 设备节点是否绑定）严格——遥控器睡着时
+    // 节点仍可能在，那时开门只会空转 10.9 秒（2026-12-12 08:05 现场）。
+    // 命中时不做扫描直接开门：用户已经在按了，缺的是链路而不是证据。
+    let remote_active_recently =
+        crate::key_suppressor::remote_voice_activity_within(Duration::from_secs(3));
+    if !remote_active_recently
+        && probe_due_now(
+            reconnecting,
+            reconnect_attempt,
+            resumed_from_sleep,
+            absent_known,
+        )
+    {
         spawn_adapter_capability_probe(AdapterProbeTrigger::FailureStreak {
             attempt: reconnect_attempt,
         });
@@ -2015,18 +2023,17 @@ fn attempt_connection(
     // 见到它的广告就能在 0.1 秒内把门打开。因此缺席态改为「先扫描、见到才开门」。
     // 探测失败（拿不到结论）时保持旧行为，开门兜底，避免扫描不可用导致死循环。
     //
-    // **例外：遥控器 HID 还在时不许跳过**（2026-12-12 14:26 现场，P0 回归）：
+    // **例外：遥控器刚有真实按键时不许跳过**（2026-12-12 14:26 现场，P0 回归）：
     // 遥控器被 Windows 自己连上后就不再广播，扫描必然一直报 `target_absent`；
     // 此时跳过开门会永远连不上，而 `link_guard` 又把用户按键全部吞掉。
-    // `key_gate::listener_active()` 为真说明 Raw Input 仍绑定着遥控器 HID，
-    // 是「它在场」的直接证据——这条路必须继续开门，不能只信广播。
+    // 判据用「最近 3 秒内见过语音键」而不是 HID 节点存在：节点可能是残留的
+    // （08:05 现场：HID 在场但 GATT 不可达，开门 10.9 秒全空转）。
     //
-    // 另外给一条时间兜底：连续跳过超过 `GATE_MAX_ATTEMPTS` 次（约 30 秒）后
-    // 恢复开门，避免「HID 判据也没了、广播又看不到」时永久卡死。
-    let remote_hid_present = crate::key_gate::listener_active();
+    // 另外给一条时间兜底：连续跳过超过 `GATE_MAX_SKIPS_BEFORE_DOOR` 后恢复开门，
+    // 避免「按键与广播两条判据都没有」时永久卡死。
     if reconnecting
         && probed_remote_absent == Some(true)
-        && !remote_hid_present
+        && !remote_active_recently
         && reconnect_attempt < GATE_MAX_SKIPS_BEFORE_DOOR
     {
         let skip_error =
