@@ -2,6 +2,11 @@
 
 本仓库是面向 Windows 的 Rust/Tauri 工程。
 
+## Siri Remote A2854 报告探针
+
+- 报告类别、按键掩码、触点布局和 Opus 帧结构参考 `azais-corentin/siri-remote` 提交 `3b1d4e0a0fe0317f77368dee9f811e656fe9cb95` 的 [输入解码](https://github.com/azais-corentin/siri-remote/blob/3b1d4e0a0fe0317f77368dee9f811e656fe9cb95/src/decoder.rs) 和 [音频解码](https://github.com/azais-corentin/siri-remote/blob/3b1d4e0a0fe0317f77368dee9f811e656fe9cb95/src/audio/decoder.rs)。Windows 侧独立实现结构校验和脱敏计数。
+- 候选蓝牙 HID 身份参考 `HD838A/siriremoteforge` 提交 `5040f7e36e625284e3df23bc81d24e21316755e2` 的 [RemoteDetector.swift](https://github.com/HD838A/siriremoteforge/blob/5040f7e36e625284e3df23bc81d24e21316755e2/app/RemoteDetector.swift)。机身型号按 Apple 规格识别，Windows 枚举结果待复核。见 [可行性研究](docs/investigations/2026-12-06-siri-remote-windows-feasibility.md)。
+
 ## 安装器许可页（2026-12-03）
 
 - 许可页正文来自 `HD838A/remote-mic-app` 的 `origin/main`（快照提交

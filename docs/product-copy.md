@@ -40,6 +40,7 @@
 | Windows 应用切换器（按键页「系统与媒体」） | 「切换应用」；卡片显示 `Alt + Tab`；悬停提示「切换应用：用左、右键选择，按“确定”确认，返回取消」。会话内方向键 / 确定 / 返回只操作系统切换器，15 秒无操作自动取消（对齐 Mac `Command+Tab` 临时会话，平台动作换成 Alt+Tab）；旧的一次性 `Alt+Tab` 绑定保留可执行。按键页、组合动作页与键位方案的预设芯片统一只显示按键组合，功能描述只作悬停提示；`Win + D`/`Win + L`/`Win + S`/`Win + Shift + S` 保存后摘要也显示 `Win`，不显示「左 Win」或「右 Win」。组合动作里的 `Alt + Tab` 也启动应用切换器会话（运行时按 Alt+Tab 识别）；键位方案复用共享清单的 `app_switcher` 动作。组合动作步骤在会话启动后立即完成，建议把 `Alt + Tab` 放在最后一步，避免后续步骤在切换器打开时继续发送按键 | `src/lib/shortcut-presets.ts`、`ButtonsPage.vue`、`MacrosPage.vue`、`src/lib/bridge.ts`（`actionSummary`）、`sayall-windows::app_switcher` |
 | 关闭当前窗口快捷键（按键页「系统与媒体」，2026-11-22） | 卡片显示 `Alt + F4`，紧跟在 `Win + D` 右侧；悬停提示「关闭当前窗口」；`Ctrl + W` 的「关闭窗口」保留。英文 `Close Current Window` | `src/lib/shortcut-presets.ts`、`src/lib/i18n/en/lib.ts` |
 | 虚拟声卡端点 | CABLE Input / CABLE Output（经典 2 通道驱动）；CABLE In 16 Ch（3.3.1.7 起的新版 16 通道驱动，渲染端） | VB-Audio 官方名称；界面文案只说“选择带『推荐』标记的 CABLE 设备”，不硬编码单独一个名字（2026-10-02 现场教训） |
+| 虚拟键盘设备（设备级语音快捷键通道，随 SayAllService 运行出现，Windows「蓝牙和其他设备」列表内显示） | 无线麦 SayAll 语音键盘 | `tools/phone-hid-broker/profiles/keyboard.json`（`productString`；2026-12-11 由测试遗留名改定） |
 | 第三方语音工具 Vokie | Vokie；官网 vokie.com；说明文案“流式显示，智能整理，不占用输入法”（Vokie 官方口径，原样引用） | `VOKIE_HOMEPAGE_URL`（`src/lib/bridge.ts`）、`ConnectionPage.vue` |
 | 第三方语音工具 Typeless（2026-11-28，2026-11-30 更新） | Typeless；说明「按一下开始，再按一下结束」；触发键写「右 Alt」（对应键盘上的 Right Alt；要求用户把 Windows v2.13 的“语音输入”从默认 Left Alt + Z 改为右 Alt）；不把 Typeless 描述成输入法。2026-11-29 起还提供安装 / 运行检测：未安装给官网 `typeless.com` 入口，已安装未运行给「打开 Typeless」；2026-11-30 起点「打开 Typeless」后自动复查，检测到运行即自动勾选「Typeless 已运行」，正常路径不要求手动重检 | `ConnectionPage.vue`、`VoiceToolStep.vue`、`VoiceTestStep.vue`、`TYPELESS_HOMEPAGE_URL`（`src/lib/bridge.ts`）；官方帮助中心 `help/quickstart/dictate` 与发布说明 v1.2.0 |
 | 第三方工具启动后自动检测（2026-11-30） | Vokie / Typeless 点「打开 …」后自动复查启动结果：每 1.5 秒一次、最多 8 次；检测到运行即自动勾选「Vokie 已运行 / Typeless 已运行」并放行；约 12 秒仍未检测到才提示「还没检测到 … 在运行；如果它已经打开，点「重新检测」。」，「重新检测」只作为兜底。已安装未运行文案为「打开它，启动后会自动检测。」 | `OnboardingPage.vue`、`VoiceToolStep.vue`、`ConnectionPage.vue` |
@@ -53,7 +54,7 @@
 | 语音音量（连接页「语音设备」卡） | 增益；读数写“12 dB”；说明“0 dB 保持原始音量；数值越大声音越响，也会放大环境噪声。建议先从 6–12 dB 开始。”（对齐 Mac `audio.gain.*`） | `ConnectionPage.vue`、`AppSettings.gain_db` |
 | 常用语（会员能力：按键动作 + 浮层面板） | 常用语；动作名「打开常用语」；缺私有组件时已保存的绑定显示「打开常用语（当前不可用）」；失败提示按原因分叉（见 §7 2026-10-15 条） | `src/lib/bridge.ts`（`actionSummary`）、`ButtonsPage.vue`、`SettingsPage.vue`；面板内文案在私有组件 |
 | 启动行为第二项（设置页「通用」） | 启动时自动打开主面板（对齐 Mac `about.preferences.open_main_window_at_launch`）；悬停提示“关闭后普通启动仅保留托盘入口；更新完成后仍会显示主面板。”；新装与老配置默认开启（2026-10-19 用户定稿「照 Mac 原样」）；通用模块不显示行副标题 | `SettingsPage.vue`、`AppSettings.open_window_at_launch` |
-| 个性化配置（设置页「通用」，2026-12-09） | 行标题「个性化配置」；按钮「导入配置… / 导出配置…」；成功「按键映射配置已导出」「按键映射配置已导入并生效」；导入替换当前按键映射并立即生效；原按键页底栏已删除 | `SettingsPage.vue`、`src-tauri/src/lib.rs` |
+| 个性化配置（设置页「通用」，2026-12-09） | 行标题「个性化配置」；按钮「导出配置… / 导入配置…」（顺序对齐 Mac）；悬停提示「导入或导出个性化配置。导入会替换当前设置并立即生效。」；导出成功「配置已导出」、失败「导出失败：无法写入文件」；导入成功「配置已导入并应用」、部分导入「已导入，部分内容未通过检查」（下方列出跳过项：音频设备、自定义应用、语音键设置、不支持的动作、自定义按键未启用的来源）；失败「导入失败：不支持此配置版本」「导入失败：配置文件无效」「没能导入配置，请重试。」；文件格式与 Mac 端通用（见 TODO「个性化配置跨平台对齐」）；导入替换当前按键映射并立即生效；原按键页底栏已删除 | `SettingsPage.vue`、`src-tauri/src/lib.rs`、`src-tauri/src/personalized_configuration.rs` |
 | 应用语言（设置页「通用」，2026-10-24） | 应用语言；三档「跟随系统」「简体中文」「English」；通用模块不显示行副标题；持久化 `application_language`（`system` / `zh-Hans` / `en`，对齐 Mac `AppLanguage`）；**全界面**跟随语言即时切换：侧栏、六个页面、向导 ①–⑧、弹窗、错误文案、托盘菜单与窗口标题；英文术语对齐 Mac（Routines / Full-key support / Doubao / WeType / App Language / System Default） | `SettingsPage.vue`、`AppSettings.application_language`、`src/lib/language.ts`、`src/lib/i18n.ts`、`src-tauri/src/lib.rs`（`apply_native_language`） |
 | 更新完成提示（启动时一次性） | 标题「无线麦已更新」、正文「已成功更新到版本 {版本号}。」、按钮「好」（对齐 Mac `update.completed.*`，原样移植）；只在“本次启动前刚完成更新”时出现一次 | `UpdateCompletedDialog.vue`、`launch_state.rs` |
 | 组合动作（侧边栏页 + 按键页动作分组） | 组合动作；步骤类型写「打开应用」「等待应用」「单键或快捷键」「聚焦输入框」「聚焦学习过的输入框」「打开网址」「执行已有组合动作」（对齐 Mac `macro.step.*`；「系统与媒体动作」不再作为新步骤提供，旧数据仍可显示与执行）；终态写「组合动作执行成功」「组合动作已执行，但无法确认第三方 App 的结果」「组合动作已取消」「组合动作执行超时」等（对齐 Mac `macro.status.execution.*`） | `MacrosPage.vue`、`ButtonsPage.vue`、`src/lib/bridge.ts`（`macroActionLabel` / `macroTerminalLabel` / `macroStepSummary`） |
@@ -1001,6 +1002,16 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   `src/components/HelpQrDialog.vue`、`src/pages/OnboardingPage.vue`、
   `src/pages/SettingsPage.vue`、`src/lib/i18n/en/onboarding.ts`、
   `Testing/WindowsOnboardingWizard.md`、`Testing/WindowsRC003Preview.md`。
+- 2026-12-01（诊断与日志对齐 Mac 设置页样式，Andy 指定）：分组标题「诊断与日志」，
+  分组说明「日志记录本机运行细节，供支持排查；平时不会自动上传；只有你主动发送时
+  才会发送安全诊断事件。」；卡内第一行为「应用日志」，说明「打开本机诊断日志，或复制
+  脱敏诊断摘要。」「除非你主动发送诊断信息，否则不会上传。」，右侧按钮依次为
+  「发送诊断信息」（仅私有构建注入传输层后出现）、「打开日志目录」、
+  「复制诊断摘要」；第二行为「问题反馈」，保留「官网」「GitHub」。公开构建的 Windows
+  日志是本机明文诊断日志；私有构建注入 `windows-diagnostics` 后写 Mac 同款 RMLG2
+  加密 `.rmlog`，界面使用「日志加密后…」「打开加密支持日志…」措辞。落点：
+  `src/pages/settings/DiagnosticsSection.vue`、`src/lib/i18n/en/permissions.ts`、
+  `src/runtime-simulation.ts`。
 - 2026-12-04（issue #483：删掉 Windows 上不存在的「辅助功能权限」措辞）：聚焦与翻页页的
   翻页失败句改为「翻页没有成功，请确认目标 App 在前台后重试。」，输入框学习失败句改为
   「没有识别到可用输入框，请确认点击位置后重试。」，英文同步；「只记录辅助功能特征」
@@ -1041,6 +1052,12 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   阴影下移累计 12px；顶部固定区高度 +8px（顶部到语音键 +8px），按键卡片高度 78→82（外层不变；内部灰色动作块高度 −2px，上下各 1px）；
   编辑/速度卡片去掉投影，滚动区底部留白 8px。验收见 `TODO.md` 与本地测试包；
   真机安装验收待完成。
+- 2026-12-09：个性化配置与 Mac 端统一文件格式（公共核心 = Mac
+  `PersonalizedConfiguration` formatVersion 1；Windows 扩展 `buttonMappings` 与
+  `windows` 段）。按钮改为「导出配置… / 导入配置…」（顺序对齐 Mac），状态文案对齐
+  Mac「配置已导出 / 配置已导入并应用 / 已导入，部分内容未通过检查 / 导入失败：…」；
+  部分导入时在状态行下方按原因列出跳过项。旧版 Windows 导出文件继续可导入；新版
+  文件保留 `buttonMappings`，旧版构建仍可导入按键映射部分。
 
 - 2026-12-10（遥控器在别的电脑上配对过之后的连接提示，用户现场）：连接页新增排查卡
   「遥控器没有响应这台电脑」，说明句只写条件分支：「如果这支遥控器最近在别的电脑、

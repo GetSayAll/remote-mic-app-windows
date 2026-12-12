@@ -64,6 +64,7 @@ fn rust_serialization_matches_the_shared_windows_runtime_contract() {
                 active_buttons: vec![RemoteButton::Home],
                 last_error: None,
                 stale_remote_event_count: 0,
+                last_keyboard_report_at: None,
             },
             button_mapping: ButtonMappingSnapshot {
                 enabled: true,

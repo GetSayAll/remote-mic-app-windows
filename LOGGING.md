@@ -46,7 +46,25 @@ reason=override_outside_logs`；产品目录之外的临时路径原样保留。
 在用户看到主页面前后分别留痕，确保安装后白屏可以区分为宿主、WebView、脚本、
 Vue 渲染或 IPC 阶段故障。
 
-### 单一日志文件：主程序 + 提权助手（2026-10-01）
+### 私有构建：加密会话日志（2026-12-01）
+
+公开构建继续写上面的明文 `sayall-diagnostic.log`。注入 `windows-diagnostics` 后，
+组合脚本用私有实现替换 `crates/sayall-windows/src/diagnostic_log.rs`：
+
+- 每次启动创建 `sayall-windows-app-YYYY-MM-DD-session-XXXXXXXX.rmlog`；提权助手
+  在同一目录写自己的 `sayall-windows-helper-...rmlog`。主程序与助手**不共享**
+  文件密钥。
+- 文件头为 Mac 同款 `RMLG2` 信封：X25519 公钥包裹的 AES-256-GCM 会话密钥；
+  每条记录用 AES-256-GCM 加密，关联数据为 `session_id || seq`。App 不保存解密
+  私钥，支持人员在受控环境用私钥读取。
+- 单个会话文件上限 10 MB；超过后创建新会话，保留最近 5 个同 label 文件。
+- 公钥在编译期通过 `SAYALL_DIAGNOSTIC_PUBLIC_KEY_BASE64` 嵌入；缺公钥时私有构建
+  直接失败，运行时也**不回退明文**。
+- Sentry 不读取 `.rmlog`、不解密本地日志、不上传整份文件；上传仍只使用进程内
+  256 条规范化事件。
+- 公开构建没有该替换文件、没有 X25519/AES 依赖，日志行为与旧版一致。
+
+### 单一日志文件：主程序 + 提权助手（2026-10-01，公开构建）
 
 RC003 提权助手的日志**与主程序写进同一个文件**，报障收集只要求用户提供一份日志。
 链路：主程序在桥接描述文件里发布 `log=<主程序诊断日志路径>` → 助手读到后把行写进
@@ -79,6 +97,39 @@ RC003 提权助手的日志**与主程序写进同一个文件**，报障收集�
 - **体积实测（2026-10-08）**：治理前单机累计 768 MB、约 107 MB/天（助手 `[HB]` 逐条为主因）；
   治理后健康态实测约 **3 MB/天**（主程序心跳行 406 B、助手 `[HB]` 行 618 B）。按 10 MB/文件
   轮转，约每 3 天一个文件，保留 5 份 ⇒ 约 50 MB 封顶、约半个月历史。
+
+### 用户主动诊断上传（2026-12-01，仅私有构建）
+
+对齐 Mac 的 Sentry 诊断路径：公开构建只有公开事件模型和入口判据，没有 Sentry、DSN
+或网络实现；私有构建注入 `diagnostic_upload/hook.rs` 后才出现「发送诊断信息」。
+
+- 上传内容**不是** `sayall-diagnostic.log` 原文。进程内只保留最近 **256** 条规范化
+  `PUBLIC_EVENT`：环境快照、连接/音频/语音/捕获状态跳变、向导语音测试终态。
+- 事件只含稳定 token、计数和毫秒：`component` / `action` / `phase` / `result` /
+  `reason` / `source` / `audio_device_kind` / `voice_tool` / `samples` /
+  `elapsed_ms` 等允许键。**不含**设备地址/名称、HID 路径、窗口标题、输入内容、
+  用户名、邮箱、URL、Token 或原始音频。
+- 用户点击后逐条作为 Sentry structured log 发送；成功后只确认已发送的事件，失败保留
+  事件供重试。
+- 本机留痕只写稳定结果：
+  `diagnostic_upload action=send|transport phase=completed result=passed|failed reason=<code> count=<n> elapsed_ms=<n>`。
+  DSN 与 Sentry 响应正文不落盘。
+- 公开构建 `get_diagnostic_upload_state` 返回 `available=false`，界面不渲染发送入口；
+  私有构建配置无效时入口仍在，但发送返回 `invalid_service_configuration`。
+- 公开宿主在字段白名单之外再执行一次 Mac `PublicDiagnosticEvent.isApprovedForUpload`
+  的**语义白名单**（component/action/phase/result/reason 组合）。Windows 独有的
+  `permission/key_capture`、`remote/system_suspended`、`audio/unavailable`、`vb_cable`
+  / `vokie` token 与 `no_transcript` / `session_stopped` 引导终态在代码中显式列出。
+- 发送前的最终过滤同样走语义白名单；私有传输层再次执行同一套组合检查，不能只
+  依赖公开宿主的 `DiagnosticEventStore`。
+- `PUBLIC_EVENT` 的附加字段顺序按 Mac `PublicDiagnosticEvent.canonicalLine` 固定排序，
+  不再按字母排序，便于 Mac 解析器/支持工具直接消费。
+- 通过语义过滤的 `PUBLIC_EVENT` 行同时写入本地诊断日志（私有构建是加密 `.rmlog`），
+  与 Mac `AppLogger.record` 保持一致；上传成功后只从内存仓库移除，本地日志保留。
+- 用户复制设置页诊断摘要时写一条 `settings_diagnostics action=copy_summary
+  phase=completed result=passed` 审计行，不写摘要正文。
+- 构建号由 `SAYALL_APP_BUILD` 提供；未显式设置时 `build.rs` 在有 git 信息的情况下
+  回退到公开提交短 SHA；没有 git 信息时仍为 `unknown`。
 
 ## 必需事件链
 

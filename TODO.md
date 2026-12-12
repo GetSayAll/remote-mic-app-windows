@@ -44,6 +44,16 @@
   对「遥控器长期收起来」则是持续无线电唤醒与日志增量。若后续真机观察到耗电或日志问题，
   再做「缺席超过 N 分钟后逐步放宽上限」的分级，不预先加复杂度。
 
+## 个性化配置跨平台对齐（2026-12-09，实现完成，待真机验收）
+
+- [x] 「设置 → 通用 → 个性化配置」与 Mac 端统一文件格式（`formatVersion: 1`，Mac `PersonalizedConfiguration` 为公共核心）：Windows 导出同时写入 Mac 可导入的核心字段、`buttonMappings`（旧版 Windows 仍可导入）与 `windows` 扩展段（音频端点、外观、图标、登录启动、语音输入工具等平台独有设置）。
+- [x] Mac 导出的配置可直接在 Windows 导入并自动转换：按键名（`mute` ↔ `volume_mute`）、Command↔Ctrl、语义快捷键（复制/粘贴/方向/音量/切换应用等）、双击/长按槽位、打开应用预设；Mac 独有的自定义应用路径、语音键模式、音频设备等逐项跳过并在状态行下给出橙色摘要（对齐 Mac「部分导入」提示）。
+- [x] 兼容旧版：旧 Windows 导出（只有 `formatVersion` + `buttonMappings`）继续可导入；新文件保留 `buttonMappings`，旧版 Windows 构建按 serde 忽略未知字段仍可导入按键映射部分；导入仍清空与系统授权绑定的逐键「自定义按键」集合。
+- [x] 导入后热应用：按键映射、增益、音频端点、登录自启动、应用图标、语音输入工具与回眸开关立即生效；主题与应用语言通过现有保存/应用入口回写界面。
+- [x] 自动化 `passed`（2026-12-09）：`cargo test -p sayall-windows-app personalized_configuration` 7 passed、settings 模块 48 passed；`pnpm exec vitest run src/pages/SettingsPage.test.ts` 35 passed；`cargo fmt --all -- --check` 通过。
+- [x] 真机自验 `passed`（2026-12-11，公开包 1.9.94，源码 `321881e8` = `954b48d8` + 本 PR）：真实文件对话框导出→清除配置→导入还原（设置/映射逐字段核对 25/25）；Mac 格式样本导入（橙色「部分导入」+4 条摘要、转换 12/12、Command→Ctrl / mute↔volume_mute / showDesktop / 打开应用等）；旧版导出文件（`官方截图按键配置.json`，formatVersion 1 + buttonMappings）导入成功且 12 键动作一致、设置不动；版本 99 →「导入失败：不支持此配置版本」、坏文件 →「导入失败：配置文件无效」；导入后主题/语言/图标即时刷新；测试后已按备份还原原配置（settings.json 哈希一致）。
+- [ ] `deferred`：全量注入包复验（需点名授权生产证明密钥）与用户真机验收。
+
 ## 遥控器在别的电脑上配对后无限重连（2026-12-10 用户现场，提示已修）
 
 - [x] 现象：遥控器拿到另一台电脑配对后带回，本机持续自动重连但不恢复，连接页只有
@@ -80,7 +90,7 @@
 - [x] 打包与安装器：`bundle.resources`、staging、`tauri.arm64-payload.conf.json`、bundle/payload 校验脚本与 CI/release workflow 全部移除 helper/gadget 载荷与 arm64 双载荷；`installer-hooks.nsh` 两阶段清理：PREINSTALL 停旧助手/删计划任务，POSTINSTALL 与 PREUNINSTALL 调用采集器 `--cleanup-frida-host` 驱逐仍映射旧 Gadget 的 WUDFHost，并删除运行目录（含 `.old`）、桥接描述文件与安装目录四个旧载荷（占用时 `Delete /REBOOTOK`）。覆盖安装、应用内升级与卸载共用同一清理宏。
 - [x] 自动化 `passed`：`cargo test --workspace`（sayall-windows 761、app 205、collector 6 等全部通过）、`cargo check -p sayall-windows-app --features runtime-simulation`、`pnpm test` 759 passed / 10 skipped、`pnpm build` 通过；安装器脚本用 makensis 探针编译通过；负向断言由 `verify-windows-bundle.ps1` / `verify-installed-payload-set.ps1` / Rust 契约测试覆盖。
 - [ ] `deferred`：本地测试包安装与“旧 perMachine（1.9.86，含 frida/helper）覆盖升级后安装目录无 frida/helper”的真机验证（需管理员安装；按 `scripts/verify-local-test-install.ps1` 与新发布核心场景脚本执行）。
-- [ ] `deferred`：RC001 / RC003 真机回归（语音、三键、普通键 D2 单响应、锁屏/注销/睡眠 fail-open）与 VB-CABLE 安装 + 安装器 UAC/ETW 合计一次重启的联合场景。
+- [ ] `deferred`：RC001 / RC003 真机回归（语音、三键、普通键 D2 单响应、锁屏/注销/睡眠 fail-open）与 VB-CABLE 安装 + 安装器 UAC/ETW 合计一次重启的联合场景。2026-12-11：普通键安全门从「Raw Input 枚举到键盘」改为「遥控器键盘报文活性」（1.9.89 现场：重连过渡后设备仍被枚举但原生交付已死，8 键 ETW 全被跳过；见 `Bugs/2026-12-11-rc003-ordinary-gate-raw-enumeration-stale.md`），本行真机矩阵需追加「冷唤醒连按 / 蓝牙关开 / 原生模式无双发」复测。
 
 ## 首次安装/升级的单次重启 UX（2026-12-10，实现完成，真机待验）
 
@@ -127,6 +137,13 @@
 - [x] 自动化 `passed`：`scripts/verify-installer-license.ps1` 接入 `verify-windows-bundle.ps1` 与 `build-local-test-package.ps1`；本地测试包构建通过，生成 `installer.nsi` 的中英文许可绑定、强制勾选和正文哈希均通过。
 - [x] 本机 Windows 安装器 `passed`（2026-12-03，本地测试包 `无线麦 SayAll_1.9.19_x64-setup.exe`）：中文与 English 许可页均显示 `2026-11-29` 正文；未勾选时“安装”/`Next` 禁用，勾选后启用；English 页取消后安装器退出，未进入安装完成页。证据为 `artifacts/license-zh-page.png`、`artifacts/license-en-page.png`（只入 PR 附件，不入库）。
 - [ ] 未签名本地包不作为发布验收；`/S`、被动更新和命令行安装会跳过许可页，不能记录为“用户已同意”。签名候选包与覆盖升级的许可页仍需按 `Testing/WindowsReleaseBranchLifecycle.md` 的人工步骤确认。
+## Sentry 诊断上传（2026-12-01，对齐 Mac，仅私有构建）
+
+- [x] 复刻 Mac 的用户主动诊断上传：公开宿主维护 256 条进程内 `PUBLIC_EVENT`（环境快照、连接/音频/语音/捕获状态跳变、向导语音测试终态），设置页「诊断与日志」在私有传输层注入后显示「发送诊断信息」；公开构建 `available=false`，不链接 Sentry、无 DSN、不出现入口。私有构建同时把本地诊断日志替换为 Mac 同款 RMLG2 加密 `.rmlog` 会话文件（主程序与助手各写一份，公钥编译期嵌入，App 不保存解密私钥）；公开构建保持明文日志。
+- [x] 私有组件 `packages/windows-diagnostics` 提供 Sentry structured log 传输：最终允许键校验、最小客户端（无崩溃/会话/breadcrumb/tracing/metrics/PII）、`SAYALL_SENTRY_DSN` 编译期嵌入；`tools/windows-host-build` 组合注入 `src-tauri/src/diagnostic_upload/hook.rs` 并在构建前后校验 DSN 存在性（不输出值）。
+- [x] 隐私边界：只上传稳定 token、计数与毫秒；**不上传** `sayall-diagnostic.log` 原文，不含设备地址/名称、HID 路径、窗口标题、输入内容、用户名、邮箱、URL、Token 或原始音频。
+- [x] 自动化验证 `passed`（2026-12-01）：公开 `cargo test --workspace`、`pnpm test` **829 passed / 10 skipped**、`pnpm build`、`cargo check -p sayall-windows-app --features runtime-simulation`、`scripts/ci-preflight.ps1` 7/7；私有 `cargo test --manifest-path packages/windows-diagnostics/Cargo.toml` **5 passed**、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`；组合树 `cargo check` 与 `cargo build --release` 通过，裸 exe 命中 `SAYALL_SENTRY_DSN` 测试值，公开依赖树无 Sentry/私有诊断 crate。
+- [ ] `deferred`：真实签名私有包向 staging/production Sentry 收取一条真实记录（需要受控 DSN 与真机网络，自动化不替代）。
 
 ## 应用更新接入 CDN（2026-11-30）
 
@@ -345,6 +362,7 @@
 `ble_identity action=ready token_present=…` 日志（只记布尔）；顺带修好被上一轮改坏的
 `runtime-simulation` 仿真构建（`cargo check -p sayall-windows-app --features runtime-simulation` 已通过）。l) 第十一轮图2：第⑤步核对卡加第③项「输入法切到“<工具名>”」；输入法兜底（点输入框/按语音键各一次检查 + 不一致时给说明卡，读不到不提示）；诊断信息新增 `IME:` 段（复制块保持全英文：只给 `detected`/`match`/`installed_count`/`expected_tool`，输入法显示名只进本机日志——CJK 字符进不了复制块是既有约定）。均在本分支本地提交，未 push、未开 PR。m) 第十一轮复测（Andy 返工三条）：核对卡文案定稿（「输入法切到“…”。」居中第一项、只在微信/豆包显示、麦克风一项补“语音输入设置”）；修好工具卡对齐"取走即丢"（`ime_tool_select action=kept_pending`）；**向导内直接切输入法实验开关**（`%LOCALAPPDATA%\SayAll\ime-inline-switch.ini` 存在时启用，`ime_activation scope=wizard_inline`）——真机实验结论（2026-10-13 晚）：切得过去、页面不重载、文字正常进框；但当晚 Andy 明确要求**去掉自动切换**、只保留文字提醒 ⇒ ⑤步改为**只读检查 + 说明卡**（删掉 `ensure_voice_tool_ime` 命令与 `wizard_inline` 路径；生产路径与工具卡对齐不动）。本轮出包前先把功能分支同步到最新 `origin/main`（合并 `2df7c62`，含 #241 开关单项失败文案与 #246 RC003 修复；`docs/product-copy.md` §7 冲突按时间序手工合并）。自动化 passed：先红后绿，同步后全前端 322 passed | 11 skipped（含 main 新增用例）、`vue-tsc` + `vite build`；分支 `feat/onboarding-remote-connect-and-diagnostics`（提交 `4437991` / `adde37a` / `ab7e56f`）。**真机/现场复核 deferred**：需要一台只有一个已配对遥控器的机器，按 `Testing/WindowsOnboardingWizard.md` 用例二第 1–7 项与「诊断信息」一节执行（RC001/RC003 分别做）。记录：`Bugs/2026-10-10-onboarding-remote-connect-row-inconsistent.md`。
   - ⏳ 2026-10-13 第⑤步「文字出现但无法继续」修复（Andy 转来现场报告；对齐 Mac 现值门禁）：原判据只在「松开后 3 秒」窗口内认 DOM `input` 事件，迟到的文字（冷启动首用最常见）或没有派发事件的写入会把 attempt 粘死在 `voice.no_transcript`——输入框里有字、卡片却说「没有写出文字」、「继续」不可用；Mac 的门禁按输入框现值实时复算，迟到文字会放开「继续」。修复：① `waiting_transcript` 期间读回输入框现值（日志 `transcript_value_readback`）；② `voice.no_transcript` 失败后保留轮询（只读 DOM）与物理键观察窗口作迟到监视，迟到文字在物理键计数为 0 时翻案通过（`late_transcript detail=after_<ms>`）、有物理键保持失败（`late_transcript_manual`，阴性对照不放松）；③ 诊断块加 `terminal=late_transcript late=yes`。自动化 passed：vitest 336 passed | 11 skipped（新增 4 例）、vue-tsc + vite build。**真机复验 deferred**：按 `Testing/WindowsOnboardingWizard.md` 用例三第 7/9 项（含冷启动首用迟到场景）。记录：`Bugs/2026-10-13-voice-test-late-transcript-dead-end.md`。
+  - ⏳ 2026-12-12 跟进（客户 1.9.7 + 微信输入法现场）：会话/采样/投递全绿但工具出字 2.4–10 s，3 s 窗口后失败卡先展示、迟到 10 s 才翻案（日志 `late_transcript after_10072`），用户看到「失败后又变通过」。判定窗口保持 3 s（Mac 同款）不动，失败卡延迟 3 s 展示：`voice.no_transcript` 终态后先进入等待期，输入框下显示等待文案「还在等文字出现，稍等一下…」，等待期内文字到达直接翻案通过；到期仍无文字才展示失败卡（日志 `failure_card_revealed after_<ms>`）；等待期物理键打字仍立即按失败展示（`late_transcript_manual`，阴性对照不放松），离开步骤随轮询清理收口、不新增定时器。自动化 passed：vitest 793 passed | 10 skipped（新增 3 例：等待期到达直接通过 / 到期才展示并留痕 / 等待期打字立即展示，均断言等待文案出现与收起）、`vue-tsc + vite build`。**真机与慢转写复验 deferred**：依赖第三方工具实际出字延迟，按安装包日志 `after_XXX` 分布再校准窗口值。
   - ✅ 2026-10-14 第⑤步失败解释**按捕获状态分流**（原"就绪提示"评估结论的落地形态，`1cfe352`）：不再在未生效时误写「语音链路正常」——`voice.no_transcript` 失败瞬间现读 `capture=`，`starting` 给「还在准备中」+ 等几秒重试、`inactive` 给「关掉再打开」指引、`active`/读不到保持原排查文案；仅对豆包分流（唯一按设计忽略注入键的工具）。文案定稿见 `docs/product-copy.md`（2026-10-14 条）；起始引导不改（`starting` 期不打断"等待按键"，维持既有决定）；真机目视 deferred（2026-10-15 新包向导第⑤步真机 `result=passed`，未走到失败路径；分流文案待随失败自然出现时目视）。
   - ✅ 2026-10-14 现场恢复链修复（两层 + 提速）：旧世代 tap 自动恢复（无令牌 + 残留旧 tap → 自动结束宿主干净首注，恢复 3.1 秒、**真机 passed**）+ 卸载清理释放宿主前先启用 SeDebugPrivilege（`host_release=released`、目录删净、**真机 passed**）+ 开关动作唤醒常驻对账（2026-10-15 真机 `phase=recheck reason=wake`、`trigger_attempts=0`）。已合入 main（#259，合并提交 `0fe3c8d`）；本地测试包 0.8.6 重出（内嵌 `0fe3c8d`）后真机语音链路 passed（会话 41–44 全 `replaced` + `mic=observed`，向导第⑤步 `result=passed`，文字上屏用户确认）。记录见 `Bugs/2026-10-14-rc003-stale-tap-blocks-first-enable.md`。
   - ✅ 2026-11-05 向导第①步第 5 条文案（Andy 指定）：改为「选中「小米蓝牙语音遥控器」，等待配对完成，列表里找不到设备时，打开高级设置或者点开「显示所有设备」。」；英文同步为 “open Advanced settings or select Show all devices”；真机验收手册同句同步。自动化 passed：全前端 574 passed | 10 skipped、`vue-tsc` + `vite build`；浏览器预览 1100×688 量测（第①步内容不裁切、动作行可见、无横向溢出）。落点：`src/onboarding/steps/WelcomeStep.vue`、`src/lib/i18n/en/onboarding.ts`、`Testing/WindowsOnboardingWizard.md`。
