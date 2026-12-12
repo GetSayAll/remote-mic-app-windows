@@ -1879,6 +1879,19 @@ describe("遥控器没有响应时的排查卡", () => {
     wrapper.unmount();
   });
 
+  it("建立期按键被吞时立刻显示「正在连接」，不用等语音通道就绪", async () => {
+    // 2026-12-13 现场：三次按键里前两次都落在 link_guard/ARM_GRACE 空窗，界面毫无回应。
+    const wrapper = mountReconnecting("awaiting", 0, {
+      voicePressReadyHint: true,
+      remoteAbsent: true,
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("正在连接，刚才按下的那一下没赶上");
+    // 这条反馈优先于「暂时没找到遥控器」与重试计数：用户刚按过，要知道是它在等链路。
+    expect(wrapper.text()).not.toContain("暂时没找到遥控器");
+    wrapper.unmount();
+  });
   it("空口探测已确认缺席时，具体文案优先于重试计数", async () => {
     const wrapper = mountReconnecting("awaiting", 0, { remoteAbsent: true });
     await flushPromises();

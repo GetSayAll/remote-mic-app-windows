@@ -201,6 +201,7 @@ const quitNotice = ref("");
 const quitNoticeTool = ref<QuitTarget | null>(null);
 const quitNoticeError = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | undefined;
+let audioPollTimer: ReturnType<typeof setInterval> | undefined;
 let unlistenVoiceCapture: (() => void) | null = null;
 let voiceCaptureTimeout: number | null = null;
 /**
@@ -1005,6 +1006,13 @@ let loggedConnectionError: string | null = null;
 let loggedAudioError: string | null = null;
 
 const phaseDetail = computed(() => {
+  // 建立期按下沿被守卫吞掉后立刻给反馈，不要等到就绪（2026-12-13 现场：
+  // 用户三次按键里前两次都落在 link_guard/ARM_GRACE 的空窗，界面上毫无回应）。
+  if (connection.value.voicePressReadyHint) {
+    return connection.value.phase === "ready"
+      ? t("刚才那一下没赶上连接建立，现在已经就绪，再按一次语音键即可。")
+      : t("正在连接，刚才按下的那一下没赶上；稍等一下再按语音键。");
+  }
   if (connection.value.lastError) {
     // 原始错误只进控制台（排查用），界面显示与当前语言一致的一句短句。
     if (loggedConnectionError !== connection.value.lastError) {
@@ -1029,11 +1037,6 @@ const phaseDetail = computed(() => {
   }
   loggedConnectionError = null;
   if (connection.value.capabilities) {
-    // 建立期间按过语音键、那一下没赶上语音通道（远端不补发 MIC_OPEN）：
-    // 直接说清楚要再按一次，不要让用户对着沉默的应用反复猜（2026-12-12 现场）。
-    if (connection.value.voicePressReadyHint) {
-      return t("刚才那一下没赶上连接建立，现在已经就绪，再按一次语音键即可。");
-    }
     return voiceInputTool.value === "typeless"
       ? t("语音功能已就绪，按一下遥控器语音键就能说话")
       : t("语音功能已就绪，按住遥控器语音键就能说话");
@@ -1091,11 +1094,17 @@ const audioDetail = computed(() => {
   return t("不会自动改动系统默认设备，需要在这里明确选择");
 });
 
+// 250ms 轮询后可能有重叠请求：只保留最新一次，避免旧响应把新快照盖回去。
+let connectionRefreshInFlight = false;
 async function refreshConnection() {
+  if (connectionRefreshInFlight) return;
+  connectionRefreshInFlight = true;
   try {
     connection.value = await getConnectionSnapshot();
   } catch (error) {
     operationMessage.value = actionErrorText("get_connection_snapshot", error);
+  } finally {
+    connectionRefreshInFlight = false;
   }
 }
 
@@ -1283,8 +1292,11 @@ onMounted(async () => {
     .catch((error) => {
       gainError.value = actionErrorText("get_gain_db", error);
     });
+  // 连接状态 250ms 一次：建立期被吞的按键要立刻有回应，1 秒太慢。
   pollTimer = setInterval(() => {
     void refreshConnection();
+  }, 250);
+  audioPollTimer = setInterval(() => {
     void refreshAudio();
   }, 1_000);
   const stopCaptureEdges = await subscribeShortcutCaptureEdges((edge) => {
@@ -1301,6 +1313,7 @@ onUnmounted(() => {
   unmounted = true;
   window.removeEventListener("blur", handleVoiceCaptureBlur);
   if (pollTimer) clearInterval(pollTimer);
+  if (audioPollTimer) clearInterval(audioPollTimer);
   cancelVoiceCaptureSettle();
   if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
   voiceCaptureTimeout = null;

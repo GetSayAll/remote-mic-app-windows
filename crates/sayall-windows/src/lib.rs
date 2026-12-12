@@ -1615,7 +1615,16 @@ impl WindowsPlatform {
     pub fn connection_snapshot(&self) -> ConnectionSnapshot {
         #[cfg(windows)]
         {
-            self.runtime.snapshot()
+            let mut snapshot = self.runtime.snapshot();
+            // 建立期按下沿被守卫/武装/锁存吞掉时，界面要在下一次轮询（250ms）就
+            // 给出「正在连接，稍等」的反馈，而不是等语音通道就绪（2026-12-13 现场：
+            // 三次按键里前两次都落在空窗里，用户以为应用没反应）。只叠加，不改状态。
+            if crate::key_suppressor::voice_press_swallowed_within(std::time::Duration::from_secs(
+                2,
+            )) {
+                snapshot.voice_press_ready_hint = true;
+            }
+            snapshot
         }
 
         #[cfg(not(windows))]
