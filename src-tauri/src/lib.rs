@@ -48,8 +48,9 @@ use membership::{
 };
 use platform::PlatformRuntime;
 use recommendations::{
-    go_back_recommendations, hide_recommendations, open_recommendations_website,
-    retry_recommendations, show_recommendations, update_recommendations_accent,
+    go_back_recommendations, hide_recommendations, open_recommendations_mailto,
+    open_recommendations_website, retry_recommendations, show_recommendations,
+    update_recommendations_accent,
 };
 use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
 use updater::{
@@ -6221,6 +6222,7 @@ pub fn run() {
         update_recommendations_accent,
         hide_recommendations,
         open_recommendations_website,
+        open_recommendations_mailto,
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
@@ -6393,6 +6395,7 @@ pub fn run() {
         update_recommendations_accent,
         hide_recommendations,
         open_recommendations_website,
+        open_recommendations_mailto,
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
