@@ -1591,7 +1591,7 @@ describe("connection page remote model", () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
-    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    expect(wrapper.text()).toContain("没找到遥控器，按一下遥控器任意键唤醒。");
     expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
     wrapper.unmount();
   });
@@ -1610,10 +1610,10 @@ describe("connection page remote model", () => {
 
     // 2026-12-10：不再用「连接出现问题，请稍后重试。」，改为陈述重试次数；
     // 但「暂时没找到 / 按键唤醒」这类结论只留给空口探测确认缺席之后。
-    expect(wrapper.text()).toContain("正在寻找遥控器（第 3 次自动重试）");
+    expect(wrapper.text()).toContain("正在连接遥控器…");
     expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
     expect(wrapper.text()).not.toContain("按一下遥控器任意键");
-    expect(wrapper.text()).not.toContain("暂时没找到遥控器");
+    expect(wrapper.text()).not.toContain("没找到遥控器");
     wrapper.unmount();
   });
 });
@@ -1867,7 +1867,7 @@ describe("遥控器没有响应时的排查卡", () => {
     expect(card.text()).toContain("打开蓝牙设置");
     // 状态行不再是无信息量的「连接出现问题」。
     expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
-    expect(wrapper.text()).toContain("正在寻找遥控器（第 6 次自动重试）");
+    expect(wrapper.text()).toContain("正在连接遥控器…");
     wrapper.unmount();
   });
 
@@ -1888,34 +1888,10 @@ describe("遥控器没有响应时的排查卡", () => {
     });
     await flushPromises();
 
-    expect(wrapper.text()).toContain("正在连接遥控器，约 3 秒后就绪");
-    expect(wrapper.text()).not.toContain("暂时没找到遥控器");
+    expect(wrapper.text()).toContain("正在连接遥控器…");
+    expect(wrapper.text()).not.toContain("没找到遥控器");
     wrapper.unmount();
   });
-  it("建立期按键被吞时立刻显示「正在连接」，不用等语音通道就绪", async () => {
-    // 2026-12-13 现场：三次按键里前两次都落在 link_guard/ARM_GRACE 空窗，界面毫无回应。
-    const wrapper = mountReconnecting("awaiting", 0, {
-      voicePressReadyHint: true,
-      remoteAbsent: true,
-    });
-    await flushPromises();
-
-    expect(wrapper.text()).toContain("正在连接，刚才按下的那一下没赶上");
-    // 这条反馈优先于「暂时没找到遥控器」与重试计数：用户刚按过，要知道是它在等链路。
-    expect(wrapper.text()).not.toContain("暂时没找到遥控器");
-    wrapper.unmount();
-  });
-  it("空口探测已确认缺席时，具体文案优先于重试计数", async () => {
-    const wrapper = mountReconnecting("awaiting", 0, { remoteAbsent: true });
-    await flushPromises();
-
-    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
-    expect(wrapper.text()).not.toContain("正在寻找遥控器（第");
-    // 具体状态文案不替代排查卡：删除配对的步骤仍然在场。
-    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(true);
-    wrapper.unmount();
-  });
-
   it("用户忽略后不再显示", async () => {
     const wrapper = mountReconnecting("awaiting", 0);
     await flushPromises();
@@ -1936,7 +1912,7 @@ describe("遥控器没有响应时的排查卡", () => {
 
     expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
     // 状态行仍然陈述事实，不是让用户干等的不明状态。
-    expect(wrapper.text()).toContain("正在寻找遥控器（第 6 次自动重试）");
+    expect(wrapper.text()).toContain("正在连接遥控器…");
     wrapper.unmount();
   });
 

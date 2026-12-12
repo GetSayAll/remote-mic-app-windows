@@ -3542,10 +3542,6 @@ fn handle_control(
             apply_input_connection_phase(snapshot.phase);
             snapshot.capabilities = Some(capabilities);
             snapshot.voice_state = VoiceSessionState::Idle;
-            // 建立期间按过语音键 → 这一下的声音已经来不及了（远端不会补发
-            // MIC_OPEN），界面要在「已就绪」时直接说清楚，而不是保持沉默。
-            snapshot.voice_press_ready_hint =
-                crate::key_suppressor::remote_voice_activity_within(Duration::from_secs(4));
             // 2026-10-13 现场：②步"下面写着已连接、上面两行都没标出来"这类归因，一眼要看
             // 出"Ready 那一刻令牌在不在"。只记布尔，不记身份（与脱敏口径一致）。
             gatt_note(format!(
@@ -3562,8 +3558,6 @@ fn handle_control(
             let Some(capabilities) = pipeline.capabilities() else {
                 return;
             };
-            // 语音真的开始了：上次「按了没赶上」的提示到此为止。
-            lock(state).voice_press_ready_hint = false;
             // 语音键开始：应用切换器（Alt+Tab）会话必须释放 Alt，否则按住说话
             // 快捷键会带着按住的 Alt 进入输入法（对齐 Mac：语音开始取消切换器）。
             crate::button_mapping::note_voice_session_started();

@@ -431,14 +431,6 @@ pub struct ConnectionSnapshot {
     /// 该标记只在重连链上存在：连接成功、主动连接或新进程启动都回到 `false`。
     #[serde(default)]
     pub resumed_from_sleep: bool,
-    /// 建立连接期间按过语音键、但那一下没赶上语音通道（2026-12-12 18:26 现场）。
-    ///
-    /// 遥控器用语音键唤醒时，按下那一刻 ATVV 通道还不存在：远端不会补发
-    /// `MIC_OPEN`，所以这一下的声音永远拿不到。界面据此在「已就绪」时明确
-    /// 说「再按一次」，而不是让用户对着没反应的应用反复猜。
-    /// 语音会话真正开始或下一次尝试时清零。
-    #[serde(default)]
-    pub voice_press_ready_hint: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -648,7 +640,6 @@ impl Default for ConnectionSnapshot {
             last_error: None,
             remote_absent: false,
             resumed_from_sleep: false,
-            voice_press_ready_hint: false,
         }
     }
 }
@@ -1615,16 +1606,7 @@ impl WindowsPlatform {
     pub fn connection_snapshot(&self) -> ConnectionSnapshot {
         #[cfg(windows)]
         {
-            let mut snapshot = self.runtime.snapshot();
-            // 建立期按下沿被守卫/武装/锁存吞掉时，界面要在下一次轮询（250ms）就
-            // 给出「正在连接，稍等」的反馈，而不是等语音通道就绪（2026-12-13 现场：
-            // 三次按键里前两次都落在空窗里，用户以为应用没反应）。只叠加，不改状态。
-            if crate::key_suppressor::voice_press_swallowed_within(std::time::Duration::from_secs(
-                2,
-            )) {
-                snapshot.voice_press_ready_hint = true;
-            }
-            snapshot
+            self.runtime.snapshot()
         }
 
         #[cfg(not(windows))]

@@ -433,15 +433,6 @@ mod windows_impl {
         last != 0 && now_ms().saturating_sub(last) <= window.as_millis() as u64
     }
 
-    /// 最近 `window` 内是否有一条语音键按下沿被**吞掉**（建立期守卫、武装、按锁存）。
-    ///
-    /// 用途只有一个：用户按下去没有反应时，界面要在下一次轮询（250ms）立刻说明
-    /// 「正在连接，稍等」，而不是等语音通道就绪后再说（2026-12-13 现场：三次按键
-    /// 里前两次都落在 `link_guard`/`ARM_GRACE` 窗口内，用户以为应用没反应）。
-    pub fn voice_press_swallowed_within(window: std::time::Duration) -> bool {
-        let last = LAST_SWALLOWED_DOWN_MS.load(Ordering::Relaxed);
-        last != 0 && now_ms().saturating_sub(last) <= window.as_millis() as u64
-    }
     /// BLE 连接建立/重连窗口临时保护遥控器原生 F5。就绪、失败、挂起或
     /// 用户主动断开时关闭，避免长期占用实体键盘 F5。
     pub fn set_link_guard_active(active: bool) {
@@ -488,8 +479,7 @@ mod windows_impl {
 #[cfg(windows)]
 pub use windows_impl::{
     arm_grace, observe_remote_voice_f5, remote_voice_activity_within, set_link_guard_active,
-    set_remote_hid_activity_notify, set_session_active, voice_press_swallowed_within,
-    VoiceKeySuppressor,
+    set_remote_hid_activity_notify, set_session_active, VoiceKeySuppressor,
 };
 
 #[cfg(windows)]

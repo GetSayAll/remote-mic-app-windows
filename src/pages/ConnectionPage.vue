@@ -1006,52 +1006,36 @@ let loggedConnectionError: string | null = null;
 let loggedAudioError: string | null = null;
 
 const phaseDetail = computed(() => {
-  // 建立期按下沿被守卫吞掉后立刻给反馈，不要等到就绪（2026-12-13 现场：
-  // 用户三次按键里前两次都落在 link_guard/ARM_GRACE 的空窗，界面上毫无回应）。
-  if (connection.value.voicePressReadyHint) {
-    return connection.value.phase === "ready"
-      ? t("刚才那一下没赶上连接建立，现在已经就绪，再按一次语音键即可。")
-      : t("正在连接，刚才按下的那一下没赶上；稍等一下再按语音键。");
+  // 状态行只有四句话：就绪 / 连接中 / 没找到 / 未连接。
+  // 建立中（connecting/discovering/awaiting）绝不引用扫描结论——遥控器可能已经
+  // 出现、只是在建链，说「没找到」会让人反复按键去唤醒一个正在连接的遥控器。
+  const phase = connection.value.phase;
+  if (connection.value.remoteAbsent && phase === "reconnecting") {
+    return t("没找到遥控器，按一下遥控器任意键唤醒。");
   }
-  // 链路正在建立（遥控器已经在场）：这时绝不能说「暂时没找到遥控器」——
-  // 那句会让人反复按键去「唤醒」一个正在连接中的遥控器（2026-12-13 01:51 现场：
-  // 唤醒后 3.6 秒的建立期里，界面显示的是「没找到」，用户连按三次）。
   if (
-    connection.value.phase === "connecting" ||
-    connection.value.phase === "discovering" ||
-    connection.value.phase === "awaiting_capabilities"
+    phase === "connecting" ||
+    phase === "discovering" ||
+    phase === "awaiting_capabilities" ||
+    phase === "reconnecting"
   ) {
-    return t("正在连接遥控器，约 3 秒后就绪；稍等一下再按语音键。");
+    return t("正在连接遥控器…");
   }
+  // 原始错误只进控制台（排查用），界面不展示原文。
   if (connection.value.lastError) {
-    // 原始错误只进控制台（排查用），界面显示与当前语言一致的一句短句。
     if (loggedConnectionError !== connection.value.lastError) {
       loggedConnectionError = connection.value.lastError;
       console.error("[connection] connection_snapshot", connection.value.lastError);
     }
-    // 空口探测已证明「无线电在工作、遥控器不在广播」（2026-12-09）：
-    // 这是最具体的一档，优先于下面的重连计数。
-    if (connection.value.remoteAbsent) {
-      return t("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
-    }
-    // 2026-12-10 现场：21 分钟里只显示「连接出现问题，请稍后重试。」——这句话既没有
-    // 说明状态，也和「应用正在自动恢复」自相矛盾。重连期间改为陈述事实 + 次数，
-    // 真正可执行的步骤由排查卡（`showReconnectRepairHint`）给出。探测尚未确认缺席时
-    // 不写「没找到」，只陈述还在重试。
-    if (connection.value.phase === "reconnecting") {
-      return t("正在寻找遥控器（第 {attempt} 次自动重试）…", {
-        attempt: Math.max(connection.value.reconnectAttempt, 1),
-      });
-    }
-    return t("连接出现问题，请稍后重试。");
+  } else {
+    loggedConnectionError = null;
   }
-  loggedConnectionError = null;
   if (connection.value.capabilities) {
     return voiceInputTool.value === "typeless"
       ? t("语音功能已就绪，按一下遥控器语音键就能说话")
       : t("语音功能已就绪，按住遥控器语音键就能说话");
   }
-  return t("连接后即可使用遥控器语音键");
+  return t("遥控器未连接。");
 });
 
 /**
