@@ -2011,7 +2011,21 @@ fn attempt_connection(
     // 不在广播时这一轮必定空转；用户按键唤醒遥控器的那一刻，我们只要在扫描里
     // 见到它的广告就能在 0.1 秒内把门打开。因此缺席态改为「先扫描、见到才开门」。
     // 探测失败（拿不到结论）时保持旧行为，开门兜底，避免扫描不可用导致死循环。
-    if reconnecting && probed_remote_absent == Some(true) {
+    //
+    // **例外：遥控器 HID 还在时不许跳过**（2026-12-12 14:26 现场，P0 回归）：
+    // 遥控器被 Windows 自己连上后就不再广播，扫描必然一直报 `target_absent`；
+    // 此时跳过开门会永远连不上，而 `link_guard` 又把用户按键全部吞掉。
+    // `key_gate::listener_active()` 为真说明 Raw Input 仍绑定着遥控器 HID，
+    // 是「它在场」的直接证据——这条路必须继续开门，不能只信广播。
+    //
+    // 另外给一条时间兜底：连续跳过超过 `GATE_MAX_ATTEMPTS` 次（约 30 秒）后
+    // 恢复开门，避免「HID 判据也没了、广播又看不到」时永久卡死。
+    let remote_hid_present = crate::key_gate::listener_active();
+    if reconnecting
+        && probed_remote_absent == Some(true)
+        && !remote_hid_present
+        && reconnect_attempt < GATE_MAX_SKIPS_BEFORE_DOOR
+    {
         let skip_error =
             PlatformError::GattUnreachable("遥控器当前不在空口广播，本轮跳过开连接门".to_owned());
         gatt_note(format!(
@@ -2895,6 +2909,10 @@ const GATE_RETRY_DELAY: Duration = Duration::from_millis(150);
 /// 每 N 次短扫描推进一次「重连次数」。保持与旧节奏（约 5.5 秒一轮）同一时间尺度，
 /// 这样「删除配对」排查卡的 attempt 门槛不会因为扫描变快而提前触发。
 const GATE_SCANS_PER_ATTEMPT: u32 = 6;
+
+/// 连续跳过开门的最大 attempt 数（约 6 次扫描 × 6 = 36 次扫描 ≈ 40 秒）。
+/// 超过就恢复开门兜底：HID 判据与广播都看不见时，不能永久卡在「等广播」。
+const GATE_MAX_SKIPS_BEFORE_DOOR: u32 = 6;
 
 /// 缺席态的下一轮：短间隔连续扫描，不计一次「真正的失败」。
 fn schedule_absent_scan(
