@@ -18,9 +18,12 @@
   `enrich_at = now + 500 ms`，worker 到期执行 `run_enrichment`（电量 notify 优先，
   失败回落 60s 轮询，再补型号）。新增
   `connection_enrichment phase=requested|completed ... battery_notify= elapsed_ms=`。
-- [ ] `deferred`：真机验证「按键唤醒 → 界面就绪 ≤ 3 秒」；判据是下一轮日志里
-  `ble_connect completed elapsed_ms`、`connection_enrichment elapsed_ms` 与
-  `ble_atvv_characteristics elapsed_ms`。
+- [x] 真机验证 `passed`（1.11.2，2026-12-13 13:44）：`ble_connect completed
+  elapsed_ms=2690`（device_from_address 304 / service_ready 860 / 枚举 702 /
+  subscribe_audio 638 / control 22）；`connection_enrichment elapsed_ms=505` 在就绪后执行，
+  电量 level=60 正常；同次语音 `passed`（75,840 samples / full rate / session 89）。
+- [ ] 可选后续：`subscribe_audio` 的 ~0.6 s「首次 ATT 交互」与「启动→attempt 约 1.3 s」
+  是剩余两块；要更快只能动它们。
 - [ ] 待查：`device_from_address` 在启动首连时 1.0–1.9 s（历史 136 ms），波动大，
   可能是蓝牙栈刚启动时的设备对象重建成本；若它占大头，3 秒目标要靠这一项。
 - [ ] 未覆盖：启动首轮在 `link_status=disconnected` 上盲做 Uncached 服务发现，

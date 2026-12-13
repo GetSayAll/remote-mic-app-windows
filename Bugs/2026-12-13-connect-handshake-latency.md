@@ -106,6 +106,32 @@ worker 主循环把 `enrich_at` 并入 `nearest_deadline`，到期调用
 预期：`ble_connect completed` 从 3798 ms 降到 ~3000 ms（去掉 681+120 ms），
 且「就绪」不再等电量；电量最多晚 0.5 s 出现。
 
+## 第三轮（1.11.2 真机，2026-12-13 13:44）—— 目标达成
+
+用户装 1.11.2 后启动应用并按语音键，日志（`attempt=0`，链路已 connected）：
+
+```text
+05:44:32.914 attempt=0
+05:44:33.343 device_from_address     304 ms   （此前两次 1049/1946，本次回落）
+05:44:34.227 service_ready            860 ms
+05:44:34.930 ble_atvv_characteristics 702 ms
+05:44:35.574 subscribe_audio          638 ms   （仍是首次 ATT 的固有成本）
+05:44:35.597 subscribe_control         22 ms
+05:44:35.603 capabilities_request       2 ms
+05:44:35.604 ble_connect completed   2690 ms   ← 目标 ≤3000，passed
+05:44:36.108 connection_enrichment requested（+500ms，就绪之后）
+05:44:36.428 电量 level=60（notify + initial_read 6ms）
+05:44:36.614 connection_enrichment completed elapsed_ms=505 battery_notify=true
+```
+
+语音侧同时确认 `passed`：`45.023 voice_begin source=stream_start` →
+`45.072 chord_press ok session=89` → `49.877 audio_session finish`，
+75,840 samples / 4,854 ms / `voice_audio_rate result=full rate_hz=15624`。
+
+结论：**握手 2690 ms 达标**，电量与型号不再参与关键路径（合计 505 ms 挪到就绪之后）。
+仍存在的固有成本是 `subscribe_audio` 的 ~0.6 s 首次 ATT 交互；若以后还要更短，
+下一步只能动它或进程启动本身（启动→attempt 开始约 1.3 s，属 Tauri 初始化）。
+
 ## 验证
 
 - `cargo check -p sayall-windows --all-targets` → **passed**
@@ -128,8 +154,8 @@ worker 主循环把 `enrich_at` 并入 `nearest_deadline`，到期调用
   `42092afb100c070a944d4526a149c8c3503a4e3a6e377187640fe5141d35517f`；
   FileVersion 1.11.2、21 资源全嵌入、许可页 PASS、frida/helper 0；静默安装 exit 0，
   安装版版本 1.11.2。
-- 真机「按键 → 就绪 ≤ 3 秒」仍为 **deferred**：1.11.2 的分段要等下一轮
-  `ble_connect completed elapsed_ms` 与 `connection_enrichment elapsed_ms`。
+- 真机「按键 → 就绪 ≤ 3 秒」→ **passed**（1.11.2，`ble_connect completed elapsed_ms=2690`；
+  语音同次 `passed`：7,5840 samples / full rate）。
 
 ## 未覆盖边界
 
