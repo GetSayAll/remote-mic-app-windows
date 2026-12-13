@@ -6,7 +6,7 @@
   物理遥控器（RC001 / RC003）路径不受影响
 - 功能点：`crates/sayall-windows/src/phone_voice.rs`、`crates/sayall-windows/src/typeless_tap.rs`
 - 现象：iOS App 已连接 Windows，连接页选择 Typeless 后按手机语音键，iOS 端报错，
-  Typeless 不出现录音界面。此前豆包缺少增强组件时也是同类错误。
+  Typeless 不出现录音界面。此前输入法 A缺少增强组件时也是同类错误。
 
 ## 根因
 

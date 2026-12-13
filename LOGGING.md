@@ -163,7 +163,7 @@ RC003 提权助手的日志**与主程序写进同一个文件**，报障收集�
 「没连上」「连上但无 HID 按键通道」「通道在位但按键没有到达」。
 ### 向导语音测试慢轮询与撕裂结束帧（2026-11-25）
 
-1.9.7 现场（`Bugs/2026-11-25-onboarding-doubao-voice-bar-report-layer-inactive.md`）：
+1.9.7 现场（`Bugs/2026-11-25-onboarding-voice-bar-report-layer-inactive.md`）：
 向导第⑥步的 200 ms 轮询在会话结束后 **23 s** 才看到 idle，日志里只有终态
 `detail=d26160_s23280_q0_drain0`，无法区分"主线程排队""快照子系统阻塞"与"撕裂帧"。
 本次补三类只读日志：
@@ -242,7 +242,7 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
 
 ### 语音和弦注入目标归因（2026-12-04，issue #402/#483）
 
-- `voice_target session=<n> tool=<wetype|doubao|…> verdict=<unknown|not_reacted> own_integrity=… fg_pid=<n> fg_class=<hash> fg_focus=<hash> fg_integrity=… fg_elevated=… fg_visible=… fg_self=… uipi=blocked|clear|unknown`
+- `voice_target session=<n> tool=<typeless|vokie|other|…> verdict=<unknown|not_reacted> own_integrity=… fg_pid=<n> fg_class=<hash> fg_focus=<hash> fg_integrity=… fg_elevated=… fg_visible=… fg_self=… uipi=blocked|clear|unknown`
   按下后 800/2500ms 两个采样点的合并裁决**不是 `reacted`** 时落一行；`voice_verify … verdict=reacted`
   的正常按住不查令牌、不落该行（与 `map_target` 的按需落盘同一原则）。句柄与 pid 在按下这一瞬
   捕获（`capture_target`），完整探测在验证线程里做——验证时前台可能已换窗口，但探测的是按下时
@@ -259,7 +259,7 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
   模式是 UIPI 丢弃（`SendInput` 返回满数、`GetLastError=0`）。
 - 判读：`verdict=unknown|not_reacted` + `uipi=blocked` → 目标以管理员身份运行，普通权限的无线麦
   投不进和弦；解法与按键映射一致（取消「以管理员身份运行」并完全退出含托盘进程后重启该 App）。
-  `uipi=clear` 才继续查输入法侧（`ime_activation`、`wetype_check`、`voice_capture_input`）。
+  `uipi=clear` 才继续查语音工具侧（`voice_capture_input`；旧版输入法专用日志与检查已随 2026-12-13 专项移除）。
   `uipi=unknown` = 至少一侧完整性读不到，不得据此下结论。
 - 本轮**只补日志与判读**：不改注入行为、不新增提权投递路径（与 2026-11-27 的产品边界一致），
   界面也不加"目标提权"提示——等这条日志拿到真实样本后再决定是否上 UI。
@@ -291,15 +291,15 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
   `voice_attempt/voice_effect` 的出现次序，可把"按住没启动"分成设备侧、来源判定侧与
   工具侧三段。历史 369k 份异源报告里 0 次命中 0x003E，正常情况下该行不应出现。
 - `voice_verify session=… tool=other marker=generic at_ms=800|2500 mic=unknown capture=active_cable|inactive|unavailable verdict=…`
-  「其他工具」（如闪电说 + 自配豆包流式）没有 ConsentStore 条目，开麦判据完全来自
+  「其他工具」（如闪电说 + 自配输入法 A 流式）没有 ConsentStore 条目，开麦判据完全来自
   WASAPI 录音会话：CABLE 端点上的 Active 会话即"工具真的在录音"（`active_cable`，
   本进程会话已排除；其它端点不做进程归因）。`active_cable` → `verdict=reacted`；
   仍在 Streaming 且过了 2.5 s 稳定采样点仍 `inactive` → `verdict=not_reacted`
   （仅日志：tool=other 没有救回目标，不触发热键重放/焦点往返）；未到稳定点或
   `unavailable` → `verdict=unknown`，不得据此推断。
 - `voice_path fallback session=… tool=<label> reason=send_input_path note=tool_ignores_injected_keys|send_input_fallback`
-  所有走 SendInput 的按压都落一行（豆包保持已知 note，其他工具给中性 note）。
-  看到这行 = 本轮没有走设备级虚拟键盘（豆包非单 Alt/和弦或中继不可用），工具若
+  所有走 SendInput 的按压都落一行（输入法 A 保持已知 note，其他工具给中性 note）。
+  看到这行 = 本轮没有走设备级虚拟键盘（输入法 A 非单 Alt/和弦或中继不可用），工具若
   不接受注入键就必然"按了没反应"。
 - **判读前置分流**（2026-12-07 用户回答：失败时工具录音提示完全不出现，问题必在
   "触发"环节）：先看会话有没有起来——`voice_attempt/voice_effect` 缺失或只有一条
@@ -518,7 +518,7 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
 
 ## PCM 队列溢出：丢最旧与端点时钟（2026-12-10）
 
-现场（`Bugs/2026-10-21-wasapi-pcm-queue-overflow-diagnostics.md`）：豆包长按 9.16 s 时
+现场（`Bugs/2026-10-21-wasapi-pcm-queue-overflow-diagnostics.md`）：输入法 A 长按 9.16 s 时
 `error_code=queue_overflow` 中止整段。核算与独立探针（`examples/cable_drain_probe.rs`）
 证明瓶颈是**端点播放时钟被系统争用拖慢**（实测 11.9k/s vs 输入 15.4k/s），不是 worker、
 队列上限、端点失效，也不是输入法录音端读得慢。

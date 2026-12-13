@@ -56,7 +56,7 @@
 让更容易被这条缺陷拖成"报告层永不生效"的机器恢复走报告层。逐条依据：
 
 - **助手不碰音频**：`hardware/RC003/helper/src/main.rs` 里 `WASAPI` / `IMMDevice` /
-  `IAudioClient` 出现 **0 次**。音频采集与 ASR 都在应用侧（VB-Cable + 豆包/微信输入法），
+  `IAudioClient` 出现 **0 次**。音频采集与 ASR 都在应用侧（VB-Cable + 输入法 A/指定输入法 B），
   与本提交改动无交集。
 - **语音键的 DOWN/UP 不依赖主程序桥接**：合成发生在宿主内的 agent（报告层单槽替换），
   按下沿与释放沿成对来自同一份物理报告，经 HID 栈直接进 OS。`APP-BRIDGE` 只负责把**边沿通知**
@@ -65,7 +65,7 @@
   `VOICE_SYNTH_ACTIVE` 由 `set_voice_synth_active` 写入，唯一来源是 `rc003_bridge.rs`
   的 `synth_confirmed && voice_synth_to.is_some()`（配置回执 ∧ 当前目标存在）。
   它**不读** `CaptureHealth`，因此本提交新增的 `inactive` 发布不会让语音键改走
-  `SendInput` 回落（那条回落才会被豆包按 `LLKHF_INJECTED` 丢弃）。
+  `SendInput` 回落（那条回落才会被输入法 A按 `LLKHF_INJECTED` 丢弃）。
 - **`CaptureHealth` 的消费面只有文案与诊断**：Rust 侧只在 `Rc003BridgeView` 里作为
   IPC 字符串返回（`get_rc003_bridge_snapshot`）；前端消费点为开关旁提示
   （`shouldShowCaptureInactive`）、语音**失败卡**文案（`voiceFailureText`）、诊断串。

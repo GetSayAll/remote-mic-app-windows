@@ -4,7 +4,7 @@
 - 状态：已修复；受控复现 **passed**（PR [#234](https://github.com/GetSayAll/remote-mic-app-windows/pull/234)，merge `a6a1474`）
 - 影响范围：0.8.1–0.8.3；Windows 10/11；RC003 增强捕获（「全按键支持」）；应用升级安装、宿主被结束/重建后
 - 功能点：助手启动时的宿主识别与注入决策（`hardware/RC003/helper/src/main.rs`）、增强捕获布防（主程序侧）
-- 现象：界面「全按键支持」显示已开启，但按键完全不映射；同时语音键无反应（微信/豆包语音条均拉不起来）；应用侧日志 `rc003 feature=enhanced-capture action=capture_inactive terminal_result=failed reason=agent_never_acked retryable=true elapsed_ms=30001 hint=reconnect_remote`
+- 现象：界面「全按键支持」显示已开启，但按键完全不映射；同时语音键无反应（指定输入法 B/输入法 A 语音条均拉不起来）；应用侧日志 `rc003 feature=enhanced-capture action=capture_inactive terminal_result=failed reason=agent_never_acked retryable=true elapsed_ms=30001 hint=reconnect_remote`
 - 复现条件：宿主进程（WUDFHost）里残留**上一代注入**的 tap——旧世代 agent 的令牌与助手手上的不一致；助手启动走 `DllPlan::Attach`（只接管、不注入），旧 agent 反复重连但被 `[REJECT] reason=token_mismatch` 拒绝
 - 正常预期：不需要用户或人工干预；助手应自行换代，恢复到"助手 ↔ 新 agent 已鉴权握手"的状态
 - 证据（2026-10-08 本机）：

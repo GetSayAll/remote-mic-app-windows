@@ -1,27 +1,27 @@
-# 2026-10-24 豆包语音条出现但无文字上屏：ATVV 音频只有满速的约 1/3
+# 2026-10-24 输入法 A语音条出现但无文字上屏：ATVV 音频只有满速的约 1/3
 
 - 发现日期：2026-10-24
 - 状态：已修复提示（应用侧检测 + 连接页/向导提示）；规避验证 passed；真机提示复现 deferred
-- 影响范围：1.0.0、`source_revision=c0d79f6…`、Windows 11、RC003 2 Pro、豆包输入法
-- 功能点：RC003 语音键 → 报告层右 Alt 合成 → ATVV 音频 → CABLE Output → 豆包转写 → 文字上屏
-- 现象：按住遥控器语音键后豆包语音条出现，松开后没有任何文字上屏
+- 影响范围：1.0.0、`source_revision=c0d79f6…`、Windows 11、RC003 2 Pro、指定输入法 A
+- 功能点：RC003 语音键 → 报告层右 Alt 合成 → ATVV 音频 → CABLE Output → 输入法 A转写 → 文字上屏
+- 现象：按住遥控器语音键后输入法 A语音条出现，松开后没有任何文字上屏
 - 复现条件：报告层合成生效（`voice_attempt … path=report_layer synth=0x00E6 synth_confirmed=true`）；
   2026-10-24 19:00（本地）之后的每一次语音会话均复现；与目标应用无关
-- 正常预期：松手后豆包转写出的文字进入当前输入框
+- 正常预期：松手后输入法 A转写出的文字进入当前输入框
 
 ## 证据
 
-### 1. 语音键与豆包唤起链路正常
+### 1. 语音键与输入法 A唤起链路正常
 
 2026-10-24 19:30:31（本地）会话 105：
 
 ```text
-voice_attempt session=105 tool=doubao path=report_layer synth=0x00E6 synth_confirmed=true
+voice_attempt session=105 tool=imea path=report_layer synth=0x00E6 synth_confirmed=true
 voice_effect session=105 result=replaced window_ms=500
 ```
 
 helper 同时记录 `synth:frame replace ok to=0xe6`。说明语音键已在报告层替换为右 Alt，
-豆包语音条被唤起；问题不在按键、焦点或「全按键支持」开关。
+输入法 A语音条被唤起；问题不在按键、焦点或「全按键支持」开关。
 
 ### 2. 音频样本率只有 16 kHz 满速的约 1/3
 
@@ -45,7 +45,7 @@ helper 同时记录 `synth:frame replace ok to=0xe6`。说明语音键已在报�
 - 连接参数：`conn_params … interval_units=12 latency_events=0 timeout_units=200`，
   与 16:36 满速时段相同。
 - 应用重启、重装（`c0d79f6` 安装版）、helper 重启（pid 30100，新 HELLO）均不恢复。
-- 同一时段微信输入法会话（`path=send_input`）也约 5 k/s，证明与豆包或报告层无关。
+- 同一时段指定输入法 B会话（`path=send_input`）也约 5 k/s，证明与输入法 A或报告层无关。
 
 ### 4. 同一时刻新增一支已连接的 BLE 键盘
 
@@ -66,21 +66,21 @@ Windows System 日志：2026-10-24 18:59:47，`BTHUSB` 事件 8 记录一支远�
 样本率从约 5 k/s 回到约 15 k/s（满速），用户确认**文字已上屏**。
 只读探针同时确认：键盘 `ConnectionStatus=Disconnected`，遥控器仍为 `Connected`。
 这是单变量对照，根因确认：**第二支 BLE 键盘抢占了适配器的连接调度/带宽，
-遥控器音频通知只剩约 1/3**；豆包转写失败是下游结果。
+遥控器音频通知只剩约 1/3**；输入法 A转写失败是下游结果。
 
-### 6. `voice_verify mic=not_observed` 在本机已失效，不能作为「豆包没开麦」的证据
+### 6. `voice_verify mic=not_observed` 在本机已失效，不能作为「输入法 A没开麦」的证据
 
 本机 `ConsentStore\microphone\NonPackaged` 的最后更新时间停在 2026-10-15；
 2026-10-24 用一个真实打开 CABLE Output 采集流的探针运行后，该探针没有新增记录，
 证明 **Windows 麦克风使用记录本身已不再更新**。因此
-`voice_verify … mic=not_observed` 是盲判，不能据此推断豆包未开麦。
+`voice_verify … mic=not_observed` 是盲判，不能据此推断输入法 A未开麦。
 
 ## 根因
 
 已确认根因：**蓝牙适配器与第二支 BLE 输入设备（键盘 OKR250 BT2）共存**时，
 遥控器的 ATVV 音频通知被调度/丢弃到约 1/3 速率；进入应用的音频只有约 5 k/s，
-豆包拿到的是断续音频，转写无法成立，文字自然不上屏。删除/断开该键盘后立即恢复
-满速并文字上屏。MTU、连接参数、应用/helper 重启、豆包/微信选择均已排除。
+输入法 A拿到的是断续音频，转写无法成立，文字自然不上屏。删除/断开该键盘后立即恢复
+满速并文字上屏。MTU、连接参数、应用/helper 重启、输入法 A/微信选择均已排除。
 
 ## 修复
 

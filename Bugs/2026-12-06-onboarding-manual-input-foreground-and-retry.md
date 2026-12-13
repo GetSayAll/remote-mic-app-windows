@@ -3,7 +3,7 @@
 - 发现日期：2026-12-06（用户报障，附 `sayall-diagnostic(3).log`）
 - 状态：已修复（代码 + 单测）；**真机复验 deferred**
 - 影响范围：Windows 10.0.19045；1.9.19 公开版（`source_revision=3914a31`）；
-  RC003（Pro）；输入工具=豆包输入法；RC001 未观察
+  RC003（Pro）；输入工具=指定输入法 A；RC001 未观察
 - 功能点：onboarding 第⑥步（`src/pages/OnboardingPage.vue` 语音段 +
   `crates/sayall-windows/src/key_gate.rs` 物理键观察窗 + `src-tauri` 命令
   `begin/end_key_observation`）
@@ -18,7 +18,7 @@
 ## 复现条件（现场形态）
 
 第⑥步停留期间（观察窗口从进入步骤开到会话结算，本次约 5 分 54 秒），用户用
-键盘在**系统搜索/设置**里输入“doubao shuru”切换/寻找豆包输入法，随后正常走一次
+键盘在**系统搜索/设置**里输入“imea shuru”切换/寻找指定输入法 A，随后正常走一次
 遥控器语音会话。之后在失败卡上直接再按遥控器语音键。
 
 ## 正常预期
@@ -32,7 +32,7 @@
 
 ```
 04:18:08.432Z input_observation action=begin window=2 exclude_count=1
-04:24:00.787Z voice_attempt session=58 tool=doubao path=report_layer synth_confirmed=true
+04:24:00.787Z voice_attempt session=58 tool=imea path=report_layer synth_confirmed=true
 04:24:01.934Z audio_session finish … submitted_samples=16560 queued_samples=0
 04:24:02.050Z input_observation action=end window=2 count=58 last_vk=0x20
              keys=0x44,0x4F,0x55,0x42,0x41,0x4F,0x20,0x53,0x48,0x55,0x52,0x55
@@ -44,7 +44,7 @@
 04:24:38.449Z voice_attempt result=passed detail=d22560_s22560_q0_drain1
 ```
 
-- 按键序列解码：`D O U B A O 空格 S H U R U`（“doubao shuru”），即用户切换输入法时
+- 按键序列解码：`D O U B A O 空格 S H U R U`（“imea shuru”），即用户切换输入法时
   在系统搜索里的输入，**不是**往测试输入框打字；`count=58` 说明窗口把整段打字都算了进去。
 - 04:24:10 的 session=59 文字上屏后页面无任何新 attempt：`voice.manual_input`
   失败路径此前会停轮询、关观察窗，新会话不被观察。
@@ -90,7 +90,7 @@
 - `cargo fmt --all -- --check` passed；完整 `cargo test --workspace`、
   `cargo check -p sayall-windows-app --features runtime-simulation`、`pnpm build`
   结果见当轮提交说明。
-- **deferred（真机）**：RC003 + 豆包输入法，按原现场复测——第⑥步等待期间在系统
+- **deferred（真机）**：RC003 + 指定输入法 A，按原现场复测——第⑥步等待期间在系统
   搜索里打字切输入法后走一次正常语音会话：应通过，且日志 `action=end count=0
   fg_skipped>0`；失败卡期间直接再按遥控器语音键：应自动重开一次 attempt 并通过。
   阴性对照（在输入框里直接打字）仍应判 `voice.manual_input`。

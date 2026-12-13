@@ -21,7 +21,7 @@
 16:56:46.170 audio_session generation=1 action=begin phase=completed
 16:56:46.172 frontend … voice_attempt result=failed reason=voice.no_samples detail=d0_s0_q0_drain0
 16:56:46.317 audio_stream phase=started
-16:56:46.969 voice_verify session=67 marker=doubao at_ms=800 mic=observed
+16:56:46.969 voice_verify session=67 marker=imea at_ms=800 mic=observed
 16:56:47.846 gatt packet preview=[00 02]                            （松开）
 16:56:47.847 audio_session generation=1 action=finish submitted_samples=24720
 ```

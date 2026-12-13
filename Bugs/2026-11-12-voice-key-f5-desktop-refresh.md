@@ -16,6 +16,6 @@
   - `node hardware/RC003/helper/agent/agent_logic_test.mjs`：93/93 passed（包含语音键 clear-only、canary 排除、synth 优先三组用例）
   - `cargo test --manifest-path hardware/RC003/helper/Cargo.toml`：85 passed / 0 failed
   - `cargo fmt --manifest-path hardware/RC003/helper/Cargo.toml -- --check`：passed
-  - RC003 真机：deferred（需要桌面焦点、语音键、物理 F5、微信/豆包输入法四项一起验收）
+  - RC003 真机：deferred（需要桌面焦点、语音键、物理 F5、微信/指定输入法 A四项一起验收）
 - 边界：增强捕获关闭时仍走旧的 LL 抑制器 fail-open 路径；若用户未开「全按键支持」，本次报告层修复不覆盖
 - 隐私检查：未包含个人路径、设备身份、语音内容或凭据

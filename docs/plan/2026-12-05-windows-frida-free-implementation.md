@@ -12,7 +12,7 @@
 
 ## 从哪一步开始
 
-从最新 `origin/main` 开发。本文核对的主线为 `e85b657`，已包含实体语音双触发修复 [#518](https://github.com/GetSayAll/remote-mic-app-windows/pull/518)。手机豆包、实体豆包和 RC003 三键已有阶段记录。直接复用这些入口，重跑受影响的用例。尚缺的是能在原键到达前台之前，识别并消费指定遥控器普通键的可靠来源。现有 RC003 对照、共享宿主和 GATT 实验见[路线评估](../investigations/2026-12-05-rc003-ordinary-key-suppression-routes.md)。
+从最新 `origin/main` 开发。本文核对的主线为 `e85b657`，已包含实体语音双触发修复 [#518](https://github.com/GetSayAll/remote-mic-app-windows/pull/518)。手机输入法 A、实体输入法 A和 RC003 三键已有阶段记录。直接复用这些入口，重跑受影响的用例。尚缺的是能在原键到达前台之前，识别并消费指定遥控器普通键的可靠来源。现有 RC003 对照、共享宿主和 GATT 实验见[路线评估](../investigations/2026-12-05-rc003-ordinary-key-suppression-routes.md)。
 
 **第一项交付**是在独立测试包验证「遥控器左键只退格，实体键盘左键只移动光标」。在 Mac 可以先编写旧配置夹具、边沿回放测试和前台观察窗。过滤驱动的设备绑定及原键屏蔽必须在 Windows 上验证。没有测试机时，记录为 `deferred`，保留当前生产版本。
 
@@ -49,7 +49,7 @@
 | RC003 返回与音量加减 | 复用 [ETW 管线](../../crates/sayall-windows/src/rc003_etw_pipeline.rs) 和[独立采集器](../../crates/sayall-bth-etw-collector/src/main.rs)。每个键只有一个输入来源。分设备验证 RC001 的来源。 | 关闭捕获后不派发，恢复不重放；丢失 ETW 边沿只收尾对应来源。 |
 | 实体语音 | 在 [ble.rs](../../crates/sayall-windows/src/ble.rs) 保留 ATVV 按下开始、释放结束。核对新来源如何处理实体 F5 报告，只向语音服务发一次启动与结束。 | 闲置首按出字，松手关语音条。遥控器 F5 不刷新前台，物理 F5 可用。连续按放不重复启动。 |
 | 手机及音频 | [phone_voice.rs](../../crates/sayall-windows/src/phone_voice.rs) 管会话和释放，[phone_hid.rs](../../crates/sayall-windows/src/phone_hid.rs) 连接已授权本机语音服务。保留 Windows 私有手机运行时、现有配对协议、WASAPI 和虚拟音频线。 | 用含私有运行时的实际安装包和已配对 iPhone。无遥控器也能在 Windows 当前输入框听写；断线后下一次可用。此项不要求改 iOS 协议。 |
-| 豆包和其他输入工具 | 豆包右 Alt 沿用本机受限服务与虚拟键盘；其他工具按原版快捷键矩阵逐项对照。基础语音和普通映射继续由普通权限主程序承载。 | 核对按下、尾音、释放、断线、迟到释放。管理员前台的动作执行受 UIPI 限制，另录实际结果。 |
+| 输入法 A和其他输入工具 | 输入法 A右 Alt 沿用本机受限服务与虚拟键盘；其他工具按原版快捷键矩阵逐项对照。基础语音和普通映射继续由普通权限主程序承载。 | 核对按下、尾音、释放、断线、迟到释放。管理员前台的动作执行受 UIPI 限制，另录实际结果。 |
 | 设置与故障状态 | [按钮页](../../src/pages/ButtonsPage.vue)与[连接页](../../src/pages/ConnectionPage.vue)分别显示用户配置、授权和实际就绪。复用现有 Tauri 接口或按最小范围扩展。 | 拒绝安装、绑定失败时保留配置，能说明受影响功能。按键录入仍正常，其他已就绪能力仍可用。 |
 
 ## 4. 退役旧依赖和安装验收

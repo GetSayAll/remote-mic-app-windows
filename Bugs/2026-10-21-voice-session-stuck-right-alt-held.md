@@ -3,7 +3,7 @@
 - 发现日期：2026-10-21
 - 状态：应用侧已修复（自动化 passed；RC003 真机正常语音与出字 passed；
   精确「STOP 丢失且无音频」路径仍 deferred）；助手 stale-tap 自动恢复未实施
-- 影响范围：Windows 10/11；RC003 + 豆包输入法 + 「按住说话快捷键 = 右 Alt」；
+- 影响范围：Windows 10/11；RC003 + 指定输入法 A + 「按住说话快捷键 = 右 Alt」；
   RC001 未涉及
 - 功能点：ATVV 语音会话生命周期、按住说话快捷键注入、RC003 增强捕获助手
 - 现象：按住遥控器语音键后，界面一直显示「正在接收语音」、按键页语音键一直
@@ -21,7 +21,7 @@
 
 - `20:03:10.444`（`12:03:10.444Z`）收到唯一的控制帧
   `direction=C preview=[04 03 02 75]`（ATVV 流开始）。
-- `20:03:10.467` `voice_attempt session=117 tool=doubao path=send_input
+- `20:03:10.467` `voice_attempt session=117 tool=imea path=send_input
   synth=0x00E6 synth_confirmed=false`；紧接着
   `chord_press result=ok session=117 gap_ms=80`——右 Alt 按下。
 - `20:03:10.472` `audio_session generation=1 action=begin ... passed`。
@@ -45,7 +45,7 @@
 2. **按住说话快捷键是裸修饰键（右 Alt）。** `SendInput` 按下后，松手路径
    完全依赖上面的会话结束；结束不发生，右 Alt 就一直是逻辑按下状态。
    用户看到的「键盘不可用」与此一致：普通字母被当成 AltGr 组合。
-3. **PR #279 与本次无关。** #279 修的是「切到微信后 `synth_confirmed` 把
+3. **PR #279 与本次无关。** #279 修的是「切到指定输入法 B 后 `synth_confirmed` 把
    门禁重新举起、注入路径被跳过」，只改 `rc003_bridge.rs`；本现场走的是
    `path=send_input synth_confirmed=false`，不是 #279 的分支。本机安装包的
    `source_revision=945dd6a…` 不在当前仓库/远端，无法证明该包是否包含 #279，
@@ -173,7 +173,7 @@
     `submitted_samples=27120`；无 `audio_stall`。
   - session 1（`13:10:25Z`）：同型，`submitted_samples=47280`；无
     `audio_stall`、无残留按住。
-  - `voice_verify mic=not_observed` 在豆包上长期存在（历史正常会话同样如此），
+  - `voice_verify mic=not_observed` 在输入法 A上长期存在（历史正常会话同样如此），
     不是本次故障判据；用户可见的文字输出是最终判据。
 
 ## 边界
