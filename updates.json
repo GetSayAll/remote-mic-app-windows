@@ -131,15 +131,15 @@
         "windows"
       ],
       "tag": {
-        "zh": "预览版",
-        "en": "Preview"
+        "zh": "正式版",
+        "en": "Release"
       },
       "version": "1.9.90",
-      "channel": "preview",
+      "channel": "release",
       "featured": false,
       "title": {
-        "zh": "Windows 1.9.90 预览版",
-        "en": "Windows 1.9.90 Preview"
+        "zh": "Windows 1.9.90",
+        "en": "Windows 1.9.90"
       },
       "summary": {
         "zh": "首次设置与连接页现在可以选择「按住说话」快捷键，新增「Ctrl + Win」选项；之前保存过的快捷键会优先恢复，保存失败时会提示并恢复原选择。",
