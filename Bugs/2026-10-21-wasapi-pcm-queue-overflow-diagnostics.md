@@ -13,7 +13,7 @@
 - 2026-10-21 12:55:56.318Z（旧构建 `1f42dfd`）：12 秒会话 `queued_samples=31884`、`submitted_samples=32196`，`error_code=queue_overflow`；随后两次 `endpoint_not_selected`（`elapsed_ms=0`）。
 - 同一构建 19 秒健康会话提交 295680 个样本，说明 2 秒队列上限本身不是固定不足。
 - 2026-10-21 安装版 `66b8821`：重启 Audiosrv 触发 `event=disconnected reason=server_shutdown`，下一次按键 `action=recover ... passed`（66 ms），`begin`/`finish` 均 passed；说明失效恢复路径本身可用。
-- 方案 A（切走豆包麦克风）没有复现；方案 B（禁用/启用端点）没有让旧客户端失效，禁用窗口内仍提交 95520 个样本。两者不能作为稳定的队列溢出复现手段。
+- 方案 A（切走输入法 A麦克风）没有复现；方案 B（禁用/启用端点）没有让旧客户端失效，禁用窗口内仍提交 95520 个样本。两者不能作为稳定的队列溢出复现手段。
 
 ## 根因
 
@@ -42,7 +42,7 @@
 
 ## 2026-12-10：现场复现与根因
 
-用户报告「豆包语音输入自己断开」。`sayall-diagnostic.log`（1.9.89，豆包，`path=broker_alt`）
+用户报告「输入法 A语音输入自己断开」。`sayall-diagnostic.log`（1.9.89，输入法 A，`path=broker_alt`）
 现场：长按 9.16 s，`error_code=queue_overflow queued_samples=31968 submitted_samples=109152`，
 随后 `voice_level reason=aborted_audio_failure` + `chord_release reason=session_aborted`。
 
@@ -91,7 +91,7 @@
 
 ## 1.9.91 真机复验：passed（2026-12-11 09:41）
 
-同一实验（8 线程打满 4 核、豆包、`path=broker_alt`），按住 **28.09 s**：
+同一实验（8 线程打满 4 核、输入法 A、`path=broker_alt`），按住 **28.09 s**：
 
 ```
 01:41:20  voice_attempt session=43

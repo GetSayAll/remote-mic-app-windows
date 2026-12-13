@@ -13,8 +13,8 @@
 
 Windows 诊断日志（安装包 `1.9.12`，源码 `6f0116d`，私有组件 `00237284`）：
 
-- `2026-11-30T03:58:46.275Z chord_press result=skipped source=phone session=3 reason=virtual_hid_unavailable tool=doubao`：豆包路径按预期失败。
-- `2026-11-30T03:58:59.991Z chord_press result=ok source=phone session=4 gap_ms=80`：切到微信输入法后手机语音成功。
+- `2026-11-30T03:58:46.275Z chord_press result=skipped source=phone session=3 reason=virtual_hid_unavailable tool=imea`：输入法 A路径按预期失败。
+- `2026-11-30T03:58:59.991Z chord_press result=ok source=phone session=4 gap_ms=80`：切到指定输入法 B后手机语音成功。
 - `2026-11-30T04:01:11.165Z chord_press result=ok source=phone session=5 gap_ms=80`：再次手机语音成功。
 - 这两段手机语音期间没有 `transcript_capture action=baseline|finish|save`。
 - `2026-11-30T04:01:50.593Z voice_attempt session=106` 之后出现 `transcript_capture action=baseline`、`finish`、`save`；那是实体遥控器语音。

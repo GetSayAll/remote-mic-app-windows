@@ -57,7 +57,6 @@ const mocks = vi.hoisted(() => ({
   openWindowsSettings: vi.fn(),
   getVoiceInputTool: vi.fn(),
   getVoiceHoldHotkey: vi.fn(),
-  getImeStatus: vi.fn(),
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
   getRc003TaskStatus: vi.fn(),
@@ -113,7 +112,6 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     openWindowsSettings: mocks.openWindowsSettings,
     getVoiceInputTool: mocks.getVoiceInputTool,
     getVoiceHoldHotkey: mocks.getVoiceHoldHotkey,
-    getImeStatus: mocks.getImeStatus,
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
     getRc003TaskStatus: mocks.getRc003TaskStatus,
@@ -361,14 +359,6 @@ function resetWizardMocks(): void {
     } satisfies AudioSnapshot);
     mocks.getVoiceInputTool.mockResolvedValue(null);
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_control", "left_windows"] });
-    // 默认：输入法读不到（fail-open——界面不提示）。个别用例再覆盖成"读得到"。
-    mocks.getImeStatus.mockResolvedValue({
-      detected: false,
-      active: null,
-      installed: [],
-      expected: null,
-      matchesExpected: null,
-    });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
     mocks.rc003Disabled = {
@@ -1266,17 +1256,6 @@ describe("Onboarding input tool step", () => {
     return wrapper.findAll(".onboarding-crow").find((row) => row.text().includes(label));
   }
 
-  it("stages the chosen tool with its fixed chord and lets 豆包 continue without any switch", async () => {
-    const wrapper = await mountToolStep();
-
-    await toolCard(wrapper, "豆包输入法").trigger("click");
-    await flushPromises();
-    expect(mocks.stageOnboardingVoiceBinding).toHaveBeenCalledWith("doubao", { keys: ["right_alt"] });
-    const continueButton = wrapper.find(".onboarding-actions .primary-button");
-    // 2026-12-05：豆包语音由设备级语音服务承载，不再要求开启捕获开关。
-    expect(continueButton.attributes("data-gate-code")).toBe("ok");
-    expect(wrapper.text()).not.toContain("支持更多输入工具");
-  });
 
   it("stages Typeless and explains two Right Alt taps", async () => {
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
@@ -1346,38 +1325,7 @@ describe("Onboarding input tool step", () => {
     );
   });
 
-  it("blocks 豆包 while Vokie is running and recovers after it closes", async () => {    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
-    const wrapper = await mountToolStep();
 
-    await toolCard(wrapper, "豆包输入法").trigger("click");
-    await flushPromises();
-    const continueButton = wrapper.find(".onboarding-actions .primary-button");
-    expect(continueButton.attributes("data-gate-code")).toBe("tool.conflict.vokie_running");
-    expect(wrapper.text()).toContain("请先退出 Vokie");
-
-    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
-    await wrapper.findAll("button").find((button) => button.text() === "重新检测")!.trigger("click");
-    await flushPromises();
-    // 冲突解除后即可继续：豆包语音不再要求捕获开关（2026-12-05）。
-    expect(continueButton.attributes("data-gate-code")).toBe("ok");
-  });
-
-  it("blocks 豆包 while Typeless is running and recovers after it exits", async () => {
-    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
-    const wrapper = await mountToolStep();
-
-    await toolCard(wrapper, "豆包输入法").trigger("click");
-    await flushPromises();
-    const continueButton = wrapper.find(".onboarding-actions .primary-button");
-    expect(continueButton.attributes("data-gate-code")).toBe("tool.conflict.typeless_running");
-    expect(wrapper.text()).toContain("检测到 Typeless 正在运行");
-    expect(wrapper.text()).toContain("请先退出 Typeless");
-
-    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
-    await wrapper.findAll("button").find((button) => button.text() === "重新检测")!.trigger("click");
-    await flushPromises();
-    expect(continueButton.attributes("data-gate-code")).toBe("ok");
-  });
 
   it("冲突卡与工具卡片网格之间保留 14px 间距（2026-11-30 反馈）", () => {
     const source = readFileSync(join(process.cwd(), "src/pages/OnboardingPage.vue"), "utf8");
@@ -1386,62 +1334,6 @@ describe("Onboarding input tool step", () => {
     );
   });
 
-  it("豆包冲突卡提供退出按钮，Vokie 和 Typeless 都退出后才放行", async () => {
-    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
-    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
-    mocks.getRc003TaskStatus.mockResolvedValue({ ...mocks.rc003Disabled, enabled: true });
-    const wrapper = await mountToolStep();
-
-    await toolCard(wrapper, "豆包输入法").trigger("click");
-    await flushPromises();
-    const gateCode = () =>
-      wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-code");
-    expect(gateCode()).toBe("tool.conflict.typeless_running");
-    expect(wrapper.text()).toContain("退出 Vokie");
-    expect(wrapper.text()).toContain("退出 Typeless");
-    expect(wrapper.text()).toContain("Vokie 和 Typeless 正在运行，都会抢右 Alt");
-    expect(wrapper.text()).not.toContain("Right Alt");
-
-    // 第一次点「退出 Typeless」只进入确认态，不结束进程。
-    await wrapper
-      .findAll("button")
-      .find((button) => button.text() === "退出 Typeless")!
-      .trigger("click");
-    await flushPromises();
-    expect(wrapper.text()).toContain("退出 Typeless 会立即结束它，未保存的内容可能丢失。");
-    expect(mocks.quitTypeless).not.toHaveBeenCalled();
-
-    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
-    await wrapper
-      .findAll("button")
-      .find((button) => button.text() === "确认退出")!
-      .trigger("click");
-    await flushPromises();
-    expect(mocks.quitTypeless).toHaveBeenCalledTimes(1);
-    expect(wrapper.text()).toContain("已退出 Typeless。");
-    // 还有一个“其他 App”在抢键：继续阻断，不能提前放行。
-    expect(gateCode()).toBe("tool.conflict.vokie_running");
-    expect(wrapper.text()).not.toContain("检测到 Typeless 正在运行");
-
-    await wrapper
-      .findAll("button")
-      .find((button) => button.text() === "退出 Vokie")!
-      .trigger("click");
-    await flushPromises();
-    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
-    await wrapper
-      .findAll("button")
-      .find((button) => button.text() === "确认退出")!
-      .trigger("click");
-    await flushPromises();
-
-    expect(mocks.quitVokie).toHaveBeenCalledTimes(1);
-    expect(
-      wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready"),
-    ).toBe("true");
-    expect(wrapper.text()).not.toContain("检测到 Vokie 正在运行");
-    wrapper.unmount();
-  });
 
   it("Typeless 面板检测到 Vokie 时也提供退出按钮，取消不会结束进程", async () => {
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
@@ -1472,44 +1364,6 @@ describe("Onboarding input tool step", () => {
     wrapper.unmount();
   });
 
-  it("退出失败时保留冲突阻断并提示手动退出", async () => {
-    vi.useFakeTimers();
-    try {
-      mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
-      mocks.quitTypeless.mockResolvedValue({
-        matched: 1,
-        terminated: 0,
-        accessDenied: 1,
-        failed: 0,
-      });
-      const wrapper = await mountToolStep();
-      await toolCard(wrapper, "豆包输入法").trigger("click");
-      await flushPromises();
-
-      await wrapper
-        .findAll("button")
-        .find((button) => button.text() === "退出 Typeless")!
-        .trigger("click");
-      await flushPromises();
-      await wrapper
-        .findAll("button")
-        .find((button) => button.text() === "确认退出")!
-        .trigger("click");
-      await flushPromises();
-      // 进程退出与系统状态刷新有 400 ms 收尾复查，运行态保持不变时才报失败。
-      await vi.advanceTimersByTimeAsync(400);
-      await flushPromises();
-
-      expect(mocks.quitTypeless).toHaveBeenCalledTimes(1);
-      expect(wrapper.text()).toContain("没有权限退出，请从任务栏或任务管理器手动退出。");
-      expect(
-        wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-code"),
-      ).toBe("tool.conflict.typeless_running");
-      wrapper.unmount();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 
   it("lets Vokie continue while Typeless is running (Vokie has the highest priority)", async () => {
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
@@ -1713,6 +1567,14 @@ describe("Onboarding input tool step", () => {
     }
   });
 
+  it("升级后优先显示正在使用的 Ctrl + Win，而非旧的其他工具记忆", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    mocks.getOtherVoiceHotkey.mockResolvedValue(["left_alt"]);
+    const wrapper = await mountToolStep();
+    expect(wrapper.find(".onboarding-chip-select .selected").text()).toBe("Ctrl + Win");
+    expect(mocks.stageOnboardingVoiceBinding).not.toHaveBeenCalled();
+  });
+
   it("requires an explicit key choice for 其他工具 and remembers 不按键", async () => {
     const wrapper = await mountToolStep();
 
@@ -1721,6 +1583,18 @@ describe("Onboarding input tool step", () => {
     expect(mocks.stageOnboardingVoiceBinding).not.toHaveBeenCalled();
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("data-gate-code")).toBe("tool.hotkey_unset");
+    const ctrlWin = wrapper.findAll("button").find((button) => button.text() === "Ctrl + Win")!;
+    mocks.stageOnboardingVoiceBinding.mockRejectedValueOnce(new Error("保存失败"));
+    await ctrlWin.trigger("click");
+    await flushPromises();
+    expect(mocks.setOtherVoiceHotkey).not.toHaveBeenCalled();
+    expect(continueButton.attributes("data-gate-code")).toBe("tool.hotkey_unset");
+    await ctrlWin.trigger("click");
+    await flushPromises();
+    const keys = ["left_control", "left_windows"];
+    expect(mocks.setOtherVoiceHotkey).toHaveBeenCalledWith(keys);
+    expect(mocks.stageOnboardingVoiceBinding).toHaveBeenCalledWith("other", { keys });
+    expect(continueButton.attributes("data-gate-ready")).toBe("true");
 
     await wrapper.findAll("button").find((button) => button.text() === "右 Alt")!.trigger("click");
     await flushPromises();
@@ -1735,23 +1609,6 @@ describe("Onboarding input tool step", () => {
     expect(continueButton.attributes("data-gate-ready")).toBe("true");
   });
 
-  it("treats 微信输入法 as immediately satisfied on the wizard side", async () => {
-    const wrapper = await mountToolStep();
-
-    await toolCard(wrapper, "微信输入法").trigger("click");
-    await flushPromises();
-    expect(mocks.stageOnboardingVoiceBinding).toHaveBeenCalledWith("wechat", {
-      keys: ["left_control", "left_windows"],
-    });
-    const continueButton = wrapper.find(".onboarding-actions .primary-button");
-    expect(continueButton.attributes("data-gate-ready")).toBe("true");
-    // 门禁已满足：继续可进入第⑥步（按住说话验证）。
-    expect(continueButton.attributes("disabled")).toBeUndefined();
-    await continueButton.trigger("click");
-    await flushPromises();
-    expect(wrapper.text()).toContain("按住遥控器语音键，试一句话");
-    wrapper.unmount();
-  });
 });
 
 describe("Onboarding controls & completion steps", () => {
@@ -1848,7 +1705,7 @@ describe("Onboarding controls & completion steps", () => {
   it("navigates back from controls to the voice test step and releases the suspension", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("controls"));
     // 真实用户能到⑦步，说明⑤步已经选过工具；补上这个前置（2026-10-13 起⑥步缺工具会退回⑤步）。
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     const wrapper = await mountWizard(connectedRuntime());
 
     await wrapper.find(".onboarding-back").trigger("click");
@@ -1886,7 +1743,7 @@ describe("Onboarding controls & completion steps", () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("complete"));
     mocks.listAudioEndpoints.mockResolvedValue([cableEndpoint]);
     mocks.getAudioSnapshot.mockResolvedValue(readyAudioSnapshot());
-    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     const wrapper = await mountWizard(completeReadyRuntime());
 
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
@@ -1942,7 +1799,7 @@ describe("Onboarding voice test step", () => {
 
   it("passes a held session once delivered samples and text are observed", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_control", "left_windows"] });
     queueSnapshots(
       runtimeWith(),
@@ -1958,7 +1815,6 @@ describe("Onboarding voice test step", () => {
     // 文字出现（DOM 输入事件）→ 结算手动输入计数（0）→ 记录转写。
     await wrapper.find("input.onboarding-voice-input").setValue("你好");
     await flushPromises();
-    // 观察窗口排除报告层合成的和弦键（微信：左 Ctrl + 左 Win）。
     expect(mocks.beginKeyObservation).toHaveBeenCalledWith([0xa2, 0x5b]);
 
     await vi.advanceTimersByTimeAsync(200); // 结束帧 → 通过
@@ -1968,10 +1824,11 @@ describe("Onboarding voice test step", () => {
     // 2026-10-05 要求：通过提示用绿色成功样式 + 对勾。
     expect(wrapper.find(".onboarding-card.success .onboarding-success .ok-mark").exists()).toBe(true);
     // 2026-10-05 改版定稿：核对卡是提示行（编号），不设勾选框——通过判据只有真实文字上屏。
-    // 2026-10-13 现场定稿：微信 / 豆包时三项且"输入法"排第一；Vokie / 其他工具两项。
+    // 2026-12-13（对齐 Mac #1359）：其他工具追加「输入法需先切换 / 全局快捷键 / 全局唤起语音」提示。
     expect(wrapper.text()).toContain("按你选的工具核对三件事");
-    expect(wrapper.text()).toContain("输入法切到“微信输入法”。");
-    expect(wrapper.text()).toContain("麦克风选 CABLE Output（在“微信输入法”的语音输入设置里）。");
+    expect(wrapper.text()).toContain("其他工具");
+    expect(wrapper.text()).toContain("麦克风选 CABLE Output（在“其他工具”的语音输入设置里）。");
+    expect(wrapper.text()).toContain("如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。");
     expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0);
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("data-gate-ready")).toBe("true");
@@ -1985,7 +1842,7 @@ describe("Onboarding voice test step", () => {
 
   it("fails the negative control: typed text with a counted physical key", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.endKeyObservation.mockResolvedValue(1);
     queueSnapshots(runtimeWith(), streamingFrame({ decodedSamples: 120, submittedSamples: 320 }));
 
@@ -2010,7 +1867,7 @@ describe("Onboarding voice test step", () => {
   // 永远不亮，用户只能再点一次按钮。新的语音会话必须自动重开一次 attempt。
   it("re-arms automatically when the user presses the voice key again after a manual-input failure", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.endKeyObservation.mockResolvedValueOnce(1).mockResolvedValue(0);
     queueSnapshots(
       runtimeWith(), // 开测 arm 快照
@@ -2065,7 +1922,7 @@ describe("Onboarding voice test step", () => {
   // （失败文案对每种失败都写着「再试一次」）。这里用 no_samples 作代表。
   it("re-arms after any failure code, not only manual_input", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     queueSnapshots(
       runtimeWith(), // 开测 arm 快照
       streamingFrame({ decodedSamples: 0, submittedSamples: 0 }), // 会话进行中（无采样）
@@ -2100,7 +1957,7 @@ describe("Onboarding voice test step", () => {
   // 不得把「同一个会话还没松开」当成用户重新按下了语音键。
   it("does not re-arm while the failed session is still streaming", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.endKeyObservation.mockResolvedValue(1);
     queueSnapshots(runtimeWith(), streamingFrame({ decodedSamples: 120, submittedSamples: 320 }));
 
@@ -2124,7 +1981,7 @@ describe("Onboarding voice test step", () => {
   // 不能再说「语音链路正常，但输入工具没有写出文字」。
   it("no_transcript 失败 + 音频降级：给蓝牙共存提示", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getRc003BridgeSnapshot.mockResolvedValue(
       rc003BridgeSnapshot({ captureHealth: "active" }),
     );
@@ -2162,7 +2019,7 @@ describe("Onboarding voice test step", () => {
   // audio_delivery_failed；现在应判 no_transcript 并给通用排查文案。
   it("结束方向的撕裂帧不报音频投递失败，改判无文字", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getRc003TaskStatus.mockResolvedValue({
       ...mocks.rc003Disabled,
       enabled: true,
@@ -2205,7 +2062,7 @@ describe("Onboarding voice test step", () => {
 
   it("clears the box and re-arms a fresh attempt on retry", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.endKeyObservation.mockResolvedValueOnce(1).mockResolvedValue(0);
     queueSnapshots(runtimeWith(), streamingFrame({ decodedSamples: 120, submittedSamples: 320 }));
 
@@ -2231,91 +2088,18 @@ describe("Onboarding voice test step", () => {
     wrapper.unmount();
   });
 
-  it("核对卡按工具分两档：豆包 / 微信三项（输入法排第一），Vokie / 其他两项（2026-10-13 现场）", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
-    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
-    await flushPromises();
 
-    let items = wrapper.findAll(".onboarding-numlist li");
-    expect(wrapper.text()).toContain("按你选的工具核对三件事");
-    expect(items).toHaveLength(3);
-    expect(items[0]!.text()).toContain("输入法切到“豆包输入法”。");
 
-    // 换成不需要切输入法的工具：那一项消失、标题回到两件事。
-    wrapper.unmount();
-    mocks.getVoiceInputTool.mockResolvedValue("vokie");
-    const vokie = await mountWizard(connectedRuntime(), { attach: true });
-    await flushPromises();
-
-    items = vokie.findAll(".onboarding-numlist li");
-    expect(vokie.text()).toContain("按你选的工具核对两件事");
-    expect(items).toHaveLength(2);
-    expect(vokie.text()).not.toContain("输入法切到");
-    vokie.unmount();
-  });
-
-  it("试一下页：点输入框时确保输入法，切不过去就给解释（2026-10-13 现场）", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
-    mocks.getImeStatus.mockResolvedValue({
-      detected: true,
-      active: "微软拼音",
-      installed: ["微软拼音", "豆包输入法"],
-      expected: "豆包输入法",
-      matchesExpected: false,
-    });
-    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
-
-    await wrapper.find("input.onboarding-voice-input").trigger("focus");
-    await flushPromises();
-
-    expect(mocks.getImeStatus).toHaveBeenCalled();
-    expect(wrapper.text()).toContain("输入法还没切到“豆包输入法”");
-    expect(wrapper.text()).toContain("现在系统里选的是“微软拼音”");
-    expect(
-      onboardingEvents("action").some((p) => p.reason === "ime_check" && p.result === "failed"),
-    ).toBe(true);
-
-    // 已经切好：不打扰。
-    mocks.getImeStatus.mockResolvedValue({
-      detected: true,
-      active: "豆包输入法",
-      installed: ["豆包输入法"],
-      expected: "豆包输入法",
-      matchesExpected: true,
-    });
-    await wrapper.find("input.onboarding-voice-input").trigger("focus");
-    await flushPromises();
-    expect(wrapper.text()).not.toContain("输入法还没切到");
-    expect(
-      onboardingEvents("action").some((p) => p.reason === "ime_check" && p.result === "passed"),
-    ).toBe(true);
-    wrapper.unmount();
-  });
-
-  it("读不到输入法状态时不提示（fail-open）", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
-    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
-
-    await wrapper.find("input.onboarding-voice-input").trigger("focus");
-    await flushPromises();
-
-    expect(mocks.getImeStatus).toHaveBeenCalled();
-    expect(wrapper.text()).not.toContain("输入法还没切到");
-    wrapper.unmount();
-  });
 
   it("重启后直接落在⑥步：按磁盘配置补读工具与快捷键（不再显示“你选的输入工具”）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("wechat");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
     const wrapper = await mountWizard(connectedRuntime(), { attach: true });
     await flushPromises();
 
     // 工具名出现在核对卡里（此前 stagedTool 未读 ⇒ 回退文案"你选的输入工具"，2026-10-13 现场）。
-    expect(wrapper.text()).toContain("输入法切到“微信输入法”。");
+    expect(wrapper.text()).toContain("其他工具");
     expect(wrapper.text()).not.toContain("你选的输入工具");
     expect(mocks.getVoiceInputTool).toHaveBeenCalled();
     wrapper.unmount();
@@ -2337,29 +2121,13 @@ describe("Onboarding voice test step", () => {
     wrapper.unmount();
   });
 
-  it("按语音键（会话开始）时也检查一次输入法（只读、不切换）", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
-    queueSnapshots(runtimeWith(), streamingFrame({ decodedSamples: 80, submittedSamples: 100 }));
 
-    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
-    await wrapper.find("input.onboarding-voice-input").trigger("focus");
-    await flushPromises();
-    mocks.getImeStatus.mockClear();
-
-    await vi.advanceTimersByTimeAsync(200);
-    await flushPromises();
-
-    expect(mocks.getImeStatus).toHaveBeenCalled();
-    wrapper.unmount();
-  });
-
-  // 2026-12-12 客户现场（1.9.7 + 微信输入法，日志 after_10072）：会话/采样/投递全绿，
+  // 2026-12-12 客户现场（1.9.7 + 其他工具，日志 after_10072）：会话/采样/投递全绿，
   // 工具出字 2.4–10 s。判定窗口保持 3 s（Mac 同款），但失败卡延迟 3 s 展示——
   // 等待期内文字到达直接通过，不再先闪一次失败卡。
   it("慢转写 3 秒等待内文字到达：先等待、不弹失败卡，直接通过（2026-12-12 客户现场）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
     mocks.getRc003BridgeSnapshot.mockResolvedValue(
       rc003BridgeSnapshot({ captureHealth: "active" }),
@@ -2413,7 +2181,7 @@ describe("Onboarding voice test step", () => {
 
   it("失败卡延迟 3 秒展示：到期才出现并留痕（failure_card_revealed）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
     mocks.getRc003BridgeSnapshot.mockResolvedValue(
       rc003BridgeSnapshot({ captureHealth: "active" }),
@@ -2454,7 +2222,7 @@ describe("Onboarding voice test step", () => {
 
   it("等待期用户开始打字：立即展示失败卡，不等满 3 秒", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
     mocks.getRc003BridgeSnapshot.mockResolvedValue(
       rc003BridgeSnapshot({ captureHealth: "active" }),
@@ -2496,10 +2264,8 @@ describe("Onboarding voice test step", () => {
 
   it("accepts a late transcript after the failed 3s window（2026-10-13 报告：文字出现但无法继续；对齐 Mac 现值门禁）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
-    // 生产现场：豆包语音测试时开关必然开着、报告层正常——显式给 active，让失败卡
-    // 保留原排查文案（off/starting 会命中 2026-10-14 的分流提示）。
     mocks.getRc003BridgeSnapshot.mockResolvedValue(
       rc003BridgeSnapshot({ captureHealth: "active" }),
     );
@@ -2552,7 +2318,7 @@ describe("Onboarding voice test step", () => {
 
   it("still refuses late text when a physical key was counted（阴性对照不放松）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
     // 同上：显式 active，避免失败卡命中 2026-10-14 的捕获状态分流提示。
     mocks.getRc003BridgeSnapshot.mockResolvedValue(
@@ -2598,7 +2364,7 @@ describe("Onboarding voice test step", () => {
 
   it("sees text that lands in the box without a DOM input event（读回输入框现值）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
     queueSnapshots(
       runtimeWith(),
@@ -2638,7 +2404,7 @@ describe("Onboarding voice test step", () => {
 
   it("accepts event-less late text through the late watch（失败后读回现值）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
     // 同上：显式 active，避免失败卡命中 2026-10-14 的捕获状态分流提示。
     mocks.getRc003BridgeSnapshot.mockResolvedValue(
@@ -2678,7 +2444,7 @@ describe("Onboarding voice test step", () => {
 
   it("别的窗口盖上来时的窗口级 blur 不算失去输入目标（文字仍会落进输入框）", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     queueSnapshots(runtimeWith(), streamingFrame({ decodedSamples: 80, submittedSamples: 100 }));
 
     const wrapper = await mountWizard(connectedRuntime(), { attach: true });
@@ -2703,7 +2469,7 @@ describe("Onboarding voice test step", () => {
 
   it("asks the user to click back into the box when a session starts unfocused", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
-    mocks.getVoiceInputTool.mockResolvedValue("doubao");
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     queueSnapshots(runtimeWith(), streamingFrame({ decodedSamples: 80, submittedSamples: 100 }));
 
     const wrapper = await mountWizard(connectedRuntime(), { attach: true });

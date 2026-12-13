@@ -8,8 +8,8 @@
     [其它] BTHLEDevice\{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&0232c2_PID&6621_REV&0001_<BT-ADDR>\9&24426be3&0&001b
 [SHARED-HOST] decision=continue_with_usage_gate members=3 rc003_members=1
 [INFO] 宿主同时承载其它 HID 设备：仅改写含目标 usage（F1/80/81）的键盘报告，其它设备的报告不动；如需恢复旧行为加 --require-exclusive-host。
-[GADGET] src=D:\SayAll\src\GetSayAll\remote-mic-app-windows\.worktree\doubao-hid-synth\hardware\RC003\helper\vendor\frida-gadget.dll
-[VERIFY] file=D:\SayAll\src\GetSayAll\remote-mic-app-windows\.worktree\doubao-hid-synth\hardware\RC003\helper\vendor\frida-gadget.dll size=23254016 sha256=350beb0e801dc7dc39d21512960d1048b9f21dc72c0ee5ced5cf5d9dc8ea6687 expected=350beb0e801dc7dc39d21512960d1048b9f21dc72c0ee5ced5cf5d9dc8ea6687
+[GADGET] src=D:\SayAll\src\GetSayAll\remote-mic-app-windows\.worktree\imea-hid-synth\hardware\RC003\helper\vendor\frida-gadget.dll
+[VERIFY] file=D:\SayAll\src\GetSayAll\remote-mic-app-windows\.worktree\imea-hid-synth\hardware\RC003\helper\vendor\frida-gadget.dll size=23254016 sha256=350beb0e801dc7dc39d21512960d1048b9f21dc72c0ee5ced5cf5d9dc8ea6687 expected=350beb0e801dc7dc39d21512960d1048b9f21dc72c0ee5ced5cf5d9dc8ea6687
 [TOKEN] source=regenerated path=C:\ProgramData\SayAll\rc003-helper\session.token value=0f5ba76651557ae903062cada513cee0
 [TAP] scan=ok modules=47 resident=1 modules_detail=frida-gadget.dll base=0x7FF8EB070000 size=23617536
     [TAP] path=C:\ProgramData\SayAll\rc003-helper\frida-gadget.dll

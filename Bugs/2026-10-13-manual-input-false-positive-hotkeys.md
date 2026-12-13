@@ -3,7 +3,7 @@
 - 发现日期：2026-10-13（Andy 截图现场；同一轮还报告「文字已上屏却提示输入框没有聚焦」，见
   docs/product-copy.md §7 第十三轮条目）
 - 状态：已修复（代码 + 单测）；**真机复核 deferred**（等新包在同一入口复测）
-- 影响范围：Windows 11（10.0.26200）；RC003 2 Pro；豆包输入法；现场构建 = 分支 `fix/connected-row-token`
+- 影响范围：Windows 11（10.0.26200）；RC003 2 Pro；指定输入法 A；现场构建 = 分支 `fix/connected-row-token`
   的本地测试包（提交 `ab144e9` 前一版语义，修复在本记录对应的提交）
 - 功能点：向导第⑤步「手动输入检测」（物理键观察窗口 / 探针④）；后端
   `crates/sayall-windows/src/key_gate.rs` + `src-tauri` 命令 `begin/end_key_observation`
@@ -28,7 +28,7 @@ Win、Shift、S 三个按下沿），随后完成一次正常语音会话。
 
 ```
 15:53:15.966Z input_observation … action=begin window=1 exclude_count=1
-15:53:43.397Z voice_attempt session=59 tool=doubao path=report_layer synth=0x00E6 synth_confirmed=true
+15:53:43.397Z voice_attempt session=59 tool=imea path=report_layer synth=0x00E6 synth_confirmed=true
 15:53:44.863Z (voice key released)  → 15:53:44.891Z audio_session finish passed
 15:53:44.971Z input_observation … action=end window=1 count=3 last_vk=0x53
 15:53:44.973Z frontend event=onboarding phase=voice_attempt result=failed reason=voice.manual_input

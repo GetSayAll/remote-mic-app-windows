@@ -1,8 +1,8 @@
 //! Typeless 安装 / 运行检测（只读进程名与公开安装登记，不读路径、不读配置）。
 //!
-//! 用途一：Typeless 与豆包、Vokie 共用 **Right Alt**。Typeless 运行时若用户切到
-//! 豆包，豆包收不到语音键；连接页和向导要先提醒并阻断。Vokie 的优先级最高：
-//! Vokie 在运行时 Typeless 不影响 Vokie，所以只在选择豆包时提示退出 Typeless。
+//! 用途一：Typeless 与语音输入工具、Vokie 共用 **Right Alt**。Typeless 运行时若用户切到
+//! 语音输入工具，语音输入工具收不到语音键；连接页和向导要先提醒并阻断。Vokie 的优先级最高：
+//! Vokie 在运行时 Typeless 不影响 Vokie，所以只在选择语音输入工具时提示退出 Typeless。
 //!
 //! 用途二（2026-11-29）：用户选择 Typeless 但它没有运行时，要像 Vokie 一样给出
 //! 「打开 Typeless」入口与「重新检测」按钮；没安装时给出官网入口。

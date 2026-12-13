@@ -14,7 +14,7 @@
 
 - 默认位置：`%ProgramFiles%\SayAllPhoneVoiceTest`；令牌和日志在 `%ProgramData%\SayAllPhoneVoiceTest`。
 - 顺序：源预检 → 同盘 stage → 文件数/逐文件哈希核对 → stage 复检 → 停服务 → 目录切换 → 启动并核对本轮 `session-lock watchers=ready`。
-- 已有服务的命令行和 SYSTEM 账户必须与预期一致；已有注册、令牌内容和 ACL 保留。初始化日志只证明执行者初始化，不证明 holder 鉴权、按键效果或豆包上屏。
+- 已有服务的命令行和 SYSTEM 账户必须与预期一致；已有注册、令牌内容和 ACL 保留。初始化日志只证明执行者初始化，不证明 holder 鉴权、按键效果或语音输入工具上屏。
 - 回滚：将支持同一 `--relay auto` 和初始化日志契约的完整旧载荷传给 `-SourceDir`。候选启动失败时恢复旧目录及先前运行状态；恢复失败会明确报告备份位置。
 - 停止超时不替换载荷，不强杀主程序。旧版服务宿主曾有 `StopPending` 死锁；一次性迁移须先确认没有按住，再由获授权维护者核对服务/PID/路径后恢复，安装脚本不会自动强杀它。
 - `previous-*`、`failed-*` 和未激活的 stage 保留，清理前核对并移动到回收站。`-Uninstall` 只移除服务、保留文件与令牌；不要用 `-PurgeData` 清理证据或共享驱动。
@@ -42,7 +42,7 @@ dotnet run --project tools/phone-hid-broker-tests -c Release
 
 最后一条加 `-Scm` 需管理员，仅注册唯一命名的无 HID 夹具服务，验证三轮启停和子进程退出；不操作现有语音服务。安装状态机矩阵的 SCM 接口是模拟的，不能代替现有服务换版测试。
 
-服务当前有锁屏观察、睡眠事件订阅和断链释放；多用户/RDP、纯不锁屏待机及第三方输入法效果须分别验收。具体本机证据与未覆盖项见 [WindowsPhoneDoubao](../../Testing/WindowsPhoneDoubao.md)。
+服务当前有锁屏观察、睡眠事件订阅和断链释放；多用户/RDP、纯不锁屏待机及第三方输入法效果须分别验收。
 
 ## 动作注入通道（D2 × UIPI，2026-12-13）
 

@@ -2,7 +2,7 @@
 //!
 //! 背景（2026-09-04 调查实锤，Testing\investigation\remote-capture.log 取证）：
 //! 遥控器语音键在 HID 键盘层是 F5（VK 0x74），按住期间 F5 处于按下状态；此时
-//! 注入 左Ctrl+左Win 会被微信输入法判定为三键同按（无效和弦）而不触发语音。
+//! 注入 左Ctrl+左Win 会被语音输入工具判定为三键同按（无效和弦）而不触发语音。
 //! 参考实现（ZSTDJan / Voice_VibeCoding）均以低级键盘钩子吞掉遥控器原始 F5
 //! 解决此问题（VVC 的"F5 状态机"）。
 //!
@@ -19,7 +19,7 @@
 //!   Windows 明确规定同一进程每种 Raw Input 设备类只有最后注册的窗口能接收；
 //!   旧版在这里另建窗口会被主监听器覆盖，造成重连期间 F5 全部泄漏。
 //! - **钩子链头 bump**（VVC 技巧：先挂新钩再卸旧钩，无吞键空窗）：LL 钩子
-//!   按"最新安装在最前"的顺序调用；若微信输入法等目标在本应用之后（重）
+//!   按"最新安装在最前"的顺序调用；若语音输入工具等目标在本应用之后（重）
 //!   安装了自己的 LL 钩子，其和弦判定会先于本抑制器看到遥控器 F5，导致
 //!   和弦被"额外按键"拒绝。每次语音会话开始（`set_session_active(true)`）
 //!   与每 10 秒定时器都把本钩子重新安装到链头，保证 F5 在到达任何目标钩子
@@ -27,7 +27,7 @@
 //! - **防粘键配对**（2026-09-05 补，VVC"F5 状态机"同款规则：DOWN 漏进 OS
 //!   则 UP 必放行）：按下沿 60ms 有界等待超时即泄漏进 OS（归因线程偶发
 //!   迟到、应用中途启动等）；若释放沿仍按会话/武装规则吞掉，OS 键态将
-//!   永久卡在按下——粘住的 F5 会让后续所有和弦带"额外按键"被微信输入法
+//!   永久卡在按下——粘住的 F5 会让后续所有和弦带"额外按键"被语音输入工具
 //!   拒绝（2026-09-05 真机"完全不可用"故障的根因）。故 UP 沿只看配对
 //!   状态：本次按住的所有 DOWN 沿都被本钩子吞下（HOLD_SWALLOWED_ALL）
 //!   才吞对应 UP 沿；任一 DOWN 沿泄漏（HOLD_LEAKED，含 typematic 重复沿）
@@ -143,38 +143,12 @@ mod windows_impl {
         )
     }
 
-    /// 微信输入法自注入的存活标记（break key）：其钩子存活时，吞掉语音和弦的
-    /// LWin 边沿并注入自己的 0xFC 边沿对（extra="WTYP"，见 ATTRIBUTION.md
-    /// 2026-09-05 kb-live 全解码）；钩子休眠时边沿泄漏、无此标记。该标记与
-    /// ConsentStore 开麦时间戳 100% 交叉一致，因此成为**与版本解耦**的存活
-    /// 判据（2026-09-23 issue #118 起 ConsentStore 对 2.1.4.6 失明）。
-    pub(crate) const VK_WETYPE_MARKER: u32 = 0xFC;
-    static WETYPE_MARKER_COUNT: AtomicU64 = AtomicU64::new(0);
-    static WETYPE_MARKER_LAST_EXTRA: AtomicU64 = AtomicU64::new(0);
-
-    /// 纯判定：该键盘事件是否为微信输入法的存活标记（单元测试覆盖）。
-    /// 物理键盘不会产生 0xFC，因此只认注入形态。
-    pub fn is_wetype_marker(vk_code: u32, injected: bool) -> bool {
-        injected && vk_code == VK_WETYPE_MARKER
-    }
-
-    /// 存活标记累计值：会话开始前取基线，检测点取当前值，前进即证明微信输入法
-    /// 已响应本次和弦（判据由 `wetype_revive::reaction_verdict` 合并）。
-    pub fn wetype_marker_count() -> u64 {
-        WETYPE_MARKER_COUNT.load(Ordering::Relaxed)
-    }
-
-    /// 最后一次标记的 extra（诊断用；0 表示尚未观察到任何标记）。
-    pub fn wetype_marker_last_extra() -> u64 {
-        WETYPE_MARKER_LAST_EXTRA.load(Ordering::Relaxed)
-    }
-
     /// F5 边沿判据的一次快照（2026-10-28 现场：`mic=not_observed` 的按下里
     /// 抑制器一条 F5 边沿都收不到，而宿主当时是活的）。
     ///
     /// 用途：按下前取基线、验证点取当前值，`edges` 增量即"本次按住期间遥控器
     /// 语音键的键盘报告有没有进 OS"，`leaked` 增量即"进去的那几条有没有被漏放"
-    /// （漏放会让微信输入法按"额外按键"拒绝和弦）。
+    /// （漏放会让语音输入工具按"额外按键"拒绝和弦）。
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
     pub(crate) struct F5Snapshot {
         pub edges: u64,
@@ -259,8 +233,6 @@ mod windows_impl {
         F5Down,
         /// 遥控器语音键（F5）释放沿：按配对状态裁决。
         F5Up,
-        /// 微信输入法存活标记（被动计数，无需裁决）。
-        WetypeMarker { extra: u64 },
     }
 
     /// 宿主协议入口：在宿主转发线程上执行既有 F5 决策逻辑。
@@ -271,11 +243,6 @@ mod windows_impl {
     /// `None` = 无需裁决（异步事件）。
     pub(crate) fn handle_host_message(message: HostSuppressorMessage) -> Option<bool> {
         match message {
-            HostSuppressorMessage::WetypeMarker { extra } => {
-                WETYPE_MARKER_COUNT.fetch_add(1, Ordering::Relaxed);
-                WETYPE_MARKER_LAST_EXTRA.store(extra, Ordering::Relaxed);
-                None
-            }
             HostSuppressorMessage::F5Up => {
                 let hold = HOLD_PAIRING.swap(HOLD_NONE, Ordering::Relaxed);
                 let session = session_active();
@@ -391,7 +358,7 @@ mod windows_impl {
     /// 背景（2026-09-05 21:08 实证，kb-live/live13 交叉）：遥控器闲置后
     /// 首按，应用自身被后台节流——0x04 经工作线程队列到
     /// set_session_active 的链路可拖到 ~120ms，而 F5 的 60ms 有界等待
-    /// 提前超时 → F5 D 泄漏进 OS → 和弦变成 F5+Ctrl+Win 三键被微信输入法
+    /// 提前超时 → F5 D 泄漏进 OS → 和弦变成 F5+Ctrl+Win 三键被语音输入工具
     /// 拒绝（首按失败）。GATT 回调线程因刚被事件唤醒不受队列延迟，在
     /// 此直接武装，F5 D（正常比 0x04 晚 60-90ms 到达）落在 250ms 宽限内
     /// 被即时吞下。
@@ -431,7 +398,7 @@ mod windows_impl {
 
     /// ATVV 语音会话起止（模块级，供 BleRuntime 工作线程调用）：
     /// 会话期间吞 F5；结束时保留 250ms 宽限覆盖晚到的释放沿。
-    /// 会话开始同时请求钩子链头 bump——微信输入法等目标若在本应用之后
+    /// 会话开始同时请求钩子链头 bump——语音输入工具等目标若在本应用之后
     /// 安装了自己的 LL 钩子，bump 保证本抑制器先于目标看到遥控器 F5。
     pub fn set_session_active(active: bool) {
         if active {
@@ -465,18 +432,13 @@ pub use windows_impl::{
 };
 
 #[cfg(windows)]
-pub use windows_impl::{wetype_marker_count, wetype_marker_last_extra};
-
-#[cfg(windows)]
 pub use windows_impl::f5_key_down_in_os;
 
 #[cfg(windows)]
 pub(crate) use windows_impl::{f5_snapshot, F5Snapshot};
 
 #[cfg(windows)]
-pub(crate) use windows_impl::{
-    handle_host_message, is_wetype_marker, HostSuppressorMessage, VK_F5,
-};
+pub(crate) use windows_impl::{handle_host_message, HostSuppressorMessage, VK_F5};
 
 #[cfg(all(windows, test))]
 pub use windows_impl::{
@@ -658,18 +620,6 @@ mod tests {
         assert!(!super::key_down_from_async_state(0x0001));
         assert!(!super::key_down_from_async_state(0x0000));
         assert!(!super::key_down_from_async_state(0x00FF));
-    }
-
-    #[test]
-    fn only_injected_wetype_marker_counts_as_liveness_evidence() {
-        // 存活标记只认微信输入法自注入的 0xFC：物理 0xFC 不存在，非 0xFC 的
-        // 注入事件（含本应用自己的和弦注入）绝不能被当成存活证据——否则
-        // 门禁会把真休眠误判成存活、恢复阶梯永远不执行。
-        assert!(super::is_wetype_marker(0xFC, true));
-        assert!(!super::is_wetype_marker(0xFC, false));
-        assert!(!super::is_wetype_marker(0x5B, true));
-        assert!(!super::is_wetype_marker(0xA2, true));
-        assert!(!super::is_wetype_marker(0x74, true));
     }
 
     /// 2026-11-06 现场：音频队列溢出中止会话后，按住中的遥控器 F5 重复沿

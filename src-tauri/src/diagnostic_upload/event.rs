@@ -440,10 +440,7 @@ fn is_approved_audio_kind(value: &str) -> bool {
 }
 
 fn is_approved_voice_tool(value: &str) -> bool {
-    matches!(
-        value,
-        "unselected" | "doubao" | "weixin" | "vokie" | "typeless" | "other"
-    )
+    matches!(value, "unselected" | "vokie" | "typeless" | "other")
 }
 
 fn is_approved_remote_transition(transition: (&str, &str, &str)) -> bool {
@@ -627,7 +624,7 @@ mod tests {
                 ("source", "bluetooth".to_owned()),
                 ("remote_model_family", "xiaomi".to_owned()),
                 ("audio_device_kind", "vb_cable".to_owned()),
-                ("voice_tool", "doubao".to_owned()),
+                ("voice_tool", "other".to_owned()),
                 ("samples", "320".to_owned()),
             ],
         )
@@ -647,7 +644,7 @@ mod tests {
         assert!(!operation_id.starts_with("op_"));
         assert!(line.contains(" samples=320 source=bluetooth"));
         assert!(line.contains(
-            "samples=320 source=bluetooth remote_model_family=xiaomi audio_device_kind=vb_cable voice_tool=doubao"
+            "samples=320 source=bluetooth remote_model_family=xiaomi audio_device_kind=vb_cable voice_tool=other"
         ));
         assert!(parse_approved_line(&line).is_some());
     }
@@ -740,7 +737,7 @@ mod tests {
                 ("source", "iphone".to_owned()),
                 ("remote_model_family", "xiaomi".to_owned()),
                 ("audio_device_kind", "vb_cable".to_owned()),
-                ("voice_tool", "doubao".to_owned()),
+                ("voice_tool", "other".to_owned()),
                 ("samples", "320".to_owned()),
             ],
         )
@@ -756,7 +753,7 @@ mod tests {
             "app_launch",
             &[
                 ("audio_device_kind", "vb_cable".to_owned()),
-                ("voice_tool", "doubao".to_owned()),
+                ("voice_tool", "other".to_owned()),
                 ("build_channel", "preview".to_owned()),
                 ("capability_signature", "0".repeat(64)),
                 ("app_version", "1.9.13".to_owned()),

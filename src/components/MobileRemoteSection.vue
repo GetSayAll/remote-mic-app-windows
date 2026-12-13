@@ -25,7 +25,7 @@ import { t } from "../lib/i18n";
 const props = defineProps<{
   snapshot?: PhoneRemoteSnapshot | null;
   macStyle?: boolean;
-  /** 手机语音链路是否就绪（RuntimeSnapshot.phoneDoubaoBrokerReady）；undefined 表示未知。 */
+  /** 手机语音链路是否就绪（RuntimeSnapshot.phoneVoiceBrokerReady）；undefined 表示未知。 */
   phoneVoiceReady?: boolean;
 }>();
 const emit = defineEmits<{ navigate: [page: string] }>();

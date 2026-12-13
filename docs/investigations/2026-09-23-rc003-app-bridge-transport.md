@@ -248,5 +248,5 @@ Windows 产品主路径因此改为固定本机命名管道 `SayAll.Rc003Bridge`
 
 证据边界：`named_pipe_bypasses_loopback_filters_and_delivers_edges` 在真实 Windows 管道上用陈旧 token
 完成 `HELLO/OK` 并投递边沿；TCP 错 token 用例仍被拒绝。安装器正常启动的 App 已由计划任务 Helper
-跨完整性级别连接命名管道。最终 RC003 → RightAlt → 豆包语音条的用户可见闭环仍按真机手册单独验收，
+跨完整性级别连接命名管道。最终 RC003 → RightAlt → 输入法 A语音条的用户可见闭环仍按真机手册单独验收，
 不得由传输测试代替。

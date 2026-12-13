@@ -2961,7 +2961,7 @@ mod imp {
         new_token: bool,
         attach_only: bool,
         new_generation: bool,
-        /// 语音键热键合成（豆包支持）：报告层把语音键 usage 槽内替换成合成 usage。
+        /// 语音键热键合成（语音输入工具支持）：报告层把语音键 usage 槽内替换成合成 usage。
         ///
         /// 机制与护栏见 agent 侧 SYNTH_FROM/TO_WHITELIST 注释；CLI 只是验收通路
         /// （与 --canary-usage 同哲学），产品路径由主程序下行配置联动。
@@ -6087,7 +6087,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
     /// 余量必须保留：主程序鉴权后把 `OK` 行与语音键合成配置 `S <usage>` 行
     /// **背靠背**写出，一次 `read` 常把两行一起带回来。旧实现只返回第一行、
     /// 丢弃余量，于是合成配置永远不生效，而应用侧门禁已置真、跳过注入——
-    /// 表现为"重启/升级后按语音键没有任何事件送出，豆包语音条出不来"
+    /// 表现为"重启/升级后按语音键没有任何事件送出，语音条出不来"
     /// （2026-10-03 现场，见 Bugs/2026-10-03-rc003-bridge-handshake-drops-synth-hello-replay.md）。
     fn split_first_line(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
         let newline = bytes.iter().position(|byte| *byte == b'\n')?;
@@ -11973,11 +11973,11 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             ),
         );
 
-        // 23c) 语音键热键合成（豆包支持）的静态断言：白名单、槽内替换循环、
+        // 23c) 语音键热键合成（语音输入工具支持）的静态断言：白名单、槽内替换循环、
         //      合成视角进门禁（防 canary 死代码同款坑——只含语音键的报告
         //      必须能穿过门禁到达替换逻辑）。行为级覆盖在 agent_logic_test.mjs。
         check(
-            "内嵌 agent：语音键热键合成白名单与门禁（豆包支持）",
+            "内嵌 agent：语音键热键合成白名单与门禁（语音输入工具支持）",
             AGENT_JS.contains("var SYNTH_FROM_WHITELIST = [0x003E];")
                 && AGENT_JS.contains("var SYNTH_TO_WHITELIST = [0x00E6, 0x00E2];")
                 && AGENT_JS.contains("function synthSetIn(")
@@ -14487,7 +14487,7 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         /// 2026-10-03 现场回归：主程序鉴权后把 `OK` 行与合成配置 `S` 行**背靠背**
         /// 写出，一次 `read` 常把两行一起带回来。旧实现只返回第一行、丢弃余量，
         /// 助手永远不知道合成配置；应用侧门禁却已置真并跳过注入——语音键按下
-        /// 没有任何事件送出（豆包语音条出不来，四连按复现）。
+        /// 没有任何事件送出（语音条出不来，四连按复现）。
         #[test]
         fn ack_read_keeps_lines_that_arrive_in_the_same_read() {
             let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))

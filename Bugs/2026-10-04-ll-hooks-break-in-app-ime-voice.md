@@ -1,15 +1,15 @@
-# 主进程 LL 键盘钩子使本窗口输入法语音热键失效（豆包，2026-10-04 实证）
+# 主进程 LL 键盘钩子使本窗口输入法语音热键失效（输入法 A，2026-10-04 实证）
 
 - 状态：根因已定位（真机证据矩阵完整）；**修复已实施（切片 1–3 完成并提交），
   待 Andy 真机验收**
 - 影响：无线麦「按住说话验证」（向导第⑤步）在**自己的 WebView2 输入框**里无法通过；
-  遥控器语音键 → 文字链路在应用窗口内不可用（键盘右 Alt / 遥控器合成右 Alt 均不触发豆包语音条）
-- 范围：RC003 + 豆包输入法（0.8.x）；`crates/sayall-windows/src/key_suppressor.rs`（F5 抑制器）
+  遥控器语音键 → 文字链路在应用窗口内不可用（键盘右 Alt / 遥控器合成右 Alt 均不触发输入法 A语音条）
+- 范围：RC003 + 指定输入法 A（0.8.x）；`crates/sayall-windows/src/key_suppressor.rs`（F5 抑制器）
   与 `key_gate.rs`（观察窗口/吞键门控）两个 WH_KEYBOARD_LL 钩子的安装位置
 
-## 证据矩阵（同一台机器、同一时段、同一输入法会话「中 豆包」）
+## 证据矩阵（同一台机器、同一时段、同一输入法会话「中 输入法 A」）
 
-| LL 钩子所在进程 | 前台根窗口所属进程 | 页面 | 右 Alt → 豆包语音条 |
+| LL 钩子所在进程 | 前台根窗口所属进程 | 页面 | 右 Alt → 输入法 A语音条 |
 | --- | --- | --- | --- |
 | 应用（抑制器 + gate 都在） | 应用 | 正常/诊断页 | ❌ |
 | 应用（仅 key_gate） | 应用 | 诊断页 | ❌ |
@@ -23,8 +23,8 @@
 
 ## 已排除项（均有对照实测）
 
-- 会话输入法状态：任务栏指示器两窗口一致（「中 豆包」）；应用内探针读回 `active_is_target=true`；
-  "切走再切回豆包"的会话级循环无效。
+- 会话输入法状态：任务栏指示器两窗口一致（「中 输入法 A」）；应用内探针读回 `active_is_target=true`；
+  "切走再切回输入法 A"的会话级循环无效。
 - 键投递：应用窗口 DOM 收到完整 AltRight DOWN/UP（与探针窗口事件同型）。
 - WebView2 宿主配置：命令行参数、user-data-dir 结构、`AreBrowserAcceleratorKeysEnabled` 均一致；
   全新 profile 无效；最小 wry 宿主（同版本 153.0.4234.48）稳定可用。
@@ -85,7 +85,7 @@
 
 **验收方法（Andy 真机）**：
 1. 安装本分支验收包（`ONBOARDING_WIZARD_ENABLED=true`），进入向导第⑤步；
-2. 应用窗口前台时按键盘**右 Alt** 或遥控器**语音键** → 豆包语音条出现 → 说话 →
+2. 应用窗口前台时按键盘**右 Alt** 或遥控器**语音键** → 输入法 A语音条出现 → 说话 →
    松开应上屏且语音条消失（成对清理）；
 3. 回归：遥控器已映射按键照常触发映射动作（门控经 IPC 后语义不变）；
    按住说话快捷键（右 Alt 等）成对注入；断连/退出无粘键；
@@ -95,7 +95,7 @@
 
 - `SAYALL_DIAG_NO_HOOKS`：`1|both|suppressor|gate|all` 按名关闭对应 LL 钩子（安装前返回）。
 - `SAYALL_DIAG_SUPPRESSOR_NO_BUMP`：保留抑制器钩子但停用 10s 链头 bump。
-- `examples/doubao_ime_probe.rs`：新增 `watch`（前台窗口 + 活动配置逐秒采样）与
-  `cycle-when-foreground`（等目标进程成前台后切走再切回豆包）两个模式；`hkl` 读回。
+- `examples/imea_ime_probe.rs`：新增 `watch`（前台窗口 + 活动配置逐秒采样）与
+  `cycle-when-foreground`（等目标进程成前台后切走再切回输入法 A）两个模式；`hkl` 读回。
 - 前端 `src/lib/key-probe.ts`：Alt/Ctrl/Shift 类键 DOM 到达日志（`frontend event=key_probe`）。
 - 临时诊断页（不入库）：`diag-page/index.html`；经 `--config` 覆盖 `frontendDist` 构建。
