@@ -10,8 +10,19 @@
   `characteristic_audio/control` 阶段保留日志、耗时归零。新增日志
   `ble_atvv_characteristics phase=enumerated ...`。
 - [x] 电量服务/特征改 Cached（best-effort，取不到照旧回退 60 秒缓存轮询）。
+- [x] 1.11.1 真机实测：特征查询确实省了 292 ms（audio/control 147+145 → 0），
+  但总时长 2.80 → 3.80 s：本会话**第一次 CCCD 写**要 ~0.6 s（`subscribe_audio`
+  648 ms 而紧随的 `subscribe_control` 只要 23 ms），电量订阅同样 681 ms。
+  结论：合并查询只是把等待从查询挪到了订阅上。
+- [x] 电量订阅与型号枚举移出握手关键路径：`connect` 只发 capabilities 就返回并置
+  `enrich_at = now + 500 ms`，worker 到期执行 `run_enrichment`（电量 notify 优先，
+  失败回落 60s 轮询，再补型号）。新增
+  `connection_enrichment phase=requested|completed ... battery_notify= elapsed_ms=`。
 - [ ] `deferred`：真机验证「按键唤醒 → 界面就绪 ≤ 3 秒」；判据是下一轮日志里
-  `ble_connect completed elapsed_ms` 与 `ble_atvv_characteristics elapsed_ms`。
+  `ble_connect completed elapsed_ms`、`connection_enrichment elapsed_ms` 与
+  `ble_atvv_characteristics elapsed_ms`。
+- [ ] 待查：`device_from_address` 在启动首连时 1.0–1.9 s（历史 136 ms），波动大，
+  可能是蓝牙栈刚启动时的设备对象重建成本；若它占大头，3 秒目标要靠这一项。
 - [ ] 未覆盖：启动首轮在 `link_status=disconnected` 上盲做 Uncached 服务发现，
   白等 7.7 s 才失败（本轮不改——先扫描会在「已被 Windows 连上因此不广播」的
   场景被缺席门误判，最长 40 秒不建链）。

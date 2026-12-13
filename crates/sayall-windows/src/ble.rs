@@ -93,6 +93,13 @@ const GATT_ASYNC_TIMEOUT: Duration = Duration::from_secs(5);
 /// `gatt_unreachable`。10 秒覆盖系统自身的失败窗口，同时仍能兜住
 /// 2026-10-21 那种永不返回的调用。
 const GATT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+/// 连接成功后就绪，电量订阅与型号枚举延后这么久再执行（2026-12-13）。
+///
+/// 这两项各带一次「新特征/新服务的首次 ATT 交互」，冷链路实测约 0.6 s + 0.1 s；
+/// 放在握手关键路径上会直接推迟界面「就绪」。延后到就绪之后再补：
+/// 电量与型号都是展示信息，晚一秒显示不可见；这段时间也让 capabilities
+/// 交换先完成，避免和语音首包抢 ATT 队列。
+const ENRICHMENT_DELAY: Duration = Duration::from_millis(500);
 const RECONNECT_BASE_DELAY: Duration = Duration::from_secs(2);
 const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(30);
 /// 已确认「无线电正常、遥控器不在广播」时的退避上限（2026-12-11 现场）。
@@ -930,12 +937,14 @@ fn worker_loop(
         } else {
             None
         };
+        // 连接成功后的增益步骤（电量/型号）由这里定时触发，而不是卡在握手里面。
+        let enrichment_deadline = session.as_ref().and_then(|session| session.enrich_at);
         let deadline = nearest_deadline(
             nearest_deadline(
                 nearest_deadline(capabilities_deadline, reconnect_deadline),
                 nearest_deadline(extend_deadline, voice_stall_deadline),
             ),
-            typeless_tap.next_deadline(),
+            nearest_deadline(typeless_tap.next_deadline(), enrichment_deadline),
         );
         let message = match deadline {
             Some(deadline) => {
@@ -1141,6 +1150,13 @@ fn worker_loop(
                                         }
                                     }
                                 }
+                            }
+                        } else if enrichment_deadline.is_some_and(|deadline| deadline <= now) {
+                            // 就绪之后的增益步骤：电量订阅 / 型号枚举。只做一次，失败
+                            // 一律 best-effort，不把已就绪的会话降级。
+                            if let Some(active) = session.as_mut() {
+                                active.enrich_at = None;
+                                active.run_enrichment(sender.clone(), &state);
                             }
                         }
                         continue;
@@ -4285,6 +4301,13 @@ struct BleSession {
     /// 最近一次收到音频/控制通知的单调时刻（2026-11-30 断链上下文）：
     /// 断开时用它区分“链路空闲后掉”与“语音/控制仍在流时掉”。
     last_notify_at: Option<Instant>,
+    /// 电量订阅与型号读取的延后执行时刻（2026-12-13）。
+    ///
+    /// 这两项都是锦上添花，却各带一次「新特征/新服务的首次 ATT 交互」，
+    /// 冷链路上实测 ~0.6 s + ~0.1 s。放在 `BleSession::connect` 里会把
+    /// `ble_connect completed`（以及界面的「就绪」）整体推后。
+    /// 改为连接返回后由 worker 在此时刻执行：语音主路径先就绪，电量随后补上。
+    enrich_at: Option<Instant>,
     microphone_opened: bool,
     cleanup_started: bool,
     service_closed: bool,
@@ -4414,6 +4437,7 @@ impl PendingBleConnection {
             params_request: self.params_request.take(),
             maintain_session: self.maintain_session.take(),
             last_notify_at: None,
+            enrich_at: None,
             microphone_opened: false,
             cleanup_started: false,
             service_closed: false,
@@ -4933,7 +4957,6 @@ impl BleSession {
                 )
             },
         )?);
-        let battery_sender = sender.clone();
         let connection_handler =
             TypedEventHandler::<BluetoothLEDevice, windows::core::IInspectable>::new(
                 move |device, _| {
@@ -4973,41 +4996,61 @@ impl BleSession {
                 )
             },
         )?;
+        // 电量与型号延后到 Ready 之后（2026-12-13）：这两项都带「新特征/新服务的
+        // 首次 ATT 交互」，冷链路上实测约 0.6 s + 0.1 s，且纯属展示信息。
+        // 同步放在这里会把 `ble_connect completed` 与界面「就绪」整体推后；
+        // 改为返回后由 worker 在 `enrich_at` 到期时补做（见 `run_enrichment`）。
+        connected.enrich_at = Some(Instant::now() + ENRICHMENT_DELAY);
+        Ok(connected)
+    }
+
+    /// 连接成功后的增益步骤：电量订阅优先、型号枚举补齐。
+    ///
+    /// 只由 worker 在 `enrich_at` 到期时调用一次；失败一律 best-effort，
+    /// 绝不把已就绪的会话降级。
+    fn run_enrichment(
+        &mut self,
+        sender: Sender<WorkerMessage>,
+        state: &Arc<Mutex<ConnectionSnapshot>>,
+    ) {
+        let generation = self.connection_generation;
+        gatt_note(format!(
+            "connection_enrichment phase=requested connection_generation={generation}"
+        ));
+        let started = Instant::now();
         // 电量数据路径：GATT 0x2A19 notify 实时订阅优先（best-effort，内部
         // 已含完整回滚与日志）；订阅失败或设备无 BAS 时回退 60 秒 Windows
         // 属性缓存轮询兜底（use_cache_monitor 决策，battery.rs 单测覆盖）。
-        let battery_notify_ready =
-            connected.setup_battery_notify(battery_sender.clone(), connection_generation);
+        let battery_notify_ready = self.setup_battery_notify(sender.clone(), generation);
         if crate::battery::use_cache_monitor(battery_notify_ready) {
-            connected.battery_monitor = crate::battery::BatteryMonitor::start(
-                address,
-                battery_sender,
-                connection_generation,
-            );
+            self.battery_monitor =
+                crate::battery::BatteryMonitor::start(self.address, sender, generation);
         }
-        // 型号只在 ATVV 会话完整建立后读取（2026-11-01）：它是纯展示信息，
-        // 不能挡住语音主路径。断链时跳过；连接成功时用缓存查询，失败保持
-        // Unknown，不影响语音与后续重连。日志只记录型号枚举，不含设备身份。
-        let link_status = connected.device.ConnectionStatus().ok();
-        if should_read_model_number(connected.model, link_status) {
-            match read_remote_model(&connected.device) {
+        // 型号只在 ATVV 会话完整建立后读取（2026-11-01）：纯展示信息。断链时跳过；
+        // 失败保持 Unknown，不影响语音与后续重连。日志只记录型号枚举。
+        let link_status = self.device.ConnectionStatus().ok();
+        if should_read_model_number(self.model, link_status) {
+            match read_remote_model(&self.device) {
                 Some(model) => {
-                    connected.model = model;
+                    self.model = model;
                     lock(state).remote_model = model;
                     gatt_note(format!(
-                        "ble_model phase=completed terminal_result=passed source=gatt_2a24 model={model:?} connection_generation={connection_generation}"
+                        "ble_model phase=completed terminal_result=passed source=gatt_2a24 model={model:?} connection_generation={generation}"
                     ));
                 }
                 None => gatt_note(format!(
-                    "ble_model phase=completed terminal_result=unavailable source=gatt_2a24 retryable=false connection_generation={connection_generation}"
+                    "ble_model phase=completed terminal_result=unavailable source=gatt_2a24 retryable=false connection_generation={generation}"
                 )),
             }
-        } else if connected.model == RemoteModel::Unknown {
+        } else if self.model == RemoteModel::Unknown {
             gatt_note(format!(
-                "ble_model phase=skipped reason=link_not_connected status={link_status:?} retryable=false connection_generation={connection_generation}"
+                "ble_model phase=skipped reason=link_not_connected status={link_status:?} retryable=false connection_generation={generation}"
             ));
         }
-        Ok(connected)
+        gatt_note(format!(
+            "connection_enrichment phase=completed terminal_result=passed connection_generation={generation} battery_notify={battery_notify_ready} elapsed_ms={}",
+            started.elapsed().as_millis()
+        ));
     }
 
     fn write(&self, bytes: &[u8]) -> Result<(), PlatformError> {

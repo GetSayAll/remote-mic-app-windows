@@ -66,6 +66,46 @@ capabilities_request         2 ms
 - 新增日志 `ble_atvv_characteristics phase=enumerated ... count= transmit= audio= control= elapsed_ms=`，
   一次成败可直接定位到枚举环节。
 
+## 第二轮（1.11.1 实测，2026-12-13 13:14/13:16）
+
+1.11.1 装上后两次启动即连（`attempt=0`，链路已 connected）实测：
+
+```text
+05:14:55.866 attempt=0
+05:14:56.916 device_from_address            1049 ms   ← 变慢（原 136 ms）
+05:14:57.356 service_ready                   342 ms
+05:14:58.059 ble_atvv_characteristics        702 ms   （三特征一次枚举，passed count=3）
+05:14:58.064 characteristic_audio/control      0 ms   ← 优化生效
+05:14:58.713 subscribe_audio                 648 ms   ← 变慢（原 22 ms）
+05:14:58.737 subscribe_control                23 ms
+05:14:59.425 remote_battery passed           681 ms   ← 改 Cached 后仍然慢
+05:14:59.545 ble_model                       120 ms
+05:14:59.546 ble_connect completed          3798 ms
+```
+
+第二次启动同形：`device_from_address 1946 / 枚举 718 / subscribe_audio 624 / 合计 4552`。
+
+**结论：特征查询确实省了 292 ms（147+145 → 0），但总时长反而从 2.80 s 涨到
+3.80 s。** 新增瓶颈有两条：
+
+- `subscribe_audio` 648 ms：这是本会话**第一次 CCCD 写**。`subscribe_control`
+  紧随其后只要 23 ms，说明不是订阅本身慢，而是「新特征/新服务的首次 ATT
+  交互」在冷链路上要等若干连接事件。把三次查询合并后，这段等待从「被查询
+  吸收」变成「暴露在订阅上」。
+- `remote_battery` 681 ms：改 Cached 只省掉了服务发现，CCCD 写仍要 ~0.6 s ——
+  它和 audio 订阅是同一笔「首次交互」成本，且电量纯属展示信息。
+
+## 第二轮修复（1.11.2）
+
+电量订阅与型号枚举**移出握手关键路径**：`BleSession::connect` 只发
+`capabilities_request` 就返回，并置 `enrich_at = now + ENRICHMENT_DELAY(500ms)`；
+worker 主循环把 `enrich_at` 并入 `nearest_deadline`，到期调用
+`BleSession::run_enrichment`（先 battery notify，失败回落 60s 缓存轮询，再补型号）。
+新增日志 `connection_enrichment phase=requested|completed ... battery_notify= elapsed_ms=`。
+
+预期：`ble_connect completed` 从 3798 ms 降到 ~3000 ms（去掉 681+120 ms），
+且「就绪」不再等电量；电量最多晚 0.5 s 出现。
+
 ## 验证
 
 - `cargo check -p sayall-windows --all-targets` → **passed**
@@ -80,6 +120,16 @@ capabilities_request         2 ms
   FileVersion/ProductVersion 1.11.1、21 个前端资源全嵌入、许可页 PASS、frida/helper 0；
   静默安装 exit 0，安装版 `C:\Program Files\无线麦 SayAll` 版本 1.11.1。
   未做 updater 签名（本机测试密钥不存在，`.sig` 缺失，与历次本地测试包一致）。
+- 1.11.2（enrich 延后）：`cargo check --all-targets` **passed**、
+  `cargo test -p sayall-windows --lib` **passed**（780 passed / 0 failed / 26 ignored；
+  首轮跑出现一次 `button_mapping::app_switcher_...` 并发偶发失败，单独跑与重跑全量均
+  passed，与本次改动无关）、`rustfmt --check ble.rs` **passed**。
+- 本地测试包 1.11.2 → `passed`：48,013,329 B，SHA256
+  `42092afb100c070a944d4526a149c8c3503a4e3a6e377187640fe5141d35517f`；
+  FileVersion 1.11.2、21 资源全嵌入、许可页 PASS、frida/helper 0；静默安装 exit 0，
+  安装版版本 1.11.2。
+- 真机「按键 → 就绪 ≤ 3 秒」仍为 **deferred**：1.11.2 的分段要等下一轮
+  `ble_connect completed elapsed_ms` 与 `connection_enrichment elapsed_ms`。
 
 ## 未覆盖边界
 
