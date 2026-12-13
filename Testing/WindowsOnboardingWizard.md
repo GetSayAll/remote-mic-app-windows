@@ -4,7 +4,7 @@
 
 - 仓库：`GetSayAll/remote-mic-app-windows`，分支 `feat/onboarding`
 - 硬件：小米蓝牙语音遥控器 2（RC001）与 2 Pro（RC003）**分别执行**；单型号结果不能代替另一种
-- 前置依赖：VB-CABLE、三种输入工具（豆包输入法 / 微信输入法 / Vokie）各一个可登录账号
+- 前置依赖：VB-CABLE，分别覆盖 Vokie、Typeless 和其他语音输入工具。
 - 相关记录：探针与实现决策见 `docs/investigations/2026-10-04-windows-onboarding-feasibility.md`
 - 自动化结果（vitest / Rust 测试 / CI）不替代本手册，任何真机步骤未执行一律记为 deferred
 
@@ -13,7 +13,7 @@
 1. 记录提交 SHA、测试包路径与版本号、Windows 版本、VB-CABLE 版本。
 2. 安装本地测试包（保留既有用户数据）。本构建已打开向导开关；老机器走「设置 → 首次设置 → 重新运行向导」进入。
 3. 打开「权限」页确认日志路径，清空旧日志后开始。
-4. 每个工具测试前按向导第⑥步的核对卡逐项确认：工具麦克风 = CABLE Output；工具内语音键与 SayAll 一致；Vokie 保持运行；豆包需开启「支持更多输入工具」。核对卡是编号提示行（**没有勾选框**）——放行只看真实文字上屏。
+4. 核对工具的麦克风和快捷键，使用真实语音验证文字输入。
 
 ## 界面结构（2026-10-05 改版，参考 Mac App）
 
@@ -84,8 +84,7 @@
 
 ### 重启后落在⑥步的两种情形（2026-10-13 现场）
 
-- **已选过工具**（磁盘上有 `voice_input_tool`）：⑥步核对卡必须写出**具体工具名**
-  （如「输入法切到“微信输入法”。」），不得出现「你选的输入工具」这类回退文案；
+- **已选过工具**：应恢复可用的选择。旧选择不再支持时使用其他语音输入工具。
   日志 `read_tool_state step=voice_test`。
 - **从未选过工具**：应**自动退回⑤步**（标题「选择你要用的输入工具」），
   日志 `tool_missing_fallback detail=to_tool_step`；不允许在缺前置状态的⑥步上做验证。
@@ -202,24 +201,7 @@
    改为按键页 8 个有原生效果的键各自设置卡片里的「自定义按键」开关（详见
    `Testing/WindowsRC003EnhancedCapture.md` 顶部 2026-12-07 节）。旧进度文件
    `step=full_key` 在升级后自动前进一步到「选择你要用的输入工具」（`saveOnboardingStep("voice_tool")`），
-   不会被送回欢迎页。以下为历史步骤记录，仅供对照：
-   - 标题「开启全按键支持」，说明句提到「包括 Windows 默认收不到的返回 / 音量+ / 音量−」；
-     标题下方有一条**明显的「建议开启」强调条**，写「开启后，返回 / 音量+ / 音量− 才能自定义；
-     豆包语音输入也需要它。」（可见、不折叠；不阻断继续）。
-     开关在文字右侧，关闭态写「现在不开启也可以继续；以后可以在“按键”页随时打开。」；
-     下方四条须知（同步打开支持更多输入工具 / 授权窗口 / 只读取这支遥控器 / 防作弊游戏）。
-   - **说明页与开启确认弹窗必须出现同一句**：「开启后会同时打开“支持更多输入工具”；只有打开它，
-     才能用豆包输入法进行语音输入。」两处文本必须逐字一致（共用
-     `src/lib/capture-switch.ts` 的常量），不允许只改一处。
-   - **不开启直接点「继续」应能进入第⑤步**（这一步不是门禁；拒绝授权也必须能走完向导）。
-   - 打开开关 → 弹「开启“全按键支持”？」，点「开启」→ Windows 授权窗口选「是」→ 开关变为开启、
-     文案变「已开启。返回 / 音量+ / 音量− 现在也能自定义。」。关闭开关直接生效、不再弹确认。
-     取消授权时开关保持关闭并显示「没有完成系统授权，全按键支持保持关闭。」。
-   - 本机不支持（ARM64 等）：开关置灰并显示「这台电脑暂不支持全按键支持，其他按键不受影响。」，
-     「继续」仍可用。
-   - 日志：`action reason=read_capture_state` 成对（`detail=enabled_0_available_1`）；
-     开关操作 `authorization` 的 `step=full_key detail=full_key`，不得记成 `voice_tool/doubao`。
-   - 右栏检查卡标题「全按键支持」；关闭态 ○、开启态 ✓、不可用 !。
+   不会被送回欢迎页。
 10. 第⑤步 Vokie / Typeless 启动后自动检测（2026-11-30）：
    - 已安装未运行：文案「打开它，启动后会自动检测。」；点「打开 …」后显示
      「已打开 …；正在等待它启动…」。
@@ -239,25 +221,14 @@
 
 ## 用例三（核心）：第⑥步「按住说话验证」，三种工具各跑一遍
 
-对 豆包 / 微信 / Vokie 分别执行：
+对 Vokie、Typeless 和其他语音输入工具分别执行：
 
 1. 进入第⑥步：输入框应自动获得焦点；核对卡是**编号提示行**、没有可勾选的复选框。
    2026-10-14 外观核对：输入框聚焦时**只保留 1.5px 细边框、不显示焦点环**——
    重启后第一次进入（未点过任何位置）与从上一页进来，两种进入方式外观一致。
-   2026-10-13 现场定稿：微信 / 豆包 = **三项**，第一项「输入法切到“<工具名>”。」；
-   Vokie / 其他工具 = **两项**（不依赖切换输入法，不列该项）。
 2. 正常路径：按住遥控器语音键说一整句 → 松开。
    预期：实时状态「正在接收你说的话…」→「正在等文字出现…」；输入框出现文字；结果行显示「成功：文字已经出现在输入框里」；「继续」变为可用。
-3. **输入法兜底（2026-10-13 现场）**：
-   - 点一下输入框、按一下语音键，各应触发一次输入法检查（日志 `ime_check`，
-     `detail=focus` / `detail=voice_key`；结果 passed/failed/unknown）。
-   - 当前会话输入法**不是**所选工具（例如系统停在微软拼音）→ 出现说明卡：
-     「输入法还没切到“<工具名>”：现在系统里选的是“<当前输入法>”…」；切好后再点输入框，
-     提示消失（`ime_check result=passed`）。
-   - 读不到输入法状态（老系统/TSF 不可用）→ **不提示**（fail-open），日志 `result=unknown`。
-   - **实验开关（临时，见文末"向导内直接切输入法实验"）**：开时日志出现
-     `ime_inline_switch action=read enabled=true`，此时点输入框会尝试在**应用窗口前台**
-     也直接切换（`ime_activation scope=wizard_inline`）。
+3. 聚焦测试框和按下语音键时，确认没有输入法检测、切换或设置跳转。
 4. 阴性对照：不碰遥控器，直接用键盘在输入框打字。
    预期：判定失败，文案「检测到键盘输入。这一步请只用遥控器语音键，不要用键盘打字。」；「重新测试」清空输入框并重新开始，再跑一次正常路径应通过。
    判定口径（2026-10-13 收窄，现场误报修复）：只有「可能产生文字的按键」且「按下时没有 Ctrl/Alt/Win 按住」才计入——
@@ -311,25 +282,12 @@
    - 第④/⑤/⑥步在「支持更多输入工具」开着但 `captureHealth=inactive` 时，开关旁/测试页出现
      「…还没有生效，正在自动重试…」；恢复 `active` 后该句消失。日志
      `phase=capture result=passed reason=read|changed detail=health_<状态>_reason_<原因>`。
-   - 豆包在报告层未生效时按住语音键：终态应为 `voice.no_transcript`，不得再出现
-     `voice.audio_delivery_failed`（后者只留给真实的队列未排空 / 音频错误）。日志若出现
-     `reason=torn_end_frame detail=vs_idle_ap_streaming_s0_q0_d…` 且终态 detail 带 `_torn1`，
-     说明修的是结束方向撕裂帧，不是音频真的没送到。
    - 语音测试轮询 IPC 往返 ≥1 s：`phase=poll result=unknown reason=slow_snapshot detail=rt_<ms>`；
      Rust 侧对应 `runtime_snapshot phase=completed terminal_result=slow elapsed_ms=… connection_ms=… audio_ms=… raw_input_ms=… send_input_ms=… button_mapping_ms=… voice_priority_ms=…`。
    - 助手从未连上时，`auto_trigger` 第 5 轮（第一次 `/end`+`/run` 兜底，约 25–30 s）后应出现
      `action=capture_unavailable reason=helper_not_connected rounds=<N>`，界面由 starting 转 inactive；
      `accepts>0` 的形态仍走 `reason=helper_startup_failing`，两者不要混为一谈。
-12. **微信输入法录音会话归因（2026-11-28）**：
-   - 健康：`voice_verify … capture=active`（进程命中 WeType）或
-     `capture=active_cable`（`CABLE Output` 等虚拟声卡端点上有活动录音会话）；
-     按住期间不得出现 `wetype_revive` / `chord_retry` / `voice_heal`。
-   - `capture=inactive` 只允许在“所有录音端点都没有活动会话、且每条会话都能归因”
-     时出现；出现后才允许恢复阶梯。
-   - 活动会话 `pid=0` 或会话标识不是可执行文件路径时，日志应为
-     `capture=unavailable`，不得据此重发和弦。原报障记录见
-     `Bugs/2026-11-28-onboarding-wetype-capture-false-negative.md`。
-13. **失败卡期间直接再按语音键 = 自动重试（2026-12-06）**：
+12. **失败卡期间直接再按语音键应自动重试**
    - 任意一次失败（现场实测 `voice.manual_input`；`voice.no_transcript` 走迟到接受）
      后**不点「重新测试」**、直接再按遥控器语音键 → 应自动重开一轮验证：日志先
      `step_retry reason=voice_session_after_failure`，再
@@ -435,23 +393,6 @@ frontend event=onboarding phase=remote_observed result=unknown reason=remote_sta
 
 - RC001 与 RC003 各自完整执行用例一 ~ 四；分别写明每步结果与失败码。
 - 任一型号任一用例失败即整体判失败，不用另一型号的结果顶替。
-
-## 输入法：只检查 + 文字提醒（2026-10-13 定稿，不做自动切换）
-
-⑥步的输入框就在应用自己的窗口里。早期版本在点输入框 / 按语音键时会**自动**把输入法切到
-所选工具；2026-10-13 Andy 明确决定**去掉自动切换**，改为只读检查 + 文字提醒：
-
-- 点输入框、按语音键各触发一次**只读**查询（不切换任何输入法），日志
-  `ime_check detail=focus|voice_key`（passed / failed / unknown）。
-- 当前会话输入法不是所选工具时，页面给一张说明卡：
-  「输入法还没切到“<工具名>”：现在系统里选的是“<当前输入法>”。请在桌面右下角把输入法切成
-  “<工具名>”，或者回到上一步改选你的工具。」切好后（再点输入框）提示消失。
-- 读不到输入法状态（老系统 / TSF 不可用）→ **不提示**（fail-open），日志 `result=unknown`。
-- 生产路径（按下语音键、工具选择的立即对齐）与主页面工具卡的行为**不在本次范围内**，保持原样。
-
-验收：把系统输入法故意切到别的（如微软拼音）→ 点输入框应出现说明卡、**输入法不得被自动改动**；
-手动切回所选工具后再点输入框，提示消失。日志侧看 `ime_check` 与 `ime_status action=queried`，
-不应再出现任何 `ime_activation scope=wizard_inline`。
 
 ## 证据与日志收集
 

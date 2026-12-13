@@ -8,9 +8,7 @@ RAWKEYBOARD 不带"是否为合成输入"的标志**。而本轮实验要回答�
     这份由我们在报告层合成出来的按键，到达 Windows 输入流时，
     到底带不带 `LLKHF_INJECTED`（0x10）？
 
-豆包的 `ImeService` 全局 LL 钩子回调首查的就是这一位（见
-`Bugs/2026-09-04-doubao-voice-hold-hotkey.md` 四层闭环）。因此**判据必须在
-LL 钩子层读数**，而不是在 Raw Input 层——后者无论我们用哪种方式产键，
+在 LL 钩子层读数，而不是在 Raw Input 层——后者无论我们用哪种方式产键，
 读到的形态都一样，没有任何分辨力。
 
 `LLKHF_INJECTED` 是什么（给不熟悉 Windows 的读者）

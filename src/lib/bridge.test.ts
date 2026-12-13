@@ -395,13 +395,6 @@ describe("diagnostic report presentation", () => {
         uipiBlocked: 0,
         errorPresent: false,
       },
-  ime: {
-    detected: false,
-    activeName: null,
-    installedNames: [],
-    expectedName: null,
-    matchesExpected: null,
-  },
     };
 
     const formatted = JSON.parse(formatDiagnosticReport(report, "2026-09-01T00:00:00.000Z"));

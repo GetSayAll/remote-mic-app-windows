@@ -105,18 +105,6 @@ describe("onboarding side panel", () => {
       "等待选择输入工具",
     ]);
 
-    const doubao = buildSidePanel(
-      "voice_tool",
-      context({ tool: "doubao", hotkeyReady: true }),
-    );
-    // 2026-12-05：豆包语音不再依赖捕获开关，右侧不再出现该检查项。
-    expect(doubao.rows?.map((row) => row.state)).toEqual(["ok", "ok"]);
-
-    const wechat = buildSidePanel(
-      "voice_tool",
-      context({ tool: "wechat", hotkeyReady: true }),
-    );
-    expect(wechat.rows?.[2]).toEqual({ label: "无需额外设置", state: "ok" });
 
     const vokie = buildSidePanel(
       "voice_tool",

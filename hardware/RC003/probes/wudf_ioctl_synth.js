@@ -11,9 +11,9 @@
  *      三键 `0xF1/0x80/0x81`，本版默认取 `0x004A`（主页）——理由见下。
  *   2. 语义从"拦截/擦除"扩展为"替换"，于是 substitute 可以是**修饰键类 usage**
  *      （Keyboard page 0x07 的 `0x00E0`–`0x00E7`），例如：
- *         0x00E2 = Keyboard RightAlt   -> kbdhid 翻成 VK_RMENU（豆包长按/一次唤起的键）
+ *         0x00E2 = Keyboard RightAlt   -> kbdhid 翻成 VK_RMENU
  *         0x00E0 = Keyboard LeftCtrl   ┐
- *         0x00E3 = Keyboard LeftGUI    ┘ 一起就是微信 WeType 的 Ctrl+Win 和弦
+ *         0x00E3 = Keyboard LeftGUI    ┘ 组合为 Ctrl+Win
  *
  * 为什么默认拿主页键 0x004A 做载体
  * --------------------------------

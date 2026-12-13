@@ -317,7 +317,7 @@ impl SendInputRuntime {
     }
 
     /// Submit the key-down edges of a chord (voice-key hold-to-talk press).
-    /// One SendInput call per edge with HOLD_CHORD_EVENT_GAP spacing: WeType
+    /// One SendInput call per edge with HOLD_CHORD_EVENT_GAP spacing: voice
     /// rejects zero-gap batched Ctrl+Win chords (evidence/p, 2026-09-04).
     pub fn press(&self, chord: &KeyChord) -> Result<SendInputSnapshot, PlatformError> {
         let events =
@@ -339,7 +339,7 @@ impl SendInputRuntime {
 
     /// 注入单个 F5 释放沿，清理可能粘在 OS 键态的 F5（2026-09-05 21:08
     /// 实证链路：断连重连场景首个遥控器 F5 D 在武装前泄漏进 OS，若其
-    /// UP 沿丢失，OS 认为 F5 持续按下，后续语音和弦全部被微信输入法按
+    /// UP 沿丢失，OS 认为 F5 持续按下，后续语音和弦全部被语音输入工具按
     /// "三键同按"拒绝）。配对规则保证该 UP 仅在确有泄漏时放行到 OS：
     /// 干净场景（本应用抑制器已吞下全部 F5 DOWN）下它同样被吞，无副作用。
     pub fn release_stuck_f5(&self) {

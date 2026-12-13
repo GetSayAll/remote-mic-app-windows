@@ -11,7 +11,7 @@ const MAX_CHORD_KEYS: usize = 4;
 
 /// Gap between consecutive edges of a held-chord submission (voice hold hotkey).
 ///
-/// WeType 2.1.3.18 does not recognize Ctrl+Win injected as one zero-gap
+/// voice 2.1.3.18 does not recognize Ctrl+Win injected as one zero-gap
 /// SendInput batch: the modifier DOWN edge and the second key DOWN edge must
 /// be separated in time, otherwise the voice session never starts. Per-event
 /// submission with a small gap triggers reliably; 20 ms was validated at 4/4
@@ -20,10 +20,10 @@ const MAX_CHORD_KEYS: usize = 4;
 /// Testing\investigation\p-chord-gap-experiment.ps1, 2026-09-04). Keep this
 /// gap small: it sits on the critical path of every voice-key press.
 /// 80 ms = 字段验证稳定值（PR #16 release 4918d61）；20ms（cef24d3 2026-09-05）
-/// 在微信输入法钩子冷/节流状态下首按必失败——用户实证遥控器闲置后首按
+/// 在语音输入工具钩子冷/节流状态下首按必失败——用户实证遥控器闲置后首按
 /// 失败、再按成功稳定复现（7 次发作取证 sayall-diag.log 20:15-20:27）；
 /// 20ms 的"4/4 验证"全部为热状态连续测试，未覆盖冷态。回退恢复 80ms。
-/// "WeType 休眠"调查整体发生于 20ms 回归之后，其现象学与冷态拒绝一致。
+/// "voice 休眠"调查整体发生于 20ms 回归之后，其现象学与冷态拒绝一致。
 pub const HOLD_CHORD_EVENT_GAP: Duration = Duration::from_millis(80);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -454,7 +454,7 @@ impl KeyCode {
     /// 单键和弦的 HID 键盘 usage（`None` = 该键没有标准键盘 usage）。
     ///
     /// 用途：设备级虚拟键盘（broker）需要具体 usage 来按下/释放语音快捷键
-    /// （例如豆包的单 Alt：0x00E2 / 0x00E6）。
+    /// （例如语音输入工具的单 Alt：0x00E2 / 0x00E6）。
     ///
     /// 这张表是客观映射（KeyCode → USB HID Keyboard/Keypad usage），
     /// 不表达"某个 usage 能否被第三方工具识别"。
@@ -2553,7 +2553,7 @@ fn best_effort_release(
 
 /// Submit pre-planned key edges (for example a held Ctrl+Win voice-hotkey
 /// chord) one event per SendInput call, sleeping `gap` between consecutive
-/// events. IME voice hotkeys (WeType) reject zero-gap batched chords, so the
+/// events. IME voice hotkeys (voice) reject zero-gap batched chords, so the
 /// edges of a held chord must be spaced; 80 ms is the empirically validated
 /// gap (evidence/p). If an event fails to land, the events that did land are
 /// rolled back best-effort so a held hotkey never stays stuck.

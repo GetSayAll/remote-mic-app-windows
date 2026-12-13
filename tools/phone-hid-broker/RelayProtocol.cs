@@ -29,8 +29,8 @@ internal static class RelayProtocol
     public const byte KeyRightAlt = 2;
     public const int TokenLength = 32;
 
-    public const string AppPipePrefix = "SayAll.PhoneDoubao.v1.";
-    public const string RelayPipePrefix = "SayAll.PhoneDoubaoRelay.v1.";
+    public const string AppPipePrefix = "SayAll.PhoneVoice.v1.";
+    public const string RelayPipePrefix = "SayAll.PhoneVoiceRelay.v1.";
     /// <summary>
     /// 动作注入通道（D2 × UIPI，2026-12-13）：应用侧创建
     /// <c>SayAll.ActionInject.v1.&lt;pid&gt;</c>，SYSTEM 侧按 relay.allow 校验属主后

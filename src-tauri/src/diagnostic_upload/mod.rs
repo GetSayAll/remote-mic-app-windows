@@ -595,8 +595,6 @@ fn audio_device_kind(platform: &PlatformSnapshot) -> String {
 fn voice_tool_token(tool: Option<VoiceInputTool>) -> &'static str {
     match tool {
         None => "unselected",
-        Some(VoiceInputTool::Wechat) => "weixin",
-        Some(VoiceInputTool::Doubao) => "doubao",
         Some(VoiceInputTool::Vokie) => "vokie",
         Some(VoiceInputTool::Typeless) => "typeless",
         Some(VoiceInputTool::Other) => "other",
@@ -723,7 +721,7 @@ mod tests {
 
     fn metadata() -> DiagnosticUploadMetadata {
         DiagnosticUploadMetadata {
-            voice_tool: Some(VoiceInputTool::Doubao),
+            voice_tool: Some(VoiceInputTool::Other),
             app_language: AppLanguage::SimplifiedChinese,
         }
     }

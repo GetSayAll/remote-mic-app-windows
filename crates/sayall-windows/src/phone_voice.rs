@@ -1,23 +1,13 @@
 //! 手机遥控的语音会话：把「按下 / 释放」做成平台层可复用的两个入口。
 //!
-//! 为什么不是让手机遥控自己写一遍：遥控器语音键那套顺序是**实测调出来的**，抄一份就会
-//! 有两份实现跟着微信输入法的时序各自漂移。所以这里复用的是同一组动作，只把与遥控器
-//! 绑定、手机不需要的步骤（F5 抑制器武装、报告层合成门禁、微信恢复阶梯）留给 BLE 侧。
-//!
-//! 保留的步骤，每一步都有具体原因：
-//!
-//! 1. **输入法激活**（`ensure_session_ime`）：语音热键只在目标输入法是当前会话活动输入法
-//!    时才生效（2026-09-05 持锁实验）。目标按用户选的工具决定，不按和弦猜。
-//! 2. **按下注入**：`press` / `release` 严格配对。失败必须回报，不能假装成功。
-//! 3. **音频会话**：`begin_session` / `finish_session` 用同一个代次；代次不配对会让收尾
+//! 1. **按下注入**：`press` / `release` 严格配对。失败必须回报，不能假装成功。
+//! 2. **音频会话**：`begin_session` / `finish_session` 用同一个代次；代次不配对会让收尾
 //!    落到上一段上。
 //!
 //! 刻意**不做**的（手机遥控与遥控器的差别）：
 //!
 //! - 不武装 F5 抑制器、不解粘 F5：手机不会像遥控器那样额外上报一个 F5。
 //! - 不走报告层合成：那条路依赖遥控器设备在 `WUDFHost` 里被改写，手机没有对应设备。
-//! - 不启动微信恢复阶梯：那是为「遥控器按键被微信拒收」设计的，手机走的是注入键，
-//!   与遥控器同一条路，但阶梯的触发条件是遥控器的帧证据。
 //!
 //! 日志：沿用 `voice_attempt` / `chord_press` / `audio_begin` 的字段名，并加
 //! `source=phone` 区分来源——一次拉日志就能看出是哪条链路出的问题。
@@ -35,8 +25,6 @@ use sayall_core::transcripts::TranscriptSource;
 
 use crate::audio::AudioRuntime;
 use crate::ble::gatt_note;
-use crate::ime;
-use crate::ime::tool_label;
 use crate::send_input::KeyChord;
 use crate::send_input_windows::SendInputRuntime;
 use crate::transcript_capture::{self, TranscriptCaptureRuntime};
@@ -132,11 +120,6 @@ pub mod voice_code {
 }
 
 /// 设备层虚拟 HID 触发器（手机：右 Alt；实体遥控器：左/右 Alt）。
-///
-/// 豆包输入法会丢弃带 `LLKHF_INJECTED` 的按键（见
-/// `Bugs/2026-09-04-doubao-voice-hold-hotkey.md`），只能由 SayAllService 的
-/// 机器级中继宿主通过虚拟 HID 设备发出真实报告。服务未安装/未启用时没有实现；
-/// 此时豆包路径必须返回明确错误，不能退回到注定无效的 `SendInput` 并假装成功。
 pub trait VirtualHidTrigger: Send + Sync + std::fmt::Debug {
     fn available(&self) -> bool;
     /// Each press owns a separate connection. Closing it releases only this hold.
@@ -175,19 +158,8 @@ pub fn press(
         ..PhoneVoiceSession::default()
     };
 
-    // 0) 豆包只接受设备层按键。没有虚拟 HID 时立即失败：不能让调用方以为
-    //    「已按下」，也不能退回 SendInput 再静默丢弃。
-    let needs_virtual_hid = matches!(tool, Some(VoiceInputTool::Doubao));
-    if needs_virtual_hid && !doubao_supported(hotkey.as_ref(), virtual_hid.as_deref()) {
-        gatt_note(format!(
-            "chord_press result=skipped source=phone session={session_id} reason=right_alt_or_broker_unavailable tool={}",
-            tool_label(tool),
-        ));
-        return Err(PhoneVoiceError::new(
-            voice_code::INJECTION_FAILED,
-            "豆包语音暂时不可用。请重新运行无线麦 SayAll 安装包修复语音支持后再试。",
-        ));
-    }
+    let needs_virtual_hid = matches!(tool, Some(VoiceInputTool::Other))
+        && supports_device_shortcut(hotkey.as_ref(), virtual_hid.as_deref());
     // Typeless 只认「按一下开始、再按一下结束」，不能沿用按住和弦。
     // 手机语音在 voiceStart 之后立即到达；本机侧在 start_voice_output 返回
     // 之前不会读取这些消息，TCP 顺序会把它们保留到第一次点按成功之后，
@@ -220,20 +192,7 @@ pub fn press(
         }
     }
 
-    // 1) 输入法激活。失败只记录，不阻断：不比现状更差（与遥控器路径同一取舍）。
-    if let Some(tool) = tool {
-        match ime::ensure_session_ime(tool, ime::ImeSwitchScope::VoicePress) {
-            Ok(_) => {}
-            Err(error) => {
-                gatt_note(format!(
-                    "voice_attempt source=phone session={session_id} tool={} ime_switch=failed detail={error}",
-                    tool_label(Some(tool)),
-                ));
-            }
-        }
-    }
-
-    // 2) 触发语音键。豆包走设备层虚拟 HID（右 Alt）；其余工具沿用 SendInput 和弦。
+    // 触发语音键。自定义单 Alt 可走设备层虚拟 HID；其余工具沿用 SendInput 和弦。
     if needs_virtual_hid {
         let trigger = virtual_hid.expect("no virtual HID checked above");
         let hold = press_virtual_hid(trigger.as_ref(), session_id)?;
@@ -279,7 +238,10 @@ pub fn press(
     Ok(session)
 }
 
-fn doubao_supported(hotkey: Option<&KeyChord>, trigger: Option<&dyn VirtualHidTrigger>) -> bool {
+fn supports_device_shortcut(
+    hotkey: Option<&KeyChord>,
+    trigger: Option<&dyn VirtualHidTrigger>,
+) -> bool {
     hotkey.is_some_and(|chord| chord.keys == [crate::send_input::KeyCode::RightAlt])
         && trigger.is_some_and(|trigger| trigger.available())
 }
@@ -465,7 +427,7 @@ fn wait_typeless_stop_gap(tap: &TypelessTap) {
 
 /// 释放：先放开和弦，再收尾音频。两步各自独立，任一步失败都不影响另一步。
 ///
-/// 普通和弦先松键。豆包正常松手先排空音频再松键，断连走 interrupt 立即松键。
+/// 普通和弦先松键。虚拟键盘正常松手先排空音频再松键，断连走 interrupt 立即松键。
 pub fn release(
     send_input: &SendInputRuntime,
     audio: &AudioRuntime,
@@ -537,7 +499,7 @@ pub fn interrupt(
 /// 特意共享 `Mutex` 句柄：用户中途改设置，下一次按下就取到新值，不需要重连手机
 /// （此前这里存的是构造时的快照，导致切换输入工具后手机仍按旧工具注入）。
 ///
-/// `virtual_hid` 由 SayAllService 的中继宿主提供；服务不可用时为 `None`，豆包路径会明确失败。
+/// `virtual_hid` 由 SayAllService 的中继宿主提供；服务不可用时为 `None`。
 /// `transcript` 与实体遥控器共用回眸捕获运行时：手机语音也必须出现在回眸里。
 #[derive(Clone)]
 pub struct PhoneVoiceAccess {
@@ -665,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn doubao_requires_exact_right_alt_and_a_ready_broker() {
+    fn device_shortcut_requires_exact_right_alt_and_a_ready_broker() {
         let hid = FakeVirtualHid::default();
         let right = KeyChord {
             keys: vec![KeyCode::RightAlt],
@@ -673,10 +635,10 @@ mod tests {
         let left = KeyChord {
             keys: vec![KeyCode::LeftAlt],
         };
-        assert!(doubao_supported(Some(&right), Some(&hid)));
-        assert!(!doubao_supported(Some(&left), Some(&hid)));
-        assert!(!doubao_supported(None, Some(&hid)));
-        assert!(!doubao_supported(Some(&right), None));
+        assert!(supports_device_shortcut(Some(&right), Some(&hid)));
+        assert!(!supports_device_shortcut(Some(&left), Some(&hid)));
+        assert!(!supports_device_shortcut(None, Some(&hid)));
+        assert!(!supports_device_shortcut(Some(&right), None));
     }
 
     struct TranscriptProvider {
@@ -732,11 +694,10 @@ mod tests {
     }
 
     /// 回归：手机遥控拿到的是共享句柄，不是构造时的快照。用户切换输入工具后，
-    /// 下一次按下必须按新工具注入（2026-10-20 现场：切到微信输入法后手机仍按豆包注入）。
     #[test]
     fn access_reflects_settings_changed_after_construction() {
         let hotkey = Arc::new(Mutex::new(None));
-        let tool = Arc::new(Mutex::new(Some(VoiceInputTool::Doubao)));
+        let tool = Arc::new(Mutex::new(Some(VoiceInputTool::Other)));
         let access = PhoneVoiceAccess {
             send_input: Arc::new(SendInputRuntime::new()),
             audio: Arc::new(AudioRuntime::new()),
@@ -746,15 +707,15 @@ mod tests {
             transcript: None,
         };
 
-        assert_eq!(access.tool_now(), Some(VoiceInputTool::Doubao));
+        assert_eq!(access.tool_now(), Some(VoiceInputTool::Other));
         assert_eq!(access.hotkey_now(), None);
 
-        *lock(&tool) = Some(VoiceInputTool::Wechat);
+        *lock(&tool) = Some(VoiceInputTool::Vokie);
         *lock(&hotkey) = Some(KeyChord {
             keys: vec![KeyCode::LeftControl, KeyCode::LeftWindows],
         });
 
-        assert_eq!(access.tool_now(), Some(VoiceInputTool::Wechat));
+        assert_eq!(access.tool_now(), Some(VoiceInputTool::Vokie));
         assert_eq!(
             access.hotkey_now(),
             Some(KeyChord {
@@ -763,31 +724,6 @@ mod tests {
         );
     }
 
-    /// 豆包没有虚拟 HID 时必须在按下阶段失败，不能注入一个注定被丢弃的键、
-    /// 更不能让手机收到「voice_start ok」。
-    #[test]
-    fn doubao_without_virtual_hid_fails_before_injection() {
-        let send_input = SendInputRuntime::new();
-        let audio = AudioRuntime::new();
-        let error = press(
-            &send_input,
-            &audio,
-            Some(KeyChord {
-                keys: vec![KeyCode::RightAlt],
-            }),
-            Some(VoiceInputTool::Doubao),
-            None,
-            1,
-            1,
-        )
-        .expect_err("豆包缺少虚拟 HID 时必须返回错误");
-
-        assert_eq!(error.code, voice_code::INJECTION_FAILED);
-        assert!(error.detail.contains("豆包"));
-    }
-
-    /// 回归：手机遥控不再对 Typeless fail-fast。第一次点按成功后，会话
-    /// 必须保持「持有」状态，并走「排空 → 第二次点按」的收尾顺序。
     #[test]
     fn typeless_phone_session_holds_until_stop_tap() {
         let mut tap = TypelessTap::new();
@@ -903,7 +839,7 @@ mod tests {
             send_input: Arc::new(SendInputRuntime::new()),
             audio: Arc::new(AudioRuntime::new()),
             hotkey: Arc::new(Mutex::new(None)),
-            tool: Arc::new(Mutex::new(Some(VoiceInputTool::Wechat))),
+            tool: Arc::new(Mutex::new(Some(VoiceInputTool::Vokie))),
             virtual_hid: None,
             transcript: Some(transcript),
         };

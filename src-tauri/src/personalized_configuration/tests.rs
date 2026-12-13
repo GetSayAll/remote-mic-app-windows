@@ -18,7 +18,7 @@ fn sample_settings() -> AppSettings {
         theme_preference: ThemePreference::Dark,
         app_icon: AppIconIdentifier::Standard,
         launch_at_login: true,
-        voice_input_tool: Some(VoiceInputTool::Doubao),
+        voice_input_tool: Some(VoiceInputTool::Other),
         lock_mapping_selection: false,
         local_transcript_history_enabled: true,
         local_original_audio_recording_enabled: false,
@@ -178,7 +178,7 @@ fn windows_export_keeps_the_mac_contract() {
         assert!(value.get(key).is_some(), "missing key {key}");
     }
     assert_eq!(value["windows"]["themePreference"], "dark");
-    assert_eq!(value["windows"]["voiceInputTool"], "doubao");
+    assert_eq!(value["windows"]["voiceInputTool"], "other");
     assert_eq!(value["windows"]["audioEndpointId"], "endpoint-id");
 }
 

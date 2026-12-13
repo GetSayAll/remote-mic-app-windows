@@ -3,7 +3,7 @@
  *
  * 失败码 → 文案表从 `OnboardingPage.vue` 移到这里（随纯函数一起可单测）。
  * `voice.no_transcript` 的分流只看**音频完整度**（2026-10-24 蓝牙共存降级）：
- * 豆包语音由设备级语音服务承载（2026-12-05），不再按「全按键支持」的捕获状态
+ * 语音输入由设备级语音服务承载（2026-12-05），不再按「全按键支持」的捕获状态
  * 解释失败——该开关与语音无关。
  */
 import type { VoiceAudioHealth } from "../lib/bridge";
@@ -57,7 +57,7 @@ export function voiceFailureText(
   }
   if (code === "voice.no_transcript") {
     if (voiceAudioHealth === "degraded") {
-      // 2026-10-24 现场：语音条出现、音频只剩 1/3，豆包自然写不出字。
+      // 2026-10-24 现场：语音条出现、音频只剩 1/3，语音输入工具自然写不出字。
       // 不再说“语音链路正常”——那是误导。
       return voiceAudioDegradedText();
     }
