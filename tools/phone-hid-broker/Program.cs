@@ -181,6 +181,27 @@ internal static class Program
             if (relayMode)
             {
                 var token = RelayProtocol.ReadToken(tokenFile);
+                // D2 × UIPI（2026-12-13）：动作注入通道与语音中继并行。应用创建
+                // `SayAll.ActionInject.v1.<pid>` 后按 relay.allow 校验属主并反连；
+                // 管理员窗口前台的映射动作经虚拟 HID 提交（不受 UIPI）。
+                _ = ActionInjection.RunAsync(
+                    (request, release) =>
+                    {
+                        if (release)
+                        {
+                            keyboard.SubmitKeyboard(HMKeyModifiers.None, []);
+                            return;
+                        }
+                        var usages = request.Usages
+                            .Select(usage => (HMKey)usage)
+                            .ToArray();
+                        keyboard.SubmitKeyboard((HMKeyModifiers)request.Modifiers, usages);
+                    },
+                    slot,
+                    token,
+                    allowFile,
+                    stopping.Token,
+                    Console.WriteLine);
                 // Service form: console lock / logoff / sleep aborts only the in-flight
                 // session (releases the key); the service and the uplink stay alive.
                 var gate = serviceMode ? new SessionGate() : null;

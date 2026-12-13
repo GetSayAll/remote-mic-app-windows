@@ -61,14 +61,23 @@ internal static class BrokerPipe
     /// M2 relay executor side: connect to the medium-integrity holder's relay pipe.
     /// The holder must be PID-verified so we never relay key material to a squatter.
     /// </summary>
-    public static NamedPipeClientStream OpenRelayClient(int holderPid)
+    public static NamedPipeClientStream OpenRelayClient(int holderPid) =>
+        OpenClient($@"\\.\pipe\{RelayProtocol.RelayPipePrefix}{holderPid}", holderPid);
+
+    /// <summary>
+    /// 动作注入通道（D2 × UIPI）：连接应用创建的 <c>SayAll.ActionInject.v1.&lt;pid&gt;</c>，
+    /// 同样按服务端 pid 校验防蹲名——只有校验过 relay.allow 的应用会被连接。
+    /// </summary>
+    public static NamedPipeClientStream OpenActionInjectClient(int pid) =>
+        OpenClient($@"\\.\pipe\{RelayProtocol.ActionInjectPipePrefix}{pid}", pid);
+
+    static NamedPipeClientStream OpenClient(string name, int expectedPid)
     {
-        var name = $@"\\.\pipe\{RelayProtocol.RelayPipePrefix}{holderPid}";
         // Same client shape as the app: data access only, no sharing, overlapped + anonymous SQOS.
         var handle = CreateFileW(name, 0x3, 0, IntPtr.Zero, 3, 0x40100000, IntPtr.Zero);
         if (handle.IsInvalid)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "relay_connect_failed");
-        if (!GetNamedPipeServerProcessId(handle, out var actual) || actual != holderPid)
+        if (!GetNamedPipeServerProcessId(handle, out var actual) || actual != expectedPid)
         {
             handle.Dispose();
             throw new Win32Exception(0, "relay_server_identity_mismatch");
