@@ -740,6 +740,28 @@ impl MappingInjector for UnsupportedInjector {
     }
 }
 
+/// 安装器的手机语音服务部署结果（用户可读状态文件）落一行到诊断日志：
+/// "语音键没反应"时不必再从安装日志倒推（2026-12-13 客户现场）。
+#[cfg(windows)]
+fn log_phone_service_installer_status() {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(local)
+        .join("SayAll")
+        .join("phone-service-status.txt");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let mut flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.len() > 160 {
+        flat.truncate(160);
+    }
+    if !flat.is_empty() {
+        gatt_note(format!("phone_voice_service installer_status=\"{flat}\""));
+    }
+}
+
 impl Default for WindowsPlatform {
     fn default() -> Self {
         let usage = Arc::new(UsageCounters::default());
@@ -801,6 +823,7 @@ impl Default for WindowsPlatform {
             // 服务反连后用虚拟 HID 提交和弦。未安装服务（无 token）时为 None，
             // 注入路径自动维持现状（SendInput）。
             let _ = service_inject::ServiceInjectHost::shared();
+            log_phone_service_installer_status();
             let runtime = Arc::new(ble::BleRuntime::new(
                 Arc::clone(&audio),
                 Arc::clone(&usage),

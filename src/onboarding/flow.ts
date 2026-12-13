@@ -60,6 +60,7 @@ export type OnboardingBlockCode =
   | "tool.vokie.not_running"
   | "tool.typeless.not_installed"
   | "tool.typeless.not_running"
+  | "tool.service_not_ready"
   | "tool.hotkey_unset"
   | "voice_test.not_verified"
   | "controls.not_confirmed"
@@ -142,6 +143,12 @@ export interface OnboardingContext {
      * 选择 Vokie 不受影响——Vokie 优先级最高，Typeless 在运行时 Vokie 仍可用。
      */
     typelessRunning: boolean;
+    /**
+     * 豆包所需的设备级语音通道已就绪（运行快照 phoneDoubaoBrokerReady）。
+     * 未安装/未部署成功的机器上豆包语音不会工作，必须先修复安装包
+     * （2026-12-13 客户现场：安装器服务部署失败，向导却只报"键盘输入"）。
+     */
+    serviceReady: boolean;
     /** 「其他工具」的按键已选定（含明确的「不按键」）。 */
     otherHotkeyChosen: boolean;
   };
@@ -239,6 +246,11 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
     }
     if (voiceTool.vokieRunning) {
       return block("tool.conflict.vokie_running");
+    }
+    // 豆包只认设备级语音通道；安装包部署未完成时先让用户修复安装，
+    // 不把用户送进注定失败的语音测试（2026-12-13 客户现场）。
+    if (!voiceTool.serviceReady) {
+      return block("tool.service_not_ready");
     }
     return pass();
   }

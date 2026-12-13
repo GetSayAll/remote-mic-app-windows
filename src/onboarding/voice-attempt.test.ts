@@ -276,4 +276,39 @@ describe("voice attempt tracker", () => {
     expect(terminal?.code).toBe("voice.session_not_started");
     expect(attempt.abort("voice.no_samples", 600)).toBeNull();
   });
+
+  // 2026-12-13 客户现场：豆包所需的设备级语音通道未部署成功，按语音键没有任何会话；
+  // 用户随后打字验证输入框，旧分类把它报成"检测到键盘输入"。通道不可用必须优先。
+  it("fails with service_not_ready on the first frame when the voice channel is not ready", () => {
+    const attempt = tracker();
+    attempt.arm(frame({ serviceReady: false }), 0);
+    const terminal = attempt.observe(frame({ serviceReady: false }), 150);
+    expect(terminal?.result).toBe("failed");
+    expect(terminal?.code).toBe("voice.service_not_ready");
+    expect(terminal?.evidence.decodedSamples).toBe(0);
+  });
+
+  it("keeps service_not_ready ahead of manual input detection", () => {
+    const attempt = tracker();
+    attempt.arm(frame({ serviceReady: false }), 0);
+    const terminal = attempt.notifyManualInput(600);
+    expect(terminal?.code).toBe("voice.service_not_ready");
+  });
+
+  it("does not add a service failure when the field is absent (older snapshots / simulation)", () => {
+    const attempt = tracker();
+    attempt.arm(frame(), 0);
+    expect(
+      attempt.observe(
+        frame({ voiceState: "streaming", audioPhase: "streaming", decodedSamples: 120, submittedSamples: 200 }),
+        200,
+      ),
+    ).toBeNull();
+    expect(
+      attempt.observe(frame({ decodedSamples: 140, submittedSamples: 640, queuedSamples: 0 }), 400),
+    ).toBeNull();
+    const terminal = attempt.notifyTranscript(500);
+    expect(terminal?.code).toBeNull();
+    expect(terminal?.result).toBe("passed");
+  });
 });

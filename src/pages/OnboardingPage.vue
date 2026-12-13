@@ -434,6 +434,8 @@ const gateContext = computed<OnboardingContext>(() => {
       vokieRunning: vokie.value?.running === true,
       typelessInstalled: typeless.value?.installed === true,
       typelessRunning: typelessRunning.value,
+      // 字段缺省（旧快照/仿真）按就绪处理；只有明确 false 才阻断。
+      serviceReady: props.runtime?.phoneDoubaoBrokerReady !== false,
       otherHotkeyChosen: otherKeys.value !== null,
     },
     // 步骤⑤–⑦ 的上下文：①②④ 的真实验证在会话内由对应步骤置位。
@@ -541,6 +543,8 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "tool.vokie.not_running": "Vokie 没有运行；打开它再重新检测。",
   "tool.typeless.not_installed": "没有检测到 Typeless；从官网安装后回来重新检测。",
   "tool.typeless.not_running": "Typeless 没有运行；打开它再重新检测。",
+  "tool.service_not_ready":
+    "语音功能还没有准备好。请重新运行无线麦 SayAll 安装包，装好后回来再试一次。",
   "tool.hotkey_unset": "为「其他工具」选择语音键，再继续。",
   "voice_test.not_verified": "完成一次真实的语音上屏测试，再继续。",
   "controls.not_confirmed": "按 3 个不同的普通按键（推荐主页 / OK / 方向键），再继续。",
@@ -2127,6 +2131,7 @@ const voiceAudioText = computed(() => {
 
 function voiceAttemptInput(snapshot: RuntimeSnapshot): VoiceAttemptInput {
   const platform = snapshot.platform;
+  const tool = stagedTool.value ?? configuredTool.value;
   return {
     voiceState: platform.connection.voiceState,
     decodedSamples: platform.connection.decodedSamples,
@@ -2135,6 +2140,8 @@ function voiceAttemptInput(snapshot: RuntimeSnapshot): VoiceAttemptInput {
     queuedSamples: platform.audio.queuedSamples,
     audioLastError: platform.audio.lastError,
     generation: platform.connection.generation,
+    // 只有豆包依赖设备级语音通道；其他工具的链路不受影响。
+    serviceReady: tool === "doubao" ? snapshot.phoneDoubaoBrokerReady !== false : true,
   };
 }
 

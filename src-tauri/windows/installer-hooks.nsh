@@ -440,36 +440,91 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 ; 失败**不回滚应用安装**：手机语音不可用时应用其余能力正常，连接页会给出
 ; 可行动提示（产品化第 5 项）；日志留在安装输出里供排查。
 !macro SayAllEnsurePhoneService
+  Push $R7
+  Push $R8
+  Push $R9
+  StrCpy $R7 "0"        ; service running: 1/0
+  StrCpy $R8 "MISSING"  ; sc state label for the persisted log
+  StrCpy $R9 "failed"   ; setup outcome: ok / failed / absent
   IfFileExists "$INSTDIR\phone-service\payload\PhoneHidBroker.exe" 0 sayall_phone_service_absent
     DetailPrint "Setting up the phone voice service..."
     nsExec::ExecToStack 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\phone-service\install-service.ps1" -SourceDir "$INSTDIR\phone-service\payload" -RelayServerAllow "$INSTDIR\sayall-windows-app.exe"'
     Pop $0 ; exit code
     Pop $1 ; captured output
-    ; 持久化部署日志：静默安装没有可控的可见输出，服务部署失败时必须能从磁盘
-    ; 还原现场（部署脚本的完整输出 + 退出码）。产品诊断用途，不含任何机密。
-    Push $R7
-    Push $R9
-    ReadEnvStr $R7 "ProgramData"
-    ${If} $R7 != ""
-      CreateDirectory "$R7\SayAllService"
-      FileOpen $R9 "$R7\SayAllService\install.log" w
-      ${If} $R9 != 0
-        FileWrite $R9 "phone-service setup exit=$0$\r$\n"
-        FileWrite $R9 $1
-        FileClose $R9
+    ; 2026-12-13 客户现场：脚本 exit=1 只说明"部署失败"，看不出失败在哪一步或
+    ; 服务是否真的起来了。这里独立复查服务状态（sc 的状态名不随系统语言变化），
+    ; 并把结果同时写进机器日志和用户可读状态文件。
+    nsExec::ExecToStack 'cmd /c sc.exe query SayAllService | find "RUNNING"'
+    Pop $2
+    Pop $3
+    ${If} $2 = 0
+      StrCpy $R7 "1"
+      StrCpy $R8 "RUNNING"
+    ${Else}
+      nsExec::ExecToStack 'sc.exe query SayAllService'
+      Pop $2
+      Pop $3
+      ${If} $2 = 0
+        StrCpy $R8 "STOPPED"
+      ${Else}
+        StrCpy $R8 "MISSING"
       ${EndIf}
     ${EndIf}
-    Pop $R9
-    Pop $R7
+    ${If} $0 = 0
+    ${AndIf} $R7 = "1"
+      StrCpy $R9 "ok"
+    ${EndIf}
+    ; 持久化部署日志：静默安装没有可控的可见输出，服务部署失败时必须能从磁盘
+    ; 还原现场（部署脚本的完整输出 + 退出码 + 服务状态）。不含任何机密。
+    Push $R4
+    Push $R5
+    ReadEnvStr $R4 "ProgramData"
+    ${If} $R4 != ""
+      CreateDirectory "$R4\SayAllService"
+      FileOpen $R5 "$R4\SayAllService\install.log" w
+      ${If} $R5 != 0
+        FileWrite $R5 "phone-service setup exit=$0$\r$\n"
+        FileWrite $R5 "service state=$R8 running=$R7$\r$\n"
+        FileWrite $R5 $1
+        FileClose $R5
+      ${EndIf}
+    ${EndIf}
+    Pop $R5
+    Pop $R4
     ${If} $0 != 0
       DetailPrint "Phone voice service setup did not finish (exit $0). The app stays installed; phone voice remains off until it is set up."
+    ${ElseIf} $R7 != "1"
+      DetailPrint "Phone voice service setup finished but the service is not running. The app stays installed; phone voice remains off."
     ${Else}
       DetailPrint "Phone voice service is ready."
     ${EndIf}
-    Goto sayall_phone_service_done
+    Goto sayall_phone_service_status
   sayall_phone_service_absent:
+    StrCpy $R9 "absent"
+    StrCpy $0 "none"
     DetailPrint "Phone voice service payload is not bundled; skipped."
+  sayall_phone_service_status:
+    ; 用户可读的状态副本：应用启动时读入诊断日志，语音键没反应时一眼归因。
+    ; perMachine 下 $LOCALAPPDATA 会解析成 ProgramData，必须用环境变量取用户目录。
+    Push $R4
+    Push $R5
+    ReadEnvStr $R4 "LOCALAPPDATA"
+    ${If} $R4 != ""
+      CreateDirectory "$R4\SayAll"
+      FileOpen $R5 "$R4\SayAll\phone-service-status.txt" w
+      ${If} $R5 != 0
+        FileWrite $R5 "setup=$R9$\r$\n"
+        FileWrite $R5 "exit=$0$\r$\n"
+        FileWrite $R5 "service=$R8$\r$\n"
+        FileClose $R5
+      ${EndIf}
+    ${EndIf}
+    Pop $R5
+    Pop $R4
   sayall_phone_service_done:
+  Pop $R9
+  Pop $R8
+  Pop $R7
 !macroend
 
 ; 卸载：移除手机语音服务本体与数据（令牌 / 允许清单 / 诊断日志）。
@@ -560,45 +615,111 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ${EndIf}
 !macroend
 
-; 过渡清理（2026-12-04）：旧的 perUser 安装（HKCU 卸载项）与 perMachine 是
+; 过渡清理（2026-12-04，2026-12-13 加固）：旧的 perUser 安装与 perMachine 是
 ; 两套独立安装；切换后旧条目/目录会残留。安装完成时用旧卸载器静默卸载一次
 ; （其静默卸载不勾选删除应用数据，用户设置保留），再兜底清目录与注册项。
+;
+; 2026-12-13 客户现场：旧 perUser 的 HKCU 卸载项已缺失，只剩安装目录；
+; 升级后旧 exe 仍能被快捷方式启动，并反复触发同一次升级。现在即使没有
+; 注册项、只要默认目录里存在旧主程序，也按同一套流程清理。结果写入
+; %ProgramData%\SayAll\install-migration.log（只记固定标记，不含用户路径）。
 ; 失败一律非致命：清理只是整洁性问题，不能回滚已经成功的安装。
 !macro SayAllRemoveLegacyPerUserInstall
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  StrCpy $R3 "none"    ; 来源：uninstaller / directory / none
+  StrCpy $R4 "absent"  ; 结果：removed / failed / absent
+  ReadEnvStr $R5 "LOCALAPPDATA"
+
   ReadRegStr $R1 HKCU "${UNINSTKEY}" "UninstallString"
   ${If} $R1 != ""
+    StrCpy $R3 "uninstaller"
     ; UninstallString is stored quote-wrapped ('"C:\...\uninstall.exe"');
     ; strip the surrounding quotes before the file check (2026-12-04 real
     ; machine: the quoted value made IfFileExists miss and only the registry
     ; entry was removed while the old directory stayed behind).
-    StrCpy $R3 $R1 1
-    ${If} $R3 == '"'
+    StrCpy $R2 $R1 1
+    ${If} $R2 == '"'
       StrCpy $R1 $R1 "" 1
     ${EndIf}
-    StrCpy $R3 $R1 1 -1
-    ${If} $R3 == '"'
+    StrCpy $R2 $R1 1 -1
+    ${If} $R2 == '"'
       StrCpy $R1 $R1 -1
     ${EndIf}
-    IfFileExists "$R1" 0 sayall_legacy_registry_only
+    IfFileExists "$R1" 0 sayall_legacy_no_uninstaller
       DetailPrint "Removing the previous per-user installation..."
-      ExecWait '"$R1" /S' $0
+      ExecWait '"$R1" /S' $R0
       GetFullPathName $R2 "$R1\.."
-      RMDir /r "$R2"
-      ; 2026-12-10：旧 perUser 目录里也可能有 frida/helper 载荷；仍被占用时
-      ; 交给随包采集器改名 + MoveFileEx 登记，保证升级后不再残留。
-      IfFileExists "$R2\*.*" 0 sayall_legacy_peruser_clean_done
-        IfFileExists "$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" 0 sayall_legacy_peruser_clean_done
-          nsExec::Exec '"$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" --cleanup-helper "$R2"'
-          Pop $0
-          DetailPrint "Legacy per-user directory cleanup exit=$0"
-      sayall_legacy_peruser_clean_done:
+      Goto sayall_legacy_remove_dir
+    sayall_legacy_no_uninstaller:
+      DetailPrint "Previous per-user uninstaller is missing; removing the directory when present."
+      ${If} $R5 != ""
+        StrCpy $R2 "$R5\${PRODUCTNAME}"
+        IfFileExists "$R2\${MAINBINARYNAME}.exe" 0 sayall_legacy_registry
+        StrCpy $R3 "directory"
+        Goto sayall_legacy_remove_dir
+      ${EndIf}
       Goto sayall_legacy_registry
-    sayall_legacy_registry_only:
-      DetailPrint "Previous per-user uninstaller is missing; removing its registry entry only."
-    sayall_legacy_registry:
-    DeleteRegKey HKCU "${UNINSTKEY}"
-    DeleteRegKey /ifempty HKCU "${MANUKEY}"
   ${EndIf}
+
+  ; 没有注册项：按默认安装目录兜底（旧版 currentUser 安装位置固定）。
+  ${If} $R5 != ""
+    StrCpy $R2 "$R5\${PRODUCTNAME}"
+    IfFileExists "$R2\${MAINBINARYNAME}.exe" 0 sayall_legacy_registry
+    StrCpy $R3 "directory"
+    DetailPrint "Removing an orphaned per-user installation directory..."
+    Goto sayall_legacy_remove_dir
+  ${EndIf}
+  Goto sayall_legacy_registry
+
+  sayall_legacy_remove_dir:
+  RMDir /r "$R2"
+  ; 2026-12-10：旧 perUser 目录里也可能有 frida/helper 载荷；仍被占用时
+  ; 交给随包采集器改名 + MoveFileEx 登记，保证升级后不再残留。
+  IfFileExists "$R2\*.*" 0 sayall_legacy_removed
+    IfFileExists "$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" 0 sayall_legacy_removed
+      nsExec::Exec '"$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" --cleanup-helper "$R2"'
+      Pop $R0
+      DetailPrint "Legacy per-user directory cleanup exit=$0"
+  sayall_legacy_removed:
+  StrCpy $R4 "removed"
+  IfFileExists "$R2\*.*" 0 sayall_legacy_user_scope
+    StrCpy $R4 "failed"
+  sayall_legacy_user_scope:
+  ; 旧 perUser 的自启动与快捷方式同样是死链，一并移除（用户作用域；
+  ; perMachine 下 $SMPROGRAMS/$DESKTOP 指向 ProgramData，必须显式切回）。
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SayAll"
+  SetShellVarContext current
+  RMDir /r "$SMPROGRAMS\${PRODUCTNAME}"
+  Delete "$DESKTOP\${PRODUCTNAME}.lnk"
+  SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
+  Goto sayall_legacy_registry
+
+  sayall_legacy_registry:
+  DeleteRegKey HKCU "${UNINSTKEY}"
+  DeleteRegKey /ifempty HKCU "${MANUKEY}"
+  ; 迁移结果留痕：一次日志拉取即可判断旧安装是否真的清干净了。
+  Push $R0
+  ReadEnvStr $R0 "ProgramData"
+  ${If} $R0 != ""
+    CreateDirectory "$R0\SayAll"
+    FileOpen $R1 "$R0\SayAll\install-migration.log" a
+    ${If} $R1 != 0
+      FileWrite $R1 "legacy_peruser=$R4 source=$R3$\r$\n"
+      FileClose $R1
+    ${EndIf}
+  ${EndIf}
+  Pop $R0
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
 !macroend
 
 ; ── 旧 perUser 版 `.sayall` 关联残留清理（2026-12-13）──────────────────────

@@ -22,6 +22,8 @@ export const VOICE_FAILURE_COPY: Record<VoiceAttemptFailureCode, string> = {
   "voice.no_transcript":
     "语音链路正常，但输入工具没有写出文字。检查工具麦克风是否选 CABLE Output、工具里的语音键是否和本次设置一致、工具是否在运行。",
   "voice.manual_input": "检测到键盘输入。这一步请只用遥控器语音键，不要用键盘打字。",
+  "voice.service_not_ready":
+    "语音功能还没有准备好，这次没能把遥控器的声音送给豆包。请重新运行无线麦 SayAll 安装包，装好后回来再试一次。",
   "voice.input_target_not_ready": "输入框没有聚焦。先点一下输入框，再按住遥控器语音键。",
   "voice.focus_lost": "测试过程中输入框失去了焦点。点回输入框，再试一次。",
 };

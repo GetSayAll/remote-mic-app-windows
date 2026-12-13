@@ -6955,12 +6955,65 @@ mod tests {
             "DeleteRegKey",
             // 旧目录里可能残留 frida/helper 载荷：删不掉时交给随包采集器登记重启删除。
             "--cleanup-helper",
+            // 2026-12-13 现场：HKCU 卸载项缺失、只剩目录时也要清理，
+            // 否则旧 exe 会被快捷方式启动并反复触发升级。
+            "ReadEnvStr $R5 \"LOCALAPPDATA\"",
+            "$R5\\${PRODUCTNAME}",
+            "$R2\\${MAINBINARYNAME}.exe",
+            // 清理结果必须留痕：一次日志拉取即可判断旧安装是否真的清干净了。
+            "install-migration.log",
+            "legacy_peruser=",
+            // 旧 perUser 的自启动与快捷方式同样是死链，一并移除。
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Run\" \"SayAll\"",
+            "$SMPROGRAMS\\${PRODUCTNAME}",
         ] {
             assert!(legacy.contains(token), "旧版清理宏缺少 `{token}`");
         }
         assert!(
             postinstall.contains("!insertmacro SayAllRemoveLegacyPerUserInstall"),
             "POSTINSTALL 必须接管旧 perUser 安装的清理"
+        );
+        // 2026-12-13：服务部署后独立复查服务状态，并写用户可读状态文件
+        // （客户现场 exit=1 时无法从安装日志判断服务是否存在）。
+        for token in [
+            "sc.exe query SayAllService",
+            "service state=$R8 running=$R7",
+            "phone-service-status.txt",
+            "setup=$R9",
+        ] {
+            assert!(ensure.contains(token), "服务部署宏缺少状态校验 `{token}`");
+        }
+        assert!(
+            ensure.contains("${ElseIf} $R7 != \"1\""),
+            "服务部署宏必须在脚本成功但服务未运行时给出可见失败"
+        );
+    }
+
+    /// 2026-12-13 客户现场：`--install-driver` 以 CLR `Fatal error.` 崩溃时，
+    /// 安装器的 nsExec 只留了首行（约 1 KB 截断），堆栈全丢。部署脚本必须自己
+    /// 落盘完整输出与失败步骤，下一次现场才能直接定位。
+    #[test]
+    fn install_service_script_persists_full_driver_failure_details() {
+        const INSTALL_SERVICE: &str =
+            include_str!("../../tools/phone-hid-broker-service/install-service.ps1");
+        for token in [
+            "install-service.log",
+            "driver-install.out.txt",
+            "driver-install.err.txt",
+            "RedirectStandardOutput",
+            "RedirectStandardError",
+            "driver_stderr=",
+            "result=failed step=",
+        ] {
+            assert!(
+                INSTALL_SERVICE.contains(token),
+                "服务部署脚本缺少失败取证 `{token}`"
+            );
+        }
+        // PS5.1 会把无 BOM 脚本按 ANSI 解码：脚本必须保持纯 ASCII。
+        assert!(
+            INSTALL_SERVICE.is_ascii(),
+            "install-service.ps1 必须保持 ASCII（PS5.1 编码陷阱）"
         );
     }
 

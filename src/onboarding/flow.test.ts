@@ -41,6 +41,7 @@ function makeContext(
       vokieRunning: false,
       typelessInstalled: false,
       typelessRunning: false,
+      serviceReady: true,
       otherHotkeyChosen: false,
       ...patch.voiceTool,
     },
@@ -135,6 +136,11 @@ describe("onboarding gates", () => {
       "voice_tool",
       { voiceTool: { tool: "doubao", vokieRunning: true } },
       "tool.conflict.vokie_running",
+    ],
+    [
+      "voice_tool",
+      { voiceTool: { tool: "doubao", serviceReady: false } },
+      "tool.service_not_ready",
     ],
     [
       "voice_tool",

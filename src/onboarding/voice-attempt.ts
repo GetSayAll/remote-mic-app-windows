@@ -34,6 +34,8 @@ export type VoiceAttemptFailureCode =
   | "voice.session_not_ended"
   | "voice.no_transcript"
   | "voice.manual_input"
+  /** 豆包语音依赖的设备级语音通道未就绪（安装包未完成部署，2026-12-13 现场）。 */
+  | "voice.service_not_ready"
   /** 输入框未聚焦（文字落不到窗口里，先让用户点回输入框）。 */
   | "voice.input_target_not_ready"
   /** 测试过程中输入框失焦。 */
@@ -55,6 +57,12 @@ export interface VoiceAttemptInput {
   queuedSamples: number;
   audioLastError: string | null;
   generation: number;
+  /**
+   * 所选工具所需的语音通道是否就绪；缺省视为就绪（旧快照/仿真）。
+   * 豆包用设备级语音通道，未就绪时按语音键什么都不会发生，必须先明确失败，
+   * 不能等采样/键盘输入把它归成别的失败（2026-12-13 客户现场）。
+   */
+  serviceReady?: boolean;
 }
 
 export interface VoiceAttemptEvidence {
@@ -139,6 +147,7 @@ export function createVoiceAttemptTracker(
   let queuedEnd = 0;
   let transcriptSeen = false;
   let manualInputSeen = false;
+  let latestServiceReady = true;
   let sessionStartObserved = false;
   let sessionEndAt: number | null = null;
   let drainingSince: number | null = null;
@@ -177,6 +186,7 @@ export function createVoiceAttemptTracker(
   function arm(input: VoiceAttemptInput, now: number): void {
     state = "waiting_start";
     startedAt = now;
+    latestServiceReady = input.serviceReady !== false;
     decodedBaseline = input.decodedSamples;
     generation = input.generation;
     maxSubmitted = 0;
@@ -196,8 +206,14 @@ export function createVoiceAttemptTracker(
 
     // 采样计数只增不减；始终记录最大值用于结束时的差值。
     maxDecoded = Math.max(maxDecoded, input.decodedSamples);
+    latestServiceReady = input.serviceReady !== false;
 
     if (state === "waiting_start") {
+      if (!latestServiceReady) {
+        // 通道不可用时按下语音键不会产生任何会话；立刻给明确原因，
+        // 不落进"没有会话/没有声音"这类误导性分类。
+        return finish("failed", "voice.service_not_ready", false, now);
+      }
       const idleFrame =
         input.voiceState === "idle" && input.audioPhase !== "streaming" && input.audioPhase !== "draining";
       if (idleFrame) {
@@ -304,6 +320,10 @@ export function createVoiceAttemptTracker(
 
   function notifyManualInput(now: number): VoiceAttemptTerminal | null {
     if (terminal) return null;
+    if (!latestServiceReady) {
+      // 通道未就绪时用户往往会先尝试打字验证输入框；别用"键盘输入"盖住真正原因。
+      return finish("failed", "voice.service_not_ready", false, now);
+    }
     manualInputSeen = true;
     if (state === "waiting_transcript" || state === "streaming" || state === "waiting_end") {
       return finish("failed", "voice.manual_input", state === "waiting_transcript", now);

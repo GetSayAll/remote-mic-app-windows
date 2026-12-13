@@ -164,10 +164,12 @@ function runtimeWith(
     remoteModel?: "rc001" | "rc003" | "unknown";
     staleRemoteEventCount?: number;
     voiceAudioHealth?: VoiceAudioHealth;
+    phoneDoubaoBrokerReady?: boolean;
   } = {},
 ): RuntimeSnapshot {
   return {
     appVersion: "0.6.0",
+    phoneDoubaoBrokerReady: patch.phoneDoubaoBrokerReady ?? true,
     platform: {
       platform: "windows",
       windowsApiAvailable: true,
@@ -1359,6 +1361,22 @@ describe("Onboarding input tool step", () => {
     await wrapper.findAll("button").find((button) => button.text() === "重新检测")!.trigger("click");
     await flushPromises();
     // 冲突解除后即可继续：豆包语音不再要求捕获开关（2026-12-05）。
+    expect(continueButton.attributes("data-gate-code")).toBe("ok");
+  });
+
+  it("blocks 豆包 while the device-level voice channel is not ready", async () => {
+    const wrapper = await mountToolStep();
+    await wrapper.setProps({ runtime: runtimeWith({ phoneDoubaoBrokerReady: false }) });
+
+    await toolCard(wrapper, "豆包输入法").trigger("click");
+    await flushPromises();
+    const continueButton = wrapper.find(".onboarding-actions .primary-button");
+    expect(continueButton.attributes("data-gate-code")).toBe("tool.service_not_ready");
+    expect(wrapper.text()).toContain("重新运行无线麦 SayAll 安装包");
+
+    // 通道接上（服务迟到连上）后自动放行。
+    await wrapper.setProps({ runtime: runtimeWith({ phoneDoubaoBrokerReady: true }) });
+    await flushPromises();
     expect(continueButton.attributes("data-gate-code")).toBe("ok");
   });
 

@@ -326,6 +326,10 @@ export default {
     "The voice path worked, but your voice app did not enter text. Check that its microphone is set to CABLE Output, its voice trigger key matches this setup, and the app is running.",
   "检测到键盘输入。这一步请只用遥控器语音键，不要用键盘打字。":
     "Keyboard input was detected. Use only the remote's voice button for this step; do not type on the keyboard.",
+  "语音功能还没有准备好，这次没能把遥控器的声音送给豆包。请重新运行无线麦 SayAll 安装包，装好后回来再试一次。":
+    "Voice input is not ready, so the remote's microphone could not reach Doubao this time. Run the SayAll installer again, then come back and try once more.",
+  "语音功能还没有准备好。请重新运行无线麦 SayAll 安装包，装好后回来再试一次。":
+    "Voice input is not ready yet. Run the SayAll installer again, then come back and try once more.",
   "输入框没有聚焦。先点一下输入框，再按住遥控器语音键。":
     "The input field was not focused. Select the field, then press and hold the remote's voice button.",
   "测试过程中输入框失去了焦点。点回输入框，再试一次。":
