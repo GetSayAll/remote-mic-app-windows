@@ -797,6 +797,21 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
+  it("升级后切换工具再切回时保留活动的 Ctrl + Win", async () => {
+    let memory = ["left_alt"];
+    mocks.getOtherVoiceHotkey.mockImplementation(async () => memory);
+    mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => (memory = keys));
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+    for (const title of ["其他工具", "Vokie", "其他工具"]) {
+      await wrapper.findAll(".tool-card").find((c) => c.text().includes(title))!.trigger("click");
+      await flushPromises();
+    }
+    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_control", "left_windows"] });
+    expect(wrapper.find(".chip-select .chip[aria-pressed='true']").text()).toBe("Ctrl + Win");
+    wrapper.unmount();
+  });
+
   it("「其他工具」从未选过按键：切回来保持现状，不擅自改写", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_alt"] });
@@ -1094,14 +1109,33 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("other");
     expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
     const chips = wrapper.findAll(".chip-select .chip").map((chip) => chip.text());
-    expect(chips.slice(0, 3)).toEqual(["右 Alt", "左 Alt", "不按键"]);
+    expect(chips.slice(0, 4)).toEqual(["右 Alt", "左 Alt", "Ctrl + Win", "不按键"]);
     // 自定义组合键入口：feature flag 关闭时是禁用占位，打开时是可点入口。
-    expect(chips[3]).toBe(
+    expect(chips[4]).toBe(
       VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED ? "自定义组合键" : "自定义组合键（暂未开放）",
     );
     expect(wrapper.find(".chip-select .chip:disabled").exists()).toBe(
       !VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED,
     );
+    wrapper.unmount();
+  });
+
+  it("其他工具可直接设置 Ctrl + Win，写入失败时不会覆盖按键记忆", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_alt"] });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+    const chip = wrapper.findAll(".chip-select .chip").find((c) => c.text() === "Ctrl + Win")!;
+    mocks.setVoiceHoldHotkey.mockRejectedValueOnce(new Error("保存失败"));
+    await chip.trigger("click");
+    await flushPromises();
+    expect(mocks.setOtherVoiceHotkey).not.toHaveBeenCalled();
+    await chip.trigger("click");
+    await flushPromises();
+    const keys = ["left_control", "left_windows"];
+    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys });
+    expect(mocks.setOtherVoiceHotkey).toHaveBeenLastCalledWith(keys);
+    expect(chip.attributes("aria-pressed")).toBe("true");
     wrapper.unmount();
   });
 

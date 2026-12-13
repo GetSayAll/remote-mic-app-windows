@@ -210,6 +210,7 @@ export default {
   "右 Alt": "Right Alt",
   "左 Ctrl": "Left Ctrl",
   "左 Win": "Left Win",
+  "Ctrl + Win": "Ctrl + Win",
   "左 Alt": "Left Alt",
   "不按键": "No key",
 

@@ -1263,7 +1263,7 @@ async function prepareVoiceToolStep(): Promise<void> {
     ]);
     stagedTool.value = tool;
     currentHotkey.value = hotkey;
-    otherKeys.value = other ?? (tool === "other" ? hotkey?.keys ?? null : null);
+    otherKeys.value = tool === "other" ? hotkey?.keys ?? [] : other;
     vokie.value = vokieState;
     typeless.value = typelessState;
     reportStepAction(step.value, "read_tool_state", "passed", {
@@ -1340,28 +1340,13 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
 }
 
 async function chooseOtherKeys(keys: KeyCode[]): Promise<void> {
-  otherKeys.value = keys;
+  toolMessage.value = "";
   const keyDetail = keys.length ? "with_keys" : "disabled";
-  const saveStarted = performance.now();
-  reportStepAction("voice_tool", "save_other_keys", "unknown", { detail: keyDetail });
-  try {
-    await setOtherVoiceHotkey(keys);
-    reportStepAction("voice_tool", "save_other_keys", "passed", {
-      detail: keyDetail,
-      elapsedMs: actionElapsed(saveStarted),
-    });
-  } catch (error) {
-    logRawError("save_other_keys", error);
-    toolMessage.value = t("保存语音键失败，请重试。");
-    reportStepAction("voice_tool", "save_other_keys", "failed", {
-      detail: keyDetail,
-      elapsedMs: actionElapsed(saveStarted),
-    });
-  }
   const started = performance.now();
   reportStepAction("voice_tool", "stage_binding", "unknown", { detail: "other" });
   try {
     await stageOnboardingVoiceBinding("other", keys.length ? { keys } : null);
+    otherKeys.value = keys;
     currentHotkey.value = keys.length ? { keys } : null;
     reportStepAction("voice_tool", "stage_binding", "passed", {
       detail: "other",
@@ -1380,6 +1365,23 @@ async function chooseOtherKeys(keys: KeyCode[]): Promise<void> {
     reportStepAction("voice_tool", "stage_binding", "failed", {
       detail: "other",
       elapsedMs: actionElapsed(started),
+    });
+    return;
+  }
+  const saveStarted = performance.now();
+  reportStepAction("voice_tool", "save_other_keys", "unknown", { detail: keyDetail });
+  try {
+    await setOtherVoiceHotkey(keys);
+    reportStepAction("voice_tool", "save_other_keys", "passed", {
+      detail: keyDetail,
+      elapsedMs: actionElapsed(saveStarted),
+    });
+  } catch (error) {
+    logRawError("save_other_keys", error);
+    toolMessage.value = t("保存语音键失败，请重试。");
+    reportStepAction("voice_tool", "save_other_keys", "failed", {
+      detail: keyDetail,
+      elapsedMs: actionElapsed(saveStarted),
     });
   }
 }
@@ -1798,7 +1800,7 @@ async function refreshCompleteState(): Promise<void> {
   try {
     configuredTool.value = await getVoiceInputTool();
     if (configuredTool.value === "other" && otherKeys.value === null) {
-      otherKeys.value = (await getOtherVoiceHotkey()) ?? (await getVoiceHoldHotkey())?.keys ?? null;
+      otherKeys.value = (await getVoiceHoldHotkey())?.keys ?? [];
     }
   } catch {
     // 读取失败保持旧值；门禁会显示未就绪，不给用户虚假的「完成」。

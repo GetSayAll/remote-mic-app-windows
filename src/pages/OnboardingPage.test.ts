@@ -1567,6 +1567,14 @@ describe("Onboarding input tool step", () => {
     }
   });
 
+  it("升级后优先显示正在使用的 Ctrl + Win，而非旧的其他工具记忆", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    mocks.getOtherVoiceHotkey.mockResolvedValue(["left_alt"]);
+    const wrapper = await mountToolStep();
+    expect(wrapper.find(".onboarding-chip-select .selected").text()).toBe("Ctrl + Win");
+    expect(mocks.stageOnboardingVoiceBinding).not.toHaveBeenCalled();
+  });
+
   it("requires an explicit key choice for 其他工具 and remembers 不按键", async () => {
     const wrapper = await mountToolStep();
 
@@ -1575,6 +1583,18 @@ describe("Onboarding input tool step", () => {
     expect(mocks.stageOnboardingVoiceBinding).not.toHaveBeenCalled();
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("data-gate-code")).toBe("tool.hotkey_unset");
+    const ctrlWin = wrapper.findAll("button").find((button) => button.text() === "Ctrl + Win")!;
+    mocks.stageOnboardingVoiceBinding.mockRejectedValueOnce(new Error("保存失败"));
+    await ctrlWin.trigger("click");
+    await flushPromises();
+    expect(mocks.setOtherVoiceHotkey).not.toHaveBeenCalled();
+    expect(continueButton.attributes("data-gate-code")).toBe("tool.hotkey_unset");
+    await ctrlWin.trigger("click");
+    await flushPromises();
+    const keys = ["left_control", "left_windows"];
+    expect(mocks.setOtherVoiceHotkey).toHaveBeenCalledWith(keys);
+    expect(mocks.stageOnboardingVoiceBinding).toHaveBeenCalledWith("other", { keys });
+    expect(continueButton.attributes("data-gate-ready")).toBe("true");
 
     await wrapper.findAll("button").find((button) => button.text() === "右 Alt")!.trigger("click");
     await flushPromises();

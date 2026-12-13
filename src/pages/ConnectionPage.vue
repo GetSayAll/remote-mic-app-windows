@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MobileRemoteSection from "../components/MobileRemoteSection.vue";
 import { privateFeaturePages } from "../private/feature-pages";
@@ -216,7 +217,7 @@ let voiceCapturedKeys: KeyCode[] | null = null;
 /**
  * 输入工具 → "按住说话快捷键"（2026-09-30 连接页改版的设计契约）：
  * 选工具即自动落这个组合，用户不需要理解快捷键本身。
- * `other` 不预设——由用户在"其他工具"面板里自己选（右 Alt / 左 Alt / 不按键）。
+ * `other` 不预设——由用户在"其他工具"面板里自己选（右 Alt / 左 Alt / Ctrl + Win / 不按键）。
  */
 const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
   vokie: ["right_alt"],
@@ -230,13 +231,6 @@ const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
   { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
   { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
   { id: "other", name: "其他工具", note: "自己指定按键" },
-];
-
-/** "其他工具"可选的按键（报告层合成白名单 = 左右 Alt；不按键 = 只收语音）。 */
-const OTHER_CHORD_OPTIONS: Array<{ id: string; keys: KeyCode[]; label: string }> = [
-  { id: "right_alt", keys: ["right_alt"], label: "右 Alt" },
-  { id: "left_alt", keys: ["left_alt"], label: "左 Alt" },
-  { id: "none", keys: [], label: "不按键" },
 ];
 
 const CAPTURE_MODIFIER_KEYS: ReadonlySet<KeyCode> = new Set<KeyCode>([
@@ -302,6 +296,10 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   voiceHotkeyMessage.value = "";
   voiceInputTool.value = tool;
   try {
+    // 旧选择迁移到其他工具后，活动快捷键可能比面板记忆更新。
+    if (previous === "other" && tool !== "other" && voiceHotkey.value) {
+      await rememberOtherVoiceHotkey(voiceHotkey.value.keys);
+    }
     await setVoiceInputTool(tool);
   } catch (error) {
     voiceInputTool.value = previous;
@@ -315,7 +313,7 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   try {
     if (keys) {
       await applyVoiceHotkey([...keys]);
-    } else if (tool === "other") {
+    } else if (tool === "other" && previous !== "other") {
       // 「其他工具」有自己的记忆：切换工具会改写"按住说话快捷键"，
       // 切回来时按用户上次选的恢复（never = 从未选过 → 保持现状）。
       const remembered = await getOtherVoiceHotkey();
@@ -344,8 +342,7 @@ async function rememberOtherVoiceHotkey(keys: string[]): Promise<void> {
 
 /** 「其他工具」面板里选按键：先生效，再记住（切换工具再切回来时恢复）。 */
 async function applyOtherChord(keys: string[]): Promise<void> {
-  await applyVoiceHotkey([...keys]);
-  await rememberOtherVoiceHotkey(keys);
+  if (await applyVoiceHotkey([...keys])) await rememberOtherVoiceHotkey(keys);
 }
 
 /** Vokie 检测；失败保持 null，不把"检测失败"当成"没装/没运行"。 */
@@ -581,9 +578,11 @@ async function applyVoiceHotkey(keys: string[]) {
             chord: voiceHoldHotkeyLabel(voiceHotkey.value),
           })
       : t("按住说话快捷键已关闭，语音键仅输出语音");
+    return true;
   } catch (error) {
     voiceHotkeyMessage.value = actionErrorText("set_voice_hold_hotkey", error);
     await refreshVoiceHotkey();
+    return false;
   } finally {
     savingVoiceHotkey.value = false;
   }

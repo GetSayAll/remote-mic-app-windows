@@ -6,6 +6,7 @@ import type {
   VoiceInputTool,
   VokieInstallation,
 } from "../../lib/bridge";
+import { OTHER_CHORD_OPTIONS } from "../../lib/voice-hotkey-options";
 import OptionCard from "../../components/onboarding/OptionCard.vue";
 import VoiceToolQuitControls from "../../components/onboarding/VoiceToolQuitControls.vue";
 import { t } from "../../lib/i18n";
@@ -49,12 +50,6 @@ const TOOL_CARDS = computed<Array<{ id: VoiceInputTool; title: string; blurb: st
   },
   { id: "vokie", title: "Vokie", blurb: t("按住遥控器语音键 = 右 Alt") },
   { id: "other", title: t("其他工具"), blurb: t("自己选一个语音键") },
-]);
-
-const OTHER_OPTIONS = computed<Array<{ label: string; keys: KeyCode[] }>>(() => [
-  { label: t("右 Alt"), keys: ["right_alt"] },
-  { label: t("左 Alt"), keys: ["left_alt"] },
-  { label: t("不按键"), keys: [] },
 ]);
 
 function isOtherKeySelected(keys: KeyCode[]): boolean {
@@ -178,13 +173,13 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
       <p>{{ t("选与该工具里一致的语音键；选「不按键」只把声音送到 CABLE，不替它按键：") }}</p>
       <div class="onboarding-chip-select">
         <button
-          v-for="option in OTHER_OPTIONS"
-          :key="option.label"
+          v-for="option in OTHER_CHORD_OPTIONS"
+          :key="option.id"
           type="button"
           :class="{ selected: isOtherKeySelected(option.keys) }"
           @click="$emit('chooseOtherKeys', option.keys)"
         >
-          {{ option.label }}
+          {{ t(option.label) }}
         </button>
       </div>
       <p class="onboarding-muted">{{ t("工具里把麦克风选为 CABLE Output。") }}</p>
