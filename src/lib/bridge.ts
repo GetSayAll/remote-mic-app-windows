@@ -64,7 +64,7 @@ export const VOKIE_HOMEPAGE_URL = "https://vokie.com/?utm_source=sayall.app";
  * 与 Vokie 相同，是 opener 白名单的键：新增 URL 必须同步
  * `src-tauri/capabilities/default.json` 与 `bridge.test.ts` 的白名单断言。
  */
-export const TYPELESS_HOMEPAGE_URL = "https://www.typeless.com/";
+export const TYPELESS_HOMEPAGE_URL = "https://www.typeless.com/?via=sayall";
 
 /**
  * 推荐页只加载官网（2026-10-18 用户指定），不在 Windows 客户端复制推荐内容。

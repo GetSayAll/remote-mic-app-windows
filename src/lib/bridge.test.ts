@@ -473,7 +473,7 @@ describe("设置页外部入口（官网 / GitHub）", () => {
 
     await openTypelessHomepage();
 
-    expect(TYPELESS_HOMEPAGE_URL).toBe("https://www.typeless.com/");
+    expect(TYPELESS_HOMEPAGE_URL).toBe("https://www.typeless.com/?via=sayall");
     expect(vi.mocked(openUrl)).toHaveBeenCalledWith(TYPELESS_HOMEPAGE_URL);
   });
 
