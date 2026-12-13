@@ -114,6 +114,38 @@ const RECONNECT_ABSENT_MAX_DELAY: Duration = Duration::from_secs(3);
 /// 每次都会清零退避——不加下限时两者互相喂养，形成 ~2 次/秒、18 分钟 2317 次
 /// 的重试风暴。取基础退避值：提前可以，但不得比基础节奏更快。
 const PROMOTION_QUIET_WINDOW: Duration = RECONNECT_BASE_DELAY;
+/// 失败后判定「用户刚按过遥控器」的窗口（2026-12-13，对齐 macOS 的「用户在场再试一次」）。
+///
+/// 一轮盲开门的实测成本约 12 秒（0.9s 扫描 + 8.7s 开门超时 + 退避）；用户的按键若
+/// 正好落在开门期，就要白等一整轮。失败时刻距离那次按键可能已过去 8 秒以上，
+/// 所以窗口必须覆盖一整轮，取 15 秒。
+const KEY_ACTIVITY_RETRY_WINDOW: Duration = Duration::from_secs(15);
+/// 命中按键活动时的重试延迟：只把下一轮提前，不推进退避、不计一次失败。
+const PROMPT_RETRY_DELAY: Duration = Duration::from_millis(300);
+
+/// 一次失败之后走哪条后续路径（纯判定，单测覆盖）。
+///
+/// `PromptRetry` 优先于缺席门：真实按键说明遥控器刚醒、链路很可能已就绪，
+/// 这时再按缺席态的节奏等没有收益。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureFollowUp {
+    /// 15 秒内见过遥控器按键：立即重试，不改失败计数与退避序列。
+    PromptRetry,
+    /// 扫描门跳过的缺席轮：连续短扫描。
+    AbsentScan,
+    /// 其余失败：按退避排下一轮。
+    Backoff,
+}
+
+fn failure_follow_up(key_activity: bool, gate_skipped: bool) -> FailureFollowUp {
+    if key_activity {
+        FailureFollowUp::PromptRetry
+    } else if gate_skipped {
+        FailureFollowUp::AbsentScan
+    } else {
+        FailureFollowUp::Backoff
+    }
+}
 /// ATVV 麦克风会话延长节拍：遥控器固件对未续期的会话只推约 5-6 秒音频
 /// （2026-09-04 RC003 实测：两次长按 12.95s/8.32s 各只解码 ~5.7s，
 /// 恰为免费窗口；RC001 短按从不触窗）。宿主须周期发送 MIC_EXTEND(0x0E)
@@ -1055,34 +1087,53 @@ fn worker_loop(
                                             &mut reconnect_deadline,
                                             &error,
                                         );
-                                    } else if take_gate_skipped() {
-                                        // 扫描门跳过：连续短扫描，不退避空等。
-                                        schedule_absent_scan(
-                                            &state,
-                                            &mut backoff,
-                                            &mut reconnect_deadline,
-                                            &mut gate_scans,
-                                        );
                                     } else {
-                                        schedule_reconnect(
-                                            &state,
-                                            &mut backoff,
-                                            &mut reconnect_deadline,
-                                            &user_facing_connection_error(&error, true),
-                                        );
-                                        // 2026-10-14 产品决策：已移除"连续失败后关开蓝牙
-                                        // 无线电"的自动恢复——它会一次断开用户全部蓝牙
-                                        // 设备（报障现象：「整个蓝牙周期性中断」），而历史
-                                        // A/B（ATTRIBUTION.md「2026-09-16 A/B 对照」）
-                                        // 从未证明其收益。僵死态与普通失败一样只按既有
-                                        // 退避持续重连；僵死态的用户文案在
-                                        // `user_facing_connection_error` 内分流（见下）。
-                                        let error_code = ble_error_code(&error);
-                                        if crate::bluetooth_radio::is_stack_exhausted(error_code) {
-                                            gatt_note(format!(
-                                                "ble_failure_class action=persistent_retry reason=stack_exhausted error_code={error_code} consecutive_failures={}",
-                                                backoff.attempt()
-                                            ));
+                                        // 15 秒内见过遥控器按键 → 立刻重试（2026-12-13：
+                                        // 用户按 OK 键唤醒时，按键可能落在 8.7 秒的开门
+                                        // 期里，等退避就要白等一整轮）。`take_gate_skipped`
+                                        // 必须照常消费，避免标记残留到下一轮。
+                                        let key_activity =
+                                            crate::key_suppressor::remote_key_activity_within(
+                                                KEY_ACTIVITY_RETRY_WINDOW,
+                                            );
+                                        match failure_follow_up(key_activity, take_gate_skipped()) {
+                                            FailureFollowUp::PromptRetry => schedule_prompt_retry(
+                                                &state,
+                                                &mut reconnect_deadline,
+                                            ),
+                                            FailureFollowUp::AbsentScan => {
+                                                // 扫描门跳过：连续短扫描，不退避空等。
+                                                schedule_absent_scan(
+                                                    &state,
+                                                    &mut backoff,
+                                                    &mut reconnect_deadline,
+                                                    &mut gate_scans,
+                                                );
+                                            }
+                                            FailureFollowUp::Backoff => {
+                                                schedule_reconnect(
+                                                    &state,
+                                                    &mut backoff,
+                                                    &mut reconnect_deadline,
+                                                    &user_facing_connection_error(&error, true),
+                                                );
+                                                // 2026-10-14 产品决策：已移除"连续失败后关开蓝牙
+                                                // 无线电"的自动恢复——它会一次断开用户全部蓝牙
+                                                // 设备（报障现象：「整个蓝牙周期性中断」），而历史
+                                                // A/B（ATTRIBUTION.md「2026-09-16 A/B 对照」）
+                                                // 从未证明其收益。僵死态与普通失败一样只按既有
+                                                // 退避持续重连；僵死态的用户文案在
+                                                // `user_facing_connection_error` 内分流（见下）。
+                                                let error_code = ble_error_code(&error);
+                                                if crate::bluetooth_radio::is_stack_exhausted(
+                                                    error_code,
+                                                ) {
+                                                    gatt_note(format!(
+                                                        "ble_failure_class action=persistent_retry reason=stack_exhausted error_code={error_code} consecutive_failures={}",
+                                                        backoff.attempt()
+                                                    ));
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1987,12 +2038,17 @@ fn attempt_connection(
     // 已确认缺席时每轮都要重新扫描（2026-12-11 20:15 现场）：这一轮的扫描结论
     // 决定「要不要开门」——没有新结论就不能开门，否则又退回盲开。
     let absent_known = reconnecting && lock(state).remote_absent;
-    // 「遥控器此刻确实在工作」：最近 3 秒内 Raw Input 真的见到语音键。比
+    // 「遥控器此刻确实在工作」：最近 3 秒内 Raw Input 真的见到遥控器按键。比
     // `key_gate::listener_active()`（HID 设备节点是否绑定）严格——遥控器睡着时
     // 节点仍可能在，那时开门只会空转 10.9 秒（2026-12-12 08:05 现场）。
     // 命中时不做扫描直接开门：用户已经在按了，缺的是链路而不是证据。
+    //
+    // 2026-12-13 起**任意按键**都算（原先只认语音键）：用户按的是 OK 键，而界面
+    // 提示写的是「按一下遥控器任意键唤醒」，两者必须一致，否则这句话在非恢复链上
+    // 失效——广播缺席时按 OK 键仍被缺席门跳过。
     let remote_active_recently =
-        crate::key_suppressor::remote_voice_activity_within(Duration::from_secs(3));
+        crate::key_suppressor::remote_voice_activity_within(Duration::from_secs(3))
+            || crate::key_suppressor::remote_key_activity_within(Duration::from_secs(3));
     if !remote_active_recently
         && probe_due_now(
             reconnecting,
@@ -2986,6 +3042,29 @@ fn schedule_absent_scan(
     snapshot.last_error = Some(
         "暂时没找到小米语音遥控器（它可能还在休眠）。按一下遥控器任意键即可立即唤醒。".to_owned(),
     );
+}
+
+/// 15 秒内见过遥控器真实按键时的下一轮：立刻重试，不推进退避也不计失败。
+///
+/// 与 `schedule_reconnect` 的区别就在这里——退避序列、`reconnect_attempt` 都不动，
+/// 因此不会把「删除配对」排查卡提前触发；只是把这一轮从 2–3 秒拉到 0.3 秒。
+fn schedule_prompt_retry(
+    state: &Arc<Mutex<ConnectionSnapshot>>,
+    reconnect_deadline: &mut Option<Instant>,
+) {
+    *reconnect_deadline = Some(Instant::now() + PROMPT_RETRY_DELAY);
+    let mut snapshot = lock(state);
+    snapshot.phase = ConnectionPhase::Reconnecting;
+    apply_input_connection_phase(snapshot.phase);
+    snapshot.capabilities = None;
+    snapshot.voice_state = VoiceSessionState::Idle;
+    snapshot.generation = 0;
+    gatt_note(format!(
+        "ble_reconnect phase=scheduled attempt={} delay_ms={} cap_ms={} reason_code=key_activity_prompt_retry",
+        snapshot.reconnect_attempt,
+        PROMPT_RETRY_DELAY.as_millis(),
+        PROMPT_RETRY_DELAY.as_millis()
+    ));
 }
 
 fn schedule_reconnect(
@@ -4996,10 +5075,33 @@ impl BleSession {
                 )
             },
         )?;
-        // 电量与型号延后到 Ready 之后（2026-12-13）：这两项都带「新特征/新服务的
-        // 首次 ATT 交互」，冷链路上实测约 0.6 s + 0.1 s，且纯属展示信息。
-        // 同步放在这里会把 `ble_connect completed` 与界面「就绪」整体推后；
-        // 改为返回后由 worker 在 `enrich_at` 到期时补做（见 `run_enrichment`）。
+        // 型号仍在关键路径上读（2026-12-13 用户现场）：界面用型号名做标题，
+        // 若延后到 Ready 之后，就绪那一刻只拿到广播短名（RC001 在空口叫
+        // "MI RC"），标题会先跳一次短名再跳回完整型号名。它只是一次 Cached
+        // 查询（实测 ~0.12 s），比"名字跳一下"便宜得多。
+        let link_status = connected.device.ConnectionStatus().ok();
+        if should_read_model_number(connected.model, link_status) {
+            match read_remote_model(&connected.device) {
+                Some(model) => {
+                    connected.model = model;
+                    lock(state).remote_model = model;
+                    gatt_note(format!(
+                        "ble_model phase=completed terminal_result=passed source=gatt_2a24 model={model:?} connection_generation={connection_generation}"
+                    ));
+                }
+                None => gatt_note(format!(
+                    "ble_model phase=completed terminal_result=unavailable source=gatt_2a24 retryable=false connection_generation={connection_generation}"
+                )),
+            }
+        } else if connected.model == RemoteModel::Unknown {
+            gatt_note(format!(
+                "ble_model phase=skipped reason=link_not_connected status={link_status:?} retryable=false connection_generation={connection_generation}"
+            ));
+        }
+        // 电量延后到 Ready 之后（2026-12-13）：它带一次「新服务的首次 ATT 交互」，
+        // 冷链路上实测约 0.6 s，且纯属展示信息。同步放在这里会把
+        // `ble_connect completed` 与界面「就绪」整体推后；改为返回后由 worker
+        // 在 `enrich_at` 到期时补做（见 `run_enrichment`）。
         connected.enrich_at = Some(Instant::now() + ENRICHMENT_DELAY);
         Ok(connected)
     }
@@ -6486,6 +6588,16 @@ mod tests {
         assert!(should_log_voice_gain(Some((1, 0.0)), 1, 24.0));
         assert!(!should_log_voice_gain(Some((1, 24.0)), 1, 24.0));
         assert!(should_log_voice_gain(Some((1, 24.0)), 2, 24.0));
+    }
+
+    #[test]
+    fn key_activity_prompt_retry_wins_over_gate_and_backoff() {
+        // 2026-12-13：用户按 OK 键唤醒时，按键可能落在 8.7 秒的开门期里；
+        // 真实按键优先于缺席门与退避，立即重试。
+        assert_eq!(failure_follow_up(true, true), FailureFollowUp::PromptRetry);
+        assert_eq!(failure_follow_up(true, false), FailureFollowUp::PromptRetry);
+        assert_eq!(failure_follow_up(false, true), FailureFollowUp::AbsentScan);
+        assert_eq!(failure_follow_up(false, false), FailureFollowUp::Backoff);
     }
 
     #[test]

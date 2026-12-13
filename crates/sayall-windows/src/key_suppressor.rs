@@ -423,6 +423,28 @@ mod windows_impl {
         }
     }
 
+    /// 最近一次观察到遥控器**任意按键**的时刻（`now_ms`，0=从未）。
+    ///
+    /// 与 `LAST_REMOTE_F5_MS` 的区别：这里不区分按键。2026-12-13 用户现场按的是
+    /// OK 键，提示写的却是「按一下遥控器任意键唤醒」——只认语音键会让这句话在
+    /// 非恢复链上失效（广播缺席时按 OK 键仍被缺席门跳过）。
+    /// 只记按下沿；typematic 重复沿不会灌消息队列，这里也没有消息队列。
+    static LAST_REMOTE_KEY_MS: AtomicU64 = AtomicU64::new(0);
+
+    /// 已归因的遥控器键盘按下沿（任意键）时调用。
+    ///
+    /// 不唤醒重连：语音 F5 的唤醒仍走 `observe_remote_voice_f5`，避免方向键长按的
+    /// typematic 重复沿把重连消息队列灌满。这里只刷新「遥控器此刻确实在工作」的证据。
+    pub fn observe_remote_key() {
+        LAST_REMOTE_KEY_MS.store(now_ms().max(1), Ordering::Relaxed);
+    }
+
+    /// 最近 `window` 内是否观察到遥控器任意按键。
+    pub fn remote_key_activity_within(window: std::time::Duration) -> bool {
+        let last = LAST_REMOTE_KEY_MS.load(Ordering::Relaxed);
+        last != 0 && now_ms().saturating_sub(last) <= window.as_millis() as u64
+    }
+
     /// 最近 `window` 内是否观察到遥控器语音键（「它此刻确实在工作」）。
     ///
     /// 与 `key_gate::listener_active()` 的区别：后者只说明 Raw Input 绑定着 HID
@@ -478,8 +500,9 @@ mod windows_impl {
 
 #[cfg(windows)]
 pub use windows_impl::{
-    arm_grace, observe_remote_voice_f5, remote_voice_activity_within, set_link_guard_active,
-    set_remote_hid_activity_notify, set_session_active, VoiceKeySuppressor,
+    arm_grace, observe_remote_key, observe_remote_voice_f5, remote_key_activity_within,
+    remote_voice_activity_within, set_link_guard_active, set_remote_hid_activity_notify,
+    set_session_active, VoiceKeySuppressor,
 };
 
 #[cfg(windows)]

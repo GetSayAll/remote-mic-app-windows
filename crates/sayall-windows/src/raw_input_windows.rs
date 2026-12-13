@@ -973,6 +973,12 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             // Raw Input 在同一进程内每种设备类只能注册一个接收窗口；由本
             // 主监听器统一把已归因的小米遥控器语音 F5 转发给抑制器与
             // BLE 立即重连逻辑，避免第二个注册窗口相互覆盖。
+            // 任意已归因的遥控器按下沿都刷新「遥控器此刻在工作」证据（2026-12-13：
+            // 用户按 OK 键唤醒，提示写的却是「按任意键」）。唤醒重连仍只给语音 F5，
+            // 避免方向键长按的 typematic 重复沿灌满重连消息队列。
+            if event.is_pressed() {
+                crate::key_suppressor::observe_remote_key();
+            }
             if event.virtual_key == 0x74 {
                 let pressed = event.is_pressed();
                 let wake_reconnect = voice_f5_wake_edge(context.remote_voice_f5_pressed, pressed);
