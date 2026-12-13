@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "product": "windows",
-  "updatedAt": "2026-12-10",
+  "updatedAt": "2026-12-13",
   "entries": [
     {
       "id": "2026-11-24-windows-1-9-7",
@@ -122,6 +122,30 @@
         "en": "Windows 1.9.89 feature and stability updates."
       },
       "href": "https://github.com/GetSayAll/remote-mic-app-windows/releases/tag/v1.9.89"
+    },
+    {
+      "id": "2026-12-13-windows-1-9-90",
+      "order": 1,
+      "date": "2026-12-13",
+      "categories": [
+        "windows"
+      ],
+      "tag": {
+        "zh": "预览版",
+        "en": "Preview"
+      },
+      "version": "1.9.90",
+      "channel": "preview",
+      "featured": false,
+      "title": {
+        "zh": "Windows 1.9.90 预览版",
+        "en": "Windows 1.9.90 Preview"
+      },
+      "summary": {
+        "zh": "首次设置与连接页现在可以选择「按住说话」快捷键，新增「Ctrl + Win」选项；之前保存过的快捷键会优先恢复，保存失败时会提示并恢复原选择。",
+        "en": "Windows 1.9.90 feature and stability updates."
+      },
+      "href": "https://github.com/GetSayAll/remote-mic-app-windows/releases/tag/v1.9.90"
     }
   ]
 }
