@@ -59,7 +59,8 @@
 - 安装脚本：自建 `install-service.log`（步骤 + 结果）；驱动确保改为
   `Start-Process -RedirectStandardOutput/-RedirectStandardError`，
   完整保留崩溃输出（`driver-install.out.txt` / `.err.txt`）；
-  失败时记录 `result=failed step=<step>`。
+  失败时记录 `result=failed step=<step>`；崩溃后自动重试一次（HIDMaestro
+  支持从"已注册设备但驱动未装"的中断态续装）。
 - 迁移加固：旧 perUser 安装在 HKCU 卸载项缺失时按默认目录兜底清理，
   并移除旧自启动与快捷方式；结果写入
   `%ProgramData%\SayAll\install-migration.log`（固定标记，不含用户路径）。

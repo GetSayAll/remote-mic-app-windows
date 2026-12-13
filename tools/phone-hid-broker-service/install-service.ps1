@@ -350,16 +350,24 @@ function Invoke-DriverEnsure([string]$ExecutorExe) {
     $errFile = Join-Path $dataDir "driver-install.err.txt"
     Write-StepLog "driver_ensure start"
     $code = 1
-    try {
-        $proc = Start-Process -FilePath $ExecutorExe -ArgumentList "--install-driver" -NoNewWindow -Wait -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-        $code = $proc.ExitCode
-    } catch {
-        Write-StepLog ("driver_ensure launch_failed error=" + $_.Exception.Message)
-        throw ("USB/IP driver ensure failed to start: " + $_.Exception.Message)
+    # A crash can leave the host-controller devnode registered with no driver;
+    # HIDMaestro finishes such an interrupted install on the next run, so one
+    # bounded retry is safe and may recover without a reboot (2026-12-13).
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        Write-StepLog ("driver_ensure attempt=" + $attempt)
+        try {
+            $proc = Start-Process -FilePath $ExecutorExe -ArgumentList "--install-driver" -NoNewWindow -Wait -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+            $code = $proc.ExitCode
+        } catch {
+            Write-StepLog ("driver_ensure launch_failed error=" + $_.Exception.Message)
+            throw ("USB/IP driver ensure failed to start: " + $_.Exception.Message)
+        }
+        Write-StepLog ("driver_ensure exit=" + $code + " attempt=" + $attempt)
+        if ($code -eq 0) { break }
+        if ($attempt -lt 2) { Start-Sleep -Seconds 2 }
     }
     $stdout = if (Test-Path -LiteralPath $outFile) { [IO.File]::ReadAllText($outFile) } else { "" }
     $stderr = if (Test-Path -LiteralPath $errFile) { [IO.File]::ReadAllText($errFile) } else { "" }
-    Write-StepLog ("driver_ensure exit=" + $code)
     if ($stdout.Trim()) { Write-StepLog ("driver_stdout=" + $stdout.Trim()) }
     if ($stderr.Trim()) { Write-StepLog ("driver_stderr=" + $stderr.Trim()) }
     $combined = ($stdout + "`n" + $stderr).Trim()

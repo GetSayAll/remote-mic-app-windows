@@ -7003,6 +7003,7 @@ mod tests {
             "RedirectStandardOutput",
             "RedirectStandardError",
             "driver_stderr=",
+            "driver_ensure attempt=",
             "result=failed step=",
         ] {
             assert!(
