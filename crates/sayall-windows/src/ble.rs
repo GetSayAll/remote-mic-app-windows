@@ -4340,12 +4340,6 @@ impl PendingBleConnection {
         self.device.as_ref().expect("pending BLE device is owned")
     }
 
-    fn service(&self) -> &GattDeviceService {
-        self.service
-            .as_ref()
-            .expect("pending GATT service is owned")
-    }
-
     fn audio(&self) -> &GattCharacteristic {
         self.audio
             .as_ref()
@@ -4850,6 +4844,9 @@ impl BleSession {
             snapshot.remote_token = Some(crate::device_token(device_id));
             snapshot.last_error = None;
         }
+        // 一次枚举取回 transmit/audio/control 三个特征（2026-12-13 现场：逐 UUID
+        // 的 Uncached 查询每次约 145ms，三次串起来把「见到广告 → 可用」拖到 2.8 秒）。
+        // 探测语义不变：枚举本身走 Uncached，仍是对 ATT 可达性的真实验证。
         let service_result =
             connect_stage(reconnecting, reconnect_attempt, "service_discovery", || {
                 gatt_discovery::discover_atvv_service(
@@ -4858,7 +4855,7 @@ impl BleSession {
                     SERVICE_UUID,
                     connection_generation,
                     reconnect_attempt,
-                    |service| find_characteristic(service, TRANSMIT_UUID, "transmit"),
+                    enumerate_atvv_characteristics,
                 )
             });
         if let Err(error) = &service_result {
@@ -4872,14 +4869,16 @@ impl BleSession {
                 error,
             ));
         }
-        let (service, transmit) = service_result?;
+        let (service, characteristics) = service_result?;
         pending.service = Some(service);
-        pending.transmit = Some(transmit);
+        pending.transmit = Some(characteristics.transmit);
+        // 下面的两步仍保留独立阶段日志（诊断口径不变），但特征已在枚举里取回，
+        // 不再各发一次 Uncached 查询。
         let audio_result = connect_stage(
             reconnecting,
             reconnect_attempt,
             "characteristic_audio",
-            || find_characteristic(pending.service(), AUDIO_UUID, "audio"),
+            || Ok::<_, PlatformError>(characteristics.audio),
         );
         if let Err(error) = &audio_result {
             gatt_note(connect_link_state_note(
@@ -4895,7 +4894,7 @@ impl BleSession {
             reconnecting,
             reconnect_attempt,
             "characteristic_control",
-            || find_characteristic(pending.service(), CONTROL_UUID, "control"),
+            || Ok::<_, PlatformError>(characteristics.control),
         );
         if let Err(error) = &control_result {
             gatt_note(connect_link_state_note(
@@ -5054,10 +5053,14 @@ impl BleSession {
             );
             return false;
         };
+        // 电量是 best-effort 增强项：服务与特征都走缓存查询（静态描述符，缓存可靠）。
+        // 2026-12-13 现场：两次 Uncached 查询在连接建立瞬间要 ~0.8 秒，把「可用」
+        // 拖到 2.8 秒；缓存命中后这段降到毫秒级，取不到则照旧回退 60 秒轮询。
         let characteristic = match find_characteristic(
             &service,
             BATTERY_LEVEL_UUID,
             "battery_level",
+            BluetoothCacheMode::Cached,
         ) {
             Ok(characteristic) => characteristic,
             Err(error) => {
@@ -5964,12 +5967,12 @@ fn disable_notifications(characteristic: &GattCharacteristic) -> Result<(), Plat
 
 /// best-effort 定位标准 Battery Service（0x180F）。设备固件没有 BAS、
 /// 服务数量异常或查询失败都返回 None，由调用方回退缓存轮询。
+///
+/// 走 Cached：BAS 是静态服务声明，缓存命中即够；Uncached 在连接建立瞬间
+/// 会再走一次 ATT 服务发现（约 0.7 秒），不值得为电量拖慢「可用」。
 fn find_battery_service(device: &BluetoothLEDevice) -> Option<GattDeviceService> {
     let operation = device
-        .GetGattServicesForUuidWithCacheModeAsync(
-            BATTERY_SERVICE_UUID,
-            BluetoothCacheMode::Uncached,
-        )
+        .GetGattServicesForUuidWithCacheModeAsync(BATTERY_SERVICE_UUID, BluetoothCacheMode::Cached)
         .ok()?;
     let result = wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_find_battery_service").ok()?;
     if result.Status().ok()? != GattCommunicationStatus::Success {
@@ -6023,13 +6026,105 @@ fn read_battery_level_initial(
     }
 }
 
+/// ATVV 服务的三个特征。一次枚举取回，连接路径不再为每个 UUID 各发一次
+/// Uncached 查询（2026-12-13 现场：三次查询串起来约 1 秒）。
+struct AtvvCharacteristics {
+    transmit: GattCharacteristic,
+    audio: GattCharacteristic,
+    control: GattCharacteristic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AtvvCharacteristicRole {
+    Transmit,
+    Audio,
+    Control,
+}
+
+/// ATVV 服务里每个 UUID 的角色（纯映射，单测覆盖）。
+fn atvv_role_for_uuid(uuid: GUID) -> Option<AtvvCharacteristicRole> {
+    if uuid == TRANSMIT_UUID {
+        Some(AtvvCharacteristicRole::Transmit)
+    } else if uuid == AUDIO_UUID {
+        Some(AtvvCharacteristicRole::Audio)
+    } else if uuid == CONTROL_UUID {
+        Some(AtvvCharacteristicRole::Control)
+    } else {
+        None
+    }
+}
+
+/// 一次 Uncached 枚举取回 ATVV 三个特征。
+///
+/// 保留 Uncached：这一步同时承担「服务对象真的可达」的探测职责（`gatt_discovery`
+/// 的 cached 路径曾出现 `service_count=1` 但特征全部 `gatt_unreachable`）。
+fn enumerate_atvv_characteristics(
+    service: &GattDeviceService,
+) -> Result<AtvvCharacteristics, PlatformError> {
+    let started = Instant::now();
+    let operation = service
+        .GetCharacteristicsWithCacheModeAsync(BluetoothCacheMode::Uncached)
+        .map_err(windows_error)?;
+    let result = wait_async(
+        operation,
+        GATT_DISCOVERY_TIMEOUT,
+        "gatt_find_atvv_characteristics",
+    )?;
+    require_success(result.Status().map_err(windows_error)?, "发现 ATVV 特征")?;
+    let characteristics = result.Characteristics().map_err(windows_error)?;
+    let count = characteristics.Size().map_err(windows_error)?;
+    let mut transmit = None;
+    let mut audio = None;
+    let mut control = None;
+    for index in 0..count {
+        let Ok(characteristic) = characteristics.GetAt(index) else {
+            continue;
+        };
+        let Ok(uuid) = characteristic.Uuid() else {
+            continue;
+        };
+        match atvv_role_for_uuid(uuid) {
+            Some(AtvvCharacteristicRole::Transmit) if transmit.is_none() => {
+                transmit = Some(characteristic);
+            }
+            Some(AtvvCharacteristicRole::Audio) if audio.is_none() => {
+                audio = Some(characteristic);
+            }
+            Some(AtvvCharacteristicRole::Control) if control.is_none() => {
+                control = Some(characteristic);
+            }
+            _ => {}
+        }
+    }
+    gatt_note(format!(
+        "ble_atvv_characteristics phase=enumerated terminal_result={} count={count} transmit={} audio={} control={} elapsed_ms={}",
+        if transmit.is_some() && audio.is_some() && control.is_some() {
+            "passed"
+        } else {
+            "failed"
+        },
+        transmit.is_some(),
+        audio.is_some(),
+        control.is_some(),
+        started.elapsed().as_millis()
+    ));
+    Ok(AtvvCharacteristics {
+        transmit: transmit.ok_or(PlatformError::VoiceCharacteristicMissing("transmit"))?,
+        audio: audio.ok_or(PlatformError::VoiceCharacteristicMissing("audio"))?,
+        control: control.ok_or(PlatformError::VoiceCharacteristicMissing("control"))?,
+    })
+}
+
+/// 按 UUID 取特征。`cache` 由调用方决定：ATVV 主路径必须 Uncached（缓存命中
+/// 不代表 ATT 可达），电量这类 best-effort 增强项可用 Cached。
 fn find_characteristic(
     service: &GattDeviceService,
     uuid: GUID,
     label: &'static str,
+    cache: BluetoothCacheMode,
 ) -> Result<GattCharacteristic, PlatformError> {
     let operation = service
-        .GetCharacteristicsForUuidWithCacheModeAsync(uuid, BluetoothCacheMode::Uncached)
+        .GetCharacteristicsForUuidWithCacheModeAsync(uuid, cache)
         .map_err(windows_error)?;
     let result = wait_async(
         operation,
@@ -6348,6 +6443,25 @@ mod tests {
         assert!(should_log_voice_gain(Some((1, 0.0)), 1, 24.0));
         assert!(!should_log_voice_gain(Some((1, 24.0)), 1, 24.0));
         assert!(should_log_voice_gain(Some((1, 24.0)), 2, 24.0));
+    }
+
+    #[test]
+    fn atvv_service_uuid_maps_to_exactly_one_role() {
+        // 一次枚举后按 UUID 分派；三个 ATVV 特征必须互斥，其他特征不参与。
+        assert_eq!(
+            atvv_role_for_uuid(TRANSMIT_UUID),
+            Some(AtvvCharacteristicRole::Transmit)
+        );
+        assert_eq!(
+            atvv_role_for_uuid(AUDIO_UUID),
+            Some(AtvvCharacteristicRole::Audio)
+        );
+        assert_eq!(
+            atvv_role_for_uuid(CONTROL_UUID),
+            Some(AtvvCharacteristicRole::Control)
+        );
+        assert_eq!(atvv_role_for_uuid(SERVICE_UUID), None);
+        assert_eq!(atvv_role_for_uuid(BATTERY_LEVEL_UUID), None);
     }
 
     #[test]

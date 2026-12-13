@@ -1,5 +1,21 @@
 # TODO
 
+## 连接握手耗时（2026-12-13 用户现场「这次连接用了好久」，握手段已优化）
+
+- [x] 根因：三个 ATVV 特征各发一次 Uncached 查询（~145 ms/次），电量又在
+  `BleSession::connect` 返回前同步做了两次 Uncached 服务/特征查询（~0.8 s），
+  把「见到广告 → 就绪」拖到 2.8 s。详见
+  `Bugs/2026-12-13-connect-handshake-latency.md`。
+- [x] 一次 `GetCharacteristicsWithCacheModeAsync(Uncached)` 枚举三特征并按 UUID 分派；
+  `characteristic_audio/control` 阶段保留日志、耗时归零。新增日志
+  `ble_atvv_characteristics phase=enumerated ...`。
+- [x] 电量服务/特征改 Cached（best-effort，取不到照旧回退 60 秒缓存轮询）。
+- [ ] `deferred`：真机验证「按键唤醒 → 界面就绪 ≤ 3 秒」；判据是下一轮日志里
+  `ble_connect completed elapsed_ms` 与 `ble_atvv_characteristics elapsed_ms`。
+- [ ] 未覆盖：启动首轮在 `link_status=disconnected` 上盲做 Uncached 服务发现，
+  白等 7.7 s 才失败（本轮不改——先扫描会在「已被 Windows 连上因此不广播」的
+  场景被缺席门误判，最长 40 秒不建链）。
+
 ## 唤醒后第一次按语音键没反应（2026-12-12/13 用户现场，已收敛）
 
 - [x] 根因：遥控器用语音键唤醒时，按下那一刻 ATVV 通道还不存在（TX 订阅要等到
