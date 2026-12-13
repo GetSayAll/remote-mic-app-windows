@@ -31,6 +31,12 @@ internal static class RelayProtocol
 
     public const string AppPipePrefix = "SayAll.PhoneDoubao.v1.";
     public const string RelayPipePrefix = "SayAll.PhoneDoubaoRelay.v1.";
+    /// <summary>
+    /// 动作注入通道（D2 × UIPI，2026-12-13）：应用侧创建
+    /// <c>SayAll.ActionInject.v1.&lt;pid&gt;</c>，SYSTEM 侧按 relay.allow 校验属主后
+    /// 反连并用虚拟 HID 键盘提交映射动作（管理员窗口前台时不受 UIPI 限制）。
+    /// </summary>
+    public const string ActionInjectPipePrefix = "SayAll.ActionInject.v1.";
     public const string DefaultTokenDirectory = @"C:\ProgramData\SayAllService";
     public const string DefaultTokenFileName = "relay.token";
 
@@ -110,7 +116,10 @@ internal static class RelayProtocol
     /// Used by the executor's `--relay auto` discovery so the service survives holder
     /// restarts without re-registration.
     /// </summary>
-    public static int DiscoverHolderPid()
+    public static int DiscoverHolderPid() => DiscoverPipePid(RelayPipePrefix);
+
+    /// <summary>按管道前缀发现最新（pid 最大）的持有者；0 = 无。</summary>
+    public static int DiscoverPipePid(string prefix)
     {
         try
         {
@@ -118,9 +127,9 @@ internal static class RelayProtocol
             foreach (var path in Directory.GetFiles(@"\\.\pipe\"))
             {
                 var name = Path.GetFileName(path);
-                if (!name.StartsWith(RelayPipePrefix, StringComparison.OrdinalIgnoreCase))
+                if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (int.TryParse(name.AsSpan(RelayPipePrefix.Length), out var pid) && pid > best)
+                if (int.TryParse(name.AsSpan(prefix.Length), out var pid) && pid > best)
                     best = pid;
             }
             return best;

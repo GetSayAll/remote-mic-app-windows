@@ -43,3 +43,17 @@ dotnet run --project tools/phone-hid-broker-tests -c Release
 最后一条加 `-Scm` 需管理员，仅注册唯一命名的无 HID 夹具服务，验证三轮启停和子进程退出；不操作现有语音服务。安装状态机矩阵的 SCM 接口是模拟的，不能代替现有服务换版测试。
 
 服务当前有锁屏观察、睡眠事件订阅和断链释放；多用户/RDP、纯不锁屏待机及第三方输入法效果须分别验收。具体本机证据与未覆盖项见 [WindowsPhoneDoubao](../../Testing/WindowsPhoneDoubao.md)。
+
+## 动作注入通道（D2 × UIPI，2026-12-13）
+
+`PhoneHidBroker.exe` 在 `--relay` 模式下并行维护第二条通道：应用创建
+`\\.\pipe\SayAll.ActionInject.v1.<pid>`，broker 按同一个 `relay.allow`
+（路径 + SHA-256）校验属主、反连并出示 `relay.token` hello，随后把
+`T` + mods/hold/usages 请求经 HIDMaestro 虚拟键盘提交为“按下 → 保持 → 释放”。
+
+- 用途：D2 改绑后映射动作由应用注入复现；应用为普通权限时，管理员窗口前台的
+  SendInput 会被 UIPI 静默丢弃，本通道与物理键盘等价、不受 UIPI 限制。
+- 与语音 hold 共用键盘槽位：语音按住期间注入请求最多等 400ms，超时回 `E`
+  （busy，不排队、不打断语音）；注入 always-release，崩溃不挂键。
+- 协议与边界见 `docs/investigations/2026-12-13-d2-uipi-action-injection-service.md`，
+  单测在 `tools/phone-hid-broker-tests`（Action injection protocol tests）。

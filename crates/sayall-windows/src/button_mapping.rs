@@ -2918,10 +2918,44 @@ fn fire_gesture(
                     let chord = KeyChord {
                         keys: vec![native],
                     };
+                    let target_handle = crate::input_target::capture_target();
+                    let echo_before = crate::key_gate::injected_event_count();
                     match injector.tap(&chord) {
-                        Ok(()) => crate::ble::gatt_note(format!(
-                            "map_native_replay result=ok button={button:?} trigger={trigger:?} key={native:?}"
-                        )),
+                        Ok(()) => {
+                            let echo = observe_injection_echo(echo_before);
+                            if echo.count == 0 {
+                                let target = crate::input_target::probe_captured(target_handle);
+                                let hook_calls_total = crate::key_gate::hook_calls_total();
+                                let gate_alive = crate::key_gate::is_gate_thread_alive();
+                                // D2 × UIPI：SendInput 未被回声证实且目标为高完整性/
+                                // 未知（门控存活）时由 SYSTEM 服务经虚拟 HID 回注。
+                                if crate::service_inject::should_escalate(
+                                    target.integrity,
+                                    gate_alive,
+                                ) {
+                                    match crate::service_inject::tap_chord(&chord) {
+                                        Ok(()) => crate::ble::gatt_note(format!(
+                                            "map_native_replay result=via_service echo_delta=0 button={button:?} trigger={trigger:?} key={native:?} integrity={} hook_calls_total={hook_calls_total}",
+                                            target.integrity
+                                        )),
+                                        Err(reason) => crate::ble::gatt_note(format!(
+                                            "map_native_replay result=service_err reason={reason} button={button:?} trigger={trigger:?} key={native:?} integrity={}",
+                                            target.integrity
+                                        )),
+                                    }
+                                } else {
+                                    crate::ble::gatt_note(format!(
+                                        "map_native_replay result=ok echo_delta=0 button={button:?} trigger={trigger:?} key={native:?} integrity={}",
+                                        target.integrity
+                                    ));
+                                }
+                            } else {
+                                crate::ble::gatt_note(format!(
+                                    "map_native_replay result=ok echo_delta={} button={button:?} trigger={trigger:?} key={native:?}",
+                                    echo.count
+                                ));
+                            }
+                        }
                         Err(error) => {
                             crate::ble::gatt_note(format!(
                                 "map_native_replay result=err button={button:?} error_domain=send_input reason=backend_rejected error={error}"
@@ -3090,10 +3124,35 @@ fn fire_gesture(
                         let echo = observe_injection_echo(echo_before);
                         if echo.count == 0 {
                             let target = crate::input_target::probe_captured(target_handle);
+                            let hook_calls_total = crate::key_gate::hook_calls_total();
+                            let gate_alive = crate::key_gate::is_gate_thread_alive();
                             crate::ble::gatt_note(crate::input_target::format_map_target(
                                 &target,
-                                crate::key_gate::hook_calls_total(),
+                                hook_calls_total,
                             ));
+                            // D2 × UIPI（2026-12-13）：SendInput 未被回声证实且目标是
+                            // 高完整性窗口（或读不到完整性但键门控存活——Qoder 类管理员
+                            // 进程）时，改由 SYSTEM 服务经虚拟 HID 提交同一和弦；普通
+                            // 窗口维持进程内注入（有回声校验、无额外往返）。
+                            if crate::service_inject::should_escalate(target.integrity, gate_alive)
+                            {
+                                match crate::service_inject::tap_chord(&chord) {
+                                    Ok(()) => {
+                                        crate::input_target::clear_uipi_blocked();
+                                        crate::ble::gatt_note(format!(
+                                            "map_inject result=via_service echo_delta=0 button={button:?} integrity={} hook_calls_total={hook_calls_total}",
+                                            target.integrity
+                                        ));
+                                        return terminal_action;
+                                    }
+                                    Err(reason) => {
+                                        crate::ble::gatt_note(format!(
+                                            "map_inject result=service_err reason={reason} button={button:?} integrity={} hook_calls_total={hook_calls_total}",
+                                            target.integrity
+                                        ));
+                                    }
+                                }
+                            }
                             // 2026-11-27 现场（拼多多商家版）：目标以管理员身份运行
                             // （high IL）时，SendInput 仍返回满数、GetLastError=0，
                             // 但事件在投递前被 UIPI 丢弃（echo_delta=0）。这里把

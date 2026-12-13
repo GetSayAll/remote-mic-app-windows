@@ -76,6 +76,9 @@ pub mod rc003_etw_pipeline;
 /// 中继管道公共件（token/管道 DACL），手机语音与 ETW 中继共用。
 #[cfg(windows)]
 pub mod relay_common;
+/// 动作注入的 SYSTEM 服务通道（D2 × UIPI：管理员窗口由服务经虚拟 HID 提交）。
+#[cfg(windows)]
+pub mod service_inject;
 /// VB-CABLE 安装检测（服务键；端点是否出现由调用方另行判断）。
 pub mod vb_cable;
 /// 回眸原始录音：WAV 写入、终态清理与 manifest。跨平台可单测，写入只在启用时发生。
@@ -794,6 +797,10 @@ impl Default for WindowsPlatform {
             // 旧路径或明确不可用。
             let virtual_hid = phone_hid::PhoneRelayHost::shared()
                 .map(|host| host as Arc<dyn phone_voice::VirtualHidTrigger>);
+            // 管理员窗口（UIPI）下的动作注入通道：与语音中继同源的鉴权管道，
+            // 服务反连后用虚拟 HID 提交和弦。未安装服务（无 token）时为 None，
+            // 注入路径自动维持现状（SendInput）。
+            let _ = service_inject::ServiceInjectHost::shared();
             let runtime = Arc::new(ble::BleRuntime::new(
                 Arc::clone(&audio),
                 Arc::clone(&usage),
