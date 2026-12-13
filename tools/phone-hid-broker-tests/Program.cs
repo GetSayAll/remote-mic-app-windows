@@ -129,6 +129,19 @@ Console.WriteLine("Relay protocol tests passed");
         if (io4.Replies != "K" || mods != 0x40 || count != 0)
             throw new Exception("inject modifier-only tap failed");
     }
+
+    // 提交抛错：必须回 E 且始终释放（虚拟键盘绝不停在按下态）、槽位归还。
+    using (var slot5 = new SemaphoreSlim(1, 1))
+    using (var io5 = new ScriptedStream(tap)) {
+        var calls = new List<bool>();
+        var failureOutcome = await ActionInjection.ServeAsync(io5, slot5,
+            (_, release) => { calls.Add(release); if (!release) throw new InvalidOperationException("boom"); },
+            CancellationToken.None, _ => { });
+        if (failureOutcome != "upstream" || io5.Replies != "E" || slot5.CurrentCount != 1)
+            throw new Exception($"inject failure path ack/slot wrong: {failureOutcome} {io5.Replies}");
+        if (calls.Count < 2 || calls[0] || !calls[1])
+            throw new Exception("inject failure path did not release the key");
+    }
     Console.WriteLine("Action injection protocol tests passed");
 }
 

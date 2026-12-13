@@ -34,64 +34,75 @@ internal static class ActionInjection
 
     /// <summary>
     /// 反连循环：发现应用管道 → 校验属主 → 连接 → 出示 token → 逐条提交。
-    /// 链路断开后 1s 重试；`prefixed` 前缀由 RelayProtocol.ActionInjectPipePrefix 提供。
+    /// 链路断开后 1s 重试；外层兜底捕获意外异常（服务子进程内不许静默丢任务）。
     /// </summary>
     public static async Task RunAsync(Action<TapRequest, bool> submit, SemaphoreSlim slot,
         byte[] token, string? allowFile, CancellationToken stopping, Action<string> log)
     {
-        var waiting = false;
-        string? lastReject = null;
-        while (!stopping.IsCancellationRequested)
+        try
         {
-            var pid = RelayProtocol.DiscoverPipePid(RelayProtocol.ActionInjectPipePrefix);
-            if (pid > 0)
+            var waiting = false;
+            string? lastReject = null;
+            while (!stopping.IsCancellationRequested)
             {
-                var (verified, reason) = RelayProtocol.VerifyRelayServer(pid, allowFile);
-                if (!verified)
+                var pid = RelayProtocol.DiscoverPipePid(RelayProtocol.ActionInjectPipePrefix);
+                if (pid > 0)
                 {
-                    if (lastReject != reason + ":" + pid)
+                    var (verified, reason) = RelayProtocol.VerifyRelayServer(pid, allowFile);
+                    if (!verified)
                     {
-                        lastReject = reason + ":" + pid;
-                        log($"inject=server-rejected reason={reason} pid={pid}");
+                        if (lastReject != reason + ":" + pid)
+                        {
+                            lastReject = reason + ":" + pid;
+                            log($"inject=server-rejected reason={reason} pid={pid}");
+                        }
+                        try { await Task.Delay(TimeSpan.FromSeconds(1), stopping); }
+                        catch (OperationCanceledException) { break; }
+                        continue;
                     }
-                    try { await Task.Delay(TimeSpan.FromSeconds(1), stopping); }
-                    catch (OperationCanceledException) { break; }
-                    continue;
-                }
-                waiting = false;
-                try
-                {
-                    using var link = BrokerPipe.OpenActionInjectClient(pid);
-                    var hello = new byte[1 + RelayProtocol.TokenLength];
-                    hello[0] = RelayProtocol.TokenHello;
-                    token.CopyTo(hello, 1);
-                    using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping))
+                    waiting = false;
+                    try
                     {
-                        deadline.CancelAfter(TimeSpan.FromSeconds(10));
-                        await link.WriteAsync(hello, deadline.Token);
+                        using var link = BrokerPipe.OpenActionInjectClient(pid);
+                        var hello = new byte[1 + RelayProtocol.TokenLength];
+                        hello[0] = RelayProtocol.TokenHello;
+                        token.CopyTo(hello, 1);
+                        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping))
+                        {
+                            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+                            await link.WriteAsync(hello, deadline.Token);
+                        }
+                        log($"inject=attached pid={pid}");
+                        await ServeAsync(link, slot, submit, stopping, log);
+                        log("inject=closed");
                     }
-                    log($"inject=attached pid={pid}");
-                    await ServeAsync(link, slot, submit, stopping, log);
-                    log("inject=closed");
+                    catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                    catch (Exception error)
+                    {
+                        log($"inject=closed error={error.GetType().Name}");
+                    }
                 }
-                catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+                else if (!waiting)
                 {
-                    break;
+                    waiting = true;
+                    log("inject=waiting no app pipe");
                 }
-                catch (Exception error)
-                {
-                    log($"inject=closed error={error.GetType().Name}");
-                }
+                try { await Task.Delay(TimeSpan.FromSeconds(1), stopping); }
+                catch (OperationCanceledException) { break; }
             }
-            else if (!waiting)
-            {
-                waiting = true;
-                log("inject=waiting no app pipe");
-            }
-            try { await Task.Delay(TimeSpan.FromSeconds(1), stopping); }
-            catch (OperationCanceledException) { break; }
+            log("inject=stopped");
         }
-        log("inject=stopped");
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+            log("inject=stopped");
+        }
+        catch (Exception error)
+        {
+            log($"inject=fatal error={error.GetType().Name}");
+        }
     }
 
     /// <summary>

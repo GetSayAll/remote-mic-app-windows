@@ -4,6 +4,9 @@
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- 本测试只在本机 Windows 上运行（管道/HID 夹具）；链接进来的 broker 源码带
+         Windows 平台标注，跨平台告警在此项目内无意义。 -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../phone-hid-broker/ActionInjection.cs" Link="ActionInjection.cs" />
