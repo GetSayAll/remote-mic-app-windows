@@ -80,6 +80,11 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
       <h4>{{ t("按住遥控器语音键 = {hotkey}", { hotkey: hotkeyLabel }) }}<span class="onboarding-tag">{{ t("本次设置") }}</span></h4>
       <template v-if="vokie && vokie.running">
         <p class="onboarding-ok">{{ t("Vokie 正在运行，这一项可以继续了。") }}</p>
+        <div class="onboarding-chips">
+          <button class="onboarding-chip" type="button" @click="$emit('openVokieSite')">
+            {{ t("打开官网 vokie.com") }}
+          </button>
+        </div>
       </template>
       <template v-else-if="vokie && vokie.installed">
         <p>{{ t("Vokie 已安装但没有运行：打开它，启动后会自动检测。") }}</p>
@@ -94,6 +99,9 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
           </button>
           <button class="onboarding-chip" type="button" @click="$emit('refreshVokie')">
             {{ t("重新检测") }}
+          </button>
+          <button class="onboarding-chip" type="button" @click="$emit('openVokieSite')">
+            {{ t("打开官网 vokie.com") }}
           </button>
         </div>
       </template>
@@ -135,6 +143,11 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
       </template>
       <template v-if="typeless && typeless.running">
         <p class="onboarding-ok">{{ t("Typeless 正在运行，这一项可以继续了。") }}</p>
+        <div class="onboarding-chips">
+          <button class="onboarding-chip" type="button" @click="$emit('openTypelessSite')">
+            {{ t("打开官网 typeless.com") }}
+          </button>
+        </div>
       </template>
       <template v-else-if="typeless && typeless.installed">
         <p>{{ t("Typeless 已安装但没有运行：打开它，启动后会自动检测。") }}</p>
@@ -149,6 +162,9 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
           </button>
           <button class="onboarding-chip" type="button" @click="$emit('refreshTypeless')">
             {{ t("重新检测") }}
+          </button>
+          <button class="onboarding-chip" type="button" @click="$emit('openTypelessSite')">
+            {{ t("打开官网 typeless.com") }}
           </button>
         </div>
       </template>

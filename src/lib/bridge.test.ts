@@ -27,6 +27,7 @@ import {
   openRecommendationsWebsite,
   openTypelessHomepage,
   openVbCableDownloadPage,
+  openVokieHomepage,
   registerCommonPhraseAvailability,
   registerPresetAppNames,
   clearPresetAppNames,
@@ -44,6 +45,7 @@ import {
   takeUpdateCompletedVersion,
   TYPELESS_HOMEPAGE_URL,
   VB_CABLE_DOWNLOAD_URL,
+  VOKIE_HOMEPAGE_URL,
   type AudioPhase,
   type ButtonAction,
   type ConnectionPhase,
@@ -473,6 +475,16 @@ describe("设置页外部入口（官网 / GitHub）", () => {
 
     expect(TYPELESS_HOMEPAGE_URL).toBe("https://www.typeless.com/");
     expect(vi.mocked(openUrl)).toHaveBeenCalledWith(TYPELESS_HOMEPAGE_URL);
+  });
+
+  it("Vokie 官网交给 opener，地址与 capability 白名单逐字一致（对齐 Mac utm_source）", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    vi.mocked(openUrl).mockResolvedValue(undefined);
+
+    await openVokieHomepage();
+
+    expect(VOKIE_HOMEPAGE_URL).toBe("https://vokie.com/?utm_source=sayall.app");
+    expect(vi.mocked(openUrl)).toHaveBeenCalledWith(VOKIE_HOMEPAGE_URL);
   });
 });
 

@@ -1723,6 +1723,16 @@ onUnmounted(() => {
                 {{ toolChordPill("vokie").label }}
               </span>
             </div>
+            <div v-if="vokieInstalled !== false" class="button-row">
+              <button
+                class="secondary-button"
+                type="button"
+                :disabled="openingVokiePage"
+                @click="openVokiePage"
+              >
+                {{ openingVokiePage ? t("正在打开…") : t("打开官网 vokie.com") }}
+              </button>
+            </div>
             <p v-if="vokieCheckMessage" class="tiny muted">{{ vokieCheckMessage }}</p>
           </div>
 
@@ -1836,6 +1846,16 @@ onUnmounted(() => {
             <p class="tiny muted">
               {{ t("Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。") }}
             </p>
+            <div v-if="typelessInstalled !== false" class="button-row">
+              <button
+                class="secondary-button"
+                type="button"
+                :disabled="openingTypelessPage"
+                @click="openTypelessPage"
+              >
+                {{ openingTypelessPage ? t("正在打开…") : t("打开官网 typeless.com") }}
+              </button>
+            </div>
             <p v-if="typelessCheckMessage" class="tiny muted">{{ typelessCheckMessage }}</p>
           </div>
 

@@ -56,7 +56,7 @@ export const SHARE_WEBSITE_URL = "https://sayall.app/?from=win_share";
  * 同样是 opener 白名单的键：新增 URL 必须同步
  * `src-tauri/capabilities/default.json` 与 `bridge.test.ts` 的白名单断言。
  */
-export const VOKIE_HOMEPAGE_URL = "https://vokie.com/";
+export const VOKIE_HOMEPAGE_URL = "https://vokie.com/?utm_source=sayall.app";
 
 /**
  * Typeless 官网（2026-11-29）：未安装时的安装入口。
