@@ -182,7 +182,8 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
           {{ t(option.label) }}
         </button>
       </div>
-      <p class="onboarding-muted">{{ t("工具里把麦克风选为 CABLE Output。") }}</p>
+      <p class="onboarding-muted">{{ t("推荐使用支持语音输入功能的输入法；在工具里把麦克风选为 CABLE Output。") }}</p>
+      <p class="onboarding-muted">{{ t("如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。") }}</p>
     </div>
 
     <p v-if="message" class="onboarding-muted">{{ message }}</p>

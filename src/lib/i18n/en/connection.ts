@@ -4,6 +4,8 @@ export default {
   "未捕获到按键，请重新录入。": "No keys captured. Try recording again.",
   "检测中…": "Checking…",
   "请确保语音输入工具使用相同的快捷键，并避免与其他应用冲突。": "Use the same shortcut in your voice input tool and avoid conflicts with other apps.",
+  "如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。":
+    "If you use an input method for voice input, switch to it manually first, or turn on its global shortcut or global voice activation in its settings.",
   "Vokie 没有运行：按住遥控器语音键不会唤起它。打开 Vokie 后再试。": "Vokie is not running. Open Vokie and try again.",
   "操作没有完成，请稍后重试。": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",

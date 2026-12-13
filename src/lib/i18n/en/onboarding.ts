@@ -219,7 +219,10 @@ export default {
     "In Vokie, set the microphone to CABLE Output and keep the shortcut on Right Alt.",
   "选与该工具里一致的语音键；选「不按键」只把声音送到 CABLE，不替它按键：":
     "Choose the same voice trigger key as in the app. “No key” sends audio to CABLE without pressing anything:",
-  "工具里把麦克风选为 CABLE Output。": "In the app, set the microphone to CABLE Output.",
+  "推荐使用支持语音输入功能的输入法；在工具里把麦克风选为 CABLE Output。":
+    "An input method with voice input support is recommended; set the microphone to CABLE Output in the tool.",
+  "如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。":
+    "If the tool is an input method, switch to it first, or turn on its global shortcut or global voice activation.",
   "先为「其他工具」选一个语音键。": "Choose a voice trigger key for Other App first.",
   "右 Alt": "Right Alt",
   "左 Alt": "Left Alt",

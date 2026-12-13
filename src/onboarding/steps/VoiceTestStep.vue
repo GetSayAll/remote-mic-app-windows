@@ -18,6 +18,8 @@ const props = defineProps<{
   audioText: string;
   /** Typeless：语音键是「按一下开始、再按一下结束」，文案与等待状态随之切换。 */
   tapMode: boolean;
+  /** 其他工具：核对卡追加输入法提示（切换输入法 / 全局快捷键 / 全局唤起语音）。 */
+  inputMethodHint: boolean;
 }>();
 
 const checklist = computed(() => {
@@ -26,6 +28,9 @@ const checklist = computed(() => {
     t("麦克风选 CABLE Output（在“{tool}”的语音输入设置里）。", { tool: props.toolLabel }),
   );
   items.push(t("工具里的语音键和这次设置一致（{hotkey}）。", { hotkey: props.hotkeyText }));
+  if (props.inputMethodHint) {
+    items.push(t("如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。"));
+  }
   return items;
 });
 

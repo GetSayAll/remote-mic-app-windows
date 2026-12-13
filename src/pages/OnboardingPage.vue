@@ -2802,6 +2802,7 @@ async function retryVoiceTest(): Promise<void> {
             :hotkey-text="hotkeyLabel"
             :audio-text="voiceAudioText"
             :tap-mode="voiceToolTapMode"
+            :input-method-hint="stagedTool === 'other'"
             @input="onVoiceInput"
             @focus="onVoiceBoxFocus"
             @blur="onVoiceBoxBlur"

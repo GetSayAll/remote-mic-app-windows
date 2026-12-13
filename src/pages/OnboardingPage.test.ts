@@ -1824,9 +1824,11 @@ describe("Onboarding voice test step", () => {
     // 2026-10-05 要求：通过提示用绿色成功样式 + 对勾。
     expect(wrapper.find(".onboarding-card.success .onboarding-success .ok-mark").exists()).toBe(true);
     // 2026-10-05 改版定稿：核对卡是提示行（编号），不设勾选框——通过判据只有真实文字上屏。
-    expect(wrapper.text()).toContain("按你选的工具核对两件事");
+    // 2026-12-13（对齐 Mac #1359）：其他工具追加「输入法需先切换 / 全局快捷键 / 全局唤起语音」提示。
+    expect(wrapper.text()).toContain("按你选的工具核对三件事");
     expect(wrapper.text()).toContain("其他工具");
     expect(wrapper.text()).toContain("麦克风选 CABLE Output（在“其他工具”的语音输入设置里）。");
+    expect(wrapper.text()).toContain("如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。");
     expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0);
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("data-gate-ready")).toBe("true");

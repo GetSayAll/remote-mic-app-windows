@@ -1887,7 +1887,8 @@ onUnmounted(() => {
             {{ voiceHotkeyMessage }}
           </p>
           <div v-if="voiceInputTool !== 'typeless'" class="info-callout callout-small">
-            {{ t("请确保语音输入工具使用相同的快捷键，并避免与其他应用冲突。") }}
+            {{ t("请确保语音输入工具使用相同的快捷键，并避免与其他应用冲突。") }}<br />
+            {{ t("如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。") }}
           </div>
         </section>
 
