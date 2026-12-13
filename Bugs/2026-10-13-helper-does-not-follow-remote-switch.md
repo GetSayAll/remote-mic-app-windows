@@ -2,7 +2,7 @@
 
 - 发现日期：2026-10-13（Andy 提出："断一支、连另一支，是不是应该重选宿主？"——当场从代码确认成立）
 - 状态：已修复（助手侧自愈 + 两侧日志）；**真机复验 deferred**（需要换机 + 提权助手）
-- 影响范围：开「全按键支持」时换遥控器；对豆包尤其致命（见下）
+- 影响范围：开「全按键支持」时换遥控器；对输入法 A尤其致命（见下）
 - 功能点：助手宿主定位（`hardware/RC003/helper`：`resolve_target` / `Enum` 宿主选择）、
   报告层改写、应用侧 `remote_target` 目标发布
 
@@ -16,10 +16,10 @@
   `main()` 里调用一次，主循环与 `serve_connection` 里没有任何复查）。
 - 换一支遥控器后，新遥控器由**另一个 `WUDFHost.exe` 进程**承载：旧宿主上继续改写报告
   没有任何作用。
-- 应用侧那条兜底（`send_input` 注入右 Alt）对**豆包无效**：豆包的 IME 服务在全局 LL 钩子里
+- 应用侧那条兜底（`send_input` 注入右 Alt）对**输入法 A无效**：输入法 A的 IME 服务在全局 LL 钩子里
   首查 `LLKHF_INJECTED`，命中即透传丢弃（见
   `docs/investigations/2026-09-04-avoid-driver-signing-input-paths.md`，字节级逆向 + 独立复现）。
-  ⇒ 报告层一失效，豆包必不出字；微信输入法不检查 `LLKHF_INJECTED`，所以它不受这条影响。
+  ⇒ 报告层一失效，输入法 A必不出字；指定输入法 B不检查 `LLKHF_INJECTED`，所以它不受这条影响。
 
 ## 修复
 
@@ -31,8 +31,8 @@
    断开（清空目标）不动手、重复值不动手、目录写入交错去抖（连续两次看到同一新地址才动）。
 2. **两侧日志**：
    - 助手：`[RETARGET] event=restart|restarted|restart_failed`；
-   - 应用：报告层没生效且工具是豆包时单列一行
-     `voice_path fallback session=N tool=doubao reason=report_layer_inactive note=tool_ignores_injected_keys`
+   - 应用：报告层没生效且工具是输入法 A时单列一行
+     `voice_path fallback session=N tool=imea reason=report_layer_inactive note=tool_ignores_injected_keys`
      ——"按住没反应"的报障可一眼归因到路径而不是输入法。
 3. 应用侧不需要新协议：目标文件本来就是每次连接/恢复时发布的（日志 `remote_target action=published`），
    助手读同一个文件（同源格式）。
@@ -50,13 +50,13 @@
   → `14:55:21.4 event=restarted child_spawned=true` → 新实例 `[REG] … 按主程序目标地址消歧
   candidates=2 target_matched=1` → `[HOST] pid=12544 WUDFHost.exe` → `[EXCLUSIVE] verdict=exclusive_rc003_host`
   → `[APP-BRIDGE] connected` → `synth:frame replace ok`；随后两次语音 `path=report_layer`、
-  `mic=observed`（豆包出字），全程**未**关开「全按键支持」。轮询路径的这组证据即上表；
+  `mic=observed`（输入法 A出字），全程**未**关开「全按键支持」。轮询路径的这组证据即上表；
   即时路径（`R` 行）为当日晚追加，待下一轮真机复核（预期换机后 1 秒内出现
   `[RETARGET] event=request` + `trigger=app` 的 restart 行）。
 - 应用：`cargo fmt --all -- --check`、`cargo test -p sayall-windows --lib`、`cargo check --workspace`、
   `cargo check -p sayall-windows-app --features runtime-simulation` passed。
 - **deferred（真机）**：甲→乙换机后，助手日志应出现 `[RETARGET] event=restart`，新实例的 `[REG]`
-  应按新目标选到新宿主；随后按语音键应 `path=report_layer`（豆包能出字），且**不需要**关开开关。
+  应按新目标选到新宿主；随后按语音键应 `path=report_layer`（输入法 A能出字），且**不需要**关开开关。
   还需要覆盖：换回甲支、连续换机、只断开不换（不应重启）。
 
 ## 修复引入的回归与再修复（同日 23:10，真机日志实证）
@@ -71,7 +71,7 @@
 15:10:49.122 voice_attempt path=send_input → voice_path fallback … tool_ignores_injected_keys
 ```
 
-净效果是换机后**一个助手都不剩**（比原缺陷更糟）——豆包因此拉不起来。修复：
+净效果是换机后**一个助手都不剩**（比原缺陷更糟）——输入法 A因此拉不起来。修复：
 `bind_listener` 改为**有界重试**（3 s / 150 ms，`[WAIT] event=listen_retry … outcome=bound`），
 把交接期的端口竞争让过去；真正的"另一个实例在跑"仍会在预算耗尽后按原样 `[STOP]` 退出，
 单实例语义不变。应用侧的 `auto_trigger`（`reason=helper_disconnected`）是这条链路的既有兜底，

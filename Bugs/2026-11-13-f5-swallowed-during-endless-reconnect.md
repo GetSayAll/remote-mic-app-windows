@@ -62,13 +62,13 @@
 
 - 解除屏蔽/唤醒后：`raw_input device_change action=device_arrived` →
   `ble_connect ... terminal_result=passed` → `voice_f5_guard active=false`。
-- 按住语音键：`voice_attempt tool=doubao path=report_layer synth=0x00E6
+- 按住语音键：`voice_attempt tool=imea path=report_layer synth=0x00E6
   synth_confirmed=true`；`audio_session begin/finish terminal_result=passed`；
   `voice_audio_rate result=full`；`voice_verify ... f5_edges=0 f5_leaked=0
-  f5_key_down=false`（采样窗内 `verdict=not_reacted` 是豆包观测盲区）；
+  f5_key_down=false`（采样窗内 `verdict=not_reacted` 是输入法 A观测盲区）；
   `voice_heal ... skipped=reacted_late`；`voice_synth_guard ... key_down=false
   action=none`。
-- 操作人确认豆包语音条/文字出现，记事本无时间戳、桌面无刷新。`passed`。
+- 操作人确认输入法 A语音条/文字出现，记事本无时间戳、桌面无刷新。`passed`。
 - 说明：本轮「全按键支持」开启，语音键在报告层被清掉/替换，因此第二段没有
   `suppressor_ask dir=down swallow=1`；以可见出字和 `f5_leaked=0` 为准。
 

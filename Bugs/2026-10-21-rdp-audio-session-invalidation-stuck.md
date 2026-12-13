@@ -57,7 +57,7 @@ RDP 是强相关触发条件，但尚未受控复现；修复针对 `AUDCLNT_E_D
 
 安装包 SHA-256 `6e0d9020…`，内嵌 `source_revision=66b8821`；启动日志出现 `audio_session event=disconnect_subscribe result=passed`。
 
-- **方案 A（切走豆包麦克风）没有复现**：VB-CABLE 在没有消费端时仍会排空，11.5 秒会话提交 180480 个样本，`finish passed`，没有 `queue_overflow`。
+- **方案 A（切走输入法 A麦克风）没有复现**：VB-CABLE 在没有消费端时仍会排空，11.5 秒会话提交 180480 个样本，`finish passed`，没有 `queue_overflow`。
 - **方案 B（禁用/启用端点）没有让旧客户端失效**：禁用窗口内的会话仍 `begin passed`、提交 95520 个样本。PnP 切换不足以让该驱动作废旧 `IAudioClient`。
 - **重启 Windows 音频服务**可靠触发：`13:33:18.726 audio_session attempt_id=1 event=disconnected reason=server_shutdown retryable=true`。
 - 下一次短按语音键：

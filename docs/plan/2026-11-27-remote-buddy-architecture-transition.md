@@ -7,31 +7,31 @@
 - 状态：开发计划。本文定义迁移目标、交付顺序与验收条件。手机首版（1A）已交付并在真机通过；实体语音（1B/1C）与按键（Phase 2）新路径尚待实现和真机验收。
 - 修订：2026-12-04。SayAll 主线 [`276b63e4`](https://github.com/GetSayAll/remote-mic-app-windows/commit/276b63e466229a0cc6b2b37b62c8763589e70c34)，Remote Buddy Windows [`b05f38b`](https://github.com/zfdang/remote-buddy-windows/tree/b05f38bc7fe5138e82528e0493804e41f9c8a80d)。
 - 交付范围：Windows 公开宿主、私有移动端运行时接线、可选机器级组件、安装与更新。产品继续支持小米 RC001、RC003 和已配对的 SayAll 移动端。
-- 路线：先交付 iPhone 在 Windows 上使用豆包，再迁实体遥控器语音和普通键、三键。目标是已支持的系统和型号在全新安装时可用新路径完成日常操作。升级用户按能力交接，最后退役旧 Helper。
+- 路线：先交付 iPhone 在 Windows 上使用输入法 A，再迁实体遥控器语音和普通键、三键。目标是已支持的系统和型号在全新安装时可用新路径完成日常操作。升级用户按能力交接，最后退役旧 Helper。
 - 系统下限沿用已定方案：新架构最低 Windows 10 1903 x64，Windows 11 ARM64 独立验收。提高安装器下限前须先保护 1809 旧客户端的更新入口（§6.3）。
 
 ## 0. 评审修订摘要
 
 | 评审意见 | 本计划的处理 |
 |---|---|
-| P1 豆包缺少运行时权限设计 | 新增 §6.1：独立高权限 HIDMaestro broker、服务/pipe 安全、标准用户首按验收、失败回退 |
+| P1 输入法 A缺少运行时权限设计 | 新增 §6.1：独立高权限 HIDMaestro broker、服务/pipe 安全、标准用户首按验收、失败回退 |
 | P1 删除 Helper 改变普通键行为 | 新增 §5.9 普通键退役门禁；未通过保留 legacy，不随语音/三键删除 |
 | P1 RC001 迁移顺序会丢功能 | Phase 3 增加 RC001/RC003 旧版升级门禁；Phase 4 按型号条件退役 |
-| P1 快捷键语义遗漏 | 新增 §3.1 左/右 Alt、微信和弦、其他工具、无按键矩阵；明确 release/epoch |
+| P1 快捷键语义遗漏 | 新增 §3.1 左/右 Alt、指定输入法 B 和弦、其他工具、无按键矩阵；明确 release/epoch |
 | P2 ETW 何时不能派发/丢 UP | 新增 §5.4 身份绑定、§5.8 派发门禁和 source 级释放 |
 | P2 旧开关不能当授权/卸载冲突 | §5.1 记录 HKLM 原值/所有权；§6.2/§7.4 共享驱动按所有权清理 |
 | P2 支持范围/手机依赖 | §6.3 明确 1903 x64 新架构与 1809 老用户；§3.1 说明 #443 接口，§8 的 1A 涵盖后续 #471 的运行时与界面限制 |
 | 复审 P1 ETW 恢复重复 DOWN | §5.8 改为：恢复后的首份报告只建基线，已按住的键等可信 UP 后再接受下一次 DOWN；修正为 `LogBuffersLost` / `RealTimeBuffersLost` |
 | 复审 P1 升级后旧物理语音失效 | 新增 §5.11 语音来源交接：已授权且工作的旧 voice_synth 持续到 broker 就绪，用户拒绝新组件时继续 |
-| 复审 P2 #443 已合入/手机左 Alt | §3.1 改为“生产组装仍 `virtual_hid: None`，先接 broker + 释放凭据”；手机豆包左 Alt 明确不支持，不静默走 SendInput |
+| 复审 P2 #443 已合入/手机左 Alt | §3.1 改为“生产组装仍 `virtual_hid: None`，先接 broker + 释放凭据”；手机输入法 A左 Alt 明确不支持，不静默走 SendInput |
 | 复审 P2 全按键开关只控制 ETW | Phase 2/§9 统一为“控制该设备三键捕获意图，由当前 owner 执行”；验证拒绝 ETW→legacy→关→无动作→再开 |
 | 复审 P1 拒绝 ETW 后三键归属 | 新增 §5.10 来源交接状态机：已工作的旧路径持续负责，直到新路径授权+绑定+可派发；关闭全按键则两者停止 |
 | 复审 P1 broker 客户端身份/安装发布 | 新增 §6.1.1：broker 装在 Program Files、仅管理员/签名安装器更新；正式包需 Authenticode，本地包用测试证书/哈希 allowlist；Phase 0 用实际打包产物 |
 | 复审 P1 ETW 只丢 UP/连接健康 | §5.8 增加 ETW 统计丢失检测、source 级手势取消、从可信报告恢复；不得调用全局 `release_all` |
 | 复审 P2 独占/共享宿主 | §5.9 拆分独占宿主、共享有键盘/未知两种对照，记录实际 owner |
 | 复审 P2 1809 存量更新器 | §6.3 增加 OS 感知更新门禁/兼容入口；从已发布 1809 稳定/预览客户端验收 |
-| 复审 P2 手机快捷键范围 | §3.1 明确手机首版只支持豆包右 Alt，但右 Alt 仍需 hold token/epoch；其他工具左 Alt 仍走 SendInput；豆包左 Alt 明确拒绝 |
-| 1A 已交付（2026-12-04） | 手机豆包经本机中继 → 机器级服务 → HIDMaestro 上线（#478–#495），1.9.36 真机通过。§3/§3.1/§7/§9/§10 的“生产组装仍 `virtual_hid: None`”已按现状更新 |
+| 复审 P2 手机快捷键范围 | §3.1 明确手机首版只支持输入法 A右 Alt，但右 Alt 仍需 hold token/epoch；其他工具左 Alt 仍走 SendInput；输入法 A左 Alt 明确拒绝 |
+| 1A 已交付（2026-12-04） | 手机输入法 A经本机中继 → 机器级服务 → HIDMaestro 上线（#478–#495），1.9.36 真机通过。§3/§3.1/§7/§9/§10 的“生产组装仍 `virtual_hid: None`”已按现状更新 |
 
 ## 1. 目标
 
@@ -41,15 +41,15 @@ Remote Buddy 把按键采集、语音快捷键输出和麦克风音频分开。S
 |---|---|---|
 | BLE 与音频 | 复用 WinRT GATT、ATVV、ADPCM 解码和 WASAPI；对照上游检查闲置首用、首音缓存、尾音排空与断连清理。用录音端点和真实听写确认差异后再改时序。 | RC001、RC003 分别在冷态首按和连续会话听全首尾词。 |
 | 手机 | 已配对的 iOS App 发送开始、音频和结束。私有运行时复用公开宿主的音频与本机语音快捷键输出，处理断连。 | 无实体遥控器时，iPhone 说话仍在 Windows 当前输入框出字。 |
-| 语音快捷键 | 由独立授权的本机助手（broker）通过 HIDMaestro 和 usbip-win2 持有虚拟键盘；先做豆包右 Alt，再迁已支持工具的按住及点按手势。 | 各工具按既有用户配置唤起、收音、结束。普通用户桌面上的主程序可用。 |
+| 语音快捷键 | 由独立授权的本机助手（broker）通过 HIDMaestro 和 usbip-win2 持有虚拟键盘；先做输入法 A右 Alt，再迁已支持工具的按住及点按手势。 | 各工具按既有用户配置唤起、收音、结束。普通用户桌面上的主程序可用。 |
 | 遥控器按键 | 已映射普通键按设备抑制原生边沿并交给现有映射引擎（方案待 §5.9 验证）；RC003 返回、音量加减从 BthPort ETW 补取。RC001 单独验证。保留物理键盘同名键与原生动作语义。 | 每次手势恰好派发一次。关闭映射后恢复预期行为。 |
 | 安装与诊断 | 将基础音频、虚拟键盘与 ETW 分别检测、授权和修复；升级保留映射并在空闲时交接。 | 在全新安装、拒绝新组件、覆盖升级、降级和卸载后，均能从界面和脱敏日志核对实际路径。 |
 
 ```text
 遥控器语音键 → ATVV 开始/结束 ─┐
-iPhone 按住/松开 → 已配对会话 ──┴→ SayAll Windows → 本机 broker → 虚拟键盘 → 豆包全局快捷键
+iPhone 按住/松开 → 已配对会话 ──┴→ SayAll Windows → 本机 broker → 虚拟键盘 → 输入法 A全局快捷键
 遥控器麦克风 → ATVV 解码 ──────┐
-iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input → CABLE Output → 豆包 → Windows 输入框
+iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input → CABLE Output → 输入法 A → Windows 输入框
 普通映射键 → 按设备过滤（待验）─┐
 返回/音量 → 已绑定设备的 ETW ───┴→ 按设备派发 → SayAll 现有映射与动作
 ```
@@ -57,7 +57,7 @@ iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input �
 ## 2. 非目标
 
 - 沿用 ATVV 音频链路、CABLE 路由、音频增益和语音生命周期。只有同机对照发现实际差异才另立修复项。
-- 不引入豆包私有 RPC（`rpc.dll` / `\\.\pipe\ObricIme\oime-server`）。
+- 不引入输入法 A私有 RPC（`rpc.dll` / `\\.\pipe\ObricIme\oime-server`）。
 - 不引入新的进程注入、Frida、LL 钩子改写或第三方输入法 Hook。
 - 不重做按键映射 UI；只改“全按键支持 / 语音兼容组件”的设置语义和状态。
 - 不把 HIDMaestro 当作输入捕获库；它只负责输出。
@@ -70,15 +70,15 @@ iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input �
 
 | 能力 | 当前 | 目标 |
 |---|---|---|
-| 豆包物理遥控器语音 | RC003 Helper 注入 WUDFHost，把 `0x003E` 槽替换为 `0x00E6` | HIDMaestro 虚拟 USB 键盘发送右 Alt |
-| 豆包手机语音 | 已交付：生产组装经 `phone_hid::PhoneRelayHost` 本机中继到机器级服务，设备级右 Alt；1.9.36 真机通过（#478–#495） | 保持；1C 扩展其他工具，豆包左 Alt 仍明确拒绝 |
+| 输入法 A物理遥控器语音 | RC003 Helper 注入 WUDFHost，把 `0x003E` 槽替换为 `0x00E6` | HIDMaestro 虚拟 USB 键盘发送右 Alt |
+| 输入法 A手机语音 | 已交付：生产组装经 `phone_hid::PhoneRelayHost` 本机中继到机器级服务，设备级右 Alt；1.9.36 真机通过（#478–#495） | 保持；1C 扩展其他工具，输入法 A左 Alt 仍明确拒绝 |
 | 返回/音量± 捕获 | Helper Hook `0x80018483` 读取报告并上报 | BthPort ETW Event 402 读取 `0x0064` 报告 |
 | 三键清键 | Helper 在报告层清零 | **不需要**；三键在 `kbdhid` 已丢弃，无原生动作 |
 | 普通映射键抑制 | `key_gate` + Helper 报告层清键 | 按设备过滤候选；Helper 退役前必须通过普通键新旧对照；未通过/未交接时保留 legacy 当前负责的普通键与三键 |
 | 语音键 F5 | Helper 清键/合成 + key_suppressor | HIDMaestro + 独立 F5 guard/key gate |
 | 设置 | `rc003_capture_enabled` 同时控制全按键和“支持更多输入工具” | 拆成用户意图、授权状态、就绪状态三组；旧开关只迁移意图，不自动授权 |
 | 权限 | 手机语音：普通权限主程序 + 机器级 broker（1A 已交付）；实体语音/按键：提权计划任务 + UAC + Frida 注入 | 普通权限主程序 + 提权 HIDMaestro broker；ETW 管理员配置；无注入 |
-| 维护 | 豆包/Windows/Helper/Gadget 版本耦合 | 依赖豆包公开的全局快捷键行为；ETW 受 Windows/蓝牙栈影响 |
+| 维护 | 输入法 A/Windows/Helper/Gadget 版本耦合 | 依赖输入法 A公开的全局快捷键行为；ETW 受 Windows/蓝牙栈影响 |
 
 ### 3.1 首批迁移的语音快捷键与兼容行为
 
@@ -86,22 +86,22 @@ iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input �
 
 | 用户配置 | 新路径 | 失败/边界 |
 |---|---|---|
-| 豆包 + 右 Alt（默认） | HIDMaestro broker 发设备级右 Alt | broker 不可用且无可用旧语音路径 → 豆包明确不可用；有旧路径按 §5.11 继续；不静默改 SendInput |
-| 豆包 + 左 Alt | HIDMaestro broker 发设备级左 Alt（需真机确认豆包接受） | 不接受则 UI 限制为右 Alt；不能假装可用 |
+| 输入法 A + 右 Alt（默认） | HIDMaestro broker 发设备级右 Alt | broker 不可用且无可用旧语音路径 → 输入法 A明确不可用；有旧路径按 §5.11 继续；不静默改 SendInput |
+| 输入法 A + 左 Alt | HIDMaestro broker 发设备级左 Alt（需真机确认输入法 A接受） | 不接受则 UI 限制为右 Alt；不能假装可用 |
 | Typeless（右 Alt 点按） | 沿用 Typeless 的两次 `SendInput` 点按，开始和结束各一次 | 选中 Typeless 时关闭 `voice_synth`，跳过 broker 的 Alt 按住路径；已开始录音时沿用中止收尾 |
-| 微信 + 组合键（如 Ctrl+Win） | 保持 `SendInput` 和弦 | 沿用现有路径 |
+| 指定输入法 B + 组合键（如 Ctrl+Win） | 保持 `SendInput` 和弦 | 沿用现有路径 |
 | 其他工具 + 左/右 Alt 单键 | HIDMaestro broker 发设备级 Alt | broker 不可用时才回落 `SendInput`，并在诊断中标记降级；只接受设备键的工具可能失效 |
 | 其他工具 + 和弦 | `SendInput` | 与当前一致；不承诺设备级 |
 | 不按键 | 不注入任何键 | 音频/会话仍按现有状态机；F5 不得漏入前台 |
 
 手机首版范围：
 
-- 手机首版的**设备级快捷键**只支持豆包 + 右 Alt；豆包 + 左 Alt 明确拒绝。手机 Typeless 保留 `voiceStart` / `voiceStop` 的两次右 Alt 点按，以及断连时的结束点按。其他工具沿用现有快捷键配置。
-- #443 已合入 `main`；1A 已把生产组装接到 `phone_hid::PhoneRelayHost`（#478–#495），首版只接豆包右 Alt，未扩到左 Alt/其他工具。
+- 手机首版的**设备级快捷键**只支持输入法 A + 右 Alt；输入法 A + 左 Alt 明确拒绝。手机 Typeless 保留 `voiceStart` / `voiceStop` 的两次右 Alt 点按，以及断连时的结束点按。其他工具沿用现有快捷键配置。
+- #443 已合入 `main`；1A 已把生产组装接到 `phone_hid::PhoneRelayHost`（#478–#495），首版只接输入法 A右 Alt，未扩到左 Alt/其他工具。
 - **最小 hold token** 已实现：每次 press 返回独立连接（`VirtualHidHold`），release 只释放对应轮次，旧会话迟到的 release 不会松开新按；1.9.36 真机覆盖快速连按与断线重连。
-- 手机选择豆包时，主线按工具进入虚拟 HID 分支，而不是按热键形状进入 SendInput。手机“豆包 + 左 Alt”已明确返回**限制配置**（只接受精确右 Alt），不静默发送右 Alt，也不静默走注定无效的 SendInput。
+- 手机选择输入法 A时，主线按工具进入虚拟 HID 分支，而不是按热键形状进入 SendInput。手机“输入法 A + 左 Alt”已明确返回**限制配置**（只接受精确右 Alt），不静默发送右 Alt，也不静默走注定无效的 SendInput。
 - 其他工具 + 左 Alt 仍走 `SendInput`；进入 1C 并扩展手机适配范围时，再把接口扩成 `press(trigger) -> hold token` 并单独验收。
-- 因此 §3.1 的完整矩阵适用于**物理遥控器**；手机只取“豆包 + 右 Alt”一行，但仍要求 token 级释放。物理遥控器复用同一 broker 通道，按 1B 独立验收。
+- 因此 §3.1 的完整矩阵适用于**物理遥控器**；手机只取“输入法 A + 右 Alt”一行，但仍要求 token 级释放。物理遥控器复用同一 broker 通道，按 1B 独立验收。
 
 补充规则：
 
@@ -110,18 +110,18 @@ iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input �
 - 每次语音会话有 epoch；旧会话迟到的 release 不得松开新一轮的键。快速按放、按住时断连、手机/遥控器交替触发都要覆盖。
 - 手机路径已完成产品化接线与真机验收（2026-12-04，1.9.36）；实体遥控器按 1B 复用同一 broker 通道，独立验收。
 
-### 3.2 豆包输入法选型：iPhone 与实体遥控器
+### 3.2 指定输入法 A选型：iPhone 与实体遥控器
 
 | 问题 | SayAll 当前实现 | Remote Buddy 方案对 SayAll 的价值与代价 |
 |---|---|---|
 | 谁产生按键？ | 已验证的 RC003 路径在实体语音键的 F5 报告槽中替换单个左/右 Alt。手机网络消息没有这份报告。 | Windows 虚拟键盘可由任一已授权语音会话驱动。iPhone 沿用 SayAll 客户端和协议，所有驱动都装在 Windows。 |
-| 豆包能收到哪些键？ | RC003 的设备级右 Alt 有唤起记录。报告层失效时，普通模拟键可能无法唤起豆包。 | 上游 Windows 11 实测右 Alt、左 Ctrl + 左 Shift + D 均能在按下时打开语音条，松开后结束。手机首版只需右 Alt。 |
+| 输入法 A能收到哪些键？ | RC003 的设备级右 Alt 有唤起记录。报告层失效时，普通模拟键可能无法唤起输入法 A。 | 上游 Windows 11 实测右 Alt、左 Ctrl + 左 Shift + D 均能在按下时打开语音条，松开后结束。手机首版只需右 Alt。 |
 | 用户承担什么成本？ | 已装旧助手的遥控器用户可继续听写。该路径依赖 HID 宿主、目标设备绑定和助手租约。 | 新增签名 USB/IP 驱动；上游要求管理员运行程序。SayAll 须另验普通权限主程序配合已授权本机 broker，承担安装、升级和释放按键的维护成本。 |
-| 哪项收益已知？ | 已有可工作的用户配置可作对照。当前手机选择豆包会返回 `voice_mobile_unsupported`。 | 最直接的收益是新增手机听写，也使遥控器摆脱对物理 F5 报告的依赖。两套方案都把音频交给豆包；尚无同机同版数据证明识别率、首按成功率或延迟更优。 |
+| 哪项收益已知？ | 已有可工作的用户配置可作对照。当前手机选择输入法 A会返回 `voice_mobile_unsupported`。 | 最直接的收益是新增手机听写，也使遥控器摆脱对物理 F5 报告的依赖。两套方案都把音频交给输入法 A；尚无同机同版数据证明识别率、首按成功率或延迟更优。 |
 
-**实施判断。** 先在普通用户会话下完成 iPhone → Windows 豆包。私有手机运行时继续接收 `voiceStart`、音频和 `voiceStop`，仅 Windows 宿主可请求本机 broker。正常松手应保住尾词；手机断连须释放本轮按键。验收看 Windows 当前输入框实际出字，以及断连后的下一轮能否听写。该项可独立于遥控器和 ETW 交付。RC003 用户在新路径通过同机对照前沿用已工作的旧配置。**状态（2026-12-04）**：该项已交付——手机经本机中继与机器级服务完成闲置首按、正常松手、快速连按、断线重连与锁屏恢复的真机验证（1.9.36）。
+**实施判断。** 先在普通用户会话下完成 iPhone → Windows 输入法 A。私有手机运行时继续接收 `voiceStart`、音频和 `voiceStop`，仅 Windows 宿主可请求本机 broker。正常松手应保住尾词；手机断连须释放本轮按键。验收看 Windows 当前输入框实际出字，以及断连后的下一轮能否听写。该项可独立于遥控器和 ETW 交付。RC003 用户在新路径通过同机对照前沿用已工作的旧配置。**状态（2026-12-04）**：该项已交付——手机经本机中继与机器级服务完成闲置首按、正常松手、快速连按、断线重连与锁屏恢复的真机验证（1.9.36）。
 
-依据：[SayAll 手机语音组装](https://github.com/GetSayAll/remote-mic-app-windows/blob/276b63e4/crates/sayall-windows/src/lib.rs#L1766)、[手机工具判定](https://github.com/GetSayAll/remote-mic-app-windows/blob/276b63e4/crates/sayall-windows/src/phone_voice.rs#L274)、[实体按键替换范围](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c17483/crates/sayall-windows/src/rc003_bridge.rs#L115-L135)、[报告层失效记录](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c17483/Bugs/2026-11-25-onboarding-doubao-voice-bar-report-layer-inactive.md)、[Remote Buddy 豆包设置与实测](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/doubao-voice-hotkeys.md#L9-L21)。
+依据：[SayAll 手机语音组装](https://github.com/GetSayAll/remote-mic-app-windows/blob/276b63e4/crates/sayall-windows/src/lib.rs#L1766)、[手机工具判定](https://github.com/GetSayAll/remote-mic-app-windows/blob/276b63e4/crates/sayall-windows/src/phone_voice.rs#L274)、[实体按键替换范围](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c17483/crates/sayall-windows/src/rc003_bridge.rs#L115-L135)、[报告层失效记录](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c17483/Bugs/2026-11-25-onboarding-voice-bar-report-layer-inactive.md)、[Remote Buddy Windows 仓库](https://github.com/zfdang/remote-buddy-windows)（输入法设置与实测）。
 
 ### 3.3 连接与音频的实施和回归
 
@@ -131,13 +131,13 @@ iPhone 麦克风 → 手机音频会话 ───┴→ WASAPI → CABLE Input �
 
 ## 4. Remote Buddy 参考事实
 
-### 4.1 豆包语音
+### 4.1 输入法 A语音
 
-Remote Buddy 的 `DoubaoUsbKeyboard.cs`：
+Remote Buddy 的 USB 键盘实现（`RemoteBuddy.Platform.Windows/Input/`）：
 
 - `HMContext(HMBackend.Usbip)`
 - 创建通用 keyboard profile
-- 将语音快捷键编码为修饰键与普通键的键盘报告，松开时清空报告；支持长按和点按。右 Alt 是豆包默认配置。
+- 将语音快捷键编码为修饰键与普通键的键盘报告，松开时清空报告；支持长按和点按。右 Alt 是输入法 A默认配置。
 - 普通按键仍走 `SendInput`
 
 依赖：
@@ -364,11 +364,11 @@ disabled（全按键关闭）
 3. 按住三键时切换来源：旧动作收尾，新来源不重复触发；关闭全按键时两者停止。
 4. 一次按压只有一个结果；不得旧 Helper 与 ETW 双派发。
 
-### 5.11 物理豆包语音来源交接（复审 P1）
+### 5.11 物理输入法 A语音来源交接（复审 P1）
 
 主线 [#473](https://github.com/GetSayAll/remote-mic-app-windows/pull/473) 已修复旧开关关闭后助手仍然合成按键的问题。升级读取到旧开关关闭时，继续清除残留合成并释放持键；只有已启用且有有效回执的旧能力才能交接。下文“关闭三键仍可用旧语音”的用例适用于**已拆分设置且语音仍获授权**的状态。关闭语音本身时，两个来源都必须松键并停止。
 
-三键有交接规则，物理语音也必须有一条；否则升级后拒绝安装新组件的用户会失去原本可用的豆包语音。手机语音原本没有 `virtual_hid`，不属于“旧路径仍可用”的范围。
+三键有交接规则，物理语音也必须有一条；否则升级后拒绝安装新组件的用户会失去原本可用的输入法 A语音。手机语音原本没有 `virtual_hid`，不属于“旧路径仍可用”的范围。
 
 语音 owner 状态：
 
@@ -386,20 +386,20 @@ broker_active
 规则：
 
 - **已授权且可工作的旧 `voice_synth` 路径持续负责**，直到 broker 通过客户端身份校验、虚拟键盘就绪，并且当前语音按住会话结束；不能在会话进行中切走。
-- 用户拒绝安装机器级 broker：旧路径继续；只有旧路径不存在/不可用时，豆包语音才明确不可用。不能把它静默改成 `SendInput`。
+- 用户拒绝安装机器级 broker：旧路径继续；只有旧路径不存在/不可用时，输入法 A语音才明确不可用。不能把它静默改成 `SendInput`。
 - 主线 `synth_gate_active` 要求合成回执有效且 `owned_usages > 0`。当普通键无映射、三键已交给 ETW 时，捕获集合可以为空。迁移时为旧语音单独确认所选设备的来源绑定（或已确认独占宿主）、当前助手会话的合成回执和存活租约。三键开关只撤销三键捕获；设备切换、助手断连或租约失效仍须撤销语音就绪。若新版本暂不能独立确认旧语音就绪，该组合须保留原能力并延后交接，直至通过下列混合配置验收。
 - 交接时先释放旧语音的按住键，再关闭 `voice_synth`；确认 broker 可发右 Alt 后才允许下一次按下。新路径失败则回滚旧路径（若仍可用），不得双写。
 - 如果旧 Helper 仍因普通键/三键保留，交接后只关闭其语音合成能力，不删除其它能力。
-- 如果产品决定停止旧语音支持，必须明确写出受影响用户（旧版可用、升级后拒绝新组件的用户），不能以“broker 不可用 → 豆包不可用”作为隐含默认。
+- 如果产品决定停止旧语音支持，必须明确写出受影响用户（旧版可用、升级后拒绝新组件的用户），不能以“broker 不可用 → 输入法 A不可用”作为隐含默认。
 - 诊断记录 `voice_owner=legacy|broker|unavailable`、`handoff_reason`、`session_epoch`，不记录按键载荷。
 
 升级验收：
 
-1. 旧版豆包物理语音可用 → 覆盖升级 → 拒绝安装新组件 → 再按一次仍出字。
+1. 旧版输入法 A物理语音可用 → 覆盖升级 → 拒绝安装新组件 → 再按一次仍出字。
 2. 接受 broker → 当前会话结束后下一次按下才切到 broker；按住中的会话不被截断。
 3. broker 启动失败/客户端校验失败 → 若旧路径仍可用则继续；否则明确不可用，不双写。
-4. 旧版物理豆包可出字、普通键无映射。升级后接受 ETW、拒绝 broker。全按键开启时三键仅由 ETW 派发，关闭时三键无动作，再开启恢复 ETW；在开、关、再开三种状态下分别按住说话，旧合成路径均应使豆包出字。
-5. 手机语音不走这条 legacy 路径；手机豆包右 Alt 使用 broker 和本轮释放凭据。
+4. 旧版物理输入法 A可出字、普通键无映射。升级后接受 ETW、拒绝 broker。全按键开启时三键仅由 ETW 派发，关闭时三键无动作，再开启恢复 ETW；在开、关、再开三种状态下分别按住说话，旧合成路径均应使输入法 A出字。
+5. 手机语音不走这条 legacy 路径；手机输入法 A右 Alt 使用 broker 和本轮释放凭据。
 
 ## 6. HIDMaestro 依赖与运行权限
 
@@ -422,7 +422,7 @@ broker_active
 - 新增独立 **`sayall-hid-broker.exe`**（.NET self-contained/NativeAOT），由安装器注册为 Windows 服务或开机计划任务，以 `LocalSystem`/最高权限运行；它创建并持有 HIDMaestro 虚拟键盘。
 - SayAll 主程序保持普通权限，通过受限 named pipe 请求 broker 执行**语音键 press/release**；1A/1B 的 broker 只接受白名单内的左/右 Alt 和预定义释放，1C 按已验证的工具增加固定语音手势，不接受任意键注入、不开放网络。
 - pipe ACL 只允许当前交互用户/会话；broker 校验客户端 PID、会话、可执行文件路径/签名，并拒绝跨会话/远程连接；日志不记录 BLE 或键盘载荷。
-- broker 开机/登录后可用，首次按住不需要再弹 UAC；如果服务缺失、被禁用或驱动未就绪，设置页提供“修复语音组件”，必要时提权安装，但不阻塞基础音频/微信路径。
+- broker 开机/登录后可用，首次按住不需要再弹 UAC；如果服务缺失、被禁用或驱动未就绪，设置页提供“修复语音组件”，必要时提权安装，但不阻塞基础音频/指定输入法 B 路径。
 - 客户端退出、崩溃、注销、锁屏、睡眠、broker 停止时释放所有键；broker 自身 watchdog 防止粘键。
 - 安全边界：这是高权限输入注入面，必须做威胁建模和代码审查；如果 Phase 0 证明 Session 0 服务无法创建可见虚拟键盘，则退回“每次启动 UAC broker”，并明确标准用户无法免 UAC，不能虚假承诺。
 
@@ -430,7 +430,7 @@ broker_active
 
 1. 标准用户登录，SayAll 主程序为普通权限，闲置后第一次按住语音键即出字。
 2. 注销/重启后不需要管理员启动主程序。
-3. 服务被禁用、UAC 拒绝、broker 崩溃：有已授权旧语音路径则继续；没有旧路径才让豆包明确不可用。基础音频、微信/其他工具路径不受影响；不出现静默无反应。
+3. 服务被禁用、UAC 拒绝、broker 崩溃：有已授权旧语音路径则继续；没有旧路径才让输入法 A明确不可用。基础音频、指定输入法 B/其他工具路径不受影响；不出现静默无反应。
 4. 客户端崩溃/注销/睡眠：虚拟键盘不粘键；下一轮新连接不受旧 release 影响。
 
 ### 6.1.1 broker 的安装位置、更新与客户端身份（复审 P1）
@@ -455,7 +455,7 @@ broker_active
 
 ### 6.2 安装、共享与卸载
 
-- 安装器负责驱动/服务/许可；安装失败或用户取消时保留基础功能。实体豆包按 §5.11 回到仍获授权的旧路径；手机报告该能力不可用。
+- 安装器负责驱动/服务/许可；安装失败或用户取消时保留基础功能。实体输入法 A按 §5.11 回到仍获授权的旧路径；手机报告该能力不可用。
 - 驱动可能由其他 HIDMaestro 程序预装或共用：卸载只清理 **SayAll 创建的虚拟键盘、broker、ETW 会话、计划任务**；不无条件删除共享驱动。
 - 只有在确认驱动由 SayAll 独占安装且用户明确选择时才提供驱动卸载；否则保留并说明。
 - 升级要处理旧版 Helper 任务、Frida 资产、旧授权记录；不能让旧 Helper 和新 broker 同时派发同一个语音键。
@@ -463,7 +463,7 @@ broker_active
 ### 6.3 系统支持范围与 1809 老用户
 
 - 当前 `TECHNICAL.md` 声明的产品下限是 Windows 10 1809（17763）；那是**旧实现**的范围，不是新架构范围。
-- 新架构的安装包/服务/驱动最低为 **Windows 10 1903（18362）x64**；19041 x64 满足版本下限，但豆包与 ETW 仍需各自真机验证。
+- 新架构的安装包/服务/驱动最低为 **Windows 10 1903（18362）x64**；19041 x64 满足版本下限，但输入法 A与 ETW 仍需各自真机验证。
 - usbip-win2 的目标版本是 Windows 10 1903+ x64、Windows 11 ARM64；Windows 10 ARM64 不进入新路径承诺。
 - 计划采用：1809 用户停留在最后一个兼容版本，不自动跨过 1903 升级；基础功能在该版本继续可用。最终发布/维护线策略见 §12。
 - 当前更新清单只有 `windows-x86_64`，1809 和 1903+ 读取同一份清单；只提高安装器下限不够，旧客户端仍可能先收到、下载、再安装失败。
@@ -485,7 +485,7 @@ broker_active
   - 语音键路径、`voice_synth` 门禁、SendInput fallback
 - `crates/sayall-windows/src/phone_voice.rs`（#443 已合入 `main`）
   - `VirtualHidTrigger` 生产实现已接本机中继；hold token/epoch 已生效
-  - 生产组装经 `phone_hid::PhoneRelayHost`（#489–#495），Doubao 不再因 `virtual_hid.is_none()` 失败
+  - 生产组装经 `phone_hid::PhoneRelayHost`（#489–#495），输入法 A 不再因 `virtual_hid.is_none()` 失败
 - `crates/sayall-windows/src/rc003_bridge.rs`
   - 目标：按型号/功能降级为 legacy fallback；不无条件删除
 - `crates/sayall-windows/src/key_gate.rs`
@@ -517,7 +517,7 @@ broker_active
 - `src/pages/ConnectionPage.vue`
 - `src/pages/ButtonsPage.vue`
 - `src/components/MobileRemoteSection.vue`
-- `src/onboarding/*`（第④步全按键、豆包步骤）
+- `src/onboarding/*`（第④步全按键、输入法 A步骤）
 - `src/lib/i18n/*`
 
 ### 7.4 安装包与清理
@@ -558,7 +558,7 @@ broker_active
   - 闲置首按方向/Enter、物理键盘同名键、Home/TV
 - 产出：Windows 10 19041/22H2、Windows 11 真机结果；RC003 结果；RC001 结果（至少判定是否可继续）；标准用户运行结论；普通键回归清单；broker 身份测试结果。
 
-**退出条件**：标准用户在普通权限主程序下能完成豆包语音首按；非法客户端被拒绝；ETW 三键能绑定且能处理丢 UP；两种宿主下的普通键差异已量化。各项结果分别决定对应能力能否接入；失败项保留当前生产路径。
+**退出条件**：标准用户在普通权限主程序下能完成输入法 A语音首按；非法客户端被拒绝；ETW 三键能绑定且能处理丢 UP；两种宿主下的普通键差异已量化。各项结果分别决定对应能力能否接入；失败项保留当前生产路径。
 
 **状态（2026-12-04）**：HIDMaestro 权限 spike 已随 1A 在真机覆盖（标准用户、普通权限主程序、闲置首按出字；服务位于 Program Files 且目录受 ACL 保护）。ETW 与普通键 spike 尚未开始。
 
@@ -568,31 +568,31 @@ broker_active
 
 - 实现 `sayall-hid-broker` + 机器级安装/服务/pipe 安全/客户端身份校验
 - Rust 侧 `VirtualHidTrigger` 实现；主程序普通权限
-- 先交付手机豆包（1A），再迁实体语音（1B），最后逐工具统一已授权增强模式下的快捷键输出（1C）。1A 不依赖实体设备测试或 ETW。
+- 先交付手机输入法 A（1A），再迁实体语音（1B），最后逐工具统一已授权增强模式下的快捷键输出（1C）。1A 不依赖实体设备测试或 ETW。
 - 按 §3.1 快捷键矩阵实现物理遥控器：
-  - 豆包单 Alt → HIDMaestro
+  - 输入法 A单 Alt → HIDMaestro
   - Typeless 先按工具分支选择已有的两次右 Alt 点按；其余工具的单 Alt 按 §3.1 选路
-  - 微信/和弦 → 保持 SendInput
+  - 指定输入法 B/和弦 → 保持 SendInput
   - 无按键 → 不注入
-- 手机首版：豆包右 Alt 接设备级输出，豆包左 Alt 明确拒绝。Typeless 沿用手机点按与中止路径，其余工具按现有配置处理。
+- 手机首版：输入法 A右 Alt 接设备级输出，输入法 A左 Alt 明确拒绝。Typeless 沿用手机点按与中止路径，其余工具按现有配置处理。
 - 按 §5.11 做物理语音交接：broker 未就绪时保留旧 `voice_synth`；用户拒绝新组件时旧路径继续；就绪且当前会话结束后才停用旧合成
 - F5/语音键 guard；epoch 释放规则
-- 诊断：voice_owner、broker 状态、服务状态、签名/哈希校验、UAC 取消、驱动失败、豆包未安装
-- 退出条件：旧版可出字 → 升级拒绝新组件 → 再按一次仍出字；接受 broker 后下一按交接；微信/其他工具回归通过；手机豆包右 Alt 可用
+- 诊断：voice_owner、broker 状态、服务状态、签名/哈希校验、UAC 取消、驱动失败、输入法 A未安装
+- 退出条件：旧版可出字 → 升级拒绝新组件 → 再按一次仍出字；接受 broker 后下一按交接；指定输入法 B/其他工具回归通过；手机输入法 A右 Alt 可用
 
 #### 1A 手机首个可交付版本
 
-1. 用已配对的 iPhone 和含私有运行时的 Windows 安装包，以豆包“全局唤起语音 / 持续模式”、右 Alt 和 CABLE Output 建立对照。
+1. 用已配对的 iPhone 和含私有运行时的 Windows 安装包，以输入法 A“全局唤起语音 / 持续模式”、右 Alt 和 CABLE Output 建立对照。
 2. 对齐 [#471](https://github.com/GetSayAll/remote-mic-app-windows/pull/471) 的三个入口：将 `mobile_voice_unsupported()` 的按工具拒绝改为按能力、配置和就绪状态判定；给生产 `PhoneVoiceAccess` 接入 broker；让私有运行时、连接页、移动端面板和向导读取同一结果。没有私有运行时的公开包继续隐藏手机入口。旧客户端在组件不可用时仍收到可识别的稳定错误码。（2026-12-04 已完成：生产 `PhoneVoiceAccess` 已接本机中继，运行时/界面/向导读取同一结果。）
 3. 在普通用户 Windows 桌面，以手机独立完成闲置首按、正常松手、快速连续两轮和按住断网。逐次观察文本落点与首尾词、语音条消失、断线重连后下一次可用；确认上一轮迟到的释放不打断新会话。iOS App 与微信小程序分别记录，未测客户端保持原提示。
 
 #### 1B 实体遥控器语音
 
-按 §5.11 在空闲时交接快捷键，保留 F5 抑制。RC003、RC001 分别记录按下、转写、松开、断连、睡眠恢复和拒绝新组件后的实际结果。用同机同版豆包和相同短句对照旧路径，记录闲置首按成功次数/尝试次数、语音条出现耗时、首尾词完整性；旧路径不可用的设备记录该事实。新路径独立通过后才切换该型号默认值。
+按 §5.11 在空闲时交接快捷键，保留 F5 抑制。RC003、RC001 分别记录按下、转写、松开、断连、睡眠恢复和拒绝新组件后的实际结果。用同机同版输入法 A和相同短句对照旧路径，记录闲置首按成功次数/尝试次数、语音条出现耗时、首尾词完整性；旧路径不可用的设备记录该事实。新路径独立通过后才切换该型号默认值。
 
 #### 1C 已支持语音工具的统一输出
 
-在用户已授权的增强模式中，将 §3.1 的过渡路径逐个迁到虚拟键盘。先在主程序把已支持工具映射到经批准的语音手势，扩展版本化 broker 协议以表达按住/释放或单次点按；验证旧客户端配新 broker、新客户端配旧 broker。白名单随本地受信版本更新，手机不能指定键码。保持用户现有左右键与和弦配置、Typeless 两次点按、不按键模式；普通映射动作继续由普通权限主程序执行。选用豆包全局快捷键时验证跨当前输入法能出字；每个已有工具分别对照切换行为，确认后才移除该工具多余的 IME 切换。未授权增强组件时，微信等基础语音仍沿用可用的现有输出。每个工具须通过冷态、切换、取消和实际转写才启用；未验自定义组合继续沿用兼容路径并记录范围。
+在用户已授权的增强模式中，将 §3.1 的过渡路径逐个迁到虚拟键盘。先在主程序把已支持工具映射到经批准的语音手势，扩展版本化 broker 协议以表达按住/释放或单次点按；验证旧客户端配新 broker、新客户端配旧 broker。白名单随本地受信版本更新，手机不能指定键码。保持用户现有左右键与和弦配置、Typeless 两次点按、不按键模式；普通映射动作继续由普通权限主程序执行。选用输入法 A全局快捷键时验证跨当前输入法能出字；每个已有工具分别对照切换行为，确认后才移除该工具多余的 IME 切换。未授权增强组件时，指定输入法 B 等基础语音仍沿用可用的现有输出。每个工具须通过冷态、切换、取消和实际转写才启用；未验自定义组合继续沿用兼容路径并记录范围。
 
 ### Phase 2：ETW 三键捕获
 
@@ -603,7 +603,7 @@ broker_active
 - `0x0064` 8 字节报告解析
 - ETW 边沿 → `ButtonMappingRuntime` 的 `GateEdge`，带 `InputSource::Etw`/epoch
 - §5.8 的派发门禁、ETW 统计丢失检测和 `release_source(Etw)`
-- 全按键开关控制**该设备的三键捕获意图**，由当前 owner（legacy 或 ETW）执行；豆包语音独立
+- 全按键开关控制**该设备的三键捕获意图**，由当前 owner（legacy 或 ETW）执行；输入法 A语音独立
 - 关闭全按键时，legacy 与 ETW 都停止；不再写“只控制 ETW”
 - 不做报告层清键
 - 退出条件：RC003 三键可映射、可高亮；未绑定不派发；关开关/断连/睡眠能释放；只丢 ETW UP 时只收尾 ETW 手势；拒绝 ETW→legacy→关开关→无动作→再开启完整往返通过；不误触物理键盘
@@ -631,10 +631,10 @@ broker_active
     顺带写入 BthPort 敏感日志三项（幂等；重启后生效）；主程序读回注册表记录/
     撤销授权（启动对账发现配置被还原即撤销）。新增 `get_rc003_etw_status`
     只读状态（向导/诊断用；不暴露开关）。
-- 移除“支持更多输入工具 = 豆包必须开启”的文案
+- 移除“支持更多输入工具 = 输入法 A必须开启”的文案
 - 向导：
   - 全按键步骤说明 ETW/UAC/重启
-  - 豆包步骤说明安装语音兼容组件
+  - 输入法 A步骤说明安装语音兼容组件
 - 诊断：
   - HIDMaestro 驱动/服务/pipe 状态
   - ETW 配置、会话、绑定设备、载荷截断
@@ -642,13 +642,13 @@ broker_active
 - 迁移旧用户：
   - 保留旧映射/设置
   - 旧“全按键”开关只迁移意图，不自动写 HKLM 或装 broker
-  - 旧“支持更多输入工具”不再强制豆包
+  - 旧“支持更多输入工具”不再强制输入法 A
 - **升级门禁（必须在清理前完成）**：
   - RC003：从已开启全按键、已有三键映射的旧版升级
   - RC001：同样的旧版升级；新路径未通过则保留 RC001 legacy
   - 普通键：按 §5.9 对照独占和共享宿主，复核绑定成功时遥控器左键退格、物理左键移动，以及绑定失败时的行为
   - 三键交接：按 §5.10 验证拒绝 ETW 授权、绑定失败、按住时切换来源；有旧路径时旧路径继续
-  - 语音交接：按 §5.11 验证拒绝 broker 时旧豆包继续出字，包括普通键无映射、三键交给 ETW 后关闭和重新开启全按键
+  - 语音交接：按 §5.11 验证拒绝 broker 时旧输入法 A继续出字，包括普通键无映射、三键交给 ETW 后关闭和重新开启全按键
   - 全按键开关：拒绝 ETW→legacy→关开关→三键无动作→再开启恢复
   - 每个键只能有一个派发者；旧 Helper 与 ETW 不得同时处理同一次按压
 - 退出条件：RC003/RC001 都有 passed 或明确的 legacy fallback；普通键门禁有结论；三键交接无失效/双派发。
@@ -679,11 +679,11 @@ broker_active
   - 按 §6.3 从已发布的 1809 客户端核对稳定和预览的 CDN 正常与 GitHub 回退结果
   - 基础功能、旧版回退和共享驱动策略在发布说明中写清
 - 失败回退：
-  - 语音 broker 不可用时：有已授权且可工作的旧 `voice_synth` → 旧路径继续；没有旧路径 → 豆包明确不可用；微信/其他工具按配置继续
+  - 语音 broker 不可用时：有已授权且可工作的旧 `voice_synth` → 旧路径继续；没有旧路径 → 输入法 A明确不可用；指定输入法 B/其他工具按配置继续
   - ETW 不可用时：有可用 legacy → legacy 继续；没有 legacy → 三键禁用；普通键按已通过的门禁路径处理
   - 旧 Helper 只在对应型号/功能的 legacy 范围内保留；不保留 Frida 默认回退
   - 不允许“ETW 不可用就禁用三键”覆盖已经工作的旧路径（见 §5.10）
-  - 不允许“broker 不可用就禁用豆包语音”覆盖已经工作的旧语音路径（见 §5.11）
+  - 不允许“broker 不可用就禁用输入法 A语音”覆盖已经工作的旧语音路径（见 §5.11）
 
 ## 9. 验证矩阵
 
@@ -693,8 +693,8 @@ broker_active
 - broker 打包：实际 NSIS 产物 + Program Files 安装；合法客户端可用，非法客户端被拒；broker 目录非管理员不可写
 - broker 更新：普通权限不能替换二进制；签名安装器/UAC 更新；协议版本不兼容时明确失败
 - broker 权限：标准用户主程序、服务禁用、UAC 拒绝、pipe 超时
-- 语音矩阵（物理）：豆包左/右 Alt、其他工具左/右 Alt、微信和弦、无按键、F5 guard；Typeless 单独验证两次右 Alt 点按。
-- 手机新增设备级路径只验豆包右 Alt 和 hold token/epoch；豆包左 Alt 明确拒绝。物理遥控器和手机各覆盖从豆包切到 Typeless、正常结束、开始录音后断连。检查开始与结束各产生一次点按、录音已停止、右 Alt 已释放。
+- 语音矩阵（物理）：输入法 A左/右 Alt、其他工具左/右 Alt、指定输入法 B 和弦、无按键、F5 guard；Typeless 单独验证两次右 Alt 点按。
+- 手机新增设备级路径只验输入法 A右 Alt 和 hold token/epoch；输入法 A左 Alt 明确拒绝。物理遥控器和手机各覆盖从输入法 A切到 Typeless、正常结束、开始录音后断连。检查开始与结束各产生一次点按、录音已停止、右 Alt 已释放。
 - 语音释放：快速按放、旧 release 迟到、按住时断连、手机/遥控器交替
 - 语音交接：旧版可出字 → 覆盖升级 → 拒绝新组件 → 再按仍出字；接受 broker 后当前会话结束才交接
 - ETW 8 字节报告解析：F1/80/81、按下/松开、重复、空槽
@@ -719,12 +719,12 @@ broker_active
 |---|---|
 | 系统 | Windows 10 1903/19041/22H2 x64、Windows 11 23H2/24H2 x64；Windows 11 ARM64 独立门禁；Windows 10 ARM64 不承诺新路径 |
 | 遥控器 | RC003、RC001；两只同型号同时在线；切换选中设备 |
-| 豆包 | 标准用户闲置首按、物理遥控器、手机语音（生产 broker 后，仅右 Alt）、冷启动、快速连按、连续会话、断连重连 |
-| 快捷键 | 物理按住路径按 §3.1；手机设备级仅豆包右 Alt。两端分别验证 Typeless 切换、点按结束和断连收尾 |
-| 微信 | 回归 SendInput 路径 |
+| 输入法 A | 标准用户闲置首按、物理遥控器、手机语音（生产 broker 后，仅右 Alt）、冷启动、快速连按、连续会话、断连重连 |
+| 快捷键 | 物理按住路径按 §3.1；手机设备级仅输入法 A右 Alt。两端分别验证 Typeless 切换、点按结束和断连收尾 |
+| 指定输入法 B | 回归 SendInput 路径 |
 | 全按键 | 返回/音量+/音量−、所有 13 键映射、按下高亮、关闭开关 |
 | 普通键 | 独占、共享来源已验证、共享来源无法验证分别对照；含 RC003 左键退格与物理左键移动，记录实际处理来源 |
-| 升级 | RC003/RC001 从开启全按键、已有映射的旧版升级；拒绝 ETW 授权/绑定失败时 legacy 继续；按住切换无重复；旧豆包语音拒绝新组件后仍可用 |
+| 升级 | RC003/RC001 从开启全按键、已有映射的旧版升级；拒绝 ETW 授权/绑定失败时 legacy 继续；按住切换无重复；旧输入法 A语音拒绝新组件后仍可用 |
 | 无原生副作用 | 三键无系统动作；普通键按已通过门禁；管理员前台 UIPI 边界单独记录 |
 | 驱动/权限 | 实际 NSIS 包、Program Files broker、标准用户、UAC 取消、服务禁用、其他 HIDMaestro 程序共存 |
 | ETW | 未配置、配置后重启、载荷截断、无出站探针、未绑定/歧义、会话残留、睡眠唤醒、DOWN 无 UP、EventsLost/LogBuffersLost/RealTimeBuffersLost |
@@ -733,10 +733,10 @@ broker_active
 
 ### 9.3 通过判据
 
-- 标准用户 + 普通权限主程序，使用实际打包产物，闲置后第一次按住豆包语音键即出字
+- 标准用户 + 普通权限主程序，使用实际打包产物，闲置后第一次按住输入法 A语音键即出字
 - 合法客户端可连接 broker；错误路径/签名/哈希、其他用户/会话被拒绝
-- 语音快捷键矩阵逐项通过（手机仅豆包右 Alt，且 press/release 带 hold token/epoch；手机豆包左 Alt 明确拒绝）；豆包失败不静默降级到 SendInput
-- 旧版豆包语音可用 → 覆盖升级 → 拒绝新组件 → 再按一次仍出字；接受 broker 后会话结束才交接
+- 语音快捷键矩阵逐项通过（手机仅输入法 A右 Alt，且 press/release 带 hold token/epoch；手机输入法 A左 Alt 明确拒绝）；输入法 A失败不静默降级到 SendInput
+- 旧版输入法 A语音可用 → 覆盖升级 → 拒绝新组件 → 再按一次仍出字；接受 broker 后会话结束才交接
 - 三键映射生效且无原生动作；未绑定/歧义时不误派发
 - 关闭全按键、断连、睡眠、ETW 停止时，长按/保持立即收尾
 - ETW 只丢 UP/无关事件、连接仍健康时：恢复首份报告只建基线，不重放 DOWN；普通键继续
@@ -761,8 +761,8 @@ broker_active
 | broker 高权限输入面 | 权限提升/滥用风险 | 仅白名单语音键、同用户/会话 ACL、客户端校验、无网络、审计、最小权限 |
 | 普通键只有时间窗抑制 | 首按泄漏、物理同名键被吞 | §5.9 分独占/共享宿主新旧版本对照；两种型号都通过后整体切换 |
 | RC001/ARM64 未验证 | 兼容性回归 | 分型号门禁；未验证型号保留 legacy 或禁用承诺 |
-| Windows 10 1809/ARM64 不满足新路径 | 旧系统/架构豆包不可用 | 已定最低 1903 x64；1809 停留最后兼容版本；更新器需 OS 门禁；Win10 ARM64 不承诺；Win11 ARM64 单独验 |
-| HIDMaestro 驱动安装失败/杀软 | 豆包不可用 | 明确状态；WeChat/其他工具不受影响；提供诊断 |
+| Windows 10 1809/ARM64 不满足新路径 | 旧系统/架构输入法 A不可用 | 已定最低 1903 x64；1809 停留最后兼容版本；更新器需 OS 门禁；Win10 ARM64 不承诺；Win11 ARM64 单独验 |
+| HIDMaestro 驱动安装失败/杀软 | 输入法 A不可用 | 明确状态；WeChat/其他工具不受影响；提供诊断 |
 | 虚拟键盘粘键 | 用户按键卡住 | 客户端崩溃/注销/睡眠释放、epoch 隔离、broker watchdog；不以“最短 hold”作为判据 |
 | ETW 只读，普通键原生透传 | 双动作 | 按 §5.9 验证候选输入来源；记录管理员前台行为，失败则延后切换 |
 | ETW 会话冲突/残留 | 采集失败 | 唯一会话名、启动清理、崩溃恢复 |
@@ -770,8 +770,8 @@ broker_active
 | Remote Buddy GPL | 许可证污染 | 只参考行为；使用 MIT HIDMaestro/BSD usbip；不复制 GPL 代码 |
 | HKLM 敏感日志被误改 | 隐私/其他 BLE 设备数据 | 明确同意；记录原值；只在未被第三方修改时恢复；共享值不声明所有权 |
 | 迁移残留/双派发 | 三键或语音动作重复 | 按型号/功能 owner；升级门禁；旧 Helper 与新路径互斥；卸载按所有权 |
-| 手机语音基线变化 | 1A 已交付（#478–#495，1.9.36 真机通过）；豆包左 Alt 仍明确拒绝 | 保持 hold token/epoch 释放；1C 扩展其他工具时另行验收 |
-| 旧物理语音升级后失效 | 已有豆包用户升级后拒绝新组件 | §5.11 legacy 持续到 broker 就绪；拒绝安装时旧路径继续；没有旧路径才明确不可用 |
+| 手机语音基线变化 | 1A 已交付（#478–#495，1.9.36 真机通过）；输入法 A左 Alt 仍明确拒绝 | 保持 hold token/epoch 释放；1C 扩展其他工具时另行验收 |
+| 旧物理语音升级后失效 | 已有输入法 A用户升级后拒绝新组件 | §5.11 legacy 持续到 broker 就绪；拒绝安装时旧路径继续；没有旧路径才明确不可用 |
 
 ## 11. 实施交付与回滚
 
@@ -779,7 +779,7 @@ broker_active
 |---|---|---|---|
 | 0 | 基线与 Windows 可行性验证 | 同版参考测试包、OS/架构/设备矩阵、签名与标准用户可用性；分别记录音频、按键和真实出字 | 仅阻塞失败的能力，保留原默认值 |
 | 1A | 机器级组件与本机协议；手机运行时与界面接线 | 实际本地安装包、已配对 iPhone、无遥控器、闲置首按出字且断线恢复 | 手机恢复明确的不可用状态 |
-| 1B / 1C | 两型号的豆包交接；其他语音工具分批迁移 | 同机对照、用户配置升级、语音工具切换、断连释放 | 按工具和型号回到最近通过的路径 |
+| 1B / 1C | 两型号的输入法 A交接；其他语音工具分批迁移 | 同机对照、用户配置升级、语音工具切换、断连释放 | 按工具和型号回到最近通过的路径 |
 | 2 | ETW 三键；按设备替换普通键（待验） | 同名物理键盘、共享宿主、丢边沿、睡眠恢复、关开关，每次按键只有一个来源执行动作 | 停用失败来源，切回已有授权路径 |
 | 3 | 向导、安装升级、权限与兼容更新入口 | 从上一稳定版覆盖升级，再降级；映射和用户设置可读，旧客户端仍可获取兼容包 | 保留旧包与兼容清单，暂停提高最低版本 |
 | 4 / 5 | 退役 Helper；全新安装与升级验收 | 两种型号在无旧组件时均通过完整矩阵；旧版升级、拒绝授权、卸载后共享设备可继续使用 | 延后迁移版本；已交付版本的问题按版本回滚 |
@@ -791,23 +791,23 @@ broker_active
 - **机器级安装与签名。** Phase 0 验证普通桌面用户通过本机 broker 可完成首次听写，核实正式 Authenticode 签名、分发许可及更新权限。缺正式凭据时只出内部测试包；若每次启动仍需 UAC，记录限制并评审部署方案。
 - **系统兼容。** 新架构以 Windows 10 1903 x64 为下限。发布负责人须先验证 1809 已发布客户端在两个渠道都停留于兼容版本，再决定是否维护单独修复线。Windows 11 ARM64 仅在该架构独立通过后对外提供。
 - **型号与能力。** 支持 RC001 和 RC003 的目标已定，按型号和功能单独签收。共享宿主、管理员前台或 ETW 未满足验收时，在该组合保留原授权能力；把具体限制写入支持矩阵。
-- **发布顺序。** 先本地包和真机，再决定预览范围。手机豆包首版只做右 Alt；首版通过后按 §8 继续完成其他语音和实体按键迁移。只在所有承诺支持的组合均已交接后移除共用旧资产。
+- **发布顺序。** 先本地包和真机，再决定预览范围。手机输入法 A首版只做右 Alt；首版通过后按 §8 继续完成其他语音和实体按键迁移。只在所有承诺支持的组合均已交接后移除共用旧资产。
 
 ## 13. 完成定义
 
 单个能力可以独立交付。宣布 **Windows 全面迁移完成** 前，必须从没有旧 Helper 的全新系统完成 §1 各层的真实使用；在支持矩阵内逐工具、逐型号核对 §8 的新默认路径。每个仍需旧助手的组合都在矩阵中标为迁移未完成。必须另做一次旧版覆盖升级，核对映射、授权与回退。手机验收使用含私有运行时的实际安装包；实体遥控器验收使用 RC001、RC003 各自的记录。
 
-- 标准用户 + 普通权限主程序，使用实际 NSIS 产物；闲置后第一次按住豆包语音键即出字。
+- 标准用户 + 普通权限主程序，使用实际 NSIS 产物；闲置后第一次按住输入法 A语音键即出字。
 - 合法客户端可连接 broker；错误路径/签名/哈希、其他用户/会话被拒绝；broker 位于 Program Files 且普通用户不可写。
-- 物理豆包语音按 §5.11 交接：旧 `voice_synth` 在 broker 就绪前继续；拒绝新组件仍可用；broker 就绪且当前会话结束后才切换。
-- 手机接口已随 #443 合入；生产 broker + hold token/epoch 完成前，不宣称手机语音通过；首版仅豆包右 Alt，豆包左 Alt 明确拒绝。
+- 物理输入法 A语音按 §5.11 交接：旧 `voice_synth` 在 broker 就绪前继续；拒绝新组件仍可用；broker 就绪且当前会话结束后才切换。
+- 手机接口已随 #443 合入；生产 broker + hold token/epoch 完成前，不宣称手机语音通过；首版仅输入法 A右 Alt，输入法 A左 Alt 明确拒绝。
 - RC003 三键由 ETW 捕获；未绑定/歧义不派发；无报告层清键；不清也不产生原生动作。
 - ETW 只丢 UP/无关事件、连接仍健康时，只收尾 ETW 手势；恢复首份报告只建基线，不重放 DOWN；普通键继续；不调用全局 `release_all`。
 - 用户拒绝 ETW 授权/绑定失败时，已有且可工作的 legacy 继续；没有 legacy 才禁用三键；关闭全按键两者停止。
 - 全按键开关控制设备三键捕获意图，由当前 owner 执行；拒绝 ETW→legacy→关→无动作→再开启往返通过。
 - 普通键按 §5.9 在独占/共享宿主通过门禁后才退役 Helper；未通过则保留 legacy 并明确 owner。
 - RC001/RC003 分别完成旧版升级门禁；未通过型号保留 legacy，不出现“升级后失去三键”。
-- 设置拆分为用户意图/授权/就绪；豆包不再要求全按键；旧开关不自动授权 HKLM/驱动。
+- 设置拆分为用户意图/授权/就绪；输入法 A不再要求全按键；旧开关不自动授权 HKLM/驱动。
 - 安装包包含 HIDMaestro/broker/驱动/许可；卸载清理 SayAll 创建的虚拟键盘、ETW 会话、任务；共享驱动按所有权保留。
 - 已发布 1809 客户端在稳定/预览渠道都不会收到 1903-only 更新。
 - Windows 11 ARM64 有明确 passed/deferred 结论；Windows 10 ARM64 不承诺新路径。
@@ -815,7 +815,7 @@ broker_active
 
 ## 14. 参考
 
-- 上游核对版本的[按键与音频分工](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/windows-remote-input.md)、[虚拟键盘实现](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/src/RemoteBuddy.Platform.Windows/Input/DoubaoUsbKeyboard.cs#L25-L85)、[普通映射与快捷键边界](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/input-and-hotkeys.md)。实施 PR 在 `ATTRIBUTION.md` 登记采用的接口、版本和许可。
+- 上游核对版本的[按键与音频分工](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/windows-remote-input.md)、[虚拟键盘实现](https://github.com/zfdang/remote-buddy-windows)（目录 `src/RemoteBuddy.Platform.Windows/Input/`）、[普通映射与快捷键边界](https://github.com/zfdang/remote-buddy-windows/blob/b05f38b/docs/input-and-hotkeys.md)。实施 PR 在 `ATTRIBUTION.md` 登记采用的接口、版本和许可。
 
 - Remote Buddy:
   - https://github.com/zfdang/remote-buddy-windows
@@ -823,7 +823,7 @@ broker_active
   - `docs/windows-ble-input-layers.md`
   - `docs/xiaomi-rc003-buttons.md`
   - `src/RemoteBuddy.Platform.Windows/Input/BthPortRegistryHelper.cs`
-  - `src/RemoteBuddy.Platform.Windows/Input/DoubaoUsbKeyboard.cs`
+  - `src/RemoteBuddy.Platform.Windows/Input/`（USB 键盘实现）
 - HIDMaestro: https://github.com/hifihedgehog/HIDMaestro
   - `sdk/HIDMaestro.Core/HMContext.cs` 的 `CreateController` / USB/IP 创建路径（v2.3.0）
 - usbip-win2: https://github.com/vadimgrn/usbip-win2
@@ -848,6 +848,6 @@ broker_active
   - Microsoft `EVENT_TRACE_PROPERTIES`：`EventsLost`、`LogBuffersLost`（日志会话）、`RealTimeBuffersLost`（实时会话）
   - https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-event_trace_properties
 - 评审依据：
-  - `Bugs/2026-11-25-onboarding-doubao-voice-bar-report-layer-inactive.md`
+  - `Bugs/2026-11-25-onboarding-voice-bar-report-layer-inactive.md`
   - `Bugs/2026-11-18-fullkey-shared-host-keyboard-same-usage.md`
   - `docs/investigations/2026-11-25-rc001-rc003-key-path-evidence.md`

@@ -2,7 +2,7 @@
 
 - 发现日期：2026-10-13
 - 状态：已修复（自动化 passed；真机复验 deferred）
-- 影响范围：向导第⑤步「按住说话验证」；现场报告来自 RC003 机器、输入工具=豆包输入法
+- 影响范围：向导第⑤步「按住说话验证」；现场报告来自 RC003 机器、输入工具=指定输入法 A
   （Windows 10.0.26200，版本以当轮本地测试包为准）；RC001 未观察。
 - 功能点：onboarding 第⑤步（`src/pages/OnboardingPage.vue` 语音段 +
   `src/onboarding/voice-attempt.ts` + `src/onboarding/steps/VoiceTestStep.vue`）

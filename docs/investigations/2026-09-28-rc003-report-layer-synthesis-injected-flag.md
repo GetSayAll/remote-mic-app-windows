@@ -1,14 +1,14 @@
 # RC003 报告层合成按键 = 物理按键（LLKHF_INJECTED 实证）
 
 - 日期：2026-09-28
-- worktree：`.worktree/doubao-hid-synth`（分支 `doubao-hid-synth`，探针提交 a6424fa + 本轮修复）
-- 证据：`hardware/RC003/evidence/synth-doubao-2026-09-28-run{1,4,5}.log`、`elev-diag-2026-09-28.log`
+- worktree：`.worktree/imea-hid-synth`（分支 `imea-hid-synth`，探针提交 a6424fa + 本轮修复）
+- 证据：`hardware/RC003/evidence/synth-ime-2026-09-28.log`、`synth-ime-2026-09-28-run4.log`、`synth-ime-2026-09-28-run5.log`、`elev-diag-2026-09-28.log`
 - 探针：`hardware/RC003/probes/wudf_ioctl_synth.{js,py}`、`ll_flag_logger.py`、`elev_open_ladder.py`
 
 ## 问题
 
-豆包 ImeService 的全局 LL 钩子首查 `LLKHF_INJECTED(0x10)`，命中即丢弃
-（`Bugs/2026-09-04-doubao-hold-hotkey.md` 四层闭环）⇒ SendInput/keybd_event 全灭。
+输入法 A ImeService 的全局 LL 钩子首查 `LLKHF_INJECTED(0x10)`，命中即丢弃
+（`Bugs/2026-09-04-voice-hold-hotkey.md` 四层闭环）⇒ SendInput/keybd_event 全灭。
 唯一成本可控的候选路径：在 `WUDFHost.exe` 报告层改写 HID 报告（helper 增强轨已有 tap）。
 要回答的问题：**报告层改出来的键，到达 Windows 输入流时带不带 LLKHF_INJECTED？**
 
@@ -38,7 +38,7 @@ B 阶段按 A 阶段 FileHandle 绑定做设备维度过滤。
 - 主页键被完全替换（B 窗口零 VK_HOME），解除武装后 C 阶段完整恢复。
 
 **结论：报告层合成的按键在 Windows 眼里与物理按键不可区分（至少在
-LLKHF_INJECTED 位上），豆包的注入标志门槛对这条路径无效。**
+LLKHF_INJECTED 位上），输入法 A的注入标志门槛对这条路径无效。**
 
 ## 过程中的三个发现（比结论本身还值钱）
 
@@ -65,21 +65,21 @@ LLKHF_INJECTED 位上），豆包的注入标志门槛对这条路径无效。**
   print 失败不中断、main() catch-all 把 traceback 写进 --out 日志、
   stdout 强制 UTF-8。**同文件多 Edit 必须串行——这条早已在备忘里。**
 
-## 对豆包支持路线的含义与下一步
+## 对输入法 A支持路线的含义与下一步
 
 - 门槛已破：合成键不带注入标志。剩余工作全部是工程集成而非机制攻关。
-- **豆包行为验证已通过（2026-09-28 晚，`synth-doubao-2026-09-28-doubao-behavior.log`）**：
+- **输入法 A行为验证已通过（2026-09-28 晚，`synth-ime-2026-09-28-behavior.log`）**：
   - 新增 `--synth-usage` 参数支持 usage 0x00E6（HID RightAlt），
-    **实测映射 VK_RMENU(0xA5)**——豆包默认热键「长按右 Alt」零配置直通，
-    无需改豆包设置。映射表 `USAGE_TO_VK` 随探针固化（0xE2→0xA4、0xE6→0xA5）。
+    **实测映射 VK_RMENU(0xA5)**——输入法 A默认热键「长按右 Alt」零配置直通，
+    无需改输入法 A设置。映射表 `USAGE_TO_VK` 随探针固化（0xE2→0xA4、0xE6→0xA5）。
   - B 阶段按住主页 → 报告层合成 0xA5：LL 侧 123 个 DOWN（含 121 个
-    autorepeat）**全部 injected=0**；Andy 目视确认**豆包语音条弹出、
+    autorepeat）**全部 injected=0**；Andy 目视确认**输入法 A语音条弹出、
     松开停止聆听**——「按住说话」生命周期天然成对。
   - S 阶段（SendInput 真 0xA5、injected=1）与 B 形成**同 VK、只差
-    INJECTED 位**的完美对照：S 被豆包忽略、B 被豆包响应，
+    INJECTED 位**的完美对照：S 被输入法 A忽略、B 被输入法 A响应，
     与 bug 文档四层闭环（LL 钩子首查 LLKHF_INJECTED 透传）完全吻合。
-  - B 阶段伴随 2 对 VK_NONAME(0xFC) 成对事件 + 2 个孤立 UP——疑似豆包
-    ImeService 处理合成键时的自注入/吞键行为（类比 WeType 自注入
+  - B 阶段伴随 2 对 VK_NONAME(0xFC) 成对事件 + 2 个孤立 UP——疑似输入法 A
+    ImeService 处理合成键时的自注入/吞键行为（类比 输入法 B 自注入
     break key），不影响判活；探针结束时无粘键残留。
 - 产品集成（下一步）：helper 增强轨加「热键合成」分支——语音键按住期间
   在报告层写入目标 usage（默认 0x00E6→右 Alt），释放写全零；
@@ -136,39 +136,39 @@ LLKHF_INJECTED 位上），豆包的注入标志门槛对这条路径无效。**
 
 1. run8：带 cmd 级日志的 agent 重跑（先 app 后 helper 或反之按 UAC
    时序），核对 `[TARGETS-ACK]` / `[SYNTH-ACK]` / HB `stat.synth_applied`。
-2. Andy 目视端到端：按住语音键 → 豆包语音条弹出、松开停止。
+2. Andy 目视端到端：按住语音键 → 输入法 A语音条弹出、松开停止。
 3. TODO.md 条目仍不可勾：完成定义要求 RC001/RC003 双真机验收。
 
-## 2026-09-29 01:38：端到端验证通过（RC003 + 豆包，Andy 目视）
+## 2026-09-29 01:38：端到端验证通过（RC003 + 输入法 A，Andy 目视）
 
 ### 首测失败 → 双写根因（01:32）
 
-首次按语音键：**输入法自动切到微信**，豆包失效。app 诊断日志实锤
+首次按语音键：**输入法自动切到指定输入法 B**，输入法 A失效。app 诊断日志实锤
 双写——语音键按下瞬间 app 从 BLE 层（`gatt packet [00 02]`）走了
 「按住说话快捷键」路径注入 **Ctrl+Win 和弦**（`chord_release`，
-v1 默认配置适配微信输入法默认语音热键，settings.rs:189），与 helper
-的报告层合成（右 Alt）叠加：app 注入的键带 INJECTED 位（豆包忽略，
-S 对照实证）且触发微信语音热键 → 输入法被切走。这与「同键双写」
+v1 默认配置适配指定输入法 B默认语音热键，settings.rs:189），与 helper
+的报告层合成（右 Alt）叠加：app 注入的键带 INJECTED 位（输入法 A忽略，
+S 对照实证）且触发指定输入法 B 语音热键 → 输入法被切走。这与「同键双写」
 家族同型：**开关语义横跨两层（BLE/ATVV 层 vs 报告层）时只关一层
 另一层还在依赖**。
 
 ### 修复与通过（01:38）
 
 Andy 在 app 设置清空「按住说话快捷键」→ helper（run8）报告层合成
-独占。Andy 目视确认：**豆包语音条弹出、松开停止、输入法保持豆包、
+独占。Andy 目视确认：**输入法 A语音条弹出、松开停止、输入法保持输入法 A、
 文字出现**。证据：
-- `evidence/helper-run8-doubao-e2e.log`：按键窗口 ioctl_calls
+- `evidence/helper-run8-voice-e2e.log`：按键窗口 ioctl_calls
   306→1550（+1244 帧报告经过），clears_ok=4/kernel_changed=4
   （4 帧语音键报告被槽内替换为 0x00E6）。
 - app 日志 01:38:53 起 `audio_stream phase=started
   endpoint_kind=virtual_cable`（ATVV 音频正常），**无 chord_release**。
 - 生命周期判据天然成立：物理释放 → 报告全零 → 合成键消失 →
-  豆包停止聆听（HID 状态语义，无补帧无状态跟踪）。
+  输入法 A停止聆听（HID 状态语义，无补帧无状态跟踪）。
 
 ### 结论
 
 报告层合成（injected=0）在产品形态下端到端可用：helper 增强轨 +
-报告层 0x003E→0x00E6 替换 = 豆包「长按右 Alt」零配置直通，且
+报告层 0x003E→0x00E6 替换 = 输入法 A「长按右 Alt」零配置直通，且
 ATVV 音频路径（virtual_cable）与热键合成并行不冲突。产品集成
 剩余工作：① helper 正式构建进安装包（当前安装版 helper 是旧构建）；
 ② heartbeat 上报补 synth 字段（本次顺手已修）；③ RC001 侧验证；

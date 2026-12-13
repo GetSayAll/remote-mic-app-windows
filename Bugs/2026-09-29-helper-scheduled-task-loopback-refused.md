@@ -24,6 +24,6 @@
   - `cargo test --manifest-path hardware/RC003/helper/Cargo.toml`：`passed`（10/10，含连接错误日志字段回归）。
   - `cargo test -p sayall-windows rc003_bridge`：`passed`（16/16，含真实命名管道、陈旧 token 仍可由 OS ACL 身份完成 `HELLO/OK`，以及 TCP 错 token 拒绝）。
   - 计划任务自动路径：旧 TCP 包 `failed`；新版安装器正常启动 App 的命名管道传输 `passed`；最终 RightAlt + 真机用户可见结果 `deferred`。
-  - 同二进制手动提权 bridge + RC003 → RightAlt → 豆包语音条：`passed`。
-  - 修复后计划任务 Helper + RightAlt + RC003 → 豆包语音条：`deferred`（等待最终安装版由正常桌面入口启动后复测）。
+  - 同二进制手动提权 bridge + RC003 → RightAlt → 输入法 A语音条：`passed`。
+  - 修复后计划任务 Helper + RightAlt + RC003 → 输入法 A语音条：`deferred`（等待最终安装版由正常桌面入口启动后复测）。
 - 隐私检查：本文未包含个人路径、设备地址/实例路径、bridge token、语音内容或凭据；原始现场日志不提交。

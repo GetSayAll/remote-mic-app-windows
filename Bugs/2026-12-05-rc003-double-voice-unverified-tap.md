@@ -7,7 +7,7 @@
 
 ## 现象（用户报告）
 
-- Vokie 2.0.21 + WorkBuddy/豆包/微信 4.2：按住遥控器语音键说一句话，松开后输入框出现**两段高度相似**的文本——前段少 2–3 个字、无润色，后段是完整润色版；Vokie 自己的历史只有一条、每次按键只上屏一次。复现率 100%。
+- Vokie 2.0.21 + WorkBuddy/输入法 A/微信 4.2：按住遥控器语音键说一句话，松开后输入框出现**两段高度相似**的文本——前段少 2–3 个字、无润色，后段是完整润色版；Vokie 自己的历史只有一条、每次按键只上屏一次。复现率 100%。
 - 同一份诊断日志里同时存在：
   - 应用：`enhanced_capture event=ownership_rejected reported_generation=4 expected_generation=4 reported=- expected=28,35,4a,…`（持续很久，约 2 条/秒）；
   - 助手：`[ATTACH] action=skip_injection reason=宿主里已有我们那一代 tap` → `[CONFIG] … target_generation=4 ack=pending` → `[TARGETS-RESEND] gen=4 attempt=21 … ack 未按时到达`；另有两条 `component=rc003-helper pid=…` 运行头（两个助手进程）。

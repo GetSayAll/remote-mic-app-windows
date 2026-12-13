@@ -1,27 +1,27 @@
-# 2026-11-25 向导第⑥步豆包语音条拉不起来：报告层未生效 + 失败码误判
+# 2026-11-25 向导第⑥步输入法 A语音条拉不起来：报告层未生效 + 失败码误判
 
 - 发现日期：2026-11-25（用户反馈 1.9.7；日志覆盖 2026-11-24T16:31Z–17:25Z，UTC）
 - 状态：**应用侧已修复**（自动化 `passed`；真机 `deferred`）——助手为何一次都没连上
   仍缺客户机 `helper-task.log`/任务 XML；本分支已修撕裂帧误判、向导就绪提示与
   “助手从未连上”的 `inactive` 判定，并补了定位慢轮询的日志
 - 影响范围：1.9.7（`source_revision=98fd2a2…`）与 1.9.5（`4ead96e…`）同一台机器；
-  RC001（日志 `ble_model … model=Rc001`）；豆包输入法；Windows 版本日志未记录
-- 功能点：向导第⑥步「按住遥控器语音键试一句话」→ 按住说话快捷键 → 豆包语音条 → 音频 → 文字上屏
-- 现象：按住遥控器语音键时豆包语音条不出现，输入框始终没有文字；最后卡片写
+  RC001（日志 `ble_model … model=Rc001`）；指定输入法 A；Windows 版本日志未记录
+- 功能点：向导第⑥步「按住遥控器语音键试一句话」→ 按住说话快捷键 → 输入法 A语音条 → 音频 → 文字上屏
+- 现象：按住遥控器语音键时输入法 A语音条不出现，输入框始终没有文字；最后卡片写
   「声音没有完整送达语音设备」。
 
 ## 证据
 
-### 1. 向导第⑥步期间及前后的每一次按下都走 SendInput 回落，而豆包按设计丢弃注入键
+### 1. 向导第⑥步期间及前后的每一次按下都走 SendInput 回落，而输入法 A按设计丢弃注入键
 
 17:18–17:24 共 15 次按下（会话 63–77，含第⑥步前的试按与会话 64/65 的前台为其它应用），
 路径与结果完全一致：
 
 ```text
-17:23:40.927 voice_attempt session=76 tool=doubao path=send_input synth=0x00E6 synth_confirmed=false fg_self=true fg_pid=5600 fg_class=1656eb49 fg_focus=dc007969
-17:23:40.933 voice_path fallback session=76 tool=doubao reason=report_layer_inactive note=tool_ignores_injected_keys
-17:23:41.738 voice_verify session=76 tool=doubao marker=doubao at_ms=800 mic=not_observed verdict=not_reacted f5_edges=11 f5_leaked=0 f5_key_down=false
-17:23:43.438 voice_verify session=76 tool=doubao marker=doubao at_ms=2501 mic=not_observed verdict=not_reacted f5_edges=37 f5_leaked=0 f5_key_down=false
+17:23:40.927 voice_attempt session=76 tool=imea path=send_input synth=0x00E6 synth_confirmed=false fg_self=true fg_pid=5600 fg_class=1656eb49 fg_focus=dc007969
+17:23:40.933 voice_path fallback session=76 tool=imea reason=report_layer_inactive note=tool_ignores_injected_keys
+17:23:41.738 voice_verify session=76 tool=imea marker=imea at_ms=800 mic=not_observed verdict=not_reacted f5_edges=11 f5_leaked=0 f5_key_down=false
+17:23:43.438 voice_verify session=76 tool=imea marker=imea at_ms=2501 mic=not_observed verdict=not_reacted f5_edges=37 f5_leaked=0 f5_key_down=false
 ```
 
 会话 63–77 全部 `path=send_input` + `report_layer_inactive` + `verdict=not_reacted`。
@@ -29,13 +29,13 @@
 `key_host action=start result=passed pid=4860` 与 `HOOK kind=f5/gate installed=1` 表明
 LL 钩子宿主活着（2026-10-04 的「钩子在主进程」形态已排除）。
 
-豆包 IME 服务在全局 LL 钩子首查 `LLKHF_INJECTED`（0x10），命中即透传丢弃
+输入法 A IME 服务在全局 LL 钩子首查 `LLKHF_INJECTED`（0x10），命中即透传丢弃
 （字节级逆向 + 独立复现，见 `docs/investigations/2026-09-04-avoid-driver-signing-input-paths*`
 与 `Bugs/2026-10-13-helper-does-not-follow-remote-switch.md`）。因此
-**报告层没生效时，豆包语音条必然不出现**——这不是偶发，而是该路径的确定结果。
+**报告层没生效时，输入法 A语音条必然不出现**——这不是偶发，而是该路径的确定结果。
 
 全日志仅会话 61/62（17:20:18、17:20:22，向导之前、前台是另一个应用 pid 1728）
-出现 `mic=observed verdict=reacted`。这两次是否由残留报告层 agent 合成、还是豆包
+出现 `mic=observed verdict=reacted`。这两次是否由残留报告层 agent 合成、还是输入法 A
 已有录音导致的假阳性，现有日志无法判定，列为待查边界。
 
 ### 2. 1.9.7 的增强捕获助手从启动起就没有连上，且自动拉起是“假成功”
@@ -105,7 +105,7 @@ LL 钩子宿主活着（2026-10-04 的「钩子在主进程」形态已排除）
 ## 根因
 
 **用户可见失败的直接根因（已确认）**：报告层（增强捕获助手）没有生效，语音键只能走
-`SendInput` 注入；豆包 IME 按设计丢弃 `LLKHF_INJECTED` 事件，因此语音条不会被拉起。
+`SendInput` 注入；输入法 A IME 按设计丢弃 `LLKHF_INJECTED` 事件，因此语音条不会被拉起。
 1.9.5 已连续 380 轮拉不起助手，1.9.7 启动后同样 0 次鉴权成功，说明这是机器上的
 长期状态，不是 1.9.7 新引入。
 
@@ -114,12 +114,12 @@ LL 钩子宿主活着（2026-10-04 的「钩子在主进程」形态已排除）
    `<Command>` 失效、启动即退出、或日志落点失败。需要
    `%ProgramData%\SayAll\rc003-helper\helper-task.log` 与
    `schtasks /query /tn "SayAll RC003 Helper" /xml`。
-2. 会话 61/62 的 `mic=observed` 是否真实（残留 agent 合成 / 豆包已有录音）。
+2. 会话 61/62 的 `mic=observed` 是否真实（残留 agent 合成 / 输入法 A已有录音）。
 3. 第 4 节 15–23 s IPC 阻塞的具体子系统。
 4. 报告层恢复后，自身窗口前台时是否仍需对齐输入法：所有向导会话都是
    `ime_activation outcome=skipped_self_foreground`（应用为自身前台时按设计跳过 TSF 切换），
    `voice_heal … skipped=self_foreground` 同样不动作；而 `ime_status detected=true
-   matches_expected=true` 只证明“本机装了豆包”，不证明“SayAll 窗口的活动输入法是豆包”。
+   matches_expected=true` 只证明“本机装了输入法 A”，不证明“SayAll 窗口的活动输入法是输入法 A”。
    若修复报告层后仍不触发，应在自身前台也做一次只读的 `ime_query`（不切换）取回
    `active_is_target`，再决定是否允许在向导内对齐。
 
@@ -132,7 +132,7 @@ LL 钩子宿主活着（2026-10-04 的「钩子在主进程」形态已排除）
 
 用户后续反馈：
 
-- 1.9.7 安装时选择**保留数据** → 豆包第⑥步仍故障；
+- 1.9.7 安装时选择**保留数据** → 输入法 A第⑥步仍故障；
 - 再次安装 1.9.7（这次进入卸载页），**清除应用数据** → 重装正常；但键位/设置需要重配。
 
 判断：**是“保留的授权/助手任务状态”问题，不是 `button-mappings.json` 的键位 bug。**
@@ -193,7 +193,7 @@ LL 钩子宿主活着（2026-10-04 的「钩子在主进程」形态已排除）
 ### 2. 向导显示捕获是否真的生效
 
 - `OnboardingPage.vue`：第④/⑤/⑥步每 5 s 读 `get_rc003_bridge_snapshot`；
-  `captureHealth=inactive` 且已选豆包时显示 `captureInactiveText`（复用既有文案）。
+  `captureHealth=inactive` 且已选输入法 A时显示 `captureInactiveText`（复用既有文案）。
   第④步替换「已开启」句、第⑤步开关旁、第⑥步输入框上方各一张提示卡。
   `available` 仍只表示架构可用，不再被当成“已生效”。
 - 后端 `rc003_auto_trigger_reconcile` 新增“桥在监听、连续 5 轮没有助手连接”判据
@@ -238,7 +238,7 @@ LL 钩子宿主活着（2026-10-04 的「钩子在主进程」形态已排除）
 **机器侧先恢复报告层**：更新到含本轮修复的构建后，启动对账会识别不可用任务并把
 「全按键支持」回落为关闭，界面显示「系统授权需要重新确认，重新打开一次就能继续使用」；
 用户拨一次开关（UAC）即可重建任务。确认日志出现 `helper_authenticated` 且按下时
-`path=report_layer`、`synth_confirmed=true`；在报告层恢复前，豆包无法通过向导第⑥步。
+`path=report_layer`、`synth_confirmed=true`；在报告层恢复前，输入法 A无法通过向导第⑥步。
 若要确认旧任务的具体失效字段，需要客户机提供升级前的
 `%ProgramData%\SayAll\rc003-helper\helper-task.log` 与
 `schtasks /query /tn "SayAll RC003 Helper" /xml`；清数据后这两份已经不存在。
@@ -292,7 +292,7 @@ LL 钩子宿主活着（2026-10-04 的「钩子在主进程」形态已排除）
     与语音/报告层无关，本轮未处理。
   - **stale task 故障路径仍未实机触发**：原故障任务已被用户清数据后重建为健康任务；
     本机已验证“健康任务不被误回落”，`TaskSnapshot` 的失败分支由单测覆盖。
-- **deferred（真机）**：客户机恢复报告层后，豆包第⑥步出现语音条/文字；以及现场
+- **deferred（真机）**：客户机恢复报告层后，输入法 A第⑥步出现语音条/文字；以及现场
   `torn_end_frame` / `slow_snapshot` / `helper_not_connected` 三行的实际出现。
 - **deferred（机器侧）**：助手启动失败原因；需客户机的 `helper-task.log` 与任务 XML。
 - **deferred（本轮新增边界）**：未做真实的旧任务升级端到端（需要一台已有 stale task 的

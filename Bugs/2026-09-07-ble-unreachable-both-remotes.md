@@ -153,7 +153,7 @@
 3. **bthserv 重启**：非提权会话权限不足（无法执行，deferred）。
 4. **用户多次按两只遥控器按键**（配合第 2 步重启后的持续重连循环）：
    **约 20 分钟内连接恢复**（passed）——恢复后语音会话连续成功
-   （日志 session 32–36：chord_press ok、wetype_check reacted=true、
+   （日志 session 32–36：chord_press ok、imeb_check reacted=true、
    MIC_EXTEND 续期 `T 0E` 正常）、按键映射正常（Menu→打开微信 ok）、
    UI 显示"已连接"。
 
