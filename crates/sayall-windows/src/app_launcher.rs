@@ -3067,7 +3067,7 @@ mod win_impl {
     /// 用 `AttachThreadInput` 把本线程输入挂到当前前台线程，使置前调用被视为前台线程
     /// 发起而获准。不使用 TOPMOST 置顶：短暂的 topmost 状态会污染窗口常驻 Z 序，
     /// 且与 `window.hide()`（关到托盘）交互时会造成窗口无法正常隐藏；仅依赖
-    /// attach + SetForegroundWindow（与仓库 wetype_dormancy_probe 已验证的前台切换同款）。
+    /// attach + SetForegroundWindow（与仓库 voice_dormancy_probe 已验证的前台切换同款）。
     pub(super) unsafe fn show_and_force_foreground(
         hwnd: HWND,
     ) -> super::ForegroundActivationOutcome {
@@ -4061,7 +4061,7 @@ pub(crate) mod tests {
     /// 自定义路径的微信也必须识别成预设，才能把「微信」并入托盘候选名。
     #[cfg(windows)]
     #[test]
-    fn custom_weixin_target_uses_preset_hidden_policy() {
+    fn custom_chat_target_uses_preset_hidden_policy() {
         let app = preset_for_custom_hidden_target(r"D:\Custom\Weixin\Weixin.exe", "Weixin.exe")
             .expect("Weixin.exe 应识别为微信预设");
         assert_eq!(app.id, "wechat");

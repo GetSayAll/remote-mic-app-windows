@@ -665,7 +665,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("sayall-vokie-scan-miss-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("微信输入法")).unwrap();
+        std::fs::create_dir_all(base.join("语音输入工具")).unwrap();
         assert!(!directory_tree_contains_vokie(&base, 4));
         assert!(!directory_tree_contains_vokie(
             &base.join("does-not-exist"),

@@ -4,7 +4,7 @@
 - 状态：文案缺陷已修复；语音归因**已补日志、根因待真机样本**（调查中）
 - 影响范围：Windows 1.9.x～1.10.x 界面文案（所有用户）；语音和弦在**以管理员身份运行**的
   目标应用（已知样本：DeepSeek Harness，Electron，窗口类 `Chrome_WidgetWin_1`）；
-  RC001/RC003 均涉及（走的是同一条 SendInput 和弦路径）；输入工具样本为微信输入法 WeType
+  RC001/RC003 均涉及（走的是同一条 SendInput 和弦路径）；输入工具样本为指定输入法 B
 - 功能点：聚焦与翻页页（滚动测试、输入框学习失败提示）；按住说话快捷键注入
   （`voice_verify` 判据链）
 - 现象（报障原文三件事，逐条定性）：
@@ -72,7 +72,7 @@
      `capture_target()` 取句柄与 pid（验证线程 2.5 秒后才知道结果，那时前台可能已换窗口），
      以 `Option` 传入 `spawn_mic_verify`——报告层合成路径（`voice_attempt path=report_layer`）由
      内核投递、不受本进程完整性限制，那条路径不取样，避免落出假的 `uipi=blocked`。
-   - `crates/sayall-windows/src/wetype_revive.rs`：合并裁决**不是 `reacted`** 且有注入目标时
+   - `crates/sayall-windows/src/imeb_revive.rs`：合并裁决**不是 `reacted`** 且有注入目标时
      落一行 `voice_target …`；正常按住不查令牌、不多写（与 `map_target` 按需落盘同一原则）。
    - 判读口径写入 `LOGGING.md`「语音和弦注入目标归因（2026-12-04）」。
 

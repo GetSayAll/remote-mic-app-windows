@@ -2,9 +2,9 @@
 
 - 发现日期：2026-11-13
 - 状态：已修复，等待真机验证
-- 影响范围：Windows 1.9.0 / 1.9.1；`voice_input_tool` 为 `wechat` 或 `doubao`；开机自启与普通启动均受影响
+- 影响范围：Windows 1.9.0 / 1.9.1；`voice_input_tool` 为 `wechat` 或 `imea`；开机自启与普通启动均受影响
 - 功能点：输入工具恢复 / TSF 输入法激活（`crates/sayall-windows/src/ime.rs`、`crates/sayall-windows/src/lib.rs`、`src-tauri/src/lib.rs`）
-- 现象：每次开机登录后，任务栏、开始菜单、Win 搜索及同一桌面上的其他进程被切到微信输入法；系统设置里的默认输入语言仍是英文。
+- 现象：每次开机登录后，任务栏、开始菜单、Win 搜索及同一桌面上的其他进程被切到指定输入法 B；系统设置里的默认输入语言仍是英文。
 - 复现条件：配置 `voice_input_tool=wechat` 并开机自启。主窗口显示时，启动后第一次失焦触发；主窗口隐藏时，启动恢复当场触发。
 - 正常预期：启动只恢复“按下语音键时兜底切换”的目标，不在用户未按语音键时切换桌面输入法。
 - 证据：Issue #367 的诊断日志呈现 `ime_tool_select action=pending_self_foreground` → `action=fired trigger=window_blur` → `ime_activation scope=tool_select`；报障人同时用 `GetKeyboardLayout` 观测到约 22 个进程的线程在数毫秒内一起切换。微软文档对 `TF_IPPMF_FORSESSION` 的定义是 “Activate this profile for all threads in the current desktop”。
@@ -23,5 +23,5 @@
   - `cargo check -p sayall-windows-app --features runtime-simulation`：passed。
   - `pnpm test`：683 passed / 10 skipped；`pnpm build`（`vue-tsc --noEmit` + `vite build`）：passed。
   - 前端老配置用例改为断言调用 `restoreVoiceInputTool`：passed。
-  - 真机登录复现（任务栏 / 开始菜单 / Win 搜索的输入法状态）deferred：需要 Windows 登录会话与微信输入法；RC001/RC003 分别记录。
+  - 真机登录复现（任务栏 / 开始菜单 / Win 搜索的输入法状态）deferred：需要 Windows 登录会话与指定输入法 B；RC001/RC003 分别记录。
 - 隐私检查：本记录未包含个人路径、设备身份、语音内容或凭据。

@@ -9,7 +9,7 @@
 ;
 ; 正文是 Mac PKG 安装器许可页所用隐私政策的逐字快照，按安装器语言选择：
 ;   zh-Hans.txt ← remote-mic-app origin/main
-;                 packaging/doubao-driver/distribution/Resources/zh-Hans.lproj/License.txt
+;                 packaging/virtual-mic-driver/distribution/Resources/zh-Hans.lproj/License.txt
 ;   en.txt      ← 同上 en.lproj/License.txt
 ; 更新日期、SHA-256 与来源提交见 license/license.lock.json。不要手工改写正文；
 ; 官网政策更新后重新从 Mac 仓库同步，并按 RELEASING.md 的安装器许可页节校验。

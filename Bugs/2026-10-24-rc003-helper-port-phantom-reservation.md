@@ -2,9 +2,9 @@
 
 - 发现日期：2026-10-24（issue #296，@jihtsan）
 - 状态：已修复，等待真机验证（mirrored 机器 + 安装版助手）
-- 影响范围：1.0.0（`a4c1311`）与 main（`70e9e99`）；Windows 11 26H2 x64；RC003；WSL2 `networkingMode=mirrored`；豆包输入法
+- 影响范围：1.0.0（`a4c1311`）与 main（`70e9e99`）；Windows 11 26H2 x64；RC003；WSL2 `networkingMode=mirrored`；指定输入法 A
 - 功能点：RC003 增强捕获（报告层）与语音键路径
-- 现象：按遥控器语音键后键盘出现 F5 KeyUp（部分场景还有 F5 KeyDown 泄漏）；豆包不开麦；诊断日志
+- 现象：按遥控器语音键后键盘出现 F5 KeyUp（部分场景还有 F5 KeyDown 泄漏）；输入法 A不开麦；诊断日志
   `rc003_bridge event=closed reason=voice_synth_write_error` 每 ~20 s 一次，`synth_confirmed` 从未变 true
 - 复现条件：WSL2 `.wslconfig` 启用 `networkingMode=mirrored`，且 Linux 侧 `ip_local_port_range` 覆盖
   47831。该区间每次启动随机，因此同一台机器上表现为**时好时坏**
@@ -15,7 +15,7 @@
 - 根因（已确认）：WSL2 mirrored 把 Linux 侧 `ip_local_port_range` 整段镜像成**宿主内核级保留区** ⇒
   `bind 47831` 恒得 `WSAEADDRINUSE(10048)`，而保留发生在 HNS/vfp 层、不体现为任何 socket ⇒ 有界重试
   （3 s / 150 ms）耗尽后 `[STOP]` 退出码 8 ⇒ 主程序 auto_trigger 每 20 s 再拉起，形成崩循环 ⇒ 报告层
-  永不生效 ⇒ 语音键回落 `SendInput`（注入右 Alt 带 `LLKHF_INJECTED`，豆包按设计丢弃）+ 原生 F5 按下沿泄漏。
+  永不生效 ⇒ 语音键回落 `SendInput`（注入右 Alt 带 `LLKHF_INJECTED`，输入法 A按设计丢弃）+ 原生 F5 按下沿泄漏。
   仍未知：Windows 侧保留区与 HNS 规则的精确生命周期（重启 WSL 是否立即释放未逐次验证）
 - 修复：
   - 首版（PR #297，提交 `668e5a5`）：固定端口预算耗尽且错误为 10048 时回退 `port 0` 由系统分配，

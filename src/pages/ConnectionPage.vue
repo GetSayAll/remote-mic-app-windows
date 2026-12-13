@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MobileRemoteSection from "../components/MobileRemoteSection.vue";
 import { privateFeaturePages } from "../private/feature-pages";
@@ -167,7 +168,6 @@ const applyingTool = ref<VoiceInputTool | null>(null);
  * Vokie 检测状态（2026-10-01 Andy 需求 + 快捷键冲突处理）：
  * - `installed === false`：Vokie 面板显示官网入口；
  * - 已安装但没运行：提示“没有运行”——没运行就不会响应右 Alt；
- * - `running === true`：豆包面板给出冲突提示（两者都用右 Alt）。
  * 检测在 Rust 侧只读完成（卸载表 / 开始菜单 / App Paths + 进程名），只回布尔值、不回路径。
  */
 const vokieInstalled = ref<boolean | null>(null);
@@ -177,10 +177,6 @@ const openingVokiePage = ref(false);
 const launchingVokie = ref(false);
 const vokieCheckMessage = ref("");
 /**
- * Typeless 安装 / 运行状态（2026-11-29）：Typeless 与豆包共用 Right Alt；
- * 选择豆包时它必须在关闭状态。Vokie 的优先级最高，Typeless 在运行时
- * Vokie 仍可正常响应，所以 Vokie 面板不再因 Typeless 阻断。
- *
  * 选择 Typeless 而它没运行时，要像 Vokie 一样提示并提供「打开 Typeless」；
  * 未安装时给官网入口。检测只读公开安装登记与进程名，不读路径或私有配置。
  */
@@ -204,7 +200,7 @@ let pollTimer: ReturnType<typeof setInterval> | undefined;
 let unlistenVoiceCapture: (() => void) | null = null;
 let voiceCaptureTimeout: number | null = null;
 /**
- * 落盘稳定窗口：外部钩子（微信输入法等）会吞掉完成键的物理边沿、随后把整个
+ * 落盘稳定窗口：外部钩子（语音输入工具等）会吞掉完成键的物理边沿、随后把整个
  * 组合以注入副本重放（见 Bugs/2026-09-27-ime-chord-hook-eats-active-hotkey-capture.md）。
  * 副本可能晚于用户物理松开到达，因此"全部松开"后不立即落盘，先等一个短窗口；
  * 窗口内又出现按下沿则取消并重新等待。
@@ -217,17 +213,13 @@ const voiceCapturePressed = new Set<KeyCode>();
 const voiceCaptureEverPressed: KeyCode[] = [];
 let voiceCapturedKeys: KeyCode[] | null = null;
 
-/** 按住说话快捷键默认值（v1 固定，适配微信输入法的默认语音热键）。 */
-const DEFAULT_VOICE_HOTKEY_KEYS: KeyCode[] = ["left_control", "left_windows"];
 
 /**
  * 输入工具 → "按住说话快捷键"（2026-09-30 连接页改版的设计契约）：
  * 选工具即自动落这个组合，用户不需要理解快捷键本身。
- * `other` 不预设——由用户在"其他工具"面板里自己选（右 Alt / 左 Alt / 不按键）。
+ * `other` 不预设——由用户在"其他工具"面板里自己选（右 Alt / 左 Alt / Ctrl + Win / 不按键）。
  */
 const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
-  doubao: ["right_alt"],
-  wechat: [...DEFAULT_VOICE_HOTKEY_KEYS],
   vokie: ["right_alt"],
   // Typeless 不使用「按住说话」，而是两次 Right Alt 点按；这里保留 Right Alt
   // 作为设置结构中的标记值，实际点按由 `typeless_tap` 固定注入，不读这个值。
@@ -235,20 +227,10 @@ const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
   other: null,
 };
 
-/** 工具卡片顺序：豆包第一（2026-09-30 Andy 要求），Typeless / Vokie 在“其他工具”之前。 */
 const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
-  { id: "doubao", name: "豆包输入法", note: "按住语音键说话，松开出字" },
-  { id: "wechat", name: "微信输入法", note: "用默认语音键，最省事" },
   { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
   { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
   { id: "other", name: "其他工具", note: "自己指定按键" },
-];
-
-/** "其他工具"可选的按键（报告层合成白名单 = 左右 Alt；不按键 = 只收语音）。 */
-const OTHER_CHORD_OPTIONS: Array<{ id: string; keys: KeyCode[]; label: string }> = [
-  { id: "right_alt", keys: ["right_alt"], label: "右 Alt" },
-  { id: "left_alt", keys: ["left_alt"], label: "左 Alt" },
-  { id: "none", keys: [], label: "不按键" },
 ];
 
 const CAPTURE_MODIFIER_KEYS: ReadonlySet<KeyCode> = new Set<KeyCode>([
@@ -274,7 +256,7 @@ function otherChordActive(option: { keys: KeyCode[] }): boolean {
   return option.keys.length ? chordKeysActive(option.keys) : activeVoiceHotkeyKeys.value === "";
 }
 
-/** 工具卡片/豆包面板显示的"已自动设置"判据：当前快捷键 == 该工具要求的组合。 */
+/** 工具卡片/语音输入工具面板显示的"已自动设置"判据：当前快捷键 == 该工具要求的组合。 */
 function toolChordActive(tool: VoiceInputTool): boolean {
   const keys = VOICE_TOOL_CHORDS[tool];
   return keys !== null && chordKeysActive(keys);
@@ -285,7 +267,7 @@ function toolChordActive(tool: VoiceInputTool): boolean {
  *
  * 切换工具是两段异步 IPC（落工具选择 → 写按住说话快捷键），期间 `voiceHotkey`
  * 还是上一代的组合——纯按 `toolChordActive` 判定会闪一帧"未同步"黄标
- * （2026-10-01 Andy 实测：快速在微信/豆包之间切换时黄标闪现）。正在为这个工具
+ * （2026-10-01 Andy 实测：快速在工具之间切换时黄标闪现）。正在为这个工具
  * 落快捷键时按乐观态显示"已自动设置"；失败时 applyingTool 清空，回到真实判定
  * （写失败的真实状态由 voiceHotkeyMessage + 重新读取的 voiceHotkey 呈现）。
  */
@@ -296,18 +278,6 @@ function toolChordPill(tool: VoiceInputTool): { ok: boolean; label: string } {
   return toolChordActive(tool)
     ? { ok: true, label: t("已自动设置") }
     : { ok: false, label: t("未同步，点左侧卡片重设") };
-}
-
-/**
- * 老配置（从未选过工具）按当前快捷键推断一次：左 Ctrl + 左 Win = 微信、
- * 右 Alt = 豆包（Vokie 与豆包用同一个组合，只能靠已保存的工具区分）、
- * 其余（左 Alt / 不按键 / 自定义组合）= 其他工具。
- */
-function deriveToolFromChord(chord: KeyChord | null): VoiceInputTool {
-  const normalized = chord ? [...chord.keys].sort().join("+") : "";
-  if (normalized === [...DEFAULT_VOICE_HOTKEY_KEYS].sort().join("+")) return "wechat";
-  if (normalized === "right_alt") return "doubao";
-  return "other";
 }
 
 /**
@@ -326,6 +296,10 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   voiceHotkeyMessage.value = "";
   voiceInputTool.value = tool;
   try {
+    // 旧选择迁移到其他工具后，活动快捷键可能比面板记忆更新。
+    if (previous === "other" && tool !== "other" && voiceHotkey.value) {
+      await rememberOtherVoiceHotkey(voiceHotkey.value.keys);
+    }
     await setVoiceInputTool(tool);
   } catch (error) {
     voiceInputTool.value = previous;
@@ -339,8 +313,8 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   try {
     if (keys) {
       await applyVoiceHotkey([...keys]);
-    } else if (tool === "other") {
-      // 「其他工具」有自己的记忆：切去豆包/微信会改写"按住说话快捷键"，
+    } else if (tool === "other" && previous !== "other") {
+      // 「其他工具」有自己的记忆：切换工具会改写"按住说话快捷键"，
       // 切回来时按用户上次选的恢复（never = 从未选过 → 保持现状）。
       const remembered = await getOtherVoiceHotkey();
       if (remembered) {
@@ -351,7 +325,7 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
     applyingTool.value = null;
   }
   // Vokie / Typeless：每次选中都重查安装与运行状态（用户可能刚装好就回来选）。
-  if (tool === "doubao" || tool === "vokie" || tool === "typeless") {
+  if (tool === "vokie" || tool === "typeless") {
     void refreshVokieInstallation();
     void refreshTypelessInstallation();
   }
@@ -366,10 +340,9 @@ async function rememberOtherVoiceHotkey(keys: string[]): Promise<void> {
   }
 }
 
-/** 「其他工具」面板里选按键：先生效，再记住（切去豆包/微信再切回来时恢复）。 */
+/** 「其他工具」面板里选按键：先生效，再记住（切换工具再切回来时恢复）。 */
 async function applyOtherChord(keys: string[]): Promise<void> {
-  await applyVoiceHotkey([...keys]);
-  await rememberOtherVoiceHotkey(keys);
+  if (await applyVoiceHotkey([...keys])) await rememberOtherVoiceHotkey(keys);
 }
 
 /** Vokie 检测；失败保持 null，不把"检测失败"当成"没装/没运行"。 */
@@ -409,7 +382,7 @@ async function refreshTypelessInstallation(): Promise<void> {
 }
 
 /**
- * 豆包面板的两个冲突源一起复查：点任意一条警告上的「重新检测」，关闭
+ * 语音输入工具面板的两个冲突源一起复查：点任意一条警告上的「重新检测」，关闭
  * Typeless 或 Vokie 后两条提示都能一起消失。
  */
 async function refreshVoiceToolDetection(): Promise<void> {
@@ -605,9 +578,11 @@ async function applyVoiceHotkey(keys: string[]) {
             chord: voiceHoldHotkeyLabel(voiceHotkey.value),
           })
       : t("按住说话快捷键已关闭，语音键仅输出语音");
+    return true;
   } catch (error) {
     voiceHotkeyMessage.value = actionErrorText("set_voice_hold_hotkey", error);
     await refreshVoiceHotkey();
+    return false;
   } finally {
     savingVoiceHotkey.value = false;
   }
@@ -620,8 +595,6 @@ async function applyVoiceHotkey(keys: string[]) {
  * 时被系统补执行。Esc（未按修饰键）取消；15 秒未完成自动结束，此时已录到
  * 的组合不再丢弃。
  *
- * 入口只在"其他工具"面板（自定义组合键，feature flag 控制）；微信 / 豆包
- * 两个工具的快捷键是固定组合，选择即自动设置。
  */
 async function beginVoiceHotkeyCapture(): Promise<void> {
   if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) return;
@@ -661,8 +634,6 @@ async function beginVoiceHotkeyCapture(): Promise<void> {
 }
 
 /**
- * 结束录入：已录到组合则落盘生效；零/半截边沿时结合微信输入法语音观测推断
- * （见 applyVoiceHotkey 上方的推断说明）；否则只显示传入的取消原因。
  */
 async function finishVoiceHotkeyCapture(cancelMessage?: string): Promise<void> {
   voiceCaptureRequestId += 1;
@@ -674,37 +645,16 @@ async function finishVoiceHotkeyCapture(cancelMessage?: string): Promise<void> {
   voiceCaptureTimeout = null;
   voiceCapturePressed.clear();
   // 推断判定在清空前取样：会话内见到的边沿数（0 = 全吞，1 = 半截）。
-  const seenKeyCount = voiceCaptureEverPressed.length;
   voiceCaptureEverPressed.length = 0;
   const keys = voiceCapturedKeys;
   voiceCapturedKeys = null;
   voiceCaptureDisplay.value = [];
-  const stop = await stopShortcutCapture().catch(() => null);
-  const wetypeVoice = stop?.wetypeVoice ?? "unknown";
-  // 半截会话（scheduleVoiceCaptureFinish 在稳定窗口到期时已把唯一修饰键写进
-  // keys）与零边沿会话同样走推断：微信输入法吞键发生在 RIT 层，唯一旁证是其
-  // 语音被触发。单主键（如 D）不推断——按主键不会触发微信输入法语音。
-  const shouldInferWetypeChord =
-    wetypeVoice === "observed" &&
-    (keys === null
-      ? seenKeyCount <= 1
-      : keys.length === 1 && CAPTURE_MODIFIER_KEYS.has(keys[0]));
-  if (shouldInferWetypeChord) {
-    await applyVoiceHotkey([...DEFAULT_VOICE_HOTKEY_KEYS]);
-    // applyVoiceHotkey 成功会覆写消息，推断说明必须在其后写入；失败时保留错误信息。
-    if (voiceHotkey.value) {
-      voiceHotkeyMessage.value = t(
-        "你按下的组合触发了微信输入法的语音（按键被其拦截，内容无法读取），已按微信输入法语音键默认值 左 Ctrl + 左 Win 生效。此快捷键需与微信输入法语音键一致；若你修改过微信输入法的语音键，请在微信输入法设置中查看后重新录入对应组合",
-      );
-    }
-    return;
-  }
+  await stopShortcutCapture().catch(() => null);
   if (keys && keys.length > 0) {
     await applyVoiceHotkey([...keys]);
     if (voiceInputTool.value === "other") {
       await rememberOtherVoiceHotkey([...keys]);
     }
-    appendWetypeChordNotice([...keys]);
     return;
   }
   if (cancelMessage) {
@@ -712,22 +662,7 @@ async function finishVoiceHotkeyCapture(cancelMessage?: string): Promise<void> {
     return;
   }
   voiceHotkeyMessage.value = t(
-    "本次未捕获到任何按键。微信输入法会拦截它自己的语音键（默认 左 Ctrl + 左 Win），本次也未观测到语音被触发；请重试，或直接选择上方工具卡片使用固定组合",
-  );
-}
-
-/**
- * 落盘组合不是微信输入法语音键（默认 左 Ctrl + 左 Win）时提醒：按住说话会把
- * 该组合注入系统来唤起微信输入法语音，组合不一致则按住说话无法生效——这正是
- * "能录上 Win+右 Ctrl 反而没用"的原因。默认组合与推断落盘不需要这句提醒。
- */
-function appendWetypeChordNotice(keys: KeyCode[]): void {
-  const appliedPrefix = t("按住说话快捷键已设为 {chord}", { chord: "" }).trim();
-  if (!voiceHotkeyMessage.value.startsWith(appliedPrefix)) return;
-  const normalized = [...keys].sort().join("+");
-  if ([...DEFAULT_VOICE_HOTKEY_KEYS].sort().join("+") === normalized) return;
-  voiceHotkeyMessage.value += t(
-    "。注意：按住说话会把该组合注入系统来唤起微信输入法语音，若与微信输入法语音键不一致将无法生效",
+    "未捕获到按键，请重新录入。",
   );
 }
 
@@ -773,7 +708,7 @@ async function acceptVoiceCaptureEdge(edge: ShortcutCaptureEdge): Promise<void> 
       if (voiceCapturePressed.size === 0) scheduleVoiceCaptureFinish();
       return;
     }
-    // 组合里没有主键时（默认的 左 Ctrl + 左 Win、豆包的"长按右 Alt"都是这种），
+    // 组合里没有主键时（默认的 左 Ctrl + 左 Win、语音输入工具的"长按右 Alt"都是这种），
     // 在最后一个按键松开时按本次会话按过的全部修饰键落盘。不能只看最后松开
     // 的那个键：Ctrl+Win 先松 Win 会把组合截断成只剩 Ctrl（Bugs/2026-09-27）。
     // 能走到这里说明会话里没有主键（主键按下时即成组），故全部是修饰键。
@@ -816,14 +751,6 @@ async function refreshVoiceHotkey() {
   }
 }
 
-/**
- * 初始化快捷键设置与输入工具：两者一起读，工具缺失（老配置）时按当前
- * 快捷键推断并落存一次——此后以用户的选择为准（其他工具 + 右 Alt 与
- * 豆包 + 右 Alt 的组合相同，只有落存的工具能把它们区分开）。
- *
- * 推断属于“恢复”而不是用户选择：只落存并恢复按下语音键的兜底目标，不触发
- * 输入法对齐（对齐会切换整个桌面，Issue #367）。
- */
 async function initializeShortcutSettings(): Promise<void> {
   const [chord, storedTool] = await Promise.all([
     getVoiceHoldHotkey().catch((error) => {
@@ -837,7 +764,7 @@ async function initializeShortcutSettings(): Promise<void> {
     voiceInputTool.value = storedTool;
     return;
   }
-  const derived = deriveToolFromChord(chord);
+  const derived = "other";
   voiceInputTool.value = derived;
   void restoreVoiceInputTool(derived).catch(() => undefined);
 }
@@ -1547,7 +1474,7 @@ onUnmounted(() => {
         <MobileRemoteSection
           v-if="usePrivateConnectionLayout"
           :snapshot="runtime?.phoneRemote ?? null"
-          :phone-voice-ready="runtime?.phoneDoubaoBrokerReady"
+          :phone-voice-ready="runtime?.phoneVoiceBrokerReady"
           mac-style
           @navigate="emit('navigate', $event)"
         />
@@ -1743,127 +1670,7 @@ onUnmounted(() => {
             <strong>{{ voiceInputStepTitle }}</strong>
           </div>
 
-          <div v-if="voiceInputTool === 'doubao'" class="tool-panel">
-            <div class="chord-line">
-              {{ t("按住遥控器语音键") }} <span class="muted">=</span>
-              <span class="key">{{ t("右 Alt") }}</span>
-              <span class="pill" :class="toolChordPill('doubao').ok ? 'ok' : 'warn'">
-                {{ toolChordPill("doubao").label }}
-              </span>
-            </div>
-            <!-- 2026-12-05：豆包语音由安装包内置的设备级语音服务承载，不再需要
-                 额外开关。2026-12-07 起按键页的捕获意图改为逐键「自定义按键」。 -->
-            <div v-if="vokieRunning === true" class="info-callout warning callout-small">
-              {{ t("检测到 Vokie 正在运行：它和豆包用的是同一个快捷键（右 Alt），按住遥控器语音键可能唤起 Vokie。要用豆包，请先退出 Vokie。") }}
-              <div class="button-row">
-                <template v-if="quitTarget === 'vokie'">
-                  <span class="tiny">{{ t("退出 Vokie 会立即结束它，未保存的内容可能丢失。") }}</span>
-                  <button
-                    class="danger-button"
-                    type="button"
-                    :disabled="quittingTool === 'vokie'"
-                    @click="confirmQuitTool('vokie')"
-                  >
-                    {{ quittingTool === "vokie" ? t("正在退出 Vokie…") : t("确认退出") }}
-                  </button>
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    :disabled="quittingTool === 'vokie'"
-                    @click="cancelQuitTool"
-                  >
-                    {{ t("取消") }}
-                  </button>
-                </template>
-                <template v-else>
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    @click="requestQuitTool('vokie')"
-                  >
-                    {{ t("退出 Vokie") }}
-                  </button>
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    :disabled="checkingVoiceTools"
-                    @click="refreshVoiceToolDetection"
-                  >
-                    {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
-                  </button>
-                </template>
-              </div>
-              <p
-                v-if="quitNotice && quitNoticeTool === 'vokie'"
-                class="tiny"
-                :class="quitNoticeError ? 'error-text' : 'muted'"
-              >
-                {{ quitNotice }}
-              </p>
-            </div>
-            <div v-if="typelessRunning === true" class="info-callout warning callout-small">
-              {{ t("检测到 Typeless 正在运行：它和豆包都用右 Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。") }}
-              <div class="button-row">
-                <template v-if="quitTarget === 'typeless'">
-                  <span class="tiny">{{ t("退出 Typeless 会立即结束它，未保存的内容可能丢失。") }}</span>
-                  <button
-                    class="danger-button"
-                    type="button"
-                    :disabled="quittingTool === 'typeless'"
-                    @click="confirmQuitTool('typeless')"
-                  >
-                    {{ quittingTool === "typeless" ? t("正在退出 Typeless…") : t("确认退出") }}
-                  </button>
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    :disabled="quittingTool === 'typeless'"
-                    @click="cancelQuitTool"
-                  >
-                    {{ t("取消") }}
-                  </button>
-                </template>
-                <template v-else>
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    @click="requestQuitTool('typeless')"
-                  >
-                    {{ t("退出 Typeless") }}
-                  </button>
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    :disabled="checkingVoiceTools"
-                    @click="refreshVoiceToolDetection"
-                  >
-                    {{ checkingVoiceTools ? t("检测中…") : t("重新检测") }}
-                  </button>
-                </template>
-              </div>
-              <p
-                v-if="quitNotice && quitNoticeTool === 'typeless'"
-                class="tiny"
-                :class="quitNoticeError ? 'error-text' : 'muted'"
-              >
-                {{ quitNotice }}
-              </p>
-            </div>
-          </div>
-
-          <div v-else-if="voiceInputTool === 'wechat'" class="tool-panel">
-            <div class="chord-line">
-              {{ t("按住遥控器语音键") }} <span class="muted">=</span>
-              <span class="key">{{ t("左 Ctrl") }}</span>
-              <span class="muted">+</span>
-              <span class="key">{{ t("左 Win") }}</span>
-              <span class="pill" :class="toolChordPill('wechat').ok ? 'ok' : 'warn'">
-                {{ toolChordPill("wechat").label }}
-              </span>
-            </div>
-          </div>
-
-          <div v-else-if="voiceInputTool === 'vokie'" class="tool-panel">
+          <div v-if="voiceInputTool === 'vokie'" class="tool-panel">
             <div v-if="vokieInstalled === false" class="info-callout warning callout-small">
               {{ t("没有检测到 Vokie。先安装，再回来设置。") }}
               <div class="button-row">
@@ -1889,7 +1696,7 @@ onUnmounted(() => {
               v-else-if="vokieRunning === false"
               class="info-callout warning callout-small"
             >
-              {{ t("Vokie 没有运行：按住遥控器语音键不会唤起它（如果豆包输入法正在使用，出现的是豆包语音条）。打开 Vokie 后再试。") }}
+              {{ t("Vokie 没有运行：按住遥控器语音键不会唤起它。打开 Vokie 后再试。") }}
               <div class="button-row">
                 <button
                   class="primary-button"
@@ -1915,6 +1722,16 @@ onUnmounted(() => {
               <span class="pill" :class="toolChordPill('vokie').ok ? 'ok' : 'warn'">
                 {{ toolChordPill("vokie").label }}
               </span>
+            </div>
+            <div v-if="vokieInstalled !== false" class="button-row">
+              <button
+                class="secondary-button"
+                type="button"
+                :disabled="openingVokiePage"
+                @click="openVokiePage"
+              >
+                {{ openingVokiePage ? t("正在打开…") : t("打开官网 vokie.com") }}
+              </button>
             </div>
             <p v-if="vokieCheckMessage" class="tiny muted">{{ vokieCheckMessage }}</p>
           </div>
@@ -2029,6 +1846,16 @@ onUnmounted(() => {
             <p class="tiny muted">
               {{ t("Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。") }}
             </p>
+            <div v-if="typelessInstalled !== false" class="button-row">
+              <button
+                class="secondary-button"
+                type="button"
+                :disabled="openingTypelessPage"
+                @click="openTypelessPage"
+              >
+                {{ openingTypelessPage ? t("正在打开…") : t("打开官网 typeless.com") }}
+              </button>
+            </div>
             <p v-if="typelessCheckMessage" class="tiny muted">{{ typelessCheckMessage }}</p>
           </div>
 
@@ -2080,7 +1907,8 @@ onUnmounted(() => {
             {{ voiceHotkeyMessage }}
           </p>
           <div v-if="voiceInputTool !== 'typeless'" class="info-callout callout-small">
-            {{ t("避免其他 App 使用同一个快捷键（Vokie、Chatterfly 这类语音工具会抢在输入法前面）。按住语音键时，如果当前输入法还不是你选的工具，可能需要再按住一次才能正常使用。") }}
+            {{ t("请确保语音输入工具使用相同的快捷键，并避免与其他应用冲突。") }}<br />
+            {{ t("如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。") }}
           </div>
         </section>
 
@@ -2091,16 +1919,7 @@ onUnmounted(() => {
             <strong>{{ t("照着做（只做一次）") }}</strong>
           </div>
 
-          <ol v-if="voiceInputTool === 'doubao'" class="checklist">
-            <li><span class="mark">1</span><span>{{ t("豆包麦克风选 CABLE Output") }}</span></li>
-            <li><span class="mark">2</span><span>{{ t("豆包长按语音键选 右 Alt") }}</span></li>
-            <li><span class="mark">3</span><span>{{ t("切到豆包后，按住遥控器语音键说话") }}</span></li>
-          </ol>
-          <ol v-else-if="voiceInputTool === 'wechat'" class="checklist">
-            <li><span class="mark">1</span><span>{{ t("微信输入法麦克风选 CABLE Output") }}</span></li>
-            <li><span class="mark">2</span><span>{{ t("切到微信输入法后，按住遥控器语音键说话") }}</span></li>
-          </ol>
-          <ol v-else-if="voiceInputTool === 'vokie'" class="checklist">
+          <ol v-if="voiceInputTool === 'vokie'" class="checklist">
             <li><span class="mark">1</span><span>{{ t("Vokie 麦克风选 CABLE Output") }}</span></li>
             <li><span class="mark">2</span><span>{{ t("Vokie 快捷键保持默认的 右 Alt") }}</span></li>
             <li><span class="mark">3</span><span>{{ t("在要写字的地方按住遥控器语音键说话") }}</span></li>
@@ -2124,7 +1943,7 @@ onUnmounted(() => {
           <ol v-else-if="voiceInputTool === 'other'" class="checklist">
             <li><span class="mark">1</span><span>{{ t("输入工具麦克风选 CABLE Output") }}</span></li>
             <li><span class="mark">2</span><span>{{ t("语音键与第 2 步选的键一致") }}</span></li>
-            <li><span class="mark">3</span><span>{{ t("切到该输入法后，按住遥控器语音键说话") }}</span></li>
+            <li><span class="mark">3</span><span>{{ t("按住遥控器语音键说话") }}</span></li>
           </ol>
         </section>
       </div>
@@ -2133,7 +1952,7 @@ onUnmounted(() => {
     <MobileRemoteSection
       v-if="!usePrivateConnectionLayout"
       :snapshot="runtime?.phoneRemote ?? null"
-      :phone-voice-ready="runtime?.phoneDoubaoBrokerReady"
+      :phone-voice-ready="runtime?.phoneVoiceBrokerReady"
       @navigate="emit('navigate', $event)"
     />
 

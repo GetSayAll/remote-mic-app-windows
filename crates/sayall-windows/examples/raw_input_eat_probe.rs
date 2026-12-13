@@ -1,6 +1,6 @@
 //! 一次性诊断探针：被 LL 键盘钩子**吞掉**的事件，Raw Input（WM_INPUT）是否仍投递？
 //!
-//! 背景（2026-09-27）：微信输入法 LL 钩子在链头吞掉语音和弦键物理边沿，本应用
+//! 背景（2026-09-27）：语音输入工具 LL 钩子在链头吞掉语音和弦键物理边沿，本应用
 //! 录入钩子零事件（calls_total=0），且吞后不总是重放注入副本；async_state_eat_probe
 //! 已证伪 GetAsyncKeyState 轮询（吞键后异步键状态同样不更新）。Raw Input 在 RIT 层
 //! 独立投递（2026-09-05 排除 Raw Input 的理由是 RC003 厂商用法不产生键盘事件，
@@ -133,7 +133,7 @@ mod windows_probe {
             // 先建队列（PeekMessage 预热）再装钩子/窗口，保证 WM_QUIT_PROBE 必达。
             let mut warm = MSG::default();
             let _ = PeekMessageW(&mut warm, None, 0, 0, PM_NOREMOVE);
-            // 吞键钩子：F24 一律吞掉（实验组），链位置在 WeType/应用钩子之后。
+            // 吞键钩子：F24 一律吞掉（实验组），链位置在 voice/应用钩子之后。
             let eat_hook: Option<HHOOK> =
                 SetWindowsHookExW(WH_KEYBOARD_LL, Some(eat_hook), None, 0).ok();
             let wc = WNDCLASSW {

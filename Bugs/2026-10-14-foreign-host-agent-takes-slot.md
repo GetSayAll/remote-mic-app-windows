@@ -7,7 +7,7 @@
   遥控器的用户不涉及
 - 功能点：`hardware/RC003/helper/src/main.rs`——agent 准入（`handle_line` 的 `hello` 分支）
   与"结束旧宿主换新宿主"的选择（`refresh_agent_in_host`）
-- 现象：用户报「豆包语音输入不行了」——按住语音键无反应（向导⑤步等 `voice_verify … mic=not_observed`），
+- 现象：用户报「输入法 A语音输入不行了」——按住语音键无反应（向导⑤步等 `voice_verify … mic=not_observed`），
   而所有界面与检查全绿：`voice_attempt … synth_confirmed=true`、助手心跳 `lease_ok=true`、
   IME 检查通过、`capture_resumed`。备用注入因 `chord_press skipped reason=report_layer_synth_active`
   不执行，自动救回 `voice_heal action=focus_bounce` 连做 4 次后到上限，全程无改善。
@@ -35,15 +35,15 @@
    全日志 `[HELLO] … pid=8220` 计 129 次，`pid=31728` 只有 2 次（11:31:10 与 12:53:00）。
 3. 12:20:38 → 12:53:08 之间 `synth:frame` **零条**；心跳 `stat` 冻结在
    `synth_hits=1 / target_hits=0 / edges_sent=0 / clears_ok=1`（agent 侧计数器已换成新实例）。
-4. 该窗口内 22 次豆包按下（session 97–99、102–110、112–118、119–121）全部：
+4. 该窗口内 22 次输入法 A按下（session 97–99、102–110、112–118、119–121）全部：
    `synth_confirmed=true`（`voice_synth_ack … confirm=agent`，**只是配置回执**）→
    `chord_press skipped`（不走注入兜底）→ `mic=not_observed`。
-   （session 100/101 是切到微信输入法的对照轮：`path=send_input` 注入路径，正常。）
+   （session 100/101 是切到指定输入法 B的对照轮：`path=send_input` 注入路径，正常。）
 5. 注册表 `…\WUDFDiagnosticInfo\HostPid` 对账：在用那支 → `WUDFHost` **31728**；
    另一支 → `WUDFHost` **8220**。8220 的注入见上一份日志 `10-13 17:16:44Z [INJECT] pid=8220`
    （当时目标解析落在那一支上，属历史遗留残留）。
 6. 恢复时刻：12:52:59 助手重启 → 12:53:00 `[HELLO] … pid=31728` → 12:53:08 `replace ok to=0xe6`
-   → 豆包 ConsentStore 记录 12:53:08 开始录音 → session 122/123 `mic=observed`。
+   → 输入法 A ConsentStore 记录 12:53:08 开始录音 → session 122/123 `mic=observed`。
 7. 交叉证明「不是构建/升级问题」：新构建 `0e26bd8`（PR #253）上 session 119–121（12:50–12:51）
    **仍然全部失败**；恢复只与"哪个 agent 抢到连接位"同时发生。
 
@@ -52,7 +52,7 @@
 - 令牌鉴权只证明"这是我们自己的 agent"，**不证明"它在正在服务的那个宿主里"**。
   `handle_line` 接受任何令牌正确的 hello 成为已鉴权会话；"外来宿主"的 agent 同样能应答
   `arm/mode/targets/synth` 与心跳（应用侧因此一路全绿），但它所在宿主不承载本支遥控器的报告
-  ⇒ 报告层合成（语音键 `0x003E` → 按住说话快捷键）**一次都不会发生**，豆包收不到按键。
+  ⇒ 报告层合成（语音键 `0x003E` → 按住说话快捷键）**一次都不会发生**，输入法 A收不到按键。
 - 伴随缺陷：`refresh_agent_in_host` 结束旧宿主后只按"任一新 RC003 宿主"选新注入目标，
   两支同型号在线时可能再次挑到**另一支**——同族的静默失效。
 
@@ -97,7 +97,7 @@
      `targets:applied` / `synth:applied` → `ownership_resumed`；
   3. 语音键**按一次就成**：13:19:22 / 13:22:02 / 13:22:59 三次按下，每次
      `[AGENT] msg=synth:frame replace ok to=0xe6` + `voice_verify … mic=observed`
-     （session 5/6/7），`voice_heal` 零触发；豆包 ConsentStore 记录 13:22:59Z 开始录音。
+     （session 5/6/7），`voice_heal` 零触发；输入法 A ConsentStore 记录 13:22:59Z 开始录音。
 - 仍未验证（deferred）：刷新/干净首注换宿主后新 agent 被接纳的完整路径（需"宿主里是
   旧代 agent"现场）；跨天/睡眠组合。
 
@@ -123,7 +123,7 @@
   连续缺失；对账在连续缺失 ≥2 且过宽限后判 `capture_inactive
   reason=voice_synth_no_effect`（界面既有提示 + 60 s `capture_recover` 自动重来），
   健康优先级改为「没生效」胜「有所有权」——配置级回执不再能独自把界面刷绿。
-- 有意不做注入兜底（v1）：豆包对注入键按设计丢弃（`note=tool_ignores_injected_keys`），
+- 有意不做注入兜底（v1）：输入法 A对注入键按设计丢弃（`note=tool_ignores_injected_keys`），
   自动改走注入会与报告层双写互扰（已记录风险）。残留 agent 的主动清理仍未做。
 
 真机验证（本地测试包 `无线麦 SayAll_0.8.6_x64-setup.exe`，SHA-256

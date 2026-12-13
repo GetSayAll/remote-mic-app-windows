@@ -1,4 +1,4 @@
-# RC003 去 Frida 化的问题梳理：三键、普通键原生动作与豆包唤起（2026-12-08）
+# RC003 去 Frida 化的问题梳理：三键、普通键原生动作与输入法 A唤起（2026-12-08）
 
 - 整理日期：2026-12-08
 - 基线：`main` `42740f7`（PR #527 合入后）
@@ -19,11 +19,11 @@
 1. RC003 的返回 / 音量± 三个键，需要 Frida 或 Remote Buddy 的机制才能使用；
 2. Frida 权限太高，不想再用；
 3. Remote Buddy 的方案解决不了方向键和 OK 键的原生键值——原生动作和自定义映射会同时触发；
-4. 豆包输入法的唤起，目前仍靠 Frida 或 Remote Buddy 的方式实现。
+4. 指定输入法 A的唤起，目前仍靠 Frida 或 Remote Buddy 的方式实现。
 
 ## 1. 结论（先看这里）
 
-1. **三键和豆包实体语音已经有不依赖 Frida 的生产路径**（Remote Buddy 路线，2026-12-04～12-05 落地）。
+1. **三键和输入法 A实体语音已经有不依赖 Frida 的生产路径**（Remote Buddy 路线，2026-12-04～12-05 落地）。
    Frida 在这两项上只剩「旧用户升级 / 新路径未就绪」时的兜底。
 2. **真正一直解决不了的是方向键 / OK（以及 Home、TV、菜单）的原生动作**。根因不是缺一个 bug
    修复，而是 Windows 公开用户态 API 中**没有任何一个通道同时具备「知道按键来自哪台设备」和
@@ -32,8 +32,8 @@
    "照 Remote Buddy 做"这条路天然到不了单响应。
 4. 仍依赖 Frida 的能力只有三处：
    - 「全按键支持」的普通键单响应替换（报告层清键）；
-   - 非豆包工具 + 单 Alt 的实体语音合成（计划 1C 未做；PR #527 正在查的偶发不启动就在这条路径上）；
-   - 三键 / 豆包语音在 ETW / broker 未就绪时的 legacy 兜底。
+   - 非输入法 A工具 + 单 Alt 的实体语音合成（计划 1C 未做；PR #527 正在查的偶发不启动就在这条路径上）；
+   - 三键 / 输入法 A语音在 ETW / broker 未就绪时的 legacy 兜底。
 5. 下列四个要求在公开 API 下**不可同时满足**，必须放宽其中一条：
    不用 Frida、方向键/OK 映射后无原生动作、物理键盘零影响、不装内核驱动/不改系统安全设置。
 
@@ -42,9 +42,9 @@
 | 能力 | 不用 Frida 的路径 | 现状 | 仍依赖 Frida 之处 |
 |---|---|---|---|
 | 返回 / 音量± | BthPort ETW 只读采集（SYSTEM 采集器 → 命名管道 → 主程序），`InputSource::Etw` 进映射引擎 | 已落地（`35dbcc6`/`e1a4311`、`22cf41f`、`c70d515`），安装即默认开启；1.9.48 真机通过（见 additive 文档验收清单） | owner 选举：ETW 未就绪时由 legacy Helper 继续负责（`rc003_etw_pipeline.rs:88` `elect_owner`） |
-| 豆包实体语音（单 Alt） | HIDMaestro 虚拟 USB 键盘发设备级右/左 Alt（机器级 broker） | 已落地（#499，1B）；`f8eb0a7` 起豆包语音与全按键支持解耦，真机日志 `voice_attempt path=broker_alt` | broker 未就绪且旧合成仍获授权时，旧报告层合成继续（`ble.rs:182` `physical_voice_path`、`lib.rs:1056` `spawn_voice_broker_handoff`） |
-| 豆包手机语音 | 同一 broker（1A） | 已交付，1.9.36 真机通过 | 无 |
-| 其他工具 + 单 Alt（如闪电说） | 计划 1C（逐工具迁到虚拟键盘），未开工 | 仍走报告层合成 F5→Alt（`lib.rs:1032` `desired_voice_synth`）；broker 交接只覆盖豆包（`ble.rs:155` `doubao_device_alt_usage`） | **是**。`Bugs/2026-12-07-voice-key-occasionally-no-start.md`（RC001 + 闪电说，`path=report_layer`）即此路径 |
+| 输入法 A实体语音（单 Alt） | HIDMaestro 虚拟 USB 键盘发设备级右/左 Alt（机器级 broker） | 已落地（#499，1B）；`f8eb0a7` 起输入法 A语音与全按键支持解耦，真机日志 `voice_attempt path=broker_alt` | broker 未就绪且旧合成仍获授权时，旧报告层合成继续（`ble.rs:182` `physical_voice_path`、`lib.rs:1056` `spawn_voice_broker_handoff`） |
+| 输入法 A手机语音 | 同一 broker（1A） | 已交付，1.9.36 真机通过 | 无 |
+| 其他工具 + 单 Alt（如闪电说） | 计划 1C（逐工具迁到虚拟键盘），未开工 | 仍走报告层合成 F5→Alt（`lib.rs:1032` `desired_voice_synth`）；broker 交接只覆盖输入法 A（`ble.rs:155` `imea_device_alt_usage`） | **是**。`Bugs/2026-12-07-voice-key-occasionally-no-start.md`（RC001 + 闪电说，`path=report_layer`）即此路径 |
 | 方向 / OK / Home / TV / 菜单 | Raw Input 按设备路径过滤 → 映射引擎，additive | 原生动作 + 映射动作双发（2026-12-05 选项 b，`key_gate.rs:676` 起普通键一律透传）；同键映射由泄漏对冲合并为单响应 | **是**。要单响应替换只能开「全按键支持」= Helper 报告层清键 |
 | 语音键 F5 原生泄漏 | `key_suppressor` 窄守卫（LL 钩子，按 ATVV 会话判定） | 不变 | 否 |
 
@@ -102,16 +102,16 @@
 计划 §4.3 已记录：Remote Buddy 普通键走 Raw Input（监听），Windows 仍向前台交付原生键；
 它没有报告层清键保证。所以 additive 双发是"对齐上游"，而不是"上游已解决、我们没跟上"。
 
-## 5. 豆包唤起为什么绕不开"设备级按键"
+## 5. 输入法 A唤起为什么绕不开"设备级按键"
 
-- 豆包（以及微信输入法等）过滤带 `LLKHF_INJECTED` 标记的模拟按键：探针证明 `SendInput` 在系统层
-  真实到达，但 IME 不响应（`Bugs/2026-09-04-doubao-voice-hold-hotkey.md`、ADR 0002 背景）。
+- 输入法 A（以及指定输入法 B等）过滤带 `LLKHF_INJECTED` 标记的模拟按键：探针证明 `SendInput` 在系统层
+  真实到达，但 IME 不响应（`Bugs/2026-09-04-voice-hold-hotkey.md`、ADR 0002 背景）。
 - 能产生"设备级、无注入标记"按键的只有两种：
   1. Frida 在报告层把 F5 槽替换为 `0x00E6`（右 Alt）/ `0x00E2`（左 Alt）
      （`rc003_bridge.rs:128` `VOICE_SYNTHABLE_USAGES`）；
   2. 虚拟 HID 键盘：HIDMaestro + usbip-win2（微软签名/WHLK）+ 机器级 broker 服务。
 - 第 2 种运行时是普通权限主程序，但**安装时要装签名驱动和机器级服务**；与 ETW 一样是一次性
-  管理员授权、日常免提权。手机（1A）与豆包实体语音（1B）都已经走这条。
+  管理员授权、日常免提权。手机（1A）与输入法 A实体语音（1B）都已经走这条。
 - 未完成部分：1C（其他工具的单 Alt 迁到虚拟键盘）。在 1C 之前，"闪电说 + 右 Alt"这类配置
   只要开着增强捕获，仍由 Frida 合成；关闭则回落 `SendInput`，对过滤注入键的工具无效。
 
@@ -141,7 +141,7 @@
 ### 方向 1：维持现状
 
 - 默认 additive 双发；需要单响应的用户自行开启「全按键支持」（Frida）。
-- 继续推进 1C，把非豆包工具的单 Alt 从 Frida 合成迁到虚拟键盘，缩小 Frida 的职责面，
+- 继续推进 1C，把非输入法 A工具的单 Alt 从 Frida 合成迁到虚拟键盘，缩小 Frida 的职责面，
   最终 Frida 只承担"普通键单响应"一项。
 
 ### 方向 2：正式签名的设备专属过滤驱动，退役 Frida

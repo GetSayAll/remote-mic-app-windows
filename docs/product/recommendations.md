@@ -126,7 +126,7 @@
 
 - 进入推荐页：日志 `event=show mode=create` → `event=observer result=passed` →
   `event=navigation result=passed http_status=200`；页面显示官网内容
-  （推荐 / 遥控器推荐 / 搭配软件 / vokie / 豆包输入法 / 微信输入法）。
+  （推荐 / 遥控器推荐 / 搭配软件 / vokie / Typeless）。
 - 窗口从 1081×837 调整到 1400×900（150% DPI，物理 2100×1350）：
   `WRY_WEBVIEW` 子视图重贴到侧栏右侧（物理 113→2087，窗口右缘 2096；该次取证
   使用旧版 108px 侧栏，当前 130px 布局需在下次真机走查时复测），

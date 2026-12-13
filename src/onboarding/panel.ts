@@ -118,9 +118,6 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
         { label: t("语音键已适配"), state: ctx.hotkeyReady ? "ok" : "pending" },
       ];
       switch (ctx.tool) {
-        case "doubao":
-          // 豆包语音由设备级语音服务承载，不再有额外开关要求（2026-12-05）。
-          break;
         case "vokie":
           rows.push({
             label: t("Vokie 已运行"),
@@ -132,9 +129,6 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
             label: t("Typeless 已运行"),
             state: ctx.typelessRunning ? "ok" : "warn",
           });
-          break;
-        case "wechat":
-          rows.push({ label: t("无需额外设置"), state: "ok" });
           break;
         case "other":
           rows.push({

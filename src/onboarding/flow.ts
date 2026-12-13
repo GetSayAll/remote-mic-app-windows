@@ -55,7 +55,6 @@ export type OnboardingBlockCode =
   | "audio.not_ready"
   | "tool.not_selected"
   | "tool.conflict.vokie_running"
-  | "tool.conflict.typeless_running"
   | "tool.vokie.not_installed"
   | "tool.vokie.not_running"
   | "tool.typeless.not_installed"
@@ -138,7 +137,6 @@ export interface OnboardingContext {
     /** Typeless 已安装（未安装时给官网入口）。 */
     typelessInstalled: boolean;
     /**
-     * Typeless 正在运行：选择豆包时必须先退出（它和豆包都用 Right Alt）。
      * 选择 Vokie 不受影响——Vokie 优先级最高，Typeless 在运行时 Vokie 仍可用。
      */
     typelessRunning: boolean;
@@ -229,19 +227,6 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
   if (tool === null) {
     return block("tool.not_selected");
   }
-  if (tool === "doubao") {
-    // 同键冲突优先阻断：Typeless / Vokie 都会先响应 Right Alt，豆包收不到
-    // 语音键。豆包语音由安装包内置的设备级语音服务承载，不再要求用户开启
-    // 「支持更多输入工具」/「全按键支持」（2026-12-05 语义修正：该开关只
-    // 控制返回 / 音量± 等额外按键的捕获）。
-    if (voiceTool.typelessRunning) {
-      return block("tool.conflict.typeless_running");
-    }
-    if (voiceTool.vokieRunning) {
-      return block("tool.conflict.vokie_running");
-    }
-    return pass();
-  }
   if (tool === "vokie") {
     // Vokie 的优先级最高：Typeless 同时运行不影响 Vokie 响应 Right Alt，
     // 所以这里不因 Typeless 阻断。只要求 Vokie 已安装并已运行。
@@ -274,7 +259,6 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
         : "tool.typeless.not_installed",
     );
   }
-  // 微信输入法：无额外前置（按住约半秒与联网属于工具自身行为说明）。
   return pass();
 }
 
