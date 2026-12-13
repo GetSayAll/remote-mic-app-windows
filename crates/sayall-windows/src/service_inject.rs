@@ -229,12 +229,16 @@ pub fn chord_to_tap(chord: &KeyChord) -> Option<TapRequest> {
 
 /// 升级判定（纯函数）：SendInput 无回声时是否值得交给服务。
 /// - 目标完整性 `high`/`system`：明确更高完整性，SendInput 必然被 UIPI 丢弃；
-/// - `unknown` 且键钩子宿主存活：Qoder 等读不到令牌的提权目标；钩子存活
-///   说明回声缺失不是钩子未运行导致的读数假象。
-pub fn should_escalate(integrity: &str, hook_calls_total: u64) -> bool {
+/// - `unknown` 且键门控线程存活：Qoder 等读不到令牌的提权目标；门控存活
+///   说明回声计数在工作，`echo=0` 不是"钩子未运行"造成的读数假象。
+///
+/// 2026-12-13 真机修正：此前用 `hook_calls_total>0` 当代理，重启后钩子尚未
+/// 累计任何按键时恒为 0，Qoder 首轮按键全部错过升级（真机日志 fg_integrity=
+/// unknown / hook_calls_total=0 / result=queued）。改用门控线程存活性判断。
+pub fn should_escalate(integrity: &str, gate_alive: bool) -> bool {
     match integrity {
         "high" | "system" => true,
-        "unknown" => hook_calls_total > 0,
+        "unknown" => gate_alive,
         _ => false,
     }
 }
@@ -534,14 +538,14 @@ mod tests {
 
     #[test]
     fn escalate_rules_cover_high_unknown_and_medium() {
-        assert!(should_escalate("high", 0));
-        assert!(should_escalate("system", 0));
-        // Qoder 现场：完整性读不到 + 钩子存活 → 走服务。
-        assert!(should_escalate("unknown", 36));
-        // 钩子未运行：回声缺失不可归因，维持现状避免双发。
-        assert!(!should_escalate("unknown", 0));
+        assert!(should_escalate("high", false));
+        assert!(should_escalate("system", false));
+        // Qoder 现场：完整性读不到 + 门控线程存活 → 走服务。
+        assert!(should_escalate("unknown", true));
+        // 门控未运行：回声计数不可信，维持现状避免双发。
+        assert!(!should_escalate("unknown", false));
         // 同级/更低完整性：SendInput 正常路径。
-        assert!(!should_escalate("medium", 36));
-        assert!(!should_escalate("low", 36));
+        assert!(!should_escalate("medium", true));
+        assert!(!should_escalate("low", true));
     }
 }

@@ -2926,11 +2926,12 @@ fn fire_gesture(
                             if echo.count == 0 {
                                 let target = crate::input_target::probe_captured(target_handle);
                                 let hook_calls_total = crate::key_gate::hook_calls_total();
+                                let gate_alive = crate::key_gate::is_gate_thread_alive();
                                 // D2 × UIPI：SendInput 未被回声证实且目标为高完整性/
-                                // 未知（钩子存活）时由 SYSTEM 服务经虚拟 HID 回注。
+                                // 未知（门控存活）时由 SYSTEM 服务经虚拟 HID 回注。
                                 if crate::service_inject::should_escalate(
                                     target.integrity,
-                                    hook_calls_total,
+                                    gate_alive,
                                 ) {
                                     match crate::service_inject::tap_chord(&chord) {
                                         Ok(()) => crate::ble::gatt_note(format!(
@@ -3124,18 +3125,17 @@ fn fire_gesture(
                         if echo.count == 0 {
                             let target = crate::input_target::probe_captured(target_handle);
                             let hook_calls_total = crate::key_gate::hook_calls_total();
+                            let gate_alive = crate::key_gate::is_gate_thread_alive();
                             crate::ble::gatt_note(crate::input_target::format_map_target(
                                 &target,
                                 hook_calls_total,
                             ));
                             // D2 × UIPI（2026-12-13）：SendInput 未被回声证实且目标是
-                            // 高完整性窗口（或读不到完整性但钩子存活——Qoder 类管理员
+                            // 高完整性窗口（或读不到完整性但键门控存活——Qoder 类管理员
                             // 进程）时，改由 SYSTEM 服务经虚拟 HID 提交同一和弦；普通
                             // 窗口维持进程内注入（有回声校验、无额外往返）。
-                            if crate::service_inject::should_escalate(
-                                target.integrity,
-                                hook_calls_total,
-                            ) {
+                            if crate::service_inject::should_escalate(target.integrity, gate_alive)
+                            {
                                 match crate::service_inject::tap_chord(&chord) {
                                     Ok(()) => {
                                         crate::input_target::clear_uipi_blocked();
