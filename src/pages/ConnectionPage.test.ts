@@ -1578,6 +1578,22 @@ describe("connection page remote model", () => {
     wrapper.unmount();
   });
 
+  it("建立中不显示空口短名，标题不跳一次 MI RC", async () => {
+    // 2026-12-13 用户现场：链接过程中标题先显示广播短名 "MI RC"，就绪后立刻
+    // 变成完整型号名。这一跳没有信息量，建立中应只说阶段。
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...emptyConnection,
+      phase: "discovering",
+      remoteName: "MI RC",
+      remoteModel: "unknown",
+    });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(wrapper.find(".connection-title").text()).toBe("正在连接遥控器");
+    wrapper.unmount();
+  });
+
   it("空口探测证实遥控器不在广播时，提示按遥控器任意键唤醒", async () => {
     mocks.getConnectionSnapshot.mockResolvedValue({
       ...emptyConnection,

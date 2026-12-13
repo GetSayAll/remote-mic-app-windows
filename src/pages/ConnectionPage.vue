@@ -1046,7 +1046,17 @@ const phaseDetail = computed(() => {
 const connectionTitle = computed(() => {
   const model = connection.value.remoteModel;
   if (connectionActive.value && model !== "unknown") return remoteModelLabel(model);
-  return connection.value.remoteName ?? connectionPhaseLabel(connection.value.phase);
+  // 建立中不显示空口短名（RC001 在广播里叫 "MI RC"）：链接好之后标题会立刻
+  // 变成完整型号名，中间这一跳只是噪音（2026-12-13 用户现场）。
+  const phase = connection.value.phase;
+  if (
+    phase === "connecting" ||
+    phase === "discovering" ||
+    phase === "awaiting_capabilities"
+  ) {
+    return connectionPhaseLabel(phase);
+  }
+  return connection.value.remoteName ?? connectionPhaseLabel(phase);
 });
 
 /** 型号对应的遥控器真机图：RC001 / RC003 使用不同产品图，未识别型号不猜图。 */
