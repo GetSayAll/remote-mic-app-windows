@@ -2123,7 +2123,7 @@ function voiceAttemptInput(snapshot: RuntimeSnapshot): VoiceAttemptInput {
     // 不误导用户去查麦克风；其他链路（SendInput/点按）不受影响。
     serviceReady:
       tool === "other" && chordUsesDeviceAlt(currentHotkey.value)
-        ? snapshot.phoneDoubaoBrokerReady !== false
+        ? snapshot.phoneVoiceBrokerReady !== false
         : true,
   };
 }
