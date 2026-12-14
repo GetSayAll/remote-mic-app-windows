@@ -111,3 +111,21 @@ Windows 侧对应实现：
   5.7 秒建链 + 7.7 秒超时，缩短会误杀慢建链。
 - 不做「按键排队补语音会话」：与 macOS 同结论——音频必须由遥控器 ATVV 流提供，
   主机伪造 `MIC_OPEN` 会在用户没按住时开麦。
+
+## 第三轮（2026-12-14 晚，真机复位回归）—— 恢复后的第 1 轮必须开门
+
+第二轮上线后真机休眠复位出现回归：唤醒后 34 秒全在「900 ms 扫描 → target_absent
+→ 跳过开门」，零连接请求；用户按键才触发 `key_activity_prompt_retry` 连上。
+对照旧包（`7eb79884`，恢复链不跳过）：2026-12-13 两次恢复都是「探测 2.5 s →
+target_absent → **仍开门** → `ble_connect completed passed elapsed_ms=3431/4168`」，
+全程零广告靠静默重连自动连上。
+
+结论：静默重连（零广告）必须靠恢复链开门接住，不能只靠 40 秒兜底；而第二轮的
+按键唤醒问题只发生在后续轮次的 8.7 秒盲开门上。折中修复：
+
+- `should_skip_absent_connect` 恢复 `resumed_from_sleep` 参数：`resumed && attempt == 0`
+  **不跳过**（照旧开门，接住静默重连）；attempt ≥ 1 仍按缺席门「先扫描、见到才开门」，
+  保留任意按键活动当轮开门与 40 秒强制开门兜底。
+- 测试 `absent_gate_skips_blind_doors_but_any_key_activity_opens_it` 补两档：
+  「恢复 attempt 0 必须开门」「恢复 attempt ≥ 1 缺席且无按键要跳过」。
+

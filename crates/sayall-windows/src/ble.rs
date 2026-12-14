@@ -2074,12 +2074,16 @@ fn attempt_connection(
     // 另外给一条时间兜底：连续跳过超过 `GATE_MAX_SKIPS_BEFORE_DOOR` 后恢复开门，
     // 避免「按键与广播两条判据都没有」时永久卡死。
     //
-    // 2026-12-14：恢复链也走同一判据（不再一律开门）——8.7 秒盲开门会把按键唤醒
-    // 的短广播一起吞掉，见 `should_skip_absent_connect` 的注释。
+    // 2026-12-14：恢复链的后续轮次（attempt ≥ 1）也走缺席门——8.7 秒盲开门会把
+    // 按键唤醒的短广播一起吞掉。但恢复后的第 1 轮（attempt 0）必须照旧开门：
+    // 2026-12-14 晚真机复位实测，34 秒全部跳过、零连接请求，遥控器的**静默重连**
+    // （全程零广告）没有门可接，只能按键；旧包同样场景 3.4 秒自动连上。
+    // 详见 `should_skip_absent_connect` 的注释。
     if should_skip_absent_connect(
         reconnecting,
         probed_remote_absent,
         remote_active_recently,
+        resumed_from_sleep,
         reconnect_attempt,
     ) {
         let skip_error =
@@ -2978,19 +2982,25 @@ const GATE_MAX_SKIPS_BEFORE_DOOR: u32 = 6;
 /// 请求占着：用户按语音键唤醒遥控器时那一下**短广播**正好落在占用期，就被吞掉。
 /// 2026-12-14 现场 88 秒 7 轮全部如此，用户连按 20 多次语音键一次都没接住。
 ///
-/// 现在改为「先扫描、见到才开门」对恢复链同样生效：一轮约 1 秒，按键唤醒后
-/// 最多 1 秒就有一次开门。静默重连场景由两条兜住：
-/// ① 任意按键活动（含 OK/方向键）立即开门——`remote_active_recently`；
-/// ② 连续跳过 `GATE_MAX_SKIPS_BEFORE_DOOR` 次后强制开门（≈40 秒）。
+/// **2026-12-14 晚回调：恢复后的第 1 轮（attempt 0）不跳过。** 真机复位实测：
+/// 恢复后 34 秒全部跳过、零连接请求，遥控器的静默重连（全程零广告）没有门可接，
+/// 只能等按键；旧包同场景（探测 target_absent 仍开门）3.4 秒自动连上（2026-12-13
+/// 两次恢复实测 3431 ms / 4168 ms）。折中：
+/// ① 恢复后的 attempt 0 照旧开门，接住静默重连；
+/// ② attempt ≥ 1 采用「先扫描、见到才开门」——一轮约 1 秒，按键唤醒后最多 1 秒
+///    就有一次开门；任意按键活动（含 OK/方向键）当轮立即开门；
+/// ③ 连续跳过 `GATE_MAX_SKIPS_BEFORE_DOOR` 次后强制开门（≈40 秒）兜底。
 fn should_skip_absent_connect(
     reconnecting: bool,
     probed_absent: Option<bool>,
     remote_active_recently: bool,
+    resumed_from_sleep: bool,
     reconnect_attempt: u32,
 ) -> bool {
     reconnecting
         && probed_absent == Some(true)
         && !remote_active_recently
+        && !(resumed_from_sleep && reconnect_attempt == 0)
         && reconnect_attempt < GATE_MAX_SKIPS_BEFORE_DOOR
 }
 
@@ -6498,16 +6508,28 @@ mod tests {
     fn absent_gate_skips_blind_doors_but_any_key_activity_opens_it() {
         // 2026-12-14 现场：恢复链每轮 0.9 s 扫描 + 8.7 s 盲开门 + 3 s 退避 ≈ 12 s，
         // 8.7 s 占用期间用户按语音键唤醒的短广播被吞，88 秒按 20 多次一次没接住。
-        // 现在两条链同一判据：缺席且无按键 → 跳过（约 1 秒一轮，不白等盲开门）；
+        // 两条链同一判据：缺席且无按键 → 跳过（约 1 秒一轮，不白等盲开门）；
         // 任意按键活动（语音键 / OK / 方向键）→ 当轮立刻开门。
         for attempt in [0u32, 1, 5] {
             assert!(
-                should_skip_absent_connect(true, Some(true), false, attempt),
+                should_skip_absent_connect(true, Some(true), false, false, attempt),
                 "缺席且无按键必须跳过盲开门 attempt={attempt}"
             );
             assert!(
-                !should_skip_absent_connect(true, Some(true), true, attempt),
+                !should_skip_absent_connect(true, Some(true), true, false, attempt),
                 "任意按键活动必须开门 attempt={attempt}"
+            );
+        }
+        // 2026-12-14 晚现场：恢复后的第 1 轮不能跳过——静默重连（零广告）要靠这轮
+        // 开门接住（旧包同场景 3.4 秒自动连上）；恢复链 attempt ≥ 1 才走缺席门。
+        assert!(
+            !should_skip_absent_connect(true, Some(true), false, true, 0),
+            "恢复后的 attempt 0 必须开门接住静默重连"
+        );
+        for attempt in [1u32, 5] {
+            assert!(
+                should_skip_absent_connect(true, Some(true), false, true, attempt),
+                "恢复链 attempt≥1 缺席且无按键要跳过 attempt={attempt}"
             );
         }
         // 连续跳过到兜底次数 → 强制开门（静默重连不至于 40 秒没有请求）。
@@ -6515,12 +6537,25 @@ mod tests {
             true,
             Some(true),
             false,
+            false,
             GATE_MAX_SKIPS_BEFORE_DOOR
         ));
         // 未确认缺席 / 没做探测 / 不是重连 → 都开门。
-        assert!(!should_skip_absent_connect(true, Some(false), false, 0));
-        assert!(!should_skip_absent_connect(true, None, false, 0));
-        assert!(!should_skip_absent_connect(false, Some(true), false, 0));
+        assert!(!should_skip_absent_connect(
+            true,
+            Some(false),
+            false,
+            false,
+            0
+        ));
+        assert!(!should_skip_absent_connect(true, None, false, false, 0));
+        assert!(!should_skip_absent_connect(
+            false,
+            Some(true),
+            false,
+            false,
+            0
+        ));
     }
 
     #[test]
