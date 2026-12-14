@@ -85,9 +85,13 @@ function Stop-SayAllService {
             $svc.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(20))
         }
     } finally { if ($svc) { $svc.Dispose() } }
+    # Variable-presence guards keep the isolated fixtures working: they load
+    # function definitions only (StrictMode) and never run the script top level.
+    $previousDir = $null
+    if (Test-Path -Path variable:script:PreviousServiceDir) { $previousDir = $script:PreviousServiceDir }
     $executorDirs = @($installDir)
-    if ($script:PreviousServiceDir -and $script:PreviousServiceDir -ne $installDir) {
-        $executorDirs += $script:PreviousServiceDir
+    if ($previousDir -and $previousDir -ne $installDir) {
+        $executorDirs += $previousDir
     }
     $remaining = @(Get-CimInstance Win32_Process -Filter "Name='PhoneHidBroker.exe'" |
         Where-Object {
@@ -565,7 +569,9 @@ function Install-Service {
         Move-Item -LiteralPath $stage -Destination $installDir
         $activated = $true
         Assert-DirectoryProtected $installDir
-        if ($TestForceActivationFailure) { throw "forced activation failure (test)" }
+        $forceFailure = $false
+        if (Test-Path -Path variable:TestForceActivationFailure) { $forceFailure = [bool]$TestForceActivationFailure }
+        if ($forceFailure) { throw "forced activation failure (test)" }
         if ((-not $hadService) -or $migration) {
             New-Service -Name $serviceName -BinaryPathName $binPath -StartupType Automatic `
                 -DisplayName "SayAll Service (internal)" | Out-Null
