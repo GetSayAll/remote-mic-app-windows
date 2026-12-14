@@ -34,7 +34,7 @@ export type VoiceAttemptFailureCode =
   | "voice.session_not_ended"
   | "voice.no_transcript"
   | "voice.manual_input"
-  /** 豆包语音依赖的设备级语音通道未就绪（安装包未完成部署，2026-12-13 现场）。 */
+  /** 设备级语音通道（其他工具 + 单个 Alt）未就绪（安装包未完成部署，2026-12-13 现场）。 */
   | "voice.service_not_ready"
   /** 输入框未聚焦（文字落不到窗口里，先让用户点回输入框）。 */
   | "voice.input_target_not_ready"

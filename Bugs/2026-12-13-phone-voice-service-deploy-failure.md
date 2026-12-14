@@ -1,10 +1,10 @@
-# 1.9.89 豆包语音失效：手机语音服务部署在驱动确保步骤崩溃
+# 1.9.89 输入工具语音失效：手机语音服务部署在驱动确保步骤崩溃
 
 - 发现日期：2026-12-13
 - 状态：已修复；Windows 10 问题机覆盖安装后客户确认语音与按键恢复正常（2026-12-14）
-- 影响范围：1.9.89 Preview；Windows 10 22H2（19045）；RC001；豆包输入法
+- 影响范围：1.9.89 Preview；Windows 10 22H2（19045）；RC001；第三方输入工具
 - 功能点：手机语音服务部署（SayAllService / PhoneHidBroker）与向导语音测试
-- 现象：1.9.89 首次设置向导在语音测试步骤无法上屏，豆包语音条不出现；
+- 现象：1.9.89 首次设置向导在语音测试步骤无法上屏，输入工具的语音条不出现；
   键盘输入正常。应用日志每次按键都是
   `voice_path unavailable reason=no_legacy_no_broker action=abort`。
 - 复现条件：客户机从 1.9.19（per-user）升级到 1.9.89（per-machine）后，
@@ -12,14 +12,14 @@
   明确中止。
 - 正常预期：安装器在本机注册 SayAllService 并启动；应用启动时服务反连
   `SayAll.PhoneDoubaoRelay.v1.<pid>` 管道（`relay_accept result=ok`），
-  豆包语音键经设备级虚拟键盘触发。
+  语音键经设备级虚拟键盘触发。
 
 ## 证据
 
 - 应用日志（1.9.89，pid 20656/15224）：`relay_host result=started` 存在，
   但全程 0 条 `relay_accept result=ok`；voice session 20–39 全部
   `no_legacy_no_broker`，会话时长 25–33 ms。
-- 升级前（1.9.19，12-11 02:30Z）豆包语音走 Frida 报告层合成：
+- 升级前（1.9.19，12-11 02:30Z）输入工具语音走 Frida 报告层合成：
   `voice_attempt ... path=report_layer synth_confirmed=true`。
 - 客户回传的 `C:\ProgramData\SayAllService\install.log`（脱敏）：
   ```text
@@ -41,7 +41,7 @@
 ## 根因
 
 - 已确认：手机语音服务未部署成功 → 语音中继无人连接 → 1.9.89 退役 Frida
-  合成后豆包语音彻底不可用（这是 frida-free 发布后的设计依赖）。
+  合成后输入工具语音彻底不可用（这是 frida-free 发布后的设计依赖）。
 - 已确认（2026-12-14 客户复跑取证）：`PhoneHidBroker.exe --install-driver`
   不是驱动逻辑崩溃，而是 **.NET 10 apphost 的 CET 启动检查**。客户机
   Windows 10 22H2（19045）CPU 支持 CET，但系统不完整支持用户态影子栈，
@@ -79,18 +79,17 @@
 - 迁移加固：旧 perUser 安装在 HKCU 卸载项缺失时按默认目录兜底清理，
   并移除旧自启动与快捷方式；结果写入
   `%ProgramData%\SayAll\install-migration.log`（固定标记，不含用户路径）。
-- 向导：豆包在设备级语音通道未就绪时，工具步骤直接阻断
-  （`tool.service_not_ready`）；语音尝试新增
+- 向导：设备级通道（其他工具 + 单个 Alt）未就绪时，语音尝试新增
   `voice.service_not_ready` 终态，优先于「检测到键盘输入」，文案指向
-  重新运行安装包；应用启动时把安装器状态落一行诊断日志
-  （`phone_voice_service installer_status=...`）。
+  重新运行安装包；迟到文字仍可翻案。应用启动时把安装器状态落一行
+  诊断日志（`phone_voice_service installer_status=...`）。
 
 ## 验证
 
 - 产物：本地用 portable SDK 10.0.404 重新 publish 两个服务程序，
   `dumpbin -headers` 复查 `extended DLL characteristics = 00000000`
   （CET 标记已清除）；改动前为 `00000001 / CET compatible`。
-- 自动化：前端单测（语音尝试分类 / 门禁 / 文案）、Rust 契约测试
+- 自动化：前端单测（语音尝试分类 / 文案）、Rust 契约测试
   （安装器宏、部署脚本取证、两个 csproj 的 CETCompat 开关）、
   `cargo test/fmt/check`：见提交内命令结果。
 - 问题机（Windows 10 22H2 19045）：**passed**（2026-12-14 客户确认语音与

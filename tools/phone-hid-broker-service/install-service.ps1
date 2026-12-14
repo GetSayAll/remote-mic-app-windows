@@ -353,6 +353,7 @@ function Invoke-DriverEnsure([string]$ExecutorExe) {
     # A crash can leave the host-controller devnode registered with no driver;
     # HIDMaestro finishes such an interrupted install on the next run, so one
     # bounded retry is safe and may recover without a reboot (2026-12-13).
+    $combined = ""
     for ($attempt = 1; $attempt -le 2; $attempt++) {
         Write-StepLog ("driver_ensure attempt=" + $attempt)
         try {
@@ -362,15 +363,17 @@ function Invoke-DriverEnsure([string]$ExecutorExe) {
             Write-StepLog ("driver_ensure launch_failed error=" + $_.Exception.Message)
             throw ("USB/IP driver ensure failed to start: " + $_.Exception.Message)
         }
+        # Persist each attempt's output immediately: the second run overwrites the
+        # redirected files, so the first crash stack must already be in the log.
+        $stdout = if (Test-Path -LiteralPath $outFile) { [IO.File]::ReadAllText($outFile) } else { "" }
+        $stderr = if (Test-Path -LiteralPath $errFile) { [IO.File]::ReadAllText($errFile) } else { "" }
         Write-StepLog ("driver_ensure exit=" + $code + " attempt=" + $attempt)
+        if ($stdout.Trim()) { Write-StepLog ("driver_stdout=" + $stdout.Trim() + " attempt=" + $attempt) }
+        if ($stderr.Trim()) { Write-StepLog ("driver_stderr=" + $stderr.Trim() + " attempt=" + $attempt) }
+        $combined = ($stdout + "`n" + $stderr).Trim()
         if ($code -eq 0) { break }
         if ($attempt -lt 2) { Start-Sleep -Seconds 2 }
     }
-    $stdout = if (Test-Path -LiteralPath $outFile) { [IO.File]::ReadAllText($outFile) } else { "" }
-    $stderr = if (Test-Path -LiteralPath $errFile) { [IO.File]::ReadAllText($errFile) } else { "" }
-    if ($stdout.Trim()) { Write-StepLog ("driver_stdout=" + $stdout.Trim()) }
-    if ($stderr.Trim()) { Write-StepLog ("driver_stderr=" + $stderr.Trim()) }
-    $combined = ($stdout + "`n" + $stderr).Trim()
     $tail = (($combined -split "`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
     Write-Host ("[driver] " + $tail.Trim())
     if ($code -ne 0) { throw ("USB/IP driver ensure failed (exit {0}): {1}" -f $code, $combined) }

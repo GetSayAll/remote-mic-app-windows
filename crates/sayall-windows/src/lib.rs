@@ -708,7 +708,13 @@ fn log_phone_service_installer_status() {
     };
     let mut flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.len() > 160 {
-        flat.truncate(160);
+        // 状态文件由安装器生成（ASCII），但被手工改坏时也不能 panic：
+        // 只在字符边界截断。
+        let cut = (0..=160)
+            .rev()
+            .find(|index| flat.is_char_boundary(*index))
+            .unwrap_or(0);
+        flat.truncate(cut);
     }
     if !flat.is_empty() {
         gatt_note(format!("phone_voice_service installer_status=\"{flat}\""));
