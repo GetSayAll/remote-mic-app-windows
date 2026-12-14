@@ -6843,6 +6843,18 @@ mod tests {
         ] {
             assert!(legacy.contains(token), "旧版清理宏缺少入口恢复 `{token}`");
         }
+        // 入口重建只允许出现在应用内更新（/UPDATE）路径：交互/静默安装由模板
+        // 自己创建入口，无条件重建会产生双份入口，卸载时用户作用域那份会残留。
+        let update_gate = legacy
+            .find("${AndIf} $UpdateMode = 1")
+            .expect("入口重建必须以更新模式为前置门控");
+        let rebuild_call = legacy
+            .find("Call CreateOrUpdateStartMenuShortcut")
+            .expect("清理后必须重建开始菜单入口");
+        assert!(
+            update_gate < rebuild_call,
+            "更新模式门控必须位于入口重建调用之前"
+        );
         let remove_shortcuts = legacy
             .find("RMDir /r \"$SMPROGRAMS")
             .expect("必须先清理旧快捷方式");

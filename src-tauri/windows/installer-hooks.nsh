@@ -705,7 +705,7 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     IfFileExists "$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" 0 sayall_legacy_removed
       nsExec::Exec '"$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" --cleanup-helper "$R2"'
       Pop $R0
-      DetailPrint "Legacy per-user directory cleanup exit=$0"
+      DetailPrint "Legacy per-user directory cleanup exit=$R0"
   sayall_legacy_removed:
   StrCpy $R4 "removed"
   IfFileExists "$R2\*.*" 0 sayall_legacy_user_scope
@@ -735,21 +735,21 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     ${EndIf}
   ${EndIf}
   Pop $R0
-  ; 2026-12-14：确有旧安装被清理时，重建用户可见入口。
-  ; 更新模式下模板会跳过快捷方式创建，旧入口又被旧卸载器删除；
-  ; 这里按清理前的状态恢复：开始菜单总是重建，桌面快捷方式与自启动值
-  ; 只在原本存在时恢复（新机器/正常升级零动作）。
+  ; 2026-12-14：确有旧安装被清理时，仅在应用内更新（/P /UPDATE）路径重建入口。
+  ; 交互/静默安装由模板在 Section 里自己创建入口（全机作用域）；更新模式下
+  ; 模板跳过创建，旧入口又被旧卸载器删除。重建必须落在与模板相同的全机作用域，
+  ; 否则卸载器（全机作用域）清不掉，会留下死链；非更新流程重建还会产生双份入口。
   ${If} $R3 != "none"
+  ${AndIf} $UpdateMode = 1
     ; $R0-$R3 会被快捷方式辅助宏占用，$UpdateMode 只能走栈保存。
     Push $UpdateMode
     StrCpy $UpdateMode 0 ; 模板函数在更新模式会直接返回，这里临时关闭
     StrCpy $AppStartMenuFolder "${STARTMENUFOLDER}"
-    SetShellVarContext current
+    SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
     Call CreateOrUpdateStartMenuShortcut
     ${If} $R6 = 1
       Call CreateOrUpdateDesktopShortcut
     ${EndIf}
-    SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
     Pop $UpdateMode
     ${If} $R7 = 1
       WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SayAll" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
@@ -757,9 +757,10 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     DetailPrint "Rebuilt the app entry points after the per-user cleanup."
   ${ElseIf} $UpdateMode = 1
     ; 自愈：应用内更新且开始菜单入口已缺失（2026-12-14 现场：perUser→perMachine
-    ; 升级后旧入口被删、新入口被 /UPDATE 跳过，开始菜单搜索不到应用）。只在完全
-    ; 缺失时重建开始菜单入口；桌面图标不主动恢复，避免和用户的明确选择对抗。
-    SetShellVarContext current
+    ; 升级后旧入口被删、新入口被 /UPDATE 跳过，开始菜单搜索不到应用）。存在性
+    ; 与创建都在全机作用域判断（模板入口就在全机作用域，用户作用域会误判缺失
+    ; 并制造重复入口）；桌面图标不主动恢复，避免和用户的明确选择对抗。
+    SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
     ${IfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}\${PRODUCTNAME}.lnk"
     ${AndIfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
       Push $UpdateMode
@@ -769,7 +770,6 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
       Pop $UpdateMode
       DetailPrint "Restored the missing Start Menu shortcut after the update."
     ${EndIf}
-    SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
   ${EndIf}
   Pop $R8
   Pop $R7
