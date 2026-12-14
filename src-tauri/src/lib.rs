@@ -6815,6 +6815,73 @@ mod tests {
         );
     }
 
+    /// 2026-12-14 现场：perUser→perMachine 升级走应用内更新（/P /UPDATE），
+    /// 模板跳过快捷方式创建；旧卸载器又删掉旧快捷方式与开始菜单文件夹。
+    /// 升级完成后桌面、开始菜单、搜索里都没有应用（应用列表仍在），用户
+    /// 以为"应用把自己卸载了"。清理宏必须在旧安装被清理后重建入口，并在
+    /// 更新且入口完全缺失时自愈开始菜单。
+    #[test]
+    fn installer_restores_entry_points_after_peruser_cleanup() {
+        const INSTALLER_TEMPLATE: &str = include_str!("../windows/installer.nsi");
+        let legacy = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyPerUserInstall");
+        for token in [
+            "Call CreateOrUpdateStartMenuShortcut",
+            "Call CreateOrUpdateDesktopShortcut",
+            "StrCpy $UpdateMode 0",
+            // $R0-$R3 会被快捷方式辅助宏占用，暂存/恢复必须走栈。
+            "Push $UpdateMode",
+            "Pop $UpdateMode",
+            // 仅 perMachine 构建生效：currentUser 下 HKCU 卸载项是安装器自己。
+            "!if \"${INSTALLMODE}\" == \"perMachine\"",
+            "Rebuilt the app entry points after the per-user cleanup.",
+            // 桌面快捷方式与自启动值按清理前状态恢复（有才建，新机器零动作）。
+            "StrCpy $R6 1",
+            "StrCpy $R7 1",
+            "WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\" \"SayAll\"",
+            // 更新且入口完全缺失时自愈开始菜单（2026-12-14 现场）。
+            "Restored the missing Start Menu shortcut after the update.",
+        ] {
+            assert!(legacy.contains(token), "旧版清理宏缺少入口恢复 `{token}`");
+        }
+        // 入口重建只允许出现在应用内更新（/UPDATE）路径：交互/静默安装由模板
+        // 自己创建入口，无条件重建会产生双份入口，卸载时用户作用域那份会残留。
+        let update_gate = legacy
+            .find("${AndIf} $UpdateMode = 1")
+            .expect("入口重建必须以更新模式为前置门控");
+        let rebuild_call = legacy
+            .find("Call CreateOrUpdateStartMenuShortcut")
+            .expect("清理后必须重建开始菜单入口");
+        assert!(
+            update_gate < rebuild_call,
+            "更新模式门控必须位于入口重建调用之前"
+        );
+        let remove_shortcuts = legacy
+            .find("RMDir /r \"$SMPROGRAMS")
+            .expect("必须先清理旧快捷方式");
+        let rebuild = legacy
+            .find("Call CreateOrUpdateStartMenuShortcut")
+            .expect("清理后必须重建开始菜单入口");
+        assert!(
+            rebuild > remove_shortcuts,
+            "入口重建必须发生在旧快捷方式清理之后"
+        );
+        // 模板防御：被动/静默维护页不允许走"先卸载再安装"。
+        let leave = INSTALLER_TEMPLATE
+            .find("Function PageLeaveReinstall")
+            .expect("模板缺少 PageLeaveReinstall");
+        let tail = &INSTALLER_TEMPLATE[leave..];
+        let update_guard = tail
+            .find("${If} $UpdateMode = 1")
+            .expect("更新模式短路缺失");
+        let passive_guard = tail
+            .find("${If} $PassiveMode = 1")
+            .expect("被动模式防御缺失");
+        assert!(
+            passive_guard > update_guard,
+            "被动模式防御必须放在更新模式短路之后、维护选择分支之前"
+        );
+    }
+
     /// 2026-12-13 客户现场：`--install-driver` 以 CLR `Fatal error.` 崩溃时，
     /// 安装器的 nsExec 只留了首行（约 1 KB 截断），堆栈全丢。部署脚本必须自己
     /// 落盘完整输出与失败步骤，下一次现场才能直接定位。
