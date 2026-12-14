@@ -49,7 +49,8 @@ use membership::{
 use platform::PlatformRuntime;
 use recommendations::{
     go_back_recommendations, hide_recommendations, open_recommendations_mailto,
-    open_recommendations_website, retry_recommendations, show_recommendations,
+    open_recommendations_website, retry_recommendations, set_recommendations_header_offset,
+    show_recommendations,
     update_recommendations_accent,
 };
 use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
@@ -6080,6 +6081,7 @@ pub fn run() {
         show_recommendations,
         retry_recommendations,
         update_recommendations_accent,
+        set_recommendations_header_offset,
         hide_recommendations,
         open_recommendations_website,
         open_recommendations_mailto,
@@ -6253,6 +6255,7 @@ pub fn run() {
         show_recommendations,
         retry_recommendations,
         update_recommendations_accent,
+        set_recommendations_header_offset,
         hide_recommendations,
         open_recommendations_website,
         open_recommendations_mailto,

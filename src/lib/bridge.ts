@@ -1501,6 +1501,22 @@ export async function hideRecommendationsPage(): Promise<void> {
 }
 
 /**
+ * 同步主界面顶部横幅的实测高度：推荐页子 WebView 在原生层永远浮在 HTML
+ * 之上，必须随横幅出现/消失下移让位（2026-12-14 推荐页遮挡横幅）；
+ * 横幅不可见时回传 0。失败不阻断——推荐页未创建时命令也可安全调用。
+ */
+export async function setRecommendationsPageHeaderOffset(
+  offset: number,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("set_recommendations_header_offset", { offset });
+  } catch {
+    // 旧后端（无该命令）或推荐页不可用：保持原有边界，不打扰主功能。
+  }
+}
+
+/**
  * 系统强调色变化：已就绪的嵌入页原地更新 `--rec-accent` 与 URL 参数，
  * 不重新导航（整页重载会闪出官网 header 和缩放布局）。
  */

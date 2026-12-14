@@ -16,6 +16,7 @@ import {
   hideMainWindow,
   isTauriRuntime,
   openVbCableDownloadPage,
+  setRecommendationsPageHeaderOffset,
   subscribeButtonProfileOpenFile,
   takeButtonProfilesOpenFile,
   takeUpdateCompletedVersion,
@@ -196,6 +197,30 @@ async function refreshSetupRequirements(): Promise<void> {
     // 读取失败保持上一次结果；升级提示不是功能路径。
   }
 }
+
+/**
+ * 推荐页子 WebView 在原生层永远浮在 HTML 之上：把横幅实测高度同步给 Rust，
+ * 让子 WebView 随横幅出现/消失下移让位（2026-12-14 推荐页遮挡横幅修复）。
+ * ResizeObserver 覆盖窄窗口文案换行导致的高度变化；横幅消失后回传 0。
+ */
+const rebootBannerEl = ref<HTMLElement | null>(null);
+let rebootBannerResizeObserver: ResizeObserver | null = null;
+
+function pushRebootBannerHeaderOffset(): void {
+  void setRecommendationsPageHeaderOffset(
+    rebootBannerEl.value?.offsetHeight ?? 0,
+  );
+}
+
+watch(rebootBannerEl, (el) => {
+  rebootBannerResizeObserver?.disconnect();
+  rebootBannerResizeObserver = null;
+  if (el) {
+    rebootBannerResizeObserver = new ResizeObserver(pushRebootBannerHeaderOffset);
+    rebootBannerResizeObserver.observe(el);
+  }
+  pushRebootBannerHeaderOffset();
+});
 
 function handleSetupWindowFocus(): void {
   // 没有待重启的按键配置时，主界面不需要再枚举音频端点。
@@ -488,6 +513,7 @@ onMounted(async () => {
 onUnmounted(() => {
   unlistenButtonProfileOpen?.();
   unlistenMailto?.();
+  rebootBannerResizeObserver?.disconnect();
   if (runtimePollTimer) clearInterval(runtimePollTimer);
   if (updateCheckTimer) clearTimeout(updateCheckTimer);
   if (profileLabelTimer) clearInterval(profileLabelTimer);
@@ -503,6 +529,7 @@ onUnmounted(() => {
     <WindowTitleBar />
     <section
       v-if="rebootBannerVisible && rebootBannerNotice"
+      ref="rebootBannerEl"
       class="reboot-banner"
       role="status"
     >
