@@ -1,7 +1,7 @@
 # 1.9.89 豆包语音失效：手机语音服务部署在驱动确保步骤崩溃
 
 - 发现日期：2026-12-13
-- 状态：调查中（根因步骤已确认；崩溃原因待完整堆栈）
+- 状态：已修复（本仓库）；问题机覆盖安装验证 deferred
 - 影响范围：1.9.89 Preview；Windows 10 22H2（19045）；RC001；豆包输入法
 - 功能点：手机语音服务部署（SayAllService / PhoneHidBroker）与向导语音测试
 - 现象：1.9.89 首次设置向导在语音测试步骤无法上屏，豆包语音条不出现；
@@ -42,9 +42,21 @@
 
 - 已确认：手机语音服务未部署成功 → 语音中继无人连接 → 1.9.89 退役 Frida
   合成后豆包语音彻底不可用（这是 frida-free 发布后的设计依赖）。
-- 未确认：`PhoneHidBroker.exe --install-driver` 在该机器上以 CLR 致命错误
-  退出的具体原因（HIDMaestro v2.3.0 usbip 驱动安装在全新机器上的路径；
-  该组合此前只在 Windows 11 真机验收，Win10 客户端为 deferred）。
+- 已确认（2026-12-14 客户复跑取证）：`PhoneHidBroker.exe --install-driver`
+  不是驱动逻辑崩溃，而是 **.NET 10 apphost 的 CET 启动检查**。客户机
+  Windows 10 22H2（19045）CPU 支持 CET，但系统不完整支持用户态影子栈，
+  CoreCLR 直接 fail-fast：
+  ```text
+  exit=-2146233082 (0x80131506)
+  Fatal error.
+  Your Windows doesn't fully support CET. Please install all available Windows updates.
+  ```
+  `dumpbin -headers` 复核官方 1.9.89 载荷：`extended DLL characteristics
+  00000001 / CET compatible`。与服务 shim 同因——即使驱动装上，
+  `phone-hid-broker-service.exe` 也会在 SCM 启动时同样崩溃。
+  官方口径与关闭方式：dotnet/runtime#108589（jkotas：非全补丁系统可关闭
+  CET 支持）、dotnet/docs#42600（`<CETCompat>false</CETCompat>` 或系统
+  exploit-protection 排除）；社区复现确认该开关有效。
 - 关联但独立：同一台机器 12-13 17:52 有手动卸载/重装（`fresh_install`），
   配置目录被卸载器的「删除应用数据」勾选清空；与语音失效无因果关系，
   但同属 1.9.19 → 1.9.89 升级窗口。旧 per-user 1.9.19 未被清掉并在
@@ -61,6 +73,9 @@
   完整保留崩溃输出（`driver-install.out.txt` / `.err.txt`）；
   失败时记录 `result=failed step=<step>`；崩溃后自动重试一次（HIDMaestro
   支持从"已注册设备但驱动未装"的中断态续装）。
+- **主修复**：`PhoneHidBroker.csproj` 与 `phone-hid-broker-service.csproj`
+  按官方方式加 `<CETCompat>false</CETCompat>`，产物 apphost 不再带 CET
+  标记，Windows 10 上不再触发 CoreCLR 的 CET fail-fast。
 - 迁移加固：旧 perUser 安装在 HKCU 卸载项缺失时按默认目录兜底清理，
   并移除旧自启动与快捷方式；结果写入
   `%ProgramData%\SayAll\install-migration.log`（固定标记，不含用户路径）。
@@ -72,10 +87,14 @@
 
 ## 验证
 
+- 产物：本地用 portable SDK 10.0.404 重新 publish 两个服务程序，
+  `dumpbin -headers` 复查 `extended DLL characteristics = 00000000`
+  （CET 标记已清除）；改动前为 `00000001 / CET compatible`。
 - 自动化：前端单测（语音尝试分类 / 门禁 / 文案）、Rust 契约测试
-  （安装器宏与部署脚本的取证件）、`cargo test/fmt/check`：见提交内命令结果。
-- 真机：**deferred**。需要一台 Windows 10 19045（或问题机）复跑
-  1.9.19→1.9.89 应用内升级 + 向导语音，并用新的完整输出定位驱动崩溃。
+  （安装器宏、部署脚本取证、两个 csproj 的 CETCompat 开关）、
+  `cargo test/fmt/check`：见提交内命令结果。
+- 真机：**deferred**。需要问题机覆盖安装含本修复的安装包，复跑
+  向导语音；预期服务部署成功（`service=RUNNING`）且豆包语音恢复。
 
 ## 隐私检查
 

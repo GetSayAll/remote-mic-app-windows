@@ -7018,6 +7018,33 @@ mod tests {
         );
     }
 
+    /// 2026-12-13 客户现场：.NET 10 的 apphost 默认带 CET 标记，Windows 10
+    /// 的 CET 支持不完整，运行时启动即 fail-fast（0x80131506,
+    /// "Your Windows doesn't fully support CET"）。两个随包 .NET 程序必须按
+    /// 官方方式（dotnet/docs#42600）关闭 CETCompat，否则老系统上服务装不上。
+    /// 回归判据：工程里必须写死该开关；产物层面的 `extended DLL characteristics`
+    /// 由出包流程保证（见 Bugs/2026-12-13-phone-voice-service-deploy-failure.md）。
+    #[test]
+    fn phone_service_binaries_opt_out_of_cet_for_windows_10() {
+        for (name, source) in [
+            (
+                "PhoneHidBroker.csproj",
+                include_str!("../../tools/phone-hid-broker/PhoneHidBroker.csproj"),
+            ),
+            (
+                "phone-hid-broker-service.csproj",
+                include_str!(
+                    "../../tools/phone-hid-broker-service/phone-hid-broker-service.csproj"
+                ),
+            ),
+        ] {
+            assert!(
+                source.contains("<CETCompat>false</CETCompat>"),
+                "{name} 必须关闭 CETCompat，否则 Windows 10 上 apphost 启动即崩"
+            );
+        }
+    }
+
     /// 2026-10-08 产品决定（用户明确）：**卸载不再弹窗**——删不掉的东西登记到
     /// 重启后自动删除。2026-12-10：退役 Helper 的清理统一走
     /// SayAllRemoveLegacyHelper（含采集器兜底），不再有 runas 拉起旧助手的路径。
