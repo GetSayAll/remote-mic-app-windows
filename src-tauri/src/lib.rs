@@ -6828,6 +6828,11 @@ mod tests {
             "Call CreateOrUpdateStartMenuShortcut",
             "Call CreateOrUpdateDesktopShortcut",
             "StrCpy $UpdateMode 0",
+            // $R0-$R3 会被快捷方式辅助宏占用，暂存/恢复必须走栈。
+            "Push $UpdateMode",
+            "Pop $UpdateMode",
+            // 仅 perMachine 构建生效：currentUser 下 HKCU 卸载项是安装器自己。
+            "!if \"${INSTALLMODE}\" == \"perMachine\"",
             "Rebuilt the app entry points after the per-user cleanup.",
             // 桌面快捷方式与自启动值按清理前状态恢复（有才建，新机器零动作）。
             "StrCpy $R6 1",

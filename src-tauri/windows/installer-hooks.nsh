@@ -625,6 +625,9 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 ; %ProgramData%\SayAll\install-migration.log（只记固定标记，不含用户路径）。
 ; 失败一律非致命：清理只是整洁性问题，不能回滚已经成功的安装。
 !macro SayAllRemoveLegacyPerUserInstall
+  ; 只在 perMachine 构建生效：currentUser 构建的 HKCU 卸载项就是安装器自己
+  ; 刚写入的那一个，无门控会在安装过程中把当前安装当成"旧版"清理掉。
+  !if "${INSTALLMODE}" == "perMachine"
   Push $R0
   Push $R1
   Push $R2
@@ -737,8 +740,8 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   ; 这里按清理前的状态恢复：开始菜单总是重建，桌面快捷方式与自启动值
   ; 只在原本存在时恢复（新机器/正常升级零动作）。
   ${If} $R3 != "none"
-    Push $R0
-    StrCpy $R0 $UpdateMode
+    ; $R0-$R3 会被快捷方式辅助宏占用，$UpdateMode 只能走栈保存。
+    Push $UpdateMode
     StrCpy $UpdateMode 0 ; 模板函数在更新模式会直接返回，这里临时关闭
     StrCpy $AppStartMenuFolder "${STARTMENUFOLDER}"
     SetShellVarContext current
@@ -747,8 +750,7 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
       Call CreateOrUpdateDesktopShortcut
     ${EndIf}
     SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
-    StrCpy $UpdateMode $R0
-    Pop $R0
+    Pop $UpdateMode
     ${If} $R7 = 1
       WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SayAll" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
     ${EndIf}
@@ -760,13 +762,11 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     SetShellVarContext current
     ${IfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}\${PRODUCTNAME}.lnk"
     ${AndIfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
-      Push $R0
-      StrCpy $R0 $UpdateMode
+      Push $UpdateMode
       StrCpy $UpdateMode 0
       StrCpy $AppStartMenuFolder "${STARTMENUFOLDER}"
       Call CreateOrUpdateStartMenuShortcut
-      StrCpy $UpdateMode $R0
-      Pop $R0
+      Pop $UpdateMode
       DetailPrint "Restored the missing Start Menu shortcut after the update."
     ${EndIf}
     SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
@@ -780,6 +780,7 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   Pop $R2
   Pop $R1
   Pop $R0
+  !endif
 !macroend
 
 ; ── 旧 perUser 版 `.sayall` 关联残留清理（2026-12-13）──────────────────────

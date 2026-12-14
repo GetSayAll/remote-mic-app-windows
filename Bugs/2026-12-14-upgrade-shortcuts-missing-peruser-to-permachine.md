@@ -38,10 +38,14 @@ perUser→perMachine 升级链路上，旧入口被删、新入口被跳过：
 
 `src-tauri/windows/installer-hooks.nsh` → `SayAllRemoveLegacyPerUserInstall`：
 
+- 加 `!if "${INSTALLMODE}" == "perMachine"` 门控：currentUser 构建的 HKCU
+  卸载项就是安装器自己刚写入的那一个，无门控会在安装过程中把当前安装当成
+  “旧版”清理掉（潜在危险，与 `.sayall` 关联清理宏保持一致）。
 - 清理前在用户作用域探测桌面快捷方式（`$R6`）与 Run "SayAll" 自启动值
   （`$R7`）；确有旧安装被清理（`$R3 != "none"`）时，清理后重建开始菜单
   快捷方式，并按探测结果恢复桌面快捷方式与自启动值（指向新 `$INSTDIR`）。
-  重建时临时关闭 `$UpdateMode` 以绕过模板的更新模式短路。
+  重建时临时关闭 `$UpdateMode` 以绕过模板的更新模式短路；`$UpdateMode`
+  经栈暂存（快捷方式辅助宏会占用 `$R0-$R3`）。
 - 自愈：更新模式（`/UPDATE`）且开始菜单入口完全缺失时，重建开始菜单
   快捷方式（桌面图标不主动恢复，避免与用户的明确选择对抗）。已受害机器
   的后续更新会自动找回入口。
