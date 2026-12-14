@@ -1,7 +1,7 @@
 # 设备级语音 Alt 释放丢失导致键盘字母变 Alt 组合（A 触发截图）
 
 - 发现日期：2026-12-14
-- 状态：修复已提交；问题机复测与 service.log 取证 deferred
+- 状态：根因已由问题机实测确认；修复已提交；装包复测与 service.log 取证 deferred
 - 影响范围：1.9.90（设备级虚拟键盘通道，「其他工具 + 单个 Alt」）
 - 功能点：实体语音的设备级 Alt 按下/释放（SayAllService / PhoneHidBroker）
 - 现象：客户反馈按键盘字母 A 触发截图、其他字母触发各种快捷键，质疑
@@ -26,11 +26,14 @@
 
 ## 根因
 
-- 已确认：现象是**修饰键卡住**（A→Alt+A 等），不是映射引擎响应物理键盘。
-- 高度怀疑：设备级虚拟键盘的 Alt-UP 在长按后丢失（设备/中继短暂异常时
-  提交失败或未送达），应用侧只看到中继 echo，无法感知系统键态。
-- 未确认：具体丢失点（broker 提交失败 / 服务重启 / 设备侧丢失）需
-  `C:\ProgramData\SayAllService\service.log` 对应时段佐证。
+- 已确认（2026-12-14 问题机实测）：现象是**修饰键卡住**，不是映射引擎
+  响应物理键盘。客户截图工具为**微信（默认 Alt+A）**；按一次物理 Alt
+  再按 A 恢复正常 → 确认粘住的是 **Alt**，来源即设备级虚拟键盘的
+  Alt 按下（语音长按）后 **UP 未到达系统**。应用侧只看到中继 echo，
+  无法感知系统键态；`shortcut_capture` 心跳 `unmapped_seen=0` 也证明
+  物理键盘未被映射引擎消费。
+- 具体丢失点（broker 提交失败 / 服务重启 / 设备侧丢失）仍待
+  `C:\ProgramData\SayAllService\service.log` 对应时段佐证（deferred）。
 
 ## 修复（本提交）
 
@@ -50,9 +53,11 @@
 - 自动化：`cargo test -p sayall-windows` 726 passed（含新增
   `release_insurance_targets_specific_alt_and_latest_epoch`）；
   `cargo check -p sayall-windows-app --features runtime-simulation` 通过。
-- 问题机：**deferred**。客户先按一次物理 Alt 可立即解除粘键；安装含本修复
-  的包后复测长按语音 → 键盘字母应保持原义，异常时日志出现 `stuck_modifier`。
-- service.log 佐证：deferred（等客户回传）。
+- 问题机定性：**passed**（2026-12-14）。客户确认截图来自微信（Alt+A），
+  物理按放 Alt 后按 A 恢复正常 → 粘住的是设备级 Alt。
+- 问题机装包含本修复后复测：**deferred**。预期长按语音后键盘字母保持原义；
+  若再发生丢失，日志会出现 `stuck_modifier source=broker_alt ... sent=1`。
+- service.log 佐证丢失点：deferred（等客户回传）。
 
 ## 隐私检查
 
