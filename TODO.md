@@ -6,6 +6,114 @@
 - [x] 自动化 `passed`：`cargo test -p sayall-windows --lib diagnostic_bundle` 5 passed（挑选/白名单去重/平铺 zip/空包失败）；`vitest`（DiagnosticsSection + bridge）53 passed；`vue-tsc --noEmit` 通过；`cargo fmt --all -- --check` 通过；`cargo check -p sayall-windows-app --features runtime-simulation` 通过。
 - [ ] `deferred`：真机点按钮实测（桌面 zip 生成、内容清单与打开目录）——随下一次本地测试包交付验证。
 
+## 连接握手耗时（2026-12-13 用户现场「这次连接用了好久」，握手段已优化）
+
+- [x] 根因：三个 ATVV 特征各发一次 Uncached 查询（~145 ms/次），电量又在
+  `BleSession::connect` 返回前同步做了两次 Uncached 服务/特征查询（~0.8 s），
+  把「见到广告 → 就绪」拖到 2.8 s。详见
+  `Bugs/2026-12-13-connect-handshake-latency.md`。
+- [x] 一次 `GetCharacteristicsWithCacheModeAsync(Uncached)` 枚举三特征并按 UUID 分派；
+  `characteristic_audio/control` 阶段保留日志、耗时归零。新增日志
+  `ble_atvv_characteristics phase=enumerated ...`。
+- [x] 电量服务/特征改 Cached（best-effort，取不到照旧回退 60 秒缓存轮询）。
+- [x] 1.11.1 真机实测：特征查询确实省了 292 ms（audio/control 147+145 → 0），
+  但总时长 2.80 → 3.80 s：本会话**第一次 CCCD 写**要 ~0.6 s（`subscribe_audio`
+  648 ms 而紧随的 `subscribe_control` 只要 23 ms），电量订阅同样 681 ms。
+  结论：合并查询只是把等待从查询挪到了订阅上。
+- [x] 电量订阅与型号枚举移出握手关键路径：`connect` 只发 capabilities 就返回并置
+  `enrich_at = now + 500 ms`，worker 到期执行 `run_enrichment`（电量 notify 优先，
+  失败回落 60s 轮询，再补型号）。新增
+  `connection_enrichment phase=requested|completed ... battery_notify= elapsed_ms=`。
+- [x] 真机验证 `passed`（1.11.2，2026-12-13 13:44）：`ble_connect completed
+  elapsed_ms=2690`（device_from_address 304 / service_ready 860 / 枚举 702 /
+  subscribe_audio 638 / control 22）；`connection_enrichment elapsed_ms=505` 在就绪后执行，
+  电量 level=60 正常；同次语音 `passed`（75,840 samples / full rate / session 89）。
+- [ ] 可选后续：`subscribe_audio` 的 ~0.6 s「首次 ATT 交互」与「启动→attempt 约 1.3 s」
+  是剩余两块；要更快只能动它们。
+- [ ] 待查：`device_from_address` 在启动首连时 1.0–1.9 s（历史 136 ms），波动大，
+  可能是蓝牙栈刚启动时的设备对象重建成本；若它占大头，3 秒目标要靠这一项。
+- [ ] 未覆盖：启动首轮在 `link_status=disconnected` 上盲做 Uncached 服务发现，
+  白等 7.7 s 才失败（本轮不改——先扫描会在「已被 Windows 连上因此不广播」的
+  场景被缺席门误判，最长 40 秒不建链）。
+
+## 唤醒后第一次按语音键没反应（2026-12-12/13 用户现场，已收敛）
+
+- [x] 根因：遥控器用语音键唤醒时，按下那一刻 ATVV 通道还不存在（TX 订阅要等到
+  链路建立后 2.5–3 秒），远端不补发 `MIC_OPEN`，所以那一下的声音物理上拿不到。
+  三个现场窗口分别卡在 `link_guard`（未订阅）、`ARM_GRACE`/按锁存（刚就绪）。
+  详见 `Bugs/2026-12-12-voice-press-before-ready-lost.md`。
+- [x] 恢复链不再跳过开连接门（`should_skip_absent_connect` + `resumed_from_sleep`）：
+  这支遥控器唤醒常是「静默重连」（全程零广告），扫描看不见，跳过开门会让唤醒后
+  前约 40 秒没有连接请求在等它。广播只用来「提前」，不用来「否决」。
+- [x] 状态行收敛为四句话（2026-12-13 用户要求「提示词最少」）：
+  就绪 / 正在连接遥控器… / 没找到遥控器，按一下任意键唤醒。 / 遥控器未连接。
+  建立中绝不引用扫描结论（否则会让人反复按键去唤醒一个正在连接的遥控器）；
+  原始错误只进控制台。已删除 `voicePressReadyHint` 及其三条追加文案。
+- [x] 放弃「恢复链短开门」：实测 attempt 0 的 10.7 秒里目标尚未出现，接住目标的
+  是 attempt 1，缩短 attempt 0 无可验证收益。
+- [ ] `deferred`：真机验证——醒来先等约 3 秒（界面显示「正在连接遥控器…」），
+  再按一次语音键即应出字；建立期内的按键仍只负责唤醒。
+## 启动后「绿→黄→绿」闪一次（2026-12-12 用户现场，已修）
+
+- [x] 根因：三键 ETW 绑定看门狗从中继 **attach** 起算 3 秒，而 attach 早于链路
+  Ready 与空口发现（真机 attach≈45.7、Ready 48.6、绑定 49.9），在真正绑定前
+  456ms 到期 → 把健康链路拆了重建。详见
+  `Bugs/2026-12-12-startup-etw-rebind-teardown-flap.md`。
+- [x] 修复：宽限从「链路首次 Ready」起算；到期先补一次
+  `spawn_uncached_service_refresh`（不拆链，日志 `action=soft_refresh`），观察
+  2 秒后仍未绑定才 `action=rediscover`。自动化 `passed`（778 passed，新增 3 条）。
+- [x] 真机启动验证 `passed`（1.9.99，2026-12-12 17:40）：中继 attach 21.366、
+  首连 24.973、绑定 25.595（比旧 3 秒宽限的到期点 24.366 晚，但新锚点在 Ready）；
+  本次 `requested=1 / completed=1`，`action=rediscover=0`、`action=soft_refresh=0`、
+  `teardown=0`，界面无闪烁。
+
+## 睡眠唤醒后重连要等按键才成功（2026-12-11 用户现场，退避与提示已修）
+
+- [x] 现象：长期睡眠（7 小时 34 分）后唤醒，连接页持续重连；按普通键无反应，
+  用户以为「只有按语音键才能连上」。日志：5 轮 `gatt_unreachable`（各 7.7 秒）
+  + 2/4/8/16/30 秒退避，第 6 轮 `ble_adv reason=target_absent` 后 6 秒建链，
+  建链比首个语音键早 3.4 秒；唤醒到语音可用 131 秒。
+- [x] 修复 A：确认「无线电正常、目标不在广播」后把退避上限从 30 秒压到 3 秒
+  （`RECONNECT_ABSENT_MAX_DELAY`），连接请求近乎常开，按键才有可能落在窗口内；
+  目标在场时序列 2/4/8/16/30 秒不变。
+- [x] 修复 B：空口探测从第 5 次尝试提前到第 1 次（约 10 秒），
+  「按一下遥控器任意键」提示从 102 秒提前到 10 秒内；`attempt 0` 仍不探测。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib` 765 passed / 0 failed，
+  含 3 条新增用例。记录见 `Bugs/2026-12-11-resume-reconnect-waits-for-key-wake.md`。
+- [x] 真机 4 小时 15 分睡眠复现（20:15）`passed`：唤醒→连上 **31.9 秒**（原 131 秒）、
+  全程无「删除配对」卡、`resumed_from_sleep=true` 从 attempt 0 生效。仍慢的两点：提示 18.0 秒
+  才出现、`cap_ms=3000` 到第 2 次调度才生效 —— 见修复 D。
+- [x] 修复 C：睡眠恢复发起的那次重连，排查卡门槛从第 5 次提到第 20 次
+  （缺席态 3 秒退避下约 3.6 分钟）。快照新增 `resumed_from_sleep`（只在重连链上存在，
+  连接成功或主动连接即清零），界面据此把「删除配对」推后；非睡眠恢复仍按第 5 次。
+  第 5 次尝试（约 53 秒）时用户看到的只有「按一下遥控器任意键」，不会被告知配对已失效。
+- [x] 修复 D（同日 20:15 现场）：睡醒的第 1 轮先做空口探测（`stop_on_target_seen`，见到目标
+  即收敛），「按一下遥控器任意键」从 18 秒压到 3 秒内；睡醒链路的第一次退避直接用 3 秒上限
+  （原来是第 2 次才生效）。自动化 `passed`（767 passed / +2 用例）；真机复验待下一次睡眠。
+- [x] 修复 E（同日 21:40 现场）：缺席态不再盲开连接门——每轮先扫描（`probe_due_now`），
+  见到目标广告才开门，结论缺席则返回可重试错误按 3 秒排下一轮；探测失败仍开门兜底。
+  日志 `ble_connect phase=skipped reason=target_absent_gate`。预期唤醒→就绪从 21.9 秒
+  压到约 5 秒内；真机复验待下一次睡眠。
+- [x] 修复 F（同日 22:51 现场）：缺席态改「短窗口连续扫描」——900 ms 窗口 + 150 ms 间隔，
+  跳过时立即重扫而不退避空等；每 6 次扫描折算一次重连次数，排查卡门槛时间尺度不变。
+  预期按键→连上 ≤1 秒；真机复验待下一次睡眠。
+- [x] 修复 G（12-12 14:26 P0 回归）：遥控器被 Windows 自己连上后不再广播，「见到广播才开门」
+  会永远判定缺席 → 死锁（158 轮 skipped + 347 条 `remote_present=1` 的按键被吞）。
+  跳过条件加 `!key_gate::listener_active()`，另加约 40 秒的时间兜底开门。
+- [x] 修复 H（12-12 16:06）：G 的判据太粗——`listener_active()` 只说明 HID 节点在，
+  遥控器睡着时仍为真，开门白转 10.9 秒。改为 `remote_voice_activity_within(3s)`
+  （最近真的见到语音键）：命中就跳过扫描直接开门；没有按键活动就照常扫描、缺席才跳过。
+- [ ] 未做：恢复期里的语音键仍被 `link_guard` 吞掉且**无任何提示**（真机 21:40 两次按下
+  全部 `swallow=1 session=0`）。自动补一次会话在 ATVV 协议上不成立（`start` 只在本机
+  已建控制通道后发出，按键早于建链时该报文不存在、无法重放）；把守卫提前解除也不行——
+  真机 22:51 显示按下时语音特征还没解析（`characteristic_audio` 要 0.9 秒后才就绪），
+  提前撤守卫只会让 F5 漏到前台。只能做「不再静默」的反馈，落点待定。
+- [ ] 后续（未做，需产品决定）：① 恢复期两次 `gatt_disable_notify` 5 秒超时并行化
+  （每次唤醒固定浪费 15.5 秒）；② 已知代价：缺席态压到 3 秒后，重试频率从 ~37.8 秒一轮
+  变成 ~10.8 秒一轮（约 3.5 倍）。对「遥控器睡一夜、人就在跟前」是收益；
+  对「遥控器长期收起来」则是持续无线电唤醒与日志增量。若后续真机观察到耗电或日志问题，
+  再做「缺席超过 N 分钟后逐步放宽上限」的分级，不预先加复杂度。
+
 ## 自定义安装目录：服务跟随应用所在盘（2026-12-14，实现完成，本机矩阵通过）
 
 - [x] 安装器：应用装在默认 Program Files 时服务保持历史路径 `<Program Files>\SayAllService`（老用户升级零变化）；应用装在用户自选目录时服务部署到 `$INSTDIR\service`，由部署脚本创建受保护 ACL（SYSTEM/Administrators 全控、Users 只读）。
@@ -16,6 +124,7 @@
 - [x] 真机矩阵 `passed`（本机）：1.9.93/1.9.94/1.9.95（功能分支）与 1.9.97（合入 PR #570 后）完成全量场景：默认 C 老包→新包（服务零迁移、allow 重钉）；D 老包→新包自动迁移（旧 C 目录清理、ACL 正确、allow 哈希一致）；全新装中文+空格 D 路径；ACL 守卫失败旧服务零变更；激活失败回滚恢复旧 C 服务；失败后重试迁移成功；UNC 路径跳过服务部署且不动现有服务（install.log 记录 exit=skip/service_dir=unsupported/service state）；D 安装卸载后目录/数据/服务注册全清（参数名回归修复与卸载锁文件兜底即在矩阵中发现）。
 - [x] 合并主线终验 `passed`（本机，最终包 1.9.98 `e6cbf5b1…` = 合并 main（含 #570/#573）后构建）：A/B/C 场景（D 迁移、卸载全清、UNC 跳过部署）复验通过；默认 C 静默安装终验通过（`service_dir=programfiles`、`service state=RUNNING`、allow 哈希与安装版 exe 一致、桌面/开始菜单快捷方式指向安装版、启动后 `relay-client=ready` / `inject=attached`）；RC003 真机日志确认语音键 `voice_attempt path=broker_alt` + 服务 `right_alt=down/up submitted`、普通键 TV/Home `button_edge passed`（三键需一次重启后复验）。PR #572 已合入 main `0a1d75ce`。
 - [ ] `deferred`：交互目录页对网络盘/移动盘的目视拦截（代码与单测覆盖，页面手动点选需真机 UI）；三键（返回/音量±）在一次重启后的真机复验与 RC001 型号常规真机回归按既有验收流程执行。
+
 
 ## 个性化配置跨平台对齐（2026-12-09，实现完成，待真机验收）
 

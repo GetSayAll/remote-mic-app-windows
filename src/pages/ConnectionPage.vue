@@ -197,6 +197,7 @@ const quitNotice = ref("");
 const quitNoticeTool = ref<QuitTarget | null>(null);
 const quitNoticeError = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | undefined;
+let audioPollTimer: ReturnType<typeof setInterval> | undefined;
 let unlistenVoiceCapture: (() => void) | null = null;
 let voiceCaptureTimeout: number | null = null;
 /**
@@ -851,6 +852,9 @@ function dismissVoiceAudioDegradedNote(): void {
  * 而连接页只有一句「连接出现问题，请稍后重试。」——用户既不知道要删配对，
  * 也不知道要不要继续等。卡里的第一步仍是按键唤醒（休眠也会是这个现象），
  * 删除配对只写在「最近在别处配对过」的分支里；判据不改变重连节奏。
+ *
+ * 2026-12-11 追加：由睡眠恢复发起的那次重连把门槛提到第 20 次——睡醒后遥控器
+ * 多半只是睡着了，与「配对被覆盖」在前几分钟完全同形，不能让用户先去删有效配对。
  */
 const reconnectRepairDismissed = ref(false);
 const reconnectRepairVisible = computed(() =>
@@ -859,6 +863,7 @@ const reconnectRepairVisible = computed(() =>
     reconnectAttempt: connection.value.reconnectAttempt,
     rawInputPhase: props.runtime?.platform.rawInput.phase ?? "stopped",
     matchedDeviceCount: props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+    resumedFromSleep: connection.value.resumedFromSleep === true,
   }),
 );
 const showReconnectRepairHint = computed(
@@ -928,35 +933,36 @@ let loggedConnectionError: string | null = null;
 let loggedAudioError: string | null = null;
 
 const phaseDetail = computed(() => {
+  // 状态行只有四句话：就绪 / 连接中 / 没找到 / 未连接。
+  // 建立中（connecting/discovering/awaiting）绝不引用扫描结论——遥控器可能已经
+  // 出现、只是在建链，说「没找到」会让人反复按键去唤醒一个正在连接的遥控器。
+  const phase = connection.value.phase;
+  if (connection.value.remoteAbsent && phase === "reconnecting") {
+    return t("没找到遥控器，按一下遥控器任意键唤醒。");
+  }
+  if (
+    phase === "connecting" ||
+    phase === "discovering" ||
+    phase === "awaiting_capabilities" ||
+    phase === "reconnecting"
+  ) {
+    return t("正在连接遥控器…");
+  }
+  // 原始错误只进控制台（排查用），界面不展示原文。
   if (connection.value.lastError) {
-    // 原始错误只进控制台（排查用），界面显示与当前语言一致的一句短句。
     if (loggedConnectionError !== connection.value.lastError) {
       loggedConnectionError = connection.value.lastError;
       console.error("[connection] connection_snapshot", connection.value.lastError);
     }
-    // 空口探测已证明「无线电在工作、遥控器不在广播」（2026-12-09）：
-    // 这是最具体的一档，优先于下面的重连计数。
-    if (connection.value.remoteAbsent) {
-      return t("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
-    }
-    // 2026-12-10 现场：21 分钟里只显示「连接出现问题，请稍后重试。」——这句话既没有
-    // 说明状态，也和「应用正在自动恢复」自相矛盾。重连期间改为陈述事实 + 次数，
-    // 真正可执行的步骤由排查卡（`showReconnectRepairHint`）给出。探测尚未确认缺席时
-    // 不写「没找到」，只陈述还在重试。
-    if (connection.value.phase === "reconnecting") {
-      return t("正在寻找遥控器（第 {attempt} 次自动重试）…", {
-        attempt: Math.max(connection.value.reconnectAttempt, 1),
-      });
-    }
-    return t("连接出现问题，请稍后重试。");
+  } else {
+    loggedConnectionError = null;
   }
-  loggedConnectionError = null;
   if (connection.value.capabilities) {
     return voiceInputTool.value === "typeless"
       ? t("语音功能已就绪，按一下遥控器语音键就能说话")
       : t("语音功能已就绪，按住遥控器语音键就能说话");
   }
-  return t("连接后即可使用遥控器语音键");
+  return t("遥控器未连接。");
 });
 
 /**
@@ -967,7 +973,17 @@ const phaseDetail = computed(() => {
 const connectionTitle = computed(() => {
   const model = connection.value.remoteModel;
   if (connectionActive.value && model !== "unknown") return remoteModelLabel(model);
-  return connection.value.remoteName ?? connectionPhaseLabel(connection.value.phase);
+  // 建立中不显示空口短名（RC001 在广播里叫 "MI RC"）：链接好之后标题会立刻
+  // 变成完整型号名，中间这一跳只是噪音（2026-12-13 用户现场）。
+  const phase = connection.value.phase;
+  if (
+    phase === "connecting" ||
+    phase === "discovering" ||
+    phase === "awaiting_capabilities"
+  ) {
+    return connectionPhaseLabel(phase);
+  }
+  return connection.value.remoteName ?? connectionPhaseLabel(phase);
 });
 
 /** 型号对应的遥控器真机图：RC001 / RC003 使用不同产品图，未识别型号不猜图。 */
@@ -1009,11 +1025,17 @@ const audioDetail = computed(() => {
   return t("不会自动改动系统默认设备，需要在这里明确选择");
 });
 
+// 250ms 轮询后可能有重叠请求：只保留最新一次，避免旧响应把新快照盖回去。
+let connectionRefreshInFlight = false;
 async function refreshConnection() {
+  if (connectionRefreshInFlight) return;
+  connectionRefreshInFlight = true;
   try {
     connection.value = await getConnectionSnapshot();
   } catch (error) {
     operationMessage.value = actionErrorText("get_connection_snapshot", error);
+  } finally {
+    connectionRefreshInFlight = false;
   }
 }
 
@@ -1201,8 +1223,11 @@ onMounted(async () => {
     .catch((error) => {
       gainError.value = actionErrorText("get_gain_db", error);
     });
+  // 连接状态 250ms 一次：建立期被吞的按键要立刻有回应，1 秒太慢。
   pollTimer = setInterval(() => {
     void refreshConnection();
+  }, 250);
+  audioPollTimer = setInterval(() => {
     void refreshAudio();
   }, 1_000);
   const stopCaptureEdges = await subscribeShortcutCaptureEdges((edge) => {
@@ -1219,6 +1244,7 @@ onUnmounted(() => {
   unmounted = true;
   window.removeEventListener("blur", handleVoiceCaptureBlur);
   if (pollTimer) clearInterval(pollTimer);
+  if (audioPollTimer) clearInterval(audioPollTimer);
   cancelVoiceCaptureSettle();
   if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
   voiceCaptureTimeout = null;

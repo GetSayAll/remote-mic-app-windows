@@ -26,7 +26,13 @@ use windows::Foundation::TypedEventHandler;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
 /// 探测窗口：覆盖 BLE 20 ms–1 s 的广告周期，又不至于长时间占用无线电。
-const PROBE_WINDOW: Duration = Duration::from_millis(2500);
+pub(crate) const PROBE_WINDOW: Duration = Duration::from_millis(2500);
+/// 缺席态的短窗口：目标确认不在广播时改为「连续短扫描」，见到广告立即连。
+///
+/// 遥控器的广告间隔是几十毫秒量级，900 ms 足够覆盖若干个广播周期；窗口越短，
+/// 用户按键到建链的等待越短（2026-12-11 22:51 现场：一轮 = 2.5 s 扫描 + 2/3 s
+/// 等待，按键最多要多等 5 秒）。
+pub(crate) const PROBE_WINDOW_ABSENT: Duration = Duration::from_millis(900);
 /// 整个探测（线程启动 + 扫描 + 停止）的外层上限。超过就放弃本次探测并继续
 /// 原重连流程，避免 BLE 栈僵死时把工作线程一起拖住。
 const PROBE_START_TIMEOUT: Duration = Duration::from_millis(4000);
@@ -42,6 +48,8 @@ pub(crate) struct AdvertisementProbe {
     pub connectable: Option<bool>,
     pub watcher_status: Option<i32>,
     pub elapsed_ms: u64,
+    /// 本次扫描的窗口长度（缺席态用短窗口连续扫描，日志必须能区分）。
+    pub window_ms: u64,
 }
 
 impl AdvertisementProbe {
@@ -74,6 +82,8 @@ struct TargetAdvertisement {
 pub(crate) fn probe_with_timeout(
     attempt: u32,
     target_address: u64,
+    stop_on_target_seen: bool,
+    window: Duration,
 ) -> Result<AdvertisementProbe, ProbeStartFailure> {
     let started = Instant::now();
     let (sender, receiver) = mpsc::channel();
@@ -82,7 +92,7 @@ pub(crate) fn probe_with_timeout(
         .spawn(move || {
             let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
             let result = if initialized {
-                let result = probe(attempt, target_address);
+                let result = probe(attempt, target_address, stop_on_target_seen, window);
                 unsafe { RoUninitialize() };
                 result
             } else {
@@ -120,11 +130,13 @@ pub(crate) fn probe_with_timeout(
 pub(crate) fn probe(
     attempt: u32,
     target_address: u64,
+    stop_on_target_seen: bool,
+    window: Duration,
 ) -> Result<AdvertisementProbe, ProbeStartFailure> {
     super::gatt_note(format!(
         "ble_adv phase=requested attempt={attempt} window_ms={} scan_mode=passive \
-         trigger=failure_streak",
-        PROBE_WINDOW.as_millis()
+         trigger=failure_streak stop_on_seen={stop_on_target_seen}",
+        window.as_millis()
     ));
     let started = Instant::now();
     let elapsed = || started.elapsed().as_millis() as u64;
@@ -186,7 +198,7 @@ pub(crate) fn probe(
         });
     }
 
-    let deadline = started + PROBE_WINDOW;
+    let deadline = started + window;
     let mut target_count = 0u32;
     let mut last_target: Option<TargetAdvertisement> = None;
     loop {
@@ -206,6 +218,11 @@ pub(crate) fn probe(
             Ok(target) => {
                 target_count = target_count.saturating_add(1);
                 last_target = Some(target);
+                // 睡眠恢复的第 1 轮先扫描：见到目标即可开始连接，不必凑满窗口
+                // （2026-12-11 现场，遥控器清醒时整套恢复只需 3 秒）。
+                if stop_on_target_seen {
+                    break;
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -224,6 +241,7 @@ pub(crate) fn probe(
         connectable: last_target.and_then(|target| target.connectable),
         watcher_status,
         elapsed_ms: started.elapsed().as_millis() as u64,
+        window_ms: window.as_millis() as u64,
     })
 }
 
@@ -255,7 +273,7 @@ pub(crate) fn probe_note(observation: &AdvertisementProbe) -> String {
          total_advertisements={} connectable={} advertisement_type={} rssi_dbm={} \
          watcher_status={}{error_fields} elapsed_ms={}",
         observation.attempt,
-        PROBE_WINDOW.as_millis(),
+        observation.window_ms,
         bool_token(observation.target_seen),
         observation.target_count,
         observation.total_count,
@@ -356,6 +374,7 @@ mod tests {
             connectable: Some(true),
             watcher_status: Some(1),
             elapsed_ms: 2501,
+            window_ms: PROBE_WINDOW.as_millis() as u64,
         }
     }
 
