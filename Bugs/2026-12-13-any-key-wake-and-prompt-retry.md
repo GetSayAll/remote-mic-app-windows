@@ -51,6 +51,49 @@ Windows 侧对应实现：
    **不推进退避、不计一次失败**，因此不会把「删除配对」排查卡提前触发。
    `take_gate_skipped()` 照常消费，避免标记残留到下一轮。
 
+## 第二轮（1.11.4，2026-12-14 18:30 现场）—— 恢复链也走缺席门
+
+1.11.3 装上后仍出现「按了好几次语音键没连上，OK 键也按了，过了好久才连上」：
+
+```text
+10:30:35.574  attempt=0 resumed_from_sleep=true（HID 不在）
+10:30:38.162  扫描 2500ms → target_absent（13 条他人广告，目标 0 条）
+10:30:46.512  attempt 0 失败 10.9 s
+… attempt 1–6：900ms 扫描 + 8.7 s 盲开门 + 3 s 退避 ≈ 12 s/轮 …
+10:32:03.181  HID 出现
+10:32:03.238  report_flow gap_ms=76,445,670   ← 21.2 小时无任何按键报告
+10:32:03.926  attempt 7 passed（按键后 0.745 s）
+```
+
+88.4 秒、7 轮，全部 `target_advertisements=0`，期间**零按键报告**。
+
+### 根因（修正上一版的结论）
+
+不能从「日志没有事件」推出「语音键唤不醒」——那只证明应用没观察到。真正的形状是：
+**语音键能唤醒，但唤醒后的可连接窗口很短，而每轮那 8.7 秒盲开门把蓝牙栈占着**
+（等一个注定失败的 GATT 请求），短广播落进去就被吞；按第二次、第三次恰好撞进
+0.9 秒扫描窗口或退避空档才成功——与用户「第三次按语音键拉起连接」的经历一致。
+
+`resumed_from_sleep` 一律不跳过开门（2026-12-12 为静默重连引入）正是放大器。
+
+### 修复
+
+`should_skip_absent_connect` 不再对恢复链豁免：恢复链与非恢复链同一判据——
+扫描确认缺席且无按键 → 跳过盲开门，进入 `schedule_absent_scan`（900 ms 扫描 +
+150 ms 间隔 ≈ 1 秒一轮）。两条兜底保证不退化：
+
+1. **任意按键活动**（语音键 / OK / 方向键）→ 当轮立刻开门；
+2. 连续跳过 `GATE_MAX_SKIPS_BEFORE_DOOR` 次（≈40 秒）→ 强制开门一次，覆盖
+   「静默重连、扫描看不见」的场景。
+
+预期：按键唤醒后 ≤1 秒就有一次开门，加握手 2.7 秒（1.11.2 实测）≈ **3–4 秒**。
+
+验证：`cargo check --all-targets` **passed**；`--lib` **781 passed / 0 failed / 26 ignored**
+（原 `resume_never_skips_the_absent_gate` 改写为
+`absent_gate_skips_blind_doors_but_any_key_activity_opens_it`，逐档断言
+「缺席无按键跳过 / 任意键开门 / 兜底次数强制开门」）；rustfmt **passed**。
+真机「按任意键 → 3 秒内连上」**deferred**。
+
 ## 验证
 
 - `cargo check -p sayall-windows --all-targets` → **passed**

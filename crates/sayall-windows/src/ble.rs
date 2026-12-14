@@ -2103,11 +2103,13 @@ fn attempt_connection(
     //
     // 另外给一条时间兜底：连续跳过超过 `GATE_MAX_SKIPS_BEFORE_DOOR` 后恢复开门，
     // 避免「按键与广播两条判据都没有」时永久卡死。
+    //
+    // 2026-12-14：恢复链也走同一判据（不再一律开门）——8.7 秒盲开门会把按键唤醒
+    // 的短广播一起吞掉，见 `should_skip_absent_connect` 的注释。
     if should_skip_absent_connect(
         reconnecting,
         probed_remote_absent,
         remote_active_recently,
-        resumed_from_sleep,
         reconnect_attempt,
     ) {
         let skip_error =
@@ -3000,22 +3002,25 @@ const GATE_MAX_SKIPS_BEFORE_DOOR: u32 = 6;
 
 /// 缺席态是否跳过开连接门（纯逻辑，单测覆盖）。
 ///
-/// 2026-12-12 18:26 现场：遥控器睡 38 分钟后醒来，全程零广告，靠「静默重连」
-/// 回来——`device_arrived` 先到，我们的连接请求 5.8 秒后才完成。这种唤醒路径
-/// 扫描根本看不见；若按「不在广播就跳过」，唤醒后前 40 秒没有任何连接请求在等
-/// 它，用户连按几次都落在空档里。因此恢复链（`resumed_from_sleep`）一律不跳过：
-/// 广播只用来「提前」，不用来「否决」。
+/// **2026-12-14 改口：恢复链也走缺席门。** 之前（2026-12-12 18:26 现场）怕「静默
+/// 重连」被漏掉，让 `resumed_from_sleep` 一律不跳过。代价是每轮 0.9 s 扫描 +
+/// **8.7 s 盲开门 + 3 s 退避 ≈ 12 s**，而 8.7 s 里蓝牙栈被一个注定失败的 GATT
+/// 请求占着：用户按语音键唤醒遥控器时那一下**短广播**正好落在占用期，就被吞掉。
+/// 2026-12-14 现场 88 秒 7 轮全部如此，用户连按 20 多次语音键一次都没接住。
+///
+/// 现在改为「先扫描、见到才开门」对恢复链同样生效：一轮约 1 秒，按键唤醒后
+/// 最多 1 秒就有一次开门。静默重连场景由两条兜住：
+/// ① 任意按键活动（含 OK/方向键）立即开门——`remote_active_recently`；
+/// ② 连续跳过 `GATE_MAX_SKIPS_BEFORE_DOOR` 次后强制开门（≈40 秒）。
 fn should_skip_absent_connect(
     reconnecting: bool,
     probed_absent: Option<bool>,
     remote_active_recently: bool,
-    resumed_from_sleep: bool,
     reconnect_attempt: u32,
 ) -> bool {
     reconnecting
         && probed_absent == Some(true)
         && !remote_active_recently
-        && !resumed_from_sleep
         && reconnect_attempt < GATE_MAX_SKIPS_BEFORE_DOOR
 }
 
@@ -6909,68 +6914,32 @@ mod tests {
     }
 
     #[test]
-    fn resume_never_skips_the_absent_gate() {
-        // 2026-12-12 18:26 现场：遥控器睡 38 分钟后全程零广告，靠静默重连回来；
-        // 若恢复链也按「不在广播就跳过」，唤醒后前 40 秒没有连接请求在等它，
-        // 用户连按几次都白按。恢复链一律不跳过。
+    fn absent_gate_skips_blind_doors_but_any_key_activity_opens_it() {
+        // 2026-12-14 现场：恢复链每轮 0.9 s 扫描 + 8.7 s 盲开门 + 3 s 退避 ≈ 12 s，
+        // 8.7 s 占用期间用户按语音键唤醒的短广播被吞，88 秒按 20 多次一次没接住。
+        // 现在两条链同一判据：缺席且无按键 → 跳过（约 1 秒一轮，不白等盲开门）；
+        // 任意按键活动（语音键 / OK / 方向键）→ 当轮立刻开门。
+        for attempt in [0u32, 1, 5] {
+            assert!(
+                should_skip_absent_connect(true, Some(true), false, attempt),
+                "缺席且无按键必须跳过盲开门 attempt={attempt}"
+            );
+            assert!(
+                !should_skip_absent_connect(true, Some(true), true, attempt),
+                "任意按键活动必须开门 attempt={attempt}"
+            );
+        }
+        // 连续跳过到兜底次数 → 强制开门（静默重连不至于 40 秒没有请求）。
         assert!(!should_skip_absent_connect(
             true,
             Some(true),
-            false,
-            true,
-            0
-        ));
-        assert!(!should_skip_absent_connect(
-            true,
-            Some(true),
-            false,
-            true,
-            5
-        ));
-        // 非恢复链保持原行为：缺席且无按键 → 跳过；超过兜底次数 → 开门。
-        assert!(should_skip_absent_connect(
-            true,
-            Some(true),
-            false,
-            false,
-            0
-        ));
-        assert!(should_skip_absent_connect(
-            true,
-            Some(true),
-            false,
-            false,
-            5
-        ));
-        assert!(!should_skip_absent_connect(
-            true,
-            Some(true),
-            false,
             false,
             GATE_MAX_SKIPS_BEFORE_DOOR
         ));
-        // 其余三档都不跳过：有真实按键 / 未确认缺席 / 本来就不是重连。
-        assert!(!should_skip_absent_connect(
-            true,
-            Some(true),
-            true,
-            false,
-            0
-        ));
-        assert!(!should_skip_absent_connect(
-            true,
-            Some(false),
-            false,
-            false,
-            0
-        ));
-        assert!(!should_skip_absent_connect(
-            false,
-            Some(true),
-            false,
-            false,
-            0
-        ));
+        // 未确认缺席 / 没做探测 / 不是重连 → 都开门。
+        assert!(!should_skip_absent_connect(true, Some(false), false, 0));
+        assert!(!should_skip_absent_connect(true, None, false, 0));
+        assert!(!should_skip_absent_connect(false, Some(true), false, 0));
     }
 
     #[test]
