@@ -24,7 +24,6 @@ export default {
   "关机": "Power",
   "为不同 App 配置 10 个按键的单击、双击和长按动作；默认方案继续使用「按键」页面。":
     "Set single-click, double-click, and long-press actions for each of the 10 buttons per app. The default profile keeps using the Buttons page.",
-  "离线使用中": "Offline",
   "设计稿状态切换": "Design state switch",
   "可用": "Available",
   "Plus 锁定": "Plus locked",

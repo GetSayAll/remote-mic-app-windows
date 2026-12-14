@@ -21,10 +21,9 @@ import {
   formatCount,
   formatDayLabel,
   formatRecordTime,
-  formatRecordingCount,
   formatRecordingDuration,
   formatTimestamp,
-  groupTranscriptsByDay,
+  groupTimelineByDay,
   REFLECTIONS_RECENT_MS,
   visibleTranscripts,
 } from "./reflections-view";
@@ -40,12 +39,6 @@ type DeleteRequest =
   | { kind: "recording"; recording: TranscriptRecordingView }
   | { kind: "application"; application: TranscriptApplicationSummary }
   | { kind: "all" };
-
-interface RecordingDayGroup {
-  key: string;
-  dateKey: string;
-  recordings: TranscriptRecordingView[];
-}
 
 // 快照挂在模块级会话上：切走再回来时先用上一次的内容同步渲染（不闪加载态），
 // loadHistory 仍然照常执行，新记录在后台静默刷新进来。
@@ -84,7 +77,6 @@ const recordsForView = computed(() => {
   const records = snapshot.value?.records ?? [];
   return visibleTranscripts(records, selectedApplicationKey.value, nowMs.value);
 });
-const dayGroups = computed(() => groupTranscriptsByDay(recordsForView.value));
 const textSessionIds = computed(
   () => new Set((snapshot.value?.records ?? []).map((record) => record.sessionId)),
 );
@@ -100,25 +92,10 @@ const recordingOnlyForView = computed(() => {
     .slice()
     .sort((left, right) => right.endedAtMs - left.endedAtMs);
 });
-const recordingDayGroups = computed<RecordingDayGroup[]>(() => {
-  const groups = new Map<string, TranscriptRecordingView[]>();
-  for (const recording of recordingOnlyForView.value) {
-    const existing = groups.get(recording.localDateKey) ?? [];
-    existing.push(recording);
-    groups.set(recording.localDateKey, existing);
-  }
-  return [...groups.entries()]
-    .map(([dateKey, recordings]) => ({
-      key: `recording-${dateKey}`,
-      dateKey,
-      recordings: recordings.slice().sort((left, right) => right.endedAtMs - left.endedAtMs),
-    }))
-    .sort((left, right) => {
-      const leftNewest = left.recordings[0]?.endedAtMs ?? 0;
-      const rightNewest = right.recordings[0]?.endedAtMs ?? 0;
-      return rightNewest - leftNewest;
-    });
-});
+/** 文字记录与「仅录音」同一条时间线，按日期归并（对齐 Mac 回眸）。 */
+const timelineDayGroups = computed(() =>
+  groupTimelineByDay(recordsForView.value, recordingOnlyForView.value),
+);
 const visibleCount = computed(
   () => recordsForView.value.length + recordingOnlyForView.value.length,
 );
@@ -220,12 +197,8 @@ function recordingTime(recording: TranscriptRecordingView): string {
 }
 
 function newestExpandableDayKeys(): string[] {
-  const keys: string[] = [];
-  const newestText = dayGroups.value[0]?.key;
-  if (newestText) keys.push(newestText);
-  const newestRecording = recordingDayGroups.value[0]?.dateKey;
-  if (newestRecording) keys.push(`recording-${newestRecording}`);
-  return keys;
+  const newest = timelineDayGroups.value[0]?.key;
+  return newest ? [newest] : [];
 }
 
 function normalizeSelection(): void {
@@ -238,10 +211,7 @@ function normalizeSelection(): void {
 }
 
 function normalizeExpandedDays(): void {
-  const valid = new Set([
-    ...dayGroups.value.map((group) => group.key),
-    ...recordingDayGroups.value.map((group) => group.key),
-  ]);
+  const valid = new Set(timelineDayGroups.value.map((group) => group.key));
   // 没有任何分组（还没读到数据 / 记录为空）时不做任何事，尤其不能把 settled
   // 置真：空数据时的空集合是「还没展开过」，不是「用户折叠了全部」——把它标成
   // 已定过，第一批记录到来就不会自动展开，页面看起来像一直在刷新。
@@ -504,11 +474,7 @@ watch(selectedApplicationKey, () => {
   resetDayExpansion();
 });
 
-watch(dayGroups, () => {
-  normalizeExpandedDays();
-});
-
-watch(recordingDayGroups, () => {
+watch(timelineDayGroups, () => {
   normalizeExpandedDays();
 });
 
@@ -747,9 +713,9 @@ onUnmounted(() => {
           {{ t("最近 7 天没有记录。请在应用栏选择具体应用查看更早记录。") }}
         </div>
 
-        <div v-if="dayGroups.length > 0" class="timeline">
+        <div v-if="timelineDayGroups.length > 0" class="timeline">
           <section
-            v-for="group in dayGroups"
+            v-for="group in timelineDayGroups"
             :key="group.key"
             class="day-group"
           >
@@ -779,43 +745,122 @@ onUnmounted(() => {
               </svg>
               <span class="day-title">{{ formatDayLabel(group.key) }}</span>
               <span class="day-separator">·</span>
-              <span class="day-count">{{ formatCount(group.records.length) }}</span>
+              <span class="day-count">{{ formatCount(group.entries.length) }}</span>
             </button>
             <div class="day-rule"></div>
             <div v-if="isDayExpanded(group.key)" class="timeline-rows">
-              <div
-                v-for="record in group.records"
-                :key="record.id"
-                class="transcript-row"
+              <template
+                v-for="entry in group.entries"
+                :key="entry.kind === 'record' ? entry.record.id : entry.recording.sessionId"
               >
-                <span class="row-time">{{ formatRecordTime(record) }}</span>
-                <span class="row-app">
-                  <span class="row-app-icon">
-                    <img
-                      v-if="applicationFor(record)?.iconDataUrl"
-                      :src="applicationFor(record)?.iconDataUrl ?? ''"
-                      alt=""
-                    />
-                    <span v-else class="app-icon-fallback small" aria-hidden="true">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-                        <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
-                        <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-                      </svg>
+                <div v-if="entry.kind === 'record'" class="transcript-row">
+                  <span class="row-time">{{ formatRecordTime(entry.record) }}</span>
+                  <span class="row-app">
+                    <span class="row-app-icon">
+                      <img
+                        v-if="applicationFor(entry.record)?.iconDataUrl"
+                        :src="applicationFor(entry.record)?.iconDataUrl ?? ''"
+                        alt=""
+                      />
+                      <span v-else class="app-icon-fallback small" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                          <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
+                          <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                        </svg>
+                      </span>
                     </span>
+                    <span class="row-app-name">{{ displayApplicationName(entry.record.applicationName) }}</span>
                   </span>
-                  <span class="row-app-name">{{ displayApplicationName(record.applicationName) }}</span>
-                </span>
-                <p class="row-text">{{ record.text }}</p>
-                <span class="row-actions">
-                  <template v-if="recordingFor(record)">
+                  <p class="row-text">{{ entry.record.text }}</p>
+                  <span class="row-actions">
+                    <template v-if="recordingFor(entry.record)">
+                      <button
+                        class="icon-button"
+                        type="button"
+                        :title="playingSessionId === entry.record.sessionId ? t('停止播放') : t('播放录音')"
+                        :aria-label="playingSessionId === entry.record.sessionId ? t('停止播放') : t('播放录音')"
+                        @click="togglePlayback(entry.record)"
+                      >
+                        <svg v-if="playingSessionId === entry.record.sessionId" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+                        </svg>
+                        <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path d="M8 5.2 18.5 12 8 18.8V5.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+                        </svg>
+                      </button>
+                      <button
+                        class="icon-button"
+                        type="button"
+                        :title="t('导出录音')"
+                        :aria-label="t('导出录音')"
+                        @click="exportRecording(entry.record)"
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path d="M12 4v10m0 0 4-4m-4 4-4-4M5 18.5h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                      </button>
+                    </template>
                     <button
                       class="icon-button"
                       type="button"
-                      :title="playingSessionId === record.sessionId ? t('停止播放') : t('播放录音')"
-                      :aria-label="playingSessionId === record.sessionId ? t('停止播放') : t('播放录音')"
-                      @click="togglePlayback(record)"
+                      :title="copiedRecordId === entry.record.id ? t('已复制') : t('复制这条记录')"
+                      :aria-label="copiedRecordId === entry.record.id ? t('已复制') : t('复制这条记录')"
+                      @click="copyRecord(entry.record)"
                     >
-                      <svg v-if="playingSessionId === record.sessionId" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <svg v-if="copiedRecordId === entry.record.id" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="m5 12 4.2 4.2L19 6.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                      <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <rect x="8.5" y="8.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/>
+                        <path d="M15.5 8.5V6.8A2.3 2.3 0 0 0 13.2 4.5H6.8A2.3 2.3 0 0 0 4.5 6.8v6.4a2.3 2.3 0 0 0 2.3 2.3h1.7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+                      </svg>
+                    </button>
+                    <button
+                      class="icon-button danger"
+                      type="button"
+                      :title="t('删除这条记录')"
+                      :aria-label="t('删除这条记录')"
+                      @click="openDelete({ kind: 'record', record: entry.record })"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M4.5 7h15M9.5 7V4.8h5V7M7 7l.8 12.2h8.4L17 7M10 10.5v5.5M14 10.5v5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                    </button>
+                  </span>
+                </div>
+                <div v-else class="transcript-row recording-row">
+                  <span class="row-time">{{ recordingTime(entry.recording) }}</span>
+                  <span class="row-app">
+                    <span class="row-app-icon">
+                      <img
+                        v-if="applicationForRecording(entry.recording)?.iconDataUrl"
+                        :src="applicationForRecording(entry.recording)?.iconDataUrl ?? ''"
+                        alt=""
+                      />
+                      <span v-else class="app-icon-fallback small" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                          <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
+                          <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                        </svg>
+                      </span>
+                    </span>
+                    <span class="row-app-name">{{ recordingApplicationName(entry.recording) }}</span>
+                  </span>
+                  <span class="row-recording">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path d="M4 12h2.2l1.8-5 3 10 2.4-7 1.8 4H20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                    {{ t("录音") }} · {{ formatRecordingDuration(entry.recording.durationMs) }}
+                  </span>
+                  <span class="row-actions">
+                    <button
+                      class="icon-button"
+                      type="button"
+                      :title="playingSessionId === entry.recording.sessionId ? t('停止播放') : t('播放录音')"
+                      :aria-label="playingSessionId === entry.recording.sessionId ? t('停止播放') : t('播放录音')"
+                      @click="toggleRecordingPlayback(entry.recording)"
+                    >
+                      <svg v-if="playingSessionId === entry.recording.sessionId" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                         <path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
                       </svg>
                       <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -827,159 +872,30 @@ onUnmounted(() => {
                       type="button"
                       :title="t('导出录音')"
                       :aria-label="t('导出录音')"
-                      @click="exportRecording(record)"
+                      @click="exportRecordingAsset(entry.recording)"
                     >
                       <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                         <path d="M12 4v10m0 0 4-4m-4 4-4-4M5 18.5h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
                       </svg>
                     </button>
-                  </template>
-                  <button
-                    class="icon-button"
-                    type="button"
-                    :title="copiedRecordId === record.id ? t('已复制') : t('复制这条记录')"
-                    :aria-label="copiedRecordId === record.id ? t('已复制') : t('复制这条记录')"
-                    @click="copyRecord(record)"
-                  >
-                    <svg v-if="copiedRecordId === record.id" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <path d="m5 12 4.2 4.2L19 6.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                    <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <rect x="8.5" y="8.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/>
-                      <path d="M15.5 8.5V6.8A2.3 2.3 0 0 0 13.2 4.5H6.8A2.3 2.3 0 0 0 4.5 6.8v6.4a2.3 2.3 0 0 0 2.3 2.3h1.7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-                    </svg>
-                  </button>
-                  <button
-                    class="icon-button danger"
-                    type="button"
-                    :title="t('删除这条记录')"
-                    :aria-label="t('删除这条记录')"
-                    @click="openDelete({ kind: 'record', record })"
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <path d="M4.5 7h15M9.5 7V4.8h5V7M7 7l.8 12.2h8.4L17 7M10 10.5v5.5M14 10.5v5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                  </button>
-                </span>
-              </div>
-            </div>
-          </section>
-        </div>
-
-        <div v-if="recordingDayGroups.length > 0" class="timeline recording-timeline">
-          <div class="recording-section-heading">
-            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M4 12h2.2l1.8-5 3 10 2.4-7 1.8 4H20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span>{{ t("仅录音") }}</span>
-          </div>
-          <section
-            v-for="group in recordingDayGroups"
-            :key="group.key"
-            class="day-group"
-          >
-            <button
-              class="day-header"
-              :class="{ open: isDayExpanded(group.key) }"
-              type="button"
-              @click="toggleDay(group.key)"
-            >
-              <svg class="chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path
-                  v-if="isDayExpanded(group.key)"
-                  d="m6 9 6 6 6-6"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-                <path
-                  v-else
-                  d="m9 6 6 6-6 6"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-              <span class="day-title">{{ formatDayLabel(group.dateKey) }}</span>
-              <span class="day-separator">·</span>
-              <span class="day-count">{{ formatRecordingCount(group.recordings.length) }}</span>
-            </button>
-            <div class="day-rule"></div>
-            <div v-if="isDayExpanded(group.key)" class="timeline-rows">
-              <div
-                v-for="recording in group.recordings"
-                :key="recording.sessionId"
-                class="transcript-row recording-row"
-              >
-                <span class="row-time">{{ recordingTime(recording) }}</span>
-                <span class="row-app">
-                  <span class="row-app-icon">
-                    <img
-                      v-if="applicationForRecording(recording)?.iconDataUrl"
-                      :src="applicationForRecording(recording)?.iconDataUrl ?? ''"
-                      alt=""
-                    />
-                    <span v-else class="app-icon-fallback small" aria-hidden="true">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-                        <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
-                        <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                    <button
+                      class="icon-button danger"
+                      type="button"
+                      :title="t('删除录音')"
+                      :aria-label="t('删除录音')"
+                      @click="openDelete({ kind: 'recording', recording: entry.recording })"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M4.5 7h15M9.5 7V4.8h5V7M7 7l.8 12.2h8.4L17 7M10 10.5v5.5M14 10.5v5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
                       </svg>
-                    </span>
+                    </button>
                   </span>
-                  <span class="row-app-name">{{ recordingApplicationName(recording) }}</span>
-                </span>
-                <span class="row-recording">
-                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <path d="M4 12h2.2l1.8-5 3 10 2.4-7 1.8 4H20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                  </svg>
-                  {{ t("录音") }} · {{ formatRecordingDuration(recording.durationMs) }}
-                </span>
-                <span class="row-actions">
-                  <button
-                    class="icon-button"
-                    type="button"
-                    :title="playingSessionId === recording.sessionId ? t('停止播放') : t('播放录音')"
-                    :aria-label="playingSessionId === recording.sessionId ? t('停止播放') : t('播放录音')"
-                    @click="toggleRecordingPlayback(recording)"
-                  >
-                    <svg v-if="playingSessionId === recording.sessionId" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-                    </svg>
-                    <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <path d="M8 5.2 18.5 12 8 18.8V5.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-                    </svg>
-                  </button>
-                  <button
-                    class="icon-button"
-                    type="button"
-                    :title="t('导出录音')"
-                    :aria-label="t('导出录音')"
-                    @click="exportRecordingAsset(recording)"
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <path d="M12 4v10m0 0 4-4m-4 4-4-4M5 18.5h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                  </button>
-                  <button
-                    class="icon-button danger"
-                    type="button"
-                    :title="t('删除录音')"
-                    :aria-label="t('删除录音')"
-                    @click="openDelete({ kind: 'recording', recording })"
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <path d="M4.5 7h15M9.5 7V4.8h5V7M7 7l.8 12.2h8.4L17 7M10 10.5v5.5M14 10.5v5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                  </button>
-                </span>
-              </div>
+                </div>
+              </template>
             </div>
           </section>
         </div>
       </div>
-
     </template>
 
     <ReflectionsAgentAccess />
@@ -1355,28 +1271,6 @@ onUnmounted(() => {
 .day-rule {
   height: 1px;
   background: var(--border);
-}
-.recording-section-heading {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 4px 2px;
-  color: var(--warning-text);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.recording-section-heading svg {
-  width: 16px;
-  height: 16px;
-}
-.recording-timeline .timeline-rows::before {
-  background: var(--warning);
-}
-.recording-timeline .day-header.open {
-  color: var(--warning-text);
-}
-.recording-timeline .day-header.open .day-count {
-  color: var(--warning-text);
 }
 .recording-row::before {
   background: var(--warning);

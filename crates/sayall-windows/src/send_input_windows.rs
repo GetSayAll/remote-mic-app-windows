@@ -299,6 +299,10 @@ impl SendInputRuntime {
         }
         let started = Instant::now();
         LAST_SEND_INPUT_ERROR.with(|cell| cell.set(None));
+        // 2026-12-14 现场：点按的 UP 若没有真正落到系统键态，修饰键粘住后所有
+        // 物理按键都会变成组合键。注入前取基线，注入后异步校验补发（不回加延迟）。
+        let (modifier_epoch, modifier_baseline) =
+            crate::modifier_insurance::begin_injection_and_capture(&chord);
         let result = send_key_tap_with(&chord, real_send_input_batch);
         let win32_error = LAST_SEND_INPUT_ERROR.with(Cell::get).unwrap_or(0);
         let expected = chord.keys.len().saturating_mul(2);
@@ -313,33 +317,54 @@ impl SendInputRuntime {
                 started.elapsed().as_millis(),
             ));
         }
+        crate::modifier_insurance::insure_released_async(
+            modifier_baseline,
+            modifier_epoch,
+            "mapping_chord",
+        );
         self.record(result, "SendInput")
     }
 
     /// Submit the key-down edges of a chord (voice-key hold-to-talk press).
-    /// One SendInput call per edge with HOLD_CHORD_EVENT_GAP spacing: WeType
+    /// One SendInput call per edge with HOLD_CHORD_EVENT_GAP spacing: voice
     /// rejects zero-gap batched Ctrl+Win chords (evidence/p, 2026-09-04).
     pub fn press(&self, chord: &KeyChord) -> Result<SendInputSnapshot, PlatformError> {
         let events =
             plan_key_down(chord).map_err(|error| PlatformError::SendInput(error.to_string()))?;
+        // 按住型生命周期开始：开启新代次，释放后的解粘保险据此让位新按住。
+        crate::modifier_insurance::begin_hold(chord);
         let result =
             send_key_edges_spaced_with(&events, HOLD_CHORD_EVENT_GAP, real_send_input_batch);
+        if result.is_err() {
+            // 按下失败（可能部分注入）：清掉按住态，并把这次失败当作一次
+            // "释放后"的保险目标——部分送达的修饰键不能粘住。
+            if let Some(epoch) = crate::modifier_insurance::end_hold() {
+                crate::modifier_insurance::insure_hold_released_async(chord, epoch, "hold_chord");
+            }
+        }
         self.record(result, "SendInput key-down")
     }
 
     /// Submit the key-up edges of a chord in reverse order (voice-key release),
     /// with the same per-event spacing as `press` for symmetric edge timing.
     pub fn release(&self, chord: &KeyChord) -> Result<SendInputSnapshot, PlatformError> {
+        // 按住型生命周期结束：只有成对的按住才做释放后校验，仍粘住的修饰键
+        // 补发 UP（2026-12-14：语音快捷键/应用切换器的 UP 丢失同样会让键盘
+        // 变组合键）。
+        let hold_epoch = crate::modifier_insurance::end_hold();
         let events =
             plan_key_up(chord).map_err(|error| PlatformError::SendInput(error.to_string()))?;
         let result =
             send_key_edges_spaced_with(&events, HOLD_CHORD_EVENT_GAP, real_send_input_batch);
+        if let Some(epoch) = hold_epoch {
+            crate::modifier_insurance::insure_hold_released_async(chord, epoch, "hold_chord");
+        }
         self.record(result, "SendInput key-up")
     }
 
     /// 注入单个 F5 释放沿，清理可能粘在 OS 键态的 F5（2026-09-05 21:08
     /// 实证链路：断连重连场景首个遥控器 F5 D 在武装前泄漏进 OS，若其
-    /// UP 沿丢失，OS 认为 F5 持续按下，后续语音和弦全部被微信输入法按
+    /// UP 沿丢失，OS 认为 F5 持续按下，后续语音和弦全部被语音输入工具按
     /// "三键同按"拒绝）。配对规则保证该 UP 仅在确有泄漏时放行到 OS：
     /// 干净场景（本应用抑制器已吞下全部 F5 DOWN）下它同样被吞，无副作用。
     pub fn release_stuck_f5(&self) {

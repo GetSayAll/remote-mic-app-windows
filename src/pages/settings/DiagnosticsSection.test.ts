@@ -63,6 +63,9 @@ describe("DiagnosticsSection diagnostic upload", () => {
 
     expect(bridge.sendDiagnosticLogs).toHaveBeenCalledTimes(1);
     expect(wrapper.text()).toContain("已发送 3 条诊断信息");
+    // 2026-12-12：状态提示属于第一条「应用日志」行，显示在分隔线之上。
+    const firstRow = wrapper.findAll(".diagnostics-row")[0];
+    expect(firstRow.find(".diagnostics-status").exists()).toBe(true);
   });
 
   it("maps stable upload errors to user-facing copy", async () => {

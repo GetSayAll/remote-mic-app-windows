@@ -1,7 +1,3 @@
-use crate::wetype_revive::{
-    reaction_verdict, response_since, wetype_mic_observation, MicObservation, MicResponse,
-    WetypeReaction,
-};
 use crate::{
     audio::AudioRuntime,
     disconnect_loop::{DisconnectCause, DisconnectLoopDetector, LoopReport},
@@ -159,17 +155,6 @@ const MICROPHONE_EXTEND_INTERVAL: Duration = Duration::from_millis(2500);
 /// 取 8 秒而不是 5 秒：覆盖冷启动后首个音频帧到达较慢的现场，同时仍能在
 /// 用户明显感到“卡住”之前释放键盘。正常会话的首帧在 1 秒内到达。
 const VOICE_AUDIO_STALL_TIMEOUT: Duration = Duration::from_secs(8);
-/// 微信输入法专属的会话激活/休眠恢复只能用于它自己的默认语音热键。
-///
-/// 其它输入工具（尤其豆包的 RightAlt）即使在报告层合成暂时不可用、回落到
-/// SendInput，也只能发送用户配置的快捷键，绝不能顺带切换当前输入法。顺序无关，
-/// 但键集合必须精确相等；多一个键也不进入微信专属路径。
-fn is_wetype_voice_hotkey(chord: &KeyChord) -> bool {
-    chord.keys.len() == 2
-        && chord.keys.contains(&KeyCode::LeftControl)
-        && chord.keys.contains(&KeyCode::LeftWindows)
-}
-
 /// 本次按下将走的注入路径（与下方 `chord_press` 分支条件严格同源；供日志与单测，
 /// 避免日志判据与分支判据各写一遍后漂移）。
 fn press_path(has_hotkey: bool) -> &'static str {
@@ -180,15 +165,13 @@ fn press_path(has_hotkey: bool) -> &'static str {
     }
 }
 
-/// 实体遥控器「设备级语音」配置：豆包 + 单 Alt（左/右）。返回应由虚拟键盘
+/// 实体遥控器「设备级语音」配置：其他工具 + 单 Alt（左/右）。返回应由虚拟键盘
 /// 发出的 HID usage（0x00E2 = 左 Alt，0x00E6 = 右 Alt）。
-///
-/// 其他工具保持各自现有路径（微信/和弦 SendInput、Typeless 两次点按）。
-pub(crate) fn doubao_device_alt_usage(
+pub(crate) fn custom_alt_usage(
     tool: Option<VoiceInputTool>,
     hotkey: Option<&KeyChord>,
 ) -> Option<u16> {
-    if !matches!(tool, Some(VoiceInputTool::Doubao)) {
+    if !matches!(tool, Some(VoiceInputTool::Other)) {
         return None;
     }
     let chord = hotkey?;
@@ -201,59 +184,125 @@ pub(crate) fn doubao_device_alt_usage(
     }
 }
 
-/// 实体语音（豆包 + 单 Alt）每轮会话的来源归属。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PhysicalVoicePath {
-    /// 设备级虚拟键盘（机器级 broker）负责本轮。
-    Broker,
-    /// broker 不可用：豆包明确不可用，不得静默改 SendInput。
-    Unavailable,
-}
-
-/// 判定本轮实体语音的派发来源（纯函数，单测覆盖）。
-///
-/// broker 可用即由它接管；不可用则明确不可用（豆包会丢弃注入键，
-/// 不能假装成功）。
 pub(crate) fn physical_voice_path(
     tool: Option<VoiceInputTool>,
     hotkey: Option<&KeyChord>,
     broker_ready: bool,
-) -> Option<(PhysicalVoicePath, u16)> {
-    let usage = doubao_device_alt_usage(tool, hotkey)?;
-    let path = if broker_ready {
-        PhysicalVoicePath::Broker
+) -> Option<u16> {
+    if broker_ready {
+        custom_alt_usage(tool, hotkey)
     } else {
-        PhysicalVoicePath::Unavailable
-    };
-    Some((path, usage))
+        None
+    }
 }
 
-fn physical_voice_path_label(path: PhysicalVoicePath) -> &'static str {
-    match path {
-        PhysicalVoicePath::Broker => "broker",
-        PhysicalVoicePath::Unavailable => "unavailable",
+/// 设备级虚拟键盘按住的手势：带上 usage 与代次，释放后据此做解粘保险。
+struct BrokerAltHold {
+    hold: Box<dyn crate::phone_voice::VirtualHidHold>,
+    usage: u16,
+    epoch: u64,
+}
+
+/// 每次成功按下设备级 Alt 递增；释放后的保险只在"没有更新一代按下"时补发 UP，
+/// 避免把新会话自己的 Alt 放掉（`press_replaces_hold` 场景）。
+static BROKER_ALT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// 设备级 Alt 的 usage → 具体 VK（左/右分开，不能用通用 VK_MENU 判断）。
+fn alt_vk_for_usage(
+    usage: u16,
+) -> Option<windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LMENU, VK_RMENU};
+    match usage {
+        0x00E2 => Some(VK_LMENU),
+        0x00E6 => Some(VK_RMENU),
+        _ => None,
     }
+}
+
+fn alt_key_label(usage: u16) -> &'static str {
+    if usage == 0x00E6 {
+        "right_alt"
+    } else {
+        "left_alt"
+    }
+}
+
+/// 解粘保险放行判定（纯函数，单测覆盖）：只有"刚释放的是最新一代按下"才补发。
+fn alt_release_insurance_allowed(captured_epoch: u64, current_epoch: u64) -> bool {
+    captured_epoch == current_epoch
+}
+
+fn alt_key_down_now(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    unsafe { GetAsyncKeyState(vk.0 as i32) < 0 }
+}
+
+fn send_alt_key_up(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+        VIRTUAL_KEY,
+    };
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk.0),
+                wScan: 0,
+                dwFlags: KEYBD_EVENT_FLAGS(KEYEVENTF_KEYUP.0),
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) == 1 }
+}
+
+/// 解粘保险（2026-12-14 客户现场：设备级右 Alt 的 UP 未到达系统，之后所有
+/// 键盘字母都变成 Alt 组合——按 A 触发微信截图）。
+///
+/// 只在我们刚刚释放过同一代设备级 Alt、且系统仍认为该键按下时补发一次 UP。
+/// 给设备端 UP 留一个短到达窗口，正常路径零动作、零日志噪音。若用户恰好
+/// 物理按住 Alt，补发的 UP 会提前结束那次按住——概率极低且释放幂等，
+/// 与 F5 解粘保险同一取舍。
+fn insure_broker_alt_released(usage: u16, epoch: u64, source: &'static str) {
+    let Some(vk) = alt_vk_for_usage(usage) else {
+        return;
+    };
+    thread::sleep(Duration::from_millis(80));
+    if !alt_release_insurance_allowed(epoch, BROKER_ALT_EPOCH.load(Ordering::SeqCst)) {
+        return;
+    }
+    if !alt_key_down_now(vk) {
+        return;
+    }
+    let sent = send_alt_key_up(vk);
+    gatt_note(format!(
+        "stuck_modifier source=broker_alt key={} action=release_insurance sent={} reason={source} epoch={epoch}",
+        alt_key_label(usage),
+        sent as u8
+    ));
 }
 
 /// 释放设备级虚拟键盘的手势（异步：hold 的释放会 join 中继线程，链路异常时
 /// 最长等一个 echo 超时；BLE 工作线程不能被它卡住）。进程被杀时由服务端
-/// 看门狗（keepalive 超时）兜底释放。
-fn release_virtual_hid_hold_async(
-    held: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
-    source: &'static str,
-) {
-    let Some(hold) = held.take() else {
+/// 看门狗（keepalive 超时）兜底释放。释放收尾后做一次解粘保险。
+fn release_virtual_hid_hold_async(held: &mut Option<BrokerAltHold>, source: &'static str) {
+    let Some(held) = held.take() else {
         return;
     };
+    let BrokerAltHold { hold, usage, epoch } = held;
     let _ = thread::Builder::new()
         .name("voice-broker-release".into())
-        .spawn(move || match hold.release() {
-            Ok(()) => gatt_note(format!(
-                "chord_release result=ok source=broker_alt reason={source}"
-            )),
-            Err(error) => gatt_note(format!(
-                "chord_release result=err source=broker_alt reason={source} error={error}"
-            )),
+        .spawn(move || {
+            match hold.release() {
+                Ok(()) => gatt_note(format!(
+                    "chord_release result=ok source=broker_alt reason={source}"
+                )),
+                Err(error) => gatt_note(format!(
+                    "chord_release result=err source=broker_alt reason={source} error={error}"
+                )),
+            }
+            insure_broker_alt_released(usage, epoch, source);
         });
 }
 
@@ -354,11 +403,6 @@ mod voice_audio_rate_tests {
 }
 
 /// 每次语音会话的音频电平统计（2026-10-27）。
-///
-/// 为什么需要：用户报"识别不准"时，日志里只有按键链路、时长与泵指标，**没有任何音频
-/// 质量证据**；而 `mic=` 读的是 Windows 麦克风隐私记录，在豆包上恒 `not_observed`
-/// （历史所有日志都是 0 次 observed），所以那条判据说明不了"有没有开麦"。
-/// 没有电平数字，就只能让用户用耳朵判断"声音够不够大"。
 ///
 /// 只记数字，不碰音频内容：峰值 / 均方根 / 削波样本数。
 #[derive(Default)]
@@ -466,7 +510,10 @@ mod voice_attempt_tests {
 /// 未配置时接管、两者都没有则明确不可用（不得静默 SendInput）。
 #[cfg(test)]
 mod physical_voice_path_tests {
-    use super::{doubao_device_alt_usage, physical_voice_path, PhysicalVoicePath};
+    use super::{
+        alt_key_label, alt_release_insurance_allowed, alt_vk_for_usage, custom_alt_usage,
+        physical_voice_path,
+    };
     use crate::send_input::{KeyChord, KeyCode};
     use sayall_core::settings::VoiceInputTool;
 
@@ -475,57 +522,68 @@ mod physical_voice_path_tests {
     }
 
     #[test]
-    fn only_doubao_single_alt_enters_device_level_path() {
+    fn only_custom_single_alt_enters_device_level_path() {
         let right = single(KeyCode::RightAlt);
         assert_eq!(
-            doubao_device_alt_usage(Some(VoiceInputTool::Doubao), right.as_ref()),
+            custom_alt_usage(Some(VoiceInputTool::Other), right.as_ref()),
             Some(0x00E6)
         );
         let left = single(KeyCode::LeftAlt);
         assert_eq!(
-            doubao_device_alt_usage(Some(VoiceInputTool::Doubao), left.as_ref()),
+            custom_alt_usage(Some(VoiceInputTool::Other), left.as_ref()),
             Some(0x00E2)
         );
         // 其他工具 / 和弦 / 未配置快捷键：都不走设备级路径（维持既有分支）。
         assert_eq!(
-            doubao_device_alt_usage(Some(VoiceInputTool::Wechat), right.as_ref()),
+            custom_alt_usage(Some(VoiceInputTool::Vokie), right.as_ref()),
             None
         );
         let chord = Some(KeyChord {
             keys: vec![KeyCode::LeftControl, KeyCode::LeftWindows],
         });
         assert_eq!(
-            doubao_device_alt_usage(Some(VoiceInputTool::Doubao), chord.as_ref()),
+            custom_alt_usage(Some(VoiceInputTool::Other), chord.as_ref()),
             None
         );
-        assert_eq!(
-            doubao_device_alt_usage(Some(VoiceInputTool::Doubao), None),
-            None
-        );
+        assert_eq!(custom_alt_usage(Some(VoiceInputTool::Other), None), None);
     }
 
     #[test]
     fn broker_takes_over_when_available() {
         let right = single(KeyCode::RightAlt);
         assert_eq!(
-            physical_voice_path(Some(VoiceInputTool::Doubao), right.as_ref(), true),
-            Some((PhysicalVoicePath::Broker, 0x00E6))
+            physical_voice_path(Some(VoiceInputTool::Other), right.as_ref(), true),
+            Some(0x00E6)
         );
-        // 左 Alt 同样可交给 broker（真机需确认豆包接受）。
+        // 左 Alt 同样可交给 broker（真机需确认语音输入工具接受）。
         let left = single(KeyCode::LeftAlt);
         assert_eq!(
-            physical_voice_path(Some(VoiceInputTool::Doubao), left.as_ref(), true),
-            Some((PhysicalVoicePath::Broker, 0x00E2))
+            physical_voice_path(Some(VoiceInputTool::Other), left.as_ref(), true),
+            Some(0x00E2)
         );
     }
 
     #[test]
-    fn no_broker_means_unavailable() {
+    fn no_broker_uses_standard_shortcut() {
         let right = single(KeyCode::RightAlt);
         assert_eq!(
-            physical_voice_path(Some(VoiceInputTool::Doubao), right.as_ref(), false),
-            Some((PhysicalVoicePath::Unavailable, 0x00E6))
+            physical_voice_path(Some(VoiceInputTool::Other), right.as_ref(), false),
+            None
         );
+    }
+
+    /// 2026-12-14 客户现场：设备级右 Alt 的 UP 未到达系统 → 之后键盘字母
+    /// 全部变成 Alt 组合（按 A 触发微信截图）。解粘保险只处理左右 Alt、
+    /// 且只允许最新一代按下释放后补发。
+    #[test]
+    fn release_insurance_targets_specific_alt_and_latest_epoch() {
+        assert_eq!(alt_vk_for_usage(0x00E2).map(|vk| vk.0), Some(0xA4)); // VK_LMENU
+        assert_eq!(alt_vk_for_usage(0x00E6).map(|vk| vk.0), Some(0xA5)); // VK_RMENU
+        assert_eq!(alt_vk_for_usage(0x0004).map(|vk| vk.0), None);
+        assert_eq!(alt_key_label(0x00E6), "right_alt");
+        assert_eq!(alt_key_label(0x00E2), "left_alt");
+        assert!(alt_release_insurance_allowed(7, 7));
+        assert!(!alt_release_insurance_allowed(7, 8));
     }
 }
 
@@ -828,21 +886,6 @@ pub(crate) enum WorkerMessage {
         connection_generation: u64,
         reading: crate::battery::BatteryReading,
     },
-    /// 微信输入法热键休眠自动重试（wetype_check 线程检测到未响应并完成
-    /// 配置切换唤醒后请求）：释放旧和弦边沿并重注入——在工作线程内
-    /// 串行执行，与会话结束路径无竞态。`attempt` 为本次重注入对应的
-    /// 检测轮次（1 起）；`epoch` 为 armed 时的语音会话纪元（防跨会话
-    /// 误伤，见 worker_loop 中 voice_session_epoch 注释）。
-    ///
-    /// `marker_baseline` 是**本会话**按下前的存活标记计数（不是本轮新取），
-    /// 使"微信输入法曾响应过本次按住"的正面证据在整个按住期间持续生效；
-    /// 本轮新的开麦基线在重注入前重新取样。
-    RetryVoiceChord {
-        attempt: u32,
-        epoch: u64,
-        baseline: Option<MicObservation>,
-        marker_baseline: u64,
-    },
     Control {
         connection_generation: u64,
         bytes: Vec<u8>,
@@ -934,7 +977,7 @@ fn worker_loop(
     let mut held_hotkey: Option<KeyChord> = None;
     // 设备级虚拟键盘（broker）持有的本轮语音手势；与 held_hotkey 一样必须
     // 在停止/中止/断连/退出路径成对释放（§5.11 的来源隔离）。
-    let mut held_virtual_hid: Option<Box<dyn crate::phone_voice::VirtualHidHold>> = None;
+    let mut held_virtual_hid: Option<BrokerAltHold> = None;
     // Typeless「点按」会话：只有选中 Typeless 时进入非 Idle 阶段。
     let mut typeless_tap = TypelessTap::new();
     let mut extend_deadline: Option<Instant> = None;
@@ -948,12 +991,6 @@ fn worker_loop(
     // 保证"首条"日志按 episode 计，不被上一轮的大数字吞掉）。
     let mut last_attempt_finished: Option<Instant> = None;
     let mut suppressed_promotions: u64 = 0;
-    // 语音会话纪元：每次会话开始（StreamStarted）+1。wetype_check 重试
-    // 阶梯（最长 ~7.4s）用它区分"本会话仍在流式"与"旧会话已结束、
-    // 新会话已开始"——仅看全局 voice_state 会把新会话误判为旧会话，
-    // 导致旧阶梯释放并重按新会话（可能已成功开麦）的和弦（2026-09-05
-    // 17:35 实测：用户失败后 0.7s 即再按）。阶梯线程在关键点核对
-    // armed 时的纪元，不符即退出，让新会话自带的新一轮检测接管。
     let voice_session_epoch: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
     // 资源探针（2026-09-16）：判定 0x80070008 成因的必要证据，见
     // resource_probe 模块头部的判读方法。
@@ -1442,82 +1479,6 @@ fn worker_loop(
                     &mut suppressed_promotions,
                     "device_arrived",
                 );
-            }
-            WorkerMessage::RetryVoiceChord {
-                attempt,
-                epoch,
-                baseline,
-                marker_baseline,
-            } => {
-                // 微信输入法热键休眠的自动重试（同一次按住内完成）：
-                // 释放旧和弦边沿 → 重注入。在工作线程内串行执行，与
-                // StreamStopped/中止路径无竞态；仅在会话仍在流式且纪元
-                // 未变（未被新会话替换）时执行。
-                // Validate before taking ownership: a stale retry must never
-                // discard the chord needed to release the current session.
-                if pipeline.state() != VoiceSessionState::Streaming
-                    || voice_session_epoch.load(Ordering::SeqCst) != epoch
-                {
-                    gatt_note(format!("chord_retry skipped reason=stale epoch={epoch}"));
-                    continue;
-                }
-                let capture = crate::wetype_revive::wetype_capture_evidence();
-                let (verdict, evidence, mic, capture) =
-                    wetype_reaction(baseline, marker_baseline, capture, true);
-                if verdict != WetypeReaction::NotReacted {
-                    gatt_note(format!(
-                        "chord_retry skipped reason={} evidence={evidence} mic={} capture={} attempt={attempt} epoch={epoch}",
-                        if verdict == WetypeReaction::Reacted {
-                            "wetype_alive"
-                        } else {
-                            "observation_unavailable"
-                        },
-                        mic.as_log_str(),
-                        capture.as_log_str()
-                    ));
-                    continue;
-                }
-                let retry_mic_baseline = wetype_mic_observation();
-                let chord_configured = lock(&voice_hold_hotkey).clone();
-                if let (Some(chord), Some(old)) = (chord_configured, held_hotkey.as_ref()) {
-                    if !is_wetype_voice_hotkey(&chord) {
-                        gatt_note(format!(
-                            "chord_retry skipped reason=hotkey_not_wetype epoch={epoch}"
-                        ));
-                        continue;
-                    }
-                    if send_input.release(old).is_err() {
-                        gatt_note(format!(
-                            "chord_retry result=err reason=release_failed epoch={epoch}"
-                        ));
-                        continue;
-                    }
-                    held_hotkey = None;
-                    match send_input.press(&chord) {
-                        Ok(_) => {
-                            gatt_note(format!(
-                                "chord_retry result=ok attempt={attempt} epoch={epoch}"
-                            ));
-                            held_hotkey = Some(chord);
-                            spawn_wetype_check(
-                                &state,
-                                sender.clone(),
-                                attempt,
-                                epoch,
-                                &voice_session_epoch,
-                                retry_mic_baseline,
-                                marker_baseline,
-                            );
-                        }
-                        Err(_) => {
-                            gatt_note(format!(
-                                    "chord_retry result=err attempt={attempt} epoch={epoch} error_domain=send_input error_code=retry_failed reason=injection_failed retryable=true"
-                                ));
-                        }
-                    }
-                } else {
-                    gatt_note("chord_retry skipped reason=no_chord".to_owned());
-                }
             }
             WorkerMessage::Control {
                 connection_generation: message_generation,
@@ -2011,7 +1972,7 @@ fn attempt_connection(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
-    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    held_virtual_hid: &mut Option<BrokerAltHold>,
     session: &mut Option<BleSession>,
     pipeline: &mut AtvvVoicePipeline,
     connection_generation: &mut u64,
@@ -2842,7 +2803,7 @@ fn invalidate_connection(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
-    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    held_virtual_hid: &mut Option<BrokerAltHold>,
     connection_generation: &mut u64,
     usage: &UsageCounters,
 ) -> Result<(), PlatformError> {
@@ -3205,7 +3166,7 @@ fn advance_reconnect(
     if snapshot.phase == ConnectionPhase::Reconnecting {
         snapshot.reconnect_attempt = 0;
     }
-    // 注：不在此处做 WeType 预热点火（曾基于"钩子休眠"假设加入，
+    // 注：不在此处做 voice 预热点火（曾基于"钩子休眠"假设加入，
     // 2026-09-05 晚证伪：首按失败实为 20ms 和弦间隔回归（cef24d3），
     // 已回退 80ms；且唤醒瞬间 cycle 存在和弦撞上配置切换重绑窗口的
     // 自伤风险，已移除）。
@@ -3413,7 +3374,7 @@ fn typeless_phase_label(phase: TypelessTapPhase) -> &'static str {
 /// - 开始：Right Alt（要求用户把 Typeless v2.13「语音输入」改为 Right Alt）；
 /// - 结束：Right Alt（Typeless 主快捷键）。
 ///
-/// 不能使用 `SendInputRuntime::tap()` 的零间隔批次：Typeless 与豆包一样
+/// 不能使用 `SendInputRuntime::tap()` 的零间隔批次：Typeless 与语音输入工具一样
 /// 需要真实的按住时长（Mac 侧 Fn 点按为 120 ms）。任何一步失败都必须
 /// 补发一次抬起，避免修饰键粘在 OS 键态；同键的 `release` 是幂等的。
 fn send_typeless_tap(
@@ -3560,7 +3521,7 @@ fn handle_control(
     voice_input_tool: &Mutex<Option<VoiceInputTool>>,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
-    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    held_virtual_hid: &mut Option<BrokerAltHold>,
     virtual_hid: Option<&dyn crate::phone_voice::VirtualHidTrigger>,
     usage: &UsageCounters,
     active_voice_samples: &mut u64,
@@ -3714,8 +3675,6 @@ fn handle_control(
             *transcript_pending_started = false;
             // 流开始即视为有活动；若之后连一帧音频都收不到，看门狗会收尾。
             *last_voice_audio_at = Some(Instant::now());
-            // 语音会话纪元 +1：本轮 wetype_check 阶梯以此为 armed 纪元，
-            // 后续新会话会使旧阶梯的核对失效（防跨会话误伤）。
             let epoch = voice_session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             *active_voice_samples = 0;
             *voice_stream_started_at = Some(Instant::now());
@@ -3725,11 +3684,11 @@ fn handle_control(
             // 排定 MIC_EXTEND 续期节拍：遥控器固件只给约 5-6 秒免费音频窗口，
             // 未续期即停止推流（RC003 长按实测掐断，RC001 短按不触窗）。
             *extend_deadline = Some(Instant::now() + MICROPHONE_EXTEND_INTERVAL);
-            // 遥控器语音键同时以 HID 键盘 F5 上报，会让微信输入法的语音和弦
+            // 遥控器语音键同时以 HID 键盘 F5 上报，会让语音输入工具的语音和弦
             // 因“额外按键”被拒绝：会话期间武装 F5 抑制器（见 key_suppressor）。
             // 注意：必须武装 key_suppressor（lib.rs 实际启动的抑制器）；
             // 2026-09-04 曾因误接未启动的 voice_key_suppressor 模块导致 F5
-            // 泄漏进和弦、微信输入法拒绝触发（evidence/p 复盘）。
+            // 泄漏进和弦、语音输入工具拒绝触发（evidence/p 复盘）。
             crate::key_suppressor::set_session_active(true);
             // F5 解粘保险（2026-09-05 21:08 实证链路）：断连重连场景下
             // 首个 F5 D 在 0x04 之前泄漏进 OS（重连需 ~3s，武装不可能
@@ -3739,17 +3698,11 @@ fn handle_control(
             // 仅在确有泄漏时放行到 OS——恰好只在需要时生效。
             send_input.release_stuck_f5();
             std::thread::sleep(Duration::from_millis(20));
-            // 按住说话快捷键：实体语音（豆包 + 单 Alt）走设备级虚拟键盘（broker）；
+            // 按住说话快捷键：实体语音（其他工具 + 单 Alt）走设备级虚拟键盘（broker）；
             // 其他工具的快捷键走下方 SendInput / Typeless 既有路径。
-            // 2026-10-09 诊断（Andy：日志需要增加；失败样本全部来自"切完工具、快速
-            // 切到目标窗口"）：按下这一瞬的路径与三个"新鲜度"年龄
-            // （距选工具 / 距快捷键变更 / 距上次会话切换）合并成一行；配合
-            // `voice_verify`（输入法是否真的开麦）即可在复现窗口一次定位。
             let attempt_tool = *lock(voice_input_tool);
             let typeless_tool = is_typeless_tool(attempt_tool);
             let attempt_hotkey = lock(voice_hold_hotkey).clone();
-            // 实体语音（豆包 + 单 Alt）的本轮来源归属：broker / 明确不可用。
-            // 其他配置返回 None，走下方既有分支。
             let broker_ready = virtual_hid
                 .as_ref()
                 .is_some_and(|trigger| trigger.available());
@@ -3758,41 +3711,21 @@ fn handle_control(
             } else {
                 physical_voice_path(attempt_tool, attempt_hotkey.as_ref(), broker_ready)
             };
-            let verify_marker = crate::ime::verify_marker_for(attempt_tool);
-            let verify_baseline =
-                verify_marker.and_then(crate::wetype_revive::voice_verify_observation);
             let fg_probe = crate::ime::foreground_probe();
-            // 和弦是发给"按下这一瞬的前台窗口"的：句柄与 pid 必须在注入前拿到，
-            // 验证线程 2.5 秒后才知道结果，那时前台可能已经换人（与映射注入同理）。
-            // 只在 SendInput 和弦路径取样——报告层合成由内核投递，不受本进程完整性
-            // 限制，那条路径上"目标提权"不是失败原因，落一行反而会误导归因。
-            let mut voice_target = None;
-            // 2026-10-28：按住期间"遥控器语音键的键盘报告有没有进 OS"的基线。
-            // 与开麦/存活标记同在注入前取样（之后取会把本次按住自己的边沿吃掉）。
-            let f5_baseline = crate::key_suppressor::f5_snapshot();
-            // 存活标记基线同样在这里取：`voice_verify` 的合并裁决要用它区分
-            // "开麦盲判"与"真的没被触发"（marker_baseline 提前到两条注入路径之前，
-            // 只会让基线更早、更不会把本次自己的标记算进去）。
-            let marker_baseline = crate::key_suppressor::wetype_marker_count();
             // `path=` 必须反映本轮真实派发路由（实体语音走 broker 时不能报成
             // send_input）；`voice_owner=` 再给出 §5.11 的来源归属。
             let attempt_path = if typeless_tool {
                 "tap".to_owned()
-            } else if let Some((path, _)) = physical_path {
-                match path {
-                    PhysicalVoicePath::Broker => "broker_alt".to_owned(),
-                    PhysicalVoicePath::Unavailable => "unavailable".to_owned(),
-                }
+            } else if physical_path.is_some() {
+                "broker_alt".to_owned()
             } else {
                 press_path(attempt_hotkey.is_some()).to_owned()
             };
             gatt_note(format!(
-                "voice_attempt session={session_id} tool={} path={} voice_owner={} fg_self={} fg_pid={} fg_class={} fg_hkl={:#010X} fg_focus={} since_tool_select_ms={} since_hotkey_change_ms={} since_ime_switch_ms={}",
+                "voice_attempt session={session_id} tool={} path={} voice_owner={} fg_self={} fg_pid={} fg_class={} fg_hkl={:#010X} fg_focus={} since_tool_select_ms={} since_hotkey_change_ms={}",
                 crate::ime::tool_label(attempt_tool),
                 attempt_path,
-                physical_path
-                    .map(|(path, _)| physical_voice_path_label(path))
-                    .unwrap_or("existing"),
+                if physical_path.is_some() { "broker" } else { "existing" },
                 crate::ime::foreground_is_self(),
                 fg_probe.pid,
                 fg_probe.class_token,
@@ -3800,7 +3733,6 @@ fn handle_control(
                 fg_probe.focus_class,
                 crate::ime::age_label(crate::ime::tool_select_age_ms()),
                 crate::ime::age_label(crate::ime::hotkey_change_age_ms()),
-                crate::ime::age_label(crate::ime::last_switch_age_ms()),
             ));
             // 输入法的「自动检测」跟的是**系统默认录音设备**；它若不是 CABLE Output，
             // 识别就会落到内置麦克风阵列或「立体声混音」上——按键链路、语音会话、
@@ -3814,24 +3746,15 @@ fn handle_control(
                 ));
             }
 
-            // 未走设备级虚拟键盘时落到 SendInput 注入——**豆包按设计丢弃注入键**
-            // （LLKHF_INJECTED，见 docs/investigations/2026-09-04-avoid-driver-signing-input-paths.md），
-            // 这一按必然出不了字。单列一行，让"按住语音键没反应"的报障一眼归因到路径。
             // 2026-12-07：兜底路径对所有工具都留痕。
             // 必须与下面的派发链同构：Typeless 走点按路径（即使残留了按住快捷键
             // 设置也不经过 SendInput 和弦），不能记成兜底。
-            // `tool_ignores_injected_keys` 只对豆包是已知事实，其他工具给中性 note。
             if !typeless_tool
                 && press_path(attempt_hotkey.is_some()) == "send_input"
                 && physical_path.is_none()
             {
-                let fallback_note = if matches!(attempt_tool, Some(VoiceInputTool::Doubao)) {
-                    "tool_ignores_injected_keys"
-                } else {
-                    "send_input_fallback"
-                };
                 gatt_note(format!(
-                    "voice_path fallback session={session_id} tool={} reason=send_input_path note={fallback_note}",
+                    "voice_path fallback session={session_id} tool={} reason=send_input_path note=send_input_fallback",
                     crate::ime::tool_label(attempt_tool)
                 ));
             }
@@ -3844,32 +3767,7 @@ fn handle_control(
                     typeless_phase_label(typeless_tap.phase()),
                     crate::typeless_tap::TYPELESS_START_DELAY.as_millis(),
                 ));
-            } else if matches!(physical_path, Some((PhysicalVoicePath::Unavailable, _))) {
-                let (_, alt_usage) = physical_path.expect("matched above");
-                // 豆包按设计丢弃注入键：既无旧合成也无 broker 时，静默 SendInput
-                // 只会让用户对着不出字的输入框说话。明确失败（§3.1）。
-                gatt_note(format!(
-                    "voice_path unavailable session={session_id} tool=doubao usage=0x{alt_usage:04X} reason=no_legacy_no_broker action=abort note=no_silent_sendinput"
-                ));
-                transcript_capture.cancel_audio();
-                voice_level.log_and_reset(&session_id.to_string(), "aborted_voice_unavailable");
-                abort_voice_session(
-                    session,
-                    pipeline,
-                    state,
-                    audio,
-                    send_input,
-                    typeless_tap,
-                    held_hotkey,
-                    held_virtual_hid,
-                    active_voice_samples,
-                    Some(session_id),
-                    "豆包会丢弃模拟按键；当前语音支持未就绪。请重新运行无线麦 SayAll 安装包修复后再试。"
-                        .to_owned(),
-                    "voice_key_press_failed",
-                    usage,);
-                return;
-            } else if let Some((PhysicalVoicePath::Broker, alt_usage)) = physical_path {
+            } else if let Some(alt_usage) = physical_path {
                 let trigger = virtual_hid
                     .as_ref()
                     .expect("broker path requires a virtual HID trigger");
@@ -3878,18 +3776,17 @@ fn handle_control(
                         // 防御：正常路径下上一轮已在停止/中止时释放；若仍有残留
                         // owner，先交还再覆盖，避免直接 drop 丢失释放线程。
                         release_virtual_hid_hold_async(held_virtual_hid, "press_replaces_hold");
-                        *held_virtual_hid = Some(hold);
+                        // 新一次成功按下 = 新代次；上一代释放后的解粘保险据此让位，
+                        // 避免把本次会话自己的 Alt 放掉（2026-12-14 现场）。
+                        let hold_epoch = BROKER_ALT_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+                        *held_virtual_hid = Some(BrokerAltHold {
+                            hold,
+                            usage: alt_usage,
+                            epoch: hold_epoch,
+                        });
                         gatt_note(format!(
                             "chord_press result=ok path=broker_alt session={session_id} usage=0x{alt_usage:04X} epoch={epoch} note=device_level_key"
                         ));
-                        if let Some(tool) = *lock(voice_input_tool) {
-                            if let Err(error) = crate::ime::ensure_session_ime(
-                                tool,
-                                crate::ime::ImeSwitchScope::VoicePress,
-                            ) {
-                                lock(state).last_error = Some(error);
-                            }
-                        }
                     }
                     Err(error) => {
                         gatt_note(format!(
@@ -3918,24 +3815,6 @@ fn handle_control(
                     }
                 }
             } else if let Some(chord) = lock(voice_hold_hotkey).clone() {
-                let wetype_hotkey = is_wetype_voice_hotkey(&chord);
-                let mic_baseline = wetype_hotkey.then(wetype_mic_observation).flatten();
-                // 存活标记基线已在两条注入路径之前统一取样（见上方 marker_baseline，
-                // 只会更早、更不会把本次自己的标记算成"基线内"）。
-                // 会话级激活目标输入法：语音热键只在自身为当前会话活动输入法
-                // 时生效（2026-09-05 持锁实验，evidence/p）；激活后零延迟注入
-                // 3/3 触发，不增加按键延迟。目标按**用户选的工具**决定
-                // （2026-10-01：不再按和弦猜——选豆包却把和弦配成 Ctrl+Win 时，
-                // 旧实现会把输入法切成微信）。失败仅记录提示，按原行为注入
-                // （不比现状更差）；Vokie / 其他工具返回 NotRequired，不切输入法。
-                if let Some(tool) = *lock(voice_input_tool) {
-                    if let Err(error) =
-                        crate::ime::ensure_session_ime(tool, crate::ime::ImeSwitchScope::VoicePress)
-                    {
-                        lock(state).last_error = Some(error);
-                    }
-                }
-                voice_target = Some(crate::input_target::capture_target());
                 if let Err(error) = send_input.press(&chord) {
                     gatt_note(format!(
                         "chord_press result=err session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
@@ -3967,52 +3846,11 @@ fn handle_control(
                     crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
                 ));
                 *held_hotkey = Some(chord);
-                if wetype_hotkey {
-                    // WeType 热键休眠检测与自动恢复（见 spawn_wetype_check）。
-                    // 纪元在 StreamStarted 顶部已递增并捕获（见上），连同引用
-                    // 传入，防旧阶梯跨会话误伤新会话的和弦。
-                    spawn_wetype_check(
-                        state,
-                        sender.clone(),
-                        0,
-                        epoch,
-                        voice_session_epoch,
-                        mic_baseline,
-                        marker_baseline,
-                    );
-                }
             } else {
                 // 功能点日志：会话开始但未配置按住说话快捷键（无注入环节）。
                 gatt_note(format!(
                     "chord_press result=skipped session={session_id} reason=no_hotkey"
                 ));
-            }
-            if let Some(marker) = verify_marker {
-                // 自动救回条件（2026-10-10 起，2026-10-28 放宽）：工具有可切换的输入法目标
-                // 即可。原先微信默认和弦被排除（那条路径由 wetype_check 阶梯负责，避免双重
-                // 动作），但现场证据显示失败恰恰集中在这条路径，且阶梯只 cycle 配置、够不到
-                // "目标窗口的输入法会话"。现在的分工：阶梯负责按住期间的紧急重放；救回负责
-                // 会话结束后的对齐（第 1 档只焦点往返，第 2 档才强制切一次），两者由合并裁决
-                // 与"动作前再裁决"隔离，不会互相拆台。
-                let heal =
-                    match attempt_tool.filter(|tool| crate::ime::ime_target_for(*tool).is_some()) {
-                        Some(tool) => Some(crate::wetype_revive::ImeHealContext {
-                            state: std::sync::Arc::clone(state),
-                            tool,
-                        }),
-                        None => None,
-                    };
-                crate::wetype_revive::spawn_mic_verify(
-                    u64::from(session_id),
-                    crate::ime::tool_label(attempt_tool),
-                    marker,
-                    verify_baseline,
-                    f5_baseline,
-                    marker_baseline,
-                    std::sync::Arc::clone(state),
-                    heal,
-                    voice_target,
-                );
             }
             if let Err(error) = audio.begin_session(generation) {
                 gatt_note(format!(
@@ -4164,7 +4002,7 @@ fn handle_audio(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
-    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    held_virtual_hid: &mut Option<BrokerAltHold>,
     active_voice_samples: &mut u64,
     gain_db: &Mutex<f32>,
     voice_gain_log: &mut Option<(u64, f32)>,
@@ -4283,7 +4121,7 @@ fn abort_voice_session(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
-    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    held_virtual_hid: &mut Option<BrokerAltHold>,
     active_voice_samples: &mut u64,
     session_id: Option<u8>,
     error: String,
@@ -5753,246 +5591,6 @@ fn format_utc_timestamp(duration: std::time::Duration) -> String {
     )
 }
 
-/// WeType 热键休眠检测与同一次按住内的自动恢复（2026-09-05 实证闭环）：
-/// - 实证：WeType 可能"TSF 激活但热键钩子休眠"（LWin 穿透、无 0xFC、
-///   不开麦），打开其设置页立即复活；跨进程解除节流不可行
-///   （SetProcessInformation 对其他进程 E_INVALIDARG，15:04 真机）。
-/// - 检测：和弦注入后 ~700ms 读 ConsentStore 开麦时间戳验证 WeType 真的
-///   响应了本次语音（公开可观测判据）。
-/// - 恢复（重试阶梯，全部基于 2026-09-05 16:44-17:35 七次真实休眠发作
-///   的 kb-live.log/ConsentStore 持锁解码实测，非推测常量）：
-///   - 配置切换（ime::cycle_wetype_profile，公开 API）确实能复活钩子；
-///   - 复活延迟实测 ∈ (300ms, ~6s]，典型 1.3-2.3s（七次发作中用户在
-///     cycle 后 1.28/1.68/1.85/1.9/2.28s 的再按全部成功）；
-///   - cycle 后 +300ms 的重注入 7/7 失败（过早）——据此第一轮重试
-///     延迟取 2000ms，第二轮（再次 cycle 后）取 3000ms；
-///   - 每轮：检测未响应 → cycle → 等待 → 请求工作线程释放旧和弦并
-///     重注入（WorkerMessage::RetryVoiceChord{attempt}，串行无竞态）→
-///     下一轮检测；两轮重试都未响应才提示人工（打开微信输入法界面）。
-/// 全程落 gatt_note 日志（含 attempt 轮次）；检测线程尽力而为，绝不
-/// 阻塞语音会话。
-///
-/// 2026-11-26（WeType 3.0.3.x 现场）：`0xFC` 标记与 ConsentStore 两条判据同时
-/// 失明，旧逻辑把"观测不到"当成"没响应"，每约 2.5s 重放一次和弦，把正在进行的
-/// 按住说话反复拆掉。现在增加第三条**与版本解耦**的正面判据：默认录音端点上的
-/// WASAPI 会话（见 `wetype_revive::wetype_capture_evidence`）。录音会话从按下
-/// 到 Active 约 1s，因此 700ms 首次采样只记录，稳定点（2.5s）才允许判未响应；
-/// 所有判据都读不到时只记日志、不重发按键、不切输入法。
-const WETYPE_CHECK_DELAY_MS: u64 = 700;
-/// 每轮重注入距上一轮 cycle 完成的等待。实测依据（2026-09-05 20:15-20:27
-/// 七次发作 + 16:44-17:35 七次，sayall-diag.log/kb-live 解码）：复活延迟
-/// 分布 1.4/1.45/2.24/3.2/3.4/5.3/>10.4s——[2,3] 两轮只覆盖前三种且实测
-/// 4 次重试 0 命中（用户总在重试前松开再按）；扩为 [2,3,5] 三轮覆盖除
-/// >10.4s 离群点外的全部观测值（按住约 13s 内完成整个阶梯）。
-const WETYPE_RETRY_SETTLE_MS: [u64; 3] = [2000, 3000, 5000];
-/// 最大重注入轮次（检测共 attempt 0..=3 四轮）。
-const WETYPE_RETRY_MAX_ATTEMPT: u32 = 3;
-
-/// 合并微信输入法"本次按住是否已被触发"的独立判据，返回
-/// （裁决，证据来源，开麦判据结果，录音会话判据结果）。
-///
-/// 证据来源只用于日志归因：`marker` = 钩子层看到微信输入法自注入的存活标记
-/// （0xFC break key）；`mic` = ConsentStore 开麦观测；`capture` = WASAPI 录音
-/// 会话（2026-11-26 新增，与版本解耦）；`capture_cable` = 虚拟声卡端点上的
-/// 活动录音会话（2026-11-28 新增，进程名无法归因时仍算已响应）；
-/// `unavailable` = 观测不可用；`none` = 判据确认未触发（可执行恢复阶梯）。
-///
-/// 开麦/录音会话判据**始终**记录自身结果：`evidence=marker mic=not_observed
-/// capture=inactive` 就是"标记单独承重"的盲判形态；`evidence=capture
-/// mic=not_observed` 是 2026-11-26 的现场形态（新版本两条旧判据都失明）。
-fn wetype_reaction(
-    baseline: Option<MicObservation>,
-    marker_baseline: u64,
-    capture: crate::wetype_revive::CaptureEvidence,
-    capture_settled: bool,
-) -> (
-    WetypeReaction,
-    &'static str,
-    MicResponse,
-    crate::wetype_revive::CaptureEvidence,
-) {
-    let mic = response_since(baseline, wetype_mic_observation());
-    let marker_now = crate::key_suppressor::wetype_marker_count();
-    let verdict = reaction_verdict(mic, marker_baseline, marker_now, capture, capture_settled);
-    let evidence = match verdict {
-        WetypeReaction::Reacted if marker_now > marker_baseline => "marker",
-        WetypeReaction::Reacted if mic == MicResponse::Observed => "mic",
-        WetypeReaction::Reacted
-            if capture == crate::wetype_revive::CaptureEvidence::ActiveCable =>
-        {
-            "capture_cable"
-        }
-        WetypeReaction::Reacted => "capture",
-        WetypeReaction::Unknown => "unavailable",
-        WetypeReaction::NotReacted => "none",
-    };
-    (verdict, evidence, mic, capture)
-}
-
-fn spawn_wetype_check(
-    state: &Arc<Mutex<ConnectionSnapshot>>,
-    sender: Sender<WorkerMessage>,
-    attempt: u32,
-    epoch: u64,
-    epoch_ref: &Arc<AtomicU64>,
-    baseline: Option<MicObservation>,
-    marker_baseline: u64,
-) {
-    let state = Arc::clone(state);
-    let epoch_ref = Arc::clone(epoch_ref);
-    gatt_note(format!(
-        "wetype_check armed attempt={attempt} epoch={epoch} baseline_available={} marker_baseline={marker_baseline}",
-        baseline.is_some()
-    ));
-    std::thread::Builder::new()
-        .name("sayall-wetype-check".to_owned())
-        .spawn(move || {
-            let started = std::time::Instant::now();
-            let mut outcome: Option<(
-                WetypeReaction,
-                &'static str,
-                MicResponse,
-                crate::wetype_revive::CaptureEvidence,
-            )> = None;
-            for delay in [
-                WETYPE_CHECK_DELAY_MS,
-                crate::wetype_revive::CAPTURE_SETTLE_MS,
-            ] {
-                let elapsed = started.elapsed().as_millis() as u64;
-                if elapsed < delay {
-                    std::thread::sleep(std::time::Duration::from_millis(delay - elapsed));
-                }
-                let (still_streaming, same_session) = {
-                    let snapshot = lock(&state);
-                    (
-                        snapshot.voice_state == VoiceSessionState::Streaming,
-                        epoch_ref.load(Ordering::SeqCst) == epoch,
-                    )
-                };
-                if !still_streaming || !same_session {
-                    // 会话已结束或已被新会话替换：无需验证/唤醒（避免误判与
-                    // 误伤——旧阶梯释放/重按新会话的和弦会打断其听写）。
-                    gatt_note(if same_session {
-                        "wetype_check skipped reason=session_ended".to_owned()
-                    } else {
-                        format!("wetype_check skipped reason=session_replaced epoch={epoch}")
-                    });
-                    return;
-                }
-                let capture = crate::wetype_revive::wetype_capture_evidence();
-                let settled = delay >= crate::wetype_revive::CAPTURE_SETTLE_MS;
-                let current = wetype_reaction(baseline, marker_baseline, capture, settled);
-                outcome = Some(current);
-                let (verdict, evidence, mic, capture) = current;
-                if verdict == WetypeReaction::Reacted {
-                    // marker_extra 是目标程序自定义的魔数（WeType = "WTYP"），
-                    // 只用于真机归因，不含用户数据。mic= / capture= 记录各判据
-                    // 自身结果，用于区分盲判与多通道同时命中。
-                    gatt_note(format!(
-                        "wetype_check reacted=true attempt={attempt} epoch={epoch} evidence={evidence} mic={} capture={} marker_extra={:#X}",
-                        mic.as_log_str(),
-                        capture.as_log_str(),
-                        crate::key_suppressor::wetype_marker_last_extra()
-                    ));
-                    return;
-                }
-                if delay == WETYPE_CHECK_DELAY_MS {
-                    if verdict == WetypeReaction::NotReacted {
-                        // 非微信工具（NotApplicable）的旧语义：无需等待录音
-                        // 会话稳定点，直接走恢复阶梯。
-                        break;
-                    }
-                    // 微信输入法：录音会话从按下到 Active 约 1s（2026-11-26
-                    // 本机实测 1.02s）；700ms 的“没有会话”不能当未响应证据，
-                    // 要等到 2.5s 稳定点。
-                    gatt_note(format!(
-                        "wetype_check pending attempt={attempt} epoch={epoch} mic={} capture={} note=wait_capture_settle",
-                        mic.as_log_str(),
-                        capture.as_log_str()
-                    ));
-                }
-            }
-            let Some((verdict, _evidence, mic, capture)) = outcome else {
-                return;
-            };
-            if verdict == WetypeReaction::Unknown {
-                // 所有判据都读不到：不重发按键、不切输入法。宁可这次不自动
-                // 唤醒，也不拆掉可能正在进行的录音（2026-11-26 报告诉求）。
-                gatt_note(format!(
-                    "wetype_check skipped reason=observation_unavailable attempt={attempt} epoch={epoch} mic={} capture={}",
-                    mic.as_log_str(),
-                    capture.as_log_str()
-                ));
-                return;
-            }
-            if attempt >= WETYPE_RETRY_MAX_ATTEMPT {
-                // 最后一轮仍未响应：放弃自动恢复，提示人工（唯一兜底）。
-                gatt_note(format!(
-                    "wetype_check final=not_reacted attempts={WETYPE_RETRY_MAX_ATTEMPT} capture={}",
-                    capture.as_log_str()
-                ));
-                lock(&state).last_error = Some(
-                    "微信输入法热键休眠，自动唤醒重试后仍未响应。可打开一次微信输入法的任意界面（如设置页）恢复其监听后重试"
-                        .to_owned(),
-                );
-                return;
-            }
-            gatt_note(format!(
-                "wetype_check reacted=false attempt={attempt} epoch={epoch} capture={} reviving",
-                capture.as_log_str()
-            ));
-            let revive = crate::ime::cycle_wetype_profile();
-            gatt_note(format!(
-                "wetype_revive result={} attempt={attempt} epoch={epoch}",
-                if revive.is_ok() { "ok" } else { "err" }
-            ));
-            std::thread::sleep(std::time::Duration::from_millis(
-                WETYPE_RETRY_SETTLE_MS[attempt as usize],
-            ));
-            let (still, same_session) = {
-                let snapshot = lock(&state);
-                (
-                    snapshot.voice_state == VoiceSessionState::Streaming,
-                    epoch_ref.load(Ordering::SeqCst) == epoch,
-                )
-            };
-            if !still || !same_session {
-                gatt_note(if same_session {
-                    "wetype_check skipped_retry reason=session_ended".to_owned()
-                } else {
-                    format!(
-                        "wetype_check skipped_retry reason=session_replaced epoch={epoch}"
-                    )
-                });
-                return;
-            }
-            let capture = crate::wetype_revive::wetype_capture_evidence();
-            let (verdict, evidence, mic, capture) =
-                wetype_reaction(baseline, marker_baseline, capture, true);
-            if verdict != WetypeReaction::NotReacted {
-                gatt_note(format!(
-                    "wetype_check skipped_retry reason={} evidence={evidence} mic={} capture={} attempt={attempt} epoch={epoch}",
-                    if verdict == WetypeReaction::Reacted {
-                        "wetype_alive"
-                    } else {
-                        "observation_unavailable"
-                    },
-                    mic.as_log_str(),
-                    capture.as_log_str()
-                ));
-                return;
-            }
-            let next_attempt = attempt + 1;
-            let _ = sender.send(WorkerMessage::RetryVoiceChord {
-                attempt: next_attempt,
-                epoch,
-                baseline,
-                marker_baseline,
-            });
-        })
-        .ok();
-}
-
 fn subscribe(
     characteristic: &GattCharacteristic,
     sender: Sender<WorkerMessage>,
@@ -6657,33 +6255,6 @@ mod tests {
             BluetoothConnectionStatus::Disconnected
         )));
         assert!(!should_disable_notifications(None));
-    }
-
-    #[test]
-    fn wetype_activation_is_limited_to_the_wetype_default_hotkey() {
-        let chord = |keys| KeyChord { keys };
-
-        assert!(is_wetype_voice_hotkey(&chord(vec![
-            KeyCode::LeftControl,
-            KeyCode::LeftWindows,
-        ])));
-        assert!(is_wetype_voice_hotkey(&chord(vec![
-            KeyCode::LeftWindows,
-            KeyCode::LeftControl,
-        ])));
-        assert!(
-            !is_wetype_voice_hotkey(&chord(vec![KeyCode::RightAlt])),
-            "豆包右 Alt 路径不得激活或复活微信输入法"
-        );
-        assert!(!is_wetype_voice_hotkey(&chord(vec![
-            KeyCode::LeftControl,
-            KeyCode::RightWindows,
-        ])));
-        assert!(!is_wetype_voice_hotkey(&chord(vec![
-            KeyCode::LeftControl,
-            KeyCode::LeftWindows,
-            KeyCode::A,
-        ])));
     }
 
     #[test]

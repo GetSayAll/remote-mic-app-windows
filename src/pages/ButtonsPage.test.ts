@@ -818,6 +818,12 @@ describe("buttons mapping page", () => {
     expect(cta.exists(), "未登录时必须显示「开通 Plus 会员」").toBe(true);
     await cta.trigger("click");
     expect(wrapper.emitted("navigate")?.[0]).toEqual(["membership"]);
+    // 2026-12-12：非会员点「调整常用语」也直接去会员页，不进入编辑页。
+    const adjust = section
+      .findAll("button.chip")
+      .find((button) => button.text().includes("调整常用语"))!;
+    await adjust.trigger("click");
+    expect(wrapper.emitted("navigate")?.[1]).toEqual(["membership"]);
     wrapper.unmount();
   });
 

@@ -173,16 +173,8 @@ export default {
     "SayAll presses the voice button for you. Once you choose an app, the steps below show what else it needs.",
   "检测到 Vokie 正在运行": "Vokie is running",
   "检测到 Typeless 正在运行": "Typeless is running",
-  "它和豆包都用右 Alt，豆包收不到语音键。请先退出 Typeless。":
-    "It and Doubao both use Right Alt, so Doubao cannot receive the voice button. Quit Typeless first.",
-  "Typeless 正在运行，它和豆包都用右 Alt；请先退出 Typeless，再继续。":
-    "Typeless is running. It and Doubao both use Right Alt; quit Typeless before continuing.",
   "Vokie 和 Typeless 正在运行，都会抢右 Alt；请先退出它们，再继续。":
     "Vokie and Typeless are both running and will take over Right Alt. Quit both before continuing.",
-  "它会抢先响应右 Alt，豆包收不到语音键。请先退出 Vokie。":
-    "Vokie will capture Right Alt first, so Doubao will not receive the voice shortcut. Quit Vokie first.",
-  "豆包输入法": "Doubao",
-  "微信输入法": "WeType",
   "其他工具": "Other App",
   "自己选一个语音键": "Choose your own voice trigger key",
   "按住遥控器语音键 = 右 Alt": "Remote voice button = Right Alt",
@@ -212,15 +204,9 @@ export default {
   "在 Typeless 设置里把“语音输入”改为右 Alt，麦克风选 CABLE Output，并保持 Typeless 在后台运行。":
     "In Typeless, change Voice Input to Right Alt, set the microphone to CABLE Output, and leave Typeless running in the background.",
   "本次设置": "This setup",
-  "在豆包里把麦克风选为 CABLE Output；长按语音键保持右 Alt（出厂默认就是它）。":
-    "In Doubao, set the microphone to CABLE Output. Keep the voice shortcut on Right Alt, which is the default.",
-  "第一次用豆包语音时，如果出现安装提示，请按提示完成，之后就能正常使用。":
-    "The first time you use Doubao voice, follow the install prompt if it appears; after that voice input works normally.",
   "支持更多输入工具": "More Input Tools",
   "每次开启都会弹出 Windows 授权窗口，请选择“是”。":
     "Each time you turn it on, Windows asks for authorization. Select Yes.",
-  "在微信输入法里把麦克风选为 CABLE Output；语音需要联网，按住约半秒以上再说话。":
-    "In WeType, set the microphone to CABLE Output. Voice input needs a network connection; press and hold for about half a second before speaking.",
   "Vokie 正在运行，这一项可以继续了。": "Vokie is running. You can continue.",
   "Vokie 已安装但没有运行：打开它，启动后会自动检测。":
     "Vokie is installed but not running. Open it; SayAll will detect it automatically.",
@@ -233,7 +219,10 @@ export default {
     "In Vokie, set the microphone to CABLE Output and keep the shortcut on Right Alt.",
   "选与该工具里一致的语音键；选「不按键」只把声音送到 CABLE，不替它按键：":
     "Choose the same voice trigger key as in the app. “No key” sends audio to CABLE without pressing anything:",
-  "工具里把麦克风选为 CABLE Output。": "In the app, set the microphone to CABLE Output.",
+  "推荐使用支持语音输入功能的输入法；在工具里把麦克风选为 CABLE Output。":
+    "An input method with voice input support is recommended; set the microphone to CABLE Output in the tool.",
+  "如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。":
+    "If the tool is an input method, switch to it first, or turn on its global shortcut or global voice activation.",
   "先为「其他工具」选一个语音键。": "Choose a voice trigger key for Other App first.",
   "右 Alt": "Right Alt",
   "左 Alt": "Left Alt",
@@ -262,8 +251,6 @@ export default {
   "先选择一个输入工具，再继续。": "Choose a voice app to continue.",
   "Vokie 正在运行，它会抢先响应右 Alt；请先退出 Vokie，再继续。":
     "Vokie is running and will capture Right Alt first. Quit Vokie, then continue.",
-  "豆包需要开启「支持更多输入工具」：打开开关并按提示完成系统授权。":
-    "Doubao requires More Input Tools. Turn it on and complete the Windows authorization prompt.",
   "没有检测到 Vokie；从官网安装后回来重新检测。":
     "Vokie was not found. Install it from the official website, then check again.",
   "Vokie 没有运行；打开它再重新检测。": "Vokie is not running. Open it, then check again.",
@@ -281,7 +268,6 @@ export default {
     "Select the field below, tap the remote's voice button to start speaking, and tap it again when you finish. The text should appear in the field.",
   "开始之前，按你选的工具核对三件事": "Before you start, check three things for your voice app",
   "开始之前，按你选的工具核对两件事": "Before you start, check two things for your voice app",
-  "输入法切到“{tool}”。": "Switch the input method to “{tool}”.",
   "麦克风选 CABLE Output（在“{tool}”的语音输入设置里）。":
     "Set the microphone to CABLE Output in {tool}'s voice input settings.",
   "工具里的语音键和这次设置一致（{hotkey}）。":
@@ -310,10 +296,6 @@ export default {
   "成功：文字已经出现在输入框里，这一步通过了。":
     "Success: the text appeared in the field, so this step is complete.",
   "重新测试": "Test Again",
-  "输入法还没切到“{expected}”：现在系统里选的是“{active}”。请在桌面右下角把输入法切成“{expected}”，或者回到上一步改选你的工具。":
-    "The input method is not set to “{expected}”; the system is currently using “{active}”. Switch to “{expected}” from the taskbar, or go back and choose a different app.",
-  "输入法还没切到“{expected}”。请在桌面右下角把输入法切成“{expected}”，或者回到上一步改选你的工具。":
-    "The input method is not set to “{expected}”. Switch to “{expected}” from the taskbar, or go back and choose a different app.",
   "没有检测到语音会话。确认遥控器已就绪，按住语音键不要放，再试一次。":
     "No voice session was detected. Make sure the remote is ready, then press and hold the voice button and try again.",
   "收到了语音会话，但没有声音数据。对着遥控器正常说话，再试一次。":
@@ -326,6 +308,8 @@ export default {
     "The voice path worked, but your voice app did not enter text. Check that its microphone is set to CABLE Output, its voice trigger key matches this setup, and the app is running.",
   "检测到键盘输入。这一步请只用遥控器语音键，不要用键盘打字。":
     "Keyboard input was detected. Use only the remote's voice button for this step; do not type on the keyboard.",
+  "语音功能还没有准备好，这次很可能没能把遥控器的按键送到输入工具。请重新运行无线麦 SayAll 安装包，装好后回来再试一次。":
+    "Voice input is not ready, so the remote's button press most likely never reached your voice tool this time. Run the SayAll installer again, then come back and try once more.",
   "输入框没有聚焦。先点一下输入框，再按住遥控器语音键。":
     "The input field was not focused. Select the field, then press and hold the remote's voice button.",
   "测试过程中输入框失去了焦点。点回输入框，再试一次。":

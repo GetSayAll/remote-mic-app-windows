@@ -189,6 +189,10 @@ async function onOpenGitHubRepository(): Promise<void> {
               : t("打开本机诊断日志，或复制脱敏诊断摘要。") }}
           </p>
           <p class="muted">{{ t("除非你主动发送诊断信息，否则不会上传。") }}</p>
+          <!-- 2026-12-12：状态提示属于「应用日志」这一行，必须显示在行底分隔线之上。 -->
+          <p v-if="actionMessage" class="operation-message diagnostics-status" aria-live="polite">
+            {{ t(actionMessage.key, actionMessage.params) }}
+          </p>
         </div>
         <div class="diagnostics-actions">
           <button
@@ -218,10 +222,6 @@ async function onOpenGitHubRepository(): Promise<void> {
           </button>
         </div>
       </div>
-      <p v-if="actionMessage" class="operation-message diagnostics-status" aria-live="polite">
-        {{ t(actionMessage.key, actionMessage.params) }}
-      </p>
-
       <div class="diagnostics-row feedback-card">
         <span class="settings-row-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none">
@@ -334,7 +334,8 @@ async function onOpenGitHubRepository(): Promise<void> {
 }
 
 .diagnostics-status {
-  margin: 0 0 4px 50px;
+  margin: 6px 0 0;
+  font-size: 13px;
 }
 
 .feedback-card {
@@ -357,7 +358,6 @@ async function onOpenGitHubRepository(): Promise<void> {
     align-items: flex-start;
   }
 
-  .diagnostics-status,
   .link-message {
     margin-left: 0;
   }

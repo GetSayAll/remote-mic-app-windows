@@ -4,7 +4,7 @@
 - 状态：已修复（自动化 passed；真机验收 deferred——需随本地测试包在"遥控器连着时覆盖安装"场景复验）
 - 影响范围：0.8.6（`6ae4e709` 本地测试包现场）；Windows 11、RC003、「全按键支持」（增强捕获）与语音键；**场景 = 覆盖安装/重装且不重启系统**；RC001 不涉及
 - 功能点：RC003 增强捕获清理链（安装器 → 应用优雅退出 → 助手自清 / `--uninstall-cleanup`）+ 首拉决策（`decide_plan` 的 STALE-TAP 分支）+ 应用侧对账（`rc003_auto_trigger_reconcile`）+ Onboarding 第⑤步「按住说话验证」
-- 现象：覆盖安装后重走 Onboarding，第⑤步语音验证**前 2 次按下无反应**（豆包不启动、无转写、9.4 s 判 `voice.no_transcript`），第 3 次恢复成功；用户报「豆包输入法前面几次语音输入失败」，并怀疑「Helper 没完全起来」
+- 现象：覆盖安装后重走 Onboarding，第⑤步语音验证**前 2 次按下无反应**（输入法 A不启动、无转写、9.4 s 判 `voice.no_transcript`），第 3 次恢复成功；用户报「指定输入法 A前面几次语音输入失败」，并怀疑「Helper 没完全起来」
 
 ## 复现条件
 
@@ -82,7 +82,7 @@
    当时全部具备，且同日的第二实例证明该动作可行（C 段）。
 3. **时序**：首拉退出（23.810）与对账下一个 tick（32.809）之间有 9 s 空洞；恢复完成于 36.296——
    从用户启用操作（23.7）到报告层重新生效共 ~12.5 s。首 2 次按键正落在这个窗口；回退路径
-   (`send_input`) 对豆包无效（`tool_ignores_injected_keys`，设计已知），失败不可避免。
+   (`send_input`) 对输入法 A无效（`tool_ignores_injected_keys`，设计已知），失败不可避免。
 
 仍未知（不写死）：无——`err=5` 的成因已确认（`--uninstall-cleanup` 分支在
 `enable_se_debug()` 之前就 exit，见「修复」2）。
@@ -163,7 +163,7 @@
   reason=helper_connected trigger_attempts=1`；随后用户重启应用并操作开关，16:38:51 出现
   `action=auto_trigger phase=recheck terminal_result=passed reason=wake`，其后 `completed` 为
   `trigger_attempts=0`——**唤醒轮只重查、没有再次 trigger**，与复核修订的行为一致。
-- **语音链路真机复验（passed，同晚，0.8.6 新包）**：语音会话 41–44（豆包 + 报告层合成）逐会话
+- **语音链路真机复验（passed，同晚，0.8.6 新包）**：语音会话 41–44（输入法 A + 报告层合成）逐会话
   `[AGENT] synth:frame replace ok to=0xe6` → `voice_effect result=replaced window_ms=500` →
   `voice_verify mic=observed`（800 / 2500 ms 两次）；其中 session 41 为向导第⑤步现场
   （`frontend … phase=voice_attempt result=passed reason=passed elapsed_ms=3606`）；**文字上屏由
@@ -195,7 +195,7 @@
   保底分支补人工清理指引；README / Testing 手册 / run-helper.ps1 三处文档同步。
 - 应用/前端：唤醒轮跳过重复 `/run`；disable 唤醒移到设置落盘后；失败解释补 `off` 分支与
   `failure_text_branch detail=capture_<health>` 日志；细化回调陈旧保护加 `!voiceLateAccepted`
-  防御；补 3 个页面级回归（在途细化作废 / 读失败回落 / 非豆包不分流）+ `normalizeCaptureHealth`
+  防御；补 3 个页面级回归（在途细化作废 / 读失败回落 / 非输入法 A不分流）+ `normalizeCaptureHealth`
   用例 + Rust 真实打断用例；三个既有"迟到接受"用例显式模拟"开关开着"的生产现场（原 mock 默认
   `off` 会命中新分流）。
 
@@ -204,7 +204,7 @@
 - 向导第⑤步失败解释**已按捕获状态分流**（`1cfe352` + 复核修订，原"就绪提示"评估的落地形态）：
   `voice.no_transcript` 失败瞬间现读 `capture=`——`starting` →「还在准备中…等几秒后点“重新测试”」、
   `inactive` →「关掉再打开」指引、`off` →「现在是关闭的，请先打开它」、`active`/读不到 → 保持原
-  排查文案；仅对豆包分流（唯一按设计忽略注入键、必须走报告层合成的工具）。分流落定落
+  排查文案；仅对输入法 A分流（唯一按设计忽略注入键、必须走报告层合成的工具）。分流落定落
   `failure_text_branch detail=capture_<health>` 日志。起始引导不改（`starting` 期不打断
   "等待按键"，维持既有决定）；真机目视 deferred（下次出包时顺带看一眼失败卡）。
 - 顺带发现**已修**：`target_address_tests` 的错位 `#[test]` 已归位（`7b33186`），

@@ -6,14 +6,12 @@ import { effectiveLanguage, type EffectiveLanguage } from "./language-state";
 
 export const VB_CABLE_DOWNLOAD_URL = "https://vb-audio.com/Cable/";
 
-/** iOS App Store 入口；与 Mac `AppLinks.iOSAppStore(for:)` 同一条链接。 */
-export const IOS_APP_STORE_URL_ZH =
-  "https://apps.apple.com/app/%E6%97%A0%E7%BA%BF%E9%BA%A6/id6797208067";
-export const IOS_APP_STORE_URL_EN =
-  "https://apps.apple.com/app/sayall/id6797208067";
+/** iOS App Store 入口（2026-12-12 用户指定：统一使用 cn 商店链接）。 */
+export const IOS_APP_STORE_URL =
+  "https://apps.apple.com/cn/app/sayall/id6797208067";
 
 export function iosAppStoreUrl(): string {
-  return effectiveLanguage.value === "en" ? IOS_APP_STORE_URL_EN : IOS_APP_STORE_URL_ZH;
+  return IOS_APP_STORE_URL;
 }
 
 export async function openIOSAppStore(): Promise<void> {
@@ -58,7 +56,7 @@ export const SHARE_WEBSITE_URL = "https://sayall.app/?from=win_share";
  * 同样是 opener 白名单的键：新增 URL 必须同步
  * `src-tauri/capabilities/default.json` 与 `bridge.test.ts` 的白名单断言。
  */
-export const VOKIE_HOMEPAGE_URL = "https://vokie.com/";
+export const VOKIE_HOMEPAGE_URL = "https://vokie.com/?utm_source=sayall.app";
 
 /**
  * Typeless 官网（2026-11-29）：未安装时的安装入口。
@@ -66,7 +64,7 @@ export const VOKIE_HOMEPAGE_URL = "https://vokie.com/";
  * 与 Vokie 相同，是 opener 白名单的键：新增 URL 必须同步
  * `src-tauri/capabilities/default.json` 与 `bridge.test.ts` 的白名单断言。
  */
-export const TYPELESS_HOMEPAGE_URL = "https://www.typeless.com/";
+export const TYPELESS_HOMEPAGE_URL = "https://www.typeless.com/?via=sayall";
 
 /**
  * 推荐页只加载官网（2026-10-18 用户指定），不在 Windows 客户端复制推荐内容。
@@ -645,7 +643,7 @@ export interface RuntimeSnapshot {
   platform: PlatformSnapshot;
   /** 移动端连接；旧快照或公开构建可能没有该字段。 */
   phoneRemote?: PhoneRemoteSnapshot;
-  phoneDoubaoBrokerReady?: boolean;
+  phoneVoiceBrokerReady?: boolean;
 }
 
 export interface DiagnosticReport {
@@ -725,14 +723,6 @@ export interface DiagnosticReport {
     firedGestures: number;
     uipiBlocked: number;
     errorPresent: boolean;
-  };
-  /** 输入法（2026-10-13 现场，schemaVersion 3）：诊断"语音没出字是不是没切输入法"。 */
-  ime: {
-    detected: boolean;
-    activeName: string | null;
-    installedNames: string[];
-    expectedName: string | null;
-    matchesExpected: boolean | null;
   };
 }
 
@@ -1284,13 +1274,6 @@ export async function getDiagnosticReport(): Promise<DiagnosticReport> {
         uipiBlocked: 0,
         errorPresent: false,
       },
-      ime: {
-        detected: false,
-        activeName: null,
-        installedNames: [],
-        expectedName: null,
-        matchesExpected: null,
-      },
     };
   }
   return invoke<DiagnosticReport>("get_diagnostic_report");
@@ -1372,6 +1355,21 @@ export async function minimizeMainWindow(): Promise<void> {
 export async function toggleMaximizeMainWindow(): Promise<void> {
   if (!isTauriRuntime()) return;
   await getCurrentWindow().toggleMaximize();
+}
+
+/** 主窗口当前是否最大化；浏览器预览恒为 false。 */
+export async function isMainWindowMaximized(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return getCurrentWindow().isMaximized();
+}
+
+/** 订阅主窗口尺寸变化（最大化、还原、拖拽缩放都会触发）；返回退订函数。 */
+export async function subscribeMainWindowResized(handler: () => void): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const unlisten = await getCurrentWindow().onResized(() => handler());
+  return () => {
+    void unlisten();
+  };
 }
 
 export async function hideMainWindowFromTitleBar(): Promise<void> {
@@ -2189,18 +2187,9 @@ export async function startShortcutCapture(): Promise<KeyCode[]> {
   return preheld ?? [];
 }
 
-/** 微信输入法语音是否在录入会话期间被触发（观测其麦克风 ConsentStore）。 */
-export type WetypeVoiceVerdict = "observed" | "not_observed" | "unknown";
-
-export interface ShortcutCaptureStopResult {
-  /** "unknown" 表示观测不可用，调用方不得据此推断用户按了什么。 */
-  wetypeVoice: WetypeVoiceVerdict;
-}
-
-export async function stopShortcutCapture(): Promise<ShortcutCaptureStopResult | null> {
-  if (!isTauriRuntime()) return null;
-  const result = await invoke<ShortcutCaptureStopResult | null>("stop_shortcut_capture");
-  return result ?? null;
+export async function stopShortcutCapture(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("stop_shortcut_capture");
 }
 
 /** 原生低级钩子录入边沿；Win+L 等系统组合在到达 Shell 前已成对吞下。 */
@@ -2245,7 +2234,7 @@ export async function setVoiceHoldHotkey(hotkey: KeyChord | null): Promise<KeyCh
  * 输入工具"开关）；真正生效的语音路径永远是"按住说话快捷键"本身。
  * `null` = 用户从未选择过（老配置）：界面按当前快捷键推断一次后落存。
  */
-export type VoiceInputTool = "wechat" | "doubao" | "vokie" | "typeless" | "other";
+export type VoiceInputTool = "vokie" | "typeless" | "other";
 
 export async function getVoiceInputTool(): Promise<VoiceInputTool | null> {
   if (!isTauriRuntime()) {
@@ -2262,13 +2251,6 @@ export async function setVoiceInputTool(tool: VoiceInputTool): Promise<VoiceInpu
   return saved ?? tool;
 }
 
-/**
- * 启动恢复 / 老配置推断输入工具：只落存并把目标推给平台，**不做“选中即对齐”**。
- *
- * 对齐最终使用 `TF_IPPMF_FORSESSION`，会切换整个桌面的输入法（任务栏、开始菜单、
- * 搜索及同桌面其他进程）；只有用户显式选择工具时才允许走 `setVoiceInputTool`
- * （Issue #367）。
- */
 export async function restoreVoiceInputTool(tool: VoiceInputTool): Promise<VoiceInputTool> {
   if (!isTauriRuntime()) {
     throw new Error("当前是浏览器预览，无法保存输入工具设置");
@@ -2296,33 +2278,6 @@ export async function saveLockMappingSelection(locked: boolean): Promise<boolean
     return locked;
   }
   return invoke<boolean>("set_lock_mapping_selection", { locked });
-}
-
-/**
- * 输入法状态（2026-10-13 现场）：诊断"语音没出字是不是因为没切输入法"。
- *
- * - `detected=false`：读不到输入法状态——界面**不提示**（fail-open，宁可不说也不能瞎说）；
- * - `expected=null`：当前的输入工具不需要切输入法（如 Vokie / 其他工具）；
- * - `matchesExpected`：`null` = 判定不出来，同样是"不提示"。
- */
-export interface ImeStatus {
-  detected: boolean;
-  active: string | null;
-  installed: string[];
-  expected: string | null;
-  matchesExpected: boolean | null;
-}
-
-
-/**
- * **只读**查询输入法状态（不切输入法）。向导的输入法核对用它，避免"查一下顺手改了
- * 用户输入法"。浏览器预览下返回"读不到"。
- */
-export async function getImeStatus(): Promise<ImeStatus> {
-  if (!isTauriRuntime()) {
-    return { detected: false, active: null, installed: [], expected: null, matchesExpected: null };
-  }
-  return invoke<ImeStatus>("get_ime_status");
 }
 
 /** 检查应用更新；浏览器预览下返回"无更新"占位（不发起网络请求）。 */

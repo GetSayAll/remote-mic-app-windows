@@ -5,7 +5,6 @@ import {
   completeOnboarding,
   connectRemote,
   endKeyObservation,
-  getImeStatus,
   getAudioSnapshot,
   getOnboardingState,
   getOtherVoiceHotkey,
@@ -444,16 +443,6 @@ const gateContext = computed<OnboardingContext>(() => {
 
 const gate = computed(() => evaluateGate(step.value, gateContext.value));
 const blockMessage = computed(() => {
-  // 豆包遇到两个抢键 App 同时运行时，把“两个都要退出”说清楚；只显示其中一个
-  // 会让用户以为退出一个就能继续（2026-11-30 用户要求把抢键作为阻断条件）。
-  if (
-    step.value === "voice_tool" &&
-    (stagedTool.value ?? configuredTool.value) === "doubao" &&
-    vokie.value?.running === true &&
-    typelessRunning.value
-  ) {
-    return t("Vokie 和 Typeless 正在运行，都会抢右 Alt；请先退出它们，再继续。");
-  }
   // 首次安装/升级未重启时，Raw Input 的 awaiting 不是配对故障，而是按键
   // 配置尚未生效：别再引导用户去重新配对（2026-12-10 审计）。
   if (gate.value.code === "remote.hid_interface_missing" && rebootPending.value) {
@@ -535,8 +524,6 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "audio.not_ready": "语音设备没准备好；重新选择或刷新设备列表后再试。",
   "tool.not_selected": "先选择一个输入工具，再继续。",
   "tool.conflict.vokie_running": "Vokie 正在运行，它会抢先响应右 Alt；请先退出 Vokie，再继续。",
-  "tool.conflict.typeless_running":
-    "Typeless 正在运行，它和豆包都用右 Alt；请先退出 Typeless，再继续。",
   "tool.vokie.not_installed": "没有检测到 Vokie；从官网安装后回来重新检测。",
   "tool.vokie.not_running": "Vokie 没有运行；打开它再重新检测。",
   "tool.typeless.not_installed": "没有检测到 Typeless；从官网安装后回来重新检测。",
@@ -1250,12 +1237,9 @@ async function openDownloadPage(): Promise<void> {
 /** 各工具的固定语音键（与连接页同一口径：选卡即自动落该组合）。 */
 function hotkeyForTool(tool: VoiceInputTool): KeyChord | null {
   switch (tool) {
-    case "doubao":
     case "vokie":
     case "typeless":
       return { keys: ["right_alt"] };
-    case "wechat":
-      return { keys: ["left_control", "left_windows"] };
     case "other": {
       const keys = otherKeys.value ?? [];
       return keys.length ? { keys } : null;
@@ -1279,13 +1263,13 @@ async function prepareVoiceToolStep(): Promise<void> {
     ]);
     stagedTool.value = tool;
     currentHotkey.value = hotkey;
-    otherKeys.value = other;
+    otherKeys.value = tool === "other" ? hotkey?.keys ?? [] : other;
     vokie.value = vokieState;
     typeless.value = typelessState;
     reportStepAction(step.value, "read_tool_state", "passed", {
       elapsedMs: actionElapsed(started),
     });
-    // ⑥步需要"已经选过工具"才成立（核对卡、输入法检查、语音键都按它来）。重启后若
+    // ⑥步需要"已经选过工具"才成立（核对卡和语音键都按它来）。重启后若
     // 直接落在⑥步而磁盘上从未选过工具（2026-10-13 现场：⑥步显示"你选的输入工具"），
     // 就退回⑤步补选——不能让人在缺前置状态的一页上做验证。
     if (step.value === "voice_test" && tool === null) {
@@ -1347,37 +1331,22 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
     });
     return;
   }
-  // 豆包/Vokie 用右 Alt；Typeless 的结束键也是右 Alt。选中即刷新 Vokie
+  // 语音输入工具/Vokie 用右 Alt；Typeless 的结束键也是右 Alt。选中即刷新 Vokie
   // 运行状态，冲突要立刻可见。
-  if (tool === "doubao" || tool === "vokie" || tool === "typeless") {
+  if (tool === "vokie" || tool === "typeless") {
     // refreshVokieState 内部会一起刷新 Typeless。
     void refreshVokieState();
   }
 }
 
 async function chooseOtherKeys(keys: KeyCode[]): Promise<void> {
-  otherKeys.value = keys;
+  toolMessage.value = "";
   const keyDetail = keys.length ? "with_keys" : "disabled";
-  const saveStarted = performance.now();
-  reportStepAction("voice_tool", "save_other_keys", "unknown", { detail: keyDetail });
-  try {
-    await setOtherVoiceHotkey(keys);
-    reportStepAction("voice_tool", "save_other_keys", "passed", {
-      detail: keyDetail,
-      elapsedMs: actionElapsed(saveStarted),
-    });
-  } catch (error) {
-    logRawError("save_other_keys", error);
-    toolMessage.value = t("保存语音键失败，请重试。");
-    reportStepAction("voice_tool", "save_other_keys", "failed", {
-      detail: keyDetail,
-      elapsedMs: actionElapsed(saveStarted),
-    });
-  }
   const started = performance.now();
   reportStepAction("voice_tool", "stage_binding", "unknown", { detail: "other" });
   try {
     await stageOnboardingVoiceBinding("other", keys.length ? { keys } : null);
+    otherKeys.value = keys;
     currentHotkey.value = keys.length ? { keys } : null;
     reportStepAction("voice_tool", "stage_binding", "passed", {
       detail: "other",
@@ -1396,6 +1365,23 @@ async function chooseOtherKeys(keys: KeyCode[]): Promise<void> {
     reportStepAction("voice_tool", "stage_binding", "failed", {
       detail: "other",
       elapsedMs: actionElapsed(started),
+    });
+    return;
+  }
+  const saveStarted = performance.now();
+  reportStepAction("voice_tool", "save_other_keys", "unknown", { detail: keyDetail });
+  try {
+    await setOtherVoiceHotkey(keys);
+    reportStepAction("voice_tool", "save_other_keys", "passed", {
+      detail: keyDetail,
+      elapsedMs: actionElapsed(saveStarted),
+    });
+  } catch (error) {
+    logRawError("save_other_keys", error);
+    toolMessage.value = t("保存语音键失败，请重试。");
+    reportStepAction("voice_tool", "save_other_keys", "failed", {
+      detail: keyDetail,
+      elapsedMs: actionElapsed(saveStarted),
     });
   }
 }
@@ -1813,6 +1799,9 @@ async function refreshCompleteState(): Promise<void> {
   };
   try {
     configuredTool.value = await getVoiceInputTool();
+    if (configuredTool.value === "other" && otherKeys.value === null) {
+      otherKeys.value = (await getVoiceHoldHotkey())?.keys ?? [];
+    }
   } catch {
     // 读取失败保持旧值；门禁会显示未就绪，不给用户虚假的「完成」。
     trackFailure("tool");
@@ -1991,9 +1980,6 @@ const voicePhase = ref<VoiceAttemptState>("waiting_start");
 const voiceResult = ref<VoiceAttemptTerminal | null>(null);
 const voiceFailureMessage = ref("");
 const voiceFocused = ref(false);
-/** 输入法兜底提示（2026-10-13 现场）：非空时试一下页显示一张说明卡。 */
-const imeHint = ref("");
-let imeCheckRunning = false;
 /**
  * 迟到接受（对齐 Mac 的现值门禁；2026-10-13 现场报告「文字出现但无法继续」）：
  * Mac 的门禁按输入框现值实时复算，迟到的文字会把「继续」放开；Windows 原先只看
@@ -2002,7 +1988,7 @@ let imeCheckRunning = false;
  */
 const voiceLateAccepted = ref(false);
 /**
- * 失败卡是否已展示（2026-12-12 客户现场：微信输入法出字 2.4–10 s，3 s 判定后
+ * 失败卡是否已展示（2026-12-12 客户现场：语音输入工具出字 2.4–10 s，3 s 判定后
  * 失败卡先弹出、10 s 后才被迟到文字翻案，用户看到的是"失败后又变通过"）。
  * `voice.no_transcript` 终态后先隐藏失败卡等 3 s，给迟到文字一个无声翻案窗口；
  * 其余失败码立即展示。判定与日志仍按 3 s 窗口记 no_transcript。
@@ -2086,10 +2072,6 @@ const voiceFailureCardPending = computed(() => {
 
 const voiceToolLabel = computed(() => {
   switch (stagedTool.value) {
-    case "doubao":
-      return t("豆包输入法");
-    case "wechat":
-      return t("微信输入法");
     case "vokie":
       return "Vokie";
     case "typeless":
@@ -2104,14 +2086,6 @@ const voiceToolLabel = computed(() => {
 /** Typeless 是点按触发：向导第⑥步的测试文案必须换成「按一下开始、再按一下结束」。 */
 const voiceToolTapMode = computed(() => stagedTool.value === "typeless");
 
-/**
- * 只有微信 / 豆包需要「先把输入法切到它」这一项（2026-10-13 现场要求）——
- * Vokie / 其他工具不依赖切换输入法，列出来只会造成误导。
- */
-const voiceToolNeedsIme = computed(
-  () => stagedTool.value === "wechat" || stagedTool.value === "doubao",
-);
-
 const voiceAudioText = computed(() => {
   const name =
     audioSnapshot.value?.selectedEndpointName ??
@@ -2125,8 +2099,18 @@ const voiceAudioText = computed(() => {
   });
 });
 
+/** 与后端 `custom_alt_usage` 同义：「其他工具 + 单个左/右 Alt」走设备级通道。 */
+function chordUsesDeviceAlt(chord: KeyChord | null): boolean {
+  return (
+    chord !== null &&
+    chord.keys.length === 1 &&
+    (chord.keys[0] === "left_alt" || chord.keys[0] === "right_alt")
+  );
+}
+
 function voiceAttemptInput(snapshot: RuntimeSnapshot): VoiceAttemptInput {
   const platform = snapshot.platform;
+  const tool = stagedTool.value ?? configuredTool.value;
   return {
     voiceState: platform.connection.voiceState,
     decodedSamples: platform.connection.decodedSamples,
@@ -2135,6 +2119,12 @@ function voiceAttemptInput(snapshot: RuntimeSnapshot): VoiceAttemptInput {
     queuedSamples: platform.audio.queuedSamples,
     audioLastError: platform.audio.lastError,
     generation: platform.connection.generation,
+    // 设备级通道未就绪时按键到不了工具：失败归因到"语音功能未就绪"，
+    // 不误导用户去查麦克风；其他链路（SendInput/点按）不受影响。
+    serviceReady:
+      tool === "other" && chordUsesDeviceAlt(currentHotkey.value)
+        ? snapshot.phoneVoiceBrokerReady !== false
+        : true,
   };
 }
 
@@ -2310,7 +2300,13 @@ async function settleVoiceManualInput(now: number): Promise<void> {
  */
 async function settleLateTranscript(): Promise<void> {
   const terminal = voiceResult.value;
-  if (!terminal || terminal.result === "passed" || terminal.code !== "voice.no_transcript") return;
+  if (
+    !terminal ||
+    terminal.result === "passed" ||
+    (terminal.code !== "voice.no_transcript" && terminal.code !== "voice.service_not_ready")
+  ) {
+    return;
+  }
   if (voiceLateAccepted.value || voiceLateRefusedManual) return;
   const id = voiceObservationId;
   let count: number | null = null;
@@ -2392,8 +2388,13 @@ async function pollVoiceTest(): Promise<void> {
   const serial = voiceAttemptSerial;
   try {
     if (tracker.state() === "terminal") {
-      // 迟到监视：只读输入框现值（不发快照 IPC）；仅「没看到文字」的失败可翻案。
-      if (voiceResult.value?.code === "voice.no_transcript" && !voiceLateAccepted.value) {
+      // 迟到监视：只读输入框现值（不发快照 IPC）；「没看到文字 / 语音功能未就绪」
+      // 两类失败都可被迟到文字翻案（工具可能只是晚一步上屏）。
+      if (
+        (voiceResult.value?.code === "voice.no_transcript" ||
+          voiceResult.value?.code === "voice.service_not_ready") &&
+        !voiceLateAccepted.value
+      ) {
         const late = voiceTestRef.value?.readValue() ?? "";
         if (late.trim() !== "") {
           await settleLateTranscript();
@@ -2473,7 +2474,6 @@ async function pollVoiceTest(): Promise<void> {
       }
       if (stateNow === "waiting_start" && frame.voiceState !== "idle") {
         // 语音键按下：与点输入框同一套检查——不是所选工具就用文字提醒（只查不切）。
-        void checkVoiceIme("voice_key");
       }
       if (frame.voiceState === "idle" && (stateNow === "streaming" || stateNow === "waiting_end")) {
         await settleVoiceManualInput(now);
@@ -2541,7 +2541,6 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
     const voiceAudioHealth = normalizeVoiceAudioHealth(
       props.runtime?.platform.connection.voiceAudioHealth,
     );
-    // 豆包语音由设备级语音服务承载（2026-12-05），失败解释不再参考捕获开关状态。
     voiceFailureMessage.value = voiceFailureText(
       code,
       voiceAudioHealth,
@@ -2581,7 +2580,9 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
   });
   if (terminal.result !== "passed") {
     voiceIdleAfterFailure = voiceLastObservedVoiceState === "idle";
-    if (terminal.code !== "voice.no_transcript") {
+    const lateCandidate =
+      terminal.code === "voice.no_transcript" || terminal.code === "voice.service_not_ready";
+    if (!lateCandidate) {
       // 失败卡期间再按遥控器语音键 = 自动重开一轮（2026-12-06 现场，见
       // maybeRearmAfterFailure）：清空输入框（旧文字不得复用为下一轮的转写）、
       // 保留轮询监视新的语音会话。失败文案对每种失败都写着「再试一次」，
@@ -2657,51 +2658,6 @@ async function onVoiceInput(): Promise<void> {
 
 function onVoiceBoxFocus(): void {
   voiceFocused.value = true;
-  // 点输入框时查一次输入法，不对就用文字提醒（2026-10-13 现场：用户按语音键却出不了字，
-  // 常见原因就是当前会话的输入法不是他选的那个工具）。**只查不切**——自动切换已按
-  // Andy 2026-10-13 的决定去掉。
-  void checkVoiceIme("focus");
-}
-
-/**
- * 输入法**只读检查 + 文字提醒**（2026-10-13 现场定稿，Andy 明确要求去掉自动切换）：
- * 在用户真正动手的那两个点上（点输入框、按语音键）查一次当前输入法是不是所选工具，
- * 不是就用文字告诉他怎么切——而不是让用户对着"语音没出字"猜原因，也不动用户的输入法。
- *
- * fail-open：读不到输入法状态（老系统/TSF 不可用）时**不提示**，绝不瞎报。
- */
-async function checkVoiceIme(trigger: "focus" | "voice_key"): Promise<void> {
-  if (imeCheckRunning) return;
-  imeCheckRunning = true;
-  try {
-    const status = await getImeStatus();
-    const expected = status.expected ?? "";
-    const active = status.active ?? "";
-    if (!status.detected || !expected || status.matchesExpected === null) {
-      imeHint.value = "";
-      reportStepAction("voice_test", "ime_check", "unknown", { detail: trigger });
-      return;
-    }
-    if (status.matchesExpected) {
-      imeHint.value = "";
-      reportStepAction("voice_test", "ime_check", "passed", { detail: trigger });
-      return;
-    }
-    imeHint.value = active
-      ? t("输入法还没切到“{expected}”：现在系统里选的是“{active}”。请在桌面右下角把输入法切成“{expected}”，或者回到上一步改选你的工具。", {
-          expected,
-          active,
-        })
-      : t("输入法还没切到“{expected}”。请在桌面右下角把输入法切成“{expected}”，或者回到上一步改选你的工具。", {
-          expected,
-        });
-    reportStepAction("voice_test", "ime_check", "failed", { detail: `${trigger}_mismatch` });
-  } catch {
-    imeHint.value = "";
-    reportStepAction("voice_test", "ime_check", "unknown", { detail: `${trigger}_error` });
-  } finally {
-    imeCheckRunning = false;
-  }
 }
 
 function onVoiceBoxBlur(): void {
@@ -2840,8 +2796,6 @@ async function retryVoiceTest(): Promise<void> {
             v-else-if="step === 'voice_tool'"
             :tool="stagedTool"
             :hotkey-label="hotkeyLabel"
-            :conflict="stagedTool === 'doubao' && vokie?.running === true"
-            :typeless-running="stagedTool === 'doubao' && typelessRunning"
             :vokie="vokie"
             :vokie-busy="vokieBusy"
             :typeless="typeless"
@@ -2876,9 +2830,8 @@ async function retryVoiceTest(): Promise<void> {
             :tool-label="voiceToolLabel"
             :hotkey-text="hotkeyLabel"
             :audio-text="voiceAudioText"
-            :show-ime-checklist="voiceToolNeedsIme"
-            :ime-hint="imeHint"
             :tap-mode="voiceToolTapMode"
+            :input-method-hint="stagedTool === 'other'"
             @input="onVoiceInput"
             @focus="onVoiceBoxFocus"
             @blur="onVoiceBoxBlur"

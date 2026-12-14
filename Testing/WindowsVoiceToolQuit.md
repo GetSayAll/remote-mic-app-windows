@@ -25,8 +25,6 @@
 | --- | --- | --- | --- |
 | Q1 | Typeless 面板的 Vokie 冲突 | 选择 Typeless，Vokie 正在运行；点「退出 Vokie」 | 先出现确认文案；点「取消」后 Vokie 仍在运行、冲突卡保留 |
 | Q2 | 确认退出 Vokie | 同 Q1，点「确认退出」 | Vokie 退出；冲突卡消失；日志 `voice_input_tool feature=vokie action=quit ... terminal_result=passed matched=N terminated=N` |
-| Q3 | 豆包面板的 Vokie 冲突 | 选择豆包，Vokie 正在运行；确认退出 | 与 Q2 相同；豆包面板的 Vokie 警告消失 |
-| Q4 | 豆包面板的 Typeless 冲突 | 选择豆包，Typeless 正在运行；确认退出 Typeless | 所有 `Typeless.exe` 进程退出；警告消失；日志 `feature=typeless action=quit ...` |
 | Q5 | 权限不足 | 以管理员身份运行 Vokie / Typeless（或另一用户）后点确认退出 | 显示「没有权限退出，请从任务栏或任务管理器手动退出。」；应用不崩溃、冲突卡保留 |
 | Q6 | 多进程 / 部分失败 | Typeless 有多个同名进程时退出 | `terminated` 覆盖全部进程；仍有残留时保留冲突卡并提示手动退出 |
 | Q7 | 点按钮时已经退出 | Vokie / Typeless 在点击前自行退出 | 返回 `matched=0`；重新检测后冲突卡消失，不误报其他进程 |

@@ -1,7 +1,7 @@
 //! 按键宿主进程：LL 键盘钩子的宿主（与主进程分居两个进程）。
 //!
 //! 根因与设计见 `Bugs/2026-10-04-ll-hooks-break-in-app-ime-voice.md`：
-//! "前台根窗口的进程 == LL 钩子所在进程"时，豆包语音热键在该窗口失效；
+//! "前台根窗口的进程 == LL 钩子所在进程"时，语音输入工具的语音热键在该窗口失效；
 //! 因此钩子必须由**不拥有前台窗口的独立进程**承载。
 //!
 //! 结构（"哑中继"）：宿主只做机械部分（钩子安装/消息泵/链头 bump/IPC 搬运），
@@ -16,7 +16,7 @@
 //! - app→host: `BUMP`（抑制器钩子链头 bump；语音会话开始时请求）
 //! - app→host: `BYE`（宿主退出，退出码 0）
 //! - host→app: `ASK id=<n> kind=f5 dir=down|up` → app→host: `VERDICT id=<n> swallow=0|1`
-//! - host→app: `EVENT kind=wetype extra=<hex>`（微信输入法存活标记，被动计数）
+//! - host→app: `EVENT kind=voice extra=<hex>`（语音输入工具存活标记，被动计数）
 //! - host→app: `HOOK kind=f5 installed=0|1 [reason=<token>]`（安装结果，仅日志）
 //!
 //! 失败语义：宿主缺席/握手失败 → 主进程照常运行（等同既有"钩子安装失败"的
@@ -36,8 +36,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, SetTimer,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_INJECTED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG,
+    PM_NOREMOVE, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
 };
 
 /// 宿主模式 argv 开关（`sayall-windows-app.exe --sayall-key-host --port N --token T`）。
@@ -200,10 +200,6 @@ impl Wire {
         )
     }
 
-    fn send_wetype_event(&self, extra: u64) {
-        let _ = self.send_line(&format!("EVENT kind=wetype extra={extra:x}"));
-    }
-
     fn deliver_verdict(&self, id: u64, swallow: bool) {
         let sender = self
             .pending
@@ -257,15 +253,12 @@ unsafe extern "system" fn suppressor_hook_proc(
         let message = wparam.0 as u32;
         if matches!(message, 0x0100 | 0x0104 | 0x0101 | 0x0105) {
             let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-            let injected = kb.flags.contains(LLKHF_INJECTED);
             if let Some(wire) = HOST_WIRE.get() {
                 if kb.vkCode == crate::key_suppressor::VK_F5 {
                     let is_key_up = matches!(message, 0x0101 | 0x0105);
                     if wire.ask_f5(!is_key_up, ASK_TIMEOUT) {
                         return LRESULT(1);
                     }
-                } else if crate::key_suppressor::is_wetype_marker(kb.vkCode, injected) {
-                    wire.send_wetype_event(kb.dwExtraInfo as u64);
                 }
             }
         }
@@ -865,14 +858,6 @@ impl KeyHostHandle {
                                 if swallow { 1 } else { 0 }
                             ));
                         }
-                    } else if let Some(rest) = command.strip_prefix("EVENT ") {
-                        if let Some(extra) = parse_wetype_event(rest) {
-                            let _ = crate::key_suppressor::handle_host_message(
-                                crate::key_suppressor::HostSuppressorMessage::WetypeMarker {
-                                    extra,
-                                },
-                            );
-                        }
                     } else if command.starts_with("HOOK ") {
                         if command.contains("kind=gate") {
                             let installed = command.contains("installed=1");
@@ -972,15 +957,6 @@ impl KeyHostHandle {
             }
         }
     }
-}
-
-fn parse_wetype_event(rest: &str) -> Option<u64> {
-    for part in rest.split_whitespace() {
-        if let Some(value) = part.strip_prefix("extra=") {
-            return u64::from_str_radix(value, 16).ok();
-        }
-    }
-    None
 }
 
 /// 解析 `key=<value>` 字段（十进制）。
@@ -1438,15 +1414,6 @@ mod tests {
         assert_eq!(Some((8, false)), parse_verdict("id=8 swallow=0"));
         assert_eq!(None, parse_verdict("id=9 swallow=x"));
         assert_eq!(None, parse_verdict("swallow=1"));
-    }
-
-    #[test]
-    fn parse_wetype_event_extra_hex() {
-        assert_eq!(
-            Some(0x5754_5950),
-            parse_wetype_event("kind=wetype extra=57545950")
-        );
-        assert_eq!(None, parse_wetype_event("kind=wetype"));
     }
 
     #[test]

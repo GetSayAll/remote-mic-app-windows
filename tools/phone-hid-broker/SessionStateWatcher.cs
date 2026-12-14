@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 // (measured: locked -> present, unlocked -> absent). Poll 1 s; transitions drive:
 //   locked   -> abort the in-flight session (release key, keep service alive)
 //   unlocked -> submit a redundant key-up: edges sent while locked go to the secure
-//               desktop and are invisible to user-session hooks (Doubao would keep the
+//               desktop and are invisible to user-session hooks (voice would keep the
 //               voice bar stuck), so the release must be re-sent after unlock.
 internal sealed class SessionStateWatcher : IDisposable
 {

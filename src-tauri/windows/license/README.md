@@ -13,7 +13,7 @@ NSIS 的 `LicenseData` 在 Unicode 安装器中无法可靠识别无 BOM 的 UTF
 
 ## 更新流程
 
-Mac 仓库更新 `packaging/doubao-driver/distribution/Resources/{zh-Hans,en}.lproj/License.txt`
+Mac 仓库更新 `packaging/virtual-mic-driver/distribution/Resources/{zh-Hans,en}.lproj/License.txt`
 后，在 Windows 仓库重新同步两份快照、更新 `license.lock.json` 的 `updated`、`source_commit`
 和哈希，然后运行：
 

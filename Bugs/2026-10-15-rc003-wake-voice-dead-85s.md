@@ -1,6 +1,6 @@
 # RC003 睡眠唤醒后语音键失效约 85 秒（issue #264）
 
-- 现场：v1.0.0（`a4c1311`），Windows 10.0.26300 x64，RC003 + 全按键支持开启 + 豆包输入法
+- 现场：v1.0.0（`a4c1311`），Windows 10.0.26300 x64，RC003 + 全按键支持开启 + 指定输入法 A
 - 报障：<https://github.com/GetSayAll/remote-mic-app-windows/issues/264>
 - 处理：2026-10-20，分支 `fix/rc003-wake-fast-recover`
 
@@ -89,7 +89,7 @@
   ever_active=true` → `capture_resumed recover_attempts=1`，总时长应显著小于 60 秒。
 - **阴性对照**：宿主未被重建的正常唤醒必须 0 次 `capture_recover`（防"每次睡醒都重起
   一次助手"）。
-- 门禁修复只让状态诚实；豆包用户在这次失效窗口内仍不可用（豆包按设计丢弃注入键），
+- 门禁修复只让状态诚实；输入法 A用户在这次失效窗口内仍不可用（输入法 A按设计丢弃注入键），
   恢复速度只能靠第 2 条。
 - 助手侧"agent 丢失后自己 re-resolve/re-inject"仍是后续候选（可把 14 秒再压到秒级，
   并消掉 `/end` 后端口仍被旧实例占用导致的 `listen_retry address_in_use`）。

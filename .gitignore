@@ -107,3 +107,11 @@ hardware/RC003/evidence/helper-run.log
 # 本地出包的临时前端产物（safe-delete 守卫绕法），不入库
 dist-build/
 dist-build-*/
+
+# 本机出包/审计的临时工作目录与一次性文件，不入库
+.build/
+.license-*.tmp.txt
+/src-tauri/tauri.source-binding-test.json
+# 构建脚本曾把 CARGO_TARGET_DIR 指到 src-tauri/AGENTS.md/（cargo 缓存目录）；
+# 尾部斜杠只忽略同名目录，不影响将来真正的 AGENTS.md 文件。
+/src-tauri/AGENTS.md/

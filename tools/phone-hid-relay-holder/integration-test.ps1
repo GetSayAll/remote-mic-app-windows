@@ -102,7 +102,7 @@ try {
         Start-Sleep -Milliseconds 150
     }
     $negPid = [int](Select-String -LiteralPath $negativeLog -Pattern "holder=ready pid=(\d+)").Matches[0].Groups[1].Value
-    $negConnect = "[IO.Pipes.NamedPipeClientStream]::new('.', 'SayAll.PhoneDoubao.v1." + $negPid + "', [IO.Pipes.PipeDirection]::InOut).Connect(3000)"
+    $negConnect = "[IO.Pipes.NamedPipeClientStream]::new('.', 'SayAll.PhoneVoice.v1." + $negPid + "', [IO.Pipes.PipeDirection]::InOut).Connect(3000)"
     $negChild = Start-Process -FilePath $fakeApp -ArgumentList @('-NoProfile', '-Command', $negConnect) -PassThru -WindowStyle Hidden
     $negLimit = [DateTime]::UtcNow.AddSeconds(8)
     $rejected = $false
@@ -123,8 +123,8 @@ try {
     Wait-HolderLog "holder=ready pid=(\d+)" 20 | Out-Null
     $readyLine = (Select-String -LiteralPath $holderLog -Pattern "holder=ready pid=(\d+)").Matches[0].Groups[1].Value
     $holderPid = [int]$readyLine
-    $appName = "SayAll.PhoneDoubao.v1.$holderPid"
-    $relayName = "SayAll.PhoneDoubaoRelay.v1.$holderPid"
+    $appName = "SayAll.PhoneVoice.v1.$holderPid"
+    $relayName = "SayAll.PhoneVoiceRelay.v1.$holderPid"
 
     # 1) executor #1 attaches and completes the token hello.
     $execLog = Join-Path $root "executor.log"

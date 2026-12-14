@@ -99,7 +99,7 @@
   向导内的"直接切"做成**实验开关**（`%LOCALAPPDATA%\SayAll\ime-inline-switch.ini` 或
   `SAYALL_IME_INLINE_SWITCH=1`，日志 `ime_inline_switch enabled=true` /
   `ime_activation scope=wizard_inline`），Andy 已确认先装包试一次再决定保留或撤掉。
-- 文案定稿：核对卡第一项「输入法切到“<工具名>”。」（仅微信 / 豆包）、麦克风一项补"语音输入设置"。
+- 文案定稿：核对卡第一项「输入法切到“<工具名>”。」（仅微信 / 输入法 A）、麦克风一项补"语音输入设置"。
 - **实验结论（2026-10-13 真机，同一晚）**：装了带开关的包、⑤步点输入框（前台是应用自己）——
   **输入法切得过去、页面没有闪/没有重载、按语音键后文字正常进输入框**。
   据此把"向导内直接切"从实验路径收成**正式路径**（删掉开关与 `ensure_ime_for_tool_inline`，

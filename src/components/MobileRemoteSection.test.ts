@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   startPhoneRemoteWeb: vi.fn(),
   stopPhoneRemoteWeb: vi.fn(),
   openIOSAppStore: vi.fn(),
-  iosAppStoreUrl: vi.fn(() => "https://apps.apple.com/app/sayall/id6797208067"),
+  iosAppStoreUrl: vi.fn(() => "https://apps.apple.com/cn/app/sayall/id6797208067"),
 }));
 
 vi.mock("../lib/bridge", async (importOriginal) => {
@@ -76,35 +76,23 @@ describe("MobileRemoteSection", () => {
     privateWrapper.unmount();
   });
 
-  it("shows the membership gate on both rows and opens the mini-program dialog", async () => {
-    mocks.startPhoneRemoteWeb.mockResolvedValue(
-      snapshot({
-        membership: "plus_required",
-        web: {
-          state: "plus_required",
-          expiresAt: null,
-          deviceName: null,
-          miniProgramCode: "data:image/png;base64,PLUS",
-        },
-      }),
-    );
+  it("shows the membership gate on both rows and routes both to the membership page", async () => {
     const wrapper = mount(MobileRemoteSection, {
       props: { snapshot: snapshot({ membership: "plus_required" }) },
     });
     const buttons = wrapper.findAll(".mobile-action");
     expect(buttons).toHaveLength(2);
     expect(buttons[0].text()).toContain("点击开通会员功能");
-    expect(buttons[1].text()).toContain("查看");
+    expect(buttons[1].text()).toContain("点击开通会员功能");
     await buttons[0].trigger("click");
-    expect(wrapper.emitted("navigate")?.[0]).toEqual(["membership"]);
-    expect(mocks.startPhoneRemoteIos).not.toHaveBeenCalled();
     await buttons[1].trigger("click");
-    await flushPromises();
-    expect(wrapper.find(".mini-program-dialog").exists()).toBe(true);
-    expect(wrapper.text()).toContain("需要 Plus");
-    expect(wrapper.find(".mini-program-code").attributes("src")).toContain(
-      "data:image/png",
-    );
+    expect(wrapper.emitted("navigate")).toEqual([
+      ["membership"],
+      ["membership"],
+    ]);
+    expect(mocks.startPhoneRemoteIos).not.toHaveBeenCalled();
+    expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+    expect(wrapper.find(".mini-program-dialog").exists()).toBe(false);
   });
 
   it("shows the iOS QR only after connecting and hides it after cancelling", async () => {
@@ -337,14 +325,14 @@ describe("MobileRemoteSection", () => {
     expect(wrapper.text()).toContain("等待扫码");
   });
 
-  it("asks for sign-in without generating a code", async () => {
+  it("routes a signed-out user to membership without generating a code", async () => {
     const wrapper = mount(MobileRemoteSection, {
       props: { snapshot: snapshot({ membership: "sign_in_required" }) },
     });
     await wrapper.findAll(".mobile-action")[1].trigger("click");
     await flushPromises();
     expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain("需要登录");
+    expect(wrapper.emitted("navigate")?.[0]).toEqual(["membership"]);
     expect(wrapper.find(".mini-program-code").exists()).toBe(false);
   });
 

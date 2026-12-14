@@ -78,6 +78,73 @@ foreach (var (frames, repliesTail, expected) in new[] {
 }
 Console.WriteLine("Relay protocol tests passed");
 
+// D2 × UIPI 动作注入通道（2026-12-13）：请求 = T + mods + hold + count + usages；
+// 成功回 K、busy/违规回 E；提交保持 slot 串行，finally 必须释放。
+{
+    var tap = "T" + "\u0001" + "\u0028" + "\u0001" + "\u0017";
+    using var slot = new SemaphoreSlim(1, 1);
+    using var io = new ScriptedStream(tap);
+    var events = new List<string>();
+    var outcome = await ActionInjection.ServeAsync(io, slot,
+        (request, release) => events.Add(release
+            ? "up"
+            : $"down:mods=0x{request.Modifiers:X2}:usages={string.Join("+", request.Usages.Select(u => u.ToString("X2")))}:hold={request.HoldMs}"),
+        CancellationToken.None, _ => { });
+    if (outcome != "upstream" || io.Replies != "K" || slot.CurrentCount != 1)
+        throw new Exception($"inject tap outcome: {outcome} replies={io.Replies}");
+    if (string.Join(",", events) != "down:mods=0x01:usages=17:hold=40,up")
+        throw new Exception("inject tap events: " + string.Join(",", events));
+
+    using (var busy = new SemaphoreSlim(0, 1))
+    using (var io2 = new ScriptedStream(tap)) {
+        var touched = false;
+        var busyOutcome = await ActionInjection.ServeAsync(io2, busy,
+            (_, _) => touched = true, CancellationToken.None, _ => { });
+        if (busyOutcome != "upstream" || io2.Replies != "E" || touched)
+            throw new Exception("inject busy was not rejected: " + io2.Replies);
+    }
+
+    foreach (var (commands, expectedOutcome, expectedReplies) in new[] {
+        ("Z", "protocol", "E"),
+        ("T" + "\u0000" + "\u0028" + "\u0007", "protocol", "E"),
+        ("T" + "\u0000" + "\u0028" + "\u0000", "protocol", "E"),
+    }) {
+        using var slot3 = new SemaphoreSlim(1, 1);
+        using var io3 = new ScriptedStream(commands);
+        var submitCalls = 0;
+        var violation = await ActionInjection.ServeAsync(io3, slot3,
+            (_, _) => submitCalls++, CancellationToken.None, _ => { });
+        if (violation != expectedOutcome || io3.Replies != expectedReplies || submitCalls != 0)
+            throw new Exception($"inject violation outcome for {commands}: {violation} {io3.Replies}");
+    }
+
+    // 仅修饰键（RightAlt）也是合法 tap：mods=0x40、usages 为空。
+    using (var slot4 = new SemaphoreSlim(1, 1))
+    using (var io4 = new ScriptedStream("T" + "\u0040" + "\u0028" + "\u0000")) {
+        var mods = 0;
+        var count = -1;
+        await ActionInjection.ServeAsync(io4, slot4,
+            (request, release) => { if (!release) { mods = request.Modifiers; count = request.Usages.Length; } },
+            CancellationToken.None, _ => { });
+        if (io4.Replies != "K" || mods != 0x40 || count != 0)
+            throw new Exception("inject modifier-only tap failed");
+    }
+
+    // 提交抛错：必须回 E 且始终释放（虚拟键盘绝不停在按下态）、槽位归还。
+    using (var slot5 = new SemaphoreSlim(1, 1))
+    using (var io5 = new ScriptedStream(tap)) {
+        var calls = new List<bool>();
+        var failureOutcome = await ActionInjection.ServeAsync(io5, slot5,
+            (_, release) => { calls.Add(release); if (!release) throw new InvalidOperationException("boom"); },
+            CancellationToken.None, _ => { });
+        if (failureOutcome != "upstream" || io5.Replies != "E" || slot5.CurrentCount != 1)
+            throw new Exception($"inject failure path ack/slot wrong: {failureOutcome} {io5.Replies}");
+        if (calls.Count < 2 || calls[0] || !calls[1])
+            throw new Exception("inject failure path did not release the key");
+    }
+    Console.WriteLine("Action injection protocol tests passed");
+}
+
 // Lock/sleep interlock: aborting the SessionGate mid-hold must release the key and free
 // the slot, then the SAME link keeps serving the next session (gate re-arms).
 {
@@ -139,6 +206,31 @@ Console.WriteLine("Relay protocol tests passed");
         if (File.Exists(allow)) File.Delete(allow);
     }
     Console.WriteLine("Relay server auth tests passed");
+}
+
+// 设备级提交串行化（2026-12-14 客户现场）：语音按住/松开、动作注入与锁屏
+// 恢复补发来自不同线程；并发提交会让 HID 报告交错，极端时以"按下"收尾，
+// 留下粘住的 Alt（键盘字母全部变成 Alt 组合）。闸门必须保证提交不重叠。
+{
+    var gate = new SubmitGate();
+    var inside = 0;
+    var overlapped = false;
+    var workers = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            gate.Run(() =>
+            {
+                inside++;
+                if (inside != 1) overlapped = true;
+                Thread.Sleep(1);
+                inside--;
+            });
+        }
+    })).ToArray();
+    await Task.WhenAll(workers);
+    if (overlapped) throw new Exception("submit gate: concurrent submits overlapped");
+    Console.WriteLine("Submit gate serialization tests passed");
 }
 return 0;
 

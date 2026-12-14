@@ -94,11 +94,13 @@ describe("映射格方向箭头视觉重量", () => {
 });
 
 // 2026-11-06 Andy：侧栏左上角 SayAll 与设置页左上角「无线麦 SayAll」要和 Mac
-// 用同一套品牌字（Oxanium SemiBold 16 / 18）。字体文件缺失或选择器回退时这里会红。
-describe("品牌字体（Oxanium SemiBold）", () => {
+// 用同一套品牌字（Oxanium 16 / 18）。字体文件缺失或选择器回退时这里会红。
+// 2026-12-12：换成 600–800 可变字重；标题里的 SayAll 用真 Bold 对齐相邻中文粗体。
+describe("品牌字体（Oxanium）", () => {
   it("@font-face 指向随包字体，并暴露品牌字体变量", () => {
     expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"Oxanium"/);
-    expect(css).toMatch(/@font-face\s*\{[^}]*url\("\/fonts\/oxanium-semibold\.ttf"\)/);
+    expect(css).toMatch(/@font-face\s*\{[^}]*url\("\/fonts\/oxanium-wght\.ttf"\)/);
+    expect(css).toMatch(/@font-face\s*\{[^}]*font-weight:\s*600 800/);
     expect(css).toMatch(/--font-brand:\s*"Oxanium"/);
   });
 
@@ -112,7 +114,7 @@ describe("品牌字体（Oxanium SemiBold）", () => {
   });
 
   it("字体文件与 OFL 许可随包存在", () => {
-    const font = readFileSync(join(process.cwd(), "public", "fonts", "oxanium-semibold.ttf"));
+    const font = readFileSync(join(process.cwd(), "public", "fonts", "oxanium-wght.ttf"));
     // TrueType 文件头；只校验类型和最低体量，避免把损坏/占位文件当字体。
     expect([...font.subarray(0, 4)]).toEqual([0, 1, 0, 0]);
     expect(font.length).toBeGreaterThan(20_000);

@@ -1,7 +1,6 @@
 /**
  * 第⑥步失败卡文案（2026-10-14 现场；2026-12-05 移除捕获状态分流）：
  * `voice.no_transcript` 只在音频完整度降级时给专门解释（2026-10-24 蓝牙共存）；
- * 豆包语音由设备级语音服务承载，失败解释不再参考「全按键支持」的捕获状态。
  */
 import { describe, expect, it } from "vitest";
 import { voiceAudioDegradedText } from "../lib/voice-audio-health";
@@ -26,6 +25,12 @@ describe("voiceFailureText（失败解释只看音频完整度）", () => {
     expect(
       voiceFailureText("voice.input_target_not_ready", "unknown", true),
     ).toContain("再按一下遥控器语音键");
+  });
+
+  it("service_not_ready：指向重新运行安装包，不再误导为键盘输入", () => {
+    const text = voiceFailureText("voice.service_not_ready", "unknown");
+    expect(text).toContain("重新运行无线麦 SayAll 安装包");
+    expect(text).not.toContain("键盘");
   });
 
   it("Typeless 点按模式：no_transcript 给出 Typeless 专属排查句", () => {

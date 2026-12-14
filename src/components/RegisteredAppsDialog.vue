@@ -271,7 +271,17 @@ onMounted(() => {
 .picker-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .picker-header h3 { margin: 0; font-size: 21px; line-height: 1.2; letter-spacing: -0.3px; }
 .picker-subtitle { margin: 5px 0 0; color: var(--muted); font-size: 12.5px; }
-.picker-close { width: 32px; height: 32px; padding: 0; flex: 0 0 auto; font-size: 22px; }
+.picker-close {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  line-height: 1;
+}
 
 .picker-methods {
   display: grid;

@@ -37,4 +37,14 @@ cargo run --locked -p sayall-windows --example siri_remote_probe -- hid 30 0
 - `hid_open_read` 失败时记录错误码和集合类型。注册成功但 `no_reports` 时，区分接口访问、系统占有和设备是否已开始发报。这个基线探针不会启动设备的厂商专用报告模式。
 - 公开记录仅包含探针的摘要行和人工观察。探针不保存报告字节、语音、触摸坐标、设备路径或蓝牙地址。[日志规范](../LOGGING.md)
 
-Windows 真机结果记录为 `passed`、`failed` 或 `deferred`。当前为 `deferred`。
+## 2026-12-11 真机结果
+
+环境：Windows 11（10.0.26300）、MediaTek Bluetooth Adapter、一只 A2854、普通用户权限，测试提交 `f30f7255`。
+
+| 检查 | 结果 | 观测 |
+| --- | --- | --- |
+| 配对广播与配对 | `passed` | 配对模式下收到 Apple 厂商数据以 `07 0D 02 15 03 02` 开头、携带 HID 服务 `0x1812` 的可连接广播，布局与参考实现一致。系统完成 BLE 配对（加密保护级别）。 |
+| 系统 HID（raw 模式） | `failed` | HID over GATT 驱动启动失败：`hidbthle.inf` / `mshidumdf`，Code 10，状态 `0xC00000B9`。探针输出 `collection_count=0`、`no_candidate_collection`。重新配对（加密）后复现。 |
+| 应用直连 GATT | `failed` | `0x1812` 与 `0x181E` 特征查询返回 `AccessDenied`（系统占用）。厂商服务 `8341f2b4-…` 可读，其通知特征 `30e69638-…` 可订阅，但持续按键与触摸操作 45 秒内收到 0 条通知。 |
+
+结论：本机普通用户权限下，按键、触摸和语音三项均无法通过公开接口取得报告，判定 `failed`。未覆盖：重启后的驱动状态、其他 Windows 版本、其他蓝牙适配器，以及需要厂商私有握手的通道。

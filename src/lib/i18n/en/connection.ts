@@ -1,6 +1,12 @@
 // English strings for connection. Key = exact Chinese source passed to t().
 export default {
   // 通用操作失败（原始 IPC/后端错误只进控制台）
+  "未捕获到按键，请重新录入。": "No keys captured. Try recording again.",
+  "检测中…": "Checking…",
+  "请确保语音输入工具使用相同的快捷键，并避免与其他应用冲突。": "Use the same shortcut in your voice input tool and avoid conflicts with other apps.",
+  "如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。":
+    "If you use an input method for voice input, switch to it manually first, or turn on its global shortcut or global voice activation in its settings.",
+  "Vokie 没有运行：按住遥控器语音键不会唤起它。打开 Vokie 后再试。": "Vokie is not running. Open Vokie and try again.",
   "操作没有完成，请稍后重试。": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",
   "遥控器没有响应这台电脑": "The remote is not responding to this PC",
@@ -13,9 +19,7 @@ export default {
   "语音设备出现问题，请稍后重试。": "There is an audio device problem. Try again later.",
 
   // 输入工具卡片与状态胶囊
-  "豆包输入法": "Doubao",
   "按住语音键说话，松开出字": "Hold the voice button, speak, then release to insert text",
-  "微信输入法": "WeType",
   "用默认语音键，最省事": "Uses the default voice trigger key; simplest option",
   "Vokie": "Vokie",
   "遥控器按住说话，移动端支持点按": "Remote: hold to talk; mobile: tap support",
@@ -59,8 +63,6 @@ export default {
     "No running app was found. Click “Check again”.",
   "退出失败，请从任务栏或任务管理器手动退出。":
     "Could not quit it. Quit it from the taskbar or Task Manager.",
-  "检测到 Typeless 正在运行：它和豆包都用右 Alt，豆包收不到语音键。要用豆包，请先退出 Typeless。":
-    "Typeless is running. It and Doubao both use Right Alt, so Doubao cannot receive the voice button. Quit Typeless before using Doubao.",
   "检测到 Typeless 正在运行：它和 Vokie 都用右 Alt，Vokie 收不到语音键。要用 Vokie，请先退出 Typeless。":
     "Typeless is running. It and Vokie both use Right Alt, so Vokie cannot receive the voice button. Quit Typeless before using Vokie.",
   "Typeless 本身只认“按一下开始、再按一下结束”，无线麦会替你发两次右 Alt 点按；请先把 Typeless 的“语音输入”改为右 Alt。用遥控器时按住说话即可。":
@@ -82,12 +84,6 @@ export default {
     "Voice trigger key is off. The voice button only sends voice.",
   "检测到仍有按住的按键，请先松开所有按键；松开后即可按新组合，录入将自动开始":
     "Some keys are still held down. Release all keys first; recording starts automatically once they are released.",
-  "你按下的组合触发了微信输入法的语音（按键被其拦截，内容无法读取），已按微信输入法语音键默认值 左 Ctrl + 左 Win 生效。此快捷键需与微信输入法语音键一致；若你修改过微信输入法的语音键，请在微信输入法设置中查看后重新录入对应组合":
-    "The keys you pressed triggered WeType voice (the IME intercepted them, so the combination could not be read). Applied the WeType default voice shortcut, Left Ctrl + Left Win. This shortcut must match the WeType voice shortcut; if you changed that key, check it in WeType settings and record the matching combination again.",
-  "本次未捕获到任何按键。微信输入法会拦截它自己的语音键（默认 左 Ctrl + 左 Win），本次也未观测到语音被触发；请重试，或直接选择上方工具卡片使用固定组合":
-    "No keys were captured. WeType intercepts its own voice shortcut (default Left Ctrl + Left Win), and no voice trigger was observed this time. Try again, or pick a tool card above to use a fixed shortcut.",
-  "。注意：按住说话会把该组合注入系统来唤起微信输入法语音，若与微信输入法语音键不一致将无法生效":
-    ". Note: hold-to-talk injects this combination to trigger WeType voice; if it does not match the WeType voice shortcut, it will not work.",
   "选与你输入工具里一致的语音键：":
     "Choose the voice trigger key that matches your input tool:",
   "请按下你输入工具当前设置的语音键（也可单独按一个修饰键）；按 Esc 取消":
@@ -97,27 +93,16 @@ export default {
   "录入中…（按 Esc 取消）": "Recording… (Esc to cancel)",
   "自定义组合键": "Custom shortcut",
   "自定义组合键（暂未开放）": "Custom shortcut (not available yet)",
-  "避免其他 App 使用同一个快捷键（Vokie、Chatterfly 这类语音工具会抢在输入法前面）。按住语音键时，如果当前输入法还不是你选的工具，可能需要再按住一次才能正常使用。":
-    "Avoid using the same shortcut in other apps (voice tools such as Vokie and Chatterfly grab it before the input tool). While holding the voice button, if the current input tool is not the one you selected, you may need to hold it once more.",
-
-  // Vokie 面板
   "已打开 Vokie 官网；安装后点“重新检测”。":
     "Opened the Vokie website. After installing, click “Check again”.",
   "Vokie 已在运行。": "Vokie is running.",
   "还没检测到 Vokie 在运行；如果它已经打开，点“重新检测”。":
     "Vokie is not running yet. If you have already opened it, click “Check again”.",
   "已打开 Vokie；正在等待它启动…": "Opened Vokie. Waiting for it to start…",
-  "检测到 Vokie 正在运行：它和豆包用的是同一个快捷键（右 Alt），按住遥控器语音键可能唤起 Vokie。要用豆包，请先退出 Vokie。":
-    "Vokie is running. It uses the same shortcut as Doubao (Right Alt), so holding the remote's voice button may open Vokie. To use Doubao, quit Vokie first.",
   "没有检测到 Vokie。先安装，再回来设置。":
     "Vokie was not found. Install it, then come back to set it up.",
   "打开官网 vokie.com": "Open vokie.com",
-  "Vokie 没有运行：按住遥控器语音键不会唤起它（如果豆包输入法正在使用，出现的是豆包语音条）。打开 Vokie 后再试。":
-    "Vokie is not running: holding the remote's voice button will not open it (if Doubao is in use, the Doubao voice bar appears instead). Open Vokie and try again.",
   "打开 Vokie": "Open Vokie",
-  "检测中…": "Checking…",
-
-  // Typeless 面板（2026-11-29：Vokie 优先级最高；豆包与 Typeless 冲突）
   "Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。":
     "Vokie is running and will take over Typeless's voice button. Quit Vokie first.",
   "没有检测到 Typeless。先安装，再回来设置。":
@@ -132,10 +117,6 @@ export default {
   "已打开 Typeless；正在等待它启动…": "Opened Typeless. Waiting for it to start…",
   "还没检测到 Typeless 在运行；如果它已经打开，点“重新检测”。":
     "Typeless is not running yet. If you have already opened it, click “Check again”.",
-  "Vokie 的优先级最高：它运行时，即使 Typeless 也开着，右 Alt 仍由 Vokie 响应；用 Typeless 时请先退出 Vokie。豆包和 Typeless / Vokie 都会抢同一个右 Alt，用豆包时这两者都要退出。":
-    "Vokie has the highest priority: while it runs, even if Typeless is also open, Right Alt still goes to Vokie; quit Vokie before using Typeless. Doubao competes with Typeless and Vokie for the same Right Alt, so quit both before using Doubao.",
-
-  // 遥控器连接
   "最近一次语音可能不完整": "The last voice session may have been incomplete",
   "可以换一个 USB 接口再试": "Try another USB port",
   "如果遥控器是通过外接 USB 蓝牙适配器连接的，换一个 USB 2.0 接口再试（通常是黑色接口）；部分 USB 3.0 接口会干扰蓝牙。换好后重新插拔适配器，应用会继续自动重试。":
@@ -230,19 +211,12 @@ export default {
   "右 Alt": "Right Alt",
   "左 Ctrl": "Left Ctrl",
   "左 Win": "Left Win",
+  "Ctrl + Win": "Ctrl + Win",
   "左 Alt": "Left Alt",
   "不按键": "No key",
 
   // 照着做
   "照着做（只做一次）": "Follow these steps (once)",
-  "豆包麦克风选 CABLE Output": "Set Doubao's microphone to CABLE Output",
-  "豆包长按语音键选 右 Alt": "Set Doubao's hold-to-talk voice shortcut to Right Alt",
-  "切到豆包后，按住遥控器语音键说话":
-    "Switch to Doubao, then hold the remote's voice button and speak",
-  "微信输入法麦克风选 CABLE Output":
-    "Set WeType's microphone to CABLE Output",
-  "切到微信输入法后，按住遥控器语音键说话":
-    "Switch to WeType, then hold the remote's voice button and speak",
   "Vokie 麦克风选 CABLE Output": "Set Vokie's microphone to CABLE Output",
   "Vokie 快捷键保持默认的 右 Alt": "Keep Vokie's default shortcut, Right Alt",
   "在要写字的地方按住遥控器语音键说话":
@@ -251,7 +225,7 @@ export default {
     "Set your input tool's microphone to CABLE Output",
   "语音键与第 2 步选的键一致":
     "The voice trigger key matches the key you chose in step 2",
-  "切到该输入法后，按住遥控器语音键说话":
-    "Switch to that input tool, then hold the remote's voice button and speak",
+  "按住遥控器语音键说话":
+    "Hold the remote's voice button and speak",
 
 } as Record<string, string>;

@@ -1,6 +1,6 @@
 //! In-app relay host (2026-12-04, M2.5): the app itself is the medium-integrity relay
 //! server. The elevated service (`tools/phone-hid-broker-service`, `--relay auto`)
-//! discovers `\\.\pipe\SayAll.PhoneDoubaoRelay.v1.<pid>`, verifies this executable against
+//! discovers `\\.\pipe\SayAll.PhoneVoiceRelay.v1.<pid>`, verifies this executable against
 //! the installer-pinned `relay.allow` (path + SHA-256), connects OUT, presents the shared
 //! token and serves framed sessions: the app writes START/END/ABORT plus command bytes
 //! (D/K/U), the service echoes every command and submits the device-level Alt.
@@ -27,7 +27,7 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, DisconnectNamedPipe, GetNamedPipeClientProcessId, PeekNamedPipe,
 };
 
-const RELAY_PIPE_PREFIX: &str = r"\\.\pipe\SayAll.PhoneDoubaoRelay.v1.";
+const RELAY_PIPE_PREFIX: &str = r"\\.\pipe\SayAll.PhoneVoiceRelay.v1.";
 const FRAME_START: u8 = b'S';
 const FRAME_END: u8 = b'E';
 const FRAME_ABORT: u8 = b'A';
@@ -220,7 +220,12 @@ impl PhoneRelayHost {
                 if !cfg!(target_arch = "x86_64") {
                     return None;
                 }
-                let token = read_token()?;
+                let Some(token) = read_token() else {
+                    // 安装器的服务部署没有走到写入令牌这一步；留一行让"语音键没反应"
+                    // 不必再靠猜（2026-12-13 客户现场）。
+                    crate::gatt_note("relay_host result=absent reason=token_missing".to_string());
+                    return None;
+                };
                 let security = match PipeSecurity::build() {
                     Some(security) => security,
                     None => {

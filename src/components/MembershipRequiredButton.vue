@@ -45,7 +45,7 @@ defineEmits<{ open: [] }>();
 }
 
 .membership-required-icon {
-  width: 16px;
-  height: 16px;
+  width: 19px;
+  height: 19px;
 }
 </style>

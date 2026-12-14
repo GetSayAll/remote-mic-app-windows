@@ -422,7 +422,7 @@ describe("reflections page", () => {
     const wrapper = mount(ReflectionsPage);
     await flushPromises();
     expect(finished).toBeTypeOf("function");
-    expect(wrapper.text()).not.toContain("仅录音");
+    expect(wrapper.find(".recording-row").exists()).toBe(false);
 
     bridge.getTranscriptHistory.mockResolvedValueOnce(
       snapshot({
@@ -440,7 +440,7 @@ describe("reflections page", () => {
     await flushPromises();
 
     expect(bridge.getTranscriptHistory).toHaveBeenCalledTimes(2);
-    expect(wrapper.text()).toContain("仅录音");
+    expect(wrapper.find(".recording-row").exists()).toBe(true);
     expect(wrapper.text()).toContain("微信");
   });
 
@@ -492,9 +492,16 @@ describe("reflections page", () => {
     const wrapper = mount(ReflectionsPage);
     await flushPromises();
 
-    expect(wrapper.text()).toContain("仅录音");
+    expect(wrapper.text()).not.toContain("仅录音");
+    // 仅录音条目并入日期时间线：10-24 分组计数与文字记录同一口径。
+    const headers = wrapper.findAll(".day-header");
+    expect(headers).toHaveLength(2);
+    expect(headers[1].text()).toContain("1 条记录");
+    await headers[1].trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".recording-row").exists()).toBe(true);
+    expect(headers[1].text()).toContain("2026年10月24日");
     expect(wrapper.text()).toContain("微信");
-    expect(wrapper.text()).toContain("1 段录音");
     await wrapper.get('button[title="播放录音"]').trigger("click");
     await flushPromises();
     expect(bridge.getTranscriptAudio).toHaveBeenCalledWith("orphan-1");

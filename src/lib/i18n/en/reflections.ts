@@ -43,10 +43,7 @@ export default {
   "删除这条记录": "Delete this entry",
   "把语音实际写入目标输入框的文字和原始录音保存在本机，并按应用和日期整理。":
     "Save the text and original audio actually produced by voice input on this device, organized by app and date.",
-  "仅录音": "Recordings only",
   "录音": "Recording",
-  "1 段录音": "1 recording",
-  "{count} 段录音": "{count} recordings",
   "{count} 秒": "{count} seconds",
   "未知应用": "Unknown app",
   "微信": "WeChat",

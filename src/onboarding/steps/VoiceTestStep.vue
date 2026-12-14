@@ -16,26 +16,21 @@ const props = defineProps<{
   toolLabel: string;
   hotkeyText: string;
   audioText: string;
-  /**
-   * 核对项（2026-10-13 现场定稿）：有输入法可切（微信 / 豆包）时三项、"输入法"排第一；
-   * 其余工具（Vokie / 其他）两项——它们不依赖切换输入法。
-   */
-  showImeChecklist: boolean;
-  /** 输入法兜底提示（2026-10-13 现场）：非空时显示一张说明卡，空串不显示。 */
-  imeHint: string;
   /** Typeless：语音键是「按一下开始、再按一下结束」，文案与等待状态随之切换。 */
   tapMode: boolean;
+  /** 其他工具：核对卡追加输入法提示（切换输入法 / 全局快捷键 / 全局唤起语音）。 */
+  inputMethodHint: boolean;
 }>();
 
 const checklist = computed(() => {
   const items: string[] = [];
-  if (props.showImeChecklist) {
-    items.push(t("输入法切到“{tool}”。", { tool: props.toolLabel }));
-  }
   items.push(
     t("麦克风选 CABLE Output（在“{tool}”的语音输入设置里）。", { tool: props.toolLabel }),
   );
   items.push(t("工具里的语音键和这次设置一致（{hotkey}）。", { hotkey: props.hotkeyText }));
+  if (props.inputMethodHint) {
+    items.push(t("如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。"));
+  }
   return items;
 });
 
@@ -125,10 +120,6 @@ defineExpose({ focusBox, clearBox, readValue });
         </li>
       </ul>
       <p>{{ t("本次设置快捷键：{hotkey}（“本次设置”）；语音设备：{audio}。", { hotkey: hotkeyText, audio: audioText }) }}</p>
-    </div>
-
-    <div v-if="imeHint" class="onboarding-card warn">
-      <p>{{ imeHint }}</p>
     </div>
 
     <input

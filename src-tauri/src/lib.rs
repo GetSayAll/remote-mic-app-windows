@@ -5,7 +5,7 @@ use sayall_windows::send_input::{
     ButtonAction, ButtonMappings, ButtonTrigger, KeyChord, SendInputSnapshot,
 };
 use sayall_windows::{
-    AudioEndpoint, AudioSnapshot, ConnectionSnapshot, ImeStatus, PairedRemote, PlatformSnapshot,
+    AudioEndpoint, AudioSnapshot, ConnectionSnapshot, PairedRemote, PlatformSnapshot,
     WindowsPlatform,
 };
 use serde::{Deserialize, Serialize};
@@ -48,8 +48,9 @@ use membership::{
 };
 use platform::PlatformRuntime;
 use recommendations::{
-    go_back_recommendations, hide_recommendations, open_recommendations_website,
-    retry_recommendations, show_recommendations, update_recommendations_accent,
+    go_back_recommendations, hide_recommendations, open_recommendations_mailto,
+    open_recommendations_website, retry_recommendations, show_recommendations,
+    update_recommendations_accent,
 };
 use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
 use updater::{
@@ -821,7 +822,7 @@ struct RuntimeSnapshot {
     platform: PlatformSnapshot,
     /// 移动端连接（iOS / 微信小程序）；公开构建为 unavailable，前端不渲染分区。
     phone_remote: remote::PhoneRemoteSnapshot,
-    phone_doubao_broker_ready: bool,
+    phone_voice_broker_ready: bool,
 }
 
 struct AppState {
@@ -931,7 +932,7 @@ async fn refresh_membership(
     Ok(snapshot)
 }
 
-/// 被动刷新会员状态（自动读取：进入会员页、支付成功后的跟进）。
+/// 被动刷新会员状态（自动读取：支付成功后的跟进）。
 ///
 /// 与 [`refresh_membership`] 相同，但不触发 NowPay 强制对账：沿用服务端
 /// 访问缓存（产品基线：只有用户手动刷新才发送强制校验头）。
@@ -941,6 +942,20 @@ async fn refresh_membership_passive(
 ) -> Result<MembershipSnapshot, String> {
     let membership = Arc::clone(&state.membership);
     let snapshot = run_membership(move || membership.refresh_passive()).await?;
+    button_profiles::apply_membership(&snapshot);
+    Ok(snapshot)
+}
+
+/// 进入会员页的自动读取（Mac 7 天租约机制）。
+///
+/// 已验签租约仍有效时直接返回宿主缓存，不联网；只有到期续期或发现窗口才走
+/// 被动刷新。手动刷新、登录、兑换和支付后的跟进使用各自的命令。
+#[tauri::command]
+async fn refresh_membership_if_due(
+    state: tauri::State<'_, AppState>,
+) -> Result<MembershipSnapshot, String> {
+    let membership = Arc::clone(&state.membership);
+    let snapshot = run_membership(move || membership.refresh_if_due()).await?;
     button_profiles::apply_membership(&snapshot);
     Ok(snapshot)
 }
@@ -1162,11 +1177,12 @@ async fn open_membership_checkout(
 async fn open_membership_link(app: tauri::AppHandle, link: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let url = match link.as_str() {
-        "agreement" => "https://getsayall.com/terms/",
-        "privacy" => "https://getsayall.com/privacy/",
-        "refund" => "https://getsayall.com/refund/",
+        // 与 Mac 最新版同源：固定说明页统一走 sayall.app，不再依赖 getsayall.com。
+        "agreement" => "https://sayall.app/terms/",
+        "privacy" => "https://sayall.app/privacy/",
+        "refund" => "https://sayall.app/refund/",
         // 大版本说明有独立页面（与 Mac 的「大版本说明」同源）。
-        "version" => "https://getsayall.com/plus-version/",
+        "version" => "https://sayall.app/plus-version/",
         // 键位方案市场使用公开 GitHub 仓库，与 Mac 共用同一入口。
         "market" => "https://github.com/GetSayAll/sayall-market",
         _ => return Err("unknown_membership_link".to_string()),
@@ -1271,10 +1287,10 @@ fn get_runtime_snapshot(
         platform,
         phone_remote: state.phone_remote.snapshot(),
         #[cfg(windows)]
-        phone_doubao_broker_ready: sayall_windows::phone_hid::PhoneRelayHost::shared()
+        phone_voice_broker_ready: sayall_windows::phone_hid::PhoneRelayHost::shared()
             .is_some_and(|host| host.ready()),
         #[cfg(not(windows))]
-        phone_doubao_broker_ready: false,
+        phone_voice_broker_ready: false,
     }
 }
 
@@ -2161,7 +2177,7 @@ fn end_key_observation(window_id: u64, state: tauri::State<'_, AppState>) -> Opt
         observed.join(",")
     };
     // 2026-12-06 现场：用户在系统搜索里打字切输入法被算成手动输入
-    // （"doubao shuru" 58 个按下沿）。修掉计入口径后，被前台判据跳过的键
+    // （58 个按下沿）。修掉计入口径后，被前台判据跳过的键
     // 也要留痕——真机验收看这一项：同一操作应 count=0 且 fg_skipped>0。
     let fg_skipped = state.platform.observed_foreground_skips();
     match count {
@@ -3084,30 +3100,6 @@ fn get_button_mapping_snapshot(
     state.platform.button_mapping_snapshot()
 }
 
-/// 在应用主线程（= 录入窗口所在线程）上执行输入区域让位/恢复并取回日志片段。
-/// 输入区域按线程生效，必须在窗口线程调用；有界等待防卡命令线程。
-fn run_ime_yield_on_window_thread(app: &tauri::AppHandle, task: fn() -> String) -> Option<String> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        let _ = sender.send(task());
-    })
-    .ok()?;
-    receiver
-        .recv_timeout(std::time::Duration::from_millis(500))
-        .ok()
-}
-
-/// 录入会话开始前微信输入法麦克风的观测基线：start 时取样，stop 时对比，判定
-/// "微信输入法语音是否在录入期间被触发"。其语音热键组成键的物理边沿在 RIT 层
-/// 即被吞（对低级钩子、Raw Input、GetAsyncKeyState 均不可见，见 2026-09-27 诊断），
-/// 语音被触发是零/半截边沿会话中推断用户按了其热键的唯一旁证。
-static CAPTURE_MIC_BASELINE: std::sync::OnceLock<std::sync::Mutex<Option<u64>>> =
-    std::sync::OnceLock::new();
-
-fn capture_mic_baseline_slot() -> &'static std::sync::Mutex<Option<u64>> {
-    CAPTURE_MIC_BASELINE.get_or_init(|| std::sync::Mutex::new(None))
-}
-
 /// 录入会话代数：start 递增，stop/watchdog 也递增。只有持有当前代次的
 /// watchdog 才能收尾，防止旧的 30 秒计时器把新会话停掉。
 static SHORTCUT_CAPTURE_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -3137,31 +3129,10 @@ fn start_shortcut_capture(
     app: tauri::AppHandle,
 ) -> Result<Vec<sayall_windows::send_input::KeyCode>, String> {
     let started = std::time::Instant::now();
-    let mic_baseline = sayall_windows::capture_mic_baseline();
-    match capture_mic_baseline_slot().lock() {
-        Ok(mut guard) => *guard = mic_baseline,
-        Err(poisoned) => *poisoned.into_inner() = mic_baseline,
-    }
     sayall_windows::gatt_note(format!(
-        "shortcut_capture action=start phase=requested suppression=global_paired_edges capture_mode=main_key_only ime_yield=pending mic_baseline={mic_baseline:?}",
+        "shortcut_capture action=start phase=requested suppression=global_paired_edges capture_mode=main_key_only",
     ));
-    // 录入期让位（路线①）：LL 钩子链为 FIFO，输入法钩子先于本应用安装，其语音和弦
-    // 的物理边沿到不了本钩子（见 docs/investigations/2026-09-27-ll-hook-chain-order-fifo.md）。
-    // 先把录入窗口线程的输入区域切到非 IME 布局，让输入法的和弦判定失效，物理边沿
-    // 得以直达本钩子；录入结束（stop）恢复。
-    match run_ime_yield_on_window_thread(&app, sayall_windows::suspend_input_method_for_capture) {
-        Some(note) => sayall_windows::gatt_note(note),
-        None => sayall_windows::gatt_note(
-            "capture_ime_yield outcome=unavailable reason=window_thread_timeout".to_owned(),
-        ),
-    }
     if !sayall_windows::key_gate::set_shortcut_capture_active(true) {
-        // 让位已发生但门控不可用：立即恢复布局，避免留下非 IME 输入区域。
-        if let Some(note) =
-            run_ime_yield_on_window_thread(&app, sayall_windows::restore_input_method_after_capture)
-        {
-            sayall_windows::gatt_note(note);
-        }
         sayall_windows::gatt_note(format!(
             "shortcut_capture action=start phase=completed terminal_result=failed error_domain=keyboard_hook error_code=gate_unavailable reason=hook_not_active retryable=true elapsed_ms={}",
             started.elapsed().as_millis()
@@ -3195,17 +3166,8 @@ fn start_shortcut_capture(
     Ok(preheld)
 }
 
-/// stop_shortcut_capture 的返回值：前端据此在零/半截边沿会话中推断用户按的是
-/// 微信输入法语音热键并引导落盘（"observed" = 触发；"not_observed" = 确认未触发；
-/// "unknown" = 观测不可用，不得推断）。
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ShortcutCaptureStopResult {
-    wetype_voice: &'static str,
-}
-
 #[tauri::command]
-fn stop_shortcut_capture(app: tauri::AppHandle) -> ShortcutCaptureStopResult {
+fn stop_shortcut_capture(app: tauri::AppHandle) {
     finish_shortcut_capture(&app, "command", None)
 }
 
@@ -3215,42 +3177,23 @@ fn stop_shortcut_capture(app: tauri::AppHandle) -> ShortcutCaptureStopResult {
 /// 已有新的 start/stop，直接返回、不得停掉新会话。正常 stop 传 None 总是认领。
 /// 清理动作本身幂等（`set_shortcut_capture_active(false)` / 恢复目标 / 恢复 IME
 /// 均可重复）。
-fn finish_shortcut_capture(
-    app: &tauri::AppHandle,
-    reason: &str,
-    expected: Option<u64>,
-) -> ShortcutCaptureStopResult {
+fn finish_shortcut_capture(_app: &tauri::AppHandle, reason: &str, expected: Option<u64>) {
     if !claim_shortcut_capture_finish(expected) {
-        return ShortcutCaptureStopResult {
-            wetype_voice: "unknown",
-        };
+        return;
     }
     if reason == "watchdog" {
         sayall_windows::gatt_note(
             "shortcut_capture action=watchdog phase=triggered reason=timeout".to_owned(),
         );
     }
-    let mic_baseline = match capture_mic_baseline_slot().lock() {
-        Ok(mut guard) => guard.take(),
-        Err(poisoned) => poisoned.into_inner().take(),
-    };
-    let wetype_voice = sayall_windows::capture_mic_verdict(mic_baseline);
     let _ = sayall_windows::key_gate::set_shortcut_capture_active(false);
     sayall_windows::gatt_note(format!(
         "shortcut_capture action=finish phase=completed reason={reason}"
     ));
-    // 恢复录入前的输入区域布局（让位撤销，输入法回到该窗口会话）。
-    match run_ime_yield_on_window_thread(app, sayall_windows::restore_input_method_after_capture) {
-        Some(note) => sayall_windows::gatt_note(note),
-        None => sayall_windows::gatt_note(
-            "capture_ime_restore outcome=unavailable reason=window_thread_timeout".to_owned(),
-        ),
-    }
     sayall_windows::gatt_note(format!(
-        "shortcut_capture action=stop phase=completed terminal_result=passed reason={reason} pending_key_ups=paired wetype_voice={wetype_voice} {}",
+        "shortcut_capture action=stop phase=completed terminal_result=passed reason={reason} pending_key_ups=paired {}",
         sayall_windows::key_gate::capture_diagnostics_summary()
     ));
-    ShortcutCaptureStopResult { wetype_voice }
 }
 
 #[tauri::command]
@@ -3305,7 +3248,7 @@ async fn set_voice_hold_hotkey(
     result
 }
 
-/// 连接页选择的输入工具（微信输入法 / 豆包输入法 / 其他工具）。
+/// 连接页选择的输入工具。
 ///
 /// `None` = 用户从未选择过：界面按当前快捷键推断一次后落存（老配置升级路径）。
 /// 它不是语音路径的开关——真正生效的永远是"按住说话快捷键"本身，
@@ -3335,9 +3278,7 @@ async fn get_voice_input_tool(
 
 #[derive(Clone, Copy)]
 enum VoiceToolWriteAction {
-    /// 用户在连接页/向导里显式选择：允许一次 `tool_select` 对齐。
     UserSelect,
-    /// 启动恢复 / 老配置推断：只恢复按下时兜底切换的目标，不做对齐。
     Restore,
 }
 
@@ -3351,9 +3292,6 @@ impl VoiceToolWriteAction {
 }
 
 /// 按写入来源选择平台调用（纯函数，便于单测钉住 Issue #367 的契约）。
-///
-/// `UserSelect` 允许一次“选中即对齐”；`Restore` 只恢复按下语音键时的目标，
-/// **绝不能**落到 `set_voice_input_tool`，否则启动失焦会再次触发桌面级切换。
 fn apply_voice_tool_write(
     action: VoiceToolWriteAction,
     tool: Option<VoiceInputTool>,
@@ -3366,13 +3304,6 @@ fn apply_voice_tool_write(
     }
 }
 
-/// 保存输入工具并把目标推给平台；`action` 决定是否允许“选中即对齐”。
-///
-/// 为什么必须分开（Issue #367）：`tool_select` 对齐最终使用
-/// `TF_IPPMF_FORSESSION`，官方语义是“Activate this profile for all threads in
-/// the current desktop”——会把任务栏、开始菜单、搜索及同桌面其他进程一起切走。
-/// 启动恢复或旧配置推断不是用户主动选择，只能恢复按下语音键时的兜底目标，
-/// 不能触发这次桌面级切换。
 async fn write_voice_input_tool(
     tool: Option<VoiceInputTool>,
     settings: SettingsStore,
@@ -3390,10 +3321,7 @@ async fn write_voice_input_tool(
         apply_voice_tool_write(
             action,
             tool,
-            // 用户显式选择：保留 2026-10-03 的“选中即对齐”（自身窗口在前台时
-            // 布防，等失焦后再切）。
             |tool| platform.set_voice_input_tool(tool),
-            // 启动恢复 / 旧配置推断：只恢复按下语音键时的兜底切换目标。
             |tool| platform.restore_voice_input_tool(tool),
         );
         Ok(tool)
@@ -3420,7 +3348,6 @@ async fn write_voice_input_tool(
     result
 }
 
-/// 用户在连接页/向导里显式选择输入工具：保存并允许一次选中即对齐。
 #[tauri::command]
 async fn set_voice_input_tool(
     tool: Option<VoiceInputTool>,
@@ -3521,69 +3448,6 @@ fn load_voice_input_tool(settings: &SettingsStore) -> Option<VoiceInputTool> {
         .ok()
         .and_then(|settings| settings.voice_input_tool)
 }
-
-/// 输入法状态日志（`ime_status`，AGENTS.md「功能点自带日志」口径）：格式与字段
-/// 由 `sayall_windows::ime_status_log_line` 单一来源（含单测），这里只负责落盘。
-fn log_ime_status(
-    action: &str,
-    tool: Option<VoiceInputTool>,
-    status: &ImeStatus,
-    started: std::time::Instant,
-) {
-    sayall_windows::gatt_note(sayall_windows::ime_status_log_line(
-        action,
-        tool,
-        status,
-        started.elapsed().as_millis(),
-    ));
-}
-
-/// 两个输入法状态命令共用的执行体：读工具 → 在阻塞线程池里取状态 → 落结构化日志。
-///
-/// 放阻塞线程池而不是主线程：TSF 查询有界但最坏 500ms（查询本身还要
-/// 叠加会话切换的重绑等待），Tauri 的同步命令跑在主线程，会卡住 WebView。
-/// 任何失败都降级成 `ImeStatus::unavailable()`，命令不报错（界面 fail-open）。
-async fn ime_status_command(
-    settings: SettingsStore,
-    action: &'static str,
-    query: fn(Option<VoiceInputTool>) -> ImeStatus,
-) -> ImeStatus {
-    let started = std::time::Instant::now();
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        let tool = load_voice_input_tool(&settings);
-        (tool, query(tool))
-    })
-    .await;
-    match outcome {
-        Ok((tool, status)) => {
-            log_ime_status(action, tool, &status, started);
-            status
-        }
-        Err(_) => {
-            sayall_windows::gatt_note(format!(
-                "ime_status action={action} phase=completed terminal_result=failed tool=unknown detected=false matches_expected=unknown installed_count=0 error_domain=task error_code=join_failed retryable=true elapsed_ms={}",
-                started.elapsed().as_millis(),
-            ));
-            ImeStatus::unavailable()
-        }
-    }
-}
-
-/// 试一下页 / 诊断：当前输入法状态（**只读**，不切换任何输入法）。
-///
-/// 返回形状（camelCase）：`{ detected, active, installed, expected, matchesExpected }`；
-/// `matchesExpected = null` 表示判定不出来（界面不要提示），查询不可用则
-/// `detected = false`。
-#[tauri::command]
-async fn get_ime_status(state: tauri::State<'_, AppState>) -> Result<ImeStatus, String> {
-    Ok(ime_status_command(
-        state.settings.clone(),
-        "queried",
-        sayall_windows::ime_status_for,
-    )
-    .await)
-}
-
 /// 首次使用向导（Onboarding）状态与进度。落点是 `onboarding.json`（与 settings.json
 /// 同目录），迁移与失败日志在 `SettingsStore` 内完成；这里只做 IPC 校验与任务调度。
 #[tauri::command]
@@ -3645,9 +3509,6 @@ async fn complete_onboarding(
 /// 第⑤步暂存语音绑定：落回滚快照 + 应用正式配置，并把工具/快捷键推给平台。
 ///
 /// 平台应用与 `restore_voice_input_tool` / `set_voice_hold_hotkey` 同一条链路：
-/// 保证第⑤步真实验证时按下语音键就能按 staged 组合触发。这里**不做选中即对齐**
-/// ——向导第⑤步是只读检查 + 文字提醒（2026-10-13 定稿）；对齐会切换整个桌面的
-/// 输入法（Issue #367）。
 #[tauri::command]
 async fn stage_onboarding_voice_binding(
     tool: VoiceInputTool,
@@ -4028,8 +3889,6 @@ struct VokieInstallationSnapshot {
 
 pub(crate) fn voice_input_tool_name(tool: Option<VoiceInputTool>) -> &'static str {
     match tool {
-        Some(VoiceInputTool::Wechat) => "wechat",
-        Some(VoiceInputTool::Doubao) => "doubao",
         Some(VoiceInputTool::Vokie) => "vokie",
         Some(VoiceInputTool::Typeless) => "typeless",
         Some(VoiceInputTool::Other) => "other",
@@ -4073,7 +3932,6 @@ async fn get_vokie_installation() -> VokieInstallationSnapshot {
 
 /// Typeless 是否正在运行（连接页/向导冲突提示）。
 ///
-/// Typeless 与豆包、Vokie 共用 Right Alt；它运行时豆包收不到语音键。
 /// 只读进程名，不读路径、不读 Typeless 配置；日志不记路径。
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -4266,7 +4124,7 @@ async fn quit_typeless() -> Result<ToolQuitSnapshot, String> {
 }
 
 /// 「其他工具」面板记住的按键（2026-10-01 Andy 反馈：选了「不按键 / 左 Alt」
-/// 后切去豆包再切回「其他工具」，会退回默认右 Alt）。
+/// 后切去语音输入工具再切回「其他工具」，会退回默认右 Alt）。
 ///
 /// 返回 `null` = 从未选过（调用方保持现状）；`[]` = 明确选了「不按键」。
 #[tauri::command]
@@ -5737,11 +5595,6 @@ pub fn run() {
 
             // 选的输入工具同样要推给平台（2026-10-01）：语音会话开始前决定把哪个
             // 输入法切进当前会话。
-            //
-            // 启动恢复**不做**“选中即对齐”（Issue #367）：对齐最终使用
-            // `TF_IPPMF_FORSESSION`，会切换当前桌面的所有线程（任务栏、开始菜单、
-            // 搜索及同桌面其他进程）；开机后用户还没按语音键就把默认输入法切走，
-            // 是不可接受的副作用。这里只恢复按下语音键时的兜底目标。
             match settings.load() {
                 Ok(loaded) => {
                     sayall_windows::gatt_note(format!(
@@ -6130,9 +5983,6 @@ pub fn run() {
                                 .to_owned(),
                         );
                     }
-                    if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        state.platform.align_ime_after_tool_selection();
-                    }
                     // 窗口仍可见但用户切到其它应用：让 WebView2 回收缓存；
                     // 回焦时恢复 NORMAL。真正隐藏/最小化走 suspend，级别也是 LOW。
                     if let Some(webview) = main_webview(window.app_handle()) {
@@ -6184,6 +6034,7 @@ pub fn run() {
         stop_phone_remote_web,
         refresh_membership,
         refresh_membership_passive,
+        refresh_membership_if_due,
         start_membership_email_login,
         verify_membership_email_login,
         logout_membership,
@@ -6220,6 +6071,7 @@ pub fn run() {
         update_recommendations_accent,
         hide_recommendations,
         open_recommendations_website,
+        open_recommendations_mailto,
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
@@ -6287,7 +6139,6 @@ pub fn run() {
         restore_voice_input_tool,
         get_lock_mapping_selection,
         set_lock_mapping_selection,
-        get_ime_status,
         get_gain_db,
         set_gain_db,
         get_agent_access_snapshot,
@@ -6356,6 +6207,7 @@ pub fn run() {
         stop_phone_remote_web,
         refresh_membership,
         refresh_membership_passive,
+        refresh_membership_if_due,
         start_membership_email_login,
         verify_membership_email_login,
         logout_membership,
@@ -6392,6 +6244,7 @@ pub fn run() {
         update_recommendations_accent,
         hide_recommendations,
         open_recommendations_website,
+        open_recommendations_mailto,
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
@@ -6459,7 +6312,6 @@ pub fn run() {
         restore_voice_input_tool,
         get_lock_mapping_selection,
         set_lock_mapping_selection,
-        get_ime_status,
         get_gain_db,
         set_gain_db,
         get_agent_access_snapshot,
@@ -6556,44 +6408,38 @@ mod tests {
         );
     }
 
-    /// Issue #367 的回归锁：启动恢复/旧配置推断走 `Restore` 时，绝不能调用
-    /// `set_voice_input_tool`（后者会布防 `tool_select`，失焦后用
-    /// `TF_IPPMF_FORSESSION` 切换整个桌面）。用两个回调直接钉住分发，
-    /// 不依赖 Tauri 运行时或真实 TSF。
     #[test]
-    fn restoring_voice_tool_write_never_uses_the_alignment_setter() {
+    fn restoring_voice_tool_write_never_uses_the_selection_setter() {
         let calls = std::cell::RefCell::new(Vec::new());
         apply_voice_tool_write(
             VoiceToolWriteAction::Restore,
-            Some(VoiceInputTool::Wechat),
+            Some(VoiceInputTool::Vokie),
             |_| calls.borrow_mut().push("set"),
             |tool| {
                 calls.borrow_mut().push(match tool {
-                    Some(VoiceInputTool::Wechat) => "restore:wechat",
+                    Some(VoiceInputTool::Vokie) => "restore:vokie",
                     _ => "restore:other",
                 });
             },
         );
-        assert_eq!(*calls.borrow(), vec!["restore:wechat"]);
+        assert_eq!(*calls.borrow(), vec!["restore:vokie"]);
     }
 
-    /// 反向锁：用户显式选择工具时仍必须走 `set`，保留 2026-10-03 的
-    /// “选中即对齐”（Issue #367 只禁止启动/推断路径触发）。
     #[test]
-    fn user_selection_voice_tool_write_still_uses_the_alignment_setter() {
+    fn user_selection_voice_tool_write_still_uses_the_selection_setter() {
         let calls = std::cell::RefCell::new(Vec::new());
         apply_voice_tool_write(
             VoiceToolWriteAction::UserSelect,
-            Some(VoiceInputTool::Doubao),
+            Some(VoiceInputTool::Other),
             |tool| {
                 calls.borrow_mut().push(match tool {
-                    Some(VoiceInputTool::Doubao) => "set:doubao",
-                    _ => "set:other",
+                    Some(VoiceInputTool::Other) => "set:other",
+                    _ => "set:unexpected",
                 });
             },
             |_| calls.borrow_mut().push("restore"),
         );
-        assert_eq!(*calls.borrow(), vec!["set:doubao"]);
+        assert_eq!(*calls.borrow(), vec!["set:other"]);
     }
 
     /// 手动回归（2026-11-10 用户现场）：程序选择返回的 `.lnk` 也必须能拿到 Shell 图标。
@@ -6893,6 +6739,12 @@ mod tests {
             "phone-service\\payload\\PhoneHidBroker.exe",
             "-SourceDir",
             "-RelayServerAllow \"$INSTDIR\\sayall-windows-app.exe\"",
+            // 2026-12-14: 自选安装目录时服务跟随应用所在盘；默认位置不变。
+            "SayAllResolveDefaultAppDir",
+            "-ServiceDir",
+            "$INSTDIR\\service",
+            "GetDriveTypeW",
+            "service_dir=",
         ] {
             assert!(ensure.contains(token), "服务部署宏缺少 `{token}`");
         }
@@ -6909,6 +6761,11 @@ mod tests {
             "SayAllPhoneVoiceTestSvc", // legacy identity removed on uninstall
             "relay.allow",
             "install.log",
+            // 2026-12-14: 服务跟随安装目录后，卸载要同时清自选目录下的服务副本。
+            "RMDir /r \"$INSTDIR\\service\"",
+            // 执行器文件短暂被锁：重试后交给随包采集器改名 + 重启删除。
+            "Service payload cleanup exit=",
+            "Legacy service payload cleanup exit=",
             // 死键兜底：卸载时用随包采集器恢复键盘，并清理意图状态文件。
             "--d2-restore",
             "d2.state",
@@ -6935,12 +6792,232 @@ mod tests {
             "DeleteRegKey",
             // 旧目录里可能残留 frida/helper 载荷：删不掉时交给随包采集器登记重启删除。
             "--cleanup-helper",
+            // 2026-12-13 现场：HKCU 卸载项缺失、只剩目录时也要清理，
+            // 否则旧 exe 会被快捷方式启动并反复触发升级。
+            "ReadEnvStr $R5 \"LOCALAPPDATA\"",
+            "$R5\\${PRODUCTNAME}",
+            "$R2\\${MAINBINARYNAME}.exe",
+            // 清理结果必须留痕：一次日志拉取即可判断旧安装是否真的清干净了。
+            "install-migration.log",
+            "legacy_peruser=",
+            // 旧 perUser 的自启动与快捷方式同样是死链，一并移除。
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Run\" \"SayAll\"",
+            "$SMPROGRAMS\\${PRODUCTNAME}",
         ] {
             assert!(legacy.contains(token), "旧版清理宏缺少 `{token}`");
         }
         assert!(
             postinstall.contains("!insertmacro SayAllRemoveLegacyPerUserInstall"),
             "POSTINSTALL 必须接管旧 perUser 安装的清理"
+        );
+        // 2026-12-13：服务部署后独立复查服务状态，并写用户可读状态文件
+        // （客户现场 exit=1 时无法从安装日志判断服务是否存在）。
+        for token in [
+            "sc.exe query SayAllService",
+            "service state=$R8 running=$R7",
+            "phone-service-status.txt",
+            "setup=$R9",
+        ] {
+            assert!(ensure.contains(token), "服务部署宏缺少状态校验 `{token}`");
+        }
+        assert!(
+            ensure.contains("${ElseIf} $R7 != \"1\""),
+            "服务部署宏必须在脚本成功但服务未运行时给出可见失败"
+        );
+    }
+
+    /// 2026-12-14 现场：perUser→perMachine 升级走应用内更新（/P /UPDATE），
+    /// 模板跳过快捷方式创建；旧卸载器又删掉旧快捷方式与开始菜单文件夹。
+    /// 升级完成后桌面、开始菜单、搜索里都没有应用（应用列表仍在），用户
+    /// 以为"应用把自己卸载了"。清理宏必须在旧安装被清理后重建入口，并在
+    /// 更新且入口完全缺失时自愈开始菜单。
+    #[test]
+    fn installer_restores_entry_points_after_peruser_cleanup() {
+        const INSTALLER_TEMPLATE: &str = include_str!("../windows/installer.nsi");
+        let legacy = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyPerUserInstall");
+        for token in [
+            "Call CreateOrUpdateStartMenuShortcut",
+            "Call CreateOrUpdateDesktopShortcut",
+            "StrCpy $UpdateMode 0",
+            // $R0-$R3 会被快捷方式辅助宏占用，暂存/恢复必须走栈。
+            "Push $UpdateMode",
+            "Pop $UpdateMode",
+            // 仅 perMachine 构建生效：currentUser 下 HKCU 卸载项是安装器自己。
+            "!if \"${INSTALLMODE}\" == \"perMachine\"",
+            "Rebuilt the app entry points after the per-user cleanup.",
+            // 桌面快捷方式与自启动值按清理前状态恢复（有才建，新机器零动作）。
+            "StrCpy $R6 1",
+            "StrCpy $R7 1",
+            "WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\" \"SayAll\"",
+            // 更新且入口完全缺失时自愈开始菜单（2026-12-14 现场）。
+            "Restored the missing Start Menu shortcut after the update.",
+        ] {
+            assert!(legacy.contains(token), "旧版清理宏缺少入口恢复 `{token}`");
+        }
+        // 入口重建只允许出现在应用内更新（/UPDATE）路径：交互/静默安装由模板
+        // 自己创建入口，无条件重建会产生双份入口，卸载时用户作用域那份会残留。
+        let update_gate = legacy
+            .find("${AndIf} $UpdateMode = 1")
+            .expect("入口重建必须以更新模式为前置门控");
+        let rebuild_call = legacy
+            .find("Call CreateOrUpdateStartMenuShortcut")
+            .expect("清理后必须重建开始菜单入口");
+        assert!(
+            update_gate < rebuild_call,
+            "更新模式门控必须位于入口重建调用之前"
+        );
+        let remove_shortcuts = legacy
+            .find("RMDir /r \"$SMPROGRAMS")
+            .expect("必须先清理旧快捷方式");
+        let rebuild = legacy
+            .find("Call CreateOrUpdateStartMenuShortcut")
+            .expect("清理后必须重建开始菜单入口");
+        assert!(
+            rebuild > remove_shortcuts,
+            "入口重建必须发生在旧快捷方式清理之后"
+        );
+        // 模板防御：被动/静默维护页不允许走"先卸载再安装"。
+        let leave = INSTALLER_TEMPLATE
+            .find("Function PageLeaveReinstall")
+            .expect("模板缺少 PageLeaveReinstall");
+        let tail = &INSTALLER_TEMPLATE[leave..];
+        let update_guard = tail
+            .find("${If} $UpdateMode = 1")
+            .expect("更新模式短路缺失");
+        let passive_guard = tail
+            .find("${If} $PassiveMode = 1")
+            .expect("被动模式防御缺失");
+        assert!(
+            passive_guard > update_guard,
+            "被动模式防御必须放在更新模式短路之后、维护选择分支之前"
+        );
+    }
+
+    /// 2026-12-13 客户现场：`--install-driver` 以 CLR `Fatal error.` 崩溃时，
+    /// 安装器的 nsExec 只留了首行（约 1 KB 截断），堆栈全丢。部署脚本必须自己
+    /// 落盘完整输出与失败步骤，下一次现场才能直接定位。
+    #[test]
+    fn install_service_script_persists_full_driver_failure_details() {
+        const INSTALL_SERVICE: &str =
+            include_str!("../../tools/phone-hid-broker-service/install-service.ps1");
+        for token in [
+            "install-service.log",
+            "driver-install.out.txt",
+            "driver-install.err.txt",
+            "RedirectStandardOutput",
+            "RedirectStandardError",
+            "driver_stderr=",
+            "driver_ensure attempt=",
+            "result=failed step=",
+        ] {
+            assert!(
+                INSTALL_SERVICE.contains(token),
+                "服务部署脚本缺少失败取证 `{token}`"
+            );
+        }
+        // PS5.1 会把无 BOM 脚本按 ANSI 解码：脚本必须保持纯 ASCII。
+        assert!(
+            INSTALL_SERVICE.is_ascii(),
+            "install-service.ps1 必须保持 ASCII（PS5.1 编码陷阱）"
+        );
+    }
+
+    /// 2026-12-13 客户现场：.NET 10 的 apphost 默认带 CET 标记，Windows 10
+    /// 的 CET 支持不完整，运行时启动即 fail-fast（0x80131506,
+    /// "Your Windows doesn't fully support CET"）。两个随包 .NET 程序必须按
+    /// 官方方式（dotnet/docs#42600）关闭 CETCompat，否则老系统上服务装不上。
+    /// 回归判据：工程里必须写死该开关；产物层面的 `extended DLL characteristics`
+    /// 由出包流程保证（见 Bugs/2026-12-13-phone-voice-service-deploy-failure.md）。
+    #[test]
+    fn phone_service_binaries_opt_out_of_cet_for_windows_10() {
+        for (name, source) in [
+            (
+                "PhoneHidBroker.csproj",
+                include_str!("../../tools/phone-hid-broker/PhoneHidBroker.csproj"),
+            ),
+            (
+                "phone-hid-broker-service.csproj",
+                include_str!(
+                    "../../tools/phone-hid-broker-service/phone-hid-broker-service.csproj"
+                ),
+            ),
+        ] {
+            assert!(
+                source.contains("<CETCompat>false</CETCompat>"),
+                "{name} 必须关闭 CETCompat，否则 Windows 10 上 apphost 启动即崩"
+            );
+        }
+    }
+
+    /// 2026-12-14：服务目录跟随安装目录。默认安装位置保持历史路径
+    /// "<Program Files>\SayAllService"（老用户升级零变化）；自选目录时服务部署到
+    /// "$INSTDIR\service"，由部署脚本收紧 ACL 并迁移旧服务；迁移失败必须回退旧
+    /// 服务（fail-open），不允许把语音/按键留在不可用状态。
+    #[test]
+    fn install_service_follows_the_app_directory_with_fail_open_migration() {
+        const TEMPLATE: &str = include_str!("../windows/installer.nsi");
+        const INSTALL_SERVICE: &str =
+            include_str!("../../tools/phone-hid-broker-service/install-service.ps1");
+        // 目录页校验接线：自选目录必须是本地固定磁盘（服务要在开机时可用）。
+        assert!(
+            TEMPLATE.contains("MUI_PAGE_CUSTOMFUNCTION_LEAVE SayAllDirectoryPageLeave"),
+            "目录选择页必须接上本地固定磁盘校验"
+        );
+        assert!(
+            TEMPLATE.contains("Function SayAllDirectoryPageLeave")
+                && TEMPLATE.contains("!insertmacro SayAllValidateInstallDir"),
+            "目录页校验函数必须展开 SayAllValidateInstallDir"
+        );
+        let validate = macro_body(INSTALLER_HOOKS, "SayAllValidateInstallDir");
+        for token in [
+            "GetDriveTypeW",
+            "SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY",
+            "Abort",
+        ] {
+            assert!(validate.contains(token), "目录页校验宏缺少 `{token}`");
+        }
+        for lang in ["2052", "1033"] {
+            assert!(
+                INSTALLER_HOOKS.contains(&format!(
+                    "LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY {lang}"
+                )),
+                "自选目录校验提示缺少语言 {lang}"
+            );
+        }
+        // 默认位置必须保持历史路径：老用户升级时服务不发生迁移。
+        // 参数名必须是 ServiceDir：InstallDir 与脚本内 $installDir 大小写不敏感
+        // 重名，会被默认赋值覆盖（2026-12-14 真机矩阵发现的回归）。
+        for token in [
+            "[string]$ServiceDir",
+            "default_install_dir=",
+            "Join-Path $programFilesRoot \"SayAllService\"",
+            "Protect-ServiceDirectory",
+            "SetAccessRuleProtection",
+            "Initialize-ServiceDirectory",
+            "[IO.DriveType]::Fixed",
+            "fixed local drive",
+            "service directory moved; migrating from",
+            "Remove-PreviousServiceDirectory",
+            "old service directory restored as the active service",
+            "previous_state_restored=true",
+            "fail-open rollback",
+            "TestForceActivationFailure",
+        ] {
+            assert!(
+                INSTALL_SERVICE.contains(token),
+                "服务部署脚本缺少目录迁移/保护实现 `{token}`"
+            );
+        }
+        // PS5.1 会把无 BOM 脚本按 ANSI 解码：脚本必须保持纯 ASCII。
+        assert!(
+            INSTALL_SERVICE.is_ascii(),
+            "install-service.ps1 必须保持 ASCII（PS5.1 编码陷阱）"
+        );
+        // 回归锁：参数名若改回 InstallDir，会再次与内部 $installDir 冲突。
+        assert!(
+            !INSTALL_SERVICE.contains("[string]$InstallDir")
+                && !macro_body(INSTALLER_HOOKS, "SayAllEnsurePhoneService").contains("-InstallDir"),
+            "服务目录参数不得命名 InstallDir（PS 变量大小写不敏感）"
         );
     }
 

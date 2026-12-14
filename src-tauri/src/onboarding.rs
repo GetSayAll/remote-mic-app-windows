@@ -285,11 +285,11 @@ mod tests {
         let mut state = OnboardingState::default();
         state.step = OnboardingStep::VoiceTool;
         state.staged = Some(OnboardingStagedBinding {
-            tool: Some(VoiceInputTool::Doubao),
+            tool: Some(VoiceInputTool::Other),
             voice_hotkey: Some(KeyChord {
                 keys: vec![sayall_windows::send_input::KeyCode::RightAlt],
             }),
-            revert_tool: Some(VoiceInputTool::Wechat),
+            revert_tool: Some(VoiceInputTool::Vokie),
             revert_voice_hotkey: Some(KeyChord {
                 keys: vec![
                     sayall_windows::send_input::KeyCode::LeftControl,

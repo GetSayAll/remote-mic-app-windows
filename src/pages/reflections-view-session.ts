@@ -7,7 +7,7 @@ export interface ReflectionsViewSession {
   selectedApplicationKey: string | null;
   /** 应用栏是否展开成网格。 */
   applicationSwitcherExpanded: boolean;
-  /** 已展开的日期分组 key（文字分组与"仅录音"分组共用同一命名空间）。 */
+  /** 已展开的日期分组 key（文字记录与仅录音共用同一条时间线）。 */
   expandedDayKeys: Set<string>;
   /**
    * 展开集合是否已经确定过。

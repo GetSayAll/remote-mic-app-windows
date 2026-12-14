@@ -4,6 +4,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import Sidebar from "./components/Sidebar.vue";
 import WindowTitleBar from "./components/WindowTitleBar.vue";
 import UpdateCompletedDialog from "./components/UpdateCompletedDialog.vue";
+import MailtoFallbackDialog from "./components/MailtoFallbackDialog.vue";
+import { invoke } from "@tauri-apps/api/core";
 import {
   APP_ICON_CHANGED_EVENT,
   getAppIcon,
@@ -12,6 +14,7 @@ import {
   getRuntimeSnapshot,
   getSetupRequirements,
   hideMainWindow,
+  isTauriRuntime,
   openVbCableDownloadPage,
   subscribeButtonProfileOpenFile,
   takeButtonProfilesOpenFile,
@@ -75,6 +78,27 @@ function onNavigate(request: string | NavigationRequest): void {
   }
   pendingNavigation.value = request;
   activePage.value = request.page;
+}
+/**
+ * 推荐页「商务合作」兜底弹窗：mailto 不再直接交给系统处理器。
+ * 子 WebView 会盖住主界面弹窗，所以先切到设置页（与更新完成弹窗同一做法），
+ * 关闭后再回到推荐页。
+ */
+const mailtoFallback = ref<{ email: string; subject: string | null } | null>(null);
+let mailtoReturnPage: string | null = null;
+let unlistenMailto: (() => void) | undefined;
+
+async function resolveMailto(action: "open" | "settings" | "dismiss"): Promise<void> {
+  try {
+    await invoke("open_recommendations_mailto", { action });
+  } catch {
+    // 打开失败不阻塞关闭：邮箱已在弹窗里展示，用户可复制后手动发送。
+  }
+  mailtoFallback.value = null;
+  if (mailtoReturnPage) {
+    activePage.value = mailtoReturnPage;
+    mailtoReturnPage = null;
+  }
 }
 watch(activePage, (page) => {
   persistActivePage(page);
@@ -424,6 +448,29 @@ onMounted(async () => {
       // 文件关联不是主功能；订阅失败时仍保留手动导入。
     }
   })();
+  if (isTauriRuntime()) {
+    try {
+      const { listen } = await import("@tauri-apps/api/event");
+      unlistenMailto = await listen<{ email: string; subject?: string | null }>(
+        "recommendations-mailto",
+        (event) => {
+          const payload = event.payload;
+          if (!payload?.email) return;
+          if (activePage.value === "recommendations") {
+            mailtoReturnPage = "recommendations";
+            // 推荐页子 WebView 永远盖在主界面之上；离开后弹窗才可见。
+            activePage.value = pageForUpdateCompletedDialog(activePage.value);
+          }
+          mailtoFallback.value = {
+            email: payload.email,
+            subject: payload.subject ?? null,
+          };
+        },
+      );
+    } catch {
+      // 推荐页不可用时不会有该事件；监听失败不影响主功能。
+    }
+  }
   runtimePollTimer = setInterval(() => {
     void refreshRuntime();
   }, 1_000);
@@ -440,6 +487,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unlistenButtonProfileOpen?.();
+  unlistenMailto?.();
   if (runtimePollTimer) clearInterval(runtimePollTimer);
   if (updateCheckTimer) clearTimeout(updateCheckTimer);
   if (profileLabelTimer) clearInterval(profileLabelTimer);
@@ -517,6 +565,14 @@ onUnmounted(() => {
       :version="updateCompletedVersion"
       :reboot-note="rebootBannerNotice ? t(rebootBannerNotice.body) : ''"
       @close="closeUpdateCompletedDialog"
+    />
+    <MailtoFallbackDialog
+      v-if="mailtoFallback"
+      :email="mailtoFallback.email"
+      :subject="mailtoFallback.subject"
+      @close="resolveMailto('dismiss')"
+      @open="resolveMailto('open')"
+      @open-settings="resolveMailto('settings')"
     />
   </div>
 </template>

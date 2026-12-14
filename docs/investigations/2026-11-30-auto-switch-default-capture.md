@@ -60,15 +60,15 @@
   - `capture_input_diagnosis()` 读取系统默认录音设备名，并判断是否为 `CABLE Output`；结果缓存 30 s。
   - `list_endpoints()` 枚举渲染端点；`is_cable_capture_name()` 识别 `CABLE Output`。
   - `same_device_virtual_cable_candidates()` 处理同名/多虚拟声卡端点的兜底。
-- `crates/sayall-windows/src/wetype_revive.rs`：
-  - `wetype_capture_evidence()` 枚举默认录音端点和所有录音端点上的 WASAPI 会话；在虚拟声卡端点上任何活动会话都判 `ActiveCable`，不要求进程名归因。
+- `crates/sayall-windows/src/imeb_revive.rs`：
+  - `imeb_capture_evidence()` 枚举默认录音端点和所有录音端点上的 WASAPI 会话；在虚拟声卡端点上任何活动会话都判 `ActiveCable`，不要求进程名归因。
   - 已有 `CAPTURE_SETTLE_MS = 2500` 的稳定观察点先例。
 - `crates/sayall-windows/src/ble.rs`：
   - `PipelineOutput::MicrophoneOpenRequested` 是较早的语音开始信号；
   - `PipelineOutput::StreamStarted`（0x04）是当前注入按住说话快捷键的位置；
   - `PipelineOutput::StreamStopped`、`abort_voice_session()`、`release_voice_hold_hotkey()` 是所有结束/断连/睡眠/退出路径的统一清理点。
 - `crates/sayall-windows/examples/ime_probe_mta.rs`：
-  - 已能在 STA 线程上做 TSF 会话级激活，并注入 Ctrl+Win，用于本机 WeType 验证。
+  - 已能在 STA 线程上做 TSF 会话级激活，并注入 Ctrl+Win，用于本机 输入法 B 验证。
 - `crates/sayall-windows/examples/capture_session_probe.rs`（存在于其他分支/构建产物）：
   - 可列出默认录音端点上的 WASAPI 会话并按进程名过滤。
 
@@ -77,7 +77,7 @@
 - 不要改 Windows 系统默认录音设备；
 - 要改**输入法使用的麦克风**；
 - 恢复时机是**输入法录音结束**，不是开麦开始；
-- 用户当前已经在微信输入法里手动选 `CABLE Output`，说明“输入法固定选虚拟麦克风”是可接受的前置设置。
+- 用户当前已经在指定输入法 B里手动选 `CABLE Output`，说明“输入法固定选虚拟麦克风”是可接受的前置设置。
 
 这个目标把问题从“临时改系统默认设备”改成了“临时改输入法麦克风”。两者在 Windows 上的可编程性完全不同：系统默认设备至少有未公开的 `IPolicyConfig` 可切；输入法的麦克风选择是输入法自己的私有状态，没有公开的系统级接口。详见 §3.6。
 
@@ -109,7 +109,7 @@
 - `src/RemoteMic.cs` 的 `DeviceSwitch`：
   - 启动时枚举录音端点，找名称同时包含 `CABLE` 与 `Output` 的端点；
   - 语音键按下：先 `GetDefaultAudioEndpoint(eCapture, eConsole)` 保存原默认设备，再对 `eConsole` / `eMultimedia` / `eCommunications` 三个角色调用 `SetDefaultEndpoint(CABLE Output)`；
-  - 然后才注入微信输入法快捷键；
+  - 然后才注入指定输入法 B快捷键；
   - 语音键松开：先释放快捷键，再 `Restore()` 切回原设备。
 - 它在每次调用时创建一个临时 STA 线程；没有读回校验、没有回滚、没有崩溃恢复；退出时在 finally 中调用 `Restore()`。
 - `DEPLOY.md` 明确说明：如果不想让程序动系统默认设备，可以注释掉 `keyworker` 的 HOLD/RELEASE 分支。
@@ -129,8 +129,8 @@ macOS 版的情况不同：
 - Windows 11 25H2，build 26200.9974，x64；
 - 录音端点：`CABLE Output (VB-Audio Virtual Cable)` 与 Intel 麦克风阵列；
 - 默认录音设备（三个角色）均为 Intel 麦克风阵列；
-- 微信输入法在运行；本机 Typeless 也在运行，但本次只触发微信输入法；
-- 探针为临时 C# harness：`IPolicyConfig` 切换 + 读回 + WASAPI `IAudioSessionManager2` 会话枚举；输入法触发使用仓库已有的 `ime_probe_mta.exe`（STA 线程激活微信输入法，然后注入 Ctrl+Win 1.5 s）。
+- 指定输入法 B在运行；本机 Typeless 也在运行，但本次只触发指定输入法 B；
+- 探针为临时 C# harness：`IPolicyConfig` 切换 + 读回 + WASAPI `IAudioSessionManager2` 会话枚举；输入法触发使用仓库已有的 `ime_probe_mta.exe`（STA 线程激活指定输入法 B，然后注入 Ctrl+Win 1.5 s）。
 
 结果：
 
@@ -138,16 +138,16 @@ macOS 版的情况不同：
 | --- | --- | --- |
 | 切换三个角色到 `CABLE Output` | 三个 `SetDefaultEndpoint` 均 `hr=0x00000000`，累计 **31.0 ms**；随后 `GetDefaultAudioEndpoint` 三个角色立即读回 `CABLE Output` | 切换可同步完成，读回可信 |
 | 恢复三个角色到原麦克风 | 累计 **13.5 ms**；三个角色立即读回原麦克风 | 恢复可同步完成 |
-| 对照组（默认仍为物理麦克风）触发微信输入法 | 微信输入法的录音会话在 `CABLE Output` 上变为 `Active`（约 2.1 s），物理麦克风上没有微信输入法会话 | 本机微信输入法的行为等同于**已显式选择 `CABLE Output`**（未读取其私有配置，仅由会话端点观测推断），不是“自动检测”路径 |
-| 实验组：切到 `CABLE Output` 后触发微信输入法，并在录音会话 Active 时恢复默认设备 | 会话在 `CABLE Output` 上 Active（约 2.5 s）；恢复默认设备用时 13.5 ms；恢复后该会话仍在 `CABLE Output` 上保持 Active 到约 4.1 s，物理麦克风上没有出现新会话 | **本次微信输入法实测：恢复默认设备不会迁移或中断已经打开的录音流**；可以在用户还按住语音键时就提前恢复（其他工具仍需分别验证） |
+| 对照组（默认仍为物理麦克风）触发指定输入法 B | 指定输入法 B的录音会话在 `CABLE Output` 上变为 `Active`（约 2.1 s），物理麦克风上没有指定输入法 B会话 | 本机指定输入法 B的行为等同于**已显式选择 `CABLE Output`**（未读取其私有配置，仅由会话端点观测推断），不是“自动检测”路径 |
+| 实验组：切到 `CABLE Output` 后触发指定输入法 B，并在录音会话 Active 时恢复默认设备 | 会话在 `CABLE Output` 上 Active（约 2.5 s）；恢复默认设备用时 13.5 ms；恢复后该会话仍在 `CABLE Output` 上保持 Active 到约 4.1 s，物理麦克风上没有出现新会话 | **本次指定输入法 B实测：恢复默认设备不会迁移或中断已经打开的录音流**；可以在用户还按住语音键时就提前恢复（其他工具仍需分别验证） |
 
 重要局限：
 
 > 本节是备选 A（系统默认切换）的实测；用户已明确要求恢复时机改为**录音结束**，方案 B 不使用“开麦后提前恢复”。这里保留“提前恢复可行”的结论，仅作为技术证据和未来备选。
 
-- 因为本机微信输入法的录音会话在默认设备为物理麦克风时仍出现在 `CABLE Output`，其行为等同于已显式绑定 `CABLE Output`；本次没有验证“自动检测是否在每次语音开始时重新跟随系统默认设备”。这一点由两条既有证据支持：
-  1. `TODO.md` 2026-10-27 现场：微信输入法的“自动检测”跟随系统默认录音设备，用户把输入法麦克风改成 `CABLE Output` 后准确率立刻恢复；
-  2. `QL-4/RemoteMapper` 的现网实现就是靠每次按键前切换默认设备让微信输入法录到遥控器声音。
+- 因为本机指定输入法 B的录音会话在默认设备为物理麦克风时仍出现在 `CABLE Output`，其行为等同于已显式绑定 `CABLE Output`；本次没有验证“自动检测是否在每次语音开始时重新跟随系统默认设备”。这一点由两条既有证据支持：
+  1. `TODO.md` 2026-10-27 现场：指定输入法 B的“自动检测”跟随系统默认录音设备，用户把输入法麦克风改成 `CABLE Output` 后准确率立刻恢复；
+  2. `QL-4/RemoteMapper` 的现网实现就是靠每次按键前切换默认设备让指定输入法 B录到遥控器声音。
 - 仍应把它列为 `deferred`，在输入法设为“自动检测”的测试机上复验；不能把本次结果扩大解释为“自动检测路径已通过”。
 - 本机 31 ms 包含每次新建 COM 对象的成本；实现时用常驻 STA worker + 启动预热，热路径可能更短。冷启动、系统负载高、蓝牙耳机角色切换等情况仍需实测。
 
@@ -156,7 +156,7 @@ macOS 版的情况不同：
 当前链路已量化的时间账目（见 `TODO.md` v1 决策与 `docs/investigations/2026-09-04-avoid-driver-signing-input-paths.md`）：
 
 - 0x04 `AUDIO_START` 比 HID F5 键盘报告早 **60–90 ms** 到达；
-- 注入和弦 → 微信输入法开麦约 **163 ms**（输入法内部，第三方边界不可干预）；
+- 注入和弦 → 指定输入法 B开麦约 **163 ms**（输入法内部，第三方边界不可干预）；
 - 全链约 **215–245 ms**，应用侧可控部分主要只有和弦间隔。
 
 本次切换三个角色实测 **31 ms**。这意味着：
@@ -177,9 +177,9 @@ macOS 版的情况不同：
 本次为了兼容性切换了三个角色。角色范围是一个需要真机实验的开放问题：
 
 - 本机切换耗时的角色拆分：`eConsole` 约 6 ms，`eConsole + eMultimedia` 累计约 25 ms，三个角色累计约 31 ms。只切 `eConsole` 不仅影响面小，也明显更快。
-- 输入工具通常读取 `eConsole`；如果只切 `eConsole` 就能让微信/豆包/Vokie/Typeless 跟随，应该只切 `eConsole`，避免影响会议软件的 `eCommunications`。
+- 输入工具通常读取 `eConsole`；如果只切 `eConsole` 就能让指定输入法 B/输入法 A/Vokie/Typeless 跟随，应该只切 `eConsole`，避免影响会议软件的 `eCommunications`。
 - 如果某个工具读取 `eCommunications`，只切 `eConsole` 不生效；此时要么切两个角色，要么按工具配置。
-- 已经在录音的应用不会因为默认设备变化而迁移流（本次微信输入法实测支持这一点）；但会在切换窗口内**新开**的流（例如会议软件刚开麦）受影响。
+- 已经在录音的应用不会因为默认设备变化而迁移流（本次指定输入法 B实测支持这一点）；但会在切换窗口内**新开**的流（例如会议软件刚开麦）受影响。
 - 蓝牙耳机在 `eCommunications` 变化时可能触发 HFP/A2DP 角色切换，带来额外卡顿；如果只切 `eConsole`，可以规避这一类风险。
 
 建议实现阶段先做“只切 `eConsole`”实验；每个工具都通过后再决定是否缩小到单角色。v1 若追求一次成功，可先切三个角色 + 提前恢复，但必须把会议软件/蓝牙耳机列为真机验收项。
@@ -188,15 +188,15 @@ macOS 版的情况不同：
 
 “切输入法的麦克风”在 Windows 上不是系统级能力，而是每个输入法自己的设置：
 
-- 微信输入法、豆包、Vokie、Typeless 各自保存自己的麦克风选择，通常是私有配置或私有 UI 状态；
+- 指定输入法 B、输入法 A、Vokie、Typeless 各自保存自己的麦克风选择，通常是私有配置或私有 UI 状态；
 - Windows 没有公开 API 表示“把进程 X 的输入设备设为 Y”；
 - Windows 11 的“按应用音量和设备首选项”目前只覆盖**播放（输出）**；本机 Windows 11 25H2 的设置与公开 SDK 没有找到按应用输入路由入口/API；
 - 仓库规则禁止读取或修改第三方应用的私有配置、数据库、内存或私有协议；
-- 通过 UI 自动化打开输入法设置、找麦克风下拉框、选择、保存，每次按键至少是秒级，还会抢焦点；WeType/豆包的运行时 UI 在此前调查中也没有可用的 UIA provider。按住说话场景不可行。
+- 通过 UI 自动化打开输入法设置、找麦克风下拉框、选择、保存，每次按键至少是秒级，还会抢焦点；输入法 B/输入法 A的运行时 UI 在此前调查中也没有可用的 UIA provider。按住说话场景不可行。
 
 因此，能改变“输入法实际听到哪一路声音”的合法路径只有：
 
-1. **输入法自己提供公开 API/命令行/快捷键**切换麦克风——目前微信、豆包、Vokie、Typeless 都没有可查到的此类接口；
+1. **输入法自己提供公开 API/命令行/快捷键**切换麦克风——目前微信、输入法 A、Vokie、Typeless 都没有可查到的此类接口；
 2. **输入法固定选一个虚拟麦克风**（`CABLE Output`），应用切换这个虚拟麦克风里放的是系统麦克风还是遥控器麦克风——“虚拟麦克风直通”；
 3. **虚拟麦克风驱动**，由驱动内部切换声音源——效果最好，但要开发、签名、安装、升级，超出基础路径免驱动边界；
 4. **改系统默认设备**——技术可行，但用户明确不接受；
@@ -208,7 +208,7 @@ macOS 版的情况不同：
 
 ### 4.0 首选候选 B：输入法固定 CABLE，切换 CABLE 里的声音（虚拟麦克风直通）
 
-适用前提：输入法自己有麦克风选择，并**显式选 `CABLE Output`**（不能选“自动检测”，否则它仍跟系统默认；本机当前就是显式 CABLE）。现有安装文档要求微信/豆包/Vokie/Typeless 选 `CABLE Output`；微信输入法如果没有独立选择，则只能改系统默认。如果输入法只能跟随系统默认、没有独立麦克风选项，本方案不适用，只能回到备选 A 或驱动方案。
+适用前提：输入法自己有麦克风选择，并**显式选 `CABLE Output`**（不能选“自动检测”，否则它仍跟系统默认；本机当前就是显式 CABLE）。现有安装文档要求指定输入法 B/输入法 A/Vokie/Typeless 选 `CABLE Output`；指定输入法 B如果没有独立选择，则只能改系统默认。如果输入法只能跟随系统默认、没有独立麦克风选项，本方案不适用，只能回到备选 A 或驱动方案。
 
 工作方式：
 
@@ -335,7 +335,7 @@ Idle
 
 7. **线程模型**
    - `IPolicyConfig` 走独立的常驻 **STA** worker 线程，启动时预热并缓存 COM 对象；
-   - WASAPI 会话枚举走 **MTA** 线程（现有 `wetype_capture_evidence` 的模式）；
+   - WASAPI 会话枚举走 **MTA** 线程（现有 `imeb_capture_evidence` 的模式）；
    - 两者通过有界通道通信，不共享 COM 对象；
    - 所有命令带 generation，迟到结果不得覆盖新会话。
 
@@ -372,7 +372,7 @@ Idle
 | `crates/sayall-windows/src/audio_default.rs`（新增） | `IPolicyConfig` COM、STA worker、状态机、租约、读回、回滚 |
 | `crates/sayall-windows/src/audio.rs` | 默认设备缓存失效；CABLE 录音端点枚举与同设备选择 |
 | `crates/sayall-windows/src/ble.rs` | `MicrophoneOpenRequested` / `StreamStarted` 触发；`StreamStopped` / `abort_voice_session` / 退出恢复；generation |
-| `crates/sayall-windows/src/wetype_revive.rs` 或新模块 | 通用 CABLE 会话基线/活动检测；不要只服务 WeType |
+| `crates/sayall-windows/src/imeb_revive.rs` 或新模块 | 通用 CABLE 会话基线/活动检测；不要只服务 输入法 B |
 | `crates/sayall-core/src/settings.rs` | 新字段 `auto_switch_capture_device`；schema 8；老配置迁移为关闭 |
 | `src/pages/ConnectionPage.vue`、`src/onboarding/steps/*` | 开关、说明、向导选择 |
 | `docs/product-copy.md`、`docs/installation-and-configuration.md`、`TECHNICAL.md`、`README.md` | 更新“不改默认设备”的承诺与使用说明 |
@@ -404,7 +404,7 @@ Idle
 
 真实硬件与输入工具（RC001、RC003 分别记录）：
 
-- 微信输入法（**必须把麦克风临时改为“自动检测”**，否则本机构型证明不了自动跟随）、豆包、Vokie、Typeless、其他工具（右 Alt）；
+- 指定输入法 B（**必须把麦克风临时改为“自动检测”**，否则本机构型证明不了自动跟随）、输入法 A、Vokie、Typeless、其他工具（右 Alt）；
 - 冷启动后首次使用、连续会话、快速连按（含 500 ms 内短按）、15 秒长按、断连、睡眠唤醒、应用退出、强杀后重启；
 - 会议软件正在录音 / 刚开麦；蓝牙耳机；其他应用占用 CABLE Output；
 - 验收：文字上屏、`voice_capture_input` 切换后 `is_cable_output=true`、`audio_capture_route result=cable`、恢复读回、无粘住默认设备、首字不明显变慢；
@@ -448,12 +448,12 @@ Idle
 | --- | --- | --- | --- |
 | 保持现状：用户手动选 `CABLE Output` | 不改系统状态，最安全 | 用户必须理解并手动配置；输入工具没有独立麦克风选项时还要改 Windows 默认设备 | 保留为关闭态行为；也是方案 B 的前置设置 |
 | 输入法固定选 `CABLE Output`，应用切换 `CABLE Output` 里的声音（虚拟麦克风直通） | 不改系统默认；不改输入法设置；其他应用不受影响；输入法始终听到连续流；本机已是这种配置 | 应用要常驻采集系统麦克风（Windows 麦克风提示、CPU/耗电）；应用退出后选 CABLE 的输入法会静音；多几十毫秒延迟；只适用于有独立麦克风选择的输入法 | **首选候选 B；需原型验证隐私/CPU/丢字** |
-| 输入法自己的公开 API/命令行/快捷键切换麦克风 | 最直接、无额外采集 | 目前微信、豆包、Vokie、Typeless 都没有可查到的此类接口 | 当前不可行；以后可按工具适配 |
+| 输入法自己的公开 API/命令行/快捷键切换麦克风 | 最直接、无额外采集 | 目前微信、输入法 A、Vokie、Typeless 都没有可查到的此类接口 | 当前不可行；以后可按工具适配 |
 | 按语音键临时切换系统默认设备（原方案 A） | 用户无需改 Windows 设置；参考实现已验证；可覆盖“输入法只能跟随系统默认”的情况 | 未公开 COM；全局状态；其他应用新开麦会受影响；崩溃/时序风险；与 Mac 承诺不一致；用户已明确不接受 | 备选 A，不作为首选 |
 | 永久把默认设备设为 CABLE，空闲时把物理麦克风混入 CABLE Input | 所有应用始终看到同一设备 | 影响所有应用；应用必须常驻；增加延迟/CPU/隐私负担；应用退出即无声 | 不推荐 v1 |
 | Windows 11 按应用选择输入设备 | 影响面最小 | 本机 SDK 无公开 API；设置中的按应用设备选择只覆盖输出；无法按会话切换 | 不可行 |
 | 虚拟麦克风驱动内部切换源 | 对应用透明；输入法设置里可看到专用麦克风 | 需要驱动签名/安装/升级；违反基础路径免驱动边界；成本高 | 远期增强轨 |
-| UI 自动化 Windows 设置页或输入法设置页 | 只用公开 UI | 慢、脆弱、要打开设置、可能抢焦点；WeType/豆包运行时 UI 无可用 UIA provider；不适合每次按键 | 不可行 |
+| UI 自动化 Windows 设置页或输入法设置页 | 只用公开 UI | 慢、脆弱、要打开设置、可能抢焦点；输入法 B/输入法 A 运行时 UI 无可用 UIA provider；不适合每次按键 | 不可行 |
 
 ## 7. 产品决策清单
 
@@ -478,5 +478,5 @@ Idle
 - `QL-4/RemoteMapper`，MIT，`main` 提交 `be8b57330c26a70d8b8ec9ff1e60c23251a2fc31`，`src/RemoteMic.cs` `DeviceSwitch`、`DEPLOY.md`、`README.md`。
 - `HD838A/remote-mic-app`（本机 clone，HEAD `c1840de92be4e74dd4404d6592e8e72b7b9278ff`）：`README.md` “不会为了语音输入自动修改 Mac 的默认输入或输出设备”；`TECHNICAL.md` 同款边界；`Sources/RemoteMic/AudioOutput.swift` `DefaultInputFallbackPolicy`；`Sources/RemoteMic/BridgeAppModel.swift` `managedDefaultInputTransition` / `restoreManagedDefaultInputIfAppropriate`。
 - Windows SDK 10.0.26100 头文件/元数据：存在 `IMMDeviceEnumerator::GetDefaultAudioEndpoint`，未发现公开的默认端点 setter / `IPolicyConfig` / `IAudioPolicyConfigFactory` / `SetPersistedDefaultAudioEndpoint`。
-- 仓库既有证据：`docs/investigations/2026-09-04-avoid-driver-signing-input-paths.md`（IPolicyConfig 切换默认录音设备 + 恢复）；`TODO.md` 2026-10-27（微信输入法“自动检测”跟随系统默认设备）与 v1 延迟账目（0x04 早于 HID 60–90 ms、注入到开麦 ~163 ms）；`TECHNICAL.md` 音频边界；`docs/installation-and-configuration.md` 权限页文案。
+- 仓库既有证据：`docs/investigations/2026-09-04-avoid-driver-signing-input-paths.md`（IPolicyConfig 切换默认录音设备 + 恢复）；`TODO.md` 2026-10-27（指定输入法 B“自动检测”跟随系统默认设备）与 v1 延迟账目（0x04 早于 HID 60–90 ms、注入到开麦 ~163 ms）；`TECHNICAL.md` 音频边界；`docs/installation-and-configuration.md` 权限页文案。
 - 未复制参考实现代码；本预研只记录接口事实、时序和设计边界。

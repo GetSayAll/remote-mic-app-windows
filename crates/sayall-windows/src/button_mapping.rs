@@ -2918,10 +2918,55 @@ fn fire_gesture(
                     let chord = KeyChord {
                         keys: vec![native],
                     };
+                    let target_handle = crate::input_target::capture_target();
+                    let echo_before = crate::key_gate::injected_event_count();
                     match injector.tap(&chord) {
-                        Ok(()) => crate::ble::gatt_note(format!(
-                            "map_native_replay result=ok button={button:?} trigger={trigger:?} key={native:?}"
-                        )),
+                        Ok(()) => {
+                            let echo = observe_injection_echo(echo_before);
+                            if echo.count == 0 {
+                                let target = crate::input_target::probe_captured(target_handle);
+                                let hook_calls_total = crate::key_gate::hook_calls_total();
+                                let gate_alive = crate::key_gate::is_gate_thread_alive();
+                                // D2 × UIPI：SendInput 未被回声证实且目标为高完整性/
+                                // 未知（门控存活）时由 SYSTEM 服务经虚拟 HID 回注。
+                                if crate::service_inject::should_escalate(
+                                    target.integrity,
+                                    gate_alive,
+                                ) {
+                                    let (unstick_epoch, modifier_baseline) =
+                                        crate::modifier_insurance::begin_injection_and_capture(
+                                            &chord,
+                                        );
+                                    let service_result =
+                                        crate::service_inject::tap_chord(&chord);
+                                    crate::modifier_insurance::insure_released_async(
+                                        modifier_baseline,
+                                        unstick_epoch,
+                                        "mapping_chord_service",
+                                    );
+                                    match service_result {
+                                        Ok(()) => crate::ble::gatt_note(format!(
+                                            "map_native_replay result=via_service echo_delta=0 button={button:?} trigger={trigger:?} key={native:?} integrity={} hook_calls_total={hook_calls_total}",
+                                            target.integrity
+                                        )),
+                                        Err(reason) => crate::ble::gatt_note(format!(
+                                            "map_native_replay result=service_err reason={reason} button={button:?} trigger={trigger:?} key={native:?} integrity={}",
+                                            target.integrity
+                                        )),
+                                    }
+                                } else {
+                                    crate::ble::gatt_note(format!(
+                                        "map_native_replay result=ok echo_delta=0 button={button:?} trigger={trigger:?} key={native:?} integrity={}",
+                                        target.integrity
+                                    ));
+                                }
+                            } else {
+                                crate::ble::gatt_note(format!(
+                                    "map_native_replay result=ok echo_delta={} button={button:?} trigger={trigger:?} key={native:?}",
+                                    echo.count
+                                ));
+                            }
+                        }
                         Err(error) => {
                             crate::ble::gatt_note(format!(
                                 "map_native_replay result=err button={button:?} error_domain=send_input reason=backend_rejected error={error}"
@@ -3090,10 +3135,45 @@ fn fire_gesture(
                         let echo = observe_injection_echo(echo_before);
                         if echo.count == 0 {
                             let target = crate::input_target::probe_captured(target_handle);
+                            let hook_calls_total = crate::key_gate::hook_calls_total();
+                            let gate_alive = crate::key_gate::is_gate_thread_alive();
                             crate::ble::gatt_note(crate::input_target::format_map_target(
                                 &target,
-                                crate::key_gate::hook_calls_total(),
+                                hook_calls_total,
                             ));
+                            // D2 × UIPI（2026-12-13）：SendInput 未被回声证实且目标是
+                            // 高完整性窗口（或读不到完整性但键门控存活——Qoder 类管理员
+                            // 进程）时，改由 SYSTEM 服务经虚拟 HID 提交同一和弦；普通
+                            // 窗口维持进程内注入（有回声校验、无额外往返）。
+                            if crate::service_inject::should_escalate(target.integrity, gate_alive)
+                            {
+                                // 服务回放走虚拟 HID，UP 同样可能在提交后丢失；
+                                // 与进程内注入共用同一套修饰键解粘保险。
+                                let (unstick_epoch, modifier_baseline) =
+                                    crate::modifier_insurance::begin_injection_and_capture(&chord);
+                                let service_result = crate::service_inject::tap_chord(&chord);
+                                crate::modifier_insurance::insure_released_async(
+                                    modifier_baseline,
+                                    unstick_epoch,
+                                    "mapping_chord_service",
+                                );
+                                match service_result {
+                                    Ok(()) => {
+                                        crate::input_target::clear_uipi_blocked();
+                                        crate::ble::gatt_note(format!(
+                                            "map_inject result=via_service echo_delta=0 button={button:?} integrity={} hook_calls_total={hook_calls_total}",
+                                            target.integrity
+                                        ));
+                                        return terminal_action;
+                                    }
+                                    Err(reason) => {
+                                        crate::ble::gatt_note(format!(
+                                            "map_inject result=service_err reason={reason} button={button:?} integrity={} hook_calls_total={hook_calls_total}",
+                                            target.integrity
+                                        ));
+                                    }
+                                }
+                            }
                             // 2026-11-27 现场（拼多多商家版）：目标以管理员身份运行
                             // （high IL）时，SendInput 仍返回满数、GetLastError=0，
                             // 但事件在投递前被 UIPI 丢弃（echo_delta=0）。这里把
@@ -3286,10 +3366,7 @@ fn fire_gesture(
                 host.access()
             ));
             if !opened && !toggled_closed {
-                note_map_error(
-                    state,
-                    "常用语当前不可用（需要会员，或未接入常用语组件）".to_owned(),
-                );
+                note_map_error(state, phrase_unavailable_error(host.access()).to_owned());
             }
         }
     }
@@ -3384,6 +3461,17 @@ fn phrase_toggle_is_duplicate(
     })
 }
 
+/// `OpenCommonPhrases` 打开失败时的原始错误。
+///
+/// 会员租约失效（`Denied`）要给用户一条「开通会员」的明确指引；
+/// 组件缺失（`Unavailable`，公开构建）没有可操作路径，沿用通用不可用文案。
+fn phrase_unavailable_error(access: crate::common_phrases::CommonPhraseAccess) -> &'static str {
+    match access {
+        crate::common_phrases::CommonPhraseAccess::Denied => "打开常用语需要 Plus 会员",
+        _ => "常用语当前不可用（需要会员，或未接入常用语组件）",
+    }
+}
+
 /// 记录一次映射动作失败，并钉住当前手势计数。
 ///
 /// `last_error_gesture` 让快照能判断“这条错误是否已被后续手势越过”：
@@ -3419,6 +3507,28 @@ mod tests {
             RemoteButton::Menu,
             now + Duration::from_millis(180),
         ));
+    }
+
+    /// 非会员触发「打开常用语」时要报「需要 Plus 会员」，
+    /// 不能把用户引向通用的「动作没有完成」；组件缺失仍走不可用文案。
+    #[test]
+    fn denied_phrase_open_reports_membership_requirement() {
+        use crate::common_phrases::CommonPhraseAccess;
+        assert_eq!(
+            phrase_unavailable_error(CommonPhraseAccess::Denied),
+            "打开常用语需要 Plus 会员"
+        );
+        for access in [
+            CommonPhraseAccess::Unavailable,
+            CommonPhraseAccess::Allowed {
+                valid_until_unix: None,
+            },
+        ] {
+            assert_eq!(
+                phrase_unavailable_error(access),
+                "常用语当前不可用（需要会员，或未接入常用语组件）"
+            );
+        }
     }
 
     #[test]
