@@ -1,5 +1,15 @@
 # TODO
 
+## 自定义安装目录：服务跟随应用所在盘（2026-12-14，实现完成，本机矩阵通过）
+
+- [x] 安装器：应用装在默认 Program Files 时服务保持历史路径 `<Program Files>\SayAllService`（老用户升级零变化）；应用装在用户自选目录时服务部署到 `$INSTDIR\service`，由部署脚本创建受保护 ACL（SYSTEM/Administrators 全控、Users 只读）。
+- [x] 迁移与回退：老布局（应用在 D、服务在 C）升级新包时自动迁移服务目录并清理旧目录；迁移失败回退旧服务（fail-open）；迁移前受保护 ACL 校验不通过或未通过固定盘校验时零变更。
+- [x] 目录校验：交互目录页与静默部署均要求自选目录位于本地固定磁盘；网络盘/移动盘在页面给出提示（交互）或跳过服务部署并留状态（静默），不影响应用安装。
+- [x] 卸载：清理自选目录内的服务副本；执行器文件短暂被锁时重试一次，仍失败交给随包采集器改名 + 重启删除。
+- [x] 自动化 `passed`：安装器契约测试 22 passed（`cargo test -p sayall-windows-app --lib install`，含新增迁移/守卫/回退用例）；`cargo fmt --all -- --check` 通过；本地测试包静态校验（前端嵌入、许可页、frida-free）通过。
+- [x] 真机矩阵 `passed`（本机，最终包 1.9.97 `cff9b275…` = 合并 PR #570 后的构建）：默认 C 老包→新包（服务零迁移、allow 重钉、应用与服务联动 relay-client=ready/inject=attached）；D 老包→新包自动迁移（旧 C 目录清理、ACL 正确、allow 哈希一致）；全新装中文+空格 D 路径；ACL 守卫失败旧服务零变更；激活失败回滚恢复旧 C 服务；失败后重试迁移成功；UNC 路径跳过服务部署且不动现有服务（install.log 记录 exit=skip/service_dir=unsupported/service state）；D 安装卸载后目录/数据/服务注册全清；前置包 1.9.93/1.9.94/1.9.95 上完成同样矩阵（参数名回归修复与卸载锁文件兜底即在矩阵中发现）。
+- [ ] `deferred`：交互目录页对网络盘/移动盘的目视拦截（代码与单测覆盖，页面手动点选需真机 UI）；RC001/RC003 遥控器语音与按键的常规真机回归按既有验收流程执行。
+
 ## 个性化配置跨平台对齐（2026-12-09，实现完成，待真机验收）
 
 - [x] 「设置 → 通用 → 个性化配置」与 Mac 端统一文件格式（`formatVersion: 1`，Mac `PersonalizedConfiguration` 为公共核心）：Windows 导出同时写入 Mac 可导入的核心字段、`buttonMappings`（旧版 Windows 仍可导入）与 `windows` 扩展段（音频端点、外观、图标、登录启动、语音输入工具等平台独有设置）。

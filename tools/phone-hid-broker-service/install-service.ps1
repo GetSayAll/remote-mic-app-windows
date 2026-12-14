@@ -9,7 +9,15 @@ param(
     # to attach to any other process; the path+hash pair is written to relay.allow.
     [string]$RelayServerAllow = "",
     # Test-only: skip the USB/IP driver ensure step (fixtures have no driver payload).
-    [switch]$SkipDriverCheck
+    [switch]$SkipDriverCheck,
+    # Test-only: fail right after activation to exercise the rollback path; the
+    # real-machine matrix asserts the previous service registration is restored.
+    [switch]$TestForceActivationFailure,
+    # Optional service directory. The installer passes "$INSTDIR\service" when the
+    # app is installed outside the default Program Files location, so the service
+    # follows the user's chosen drive (2026-12-14). Empty keeps the legacy
+    # "<Program Files>\SayAllService" location for every existing installation.
+    [string]$ServiceDir = ""
 )
 $ErrorActionPreference = "Stop"
 # 2026-12-09: service identity no longer "phone only" (voice + ETW capture + D2).
@@ -25,13 +33,24 @@ $programFilesRoot = $env:ProgramW6432
 if (-not $programFilesRoot) { $programFilesRoot = $env:ProgramFiles }
 if (-not $programFilesRoot) { $programFilesRoot = "C:\Program Files" }
 $installDir = Join-Path $programFilesRoot "SayAllService"
+$defaultInstallDir = $installDir
+# NOTE: the parameter must NOT be named InstallDir: PowerShell variables are
+# case-insensitive, so it would alias the $installDir default assigned above
+# and be overwritten before use (2026-12-14, found by real-machine matrix).
+if ($ServiceDir) {
+    if (-not [IO.Path]::IsPathRooted($ServiceDir)) { throw "ServiceDir must be an absolute path: $ServiceDir" }
+    $installDir = [IO.Path]::GetFullPath($ServiceDir).TrimEnd('\')
+}
 $dataDir = Join-Path $env:ProgramData "SayAllService"
 $legacyInstallDir = Join-Path $programFilesRoot "SayAllPhoneVoiceTest"
 $legacyDataDir = Join-Path $env:ProgramData "SayAllPhoneVoiceTest"
-Write-Host ("[env] ProgramFiles={0} ProgramW6432={1} ProgramData={2} installDir={3}" -f $env:ProgramFiles, $env:ProgramW6432, $env:ProgramData, $installDir)
+Write-Host ("[env] ProgramFiles={0} ProgramW6432={1} ProgramData={2} installDir={3} default_install_dir={4}" -f $env:ProgramFiles, $env:ProgramW6432, $env:ProgramData, $installDir, $defaultInstallDir)
 $tokenPath = Join-Path $dataDir "relay.token"
 $logPath = Join-Path $dataDir "service.log"
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+# Set while a deployment moves the service to a new directory; the old payload
+# keeps serving until the new service is confirmed running (2026-12-14).
+$script:PreviousServiceDir = $null
 # 2026-12-13: the installer's nsExec capture keeps only the first ~1 KB, so a
 # crashed child lost its stack. This script keeps its own step log on disk.
 $scriptLogPath = Join-Path $dataDir "install-service.log"
@@ -66,9 +85,19 @@ function Stop-SayAllService {
             $svc.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(20))
         }
     } finally { if ($svc) { $svc.Dispose() } }
-    $executorPath = Join-Path $installDir "PhoneHidBroker.exe"
+    # Variable-presence guards keep the isolated fixtures working: they load
+    # function definitions only (StrictMode) and never run the script top level.
+    $previousDir = $null
+    if (Test-Path -Path variable:script:PreviousServiceDir) { $previousDir = $script:PreviousServiceDir }
+    $executorDirs = @($installDir)
+    if ($previousDir -and $previousDir -ne $installDir) {
+        $executorDirs += $previousDir
+    }
     $remaining = @(Get-CimInstance Win32_Process -Filter "Name='PhoneHidBroker.exe'" |
-        Where-Object { $_.ExecutablePath -eq $executorPath })
+        Where-Object {
+            $dir = if ($_.ExecutablePath) { Split-Path -Parent $_.ExecutablePath } else { "" }
+            $executorDirs -contains $dir
+        })
     if ($remaining.Count) { throw "Executor remains alive after service stop; payload not replaced" }
 }
 
@@ -229,6 +258,63 @@ function Assert-DirectoryProtected([string]$Path) {
     }
 }
 
+function Protect-ServiceDirectory([string]$Path) {
+    # Same ACL shape as the data directory: SYSTEM + Administrators full control,
+    # built-in Users read-only, inheritance disabled. A service directory under a
+    # user-chosen install folder must not rely on inherited rights (2026-12-14).
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @("S-1-5-18", "S-1-5-32-544")) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($sid), "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow"))
+    }
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        [Security.Principal.SecurityIdentifier]::new("S-1-5-32-545"), "ReadAndExecute", "ContainerInherit,ObjectInherit", "None", "Allow"))
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function Initialize-ServiceDirectory([string]$Path) {
+    # Validates the service location before anything is deployed: absolute path,
+    # a real subdirectory (not a drive root), a fixed local drive (network and
+    # removable volumes are unavailable at boot), no reparse points, and either
+    # a protected existing directory or a parent that exists (a fresh directory
+    # is created by the stage rename and protected from the staged ACL).
+    $parent = Split-Path -Parent $Path
+    $root = [IO.Path]::GetPathRoot($Path)
+    if (-not $parent -or -not $root) { throw "Service directory must be an absolute path: $Path" }
+    if ($parent.TrimEnd('\') -eq $root.TrimEnd('\')) { throw "Service directory must not be a drive root: $Path" }
+    try { $drive = [IO.DriveInfo]::new($root) }
+    catch { throw "Service directory must be on a fixed local drive: $Path" }
+    if ($drive.DriveType -ne [IO.DriveType]::Fixed) {
+        throw "Service directory must be on a fixed local drive: $Path"
+    }
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw "Service directory parent is missing: $parent" }
+    Assert-NoReparsePoint $parent
+    if (Test-Path -LiteralPath $Path) {
+        Assert-NoReparsePoint $Path
+        Assert-DirectoryProtected $Path
+    }
+}
+
+function Remove-PreviousServiceDirectory([string]$Path) {
+    # Best effort only, and only for directories that look like ours: the new
+    # service is already running, so a locked leftover must never fail the
+    # deployment (it is reported for the next log pull instead).
+    if (-not $Path -or $Path -eq $installDir) { return }
+    $leaf = Split-Path -Leaf $Path
+    if (@("SayAllService", "service") -notcontains $leaf) {
+        Write-Warning ("[deploy] previous service directory left in place: " + $Path)
+        return
+    }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    try {
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+        Write-Host "[deploy] previous service directory removed"
+    } catch {
+        Write-Warning ("[deploy] previous service directory cleanup incomplete: " + $_.Exception.Message)
+    }
+}
+
 function Assert-NoReparsePoint([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
     while ($item) {
@@ -312,9 +398,12 @@ function Get-CommandExe([string]$CommandLine) {
     return ($text -split '\s+')[0]
 }
 
-function Assert-ServiceRegistration([string]$ExpectedPath) {
+function Resolve-ServiceRegistration([string]$ExpectedPath) {
+    # Returns $null when the existing registration already matches (or is gone
+    # after an in-place re-register), a migration plan when only the service
+    # directory moved, and throws for anything that is not ours.
     $registration = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
-    if (-not $registration) { return }
+    if (-not $registration) { return $null }
     # Upgrade path: the previous uninstaller (maintenance uninstall and upgrade
     # share PREUNINSTALL) may have just marked the service for deletion; SCM keeps
     # returning a row with an empty StartName and State=StopPending until every
@@ -324,19 +413,32 @@ function Assert-ServiceRegistration([string]$ExpectedPath) {
         Start-Sleep -Milliseconds 300
         $registration = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
     }
-    if ($registration -and ($registration.PathName -ne $ExpectedPath -or $registration.StartName -ne "LocalSystem")) {
-        # Same binary but changed service flags (e.g. a new --d2-guard argument):
-        # treat as an upgrade, re-register instead of failing the install. Never
-        # replace a registration that points at a different executable or account.
-        $sameExe = $registration.StartName -eq "LocalSystem" -and
-            ((Get-CommandExe $registration.PathName) -ieq (Get-CommandExe $ExpectedPath))
-        if ($sameExe) {
-            Write-Host "[svc] service flags changed; re-registering"
-            Remove-SayAllService
-            return
-        }
-        throw "Existing service registration differs; no changes made"
+    if (-not $registration) { return $null }
+    if ($registration.PathName -eq $ExpectedPath -and $registration.StartName -eq "LocalSystem") { return $null }
+    # Same binary but changed service flags (e.g. a new --d2-guard argument):
+    # treat as an upgrade, re-register instead of failing the install. Never
+    # replace a registration that points at a different executable or account.
+    $sameExe = $registration.StartName -eq "LocalSystem" -and
+        ((Get-CommandExe $registration.PathName) -ieq (Get-CommandExe $ExpectedPath))
+    if ($sameExe) {
+        Write-Host "[svc] service flags changed; re-registering"
+        Remove-SayAllService
+        return $null
     }
+    # The service directory moved (the installer now follows the app's drive, or
+    # the app itself moved). Only our own broker is eligible: LocalSystem and the
+    # well-known executable file name. Everything else stays fail-closed.
+    $oldExe = Get-CommandExe $registration.PathName
+    $oldLeaf = if ($oldExe) { Split-Path -Leaf $oldExe } else { "" }
+    if ($registration.StartName -eq "LocalSystem" -and $oldLeaf -ieq "phone-hid-broker-service.exe") {
+        Write-Host ("[svc] service directory moved; migrating from " + (Split-Path -Parent $oldExe))
+        return [pscustomobject]@{
+            PathName   = $registration.PathName
+            Directory  = Split-Path -Parent $oldExe
+            WasRunning = ($registration.State -ne "Stopped")
+        }
+    }
+    throw "Existing service registration differs; no changes made"
 }
 
 function Invoke-DriverEnsure([string]$ExecutorExe) {
@@ -393,16 +495,13 @@ function Install-Service {
     $binPath = '"' + (Join-Path $installDir "phone-hid-broker-service.exe") + '" --relay auto' +
         ' --token-file "' + $tokenPath + '" --log-file "' + $logPath + '" --service --etw-child --d2-guard'
     $script:Step = "registration"
-    Assert-ServiceRegistration $binPath
-    Assert-NoReparsePoint (Split-Path $installDir -Parent)
+    $migration = Resolve-ServiceRegistration $binPath
+    if ($migration) { $script:PreviousServiceDir = $migration.Directory }
     $hadDirectory = Test-Path -LiteralPath $installDir
-    if ($hadDirectory) {
-        Assert-NoReparsePoint $installDir
-        Assert-DirectoryProtected $installDir
-    }
+    Initialize-ServiceDirectory $installDir
     $svc = Get-SayAllService
     $hadService = $null -ne $svc
-    $wasRunning = $hadService -and $svc.Status -ne "Stopped"
+    $wasRunning = if ($migration) { $migration.WasRunning } else { $hadService -and $svc.Status -ne "Stopped" }
     if ($svc) { $svc.Dispose() }
     $script:Step = "stage"
     $suffix = [Guid]::NewGuid().ToString("N")
@@ -410,6 +509,9 @@ function Install-Service {
     $backup = "$installDir.previous-$suffix"
     $failed = "$installDir.failed-$suffix"
     New-Item -ItemType Directory -Path $stage | Out-Null
+    # The staged payload becomes the live directory by rename; apply the final
+    # ACL up front so a user-writable parent cannot alter it in between.
+    Protect-ServiceDirectory $stage
     foreach ($item in Get-ChildItem -LiteralPath $SourceDir -Force) {
         Copy-Item -LiteralPath $item.FullName -Destination $stage -Recurse -Force
     }
@@ -455,18 +557,36 @@ function Install-Service {
     $movedOld = $false
     $activated = $false
     $createdService = $false
+    $removedOldRegistration = $false
     try {
+        if ($migration) {
+            # Swap only the SCM registration here: the old payload stays on disk
+            # until the new service is proven to start (fail-open rollback).
+            Remove-SayAllService
+            $removedOldRegistration = $true
+        }
         if ($hadDirectory) { Move-Item -LiteralPath $installDir -Destination $backup; $movedOld = $true }
         Move-Item -LiteralPath $stage -Destination $installDir
         $activated = $true
         Assert-DirectoryProtected $installDir
-        if (-not $hadService) {
+        $forceFailure = $false
+        if (Test-Path -Path variable:TestForceActivationFailure) { $forceFailure = [bool]$TestForceActivationFailure }
+        if ($forceFailure) { throw "forced activation failure (test)" }
+        if ((-not $hadService) -or $migration) {
             New-Service -Name $serviceName -BinaryPathName $binPath -StartupType Automatic `
                 -DisplayName "SayAll Service (internal)" | Out-Null
             $createdService = $true
         }
         $script:Step = "start"
         Start-SayAllService
+        if ($migration) { Remove-PreviousServiceDirectory $migration.Directory }
+        if ($movedOld -and (Test-Path -LiteralPath $backup)) {
+            # The new service is proven running; the previous payload is only
+            # clutter now (and would otherwise pile up inside the app folder of
+            # a custom-location install).
+            try { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction Stop }
+            catch { Write-Warning ("[deploy] previous payload cleanup incomplete: " + $_.Exception.Message) }
+        }
         $script:Step = "done"
         Write-Host "[deploy] completed backup=$backup"
     } catch {
@@ -476,7 +596,23 @@ function Install-Service {
             if ($createdService) { Remove-SayAllService }
             if ($activated) { Move-Item -LiteralPath $installDir -Destination $failed }
             if ($movedOld) { Move-Item -LiteralPath $backup -Destination $installDir }
-            if ($wasRunning) { Start-SayAllService }
+            if ($migration) {
+                if ($removedOldRegistration) {
+                    New-Service -Name $serviceName -BinaryPathName $migration.PathName -StartupType Automatic `
+                        -DisplayName "SayAll Service (internal)" | Out-Null
+                    $script:PreviousServiceDir = $null
+                    if ($migration.WasRunning) { Start-SayAllService }
+                    Write-Host "[deploy] old service directory restored as the active service"
+                } elseif ($migration.WasRunning) {
+                    $stillRegistered = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+                    if ($stillRegistered) {
+                        $script:PreviousServiceDir = $null
+                        Start-SayAllService
+                    }
+                }
+            } elseif ($wasRunning) {
+                Start-SayAllService
+            }
             Write-Host "[deploy] failed previous_state_restored=true"
         } catch {
             throw "Deployment failed; recovery failed. Previous payload: $backup. Deployment: $($failure.Exception.Message). Recovery: $($_.Exception.Message)"

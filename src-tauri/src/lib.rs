@@ -6739,6 +6739,12 @@ mod tests {
             "phone-service\\payload\\PhoneHidBroker.exe",
             "-SourceDir",
             "-RelayServerAllow \"$INSTDIR\\sayall-windows-app.exe\"",
+            // 2026-12-14: 自选安装目录时服务跟随应用所在盘；默认位置不变。
+            "SayAllResolveDefaultAppDir",
+            "-ServiceDir",
+            "$INSTDIR\\service",
+            "GetDriveTypeW",
+            "service_dir=",
         ] {
             assert!(ensure.contains(token), "服务部署宏缺少 `{token}`");
         }
@@ -6755,6 +6761,11 @@ mod tests {
             "SayAllPhoneVoiceTestSvc", // legacy identity removed on uninstall
             "relay.allow",
             "install.log",
+            // 2026-12-14: 服务跟随安装目录后，卸载要同时清自选目录下的服务副本。
+            "RMDir /r \"$INSTDIR\\service\"",
+            // 执行器文件短暂被锁：重试后交给随包采集器改名 + 重启删除。
+            "Service payload cleanup exit=",
+            "Legacy service payload cleanup exit=",
             // 死键兜底：卸载时用随包采集器恢复键盘，并清理意图状态文件。
             "--d2-restore",
             "d2.state",
@@ -6936,6 +6947,78 @@ mod tests {
                 "{name} 必须关闭 CETCompat，否则 Windows 10 上 apphost 启动即崩"
             );
         }
+    }
+
+    /// 2026-12-14：服务目录跟随安装目录。默认安装位置保持历史路径
+    /// "<Program Files>\SayAllService"（老用户升级零变化）；自选目录时服务部署到
+    /// "$INSTDIR\service"，由部署脚本收紧 ACL 并迁移旧服务；迁移失败必须回退旧
+    /// 服务（fail-open），不允许把语音/按键留在不可用状态。
+    #[test]
+    fn install_service_follows_the_app_directory_with_fail_open_migration() {
+        const TEMPLATE: &str = include_str!("../windows/installer.nsi");
+        const INSTALL_SERVICE: &str =
+            include_str!("../../tools/phone-hid-broker-service/install-service.ps1");
+        // 目录页校验接线：自选目录必须是本地固定磁盘（服务要在开机时可用）。
+        assert!(
+            TEMPLATE.contains("MUI_PAGE_CUSTOMFUNCTION_LEAVE SayAllDirectoryPageLeave"),
+            "目录选择页必须接上本地固定磁盘校验"
+        );
+        assert!(
+            TEMPLATE.contains("Function SayAllDirectoryPageLeave")
+                && TEMPLATE.contains("!insertmacro SayAllValidateInstallDir"),
+            "目录页校验函数必须展开 SayAllValidateInstallDir"
+        );
+        let validate = macro_body(INSTALLER_HOOKS, "SayAllValidateInstallDir");
+        for token in [
+            "GetDriveTypeW",
+            "SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY",
+            "Abort",
+        ] {
+            assert!(validate.contains(token), "目录页校验宏缺少 `{token}`");
+        }
+        for lang in ["2052", "1033"] {
+            assert!(
+                INSTALLER_HOOKS.contains(&format!(
+                    "LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY {lang}"
+                )),
+                "自选目录校验提示缺少语言 {lang}"
+            );
+        }
+        // 默认位置必须保持历史路径：老用户升级时服务不发生迁移。
+        // 参数名必须是 ServiceDir：InstallDir 与脚本内 $installDir 大小写不敏感
+        // 重名，会被默认赋值覆盖（2026-12-14 真机矩阵发现的回归）。
+        for token in [
+            "[string]$ServiceDir",
+            "default_install_dir=",
+            "Join-Path $programFilesRoot \"SayAllService\"",
+            "Protect-ServiceDirectory",
+            "SetAccessRuleProtection",
+            "Initialize-ServiceDirectory",
+            "[IO.DriveType]::Fixed",
+            "fixed local drive",
+            "service directory moved; migrating from",
+            "Remove-PreviousServiceDirectory",
+            "old service directory restored as the active service",
+            "previous_state_restored=true",
+            "fail-open rollback",
+            "TestForceActivationFailure",
+        ] {
+            assert!(
+                INSTALL_SERVICE.contains(token),
+                "服务部署脚本缺少目录迁移/保护实现 `{token}`"
+            );
+        }
+        // PS5.1 会把无 BOM 脚本按 ANSI 解码：脚本必须保持纯 ASCII。
+        assert!(
+            INSTALL_SERVICE.is_ascii(),
+            "install-service.ps1 必须保持 ASCII（PS5.1 编码陷阱）"
+        );
+        // 回归锁：参数名若改回 InstallDir，会再次与内部 $installDir 冲突。
+        assert!(
+            !INSTALL_SERVICE.contains("[string]$InstallDir")
+                && !macro_body(INSTALLER_HOOKS, "SayAllEnsurePhoneService").contains("-InstallDir"),
+            "服务目录参数不得命名 InstallDir（PS 变量大小写不敏感）"
+        );
     }
 
     /// 2026-10-08 产品决定（用户明确）：**卸载不再弹窗**——删不掉的东西登记到

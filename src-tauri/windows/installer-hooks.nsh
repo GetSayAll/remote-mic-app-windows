@@ -21,6 +21,69 @@
 LicenseLangString SAYALL_LICENSE 2052 "${SAYALL_LICENSE_ZH}"
 LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 
+; ── 服务目录跟随安装目录（2026-12-14）────────────────────────────────
+;
+; 应用装在默认 Program Files 位置时，服务保持历史路径
+; "<Program Files>\SayAllService"，老用户升级零变化；应用装在用户自选目录
+; （例如 D 盘）时，服务放到 "$INSTDIR\service" 跟随应用所在盘。
+; 自选目录只允许本地固定磁盘：网络盘/移动盘在开机时不可用，
+; LocalSystem 服务会起不来。
+LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 2052 "无线麦 SayAll 需要安装在电脑的本地硬盘上（例如 C 盘或 D 盘）。$\r$\n网络位置、U 盘和移动硬盘在开机时不可用，语音和按键服务会无法启动。请选择本地硬盘上的文件夹。"
+LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local fixed disk (for example C: or D:).$\r$\nNetwork locations and removable drives are unavailable at startup, so the voice and key service cannot run. Please choose a folder on a local disk."
+
+; 默认安装目录（与 installer.nsi .onInit 的默认值逐字一致）。结果写入调用方
+; 指定的变量；展开点在 Section 内，此时 ${PRODUCTNAME} 已定义。
+!macro SayAllResolveDefaultAppDir _out
+  Push $0
+  !if "${ARCH}" == "x64"
+    StrCpy ${_out} "$PROGRAMFILES64\${PRODUCTNAME}"
+  !else if "${ARCH}" == "arm64"
+    StrCpy ${_out} "$PROGRAMFILES64\${PRODUCTNAME}"
+  !else
+    StrCpy ${_out} "$PROGRAMFILES\${PRODUCTNAME}"
+  !endif
+  ${IfNot} ${RunningX64}
+    StrCpy ${_out} "$PROGRAMFILES\${PRODUCTNAME}"
+  ${EndIf}
+  Pop $0
+!macroend
+
+; 目录选择页的离开校验（交互安装）：自选目录必须是本地固定磁盘。
+; 默认目录位于系统盘，无需检查。
+!macro SayAllValidateInstallDir
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $0
+  !define SayAllDirChk_lbl lbl_sayall_dir_${__COUNTER__}
+  !insertmacro SayAllResolveDefaultAppDir $R5
+  ${If} $INSTDIR == $R5
+  ${OrIf} $INSTDIR == "$R5\"
+    Goto ${SayAllDirChk_lbl}
+  ${EndIf}
+  ; 盘符根（"D:\"）；UNC 路径第一位是反斜杠，直接拒绝。
+  StrCpy $R4 $INSTDIR 3
+  StrCpy $R3 $R4 1
+  ${If} $R3 == "\"
+    StrCpy $R2 0
+  ${Else}
+    System::Call 'kernel32::GetDriveTypeW(w "$R4") i .R2'
+  ${EndIf}
+  ; DRIVE_FIXED = 3。
+  ${If} $R2 != 3
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY)"
+    Abort
+  ${EndIf}
+  ${SayAllDirChk_lbl}:
+  !undef SayAllDirChk_lbl
+  Pop $0
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+!macroend
+
 ; ── 部署前先请应用优雅退出（2026-09-16）───────────────────────────────
 ;
 ; 背景：Tauri 默认模板的 `CheckIfAppIsRunning`（utils.nsh）在检测到应用正在
@@ -437,20 +500,64 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
 ; 安装器此时已提权：直接以 -SourceDir 模式部署——注册/换新服务、
 ; relay.allow 重钉到安装版 exe 的路径 + SHA-256（每次换版自动更新，不再需要
 ; 手工重钉）、驱动确保（幂等，已装即跳过）。
+; 服务目录（2026-12-14）：默认安装位置沿用历史路径（老用户零变化）；
+; 自选安装目录时服务跟随到 "$INSTDIR\service"（部署脚本负责受保护 ACL 与
+; 旧目录迁移；迁移失败会回退旧服务，语音/按键不中断）。
 ; 失败**不回滚应用安装**：手机语音不可用时应用其余能力正常，连接页会给出
 ; 可行动提示（产品化第 5 项）；日志留在安装输出里供排查。
 !macro SayAllEnsurePhoneService
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
   Push $R7
   Push $R8
   Push $R9
   StrCpy $R7 "0"        ; service running: 1/0
   StrCpy $R8 "MISSING"  ; sc state label for the persisted log
   StrCpy $R9 "failed"   ; setup outcome: ok / failed / absent
+  StrCpy $R0 ""
+  StrCpy $1 ""
+  StrCpy $R6 ""
+  StrCpy $R1 "programfiles"
   IfFileExists "$INSTDIR\phone-service\payload\PhoneHidBroker.exe" 0 sayall_phone_service_absent
     DetailPrint "Setting up the phone voice service..."
-    nsExec::ExecToStack 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\phone-service\install-service.ps1" -SourceDir "$INSTDIR\phone-service\payload" -RelayServerAllow "$INSTDIR\sayall-windows-app.exe"'
-    Pop $0 ; exit code
-    Pop $1 ; captured output
+    !insertmacro SayAllResolveDefaultAppDir $R5
+    ${If} $INSTDIR != $R5
+    ${AndIf} $INSTDIR != "$R5\"
+      ; 应用装在自选目录：服务跟随应用所在盘。
+      StrCpy $R1 "app"
+      StrCpy $R6 "$INSTDIR\service"
+      StrCpy $R4 $INSTDIR 3
+      StrCpy $R3 $R4 1
+      StrCpy $R2 0
+      ${If} $R3 != "\"
+        System::Call 'kernel32::GetDriveTypeW(w "$R4") i .R2'
+      ${EndIf}
+      ${If} $R2 != 3
+        ; 静默升级遇到不可用盘符：不失败、不碰既有服务，只留可见状态。
+        StrCpy $R1 "unsupported"
+        StrCpy $0 "skip"
+        DetailPrint "Install location is not on a local fixed disk; phone voice service setup skipped."
+      ${EndIf}
+    ${EndIf}
+    ; skip 路径不执行部署命令，但同样落部署日志与服务状态（便于一次日志定位）。
+    ${If} $0 != "skip"
+      StrCpy $R0 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\phone-service\install-service.ps1" -SourceDir "$INSTDIR\phone-service\payload" -RelayServerAllow "$INSTDIR\sayall-windows-app.exe"'
+      ${If} $R6 != ""
+        StrCpy $R0 "$R0 -ServiceDir $\"$R6$\""
+      ${EndIf}
+      nsExec::ExecToStack '$R0'
+      Pop $0 ; exit code
+      Pop $1 ; captured output
+    ${EndIf}
     ; 2026-12-13 客户现场：脚本 exit=1 只说明"部署失败"，看不出失败在哪一步或
     ; 服务是否真的起来了。这里独立复查服务状态（sc 的状态名不随系统语言变化），
     ; 并把结果同时写进机器日志和用户可读状态文件。
@@ -475,7 +582,7 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
       StrCpy $R9 "ok"
     ${EndIf}
     ; 持久化部署日志：静默安装没有可控的可见输出，服务部署失败时必须能从磁盘
-    ; 还原现场（部署脚本的完整输出 + 退出码 + 服务状态）。不含任何机密。
+    ; 还原现场（部署脚本的完整输出 + 退出码 + 服务状态 + 服务目录模式）。不含任何机密。
     Push $R4
     Push $R5
     ReadEnvStr $R4 "ProgramData"
@@ -484,6 +591,7 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
       FileOpen $R5 "$R4\SayAllService\install.log" w
       ${If} $R5 != 0
         FileWrite $R5 "phone-service setup exit=$0$\r$\n"
+        FileWrite $R5 "service_dir=$R1$\r$\n"
         FileWrite $R5 "service state=$R8 running=$R7$\r$\n"
         FileWrite $R5 $1
         FileClose $R5
@@ -491,6 +599,10 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     ${EndIf}
     Pop $R5
     Pop $R4
+    ; 固定盘校验不通过时静默跳过（不误报失败，也不碰既有服务）。
+    ${If} $0 == "skip"
+      Goto sayall_phone_service_status
+    ${EndIf}
     ${If} $0 != 0
       DetailPrint "Phone voice service setup did not finish (exit $0). The app stays installed; phone voice remains off until it is set up."
     ${ElseIf} $R7 != "1"
@@ -501,6 +613,7 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     Goto sayall_phone_service_status
   sayall_phone_service_absent:
     StrCpy $R9 "absent"
+    StrCpy $R1 "absent"
     StrCpy $0 "none"
     DetailPrint "Phone voice service payload is not bundled; skipped."
   sayall_phone_service_status:
@@ -516,6 +629,7 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
         FileWrite $R5 "setup=$R9$\r$\n"
         FileWrite $R5 "exit=$0$\r$\n"
         FileWrite $R5 "service=$R8$\r$\n"
+        FileWrite $R5 "dir=$R1$\r$\n"
         FileClose $R5
       ${EndIf}
     ${EndIf}
@@ -525,6 +639,17 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   Pop $R9
   Pop $R8
   Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
 !macroend
 
 ; 卸载：移除手机语音服务本体与数据（令牌 / 允许清单 / 诊断日志）。
@@ -588,7 +713,29 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
       ${EndIf}
     sayall_d2_restore_absent:
     Delete "$LOCALAPPDATA\SayAll\d2.intent"
+    ; 2026-12-14: the executor child can hold its runtime DLLs for a moment
+    ; after sc delete; a single RMDir silently keeps those files. Retry once,
+    ; then hand the directory to the bundled collector (rename + delete-on-reboot).
+    RMDir /r "$INSTDIR\service"
+    IfFileExists "$INSTDIR\service\*.*" 0 sayall_app_service_dir_clean
+      Sleep 1500
+      RMDir /r "$INSTDIR\service"
+    IfFileExists "$INSTDIR\service\*.*" 0 sayall_app_service_dir_clean
+      IfFileExists "$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" 0 sayall_app_service_dir_clean
+        nsExec::Exec '"$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" --cleanup-helper "$INSTDIR\service"'
+        Pop $0
+        DetailPrint "Service payload cleanup exit=$0"
+    sayall_app_service_dir_clean:
     RMDir /r "$PROGRAMFILES64\SayAllService"
+    IfFileExists "$PROGRAMFILES64\SayAllService\*.*" 0 sayall_legacy_service_dir_clean
+      Sleep 1500
+      RMDir /r "$PROGRAMFILES64\SayAllService"
+    IfFileExists "$PROGRAMFILES64\SayAllService\*.*" 0 sayall_legacy_service_dir_clean
+      IfFileExists "$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" 0 sayall_legacy_service_dir_clean
+        nsExec::Exec '"$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" --cleanup-helper "$PROGRAMFILES64\SayAllService"'
+        Pop $0
+        DetailPrint "Legacy service payload cleanup exit=$0"
+    sayall_legacy_service_dir_clean:
     RMDir /r "$PROGRAMFILES64\SayAllPhoneVoiceTest"
     Push $R7
     ReadEnvStr $R7 "ProgramData"
