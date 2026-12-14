@@ -921,6 +921,17 @@ mod windows_impl {
         HOOK_CALLS_TOTAL.load(Ordering::Relaxed)
     }
 
+    /// 当前由真实边沿维护的「非 Shift 修饰键」掩码（1=Ctrl / 2=Alt / 4=Win）。
+    /// 卡键观测用：与系统键态比对可区分"用户自己按住"与"无人按住的残留键态"。
+    pub fn tracked_modifier_mask() -> u64 {
+        HELD_HOTKEY_MODS.load(Ordering::Relaxed)
+    }
+
+    /// 门控是否运行中（宿主钩子已报告安装且未断开）。
+    pub fn gate_active() -> bool {
+        GATE_ACTIVE.load(Ordering::Relaxed)
+    }
+
     /// 相对快照 `before` 的注入事件读数（见 [`super::InjectedEcho`]）。
     pub fn injected_echo_since(before: u64) -> super::InjectedEcho {
         super::InjectedEcho {
@@ -1069,11 +1080,11 @@ mod windows_impl {
 #[cfg(windows)]
 pub use windows_impl::{
     app_switcher_mask, begin_key_observation, capture_diagnostics_summary, end_key_observation,
-    hook_calls_total, injected_echo_since, injected_event_count, is_gate_thread_alive,
+    gate_active, hook_calls_total, injected_echo_since, injected_event_count, is_gate_thread_alive,
     leaked_down_count, listener_active, observed_foreground_skips, observed_keys, observed_last_vk,
     persistent_swallow_total, phrase_panel_mask, set_app_switcher_mask, set_edge_sink,
     set_listener_active, set_phrase_panel_mask, set_remote_connected, set_shortcut_capture_active,
-    set_shortcut_capture_sink, swallowed_edge_count, KeyGate,
+    set_shortcut_capture_sink, swallowed_edge_count, tracked_modifier_mask, KeyGate,
 };
 
 /// 宿主消息路径（key_host 读线程调用；仅 crate 内可见）。
@@ -1146,6 +1157,15 @@ mod fallback {
     pub fn injected_event_count() -> u64 {
         0
     }
+
+    pub fn tracked_modifier_mask() -> u64 {
+        0
+    }
+
+    pub fn gate_active() -> bool {
+        false
+    }
+
     pub fn hook_calls_total() -> u64 {
         0
     }

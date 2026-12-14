@@ -16,7 +16,7 @@ use sayall_core::settings::VoiceInputTool;
 use sayall_core::{AtvvCommand, AtvvVoicePipeline, PipelineOutput, VoiceSessionState};
 use std::collections::VecDeque;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
     Arc, Mutex, MutexGuard, OnceLock,
 };
@@ -157,6 +157,14 @@ struct BrokerAltHold {
 /// 避免把新会话自己的 Alt 放掉（`press_replaces_hold` 场景）。
 static BROKER_ALT_EPOCH: AtomicU64 = AtomicU64::new(0);
 
+/// 设备级 Alt 当前是否由语音会话持有（卡键观测据此区分"语音长按"与"残留按键"）。
+static BROKER_ALT_HOLD_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// 卡键观测用：设备级语音会话是否正持有右 Alt。
+pub(crate) fn broker_alt_hold_active() -> bool {
+    BROKER_ALT_HOLD_ACTIVE.load(Ordering::Relaxed)
+}
+
 /// 设备级 Alt 的 usage → 具体 VK（左/右分开，不能用通用 VK_MENU 判断）。
 fn alt_vk_for_usage(
     usage: u16,
@@ -240,6 +248,7 @@ fn release_virtual_hid_hold_async(held: &mut Option<BrokerAltHold>, source: &'st
     let Some(held) = held.take() else {
         return;
     };
+    BROKER_ALT_HOLD_ACTIVE.store(false, Ordering::Relaxed);
     let BrokerAltHold { hold, usage, epoch } = held;
     let _ = thread::Builder::new()
         .name("voice-broker-release".into())
@@ -3478,6 +3487,7 @@ fn handle_control(
                             usage: alt_usage,
                             epoch: hold_epoch,
                         });
+                        BROKER_ALT_HOLD_ACTIVE.store(true, Ordering::Relaxed);
                         gatt_note(format!(
                             "chord_press result=ok path=broker_alt session={session_id} usage=0x{alt_usage:04X} epoch={epoch} note=device_level_key"
                         ));

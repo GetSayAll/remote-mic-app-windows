@@ -40,6 +40,10 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn rc003_etw_production_started(&self) -> bool {
         false
     }
+    /// 本次运行内是否已收到完整遥控器键盘报告（待重启误报消除依据；默认 false）。
+    fn bthport_sensitive_reports_observed(&self) -> bool {
+        false
+    }
     fn start_raw_input(&self) -> Result<RawInputSnapshot, PlatformError>;
     fn stop_raw_input(&self) -> Result<RawInputSnapshot, PlatformError>;
     fn send_input_snapshot(&self) -> SendInputSnapshot;
@@ -282,6 +286,10 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn rc003_etw_production_started(&self) -> bool {
         WindowsPlatform::rc003_etw_production_started(self)
+    }
+
+    fn bthport_sensitive_reports_observed(&self) -> bool {
+        WindowsPlatform::bthport_sensitive_reports_observed(self)
     }
 
     fn start_raw_input(&self) -> Result<RawInputSnapshot, PlatformError> {

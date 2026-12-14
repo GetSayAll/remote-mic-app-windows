@@ -548,11 +548,12 @@ describe("settings page", () => {
 
     const buttons = wrapper.findAll<HTMLButtonElement>(".diagnostics-actions button");
     expect(buttons.map((button) => button.text())).toEqual([
+      "导出诊断包",
       "打开日志目录",
       "复制诊断摘要",
     ]);
 
-    await buttons[1].trigger("click");
+    await buttons[2].trigger("click");
     await flushPromises();
 
     expect(writeText).toHaveBeenCalledOnce();

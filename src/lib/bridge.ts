@@ -1322,6 +1322,23 @@ export async function openLogDirectory(): Promise<string> {
   return invoke<string>("open_log_directory");
 }
 
+/** 一键导出诊断包的结果（应用日志 + 服务日志 + 服务状态打包到桌面）。 */
+export interface DiagnosticBundleOutcome {
+  zipPath: string;
+  appLogCount: number;
+  serviceLogCount: number;
+  totalBytes: number;
+}
+
+/**
+ * 一键导出诊断包（设置页入口）。Rust 侧收集本机日志并生成桌面 zip，
+ * 成功后打开所在目录；前端只展示返回的路径与计数，不拼接路径。
+ */
+export async function exportDiagnosticBundle(): Promise<DiagnosticBundleOutcome> {
+  if (!isTauriRuntime()) throw new Error("当前是浏览器预览，无法导出诊断包");
+  return invoke<DiagnosticBundleOutcome>("export_diagnostic_bundle");
+}
+
 /**
  * Ctrl+W：关闭主窗口——隐藏到托盘驻留，语义与点标题栏“X”完全一致。
  *
@@ -1513,6 +1530,22 @@ export async function showRecommendationsPage(
 export async function hideRecommendationsPage(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("hide_recommendations");
+}
+
+/**
+ * 同步主界面顶部横幅的实测高度：推荐页子 WebView 在原生层永远浮在 HTML
+ * 之上，必须随横幅出现/消失下移让位（2026-12-14 推荐页遮挡横幅）；
+ * 横幅不可见时回传 0。失败不阻断——推荐页未创建时命令也可安全调用。
+ */
+export async function setRecommendationsPageHeaderOffset(
+  offset: number,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("set_recommendations_header_offset", { offset });
+  } catch {
+    // 旧后端（无该命令）或推荐页不可用：保持原有边界，不打扰主功能。
+  }
 }
 
 /**

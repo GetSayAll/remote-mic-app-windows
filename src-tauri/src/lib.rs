@@ -49,8 +49,8 @@ use membership::{
 use platform::PlatformRuntime;
 use recommendations::{
     go_back_recommendations, hide_recommendations, open_recommendations_mailto,
-    open_recommendations_website, retry_recommendations, show_recommendations,
-    update_recommendations_accent,
+    open_recommendations_website, retry_recommendations, set_recommendations_header_offset,
+    show_recommendations, update_recommendations_accent,
 };
 use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
 use updater::{
@@ -1457,6 +1457,35 @@ fn open_log_directory() -> Result<String, String> {
     }
 }
 
+/// 一键导出诊断包（设置页「导出诊断包」入口）。
+///
+/// 收集最近几份应用诊断日志、服务侧日志白名单与服务状态文本，打包到桌面
+/// zip 后打开所在目录；日志仍只留在本机，用户自行把文件发给支持人员。
+/// 日志只记计数与结果，**绝不记路径**（隐私规则：日志内容不得含用户路径）。
+#[tauri::command]
+async fn export_diagnostic_bundle(
+) -> Result<sayall_windows::diagnostic_bundle::DiagnosticBundleOutcome, String> {
+    match sayall_windows::diagnostic_bundle::export_diagnostic_bundle() {
+        Ok(outcome) => {
+            sayall_windows::gatt_note(format!(
+                "about feature=export_diagnostic_bundle action=export phase=completed terminal_result=passed app_logs={} service_logs={} bytes={}",
+                outcome.app_log_count, outcome.service_log_count, outcome.total_bytes
+            ));
+            if let Some(parent) = std::path::Path::new(&outcome.zip_path).parent() {
+                let _ = sayall_windows::app_launcher::open_directory(parent);
+            }
+            Ok(outcome)
+        }
+        Err(error) => {
+            sayall_windows::gatt_note(
+                "about feature=export_diagnostic_bundle action=export phase=completed terminal_result=failed error_domain=diagnostic_bundle retryable=true reason=export_failed"
+                    .to_owned(),
+            );
+            Err(error)
+        }
+    }
+}
+
 /// 向导入口用到的固定 Windows 设置页（2026-10-04，设计稿 §4.2）。
 ///
 /// URI 全部在本仓库代码里固定映射；前端只能传枚举值，不接受任意 URI。
@@ -1830,7 +1859,9 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
         registry_configured: inputs.registry_configured,
         gate_reason,
         production_started: state.platform.rc003_etw_production_started(),
-        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending(),
+        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending_with_evidence(
+            state.platform.bthport_sensitive_reports_observed(),
+        ),
     })
 }
 
@@ -1866,16 +1897,24 @@ async fn get_setup_requirements(
                     sayall_windows::is_recommended_voice_endpoint_name(&endpoint.name)
                 })
             });
+    // 活性取一次，判定与日志用同一份值：两次读取之间管线可能刚好收到报告，
+    // 会出现“待重启=true 但已观测到报告”的矛盾日志，排查时误导。
+    let key_reports_observed = state.platform.bthport_sensitive_reports_observed();
     let requirements = SetupRequirements {
-        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending(),
+        // 安装器标记 + 活性证据：本开机内已收到完整键盘报告时，重写相同配置
+        // 值并无需重启，不再提示（2026-12-14 误报修复）。
+        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending_with_evidence(
+            key_reports_observed,
+        ),
         vb_cable_service_installed: sayall_windows::vb_cable::service_installed(),
         vb_cable_endpoint_present,
     };
     sayall_windows::gatt_note(format!(
-        "setup action=requirements phase=completed reboot_required={} vb_cable_service={} vb_cable_endpoint={}",
+        "setup action=requirements phase=completed reboot_required={} vb_cable_service={} vb_cable_endpoint={} key_reports_observed={}",
         requirements.reboot_required,
         requirements.vb_cable_service_installed,
-        requirements.vb_cable_endpoint_present
+        requirements.vb_cable_endpoint_present,
+        key_reports_observed
     ));
     Ok(requirements)
 }
@@ -5084,6 +5123,10 @@ pub fn run() {
         windows_version,
         windows_build
     ));
+    // 卡键观测（2026-12-14 现场：客户说不清「键盘失灵」经过，日志必须自答）：
+    // 只采样系统键态并落盘异常按住/幽灵按住，不改键态。
+    #[cfg(windows)]
+    sayall_windows::modifier_watch::start_modifier_watch();
     // 引导类型取证（2026-10-20）：快速启动（hiberboot）开机后，部分蓝牙适配器
     // 会带着快照里的旧固件状态，导致链路每几十秒断一次（现场反馈）。应用侧无法
     // 修 OS/驱动层的问题，但必须能在一次日志拉取里认出"这次开机是不是 hiberboot"
@@ -6063,12 +6106,14 @@ pub fn run() {
         get_diagnostic_upload_state,
         send_diagnostic_logs,
         open_log_directory,
+        export_diagnostic_bundle,
         open_windows_settings,
         hide_main_window,
         hide_main_window_from_title_bar,
         show_recommendations,
         retry_recommendations,
         update_recommendations_accent,
+        set_recommendations_header_offset,
         hide_recommendations,
         open_recommendations_website,
         open_recommendations_mailto,
@@ -6236,12 +6281,14 @@ pub fn run() {
         get_diagnostic_upload_state,
         send_diagnostic_logs,
         open_log_directory,
+        export_diagnostic_bundle,
         open_windows_settings,
         hide_main_window,
         hide_main_window_from_title_bar,
         show_recommendations,
         retry_recommendations,
         update_recommendations_accent,
+        set_recommendations_header_offset,
         hide_recommendations,
         open_recommendations_website,
         open_recommendations_mailto,
@@ -6782,6 +6829,17 @@ mod tests {
         assert!(
             preuninstall.contains("!insertmacro SayAllRemovePhoneService"),
             "PREUNINSTALL 必须移除手机语音服务"
+        );
+        // 2026-12-14：BthPort 配置撤销必须留在真卸载路径、且受真卸载门控——
+        // 升级的原位卸载调用若删配置，POSTINSTALL 会误落重启标记（按键能用
+        // 却提示重启）。
+        assert!(
+            preuninstall.contains("\"EtwLogSensitiveData\""),
+            "PREUNINSTALL 真卸载时必须撤销 BthPort 配置"
+        );
+        assert!(
+            preuninstall.contains("$EXEDIR != $INSTDIR"),
+            "PREUNINSTALL 撤销 BthPort 配置必须只在真卸载时执行"
         );
         // 过渡清理：perMachine 切换后接管旧 perUser 安装（静默卸载 + 兜底清注册项）。
         let legacy = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyPerUserInstall");

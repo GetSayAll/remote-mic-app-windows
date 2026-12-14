@@ -166,6 +166,9 @@ pub struct RecommendationsState {
     phase: AtomicU8,
     /// 当前页面能否后退；决定顶部「返回上一页」条是否占位。
     can_go_back: AtomicBool,
+    /// 主界面顶部横幅的占位高度（f64 bits，px）。子 WebView 在原生层永远
+    /// 浮在 HTML 之上，必须随横幅出现/消失下移让位（2026-12-14 推荐页遮挡）。
+    header_offset_bits: AtomicU64,
     /// 导航超时看门狗令牌；每次新导航/离开递增，让旧定时器失效。
     nav_timeout_token: AtomicU64,
     /// 当前页面使用的主题；切主题必须重新导航。
@@ -620,6 +623,29 @@ fn back_bar_offset(state: &RecommendationsState) -> f64 {
     }
 }
 
+fn header_offset(state: &RecommendationsState) -> f64 {
+    f64::from_bits(state.header_offset_bits.load(Ordering::Acquire))
+}
+
+fn clamped_header_offset(offset: f64) -> f64 {
+    if offset.is_finite() {
+        offset.clamp(0.0, 200.0)
+    } else {
+        0.0
+    }
+}
+
+/// 前端把主界面顶部横幅的实测高度同步过来（px）：推荐页子 WebView 随之下移，
+/// 不遮挡横幅；横幅消失时回传 0。可见时立即重排。
+#[tauri::command]
+pub fn set_recommendations_header_offset(app: AppHandle, offset: f64) {
+    let state = app.state::<RecommendationsState>();
+    state
+        .header_offset_bits
+        .store(clamped_header_offset(offset).to_bits(), Ordering::Release);
+    relayout(&app);
+}
+
 /// 子 WebView 的边界：标题栏与固定侧栏之外、顶部返回条之下的整个客户区。
 fn layout_with_top(app: &AppHandle, top: f64) -> Option<(LogicalPosition<f64>, LogicalSize<f64>)> {
     let window = app.get_window("main")?;
@@ -637,7 +663,7 @@ fn layout_with_top(app: &AppHandle, top: f64) -> Option<(LogicalPosition<f64>, L
 
 fn layout(app: &AppHandle) -> Option<(LogicalPosition<f64>, LogicalSize<f64>)> {
     let state = app.state::<RecommendationsState>();
-    layout_with_top(app, back_bar_offset(&state))
+    layout_with_top(app, back_bar_offset(&state) + header_offset(&state))
 }
 
 /// 主窗口尺寸变化时保持侧栏宽度不变（`auto_resize` 按比例缩放会留下空隙）。
@@ -706,8 +732,9 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
         .reset_history_after_navigation
         .store(false, Ordering::Release);
     // 新导航从顶部开始；只有已就绪且可后退时才给「返回上一页」条留位。
-    let (position, size) =
-        layout_with_top(&app, 0.0).ok_or_else(|| "无法读取主窗口尺寸".to_owned())?;
+    // 顶部横幅与导航状态无关，创建/重导航时也要让位（2026-12-14 遮挡修复）。
+    let (position, size) = layout_with_top(&app, header_offset(&state))
+        .ok_or_else(|| "无法读取主窗口尺寸".to_owned())?;
 
     if let Some(webview) = app.get_webview(LABEL) {
         webview
@@ -1999,5 +2026,23 @@ mod tests {
                  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 环境变量"
             );
         }
+    }
+
+    /// 顶部横幅占位高度：前端实测值只接受有限数并钳制在合理范围，
+    /// NaN/负值/超大值一律收敛（2026-12-14 推荐页子 WebView 遮挡横幅修复）。
+    #[test]
+    fn header_offset_is_clamped_and_round_trips_through_state() {
+        assert_eq!(clamped_header_offset(-5.0), 0.0);
+        assert_eq!(clamped_header_offset(f64::NAN), 0.0);
+        assert_eq!(clamped_header_offset(f64::INFINITY), 0.0);
+        assert_eq!(clamped_header_offset(500.0), 200.0);
+        assert_eq!(clamped_header_offset(56.5), 56.5);
+
+        let state = RecommendationsState::default();
+        assert_eq!(header_offset(&state), 0.0);
+        state
+            .header_offset_bits
+            .store(clamped_header_offset(56.5).to_bits(), Ordering::Release);
+        assert_eq!(header_offset(&state), 56.5);
     }
 }

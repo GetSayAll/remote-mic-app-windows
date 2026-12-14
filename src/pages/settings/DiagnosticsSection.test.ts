@@ -8,6 +8,7 @@ const bridge = vi.hoisted(() => ({
   formatDiagnosticReport: vi.fn(() => ""),
   recordDiagnosticSummaryCopied: vi.fn(async () => undefined),
   openLogDirectory: vi.fn(),
+  exportDiagnosticBundle: vi.fn(),
   openOfficialWebsite: vi.fn(),
   openGitHubRepository: vi.fn(),
 }));
@@ -87,5 +88,50 @@ describe("DiagnosticsSection diagnostic upload", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("没有可发送的诊断信息。");
+  });
+
+  it("exports the diagnostic bundle and shows the result path", async () => {
+    bridge.getDiagnosticUploadState.mockResolvedValue({
+      available: false,
+      configuration: "unavailable",
+    });
+    bridge.exportDiagnosticBundle.mockResolvedValue({
+      zipPath: "C:\\Users\\demo\\Desktop\\sayall-diag-20261214T000000000Z.zip",
+      appLogCount: 3,
+      serviceLogCount: 5,
+      totalBytes: 1024,
+    });
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const button = wrapper
+      .findAll("button")
+      .find((candidate) => candidate.text().includes("导出诊断包"));
+    expect(button).toBeTruthy();
+    await button!.trigger("click");
+    await flushPromises();
+
+    expect(bridge.exportDiagnosticBundle).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("sayall-diag-20261214T000000000Z.zip");
+    expect(wrapper.text()).toContain("日志 3 份");
+    expect(wrapper.text()).toContain("服务日志 5 份");
+  });
+
+  it("maps bundle export failures to user-facing copy", async () => {
+    bridge.getDiagnosticUploadState.mockResolvedValue({
+      available: false,
+      configuration: "unavailable",
+    });
+    bridge.exportDiagnosticBundle.mockRejectedValue(new Error("no logs"));
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const button = wrapper
+      .findAll("button")
+      .find((candidate) => candidate.text().includes("导出诊断包"));
+    await button!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("无法导出诊断包，请稍后重试。");
   });
 });

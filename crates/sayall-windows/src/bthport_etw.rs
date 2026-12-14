@@ -47,6 +47,10 @@ const REG_PARAMETERS_PATH: &str = r"SYSTEM\CurrentControlSet\Services\BthPort\Pa
 
 /// 安装器首次写入 BthPort 敏感日志配置时留下的「需重启生效」标记。
 pub const ETW_REBOOT_MARKER: &str = r"C:\ProgramData\SayAllService\etw-reboot-pending";
+/// 服务采集器在本开机内收到完整键盘报告时写下的活性标记（mtime 即观测时间）。
+/// 晚于开机时间 = 敏感日志配置已被蓝牙栈采用，安装器的待重启标记已过时
+///（2026-12-14 误报修复：升级重写相同配置值并不需要重启）。
+pub const ETW_LIVE_MARKER: &str = r"C:\ProgramData\SayAllService\etw-live.state";
 
 fn boot_time() -> Option<std::time::SystemTime> {
     let uptime_ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
@@ -80,6 +84,37 @@ pub fn etw_reboot_pending() -> bool {
         }
     }
     pending
+}
+
+/// 纯判据：安装器标记晚于开机，但本次开机已观测到完整键盘报告 → 无需重启。
+pub fn reboot_pending_with_evidence(pending_by_time: bool, sensitive_report_live: bool) -> bool {
+    pending_by_time && !sensitive_report_live
+}
+
+fn marker_observed_this_boot(path: &std::path::Path, boot: Option<std::time::SystemTime>) -> bool {
+    let (Some(boot), Ok(metadata)) = (boot, std::fs::metadata(path)) else {
+        return false;
+    };
+    metadata.modified().is_ok_and(|mtime| mtime > boot)
+}
+
+/// 联合判定：安装器重启标记 + 实际活性证据（本进程已收到完整键盘报告，
+/// 或服务采集器已在本次开机写下游活性标记）。
+///
+/// 按键当下确实可用时清除过时标记、不再提示重启；没有任何活性证据时
+/// 维持安装器的保守判断（首次真正写入配置仍需要重启）。
+pub fn etw_reboot_pending_with_evidence(sensitive_reports_observed: bool) -> bool {
+    if !etw_reboot_pending() {
+        return false;
+    }
+    let live = sensitive_reports_observed
+        || marker_observed_this_boot(std::path::Path::new(ETW_LIVE_MARKER), boot_time());
+    if !live {
+        return true;
+    }
+    // 已证明配置生效：安装器标记过时，尽力清除（失败无影响，后续仍按活性判）。
+    let _ = std::fs::remove_file(ETW_REBOOT_MARKER);
+    false
 }
 
 /// RC003 的服务 UUID（线上字节序 = 128 位 UUID 的小端表示，spike 实测原样）：
@@ -1174,6 +1209,17 @@ mod tests {
         assert!(!reboot_pending_from_times(Some(before_boot), Some(boot)));
         assert!(!reboot_pending_from_times(None, Some(boot)));
         assert!(!reboot_pending_from_times(Some(after_boot), None));
+    }
+
+    #[test]
+    fn reboot_pending_combines_marker_with_sensitive_report_evidence() {
+        // 没有活性证据：维持安装器的保守判断。
+        assert!(reboot_pending_with_evidence(true, false));
+        // 本次开机已收到完整键盘报告：标记过时，不再提示重启。
+        assert!(!reboot_pending_with_evidence(true, true));
+        // 标记本身已过期（已重启）：无论活性都无需提示。
+        assert!(!reboot_pending_with_evidence(false, false));
+        assert!(!reboot_pending_with_evidence(false, true));
     }
 
     fn full_packet(connection: u16, att: &[u8]) -> Vec<u8> {

@@ -3203,15 +3203,33 @@ mod win_impl {
         }
     }
 
+    /// 前台解锁 Alt 保险计划（纯函数，单测覆盖）：只有物理 Alt 未按住、
+    /// 这次按下由我们注入时才需要保险（不得放掉用户自己的按住态）。
+    pub(super) fn foreground_unlock_insurance_needed(physical_alt_held: bool) -> bool {
+        !physical_alt_held
+    }
+
     /// Windows 在用户按 Alt 后会解除 foreground lock。这里仅在普通前置失败后
     /// 或即将经 Shell 启动/激活目标时，成对提交 Alt DOWN/UP 包住操作；物理 Alt
     /// 已按住时严格跳过，避免把用户自己的按住态提前释放。
+    ///
+    /// 与映射和弦共用解粘保险：注入前采集按下基线，注入后异步校验，UP 没有
+    /// 落到系统键态时补发并记录（2026-12-14 现场：解锁用的 Alt 对同样可能粘住）。
     pub(crate) fn with_alt_foreground_unlock<T>(
         operation: impl FnOnce() -> T,
     ) -> (T, AltUnlockResult) {
         unsafe {
             let physical_alt_held = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
-            let alt_down_submitted = !physical_alt_held && submit_alt_edge(false);
+            let insurance = if foreground_unlock_insurance_needed(physical_alt_held) {
+                Some(crate::modifier_insurance::begin_injection_and_capture(
+                    &crate::send_input::KeyChord {
+                        keys: vec![crate::send_input::KeyCode::Alt],
+                    },
+                ))
+            } else {
+                None
+            };
+            let alt_down_submitted = insurance.is_some() && submit_alt_edge(false);
             let value = operation();
             let alt_up_submitted = if alt_down_submitted {
                 let submitted = submit_alt_edge(true);
@@ -3223,6 +3241,13 @@ mod win_impl {
             } else {
                 false
             };
+            if let (true, Some((epoch, baseline))) = (alt_down_submitted, insurance) {
+                crate::modifier_insurance::insure_released_async(
+                    baseline,
+                    epoch,
+                    "foreground_unlock",
+                );
+            }
             (
                 value,
                 AltUnlockResult {
@@ -3936,6 +3961,17 @@ pub fn pick_custom_app() -> Option<CustomAppPick> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// 前台解锁的 Alt 保险只在"物理 Alt 未按住、按下由我们注入"时启用：
+    /// 用户自己按住 Alt 时不得安排补发，否则会提前结束用户的按住。
+    #[cfg(windows)]
+    #[test]
+    fn foreground_unlock_insurance_only_when_we_press_alt() {
+        use super::win_impl::foreground_unlock_insurance_needed;
+
+        assert!(foreground_unlock_insurance_needed(false));
+        assert!(!foreground_unlock_insurance_needed(true));
+    }
 
     #[cfg(windows)]
     #[test]
