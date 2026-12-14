@@ -1897,11 +1897,14 @@ async fn get_setup_requirements(
                     sayall_windows::is_recommended_voice_endpoint_name(&endpoint.name)
                 })
             });
+    // 活性取一次，判定与日志用同一份值：两次读取之间管线可能刚好收到报告，
+    // 会出现“待重启=true 但已观测到报告”的矛盾日志，排查时误导。
+    let key_reports_observed = state.platform.bthport_sensitive_reports_observed();
     let requirements = SetupRequirements {
         // 安装器标记 + 活性证据：本开机内已收到完整键盘报告时，重写相同配置
         // 值并无需重启，不再提示（2026-12-14 误报修复）。
         reboot_required: sayall_windows::bthport_etw::etw_reboot_pending_with_evidence(
-            state.platform.bthport_sensitive_reports_observed(),
+            key_reports_observed,
         ),
         vb_cable_service_installed: sayall_windows::vb_cable::service_installed(),
         vb_cable_endpoint_present,
@@ -1911,7 +1914,7 @@ async fn get_setup_requirements(
         requirements.reboot_required,
         requirements.vb_cable_service_installed,
         requirements.vb_cable_endpoint_present,
-        state.platform.bthport_sensitive_reports_observed()
+        key_reports_observed
     ));
     Ok(requirements)
 }
