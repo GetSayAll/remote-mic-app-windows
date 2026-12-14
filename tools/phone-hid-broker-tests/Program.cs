@@ -207,6 +207,31 @@ Console.WriteLine("Relay protocol tests passed");
     }
     Console.WriteLine("Relay server auth tests passed");
 }
+
+// 设备级提交串行化（2026-12-14 客户现场）：语音按住/松开、动作注入与锁屏
+// 恢复补发来自不同线程；并发提交会让 HID 报告交错，极端时以"按下"收尾，
+// 留下粘住的 Alt（键盘字母全部变成 Alt 组合）。闸门必须保证提交不重叠。
+{
+    var gate = new SubmitGate();
+    var inside = 0;
+    var overlapped = false;
+    var workers = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            gate.Run(() =>
+            {
+                inside++;
+                if (inside != 1) overlapped = true;
+                Thread.Sleep(1);
+                inside--;
+            });
+        }
+    })).ToArray();
+    await Task.WhenAll(workers);
+    if (overlapped) throw new Exception("submit gate: concurrent submits overlapped");
+    Console.WriteLine("Submit gate serialization tests passed");
+}
 return 0;
 
 sealed class ScriptedStream(string commands) : MemoryStream(Encoding.ASCII.GetBytes(commands)) {

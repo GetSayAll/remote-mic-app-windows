@@ -51,12 +51,18 @@
 - 只处理左右 Alt（usage 0x00E2/0x00E6），左右分开判断，不用通用 VK_MENU。
 - 取舍：若用户恰好物理按住 Alt，补发 UP 会提前结束那次按住——概率极低
   且释放幂等，与既有 F5 解粘保险同一取舍。
+- 服务端加固（同一轮）：`tools/phone-hid-broker/SubmitGate.cs` 把**所有**
+  虚拟键盘报告提交串行化——语音按住/松开、动作注入（D2 × UIPI，service-inject）
+  与锁屏恢复的补发不再并发交错（service.log 显示三者共用同一虚拟键盘设备）。
 
 ## 验证
 
 - 自动化：`cargo test -p sayall-windows` 726 passed（含新增
   `release_insurance_targets_specific_alt_and_latest_epoch`）；
-  `cargo check -p sayall-windows-app --features runtime-simulation` 通过。
+  `cargo check -p sayall-windows-app --features runtime-simulation` 通过；
+  服务端 `dotnet run --project tools/phone-hid-broker-tests -c Release`
+  全绿（新增 `Submit gate serialization tests passed`，并发提交不重叠），
+  `dotnet build tools/phone-hid-broker -c Release` 0 警告 0 错误。
 - 问题机定性：**passed**（2026-12-14）。客户确认截图来自微信（Alt+A），
   物理按放 Alt 后按 A 恢复正常 → 粘住的是设备级 Alt。
 - 问题机装包含本修复后复测：**deferred**。预期长按语音后键盘字母保持原义；

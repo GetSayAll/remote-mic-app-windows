@@ -15,5 +15,6 @@
     <Compile Include="../phone-hid-broker/RelayProtocol.cs" Link="RelayProtocol.cs" />
     <Compile Include="../phone-hid-broker/RelaySession.cs" Link="RelaySession.cs" />
     <Compile Include="../phone-hid-broker/SessionGate.cs" Link="SessionGate.cs" />
+    <Compile Include="../phone-hid-broker/SubmitGate.cs" Link="SubmitGate.cs" />
   </ItemGroup>
 </Project>
