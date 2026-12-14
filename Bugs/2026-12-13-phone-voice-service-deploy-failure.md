@@ -1,7 +1,7 @@
 # 1.9.89 豆包语音失效：手机语音服务部署在驱动确保步骤崩溃
 
 - 发现日期：2026-12-13
-- 状态：已修复（本仓库）；问题机覆盖安装验证 deferred
+- 状态：已修复；Windows 10 问题机覆盖安装后客户确认语音与按键恢复正常（2026-12-14）
 - 影响范围：1.9.89 Preview；Windows 10 22H2（19045）；RC001；豆包输入法
 - 功能点：手机语音服务部署（SayAllService / PhoneHidBroker）与向导语音测试
 - 现象：1.9.89 首次设置向导在语音测试步骤无法上屏，豆包语音条不出现；
@@ -93,8 +93,13 @@
 - 自动化：前端单测（语音尝试分类 / 门禁 / 文案）、Rust 契约测试
   （安装器宏、部署脚本取证、两个 csproj 的 CETCompat 开关）、
   `cargo test/fmt/check`：见提交内命令结果。
-- 真机：**deferred**。需要问题机覆盖安装含本修复的安装包，复跑
-  向导语音；预期服务部署成功（`service=RUNNING`）且豆包语音恢复。
+- 问题机（Windows 10 22H2 19045）：**passed**（2026-12-14 客户确认语音与
+  按键恢复正常）。客户侧日志（1.9.90 build `0172e206`）证据：
+  `phone_voice_service installer_status="setup=ok exit=0 service=RUNNING"`
+  （服务部署成功）、`relay_accept result=ok`（中继已连上）、向导语音测试
+  `voice_attempt result=passed`、真实会话 `path=broker_alt voice_owner=broker`
+  + `chord_press result=ok usage=0x00E6`（设备级右 Alt 注入成功）、
+  `map_fire` 正常触发按键映射；1.9.90 运行段无 Fatal/relay 错误/语音中止。
 
 ## 隐私检查
 
