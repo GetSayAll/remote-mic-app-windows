@@ -1368,6 +1368,21 @@ export async function toggleMaximizeMainWindow(): Promise<void> {
   await getCurrentWindow().toggleMaximize();
 }
 
+/** 主窗口当前是否最大化；浏览器预览恒为 false。 */
+export async function isMainWindowMaximized(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return getCurrentWindow().isMaximized();
+}
+
+/** 订阅主窗口尺寸变化（最大化、还原、拖拽缩放都会触发）；返回退订函数。 */
+export async function subscribeMainWindowResized(handler: () => void): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const unlisten = await getCurrentWindow().onResized(() => handler());
+  return () => {
+    void unlisten();
+  };
+}
+
 export async function hideMainWindowFromTitleBar(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("hide_main_window_from_title_bar");
