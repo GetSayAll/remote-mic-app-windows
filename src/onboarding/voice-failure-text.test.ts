@@ -27,6 +27,12 @@ describe("voiceFailureText（失败解释只看音频完整度）", () => {
     ).toContain("再按一下遥控器语音键");
   });
 
+  it("service_not_ready：指向重新运行安装包，不再误导为键盘输入", () => {
+    const text = voiceFailureText("voice.service_not_ready", "unknown");
+    expect(text).toContain("重新运行无线麦 SayAll 安装包");
+    expect(text).not.toContain("键盘");
+  });
+
   it("Typeless 点按模式：no_transcript 给出 Typeless 专属排查句", () => {
     const text = voiceFailureText("voice.no_transcript", "unknown", true);
     expect(text).toContain("Typeless 没有写出文字");

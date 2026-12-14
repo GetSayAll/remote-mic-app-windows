@@ -2099,8 +2099,18 @@ const voiceAudioText = computed(() => {
   });
 });
 
+/** 与后端 `custom_alt_usage` 同义：「其他工具 + 单个左/右 Alt」走设备级通道。 */
+function chordUsesDeviceAlt(chord: KeyChord | null): boolean {
+  return (
+    chord !== null &&
+    chord.keys.length === 1 &&
+    (chord.keys[0] === "left_alt" || chord.keys[0] === "right_alt")
+  );
+}
+
 function voiceAttemptInput(snapshot: RuntimeSnapshot): VoiceAttemptInput {
   const platform = snapshot.platform;
+  const tool = stagedTool.value ?? configuredTool.value;
   return {
     voiceState: platform.connection.voiceState,
     decodedSamples: platform.connection.decodedSamples,
@@ -2109,6 +2119,12 @@ function voiceAttemptInput(snapshot: RuntimeSnapshot): VoiceAttemptInput {
     queuedSamples: platform.audio.queuedSamples,
     audioLastError: platform.audio.lastError,
     generation: platform.connection.generation,
+    // 设备级通道未就绪时按键到不了工具：失败归因到"语音功能未就绪"，
+    // 不误导用户去查麦克风；其他链路（SendInput/点按）不受影响。
+    serviceReady:
+      tool === "other" && chordUsesDeviceAlt(currentHotkey.value)
+        ? snapshot.phoneVoiceBrokerReady !== false
+        : true,
   };
 }
 
@@ -2284,7 +2300,13 @@ async function settleVoiceManualInput(now: number): Promise<void> {
  */
 async function settleLateTranscript(): Promise<void> {
   const terminal = voiceResult.value;
-  if (!terminal || terminal.result === "passed" || terminal.code !== "voice.no_transcript") return;
+  if (
+    !terminal ||
+    terminal.result === "passed" ||
+    (terminal.code !== "voice.no_transcript" && terminal.code !== "voice.service_not_ready")
+  ) {
+    return;
+  }
   if (voiceLateAccepted.value || voiceLateRefusedManual) return;
   const id = voiceObservationId;
   let count: number | null = null;
@@ -2366,8 +2388,13 @@ async function pollVoiceTest(): Promise<void> {
   const serial = voiceAttemptSerial;
   try {
     if (tracker.state() === "terminal") {
-      // 迟到监视：只读输入框现值（不发快照 IPC）；仅「没看到文字」的失败可翻案。
-      if (voiceResult.value?.code === "voice.no_transcript" && !voiceLateAccepted.value) {
+      // 迟到监视：只读输入框现值（不发快照 IPC）；「没看到文字 / 语音功能未就绪」
+      // 两类失败都可被迟到文字翻案（工具可能只是晚一步上屏）。
+      if (
+        (voiceResult.value?.code === "voice.no_transcript" ||
+          voiceResult.value?.code === "voice.service_not_ready") &&
+        !voiceLateAccepted.value
+      ) {
         const late = voiceTestRef.value?.readValue() ?? "";
         if (late.trim() !== "") {
           await settleLateTranscript();
@@ -2553,7 +2580,9 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
   });
   if (terminal.result !== "passed") {
     voiceIdleAfterFailure = voiceLastObservedVoiceState === "idle";
-    if (terminal.code !== "voice.no_transcript") {
+    const lateCandidate =
+      terminal.code === "voice.no_transcript" || terminal.code === "voice.service_not_ready";
+    if (!lateCandidate) {
       // 失败卡期间再按遥控器语音键 = 自动重开一轮（2026-12-06 现场，见
       // maybeRearmAfterFailure）：清空输入框（旧文字不得复用为下一轮的转写）、
       // 保留轮询监视新的语音会话。失败文案对每种失败都写着「再试一次」，

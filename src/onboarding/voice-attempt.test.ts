@@ -276,4 +276,65 @@ describe("voice attempt tracker", () => {
     expect(terminal?.code).toBe("voice.session_not_started");
     expect(attempt.abort("voice.no_samples", 600)).toBeNull();
   });
+
+  // 2026-12-13 客户现场：设备级语音通道未部署成功时，按键送不到工具；
+  // 「收到了完整音频但没有文字」应归因为语音功能未就绪，而不是麦克风问题。
+  it("classifies a delivered session with no transcript as service_not_ready when the channel is not ready", () => {
+    const attempt = tracker();
+    attempt.arm(frame({ serviceReady: false }), 0);
+    attempt.observe(
+      frame({
+        voiceState: "streaming",
+        audioPhase: "streaming",
+        decodedSamples: 140,
+        submittedSamples: 300,
+        serviceReady: false,
+      }),
+      200,
+    );
+    attempt.observe(
+      frame({ decodedSamples: 160, submittedSamples: 640, queuedSamples: 0, serviceReady: false }),
+      400,
+    );
+    expect(attempt.state()).toBe("waiting_transcript");
+    const terminal = attempt.observe(frame({ serviceReady: false }), 400 + 3_001);
+    expect(terminal?.code).toBe("voice.service_not_ready");
+    expect(terminal?.result).toBe("failed");
+  });
+
+  it("keeps no_transcript when the channel is ready", () => {
+    const attempt = tracker();
+    attempt.arm(frame(), 0);
+    attempt.observe(
+      frame({ voiceState: "streaming", audioPhase: "streaming", decodedSamples: 140, submittedSamples: 300 }),
+      200,
+    );
+    attempt.observe(frame({ decodedSamples: 160, submittedSamples: 640, queuedSamples: 0 }), 400);
+    const terminal = attempt.observe(frame(), 400 + 3_001);
+    expect(terminal?.code).toBe("voice.no_transcript");
+  });
+
+  it("keeps service_not_ready ahead of manual input detection", () => {
+    const attempt = tracker();
+    attempt.arm(frame({ serviceReady: false }), 0);
+    const terminal = attempt.notifyManualInput(600);
+    expect(terminal?.code).toBe("voice.service_not_ready");
+  });
+
+  it("does not add a service failure when the field is absent (older snapshots / simulation)", () => {
+    const attempt = tracker();
+    attempt.arm(frame(), 0);
+    expect(
+      attempt.observe(
+        frame({ voiceState: "streaming", audioPhase: "streaming", decodedSamples: 120, submittedSamples: 200 }),
+        200,
+      ),
+    ).toBeNull();
+    expect(
+      attempt.observe(frame({ decodedSamples: 140, submittedSamples: 640, queuedSamples: 0 }), 400),
+    ).toBeNull();
+    const terminal = attempt.notifyTranscript(500);
+    expect(terminal?.code).toBeNull();
+    expect(terminal?.result).toBe("passed");
+  });
 });

@@ -220,7 +220,12 @@ impl PhoneRelayHost {
                 if !cfg!(target_arch = "x86_64") {
                     return None;
                 }
-                let token = read_token()?;
+                let Some(token) = read_token() else {
+                    // 安装器的服务部署没有走到写入令牌这一步；留一行让"语音键没反应"
+                    // 不必再靠猜（2026-12-13 客户现场）。
+                    crate::gatt_note("relay_host result=absent reason=token_missing".to_string());
+                    return None;
+                };
                 let security = match PipeSecurity::build() {
                     Some(security) => security,
                     None => {

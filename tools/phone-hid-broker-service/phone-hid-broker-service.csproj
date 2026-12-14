@@ -7,6 +7,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- 2026-12-13 field: .NET 10 apphosts are CET-marked by default; on Windows
+         10 the OS CET support is incomplete and the runtime fail-fasts at startup
+         with "Your Windows doesn't fully support CET" (0x80131506). Microsoft's
+         documented opt-out for apps that must run on those machines. -->
+    <CETCompat>false</CETCompat>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />

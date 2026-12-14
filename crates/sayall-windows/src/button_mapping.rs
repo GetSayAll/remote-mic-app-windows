@@ -2933,7 +2933,18 @@ fn fire_gesture(
                                     target.integrity,
                                     gate_alive,
                                 ) {
-                                    match crate::service_inject::tap_chord(&chord) {
+                                    let (unstick_epoch, modifier_baseline) =
+                                        crate::modifier_insurance::begin_injection_and_capture(
+                                            &chord,
+                                        );
+                                    let service_result =
+                                        crate::service_inject::tap_chord(&chord);
+                                    crate::modifier_insurance::insure_released_async(
+                                        modifier_baseline,
+                                        unstick_epoch,
+                                        "mapping_chord_service",
+                                    );
+                                    match service_result {
                                         Ok(()) => crate::ble::gatt_note(format!(
                                             "map_native_replay result=via_service echo_delta=0 button={button:?} trigger={trigger:?} key={native:?} integrity={} hook_calls_total={hook_calls_total}",
                                             target.integrity
@@ -3136,7 +3147,17 @@ fn fire_gesture(
                             // 窗口维持进程内注入（有回声校验、无额外往返）。
                             if crate::service_inject::should_escalate(target.integrity, gate_alive)
                             {
-                                match crate::service_inject::tap_chord(&chord) {
+                                // 服务回放走虚拟 HID，UP 同样可能在提交后丢失；
+                                // 与进程内注入共用同一套修饰键解粘保险。
+                                let (unstick_epoch, modifier_baseline) =
+                                    crate::modifier_insurance::begin_injection_and_capture(&chord);
+                                let service_result = crate::service_inject::tap_chord(&chord);
+                                crate::modifier_insurance::insure_released_async(
+                                    modifier_baseline,
+                                    unstick_epoch,
+                                    "mapping_chord_service",
+                                );
+                                match service_result {
                                     Ok(()) => {
                                         crate::input_target::clear_uipi_blocked();
                                         crate::ble::gatt_note(format!(

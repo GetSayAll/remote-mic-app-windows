@@ -117,6 +117,10 @@ mod key_suppressor;
 mod lock_open_with_guard;
 /// 组合动作执行器（模型/校验在 sayall-core；平台步骤经 MacroStepper 注入）。
 pub mod macro_runtime;
+/// 和弦点按后的修饰键解粘保险（2026-12-14 现场：注入 UP 未落地时，
+/// 键盘字母全部变成组合键）。见模块头。
+#[cfg(windows)]
+mod modifier_insurance;
 /// 本机的原生系统架构（x64 / arm64），与"本进程的仿真架构"区分开。
 pub mod os_arch;
 /// 鼠标连续移动 PoC（issue #407）：方向键按住时的速度积分状态机。
@@ -693,6 +697,34 @@ impl MappingInjector for UnsupportedInjector {
     }
 }
 
+/// 安装器的手机语音服务部署结果（用户可读状态文件）落一行到诊断日志：
+/// "语音键没反应"时不必再从安装日志倒推（2026-12-13 客户现场）。
+#[cfg(windows)]
+fn log_phone_service_installer_status() {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(local)
+        .join("SayAll")
+        .join("phone-service-status.txt");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let mut flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.len() > 160 {
+        // 状态文件由安装器生成（ASCII），但被手工改坏时也不能 panic：
+        // 只在字符边界截断。
+        let cut = (0..=160)
+            .rev()
+            .find(|index| flat.is_char_boundary(*index))
+            .unwrap_or(0);
+        flat.truncate(cut);
+    }
+    if !flat.is_empty() {
+        gatt_note(format!("phone_voice_service installer_status=\"{flat}\""));
+    }
+}
+
 impl Default for WindowsPlatform {
     fn default() -> Self {
         let usage = Arc::new(UsageCounters::default());
@@ -753,6 +785,7 @@ impl Default for WindowsPlatform {
             // 服务反连后用虚拟 HID 提交和弦。未安装服务（无 token）时为 None，
             // 注入路径自动维持现状（SendInput）。
             let _ = service_inject::ServiceInjectHost::shared();
+            log_phone_service_installer_status();
             let runtime = Arc::new(ble::BleRuntime::new(
                 Arc::clone(&audio),
                 Arc::clone(&usage),
