@@ -146,25 +146,113 @@ pub(crate) fn physical_voice_path(
     }
 }
 
-/// 释放设备级虚拟键盘的手势（异步：hold 的释放会 join 中继线程，链路异常时
-/// 最长等一个 echo 超时；BLE 工作线程不能被它卡住）。进程被杀时由服务端
-/// 看门狗（keepalive 超时）兜底释放。
-fn release_virtual_hid_hold_async(
-    held: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
-    source: &'static str,
-) {
-    let Some(hold) = held.take() else {
+/// 设备级虚拟键盘按住的手势：带上 usage 与代次，释放后据此做解粘保险。
+struct BrokerAltHold {
+    hold: Box<dyn crate::phone_voice::VirtualHidHold>,
+    usage: u16,
+    epoch: u64,
+}
+
+/// 每次成功按下设备级 Alt 递增；释放后的保险只在"没有更新一代按下"时补发 UP，
+/// 避免把新会话自己的 Alt 放掉（`press_replaces_hold` 场景）。
+static BROKER_ALT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// 设备级 Alt 的 usage → 具体 VK（左/右分开，不能用通用 VK_MENU 判断）。
+fn alt_vk_for_usage(
+    usage: u16,
+) -> Option<windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LMENU, VK_RMENU};
+    match usage {
+        0x00E2 => Some(VK_LMENU),
+        0x00E6 => Some(VK_RMENU),
+        _ => None,
+    }
+}
+
+fn alt_key_label(usage: u16) -> &'static str {
+    if usage == 0x00E6 {
+        "right_alt"
+    } else {
+        "left_alt"
+    }
+}
+
+/// 解粘保险放行判定（纯函数，单测覆盖）：只有"刚释放的是最新一代按下"才补发。
+fn alt_release_insurance_allowed(captured_epoch: u64, current_epoch: u64) -> bool {
+    captured_epoch == current_epoch
+}
+
+fn alt_key_down_now(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    unsafe { GetAsyncKeyState(vk.0 as i32) < 0 }
+}
+
+fn send_alt_key_up(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+        VIRTUAL_KEY,
+    };
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk.0),
+                wScan: 0,
+                dwFlags: KEYBD_EVENT_FLAGS(KEYEVENTF_KEYUP.0),
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) == 1 }
+}
+
+/// 解粘保险（2026-12-14 客户现场：设备级右 Alt 的 UP 未到达系统，之后所有
+/// 键盘字母都变成 Alt 组合——按 A 触发微信截图）。
+///
+/// 只在我们刚刚释放过同一代设备级 Alt、且系统仍认为该键按下时补发一次 UP。
+/// 给设备端 UP 留一个短到达窗口，正常路径零动作、零日志噪音。若用户恰好
+/// 物理按住 Alt，补发的 UP 会提前结束那次按住——概率极低且释放幂等，
+/// 与 F5 解粘保险同一取舍。
+fn insure_broker_alt_released(usage: u16, epoch: u64, source: &'static str) {
+    let Some(vk) = alt_vk_for_usage(usage) else {
         return;
     };
+    thread::sleep(Duration::from_millis(80));
+    if !alt_release_insurance_allowed(epoch, BROKER_ALT_EPOCH.load(Ordering::SeqCst)) {
+        return;
+    }
+    if !alt_key_down_now(vk) {
+        return;
+    }
+    let sent = send_alt_key_up(vk);
+    gatt_note(format!(
+        "stuck_modifier source=broker_alt key={} action=release_insurance sent={} reason={source} epoch={epoch}",
+        alt_key_label(usage),
+        sent as u8
+    ));
+}
+
+/// 释放设备级虚拟键盘的手势（异步：hold 的释放会 join 中继线程，链路异常时
+/// 最长等一个 echo 超时；BLE 工作线程不能被它卡住）。进程被杀时由服务端
+/// 看门狗（keepalive 超时）兜底释放。释放收尾后做一次解粘保险。
+fn release_virtual_hid_hold_async(held: &mut Option<BrokerAltHold>, source: &'static str) {
+    let Some(held) = held.take() else {
+        return;
+    };
+    let BrokerAltHold { hold, usage, epoch } = held;
     let _ = thread::Builder::new()
         .name("voice-broker-release".into())
-        .spawn(move || match hold.release() {
-            Ok(()) => gatt_note(format!(
-                "chord_release result=ok source=broker_alt reason={source}"
-            )),
-            Err(error) => gatt_note(format!(
-                "chord_release result=err source=broker_alt reason={source} error={error}"
-            )),
+        .spawn(move || {
+            match hold.release() {
+                Ok(()) => gatt_note(format!(
+                    "chord_release result=ok source=broker_alt reason={source}"
+                )),
+                Err(error) => gatt_note(format!(
+                    "chord_release result=err source=broker_alt reason={source} error={error}"
+                )),
+            }
+            insure_broker_alt_released(usage, epoch, source);
         });
 }
 
@@ -372,7 +460,10 @@ mod voice_attempt_tests {
 /// 未配置时接管、两者都没有则明确不可用（不得静默 SendInput）。
 #[cfg(test)]
 mod physical_voice_path_tests {
-    use super::{custom_alt_usage, physical_voice_path};
+    use super::{
+        alt_key_label, alt_release_insurance_allowed, alt_vk_for_usage, custom_alt_usage,
+        physical_voice_path,
+    };
     use crate::send_input::{KeyChord, KeyCode};
     use sayall_core::settings::VoiceInputTool;
 
@@ -429,6 +520,20 @@ mod physical_voice_path_tests {
             physical_voice_path(Some(VoiceInputTool::Other), right.as_ref(), false),
             None
         );
+    }
+
+    /// 2026-12-14 客户现场：设备级右 Alt 的 UP 未到达系统 → 之后键盘字母
+    /// 全部变成 Alt 组合（按 A 触发微信截图）。解粘保险只处理左右 Alt、
+    /// 且只允许最新一代按下释放后补发。
+    #[test]
+    fn release_insurance_targets_specific_alt_and_latest_epoch() {
+        assert_eq!(alt_vk_for_usage(0x00E2).map(|vk| vk.0), Some(0xA4)); // VK_LMENU
+        assert_eq!(alt_vk_for_usage(0x00E6).map(|vk| vk.0), Some(0xA5)); // VK_RMENU
+        assert_eq!(alt_vk_for_usage(0x0004).map(|vk| vk.0), None);
+        assert_eq!(alt_key_label(0x00E6), "right_alt");
+        assert_eq!(alt_key_label(0x00E2), "left_alt");
+        assert!(alt_release_insurance_allowed(7, 7));
+        assert!(!alt_release_insurance_allowed(7, 8));
     }
 }
 
@@ -820,7 +925,7 @@ fn worker_loop(
     let mut held_hotkey: Option<KeyChord> = None;
     // 设备级虚拟键盘（broker）持有的本轮语音手势；与 held_hotkey 一样必须
     // 在停止/中止/断连/退出路径成对释放（§5.11 的来源隔离）。
-    let mut held_virtual_hid: Option<Box<dyn crate::phone_voice::VirtualHidHold>> = None;
+    let mut held_virtual_hid: Option<BrokerAltHold> = None;
     // Typeless「点按」会话：只有选中 Typeless 时进入非 Idle 阶段。
     let mut typeless_tap = TypelessTap::new();
     let mut extend_deadline: Option<Instant> = None;
@@ -1746,7 +1851,7 @@ fn attempt_connection(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
-    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    held_virtual_hid: &mut Option<BrokerAltHold>,
     session: &mut Option<BleSession>,
     pipeline: &mut AtvvVoicePipeline,
     connection_generation: &mut u64,
@@ -2500,7 +2605,7 @@ fn invalidate_connection(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
-    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    held_virtual_hid: &mut Option<BrokerAltHold>,
     connection_generation: &mut u64,
     usage: &UsageCounters,
 ) -> Result<(), PlatformError> {
@@ -3110,7 +3215,7 @@ fn handle_control(
     voice_input_tool: &Mutex<Option<VoiceInputTool>>,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
-    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    held_virtual_hid: &mut Option<BrokerAltHold>,
     virtual_hid: Option<&dyn crate::phone_voice::VirtualHidTrigger>,
     usage: &UsageCounters,
     active_voice_samples: &mut u64,
@@ -3365,7 +3470,14 @@ fn handle_control(
                         // 防御：正常路径下上一轮已在停止/中止时释放；若仍有残留
                         // owner，先交还再覆盖，避免直接 drop 丢失释放线程。
                         release_virtual_hid_hold_async(held_virtual_hid, "press_replaces_hold");
-                        *held_virtual_hid = Some(hold);
+                        // 新一次成功按下 = 新代次；上一代释放后的解粘保险据此让位，
+                        // 避免把本次会话自己的 Alt 放掉（2026-12-14 现场）。
+                        let hold_epoch = BROKER_ALT_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+                        *held_virtual_hid = Some(BrokerAltHold {
+                            hold,
+                            usage: alt_usage,
+                            epoch: hold_epoch,
+                        });
                         gatt_note(format!(
                             "chord_press result=ok path=broker_alt session={session_id} usage=0x{alt_usage:04X} epoch={epoch} note=device_level_key"
                         ));
@@ -3584,7 +3696,7 @@ fn handle_audio(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
-    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    held_virtual_hid: &mut Option<BrokerAltHold>,
     active_voice_samples: &mut u64,
     gain_db: &Mutex<f32>,
     voice_gain_log: &mut Option<(u64, f32)>,
@@ -3703,7 +3815,7 @@ fn abort_voice_session(
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
     held_hotkey: &mut Option<KeyChord>,
-    held_virtual_hid: &mut Option<Box<dyn crate::phone_voice::VirtualHidHold>>,
+    held_virtual_hid: &mut Option<BrokerAltHold>,
     active_voice_samples: &mut u64,
     session_id: Option<u8>,
     error: String,

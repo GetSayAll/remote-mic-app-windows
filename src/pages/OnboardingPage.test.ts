@@ -162,10 +162,12 @@ function runtimeWith(
     remoteModel?: "rc001" | "rc003" | "unknown";
     staleRemoteEventCount?: number;
     voiceAudioHealth?: VoiceAudioHealth;
+    phoneVoiceBrokerReady?: boolean;
   } = {},
 ): RuntimeSnapshot {
   return {
     appVersion: "0.6.0",
+    phoneVoiceBrokerReady: patch.phoneVoiceBrokerReady ?? true,
     platform: {
       platform: "windows",
       windowsApiAvailable: true,

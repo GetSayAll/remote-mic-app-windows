@@ -6781,6 +6781,17 @@ mod tests {
             "DeleteRegKey",
             // 旧目录里可能残留 frida/helper 载荷：删不掉时交给随包采集器登记重启删除。
             "--cleanup-helper",
+            // 2026-12-13 现场：HKCU 卸载项缺失、只剩目录时也要清理，
+            // 否则旧 exe 会被快捷方式启动并反复触发升级。
+            "ReadEnvStr $R5 \"LOCALAPPDATA\"",
+            "$R5\\${PRODUCTNAME}",
+            "$R2\\${MAINBINARYNAME}.exe",
+            // 清理结果必须留痕：一次日志拉取即可判断旧安装是否真的清干净了。
+            "install-migration.log",
+            "legacy_peruser=",
+            // 旧 perUser 的自启动与快捷方式同样是死链，一并移除。
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Run\" \"SayAll\"",
+            "$SMPROGRAMS\\${PRODUCTNAME}",
         ] {
             assert!(legacy.contains(token), "旧版清理宏缺少 `{token}`");
         }
@@ -6788,6 +6799,76 @@ mod tests {
             postinstall.contains("!insertmacro SayAllRemoveLegacyPerUserInstall"),
             "POSTINSTALL 必须接管旧 perUser 安装的清理"
         );
+        // 2026-12-13：服务部署后独立复查服务状态，并写用户可读状态文件
+        // （客户现场 exit=1 时无法从安装日志判断服务是否存在）。
+        for token in [
+            "sc.exe query SayAllService",
+            "service state=$R8 running=$R7",
+            "phone-service-status.txt",
+            "setup=$R9",
+        ] {
+            assert!(ensure.contains(token), "服务部署宏缺少状态校验 `{token}`");
+        }
+        assert!(
+            ensure.contains("${ElseIf} $R7 != \"1\""),
+            "服务部署宏必须在脚本成功但服务未运行时给出可见失败"
+        );
+    }
+
+    /// 2026-12-13 客户现场：`--install-driver` 以 CLR `Fatal error.` 崩溃时，
+    /// 安装器的 nsExec 只留了首行（约 1 KB 截断），堆栈全丢。部署脚本必须自己
+    /// 落盘完整输出与失败步骤，下一次现场才能直接定位。
+    #[test]
+    fn install_service_script_persists_full_driver_failure_details() {
+        const INSTALL_SERVICE: &str =
+            include_str!("../../tools/phone-hid-broker-service/install-service.ps1");
+        for token in [
+            "install-service.log",
+            "driver-install.out.txt",
+            "driver-install.err.txt",
+            "RedirectStandardOutput",
+            "RedirectStandardError",
+            "driver_stderr=",
+            "driver_ensure attempt=",
+            "result=failed step=",
+        ] {
+            assert!(
+                INSTALL_SERVICE.contains(token),
+                "服务部署脚本缺少失败取证 `{token}`"
+            );
+        }
+        // PS5.1 会把无 BOM 脚本按 ANSI 解码：脚本必须保持纯 ASCII。
+        assert!(
+            INSTALL_SERVICE.is_ascii(),
+            "install-service.ps1 必须保持 ASCII（PS5.1 编码陷阱）"
+        );
+    }
+
+    /// 2026-12-13 客户现场：.NET 10 的 apphost 默认带 CET 标记，Windows 10
+    /// 的 CET 支持不完整，运行时启动即 fail-fast（0x80131506,
+    /// "Your Windows doesn't fully support CET"）。两个随包 .NET 程序必须按
+    /// 官方方式（dotnet/docs#42600）关闭 CETCompat，否则老系统上服务装不上。
+    /// 回归判据：工程里必须写死该开关；产物层面的 `extended DLL characteristics`
+    /// 由出包流程保证（见 Bugs/2026-12-13-phone-voice-service-deploy-failure.md）。
+    #[test]
+    fn phone_service_binaries_opt_out_of_cet_for_windows_10() {
+        for (name, source) in [
+            (
+                "PhoneHidBroker.csproj",
+                include_str!("../../tools/phone-hid-broker/PhoneHidBroker.csproj"),
+            ),
+            (
+                "phone-hid-broker-service.csproj",
+                include_str!(
+                    "../../tools/phone-hid-broker-service/phone-hid-broker-service.csproj"
+                ),
+            ),
+        ] {
+            assert!(
+                source.contains("<CETCompat>false</CETCompat>"),
+                "{name} 必须关闭 CETCompat，否则 Windows 10 上 apphost 启动即崩"
+            );
+        }
     }
 
     /// 2026-10-08 产品决定（用户明确）：**卸载不再弹窗**——删不掉的东西登记到

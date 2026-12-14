@@ -32,6 +32,18 @@ Write-Host ("[env] ProgramFiles={0} ProgramW6432={1} ProgramData={2} installDir=
 $tokenPath = Join-Path $dataDir "relay.token"
 $logPath = Join-Path $dataDir "service.log"
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+# 2026-12-13: the installer's nsExec capture keeps only the first ~1 KB, so a
+# crashed child lost its stack. This script keeps its own step log on disk.
+$scriptLogPath = Join-Path $dataDir "install-service.log"
+$script:Step = "init"
+function Write-StepLog([string]$line) {
+    try {
+        $dir = Split-Path -Parent $scriptLogPath
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        $entry = (Get-Date).ToUniversalTime().ToString("o") + " " + $line + "`r`n"
+        [IO.File]::AppendAllText($scriptLogPath, $entry, (New-Object Text.UTF8Encoding($false)))
+    } catch { }
+}
 
 function Assert-Admin {
     $principal = New-Object Security.Principal.WindowsPrincipal(
@@ -238,8 +250,8 @@ function Assert-DeploySource([string]$Path) {
     )) {
         if (-not (Test-Path -LiteralPath (Join-Path $Path $name) -PathType Leaf)) { throw "Missing deployment file: $name" }
     }
-    # RC003 ETW 采集器（Phase 2）：打包脚本强制包含；旧载荷部署时仅告警
-    # （shim 容忍缺失，手机语音不受影响）。
+    # RC003 ETW collector (Phase 2): the packaging script always bundles it;
+    # older payloads only warn (the shim tolerates it; phone voice is unaffected).
     if (-not (Test-Path -LiteralPath (Join-Path $Path "sayall-bth-etw-collector.exe") -PathType Leaf)) {
         Write-Warning "payload has no sayall-bth-etw-collector.exe; RC003 ETW capture stays unavailable"
     }
@@ -330,24 +342,57 @@ function Assert-ServiceRegistration([string]$ExpectedPath) {
 function Invoke-DriverEnsure([string]$ExecutorExe) {
     # Headless ensure through the deployed broker: idempotent (the SDK skips an
     # already-current install under a machine-wide lock) and reports what it did.
-    $output = & $ExecutorExe --install-driver 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    $tail = (($output.Trim() -split "`n") | Select-Object -Last 1)
+    # 2026-12-13 field: on one Windows 10 machine the broker died with a CLR
+    # "Fatal error." and the call operator kept only that first stderr line.
+    # Redirect both streams to files and log them so the crash detail survives.
+    $script:Step = "driver"
+    $outFile = Join-Path $dataDir "driver-install.out.txt"
+    $errFile = Join-Path $dataDir "driver-install.err.txt"
+    Write-StepLog "driver_ensure start"
+    $code = 1
+    # A crash can leave the host-controller devnode registered with no driver;
+    # HIDMaestro finishes such an interrupted install on the next run, so one
+    # bounded retry is safe and may recover without a reboot (2026-12-13).
+    $combined = ""
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        Write-StepLog ("driver_ensure attempt=" + $attempt)
+        try {
+            $proc = Start-Process -FilePath $ExecutorExe -ArgumentList "--install-driver" -NoNewWindow -Wait -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+            $code = $proc.ExitCode
+        } catch {
+            Write-StepLog ("driver_ensure launch_failed error=" + $_.Exception.Message)
+            throw ("USB/IP driver ensure failed to start: " + $_.Exception.Message)
+        }
+        # Persist each attempt's output immediately: the second run overwrites the
+        # redirected files, so the first crash stack must already be in the log.
+        $stdout = if (Test-Path -LiteralPath $outFile) { [IO.File]::ReadAllText($outFile) } else { "" }
+        $stderr = if (Test-Path -LiteralPath $errFile) { [IO.File]::ReadAllText($errFile) } else { "" }
+        Write-StepLog ("driver_ensure exit=" + $code + " attempt=" + $attempt)
+        if ($stdout.Trim()) { Write-StepLog ("driver_stdout=" + $stdout.Trim() + " attempt=" + $attempt) }
+        if ($stderr.Trim()) { Write-StepLog ("driver_stderr=" + $stderr.Trim() + " attempt=" + $attempt) }
+        $combined = ($stdout + "`n" + $stderr).Trim()
+        if ($code -eq 0) { break }
+        if ($attempt -lt 2) { Start-Sleep -Seconds 2 }
+    }
+    $tail = (($combined -split "`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
     Write-Host ("[driver] " + $tail.Trim())
-    if ($code -ne 0) { throw ("USB/IP driver ensure failed (exit {0}): {1}" -f $code, $output.Trim()) }
+    if ($code -ne 0) { throw ("USB/IP driver ensure failed (exit {0}): {1}" -f $code, $combined) }
 }
 
 function Install-Service {
     Assert-Admin
+    $script:Step = "preflight"
     if (-not $SourceDir) { $SourceDir = Publish-DeploySource }
     $SourceDir = (Get-Item -LiteralPath $SourceDir).FullName.TrimEnd('\')
     Assert-DeploySource $SourceDir
     # 2026-12-09 rename migration: stop/remove the old identity, carry data over.
+    $script:Step = "legacy"
     Remove-LegacyServiceRegistration
     Remove-LegacyInstallDir
     Migrate-LegacyData
     $binPath = '"' + (Join-Path $installDir "phone-hid-broker-service.exe") + '" --relay auto' +
         ' --token-file "' + $tokenPath + '" --log-file "' + $logPath + '" --service --etw-child --d2-guard'
+    $script:Step = "registration"
     Assert-ServiceRegistration $binPath
     Assert-NoReparsePoint (Split-Path $installDir -Parent)
     $hadDirectory = Test-Path -LiteralPath $installDir
@@ -359,6 +404,7 @@ function Install-Service {
     $hadService = $null -ne $svc
     $wasRunning = $hadService -and $svc.Status -ne "Stopped"
     if ($svc) { $svc.Dispose() }
+    $script:Step = "stage"
     $suffix = [Guid]::NewGuid().ToString("N")
     $stage = "$installDir.stage-$suffix"
     $backup = "$installDir.previous-$suffix"
@@ -376,7 +422,9 @@ function Install-Service {
         }
     }
     Assert-DeploySource $stage
+    $script:Step = "token"
     New-RelayToken
+    $script:Step = "allow"
     if ($RelayServerAllow) {
         if (-not (Test-Path -LiteralPath $RelayServerAllow -PathType Leaf)) { throw "RelayServerAllow executable not found: $RelayServerAllow" }
         Assert-NoReparsePoint $RelayServerAllow
@@ -402,6 +450,7 @@ function Install-Service {
         Invoke-DriverEnsure (Join-Path $stage "PhoneHidBroker.exe")
     }
     Write-Host "[deploy] staged files=$($files.Count) verified=true"
+    $script:Step = "activate"
     Stop-SayAllService
     $movedOld = $false
     $activated = $false
@@ -416,7 +465,9 @@ function Install-Service {
                 -DisplayName "SayAll Service (internal)" | Out-Null
             $createdService = $true
         }
+        $script:Step = "start"
         Start-SayAllService
+        $script:Step = "done"
         Write-Host "[deploy] completed backup=$backup"
     } catch {
         $failure = $_
@@ -476,18 +527,28 @@ function Uninstall-Service {
     }
 }
 
-if ($Status) {
-    $svc = Get-SayAllService
-    if (-not $svc) { Write-Host "$serviceName not installed" }
-    else { Write-Host ("$serviceName = " + $svc.Status) }
-    if (Test-Path $logPath) { Get-Content -LiteralPath $logPath -Tail 8 }
-    return
+try {
+    if ($Status) {
+        $svc = Get-SayAllService
+        if (-not $svc) { Write-Host "$serviceName not installed" }
+        else { Write-Host ("$serviceName = " + $svc.Status) }
+        if (Test-Path $logPath) { Get-Content -LiteralPath $logPath -Tail 8 }
+        return
+    }
+    if ($VerifyOnly) {
+        if (-not $SourceDir) { throw "VerifyOnly requires SourceDir" }
+        Assert-DeploySource $SourceDir
+        Write-Host "[deploy] preflight=passed system_changes=false"
+        return
+    }
+    if ($Uninstall) {
+        $script:Step = "uninstall"
+        Uninstall-Service
+        return
+    }
+    Install-Service
+    Write-StepLog "result=ok step=done"
+} catch {
+    Write-StepLog ("result=failed step=" + $script:Step + " error=" + $_.Exception.Message)
+    throw
 }
-if ($VerifyOnly) {
-    if (-not $SourceDir) { throw "VerifyOnly requires SourceDir" }
-    Assert-DeploySource $SourceDir
-    Write-Host "[deploy] preflight=passed system_changes=false"
-    return
-}
-if ($Uninstall) { Uninstall-Service; return }
-Install-Service

@@ -143,6 +143,14 @@ internal static class Program
             // Process-lifetime token, also used by shutdown callbacks until process exit.
             var stopping = new CancellationTokenSource();
             using var slot = new SemaphoreSlim(1, 1);
+            // 2026-12-14：语音按住/松开、动作注入与锁屏恢复补发分布在不同线程上，
+            // 并发 SubmitKeyboard 会让 HID 报告交错（极端时以"按下"收尾，键盘字母
+            // 全部变成 Alt 组合）。所有提交统一经过串行闸门。
+            var submitGate = new SubmitGate();
+            void SubmitKeyboardSerialized(HMKeyModifiers modifiers, HMKey[] keys)
+            {
+                submitGate.Run(() => keyboard.SubmitKeyboard(modifiers, keys));
+            }
             // Key of the most recent hold; ResumeRelease re-sends the matching key-up
             // after unlock/resume (right Alt default, 'X' selector may switch to left).
             byte lastKey = RelayProtocol.KeyRightAlt;
@@ -154,7 +162,7 @@ internal static class Program
                         ? (key == RelayProtocol.KeyLeftAlt ? HMKeyModifiers.LeftAlt : HMKeyModifiers.RightAlt)
                         : HMKeyModifiers.None;
                     if (down) lastKey = key;
-                    keyboard.SubmitKeyboard(modifiers, []);
+                    SubmitKeyboardSerialized(modifiers, []);
                     var name = key == RelayProtocol.KeyLeftAlt ? "left_alt" : "right_alt";
                     Console.WriteLine(down ? $"{name}=down submitted" : $"{name}=up submitted");
                 }
@@ -189,13 +197,13 @@ internal static class Program
                     {
                         if (release)
                         {
-                            keyboard.SubmitKeyboard(HMKeyModifiers.None, []);
+                            SubmitKeyboardSerialized(HMKeyModifiers.None, []);
                             return;
                         }
                         var usages = request.Usages
                             .Select(usage => (HMKey)usage)
                             .ToArray();
-                        keyboard.SubmitKeyboard((HMKeyModifiers)request.Modifiers, usages);
+                        SubmitKeyboardSerialized((HMKeyModifiers)request.Modifiers, usages);
                     },
                     slot,
                     token,
