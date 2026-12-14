@@ -1463,7 +1463,7 @@ fn open_log_directory() -> Result<String, String> {
 /// zip 后打开所在目录；日志仍只留在本机，用户自行把文件发给支持人员。
 /// 日志只记计数与结果，**绝不记路径**（隐私规则：日志内容不得含用户路径）。
 #[tauri::command]
-fn export_diagnostic_bundle(
+async fn export_diagnostic_bundle(
 ) -> Result<sayall_windows::diagnostic_bundle::DiagnosticBundleOutcome, String> {
     match sayall_windows::diagnostic_bundle::export_diagnostic_bundle() {
         Ok(outcome) => {

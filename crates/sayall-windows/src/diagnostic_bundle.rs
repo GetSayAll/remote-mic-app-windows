@@ -132,6 +132,9 @@ pub(crate) fn service_log_paths(dirs: &[PathBuf], names: &[&str]) -> Vec<PathBuf
 }
 
 /// 打包：应用日志 + 服务日志 + 服务状态，平铺写入 zip（不写目录结构）。
+///
+/// 先把所有内容读进内存再建压缩包：读失败不会在桌面留下半截 zip；写失败
+/// 时兜底删除残包。
 pub fn build_bundle(input: &BundleInput) -> Result<DiagnosticBundleOutcome, String> {
     let app_logs = input
         .app_log_dir
@@ -142,48 +145,32 @@ pub fn build_bundle(input: &BundleInput) -> Result<DiagnosticBundleOutcome, Stri
     if app_logs.is_empty() && service_logs.is_empty() {
         return Err("没有可收集的诊断日志".to_owned());
     }
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut push_read = |path: &Path| -> Result<(), String> {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| "日志文件名不可用".to_owned())?;
+        let data = fs::read(path).map_err(|error| format!("读取 {name} 失败：{error}"))?;
+        entries.push((name.to_owned(), data));
+        Ok(())
+    };
+    for path in &app_logs {
+        push_read(path)?;
+    }
+    for path in &service_logs {
+        push_read(path)?;
+    }
+    entries.push(("service-state.txt".to_owned(), input.service_state.clone()));
+    let total_bytes: u64 = entries.iter().map(|(_, data)| data.len() as u64).sum();
+
     if let Some(parent) = input.out_zip.parent() {
         fs::create_dir_all(parent).map_err(|error| format!("创建导出目录失败：{error}"))?;
     }
-    let file =
-        fs::File::create(&input.out_zip).map_err(|error| format!("创建诊断包失败：{error}"))?;
-    let mut writer = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-
-    let mut total_bytes = 0u64;
-    let mut push_file =
-        |writer: &mut zip::ZipWriter<fs::File>, path: &Path| -> Result<u64, String> {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| "日志文件名不可用".to_owned())?;
-            let data = fs::read(path).map_err(|error| format!("读取 {name} 失败：{error}"))?;
-            writer
-                .start_file(name.to_string(), options)
-                .map_err(|error| format!("写入诊断包失败：{error}"))?;
-            writer
-                .write_all(&data)
-                .map_err(|error| format!("写入诊断包失败：{error}"))?;
-            Ok(data.len() as u64)
-        };
-
-    for path in &app_logs {
-        total_bytes += push_file(&mut writer, path)?;
+    if let Err(error) = write_bundle_zip(&input.out_zip, entries) {
+        let _ = fs::remove_file(&input.out_zip);
+        return Err(error);
     }
-    for path in &service_logs {
-        total_bytes += push_file(&mut writer, path)?;
-    }
-    total_bytes += input.service_state.len() as u64;
-    writer
-        .start_file("service-state.txt", options)
-        .map_err(|error| format!("写入诊断包失败：{error}"))?;
-    writer
-        .write_all(&input.service_state)
-        .map_err(|error| format!("写入诊断包失败：{error}"))?;
-    writer
-        .finish()
-        .map_err(|error| format!("生成诊断包失败：{error}"))?;
 
     Ok(DiagnosticBundleOutcome {
         zip_path: input.out_zip.display().to_string(),
@@ -191,6 +178,25 @@ pub fn build_bundle(input: &BundleInput) -> Result<DiagnosticBundleOutcome, Stri
         service_log_count: service_logs.len(),
         total_bytes,
     })
+}
+
+fn write_bundle_zip(out_zip: &Path, entries: Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    let file = fs::File::create(out_zip).map_err(|error| format!("创建诊断包失败：{error}"))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, data) in entries {
+        writer
+            .start_file(name, options)
+            .map_err(|error| format!("写入诊断包失败：{error}"))?;
+        writer
+            .write_all(&data)
+            .map_err(|error| format!("写入诊断包失败：{error}"))?;
+    }
+    writer
+        .finish()
+        .map_err(|error| format!("生成诊断包失败：{error}"))?;
+    Ok(())
 }
 
 /// 服务日志目录（ProgramData 在安装盘之外的固定位置；对安装用户可读）。
@@ -384,5 +390,26 @@ mod tests {
         };
         assert_eq!(build_bundle(&input).unwrap_err(), "没有可收集的诊断日志");
         let _ = fs::remove_dir_all(&empty);
+    }
+
+    /// 输出路径不可写时返回可读错误且不 panic；清理步骤不得误删同名目录。
+    #[test]
+    fn build_bundle_reports_unwritable_output_without_panicking() {
+        let app = unique_dir("app-out-fail");
+        touch(&app, "sayall-diagnostic.log", b"x");
+        let base = unique_dir("out-fail");
+        let taken = base.join(bundle_file_name("20260101T000000000Z"));
+        fs::create_dir_all(&taken).expect("占位目录");
+        let input = BundleInput {
+            app_log_dir: Some(app.clone()),
+            service_dirs: vec![],
+            service_state: b"STATE".to_vec(),
+            out_zip: taken.clone(),
+        };
+        let error = build_bundle(&input).unwrap_err();
+        assert!(error.contains("创建诊断包失败"), "{error}");
+        assert!(taken.is_dir(), "输出路径上的同名目录不得被清理步骤删除");
+        let _ = fs::remove_dir_all(&app);
+        let _ = fs::remove_dir_all(&base);
     }
 }
