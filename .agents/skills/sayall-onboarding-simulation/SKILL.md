@@ -58,7 +58,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Testing\run-hardware-signal-
 | ① 欢迎 | 继续可用 | — |
 | ② 连接遥控器 | 门禁码 `remote.button_not_ready` 消失 | 按键事件没落在②停留窗口；缺 `ble_connected` |
 | ③ 选择语音设备 | 端点被判为"推荐" | 仿真端点名必须含 `VB-Audio Virtual Cable`（推荐判定按名字），否则永远进不去 |
-| ④ 输入工具 | 选完工具后放行 | 豆包要 UAC 授权；模拟轨道建议选微信输入法 |
+| ④ 输入工具 | 选择其他工具后需明确选择按键 | 模拟验证可选 Ctrl + Win，检查保存成功后能继续 |
 | ⑤ 按住说话 | `voice_attempt result=passed detail=d240_s240_q0_drain1` | 音频分片不足 120 字节 → 0 采样（提示"没有音频数据"）；会话要覆盖轮询窗口 |
 | ⑥ 普通按键 | 3 个**不同**按键 | 按键事件要覆盖到达该步之后的时间 |
 | ⑦ 设置完成 | `completed reason=wizard_finished` | — |

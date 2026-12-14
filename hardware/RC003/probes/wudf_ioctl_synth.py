@@ -2,19 +2,9 @@
 
 要回答的问题
 ------------
-豆包输入法对 `SendInput` 注入的按键一律不响应——逆向证据显示它的 `ImeService`
-全局 LL 钩子回调首查 `LLKHF_INJECTED` 位，命中即丢弃（见
-`Bugs/2026-09-04-doubao-voice-hold-hotkey.md` 四层闭环）。而同一个键用**物理键盘**
-按下时豆包正常唤起。
-
-两者唯一的差别就是那一位。那么问题变成：
-
     我们在 `WUDFHost.exe` 的报告层改出来的 HID 报告，走到 Windows 输入流时，
     到底带不带 LLKHF_INJECTED？
 
-**如果读回是 injected=0**，说明它在 Windows 眼里与物理按键等价，
-豆包那条唯一的门槛就不存在了——这是唯一成本远低于虚拟键盘驱动（WinUHid，
-需 OV 证书 + 装机签名）的路径。
 
 双阳性对照设计（本文件的核心方法论）
 ------------------------------------
@@ -131,19 +121,16 @@ TRIGGER_USAGE = 0x004A   # 主页
 SYNTH_USAGE = 0x00E2     # HID Keyboard LeftAlt（HID 规范 0xE2=LeftAlt / 0xE6=RightAlt）
 HOLD_MS = 200            # S 阶段 SendInput 按住时长
 
-# 2026-09-28 run5 实测（evidence/synth-doubao-2026-09-28-run5.log）：
 # usage 槽位里的 0x00E2 经 kbdhid 翻译后**不带扩展前缀**，win32k 按普通
 # 0x38 扫描码映射成 VK_LMENU(0xA4)，而不是 VK_RMENU(0xA5)。判定与自检
 # 必须盯这个实际产出的 VK；S 对照 SendInput 注入的是真 0xA5，不受影响。
 SYNTH_VK_ON_STACK = 0xA4
 
 # 合成 usage -> 预期栈上 VK 的映射。两者均已实测：
-#   0x00E2 -> 0xA4（2026-09-28 run5，evidence/synth-doubao-2026-09-28-run5.log）
-#   0x00E6 -> 0xA5（2026-09-28 豆包行为验证轮，evidence/synth-doubao-2026-09-28-doubao-behavior.log，
 #             kbdhid 按标准 E0-38 翻译成 VK_RMENU；autorepeat 每帧 injected=0）
 USAGE_TO_VK = {
     0x00E2: 0xA4,   # LeftAlt  -> VK_LMENU（run5 实测）
-    0x00E6: 0xA5,   # RightAlt -> VK_RMENU（豆包行为验证轮实测）
+    0x00E6: 0xA5,   # RightAlt -> VK_RMENU
 }
 
 USAGE_NAMES = {
@@ -554,7 +541,6 @@ def verdict(taps: list[dict], lls: list[dict],
         f"{SYNTH_USAGE:#06x}）"
         f"读到的合成键 0x{SYNTH_VK_ON_STACK:02X} 是 injected=0，")
     log(f"      且按下/释放严格配对——即它在 Windows 输入流中与物理按键不可区分。")
-    log(f"      这意味着豆包那条唯一门槛（LLKHF_INJECTED 检查）不成立。")
     if active_set != set(phases):
         log(f"注意: 本次只覆盖 {'/'.join(active)}，其余阶段未验。")
     return results, 0

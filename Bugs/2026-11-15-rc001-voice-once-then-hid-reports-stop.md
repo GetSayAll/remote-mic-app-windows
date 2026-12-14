@@ -4,12 +4,12 @@
 - 状态：调查中（应用侧症状链已确认；设备固件 / Windows BLE HID 栈的根因未定）
 - 影响范围：Windows 10.0.19045（`fast_startup_enabled=true`，`boot_type=hiberboot`）；
   SayAll 1.9.3（`source_revision=a4b5512…`）；遥控器型号 `Rc001`（GATT 2A24）；
-  「全按键支持」开启；语音输入工具为豆包
+  「全按键支持」开启；语音输入工具为输入法 A
 - 功能点：RC003 增强捕获助手 / RC001 报告层 / ATVV 语音会话 / BLE 重连
 - 现象：连接遥控器后，按语音键只有第一次出现语音条；松开后再按没有反应，
   随后遥控器从 Windows 消失，应用进入长时间「正在连接遥控器」，日志里
   `发现 ATVV 服务返回状态 1`（`Unreachable`）反复出现，直到应用退出
-- 复现条件：RC001 + 增强捕获开启 + 豆包；按住语音键说话一次后松开，再按一次
+- 复现条件：RC001 + 增强捕获开启 + 输入法 A；按住语音键说话一次后松开，再按一次
 - 正常预期：每次按下都开始一次 ATVV 会话；松开时收到 `STREAM_STOP` 或由
   8 秒看门狗收尾，下一次按下仍能开始新会话；HID 报告持续到达
 
@@ -18,7 +18,7 @@
 ### 首次也是唯一一次成功按下：2026-11-14T16:37:02Z（11-15 00:37:02）
 
 - `16:37:02.283` agent `synth:frame seen` → `synth:frame replace ok to=0xe6`
-- `16:37:02.311` `voice_attempt session=1 tool=doubao path=report_layer synth=0x00E6 synth_confirmed=true`
+- `16:37:02.311` `voice_attempt session=1 tool=imea path=report_layer synth=0x00E6 synth_confirmed=true`
 - `16:37:02.416` `audio_stream phase=started result=passed endpoint_kind=virtual_cable`
 - `16:37:11.899` `voice_session action=abort terminal_result=failed reason=audio_stall
   session=1 samples=23760 silent_ms=8012 note=stop_not_received`

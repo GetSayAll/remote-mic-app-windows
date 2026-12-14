@@ -3,7 +3,7 @@
  *
  * 失败码 → 文案表从 `OnboardingPage.vue` 移到这里（随纯函数一起可单测）。
  * `voice.no_transcript` 的分流只看**音频完整度**（2026-10-24 蓝牙共存降级）：
- * 豆包语音由设备级语音服务承载（2026-12-05），不再按「全按键支持」的捕获状态
+ * 语音输入由设备级语音服务承载（2026-12-05），不再按「全按键支持」的捕获状态
  * 解释失败——该开关与语音无关。
  */
 import type { VoiceAudioHealth } from "../lib/bridge";
@@ -23,7 +23,7 @@ export const VOICE_FAILURE_COPY: Record<VoiceAttemptFailureCode, string> = {
     "语音链路正常，但输入工具没有写出文字。检查工具麦克风是否选 CABLE Output、工具里的语音键是否和本次设置一致、工具是否在运行。",
   "voice.manual_input": "检测到键盘输入。这一步请只用遥控器语音键，不要用键盘打字。",
   "voice.service_not_ready":
-    "语音功能还没有准备好，这次没能把遥控器的声音送给豆包。请重新运行无线麦 SayAll 安装包，装好后回来再试一次。",
+    "语音功能还没有准备好，这次很可能没能把遥控器的按键送到输入工具。请重新运行无线麦 SayAll 安装包，装好后回来再试一次。",
   "voice.input_target_not_ready": "输入框没有聚焦。先点一下输入框，再按住遥控器语音键。",
   "voice.focus_lost": "测试过程中输入框失去了焦点。点回输入框，再试一次。",
 };
@@ -59,7 +59,7 @@ export function voiceFailureText(
   }
   if (code === "voice.no_transcript") {
     if (voiceAudioHealth === "degraded") {
-      // 2026-10-24 现场：语音条出现、音频只剩 1/3，豆包自然写不出字。
+      // 2026-10-24 现场：语音条出现、音频只剩 1/3，语音输入工具自然写不出字。
       // 不再说“语音链路正常”——那是误导。
       return voiceAudioDegradedText();
     }

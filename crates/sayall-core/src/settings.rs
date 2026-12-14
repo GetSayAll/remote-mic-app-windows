@@ -46,12 +46,12 @@ impl AppLanguage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceInputTool {
-    Wechat,
-    Doubao,
     Vokie,
     /// Typeless：只支持「按一下开始、再按一下结束」，Windows 侧由两次
     /// 右 Alt 点按驱动（对齐 Mac 的 Fn 点按；2026-11-28）。
     Typeless,
+    // Retired tool preferences keep their independently stored shortcut.
+    #[serde(other)]
     Other,
 }
 
@@ -106,7 +106,7 @@ pub struct AppSettings {
     pub audio_endpoint_name: Option<String>,
     pub gain_db: f32,
     pub voice_trigger_mode: VoiceTriggerMode,
-    /// 连接页选择的输入工具（微信输入法 / 豆包输入法 / 其他工具）。
+    /// 连接页选择的输入工具。
     pub voice_input_tool: Option<VoiceInputTool>,
     pub launch_at_login: bool,
     /// 启动时是否自动打开主面板（设置页「启动行为」第二项，默认 **开启**）。
@@ -333,10 +333,12 @@ mod tests {
         .unwrap();
         assert_eq!(settings.voice_input_tool, None);
 
+        let retired: VoiceInputTool = serde_json::from_str(r#""retired_tool""#).unwrap();
+        assert_eq!(retired, VoiceInputTool::Other);
+
         for tool in [
-            VoiceInputTool::Wechat,
-            VoiceInputTool::Doubao,
             VoiceInputTool::Vokie,
+            VoiceInputTool::Typeless,
             VoiceInputTool::Other,
         ] {
             let settings = AppSettings {

@@ -888,7 +888,7 @@ impl SettingsStore {
         self.load_voice_hold_hotkey_unlocked()
     }
 
-    /// v1 默认按住说话快捷键：左 Ctrl + 左 Win（适配微信输入法的默认语音热键）。
+    /// v1 默认按住说话快捷键：左 Ctrl + 左 Win（适配语音输入工具的默认语音热键）。
     pub fn default_voice_hold_hotkey() -> Option<KeyChord> {
         Some(KeyChord {
             keys: vec![
@@ -940,7 +940,7 @@ impl SettingsStore {
     }
 
     /// 「其他工具」面板记住的按键（2026-10-01 Andy 反馈：选了「不按键 / 左 Alt」
-    /// 之后切去豆包再切回来，会退回默认的右 Alt——因为选中别的工具会改写
+    /// 之后切去语音输入工具再切回来，会退回默认的右 Alt——因为选中别的工具会改写
     /// 按住说话快捷键，而「其他工具」没有自己的记忆）。
     ///
     /// `None` = 从未选过（保持现状）；`Some(vec![])` = 明确选了「不按键」。
@@ -1789,11 +1789,11 @@ mod tests {
         // 老配置 / 新装：未选择过 → None（界面据此推断一次，不替用户猜）。
         assert_eq!(store.load().unwrap().voice_input_tool, None);
         store
-            .save_voice_input_tool(Some(VoiceInputTool::Doubao))
+            .save_voice_input_tool(Some(VoiceInputTool::Other))
             .unwrap();
         assert_eq!(
             store.load().unwrap().voice_input_tool,
-            Some(VoiceInputTool::Doubao)
+            Some(VoiceInputTool::Other)
         );
         store
             .save_voice_input_tool(Some(VoiceInputTool::Other))
@@ -2233,7 +2233,7 @@ mod tests {
         assert!(store.ensure_onboarding_state().unwrap().is_active());
         store.complete_onboarding().unwrap();
         store
-            .save_voice_input_tool(Some(VoiceInputTool::Wechat))
+            .save_voice_input_tool(Some(VoiceInputTool::Vokie))
             .unwrap();
         store
             .save_voice_hold_hotkey(SettingsStore::default_voice_hold_hotkey())
@@ -2242,18 +2242,18 @@ mod tests {
 
         // 第一次暂存：应用正式值，并记录回滚基线。
         let state = store
-            .stage_onboarding_voice_binding(VoiceInputTool::Doubao, Some(right_alt.clone()))
+            .stage_onboarding_voice_binding(VoiceInputTool::Other, Some(right_alt.clone()))
             .unwrap();
         assert_eq!(
             store.load().unwrap().voice_input_tool,
-            Some(VoiceInputTool::Doubao)
+            Some(VoiceInputTool::Other)
         );
         assert_eq!(
             store.load_voice_hold_hotkey().unwrap(),
             Some(right_alt.clone())
         );
         let staged = state.staged.clone().unwrap();
-        assert_eq!(staged.revert_tool, Some(VoiceInputTool::Wechat));
+        assert_eq!(staged.revert_tool, Some(VoiceInputTool::Vokie));
         assert_eq!(
             staged.revert_voice_hotkey,
             SettingsStore::default_voice_hold_hotkey()
@@ -2264,7 +2264,7 @@ mod tests {
             .stage_onboarding_voice_binding(VoiceInputTool::Vokie, None)
             .unwrap();
         let staged = store.ensure_onboarding_state().unwrap().staged.unwrap();
-        assert_eq!(staged.revert_tool, Some(VoiceInputTool::Wechat));
+        assert_eq!(staged.revert_tool, Some(VoiceInputTool::Vokie));
         assert_eq!(
             staged.revert_voice_hotkey,
             SettingsStore::default_voice_hold_hotkey()
@@ -2277,7 +2277,7 @@ mod tests {
             .unwrap());
         assert_eq!(
             store.load().unwrap().voice_input_tool,
-            Some(VoiceInputTool::Wechat)
+            Some(VoiceInputTool::Vokie)
         );
         assert_eq!(
             store.load_voice_hold_hotkey().unwrap(),
@@ -2298,7 +2298,7 @@ mod tests {
         store.complete_onboarding().unwrap();
 
         assert!(store
-            .stage_onboarding_voice_binding(VoiceInputTool::Doubao, None)
+            .stage_onboarding_voice_binding(VoiceInputTool::Other, None)
             .is_err());
         assert!(!store
             .restore_onboarding_staged_binding("test_inactive")
@@ -2313,11 +2313,11 @@ mod tests {
         let store = SettingsStore::new(base.join("settings.json"));
         assert!(store.ensure_onboarding_state().unwrap().is_active());
         store
-            .save_voice_input_tool(Some(VoiceInputTool::Wechat))
+            .save_voice_input_tool(Some(VoiceInputTool::Vokie))
             .unwrap();
         store
             .stage_onboarding_voice_binding(
-                VoiceInputTool::Doubao,
+                VoiceInputTool::Other,
                 Some(KeyChord {
                     keys: vec![KeyCode::RightAlt],
                 }),
@@ -2330,7 +2330,7 @@ mod tests {
         assert!(state.staged.is_none());
         assert_eq!(
             store.load().unwrap().voice_input_tool,
-            Some(VoiceInputTool::Wechat)
+            Some(VoiceInputTool::Vokie)
         );
 
         let _ = std::fs::remove_dir_all(base);
@@ -2345,10 +2345,10 @@ mod tests {
         };
         assert!(store.ensure_onboarding_state().unwrap().is_active());
         store
-            .save_voice_input_tool(Some(VoiceInputTool::Wechat))
+            .save_voice_input_tool(Some(VoiceInputTool::Vokie))
             .unwrap();
         store
-            .stage_onboarding_voice_binding(VoiceInputTool::Doubao, Some(right_alt.clone()))
+            .stage_onboarding_voice_binding(VoiceInputTool::Other, Some(right_alt.clone()))
             .unwrap();
 
         let state = store.complete_onboarding().unwrap();
@@ -2357,7 +2357,7 @@ mod tests {
         // 提交：保留暂存时应用的正式值（验证通过后的最终状态）。
         assert_eq!(
             store.load().unwrap().voice_input_tool,
-            Some(VoiceInputTool::Doubao)
+            Some(VoiceInputTool::Other)
         );
         assert_eq!(
             store.load_voice_hold_hotkey().unwrap(),

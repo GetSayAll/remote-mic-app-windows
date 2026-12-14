@@ -55,18 +55,18 @@
   <section id="baseline">
     <h2>1. 基准、已确认问题与交付边界</h2>
     <p>研究基准是 <code>origin/main</code> 的 <code>154ac7b9dc2e2e8e485828c10941728d96ac07ab</code>。研究时工作区与其一致，没有未提交修改。研究阶段没有运行测试或真机实验。</p>
-    <p>已确认的产品方向：微信输入法、豆包输入法、Vokie、其他工具均可修改快捷键，各自记忆；以实际按键录制为主，手动选键兜底；只提供按住说话类预设；保持现有发送能力，暂不扩展增强路径对多键组合的支持。</p>
+    <p>已确认的产品方向：指定输入法 B、指定输入法 A、Vokie、其他工具均可修改快捷键，各自记忆；以实际按键录制为主，手动选键兜底；只提供按住说话类预设；保持现有发送能力，暂不扩展增强路径对多键组合的支持。</p>
     <p>现有实现不是从零开始，主要问题如下：</p>
     <div class="table-wrap"><table>
       <thead><tr><th scope="col">位置</th><th scope="col">当前行为</th><th scope="col">本次处理</th></tr></thead>
       <tbody>
         <tr><td><code>VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED</code></td><td>自定义录入入口关闭</td><td>完成下述改造与验收后开放</td></tr>
         <tr><td><code>finishVoiceHotkeyCapture()</code></td><td>优先保存捕获结果，随后才处理取消原因</td><td>取消与完成分开；取消路径绝不写配置</td></tr>
-        <tr><td>同一函数</td><td>根据微信语音活动推断默认组合并保存</td><td>删除推断保存；只使用实际捕获或用户选择的键</td></tr>
+        <tr><td>同一函数</td><td>根据指定输入法 B 语音活动推断默认组合并保存</td><td>删除推断保存；只使用实际捕获或用户选择的键</td></tr>
         <tr><td><code>applyVoiceHotkey()</code> → <code>applyOtherChord()</code></td><td>保存失败被内部捕获，调用方仍可能写入记忆</td><td>改为一次后端配置更新，失败不更新任何记忆</td></tr>
         <tr><td><code>start/stop_shortcut_capture</code></td><td>全局开关，没有录入会话所有权</td><td>增加会话 ID；旧停止请求不能关闭新录入</td></tr>
         <tr><td><code>register_shortcut_capture_events()</code></td><td>32 容量队列的发送失败被忽略</td><td>检测丢事件，不能把已知残缺结果当成功</td></tr>
-        <tr><td>输入工具切换</td><td>微信、豆包、Vokie 每次恢复固定组合</td><td>每种工具恢复自己的配置</td></tr>
+        <tr><td>输入工具切换</td><td>指定输入法 B、输入法 A、Vokie 每次恢复固定组合</td><td>每种工具恢复自己的配置</td></tr>
         <tr><td><code>voice_synth_target()</code></td><td>增强路径仅接受单个左 Alt、右 Alt</td><td>保持能力边界，其他组合仍走现有 <code>SendInput</code></td></tr>
       </tbody>
     </table></div>
@@ -91,8 +91,8 @@
     <div class="table-wrap"><table>
       <thead><tr><th scope="col">工具</th><th scope="col">默认值</th></tr></thead>
       <tbody>
-        <tr><td>微信输入法</td><td>左 Ctrl + 左 Win</td></tr>
-        <tr><td>豆包输入法</td><td>右 Alt</td></tr>
+        <tr><td>指定输入法 B</td><td>左 Ctrl + 左 Win</td></tr>
+        <tr><td>指定输入法 A</td><td>右 Alt</td></tr>
         <tr><td>Vokie</td><td>右 Alt</td></tr>
         <tr><td>其他工具</td><td>不按键</td></tr>
       </tbody>
@@ -123,14 +123,14 @@
       <li>Win + L、Ctrl + Alt + Del 不允许保存为语音快捷键。</li>
     </ul>
     <p>直接录制系统保留组合仍可能触发系统动作，界面不能声称录制期间可以完全屏蔽它们。边界依据：<a href="https://learn.microsoft.com/en-us/windows/powertoys/keyboard-manager">PowerToys Keyboard Manager 官方文档</a>。</p>
-    <p>所有工具显示：“请与输入工具中设置的按住说话快捷键保持一致。”保存自定义组合时不再出现微信专属提示。</p>
+    <p>所有工具显示：“请与输入工具中设置的按住说话快捷键保持一致。”保存自定义组合时不再出现指定输入法 B专属提示。</p>
   </section>
 
   <section id="configuration">
     <h2>3. 配置模型、IPC 与迁移</h2>
     <h3>唯一配置来源</h3>
     <p>新增一个版本化的语音快捷键配置文件，统一存储当前工具及四套快捷键，避免继续维护三个独立事实源。</p>
-    <pre><code>type VoiceTool = "wechat" | "doubao" | "vokie" | "other";
+    <pre><code>type VoiceTool = "wechat" | "imea" | "vokie" | "other";
 
 interface VoiceShortcutConfig {
   schemaVersion: 1;
@@ -174,7 +174,7 @@ save_voice_shortcut({
       <li>新文件存在且有效：直接使用。</li>
       <li>新文件不存在：读取旧工具选择、当前语音快捷键及“其他工具”记忆。</li>
       <li>旧工具选择存在：将当前有效快捷键归到该工具。</li>
-      <li>旧工具选择不存在：沿用现有推断——左 Ctrl + 左 Win 为微信，右 Alt 为豆包，其余为其他工具。</li>
+      <li>旧工具选择不存在：沿用现有推断——左 Ctrl + 左 Win 为指定输入法 B，右 Alt 为输入法 A，其余为其他工具。</li>
       <li>当前选中的“其他工具”以当前有效值优先；未选中的“其他工具”使用其旧记忆。旧空数组转换为 <code>null</code>。</li>
       <li>其余工具补默认值；写入新文件成功后才切换来源。</li>
     </ol>
@@ -222,7 +222,7 @@ stop_shortcut_capture({ captureId, reason })
       <li>捕获期间吞下的 DOWN 必须继续吞掉配对 UP；开始前已放行的 DOWN，其 UP 必须放行。</li>
       <li>旧会话停止请求幂等返回，不改变新会话。按键映射页同步接入会话 ID，但不修改其动作类型或现有编辑流程。</li>
     </ul>
-    <p>保留现有输入法临时让位与恢复路径，但不把让位成功当成“捕获完整”的证明。取消微信麦克风观测对快捷键值的推断用途。</p>
+    <p>保留现有输入法临时让位与恢复路径，但不把让位成功当成“捕获完整”的证明。取消指定输入法 B麦克风观测对快捷键值的推断用途。</p>
     <h3>保存与实际生效分开</h3>
     <p>语音中保存，下次生效。执行位置明确为：</p>
     <ul>
@@ -236,7 +236,7 @@ stop_shortcut_capture({ captureId, reason })
     </ul>
     <p>UI 区分“已保存，松开后生效”“设置正在生效”“已保存”。这些状态均不代表第三方工具已经响应。</p>
     <p>捕获期间收到遥控器语音开始事件，应先取消捕获，再执行语音快捷键发送，避免录入服务吞掉自身发送的事件。不能为此延迟 ATVV 音频会话。</p>
-    <p>左右 Alt 的增强路径、其他键的 <code>SendInput</code> 路径保持现状。微信专用恢复逻辑限定为“选中微信且使用默认组合”；不得仅凭其他工具配置了 Ctrl + Win 就启动微信恢复。</p>
+    <p>左右 Alt 的增强路径、其他键的 <code>SendInput</code> 路径保持现状。指定输入法 B专用恢复逻辑限定为“选中指定输入法 B且使用默认组合”；不得仅凭其他工具配置了 Ctrl + Win 就启动指定输入法 B恢复。</p>
   </section>
 
   <section id="acceptance">
@@ -250,7 +250,7 @@ stop_shortcut_capture({ captureId, reason })
     <div class="table-wrap"><table>
       <thead><tr><th scope="col">场景</th><th scope="col">通过条件</th></tr></thead>
       <tbody>
-        <tr><td>微信改为自定义组合，切豆包再切回</td><td>微信恢复自定义值，豆包保持自己的值</td></tr>
+        <tr><td>指定输入法 B改为自定义组合，切输入法 A再切回</td><td>指定输入法 B恢复自定义值，输入法 A保持自己的值</td></tr>
         <tr><td>设置“不按键”后重启</td><td>仍为不按键，不恢复默认</td></tr>
         <tr><td>保存失败</td><td>当前值、工具记忆和页面选中态均保持旧值</td></tr>
         <tr><td>页面 A 的旧版本覆盖页面 B 的新版本</td><td>拒绝旧提交，读回新配置</td></tr>
@@ -282,7 +282,7 @@ cargo check -p sayall-windows-app --features runtime-simulation
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci-preflight.ps1</code></pre>
     <p>Rust 编译按仓库规范使用 Visual Studio Developer PowerShell，并满足 Tauri 打包资源前置条件。这些检查用于后续功能实现；本次纯文档归档不以代码构建冒充功能验证。</p>
     <h3>第四项：真机与本地包</h3>
-    <p>录入实验使用实际键盘，分别在微信输入法、豆包输入法、Vokie 运行时测试。每个代表组合重复录入十次，核对左右、键数和顺序；任何一次错误自动保存都判 <code>failed</code>。无法完整捕获的组合必须验证手动修改能准确保存。</p>
+    <p>录入实验使用实际键盘，分别在指定输入法 B、指定输入法 A、Vokie 运行时测试。每个代表组合重复录入十次，核对左右、键数和顺序；任何一次错误自动保存都判 <code>failed</code>。无法完整捕获的组合必须验证手动修改能准确保存。</p>
     <p>遥控器分别记录 RC001、RC003，至少覆盖：</p>
     <ul>
       <li>默认组合和已在目标工具公开设置中配置的自定义组合。</li>

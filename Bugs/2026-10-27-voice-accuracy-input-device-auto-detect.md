@@ -2,7 +2,7 @@
 
 ## 现象
 
-- 遥控器语音键正常触发，豆包（`tool=doubao`）能出字，但**识别内容与用户实际说的出入较大**；
+- 遥控器语音键正常触发，输入法 A（`tool=imea`）能出字，但**识别内容与用户实际说的出入较大**；
 - 用户主观感受是"准确率比以前低"，第一反应怀疑新版本回归。
 
 ## 现场证据（2026-10-27 18:37，`source_revision=f991d49`）
@@ -10,7 +10,7 @@
 链路侧全部正常，没有任何失败：
 
 ```
-voice_attempt session=127 tool=doubao path=report_layer synth=0x00E6 synth_confirmed=true
+voice_attempt session=127 tool=imea path=report_layer synth=0x00E6 synth_confirmed=true
 voice_effect session=127 result=replaced window_ms=500
 transcript_recording action=finish phase=completed result=passed duration_ms=1935 bytes=61964
 ```

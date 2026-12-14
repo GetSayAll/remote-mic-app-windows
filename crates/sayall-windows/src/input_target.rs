@@ -653,12 +653,12 @@ mod tests {
 
     #[test]
     fn voice_target_line_blames_uipi_when_the_target_runs_elevated() {
-        // issue #402/#483 现场：微信输入法和弦发出后 `voice_verify verdict=unknown`，
+        // issue #402/#483 现场：语音输入工具和弦发出后 `voice_verify verdict=unknown`，
         // 目标（DeepSeek Harness）以管理员运行。这一行必须把"谁发的、发给谁、拦没拦"
         // 一次说清，否则报障只能停在 unknown。
-        let line = format_voice_target(95, "wetype", "unknown", "medium", &elevated_target());
+        let line = format_voice_target(95, "other", "unknown", "medium", &elevated_target());
         assert!(
-            line.starts_with("voice_target session=95 tool=wetype verdict=unknown"),
+            line.starts_with("voice_target session=95 tool=other verdict=unknown"),
             "{line}"
         );
         assert!(line.contains("own_integrity=medium"), "{line}");
@@ -672,7 +672,7 @@ mod tests {
     fn voice_target_line_clears_uipi_for_same_or_lower_integrity_targets() {
         let same = format_voice_target(
             7,
-            "wetype",
+            "other",
             "not_reacted",
             "medium",
             &TargetProbe {
@@ -684,7 +684,7 @@ mod tests {
         assert!(same.contains("uipi=clear"), "{same}");
         let lower = format_voice_target(
             7,
-            "wetype",
+            "other",
             "not_reacted",
             "high",
             &TargetProbe {
@@ -699,7 +699,7 @@ mod tests {
     fn voice_target_line_reports_unknown_instead_of_guessing() {
         let line = format_voice_target(
             3,
-            "doubao",
+            "other",
             "unknown",
             "medium",
             &TargetProbe {
@@ -716,7 +716,7 @@ mod tests {
 
     #[test]
     fn voice_target_line_never_carries_plaintext_window_class() {
-        let line = format_voice_target(95, "wetype", "unknown", "medium", &elevated_target());
+        let line = format_voice_target(95, "other", "unknown", "medium", &elevated_target());
         for forbidden in ["Chrome_WidgetWin", "DeepSeek", "Notepad"] {
             assert!(!line.contains(forbidden), "{line} leaked {forbidden}");
         }

@@ -58,9 +58,9 @@ export interface VoiceAttemptInput {
   audioLastError: string | null;
   generation: number;
   /**
-   * 所选工具所需的语音通道是否就绪；缺省视为就绪（旧快照/仿真）。
-   * 豆包用设备级语音通道，未就绪时按语音键什么都不会发生，必须先明确失败，
-   * 不能等采样/键盘输入把它归成别的失败（2026-12-13 客户现场）。
+   * 本轮是否依赖设备级语音通道、以及该通道是否就绪；缺省视为就绪
+   * （旧快照/仿真/非设备级通道）。未就绪时「没有文字 / 用户转而打字」
+   * 优先归因为语音功能未就绪，不误导用户去查麦克风（2026-12-13 现场）。
    */
   serviceReady?: boolean;
 }
@@ -209,11 +209,8 @@ export function createVoiceAttemptTracker(
     latestServiceReady = input.serviceReady !== false;
 
     if (state === "waiting_start") {
-      if (!latestServiceReady) {
-        // 通道不可用时按下语音键不会产生任何会话；立刻给明确原因，
-        // 不落进"没有会话/没有声音"这类误导性分类。
-        return finish("failed", "voice.service_not_ready", false, now);
-      }
+      // 通道未就绪时不在这里阻断：其他工具可能接受 SendInput 注入，
+      // 真实结果交给会话结束后的分类（见 manual_input / no_transcript 分支）。
       const idleFrame =
         input.voiceState === "idle" && input.audioPhase !== "streaming" && input.audioPhase !== "draining";
       if (idleFrame) {
@@ -293,7 +290,14 @@ export function createVoiceAttemptTracker(
     if (state === "waiting_transcript") {
       // 结束后的窗口期内只需要截止时间检查；等待 notifyTranscript / notifyManualInput。
       if (sessionEndAt !== null && now - sessionEndAt > transcriptWindowMs) {
-        return finish("failed", "voice.no_transcript", true, now);
+        // 设备级通道未就绪时，「没有文字」的最可能原因是没有把按键送到工具；
+        // 直接指出安装包未就绪，而不是让用户去查麦克风（2026-12-13 现场）。
+        return finish(
+          "failed",
+          latestServiceReady ? "voice.no_transcript" : "voice.service_not_ready",
+          true,
+          now,
+        );
       }
       return null;
     }

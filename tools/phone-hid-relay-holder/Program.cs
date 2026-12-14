@@ -7,7 +7,7 @@ using Microsoft.Win32.SafeHandles;
 
 // M2 relay holder (medium integrity): owns the app-facing pipe and the relay pipe.
 // The elevated executor connects OUT to the relay pipe (a HIGH-created pipe cannot be
-// opened by medium clients, see Testing/WindowsPhoneDoubao.md), presents the shared
+// opened by medium clients), presents the shared
 // session token, and serves framed sessions.
 //
 // Security model (replaces the operator's manual PID approval):

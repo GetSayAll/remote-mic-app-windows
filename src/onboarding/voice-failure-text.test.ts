@@ -1,7 +1,6 @@
 /**
  * 第⑥步失败卡文案（2026-10-14 现场；2026-12-05 移除捕获状态分流）：
  * `voice.no_transcript` 只在音频完整度降级时给专门解释（2026-10-24 蓝牙共存）；
- * 豆包语音由设备级语音服务承载，失败解释不再参考「全按键支持」的捕获状态。
  */
 import { describe, expect, it } from "vitest";
 import { voiceAudioDegradedText } from "../lib/voice-audio-health";

@@ -15,7 +15,7 @@
 | SayAll 自身（Tauri / WebView2） | **可用** | `Document` / `RootWebArea`；19–45 ms |
 | 微信 4.0（Weixin.exe，登录窗口） | **未通过** | 整棵树 28 个元素，仅 Button/Text/Group/Pane/ToolBar/Custom；**TextPattern 可用数 = 0，Edit/Document = 0** |
 
-本机目标应用安装情况：Edge、Chrome、微信 4.0（`D:\Apps\Weixin\Weixin.exe`）已安装；**VS Code、ChatGPT、Claude、豆包、Cursor 未安装**。
+本机目标应用安装情况：Edge、Chrome、微信 4.0（`D:\Apps\Weixin\Weixin.exe`）已安装；**VS Code、ChatGPT、Claude、输入法 A、Cursor 未安装**。
 
 ## 对实现有直接影响的设计结论
 
@@ -118,7 +118,7 @@ WorkBuddy 的补充尝试（全部无效）：
 | 真实 Electron 目标的冷启动建树时序（VS Code / ChatGPT / Claude） | 本机未安装这些应用；已用 DimAgent（正例）与 WorkBuddy（反例）替代验证 | 安装后运行 `probe-uia-focus.ps1 -ProcessName Code -Attempts 8 -AttemptGapMs 250` |
 | 产品路径的 `SetFocus` + 读回验证 | ~~未做~~ **2026-10-02 已做**（Chrome fixture / DimAgent / 记事本，见上一节） | `cargo run -p sayall-windows --example focus_probe -- --frontmost` |
 | 属性缓存请求（`FindAllBuildCache`）降低跨进程调用 | 当前整条路径 87–116 ms 已达标；缓存对部分 provider 可能返回空值，需按应用实测 | 有性能需求时再改，改前先复核成功判据 |
-| 豆包/微信输入法场景 | 输入法运行期 UI 无 UIA provider（仓库既有实证），且本机未装豆包 | 沿用既有结论；实现完成后按计划 §8.2 真机矩阵验收 |
+| 输入法 A/指定输入法 B场景 | 输入法运行期 UI 无 UIA provider（仓库既有实证），且本机未装输入法 A | 沿用既有结论；实现完成后按计划 §8.2 真机矩阵验收 |
 | RC001 / RC003 实体按键链路 | 与本调查无关 | 计划 §8.2 真机验收 |
 
 ## 与实施计划的衔接

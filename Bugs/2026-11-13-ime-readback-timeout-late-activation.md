@@ -2,10 +2,10 @@
 
 - 发现日期：2026-11-13
 - 状态：已修复，等待真机验证
-- 影响范围：Windows 1.9.0 / 1.9.1；微信输入法 / 豆包输入法的 TSF 激活路径；按下语音键、工具选择对齐与救回对齐
+- 影响范围：Windows 1.9.0 / 1.9.1；指定输入法 B / 指定输入法 A的 TSF 激活路径；按下语音键、工具选择对齐与救回对齐
 - 功能点：TSF 会话激活（`crates/sayall-windows/src/ime.rs`）
 - 现象：`ime_activation outcome=failed` 与实际状态矛盾（切换已生效）；500ms 有界等待超时后调用方按失败返回并可能写入 `last_error`；旧 STA 线程在超时后继续重试、读回、做焦点往返，可能干扰更新的选择。
-- 复现条件：冷切换（微信输入法冷启动）耗时接近/超过 500ms；或 `GetActiveProfile` 在临时 STA 线程上看不到桌面级切换。
+- 复现条件：冷切换（指定输入法 B冷启动）耗时接近/超过 500ms；或 `GetActiveProfile` 在临时 STA 线程上看不到桌面级切换。
 - 正常预期：超时是“未决”，不是失败；`ActivateProfile` 返回成功但读回不可用是“已切换未验证”，不是激活失败；新请求发生后旧代次不再做迟到副作用；日志能一次拉取区分这几种状态。
 - 证据：Issue #367 现场日志 `ime_activation tool=wechat scope=tool_select outcome=failed elapsed_ms=509 last_switch_age_ms=457 fg_hkl=0x08040804`：`last_switch_age_ms=457` 证明 `ActivateProfile` 已成功返回，`fg_hkl` 证明前台线程已切换；失败标签来自读回/超时。`GetActiveProfile` 在新建 STA 线程上读到的是本进程会话（`ime.rs` 的 `should_activate` 注释已记录该假阳性）。
 - 根因：
@@ -27,7 +27,7 @@
   - `cargo fmt --all -- --check`：passed。
   - `cargo check --workspace`：passed。
   - `cargo check -p sayall-windows-app --features runtime-simulation`：passed。
-  - 真机冷切换（微信输入法冷启动 >500ms）、超时后 worker 完成日志、连续切换/快速选择、RC001/RC003：deferred。
+  - 真机冷切换（指定输入法 B冷启动 >500ms）、超时后 worker 完成日志、连续切换/快速选择、RC001/RC003：deferred。
 - 已知边界：本次只改“切换后读回”和超时/迟到副作用；`should_activate` 的预检查 `active_is_target` 仍可能在新 STA 线程上假阳性（本该切却走 AlreadyActive 快速路径）。该问题需要单独的真机实验与延迟权衡，不混入本次收口。
-- 已知边界：`cycle_wetype_profile`（休眠唤醒）不取 `ACTIVATION_LOCK`，也不检查代次。它的两步切换若与新选择交错，第二步“切回 WeType”仍可能落在新选择之后覆盖它；不取锁只是避免“排队后必定覆盖”，并不消除覆盖。需要独立修复（例如 cycle 开始时取代次，第二步前发现过期就放弃）。
+- 已知边界：`cycle_imeb_profile`（休眠唤醒）不取 `ACTIVATION_LOCK`，也不检查代次。它的两步切换若与新选择交错，第二步“切回 输入法 B”仍可能落在新选择之后覆盖它；不取锁只是避免“排队后必定覆盖”，并不消除覆盖。需要独立修复（例如 cycle 开始时取代次，第二步前发现过期就放弃）。
 - 隐私检查：本记录未包含个人路径、设备身份、语音内容或凭据。

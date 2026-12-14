@@ -36,13 +36,12 @@ function makeContext(
       ...patch.audio,
     },
     voiceTool: {
-      tool: "wechat",
+      tool: "other",
       vokieInstalled: false,
       vokieRunning: false,
       typelessInstalled: false,
       typelessRunning: false,
-      serviceReady: true,
-      otherHotkeyChosen: false,
+      otherHotkeyChosen: true,
       ...patch.voiceTool,
     },
     voiceTest: { verified: true, ...patch.voiceTest },
@@ -129,21 +128,6 @@ describe("onboarding gates", () => {
     ["voice_tool", { voiceTool: { tool: null } }, "tool.not_selected"],
     [
       "voice_tool",
-      { voiceTool: { tool: "doubao", typelessRunning: true } },
-      "tool.conflict.typeless_running",
-    ],
-    [
-      "voice_tool",
-      { voiceTool: { tool: "doubao", vokieRunning: true } },
-      "tool.conflict.vokie_running",
-    ],
-    [
-      "voice_tool",
-      { voiceTool: { tool: "doubao", serviceReady: false } },
-      "tool.service_not_ready",
-    ],
-    [
-      "voice_tool",
       { voiceTool: { tool: "typeless", vokieRunning: true } },
       "tool.conflict.vokie_running",
     ],
@@ -202,28 +186,6 @@ describe("onboarding gates", () => {
     expect(gate).toEqual({ ok: true, code: null });
   });
 
-  it("keeps 豆包 blocked until both Vokie and Typeless are quit", () => {
-    const base = {
-      tool: "doubao" as const,
-      vokieRunning: true,
-      typelessRunning: true,
-    };
-    expect(evaluateGate("voice_tool", makeContext({ voiceTool: base })).code).toBe(
-      "tool.conflict.typeless_running",
-    );
-    expect(
-      evaluateGate(
-        "voice_tool",
-        makeContext({ voiceTool: { ...base, typelessRunning: false } }),
-      ).code,
-    ).toBe("tool.conflict.vokie_running");
-    expect(
-      evaluateGate(
-        "voice_tool",
-        makeContext({ voiceTool: { ...base, typelessRunning: false, vokieRunning: false } }),
-      ),
-    ).toEqual({ ok: true, code: null });
-  });
 
   it("lets Vokie pass while Typeless is running (Vokie has the highest priority)", () => {
     const gate = evaluateGate(
@@ -265,41 +227,7 @@ describe("onboarding gates", () => {
     }
   });
 
-  it("treats wechat as immediately satisfied and doubao as needing both capture and no Vokie conflict", () => {
-    expect(evaluateGate("voice_tool", makeContext({ voiceTool: { tool: "wechat" } }))).toEqual({
-      ok: true,
-      code: null,
-    });
-    expect(
-      evaluateGate(
-        "voice_tool",
-        makeContext({ voiceTool: { tool: "doubao", vokieRunning: false } }),
-      ),
-    ).toEqual({ ok: true, code: null });
-    expect(
-      evaluateGate(
-        "voice_tool",
-        makeContext({
-          voiceTool: {
-            tool: "typeless",
-            vokieRunning: false,
-            typelessInstalled: true,
-            typelessRunning: true,
-          },
-        }),
-      ),
-    ).toEqual({ ok: true, code: null });
-  });
 
-  it("checks the tool clash first for doubao (D4)", () => {
-    const gate = evaluateGate(
-      "voice_tool",
-      makeContext({
-        voiceTool: { tool: "doubao", vokieRunning: true },
-      }),
-    );
-    expect(gate.code).toBe("tool.conflict.vokie_running");
-  });
 
   it("reports the first unsatisfied runtime condition on complete (no flow reset)", () => {
     expect(evaluateGate("complete", makeContext()).ok).toBe(true);

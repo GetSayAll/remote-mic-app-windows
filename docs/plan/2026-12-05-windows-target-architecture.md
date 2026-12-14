@@ -53,24 +53,24 @@ file: sayall-windows-target-architecture
 | Rust 核心与 Windows 平台层 | 核心提供协议、解码和配置；平台层处理设备、手势、动作和音频端点。 | Windows API 留在平台层，主程序使用普通用户权限。 |
 | 普通键输入 | 一个按设备过滤的来源接管配置要求替换的普通键。 | 不按键位或型号在两个后端间切换。底层驱动尚未选定。 |
 | 特殊按键输入 | RC003 的返回、音量加减可从 Windows 蓝牙事件跟踪（ETW）补取，再进入同一映射逻辑。 | 这三个键在已测 RC003 上没有原生键效。RC001 单独验收。 |
-| 语音快捷键服务 | 经本机授权，用 HIDMaestro 和 usbip-win2 虚拟键盘向豆包输出右 Alt。 | 只接收允许的语音操作。普通改键动作仍由主程序执行。 |
+| 语音快捷键服务 | 经本机授权，用 HIDMaestro 和 usbip-win2 虚拟键盘向输入法 A输出右 Alt。 | 只接收允许的语音操作。普通改键动作仍由主程序执行。 |
 | 安装、升级与诊断 | 记录组件归属及是否就绪；保留旧配置，清理已退役的助手和任务。 | 组件未授权时显示影响范围。日志排除音频内容和设备身份。 |
 
 模块边界见 `TECHNICAL.md:12-23`。手机宿主、界面与语音服务的归属见[模块清单](https://github.com/GetSayAll/remote-mic-app-windows/blob/8c082a4/docs/plan/2026-11-27-remote-buddy-architecture-transition.md#L462-L510)。
 
-## 语音怎样从遥控器或 iPhone 到豆包
+## 语音怎样从遥控器或 iPhone 到输入法 A
 
 ```flow
 遥控器语音键与麦克风 -> Windows 语音会话: 蓝牙 ATVV
 已配对的 iPhone -> Windows 语音会话: 开始、音频、结束
 Windows 语音会话 -> 本机语音服务: 开始与结束
-本机语音服务 -> 豆包: 虚拟键盘按住与释放右 Alt
+本机语音服务 -> 输入法 A: 虚拟键盘按住与释放右 Alt
 Windows 语音会话 -> Windows 音频端点: 遥控器音频解码或手机音频
-Windows 音频端点 -> 豆包: 从 CABLE Output 取音
-豆包 -> Windows 当前输入框: 写入听写结果
+Windows 音频端点 -> 输入法 A: 从 CABLE Output 取音
+输入法 A -> Windows 当前输入框: 写入听写结果
 ```
 
-实体语音键按下即开始、松开即结束，单独处理原生 F5。手机入口需要已配对的 iPhone 和带手机运行时的 Windows 安装包。手机不需要模拟键盘。断线时 Windows 结束对应会话并释放右 Alt，上一轮的释放不能打断下一轮。基础语音按所选工具使用既有快捷键路径。[手机豆包交付记录](https://github.com/GetSayAll/remote-mic-app-windows/pull/495) · [实体语音验收记录](https://github.com/GetSayAll/remote-mic-app-windows/pull/499)
+实体语音键按下即开始、松开即结束，单独处理原生 F5。手机入口需要已配对的 iPhone 和带手机运行时的 Windows 安装包。手机不需要模拟键盘。断线时 Windows 结束对应会话并释放右 Alt，上一轮的释放不能打断下一轮。基础语音按所选工具使用既有快捷键路径。[手机输入法 A交付记录](https://github.com/GetSayAll/remote-mic-app-windows/pull/495) · [实体语音验收记录](https://github.com/GetSayAll/remote-mic-app-windows/pull/499)
 
 ## 怎样切换，同时控制维护成本
 
@@ -93,4 +93,4 @@ Windows 音频端点 -> 豆包: 从 CABLE Output 取音
 | 不同窗口权限 | 普通窗口验证完整行为。管理员窗口单列结果；Windows 权限限制会影响普通进程发出的动作。 |
 | 无 Frida 安装与升级 | 核对安装文件、运行进程和计划任务。旧配置保留，实际按键行为与上面的结果一致。 |
 
-截至 2026-12-05，已有 RC003 对照记录、豆包语音和 RC003 三键的阶段验收记录。按设备过滤候选尚未通过两款型号的完整验收。用户看到前台动作才计为通过，Mac 单元测试和驱动安装成功都不能代替真机结果。[RC003 三键记录](https://github.com/GetSayAll/remote-mic-app-windows/pull/514) · [开发计划 #517](https://github.com/GetSayAll/remote-mic-app-windows/pull/517)
+截至 2026-12-05，已有 RC003 对照记录、输入法 A语音和 RC003 三键的阶段验收记录。按设备过滤候选尚未通过两款型号的完整验收。用户看到前台动作才计为通过，Mac 单元测试和驱动安装成功都不能代替真机结果。[RC003 三键记录](https://github.com/GetSayAll/remote-mic-app-windows/pull/514) · [开发计划 #517](https://github.com/GetSayAll/remote-mic-app-windows/pull/517)

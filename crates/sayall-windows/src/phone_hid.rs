@@ -1,6 +1,6 @@
 //! In-app relay host (2026-12-04, M2.5): the app itself is the medium-integrity relay
 //! server. The elevated service (`tools/phone-hid-broker-service`, `--relay auto`)
-//! discovers `\\.\pipe\SayAll.PhoneDoubaoRelay.v1.<pid>`, verifies this executable against
+//! discovers `\\.\pipe\SayAll.PhoneVoiceRelay.v1.<pid>`, verifies this executable against
 //! the installer-pinned `relay.allow` (path + SHA-256), connects OUT, presents the shared
 //! token and serves framed sessions: the app writes START/END/ABORT plus command bytes
 //! (D/K/U), the service echoes every command and submits the device-level Alt.
@@ -27,7 +27,7 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, DisconnectNamedPipe, GetNamedPipeClientProcessId, PeekNamedPipe,
 };
 
-const RELAY_PIPE_PREFIX: &str = r"\\.\pipe\SayAll.PhoneDoubaoRelay.v1.";
+const RELAY_PIPE_PREFIX: &str = r"\\.\pipe\SayAll.PhoneVoiceRelay.v1.";
 const FRAME_START: u8 = b'S';
 const FRAME_END: u8 = b'E';
 const FRAME_ABORT: u8 = b'A';

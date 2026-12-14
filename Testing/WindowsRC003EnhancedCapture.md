@@ -32,10 +32,7 @@
 1. 换机后应用日志出现 `remote_target action=published`（每次连接/恢复都会发布目标）；
 2. 助手日志随后出现 `[RETARGET] event=restart reason=target_host_changed candidates=N`，
    接着是新实例的 `[REG]` / `[HOST]` / `[EXCLUSIVE]` 三段（按新目标重新定位）；
-3. 按语音键：`voice_attempt … path=report_layer`（豆包应能出字）；
-   若仍是 `path=send_input`，应用会额外记一行
-   `voice_path fallback … tool=doubao reason=report_layer_inactive note=tool_ignores_injected_keys`
-   ——豆包在这条路径上必然不出字（它按设计丢弃注入键）；
+3. 按语音键，核对实际输出路径与按键释放情况。
    **同段还应各有一次 `voice_capture_input default=… is_cable_output=true` 与（会话收尾时的）
    `voice_level … peak_dbfs=… rms_dbfs=… clipped=…`**：前者为 `false` 说明输入法录的不是
    `CABLE Output`（识别会"能出字但对不上"），后者用来看声音是否够大/削波（2026-10-27）；
@@ -70,7 +67,7 @@
   2. 固定端口绑不上 → `[PORT] event=probe result=…`（`refused` 幻影保留 / `listening` 有人应答 / `inconclusive` 判不清）。
   3. `[PORT] event=holder port=47831 holder=nobody|other_program|unknown|own_helper pid=… image=… decision=fallback|stop` —— **决策在这一行**：`nobody` / `other_program` / `unknown` 一律 `fallback`；`own_helper`（另一支 sayall-helper，多为旧版本残留）走 `stop` 分支，但**先尝试回收它**：`[RECLAIM] event=stale_helper_terminated pid=…` → 2 s 内 `[WAIT] … outcome=bound` + `[RECLAIM] event=fixed_port_reclaimed`，然后正常继续；只有回收失败（`stale_helper_terminate_failed`，权限/已退出竞态之外）才 `[STOP]` 退出码 8。回收只在**已持有单实例互斥体**时发生——显式 `--port`（自检/并行探针）永不结束别的实例。2026-12-05 起互斥体是**机器级**（`Global\SayAll.RC003Helper.SingleInstance`，创建不了全局对象时回退会话级），启动时 + **独立看守线程每 15 s**（agent 连接存活期间也生效）还会按映像名回收**其它会话/旧版本**的 `sayall-helper*.exe`（`[RECLAIM] other_helpers_reclaimed found/terminated/failed`）——RC003 的 HID 宿主全机器唯一，只允许一支捕获助手。
   4. `[FALLBACK] event=listen_fallback_ephemeral fixed_port=47831 reused_remembered=false|true`，随后 `[LISTEN] addr=… requested_port=47831`。
-  5. 首轮应看到 `[PREP] port=<回退端口>` → `[HELLO] auth=true` → 语音键走 `path=report_layer`（豆包出字）。
+  5. 首轮应看到 `[PREP] port=<回退端口>` → `[HELLO] auth=true` → 语音键走 `path=report_layer`（语音输入工具出字）。
 - **真机必须覆盖"第二次启动"（当前 `deferred`）**：这是回退路径的关键差异点——agent 的端口在注入时写死，只有复用 `session.port` 才能让接管握手成立。判据：
   - 重启助手后 `[FALLBACK] … reused_remembered=true`，且 `[HELLO] auth=true` 在数秒内出现；
   - **不得**出现 `[ATTACH] verify=failed`（出现即说明端口变了、宿主里的 agent 回不来，随后会结束宿主重建）；
@@ -142,16 +139,11 @@
 - 授权语义（2026-09-28 Andy 拍板，取代 2026-09-24「安装/升级即撤销」）：**升级/覆盖安装保留授权，开关记住之前的选择；卸载撤销授权（写重授权标记），卸载后的重装启动时「全按键支持」回落为关闭，重开时再走一次 UAC**。上述 0.2.6 时点记录中「安装/升级会撤销 Helper 授权」一句按当时产品规则执行，不再代表现行语义；据此本记录不宣称实体 13 键已通过，重新授权后的 RC001/RC003 逐键、物理键盘同名键和共享宿主兼容性仍为 `deferred`。
 - 授权语义**再次更新（2026-10-03 Andy 定稿，取代上一条的弹窗频率）**：**每次开启「全按键支持」都重新弹确认弹窗 + 重新授权**——确认弹窗每次开启都出现（文案含「每次开启都会弹出 Windows 授权窗口」与杀毒软件风险一句），点「开启」后每次都会弹一次 Windows 授权窗口（开启动作每次都强制重装任务）；关闭开关只结束助手，任务留在系统里但授权作废。上面 2026-09-28 的「升级保留、卸载撤销、卸载后重装回落关闭」仍然成立（它决定的是**开关状态**是否需要回落），只是不再影响「每次开启都要重新授权」。启动时自动拉起（开关仍开着）不在此列，不弹授权窗口；2026-10-04 起该自动拉起改为**常驻对账**——设备晚到（重启后遥控器未唤醒）与助手中途掉线都会持续自动重试（5s×4 → `/end`+`/run` 兜底 → 30s 稳态），直到连上或用户关闭开关。
 
-### RC003 语音键 → RightAlt → 豆包语音条（2026-09-29）
+### RC003 语音键与 RightAlt 报告层验证（2026-09-29）
 
 - **真机结果：`passed`（手动提权 Helper 路径）**。RC003 语音键报告 `0x003E` 命中后被报告层替换为 HID `0x00E6`；Helper 心跳从 `synth_hits=0` 增至 `8`，同时 `clears_ok=8`、`kernel_changed=8`、`synth_rejected=0`、`write_fail=0`。
-- LL 钩子阳性取证：输出为 `VK_RMENU (0xA5)`，`extended/E0=true`、`injected=false`；按住期间有硬件自动重复，松开产生对应 UP。切换豆包为当前输入法并把焦点置于记事本后，操作人观察到豆包语音条出现，松开后结束。
-- 前置边界：豆包设置中的长按快捷键为「右 Alt」，麦克风为 `CABLE Output`；**豆包必须是当前输入法**。未激活豆包时同一按键只进入 Windows Alt 菜单，不应误判为 Helper 合成失败。
 - 安装包：`无线麦 SayAll_0.3.0_x64-setup.exe`，11,772,352 bytes，SHA-256 `6736d98ef68b880e6fd90078cba1357954dc38779f211d63a949ec994863fcb5`，Authenticode `NotSigned`，仅供本地测试。安装退出码 0，安装版启动并持续运行。
 - Helper 构建输入、Tauri staged resource 与安装目录文件均为 965,120 bytes、SHA-256 `25a0bd840fef13acd8b3b5be26f254f6e20ec80276dd4bedac88323d928c396b`；安装版 `--selftest` 全部通过，证明本轮新 Helper 已进入并由安装包落地。
-- **产品计划任务路径修复后状态：`passed`（2026-09-30）**。旧包的 loopback 被本机 WFP/TUN 改写，计划任务 Helper 无法稳定命中 App；bridge 已改为固定本机命名管道主路径，随机 TCP 端口只作兼容。自动化真实命名管道 `HELLO/OK/T/O/E/S` 通过，安装器正常启动的 App 接受 Helper 的命名管道连接；操作人确认“最终安装版 + RightAlt + RC003”出现豆包语音条且没有切到微信输入法。详见 [计划任务 Helper 的 loopback bridge 被本机网络过滤器改写](../Bugs/2026-09-29-helper-scheduled-task-loopback-refused.md) 与 [豆包右 Alt 语音键错误切换到微信输入法](../Bugs/2026-09-29-doubao-right-alt-activates-wetype.md)。
-- 连接页「语音输入设置」按输入工具组织：第 ① 步选“豆包输入法”即自动把“按住说话快捷键”设为右 Alt（微信 = 左 Ctrl + 左 Win；其他工具提供 右 Alt / 左 Alt / 不按键）；右 Alt 不再进入微信输入法激活/复活分支。“支持更多输入工具（如豆包输入法）”与按键页“全按键支持”是同一持久化设置 `rc003_capture_enabled`，任一页面修改后另一页刷新应显示相同状态。
-- **豆包 → 微信回切：`passed`（2026-09-30）**。切回“微信输入法（左 Ctrl + 左 Win）”后，操作人确认按住 RC003 语音键出现微信语音条。Helper 依次记录 `to=0x00E6`、`to=off` 与 agent `cmd:synth`；心跳中 `synth_applied=3→5`、`synth_rejected=8→8`，证明关闭态被真正应用。修复同时要求每次 HELLO 都重放 `S -`，防止 Helper 重启后 resident agent 保留旧 RightAlt。详见 [从豆包切回微信后仍残留右 Alt 合成](../Bugs/2026-09-30-switching-doubao-to-wetype-keeps-right-alt-synth.md)。
 - RC001、冷/闲置后首用、断连恢复和睡眠恢复仍为 `deferred`；本轮未发布预览版。
 
 它给出每项的命令、判据与日志字段。
@@ -492,11 +484,11 @@ grep -nF -e '[CANARY]' -e '[CONFIG]' -e '[SUMMARY]' "$LOG" | tail -20
 
 ## 6. E5 — 全键纯注入可用性
 
-- **目的**：逐键在记事本 / 浏览器 / 微信输入法 / 管理员窗口（UIPI）下验证**映射动作**是否可用。
+- **目的**：逐键在记事本 / 浏览器 / 语音输入工具 / 管理员窗口（UIPI）下验证**映射动作**是否可用。
 - **当前状态**：**deferred**。`helper` 这个 spike 只做「捕获 + 上报 + 选择性清空」，
   **不含映射动作**（不做 `SendInput` 注入）。本项属于产品侧的映射引擎，
   必须等三键真正接到映射链路上之后再验收。参考注意点：
-  本仓库已证实微信输入法 / 豆包会过滤**注入的和弦**（见 `Bugs/2026-09-04-*`），
+  本仓库已证实语音输入工具 / 语音输入工具会过滤**注入的和弦**（见 `Bugs/2026-09-04-*`），
   所以「遥控器上的物理按键 → 我们注入的键」这条路要单独验。
 
 ## 7. E6 — 共存与安全软件
@@ -680,32 +672,6 @@ grep -nF -e '[CANARY]' -e '[CONFIG]' -e '[SUMMARY]' "$LOG" | tail -20
   `source_binding=verified`、`source_unverified=0`，遥控器左键只注入 Backspace，
   物理键盘左键保持原生左移；其余按键/RC001 仍 **deferred**。
 
-## 12. 开关关闭必须真正停掉语音合成（2026-12-03 增量）
+## 12. 语音合成释放检查
 
-回归记录见 [Bugs/2026-12-03-switch-off-residual-voice-synth.md](../Bugs/2026-12-03-switch-off-residual-voice-synth.md)。
-2026-12-03 用本地测试包 `source_revision=a3544d43` 已在 RC003 + 豆包上执行到
-路径级；剩余项标 `deferred`：
-
-1. 开启全按键支持并确认助手连接；选择豆包，按住遥控器语音键，确认
-   `voice_attempt path=report_layer` 且语音条出现。
-   - **passed（路径级）**：11:19:15 / 11:19:25 `path=report_layer
-     synth_confirmed=true`、`voice_effect=replaced`、助手 `replace ok to=0xe6`；
-     语音条出字需用户目视确认（2.5 s `voice_verify` 仍报 `not_reacted`，但
-     `voice_heal skipped=reacted_late`）。
-2. 关闭开关；期望助手在数秒内退出，随后按住语音键为 `path=send_input`，
-   豆包不出字。
-   - **passed（路径级）**：11:18:49 / 11:18:54 两次 `fg_self=false` 尝试均为
-     `path=send_input`、`report_layer_inactive`、`voice_verify=not_reacted`；
-     同一窗口无 `synth:frame replace`。
-3. 在开关关闭状态重启应用；期望启动日志出现
-   `action=reap_residual_helper … terminal_result=passed`，助手不再连接，
-   豆包仍不出字。
-   - **部分**：11:18:40 `reap_residual_helper passed`；但安装器已在 11:18:35
-     停掉旧助手，没有“存活助手被 reap 停掉”的现场 → 该子场景 `deferred`。
-4. 再打开开关；期望 `action=clear_stop_signal … terminal_result=passed`，
-   语音键恢复 `path=report_layer`，豆包恢复出字。
-   - **passed（路径级）**：11:37:31 `clear_stop_signal passed removed=false`；
-     助手重连后继续 `report_layer`。
-5. 在语音键按住期间强杀应用再启动（开关关闭）；期望启动日志出现
-   `voice_synth_preflight trigger=startup_reap`，松开后不残留按住的 Alt。
-   - **deferred**：本轮未执行强杀场景。
+停止语音或切换快捷键后，确认旧的合成按键已经释放，并且下一轮只发送当前选择的快捷键。

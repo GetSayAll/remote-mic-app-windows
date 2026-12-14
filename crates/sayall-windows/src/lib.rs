@@ -1,5 +1,4 @@
 use button_mapping::{ButtonMappingRuntime, ButtonMappingSnapshot, MappingInjector};
-use focus::RecordedFocusTarget;
 use raw_input::{RawInputPhase, RawInputSnapshot, RemoteButton};
 use sayall_core::settings::VoiceInputTool;
 use sayall_core::{AtvvCapabilities, VoiceSessionState};
@@ -98,43 +97,10 @@ pub use ble::{
 };
 #[cfg(windows)]
 mod ime;
-/// 输入法状态只读查询与「按工具确保输入法」（试一下页 / 诊断信息，2026-10-13）：
-/// 模块本体私有，只导出这几个入口（见 `ime` 模块头与 `ImeStatus` 的语义约定）。
-#[cfg(windows)]
-pub use ime::{
-    describe_active_ime_name, ime_status_for, ime_status_log_line, list_installed_ime_names,
-    ImeStatus, MAX_INSTALLED_IME_NAMES,
-};
-
 pub use transcript_capture::{
     new_session_id, CaptureSnapshot, CaptureText, CaptureTimings, CapturedTranscript,
     SnapshotError, SnapshotProvider, TranscriptCaptureRuntime, UnsupportedSnapshotProvider,
 };
-
-/// 录入期让位：把录入窗口线程的输入区域临时切到非 IME 布局，使输入法的
-/// 语音和弦判定失效（其热键只在自身为当前会话活动输入法时生效），物理边沿
-/// 得以到达本应用 LL 钩子（链序 FIFO，见 docs/investigations/2026-09-27-*）。
-/// **必须在录入窗口所在线程（应用主线程）上调用。** 返回诊断日志片段。
-#[cfg(windows)]
-pub fn suspend_input_method_for_capture() -> String {
-    ime::suspend_input_method_for_capture()
-}
-
-/// 录入结束恢复输入区域布局（同上，须在录入窗口线程调用）。
-#[cfg(windows)]
-pub fn restore_input_method_after_capture() -> String {
-    ime::restore_input_method_after_capture()
-}
-
-#[cfg(not(windows))]
-pub fn suspend_input_method_for_capture() -> String {
-    "capture_ime_yield outcome=unsupported".to_owned()
-}
-
-#[cfg(not(windows))]
-pub fn restore_input_method_after_capture() -> String {
-    "capture_ime_restore outcome=unsupported".to_owned()
-}
 
 /// 本次开机的引导类型与「快速启动」开关状态（只读取证，2026-10-20）。
 /// 现场背景：hiberboot 开机后部分蓝牙适配器带旧固件状态，链路反复断开。
@@ -194,12 +160,6 @@ pub mod voice_priority;
 pub mod vokie;
 /// 系统唤醒的进程内代次：BLE 工作线程发布、应用侧常驻对账消费（issue #264）。
 pub mod wake_signal;
-#[cfg(windows)]
-mod wetype_revive;
-// 录入会话的微信输入法麦克风观测（模块本体私有，仅导出这两个读数入口）。
-#[cfg(windows)]
-pub use wetype_revive::{capture_mic_baseline, capture_mic_verdict};
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlatformSnapshot {
@@ -351,7 +311,7 @@ pub enum ConnectionPhase {
 /// 最近一次语音会话的音频完整度（2026-10-24 现场）。
 ///
 /// 遥控器与另一支 BLE 设备同时连接时，适配器调度会让 ATVV 音频通知只剩约 1/3，
-/// 豆包能出语音条却转写不出文字。这里只发布观测结果，不据此自动断开任何设备；
+/// 语音输入工具能出语音条却转写不出文字。这里只发布观测结果，不据此自动断开任何设备；
 /// 判据与阈值在 `ble::classify_voice_audio_rate`，界面只显示用户语言。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -645,17 +605,10 @@ impl Default for ConnectionSnapshot {
 pub struct WindowsPlatform {
     usage: Arc<UsageCounters>,
     voice_hold_hotkey: Arc<Mutex<Option<send_input::KeyChord>>>,
-    /// 用户在连接页选的语音输入工具：决定语音会话开始前把哪个输入法
-    /// 切进当前会话（`ime::ensure_session_ime`）；Vokie / 其他工具不切。
     voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
     /// 语音增益（dB，0–24）：BLE 工作线程每批音频前读取，改动下一批即生效
     /// （对齐 Mac 逐帧读 `settings.gainDB` 的语义）。持久化由设置层负责。
     gain_db: Arc<Mutex<f32>>,
-    /// 「选中工具后的一次性输入法对齐」：自身窗口在前台时不能切（TSF 会话切换曾致
-    /// WebView2 整页重载，Bugs/2026-09-12），此时只布防；本应用窗口失去焦点后由
-    /// `align_ime_after_tool_selection` 取走并执行一次（2026-10-03，Andy 要求消除
-    /// "换工具后第一按必拉不起"的窗口期）。
-    ime_align_pending: Arc<Mutex<Option<(VoiceInputTool, std::time::Instant)>>>,
     #[cfg(windows)]
     button_mapping: Arc<ButtonMappingRuntime>,
     /// 组合动作运行时（引擎 RunMacro 手势与 UI 测试入口共用）。
@@ -768,7 +721,6 @@ impl Default for WindowsPlatform {
         let voice_hold_hotkey = Arc::new(Mutex::new(None));
         let voice_input_tool = Arc::new(Mutex::new(None));
         let gain_db = Arc::new(Mutex::new(0.0));
-        let ime_align_pending = Arc::new(Mutex::new(None));
         #[cfg(windows)]
         let raw_input_snapshot = Arc::new(Mutex::new(RawInputSnapshot::default()));
         #[cfg(windows)]
@@ -910,7 +862,6 @@ impl Default for WindowsPlatform {
                 voice_hold_hotkey,
                 voice_input_tool,
                 gain_db,
-                ime_align_pending,
                 button_mapping,
                 macro_runtime,
                 macro_focus_profiles,
@@ -952,7 +903,6 @@ impl Default for WindowsPlatform {
                 voice_hold_hotkey,
                 voice_input_tool,
                 gain_db,
-                ime_align_pending,
                 button_mapping,
                 macro_runtime,
                 raw_input_snapshot,
@@ -1106,146 +1056,18 @@ impl WindowsPlatform {
         *lock(&self.voice_hold_hotkey) = hotkey;
     }
 
-    /// 启动/迁移恢复「你在用的输入工具」：只恢复按下语音键时的兜底切换目标，
-    /// **不做选中即对齐**，也不布防。
-    ///
-    /// Issue #367：启动恢复原先复用 `set_voice_input_tool`，主窗口第一次失焦就会执行
-    /// `scope=tool_select` 的 TSF 激活；`TF_IPPMF_FORSESSION` 的官方语义是
-    /// “Activate this profile for all threads in the current desktop”，会把任务栏、
-    /// 开始菜单、搜索及同桌面其他进程一起切到目标输入法。恢复配置不是用户主动选择，
-    /// 不能触发桌面级切换。
     pub fn restore_voice_input_tool(&self, tool: Option<VoiceInputTool>) {
         ime::note_tool_select();
-        Self::apply_restored_voice_tool(&self.voice_input_tool, &self.ime_align_pending, tool);
+        *lock(&self.voice_input_tool) = tool;
         crate::ble::gatt_note(format!(
             "ime_tool_select action=restored tool={}",
             ime::tool_label(tool)
         ));
     }
 
-    /// 恢复工具时的状态写入：只写目标并清掉待对齐布防，不调用任何 TSF API。
-    /// 抽成关联函数以便单测直接覆盖“恢复不得布防”的语义（Issue #367）。
-    fn apply_restored_voice_tool(
-        tool_slot: &std::sync::Mutex<Option<VoiceInputTool>>,
-        align_pending: &std::sync::Mutex<Option<(VoiceInputTool, std::time::Instant)>>,
-        tool: Option<VoiceInputTool>,
-    ) {
-        *lock(tool_slot) = tool;
-        *lock(align_pending) = None;
-    }
-
-    /// 更新「你在用的输入工具」：BLE 工作线程在按下语音键时按它决定把哪个输入法
-    /// 切进当前会话（`ime::ensure_session_ime`，按下时兜底切换）；并且**选中即对齐**——
-    /// 用户刚选过工具时立即尝试把系统输入法切到该工具（自身窗口在前台时改为布防，
-    /// 待窗口失去焦点后执行一次）。
-    ///
-    /// 为什么要有"选中即对齐"（2026-10-03 Andy）：报告层合成在按下帧到达时立即改写
-    /// （早于应用知情一个 BLE 往返），若按下时系统输入法还不是所选工具，这一按必然
-    /// 赶不上切换——表现为"换工具后第一按拉不起"。选中即对齐把该窗口期清零；
-    /// 按下时的兜底切换保留（覆盖用户手动改走输入法的情况）。
-    ///
-    /// 注意：这条路径的 `tool_select` 最终使用 `TF_IPPMF_FORSESSION`，会作用于
-    /// **当前桌面的所有线程**（任务栏、开始菜单、搜索及其他进程），不是仅本应用。
-    /// 因此只能由用户显式选择工具触发；启动恢复、旧配置推断与向导暂存必须走
-    /// [`Self::restore_voice_input_tool`]（Issue #367）。
     pub fn set_voice_input_tool(&self, tool: Option<VoiceInputTool>) {
-        // 诊断时间基线（2026-10-09）：失败样本全部来自"切完工具、快速切到目标
-        // 窗口"，按下时"距选工具多久"由此起算并进 `voice_attempt`。
         ime::note_tool_select();
-        // 工具变了：让仍在跑的旧激活在下一个检查点退出，避免超时后的迟到
-        // 切换覆盖新选择（Issue #367 的 readback/迟到激活后续）。
-        ime::invalidate_activation_generation();
         *lock(&self.voice_input_tool) = tool;
-        let Some(tool) = tool else {
-            *lock(&self.ime_align_pending) = None;
-            return;
-        };
-        // Vokie / 其他工具明确不切输入法（`ime_target_for` 为 None），也不布防。
-        let Some(target) = ime::ime_target_for(tool) else {
-            *lock(&self.ime_align_pending) = None;
-            crate::ble::gatt_note(
-                "ime_tool_select action=skipped reason=unsupported_tool".to_owned(),
-            );
-            return;
-        };
-        if ime::foreground_is_self() {
-            // 自身窗口在前台：现在切会触发 TSF 会话切换的 WebView 整页重载
-            //（Bugs/2026-09-12），改为布防——窗口失去焦点（用户回到自己的应用）
-            // 后由 `align_ime_after_tool_selection` 执行一次。
-            *lock(&self.ime_align_pending) = Some((tool, std::time::Instant::now()));
-            crate::ble::gatt_note(format!(
-                "ime_tool_select action=pending_self_foreground tool={}",
-                target.label,
-            ));
-        } else {
-            crate::ble::gatt_note(format!(
-                "ime_tool_select action=immediate tool={}",
-                target.label,
-            ));
-            std::thread::Builder::new()
-                .name("sayall-ime-tool-select".to_owned())
-                .spawn(move || {
-                    let _ = ime::ensure_session_ime(tool, ime::ImeSwitchScope::ToolSelect);
-                })
-                .ok();
-        }
-    }
-
-    /// 工具选择后的一次性输入法对齐：本应用窗口失去焦点时调用
-    /// （src-tauri `WindowEvent::Focused(false)`）。未布防时 no-op；布防时取走
-    /// 并执行一次切换。
-    ///
-    /// 2026-10-09（真机实证）：旧实现取走布防后**立刻**在新线程里调
-    /// `ensure_session_ime`——但失焦事件到达时新窗口往往还没完成激活，
-    /// `GetForegroundWindow()` 仍指向我们自己，于是被 `skipped_self_foreground`
-    /// 跳过；布防是 `take()` 一次性的，对齐就此永久丢失（日志
-    /// `last_switch_age_ms=never`）。现在改为**有界等待**：轮询到"前台不再是自己"
-    /// 再执行一次；始终不变则照旧跳过（保留 2026-09-12 的 WebView 整页重载保护）。
-    pub fn align_ime_after_tool_selection(&self) {
-        let Some((tool, armed_at)) = lock(&self.ime_align_pending).take() else {
-            return;
-        };
-        let tool_now = std::sync::Arc::clone(&self.voice_input_tool);
-        let align_pending = std::sync::Arc::clone(&self.ime_align_pending);
-        let _ = std::thread::Builder::new()
-            .name("sayall-ime-prealign".to_owned())
-            .spawn(move || {
-                let settle = ime::wait_until_foreground_settles(
-                    ime::PREALIGN_SETTLE_BUDGET_MS,
-                    ime::PREALIGN_SETTLE_POLL_MS,
-                );
-                let probe = ime::foreground_probe();
-                crate::ble::gatt_note(format!(
-                    "ime_tool_select action=fired trigger=window_blur waited_ms={} settle_ms={} polls={} still_self={} fg_pid={} fg_class={}",
-                    armed_at.elapsed().as_millis(),
-                    settle.elapsed_ms,
-                    settle.polls,
-                    settle.still_self,
-                    probe.pid,
-                    probe.class_token,
-                ));
-                if settle.still_self {
-                    // 2026-10-13 现场：这里不能"取走即丢"。用户点一下别的窗口又立刻回到本窗口
-                    // （或点击任务栏）时，失焦事件先到、此刻前台还是自己；旧实现 take() 一次性的
-                    // 对齐就此永久丢失——现场日志两次 `fired … still_self=true` 之后再无任何切换
-                    // 尝试，表现为"系统输入法没有自动切换"。放回布防，等下一次失焦再试。
-                    if *lock(&tool_now) == Some(tool) {
-                        *lock(&align_pending) = Some((tool, armed_at));
-                        crate::ble::gatt_note(format!(
-                            "ime_tool_select action=kept_pending reason=still_self waited_ms={}",
-                            armed_at.elapsed().as_millis(),
-                        ));
-                    }
-                    return;
-                }
-                // 若等待期间用户已重新选择工具（当前值不同于布防值），本次让位给新选择。
-                let superseded = *lock(&tool_now) != Some(tool);
-                if superseded {
-                    crate::ble::gatt_note("ime_tool_select action=superseded".to_owned());
-                    return;
-                }
-                let _ = ime::ensure_session_ime(tool, ime::ImeSwitchScope::ToolSelect);
-            });
     }
 
     pub fn voice_input_tool(&self) -> Option<VoiceInputTool> {
@@ -2373,21 +2195,6 @@ mod tests {
             Err(PlatformError::UnsupportedPlatform)
         );
         assert_eq!(platform.audio_snapshot().phase, AudioPhase::Unsupported);
-    }
-
-    #[test]
-    fn restoring_voice_tool_clears_pending_alignment() {
-        let tool = std::sync::Mutex::new(Some(VoiceInputTool::Wechat));
-        let pending =
-            std::sync::Mutex::new(Some((VoiceInputTool::Wechat, std::time::Instant::now())));
-
-        WindowsPlatform::apply_restored_voice_tool(&tool, &pending, Some(VoiceInputTool::Doubao));
-
-        assert_eq!(*lock(&tool), Some(VoiceInputTool::Doubao));
-        assert!(
-            lock(&pending).is_none(),
-            "恢复工具不得保留待对齐布防，否则失焦会切整个桌面"
-        );
     }
 
     /// 2026-11-25：慢快照只在达到阈值时落一行，且每段耗时逐项可读。
