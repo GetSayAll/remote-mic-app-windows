@@ -209,10 +209,21 @@ pub(crate) fn service_log_dirs() -> Vec<PathBuf> {
 }
 
 /// `sc query/qc` 原始输出（失败时写入一行可读说明，便于诊断包自证）。
+///
+/// GUI 进程直接起控制台子进程会弹出黑框（2026-12-14 现场：点「导出诊断包」
+/// 时闪过两个窗口）——必须用 `CREATE_NO_WINDOW` 隐藏控制台。
 pub(crate) fn collect_service_state() -> Vec<u8> {
     let mut text = Vec::new();
     for args in [["query", "SayAllService"], ["qc", "SayAllService"]] {
-        match std::process::Command::new("sc.exe").args(args).output() {
+        let mut command = std::process::Command::new("sc.exe");
+        command.args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        match command.output() {
             Ok(output) => {
                 text.extend_from_slice(&output.stdout);
                 text.extend_from_slice(&output.stderr);
@@ -390,6 +401,14 @@ mod tests {
         };
         assert_eq!(build_bundle(&input).unwrap_err(), "没有可收集的诊断日志");
         let _ = fs::remove_dir_all(&empty);
+    }
+
+    /// 隐藏控制台标志不得影响输出捕获：sc 子进程仍要带回完整 stdout/stderr。
+    #[cfg(windows)]
+    #[test]
+    fn collect_service_state_captures_sc_output() {
+        let state = collect_service_state();
+        assert!(!state.is_empty(), "sc 输出不能为空");
     }
 
     /// 输出路径不可写时返回可读错误且不 panic；清理步骤不得误删同名目录。
