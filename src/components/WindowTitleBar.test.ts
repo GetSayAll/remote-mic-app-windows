@@ -2,14 +2,16 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { effectiveLanguage } from "../lib/language-state";
 import WindowTitleBar from "./WindowTitleBar.vue";
 
 const bridge = vi.hoisted(() => ({
   hideMainWindowFromTitleBar: vi.fn<() => Promise<void>>(),
+  isMainWindowMaximized: vi.fn<() => Promise<boolean>>(),
   minimizeMainWindow: vi.fn<() => Promise<void>>(),
+  subscribeMainWindowResized: vi.fn<(handler: () => void) => Promise<() => void>>(),
   toggleMaximizeMainWindow: vi.fn<() => Promise<void>>(),
 }));
 
@@ -19,7 +21,9 @@ describe("window title bar", () => {
   beforeEach(() => {
     effectiveLanguage.value = "zh-Hans";
     bridge.hideMainWindowFromTitleBar.mockReset().mockResolvedValue();
+    bridge.isMainWindowMaximized.mockReset().mockResolvedValue(false);
     bridge.minimizeMainWindow.mockReset().mockResolvedValue();
+    bridge.subscribeMainWindowResized.mockReset().mockResolvedValue(() => {});
     bridge.toggleMaximizeMainWindow.mockReset().mockResolvedValue();
   });
 
@@ -63,6 +67,62 @@ describe("window title bar", () => {
     expect(
       wrapper.findAll(".window-control").map((button) => button.attributes("aria-label")),
     ).toEqual(["Minimize", "Maximize / Restore", "Close Window"]);
+  });
+
+  it("最大化后中间按钮切换为双叠方框还原图标", async () => {
+    bridge.isMainWindowMaximized.mockResolvedValue(true);
+    const wrapper = mount(WindowTitleBar);
+    await flushPromises();
+
+    expect(wrapper.find(".window-control-icon-restore").exists()).toBe(true);
+    expect(wrapper.find(".window-control-icon-maximize").exists()).toBe(false);
+    expect(wrapper.find(".window-control-icon-restore rect").attributes()).toMatchObject({
+      x: "2",
+      y: "3.7",
+      width: "4.3",
+      height: "4.3",
+    });
+    expect(wrapper.find(".window-control-icon-restore path").exists()).toBe(true);
+  });
+
+  it("窗口尺寸变化后按最新最大化状态切换图标", async () => {
+    const wrapper = mount(WindowTitleBar);
+    await flushPromises();
+    expect(wrapper.find(".window-control-icon-maximize").exists()).toBe(true);
+    const onResize = bridge.subscribeMainWindowResized.mock.calls[0][0];
+
+    bridge.isMainWindowMaximized.mockResolvedValue(true);
+    onResize();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await flushPromises();
+    expect(wrapper.find(".window-control-icon-restore").exists()).toBe(true);
+
+    bridge.isMainWindowMaximized.mockResolvedValue(false);
+    onResize();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await flushPromises();
+    expect(wrapper.find(".window-control-icon-maximize").exists()).toBe(true);
+  });
+
+  it("点击最大化/还原后刷新图标", async () => {
+    const wrapper = mount(WindowTitleBar);
+    await flushPromises();
+    expect(wrapper.find(".window-control-icon-maximize").exists()).toBe(true);
+
+    bridge.isMainWindowMaximized.mockResolvedValue(true);
+    await wrapper.findAll(".window-control")[1].trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".window-control-icon-restore").exists()).toBe(true);
+  });
+
+  it("卸载时退订窗口尺寸监听", async () => {
+    const unsubscribe = vi.fn();
+    bridge.subscribeMainWindowResized.mockResolvedValue(unsubscribe);
+    const wrapper = mount(WindowTitleBar);
+    await flushPromises();
+
+    wrapper.unmount();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
   it("Tauri 能力文件授予标题栏所需的窗口操作权限", () => {

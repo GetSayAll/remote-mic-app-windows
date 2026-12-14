@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import {
   hideMainWindowFromTitleBar,
+  isMainWindowMaximized,
   minimizeMainWindow,
+  subscribeMainWindowResized,
   toggleMaximizeMainWindow,
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
@@ -10,11 +13,63 @@ import { t } from "../lib/i18n";
  * 自定义窗口标题栏（2026-11-06 用户要求）：
  * - 颜色始终与侧栏一致，不显示应用 logo 或窗口文字；
  * - 只剩可拖拽区域和右侧的三枚窗口按钮；
- * - 关闭与 Ctrl+W / 原生 X 同一语义：收进托盘，不退出进程。
+ * - 关闭与 Ctrl+W / 原生 X 同一语义：收进托盘，不退出进程；
+ * - 最大化后中间按钮切换为双叠方框的还原图标（2026-12-14 用户要求）。
  */
+const RESIZE_REFRESH_DELAY_MS = 60;
+const maximized = ref(false);
+let disposed = false;
+let unsubscribeResize: (() => void) | null = null;
+let refreshTimer: number | undefined;
+
 function run(action: () => Promise<void>): void {
   void action().catch(() => undefined);
 }
+
+async function refreshMaximized(): Promise<void> {
+  try {
+    const next = await isMainWindowMaximized();
+    if (!disposed) maximized.value = next;
+  } catch {
+    // 读取失败保持当前图标，不打断窗口操作。
+  }
+}
+
+function scheduleMaximizedRefresh(): void {
+  if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+  refreshTimer = window.setTimeout(() => {
+    refreshTimer = undefined;
+    void refreshMaximized();
+  }, RESIZE_REFRESH_DELAY_MS);
+}
+
+function toggleMaximized(): void {
+  void toggleMaximizeMainWindow()
+    .catch(() => undefined)
+    .finally(() => {
+      void refreshMaximized();
+    });
+}
+
+onMounted(() => {
+  void refreshMaximized();
+  void subscribeMainWindowResized(scheduleMaximizedRefresh)
+    .then((unsubscribe) => {
+      if (disposed) unsubscribe();
+      else unsubscribeResize = unsubscribe;
+    })
+    .catch(() => undefined);
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  if (refreshTimer !== undefined) {
+    window.clearTimeout(refreshTimer);
+    refreshTimer = undefined;
+  }
+  unsubscribeResize?.();
+  unsubscribeResize = null;
+});
 </script>
 
 <template>
@@ -22,7 +77,7 @@ function run(action: () => Promise<void>): void {
     <div
       class="window-titlebar-drag"
       data-tauri-drag-region
-      @dblclick="run(toggleMaximizeMainWindow)"
+      @dblclick="toggleMaximized"
     ></div>
     <div class="window-controls">
       <button
@@ -37,13 +92,43 @@ function run(action: () => Promise<void>): void {
         </svg>
       </button>
       <button
-        class="window-control"
+        class="window-control window-control-maximize"
         type="button"
         :aria-label="t('最大化/还原')"
         :title="t('最大化/还原')"
-        @click="run(toggleMaximizeMainWindow)"
+        @click="toggleMaximized"
       >
-        <svg viewBox="0 0 10 10" fill="none" aria-hidden="true">
+        <svg
+          v-if="maximized"
+          class="window-control-icon window-control-icon-restore"
+          viewBox="0 0 10 10"
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect
+            x="2"
+            y="3.7"
+            width="4.3"
+            height="4.3"
+            rx="0.6"
+            stroke="currentColor"
+            stroke-width="1"
+          />
+          <path
+            d="M3.1 2h4.3a0.6 0.6 0 0 1 0.6 0.6v4.3"
+            stroke="currentColor"
+            stroke-width="1"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <svg
+          v-else
+          class="window-control-icon window-control-icon-maximize"
+          viewBox="0 0 10 10"
+          fill="none"
+          aria-hidden="true"
+        >
           <rect
             x="2.2"
             y="2.2"
