@@ -32,10 +32,15 @@ static HOLD_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// 的路径误放用户物理按住的修饰键。
 static HOLD_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// 按住型和弦按下时调用。
-pub(crate) fn begin_hold() -> u64 {
+/// 按住型和弦按下时调用。只有含修饰键的按住才推进代次：普通键的按下/释放
+/// 不得把前一次修饰键按住尚未完成（60 ms 窗口内）的保险挤掉。
+pub(crate) fn begin_hold(chord: &KeyChord) -> u64 {
     HOLD_ACTIVE.store(true, Ordering::SeqCst);
-    HOLD_EPOCH.fetch_add(1, Ordering::SeqCst) + 1
+    if chord.keys.iter().any(|key| modifier_vk(key).is_some()) {
+        HOLD_EPOCH.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        HOLD_EPOCH.load(Ordering::SeqCst)
+    }
 }
 
 /// 释放时调用：只有确实处于按住态才返回代次（供保险判定），
@@ -94,12 +99,14 @@ fn send_key_up(vk: u16) -> bool {
 /// 注入前调用：开启新代次并采集修饰键的按下基线（开销为每键一次
 /// `GetAsyncKeyState`，不打开任何句柄）。
 pub(crate) fn begin_injection_and_capture(chord: &KeyChord) -> (u64, Vec<(u16, bool)>) {
+    // 只有含修饰键的点按才推进代次：普通单键（Enter/方向键等）的注入不得把
+    // 前一次修饰键点按尚未完成（60 ms 窗口内）的保险挤掉。
+    let vks: Vec<u16> = chord.keys.iter().filter_map(modifier_vk).collect();
+    if vks.is_empty() {
+        return (0, Vec::new());
+    }
     let epoch = INJECTION_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
-    let baseline = chord
-        .keys
-        .iter()
-        .filter_map(|key| modifier_vk(key).map(|vk| (vk, key_down_now(vk))))
-        .collect();
+    let baseline = vks.into_iter().map(|vk| (vk, key_down_now(vk))).collect();
     (epoch, baseline)
 }
 
@@ -161,8 +168,16 @@ pub(crate) fn insure_hold_released_async(chord: &KeyChord, epoch: u64, source: &
 
 #[cfg(test)]
 mod tests {
-    use super::{begin_hold, end_hold, modifier_vk, should_release_modifier};
-    use crate::send_input::KeyCode;
+    use super::{
+        begin_hold, begin_injection_and_capture, end_hold, modifier_vk, should_release_modifier,
+    };
+    use crate::send_input::{KeyChord, KeyCode};
+
+    fn chord(keys: &[KeyCode]) -> KeyChord {
+        KeyChord {
+            keys: keys.to_vec(),
+        }
+    }
 
     #[test]
     fn modifier_mapping_covers_both_sides_and_generic_keys() {
@@ -193,16 +208,34 @@ mod tests {
         assert!(!should_release_modifier(true, false));
     }
 
+    /// 无修饰键的点按不推进代次：普通键注入不得挤掉前一次修饰键点按
+    /// 尚未完成（60 ms 窗口内）的保险。
+    #[test]
+    fn plain_chords_do_not_consume_insurance_epochs() {
+        let (plain_epoch, plain_baseline) = begin_injection_and_capture(&chord(&[KeyCode::Enter]));
+        assert_eq!(plain_epoch, 0);
+        assert!(plain_baseline.is_empty());
+        let (chord_epoch, chord_baseline) =
+            begin_injection_and_capture(&chord(&[KeyCode::LeftControl, KeyCode::C]));
+        assert!(chord_epoch > 0);
+        assert_eq!(chord_baseline.len(), 1);
+    }
+
     /// 按住型保险只在成对的"按下 → 释放"之间生效：只释放没按下的路径
     /// （防御性释放）不得触发补发，也不得掩盖后来的新按住。
     #[test]
     fn hold_insurance_requires_paired_press_and_release() {
-        let first = begin_hold();
+        let modifier_chord = chord(&[KeyCode::LeftControl, KeyCode::LeftWindows]);
+        let plain_chord = chord(&[KeyCode::Enter]);
+        let first = begin_hold(&modifier_chord);
         assert_eq!(end_hold(), Some(first));
         // 未按下直接释放：无代次，保险不运行。
         assert_eq!(end_hold(), None);
+        // 普通键按住不推进代次（不会挤掉上一次修饰键按住的保险）。
+        let _ = begin_hold(&plain_chord);
+        assert_eq!(end_hold(), Some(first));
         // 新按住产生新代次（单调递增），旧代次的保险据此让位。
-        let second = begin_hold();
+        let second = begin_hold(&modifier_chord);
         assert!(second > first);
         assert_eq!(end_hold(), Some(second));
     }

@@ -66,7 +66,7 @@
 
 ## 验证
 
-- 自动化：`cargo test -p sayall-windows` 729 passed（含设备级 Alt
+- 自动化：`cargo test -p sayall-windows` 730 passed（含设备级 Alt
   与 `modifier_insurance` 的点按/按住解粘用例）；
   `cargo check -p sayall-windows-app --features runtime-simulation` 通过；
   服务端 `dotnet run --project tools/phone-hid-broker-tests -c Release`

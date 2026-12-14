@@ -332,12 +332,15 @@ impl SendInputRuntime {
         let events =
             plan_key_down(chord).map_err(|error| PlatformError::SendInput(error.to_string()))?;
         // 按住型生命周期开始：开启新代次，释放后的解粘保险据此让位新按住。
-        crate::modifier_insurance::begin_hold();
+        crate::modifier_insurance::begin_hold(chord);
         let result =
             send_key_edges_spaced_with(&events, HOLD_CHORD_EVENT_GAP, real_send_input_batch);
         if result.is_err() {
-            // 按下失败时调用方不会释放该和弦：清掉按住态，避免保险误判。
-            let _ = crate::modifier_insurance::end_hold();
+            // 按下失败（可能部分注入）：清掉按住态，并把这次失败当作一次
+            // "释放后"的保险目标——部分送达的修饰键不能粘住。
+            if let Some(epoch) = crate::modifier_insurance::end_hold() {
+                crate::modifier_insurance::insure_hold_released_async(chord, epoch, "hold_chord");
+            }
         }
         self.record(result, "SendInput key-down")
     }
