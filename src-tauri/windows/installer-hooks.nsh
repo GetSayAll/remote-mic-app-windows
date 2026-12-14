@@ -546,16 +546,18 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
         StrCpy $R1 "unsupported"
         StrCpy $0 "skip"
         DetailPrint "Install location is not on a local fixed disk; phone voice service setup skipped."
-        Goto sayall_phone_service_status
       ${EndIf}
     ${EndIf}
-    StrCpy $R0 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\phone-service\install-service.ps1" -SourceDir "$INSTDIR\phone-service\payload" -RelayServerAllow "$INSTDIR\sayall-windows-app.exe"'
-    ${If} $R6 != ""
-      StrCpy $R0 "$R0 -ServiceDir $\"$R6$\""
+    ; skip 路径不执行部署命令，但同样落部署日志与服务状态（便于一次日志定位）。
+    ${If} $0 != "skip"
+      StrCpy $R0 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\phone-service\install-service.ps1" -SourceDir "$INSTDIR\phone-service\payload" -RelayServerAllow "$INSTDIR\sayall-windows-app.exe"'
+      ${If} $R6 != ""
+        StrCpy $R0 "$R0 -ServiceDir $\"$R6$\""
+      ${EndIf}
+      nsExec::ExecToStack '$R0'
+      Pop $0 ; exit code
+      Pop $1 ; captured output
     ${EndIf}
-    nsExec::ExecToStack '$R0'
-    Pop $0 ; exit code
-    Pop $1 ; captured output
     ; 2026-12-13 客户现场：脚本 exit=1 只说明"部署失败"，看不出失败在哪一步或
     ; 服务是否真的起来了。这里独立复查服务状态（sc 的状态名不随系统语言变化），
     ; 并把结果同时写进机器日志和用户可读状态文件。
