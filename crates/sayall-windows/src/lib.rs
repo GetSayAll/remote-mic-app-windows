@@ -117,6 +117,10 @@ mod key_suppressor;
 mod lock_open_with_guard;
 /// 组合动作执行器（模型/校验在 sayall-core；平台步骤经 MacroStepper 注入）。
 pub mod macro_runtime;
+/// 和弦点按后的修饰键解粘保险（2026-12-14 现场：注入 UP 未落地时，
+/// 键盘字母全部变成组合键）。见模块头。
+#[cfg(windows)]
+mod modifier_insurance;
 /// 本机的原生系统架构（x64 / arm64），与"本进程的仿真架构"区分开。
 pub mod os_arch;
 /// 鼠标连续移动 PoC（issue #407）：方向键按住时的速度积分状态机。
