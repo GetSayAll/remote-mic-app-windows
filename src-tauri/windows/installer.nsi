@@ -445,6 +445,9 @@ FunctionEnd
 
 ; 5. Choose install directory page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+; SayAll: custom locations must be local fixed disks (the bundled SYSTEM service
+; starts at boot; network/removable volumes are not available then).
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE SayAllDirectoryPageLeave
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -539,6 +542,12 @@ LangString choowHowToInstall 0 ""
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+
+; SayAll: directory page leave validation (defined here so ${PRODUCTNAME} and
+; ${ARCH} are available inside the expanded macro).
+Function SayAllDirectoryPageLeave
+  !insertmacro SayAllValidateInstallDir
+FunctionEnd
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode

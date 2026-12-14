@@ -24,6 +24,13 @@
 助手：D2 的键盘子设备改绑由随包的 SYSTEM 服务（SayAllService）执行，主程序保持
 普通用户权限；服务不可用或改绑失败时按键回到 Windows 原生行为。
 
+安装位置（2026-12-14）：应用装在默认 Program Files 时，SayAllService 保持历史目录
+`<Program Files>\SayAllService`（老用户升级零变化）；应用装在用户自选目录时，服务
+部署到该目录下的 `service` 子目录并收紧 ACL（SYSTEM / Administrators 全控、Users
+只读），旧布局在升级时自动迁移、失败回退旧服务。自选目录必须是本地固定磁盘（服务
+开机时启动，网络盘/移动盘不可用）；服务数据（令牌/允许清单/日志）始终位于
+`%ProgramData%\SayAllService`。
+
 ## 语音与按键
 
 语音键只有按下开始、释放结束的实时生命周期；快捷键注入只叠加在 ATVV 会话上，断连、睡眠、取消和退出必须统一释放。普通按键映射可使用 Raw Input 与公开 SendInput；不能读取第三方 App 私有配置、数据库、内存或协议，也不能以进程注入作为稳定路径。
