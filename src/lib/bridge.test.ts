@@ -18,6 +18,7 @@ import {
   isKnownButtonAction,
   isRecommendedVoiceEndpoint,
   latestMacroDefinitions,
+  exportDiagnosticBundle,
   OFFICIAL_WEBSITE_URL,
   openAppLabel,
   openButtonProfilesMarket,
@@ -631,6 +632,32 @@ describe("诊断日志目录入口", () => {
 
   it("浏览器预览下明确不可用而不是静默失败", async () => {
     await expect(openLogDirectory()).rejects.toThrow("当前是浏览器预览，无法打开日志目录");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("诊断包导出入口", () => {
+  afterEach(() => {
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    vi.mocked(invoke).mockReset();
+  });
+
+  it("在 Tauri 运行时按精确命令名交给 Rust，并原样回传结果", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const outcome = {
+      zipPath: "C:\\Users\\probe\\Desktop\\sayall-diag-20261214T000000000Z.zip",
+      appLogCount: 3,
+      serviceLogCount: 2,
+      totalBytes: 2048,
+    };
+    vi.mocked(invoke).mockResolvedValue(outcome);
+
+    await expect(exportDiagnosticBundle()).resolves.toEqual(outcome);
+    expect(invoke).toHaveBeenCalledWith("export_diagnostic_bundle");
+  });
+
+  it("浏览器预览下明确不可用而不是静默失败", async () => {
+    await expect(exportDiagnosticBundle()).rejects.toThrow("当前是浏览器预览，无法导出诊断包");
     expect(invoke).not.toHaveBeenCalled();
   });
 });

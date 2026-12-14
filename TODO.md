@@ -1,5 +1,11 @@
 # TODO
 
+## 应用内一键导出诊断包（2026-12-14，实现完成，随下一版测试包验证）
+
+- [x] 设置页「诊断与日志」新增「导出诊断包」按钮：一键收集最近 3 份应用诊断日志、服务日志白名单（与 `sayall-diag-tool` 同一份）与服务状态（`sc query/qc` 原始输出），平铺打包为桌面 `sayall-diag-<时间戳>.zip`，成功后自动打开所在目录，失败给普通用户可读文案；普通用户权限即可（服务日志目录只读收集），日志仍只留在本机、由用户自行发送。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib diagnostic_bundle` 5 passed（挑选/白名单去重/平铺 zip/空包失败）；`vitest`（DiagnosticsSection + bridge）53 passed；`vue-tsc --noEmit` 通过；`cargo fmt --all -- --check` 通过；`cargo check -p sayall-windows-app --features runtime-simulation` 通过。
+- [ ] `deferred`：真机点按钮实测（桌面 zip 生成、内容清单与打开目录）——随下一次本地测试包交付验证。
+
 ## 自定义安装目录：服务跟随应用所在盘（2026-12-14，实现完成，本机矩阵通过）
 
 - [x] 安装器：应用装在默认 Program Files 时服务保持历史路径 `<Program Files>\SayAllService`（老用户升级零变化）；应用装在用户自选目录时服务部署到 `$INSTDIR\service`，由部署脚本创建受保护 ACL（SYSTEM/Administrators 全控、Users 只读）。

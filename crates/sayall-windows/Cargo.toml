@@ -18,6 +18,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid = { version = "1", features = ["v4"] }
 png = "0.17"
+# 设置页「导出诊断包」：只用 flate2 后端的 deflate（zopfli/zlib-rs 等其它
+# 后端不引入；锁文件里 flate2/miniz_oxide 已由其它依赖带入）。
+zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 serde_json.workspace = true

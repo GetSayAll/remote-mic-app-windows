@@ -48,10 +48,17 @@ export default {
   "诊断摘要已复制到剪贴板": "Diagnostic summary copied to the clipboard.",
   "正在打开日志目录…": "Opening the log folder…",
   "已打开日志目录：{directory}": "Log folder opened: {directory}",
+  "导出诊断包": "Export Diagnostic Bundle",
+  "正在打包…": "Packaging…",
+  "正在打包诊断包…": "Packaging the diagnostic bundle…",
+  "已导出诊断包：{path}（日志 {logs} 份、服务日志 {service} 份，把该文件发给支持人员即可）":
+    "Diagnostic bundle exported: {path} (app logs: {logs}, service logs: {service}). Send this file to support.",
 
   // 失败文案（原始错误只进日志）
   "无法复制诊断摘要，请稍后重试。": "Couldn't copy the diagnostic summary. Please try again later.",
   "无法打开日志目录，请稍后重试。": "Couldn't open the log folder. Please try again later.",
+  "无法导出诊断包，请稍后重试。":
+    "Couldn't export the diagnostic bundle. Please try again later.",
 
   // 发送诊断信息（仅私有构建出现）
   "发送诊断信息": "Send Diagnostic Information",

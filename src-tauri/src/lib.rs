@@ -50,8 +50,7 @@ use platform::PlatformRuntime;
 use recommendations::{
     go_back_recommendations, hide_recommendations, open_recommendations_mailto,
     open_recommendations_website, retry_recommendations, set_recommendations_header_offset,
-    show_recommendations,
-    update_recommendations_accent,
+    show_recommendations, update_recommendations_accent,
 };
 use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
 use updater::{
@@ -1454,6 +1453,35 @@ fn open_log_directory() -> Result<String, String> {
                     .to_owned(),
             );
             Err(format!("无法打开日志目录：{error}"))
+        }
+    }
+}
+
+/// 一键导出诊断包（设置页「导出诊断包」入口）。
+///
+/// 收集最近几份应用诊断日志、服务侧日志白名单与服务状态文本，打包到桌面
+/// zip 后打开所在目录；日志仍只留在本机，用户自行把文件发给支持人员。
+/// 日志只记计数与结果，**绝不记路径**（隐私规则：日志内容不得含用户路径）。
+#[tauri::command]
+fn export_diagnostic_bundle(
+) -> Result<sayall_windows::diagnostic_bundle::DiagnosticBundleOutcome, String> {
+    match sayall_windows::diagnostic_bundle::export_diagnostic_bundle() {
+        Ok(outcome) => {
+            sayall_windows::gatt_note(format!(
+                "about feature=export_diagnostic_bundle action=export phase=completed terminal_result=passed app_logs={} service_logs={} bytes={}",
+                outcome.app_log_count, outcome.service_log_count, outcome.total_bytes
+            ));
+            if let Some(parent) = std::path::Path::new(&outcome.zip_path).parent() {
+                let _ = sayall_windows::app_launcher::open_directory(parent);
+            }
+            Ok(outcome)
+        }
+        Err(error) => {
+            sayall_windows::gatt_note(
+                "about feature=export_diagnostic_bundle action=export phase=completed terminal_result=failed error_domain=diagnostic_bundle retryable=true reason=export_failed"
+                    .to_owned(),
+            );
+            Err(error)
         }
     }
 }
@@ -6075,6 +6103,7 @@ pub fn run() {
         get_diagnostic_upload_state,
         send_diagnostic_logs,
         open_log_directory,
+        export_diagnostic_bundle,
         open_windows_settings,
         hide_main_window,
         hide_main_window_from_title_bar,
@@ -6249,6 +6278,7 @@ pub fn run() {
         get_diagnostic_upload_state,
         send_diagnostic_logs,
         open_log_directory,
+        export_diagnostic_bundle,
         open_windows_settings,
         hide_main_window,
         hide_main_window_from_title_bar,

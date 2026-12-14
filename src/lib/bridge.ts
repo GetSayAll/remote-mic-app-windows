@@ -1322,6 +1322,23 @@ export async function openLogDirectory(): Promise<string> {
   return invoke<string>("open_log_directory");
 }
 
+/** 一键导出诊断包的结果（应用日志 + 服务日志 + 服务状态打包到桌面）。 */
+export interface DiagnosticBundleOutcome {
+  zipPath: string;
+  appLogCount: number;
+  serviceLogCount: number;
+  totalBytes: number;
+}
+
+/**
+ * 一键导出诊断包（设置页入口）。Rust 侧收集本机日志并生成桌面 zip，
+ * 成功后打开所在目录；前端只展示返回的路径与计数，不拼接路径。
+ */
+export async function exportDiagnosticBundle(): Promise<DiagnosticBundleOutcome> {
+  if (!isTauriRuntime()) throw new Error("当前是浏览器预览，无法导出诊断包");
+  return invoke<DiagnosticBundleOutcome>("export_diagnostic_bundle");
+}
+
 /**
  * Ctrl+W：关闭主窗口——隐藏到托盘驻留，语义与点标题栏“X”完全一致。
  *

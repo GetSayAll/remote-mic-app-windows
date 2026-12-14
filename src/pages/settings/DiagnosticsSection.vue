@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import {
+  exportDiagnosticBundle,
   formatDiagnosticReport,
   getDiagnosticReport,
   getDiagnosticUploadState,
@@ -31,6 +32,7 @@ const actionMessage = ref<LocalizedMessage | null>(null);
 const sendingDiagnostic = ref(false);
 const copyingDiagnostic = ref(false);
 const logDirectoryBusy = ref(false);
+const bundleBusy = ref(false);
 
 const linkBusy = ref(false);
 const linkMessage = ref("");
@@ -88,6 +90,29 @@ async function onOpenLogDirectory(): Promise<void> {
     actionMessage.value = { key: "无法打开日志目录，请稍后重试。" };
   } finally {
     logDirectoryBusy.value = false;
+  }
+}
+
+/** 一键导出诊断包：日志留在本机，用户把生成的 zip 发给支持人员即可。 */
+async function onExportBundle(): Promise<void> {
+  if (bundleBusy.value) return;
+  bundleBusy.value = true;
+  actionMessage.value = { key: "正在打包诊断包…" };
+  try {
+    const outcome = await exportDiagnosticBundle();
+    actionMessage.value = {
+      key: "已导出诊断包：{path}（日志 {logs} 份、服务日志 {service} 份，把该文件发给支持人员即可）",
+      params: {
+        path: outcome.zipPath,
+        logs: String(outcome.appLogCount),
+        service: String(outcome.serviceLogCount),
+      },
+    };
+  } catch (error) {
+    logError("export diagnostic bundle failed", error);
+    actionMessage.value = { key: "无法导出诊断包，请稍后重试。" };
+  } finally {
+    bundleBusy.value = false;
   }
 }
 
@@ -203,6 +228,14 @@ async function onOpenGitHubRepository(): Promise<void> {
             @click="sendDiagnostic"
           >
             {{ sendingDiagnostic ? t("正在发送…") : t("发送诊断信息") }}
+          </button>
+          <button
+            class="secondary-button"
+            type="button"
+            :disabled="bundleBusy"
+            @click="onExportBundle"
+          >
+            {{ bundleBusy ? t("正在打包…") : t("导出诊断包") }}
           </button>
           <button
             class="secondary-button"
