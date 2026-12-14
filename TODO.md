@@ -6,9 +6,10 @@
 - [x] 迁移与回退：老布局（应用在 D、服务在 C）升级新包时自动迁移服务目录并清理旧目录；迁移失败回退旧服务（fail-open）；迁移前受保护 ACL 校验不通过或未通过固定盘校验时零变更。
 - [x] 目录校验：交互目录页与静默部署均要求自选目录位于本地固定磁盘；网络盘/移动盘在页面给出提示（交互）或跳过服务部署并留状态（静默），不影响应用安装。
 - [x] 卸载：清理自选目录内的服务副本；执行器文件短暂被锁时重试一次，仍失败交给随包采集器改名 + 重启删除。
-- [x] 自动化 `passed`：安装器契约测试 22 passed（`cargo test -p sayall-windows-app --lib install`，含新增迁移/守卫/回退用例）；`cargo fmt --all -- --check` 通过；本地测试包静态校验（前端嵌入、许可页、frida-free）通过。
-- [x] 真机矩阵 `passed`（本机，最终包 1.9.97 `cff9b275…` = 合并 PR #570 后的构建）：默认 C 老包→新包（服务零迁移、allow 重钉、应用与服务联动 relay-client=ready/inject=attached）；D 老包→新包自动迁移（旧 C 目录清理、ACL 正确、allow 哈希一致）；全新装中文+空格 D 路径；ACL 守卫失败旧服务零变更；激活失败回滚恢复旧 C 服务；失败后重试迁移成功；UNC 路径跳过服务部署且不动现有服务（install.log 记录 exit=skip/service_dir=unsupported/service state）；D 安装卸载后目录/数据/服务注册全清；前置包 1.9.93/1.9.94/1.9.95 上完成同样矩阵（参数名回归修复与卸载锁文件兜底即在矩阵中发现）。
-- [ ] `deferred`：交互目录页对网络盘/移动盘的目视拦截（代码与单测覆盖，页面手动点选需真机 UI）；RC001/RC003 遥控器语音与按键的常规真机回归按既有验收流程执行。
+- [x] 自动化 `passed`：安装器契约测试 23 passed（`cargo test -p sayall-windows-app --lib install`，合并 main 后，含新增迁移/守卫/回退用例）；隔离夹具 `test-install-service.ps1` 19/19 passed（提权）；`cargo fmt --all -- --check` 通过；本地测试包静态校验（前端嵌入、许可页、frida-free）通过；PR #572 合并头 CI `verify` 14m26s passed。
+- [x] 真机矩阵 `passed`（本机）：1.9.93/1.9.94/1.9.95（功能分支）与 1.9.97（合入 PR #570 后）完成全量场景：默认 C 老包→新包（服务零迁移、allow 重钉）；D 老包→新包自动迁移（旧 C 目录清理、ACL 正确、allow 哈希一致）；全新装中文+空格 D 路径；ACL 守卫失败旧服务零变更；激活失败回滚恢复旧 C 服务；失败后重试迁移成功；UNC 路径跳过服务部署且不动现有服务（install.log 记录 exit=skip/service_dir=unsupported/service state）；D 安装卸载后目录/数据/服务注册全清（参数名回归修复与卸载锁文件兜底即在矩阵中发现）。
+- [x] 合并主线终验 `passed`（本机，最终包 1.9.98 `e6cbf5b1…` = 合并 main（含 #570/#573）后构建）：A/B/C 场景（D 迁移、卸载全清、UNC 跳过部署）复验通过；默认 C 静默安装终验通过（`service_dir=programfiles`、`service state=RUNNING`、allow 哈希与安装版 exe 一致、桌面/开始菜单快捷方式指向安装版、启动后 `relay-client=ready` / `inject=attached`）；RC003 真机日志确认语音键 `voice_attempt path=broker_alt` + 服务 `right_alt=down/up submitted`、普通键 TV/Home `button_edge passed`（三键需一次重启后复验）。PR #572 已合入 main `0a1d75ce`。
+- [ ] `deferred`：交互目录页对网络盘/移动盘的目视拦截（代码与单测覆盖，页面手动点选需真机 UI）；三键（返回/音量±）在一次重启后的真机复验与 RC001 型号常规真机回归按既有验收流程执行。
 
 ## 个性化配置跨平台对齐（2026-12-09，实现完成，待真机验收）
 
