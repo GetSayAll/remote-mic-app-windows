@@ -5084,6 +5084,10 @@ pub fn run() {
         windows_version,
         windows_build
     ));
+    // 卡键观测（2026-12-14 现场：客户说不清「键盘失灵」经过，日志必须自答）：
+    // 只采样系统键态并落盘异常按住/幽灵按住，不改键态。
+    #[cfg(windows)]
+    sayall_windows::modifier_watch::start_modifier_watch();
     // 引导类型取证（2026-10-20）：快速启动（hiberboot）开机后，部分蓝牙适配器
     // 会带着快照里的旧固件状态，导致链路每几十秒断一次（现场反馈）。应用侧无法
     // 修 OS/驱动层的问题，但必须能在一次日志拉取里认出"这次开机是不是 hiberboot"

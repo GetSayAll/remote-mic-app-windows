@@ -121,6 +121,9 @@ pub mod macro_runtime;
 /// 键盘字母全部变成组合键）。见模块头。
 #[cfg(windows)]
 mod modifier_insurance;
+/// 卡键观测：后台采样修饰键系统键态，异常按住/幽灵按住落盘（只观测）。
+#[cfg(windows)]
+pub mod modifier_watch;
 /// 本机的原生系统架构（x64 / arm64），与"本进程的仿真架构"区分开。
 pub mod os_arch;
 /// 鼠标连续移动 PoC（issue #407）：方向键按住时的速度积分状态机。
