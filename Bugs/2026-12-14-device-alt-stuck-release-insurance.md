@@ -66,8 +66,8 @@
 
 ## 验证
 
-- 自动化：`cargo test -p sayall-windows` 726 passed（含新增
-  `release_insurance_targets_specific_alt_and_latest_epoch`）；
+- 自动化：`cargo test -p sayall-windows` 729 passed（含设备级 Alt
+  与 `modifier_insurance` 的点按/按住解粘用例）；
   `cargo check -p sayall-windows-app --features runtime-simulation` 通过；
   服务端 `dotnet run --project tools/phone-hid-broker-tests -c Release`
   全绿（新增 `Submit gate serialization tests passed`，并发提交不重叠），
