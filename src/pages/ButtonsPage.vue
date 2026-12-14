@@ -56,7 +56,6 @@ import {
   startShortcutCapture,
   stopShortcutCapture,
   subscribeButtonEdges,
-  getRc003EtwStatus,
   subscribeButtonGestures,
   subscribeShortcutCaptureEdges,
   type ButtonAction,
@@ -2456,8 +2455,6 @@ const connectionTone = computed(() =>
       ? "success"
       : "pending",
 );
-/** 安装器刚写入 BthPort 配置、尚未重启：按键要等重启后才生效。 */
-const etwRebootRequired = ref(false);
 const reconnectBusy = ref(false);const reconnectLabel = computed(() =>
   reconnectBusy.value
     ? t("连接中…")
@@ -2543,14 +2540,6 @@ onMounted(async () => {
   window.addEventListener("keydown", handleCaptureKeydown, true);
   window.addEventListener("keyup", handleCaptureKeyup, true);
   window.addEventListener("blur", handleCaptureBlur);
-  // 首次安装后蓝牙栈要等重启才读到敏感日志配置：给出一次明确提示。
-  void getRc003EtwStatus()
-    .then((status) => {
-      etwRebootRequired.value = status.rebootRequired;
-    })
-    .catch(() => {
-      // 读取失败不提示（旧后端或缺省）。
-    });
   // 首帧只等两项**必需**数据：映射与快照——它们决定配置内容的首次渲染。
   // 其余三项（应用候选、常用语入口、组合动作芯片）不影响首帧布局，之前却挤在
   // 同一条链上：`listPresetApps` 实测 379 ms（要探测已安装应用），而
@@ -2760,10 +2749,6 @@ onUnmounted(() => {
         </div>
       </div>
     </header>
-
-    <p v-if="etwRebootRequired" class="reboot-hint" role="status">
-      {{ t("遥控器按键需要重启一次电脑后生效；语音功能不受影响。") }}
-    </p>
 
     <div
       v-if="profileScopeAvailable"
@@ -3836,17 +3821,6 @@ onUnmounted(() => {
   background: var(--accent-surface);
   font-size: 12px;
   font-weight: 600;
-}
-/* 首次安装后需重启一次才生效的按键提示（2026-12-09 D2）。 */
-.reboot-hint {
-  margin: 0 0 16px;
-  padding: 10px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
-  border-radius: 10px;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--text-secondary);
 }
 .card-title-row .button-row { align-items: center; }
 /* 动作分类胶囊：位置和顺序对齐 Mac 按键页。 */

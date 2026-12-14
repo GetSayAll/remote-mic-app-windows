@@ -262,6 +262,9 @@ pub struct PipelineDeps {
     pub raw_input_snapshot: Arc<Mutex<RawInputSnapshot>>,
     /// 中继附着回调：绑定窗口补偿（开机时 Discovery 可能早于采集器附着）。
     pub on_attach: Option<crate::bthport_etw_relay::AttachNotify>,
+    /// 本次运行内是否已收到完整（未截断）的 0x0064 键盘报告——敏感日志
+    /// 配置已实际生效的直接证据，设置层据此消除安装器“待重启”误报。
+    pub key_report_seen: Arc<AtomicBool>,
 }
 
 /// Phase 3：生产门控输入——意图 / 授权 / 注册表就绪三者独立记录，
@@ -372,6 +375,7 @@ fn spawn_pipeline_thread(
                 deps.ble_state,
                 deps.bound,
                 deps.raw_input_snapshot,
+                deps.key_report_seen,
                 keep_alive,
             );
         })
@@ -470,6 +474,7 @@ fn run_pipeline(
     _ble_state: Arc<Mutex<crate::ConnectionSnapshot>>,
     bound: Arc<AtomicBool>,
     raw_input_snapshot: Arc<Mutex<RawInputSnapshot>>,
+    key_report_seen: Arc<AtomicBool>,
     _keep_alive: Option<Arc<EtwSession>>,
 ) {
     let ordinary_requested = etw_ordinary_requested();
@@ -540,6 +545,13 @@ fn run_pipeline(
                 expected_value_len,
                 usages,
             })) => {
+                // 完整报告（未截断）= 敏感日志配置已在蓝牙栈生效的证据；一次即可。
+                if !truncated && !key_report_seen.swap(true, Ordering::Relaxed) {
+                    crate::ble::gatt_note(
+                        "three_key_etw notice=sensitive_report_observed hint=reboot_not_required"
+                            .to_owned(),
+                    );
+                }
                 if probe && !seen.1 {
                     seen.1 = true;
                     let recv_ms = std::time::SystemTime::now()

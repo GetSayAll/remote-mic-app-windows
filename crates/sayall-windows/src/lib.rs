@@ -42,6 +42,8 @@ pub mod common_phrases;
 pub mod compatibility;
 /// RC003 D2 改绑生命周期守卫（采集器专用；状态机跨平台可单测）。
 pub mod d2_binding;
+/// 应用内一键导出诊断包（设置页入口；服务日志目录对安装用户只读收集）。
+pub mod diagnostic_bundle;
 mod diagnostic_log;
 pub mod file_dialog;
 /// 聚焦输入框的纯逻辑（跨平台可编译、可单测）。
@@ -649,6 +651,9 @@ pub struct WindowsPlatform {
     etw_pipeline: Arc<rc003_etw_pipeline::PipelineDeps>,
     #[cfg(windows)]
     etw_production_started: Arc<AtomicBool>,
+    /// 本次运行内已收到完整 0x0064 键盘报告（设置层用于消除待重启误报）。
+    #[cfg(windows)]
+    bthport_key_report_seen: Arc<AtomicBool>,
     #[cfg(windows)]
     send_input: Arc<send_input_windows::SendInputRuntime>,
     /// 手机触控板指针：SendInput 相对移动、左键成对释放与光标光圈。
@@ -819,6 +824,7 @@ impl Default for WindowsPlatform {
             // 仍未绑定且语音空闲才重建一次链路（不打断刚建立的绑定——
             // 早前立即补偿曾把 in-flight 绑定打断，真机门禁定位）。
             let etw_bound = Arc::new(AtomicBool::new(false));
+            let bthport_key_report_seen = Arc::new(AtomicBool::new(false));
             let attach_rediscover_runtime = Arc::clone(&runtime);
             let attach_bound = Arc::clone(&etw_bound);
             let etw_on_attach: crate::bthport_etw_relay::AttachNotify = Arc::new(move || {
@@ -844,6 +850,7 @@ impl Default for WindowsPlatform {
                 bound: etw_bound,
                 raw_input_snapshot: Arc::clone(&raw_input_snapshot),
                 on_attach: Some(etw_on_attach),
+                key_report_seen: Arc::clone(&bthport_key_report_seen),
             });
             rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
             // 生产意图通道：本进程持有按 PID 命名的意图管道，采集器校验属主
@@ -887,6 +894,7 @@ impl Default for WindowsPlatform {
                 raw_input,
                 etw_pipeline,
                 etw_production_started: Arc::new(AtomicBool::new(false)),
+                bthport_key_report_seen,
                 send_input,
                 pointer,
                 transcript_capture,
@@ -1274,6 +1282,20 @@ impl WindowsPlatform {
         #[cfg(windows)]
         {
             self.etw_production_started
+                .load(std::sync::atomic::Ordering::Relaxed)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// 本次运行内是否已收到完整（未截断）的遥控器键盘报告——证明按键采集
+    /// 已实际生效（非 Windows 恒 false）。
+    pub fn bthport_sensitive_reports_observed(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.bthport_key_report_seen
                 .load(std::sync::atomic::Ordering::Relaxed)
         }
         #[cfg(not(windows))]

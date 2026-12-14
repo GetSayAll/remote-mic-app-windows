@@ -487,11 +487,16 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SayAll"
 
   ; ── 三键 ETW 配置随卸载撤销（2026-12-05）──────────────────────────
-  ; 安装器写入的 BthPort 敏感日志配置在卸载时删除，恢复系统默认（关闭）；
-  ; 升级/维护重装的下一步 POSTINSTALL 会重新写入（幂等）。
-  DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwLogSensitiveData"
-  DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "MaxEtwBytes"
-  DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwDropLargeEvents"
+  ; 安装器写入的 BthPort 敏感日志配置在卸载时删除，恢复系统默认（关闭）。
+  ; 2026-12-14：只在**真卸载**时撤销（$EXEDIR != $INSTDIR）。升级/维护重装
+  ; 的原位调用（$EXEDIR == $INSTDIR）若删掉三项，紧接着的 POSTINSTALL 会
+  ; 把“读到缺失”当成首次配置而落下重启标记——按键其实一直被蓝牙栈用着、
+  ; 配置值也没变，造成“按键能用却提示重启”的误报。
+  ${If} $EXEDIR != $INSTDIR
+    DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwLogSensitiveData"
+    DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "MaxEtwBytes"
+    DeleteRegValue HKLM "SYSTEM\CurrentControlSet\Services\BthPort\Parameters" "EtwDropLargeEvents"
+  ${EndIf}
   !insertmacro SayAllUserScopeEnd
 !macroend
 

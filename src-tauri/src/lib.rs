@@ -1830,7 +1830,9 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
         registry_configured: inputs.registry_configured,
         gate_reason,
         production_started: state.platform.rc003_etw_production_started(),
-        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending(),
+        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending_with_evidence(
+            state.platform.bthport_sensitive_reports_observed(),
+        ),
     })
 }
 
@@ -1867,15 +1869,20 @@ async fn get_setup_requirements(
                 })
             });
     let requirements = SetupRequirements {
-        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending(),
+        // 安装器标记 + 活性证据：本开机内已收到完整键盘报告时，重写相同配置
+        // 值并无需重启，不再提示（2026-12-14 误报修复）。
+        reboot_required: sayall_windows::bthport_etw::etw_reboot_pending_with_evidence(
+            state.platform.bthport_sensitive_reports_observed(),
+        ),
         vb_cable_service_installed: sayall_windows::vb_cable::service_installed(),
         vb_cable_endpoint_present,
     };
     sayall_windows::gatt_note(format!(
-        "setup action=requirements phase=completed reboot_required={} vb_cable_service={} vb_cable_endpoint={}",
+        "setup action=requirements phase=completed reboot_required={} vb_cable_service={} vb_cable_endpoint={} key_reports_observed={}",
         requirements.reboot_required,
         requirements.vb_cable_service_installed,
-        requirements.vb_cable_endpoint_present
+        requirements.vb_cable_endpoint_present,
+        state.platform.bthport_sensitive_reports_observed()
     ));
     Ok(requirements)
 }
@@ -6786,6 +6793,17 @@ mod tests {
         assert!(
             preuninstall.contains("!insertmacro SayAllRemovePhoneService"),
             "PREUNINSTALL 必须移除手机语音服务"
+        );
+        // 2026-12-14：BthPort 配置撤销必须留在真卸载路径、且受真卸载门控——
+        // 升级的原位卸载调用若删配置，POSTINSTALL 会误落重启标记（按键能用
+        // 却提示重启）。
+        assert!(
+            preuninstall.contains("\"EtwLogSensitiveData\""),
+            "PREUNINSTALL 真卸载时必须撤销 BthPort 配置"
+        );
+        assert!(
+            preuninstall.contains("$EXEDIR != $INSTDIR"),
+            "PREUNINSTALL 撤销 BthPort 配置必须只在真卸载时执行"
         );
         // 过渡清理：perMachine 切换后接管旧 perUser 安装（静默卸载 + 兜底清注册项）。
         let legacy = macro_body(INSTALLER_HOOKS, "SayAllRemoveLegacyPerUserInstall");

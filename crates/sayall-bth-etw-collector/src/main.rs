@@ -82,6 +82,19 @@ mod collector {
         }
     }
 
+    /// 本开机内收到完整键盘报告后写一次活性标记（固定 ProgramData 路径，
+    /// 与服务实际目录位置无关）：应用侧据此消除安装器「待重启」误报。
+    fn record_etw_live_marker(logger: &Logger) {
+        let base = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".to_owned());
+        let dir = Path::new(&base).join("SayAllService");
+        let result = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(dir.join("etw-live.state"), b"sensitive=1\n"));
+        match result {
+            Ok(()) => logger.log("etw_live=recorded"),
+            Err(error) => logger.log(&format!("etw_live=write_failed reason={error}")),
+        }
+    }
+
     pub fn run() -> std::process::ExitCode {
         let raw_args: Vec<String> = std::env::args().skip(1).collect();
         // 升级安装清理旧 Helper 运行目录：被 WUDFHost 映射的 Gadget 删不掉时
@@ -204,6 +217,8 @@ mod collector {
         let frames_paused_sink = Arc::clone(&frames_paused);
         let connection_filter = Arc::new(Mutex::new(ConnectionFilter::default()));
         let filter_sink = Arc::clone(&connection_filter);
+        let sensitive_seen = Arc::new(AtomicBool::new(false));
+        let live_logger = Arc::clone(&logger);
         let session = match EtwSession::start(Arc::new(move |frame, event_time: i64| {
             // 锁屏期间丢弃帧：设备已恢复原生，应用若同时消费会双发。
             if frames_paused_sink.load(Ordering::Relaxed) {
@@ -215,6 +230,18 @@ mod collector {
                 if filter.suppresses(&frame) {
                     return;
                 }
+            }
+            // 2026-12-14：本次开机一收到完整（未截断）键盘报告，就证明 BthPort
+            // 敏感日志配置已被蓝牙栈采用——写一次活性标记，应用不再误报“待重启”。
+            if matches!(
+                &frame,
+                EtwFrame::KeyReport {
+                    truncated: false,
+                    ..
+                }
+            ) && !sensitive_seen.swap(true, Ordering::Relaxed)
+            {
+                record_etw_live_marker(&live_logger);
             }
             // 门禁探针：发现帧始终记录；其他帧前 40 条记录（定位绑定/派发链路）。
             let is_discovery = matches!(frame, EtwFrame::Discovery { .. });
