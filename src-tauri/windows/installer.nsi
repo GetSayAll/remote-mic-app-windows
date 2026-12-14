@@ -370,6 +370,15 @@ Function PageLeaveReinstall
     Goto reinst_done
   ${EndIf}
 
+  ; 防御（2026-12-14）：被动(/P)模式下维护页从未创建单选控件，上面的
+  ; NSD_GetState 读到的是控件文案而不是选中状态，同版本重装可能被误判成
+  ; “卸载”而先卸载再重装。更新流程始终带 /UPDATE 已在上方短路，这里把
+  ; 被动/静默路径一并钉死为“不卸载、直接覆盖安装”。
+  ${If} $PassiveMode = 1
+  ${OrIf} ${Silent}
+    Goto reinst_done
+  ${EndIf}
+
   ; $R0 holds whether same(0)/upgrading(1)/downgrading(-1) version
   ; $R1 holds the radio buttons state:
   ;   1 => first choice was selected

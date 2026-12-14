@@ -772,15 +772,36 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
 ; %ProgramData%\SayAll\install-migration.log（只记固定标记，不含用户路径）。
 ; 失败一律非致命：清理只是整洁性问题，不能回滚已经成功的安装。
 !macro SayAllRemoveLegacyPerUserInstall
+  ; 只在 perMachine 构建生效：currentUser 构建的 HKCU 卸载项就是安装器自己
+  ; 刚写入的那一个，无门控会在安装过程中把当前安装当成"旧版"清理掉。
+  !if "${INSTALLMODE}" == "perMachine"
   Push $R0
   Push $R1
   Push $R2
   Push $R3
   Push $R4
   Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
   StrCpy $R3 "none"    ; 来源：uninstaller / directory / none
   StrCpy $R4 "absent"  ; 结果：removed / failed / absent
   ReadEnvStr $R5 "LOCALAPPDATA"
+  ; 2026-12-14：先记录清理前的用户可见入口，供清理后按原状态恢复。
+  ; 应用内更新（/P /UPDATE）会跳过快捷方式创建，旧卸载器又会删掉旧快捷方式
+  ; 和开始菜单文件夹——perUser→perMachine 升级后用户没有任何可见入口
+  ;（桌面、开始菜单、搜索都找不到，现场表现为"应用把自己卸载了"）。
+  StrCpy $R6 0 ; 清理前桌面快捷方式是否存在
+  StrCpy $R7 0 ; 清理前自启动值是否存在
+  SetShellVarContext current
+  ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+    StrCpy $R6 1
+  ${EndIf}
+  ReadRegStr $R8 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SayAll"
+  ${If} $R8 != ""
+    StrCpy $R7 1
+  ${EndIf}
+  SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
 
   ReadRegStr $R1 HKCU "${UNINSTKEY}" "UninstallString"
   ${If} $R1 != ""
@@ -831,7 +852,7 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
     IfFileExists "$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" 0 sayall_legacy_removed
       nsExec::Exec '"$INSTDIR\phone-service\payload\sayall-bth-etw-collector.exe" --cleanup-helper "$R2"'
       Pop $R0
-      DetailPrint "Legacy per-user directory cleanup exit=$0"
+      DetailPrint "Legacy per-user directory cleanup exit=$R0"
   sayall_legacy_removed:
   StrCpy $R4 "removed"
   IfFileExists "$R2\*.*" 0 sayall_legacy_user_scope
@@ -861,12 +882,52 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
     ${EndIf}
   ${EndIf}
   Pop $R0
+  ; 2026-12-14：确有旧安装被清理时，仅在应用内更新（/P /UPDATE）路径重建入口。
+  ; 交互/静默安装由模板在 Section 里自己创建入口（全机作用域）；更新模式下
+  ; 模板跳过创建，旧入口又被旧卸载器删除。重建必须落在与模板相同的全机作用域，
+  ; 否则卸载器（全机作用域）清不掉，会留下死链；非更新流程重建还会产生双份入口。
+  ${If} $R3 != "none"
+  ${AndIf} $UpdateMode = 1
+    ; $R0-$R3 会被快捷方式辅助宏占用，$UpdateMode 只能走栈保存。
+    Push $UpdateMode
+    StrCpy $UpdateMode 0 ; 模板函数在更新模式会直接返回，这里临时关闭
+    StrCpy $AppStartMenuFolder "${STARTMENUFOLDER}"
+    SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
+    Call CreateOrUpdateStartMenuShortcut
+    ${If} $R6 = 1
+      Call CreateOrUpdateDesktopShortcut
+    ${EndIf}
+    Pop $UpdateMode
+    ${If} $R7 = 1
+      WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SayAll" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+    ${EndIf}
+    DetailPrint "Rebuilt the app entry points after the per-user cleanup."
+  ${ElseIf} $UpdateMode = 1
+    ; 自愈：应用内更新且开始菜单入口已缺失（2026-12-14 现场：perUser→perMachine
+    ; 升级后旧入口被删、新入口被 /UPDATE 跳过，开始菜单搜索不到应用）。存在性
+    ; 与创建都在全机作用域判断（模板入口就在全机作用域，用户作用域会误判缺失
+    ; 并制造重复入口）；桌面图标不主动恢复，避免和用户的明确选择对抗。
+    SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
+    ${IfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}\${PRODUCTNAME}.lnk"
+    ${AndIfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      Push $UpdateMode
+      StrCpy $UpdateMode 0
+      StrCpy $AppStartMenuFolder "${STARTMENUFOLDER}"
+      Call CreateOrUpdateStartMenuShortcut
+      Pop $UpdateMode
+      DetailPrint "Restored the missing Start Menu shortcut after the update."
+    ${EndIf}
+  ${EndIf}
+  Pop $R8
+  Pop $R7
+  Pop $R6
   Pop $R5
   Pop $R4
   Pop $R3
   Pop $R2
   Pop $R1
   Pop $R0
+  !endif
 !macroend
 
 ; ── 旧 perUser 版 `.sayall` 关联残留清理（2026-12-13）──────────────────────
