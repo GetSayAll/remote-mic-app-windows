@@ -631,9 +631,27 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
   Push $R3
   Push $R4
   Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
   StrCpy $R3 "none"    ; 来源：uninstaller / directory / none
   StrCpy $R4 "absent"  ; 结果：removed / failed / absent
   ReadEnvStr $R5 "LOCALAPPDATA"
+  ; 2026-12-14：先记录清理前的用户可见入口，供清理后按原状态恢复。
+  ; 应用内更新（/P /UPDATE）会跳过快捷方式创建，旧卸载器又会删掉旧快捷方式
+  ; 和开始菜单文件夹——perUser→perMachine 升级后用户没有任何可见入口
+  ;（桌面、开始菜单、搜索都找不到，现场表现为"应用把自己卸载了"）。
+  StrCpy $R6 0 ; 清理前桌面快捷方式是否存在
+  StrCpy $R7 0 ; 清理前自启动值是否存在
+  SetShellVarContext current
+  ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+    StrCpy $R6 1
+  ${EndIf}
+  ReadRegStr $R8 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SayAll"
+  ${If} $R8 != ""
+    StrCpy $R7 1
+  ${EndIf}
+  SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
 
   ReadRegStr $R1 HKCU "${UNINSTKEY}" "UninstallString"
   ${If} $R1 != ""
@@ -714,6 +732,48 @@ LicenseLangString SAYALL_LICENSE 1033 "${SAYALL_LICENSE_EN}"
     ${EndIf}
   ${EndIf}
   Pop $R0
+  ; 2026-12-14：确有旧安装被清理时，重建用户可见入口。
+  ; 更新模式下模板会跳过快捷方式创建，旧入口又被旧卸载器删除；
+  ; 这里按清理前的状态恢复：开始菜单总是重建，桌面快捷方式与自启动值
+  ; 只在原本存在时恢复（新机器/正常升级零动作）。
+  ${If} $R3 != "none"
+    Push $R0
+    StrCpy $R0 $UpdateMode
+    StrCpy $UpdateMode 0 ; 模板函数在更新模式会直接返回，这里临时关闭
+    StrCpy $AppStartMenuFolder "${STARTMENUFOLDER}"
+    SetShellVarContext current
+    Call CreateOrUpdateStartMenuShortcut
+    ${If} $R6 = 1
+      Call CreateOrUpdateDesktopShortcut
+    ${EndIf}
+    SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
+    StrCpy $UpdateMode $R0
+    Pop $R0
+    ${If} $R7 = 1
+      WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SayAll" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+    ${EndIf}
+    DetailPrint "Rebuilt the app entry points after the per-user cleanup."
+  ${ElseIf} $UpdateMode = 1
+    ; 自愈：应用内更新且开始菜单入口已缺失（2026-12-14 现场：perUser→perMachine
+    ; 升级后旧入口被删、新入口被 /UPDATE 跳过，开始菜单搜索不到应用）。只在完全
+    ; 缺失时重建开始菜单入口；桌面图标不主动恢复，避免和用户的明确选择对抗。
+    SetShellVarContext current
+    ${IfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}\${PRODUCTNAME}.lnk"
+    ${AndIfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      Push $R0
+      StrCpy $R0 $UpdateMode
+      StrCpy $UpdateMode 0
+      StrCpy $AppStartMenuFolder "${STARTMENUFOLDER}"
+      Call CreateOrUpdateStartMenuShortcut
+      StrCpy $UpdateMode $R0
+      Pop $R0
+      DetailPrint "Restored the missing Start Menu shortcut after the update."
+    ${EndIf}
+    SetShellVarContext ${SAYALL_INSTALLER_SHELL_CONTEXT}
+  ${EndIf}
+  Pop $R8
+  Pop $R7
+  Pop $R6
   Pop $R5
   Pop $R4
   Pop $R3
