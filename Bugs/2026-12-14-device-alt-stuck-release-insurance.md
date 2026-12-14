@@ -32,8 +32,12 @@
   Alt 按下（语音长按）后 **UP 未到达系统**。应用侧只看到中继 echo，
   无法感知系统键态；`shortcut_capture` 心跳 `unmapped_seen=0` 也证明
   物理键盘未被映射引擎消费。
-- 具体丢失点（broker 提交失败 / 服务重启 / 设备侧丢失）仍待
-  `C:\ProgramData\SayAllService\service.log` 对应时段佐证（deferred）。
+- 具体丢失点（2026-12-14 客户回传 service.log 后收窄）：broker 侧**每次都
+  提交了 `right_alt=up`**（11 次 down / 13 次 up，多出的两次是锁屏/恢复的
+  防御性补发），全程无异常、无提交失败。丢失发生在 **HID 提交之后**
+  （设备报告未生效或与 service-inject 的并发报告交错），而不是"没发"。
+  同一日志还显示 service-inject（`inject=ok mods=0x05 ...`）与语音按住
+  共用同一虚拟键盘设备，存在交错窗口（待后续在服务端串行化提交）。
 
 ## 修复（本提交）
 
@@ -57,7 +61,8 @@
   物理按放 Alt 后按 A 恢复正常 → 粘住的是设备级 Alt。
 - 问题机装包含本修复后复测：**deferred**。预期长按语音后键盘字母保持原义；
   若再发生丢失，日志会出现 `stuck_modifier source=broker_alt ... sent=1`。
-- service.log 佐证丢失点：deferred（等客户回传）。
+- service.log 取证：**passed**（2026-12-14 客户回传）。所有 `right_alt`
+  按下都有对应的 `up submitted`，无异常；丢失点在 HID 提交之后。
 
 ## 隐私检查
 
