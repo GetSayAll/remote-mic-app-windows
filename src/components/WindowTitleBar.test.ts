@@ -42,6 +42,33 @@ describe("window title bar", () => {
     ]);
   });
 
+  it("三枚窗口图标按参考图满格绘制", () => {
+    const wrapper = mount(WindowTitleBar);
+    const buttons = wrapper.findAll(".window-control");
+
+    expect(buttons[0].find("path").attributes("d")).toBe("M0 5h10");
+    expect(buttons[1].find(".window-control-icon-maximize rect").attributes()).toMatchObject({
+      x: "0.5",
+      y: "0.5",
+      width: "9",
+      height: "9",
+      rx: "1",
+    });
+    expect(buttons[2].find("path").attributes("d")).toBe("M0 0l10 10M10 0L0 10");
+  });
+
+  it("窗口按钮宽度 44px、图标色 #656565（深色主题保留导航色）", () => {
+    const source = readFileSync(
+      join(process.cwd(), "src", "components", "WindowTitleBar.vue"),
+      "utf8",
+    );
+    expect(source).toMatch(/\.window-control\s*\{[^}]*width:\s*44px/);
+    expect(source).toMatch(/\.window-control\s*\{[^}]*color:\s*#656565/);
+    expect(source).toMatch(
+      /html\[data-theme="dark"\]\s*\.window-control\s*\{[^}]*color:\s*var\(--text-nav\)/,
+    );
+  });
+
   it("窗口按钮分别调用最小化、最大化/还原与收进托盘", async () => {
     const wrapper = mount(WindowTitleBar);
     const buttons = wrapper.findAll<HTMLButtonElement>(".window-control");
@@ -77,14 +104,14 @@ describe("window title bar", () => {
     expect(wrapper.find(".window-control-icon-restore").exists()).toBe(true);
     expect(wrapper.find(".window-control-icon-maximize").exists()).toBe(false);
     expect(wrapper.find(".window-control-icon-restore rect").attributes()).toMatchObject({
-      x: "2",
-      y: "3.9",
-      width: "4.1",
-      height: "4.1",
-      rx: "0.9",
+      x: "0.5",
+      y: "2.5",
+      width: "7",
+      height: "7",
+      rx: "1.5",
     });
     expect(wrapper.find(".window-control-icon-restore path").attributes("d")).toBe(
-      "M3.2 2h3a1.8 1.8 0 0 1 1.8 1.8v2.9",
+      "M2.5 0.5h4a3 3 0 0 1 3 3v3.75",
     );
   });
 

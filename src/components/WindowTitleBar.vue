@@ -88,7 +88,7 @@ onBeforeUnmount(() => {
         @click="run(minimizeMainWindow)"
       >
         <svg viewBox="0 0 10 10" fill="none" aria-hidden="true">
-          <path d="M2 5h6" stroke="currentColor" stroke-width="1" />
+          <path d="M0 5h10" stroke="currentColor" stroke-width="1" />
         </svg>
       </button>
       <button
@@ -106,16 +106,16 @@ onBeforeUnmount(() => {
           aria-hidden="true"
         >
           <rect
-            x="2"
-            y="3.9"
-            width="4.1"
-            height="4.1"
-            rx="0.9"
+            x="0.5"
+            y="2.5"
+            width="7"
+            height="7"
+            rx="1.5"
             stroke="currentColor"
             stroke-width="1"
           />
           <path
-            d="M3.2 2h3a1.8 1.8 0 0 1 1.8 1.8v2.9"
+            d="M2.5 0.5h4a3 3 0 0 1 3 3v3.75"
             stroke="currentColor"
             stroke-width="1"
             stroke-linecap="round"
@@ -130,11 +130,11 @@ onBeforeUnmount(() => {
           aria-hidden="true"
         >
           <rect
-            x="2.2"
-            y="2.2"
-            width="5.6"
-            height="5.6"
-            rx="0.4"
+            x="0.5"
+            y="0.5"
+            width="9"
+            height="9"
+            rx="1"
             stroke="currentColor"
             stroke-width="1"
           />
@@ -149,7 +149,7 @@ onBeforeUnmount(() => {
       >
         <svg viewBox="0 0 10 10" fill="none" aria-hidden="true">
           <path
-            d="M2.2 2.2l5.6 5.6M7.8 2.2L2.2 7.8"
+            d="M0 0l10 10M10 0L0 10"
             stroke="currentColor"
             stroke-width="1"
           />
@@ -183,15 +183,20 @@ onBeforeUnmount(() => {
 }
 
 .window-control {
-  width: 46px;
+  width: 44px;
   height: 100%;
   display: grid;
   place-items: center;
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--text-nav);
+  color: #656565;
   cursor: default;
+}
+
+/* 参考图是浅色标题栏；深色主题沿用原导航文字色，避免图标看不见。 */
+html[data-theme="dark"] .window-control {
+  color: var(--text-nav);
 }
 
 .window-control:hover {
