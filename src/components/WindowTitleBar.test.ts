@@ -78,11 +78,14 @@ describe("window title bar", () => {
     expect(wrapper.find(".window-control-icon-maximize").exists()).toBe(false);
     expect(wrapper.find(".window-control-icon-restore rect").attributes()).toMatchObject({
       x: "2",
-      y: "3.7",
-      width: "4.3",
-      height: "4.3",
+      y: "3.9",
+      width: "4.1",
+      height: "4.1",
+      rx: "0.9",
     });
-    expect(wrapper.find(".window-control-icon-restore path").exists()).toBe(true);
+    expect(wrapper.find(".window-control-icon-restore path").attributes("d")).toBe(
+      "M3.2 2h3a1.8 1.8 0 0 1 1.8 1.8v2.9",
+    );
   });
 
   it("窗口尺寸变化后按最新最大化状态切换图标", async () => {

@@ -107,15 +107,15 @@ onBeforeUnmount(() => {
         >
           <rect
             x="2"
-            y="3.7"
-            width="4.3"
-            height="4.3"
-            rx="0.6"
+            y="3.9"
+            width="4.1"
+            height="4.1"
+            rx="0.9"
             stroke="currentColor"
             stroke-width="1"
           />
           <path
-            d="M3.1 2h4.3a0.6 0.6 0 0 1 0.6 0.6v4.3"
+            d="M3.2 2h3a1.8 1.8 0 0 1 1.8 1.8v2.9"
             stroke="currentColor"
             stroke-width="1"
             stroke-linecap="round"
