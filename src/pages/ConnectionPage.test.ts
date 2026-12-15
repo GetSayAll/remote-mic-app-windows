@@ -1476,6 +1476,22 @@ describe("connection page remote model", () => {
     wrapper.unmount();
   });
 
+  it("建立中不显示空口短名，标题不跳一次 MI RC", async () => {
+    // 2026-12-13 用户现场：链接过程中标题先显示广播短名 "MI RC"，就绪后立刻
+    // 变成完整型号名。这一跳没有信息量，建立中应只说阶段。
+    mocks.getConnectionSnapshot.mockResolvedValue({
+      ...emptyConnection,
+      phase: "discovering",
+      remoteName: "MI RC",
+      remoteModel: "unknown",
+    });
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(wrapper.find(".connection-title").text()).toBe("正在连接遥控器");
+    wrapper.unmount();
+  });
+
   it("空口探测证实遥控器不在广播时，提示按遥控器任意键唤醒", async () => {
     mocks.getConnectionSnapshot.mockResolvedValue({
       ...emptyConnection,
@@ -1489,7 +1505,7 @@ describe("connection page remote model", () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
-    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
+    expect(wrapper.text()).toContain("没找到遥控器，按一下遥控器任意键唤醒。");
     expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
     wrapper.unmount();
   });
@@ -1508,10 +1524,10 @@ describe("connection page remote model", () => {
 
     // 2026-12-10：不再用「连接出现问题，请稍后重试。」，改为陈述重试次数；
     // 但「暂时没找到 / 按键唤醒」这类结论只留给空口探测确认缺席之后。
-    expect(wrapper.text()).toContain("正在寻找遥控器（第 3 次自动重试）");
+    expect(wrapper.text()).toContain("正在连接遥控器…");
     expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
     expect(wrapper.text()).not.toContain("按一下遥控器任意键");
-    expect(wrapper.text()).not.toContain("暂时没找到遥控器");
+    expect(wrapper.text()).not.toContain("没找到遥控器");
     wrapper.unmount();
   });
 });
@@ -1727,14 +1743,21 @@ describe("遥控器没有响应时的排查卡", () => {
     vi.clearAllMocks();
   });
 
-  function mountReconnecting(rawInputPhase: RuntimeSnapshot["platform"]["rawInput"]["phase"], matchedDeviceCount: number) {
+  function mountReconnecting(
+    rawInputPhase: RuntimeSnapshot["platform"]["rawInput"]["phase"],
+    matchedDeviceCount: number,
+    connectionOverrides: Partial<ConnectionSnapshot> = {},
+  ) {
+    const connection = { ...reconnectingConnection, ...connectionOverrides };
+    // 组件会轮询连接快照；不把同一份覆盖喂给桩，轮询会把 props 里的值盖回去。
+    mocks.getConnectionSnapshot.mockResolvedValue(connection);
     return mount(ConnectionPage, {
       props: {
         runtime: {
           ...runtime,
           platform: {
             ...runtime.platform,
-            connection: reconnectingConnection,
+            connection,
             rawInput: {
               ...runtime.platform.rawInput,
               phase: rawInputPhase,
@@ -1758,7 +1781,7 @@ describe("遥控器没有响应时的排查卡", () => {
     expect(card.text()).toContain("打开蓝牙设置");
     // 状态行不再是无信息量的「连接出现问题」。
     expect(wrapper.text()).not.toContain("连接出现问题，请稍后重试。");
-    expect(wrapper.text()).toContain("正在寻找遥控器（第 6 次自动重试）");
+    expect(wrapper.text()).toContain("正在连接遥控器…");
     wrapper.unmount();
   });
 
@@ -1770,21 +1793,19 @@ describe("遥控器没有响应时的排查卡", () => {
     wrapper.unmount();
   });
 
-  it("空口探测已确认缺席时，具体文案优先于重试计数", async () => {
-    mocks.getConnectionSnapshot.mockResolvedValue({
-      ...reconnectingConnection,
+  it("建立期显示「正在连接」，不说「暂时没找到遥控器」", async () => {
+    // 2026-12-13 01:51 现场：唤醒后 3.6 秒的建立期里界面写「没找到遥控器」，
+    // 用户照着提示连按三次。链路已在建立时绝不能让人去「唤醒」。
+    const wrapper = mountReconnecting("awaiting", 0, {
+      phase: "connecting",
       remoteAbsent: true,
     });
-    const wrapper = mountReconnecting("awaiting", 0);
     await flushPromises();
 
-    expect(wrapper.text()).toContain("暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。");
-    expect(wrapper.text()).not.toContain("正在寻找遥控器（第");
-    // 具体状态文案不替代排查卡：删除配对的步骤仍然在场。
-    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(true);
+    expect(wrapper.text()).toContain("正在连接遥控器…");
+    expect(wrapper.text()).not.toContain("没找到遥控器");
     wrapper.unmount();
   });
-
   it("用户忽略后不再显示", async () => {
     const wrapper = mountReconnecting("awaiting", 0);
     await flushPromises();
@@ -1792,6 +1813,33 @@ describe("遥控器没有响应时的排查卡", () => {
     await wrapper.find(".reconnect-repair-hint .usb-port-hint-dismiss").trigger("click");
     await flushPromises();
     expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  /**
+   * 2026-12-11 现场：睡一夜唤醒后遥控器只是睡着了，第 5 次尝试（压短退避后约 53 秒）
+   * 就弹出「配对已失效、去删除重配」——删配对不可逆，而实际按一下键就恢复了。
+   */
+  it("睡眠恢复发起的重连在第 6 次尝试时不弹删除配对卡", async () => {
+    const wrapper = mountReconnecting("awaiting", 0, { resumedFromSleep: true });
+    await flushPromises();
+
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    // 状态行仍然陈述事实，不是让用户干等的不明状态。
+    expect(wrapper.text()).toContain("正在连接遥控器…");
+    wrapper.unmount();
+  });
+
+  it("睡眠恢复发起、持续到第 20 次尝试后仍给出重新配对的步骤", async () => {
+    const wrapper = mountReconnecting("awaiting", 0, {
+      resumedFromSleep: true,
+      reconnectAttempt: 20,
+    });
+    await flushPromises();
+
+    const card = wrapper.find(".reconnect-repair-hint");
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain("删除这支遥控器");
     wrapper.unmount();
   });
 });

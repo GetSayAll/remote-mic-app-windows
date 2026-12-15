@@ -17,6 +17,21 @@ import { reportFrontendEvent, reasonToken } from "./frontend-diagnostics";
  */
 export const RECONNECT_REPAIR_ATTEMPT = 5;
 
+/**
+ * 由「系统睡眠恢复」发起的那次重连用更长的门槛（2026-12-11 用户现场）。
+ *
+ * 睡眠唤醒后遥控器往往只是睡着了：空口里看不到它广播、HID 接口也缺席，
+ * 与「配对被别的设备覆盖」在前几分钟**完全同形**，只能靠持续时间区分。
+ * 那时把「配对记录已失效、去删除重配」摆到用户面前是危险的——删配对不可逆，
+ * 而实际上按一下键就恢复了。压短缺席态退避后第 5 次尝试约 53 秒就会到来，
+ * 因此这里提高到 20 次（缺席态 3 秒退避下约 3.6 分钟）：足够让用户完成
+ * 「按一下任意键」的唤醒，又不至于让真正失效的配对无限等下去。
+ *
+ * 后端不再从睡眠恢复后重建快照，所以该字段只在 `reconnecting` 链上存在；
+ * 连接成功或用主动连接时回到 `false`。
+ */
+export const RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME = 20;
+
 export const RECONNECT_REPAIR_TITLE = "遥控器没有响应这台电脑";
 export const RECONNECT_REPAIR_LEAD =
   "如果这支遥控器最近在别的电脑、手机或电视上配对过，这台电脑里的配对记录已经失效，它不会自己连回来。";
@@ -30,16 +45,22 @@ export interface ReconnectRepairHintInput {
   reconnectAttempt: number;
   rawInputPhase: RawInputPhase;
   matchedDeviceCount: number;
+  /** 本次重连是否由睡眠恢复发起；老快照没有该字段时按 `false`（非恢复）处理。 */
+  resumedFromSleep?: boolean;
 }
 
 /**
  * 只在「持续重连 + 按键通道确实缺席」时显示：与 USB 提示、向导的重连排查卡同一阈值
  * （第 5 次尝试 ≈ 60 秒）。按键通道已就绪时下一步是查按键，不是重新配对。
+ * 睡眠恢复发起的重连门槛更高，见 `RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME`。
  */
 export function shouldShowReconnectRepairHint(input: ReconnectRepairHintInput): boolean {
+  const threshold = input.resumedFromSleep
+    ? RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME
+    : RECONNECT_REPAIR_ATTEMPT;
   return (
     input.reconnecting &&
-    input.reconnectAttempt >= RECONNECT_REPAIR_ATTEMPT &&
+    input.reconnectAttempt >= threshold &&
     input.rawInputPhase === "awaiting" &&
     input.matchedDeviceCount === 0
   );
