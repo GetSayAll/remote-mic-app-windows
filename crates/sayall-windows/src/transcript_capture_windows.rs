@@ -247,7 +247,10 @@ fn read_focus(element: &IUIAutomationElement) -> Result<FocusInfo, SnapshotError
         return Err(SnapshotError::UnsupportedControlType);
     }
     let semantics = format!("{automation_id} {class_name} {name}").to_lowercase();
-    if UNSAFE_TERMS.iter().any(|term| semantics.contains(term)) {
+    if let Some(term) = UNSAFE_TERMS.iter().find(|term| semantics.contains(**term)) {
+        crate::gatt_note(format!(
+            "transcript_capture action=focus phase=completed result=rejected reason=unsafe_semantics term={term}"
+        ));
         return Err(SnapshotError::UnsafeSemantics);
     }
     let focus_id = format!("{pid}:{}:{automation_id}:{class_name}", control_type.0)

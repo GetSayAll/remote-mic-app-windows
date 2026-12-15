@@ -970,7 +970,7 @@ onUnmounted(() => {
                           @click="exportRecording(entry.record)"
                         >
                           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                            <path d="M9.18 8.35H6.35A1.41 1.41 0 0 0 4.94 9.76v9.89a1.41 1.41 0 0 0 1.41 1.41h11.3a1.41 1.41 0 0 0 1.41-1.41V9.76a1.41 1.41 0 0 0-1.41-1.41h-2.83" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
+                            <path d="M9.18 8.35H6.94A2 2 0 0 0 4.94 10.35v8.71a2 2 0 0 0 2 2h10.12a2 2 0 0 0 2-2v-8.71a2 2 0 0 0-2-2h-2.24" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
                             <path d="M12 13.88V2.82M9.18 4.94 12 2.82l2.82 2.12" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
                           </svg>
                         </button>
@@ -1048,7 +1048,7 @@ onUnmounted(() => {
                         @click="exportRecordingAsset(entry.recording)"
                       >
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path d="M9.18 8.35H6.35A1.41 1.41 0 0 0 4.94 9.76v9.89a1.41 1.41 0 0 0 1.41 1.41h11.3a1.41 1.41 0 0 0 1.41-1.41V9.76a1.41 1.41 0 0 0-1.41-1.41h-2.83" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
+                          <path d="M9.18 8.35H6.94A2 2 0 0 0 4.94 10.35v8.71a2 2 0 0 0 2 2h10.12a2 2 0 0 0 2-2v-8.71a2 2 0 0 0-2-2h-2.24" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
                           <path d="M12 13.88V2.82M9.18 4.94 12 2.82l2.82 2.12" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                       </button>
