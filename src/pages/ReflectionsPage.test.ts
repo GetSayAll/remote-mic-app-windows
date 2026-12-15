@@ -190,6 +190,18 @@ describe("reflections page", () => {
     expect((wrapper.get("input[type=checkbox]").element as HTMLInputElement).checked).toBe(true);
   });
 
+  it("keeps the title above the privacy subtitle without a header divider", async () => {
+    const wrapper = mount(ReflectionsPage);
+    await flushPromises();
+
+    const heading = wrapper.get(".reflections-heading");
+    const privacy = wrapper.get(".privacy-note");
+    expect(heading.text()).toContain("回眸");
+    expect(heading.text()).toContain("记录回眸");
+    expect(privacy.element.parentElement).toBe(wrapper.get(".reflections-header").element);
+    expect(privacy.element.previousElementSibling).toBe(heading.element);
+  });
+
   it("filters to one application and shows its complete history", async () => {
     const wrapper = mount(ReflectionsPage);
     await flushPromises();

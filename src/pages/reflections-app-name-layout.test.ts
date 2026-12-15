@@ -44,4 +44,27 @@ describe("回眸应用名不被截断", () => {
     expect(name).toMatch(/white-space:\s*normal/);
     expect(name).toMatch(/overflow-wrap:\s*anywhere/);
   });
+
+  it("收起态应用卡片保持稳定的文本宽度并可横向滚动", () => {
+    const chip = ruleBody(".app-chip-app");
+    expect(chip).toMatch(/min-width:\s*158px/);
+    expect(chip).toMatch(/max-width:\s*220px/);
+    expect(chip).toMatch(/flex:\s*0 0 auto/);
+    const scroll = ruleBody(".app-switcher-scroll");
+    expect(scroll).toMatch(/overflow-x:\s*auto/);
+    const wrap = ruleBody(".app-chip.app-chip-wrap");
+    expect(wrap).toMatch(/padding:\s*0/);
+    expect(wrap).toMatch(/gap:\s*0/);
+  });
+});
+
+describe("回眸页头布局", () => {
+  it("主标题在上、隐私说明在下，且不画页头分隔线", () => {
+    const header = ruleBody(".reflections-header");
+    expect(header).toMatch(/flex-direction:\s*column/);
+    expect(header).not.toMatch(/border-bottom/);
+    const heading = ruleBody(".reflections-heading");
+    expect(heading).not.toBe("");
+    expect(ruleBody(".privacy-note")).toMatch(/max-width:\s*none/);
+  });
 });

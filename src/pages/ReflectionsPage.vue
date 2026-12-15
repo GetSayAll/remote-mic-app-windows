@@ -30,6 +30,7 @@ import {
   visibleTranscripts,
 } from "./reflections-view";
 import { t } from "../lib/i18n";
+import { effectiveLanguage } from "../lib/language-state";
 import {
   errorMessageOf,
   transcriptApplicationErrorKey,
@@ -625,36 +626,41 @@ onUnmounted(() => {
 <template>
   <section ref="pageRoot" class="reflections-page">
     <header class="page-header reflections-header">
-      <div class="reflections-title">
-        <h1>{{ t("回眸") }}</h1>
+      <div class="reflections-heading">
+        <div class="reflections-title">
+          <h1>{{ t("回眸") }}</h1>
+        </div>
+        <div class="record-toggles" :class="{ settled: togglesSettled }">
+          <label class="toggle-row record-toggle">
+            <span>{{ t("记录回眸") }}</span>
+            <input
+              class="toggle-input"
+              type="checkbox"
+              :checked="enabled"
+              :disabled="busy || loading"
+              @change="toggleEnabled"
+            />
+          </label>
+          <label
+            class="toggle-row record-toggle"
+            :class="{ disabled: !enabled }"
+            :title="!enabled ? t('先开启记录回眸') : undefined"
+          >
+            <span>{{ t("保存原始录音") }}</span>
+            <input
+              class="toggle-input"
+              type="checkbox"
+              :checked="audioEnabled"
+              :disabled="busy || loading || !enabled"
+              @change="toggleAudioEnabled"
+            />
+          </label>
+        </div>
       </div>
-      <p class="privacy-note">{{ privacyText }}</p>
-      <div class="record-toggles" :class="{ settled: togglesSettled }">
-        <label class="toggle-row record-toggle">
-          <span>{{ t("记录回眸") }}</span>
-          <input
-            class="toggle-input"
-            type="checkbox"
-            :checked="enabled"
-            :disabled="busy || loading"
-            @change="toggleEnabled"
-          />
-        </label>
-        <label
-          class="toggle-row record-toggle"
-          :class="{ disabled: !enabled }"
-          :title="!enabled ? t('先开启记录回眸') : undefined"
-        >
-          <span>{{ t("保存原始录音") }}</span>
-          <input
-            class="toggle-input"
-            type="checkbox"
-            :checked="audioEnabled"
-            :disabled="busy || loading || !enabled"
-            @change="toggleAudioEnabled"
-          />
-        </label>
-      </div>
+      <p
+        class="privacy-note"
+        :class="{ 'privacy-note-nowrap': effectiveLanguage === 'zh-Hans' }"
+      >{{ privacyText }}</p>
     </header>
 
     <p v-if="loadError" class="page-error" role="alert">
@@ -1125,51 +1131,50 @@ onUnmounted(() => {
   color: var(--reflections-primary);
 }
 .reflections-header {
-  flex-direction: row;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 16px;
-  margin: 0 -13.5px 22px -22px;
-  padding: 0 13.5px 16px 22px;
-  border-bottom: 1px solid var(--reflections-header-divider);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
 }
-.reflections-title {
-  flex: none;
+.reflections-heading {
   display: flex;
   align-items: center;
+  gap: 14px;
   min-width: 0;
+}
+.reflections-title {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 .reflections-title h1 {
+  flex: none;
   margin: 0;
-  color: var(--reflections-primary);
-  font-size: 22px;
-  line-height: 1.2;
-  letter-spacing: -0.4px;
 }
 .privacy-note {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 460px;
+  max-width: none;
   margin: 0;
-  color: var(--reflections-secondary);
-  font-size: 12.5px;
-  line-height: 1.45;
-  letter-spacing: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
   white-space: normal;
+}
+.privacy-note-nowrap {
+  white-space: nowrap;
 }
 .record-toggles {
   display: flex;
   flex: none;
   flex-wrap: wrap;
-  align-items: center;
   justify-content: flex-end;
-  gap: 6px 18px;
-  margin-left: auto;
+  gap: 6px 14px;
+  margin-left: 6px;
 }
 .record-toggle {
   flex: none;
-  color: var(--reflections-primary);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
 }
 .record-toggle.disabled {
@@ -1453,7 +1458,9 @@ onUnmounted(() => {
   flex: 0 0 auto;
 }
 .app-chip-app {
-  width: 158px;
+  width: auto;
+  min-width: 158px;
+  max-width: 220px;
   flex: 0 0 auto;
 }
 .app-switcher-grid .app-chip {
@@ -1523,14 +1530,10 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  overflow: hidden;
 }
 .app-chip-label strong {
-  display: block;
-  max-width: 100%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.15;

@@ -103,7 +103,6 @@
   --reflections-control-bg-hover: #d2d2d2;
   --reflections-control-text: #333333;
   --reflections-divider: #e8e8e8;
-  --reflections-header-divider: #e9e9e9;
   --reflections-dialog: #ffffff;
   --reflections-dialog-border: rgba(0, 0, 0, 0.06);
   --reflections-backdrop: rgba(0, 0, 0, 0.22);
@@ -187,7 +186,6 @@ html[data-theme="dark"] {
   --reflections-control-bg-hover: #474a55;
   --reflections-control-text: #e6e8ee;
   --reflections-divider: #343640;
-  --reflections-header-divider: #2c2e36;
   --reflections-dialog: #23252c;
   --reflections-dialog-border: var(--border);
   --reflections-backdrop: rgba(0, 0, 0, 0.55);

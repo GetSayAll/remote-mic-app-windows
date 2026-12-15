@@ -526,9 +526,10 @@ pub fn shell_item_app_user_model_id(path: &str) -> Option<String> {
 /// 只读枚举 AppsFolder 中带 AUMID 的条目及其目标 exe：`(目标 exe, AUMID, 显示名)`。
 #[cfg(windows)]
 pub(crate) fn appsfolder_target_entries() -> Vec<(String, String, String)> {
-    std::thread::Builder::new()
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let spawned = std::thread::Builder::new()
         .name("sayall-appsfolder-catalog".to_owned())
-        .spawn(|| unsafe {
+        .spawn(move || unsafe {
             use windows::core::{Interface, PCWSTR, PWSTR};
             use windows::Win32::System::Com::{
                 CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
@@ -539,9 +540,10 @@ pub(crate) fn appsfolder_target_entries() -> Vec<(String, String, String)> {
                 SIGDN_PARENTRELATIVEPARSING,
             };
             if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
-                return Vec::new();
+                return;
             }
             let mut entries = Vec::new();
+            let started = std::time::Instant::now();
             let result = (|| -> windows::core::Result<()> {
                 let folder: IShellItem = SHCreateItemInKnownFolder(
                     &FOLDERID_AppsFolder,
@@ -551,6 +553,9 @@ pub(crate) fn appsfolder_target_entries() -> Vec<(String, String, String)> {
                 let enumeration: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
                 let mut count = 0usize;
                 loop {
+                    if started.elapsed().as_secs() >= 5 || count > 4000 {
+                        break;
+                    }
                     let mut items = [None];
                     let mut fetched = 0;
                     enumeration.Next(&mut items, Some(&mut fetched))?;
@@ -561,9 +566,6 @@ pub(crate) fn appsfolder_target_entries() -> Vec<(String, String, String)> {
                         continue;
                     };
                     count += 1;
-                    if count > 4000 {
-                        break;
-                    }
                     let name = match item.GetDisplayName(SIGDN_NORMALDISPLAY) {
                         Ok(value) => {
                             let text = value.to_string().unwrap_or_default();
@@ -607,10 +609,12 @@ pub(crate) fn appsfolder_target_entries() -> Vec<(String, String, String)> {
             })();
             let _ = result;
             CoUninitialize();
-            entries
-        })
-        .ok()
-        .and_then(|handle| handle.join().ok())
+            let _ = tx.send(entries);
+        });
+    if spawned.is_err() {
+        return Vec::new();
+    }
+    rx.recv_timeout(std::time::Duration::from_secs(5))
         .unwrap_or_default()
 }
 
