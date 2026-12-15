@@ -208,6 +208,28 @@ describe("sidebar", () => {
     expect(wrapper.get(".profile-nav-item").find(".nav-badge").exists()).toBe(false);
   });
 
+  it("推荐红点与应用更新红点可在侧栏同时独立显示", () => {
+    const wrapper = mount(Sidebar, {
+      props: {
+        activePage: "buttons",
+        pageBadges: {
+          recommendations: "有新的精选推荐",
+          settings: "有新版本可用",
+        },
+      },
+    });
+    const recommendations = wrapper
+      .findAll(".nav-item")
+      .find((item) => item.text() === "推荐");
+    const settings = wrapper.findAll(".nav-item").find((item) => item.text() === "设置");
+
+    expect(recommendations!.find(".nav-badge").exists()).toBe(true);
+    expect(settings!.find(".nav-badge").exists()).toBe(true);
+    expect(wrapper.findAll(".nav-badge")).toHaveLength(2);
+    expect(recommendations!.attributes("aria-description")).toBe("有新的精选推荐");
+    expect(settings!.attributes("aria-description")).toBe("有新版本可用");
+  });
+
   it("公开构建不传 pageBadges 时侧栏没有任何红点或无障碍说明", () => {
     const wrapper = mount(Sidebar, { props: { activePage: "recommendations" } });
 
