@@ -735,6 +735,21 @@ pub struct TranscriptArchive {
 /// 与 `src-tauri::transcripts` 的读取规则完全一致（跳过规则、身份校验、排序、
 /// 总量上限）。故意不写日志、不删文件：调用方自己决定怎么记。
 pub fn read_archive(root: &Path) -> TranscriptArchive {
+    read_archive_with_filter(root, None)
+}
+
+/// 只读取指定应用身份哈希的归档目录（回眸首屏按允许列表跳过无关历史）。
+pub fn read_archive_for_applications(
+    root: &Path,
+    allowed_identity_hashes: &std::collections::BTreeSet<String>,
+) -> TranscriptArchive {
+    read_archive_with_filter(root, Some(allowed_identity_hashes))
+}
+
+fn read_archive_with_filter(
+    root: &Path,
+    allowed_identity_hashes: Option<&std::collections::BTreeSet<String>>,
+) -> TranscriptArchive {
     let mut archive = TranscriptArchive::default();
     let Ok(directories) = std::fs::read_dir(root) else {
         return archive;
@@ -748,6 +763,13 @@ pub fn read_archive(root: &Path) -> TranscriptArchive {
                 .unwrap_or(false)
         {
             continue;
+        }
+        if let Some(allowed) = allowed_identity_hashes {
+            if application_key_identity_hash(&application_key)
+                .is_none_or(|hash| !allowed.contains(hash))
+            {
+                continue;
+            }
         }
         let Ok(files) = std::fs::read_dir(directory.path()) else {
             archive.skipped_files += 1;
@@ -1151,6 +1173,44 @@ mod tests {
         let archive = read_archive(Path::new("definitely-not-a-sayall-archive"));
         assert!(archive.records.is_empty());
         assert_eq!(archive.skipped_files, 0);
+    }
+
+    #[test]
+    fn filtered_archive_reads_only_allowed_application_directories() {
+        let root = scratch_archive_root();
+        let chrome_key = application_key("chrome.exe", "Chrome");
+        let wechat_key = application_key("weixin.exe", "微信");
+        write_day(
+            &root,
+            &chrome_key,
+            "2026-10-25",
+            vec![archive_record(
+                "chrome",
+                &chrome_key,
+                "2026-10-25",
+                2_000,
+                "第一条",
+            )],
+        );
+        write_day(
+            &root,
+            &wechat_key,
+            "2026-10-25",
+            vec![archive_record(
+                "wechat",
+                &wechat_key,
+                "2026-10-25",
+                3_000,
+                "微信",
+            )],
+        );
+        let allowed: std::collections::BTreeSet<String> = [application_identity_hash("chrome.exe")]
+            .into_iter()
+            .collect();
+        let archive = read_archive_for_applications(&root, &allowed);
+        assert_eq!(archive.records.len(), 1);
+        assert_eq!(archive.records[0].id, "chrome");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

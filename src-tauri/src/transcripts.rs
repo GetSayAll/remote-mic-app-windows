@@ -95,9 +95,23 @@ pub struct TranscriptHistorySnapshot {
     pub archive_error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SnapshotCacheKey {
+    enabled: bool,
+    audio_enabled: bool,
+    allowed: Vec<AllowedTranscriptApplication>,
+}
+
+#[derive(Debug, Clone)]
+struct SnapshotCacheEntry {
+    key: SnapshotCacheKey,
+    snapshot: TranscriptHistorySnapshot,
+}
+
 pub struct TranscriptStore {
     root: PathBuf,
     access: Mutex<()>,
+    snapshot_cache: Mutex<Option<SnapshotCacheEntry>>,
     trash: TrashFn,
 }
 
@@ -110,6 +124,60 @@ impl std::fmt::Debug for TranscriptStore {
     }
 }
 
+fn read_recording_view(
+    directory_name: &str,
+    directory: &Path,
+    allowed_hashes: Option<&BTreeSet<String>>,
+) -> Option<TranscriptRecordingView> {
+    let bytes = fs::read(directory.join("manifest.json")).ok()?;
+    let manifest = serde_json::from_slice::<RecordingManifest>(&bytes).ok()?;
+    if !manifest.validate() || manifest.session_id != directory_name {
+        return None;
+    }
+    let identity_hash = manifest
+        .application_key
+        .as_deref()
+        .and_then(application_key_identity_hash)
+        .map(str::to_owned);
+    if let Some(allowed) = allowed_hashes {
+        let hash = identity_hash.as_deref()?;
+        if !allowed.contains(hash) {
+            return None;
+        }
+    }
+    let wav_path = directory.join("original.wav");
+    let metadata = fs::metadata(&wav_path).ok()?;
+    if !metadata.is_file() || metadata.len() != manifest.byte_count {
+        return None;
+    }
+    Some(TranscriptRecordingView {
+        session_id: manifest.session_id,
+        ended_at_ms: manifest.ended_at_ms,
+        local_date_key: manifest.local_date_key,
+        utc_offset_minutes: manifest.utc_offset_minutes,
+        application_key: manifest.application_key,
+        identity_hash,
+        application_name: manifest.application_name,
+        duration_ms: manifest.duration_ms,
+        byte_count: manifest.byte_count,
+    })
+}
+
+fn log_archive_read_issues(archive: &sayall_core::transcripts::TranscriptArchive) {
+    if archive.skipped_files > 0 {
+        sayall_windows::gatt_note(format!(
+            "transcript_archive action=read phase=completed result=skipped reason=invalid_file count={}",
+            archive.skipped_files
+        ));
+    }
+    if archive.truncated {
+        sayall_windows::gatt_note(
+            "transcript_archive action=read phase=completed result=truncated reason=total_limit"
+                .to_owned(),
+        );
+    }
+}
+
 impl TranscriptStore {
     pub fn new(root: PathBuf) -> Self {
         Self::with_trash(root, Arc::new(default_move_to_recycle_bin))
@@ -119,6 +187,7 @@ impl TranscriptStore {
         Self {
             root,
             access: Mutex::new(()),
+            snapshot_cache: Mutex::new(None),
             trash,
         }
     }
@@ -134,6 +203,32 @@ impl TranscriptStore {
     #[cfg(test)]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn invalidate_snapshot_cache(&self) {
+        self.snapshot_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+    }
+
+    fn cached_snapshot(&self, key: &SnapshotCacheKey) -> Option<TranscriptHistorySnapshot> {
+        self.snapshot_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .filter(|entry| &entry.key == key)
+            .map(|entry| entry.snapshot.clone())
+    }
+
+    fn store_snapshot_cache(&self, key: SnapshotCacheKey, snapshot: &TranscriptHistorySnapshot) {
+        *self
+            .snapshot_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SnapshotCacheEntry {
+            key,
+            snapshot: snapshot.clone(),
+        });
     }
 
     /// 读取全部记录。坏文件只跳过并写日志，不删除。
@@ -166,6 +261,7 @@ impl TranscriptStore {
             .map_err(|reason| format!("追加记录失败：{reason}"))?;
         day.sort_newest_first();
         self.write_day_file(&file, &day)?;
+        self.invalidate_snapshot_cache();
         Ok(record)
     }
 
@@ -199,6 +295,7 @@ impl TranscriptStore {
                 day.sort_newest_first();
                 self.write_day_file(&file, &day)?;
             }
+            self.invalidate_snapshot_cache();
             return Ok(true);
         }
         Ok(false)
@@ -268,6 +365,7 @@ impl TranscriptStore {
         for session_id in session_ids {
             self.delete_recording_dir(&session_id);
         }
+        self.invalidate_snapshot_cache();
         Ok(true)
     }
 
@@ -278,6 +376,7 @@ impl TranscriptStore {
             return Ok(false);
         }
         (self.trash)(&self.root)?;
+        self.invalidate_snapshot_cache();
         Ok(true)
     }
 
@@ -289,11 +388,27 @@ impl TranscriptStore {
         audio_enabled: bool,
         allowed: &[AllowedTranscriptApplication],
     ) -> TranscriptHistorySnapshot {
+        let started = std::time::Instant::now();
         let allowed = sanitize_allowed_transcript_applications(allowed.to_vec());
+        let cache_key = SnapshotCacheKey {
+            enabled,
+            audio_enabled,
+            allowed: allowed.clone(),
+        };
+        if let Some(snapshot) = self.cached_snapshot(&cache_key) {
+            sayall_windows::gatt_note(format!(
+                "transcript_archive action=snapshot phase=completed result=cached elapsed_ms={} records={} recordings={} allowed_count={}",
+                started.elapsed().as_millis(),
+                snapshot.records.len(),
+                snapshot.recordings.len(),
+                allowed.len()
+            ));
+            return snapshot;
+        }
         if !enabled || allowed.is_empty() {
             // 关闭或还没有允许的 App：不扫描旧归档与录音目录（旧数据保留但不显示），
             // 避免首屏被大量历史文件/录音 manifest 拖慢。
-            return build_snapshot(
+            let snapshot = build_snapshot(
                 enabled,
                 audio_enabled,
                 Vec::new(),
@@ -301,10 +416,22 @@ impl TranscriptStore {
                 &allowed,
                 None,
             );
+            self.store_snapshot_cache(cache_key, &snapshot);
+            if enabled {
+                sayall_windows::gatt_note(format!(
+                    "transcript_archive action=snapshot phase=completed result=passed elapsed_ms={} records=0 recordings=0 allowed_count=0",
+                    started.elapsed().as_millis()
+                ));
+            }
+            return snapshot;
         }
-        match self.load_all() {
+        let allowed_hashes: BTreeSet<String> = allowed
+            .iter()
+            .flat_map(|application| application.all_identity_hashes().map(str::to_owned))
+            .collect();
+        let snapshot = match self.load_all_for_identities(&allowed_hashes) {
             Ok(records) => {
-                let recordings = self.load_recordings();
+                let recordings = self.load_recordings_filtered(Some(&allowed_hashes));
                 let mut snapshot =
                     build_snapshot(enabled, audio_enabled, records, recordings, &allowed, None);
                 self.attach_icons(&mut snapshot);
@@ -323,7 +450,16 @@ impl TranscriptStore {
                 self.attach_icons(&mut snapshot);
                 snapshot
             }
-        }
+        };
+        self.store_snapshot_cache(cache_key, &snapshot);
+        sayall_windows::gatt_note(format!(
+            "transcript_archive action=snapshot phase=completed result=passed elapsed_ms={} records={} recordings={} allowed_count={}",
+            started.elapsed().as_millis(),
+            snapshot.records.len(),
+            snapshot.recordings.len(),
+            allowed.len()
+        ));
+        snapshot
     }
 
     pub fn audio_root(&self) -> PathBuf {
@@ -332,57 +468,62 @@ impl TranscriptStore {
 
     /// 页面用：只读取 manifest，不读取音频字节。
     pub fn load_recordings(&self) -> Vec<TranscriptRecordingView> {
+        self.load_recordings_filtered(None)
+    }
+
+    /// 并行扫描录音 manifest；给定允许身份哈希时在读 WAV 元数据前跳过无关应用。
+    fn load_recordings_filtered(
+        &self,
+        allowed_hashes: Option<&BTreeSet<String>>,
+    ) -> Vec<TranscriptRecordingView> {
         let root = self.audio_root();
         let Ok(entries) = fs::read_dir(root) else {
             return Vec::new();
         };
-        let mut views = Vec::new();
-        for entry in entries.flatten() {
-            let directory = entry.path();
-            if !directory.is_dir() {
-                continue;
-            }
-            let Some(directory_name) = directory.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if !is_safe_session_id(directory_name) {
-                continue;
-            }
-            let manifest_path = directory.join("manifest.json");
-            let Ok(bytes) = fs::read(manifest_path) else {
-                continue;
-            };
-            let Ok(manifest) = serde_json::from_slice::<RecordingManifest>(&bytes) else {
-                continue;
-            };
-            let wav_path = directory.join("original.wav");
-            let Ok(metadata) = fs::metadata(&wav_path) else {
-                continue;
-            };
-            if !manifest.validate()
-                || manifest.session_id != directory_name
-                || !metadata.is_file()
-                || metadata.len() != manifest.byte_count
-            {
-                continue;
-            }
-            let identity_hash = manifest
-                .application_key
-                .as_deref()
-                .and_then(application_key_identity_hash)
-                .map(str::to_owned);
-            views.push(TranscriptRecordingView {
-                session_id: manifest.session_id,
-                ended_at_ms: manifest.ended_at_ms,
-                local_date_key: manifest.local_date_key,
-                utc_offset_minutes: manifest.utc_offset_minutes,
-                application_key: manifest.application_key,
-                identity_hash,
-                application_name: manifest.application_name,
-                duration_ms: manifest.duration_ms,
-                byte_count: manifest.byte_count,
-            });
+        let directories: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let directory = entry.path();
+                if !directory.is_dir() {
+                    return None;
+                }
+                let directory_name = entry.file_name().to_string_lossy().to_string();
+                if !is_safe_session_id(&directory_name) {
+                    return None;
+                }
+                Some((directory_name, directory))
+            })
+            .collect();
+        if directories.is_empty() {
+            return Vec::new();
         }
+        let worker_count = std::thread::available_parallelism()
+            .map(|parallelism| parallelism.get().clamp(1, 8))
+            .unwrap_or(4)
+            .min(directories.len());
+        let chunk_size = (directories.len() + worker_count - 1) / worker_count;
+        let mut views = Vec::new();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for chunk in directories.chunks(chunk_size) {
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    for (directory_name, directory) in chunk {
+                        if let Some(view) =
+                            read_recording_view(directory_name, directory, allowed_hashes)
+                        {
+                            local.push(view);
+                        }
+                    }
+                    local
+                }));
+            }
+            for handle in handles {
+                if let Ok(mut local) = handle.join() {
+                    views.append(&mut local);
+                }
+            }
+        });
         views.sort_by(|left, right| {
             right
                 .ended_at_ms
@@ -418,6 +559,7 @@ impl TranscriptStore {
         }
         let _guard = self.lock();
         (self.trash)(&path)?;
+        self.invalidate_snapshot_cache();
         Ok(true)
     }
 
@@ -461,7 +603,9 @@ impl TranscriptStore {
         }
         let temporary = directory.join(format!("{application_key}.png.tmp"));
         fs::write(&temporary, png).map_err(|error| format!("写入图标缓存失败：{error}"))?;
-        replace_file(&temporary, &target).map_err(|error| format!("替换图标缓存失败：{error}"))
+        replace_file(&temporary, &target).map_err(|error| format!("替换图标缓存失败：{error}"))?;
+        self.invalidate_snapshot_cache();
+        Ok(())
     }
 
     /// 图标缓存文件路径。文件名带格式版本：提取逻辑修好后旧版本写坏的图标
@@ -539,18 +683,20 @@ impl TranscriptStore {
             return Err("读取回眸目录失败".to_owned());
         }
         let archive = sayall_core::transcripts::read_archive(&self.root);
-        if archive.skipped_files > 0 {
-            sayall_windows::gatt_note(format!(
-                "transcript_archive action=read phase=completed result=skipped reason=invalid_file count={}",
-                archive.skipped_files
-            ));
+        log_archive_read_issues(&archive);
+        Ok(archive.records)
+    }
+
+    fn load_all_for_identities(
+        &self,
+        allowed_hashes: &BTreeSet<String>,
+    ) -> Result<Vec<TranscriptRecord>, String> {
+        if self.root.exists() && fs::read_dir(&self.root).is_err() {
+            return Err("读取回眸目录失败".to_owned());
         }
-        if archive.truncated {
-            sayall_windows::gatt_note(
-                "transcript_archive action=read phase=completed result=truncated reason=total_limit"
-                    .to_owned(),
-            );
-        }
+        let archive =
+            sayall_core::transcripts::read_archive_for_applications(&self.root, allowed_hashes);
+        log_archive_read_issues(&archive);
         Ok(archive.records)
     }
 

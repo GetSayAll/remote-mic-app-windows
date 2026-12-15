@@ -3639,8 +3639,8 @@ async fn get_gain_db(state: tauri::State<'_, AppState>) -> Result<f32, String> {
     result
 }
 
-fn transcript_enabled(state: &AppState) -> bool {
-    match state.settings.load_local_transcript_history_enabled() {
+fn transcript_enabled(settings: &SettingsStore) -> bool {
+    match settings.load_local_transcript_history_enabled() {
         Ok(enabled) => enabled,
         Err(_) => {
             sayall_windows::gatt_note(
@@ -3651,8 +3651,8 @@ fn transcript_enabled(state: &AppState) -> bool {
     }
 }
 
-fn transcript_audio_enabled(state: &AppState) -> bool {
-    match state.settings.load_local_original_audio_recording_enabled() {
+fn transcript_audio_enabled(settings: &SettingsStore) -> bool {
+    match settings.load_local_original_audio_recording_enabled() {
         Ok(enabled) => enabled,
         Err(_) => {
             sayall_windows::gatt_note(
@@ -3663,8 +3663,8 @@ fn transcript_audio_enabled(state: &AppState) -> bool {
     }
 }
 
-fn transcript_allowed_applications(state: &AppState) -> Vec<AllowedTranscriptApplication> {
-    match state.settings.load_local_transcript_allowed_applications() {
+fn transcript_allowed_applications(settings: &SettingsStore) -> Vec<AllowedTranscriptApplication> {
+    match settings.load_local_transcript_allowed_applications() {
         Ok(allowed) => allowed,
         Err(_) => {
             sayall_windows::gatt_note(
@@ -3675,21 +3675,34 @@ fn transcript_allowed_applications(state: &AppState) -> Vec<AllowedTranscriptApp
     }
 }
 
-fn transcript_snapshot(state: &AppState) -> transcripts::TranscriptHistorySnapshot {
-    state.transcripts.snapshot(
-        transcript_enabled(state),
-        transcript_audio_enabled(state),
-        &transcript_allowed_applications(state),
+fn transcript_snapshot_from_stores(
+    settings: &SettingsStore,
+    transcripts: &transcripts::TranscriptStore,
+) -> transcripts::TranscriptHistorySnapshot {
+    transcripts.snapshot(
+        transcript_enabled(settings),
+        transcript_audio_enabled(settings),
+        &transcript_allowed_applications(settings),
     )
+}
+
+fn transcript_snapshot(state: &AppState) -> transcripts::TranscriptHistorySnapshot {
+    transcript_snapshot_from_stores(&state.settings, &state.transcripts)
 }
 
 // ---- 回眸本地历史 ----
 
 #[tauri::command]
-fn get_transcript_history(
+async fn get_transcript_history(
     state: tauri::State<'_, AppState>,
-) -> transcripts::TranscriptHistorySnapshot {
-    transcript_snapshot(&state)
+) -> Result<transcripts::TranscriptHistorySnapshot, String> {
+    let settings = state.settings.clone();
+    let transcripts = Arc::clone(&state.transcripts);
+    tauri::async_runtime::spawn_blocking(move || {
+        transcript_snapshot_from_stores(&settings, &transcripts)
+    })
+    .await
+    .map_err(|_| "读取回眸记录失败，请稍后重试。".to_owned())
 }
 
 #[tauri::command]
@@ -3702,7 +3715,7 @@ fn set_transcript_history_enabled(
         .save_local_transcript_history_enabled(enabled)
         .map_err(|_| "保存回眸设置失败，请稍后重试".to_owned())?;
     state.platform.set_transcript_capture_enabled(enabled);
-    let audio_enabled = transcript_audio_enabled(&state);
+    let audio_enabled = transcript_audio_enabled(&state.settings);
     state
         .platform
         .set_transcript_audio_recording_enabled(audio_enabled);
@@ -3727,7 +3740,7 @@ fn set_transcript_audio_recording_enabled(
         ));
         return Err("保存原始录音设置失败，请稍后重试".to_owned());
     }
-    let saved_enabled = transcript_audio_enabled(&state);
+    let saved_enabled = transcript_audio_enabled(&state.settings);
     state
         .platform
         .set_transcript_audio_recording_enabled(saved_enabled);
@@ -3770,7 +3783,7 @@ async fn add_transcript_allowed_application(
         .transcript_allowlist_lock
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut allowed = transcript_allowed_applications(&state);
+    let mut allowed = transcript_allowed_applications(&state.settings);
     let mut entry = resolved.clone().into_allowed(&name);
     let mut remaining = Vec::with_capacity(allowed.len() + 1);
     for application in allowed.drain(..) {
@@ -3797,7 +3810,7 @@ async fn add_transcript_allowed_application(
     }
     state
         .platform
-        .set_transcript_allowed_applications(transcript_allowed_applications(&state));
+        .set_transcript_allowed_applications(transcript_allowed_applications(&state.settings));
     sayall_windows::gatt_note(
         "transcript_settings action=add_allowed_application phase=completed result=passed"
             .to_owned(),
@@ -3823,7 +3836,7 @@ fn remove_transcript_allowed_application(
         .transcript_allowlist_lock
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut allowed = transcript_allowed_applications(&state);
+    let mut allowed = transcript_allowed_applications(&state.settings);
     let removed_entry = allowed
         .iter()
         .find(|application| application.identity_hash == identity_hash)
@@ -3852,7 +3865,7 @@ fn remove_transcript_allowed_application(
     }
     state
         .platform
-        .set_transcript_allowed_applications(transcript_allowed_applications(&state));
+        .set_transcript_allowed_applications(transcript_allowed_applications(&state.settings));
     if state
         .transcripts
         .delete_application_identity(&identity_hashes)
@@ -5907,7 +5920,9 @@ pub fn run() {
                 },
             ));
             let recording_app = app.handle().clone();
+            let recording_store = Arc::clone(&transcript_store);
             platform.set_transcript_audio_recording_finished_sink(Arc::new(move |session_id| {
+                recording_store.invalidate_snapshot_cache();
                 let _ = recording_app.emit(
                     "transcript-recording-finished",
                     transcripts::TranscriptRecordingFinishedEvent { session_id },
@@ -5966,6 +5981,8 @@ pub fn run() {
                 Arc::clone(&membership_runtime),
             );
 
+            let warm_settings = settings.clone();
+            let warm_transcripts = Arc::clone(&transcript_store);
             app.manage(AppState {
                 platform,
                 settings,
@@ -5980,6 +5997,19 @@ pub fn run() {
                 transcript_allowlist_lock: std::sync::Mutex::new(()),
                 diagnostic_upload,
             });
+            // 首次进入回眸不必等待磁盘扫描：启动稳定后在后台预热一次快照缓存。
+            let _ = std::thread::Builder::new()
+                .name("sayall-reflections-warm".to_owned())
+                .spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let snapshot =
+                        transcript_snapshot_from_stores(&warm_settings, &warm_transcripts);
+                    sayall_windows::gatt_note(format!(
+                        "transcript_archive action=warm phase=completed result=passed records={} recordings={}",
+                        snapshot.records.len(),
+                        snapshot.recordings.len()
+                    ));
+                });
             app.manage(recommendations::RecommendationsState::default());
             // 按键宿主进程（切片 1：骨架/握手/生命周期；钩子迁移见后续切片）：
             // 失败仅记录日志并保持 fail-open，不阻塞启动。

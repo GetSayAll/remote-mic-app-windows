@@ -1065,6 +1065,19 @@ mod tests {
             ("WorkBuddy", "shell:AppsFolder\\com.workbuddy.mac"),
             ("QQ", "C:\\Program Files\\Tencent\\QQNT\\QQ.exe"),
             ("WeChat", "D:\\Apps\\Weixin\\Weixin.exe"),
+            ("QQ音乐", "D:\\Apps\\QQMusic\\QQMusic.exe"),
+            (
+                "腾讯会议",
+                "C:\\Program Files\\Tencent\\WeMeet\\wemeetapp.exe",
+            ),
+            (
+                "腾讯电脑管家截图工具",
+                "C:\\Program Files\\Tencent\\PCManager\\qmcapture64.exe",
+            ),
+            (
+                "微信输入法",
+                "C:\\Program Files\\Tencent\\WeType\\WeType.exe",
+            ),
         ] {
             assert!(
                 transcript_application_target_is_excluded(name, target),
@@ -1081,6 +1094,15 @@ mod tests {
             (
                 "Notepad",
                 "C:\\Users\\qq\\AppData\\Local\\Programs\\Notepad\\notepad.exe",
+            ),
+            (
+                "Feishu",
+                "C:\\Users\\hd838\\AppData\\Local\\Feishu\\Feishu.exe",
+            ),
+            ("DingTalk", "shell:AppsFolder\\DingTalk"),
+            (
+                "DimAgent",
+                "C:\\Users\\hd838\\AppData\\Local\\Programs\\DimAgent\\DimAgent.exe",
             ),
         ] {
             assert!(
