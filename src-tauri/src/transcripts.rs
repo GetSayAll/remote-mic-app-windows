@@ -289,11 +289,24 @@ impl TranscriptStore {
         audio_enabled: bool,
         allowed: &[AllowedTranscriptApplication],
     ) -> TranscriptHistorySnapshot {
+        let allowed = sanitize_allowed_transcript_applications(allowed.to_vec());
+        if !enabled || allowed.is_empty() {
+            // 关闭或还没有允许的 App：不扫描旧归档与录音目录（旧数据保留但不显示），
+            // 避免首屏被大量历史文件/录音 manifest 拖慢。
+            return build_snapshot(
+                enabled,
+                audio_enabled,
+                Vec::new(),
+                Vec::new(),
+                &allowed,
+                None,
+            );
+        }
         match self.load_all() {
             Ok(records) => {
                 let recordings = self.load_recordings();
                 let mut snapshot =
-                    build_snapshot(enabled, audio_enabled, records, recordings, allowed, None);
+                    build_snapshot(enabled, audio_enabled, records, recordings, &allowed, None);
                 self.attach_icons(&mut snapshot);
                 snapshot
             }
@@ -304,7 +317,7 @@ impl TranscriptStore {
                     audio_enabled,
                     Vec::new(),
                     Vec::new(),
-                    allowed,
+                    &allowed,
                     Some(error),
                 );
                 self.attach_icons(&mut snapshot);
@@ -1497,6 +1510,27 @@ mod tests {
             .delete_application_identity(&[primary_identity, legacy_identity])
             .unwrap());
         assert!(store.load_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn snapshot_skips_archive_scan_when_disabled_or_without_allowed_apps() {
+        let root = TempRoot::new("skip-archive-scan");
+        let store = TranscriptStore::new(root.path.join("v1"));
+        // 归档根故意放成普通文件：如果进扫描会得到 archive_error。
+        fs::write(store.root(), b"not a directory").unwrap();
+        let allowed = allowed_for(&application_key("chrome.exe", "Chrome"), "Chrome");
+
+        let disabled_empty = store.snapshot(false, false, &[]);
+        assert!(disabled_empty.archive_error.is_none());
+        assert_eq!(disabled_empty.total_count, 0);
+        let disabled_allowed = store.snapshot(false, false, &[allowed.clone()]);
+        assert!(disabled_allowed.archive_error.is_none());
+        assert_eq!(disabled_allowed.applications.len(), 1);
+        assert_eq!(disabled_allowed.applications[0].count, 0);
+        let enabled_no_allowed = store.snapshot(true, false, &[]);
+        assert!(enabled_no_allowed.archive_error.is_none());
+        assert_eq!(enabled_no_allowed.total_count, 0);
+        assert!(enabled_no_allowed.applications.is_empty());
     }
 
     #[test]
