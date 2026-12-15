@@ -34,10 +34,11 @@
 1. 保持「记录回眸」开启，查看页面。
 2. 点「添加 App」，确认弹出「并非所有应用都能记录文字」；点「取消」，确认没有打开选择器。
 3. 再点「添加 App」→「继续添加」，在应用选择器里选择记事本并确认。
-4. 在记事本做一次语音（需先添加允许后再执行用例二）。
-5. 再次打开「添加 App」选择器：确认本机扫描列表里没有微信、企业微信、WorkBuddy、QQ、腾讯系等受限应用；点「程序选择」打开系统文件选择器，确认其中不显示 `WorkBuddy.lnk`、`WeChat.exe` 等受限应用；若在文件名框直接输入受限程序的完整路径并打开，确认不能加入并提示「回眸不支持记录这个应用，请选择其他应用。」。文件选择器打开期间，确认主窗口保持响应、不出现「未响应」。
-6. 点记事本应用按钮右侧 ×，查看确认框「从回眸中删除 记事本？」，先取消，再确认。
-7. 允许列表清空后查看页面。
+4. 用「程序选择」选择带独立启动器入口的应用（如 Qoder 快捷方式或 `Qoder Launcher.exe`），确认加入后条目显示真实应用名（`Qoder`），不出现 `Qoder Launcher`。
+5. 在记事本做一次语音（需先添加允许后再执行用例二）。
+6. 再次打开「添加 App」选择器：确认本机扫描列表里没有微信、企业微信、WorkBuddy、QQ、腾讯系等受限应用；点「程序选择」打开系统文件选择器，确认其中不显示 `WorkBuddy.lnk`、`WeChat.exe` 等受限应用；若在文件名框直接输入受限程序的完整路径并打开，确认不能加入并提示「回眸不支持记录这个应用，请选择其他应用。」。文件选择器打开期间，确认主窗口保持响应、不出现「未响应」。
+7. 点记事本应用按钮右侧 ×，查看确认框「从回眸中删除 记事本？」，先取消，再确认。
+8. 允许列表清空后查看页面。
 
 预期：
 
@@ -47,6 +48,7 @@
 - 未添加的 App 说话不产生文字记录与录音（日志 `transcript_capture action=begin ... result=skipped reason=not_allowed` 或 `reason=no_allowed_applications`，录音 `transcript_recording ... skipped reason=not_allowed`）。
 - 受限应用（微信、企业微信、WorkBuddy、QQ、腾讯系等）不能选择：本机扫描列表不显示，系统文件选择器也过滤掉它们；直接输入路径等绕过方式命中时提示「回眸不支持记录这个应用，请选择其他应用。」；旧配置/导入中的受限允许项会被清洗；按键页、组合动作页与聚焦页面的应用选择仍可选择这些应用。
 - 程序选择使用系统文件选择器时采用异步调用，等待选择期间主窗口不阻塞、不出现「未响应」；取消或选择后立即恢复。
+- 启动器快捷方式/启动器 exe 解析为真实应用的 AUMID 与可执行文件身份；旧配置里误加的启动器条目（显示名带 `Launcher`、身份为启动器 exe）启动时自动修正，日志 `transcript_settings action=repair_allowed_applications phase=completed result=passed changed=true`，修正后原 Qoder 历史记录可见。
 - 移除 App 前确认文案为「这个应用的所有文字和原始录音都会移到回收站，包括之前的记录。之后不再保存新记录。」；确认后该 App 的文字目录与关联录音进入回收站，其他 App 不受影响；重新添加后从空记录开始。
 - 升级场景：旧 `settings.json`（`schema_version < 8`，回眸曾开启）首次启动后迁为关闭 + 空允许列表，日志 `SETTINGS TRANSCRIPT_POLICY phase=migrated result=default_off`；磁盘旧记录保留但页面不显示；可先开启「记录回眸」（保持允许列表为空）用「全部删除」清理，或添加 App 后查看该 App 旧记录。
 - 导入旧版个性化配置（缺少允许列表字段）后允许列表为空（默认拒绝）。
@@ -144,6 +146,7 @@
 
 预期：
 
+- 语音结束后焦点短暂不可读（如 `no_focus`、UIA 超时）继续重试到总超时，不立即按「仅录音」取消；日志 `transcript_capture action=read ... result=retry reason=no_focus`，最终仍无文字才 `action=cancel ... reason=timeout`。
 - 记录文字是本次说出的短句，不是「发送消息...」「Message...」等输入框占位文案。
 - 原始录音可播放，内容与文字对应；不改写旧草稿之外的内容。
 - 日志出现 `transcript_capture action=change ... result=cleared reason=placeholder_or_empty` 或 `reason=returned_to_baseline`，随后 `action=save ... reason=cleared_after_candidate`；`chars` 为实际听写长度。

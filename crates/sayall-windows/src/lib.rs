@@ -105,7 +105,9 @@ pub use transcript_capture::{
     UnsupportedSnapshotProvider,
 };
 #[cfg(windows)]
-pub use transcript_capture_windows::resolve_transcript_application;
+pub use transcript_capture_windows::{
+    repair_transcript_allowed_applications, resolve_transcript_application,
+};
 
 /// 非 Windows 平台不提供应用选择器解析（仿真/单元测试不需要）。
 #[cfg(not(windows))]
@@ -114,6 +116,13 @@ pub fn resolve_transcript_application(
     _fallback_name: &str,
 ) -> Result<ResolvedTranscriptApplication, String> {
     Err("应用选择仅在 Windows 上可用".to_owned())
+}
+
+#[cfg(not(windows))]
+pub fn repair_transcript_allowed_applications(
+    applications: Vec<sayall_core::AllowedTranscriptApplication>,
+) -> Vec<sayall_core::AllowedTranscriptApplication> {
+    applications
 }
 
 /// 本次开机的引导类型与「快速启动」开关状态（只读取证，2026-10-20）。

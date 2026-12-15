@@ -5464,7 +5464,7 @@ pub fn run() {
             if let Err(error) = settings.restore_onboarding_staged_binding("startup_recovery") {
                 eprintln!("{error}");
             }
-            let saved_settings = match settings.load() {
+            let mut saved_settings = match settings.load() {
                 Ok(settings) => {
                     sayall_windows::gatt_note(
                         "settings feature=application action=load phase=completed terminal_result=passed".to_owned(),
@@ -5928,6 +5928,31 @@ pub fn run() {
                     transcripts::TranscriptRecordingFinishedEvent { session_id },
                 );
             }));
+            let repaired_allowed = sayall_windows::repair_transcript_allowed_applications(
+                saved_settings.local_transcript_allowed_applications.clone(),
+            );
+            if repaired_allowed != saved_settings.local_transcript_allowed_applications {
+                match settings.save_local_transcript_allowed_applications(repaired_allowed.clone()) {
+                    Ok(()) => {
+                        saved_settings.local_transcript_allowed_applications = repaired_allowed;
+                        sayall_windows::gatt_note(
+                            "transcript_settings action=repair_allowed_applications phase=completed result=passed changed=true"
+                                .to_owned(),
+                        );
+                    }
+                    Err(_) => {
+                        sayall_windows::gatt_note(
+                            "transcript_settings action=repair_allowed_applications phase=completed result=failed reason=settings_save_failed"
+                                .to_owned(),
+                        );
+                    }
+                }
+            } else {
+                sayall_windows::gatt_note(
+                    "transcript_settings action=repair_allowed_applications phase=completed result=passed changed=false"
+                        .to_owned(),
+                );
+            }
             platform.set_transcript_capture_enabled(
                 saved_settings.local_transcript_history_enabled,
             );

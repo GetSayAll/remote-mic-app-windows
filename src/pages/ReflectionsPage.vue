@@ -908,10 +908,10 @@ onUnmounted(() => {
                           <path d="m5 12 4.2 4.2L19 6.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                         <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path d="M10.4 4.2h5.2l3.6 3.6v5.4a1.7 1.7 0 0 1-1.7 1.7h-7.1a1.7 1.7 0 0 1-1.7-1.7V5.9a1.7 1.7 0 0 1 1.7-1.7Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>
-                          <path d="M15.6 4.2v3.6h3.6" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>
-                          <path d="M6.9 8.8h5.3l3.6 3.6v5.9a1.7 1.7 0 0 1-1.7 1.7H6.9a1.7 1.7 0 0 1-1.7-1.7v-7.8a1.7 1.7 0 0 1 1.7-1.7Z" fill="var(--reflections-canvas)" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>
-                          <path d="M12.2 8.8v3.6h3.6" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>
+                          <path d="M10.0 1.9h6.3l4.3 4.6v7.0a2.2 2.2 0 0 1-2.2 2.2h-8.4a2.2 2.2 0 0 1-2.2-2.2V4.1a2.2 2.2 0 0 1 2.2-2.2Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                          <path d="M16.3 1.9v4.6h4.3" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                          <path d="M6.2 7.8h6.0l4.3 4.6v7.7a2.2 2.2 0 0 1-2.2 2.2H6.2a2.2 2.2 0 0 1-2.2-2.2v-10.1a2.2 2.2 0 0 1 2.2-2.2Z" fill="var(--reflections-canvas)" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                          <path d="M12.2 7.8v4.6h4.3" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
                         </svg>
                       </button>
                       <template v-if="recordingFor(entry.record)">
@@ -923,11 +923,11 @@ onUnmounted(() => {
                           @click="togglePlayback(entry.record)"
                         >
                           <svg v-if="playingSessionId === entry.record.sessionId && !playbackPaused" viewBox="0 0 24 24" aria-hidden="true">
-                            <rect x="6.6" y="5" width="4.1" height="14" rx="1.3" fill="currentColor"/>
-                            <rect x="13.3" y="5" width="4.1" height="14" rx="1.3" fill="currentColor"/>
+                            <rect x="5.8" y="4.9" width="4.7" height="14.2" rx="1.3" fill="currentColor"/>
+                            <rect x="13.5" y="4.9" width="4.7" height="14.2" rx="1.3" fill="currentColor"/>
                           </svg>
                           <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M8 5.4c0-.8.9-1.3 1.6-.9l9.2 6.6c.6.4.6 1.3 0 1.8l-9.2 6.6c-.7.4-1.6-.1-1.6-.9V5.4Z" fill="currentColor"/>
+                            <path d="M5.75 5.69c0-.76 1.07-1.25 1.91-.85l11 6.3c.72.38.72 1.24 0 1.72l-11 6.3c-.84.39-1.91-.1-1.91-.86V5.69Z" fill="currentColor"/>
                           </svg>
                         </button>
                         <button
@@ -939,7 +939,7 @@ onUnmounted(() => {
                           @click="stopPlayback"
                         >
                           <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <rect x="5.2" y="5.2" width="13.6" height="13.6" rx="2.2" fill="currentColor"/>
+                            <rect x="4.7" y="4.7" width="14.6" height="14.6" rx="2.4" fill="currentColor"/>
                           </svg>
                         </button>
                         <button
@@ -950,8 +950,8 @@ onUnmounted(() => {
                           @click="exportRecording(entry.record)"
                         >
                           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                            <path d="M9.4 7.4H7.7A2.7 2.7 0 0 0 5 10.1v6.9a2.7 2.7 0 0 0 2.7 2.7h8.6a2.7 2.7 0 0 0 2.7-2.7v-6.9a2.7 2.7 0 0 0-2.7-2.7h-1.7" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
-                            <path d="M12 15V4.7M8.8 7.9 12 4.7l3.2 3.2" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
+                            <path d="M9.6 7.3H8.2A2.8 2.8 0 0 0 5.4 10.1v7.9A2.8 2.8 0 0 0 8.2 20.8h7.6A2.8 2.8 0 0 0 18.6 18v-7.9A2.8 2.8 0 0 0 15.8 7.3h-1.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                            <path d="M12 15.8V3.2M8.5 6.7 12 3.2l3.5 3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
                           </svg>
                         </button>
                       </template>
@@ -963,7 +963,7 @@ onUnmounted(() => {
                         @click="openDelete({ kind: 'record', record: entry.record })"
                       >
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path d="M9.5 7.3V5.9a1.6 1.6 0 0 1 1.6-1.6h1.8a1.6 1.6 0 0 1 1.6 1.6v1.4M4.8 7.3h14.4M6.5 7.3l.7 10.8a1.8 1.8 0 0 0 1.8 1.7h6a1.8 1.8 0 0 0 1.8-1.7l.7-10.8M9.8 10.8v5.5M12 10.8v5.5M14.2 10.8v5.5" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
+                          <path d="M9.4 6.7V5.2a1.6 1.6 0 0 1 1.6-1.6h2a1.6 1.6 0 0 1 1.6 1.6v1.5M4.2 6.7h15.6M6.1 6.7l.8 12a2 2 0 0 0 2 1.9h6.2a2 2 0 0 0 2-1.9l.8-12M9.7 10.4v7.8M12 10.4v7.8M14.3 10.4v7.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                       </button>
                     </span>
@@ -1001,11 +1001,11 @@ onUnmounted(() => {
                         @click="toggleRecordingPlayback(entry.recording)"
                       >
                         <svg v-if="playingSessionId === entry.recording.sessionId && !playbackPaused" viewBox="0 0 24 24" aria-hidden="true">
-                          <rect x="6.6" y="5" width="4.1" height="14" rx="1.3" fill="currentColor"/>
-                          <rect x="13.3" y="5" width="4.1" height="14" rx="1.3" fill="currentColor"/>
+                          <rect x="5.8" y="4.9" width="4.7" height="14.2" rx="1.3" fill="currentColor"/>
+                          <rect x="13.5" y="4.9" width="4.7" height="14.2" rx="1.3" fill="currentColor"/>
                         </svg>
                         <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M8 5.4c0-.8.9-1.3 1.6-.9l9.2 6.6c.6.4.6 1.3 0 1.8l-9.2 6.6c-.7.4-1.6-.1-1.6-.9V5.4Z" fill="currentColor"/>
+                          <path d="M5.75 5.69c0-.76 1.07-1.25 1.91-.85l11 6.3c.72.38.72 1.24 0 1.72l-11 6.3c-.84.39-1.91-.1-1.91-.86V5.69Z" fill="currentColor"/>
                         </svg>
                       </button>
                       <button
@@ -1017,7 +1017,7 @@ onUnmounted(() => {
                         @click="stopPlayback"
                       >
                         <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <rect x="5.2" y="5.2" width="13.6" height="13.6" rx="2.2" fill="currentColor"/>
+                          <rect x="4.7" y="4.7" width="14.6" height="14.6" rx="2.4" fill="currentColor"/>
                         </svg>
                       </button>
                       <button
@@ -1028,8 +1028,8 @@ onUnmounted(() => {
                         @click="exportRecordingAsset(entry.recording)"
                       >
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path d="M9.4 7.4H7.7A2.7 2.7 0 0 0 5 10.1v6.9a2.7 2.7 0 0 0 2.7 2.7h8.6a2.7 2.7 0 0 0 2.7-2.7v-6.9a2.7 2.7 0 0 0-2.7-2.7h-1.7" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
-                          <path d="M12 15V4.7M8.8 7.9 12 4.7l3.2 3.2" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
+                          <path d="M9.6 7.3H8.2A2.8 2.8 0 0 0 5.4 10.1v7.9A2.8 2.8 0 0 0 8.2 20.8h7.6A2.8 2.8 0 0 0 18.6 18v-7.9A2.8 2.8 0 0 0 15.8 7.3h-1.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                          <path d="M12 15.8V3.2M8.5 6.7 12 3.2l3.5 3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                       </button>
                       <button
@@ -1040,7 +1040,7 @@ onUnmounted(() => {
                         @click="openDelete({ kind: 'recording', recording: entry.recording })"
                       >
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path d="M9.5 7.3V5.9a1.6 1.6 0 0 1 1.6-1.6h1.8a1.6 1.6 0 0 1 1.6 1.6v1.4M4.8 7.3h14.4M6.5 7.3l.7 10.8a1.8 1.8 0 0 0 1.8 1.7h6a1.8 1.8 0 0 0 1.8-1.7l.7-10.8M9.8 10.8v5.5M12 10.8v5.5M14.2 10.8v5.5" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
+                          <path d="M9.4 6.7V5.2a1.6 1.6 0 0 1 1.6-1.6h2a1.6 1.6 0 0 1 1.6 1.6v1.5M4.2 6.7h15.6M6.1 6.7l.8 12a2 2 0 0 0 2 1.9h6.2a2 2 0 0 0 2-1.9l.8-12M9.7 10.4v7.8M12 10.4v7.8M14.3 10.4v7.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                       </button>
                     </span>

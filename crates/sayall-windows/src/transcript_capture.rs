@@ -342,6 +342,7 @@ struct Active {
     deadline: Option<Instant>,
     last_shape: Option<TextChangeShape>,
     cleared_reads: usize,
+    last_read_error: Option<SnapshotError>,
 }
 
 pub struct TranscriptCaptureRuntime {
@@ -812,6 +813,7 @@ fn run_worker(
             }
             match provider.read(&session.baseline.focus_id) {
                 Ok(current) => {
+                    session.last_read_error = None;
                     if !current.safe || current.focus_id != session.baseline.focus_id {
                         settle_active(&mut active, &sink, &allowed, "destination_changed");
                         continue;
@@ -935,19 +937,38 @@ fn run_worker(
                     }
                 }
                 Err(
-                    SnapshotError::FocusChanged
+                    error @ (SnapshotError::FocusChanged
                     | SnapshotError::PasswordField
                     | SnapshotError::TargetDisabled
                     | SnapshotError::UnsupportedControlType
-                    | SnapshotError::UnsafeSemantics,
+                    | SnapshotError::UnsafeSemantics),
                 ) => {
+                    log(&format!(
+                        "transcript_capture action=read phase=completed result=terminal reason={} generation={} application_key={}",
+                        error.as_str(),
+                        session.generation,
+                        session.baseline.application_key,
+                    ));
                     settle_active(&mut active, &sink, &allowed, "destination_changed");
                 }
-                Err(SnapshotError::UiaTimeout | SnapshotError::Unavailable) => {
-                    // 单次读取失败不立刻放弃；总超时会收尾。
-                    log("transcript_capture action=read phase=completed result=retry reason=uia_unavailable");
+                Err(error) if is_transient_read_error(error) => {
+                    if session.last_read_error != Some(error) {
+                        log(&format!(
+                            "transcript_capture action=read phase=completed result=retry reason={} generation={} application_key={}",
+                            error.as_str(),
+                            session.generation,
+                            session.baseline.application_key,
+                        ));
+                        session.last_read_error = Some(error);
+                    }
                 }
                 Err(error) => {
+                    log(&format!(
+                        "transcript_capture action=read phase=completed result=terminal reason={} generation={} application_key={}",
+                        error.as_str(),
+                        session.generation,
+                        session.baseline.application_key,
+                    ));
                     settle_active(&mut active, &sink, &allowed, error.as_str());
                 }
             }
@@ -983,7 +1004,15 @@ fn activate(pending: &mut Option<Pending>, active: &mut Option<Active>, timings:
         deadline,
         last_shape: None,
         cleared_reads: 0,
+        last_read_error: None,
     });
+}
+
+fn is_transient_read_error(error: SnapshotError) -> bool {
+    matches!(
+        error,
+        SnapshotError::UiaTimeout | SnapshotError::Unavailable | SnapshotError::NoFocus
+    )
 }
 
 /// 输入框被发送/清空后的读数。占位文案（例如「发送消息...」）不是用户听写内容，
@@ -1167,6 +1196,7 @@ mod tests {
         icon_png: Option<Vec<u8>>,
         snapshot_error: Option<SnapshotError>,
         read_error: Option<SnapshotError>,
+        pending_read_errors: std::collections::VecDeque<SnapshotError>,
         reads: usize,
     }
 
@@ -1192,6 +1222,9 @@ mod tests {
 
         fn read(&self, focus_id: &str) -> Result<CaptureText, SnapshotError> {
             let mut state = self.state.lock().unwrap();
+            if let Some(error) = state.pending_read_errors.pop_front() {
+                return Err(error);
+            }
             if let Some(error) = state.read_error {
                 return Err(error);
             }
@@ -1374,6 +1407,18 @@ mod tests {
     }
 
     #[test]
+    fn retries_transient_no_focus_before_saving_text() {
+        let (runtime, state, receiver) = fake_runtime("原文", "原文新增");
+        state.lock().unwrap().pending_read_errors =
+            std::collections::VecDeque::from([SnapshotError::NoFocus, SnapshotError::NoFocus]);
+        runtime.begin_pending(1_000);
+        runtime.bind_session("session-1".to_owned());
+        runtime.finish_session(2_000);
+        let captured = wait_for_capture(&receiver).expect("capture after transient no_focus");
+        assert_eq!(captured.text, "新增");
+    }
+
+    #[test]
     fn cancels_when_destination_changes_before_any_candidate() {
         let (runtime, state, receiver) = fake_runtime("原文", "原文");
         runtime.begin_pending(1_000);
@@ -1546,6 +1591,7 @@ mod tests {
             deadline: Some(Instant::now()),
             last_shape: None,
             cleared_reads: 0,
+            last_read_error: None,
         });
         settle_active(&mut active, &sink, &allow, "stable");
         assert!(active.is_none());

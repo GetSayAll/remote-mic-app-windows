@@ -191,8 +191,8 @@ impl SnapshotProvider for WindowsSnapshotProvider {
     fn read(&self, focus_id: &str) -> Result<CaptureText, SnapshotError> {
         let expected_focus = focus_id.to_owned();
         let result = with_automation_timeout(self.timeout, move |automation| {
-            let element = unsafe { automation.GetFocusedElement() }
-                .map_err(|_| SnapshotError::FocusChanged)?;
+            let element =
+                unsafe { automation.GetFocusedElement() }.map_err(|_| SnapshotError::NoFocus)?;
             let focus = read_focus(&element)?;
             if focus.focus_id != expected_focus {
                 return Err(SnapshotError::FocusChanged);
@@ -884,12 +884,344 @@ fn ensure_transcript_application_allowed<'a>(
     }
 }
 
+fn display_name_looks_like_launcher(name: &str) -> bool {
+    let trimmed = name.trim().to_lowercase();
+    trimmed == "launcher"
+        || trimmed.ends_with(" launcher")
+        || trimmed.ends_with("_launcher")
+        || trimmed.ends_with("-launcher")
+        || trimmed.ends_with("启动器")
+}
+
+fn executable_name_looks_like_launcher(path: &str) -> bool {
+    let stem = Path::new(path)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    display_name_looks_like_launcher(stem)
+}
+
+#[cfg(windows)]
+fn registry_string(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: &str,
+) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_SZ,
+    };
+
+    let subkey_wide: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+    let mut key = HKEY::default();
+    if unsafe { RegOpenKeyExW(root, PCWSTR(subkey_wide.as_ptr()), None, KEY_READ, &mut key) }.0 != 0
+    {
+        return None;
+    }
+    let name_wide: Vec<u16> = value_name.encode_utf16().chain(Some(0)).collect();
+    let mut buffer = [0u16; 1024];
+    let mut size = std::mem::size_of_val(&buffer) as u32;
+    let mut kind = windows::Win32::System::Registry::REG_VALUE_TYPE::default();
+    let result = unsafe {
+        RegQueryValueExW(
+            key,
+            PCWSTR(name_wide.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    if result.0 != 0 || kind != REG_SZ || size < 2 {
+        return None;
+    }
+    Some(
+        String::from_utf16_lossy(&buffer[..(size as usize / 2).saturating_sub(1)])
+            .trim()
+            .to_owned(),
+    )
+}
+
+/// 启动器类入口（如 `Qoder Launcher.exe`）背后真正接收输入的应用：
+/// 从公开卸载表项取安装目录，再按显示名找同名 exe。
+#[cfg(windows)]
+fn installed_executable_for_app_name(app_name: &str) -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_READ,
+    };
+
+    let wanted = app_name.trim().to_lowercase();
+    if wanted.is_empty() || display_name_looks_like_launcher(&wanted) {
+        return None;
+    }
+    let roots = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE];
+    let bases = [
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    ];
+    for root in roots {
+        for base in bases {
+            let base_wide: Vec<u16> = base.encode_utf16().chain(Some(0)).collect();
+            let mut key = HKEY::default();
+            if unsafe {
+                RegOpenKeyExW(
+                    root,
+                    windows::core::PCWSTR(base_wide.as_ptr()),
+                    None,
+                    KEY_READ,
+                    &mut key,
+                )
+            }
+            .0 != 0
+            {
+                continue;
+            }
+            let mut index = 0u32;
+            loop {
+                let mut name_buf = [0u16; 260];
+                let mut len = name_buf.len() as u32;
+                let result = unsafe {
+                    RegEnumKeyExW(
+                        key,
+                        index,
+                        Some(PWSTR(name_buf.as_mut_ptr())),
+                        &mut len,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                if result == ERROR_NO_MORE_ITEMS || result.0 != 0 {
+                    break;
+                }
+                index += 1;
+                let entry = String::from_utf16_lossy(&name_buf[..len as usize]);
+                let subkey = format!("{base}\\{entry}");
+                let display_name =
+                    registry_string(root, &subkey, "DisplayName").unwrap_or_default();
+                let lower_display = display_name.trim().to_lowercase();
+                let matches = lower_display == wanted
+                    || lower_display.strip_prefix(&wanted).is_some_and(|rest| {
+                        rest.starts_with(' ') || rest.starts_with('-') || rest.starts_with('(')
+                    });
+                if !matches {
+                    continue;
+                }
+                let install_location =
+                    registry_string(root, &subkey, "InstallLocation").unwrap_or_default();
+                let display_icon =
+                    registry_string(root, &subkey, "DisplayIcon").unwrap_or_default();
+                let uninstall =
+                    registry_string(root, &subkey, "UninstallString").unwrap_or_default();
+                let mut directories = Vec::new();
+                let install = install_location.trim().trim_matches('"');
+                if !install.is_empty() {
+                    let dir = Path::new(install);
+                    if dir.is_dir() {
+                        directories.push(dir.to_path_buf());
+                    }
+                }
+                for raw in [display_icon.as_str(), uninstall.as_str()] {
+                    let mut text = raw.trim().trim_matches('"').to_owned();
+                    if let Some(comma) = text.rfind(',') {
+                        if text[comma + 1..].trim().chars().all(|c| c.is_ascii_digit()) {
+                            text.truncate(comma);
+                        }
+                    }
+                    let text = text.trim().trim_matches('"');
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let path = Path::new(text);
+                    if path.is_file() {
+                        if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+                            directories.push(parent.to_path_buf());
+                        }
+                    } else if path.is_dir() {
+                        directories.push(path.to_path_buf());
+                    }
+                }
+                for dir in directories {
+                    let direct = dir.join(format!("{}.exe", app_name.trim()));
+                    if direct.is_file() {
+                        unsafe {
+                            let _ = RegCloseKey(key);
+                        }
+                        return Some(direct.to_string_lossy().into_owned());
+                    }
+                    if let Ok(entries) = std::fs::read_dir(&dir) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if !path.is_file() {
+                                continue;
+                            }
+                            let is_exe = path
+                                .extension()
+                                .and_then(|value| value.to_str())
+                                .is_some_and(|value| value.eq_ignore_ascii_case("exe"));
+                            let stem = path
+                                .file_stem()
+                                .and_then(|value| value.to_str())
+                                .unwrap_or_default();
+                            if is_exe && stem.eq_ignore_ascii_case(app_name.trim()) {
+                                unsafe {
+                                    let _ = RegCloseKey(key);
+                                }
+                                return Some(path.to_string_lossy().into_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            unsafe {
+                let _ = RegCloseKey(key);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_registered_transcript_application(
+    target: &str,
+    fallback_name: &str,
+) -> Result<ResolvedTranscriptApplication, String> {
+    let aumid = target
+        .strip_prefix(crate::registered_apps::REGISTERED_PREFIX)
+        .unwrap_or(target)
+        .to_owned();
+    if aumid.is_empty() {
+        return Err("无法识别这个应用，请重新选择。".to_owned());
+    }
+    let target_exe = crate::registered_apps::resolve_registered_executable_path(target);
+    let running_exes = crate::app_launcher::executables_for_window_aumid(&aumid);
+    let mut preferred_exe = running_exes.first().cloned().or_else(|| target_exe.clone());
+    let fallback_is_launcher = display_name_looks_like_launcher(fallback_name);
+    if preferred_exe
+        .as_deref()
+        .is_some_and(executable_name_looks_like_launcher)
+        && !fallback_name.is_empty()
+        && !fallback_is_launcher
+    {
+        if let Some(install_exe) = installed_executable_for_app_name(fallback_name) {
+            preferred_exe = Some(install_exe);
+        }
+    }
+    let packaged = preferred_exe
+        .as_deref()
+        .is_some_and(looks_packaged_internal_path)
+        || target_exe
+            .as_deref()
+            .is_some_and(looks_packaged_internal_path);
+    let primary_identity = if packaged {
+        aumid.clone()
+    } else if let Some(path) = preferred_exe.as_deref() {
+        path.to_owned()
+    } else {
+        aumid.clone()
+    };
+    let identity_hash = application_identity_hash(&primary_identity);
+    let mut identity_hashes = vec![identity_hash.clone()];
+    for candidate in std::iter::once(aumid.clone())
+        .chain(target_exe.clone())
+        .chain(running_exes.iter().cloned())
+        .chain(preferred_exe.iter().cloned())
+        .chain(std::iter::once(primary_identity.clone()))
+    {
+        let hash = application_identity_hash(&candidate);
+        if !identity_hashes.contains(&hash) {
+            identity_hashes.push(hash);
+        }
+    }
+    let (raw_key_name, display_name, icon_png) = match preferred_exe.as_deref() {
+        Some(path) => {
+            let raw = file_display_name(path)
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| {
+                    Path::new(path)
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| {
+                    if fallback_name.is_empty() {
+                        aumid.clone()
+                    } else {
+                        fallback_name.to_owned()
+                    }
+                });
+            let display = crate::foreground::application_display_name(path)
+                .map(|value| localized_application_name(&value))
+                .unwrap_or_else(|| localized_application_name(&raw));
+            let raw_is_launcher = display_name_looks_like_launcher(&raw);
+            let display_is_launcher = display_name_looks_like_launcher(&display);
+            if (raw_is_launcher || display_is_launcher)
+                && !fallback_name.is_empty()
+                && !fallback_is_launcher
+            {
+                (
+                    fallback_name.to_owned(),
+                    localized_application_name(fallback_name),
+                    icon_png_for_executable(path),
+                )
+            } else {
+                (raw, display, icon_png_for_executable(path))
+            }
+        }
+        None => {
+            let raw = if fallback_name.is_empty() {
+                aumid.clone()
+            } else {
+                fallback_name.to_owned()
+            };
+            let display = localized_application_name(&raw);
+            let icon = application_icon_for_display_name(&display);
+            (raw, display, icon)
+        }
+    };
+    if display_name.trim().is_empty() {
+        return Err("无法识别这个应用，请重新选择。".to_owned());
+    }
+    let mut identifiers: Vec<String> = vec![
+        aumid.clone(),
+        raw_key_name.clone(),
+        display_name.clone(),
+        fallback_name.to_owned(),
+    ];
+    for candidate in std::iter::once(primary_identity.as_str())
+        .chain(target_exe.as_deref())
+        .chain(running_exes.iter().map(String::as_str))
+        .chain(preferred_exe.as_deref())
+    {
+        if let Some(stem) = transcript_path_stem(candidate) {
+            identifiers.push(stem);
+        }
+    }
+    ensure_transcript_application_allowed(identifiers.iter().map(String::as_str))?;
+    Ok(ResolvedTranscriptApplication {
+        identity_hash,
+        identity_hashes,
+        aumid: Some(aumid),
+        application_key: application_key(&primary_identity, &raw_key_name),
+        name: display_name,
+        icon_png,
+    })
+}
+
 /// 把应用选择器的目标（`shell:AppsFolder\<AUMID>` 或 `.exe`/`.lnk` 路径）解析成
 /// 允许列表条目。只读公开 Shell/进程信息，不读取应用私有数据。
 ///
 /// 同一个经典桌面应用从 AppsFolder 添加时可能只给出 AUMID/启动器路径，而回眸
 /// 捕获用的身份是实际进程的 exe 路径（或打包应用的 AUMID）：这里收集候选身份
 /// 哈希并保留窗口 AUMID，运行时按任一候选或前台窗口 AUMID 匹配。
+/// 选了启动器快捷方式/启动器 exe（如 `Qoder Launcher.exe`）时，按快捷方式 AUMID
+/// 或 AppsFolder 同目标条目解析成真实应用身份，避免把启动器当成独立应用。
 pub fn resolve_transcript_application(
     target: &str,
     fallback_name: &str,
@@ -901,105 +1233,38 @@ pub fn resolve_transcript_application(
     let fallback_name = fallback_name.trim();
 
     if crate::registered_apps::is_registered_target(target) {
-        let aumid = target
-            .strip_prefix(crate::registered_apps::REGISTERED_PREFIX)
-            .unwrap_or(target)
-            .to_owned();
-        if aumid.is_empty() {
-            return Err("无法识别这个应用，请重新选择。".to_owned());
-        }
-        let target_exe = crate::registered_apps::resolve_registered_executable_path(target);
-        let running_exes = crate::app_launcher::executables_for_window_aumid(&aumid);
-        let preferred_exe = running_exes.first().cloned().or_else(|| target_exe.clone());
-        let packaged = preferred_exe
-            .as_deref()
-            .is_some_and(looks_packaged_internal_path)
-            || target_exe
-                .as_deref()
-                .is_some_and(looks_packaged_internal_path);
-        let primary_identity = if packaged {
-            aumid.clone()
-        } else if let Some(path) = preferred_exe.as_deref() {
-            path.to_owned()
-        } else {
-            aumid.clone()
-        };
-        let identity_hash = application_identity_hash(&primary_identity);
-        let mut identity_hashes = vec![identity_hash.clone()];
-        for candidate in std::iter::once(aumid.clone())
-            .chain(target_exe.clone())
-            .chain(running_exes.iter().cloned())
-            .chain(std::iter::once(primary_identity.clone()))
-        {
-            let hash = application_identity_hash(&candidate);
-            if !identity_hashes.contains(&hash) {
-                identity_hashes.push(hash);
-            }
-        }
-        let (raw_key_name, display_name, icon_png) = match preferred_exe.as_deref() {
-            Some(path) => {
-                let raw = file_display_name(path)
-                    .filter(|value| !value.trim().is_empty())
-                    .or_else(|| {
-                        Path::new(path)
-                            .file_stem()
-                            .and_then(|stem| stem.to_str())
-                            .map(str::to_owned)
-                    })
-                    .unwrap_or_else(|| {
-                        if fallback_name.is_empty() {
-                            aumid.clone()
-                        } else {
-                            fallback_name.to_owned()
-                        }
-                    });
-                let display = crate::foreground::application_display_name(path)
-                    .map(|value| localized_application_name(&value))
-                    .unwrap_or_else(|| localized_application_name(&raw));
-                (raw, display, icon_png_for_executable(path))
-            }
-            None => {
-                let raw = if fallback_name.is_empty() {
-                    aumid.clone()
+        return resolve_registered_transcript_application(target, fallback_name);
+    }
+
+    let is_shortcut = target.to_ascii_lowercase().ends_with(".lnk");
+    let shortcut_display = if is_shortcut {
+        Path::new(target)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::trim)
+            .filter(|stem| !stem.is_empty())
+    } else {
+        None
+    };
+    if is_shortcut {
+        if let Some(aumid) = crate::registered_apps::shell_item_app_user_model_id(target) {
+            if crate::registered_apps::registered_target_is_installed(&aumid) {
+                let hint = if fallback_name.is_empty()
+                    || display_name_looks_like_launcher(fallback_name)
+                {
+                    shortcut_display.unwrap_or(fallback_name)
                 } else {
-                    fallback_name.to_owned()
+                    fallback_name
                 };
-                let display = localized_application_name(&raw);
-                let icon = application_icon_for_display_name(&display);
-                (raw, display, icon)
-            }
-        };
-        if display_name.trim().is_empty() {
-            return Err("无法识别这个应用，请重新选择。".to_owned());
-        }
-        let mut identifiers: Vec<String> = vec![
-            aumid.clone(),
-            raw_key_name.clone(),
-            display_name.clone(),
-            fallback_name.to_owned(),
-        ];
-        for candidate in std::iter::once(primary_identity.as_str())
-            .chain(target_exe.as_deref())
-            .chain(running_exes.iter().map(String::as_str))
-        {
-            if let Some(stem) = transcript_path_stem(candidate) {
-                identifiers.push(stem);
+                let registered = format!("{}{aumid}", crate::registered_apps::REGISTERED_PREFIX);
+                return resolve_registered_transcript_application(&registered, hint);
             }
         }
-        ensure_transcript_application_allowed(identifiers.iter().map(String::as_str))?;
-        return Ok(ResolvedTranscriptApplication {
-            identity_hash,
-            identity_hashes,
-            aumid: Some(aumid),
-            application_key: application_key(&primary_identity, &raw_key_name),
-            name: display_name,
-            icon_png,
-        });
     }
 
     let mut executable_path = target.to_owned();
     let lower = executable_path.to_ascii_lowercase();
-    if lower.ends_with(".lnk") {
+    if is_shortcut {
         executable_path = crate::app_launcher::resolve_lnk_executable_path(&executable_path)
             .ok_or_else(|| "无法解析这个快捷方式，请直接选择应用的可执行文件。".to_owned())?;
     } else if !lower.ends_with(".exe") {
@@ -1009,7 +1274,26 @@ pub fn resolve_transcript_application(
     if !path.is_absolute() || !path.is_file() {
         return Err("找不到这个应用，请重新选择。".to_owned());
     }
-    let raw_key_name = file_display_name(&executable_path)
+    if let Some((aumid, catalog_name)) =
+        crate::registered_apps::resolve_registered_aumid_for_executable_path(&executable_path)
+    {
+        if crate::registered_apps::registered_target_is_installed(&aumid) {
+            let hint = if catalog_name.trim().is_empty()
+                || display_name_looks_like_launcher(&catalog_name)
+            {
+                if fallback_name.is_empty() || display_name_looks_like_launcher(fallback_name) {
+                    shortcut_display.unwrap_or(fallback_name)
+                } else {
+                    fallback_name
+                }
+            } else {
+                catalog_name.trim()
+            };
+            let registered = format!("{}{aumid}", crate::registered_apps::REGISTERED_PREFIX);
+            return resolve_registered_transcript_application(&registered, hint);
+        }
+    }
+    let raw_display = file_display_name(&executable_path)
         .filter(|value| !value.trim().is_empty())
         .or_else(|| {
             path.file_stem()
@@ -1017,18 +1301,36 @@ pub fn resolve_transcript_application(
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| "未知应用".to_owned());
-    let display_name = crate::foreground::application_display_name(&executable_path)
+    let display = crate::foreground::application_display_name(&executable_path)
         .map(|value| localized_application_name(&value))
-        .unwrap_or_else(|| localized_application_name(&raw_key_name));
+        .unwrap_or_else(|| localized_application_name(&raw_display));
+    let use_fallback_name = (display_name_looks_like_launcher(&raw_display)
+        || display_name_looks_like_launcher(&display))
+        && !fallback_name.is_empty()
+        && !display_name_looks_like_launcher(fallback_name);
+    let raw_key_name = if use_fallback_name {
+        fallback_name.to_owned()
+    } else {
+        raw_display
+    };
+    let display_name = if use_fallback_name {
+        localized_application_name(fallback_name)
+    } else {
+        display
+    };
     let running_aumid = crate::app_launcher::running_process_aumid_for_executable(&executable_path);
     let mut identifiers: Vec<String> = vec![
         raw_key_name.clone(),
         display_name.clone(),
         fallback_name.to_owned(),
     ];
-    for candidate in [target, executable_path.as_str()]
-        .into_iter()
-        .chain(running_aumid.as_deref())
+    for candidate in [
+        target,
+        executable_path.as_str(),
+        shortcut_display.unwrap_or_default(),
+    ]
+    .into_iter()
+    .chain(running_aumid.as_deref())
     {
         if let Some(stem) = transcript_path_stem(candidate) {
             identifiers.push(stem);
@@ -1060,6 +1362,82 @@ pub fn resolve_transcript_application(
         name: display_name,
         icon_png: icon_png_for_executable(&executable_path),
     })
+}
+
+/// 修正旧允许列表里误加进来的启动器条目（例如显示名带 Launcher、用启动器 exe
+/// 作为身份，导致运行中的应用因身份/AUMID 不匹配而无法记录）。只在启动时做一次
+/// 只读 AppsFolder 映射；无法映射的条目原样保留。
+pub fn repair_transcript_allowed_applications(
+    applications: Vec<sayall_core::transcripts::AllowedTranscriptApplication>,
+) -> Vec<sayall_core::transcripts::AllowedTranscriptApplication> {
+    use sayall_core::transcripts::AllowedTranscriptApplication;
+
+    let needed: Vec<&AllowedTranscriptApplication> = applications
+        .iter()
+        .filter(|application| {
+            application.aumid.is_none() || display_name_looks_like_launcher(&application.name)
+        })
+        .collect();
+    if needed.is_empty() {
+        return applications;
+    }
+    let wanted: std::collections::BTreeSet<String> = needed
+        .iter()
+        .flat_map(|application| application.all_identity_hashes().map(str::to_owned))
+        .collect();
+    let catalog = crate::registered_apps::appsfolder_aumids_for_executable_hashes(&wanted);
+    if catalog.is_empty() {
+        return applications;
+    }
+    let original = applications.clone();
+    let mut changed = false;
+    let mut repaired = Vec::with_capacity(applications.len());
+    for application in applications {
+        let needs_repair =
+            application.aumid.is_none() || display_name_looks_like_launcher(&application.name);
+        if needs_repair {
+            if let Some((aumid, catalog_name)) = application
+                .all_identity_hashes()
+                .find_map(|hash| catalog.get(hash).cloned())
+            {
+                let target = format!("{}{aumid}", crate::registered_apps::REGISTERED_PREFIX);
+                let hint = if catalog_name.trim().is_empty()
+                    || display_name_looks_like_launcher(&catalog_name)
+                {
+                    if display_name_looks_like_launcher(&application.name) {
+                        ""
+                    } else {
+                        application.name.as_str()
+                    }
+                } else {
+                    catalog_name.trim()
+                };
+                if let Ok(resolved) = resolve_registered_transcript_application(&target, hint) {
+                    let mut canonical = resolved.into_allowed(hint);
+                    for hash in application.all_identity_hashes() {
+                        if !canonical.matches_identity_hash(hash)
+                            && canonical.identity_hashes.len() < 32
+                        {
+                            canonical.identity_hashes.push(hash.to_owned());
+                        }
+                    }
+                    canonical.identity_hashes.sort();
+                    canonical.identity_hashes.dedup();
+                    if canonical != application {
+                        repaired.push(canonical);
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+        }
+        repaired.push(application);
+    }
+    if changed {
+        repaired
+    } else {
+        original
+    }
 }
 
 #[cfg(test)]
@@ -1183,6 +1561,69 @@ mod tests {
         assert_eq!(localized_application_name("Weixin"), "微信");
         assert_eq!(localized_application_name("WeChat"), "微信");
         assert_eq!(localized_application_name("WorkBuddy"), "WorkBuddy");
+    }
+
+    #[test]
+    fn detects_launcher_display_names() {
+        assert!(display_name_looks_like_launcher("Qoder Launcher"));
+        assert!(display_name_looks_like_launcher("Qoder_Launcher"));
+        assert!(display_name_looks_like_launcher("某应用启动器"));
+        assert!(!display_name_looks_like_launcher("Qoder"));
+        assert!(!display_name_looks_like_launcher("记事本"));
+        assert!(executable_name_looks_like_launcher(
+            r"C:\Apps\Qoder\Qoder Launcher.exe"
+        ));
+        assert!(!executable_name_looks_like_launcher(
+            r"D:\Apps\Qoder\Qoder.exe"
+        ));
+    }
+
+    #[test]
+    fn resolves_launcher_entry_to_catalog_app_when_installed() {
+        let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let launcher = Path::new(&local_appdata).join(r"Qoder\Qoder Launcher\Qoder Launcher.exe");
+        if !launcher.is_file() {
+            return;
+        }
+        let launcher_path = launcher.to_string_lossy().into_owned();
+        let launcher_hash = application_identity_hash(&launcher_path);
+        let resolved = resolve_transcript_application(&launcher_path, "Qoder Launcher")
+            .expect("resolved launcher target");
+        assert_eq!(resolved.aumid.as_deref(), Some("com.qoder.app"));
+        assert_eq!(resolved.name, "Qoder");
+        assert!(resolved.identity_hashes.contains(&launcher_hash));
+        let actual_hash = installed_executable_for_app_name("Qoder")
+            .or_else(|| {
+                crate::app_launcher::executables_for_window_aumid("com.qoder.app")
+                    .into_iter()
+                    .next()
+            })
+            .map(|path| application_identity_hash(&path));
+        if let Some(actual_hash) = actual_hash.as_deref() {
+            assert!(resolved
+                .identity_hashes
+                .iter()
+                .any(|hash| hash == actual_hash));
+            assert_eq!(resolved.identity_hash, actual_hash);
+        }
+        let entry = sayall_core::transcripts::AllowedTranscriptApplication {
+            identity_hash: launcher_hash.clone(),
+            name: "Qoder Launcher".to_owned(),
+            application_key: format!("Qoder_Launcher-{launcher_hash}"),
+            identity_hashes: vec![launcher_hash.clone()],
+            aumid: None,
+        };
+        let repaired = repair_transcript_allowed_applications(vec![entry]);
+        assert_eq!(repaired.len(), 1);
+        assert_eq!(repaired[0].aumid.as_deref(), Some("com.qoder.app"));
+        assert_eq!(repaired[0].name, "Qoder");
+        assert!(repaired[0].matches_identity_hash(&launcher_hash));
+        if let Some(actual_hash) = actual_hash.as_deref() {
+            assert!(repaired[0].matches_identity_hash(actual_hash));
+            assert_eq!(repaired[0].identity_hash, actual_hash);
+        }
     }
 
     #[test]

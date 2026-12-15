@@ -474,9 +474,180 @@ pub fn describe_registered_identity(target: &str) -> Option<Option<String>> {
 }
 
 #[cfg(windows)]
+const PKEY_LINK_TARGET_PARSING_PATH: windows::Win32::Foundation::PROPERTYKEY =
+    windows::Win32::Foundation::PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
+        pid: 2,
+    };
+
+#[cfg(windows)]
+const PKEY_APP_USER_MODEL_ID: windows::Win32::Foundation::PROPERTYKEY =
+    windows::Win32::Foundation::PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+        pid: 5,
+    };
+
+/// 读取 Shell 项的 `System.AppUserModel.ID` 属性（快捷方式/程序都可能带）。
+#[cfg(windows)]
+pub fn shell_item_app_user_model_id(path: &str) -> Option<String> {
+    let path = path.to_owned();
+    std::thread::Builder::new()
+        .name("sayall-shell-aumid".to_owned())
+        .spawn(move || unsafe {
+            use windows::core::PWSTR;
+            use windows::Win32::System::Com::{
+                CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+            };
+            use windows::Win32::UI::Shell::{IShellItem2, SHCreateItemFromParsingName};
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return None;
+            }
+            let result = (|| -> Option<String> {
+                let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+                let item: IShellItem2 =
+                    SHCreateItemFromParsingName(windows::core::PCWSTR(wide.as_ptr()), None).ok()?;
+                let value: PWSTR = item.GetString(&PKEY_APP_USER_MODEL_ID).ok()?;
+                let text = value.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(value.0.cast()));
+                let trimmed = text.trim().to_owned();
+                (!trimmed.is_empty()
+                    && trimmed.len() <= 4096
+                    && !trimmed.chars().any(char::is_control))
+                .then_some(trimmed)
+            })();
+            CoUninitialize();
+            result
+        })
+        .ok()
+        .and_then(|handle| handle.join().ok())
+        .flatten()
+}
+
+/// 只读枚举 AppsFolder 中带 AUMID 的条目及其目标 exe：`(目标 exe, AUMID, 显示名)`。
+#[cfg(windows)]
+pub(crate) fn appsfolder_target_entries() -> Vec<(String, String, String)> {
+    std::thread::Builder::new()
+        .name("sayall-appsfolder-catalog".to_owned())
+        .spawn(|| unsafe {
+            use windows::core::{Interface, PCWSTR, PWSTR};
+            use windows::Win32::System::Com::{
+                CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+            };
+            use windows::Win32::UI::Shell::{
+                BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2,
+                SHCreateItemInKnownFolder, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY,
+                SIGDN_PARENTRELATIVEPARSING,
+            };
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return Vec::new();
+            }
+            let mut entries = Vec::new();
+            let result = (|| -> windows::core::Result<()> {
+                let folder: IShellItem = SHCreateItemInKnownFolder(
+                    &FOLDERID_AppsFolder,
+                    KF_FLAG_DEFAULT,
+                    PCWSTR::null(),
+                )?;
+                let enumeration: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+                let mut count = 0usize;
+                loop {
+                    let mut items = [None];
+                    let mut fetched = 0;
+                    enumeration.Next(&mut items, Some(&mut fetched))?;
+                    if fetched == 0 {
+                        break;
+                    }
+                    let Some(item) = items[0].take() else {
+                        continue;
+                    };
+                    count += 1;
+                    if count > 4000 {
+                        break;
+                    }
+                    let name = match item.GetDisplayName(SIGDN_NORMALDISPLAY) {
+                        Ok(value) => {
+                            let text = value.to_string().unwrap_or_default();
+                            CoTaskMemFree(Some(value.0.cast()));
+                            text
+                        }
+                        Err(_) => continue,
+                    };
+                    let id = match item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING) {
+                        Ok(value) => {
+                            let text = value.to_string().unwrap_or_default();
+                            CoTaskMemFree(Some(value.0.cast()));
+                            text
+                        }
+                        Err(_) => continue,
+                    };
+                    if !is_registered_target(&format!("{REGISTERED_PREFIX}{id}")) {
+                        continue;
+                    }
+                    let Ok(item2) = item.cast::<IShellItem2>() else {
+                        continue;
+                    };
+                    let value: PWSTR = match item2.GetString(&PKEY_LINK_TARGET_PARSING_PATH) {
+                        Ok(value) => value,
+                        Err(_) => continue,
+                    };
+                    let target = value.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(value.0.cast()));
+                    let path = std::path::Path::new(&target);
+                    if target.len() <= 8192
+                        && !target.chars().any(char::is_control)
+                        && path.is_absolute()
+                        && path
+                            .extension()
+                            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+                    {
+                        entries.push((target, id, name));
+                    }
+                }
+                Ok(())
+            })();
+            let _ = result;
+            CoUninitialize();
+            entries
+        })
+        .ok()
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default()
+}
+
+#[cfg(windows)]
+pub(crate) fn resolve_registered_aumid_for_executable_path(
+    executable_path: &str,
+) -> Option<(String, String)> {
+    let target = executable_path.trim();
+    if target.is_empty() {
+        return None;
+    }
+    appsfolder_target_entries()
+        .into_iter()
+        .find(|(path, _, _)| path.eq_ignore_ascii_case(target))
+        .map(|(_, aumid, name)| (aumid, name))
+}
+
+#[cfg(windows)]
+pub(crate) fn appsfolder_aumids_for_executable_hashes(
+    hashes: &std::collections::BTreeSet<String>,
+) -> std::collections::HashMap<String, (String, String)> {
+    let mut matches = std::collections::HashMap::new();
+    if hashes.is_empty() {
+        return matches;
+    }
+    for (path, aumid, name) in appsfolder_target_entries() {
+        let hash = sayall_core::transcripts::application_identity_hash(&path);
+        if hashes.contains(&hash) {
+            matches.entry(hash).or_insert((aumid, name));
+        }
+    }
+    matches
+}
+
+#[cfg(windows)]
 fn resolve_registered_identity(target: &str) -> Result<RegisteredIdentity, String> {
     use windows::core::{PCWSTR, PWSTR};
-    use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::System::Com::{
         CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
     };
@@ -494,10 +665,6 @@ fn resolve_registered_identity(target: &str) -> Result<RegisteredIdentity, Strin
         let wide: Vec<_> = target.encode_utf16().chain(Some(0)).collect();
         let item: IShellItem2 =
             unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }?;
-        const PKEY_LINK_TARGET_PARSING_PATH: PROPERTYKEY = PROPERTYKEY {
-            fmtid: windows::core::GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
-            pid: 2,
-        };
         let value: PWSTR = match unsafe { item.GetString(&PKEY_LINK_TARGET_PARSING_PATH) } {
             Ok(value) => value,
             Err(_) => return Ok(None),
