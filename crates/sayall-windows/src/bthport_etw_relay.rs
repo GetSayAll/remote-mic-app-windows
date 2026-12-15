@@ -392,12 +392,15 @@ mod tests {
         stream.push(2);
         stream.push(RECORD_DISCONNECT);
         stream.extend_from_slice(&0x0200u16.to_le_bytes());
+        stream.push(RECORD_DISCONNECT_REASON);
+        stream.extend_from_slice(&0x0200u16.to_le_bytes());
+        stream.push(0x13);
         let mut reader = RecordReader::default();
         let mut events = Vec::new();
         for chunk in stream.chunks(3) {
             events.extend(reader.feed(chunk).expect("valid stream"));
         }
-        assert_eq!(events.len(), 5);
+        assert_eq!(events.len(), 6);
         assert!(matches!(
             &events[0],
             PipelineEvent::Frame(EtwFrame::Discovery { .. })
@@ -413,6 +416,13 @@ mod tests {
             PipelineEvent::Disconnected {
                 connection: 0x0200,
                 reason: None,
+            }
+        );
+        assert_eq!(
+            events[5],
+            PipelineEvent::Disconnected {
+                connection: 0x0200,
+                reason: Some(0x13),
             }
         );
     }
