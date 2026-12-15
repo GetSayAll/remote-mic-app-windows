@@ -1,0 +1,23 @@
+# CABLE Output 录音端被静音导致语音无反应
+
+- 发现日期：2026-12-15
+- 状态：已修复（本机真实 VB-CABLE 端点验证 passed；真实遥控器→输入法文字上屏端到端复验 deferred）
+- 影响范围：Windows 全版本；VB-CABLE（经典 2 通道与 16 通道驱动）录音端 `CABLE Output`；使用 `CABLE Output` 作为麦克风的输入工具/会议软件
+- 功能点：`crates/sayall-windows/src/audio.rs` 语音输出端静音自愈
+- 现象：安装配置过程中 `CABLE Output` 录音端点被静音；按住遥控器语音键后输入工具无反应或不出字，SayAll 侧连接、语音会话与日志均正常
+- 复现条件：Windows 经典声音面板（`mmsys.cpl`）「录制」页把 `CABLE Output` 设为静音（或外部程序/会议软件把该录音端点静音），再触发一次语音会话
+- 正常预期：打开 CABLE 端点、每次语音会话开始、流启动后与推流期间发现录音端静音时自动解除并读回确认；已知静音却无法解除时会话失败并给出音频错误，不再出现"状态正常但输入法录到静音"的假象
+- 证据：修复前全仓只有 `CABLE Input`（渲染端点）主静音与 SayAll 播放会话静音的自愈（`ensure_cable_endpoint_unmuted` / `ensure_session_unmuted`）；`IAudioEndpointVolume` 仅用于渲染端点，`capture_input_diagnosis` 只读默认录音设备名称、不读静音；`eCapture` 端点从未被枚举或检查。`voice_level` 只统计遥控器 ATVV 音频，端点被静音时日志仍全绿。Mac 端 `Testing/VirtualAudioAudibilityRecovery.md` 已对虚拟声卡 input/output 两个 scope 做同一问题的检测与修复，可作参照
+- 根因：录音端（`eCapture`）静音状态存在独立的端点级静音层，Windows 侧此前完全未检测、未修复
+- 修复：
+  - `audio.rs` 新增 `CABLE Output` 录音端解析：按渲染端同设备描述匹配 `CABLE Output`（避免误碰 VB-CABLE A/B 或物理录音设备），只处理受支持虚拟声卡；
+  - 打开端点（`open`）、每次会话（`begin_session`）、流启动后（`after_start`）与推流期间每 100ms（`stream_watch`）检查；明确静音则 `SetMute(false)` 并读回确认；只解除静音，不修改端点音量标量；
+  - 属性不可读/端点不存在/枚举失败按未知处理不阻断（与 Mac 策略一致）；已知静音但写入失败或读回仍静音返回音频错误，让语音会话失败而不是静默无字；
+  - 新增结构化日志 `capture_endpoint_unmute checkpoint=... result=... endpoints=... muted_before=... muted_after=... unreadable=... min_level=... elapsed_ms=...`，不包含端点 ID、名称或音频内容
+- 验证：
+  - 单元测试：`cargo test -p sayall-windows --lib` → 785 passed / 0 failed / 24 ignored；新增匹配与策略用例（同设备描述匹配、VB-CABLE A/物理麦克风不匹配、未知属性不阻断、写入失败/读回仍静音未就绪）
+  - 真实 VB-CABLE 设备用例：`SAYALL_TEST_CABLE_ENDPOINT_ID=<CABLE 渲染端点> cargo test -p sayall-windows --lib audio::tests::cable_capture_endpoint_unmutes_on_open_each_session_and_stream_watch -- --ignored --exact` → passed；四个检查点均 `muted_before=1 muted_after=0`，且音量标量保持不变
+  - 现有渲染端点硬件用例 `cable_endpoint_unmutes_on_open_and_each_session` 复跑 passed
+  - `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 通过
+  - 边界：本机仅验证端点静音状态读写与音频会话生命周期；真实遥控器→`CABLE Output`→输入法文字上屏的完整第三方链路复验 deferred；全 workspace 测试在本机因提交内存/页面文件不足中断（非测试失败），已用单包完整 lib 测试覆盖本改动
+- 隐私检查：日志与文档未包含个人路径、设备 ID/名称、语音内容或凭据
