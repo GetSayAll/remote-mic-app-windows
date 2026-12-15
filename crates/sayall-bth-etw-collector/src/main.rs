@@ -483,7 +483,7 @@ mod collector {
                     self.by_address.insert(value, *connection);
                     self.by_connection.insert(*connection, value);
                 }
-                EtwFrame::Disconnected { connection } => {
+                EtwFrame::Disconnected { connection, .. } => {
                     if let Some(value) = self.by_connection.remove(connection) {
                         self.by_address.remove(&value);
                     }
@@ -1133,7 +1133,9 @@ mod collector {
                 encode::key_report(connection, truncated, &value)
             }
             EtwFrame::Discovery { connection, .. } => Some(encode::discovery(connection).to_vec()),
-            EtwFrame::Disconnected { connection } => Some(encode::disconnect(connection).to_vec()),
+            EtwFrame::Disconnected { connection, reason } => {
+                Some(encode::disconnect(connection, reason))
+            }
             EtwFrame::ConnectionComplete {
                 connection,
                 address,
@@ -1322,7 +1324,10 @@ mod collector {
                 connection: 9,
                 mentions_rc003: true,
             }));
-            filter.observe(&EtwFrame::Disconnected { connection: 7 });
+            filter.observe(&EtwFrame::Disconnected {
+                connection: 7,
+                reason: None,
+            });
             // 目标断开后回落到不过滤（应用侧地址绑定兜底）。
             assert!(!filter.suppresses(&EtwFrame::KeyReport {
                 connection: 9,
@@ -1347,7 +1352,16 @@ mod collector {
                     usages: vec![0x00F1],
                 })
                 .unwrap(),
-                record_for_frame(EtwFrame::Disconnected { connection: 0x0200 }).unwrap(),
+                record_for_frame(EtwFrame::Disconnected {
+                    connection: 0x0200,
+                    reason: Some(0x08),
+                })
+                .unwrap(),
+                record_for_frame(EtwFrame::Disconnected {
+                    connection: 0x0200,
+                    reason: None,
+                })
+                .unwrap(),
             ];
             let mut stream = Vec::new();
             for record in &records {
@@ -1363,7 +1377,20 @@ mod collector {
                 &events[1],
                 PipelineEvent::Frame(EtwFrame::KeyReport { usages, .. }) if usages == &[0x00F1]
             ));
-            assert_eq!(events[2], PipelineEvent::Disconnected(0x0200));
+            assert_eq!(
+                events[2],
+                PipelineEvent::Disconnected {
+                    connection: 0x0200,
+                    reason: Some(0x08),
+                }
+            );
+            assert_eq!(
+                events[3],
+                PipelineEvent::Disconnected {
+                    connection: 0x0200,
+                    reason: None,
+                }
+            );
         }
 
         #[test]
