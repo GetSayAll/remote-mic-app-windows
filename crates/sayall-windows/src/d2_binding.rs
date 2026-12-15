@@ -17,6 +17,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
+use std::sync::Arc;
+
 /// RC003 键盘子设备的实例 ID 特征（VID 0127 / PID 32B8，与门控脚本同源）。
 pub const RC003_KEYBOARD_INSTANCE_MARKER: &str = "VID&012717_PID&32B8";
 
@@ -236,7 +241,7 @@ pub enum IntentTarget {
     Legacy,
     /// 应用当前连接遥控器的 BLE 地址（低 48 位）。
     Address(u64),
-    /// v2 应用明确没有连接遥控器：不保持改绑（有标记则恢复）。
+    /// 应用明确没有连接遥控器，或 ETW 未接管派发：不保持改绑（有标记则恢复）。
     None,
 }
 
@@ -253,15 +258,17 @@ pub fn clear_legacy_intent_file() -> bool {
 ///
 /// 第一条实例同步创建，创建失败会返回错误；后台线程负责接受采集器连接、
 /// 发握手行并在客户端断开后重建实例（采集器重启后可重连）。
+/// `d2_rebind_allowed` 为 ETW 派发接管状态（管线回写）：为 false 时握手不
+/// 上报遥控器地址（`addr=`），采集器恢复原生键盘，避免改绑态下断键。
 #[cfg(windows)]
-pub fn start_intent_server() -> Result<(), String> {
+pub fn start_intent_server(d2_rebind_allowed: Arc<AtomicBool>) -> Result<(), String> {
     let name = format!("{INTENT_PIPE_NAME_PREFIX}{}", std::process::id());
     let first = create_intent_pipe(&name)?;
     // HANDLE 是裸指针、不实现 Send：把句柄值当 usize 传进线程。
     let raw = first.0 as usize;
     std::thread::Builder::new()
         .name("d2-intent-pipe".to_owned())
-        .spawn(move || intent_server_loop(name, raw))
+        .spawn(move || intent_server_loop(name, raw, d2_rebind_allowed))
         .map_err(|error| format!("spawn: {error}"))?;
     Ok(())
 }
@@ -297,7 +304,7 @@ fn create_intent_pipe(name: &str) -> Result<windows::Win32::Foundation::HANDLE, 
 }
 
 #[cfg(windows)]
-fn intent_server_loop(name: String, raw: usize) {
+fn intent_server_loop(name: String, raw: usize, d2_rebind_allowed: Arc<AtomicBool>) {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Storage::FileSystem::WriteFile;
     use windows::Win32::System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe, PeekNamedPipe};
@@ -317,15 +324,15 @@ fn intent_server_loop(name: String, raw: usize) {
                 continue;
             }
         }
-        let greeting = intent_greeting();
+        let greeting = intent_greeting(&d2_rebind_allowed);
         unsafe {
             let _ = WriteFile(handle, Some(&greeting), None, None);
         }
         let sent = greeting;
         loop {
             std::thread::sleep(Duration::from_millis(500));
-            // 连接目标变化（切换/断开遥控器）：断开让采集器重读握手，按新地址定向。
-            if intent_greeting() != sent {
+            // 连接目标/ETW 派发状态变化：断开让采集器重读握手，按新目标定向或恢复键盘。
+            if intent_greeting(&d2_rebind_allowed) != sent {
                 break;
             }
             if unsafe { PeekNamedPipe(handle, None, 0, None, None, None) }.is_err() {
@@ -350,13 +357,23 @@ fn wait_pipe(name: &str) -> windows::Win32::Foundation::HANDLE {
     }
 }
 
-/// 应用侧握手：v2 + 当前连接遥控器地址（无连接时 `addr=` 空值）。
+/// 应用侧握手：v2 + 当前连接遥控器地址（无连接或 ETW 未接管时 `addr=` 空值）。
 #[cfg(windows)]
-fn intent_greeting() -> Vec<u8> {
+fn intent_greeting(d2_rebind_allowed: &AtomicBool) -> Vec<u8> {
+    intent_greeting_for(
+        d2_rebind_allowed.load(Ordering::Relaxed),
+        crate::ble::active_remote_address(),
+    )
+}
+
+#[cfg(windows)]
+fn intent_greeting_for(d2_rebind_allowed: bool, address: Option<u64>) -> Vec<u8> {
     let mut greeting = Vec::from(INTENT_GREETING_V2);
-    match crate::ble::active_remote_address() {
-        Some(address) => greeting.extend_from_slice(format!("addr={address:012X}\n").as_bytes()),
-        None => greeting.extend_from_slice(b"addr=\n"),
+    match (d2_rebind_allowed, address) {
+        (true, Some(address)) => {
+            greeting.extend_from_slice(format!("addr={address:012X}\n").as_bytes())
+        }
+        _ => greeting.extend_from_slice(b"addr=\n"),
     }
     greeting
 }
@@ -790,7 +807,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn intent_pipe_handshake_and_reconnect() {
-        start_intent_server().expect("start intent server");
+        start_intent_server(Arc::new(AtomicBool::new(false))).expect("start intent server");
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut link = loop {
             match IntentLink::open(std::process::id()) {
@@ -843,6 +860,27 @@ addr=E85540B1B76B
         assert_eq!(link.target(), IntentTarget::Address(0xE855_40B1_B76B));
         drop(link);
         let _ = server.join();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn intent_greeting_hides_address_until_etw_dispatch_owns_keys() {
+        // ETW 未接管派发（启动前/统计丢失/未绑定）：握手必须为空目标，
+        // 采集器据此恢复原生键盘，不能保持改绑态断键。
+        assert_eq!(
+            intent_greeting_for(false, Some(0xE855_40B1_B76B)),
+            b"SayAllD2Intent/2\naddr=\n".as_slice()
+        );
+        // ETW 已接管派发且遥控器已连接：上报地址，按目标定向改绑。
+        assert_eq!(
+            intent_greeting_for(true, Some(0xE855_40B1_B76B)),
+            b"SayAllD2Intent/2\naddr=E85540B1B76B\n".as_slice()
+        );
+        // 无连接遥控器：无论 ETW 状态都保持空目标。
+        assert_eq!(
+            intent_greeting_for(true, None),
+            b"SayAllD2Intent/2\naddr=\n".as_slice()
+        );
     }
 
     struct FakeBackend {

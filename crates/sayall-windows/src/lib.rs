@@ -843,6 +843,9 @@ impl Default for WindowsPlatform {
                         etw_rebind_watchdog(&runtime, &state, &bound);
                     });
             });
+            // D2 改绑保持许可：只有 ETW 管线真正接管派发（owner=etw）时才为真；
+            // 意图管道只在为真时上报遥控器地址（否则空目标让采集器恢复原生键盘）。
+            let d2_rebind_allowed = Arc::new(AtomicBool::new(false));
             let etw_pipeline = Arc::new(rc003_etw_pipeline::PipelineDeps {
                 // 2026-12-05：三键意图（默认开启）。
                 intent: Arc::clone(&three_key_capture_enabled),
@@ -852,15 +855,17 @@ impl Default for WindowsPlatform {
                 raw_input_snapshot: Arc::clone(&raw_input_snapshot),
                 on_attach: Some(etw_on_attach),
                 key_report_seen: Arc::clone(&bthport_key_report_seen),
+                d2_rebind_allowed: Arc::clone(&d2_rebind_allowed),
             });
             rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
             // 生产意图通道：本进程持有按 PID 命名的意图管道，采集器校验属主
             //（relay.allow 路径 + SHA-256）后才保持 D2 改绑；进程退出即恢复。
-            // v1 常开（无用户开关）；管道只在采集器可用时才产生实际改绑。
+            // v1 常开（无用户开关）；管道只在采集器可用且 ETW 接管派发时才
+            // 产生实际改绑（ETW 丢失/未就绪时 fail-open 回原生键盘）。
             if crate::d2_binding::clear_legacy_intent_file() {
                 ble::gatt_note("d2_intent legacy_file=removed".to_owned());
             }
-            match crate::d2_binding::start_intent_server() {
+            match crate::d2_binding::start_intent_server(Arc::clone(&d2_rebind_allowed)) {
                 Ok(()) => ble::gatt_note("d2_intent channel=pipe result=ok".to_owned()),
                 Err(reason) => {
                     ble::gatt_note(format!("d2_intent channel=pipe result=err reason={reason}"));

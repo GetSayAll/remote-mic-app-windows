@@ -45,6 +45,15 @@ const HCIRAW_KEYWORD: u64 = 0x8000_0000_0000_0000;
 const L2CAP_CID_ATT: u16 = 4;
 const REG_PARAMETERS_PATH: &str = r"SYSTEM\CurrentControlSet\Services\BthPort\Parameters";
 
+/// 实时会话缓冲（对齐上游 Remote Buddy 实测配置）。敏感日志开启后该会话接收
+/// 整机所有 BLE 连接（键鼠/音频等）的 HCI 原始事件，1KB×8 缓冲会在其他 BLE
+/// 设备活动时持续 EventsLost（1.9.90 现场）；低延时由 100ms 强制 Flush 保证，
+/// 不靠缩小缓冲。
+const SESSION_BUFFER_SIZE_KB: u32 = 64;
+const SESSION_MINIMUM_BUFFERS: u32 = 4;
+const SESSION_MAXIMUM_BUFFERS: u32 = 16;
+const SESSION_FLUSH_TIMER_SECONDS: u32 = 1;
+
 /// 安装器首次写入 BthPort 敏感日志配置时留下的「需重启生效」标记。
 pub const ETW_REBOOT_MARKER: &str = r"C:\ProgramData\SayAllService\etw-reboot-pending";
 /// 服务采集器在本开机内收到完整键盘报告时写下的活性标记（mtime 即观测时间）。
@@ -1002,12 +1011,10 @@ impl EtwSession {
             (*properties).Wnode.BufferSize = size as u32;
             (*properties).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
             (*properties).LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
-            // 低延时实时投递：小缓冲快速写满 + 1 秒定时刷写。默认 64 KB 缓冲
-            // 会让三键帧压在批次里等刷写（真机门禁实测按键到动作延迟数秒）。
-            (*properties).BufferSize = 1; // KB
-            (*properties).MinimumBuffers = 4;
-            (*properties).MaximumBuffers = 8;
-            (*properties).FlushTimer = 1;
+            (*properties).BufferSize = SESSION_BUFFER_SIZE_KB;
+            (*properties).MinimumBuffers = SESSION_MINIMUM_BUFFERS;
+            (*properties).MaximumBuffers = SESSION_MAXIMUM_BUFFERS;
+            (*properties).FlushTimer = SESSION_FLUSH_TIMER_SECONDS;
         }
         let mut handle = CONTROLTRACE_HANDLE { Value: 0 };
         let mut status = unsafe {
@@ -1621,5 +1628,19 @@ mod tests {
             etw_drop_large_events: Some(0)
         }
         .configured());
+    }
+
+    #[test]
+    fn etw_session_buffers_tolerate_whole_machine_hci_traffic() {
+        // 1.9.90 现场：BufferSize=1KB / MaximumBuffers=8 时，整机 HCI 原始日志
+        // 在其他 BLE 设备（键鼠等）活动期间持续 EventsLost。缓冲池必须覆盖整机
+        // 流量突发，而低延时靠 100ms 强制 Flush，不靠小缓冲。
+        assert!(
+            SESSION_BUFFER_SIZE_KB >= 4,
+            "ETW 文档要求 BufferSize 至少 4KB"
+        );
+        assert!(SESSION_MAXIMUM_BUFFERS >= 16);
+        assert!(SESSION_BUFFER_SIZE_KB as u64 * SESSION_MAXIMUM_BUFFERS as u64 >= 1024);
+        assert_eq!(SESSION_FLUSH_TIMER_SECONDS, 1);
     }
 }

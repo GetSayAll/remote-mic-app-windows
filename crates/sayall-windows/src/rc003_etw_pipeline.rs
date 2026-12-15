@@ -166,6 +166,9 @@ const FRAME_QUEUE: usize = 4096;
 const TICK: Duration = Duration::from_millis(200);
 const STATS_EVERY: Duration = Duration::from_secs(1);
 const TRUSTED_RUNS_TO_RECOVER: u32 = 2;
+/// 统计心跳超时：采集器每秒上报 Trusted/Loss；超过该时长没有心跳说明中继
+/// 断开或采集停滞，不能停留在旧的 trusted 状态（否则 D2 会保持改绑而断键）。
+const TRUSTED_FRESHNESS: Duration = Duration::from_secs(3);
 
 /// §5.10 三键 owner。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -249,6 +252,31 @@ impl OwnerTracker {
     }
 }
 
+/// 统计心跳是否仍然新鲜（采集器约 1s 一次 Trusted/Loss）。
+fn trusted_stats_fresh(last_trusted_at: Option<Instant>, now: Instant) -> bool {
+    last_trusted_at.is_some_and(|at| now.saturating_duration_since(at) <= TRUSTED_FRESHNESS)
+}
+
+/// D2 改绑只在 ETW 真正接管派发（owner=etw）期间保持：ETW 不可信/未绑定时
+/// 改绑态下没有任何普通键输入来源，必须先恢复原生键盘（fail-open）。
+fn d2_rebind_allowed(owner: ThreeKeyOwner) -> bool {
+    owner == ThreeKeyOwner::Etw
+}
+
+/// 把 D2 改绑保持许可发布给意图管道；状态变化时记一条日志，返回是否变化。
+fn publish_d2_rebind_allowed(flag: &AtomicBool, owner: ThreeKeyOwner) -> bool {
+    let allowed = d2_rebind_allowed(owner);
+    let changed = flag.swap(allowed, Ordering::Relaxed) != allowed;
+    if changed {
+        crate::ble::gatt_note(format!(
+            "d2_intent hold={} owner={}",
+            if allowed { "on" } else { "off" },
+            owner.label()
+        ));
+    }
+    changed
+}
+
 /// 管线依赖快照（Phase 3：环境门禁与生产门控共用同一套线程与通道）。
 #[derive(Clone)]
 pub struct PipelineDeps {
@@ -265,6 +293,9 @@ pub struct PipelineDeps {
     /// 本次运行内是否已收到完整（未截断）的 0x0064 键盘报告——敏感日志
     /// 配置已实际生效的直接证据，设置层据此消除安装器“待重启”误报。
     pub key_report_seen: Arc<AtomicBool>,
+    /// D2 改绑保持许可（管线每拍回写）：只有 owner=etw 时才允许意图管道向
+    /// 采集器上报遥控器地址保持改绑，否则退化为空目标让采集器恢复键盘。
+    pub d2_rebind_allowed: Arc<AtomicBool>,
 }
 
 /// Phase 3：生产门控输入——意图 / 授权 / 注册表就绪三者独立记录，
@@ -376,6 +407,7 @@ fn spawn_pipeline_thread(
                 deps.bound,
                 deps.raw_input_snapshot,
                 deps.key_report_seen,
+                deps.d2_rebind_allowed,
                 keep_alive,
             );
         })
@@ -475,6 +507,7 @@ fn run_pipeline(
     bound: Arc<AtomicBool>,
     raw_input_snapshot: Arc<Mutex<RawInputSnapshot>>,
     key_report_seen: Arc<AtomicBool>,
+    d2_rebind_allowed: Arc<AtomicBool>,
     _keep_alive: Option<Arc<EtwSession>>,
 ) {
     let ordinary_requested = etw_ordinary_requested();
@@ -488,6 +521,7 @@ fn run_pipeline(
     let mut binding = BindingState::default();
     let mut ordinary_gate = OrdinaryGate::default();
     let mut trusted_runs: u32 = 0;
+    let mut last_trusted_at: Option<Instant> = None;
     let mut etw_ready = false;
     let mut truncated_logged = false;
     let mut address_notice_logged = false;
@@ -586,6 +620,7 @@ fn run_pipeline(
             Ok(PipelineEvent::Frame(_)) => {}
             Ok(PipelineEvent::Trusted) => {
                 trusted_runs = trusted_runs.saturating_add(1);
+                last_trusted_at = Some(Instant::now());
                 if probe {
                     crate::ble::gatt_note(format!(
                         "three_key_etw notice=trusted run={trusted_runs} bound={} ready={}",
@@ -596,6 +631,7 @@ fn run_pipeline(
             }
             Ok(PipelineEvent::Loss(reason)) => {
                 trusted_runs = 0;
+                last_trusted_at = None;
                 etw_ready = false;
                 ordinary_gate.clear();
                 handle_untrusted(
@@ -647,10 +683,24 @@ fn run_pipeline(
         // 覆盖绑定/释放/断连等全部路径，不依赖单独事件。
         bound.store(binding.bound_handle().is_some(), Ordering::Relaxed);
 
+        // 统计心跳超时（中继断开/采集器停滞）：按丢失处理并释放 ETW 来源，
+        // 不能停留在旧的 trusted 状态（否则 owner/D2 都不会回退）。
+        let now = Instant::now();
+        if last_trusted_at.is_some_and(|at| !trusted_stats_fresh(Some(at), now)) {
+            last_trusted_at = None;
+            if trusted_runs > 0 {
+                trusted_runs = 0;
+                ordinary_gate.clear();
+                handle_untrusted(&mut binding, &engine, "stats_stale", ordinary_requested);
+            }
+        }
+
         // §5.10 owner 选举（意图 = 全按键开关；ETW 就绪才接管）。
-        // `etw_ready` 每拍按"可信拍数 + 绑定状态"实时计算：绑定常发生在两次
-        // 心跳之间，只在 Trusted 事件里重算会永远错过这次交接（真机门禁实测）。
-        etw_ready = trusted_runs >= TRUSTED_RUNS_TO_RECOVER && binding.is_dispatch_ready();
+        // `etw_ready` 每拍按"可信拍数 + 绑定状态 + 心跳新鲜度"实时计算：绑定常
+        // 发生在两次心跳之间，只在 Trusted 事件里重算会永远错过这次交接（真机门禁实测）。
+        etw_ready = trusted_runs >= TRUSTED_RUNS_TO_RECOVER
+            && trusted_stats_fresh(last_trusted_at, now)
+            && binding.is_dispatch_ready();
         let intent_on = intent.load(Ordering::Relaxed);
         if let Some(transition) = owner.update(intent_on, true, etw_ready, binding.epoch()) {
             if transition.to != ThreeKeyOwner::Etw {
@@ -658,6 +708,8 @@ fn run_pipeline(
             }
             apply_transition(&transition, &mut binding, &engine, ordinary_requested);
         }
+        // D2 改绑只跟随 ETW 是否真正接管派发；未接管时让采集器恢复原生键盘。
+        publish_d2_rebind_allowed(&d2_rebind_allowed, owner.current());
     }
     release_etw_full(
         &mut binding,
@@ -665,6 +717,7 @@ fn run_pipeline(
         "pipeline_stopped",
         ordinary_requested,
     );
+    publish_d2_rebind_allowed(&d2_rebind_allowed, ThreeKeyOwner::Disabled);
 }
 
 /// 把绑定边沿送入映射引擎；8 个原生效果键先过 [`OrdinaryGate`]。
@@ -1117,5 +1170,100 @@ mod tests {
             .gate_reason(),
             Some("registry_not_configured")
         );
+    }
+
+    #[test]
+    fn d2_rebind_is_held_only_while_etw_dispatches() {
+        assert!(!d2_rebind_allowed(ThreeKeyOwner::Disabled));
+        assert!(!d2_rebind_allowed(ThreeKeyOwner::Legacy));
+        assert!(d2_rebind_allowed(ThreeKeyOwner::Etw));
+    }
+
+    #[test]
+    fn d2_rebind_signal_follows_owner_transitions() {
+        let flag = AtomicBool::new(false);
+        // 启动/未就绪：默认禁止改绑（没有 ETW 派发时改绑必然断键）。
+        assert!(!publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Disabled));
+        assert!(!flag.load(Ordering::Relaxed));
+        assert!(!publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Legacy));
+        assert!(!flag.load(Ordering::Relaxed));
+        // ETW 接管：允许保持改绑；同状态重复发布保持幂等。
+        assert!(publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Etw));
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(!publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Etw));
+        assert!(flag.load(Ordering::Relaxed));
+        // ETW 丢失回退 legacy：立即撤回许可，采集器恢复原生键盘。
+        assert!(publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Legacy));
+        assert!(!flag.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn trusted_stats_freshness_expires_without_heartbeat() {
+        let now = Instant::now();
+        assert!(!trusted_stats_fresh(None, now));
+        assert!(trusted_stats_fresh(Some(now), now));
+        assert!(trusted_stats_fresh(Some(now - TRUSTED_FRESHNESS), now));
+        assert!(!trusted_stats_fresh(
+            Some(now - TRUSTED_FRESHNESS - Duration::from_millis(1)),
+            now
+        ));
+    }
+
+    #[test]
+    fn pipeline_publishes_d2_rebind_only_while_etw_owner() {
+        // 现场回归：ETW 接管派发 → 允许 D2 保持改绑；EventsLost 回退 legacy →
+        // 立即撤回许可（采集器恢复原生键盘），不能停留在改绑态断键。
+        let (events_tx, events_rx) = mpsc::channel();
+        let (engine_tx, _engine_rx) = mpsc::channel();
+        let d2_rebind_allowed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&d2_rebind_allowed);
+        let pipeline = std::thread::spawn(move || {
+            run_pipeline(
+                events_rx,
+                Arc::new(AtomicBool::new(true)),
+                engine_tx,
+                Arc::new(Mutex::new(crate::ConnectionSnapshot::default())),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(Mutex::new(RawInputSnapshot::default())),
+                Arc::new(AtomicBool::new(false)),
+                d2_rebind_allowed,
+                None,
+            );
+        });
+        fn wait_for(flag: &AtomicBool, expected: bool) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while flag.load(Ordering::Relaxed) != expected {
+                assert!(Instant::now() < deadline, "flag never became {expected}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        events_tx
+            .send(PipelineEvent::Frame(EtwFrame::Discovery {
+                connection: 17,
+                mentions_rc003: true,
+            }))
+            .expect("send discovery");
+        // Disabled→Legacy 的交接会让绑定进入恢复基线窗口；一份完整报告清除它。
+        events_tx
+            .send(PipelineEvent::Frame(EtwFrame::KeyReport {
+                connection: 17,
+                truncated: false,
+                expected_value_len: 8,
+                usages: Vec::new(),
+            }))
+            .expect("send key report");
+        events_tx
+            .send(PipelineEvent::Trusted)
+            .expect("send trusted");
+        events_tx
+            .send(PipelineEvent::Trusted)
+            .expect("send trusted");
+        wait_for(&flag, true);
+        events_tx
+            .send(PipelineEvent::Loss(LossReason::EventsLost))
+            .expect("send loss");
+        wait_for(&flag, false);
+        drop(events_tx);
+        pipeline.join().expect("pipeline thread");
     }
 }
