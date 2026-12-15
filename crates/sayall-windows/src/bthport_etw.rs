@@ -188,10 +188,18 @@ pub fn read_registry_state() -> RegistryState {
 // 事件载荷解析（纯函数，单测）
 // ---------------------------------------------------------------------------
 
-/// HCI Disconnection Complete（event 0x05, 参数长 4, status 0, 句柄 LE）。
-pub fn parse_hci_disconnect(packet: &[u8]) -> Option<u16> {
-    (packet.len() >= 5 && packet[0] == 0x05 && packet[1] == 0x04 && packet[2] == 0x00)
-        .then(|| u16::from_le_bytes([packet[3], packet[4]]) & 0x0FFF)
+/// HCI Disconnection Complete（event 0x05, 参数长 4, status 0, 句柄 LE）→（句柄, 原因码）。
+///
+/// 原因码在 packet[5]（Bluetooth Core Spec Vol 4 Part E §7.7.5）：`0x08` = 监督超时
+/// （主机侧等待对端超时后断开）、`0x13` = 对端（遥控器）主动断开、`0x16` = 本机主动断开。
+/// 2026-12-15 之前只返回句柄、丢掉了这个字节，现场无法区分"谁断的"；旧样本/截断包
+/// 可能不足 6 字节，此时原因码为 `None`（不猜测）。
+pub fn parse_hci_disconnect(packet: &[u8]) -> Option<(u16, Option<u8>)> {
+    if !(packet.len() >= 5 && packet[0] == 0x05 && packet[1] == 0x04 && packet[2] == 0x00) {
+        return None;
+    }
+    let connection = u16::from_le_bytes([packet[3], packet[4]]) & 0x0FFF;
+    Some((connection, packet.get(5).copied()))
 }
 
 /// LE Meta 连接完成（0x3E + 子事件 0x0E/0x0A，status 0）→（句柄，对端地址 LE）。
@@ -788,7 +796,8 @@ pub enum EtwFrame {
         mentions_rc003: bool,
     },
     /// HCI 连接断开（采集侧观察，清理该连接的候选/绑定）。
-    Disconnected { connection: u16 },
+    /// `reason` = HCI Disconnection Complete 原因码（见 [`parse_hci_disconnect`]）。
+    Disconnected { connection: u16, reason: Option<u8> },
     /// LE 连接完成：地址↔ACL 句柄（§5.4 身份绑定；重连不做 GATT 发现时的正路）。
     ConnectionComplete { connection: u16, address: [u8; 6] },
 }
@@ -802,7 +811,10 @@ pub enum PipelineEvent {
     /// 统计丢失/查询失败（fail-closed：释放并进入恢复基线）。
     Loss(LossReason),
     /// HCI 连接断开（采集端观察；清理该连接绑定）。
-    Disconnected(u16),
+    Disconnected {
+        connection: u16,
+        reason: Option<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -871,9 +883,9 @@ unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
     let context = unsafe { &*(record.UserContext as *const CallbackContext) };
     // HCI 事件（kind 2）：断开与 LE 连接完成（地址↔句柄的身份绑定，§5.4）。
     if kind == 2 {
-        if let Some(connection) = parse_hci_disconnect(packet) {
+        if let Some((connection, reason)) = parse_hci_disconnect(packet) {
             let ts = record.EventHeader.TimeStamp;
-            (context.sink)(EtwFrame::Disconnected { connection }, ts);
+            (context.sink)(EtwFrame::Disconnected { connection, reason }, ts);
             return;
         }
         if let Some((connection, address)) = parse_le_connection_complete(packet) {
@@ -1596,7 +1608,24 @@ mod tests {
     #[test]
     fn hci_disconnect_is_parsed_and_ignores_other_events() {
         // 连接句柄 0x0200 的 Disconnection Complete（LE 字节序 00 02）。
-        assert_eq!(parse_hci_disconnect(&hex_bytes("0504000002")), Some(0x0200));
+        // 旧样本只有 5 字节（缺原因码）：句柄照常返回，原因码为 None。
+        assert_eq!(
+            parse_hci_disconnect(&hex_bytes("0504000002")),
+            Some((0x0200, None))
+        );
+        // 完整包：status + 句柄 + reason（0x08 监督超时 / 0x13 对端主动断开 / 0x16 本机主动断开）。
+        assert_eq!(
+            parse_hci_disconnect(&hex_bytes("050400000208")),
+            Some((0x0200, Some(0x08)))
+        );
+        assert_eq!(
+            parse_hci_disconnect(&hex_bytes("050400000213")),
+            Some((0x0200, Some(0x13)))
+        );
+        assert_eq!(
+            parse_hci_disconnect(&hex_bytes("050400000216")),
+            Some((0x0200, Some(0x16)))
+        );
         // 参数长度不是 4 / 状态非零 / ATT 帧形状：都不算断开。
         assert_eq!(parse_hci_disconnect(&hex_bytes("050600000200")), None);
         assert_eq!(parse_hci_disconnect(&hex_bytes("0504010002")), None);
