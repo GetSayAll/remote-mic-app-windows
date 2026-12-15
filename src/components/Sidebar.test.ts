@@ -165,4 +165,35 @@ describe("sidebar", () => {
     ]);
     expect(wrapper.get("nav").attributes("aria-label")).toBe("Page navigation");
   });
+
+  it("未读更新只在设置行尾显示系统红点，并附带无障碍说明", () => {
+    const wrapper = mount(Sidebar, {
+      props: { activePage: "buttons", hasUnseenUpdate: true },
+    });
+    const settingsItem = wrapper.findAll(".nav-item").find((item) => item.text() === "设置");
+
+    expect(settingsItem).toBeTruthy();
+    expect(settingsItem!.find(".nav-update-badge").exists()).toBe(true);
+    expect(settingsItem!.classes()).toContain("has-update-badge");
+    expect(settingsItem!.find(".nav-update-badge").attributes("aria-hidden")).toBe("true");
+    expect(settingsItem!.attributes("aria-description")).toBe("有新版本可用");
+    expect(wrapper.findAll(".nav-update-badge")).toHaveLength(1);
+    expect(wrapper.get(".profile-nav-item").find(".nav-update-badge").exists()).toBe(false);
+  });
+
+  it("无未读更新时不显示红点，英文模式无障碍说明为英文", () => {
+    const hidden = mount(Sidebar, {
+      props: { activePage: "settings", hasUnseenUpdate: false },
+    });
+    expect(hidden.find(".nav-update-badge").exists()).toBe(false);
+    expect(hidden.find(".has-update-badge").exists()).toBe(false);
+    expect(hidden.findAll(".nav-item")[0].attributes("aria-description")).toBeUndefined();
+
+    effectiveLanguage.value = "en";
+    const wrapper = mount(Sidebar, {
+      props: { activePage: "buttons", hasUnseenUpdate: true },
+    });
+    const settingsItem = wrapper.findAll(".nav-item").find((item) => item.text() === "Settings");
+    expect(settingsItem?.attributes("aria-description")).toBe("New version available");
+  });
 });

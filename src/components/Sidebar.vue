@@ -4,6 +4,7 @@ import type { AppIconIdentifier } from "../lib/bridge";
 import type { NavIcon } from "../navigation";
 import { navigationItems } from "../navigation";
 import CrownIcon from "./CrownIcon.vue";
+import { pageShowsUpdateBadge } from "../lib/app-update";
 import { t, tNav } from "../lib/i18n";
 import { effectiveLanguage } from "../lib/language-state";
 
@@ -25,10 +26,16 @@ const props = withDefaults(
     appIcon?: AppIconIdentifier;
     /** 侧栏品牌区版本行（对齐 Mac PR 803）；读不到时留空。 */
     appVersion?: string;
+    /** 未读更新红点（对齐 Mac `hasUnseenUpdate`）：只在设置行显示。 */
+    hasUnseenUpdate?: boolean;
   }>(),
-  { profileLabel: "我的", appIcon: "faceted-duck", appVersion: "" },
+  { profileLabel: "我的", appIcon: "faceted-duck", appVersion: "", hasUnseenUpdate: false },
 );
 const emit = defineEmits<{ select: [page: string] }>();
+
+function showsUpdateBadge(item: { id: string }): boolean {
+  return pageShowsUpdateBadge(item.id, props.hasUnseenUpdate);
+}
 
 const topNavigationItems = computed(() => navigationItems.filter((item) => item.id !== "profile"));
 const profileItem = computed(() => navigationItems.find((item) => item.id === "profile"));
@@ -144,8 +151,9 @@ const ICON_PATHS: Record<NavIcon, { strokes: string[]; fills?: string[] }> = {
         v-for="item in topNavigationItems"
         :key="item.id"
         class="nav-item"
-        :class="{ active: activePage === item.id }"
+        :class="{ active: activePage === item.id, 'has-update-badge': showsUpdateBadge(item) }"
         type="button"
+        :aria-description="showsUpdateBadge(item) ? t('有新版本可用') : undefined"
         @click="emit('select', item.id)"
       >
         <CrownIcon v-if="item.icon === 'member'" class="nav-icon" />
@@ -177,6 +185,11 @@ const ICON_PATHS: Record<NavIcon, { strokes: string[]; fills?: string[] }> = {
           />
         </svg>
         <span class="nav-label">{{ navLabel(item) }}</span>
+        <span
+          v-if="showsUpdateBadge(item)"
+          class="nav-update-badge"
+          aria-hidden="true"
+        ></span>
       </button>
 
       <!-- 个人中心固定在最底部（对齐 Mac statistics）。 -->
@@ -296,6 +309,21 @@ const ICON_PATHS: Record<NavIcon, { strokes: string[]; fills?: string[] }> = {
 /* SF keyboard 是横向符号，18px 槽位里仍显得比其余图标大；缩 10% 做光学配重。 */
 .nav-icon-keyboard {
   transform: scale(0.9);
+}
+
+/* 未读更新红点（对齐 Mac SettingsSidebarRow：6pt 系统红圆点，行尾排列；
+   有红点时右内边距减 2px，与 Mac 的 trailing 9→7 一致，不改行高也不遮挡图标）。 */
+.nav-update-badge {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  /* 复用 SwiftUI Color.red（系统红，随深浅主题切换 #ff3b30 / #ff453a）。 */
+  background: var(--delete-text, #ff3b30);
+}
+
+.nav-item.has-update-badge {
+  padding-right: 3px;
 }
 
 /* 账号区由 40 行 + 上下 6 内边距组成（Mac 设计稿最小 56），长账号名换行时不显拥挤。 */

@@ -20,6 +20,7 @@ const check = vi.fn<() => Promise<void>>();
 const install = vi.fn<() => Promise<void>>();
 const loadUpdatePreferences = vi.fn<() => Promise<void>>();
 const setIncludePrereleases = vi.fn<(enabled: boolean) => Promise<void>>();
+const refreshUpdateInformation = vi.fn<() => Promise<void>>();
 const themePreference = ref<"system" | "light" | "dark">("system");
 const themeBusy = ref(false);
 const themeError = ref("");
@@ -72,6 +73,7 @@ vi.mock("../lib/app-update", async (importOriginal) => {
       install,
       loadUpdatePreferences,
       setIncludePrereleases,
+      refreshUpdateInformation,
     }),
   };
 });
@@ -181,6 +183,8 @@ describe("settings page", () => {
     install.mockReset();
     loadUpdatePreferences.mockReset();
     setIncludePrereleases.mockReset();
+    refreshUpdateInformation.mockReset();
+    refreshUpdateInformation.mockResolvedValue(undefined);
     themePreference.value = "system";
     themeBusy.value = false;
     themeError.value = "";
@@ -278,6 +282,21 @@ describe("settings page", () => {
 
     await toggle.setValue(true);
     expect(setIncludePrereleases).toHaveBeenCalledWith(true);
+  });
+
+  it("正式通道打开设置页自动刷新更新信息", async () => {
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+    expect(refreshUpdateInformation).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it("预览通道打开设置页不自动刷新更新信息", async () => {
+    includePrereleases.value = true;
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+    expect(refreshUpdateInformation).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it("设置页的 Switch 开关都在对应文字右侧（2026-10-03 用户要求）", async () => {

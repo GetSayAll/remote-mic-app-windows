@@ -1,8 +1,25 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resetAppUpdateForTests, appUpdateProgressText, useAppUpdate } from "./app-update";
+import {
+  UPDATE_CHECK_INTERVAL_MS,
+  UPDATE_INFORMATION_CACHE_MS,
+  UPDATE_SEEN_STORAGE_KEY,
+  appUpdateProgressText,
+  automaticUpdateCheckIsDue,
+  automaticUpdateChecksAllowed,
+  pageMarksUpdateAsSeen,
+  pageShowsUpdateBadge,
+  resetAppUpdateForTests,
+  useAppUpdate,
+} from "./app-update";
 import type { AppUpdateInfo } from "./bridge";
+import { reportFrontendEvent } from "./frontend-diagnostics";
+
+vi.mock("./frontend-diagnostics", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./frontend-diagnostics")>();
+  return { ...actual, reportFrontendEvent: vi.fn() };
+});
 
 const checkAppUpdate = vi.fn<() => Promise<AppUpdateInfo>>();
 const installAppUpdate = vi.fn<() => Promise<void>>();
@@ -55,6 +72,7 @@ const noUpdateInfo: AppUpdateInfo = {
 describe("app update shared state", () => {
   beforeEach(() => {
     resetAppUpdateForTests();
+    vi.mocked(reportFrontendEvent).mockClear();
     checkAppUpdate.mockReset();
     installAppUpdate.mockReset();
     getAppUpdatePreferences.mockReset();
@@ -88,6 +106,33 @@ describe("app update shared state", () => {
     await setIncludePrereleases(true);
     expect(includePrereleases.value).toBe(false);
     expect(preferenceError.value).toContain("保存失败");
+  });
+
+  it("并发读取更新偏好共享同一请求并等待结果", async () => {
+    let resolvePrefs: (value: { includePrereleases: boolean }) => void = () => {};
+    getAppUpdatePreferences.mockImplementation(
+      () =>
+        new Promise<{ includePrereleases: boolean }>((resolve) => {
+          resolvePrefs = resolve;
+        }),
+    );
+    const { loadUpdatePreferences, includePrereleases, preferenceBusy } = useAppUpdate();
+
+    const first = loadUpdatePreferences();
+    let secondResolved = false;
+    const second = loadUpdatePreferences().then(() => {
+      secondResolved = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(secondResolved).toBe(false);
+    expect(getAppUpdatePreferences).toHaveBeenCalledTimes(1);
+    expect(preferenceBusy.value).toBe(true);
+
+    resolvePrefs({ includePrereleases: true });
+    await Promise.all([first, second]);
+    expect(secondResolved).toBe(true);
+    expect(includePrereleases.value).toBe(true);
+    expect(preferenceBusy.value).toBe(false);
   });
 
   it("手动检查发现新版本：进入 available 且横幅可见", async () => {
@@ -209,5 +254,331 @@ describe("app update shared state", () => {
     expect(appUpdateProgressText({ downloaded: 524_288, contentLength: null, finished: false })).toBe(
       "0.5 MB",
     );
+  });
+
+  it("发现新版本时点亮未读红点，点击设置后清除并记住该版本", async () => {
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    const { hasUnseenUpdate, check, markAvailableUpdateSeen } = useAppUpdate();
+
+    await check(true);
+    expect(hasUnseenUpdate.value).toBe(true);
+
+    markAvailableUpdateSeen();
+    expect(hasUnseenUpdate.value).toBe(false);
+    expect(localStorage.getItem(UPDATE_SEEN_STORAGE_KEY)).toBe("0.2.0");
+  });
+
+  it("同一候选版本重启后保持已读，更高版本会再次提醒", async () => {
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    const first = useAppUpdate();
+    await first.check(true);
+    expect(first.hasUnseenUpdate.value).toBe(true);
+    first.markAvailableUpdateSeen();
+
+    resetAppUpdateForTests();
+    // 模拟重启：内存状态清空，只保留持久化的已读候选标识。
+    localStorage.setItem(UPDATE_SEEN_STORAGE_KEY, "0.2.0");
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    const relaunched = useAppUpdate();
+    await relaunched.check(true);
+    expect(relaunched.hasUnseenUpdate.value).toBe(false);
+
+    checkAppUpdate.mockResolvedValue({ ...availableInfo, version: "0.3.0" });
+    await relaunched.check(true);
+    expect(relaunched.hasUnseenUpdate.value).toBe(true);
+  });
+
+  it("无更新或检查失败时清除红点，未读候选再次出现仍会提醒", async () => {
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    const { hasUnseenUpdate, check, phase } = useAppUpdate();
+    await check(true);
+    expect(hasUnseenUpdate.value).toBe(true);
+
+    checkAppUpdate.mockResolvedValue(noUpdateInfo);
+    await check(false);
+    expect(phase.value).toBe("up-to-date");
+    expect(hasUnseenUpdate.value).toBe(false);
+
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    await check(false);
+    expect(hasUnseenUpdate.value).toBe(true);
+
+    checkAppUpdate.mockRejectedValue(new Error("检查更新失败：网络错误"));
+    await check(true);
+    expect(phase.value).toBe("failed");
+    expect(hasUnseenUpdate.value).toBe(false);
+  });
+
+  it("切换预览版开关清除红点与候选，切回正式版后重新检查", async () => {
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    setAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
+    const { hasUnseenUpdate, check, setIncludePrereleases, phase, info } = useAppUpdate();
+    await check(true);
+    expect(hasUnseenUpdate.value).toBe(true);
+
+    await setIncludePrereleases(true);
+    expect(phase.value).toBe("idle");
+    expect(info.value).toBeNull();
+    expect(hasUnseenUpdate.value).toBe(false);
+    expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+
+    setAppUpdatePreferences.mockResolvedValue({ includePrereleases: false });
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    await setIncludePrereleases(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+    expect(phase.value).toBe("available");
+    expect(hasUnseenUpdate.value).toBe(true);
+  });
+
+  it("切换通道后旧通道迟到响应不会覆盖新状态", async () => {
+    let resolveCheck: (info: AppUpdateInfo) => void = () => {};
+    checkAppUpdate.mockImplementation(
+      () =>
+        new Promise<AppUpdateInfo>((resolve) => {
+          resolveCheck = resolve;
+        }),
+    );
+    setAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
+    const { refreshUpdateInformation, setIncludePrereleases, phase, info, hasUnseenUpdate } =
+      useAppUpdate();
+
+    const pending = refreshUpdateInformation();
+    await setIncludePrereleases(true);
+    resolveCheck(availableInfo);
+    await pending;
+
+    expect(phase.value).toBe("idle");
+    expect(info.value).toBeNull();
+    expect(hasUnseenUpdate.value).toBe(false);
+  });
+
+  it("正式通道设置页信息检查六小时内复用缓存，手动检查绕过并刷新缓存", async () => {
+    const base = Date.parse("2026-12-15T00:00:00Z");
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(base);
+    try {
+      checkAppUpdate.mockResolvedValue(availableInfo);
+      const { refreshUpdateInformation, check, phase, hasUnseenUpdate } = useAppUpdate();
+
+      await refreshUpdateInformation();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+      expect(phase.value).toBe("available");
+      expect(hasUnseenUpdate.value).toBe(true);
+
+      nowSpy.mockReturnValue(base + UPDATE_INFORMATION_CACHE_MS - 1);
+      await refreshUpdateInformation();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+
+      await check(true);
+      expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+
+      nowSpy.mockReturnValue(base + UPDATE_INFORMATION_CACHE_MS + 1_000);
+      await refreshUpdateInformation();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+
+      nowSpy.mockReturnValue(base + 2 * UPDATE_INFORMATION_CACHE_MS - 1);
+      await refreshUpdateInformation();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(3);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("信息检查失败或手动检查失败都不会留下有效缓存", async () => {
+    checkAppUpdate.mockRejectedValue(new Error("检查更新失败：网络错误"));
+    const { refreshUpdateInformation, check, phase } = useAppUpdate();
+
+    await refreshUpdateInformation();
+    expect(phase.value).toBe("idle");
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    await refreshUpdateInformation();
+    expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+    expect(phase.value).toBe("available");
+
+    checkAppUpdate.mockRejectedValue(new Error("检查更新失败：网络错误"));
+    await check(true);
+    expect(phase.value).toBe("failed");
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    await refreshUpdateInformation();
+    expect(checkAppUpdate).toHaveBeenCalledTimes(4);
+  });
+
+  it("信息检查进行中再次进入设置页不叠加请求", async () => {
+    let resolveCheck: (info: AppUpdateInfo) => void = () => {};
+    checkAppUpdate.mockImplementation(
+      () =>
+        new Promise<AppUpdateInfo>((resolve) => {
+          resolveCheck = resolve;
+        }),
+    );
+    const { refreshUpdateInformation } = useAppUpdate();
+
+    const first = refreshUpdateInformation();
+    await refreshUpdateInformation();
+    expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+
+    resolveCheck(noUpdateInfo);
+    await first;
+    expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("后台自动检查不写入设置页信息缓存", async () => {
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    const { runStartupSilentCheck, refreshUpdateInformation } = useAppUpdate();
+
+    await runStartupSilentCheck();
+    expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+    await refreshUpdateInformation();
+    expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it("预览版通道不做后台自动检查或设置页自动刷新", async () => {
+    getAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
+    const {
+      loadUpdatePreferences,
+      runStartupSilentCheck,
+      runAutomaticUpdateCheck,
+      refreshUpdateInformation,
+      phase,
+    } = useAppUpdate();
+
+    await loadUpdatePreferences();
+    await runStartupSilentCheck();
+    await runAutomaticUpdateCheck();
+    await refreshUpdateInformation();
+
+    expect(checkAppUpdate).not.toHaveBeenCalled();
+    expect(phase.value).toBe("idle");
+  });
+
+  it("更新提醒策略与设置页判定对齐 Mac", () => {
+    expect(automaticUpdateChecksAllowed(false)).toBe(true);
+    expect(automaticUpdateChecksAllowed(true)).toBe(false);
+    expect(pageMarksUpdateAsSeen("settings")).toBe(true);
+    expect(pageMarksUpdateAsSeen("buttons")).toBe(false);
+    expect(pageShowsUpdateBadge("settings", true)).toBe(true);
+    expect(pageShowsUpdateBadge("settings", false)).toBe(false);
+    expect(pageShowsUpdateBadge("buttons", true)).toBe(false);
+    expect(UPDATE_CHECK_INTERVAL_MS).toBe(24 * 60 * 60 * 1000);
+  });
+
+  it("红点展示、清除、复用与候选失效全部写入结构化日志", async () => {
+    const log = vi.mocked(reportFrontendEvent);
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    setAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
+    const { check, markAvailableUpdateSeen, refreshUpdateInformation, setIncludePrereleases } =
+      useAppUpdate();
+
+    await check(true);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "update_badge",
+        reason: "new_update_detected",
+        detail: "0.2.0",
+      }),
+    );
+
+    await refreshUpdateInformation();
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "update_check", reason: "reused_fresh_information" }),
+    );
+
+    markAvailableUpdateSeen();
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "update_badge",
+        reason: "cleared_settings_opened",
+        detail: "0.2.0",
+      }),
+    );
+
+    // 更高候选未读后检查失败：清除并记录不可用。
+    log.mockClear();
+    checkAppUpdate.mockResolvedValue({ ...availableInfo, version: "0.3.0" });
+    await check(true);
+    checkAppUpdate.mockRejectedValue(new Error("检查更新失败：网络错误"));
+    await check(true);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "update_badge",
+        reason: "cleared_update_information_unavailable",
+        detail: "0.3.0",
+      }),
+    );
+
+    // 更高候选未读后服务器确认无更新：记录 up_to_date。
+    log.mockClear();
+    checkAppUpdate.mockResolvedValue({ ...availableInfo, version: "0.4.0" });
+    await check(true);
+    checkAppUpdate.mockResolvedValue(noUpdateInfo);
+    await check(true);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "update_badge", reason: "cleared_up_to_date", detail: "0.4.0" }),
+    );
+
+    // 已读候选在重置后再次发现：只记录 already_seen。
+    log.mockClear();
+    checkAppUpdate.mockResolvedValue({ ...availableInfo, version: "0.5.0" });
+    await check(true);
+    markAvailableUpdateSeen();
+    await setIncludePrereleases(true);
+    log.mockClear();
+    await check(true);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "update_badge",
+        reason: "already_seen",
+        detail: "0.5.0",
+      }),
+    );
+
+    // 未读候选在通道切换时重置：记录 update_state_reset。
+    log.mockClear();
+    checkAppUpdate.mockResolvedValue({ ...availableInfo, version: "0.6.0" });
+    await check(true);
+    await setIncludePrereleases(true);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "update_badge",
+        reason: "cleared_update_state_reset",
+        detail: "0.6.0",
+      }),
+    );
+  });
+
+  it("超过 24 小时未自动检查时恢复可见会补检，预览通道不补检", async () => {
+    const base = Date.parse("2026-12-15T00:00:00Z");
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(base);
+    try {
+      checkAppUpdate.mockResolvedValue(noUpdateInfo);
+      const {
+        loadUpdatePreferences,
+        runStartupSilentCheck,
+        runAutomaticUpdateCheckIfDue,
+      } = useAppUpdate();
+
+      expect(automaticUpdateCheckIsDue()).toBe(false);
+      await runStartupSilentCheck();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+      expect(automaticUpdateCheckIsDue(base + UPDATE_CHECK_INTERVAL_MS - 1)).toBe(false);
+      expect(automaticUpdateCheckIsDue(base + UPDATE_CHECK_INTERVAL_MS)).toBe(true);
+
+      nowSpy.mockReturnValue(base + UPDATE_CHECK_INTERVAL_MS);
+      await runAutomaticUpdateCheckIfDue();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+
+      nowSpy.mockReturnValue(base + UPDATE_CHECK_INTERVAL_MS + 1);
+      await runAutomaticUpdateCheckIfDue();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+
+      getAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
+      await loadUpdatePreferences();
+      nowSpy.mockReturnValue(base + 3 * UPDATE_CHECK_INTERVAL_MS);
+      expect(automaticUpdateCheckIsDue()).toBe(false);
+      await runAutomaticUpdateCheckIfDue();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

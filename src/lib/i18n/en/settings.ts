@@ -5,6 +5,7 @@ export default {
   "让语音触手可及": "Voice within reach",
   "当前版本": "Current Version",
   "可更新": "Update Available",
+  "有新版本可用": "New version available",
   "检查预览版更新": "Check for pre-release updates",
   "开启后，检查更新时也会包含尚在测试中的预览版本。":
     "Off by default. When enabled, update checks also include preview versions that are still in testing.",
