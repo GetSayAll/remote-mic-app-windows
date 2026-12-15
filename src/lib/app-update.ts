@@ -16,7 +16,7 @@ export const UPDATE_SEEN_STORAGE_KEY =
   "sayall.updateInformation.lastSeenUpdateIdentifier";
 /** 对齐 Mac `UpdateCheckCoordinator.informationLifetime`：关于页成功查询结果复用 6 小时。 */
 export const UPDATE_INFORMATION_CACHE_MS = 6 * 60 * 60 * 1000;
-/** 对齐 Mac `SUScheduledCheckInterval=86400`：稳定版每日自动检查一次。 */
+/** 对齐 Mac `SUScheduledCheckInterval=86400`：每日自动检查一次。 */
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -305,6 +305,14 @@ async function runStartupSilentCheck(): Promise<void> {
     return;
   }
   autoCheckDone = true;
+  // 启动落在设置页时，设置页信息检查可能刚刚成功完成；复用结果，不重复请求。
+  if (informationCheckedAt !== null) {
+    const age = Date.now() - informationCheckedAt;
+    if (age >= 0 && age < UPDATE_INFORMATION_CACHE_MS) {
+      lastAutomaticCheckAt = Date.now();
+      return;
+    }
+  }
   await performCheck("automatic");
 }
 

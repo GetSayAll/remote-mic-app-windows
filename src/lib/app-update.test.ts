@@ -560,6 +560,25 @@ describe("app update shared state", () => {
     );
   });
 
+  it("启动时设置页信息检查刚完成，启动静默检查不再重复请求", async () => {
+    const base = Date.parse("2026-12-15T00:00:00Z");
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(base);
+    try {
+      checkAppUpdate.mockResolvedValue(availableInfo);
+      const { refreshUpdateInformation, runStartupSilentCheck, phase } = useAppUpdate();
+
+      await refreshUpdateInformation();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+      await runStartupSilentCheck();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+      expect(phase.value).toBe("available");
+      expect(automaticUpdateCheckIsDue(base + UPDATE_CHECK_INTERVAL_MS - 1)).toBe(false);
+      expect(automaticUpdateCheckIsDue(base + UPDATE_CHECK_INTERVAL_MS)).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it("超过 24 小时未自动检查时恢复可见会补检（含预览通道）", async () => {
     const base = Date.parse("2026-12-15T00:00:00Z");
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(base);
