@@ -996,7 +996,7 @@ onUnmounted(() => {
     </template>
 
     <footer v-if="enabled" class="history-footer">
-      <p>{{ t("把语音实际写入目标输入框的文字和原始录音保存在本机，并按应用和日期整理。") }}</p>
+      <p>{{ t("文字和原始录音只保存在这台电脑，并按应用和日期整理。") }}</p>
       <button class="danger-link" type="button" @click="openDelete({ kind: 'all' })">
         {{ t("全部删除") }}
       </button>

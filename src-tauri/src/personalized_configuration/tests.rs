@@ -447,6 +447,8 @@ fn transcript_allowlist_round_trips_and_old_backups_default_to_empty() {
         identity_hash: "c73816817bc021f7".to_owned(),
         name: "记事本".to_owned(),
         application_key: "Notepad-c73816817bc021f7".to_owned(),
+        identity_hashes: vec!["c73816817bc021f7".to_owned()],
+        aumid: None,
     };
     let mut settings = sample_settings();
     settings.local_transcript_history_enabled = true;

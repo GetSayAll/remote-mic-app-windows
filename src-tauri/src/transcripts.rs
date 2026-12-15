@@ -206,9 +206,16 @@ impl TranscriptStore {
 
     /// 删除某个应用身份（允许列表里移除 App）的全部文字记录与原始录音。
     /// 同一身份可能因历史显示名不同对应多个应用键目录，全部移入回收站；幂等。
-    pub fn delete_application_identity(&self, identity_hash: &str) -> Result<bool, String> {
-        let identity_hash = identity_hash.trim().to_ascii_lowercase();
-        if !is_valid_application_identity_hash(&identity_hash) {
+    pub fn delete_application_identity(&self, identity_hashes: &[String]) -> Result<bool, String> {
+        let mut hashes: BTreeSet<String> = BTreeSet::new();
+        for identity_hash in identity_hashes {
+            let identity_hash = identity_hash.trim().to_ascii_lowercase();
+            if !is_valid_application_identity_hash(&identity_hash) {
+                return Err("应用身份不合法".to_owned());
+            }
+            hashes.insert(identity_hash);
+        }
+        if hashes.is_empty() {
             return Err("应用身份不合法".to_owned());
         }
         let _guard = self.lock();
@@ -227,7 +234,7 @@ impl TranscriptStore {
                 if !is_safe_application_key(&name) {
                     continue;
                 }
-                if application_key_identity_hash(&name) == Some(identity_hash.as_str()) {
+                if application_key_identity_hash(&name).is_some_and(|hash| hashes.contains(hash)) {
                     directories.push(entry.path());
                 }
             }
@@ -238,7 +245,7 @@ impl TranscriptStore {
             .into_iter()
             .filter(|record| {
                 application_key_identity_hash(&record.application_key)
-                    == Some(identity_hash.as_str())
+                    .is_some_and(|hash| hashes.contains(hash))
             })
             .map(|record| record.session_id)
             .collect();
@@ -247,7 +254,7 @@ impl TranscriptStore {
                 .application_key
                 .as_deref()
                 .and_then(application_key_identity_hash)
-                == Some(identity_hash.as_str());
+                .is_some_and(|hash| hashes.contains(hash));
             if matches {
                 session_ids.insert(recording.session_id);
             }
@@ -290,12 +297,19 @@ impl TranscriptStore {
                 self.attach_icons(&mut snapshot);
                 snapshot
             }
-            Err(error) => TranscriptHistorySnapshot {
-                enabled,
-                audio_enabled,
-                archive_error: Some(error),
-                ..TranscriptHistorySnapshot::default()
-            },
+            Err(error) => {
+                // 归档读取失败仍保留允许的应用列表（空计数），避免误显示「未添加 App」。
+                let mut snapshot = build_snapshot(
+                    enabled,
+                    audio_enabled,
+                    Vec::new(),
+                    Vec::new(),
+                    allowed,
+                    Some(error),
+                );
+                self.attach_icons(&mut snapshot);
+                snapshot
+            }
         }
     }
 
@@ -663,27 +677,36 @@ pub fn build_snapshot(
             archive_error,
         };
     }
-    let allowed_hashes: BTreeSet<&str> = allowed
-        .iter()
-        .map(|application| application.identity_hash.as_str())
-        .collect();
+    let mut owner_by_hash: BTreeMap<String, String> = BTreeMap::new();
+    for application in &allowed {
+        for hash in application.all_identity_hashes() {
+            owner_by_hash.insert(hash.to_owned(), application.identity_hash.clone());
+        }
+    }
     let allowed_records: Vec<TranscriptRecord> = records
         .into_iter()
         .filter(|record| {
             application_key_identity_hash(&record.application_key)
-                .is_some_and(|hash| allowed_hashes.contains(hash))
+                .is_some_and(|hash| owner_by_hash.contains_key(hash))
         })
         .collect();
-    let allowed_recordings: Vec<TranscriptRecordingView> = recordings
+    let mut allowed_recordings: Vec<TranscriptRecordingView> = recordings
         .into_iter()
         .filter(|recording| {
             recording
                 .application_key
                 .as_deref()
                 .and_then(application_key_identity_hash)
-                .is_some_and(|hash| allowed_hashes.contains(hash))
+                .is_some_and(|hash| owner_by_hash.contains_key(hash))
         })
         .collect();
+    for recording in &mut allowed_recordings {
+        recording.identity_hash = recording
+            .application_key
+            .as_deref()
+            .and_then(application_key_identity_hash)
+            .and_then(|hash| owner_by_hash.get(hash).cloned());
+    }
 
     let mut applications: BTreeMap<String, TranscriptApplicationSummary> = allowed
         .iter()
@@ -708,8 +731,8 @@ pub fn build_snapshot(
             recent_count += 1;
         }
         let identity_hash = application_key_identity_hash(&record.application_key)
-            .unwrap_or_default()
-            .to_owned();
+            .and_then(|hash| owner_by_hash.get(hash).cloned())
+            .unwrap_or_default();
         if let Some(entry) = applications.get_mut(&identity_hash) {
             entry.count += 1;
             if record.ended_at_ms >= entry.latest_ended_at_ms {
@@ -743,11 +766,7 @@ pub fn build_snapshot(
         if recording.ended_at_ms >= now_ms.saturating_sub(sayall_core::RECENT_WINDOW_MS) {
             recent_count += 1;
         }
-        let Some(identity_hash) = recording
-            .application_key
-            .as_deref()
-            .and_then(application_key_identity_hash)
-        else {
+        let Some(identity_hash) = recording.identity_hash.as_deref() else {
             continue;
         };
         let Some(entry) = applications.get_mut(identity_hash) else {
@@ -867,7 +886,8 @@ pub fn default_move_to_recycle_bin(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use sayall_core::transcripts::{
-        application_key, CAPTURE_METHOD_VERSION, TRANSCRIPT_SCHEMA_VERSION,
+        application_identity_hash, application_key, CAPTURE_METHOD_VERSION,
+        TRANSCRIPT_SCHEMA_VERSION,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -930,12 +950,15 @@ mod tests {
     }
 
     fn allowed_for(application_key: &str, name: &str) -> AllowedTranscriptApplication {
+        let identity_hash = application_key_identity_hash(application_key)
+            .expect("测试应用键需带 16 位身份哈希")
+            .to_owned();
         AllowedTranscriptApplication {
-            identity_hash: application_key_identity_hash(application_key)
-                .expect("测试应用键需带 16 位身份哈希")
-                .to_owned(),
+            identity_hash: identity_hash.clone(),
             name: name.to_owned(),
             application_key: application_key.to_owned(),
+            identity_hashes: vec![identity_hash],
+            aumid: None,
         }
     }
 
@@ -1019,7 +1042,9 @@ mod tests {
         let chrome_identity = application_key_identity_hash(&chrome)
             .expect("valid identity hash")
             .to_owned();
-        assert!(store.delete_application_identity(&chrome_identity).unwrap());
+        assert!(store
+            .delete_application_identity(&[chrome_identity])
+            .unwrap());
         assert_eq!(store.load_all().unwrap().len(), 1);
         assert!(store.delete_all().unwrap());
         assert!(store.load_all().unwrap().is_empty());
@@ -1031,7 +1056,9 @@ mod tests {
         let root = TempRoot::new("unsafe");
         let trash = root.path.join("trash");
         let store = store(&root, &trash);
-        assert!(store.delete_application_identity("../escape").is_err());
+        assert!(store
+            .delete_application_identity(&["../escape".to_owned()])
+            .is_err());
         assert!(store
             .append(record("id-1", "第一条", "../escape", "2026-10-25"))
             .is_err());
@@ -1311,7 +1338,9 @@ mod tests {
         let wechat_identity = application_key_identity_hash(&wechat_key)
             .expect("valid identity hash")
             .to_owned();
-        assert!(store.delete_application_identity(&wechat_identity).unwrap());
+        assert!(store
+            .delete_application_identity(&[wechat_identity])
+            .unwrap());
         assert!(!store.audio_root().join(wechat).exists());
         assert!(store.audio_root().join(unknown).exists());
     }
@@ -1349,7 +1378,7 @@ mod tests {
             Some("Chrome"),
         );
 
-        assert!(store.delete_application_identity(&identity_hash).unwrap());
+        assert!(store.delete_application_identity(&[identity_hash]).unwrap());
         let remaining = store.load_all().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].application_key, notepad);
@@ -1358,7 +1387,9 @@ mod tests {
             .audio_root()
             .join("123e4567-e89b-12d3-a456-426614174021")
             .exists());
-        assert!(store.delete_application_identity("not-a-hash").is_err());
+        assert!(store
+            .delete_application_identity(&["not-a-hash".to_owned()])
+            .is_err());
     }
 
     #[test]
@@ -1428,6 +1459,43 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         fs::write(directory.join("not-a-date.json"), "{}").unwrap();
         fs::write(directory.join("2026-10-25.txt"), "{}").unwrap();
+        assert!(store.load_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn snapshot_maps_alias_identity_hashes_into_the_allowed_application() {
+        let root = TempRoot::new("alias-identity");
+        let trash = root.path.join("trash");
+        let store = store(&root, &trash);
+        let legacy_key = application_key("chrome.exe", "Chrome");
+        let legacy_identity = application_key_identity_hash(&legacy_key)
+            .expect("legacy identity hash")
+            .to_owned();
+        let primary_identity = application_identity_hash("Chrome");
+        let allowed = AllowedTranscriptApplication {
+            identity_hash: primary_identity.clone(),
+            name: "Chrome 浏览器".to_owned(),
+            application_key: application_key("Chrome", "Chrome"),
+            identity_hashes: vec![primary_identity.clone(), legacy_identity.clone()],
+            aumid: Some("Chrome".to_owned()),
+        };
+        store
+            .append(record("id-1", "旧 Chrome 记录", &legacy_key, "2026-10-25"))
+            .unwrap();
+
+        let snapshot = store.snapshot(true, false, &[allowed]);
+        assert_eq!(snapshot.total_count, 1);
+        assert_eq!(snapshot.records.len(), 1);
+        assert_eq!(snapshot.records[0].identity_hash, primary_identity);
+        assert_eq!(snapshot.applications.len(), 1);
+        assert_eq!(snapshot.applications[0].identity_hash, primary_identity);
+        assert_eq!(snapshot.applications[0].count, 1);
+        assert_eq!(snapshot.applications[0].key, legacy_key);
+
+        // 移除 App 时按主身份 + 别名一起删除历史归档。
+        assert!(store
+            .delete_application_identity(&[primary_identity, legacy_identity])
+            .unwrap());
         assert!(store.load_all().unwrap().is_empty());
     }
 

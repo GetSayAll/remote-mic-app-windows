@@ -408,16 +408,42 @@ pub struct AllowedTranscriptApplication {
     pub identity_hash: String,
     pub name: String,
     pub application_key: String,
+    /// 同一 App 的其他候选身份哈希（exe 路径 / AUMID / 运行中进程路径），
+    /// 总包含 `identity_hash`；用于兼容历史归档键与窗口 AUMID 匹配。
+    pub identity_hashes: Vec<String>,
+    /// AppsFolder 的窗口/进程 AUMID（可选；经典桌面应用靠窗口 AUMID 兜底匹配）。
+    pub aumid: Option<String>,
+}
+
+impl AllowedTranscriptApplication {
+    /// 该 App 的全部候选身份哈希（主身份 + 别名，去重由清洗保证）。
+    pub fn all_identity_hashes(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.identity_hash.as_str())
+            .chain(self.identity_hashes.iter().map(String::as_str))
+    }
+
+    pub fn matches_identity_hash(&self, hash: &str) -> bool {
+        self.identity_hash == hash || self.identity_hashes.iter().any(|value| value == hash)
+    }
+
+    pub fn matches_aumid(&self, aumid: &str) -> bool {
+        self.aumid
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case(aumid.trim()))
+    }
 }
 
 const MAX_ALLOWED_APPLICATION_NAME_CHARS: usize = 200;
 const MAX_ALLOWED_APPLICATIONS: usize = 200;
+const MAX_ALLOWED_IDENTITY_HASHES: usize = 32;
+const MAX_ALLOWED_AUMID_CHARS: usize = 512;
 
 /// 清洗允许列表：丢弃非法条目、去重并按名称排序（保持跨次读写的确定性）。
 pub fn sanitize_allowed_transcript_applications(
     applications: Vec<AllowedTranscriptApplication>,
 ) -> Vec<AllowedTranscriptApplication> {
     let mut seen = std::collections::BTreeSet::new();
+    let mut seen_aumids = std::collections::BTreeSet::new();
     let mut cleaned: Vec<AllowedTranscriptApplication> = applications
         .into_iter()
         .filter_map(|mut application| {
@@ -434,6 +460,30 @@ pub fn sanitize_allowed_transcript_applications(
                 .collect();
             if application.name.is_empty() {
                 return None;
+            }
+            let mut hashes = std::collections::BTreeSet::new();
+            hashes.insert(application.identity_hash.clone());
+            for hash in &application.identity_hashes {
+                let hash = hash.trim().to_ascii_lowercase();
+                if is_valid_application_identity_hash(&hash)
+                    && hashes.len() < MAX_ALLOWED_IDENTITY_HASHES
+                {
+                    hashes.insert(hash);
+                }
+            }
+            application.identity_hashes = hashes.into_iter().collect();
+            application.aumid = application
+                .aumid
+                .map(|aumid| aumid.trim().to_owned())
+                .filter(|aumid| {
+                    !aumid.is_empty()
+                        && aumid.chars().count() <= MAX_ALLOWED_AUMID_CHARS
+                        && !aumid.chars().any(char::is_control)
+                });
+            if let Some(aumid) = application.aumid.as_deref() {
+                if !seen_aumids.insert(aumid.to_ascii_lowercase()) {
+                    return None;
+                }
             }
             let key_ok = is_safe_application_key(&application.application_key)
                 && application_key_identity_hash(&application.application_key)

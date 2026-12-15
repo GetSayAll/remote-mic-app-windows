@@ -730,6 +730,139 @@ pub fn foreground_app_user_model_id() -> Option<String> {
     process_app_user_model_id(pid)
 }
 
+/// 读取指定窗口的 AppUserModelID（窗口属性；经典桌面应用也可带）。
+#[cfg(windows)]
+pub(crate) fn window_aumid_for_window(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let result = unsafe { win_impl::window_app_user_model_id(hwnd) };
+    if initialized {
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
+/// 当前前台窗口的 AppUserModelID（窗口属性）。
+#[cfg(windows)]
+pub(crate) fn foreground_window_aumid() -> Option<String> {
+    let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    window_aumid_for_window(hwnd)
+}
+
+/// 只读枚举窗口身份等于给定 AUMID 的进程可执行文件路径（经典桌面应用映射用）。
+#[cfg(windows)]
+pub(crate) fn executables_for_window_aumid(aumid: &str) -> Vec<String> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
+
+    let target = aumid.trim();
+    if target.is_empty() {
+        return Vec::new();
+    }
+    struct Ctx<'a> {
+        target: &'a str,
+        seen: std::collections::HashSet<u32>,
+        paths: Vec<String>,
+    }
+    unsafe extern "system" fn enum_proc(
+        hwnd: windows::Win32::Foundation::HWND,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let Some(ctx) = (lparam.0 as *mut Ctx).as_mut() else {
+            return BOOL::from(true);
+        };
+        let Some(window_aumid) = win_impl::window_app_user_model_id(hwnd) else {
+            return BOOL::from(true);
+        };
+        if !window_aumid.eq_ignore_ascii_case(ctx.target) {
+            return BOOL::from(true);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || !ctx.seen.insert(pid) {
+            return BOOL::from(true);
+        }
+        if let Some(path) = process_image_path(pid) {
+            let lower = path.to_ascii_lowercase();
+            if [
+                "\\applicationframehost.exe",
+                "\\searchhost.exe",
+                "\\startmenuexperiencehost.exe",
+                "\\shellexperiencehost.exe",
+            ]
+            .iter()
+            .any(|host| lower.ends_with(host))
+            {
+                return BOOL::from(true);
+            }
+            if ctx
+                .paths
+                .iter()
+                .all(|existing| !existing.eq_ignore_ascii_case(&path))
+            {
+                ctx.paths.push(path);
+            }
+        }
+        BOOL::from(true)
+    }
+    let mut ctx = Ctx {
+        target,
+        seen: std::collections::HashSet::new(),
+        paths: Vec::new(),
+    };
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    if initialized {
+        unsafe { CoUninitialize() };
+    }
+    ctx.paths
+}
+
+/// 若给定可执行文件有正在运行的进程且带显式进程 AUMID，返回该 AUMID。
+#[cfg(windows)]
+pub(crate) fn running_process_aumid_for_executable(executable_path: &str) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    if executable_path.trim().is_empty() {
+        return None;
+    }
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
+    let mut found = None;
+    while more {
+        if let Some(path) = process_image_path(entry.th32ProcessID) {
+            if path.eq_ignore_ascii_case(executable_path) {
+                if let Some(aumid) = process_app_user_model_id(entry.th32ProcessID)
+                    .filter(|aumid| !aumid.trim().is_empty())
+                {
+                    found = Some(aumid);
+                    break;
+                }
+            }
+        }
+        more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
+    }
+    unsafe {
+        let _ = CloseHandle(snapshot);
+    }
+    found
+}
+
 #[cfg(not(windows))]
 pub fn foreground_app_user_model_id() -> Option<String> {
     None
@@ -3012,7 +3145,7 @@ mod win_impl {
         BOOL::from(true)
     }
 
-    unsafe fn window_app_user_model_id(hwnd: HWND) -> Option<String> {
+    pub(super) unsafe fn window_app_user_model_id(hwnd: HWND) -> Option<String> {
         use windows::Win32::Foundation::PROPERTYKEY;
         use windows::Win32::System::Com::StructuredStorage::{
             PropVariantClear, PropVariantToString,

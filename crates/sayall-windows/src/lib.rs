@@ -1124,9 +1124,13 @@ impl WindowsPlatform {
         self.transcript_capture.set_enabled(enabled);
     }
 
-    /// 回眸允许的应用身份哈希列表（16 位小写十六进制）。未允许的 App 不读取、不保存。
-    pub fn set_transcript_allowed_applications(&self, hashes: Vec<String>) {
-        self.transcript_capture.set_allowed_applications(hashes);
+    /// 回眸允许的 App 列表（主/候选身份哈希与 AUMID）。未允许的 App 不读取、不保存。
+    pub fn set_transcript_allowed_applications(
+        &self,
+        applications: Vec<sayall_core::AllowedTranscriptApplication>,
+    ) {
+        self.transcript_capture
+            .set_allowed_applications(applications);
     }
 
     /// 「回眸」原始录音开关：关闭时取消当前录音，不删除已有录音。

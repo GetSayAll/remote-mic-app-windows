@@ -56,8 +56,8 @@ export default {
   "已复制": "Copied",
   "复制这条记录": "Copy this entry",
   "删除这条记录": "Delete this entry",
-  "把语音实际写入目标输入框的文字和原始录音保存在本机，并按应用和日期整理。":
-    "Save the text and original audio actually produced by voice input on this device, organized by app and date.",
+  "文字和原始录音只保存在这台电脑，并按应用和日期整理。":
+    "Text and original audio stay on this PC, organized by app and date.",
   "录音": "Recording",
   "{count} 秒": "{count} seconds",
   "未知应用": "Unknown app",

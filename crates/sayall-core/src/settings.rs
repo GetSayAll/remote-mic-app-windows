@@ -337,6 +337,7 @@ mod tests {
             identity_hash: "c73816817bc021f7".to_owned(),
             name: "记事本".to_owned(),
             application_key: "Notepad-c73816817bc021f7".to_owned(),
+            ..Default::default()
         };
         let old: AppSettings = serde_json::from_str(
             r#"{"schema_version":7,"local_transcript_history_enabled":true,"local_original_audio_recording_enabled":true,"local_transcript_allowed_applications":[{"identityHash":"c73816817bc021f7","name":"记事本","applicationKey":"Notepad-c73816817bc021f7"}]}"#,
@@ -359,7 +360,20 @@ mod tests {
         let kept = current.normalized();
         assert!(kept.local_transcript_history_enabled);
         assert!(kept.local_original_audio_recording_enabled);
-        assert_eq!(kept.local_transcript_allowed_applications, vec![app]);
+        assert_eq!(kept.local_transcript_allowed_applications.len(), 1);
+        assert_eq!(
+            kept.local_transcript_allowed_applications[0].identity_hash,
+            app.identity_hash
+        );
+        assert_eq!(kept.local_transcript_allowed_applications[0].name, app.name);
+        assert_eq!(
+            kept.local_transcript_allowed_applications[0].application_key,
+            app.application_key
+        );
+        assert_eq!(
+            kept.local_transcript_allowed_applications[0].identity_hashes,
+            vec![app.identity_hash.clone()]
+        );
     }
 
     #[test]
@@ -368,16 +382,19 @@ mod tests {
             identity_hash: "C73816817BC021F7".to_owned(),
             name: " 记事本 ".to_owned(),
             application_key: "wrong-key".to_owned(),
+            ..Default::default()
         };
         let duplicate = AllowedTranscriptApplication {
             identity_hash: "c73816817bc021f7".to_owned(),
             name: "重复".to_owned(),
             application_key: "Notepad-c73816817bc021f7".to_owned(),
+            ..Default::default()
         };
         let invalid = AllowedTranscriptApplication {
             identity_hash: "not-a-hash".to_owned(),
             name: "坏条目".to_owned(),
             application_key: "Bad-not-a-hash".to_owned(),
+            ..Default::default()
         };
         let settings = AppSettings {
             schema_version: CURRENT_SCHEMA_VERSION,
@@ -394,6 +411,34 @@ mod tests {
         assert_eq!(entry.identity_hash, "c73816817bc021f7");
         assert_eq!(entry.name, "记事本");
         assert_eq!(entry.application_key, "记事本-c73816817bc021f7");
+        assert_eq!(entry.identity_hashes, vec!["c73816817bc021f7".to_owned()]);
+        assert!(entry.aumid.is_none());
+    }
+
+    #[test]
+    fn transcript_allowlist_keeps_valid_identity_aliases_and_aumid() {
+        let entry = AllowedTranscriptApplication {
+            identity_hash: "c73816817bc021f7".to_owned(),
+            name: "记事本".to_owned(),
+            application_key: "Notepad-c73816817bc021f7".to_owned(),
+            identity_hashes: vec![
+                "da76bff1b19fb376".to_owned(),
+                "DA76BFF1B19FB376".to_owned(),
+                "bad".to_owned(),
+            ],
+            aumid: Some("  Chrome  ".to_owned()),
+        };
+        let cleaned = sanitize_allowed_transcript_applications(vec![entry]);
+        assert_eq!(cleaned.len(), 1);
+        assert_eq!(
+            cleaned[0].identity_hashes,
+            vec!["c73816817bc021f7".to_owned(), "da76bff1b19fb376".to_owned()]
+        );
+        assert_eq!(cleaned[0].aumid.as_deref(), Some("Chrome"));
+        assert!(cleaned[0].matches_identity_hash("da76bff1b19fb376"));
+        assert!(!cleaned[0].matches_identity_hash("ffffffffffffffff"));
+        assert!(cleaned[0].matches_aumid("chrome"));
+        assert!(!cleaned[0].matches_aumid("other"));
     }
 
     #[test]

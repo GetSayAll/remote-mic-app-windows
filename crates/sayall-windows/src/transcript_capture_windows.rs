@@ -138,6 +138,7 @@ impl SnapshotProvider for WindowsSnapshotProvider {
         }
 
         let allow_list = self.current_allow_list();
+        let window_aumid = crate::app_launcher::window_aumid_for_window(foreground);
         let timeout = self.timeout;
         let result = with_automation_timeout(timeout, move |automation| {
             let element =
@@ -147,17 +148,18 @@ impl SnapshotProvider for WindowsSnapshotProvider {
             if pid == std::process::id() {
                 return Err(SnapshotError::SelfFocusedElement);
             }
-            // 未添加的 App 不读取输入框文字：先按进程身份查允许列表。
+            // 未添加的 App 不读取输入框文字：先按进程身份/窗口 AUMID 查允许列表。
             let parts = application_identity_parts(pid);
-            if !allow_list.contains_application_key(&parts.0) {
+            let Some(entry) = allow_list.resolve_application(&parts.0, window_aumid.as_deref())
+            else {
                 return Err(SnapshotError::NotAllowed);
-            }
+            };
             let focus = read_focus(&element)?;
             let text = read_text(&element)?;
             let icon_png = parts.2.as_deref().and_then(application_icon_png);
             Ok(CaptureSnapshot {
                 focus_id: focus.focus_id,
-                application_key: parts.0,
+                application_key: entry.application_key,
                 application_name: parts.1,
                 text: text.0,
                 selection_text: text.1,
@@ -302,7 +304,8 @@ fn read_text(element: &IUIAutomationElement) -> Result<(String, Option<String>),
 
 /// 语音开始时按前台窗口取应用身份，不依赖 UIA。WorkBuddy / 微信等窗口没有可读
 /// 文本 provider 时，文字捕获会跳过，但录音仍需要应用名与稳定键来生成“仅录音”条目。
-pub fn foreground_application_identity() -> Option<(String, String)> {
+/// 第三个值是前台窗口 AUMID（经典桌面应用按窗口级身份做允许列表兜底匹配）。
+pub fn foreground_application_identity() -> Option<(String, String, Option<String>)> {
     let foreground = unsafe { GetForegroundWindow() };
     if foreground.0.is_null() {
         return None;
@@ -314,7 +317,9 @@ pub fn foreground_application_identity() -> Option<(String, String)> {
             Some(&mut pid),
         )
     };
-    application_identity_for_pid(pid)
+    let (key, name) = application_identity_for_pid(pid)?;
+    let aumid = crate::app_launcher::window_aumid_for_window(foreground);
+    Some((key, name, aumid))
 }
 
 /// 录音 manifest 的应用身份。
@@ -817,8 +822,17 @@ fn file_display_name(path: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&info.szDisplayName[..end]))
 }
 
+fn looks_packaged_internal_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains("\\windowsapps\\") || lower.contains("\\windows\\systemapps\\")
+}
+
 /// 把应用选择器的目标（`shell:AppsFolder\<AUMID>` 或 `.exe`/`.lnk` 路径）解析成
-/// 允许列表条目。只读公开 Shell 信息，不读取应用私有数据。
+/// 允许列表条目。只读公开 Shell/进程信息，不读取应用私有数据。
+///
+/// 同一个经典桌面应用从 AppsFolder 添加时可能只给出 AUMID/启动器路径，而回眸
+/// 捕获用的身份是实际进程的 exe 路径（或打包应用的 AUMID）：这里收集候选身份
+/// 哈希并保留窗口 AUMID，运行时按任一候选或前台窗口 AUMID 匹配。
 pub fn resolve_transcript_application(
     target: &str,
     fallback_name: &str,
@@ -837,8 +851,35 @@ pub fn resolve_transcript_application(
         if aumid.is_empty() {
             return Err("无法识别这个应用，请重新选择。".to_owned());
         }
-        let executable = crate::registered_apps::resolve_registered_executable_path(target);
-        let (raw_key_name, display_name, icon_png) = match executable.as_deref() {
+        let target_exe = crate::registered_apps::resolve_registered_executable_path(target);
+        let running_exes = crate::app_launcher::executables_for_window_aumid(&aumid);
+        let preferred_exe = running_exes.first().cloned().or_else(|| target_exe.clone());
+        let packaged = preferred_exe
+            .as_deref()
+            .is_some_and(looks_packaged_internal_path)
+            || target_exe
+                .as_deref()
+                .is_some_and(looks_packaged_internal_path);
+        let primary_identity = if packaged {
+            aumid.clone()
+        } else if let Some(path) = preferred_exe.as_deref() {
+            path.to_owned()
+        } else {
+            aumid.clone()
+        };
+        let identity_hash = application_identity_hash(&primary_identity);
+        let mut identity_hashes = vec![identity_hash.clone()];
+        for candidate in std::iter::once(aumid.clone())
+            .chain(target_exe.clone())
+            .chain(running_exes.iter().cloned())
+            .chain(std::iter::once(primary_identity.clone()))
+        {
+            let hash = application_identity_hash(&candidate);
+            if !identity_hashes.contains(&hash) {
+                identity_hashes.push(hash);
+            }
+        }
+        let (raw_key_name, display_name, icon_png) = match preferred_exe.as_deref() {
             Some(path) => {
                 let raw = file_display_name(path)
                     .filter(|value| !value.trim().is_empty())
@@ -875,8 +916,10 @@ pub fn resolve_transcript_application(
             return Err("无法识别这个应用，请重新选择。".to_owned());
         }
         return Ok(ResolvedTranscriptApplication {
-            identity_hash: application_identity_hash(&aumid),
-            application_key: application_key(&aumid, &raw_key_name),
+            identity_hash,
+            identity_hashes,
+            aumid: Some(aumid),
+            application_key: application_key(&primary_identity, &raw_key_name),
             name: display_name,
             icon_png,
         });
@@ -905,9 +948,29 @@ pub fn resolve_transcript_application(
     let display_name = crate::foreground::application_display_name(&executable_path)
         .map(|value| localized_application_name(&value))
         .unwrap_or_else(|| localized_application_name(&raw_key_name));
+    let running_aumid = crate::app_launcher::running_process_aumid_for_executable(&executable_path);
+    let primary_identity = running_aumid
+        .clone()
+        .unwrap_or_else(|| executable_path.clone());
+    let identity_hash = application_identity_hash(&primary_identity);
+    let mut identity_hashes = vec![identity_hash.clone()];
+    for candidate in [
+        executable_path.clone(),
+        running_aumid.clone().unwrap_or_default(),
+    ] {
+        if candidate.is_empty() {
+            continue;
+        }
+        let hash = application_identity_hash(&candidate);
+        if !identity_hashes.contains(&hash) {
+            identity_hashes.push(hash);
+        }
+    }
     Ok(ResolvedTranscriptApplication {
-        identity_hash: application_identity_hash(&executable_path),
-        application_key: application_key(&executable_path, &raw_key_name),
+        identity_hash,
+        identity_hashes,
+        aumid: running_aumid,
+        application_key: application_key(&primary_identity, &raw_key_name),
         name: display_name,
         icon_png: icon_png_for_executable(&executable_path),
     })
@@ -1043,7 +1106,9 @@ mod tests {
             return;
         }
         let resolved = resolve_transcript_application(exe, "fallback").expect("resolved");
-        assert_eq!(resolved.identity_hash, application_identity_hash(exe));
+        let exe_hash = application_identity_hash(exe);
+        assert!(resolved.identity_hashes.contains(&exe_hash));
+        assert!(resolved.identity_hashes.contains(&resolved.identity_hash));
         assert!(resolved
             .application_key
             .ends_with(&format!("-{}", resolved.identity_hash)));
@@ -1051,11 +1116,33 @@ mod tests {
     }
 
     #[test]
-    fn resolves_appsfolder_target_by_aumid() {
+    fn resolves_classic_appsfolder_entry_to_target_executable_hash() {
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        if !Path::new(chrome).is_file() {
+            return;
+        }
+        let resolved = resolve_transcript_application("shell:AppsFolder\\Chrome", "Google Chrome")
+            .expect("resolved");
+        assert_eq!(resolved.aumid.as_deref(), Some("Chrome"));
+        assert!(resolved
+            .identity_hashes
+            .contains(&application_identity_hash(chrome)));
+        assert!(resolved
+            .identity_hashes
+            .contains(&application_identity_hash("Chrome")));
+        assert!(resolved.identity_hashes.contains(&resolved.identity_hash));
+    }
+
+    #[test]
+    fn resolves_appsfolder_target_with_aumid_and_candidate_hashes() {
         let aumid = "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
         let target = format!("shell:AppsFolder\\{aumid}");
         let resolved = resolve_transcript_application(&target, "记事本").expect("resolved");
-        assert_eq!(resolved.identity_hash, application_identity_hash(aumid));
+        assert_eq!(resolved.aumid.as_deref(), Some(aumid));
+        assert!(resolved
+            .identity_hashes
+            .contains(&application_identity_hash(aumid)));
+        assert!(resolved.identity_hashes.contains(&resolved.identity_hash));
         assert!(resolved
             .application_key
             .ends_with(&format!("-{}", resolved.identity_hash)));

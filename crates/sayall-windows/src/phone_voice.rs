@@ -689,7 +689,13 @@ mod tests {
         runtime.set_sink(Arc::new(move |capture| {
             let _ = sink.send(capture);
         }));
-        runtime.set_allowed_applications(vec!["0123456789abcdef".to_owned()]);
+        runtime.set_allowed_applications(vec![sayall_core::AllowedTranscriptApplication {
+            identity_hash: "0123456789abcdef".to_owned(),
+            name: "Chrome".to_owned(),
+            application_key: "chrome-0123456789abcdef".to_owned(),
+            identity_hashes: vec!["0123456789abcdef".to_owned()],
+            aumid: None,
+        }]);
         runtime.set_enabled(true);
         (runtime, receiver)
     }

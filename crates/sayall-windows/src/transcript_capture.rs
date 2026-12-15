@@ -6,6 +6,7 @@
 //! - 目标 UIA 卡死时最多拖住捕获 worker，不影响基础语音路径；
 //! - 测试可以注入假快照，不需要真实遥控器或 Windows UIA。
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -15,8 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::{Local, TimeZone};
 use sayall_core::transcripts::{
     application_key_identity_hash, continuous_insertion_with_selection, is_placeholder_text,
-    is_valid_application_identity_hash, text_change_shape, TextChangeShape, TranscriptSource,
-    MAX_TRANSCRIPT_CHARS,
+    sanitize_allowed_transcript_applications, text_change_shape, AllowedTranscriptApplication,
+    TextChangeShape, TranscriptSource, MAX_TRANSCRIPT_CHARS,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -64,46 +65,96 @@ impl SnapshotError {
     }
 }
 
-/// 回眸允许列表的共享视图：16 位十六进制应用身份哈希集合。
+/// 回眸允许列表的共享视图。
 ///
 /// 捕获 worker 与 Windows 快照提供者共用同一份句柄：未允许的应用在读取
-/// 输入框文字前就被拒绝（不读取、不保存、不显示）。
+/// 输入框文字前就被拒绝（不读取、不保存、不显示）。匹配同时看候选身份哈希
+/// （exe 路径 / AUMID / 运行中进程路径）与前台窗口 AUMID，兼容经典桌面应用
+/// 经 AppsFolder 启动器添加的情况。
 #[derive(Clone, Debug, Default)]
 pub struct ApplicationAllowList {
-    hashes: Arc<RwLock<std::collections::HashSet<String>>>,
+    inner: Arc<RwLock<AllowListData>>,
+}
+
+#[derive(Debug, Default)]
+struct AllowListData {
+    applications: Vec<AllowedTranscriptApplication>,
+    entries_by_hash: HashMap<String, AllowedTranscriptApplication>,
+    entries_by_aumid: HashMap<String, AllowedTranscriptApplication>,
 }
 
 impl ApplicationAllowList {
-    pub fn set(&self, hashes: Vec<String>) {
-        let mut cleaned = std::collections::HashSet::new();
-        for hash in hashes {
-            let hash = hash.trim().to_ascii_lowercase();
-            if is_valid_application_identity_hash(&hash) {
-                cleaned.insert(hash);
+    pub fn set(&self, applications: Vec<AllowedTranscriptApplication>) {
+        let sanitized = sanitize_allowed_transcript_applications(applications);
+        let mut data = AllowListData::default();
+        for application in &sanitized {
+            for hash in application.all_identity_hashes() {
+                data.entries_by_hash
+                    .insert(hash.to_owned(), application.clone());
+            }
+            if let Some(aumid) = application.aumid.as_deref() {
+                data.entries_by_aumid
+                    .insert(aumid.to_ascii_lowercase(), application.clone());
             }
         }
-        if let Ok(mut guard) = self.hashes.write() {
-            *guard = cleaned;
+        data.applications = sanitized;
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = data;
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.hashes
+    pub fn applications(&self) -> Vec<AllowedTranscriptApplication> {
+        self.inner
             .read()
-            .map(|guard| guard.is_empty())
+            .map(|guard| guard.applications.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner
+            .read()
+            .map(|guard| guard.applications.is_empty())
             .unwrap_or(true)
     }
 
     pub fn contains_identity_hash(&self, hash: &str) -> bool {
-        self.hashes
+        self.inner
             .read()
-            .map(|guard| guard.contains(hash))
+            .map(|guard| guard.entries_by_hash.contains_key(hash))
             .unwrap_or(false)
     }
 
     pub fn contains_application_key(&self, application_key: &str) -> bool {
         application_key_identity_hash(application_key)
             .is_some_and(|hash| self.contains_identity_hash(hash))
+    }
+
+    /// 按应用键身份哈希或前台窗口 AUMID 找到对应的允许条目。
+    pub fn resolve_application(
+        &self,
+        application_key: &str,
+        window_aumid: Option<&str>,
+    ) -> Option<AllowedTranscriptApplication> {
+        let guard = self.inner.read().ok()?;
+        if let Some(hash) = application_key_identity_hash(application_key) {
+            if let Some(entry) = guard.entries_by_hash.get(hash) {
+                return Some(entry.clone());
+            }
+        }
+        let aumid = window_aumid
+            .map(str::trim)
+            .filter(|value| !value.is_empty())?;
+        guard
+            .entries_by_aumid
+            .get(&aumid.to_ascii_lowercase())
+            .cloned()
+    }
+
+    pub fn count(&self) -> usize {
+        self.inner
+            .read()
+            .map(|guard| guard.applications.len())
+            .unwrap_or(0)
     }
 }
 
@@ -150,14 +201,35 @@ impl SnapshotProvider for UnsupportedSnapshotProvider {
 /// 用户通过应用选择器添加「允许保存回眸历史」的 App 后，解析出的稳定允许项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTranscriptApplication {
-    /// 应用身份哈希（`application_key` 后缀），用于捕获/过滤匹配。
+    /// 主应用身份哈希（`application_key` 后缀），用于界面分组与允许列表主键。
     pub identity_hash: String,
+    /// 同一 App 的候选身份哈希（主身份 + exe 路径 / AUMID / 运行中进程路径）。
+    pub identity_hashes: Vec<String>,
+    /// AppsFolder 的窗口/进程 AUMID（经典桌面应用窗口级兜底匹配用）。
+    pub aumid: Option<String>,
     /// 稳定应用键（图标缓存命名与零记录时的应用条目键）。
     pub application_key: String,
     /// 界面显示名（与捕获记录的应用名同一口径）。
     pub name: String,
     /// 应用图标 PNG（可选；写入图标缓存，供零记录时显示）。
     pub icon_png: Option<Vec<u8>>,
+}
+
+impl ResolvedTranscriptApplication {
+    /// 转为允许列表条目。
+    pub fn into_allowed(self, fallback_name: &str) -> AllowedTranscriptApplication {
+        AllowedTranscriptApplication {
+            identity_hash: self.identity_hash,
+            name: if self.name.trim().is_empty() {
+                fallback_name.trim().to_owned()
+            } else {
+                self.name
+            },
+            application_key: self.application_key,
+            identity_hashes: self.identity_hashes,
+            aumid: self.aumid,
+        }
+    }
 }
 
 /// 捕获到的一条记录。由 app 层转换成 `TranscriptRecord` 并落盘。
@@ -259,15 +331,7 @@ impl std::fmt::Debug for TranscriptCaptureRuntime {
         formatter
             .debug_struct("TranscriptCaptureRuntime")
             .field("enabled", &self.enabled.load(Ordering::Relaxed))
-            .field(
-                "allowed_count",
-                &self
-                    .allowed
-                    .hashes
-                    .read()
-                    .map(|guard| guard.len())
-                    .unwrap_or(0),
-            )
+            .field("allowed_count", &self.allowed.count())
             .finish()
     }
 }
@@ -311,21 +375,11 @@ impl TranscriptCaptureRuntime {
         self.allowed.clone()
     }
 
-    /// 更新回眸允许的应用身份哈希；不再允许的进行中捕获/录音立即取消。
-    pub fn set_allowed_applications(&self, hashes: Vec<String>) {
-        let before = self
-            .allowed
-            .hashes
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_default();
-        self.allowed.set(hashes);
-        let after = self
-            .allowed
-            .hashes
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_default();
+    /// 更新回眸允许的 App；不再允许的进行中捕获/录音立即取消。
+    pub fn set_allowed_applications(&self, applications: Vec<AllowedTranscriptApplication>) {
+        let before = self.allowed.applications();
+        self.allowed.set(applications);
+        let after = self.allowed.applications();
         if before == after {
             return;
         }
@@ -401,26 +455,34 @@ impl TranscriptCaptureRuntime {
         &self,
         session_id: &str,
         started_at_ms: i64,
-        application: Option<(String, String)>,
+        application: Option<(String, String, Option<String>)>,
     ) {
         if !self.enabled.load(Ordering::SeqCst) || !self.recording.is_enabled() {
             return;
         }
-        let allowed = application
-            .as_ref()
-            .is_some_and(|(key, _)| self.allowed.contains_application_key(key));
-        if !allowed {
+        let Some((raw_key, application_name, window_aumid)) = application else {
             log(
                 "transcript_capture action=recording_start phase=completed result=skipped reason=not_allowed",
             );
             return;
-        }
-        let Some(key) = application.as_ref().map(|(key, _)| key.clone()) else {
+        };
+        let Some(entry) = self
+            .allowed
+            .resolve_application(&raw_key, window_aumid.as_deref())
+        else {
+            log(
+                "transcript_capture action=recording_start phase=completed result=skipped reason=not_allowed",
+            );
             return;
         };
-        if self.recording.start(session_id, started_at_ms, application) {
+        let canonical_key = entry.application_key;
+        if self.recording.start(
+            session_id,
+            started_at_ms,
+            Some((canonical_key.clone(), application_name)),
+        ) {
             if let Ok(mut guard) = self.active_recording_application.lock() {
-                *guard = Some(key);
+                *guard = Some(canonical_key);
             }
         }
     }
@@ -1077,6 +1139,16 @@ mod tests {
         }
     }
 
+    fn allowed_entry(hash: &str, aumid: Option<&str>) -> AllowedTranscriptApplication {
+        AllowedTranscriptApplication {
+            identity_hash: hash.to_owned(),
+            name: "Chrome".to_owned(),
+            application_key: format!("chrome-{hash}"),
+            identity_hashes: vec![hash.to_owned()],
+            aumid: aumid.map(str::to_owned),
+        }
+    }
+
     fn fake_runtime(
         baseline: &str,
         current: &str,
@@ -1110,7 +1182,7 @@ mod tests {
         runtime.set_sink(Arc::new(move |capture| {
             let _ = sink.send(capture);
         }));
-        runtime.set_allowed_applications(vec!["0123456789abcdef".to_owned()]);
+        runtime.set_allowed_applications(vec![allowed_entry("0123456789abcdef", None)]);
         runtime.set_enabled(true);
         (runtime, state, receiver)
     }
@@ -1297,7 +1369,7 @@ mod tests {
         runtime.set_sink(Arc::new(move |capture| {
             let _ = sink.send(capture);
         }));
-        runtime.set_allowed_applications(vec!["0123456789abcdef".to_owned()]);
+        runtime.set_allowed_applications(vec![allowed_entry("0123456789abcdef", None)]);
         runtime.set_enabled(true);
         runtime.begin_pending(1_000);
         runtime.bind_session("session-1".to_owned());
@@ -1309,7 +1381,7 @@ mod tests {
     #[test]
     fn skips_capture_for_an_application_not_in_the_allowlist() {
         let (runtime, _state, receiver) = fake_runtime("原文", "原文新增");
-        runtime.set_allowed_applications(vec!["ffffffffffffffff".to_owned()]);
+        runtime.set_allowed_applications(vec![allowed_entry("ffffffffffffffff", None)]);
         runtime.begin_pending(1_000);
         runtime.bind_session("session-1".to_owned());
         runtime.finish_session(2_000);
@@ -1333,18 +1405,31 @@ mod tests {
         runtime.bind_session("session-1".to_owned());
         runtime.finish_session(2_000);
         wait_for_first_read(&state);
-        runtime.set_allowed_applications(vec!["ffffffffffffffff".to_owned()]);
+        runtime.set_allowed_applications(vec![allowed_entry("ffffffffffffffff", None)]);
         assert!(receiver.recv_timeout(Duration::from_millis(500)).is_err());
     }
 
     #[test]
-    fn allowlist_matches_application_identity_hash_suffix() {
+    fn allowlist_matches_identity_aliases_and_window_aumid() {
         assert!(ApplicationAllowList::default().is_empty());
         let allow = ApplicationAllowList::default();
-        allow.set(vec!["0123456789ABCDEF".to_owned(), "bad".to_owned()]);
+        let mut entry = allowed_entry("0123456789abcdef", Some("Chrome"));
+        entry.identity_hashes.push("fedcba9876543210".to_owned());
+        allow.set(vec![entry, allowed_entry("bad", None)]);
+        assert_eq!(allow.count(), 1);
         assert!(allow.contains_application_key("chrome-0123456789abcdef"));
+        assert!(allow.contains_application_key("chrome-fedcba9876543210"));
         assert!(!allow.contains_application_key("chrome-ffffffffffffffff"));
         assert!(!allow.contains_application_key("chrome-123"));
         assert!(!allow.contains_application_key("__unknown__"));
+        assert!(allow
+            .resolve_application("other-ffffffffffffffff", Some("chrome"))
+            .is_some());
+        assert!(allow
+            .resolve_application("other-ffffffffffffffff", None)
+            .is_none());
+        assert!(allow
+            .resolve_application("chrome-fedcba9876543210", Some("Other"))
+            .is_some());
     }
 }

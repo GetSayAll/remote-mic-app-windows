@@ -2490,9 +2490,7 @@ async fn import_personalized_configuration(
                 outcome
                     .settings
                     .local_transcript_allowed_applications
-                    .iter()
-                    .map(|application| application.identity_hash.clone())
-                    .collect(),
+                    .clone(),
             );
             #[cfg(windows)]
             if let Some((endpoint_id, endpoint_name)) = outcome.adoption.audio_endpoint.clone() {
@@ -3641,13 +3639,6 @@ fn transcript_allowed_applications(state: &AppState) -> Vec<AllowedTranscriptApp
     }
 }
 
-fn transcript_allowed_hashes(state: &AppState) -> Vec<String> {
-    transcript_allowed_applications(state)
-        .into_iter()
-        .map(|application| application.identity_hash)
-        .collect()
-}
-
 fn transcript_snapshot(state: &AppState) -> transcripts::TranscriptHistorySnapshot {
     state.transcripts.snapshot(
         transcript_enabled(state),
@@ -3719,18 +3710,23 @@ async fn add_transcript_allowed_application(
 ) -> Result<transcripts::TranscriptHistorySnapshot, String> {
     let settings = state.settings.clone();
     let transcript_store = Arc::clone(&state.transcripts);
+    let resolve_name = name.clone();
     let resolved = tauri::async_runtime::spawn_blocking(move || {
-        sayall_windows::resolve_transcript_application(&path, &name)
+        sayall_windows::resolve_transcript_application(&path, &resolve_name)
     })
     .await
     .map_err(|_| "识别应用任务失败，请稍后重试".to_owned())??;
     let mut allowed = transcript_allowed_applications(&state);
-    let entry = AllowedTranscriptApplication {
-        identity_hash: resolved.identity_hash.clone(),
-        name: resolved.name.clone(),
-        application_key: resolved.application_key.clone(),
-    };
-    allowed.retain(|application| application.identity_hash != entry.identity_hash);
+    let entry = resolved.clone().into_allowed(&name);
+    allowed.retain(|application| {
+        if application.identity_hash == entry.identity_hash {
+            return false;
+        }
+        match (entry.aumid.as_deref(), application.aumid.as_deref()) {
+            (Some(left), Some(right)) => !left.eq_ignore_ascii_case(right),
+            _ => true,
+        }
+    });
     allowed.push(entry);
     if settings
         .save_local_transcript_allowed_applications(allowed)
@@ -3747,7 +3743,7 @@ async fn add_transcript_allowed_application(
     }
     state
         .platform
-        .set_transcript_allowed_applications(transcript_allowed_hashes(&state));
+        .set_transcript_allowed_applications(transcript_allowed_applications(&state));
     sayall_windows::gatt_note(
         "transcript_settings action=add_allowed_application phase=completed result=passed"
             .to_owned(),
@@ -3768,6 +3764,20 @@ fn remove_transcript_allowed_application(
     // 先移出允许列表并同步运行态（停止后续读取/保存并取消进行中的会话），
     // 再删除该 App 的历史；这样即使删除失败也不会继续记录已移除的 App。
     let mut allowed = transcript_allowed_applications(&state);
+    let removed_entry = allowed
+        .iter()
+        .find(|application| application.identity_hash == identity_hash)
+        .cloned();
+    let identity_hashes: Vec<String> = removed_entry
+        .as_ref()
+        .map(|entry| {
+            entry
+                .all_identity_hashes()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|hashes| !hashes.is_empty())
+        .unwrap_or_else(|| vec![identity_hash.clone()]);
     allowed.retain(|application| application.identity_hash != identity_hash);
     if state
         .settings
@@ -3782,10 +3792,10 @@ fn remove_transcript_allowed_application(
     }
     state
         .platform
-        .set_transcript_allowed_applications(transcript_allowed_hashes(&state));
+        .set_transcript_allowed_applications(transcript_allowed_applications(&state));
     if state
         .transcripts
-        .delete_application_identity(&identity_hash)
+        .delete_application_identity(&identity_hashes)
         .is_err()
     {
         sayall_windows::gatt_note(
@@ -5837,11 +5847,7 @@ pub fn run() {
                 saved_settings.local_original_audio_recording_enabled,
             );
             platform.set_transcript_allowed_applications(
-                saved_settings
-                    .local_transcript_allowed_applications
-                    .iter()
-                    .map(|application| application.identity_hash.clone())
-                    .collect(),
+                saved_settings.local_transcript_allowed_applications.clone(),
             );
 
             // 版本号唯一来源是 tauri.conf.json；私有会员/匿名上传组件必须拿到

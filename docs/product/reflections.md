@@ -64,8 +64,8 @@ SayAll iOS App 或微信小程序时都按同一口径记录；手机遥控的�
 
 - 全部数据只保存在本机：`%LOCALAPPDATA%\SayAll\transcripts\v1`。
 - 允许列表保存在本机 `settings.json`（`local_transcript_allowed_applications`：应用身份哈希、
-  显示名与稳定应用键；不保存可执行文件路径）。既有用户升级时一次性迁移为关闭 + 空允许列表；
-  磁盘旧归档不删除，但默认不显示。
+  显示名、稳定应用键，以及应用选择器解析出的候选身份哈希与窗口 AUMID；不保存可执行文件路径）。
+  既有用户升级时一次性迁移为关闭 + 空允许列表；磁盘旧归档不删除，但默认不显示。
 - 日文件：`<root>\<applicationKey>\<YYYY-MM-DD>.json`；图标缓存：`<root>\icons\<applicationKey>.v2.png`。
 - 原始录音：`<root>\audio\<sessionId>\original.wav` 与 `manifest.json`；格式为未压缩 WAV（PCM s16le，16 kHz，单声道）。
 - 记录内容包含时间、应用键与名称、文字、来源、捕获方法版本；不保存输入框全文、前后文、窗口标题、文档名、URL、设备地址、进程完整路径或剪贴板内容。

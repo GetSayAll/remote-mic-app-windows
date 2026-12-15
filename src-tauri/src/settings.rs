@@ -1394,16 +1394,19 @@ mod tests {
                 identity_hash: "c73816817bc021f7".to_owned(),
                 name: "记事本".to_owned(),
                 application_key: "Notepad-c73816817bc021f7".to_owned(),
+                ..Default::default()
             },
             AllowedTranscriptApplication {
                 identity_hash: "c73816817bc021f7".to_owned(),
                 name: "重复".to_owned(),
                 application_key: "Notepad-c73816817bc021f7".to_owned(),
+                ..Default::default()
             },
             AllowedTranscriptApplication {
                 identity_hash: "bad".to_owned(),
                 name: "坏条目".to_owned(),
                 application_key: "Bad-bad".to_owned(),
+                ..Default::default()
             },
         ];
         store
