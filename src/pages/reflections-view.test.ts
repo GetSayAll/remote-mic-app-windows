@@ -25,6 +25,7 @@ function record(
     localDateKey,
     utcOffsetMinutes: 480,
     applicationKey,
+    identityHash: applicationKey,
     applicationName: applicationKey === "chrome-1" ? "Chrome" : "微信",
     text,
   };
@@ -41,6 +42,7 @@ function recording(
     localDateKey,
     utcOffsetMinutes: 480,
     applicationKey: "chrome-1",
+    identityHash: "chrome-1",
     applicationName: "Chrome",
     durationMs: 1_000,
     byteCount: 3_244,
@@ -54,16 +56,23 @@ afterEach(() => {
 describe("reflections view helpers", () => {
   it("shows only the recent seven days for all applications but all history for one app", () => {
     const now = REFLECTIONS_RECENT_MS + 10_000_000;
-    const old = record("old", "chrome-1", 1_000, "2026-10-01");
-    const recent = record("recent", "wechat-1", now - 1_000, "2026-10-25");
+    const old = {
+      ...record("old", "Chrome-aaaa", 1_000, "2026-10-01"),
+      identityHash: "aaaa",
+    };
+    const recent = {
+      ...record("recent", "WeChat-bbbb", now - 1_000, "2026-10-25"),
+      identityHash: "bbbb",
+    };
     const records = [old, recent];
 
     expect(visibleTranscripts(records, null, now).map((item) => item.id)).toEqual([
       "recent",
     ]);
-    expect(visibleTranscripts(records, "chrome-1", now).map((item) => item.id)).toEqual([
+    expect(visibleTranscripts(records, "aaaa", now).map((item) => item.id)).toEqual([
       "old",
     ]);
+    expect(visibleTranscripts(records, "Chrome-aaaa", now)).toEqual([]);
   });
 
   it("merges text records and recording-only clips into one dated timeline", () => {

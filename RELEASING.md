@@ -8,7 +8,7 @@
   `sayall-mcp.exe` 与 `phone-service/`，其中 MCP 可执行文件**不入库**（见 `.gitignore`）。
   tauri-build 在**编译期**就校验资源路径存在，所以任何会编译 `src-tauri` 的环境
   （本机出包、CI verify、发布流程）都必须先执行 `node scripts/stage-bundle-inputs.cjs`
-  ——它构建只读 MCP 服务并复用 `stage-bundle-resources.cjs` 落地。
+  ——它构建 MCP 下线提示服务（sayall-mcp.exe 墓碑）并复用 `stage-bundle-resources.cjs` 落地。
   **2026-12-10 起安装包彻底 frida-free**：Frida Helper 增强轨
   （`sayall-helper*.exe` / `frida-gadget*.dll` / arm64 双载荷）已退役，
   `bundle.resources`、staging 与安装器都不得再引用或携带这些文件；
@@ -60,7 +60,7 @@
 ## 彻底 frida-free（2026-12-10）
 
 - **交付形态**：主程序、安装器和更新通道仍是 **x64 单包单通道**（Windows 11 ARM64 以
-  仿真运行）。安装包只携带主程序、只读 MCP 服务与 `phone-service/`；
+  仿真运行）。安装包只携带主程序、MCP 下线提示服务（sayall-mcp.exe，仅返回删除提示）与 `phone-service/`；
   **不携带**任何 Frida Gadget、注入式助手或 arm64 双载荷。
 - **普通键/三键/语音主路径**：D2（键盘子设备改绑 HIDClass + BthPort ETW +
   SayAllService/采集器）与 ATVV 语音链路；不再依赖 `WUDFHost` 内的 Frida 注入。

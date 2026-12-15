@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, toRef, watch } from "vue";
 import {
+  addTranscriptAllowedApplication,
   deleteAllTranscripts,
   deleteTranscript,
-  deleteTranscriptApplication,
   deleteTranscriptRecording,
   exportTranscriptAudio,
   getTranscriptAudio,
   getTranscriptHistory,
+  removeTranscriptAllowedApplication,
   setTranscriptAudioRecordingEnabled,
   setTranscriptHistoryEnabled,
   subscribeTranscriptCaptured,
@@ -15,6 +16,7 @@ import {
   type TranscriptApplicationSummary,
   type TranscriptRecordView,
   type TranscriptRecordingView,
+  type CustomAppPick,
 } from "../lib/bridge";
 import {
   displayApplicationName,
@@ -29,15 +31,17 @@ import {
 } from "./reflections-view";
 import { t } from "../lib/i18n";
 import { effectiveLanguage } from "../lib/language-state";
+import {
+  errorMessageOf,
+  transcriptApplicationErrorKey,
+} from "../lib/transcript-application-errors";
 import { reflectionsViewSession } from "./reflections-view-session";
-import ReflectionsAgentAccess from "./ReflectionsAgentAccess.vue";
-
-const UNKNOWN_APPLICATION_KEY = "__unknown__";
+import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
 
 type DeleteRequest =
   | { kind: "record"; record: TranscriptRecordView }
   | { kind: "recording"; recording: TranscriptRecordingView }
-  | { kind: "application"; application: TranscriptApplicationSummary }
+  | { kind: "remove-application"; application: TranscriptApplicationSummary }
   | { kind: "all" };
 
 // 快照挂在模块级会话上：切走再回来时先用上一次的内容同步渲染（不闪加载态），
@@ -58,6 +62,10 @@ const dayExpansionSettled = toRef(reflectionsViewSession, "dayExpansionSettled")
 const copiedRecordId = ref<string | null>(null);
 const deleteRequest = ref<DeleteRequest | null>(null);
 const deleteDialog = ref<HTMLDialogElement | null>(null);
+const addConfirmDialog = ref<HTMLDialogElement | null>(null);
+const appPickerOpen = ref(false);
+const addingApplication = ref(false);
+const addApplicationError = ref("");
 const nowMs = ref(Date.now());
 const togglesSettled = ref(false);
 
@@ -71,8 +79,10 @@ let disposed = false;
 
 const applications = computed(() => snapshot.value?.applications ?? []);
 const selectedApplication = computed(
-  () => applications.value.find((app) => app.key === selectedApplicationKey.value) ?? null,
+  () =>
+    applications.value.find((app) => app.identityHash === selectedApplicationKey.value) ?? null,
 );
+const hasAllowedApplications = computed(() => applications.value.length > 0);
 const recordsForView = computed(() => {
   const records = snapshot.value?.records ?? [];
   return visibleTranscripts(records, selectedApplicationKey.value, nowMs.value);
@@ -86,7 +96,7 @@ const recordingOnlyForView = computed(() => {
     .filter((recording) => !textSessionIds.value.has(recording.sessionId))
     .filter((recording) =>
       selectedApplicationKey.value
-        ? (recording.applicationKey ?? UNKNOWN_APPLICATION_KEY) === selectedApplicationKey.value
+        ? recording.identityHash === selectedApplicationKey.value
         : recording.endedAtMs >= cutoff,
     )
     .slice()
@@ -118,6 +128,7 @@ const recordingsBySession = computed(() => {
   return map;
 });
 const playingSessionId = ref<string | null>(null);
+const playbackPaused = ref(false);
 let playingAudio: HTMLAudioElement | null = null;
 let playbackAttempt = 0;
 let loadAttempt = 0;
@@ -133,14 +144,15 @@ const selectedTitle = computed(() =>
 const selectedCountLabel = computed(() =>
   formatCount(selectedApplication.value?.count ?? visibleCount.value),
 );
-const privacyText = computed(
-  () =>
-    `${t("文字和原始录音仅在对应开关开启时保存在本机；不保存输入框全文、窗口标题、文档名或网址。")}${t("删除内容会移到回收站，可手动恢复。")}`,
+const privacyText = computed(() =>
+  t("只保存你添加的 App；未添加的 App 不读取，也不保存。删除内容会移到回收站，可手动恢复。"),
 );
 const dialogTitle = computed(() => {
   switch (deleteRequest.value?.kind) {
-    case "application":
-      return t("删除这个应用的全部记录？");
+    case "remove-application":
+      return t("从回眸中删除 {name}？", {
+        name: displayApplicationName(deleteRequest.value.application.name),
+      });
     case "all":
       return t("删除全部语音记录？");
     case "recording":
@@ -153,12 +165,10 @@ const dialogMessage = computed(() => {
   const request = deleteRequest.value;
   if (!request) return "";
   switch (request.kind) {
-    case "application":
-      return t("“{name}”的全部语音记录将移到回收站。", {
-        name: displayApplicationName(request.application.name),
-      });
+    case "remove-application":
+      return t("这个应用的所有文字和原始录音都会移到回收站，包括之前的记录。之后不再保存新记录。");
     case "all":
-      return t("所有应用的语音记录都将移到回收站。");
+      return t("所有应用的语音记录都将移到回收站，包括当前未显示的记录。");
     case "recording":
       return t("录音将移到回收站，不会影响其他记录。");
     default:
@@ -167,10 +177,14 @@ const dialogMessage = computed(() => {
         : t("记录将移到回收站，不会影响已经输入到目标应用中的文字。");
   }
 });
+const dialogConfirmLabel = computed(() => {
+  if (deleting.value) return t("删除中…");
+  return deleteRequest.value?.kind === "remove-application" ? t("删除这个应用") : t("删除");
+});
 
 function applicationFor(record: TranscriptRecordView): TranscriptApplicationSummary | null {
   return (
-    applications.value.find((app) => app.key === record.applicationKey) ?? null
+    applications.value.find((app) => app.identityHash === record.identityHash) ?? null
   );
 }
 
@@ -178,9 +192,7 @@ function applicationForRecording(
   recording: TranscriptRecordingView,
 ): TranscriptApplicationSummary | null {
   return (
-    applications.value.find(
-      (app) => app.key === (recording.applicationKey ?? UNKNOWN_APPLICATION_KEY),
-    ) ?? null
+    applications.value.find((app) => app.identityHash === recording.identityHash) ?? null
   );
 }
 
@@ -204,7 +216,7 @@ function newestExpandableDayKeys(): string[] {
 function normalizeSelection(): void {
   if (
     selectedApplicationKey.value &&
-    !applications.value.some((app) => app.key === selectedApplicationKey.value)
+    !applications.value.some((app) => app.identityHash === selectedApplicationKey.value)
   ) {
     selectedApplicationKey.value = null;
   }
@@ -323,6 +335,7 @@ function stopPlayback(): void {
   const audio = playingAudio;
   playingAudio = null;
   playingSessionId.value = null;
+  playbackPaused.value = false;
   if (audio) {
     // Clearing src fires an error in WebView2. Detach first so a normal end
     // (or the user stopping playback) is never reported as a failed play.
@@ -333,9 +346,25 @@ function stopPlayback(): void {
   }
 }
 
+function playbackToggleTitle(sessionId: string): string {
+  if (playingSessionId.value !== sessionId) return t("播放录音");
+  return playbackPaused.value ? t("继续播放") : t("暂停播放");
+}
+
 async function togglePlaybackSession(sessionId: string): Promise<void> {
-  if (playingSessionId.value === sessionId) {
-    stopPlayback();
+  if (playingSessionId.value === sessionId && playingAudio) {
+    if (playbackPaused.value) {
+      try {
+        await playingAudio.play();
+        playbackPaused.value = false;
+      } catch {
+        stopPlayback();
+        operationError.value = t("无法播放这段录音，请稍后重试。");
+      }
+    } else {
+      playingAudio.pause();
+      playbackPaused.value = true;
+    }
     return;
   }
   stopPlayback();
@@ -356,6 +385,7 @@ async function togglePlaybackSession(sessionId: string): Promise<void> {
     };
     playingAudio = audio;
     playingSessionId.value = sessionId;
+    playbackPaused.value = false;
     await audio.play();
   } catch {
     if (attempt !== playbackAttempt) return;
@@ -424,6 +454,50 @@ async function copyRecord(record: TranscriptRecordView): Promise<void> {
   }
 }
 
+function openAddConfirmation(): void {
+  if (busy.value || loading.value) return;
+  addApplicationError.value = "";
+  void nextTick(() => {
+    if (!addConfirmDialog.value?.open) {
+      addConfirmDialog.value?.showModal();
+    }
+  });
+}
+
+function closeAddConfirmation(): void {
+  if (addConfirmDialog.value?.open) {
+    addConfirmDialog.value.close();
+  }
+}
+
+function continueAddApplication(): void {
+  closeAddConfirmation();
+  addApplicationError.value = "";
+  appPickerOpen.value = true;
+}
+
+function closeAppPicker(): void {
+  if (addingApplication.value) return;
+  appPickerOpen.value = false;
+}
+
+async function selectAllowedApplication(app: CustomAppPick): Promise<void> {
+  if (addingApplication.value) return;
+  addingApplication.value = true;
+  addApplicationError.value = "";
+  operationError.value = "";
+  try {
+    snapshot.value = await addTranscriptAllowedApplication(app.name, app.path);
+    appPickerOpen.value = false;
+    normalizeSelection();
+    normalizeExpandedDays();
+  } catch (error) {
+    addApplicationError.value = t(transcriptApplicationErrorKey(error));
+  } finally {
+    addingApplication.value = false;
+  }
+}
+
 function openDelete(request: DeleteRequest): void {
   deleteRequest.value = request;
   void nextTick(() => {
@@ -451,19 +525,30 @@ async function confirmDelete(): Promise<void> {
       snapshot.value = await deleteTranscript(request.record.id);
     } else if (request.kind === "recording") {
       snapshot.value = await deleteTranscriptRecording(request.recording.sessionId);
-    } else if (request.kind === "application") {
-      snapshot.value = await deleteTranscriptApplication(request.application.key);
+    } else if (request.kind === "remove-application") {
+      snapshot.value = await removeTranscriptAllowedApplication(
+        request.application.identityHash,
+      );
     } else {
       snapshot.value = await deleteAllTranscripts();
     }
     closeDelete();
     normalizeSelection();
     normalizeExpandedDays();
-  } catch {
+  } catch (error) {
+    const message = errorMessageOf(error);
+    if (request.kind === "remove-application") {
+      // 刷新快照让页面与后端一致；保存失败时 App 仍在允许列表，删除失败时已移除。
+      await loadHistory();
+    }
     operationError.value =
       request.kind === "recording"
         ? t("删除录音失败，录音仍保留。请稍后重试。")
-        : t("删除失败，记录仍保留。请稍后重试。");
+        : request.kind === "remove-application"
+          ? message.includes("保存允许的应用失败")
+            ? t("保存允许的应用失败，请稍后重试。")
+            : t("删除这个应用的回眸记录失败，请稍后重试。")
+          : t("删除失败，记录仍保留。请稍后重试。");
     closeDelete();
   } finally {
     deleting.value = false;
@@ -477,6 +562,12 @@ watch(selectedApplicationKey, () => {
 watch(timelineDayGroups, () => {
   normalizeExpandedDays();
 });
+
+function refreshHistoryFromExternalChange(): void {
+  if (disposed) return;
+  if (document.visibilityState === "hidden") return;
+  void loadHistory();
+}
 
 onMounted(() => {
   void nextTick().then(() => {
@@ -504,6 +595,8 @@ onMounted(() => {
       else unlistenTranscriptRecordingFinished = unlisten;
     })
     .catch(() => undefined);
+  window.addEventListener("focus", refreshHistoryFromExternalChange);
+  document.addEventListener("visibilitychange", refreshHistoryFromExternalChange);
   nowTimer = setInterval(() => {
     nowMs.value = Date.now();
   }, 60_000);
@@ -528,6 +621,8 @@ onBeforeUnmount(() => {
 
 onUnmounted(() => {
   disposed = true;
+  window.removeEventListener("focus", refreshHistoryFromExternalChange);
+  document.removeEventListener("visibilitychange", refreshHistoryFromExternalChange);
   stopPlayback();
   if (copiedTimer) clearTimeout(copiedTimer);
   if (togglesTimer) clearTimeout(togglesTimer);
@@ -546,30 +641,30 @@ onUnmounted(() => {
           <h1>{{ t("回眸") }}</h1>
         </div>
         <div class="record-toggles" :class="{ settled: togglesSettled }">
-        <label class="toggle-row record-toggle">
-          <span>{{ t("记录回眸") }}</span>
-          <input
-            class="toggle-input"
-            type="checkbox"
-            :checked="enabled"
-            :disabled="busy || loading"
-            @change="toggleEnabled"
-          />
-        </label>
-        <label
-          class="toggle-row record-toggle"
-          :class="{ disabled: !enabled }"
-          :title="!enabled ? t('先开启记录回眸') : undefined"
-        >
-          <span>{{ t("保存原始录音") }}</span>
-          <input
-            class="toggle-input"
-            type="checkbox"
-            :checked="audioEnabled"
-            :disabled="busy || loading || !enabled"
-            @change="toggleAudioEnabled"
-          />
-        </label>
+          <label class="toggle-row record-toggle">
+            <span>{{ t("记录回眸") }}</span>
+            <input
+              class="toggle-input"
+              type="checkbox"
+              :checked="enabled"
+              :disabled="busy || loading"
+              @change="toggleEnabled"
+            />
+          </label>
+          <label
+            class="toggle-row record-toggle"
+            :class="{ disabled: !enabled }"
+            :title="!enabled ? t('先开启记录回眸') : undefined"
+          >
+            <span>{{ t("保存原始录音") }}</span>
+            <input
+              class="toggle-input"
+              type="checkbox"
+              :checked="audioEnabled"
+              :disabled="busy || loading || !enabled"
+              @change="toggleAudioEnabled"
+            />
+          </label>
         </div>
       </div>
       <p
@@ -594,60 +689,86 @@ onUnmounted(() => {
       aria-hidden="true"
     ></div>
 
-    <div v-else-if="!hasRecords" class="card empty-card">
+    <div v-else-if="!enabled" class="card empty-card reflections-off-card">
       <div class="empty-inner">
-        <svg class="empty-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M4.2 4.2h15.6a2 2 0 0 1 2 2v8.9a2 2 0 0 1-2 2h-6.9L8 20.6v-3.5H4.2a2 2 0 0 1-2-2V6.2a2 2 0 0 1 2-2z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-          <path d="M6.4 8.3h11.2M6.4 11.7h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        <svg class="empty-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <path d="M7.2 4.8h17.6A4.2 4.2 0 0 1 29 9v9.8a4.2 4.2 0 0 1-4.2 4.2h-8.2l-5.8 4.5c-.8.6-1.9.1-1.9-.9v-3.6H7.2A4.2 4.2 0 0 1 3 18.8V9a4.2 4.2 0 0 1 4.2-4.2Z" fill="currentColor"/>
+          <path d="M9.8 10.8h12.4M9.8 14.7h8.5M9.8 18.6h11.3" stroke="var(--reflections-card)" stroke-width="1.7" stroke-linecap="round"/>
         </svg>
-        <p v-if="enabled">{{ t("还没有语音记录。下一次完成语音输入后会显示在这里。") }}</p>
-        <p v-else>
-          {{ t("开启后，新的语音转文字结果会保存在本机。") }}<br />{{ t("已有记录不会因关闭开关而删除。") }}
-        </p>
+        <h2 class="empty-title">{{ t("回眸已关闭") }}</h2>
+        <p>{{ t("不会记录文字或原始录音。打开开关后，再添加允许的 App。") }}</p>
+      </div>
+    </div>
+
+    <div v-else-if="!hasAllowedApplications" class="card empty-card allowed-empty-card">
+      <div class="empty-inner">
+        <svg class="empty-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="4" y="5.5" width="17.5" height="15.5" rx="3.6" stroke="currentColor" stroke-width="1.7"/>
+          <rect x="10.5" y="11" width="17.5" height="15.5" rx="3.6" fill="var(--reflections-card)" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M19.25 15.1v7.3M15.6 18.75h7.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+        <h2 class="empty-title">{{ t("添加允许的 App") }}</h2>
+        <p>{{ t("回眸只保存你添加的 App。添加后，才会开始记录并显示记录。") }}</p>
+        <button class="add-allowed-app" type="button" @click="openAddConfirmation">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 5.5v13M5.5 12h13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          {{ t("添加 App") }}
+        </button>
+        <p class="allowed-empty-warning">{{ t("还没有允许的 App，文字和原始录音都不会保存。") }}</p>
       </div>
     </div>
 
     <template v-else>
       <div class="history-main">
-        <div class="history-summary">
+        <div v-if="hasRecords" class="history-summary">
           <div class="history-summary-copy">
             <h2>{{ selectedTitle }}</h2>
             <p>{{ selectedCountLabel }}</p>
           </div>
-          <div class="history-summary-actions">
-            <button
-              v-if="selectedApplication"
-              class="danger-link"
-              type="button"
-              @click="openDelete({ kind: 'application', application: selectedApplication })"
-            >
-              {{ t("删除当前应用") }}
-            </button>
-            <button
-              class="link-button"
-              type="button"
-              @click="applicationSwitcherExpanded = !applicationSwitcherExpanded"
-            >
-              {{ applicationSwitcherExpanded ? t("收起") : t("展开") }}
-              <svg
-                class="chevron"
-                :class="{ up: applicationSwitcherExpanded }"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </button>
-          </div>
         </div>
 
-        <div class="card app-switcher">
+        <div class="card app-switcher management-panel">
+          <div class="management-head">
+            <div class="management-copy">
+              <h2>{{ t("允许保存历史的 App") }}</h2>
+              <p>{{ t("{count} 个应用", { count: applications.length }) }}</p>
+            </div>
+            <div class="management-actions">
+              <button
+                class="add-allowed-app add-allowed-app-small"
+                type="button"
+                @click="openAddConfirmation"
+              >
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M12 5.5v13M5.5 12h13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                {{ t("添加 App") }}
+              </button>
+              <button
+                class="link-button expand-button"
+                type="button"
+                @click="applicationSwitcherExpanded = !applicationSwitcherExpanded"
+              >
+                {{ applicationSwitcherExpanded ? t("收起") : t("展开") }}
+                <svg
+                  class="chevron"
+                  :class="{ up: applicationSwitcherExpanded }"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </div>
+          </div>
           <div :class="applicationSwitcherExpanded ? 'app-switcher-grid' : 'app-switcher-row'">
             <button
               class="app-chip"
               :class="{ selected: selectedApplicationKey === null, 'app-chip-all': !applicationSwitcherExpanded }"
               type="button"
+              :aria-pressed="selectedApplicationKey === null"
               @click="selectApplication(null)"
             >
               <span class="app-icon-all" aria-hidden="true">
@@ -668,124 +789,255 @@ onUnmounted(() => {
               class="app-divider"
               aria-hidden="true"
             ></span>
-            <button
-              v-for="application in visibleApplications"
-              :key="application.key"
-              class="app-chip"
-              :class="{ selected: selectedApplicationKey === application.key, 'app-chip-app': !applicationSwitcherExpanded }"
-              type="button"
-              @click="selectApplication(application.key)"
+            <div
+              :class="applicationSwitcherExpanded ? 'app-switcher-grid-apps' : 'app-switcher-scroll'"
             >
-              <span class="app-icon-frame">
-                <img
-                  v-if="application.iconDataUrl"
-                  :src="application.iconDataUrl"
-                  alt=""
-                />
-                <span v-else class="app-icon-fallback" aria-hidden="true">
-                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-                    <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
-                    <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-                  </svg>
-                </span>
-              </span>
-              <span class="app-chip-label">
-                <strong>{{ displayApplicationName(application.name) }}</strong>
-                <span>{{ application.count }}</span>
-              </span>
-            </button>
-          </div>
-        </div>
-
-        <button
-          v-if="hasEarlierEntries"
-          class="link-button more-by-app"
-          type="button"
-          @click="applicationSwitcherExpanded = true"
-        >
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M3.2 12a8.8 8.8 0 1 0 2.6-6.2M3.2 4.6v5h5M12 7.2v5.1l3.2 1.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-          {{ t("按应用查看更多记录") }}
-        </button>
-
-        <div v-if="noRecentRecords" class="card no-recent-card">
-          {{ t("最近 7 天没有记录。请在应用栏选择具体应用查看更早记录。") }}
-        </div>
-
-        <div v-if="timelineDayGroups.length > 0" class="timeline">
-          <section
-            v-for="group in timelineDayGroups"
-            :key="group.key"
-            class="day-group"
-          >
-            <button
-              class="day-header"
-              :class="{ open: isDayExpanded(group.key) }"
-              type="button"
-              @click="toggleDay(group.key)"
-            >
-              <svg class="chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path
-                  v-if="isDayExpanded(group.key)"
-                  d="m6 9 6 6 6-6"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-                <path
-                  v-else
-                  d="m9 6 6 6-6 6"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-              <span class="day-title">{{ formatDayLabel(group.key) }}</span>
-              <span class="day-separator">·</span>
-              <span class="day-count">{{ formatCount(group.entries.length) }}</span>
-            </button>
-            <div class="day-rule"></div>
-            <div v-if="isDayExpanded(group.key)" class="timeline-rows">
-              <template
-                v-for="entry in group.entries"
-                :key="entry.kind === 'record' ? entry.record.id : entry.recording.sessionId"
+              <div
+                v-for="application in visibleApplications"
+                :key="application.identityHash"
+                class="app-chip app-chip-wrap"
+                :class="{ selected: selectedApplicationKey === application.identityHash, 'app-chip-app': !applicationSwitcherExpanded }"
               >
-                <div v-if="entry.kind === 'record'" class="transcript-row">
-                  <span class="row-time">{{ formatRecordTime(entry.record) }}</span>
-                  <span class="row-app">
-                    <span class="row-app-icon">
-                      <img
-                        v-if="applicationFor(entry.record)?.iconDataUrl"
-                        :src="applicationFor(entry.record)?.iconDataUrl ?? ''"
-                        alt=""
-                      />
-                      <span v-else class="app-icon-fallback small" aria-hidden="true">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-                          <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
-                          <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-                        </svg>
-                      </span>
+                <button
+                  class="app-chip-select"
+                  type="button"
+                  :aria-pressed="selectedApplicationKey === application.identityHash"
+                  @click="selectApplication(application.identityHash)"
+                >
+                  <span class="app-icon-frame">
+                    <img
+                      v-if="application.iconDataUrl"
+                      :src="application.iconDataUrl"
+                      alt=""
+                    />
+                    <span v-else class="app-icon-fallback" aria-hidden="true">
+                      <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+                        <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
+                        <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                      </svg>
                     </span>
-                    <span class="row-app-name">{{ displayApplicationName(entry.record.applicationName) }}</span>
                   </span>
-                  <p class="row-text">{{ entry.record.text }}</p>
-                  <span class="row-actions">
-                    <template v-if="recordingFor(entry.record)">
+                  <span class="app-chip-label">
+                    <strong>{{ displayApplicationName(application.name) }}</strong>
+                    <span>{{ application.count }}</span>
+                  </span>
+                </button>
+                <button
+                  class="app-chip-remove"
+                  type="button"
+                  :title="t('删除这个应用')"
+                  :aria-label="`${t('删除这个应用')} ${displayApplicationName(application.name)}`"
+                  @click="openDelete({ kind: 'remove-application', application })"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10" fill="currentColor"/>
+                    <path d="m8.4 8.4 7.2 7.2M15.6 8.4l-7.2 7.2" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <p class="management-note">{{ t("未添加的 App 不记录，也不显示。") }}</p>
+        </div>
+
+        <template v-if="hasRecords">
+          <button
+            v-if="hasEarlierEntries && !noRecentRecords"
+            class="link-button more-by-app"
+            type="button"
+            @click="applicationSwitcherExpanded = true"
+          >
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M3.2 12a8.8 8.8 0 1 0 2.6-6.2M3.2 4.6v5h5M12 7.2v5.1l3.2 1.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            {{ t("按应用查看更多记录") }}
+          </button>
+
+          <div v-if="noRecentRecords" class="card no-recent-card">
+            {{ t("最近 7 天没有记录。请在应用栏选择具体应用查看更早记录。") }}
+          </div>
+
+          <div v-if="timelineDayGroups.length > 0" class="timeline">
+            <section
+              v-for="group in timelineDayGroups"
+              :key="group.key"
+              class="day-group"
+            >
+              <button
+                class="day-header"
+                :class="{ open: isDayExpanded(group.key) }"
+                type="button"
+                @click="toggleDay(group.key)"
+              >
+                <svg class="chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    v-if="isDayExpanded(group.key)"
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    v-else
+                    d="m9 6 6 6-6 6"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span class="day-title">{{ formatDayLabel(group.key) }}</span>
+                <span class="day-separator">·</span>
+                <span class="day-count">{{ formatCount(group.entries.length) }}</span>
+              </button>
+              <div class="day-rule"></div>
+              <div v-if="isDayExpanded(group.key)" class="timeline-rows">
+                <template
+                  v-for="entry in group.entries"
+                  :key="entry.kind === 'record' ? entry.record.id : entry.recording.sessionId"
+                >
+                  <div v-if="entry.kind === 'record'" class="transcript-row">
+                    <span class="row-time">{{ formatRecordTime(entry.record) }}</span>
+                    <span class="row-app">
+                      <span class="row-app-icon">
+                        <img
+                          v-if="applicationFor(entry.record)?.iconDataUrl"
+                          :src="applicationFor(entry.record)?.iconDataUrl ?? ''"
+                          alt=""
+                        />
+                        <span v-else class="app-icon-fallback small" aria-hidden="true">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                            <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
+                            <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                          </svg>
+                        </span>
+                      </span>
+                      <span class="row-app-name">{{ displayApplicationName(entry.record.applicationName) }}</span>
+                    </span>
+                    <p class="row-text">{{ entry.record.text }}</p>
+                    <span class="row-actions">
                       <button
                         class="icon-button"
                         type="button"
-                        :title="playingSessionId === entry.record.sessionId ? t('停止播放') : t('播放录音')"
-                        :aria-label="playingSessionId === entry.record.sessionId ? t('停止播放') : t('播放录音')"
-                        @click="togglePlayback(entry.record)"
+                        :title="copiedRecordId === entry.record.id ? t('已复制') : t('复制这条记录')"
+                        :aria-label="copiedRecordId === entry.record.id ? t('已复制') : t('复制这条记录')"
+                        @click="copyRecord(entry.record)"
                       >
-                        <svg v-if="playingSessionId === entry.record.sessionId" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+                        <svg v-if="copiedRecordId === entry.record.id" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path d="m5 12 4.2 4.2L19 6.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                         <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path d="M8 5.2 18.5 12 8 18.8V5.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+                          <path d="M10.0 1.9h6.3l4.3 4.6v7.0a2.2 2.2 0 0 1-2.2 2.2h-8.4a2.2 2.2 0 0 1-2.2-2.2V4.1a2.2 2.2 0 0 1 2.2-2.2Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                          <path d="M16.3 1.9v4.6h4.3" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                          <path d="M6.2 7.8h6.0l4.3 4.6v7.7a2.2 2.2 0 0 1-2.2 2.2H6.2a2.2 2.2 0 0 1-2.2-2.2v-10.1a2.2 2.2 0 0 1 2.2-2.2Z" fill="var(--reflections-canvas)" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                          <path d="M12.2 7.8v4.6h4.3" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                        </svg>
+                      </button>
+                      <template v-if="recordingFor(entry.record)">
+                        <button
+                          class="icon-button"
+                          type="button"
+                          :title="playbackToggleTitle(entry.record.sessionId)"
+                          :aria-label="playbackToggleTitle(entry.record.sessionId)"
+                          @click="togglePlayback(entry.record)"
+                        >
+                          <svg v-if="playingSessionId === entry.record.sessionId && !playbackPaused" viewBox="0 0 24 24" aria-hidden="true">
+                            <rect x="5.8" y="4.9" width="4.7" height="14.2" rx="1.3" fill="currentColor"/>
+                            <rect x="13.5" y="4.9" width="4.7" height="14.2" rx="1.3" fill="currentColor"/>
+                          </svg>
+                          <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M5.75 5.69c0-.76 1.07-1.25 1.91-.85l11 6.3c.72.38.72 1.24 0 1.72l-11 6.3c-.84.39-1.91-.1-1.91-.86V5.69Z" fill="currentColor"/>
+                          </svg>
+                        </button>
+                        <button
+                          class="icon-button stop-button"
+                          type="button"
+                          :title="t('停止播放')"
+                          :aria-label="t('停止播放')"
+                          :disabled="playingSessionId !== entry.record.sessionId"
+                          @click="stopPlayback"
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <rect x="4.7" y="4.7" width="14.6" height="14.6" rx="2.4" fill="currentColor"/>
+                          </svg>
+                        </button>
+                        <button
+                          class="icon-button"
+                          type="button"
+                          :title="t('导出录音')"
+                          :aria-label="t('导出录音')"
+                          @click="exportRecording(entry.record)"
+                        >
+                          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M9.18 8.35H6.94A2 2 0 0 0 4.94 10.35v8.71a2 2 0 0 0 2 2h10.12a2 2 0 0 0 2-2v-8.71a2 2 0 0 0-2-2h-2.24" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
+                            <path d="M12 13.88V2.82M9.18 4.94 12 2.82l2.82 2.12" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
+                          </svg>
+                        </button>
+                      </template>
+                      <button
+                        class="icon-button danger"
+                        type="button"
+                        :title="t('删除这条记录')"
+                        :aria-label="t('删除这条记录')"
+                        @click="openDelete({ kind: 'record', record: entry.record })"
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path d="M9.4 6.7V5.2a1.6 1.6 0 0 1 1.6-1.6h2a1.6 1.6 0 0 1 1.6 1.6v1.5M4.2 6.7h15.6M6.1 6.7l.8 12a2 2 0 0 0 2 1.9h6.2a2 2 0 0 0 2-1.9l.8-12M9.7 10.4v7.8M12 10.4v7.8M14.3 10.4v7.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                      </button>
+                    </span>
+                  </div>
+                  <div v-else class="transcript-row recording-row">
+                    <span class="row-time">{{ recordingTime(entry.recording) }}</span>
+                    <span class="row-app">
+                      <span class="row-app-icon">
+                        <img
+                          v-if="applicationForRecording(entry.recording)?.iconDataUrl"
+                          :src="applicationForRecording(entry.recording)?.iconDataUrl ?? ''"
+                          alt=""
+                        />
+                        <span v-else class="app-icon-fallback small" aria-hidden="true">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                            <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
+                            <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                          </svg>
+                        </span>
+                      </span>
+                      <span class="row-app-name">{{ recordingApplicationName(entry.recording) }}</span>
+                    </span>
+                    <span class="row-recording">
+                      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path d="M4 12h2.2l1.8-5 3 10 2.4-7 1.8 4H20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                      {{ t("录音") }} · {{ formatRecordingDuration(entry.recording.durationMs) }}
+                    </span>
+                    <span class="row-actions">
+                      <button
+                        class="icon-button"
+                        type="button"
+                        :title="playbackToggleTitle(entry.recording.sessionId)"
+                        :aria-label="playbackToggleTitle(entry.recording.sessionId)"
+                        @click="toggleRecordingPlayback(entry.recording)"
+                      >
+                        <svg v-if="playingSessionId === entry.recording.sessionId && !playbackPaused" viewBox="0 0 24 24" aria-hidden="true">
+                          <rect x="5.8" y="4.9" width="4.7" height="14.2" rx="1.3" fill="currentColor"/>
+                          <rect x="13.5" y="4.9" width="4.7" height="14.2" rx="1.3" fill="currentColor"/>
+                        </svg>
+                        <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M5.75 5.69c0-.76 1.07-1.25 1.91-.85l11 6.3c.72.38.72 1.24 0 1.72l-11 6.3c-.84.39-1.91-.1-1.91-.86V5.69Z" fill="currentColor"/>
+                        </svg>
+                      </button>
+                      <button
+                        class="icon-button stop-button"
+                        type="button"
+                        :title="t('停止播放')"
+                        :aria-label="t('停止播放')"
+                        :disabled="playingSessionId !== entry.recording.sessionId"
+                        @click="stopPlayback"
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <rect x="4.7" y="4.7" width="14.6" height="14.6" rx="2.4" fill="currentColor"/>
                         </svg>
                       </button>
                       <button
@@ -793,115 +1045,41 @@ onUnmounted(() => {
                         type="button"
                         :title="t('导出录音')"
                         :aria-label="t('导出录音')"
-                        @click="exportRecording(entry.record)"
+                        @click="exportRecordingAsset(entry.recording)"
                       >
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path d="M12 4v10m0 0 4-4m-4 4-4-4M5 18.5h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                          <path d="M9.18 8.35H6.94A2 2 0 0 0 4.94 10.35v8.71a2 2 0 0 0 2 2h10.12a2 2 0 0 0 2-2v-8.71a2 2 0 0 0-2-2h-2.24" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
+                          <path d="M12 13.88V2.82M9.18 4.94 12 2.82l2.82 2.12" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                       </button>
-                    </template>
-                    <button
-                      class="icon-button"
-                      type="button"
-                      :title="copiedRecordId === entry.record.id ? t('已复制') : t('复制这条记录')"
-                      :aria-label="copiedRecordId === entry.record.id ? t('已复制') : t('复制这条记录')"
-                      @click="copyRecord(entry.record)"
-                    >
-                      <svg v-if="copiedRecordId === entry.record.id" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path d="m5 12 4.2 4.2L19 6.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
-                      </svg>
-                      <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <rect x="8.5" y="8.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/>
-                        <path d="M15.5 8.5V6.8A2.3 2.3 0 0 0 13.2 4.5H6.8A2.3 2.3 0 0 0 4.5 6.8v6.4a2.3 2.3 0 0 0 2.3 2.3h1.7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-                      </svg>
-                    </button>
-                    <button
-                      class="icon-button danger"
-                      type="button"
-                      :title="t('删除这条记录')"
-                      :aria-label="t('删除这条记录')"
-                      @click="openDelete({ kind: 'record', record: entry.record })"
-                    >
-                      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path d="M4.5 7h15M9.5 7V4.8h5V7M7 7l.8 12.2h8.4L17 7M10 10.5v5.5M14 10.5v5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                      </svg>
-                    </button>
-                  </span>
-                </div>
-                <div v-else class="transcript-row recording-row">
-                  <span class="row-time">{{ recordingTime(entry.recording) }}</span>
-                  <span class="row-app">
-                    <span class="row-app-icon">
-                      <img
-                        v-if="applicationForRecording(entry.recording)?.iconDataUrl"
-                        :src="applicationForRecording(entry.recording)?.iconDataUrl ?? ''"
-                        alt=""
-                      />
-                      <span v-else class="app-icon-fallback small" aria-hidden="true">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-                          <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
-                          <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                      <button
+                        class="icon-button danger"
+                        type="button"
+                        :title="t('删除录音')"
+                        :aria-label="t('删除录音')"
+                        @click="openDelete({ kind: 'recording', recording: entry.recording })"
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path d="M9.4 6.7V5.2a1.6 1.6 0 0 1 1.6-1.6h2a1.6 1.6 0 0 1 1.6 1.6v1.5M4.2 6.7h15.6M6.1 6.7l.8 12a2 2 0 0 0 2 1.9h6.2a2 2 0 0 0 2-1.9l.8-12M9.7 10.4v7.8M12 10.4v7.8M14.3 10.4v7.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
-                      </span>
+                      </button>
                     </span>
-                    <span class="row-app-name">{{ recordingApplicationName(entry.recording) }}</span>
-                  </span>
-                  <span class="row-recording">
-                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <path d="M4 12h2.2l1.8-5 3 10 2.4-7 1.8 4H20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                    {{ t("录音") }} · {{ formatRecordingDuration(entry.recording.durationMs) }}
-                  </span>
-                  <span class="row-actions">
-                    <button
-                      class="icon-button"
-                      type="button"
-                      :title="playingSessionId === entry.recording.sessionId ? t('停止播放') : t('播放录音')"
-                      :aria-label="playingSessionId === entry.recording.sessionId ? t('停止播放') : t('播放录音')"
-                      @click="toggleRecordingPlayback(entry.recording)"
-                    >
-                      <svg v-if="playingSessionId === entry.recording.sessionId" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-                      </svg>
-                      <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path d="M8 5.2 18.5 12 8 18.8V5.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-                      </svg>
-                    </button>
-                    <button
-                      class="icon-button"
-                      type="button"
-                      :title="t('导出录音')"
-                      :aria-label="t('导出录音')"
-                      @click="exportRecordingAsset(entry.recording)"
-                    >
-                      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path d="M12 4v10m0 0 4-4m-4 4-4-4M5 18.5h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                      </svg>
-                    </button>
-                    <button
-                      class="icon-button danger"
-                      type="button"
-                      :title="t('删除录音')"
-                      :aria-label="t('删除录音')"
-                      @click="openDelete({ kind: 'recording', recording: entry.recording })"
-                    >
-                      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path d="M4.5 7h15M9.5 7V4.8h5V7M7 7l.8 12.2h8.4L17 7M10 10.5v5.5M14 10.5v5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                      </svg>
-                    </button>
-                  </span>
-                </div>
-              </template>
-            </div>
-          </section>
+                  </div>
+                </template>
+              </div>
+            </section>
+          </div>
+        </template>
+        <div v-else class="card empty-card">
+          <div class="empty-inner">
+            <p>{{ t("还没有语音记录。下一次完成语音输入后会显示在这里。") }}</p>
+          </div>
         </div>
       </div>
     </template>
 
-    <ReflectionsAgentAccess />
-
-    <footer v-if="hasRecords" class="history-footer">
-      <p>{{ t("把语音实际写入目标输入框的文字和原始录音保存在本机，并按应用和日期整理。") }}</p>
+    <footer v-if="enabled" class="history-footer">
+      <p>{{ t("文字和原始录音只保存在这台电脑，并按应用和日期整理。") }}</p>
       <button class="danger-link" type="button" @click="openDelete({ kind: 'all' })">
         {{ t("全部删除") }}
       </button>
@@ -920,10 +1098,38 @@ onUnmounted(() => {
           {{ t("取消") }}
         </button>
         <button class="danger-button" type="button" :disabled="deleting" @click="confirmDelete">
-          {{ deleting ? t("删除中…") : t("删除") }}
+          {{ dialogConfirmLabel }}
         </button>
       </div>
     </dialog>
+
+    <dialog
+      ref="addConfirmDialog"
+      class="delete-dialog add-confirm-dialog"
+      aria-labelledby="reflections-add-confirm-title"
+      @cancel.prevent="closeAddConfirmation"
+    >
+      <h3 id="reflections-add-confirm-title">{{ t("并非所有应用都能记录文字") }}</h3>
+      <p>{{ t("回眸依赖可访问的文本输入区域。自绘编辑器、网页输入框、部分聊天工具或没有可编辑输入框的应用可能无法记录。是否继续选择应用？") }}</p>
+      <div class="dialog-actions">
+        <button class="secondary-button" type="button" @click="closeAddConfirmation">
+          {{ t("取消") }}
+        </button>
+        <button class="primary-button" type="button" @click="continueAddApplication">
+          {{ t("继续添加") }}
+        </button>
+      </div>
+    </dialog>
+
+    <RegisteredAppsDialog
+      v-if="appPickerOpen"
+      scan-mode="transcript"
+      :known-apps="[]"
+      :saving="addingApplication"
+      :save-error="addApplicationError"
+      @close="closeAppPicker"
+      @select="selectAllowedApplication"
+    />
   </section>
 </template>
 
@@ -932,6 +1138,7 @@ onUnmounted(() => {
   min-height: 100%;
   display: flex;
   flex-direction: column;
+  color: var(--reflections-primary);
 }
 .reflections-header {
   flex-direction: column;
@@ -991,7 +1198,7 @@ onUnmounted(() => {
   margin: 0 0 12px;
   padding: 9px 12px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 10px;
   color: var(--error-text);
   background: var(--error-surface);
   font-size: 13px;
@@ -1003,7 +1210,7 @@ onUnmounted(() => {
   min-height: 120px;
   display: grid;
   place-items: center;
-  color: var(--muted);
+  color: var(--reflections-secondary);
   font-size: 13.5px;
 }
 .reflections-loading-placeholder {
@@ -1013,28 +1220,28 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  flex: 1 1 auto;
 }
 .history-summary {
   display: flex;
   align-items: flex-start;
   gap: 16px;
-  padding: 2px 4px 0;
+  padding: 0 2px;
 }
 .history-summary-copy {
-  /* 页头已去掉额外左内边距；这里不再补偏移，保持「回眸」与「全部记录」左对齐。 */
   padding-left: 0;
 }
 .history-summary-copy h2 {
   margin: 0;
-  font-size: 20px;
-  line-height: 1.2;
-  letter-spacing: -0.3px;
+  color: var(--reflections-primary);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.2px;
 }
 .history-summary-copy p {
   margin: 3px 0 0;
-  color: var(--muted);
-  font-size: 12.5px;
+  color: var(--reflections-secondary);
+  font-size: 12px;
 }
 .history-summary-actions {
   margin-left: auto;
@@ -1054,7 +1261,7 @@ onUnmounted(() => {
   border: 0;
   background: transparent;
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1064,42 +1271,174 @@ onUnmounted(() => {
 .link-button:hover {
   color: var(--accent-dark);
 }
+.expand-button {
+  font-weight: 500;
+}
 .danger-link {
-  color: var(--delete-text);
+  color: var(--reflections-red);
 }
 .danger-link:hover {
   color: var(--delete-text-hover);
 }
 .chevron {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   flex: none;
 }
 .chevron.up {
   transform: rotate(180deg);
 }
-/* 回眸页卡片与设置页共用同一层材料：浅/深色都直接使用主题 --card，
-   不再在深色下保留浅色渐变或硬编码白底。 */
+/* 回眸卡片对齐 Mac 浅色页面：白底上放浅灰无描边圆角卡，贴近截图质感。 */
 .card {
-  background: var(--card);
-  border-color: var(--border);
-  box-shadow: 0 8px 30px var(--shadow-card);
+  background: var(--reflections-card);
+  border-color: var(--reflections-card-border);
+  box-shadow: none;
+  border-radius: 16px;
 }
 .app-switcher {
-  padding: 12px 14px;
-  border-radius: 13px;
+  padding: 16px 16px 14px;
+  border-radius: 16px;
+}
+.management-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.management-copy h2 {
+  margin: 0;
+  color: var(--reflections-primary);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.1px;
+}
+.management-copy p {
+  margin: 2px 0 0;
+  color: var(--reflections-secondary);
+  font-size: 12px;
+}
+.management-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+}
+.management-note {
+  margin: 12px 0 0;
+  color: var(--reflections-tertiary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.add-allowed-app {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--reflections-control-bg);
+  color: var(--reflections-control-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.add-allowed-app:hover {
+  background: var(--reflections-control-bg-hover);
+}
+.add-allowed-app svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+.add-allowed-app-small {
+  min-height: 26px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.app-chip.app-chip-wrap {
+  padding: 0;
+  gap: 0;
+  cursor: default;
+}
+.app-chip-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 4px 7px 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.app-chip-remove {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  margin-right: 2px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--reflections-red);
+  background: transparent;
+  cursor: pointer;
+}
+.app-chip-remove:hover {
+  color: var(--delete-text-hover);
+  background: transparent;
+}
+.app-chip-remove svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+.empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--reflections-primary);
+}
+.allowed-empty-card .add-allowed-app {
+  margin-top: 2px;
+  padding: 5px 14px;
 }
 .app-switcher-row {
   display: flex;
-  align-items: stretch;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
   overflow: hidden;
+}
+.app-switcher-scroll {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.app-switcher-scroll::-webkit-scrollbar {
+  display: none;
 }
 .app-switcher-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+}
+.app-switcher-grid-apps {
+  display: contents;
 }
 .app-chip {
   min-width: 0;
@@ -1108,32 +1447,31 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 9px;
-  /* 名称过长时让 chip 收缩并换行，而不是把文字裁成省略号（2026-11-06 用户报告）。 */
   flex: 0 1 auto;
   padding: 7px 9px;
   border: 0;
   border-radius: 10px;
-  color: var(--text-primary);
+  color: var(--reflections-primary);
   background: transparent;
   cursor: pointer;
   text-align: left;
 }
 .app-chip:hover {
-  background: var(--surface-subtle);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
 }
 .app-chip.selected {
   color: var(--accent-text);
   background: var(--accent-surface);
 }
 .app-chip-all {
-  width: auto;
-  min-width: 156px;
+  width: 166px;
+  flex: 0 0 auto;
 }
 .app-chip-app {
   width: auto;
-  min-width: 120px;
-  /* 足够容纳「腾讯电脑管家截图工具」这类长产品名；窗口变窄时由 flex 收缩并换行。 */
-  max-width: 190px;
+  min-width: 158px;
+  max-width: 220px;
+  flex: 0 0 auto;
 }
 .app-switcher-grid .app-chip {
   width: auto;
@@ -1142,8 +1480,8 @@ onUnmounted(() => {
   width: 1px;
   flex: none;
   align-self: center;
-  height: 40px;
-  background: var(--border);
+  height: 42px;
+  background: var(--reflections-divider);
 }
 .app-icon-frame,
 .row-app-icon {
@@ -1152,6 +1490,10 @@ onUnmounted(() => {
   flex: none;
   display: grid;
   place-items: center;
+}
+.app-icon-frame {
+  border-radius: 8px;
+  overflow: hidden;
 }
 .app-icon-frame img,
 .row-app-icon img {
@@ -1169,15 +1511,15 @@ onUnmounted(() => {
   height: 32px;
   display: grid;
   place-items: center;
-  border-radius: 9px;
-  color: var(--muted);
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--reflections-secondary);
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  border: 0;
 }
 .app-icon-fallback.small {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: 6px;
 }
 .app-icon-all {
   width: 32px;
@@ -1185,25 +1527,30 @@ onUnmounted(() => {
   border-radius: 8px;
   display: grid;
   place-items: center;
+  color: var(--reflections-secondary);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.app-chip-all.selected .app-icon-all {
   color: var(--accent-text);
   background: var(--accent-surface-strong);
 }
 .app-chip-label {
   min-width: 0;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 .app-chip-label strong {
-  /* 应用名必须完整显示：允许换行，不做省略号截断（2026-11-06 用户截图报告）。 */
   white-space: normal;
   overflow-wrap: anywhere;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.15;
 }
 .app-chip-label span {
-  color: var(--muted);
+  white-space: nowrap;
+  color: var(--reflections-secondary);
   font-size: 12px;
   line-height: 1.15;
 }
@@ -1212,16 +1559,18 @@ onUnmounted(() => {
 }
 .more-by-app {
   align-self: flex-start;
-  margin: -2px 0 0 6px;
+  margin: -4px 0 0 2px;
 }
 .no-recent-card {
-  color: var(--muted);
+  padding: 18px 20px;
+  color: var(--reflections-secondary);
   font-size: 13px;
+  border-radius: 16px;
 }
 .timeline {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 .day-group {
@@ -1236,19 +1585,19 @@ onUnmounted(() => {
   padding: 8px 4px;
   border: 0;
   background: transparent;
-  color: var(--muted);
+  color: var(--reflections-secondary);
   cursor: pointer;
   text-align: left;
 }
 .day-header:hover {
-  color: var(--text-primary);
+  color: var(--accent-text);
 }
 .day-header.open {
   color: var(--accent-text);
 }
 .day-header .chevron {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
 }
 .day-title {
   font-size: 14px;
@@ -1256,31 +1605,30 @@ onUnmounted(() => {
   line-height: 1.2;
 }
 .day-separator {
-  color: var(--text-secondary);
-  opacity: 0.7;
+  color: var(--reflections-tertiary);
   font-size: 12px;
 }
 .day-count {
   font-size: 12px;
   font-weight: 500;
-  color: var(--muted);
+  color: var(--reflections-secondary);
 }
 .day-header.open .day-count {
   color: var(--accent-muted-text);
 }
 .day-rule {
   height: 1px;
-  background: var(--border);
+  background: var(--reflections-divider);
 }
 .recording-row::before {
-  background: var(--warning);
+  background: var(--reflections-warning);
 }
 .row-recording {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  color: var(--warning-text);
+  color: var(--reflections-secondary);
   font-size: 13px;
   line-height: 1.55;
 }
@@ -1301,7 +1649,7 @@ onUnmounted(() => {
   bottom: 0;
   width: 1px;
   background: var(--accent);
-  opacity: 0.72;
+  opacity: 0.78;
 }
 .transcript-row {
   position: relative;
@@ -1310,7 +1658,7 @@ onUnmounted(() => {
   align-items: start;
   gap: 12px;
   padding: 9px 0;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--reflections-divider);
 }
 .transcript-row:last-child {
   border-bottom: 0;
@@ -1326,7 +1674,7 @@ onUnmounted(() => {
   background: var(--accent);
 }
 .row-time {
-  color: var(--muted);
+  color: var(--reflections-secondary);
   font-size: 12px;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
@@ -1344,15 +1692,16 @@ onUnmounted(() => {
   min-width: 0;
   white-space: normal;
   overflow-wrap: anywhere;
-  font-size: 12.5px;
-  font-weight: 600;
+  color: var(--reflections-primary);
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1.35;
 }
 .row-text {
   margin: 0;
   min-width: 0;
-  color: var(--text-primary);
-  font-size: 13.5px;
+  color: var(--reflections-primary);
+  font-size: 13px;
   line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -1361,12 +1710,8 @@ onUnmounted(() => {
 .row-actions {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   padding-top: 1px;
-  opacity: 0.72;
-}
-.transcript-row:hover .row-actions {
-  opacity: 1;
 }
 .icon-button {
   width: 28px;
@@ -1376,114 +1721,137 @@ onUnmounted(() => {
   padding: 0;
   border: 0;
   border-radius: 7px;
-  color: var(--muted);
+  color: var(--reflections-secondary);
   background: transparent;
   cursor: pointer;
 }
 .icon-button:hover {
-  color: var(--text-primary);
-  background: var(--surface-subtle);
+  color: var(--reflections-primary);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 .icon-button.danger {
-  color: var(--delete-text);
+  color: var(--reflections-secondary);
 }
 .icon-button.danger:hover {
-  color: var(--delete-text-hover);
-  background: var(--error-surface);
+  color: var(--reflections-red);
+  background: color-mix(in srgb, var(--reflections-red) 10%, transparent);
+}
+.icon-button.stop-button:disabled {
+  opacity: 0.45;
+}
+.icon-button.stop-button:disabled:hover {
+  color: var(--reflections-secondary);
+  background: transparent;
 }
 .icon-button svg {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   display: block;
 }
 .empty-card {
   min-height: 176px;
   display: grid;
   place-items: center;
-  padding: 24px;
-  border-radius: 13px;
+  padding: 20px 24px;
+  border-radius: 16px;
+}
+.allowed-empty-card {
+  min-height: 244px;
 }
 .empty-inner {
-  max-width: 460px;
+  max-width: 520px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   text-align: center;
 }
 .empty-icon {
-  width: 38px;
-  height: 38px;
-  color: var(--empty-icon);
+  width: 36px;
+  height: 36px;
+  color: var(--reflections-icon);
 }
 .empty-inner p {
   margin: 0;
-  color: var(--muted);
-  font-size: 13px;
+  color: var(--reflections-secondary);
+  font-size: 12.5px;
   line-height: 1.5;
+}
+.empty-inner .allowed-empty-warning {
+  color: var(--reflections-warning);
+  font-size: 12px;
 }
 .history-footer {
   display: flex;
   align-items: flex-start;
   gap: 18px;
-  margin-top: auto;
-  padding: 14px 8px 0;
+  margin-top: 2px;
+  padding: 16px 2px 0;
 }
 .history-footer p {
   max-width: 690px;
   margin: 0;
-  color: var(--muted);
-  font-size: 12.5px;
+  color: var(--reflections-secondary);
+  font-size: 12px;
   line-height: 1.45;
 }
 .history-footer .danger-link {
   margin-left: auto;
   flex: none;
-  padding-top: 1px;
+  padding-top: 0;
 }
 .delete-dialog {
-  width: min(420px, calc(100vw - 48px));
-  padding: 20px;
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
-  color: var(--text-primary);
-  background: var(--surface-canvas);
-  box-shadow: 0 20px 60px rgba(10, 12, 20, 0.26);
+  width: min(360px, calc(100vw - 48px));
+  padding: 20px 20px 18px;
+  border: 1px solid var(--reflections-dialog-border);
+  border-radius: 16px;
+  color: var(--reflections-primary);
+  background: var(--reflections-dialog);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.24);
 }
 .delete-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.53);
+  background: var(--reflections-backdrop);
 }
 .delete-dialog h3 {
   margin: 0;
-  font-size: 16px;
-  line-height: 1.3;
+  color: var(--reflections-primary);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
 }
 .delete-dialog p {
   margin: 9px 0 0;
-  color: var(--muted);
+  color: var(--reflections-primary);
   font-size: 13px;
   line-height: 1.55;
 }
 .dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 20px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 18px;
 }
-.danger-button {
-  min-height: 30px;
-  padding: 5px 12px;
+.delete-dialog .secondary-button,
+.delete-dialog .primary-button,
+.delete-dialog .danger-button {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 14px;
   border: 0;
-  border-radius: 8px;
-  color: var(--delete-text);
-  background: var(--delete-surface);
-  cursor: pointer;
-  font-size: 13.5px;
+  border-radius: 999px;
+  background: var(--reflections-control-bg);
+  color: var(--reflections-primary);
+  box-shadow: none;
+  font-size: 13px;
   font-weight: 600;
 }
-.danger-button:hover {
-  color: var(--delete-text-hover);
-  background: color-mix(in srgb, var(--delete-text) 16%, transparent);
+.delete-dialog .secondary-button:hover,
+.delete-dialog .primary-button:hover,
+.delete-dialog .danger-button:hover {
+  background: var(--reflections-control-bg-hover);
+}
+.delete-dialog .danger-button {
+  color: var(--reflections-red);
 }
 @media (max-width: 1000px) {
   .app-switcher-grid {

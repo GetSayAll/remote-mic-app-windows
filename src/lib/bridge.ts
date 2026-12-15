@@ -3021,6 +3021,20 @@ export async function scanRegisteredApps(): Promise<CustomAppPick[]> {
   return invoke<CustomAppPick[]>("scan_registered_apps");
 }
 
+/** 回眸专用：扫描本机应用并过滤掉不允许记录的应用（微信、WorkBuddy 等）。 */
+export async function scanTranscriptRegisteredApps(): Promise<CustomAppPick[]> {
+  if (!isTauriRuntime()) throw new Error("应用扫描需要在 Windows 客户端中使用");
+  return invoke<CustomAppPick[]>("scan_transcript_registered_apps");
+}
+
+/** 手动选择的程序在选中前校验是否支持回眸记录。 */
+export async function validateTranscriptAllowedApplication(
+  name: string,
+  path: string,
+): Promise<void> {
+  await invoke<void>("validate_transcript_allowed_application", { name, path });
+}
+
 /**
  * 打开原生文件选择器选择自定义应用（.exe/.lnk）。
  * 用户取消或浏览器预览环境返回 null。
@@ -3031,6 +3045,18 @@ export async function pickCustomApp(): Promise<CustomAppPick | null> {
   }
   try {
     return await invoke<CustomAppPick | null>("pick_custom_app");
+  } catch {
+    return null;
+  }
+}
+
+/** 回眸专用：原生文件选择器，隐藏微信、WorkBuddy 等受限应用。 */
+export async function pickTranscriptApp(): Promise<CustomAppPick | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  try {
+    return await invoke<CustomAppPick | null>("pick_transcript_app");
   } catch {
     return null;
   }
@@ -3588,7 +3614,10 @@ export async function openCommonPhraseExample(): Promise<void> {
 
 /** 回眸：一个目标应用的汇总。 */
 export interface TranscriptApplicationSummary {
+  /** 应用条目键（最新记录的应用键或允许条目的缓存键）。 */
   key: string;
+  /** 应用身份哈希（允许列表与页面选择/过滤使用）。 */
+  identityHash: string;
   name: string;
   count: number;
   latestEndedAtMs: number;
@@ -3603,6 +3632,7 @@ export interface TranscriptRecordView {
   localDateKey: string;
   utcOffsetMinutes: number;
   applicationKey: string;
+  identityHash: string;
   applicationName: string;
   text: string;
 }
@@ -3614,6 +3644,7 @@ export interface TranscriptRecordingView {
   localDateKey: string;
   utcOffsetMinutes: number;
   applicationKey: string | null;
+  identityHash: string | null;
   applicationName: string | null;
   durationMs: number;
   byteCount: number;
@@ -3667,10 +3698,24 @@ export async function deleteTranscript(
   return invoke<TranscriptHistorySnapshot>("delete_transcript", { recordId });
 }
 
-export async function deleteTranscriptApplication(
-  applicationKey: string,
+/** 添加允许保存回眸历史的应用（来自应用选择器：扫描或文件选择）。 */
+export async function addTranscriptAllowedApplication(
+  name: string,
+  path: string,
 ): Promise<TranscriptHistorySnapshot> {
-  return invoke<TranscriptHistorySnapshot>("delete_transcript_application", { applicationKey });
+  return invoke<TranscriptHistorySnapshot>("add_transcript_allowed_application", {
+    name,
+    path,
+  });
+}
+
+/** 从允许列表移除 App，并把该 App 的全部文字与原始录音移到回收站。 */
+export async function removeTranscriptAllowedApplication(
+  identityHash: string,
+): Promise<TranscriptHistorySnapshot> {
+  return invoke<TranscriptHistorySnapshot>("remove_transcript_allowed_application", {
+    identityHash,
+  });
 }
 
 export async function deleteAllTranscripts(): Promise<TranscriptHistorySnapshot> {

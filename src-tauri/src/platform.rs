@@ -103,6 +103,16 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     }
     /// 回眸开关。关闭时平台侧取消正在进行的捕获；已有记录不删除。
     fn set_transcript_capture_enabled(&self, _enabled: bool) {}
+    /// 回眸允许的 App 列表（主/候选身份哈希与 AUMID）；未允许的 App 不读取/不保存。
+    fn set_transcript_allowed_applications(
+        &self,
+        _applications: Vec<sayall_core::AllowedTranscriptApplication>,
+    ) {
+    }
+    /// 当前允许列表是否仍允许该应用键（落盘前撤销兜底）。
+    fn is_transcript_application_allowed(&self, _application_key: &str) -> bool {
+        true
+    }
     /// 回眸原始录音开关。关闭时取消当前录音；已有录音不删除。
     fn set_transcript_audio_recording_enabled(&self, _enabled: bool) {}
     /// 回眸捕获完成后的落盘回调。app host 只在这里把记录投递到归档线程。
@@ -390,6 +400,17 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn set_transcript_capture_enabled(&self, enabled: bool) {
         WindowsPlatform::set_transcript_capture_enabled(self, enabled)
+    }
+
+    fn set_transcript_allowed_applications(
+        &self,
+        applications: Vec<sayall_core::AllowedTranscriptApplication>,
+    ) {
+        WindowsPlatform::set_transcript_allowed_applications(self, applications)
+    }
+
+    fn is_transcript_application_allowed(&self, application_key: &str) -> bool {
+        WindowsPlatform::is_transcript_application_allowed(self, application_key)
     }
 
     fn set_transcript_audio_recording_enabled(&self, enabled: bool) {

@@ -3,18 +3,26 @@ import { computed, onMounted, ref, useId, watch } from "vue";
 import {
   getApplicationIcon,
   pickCustomApp,
+  pickTranscriptApp,
   scanRegisteredApps,
+  scanTranscriptRegisteredApps,
+  validateTranscriptAllowedApplication,
   type CustomAppPick,
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
+import { transcriptApplicationErrorKey } from "../lib/transcript-application-errors";
 
 type PickSource = "scan" | "file";
 
-const props = defineProps<{
-  knownApps: CustomAppPick[];
-  saving: boolean;
-  saveError: string | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    knownApps: CustomAppPick[];
+    saving: boolean;
+    saveError: string | null;
+    scanMode?: "all" | "transcript";
+  }>(),
+  { scanMode: "all" },
+);
 const emit = defineEmits<{
   close: [];
   select: [app: CustomAppPick, source: PickSource];
@@ -26,6 +34,7 @@ const selectedApp = ref<CustomAppPick | null>(null);
 const selectedSource = ref<PickSource | null>(null);
 const query = ref("");
 const scanning = ref(false);
+const validating = ref(false);
 const error = ref<string | null>(null);
 const radioGroup = useId();
 
@@ -69,7 +78,7 @@ function isSelected(app: CustomAppPick): boolean {
 }
 
 function chooseFromScan(app: CustomAppPick): void {
-  if (locked.value || scanning.value || props.saving) return;
+  if (locked.value || scanning.value || validating.value || props.saving) return;
   selectedApp.value = app;
   selectedSource.value = "scan";
   error.value = null;
@@ -77,31 +86,60 @@ function chooseFromScan(app: CustomAppPick): void {
 
 /** 程序选择只更新“已选择”区域，不把文件塞进本机扫描列表。 */
 async function pickProgram(): Promise<void> {
-  if (locked.value || props.saving || scanning.value) return;
-  const pick = await pickCustomApp();
+  if (locked.value || props.saving || scanning.value || validating.value) return;
+  const pick =
+    props.scanMode === "transcript"
+      ? await pickTranscriptApp()
+      : await pickCustomApp();
   if (!pick) return;
+  if (props.scanMode === "transcript") {
+    validating.value = true;
+    error.value = null;
+    try {
+      await validateTranscriptAllowedApplication(pick.name, pick.path);
+    } catch (cause) {
+      console.warn(
+        `validate transcript app failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+      error.value = transcriptApplicationErrorKey(cause);
+      return;
+    } finally {
+      validating.value = false;
+    }
+  }
   selectedApp.value = pick;
   selectedSource.value = "file";
   error.value = null;
 }
 
 function clearSelection(): void {
-  if (props.saving) return;
+  if (props.saving || validating.value) return;
   selectedApp.value = null;
   selectedSource.value = null;
 }
 
 function confirm(): void {
-  if (!selectedApp.value || !selectedSource.value || props.saving || scanning.value) return;
+  if (
+    !selectedApp.value ||
+    !selectedSource.value ||
+    props.saving ||
+    scanning.value ||
+    validating.value
+  ) {
+    return;
+  }
   emit("select", selectedApp.value, selectedSource.value);
 }
 
 async function scan(): Promise<void> {
-  if (scanning.value || locked.value) return;
+  if (scanning.value || locked.value || validating.value) return;
   scanning.value = true;
   error.value = null;
   try {
-    apps.value = await scanRegisteredApps();
+    apps.value =
+      props.scanMode === "transcript"
+        ? await scanTranscriptRegisteredApps()
+        : await scanRegisteredApps();
     selectedApp.value = null;
     selectedSource.value = null;
   } catch (cause) {
@@ -125,7 +163,7 @@ onMounted(() => {
     ref="dialog"
     class="registered-apps-dialog"
     aria-labelledby="registered-apps-title"
-    @cancel.prevent="!saving && emit('close')"
+    @cancel.prevent="!saving && !validating && emit('close')"
   >
     <header class="picker-header">
       <div>
@@ -137,8 +175,8 @@ onMounted(() => {
         class="secondary-button picker-close"
         :aria-label="t('关闭应用选择')"
         :title="t('关闭')"
-        :disabled="saving"
-        @click="emit('close')"
+        :disabled="saving || validating"
+        @click="!saving && !validating && emit('close')"
       >×</button>
     </header>
 
@@ -154,12 +192,12 @@ onMounted(() => {
             type="search"
             :aria-label="t('搜索本机应用')"
             :placeholder="t('搜索应用')"
-            :disabled="locked || scanning || saving"
+            :disabled="locked || scanning || saving || validating"
           />
           <button
             type="button"
             class="secondary-button picker-rescan"
-            :disabled="locked || scanning || saving"
+            :disabled="locked || scanning || saving || validating"
             @click="scan"
           >{{ t("重新扫描") }}</button>
         </div>
@@ -178,7 +216,7 @@ onMounted(() => {
               :name="radioGroup"
               :aria-label="app.name"
               :checked="isSelected(app)"
-              :disabled="locked || saving"
+              :disabled="locked || saving || validating"
               @change="chooseFromScan(app)"
             />
             <span class="picker-app-name">{{ app.name }}</span>
@@ -195,7 +233,7 @@ onMounted(() => {
         <button
           type="button"
           class="picker-program-pick"
-          :disabled="locked || saving || scanning"
+          :disabled="locked || saving || scanning || validating"
           @click="pickProgram"
         >
           <span class="picker-program-icon" aria-hidden="true">+</span>
@@ -208,7 +246,8 @@ onMounted(() => {
 
     <div class="picker-hint" :class="{ 'is-locked': locked }">
       <span class="picker-hint-dot" aria-hidden="true"></span>
-      <span v-if="locked">{{ t("已选择应用。要重新选择，请先取消下方已选择的应用。") }}</span>
+      <span v-if="validating">{{ t("正在检查应用…") }}</span>
+      <span v-else-if="locked">{{ t("已选择应用。要重新选择，请先取消下方已选择的应用。") }}</span>
       <span v-else>{{ t("尚未选择应用。请从上方两个入口中选择一个。") }}</span>
     </div>
 
@@ -220,7 +259,12 @@ onMounted(() => {
           <div class="picker-selection-name">{{ selectedApp.name }}</div>
         </div>
         <span class="picker-source">{{ sourceLabel }}</span>
-        <button type="button" class="picker-clear" :disabled="saving" @click="clearSelection">
+        <button
+          type="button"
+          class="picker-clear"
+          :disabled="saving || validating"
+          @click="clearSelection"
+        >
           {{ t("取消选择") }}
         </button>
       </template>
@@ -236,13 +280,18 @@ onMounted(() => {
 
     <footer class="picker-footer">
       <div class="picker-actions">
-        <button type="button" class="secondary-button" :disabled="saving" @click="emit('close')">
+        <button
+          type="button"
+          class="secondary-button"
+          :disabled="saving || validating"
+          @click="!saving && !validating && emit('close')"
+        >
           {{ t("取消") }}
         </button>
         <button
           type="button"
           class="primary-button"
-          :disabled="!selectedApp || saving || scanning"
+          :disabled="!selectedApp || saving || scanning || validating"
           @click="confirm"
         >
           {{ saving ? t("正在保存…") : t("添加应用") }}

@@ -1,15 +1,18 @@
-//! 行分隔的 JSON-RPC（MCP stdio 传输）。
+//! 下线后的最小 MCP stdio 协议面（对齐 Mac `SayAllMCPRetiredServer`）。
 //!
-//! 约束与 Mac 一致：stdout 只能出现 JSON-RPC 响应（客户端按行解析），所有诊断
-//! 走 stderr。Windows 上必须额外吃掉行尾 `\r`（客户端可能按 CRLF 发），并且
-//! 每条响应后 flush——否则父进程会一直等不到数据。
+//! 刻意不访问文件系统或环境变量：保留已发布的工具名与 Windows Schema，但
+//! `initialize` 返回下线说明、`tools/list` 标记已下线、每次 `tools/call` 都只
+//! 返回删除配置提示，不返回任何历史数据。
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 
-use crate::service::{Service, TOOL_LIST_APPLICATIONS, TOOL_QUERY_TRANSCRIPTS};
+pub const RETIRED_MESSAGE: &str =
+    "此 MCP 已经下线，请删除 sayall_history 配置。\nThis MCP is retired. Remove the sayall_history configuration from your AI client.";
+pub const TOOL_RETIRED_MESSAGE: &str =
+    "此 MCP 已经下线，请删除 sayall_history 配置。删除后请重新打开当前客户端。\nThis MCP is retired. Remove the sayall_history configuration, then reopen this client.";
 
-/// 支持的协议版本（与 Mac 同步；未知版本回落到最新）。
+const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] = [
     "2025-11-25",
     "2025-06-18",
@@ -18,32 +21,32 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] = [
     "2024-10-07",
 ];
 
-pub fn run_stdio(service: &Service) -> std::io::Result<()> {
-    eprintln!("sayall-mcp: 本地回眸记录只读服务已启动（stdio）。");
+const TOOL_LIST_APPLICATIONS: &str = "list_transcript_apps";
+const TOOL_QUERY_TRANSCRIPTS: &str = "query_transcripts";
+
+pub fn run_stdio() -> std::io::Result<()> {
+    eprintln!("sayall_history is retired; no local history access is available.");
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    let mut protocol_version = SUPPORTED_PROTOCOL_VERSIONS[0].to_owned();
+    let stdout = std::io::stdout();
+    let mut stdout = std::io::BufWriter::new(stdout.lock());
+    let mut protocol_version = LATEST_PROTOCOL_VERSION.to_owned();
     for line in stdin.lock().lines() {
         let line = line?;
         let line = line.trim_end_matches('\r');
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(response) = handle_line(service, &mut protocol_version, line) {
-            write_response(&mut stdout, &response)?;
+        if let Some(response) = response_for_line(line, &mut protocol_version) {
+            let text = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_owned());
+            stdout.write_all(text.as_bytes())?;
+            stdout.write_all(b"\n")?;
+            stdout.flush()?;
         }
     }
     Ok(())
 }
 
-fn write_response(stdout: &mut impl Write, response: &Value) -> std::io::Result<()> {
-    let text = serde_json::to_string(response).unwrap_or_else(|_| "{}".to_owned());
-    stdout.write_all(text.as_bytes())?;
-    stdout.write_all(b"\n")?;
-    stdout.flush()
-}
-
-fn handle_line(service: &Service, protocol_version: &mut String, line: &str) -> Option<Value> {
+fn response_for_line(line: &str, protocol_version: &mut String) -> Option<Value> {
     let request: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(_) => return Some(parse_error()),
@@ -52,11 +55,12 @@ fn handle_line(service: &Service, protocol_version: &mut String, line: &str) -> 
         Some(object) => object,
         None => return Some(parse_error()),
     };
-    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Some(parse_error());
-    }
-    let method = object.get("method").and_then(Value::as_str)?;
-    let identifier = object.get("id")?.clone();
+    let identifier = object.get("id")?;
+    let jsonrpc_ok = object.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
+    let method = match object.get("method").and_then(Value::as_str) {
+        Some(method) if jsonrpc_ok => method,
+        _ => return Some(error_response(identifier, -32600, "Invalid Request")),
+    };
     let parameters = object
         .get("params")
         .and_then(Value::as_object)
@@ -71,61 +75,26 @@ fn handle_line(service: &Service, protocol_version: &mut String, line: &str) -> 
                 }
             }
             Some(respond(
-                &identifier,
+                identifier,
                 json!({
                     "protocolVersion": protocol_version,
                     "capabilities": {"tools": {"listChanged": false}},
-                    "serverInfo": {"name": "sayall-remote-mic-history", "version": env!("CARGO_PKG_VERSION")}
+                    "serverInfo": {"name": "sayall-remote-mic-history", "version": env!("CARGO_PKG_VERSION")},
+                    "instructions": RETIRED_MESSAGE
                 }),
             ))
         }
-        "ping" => Some(respond(&identifier, json!({}))),
-        "tools/list" => Some(respond(&identifier, json!({"tools": tools()}))),
-        "tools/call" => Some(respond(&identifier, call_tool(service, &parameters))),
-        _ => Some(error_response(&identifier, -32601, "Method not found")),
+        "ping" => Some(respond(identifier, json!({}))),
+        "tools/list" => Some(respond(identifier, json!({"tools": tools()}))),
+        "tools/call" => Some(respond(
+            identifier,
+            json!({
+                "isError": true,
+                "content": [{"type": "text", "text": TOOL_RETIRED_MESSAGE}]
+            }),
+        )),
+        _ => Some(error_response(identifier, -32601, "Method not found")),
     }
-}
-
-fn call_tool(service: &Service, parameters: &Map<String, Value>) -> Value {
-    let Some(name) = parameters.get("name").and_then(Value::as_str) else {
-        return tool_failure("invalid_request", "缺少工具名称。");
-    };
-    let empty = Map::new();
-    let arguments = parameters
-        .get("arguments")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    match name {
-        TOOL_LIST_APPLICATIONS => match service.list_applications() {
-            Ok(page) => tool_success(&page),
-            Err(error) => tool_failure(error.code, &error.message),
-        },
-        TOOL_QUERY_TRANSCRIPTS => match service.query(arguments) {
-            Ok(page) => tool_success(&page),
-            Err(error) => tool_failure(error.code, &error.message),
-        },
-        _ => tool_failure("unknown_tool", "这个工具不可用。"),
-    }
-}
-
-fn tool_success<T: serde::Serialize>(value: &T) -> Value {
-    let structured = serde_json::to_value(value).unwrap_or(Value::Null);
-    let text = serde_json::to_string_pretty(&structured).unwrap_or_else(|_| "{}".to_owned());
-    json!({
-        "content": [{"type": "text", "text": text}],
-        "structuredContent": structured
-    })
-}
-
-fn tool_failure(code: &str, message: &str) -> Value {
-    json!({
-        "isError": true,
-        "content": [{
-            "type": "text",
-            "text": serde_json::to_string(&json!({"code": code, "message": message}))
-                .unwrap_or_else(|_| "{}".to_owned())
-        }]
-    })
 }
 
 fn respond(identifier: &Value, result: Value) -> Value {
@@ -140,14 +109,14 @@ fn parse_error() -> Value {
     error_response(&Value::Null, -32700, "Parse error")
 }
 
-/// 工具清单。两处与 Mac 的差异是**平台事实决定的**，写进描述避免客户端误解：
-/// Windows 的应用身份是 exe 主名（`applicationKey`），时区只有 UTC 偏移。
+/// 已发布工具名与 Windows Schema 保持不变，只把标题与描述标成已下线。
+/// 两处与 Mac 的差异仍是平台事实：exe 主名 `applicationKey`、`utcOffsetMinutes`。
 fn tools() -> Value {
     json!([
         {
             "name": TOOL_LIST_APPLICATIONS,
-            "title": "List 无线麦 transcript applications",
-            "description": "List applications represented in the user's local 无线麦 voice transcript history. Does not return transcript text. applicationKey is the Windows executable stem (for example \"chrome\"), not a bundle identifier.",
+            "title": "List 无线麦 transcript applications (retired)",
+            "description": "此工具已下线，调用会返回删除提示。This tool is retired and returns removal instructions.",
             "inputSchema": {"type": "object", "additionalProperties": false},
             "outputSchema": {
                 "type": "object",
@@ -176,8 +145,8 @@ fn tools() -> Value {
         },
         {
             "name": TOOL_QUERY_TRANSCRIPTS,
-            "title": "Query 无线麦 transcripts",
-            "description": "Read authorized local 无线麦 transcript records with optional time and application filters. Results are paginated. utcOffsetMinutes is the local UTC offset captured with the record (Windows has no IANA time zone id).",
+            "title": "Query 无线麦 transcripts (retired)",
+            "description": "此工具已下线，调用会返回删除提示。This tool is retired and returns removal instructions.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -243,25 +212,151 @@ fn read_only_annotations() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Map;
 
-    /// 工具清单必须恒为两项且都标只读：这是「MCP 不写记录」的机制性判据。
+    fn request(method: &str, params: Value, id: Option<i64>) -> String {
+        let mut object = Map::new();
+        object.insert("jsonrpc".to_owned(), json!("2.0"));
+        object.insert("method".to_owned(), json!(method));
+        object.insert("params".to_owned(), params);
+        if let Some(id) = id {
+            object.insert("id".to_owned(), json!(id));
+        }
+        serde_json::to_string(&Value::Object(object)).unwrap()
+    }
+
+    fn response(line: &str) -> Value {
+        let mut version = LATEST_PROTOCOL_VERSION.to_owned();
+        response_for_line(line, &mut version).expect("response")
+    }
+
     #[test]
-    fn tools_are_exactly_two_and_read_only() {
-        let tools = tools();
-        let list = tools.as_array().expect("array");
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0]["name"], json!(TOOL_LIST_APPLICATIONS));
-        assert_eq!(list[1]["name"], json!(TOOL_QUERY_TRANSCRIPTS));
-        for tool in list {
-            assert_eq!(tool["annotations"]["readOnlyHint"], json!(true));
+    fn initialize_returns_retired_instructions() {
+        let line = request(
+            "initialize",
+            json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test"}}),
+            Some(1),
+        );
+        let response = response(&line);
+        let result = &response["result"];
+        assert_eq!(result["protocolVersion"], json!("2024-11-05"));
+        let instructions = result["instructions"].as_str().expect("instructions");
+        assert!(instructions.contains("已经下线"));
+        assert!(instructions.contains("sayall_history"));
+        assert_eq!(
+            result["serverInfo"]["name"],
+            json!("sayall-remote-mic-history")
+        );
+        assert!(result["capabilities"]["tools"].is_object());
+    }
+
+    #[test]
+    fn tools_list_keeps_published_names_but_marks_them_retired() {
+        let response = response(&request("tools/list", json!({}), Some(2)));
+        let tools = response["result"]["tools"].as_array().expect("tools");
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"list_transcript_apps"));
+        assert!(names.contains(&"query_transcripts"));
+        for tool in tools {
+            let description = tool["description"].as_str().expect("description");
+            assert!(description.contains("已经下线") || description.contains("retired"));
         }
     }
 
     #[test]
-    fn query_tool_does_not_advertise_mac_only_filters() {
-        let tools = tools();
-        let query = &tools[1]["inputSchema"]["properties"];
-        assert!(query.get("applicationKeys").is_some());
-        assert!(query.get("bundleIdentifiers").is_none());
+    fn tool_calls_return_removal_instructions() {
+        for name in ["list_transcript_apps", "query_transcripts", "unknown_tool"] {
+            let line = request(
+                "tools/call",
+                json!({"name": name, "arguments": {}}),
+                Some(3),
+            );
+            let response = response(&line);
+            let result = &response["result"];
+            assert_eq!(result["isError"], json!(true));
+            assert!(result.get("structuredContent").is_none());
+            let text = result["content"][0]["text"].as_str().expect("text");
+            assert!(text.contains("已经下线"));
+            assert!(text.contains("sayall_history"));
+        }
+    }
+
+    #[test]
+    fn notifications_are_ignored() {
+        let line = request("notifications/initialized", json!({}), None);
+        let mut version = LATEST_PROTOCOL_VERSION.to_owned();
+        assert!(response_for_line(&line, &mut version).is_none());
+        let mut version = LATEST_PROTOCOL_VERSION.to_owned();
+        assert!(response_for_line(r#"{"jsonrpc":"2.0"}"#, &mut version).is_none());
+    }
+
+    #[test]
+    fn ping_returns_an_empty_result() {
+        let response = response(&request("ping", json!({}), Some(4)));
+        assert_eq!(response["result"], json!({}));
+    }
+
+    #[test]
+    fn unknown_methods_return_method_not_found() {
+        let response = response(&request("resources/list", json!({}), Some(5)));
+        assert_eq!(response["error"]["code"], json!(-32601));
+    }
+
+    #[test]
+    fn malformed_lines_return_parse_error() {
+        let response = response("{");
+        assert_eq!(response["error"]["code"], json!(-32700));
+        assert!(response["id"].is_null());
+    }
+
+    #[test]
+    fn invalid_requests_return_invalid_request() {
+        let response = response(r#"{"id":1}"#);
+        assert_eq!(response["error"]["code"], json!(-32600));
+        assert_eq!(response["id"], json!(1));
+    }
+
+    #[test]
+    fn retired_helper_source_has_no_file_or_environment_access() {
+        let main_source = include_str!("main.rs");
+        let protocol_source = include_str!("protocol.rs");
+        // 只看实现部分：测试模块里写有被禁止的字符串字面量本身。
+        let production = protocol_source
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or_default();
+        assert!(main_source.contains("arguments != [\"serve\"]"));
+        assert!(!main_source.contains("SAYALL_MCP_"));
+        assert!(!main_source.contains("std::fs"));
+        for forbidden in [
+            "std::env::var",
+            "std::env::vars",
+            "std::env::home_dir",
+            "std::env::current_dir",
+            "std::env::current_exe",
+            "std::env::temp_dir",
+            "include!",
+            "include_str!",
+            "include_bytes!",
+        ] {
+            assert!(
+                !main_source.contains(forbidden),
+                "main.rs must not contain {forbidden}"
+            );
+        }
+        assert!(!production.contains("std::fs"));
+        assert!(!production.contains("std::env"));
+        assert!(!production.contains("include!"));
+        assert!(!production.contains("include_str!"));
+        assert!(!production.contains("include_bytes!"));
+        assert!(!production.contains("SAYALL_MCP_"));
+        assert!(!production.contains("access.json"));
+        assert!(!production.contains("read_archive"));
+        assert!(!production.contains("Transcripts"));
+        assert!(production.contains("此 MCP 已经下线，请删除 sayall_history 配置。"));
     }
 }

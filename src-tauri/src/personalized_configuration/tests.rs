@@ -440,3 +440,71 @@ fn hostile_inputs_never_panic() {
     );
     let _ = parse_import(long.as_bytes());
 }
+
+#[test]
+fn transcript_allowlist_round_trips_and_old_backups_default_to_empty() {
+    let entry = AllowedTranscriptApplication {
+        identity_hash: "c73816817bc021f7".to_owned(),
+        name: "记事本".to_owned(),
+        application_key: "Notepad-c73816817bc021f7".to_owned(),
+        identity_hashes: vec!["c73816817bc021f7".to_owned()],
+        aumid: None,
+    };
+    let mut settings = sample_settings();
+    settings.local_transcript_history_enabled = true;
+    settings.local_transcript_allowed_applications = vec![entry.clone()];
+    let exported = build_export(&settings, &ButtonMappings::default()).file;
+    let value = serde_json::to_value(&exported).unwrap();
+    assert_eq!(
+        value["windows"]["localTranscriptAllowedApplications"][0]["identityHash"],
+        json!("c73816817bc021f7")
+    );
+    assert_eq!(
+        value["windows"]["localTranscriptAllowedApplications"][0]["applicationKey"],
+        json!("Notepad-c73816817bc021f7")
+    );
+    let parsed = parse_import(value.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        parsed.adoption.local_transcript_allowed_applications,
+        Some(vec![entry])
+    );
+
+    // 旧备份没有允许列表字段：按空列表处理（默认拒绝，对齐 Mac）。
+    let mut legacy = mac_file_json();
+    legacy["windows"] = json!({
+        "localTranscriptHistoryEnabled": true,
+        "localOriginalAudioRecordingEnabled": true
+    });
+    let parsed = parse_import(legacy.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        parsed.adoption.local_transcript_allowed_applications,
+        Some(Vec::new())
+    );
+
+    // 允许列表里混入坏条目时逐条丢弃，不拖垮整份配置导入。
+    let mut malformed = mac_file_json();
+    malformed["windows"] = json!({
+        "localTranscriptHistoryEnabled": true,
+        "localTranscriptAllowedApplications": [
+            {
+                "identityHash": "c73816817bc021f7",
+                "name": "记事本",
+                "applicationKey": "Notepad-c73816817bc021f7"
+            },
+            {
+                "identityHash": "d73816817bc021f7",
+                "name": "坏字段",
+                "applicationKey": "Broken-d73816817bc021f7",
+                "identityHashes": "not-an-array"
+            },
+            "junk"
+        ]
+    });
+    let parsed = parse_import(malformed.to_string().as_bytes()).expect("lenient allowlist");
+    let allowlist = parsed
+        .adoption
+        .local_transcript_allowed_applications
+        .expect("allowlist present");
+    assert_eq!(allowlist.len(), 1);
+    assert_eq!(allowlist[0].name, "记事本");
+}

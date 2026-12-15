@@ -101,8 +101,29 @@ pub use ble::{
 mod ime;
 pub use transcript_capture::{
     new_session_id, CaptureSnapshot, CaptureText, CaptureTimings, CapturedTranscript,
-    SnapshotError, SnapshotProvider, TranscriptCaptureRuntime, UnsupportedSnapshotProvider,
+    ResolvedTranscriptApplication, SnapshotError, SnapshotProvider, TranscriptCaptureRuntime,
+    UnsupportedSnapshotProvider,
 };
+#[cfg(windows)]
+pub use transcript_capture_windows::{
+    repair_transcript_allowed_applications, resolve_transcript_application,
+};
+
+/// 非 Windows 平台不提供应用选择器解析（仿真/单元测试不需要）。
+#[cfg(not(windows))]
+pub fn resolve_transcript_application(
+    _target: &str,
+    _fallback_name: &str,
+) -> Result<ResolvedTranscriptApplication, String> {
+    Err("应用选择仅在 Windows 上可用".to_owned())
+}
+
+#[cfg(not(windows))]
+pub fn repair_transcript_allowed_applications(
+    applications: Vec<sayall_core::AllowedTranscriptApplication>,
+) -> Vec<sayall_core::AllowedTranscriptApplication> {
+    applications
+}
 
 /// 本次开机的引导类型与「快速启动」开关状态（只读取证，2026-10-20）。
 /// 现场背景：hiberboot 开机后部分蓝牙适配器带旧固件状态，链路反复断开。
@@ -786,10 +807,14 @@ impl Default for WindowsPlatform {
             let voice_key_suppressor = Arc::new(key_suppressor::VoiceKeySuppressor::start());
             // 按键映射门控钩子：随平台启动常驻，未配置映射时对所有键透传。
             let key_gate = Arc::new(key_gate::KeyGate::start());
+            let transcript_snapshot_provider =
+                Arc::new(transcript_capture_windows::WindowsSnapshotProvider::default());
             let transcript_capture = Arc::new(transcript_capture::TranscriptCaptureRuntime::new(
-                Arc::new(transcript_capture_windows::WindowsSnapshotProvider::default()),
+                transcript_snapshot_provider.clone(),
                 transcript_capture::CaptureTimings::default(),
             ));
+            transcript_snapshot_provider
+                .set_application_allow_list(transcript_capture.application_allow_list());
             // 设备级虚拟键盘（机器级 broker）。手机语音与实体遥控器语音共用同一
             // 中继宿主；未安装服务（无 token）时为 None，实体语音按 §5.11 留在
             // 旧路径或明确不可用。
@@ -1112,6 +1137,21 @@ impl WindowsPlatform {
     /// 「回眸」开关：关闭时取消正在进行的捕获，不删除已有记录。
     pub fn set_transcript_capture_enabled(&self, enabled: bool) {
         self.transcript_capture.set_enabled(enabled);
+    }
+
+    /// 回眸允许的 App 列表（主/候选身份哈希与 AUMID）。未允许的 App 不读取、不保存。
+    pub fn set_transcript_allowed_applications(
+        &self,
+        applications: Vec<sayall_core::AllowedTranscriptApplication>,
+    ) {
+        self.transcript_capture
+            .set_allowed_applications(applications);
+    }
+
+    /// 当前回眸允许列表是否仍允许该应用键（落盘前撤销兜底用）。
+    pub fn is_transcript_application_allowed(&self, application_key: &str) -> bool {
+        self.transcript_capture
+            .is_application_allowed(application_key)
     }
 
     /// 「回眸」原始录音开关：关闭时取消当前录音，不删除已有录音。

@@ -1,5 +1,5 @@
 use base64::Engine as _;
-use sayall_core::{MacroDefinition, MacroLibraryDocument};
+use sayall_core::{AllowedTranscriptApplication, MacroDefinition, MacroLibraryDocument};
 use sayall_windows::raw_input::{RawInputSnapshot, RemoteButton};
 use sayall_windows::send_input::{
     ButtonAction, ButtonMappings, ButtonTrigger, KeyChord, SendInputSnapshot,
@@ -19,7 +19,6 @@ use std::sync::OnceLock;
 use tauri::{Emitter, Manager};
 
 mod accent;
-mod agent_access;
 mod app_icon;
 mod button_profiles;
 mod common_phrase_panel;
@@ -844,8 +843,8 @@ struct AppState {
     update_completed_version: std::sync::Mutex<Option<String>>,
     /// 回眸本地归档（`%LOCALAPPDATA%\SayAll\transcripts\v1`）。
     transcripts: Arc<transcripts::TranscriptStore>,
-    /// 回眸「本地 Agent 访问」的授权状态（`%LOCALAPPDATA%\SayAll\mcp\v1`）。
-    agent_access: Arc<agent_access::AgentAccessStore>,
+    /// 回眸允许列表的读-改-写串行化锁（添加/移除不得交错覆盖）。
+    transcript_allowlist_lock: std::sync::Mutex<()>,
     /// 用户主动触发的诊断上传（公开构建无传输层，界面不显示入口）。
     diagnostic_upload: Arc<DiagnosticUploadService>,
 }
@@ -2485,12 +2484,18 @@ async fn import_personalized_configuration(
             if let Some(tool) = outcome.adoption.voice_input_tool {
                 platform.restore_voice_input_tool(Some(tool));
             }
-            if let Some(enabled) = outcome.adoption.local_transcript_history_enabled {
-                platform.set_transcript_capture_enabled(enabled);
-            }
-            if let Some(enabled) = outcome.adoption.local_original_audio_recording_enabled {
-                platform.set_transcript_audio_recording_enabled(enabled);
-            }
+            // 回眸开关、允许列表与录音开关按导入后的最终设置同步到运行态（含不变量）。
+            platform
+                .set_transcript_capture_enabled(outcome.settings.local_transcript_history_enabled);
+            platform.set_transcript_audio_recording_enabled(
+                outcome.settings.local_original_audio_recording_enabled,
+            );
+            platform.set_transcript_allowed_applications(
+                outcome
+                    .settings
+                    .local_transcript_allowed_applications
+                    .clone(),
+            );
             #[cfg(windows)]
             if let Some((endpoint_id, endpoint_name)) = outcome.adoption.audio_endpoint.clone() {
                 let platform_for_audio = Arc::clone(&platform);
@@ -3122,8 +3127,20 @@ async fn test_scroll_region(
 
 /// 原生文件选择器：选择自定义应用（.exe/.lnk）。用户取消返回 null。
 #[tauri::command]
-fn pick_custom_app() -> Option<sayall_windows::app_launcher::CustomAppPick> {
-    sayall_windows::app_launcher::pick_custom_app()
+async fn pick_custom_app() -> Option<sayall_windows::app_launcher::CustomAppPick> {
+    tauri::async_runtime::spawn_blocking(sayall_windows::app_launcher::pick_custom_app)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// 回眸专用文件选择器：在系统选择器里隐藏受限应用（微信、WorkBuddy 等）。
+#[tauri::command]
+async fn pick_transcript_app() -> Option<sayall_windows::app_launcher::CustomAppPick> {
+    tauri::async_runtime::spawn_blocking(sayall_windows::app_launcher::pick_transcript_app)
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]
@@ -3132,6 +3149,28 @@ async fn scan_registered_apps() -> Result<Vec<sayall_windows::app_launcher::Cust
     tauri::async_runtime::spawn_blocking(sayall_windows::registered_apps::scan_registered_apps)
         .await
         .map_err(|error| format!("应用扫描任务失败：{error}"))?
+}
+
+/// 回眸专用的应用扫描：过滤掉微信、WorkBuddy、QQ、腾讯系等受限应用。
+#[tauri::command]
+async fn scan_transcript_registered_apps(
+) -> Result<Vec<sayall_windows::app_launcher::CustomAppPick>, String> {
+    tauri::async_runtime::spawn_blocking(
+        sayall_windows::registered_apps::scan_transcript_registered_apps,
+    )
+    .await
+    .map_err(|error| format!("应用扫描任务失败：{error}"))?
+}
+
+/// 手动选择程序后先校验能否用于回眸，受限应用在选中前就被拒绝。
+#[tauri::command]
+async fn validate_transcript_allowed_application(name: String, path: String) -> Result<(), String> {
+    let resolve_name = name.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        sayall_windows::resolve_transcript_application(&path, &resolve_name).map(|_| ())
+    })
+    .await
+    .map_err(|_| "识别应用任务失败，请稍后重试".to_owned())?
 }
 
 #[tauri::command]
@@ -3602,8 +3641,8 @@ async fn get_gain_db(state: tauri::State<'_, AppState>) -> Result<f32, String> {
     result
 }
 
-fn transcript_enabled(state: &AppState) -> bool {
-    match state.settings.load_local_transcript_history_enabled() {
+fn transcript_enabled(settings: &SettingsStore) -> bool {
+    match settings.load_local_transcript_history_enabled() {
         Ok(enabled) => enabled,
         Err(_) => {
             sayall_windows::gatt_note(
@@ -3614,8 +3653,8 @@ fn transcript_enabled(state: &AppState) -> bool {
     }
 }
 
-fn transcript_audio_enabled(state: &AppState) -> bool {
-    match state.settings.load_local_original_audio_recording_enabled() {
+fn transcript_audio_enabled(settings: &SettingsStore) -> bool {
+    match settings.load_local_original_audio_recording_enabled() {
         Ok(enabled) => enabled,
         Err(_) => {
             sayall_windows::gatt_note(
@@ -3626,84 +3665,46 @@ fn transcript_audio_enabled(state: &AppState) -> bool {
     }
 }
 
-// ---- 回眸「本地 Agent 访问」 ----
-
-#[tauri::command]
-fn get_agent_access_snapshot(
-    state: tauri::State<'_, AppState>,
-) -> agent_access::AgentAccessSnapshot {
-    state.agent_access.snapshot()
+fn transcript_allowed_applications(settings: &SettingsStore) -> Vec<AllowedTranscriptApplication> {
+    match settings.load_local_transcript_allowed_applications() {
+        Ok(allowed) => allowed,
+        Err(_) => {
+            sayall_windows::gatt_note(
+                "transcript_settings action=load_allowed phase=completed result=failed error_domain=settings error_code=load_failed reason=default_empty retryable=true".to_owned(),
+            );
+            Vec::new()
+        }
+    }
 }
 
-#[tauri::command]
-async fn set_agent_access_enabled(
-    enabled: bool,
-    state: tauri::State<'_, AppState>,
-) -> Result<agent_access::AgentAccessSnapshot, agent_access::AgentAccessCommandError> {
-    let store = Arc::clone(&state.agent_access);
-    tauri::async_runtime::spawn_blocking(move || store.set_enabled(enabled))
-        .await
-        .map_err(|_| agent_access::AgentAccessCommandError::new("access_update_failed"))?
-}
-
-#[tauri::command]
-async fn create_agent_authorization(
-    display_name: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<agent_access::CreatedAgentAuthorization, agent_access::AgentAccessCommandError> {
-    let store = Arc::clone(&state.agent_access);
-    tauri::async_runtime::spawn_blocking(move || store.create_manual(&display_name))
-        .await
-        .map_err(|_| agent_access::AgentAccessCommandError::new("authorization_failed"))?
-}
-
-#[tauri::command]
-async fn revoke_agent_authorization(
-    client_id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<agent_access::AgentAccessSnapshot, agent_access::AgentAccessCommandError> {
-    let store = Arc::clone(&state.agent_access);
-    tauri::async_runtime::spawn_blocking(move || store.revoke(&client_id))
-        .await
-        .map_err(|_| agent_access::AgentAccessCommandError::new("revoke_failed"))?
-}
-
-#[tauri::command]
-async fn connect_agent_client(
-    client: agent_access::AgentClientId,
-    state: tauri::State<'_, AppState>,
-) -> Result<agent_access::AgentAccessSnapshot, agent_access::AgentAccessCommandError> {
-    let store = Arc::clone(&state.agent_access);
-    tauri::async_runtime::spawn_blocking(move || store.connect(client))
-        .await
-        .map_err(|_| {
-            agent_access::AgentAccessCommandError::for_client("integration_failed", client)
-        })?
-}
-
-#[tauri::command]
-async fn remove_agent_client(
-    client: agent_access::AgentClientId,
-    state: tauri::State<'_, AppState>,
-) -> Result<agent_access::AgentAccessSnapshot, agent_access::AgentAccessCommandError> {
-    let store = Arc::clone(&state.agent_access);
-    tauri::async_runtime::spawn_blocking(move || store.disconnect(client))
-        .await
-        .map_err(|_| {
-            agent_access::AgentAccessCommandError::for_client(
-                "configuration_removal_failed",
-                client,
-            )
-        })?
-}
-
-#[tauri::command]
-fn get_transcript_history(
-    state: tauri::State<'_, AppState>,
+fn transcript_snapshot_from_stores(
+    settings: &SettingsStore,
+    transcripts: &transcripts::TranscriptStore,
 ) -> transcripts::TranscriptHistorySnapshot {
-    state
-        .transcripts
-        .snapshot(transcript_enabled(&state), transcript_audio_enabled(&state))
+    transcripts.snapshot(
+        transcript_enabled(settings),
+        transcript_audio_enabled(settings),
+        &transcript_allowed_applications(settings),
+    )
+}
+
+fn transcript_snapshot(state: &AppState) -> transcripts::TranscriptHistorySnapshot {
+    transcript_snapshot_from_stores(&state.settings, &state.transcripts)
+}
+
+// ---- 回眸本地历史 ----
+
+#[tauri::command]
+async fn get_transcript_history(
+    state: tauri::State<'_, AppState>,
+) -> Result<transcripts::TranscriptHistorySnapshot, String> {
+    let settings = state.settings.clone();
+    let transcripts = Arc::clone(&state.transcripts);
+    tauri::async_runtime::spawn_blocking(move || {
+        transcript_snapshot_from_stores(&settings, &transcripts)
+    })
+    .await
+    .map_err(|_| "读取回眸记录失败，请稍后重试。".to_owned())
 }
 
 #[tauri::command]
@@ -3716,12 +3717,14 @@ fn set_transcript_history_enabled(
         .save_local_transcript_history_enabled(enabled)
         .map_err(|_| "保存回眸设置失败，请稍后重试".to_owned())?;
     state.platform.set_transcript_capture_enabled(enabled);
+    let audio_enabled = transcript_audio_enabled(&state.settings);
+    state
+        .platform
+        .set_transcript_audio_recording_enabled(audio_enabled);
     sayall_windows::gatt_note(format!(
-        "transcript_settings action=save phase=completed result=passed enabled={enabled}"
+        "transcript_settings action=save phase=completed result=passed enabled={enabled} audio_enabled={audio_enabled}"
     ));
-    Ok(state
-        .transcripts
-        .snapshot(enabled, transcript_audio_enabled(&state)))
+    Ok(transcript_snapshot(&state))
 }
 
 #[tauri::command]
@@ -3739,15 +3742,150 @@ fn set_transcript_audio_recording_enabled(
         ));
         return Err("保存原始录音设置失败，请稍后重试".to_owned());
     }
+    let saved_enabled = transcript_audio_enabled(&state.settings);
     state
         .platform
-        .set_transcript_audio_recording_enabled(enabled);
+        .set_transcript_audio_recording_enabled(saved_enabled);
     sayall_windows::gatt_note(format!(
-        "transcript_settings action=save_audio phase=completed result=passed enabled={enabled}"
+        "transcript_settings action=save_audio phase=completed result=passed enabled={saved_enabled}"
     ));
-    Ok(state
+    Ok(transcript_snapshot(&state))
+}
+
+/// 添加一个允许保存回眸历史的 App（来自应用选择器：扫描或文件选择）。
+#[tauri::command]
+async fn add_transcript_allowed_application(
+    name: String,
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<transcripts::TranscriptHistorySnapshot, String> {
+    let settings = state.settings.clone();
+    let transcript_store = Arc::clone(&state.transcripts);
+    let resolve_name = name.clone();
+    let resolved = match tauri::async_runtime::spawn_blocking(move || {
+        sayall_windows::resolve_transcript_application(&path, &resolve_name)
+    })
+    .await
+    {
+        Ok(Ok(resolved)) => resolved,
+        Ok(Err(error)) => {
+            let reason = if error.contains("回眸不支持记录这个应用") {
+                "excluded_application"
+            } else {
+                "resolve_failed"
+            };
+            sayall_windows::gatt_note(format!(
+                "transcript_settings action=add_allowed_application phase=completed result=failed reason={reason}"
+            ));
+            return Err(error);
+        }
+        Err(_) => return Err("识别应用任务失败，请稍后重试".to_owned()),
+    };
+    let allowlist_guard = state
+        .transcript_allowlist_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut allowed = transcript_allowed_applications(&state.settings);
+    let mut entry = resolved.clone().into_allowed(&name);
+    let mut remaining = Vec::with_capacity(allowed.len() + 1);
+    for application in allowed.drain(..) {
+        if sayall_core::transcripts::allowed_transcript_applications_overlap(&application, &entry) {
+            entry =
+                sayall_core::transcripts::merge_allowed_transcript_application(application, entry);
+        } else {
+            remaining.push(application);
+        }
+    }
+    remaining.push(entry);
+    if settings
+        .save_local_transcript_allowed_applications(remaining)
+        .is_err()
+    {
+        sayall_windows::gatt_note(
+            "transcript_settings action=add_allowed_application phase=completed result=failed reason=settings_save_failed"
+                .to_owned(),
+        );
+        return Err("保存允许的应用失败，请稍后重试".to_owned());
+    }
+    if let Some(icon) = resolved.icon_png.as_deref() {
+        let _ = transcript_store.write_icon(&resolved.application_key, icon);
+    }
+    state
+        .platform
+        .set_transcript_allowed_applications(transcript_allowed_applications(&state.settings));
+    sayall_windows::gatt_note(
+        "transcript_settings action=add_allowed_application phase=completed result=passed"
+            .to_owned(),
+    );
+    let snapshot = transcript_snapshot(&state);
+    drop(allowlist_guard);
+    Ok(snapshot)
+}
+
+/// 从允许列表移除 App，并把该 App 的全部文字记录与原始录音移到回收站。
+#[tauri::command]
+fn remove_transcript_allowed_application(
+    identity_hash: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<transcripts::TranscriptHistorySnapshot, String> {
+    let identity_hash = identity_hash.trim().to_ascii_lowercase();
+    if !sayall_core::is_valid_application_identity_hash(&identity_hash) {
+        return Err("应用身份不合法".to_owned());
+    }
+    // 先移出允许列表并同步运行态（停止后续读取/保存并取消进行中的会话），
+    // 再删除该 App 的历史；这样即使删除失败也不会继续记录已移除的 App。
+    let allowlist_guard = state
+        .transcript_allowlist_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut allowed = transcript_allowed_applications(&state.settings);
+    let removed_entry = allowed
+        .iter()
+        .find(|application| application.identity_hash == identity_hash)
+        .cloned();
+    let identity_hashes: Vec<String> = removed_entry
+        .as_ref()
+        .map(|entry| {
+            entry
+                .all_identity_hashes()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|hashes| !hashes.is_empty())
+        .unwrap_or_else(|| vec![identity_hash.clone()]);
+    allowed.retain(|application| application.identity_hash != identity_hash);
+    if state
+        .settings
+        .save_local_transcript_allowed_applications(allowed)
+        .is_err()
+    {
+        sayall_windows::gatt_note(
+            "transcript_settings action=remove_allowed_application phase=completed result=failed reason=settings_save_failed"
+                .to_owned(),
+        );
+        return Err("保存允许的应用失败，请稍后重试".to_owned());
+    }
+    state
+        .platform
+        .set_transcript_allowed_applications(transcript_allowed_applications(&state.settings));
+    if state
         .transcripts
-        .snapshot(transcript_enabled(&state), enabled))
+        .delete_application_identity(&identity_hashes)
+        .is_err()
+    {
+        sayall_windows::gatt_note(
+            "transcript_settings action=remove_allowed_application phase=completed result=failed reason=delete_failed"
+                .to_owned(),
+        );
+        return Err("删除这个应用的回眸记录失败，请稍后重试".to_owned());
+    }
+    sayall_windows::gatt_note(
+        "transcript_settings action=remove_allowed_application phase=completed result=passed"
+            .to_owned(),
+    );
+    let snapshot = transcript_snapshot(&state);
+    drop(allowlist_guard);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -3833,9 +3971,7 @@ fn delete_transcript_recording(
         "transcript_archive action=delete_recording phase=completed result={} removed={removed}",
         if removed { "passed" } else { "skipped" }
     ));
-    Ok(state
-        .transcripts
-        .snapshot(transcript_enabled(&state), transcript_audio_enabled(&state)))
+    Ok(transcript_snapshot(&state))
 }
 
 #[tauri::command]
@@ -3850,26 +3986,7 @@ fn delete_transcript(
     sayall_windows::gatt_note(
         "transcript_archive action=delete_record phase=completed result=passed".to_owned(),
     );
-    Ok(state
-        .transcripts
-        .snapshot(transcript_enabled(&state), transcript_audio_enabled(&state)))
-}
-
-#[tauri::command]
-fn delete_transcript_application(
-    application_key: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<transcripts::TranscriptHistorySnapshot, String> {
-    state
-        .transcripts
-        .delete_application(&application_key)
-        .map_err(|_| "删除这个应用的回眸记录失败，请稍后重试".to_owned())?;
-    sayall_windows::gatt_note(
-        "transcript_archive action=delete_application phase=completed result=passed".to_owned(),
-    );
-    Ok(state
-        .transcripts
-        .snapshot(transcript_enabled(&state), transcript_audio_enabled(&state)))
+    Ok(transcript_snapshot(&state))
 }
 
 #[tauri::command]
@@ -3883,9 +4000,7 @@ fn delete_all_transcripts(
     sayall_windows::gatt_note(
         "transcript_archive action=delete_all phase=completed result=passed".to_owned(),
     );
-    Ok(state
-        .transcripts
-        .snapshot(transcript_enabled(&state), transcript_audio_enabled(&state)))
+    Ok(transcript_snapshot(&state))
 }
 
 #[tauri::command]
@@ -5351,7 +5466,7 @@ pub fn run() {
             if let Err(error) = settings.restore_onboarding_staged_binding("startup_recovery") {
                 eprintln!("{error}");
             }
-            let saved_settings = match settings.load() {
+            let mut saved_settings = match settings.load() {
                 Ok(settings) => {
                     sayall_windows::gatt_note(
                         "settings feature=application action=load phase=completed terminal_result=passed".to_owned(),
@@ -5742,29 +5857,24 @@ pub fn run() {
                     .join("v1")
             });
             let transcript_store = Arc::new(transcripts::TranscriptStore::new(transcript_root));
-            // 本地 Agent 访问：授权状态独立于 settings.json（安装生命周期会哈希断言设置文件）。
-            let agent_access_root =
-                agent_access::AgentAccessStore::default_root().unwrap_or_else(|_| {
-                    sayall_windows::gatt_note(
-                        "agent_access action=resolve_root phase=completed result=fallback reason=localappdata_unavailable"
-                            .to_owned(),
-                    );
-                    app.path()
-                        .app_local_data_dir()
-                        .unwrap_or_else(|_| std::env::temp_dir())
-                        .join("SayAll")
-                        .join("mcp")
-                        .join("v1")
-                });
-            let agent_access_store =
-                Arc::new(agent_access::AgentAccessStore::new(agent_access_root));
             let capture_store = Arc::clone(&transcript_store);
             let capture_app = app.handle().clone();
+            let capture_platform = Arc::clone(&platform);
             platform.set_transcript_capture_sink(Arc::new(
                 move |capture: sayall_windows::transcript_capture::CapturedTranscript| {
                     let store = Arc::clone(&capture_store);
                     let app = capture_app.clone();
+                    let platform = Arc::clone(&capture_platform);
                     std::thread::spawn(move || {
+                        // 撤销与落盘线程存在时间窗：写盘前再查一次允许列表，
+                        // 防止已移除 App 的记录在 delete_application_identity 之后落盘。
+                        if !platform.is_transcript_application_allowed(&capture.application_key) {
+                            sayall_windows::gatt_note(
+                                "transcript_archive action=append phase=completed result=skipped reason=policy_revoked"
+                                    .to_owned(),
+                            );
+                            return;
+                        }
                         let record = sayall_core::transcripts::TranscriptRecord {
                             schema_version: sayall_core::TRANSCRIPT_SCHEMA_VERSION,
                             id: capture.session_id.clone(),
@@ -5812,17 +5922,47 @@ pub fn run() {
                 },
             ));
             let recording_app = app.handle().clone();
+            let recording_store = Arc::clone(&transcript_store);
             platform.set_transcript_audio_recording_finished_sink(Arc::new(move |session_id| {
+                recording_store.invalidate_snapshot_cache();
                 let _ = recording_app.emit(
                     "transcript-recording-finished",
                     transcripts::TranscriptRecordingFinishedEvent { session_id },
                 );
             }));
+            let repaired_allowed = sayall_windows::repair_transcript_allowed_applications(
+                saved_settings.local_transcript_allowed_applications.clone(),
+            );
+            if repaired_allowed != saved_settings.local_transcript_allowed_applications {
+                match settings.save_local_transcript_allowed_applications(repaired_allowed.clone()) {
+                    Ok(()) => {
+                        saved_settings.local_transcript_allowed_applications = repaired_allowed;
+                        sayall_windows::gatt_note(
+                            "transcript_settings action=repair_allowed_applications phase=completed result=passed changed=true"
+                                .to_owned(),
+                        );
+                    }
+                    Err(_) => {
+                        sayall_windows::gatt_note(
+                            "transcript_settings action=repair_allowed_applications phase=completed result=failed reason=settings_save_failed"
+                                .to_owned(),
+                        );
+                    }
+                }
+            } else {
+                sayall_windows::gatt_note(
+                    "transcript_settings action=repair_allowed_applications phase=completed result=passed changed=false"
+                        .to_owned(),
+                );
+            }
             platform.set_transcript_capture_enabled(
                 saved_settings.local_transcript_history_enabled,
             );
             platform.set_transcript_audio_recording_enabled(
                 saved_settings.local_original_audio_recording_enabled,
+            );
+            platform.set_transcript_allowed_applications(
+                saved_settings.local_transcript_allowed_applications.clone(),
             );
 
             // 版本号唯一来源是 tauri.conf.json；私有会员/匿名上传组件必须拿到
@@ -5868,6 +6008,8 @@ pub fn run() {
                 Arc::clone(&membership_runtime),
             );
 
+            let warm_settings = settings.clone();
+            let warm_transcripts = Arc::clone(&transcript_store);
             app.manage(AppState {
                 platform,
                 settings,
@@ -5879,9 +6021,22 @@ pub fn run() {
                     completed_update.then(|| app.package_info().version.to_string()),
                 ),
                 transcripts: transcript_store,
-                agent_access: agent_access_store,
+                transcript_allowlist_lock: std::sync::Mutex::new(()),
                 diagnostic_upload,
             });
+            // 首次进入回眸不必等待磁盘扫描：启动稳定后在后台预热一次快照缓存。
+            let _ = std::thread::Builder::new()
+                .name("sayall-reflections-warm".to_owned())
+                .spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let snapshot =
+                        transcript_snapshot_from_stores(&warm_settings, &warm_transcripts);
+                    sayall_windows::gatt_note(format!(
+                        "transcript_archive action=warm phase=completed result=passed records={} recordings={}",
+                        snapshot.records.len(),
+                        snapshot.recordings.len()
+                    ));
+                });
             app.manage(recommendations::RecommendationsState::default());
             // 按键宿主进程（切片 1：骨架/握手/生命周期；钩子迁移见后续切片）：
             // 失败仅记录日志并保持 fail-open，不阻塞启动。
@@ -6177,7 +6332,10 @@ pub fn run() {
         resolve_preset_target,
         get_application_icon,
         pick_custom_app,
+        pick_transcript_app,
         scan_registered_apps,
+        scan_transcript_registered_apps,
+        validate_transcript_allowed_application,
         get_button_mapping_snapshot,
         start_shortcut_capture,
         stop_shortcut_capture,
@@ -6191,20 +6349,15 @@ pub fn run() {
         set_lock_mapping_selection,
         get_gain_db,
         set_gain_db,
-        get_agent_access_snapshot,
-        set_agent_access_enabled,
-        create_agent_authorization,
-        revoke_agent_authorization,
-        connect_agent_client,
-        remove_agent_client,
         get_transcript_history,
         set_transcript_history_enabled,
         set_transcript_audio_recording_enabled,
+        add_transcript_allowed_application,
+        remove_transcript_allowed_application,
         get_transcript_audio,
         export_transcript_audio,
         delete_transcript_recording,
         delete_transcript,
-        delete_transcript_application,
         delete_all_transcripts,
         get_vokie_installation,
         get_typeless_running,
@@ -6355,7 +6508,10 @@ pub fn run() {
         resolve_preset_target,
         get_application_icon,
         pick_custom_app,
+        pick_transcript_app,
         scan_registered_apps,
+        scan_transcript_registered_apps,
+        validate_transcript_allowed_application,
         get_button_mapping_snapshot,
         start_shortcut_capture,
         stop_shortcut_capture,
@@ -6369,20 +6525,15 @@ pub fn run() {
         set_lock_mapping_selection,
         get_gain_db,
         set_gain_db,
-        get_agent_access_snapshot,
-        set_agent_access_enabled,
-        create_agent_authorization,
-        revoke_agent_authorization,
-        connect_agent_client,
-        remove_agent_client,
         get_transcript_history,
         set_transcript_history_enabled,
         set_transcript_audio_recording_enabled,
+        add_transcript_allowed_application,
+        remove_transcript_allowed_application,
         get_transcript_audio,
         export_transcript_audio,
         delete_transcript_recording,
         delete_transcript,
-        delete_transcript_application,
         delete_all_transcripts,
         get_vokie_installation,
         get_typeless_running,
@@ -7270,7 +7421,8 @@ mod tests {
     /// `CheckIfAppIsRunning`；只要应用已退出，那一步自然落空。
     ///
     /// 两处允许的例外（都必须**只存在于各自宏内**，宏外任何强杀仍失败）：
-    /// * `SayAllStopMcp`：独立的只读 MCP 服务，不持有 BLE/音频/按键会话；
+    /// * `SayAllStopMcp`：已下线的 MCP 提示服务（墓碑，只通过 stdio 返回删除配置提示），
+    ///   不持有 BLE/音频/按键会话；
     /// * `SayAllRemoveLegacyHelper`：退役的 Frida Helper（2026-12-10）。它不持有
     ///   BLE 会话（会话在主程序），且旧版本可能不认停用信号、锁住旧载荷导致升级
     ///   失败；安装器已提权，强停我们自己的退役组件是安全且有界的。

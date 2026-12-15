@@ -398,6 +398,46 @@ pub fn scan_registered_apps() -> Result<Vec<CustomAppPick>, String> {
     Err("仅 Windows 支持应用扫描".into())
 }
 
+/// 回眸选择器：过滤掉受限应用（微信、WorkBuddy、QQ、腾讯系等）后的本机应用列表。
+///
+/// 其他页面共用的 [`scan_registered_apps`] 不做过滤，按钮/组合动作仍可选择它们。
+#[cfg(windows)]
+pub fn scan_transcript_registered_apps() -> Result<Vec<CustomAppPick>, String> {
+    let apps = scan_registered_apps()?;
+    let apps: Vec<CustomAppPick> = apps
+        .into_iter()
+        .filter(|app| !transcript_application_target_is_excluded(&app.name, &app.path))
+        .collect();
+    crate::gatt_note(format!(
+        "registered_apps action=filter_transcript phase=completed result=passed kept={}",
+        apps.len()
+    ));
+    Ok(apps)
+}
+
+#[cfg(not(windows))]
+pub fn scan_transcript_registered_apps() -> Result<Vec<CustomAppPick>, String> {
+    Err("仅 Windows 支持应用扫描".into())
+}
+
+/// 扫描列表条目是否属于回眸受限应用（只看展示名与目标文件名/AUMID，不扫描整条路径，
+/// 避免用户目录名等无关子串误伤普通应用）。
+pub fn transcript_application_target_is_excluded(name: &str, target: &str) -> bool {
+    let trimmed = target.trim();
+    let target_identifier = if let Some(aumid) = trimmed.strip_prefix(REGISTERED_PREFIX) {
+        Some(aumid)
+    } else {
+        std::path::Path::new(trimmed)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+    };
+    let mut identifiers = vec![name];
+    if let Some(identifier) = target_identifier {
+        identifiers.push(identifier);
+    }
+    sayall_core::transcripts::has_excluded_transcript_identifier(identifiers)
+}
+
 /// 启动结果的分类（2026-09-28 Andy 定稿）：**应用已启动即算成功**——前台
 /// 读回失败（Windows 前台锁、冷启动窗口创建慢等）不再构成用户可见错误
 /// （此前会拼成「打开应用失败：应用已启动，但 Windows 未将其窗口切换到
@@ -434,9 +474,184 @@ pub fn describe_registered_identity(target: &str) -> Option<Option<String>> {
 }
 
 #[cfg(windows)]
+const PKEY_LINK_TARGET_PARSING_PATH: windows::Win32::Foundation::PROPERTYKEY =
+    windows::Win32::Foundation::PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
+        pid: 2,
+    };
+
+#[cfg(windows)]
+const PKEY_APP_USER_MODEL_ID: windows::Win32::Foundation::PROPERTYKEY =
+    windows::Win32::Foundation::PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+        pid: 5,
+    };
+
+/// 读取 Shell 项的 `System.AppUserModel.ID` 属性（快捷方式/程序都可能带）。
+#[cfg(windows)]
+pub fn shell_item_app_user_model_id(path: &str) -> Option<String> {
+    let path = path.to_owned();
+    std::thread::Builder::new()
+        .name("sayall-shell-aumid".to_owned())
+        .spawn(move || unsafe {
+            use windows::core::PWSTR;
+            use windows::Win32::System::Com::{
+                CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+            };
+            use windows::Win32::UI::Shell::{IShellItem2, SHCreateItemFromParsingName};
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return None;
+            }
+            let result = (|| -> Option<String> {
+                let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+                let item: IShellItem2 =
+                    SHCreateItemFromParsingName(windows::core::PCWSTR(wide.as_ptr()), None).ok()?;
+                let value: PWSTR = item.GetString(&PKEY_APP_USER_MODEL_ID).ok()?;
+                let text = value.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(value.0.cast()));
+                let trimmed = text.trim().to_owned();
+                (!trimmed.is_empty()
+                    && trimmed.len() <= 4096
+                    && !trimmed.chars().any(char::is_control))
+                .then_some(trimmed)
+            })();
+            CoUninitialize();
+            result
+        })
+        .ok()
+        .and_then(|handle| handle.join().ok())
+        .flatten()
+}
+
+/// 只读枚举 AppsFolder 中带 AUMID 的条目及其目标 exe：`(目标 exe, AUMID, 显示名)`。
+#[cfg(windows)]
+pub(crate) fn appsfolder_target_entries() -> Vec<(String, String, String)> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let spawned = std::thread::Builder::new()
+        .name("sayall-appsfolder-catalog".to_owned())
+        .spawn(move || unsafe {
+            use windows::core::{Interface, PCWSTR, PWSTR};
+            use windows::Win32::System::Com::{
+                CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+            };
+            use windows::Win32::UI::Shell::{
+                BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2,
+                SHCreateItemInKnownFolder, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY,
+                SIGDN_PARENTRELATIVEPARSING,
+            };
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return;
+            }
+            let mut entries = Vec::new();
+            let started = std::time::Instant::now();
+            let result = (|| -> windows::core::Result<()> {
+                let folder: IShellItem = SHCreateItemInKnownFolder(
+                    &FOLDERID_AppsFolder,
+                    KF_FLAG_DEFAULT,
+                    PCWSTR::null(),
+                )?;
+                let enumeration: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+                let mut count = 0usize;
+                loop {
+                    if started.elapsed().as_secs() >= 5 || count > 4000 {
+                        break;
+                    }
+                    let mut items = [None];
+                    let mut fetched = 0;
+                    enumeration.Next(&mut items, Some(&mut fetched))?;
+                    if fetched == 0 {
+                        break;
+                    }
+                    let Some(item) = items[0].take() else {
+                        continue;
+                    };
+                    count += 1;
+                    let name = match item.GetDisplayName(SIGDN_NORMALDISPLAY) {
+                        Ok(value) => {
+                            let text = value.to_string().unwrap_or_default();
+                            CoTaskMemFree(Some(value.0.cast()));
+                            text
+                        }
+                        Err(_) => continue,
+                    };
+                    let id = match item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING) {
+                        Ok(value) => {
+                            let text = value.to_string().unwrap_or_default();
+                            CoTaskMemFree(Some(value.0.cast()));
+                            text
+                        }
+                        Err(_) => continue,
+                    };
+                    if !is_registered_target(&format!("{REGISTERED_PREFIX}{id}")) {
+                        continue;
+                    }
+                    let Ok(item2) = item.cast::<IShellItem2>() else {
+                        continue;
+                    };
+                    let value: PWSTR = match item2.GetString(&PKEY_LINK_TARGET_PARSING_PATH) {
+                        Ok(value) => value,
+                        Err(_) => continue,
+                    };
+                    let target = value.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(value.0.cast()));
+                    let path = std::path::Path::new(&target);
+                    if target.len() <= 8192
+                        && !target.chars().any(char::is_control)
+                        && path.is_absolute()
+                        && path
+                            .extension()
+                            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+                    {
+                        entries.push((target, id, name));
+                    }
+                }
+                Ok(())
+            })();
+            let _ = result;
+            CoUninitialize();
+            let _ = tx.send(entries);
+        });
+    if spawned.is_err() {
+        return Vec::new();
+    }
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap_or_default()
+}
+
+#[cfg(windows)]
+pub(crate) fn resolve_registered_aumid_for_executable_path(
+    executable_path: &str,
+) -> Option<(String, String)> {
+    let target = executable_path.trim();
+    if target.is_empty() {
+        return None;
+    }
+    appsfolder_target_entries()
+        .into_iter()
+        .find(|(path, _, _)| path.eq_ignore_ascii_case(target))
+        .map(|(_, aumid, name)| (aumid, name))
+}
+
+#[cfg(windows)]
+pub(crate) fn appsfolder_aumids_for_executable_hashes(
+    hashes: &std::collections::BTreeSet<String>,
+) -> std::collections::HashMap<String, (String, String)> {
+    let mut matches = std::collections::HashMap::new();
+    if hashes.is_empty() {
+        return matches;
+    }
+    for (path, aumid, name) in appsfolder_target_entries() {
+        let hash = sayall_core::transcripts::application_identity_hash(&path);
+        if hashes.contains(&hash) {
+            matches.entry(hash).or_insert((aumid, name));
+        }
+    }
+    matches
+}
+
+#[cfg(windows)]
 fn resolve_registered_identity(target: &str) -> Result<RegisteredIdentity, String> {
     use windows::core::{PCWSTR, PWSTR};
-    use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::System::Com::{
         CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
     };
@@ -454,10 +669,6 @@ fn resolve_registered_identity(target: &str) -> Result<RegisteredIdentity, Strin
         let wide: Vec<_> = target.encode_utf16().chain(Some(0)).collect();
         let item: IShellItem2 =
             unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }?;
-        const PKEY_LINK_TARGET_PARSING_PATH: PROPERTYKEY = PROPERTYKEY {
-            fmtid: windows::core::GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
-            pid: 2,
-        };
         let value: PWSTR = match unsafe { item.GetString(&PKEY_LINK_TARGET_PARSING_PATH) } {
             Ok(value) => value,
             Err(_) => return Ok(None),
@@ -1015,5 +1226,60 @@ mod tests {
         assert_eq!(apps.len(), 2);
         assert!(apps.iter().any(|app| app.path.ends_with("cmd.exe")));
         assert!(apps.iter().any(|app| app.path.ends_with("Weixin.exe")));
+    }
+
+    #[test]
+    fn transcript_picker_filter_excludes_restricted_apps_only() {
+        for (name, target) in [
+            ("微信", "shell:AppsFolder\\Tencent.WeChat"),
+            ("企业微信", "D:\\Apps\\WXWork\\WXWork.exe"),
+            ("WorkBuddy", "shell:AppsFolder\\com.workbuddy.mac"),
+            ("QQ", "C:\\Program Files\\Tencent\\QQNT\\QQ.exe"),
+            ("WeChat", "D:\\Apps\\Weixin\\Weixin.exe"),
+            ("QQ音乐", "D:\\Apps\\QQMusic\\QQMusic.exe"),
+            (
+                "腾讯会议",
+                "C:\\Program Files\\Tencent\\WeMeet\\wemeetapp.exe",
+            ),
+            (
+                "腾讯电脑管家截图工具",
+                "C:\\Program Files\\Tencent\\PCManager\\qmcapture64.exe",
+            ),
+            (
+                "微信输入法",
+                "C:\\Program Files\\Tencent\\WeType\\WeType.exe",
+            ),
+        ] {
+            assert!(
+                transcript_application_target_is_excluded(name, target),
+                "回眸选择器应过滤受限应用: {name} -> {target}"
+            );
+        }
+        for (name, target) in [
+            ("记事本", "C:\\Windows\\System32\\notepad.exe"),
+            ("Chrome 浏览器", "shell:AppsFolder\\Chrome"),
+            (
+                "Chrome",
+                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+            ),
+            (
+                "Notepad",
+                "C:\\Users\\qq\\AppData\\Local\\Programs\\Notepad\\notepad.exe",
+            ),
+            (
+                "Feishu",
+                "C:\\Users\\hd838\\AppData\\Local\\Feishu\\Feishu.exe",
+            ),
+            ("DingTalk", "shell:AppsFolder\\DingTalk"),
+            (
+                "DimAgent",
+                "C:\\Users\\hd838\\AppData\\Local\\Programs\\DimAgent\\DimAgent.exe",
+            ),
+        ] {
+            assert!(
+                !transcript_application_target_is_excluded(name, target),
+                "普通应用不应被过滤: {name} -> {target}"
+            );
+        }
     }
 }

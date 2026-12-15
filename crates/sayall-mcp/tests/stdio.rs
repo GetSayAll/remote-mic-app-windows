@@ -1,99 +1,50 @@
 //! 真实进程的 stdio 契约测试：起一个真的 `sayall-mcp.exe`，按行发 JSON-RPC。
 //!
-//! 这是本功能的「可观察副作用」判据：不是调函数，而是像 AI 客户端那样连进去、
-//! 看它读到什么、撤销后还能不能读。
+//! 下线后它只剩墓碑职责：保留已发布工具名与 Windows Schema，只返回删除配置
+//! 提示；即使把旧数据目录/授权文件摆在环境变量指向的位置，也不读取、不返回。
 
-use sayall_core::agent_access::{
-    create_agent_authorization, hash_agent_token, AgentAccessState, AGENT_ACCESS_SCHEMA_VERSION,
-};
-use sayall_core::transcripts::{
-    TranscriptDayFile, TranscriptRecord, TranscriptSource, CAPTURE_METHOD_VERSION,
-    TRANSCRIPT_SCHEMA_VERSION,
-};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 struct Fixture {
     root: PathBuf,
-    client_id: String,
-    token: String,
 }
 
 impl Fixture {
-    fn new(enabled: bool) -> Self {
+    fn new() -> Self {
         let root = scratch_dir();
-        std::fs::create_dir_all(root.join("mcp/v1")).expect("access dir");
-        std::fs::create_dir_all(root.join("transcripts/v1/chrome")).expect("transcripts dir");
-
-        let mut state = AgentAccessState {
-            schema_version: AGENT_ACCESS_SCHEMA_VERSION,
-            enabled,
-            authorizations: Vec::new(),
-        };
-        let created = create_agent_authorization(
-            &mut state,
-            "Test Client",
-            Some("codex"),
-            // 先用「记录已写盘」的开关状态建授权，再按需改写 enabled，
-            // 避免 disabled 状态下被拒。
-            Some(r"C:\SayAll\sayall-mcp.exe"),
-            1_760_000_000_000,
-        );
-        // `create_agent_authorization` 在 disabled 状态下会拒绝，这里手动兜一层。
-        let (client_id, token) = match created {
-            Ok(created) => {
-                state.enabled = enabled;
-                (
-                    created.authorization.client_id.clone(),
-                    created.token.clone(),
-                )
-            }
-            Err(_) => {
-                state.enabled = true;
-                let created = create_agent_authorization(
-                    &mut state,
-                    "Test Client",
-                    Some("codex"),
-                    Some(r"C:\SayAll\sayall-mcp.exe"),
-                    1_760_000_000_000,
-                )
-                .expect("authorization");
-                state.enabled = enabled;
-                (
-                    created.authorization.client_id.clone(),
-                    created.token.clone(),
-                )
-            }
-        };
-
-        write_state(&root, &state);
-        write_day_file(&root, &["今天的第一条", "今天的第二条"]);
-        Self {
-            root,
-            client_id,
-            token,
-        }
+        // 刻意在旧数据根下放授权文件与回眸记录：墓碑必须完全不读取它们。
+        let transcripts = root.join("transcripts/v1/chrome");
+        std::fs::create_dir_all(&transcripts).expect("transcripts dir");
+        std::fs::write(
+            transcripts.join("2026-11-05.json"),
+            r#"{"formatVersion":1,"applicationKey":"chrome","applicationName":"Chrome","localDateKey":"2026-11-05","records":[{"schemaVersion":1,"id":"r1","sessionId":"s1","startedAtMs":1,"endedAtMs":2,"localDateKey":"2026-11-05","utcOffsetMinutes":480,"applicationKey":"chrome","applicationName":"Chrome","source":"bluetooth_remote","originalTranscript":"SECRET-LEGACY-TRANSCRIPT","captureMethodVersion":1}]}"#,
+        )
+        .expect("write transcript");
+        std::fs::create_dir_all(root.join("mcp/v1")).expect("mcp dir");
+        std::fs::write(
+            root.join("mcp/v1/access.json"),
+            r#"{"schemaVersion":1,"enabled":true,"authorizations":[{"clientId":"c1","displayName":"Test","scope":"transcripts.read.all","tokenHash":"00","createdAtMs":1}]}"#,
+        )
+        .expect("write access state");
+        Self { root }
     }
 
-    fn data_root(&self) -> &Path {
-        &self.root
-    }
-
-    fn spawn(&self, token: &str) -> Session {
+    fn spawn(&self) -> Session {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sayall-mcp"))
             .arg("serve")
-            .env("SAYALL_MCP_DATA_ROOT", self.data_root())
+            .env("SAYALL_MCP_DATA_ROOT", &self.root)
             .env(
                 "SAYALL_MCP_TRANSCRIPT_ROOT",
                 self.root.join("transcripts/v1"),
             )
-            .env("SAYALL_MCP_CLIENT_ID", &self.client_id)
-            .env("SAYALL_MCP_ACCESS_TOKEN", token)
+            .env("SAYALL_MCP_CLIENT_ID", "c1")
+            .env("SAYALL_MCP_ACCESS_TOKEN", "legacy-token")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("spawn sayall-mcp");
         let stdin = child.stdin.take().expect("stdin");
@@ -103,20 +54,6 @@ impl Fixture {
             stdin,
             stdout,
         }
-    }
-
-    fn set_enabled(&self, enabled: bool) {
-        let mut state = read_state(&self.root);
-        state.enabled = enabled;
-        write_state(&self.root, &state);
-    }
-
-    fn revoke(&self) {
-        let mut state = read_state(&self.root);
-        for authorization in &mut state.authorizations {
-            authorization.revoked_at_ms = Some(authorization.created_at_ms + 1);
-        }
-        write_state(&self.root, &state);
     }
 }
 
@@ -133,11 +70,19 @@ struct Session {
 }
 
 impl Session {
+    fn send_raw(&mut self, text: &str) {
+        self.stdin.write_all(text.as_bytes()).expect("write");
+        self.stdin.flush().expect("flush");
+    }
+
     fn request(&mut self, payload: Value) -> Value {
         let mut text = serde_json::to_string(&payload).expect("serialize");
         text.push('\n');
-        self.stdin.write_all(text.as_bytes()).expect("write");
-        self.stdin.flush().expect("flush");
+        self.send_raw(&text);
+        self.read_response()
+    }
+
+    fn read_response(&mut self) -> Value {
         let mut line = String::new();
         self.stdout.read_line(&mut line).expect("read line");
         assert!(
@@ -165,9 +110,15 @@ impl Session {
         }))
     }
 
-    fn finish(mut self) -> Option<i32> {
+    fn finish(mut self) -> (Option<i32>, String) {
         drop(self.stdin);
-        self.child.wait().ok().and_then(|status| status.code())
+        let mut stderr = String::new();
+        if let Some(mut pipe) = self.child.stderr.take() {
+            use std::io::Read;
+            let _ = pipe.read_to_string(&mut stderr);
+        }
+        let code = self.child.wait().ok().and_then(|status| status.code());
+        (code, stderr)
     }
 }
 
@@ -180,237 +131,106 @@ fn scratch_dir() -> PathBuf {
     std::env::temp_dir().join(format!("sayall-mcp-stdio-{}-{nanos}", std::process::id()))
 }
 
-fn state_file(root: &Path) -> PathBuf {
-    root.join("mcp/v1/access.json")
-}
-
-fn write_state(root: &Path, state: &AgentAccessState) {
-    std::fs::write(
-        state_file(root),
-        serde_json::to_string_pretty(state).expect("serialize state"),
-    )
-    .expect("write state");
-}
-
-fn read_state(root: &Path) -> AgentAccessState {
-    let text = std::fs::read_to_string(state_file(root)).expect("read state");
-    serde_json::from_str(&text).expect("parse state")
-}
-
-fn write_day_file(root: &Path, texts: &[&str]) {
-    let mut day = TranscriptDayFile::new(
-        "chrome".to_owned(),
-        "Chrome".to_owned(),
-        "2026-11-05".to_owned(),
+fn assert_no_legacy_data(value: &Value) {
+    let text = serde_json::to_string(value).unwrap_or_default();
+    assert!(
+        !text.contains("SECRET-LEGACY-TRANSCRIPT"),
+        "墓碑返回了旧回眸正文：{text}"
     );
-    for (index, text) in texts.iter().enumerate() {
-        day.records.push(TranscriptRecord {
-            schema_version: TRANSCRIPT_SCHEMA_VERSION,
-            id: format!("record-{index}"),
-            session_id: format!("session-{index}"),
-            started_at_ms: 1_760_000_000_000 + index as i64 * 10_000,
-            ended_at_ms: 1_760_000_005_000 + index as i64 * 10_000,
-            local_date_key: "2026-11-05".to_owned(),
-            utc_offset_minutes: 480,
-            application_key: "chrome".to_owned(),
-            application_name: "Chrome".to_owned(),
-            source: TranscriptSource::BluetoothRemote,
-            original_transcript: (*text).to_owned(),
-            capture_method_version: CAPTURE_METHOD_VERSION,
-        });
-    }
-    std::fs::write(
-        root.join("transcripts/v1/chrome/2026-11-05.json"),
-        serde_json::to_string(&day).expect("serialize day"),
-    )
-    .expect("write day file");
+    assert!(!text.contains("legacy-token"), "墓碑回显了旧令牌：{text}");
 }
 
 #[test]
-fn initialize_negotiates_the_requested_protocol_version() {
-    let fixture = Fixture::new(true);
-    let mut session = fixture.spawn(&fixture.token);
-    let response = session.initialize();
-    assert_eq!(
-        response["result"]["protocolVersion"],
-        json!("2025-06-18"),
-        "{response}"
-    );
-    assert_eq!(
-        response["result"]["capabilities"]["tools"]["listChanged"],
-        json!(false)
-    );
-    assert_eq!(session.finish(), Some(0));
-}
+fn retired_helper_returns_removal_instructions_and_never_history() {
+    let fixture = Fixture::new();
+    let mut session = fixture.spawn();
 
-#[test]
-fn tools_list_exposes_exactly_two_read_only_tools() {
-    let fixture = Fixture::new(true);
-    let mut session = fixture.spawn(&fixture.token);
-    session.initialize();
-    let response = session.request(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
-    let tools = response["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 2);
+    let initialized = session.initialize();
+    assert_no_legacy_data(&initialized);
+    let result = &initialized["result"];
+    assert_eq!(result["protocolVersion"], json!("2025-06-18"));
+    let instructions = result["instructions"].as_str().expect("instructions");
+    assert!(instructions.contains("已经下线"));
+    assert!(instructions.contains("sayall_history"));
+    assert_eq!(
+        result["serverInfo"]["name"],
+        json!("sayall-remote-mic-history")
+    );
+    assert!(result["capabilities"]["tools"].is_object());
+
+    let listed = session.request(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let tools = listed["result"]["tools"].as_array().expect("tools");
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(names, vec!["list_transcript_apps", "query_transcripts"]);
-    assert_eq!(session.finish(), Some(0));
+    assert!(names.contains(&"list_transcript_apps"));
+    assert!(names.contains(&"query_transcripts"));
+    for tool in tools {
+        let description = tool["description"].as_str().unwrap_or_default();
+        assert!(description.contains("已经下线") || description.contains("retired"));
+    }
+
+    for (index, name) in ["list_transcript_apps", "query_transcripts", "unknown_tool"]
+        .iter()
+        .enumerate()
+    {
+        let called = session.call(index as i64 + 10, name, json!({}));
+        assert_no_legacy_data(&called);
+        let result = &called["result"];
+        assert_eq!(result["isError"], json!(true));
+        assert!(result.get("structuredContent").is_none());
+        let text = result["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("已经下线"));
+        assert!(text.contains("sayall_history"));
+    }
+
+    let ping = session.request(json!({"jsonrpc": "2.0", "id": 20, "method": "ping"}));
+    assert_eq!(ping["result"], json!({}));
+
+    let unknown = session.request(json!({"jsonrpc": "2.0", "id": 21, "method": "resources/list"}));
+    assert_eq!(unknown["error"]["code"], json!(-32601));
+
+    let (code, stderr) = session.finish();
+    assert_eq!(code, Some(0));
+    assert!(stderr.contains("retired"), "stderr: {stderr}");
+    assert!(!stderr.contains("SECRET-LEGACY-TRANSCRIPT"));
 }
 
 #[test]
-fn query_returns_text_and_list_does_not() {
-    let fixture = Fixture::new(true);
-    let mut session = fixture.spawn(&fixture.token);
-    session.initialize();
+fn retired_helper_handles_malformed_lines_and_ignores_notifications() {
+    let fixture = Fixture::new();
+    let mut session = fixture.spawn();
 
-    let list = session.call(3, "list_transcript_apps", json!({}));
-    let structured = &list["result"]["structuredContent"];
-    assert_eq!(
-        structured["applications"][0]["applicationKey"],
-        json!("chrome")
-    );
-    assert_eq!(structured["applications"][0]["recordCount"], json!(2));
-    assert!(
-        !list["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("今天的第一条"),
-        "应用列表不得包含正文"
-    );
+    session.send_raw("{\n");
+    let parse_error = session.read_response();
+    assert_eq!(parse_error["error"]["code"], json!(-32700));
+    assert!(parse_error["id"].is_null());
 
-    let query = session.call(4, "query_transcripts", json!({"limit": 10}));
-    let records = query["result"]["structuredContent"]["records"]
-        .as_array()
-        .expect("records");
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0]["text"], json!("今天的第二条"));
-    assert_eq!(records[0]["utcOffsetMinutes"], json!(480));
-    assert!(records[0].get("bundleIdentifier").is_none());
+    session.send_raw("{\"id\":1}\n");
+    let invalid = session.read_response();
+    assert_eq!(invalid["error"]["code"], json!(-32600));
+    assert_eq!(invalid["id"], json!(1));
 
-    // 审计目录里应已写入 server_start / list / query 三类事件。
-    let audit_dir = fixture.data_root().join("mcp/v1/audit");
-    let audit_text = std::fs::read_dir(&audit_dir)
-        .expect("audit dir")
-        .filter_map(Result::ok)
-        .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
-        .collect::<String>();
-    assert!(audit_text.contains("query_transcripts"));
-    assert!(!audit_text.contains("今天的第一条"), "审计不得包含正文");
-    assert!(!audit_text.contains(&fixture.token), "审计不得包含令牌");
-    assert_eq!(session.finish(), Some(0));
+    // 通知（无 id）不产生响应：下一条读到的必须是随后 ping 的响应。
+    session.send_raw("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\r\n");
+    session.send_raw("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\r\n");
+    let ping = session.read_response();
+    assert_eq!(ping["id"], json!(2));
+    assert_eq!(ping["result"], json!({}));
+
+    let (code, _stderr) = session.finish();
+    assert_eq!(code, Some(0));
 }
 
 #[test]
-fn pagination_reaches_every_record_without_gaps() {
-    let fixture = Fixture::new(true);
-    let mut session = fixture.spawn(&fixture.token);
-    session.initialize();
-
-    let first = session.call(3, "query_transcripts", json!({"limit": 1}));
-    let first_page = &first["result"]["structuredContent"];
-    assert_eq!(first_page["hasMore"], json!(true));
-    let cursor = first_page["nextCursor"]
-        .as_str()
-        .expect("cursor")
-        .to_owned();
-
-    let second = session.call(
-        4,
-        "query_transcripts",
-        json!({"limit": 1, "cursor": cursor}),
-    );
-    let second_page = &second["result"]["structuredContent"];
-    assert_eq!(second_page["hasMore"], json!(false));
-    assert_ne!(
-        first_page["records"][0]["id"],
-        second_page["records"][0]["id"]
-    );
-    assert_eq!(session.finish(), Some(0));
-}
-
-#[test]
-fn wrong_token_never_starts_the_server() {
-    let fixture = Fixture::new(true);
-    let session = fixture.spawn("not-the-token");
-    let code = session.finish();
-    assert_ne!(code, Some(0), "令牌不符时必须退出");
-}
-
-#[test]
-fn disabled_after_start_blocks_the_next_call_without_restart() {
-    let fixture = Fixture::new(true);
-    let mut session = fixture.spawn(&fixture.token);
-    session.initialize();
-    // 开关还开着：先确认这次调用是通的（否则下面的失败断言毫无意义）。
-    let before = session.call(3, "query_transcripts", json!({}));
-    assert_eq!(
-        before["result"]["structuredContent"]["records"]
-            .as_array()
-            .map(Vec::len),
-        Some(2),
-        "{before}"
-    );
-
-    // 用户在 App 里关掉总开关：不重启进程，下一次调用必须失败。
-    fixture.set_enabled(false);
-    let response = session.call(4, "query_transcripts", json!({}));
-    assert_eq!(response["result"]["isError"], json!(true));
-    assert!(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("access_disabled"),
-        "{response}"
-    );
-    assert_eq!(session.finish(), Some(0));
-}
-
-#[test]
-fn revoked_authorization_blocks_the_next_call() {
-    let fixture = Fixture::new(true);
-    let mut session = fixture.spawn(&fixture.token);
-    session.initialize();
-    fixture.revoke();
-    let response = session.call(3, "query_transcripts", json!({}));
-    assert_eq!(response["result"]["isError"], json!(true));
-    assert!(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("authorization_unavailable"),
-        "{response}"
-    );
-    assert_eq!(session.finish(), Some(0));
-}
-
-#[test]
-fn disabled_state_refuses_to_start() {
-    let fixture = Fixture::new(false);
-    let session = fixture.spawn(&fixture.token);
-    assert_ne!(session.finish(), Some(0));
-}
-
-#[test]
-fn invalid_arguments_are_reported_as_tool_errors() {
-    let fixture = Fixture::new(true);
-    let mut session = fixture.spawn(&fixture.token);
-    session.initialize();
-    let response = session.call(3, "query_transcripts", json!({"limit": 9999}));
-    assert_eq!(response["result"]["isError"], json!(true));
-    assert!(response["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("invalid_arguments"));
-    assert_eq!(session.finish(), Some(0));
-}
-
-/// 令牌只以哈希形式落盘：状态文件里不能出现明文。
-#[test]
-fn access_file_never_contains_the_plain_token() {
-    let fixture = Fixture::new(true);
-    let text = std::fs::read_to_string(state_file(fixture.data_root())).expect("state");
-    assert!(!text.contains(&fixture.token));
-    assert!(text.contains(&hash_agent_token(&fixture.token)));
+fn usage_error_exits_with_code_two() {
+    let status = Command::new(env!("CARGO_BIN_EXE_sayall-mcp"))
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .status()
+        .expect("spawn usage");
+    assert_eq!(status.code(), Some(2));
 }

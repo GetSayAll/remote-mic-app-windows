@@ -730,6 +730,139 @@ pub fn foreground_app_user_model_id() -> Option<String> {
     process_app_user_model_id(pid)
 }
 
+/// 读取指定窗口的 AppUserModelID（窗口属性；经典桌面应用也可带）。
+#[cfg(windows)]
+pub(crate) fn window_aumid_for_window(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let result = unsafe { win_impl::window_app_user_model_id(hwnd) };
+    if initialized {
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
+/// 当前前台窗口的 AppUserModelID（窗口属性）。
+#[cfg(windows)]
+pub(crate) fn foreground_window_aumid() -> Option<String> {
+    let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    window_aumid_for_window(hwnd)
+}
+
+/// 只读枚举窗口身份等于给定 AUMID 的进程可执行文件路径（经典桌面应用映射用）。
+#[cfg(windows)]
+pub(crate) fn executables_for_window_aumid(aumid: &str) -> Vec<String> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
+
+    let target = aumid.trim();
+    if target.is_empty() {
+        return Vec::new();
+    }
+    struct Ctx<'a> {
+        target: &'a str,
+        seen: std::collections::HashSet<u32>,
+        paths: Vec<String>,
+    }
+    unsafe extern "system" fn enum_proc(
+        hwnd: windows::Win32::Foundation::HWND,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let Some(ctx) = (lparam.0 as *mut Ctx).as_mut() else {
+            return BOOL::from(true);
+        };
+        let Some(window_aumid) = win_impl::window_app_user_model_id(hwnd) else {
+            return BOOL::from(true);
+        };
+        if !window_aumid.eq_ignore_ascii_case(ctx.target) {
+            return BOOL::from(true);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || !ctx.seen.insert(pid) {
+            return BOOL::from(true);
+        }
+        if let Some(path) = process_image_path(pid) {
+            let lower = path.to_ascii_lowercase();
+            if [
+                "\\applicationframehost.exe",
+                "\\searchhost.exe",
+                "\\startmenuexperiencehost.exe",
+                "\\shellexperiencehost.exe",
+            ]
+            .iter()
+            .any(|host| lower.ends_with(host))
+            {
+                return BOOL::from(true);
+            }
+            if ctx
+                .paths
+                .iter()
+                .all(|existing| !existing.eq_ignore_ascii_case(&path))
+            {
+                ctx.paths.push(path);
+            }
+        }
+        BOOL::from(true)
+    }
+    let mut ctx = Ctx {
+        target,
+        seen: std::collections::HashSet::new(),
+        paths: Vec::new(),
+    };
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    if initialized {
+        unsafe { CoUninitialize() };
+    }
+    ctx.paths
+}
+
+/// 若给定可执行文件有正在运行的进程且带显式进程 AUMID，返回该 AUMID。
+#[cfg(windows)]
+pub(crate) fn running_process_aumid_for_executable(executable_path: &str) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    if executable_path.trim().is_empty() {
+        return None;
+    }
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
+    let mut found = None;
+    while more {
+        if let Some(path) = process_image_path(entry.th32ProcessID) {
+            if path.eq_ignore_ascii_case(executable_path) {
+                if let Some(aumid) = process_app_user_model_id(entry.th32ProcessID)
+                    .filter(|aumid| !aumid.trim().is_empty())
+                {
+                    found = Some(aumid);
+                    break;
+                }
+            }
+        }
+        more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
+    }
+    unsafe {
+        let _ = CloseHandle(snapshot);
+    }
+    found
+}
+
 #[cfg(not(windows))]
 pub fn foreground_app_user_model_id() -> Option<String> {
     None
@@ -1364,6 +1497,14 @@ struct ResolvedShortcut {
     exe_path: String,
     arguments: String,
     working_dir: String,
+}
+
+/// 解析快捷方式到目标可执行文件路径（回眸允许列表添加 App 时用）。
+#[cfg(windows)]
+pub(crate) fn resolve_lnk_executable_path(lnk_path: &str) -> Option<String> {
+    resolve_lnk(lnk_path)
+        .map(|shortcut| shortcut.exe_path)
+        .filter(|path| !path.trim().is_empty())
 }
 
 /// 解析 .lnk 快捷方式（STA COM 线程内 IShellLinkW + IPersistFile）。
@@ -3004,7 +3145,7 @@ mod win_impl {
         BOOL::from(true)
     }
 
-    unsafe fn window_app_user_model_id(hwnd: HWND) -> Option<String> {
+    pub(super) unsafe fn window_app_user_model_id(hwnd: HWND) -> Option<String> {
         use windows::Win32::Foundation::PROPERTYKEY;
         use windows::Win32::System::Com::StructuredStorage::{
             PropVariantClear, PropVariantToString,
@@ -3884,13 +4025,125 @@ mod open_uri_tests {
     }
 }
 
+/// 回眸文件选择器过滤：通过公开 `IShellItemFilter` 隐藏受限应用（微信、WorkBuddy 等）。
+#[cfg(windows)]
+mod transcript_picker_filter {
+    use windows::core::{implement, Ref, Result};
+    use windows::Win32::Foundation::S_FALSE;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        IShellItem, IShellItemFilter, IShellItemFilter_Impl, SIGDN, SIGDN_FILESYSPATH,
+        SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    };
+
+    #[implement(IShellItemFilter)]
+    pub(super) struct TranscriptApplicationFilter;
+
+    impl IShellItemFilter_Impl for TranscriptApplicationFilter_Impl {
+        fn IncludeItem(&self, psi: Ref<IShellItem>) -> Result<()> {
+            let Some(item) = psi.as_ref() else {
+                return Ok(());
+            };
+            if item_is_excluded(item) {
+                return Err(windows::core::Error::from_hresult(S_FALSE));
+            }
+            Ok(())
+        }
+
+        fn GetEnumFlagsForItem(&self, _psi: Ref<IShellItem>) -> Result<u32> {
+            // 保留文件夹与非文件夹枚举，仅由 IncludeItem 过滤受限应用。
+            Ok((windows::Win32::UI::Shell::SHCONTF_FOLDERS.0
+                | windows::Win32::UI::Shell::SHCONTF_NONFOLDERS.0) as u32)
+        }
+    }
+
+    pub(super) fn filter() -> IShellItemFilter {
+        TranscriptApplicationFilter.into()
+    }
+
+    fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
+        unsafe {
+            let raw = item.GetDisplayName(kind).ok()?;
+            let text = raw.to_string().ok();
+            CoTaskMemFree(Some(raw.0 as _));
+            text
+        }
+    }
+
+    fn item_is_excluded(item: &IShellItem) -> bool {
+        let name = display_name(item, SIGDN_NORMALDISPLAY).unwrap_or_default();
+        if let Some(path) = display_name(item, SIGDN_FILESYSPATH) {
+            return crate::registered_apps::transcript_application_target_is_excluded(&name, &path);
+        }
+        let parsing = display_name(item, SIGDN_PARENTRELATIVEPARSING).unwrap_or_default();
+        sayall_core::has_excluded_transcript_identifier([name.as_str(), parsing.as_str()])
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Shell::{
+            FileOpenDialog, IFileOpenDialog, SHCreateItemFromParsingName,
+        };
+
+        fn shell_item(path: &str) -> IShellItem {
+            let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+            unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).expect("shell item") }
+        }
+
+        #[test]
+        fn filter_hides_restricted_shell_items_and_is_accepted_by_file_dialog() {
+            let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+            let dir = std::env::temp_dir()
+                .join(format!("sayall-transcript-filter-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            let workbuddy = dir.join("WorkBuddy.exe");
+            let notepad = dir.join("Notepad.exe");
+            std::fs::write(&workbuddy, b"MZ").expect("workbuddy");
+            std::fs::write(&notepad, b"MZ").expect("notepad");
+            let work_item = shell_item(workbuddy.to_str().unwrap());
+            assert!(item_is_excluded(&work_item));
+            let note_item = shell_item(notepad.to_str().unwrap());
+            assert!(!item_is_excluded(&note_item));
+            let dialog: IFileOpenDialog =
+                unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+                    .expect("file dialog");
+            let filter = filter();
+            assert!(unsafe { dialog.SetFilter(&filter) }.is_ok());
+            let filter_raw = windows::core::Interface::as_raw(&filter);
+            let filter_vtbl = windows::core::Interface::vtable(&filter);
+            let workbuddy_hr = unsafe {
+                (filter_vtbl.IncludeItem)(filter_raw, windows::core::Interface::as_raw(&work_item))
+            };
+            assert_eq!(workbuddy_hr, windows::Win32::Foundation::S_FALSE);
+            let notepad_hr = unsafe {
+                (filter_vtbl.IncludeItem)(filter_raw, windows::core::Interface::as_raw(&note_item))
+            };
+            assert_eq!(notepad_hr, windows::Win32::Foundation::S_OK);
+            drop(filter);
+            drop(dialog);
+            drop(work_item);
+            drop(note_item);
+            let _ = std::fs::remove_dir_all(&dir);
+            if initialized {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+}
+
 /// 原生文件选择器：选择自定义应用（.exe/.lnk）。
 /// 在短命 STA COM 线程内运行 IFileOpenDialog，避免占用调用方套间。
 #[cfg(windows)]
-pub fn pick_custom_app() -> Option<CustomAppPick> {
+fn pick_custom_app_with_filter(transcript_filter: bool) -> Option<CustomAppPick> {
     let handle = std::thread::Builder::new()
         .name("sayall-pick-app".to_owned())
-        .spawn(|| {
+        .spawn(move || {
             use windows::core::PCWSTR;
             use windows::Win32::System::Com::{
                 CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER,
@@ -3930,6 +4183,14 @@ pub fn pick_custom_app() -> Option<CustomAppPick> {
                     let _ = dialog.SetFileTypes(&filters);
                     let options = dialog.GetOptions().ok()?;
                     let _ = dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+                    let restricted_filter = if transcript_filter {
+                        Some(transcript_picker_filter::filter())
+                    } else {
+                        None
+                    };
+                    if let Some(filter) = restricted_filter.as_ref() {
+                        let _ = dialog.SetFilter(filter);
+                    }
                     if dialog.Show(None).is_err() {
                         return None; // 用户取消
                     }
@@ -3953,8 +4214,24 @@ pub fn pick_custom_app() -> Option<CustomAppPick> {
     handle.join().ok().flatten()
 }
 
+#[cfg(windows)]
+pub fn pick_custom_app() -> Option<CustomAppPick> {
+    pick_custom_app_with_filter(false)
+}
+
+/// 回眸专用：在系统文件选择器里过滤受限应用（微信、WorkBuddy、QQ、腾讯系等）。
+#[cfg(windows)]
+pub fn pick_transcript_app() -> Option<CustomAppPick> {
+    pick_custom_app_with_filter(true)
+}
+
 #[cfg(not(windows))]
 pub fn pick_custom_app() -> Option<CustomAppPick> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn pick_transcript_app() -> Option<CustomAppPick> {
     None
 }
 

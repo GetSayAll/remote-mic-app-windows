@@ -7,10 +7,10 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use sayall_core::transcripts::application_key;
+use sayall_core::transcripts::{application_identity_hash, application_key};
 use windows::core::{Interface, BSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Graphics::Gdi::{
@@ -25,8 +25,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{
     IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationValuePattern,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_TextPatternId,
-    UIA_ValuePatternId,
+    UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_GroupControlTypeId, UIA_TextPatternId, UIA_ValuePatternId, UIA_CONTROLTYPE_ID,
 };
 use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_DISPLAYNAME};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -34,7 +34,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::focus_windows::with_automation_timeout;
-use crate::transcript_capture::{CaptureSnapshot, CaptureText, SnapshotError, SnapshotProvider};
+use crate::transcript_capture::{
+    ApplicationAllowList, CaptureSnapshot, CaptureText, ResolvedTranscriptApplication,
+    SnapshotError, SnapshotProvider,
+};
 
 const MAX_TEXT_CHARS: usize = 1_000_000;
 const MAX_FOCUS_ID_CHARS: usize = 256;
@@ -42,8 +45,9 @@ const MAX_FOCUS_ID_CHARS: usize = 256;
 /// 图标缓存与回眸界面统一使用的像素边长。
 const APPLICATION_ICON_PIXELS: i32 = 64;
 
-/// 不应记录文字的语义词。比「聚焦输入框」的排除词更严格：搜索框、地址栏、
-/// 设置类输入区域一律不记录，避免把用户搜索词/密码/配置写进回眸。
+/// 不应记录文字的语义词，与 Mac `TranscriptCaptureCoordinator.isSafeEditable`
+/// 的 `sensitiveTerms` 保持同一份清单：搜索、地址栏、设置类输入区域一律不记录，
+/// 避免把用户搜索词/密码/配置写进回眸。
 const UNSAFE_TERMS: &[&str] = &[
     "password",
     "passcode",
@@ -56,11 +60,9 @@ const UNSAFE_TERMS: &[&str] = &[
     "find",
     "filter",
     "address bar",
-    "omnibox",
     "settings",
     "preferences",
     "command palette",
-    "rename",
     "密码",
     "口令",
     "密钥",
@@ -69,29 +71,45 @@ const UNSAFE_TERMS: &[&str] = &[
     "搜索",
     "查找",
     "筛选",
-    "地址",
     "设置",
     "偏好",
-    "命令面板",
-    "重命名",
 ];
 
 #[derive(Debug, Clone)]
 pub struct WindowsSnapshotProvider {
     timeout: Duration,
+    allow_list: Arc<Mutex<ApplicationAllowList>>,
 }
 
 impl Default for WindowsSnapshotProvider {
     fn default() -> Self {
         Self {
             timeout: Duration::from_millis(200),
+            allow_list: Arc::new(Mutex::new(ApplicationAllowList::default())),
         }
     }
 }
 
 impl WindowsSnapshotProvider {
     pub fn new(timeout: Duration) -> Self {
-        Self { timeout }
+        Self {
+            timeout,
+            allow_list: Arc::new(Mutex::new(ApplicationAllowList::default())),
+        }
+    }
+
+    /// 与捕获运行时共用同一份允许列表；snapshot 在读输入框文字之前先查它。
+    pub fn set_application_allow_list(&self, allow_list: ApplicationAllowList) {
+        if let Ok(mut guard) = self.allow_list.lock() {
+            *guard = allow_list;
+        }
+    }
+
+    fn current_allow_list(&self) -> ApplicationAllowList {
+        self.allow_list
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -115,7 +133,11 @@ impl SnapshotProvider for WindowsSnapshotProvider {
             return Err(SnapshotError::SelfForegroundWindow);
         }
 
-        let result = with_automation_timeout(self.timeout, |automation| {
+        let allow_list = self.current_allow_list();
+        let window_aumid = crate::app_launcher::window_aumid_for_window(foreground);
+        let foreground_addr = foreground.0 as usize;
+        let timeout = self.timeout;
+        let result = with_automation_timeout(timeout, move |automation| {
             let element =
                 unsafe { automation.GetFocusedElement() }.map_err(|_| SnapshotError::NoFocus)?;
             let pid =
@@ -123,16 +145,40 @@ impl SnapshotProvider for WindowsSnapshotProvider {
             if pid == std::process::id() {
                 return Err(SnapshotError::SelfFocusedElement);
             }
+            // 前台窗口在 UIA 取焦点期间切换过：窗口 AUMID 已不可信，不能
+            // 把另一个应用的焦点元素按旧窗口身份放行。
+            let current_foreground = unsafe { GetForegroundWindow() };
+            let mut current_foreground_pid = 0u32;
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                    current_foreground,
+                    Some(&mut current_foreground_pid),
+                )
+            };
+            if current_foreground.0 as usize != foreground_addr
+                || current_foreground_pid != foreground_pid
+            {
+                return Err(SnapshotError::FocusChanged);
+            }
+            // 未添加的 App 不读取输入框文字：先按进程身份/可执行文件/窗口 AUMID 查允许列表。
+            let parts = application_identity_parts(pid);
+            let Some(entry) = allow_list.resolve_application(
+                &parts.0,
+                window_aumid.as_deref(),
+                parts.2.as_deref(),
+            ) else {
+                return Err(SnapshotError::NotAllowed);
+            };
             let focus = read_focus(&element)?;
             let text = read_text(&element)?;
-            let application = application_identity(pid);
+            let icon_png = parts.2.as_deref().and_then(application_icon_png);
             Ok(CaptureSnapshot {
                 focus_id: focus.focus_id,
-                application_key: application.0,
-                application_name: application.1,
+                application_key: entry.application_key,
+                application_name: parts.1,
                 text: text.0,
                 selection_text: text.1,
-                icon_png: application.2,
+                icon_png,
             })
         });
         result.unwrap_or(Err(SnapshotError::UiaTimeout))
@@ -141,8 +187,8 @@ impl SnapshotProvider for WindowsSnapshotProvider {
     fn read(&self, focus_id: &str) -> Result<CaptureText, SnapshotError> {
         let expected_focus = focus_id.to_owned();
         let result = with_automation_timeout(self.timeout, move |automation| {
-            let element = unsafe { automation.GetFocusedElement() }
-                .map_err(|_| SnapshotError::FocusChanged)?;
+            let element =
+                unsafe { automation.GetFocusedElement() }.map_err(|_| SnapshotError::NoFocus)?;
             let focus = read_focus(&element)?;
             if focus.focus_id != expected_focus {
                 return Err(SnapshotError::FocusChanged);
@@ -189,14 +235,18 @@ fn read_focus(element: &IUIAutomationElement) -> Result<FocusInfo, SnapshotError
     if !focused {
         return Err(SnapshotError::NoFocus);
     }
-    if control_type != UIA_EditControlTypeId
-        && control_type != UIA_DocumentControlTypeId
-        && control_type != UIA_GroupControlTypeId
-    {
+    if !is_supported_focus_control_type(control_type) {
+        crate::gatt_note(format!(
+            "transcript_capture action=focus phase=completed result=rejected reason=unsupported_control_type control_type={}",
+            control_type.0
+        ));
         return Err(SnapshotError::UnsupportedControlType);
     }
     let semantics = format!("{automation_id} {class_name} {name}").to_lowercase();
-    if UNSAFE_TERMS.iter().any(|term| semantics.contains(term)) {
+    if let Some(term) = UNSAFE_TERMS.iter().find(|term| semantics.contains(**term)) {
+        crate::gatt_note(format!(
+            "transcript_capture action=focus phase=completed result=rejected reason=unsafe_semantics term={term}"
+        ));
         return Err(SnapshotError::UnsafeSemantics);
     }
     let focus_id = format!("{pid}:{}:{automation_id}:{class_name}", control_type.0)
@@ -204,6 +254,13 @@ fn read_focus(element: &IUIAutomationElement) -> Result<FocusInfo, SnapshotError
         .take(MAX_FOCUS_ID_CHARS)
         .collect();
     Ok(FocusInfo { focus_id })
+}
+
+fn is_supported_focus_control_type(control_type: UIA_CONTROLTYPE_ID) -> bool {
+    control_type == UIA_EditControlTypeId
+        || control_type == UIA_DocumentControlTypeId
+        || control_type == UIA_GroupControlTypeId
+        || control_type == UIA_ComboBoxControlTypeId
 }
 
 /// 返回 `(全文, 选区文字)`。选区文字只用于诊断，不落盘。
@@ -273,7 +330,10 @@ fn read_text(element: &IUIAutomationElement) -> Result<(String, Option<String>),
 
 /// 语音开始时按前台窗口取应用身份，不依赖 UIA。WorkBuddy / 微信等窗口没有可读
 /// 文本 provider 时，文字捕获会跳过，但录音仍需要应用名与稳定键来生成“仅录音”条目。
-pub fn foreground_application_identity() -> Option<(String, String)> {
+/// 第三个值是前台窗口 AUMID（经典桌面应用按窗口级身份做允许列表兜底匹配）；
+/// 第四个值是可执行文件路径（添加时未运行、捕获时带进程 AUMID 的应用按 exe 哈希兜底匹配）。
+pub fn foreground_application_identity() -> Option<(String, String, Option<String>, Option<String>)>
+{
     let foreground = unsafe { GetForegroundWindow() };
     if foreground.0.is_null() {
         return None;
@@ -285,7 +345,20 @@ pub fn foreground_application_identity() -> Option<(String, String)> {
             Some(&mut pid),
         )
     };
-    application_identity_for_pid(pid)
+    if pid == 0 {
+        return None;
+    }
+    if pid == std::process::id() {
+        return Some((
+            SELF_APPLICATION_NAME.to_owned(),
+            SELF_APPLICATION_NAME.to_owned(),
+            None,
+            None,
+        ));
+    }
+    let (key, name, executable) = application_identity_parts(pid);
+    let aumid = crate::app_launcher::window_aumid_for_window(foreground);
+    Some((key, name, aumid, executable))
 }
 
 /// 录音 manifest 的应用身份。
@@ -310,12 +383,6 @@ fn application_identity_for_pid(pid: u32) -> Option<(String, String)> {
 }
 
 const SELF_APPLICATION_NAME: &str = "SayAll";
-
-fn application_identity(pid: u32) -> (String, String, Option<Vec<u8>>) {
-    let (key, name, executable) = application_identity_parts(pid);
-    let icon = executable.as_deref().and_then(application_icon_png);
-    (key, name, icon)
-}
 
 fn application_identity_parts(pid: u32) -> (String, String, Option<String>) {
     let executable = process_executable_path(pid);
@@ -404,8 +471,8 @@ fn application_icon_png(path: &str) -> Option<Vec<u8>> {
     icon
 }
 
-/// 从可执行文件路径提取图标（PNG 字节）。给「回眸 → 本地 Agent 访问」用：
-/// 卡片要显示用户已安装的 AI 工具的真实图标，与「回眸」记录的应用图标同一条链路。
+/// 从可执行文件路径提取图标（PNG 字节）。给回眸允许列表添加 App 与记录应用图标用：
+/// 图标缓存与「回眸」记录的应用图标走同一条链路。
 pub fn icon_png_for_executable(path: &str) -> Option<Vec<u8>> {
     if path.trim().is_empty() {
         return None;
@@ -794,16 +861,636 @@ fn file_display_name(path: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&info.szDisplayName[..end]))
 }
 
+fn looks_packaged_internal_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains("\\windowsapps\\") || lower.contains("\\windows\\systemapps\\")
+}
+
+/// 回眸拒绝添加/记录受限应用时的固定错误文案。
+pub const RESTRICTED_TRANSCRIPT_APPLICATION_ERROR: &str =
+    "回眸不支持记录这个应用，请选择其他应用。";
+
+fn transcript_path_stem(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Path::new(trimmed)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::to_owned)
+}
+
+fn ensure_transcript_application_allowed<'a>(
+    identifiers: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    if sayall_core::transcripts::has_excluded_transcript_identifier(identifiers) {
+        Err(RESTRICTED_TRANSCRIPT_APPLICATION_ERROR.to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+fn display_name_looks_like_launcher(name: &str) -> bool {
+    let trimmed = name.trim().to_lowercase();
+    trimmed == "launcher"
+        || trimmed.ends_with(" launcher")
+        || trimmed.ends_with("_launcher")
+        || trimmed.ends_with("-launcher")
+        || trimmed.ends_with("启动器")
+}
+
+fn executable_name_looks_like_launcher(path: &str) -> bool {
+    let stem = Path::new(path)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    display_name_looks_like_launcher(stem)
+}
+
+#[cfg(windows)]
+fn registry_string(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: &str,
+) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_SZ,
+    };
+
+    let subkey_wide: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+    let mut key = HKEY::default();
+    if unsafe { RegOpenKeyExW(root, PCWSTR(subkey_wide.as_ptr()), None, KEY_READ, &mut key) }.0 != 0
+    {
+        return None;
+    }
+    let name_wide: Vec<u16> = value_name.encode_utf16().chain(Some(0)).collect();
+    let mut buffer = [0u16; 1024];
+    let mut size = std::mem::size_of_val(&buffer) as u32;
+    let mut kind = windows::Win32::System::Registry::REG_VALUE_TYPE::default();
+    let result = unsafe {
+        RegQueryValueExW(
+            key,
+            PCWSTR(name_wide.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    if result.0 != 0 || kind != REG_SZ || size < 2 {
+        return None;
+    }
+    Some(
+        String::from_utf16_lossy(&buffer[..(size as usize / 2).saturating_sub(1)])
+            .trim()
+            .to_owned(),
+    )
+}
+
+/// 启动器类入口（如 `Qoder Launcher.exe`）背后真正接收输入的应用：
+/// 从公开卸载表项取安装目录，再按显示名找同名 exe。
+#[cfg(windows)]
+fn installed_executable_for_app_name(app_name: &str) -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_READ,
+    };
+
+    let wanted = app_name.trim().to_lowercase();
+    if wanted.is_empty() || display_name_looks_like_launcher(&wanted) {
+        return None;
+    }
+    let roots = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE];
+    let bases = [
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    ];
+    for root in roots {
+        for base in bases {
+            let base_wide: Vec<u16> = base.encode_utf16().chain(Some(0)).collect();
+            let mut key = HKEY::default();
+            if unsafe {
+                RegOpenKeyExW(
+                    root,
+                    windows::core::PCWSTR(base_wide.as_ptr()),
+                    None,
+                    KEY_READ,
+                    &mut key,
+                )
+            }
+            .0 != 0
+            {
+                continue;
+            }
+            let mut index = 0u32;
+            loop {
+                let mut name_buf = [0u16; 260];
+                let mut len = name_buf.len() as u32;
+                let result = unsafe {
+                    RegEnumKeyExW(
+                        key,
+                        index,
+                        Some(PWSTR(name_buf.as_mut_ptr())),
+                        &mut len,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                if result == ERROR_NO_MORE_ITEMS || result.0 != 0 {
+                    break;
+                }
+                index += 1;
+                let entry = String::from_utf16_lossy(&name_buf[..len as usize]);
+                let subkey = format!("{base}\\{entry}");
+                let display_name =
+                    registry_string(root, &subkey, "DisplayName").unwrap_or_default();
+                let lower_display = display_name.trim().to_lowercase();
+                let matches = lower_display == wanted
+                    || lower_display.strip_prefix(&wanted).is_some_and(|rest| {
+                        rest.starts_with(' ') || rest.starts_with('-') || rest.starts_with('(')
+                    });
+                if !matches {
+                    continue;
+                }
+                let install_location =
+                    registry_string(root, &subkey, "InstallLocation").unwrap_or_default();
+                let display_icon =
+                    registry_string(root, &subkey, "DisplayIcon").unwrap_or_default();
+                let uninstall =
+                    registry_string(root, &subkey, "UninstallString").unwrap_or_default();
+                let mut directories = Vec::new();
+                let install = install_location.trim().trim_matches('"');
+                if !install.is_empty() {
+                    let dir = Path::new(install);
+                    if dir.is_dir() {
+                        directories.push(dir.to_path_buf());
+                    }
+                }
+                for raw in [display_icon.as_str(), uninstall.as_str()] {
+                    let mut text = raw.trim().trim_matches('"').to_owned();
+                    if let Some(comma) = text.rfind(',') {
+                        if text[comma + 1..].trim().chars().all(|c| c.is_ascii_digit()) {
+                            text.truncate(comma);
+                        }
+                    }
+                    let text = text.trim().trim_matches('"');
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let path = Path::new(text);
+                    if path.is_file() {
+                        if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+                            directories.push(parent.to_path_buf());
+                        }
+                    } else if path.is_dir() {
+                        directories.push(path.to_path_buf());
+                    }
+                }
+                for dir in directories {
+                    let direct = dir.join(format!("{}.exe", app_name.trim()));
+                    if direct.is_file() {
+                        unsafe {
+                            let _ = RegCloseKey(key);
+                        }
+                        return Some(direct.to_string_lossy().into_owned());
+                    }
+                    if let Ok(entries) = std::fs::read_dir(&dir) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if !path.is_file() {
+                                continue;
+                            }
+                            let is_exe = path
+                                .extension()
+                                .and_then(|value| value.to_str())
+                                .is_some_and(|value| value.eq_ignore_ascii_case("exe"));
+                            let stem = path
+                                .file_stem()
+                                .and_then(|value| value.to_str())
+                                .unwrap_or_default();
+                            if is_exe && stem.eq_ignore_ascii_case(app_name.trim()) {
+                                unsafe {
+                                    let _ = RegCloseKey(key);
+                                }
+                                return Some(path.to_string_lossy().into_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            unsafe {
+                let _ = RegCloseKey(key);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_registered_transcript_application(
+    target: &str,
+    fallback_name: &str,
+) -> Result<ResolvedTranscriptApplication, String> {
+    let aumid = target
+        .strip_prefix(crate::registered_apps::REGISTERED_PREFIX)
+        .unwrap_or(target)
+        .to_owned();
+    if aumid.is_empty() {
+        return Err("无法识别这个应用，请重新选择。".to_owned());
+    }
+    let target_exe = crate::registered_apps::resolve_registered_executable_path(target);
+    let running_exes = crate::app_launcher::executables_for_window_aumid(&aumid);
+    let mut preferred_exe = running_exes.first().cloned().or_else(|| target_exe.clone());
+    let fallback_is_launcher = display_name_looks_like_launcher(fallback_name);
+    if preferred_exe
+        .as_deref()
+        .is_some_and(executable_name_looks_like_launcher)
+        && !fallback_name.is_empty()
+        && !fallback_is_launcher
+    {
+        if let Some(install_exe) = installed_executable_for_app_name(fallback_name) {
+            preferred_exe = Some(install_exe);
+        }
+    }
+    let packaged = preferred_exe
+        .as_deref()
+        .is_some_and(looks_packaged_internal_path)
+        || target_exe
+            .as_deref()
+            .is_some_and(looks_packaged_internal_path);
+    let primary_identity = if packaged {
+        aumid.clone()
+    } else if let Some(path) = preferred_exe.as_deref() {
+        path.to_owned()
+    } else {
+        aumid.clone()
+    };
+    let identity_hash = application_identity_hash(&primary_identity);
+    let mut identity_hashes = vec![identity_hash.clone()];
+    for candidate in std::iter::once(aumid.clone())
+        .chain(target_exe.clone())
+        .chain(running_exes.iter().cloned())
+        .chain(preferred_exe.iter().cloned())
+        .chain(std::iter::once(primary_identity.clone()))
+    {
+        let hash = application_identity_hash(&candidate);
+        if !identity_hashes.contains(&hash) {
+            identity_hashes.push(hash);
+        }
+    }
+    let (raw_key_name, display_name, icon_png) = match preferred_exe.as_deref() {
+        Some(path) => {
+            let raw = file_display_name(path)
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| {
+                    Path::new(path)
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| {
+                    if fallback_name.is_empty() {
+                        aumid.clone()
+                    } else {
+                        fallback_name.to_owned()
+                    }
+                });
+            let display = crate::foreground::application_display_name(path)
+                .map(|value| localized_application_name(&value))
+                .unwrap_or_else(|| localized_application_name(&raw));
+            let raw_is_launcher = display_name_looks_like_launcher(&raw);
+            let display_is_launcher = display_name_looks_like_launcher(&display);
+            if (raw_is_launcher || display_is_launcher)
+                && !fallback_name.is_empty()
+                && !fallback_is_launcher
+            {
+                (
+                    fallback_name.to_owned(),
+                    localized_application_name(fallback_name),
+                    icon_png_for_executable(path),
+                )
+            } else {
+                (raw, display, icon_png_for_executable(path))
+            }
+        }
+        None => {
+            let raw = if fallback_name.is_empty() {
+                aumid.clone()
+            } else {
+                fallback_name.to_owned()
+            };
+            let display = localized_application_name(&raw);
+            let icon = application_icon_for_display_name(&display);
+            (raw, display, icon)
+        }
+    };
+    if display_name.trim().is_empty() {
+        return Err("无法识别这个应用，请重新选择。".to_owned());
+    }
+    let mut identifiers: Vec<String> = vec![
+        aumid.clone(),
+        raw_key_name.clone(),
+        display_name.clone(),
+        fallback_name.to_owned(),
+    ];
+    for candidate in std::iter::once(primary_identity.as_str())
+        .chain(target_exe.as_deref())
+        .chain(running_exes.iter().map(String::as_str))
+        .chain(preferred_exe.as_deref())
+    {
+        if let Some(stem) = transcript_path_stem(candidate) {
+            identifiers.push(stem);
+        }
+    }
+    ensure_transcript_application_allowed(identifiers.iter().map(String::as_str))?;
+    Ok(ResolvedTranscriptApplication {
+        identity_hash,
+        identity_hashes,
+        aumid: Some(aumid),
+        application_key: application_key(&primary_identity, &raw_key_name),
+        name: display_name,
+        icon_png,
+    })
+}
+
+/// 把应用选择器的目标（`shell:AppsFolder\<AUMID>` 或 `.exe`/`.lnk` 路径）解析成
+/// 允许列表条目。只读公开 Shell/进程信息，不读取应用私有数据。
+///
+/// 同一个经典桌面应用从 AppsFolder 添加时可能只给出 AUMID/启动器路径，而回眸
+/// 捕获用的身份是实际进程的 exe 路径（或打包应用的 AUMID）：这里收集候选身份
+/// 哈希并保留窗口 AUMID，运行时按任一候选或前台窗口 AUMID 匹配。
+/// 选了启动器快捷方式/启动器 exe（如 `Qoder Launcher.exe`）时，按快捷方式 AUMID
+/// 或 AppsFolder 同目标条目解析成真实应用身份，避免把启动器当成独立应用。
+pub fn resolve_transcript_application(
+    target: &str,
+    fallback_name: &str,
+) -> Result<ResolvedTranscriptApplication, String> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err("请选择要允许的应用。".to_owned());
+    }
+    let fallback_name = fallback_name.trim();
+
+    if crate::registered_apps::is_registered_target(target) {
+        return resolve_registered_transcript_application(target, fallback_name);
+    }
+
+    let is_shortcut = target.to_ascii_lowercase().ends_with(".lnk");
+    let shortcut_display = if is_shortcut {
+        Path::new(target)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::trim)
+            .filter(|stem| !stem.is_empty())
+    } else {
+        None
+    };
+    if is_shortcut {
+        if let Some(aumid) = crate::registered_apps::shell_item_app_user_model_id(target) {
+            if crate::registered_apps::registered_target_is_installed(&aumid) {
+                let hint = if fallback_name.is_empty()
+                    || display_name_looks_like_launcher(fallback_name)
+                {
+                    shortcut_display.unwrap_or(fallback_name)
+                } else {
+                    fallback_name
+                };
+                let registered = format!("{}{aumid}", crate::registered_apps::REGISTERED_PREFIX);
+                return resolve_registered_transcript_application(&registered, hint);
+            }
+        }
+    }
+
+    let mut executable_path = target.to_owned();
+    let lower = executable_path.to_ascii_lowercase();
+    if is_shortcut {
+        executable_path = crate::app_launcher::resolve_lnk_executable_path(&executable_path)
+            .ok_or_else(|| "无法解析这个快捷方式，请直接选择应用的可执行文件。".to_owned())?;
+    } else if !lower.ends_with(".exe") {
+        return Err("只支持选择应用程序（.exe 或 .lnk）。".to_owned());
+    }
+    let path = Path::new(&executable_path);
+    if !path.is_absolute() || !path.is_file() {
+        return Err("找不到这个应用，请重新选择。".to_owned());
+    }
+    if let Some((aumid, catalog_name)) =
+        crate::registered_apps::resolve_registered_aumid_for_executable_path(&executable_path)
+    {
+        if crate::registered_apps::registered_target_is_installed(&aumid) {
+            let hint = if catalog_name.trim().is_empty()
+                || display_name_looks_like_launcher(&catalog_name)
+            {
+                if fallback_name.is_empty() || display_name_looks_like_launcher(fallback_name) {
+                    shortcut_display.unwrap_or(fallback_name)
+                } else {
+                    fallback_name
+                }
+            } else {
+                catalog_name.trim()
+            };
+            let registered = format!("{}{aumid}", crate::registered_apps::REGISTERED_PREFIX);
+            return resolve_registered_transcript_application(&registered, hint);
+        }
+    }
+    let raw_display = file_display_name(&executable_path)
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "未知应用".to_owned());
+    let display = crate::foreground::application_display_name(&executable_path)
+        .map(|value| localized_application_name(&value))
+        .unwrap_or_else(|| localized_application_name(&raw_display));
+    let use_fallback_name = (display_name_looks_like_launcher(&raw_display)
+        || display_name_looks_like_launcher(&display))
+        && !fallback_name.is_empty()
+        && !display_name_looks_like_launcher(fallback_name);
+    let raw_key_name = if use_fallback_name {
+        fallback_name.to_owned()
+    } else {
+        raw_display
+    };
+    let display_name = if use_fallback_name {
+        localized_application_name(fallback_name)
+    } else {
+        display
+    };
+    let running_aumid = crate::app_launcher::running_process_aumid_for_executable(&executable_path);
+    let mut identifiers: Vec<String> = vec![
+        raw_key_name.clone(),
+        display_name.clone(),
+        fallback_name.to_owned(),
+    ];
+    for candidate in [
+        target,
+        executable_path.as_str(),
+        shortcut_display.unwrap_or_default(),
+    ]
+    .into_iter()
+    .chain(running_aumid.as_deref())
+    {
+        if let Some(stem) = transcript_path_stem(candidate) {
+            identifiers.push(stem);
+        }
+    }
+    ensure_transcript_application_allowed(identifiers.iter().map(String::as_str))?;
+    let primary_identity = running_aumid
+        .clone()
+        .unwrap_or_else(|| executable_path.clone());
+    let identity_hash = application_identity_hash(&primary_identity);
+    let mut identity_hashes = vec![identity_hash.clone()];
+    for candidate in [
+        executable_path.clone(),
+        running_aumid.clone().unwrap_or_default(),
+    ] {
+        if candidate.is_empty() {
+            continue;
+        }
+        let hash = application_identity_hash(&candidate);
+        if !identity_hashes.contains(&hash) {
+            identity_hashes.push(hash);
+        }
+    }
+    Ok(ResolvedTranscriptApplication {
+        identity_hash,
+        identity_hashes,
+        aumid: running_aumid,
+        application_key: application_key(&primary_identity, &raw_key_name),
+        name: display_name,
+        icon_png: icon_png_for_executable(&executable_path),
+    })
+}
+
+/// 修正旧允许列表里误加进来的启动器条目（例如显示名带 Launcher、用启动器 exe
+/// 作为身份，导致运行中的应用因身份/AUMID 不匹配而无法记录）。只在启动时做一次
+/// 只读 AppsFolder 映射；无法映射的条目原样保留。
+pub fn repair_transcript_allowed_applications(
+    applications: Vec<sayall_core::transcripts::AllowedTranscriptApplication>,
+) -> Vec<sayall_core::transcripts::AllowedTranscriptApplication> {
+    use sayall_core::transcripts::AllowedTranscriptApplication;
+
+    let needed: Vec<&AllowedTranscriptApplication> = applications
+        .iter()
+        .filter(|application| {
+            application.aumid.is_none() || display_name_looks_like_launcher(&application.name)
+        })
+        .collect();
+    if needed.is_empty() {
+        return applications;
+    }
+    let wanted: std::collections::BTreeSet<String> = needed
+        .iter()
+        .flat_map(|application| application.all_identity_hashes().map(str::to_owned))
+        .collect();
+    let catalog = crate::registered_apps::appsfolder_aumids_for_executable_hashes(&wanted);
+    if catalog.is_empty() {
+        return applications;
+    }
+    let original = applications.clone();
+    let mut changed = false;
+    let mut repaired = Vec::with_capacity(applications.len());
+    for application in applications {
+        let needs_repair =
+            application.aumid.is_none() || display_name_looks_like_launcher(&application.name);
+        if needs_repair {
+            if let Some((aumid, catalog_name)) = application
+                .all_identity_hashes()
+                .find_map(|hash| catalog.get(hash).cloned())
+            {
+                let target = format!("{}{aumid}", crate::registered_apps::REGISTERED_PREFIX);
+                let hint = if catalog_name.trim().is_empty()
+                    || display_name_looks_like_launcher(&catalog_name)
+                {
+                    if display_name_looks_like_launcher(&application.name) {
+                        ""
+                    } else {
+                        application.name.as_str()
+                    }
+                } else {
+                    catalog_name.trim()
+                };
+                if let Ok(resolved) = resolve_registered_transcript_application(&target, hint) {
+                    let mut canonical = resolved.into_allowed(hint);
+                    for hash in application.all_identity_hashes() {
+                        if !canonical.matches_identity_hash(hash)
+                            && canonical.identity_hashes.len() < 32
+                        {
+                            canonical.identity_hashes.push(hash.to_owned());
+                        }
+                    }
+                    canonical.identity_hashes.sort();
+                    canonical.identity_hashes.dedup();
+                    if canonical != application {
+                        repaired.push(canonical);
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+        }
+        repaired.push(application);
+    }
+    if changed {
+        repaired
+    } else {
+        original
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn unsafe_terms_cover_password_and_search() {
-        let terms = UNSAFE_TERMS.join(" ");
-        assert!(terms.contains("密码"));
-        assert!(terms.contains("search"));
-        assert!(terms.contains("地址"));
+    fn unsafe_terms_match_mac_sensitive_terms_exactly() {
+        let expected = [
+            "password",
+            "passcode",
+            "secret",
+            "api key",
+            "apikey",
+            "token",
+            "credit card",
+            "search",
+            "find",
+            "filter",
+            "address bar",
+            "settings",
+            "preferences",
+            "command palette",
+            "密码",
+            "口令",
+            "密钥",
+            "令牌",
+            "信用卡",
+            "搜索",
+            "查找",
+            "筛选",
+            "设置",
+            "偏好",
+        ];
+        assert_eq!(UNSAFE_TERMS, expected.as_slice());
+    }
+
+    #[test]
+    fn editable_combobox_is_supported_but_buttons_are_not() {
+        assert!(is_supported_focus_control_type(UIA_EditControlTypeId));
+        assert!(is_supported_focus_control_type(UIA_DocumentControlTypeId));
+        assert!(is_supported_focus_control_type(UIA_GroupControlTypeId));
+        assert!(is_supported_focus_control_type(UIA_ComboBoxControlTypeId));
+        assert!(!is_supported_focus_control_type(
+            windows::Win32::UI::Accessibility::UIA_ButtonControlTypeId
+        ));
     }
 
     #[test]
@@ -915,5 +1602,150 @@ mod tests {
         assert_eq!(localized_application_name("Weixin"), "微信");
         assert_eq!(localized_application_name("WeChat"), "微信");
         assert_eq!(localized_application_name("WorkBuddy"), "WorkBuddy");
+    }
+
+    #[test]
+    fn detects_launcher_display_names() {
+        assert!(display_name_looks_like_launcher("Qoder Launcher"));
+        assert!(display_name_looks_like_launcher("Qoder_Launcher"));
+        assert!(display_name_looks_like_launcher("某应用启动器"));
+        assert!(!display_name_looks_like_launcher("Qoder"));
+        assert!(!display_name_looks_like_launcher("记事本"));
+        assert!(executable_name_looks_like_launcher(
+            r"C:\Apps\Qoder\Qoder Launcher.exe"
+        ));
+        assert!(!executable_name_looks_like_launcher(
+            r"D:\Apps\Qoder\Qoder.exe"
+        ));
+    }
+
+    #[test]
+    fn resolves_launcher_entry_to_catalog_app_when_installed() {
+        let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let launcher = Path::new(&local_appdata).join(r"Qoder\Qoder Launcher\Qoder Launcher.exe");
+        if !launcher.is_file() {
+            return;
+        }
+        let launcher_path = launcher.to_string_lossy().into_owned();
+        let launcher_hash = application_identity_hash(&launcher_path);
+        let resolved = resolve_transcript_application(&launcher_path, "Qoder Launcher")
+            .expect("resolved launcher target");
+        assert_eq!(resolved.aumid.as_deref(), Some("com.qoder.app"));
+        assert_eq!(resolved.name, "Qoder");
+        assert!(resolved.identity_hashes.contains(&launcher_hash));
+        let actual_hash = installed_executable_for_app_name("Qoder")
+            .or_else(|| {
+                crate::app_launcher::executables_for_window_aumid("com.qoder.app")
+                    .into_iter()
+                    .next()
+            })
+            .map(|path| application_identity_hash(&path));
+        if let Some(actual_hash) = actual_hash.as_deref() {
+            assert!(resolved
+                .identity_hashes
+                .iter()
+                .any(|hash| hash == actual_hash));
+            assert_eq!(resolved.identity_hash, actual_hash);
+        }
+        let entry = sayall_core::transcripts::AllowedTranscriptApplication {
+            identity_hash: launcher_hash.clone(),
+            name: "Qoder Launcher".to_owned(),
+            application_key: format!("Qoder_Launcher-{launcher_hash}"),
+            identity_hashes: vec![launcher_hash.clone()],
+            aumid: None,
+        };
+        let repaired = repair_transcript_allowed_applications(vec![entry]);
+        assert_eq!(repaired.len(), 1);
+        assert_eq!(repaired[0].aumid.as_deref(), Some("com.qoder.app"));
+        assert_eq!(repaired[0].name, "Qoder");
+        assert!(repaired[0].matches_identity_hash(&launcher_hash));
+        if let Some(actual_hash) = actual_hash.as_deref() {
+            assert!(repaired[0].matches_identity_hash(actual_hash));
+            assert_eq!(repaired[0].identity_hash, actual_hash);
+        }
+    }
+
+    #[test]
+    fn resolves_an_executable_path_into_an_allowlist_entry() {
+        let exe = r"C:\Windows\System32\notepad.exe";
+        if !Path::new(exe).is_file() {
+            return;
+        }
+        let resolved = resolve_transcript_application(exe, "fallback").expect("resolved");
+        let exe_hash = application_identity_hash(exe);
+        assert!(resolved.identity_hashes.contains(&exe_hash));
+        assert!(resolved.identity_hashes.contains(&resolved.identity_hash));
+        assert!(resolved
+            .application_key
+            .ends_with(&format!("-{}", resolved.identity_hash)));
+        assert!(!resolved.name.trim().is_empty());
+    }
+
+    #[test]
+    fn resolves_classic_appsfolder_entry_to_target_executable_hash() {
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        if !Path::new(chrome).is_file() {
+            return;
+        }
+        let resolved = resolve_transcript_application("shell:AppsFolder\\Chrome", "Google Chrome")
+            .expect("resolved");
+        assert_eq!(resolved.aumid.as_deref(), Some("Chrome"));
+        assert!(resolved
+            .identity_hashes
+            .contains(&application_identity_hash(chrome)));
+        assert!(resolved
+            .identity_hashes
+            .contains(&application_identity_hash("Chrome")));
+        assert!(resolved.identity_hashes.contains(&resolved.identity_hash));
+    }
+
+    #[test]
+    fn resolves_appsfolder_target_with_aumid_and_candidate_hashes() {
+        let aumid = "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
+        let target = format!("shell:AppsFolder\\{aumid}");
+        let resolved = resolve_transcript_application(&target, "记事本").expect("resolved");
+        assert_eq!(resolved.aumid.as_deref(), Some(aumid));
+        assert!(resolved
+            .identity_hashes
+            .contains(&application_identity_hash(aumid)));
+        assert!(resolved.identity_hashes.contains(&resolved.identity_hash));
+        assert!(resolved
+            .application_key
+            .ends_with(&format!("-{}", resolved.identity_hash)));
+        assert!(!resolved.name.trim().is_empty());
+    }
+
+    #[test]
+    fn rejects_unknown_or_unsupported_application_targets() {
+        assert!(resolve_transcript_application("", "x").is_err());
+        assert!(resolve_transcript_application("http://example.com/app.exe", "x").is_err());
+        assert!(resolve_transcript_application(r"C:\no\such\dir\missing.exe", "x").is_err());
+        assert!(resolve_transcript_application("plain-name", "x").is_err());
+    }
+
+    #[test]
+    fn rejects_restricted_application_targets() {
+        let directory =
+            std::env::temp_dir().join(format!("sayall-restricted-resolve-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("create temp dir");
+        for (file_name, display_name) in [
+            ("WeChat.exe", "微信"),
+            ("Weixin.exe", "微信"),
+            ("WorkBuddy.exe", "WorkBuddy"),
+            ("QQ.exe", "QQ"),
+        ] {
+            let path = directory.join(file_name);
+            std::fs::write(&path, b"MZ").expect("write placeholder");
+            let error = resolve_transcript_application(path.to_str().unwrap(), display_name)
+                .expect_err("restricted app must be rejected");
+            assert_eq!(error, RESTRICTED_TRANSCRIPT_APPLICATION_ERROR);
+            let _ = std::fs::remove_file(&path);
+        }
+        let _ = std::fs::remove_dir_all(&directory);
+        let tencent = resolve_transcript_application("shell:AppsFolder\\Tencent.WeChat", "微信")
+            .expect_err("restricted AppsFolder target must be rejected");
+        assert_eq!(tencent, RESTRICTED_TRANSCRIPT_APPLICATION_ERROR);
     }
 }

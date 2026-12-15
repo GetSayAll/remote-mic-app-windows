@@ -100,7 +100,7 @@ jobs:
 
       # tauri.conf 的 bundle.resources 声明了 sayall-mcp.exe，该文件不入库
       # ⇒ tauri-build 在编译期就会校验路径存在，先暂存再编译（2026-09-27 PR #127 实测）。
-      # 2026-12-10 起彻底 frida-free：staging 只构建 MCP 服务，不再有 helper/gadget。
+      # 2026-12-10 起彻底 frida-free：staging 只构建 MCP 下线提示服务（墓碑），不再有 helper/gadget。
       - name: Stage bundle resources (sayall-mcp; frida-free)
         run: node scripts/stage-bundle-inputs.cjs
 
@@ -161,7 +161,7 @@ jobs:
         run: ./scripts/ensure-updater-signing-key.ps1
 
       # 2026-12-10 起彻底 frida-free：不再有 helper/gadget 与 arm64 双载荷；
-      # staging 只构建只读 MCP 服务。verify-windows-bundle.ps1 会对
+      # staging 只构建 MCP 下线提示服务（墓碑）。verify-windows-bundle.ps1 会对
       # bundle.resources 与暂存目录做负向断言（任何 helper/frida 残留即失败）。
       - name: Stage bundle resources (sayall-mcp; frida-free)
         run: node scripts/stage-bundle-inputs.cjs

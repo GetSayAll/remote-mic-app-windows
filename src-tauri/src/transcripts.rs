@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use sayall_core::transcripts::{
-    is_local_date_key, is_safe_application_key, TranscriptDayFile, TranscriptRecord,
+    application_key_identity_hash, is_local_date_key, is_safe_application_key,
+    is_valid_application_identity_hash, sanitize_allowed_transcript_applications,
+    AllowedTranscriptApplication, TranscriptDayFile, TranscriptRecord,
 };
 use sayall_windows::voice_recording::{is_safe_session_id, RecordingManifest};
 
@@ -22,7 +24,10 @@ pub type TrashFn = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptApplicationSummary {
+    /// 稳定的应用条目键（最新记录的应用键或允许条目的缓存键；图标缓存命名用它）。
     pub key: String,
+    /// 应用身份哈希（允许列表与前端选择/过滤用它）。
+    pub identity_hash: String,
     pub name: String,
     pub count: u64,
     pub latest_ended_at_ms: i64,
@@ -38,6 +43,7 @@ pub struct TranscriptRecordView {
     pub local_date_key: String,
     pub utc_offset_minutes: i32,
     pub application_key: String,
+    pub identity_hash: String,
     pub application_name: String,
     pub text: String,
 }
@@ -51,14 +57,11 @@ pub struct TranscriptRecordingView {
     pub local_date_key: String,
     pub utc_offset_minutes: i32,
     pub application_key: Option<String>,
+    pub identity_hash: Option<String>,
     pub application_name: Option<String>,
     pub duration_ms: i64,
     pub byte_count: u64,
 }
-
-/// 没有文字记录、也没有应用身份的旧录音归到这个稳定键；前端用它做应用筛选。
-pub const UNKNOWN_APPLICATION_KEY: &str = "__unknown__";
-pub const UNKNOWN_APPLICATION_NAME: &str = "未知应用";
 
 /// 图标缓存格式版本。图标提取逻辑修复后必须递增，否则旧版本写坏的 PNG 会一直
 /// 命中缓存，用户升级后仍看到错误的图标。
@@ -92,9 +95,40 @@ pub struct TranscriptHistorySnapshot {
     pub archive_error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct ArchiveStamp {
+    root_modified: Option<std::time::SystemTime>,
+    audio_modified: Option<std::time::SystemTime>,
+    icons_modified: Option<std::time::SystemTime>,
+    audio_entry_count: usize,
+    app_dirs: Vec<AppDirStamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppDirStamp {
+    name: String,
+    modified: Option<std::time::SystemTime>,
+    files: Vec<(String, u64, Option<std::time::SystemTime>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SnapshotCacheKey {
+    enabled: bool,
+    audio_enabled: bool,
+    allowed: Vec<AllowedTranscriptApplication>,
+    archive_stamp: ArchiveStamp,
+}
+
+#[derive(Debug, Clone)]
+struct SnapshotCacheEntry {
+    key: SnapshotCacheKey,
+    snapshot: TranscriptHistorySnapshot,
+}
+
 pub struct TranscriptStore {
     root: PathBuf,
     access: Mutex<()>,
+    snapshot_cache: Mutex<Option<SnapshotCacheEntry>>,
     trash: TrashFn,
 }
 
@@ -107,6 +141,60 @@ impl std::fmt::Debug for TranscriptStore {
     }
 }
 
+fn read_recording_view(
+    directory_name: &str,
+    directory: &Path,
+    allowed_hashes: Option<&BTreeSet<String>>,
+) -> Option<TranscriptRecordingView> {
+    let bytes = fs::read(directory.join("manifest.json")).ok()?;
+    let manifest = serde_json::from_slice::<RecordingManifest>(&bytes).ok()?;
+    if !manifest.validate() || manifest.session_id != directory_name {
+        return None;
+    }
+    let identity_hash = manifest
+        .application_key
+        .as_deref()
+        .and_then(application_key_identity_hash)
+        .map(str::to_owned);
+    if let Some(allowed) = allowed_hashes {
+        let hash = identity_hash.as_deref()?;
+        if !allowed.contains(hash) {
+            return None;
+        }
+    }
+    let wav_path = directory.join("original.wav");
+    let metadata = fs::metadata(&wav_path).ok()?;
+    if !metadata.is_file() || metadata.len() != manifest.byte_count {
+        return None;
+    }
+    Some(TranscriptRecordingView {
+        session_id: manifest.session_id,
+        ended_at_ms: manifest.ended_at_ms,
+        local_date_key: manifest.local_date_key,
+        utc_offset_minutes: manifest.utc_offset_minutes,
+        application_key: manifest.application_key,
+        identity_hash,
+        application_name: manifest.application_name,
+        duration_ms: manifest.duration_ms,
+        byte_count: manifest.byte_count,
+    })
+}
+
+fn log_archive_read_issues(archive: &sayall_core::transcripts::TranscriptArchive) {
+    if archive.skipped_files > 0 {
+        sayall_windows::gatt_note(format!(
+            "transcript_archive action=read phase=completed result=skipped reason=invalid_file count={}",
+            archive.skipped_files
+        ));
+    }
+    if archive.truncated {
+        sayall_windows::gatt_note(
+            "transcript_archive action=read phase=completed result=truncated reason=total_limit"
+                .to_owned(),
+        );
+    }
+}
+
 impl TranscriptStore {
     pub fn new(root: PathBuf) -> Self {
         Self::with_trash(root, Arc::new(default_move_to_recycle_bin))
@@ -116,6 +204,7 @@ impl TranscriptStore {
         Self {
             root,
             access: Mutex::new(()),
+            snapshot_cache: Mutex::new(None),
             trash,
         }
     }
@@ -131,6 +220,104 @@ impl TranscriptStore {
     #[cfg(test)]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn invalidate_snapshot_cache(&self) {
+        self.snapshot_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+    }
+
+    fn cached_snapshot(&self, key: &SnapshotCacheKey) -> Option<TranscriptHistorySnapshot> {
+        self.snapshot_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .filter(|entry| &entry.key == key)
+            .map(|entry| entry.snapshot.clone())
+    }
+
+    fn store_snapshot_cache(&self, key: SnapshotCacheKey, snapshot: &TranscriptHistorySnapshot) {
+        *self
+            .snapshot_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SnapshotCacheEntry {
+            key,
+            snapshot: snapshot.clone(),
+        });
+    }
+
+    /// 外部改动指纹：用户在资源管理器/回收站恢复或删除归档文件时，缓存必须自动失效，
+    /// 不能等应用重启。只读取允许应用目录与 audio 根目录的元数据，成本很低。
+    fn archive_stamp(&self, allowed_hashes: &BTreeSet<String>) -> ArchiveStamp {
+        let modified = |path: &Path| {
+            fs::metadata(path)
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+        };
+        let audio_root = self.audio_root();
+        let mut stamp = ArchiveStamp {
+            root_modified: modified(&self.root),
+            audio_modified: modified(&audio_root),
+            icons_modified: modified(&self.root.join("icons")),
+            audio_entry_count: fs::read_dir(&audio_root)
+                .map(|entries| entries.flatten().count())
+                .unwrap_or(0),
+            app_dirs: Vec::new(),
+        };
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return stamp;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == "audio" || name == "icons" {
+                continue;
+            }
+            if !application_key_identity_hash(&name)
+                .is_some_and(|hash| allowed_hashes.contains(hash))
+            {
+                continue;
+            }
+            let directory = entry.path();
+            let mut files = Vec::new();
+            if let Ok(day_entries) = fs::read_dir(&directory) {
+                for day in day_entries.flatten() {
+                    let Ok(day_type) = day.file_type() else {
+                        continue;
+                    };
+                    if !day_type.is_file() {
+                        continue;
+                    }
+                    let file_name = day.file_name().to_string_lossy().to_string();
+                    if !file_name.ends_with(".json") {
+                        continue;
+                    }
+                    let metadata = day.metadata().ok();
+                    files.push((
+                        file_name,
+                        metadata.as_ref().map(|meta| meta.len()).unwrap_or(0),
+                        metadata.as_ref().and_then(|meta| meta.modified().ok()),
+                    ));
+                }
+            }
+            files.sort();
+            stamp.app_dirs.push(AppDirStamp {
+                name,
+                modified: modified(&directory),
+                files,
+            });
+        }
+        stamp
+            .app_dirs
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        stamp
     }
 
     /// 读取全部记录。坏文件只跳过并写日志，不删除。
@@ -163,6 +350,7 @@ impl TranscriptStore {
             .map_err(|reason| format!("追加记录失败：{reason}"))?;
         day.sort_newest_first();
         self.write_day_file(&file, &day)?;
+        self.invalidate_snapshot_cache();
         Ok(record)
     }
 
@@ -196,45 +384,77 @@ impl TranscriptStore {
                 day.sort_newest_first();
                 self.write_day_file(&file, &day)?;
             }
+            self.invalidate_snapshot_cache();
             return Ok(true);
         }
         Ok(false)
     }
 
-    /// 删除一个应用的全部记录：整目录移到回收站。
-    pub fn delete_application(&self, application_key: &str) -> Result<bool, String> {
-        if !is_safe_application_key(application_key) {
-            return Err("应用键不合法".to_owned());
+    /// 删除某个应用身份（允许列表里移除 App）的全部文字记录与原始录音。
+    /// 同一身份可能因历史显示名不同对应多个应用键目录，全部移入回收站；幂等。
+    pub fn delete_application_identity(&self, identity_hashes: &[String]) -> Result<bool, String> {
+        let mut hashes: BTreeSet<String> = BTreeSet::new();
+        for identity_hash in identity_hashes {
+            let identity_hash = identity_hash.trim().to_ascii_lowercase();
+            if !is_valid_application_identity_hash(&identity_hash) {
+                return Err("应用身份不合法".to_owned());
+            }
+            hashes.insert(identity_hash);
+        }
+        if hashes.is_empty() {
+            return Err("应用身份不合法".to_owned());
         }
         let _guard = self.lock();
-        let directory = self.root.join(application_key);
-        let text_session_ids: Vec<String> = self
+        let mut directories = Vec::new();
+        if let Ok(entries) = fs::read_dir(&self.root) {
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if !file_type.is_dir() {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !is_safe_application_key(&name) {
+                    continue;
+                }
+                if application_key_identity_hash(&name).is_some_and(|hash| hashes.contains(hash)) {
+                    directories.push(entry.path());
+                }
+            }
+        }
+        let mut session_ids: BTreeSet<String> = self
             .load_all_unlocked()
             .unwrap_or_default()
             .into_iter()
-            .filter(|record| record.application_key == application_key)
+            .filter(|record| {
+                application_key_identity_hash(&record.application_key)
+                    .is_some_and(|hash| hashes.contains(hash))
+            })
             .map(|record| record.session_id)
             .collect();
-        let text_sessions: BTreeSet<&str> = text_session_ids.iter().map(String::as_str).collect();
-        let orphan_session_ids: Vec<String> = self
-            .load_recordings()
-            .into_iter()
-            .filter(|recording| !text_sessions.contains(recording.session_id.as_str()))
-            .filter(|recording| match recording.application_key.as_deref() {
-                Some(value) => value == application_key,
-                None => application_key == UNKNOWN_APPLICATION_KEY,
-            })
-            .map(|recording| recording.session_id)
-            .collect();
-        if !directory.exists() && orphan_session_ids.is_empty() {
+        for recording in self.load_recordings() {
+            let matches = recording
+                .application_key
+                .as_deref()
+                .and_then(application_key_identity_hash)
+                .is_some_and(|hash| hashes.contains(hash));
+            if matches {
+                session_ids.insert(recording.session_id);
+            }
+        }
+        if directories.is_empty() && session_ids.is_empty() {
             return Ok(false);
         }
-        if directory.exists() {
-            (self.trash)(&directory)?;
+        for directory in &directories {
+            (self.trash)(directory)?;
         }
-        for session_id in text_session_ids.into_iter().chain(orphan_session_ids) {
+        for session_id in session_ids {
             self.delete_recording_dir(&session_id);
         }
+        self.invalidate_snapshot_cache();
         Ok(true)
     }
 
@@ -245,26 +465,96 @@ impl TranscriptStore {
             return Ok(false);
         }
         (self.trash)(&self.root)?;
+        self.invalidate_snapshot_cache();
         Ok(true)
     }
 
-    /// 页面快照：应用汇总 + 记录 + 录音索引。最近 7 天计数由前端按同一时间规则计算。
-    pub fn snapshot(&self, enabled: bool, audio_enabled: bool) -> TranscriptHistorySnapshot {
-        match self.load_all() {
+    /// 页面快照：允许应用汇总 + 允许应用内的记录与录音索引。
+    /// 关闭或未添加的 App 即使磁盘上有旧归档也不显示。
+    pub fn snapshot(
+        &self,
+        enabled: bool,
+        audio_enabled: bool,
+        allowed: &[AllowedTranscriptApplication],
+    ) -> TranscriptHistorySnapshot {
+        let started = std::time::Instant::now();
+        let allowed = sanitize_allowed_transcript_applications(allowed.to_vec());
+        let allowed_hashes: BTreeSet<String> = allowed
+            .iter()
+            .flat_map(|application| application.all_identity_hashes().map(str::to_owned))
+            .collect();
+        let archive_stamp = if enabled && !allowed.is_empty() {
+            self.archive_stamp(&allowed_hashes)
+        } else {
+            ArchiveStamp::default()
+        };
+        let cache_key = SnapshotCacheKey {
+            enabled,
+            audio_enabled,
+            allowed: allowed.clone(),
+            archive_stamp,
+        };
+        if let Some(snapshot) = self.cached_snapshot(&cache_key) {
+            sayall_windows::gatt_note(format!(
+                "transcript_archive action=snapshot phase=completed result=cached elapsed_ms={} records={} recordings={} allowed_count={}",
+                started.elapsed().as_millis(),
+                snapshot.records.len(),
+                snapshot.recordings.len(),
+                allowed.len()
+            ));
+            return snapshot;
+        }
+        if !enabled || allowed.is_empty() {
+            // 关闭或还没有允许的 App：不扫描旧归档与录音目录（旧数据保留但不显示），
+            // 避免首屏被大量历史文件/录音 manifest 拖慢。
+            let snapshot = build_snapshot(
+                enabled,
+                audio_enabled,
+                Vec::new(),
+                Vec::new(),
+                &allowed,
+                None,
+            );
+            self.store_snapshot_cache(cache_key, &snapshot);
+            if enabled {
+                sayall_windows::gatt_note(format!(
+                    "transcript_archive action=snapshot phase=completed result=passed elapsed_ms={} records=0 recordings=0 allowed_count=0",
+                    started.elapsed().as_millis()
+                ));
+            }
+            return snapshot;
+        }
+        let snapshot = match self.load_all_for_identities(&allowed_hashes) {
             Ok(records) => {
-                let recordings = self.load_recordings();
+                let recordings = self.load_recordings_filtered(Some(&allowed_hashes));
                 let mut snapshot =
-                    build_snapshot(enabled, audio_enabled, records, recordings, None);
+                    build_snapshot(enabled, audio_enabled, records, recordings, &allowed, None);
                 self.attach_icons(&mut snapshot);
                 snapshot
             }
-            Err(error) => TranscriptHistorySnapshot {
-                enabled,
-                audio_enabled,
-                archive_error: Some(error),
-                ..TranscriptHistorySnapshot::default()
-            },
-        }
+            Err(error) => {
+                // 归档读取失败仍保留允许的应用列表（空计数），避免误显示「未添加 App」。
+                let mut snapshot = build_snapshot(
+                    enabled,
+                    audio_enabled,
+                    Vec::new(),
+                    Vec::new(),
+                    &allowed,
+                    Some(error),
+                );
+                self.attach_icons(&mut snapshot);
+                snapshot
+            }
+        };
+        self.store_snapshot_cache(cache_key, &snapshot);
+        sayall_windows::gatt_note(format!(
+            "transcript_archive action=snapshot phase=completed result=passed elapsed_ms={} records={} recordings={} allowed_count={}",
+            started.elapsed().as_millis(),
+            snapshot.records.len(),
+            snapshot.recordings.len(),
+            allowed.len()
+        ));
+        snapshot
     }
 
     pub fn audio_root(&self) -> PathBuf {
@@ -273,51 +563,62 @@ impl TranscriptStore {
 
     /// 页面用：只读取 manifest，不读取音频字节。
     pub fn load_recordings(&self) -> Vec<TranscriptRecordingView> {
+        self.load_recordings_filtered(None)
+    }
+
+    /// 并行扫描录音 manifest；给定允许身份哈希时在读 WAV 元数据前跳过无关应用。
+    fn load_recordings_filtered(
+        &self,
+        allowed_hashes: Option<&BTreeSet<String>>,
+    ) -> Vec<TranscriptRecordingView> {
         let root = self.audio_root();
         let Ok(entries) = fs::read_dir(root) else {
             return Vec::new();
         };
-        let mut views = Vec::new();
-        for entry in entries.flatten() {
-            let directory = entry.path();
-            if !directory.is_dir() {
-                continue;
-            }
-            let Some(directory_name) = directory.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if !is_safe_session_id(directory_name) {
-                continue;
-            }
-            let manifest_path = directory.join("manifest.json");
-            let Ok(bytes) = fs::read(manifest_path) else {
-                continue;
-            };
-            let Ok(manifest) = serde_json::from_slice::<RecordingManifest>(&bytes) else {
-                continue;
-            };
-            let wav_path = directory.join("original.wav");
-            let Ok(metadata) = fs::metadata(&wav_path) else {
-                continue;
-            };
-            if !manifest.validate()
-                || manifest.session_id != directory_name
-                || !metadata.is_file()
-                || metadata.len() != manifest.byte_count
-            {
-                continue;
-            }
-            views.push(TranscriptRecordingView {
-                session_id: manifest.session_id,
-                ended_at_ms: manifest.ended_at_ms,
-                local_date_key: manifest.local_date_key,
-                utc_offset_minutes: manifest.utc_offset_minutes,
-                application_key: manifest.application_key,
-                application_name: manifest.application_name,
-                duration_ms: manifest.duration_ms,
-                byte_count: manifest.byte_count,
-            });
+        let directories: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let directory = entry.path();
+                if !directory.is_dir() {
+                    return None;
+                }
+                let directory_name = entry.file_name().to_string_lossy().to_string();
+                if !is_safe_session_id(&directory_name) {
+                    return None;
+                }
+                Some((directory_name, directory))
+            })
+            .collect();
+        if directories.is_empty() {
+            return Vec::new();
         }
+        let worker_count = std::thread::available_parallelism()
+            .map(|parallelism| parallelism.get().clamp(1, 8))
+            .unwrap_or(4)
+            .min(directories.len());
+        let chunk_size = (directories.len() + worker_count - 1) / worker_count;
+        let mut views = Vec::new();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for chunk in directories.chunks(chunk_size) {
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    for (directory_name, directory) in chunk {
+                        if let Some(view) =
+                            read_recording_view(directory_name, directory, allowed_hashes)
+                        {
+                            local.push(view);
+                        }
+                    }
+                    local
+                }));
+            }
+            for handle in handles {
+                if let Ok(mut local) = handle.join() {
+                    views.append(&mut local);
+                }
+            }
+        });
         views.sort_by(|left, right| {
             right
                 .ended_at_ms
@@ -353,6 +654,7 @@ impl TranscriptStore {
         }
         let _guard = self.lock();
         (self.trash)(&path)?;
+        self.invalidate_snapshot_cache();
         Ok(true)
     }
 
@@ -396,7 +698,9 @@ impl TranscriptStore {
         }
         let temporary = directory.join(format!("{application_key}.png.tmp"));
         fs::write(&temporary, png).map_err(|error| format!("写入图标缓存失败：{error}"))?;
-        replace_file(&temporary, &target).map_err(|error| format!("替换图标缓存失败：{error}"))
+        replace_file(&temporary, &target).map_err(|error| format!("替换图标缓存失败：{error}"))?;
+        self.invalidate_snapshot_cache();
+        Ok(())
     }
 
     /// 图标缓存文件路径。文件名带格式版本：提取逻辑修好后旧版本写坏的图标
@@ -469,23 +773,25 @@ impl TranscriptStore {
 
     fn load_all_unlocked(&self) -> Result<Vec<TranscriptRecord>, String> {
         // 目录本身读不了仍要报错（页面会显示读取失败）；单个坏文件/坏子目录由
-        // 共享读取器跳过并计数——那是 2026-11-05 起与 sayall-mcp 共用的同一份实现。
+        // 共享读取器跳过并计数（`sayall_core::transcripts::read_archive` 同一份实现）。
         if self.root.exists() && fs::read_dir(&self.root).is_err() {
             return Err("读取回眸目录失败".to_owned());
         }
         let archive = sayall_core::transcripts::read_archive(&self.root);
-        if archive.skipped_files > 0 {
-            sayall_windows::gatt_note(format!(
-                "transcript_archive action=read phase=completed result=skipped reason=invalid_file count={}",
-                archive.skipped_files
-            ));
+        log_archive_read_issues(&archive);
+        Ok(archive.records)
+    }
+
+    fn load_all_for_identities(
+        &self,
+        allowed_hashes: &BTreeSet<String>,
+    ) -> Result<Vec<TranscriptRecord>, String> {
+        if self.root.exists() && fs::read_dir(&self.root).is_err() {
+            return Err("读取回眸目录失败".to_owned());
         }
-        if archive.truncated {
-            sayall_windows::gatt_note(
-                "transcript_archive action=read phase=completed result=truncated reason=total_limit"
-                    .to_owned(),
-            );
-        }
+        let archive =
+            sayall_core::transcripts::read_archive_for_applications(&self.root, allowed_hashes);
+        log_archive_read_issues(&archive);
         Ok(archive.records)
     }
 
@@ -596,30 +902,99 @@ pub fn build_snapshot(
     audio_enabled: bool,
     records: Vec<TranscriptRecord>,
     recordings: Vec<TranscriptRecordingView>,
+    allowed: &[AllowedTranscriptApplication],
     archive_error: Option<String>,
 ) -> TranscriptHistorySnapshot {
     let now_ms = current_time_millis();
-    let mut applications: BTreeMap<String, TranscriptApplicationSummary> = BTreeMap::new();
-    let mut views = Vec::with_capacity(records.len());
-    let mut recent_count = 0u64;
-    for record in &records {
-        if record.ended_at_ms >= now_ms.saturating_sub(sayall_core::RECENT_WINDOW_MS) {
-            recent_count += 1;
-        }
-        let entry = applications
-            .entry(record.application_key.clone())
-            .or_insert_with(|| TranscriptApplicationSummary {
-                key: record.application_key.clone(),
-                name: record.application_name.clone(),
+    let allowed = sanitize_allowed_transcript_applications(allowed.to_vec());
+    if !enabled {
+        // 总开关关闭时页面显示关闭态：旧归档留在磁盘上但不显示、不计数。
+        let applications = allowed
+            .iter()
+            .map(|application| TranscriptApplicationSummary {
+                key: application.application_key.clone(),
+                identity_hash: application.identity_hash.clone(),
+                name: application.name.clone(),
                 count: 0,
                 latest_ended_at_ms: i64::MIN,
                 icon_data_url: None,
-            });
-        entry.count += 1;
-        if record.ended_at_ms >= entry.latest_ended_at_ms {
-            // 应用改名时保留最近一条记录的名字，更符合用户预期。
-            entry.name = record.application_name.clone();
-            entry.latest_ended_at_ms = record.ended_at_ms;
+            })
+            .collect();
+        return TranscriptHistorySnapshot {
+            enabled,
+            audio_enabled,
+            applications,
+            records: Vec::new(),
+            recordings: Vec::new(),
+            total_count: 0,
+            recent_count: 0,
+            archive_error,
+        };
+    }
+    let mut owner_by_hash: BTreeMap<String, String> = BTreeMap::new();
+    for application in &allowed {
+        for hash in application.all_identity_hashes() {
+            owner_by_hash.insert(hash.to_owned(), application.identity_hash.clone());
+        }
+    }
+    let allowed_records: Vec<TranscriptRecord> = records
+        .into_iter()
+        .filter(|record| {
+            application_key_identity_hash(&record.application_key)
+                .is_some_and(|hash| owner_by_hash.contains_key(hash))
+        })
+        .collect();
+    let mut allowed_recordings: Vec<TranscriptRecordingView> = recordings
+        .into_iter()
+        .filter(|recording| {
+            recording
+                .application_key
+                .as_deref()
+                .and_then(application_key_identity_hash)
+                .is_some_and(|hash| owner_by_hash.contains_key(hash))
+        })
+        .collect();
+    for recording in &mut allowed_recordings {
+        recording.identity_hash = recording
+            .application_key
+            .as_deref()
+            .and_then(application_key_identity_hash)
+            .and_then(|hash| owner_by_hash.get(hash).cloned());
+    }
+
+    let mut applications: BTreeMap<String, TranscriptApplicationSummary> = allowed
+        .iter()
+        .map(|application| {
+            (
+                application.identity_hash.clone(),
+                TranscriptApplicationSummary {
+                    key: application.application_key.clone(),
+                    identity_hash: application.identity_hash.clone(),
+                    name: application.name.clone(),
+                    count: 0,
+                    latest_ended_at_ms: i64::MIN,
+                    icon_data_url: None,
+                },
+            )
+        })
+        .collect();
+    let mut views = Vec::with_capacity(allowed_records.len());
+    let mut recent_count = 0u64;
+    for record in &allowed_records {
+        if record.ended_at_ms >= now_ms.saturating_sub(sayall_core::RECENT_WINDOW_MS) {
+            recent_count += 1;
+        }
+        let identity_hash = application_key_identity_hash(&record.application_key)
+            .and_then(|hash| owner_by_hash.get(hash).cloned())
+            .unwrap_or_default();
+        if let Some(entry) = applications.get_mut(&identity_hash) {
+            entry.count += 1;
+            if record.ended_at_ms >= entry.latest_ended_at_ms {
+                // 应用改名时保留最近一条记录的名字，更符合用户预期。
+                entry.name = record.application_name.clone();
+                entry.key = record.application_key.clone();
+                entry.latest_ended_at_ms = record.ended_at_ms;
+            }
         }
         views.push(TranscriptRecordView {
             id: record.id.clone(),
@@ -628,15 +1003,16 @@ pub fn build_snapshot(
             local_date_key: record.local_date_key.clone(),
             utc_offset_minutes: record.utc_offset_minutes,
             application_key: record.application_key.clone(),
+            identity_hash,
             application_name: record.application_name.clone(),
             text: record.original_transcript.clone(),
         });
     }
-    let text_sessions: BTreeSet<&str> = records
+    let text_sessions: BTreeSet<&str> = allowed_records
         .iter()
         .map(|record| record.session_id.as_str())
         .collect();
-    let orphan_recordings: Vec<&TranscriptRecordingView> = recordings
+    let orphan_recordings: Vec<&TranscriptRecordingView> = allowed_recordings
         .iter()
         .filter(|recording| !text_sessions.contains(recording.session_id.as_str()))
         .collect();
@@ -644,33 +1020,28 @@ pub fn build_snapshot(
         if recording.ended_at_ms >= now_ms.saturating_sub(sayall_core::RECENT_WINDOW_MS) {
             recent_count += 1;
         }
-        let key = recording
-            .application_key
-            .clone()
-            .unwrap_or_else(|| UNKNOWN_APPLICATION_KEY.to_owned());
-        let name = recording
-            .application_name
-            .clone()
-            .unwrap_or_else(|| UNKNOWN_APPLICATION_NAME.to_owned());
-        let entry =
-            applications
-                .entry(key.clone())
-                .or_insert_with(|| TranscriptApplicationSummary {
-                    key,
-                    name: name.clone(),
-                    count: 0,
-                    latest_ended_at_ms: i64::MIN,
-                    icon_data_url: None,
-                });
+        let Some(identity_hash) = recording.identity_hash.as_deref() else {
+            continue;
+        };
+        let Some(entry) = applications.get_mut(identity_hash) else {
+            continue;
+        };
         entry.count += 1;
         if recording.ended_at_ms >= entry.latest_ended_at_ms {
-            if name != UNKNOWN_APPLICATION_NAME {
-                entry.name = name;
+            if let Some(name) = recording
+                .application_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+            {
+                entry.name = name.to_owned();
+            }
+            if let Some(key) = recording.application_key.as_deref() {
+                entry.key = key.to_owned();
             }
             entry.latest_ended_at_ms = recording.ended_at_ms;
         }
     }
-    let total_count = records.len() as u64 + orphan_recordings.len() as u64;
+    let total_count = allowed_records.len() as u64 + orphan_recordings.len() as u64;
     let mut applications: Vec<_> = applications.into_values().collect();
     applications.sort_by(|left, right| {
         right
@@ -683,7 +1054,7 @@ pub fn build_snapshot(
         audio_enabled,
         applications,
         records: views,
-        recordings,
+        recordings: allowed_recordings,
         total_count,
         recent_count,
         archive_error,
@@ -769,7 +1140,8 @@ pub fn default_move_to_recycle_bin(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use sayall_core::transcripts::{
-        application_key, CAPTURE_METHOD_VERSION, TRANSCRIPT_SCHEMA_VERSION,
+        application_identity_hash, application_key, CAPTURE_METHOD_VERSION,
+        TRANSCRIPT_SCHEMA_VERSION,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -829,6 +1201,19 @@ mod tests {
                 fs::rename(path, &target).map_err(|error| error.to_string())
             }),
         )
+    }
+
+    fn allowed_for(application_key: &str, name: &str) -> AllowedTranscriptApplication {
+        let identity_hash = application_key_identity_hash(application_key)
+            .expect("测试应用键需带 16 位身份哈希")
+            .to_owned();
+        AllowedTranscriptApplication {
+            identity_hash: identity_hash.clone(),
+            name: name.to_owned(),
+            application_key: application_key.to_owned(),
+            identity_hashes: vec![identity_hash],
+            aumid: None,
+        }
     }
 
     #[test]
@@ -908,7 +1293,12 @@ mod tests {
             .append(record("id-2", "第二条", &wechat, "2026-10-25"))
             .unwrap();
 
-        assert!(store.delete_application(&chrome).unwrap());
+        let chrome_identity = application_key_identity_hash(&chrome)
+            .expect("valid identity hash")
+            .to_owned();
+        assert!(store
+            .delete_application_identity(&[chrome_identity])
+            .unwrap());
         assert_eq!(store.load_all().unwrap().len(), 1);
         assert!(store.delete_all().unwrap());
         assert!(store.load_all().unwrap().is_empty());
@@ -920,7 +1310,9 @@ mod tests {
         let root = TempRoot::new("unsafe");
         let trash = root.path.join("trash");
         let store = store(&root, &trash);
-        assert!(store.delete_application("../escape").is_err());
+        assert!(store
+            .delete_application_identity(&["../escape".to_owned()])
+            .is_err());
         assert!(store
             .append(record("id-1", "第一条", "../escape", "2026-10-25"))
             .is_err());
@@ -932,6 +1324,110 @@ mod tests {
         let trash = root.path.join("trash");
         let store = store(&root, &trash);
         let chrome = application_key("chrome.exe", "Chrome");
+        let notepad = application_key("notepad.exe", "记事本");
+        store
+            .append(record("id-1", "第一条", &chrome, "2026-10-25"))
+            .unwrap();
+        store
+            .append(record("id-2", "第二条", &notepad, "2026-10-25"))
+            .unwrap();
+        let allowed = [
+            allowed_for(&chrome, "Chrome"),
+            allowed_for(&notepad, "记事本"),
+        ];
+        let snapshot = store.snapshot(true, false, &allowed);
+        assert!(snapshot.enabled);
+        assert_eq!(snapshot.total_count, 2);
+        assert_eq!(snapshot.applications.len(), 2);
+        assert_eq!(snapshot.records.len(), 2);
+
+        // 未在允许列表里的旧归档不显示；关闭开关时也不显示任何记录。
+        let hidden = store.snapshot(true, false, &allowed[..1]);
+        assert_eq!(hidden.total_count, 1);
+        assert_eq!(hidden.applications.len(), 1);
+        assert_eq!(
+            hidden.applications[0].identity_hash,
+            allowed[0].identity_hash
+        );
+        let off = store.snapshot(false, false, &allowed);
+        assert_eq!(off.total_count, 0);
+        assert!(off.records.is_empty());
+        assert_eq!(off.applications.len(), 2);
+        assert_eq!(off.applications[0].count, 0);
+    }
+
+    #[test]
+    fn snapshot_cache_detects_external_file_restore_without_invalidation() {
+        let root = TempRoot::new("external-restore");
+        let trash = root.path.join("trash");
+        let store = store(&root, &trash);
+        let chrome = application_key("chrome.exe", "Chrome");
+        store
+            .append(record("id-1", "第一条", &chrome, "2026-10-25"))
+            .unwrap();
+        let allowed = [allowed_for(&chrome, "Chrome")];
+        assert_eq!(store.snapshot(true, false, &allowed).records.len(), 1);
+        assert_eq!(store.snapshot(true, false, &allowed).records.len(), 1);
+
+        let day_file = store.root().join(&chrome).join("2026-10-25.json");
+        let recycle_backup = root.path.join("recycle-2026-10-25.json");
+        fs::rename(&day_file, &recycle_backup).unwrap();
+        let removed = store.snapshot(true, false, &allowed);
+        assert_eq!(removed.records.len(), 0);
+
+        fs::rename(&recycle_backup, &day_file).unwrap();
+        let restored = store.snapshot(true, false, &allowed);
+        assert_eq!(restored.records.len(), 1);
+        assert_eq!(restored.records[0].text, "第一条");
+    }
+
+    #[test]
+    fn snapshot_cache_detects_external_recording_restore_without_invalidation() {
+        let root = TempRoot::new("external-recording-restore");
+        let trash = root.path.join("trash");
+        let store = store(&root, &trash);
+        let chrome = application_key("chrome.exe", "Chrome");
+        let session_id = "11111111-2222-3333-4444-555555555555";
+        let audio_dir = store.audio_root().join(session_id);
+        fs::create_dir_all(&audio_dir).unwrap();
+        let manifest = RecordingManifest {
+            schema_version: 1,
+            session_id: session_id.to_owned(),
+            started_at_ms: 1_000,
+            ended_at_ms: 2_000,
+            local_date_key: "2026-10-25".to_owned(),
+            utc_offset_minutes: 480,
+            application_key: Some(chrome.clone()),
+            application_name: Some("Chrome".to_owned()),
+            duration_ms: 1_000,
+            byte_count: 3_200,
+            format: "wav-pcm-s16le".to_owned(),
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        fs::write(
+            audio_dir.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(audio_dir.join("original.wav"), vec![0u8; 3_200]).unwrap();
+        let allowed = [allowed_for(&chrome, "Chrome")];
+        assert_eq!(store.snapshot(true, true, &allowed).recordings.len(), 1);
+
+        let recycle_backup = root.path.join("recycle-audio");
+        fs::rename(&audio_dir, &recycle_backup).unwrap();
+        assert_eq!(store.snapshot(true, true, &allowed).recordings.len(), 0);
+
+        fs::rename(&recycle_backup, &audio_dir).unwrap();
+        assert_eq!(store.snapshot(true, true, &allowed).recordings.len(), 1);
+    }
+
+    #[test]
+    fn snapshot_hides_restricted_applications_even_if_listed() {
+        let root = TempRoot::new("restricted-allowed");
+        let trash = root.path.join("trash");
+        let store = store(&root, &trash);
+        let chrome = application_key("chrome.exe", "Chrome");
         let wechat = application_key("weixin.exe", "微信");
         store
             .append(record("id-1", "第一条", &chrome, "2026-10-25"))
@@ -939,11 +1435,46 @@ mod tests {
         store
             .append(record("id-2", "第二条", &wechat, "2026-10-25"))
             .unwrap();
-        let snapshot = store.snapshot(true, false);
-        assert!(snapshot.enabled);
-        assert_eq!(snapshot.total_count, 2);
+        let allowed = [
+            allowed_for(&chrome, "Chrome"),
+            allowed_for(&wechat, "微信"),
+            allowed_for(&application_key("workbuddy.exe", "WorkBuddy"), "WorkBuddy"),
+        ];
+        let snapshot = store.snapshot(true, false, &allowed);
+        assert_eq!(snapshot.total_count, 1);
+        assert_eq!(snapshot.records.len(), 1);
+        assert_eq!(snapshot.applications.len(), 1);
+        assert_eq!(snapshot.applications[0].name, "Chrome");
+        assert!(!snapshot
+            .records
+            .iter()
+            .any(|item| item.application_key == wechat));
+    }
+
+    #[test]
+    fn snapshot_keeps_zero_record_allowed_applications() {
+        let root = TempRoot::new("zero-record-allowed");
+        let trash = root.path.join("trash");
+        let store = store(&root, &trash);
+        let chrome = application_key("chrome.exe", "Chrome");
+        store
+            .append(record("id-1", "第一条", &chrome, "2026-10-25"))
+            .unwrap();
+        let notepad = application_key("notepad.exe", "记事本");
+        let allowed = [
+            allowed_for(&chrome, "Chrome"),
+            allowed_for(&notepad, "记事本"),
+        ];
+        let snapshot = store.snapshot(true, false, &allowed);
+        assert_eq!(snapshot.total_count, 1);
         assert_eq!(snapshot.applications.len(), 2);
-        assert_eq!(snapshot.records.len(), 2);
+        let notepad_entry = snapshot
+            .applications
+            .iter()
+            .find(|application| application.name == "记事本")
+            .expect("zero-record allowed app");
+        assert_eq!(notepad_entry.count, 0);
+        assert_eq!(notepad_entry.key, notepad);
     }
 
     #[test]
@@ -958,7 +1489,7 @@ mod tests {
         store.write_icon(&chrome, b"fake-png").unwrap();
         assert!(store.icon_path(&chrome).is_file());
 
-        let snapshot = store.snapshot(true, false);
+        let snapshot = store.snapshot(true, false, &[allowed_for(&chrome, "Chrome")]);
         assert_eq!(
             snapshot.applications[0].icon_data_url.as_deref(),
             Some("data:image/png;base64,ZmFrZS1wbmc=")
@@ -981,7 +1512,7 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         fs::write(directory.join(format!("{key}.png")), b"legacy-broken-icon").unwrap();
 
-        let snapshot = store.snapshot(true, false);
+        let snapshot = store.snapshot(true, false, &[allowed_for(&key, "LegacyIconTest")]);
         assert_eq!(snapshot.applications[0].icon_data_url, None);
     }
 
@@ -1009,7 +1540,7 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         fs::write(directory.join(format!("{key}.png")), COLORFUL_ICON_PNG).unwrap();
 
-        let snapshot = store.snapshot(true, false);
+        let snapshot = store.snapshot(true, false, &[allowed_for(&key, "LegacyIconGood")]);
         let icon = snapshot.applications[0]
             .icon_data_url
             .as_deref()
@@ -1025,6 +1556,7 @@ mod tests {
         let trash = root.path.join("trash");
         let store = store(&root, &trash);
         let session_id = "123e4567-e89b-12d3-a456-426614174000";
+        let chrome = application_key("chrome.exe", "Chrome");
         let directory = store.audio_root().join(session_id);
         fs::create_dir_all(&directory).unwrap();
         fs::write(directory.join("original.wav"), vec![0u8; 100]).unwrap();
@@ -1035,8 +1567,8 @@ mod tests {
             ended_at_ms: 2_000,
             local_date_key: "2026-10-25".to_owned(),
             utc_offset_minutes: 480,
-            application_key: None,
-            application_name: None,
+            application_key: Some(chrome.clone()),
+            application_name: Some("Chrome".to_owned()),
             duration_ms: 1_000,
             byte_count: 3_244,
             format: "wav-pcm-s16le".to_owned(),
@@ -1052,10 +1584,14 @@ mod tests {
         assert!(store.load_recordings().is_empty());
         fs::write(directory.join("original.wav"), vec![0u8; 3_244]).unwrap();
 
-        let snapshot = store.snapshot(true, true);
+        let snapshot = store.snapshot(true, true, &[allowed_for(&chrome, "Chrome")]);
         assert!(snapshot.audio_enabled);
         assert_eq!(snapshot.recordings.len(), 1);
         assert_eq!(snapshot.recordings[0].session_id, session_id);
+        assert_eq!(
+            snapshot.recordings[0].identity_hash.as_deref(),
+            Some(application_key_identity_hash(&chrome).expect("valid identity hash"))
+        );
         assert_eq!(store.read_recording(session_id).unwrap().len(), 3_244);
 
         let exported = root.path.join("export.wav");
@@ -1100,41 +1636,41 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_includes_recording_only_entries_and_applications() {
+    fn snapshot_includes_recording_only_entries_and_hides_unallowed_or_unknown() {
         let root = TempRoot::new("recording-only-snapshot");
         let trash = root.path.join("trash");
         let store = store(&root, &trash);
         let now = current_time_millis();
-        let wechat = "123e4567-e89b-12d3-a456-426614174010";
+        let notepad_session = "123e4567-e89b-12d3-a456-426614174010";
         let unknown = "123e4567-e89b-12d3-a456-426614174011";
-        write_test_recording(&store, wechat, now - 1_000, Some("WeChat-1"), Some("微信"));
+        let notepad_key = application_key("notepad.exe", "记事本");
+        write_test_recording(
+            &store,
+            notepad_session,
+            now - 1_000,
+            Some(&notepad_key),
+            Some("记事本"),
+        );
         write_test_recording(&store, unknown, now - 2_000, None, None);
 
-        let snapshot = store.snapshot(true, true);
-        assert_eq!(snapshot.recordings.len(), 2);
-        assert_eq!(snapshot.total_count, 2);
-        assert_eq!(snapshot.recent_count, 2);
-        let wechat_app = snapshot
+        let snapshot = store.snapshot(true, true, &[allowed_for(&notepad_key, "记事本")]);
+        assert_eq!(snapshot.recordings.len(), 1);
+        assert_eq!(snapshot.total_count, 1);
+        assert_eq!(snapshot.recent_count, 1);
+        let notepad_app = snapshot
             .applications
             .iter()
-            .find(|application| application.key == "WeChat-1")
-            .expect("wechat app");
-        assert_eq!(wechat_app.name, "微信");
-        assert_eq!(wechat_app.count, 1);
-        let unknown_app = snapshot
-            .applications
-            .iter()
-            .find(|application| application.key == UNKNOWN_APPLICATION_KEY)
-            .expect("unknown app");
-        assert_eq!(unknown_app.name, UNKNOWN_APPLICATION_NAME);
-        assert_eq!(unknown_app.count, 1);
+            .find(|application| application.key == notepad_key)
+            .expect("notepad app");
+        assert_eq!(notepad_app.name, "记事本");
+        assert_eq!(notepad_app.count, 1);
         let view = snapshot
             .recordings
             .iter()
-            .find(|recording| recording.session_id == wechat)
-            .expect("wechat recording");
-        assert_eq!(view.application_key.as_deref(), Some("WeChat-1"));
-        assert_eq!(view.application_name.as_deref(), Some("微信"));
+            .find(|recording| recording.session_id == notepad_session)
+            .expect("notepad recording");
+        assert_eq!(view.application_key.as_deref(), Some(notepad_key.as_str()));
+        assert_eq!(view.application_name.as_deref(), Some("记事本"));
         assert_eq!(view.local_date_key, "2026-10-26");
         assert_eq!(view.ended_at_ms, now - 1_000);
     }
@@ -1147,12 +1683,65 @@ mod tests {
         let now = current_time_millis();
         let wechat = "123e4567-e89b-12d3-a456-426614174012";
         let unknown = "123e4567-e89b-12d3-a456-426614174013";
-        write_test_recording(&store, wechat, now - 1_000, Some("WeChat-1"), Some("微信"));
+        let wechat_key = application_key("weixin.exe", "Weixin");
+        write_test_recording(&store, wechat, now - 1_000, Some(&wechat_key), Some("微信"));
         write_test_recording(&store, unknown, now - 2_000, None, None);
 
-        assert!(store.delete_application("WeChat-1").unwrap());
+        let wechat_identity = application_key_identity_hash(&wechat_key)
+            .expect("valid identity hash")
+            .to_owned();
+        assert!(store
+            .delete_application_identity(&[wechat_identity])
+            .unwrap());
         assert!(!store.audio_root().join(wechat).exists());
         assert!(store.audio_root().join(unknown).exists());
+    }
+
+    #[test]
+    fn deleting_allowed_application_identity_removes_text_and_audio_together() {
+        let root = TempRoot::new("delete-identity-app");
+        let trash = root.path.join("trash");
+        let store = store(&root, &trash);
+        let chrome = application_key("chrome.exe", "Chrome");
+        let notepad = application_key("notepad.exe", "记事本");
+        let identity_hash = application_key_identity_hash(&chrome)
+            .expect("valid identity hash")
+            .to_owned();
+        let chrome_session = "123e4567-e89b-12d3-a456-426614174020";
+        let mut item = record("id-chrome", "Chrome 记录", &chrome, "2026-10-25");
+        item.session_id = chrome_session.to_owned();
+        store.append(item).unwrap();
+        store
+            .append(record("id-notepad", "记事本记录", &notepad, "2026-10-25"))
+            .unwrap();
+        let now = current_time_millis();
+        write_test_recording(
+            &store,
+            chrome_session,
+            now - 1_000,
+            Some(&chrome),
+            Some("Chrome"),
+        );
+        write_test_recording(
+            &store,
+            "123e4567-e89b-12d3-a456-426614174021",
+            now - 2_000,
+            Some(&chrome),
+            Some("Chrome"),
+        );
+
+        assert!(store.delete_application_identity(&[identity_hash]).unwrap());
+        let remaining = store.load_all().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].application_key, notepad);
+        assert!(!store.audio_root().join(chrome_session).exists());
+        assert!(!store
+            .audio_root()
+            .join("123e4567-e89b-12d3-a456-426614174021")
+            .exists());
+        assert!(store
+            .delete_application_identity(&["not-a-hash".to_owned()])
+            .is_err());
     }
 
     #[test]
@@ -1196,8 +1785,16 @@ mod tests {
 
     #[test]
     fn snapshot_keeps_text_out_of_application_name_and_limits_are_applied() {
-        let records = vec![record("id-1", "只有正文", "chrome-1", "2026-10-25")];
-        let snapshot = build_snapshot(false, false, records, Vec::new(), None);
+        let key = application_key("chrome.exe", "Chrome");
+        let records = vec![record("id-1", "只有正文", &key, "2026-10-25")];
+        let snapshot = build_snapshot(
+            true,
+            false,
+            records,
+            Vec::new(),
+            &[allowed_for(&key, "Chrome")],
+            None,
+        );
         assert_eq!(snapshot.applications[0].name, "Chrome");
         assert_eq!(snapshot.records[0].text, "只有正文");
         assert!(sayall_core::MAX_TRANSCRIPT_CHARS > 0);
@@ -1218,12 +1815,71 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_maps_alias_identity_hashes_into_the_allowed_application() {
+        let root = TempRoot::new("alias-identity");
+        let trash = root.path.join("trash");
+        let store = store(&root, &trash);
+        let legacy_key = application_key("chrome.exe", "Chrome");
+        let legacy_identity = application_key_identity_hash(&legacy_key)
+            .expect("legacy identity hash")
+            .to_owned();
+        let primary_identity = application_identity_hash("Chrome");
+        let allowed = AllowedTranscriptApplication {
+            identity_hash: primary_identity.clone(),
+            name: "Chrome 浏览器".to_owned(),
+            application_key: application_key("Chrome", "Chrome"),
+            identity_hashes: vec![primary_identity.clone(), legacy_identity.clone()],
+            aumid: Some("Chrome".to_owned()),
+        };
+        store
+            .append(record("id-1", "旧 Chrome 记录", &legacy_key, "2026-10-25"))
+            .unwrap();
+
+        let snapshot = store.snapshot(true, false, &[allowed]);
+        assert_eq!(snapshot.total_count, 1);
+        assert_eq!(snapshot.records.len(), 1);
+        assert_eq!(snapshot.records[0].identity_hash, primary_identity);
+        assert_eq!(snapshot.applications.len(), 1);
+        assert_eq!(snapshot.applications[0].identity_hash, primary_identity);
+        assert_eq!(snapshot.applications[0].count, 1);
+        assert_eq!(snapshot.applications[0].key, legacy_key);
+
+        // 移除 App 时按主身份 + 别名一起删除历史归档。
+        assert!(store
+            .delete_application_identity(&[primary_identity, legacy_identity])
+            .unwrap());
+        assert!(store.load_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn snapshot_skips_archive_scan_when_disabled_or_without_allowed_apps() {
+        let root = TempRoot::new("skip-archive-scan");
+        let store = TranscriptStore::new(root.path.join("v1"));
+        // 归档根故意放成普通文件：如果进扫描会得到 archive_error。
+        fs::write(store.root(), b"not a directory").unwrap();
+        let allowed = allowed_for(&application_key("chrome.exe", "Chrome"), "Chrome");
+
+        let disabled_empty = store.snapshot(false, false, &[]);
+        assert!(disabled_empty.archive_error.is_none());
+        assert_eq!(disabled_empty.total_count, 0);
+        let disabled_allowed = store.snapshot(false, false, &[allowed.clone()]);
+        assert!(disabled_allowed.archive_error.is_none());
+        assert_eq!(disabled_allowed.applications.len(), 1);
+        assert_eq!(disabled_allowed.applications[0].count, 0);
+        let enabled_no_allowed = store.snapshot(true, false, &[]);
+        assert!(enabled_no_allowed.archive_error.is_none());
+        assert_eq!(enabled_no_allowed.total_count, 0);
+        assert!(enabled_no_allowed.applications.is_empty());
+    }
+
+    #[test]
     fn snapshot_error_is_reported_without_dropping_the_page() {
         let snapshot = build_snapshot(
             true,
             false,
             Vec::new(),
             Vec::new(),
+            &[],
             Some("read failed".to_owned()),
         );
         assert!(snapshot.enabled);

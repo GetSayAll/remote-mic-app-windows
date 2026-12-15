@@ -68,6 +68,7 @@ export default {
   "搜索应用": "Search apps",
   "重新扫描": "Scan Again",
   "正在扫描…": "Scanning…",
+  "正在检查应用…": "Checking app…",
   "未找到匹配的应用": "No matching apps found",
   "已添加": "Added",
   "选择程序或快捷方式": "Choose a program or shortcut",

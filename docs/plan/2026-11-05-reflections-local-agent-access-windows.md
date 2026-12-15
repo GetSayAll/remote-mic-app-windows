@@ -1,7 +1,12 @@
 # Windows「回眸 · 本地 Agent 访问」实施计划（对齐 Mac）
 
+> **2026-12-15 已下线**：对齐 Mac PR #1369，回眸页不再提供本地 Agent 访问入口、授权、
+> 客户端配置写入或凭据复制；`sayall-mcp.exe` 只保留墓碑（只返回「此 MCP 已经下线，
+> 请删除 sayall_history 配置」，不读取历史、授权、客户端配置或任何用户文件）。
+> 本文档仅作历史实现记录保留。回眸当前行为见 `docs/product/reflections.md`。
+
 - 日期：2026-11-05
-- 状态：**M1 / M2 已实现并验证；M3 只差三个客户端的真机连接；M4 未出包**。证据见文末「实施记录」。
+- 状态：**已退役（2026-12-15）**。M1 / M2 已实现并验证；M3 只差三个客户端的真机连接；M4 未出包。证据见文末「实施记录」。
 - 参考实现：Mac 仓库 `D:\SayAll\src\GetSayAll\remote-mic-app`（只参考行为与数据边界，不复制 Swift 源码）
   - 界面：`Sources/RemoteMic/TranscriptAgentAccessSection.swift`（358 行）
   - 状态：`Sources/RemoteMic/TranscriptAgentAccessModel.swift`（364 行）
