@@ -45,8 +45,8 @@ const MAX_FOCUS_ID_CHARS: usize = 256;
 /// 图标缓存与回眸界面统一使用的像素边长。
 const APPLICATION_ICON_PIXELS: i32 = 64;
 
-/// 不应记录文字的语义词。比「聚焦输入框」的排除词更严格：搜索框、地址栏、
-/// 设置类输入区域一律不记录，避免把用户搜索词/密码/配置写进回眸。
+/// 不应记录文字的语义词。密码、凭据、设置类输入区域不记录，避免把用户密码或配置写进回眸；
+/// 浏览器地址栏与搜索框由产品明确允许记录，不再列入排除词。
 const UNSAFE_TERMS: &[&str] = &[
     "password",
     "passcode",
@@ -55,11 +55,6 @@ const UNSAFE_TERMS: &[&str] = &[
     "apikey",
     "token",
     "credit card",
-    "search",
-    "find",
-    "filter",
-    "address bar",
-    "omnibox",
     "settings",
     "preferences",
     "command palette",
@@ -69,10 +64,6 @@ const UNSAFE_TERMS: &[&str] = &[
     "密钥",
     "令牌",
     "信用卡",
-    "搜索",
-    "查找",
-    "筛选",
-    "地址",
     "设置",
     "偏好",
     "命令面板",
@@ -1456,11 +1447,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unsafe_terms_cover_password_and_search() {
+    fn unsafe_terms_cover_password_and_settings_but_allow_search_and_address() {
         let terms = UNSAFE_TERMS.join(" ");
         assert!(terms.contains("密码"));
-        assert!(terms.contains("search"));
-        assert!(terms.contains("地址"));
+        assert!(terms.contains("password"));
+        assert!(terms.contains("设置"));
+        assert!(terms.contains("settings"));
+        assert!(!terms.contains("搜索"));
+        assert!(!terms.contains("search"));
+        assert!(!terms.contains("地址"));
+        assert!(!terms.contains("address bar"));
     }
 
     #[test]
