@@ -90,6 +90,24 @@
   --toggle-thumb: #ffffff;
   --toggle-shadow: rgba(20, 25, 40, 0.25);
   --pressed-ring: rgba(239, 148, 32, 0.55);
+  /* 回眸页对齐 Mac 截图的中性浅色材质：白底 + 浅灰卡片 + 灰色图标/胶囊按钮。 */
+  --reflections-canvas: #ffffff;
+  --reflections-card: #f8f8f8;
+  --reflections-card-border: transparent;
+  --reflections-primary: #111111;
+  --reflections-secondary: #767676;
+  --reflections-tertiary: #a0a0a0;
+  --reflections-icon: #b4b4b4;
+  --reflections-warning: #f38d24;
+  --reflections-control-bg: #dedede;
+  --reflections-control-bg-hover: #d2d2d2;
+  --reflections-control-text: #333333;
+  --reflections-divider: #e8e8e8;
+  --reflections-header-divider: #e9e9e9;
+  --reflections-dialog: #ffffff;
+  --reflections-dialog-border: rgba(0, 0, 0, 0.06);
+  --reflections-backdrop: rgba(0, 0, 0, 0.22);
+  --reflections-red: #ff383d;
 }
 
 html[data-theme="dark"] {
@@ -157,6 +175,23 @@ html[data-theme="dark"] {
   --toggle-thumb: #f3f4f7;
   --toggle-shadow: rgba(0, 0, 0, 0.35);
   --pressed-ring: rgba(255, 171, 79, 0.68);
+  --reflections-canvas: var(--surface-canvas);
+  --reflections-card: rgba(35, 37, 44, 0.94);
+  --reflections-card-border: var(--border);
+  --reflections-primary: #f1f2f6;
+  --reflections-secondary: #b5b9c4;
+  --reflections-tertiary: #8b8f9a;
+  --reflections-icon: #8b8f9a;
+  --reflections-warning: #f0b766;
+  --reflections-control-bg: #3a3c45;
+  --reflections-control-bg-hover: #474a55;
+  --reflections-control-text: #e6e8ee;
+  --reflections-divider: #343640;
+  --reflections-header-divider: #2c2e36;
+  --reflections-dialog: #23252c;
+  --reflections-dialog-border: var(--border);
+  --reflections-backdrop: rgba(0, 0, 0, 0.55);
+  --reflections-red: var(--delete-text);
 }
 
 * { box-sizing: border-box; }
@@ -319,6 +354,8 @@ nav { display: grid; gap: 4px; }
 .content::-webkit-scrollbar { display: none; }
 /* 按键页自己管理内部滚动；外层再滚会把固定页头推出视口并留下底部空白。 */
 .content:has(.buttons-page.mapping-page) { overflow: hidden; }
+/* 回眸页与 Mac 截图一致使用纯白页面底，卡片采用浅灰材质。 */
+.content:has(.reflections-page) { background: var(--reflections-canvas); }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
 /* 全应用隐藏滚动条（仍可滚动）：WebView2 的经典滚动条在卡片里很显眼。 */
 * { scrollbar-width: none; }

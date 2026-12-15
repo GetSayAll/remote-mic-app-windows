@@ -25,6 +25,8 @@ const bridge = vi.hoisted(() => ({
   subscribeTranscriptCaptured: vi.fn(),
   subscribeTranscriptRecordingFinished: vi.fn(),
   scanRegisteredApps: vi.fn(),
+  scanTranscriptRegisteredApps: vi.fn(),
+  validateTranscriptAllowedApplication: vi.fn(),
   pickCustomApp: vi.fn(),
   getApplicationIcon: vi.fn(),
 }));
@@ -144,6 +146,10 @@ describe("reflections page", () => {
     bridge.subscribeTranscriptRecordingFinished.mockResolvedValue(() => undefined);
     bridge.scanRegisteredApps.mockReset();
     bridge.scanRegisteredApps.mockResolvedValue([]);
+    bridge.scanTranscriptRegisteredApps.mockReset();
+    bridge.scanTranscriptRegisteredApps.mockResolvedValue([]);
+    bridge.validateTranscriptAllowedApplication.mockReset();
+    bridge.validateTranscriptAllowedApplication.mockResolvedValue(undefined);
     bridge.pickCustomApp.mockReset();
     bridge.pickCustomApp.mockResolvedValue(null);
     bridge.getApplicationIcon.mockReset();
@@ -622,7 +628,7 @@ describe("reflections page", () => {
   });
 
   it("confirms before opening the app picker and adds an allowed app", async () => {
-    bridge.scanRegisteredApps.mockResolvedValue([
+    bridge.scanTranscriptRegisteredApps.mockResolvedValue([
       { name: "记事本", path: "C:\\Windows\\System32\\notepad.exe" },
     ]);
     const wrapper = mount(ReflectionsPage);
@@ -645,6 +651,8 @@ describe("reflections page", () => {
 
     const picker = wrapper.find(".registered-apps-dialog");
     expect(picker.exists()).toBe(true);
+    expect(bridge.scanTranscriptRegisteredApps).toHaveBeenCalled();
+    expect(bridge.scanRegisteredApps).not.toHaveBeenCalled();
     const row = wrapper.find(".picker-row input[type=radio]");
     await row.setValue(true);
     await flushPromises();
@@ -660,6 +668,45 @@ describe("reflections page", () => {
       "C:\\Windows\\System32\\notepad.exe",
     );
     expect(wrapper.find(".registered-apps-dialog").exists()).toBe(false);
+  });
+
+  it("shows a translated error when a restricted app cannot be added", async () => {
+    bridge.scanTranscriptRegisteredApps.mockResolvedValue([
+      { name: "微信", path: "shell:AppsFolder\\Tencent.WeChat" },
+    ]);
+    bridge.addTranscriptAllowedApplication.mockRejectedValueOnce(
+      "回眸不支持记录这个应用，请选择其他应用。",
+    );
+    const wrapper = mount(ReflectionsPage);
+    await flushPromises();
+
+    const addButton = wrapper
+      .findAll("button")
+      .find((button) => button.text().trim() === "添加 App");
+    await addButton!.trigger("click");
+    await flushPromises();
+    const continueButton = wrapper
+      .findAll("dialog button")
+      .find((button) => button.text() === "继续添加");
+    await continueButton!.trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    const picker = wrapper.find(".registered-apps-dialog");
+    await picker.get('input[type="radio"]').setValue(true);
+    await flushPromises();
+    const confirm = wrapper
+      .findAll(".registered-apps-dialog button")
+      .find((button) => button.text().trim() === "添加应用");
+    await confirm!.trigger("click");
+    await flushPromises();
+
+    expect(bridge.addTranscriptAllowedApplication).toHaveBeenCalledWith(
+      "微信",
+      "shell:AppsFolder\\Tencent.WeChat",
+    );
+    expect(wrapper.text()).toContain("回眸不支持记录这个应用，请选择其他应用。");
+    expect(wrapper.find(".registered-apps-dialog").exists()).toBe(true);
   });
 
   it("removes an allowed app after confirmation and deletes its history", async () => {

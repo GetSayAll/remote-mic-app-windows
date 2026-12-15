@@ -3135,6 +3135,28 @@ async fn scan_registered_apps() -> Result<Vec<sayall_windows::app_launcher::Cust
         .map_err(|error| format!("应用扫描任务失败：{error}"))?
 }
 
+/// 回眸专用的应用扫描：过滤掉微信、WorkBuddy、QQ、腾讯系等受限应用。
+#[tauri::command]
+async fn scan_transcript_registered_apps(
+) -> Result<Vec<sayall_windows::app_launcher::CustomAppPick>, String> {
+    tauri::async_runtime::spawn_blocking(
+        sayall_windows::registered_apps::scan_transcript_registered_apps,
+    )
+    .await
+    .map_err(|error| format!("应用扫描任务失败：{error}"))?
+}
+
+/// 手动选择程序后先校验能否用于回眸，受限应用在选中前就被拒绝。
+#[tauri::command]
+async fn validate_transcript_allowed_application(name: String, path: String) -> Result<(), String> {
+    let resolve_name = name.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        sayall_windows::resolve_transcript_application(&path, &resolve_name).map(|_| ())
+    })
+    .await
+    .map_err(|_| "识别应用任务失败，请稍后重试".to_owned())?
+}
+
 #[tauri::command]
 fn get_button_mapping_snapshot(
     state: tauri::State<'_, AppState>,
@@ -3711,11 +3733,25 @@ async fn add_transcript_allowed_application(
     let settings = state.settings.clone();
     let transcript_store = Arc::clone(&state.transcripts);
     let resolve_name = name.clone();
-    let resolved = tauri::async_runtime::spawn_blocking(move || {
+    let resolved = match tauri::async_runtime::spawn_blocking(move || {
         sayall_windows::resolve_transcript_application(&path, &resolve_name)
     })
     .await
-    .map_err(|_| "识别应用任务失败，请稍后重试".to_owned())??;
+    {
+        Ok(Ok(resolved)) => resolved,
+        Ok(Err(error)) => {
+            let reason = if error.contains("回眸不支持记录这个应用") {
+                "excluded_application"
+            } else {
+                "resolve_failed"
+            };
+            sayall_windows::gatt_note(format!(
+                "transcript_settings action=add_allowed_application phase=completed result=failed reason={reason}"
+            ));
+            return Err(error);
+        }
+        Err(_) => return Err("识别应用任务失败，请稍后重试".to_owned()),
+    };
     let mut allowed = transcript_allowed_applications(&state);
     let entry = resolved.clone().into_allowed(&name);
     allowed.retain(|application| {
@@ -6199,6 +6235,8 @@ pub fn run() {
         get_application_icon,
         pick_custom_app,
         scan_registered_apps,
+        scan_transcript_registered_apps,
+        validate_transcript_allowed_application,
         get_button_mapping_snapshot,
         start_shortcut_capture,
         stop_shortcut_capture,
@@ -6369,6 +6407,8 @@ pub fn run() {
         get_application_icon,
         pick_custom_app,
         scan_registered_apps,
+        scan_transcript_registered_apps,
+        validate_transcript_allowed_application,
         get_button_mapping_snapshot,
         start_shortcut_capture,
         stop_shortcut_capture,

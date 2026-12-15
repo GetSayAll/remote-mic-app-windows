@@ -80,6 +80,8 @@ export default {
   "删除这个应用的回眸记录失败，请稍后重试。":
     "Could not delete this app's Reflections history. Try again later.",
   "添加应用失败，请稍后重试。": "Could not add the app. Try again later.",
+  "回眸不支持记录这个应用，请选择其他应用。":
+    "Reflections doesn't support recording this app. Choose another app.",
   "读取回眸记录失败：{error}": "Could not load Reflections: {error}",
   "重试": "Retry",
   "保存回眸设置失败，请稍后重试。":

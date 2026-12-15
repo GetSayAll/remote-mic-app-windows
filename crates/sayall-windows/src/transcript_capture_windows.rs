@@ -827,6 +827,31 @@ fn looks_packaged_internal_path(path: &str) -> bool {
     lower.contains("\\windowsapps\\") || lower.contains("\\windows\\systemapps\\")
 }
 
+/// 回眸拒绝添加/记录受限应用时的固定错误文案。
+pub const RESTRICTED_TRANSCRIPT_APPLICATION_ERROR: &str =
+    "回眸不支持记录这个应用，请选择其他应用。";
+
+fn transcript_path_stem(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Path::new(trimmed)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::to_owned)
+}
+
+fn ensure_transcript_application_allowed<'a>(
+    identifiers: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    if sayall_core::transcripts::has_excluded_transcript_identifier(identifiers) {
+        Err(RESTRICTED_TRANSCRIPT_APPLICATION_ERROR.to_owned())
+    } else {
+        Ok(())
+    }
+}
+
 /// 把应用选择器的目标（`shell:AppsFolder\<AUMID>` 或 `.exe`/`.lnk` 路径）解析成
 /// 允许列表条目。只读公开 Shell/进程信息，不读取应用私有数据。
 ///
@@ -915,6 +940,21 @@ pub fn resolve_transcript_application(
         if display_name.trim().is_empty() {
             return Err("无法识别这个应用，请重新选择。".to_owned());
         }
+        let mut identifiers: Vec<String> = vec![
+            aumid.clone(),
+            raw_key_name.clone(),
+            display_name.clone(),
+            fallback_name.to_owned(),
+        ];
+        for candidate in std::iter::once(primary_identity.as_str())
+            .chain(target_exe.as_deref())
+            .chain(running_exes.iter().map(String::as_str))
+        {
+            if let Some(stem) = transcript_path_stem(candidate) {
+                identifiers.push(stem);
+            }
+        }
+        ensure_transcript_application_allowed(identifiers.iter().map(String::as_str))?;
         return Ok(ResolvedTranscriptApplication {
             identity_hash,
             identity_hashes,
@@ -949,6 +989,20 @@ pub fn resolve_transcript_application(
         .map(|value| localized_application_name(&value))
         .unwrap_or_else(|| localized_application_name(&raw_key_name));
     let running_aumid = crate::app_launcher::running_process_aumid_for_executable(&executable_path);
+    let mut identifiers: Vec<String> = vec![
+        raw_key_name.clone(),
+        display_name.clone(),
+        fallback_name.to_owned(),
+    ];
+    for candidate in [target, executable_path.as_str()]
+        .into_iter()
+        .chain(running_aumid.as_deref())
+    {
+        if let Some(stem) = transcript_path_stem(candidate) {
+            identifiers.push(stem);
+        }
+    }
+    ensure_transcript_application_allowed(identifiers.iter().map(String::as_str))?;
     let primary_identity = running_aumid
         .clone()
         .unwrap_or_else(|| executable_path.clone());
@@ -1155,5 +1209,29 @@ mod tests {
         assert!(resolve_transcript_application("http://example.com/app.exe", "x").is_err());
         assert!(resolve_transcript_application(r"C:\no\such\dir\missing.exe", "x").is_err());
         assert!(resolve_transcript_application("plain-name", "x").is_err());
+    }
+
+    #[test]
+    fn rejects_restricted_application_targets() {
+        let directory =
+            std::env::temp_dir().join(format!("sayall-restricted-resolve-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("create temp dir");
+        for (file_name, display_name) in [
+            ("WeChat.exe", "微信"),
+            ("Weixin.exe", "微信"),
+            ("WorkBuddy.exe", "WorkBuddy"),
+            ("QQ.exe", "QQ"),
+        ] {
+            let path = directory.join(file_name);
+            std::fs::write(&path, b"MZ").expect("write placeholder");
+            let error = resolve_transcript_application(path.to_str().unwrap(), display_name)
+                .expect_err("restricted app must be rejected");
+            assert_eq!(error, RESTRICTED_TRANSCRIPT_APPLICATION_ERROR);
+            let _ = std::fs::remove_file(&path);
+        }
+        let _ = std::fs::remove_dir_all(&directory);
+        let tencent = resolve_transcript_application("shell:AppsFolder\\Tencent.WeChat", "微信")
+            .expect_err("restricted AppsFolder target must be rejected");
+        assert_eq!(tencent, RESTRICTED_TRANSCRIPT_APPLICATION_ERROR);
     }
 }

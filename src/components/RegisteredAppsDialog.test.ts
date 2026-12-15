@@ -2,10 +2,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { effectiveLanguage } from "../lib/language-state";
 import RegisteredAppsDialog from "./RegisteredAppsDialog.vue";
-import { getApplicationIcon, pickCustomApp, scanRegisteredApps } from "../lib/bridge";
+import {
+  getApplicationIcon,
+  pickCustomApp,
+  scanRegisteredApps,
+  scanTranscriptRegisteredApps,
+  validateTranscriptAllowedApplication,
+} from "../lib/bridge";
 
 vi.mock("../lib/bridge", () => ({
   scanRegisteredApps: vi.fn(),
+  scanTranscriptRegisteredApps: vi.fn(),
+  validateTranscriptAllowedApplication: vi.fn(),
   pickCustomApp: vi.fn(),
   getApplicationIcon: vi.fn(),
 }));
@@ -20,6 +28,10 @@ beforeEach(() => {
   effectiveLanguage.value = "zh-Hans";
   vi.mocked(scanRegisteredApps).mockReset();
   vi.mocked(scanRegisteredApps).mockResolvedValue(apps);
+  vi.mocked(scanTranscriptRegisteredApps).mockReset();
+  vi.mocked(scanTranscriptRegisteredApps).mockResolvedValue(apps);
+  vi.mocked(validateTranscriptAllowedApplication).mockReset();
+  vi.mocked(validateTranscriptAllowedApplication).mockResolvedValue(undefined);
   vi.mocked(pickCustomApp).mockReset();
   vi.mocked(pickCustomApp).mockResolvedValue(null);
   vi.mocked(getApplicationIcon).mockReset();
@@ -162,6 +174,39 @@ describe("registered app picker", () => {
     await flushPromises();
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
     expect(wrapper.findAll(".picker-row")).toHaveLength(3);
+    wrapper.unmount();
+  });
+
+  it("uses the transcript scan and rejects restricted manual picks", async () => {
+    const filtered = [{ name: "Notepad", path: "C:\\Windows\\System32\\notepad.exe" }];
+    vi.mocked(scanTranscriptRegisteredApps).mockResolvedValueOnce(filtered);
+    vi.mocked(pickCustomApp).mockResolvedValueOnce({
+      name: "微信",
+      path: "D:\\Apps\\Weixin\\Weixin.exe",
+    });
+    vi.mocked(validateTranscriptAllowedApplication).mockRejectedValueOnce(
+      "回眸不支持记录这个应用，请选择其他应用。",
+    );
+    const wrapper = mount(RegisteredAppsDialog, {
+      props: { knownApps: [], saving: false, saveError: null, scanMode: "transcript" },
+    });
+    await flushPromises();
+
+    expect(scanTranscriptRegisteredApps).toHaveBeenCalledOnce();
+    expect(scanRegisteredApps).not.toHaveBeenCalled();
+    expect(wrapper.findAll('input[type="radio"]')).toHaveLength(1);
+
+    await wrapper.get(".picker-program-pick").trigger("click");
+    await flushPromises();
+
+    expect(validateTranscriptAllowedApplication).toHaveBeenCalledWith(
+      "微信",
+      "D:\\Apps\\Weixin\\Weixin.exe",
+    );
+    expect(wrapper.get('[role="alert"]').text()).toContain(
+      "回眸不支持记录这个应用，请选择其他应用。",
+    );
+    expect(wrapper.get(".picker-selection").text()).toContain("还没有选择应用");
     wrapper.unmount();
   });
 

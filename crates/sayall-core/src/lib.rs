@@ -35,7 +35,8 @@ pub use statistics::{
 };
 pub use transcripts::{
     application_identity_hash, application_key, application_key_for_identity_hash,
-    application_key_identity_hash, continuous_insertion, is_local_date_key,
+    application_key_identity_hash, continuous_insertion, has_excluded_transcript_identifier,
+    is_excluded_transcript_application, is_excluded_transcript_identifier, is_local_date_key,
     is_safe_application_key, is_valid_application_identity_hash, read_archive,
     sanitize_allowed_transcript_applications, visible_records, TranscriptArchive,
     TranscriptDayFile, TranscriptRecord, TranscriptSource, TranscriptTextChange,

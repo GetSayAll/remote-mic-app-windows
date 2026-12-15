@@ -1083,14 +1083,17 @@ mod tests {
         let trash = root.path.join("trash");
         let store = store(&root, &trash);
         let chrome = application_key("chrome.exe", "Chrome");
-        let wechat = application_key("weixin.exe", "微信");
+        let notepad = application_key("notepad.exe", "记事本");
         store
             .append(record("id-1", "第一条", &chrome, "2026-10-25"))
             .unwrap();
         store
-            .append(record("id-2", "第二条", &wechat, "2026-10-25"))
+            .append(record("id-2", "第二条", &notepad, "2026-10-25"))
             .unwrap();
-        let allowed = [allowed_for(&chrome, "Chrome"), allowed_for(&wechat, "微信")];
+        let allowed = [
+            allowed_for(&chrome, "Chrome"),
+            allowed_for(&notepad, "记事本"),
+        ];
         let snapshot = store.snapshot(true, false, &allowed);
         assert!(snapshot.enabled);
         assert_eq!(snapshot.total_count, 2);
@@ -1113,6 +1116,35 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_hides_restricted_applications_even_if_listed() {
+        let root = TempRoot::new("restricted-allowed");
+        let trash = root.path.join("trash");
+        let store = store(&root, &trash);
+        let chrome = application_key("chrome.exe", "Chrome");
+        let wechat = application_key("weixin.exe", "微信");
+        store
+            .append(record("id-1", "第一条", &chrome, "2026-10-25"))
+            .unwrap();
+        store
+            .append(record("id-2", "第二条", &wechat, "2026-10-25"))
+            .unwrap();
+        let allowed = [
+            allowed_for(&chrome, "Chrome"),
+            allowed_for(&wechat, "微信"),
+            allowed_for(&application_key("workbuddy.exe", "WorkBuddy"), "WorkBuddy"),
+        ];
+        let snapshot = store.snapshot(true, false, &allowed);
+        assert_eq!(snapshot.total_count, 1);
+        assert_eq!(snapshot.records.len(), 1);
+        assert_eq!(snapshot.applications.len(), 1);
+        assert_eq!(snapshot.applications[0].name, "Chrome");
+        assert!(!snapshot
+            .records
+            .iter()
+            .any(|item| item.application_key == wechat));
+    }
+
+    #[test]
     fn snapshot_keeps_zero_record_allowed_applications() {
         let root = TempRoot::new("zero-record-allowed");
         let trash = root.path.join("trash");
@@ -1129,13 +1161,13 @@ mod tests {
         let snapshot = store.snapshot(true, false, &allowed);
         assert_eq!(snapshot.total_count, 1);
         assert_eq!(snapshot.applications.len(), 2);
-        let wechat_entry = snapshot
+        let notepad_entry = snapshot
             .applications
             .iter()
             .find(|application| application.name == "记事本")
             .expect("zero-record allowed app");
-        assert_eq!(wechat_entry.count, 0);
-        assert_eq!(wechat_entry.key, notepad);
+        assert_eq!(notepad_entry.count, 0);
+        assert_eq!(notepad_entry.key, notepad);
     }
 
     #[test]
@@ -1302,36 +1334,36 @@ mod tests {
         let trash = root.path.join("trash");
         let store = store(&root, &trash);
         let now = current_time_millis();
-        let wechat_session = "123e4567-e89b-12d3-a456-426614174010";
+        let notepad_session = "123e4567-e89b-12d3-a456-426614174010";
         let unknown = "123e4567-e89b-12d3-a456-426614174011";
-        let wechat_key = application_key("weixin.exe", "Weixin");
+        let notepad_key = application_key("notepad.exe", "记事本");
         write_test_recording(
             &store,
-            wechat_session,
+            notepad_session,
             now - 1_000,
-            Some(&wechat_key),
-            Some("微信"),
+            Some(&notepad_key),
+            Some("记事本"),
         );
         write_test_recording(&store, unknown, now - 2_000, None, None);
 
-        let snapshot = store.snapshot(true, true, &[allowed_for(&wechat_key, "Weixin")]);
+        let snapshot = store.snapshot(true, true, &[allowed_for(&notepad_key, "记事本")]);
         assert_eq!(snapshot.recordings.len(), 1);
         assert_eq!(snapshot.total_count, 1);
         assert_eq!(snapshot.recent_count, 1);
-        let wechat_app = snapshot
+        let notepad_app = snapshot
             .applications
             .iter()
-            .find(|application| application.key == wechat_key)
-            .expect("wechat app");
-        assert_eq!(wechat_app.name, "微信");
-        assert_eq!(wechat_app.count, 1);
+            .find(|application| application.key == notepad_key)
+            .expect("notepad app");
+        assert_eq!(notepad_app.name, "记事本");
+        assert_eq!(notepad_app.count, 1);
         let view = snapshot
             .recordings
             .iter()
-            .find(|recording| recording.session_id == wechat_session)
-            .expect("wechat recording");
-        assert_eq!(view.application_key.as_deref(), Some(wechat_key.as_str()));
-        assert_eq!(view.application_name.as_deref(), Some("微信"));
+            .find(|recording| recording.session_id == notepad_session)
+            .expect("notepad recording");
+        assert_eq!(view.application_key.as_deref(), Some(notepad_key.as_str()));
+        assert_eq!(view.application_name.as_deref(), Some("记事本"));
         assert_eq!(view.local_date_key, "2026-10-26");
         assert_eq!(view.ended_at_ms, now - 1_000);
     }

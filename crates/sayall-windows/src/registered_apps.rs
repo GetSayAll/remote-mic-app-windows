@@ -398,6 +398,46 @@ pub fn scan_registered_apps() -> Result<Vec<CustomAppPick>, String> {
     Err("仅 Windows 支持应用扫描".into())
 }
 
+/// 回眸选择器：过滤掉受限应用（微信、WorkBuddy、QQ、腾讯系等）后的本机应用列表。
+///
+/// 其他页面共用的 [`scan_registered_apps`] 不做过滤，按钮/组合动作仍可选择它们。
+#[cfg(windows)]
+pub fn scan_transcript_registered_apps() -> Result<Vec<CustomAppPick>, String> {
+    let apps = scan_registered_apps()?;
+    let apps: Vec<CustomAppPick> = apps
+        .into_iter()
+        .filter(|app| !transcript_application_target_is_excluded(&app.name, &app.path))
+        .collect();
+    crate::gatt_note(format!(
+        "registered_apps action=filter_transcript phase=completed result=passed kept={}",
+        apps.len()
+    ));
+    Ok(apps)
+}
+
+#[cfg(not(windows))]
+pub fn scan_transcript_registered_apps() -> Result<Vec<CustomAppPick>, String> {
+    Err("仅 Windows 支持应用扫描".into())
+}
+
+/// 扫描列表条目是否属于回眸受限应用（只看展示名与目标文件名/AUMID，不扫描整条路径，
+/// 避免用户目录名等无关子串误伤普通应用）。
+pub fn transcript_application_target_is_excluded(name: &str, target: &str) -> bool {
+    let trimmed = target.trim();
+    let target_identifier = if let Some(aumid) = trimmed.strip_prefix(REGISTERED_PREFIX) {
+        Some(aumid)
+    } else {
+        std::path::Path::new(trimmed)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+    };
+    let mut identifiers = vec![name];
+    if let Some(identifier) = target_identifier {
+        identifiers.push(identifier);
+    }
+    sayall_core::transcripts::has_excluded_transcript_identifier(identifiers)
+}
+
 /// 启动结果的分类（2026-09-28 Andy 定稿）：**应用已启动即算成功**——前台
 /// 读回失败（Windows 前台锁、冷启动窗口创建慢等）不再构成用户可见错误
 /// （此前会拼成「打开应用失败：应用已启动，但 Windows 未将其窗口切换到
@@ -1015,5 +1055,38 @@ mod tests {
         assert_eq!(apps.len(), 2);
         assert!(apps.iter().any(|app| app.path.ends_with("cmd.exe")));
         assert!(apps.iter().any(|app| app.path.ends_with("Weixin.exe")));
+    }
+
+    #[test]
+    fn transcript_picker_filter_excludes_restricted_apps_only() {
+        for (name, target) in [
+            ("微信", "shell:AppsFolder\\Tencent.WeChat"),
+            ("企业微信", "D:\\Apps\\WXWork\\WXWork.exe"),
+            ("WorkBuddy", "shell:AppsFolder\\com.workbuddy.mac"),
+            ("QQ", "C:\\Program Files\\Tencent\\QQNT\\QQ.exe"),
+            ("WeChat", "D:\\Apps\\Weixin\\Weixin.exe"),
+        ] {
+            assert!(
+                transcript_application_target_is_excluded(name, target),
+                "回眸选择器应过滤受限应用: {name} -> {target}"
+            );
+        }
+        for (name, target) in [
+            ("记事本", "C:\\Windows\\System32\\notepad.exe"),
+            ("Chrome 浏览器", "shell:AppsFolder\\Chrome"),
+            (
+                "Chrome",
+                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+            ),
+            (
+                "Notepad",
+                "C:\\Users\\qq\\AppData\\Local\\Programs\\Notepad\\notepad.exe",
+            ),
+        ] {
+            assert!(
+                !transcript_application_target_is_excluded(name, target),
+                "普通应用不应被过滤: {name} -> {target}"
+            );
+        }
     }
 }

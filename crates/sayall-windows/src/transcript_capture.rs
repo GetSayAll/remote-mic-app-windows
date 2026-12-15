@@ -130,24 +130,43 @@ impl ApplicationAllowList {
     }
 
     /// 按应用键身份哈希或前台窗口 AUMID 找到对应的允许条目。
+    /// 受限应用（微信、WorkBuddy、QQ、腾讯系等）即使绕过允许列表清洗也一律拒绝。
     pub fn resolve_application(
         &self,
         application_key: &str,
         window_aumid: Option<&str>,
     ) -> Option<AllowedTranscriptApplication> {
-        let guard = self.inner.read().ok()?;
-        if let Some(hash) = application_key_identity_hash(application_key) {
-            if let Some(entry) = guard.entries_by_hash.get(hash) {
-                return Some(entry.clone());
-            }
+        if sayall_core::is_excluded_transcript_application(application_key, application_key, None) {
+            return None;
         }
-        let aumid = window_aumid
-            .map(str::trim)
-            .filter(|value| !value.is_empty())?;
-        guard
-            .entries_by_aumid
-            .get(&aumid.to_ascii_lowercase())
-            .cloned()
+        if window_aumid.map(str::trim).is_some_and(|aumid| {
+            !aumid.is_empty() && sayall_core::is_excluded_transcript_identifier(aumid)
+        }) {
+            return None;
+        }
+        let guard = self.inner.read().ok()?;
+        let entry = if let Some(hash) = application_key_identity_hash(application_key) {
+            guard.entries_by_hash.get(hash).cloned()
+        } else {
+            None
+        };
+        let entry = entry.or_else(|| {
+            let aumid = window_aumid
+                .map(str::trim)
+                .filter(|value| !value.is_empty())?;
+            guard
+                .entries_by_aumid
+                .get(&aumid.to_ascii_lowercase())
+                .cloned()
+        })?;
+        if sayall_core::is_excluded_transcript_application(
+            &entry.name,
+            &entry.application_key,
+            entry.aumid.as_deref(),
+        ) {
+            return None;
+        }
+        Some(entry)
     }
 
     pub fn count(&self) -> usize {
@@ -1431,5 +1450,35 @@ mod tests {
         assert!(allow
             .resolve_application("chrome-fedcba9876543210", Some("Other"))
             .is_some());
+    }
+
+    #[test]
+    fn allowlist_rejects_restricted_applications_and_window_aumid() {
+        let allow = ApplicationAllowList::default();
+        let chrome = allowed_entry("0123456789abcdef", Some("Chrome"));
+        let wechat = AllowedTranscriptApplication {
+            identity_hash: "1111111111111111".to_owned(),
+            name: "微信".to_owned(),
+            application_key: "微信-1111111111111111".to_owned(),
+            identity_hashes: vec!["1111111111111111".to_owned()],
+            aumid: None,
+        };
+        let workbuddy = AllowedTranscriptApplication {
+            identity_hash: "2222222222222222".to_owned(),
+            name: "WorkBuddy".to_owned(),
+            application_key: "WorkBuddy-2222222222222222".to_owned(),
+            identity_hashes: vec!["2222222222222222".to_owned()],
+            aumid: None,
+        };
+        allow.set(vec![chrome, wechat, workbuddy]);
+        assert_eq!(allow.count(), 1);
+        assert!(!allow.contains_application_key("微信-1111111111111111"));
+        assert!(!allow.contains_application_key("WorkBuddy-2222222222222222"));
+        assert!(allow
+            .resolve_application("chrome-0123456789abcdef", Some("Chrome"))
+            .is_some());
+        assert!(allow
+            .resolve_application("other-ffffffffffffffff", Some("Tencent.WeChat"))
+            .is_none());
     }
 }

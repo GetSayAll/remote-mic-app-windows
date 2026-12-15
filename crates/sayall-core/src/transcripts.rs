@@ -4,6 +4,7 @@
 //! 7 天窗口和日文件排序都在这里，平台层只负责读取目标输入框和落盘。
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// 单条记录 schema 版本。
@@ -396,6 +397,92 @@ pub fn application_key_for_identity_hash(application_name: &str, identity_hash: 
     )
 }
 
+/// 与 Mac `TranscriptAccessPolicy` 相同的受限应用关键词摘要（加盐 SHA-256）。
+///
+/// 只存摘要不存明文；匹配方式是规范化后的小写子串匹配。前 7 项与 Mac 完全一致，
+/// 后 5 项是 Windows 侧同义标识（中文显示名、企业微信 WeCom 变体），
+/// 让微信、企业微信、WorkBuddy、QQ、腾讯系应用在扫描、添加和捕获时都被拒绝。
+const EXCLUDED_TRANSCRIPT_IDENTIFIER_SALT: &str =
+    "309a5fdfdc0f20fe75f0265bc131bf9832d8720b5fd5ac14b4e58a93eca2065e";
+const EXCLUDED_TRANSCRIPT_IDENTIFIER_DIGESTS: &[&str] = &[
+    "11e21478a3054895d17d2d2792dab9f7402f5dbdcfa5e675a1fd70c4a36a78df",
+    "3b166e838b54f8dba03fe9f74afcc0665e3c844ba3dd447e5779de53c31605a2",
+    "0959fc21e75e1de72de7c4c2ee16ac32be59ddb5339eaf3ffc7326d71bd9dfa7",
+    "eb6793a22629a1c543e0aa22778615440daafb83ee6445e2a56fbd3c6f96cd58",
+    "926f59e0480d1fd23d12a2e21cd314e27bb950801f74e370eeb29b956f0da06d",
+    "2c4ce2c1f5ea91252771b9593b04d07a2412110818ea93331180393bd06dd879",
+    "db771b3851d6780e39067a7e61c8d955478234138549f7fe04aae9746f3728b6",
+    "fac4cd89f78f297338e9b21702ce2957a6fdd680dc41c350ab46f5e4851f605b",
+    "a5577f5d65f2f5c564f005de1eb1b8cd45a19f72d1fc71a2dc542e3d103bf33d",
+    "d10f690ec4deb64b18f61e4d21fadfb81e2c38c28cd7ad94d6ac2fb973ec0f20",
+    "6cd70fff8dff513ff4f4b91d6b4c9155ee565760e68b9d73f0e5853d7b195772",
+    "e3a426064f6ce7e5fb59d9b4031c2f002f011fa0436f36485191a2d918ad8a8b",
+];
+const EXCLUDED_TRANSCRIPT_IDENTIFIER_LENGTHS: &[usize] = &[2, 5, 6, 7, 9];
+
+/// 规范化后的小写标识符是否命中受限关键词。
+///
+/// 空标识符与 Mac 一致按受限处理，调用方聚合多个候选时应先跳过空串。
+pub fn is_excluded_transcript_identifier(identifier: &str) -> bool {
+    let normalized = identifier.trim().to_lowercase();
+    if normalized.is_empty() {
+        return true;
+    }
+    let characters: Vec<char> = normalized.chars().collect();
+    for length in EXCLUDED_TRANSCRIPT_IDENTIFIER_LENGTHS {
+        if *length > characters.len() {
+            continue;
+        }
+        for start in 0..=characters.len() - length {
+            let candidate: String = characters[start..start + *length].iter().collect();
+            if EXCLUDED_TRANSCRIPT_IDENTIFIER_DIGESTS
+                .contains(&excluded_identifier_digest(&candidate).as_str())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 任意非空标识符命中受限关键词。
+pub fn has_excluded_transcript_identifier<'a>(
+    identifiers: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    identifiers
+        .into_iter()
+        .map(str::trim)
+        .filter(|identifier| !identifier.is_empty())
+        .any(is_excluded_transcript_identifier)
+}
+
+/// 允许列表条目对应的应用（显示名 / 应用键前缀 / AUMID）是否受限。
+pub fn is_excluded_transcript_application(
+    name: &str,
+    application_key: &str,
+    aumid: Option<&str>,
+) -> bool {
+    let key_prefix = application_key_identity_hash(application_key)
+        .and_then(|_| application_key.rsplit_once('-').map(|(prefix, _)| prefix))
+        .unwrap_or(application_key);
+    let mut identifiers = vec![name, key_prefix];
+    if let Some(aumid) = aumid {
+        identifiers.push(aumid);
+    }
+    has_excluded_transcript_identifier(identifiers)
+}
+
+fn excluded_identifier_digest(value: &str) -> String {
+    use std::fmt::Write as _;
+    let digest =
+        Sha256::digest(format!("{EXCLUDED_TRANSCRIPT_IDENTIFIER_SALT}:{value}").as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
 /// 一个用户显式允许保存回眸历史的应用。
 ///
 /// Windows 没有 bundle identifier：`identity_hash` 是 `application_key` 尾部的
@@ -484,6 +571,13 @@ pub fn sanitize_allowed_transcript_applications(
                 if !seen_aumids.insert(aumid.to_ascii_lowercase()) {
                     return None;
                 }
+            }
+            if is_excluded_transcript_application(
+                &application.name,
+                &application.application_key,
+                application.aumid.as_deref(),
+            ) {
+                return None;
             }
             let key_ok = is_safe_application_key(&application.application_key)
                 && application_key_identity_hash(&application.application_key)
@@ -1004,5 +1098,94 @@ mod tests {
         let archive = read_archive(Path::new("definitely-not-a-sayall-archive"));
         assert!(archive.records.is_empty());
         assert_eq!(archive.skipped_files, 0);
+    }
+
+    #[test]
+    fn excluded_transcript_identifiers_match_sensitive_apps_case_insensitively() {
+        for identifier in [
+            "com.tencent.xinWeChat",
+            r"C:\Program Files\Tencent\WeChat\WeChat.exe",
+            "Weixin.exe",
+            "WorkBuddy.exe",
+            "QQ.exe",
+            "Tencent",
+            "微信",
+            "企业微信",
+            "WXWork",
+            "WeCom",
+        ] {
+            assert!(
+                is_excluded_transcript_identifier(identifier),
+                "应拒绝受限应用标识: {identifier}"
+            );
+        }
+        for identifier in [
+            "Chrome",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "Notepad",
+            "记事本",
+            "Safari",
+        ] {
+            assert!(
+                !is_excluded_transcript_identifier(identifier),
+                "不应误伤普通应用: {identifier}"
+            );
+        }
+        assert!(is_excluded_transcript_identifier("   "));
+        assert!(has_excluded_transcript_identifier([
+            "",
+            "Chrome",
+            "WorkBuddy"
+        ]));
+        assert!(!has_excluded_transcript_identifier(["", "Chrome", " "]));
+    }
+
+    #[test]
+    fn excluded_transcript_applications_are_removed_from_the_allowlist() {
+        let chrome = AllowedTranscriptApplication {
+            identity_hash: "0123456789abcdef".to_owned(),
+            name: "Chrome".to_owned(),
+            application_key: "Chrome-0123456789abcdef".to_owned(),
+            identity_hashes: vec!["0123456789abcdef".to_owned()],
+            aumid: Some("Chrome".to_owned()),
+        };
+        let wechat = AllowedTranscriptApplication {
+            identity_hash: "1111111111111111".to_owned(),
+            name: "微信".to_owned(),
+            application_key: "微信-1111111111111111".to_owned(),
+            identity_hashes: vec!["1111111111111111".to_owned()],
+            aumid: None,
+        };
+        let workbuddy = AllowedTranscriptApplication {
+            identity_hash: "2222222222222222".to_owned(),
+            name: "WorkBuddy".to_owned(),
+            application_key: "WorkBuddy-2222222222222222".to_owned(),
+            identity_hashes: vec!["2222222222222222".to_owned()],
+            aumid: None,
+        };
+        let aumid_only = AllowedTranscriptApplication {
+            identity_hash: "3333333333333333".to_owned(),
+            name: "Example".to_owned(),
+            application_key: "Example-3333333333333333".to_owned(),
+            identity_hashes: vec!["3333333333333333".to_owned()],
+            aumid: Some("Tencent.QQ".to_owned()),
+        };
+        let cleaned = sanitize_allowed_transcript_applications(vec![
+            chrome.clone(),
+            wechat,
+            workbuddy,
+            aumid_only,
+        ]);
+        assert_eq!(cleaned, vec![chrome]);
+        assert!(is_excluded_transcript_application(
+            "Example",
+            "Example-3333333333333333",
+            Some("Tencent.QQ")
+        ));
+        assert!(!is_excluded_transcript_application(
+            "Chrome",
+            "Chrome-0123456789abcdef",
+            Some("Chrome")
+        ));
     }
 }

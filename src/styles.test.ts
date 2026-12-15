@@ -208,12 +208,13 @@ describe("自定义标题栏与 Mac 侧栏尺寸", () => {
 });
 
 describe("回眸与组合动作卡片跟随设置页材质", () => {
-  it("回眸记录卡深浅色都使用 --card", () => {
+  it("回眸记录卡使用与 Mac 截图对齐的浅灰卡片材质", () => {
     const reflections = readFileSync(
       join(srcDir, "pages", "ReflectionsPage.vue"),
       "utf8",
     );
-    expect(reflections).toMatch(/\.card\s*\{[^}]*background:\s*var\(--card\)/);
+    expect(reflections).toMatch(/\.card\s*\{[^}]*background:\s*var\(--reflections-card\)/);
+    expect(reflections).toMatch(/\.empty-icon\s*\{[^}]*color:\s*var\(--reflections-icon\)/);
     expect(reflections).not.toMatch(/rgba\(246, 247, 251, 0\.98\)/);
   });
 

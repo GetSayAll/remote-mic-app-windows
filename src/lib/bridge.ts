@@ -2989,6 +2989,20 @@ export async function scanRegisteredApps(): Promise<CustomAppPick[]> {
   return invoke<CustomAppPick[]>("scan_registered_apps");
 }
 
+/** 回眸专用：扫描本机应用并过滤掉不允许记录的应用（微信、WorkBuddy 等）。 */
+export async function scanTranscriptRegisteredApps(): Promise<CustomAppPick[]> {
+  if (!isTauriRuntime()) throw new Error("应用扫描需要在 Windows 客户端中使用");
+  return invoke<CustomAppPick[]>("scan_transcript_registered_apps");
+}
+
+/** 手动选择的程序在选中前校验是否支持回眸记录。 */
+export async function validateTranscriptAllowedApplication(
+  name: string,
+  path: string,
+): Promise<void> {
+  await invoke<void>("validate_transcript_allowed_application", { name, path });
+}
+
 /**
  * 打开原生文件选择器选择自定义应用（.exe/.lnk）。
  * 用户取消或浏览器预览环境返回 null。

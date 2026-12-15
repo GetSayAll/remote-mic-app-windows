@@ -4,17 +4,23 @@ import {
   getApplicationIcon,
   pickCustomApp,
   scanRegisteredApps,
+  scanTranscriptRegisteredApps,
+  validateTranscriptAllowedApplication,
   type CustomAppPick,
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
 
 type PickSource = "scan" | "file";
 
-const props = defineProps<{
-  knownApps: CustomAppPick[];
-  saving: boolean;
-  saveError: string | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    knownApps: CustomAppPick[];
+    saving: boolean;
+    saveError: string | null;
+    scanMode?: "all" | "transcript";
+  }>(),
+  { scanMode: "all" },
+);
 const emit = defineEmits<{
   close: [];
   select: [app: CustomAppPick, source: PickSource];
@@ -80,9 +86,28 @@ async function pickProgram(): Promise<void> {
   if (locked.value || props.saving || scanning.value) return;
   const pick = await pickCustomApp();
   if (!pick) return;
+  if (props.scanMode === "transcript") {
+    try {
+      await validateTranscriptAllowedApplication(pick.name, pick.path);
+    } catch (cause) {
+      console.warn(
+        `validate transcript app failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+      error.value = transcriptPickErrorKey(cause);
+      return;
+    }
+  }
   selectedApp.value = pick;
   selectedSource.value = "file";
   error.value = null;
+}
+
+function transcriptPickErrorKey(cause: unknown): string {
+  const message = cause instanceof Error ? cause.message : String(cause ?? "");
+  if (message.includes("回眸不支持记录这个应用")) {
+    return "回眸不支持记录这个应用，请选择其他应用。";
+  }
+  return "添加应用失败，请稍后重试。";
 }
 
 function clearSelection(): void {
@@ -101,7 +126,10 @@ async function scan(): Promise<void> {
   scanning.value = true;
   error.value = null;
   try {
-    apps.value = await scanRegisteredApps();
+    apps.value =
+      props.scanMode === "transcript"
+        ? await scanTranscriptRegisteredApps()
+        : await scanRegisteredApps();
     selectedApp.value = null;
     selectedSource.value = null;
   } catch (cause) {
