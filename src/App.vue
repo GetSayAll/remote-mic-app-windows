@@ -8,22 +8,27 @@ import MailtoFallbackDialog from "./components/MailtoFallbackDialog.vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
   APP_ICON_CHANGED_EVENT,
+  captureRecommendationsPreview,
   getAppIcon,
   getMembershipAccountSummary,
   getOnboardingState,
   getRuntimeSnapshot,
   getSetupRequirements,
   hideMainWindow,
+  hideRecommendationsForMailtoDialog,
   isTauriRuntime,
   openVbCableDownloadPage,
+  restoreRecommendationsAfterMailtoDialog,
   setRecommendationsPageHeaderOffset,
   subscribeButtonProfileOpenFile,
   takeButtonProfilesOpenFile,
   takeUpdateCompletedVersion,
   type AppIconIdentifier,
+  type RecommendationsPreview,
   type RuntimeSnapshot,
   type SetupRequirements,
 } from "./lib/bridge";
+import { prepareMailtoBackdrop, restoreMailtoBackdrop } from "./lib/mailto-dialog";
 import { profileAccountLabel } from "./lib/profile";
 import { buildSetupNotice } from "./lib/setup-readiness";
 import { reportFrontendEvent } from "./lib/frontend-diagnostics";
@@ -82,12 +87,97 @@ function onNavigate(request: string | NavigationRequest): void {
 }
 /**
  * 推荐页「商务合作」兜底弹窗：mailto 不再直接交给系统处理器。
- * 子 WebView 会盖住主界面弹窗，所以先切到设置页（与更新完成弹窗同一做法），
- * 关闭后再回到推荐页。
+ *
+ * 推荐页子 WebView 永远盖在主 WebView 之上，弹窗又在主 WebView 里；为了弹窗
+ * 直接显示在推荐页上，先抓一帧推荐页快照垫在弹窗后面，再临时隐藏子 WebView，
+ * 关闭弹窗后恢复子 WebView（保留页面状态）再撤掉快照。抓图/隐藏失败才回退到
+ * 「临时切到设置页，关闭后返回推荐页」的老方案。
  */
 const mailtoFallback = ref<{ email: string; subject: string | null } | null>(null);
+const mailtoBackdrop = ref<RecommendationsPreview | null>(null);
 let mailtoReturnPage: string | null = null;
+let mailtoSnapshotPrepared = false;
+let mailtoPreparing = false;
 let unlistenMailto: (() => void) | undefined;
+
+const mailtoBackdropStyle = computed(() => {
+  const preview = mailtoBackdrop.value;
+  if (!preview) return {};
+  return {
+    left: `${preview.left}px`,
+    top: `${preview.top}px`,
+    width: `${preview.width}px`,
+    height: `${preview.height}px`,
+  };
+});
+
+/** 让快照在主 WebView 里真正完成解码并画到屏幕后再隐藏子 WebView，避免闪空。 */
+function waitForSnapshotPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame !== "function") {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const done = () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    };
+    requestAnimationFrame(() => requestAnimationFrame(done));
+    setTimeout(done, 120);
+  });
+}
+
+async function handleRecommendationsMailto(payload: {
+  email: string;
+  subject?: string | null;
+}): Promise<void> {
+  if (!payload?.email) return;
+  const next = { email: payload.email, subject: payload.subject ?? null };
+  if (mailtoFallback.value) {
+    mailtoFallback.value = next;
+    return;
+  }
+  if (mailtoPreparing) return;
+  mailtoPreparing = true;
+  try {
+    if (activePage.value === "recommendations") {
+      const prepared = await prepareMailtoBackdrop({
+        currentPage: () => activePage.value,
+        capture: captureRecommendationsPreview,
+        showSnapshot: async (preview) => {
+          try {
+            const image = new Image();
+            image.src = preview.imageDataUrl;
+            if (typeof image.decode === "function") {
+              await image.decode();
+            }
+          } catch {
+            // 解码失败仍由 <img> 渲染兜底，不阻断弹窗。
+          }
+          mailtoBackdrop.value = preview;
+          await nextTick();
+          await waitForSnapshotPaint();
+        },
+        hide: hideRecommendationsForMailtoDialog,
+        clearSnapshot: () => {
+          mailtoBackdrop.value = null;
+        },
+      });
+      if (prepared === "snapshot") {
+        mailtoSnapshotPrepared = true;
+      } else if (prepared === "fallback" && activePage.value === "recommendations") {
+        mailtoReturnPage = "recommendations";
+        activePage.value = pageForUpdateCompletedDialog(activePage.value);
+      }
+    }
+    mailtoFallback.value = next;
+  } finally {
+    mailtoPreparing = false;
+  }
+}
 
 async function resolveMailto(action: "open" | "settings" | "dismiss"): Promise<void> {
   try {
@@ -96,7 +186,30 @@ async function resolveMailto(action: "open" | "settings" | "dismiss"): Promise<v
     // 打开失败不阻塞关闭：邮箱已在弹窗里展示，用户可复制后手动发送。
   }
   mailtoFallback.value = null;
-  if (mailtoReturnPage) {
+  if (mailtoSnapshotPrepared) {
+    mailtoSnapshotPrepared = false;
+    if (activePage.value === "recommendations") {
+      try {
+        // 先让弹窗 DOM 退场，再显示位于主 WebView 之上的子 WebView，避免它盖住弹窗。
+        await nextTick();
+        await restoreMailtoBackdrop({
+          restore: restoreRecommendationsAfterMailtoDialog,
+          clearSnapshot: () => {
+            mailtoBackdrop.value = null;
+          },
+        });
+      } catch (error) {
+        mailtoBackdrop.value = null;
+        console.error(
+          `restore recommendations after mailto failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    } else {
+      mailtoBackdrop.value = null;
+    }
+  } else if (mailtoReturnPage) {
     activePage.value = mailtoReturnPage;
     mailtoReturnPage = null;
   }
@@ -479,17 +592,7 @@ onMounted(async () => {
       unlistenMailto = await listen<{ email: string; subject?: string | null }>(
         "recommendations-mailto",
         (event) => {
-          const payload = event.payload;
-          if (!payload?.email) return;
-          if (activePage.value === "recommendations") {
-            mailtoReturnPage = "recommendations";
-            // 推荐页子 WebView 永远盖在主界面之上；离开后弹窗才可见。
-            activePage.value = pageForUpdateCompletedDialog(activePage.value);
-          }
-          mailtoFallback.value = {
-            email: payload.email,
-            subject: payload.subject ?? null,
-          };
+          void handleRecommendationsMailto(event.payload);
         },
       );
     } catch {
@@ -593,6 +696,14 @@ onUnmounted(() => {
       :reboot-note="rebootBannerNotice ? t(rebootBannerNotice.body) : ''"
       @close="closeUpdateCompletedDialog"
     />
+    <img
+      v-if="mailtoBackdrop"
+      class="mailto-backdrop-snapshot"
+      :src="mailtoBackdrop.imageDataUrl"
+      :style="mailtoBackdropStyle"
+      alt=""
+      aria-hidden="true"
+    />
     <MailtoFallbackDialog
       v-if="mailtoFallback"
       :email="mailtoFallback.email"
@@ -603,3 +714,15 @@ onUnmounted(() => {
     />
   </div>
 </template>
+
+<style scoped>
+.mailto-backdrop-snapshot {
+  position: fixed;
+  z-index: 79;
+  display: block;
+  max-width: none;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+</style>
