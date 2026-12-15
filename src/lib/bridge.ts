@@ -83,6 +83,15 @@ export interface RecommendationsPageEvent {
   canGoBack?: boolean | null;
 }
 
+/** 推荐页子 WebView 当前画面快照与逻辑矩形（主 WebView 像素坐标），用于弹窗垫底。 */
+export interface RecommendationsPreview {
+  imageDataUrl: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export type ConnectionPhase =
   | "idle"
   | "connecting"
@@ -1536,6 +1545,29 @@ export async function showRecommendationsPage(
 export async function hideRecommendationsPage(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("hide_recommendations");
+}
+
+/**
+ * 推荐页「商务合作」弹窗：抓取子 WebView 当前画面快照（PNG data URL）与逻辑矩形，
+ * 由主 WebView 垫在弹窗后面，弹窗就能直接显示在推荐页上。抓图失败调用方回退切页。
+ */
+export async function captureRecommendationsPreview(): Promise<RecommendationsPreview> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前是浏览器预览，无法抓取推荐页面快照");
+  }
+  return invoke<RecommendationsPreview>("capture_recommendations_preview");
+}
+
+/** 弹窗打开期间临时隐藏推荐页子 WebView：不卸载页面、不重载、不改 generation。 */
+export async function hideRecommendationsForMailtoDialog(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("hide_recommendations_for_mailto_dialog");
+}
+
+/** 弹窗关闭后恢复推荐页子 WebView（保留原文档与滚动/筛选状态）。 */
+export async function restoreRecommendationsAfterMailtoDialog(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("restore_recommendations_after_mailto_dialog");
 }
 
 /**

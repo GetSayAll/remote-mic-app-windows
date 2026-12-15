@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde::Serialize;
 use tauri::{
     webview::Color, AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, Webview,
@@ -175,6 +176,8 @@ pub struct RecommendationsState {
     theme: Mutex<String>,
     /// 当前页面使用的语言（`zh-Hans` / `en`）；切语言必须重新导航。
     language: Mutex<String>,
+    /// 商务合作弹窗打开期间子 WebView 是否被临时隐藏（保留文档，不重载）。
+    mailto_dialog_hidden: AtomicBool,
     /// 用户在推荐页点击的商务合作 mailto；等待弹窗里的动作消费。
     pending_mailto: Mutex<Option<String>>,
     /// 本次 App 发起的导航成功后是否清空 WebView 历史。
@@ -224,6 +227,45 @@ struct PageStateEvent {
 struct MailtoFallbackEvent {
     email: String,
     subject: Option<String>,
+}
+
+/// 推荐页当前画面快照（PNG data URL）与逻辑矩形（相对主窗口客户区）。
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecommendationsPreview {
+    image_data_url: String,
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+}
+
+/// 抓取推荐页快照的等待上限：WebView2 CapturePreview 正常在数十毫秒内完成；
+/// 超时按失败处理，由前端回退到「临时切到设置页」，不阻塞用户。
+const MAILTO_PREVIEW_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+fn can_capture_mailto_preview(phase: u8, visible: bool) -> bool {
+    phase == PHASE_READY && visible
+}
+
+fn preview_from_capture(
+    bytes: Vec<u8>,
+    position: LogicalPosition<f64>,
+    size: LogicalSize<f64>,
+) -> Result<RecommendationsPreview, String> {
+    if bytes.is_empty() {
+        return Err("capture_empty".to_owned());
+    }
+    Ok(RecommendationsPreview {
+        image_data_url: format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ),
+        left: position.x,
+        top: position.y,
+        width: size.width,
+        height: size.height,
+    })
 }
 
 /// mailto 地址与主题（供弹窗展示与后续打开）。
@@ -299,6 +341,258 @@ pub fn open_recommendations_mailto(app: AppHandle, action: String) -> Result<(),
     }
 }
 
+#[cfg(windows)]
+fn start_preview_capture(
+    webview: &Webview,
+) -> Result<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>, String> {
+    use std::sync::mpsc;
+    use webview2_com::{
+        CapturePreviewCompletedHandler,
+        Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+    };
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+
+    let (tx, rx) = mpsc::channel::<Result<Vec<u8>, String>>();
+    let call_tx = tx.clone();
+    webview
+        .with_webview(move |platform| unsafe {
+            let core = match platform.controller().CoreWebView2() {
+                Ok(core) => core,
+                Err(error) => {
+                    let _ = call_tx.send(Err(format!("controller:{error}")));
+                    return;
+                }
+            };
+            let stream = match CreateStreamOnHGlobal(HGLOBAL::default(), true) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    let _ = call_tx.send(Err(format!("stream:{error}")));
+                    return;
+                }
+            };
+            let stream_for_handler = stream.clone();
+            let handler = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+                let bytes = match result {
+                    Ok(()) => read_captured_stream(&stream_for_handler),
+                    Err(error) => Err(format!("capture:{error}")),
+                };
+                let _ = tx.send(bytes);
+                Ok(())
+            }));
+            if let Err(error) = core.CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                &stream,
+                &handler,
+            ) {
+                let _ = call_tx.send(Err(format!("start:{error}")));
+            }
+        })
+        .map_err(|error| format!("dispatch:{error}"))?;
+    Ok(rx)
+}
+
+#[cfg(windows)]
+unsafe fn read_captured_stream(
+    stream: &windows::Win32::System::Com::IStream,
+) -> Result<Vec<u8>, String> {
+    use std::ffi::c_void;
+    use windows::Win32::System::Com::STREAM_SEEK_SET;
+
+    stream
+        .Seek(0, STREAM_SEEK_SET, None)
+        .map_err(|error| format!("stream_seek:{error}"))?;
+    let mut bytes = Vec::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let mut read = 0u32;
+        let hr = stream.Read(
+            buffer.as_mut_ptr() as *mut c_void,
+            buffer.len() as u32,
+            Some(&mut read),
+        );
+        if let Err(error) = hr.ok() {
+            return Err(format!("stream_read:{}", error.code().0));
+        }
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buffer[..read as usize]);
+    }
+    Ok(bytes)
+}
+
+#[cfg(not(windows))]
+fn start_preview_capture(
+    _webview: &Webview,
+) -> Result<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>, String> {
+    Err("推荐页面仅在 Windows 上提供".to_owned())
+}
+
+/// 推荐页「商务合作」弹窗：抓一帧推荐页当前画面快照并返回逻辑矩形。
+/// 只读不改状态；抓图失败由前端回退到原「临时切到设置页」方案。
+#[tauri::command]
+pub async fn capture_recommendations_preview(
+    app: AppHandle,
+) -> Result<RecommendationsPreview, String> {
+    let state = app.state::<RecommendationsState>();
+    let phase = state.phase.load(Ordering::Acquire);
+    let visible = state.visible.load(Ordering::Acquire);
+    if !can_capture_mailto_preview(phase, visible) {
+        log(format!(
+            "event=mailto_dialog phase=capture result=skipped reason=not_ready phase={} visible={visible}",
+            phase_label(phase)
+        ));
+        return Err("recommendations_not_ready".to_owned());
+    }
+    let Some(webview) = app.get_webview(LABEL) else {
+        log("event=mailto_dialog phase=capture result=failed reason=webview_missing".to_owned());
+        return Err("recommendations_webview_missing".to_owned());
+    };
+    let Some((position, size)) = layout(&app) else {
+        log("event=mailto_dialog phase=capture result=failed reason=layout_unavailable".to_owned());
+        return Err("recommendations_layout_unavailable".to_owned());
+    };
+    let receiver = match start_preview_capture(&webview) {
+        Ok(receiver) => receiver,
+        Err(reason) => {
+            log(format!(
+                "event=mailto_dialog phase=capture result=failed reason=start_failed detail={reason}"
+            ));
+            return Err(reason);
+        }
+    };
+    let bytes = match tauri::async_runtime::spawn_blocking(move || {
+        receiver.recv_timeout(MAILTO_PREVIEW_TIMEOUT)
+    })
+    .await
+    {
+        Ok(Ok(Ok(bytes))) => bytes,
+        Ok(Ok(Err(reason))) => {
+            log(format!(
+                "event=mailto_dialog phase=capture result=failed reason=stream_failed detail={reason}"
+            ));
+            return Err(reason);
+        }
+        Ok(Err(std::sync::mpsc::RecvTimeoutError::Timeout)) => {
+            log("event=mailto_dialog phase=capture result=failed reason=timeout".to_owned());
+            return Err("capture_timeout".to_owned());
+        }
+        Ok(Err(std::sync::mpsc::RecvTimeoutError::Disconnected)) => {
+            log("event=mailto_dialog phase=capture result=failed reason=disconnected".to_owned());
+            return Err("capture_disconnected".to_owned());
+        }
+        Err(error) => {
+            log(format!(
+                "event=mailto_dialog phase=capture result=failed reason=task_failed detail={error}"
+            ));
+            return Err("capture_task_failed".to_owned());
+        }
+    };
+    let preview = match preview_from_capture(bytes, position, size) {
+        Ok(preview) => preview,
+        Err(reason) => {
+            log(format!(
+                "event=mailto_dialog phase=capture result=failed reason={reason}"
+            ));
+            return Err(reason);
+        }
+    };
+    log(format!(
+        "event=mailto_dialog phase=capture result=passed left={} top={} width={} height={} image_chars={}",
+        preview.left,
+        preview.top,
+        preview.width,
+        preview.height,
+        preview.image_data_url.len()
+    ));
+    Ok(preview)
+}
+
+/// 弹窗打开期间临时隐藏推荐页子 WebView：保留文档与 generation，不挂起，
+/// 这样关闭弹窗后无需重载页面。
+#[tauri::command]
+pub fn hide_recommendations_for_mailto_dialog(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<RecommendationsState>();
+    let phase = state.phase.load(Ordering::Acquire);
+    if !can_capture_mailto_preview(phase, state.visible.load(Ordering::Acquire)) {
+        log(format!(
+            "event=mailto_dialog phase=hide result=skipped reason=not_visible phase={}",
+            phase_label(phase)
+        ));
+        return Ok(());
+    }
+    let Some(webview) = app.get_webview(LABEL) else {
+        log("event=mailto_dialog phase=hide result=failed reason=webview_missing".to_owned());
+        return Err("recommendations_webview_missing".to_owned());
+    };
+    if let Err(error) = webview.hide() {
+        log(format!(
+            "event=mailto_dialog phase=hide result=failed reason=hide_failed detail={error}"
+        ));
+        return Err(format!("无法隐藏推荐页面: {error}"));
+    }
+    state.visible.store(false, Ordering::Release);
+    state.mailto_dialog_hidden.store(true, Ordering::Release);
+    log("event=mailto_dialog phase=hide result=passed".to_owned());
+    Ok(())
+}
+
+/// 弹窗关闭后恢复被临时隐藏的推荐页子 WebView（保留滚动/筛选/详情状态）。
+#[tauri::command]
+pub fn restore_recommendations_after_mailto_dialog(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<RecommendationsState>();
+    if !state.mailto_dialog_hidden.swap(false, Ordering::AcqRel) {
+        log("event=mailto_dialog phase=restore result=skipped reason=not_hidden".to_owned());
+        return Ok(());
+    }
+    let phase = state.phase.load(Ordering::Acquire);
+    if phase != PHASE_READY {
+        log(format!(
+            "event=mailto_dialog phase=restore result=skipped reason=phase_changed phase={}",
+            phase_label(phase)
+        ));
+        return Ok(());
+    }
+    let Some(webview) = app.get_webview(LABEL) else {
+        log("event=mailto_dialog phase=restore result=failed reason=webview_missing".to_owned());
+        fail_recommendations_after_restore(&app, &state);
+        return Err("recommendations_webview_missing".to_owned());
+    };
+    if let Some((position, size)) = layout(&app) {
+        let _ = webview.set_position(position);
+        let _ = webview.set_size(size);
+    }
+    #[cfg(windows)]
+    crate::webview_memory::resume(&webview, "recommendations", "mailto_dialog_closed", true);
+    if let Err(error) = webview.show() {
+        log(format!(
+            "event=mailto_dialog phase=restore result=failed reason=show_failed detail={error}"
+        ));
+        fail_recommendations_after_restore(&app, &state);
+        return Err(format!("无法恢复推荐页面: {error}"));
+    }
+    state.visible.store(true, Ordering::Release);
+    #[cfg(windows)]
+    if crate::main_window_hidden(&app) {
+        crate::webview_memory::suspend(&webview, "recommendations", "parent_hidden", true);
+    }
+    log("event=mailto_dialog phase=restore result=passed".to_owned());
+    Ok(())
+}
+
+/// 恢复子 WebView 失败时把推荐页转为可重试的失败态：否则主界面会停留在空白
+/// 推荐页，用户只能切换侧栏才能恢复。
+fn fail_recommendations_after_restore(app: &AppHandle, state: &RecommendationsState) {
+    state.phase.store(PHASE_FAILED, Ordering::Release);
+    state.visible.store(false, Ordering::Release);
+    emit_failed(
+        app,
+        state.generation.load(Ordering::Acquire),
+        "restore_failed",
+    );
+}
+
 fn log(message: String) {
     sayall_windows::gatt_note(format!("feature=recommendations {message}"));
 }
@@ -362,6 +656,7 @@ fn arm_navigation_timeout(app: &AppHandle, navigation_id: u64) {
                 .store(false, Ordering::Release);
             state.phase.store(PHASE_FAILED, Ordering::Release);
             state.visible.store(false, Ordering::Release);
+            state.mailto_dialog_hidden.store(false, Ordering::Release);
             if let Some(webview) = timeout_app.get_webview(LABEL) {
                 let _ = webview.with_webview(|platform| unsafe {
                     if let Ok(core) = platform.controller().CoreWebView2() {
@@ -770,6 +1065,7 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
         let phase = state.phase.load(Ordering::Acquire);
         match show_intent(phase, same_appearance, retry) {
             ShowIntent::RetainedReady => {
+                state.mailto_dialog_hidden.store(false, Ordering::Release);
                 state.visible.store(true, Ordering::Release);
                 if let Some((position, size)) = layout(&app) {
                     let _ = webview.set_position(position);
@@ -801,6 +1097,7 @@ async fn present(app: AppHandle, theme: &str, language: &str, retry: bool) -> Re
                 return Ok(generation);
             }
             ShowIntent::RetainedFailed => {
+                state.mailto_dialog_hidden.store(false, Ordering::Release);
                 state.visible.store(false, Ordering::Release);
                 let _ = webview.hide();
                 #[cfg(windows)]
@@ -966,6 +1263,7 @@ pub fn update_recommendations_accent(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn hide_recommendations(app: AppHandle) -> Result<(), String> {
     let state = app.state::<RecommendationsState>();
+    state.mailto_dialog_hidden.store(false, Ordering::Release);
     state.visible.store(false, Ordering::Release);
     state.expected_navigation.store(0, Ordering::Release);
     state.nav_timeout_token.fetch_add(1, Ordering::AcqRel);
@@ -1266,6 +1564,7 @@ fn attach_navigation_observers(webview: &Webview, app: AppHandle) -> Result<(), 
                         .store(false, Ordering::Release);
                     state.phase.store(PHASE_FAILED, Ordering::Release);
                     state.visible.store(false, Ordering::Release);
+                    state.mailto_dialog_hidden.store(false, Ordering::Release);
                     if let Some(webview) = completed_app.get_webview(LABEL) {
                         let _ = webview.hide();
                         #[cfg(windows)]
@@ -1379,32 +1678,39 @@ fn attach_navigation_observers(webview: &Webview, app: AppHandle) -> Result<(), 
                     match signal {
                         "ready" => {
                             state.phase.store(PHASE_READY, Ordering::Release);
-                            state.visible.store(true, Ordering::Release);
+                            let hidden_for_mailto_dialog =
+                                state.mailto_dialog_hidden.load(Ordering::Acquire);
+                            state
+                                .visible
+                                .store(!hidden_for_mailto_dialog, Ordering::Release);
                             if let Some(webview) = probe_app.get_webview(LABEL) {
-                                if let Some((position, size)) = layout(&probe_app) {
-                                    let _ = webview.set_position(position);
-                                    let _ = webview.set_size(size);
-                                }
-                                let _ = webview.show();
-                                // 与 RetainedReady 同理：主窗口隐藏时立刻挂起。
-                                #[cfg(windows)]
-                                if crate::main_window_hidden(&probe_app) {
-                                    crate::webview_memory::suspend(
-                                        &webview,
-                                        "recommendations",
-                                        "parent_hidden",
-                                        true,
-                                    );
+                                if !hidden_for_mailto_dialog {
+                                    if let Some((position, size)) = layout(&probe_app) {
+                                        let _ = webview.set_position(position);
+                                        let _ = webview.set_size(size);
+                                    }
+                                    let _ = webview.show();
+                                    // 与 RetainedReady 同理：主窗口隐藏时立刻挂起。
+                                    #[cfg(windows)]
+                                    if crate::main_window_hidden(&probe_app) {
+                                        crate::webview_memory::suspend(
+                                            &webview,
+                                            "recommendations",
+                                            "parent_hidden",
+                                            true,
+                                        );
+                                    }
                                 }
                             }
                             emit_ready(&probe_app, generation);
                             log(format!(
-                                "event=ready_signal phase=completed result=passed reason=document_ready generation={generation} http_status={document_status}"
+                                "event=ready_signal phase=completed result=passed reason=document_ready generation={generation} http_status={document_status} hidden_for_mailto_dialog={hidden_for_mailto_dialog}"
                             ));
                         }
                         "failed" => {
                             state.phase.store(PHASE_FAILED, Ordering::Release);
                             state.visible.store(false, Ordering::Release);
+                            state.mailto_dialog_hidden.store(false, Ordering::Release);
                             if let Some(webview) = probe_app.get_webview(LABEL) {
                                 let _ = webview.hide();
                                 #[cfg(windows)]
@@ -2044,5 +2350,51 @@ mod tests {
             .header_offset_bits
             .store(clamped_header_offset(56.5).to_bits(), Ordering::Release);
         assert_eq!(header_offset(&state), 56.5);
+    }
+
+    /// 「商务合作」弹窗只允许冻结已经就绪且可见的推荐页；加载中/失败页没有
+    /// 可展示的推荐内容，前端应回退到原切页方案。
+    #[test]
+    fn mailto_preview_requires_ready_and_visible_page() {
+        assert!(can_capture_mailto_preview(PHASE_READY, true));
+        assert!(!can_capture_mailto_preview(PHASE_READY, false));
+        assert!(!can_capture_mailto_preview(PHASE_LOADING, true));
+        assert!(!can_capture_mailto_preview(PHASE_FAILED, true));
+        assert!(!can_capture_mailto_preview(PHASE_IDLE, true));
+    }
+
+    #[test]
+    fn mailto_preview_builds_png_data_url_and_keeps_window_rect() {
+        let preview = preview_from_capture(
+            vec![1, 2, 3],
+            LogicalPosition::new(130.0, 32.0),
+            LogicalSize::new(800.0, 600.0),
+        )
+        .expect("非空截图必须生成快照");
+        assert_eq!(preview.image_data_url, "data:image/png;base64,AQID");
+        assert_eq!((preview.left, preview.top), (130.0, 32.0));
+        assert_eq!((preview.width, preview.height), (800.0, 600.0));
+        let json = serde_json::to_value(&preview).expect("快照必须可序列化给前端");
+        assert_eq!(json["imageDataUrl"], "data:image/png;base64,AQID");
+        assert_eq!(json["left"], 130.0);
+        assert_eq!(json["width"], 800.0);
+
+        assert!(preview_from_capture(
+            Vec::new(),
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(1.0, 1.0),
+        )
+        .is_err());
+    }
+
+    /// 弹窗隐藏标记只能消费一次，避免恢复命令被重复调用时把已离开的推荐页
+    /// 子 WebView 盖回其他页面上。
+    #[test]
+    fn mailto_dialog_hidden_flag_trips_once() {
+        let state = RecommendationsState::default();
+        assert!(!state.mailto_dialog_hidden.load(Ordering::Acquire));
+        state.mailto_dialog_hidden.store(true, Ordering::Release);
+        assert!(state.mailto_dialog_hidden.swap(false, Ordering::AcqRel));
+        assert!(!state.mailto_dialog_hidden.swap(false, Ordering::AcqRel));
     }
 }

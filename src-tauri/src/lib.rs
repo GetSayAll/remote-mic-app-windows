@@ -48,9 +48,11 @@ use membership::{
 };
 use platform::PlatformRuntime;
 use recommendations::{
-    go_back_recommendations, hide_recommendations, open_recommendations_mailto,
-    open_recommendations_website, retry_recommendations, set_recommendations_header_offset,
-    show_recommendations, update_recommendations_accent,
+    capture_recommendations_preview, go_back_recommendations, hide_recommendations,
+    hide_recommendations_for_mailto_dialog, open_recommendations_mailto,
+    open_recommendations_website, restore_recommendations_after_mailto_dialog,
+    retry_recommendations, set_recommendations_header_offset, show_recommendations,
+    update_recommendations_accent,
 };
 use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
 use updater::{
@@ -6115,6 +6117,9 @@ pub fn run() {
         update_recommendations_accent,
         set_recommendations_header_offset,
         hide_recommendations,
+        capture_recommendations_preview,
+        hide_recommendations_for_mailto_dialog,
+        restore_recommendations_after_mailto_dialog,
         open_recommendations_website,
         open_recommendations_mailto,
         go_back_recommendations,
@@ -6290,6 +6295,9 @@ pub fn run() {
         update_recommendations_accent,
         set_recommendations_header_offset,
         hide_recommendations,
+        capture_recommendations_preview,
+        hide_recommendations_for_mailto_dialog,
+        restore_recommendations_after_mailto_dialog,
         open_recommendations_website,
         open_recommendations_mailto,
         go_back_recommendations,

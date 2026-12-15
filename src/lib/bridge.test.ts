@@ -43,6 +43,9 @@ import {
   hideRecommendationsPage,
   retryRecommendationsPage,
   goBackRecommendationsPage,
+  captureRecommendationsPreview,
+  hideRecommendationsForMailtoDialog,
+  restoreRecommendationsAfterMailtoDialog,
   takeUpdateCompletedVersion,
   TYPELESS_HOMEPAGE_URL,
   VB_CABLE_DOWNLOAD_URL,
@@ -539,6 +542,40 @@ describe("推荐页入口（官网页面宿主）", () => {
       ["open_recommendations_website"],
       ["go_back_recommendations"],
     ]);
+  });
+
+  it("商务合作弹窗快照、临时隐藏与恢复走独立命令", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const preview = {
+      imageDataUrl: "data:image/png;base64,AA==",
+      left: 130,
+      top: 32,
+      width: 800,
+      height: 600,
+    };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+
+    await expect(captureRecommendationsPreview()).resolves.toEqual(preview);
+    await hideRecommendationsForMailtoDialog();
+    await restoreRecommendationsAfterMailtoDialog();
+
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ["capture_recommendations_preview"],
+      ["hide_recommendations_for_mailto_dialog"],
+      ["restore_recommendations_after_mailto_dialog"],
+    ]);
+  });
+
+  it("浏览器预览下直接拒绝推荐页快照，不调用后端命令", async () => {
+    await expect(captureRecommendationsPreview()).rejects.toThrow(
+      "当前是浏览器预览，无法抓取推荐页面快照",
+    );
+    await hideRecommendationsForMailtoDialog();
+    await restoreRecommendationsAfterMailtoDialog();
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("应用语言按 system / zh-Hans / en 原样走 Rust", async () => {
