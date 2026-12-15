@@ -563,6 +563,12 @@ watch(timelineDayGroups, () => {
   normalizeExpandedDays();
 });
 
+function refreshHistoryFromExternalChange(): void {
+  if (disposed) return;
+  if (document.visibilityState === "hidden") return;
+  void loadHistory();
+}
+
 onMounted(() => {
   void nextTick().then(() => {
     // 切走时页面被卸载，.content 的高度塌下去、scrollTop 被钳回 0；重挂载后
@@ -589,6 +595,8 @@ onMounted(() => {
       else unlistenTranscriptRecordingFinished = unlisten;
     })
     .catch(() => undefined);
+  window.addEventListener("focus", refreshHistoryFromExternalChange);
+  document.addEventListener("visibilitychange", refreshHistoryFromExternalChange);
   nowTimer = setInterval(() => {
     nowMs.value = Date.now();
   }, 60_000);
@@ -613,6 +621,8 @@ onBeforeUnmount(() => {
 
 onUnmounted(() => {
   disposed = true;
+  window.removeEventListener("focus", refreshHistoryFromExternalChange);
+  document.removeEventListener("visibilitychange", refreshHistoryFromExternalChange);
   stopPlayback();
   if (copiedTimer) clearTimeout(copiedTimer);
   if (togglesTimer) clearTimeout(togglesTimer);
@@ -960,8 +970,8 @@ onUnmounted(() => {
                           @click="exportRecording(entry.record)"
                         >
                           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                            <path d="M9.6 7.3H8.2A2.8 2.8 0 0 0 5.4 10.1v7.9A2.8 2.8 0 0 0 8.2 20.8h7.6A2.8 2.8 0 0 0 18.6 18v-7.9A2.8 2.8 0 0 0 15.8 7.3h-1.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                            <path d="M12 15.8V3.2M8.5 6.7 12 3.2l3.5 3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                            <path d="M9.18 8.35H6.35A1.41 1.41 0 0 0 4.94 9.76v9.89a1.41 1.41 0 0 0 1.41 1.41h11.3a1.41 1.41 0 0 0 1.41-1.41V9.76a1.41 1.41 0 0 0-1.41-1.41h-2.83" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
+                            <path d="M12 13.88V2.82M9.18 4.94 12 2.82l2.82 2.12" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
                           </svg>
                         </button>
                       </template>
@@ -1038,8 +1048,8 @@ onUnmounted(() => {
                         @click="exportRecordingAsset(entry.recording)"
                       >
                         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path d="M9.6 7.3H8.2A2.8 2.8 0 0 0 5.4 10.1v7.9A2.8 2.8 0 0 0 8.2 20.8h7.6A2.8 2.8 0 0 0 18.6 18v-7.9A2.8 2.8 0 0 0 15.8 7.3h-1.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                          <path d="M12 15.8V3.2M8.5 6.7 12 3.2l3.5 3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                          <path d="M9.18 8.35H6.35A1.41 1.41 0 0 0 4.94 9.76v9.89a1.41 1.41 0 0 0 1.41 1.41h11.3a1.41 1.41 0 0 0 1.41-1.41V9.76a1.41 1.41 0 0 0-1.41-1.41h-2.83" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
+                          <path d="M12 13.88V2.82M9.18 4.94 12 2.82l2.82 2.12" stroke="currentColor" stroke-width="1.41" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                       </button>
                       <button

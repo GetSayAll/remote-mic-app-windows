@@ -202,6 +202,36 @@ describe("reflections page", () => {
     expect(privacy.element.previousElementSibling).toBe(heading.element);
   });
 
+  it("reloads history when the window regains focus after an external restore", async () => {
+    const wrapper = mount(ReflectionsPage);
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("从回收站恢复的记录。");
+
+    const restored = record(
+      "id-restored",
+      CHROME_HASH,
+      "Chrome",
+      "从回收站恢复的记录。",
+      500,
+    );
+    bridge.getTranscriptHistory.mockResolvedValue(
+      snapshot({
+        records: [...snapshot().records, restored],
+        applications: [
+          application(CHROME_HASH, "Chrome", 3, restored.endedAtMs),
+          application(WECHAT_HASH, "微信", 1),
+        ],
+        totalCount: 4,
+        recentCount: 4,
+      }),
+    );
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("从回收站恢复的记录。");
+    wrapper.unmount();
+  });
+
   it("filters to one application and shows its complete history", async () => {
     const wrapper = mount(ReflectionsPage);
     await flushPromises();

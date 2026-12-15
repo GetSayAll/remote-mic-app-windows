@@ -95,11 +95,28 @@ pub struct TranscriptHistorySnapshot {
     pub archive_error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct ArchiveStamp {
+    root_modified: Option<std::time::SystemTime>,
+    audio_modified: Option<std::time::SystemTime>,
+    icons_modified: Option<std::time::SystemTime>,
+    audio_entry_count: usize,
+    app_dirs: Vec<AppDirStamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppDirStamp {
+    name: String,
+    modified: Option<std::time::SystemTime>,
+    files: Vec<(String, u64, Option<std::time::SystemTime>)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SnapshotCacheKey {
     enabled: bool,
     audio_enabled: bool,
     allowed: Vec<AllowedTranscriptApplication>,
+    archive_stamp: ArchiveStamp,
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +246,78 @@ impl TranscriptStore {
             key,
             snapshot: snapshot.clone(),
         });
+    }
+
+    /// 外部改动指纹：用户在资源管理器/回收站恢复或删除归档文件时，缓存必须自动失效，
+    /// 不能等应用重启。只读取允许应用目录与 audio 根目录的元数据，成本很低。
+    fn archive_stamp(&self, allowed_hashes: &BTreeSet<String>) -> ArchiveStamp {
+        let modified = |path: &Path| {
+            fs::metadata(path)
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+        };
+        let audio_root = self.audio_root();
+        let mut stamp = ArchiveStamp {
+            root_modified: modified(&self.root),
+            audio_modified: modified(&audio_root),
+            icons_modified: modified(&self.root.join("icons")),
+            audio_entry_count: fs::read_dir(&audio_root)
+                .map(|entries| entries.flatten().count())
+                .unwrap_or(0),
+            app_dirs: Vec::new(),
+        };
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return stamp;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == "audio" || name == "icons" {
+                continue;
+            }
+            if !application_key_identity_hash(&name)
+                .is_some_and(|hash| allowed_hashes.contains(hash))
+            {
+                continue;
+            }
+            let directory = entry.path();
+            let mut files = Vec::new();
+            if let Ok(day_entries) = fs::read_dir(&directory) {
+                for day in day_entries.flatten() {
+                    let Ok(day_type) = day.file_type() else {
+                        continue;
+                    };
+                    if !day_type.is_file() {
+                        continue;
+                    }
+                    let file_name = day.file_name().to_string_lossy().to_string();
+                    if !file_name.ends_with(".json") {
+                        continue;
+                    }
+                    let metadata = day.metadata().ok();
+                    files.push((
+                        file_name,
+                        metadata.as_ref().map(|meta| meta.len()).unwrap_or(0),
+                        metadata.as_ref().and_then(|meta| meta.modified().ok()),
+                    ));
+                }
+            }
+            files.sort();
+            stamp.app_dirs.push(AppDirStamp {
+                name,
+                modified: modified(&directory),
+                files,
+            });
+        }
+        stamp
+            .app_dirs
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        stamp
     }
 
     /// 读取全部记录。坏文件只跳过并写日志，不删除。
@@ -390,10 +479,20 @@ impl TranscriptStore {
     ) -> TranscriptHistorySnapshot {
         let started = std::time::Instant::now();
         let allowed = sanitize_allowed_transcript_applications(allowed.to_vec());
+        let allowed_hashes: BTreeSet<String> = allowed
+            .iter()
+            .flat_map(|application| application.all_identity_hashes().map(str::to_owned))
+            .collect();
+        let archive_stamp = if enabled && !allowed.is_empty() {
+            self.archive_stamp(&allowed_hashes)
+        } else {
+            ArchiveStamp::default()
+        };
         let cache_key = SnapshotCacheKey {
             enabled,
             audio_enabled,
             allowed: allowed.clone(),
+            archive_stamp,
         };
         if let Some(snapshot) = self.cached_snapshot(&cache_key) {
             sayall_windows::gatt_note(format!(
@@ -425,10 +524,6 @@ impl TranscriptStore {
             }
             return snapshot;
         }
-        let allowed_hashes: BTreeSet<String> = allowed
-            .iter()
-            .flat_map(|application| application.all_identity_hashes().map(str::to_owned))
-            .collect();
         let snapshot = match self.load_all_for_identities(&allowed_hashes) {
             Ok(records) => {
                 let recordings = self.load_recordings_filtered(Some(&allowed_hashes));
@@ -1259,6 +1354,72 @@ mod tests {
         assert!(off.records.is_empty());
         assert_eq!(off.applications.len(), 2);
         assert_eq!(off.applications[0].count, 0);
+    }
+
+    #[test]
+    fn snapshot_cache_detects_external_file_restore_without_invalidation() {
+        let root = TempRoot::new("external-restore");
+        let trash = root.path.join("trash");
+        let store = store(&root, &trash);
+        let chrome = application_key("chrome.exe", "Chrome");
+        store
+            .append(record("id-1", "第一条", &chrome, "2026-10-25"))
+            .unwrap();
+        let allowed = [allowed_for(&chrome, "Chrome")];
+        assert_eq!(store.snapshot(true, false, &allowed).records.len(), 1);
+        assert_eq!(store.snapshot(true, false, &allowed).records.len(), 1);
+
+        let day_file = store.root().join(&chrome).join("2026-10-25.json");
+        let recycle_backup = root.path.join("recycle-2026-10-25.json");
+        fs::rename(&day_file, &recycle_backup).unwrap();
+        let removed = store.snapshot(true, false, &allowed);
+        assert_eq!(removed.records.len(), 0);
+
+        fs::rename(&recycle_backup, &day_file).unwrap();
+        let restored = store.snapshot(true, false, &allowed);
+        assert_eq!(restored.records.len(), 1);
+        assert_eq!(restored.records[0].text, "第一条");
+    }
+
+    #[test]
+    fn snapshot_cache_detects_external_recording_restore_without_invalidation() {
+        let root = TempRoot::new("external-recording-restore");
+        let trash = root.path.join("trash");
+        let store = store(&root, &trash);
+        let chrome = application_key("chrome.exe", "Chrome");
+        let session_id = "11111111-2222-3333-4444-555555555555";
+        let audio_dir = store.audio_root().join(session_id);
+        fs::create_dir_all(&audio_dir).unwrap();
+        let manifest = RecordingManifest {
+            schema_version: 1,
+            session_id: session_id.to_owned(),
+            started_at_ms: 1_000,
+            ended_at_ms: 2_000,
+            local_date_key: "2026-10-25".to_owned(),
+            utc_offset_minutes: 480,
+            application_key: Some(chrome.clone()),
+            application_name: Some("Chrome".to_owned()),
+            duration_ms: 1_000,
+            byte_count: 3_200,
+            format: "wav-pcm-s16le".to_owned(),
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        fs::write(
+            audio_dir.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(audio_dir.join("original.wav"), vec![0u8; 3_200]).unwrap();
+        let allowed = [allowed_for(&chrome, "Chrome")];
+        assert_eq!(store.snapshot(true, true, &allowed).recordings.len(), 1);
+
+        let recycle_backup = root.path.join("recycle-audio");
+        fs::rename(&audio_dir, &recycle_backup).unwrap();
+        assert_eq!(store.snapshot(true, true, &allowed).recordings.len(), 0);
+
+        fs::rename(&recycle_backup, &audio_dir).unwrap();
+        assert_eq!(store.snapshot(true, true, &allowed).recordings.len(), 1);
     }
 
     #[test]

@@ -25,8 +25,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{
     IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationValuePattern,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_TextPatternId,
-    UIA_ValuePatternId,
+    UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_GroupControlTypeId, UIA_TextPatternId, UIA_ValuePatternId, UIA_CONTROLTYPE_ID,
 };
 use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_DISPLAYNAME};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -239,10 +239,11 @@ fn read_focus(element: &IUIAutomationElement) -> Result<FocusInfo, SnapshotError
     if !focused {
         return Err(SnapshotError::NoFocus);
     }
-    if control_type != UIA_EditControlTypeId
-        && control_type != UIA_DocumentControlTypeId
-        && control_type != UIA_GroupControlTypeId
-    {
+    if !is_supported_focus_control_type(control_type) {
+        crate::gatt_note(format!(
+            "transcript_capture action=focus phase=completed result=rejected reason=unsupported_control_type control_type={}",
+            control_type.0
+        ));
         return Err(SnapshotError::UnsupportedControlType);
     }
     let semantics = format!("{automation_id} {class_name} {name}").to_lowercase();
@@ -254,6 +255,13 @@ fn read_focus(element: &IUIAutomationElement) -> Result<FocusInfo, SnapshotError
         .take(MAX_FOCUS_ID_CHARS)
         .collect();
     Ok(FocusInfo { focus_id })
+}
+
+fn is_supported_focus_control_type(control_type: UIA_CONTROLTYPE_ID) -> bool {
+    control_type == UIA_EditControlTypeId
+        || control_type == UIA_DocumentControlTypeId
+        || control_type == UIA_GroupControlTypeId
+        || control_type == UIA_ComboBoxControlTypeId
 }
 
 /// 返回 `(全文, 选区文字)`。选区文字只用于诊断，不落盘。
@@ -1450,6 +1458,17 @@ mod tests {
         assert!(terms.contains("密码"));
         assert!(terms.contains("search"));
         assert!(terms.contains("地址"));
+    }
+
+    #[test]
+    fn editable_combobox_is_supported_but_buttons_are_not() {
+        assert!(is_supported_focus_control_type(UIA_EditControlTypeId));
+        assert!(is_supported_focus_control_type(UIA_DocumentControlTypeId));
+        assert!(is_supported_focus_control_type(UIA_GroupControlTypeId));
+        assert!(is_supported_focus_control_type(UIA_ComboBoxControlTypeId));
+        assert!(!is_supported_focus_control_type(
+            windows::Win32::UI::Accessibility::UIA_ButtonControlTypeId
+        ));
     }
 
     #[test]
