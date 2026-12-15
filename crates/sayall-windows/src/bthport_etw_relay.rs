@@ -8,7 +8,8 @@
 //! K conn:2 flags:1 len:1 value.. 0x0064 通知（truncated=1 时 len=0）
 //! T                              统计可信心跳（服务端约 1s 一次）
 //! L reason:1                     统计丢失 / 查询失败（1=EventsLost 2=Buffers 3=Query）
-//! P conn:2                       HCI 断开（清理该连接的候选/绑定）
+//! P conn:2                       HCI 断开（旧格式：无原因码）
+//! Q conn:2 reason:1              HCI 断开含原因码（0x08 超时 / 0x13 对端主动 / 0x16 本机主动）
 //! ```
 //!
 //! 管道只在「全按键开关」意图开启时创建；关闭即断开，服务端自动重连等待。
@@ -36,14 +37,16 @@ const RECORD_KEY: u8 = b'K';
 const RECORD_TRUSTED: u8 = b'T';
 const RECORD_LOSS: u8 = b'L';
 const RECORD_DISCONNECT: u8 = b'P';
+/// HCI 断开含原因码：conn:2 + reason:1（新采集器使用；旧 `P` 记录继续兼容）。
+const RECORD_DISCONNECT_REASON: u8 = b'Q';
 /// LE 连接完成：conn:2 + 对端地址:6（LE 字节序）。
 const RECORD_CONNECT: u8 = b'C';
 
 /// 记录编码（服务端采集器使用；与 [`RecordReader`] 严格互为逆）。
 pub mod encode {
     use super::{
-        RECORD_CONNECT, RECORD_DISCONNECT, RECORD_DISCOVERY, RECORD_KEY, RECORD_LOSS,
-        RECORD_TRUSTED,
+        RECORD_CONNECT, RECORD_DISCONNECT, RECORD_DISCONNECT_REASON, RECORD_DISCOVERY, RECORD_KEY,
+        RECORD_LOSS, RECORD_TRUSTED,
     };
 
     pub fn discovery(connection: u16) -> [u8; 3] {
@@ -51,9 +54,13 @@ pub mod encode {
         [RECORD_DISCOVERY, low, high]
     }
 
-    pub fn disconnect(connection: u16) -> [u8; 3] {
+    /// 无原因码走旧 3 字节 `P` 记录；有原因码走 4 字节 `Q` 记录（见模块头）。
+    pub fn disconnect(connection: u16, reason: Option<u8>) -> Vec<u8> {
         let [low, high] = connection.to_le_bytes();
-        [RECORD_DISCONNECT, low, high]
+        match reason {
+            Some(reason) => vec![RECORD_DISCONNECT_REASON, low, high, reason],
+            None => vec![RECORD_DISCONNECT, low, high],
+        }
     }
 
     pub fn connection(connection: u16, address: &[u8; 6]) -> [u8; 9] {
@@ -127,20 +134,38 @@ impl RecordReader {
                 }));
                 Ok(Some(9))
             }
-            RECORD_DISCOVERY | RECORD_DISCONNECT => {
+            RECORD_DISCOVERY => {
                 if buffer.len() < 3 {
                     return Ok(None);
                 }
                 let connection = u16::from_le_bytes([buffer[1], buffer[2]]);
-                if kind == RECORD_DISCOVERY {
-                    events.push(PipelineEvent::Frame(EtwFrame::Discovery {
-                        connection,
-                        mentions_rc003: true,
-                    }));
-                } else {
-                    events.push(PipelineEvent::Disconnected(connection));
-                }
+                events.push(PipelineEvent::Frame(EtwFrame::Discovery {
+                    connection,
+                    mentions_rc003: true,
+                }));
                 Ok(Some(3))
+            }
+            RECORD_DISCONNECT => {
+                if buffer.len() < 3 {
+                    return Ok(None);
+                }
+                let connection = u16::from_le_bytes([buffer[1], buffer[2]]);
+                events.push(PipelineEvent::Disconnected {
+                    connection,
+                    reason: None,
+                });
+                Ok(Some(3))
+            }
+            RECORD_DISCONNECT_REASON => {
+                if buffer.len() < 4 {
+                    return Ok(None);
+                }
+                let connection = u16::from_le_bytes([buffer[1], buffer[2]]);
+                events.push(PipelineEvent::Disconnected {
+                    connection,
+                    reason: Some(buffer[3]),
+                });
+                Ok(Some(4))
             }
             RECORD_KEY => {
                 if buffer.len() < 4 {
@@ -367,12 +392,15 @@ mod tests {
         stream.push(2);
         stream.push(RECORD_DISCONNECT);
         stream.extend_from_slice(&0x0200u16.to_le_bytes());
+        stream.push(RECORD_DISCONNECT_REASON);
+        stream.extend_from_slice(&0x0200u16.to_le_bytes());
+        stream.push(0x13);
         let mut reader = RecordReader::default();
         let mut events = Vec::new();
         for chunk in stream.chunks(3) {
             events.extend(reader.feed(chunk).expect("valid stream"));
         }
-        assert_eq!(events.len(), 5);
+        assert_eq!(events.len(), 6);
         assert!(matches!(
             &events[0],
             PipelineEvent::Frame(EtwFrame::Discovery { .. })
@@ -383,7 +411,20 @@ mod tests {
         ));
         assert_eq!(events[2], PipelineEvent::Trusted);
         assert_eq!(events[3], PipelineEvent::Loss(LossReason::BuffersLost));
-        assert_eq!(events[4], PipelineEvent::Disconnected(0x0200));
+        assert_eq!(
+            events[4],
+            PipelineEvent::Disconnected {
+                connection: 0x0200,
+                reason: None,
+            }
+        );
+        assert_eq!(
+            events[5],
+            PipelineEvent::Disconnected {
+                connection: 0x0200,
+                reason: Some(0x13),
+            }
+        );
     }
 
     #[test]
@@ -417,10 +458,11 @@ mod tests {
         );
         stream.extend_from_slice(&encode::trusted());
         stream.extend_from_slice(&encode::loss(4));
-        stream.extend_from_slice(&encode::disconnect(0x0200));
+        stream.extend_from_slice(&encode::disconnect(0x0200, None));
+        stream.extend_from_slice(&encode::disconnect(0x0200, Some(0x08)));
         let mut reader = RecordReader::default();
         let events = reader.feed(&stream).expect("valid stream");
-        assert_eq!(events.len(), 5);
+        assert_eq!(events.len(), 6);
         assert!(matches!(
             &events[0],
             PipelineEvent::Frame(EtwFrame::Discovery { .. })
@@ -431,7 +473,20 @@ mod tests {
         ));
         assert_eq!(events[2], PipelineEvent::Trusted);
         assert_eq!(events[3], PipelineEvent::Loss(LossReason::Overflow));
-        assert_eq!(events[4], PipelineEvent::Disconnected(0x0200));
+        assert_eq!(
+            events[4],
+            PipelineEvent::Disconnected {
+                connection: 0x0200,
+                reason: None,
+            }
+        );
+        assert_eq!(
+            events[5],
+            PipelineEvent::Disconnected {
+                connection: 0x0200,
+                reason: Some(0x08),
+            }
+        );
         // 超过 127 字节的值必须拒绝编码（长度打包不下）。
         assert!(encode::key_report(0x0200, false, &[0u8; 128]).is_none());
     }

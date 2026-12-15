@@ -459,8 +459,8 @@ fn start_in_process_source(events: Sender<PipelineEvent>) -> Option<Arc<EtwSessi
             match receiver.recv_timeout(TICK) {
                 Ok(frame) => {
                     let event = match frame {
-                        EtwFrame::Disconnected { connection } => {
-                            PipelineEvent::Disconnected(connection)
+                        EtwFrame::Disconnected { connection, reason } => {
+                            PipelineEvent::Disconnected { connection, reason }
                         }
                         other => PipelineEvent::Frame(other),
                     };
@@ -656,9 +656,15 @@ fn run_pipeline(
                     ordinary_requested,
                 );
             }
-            Ok(PipelineEvent::Disconnected(connection)) => {
+            Ok(PipelineEvent::Disconnected { connection, reason }) => {
                 binding.forget_connection(connection);
                 if binding.bound_handle() == Some(connection) {
+                    let reason_code =
+                        reason.map_or_else(|| "none".to_owned(), |value| format!("0x{value:02X}"));
+                    crate::ble::gatt_note(format!(
+                        "three_key_etw notice=hci_disconnect conn={connection} hci_reason={reason_code} cause={}",
+                        hci_disconnect_cause_label(reason),
+                    ));
                     ordinary_gate.clear();
                     release_etw_full(
                         &mut binding,
@@ -816,6 +822,26 @@ fn loss_reason_label(reason: LossReason) -> &'static str {
         LossReason::BuffersLost => "buffers_lost",
         LossReason::QueryFailed => "stats_query_failed",
         LossReason::Overflow => "queue_overflow",
+    }
+}
+
+/// HCI Disconnection Complete 原因码 → 稳定英文标记（`three_key_etw notice=hci_disconnect`
+/// 判读用；Bluetooth Core Spec Vol 4 Part E §7.7.5）。
+///
+/// - `0x08` → `connection_timeout`：主机侧监督超时（对端失联后由主机放弃）；
+/// - `0x13` → `remote_user_terminated`：对端（遥控器）主动断开；
+/// - `0x16` → `local_host_terminated`：本机主动断开。
+fn hci_disconnect_cause_label(reason: Option<u8>) -> &'static str {
+    match reason {
+        None => "unknown",
+        Some(0x05) => "authentication_failure",
+        Some(0x08) => "connection_timeout",
+        Some(0x13) => "remote_user_terminated",
+        Some(0x14) => "remote_low_resources",
+        Some(0x15) => "remote_power_off",
+        Some(0x16) => "local_host_terminated",
+        Some(0x3B) => "unacceptable_connection_parameters",
+        Some(_) => "other",
     }
 }
 
@@ -1291,5 +1317,22 @@ mod tests {
         wait_for(&flag, false);
         drop(events_tx);
         pipeline.join().expect("pipeline thread");
+    }
+
+    #[test]
+    fn hci_disconnect_cause_tokens_are_stable_english() {
+        // 0x08 = 主机监督超时；0x13 = 对端（遥控器）主动断开；0x16 = 本机主动断开。
+        assert_eq!(hci_disconnect_cause_label(Some(0x08)), "connection_timeout");
+        assert_eq!(
+            hci_disconnect_cause_label(Some(0x13)),
+            "remote_user_terminated"
+        );
+        assert_eq!(
+            hci_disconnect_cause_label(Some(0x16)),
+            "local_host_terminated"
+        );
+        assert_eq!(hci_disconnect_cause_label(Some(0x15)), "remote_power_off");
+        assert_eq!(hci_disconnect_cause_label(Some(0xFE)), "other");
+        assert_eq!(hci_disconnect_cause_label(None), "unknown");
     }
 }
