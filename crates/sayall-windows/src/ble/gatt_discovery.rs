@@ -1011,12 +1011,24 @@ mod tests {
         let call = caller
             .find("discover_atvv_service(")
             .expect("ble.rs must call discover_atvv_service");
-        let transmit = caller
-            .find("find_characteristic(service, TRANSMIT_UUID, \"transmit\")")
-            .expect("ble.rs must pass the transmit characteristic validator");
+        // 2026-12-13 起 validator 改为「一次枚举三个特征」：transmit 仍是硬性
+        // 判据，只是与 audio/control 合并为一次 Uncached 查询（连接耗时优化）。
+        let validator = caller
+            .find("enumerate_atvv_characteristics,")
+            .expect("ble.rs must pass the ATVV characteristic enumerator as validator");
         assert!(
-            call < transmit,
+            call < validator,
             "the caller must validate transmit before accepting service discovery"
+        );
+        let enumerator = caller
+            .find("fn enumerate_atvv_characteristics(")
+            .expect("ble.rs must define the characteristic enumerator");
+        let transmit_required = caller
+            .find("VoiceCharacteristicMissing(\"transmit\")")
+            .expect("the enumerator must reject a service without the transmit characteristic");
+        assert!(
+            enumerator < transmit_required,
+            "transmit must remain a hard requirement of service discovery"
         );
     }
 
@@ -1103,7 +1115,12 @@ mod tests {
             1,
             1,
             |service| {
-                super::super::find_characteristic(service, super::super::TRANSMIT_UUID, "transmit")
+                super::super::find_characteristic(
+                    service,
+                    super::super::TRANSMIT_UUID,
+                    "transmit",
+                    BluetoothCacheMode::Uncached,
+                )
             },
         )
         .expect("ATVV service + transmit characteristic discovery");

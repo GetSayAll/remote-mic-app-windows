@@ -9,8 +9,6 @@ export default {
   "Vokie 没有运行：按住遥控器语音键不会唤起它。打开 Vokie 后再试。": "Vokie is not running. Open Vokie and try again.",
   "操作没有完成，请稍后重试。": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",
-  "正在寻找遥控器（第 {attempt} 次自动重试）…":
-    "Looking for the remote (automatic retry {attempt})…",
   "遥控器没有响应这台电脑": "The remote is not responding to this PC",
   "如果这支遥控器最近在别的电脑、手机或电视上配对过，这台电脑里的配对记录已经失效，它不会自己连回来。":
     "If this remote was recently paired with another computer, phone, or TV, the pairing stored on this PC is no longer valid and the remote will not reconnect on its own.",
@@ -18,8 +16,6 @@ export default {
     "Press any button on the remote to wake it, then wait 10 seconds to see if it reconnects.",
   "在 Windows 蓝牙设置里先删除这支遥控器 → 同时长按「主页」+「菜单」重置蓝牙，重新配对连接":
     "Remove this remote in Windows Bluetooth settings first → then hold Home + Menu together to reset Bluetooth and pair it again",
-  "暂时没找到遥控器，按一下遥控器任意键可以加快唤醒。":
-    "The remote was not found. Press any button on it to wake it up faster.",
   "语音设备出现问题，请稍后重试。": "There is an audio device problem. Try again later.",
 
   // 输入工具卡片与状态胶囊
@@ -139,13 +135,16 @@ export default {
   "扫描已配对设备": "Scan for paired devices",
   "断开中…": "Disconnecting…",
   "断开": "Disconnect",
+  "正在连接遥控器…": "Connecting to the remote…",
+  "没找到遥控器，按一下遥控器任意键唤醒。":
+    "Remote not found. Press any button on the remote to wake it.",
+  "遥控器未连接。": "Remote not connected.",
   "连接中…": "Connecting…",
   "语音按键已就绪": "Voice button ready",
   "正在确认语音功能": "Confirming voice support",
   "睡眠唤醒后自动重连": "Reconnects after sleep",
   "语音功能已就绪，按住遥控器语音键就能说话":
     "Voice is ready. Hold the remote's voice button and speak.",
-  "连接后即可使用遥控器语音键": "Connect the remote to use its voice button.",
   "正在寻找小米遥控器…": "Looking for Xiaomi remotes…",
   "找到 {count} 个已配对的小米遥控器":
     "Paired Xiaomi remotes found: {count}",
