@@ -1553,12 +1553,13 @@ impl AudioSink {
                     ));
                 }
             }
-            Err(_) => {
+            Err(error) => {
                 self.capture_targets.clear();
                 self.capture_targets_skipped = 0;
                 if announce_missing {
                     crate::ble::gatt_note(format!(
-                        "capture_endpoint_unmute checkpoint={checkpoint} result=skipped reason=enumeration_failed"
+                        "capture_endpoint_unmute checkpoint={checkpoint} result=skipped reason=enumeration_failed error_code={}",
+                        audio_error_code(&error)
                     ));
                 }
             }
@@ -1609,13 +1610,13 @@ impl AudioSink {
         }
         if !capture_mute_repair_is_ready(write_failed, muted_after) {
             crate::ble::gatt_note(format!(
-                "capture_endpoint_unmute checkpoint={checkpoint} result=failed endpoints={} skipped={} muted_before={muted_before} muted_after={muted_after} unreadable={unreadable} write_failed={write_failed} min_level={minimum_level:.3} elapsed_ms={}",
+                "capture_endpoint_unmute checkpoint={checkpoint} result=failed reason=capture_unmute_failed endpoints={} skipped={} muted_before={muted_before} muted_after={muted_after} unreadable={unreadable} write_failed={write_failed} min_level={minimum_level:.3} elapsed_ms={}",
                 self.capture_targets.len(),
                 self.capture_targets_skipped,
                 started.elapsed().as_millis()
             ));
             let message = if write_failed {
-                format!("CABLE Output 解除静音失败（仍有 {muted_after} 个端点处于静音）")
+                "CABLE Output 解除静音失败".to_owned()
             } else {
                 format!("CABLE Output 解除静音后仍有 {muted_after} 个端点处于静音")
             };
