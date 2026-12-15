@@ -24,7 +24,10 @@ import type {
 import DiagnosticsSection from "./settings/DiagnosticsSection.vue";
 import PermissionsSection from "./settings/PermissionsSection.vue";
 import HelpQrDialog from "../components/HelpQrDialog.vue";
-import { appUpdateProgressText, useAppUpdate } from "../lib/app-update";
+import {
+  appUpdateProgressText,
+  useAppUpdate,
+} from "../lib/app-update";
 import { useTheme } from "../lib/theme";
 import { useLanguage } from "../lib/language";
 import { effectiveLanguage } from "../lib/language-state";
@@ -45,6 +48,7 @@ const {
   install,
   loadUpdatePreferences,
   setIncludePrereleases,
+  refreshUpdateInformation,
 } = useAppUpdate();
 const {
   preference: themePreference,
@@ -385,7 +389,11 @@ async function onImportMappingConfiguration(): Promise<void> {
 }
 
 onMounted(() => {
-  void loadUpdatePreferences();
+  void (async () => {
+    await loadUpdatePreferences();
+    // 对齐 Mac 关于页 onAppear 自动信息检查；开关只决定检查通道。
+    await refreshUpdateInformation();
+  })();
   void getLaunchAtLogin()
     .then((enabled) => { launchAtLogin.value = enabled; })
     .catch((error) => {

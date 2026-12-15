@@ -116,6 +116,30 @@
 
 ## Windows 行为与测试参考
 
+- **设置侧栏更新红点与提醒策略（2026-12-15，语义参考 Mac，未复制 Swift 代码）**：参考
+  `HD838A/remote-mic-app` 的 `Sources/RemoteMic/UpdateInformationStore.swift`、
+  `UpdateCheckCoordinator.swift`、`SettingsView.swift`（`SettingsPageBehavior` 与关于页
+  自动信息检查）、`SettingsSidebarRow.swift`（行尾 6pt 系统红圆点与「有新版本可用」无障碍值）、
+  `RemoteMicApp.swift`（`UpdateCheckPolicy`：预览通道只允许手动检查）及 `Resources/Info.plist`
+  的 `SUScheduledCheckInterval=86400`（对比快照 `origin/main` 提交 `1d266697`，上述更新逻辑
+  文件与本地 `main` `9a486755` 相同；红点最初由 `93a975da` 引入）。
+  - **Windows 实现差异**：① 没有 Sparkle，沿用本仓库 `app-update.ts` 状态机与 Rust updater；
+    红点显示在主窗口侧栏「设置」行尾（Mac 在设置窗口侧栏），按候选版本持久化到 `localStorage`
+    （`sayall.updateInformation.lastSeenUpdateIdentifier`）；Windows 更新清单没有独立 build 号，
+    候选标识只用版本号。② 自动检查始终开启：启动 3 秒后静默检查并每 24 小时自动检查；因 WebView2
+    隐藏到托盘会被挂起，窗口恢复可见时对到期的每日检查补检；打开设置页自动做无弹窗信息检查
+    （成功结果进程内复用 6 小时、手动检查绕过、检查中不叠加、开关切换使在途响应失效）。
+    「检查预览版更新」只切换检查通道：关闭只查正式版；打开查正式版+预览版（官网约定 preview
+    清单是全部已发布版本的最高语义版本、含正式版；CDN 失败回退 GitHub Atom 全版本源），任一通道
+    出现更高版本都会点亮同一更新红点；切换开关立即重置状态并按新通道重检。这是 Windows 按产品
+    口径对 Mac `UpdateCheckPolicy`（Mac 开启预览检查时停用后台自动检查）的有意差异。③ 手动检查
+    与后台检查共用原「发现新版本」顶部横幅；手动检查仍由设置页按钮进入，不移植 Mac Sparkle 的
+    弹窗界面与在途手动请求回放队列（Windows 检查中按钮禁用）。④ 结构化日志走 `reportFrontendEvent`：`update_badge`
+    （`new_update_detected` / `already_seen` / `cleared_settings_opened` / `cleared_up_to_date` /
+    `cleared_update_information_unavailable` / `cleared_update_state_reset`）与 `update_check`
+    （`reused_fresh_information` / `reused_check_in_progress`）。
+  - 自动化与浏览器 E2E 证据见 `TODO.md`「设置侧栏更新红点与提醒策略（2026-12-15，对齐 Mac）」。
+
 - **登录时自动启动（2026-09-14）**：产品行为参考 macOS 仓库
   `LoginItemService.swift` 的“读取系统状态 → 注册/取消 → 失败反馈”模式；Windows
   不移植 `SMAppService`，改用微软公开的当前用户登录启动项

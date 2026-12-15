@@ -33,7 +33,11 @@ import { profileAccountLabel } from "./lib/profile";
 import { buildSetupNotice } from "./lib/setup-readiness";
 import { reportFrontendEvent } from "./lib/frontend-diagnostics";
 import { readOnboardingStateWithRetry } from "./lib/onboarding-startup";
-import { useAppUpdate } from "./lib/app-update";
+import {
+  UPDATE_CHECK_INTERVAL_MS,
+  pageMarksUpdateAsSeen,
+  useAppUpdate,
+} from "./lib/app-update";
 import { ONBOARDING_WIZARD_ENABLED } from "./lib/feature-flags";
 import { t } from "./lib/i18n";
 import { privateFeaturePages, privatePageComponents } from "./private/feature-pages";
@@ -76,6 +80,7 @@ const pendingNavigation = ref<NavigationRequest | null>(null);
 function selectPage(page: string): void {
   pendingNavigation.value = null;
   activePage.value = page;
+  if (pageMarksUpdateAsSeen(page)) markAvailableUpdateSeen();
 }
 function onNavigate(request: string | NavigationRequest): void {
   if (typeof request === "string") {
@@ -84,6 +89,7 @@ function onNavigate(request: string | NavigationRequest): void {
   }
   pendingNavigation.value = request;
   activePage.value = request.page;
+  if (pageMarksUpdateAsSeen(request.page)) markAvailableUpdateSeen();
 }
 /**
  * 推荐页「商务合作」兜底弹窗：mailto 不再直接交给系统处理器。
@@ -226,11 +232,54 @@ watch(activePage, (page) => {
 });
 const runtime = ref<RuntimeSnapshot | null>(null);
 const loadError = ref("");
-const { bannerVisible, info: updateInfo, dismissBanner, runStartupSilentCheck } = useAppUpdate();
+const {
+  bannerVisible,
+  info: updateInfo,
+  dismissBanner,
+  hasUnseenUpdate,
+  loadUpdatePreferences,
+  markAvailableUpdateSeen,
+  runAutomaticUpdateCheck,
+  runAutomaticUpdateCheckIfDue,
+  runStartupSilentCheck,
+} = useAppUpdate();
 let runtimePollTimer: ReturnType<typeof setInterval> | undefined;
 let updateCheckTimer: ReturnType<typeof setTimeout> | undefined;
+let updateCheckInterval: ReturnType<typeof setInterval> | undefined;
 let profileLabelTimer: ReturnType<typeof setInterval> | undefined;
 let initialRuntimeReported = false;
+let appUnmounted = false;
+
+function clearUpdateCheckTimers(): void {
+  if (updateCheckTimer) {
+    clearTimeout(updateCheckTimer);
+    updateCheckTimer = undefined;
+  }
+  if (updateCheckInterval) {
+    clearInterval(updateCheckInterval);
+    updateCheckInterval = undefined;
+  }
+}
+
+/** 自动检查始终开启：启动 3 秒后一次 + 每 24 小时一次；开关只切换检查通道（正式 / 正式+预览）。 */
+function armAutomaticUpdateChecks(startupDelayMs: number | null): void {
+  clearUpdateCheckTimers();
+  if (startupDelayMs !== null) {
+    updateCheckTimer = setTimeout(() => {
+      updateCheckTimer = undefined;
+      void runStartupSilentCheck();
+    }, startupDelayMs);
+  }
+  updateCheckInterval = setInterval(() => {
+    void runAutomaticUpdateCheck();
+  }, UPDATE_CHECK_INTERVAL_MS);
+}
+
+/** 从托盘/后台恢复可见时补做到期的每日检查（WebView 挂起期间定时器可能暂停）。 */
+function handleUpdateCheckResume(): void {
+  if (document.visibilityState === "hidden") return;
+  void runAutomaticUpdateCheckIfDue();
+}
 
 /** 账号入口（对齐 Mac statistics）：未登录显示「我的」，已登录显示账号完整本地名。 */
 const profileLabel = ref("我的");
@@ -484,7 +533,7 @@ watch(updateBannerVisible, async () => {
 });
 
 function showUpdatePage(): void {
-  activePage.value = "settings";
+  selectPage("settings");
 }
 
 const buttonProfilesAvailable = privateFeaturePages.some(
@@ -545,6 +594,8 @@ onMounted(async () => {
   window.addEventListener("keydown", handleWindowKeydown, true);
   window.addEventListener(APP_ICON_CHANGED_EVENT, onAppIconChanged);
   window.addEventListener("focus", handleSetupWindowFocus);
+  window.addEventListener("focus", handleUpdateCheckResume);
+  document.addEventListener("visibilitychange", handleUpdateCheckResume);
   // 首次安装/覆盖升级后：读取一次联合准备状态；焦点回来时再刷新
   //（用户在安装器里装完 VB-CABLE 回到应用，文案要变成“重启一次即可”）。
   void refreshSetupRequirements();
@@ -611,23 +662,27 @@ onMounted(async () => {
     void refreshProfileLabel();
     void refreshAppIcon();
   }, 5_000);
-  // 启动静默检查更新：延迟 3 秒避开 BLE 恢复/设置加载的启动高峰；
-  // 失败完全无声（app-update.ts 内回落 idle，不打扰主功能）。
-  updateCheckTimer = setTimeout(() => {
-    void runStartupSilentCheck();
-  }, 3_000);
+  // 启动静默检查更新：等待更新偏好读回后按排程启动（延迟 3 秒避开启动高峰并
+  // 每 24 小时自动检查；失败无声；开关只决定检查正式版还是正式版+预览版）。
+  void loadUpdatePreferences().finally(() => {
+    if (appUnmounted) return;
+    armAutomaticUpdateChecks(3_000);
+  });
 });
 
 onUnmounted(() => {
+  appUnmounted = true;
   unlistenButtonProfileOpen?.();
   unlistenMailto?.();
   rebootBannerResizeObserver?.disconnect();
   if (runtimePollTimer) clearInterval(runtimePollTimer);
-  if (updateCheckTimer) clearTimeout(updateCheckTimer);
+  clearUpdateCheckTimers();
   if (profileLabelTimer) clearInterval(profileLabelTimer);
   window.removeEventListener("keydown", handleWindowKeydown, true);
   window.removeEventListener(APP_ICON_CHANGED_EVENT, onAppIconChanged);
   window.removeEventListener("focus", handleSetupWindowFocus);
+  window.removeEventListener("focus", handleUpdateCheckResume);
+  document.removeEventListener("visibilitychange", handleUpdateCheckResume);
   window.removeEventListener("scroll", keepWindowAtTop);
 });
 </script>
@@ -670,6 +725,7 @@ onUnmounted(() => {
         :profile-label="profileLabel"
         :app-icon="appIcon"
         :app-version="runtime?.appVersion ?? ''"
+        :has-unseen-update="hasUnseenUpdate"
         @select="selectPage"
       />
       <main
