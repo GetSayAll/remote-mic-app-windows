@@ -26,7 +26,6 @@ import PermissionsSection from "./settings/PermissionsSection.vue";
 import HelpQrDialog from "../components/HelpQrDialog.vue";
 import {
   appUpdateProgressText,
-  automaticUpdateChecksAllowed,
   useAppUpdate,
 } from "../lib/app-update";
 import { useTheme } from "../lib/theme";
@@ -392,10 +391,8 @@ async function onImportMappingConfiguration(): Promise<void> {
 onMounted(() => {
   void (async () => {
     await loadUpdatePreferences();
-    // 对齐 Mac 关于页 onAppear 自动信息检查：预览通道只允许手动检查。
-    if (automaticUpdateChecksAllowed(includePrereleases.value)) {
-      await refreshUpdateInformation();
-    }
+    // 对齐 Mac 关于页 onAppear 自动信息检查；开关只决定检查通道。
+    await refreshUpdateInformation();
   })();
   void getLaunchAtLogin()
     .then((enabled) => { launchAtLogin.value = enabled; })

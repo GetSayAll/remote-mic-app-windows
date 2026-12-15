@@ -291,11 +291,11 @@ describe("settings page", () => {
     wrapper.unmount();
   });
 
-  it("预览通道打开设置页不自动刷新更新信息", async () => {
+  it("预览通道打开设置页同样自动刷新更新信息", async () => {
     includePrereleases.value = true;
     const wrapper = mount(SettingsPage, { props: { runtime } });
     await flushPromises();
-    expect(refreshUpdateInformation).not.toHaveBeenCalled();
+    expect(refreshUpdateInformation).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 

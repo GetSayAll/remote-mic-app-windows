@@ -7,7 +7,6 @@ import {
   UPDATE_SEEN_STORAGE_KEY,
   appUpdateProgressText,
   automaticUpdateCheckIsDue,
-  automaticUpdateChecksAllowed,
   pageMarksUpdateAsSeen,
   pageShowsUpdateBadge,
   resetAppUpdateForTests,
@@ -309,34 +308,39 @@ describe("app update shared state", () => {
     expect(hasUnseenUpdate.value).toBe(false);
   });
 
-  it("切换预览版开关清除红点与候选，切回正式版后重新检查", async () => {
-    checkAppUpdate.mockResolvedValue(availableInfo);
+  it("切换预览版开关按新通道立即重查（正式/正式+预览），并重置未读红点", async () => {
+    checkAppUpdate.mockResolvedValueOnce(availableInfo);
     setAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
     const { hasUnseenUpdate, check, setIncludePrereleases, phase, info } = useAppUpdate();
     await check(true);
+    expect(info.value?.version).toBe("0.2.0");
     expect(hasUnseenUpdate.value).toBe(true);
 
+    // 打开预览：通道切为正式+预览（返回更高预览候选 0.2.1），立即重查。
+    checkAppUpdate.mockResolvedValue({ ...availableInfo, version: "0.2.1" });
     await setIncludePrereleases(true);
-    expect(phase.value).toBe("idle");
-    expect(info.value).toBeNull();
-    expect(hasUnseenUpdate.value).toBe(false);
-    expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+    expect(info.value?.version).toBe("0.2.1");
+    expect(phase.value).toBe("available");
+    expect(hasUnseenUpdate.value).toBe(true);
 
+    // 关闭预览：只查正式通道（返回 0.2.0），立即重查。
     setAppUpdatePreferences.mockResolvedValue({ includePrereleases: false });
     checkAppUpdate.mockResolvedValue(availableInfo);
     await setIncludePrereleases(false);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+    expect(checkAppUpdate).toHaveBeenCalledTimes(3);
+    expect(info.value?.version).toBe("0.2.0");
     expect(phase.value).toBe("available");
-    expect(hasUnseenUpdate.value).toBe(true);
   });
 
   it("切换通道后旧通道迟到响应不会覆盖新状态", async () => {
-    let resolveCheck: (info: AppUpdateInfo) => void = () => {};
+    const resolvers: Array<(info: AppUpdateInfo) => void> = [];
     checkAppUpdate.mockImplementation(
       () =>
         new Promise<AppUpdateInfo>((resolve) => {
-          resolveCheck = resolve;
+          resolvers.push(resolve);
         }),
     );
     setAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
@@ -344,13 +348,21 @@ describe("app update shared state", () => {
       useAppUpdate();
 
     const pending = refreshUpdateInformation();
+    expect(resolvers).toHaveLength(1);
     await setIncludePrereleases(true);
-    resolveCheck(availableInfo);
-    await pending;
+    expect(resolvers).toHaveLength(2);
 
-    expect(phase.value).toBe("idle");
+    // 旧通道迟到返回：不得覆盖新通道的状态与红点。
+    resolvers[0](availableInfo);
+    await pending;
+    expect(phase.value).toBe("checking");
     expect(info.value).toBeNull();
     expect(hasUnseenUpdate.value).toBe(false);
+
+    // 新通道结果正常生效。
+    resolvers[1](noUpdateInfo);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(phase.value).toBe("up-to-date");
   });
 
   it("正式通道设置页信息检查六小时内复用缓存，手动检查绕过并刷新缓存", async () => {
@@ -432,9 +444,11 @@ describe("app update shared state", () => {
     expect(checkAppUpdate).toHaveBeenCalledTimes(2);
   });
 
-  it("预览版通道不做后台自动检查或设置页自动刷新", async () => {
+  it("打开预览开关时仍做后台自动检查与设置页自动刷新", async () => {
     getAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
+    checkAppUpdate.mockResolvedValue(noUpdateInfo);
     const {
+      includePrereleases,
       loadUpdatePreferences,
       runStartupSilentCheck,
       runAutomaticUpdateCheck,
@@ -443,17 +457,17 @@ describe("app update shared state", () => {
     } = useAppUpdate();
 
     await loadUpdatePreferences();
+    expect(includePrereleases.value).toBe(true);
     await runStartupSilentCheck();
+    expect(checkAppUpdate).toHaveBeenCalledTimes(1);
     await runAutomaticUpdateCheck();
+    expect(checkAppUpdate).toHaveBeenCalledTimes(2);
     await refreshUpdateInformation();
-
-    expect(checkAppUpdate).not.toHaveBeenCalled();
-    expect(phase.value).toBe("idle");
+    expect(checkAppUpdate).toHaveBeenCalledTimes(3);
+    expect(phase.value).toBe("up-to-date");
   });
 
-  it("更新提醒策略与设置页判定对齐 Mac", () => {
-    expect(automaticUpdateChecksAllowed(false)).toBe(true);
-    expect(automaticUpdateChecksAllowed(true)).toBe(false);
+  it("设置页红点判定与自动检查间隔", () => {
     expect(pageMarksUpdateAsSeen("settings")).toBe(true);
     expect(pageMarksUpdateAsSeen("buttons")).toBe(false);
     expect(pageShowsUpdateBadge("settings", true)).toBe(true);
@@ -516,14 +530,14 @@ describe("app update shared state", () => {
       expect.objectContaining({ event: "update_badge", reason: "cleared_up_to_date", detail: "0.4.0" }),
     );
 
-    // 已读候选在重置后再次发现：只记录 already_seen。
+    // 已读候选在切换通道重置后立即重查再次发现：只记录 already_seen。
     log.mockClear();
     checkAppUpdate.mockResolvedValue({ ...availableInfo, version: "0.5.0" });
     await check(true);
     markAvailableUpdateSeen();
-    await setIncludePrereleases(true);
     log.mockClear();
-    await check(true);
+    await setIncludePrereleases(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(log).toHaveBeenCalledWith(
       expect.objectContaining({
         event: "update_badge",
@@ -546,17 +560,16 @@ describe("app update shared state", () => {
     );
   });
 
-  it("超过 24 小时未自动检查时恢复可见会补检，预览通道不补检", async () => {
+  it("超过 24 小时未自动检查时恢复可见会补检（含预览通道）", async () => {
     const base = Date.parse("2026-12-15T00:00:00Z");
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(base);
     try {
+      getAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
       checkAppUpdate.mockResolvedValue(noUpdateInfo);
-      const {
-        loadUpdatePreferences,
-        runStartupSilentCheck,
-        runAutomaticUpdateCheckIfDue,
-      } = useAppUpdate();
+      const { loadUpdatePreferences, runStartupSilentCheck, runAutomaticUpdateCheckIfDue } =
+        useAppUpdate();
 
+      await loadUpdatePreferences();
       expect(automaticUpdateCheckIsDue()).toBe(false);
       await runStartupSilentCheck();
       expect(checkAppUpdate).toHaveBeenCalledTimes(1);
@@ -568,13 +581,6 @@ describe("app update shared state", () => {
       expect(checkAppUpdate).toHaveBeenCalledTimes(2);
 
       nowSpy.mockReturnValue(base + UPDATE_CHECK_INTERVAL_MS + 1);
-      await runAutomaticUpdateCheckIfDue();
-      expect(checkAppUpdate).toHaveBeenCalledTimes(2);
-
-      getAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
-      await loadUpdatePreferences();
-      nowSpy.mockReturnValue(base + 3 * UPDATE_CHECK_INTERVAL_MS);
-      expect(automaticUpdateCheckIsDue()).toBe(false);
       await runAutomaticUpdateCheckIfDue();
       expect(checkAppUpdate).toHaveBeenCalledTimes(2);
     } finally {

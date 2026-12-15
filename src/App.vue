@@ -35,7 +35,6 @@ import { reportFrontendEvent } from "./lib/frontend-diagnostics";
 import { readOnboardingStateWithRetry } from "./lib/onboarding-startup";
 import {
   UPDATE_CHECK_INTERVAL_MS,
-  automaticUpdateChecksAllowed,
   pageMarksUpdateAsSeen,
   useAppUpdate,
 } from "./lib/app-update";
@@ -237,7 +236,6 @@ const {
   bannerVisible,
   info: updateInfo,
   dismissBanner,
-  includePrereleases,
   hasUnseenUpdate,
   loadUpdatePreferences,
   markAvailableUpdateSeen,
@@ -263,10 +261,9 @@ function clearUpdateCheckTimers(): void {
   }
 }
 
-/** 对齐 Mac UpdateCheckPolicy：正式通道才启动自动检查（启动 3 秒后 + 每 24 小时）；预览通道仅手动。 */
+/** 自动检查始终开启：启动 3 秒后一次 + 每 24 小时一次；开关只切换检查通道（正式 / 正式+预览）。 */
 function armAutomaticUpdateChecks(startupDelayMs: number | null): void {
   clearUpdateCheckTimers();
-  if (!automaticUpdateChecksAllowed(includePrereleases.value)) return;
   if (startupDelayMs !== null) {
     updateCheckTimer = setTimeout(() => {
       updateCheckTimer = undefined;
@@ -277,15 +274,6 @@ function armAutomaticUpdateChecks(startupDelayMs: number | null): void {
     void runAutomaticUpdateCheck();
   }, UPDATE_CHECK_INTERVAL_MS);
 }
-
-watch(includePrereleases, (enabled) => {
-  if (enabled) {
-    clearUpdateCheckTimers();
-  } else {
-    // 切回正式通道后恢复每日自动检查；立即刷新由 setIncludePrereleases 触发。
-    armAutomaticUpdateChecks(null);
-  }
-});
 
 /** 从托盘/后台恢复可见时补做到期的每日检查（WebView 挂起期间定时器可能暂停）。 */
 function handleUpdateCheckResume(): void {
@@ -674,8 +662,8 @@ onMounted(async () => {
     void refreshProfileLabel();
     void refreshAppIcon();
   }, 5_000);
-  // 启动静默检查更新：等待更新偏好读回后按通道策略排程（正式通道延迟 3 秒避开
-  // 启动高峰并每 24 小时自动检查；失败无声；预览通道只允许手动检查）。
+  // 启动静默检查更新：等待更新偏好读回后按排程启动（延迟 3 秒避开启动高峰并
+  // 每 24 小时自动检查；失败无声；开关只决定检查正式版还是正式版+预览版）。
   void loadUpdatePreferences().finally(() => {
     if (appUnmounted) return;
     armAutomaticUpdateChecks(3_000);

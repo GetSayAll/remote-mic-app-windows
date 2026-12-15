@@ -83,11 +83,6 @@ let checkGeneration = 0;
 
 type UpdateCheckPurpose = "information" | "userInitiated" | "automatic";
 
-/** 对齐 Mac `UpdateCheckPolicy`：预览版通道只允许手动检查，不做后台自动检查与自动刷新。 */
-export function automaticUpdateChecksAllowed(includePrereleases: boolean): boolean {
-  return !includePrereleases;
-}
-
 /** 对齐 Mac `SettingsPageBehavior.showsUpdateBadge(for:hasUnseenUpdate:)`。 */
 export function pageShowsUpdateBadge(page: string, hasUnseenUpdate: boolean): boolean {
   return page === "settings" && hasUnseenUpdate;
@@ -201,7 +196,6 @@ async function check(manual: boolean): Promise<void> {
  * 成功结果在当前进程内复用 6 小时；手动检查绕过缓存；检查进行中不叠加请求。
  */
 async function refreshUpdateInformation(): Promise<void> {
-  if (!automaticUpdateChecksAllowed(includePrereleases.value)) return;
   if (phase.value === "downloading" || phase.value === "installing") return;
   if (phase.value === "checking") {
     reportFrontendEvent({
@@ -295,9 +289,8 @@ async function setIncludePrereleases(enabled: boolean): Promise<void> {
     if (phase.value !== "downloading" && phase.value !== "installing") {
       phase.value = "idle";
     }
-    if (automaticUpdateChecksAllowed(saved.includePrereleases)) {
-      void refreshUpdateInformation();
-    }
+    // 切换开关只改变检查通道（正式版 / 正式版+预览版），立即按新通道重查。
+    void refreshUpdateInformation();
   } catch (error) {
     includePrereleases.value = previous;
     preferenceError.value = updateErrorText(error);
@@ -306,29 +299,22 @@ async function setIncludePrereleases(enabled: boolean): Promise<void> {
   }
 }
 
-/** 启动静默检查（每次应用生命周期至多一次；失败无声，预览通道跳过）。 */
+/** 启动静默检查（每次应用生命周期至多一次；失败无声）。 */
 async function runStartupSilentCheck(): Promise<void> {
   if (autoCheckDone) {
     return;
   }
   autoCheckDone = true;
-  if (!automaticUpdateChecksAllowed(includePrereleases.value)) {
-    return;
-  }
   await performCheck("automatic");
 }
 
-/** 每日自动检查（对齐 Mac 24 小时周期；预览通道跳过）。 */
+/** 每日自动检查（对齐 Mac 24 小时周期）。 */
 async function runAutomaticUpdateCheck(): Promise<void> {
-  if (!automaticUpdateChecksAllowed(includePrereleases.value)) {
-    return;
-  }
   await performCheck("automatic");
 }
 
 /** 距离上次自动检查是否已满 24 小时；启动检查尚未发生时不算到期，由启动定时器负责。 */
 export function automaticUpdateCheckIsDue(now = Date.now()): boolean {
-  if (!automaticUpdateChecksAllowed(includePrereleases.value)) return false;
   if (lastAutomaticCheckAt === null) return false;
   return now - lastAutomaticCheckAt >= UPDATE_CHECK_INTERVAL_MS;
 }
