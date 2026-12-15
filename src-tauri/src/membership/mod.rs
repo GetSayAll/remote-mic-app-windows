@@ -16,7 +16,7 @@ mod runtime;
 pub use runtime::{
     EmailCodeDelivery, MembershipAlipayPurchase, MembershipAvailability, MembershipCatalog,
     MembershipError, MembershipPaymentHandoff, MembershipPurchase, MembershipRuntime,
-    MembershipSnapshot,
+    MembershipSnapshot, SupplementalUpdateBadge,
 };
 
 /// `app_version` 必须来自运行期 `package_info().version`（`tauri.conf.json` 是唯一

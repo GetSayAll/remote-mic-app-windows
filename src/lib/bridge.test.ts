@@ -19,6 +19,7 @@ import {
   isRecommendedVoiceEndpoint,
   latestMacroDefinitions,
   exportDiagnosticBundle,
+  fetchSupplementalUpdateBadge,
   OFFICIAL_WEBSITE_URL,
   openAppLabel,
   openButtonProfilesMarket,
@@ -81,6 +82,25 @@ describe("sharing and app icon sync", () => {
     expect(listener).toHaveBeenCalledOnce();
     expect((listener.mock.calls[0][0] as CustomEvent).detail).toBe("standard");
     window.removeEventListener(APP_ICON_CHANGED_EVENT, listener);
+  });
+
+  it("reads the supplemental update badge through the private IPC seam", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke).mockResolvedValueOnce({ version: "windows-v1", force: true });
+
+    await expect(fetchSupplementalUpdateBadge()).resolves.toEqual({
+      version: "windows-v1",
+      force: true,
+    });
+    expect(invoke).toHaveBeenCalledWith("fetch_supplemental_update_badge");
+
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    vi.mocked(invoke).mockClear();
+    await expect(fetchSupplementalUpdateBadge()).resolves.toEqual({
+      version: null,
+      force: false,
+    });
+    expect(invoke).not.toHaveBeenCalled();
   });
 });
 

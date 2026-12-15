@@ -238,6 +238,14 @@
 - [ ] `deferred`：Windows 真机从 CDN 版本更新到新版本（需先发布 1.9.13+）、RC001/RC003 连接态更新退出清理、断网/CDN 404/清单损坏失败路径、条件请求 304、未镜像资产的 Worker GitHub 代理回退（当前 502）、中国大陆不同运营商冷/热缓存实测。
 - [ ] `deferred`（bootstrap）：现有 1.9.7/1.9.9 客户端不含 CDN updater，仍走 GitHub；用户必须通过一次 GitHub 更新或手动安装 1.9.12+ CDN 版本。Release Notes/支持文档待补。
 
+## 设置侧栏更新红点与提醒策略（2026-12-15，对齐 Mac）
+
+- [x] 对照 Mac 最新 `UpdateInformationStore` / `UpdateCheckCoordinator` / `SettingsPageBehavior`（检查策略按 Windows 产品口径调整，见下）：发现新版本后侧栏“设置”行尾显示 6px 系统红点（`aria-description`「有新版本可用」）；点击“设置”立即清除并按候选版本持久化已读；同一候选重启/重查不重复提醒，更高版本重新提醒；无更新、检查失败、候选失效与通道切换时清除红点。
+- [x] 提醒策略（2026-12-15 用户口径修正）：自动检查始终开启——启动 3 秒后静默检查 + 每 24 小时自动检查，窗口从托盘恢复可见时补做到期检查；打开设置页自动做无弹窗信息检查（成功结果进程内复用 6 小时、手动检查绕过、检查中不叠加；启动落在设置页且信息检查刚成功时启动检查复用结果不重复请求）。「检查预览版更新」只切换检查通道：关闭只检查正式版，打开同时检查正式版+预览版（官方 preview 清单取所有已发布版本最高语义版本、含正式版，失败回退 GitHub 全版本源）；两种情况下出现更高版本都会点亮同一更新红点。切换开关立即重置状态并按新通道重检，旧通道迟到响应不得覆盖新状态。
+- [x] 结构化日志（`reportFrontendEvent`）：`update_badge` 覆盖 `new_update_detected` / `already_seen` / `cleared_settings_opened` / `cleared_up_to_date` / `cleared_update_information_unavailable` / `cleared_update_state_reset`；`update_check` 覆盖 `reused_fresh_information` / `reused_check_in_progress`。
+- [x] 自动化 `passed`（2026-12-15）：`pnpm test` 62 文件 828 passed / 9 skipped；`pnpm build`（vue-tsc --noEmit + vite build）通过。浏览器 E2E（vite + Chrome CDP + 最小 IPC 桩）六场景通过：启动发现新版本点亮 6px 系统红点（行尾、不越界、aria）、点击设置立即清除并写入已读、重启同候选 `already_seen` 不重复提醒且启动落设置页时复用信息检查不重复请求、更高版本重新提醒、设置页自动信息检查 6 小时缓存与二次进入不重复请求、预览开关打开仍自动检查且关闭/打开开关立即按新通道（正式/正式+预览）重查、未读候选切通道重置后重新提醒、候选失效 `cleared_up_to_date` 清除、无更新/失败无红点且手动失败显示错误文案；`update_badge` 日志原因覆盖上述六类。
+- [ ] `deferred`：Windows 真机安装版（真实 Rust updater / 真实 CDN 候选）的红点、跨天 24 小时自动检查与托盘恢复补检人工验收。
+
 ## 语音识别"能出字但对不上"的定位链（2026-10-27 用户报障，已定位为配置问题）
 
 - [ ] 现象：遥控器语音键正常、输入法 A能出字，但识别内容与实际说的出入较大；链路日志全绿

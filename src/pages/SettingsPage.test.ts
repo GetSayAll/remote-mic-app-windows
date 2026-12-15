@@ -3,7 +3,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ref } from "vue";
-import { ref } from "vue";
+import { defineComponent, h, ref } from "vue";
 import type { RuntimeSnapshot } from "../lib/bridge";
 import { effectiveLanguage } from "../lib/language-state";
 import { useAppUpdate, type AppUpdatePhase } from "../lib/app-update";
@@ -20,6 +20,7 @@ const check = vi.fn<() => Promise<void>>();
 const install = vi.fn<() => Promise<void>>();
 const loadUpdatePreferences = vi.fn<() => Promise<void>>();
 const setIncludePrereleases = vi.fn<(enabled: boolean) => Promise<void>>();
+const refreshUpdateInformation = vi.fn<() => Promise<void>>();
 const themePreference = ref<"system" | "light" | "dark">("system");
 const themeBusy = ref(false);
 const themeError = ref("");
@@ -72,6 +73,7 @@ vi.mock("../lib/app-update", async (importOriginal) => {
       install,
       loadUpdatePreferences,
       setIncludePrereleases,
+      refreshUpdateInformation,
     }),
   };
 });
@@ -108,6 +110,18 @@ vi.mock("../private/windows-common-phrases", () => ({
   COMPONENT_MARKER: "windows-common-phrases/stub",
   panelComponent: () => null,
   settingsComponent: () => privateUi.settingsComponent(),
+}));
+
+// 私有扩展设置行挂载点：默认按公开空壳口径（没有额外行）。
+const supplementalUi = vi.hoisted(() => ({
+  generalSettingsRows: vi.fn<() => unknown[]>(() => []),
+}));
+
+vi.mock("../private/supplemental-pages", () => ({
+  SUPPLEMENTAL_PAGES_MARKER: "supplemental-pages/stub",
+  pageBadges: () => ({}),
+  syncSupplementalHostState: () => undefined,
+  generalSettingsRows: () => supplementalUi.generalSettingsRows(),
 }));
 
 const runtime: RuntimeSnapshot = {
@@ -181,6 +195,8 @@ describe("settings page", () => {
     install.mockReset();
     loadUpdatePreferences.mockReset();
     setIncludePrereleases.mockReset();
+    refreshUpdateInformation.mockReset();
+    refreshUpdateInformation.mockResolvedValue(undefined);
     themePreference.value = "system";
     themeBusy.value = false;
     themeError.value = "";
@@ -213,6 +229,8 @@ describe("settings page", () => {
     // 常用语设置区默认按「公开空壳」口径（无私有组件 → 不显示区块）。
     privateUi.settingsComponent.mockReset();
     privateUi.settingsComponent.mockReturnValue(null);
+    supplementalUi.generalSettingsRows.mockReset();
+    supplementalUi.generalSettingsRows.mockReturnValue([]);
   });
 
   it("页面标题为「设置」，顶部显示应用标识、标语与当前版本", async () => {
@@ -278,6 +296,21 @@ describe("settings page", () => {
 
     await toggle.setValue(true);
     expect(setIncludePrereleases).toHaveBeenCalledWith(true);
+  });
+
+  it("正式通道打开设置页自动刷新更新信息", async () => {
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+    expect(refreshUpdateInformation).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it("预览通道打开设置页同样自动刷新更新信息", async () => {
+    includePrereleases.value = true;
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+    expect(refreshUpdateInformation).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 
   it("设置页的 Switch 开关都在对应文字右侧（2026-10-03 用户要求）", async () => {
@@ -385,6 +418,33 @@ describe("settings page", () => {
       "导入配置…",
     ]);
     expect(firstRow.get("strong").attributes("title")).toContain("导入或导出个性化配置");
+  });
+
+  it("通用卡片末尾挂载私有构建注入的设置行，公开空壳不显示额外行", async () => {
+    const empty = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+    expect(empty.find(".injected-general-row").exists()).toBe(false);
+    empty.unmount();
+
+    const InjectedRow = defineComponent({
+      name: "InjectedGeneralSettingsRow",
+      render: () => h("div", { class: "injected-general-row" }, "推荐更新红点"),
+    });
+    supplementalUi.generalSettingsRows.mockReturnValue([InjectedRow]);
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+
+    const generalGroup = wrapper.findAll(".settings-group")[0];
+    const row = generalGroup.get(".injected-general-row");
+    expect(row.text()).toBe("推荐更新红点");
+    const appIconRow = generalGroup
+      .findAll(".settings-row")
+      .find((entry) => entry.text().includes("应用图标"));
+    expect(appIconRow).toBeTruthy();
+    expect(
+      appIconRow!.element.compareDocumentPosition(row.element) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("导出个性化配置：成功才提示，取消不提示", async () => {

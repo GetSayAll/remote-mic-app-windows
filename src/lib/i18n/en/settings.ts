@@ -5,6 +5,7 @@ export default {
   "让语音触手可及": "Voice within reach",
   "当前版本": "Current Version",
   "可更新": "Update Available",
+  "有新版本可用": "New version available",
   "检查预览版更新": "Check for pre-release updates",
   "开启后，检查更新时也会包含尚在测试中的预览版本。":
     "Off by default. When enabled, update checks also include preview versions that are still in testing.",
@@ -24,6 +25,11 @@ export default {
 
   // 通用
   "通用": "General",
+  // 私有推荐更新红点（设置行由私有构建注入；英文用词对齐 Mac）。
+  "推荐更新红点": "Picks update dot",
+  "只在有新的精选推荐时提醒": "Only for new Picks updates",
+  "已关闭，推荐页仍可正常打开": "Off; the Picks page still opens normally",
+  "有新的精选推荐": "New Picks available",
   "个性化配置": "Personal Configuration",
   "导入或导出个性化配置。导入会替换当前设置并立即生效。":
     "Import or export a personal configuration file. Importing replaces the current settings and applies them immediately.",

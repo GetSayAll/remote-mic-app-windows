@@ -24,6 +24,7 @@ import type {
 import DiagnosticsSection from "./settings/DiagnosticsSection.vue";
 import PermissionsSection from "./settings/PermissionsSection.vue";
 import HelpQrDialog from "../components/HelpQrDialog.vue";
+import { generalSettingsRows } from "../private/supplemental-pages";
 import { appUpdateProgressText, useAppUpdate } from "../lib/app-update";
 import { useTheme } from "../lib/theme";
 import { useLanguage } from "../lib/language";
@@ -32,6 +33,12 @@ import { t, tPage } from "../lib/i18n";
 
 const props = defineProps<{ runtime: RuntimeSnapshot | null }>();
 const emit = defineEmits<{ "restart-onboarding": [] }>();
+
+/**
+ * 私有构建注入的「通用」设置行（公开空壳为空数组）。对齐 Mac
+ * `generalSettingsRows`：行组件自行负责文案、开关状态与失败态。
+ */
+const injectedGeneralSettingsRows = generalSettingsRows();
 
 const {
   phase,
@@ -45,6 +52,7 @@ const {
   install,
   loadUpdatePreferences,
   setIncludePrereleases,
+  refreshUpdateInformation,
 } = useAppUpdate();
 const {
   preference: themePreference,
@@ -385,7 +393,11 @@ async function onImportMappingConfiguration(): Promise<void> {
 }
 
 onMounted(() => {
-  void loadUpdatePreferences();
+  void (async () => {
+    await loadUpdatePreferences();
+    // 对齐 Mac 关于页 onAppear 自动信息检查；开关只决定检查通道。
+    await refreshUpdateInformation();
+  })();
   void getLaunchAtLogin()
     .then((enabled) => { launchAtLogin.value = enabled; })
     .catch((error) => {
@@ -793,6 +805,11 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
           </div>
         </div>
         <p v-if="appIconError" class="error-text" role="alert">{{ t(appIconError) }}</p>
+        <component
+          :is="row"
+          v-for="(row, index) in injectedGeneralSettingsRows"
+          :key="`private-general-row-${index}`"
+        />
       </div>
     </section>
 
