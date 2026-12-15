@@ -868,13 +868,13 @@ addr=E85540B1B76B
         // ETW 未接管派发（启动前/统计丢失/未绑定）：握手必须为空目标，
         // 采集器据此恢复原生键盘，不能保持改绑态断键。
         assert_eq!(
-            intent_greeting_for(false, Some(0xE855_40B1_B76B)),
+            intent_greeting_for(false, Some(0x0123_4567_89AB)),
             b"SayAllD2Intent/2\naddr=\n".as_slice()
         );
         // ETW 已接管派发且遥控器已连接：上报地址，按目标定向改绑。
         assert_eq!(
-            intent_greeting_for(true, Some(0xE855_40B1_B76B)),
-            b"SayAllD2Intent/2\naddr=E85540B1B76B\n".as_slice()
+            intent_greeting_for(true, Some(0x0123_4567_89AB)),
+            b"SayAllD2Intent/2\naddr=0123456789AB\n".as_slice()
         );
         // 无连接遥控器：无论 ETW 状态都保持空目标。
         assert_eq!(

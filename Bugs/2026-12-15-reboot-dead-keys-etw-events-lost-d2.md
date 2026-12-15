@@ -46,15 +46,17 @@
     最大 16 / FlushTimer=1（保留 100ms 强制 Flush 低延时路径）。
   - `crates/sayall-windows/src/rc003_etw_pipeline.rs`：`etw_ready` 增加统计心跳
     新鲜度（3 秒无 Trusted/Loss 按丢失释放 ETW 来源）；新增 D2 改绑保持许可，
-    仅 `owner=etw` 时为真，变化时记 `d2_intent hold=on|off owner=…`。
+    仅 `owner=etw` 时为真，变化时记 `d2_intent hold=on|off owner=…`；管线线程
+    退出（含异常展开）由 Drop 守卫兜底撤回许可。
   - `crates/sayall-windows/src/d2_binding.rs`：意图握手仅在许可为真时上报遥控器
     地址，否则 `addr=`（采集器按 `IntentTarget::None` 恢复原生键盘）；管线退出
     时撤回许可。
   - `crates/sayall-windows/src/lib.rs`：共享许可标志接线到管线与意图管道服务器。
 - 验证：
   - `cargo fmt --all -- --check` → passed
-  - `cargo test -p sayall-windows --lib` → passed（763 passed / 0 failed / 23 ignored，
-    含新增 6 个用例：会话缓冲、D2 许可、握手地址门控、心跳新鲜度、管线循环许可切换）
+  - `cargo test -p sayall-windows --lib` → passed（764 passed / 0 failed / 23 ignored，
+    含新增 7 个用例：会话缓冲、D2 许可、Drop 兜底、握手地址门控、心跳新鲜度、
+    管线循环许可切换）
   - `cargo test -p sayall-windows --test ipc_contract` → passed
   - `cargo check -p sayall-bth-etw-collector` → passed
   - `cargo check --workspace` → passed（工作树补齐 gitignored 资源后）

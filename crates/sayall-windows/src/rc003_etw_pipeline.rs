@@ -277,6 +277,20 @@ fn publish_d2_rebind_allowed(flag: &AtomicBool, owner: ThreeKeyOwner) -> bool {
     changed
 }
 
+/// 管线线程退出（含异常展开）时兜底撤回 D2 改绑许可，避免改绑态下没有
+/// ETW 派发而断键。正常退出已由 `run_pipeline` 末尾发布为 false。
+struct D2RebindReset(Arc<AtomicBool>);
+
+impl Drop for D2RebindReset {
+    fn drop(&mut self) {
+        if self.0.swap(false, Ordering::Relaxed) {
+            crate::ble::gatt_note(
+                "d2_intent hold=off owner=disabled reason=pipeline_exit".to_owned(),
+            );
+        }
+    }
+}
+
 /// 管线依赖快照（Phase 3：环境门禁与生产门控共用同一套线程与通道）。
 #[derive(Clone)]
 pub struct PipelineDeps {
@@ -399,6 +413,7 @@ fn spawn_pipeline_thread(
     std::thread::Builder::new()
         .name("rc003-etw-pipeline".to_owned())
         .spawn(move || {
+            let _d2_rebind_reset = D2RebindReset(Arc::clone(&deps.d2_rebind_allowed));
             run_pipeline(
                 receiver,
                 deps.intent,
@@ -1194,6 +1209,17 @@ mod tests {
         assert!(flag.load(Ordering::Relaxed));
         // ETW 丢失回退 legacy：立即撤回许可，采集器恢复原生键盘。
         assert!(publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Legacy));
+        assert!(!flag.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn d2_rebind_reset_guard_clears_flag_on_drop() {
+        // 管线线程异常退出（panic 展开）时 Drop 兜底撤回许可，避免改绑态断键。
+        let flag = Arc::new(AtomicBool::new(true));
+        {
+            let _guard = D2RebindReset(Arc::clone(&flag));
+            assert!(flag.load(Ordering::Relaxed));
+        }
         assert!(!flag.load(Ordering::Relaxed));
     }
 
