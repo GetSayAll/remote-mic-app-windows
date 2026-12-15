@@ -774,47 +774,51 @@ onUnmounted(() => {
               aria-hidden="true"
             ></span>
             <div
-              v-for="application in visibleApplications"
-              :key="application.identityHash"
-              class="app-chip app-chip-wrap"
-              :class="{ selected: selectedApplicationKey === application.identityHash, 'app-chip-app': !applicationSwitcherExpanded }"
+              :class="applicationSwitcherExpanded ? 'app-switcher-grid-apps' : 'app-switcher-scroll'"
             >
-              <button
-                class="app-chip-select"
-                type="button"
-                :aria-pressed="selectedApplicationKey === application.identityHash"
-                @click="selectApplication(application.identityHash)"
+              <div
+                v-for="application in visibleApplications"
+                :key="application.identityHash"
+                class="app-chip app-chip-wrap"
+                :class="{ selected: selectedApplicationKey === application.identityHash, 'app-chip-app': !applicationSwitcherExpanded }"
               >
-                <span class="app-icon-frame">
-                  <img
-                    v-if="application.iconDataUrl"
-                    :src="application.iconDataUrl"
-                    alt=""
-                  />
-                  <span v-else class="app-icon-fallback" aria-hidden="true">
-                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-                      <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
-                      <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-                    </svg>
+                <button
+                  class="app-chip-select"
+                  type="button"
+                  :aria-pressed="selectedApplicationKey === application.identityHash"
+                  @click="selectApplication(application.identityHash)"
+                >
+                  <span class="app-icon-frame">
+                    <img
+                      v-if="application.iconDataUrl"
+                      :src="application.iconDataUrl"
+                      alt=""
+                    />
+                    <span v-else class="app-icon-fallback" aria-hidden="true">
+                      <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+                        <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
+                        <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                      </svg>
+                    </span>
                   </span>
-                </span>
-                <span class="app-chip-label">
-                  <strong>{{ displayApplicationName(application.name) }}</strong>
-                  <span>{{ application.count }}</span>
-                </span>
-              </button>
-              <button
-                class="app-chip-remove"
-                type="button"
-                :title="t('删除这个应用')"
-                :aria-label="`${t('删除这个应用')} ${displayApplicationName(application.name)}`"
-                @click="openDelete({ kind: 'remove-application', application })"
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <circle cx="12" cy="12" r="10" fill="currentColor"/>
-                  <path d="m8.4 8.4 7.2 7.2M15.6 8.4l-7.2 7.2" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
-                </svg>
-              </button>
+                  <span class="app-chip-label">
+                    <strong>{{ displayApplicationName(application.name) }}</strong>
+                    <span>{{ application.count }}</span>
+                  </span>
+                </button>
+                <button
+                  class="app-chip-remove"
+                  type="button"
+                  :title="t('删除这个应用')"
+                  :aria-label="`${t('删除这个应用')} ${displayApplicationName(application.name)}`"
+                  @click="openDelete({ kind: 'remove-application', application })"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10" fill="currentColor"/>
+                    <path d="m8.4 8.4 7.2 7.2M15.6 8.4l-7.2 7.2" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
           <p class="management-note">{{ t("未添加的 App 不记录，也不显示。") }}</p>
@@ -1341,7 +1345,7 @@ onUnmounted(() => {
   padding: 3px 10px;
   font-size: 12px;
 }
-.app-chip-wrap {
+.app-chip.app-chip-wrap {
   padding: 0;
   gap: 0;
   cursor: default;
@@ -1395,15 +1399,31 @@ onUnmounted(() => {
 }
 .app-switcher-row {
   display: flex;
-  align-items: stretch;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
   overflow: hidden;
+}
+.app-switcher-scroll {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.app-switcher-scroll::-webkit-scrollbar {
+  display: none;
 }
 .app-switcher-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+}
+.app-switcher-grid-apps {
+  display: contents;
 }
 .app-chip {
   min-width: 0;
@@ -1429,13 +1449,12 @@ onUnmounted(() => {
   background: var(--accent-surface);
 }
 .app-chip-all {
-  width: auto;
-  min-width: 156px;
+  width: 166px;
+  flex: 0 0 auto;
 }
 .app-chip-app {
-  width: auto;
-  min-width: 120px;
-  max-width: 190px;
+  width: 158px;
+  flex: 0 0 auto;
 }
 .app-switcher-grid .app-chip {
   width: auto;
@@ -1500,18 +1519,24 @@ onUnmounted(() => {
 }
 .app-chip-label {
   min-width: 0;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overflow: hidden;
 }
 .app-chip-label strong {
-  white-space: normal;
-  overflow-wrap: anywhere;
+  display: block;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.15;
 }
 .app-chip-label span {
+  white-space: nowrap;
   color: var(--reflections-secondary);
   font-size: 12px;
   line-height: 1.15;
