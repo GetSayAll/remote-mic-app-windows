@@ -1,7 +1,7 @@
 # 重启后仅语音键可用：ETW 持续 EventsLost 且 D2 改绑未 fail-open
 
 - 发现日期：2026-12-15
-- 状态：已修复（自动化 passed；真机复现 deferred）
+- 状态：已修复（自动化 passed；本地 1.9.93 安装 + RC003 语音/普通键 passed；故障注入真机复现 deferred）
 - 影响范围：1.9.90（Windows 11 build 22631，RC003；存在其他 BLE HID 设备的机器更容易触发）；
   1.9.86 起 D2 改绑 + BthPort ETW 承载
 - 功能点：RC003 BthPort ETW 会话缓冲（`bthport_etw.rs`）、D2 改绑的 fail-open 门控
@@ -54,13 +54,17 @@
   - `crates/sayall-windows/src/lib.rs`：共享许可标志接线到管线与意图管道服务器。
 - 验证：
   - `cargo fmt --all -- --check` → passed
-  - `cargo test -p sayall-windows --lib` → passed（764 passed / 0 failed / 23 ignored，
-    含新增 7 个用例：会话缓冲、D2 许可、Drop 兜底、握手地址门控、心跳新鲜度、
-    管线循环许可切换）
+  - 对齐 `origin/main`（`3a99617b`，合并提交 `70e7bc4f`）后 `cargo test -p sayall-windows --lib`
+    → passed（765 passed / 0 failed / 23 ignored，含新增 7 个用例：会话缓冲、D2 许可、
+    Drop 兜底、握手地址门控、心跳新鲜度、管线循环许可切换）
   - `cargo test -p sayall-windows --test ipc_contract` → passed
   - `cargo check -p sayall-bth-etw-collector` → passed
   - `cargo check --workspace` → passed（工作树补齐 gitignored 资源后）
   - `cargo check -p sayall-windows-app --features runtime-simulation` → passed
-  - 真机复现（重启后其他 BLE 设备活动 / 强制 ETW 丢失 / D2 恢复原生键盘）→ deferred
+  - 本地测试包 1.9.93（SHA-256 `a70104e5…`）静默安装/启动 → passed：
+    `three_key_owner from=legacy to=etw reason=etw_ready`、`d2_intent hold=on owner=etw`、
+    `d2-control=rebind result=ok`、`events_lost/loss_detected/stats_stale/untrusted=0`；
+    用户本地确认 RC003 语音与普通按键通过（`etw_ordinary` Menu/Left/Tv/Home 成对边沿）。
+  - 故障注入真机复现（重启后其他 BLE 设备活动 / 强制 ETW 丢失 / D2 恢复原生键盘）→ deferred
 - 隐私检查：仅保留脱敏时间线、版本与计数；无设备地址、HID 路径、个人路径、语音
   内容或凭据。
