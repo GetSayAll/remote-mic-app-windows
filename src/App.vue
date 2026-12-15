@@ -31,7 +31,7 @@ import {
 import { prepareMailtoBackdrop, restoreMailtoBackdrop } from "./lib/mailto-dialog";
 import { profileAccountLabel } from "./lib/profile";
 import { buildSetupNotice } from "./lib/setup-readiness";
-import { reportFrontendEvent } from "./lib/frontend-diagnostics";
+import { reasonToken, reportFrontendEvent } from "./lib/frontend-diagnostics";
 import { readOnboardingStateWithRetry } from "./lib/onboarding-startup";
 import {
   UPDATE_CHECK_INTERVAL_MS,
@@ -40,7 +40,9 @@ import {
 } from "./lib/app-update";
 import { ONBOARDING_WIZARD_ENABLED } from "./lib/feature-flags";
 import { t } from "./lib/i18n";
+import { effectiveLanguage } from "./lib/language-state";
 import { privateFeaturePages, privatePageComponents } from "./private/feature-pages";
+import { pageBadges, syncSupplementalHostState } from "./private/supplemental-pages";
 import {
   detectReloadRecovery,
   isBrowserReloadAccelerator,
@@ -63,6 +65,10 @@ import ProfilePage from "./pages/ProfilePage.vue";
 
 const activePage = ref<string>(loadPersistedPage() ?? "buttons");
 const contentEl = ref<HTMLElement | null>(null);
+/** 私有扩展（推荐更新等）的侧栏红点签名，用于 recommendation_badge 日志；不含应用更新红点。 */
+const recommendationBadgeSignature = computed(() =>
+  Object.keys(pageBadges()).sort().join(","),
+);
 
 function keepWindowAtTop(): void {
   if (window.scrollX !== 0 || window.scrollY !== 0) {
@@ -230,6 +236,57 @@ watch(activePage, (page) => {
   void refreshAppIcon();
   if (page === "profile") void refreshProfileLabel();
 });
+
+let recommendationsVisibleLogged = false;
+watch(
+  [activePage, effectiveLanguage],
+  ([page, language]) => {
+    try {
+      // 通知私有扩展：推荐页可见时立即标记已读，并按 24 小时限频刷新更新源。
+      syncSupplementalHostState({ activePage: page, language });
+    } catch (error) {
+      // 私有扩展异常不得影响主界面切换。
+      console.warn(
+        `supplemental pages sync failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    const visible = page === "recommendations";
+    if (visible !== recommendationsVisibleLogged) {
+      recommendationsVisibleLogged = visible;
+      reportFrontendEvent({
+        event: "recommendation_badge",
+        phase: "visibility",
+        result: "passed",
+        reason: reasonToken("recommendations", visible ? "visible" : "hidden"),
+      });
+    }
+  },
+  { immediate: true },
+);
+watch(
+  recommendationBadgeSignature,
+  (next, previous) => {
+    if (next === previous) return;
+    if (next) {
+      reportFrontendEvent({
+        event: "recommendation_badge",
+        phase: "sidebar",
+        result: "passed",
+        reason: "badge_visible",
+      });
+    } else if (previous) {
+      reportFrontendEvent({
+        event: "recommendation_badge",
+        phase: "sidebar",
+        result: "passed",
+        reason: "badge_cleared",
+      });
+    }
+  },
+  { immediate: true },
+);
 const runtime = ref<RuntimeSnapshot | null>(null);
 const loadError = ref("");
 const {
@@ -243,6 +300,12 @@ const {
   runAutomaticUpdateCheckIfDue,
   runStartupSilentCheck,
 } = useAppUpdate();
+/** 侧栏通用未读红点：私有扩展（推荐更新）+ 应用更新红点统一注入通用机制。 */
+const sidebarPageBadges = computed(() => {
+  const badges = { ...pageBadges() };
+  if (hasUnseenUpdate.value) badges.settings = t("有新版本可用");
+  return badges;
+});
 let runtimePollTimer: ReturnType<typeof setInterval> | undefined;
 let updateCheckTimer: ReturnType<typeof setTimeout> | undefined;
 let updateCheckInterval: ReturnType<typeof setInterval> | undefined;
@@ -725,7 +788,7 @@ onUnmounted(() => {
         :profile-label="profileLabel"
         :app-icon="appIcon"
         :app-version="runtime?.appVersion ?? ''"
-        :has-unseen-update="hasUnseenUpdate"
+        :page-badges="sidebarPageBadges"
         @select="selectPage"
       />
       <main

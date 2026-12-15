@@ -8,7 +8,6 @@ import {
   appUpdateProgressText,
   automaticUpdateCheckIsDue,
   pageMarksUpdateAsSeen,
-  pageShowsUpdateBadge,
   resetAppUpdateForTests,
   useAppUpdate,
 } from "./app-update";
@@ -467,12 +466,9 @@ describe("app update shared state", () => {
     expect(phase.value).toBe("up-to-date");
   });
 
-  it("设置页红点判定与自动检查间隔", () => {
+  it("设置页已读判定与自动检查间隔", () => {
     expect(pageMarksUpdateAsSeen("settings")).toBe(true);
     expect(pageMarksUpdateAsSeen("buttons")).toBe(false);
-    expect(pageShowsUpdateBadge("settings", true)).toBe(true);
-    expect(pageShowsUpdateBadge("settings", false)).toBe(false);
-    expect(pageShowsUpdateBadge("buttons", true)).toBe(false);
     expect(UPDATE_CHECK_INTERVAL_MS).toBe(24 * 60 * 60 * 1000);
   });
 

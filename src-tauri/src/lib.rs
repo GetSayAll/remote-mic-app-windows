@@ -43,7 +43,7 @@ use diagnostic_upload::{DiagnosticUploadService, DiagnosticUploadState};
 use diagnostics::DiagnosticReport;
 use membership::{
     EmailCodeDelivery, MembershipAlipayPurchase, MembershipCatalog, MembershipPaymentHandoff,
-    MembershipPurchase, MembershipRuntime, MembershipSnapshot,
+    MembershipPurchase, MembershipRuntime, MembershipSnapshot, SupplementalUpdateBadge,
 };
 use platform::PlatformRuntime;
 use recommendations::{
@@ -1146,6 +1146,16 @@ async fn expire_membership_alipay_purchase(
 ) -> Result<(), String> {
     let membership = Arc::clone(&state.membership);
     run_membership(move || membership.expire_alipay_purchase()).await
+}
+
+/// 读取私有扩展的公开更新红点（推荐页红点）。会走网络，必须离开主线程。
+/// 公开构建恒返回 `membership_unavailable`；私有实现负责域名回退、超时与解析。
+#[tauri::command]
+async fn fetch_supplemental_update_badge(
+    state: tauri::State<'_, AppState>,
+) -> Result<SupplementalUpdateBadge, String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.fetch_supplemental_update_badge()).await
 }
 
 /// 打开当前订单的托管收银台。
@@ -6255,6 +6265,7 @@ pub fn run() {
         refresh_membership_alipay_purchase,
         get_membership_alipay_purchase,
         expire_membership_alipay_purchase,
+        fetch_supplemental_update_badge,
         open_membership_link,
         open_membership_external_url,
         get_system_accent_color,
@@ -6431,6 +6442,7 @@ pub fn run() {
         refresh_membership_alipay_purchase,
         get_membership_alipay_purchase,
         expire_membership_alipay_purchase,
+        fetch_supplemental_update_badge,
         open_membership_link,
         open_membership_external_url,
         get_system_accent_color,

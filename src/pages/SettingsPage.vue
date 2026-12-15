@@ -24,10 +24,8 @@ import type {
 import DiagnosticsSection from "./settings/DiagnosticsSection.vue";
 import PermissionsSection from "./settings/PermissionsSection.vue";
 import HelpQrDialog from "../components/HelpQrDialog.vue";
-import {
-  appUpdateProgressText,
-  useAppUpdate,
-} from "../lib/app-update";
+import { generalSettingsRows } from "../private/supplemental-pages";
+import { appUpdateProgressText, useAppUpdate } from "../lib/app-update";
 import { useTheme } from "../lib/theme";
 import { useLanguage } from "../lib/language";
 import { effectiveLanguage } from "../lib/language-state";
@@ -35,6 +33,12 @@ import { t, tPage } from "../lib/i18n";
 
 const props = defineProps<{ runtime: RuntimeSnapshot | null }>();
 const emit = defineEmits<{ "restart-onboarding": [] }>();
+
+/**
+ * 私有构建注入的「通用」设置行（公开空壳为空数组）。对齐 Mac
+ * `generalSettingsRows`：行组件自行负责文案、开关状态与失败态。
+ */
+const injectedGeneralSettingsRows = generalSettingsRows();
 
 const {
   phase,
@@ -801,6 +805,11 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
           </div>
         </div>
         <p v-if="appIconError" class="error-text" role="alert">{{ t(appIconError) }}</p>
+        <component
+          :is="row"
+          v-for="(row, index) in injectedGeneralSettingsRows"
+          :key="`private-general-row-${index}`"
+        />
       </div>
     </section>
 

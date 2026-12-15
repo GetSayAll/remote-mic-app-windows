@@ -166,34 +166,57 @@ describe("sidebar", () => {
     expect(wrapper.get("nav").attributes("aria-label")).toBe("Page navigation");
   });
 
-  it("未读更新只在设置行尾显示系统红点，并附带无障碍说明", () => {
+  it("通用 pageBadges 只在对应导航行显示 6px 红点并附带无障碍说明", () => {
     const wrapper = mount(Sidebar, {
-      props: { activePage: "buttons", hasUnseenUpdate: true },
+      props: {
+        activePage: "settings",
+        pageBadges: { recommendations: "有新的精选推荐" },
+      },
+    });
+
+    const recommendations = wrapper
+      .findAll(".nav-item")
+      .find((item) => item.text() === "推荐");
+    expect(recommendations).toBeTruthy();
+    expect(recommendations!.classes()).toContain("has-badge");
+    expect(recommendations!.attributes("aria-description")).toBe("有新的精选推荐");
+    const dot = recommendations!.get(".nav-badge");
+    expect(dot.attributes("aria-hidden")).toBe("true");
+    expect(dot.element.nextElementSibling).toBeNull();
+
+    const others = wrapper
+      .findAll(".nav-item")
+      .filter((item) => item.text() !== "推荐");
+    expect(others.some((item) => item.find(".nav-badge").exists())).toBe(false);
+    expect(others.some((item) => item.attributes("aria-description") !== undefined)).toBe(false);
+  });
+
+  it("应用更新红点经同一 pageBadges 机制显示在设置行尾", () => {
+    const wrapper = mount(Sidebar, {
+      props: {
+        activePage: "buttons",
+        pageBadges: { settings: "有新版本可用" },
+      },
     });
     const settingsItem = wrapper.findAll(".nav-item").find((item) => item.text() === "设置");
 
     expect(settingsItem).toBeTruthy();
-    expect(settingsItem!.find(".nav-update-badge").exists()).toBe(true);
-    expect(settingsItem!.classes()).toContain("has-update-badge");
-    expect(settingsItem!.find(".nav-update-badge").attributes("aria-hidden")).toBe("true");
+    expect(settingsItem!.classes()).toContain("has-badge");
     expect(settingsItem!.attributes("aria-description")).toBe("有新版本可用");
-    expect(wrapper.findAll(".nav-update-badge")).toHaveLength(1);
-    expect(wrapper.get(".profile-nav-item").find(".nav-update-badge").exists()).toBe(false);
+    expect(settingsItem!.find(".nav-badge").exists()).toBe(true);
+    expect(wrapper.findAll(".nav-badge")).toHaveLength(1);
+    expect(wrapper.get(".profile-nav-item").find(".nav-badge").exists()).toBe(false);
   });
 
-  it("无未读更新时不显示红点，英文模式无障碍说明为英文", () => {
-    const hidden = mount(Sidebar, {
-      props: { activePage: "settings", hasUnseenUpdate: false },
-    });
-    expect(hidden.find(".nav-update-badge").exists()).toBe(false);
-    expect(hidden.find(".has-update-badge").exists()).toBe(false);
-    expect(hidden.findAll(".nav-item")[0].attributes("aria-description")).toBeUndefined();
+  it("公开构建不传 pageBadges 时侧栏没有任何红点或无障碍说明", () => {
+    const wrapper = mount(Sidebar, { props: { activePage: "recommendations" } });
 
-    effectiveLanguage.value = "en";
-    const wrapper = mount(Sidebar, {
-      props: { activePage: "buttons", hasUnseenUpdate: true },
-    });
-    const settingsItem = wrapper.findAll(".nav-item").find((item) => item.text() === "Settings");
-    expect(settingsItem?.attributes("aria-description")).toBe("New version available");
+    expect(wrapper.find(".nav-badge").exists()).toBe(false);
+    expect(wrapper.findAll(".nav-item").some((item) => item.classes().includes("has-badge"))).toBe(
+      false,
+    );
+    expect(
+      wrapper.findAll(".nav-item").some((item) => item.attributes("aria-description") !== undefined),
+    ).toBe(false);
   });
 });

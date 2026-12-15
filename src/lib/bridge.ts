@@ -1121,6 +1121,23 @@ export async function getMembershipAccountSummary(): Promise<MembershipAccountSu
   return invoke<MembershipAccountSummary>("get_membership_snapshot");
 }
 
+/** 私有扩展的公开更新红点（推荐页红点）。只有版本与强制标志越过 Rust 边界。 */
+export interface SupplementalUpdateBadge {
+  version: string | null;
+  force: boolean;
+}
+
+/**
+ * 读取私有扩展维护的公开更新红点数据源。
+ * 公开构建恒返回空结果；私有构建由注入的会员运行时负责域名回退、超时与解析。
+ */
+export async function fetchSupplementalUpdateBadge(): Promise<SupplementalUpdateBadge> {
+  if (!isTauriRuntime()) {
+    return { version: null, force: false };
+  }
+  return invoke<SupplementalUpdateBadge>("fetch_supplemental_update_badge");
+}
+
 /** 个人中心日历的一天（本地日期 `YYYY-MM-DD`）。 */
 export interface UsageProfileDay {
   date: string;

@@ -83,11 +83,6 @@ let checkGeneration = 0;
 
 type UpdateCheckPurpose = "information" | "userInitiated" | "automatic";
 
-/** 对齐 Mac `SettingsPageBehavior.showsUpdateBadge(for:hasUnseenUpdate:)`。 */
-export function pageShowsUpdateBadge(page: string, hasUnseenUpdate: boolean): boolean {
-  return page === "settings" && hasUnseenUpdate;
-}
-
 /** 对齐 Mac `SettingsPageBehavior.marksUpdateAsSeen(whenSelecting:)`。 */
 export function pageMarksUpdateAsSeen(page: string): boolean {
   return page === "settings";

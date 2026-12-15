@@ -614,3 +614,9 @@
 - 微软文档 [UpdateDriverForPlugAndPlayDevicesW](https://learn.microsoft.com/en-us/windows/win32/api/newdev/nf-newdev-updatedriverforplugandplaydevicesw)：
   实验与辅助脚本用它做改绑 / 恢复。适用边界：文档建议 INF 位于厂商目录而不是系统 INF 目录，实验直接传系统
   INF 目录并在两个系统版本上生效；它按硬件 ID 匹配且只作用于在场设备。产品实现时应评估 `DiInstallDevice`。
+
+## 2026-12-15 推荐更新红点（Picks update dot）
+
+- 行为参考：私有平台仓库 `GetSayAll/sayall-private-platform` `origin/main`（`7b1c3a87`）的 `packages/macos-membership/Sources/SayAllMembershipUI/RecommendationBadgeStore.swift`、`RecommendationBadgeSettingsView.swift` 与 `SayAllMembershipHostAdapter/SupplementalSettingsPages.swift`，以及 `apps/official-sites/sayall-app/src/data/updates.ts` / `UPDATES.md` 的 `badges.recommendations.windows` 输出约定。
+- 复用范围：开关默认开启、locale 维度（`zh-Hans` / `en`）基线/已读/待显示/每日尝试持久化、24 小时刷新限频、30 天普通冷却与 `pending` 提升、`force` 绕过冷却但不绕过开关、推荐页可见即已读、关闭清未读/开启同步基线并立即刷新、双域名回退与旧字段兼容，以及设置行中英文文案（`Picks update dot` 等）。
+- Windows 实现差异：公开宿主只提供通用侧栏红点、页面可见性通知与私有设置行接入点；红点状态与网络拉取位于私有 `sayall-private-platform/packages/windows-membership`（本地 React/Vue 状态存 `localStorage`，更新源经私有 Rust 通道拉取与解析），未复制 Swift/AppKit 代码。自动化覆盖状态机、私有 Rust 失败回退/解析与注入联动；真机界面验收为 `deferred`。
