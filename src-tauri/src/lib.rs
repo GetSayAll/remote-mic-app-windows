@@ -3125,8 +3125,20 @@ async fn test_scroll_region(
 
 /// 原生文件选择器：选择自定义应用（.exe/.lnk）。用户取消返回 null。
 #[tauri::command]
-fn pick_custom_app() -> Option<sayall_windows::app_launcher::CustomAppPick> {
-    sayall_windows::app_launcher::pick_custom_app()
+async fn pick_custom_app() -> Option<sayall_windows::app_launcher::CustomAppPick> {
+    tauri::async_runtime::spawn_blocking(sayall_windows::app_launcher::pick_custom_app)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// 回眸专用文件选择器：在系统选择器里隐藏受限应用（微信、WorkBuddy 等）。
+#[tauri::command]
+async fn pick_transcript_app() -> Option<sayall_windows::app_launcher::CustomAppPick> {
+    tauri::async_runtime::spawn_blocking(sayall_windows::app_launcher::pick_transcript_app)
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]
@@ -6260,6 +6272,7 @@ pub fn run() {
         resolve_preset_target,
         get_application_icon,
         pick_custom_app,
+        pick_transcript_app,
         scan_registered_apps,
         scan_transcript_registered_apps,
         validate_transcript_allowed_application,
@@ -6432,6 +6445,7 @@ pub fn run() {
         resolve_preset_target,
         get_application_icon,
         pick_custom_app,
+        pick_transcript_app,
         scan_registered_apps,
         scan_transcript_registered_apps,
         validate_transcript_allowed_application,

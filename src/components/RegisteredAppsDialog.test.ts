@@ -5,6 +5,7 @@ import RegisteredAppsDialog from "./RegisteredAppsDialog.vue";
 import {
   getApplicationIcon,
   pickCustomApp,
+  pickTranscriptApp,
   scanRegisteredApps,
   scanTranscriptRegisteredApps,
   validateTranscriptAllowedApplication,
@@ -15,6 +16,7 @@ vi.mock("../lib/bridge", () => ({
   scanTranscriptRegisteredApps: vi.fn(),
   validateTranscriptAllowedApplication: vi.fn(),
   pickCustomApp: vi.fn(),
+  pickTranscriptApp: vi.fn(),
   getApplicationIcon: vi.fn(),
 }));
 
@@ -34,6 +36,8 @@ beforeEach(() => {
   vi.mocked(validateTranscriptAllowedApplication).mockResolvedValue(undefined);
   vi.mocked(pickCustomApp).mockReset();
   vi.mocked(pickCustomApp).mockResolvedValue(null);
+  vi.mocked(pickTranscriptApp).mockReset();
+  vi.mocked(pickTranscriptApp).mockResolvedValue(null);
   vi.mocked(getApplicationIcon).mockReset();
   vi.mocked(getApplicationIcon).mockResolvedValue(null);
 });
@@ -180,7 +184,7 @@ describe("registered app picker", () => {
   it("uses the transcript scan and rejects restricted manual picks", async () => {
     const filtered = [{ name: "Notepad", path: "C:\\Windows\\System32\\notepad.exe" }];
     vi.mocked(scanTranscriptRegisteredApps).mockResolvedValueOnce(filtered);
-    vi.mocked(pickCustomApp).mockResolvedValueOnce({
+    vi.mocked(pickTranscriptApp).mockResolvedValueOnce({
       name: "微信",
       path: "D:\\Apps\\Weixin\\Weixin.exe",
     });
@@ -217,7 +221,7 @@ describe("registered app picker", () => {
         resolveValidation = resolve;
       }),
     );
-    vi.mocked(pickCustomApp).mockResolvedValueOnce({
+    vi.mocked(pickTranscriptApp).mockResolvedValueOnce({
       name: "Custom",
       path: "C:\\Apps\\Custom.exe",
     });
@@ -244,7 +248,7 @@ describe("registered app picker", () => {
 
   it("uses transcript scan on rescan and selects a valid manual program", async () => {
     const pick = { name: "Custom", path: "C:\\Apps\\Custom.exe" };
-    vi.mocked(pickCustomApp).mockResolvedValueOnce(pick);
+    vi.mocked(pickTranscriptApp).mockResolvedValueOnce(pick);
     const wrapper = mount(RegisteredAppsDialog, {
       props: { knownApps: [], saving: false, saveError: null, scanMode: "transcript" },
     });
@@ -256,6 +260,8 @@ describe("registered app picker", () => {
 
     await wrapper.get(".picker-program-pick").trigger("click");
     await flushPromises();
+    expect(pickTranscriptApp).toHaveBeenCalledOnce();
+    expect(pickCustomApp).not.toHaveBeenCalled();
     expect(validateTranscriptAllowedApplication).toHaveBeenCalledWith(
       pick.name,
       pick.path,
@@ -267,7 +273,7 @@ describe("registered app picker", () => {
   });
 
   it("passes through actionable transcript validation errors", async () => {
-    vi.mocked(pickCustomApp).mockResolvedValueOnce({
+    vi.mocked(pickTranscriptApp).mockResolvedValueOnce({
       name: "Broken",
       path: "C:\\Apps\\Broken.lnk",
     });

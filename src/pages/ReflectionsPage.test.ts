@@ -28,6 +28,7 @@ const bridge = vi.hoisted(() => ({
   scanTranscriptRegisteredApps: vi.fn(),
   validateTranscriptAllowedApplication: vi.fn(),
   pickCustomApp: vi.fn(),
+  pickTranscriptApp: vi.fn(),
   getApplicationIcon: vi.fn(),
 }));
 
@@ -152,6 +153,8 @@ describe("reflections page", () => {
     bridge.validateTranscriptAllowedApplication.mockResolvedValue(undefined);
     bridge.pickCustomApp.mockReset();
     bridge.pickCustomApp.mockResolvedValue(null);
+    bridge.pickTranscriptApp.mockReset();
+    bridge.pickTranscriptApp.mockResolvedValue(null);
     bridge.getApplicationIcon.mockReset();
     bridge.getApplicationIcon.mockResolvedValue(null);
     Object.defineProperty(HTMLDialogElement.prototype, "showModal", {

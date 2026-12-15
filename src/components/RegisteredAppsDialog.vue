@@ -3,6 +3,7 @@ import { computed, onMounted, ref, useId, watch } from "vue";
 import {
   getApplicationIcon,
   pickCustomApp,
+  pickTranscriptApp,
   scanRegisteredApps,
   scanTranscriptRegisteredApps,
   validateTranscriptAllowedApplication,
@@ -86,7 +87,10 @@ function chooseFromScan(app: CustomAppPick): void {
 /** 程序选择只更新“已选择”区域，不把文件塞进本机扫描列表。 */
 async function pickProgram(): Promise<void> {
   if (locked.value || props.saving || scanning.value || validating.value) return;
-  const pick = await pickCustomApp();
+  const pick =
+    props.scanMode === "transcript"
+      ? await pickTranscriptApp()
+      : await pickCustomApp();
   if (!pick) return;
   if (props.scanMode === "transcript") {
     validating.value = true;

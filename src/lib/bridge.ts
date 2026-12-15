@@ -3018,6 +3018,18 @@ export async function pickCustomApp(): Promise<CustomAppPick | null> {
   }
 }
 
+/** 回眸专用：原生文件选择器，隐藏微信、WorkBuddy 等受限应用。 */
+export async function pickTranscriptApp(): Promise<CustomAppPick | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  try {
+    return await invoke<CustomAppPick | null>("pick_transcript_app");
+  } catch {
+    return null;
+  }
+}
+
 // ===== 组合动作 IPC =====
 
 /** 浏览器预览用的演示库（只服务界面预览与快照断言，不进入生产路径）。 */
