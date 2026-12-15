@@ -20,7 +20,8 @@
 use std::collections::BTreeMap;
 
 use sayall_core::{
-    normalize_gain_db, AppIconIdentifier, AppLanguage, AppSettings, ThemePreference, VoiceInputTool,
+    normalize_gain_db, sanitize_allowed_transcript_applications, AllowedTranscriptApplication,
+    AppIconIdentifier, AppLanguage, AppSettings, ThemePreference, VoiceInputTool,
 };
 use sayall_windows::raw_input::RemoteButton;
 use sayall_windows::send_input::{
@@ -84,6 +85,8 @@ pub struct SettingAdoption {
     pub lock_mapping_selection: Option<bool>,
     pub local_transcript_history_enabled: Option<bool>,
     pub local_original_audio_recording_enabled: Option<bool>,
+    /// 旧备份缺少该字段时按空允许列表处理（默认拒绝，对齐 Mac）。
+    pub local_transcript_allowed_applications: Option<Vec<AllowedTranscriptApplication>>,
 }
 
 /// 文件里的按键映射来源。`Legacy` 需要走与本地加载相同的旧结构迁移；
@@ -259,6 +262,8 @@ pub struct WindowsPlatformSettings {
     pub local_transcript_history_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_original_audio_recording_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_transcript_allowed_applications: Option<Vec<AllowedTranscriptApplication>>,
 }
 
 fn lenient_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -327,6 +332,9 @@ pub fn build_export(settings: &AppSettings, mappings: &ButtonMappings) -> Export
         local_transcript_history_enabled: Some(settings.local_transcript_history_enabled),
         local_original_audio_recording_enabled: Some(
             settings.local_original_audio_recording_enabled,
+        ),
+        local_transcript_allowed_applications: Some(
+            settings.local_transcript_allowed_applications.clone(),
         ),
     };
 
@@ -564,6 +572,13 @@ pub fn parse_import(
         lock_mapping_selection: windows.lock_mapping_selection,
         local_transcript_history_enabled: windows.local_transcript_history_enabled,
         local_original_audio_recording_enabled: windows.local_original_audio_recording_enabled,
+        // 旧备份没有该字段：按空允许列表处理，保持默认拒绝（对齐 Mac）。
+        local_transcript_allowed_applications: Some(sanitize_allowed_transcript_applications(
+            windows
+                .local_transcript_allowed_applications
+                .clone()
+                .unwrap_or_default(),
+        )),
     };
 
     if !is_legacy_mapping_file

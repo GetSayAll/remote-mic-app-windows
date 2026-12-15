@@ -103,6 +103,8 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     }
     /// 回眸开关。关闭时平台侧取消正在进行的捕获；已有记录不删除。
     fn set_transcript_capture_enabled(&self, _enabled: bool) {}
+    /// 回眸允许的应用身份哈希列表（16 位小写十六进制）；未允许的 App 不读取/不保存。
+    fn set_transcript_allowed_applications(&self, _hashes: Vec<String>) {}
     /// 回眸原始录音开关。关闭时取消当前录音；已有录音不删除。
     fn set_transcript_audio_recording_enabled(&self, _enabled: bool) {}
     /// 回眸捕获完成后的落盘回调。app host 只在这里把记录投递到归档线程。
@@ -390,6 +392,10 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn set_transcript_capture_enabled(&self, enabled: bool) {
         WindowsPlatform::set_transcript_capture_enabled(self, enabled)
+    }
+
+    fn set_transcript_allowed_applications(&self, hashes: Vec<String>) {
+        WindowsPlatform::set_transcript_allowed_applications(self, hashes)
     }
 
     fn set_transcript_audio_recording_enabled(&self, enabled: bool) {

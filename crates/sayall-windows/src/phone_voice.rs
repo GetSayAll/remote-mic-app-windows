@@ -650,7 +650,7 @@ mod tests {
         fn snapshot(&self) -> Result<CaptureSnapshot, SnapshotError> {
             Ok(CaptureSnapshot {
                 focus_id: "pid:edit:ta".to_owned(),
-                application_key: "chrome-123".to_owned(),
+                application_key: "chrome-0123456789abcdef".to_owned(),
                 application_name: "Chrome".to_owned(),
                 text: self.baseline.clone(),
                 selection_text: None,
@@ -689,6 +689,7 @@ mod tests {
         runtime.set_sink(Arc::new(move |capture| {
             let _ = sink.send(capture);
         }));
+        runtime.set_allowed_applications(vec!["0123456789abcdef".to_owned()]);
         runtime.set_enabled(true);
         (runtime, receiver)
     }

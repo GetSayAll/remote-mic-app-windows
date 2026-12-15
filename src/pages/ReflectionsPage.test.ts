@@ -15,35 +15,28 @@ const bridge = vi.hoisted(() => ({
   getTranscriptHistory: vi.fn(),
   setTranscriptHistoryEnabled: vi.fn(),
   setTranscriptAudioRecordingEnabled: vi.fn(),
+  addTranscriptAllowedApplication: vi.fn(),
+  removeTranscriptAllowedApplication: vi.fn(),
   getTranscriptAudio: vi.fn(),
   exportTranscriptAudio: vi.fn(),
   deleteTranscriptRecording: vi.fn(),
   deleteTranscript: vi.fn(),
-  deleteTranscriptApplication: vi.fn(),
   deleteAllTranscripts: vi.fn(),
   subscribeTranscriptCaptured: vi.fn(),
   subscribeTranscriptRecordingFinished: vi.fn(),
+  scanRegisteredApps: vi.fn(),
+  pickCustomApp: vi.fn(),
+  getApplicationIcon: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => bridge);
 
-// 底部「本地 Agent 访问」卡片自己读一次快照；本文件只关心回眸记录本身。
-vi.mock("../lib/agent-access", async () => {
-  const actual =
-    await vi.importActual<typeof import("../lib/agent-access")>("../lib/agent-access");
-  return {
-    ...actual,
-    getAgentAccessSnapshot: vi.fn().mockResolvedValue({
-      enabled: false,
-      clients: [],
-      authorizations: [],
-    }),
-  };
-});
+const CHROME_HASH = "1111111111111111";
+const WECHAT_HASH = "2222222222222222";
 
 function record(
   id: string,
-  applicationKey: string,
+  identityHash: string,
   applicationName: string,
   text: string,
   offsetMs: number,
@@ -54,7 +47,8 @@ function record(
     endedAtMs: Date.now() - offsetMs,
     localDateKey: "2026-10-25",
     utcOffsetMinutes: 480,
-    applicationKey,
+    applicationKey: `${applicationName}-${identityHash}`,
+    identityHash,
     applicationName,
     text,
   };
@@ -69,7 +63,8 @@ function recording(
     endedAtMs: Date.now() - 1_000,
     localDateKey: "2026-10-25",
     utcOffsetMinutes: 480,
-    applicationKey: "chrome-1",
+    applicationKey: `Chrome-${CHROME_HASH}`,
+    identityHash: CHROME_HASH,
     applicationName: "Chrome",
     durationMs: 1_000,
     byteCount: 3_244,
@@ -77,33 +72,37 @@ function recording(
   };
 }
 
+function application(
+  identityHash: string,
+  name: string,
+  count: number,
+  latestEndedAtMs = Date.now(),
+): TranscriptHistorySnapshot["applications"][number] {
+  return {
+    key: `${name}-${identityHash}`,
+    identityHash,
+    name,
+    count,
+    latestEndedAtMs,
+    iconDataUrl: null,
+  };
+}
+
 function snapshot(
   overrides: Partial<TranscriptHistorySnapshot> = {},
 ): TranscriptHistorySnapshot {
   const records = [
-    record("id-1", "chrome-1", "Chrome", "帮我把发布说明压缩成三条。", 1_000),
-    record("id-2", "chrome-1", "Chrome", "第二条 Chrome 记录。", 2_000),
-    record("id-3", "wechat-1", "微信", "今晚七点老地方见。", 3_000),
+    record("id-1", CHROME_HASH, "Chrome", "帮我把发布说明压缩成三条。", 1_000),
+    record("id-2", CHROME_HASH, "Chrome", "第二条 Chrome 记录。", 2_000),
+    record("id-3", WECHAT_HASH, "微信", "今晚七点老地方见。", 3_000),
   ];
   return {
     enabled: true,
     audioEnabled: false,
     recordings: [],
     applications: [
-      {
-        key: "chrome-1",
-        name: "Chrome",
-        count: 2,
-        latestEndedAtMs: records[0].endedAtMs,
-        iconDataUrl: null,
-      },
-      {
-        key: "wechat-1",
-        name: "微信",
-        count: 1,
-        latestEndedAtMs: records[2].endedAtMs,
-        iconDataUrl: null,
-      },
+      application(CHROME_HASH, "Chrome", 2, records[0].endedAtMs),
+      application(WECHAT_HASH, "微信", 1, records[2].endedAtMs),
     ],
     records,
     totalCount: 3,
@@ -134,7 +133,8 @@ describe("reflections page", () => {
         recentCount: records.length,
       };
     });
-    bridge.deleteTranscriptApplication.mockResolvedValue(
+    bridge.addTranscriptAllowedApplication.mockResolvedValue(snapshot());
+    bridge.removeTranscriptAllowedApplication.mockResolvedValue(
       snapshot({ records: [], applications: [], totalCount: 0, recentCount: 0 }),
     );
     bridge.deleteAllTranscripts.mockResolvedValue(
@@ -142,6 +142,12 @@ describe("reflections page", () => {
     );
     bridge.subscribeTranscriptCaptured.mockResolvedValue(() => undefined);
     bridge.subscribeTranscriptRecordingFinished.mockResolvedValue(() => undefined);
+    bridge.scanRegisteredApps.mockReset();
+    bridge.scanRegisteredApps.mockResolvedValue([]);
+    bridge.pickCustomApp.mockReset();
+    bridge.pickCustomApp.mockResolvedValue(null);
+    bridge.getApplicationIcon.mockReset();
+    bridge.getApplicationIcon.mockResolvedValue(null);
     Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
       configurable: true,
       value: function showModal(this: HTMLDialogElement) {
@@ -180,13 +186,12 @@ describe("reflections page", () => {
     await flushPromises();
 
     const chromeChip = wrapper
-      .findAll("button")
+      .findAll(".app-chip-select")
       .find((button) => button.text().includes("Chrome"));
     expect(chromeChip).toBeTruthy();
     await chromeChip!.trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("删除当前应用");
     expect(wrapper.text()).toContain("2 条记录");
     expect(wrapper.text()).toContain("第二条 Chrome 记录。");
     expect(wrapper.text()).not.toContain("今晚七点老地方见。");
@@ -197,18 +202,17 @@ describe("reflections page", () => {
     await flushPromises();
 
     const chromeChip = wrapper
-      .findAll("button")
+      .findAll(".app-chip-select")
       .find((button) => button.text().includes("Chrome"));
     await chromeChip!.trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain("删除当前应用");
+    expect(wrapper.text()).toContain("2 条记录");
 
     // 切换侧边栏会卸载本页（App.vue 用 <component :is> 渲染）；重进必须沿用上次选择。
     wrapper.unmount();
     const reopened = mount(ReflectionsPage);
     await flushPromises();
 
-    expect(reopened.text()).toContain("删除当前应用");
     expect(reopened.text()).toContain("2 条记录");
     expect(reopened.text()).not.toContain("今晚七点老地方见。");
   });
@@ -235,7 +239,7 @@ describe("reflections page", () => {
     await flushPromises();
 
     const expandButton = wrapper
-      .findAll("button")
+      .findAll(".management-actions button")
       .find((button) => button.text().trim() === "展开");
     await expandButton!.trigger("click");
     await flushPromises();
@@ -276,7 +280,7 @@ describe("reflections page", () => {
     const wrapper = mount(ReflectionsPage);
     await flushPromises();
 
-    // 只看页头这两个开关；底部「本地 Agent 访问」卡片有自己的开关。
+    // 只看页头这两个开关。
     const toggles = wrapper.findAll('.record-toggles input[type="checkbox"]');
     expect(toggles).toHaveLength(2);
     expect((toggles[1].element as HTMLInputElement).checked).toBe(true);
@@ -428,7 +432,8 @@ describe("reflections page", () => {
       snapshot({
         recordings: [
           recording("orphan-refresh", {
-            applicationKey: "wechat-1",
+            applicationKey: `微信-${WECHAT_HASH}`,
+            identityHash: WECHAT_HASH,
             applicationName: "微信",
           }),
         ],
@@ -449,19 +454,12 @@ describe("reflections page", () => {
       snapshot({
         recordings: [
           recording("orphan-weixin", {
-            applicationKey: "wechat-1",
+            applicationKey: `Weixin-${WECHAT_HASH}`,
+            identityHash: WECHAT_HASH,
             applicationName: "Weixin",
           }),
         ],
-        applications: [
-          {
-            key: "wechat-1",
-            name: "Weixin",
-            count: 1,
-            latestEndedAtMs: Date.now(),
-            iconDataUrl: null,
-          },
-        ],
+        applications: [application(WECHAT_HASH, "Weixin", 1)],
         totalCount: 4,
         recentCount: 4,
       }),
@@ -479,7 +477,8 @@ describe("reflections page", () => {
         audioEnabled: true,
         recordings: [
           recording("orphan-1", {
-            applicationKey: "wechat-1",
+            applicationKey: `微信-${WECHAT_HASH}`,
+            identityHash: WECHAT_HASH,
             applicationName: "微信",
             endedAtMs: Date.now() - 86_400_000,
             localDateKey: "2026-10-24",
@@ -563,7 +562,7 @@ describe("reflections page", () => {
     expect(wrapper.text()).toContain("帮我把发布说明压缩成三条。");
   });
 
-  it("shows the disabled empty state without deleting existing history", async () => {
+  it("shows the closed state without deleting existing history", async () => {
     bridge.getTranscriptHistory.mockResolvedValue(
       snapshot({
         enabled: false,
@@ -576,9 +575,111 @@ describe("reflections page", () => {
     const wrapper = mount(ReflectionsPage);
     await flushPromises();
 
-    expect(wrapper.text()).toContain("开启后，新的语音转文字结果会保存在本机。");
-    expect(wrapper.text()).toContain("已有记录不会因关闭开关而删除。");
+    expect(wrapper.text()).toContain("回眸已关闭");
+    expect(wrapper.text()).toContain("不会记录文字或原始录音。打开开关后，再添加允许的 App。");
     expect(wrapper.text()).not.toContain("全部删除");
+  });
+
+  it("shows the empty allowed-apps state and keeps Delete All available", async () => {
+    bridge.getTranscriptHistory.mockResolvedValue(
+      snapshot({
+        applications: [],
+        records: [],
+        totalCount: 0,
+        recentCount: 0,
+      }),
+    );
+    const wrapper = mount(ReflectionsPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("添加允许的 App");
+    expect(wrapper.text()).toContain("回眸只保存你添加的 App。添加后，才会开始记录并显示记录。");
+    expect(wrapper.text()).toContain("还没有允许的 App，文字和原始录音都不会保存。");
+    expect(wrapper.text()).toContain("全部删除");
+  });
+
+  it("shows the management panel for allowed apps without records", async () => {
+    bridge.getTranscriptHistory.mockResolvedValue(
+      snapshot({
+        applications: [
+          application(CHROME_HASH, "Chrome", 0, i64MinLike()),
+          application(WECHAT_HASH, "微信", 0, i64MinLike()),
+        ],
+        records: [],
+        recordings: [],
+        totalCount: 0,
+        recentCount: 0,
+      }),
+    );
+    const wrapper = mount(ReflectionsPage);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("允许保存历史的 App");
+    expect(wrapper.text()).toContain("2 个应用");
+    expect(wrapper.text()).toContain("未添加的 App 不记录，也不显示。");
+    expect(wrapper.text()).toContain("还没有语音记录。下一次完成语音输入后会显示在这里。");
+    expect(wrapper.findAll(".app-chip-remove")).toHaveLength(2);
+  });
+
+  it("confirms before opening the app picker and adds an allowed app", async () => {
+    bridge.scanRegisteredApps.mockResolvedValue([
+      { name: "记事本", path: "C:\\Windows\\System32\\notepad.exe" },
+    ]);
+    const wrapper = mount(ReflectionsPage);
+    await flushPromises();
+
+    const addButton = wrapper
+      .findAll("button")
+      .find((button) => button.text().trim() === "添加 App");
+    expect(addButton).toBeTruthy();
+    await addButton!.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("并非所有应用都能记录文字");
+
+    const continueButton = wrapper
+      .findAll("dialog button")
+      .find((button) => button.text() === "继续添加");
+    await continueButton!.trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    const picker = wrapper.find(".registered-apps-dialog");
+    expect(picker.exists()).toBe(true);
+    const row = wrapper.find(".picker-row input[type=radio]");
+    await row.setValue(true);
+    await flushPromises();
+    const confirm = wrapper
+      .findAll(".registered-apps-dialog button")
+      .find((button) => button.text().trim() === "添加应用");
+    expect(confirm).toBeTruthy();
+    await confirm!.trigger("click");
+    await flushPromises();
+
+    expect(bridge.addTranscriptAllowedApplication).toHaveBeenCalledWith(
+      "记事本",
+      "C:\\Windows\\System32\\notepad.exe",
+    );
+    expect(wrapper.find(".registered-apps-dialog").exists()).toBe(false);
+  });
+
+  it("removes an allowed app after confirmation and deletes its history", async () => {
+    const wrapper = mount(ReflectionsPage);
+    await flushPromises();
+
+    const removeButton = wrapper.get(".app-chip-remove");
+    await removeButton.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("从回眸中删除 Chrome 浏览器？");
+    expect(wrapper.text()).toContain(
+      "这个应用的所有文字和原始录音都会移到回收站，包括之前的记录。之后不再保存新记录。",
+    );
+    const confirm = wrapper
+      .findAll("dialog button")
+      .find((button) => button.text() === "删除这个应用");
+    await confirm!.trigger("click");
+    await flushPromises();
+
+    expect(bridge.removeTranscriptAllowedApplication).toHaveBeenCalledWith(CHROME_HASH);
   });
 
   it("confirms a single record deletion and refreshes the snapshot", async () => {
@@ -647,28 +748,12 @@ describe("reflections page", () => {
     container.remove();
   });
 
-  it("always renders the local agent access card, including the empty state", async () => {
-    bridge.getTranscriptHistory.mockResolvedValue(
-      snapshot({ records: [], applications: [], totalCount: 0, recentCount: 0 }),
-    );
+  it("does not render the retired local agent access card", async () => {
     const wrapper = mount(ReflectionsPage);
     await flushPromises();
 
-    expect(wrapper.text()).toContain("本地 Agent 访问");
-    expect(wrapper.text()).toContain("还没有客户端获得访问权限。");
-    wrapper.unmount();
-
-    bridge.getTranscriptHistory.mockResolvedValue(snapshot());
-    const withRecords = mount(ReflectionsPage);
-    await flushPromises();
-    expect(withRecords.text()).toContain("本地 Agent 访问");
-    // 卡片在「全部删除」之上。
-    const footer = withRecords.get(".history-footer");
-    const card = withRecords.get(".agent-access");
-    expect(
-      card.element.compareDocumentPosition(footer.element) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(wrapper.text()).not.toContain("本地 Agent 访问");
+    expect(wrapper.text()).not.toContain("允许访问");
   });
 
   it("renders the page in English", async () => {
@@ -681,7 +766,13 @@ describe("reflections page", () => {
     expect(wrapper.text()).toContain("All Entries");
     expect(wrapper.text()).toContain("3 entries");
     expect(wrapper.text()).toContain("All Apps");
+    expect(wrapper.text()).toContain("Apps allowed to save history");
+    expect(wrapper.text()).toContain("Add App");
     expect(wrapper.text()).toContain("Delete All");
     expect(wrapper.get("h1").text()).toBe("Reflections");
   });
 });
+
+function i64MinLike(): number {
+  return Number.MIN_SAFE_INTEGER;
+}

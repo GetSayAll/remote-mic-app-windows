@@ -25,6 +25,7 @@ function record(
     localDateKey,
     utcOffsetMinutes: 480,
     applicationKey,
+    identityHash: applicationKey,
     applicationName: applicationKey === "chrome-1" ? "Chrome" : "微信",
     text,
   };
@@ -41,6 +42,7 @@ function recording(
     localDateKey,
     utcOffsetMinutes: 480,
     applicationKey: "chrome-1",
+    identityHash: "chrome-1",
     applicationName: "Chrome",
     durationMs: 1_000,
     byteCount: 3_244,

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, toRef, watch } from "vue";
 import {
+  addTranscriptAllowedApplication,
   deleteAllTranscripts,
   deleteTranscript,
-  deleteTranscriptApplication,
   deleteTranscriptRecording,
   exportTranscriptAudio,
   getTranscriptAudio,
   getTranscriptHistory,
+  removeTranscriptAllowedApplication,
   setTranscriptAudioRecordingEnabled,
   setTranscriptHistoryEnabled,
   subscribeTranscriptCaptured,
@@ -15,6 +16,7 @@ import {
   type TranscriptApplicationSummary,
   type TranscriptRecordView,
   type TranscriptRecordingView,
+  type CustomAppPick,
 } from "../lib/bridge";
 import {
   displayApplicationName,
@@ -30,14 +32,12 @@ import {
 import { t } from "../lib/i18n";
 import { effectiveLanguage } from "../lib/language-state";
 import { reflectionsViewSession } from "./reflections-view-session";
-import ReflectionsAgentAccess from "./ReflectionsAgentAccess.vue";
-
-const UNKNOWN_APPLICATION_KEY = "__unknown__";
+import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
 
 type DeleteRequest =
   | { kind: "record"; record: TranscriptRecordView }
   | { kind: "recording"; recording: TranscriptRecordingView }
-  | { kind: "application"; application: TranscriptApplicationSummary }
+  | { kind: "remove-application"; application: TranscriptApplicationSummary }
   | { kind: "all" };
 
 // 快照挂在模块级会话上：切走再回来时先用上一次的内容同步渲染（不闪加载态），
@@ -58,6 +58,10 @@ const dayExpansionSettled = toRef(reflectionsViewSession, "dayExpansionSettled")
 const copiedRecordId = ref<string | null>(null);
 const deleteRequest = ref<DeleteRequest | null>(null);
 const deleteDialog = ref<HTMLDialogElement | null>(null);
+const addConfirmDialog = ref<HTMLDialogElement | null>(null);
+const appPickerOpen = ref(false);
+const addingApplication = ref(false);
+const addApplicationError = ref("");
 const nowMs = ref(Date.now());
 const togglesSettled = ref(false);
 
@@ -71,8 +75,10 @@ let disposed = false;
 
 const applications = computed(() => snapshot.value?.applications ?? []);
 const selectedApplication = computed(
-  () => applications.value.find((app) => app.key === selectedApplicationKey.value) ?? null,
+  () =>
+    applications.value.find((app) => app.identityHash === selectedApplicationKey.value) ?? null,
 );
+const hasAllowedApplications = computed(() => applications.value.length > 0);
 const recordsForView = computed(() => {
   const records = snapshot.value?.records ?? [];
   return visibleTranscripts(records, selectedApplicationKey.value, nowMs.value);
@@ -86,7 +92,7 @@ const recordingOnlyForView = computed(() => {
     .filter((recording) => !textSessionIds.value.has(recording.sessionId))
     .filter((recording) =>
       selectedApplicationKey.value
-        ? (recording.applicationKey ?? UNKNOWN_APPLICATION_KEY) === selectedApplicationKey.value
+        ? recording.identityHash === selectedApplicationKey.value
         : recording.endedAtMs >= cutoff,
     )
     .slice()
@@ -133,14 +139,15 @@ const selectedTitle = computed(() =>
 const selectedCountLabel = computed(() =>
   formatCount(selectedApplication.value?.count ?? visibleCount.value),
 );
-const privacyText = computed(
-  () =>
-    `${t("文字和原始录音仅在对应开关开启时保存在本机；不保存输入框全文、窗口标题、文档名或网址。")}${t("删除内容会移到回收站，可手动恢复。")}`,
+const privacyText = computed(() =>
+  t("只保存你添加的 App；未添加的 App 不读取，也不保存。删除内容会移到回收站，可手动恢复。"),
 );
 const dialogTitle = computed(() => {
   switch (deleteRequest.value?.kind) {
-    case "application":
-      return t("删除这个应用的全部记录？");
+    case "remove-application":
+      return t("从回眸中删除 {name}？", {
+        name: displayApplicationName(deleteRequest.value.application.name),
+      });
     case "all":
       return t("删除全部语音记录？");
     case "recording":
@@ -153,12 +160,10 @@ const dialogMessage = computed(() => {
   const request = deleteRequest.value;
   if (!request) return "";
   switch (request.kind) {
-    case "application":
-      return t("“{name}”的全部语音记录将移到回收站。", {
-        name: displayApplicationName(request.application.name),
-      });
+    case "remove-application":
+      return t("这个应用的所有文字和原始录音都会移到回收站，包括之前的记录。之后不再保存新记录。");
     case "all":
-      return t("所有应用的语音记录都将移到回收站。");
+      return t("所有应用的语音记录都将移到回收站，包括当前未显示的记录。");
     case "recording":
       return t("录音将移到回收站，不会影响其他记录。");
     default:
@@ -167,10 +172,14 @@ const dialogMessage = computed(() => {
         : t("记录将移到回收站，不会影响已经输入到目标应用中的文字。");
   }
 });
+const dialogConfirmLabel = computed(() => {
+  if (deleting.value) return t("删除中…");
+  return deleteRequest.value?.kind === "remove-application" ? t("删除这个应用") : t("删除");
+});
 
 function applicationFor(record: TranscriptRecordView): TranscriptApplicationSummary | null {
   return (
-    applications.value.find((app) => app.key === record.applicationKey) ?? null
+    applications.value.find((app) => app.identityHash === record.identityHash) ?? null
   );
 }
 
@@ -178,9 +187,7 @@ function applicationForRecording(
   recording: TranscriptRecordingView,
 ): TranscriptApplicationSummary | null {
   return (
-    applications.value.find(
-      (app) => app.key === (recording.applicationKey ?? UNKNOWN_APPLICATION_KEY),
-    ) ?? null
+    applications.value.find((app) => app.identityHash === recording.identityHash) ?? null
   );
 }
 
@@ -204,7 +211,7 @@ function newestExpandableDayKeys(): string[] {
 function normalizeSelection(): void {
   if (
     selectedApplicationKey.value &&
-    !applications.value.some((app) => app.key === selectedApplicationKey.value)
+    !applications.value.some((app) => app.identityHash === selectedApplicationKey.value)
   ) {
     selectedApplicationKey.value = null;
   }
@@ -424,6 +431,50 @@ async function copyRecord(record: TranscriptRecordView): Promise<void> {
   }
 }
 
+function openAddConfirmation(): void {
+  if (busy.value || loading.value) return;
+  addApplicationError.value = "";
+  void nextTick(() => {
+    if (!addConfirmDialog.value?.open) {
+      addConfirmDialog.value?.showModal();
+    }
+  });
+}
+
+function closeAddConfirmation(): void {
+  if (addConfirmDialog.value?.open) {
+    addConfirmDialog.value.close();
+  }
+}
+
+function continueAddApplication(): void {
+  closeAddConfirmation();
+  addApplicationError.value = "";
+  appPickerOpen.value = true;
+}
+
+function closeAppPicker(): void {
+  if (addingApplication.value) return;
+  appPickerOpen.value = false;
+}
+
+async function selectAllowedApplication(app: CustomAppPick): Promise<void> {
+  if (addingApplication.value) return;
+  addingApplication.value = true;
+  addApplicationError.value = "";
+  operationError.value = "";
+  try {
+    snapshot.value = await addTranscriptAllowedApplication(app.name, app.path);
+    appPickerOpen.value = false;
+    normalizeSelection();
+    normalizeExpandedDays();
+  } catch {
+    addApplicationError.value = t("添加应用失败，请稍后重试。");
+  } finally {
+    addingApplication.value = false;
+  }
+}
+
 function openDelete(request: DeleteRequest): void {
   deleteRequest.value = request;
   void nextTick(() => {
@@ -451,8 +502,10 @@ async function confirmDelete(): Promise<void> {
       snapshot.value = await deleteTranscript(request.record.id);
     } else if (request.kind === "recording") {
       snapshot.value = await deleteTranscriptRecording(request.recording.sessionId);
-    } else if (request.kind === "application") {
-      snapshot.value = await deleteTranscriptApplication(request.application.key);
+    } else if (request.kind === "remove-application") {
+      snapshot.value = await removeTranscriptAllowedApplication(
+        request.application.identityHash,
+      );
     } else {
       snapshot.value = await deleteAllTranscripts();
     }
@@ -460,10 +513,16 @@ async function confirmDelete(): Promise<void> {
     normalizeSelection();
     normalizeExpandedDays();
   } catch {
+    if (request.kind === "remove-application") {
+      // 允许列表已在后端移除；刷新快照让页面与后端一致，同时显示错误。
+      await loadHistory();
+    }
     operationError.value =
       request.kind === "recording"
         ? t("删除录音失败，录音仍保留。请稍后重试。")
-        : t("删除失败，记录仍保留。请稍后重试。");
+        : request.kind === "remove-application"
+          ? t("删除这个应用的回眸记录失败，请稍后重试。")
+          : t("删除失败，记录仍保留。请稍后重试。");
     closeDelete();
   } finally {
     deleting.value = false;
@@ -594,55 +653,62 @@ onUnmounted(() => {
       aria-hidden="true"
     ></div>
 
-    <div v-else-if="!hasRecords" class="card empty-card">
+    <div v-else-if="!enabled" class="card empty-card reflections-off-card">
       <div class="empty-inner">
         <svg class="empty-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <path d="M4.2 4.2h15.6a2 2 0 0 1 2 2v8.9a2 2 0 0 1-2 2h-6.9L8 20.6v-3.5H4.2a2 2 0 0 1-2-2V6.2a2 2 0 0 1 2-2z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
           <path d="M6.4 8.3h11.2M6.4 11.7h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
         </svg>
-        <p v-if="enabled">{{ t("还没有语音记录。下一次完成语音输入后会显示在这里。") }}</p>
-        <p v-else>
-          {{ t("开启后，新的语音转文字结果会保存在本机。") }}<br />{{ t("已有记录不会因关闭开关而删除。") }}
-        </p>
+        <h2 class="empty-title">{{ t("回眸已关闭") }}</h2>
+        <p>{{ t("不会记录文字或原始录音。打开开关后，再添加允许的 App。") }}</p>
+      </div>
+    </div>
+
+    <div v-else-if="!hasAllowedApplications" class="card empty-card allowed-empty-card">
+      <div class="empty-inner">
+        <svg class="empty-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
+          <path d="M12 8.5v7M8.5 12h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <h2 class="empty-title">{{ t("添加允许的 App") }}</h2>
+        <p>{{ t("回眸只保存你添加的 App。添加后，才会开始记录并显示记录。") }}</p>
+        <button class="primary-button add-allowed-app" type="button" @click="openAddConfirmation">
+          {{ t("添加 App") }}
+        </button>
+        <p class="allowed-empty-warning">{{ t("还没有允许的 App，文字和原始录音都不会保存。") }}</p>
       </div>
     </div>
 
     <template v-else>
       <div class="history-main">
-        <div class="history-summary">
-          <div class="history-summary-copy">
-            <h2>{{ selectedTitle }}</h2>
-            <p>{{ selectedCountLabel }}</p>
-          </div>
-          <div class="history-summary-actions">
-            <button
-              v-if="selectedApplication"
-              class="danger-link"
-              type="button"
-              @click="openDelete({ kind: 'application', application: selectedApplication })"
-            >
-              {{ t("删除当前应用") }}
-            </button>
-            <button
-              class="link-button"
-              type="button"
-              @click="applicationSwitcherExpanded = !applicationSwitcherExpanded"
-            >
-              {{ applicationSwitcherExpanded ? t("收起") : t("展开") }}
-              <svg
-                class="chevron"
-                :class="{ up: applicationSwitcherExpanded }"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
+        <div class="card app-switcher management-panel">
+          <div class="management-head">
+            <div class="management-copy">
+              <h2>{{ t("允许保存历史的 App") }}</h2>
+              <p>{{ t("{count} 个应用", { count: applications.length }) }}</p>
+            </div>
+            <div class="management-actions">
+              <button class="link-button add-allowed-app" type="button" @click="openAddConfirmation">
+                {{ t("添加 App") }}
+              </button>
+              <button
+                class="link-button"
+                type="button"
+                @click="applicationSwitcherExpanded = !applicationSwitcherExpanded"
               >
-                <path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </button>
+                {{ applicationSwitcherExpanded ? t("收起") : t("展开") }}
+                <svg
+                  class="chevron"
+                  :class="{ up: applicationSwitcherExpanded }"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </div>
           </div>
-        </div>
-
-        <div class="card app-switcher">
           <div :class="applicationSwitcherExpanded ? 'app-switcher-grid' : 'app-switcher-row'">
             <button
               class="app-chip"
@@ -668,34 +734,59 @@ onUnmounted(() => {
               class="app-divider"
               aria-hidden="true"
             ></span>
-            <button
+            <div
               v-for="application in visibleApplications"
-              :key="application.key"
-              class="app-chip"
-              :class="{ selected: selectedApplicationKey === application.key, 'app-chip-app': !applicationSwitcherExpanded }"
-              type="button"
-              @click="selectApplication(application.key)"
+              :key="application.identityHash"
+              class="app-chip app-chip-wrap"
+              :class="{ selected: selectedApplicationKey === application.identityHash, 'app-chip-app': !applicationSwitcherExpanded }"
             >
-              <span class="app-icon-frame">
-                <img
-                  v-if="application.iconDataUrl"
-                  :src="application.iconDataUrl"
-                  alt=""
-                />
-                <span v-else class="app-icon-fallback" aria-hidden="true">
-                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-                    <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
-                    <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-                  </svg>
+              <button
+                class="app-chip-select"
+                type="button"
+                :aria-pressed="selectedApplicationKey === application.identityHash"
+                @click="selectApplication(application.identityHash)"
+              >
+                <span class="app-icon-frame">
+                  <img
+                    v-if="application.iconDataUrl"
+                    :src="application.iconDataUrl"
+                    alt=""
+                  />
+                  <span v-else class="app-icon-fallback" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+                      <rect x="4" y="4" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.6"/>
+                      <path d="M8.5 9.5h7M8.5 13h4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                    </svg>
+                  </span>
                 </span>
-              </span>
-              <span class="app-chip-label">
-                <strong>{{ displayApplicationName(application.name) }}</strong>
-                <span>{{ application.count }}</span>
-              </span>
-            </button>
+                <span class="app-chip-label">
+                  <strong>{{ displayApplicationName(application.name) }}</strong>
+                  <span>{{ application.count }}</span>
+                </span>
+              </button>
+              <button
+                class="app-chip-remove"
+                type="button"
+                :title="t('删除这个应用')"
+                :aria-label="`${t('删除这个应用')} ${displayApplicationName(application.name)}`"
+                @click="openDelete({ kind: 'remove-application', application })"
+              >
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="m7 7 10 10M17 7 7 17" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+              </button>
+            </div>
           </div>
+          <p class="management-note">{{ t("未添加的 App 不记录，也不显示。") }}</p>
         </div>
+
+        <template v-if="hasRecords">
+          <div class="history-summary">
+            <div class="history-summary-copy">
+              <h2>{{ selectedTitle }}</h2>
+              <p>{{ selectedCountLabel }}</p>
+            </div>
+          </div>
 
         <button
           v-if="hasEarlierEntries"
@@ -895,12 +986,16 @@ onUnmounted(() => {
             </div>
           </section>
         </div>
+        </template>
+        <div v-else class="card empty-card">
+          <div class="empty-inner">
+            <p>{{ t("还没有语音记录。下一次完成语音输入后会显示在这里。") }}</p>
+          </div>
+        </div>
       </div>
     </template>
 
-    <ReflectionsAgentAccess />
-
-    <footer v-if="hasRecords" class="history-footer">
+    <footer v-if="enabled" class="history-footer">
       <p>{{ t("把语音实际写入目标输入框的文字和原始录音保存在本机，并按应用和日期整理。") }}</p>
       <button class="danger-link" type="button" @click="openDelete({ kind: 'all' })">
         {{ t("全部删除") }}
@@ -920,10 +1015,37 @@ onUnmounted(() => {
           {{ t("取消") }}
         </button>
         <button class="danger-button" type="button" :disabled="deleting" @click="confirmDelete">
-          {{ deleting ? t("删除中…") : t("删除") }}
+          {{ dialogConfirmLabel }}
         </button>
       </div>
     </dialog>
+
+    <dialog
+      ref="addConfirmDialog"
+      class="delete-dialog add-confirm-dialog"
+      aria-labelledby="reflections-add-confirm-title"
+      @cancel.prevent="closeAddConfirmation"
+    >
+      <h3 id="reflections-add-confirm-title">{{ t("并非所有应用都能记录文字") }}</h3>
+      <p>{{ t("回眸依赖可访问的文本输入区域。自绘编辑器、网页输入框、部分聊天工具或没有可编辑输入框的应用可能无法记录。是否继续选择应用？") }}</p>
+      <div class="dialog-actions">
+        <button class="secondary-button" type="button" @click="closeAddConfirmation">
+          {{ t("取消") }}
+        </button>
+        <button class="primary-button" type="button" @click="continueAddApplication">
+          {{ t("继续添加") }}
+        </button>
+      </div>
+    </dialog>
+
+    <RegisteredAppsDialog
+      v-if="appPickerOpen"
+      :known-apps="[]"
+      :saving="addingApplication"
+      :save-error="addApplicationError"
+      @close="closeAppPicker"
+      @select="selectAllowedApplication"
+    />
   </section>
 </template>
 
@@ -1088,6 +1210,94 @@ onUnmounted(() => {
 .app-switcher {
   padding: 12px 14px;
   border-radius: 13px;
+}
+.management-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.management-copy h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.1px;
+}
+.management-copy p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.management-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+}
+.management-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.app-chip-wrap {
+  padding: 0;
+  gap: 0;
+  cursor: default;
+}
+.app-chip-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 4px 7px 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.app-chip-remove {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  margin-right: 3px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  color: var(--delete-text);
+  background: transparent;
+  cursor: pointer;
+}
+.app-chip-remove:hover {
+  color: var(--delete-text-hover);
+  background: var(--error-surface);
+}
+.app-chip-remove svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+.empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.allowed-empty-warning {
+  color: var(--warning-text);
+}
+.allowed-empty-card .add-allowed-app {
+  min-height: 32px;
+  padding: 5px 16px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
 }
 .app-switcher-row {
   display: flex;

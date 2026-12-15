@@ -1366,6 +1366,14 @@ struct ResolvedShortcut {
     working_dir: String,
 }
 
+/// 解析快捷方式到目标可执行文件路径（回眸允许列表添加 App 时用）。
+#[cfg(windows)]
+pub(crate) fn resolve_lnk_executable_path(lnk_path: &str) -> Option<String> {
+    resolve_lnk(lnk_path)
+        .map(|shortcut| shortcut.exe_path)
+        .filter(|path| !path.trim().is_empty())
+}
+
 /// 解析 .lnk 快捷方式（STA COM 线程内 IShellLinkW + IPersistFile）。
 #[cfg(windows)]
 fn resolve_lnk(lnk_path: &str) -> Option<ResolvedShortcut> {

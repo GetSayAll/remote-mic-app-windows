@@ -340,6 +340,15 @@ pub fn application_key(identity: &str, application_name: &str) -> String {
     } else {
         identity
     };
+    format!(
+        "{}-{:016x}",
+        application_key_prefix(application_name),
+        stable_hash(source)
+    )
+}
+
+/// 应用键的显示名前缀（仅保留字母数字与 `.` `-` `_`，最长 80 字符）。
+fn application_key_prefix(application_name: &str) -> String {
     let mut sanitized = String::new();
     for character in application_name.chars() {
         if character.is_alphanumeric() || matches!(character, '.' | '-' | '_') {
@@ -352,12 +361,103 @@ pub fn application_key(identity: &str, application_name: &str) -> String {
         }
     }
     let trimmed = sanitized.trim_matches('_');
-    let prefix = if trimmed.is_empty() {
-        "unknown"
+    if trimmed.is_empty() {
+        "unknown".to_owned()
     } else {
-        trimmed
-    };
-    format!("{prefix}-{:016x}", stable_hash(source))
+        trimmed.to_owned()
+    }
+}
+
+/// 应用身份的稳定哈希（16 位小写十六进制），等于 `application_key` 的后缀。
+pub fn application_identity_hash(identity: &str) -> String {
+    format!("{:016x}", stable_hash(identity))
+}
+
+/// 从 `application_key` 取回应用身份哈希；格式不符返回 `None`。
+pub fn application_key_identity_hash(application_key: &str) -> Option<&str> {
+    let (_, hash) = application_key.rsplit_once('-')?;
+    (is_valid_application_identity_hash(hash)).then_some(hash)
+}
+
+/// 应用身份哈希固定为 16 位小写十六进制。
+pub fn is_valid_application_identity_hash(value: &str) -> bool {
+    value.len() == 16
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// 用显示名与已知身份哈希重建 `application_key`（零记录允许应用/导入清洗用）。
+pub fn application_key_for_identity_hash(application_name: &str, identity_hash: &str) -> String {
+    format!(
+        "{}-{}",
+        application_key_prefix(application_name),
+        identity_hash.to_ascii_lowercase()
+    )
+}
+
+/// 一个用户显式允许保存回眸历史的应用。
+///
+/// Windows 没有 bundle identifier：`identity_hash` 是 `application_key` 尾部的
+/// 稳定身份哈希（`application_key_identity_hash`），与捕获时的应用身份严格对应；
+/// `name` 用于该应用还没有记录时在允许列表里显示；`application_key` 用于图标缓存
+/// 命名（允许但零记录时也要有稳定缓存键）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AllowedTranscriptApplication {
+    pub identity_hash: String,
+    pub name: String,
+    pub application_key: String,
+}
+
+const MAX_ALLOWED_APPLICATION_NAME_CHARS: usize = 200;
+const MAX_ALLOWED_APPLICATIONS: usize = 200;
+
+/// 清洗允许列表：丢弃非法条目、去重并按名称排序（保持跨次读写的确定性）。
+pub fn sanitize_allowed_transcript_applications(
+    applications: Vec<AllowedTranscriptApplication>,
+) -> Vec<AllowedTranscriptApplication> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cleaned: Vec<AllowedTranscriptApplication> = applications
+        .into_iter()
+        .filter_map(|mut application| {
+            let identity_hash = application.identity_hash.trim().to_ascii_lowercase();
+            if !is_valid_application_identity_hash(&identity_hash) {
+                return None;
+            }
+            application.identity_hash = identity_hash;
+            application.name = application
+                .name
+                .trim()
+                .chars()
+                .take(MAX_ALLOWED_APPLICATION_NAME_CHARS)
+                .collect();
+            if application.name.is_empty() {
+                return None;
+            }
+            let key_ok = is_safe_application_key(&application.application_key)
+                && application_key_identity_hash(&application.application_key)
+                    == Some(application.identity_hash.as_str());
+            if !key_ok {
+                application.application_key = application_key_for_identity_hash(
+                    &application.name,
+                    &application.identity_hash,
+                );
+            }
+            if !seen.insert(application.identity_hash.clone()) {
+                return None;
+            }
+            Some(application)
+        })
+        .collect();
+    cleaned.sort_by(|left, right| {
+        left.name
+            .to_lowercase()
+            .cmp(&right.name.to_lowercase())
+            .then_with(|| left.identity_hash.cmp(&right.identity_hash))
+    });
+    cleaned.truncate(MAX_ALLOWED_APPLICATIONS);
+    cleaned
 }
 
 /// FNV-1a 64 位稳定哈希（跨进程、跨版本一致）。

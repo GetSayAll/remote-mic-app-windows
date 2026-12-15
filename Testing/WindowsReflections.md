@@ -9,7 +9,8 @@
 3. 至少准备两个可接收语音输入的目标应用：记事本（UIA 可读）与一个不暴露 UIA 文本的应用（如微信 4.x 聊天主窗口）。
 4. 准备一个密码框或搜索框页面，用于隐私过滤用例。
 5. 记录安装前的 `%LOCALAPPDATA%\SayAll\transcripts` 是否存在及其内容；测试结束后不要删除该目录。
-6. 运行 `pnpm test`、`pnpm build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 作为自动化前置证据。
+6. 记录升级前的 `settings.json`（含 `schema_version` 与 `local_transcript_history_enabled` / `local_original_audio_recording_enabled`），用于核对一次性迁移。
+7. 运行 `pnpm test`、`pnpm build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 作为自动化前置证据。
 
 ## 用例一：入口、默认关闭与空态
 
@@ -23,15 +24,34 @@
 - 侧栏显示「回眸」；英文界面显示 `Reflections`。
 - 个人中心的三个回眸入口都能进入本页，不改变记录或开关。
 - 页头标题「回眸」，右上「记录回眸」与「保存原始录音」开关默认都关闭；「保存原始录音」在「记录回眸」关闭时不可操作。
-- 空态显示「开启后，新的语音转文字结果会保存在本机。已有记录不会因关闭开关而删除。」。
-- 隐私说明为「文字和原始录音仅在对应开关开启时保存在本机；不保存输入框全文、窗口标题、文档名或网址。」与「删除内容会移到回收站，可手动恢复。」两行。
-- 页面不出现版本号、分享入口或统计页内容。
+- 关闭态空态标题「回眸已关闭」，说明「不会记录文字或原始录音。打开开关后，再添加允许的 App。」；不显示「全部删除」。
+- 隐私说明为「只保存你添加的 App；未添加的 App 不读取，也不保存。删除内容会移到回收站，可手动恢复。」一行。
+- 页面不出现「本地 Agent 访问」、版本号、分享入口或统计页内容。
 - 浅色/深色下文字、开关、空态图标清晰；默认窗口与窄窗口不横向溢出。
+
+## 用例一 A：允许列表（添加、移除与旧归档隐藏）
+
+1. 保持「记录回眸」开启，查看页面。
+2. 点「添加 App」，确认弹出「并非所有应用都能记录文字」；点「取消」，确认没有打开选择器。
+3. 再点「添加 App」→「继续添加」，在应用选择器里选择记事本并确认。
+4. 在记事本做一次语音（需先添加允许后再执行用例二）；再添加微信。
+5. 点记事本应用按钮右侧 ×，查看确认框「从回眸中删除 记事本？」，先取消，再确认。
+6. 允许列表清空后查看页面。
+
+预期：
+
+- 开启但允许列表为空：显示「添加允许的 App」「回眸只保存你添加的 App。添加后，才会开始记录并显示记录。」、按钮「添加 App」、提示「还没有允许的 App，文字和原始录音都不会保存。」；页底仍有「全部删除」。
+- 添加 App 前必须先看到确认框；确认后才打开「选择应用」弹窗（本机扫描 + 程序选择）。
+- 允许列表非空：显示管理卡「允许保存历史的 App」「N 个应用」「添加 App」「展开 / 收起」与说明「未添加的 App 不记录，也不显示。」；无记录时显示「还没有语音记录。下一次完成语音输入后会显示在这里。」。
+- 未添加的 App 说话不产生文字记录与录音（日志 `transcript_capture action=begin ... result=skipped reason=not_allowed` 或 `reason=no_allowed_applications`，录音 `transcript_recording ... skipped reason=not_allowed`）。
+- 移除 App 前确认文案为「这个应用的所有文字和原始录音都会移到回收站，包括之前的记录。之后不再保存新记录。」；确认后该 App 的文字目录与关联录音进入回收站，其他 App 不受影响；重新添加后从空记录开始。
+- 升级场景：旧 `settings.json`（`schema_version < 8`，回眸曾开启）首次启动后迁为关闭 + 空允许列表，日志 `SETTINGS TRANSCRIPT_POLICY phase=migrated result=default_off`；磁盘旧记录保留但页面不显示；可「全部删除」清理，或重新开启并添加 App 后查看该 App 旧记录。
+- 导入旧版个性化配置（缺少允许列表字段）后允许列表为空（默认拒绝）。
 
 ## 用例二：开启后捕获真实新增文字（RC001 与 RC003 分别执行）
 
 1. 打开记事本，输入一行原文（例如 `原有内容`），把光标放在末尾。
-2. 回到回眸页开启「记录回眸」。
+2. 回到回眸页开启「记录回眸」，并确认允许列表包含记事本（未添加时先「添加 App」）。
 3. 回到记事本，按住遥控器语音键说一句与原文不同的短句，松开。
 4. 等待文字上屏并稳定约 1 秒。
 5. 回到回眸页。
@@ -82,7 +102,7 @@
 1. 点击一条记录右侧复制按钮，粘贴到记事本。
 2. 点击删除按钮，在确认框点「取消」。
 3. 再次删除并确认。
-4. 选中某个应用，点「删除当前应用」并确认。
+4. 在允许的应用按钮右侧点 ×（「删除这个应用」），确认移除。
 5. 点页面底部「全部删除」并确认。
 
 预期：
@@ -90,9 +110,9 @@
 - 复制后按钮短暂显示对勾，剪贴板内容与记录文字完全一致。
 - 取消不删除；确认后记录消失，页面立即刷新。
 - 删除单条后，原日文件进入 Windows 回收站；可从回收站恢复。
-- 删除当前应用后，该应用目录进入回收站；其他应用记录保留。
-- 全部删除后整个 `v1` 根目录进入回收站；页面回到空态，开关状态不变。
-- 任一删除失败时提示「删除失败，记录仍保留。请稍后重试。」，原记录仍可见。
+- 移除允许的 App 后，该 App 的所有文字目录与原始录音进入回收站；其他应用记录保留；允许列表不再显示该 App。
+- 全部删除确认文案为「所有应用的语音记录都将移到回收站，包括当前未显示的记录。」；确认后整个 `v1` 根目录进入回收站；页面回到空态，开关与允许列表状态不变。
+- 任一删除失败时提示「删除失败，记录仍保留。请稍后重试。」（移除 App 失败提示「删除这个应用的回眸记录失败，请稍后重试。」），原记录仍可见。
 
 ## 用例六 A：原始录音保存、播放、导出与删除（RC001 与 RC003 分别执行）
 
@@ -146,7 +166,7 @@
 - 录音可播放，内容与本次说话一致；导出文件可被系统播放器打开；自然结束或停止后按钮恢复，不出现「无法播放这段录音，请稍后重试。」。
 - 「删除录音」只移动当前会话的录音目录，文字记录和其他录音保留；日志记录 `result=passed`，不含路径或音频内容。
 - 选中该应用时显示该应用的全部历史；「全部应用」只显示最近 7 天；应用计数包含仅录音条目。
-- 删除当前应用时，该应用的文字记录、关联录音与仅录音条目一起进入回收站；全部删除后 `v1` 根目录进入回收站。
+- 移除允许的 App 时，该应用的文字记录、关联录音与仅录音条目一起进入回收站；全部删除后 `v1` 根目录进入回收站。
 
 ## 用例七：时间范围、折叠与图标
 
@@ -172,8 +192,8 @@
 
 预期：
 
-- 重启后记录、开关状态、应用图标都保留。
-- 升级后记录保留，旧配置能正常迁移。
+- 重启后记录、开关状态、允许列表、应用图标都保留。
+- 升级后记录保留；既有配置（`schema_version < 8`）一次性迁为关闭 + 空允许列表，旧记录默认不显示；重新开启并添加同一 App 后旧记录重新可见。
 - 卸载不会删除 `%LOCALAPPDATA%\SayAll\transcripts`；重装后仍能看到原记录和开关状态（开关关闭时只停止新增）。
 - 回收站中能看到删除产生的文件，可恢复。
 
@@ -207,7 +227,9 @@
 - `transcript_archive action=read_audio|export_audio|delete_recording`
 - `transcript_archive action=resolve_root ... result=fallback reason=localappdata_unavailable`
 - `transcript_recording action=start|append|finish|cancel phase=completed result=passed|failed reason=... duration_ms=<n> bytes=<n>`
-- `transcript_settings action=save|save_audio phase=completed result=passed enabled=<bool>`
+- `transcript_capture action=begin ... result=skipped reason=no_allowed_applications|not_allowed`、`transcript_capture action=recording_start ... result=skipped reason=not_allowed`、`transcript_capture action=cancel ... reason=policy_revoked|feature_disabled`
+- `transcript_settings action=save|save_audio|add_allowed_application|remove_allowed_application|load_allowed phase=completed result=passed|failed`
+- `SETTINGS TRANSCRIPT_POLICY phase=migrated result=default_off`（一次性默认关闭迁移）
 
 隐私红线：日志不得出现记录文字、输入框全文、窗口标题、文档名、网址、设备地址、进程完整路径、录音文件路径或音频字节。若发现任一项，立即停止验收并记录 Bug。
 
@@ -216,6 +238,7 @@
 | 用例 | RC001 | RC003 | 证据（日志行/截图/回收站） | 结论 |
 | --- | --- | --- | --- | --- |
 | 一 入口与空态 |  |  |  |  |
+| 一 A 允许列表 |  |  |  |  |
 | 二 真实捕获 |  |  |  |  |
 | 三 连续与快速按键 |  |  |  |  |
 | 四 焦点与开关 |  |  |  |  |

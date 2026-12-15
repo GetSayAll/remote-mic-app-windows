@@ -1,3 +1,6 @@
+pub use crate::transcripts::{
+    sanitize_allowed_transcript_applications, AllowedTranscriptApplication,
+};
 use crate::UsageStatistics;
 use serde::{Deserialize, Serialize};
 
@@ -89,7 +92,12 @@ impl AppIconIdentifier {
 /// 5 = 2026-10-24 使用统计加入按控件计数与单次语音排行（字段向后兼容，不需要数据迁移）。
 /// 6 = 2026-10-25 回眸开关（默认关闭，字段向后兼容）。
 /// 7 = 2026-10-25 回眸原始录音开关（默认关闭，只有回眸开启时生效）。
-const CURRENT_SCHEMA_VERSION: u32 = 7;
+/// 8 = 2026-12-15 回眸允许列表：既有用户一次性迁移为关闭 + 空允许列表
+///     （对齐 Mac `localTranscript.policyVersion = 1`；磁盘旧归档保留但不显示）。
+const CURRENT_SCHEMA_VERSION: u32 = 8;
+
+/// 回眸允许列表策略生效的最低代次（2026-12-15）。
+pub const TRANSCRIPT_ALLOWLIST_MIN_SCHEMA_VERSION: u32 = 8;
 
 /// `app_icon` 被视为"用户真实选择"的最低代次（2026-10-04）。
 ///
@@ -136,6 +144,8 @@ pub struct AppSettings {
     /// 是否在本机保存每次回眸语音会话的原始 WAV。默认 **关闭**；
     /// 只有 `local_transcript_history_enabled` 开启时才生效，关闭不会删除已有录音。
     pub local_original_audio_recording_enabled: bool,
+    /// 允许保存回眸历史的应用（默认 **空**：不读取、不保存、不显示未添加的 App）。
+    pub local_transcript_allowed_applications: Vec<AllowedTranscriptApplication>,
     pub theme_preference: ThemePreference,
     /// 应用语言：`system` / `zh-Hans` / `en`。无法识别的老值回落 `system`，
     /// 不让一个语言名把整份设置打成解析失败。
@@ -184,6 +194,7 @@ impl Default for AppSettings {
             lock_mapping_selection: true,
             local_transcript_history_enabled: false,
             local_original_audio_recording_enabled: false,
+            local_transcript_allowed_applications: Vec::new(),
             theme_preference: ThemePreference::System,
             application_language: AppLanguage::System,
             app_icon: AppIconIdentifier::FacetedDuck,
@@ -199,6 +210,20 @@ impl AppSettings {
         // 几何鸭；从 4 起才按用户的选择保留。
         if self.schema_version < APP_ICON_CHOICE_MIN_SCHEMA_VERSION {
             self.app_icon = AppIconIdentifier::FacetedDuck;
+        }
+        // 2026-12-15 回眸允许列表迁移：既有用户一律迁为关闭 + 空允许列表。
+        // 磁盘旧归档不删除，但默认不显示；用户需主动开启并逐个添加允许的 App。
+        if self.schema_version < TRANSCRIPT_ALLOWLIST_MIN_SCHEMA_VERSION {
+            self.local_transcript_history_enabled = false;
+            self.local_original_audio_recording_enabled = false;
+            self.local_transcript_allowed_applications.clear();
+        }
+        self.local_transcript_allowed_applications = sanitize_allowed_transcript_applications(
+            std::mem::take(&mut self.local_transcript_allowed_applications),
+        );
+        // 不变量：总开关关闭时录音开关必须关闭。
+        if !self.local_transcript_history_enabled {
+            self.local_original_audio_recording_enabled = false;
         }
         self.schema_version = CURRENT_SCHEMA_VERSION;
         self.gain_db = crate::normalize_gain_db(self.gain_db);
@@ -304,6 +329,71 @@ mod tests {
 
         let old: AppSettings = serde_json::from_str(r#"{"schema_version":6}"#).unwrap();
         assert!(!old.normalized().local_original_audio_recording_enabled);
+    }
+
+    #[test]
+    fn transcript_allowlist_migrates_existing_users_to_off_and_empty() {
+        let app = AllowedTranscriptApplication {
+            identity_hash: "c73816817bc021f7".to_owned(),
+            name: "记事本".to_owned(),
+            application_key: "Notepad-c73816817bc021f7".to_owned(),
+        };
+        let old: AppSettings = serde_json::from_str(
+            r#"{"schema_version":7,"local_transcript_history_enabled":true,"local_original_audio_recording_enabled":true,"local_transcript_allowed_applications":[{"identityHash":"c73816817bc021f7","name":"记事本","applicationKey":"Notepad-c73816817bc021f7"}]}"#,
+        )
+        .unwrap();
+        let migrated = old.normalized();
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(!migrated.local_transcript_history_enabled);
+        assert!(!migrated.local_original_audio_recording_enabled);
+        assert!(migrated.local_transcript_allowed_applications.is_empty());
+
+        // 新代次按原样保留允许列表（清洗后）。
+        let current = AppSettings {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            local_transcript_history_enabled: true,
+            local_original_audio_recording_enabled: true,
+            local_transcript_allowed_applications: vec![app.clone()],
+            ..AppSettings::default()
+        };
+        let kept = current.normalized();
+        assert!(kept.local_transcript_history_enabled);
+        assert!(kept.local_original_audio_recording_enabled);
+        assert_eq!(kept.local_transcript_allowed_applications, vec![app]);
+    }
+
+    #[test]
+    fn transcript_allowlist_sanitizes_bad_entries_and_enforces_audio_invariant() {
+        let good = AllowedTranscriptApplication {
+            identity_hash: "C73816817BC021F7".to_owned(),
+            name: " 记事本 ".to_owned(),
+            application_key: "wrong-key".to_owned(),
+        };
+        let duplicate = AllowedTranscriptApplication {
+            identity_hash: "c73816817bc021f7".to_owned(),
+            name: "重复".to_owned(),
+            application_key: "Notepad-c73816817bc021f7".to_owned(),
+        };
+        let invalid = AllowedTranscriptApplication {
+            identity_hash: "not-a-hash".to_owned(),
+            name: "坏条目".to_owned(),
+            application_key: "Bad-not-a-hash".to_owned(),
+        };
+        let settings = AppSettings {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            local_transcript_history_enabled: false,
+            local_original_audio_recording_enabled: true,
+            local_transcript_allowed_applications: vec![good, duplicate, invalid],
+            ..AppSettings::default()
+        }
+        .normalized();
+        // 总开关关闭强制关闭录音。
+        assert!(!settings.local_original_audio_recording_enabled);
+        assert_eq!(settings.local_transcript_allowed_applications.len(), 1);
+        let entry = &settings.local_transcript_allowed_applications[0];
+        assert_eq!(entry.identity_hash, "c73816817bc021f7");
+        assert_eq!(entry.name, "记事本");
+        assert_eq!(entry.application_key, "记事本-c73816817bc021f7");
     }
 
     #[test]

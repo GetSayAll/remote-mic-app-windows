@@ -1,8 +1,8 @@
 use sayall_core::{
     export_portable_library, import_portable_library, merge_library, normalize_gain_db,
-    validate_library, AppIconIdentifier, AppLanguage, AppSettings, MacroLibraryDocument,
-    ThemePreference, UsageStatistics, VoiceInputTool, MACRO_LIBRARY_FORMAT_VERSION,
-    PORTABLE_MAX_BYTES,
+    sanitize_allowed_transcript_applications, validate_library, AllowedTranscriptApplication,
+    AppIconIdentifier, AppLanguage, AppSettings, MacroLibraryDocument, ThemePreference,
+    UsageStatistics, VoiceInputTool, MACRO_LIBRARY_FORMAT_VERSION, PORTABLE_MAX_BYTES,
 };
 use sayall_windows::send_input::{
     ButtonMappings, ButtonTrigger, KeyChord, KeyCode, BUTTON_MAPPINGS_SCHEMA_VERSION,
@@ -56,7 +56,21 @@ impl SettingsStore {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(AppSettings::default()),
             Err(error) => return Err(format!("读取应用设置失败：{error}")),
         };
-        parse_settings(&contents)
+        let previous_schema = serde_json::from_str::<serde_json::Value>(&contents)
+            .ok()
+            .and_then(|value| value.get("schema_version").and_then(|v| v.as_u64()))
+            .unwrap_or(0) as u32;
+        let settings = parse_settings(&contents)?;
+        if previous_schema < sayall_core::settings::TRANSCRIPT_ALLOWLIST_MIN_SCHEMA_VERSION {
+            // 一次性迁移：既有用户迁为回眸关闭 + 空允许列表；立刻落盘避免重复迁移。
+            if let Ok(encoded) = serialize_settings(&settings) {
+                let _ = fs::write(&self.path, encoded);
+            }
+            sayall_windows::gatt_note(
+                "SETTINGS TRANSCRIPT_POLICY phase=migrated result=default_off".to_owned(),
+            );
+        }
+        Ok(settings)
     }
 
     pub fn save_audio_endpoint(
@@ -120,7 +134,8 @@ impl SettingsStore {
         })
     }
 
-    /// 「回眸」文字记录开关（默认关闭）。关闭只停止新增，不删除已有记录。
+    /// 「回眸」文字记录开关（默认关闭）。关闭只停止新增，不删除已有记录；
+    /// 关闭时按不变量强制关闭原始录音。
     pub fn load_local_transcript_history_enabled(&self) -> Result<bool, String> {
         self.load()
             .map(|settings| settings.local_transcript_history_enabled)
@@ -129,6 +144,9 @@ impl SettingsStore {
     pub fn save_local_transcript_history_enabled(&self, enabled: bool) -> Result<(), String> {
         self.update("保存回眸记录设置", move |settings| {
             settings.local_transcript_history_enabled = enabled;
+            if !enabled {
+                settings.local_original_audio_recording_enabled = false;
+            }
         })
     }
 
@@ -140,7 +158,26 @@ impl SettingsStore {
 
     pub fn save_local_original_audio_recording_enabled(&self, enabled: bool) -> Result<(), String> {
         self.update("保存回眸原始录音设置", move |settings| {
-            settings.local_original_audio_recording_enabled = enabled;
+            settings.local_original_audio_recording_enabled =
+                enabled && settings.local_transcript_history_enabled;
+        })
+    }
+
+    /// 回眸允许保存历史的应用（默认空 = 不读取、不保存、不显示任何 App）。
+    pub fn load_local_transcript_allowed_applications(
+        &self,
+    ) -> Result<Vec<AllowedTranscriptApplication>, String> {
+        self.load()
+            .map(|settings| settings.local_transcript_allowed_applications)
+    }
+
+    pub fn save_local_transcript_allowed_applications(
+        &self,
+        allowed: Vec<AllowedTranscriptApplication>,
+    ) -> Result<(), String> {
+        let allowed = sanitize_allowed_transcript_applications(allowed);
+        self.update("保存回眸允许的应用", move |settings| {
+            settings.local_transcript_allowed_applications = allowed;
         })
     }
 
@@ -679,6 +716,13 @@ impl SettingsStore {
             }
             if let Some(value) = adoption.local_original_audio_recording_enabled {
                 settings.local_original_audio_recording_enabled = value;
+            }
+            if let Some(allowed) = adoption.local_transcript_allowed_applications {
+                settings.local_transcript_allowed_applications =
+                    sanitize_allowed_transcript_applications(allowed);
+            }
+            if !settings.local_transcript_history_enabled {
+                settings.local_original_audio_recording_enabled = false;
             }
         });
         if let Err(error) = update_result {
@@ -1318,6 +1362,69 @@ mod tests {
         )
         .unwrap();
         assert!(!store.load_local_transcript_history_enabled().unwrap());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn transcript_allowlist_migrates_old_settings_and_enforces_audio_invariant() {
+        let path = std::env::temp_dir().join("sayall-transcript-allowlist-test.json");
+        let _ = std::fs::remove_file(&path);
+        let store = SettingsStore::new(path.clone());
+
+        // 升级：schema 7 的开启状态与旧允许列表一次迁为关闭 + 空列表并落盘。
+        std::fs::write(
+            &path,
+            r#"{"schema_version":7,"local_transcript_history_enabled":true,"local_original_audio_recording_enabled":true,"local_transcript_allowed_applications":[{"identityHash":"c73816817bc021f7","name":"记事本","applicationKey":"Notepad-c73816817bc021f7"}]}"#,
+        )
+        .unwrap();
+        assert!(!store.load_local_transcript_history_enabled().unwrap());
+        assert!(!store.load_local_original_audio_recording_enabled().unwrap());
+        assert!(store
+            .load_local_transcript_allowed_applications()
+            .unwrap()
+            .is_empty());
+        let rewritten: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(rewritten["schema_version"], 8);
+        assert_eq!(rewritten["local_transcript_history_enabled"], false);
+
+        // 正常保存与清洗：非法条目丢弃、重复去重。
+        let allowed = vec![
+            AllowedTranscriptApplication {
+                identity_hash: "c73816817bc021f7".to_owned(),
+                name: "记事本".to_owned(),
+                application_key: "Notepad-c73816817bc021f7".to_owned(),
+            },
+            AllowedTranscriptApplication {
+                identity_hash: "c73816817bc021f7".to_owned(),
+                name: "重复".to_owned(),
+                application_key: "Notepad-c73816817bc021f7".to_owned(),
+            },
+            AllowedTranscriptApplication {
+                identity_hash: "bad".to_owned(),
+                name: "坏条目".to_owned(),
+                application_key: "Bad-bad".to_owned(),
+            },
+        ];
+        store
+            .save_local_transcript_allowed_applications(allowed)
+            .unwrap();
+        let loaded = store.load_local_transcript_allowed_applications().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "记事本");
+
+        // 关闭总开关强制关闭录音；关闭状态下不能单独打开录音。
+        store.save_local_transcript_history_enabled(true).unwrap();
+        store
+            .save_local_original_audio_recording_enabled(true)
+            .unwrap();
+        assert!(store.load_local_original_audio_recording_enabled().unwrap());
+        store.save_local_transcript_history_enabled(false).unwrap();
+        assert!(!store.load_local_original_audio_recording_enabled().unwrap());
+        store
+            .save_local_original_audio_recording_enabled(true)
+            .unwrap();
+        assert!(!store.load_local_original_audio_recording_enabled().unwrap());
         let _ = std::fs::remove_file(&path);
     }
 

@@ -8,14 +8,15 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, TimeZone};
 use sayall_core::transcripts::{
-    continuous_insertion_with_selection, is_placeholder_text, text_change_shape, TextChangeShape,
-    TranscriptSource, MAX_TRANSCRIPT_CHARS,
+    application_key_identity_hash, continuous_insertion_with_selection, is_placeholder_text,
+    is_valid_application_identity_hash, text_change_shape, TextChangeShape, TranscriptSource,
+    MAX_TRANSCRIPT_CHARS,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -37,6 +38,8 @@ pub enum SnapshotError {
     UiaTimeout,
     Unavailable,
     FocusChanged,
+    /// 前台应用不在回眸允许列表里：在读取输入框文字之前就拒绝。
+    NotAllowed,
 }
 
 impl SnapshotError {
@@ -56,7 +59,51 @@ impl SnapshotError {
             Self::UiaTimeout => "uia_timeout",
             Self::Unavailable => "uia_unavailable",
             Self::FocusChanged => "focus_changed",
+            Self::NotAllowed => "not_allowed",
         }
+    }
+}
+
+/// 回眸允许列表的共享视图：16 位十六进制应用身份哈希集合。
+///
+/// 捕获 worker 与 Windows 快照提供者共用同一份句柄：未允许的应用在读取
+/// 输入框文字前就被拒绝（不读取、不保存、不显示）。
+#[derive(Clone, Debug, Default)]
+pub struct ApplicationAllowList {
+    hashes: Arc<RwLock<std::collections::HashSet<String>>>,
+}
+
+impl ApplicationAllowList {
+    pub fn set(&self, hashes: Vec<String>) {
+        let mut cleaned = std::collections::HashSet::new();
+        for hash in hashes {
+            let hash = hash.trim().to_ascii_lowercase();
+            if is_valid_application_identity_hash(&hash) {
+                cleaned.insert(hash);
+            }
+        }
+        if let Ok(mut guard) = self.hashes.write() {
+            *guard = cleaned;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.hashes
+            .read()
+            .map(|guard| guard.is_empty())
+            .unwrap_or(true)
+    }
+
+    pub fn contains_identity_hash(&self, hash: &str) -> bool {
+        self.hashes
+            .read()
+            .map(|guard| guard.contains(hash))
+            .unwrap_or(false)
+    }
+
+    pub fn contains_application_key(&self, application_key: &str) -> bool {
+        application_key_identity_hash(application_key)
+            .is_some_and(|hash| self.contains_identity_hash(hash))
     }
 }
 
@@ -98,6 +145,19 @@ impl SnapshotProvider for UnsupportedSnapshotProvider {
     fn read(&self, _focus_id: &str) -> Result<CaptureText, SnapshotError> {
         Err(SnapshotError::Unavailable)
     }
+}
+
+/// 用户通过应用选择器添加「允许保存回眸历史」的 App 后，解析出的稳定允许项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedTranscriptApplication {
+    /// 应用身份哈希（`application_key` 后缀），用于捕获/过滤匹配。
+    pub identity_hash: String,
+    /// 稳定应用键（图标缓存命名与零记录时的应用条目键）。
+    pub application_key: String,
+    /// 界面显示名（与捕获记录的应用名同一口径）。
+    pub name: String,
+    /// 应用图标 PNG（可选；写入图标缓存，供零记录时显示）。
+    pub icon_png: Option<Vec<u8>>,
 }
 
 /// 捕获到的一条记录。由 app 层转换成 `TranscriptRecord` 并落盘。
@@ -154,6 +214,7 @@ enum Command {
     Cancel {
         reason: &'static str,
     },
+    PolicyChanged,
     Shutdown,
 }
 
@@ -187,6 +248,8 @@ pub struct TranscriptCaptureRuntime {
     sender: Sender<Command>,
     enabled: Arc<AtomicBool>,
     sink: Arc<Mutex<Option<Sink>>>,
+    allowed: ApplicationAllowList,
+    active_recording_application: Arc<Mutex<Option<String>>>,
     recording: crate::voice_recording::VoiceRecordingRuntime,
     join: Option<JoinHandle<()>>,
 }
@@ -196,6 +259,15 @@ impl std::fmt::Debug for TranscriptCaptureRuntime {
         formatter
             .debug_struct("TranscriptCaptureRuntime")
             .field("enabled", &self.enabled.load(Ordering::Relaxed))
+            .field(
+                "allowed_count",
+                &self
+                    .allowed
+                    .hashes
+                    .read()
+                    .map(|guard| guard.len())
+                    .unwrap_or(0),
+            )
             .finish()
     }
 }
@@ -204,22 +276,84 @@ impl TranscriptCaptureRuntime {
     pub fn new(provider: Arc<dyn SnapshotProvider>, timings: CaptureTimings) -> Self {
         let enabled = Arc::new(AtomicBool::new(false));
         let sink: Arc<Mutex<Option<Sink>>> = Arc::new(Mutex::new(None));
+        let allowed = ApplicationAllowList::default();
+        let active_recording_application = Arc::new(Mutex::new(None));
         let (sender, receiver) = channel();
         let worker_enabled = Arc::clone(&enabled);
         let worker_sink = Arc::clone(&sink);
+        let worker_allowed = allowed.clone();
         let join = std::thread::Builder::new()
             .name("sayall-transcript".to_owned())
             .spawn(move || {
-                run_worker(receiver, provider, worker_enabled, worker_sink, timings);
+                run_worker(
+                    receiver,
+                    provider,
+                    worker_enabled,
+                    worker_sink,
+                    worker_allowed,
+                    timings,
+                );
             })
             .ok();
         Self {
             sender,
             enabled,
             sink,
+            allowed,
+            active_recording_application,
             recording: crate::voice_recording::VoiceRecordingRuntime::new(),
             join,
         }
+    }
+
+    /// 共用给平台快照提供者的允许列表句柄（读文字前预检）。
+    pub fn application_allow_list(&self) -> ApplicationAllowList {
+        self.allowed.clone()
+    }
+
+    /// 更新回眸允许的应用身份哈希；不再允许的进行中捕获/录音立即取消。
+    pub fn set_allowed_applications(&self, hashes: Vec<String>) {
+        let before = self
+            .allowed
+            .hashes
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        self.allowed.set(hashes);
+        let after = self
+            .allowed
+            .hashes
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        if before == after {
+            return;
+        }
+        let recording_revoked = {
+            let mut guard = self
+                .active_recording_application
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match guard.as_deref() {
+                Some(key) if !self.allowed.contains_application_key(key) => {
+                    *guard = None;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if recording_revoked {
+            self.recording.cancel();
+        }
+        let _ = self.sender.send(Command::PolicyChanged);
+        log(&format!(
+            "transcript_capture action=policy phase=completed result=updated allowed_count={} recording_revoked={recording_revoked}",
+            after.len()
+        ));
+    }
+
+    pub fn is_application_allowed(&self, application_key: &str) -> bool {
+        self.allowed.contains_application_key(application_key)
     }
 
     pub fn set_sink(&self, sink: Sink) {
@@ -231,6 +365,9 @@ impl TranscriptCaptureRuntime {
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::SeqCst);
         if !enabled {
+            if let Ok(mut guard) = self.active_recording_application.lock() {
+                *guard = None;
+            }
             self.recording.cancel();
             let _ = self.sender.send(Command::Cancel {
                 reason: "feature_disabled",
@@ -259,14 +396,32 @@ impl TranscriptCaptureRuntime {
     }
 
     /// 语音会话开始：Ble 在 StreamStarted 时同步调用，确保第一帧音频之前已打开 writer。
+    /// 只有前台应用在允许列表里才写入；未知身份或未允许的应用不保存任何原始录音。
     pub fn start_audio_recording(
         &self,
         session_id: &str,
         started_at_ms: i64,
         application: Option<(String, String)>,
     ) {
-        if self.enabled.load(Ordering::SeqCst) {
-            self.recording.start(session_id, started_at_ms, application);
+        if !self.enabled.load(Ordering::SeqCst) || !self.recording.is_enabled() {
+            return;
+        }
+        let allowed = application
+            .as_ref()
+            .is_some_and(|(key, _)| self.allowed.contains_application_key(key));
+        if !allowed {
+            log(
+                "transcript_capture action=recording_start phase=completed result=skipped reason=not_allowed",
+            );
+            return;
+        }
+        let Some(key) = application.as_ref().map(|(key, _)| key.clone()) else {
+            return;
+        };
+        if self.recording.start(session_id, started_at_ms, application) {
+            if let Ok(mut guard) = self.active_recording_application.lock() {
+                *guard = Some(key);
+            }
         }
     }
 
@@ -276,6 +431,9 @@ impl TranscriptCaptureRuntime {
     }
 
     pub fn cancel_audio(&self) {
+        if let Ok(mut guard) = self.active_recording_application.lock() {
+            *guard = None;
+        }
         self.recording.cancel();
     }
 
@@ -306,10 +464,16 @@ impl TranscriptCaptureRuntime {
 
     /// `StreamStopped`：结束当前原始录音。幂等；没有活动录音时只写一条 skipped 日志。
     pub fn finish_audio(&self, ended_at_ms: i64) {
+        if let Ok(mut guard) = self.active_recording_application.lock() {
+            *guard = None;
+        }
         self.recording.finish(ended_at_ms);
     }
 
     pub fn cancel(&self, reason: &'static str) {
+        if let Ok(mut guard) = self.active_recording_application.lock() {
+            *guard = None;
+        }
         self.recording.cancel();
         let _ = self.sender.send(Command::Cancel { reason });
     }
@@ -334,6 +498,7 @@ fn run_worker(
     provider: Arc<dyn SnapshotProvider>,
     enabled: Arc<AtomicBool>,
     sink: Arc<Mutex<Option<Sink>>>,
+    allowed: ApplicationAllowList,
     timings: CaptureTimings,
 ) {
     let mut generation = 0u64;
@@ -357,6 +522,10 @@ fn run_worker(
                     log("transcript_capture action=begin phase=completed result=skipped reason=feature_disabled");
                     continue;
                 }
+                if allowed.is_empty() {
+                    log("transcript_capture action=begin phase=completed result=skipped reason=no_allowed_applications");
+                    continue;
+                }
                 generation = generation.wrapping_add(1);
                 let mut next = Pending {
                     generation,
@@ -368,16 +537,31 @@ fn run_worker(
                     deadline: Instant::now() + timings.initial_snapshot_timeout,
                     last_error: None,
                 };
+                let mut abandon = false;
                 match provider.snapshot() {
                     Ok(snapshot) => {
-                        let (selection_present, selection_chars) =
-                            selection_stats(&snapshot.selection_text);
+                        if !allowed.contains_application_key(&snapshot.application_key) {
+                            log(&format!(
+                                "transcript_capture action=begin phase=completed result=skipped reason=not_allowed generation={generation} application_key={}",
+                                snapshot.application_key
+                            ));
+                            abandon = true;
+                        } else {
+                            let (selection_present, selection_chars) =
+                                selection_stats(&snapshot.selection_text);
+                            log(&format!(
+                                "transcript_capture action=baseline phase=completed result=passed reason=initial generation={generation} application_key={} chars={} selection_present={selection_present} selection_chars={selection_chars}",
+                                snapshot.application_key,
+                                snapshot.text.chars().count()
+                            ));
+                            next.baseline = Some(snapshot);
+                        }
+                    }
+                    Err(SnapshotError::NotAllowed) => {
                         log(&format!(
-                            "transcript_capture action=baseline phase=completed result=passed reason=initial generation={generation} application_key={} chars={} selection_present={selection_present} selection_chars={selection_chars}",
-                            snapshot.application_key,
-                            snapshot.text.chars().count()
+                            "transcript_capture action=begin phase=completed result=skipped reason=not_allowed generation={generation}"
                         ));
-                        next.baseline = Some(snapshot);
+                        abandon = true;
                     }
                     Err(error) => {
                         log(&format!(
@@ -387,7 +571,9 @@ fn run_worker(
                         next.last_error = Some(error);
                     }
                 }
-                pending = Some(next);
+                if !abandon {
+                    pending = Some(next);
+                }
             }
             Ok(Command::Bind { session_id }) => {
                 if let Some(next) = pending.as_mut() {
@@ -421,6 +607,20 @@ fn run_worker(
             Ok(Command::Cancel { reason }) => {
                 cancel_state(&mut pending, &mut active, reason);
             }
+            Ok(Command::PolicyChanged) => {
+                let pending_revoked = pending
+                    .as_ref()
+                    .and_then(|next| next.baseline.as_ref())
+                    .is_some_and(|baseline| {
+                        !allowed.contains_application_key(&baseline.application_key)
+                    });
+                let active_revoked = active.as_ref().is_some_and(|session| {
+                    !allowed.contains_application_key(&session.baseline.application_key)
+                });
+                if pending_revoked || active_revoked {
+                    cancel_state(&mut pending, &mut active, "policy_revoked");
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 cancel_state(&mut pending, &mut active, "channel_closed");
@@ -429,6 +629,7 @@ fn run_worker(
         }
 
         // pending 还没有基线：在 initial deadline 前有限重试。
+        let mut abandon_pending = false;
         if let Some(next) = pending.as_mut() {
             if next.baseline.is_none() {
                 if Instant::now() >= next.deadline {
@@ -444,18 +645,33 @@ fn run_worker(
                 }
                 match provider.snapshot() {
                     Ok(snapshot) => {
-                        let (selection_present, selection_chars) =
-                            selection_stats(&snapshot.selection_text);
-                        log(&format!(
-                            "transcript_capture action=baseline phase=completed result=passed reason=retry generation={} application_key={} chars={} selection_present={selection_present} selection_chars={selection_chars}",
-                            next.generation,
-                            snapshot.application_key,
-                            snapshot.text.chars().count()
-                        ));
-                        next.baseline = Some(snapshot);
-                        if next.ended_at_ms.is_some() && next.session_id.is_some() {
-                            activate(&mut pending, &mut active, &timings);
+                        if !allowed.contains_application_key(&snapshot.application_key) {
+                            log(&format!(
+                                "transcript_capture action=begin phase=completed result=skipped reason=not_allowed generation={} application_key={}",
+                                next.generation, snapshot.application_key
+                            ));
+                            abandon_pending = true;
+                        } else {
+                            let (selection_present, selection_chars) =
+                                selection_stats(&snapshot.selection_text);
+                            log(&format!(
+                                "transcript_capture action=baseline phase=completed result=passed reason=retry generation={} application_key={} chars={} selection_present={selection_present} selection_chars={selection_chars}",
+                                next.generation,
+                                snapshot.application_key,
+                                snapshot.text.chars().count()
+                            ));
+                            next.baseline = Some(snapshot);
+                            if next.ended_at_ms.is_some() && next.session_id.is_some() {
+                                activate(&mut pending, &mut active, &timings);
+                            }
                         }
+                    }
+                    Err(SnapshotError::NotAllowed) => {
+                        log(&format!(
+                            "transcript_capture action=begin phase=completed result=skipped reason=not_allowed generation={}",
+                            next.generation
+                        ));
+                        abandon_pending = true;
                     }
                     Err(error) => {
                         if next.last_error != Some(error) {
@@ -469,6 +685,10 @@ fn run_worker(
                     }
                 }
             }
+        }
+        if abandon_pending {
+            pending = None;
+            continue;
         }
 
         if let Some(session) = active.as_mut() {
@@ -802,6 +1022,7 @@ mod tests {
             "unsupported_control_type"
         );
         assert_eq!(SnapshotError::UnsafeSemantics.as_str(), "unsafe_semantics");
+        assert_eq!(SnapshotError::NotAllowed.as_str(), "not_allowed");
     }
 
     #[derive(Default)]
@@ -866,7 +1087,7 @@ mod tests {
     ) {
         let state = Arc::new(Mutex::new(FakeState {
             focus_id: "pid:edit:ta".to_owned(),
-            application_key: "chrome-123".to_owned(),
+            application_key: "chrome-0123456789abcdef".to_owned(),
             application_name: "Chrome".to_owned(),
             baseline: baseline.to_owned(),
             current: current.to_owned(),
@@ -889,6 +1110,7 @@ mod tests {
         runtime.set_sink(Arc::new(move |capture| {
             let _ = sink.send(capture);
         }));
+        runtime.set_allowed_applications(vec!["0123456789abcdef".to_owned()]);
         runtime.set_enabled(true);
         (runtime, state, receiver)
     }
@@ -1051,7 +1273,7 @@ mod tests {
     fn unsafe_baseline_is_not_captured() {
         let state = Arc::new(Mutex::new(FakeState {
             focus_id: "pid:edit:ta".to_owned(),
-            application_key: "chrome-123".to_owned(),
+            application_key: "chrome-0123456789abcdef".to_owned(),
             application_name: "Chrome".to_owned(),
             baseline: String::new(),
             current: "新增".to_owned(),
@@ -1075,11 +1297,54 @@ mod tests {
         runtime.set_sink(Arc::new(move |capture| {
             let _ = sink.send(capture);
         }));
+        runtime.set_allowed_applications(vec!["0123456789abcdef".to_owned()]);
         runtime.set_enabled(true);
         runtime.begin_pending(1_000);
         runtime.bind_session("session-1".to_owned());
         runtime.finish_session(2_000);
         assert!(receiver.recv_timeout(Duration::from_millis(300)).is_err());
         runtime.shutdown();
+    }
+
+    #[test]
+    fn skips_capture_for_an_application_not_in_the_allowlist() {
+        let (runtime, _state, receiver) = fake_runtime("原文", "原文新增");
+        runtime.set_allowed_applications(vec!["ffffffffffffffff".to_owned()]);
+        runtime.begin_pending(1_000);
+        runtime.bind_session("session-1".to_owned());
+        runtime.finish_session(2_000);
+        assert!(receiver.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn skips_capture_when_the_allowlist_is_empty() {
+        let (runtime, _state, receiver) = fake_runtime("原文", "原文新增");
+        runtime.set_allowed_applications(Vec::new());
+        runtime.begin_pending(1_000);
+        runtime.bind_session("session-1".to_owned());
+        runtime.finish_session(2_000);
+        assert!(receiver.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn revoking_the_application_mid_session_cancels_capture() {
+        let (runtime, state, receiver) = fake_runtime("原文", "原文新增");
+        runtime.begin_pending(1_000);
+        runtime.bind_session("session-1".to_owned());
+        runtime.finish_session(2_000);
+        wait_for_first_read(&state);
+        runtime.set_allowed_applications(vec!["ffffffffffffffff".to_owned()]);
+        assert!(receiver.recv_timeout(Duration::from_millis(500)).is_err());
+    }
+
+    #[test]
+    fn allowlist_matches_application_identity_hash_suffix() {
+        assert!(ApplicationAllowList::default().is_empty());
+        let allow = ApplicationAllowList::default();
+        allow.set(vec!["0123456789ABCDEF".to_owned(), "bad".to_owned()]);
+        assert!(allow.contains_application_key("chrome-0123456789abcdef"));
+        assert!(!allow.contains_application_key("chrome-ffffffffffffffff"));
+        assert!(!allow.contains_application_key("chrome-123"));
+        assert!(!allow.contains_application_key("__unknown__"));
     }
 }

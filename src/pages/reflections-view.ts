@@ -79,14 +79,14 @@ export function compareTimelineEntries(
 
 export function visibleTranscripts(
   records: readonly TranscriptRecordView[],
-  applicationKey: string | null,
+  applicationIdentityHash: string | null,
   nowMs: number,
 ): TranscriptRecordView[] {
   const cutoff = nowMs - REFLECTIONS_RECENT_MS;
   return records
     .filter((record) =>
-      applicationKey
-        ? record.applicationKey === applicationKey
+      applicationIdentityHash
+        ? record.identityHash === applicationIdentityHash
         : record.endedAtMs >= cutoff,
     )
     .slice()
