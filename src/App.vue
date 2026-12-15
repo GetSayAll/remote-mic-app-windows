@@ -31,12 +31,14 @@ import {
 import { prepareMailtoBackdrop, restoreMailtoBackdrop } from "./lib/mailto-dialog";
 import { profileAccountLabel } from "./lib/profile";
 import { buildSetupNotice } from "./lib/setup-readiness";
-import { reportFrontendEvent } from "./lib/frontend-diagnostics";
+import { reasonToken, reportFrontendEvent } from "./lib/frontend-diagnostics";
 import { readOnboardingStateWithRetry } from "./lib/onboarding-startup";
 import { useAppUpdate } from "./lib/app-update";
 import { ONBOARDING_WIZARD_ENABLED } from "./lib/feature-flags";
 import { t } from "./lib/i18n";
+import { effectiveLanguage } from "./lib/language-state";
 import { privateFeaturePages, privatePageComponents } from "./private/feature-pages";
+import { pageBadges, syncSupplementalHostState } from "./private/supplemental-pages";
 import {
   detectReloadRecovery,
   isBrowserReloadAccelerator,
@@ -59,6 +61,11 @@ import ProfilePage from "./pages/ProfilePage.vue";
 
 const activePage = ref<string>(loadPersistedPage() ?? "buttons");
 const contentEl = ref<HTMLElement | null>(null);
+/** 侧栏通用未读红点（公开空壳恒为空；私有构建由注入模块提供）。 */
+const sidebarPageBadges = computed(() => pageBadges());
+const sidebarBadgeSignature = computed(() =>
+  Object.keys(sidebarPageBadges.value).sort().join(","),
+);
 
 function keepWindowAtTop(): void {
   if (window.scrollX !== 0 || window.scrollY !== 0) {
@@ -224,6 +231,57 @@ watch(activePage, (page) => {
   void refreshAppIcon();
   if (page === "profile") void refreshProfileLabel();
 });
+
+let recommendationsVisibleLogged = false;
+watch(
+  [activePage, effectiveLanguage],
+  ([page, language]) => {
+    try {
+      // 通知私有扩展：推荐页可见时立即标记已读，并按 24 小时限频刷新更新源。
+      syncSupplementalHostState({ activePage: page, language });
+    } catch (error) {
+      // 私有扩展异常不得影响主界面切换。
+      console.warn(
+        `supplemental pages sync failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    const visible = page === "recommendations";
+    if (visible !== recommendationsVisibleLogged) {
+      recommendationsVisibleLogged = visible;
+      reportFrontendEvent({
+        event: "recommendation_badge",
+        phase: "visibility",
+        result: "passed",
+        reason: reasonToken("recommendations", visible ? "visible" : "hidden"),
+      });
+    }
+  },
+  { immediate: true },
+);
+watch(
+  sidebarBadgeSignature,
+  (next, previous) => {
+    if (next === previous) return;
+    if (next) {
+      reportFrontendEvent({
+        event: "recommendation_badge",
+        phase: "sidebar",
+        result: "passed",
+        reason: "badge_visible",
+      });
+    } else if (previous) {
+      reportFrontendEvent({
+        event: "recommendation_badge",
+        phase: "sidebar",
+        result: "passed",
+        reason: "badge_cleared",
+      });
+    }
+  },
+  { immediate: true },
+);
 const runtime = ref<RuntimeSnapshot | null>(null);
 const loadError = ref("");
 const { bannerVisible, info: updateInfo, dismissBanner, runStartupSilentCheck } = useAppUpdate();
@@ -670,6 +728,7 @@ onUnmounted(() => {
         :profile-label="profileLabel"
         :app-icon="appIcon"
         :app-version="runtime?.appVersion ?? ''"
+        :page-badges="sidebarPageBadges"
         @select="selectPage"
       />
       <main

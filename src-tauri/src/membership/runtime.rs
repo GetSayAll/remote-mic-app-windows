@@ -128,6 +128,18 @@ pub struct EmailCodeDelivery {
     pub expires_at: Option<String>,
 }
 
+/// 私有扩展的公开更新红点（推荐页红点）。
+///
+/// 只有版本与强制标志越过 Rust 边界；更新源域名、回退顺序与解析都留在私有实现。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupplementalUpdateBadge {
+    /// 当前平台精选推荐条目的版本指纹；空字符串/缺省表示当前没有精选条目。
+    pub version: Option<String>,
+    /// `force` 绕过 30 天普通冷却，但不会绕过用户关闭的开关。
+    pub force: bool,
+}
+
 /// 会员页可展示的一个商品行（只用于显示，不是购买依据）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -367,6 +379,14 @@ pub trait MembershipRuntime: std::fmt::Debug + Send + Sync {
         Err(MembershipError::new("membership_unavailable"))
     }
 
+    /// 读取私有扩展的公开更新红点（推荐页红点）。公开构建恒为不可用。
+    ///
+    /// 会走网络，宿主必须放到阻塞线程调用；私有实现负责固定域名回退、
+    /// 15 秒超时、无缓存请求与旧字段解析。
+    fn fetch_supplemental_update_badge(&self) -> Result<SupplementalUpdateBadge, MembershipError> {
+        Err(MembershipError::new("membership_unavailable"))
+    }
+
     /// 主窗口重新获得焦点。默认不做事。
     fn on_foreground(&self) {}
 
@@ -429,6 +449,10 @@ mod tests {
                 .expire_alipay_purchase()
                 .expect_err("expire alipay")
                 .code,
+            runtime
+                .fetch_supplemental_update_badge()
+                .expect_err("fetch supplemental update badge")
+                .code,
         ] {
             assert_eq!(code, "membership_unavailable");
         }
@@ -437,6 +461,17 @@ mod tests {
         assert_eq!(runtime.alipay_purchase(), None);
         assert!(!runtime.is_test_environment());
         runtime.clear_purchase();
+    }
+
+    #[test]
+    fn the_supplemental_update_badge_serializes_as_camel_case() {
+        let json = serde_json::to_value(SupplementalUpdateBadge {
+            version: Some("windows-v1".to_owned()),
+            force: true,
+        })
+        .expect("must serialize");
+        assert_eq!(json["version"], "windows-v1");
+        assert_eq!(json["force"], true);
     }
 
     #[test]

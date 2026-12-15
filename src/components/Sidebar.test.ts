@@ -165,4 +165,41 @@ describe("sidebar", () => {
     ]);
     expect(wrapper.get("nav").attributes("aria-label")).toBe("Page navigation");
   });
+
+  it("通用 pageBadges 只在对应导航行显示 6px 红点并附带无障碍说明", () => {
+    const wrapper = mount(Sidebar, {
+      props: {
+        activePage: "settings",
+        pageBadges: { recommendations: "有新的精选推荐" },
+      },
+    });
+
+    const recommendations = wrapper
+      .findAll(".nav-item")
+      .find((item) => item.text() === "推荐");
+    expect(recommendations).toBeTruthy();
+    expect(recommendations!.classes()).toContain("has-badge");
+    expect(recommendations!.attributes("aria-description")).toBe("有新的精选推荐");
+    const dot = recommendations!.get(".nav-badge");
+    expect(dot.attributes("aria-hidden")).toBe("true");
+    expect(dot.element.nextElementSibling).toBeNull();
+
+    const others = wrapper
+      .findAll(".nav-item")
+      .filter((item) => item.text() !== "推荐");
+    expect(others.some((item) => item.find(".nav-badge").exists())).toBe(false);
+    expect(others.some((item) => item.attributes("aria-description") !== undefined)).toBe(false);
+  });
+
+  it("公开构建不传 pageBadges 时侧栏没有任何红点或无障碍说明", () => {
+    const wrapper = mount(Sidebar, { props: { activePage: "recommendations" } });
+
+    expect(wrapper.find(".nav-badge").exists()).toBe(false);
+    expect(wrapper.findAll(".nav-item").some((item) => item.classes().includes("has-badge"))).toBe(
+      false,
+    );
+    expect(
+      wrapper.findAll(".nav-item").some((item) => item.attributes("aria-description") !== undefined),
+    ).toBe(false);
+  });
 });
