@@ -1301,6 +1301,10 @@ struct AudioSink {
     render_client: AudioRenderClient,
     session_volumes: Vec<windows::Win32::Media::Audio::ISimpleAudioVolume>,
     is_virtual_cable: bool,
+    /// 与所选 CABLE 渲染端同设备的录音端（`CABLE Output`）静音检查句柄；
+    /// 打开 sink 时解析一次，后续检查点复用，避免每次 100ms 监视都重新枚举。
+    capture_targets: Vec<CableCaptureMuteTarget>,
+    capture_targets_skipped: usize,
     started: bool,
     last_session_mute_check: Instant,
     /// `pump` 调用与“端点无可写空间”的次数；只在 1s 进度日志里聚合输出。
@@ -1494,6 +1498,8 @@ impl AudioSink {
             render_client,
             session_volumes: Vec::new(),
             is_virtual_cable,
+            capture_targets: Vec::new(),
+            capture_targets_skipped: 0,
             started: false,
             last_session_mute_check: Instant::now(),
             pump_calls: 0,
@@ -1504,6 +1510,8 @@ impl AudioSink {
             last_position_samples: 0,
             _session_events: session_events,
         };
+        sink.resolve_capture_targets("open", true);
+        sink.ensure_capture_unmuted("open", true)?;
         sink.ensure_session_unmuted("open", true)?;
         Ok(sink)
     }
@@ -1524,7 +1532,112 @@ impl AudioSink {
 
     fn ensure_unmuted(&mut self, checkpoint: &'static str) -> Result<(), PlatformError> {
         ensure_cable_endpoint_unmuted(&self.endpoint_id, self.is_virtual_cable, checkpoint)?;
+        if self.is_virtual_cable && self.capture_targets.is_empty() {
+            self.resolve_capture_targets(checkpoint, false);
+        }
+        self.ensure_capture_unmuted(checkpoint, true)?;
         self.ensure_session_unmuted(checkpoint, true)
+    }
+
+    fn resolve_capture_targets(&mut self, checkpoint: &'static str, announce_missing: bool) {
+        if !self.is_virtual_cable {
+            return;
+        }
+        match resolve_cable_capture_mute_targets(&self.name) {
+            Ok((targets, skipped)) => {
+                self.capture_targets = targets;
+                self.capture_targets_skipped = skipped;
+                if announce_missing && self.capture_targets.is_empty() {
+                    crate::ble::gatt_note(format!(
+                        "capture_endpoint_unmute checkpoint={checkpoint} result=skipped reason=capture_endpoint_not_found skipped={skipped}"
+                    ));
+                }
+            }
+            Err(error) => {
+                self.capture_targets.clear();
+                self.capture_targets_skipped = 0;
+                if announce_missing {
+                    crate::ble::gatt_note(format!(
+                        "capture_endpoint_unmute checkpoint={checkpoint} result=skipped reason=enumeration_failed error_code={}",
+                        audio_error_code(&error)
+                    ));
+                }
+            }
+        }
+    }
+
+    /// 与 Mac 端 `VirtualAudioDeviceLevelPolicy` 对齐：录音端（`CABLE Output`）明确
+    /// 静音就解除并读回确认；未知/不可读不阻断；已知静音却无法解除时返回错误，
+    /// 让语音会话失败，而不是继续制造"状态正常但输入法录到静音"的假象。
+    /// 只解除静音，不修改音量标量。
+    fn ensure_capture_unmuted(
+        &mut self,
+        checkpoint: &'static str,
+        log_already_ok: bool,
+    ) -> Result<(), PlatformError> {
+        if !self.is_virtual_cable || self.capture_targets.is_empty() {
+            return Ok(());
+        }
+        let started = Instant::now();
+        let mut muted_before = 0_usize;
+        let mut muted_after = 0_usize;
+        let mut unreadable = 0_usize;
+        let mut write_failed = false;
+        let mut minimum_level = 1.0_f32;
+        for target in &self.capture_targets {
+            let Ok(mute) = (unsafe { target.volume.GetMute() }) else {
+                unreadable += 1;
+                continue;
+            };
+            let was_muted = mute.as_bool();
+            if let Ok(level) = unsafe { target.volume.GetMasterVolumeLevelScalar() } {
+                minimum_level = minimum_level.min(level);
+            }
+            if !capture_mute_requires_unmute(Some(was_muted)) {
+                continue;
+            }
+            muted_before += 1;
+            if unsafe { target.volume.SetMute(false, std::ptr::null()) }.is_err() {
+                write_failed = true;
+                muted_after += 1;
+                continue;
+            }
+            match unsafe { target.volume.GetMute() } {
+                Ok(value) if value.as_bool() => muted_after += 1,
+                Ok(_) => {}
+                Err(_) => unreadable += 1,
+            }
+        }
+        if !capture_mute_repair_is_ready(write_failed, muted_after) {
+            crate::ble::gatt_note(format!(
+                "capture_endpoint_unmute checkpoint={checkpoint} result=failed reason=capture_unmute_failed endpoints={} skipped={} muted_before={muted_before} muted_after={muted_after} unreadable={unreadable} write_failed={write_failed} min_level={minimum_level:.3} elapsed_ms={}",
+                self.capture_targets.len(),
+                self.capture_targets_skipped,
+                started.elapsed().as_millis()
+            ));
+            let message = if write_failed {
+                "CABLE Output 解除静音失败".to_owned()
+            } else {
+                format!("CABLE Output 解除静音后仍有 {muted_after} 个端点处于静音")
+            };
+            return Err(PlatformError::Audio(message));
+        }
+        if muted_before > 0 || log_already_ok {
+            let result = if muted_before > 0 {
+                "unmuted"
+            } else if unreadable == self.capture_targets.len() {
+                "unknown"
+            } else {
+                "already_ok"
+            };
+            crate::ble::gatt_note(format!(
+                "capture_endpoint_unmute checkpoint={checkpoint} result={result} endpoints={} skipped={} muted_before={muted_before} muted_after={muted_after} unreadable={unreadable} min_level={minimum_level:.3} elapsed_ms={}",
+                self.capture_targets.len(),
+                self.capture_targets_skipped,
+                started.elapsed().as_millis()
+            ));
+        }
+        Ok(())
     }
 
     fn ensure_session_unmuted(
@@ -1609,6 +1722,7 @@ impl AudioSink {
             return Err(PlatformError::AudioDeviceInvalidated);
         }
         if self.started && self.last_session_mute_check.elapsed() >= SESSION_MUTE_WATCH_INTERVAL {
+            self.ensure_capture_unmuted("stream_watch", false)?;
             self.ensure_session_unmuted("stream_watch", false)?;
         }
         if !self.started && queue.len() < PREBUFFER_SAMPLES && !draining {
@@ -1667,6 +1781,7 @@ impl AudioSink {
                 "audio_stream phase=started result=passed endpoint_kind={} prebuffer_samples={PREBUFFER_SAMPLES} first_write_frames={frames}",
                 endpoint_kind(&self.endpoint_id, &self.name)
             ));
+            self.ensure_capture_unmuted("after_start", true)?;
             self.ensure_session_unmuted("after_start", true)?;
         }
         Ok(frames)
@@ -1802,6 +1917,77 @@ fn endpoint_volume(
     unsafe { device.Activate(CLSCTX_ALL, None) }
 }
 
+/// 单个 `CABLE Output` 录音端的静音修复句柄。
+struct CableCaptureMuteTarget {
+    volume: windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume,
+}
+
+/// 录音端是否需要解除静音：只有明确读到静音才动手；属性不可读（未知）不阻断。
+fn capture_mute_requires_unmute(was_muted: Option<bool>) -> bool {
+    matches!(was_muted, Some(true))
+}
+
+/// 录音端解除静音是否达标：写入失败或读回仍有静音都算未就绪（fail-closed）。
+fn capture_mute_repair_is_ready(write_failed: bool, muted_after: usize) -> bool {
+    !write_failed && muted_after == 0
+}
+
+/// 录音端点是否属于所选 CABLE 虚拟声卡的输出端。
+///
+/// 名字带括号描述时要求描述一致，避免误碰其它虚拟声卡（如 VB-CABLE A/B）或
+/// 物理录音设备；任一侧没有括号描述时退回宽松名字匹配。
+fn capture_endpoint_matches_selected_cable(selected_render_name: &str, capture_name: &str) -> bool {
+    if !is_cable_capture_name(capture_name) {
+        return false;
+    }
+    match (
+        device_description(selected_render_name),
+        device_description(capture_name),
+    ) {
+        (Some(render_device), Some(capture_device)) => render_device == capture_device,
+        _ => true,
+    }
+}
+
+fn list_cable_capture_endpoint_ids(
+    selected_render_name: &str,
+) -> Result<Vec<String>, PlatformError> {
+    let enumerator =
+        DeviceEnumerator::new().map_err(|error| wasapi_audio_error("创建录音端点枚举器", error))?;
+    let collection = enumerator
+        .get_device_collection(&Direction::Capture)
+        .map_err(|error| audio_error("枚举录音端点", error))?;
+    let mut ids = Vec::new();
+    for device in &collection {
+        let device = device.map_err(|error| audio_error("读取录音端点", error))?;
+        let name = device
+            .get_friendlyname()
+            .map_err(|error| audio_error("读取录音端点名称", error))?;
+        if capture_endpoint_matches_selected_cable(selected_render_name, &name) {
+            let id = device
+                .get_id()
+                .map_err(|error| audio_error("读取录音端点标识", error))?;
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+fn resolve_cable_capture_mute_targets(
+    selected_render_name: &str,
+) -> Result<(Vec<CableCaptureMuteTarget>, usize), PlatformError> {
+    let ids = list_cable_capture_endpoint_ids(selected_render_name)?;
+    let mut targets = Vec::new();
+    let mut skipped = 0_usize;
+    for id in ids {
+        match endpoint_volume(&id) {
+            Ok(volume) => targets.push(CableCaptureMuteTarget { volume }),
+            Err(_) => skipped += 1,
+        }
+    }
+    Ok((targets, skipped))
+}
+
 /// CABLE Input 是内部传输端点：若端点主静音被外部改写，则在开流和每次语音
 /// 会话开始前恢复。只解除静音，不改用户设置的音量标量；设置后必须读回确认。
 fn ensure_endpoint_unmuted(endpoint_id: &str) -> windows::core::Result<EndpointMuteStatus> {
@@ -1879,6 +2065,58 @@ mod tests {
         assert!(!is_cable_capture_name(""));
     }
 
+    /// 录音端点匹配：只匹配与所选渲染端同一台 CABLE 虚拟声卡的输出端
+    /// （`CABLE Output`）。名字带括号描述时要求描述一致，避免误碰其它虚拟声卡
+    /// （如 VB-CABLE A/B）或物理录音设备；任一侧没有描述时退回宽松名字匹配。
+    #[test]
+    fn capture_endpoint_matching_requires_same_cable_device_and_output_name() {
+        assert!(capture_endpoint_matches_selected_cable(
+            "CABLE Input (VB-Audio Virtual Cable)",
+            "CABLE Output (VB-Audio Virtual Cable)"
+        ));
+        // 16 通道驱动：录音端名字仍带同名描述与重复编号。
+        assert!(capture_endpoint_matches_selected_cable(
+            "CABLE In 16 Ch (2- VB-Audio Virtual Cable)",
+            "CABLE Output (2- VB-Audio Virtual Cable)"
+        ));
+        assert!(capture_endpoint_matches_selected_cable(
+            "CABLE Input",
+            "CABLE Output"
+        ));
+        // 阳性对照：VB-CABLE A 与物理录音设备都不匹配。
+        assert!(!capture_endpoint_matches_selected_cable(
+            "CABLE Input (VB-Audio Virtual Cable)",
+            "CABLE-A Output (VB-Audio Cable A)"
+        ));
+        assert!(!capture_endpoint_matches_selected_cable(
+            "CABLE Input (VB-Audio Virtual Cable)",
+            "麦克风阵列 (Realtek(R) Audio)"
+        ));
+        assert!(!capture_endpoint_matches_selected_cable(
+            "CABLE Input (VB-Audio Virtual Cable)",
+            "立体声混音 (Realtek(R) Audio)"
+        ));
+        assert!(!capture_endpoint_matches_selected_cable(
+            "CABLE Input (VB-Audio Virtual Cable)",
+            ""
+        ));
+    }
+
+    /// 录音端静音策略（对齐 Mac `VirtualAudioDeviceLevelPolicy`）：
+    /// 只有明确读到静音才修复，属性不可读（未知）不阻断；写入失败或读回仍静音
+    /// 都算未就绪，必须让会话失败而不是制造"状态正常但没声音"的假象。
+    #[test]
+    fn capture_mute_repair_policy_treats_unknown_as_non_blocking() {
+        assert!(capture_mute_requires_unmute(Some(true)));
+        assert!(!capture_mute_requires_unmute(Some(false)));
+        assert!(!capture_mute_requires_unmute(None));
+
+        assert!(capture_mute_repair_is_ready(false, 0));
+        assert!(!capture_mute_repair_is_ready(true, 0));
+        assert!(!capture_mute_repair_is_ready(false, 1));
+        assert!(!capture_mute_repair_is_ready(true, 1));
+    }
+
     /// 同一 CABLE 端点的硬件用例互斥：它们会临时改写端点/会话静音并在 Drop 中恢复。
     #[cfg(windows)]
     static CABLE_ENDPOINT_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -1916,6 +2154,12 @@ mod tests {
     fn endpoint_muted(endpoint_id: &str) -> windows::core::Result<bool> {
         let volume = endpoint_volume(endpoint_id)?;
         unsafe { volume.GetMute().map(|value| value.as_bool()) }
+    }
+
+    #[cfg(windows)]
+    fn endpoint_level(endpoint_id: &str) -> windows::core::Result<f32> {
+        let volume = endpoint_volume(endpoint_id)?;
+        unsafe { volume.GetMasterVolumeLevelScalar() }
     }
 
     #[cfg(windows)]
@@ -2136,6 +2380,101 @@ mod tests {
                 .expect("read session mute after stream watch"),
             "the stream watch should recover a later session mute"
         );
+        runtime
+            .interrupt_session()
+            .expect("clean up test audio session");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires SAYALL_TEST_CABLE_ENDPOINT_ID and mutates CABLE Output mute state"]
+    fn cable_capture_endpoint_unmutes_on_open_each_session_and_stream_watch() {
+        let _endpoint_guard = CABLE_ENDPOINT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let endpoint_id = std::env::var("SAYALL_TEST_CABLE_ENDPOINT_ID")
+            .expect("set SAYALL_TEST_CABLE_ENDPOINT_ID to the CABLE Input render endpoint");
+        wasapi::initialize_mta()
+            .ok()
+            .expect("initialize test COM apartment");
+        let _apartment = WasapiApartment;
+        let runtime = AudioRuntime::new();
+        let render_endpoint = runtime
+            .list_endpoints()
+            .expect("list render endpoints")
+            .into_iter()
+            .find(|endpoint| endpoint.id == endpoint_id)
+            .expect("configured endpoint must be active");
+        assert!(
+            render_endpoint.is_virtual_cable_candidate,
+            "test endpoint must be a recognized virtual CABLE render endpoint"
+        );
+        let capture_ids = list_cable_capture_endpoint_ids(&render_endpoint.name)
+            .expect("enumerate CABLE Output capture endpoints");
+        assert!(
+            !capture_ids.is_empty(),
+            "a CABLE Output capture endpoint must exist for the selected virtual cable"
+        );
+
+        let mut original_states = Vec::new();
+        for id in &capture_ids {
+            original_states.push((
+                id.clone(),
+                endpoint_muted(id).expect("read initial capture mute"),
+                endpoint_level(id).expect("read initial capture level"),
+            ));
+        }
+        let _restore: Vec<_> = original_states
+            .iter()
+            .map(|(id, muted, _)| RestoreEndpointMute {
+                endpoint_id: id.clone(),
+                muted: *muted,
+            })
+            .collect();
+        let mute_all = || {
+            for id in &capture_ids {
+                set_endpoint_muted(id, true).expect("mute CABLE Output endpoint");
+            }
+        };
+        let assert_all_unmuted = |scene: &str| {
+            for id in &capture_ids {
+                assert!(
+                    !endpoint_muted(id).expect("read CABLE Output mute"),
+                    "CABLE Output should be unmuted after {scene}"
+                );
+            }
+        };
+
+        mute_all();
+        runtime
+            .select_endpoint(endpoint_id.clone())
+            .expect("opening CABLE endpoint should self-heal CABLE Output mute");
+        assert_all_unmuted("open");
+
+        mute_all();
+        runtime
+            .begin_session(1)
+            .expect("beginning a session should self-heal CABLE Output mute");
+        assert_all_unmuted("begin_session");
+
+        mute_all();
+        runtime
+            .enqueue_samples(1, vec![0; PREBUFFER_SAMPLES])
+            .expect("enqueue enough samples to start the stream");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_all_unmuted("stream start");
+
+        mute_all();
+        std::thread::sleep(SESSION_MUTE_WATCH_INTERVAL + Duration::from_millis(50));
+        assert_all_unmuted("stream watch");
+
+        for (id, _, original_level) in &original_states {
+            let level = endpoint_level(id).expect("read capture level after repair");
+            assert!(
+                (level - original_level).abs() < f32::EPSILON,
+                "CABLE Output volume scalar must not be modified by mute repair"
+            );
+        }
         runtime
             .interrupt_session()
             .expect("clean up test audio session");
