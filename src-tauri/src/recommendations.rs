@@ -523,11 +523,15 @@ pub fn hide_recommendations_for_mailto_dialog(app: AppHandle) -> Result<(), Stri
         return Ok(());
     }
     let Some(webview) = app.get_webview(LABEL) else {
+        log("event=mailto_dialog phase=hide result=failed reason=webview_missing".to_owned());
         return Err("recommendations_webview_missing".to_owned());
     };
-    webview
-        .hide()
-        .map_err(|error| format!("无法隐藏推荐页面: {error}"))?;
+    if let Err(error) = webview.hide() {
+        log(format!(
+            "event=mailto_dialog phase=hide result=failed reason=hide_failed detail={error}"
+        ));
+        return Err(format!("无法隐藏推荐页面: {error}"));
+    }
     state.visible.store(false, Ordering::Release);
     state.mailto_dialog_hidden.store(true, Ordering::Release);
     log("event=mailto_dialog phase=hide result=passed".to_owned());
@@ -552,6 +556,7 @@ pub fn restore_recommendations_after_mailto_dialog(app: AppHandle) -> Result<(),
     }
     let Some(webview) = app.get_webview(LABEL) else {
         log("event=mailto_dialog phase=restore result=failed reason=webview_missing".to_owned());
+        fail_recommendations_after_restore(&app, &state);
         return Err("recommendations_webview_missing".to_owned());
     };
     if let Some((position, size)) = layout(&app) {
@@ -564,6 +569,7 @@ pub fn restore_recommendations_after_mailto_dialog(app: AppHandle) -> Result<(),
         log(format!(
             "event=mailto_dialog phase=restore result=failed reason=show_failed detail={error}"
         ));
+        fail_recommendations_after_restore(&app, &state);
         return Err(format!("无法恢复推荐页面: {error}"));
     }
     state.visible.store(true, Ordering::Release);
@@ -573,6 +579,18 @@ pub fn restore_recommendations_after_mailto_dialog(app: AppHandle) -> Result<(),
     }
     log("event=mailto_dialog phase=restore result=passed".to_owned());
     Ok(())
+}
+
+/// 恢复子 WebView 失败时把推荐页转为可重试的失败态：否则主界面会停留在空白
+/// 推荐页，用户只能切换侧栏才能恢复。
+fn fail_recommendations_after_restore(app: &AppHandle, state: &RecommendationsState) {
+    state.phase.store(PHASE_FAILED, Ordering::Release);
+    state.visible.store(false, Ordering::Release);
+    emit_failed(
+        app,
+        state.generation.load(Ordering::Acquire),
+        "restore_failed",
+    );
 }
 
 fn log(message: String) {

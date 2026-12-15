@@ -125,8 +125,13 @@ function waitForSnapshotPaint(): Promise<void> {
         resolve();
       }
     };
-    requestAnimationFrame(() => requestAnimationFrame(done));
-    setTimeout(done, 120);
+    const timer = setTimeout(done, 120);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        done();
+      }),
+    );
   });
 }
 
