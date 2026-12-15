@@ -210,6 +210,83 @@ describe("registered app picker", () => {
     wrapper.unmount();
   });
 
+  it("disables the picker while validating a manual transcript app", async () => {
+    let resolveValidation!: () => void;
+    vi.mocked(validateTranscriptAllowedApplication).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveValidation = resolve;
+      }),
+    );
+    vi.mocked(pickCustomApp).mockResolvedValueOnce({
+      name: "Custom",
+      path: "C:\\Apps\\Custom.exe",
+    });
+    const wrapper = mount(RegisteredAppsDialog, {
+      props: { knownApps: [], saving: false, saveError: null, scanMode: "transcript" },
+    });
+    await flushPromises();
+
+    await wrapper.get(".picker-program-pick").trigger("click");
+    await Promise.resolve();
+    expect(wrapper.get(".picker-hint").text()).toContain("正在检查应用…");
+    expect(
+      (wrapper.get(".picker-rescan").element as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (wrapper.get(".picker-program-pick").element as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    resolveValidation();
+    await flushPromises();
+    expect(wrapper.get(".picker-selection").text()).toContain("Custom");
+    wrapper.unmount();
+  });
+
+  it("uses transcript scan on rescan and selects a valid manual program", async () => {
+    const pick = { name: "Custom", path: "C:\\Apps\\Custom.exe" };
+    vi.mocked(pickCustomApp).mockResolvedValueOnce(pick);
+    const wrapper = mount(RegisteredAppsDialog, {
+      props: { knownApps: [], saving: false, saveError: null, scanMode: "transcript" },
+    });
+    await flushPromises();
+    await wrapper.get(".picker-rescan").trigger("click");
+    await flushPromises();
+    expect(scanTranscriptRegisteredApps).toHaveBeenCalledTimes(2);
+    expect(scanRegisteredApps).not.toHaveBeenCalled();
+
+    await wrapper.get(".picker-program-pick").trigger("click");
+    await flushPromises();
+    expect(validateTranscriptAllowedApplication).toHaveBeenCalledWith(
+      pick.name,
+      pick.path,
+    );
+    expect(wrapper.get(".picker-selection").text()).toContain("Custom");
+    await wrapper.get(".picker-actions .primary-button").trigger("click");
+    expect(wrapper.emitted("select")?.[0]).toEqual([pick, "file"]);
+    wrapper.unmount();
+  });
+
+  it("passes through actionable transcript validation errors", async () => {
+    vi.mocked(pickCustomApp).mockResolvedValueOnce({
+      name: "Broken",
+      path: "C:\\Apps\\Broken.lnk",
+    });
+    vi.mocked(validateTranscriptAllowedApplication).mockRejectedValueOnce(
+      "无法解析这个快捷方式，请直接选择应用的可执行文件。",
+    );
+    const wrapper = mount(RegisteredAppsDialog, {
+      props: { knownApps: [], saving: false, saveError: null, scanMode: "transcript" },
+    });
+    await flushPromises();
+    await wrapper.get(".picker-program-pick").trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain(
+      "无法解析这个快捷方式，请直接选择应用的可执行文件。",
+    );
+    expect(wrapper.get(".picker-selection").text()).toContain("还没有选择应用");
+    wrapper.unmount();
+  });
+
   it("uses English copy and source labels in English mode", async () => {
     effectiveLanguage.value = "en";
     const wrapper = mount(RegisteredAppsDialog, {

@@ -375,8 +375,25 @@ describe("reflections page", () => {
     await wrapper.get('button[title="播放录音"]').trigger("click");
     await flushPromises();
     expect(bridge.getTranscriptAudio).toHaveBeenCalledWith("session-id-1");
-    expect(play).toHaveBeenCalled();
-    expect(wrapper.find('button[title="停止播放"]').exists()).toBe(true);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(
+      (wrapper.get('button[title="停止播放"]').element as HTMLButtonElement).disabled,
+    ).toBe(false);
+
+    await wrapper.get('button[title="暂停播放"]').trigger("click");
+    await flushPromises();
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('button[title="继续播放"]').exists()).toBe(true);
+    await wrapper.get('button[title="继续播放"]').trigger("click");
+    await flushPromises();
+    expect(play).toHaveBeenCalledTimes(2);
+
+    await wrapper.get('button[title="停止播放"]').trigger("click");
+    await flushPromises();
+    expect(
+      (wrapper.get('button[title="停止播放"]').element as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(wrapper.find('button[title="播放录音"]').exists()).toBe(true);
 
     await wrapper.get('button[title="导出录音"]').trigger("click");
     await flushPromises();
@@ -727,6 +744,81 @@ describe("reflections page", () => {
     await flushPromises();
 
     expect(bridge.removeTranscriptAllowedApplication).toHaveBeenCalledWith(CHROME_HASH);
+  });
+
+  it("keeps the audio-removal failure reason when saving the allowlist fails", async () => {
+    bridge.removeTranscriptAllowedApplication.mockRejectedValueOnce(
+      "保存允许的应用失败，请稍后重试。",
+    );
+    const wrapper = mount(ReflectionsPage);
+    await flushPromises();
+
+    await wrapper.get(".app-chip-remove").trigger("click");
+    await flushPromises();
+    const confirm = wrapper
+      .findAll("dialog button")
+      .find((button) => button.text() === "删除这个应用");
+    await confirm!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("保存允许的应用失败，请稍后重试。");
+    expect(wrapper.text()).toContain("Chrome");
+  });
+
+  it("reports history-deletion failure after the app was removed from the allowlist", async () => {
+    bridge.removeTranscriptAllowedApplication.mockRejectedValueOnce(
+      "删除这个应用的回眸记录失败，请稍后重试。",
+    );
+    const wrapper = mount(ReflectionsPage);
+    await flushPromises();
+
+    await wrapper.get(".app-chip-remove").trigger("click");
+    await flushPromises();
+    const confirm = wrapper
+      .findAll("dialog button")
+      .find((button) => button.text() === "删除这个应用");
+    await confirm!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("删除这个应用的回眸记录失败，请稍后重试。");
+  });
+
+  it("filters recording-only entries by identity hash when an app is selected", async () => {
+    bridge.getTranscriptHistory.mockResolvedValue(
+      snapshot({
+        audioEnabled: true,
+        recordings: [
+          recording("orphan-chrome", {
+            endedAtMs: Date.now() - 500,
+          }),
+          recording("orphan-wechat", {
+            applicationKey: `微信-${WECHAT_HASH}`,
+            identityHash: WECHAT_HASH,
+            applicationName: "微信",
+            endedAtMs: Date.now() - 600,
+          }),
+        ],
+      }),
+    );
+    const wrapper = mount(ReflectionsPage);
+    await flushPromises();
+    expect(wrapper.findAll(".recording-row")).toHaveLength(2);
+
+    const chromeChip = wrapper
+      .findAll(".app-chip-select")
+      .find((button) => button.text().includes("Chrome"));
+    await chromeChip!.trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll(".recording-row")).toHaveLength(1);
+    expect(wrapper.get(".recording-row").text()).toContain("Chrome");
+
+    const wechatChip = wrapper
+      .findAll(".app-chip-select")
+      .find((button) => button.text().includes("微信"));
+    await wechatChip!.trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll(".recording-row")).toHaveLength(1);
+    expect(wrapper.get(".recording-row").text()).toContain("微信");
   });
 
   it("confirms a single record deletion and refreshes the snapshot", async () => {

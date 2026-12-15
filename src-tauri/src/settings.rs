@@ -62,13 +62,14 @@ impl SettingsStore {
             .unwrap_or(0) as u32;
         let settings = parse_settings(&contents)?;
         if previous_schema < sayall_core::settings::TRANSCRIPT_ALLOWLIST_MIN_SCHEMA_VERSION {
-            // 一次性迁移：既有用户迁为回眸关闭 + 空允许列表；立刻落盘避免重复迁移。
-            if let Ok(encoded) = serialize_settings(&settings) {
-                let _ = fs::write(&self.path, encoded);
-            }
-            sayall_windows::gatt_note(
-                "SETTINGS TRANSCRIPT_POLICY phase=migrated result=default_off".to_owned(),
-            );
+            // 一次性迁移只在内存与后续保存时落盘：读取路径不得改写 settings.json，
+            // 否则升级/降级安装生命周期里“启动后设置文件逐字节不变”的契约会被破坏。
+            static TRANSCRIPT_MIGRATION_LOGGED: std::sync::Once = std::sync::Once::new();
+            TRANSCRIPT_MIGRATION_LOGGED.call_once(|| {
+                sayall_windows::gatt_note(
+                    "SETTINGS TRANSCRIPT_POLICY phase=migrated result=default_off".to_owned(),
+                );
+            });
         }
         Ok(settings)
     }
@@ -1371,7 +1372,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let store = SettingsStore::new(path.clone());
 
-        // 升级：schema 7 的开启状态与旧允许列表一次迁为关闭 + 空列表并落盘。
+        // 升级：schema 7 的开启状态与旧允许列表一次迁为关闭 + 空列表；读取时不改写文件。
         std::fs::write(
             &path,
             r#"{"schema_version":7,"local_transcript_history_enabled":true,"local_original_audio_recording_enabled":true,"local_transcript_allowed_applications":[{"identityHash":"c73816817bc021f7","name":"记事本","applicationKey":"Notepad-c73816817bc021f7"}]}"#,
@@ -1383,12 +1384,13 @@ mod tests {
             .load_local_transcript_allowed_applications()
             .unwrap()
             .is_empty());
-        let rewritten: serde_json::Value =
+        // 读取路径不得改写设置文件：旧 schema 保留到下一次正常保存。
+        let on_disk_after_load: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(rewritten["schema_version"], 8);
-        assert_eq!(rewritten["local_transcript_history_enabled"], false);
+        assert_eq!(on_disk_after_load["schema_version"], 7);
+        assert_eq!(on_disk_after_load["local_transcript_history_enabled"], true);
 
-        // 正常保存与清洗：非法条目丢弃、重复去重。
+        // 正常保存与清洗：非法条目丢弃、重复去重；同时把配置推进到当前 schema。
         let allowed = vec![
             AllowedTranscriptApplication {
                 identity_hash: "c73816817bc021f7".to_owned(),
@@ -1415,6 +1417,10 @@ mod tests {
         let loaded = store.load_local_transcript_allowed_applications().unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].name, "记事本");
+        let rewritten: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(rewritten["schema_version"], 8);
+        assert_eq!(rewritten["local_transcript_history_enabled"], false);
 
         // 关闭总开关强制关闭录音；关闭状态下不能单独打开录音。
         store.save_local_transcript_history_enabled(true).unwrap();

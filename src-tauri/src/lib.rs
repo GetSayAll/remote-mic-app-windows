@@ -841,6 +841,8 @@ struct AppState {
     update_completed_version: std::sync::Mutex<Option<String>>,
     /// 回眸本地归档（`%LOCALAPPDATA%\SayAll\transcripts\v1`）。
     transcripts: Arc<transcripts::TranscriptStore>,
+    /// 回眸允许列表的读-改-写串行化锁（添加/移除不得交错覆盖）。
+    transcript_allowlist_lock: std::sync::Mutex<()>,
     /// 用户主动触发的诊断上传（公开构建无传输层，界面不显示入口）。
     diagnostic_upload: Arc<DiagnosticUploadService>,
 }
@@ -3752,20 +3754,24 @@ async fn add_transcript_allowed_application(
         }
         Err(_) => return Err("识别应用任务失败，请稍后重试".to_owned()),
     };
+    let allowlist_guard = state
+        .transcript_allowlist_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut allowed = transcript_allowed_applications(&state);
-    let entry = resolved.clone().into_allowed(&name);
-    allowed.retain(|application| {
-        if application.identity_hash == entry.identity_hash {
-            return false;
+    let mut entry = resolved.clone().into_allowed(&name);
+    let mut remaining = Vec::with_capacity(allowed.len() + 1);
+    for application in allowed.drain(..) {
+        if sayall_core::transcripts::allowed_transcript_applications_overlap(&application, &entry) {
+            entry =
+                sayall_core::transcripts::merge_allowed_transcript_application(application, entry);
+        } else {
+            remaining.push(application);
         }
-        match (entry.aumid.as_deref(), application.aumid.as_deref()) {
-            (Some(left), Some(right)) => !left.eq_ignore_ascii_case(right),
-            _ => true,
-        }
-    });
-    allowed.push(entry);
+    }
+    remaining.push(entry);
     if settings
-        .save_local_transcript_allowed_applications(allowed)
+        .save_local_transcript_allowed_applications(remaining)
         .is_err()
     {
         sayall_windows::gatt_note(
@@ -3784,7 +3790,9 @@ async fn add_transcript_allowed_application(
         "transcript_settings action=add_allowed_application phase=completed result=passed"
             .to_owned(),
     );
-    Ok(transcript_snapshot(&state))
+    let snapshot = transcript_snapshot(&state);
+    drop(allowlist_guard);
+    Ok(snapshot)
 }
 
 /// 从允许列表移除 App，并把该 App 的全部文字记录与原始录音移到回收站。
@@ -3799,6 +3807,10 @@ fn remove_transcript_allowed_application(
     }
     // 先移出允许列表并同步运行态（停止后续读取/保存并取消进行中的会话），
     // 再删除该 App 的历史；这样即使删除失败也不会继续记录已移除的 App。
+    let allowlist_guard = state
+        .transcript_allowlist_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut allowed = transcript_allowed_applications(&state);
     let removed_entry = allowed
         .iter()
@@ -3844,7 +3856,9 @@ fn remove_transcript_allowed_application(
         "transcript_settings action=remove_allowed_application phase=completed result=passed"
             .to_owned(),
     );
-    Ok(transcript_snapshot(&state))
+    let snapshot = transcript_snapshot(&state);
+    drop(allowlist_guard);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -5818,11 +5832,22 @@ pub fn run() {
             let transcript_store = Arc::new(transcripts::TranscriptStore::new(transcript_root));
             let capture_store = Arc::clone(&transcript_store);
             let capture_app = app.handle().clone();
+            let capture_platform = Arc::clone(&platform);
             platform.set_transcript_capture_sink(Arc::new(
                 move |capture: sayall_windows::transcript_capture::CapturedTranscript| {
                     let store = Arc::clone(&capture_store);
                     let app = capture_app.clone();
+                    let platform = Arc::clone(&capture_platform);
                     std::thread::spawn(move || {
+                        // 撤销与落盘线程存在时间窗：写盘前再查一次允许列表，
+                        // 防止已移除 App 的记录在 delete_application_identity 之后落盘。
+                        if !platform.is_transcript_application_allowed(&capture.application_key) {
+                            sayall_windows::gatt_note(
+                                "transcript_archive action=append phase=completed result=skipped reason=policy_revoked"
+                                    .to_owned(),
+                            );
+                            return;
+                        }
                         let record = sayall_core::transcripts::TranscriptRecord {
                             schema_version: sayall_core::TRANSCRIPT_SCHEMA_VERSION,
                             id: capture.session_id.clone(),
@@ -5940,6 +5965,7 @@ pub fn run() {
                     completed_update.then(|| app.package_info().version.to_string()),
                 ),
                 transcripts: transcript_store,
+                transcript_allowlist_lock: std::sync::Mutex::new(()),
                 diagnostic_upload,
             });
             app.manage(recommendations::RecommendationsState::default());

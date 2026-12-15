@@ -205,10 +205,10 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
 ; ── 停止 sayall-mcp.exe（2026-11-14 用户现场）────────────────────────────
 ;
 ; 现象：从 1.9.1 升级到 1.9.2 时停在“无法打开要写入的文件：
-; ...\sayall-mcp.exe”。MCP 是 Codex / Claude Code 等本机工具持有的只读记录
-; 服务，不由主程序退出信号管理；安装器覆盖它时被占用。
+; ...\sayall-mcp.exe”。MCP 已下线为只返回删除配置提示的墓碑 Helper，旧版
+; Codex / Claude Code 配置仍可能短暂持有它；它不由主程序退出信号管理。
 ;
-; 它是只读服务，不持有 BLE、音频或按键会话，关闭不会造成主程序那种链路残留。
+; 它只做 stdio 提示，不持有 BLE、音频或按键会话，关闭不会造成主程序那种链路残留。
 ; 升级/卸载前只结束当前用户下这个明确命名的进程，再轮询确认文件锁释放；
 ; 这样用户不需要手动找进程或点 Ignore。主程序仍按上面的优雅退出流程处理。
 !define SAYALL_MCP_IMAGE "sayall-mcp.exe"
@@ -221,7 +221,7 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
   nsis_tauri_utils::FindProcessCurrentUser "${SAYALL_MCP_IMAGE}"
   Pop $R8
   ${If} $R8 = 0
-    DetailPrint "Stopping SayAll MCP server before updating ${SAYALL_MCP_IMAGE}..."
+    DetailPrint "Stopping retired SayAll MCP helper before updating ${SAYALL_MCP_IMAGE}..."
     nsExec::Exec 'taskkill /F /IM "${SAYALL_MCP_IMAGE}"'
     Pop $R9
     StrCpy $R8 ${SAYALL_MCP_STOP_RETRIES}
@@ -238,7 +238,7 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
       ${EndIf}
       !if "${_show_message}" == "1"
         ${IfNot} ${Silent}
-          MessageBox MB_ICONSTOP|MB_OK "本机记录服务仍被其他程序占用，安装器无法更新它。$\r$\n请关闭正在使用 SayAll 记录服务的程序（如 Codex、Claude Code 等），再点“重试”。$\r$\n$\r$\nThe local SayAll record service is still in use. Close the program using it, then retry."
+          MessageBox MB_ICONSTOP|MB_OK "SayAll 的旧 MCP 配套程序仍被其他程序占用，安装器无法更新它。$\r$\n请关闭仍在使用它的旧客户端后，再点“重试”。$\r$\n$\r$\nThe retired SayAll MCP helper is still in use. Close the program using it, then retry."
         ${EndIf}
       !endif
       SetErrorLevel 1640
@@ -278,7 +278,7 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
 
   ; 版本校验通过后才请正在运行的实例优雅退出：升级路径的关键一步。
   !insertmacro SayAllRequestGracefulExit install
-  ; MCP 服务由 Codex / Claude Code 等外部工具持有，不在主程序退出链路内；
+  ; 已下线的 MCP 墓碑 Helper 可能被旧客户端配置持有，不在主程序退出链路内；
   ; 不先结束它会锁住 sayall-mcp.exe，升级停在这一步。
   !insertmacro SayAllStopMcp install 1
   ; 2026-12-10：Frida Helper 增强轨已退役。拷贝新文件前先停掉旧助手并删除

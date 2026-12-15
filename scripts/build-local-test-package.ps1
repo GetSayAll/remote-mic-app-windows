@@ -84,7 +84,7 @@ if (-not $dotnetSdks) {
 & node (Join-Path $repo "scripts\stage-phone-service.cjs")
 if ($LASTEXITCODE -ne 0) { throw "phone-service 暂存失败" }
 
-# ---- 3/6 staging：构建只读 MCP 服务并落地 src-tauri（本步不要设 CARGO_TARGET_DIR） ----
+# ---- 3/6 staging：构建 MCP 下线提示服务并落地 src-tauri（本步不要设 CARGO_TARGET_DIR） ----
 Write-Host "[3/6] stage-bundle-inputs（MCP release 落地）"
 Remove-Item Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 & node (Join-Path $repo "scripts\stage-bundle-inputs.cjs")

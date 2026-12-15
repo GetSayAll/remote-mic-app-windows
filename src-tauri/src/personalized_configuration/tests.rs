@@ -480,4 +480,31 @@ fn transcript_allowlist_round_trips_and_old_backups_default_to_empty() {
         parsed.adoption.local_transcript_allowed_applications,
         Some(Vec::new())
     );
+
+    // 允许列表里混入坏条目时逐条丢弃，不拖垮整份配置导入。
+    let mut malformed = mac_file_json();
+    malformed["windows"] = json!({
+        "localTranscriptHistoryEnabled": true,
+        "localTranscriptAllowedApplications": [
+            {
+                "identityHash": "c73816817bc021f7",
+                "name": "记事本",
+                "applicationKey": "Notepad-c73816817bc021f7"
+            },
+            {
+                "identityHash": "d73816817bc021f7",
+                "name": "坏字段",
+                "applicationKey": "Broken-d73816817bc021f7",
+                "identityHashes": "not-an-array"
+            },
+            "junk"
+        ]
+    });
+    let parsed = parse_import(malformed.to_string().as_bytes()).expect("lenient allowlist");
+    let allowlist = parsed
+        .adoption
+        .local_transcript_allowed_applications
+        .expect("allowlist present");
+    assert_eq!(allowlist.len(), 1);
+    assert_eq!(allowlist[0].name, "记事本");
 }

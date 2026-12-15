@@ -525,75 +525,128 @@ const MAX_ALLOWED_APPLICATIONS: usize = 200;
 const MAX_ALLOWED_IDENTITY_HASHES: usize = 32;
 const MAX_ALLOWED_AUMID_CHARS: usize = 512;
 
-/// 清洗允许列表：丢弃非法条目、去重并按名称排序（保持跨次读写的确定性）。
+/// 两个允许列表条目是否指向同一个 App（主身份、任一候选身份或 AUMID 重叠）。
+pub fn allowed_transcript_applications_overlap(
+    left: &AllowedTranscriptApplication,
+    right: &AllowedTranscriptApplication,
+) -> bool {
+    if left.identity_hash == right.identity_hash {
+        return true;
+    }
+    if left
+        .all_identity_hashes()
+        .any(|hash| right.matches_identity_hash(hash))
+    {
+        return true;
+    }
+    match (left.aumid.as_deref(), right.aumid.as_deref()) {
+        (Some(left), Some(right)) => {
+            let left = left.trim();
+            let right = right.trim();
+            !left.is_empty() && left.eq_ignore_ascii_case(right)
+        }
+        _ => false,
+    }
+}
+
+/// 合并两个重叠的允许列表条目：保留已有主身份/应用键/显示名，并集候选哈希与 AUMID。
+pub fn merge_allowed_transcript_application(
+    existing: AllowedTranscriptApplication,
+    incoming: AllowedTranscriptApplication,
+) -> AllowedTranscriptApplication {
+    let primary = existing.identity_hash.clone();
+    let mut hashes = std::collections::BTreeSet::new();
+    hashes.insert(primary.clone());
+    hashes.insert(incoming.identity_hash.trim().to_ascii_lowercase());
+    for hash in existing
+        .all_identity_hashes()
+        .chain(incoming.all_identity_hashes())
+    {
+        if hashes.len() >= MAX_ALLOWED_IDENTITY_HASHES {
+            break;
+        }
+        let hash = hash.trim().to_ascii_lowercase();
+        if is_valid_application_identity_hash(&hash) {
+            hashes.insert(hash);
+        }
+    }
+    AllowedTranscriptApplication {
+        identity_hash: primary,
+        name: if existing.name.trim().is_empty() {
+            incoming.name
+        } else {
+            existing.name
+        },
+        application_key: existing.application_key,
+        identity_hashes: hashes.into_iter().collect(),
+        aumid: existing.aumid.or(incoming.aumid),
+    }
+}
+
+/// 清洗允许列表：丢弃非法条目、合并同一 App 的重复/别名条目并按名称排序
+/// （保持跨次读写的确定性）。
 pub fn sanitize_allowed_transcript_applications(
     applications: Vec<AllowedTranscriptApplication>,
 ) -> Vec<AllowedTranscriptApplication> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut seen_aumids = std::collections::BTreeSet::new();
-    let mut cleaned: Vec<AllowedTranscriptApplication> = applications
-        .into_iter()
-        .filter_map(|mut application| {
-            let identity_hash = application.identity_hash.trim().to_ascii_lowercase();
-            if !is_valid_application_identity_hash(&identity_hash) {
-                return None;
+    let mut cleaned: Vec<AllowedTranscriptApplication> = Vec::new();
+    for mut application in applications {
+        let identity_hash = application.identity_hash.trim().to_ascii_lowercase();
+        if !is_valid_application_identity_hash(&identity_hash) {
+            continue;
+        }
+        application.identity_hash = identity_hash;
+        application.name = application
+            .name
+            .trim()
+            .chars()
+            .take(MAX_ALLOWED_APPLICATION_NAME_CHARS)
+            .collect();
+        if application.name.is_empty() {
+            continue;
+        }
+        let mut hashes = std::collections::BTreeSet::new();
+        hashes.insert(application.identity_hash.clone());
+        for hash in &application.identity_hashes {
+            let hash = hash.trim().to_ascii_lowercase();
+            if is_valid_application_identity_hash(&hash)
+                && hashes.len() < MAX_ALLOWED_IDENTITY_HASHES
+            {
+                hashes.insert(hash);
             }
-            application.identity_hash = identity_hash;
-            application.name = application
-                .name
-                .trim()
-                .chars()
-                .take(MAX_ALLOWED_APPLICATION_NAME_CHARS)
-                .collect();
-            if application.name.is_empty() {
-                return None;
-            }
-            let mut hashes = std::collections::BTreeSet::new();
-            hashes.insert(application.identity_hash.clone());
-            for hash in &application.identity_hashes {
-                let hash = hash.trim().to_ascii_lowercase();
-                if is_valid_application_identity_hash(&hash)
-                    && hashes.len() < MAX_ALLOWED_IDENTITY_HASHES
-                {
-                    hashes.insert(hash);
-                }
-            }
-            application.identity_hashes = hashes.into_iter().collect();
-            application.aumid = application
-                .aumid
-                .map(|aumid| aumid.trim().to_owned())
-                .filter(|aumid| {
-                    !aumid.is_empty()
-                        && aumid.chars().count() <= MAX_ALLOWED_AUMID_CHARS
-                        && !aumid.chars().any(char::is_control)
-                });
-            if let Some(aumid) = application.aumid.as_deref() {
-                if !seen_aumids.insert(aumid.to_ascii_lowercase()) {
-                    return None;
-                }
-            }
-            if is_excluded_transcript_application(
-                &application.name,
-                &application.application_key,
-                application.aumid.as_deref(),
-            ) {
-                return None;
-            }
-            let key_ok = is_safe_application_key(&application.application_key)
-                && application_key_identity_hash(&application.application_key)
-                    == Some(application.identity_hash.as_str());
-            if !key_ok {
-                application.application_key = application_key_for_identity_hash(
-                    &application.name,
-                    &application.identity_hash,
-                );
-            }
-            if !seen.insert(application.identity_hash.clone()) {
-                return None;
-            }
-            Some(application)
-        })
-        .collect();
+        }
+        application.identity_hashes = hashes.into_iter().collect();
+        application.aumid = application
+            .aumid
+            .map(|aumid| aumid.trim().to_owned())
+            .filter(|aumid| {
+                !aumid.is_empty()
+                    && aumid.chars().count() <= MAX_ALLOWED_AUMID_CHARS
+                    && !aumid.chars().any(char::is_control)
+            });
+        if is_excluded_transcript_application(
+            &application.name,
+            &application.application_key,
+            application.aumid.as_deref(),
+        ) {
+            continue;
+        }
+        let key_ok = is_safe_application_key(&application.application_key)
+            && application_key_identity_hash(&application.application_key)
+                == Some(application.identity_hash.as_str());
+        if !key_ok {
+            application.application_key =
+                application_key_for_identity_hash(&application.name, &application.identity_hash);
+        }
+        let mut merged = application;
+        while let Some(index) = cleaned
+            .iter()
+            .position(|existing| allowed_transcript_applications_overlap(existing, &merged))
+        {
+            let existing = cleaned.remove(index);
+            merged = merge_allowed_transcript_application(existing, merged);
+        }
+        cleaned.push(merged);
+    }
     cleaned.sort_by(|left, right| {
         left.name
             .to_lowercase()
@@ -1187,5 +1240,48 @@ mod tests {
             "Chrome-0123456789abcdef",
             Some("Chrome")
         ));
+    }
+
+    #[test]
+    fn sanitize_merges_alias_overlap_and_rejects_excluded_aumid_entries() {
+        let aumid_entry = AllowedTranscriptApplication {
+            identity_hash: "aaaaaaaaaaaaaaaa".to_owned(),
+            name: "Chrome".to_owned(),
+            application_key: "Chrome-aaaaaaaaaaaaaaaa".to_owned(),
+            identity_hashes: vec!["aaaaaaaaaaaaaaaa".to_owned(), "bbbbbbbbbbbbbbbb".to_owned()],
+            aumid: Some("Chrome".to_owned()),
+        };
+        let file_entry = AllowedTranscriptApplication {
+            identity_hash: "bbbbbbbbbbbbbbbb".to_owned(),
+            name: "Chrome 浏览器".to_owned(),
+            application_key: "Chrome-bbbbbbbbbbbbbbbb".to_owned(),
+            identity_hashes: vec!["bbbbbbbbbbbbbbbb".to_owned()],
+            aumid: None,
+        };
+        let cleaned = sanitize_allowed_transcript_applications(vec![file_entry, aumid_entry]);
+        assert_eq!(cleaned.len(), 1);
+        assert_eq!(cleaned[0].identity_hash, "bbbbbbbbbbbbbbbb");
+        assert!(cleaned[0].matches_identity_hash("aaaaaaaaaaaaaaaa"));
+        assert!(cleaned[0].matches_identity_hash("bbbbbbbbbbbbbbbb"));
+        assert_eq!(cleaned[0].aumid.as_deref(), Some("Chrome"));
+
+        // 受限条目被拒绝时不得提前占用 AUMID，导致后面的合法条目被误删。
+        let excluded = AllowedTranscriptApplication {
+            identity_hash: "cccccccccccccccc".to_owned(),
+            name: "微信".to_owned(),
+            application_key: "微信-cccccccccccccccc".to_owned(),
+            identity_hashes: vec!["cccccccccccccccc".to_owned()],
+            aumid: Some("Chrome".to_owned()),
+        };
+        let allowed = AllowedTranscriptApplication {
+            identity_hash: "dddddddddddddddd".to_owned(),
+            name: "Chrome".to_owned(),
+            application_key: "Chrome-dddddddddddddddd".to_owned(),
+            identity_hashes: vec!["dddddddddddddddd".to_owned()],
+            aumid: Some("Chrome".to_owned()),
+        };
+        let cleaned = sanitize_allowed_transcript_applications(vec![excluded, allowed]);
+        assert_eq!(cleaned.len(), 1);
+        assert_eq!(cleaned[0].identity_hash, "dddddddddddddddd");
     }
 }

@@ -30,6 +30,10 @@ import {
   visibleTranscripts,
 } from "./reflections-view";
 import { t } from "../lib/i18n";
+import {
+  errorMessageOf,
+  transcriptApplicationErrorKey,
+} from "../lib/transcript-application-errors";
 import { reflectionsViewSession } from "./reflections-view-session";
 import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
 
@@ -123,6 +127,7 @@ const recordingsBySession = computed(() => {
   return map;
 });
 const playingSessionId = ref<string | null>(null);
+const playbackPaused = ref(false);
 let playingAudio: HTMLAudioElement | null = null;
 let playbackAttempt = 0;
 let loadAttempt = 0;
@@ -329,6 +334,7 @@ function stopPlayback(): void {
   const audio = playingAudio;
   playingAudio = null;
   playingSessionId.value = null;
+  playbackPaused.value = false;
   if (audio) {
     // Clearing src fires an error in WebView2. Detach first so a normal end
     // (or the user stopping playback) is never reported as a failed play.
@@ -339,9 +345,25 @@ function stopPlayback(): void {
   }
 }
 
+function playbackToggleTitle(sessionId: string): string {
+  if (playingSessionId.value !== sessionId) return t("播放录音");
+  return playbackPaused.value ? t("继续播放") : t("暂停播放");
+}
+
 async function togglePlaybackSession(sessionId: string): Promise<void> {
-  if (playingSessionId.value === sessionId) {
-    stopPlayback();
+  if (playingSessionId.value === sessionId && playingAudio) {
+    if (playbackPaused.value) {
+      try {
+        await playingAudio.play();
+        playbackPaused.value = false;
+      } catch {
+        stopPlayback();
+        operationError.value = t("无法播放这段录音，请稍后重试。");
+      }
+    } else {
+      playingAudio.pause();
+      playbackPaused.value = true;
+    }
     return;
   }
   stopPlayback();
@@ -362,6 +384,7 @@ async function togglePlaybackSession(sessionId: string): Promise<void> {
     };
     playingAudio = audio;
     playingSessionId.value = sessionId;
+    playbackPaused.value = false;
     await audio.play();
   } catch {
     if (attempt !== playbackAttempt) return;
@@ -468,10 +491,7 @@ async function selectAllowedApplication(app: CustomAppPick): Promise<void> {
     normalizeSelection();
     normalizeExpandedDays();
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error ?? "");
-    addApplicationError.value = message.includes("回眸不支持记录这个应用")
-      ? t("回眸不支持记录这个应用，请选择其他应用。")
-      : t("添加应用失败，请稍后重试。");
+    addApplicationError.value = t(transcriptApplicationErrorKey(error));
   } finally {
     addingApplication.value = false;
   }
@@ -514,16 +534,19 @@ async function confirmDelete(): Promise<void> {
     closeDelete();
     normalizeSelection();
     normalizeExpandedDays();
-  } catch {
+  } catch (error) {
+    const message = errorMessageOf(error);
     if (request.kind === "remove-application") {
-      // 允许列表已在后端移除；刷新快照让页面与后端一致，同时显示错误。
+      // 刷新快照让页面与后端一致；保存失败时 App 仍在允许列表，删除失败时已移除。
       await loadHistory();
     }
     operationError.value =
       request.kind === "recording"
         ? t("删除录音失败，录音仍保留。请稍后重试。")
         : request.kind === "remove-application"
-          ? t("删除这个应用的回眸记录失败，请稍后重试。")
+          ? message.includes("保存允许的应用失败")
+            ? t("保存允许的应用失败，请稍后重试。")
+            : t("删除这个应用的回眸记录失败，请稍后重试。")
           : t("删除失败，记录仍保留。请稍后重试。");
     closeDelete();
   } finally {
@@ -729,6 +752,7 @@ onUnmounted(() => {
               class="app-chip"
               :class="{ selected: selectedApplicationKey === null, 'app-chip-all': !applicationSwitcherExpanded }"
               type="button"
+              :aria-pressed="selectedApplicationKey === null"
               @click="selectApplication(null)"
             >
               <span class="app-icon-all" aria-hidden="true">
@@ -892,11 +916,11 @@ onUnmounted(() => {
                         <button
                           class="icon-button"
                           type="button"
-                          :title="playingSessionId === entry.record.sessionId ? t('停止播放') : t('播放录音')"
-                          :aria-label="playingSessionId === entry.record.sessionId ? t('停止播放') : t('播放录音')"
+                          :title="playbackToggleTitle(entry.record.sessionId)"
+                          :aria-label="playbackToggleTitle(entry.record.sessionId)"
                           @click="togglePlayback(entry.record)"
                         >
-                          <svg v-if="playingSessionId === entry.record.sessionId" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <svg v-if="playingSessionId === entry.record.sessionId && !playbackPaused" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                             <path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
                           </svg>
                           <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -968,11 +992,11 @@ onUnmounted(() => {
                       <button
                         class="icon-button"
                         type="button"
-                        :title="playingSessionId === entry.recording.sessionId ? t('停止播放') : t('播放录音')"
-                        :aria-label="playingSessionId === entry.recording.sessionId ? t('停止播放') : t('播放录音')"
+                        :title="playbackToggleTitle(entry.recording.sessionId)"
+                        :aria-label="playbackToggleTitle(entry.recording.sessionId)"
                         @click="toggleRecordingPlayback(entry.recording)"
                       >
-                        <svg v-if="playingSessionId === entry.recording.sessionId" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <svg v-if="playingSessionId === entry.recording.sessionId && !playbackPaused" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                           <path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
                         </svg>
                         <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">

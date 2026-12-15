@@ -35,7 +35,7 @@ impl Fixture {
     fn spawn(&self) -> Session {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sayall-mcp"))
             .arg("serve")
-            .env("SAYALL_MCP_DATA_ROOT", self.root.join("mcp"))
+            .env("SAYALL_MCP_DATA_ROOT", &self.root)
             .env(
                 "SAYALL_MCP_TRANSCRIPT_ROOT",
                 self.root.join("transcripts/v1"),

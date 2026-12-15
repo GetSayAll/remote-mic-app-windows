@@ -87,7 +87,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # ── 载荷集合一致性：彻底 frida-free（2026-12-10）────────────────────────
-# Frida Helper 增强轨已退役：安装包只允许携带主程序、只读 MCP 服务与
+# Frida Helper 增强轨已退役：安装包只允许携带主程序、MCP 下线提示服务（墓碑）与
 # phone-service 资源目录。这里同时做正向（mcp 已暂存）与负向（安装包声明与
 # 暂存目录都不得出现 helper/gadget）断言——负向断言是发布门禁的核心。
 $srcTauriDir = Split-Path -Parent $configPath

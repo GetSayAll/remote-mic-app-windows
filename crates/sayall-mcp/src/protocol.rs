@@ -79,7 +79,7 @@ fn response_for_line(line: &str, protocol_version: &mut String) -> Option<Value>
                 json!({
                     "protocolVersion": protocol_version,
                     "capabilities": {"tools": {"listChanged": false}},
-                    "serverInfo": {"name": "sayall-remote-mic-history", "version": "1.0.0"},
+                    "serverInfo": {"name": "sayall-remote-mic-history", "version": env!("CARGO_PKG_VERSION")},
                     "instructions": RETIRED_MESSAGE
                 }),
             ))
@@ -332,9 +332,27 @@ mod tests {
         assert!(main_source.contains("arguments != [\"serve\"]"));
         assert!(!main_source.contains("SAYALL_MCP_"));
         assert!(!main_source.contains("std::fs"));
-        assert!(!main_source.contains("std::env::var"));
+        for forbidden in [
+            "std::env::var",
+            "std::env::vars",
+            "std::env::home_dir",
+            "std::env::current_dir",
+            "std::env::current_exe",
+            "std::env::temp_dir",
+            "include!",
+            "include_str!",
+            "include_bytes!",
+        ] {
+            assert!(
+                !main_source.contains(forbidden),
+                "main.rs must not contain {forbidden}"
+            );
+        }
         assert!(!production.contains("std::fs"));
         assert!(!production.contains("std::env"));
+        assert!(!production.contains("include!"));
+        assert!(!production.contains("include_str!"));
+        assert!(!production.contains("include_bytes!"));
         assert!(!production.contains("SAYALL_MCP_"));
         assert!(!production.contains("access.json"));
         assert!(!production.contains("read_archive"));

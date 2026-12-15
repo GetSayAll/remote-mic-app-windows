@@ -34,7 +34,7 @@ foreach ($pattern in @("sayall-helper*", "frida-gadget*")) {
     }
 }
 
-# 只读 MCP 服务：出包暂存了才校验（本机快捷构建可能缺 target/release 产物，
+# MCP 下线提示服务（墓碑）：出包暂存了才校验（本机快捷构建可能缺 target/release 产物，
 # 但正式出包/CI 一定先跑 stage-bundle-inputs）。
 $stagedMcp = Join-Path $StagedDirectory "sayall-mcp.exe"
 if (Test-Path -LiteralPath $stagedMcp -PathType Leaf) {

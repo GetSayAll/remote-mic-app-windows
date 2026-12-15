@@ -108,6 +108,7 @@ const APP_ICON_CHOICE_MIN_SCHEMA_VERSION: u32 = 4;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    #[serde(default = "missing_schema_version")]
     pub schema_version: u32,
     pub selected_remote_id: Option<String>,
     pub audio_endpoint_id: Option<String>,
@@ -155,6 +156,11 @@ pub struct AppSettings {
     #[serde(default, deserialize_with = "deserialize_app_icon")]
     pub app_icon: AppIconIdentifier,
     pub usage_statistics: UsageStatistics,
+}
+
+/// 缺少 `schema_version` 的旧文件按 0 处理，保证回眸允许列表迁移不漏掉。
+fn missing_schema_version() -> u32 {
+    0
 }
 
 /// 认不出的应用图标 ID（更早/更新版本写下的值）回落 `standard`，不让一个
@@ -654,5 +660,19 @@ mod tests {
         assert!(encoded.contains("\"lock_mapping_selection\":false"));
         let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
         assert!(!decoded.normalized().lock_mapping_selection);
+    }
+
+    #[test]
+    fn missing_schema_version_is_treated_as_legacy_and_migrated() {
+        let legacy: AppSettings = serde_json::from_str(
+            r#"{"local_transcript_history_enabled":true,"local_original_audio_recording_enabled":true,"local_transcript_allowed_applications":[{"identityHash":"c73816817bc021f7","name":"记事本","applicationKey":"Notepad-c73816817bc021f7"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.schema_version, 0);
+        let migrated = legacy.normalized();
+        assert!(!migrated.local_transcript_history_enabled);
+        assert!(!migrated.local_original_audio_recording_enabled);
+        assert!(migrated.local_transcript_allowed_applications.is_empty());
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
     }
 }

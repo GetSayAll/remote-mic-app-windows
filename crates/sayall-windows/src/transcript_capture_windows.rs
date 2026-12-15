@@ -139,6 +139,7 @@ impl SnapshotProvider for WindowsSnapshotProvider {
 
         let allow_list = self.current_allow_list();
         let window_aumid = crate::app_launcher::window_aumid_for_window(foreground);
+        let foreground_addr = foreground.0 as usize;
         let timeout = self.timeout;
         let result = with_automation_timeout(timeout, move |automation| {
             let element =
@@ -148,10 +149,28 @@ impl SnapshotProvider for WindowsSnapshotProvider {
             if pid == std::process::id() {
                 return Err(SnapshotError::SelfFocusedElement);
             }
-            // 未添加的 App 不读取输入框文字：先按进程身份/窗口 AUMID 查允许列表。
+            // 前台窗口在 UIA 取焦点期间切换过：窗口 AUMID 已不可信，不能
+            // 把另一个应用的焦点元素按旧窗口身份放行。
+            let current_foreground = unsafe { GetForegroundWindow() };
+            let mut current_foreground_pid = 0u32;
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                    current_foreground,
+                    Some(&mut current_foreground_pid),
+                )
+            };
+            if current_foreground.0 as usize != foreground_addr
+                || current_foreground_pid != foreground_pid
+            {
+                return Err(SnapshotError::FocusChanged);
+            }
+            // 未添加的 App 不读取输入框文字：先按进程身份/可执行文件/窗口 AUMID 查允许列表。
             let parts = application_identity_parts(pid);
-            let Some(entry) = allow_list.resolve_application(&parts.0, window_aumid.as_deref())
-            else {
+            let Some(entry) = allow_list.resolve_application(
+                &parts.0,
+                window_aumid.as_deref(),
+                parts.2.as_deref(),
+            ) else {
                 return Err(SnapshotError::NotAllowed);
             };
             let focus = read_focus(&element)?;
@@ -304,8 +323,10 @@ fn read_text(element: &IUIAutomationElement) -> Result<(String, Option<String>),
 
 /// 语音开始时按前台窗口取应用身份，不依赖 UIA。WorkBuddy / 微信等窗口没有可读
 /// 文本 provider 时，文字捕获会跳过，但录音仍需要应用名与稳定键来生成“仅录音”条目。
-/// 第三个值是前台窗口 AUMID（经典桌面应用按窗口级身份做允许列表兜底匹配）。
-pub fn foreground_application_identity() -> Option<(String, String, Option<String>)> {
+/// 第三个值是前台窗口 AUMID（经典桌面应用按窗口级身份做允许列表兜底匹配）；
+/// 第四个值是可执行文件路径（添加时未运行、捕获时带进程 AUMID 的应用按 exe 哈希兜底匹配）。
+pub fn foreground_application_identity() -> Option<(String, String, Option<String>, Option<String>)>
+{
     let foreground = unsafe { GetForegroundWindow() };
     if foreground.0.is_null() {
         return None;
@@ -317,9 +338,20 @@ pub fn foreground_application_identity() -> Option<(String, String, Option<Strin
             Some(&mut pid),
         )
     };
-    let (key, name) = application_identity_for_pid(pid)?;
+    if pid == 0 {
+        return None;
+    }
+    if pid == std::process::id() {
+        return Some((
+            SELF_APPLICATION_NAME.to_owned(),
+            SELF_APPLICATION_NAME.to_owned(),
+            None,
+            None,
+        ));
+    }
+    let (key, name, executable) = application_identity_parts(pid);
     let aumid = crate::app_launcher::window_aumid_for_window(foreground);
-    Some((key, name, aumid))
+    Some((key, name, aumid, executable))
 }
 
 /// 录音 manifest 的应用身份。

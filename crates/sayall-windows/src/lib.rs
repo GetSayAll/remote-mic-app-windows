@@ -1134,6 +1134,12 @@ impl WindowsPlatform {
             .set_allowed_applications(applications);
     }
 
+    /// 当前回眸允许列表是否仍允许该应用键（落盘前撤销兜底用）。
+    pub fn is_transcript_application_allowed(&self, application_key: &str) -> bool {
+        self.transcript_capture
+            .is_application_allowed(application_key)
+    }
+
     /// 「回眸」原始录音开关：关闭时取消当前录音，不删除已有录音。
     pub fn set_transcript_audio_recording_enabled(&self, enabled: bool) {
         self.transcript_capture.set_audio_recording_enabled(enabled);

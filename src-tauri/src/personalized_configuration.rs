@@ -262,7 +262,10 @@ pub struct WindowsPlatformSettings {
     pub local_transcript_history_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_original_audio_recording_enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_allowed_applications"
+    )]
     pub local_transcript_allowed_applications: Option<Vec<AllowedTranscriptApplication>>,
 }
 
@@ -273,6 +276,23 @@ where
 {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+/// 允许列表逐条宽容读取：单条字段类型错误只丢弃该条，不让整份配置导入失败。
+fn lenient_allowed_applications<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<AllowedTranscriptApplication>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.map(|value| match value {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value::<AllowedTranscriptApplication>(item).ok())
+            .collect(),
+        _ => Vec::new(),
+    }))
 }
 
 // ===== 导出（Windows 状态 → 文件） =====

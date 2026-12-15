@@ -82,6 +82,18 @@ export default {
   "添加应用失败，请稍后重试。": "Could not add the app. Try again later.",
   "回眸不支持记录这个应用，请选择其他应用。":
     "Reflections doesn't support recording this app. Choose another app.",
+  "保存允许的应用失败，请稍后重试。":
+    "Could not save the allowed apps. Try again later.",
+  "无法解析这个快捷方式，请直接选择应用的可执行文件。":
+    "Could not open this shortcut. Choose the app's executable (.exe) instead.",
+  "找不到这个应用，请重新选择。": "Could not find this app. Choose it again.",
+  "只支持选择应用程序（.exe 或 .lnk）。":
+    "Only applications (.exe or .lnk) can be chosen.",
+  "无法识别这个应用，请重新选择。": "Could not identify this app. Choose it again.",
+  "请选择要允许的应用。": "Choose an app to allow.",
+  "识别应用任务失败，请稍后重试。": "Could not check this app. Try again later.",
+  "暂停播放": "Pause playback",
+  "继续播放": "Resume playback",
   "读取回眸记录失败：{error}": "Could not load Reflections: {error}",
   "重试": "Retry",
   "保存回眸设置失败，请稍后重试。":

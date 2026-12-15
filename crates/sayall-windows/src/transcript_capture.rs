@@ -15,9 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, TimeZone};
 use sayall_core::transcripts::{
-    application_key_identity_hash, continuous_insertion_with_selection, is_placeholder_text,
-    sanitize_allowed_transcript_applications, text_change_shape, AllowedTranscriptApplication,
-    TextChangeShape, TranscriptSource, MAX_TRANSCRIPT_CHARS,
+    application_identity_hash, application_key_identity_hash, continuous_insertion_with_selection,
+    is_placeholder_text, sanitize_allowed_transcript_applications, text_change_shape,
+    AllowedTranscriptApplication, TextChangeShape, TranscriptSource, MAX_TRANSCRIPT_CHARS,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -129,12 +129,14 @@ impl ApplicationAllowList {
             .is_some_and(|hash| self.contains_identity_hash(hash))
     }
 
-    /// 按应用键身份哈希或前台窗口 AUMID 找到对应的允许条目。
+    /// 按应用键身份哈希、进程可执行文件哈希（应对添加时未运行、捕获时带进程 AUMID
+    /// 的应用）或前台窗口 AUMID 找到对应的允许条目。
     /// 受限应用（微信、WorkBuddy、QQ、腾讯系等）即使绕过允许列表清洗也一律拒绝。
     pub fn resolve_application(
         &self,
         application_key: &str,
         window_aumid: Option<&str>,
+        executable_path: Option<&str>,
     ) -> Option<AllowedTranscriptApplication> {
         if sayall_core::is_excluded_transcript_application(application_key, application_key, None) {
             return None;
@@ -145,20 +147,27 @@ impl ApplicationAllowList {
             return None;
         }
         let guard = self.inner.read().ok()?;
-        let entry = if let Some(hash) = application_key_identity_hash(application_key) {
-            guard.entries_by_hash.get(hash).cloned()
-        } else {
-            None
-        };
-        let entry = entry.or_else(|| {
+        let mut entry = application_key_identity_hash(application_key)
+            .and_then(|hash| guard.entries_by_hash.get(hash).cloned());
+        if entry.is_none() {
+            let executable_hash = executable_path
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(application_identity_hash);
+            entry = executable_hash
+                .as_deref()
+                .and_then(|hash| guard.entries_by_hash.get(hash).cloned());
+        }
+        if entry.is_none() {
             let aumid = window_aumid
                 .map(str::trim)
                 .filter(|value| !value.is_empty())?;
-            guard
+            entry = guard
                 .entries_by_aumid
                 .get(&aumid.to_ascii_lowercase())
-                .cloned()
-        })?;
+                .cloned();
+        }
+        let entry = entry?;
         if sayall_core::is_excluded_transcript_application(
             &entry.name,
             &entry.application_key,
@@ -474,21 +483,28 @@ impl TranscriptCaptureRuntime {
         &self,
         session_id: &str,
         started_at_ms: i64,
-        application: Option<(String, String, Option<String>)>,
+        application: Option<(String, String, Option<String>, Option<String>)>,
     ) {
+        // 与 set_allowed_applications / set_enabled 共用活动录音锁：解析旧允许列表、
+        // 启动 writer 与登记活动会话必须在同一临界区内，撤销方才能看到并取消它。
+        let mut active = self
+            .active_recording_application
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !self.enabled.load(Ordering::SeqCst) || !self.recording.is_enabled() {
             return;
         }
-        let Some((raw_key, application_name, window_aumid)) = application else {
+        let Some((raw_key, application_name, window_aumid, executable_path)) = application else {
             log(
                 "transcript_capture action=recording_start phase=completed result=skipped reason=not_allowed",
             );
             return;
         };
-        let Some(entry) = self
-            .allowed
-            .resolve_application(&raw_key, window_aumid.as_deref())
-        else {
+        let Some(entry) = self.allowed.resolve_application(
+            &raw_key,
+            window_aumid.as_deref(),
+            executable_path.as_deref(),
+        ) else {
             log(
                 "transcript_capture action=recording_start phase=completed result=skipped reason=not_allowed",
             );
@@ -500,9 +516,7 @@ impl TranscriptCaptureRuntime {
             started_at_ms,
             Some((canonical_key.clone(), application_name)),
         ) {
-            if let Ok(mut guard) = self.active_recording_application.lock() {
-                *guard = Some(canonical_key);
-            }
+            *active = Some(canonical_key);
         }
     }
 
@@ -597,7 +611,7 @@ fn run_worker(
                 started_at_ms,
                 source,
             }) => {
-                settle_before_next_begin(&mut active, &sink);
+                settle_before_next_begin(&mut active, &sink, &allowed);
                 pending = None;
                 if !enabled.load(Ordering::SeqCst) {
                     log("transcript_capture action=begin phase=completed result=skipped reason=feature_disabled");
@@ -709,6 +723,20 @@ fn run_worker(
             }
         }
 
+        // 命令处理与超时轮询之间可能刚发生策略撤销：每轮先复核一次，
+        // 避免已移除 App 在后续 read/settle 中继续产生记录。
+        let policy_revoked = pending
+            .as_ref()
+            .and_then(|next| next.baseline.as_ref())
+            .is_some_and(|baseline| !allowed.contains_application_key(&baseline.application_key))
+            || active.as_ref().is_some_and(|session| {
+                !allowed.contains_application_key(&session.baseline.application_key)
+            });
+        if policy_revoked {
+            cancel_state(&mut pending, &mut active, "policy_revoked");
+            continue;
+        }
+
         // pending 还没有基线：在 initial deadline 前有限重试。
         let mut abandon_pending = false;
         if let Some(next) = pending.as_mut() {
@@ -778,14 +806,14 @@ fn run_worker(
             }
             if let Some(deadline) = session.deadline {
                 if Instant::now() >= deadline {
-                    settle_active(&mut active, &sink, "timeout");
+                    settle_active(&mut active, &sink, &allowed, "timeout");
                     continue;
                 }
             }
             match provider.read(&session.baseline.focus_id) {
                 Ok(current) => {
                     if !current.safe || current.focus_id != session.baseline.focus_id {
-                        settle_active(&mut active, &sink, "destination_changed");
+                        settle_active(&mut active, &sink, &allowed, "destination_changed");
                         continue;
                     }
                     if current.text == session.baseline.text {
@@ -803,7 +831,12 @@ fn run_worker(
                                 ));
                             }
                             if session.cleared_reads >= 2 {
-                                settle_active(&mut active, &sink, "cleared_after_candidate");
+                                settle_active(
+                                    &mut active,
+                                    &sink,
+                                    &allowed,
+                                    "cleared_after_candidate",
+                                );
                                 continue;
                             }
                             continue;
@@ -832,7 +865,7 @@ fn run_worker(
                             } else {
                                 "cleared_before_candidate"
                             };
-                            settle_active(&mut active, &sink, reason);
+                            settle_active(&mut active, &sink, &allowed, reason);
                             continue;
                         }
                         continue;
@@ -883,7 +916,12 @@ fn run_worker(
                             ));
                             session.last_shape = Some(shape);
                             let Some(change) = accepted else {
-                                settle_active(&mut active, &sink, "discontinuous_text_change");
+                                settle_active(
+                                    &mut active,
+                                    &sink,
+                                    &allowed,
+                                    "discontinuous_text_change",
+                                );
                                 continue;
                             };
                             session.stable_text = Some(current.text.clone());
@@ -891,7 +929,7 @@ fn run_worker(
                             session.accepted_text = Some(change.new_text);
                         } else if let Some(stable_since) = session.stable_since {
                             if stable_since.elapsed() >= timings.stable_duration {
-                                settle_active(&mut active, &sink, "stable");
+                                settle_active(&mut active, &sink, &allowed, "stable");
                             }
                         }
                     }
@@ -903,14 +941,14 @@ fn run_worker(
                     | SnapshotError::UnsupportedControlType
                     | SnapshotError::UnsafeSemantics,
                 ) => {
-                    settle_active(&mut active, &sink, "destination_changed");
+                    settle_active(&mut active, &sink, &allowed, "destination_changed");
                 }
                 Err(SnapshotError::UiaTimeout | SnapshotError::Unavailable) => {
                     // 单次读取失败不立刻放弃；总超时会收尾。
                     log("transcript_capture action=read phase=completed result=retry reason=uia_unavailable");
                 }
                 Err(error) => {
-                    settle_active(&mut active, &sink, error.as_str());
+                    settle_active(&mut active, &sink, &allowed, error.as_str());
                 }
             }
         }
@@ -954,23 +992,35 @@ fn is_cleared_text(value: &str) -> bool {
     value.trim().is_empty() || is_placeholder_text(value)
 }
 
-fn settle_before_next_begin(active: &mut Option<Active>, sink: &Arc<Mutex<Option<Sink>>>) {
+fn settle_before_next_begin(
+    active: &mut Option<Active>,
+    sink: &Arc<Mutex<Option<Sink>>>,
+    allowed: &ApplicationAllowList,
+) {
     if let Some(session) = active.as_ref() {
         let reason = if session.ended_at_ms.is_some() && session.accepted_text.is_some() {
             "next_session"
         } else {
             "superseded_before_finish"
         };
-        settle_active(active, sink, reason);
+        settle_active(active, sink, allowed, reason);
     }
 }
 
 fn settle_active(
     active: &mut Option<Active>,
     sink: &Arc<Mutex<Option<Sink>>>,
+    allowed: &ApplicationAllowList,
     reason: &'static str,
 ) {
     let Some(session) = active.take() else { return };
+    if !allowed.contains_application_key(&session.baseline.application_key) {
+        log(&format!(
+            "transcript_capture action=cancel phase=completed reason=policy_revoked generation={} application_key={}",
+            session.generation, session.baseline.application_key
+        ));
+        return;
+    }
     let shape = session.last_shape;
     let (selection_present, selection_chars) = selection_stats(&session.baseline.selection_text);
     let application_key = session.baseline.application_key.clone();
@@ -1442,14 +1492,64 @@ mod tests {
         assert!(!allow.contains_application_key("chrome-123"));
         assert!(!allow.contains_application_key("__unknown__"));
         assert!(allow
-            .resolve_application("other-ffffffffffffffff", Some("chrome"))
+            .resolve_application("other-ffffffffffffffff", Some("chrome"), None)
             .is_some());
         assert!(allow
-            .resolve_application("other-ffffffffffffffff", None)
+            .resolve_application("other-ffffffffffffffff", None, None)
             .is_none());
         assert!(allow
-            .resolve_application("chrome-fedcba9876543210", Some("Other"))
+            .resolve_application("chrome-fedcba9876543210", Some("Other"), None)
             .is_some());
+    }
+
+    #[test]
+    fn allowlist_matches_executable_hash_when_process_reports_aumid() {
+        let allow = ApplicationAllowList::default();
+        let exe = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        let mut entry = allowed_entry("0123456789abcdef", None);
+        entry.identity_hashes.push(application_identity_hash(exe));
+        allow.set(vec![entry]);
+        assert!(allow
+            .resolve_application("Chrome-ffffffffffffffff", None, Some(exe))
+            .is_some());
+        assert!(allow
+            .resolve_application("Chrome-ffffffffffffffff", None, None)
+            .is_none());
+    }
+
+    #[test]
+    fn settling_a_revoked_application_drops_the_capture() {
+        let allow = ApplicationAllowList::default();
+        let (sender, receiver) = channel();
+        let sink: Arc<Mutex<Option<Sink>>> = Arc::new(Mutex::new(Some(Arc::new(
+            move |capture: CapturedTranscript| {
+                let _ = sender.send(capture);
+            },
+        ))));
+        let mut active = Some(Active {
+            generation: 1,
+            session_id: "session-revoked".to_owned(),
+            started_at_ms: 1_000,
+            source: TranscriptSource::BluetoothRemote,
+            ended_at_ms: Some(2_000),
+            baseline: CaptureSnapshot {
+                focus_id: "pid:edit:ta".to_owned(),
+                application_key: "chrome-0123456789abcdef".to_owned(),
+                application_name: "Chrome".to_owned(),
+                text: String::new(),
+                selection_text: None,
+                icon_png: None,
+            },
+            accepted_text: Some("新文字".to_owned()),
+            stable_text: Some("新文字".to_owned()),
+            stable_since: Some(Instant::now()),
+            deadline: Some(Instant::now()),
+            last_shape: None,
+            cleared_reads: 0,
+        });
+        settle_active(&mut active, &sink, &allow, "stable");
+        assert!(active.is_none());
+        assert!(receiver.recv_timeout(Duration::from_millis(50)).is_err());
     }
 
     #[test]
@@ -1475,10 +1575,10 @@ mod tests {
         assert!(!allow.contains_application_key("微信-1111111111111111"));
         assert!(!allow.contains_application_key("WorkBuddy-2222222222222222"));
         assert!(allow
-            .resolve_application("chrome-0123456789abcdef", Some("Chrome"))
+            .resolve_application("chrome-0123456789abcdef", Some("Chrome"), None)
             .is_some());
         assert!(allow
-            .resolve_application("other-ffffffffffffffff", Some("Tencent.WeChat"))
+            .resolve_application("other-ffffffffffffffff", Some("Tencent.WeChat"), None)
             .is_none());
     }
 }
