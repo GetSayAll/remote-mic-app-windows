@@ -45,8 +45,9 @@ const MAX_FOCUS_ID_CHARS: usize = 256;
 /// 图标缓存与回眸界面统一使用的像素边长。
 const APPLICATION_ICON_PIXELS: i32 = 64;
 
-/// 不应记录文字的语义词。密码、凭据、设置类输入区域不记录，避免把用户密码或配置写进回眸；
-/// 浏览器地址栏与搜索框由产品明确允许记录，不再列入排除词。
+/// 不应记录文字的语义词，与 Mac `TranscriptCaptureCoordinator.isSafeEditable`
+/// 的 `sensitiveTerms` 保持同一份清单：搜索、地址栏、设置类输入区域一律不记录，
+/// 避免把用户搜索词/密码/配置写进回眸。
 const UNSAFE_TERMS: &[&str] = &[
     "password",
     "passcode",
@@ -55,19 +56,23 @@ const UNSAFE_TERMS: &[&str] = &[
     "apikey",
     "token",
     "credit card",
+    "search",
+    "find",
+    "filter",
+    "address bar",
     "settings",
     "preferences",
     "command palette",
-    "rename",
     "密码",
     "口令",
     "密钥",
     "令牌",
     "信用卡",
+    "搜索",
+    "查找",
+    "筛选",
     "设置",
     "偏好",
-    "命令面板",
-    "重命名",
 ];
 
 #[derive(Debug, Clone)]
@@ -1447,16 +1452,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unsafe_terms_cover_password_and_settings_but_allow_search_and_address() {
-        let terms = UNSAFE_TERMS.join(" ");
-        assert!(terms.contains("密码"));
-        assert!(terms.contains("password"));
-        assert!(terms.contains("设置"));
-        assert!(terms.contains("settings"));
-        assert!(!terms.contains("搜索"));
-        assert!(!terms.contains("search"));
-        assert!(!terms.contains("地址"));
-        assert!(!terms.contains("address bar"));
+    fn unsafe_terms_match_mac_sensitive_terms_exactly() {
+        let expected = [
+            "password",
+            "passcode",
+            "secret",
+            "api key",
+            "apikey",
+            "token",
+            "credit card",
+            "search",
+            "find",
+            "filter",
+            "address bar",
+            "settings",
+            "preferences",
+            "command palette",
+            "密码",
+            "口令",
+            "密钥",
+            "令牌",
+            "信用卡",
+            "搜索",
+            "查找",
+            "筛选",
+            "设置",
+            "偏好",
+        ];
+        assert_eq!(UNSAFE_TERMS, expected.as_slice());
     }
 
     #[test]
