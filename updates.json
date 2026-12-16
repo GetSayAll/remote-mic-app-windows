@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "product": "windows",
-  "updatedAt": "2026-12-13",
+  "updatedAt": "2026-12-16",
   "entries": [
     {
       "id": "2026-11-24-windows-1-9-7",
@@ -146,6 +146,30 @@
         "en": "Windows 1.9.90 feature and stability updates."
       },
       "href": "https://github.com/GetSayAll/remote-mic-app-windows/releases/tag/v1.9.90"
+    },
+    {
+      "id": "2026-12-16-windows-1-9-95",
+      "order": 1,
+      "date": "2026-12-16",
+      "categories": [
+        "windows"
+      ],
+      "tag": {
+        "zh": "预览版",
+        "en": "Preview"
+      },
+      "version": "1.9.95",
+      "channel": "preview",
+      "featured": false,
+      "title": {
+        "zh": "Windows 1.9.95 预览版",
+        "en": "Windows 1.9.95 Preview"
+      },
+      "summary": {
+        "zh": "回眸新增「允许的 App」：只有你添加的应用才会记录文字和原始录音，未添加的应用不读取也不保存；可以随时在回眸页添加或删除应用。",
+        "en": "Windows 1.9.95 feature and stability updates."
+      },
+      "href": "https://github.com/GetSayAll/remote-mic-app-windows/releases/tag/v1.9.95"
     }
   ]
 }
