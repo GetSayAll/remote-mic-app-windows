@@ -6,6 +6,12 @@
 
 <p align="center">小米蓝牙遥控器的可视化按键映射</p>
 
+<p align="center">
+  <img src="Screenshots/sayall-connection.png" alt="无线麦 SayAll Windows 版连接界面" width="960">
+</p>
+
+<p align="center">连接遥控器与语音设备，确认语音功能已就绪</p>
+
 [微博](https://weibo.com/getSayAll) · [官网](https://sayall.app/)
 
 <table>
