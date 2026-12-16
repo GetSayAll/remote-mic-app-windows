@@ -112,6 +112,12 @@
 
 首次安装、遥控器配对、语音软件设置、按键映射、更新和排障步骤，见 [安装与配置指南](docs/installation-and-configuration.md)。各版本的更新内容见 [GitHub Releases](https://github.com/GetSayAll/remote-mic-app-windows/releases)。
 
+<p align="center">
+  <img src="Screenshots/sayall-connection-audio-setup.png" alt="无线麦 SayAll Windows 版连接与语音输入设置界面" width="960">
+</p>
+
+<p align="center">连接遥控器，选择语音设备与输入工具</p>
+
 ## 参与开发
 
 开发环境、构建与本地检查流程见 [DEVELOPMENT.md](DEVELOPMENT.md)。
