@@ -6,12 +6,6 @@
 
 <p align="center">小米蓝牙遥控器的可视化按键映射</p>
 
-<p align="center">
-  <img src="Screenshots/sayall-connection.png" alt="无线麦 SayAll Windows 版连接界面" width="960">
-</p>
-
-<p align="center">连接遥控器与语音设备，确认语音功能已就绪</p>
-
 [微博](https://weibo.com/getSayAll) · [官网](https://sayall.app/)
 
 <table>
@@ -117,6 +111,12 @@
 备用下载：[百度网盘](https://pan.baidu.com/s/1yuBRBCDEWnnwfzbxye5rnQ?pwd=9qhx)，提取码：`9qhx`。
 
 首次安装、遥控器配对、语音软件设置、按键映射、更新和排障步骤，见 [安装与配置指南](docs/installation-and-configuration.md)。各版本的更新内容见 [GitHub Releases](https://github.com/GetSayAll/remote-mic-app-windows/releases)。
+
+<p align="center">
+  <img src="Screenshots/sayall-connection-audio-setup.png" alt="无线麦 SayAll Windows 版连接与语音输入设置界面" width="960">
+</p>
+
+<p align="center">连接遥控器，选择语音设备与输入工具</p>
 
 ## 参与开发
 
