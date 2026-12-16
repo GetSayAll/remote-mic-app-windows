@@ -252,6 +252,8 @@ export default {
   "权益详情": "Benefits",
   "登录账号的设备名额已满 6 个。请联系 <a href=\"mailto:support@sayall.app\">support@sayall.app</a> 释放旧安装名额后再登录。错误码：-1201。":
     "The account has reached its limit of 6 devices. Contact <a href=\"mailto:support@sayall.app\">support@sayall.app</a> to release an old installation before signing in again. Error code: -1201.",
+  "这台电脑已绑定其他账号。请先用原账号登录并退出登录，再登录当前邮箱；如无法登录原账号，请联系 support@sayall.app。错误码：-1206。":
+    "This computer is already linked to another account. Sign in with the old account and sign out first, then sign in with this email. If you cannot access the old account, contact support@sayall.app. Error code: -1206.",
   "无法保存登录状态，退出 App 后需要重新登录。":
     "Your login could not be saved. You will need to sign in again after quitting the app.",
   "测试环境": "Test environment",
