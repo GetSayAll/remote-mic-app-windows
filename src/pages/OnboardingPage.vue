@@ -308,6 +308,8 @@ const audioSnapshot = ref<AudioSnapshot | null>(null);
 const scanningAudio = ref(false);
 const audioMessage = ref("");
 const selectingEndpointId = ref("");
+let audioStepGeneration = 0;
+let audioSelectionGeneration = 0;
 const openingVbCablePage = ref(false);
 
 let setupRefreshGeneration = 0;
@@ -756,6 +758,11 @@ async function setStep(
   target: OnboardingStep,
   reason: "continue" | "back" | "restore" | "fix",
 ): Promise<void> {
+  if (step.value === "audio" && target !== "audio") {
+    audioStepGeneration += 1;
+    scanningAudio.value = false;
+    selectingEndpointId.value = "";
+  }
   step.value = target;
   reportOnboardingEvent({ kind: "step_entered", result: "passed", reason, step: target });
   await nextTick();
@@ -1133,18 +1140,33 @@ function reportAudioRoute(): void {
   });
 }
 
+function isCurrentAudioStep(generation: number): boolean {
+  return !onboardingUnmounted && step.value === "audio" && generation === audioStepGeneration;
+}
+
 async function refreshAudioDevices(autoSelect: boolean): Promise<void> {
+  const generation = audioStepGeneration;
+  const selectionGeneration = audioSelectionGeneration;
+  const selecting = Boolean(selectingEndpointId.value);
+  const isCurrentRefresh = () => isCurrentAudioStep(generation) &&
+    !selecting && selectionGeneration === audioSelectionGeneration;
   scanningAudio.value = true;
-  audioMessage.value = t("正在读取语音设备…");
+  if (!selecting) audioMessage.value = t("正在读取语音设备…");
   const started = performance.now();
   const mode = autoSelect ? "auto" : "manual";
+  let result: "passed" | "failed" = "passed";
+  let detail: string | undefined = "stale";
   reportStepAction("audio", "refresh_endpoints", "unknown", { detail: mode });
   try {
-    audioEndpoints.value = await listAudioEndpoints();
-    audioSnapshot.value = await getAudioSnapshot();
-    const recommended = audioEndpoints.value.filter(isRecommendedVoiceEndpoint);
-    const hasSelection = Boolean(audioSnapshot.value.selectedEndpointId);
-    if (autoSelect && !hasSelection && recommended.length === 1) {
+    const endpoints = await listAudioEndpoints();
+    if (!isCurrentRefresh()) return;
+    audioEndpoints.value = endpoints;
+    const snapshot = await getAudioSnapshot();
+    if (!isCurrentRefresh()) return;
+    audioSnapshot.value = snapshot;
+    const recommended = endpoints.filter(isRecommendedVoiceEndpoint);
+    detail = `${mode}_total_${endpoints.length}_rec_${recommended.length}`;
+    if (autoSelect && !snapshot.selectedEndpointId && recommended.length === 1) {
       await chooseEndpoint(recommended[0], true);
     } else {
       audioMessage.value = recommended.length
@@ -1153,34 +1175,42 @@ async function refreshAudioDevices(autoSelect: boolean): Promise<void> {
           ? t("暂未检测到语音设备。")
           : t("没有检测到 VB-CABLE；安装完成后要重启电脑，再回来重新检测");
     }
-    reportAudioRoute();
-    reportStepAction("audio", "refresh_endpoints", "passed", {
-      detail: `${mode}_total_${audioEndpoints.value.length}_rec_${recommended.length}`,
-      elapsedMs: actionElapsed(started),
-    });
+    if (isCurrentAudioStep(generation)) reportAudioRoute();
   } catch (error) {
+    result = "failed";
+    if (!isCurrentRefresh()) return;
+    detail = undefined;
     audioEndpoints.value = [];
     logRawError("refresh_endpoints", error);
     audioMessage.value = t("读取语音设备失败，请重试。");
-    reportStepAction("audio", "refresh_endpoints", "failed", {
+  } finally {
+    const current = isCurrentAudioStep(generation);
+    if (current) scanningAudio.value = false;
+    reportStepAction("audio", "refresh_endpoints", result, {
+      detail: current ? detail : "stale",
       elapsedMs: actionElapsed(started),
     });
-  } finally {
-    scanningAudio.value = false;
   }
 }
 
 async function chooseEndpoint(endpoint: AudioEndpoint, automatic = false): Promise<void> {
+  const generation = audioStepGeneration;
+  const selectionGeneration = ++audioSelectionGeneration;
+  const isCurrentSelection = () => isCurrentAudioStep(generation) && selectionGeneration === audioSelectionGeneration;
   selectingEndpointId.value = endpoint.id;
   audioMessage.value = t("正在打开语音设备…");
   const started = performance.now();
   const mode = automatic ? "auto" : "manual";
+  let result: "passed" | "failed" = "passed";
+  let detail: string | undefined;
   // 脱敏：endpoint.id / 名称不进日志；mode 与回退标记为稳定 token。
   reportStepAction("audio", "select_endpoint", "unknown", { detail: mode });
   try {
     const snapshot = await selectAudioEndpoint(endpoint.id);
+    if (!isCurrentSelection()) return;
     audioSnapshot.value = snapshot;
     const actualName = snapshot.selectedEndpointName ?? endpoint.name;
+    detail = actualName === endpoint.name ? mode : "fallback";
     audioMessage.value =
       actualName === endpoint.name
         ? automatic
@@ -1190,24 +1220,27 @@ async function chooseEndpoint(endpoint: AudioEndpoint, automatic = false): Promi
             name: actualName,
             previous: endpoint.name,
           });
-    reportStepAction("audio", "select_endpoint", "passed", {
-      detail: actualName === endpoint.name ? mode : "fallback",
-      elapsedMs: actionElapsed(started),
-    });
   } catch (error) {
+    result = "failed";
+    if (!isCurrentSelection()) return;
     logRawError("select_endpoint", error);
     audioMessage.value = t("选择语音设备失败，请重试。");
     try {
-      audioSnapshot.value = await getAudioSnapshot();
+      const snapshot = await getAudioSnapshot();
+      if (isCurrentSelection()) audioSnapshot.value = snapshot;
     } catch {
       // 读取失败保持旧快照；错误已在上面显示。
     }
-    reportStepAction("audio", "select_endpoint", "failed", {
+  } finally {
+    const current = isCurrentSelection();
+    if (current) {
+      selectingEndpointId.value = "";
+      reportAudioRoute();
+    }
+    reportStepAction("audio", "select_endpoint", result, {
+      detail: current ? detail : "stale",
       elapsedMs: actionElapsed(started),
     });
-  } finally {
-    selectingEndpointId.value = "";
-    reportAudioRoute();
   }
 }
 

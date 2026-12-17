@@ -1164,6 +1164,227 @@ describe("Onboarding wizard shell", () => {
     expect(wrapper.text()).not.toContain("全按键支持");
   });
 
+
+  describe("audio step navigation", () => {
+    const otherCable = {
+      ...cableEndpoint,
+      id: "other-cable-input",
+      name: "CABLE Input (VB-Audio Virtual Cable) B",
+    };
+
+    function pending<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+      return { promise, resolve, reject };
+    }
+
+    function audioReady(endpoint: AudioEndpoint): AudioSnapshot {
+      return {
+        phase: "ready",
+        selectedEndpointId: endpoint.id,
+        selectedEndpointName: endpoint.name,
+        queuedSamples: 0,
+        submittedSamples: 0,
+        generation: 1,
+        lastError: null,
+      };
+    }
+
+    async function goBack(wrapper: VueWrapper) {
+      await wrapper.get(".onboarding-back").trigger("click");
+      await flushPromises();
+      expect(mocks.saveOnboardingStep).toHaveBeenLastCalledWith("remote");
+    }
+
+    async function reenterAudio(wrapper: VueWrapper) {
+      mocks.buttonHandler?.({ button: "ok", isPressed: true });
+      await flushPromises();
+      await wrapper.get(".onboarding-actions .primary-button").trigger("click");
+      await flushPromises();
+      expect(mocks.saveOnboardingStep).toHaveBeenLastCalledWith("audio");
+      expect(mocks.listAudioEndpoints).toHaveBeenCalledTimes(2);
+    }
+
+    it("keeps a previously selected device when it finds one recommendation", async () => {
+      mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+      mocks.listAudioEndpoints.mockResolvedValue([cableEndpoint]);
+      mocks.getAudioSnapshot.mockResolvedValue(audioReady(otherCable));
+      const wrapper = await mountWizard(runtimeWith());
+      try {
+        expect(wrapper.text()).toContain(cableEndpoint.name);
+        expect(mocks.selectAudioEndpoint).not.toHaveBeenCalled();
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it.each(["opening", "refreshing snapshot", "refreshing enumeration"] as const)(
+      "keeps a newer manual selection while %s the device list",
+      async (when) => {
+        const refreshSnapshot = pending<AudioSnapshot>();
+        const refreshEndpoints = pending<AudioEndpoint[]>();
+        mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+        if (when === "opening") {
+          mocks.listAudioEndpoints.mockResolvedValue([otherCable]);
+          mocks.getAudioSnapshot.mockReturnValueOnce(refreshSnapshot.promise);
+        } else {
+          mocks.listAudioEndpoints.mockResolvedValue([cableEndpoint, otherCable]);
+          mocks.getAudioSnapshot.mockResolvedValueOnce(audioReady(cableEndpoint));
+          if (when === "refreshing enumeration") {
+            mocks.listAudioEndpoints
+              .mockResolvedValueOnce([cableEndpoint, otherCable])
+              .mockReturnValueOnce(refreshEndpoints.promise);
+          } else {
+            mocks.getAudioSnapshot.mockReturnValueOnce(refreshSnapshot.promise);
+          }
+        }
+        mocks.selectAudioEndpoint.mockResolvedValue(audioReady(otherCable));
+
+        const wrapper = await mountWizard(connectedRuntime());
+        const choice = () => wrapper.findAll(".onboarding-step .onboarding-option")
+          .find(option => option.text().includes(otherCable.name));
+        try {
+          if (when !== "opening") {
+            await wrapper.get(".onboarding-step .onboarding-chip").trigger("click");
+            await flushPromises();
+          }
+          await choice()!.trigger("click");
+          await flushPromises();
+          expect(choice()?.attributes("aria-pressed")).toBe("true");
+
+          if (when === "refreshing enumeration") {
+            refreshEndpoints.resolve([cableEndpoint]);
+          } else {
+            const oldSnapshot = audioReady(cableEndpoint);
+            refreshSnapshot.resolve(when === "refreshing snapshot" ? oldSnapshot : {
+              ...oldSnapshot, phase: "unconfigured", selectedEndpointId: null, selectedEndpointName: null,
+            });
+          }
+          await flushPromises();
+
+          expect(choice()?.attributes("aria-pressed")).toBe("true");
+          expect(wrapper.get(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe("true");
+          expect(wrapper.get(".onboarding-step .onboarding-chip").attributes("disabled")).toBeUndefined();
+          expect(mocks.selectAudioEndpoint).toHaveBeenCalledExactlyOnceWith(otherCable.id);
+        } finally {
+          wrapper.unmount();
+        }
+      },
+    );
+
+    it.each(["enumeration", "snapshot", "unmount"] as const)(
+      "does not auto-select after leaving the audio step (%s pending)",
+      async (wait) => {
+        const endpoints = pending<AudioEndpoint[]>();
+        const snapshot = pending<AudioSnapshot>();
+        mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+        mocks.listAudioEndpoints.mockResolvedValue([cableEndpoint]);
+        if (wait === "snapshot") mocks.getAudioSnapshot.mockReturnValueOnce(snapshot.promise);
+        else mocks.listAudioEndpoints.mockReturnValueOnce(endpoints.promise);
+        mocks.selectAudioEndpoint.mockResolvedValue(audioReady(cableEndpoint));
+
+        const wrapper = await mountWizard(connectedRuntime());
+        try {
+          expect(mocks.listAudioEndpoints).toHaveBeenCalledOnce();
+          if (wait === "unmount") wrapper.unmount();
+          else await goBack(wrapper);
+
+          if (wait === "snapshot") {
+            snapshot.resolve({ ...audioReady(cableEndpoint), phase: "unconfigured", selectedEndpointId: null, selectedEndpointName: null });
+          } else {
+            endpoints.resolve([cableEndpoint]);
+          }
+          await flushPromises();
+
+          expect(mocks.selectAudioEndpoint).not.toHaveBeenCalled();
+        } finally {
+          if (wait !== "unmount") wrapper.unmount();
+        }
+      },
+    );
+
+    it.each(["resolves", "rejects"] as const)(
+      "keeps the new scan's options and busy state when the previous scan %s",
+      async (outcome) => {
+        const oldScan = pending<AudioEndpoint[]>();
+        const currentSelection = pending<AudioSnapshot>();
+        mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+        mocks.listAudioEndpoints.mockReturnValueOnce(oldScan.promise).mockResolvedValue([otherCable]);
+        mocks.selectAudioEndpoint
+          .mockReturnValueOnce(currentSelection.promise)
+          .mockResolvedValue(audioReady(cableEndpoint));
+
+        const wrapper = await mountWizard(connectedRuntime());
+        try {
+          await goBack(wrapper);
+          await reenterAudio(wrapper);
+          expect(mocks.selectAudioEndpoint).toHaveBeenCalledExactlyOnceWith(otherCable.id);
+
+          if (outcome === "resolves") oldScan.resolve([cableEndpoint]);
+          else oldScan.reject(new Error("old scan failed"));
+          await flushPromises();
+
+          expect(mocks.selectAudioEndpoint).toHaveBeenCalledExactlyOnceWith(otherCable.id);
+          expect(wrapper.findAll(".onboarding-step .onboarding-option").map(option => option.text())).toEqual([
+            expect.stringContaining(otherCable.name),
+          ]);
+          expect(wrapper.get(".onboarding-step .onboarding-chip").attributes("disabled")).toBeDefined();
+          expect(wrapper.text()).not.toContain("读取语音设备失败");
+
+          currentSelection.resolve(audioReady(otherCable));
+          await flushPromises();
+          expect(wrapper.get(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe("true");
+        } finally {
+          wrapper.unmount();
+        }
+      },
+    );
+
+    it.each(["resolves", "rejects"] as const)(
+      "ignores a previous visit's selection result when it %s",
+      async (outcome) => {
+        const oldSelection = pending<AudioSnapshot>();
+        const currentSelection = pending<AudioSnapshot>();
+        mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+        mocks.listAudioEndpoints
+          .mockResolvedValueOnce([cableEndpoint])
+          .mockResolvedValueOnce([otherCable]);
+        mocks.selectAudioEndpoint
+          .mockReturnValueOnce(oldSelection.promise)
+          .mockReturnValueOnce(currentSelection.promise);
+
+        const wrapper = await mountWizard(connectedRuntime());
+        try {
+          expect(mocks.selectAudioEndpoint).toHaveBeenCalledExactlyOnceWith(cableEndpoint.id);
+          await goBack(wrapper);
+          await reenterAudio(wrapper);
+          expect(mocks.selectAudioEndpoint.mock.calls).toEqual([[cableEndpoint.id], [otherCable.id]]);
+          const choice = wrapper.get(".onboarding-step .onboarding-option");
+          expect(choice.text()).toContain(otherCable.name);
+          expect(choice.attributes("disabled")).toBeDefined();
+
+          if (outcome === "resolves") oldSelection.resolve(audioReady(cableEndpoint));
+          else oldSelection.reject(new Error("old selection failed"));
+          await flushPromises();
+
+          expect(choice.attributes("disabled")).toBeDefined();
+          expect(onboardingEvents("action")).toContainEqual(expect.objectContaining({
+            reason: "select_endpoint", detail: "stale", result: outcome === "resolves" ? "passed" : "failed",
+          }));
+          currentSelection.resolve(audioReady(otherCable));
+          await flushPromises();
+          expect(choice.attributes("aria-pressed")).toBe("true");
+          expect(wrapper.get(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe("true");
+          expect(wrapper.text()).not.toContain("选择语音设备失败");
+          expect(mocks.getAudioSnapshot).toHaveBeenCalledTimes(2);
+        } finally {
+          wrapper.unmount();
+        }
+      },
+    );
+  });
+
   it("keeps a recoverable state-read error with a retry entry", async () => {
     mocks.getOnboardingState.mockRejectedValueOnce(new Error("读取向导状态失败"));
     const wrapper = await mountWizard(runtimeWith());
