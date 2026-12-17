@@ -2511,6 +2511,27 @@ mod tests {
     }
 
     #[test]
+    fn onboarding_restart_allow_skip_survives_reload() {
+        let base = onboarding_test_dir("skip-reload");
+        let store = SettingsStore::new(base.join("settings.json"));
+        store.complete_onboarding().unwrap();
+        assert!(store.restart_onboarding().unwrap().allow_skip);
+
+        // 重跑中途退出应用再打开：读取到的仍是进行中且允许跳过。
+        let reopened = SettingsStore::new(base.join("settings.json"));
+        let state = reopened.ensure_onboarding_state().unwrap();
+        assert!(state.is_active());
+        assert!(state.allow_skip);
+        assert!(!reopened.skip_onboarding().unwrap().is_active());
+        assert!(!SettingsStore::new(base.join("settings.json"))
+            .ensure_onboarding_state()
+            .unwrap()
+            .is_active());
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn onboarding_skip_rolls_back_staged_binding_and_keeps_formal_settings() {
         let base = onboarding_test_dir("skip-rollback");
         let store = SettingsStore::new(base.join("settings.json"));

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SetupRequirements } from "./bridge";
+import { ENGLISH_TRANSLATIONS } from "./i18n";
 import { buildSetupNotice } from "./setup-readiness";
 
 const base: SetupRequirements = {
@@ -90,6 +91,31 @@ describe("setup readiness notices", () => {
     ];
     for (const notice of notices) {
       expect(notice?.body).toContain("（用开始菜单里的「重启」，不要选「关机」）");
+    }
+  });
+
+  it("动态拼接的联合准备提示（标题/正文/按钮）都有英文译文", () => {
+    const notices = [
+      buildSetupNotice({ ...base, rebootRequired: true }, "onboarding"),
+      buildSetupNotice({ ...base, rebootRequired: true }, "main"),
+      buildSetupNotice(
+        { ...base, rebootRequired: true, vbCableServiceInstalled: true },
+        "onboarding",
+      ),
+      buildSetupNotice(
+        { ...base, rebootRequired: true, vbCableServiceInstalled: true, vbCableEndpointPresent: true },
+        "main",
+      ),
+      buildSetupNotice(base, "onboarding"),
+      buildSetupNotice({ ...base, vbCableServiceInstalled: true }, "onboarding"),
+    ];
+    for (const notice of notices) {
+      expect(notice).not.toBeNull();
+      expect(ENGLISH_TRANSLATIONS[notice!.title]).toBeTruthy();
+      expect(ENGLISH_TRANSLATIONS[notice!.body]).toBeTruthy();
+      if (notice!.actionLabel) {
+        expect(ENGLISH_TRANSLATIONS[notice!.actionLabel]).toBeTruthy();
+      }
     }
   });
 });

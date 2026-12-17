@@ -288,6 +288,10 @@ mod tests {
         assert!(serde_json::to_string(&state.view())
             .unwrap()
             .contains("\"allowSkip\":true"));
+        // allow_skip 落盘后重新读取保持 true（重跑向导中途退出重开仍可跳过）。
+        let encoded = serde_json::to_string(&state).unwrap();
+        let reloaded: OnboardingState = serde_json::from_str(&encoded).unwrap();
+        assert!(reloaded.allow_skip);
 
         // 已完成状态下过期的允许跳过标记一律读掉。
         state.completed_version = CURRENT_FLOW_VERSION;
@@ -304,6 +308,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(decoded.staged, None);
+        // 旧状态（没有 allow_skip 字段）默认不允许跳过，行为与升级前一致。
+        assert!(!decoded.allow_skip);
 
         // staged 事务快照往返（工具 + 快捷键 + 回滚目标）。
         let mut state = OnboardingState::default();
