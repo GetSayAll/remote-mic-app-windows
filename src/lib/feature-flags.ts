@@ -5,15 +5,6 @@
  */
 
 /**
- * 连接页「修改快捷键」自定义录入入口。
- *
- * 2026-09-28 Andy 决定：该功能有问题，先隐藏入口，后续研究新方案后再放开。
- * 录入逻辑本身保留（`beginVoiceHotkeyCapture` 一族），「默认」「关闭」两个
- * 预设按钮不受影响，用户仍可一键回到默认组合或关闭快捷键。
- */
-export const VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED = false;
-
-/**
  * 首次使用向导（Onboarding）激活开关。
  *
  * 2026-10-04：步骤①–⑦、staged 事务、attempt 唯一终态与「重新运行向导」入口

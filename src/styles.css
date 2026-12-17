@@ -1265,6 +1265,47 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   font-weight: 600;
 }
 .chip-select .chip:disabled { cursor: default; opacity: 0.55; }
+.voice-hotkey-editor {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+.hotkey-editor-tabs,
+.hotkey-modifier-select,
+.hotkey-normal-select { display: flex; flex-wrap: wrap; gap: 6px; }
+.hotkey-editor-tabs .chip,
+.hotkey-modifier-select .chip,
+.hotkey-normal-select .chip { min-height: 28px; font-size: 12.5px; }
+.hotkey-editor-tabs .chip[aria-pressed="true"],
+.hotkey-modifier-select .chip[aria-pressed="true"],
+.hotkey-normal-select .chip[aria-pressed="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.hotkey-editor-tabs .chip:disabled,
+.hotkey-modifier-select .chip:disabled,
+.hotkey-normal-select .chip:disabled { cursor: default; opacity: 0.55; }
+.hotkey-key-search {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+.hotkey-normal-select { max-height: 132px; overflow-y: auto; padding-right: 2px; }
+.voice-hotkey-editor .voice-hotkey-capture,
+.voice-hotkey-editor .voice-hotkey-result,
+.voice-hotkey-editor .voice-hotkey-issue p { margin: 0; }
+.voice-hotkey-editor .error-text { margin: 0; font-size: 12.5px; }
+.voice-hotkey-editor .button-row { margin: 0; }
 .callout-small { margin-top: 9px; font-size: 12.5px; }
 .checklist { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .checklist li {

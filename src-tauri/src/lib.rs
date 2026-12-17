@@ -4341,6 +4341,43 @@ async fn set_other_voice_hotkey(
     result
 }
 
+/// 「其他工具」自定义组合键：当前生效值与工具记忆原子保存。
+#[tauri::command]
+async fn save_other_voice_shortcut(
+    hotkey: Option<KeyChord>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<KeyChord>, String> {
+    let started = std::time::Instant::now();
+    let enabled = hotkey.is_some();
+    let key_count = hotkey.as_ref().map(|chord| chord.keys.len()).unwrap_or(0);
+    sayall_windows::gatt_note(format!(
+        "shortcut_settings feature=other_voice_shortcut action=save phase=requested enabled={enabled} key_count={key_count}"
+    ));
+    let platform = Arc::clone(&state.platform);
+    let settings = state.settings.clone();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        let saved = settings.save_other_voice_shortcut(hotkey)?;
+        platform.set_voice_hold_hotkey(saved.clone());
+        Ok(saved)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("保存「其他工具」快捷键任务失败：{error}")),
+    };
+    sayall_windows::gatt_note(match &result {
+        Ok(_) => format!(
+            "shortcut_settings feature=other_voice_shortcut action=save phase=completed terminal_result=passed enabled={enabled} key_count={key_count} elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "shortcut_settings feature=other_voice_shortcut action=save phase=completed terminal_result=failed enabled={enabled} key_count={key_count} error_domain=settings error_code=save_failed reason=validation_or_persistence_failed retryable=true elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+    });
+    result
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FrontendDiagnosticEvent {
@@ -6379,6 +6416,7 @@ pub fn run() {
         quit_typeless,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
+        save_other_voice_shortcut,
         get_onboarding_state,
         save_onboarding_step,
         restart_onboarding,
@@ -6556,6 +6594,7 @@ pub fn run() {
         quit_typeless,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
+        save_other_voice_shortcut,
         get_onboarding_state,
         save_onboarding_step,
         restart_onboarding,

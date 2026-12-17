@@ -4,7 +4,16 @@ import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MobileRemoteSection from "../components/MobileRemoteSection.vue";
 import { privateFeaturePages } from "../private/feature-pages";
-import { VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
+import {
+  MAX_VOICE_HOTKEY_KEYS,
+  VOICE_HOTKEY_MODIFIER_KEYS,
+  VOICE_HOTKEY_NORMAL_KEYS,
+  isVoiceHotkeyModifierKey,
+  manualKeysFromChord,
+  orderManualVoiceHotkeyKeys,
+  validateVoiceHotkeyKeys,
+  type VoiceHotkeyIssue,
+} from "../lib/voice-hotkey-rules";
 import { reasonToken, reportFrontendEvent } from "../lib/frontend-diagnostics";
 import { t, tPage } from "../lib/i18n";
 import {
@@ -57,6 +66,7 @@ import {
   remoteModelLabel,
   restoreVoiceInputTool,
   scanPairedRemotes,
+  saveOtherVoiceShortcut,
   selectAudioEndpoint,
   setGainDb,
   setOtherVoiceHotkey,
@@ -156,6 +166,15 @@ const captureStartingVoiceHotkey = ref(false);
 /** 录入开始时仍有 preheld 键按住：后端吞键但不投递边沿，直到全部松开。 */
 const waitingPreheldRelease = ref(false);
 const voiceCaptureDisplay = ref<KeyCode[]>([]);
+type HotkeyEditorMode = "record" | "manual";
+type HotkeyRecordState = "recording" | "candidate" | "invalid";
+const hotkeyEditorOpen = ref(false);
+const hotkeyEditorMode = ref<HotkeyEditorMode>("record");
+const hotkeyRecordState = ref<HotkeyRecordState>("recording");
+const recordCandidateKeys = ref<KeyCode[] | null>(null);
+const recordIssue = ref<VoiceHotkeyIssue | null>(null);
+const manualKeys = ref<KeyCode[]>([]);
+const manualSearch = ref("");
 /** 当前选择的输入工具；null = 尚未读取（或从未选择过，正在推断）。 */
 const voiceInputTool = ref<VoiceInputTool | null>(null);
 const savingVoiceInputTool = ref(false);
@@ -212,6 +231,7 @@ let unmounted = false;
 const voiceCapturePressed = new Set<KeyCode>();
 /** 本次录入会话按过的全部按键（按首次按下顺序，去重）。 */
 const voiceCaptureEverPressed: KeyCode[] = [];
+const voiceCaptureMainKeys: KeyCode[] = [];
 let voiceCapturedKeys: KeyCode[] | null = null;
 
 
@@ -244,6 +264,44 @@ const CAPTURE_MODIFIER_KEYS: ReadonlySet<KeyCode> = new Set<KeyCode>([
   "left_windows",
   "right_windows",
 ]);
+
+const VOICE_HOTKEY_ISSUE_TEXT: Record<VoiceHotkeyIssue, string> = {
+  empty: "请至少选择一个按键。",
+  too_many: "最多只能选 4 个按键。",
+  duplicate: "同一个按键不能重复选择。",
+  multiple_normal: "除了 Ctrl、Shift、Alt、Win 这类键，最多只能再选一个按键。",
+  media_key: "音量键和媒体键不能用作语音键。",
+  standalone_key: "单独一个键目前只支持 F1–F12 或 Esc；其他按键需要再配一个修饰键。",
+  standalone_win: "不能只选 Win 键，它会被系统开始菜单占用。",
+  reserved: "Win + L 和 Ctrl + Alt + Del 被系统占用，不能用作语音键。",
+};
+
+function hotkeyIssueText(issue: VoiceHotkeyIssue): string {
+  return t(VOICE_HOTKEY_ISSUE_TEXT[issue]);
+}
+
+const manualNormalKey = computed<KeyCode | null>(
+  () => manualKeys.value.find((key) => !isVoiceHotkeyModifierKey(key)) ?? null,
+);
+const manualValidation = computed(() => validateVoiceHotkeyKeys(manualKeys.value));
+const recordIssueText = computed(() =>
+  recordIssue.value ? hotkeyIssueText(recordIssue.value) : "",
+);
+const manualIssueText = computed(() =>
+  manualValidation.value ? hotkeyIssueText(manualValidation.value) : "",
+);
+const manualKeyOptions = computed(() =>
+  VOICE_HOTKEY_NORMAL_KEYS.map((code) => ({
+    code,
+    label: voiceHoldHotkeyLabel({ keys: [code] }),
+  })),
+);
+const filteredManualKeys = computed(() => {
+  const query = manualSearch.value.trim().toLowerCase();
+  if (!query) return manualKeyOptions.value;
+  return manualKeyOptions.value.filter((option) => option.label.toLowerCase().includes(query));
+});
+const customChordActive = computed(() => !OTHER_CHORD_OPTIONS.some(otherChordActive));
 
 const activeVoiceHotkeyKeys = computed(() =>
   voiceHotkey.value ? [...voiceHotkey.value.keys].sort().join("+") : "",
@@ -287,8 +345,8 @@ function toolChordPill(tool: VoiceInputTool): { ok: boolean; label: string } {
  */
 async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   if (savingVoiceInputTool.value) return;
-  if (capturingVoiceHotkey.value) {
-    await finishVoiceHotkeyCapture(t("已切换输入工具，已取消录入"));
+  if (hotkeyEditorOpen.value || capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
+    await cancelHotkeyEditor(t("已切换输入工具，已取消录入"));
   }
   const previous = voiceInputTool.value;
   savingVoiceInputTool.value = true;
@@ -341,9 +399,172 @@ async function rememberOtherVoiceHotkey(keys: string[]): Promise<void> {
   }
 }
 
-/** 「其他工具」面板里选按键：先生效，再记住（切换工具再切回来时恢复）。 */
+/** 「其他工具」面板里选按键：当前生效值与工具记忆原子保存。 */
 async function applyOtherChord(keys: string[]): Promise<void> {
-  if (await applyVoiceHotkey([...keys])) await rememberOtherVoiceHotkey(keys);
+  if (savingVoiceHotkey.value) return;
+  savingVoiceHotkey.value = true;
+  voiceHotkeyMessage.value = "";
+  try {
+    const saved = await saveOtherVoiceShortcut(keys.length ? { keys: [...keys] } : null);
+    if (unmounted) return;
+    voiceHotkey.value = saved;
+    voiceHotkeyMessage.value = saved
+      ? t("按住说话快捷键已设为 {chord}", { chord: voiceHoldHotkeyLabel(saved) })
+      : t("按住说话快捷键已关闭，语音键仅输出语音");
+  } catch (error) {
+    voiceHotkeyMessage.value = actionErrorText("save_other_voice_shortcut", error);
+    await refreshVoiceHotkey();
+  } finally {
+    savingVoiceHotkey.value = false;
+  }
+}
+
+function closeHotkeyEditor(): void {
+  hotkeyEditorOpen.value = false;
+  hotkeyEditorMode.value = "record";
+  hotkeyRecordState.value = "recording";
+  recordCandidateKeys.value = null;
+  recordIssue.value = null;
+  manualKeys.value = [];
+  manualSearch.value = "";
+}
+
+function seedManualKeys(seed: KeyCode[] | null): KeyCode[] {
+  if (seed && seed.length > 0) {
+    const fromSeed = manualKeysFromChord(seed);
+    if (fromSeed.length > 0) return fromSeed;
+  }
+  const current = voiceHotkey.value?.keys ?? [];
+  return validateVoiceHotkeyKeys(current) === null ? manualKeysFromChord(current) : [];
+}
+
+async function stopActiveCaptureForModeSwitch(): Promise<void> {
+  voiceCaptureRequestId += 1;
+  captureStartingVoiceHotkey.value = false;
+  capturingVoiceHotkey.value = false;
+  waitingPreheldRelease.value = false;
+  cancelVoiceCaptureSettle();
+  if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
+  voiceCaptureTimeout = null;
+  voiceCapturePressed.clear();
+  voiceCaptureEverPressed.length = 0;
+  voiceCaptureMainKeys.length = 0;
+  voiceCapturedKeys = null;
+  voiceCaptureDisplay.value = [];
+  await stopShortcutCapture().catch(() => undefined);
+}
+
+async function openHotkeyEditor(mode: HotkeyEditorMode): Promise<void> {
+  if (savingVoiceHotkey.value) return;
+  voiceHotkeyMessage.value = "";
+  hotkeyEditorOpen.value = true;
+  hotkeyEditorMode.value = mode;
+  if (mode === "record") {
+    recordCandidateKeys.value = null;
+    recordIssue.value = null;
+    hotkeyRecordState.value = "recording";
+    await beginVoiceHotkeyCapture();
+    return;
+  }
+  if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
+    await stopActiveCaptureForModeSwitch();
+  }
+  manualKeys.value = seedManualKeys(null);
+  manualSearch.value = "";
+}
+
+async function cancelHotkeyEditor(message?: string): Promise<void> {
+  if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
+    await finishVoiceHotkeyCapture(message ?? t("已取消录入"));
+    return;
+  }
+  await stopActiveCaptureForModeSwitch();
+  closeHotkeyEditor();
+  if (message) voiceHotkeyMessage.value = message;
+}
+
+async function switchHotkeyEditorMode(mode: HotkeyEditorMode): Promise<void> {
+  if (savingVoiceHotkey.value || mode === hotkeyEditorMode.value) return;
+  voiceHotkeyMessage.value = "";
+  if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
+    await stopActiveCaptureForModeSwitch();
+  }
+  hotkeyEditorMode.value = mode;
+  if (mode === "manual") {
+    manualKeys.value = seedManualKeys(recordCandidateKeys.value);
+    manualSearch.value = "";
+    return;
+  }
+  recordCandidateKeys.value = null;
+  recordIssue.value = null;
+  hotkeyRecordState.value = "recording";
+  await beginVoiceHotkeyCapture();
+}
+
+async function restartRecordCapture(): Promise<void> {
+  if (savingVoiceHotkey.value) return;
+  voiceHotkeyMessage.value = "";
+  hotkeyEditorMode.value = "record";
+  recordCandidateKeys.value = null;
+  recordIssue.value = null;
+  hotkeyRecordState.value = "recording";
+  await beginVoiceHotkeyCapture();
+}
+
+function toggleManualModifier(key: KeyCode): void {
+  if (savingVoiceHotkey.value) return;
+  const modifiers = manualKeys.value.filter((item) => isVoiceHotkeyModifierKey(item));
+  const normalKey = manualKeys.value.find((item) => !isVoiceHotkeyModifierKey(item)) ?? null;
+  const nextModifiers = modifiers.includes(key)
+    ? modifiers.filter((item) => item !== key)
+    : [...modifiers, key];
+  if (nextModifiers.length + (normalKey ? 1 : 0) > MAX_VOICE_HOTKEY_KEYS) return;
+  manualKeys.value = orderManualVoiceHotkeyKeys(nextModifiers, normalKey);
+}
+
+function selectManualNormalKey(key: KeyCode): void {
+  if (savingVoiceHotkey.value) return;
+  const modifiers = manualKeys.value.filter((item) => isVoiceHotkeyModifierKey(item));
+  const currentNormal = manualKeys.value.find((item) => !isVoiceHotkeyModifierKey(item)) ?? null;
+  if (currentNormal === key) {
+    manualKeys.value = orderManualVoiceHotkeyKeys(modifiers, null);
+    return;
+  }
+  if (modifiers.length + 1 > MAX_VOICE_HOTKEY_KEYS) return;
+  manualKeys.value = orderManualVoiceHotkeyKeys(modifiers, key);
+}
+
+async function saveHotkeyEditor(): Promise<void> {
+  if (savingVoiceHotkey.value) return;
+  const keys =
+    hotkeyEditorMode.value === "record"
+      ? (recordCandidateKeys.value ?? [])
+      : [...manualKeys.value];
+  const issue = validateVoiceHotkeyKeys(keys);
+  if (issue) {
+    if (hotkeyEditorMode.value === "record") {
+      recordIssue.value = issue;
+      hotkeyRecordState.value = "invalid";
+    }
+    return;
+  }
+  savingVoiceHotkey.value = true;
+  voiceHotkeyMessage.value = "";
+  try {
+    const saved = await saveOtherVoiceShortcut({ keys: [...keys] });
+    if (unmounted) return;
+    voiceHotkey.value = saved;
+    voiceHotkeyMessage.value = saved
+      ? t("按住说话快捷键已设为 {chord}", { chord: voiceHoldHotkeyLabel(saved) })
+      : t("按住说话快捷键已关闭，语音键仅输出语音");
+    closeHotkeyEditor();
+  } catch (error) {
+    if (unmounted) return;
+    voiceHotkeyMessage.value = actionErrorText("save_other_voice_shortcut", error);
+    await refreshVoiceHotkey();
+  } finally {
+    savingVoiceHotkey.value = false;
+  }
 }
 
 /** Vokie 检测；失败保持 null，不把"检测失败"当成"没装/没运行"。 */
@@ -592,10 +813,9 @@ async function applyVoiceHotkey(keys: string[]) {
 /**
  * 按住说话快捷键录入：录入门走 OS 级低级钩子（与按键映射页的自定义录入
  * 同一条链路），Win+L 之类的系统组合在到达 Shell 前就被成对吞下，不会
- * 真的锁屏。保存点放在"全部按键松开"之后，避免录入完成但物理键尚未松开
- * 时被系统补执行。Esc（未按修饰键）取消；15 秒未完成自动结束，此时已录到
- * 的组合不再丢弃。
- *
+ * 真的锁屏。全部按键松开并经过稳定窗口后只生成待确认草稿，不直接保存；
+ * 用户点「保存」才落盘。Esc（未按修饰键）、15 秒超时、失焦与切换工具
+ * 均取消并保留旧配置。
  */
 async function beginVoiceHotkeyCapture(): Promise<void> {
   if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) return;
@@ -611,6 +831,7 @@ async function beginVoiceHotkeyCapture(): Promise<void> {
     }
     voiceCapturePressed.clear();
     voiceCaptureEverPressed.length = 0;
+    voiceCaptureMainKeys.length = 0;
     voiceCapturedKeys = null;
     voiceCaptureDisplay.value = [];
     capturingVoiceHotkey.value = true;
@@ -629,12 +850,16 @@ async function beginVoiceHotkeyCapture(): Promise<void> {
     }, 15_000);
   } catch (error) {
     voiceHotkeyMessage.value = actionErrorText("start_shortcut_capture", error);
+    if (hotkeyEditorOpen.value && hotkeyEditorMode.value === "record") closeHotkeyEditor();
   } finally {
     if (requestId === voiceCaptureRequestId) captureStartingVoiceHotkey.value = false;
   }
 }
 
 /**
+ * 结束当前捕获会话。
+ * - 带 cancelMessage：取消/超时/失焦/切工具，关闭编辑器且绝不写配置；
+ * - 不带参数：松开并走完稳定窗口后的草稿定稿，校验后交由用户确认保存。
  */
 async function finishVoiceHotkeyCapture(cancelMessage?: string): Promise<void> {
   voiceCaptureRequestId += 1;
@@ -645,26 +870,33 @@ async function finishVoiceHotkeyCapture(cancelMessage?: string): Promise<void> {
   if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
   voiceCaptureTimeout = null;
   voiceCapturePressed.clear();
-  // 推断判定在清空前取样：会话内见到的边沿数（0 = 全吞，1 = 半截）。
   voiceCaptureEverPressed.length = 0;
   const keys = voiceCapturedKeys;
+  const mainKeys = [...voiceCaptureMainKeys];
+  voiceCaptureMainKeys.length = 0;
   voiceCapturedKeys = null;
   voiceCaptureDisplay.value = [];
   await stopShortcutCapture().catch(() => null);
-  if (keys && keys.length > 0) {
-    await applyVoiceHotkey([...keys]);
-    if (voiceInputTool.value === "other") {
-      await rememberOtherVoiceHotkey([...keys]);
-    }
-    return;
-  }
-  if (cancelMessage) {
+  if (cancelMessage !== undefined) {
+    closeHotkeyEditor();
     voiceHotkeyMessage.value = cancelMessage;
     return;
   }
-  voiceHotkeyMessage.value = t(
-    "未捕获到按键，请重新录入。",
-  );
+  if (!hotkeyEditorOpen.value || hotkeyEditorMode.value !== "record") return;
+  if (!keys || keys.length === 0) {
+    recordCandidateKeys.value = null;
+    recordIssue.value = "empty";
+    hotkeyRecordState.value = "invalid";
+    return;
+  }
+  const candidate = [...keys];
+  for (const extra of mainKeys) {
+    if (!candidate.includes(extra)) candidate.push(extra);
+  }
+  const issue = validateVoiceHotkeyKeys(candidate);
+  recordCandidateKeys.value = candidate;
+  recordIssue.value = issue;
+  hotkeyRecordState.value = issue ? "invalid" : "candidate";
 }
 
 /** 落盘稳定窗口时长：外部钩子重放的注入副本通常在物理边沿的同一输入批次内到达。 */
@@ -722,6 +954,10 @@ async function acceptVoiceCaptureEdge(edge: ShortcutCaptureEdge): Promise<void> 
     return;
   }
   // 已经拿到终止键后继续保持原生拦截，直到本次组合的所有 DOWN 都收到配对 UP。
+  // 主键之后又按下的普通键也要记下来，供定稿校验（多个普通键判无效）。
+  if (!CAPTURE_MODIFIER_KEYS.has(key) && !voiceCaptureMainKeys.includes(key)) {
+    voiceCaptureMainKeys.push(key);
+  }
   if (voiceCapturedKeys) return;
   cancelVoiceCaptureSettle();
   if (key === "escape" && voiceCapturePressed.size === 0) {
@@ -1893,40 +2129,207 @@ onUnmounted(() => {
                 :key="option.id"
                 class="chip"
                 type="button"
-                :aria-pressed="otherChordActive(option)"
-                :disabled="savingVoiceHotkey || capturingVoiceHotkey"
+                :aria-pressed="!hotkeyEditorOpen && otherChordActive(option)"
+                :disabled="savingVoiceHotkey || hotkeyEditorOpen || capturingVoiceHotkey"
                 @click="applyOtherChord(option.keys)"
               >
                 {{ t(option.label) }}
               </button>
               <button
-                v-if="VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED"
                 class="chip"
                 type="button"
-                :aria-pressed="!OTHER_CHORD_OPTIONS.some(otherChordActive)"
+                :aria-pressed="hotkeyEditorOpen || customChordActive"
                 :disabled="savingVoiceHotkey || captureStartingVoiceHotkey"
                 @click="
-                  capturingVoiceHotkey
-                    ? finishVoiceHotkeyCapture(t('已取消录入'))
-                    : beginVoiceHotkeyCapture()
+                  hotkeyEditorOpen
+                    ? cancelHotkeyEditor(hotkeyEditorMode === 'record' ? t('已取消录入') : undefined)
+                    : openHotkeyEditor('record')
                 "
               >
-                {{ capturingVoiceHotkey ? t("录入中…（按 Esc 取消）") : t("自定义组合键") }}
+                {{ t("自定义组合键") }}
               </button>
-              <button v-else class="chip" type="button" disabled>{{ t("自定义组合键（暂未开放）") }}</button>
             </div>
-            <p v-if="capturingVoiceHotkey" class="capture-display voice-hotkey-capture">
-              {{
-                voiceCaptureDisplay.length
-                  ? voiceHoldHotkeyLabel({ keys: voiceCaptureDisplay })
-                  : waitingPreheldRelease
-                    ? t("检测到仍有按住的按键，请先松开所有按键；松开后即可按新组合，录入将自动开始")
-                    : t("请按下你输入工具当前设置的语音键（也可单独按一个修饰键）；按 Esc 取消")
-              }}
-            </p>
-            <p v-if="capturingVoiceHotkey && waitingPreheldRelease" class="tiny muted">
-              {{ t("按“自定义组合键”时仍按着键的组合不会完整录入，先松手即可。") }}
-            </p>
+
+            <div v-if="hotkeyEditorOpen" class="voice-hotkey-editor">
+              <div class="hotkey-editor-tabs">
+                <button
+                  class="chip"
+                  type="button"
+                  :aria-pressed="hotkeyEditorMode === 'record'"
+                  :disabled="savingVoiceHotkey"
+                  @click="switchHotkeyEditorMode('record')"
+                >
+                  {{ t("按键录入") }}
+                </button>
+                <button
+                  class="chip"
+                  type="button"
+                  :aria-pressed="hotkeyEditorMode === 'manual'"
+                  :disabled="savingVoiceHotkey"
+                  @click="switchHotkeyEditorMode('manual')"
+                >
+                  {{ t("手动选择") }}
+                </button>
+              </div>
+
+              <template v-if="hotkeyEditorMode === 'record'">
+                <p
+                  v-if="hotkeyRecordState === 'recording'"
+                  class="capture-display voice-hotkey-capture"
+                >
+                  {{
+                    voiceCaptureDisplay.length
+                      ? voiceHoldHotkeyLabel({ keys: voiceCaptureDisplay })
+                      : waitingPreheldRelease
+                        ? t("检测到仍有按住的按键，请先松开所有按键；松开后即可按新组合，录入将自动开始")
+                        : t("请按下你输入工具当前设置的语音键（也可单独按一个修饰键）；按 Esc 取消")
+                  }}
+                </p>
+                <template v-else>
+                  <p
+                    v-if="hotkeyRecordState === 'candidate'"
+                    class="capture-display voice-hotkey-result"
+                  >
+                    {{
+                      t("录入结果：{chord}", {
+                        chord: voiceHoldHotkeyLabel({ keys: recordCandidateKeys ?? [] }),
+                      })
+                    }}
+                  </p>
+                  <div v-else class="voice-hotkey-issue">
+                    <p class="error-text">{{ t("未完整录入，请重试或手动选择") }}</p>
+                    <p v-if="recordIssueText" class="tiny muted">{{ recordIssueText }}</p>
+                  </div>
+                  <div class="button-row voice-hotkey-actions">
+                    <button
+                      v-if="hotkeyRecordState === 'candidate'"
+                      class="primary-button"
+                      type="button"
+                      :disabled="savingVoiceHotkey"
+                      @click="saveHotkeyEditor"
+                    >
+                      {{ savingVoiceHotkey ? t("保存中…") : t("保存") }}
+                    </button>
+                    <button
+                      class="secondary-button"
+                      type="button"
+                      :disabled="savingVoiceHotkey"
+                      @click="restartRecordCapture"
+                    >
+                      {{ t("重新录入") }}
+                    </button>
+                    <button
+                      class="secondary-button"
+                      type="button"
+                      :disabled="savingVoiceHotkey"
+                      @click="switchHotkeyEditorMode('manual')"
+                    >
+                      {{ t("手动修改") }}
+                    </button>
+                    <button
+                      class="secondary-button"
+                      type="button"
+                      :disabled="savingVoiceHotkey"
+                      @click="cancelHotkeyEditor(t('已取消录入'))"
+                    >
+                      {{ t("取消") }}
+                    </button>
+                  </div>
+                </template>
+                <div
+                  v-if="hotkeyRecordState === 'recording'"
+                  class="button-row voice-hotkey-actions"
+                >
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    @click="cancelHotkeyEditor(t('已取消录入'))"
+                  >
+                    {{ t("取消") }}
+                  </button>
+                </div>
+                <p v-if="capturingVoiceHotkey && waitingPreheldRelease" class="tiny muted">
+                  {{ t("按“自定义组合键”时仍按着键的组合不会完整录入，先松手即可。") }}
+                </p>
+              </template>
+
+              <template v-else>
+                <p class="tiny muted">
+                  {{ t("先选 Ctrl、Shift、Alt、Win 这类键，再选一个按键；最多 4 个键。") }}
+                </p>
+                <div class="hotkey-modifier-select">
+                  <button
+                    v-for="modifier in VOICE_HOTKEY_MODIFIER_KEYS"
+                    :key="modifier"
+                    class="chip"
+                    type="button"
+                    :aria-pressed="manualKeys.includes(modifier)"
+                    :disabled="
+                      savingVoiceHotkey ||
+                      (!manualKeys.includes(modifier) &&
+                        manualKeys.length >= MAX_VOICE_HOTKEY_KEYS)
+                    "
+                    @click="toggleManualModifier(modifier)"
+                  >
+                    {{ voiceHoldHotkeyLabel({ keys: [modifier] }) }}
+                  </button>
+                </div>
+                <input
+                  v-model="manualSearch"
+                  class="hotkey-key-search"
+                  type="search"
+                  :aria-label="t('搜索按键')"
+                  :placeholder="t('搜索按键')"
+                />
+                <div class="hotkey-normal-select">
+                  <button
+                    v-for="option in filteredManualKeys"
+                    :key="option.code"
+                    class="chip"
+                    type="button"
+                    :aria-pressed="manualNormalKey === option.code"
+                    :disabled="
+                      savingVoiceHotkey ||
+                      (manualNormalKey !== option.code &&
+                        manualKeys.length >= MAX_VOICE_HOTKEY_KEYS)
+                    "
+                    @click="selectManualNormalKey(option.code)"
+                  >
+                    {{ option.label }}
+                  </button>
+                </div>
+                <p class="capture-display voice-hotkey-result">
+                  {{
+                    manualKeys.length
+                      ? t("当前组合：{chord}", {
+                          chord: voiceHoldHotkeyLabel({ keys: manualKeys }),
+                        })
+                      : t("请选择修饰键或一个功能键")
+                  }}
+                </p>
+                <p v-if="manualKeys.length > 0 && manualIssueText" class="error-text">
+                  {{ manualIssueText }}
+                </p>
+                <div class="button-row voice-hotkey-actions">
+                  <button
+                    class="primary-button"
+                    type="button"
+                    :disabled="savingVoiceHotkey || manualValidation !== null"
+                    @click="saveHotkeyEditor"
+                  >
+                    {{ savingVoiceHotkey ? t("保存中…") : t("保存") }}
+                  </button>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    :disabled="savingVoiceHotkey"
+                    @click="cancelHotkeyEditor()"
+                  >
+                    {{ t("取消") }}
+                  </button>
+                </div>
+              </template>
+            </div>
           </div>
 
           <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">

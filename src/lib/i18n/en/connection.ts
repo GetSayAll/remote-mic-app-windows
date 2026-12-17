@@ -93,6 +93,29 @@ export default {
   "录入中…（按 Esc 取消）": "Recording… (Esc to cancel)",
   "自定义组合键": "Custom shortcut",
   "自定义组合键（暂未开放）": "Custom shortcut (not available yet)",
+  "按键录入": "Record keys",
+  "手动选择": "Choose manually",
+  "手动修改": "Edit manually",
+  "重新录入": "Record again",
+  "搜索按键": "Search keys",
+  "当前组合：{chord}": "Current combination: {chord}",
+  "录入结果：{chord}": "Recorded: {chord}",
+  "请选择修饰键或一个功能键": "Choose modifier keys or a function key",
+  "先选 Ctrl、Shift、Alt、Win 这类键，再选一个按键；最多 4 个键。":
+    "Choose Ctrl, Shift, Alt, Win, or similar keys, then one key; up to 4 keys.",
+  "未完整录入，请重试或手动选择": "Incomplete recording. Try again or choose keys manually.",
+  "请至少选择一个按键。": "Choose at least one key.",
+  "最多只能选 4 个按键。": "You can choose up to 4 keys.",
+  "同一个按键不能重复选择。": "The same key cannot be selected twice.",
+  "除了 Ctrl、Shift、Alt、Win 这类键，最多只能再选一个按键。":
+    "Besides Ctrl, Shift, Alt, or Win, you can choose only one other key.",
+  "音量键和媒体键不能用作语音键。": "Volume and media keys cannot be used as the voice trigger key.",
+  "单独一个键目前只支持 F1–F12 或 Esc；其他按键需要再配一个修饰键。":
+    "A single key currently supports only F1–F12 or Esc; pair other keys with a modifier.",
+  "不能只选 Win 键，它会被系统开始菜单占用。":
+    "The Win key alone cannot be used because it opens the Start menu.",
+  "Win + L 和 Ctrl + Alt + Del 被系统占用，不能用作语音键。":
+    "Win + L and Ctrl + Alt + Del are reserved by Windows and cannot be used as the voice trigger key.",
   "已打开 Vokie 官网；安装后点“重新检测”。":
     "Opened the Vokie website. After installing, click “Check again”.",
   "Vokie 已在运行。": "Vokie is running.",
