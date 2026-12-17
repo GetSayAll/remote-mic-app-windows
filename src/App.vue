@@ -470,7 +470,7 @@ async function openRebootBannerDownload(): Promise<void> {
       result: "passed",
       reason: "open_vb_cable_page",
     });
-    rebootBannerFeedback.value = t("已打开官方下载页；安装完成后重启一次电脑");
+    rebootBannerFeedback.value = t("已打开官方下载页；安装完成后重启一次电脑（用开始菜单里的「重启」，不要选「关机」）");
   } catch {
     reportFrontendEvent({
       event: "setup_banner",

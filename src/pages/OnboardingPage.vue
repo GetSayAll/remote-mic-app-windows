@@ -30,6 +30,7 @@ import {
   selectAudioEndpoint,
   setMappingSuspension,
   setOtherVoiceHotkey,
+  skipOnboarding,
   stageOnboardingVoiceBinding,
   subscribeButtonEdges,
   voiceHoldHotkeyLabel,
@@ -110,6 +111,10 @@ const setupNotice = computed(() => buildSetupNotice(setupRequirements.value, "on
 const helpDialogOpen = ref(false);
 const wizardStartedAt = Math.round(performance.now());
 const completing = ref(false);
+/** 设置页重新运行的向导（此前走过向导）：允许“跳过向导”直接回到主界面。 */
+const allowSkip = ref(false);
+const skipping = ref(false);
+const appVersion = computed(() => props.runtime?.appVersion ?? "");
 
 // ---- 分步日志（2026-10-05 用户要求：每一步都可定位"卡在哪"）----
 //
@@ -343,7 +348,7 @@ async function openSetupVbCablePage(): Promise<void> {
   reportStepAction(step.value, "open_vb_cable_page", "unknown");
   try {
     await openVbCableDownloadPage();
-    setupFeedback.value = t("已打开官方下载页；安装需要管理员权限，完成后请重启电脑");
+    setupFeedback.value = t("已打开官方下载页；安装需要管理员权限，完成后请重启电脑（用开始菜单里的「重启」，不要选「关机」）");
     reportStepAction(step.value, "open_vb_cable_page", "passed", {
       elapsedMs: actionElapsed(started),
     });
@@ -449,14 +454,20 @@ const blockMessage = computed(() => {
   // 配置尚未生效：别再引导用户去重新配对（2026-12-10 审计）。
   if (gate.value.code === "remote.hid_interface_missing" && rebootPending.value) {
     return vbCableServiceInstalled.value
-      ? t("按键要等重启一次电脑后才能用；重启前按键暂时不能用。")
-      : t("按键要等重启一次电脑后才能用；先安装 VB-CABLE，再一起重启，只需这一次。");
+      ? t("按键要等重启一次电脑后才能用；重启前按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）")
+      : t("按键要等重启一次电脑后才能用；先安装 VB-CABLE，再一起重启，只需这一次。（用开始菜单里的「重启」，不要选「关机」）");
   }
   if (gate.value.code === "audio.install_required" && vbCableServiceInstalled.value) {
-    return t("重启一次电脑后再继续。");
+    return t("重启一次电脑后再继续。（用开始菜单里的「重启」，不要选「关机」）");
   }
   return gate.value.code ? t(BLOCK_COPY[gate.value.code]) : "";
 });
+/** 较长门禁提示允许换行：按键等待句（2026-10-13）与未重启提示补说明后变长（2026-12-17）。 */
+const blockHintWraps = computed(
+  () =>
+    gate.value.code === "remote.button_not_ready" ||
+    (gate.value.code === "remote.hid_interface_missing" && rebootPending.value),
+);
 /** 第②步/第③步已有同内容的步骤卡时，不再重复显示全局提示（只保留一处下载入口）。 */
 const setupNoticeVisible = computed(
   () =>
@@ -723,6 +734,7 @@ async function restoreStep(): Promise<void> {
   });
   try {
     const state = await getOnboardingState();
+    allowSkip.value = state.allowSkip === true;
     if (!state.isActive) {
       reportOnboardingEvent({
         kind: "started",
@@ -1173,7 +1185,7 @@ async function refreshAudioDevices(autoSelect: boolean): Promise<void> {
         ? t("已检测到 {count} 个 VB-CABLE 语音设备", { count: recommended.length })
         : vbCableServiceInstalled.value
           ? t("暂未检测到语音设备。")
-          : t("没有检测到 VB-CABLE；安装完成后要重启电脑，再回来重新检测");
+          : t("没有检测到 VB-CABLE；安装完成后要重启电脑，再回来重新检测（用开始菜单里的「重启」，不要选「关机」）");
     }
     if (isCurrentAudioStep(generation)) reportAudioRoute();
   } catch (error) {
@@ -1250,7 +1262,7 @@ async function openDownloadPage(): Promise<void> {
   reportStepAction("audio", "open_download_page", "unknown");
   try {
     await openVbCableDownloadPage();
-    audioMessage.value = t("已打开官方下载页；安装需要管理员权限，完成后请重启电脑");
+    audioMessage.value = t("已打开官方下载页；安装需要管理员权限，完成后请重启电脑（用开始菜单里的「重启」，不要选「关机」）");
     reportStepAction("audio", "open_download_page", "passed", {
       elapsedMs: actionElapsed(started),
     });
@@ -1927,6 +1939,42 @@ async function onStartUsing(): Promise<void> {
     });
   } finally {
     completing.value = false;
+  }
+}
+
+/** 设置页重跑向导时的“跳过向导”：回滚未提交改动并返回主界面，不改动既有设置。 */
+async function onSkipWizard(): Promise<void> {
+  if (skipping.value || !allowSkip.value) return;
+  reportLayout("click");
+  skipping.value = true;
+  try {
+    await skipOnboarding();
+    allowSkip.value = false;
+    reportOnboardingEvent({
+      kind: "navigation",
+      result: "passed",
+      reason: "user_skip",
+      step: step.value,
+    });
+    reportOnboardingEvent({
+      kind: "completed",
+      result: "passed",
+      reason: "wizard_skipped",
+      step: step.value,
+      elapsedMs: Math.round(performance.now() - wizardStartedAt),
+    });
+    emit("completed");
+  } catch (error) {
+    logRawError("skip_onboarding", error);
+    saveMessage.value = t("跳过向导失败，请重试。");
+    reportOnboardingEvent({
+      kind: "completed",
+      result: "failed",
+      reason: "skip_save_failed",
+      step: step.value,
+    });
+  } finally {
+    skipping.value = false;
   }
 }
 
@@ -2729,6 +2777,14 @@ async function retryVoiceTest(): Promise<void> {
         <span class="sep">›</span>
         <span :class="{ on: currentPhase === 'try_it' }">{{ t("试一下") }}</span>
       </span>
+      <span
+        v-if="appVersion"
+        class="onboarding-version"
+        :aria-label="t('版本 {version}', { version: appVersion })"
+      >
+        <img class="onboarding-version-logo" src="/app-icon-faceted-duck.webp" alt="" aria-hidden="true" />
+        <span>{{ appVersion }}</span>
+      </span>
       <span class="onboarding-progress" aria-hidden="true">
         <span class="onboarding-progress-fill" :style="{ width: `${progressPercent}%` }"></span>
       </span>
@@ -2889,7 +2945,7 @@ async function retryVoiceTest(): Promise<void> {
             <span
               v-if="!continueEnabled && blockMessage"
               class="onboarding-block-hint"
-              :class="{ 'onboarding-block-hint--wrap': gate.code === 'remote.button_not_ready' }"
+              :class="{ 'onboarding-block-hint--wrap': blockHintWraps }"
               >{{ blockMessage }}</span
             >
           </div>
@@ -2921,9 +2977,18 @@ async function retryVoiceTest(): Promise<void> {
           </div>
           <div class="onboarding-actions-right">
             <button
+              v-if="allowSkip && step !== 'complete'"
+              class="secondary-button"
+              type="button"
+              :disabled="skipping"
+              @click="onSkipWizard"
+            >
+              {{ t("跳过向导") }}
+            </button>
+            <button
               class="primary-button"
               type="button"
-              :disabled="!continueEnabled"
+              :disabled="!continueEnabled || skipping"
               :title="continueEnabled ? '' : blockMessage"
               :data-gate-code="gate.code ?? 'ok'"
               :data-gate-ready="gate.ok ? 'true' : 'false'"
@@ -2981,6 +3046,26 @@ async function retryVoiceTest(): Promise<void> {
 }
 .onboarding-phase .sep {
   opacity: 0.55;
+}
+/* 顶部右侧图标 + 版本号（2026-12-17）：故障截图自报家门，不必另找关于页。 */
+.onboarding-version {
+  position: absolute;
+  right: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.onboarding-version-logo {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  object-fit: contain;
 }
 .onboarding-progress {
   position: absolute;
@@ -3100,9 +3185,9 @@ async function retryVoiceTest(): Promise<void> {
 }
 .onboarding-actions-right {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
 }
 .onboarding-back {
   width: fit-content;

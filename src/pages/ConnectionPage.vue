@@ -1123,7 +1123,7 @@ async function detectAudioEndpoints(autoSelectVirtualCable: boolean) {
       ? t("已检测到 {count} 个 VB-CABLE 语音设备", { count: virtualCables.length })
       : vbCableServiceInstalled.value
         ? t("暂未检测到语音设备。")
-        : t("未检测到 VB-CABLE；安装完成后需要重启电脑，再重新检测");
+        : t("未检测到 VB-CABLE；安装完成后需要重启电脑，再重新检测（用开始菜单里的「重启」，不要选「关机」）");
   } catch (error) {
     audioEndpoints.value = [];
     audioScanComplete.value = true;
@@ -1172,7 +1172,7 @@ async function openVbCablePage() {
   try {
     await openVbCableDownloadPage();
     audioMessage.value = t(
-      "已打开 VB-CABLE 官方下载页面；安装时需要管理员权限，完成后请重启电脑",
+      "已打开 VB-CABLE 官方下载页面；安装时需要管理员权限，完成后请重启电脑（用开始菜单里的「重启」，不要选「关机」）",
     );
   } catch (error) {
     audioMessage.value = actionErrorText("open_vb_cable_page", error);
@@ -1599,8 +1599,8 @@ onUnmounted(() => {
             <p>
               {{
                 vbCableServiceInstalled
-                  ? t("重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。")
-                  : t("由 VB-Audio 提供的免费虚拟声卡。安装需要管理员权限，完成后需重启电脑。")
+                  ? t("重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）")
+                  : t("由 VB-Audio 提供的免费虚拟声卡。安装需要管理员权限，完成后需重启电脑。（用开始菜单里的「重启」，不要选「关机」）")
               }}
             </p>
           </div>
