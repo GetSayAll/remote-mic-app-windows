@@ -11,8 +11,11 @@
 //! 之后每条请求：
 //!
 //! ```text
-//! T mods:1 hold_ms:1 count:1 usages[count]:1   （App → 服务）
-//! K | E                                        （服务 → App 的单字节应答）
+//! T mods:1 hold_ms:1 count:1 usages[count]:1   （点按，App → 服务）
+//! D mods:1 count:1 usages[count]:1             （按住，直到 U：语音快捷键等长按）
+//! M mods:1 hold_ms:1 count:1 usages[count]:1   （按住期间叠加点按：应用切换器）
+//! K | U                                        （按住保活 / 释放）
+//! K | B | E                                    （服务 → App：成功 / busy / 失败断开）
 //! ```
 //!
 //! usages 为 HID Keyboard/Keypad 页 usage；`sayall-phone-voice` profile 的
@@ -34,14 +37,22 @@ use windows::Win32::System::Pipes::{
 
 pub const PIPE_PREFIX: &str = r"\\.\pipe\SayAll.ActionInject.v1.";
 const PROTOCOL_TAP: u8 = b'T';
+const PROTOCOL_DOWN: u8 = b'D';
+const PROTOCOL_KEEPALIVE: u8 = b'K';
+const PROTOCOL_UP: u8 = b'U';
+const PROTOCOL_MERGED: u8 = b'M';
 const ACK_OK: u8 = b'K';
+const ACK_BUSY: u8 = b'B';
 const ACK_ERR: u8 = b'E';
 pub const MAX_USAGES: usize = 6;
+pub const MIN_HOLD_MS: u8 = 10;
 pub const MAX_HOLD_MS: u8 = 200;
 pub const DEFAULT_HOLD_MS: u8 = 40;
 /// 单次请求（写请求 + 读应答）的有界等待；超时即判定链路失效并回收。
 const HOP_TIMEOUT: Duration = Duration::from_millis(1500);
 const LINK_PROBE: Duration = Duration::from_secs(5);
+/// 按住期间保活间隔（服务端空闲 10s 无帧即自动释放，必须小于它）。
+const HOLD_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(2);
 
 /// 服务端可提交的一次“按下→保持→释放”。`hold_ms` 在应用侧夹紧，
 /// 服务端另有独立上限（双端各自防御）。
@@ -55,10 +66,29 @@ pub struct TapRequest {
 
 impl TapRequest {
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_as(PROTOCOL_TAP)
+    }
+
+    /// 按住期间叠加的点按帧（`M`）：载荷与 `T` 相同，由服务与基和弦合成。
+    pub fn encode_merged(&self) -> Vec<u8> {
+        self.encode_as(PROTOCOL_MERGED)
+    }
+
+    fn encode_as(&self, marker: u8) -> Vec<u8> {
         let mut out = Vec::with_capacity(4 + self.count as usize);
-        out.push(PROTOCOL_TAP);
+        out.push(marker);
         out.push(self.modifiers);
         out.push(self.hold_ms.min(MAX_HOLD_MS));
+        out.push(self.count.min(MAX_USAGES as u8));
+        out.extend_from_slice(&self.usages[..self.count.min(MAX_USAGES as u8) as usize]);
+        out
+    }
+
+    /// 按住帧（`D`）：不带 hold_ms，按下后由 `U` 或断链/超时释放。
+    pub fn encode_down(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(3 + self.count as usize);
+        out.push(PROTOCOL_DOWN);
+        out.push(self.modifiers);
         out.push(self.count.min(MAX_USAGES as u8));
         out.extend_from_slice(&self.usages[..self.count.min(MAX_USAGES as u8) as usize]);
         out
@@ -201,6 +231,10 @@ fn modifier_bit(key: KeyCode) -> Option<u8> {
 /// 和弦 → 服务提交请求。任一非修饰键不在 profile 覆盖范围返回 `None`
 /// （调用方维持 SendInput）；修饰键归入 modifiers，其余按序进 usages。
 pub fn chord_to_tap(chord: &KeyChord) -> Option<TapRequest> {
+    chord_to_request(chord, DEFAULT_HOLD_MS)
+}
+
+fn chord_to_request(chord: &KeyChord, hold_ms: u8) -> Option<TapRequest> {
     let mut modifiers = 0u8;
     let mut usages = [0u8; MAX_USAGES];
     let mut count = 0usize;
@@ -221,10 +255,15 @@ pub fn chord_to_tap(chord: &KeyChord) -> Option<TapRequest> {
     }
     Some(TapRequest {
         modifiers,
-        hold_ms: DEFAULT_HOLD_MS,
+        hold_ms,
         usages,
         count: count as u8,
     })
+}
+
+/// 本和弦是否可由服务虚拟键盘提交（决定是否值得尝试兜底）。
+pub fn chord_supported(chord: &KeyChord) -> bool {
+    chord_to_tap(chord).is_some()
 }
 
 /// 升级判定（纯函数）：SendInput 无回声时是否值得交给服务。
@@ -248,10 +287,26 @@ enum Wire {
         request: TapRequest,
         reply: mpsc::SyncSender<Result<(), &'static str>>,
     },
+    MergedTap {
+        request: TapRequest,
+        reply: mpsc::SyncSender<Result<(), &'static str>>,
+    },
+    HoldStart {
+        request: TapRequest,
+        reply: mpsc::SyncSender<Result<(), &'static str>>,
+    },
+    HoldKeepalive {
+        reply: mpsc::SyncSender<Result<(), &'static str>>,
+    },
+    HoldRelease {
+        reply: mpsc::SyncSender<Result<(), &'static str>>,
+    },
 }
 
 static LINK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LINK_SENDER: Mutex<Option<mpsc::Sender<Wire>>> = Mutex::new(None);
+/// 服务端同一时刻只允许一个按住会话（虚拟键盘状态是全局的）。
+static HOLD_TAKEN: AtomicBool = AtomicBool::new(false);
 static SHARED_HOST: OnceLock<Option<Arc<ServiceInjectHost>>> = OnceLock::new();
 
 #[derive(Debug)]
@@ -305,19 +360,191 @@ pub fn tap_chord(chord: &KeyChord) -> Result<(), &'static str> {
     tap(request)
 }
 
-fn tap(request: TapRequest) -> Result<(), &'static str> {
-    let sender = {
-        let slot = LINK_SENDER.lock().map_err(|_| "relay_state_poisoned")?;
-        slot.as_ref().cloned().ok_or("relay_unavailable")?
+/// 与 [`tap_chord`] 相同，但可指定按住时长（Typeless 点按需要 120ms）。
+pub fn tap_chord_with_hold(chord: &KeyChord, hold_ms: u16) -> Result<(), &'static str> {
+    let hold = hold_ms.clamp(MIN_HOLD_MS as u16, MAX_HOLD_MS as u16) as u8;
+    let request = chord_to_request(chord, hold).ok_or("usage_unsupported")?;
+    tap(request)
+}
+
+/// 管理员窗口前台时的点按路由（Typeless 等无回声校验的短按）：
+/// `None` = 走常规 SendInput；`Some(Ok)` = 服务虚拟键盘已提交；
+/// `Some(Err(reason))` = 尝试失败，调用方回退 SendInput。
+pub fn elevated_tap_chord(chord: &KeyChord, hold_ms: u16) -> Option<Result<(), &'static str>> {
+    if !chord_supported(chord) {
+        return None;
+    }
+    let target = crate::input_target::probe_captured(crate::input_target::capture_target());
+    let gate_alive = crate::key_gate::is_gate_thread_alive();
+    if !should_escalate(target.integrity, gate_alive) {
+        return None;
+    }
+    Some(tap_chord_with_hold(chord, hold_ms))
+}
+
+/// 在服务虚拟键盘按住期间叠加一次点按（`M` 帧，如应用切换器的 Tab/Shift+Tab）。
+/// 仅当 [`hold_chord`] 持有会话时有效；服务会把点按与基和弦合成后恢复按住。
+pub fn tap_merged_chord(chord: &KeyChord) -> Result<(), &'static str> {
+    let request = chord_to_tap(chord).ok_or("usage_unsupported")?;
+    let sender = current_sender()?;
+    hold_exchange(&sender, |reply| Wire::MergedTap { request, reply })
+}
+
+/// 服务虚拟键盘上的一条按住会话（管理员窗口前台的语音快捷键和弦等）。
+///
+/// 释放必须配对：显式 [`ServiceHold::release`] 等待服务确认；Drop 兜底发送
+/// 停止信号让工作线程补发 `U`。服务端在断链、10s 无保活或锁屏/睡眠时也会
+/// 自行释放，绝不让虚拟键盘停在按下态。
+#[derive(Debug)]
+pub struct ServiceHold {
+    stop: Option<mpsc::Sender<()>>,
+    worker: Option<thread::JoinHandle<Result<(), &'static str>>>,
+}
+
+impl ServiceHold {
+    pub fn release(mut self) -> Result<(), &'static str> {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        match self.worker.take() {
+            Some(worker) => worker.join().map_err(|_| "relay_worker_stopped")?,
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for ServiceHold {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        // 不在这里 join：Drop 可能落在 BLE/引擎线程；工作线程收到停止信号
+        // （或发送端断开）后仍会补发 U 释放按住。
+        self.worker.take();
+    }
+}
+
+impl crate::phone_voice::VirtualHidHold for ServiceHold {
+    fn release(self: Box<Self>) -> Result<(), String> {
+        ServiceHold::release(*self).map_err(|reason| reason.to_string())
+    }
+}
+
+/// 在服务虚拟键盘上按住一条和弦，直到返回的 [`ServiceHold`] 被 release/drop。
+/// 服务不可用、忙、和弦超出 profile 时返回稳定原因串，调用方回退 SendInput。
+pub fn hold_chord(chord: &KeyChord) -> Result<ServiceHold, &'static str> {
+    let request = chord_to_tap(chord).ok_or("usage_unsupported")?;
+    if !claim_hold() {
+        return Err("relay_busy");
+    }
+    let sender = match current_sender() {
+        Ok(sender) => sender,
+        Err(reason) => {
+            HOLD_TAKEN.store(false, Ordering::SeqCst);
+            return Err(reason);
+        }
     };
+    let (ready, ready_wait) = mpsc::sync_channel(1);
+    let (stop, stop_wait) = mpsc::channel();
+    let worker = match thread::Builder::new()
+        .name("service-hold".into())
+        .spawn(move || {
+            let outcome = hold_worker(sender, request, ready, stop_wait);
+            HOLD_TAKEN.store(false, Ordering::SeqCst);
+            outcome
+        }) {
+        Ok(worker) => worker,
+        Err(_) => {
+            HOLD_TAKEN.store(false, Ordering::SeqCst);
+            return Err("relay_worker_unavailable");
+        }
+    };
+    match ready_wait.recv_timeout(HOP_TIMEOUT + Duration::from_millis(500)) {
+        Ok(Ok(())) => Ok(ServiceHold {
+            stop: Some(stop),
+            worker: Some(worker),
+        }),
+        Ok(Err(reason)) => {
+            let _ = worker.join();
+            Err(reason)
+        }
+        Err(_) => {
+            let _ = stop.send(());
+            let _ = worker.join();
+            Err("relay_ack_timeout")
+        }
+    }
+}
+
+fn current_sender() -> Result<mpsc::Sender<Wire>, &'static str> {
+    let slot = LINK_SENDER.lock().map_err(|_| "relay_state_poisoned")?;
+    slot.as_ref().cloned().ok_or("relay_unavailable")
+}
+
+/// 取得按住会话的全局名额。上一次释放常由异步线程完成（release ack ~ms），
+/// 快速连按时短暂等待它收尾，避免把紧接着的按住误判成 busy。
+fn claim_hold() -> bool {
+    let deadline = Instant::now() + Duration::from_millis(150);
+    loop {
+        if HOLD_TAKEN
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(3));
+    }
+}
+
+fn hold_exchange(
+    sender: &mpsc::Sender<Wire>,
+    make: impl FnOnce(mpsc::SyncSender<Result<(), &'static str>>) -> Wire,
+) -> Result<(), &'static str> {
     let (reply, wait) = mpsc::sync_channel(1);
-    sender
-        .send(Wire::Tap { request, reply })
-        .map_err(|_| "relay_unavailable")?;
+    sender.send(make(reply)).map_err(|_| "relay_unavailable")?;
     match wait.recv_timeout(HOP_TIMEOUT + Duration::from_millis(500)) {
         Ok(outcome) => outcome,
         Err(_) => Err("relay_ack_timeout"),
     }
+}
+
+fn hold_worker(
+    sender: mpsc::Sender<Wire>,
+    request: TapRequest,
+    ready: mpsc::SyncSender<Result<(), &'static str>>,
+    stop_wait: mpsc::Receiver<()>,
+) -> Result<(), &'static str> {
+    if let Err(reason) = hold_exchange(&sender, |reply| Wire::HoldStart { request, reply }) {
+        let _ = ready.send(Err(reason));
+        return Err(reason);
+    }
+    if ready.send(Ok(())).is_err() {
+        // 等待方已放弃：直接释放。
+        let _ = hold_exchange(&sender, |reply| Wire::HoldRelease { reply });
+        return Err("relay_caller_dropped");
+    }
+    loop {
+        match stop_wait.recv_timeout(HOLD_KEEPALIVE_INTERVAL) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if hold_exchange(&sender, |reply| Wire::HoldKeepalive { reply }).is_err() {
+                    // 保活失败：链路多半已断，尽力补发释放后退出；服务端另有
+                    // 断链/10s 无保活释放兜底。
+                    let _ = hold_exchange(&sender, |reply| Wire::HoldRelease { reply });
+                    return Err("relay_keepalive_failed");
+                }
+            }
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    hold_exchange(&sender, |reply| Wire::HoldRelease { reply })
+}
+
+fn tap(request: TapRequest) -> Result<(), &'static str> {
+    let sender = current_sender()?;
+    hold_exchange(&sender, |reply| Wire::Tap { request, reply })
 }
 
 fn read_byte_deadline(pipe: &std::fs::File, deadline: Instant) -> Option<u8> {
@@ -411,22 +638,41 @@ fn accept_and_serve(token: [u8; TOKEN_LEN], security: PipeSecurity) {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break 'serve,
             };
-            let Wire::Tap { request, reply } = wire;
+            let (bytes, reply) = match wire {
+                Wire::Tap { request, reply } => (request.encode(), reply),
+                Wire::MergedTap { request, reply } => (request.encode_merged(), reply),
+                Wire::HoldStart { request, reply } => (request.encode_down(), reply),
+                Wire::HoldKeepalive { reply } => (vec![PROTOCOL_KEEPALIVE], reply),
+                Wire::HoldRelease { reply } => (vec![PROTOCOL_UP], reply),
+            };
             let deadline = Instant::now() + HOP_TIMEOUT;
+            let mut fatal = false;
             let outcome = (|| -> Result<(), &'static str> {
                 let mut file = &pipe;
-                file.write_all(&request.encode())
-                    .map_err(|_| "relay_write_failed")?;
+                file.write_all(&bytes).map_err(|_| {
+                    fatal = true;
+                    "relay_write_failed"
+                })?;
                 match read_byte_deadline(&pipe, deadline) {
                     Some(ACK_OK) => Ok(()),
-                    Some(ACK_ERR) => Err("service_rejected"),
-                    Some(_) => Err("relay_ack_mismatch"),
-                    None => Err("relay_ack_timeout"),
+                    // busy = 服务端槽位被语音按住等占用，链路仍然同步，不重连。
+                    Some(ACK_BUSY) => Err("service_busy"),
+                    Some(ACK_ERR) => {
+                        fatal = true;
+                        Err("service_rejected")
+                    }
+                    Some(_) => {
+                        fatal = true;
+                        Err("relay_ack_mismatch")
+                    }
+                    None => {
+                        fatal = true;
+                        Err("relay_ack_timeout")
+                    }
                 }
             })();
-            let failed = outcome.is_err();
             let _ = reply.send(outcome);
-            if failed {
+            if fatal {
                 break 'serve;
             }
         }
@@ -534,6 +780,89 @@ mod tests {
             request.encode(),
             vec![PROTOCOL_TAP, 0x03, 40, 2, 0x17, 0x06]
         );
+        assert_eq!(
+            request.encode_down(),
+            vec![PROTOCOL_DOWN, 0x03, 2, 0x17, 0x06]
+        );
+        assert_eq!(
+            request.encode_merged(),
+            vec![PROTOCOL_MERGED, 0x03, 40, 2, 0x17, 0x06]
+        );
+    }
+
+    #[test]
+    fn hold_chord_requests_keep_requested_hold_within_bounds() {
+        let voice = chord(&[KeyCode::LeftControl, KeyCode::LeftWindows]);
+        let request = chord_to_request(&voice, 120).expect("supported");
+        assert_eq!(request.modifiers, 0x01 | 0x08);
+        assert_eq!(request.count, 0);
+        assert_eq!(request.hold_ms, 120);
+        assert_eq!(
+            TapRequest {
+                hold_ms: 255,
+                ..request
+            }
+            .encode()[2],
+            MAX_HOLD_MS
+        );
+        assert!(chord_supported(&voice));
+        assert!(!chord_supported(&chord(&[KeyCode::VolumeUp])));
+    }
+
+    #[test]
+    fn hold_and_merged_frames_roundtrip_over_relay_channel() {
+        let (sender, receiver) = mpsc::channel::<Wire>();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_fake = Arc::clone(&seen);
+        let fake = thread::spawn(move || {
+            while let Ok(wire) = receiver.recv() {
+                match wire {
+                    Wire::HoldStart { request, reply } => {
+                        seen_fake
+                            .lock()
+                            .unwrap()
+                            .push(format!("start:0x{:02X}", request.modifiers));
+                        let _ = reply.send(Ok(()));
+                    }
+                    Wire::MergedTap { request, reply } => {
+                        seen_fake.lock().unwrap().push(format!(
+                            "merged:0x{:02X}:{}",
+                            request.modifiers, request.usages[0]
+                        ));
+                        let _ = reply.send(Ok(()));
+                    }
+                    Wire::HoldKeepalive { reply } => {
+                        seen_fake.lock().unwrap().push("keepalive".to_owned());
+                        let _ = reply.send(Ok(()));
+                    }
+                    Wire::HoldRelease { reply } => {
+                        seen_fake.lock().unwrap().push("release".to_owned());
+                        let _ = reply.send(Ok(()));
+                        break;
+                    }
+                    Wire::Tap { reply, .. } => {
+                        let _ = reply.send(Ok(()));
+                    }
+                }
+            }
+        });
+        *LINK_SENDER.lock().unwrap() = Some(sender);
+        let hold = hold_chord(&chord(&[KeyCode::LeftControl, KeyCode::LeftWindows]))
+            .expect("service hold");
+        assert!(HOLD_TAKEN.load(Ordering::SeqCst));
+        tap_merged_chord(&chord(&[KeyCode::LeftShift, KeyCode::Tab])).expect("merged tap");
+        hold.release().expect("release");
+        fake.join().unwrap();
+        *LINK_SENDER.lock().unwrap() = None;
+        assert_eq!(
+            &*seen.lock().unwrap(),
+            &[
+                "start:0x09".to_owned(),
+                "merged:0x02:43".to_owned(),
+                "release".to_owned()
+            ]
+        );
+        assert!(!HOLD_TAKEN.load(Ordering::SeqCst));
     }
 
     #[test]

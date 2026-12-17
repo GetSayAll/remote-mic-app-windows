@@ -1054,8 +1054,37 @@ impl MacroStepper for WindowsMacroStepper {
         let Some(key_chord) = macro_chord_to_key_chord(chord) else {
             return StepOutcome::Failed;
         };
-        match self.injector.tap(&key_chord) {
-            Ok(()) => StepOutcome::Done,
+        // 管理员窗口前台时 medium→high 的 SendInput 会被 UIPI 静默丢弃：
+        // 与按键映射短路同一套回声校验 + SYSTEM 服务虚拟 HID 兜底。
+        match crate::button_mapping::tap_with_service_fallback(
+            self.injector.as_ref(),
+            &key_chord,
+            "macro_chord_service",
+        ) {
+            Ok(outcome) => {
+                match outcome.delivery {
+                    crate::button_mapping::TapDelivery::Echoed => {}
+                    crate::button_mapping::TapDelivery::QueuedNoEcho => {
+                        crate::ble::gatt_note(format!(
+                            "map_macro_step_detail action=send_shortcut echo_delta=0 integrity={} hook_calls_total={}",
+                            outcome.integrity, outcome.hook_calls_total
+                        ));
+                    }
+                    crate::button_mapping::TapDelivery::ViaService => {
+                        crate::ble::gatt_note(format!(
+                            "map_macro_step_detail action=send_shortcut delivery=via_service echo_delta=0 integrity={} hook_calls_total={}",
+                            outcome.integrity, outcome.hook_calls_total
+                        ));
+                    }
+                    crate::button_mapping::TapDelivery::ServiceFailed(reason) => {
+                        crate::ble::gatt_note(format!(
+                            "map_macro_step_detail action=send_shortcut delivery=service_err reason={reason} integrity={} hook_calls_total={}",
+                            outcome.integrity, outcome.hook_calls_total
+                        ));
+                    }
+                }
+                StepOutcome::Done
+            }
             Err(_error) => StepOutcome::Failed,
         }
     }

@@ -3361,6 +3361,39 @@ mod win_impl {
     ) -> (T, AltUnlockResult) {
         unsafe {
             let physical_alt_held = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
+            if foreground_unlock_insurance_needed(physical_alt_held) {
+                // 管理员窗口前台：SendInput 的解锁 Alt 对会被 UIPI 丢弃，
+                // 改由 SYSTEM 服务虚拟键盘按住/释放 LeftAlt 完成同一解锁语义。
+                let target =
+                    crate::input_target::probe_captured(crate::input_target::capture_target());
+                let gate_alive = crate::key_gate::is_gate_thread_alive();
+                if crate::service_inject::should_escalate(target.integrity, gate_alive) {
+                    let alt = crate::send_input::KeyChord {
+                        keys: vec![crate::send_input::KeyCode::LeftAlt],
+                    };
+                    match crate::service_inject::hold_chord(&alt) {
+                        Ok(hold) => {
+                            let value = operation();
+                            let released = hold.release().is_ok();
+                            crate::ble::gatt_note(format!(
+                                "app_launcher foreground_unlock path=service_hold released={released} integrity={}",
+                                target.integrity
+                            ));
+                            return (
+                                value,
+                                AltUnlockResult {
+                                    pair_submitted: released,
+                                    physical_alt_held,
+                                },
+                            );
+                        }
+                        Err(reason) => crate::ble::gatt_note(format!(
+                            "app_launcher foreground_unlock path=service_err reason={reason} integrity={} fallback=send_input",
+                            target.integrity
+                        )),
+                    }
+                }
+            }
             let insurance = if foreground_unlock_insurance_needed(physical_alt_held) {
                 Some(crate::modifier_insurance::begin_injection_and_capture(
                     &crate::send_input::KeyChord {
