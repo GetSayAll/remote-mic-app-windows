@@ -296,7 +296,7 @@ describe("RemoteStep 重置遥控器指引（2026-11-21）", () => {
     expect(wrapper.text()).toContain("按键要等重启一次电脑后生效");
     expect(wrapper.text()).toContain("先安装 VB-CABLE");
     expect(wrapper.text()).toContain("只需要重启这一次");
-    expect(wrapper.text()).toContain("重启一次电脑后再按按键；重启前按键暂时不能用。");
+    expect(wrapper.text()).toContain("重启一次电脑后再按按键；重启前按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）");
     expect(wrapper.text()).not.toContain(
       "先按一下普通按键；仍无反应时，按下面的步骤重新配对。",
     );
@@ -317,7 +317,7 @@ describe("RemoteStep 重置遥控器指引（2026-11-21）", () => {
         vbCableInstalled: true,
       },
     });
-    expect(wrapper.text()).toContain("重启一次电脑后，遥控器按键就能用");
+    expect(wrapper.text()).toContain("重启一次电脑后，遥控器按键就能用；语音不受影响。（用开始菜单里的「重启」，不要选「关机」）");
     expect(wrapper.text()).not.toContain("打开 VB-CABLE 下载页");
     wrapper.unmount();
   });

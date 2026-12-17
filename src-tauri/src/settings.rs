@@ -282,14 +282,16 @@ impl SettingsStore {
     }
 
     /// 设置页「重新运行设置向导」：先回滚未提交的 staged 绑定，再重置向导进度；
-    /// 不清除设备/映射/音频/其他设置。
+    /// 不清除设备/映射/音频/其他设置。此前已完成过向导的用户允许中途跳过。
     pub fn restart_onboarding(&self) -> Result<OnboardingState, String> {
         let _guard = lock(&self.access);
         self.restore_onboarding_staged_binding_unlocked("wizard_restart")?;
         let mut state = self.ensure_onboarding_state_unlocked()?;
+        let was_completed = !state.is_active();
         state.step = OnboardingStep::Welcome;
         state.completed_version = 0;
         state.flow_version = onboarding::CURRENT_FLOW_VERSION;
+        state.allow_skip = state.allow_skip || was_completed;
         self.write_onboarding_state(&state)?;
         sayall_windows::gatt_note(format!(
             "onboarding event=restarted flow_version={}",
@@ -315,9 +317,35 @@ impl SettingsStore {
         }
         state.flow_version = onboarding::CURRENT_FLOW_VERSION;
         state.completed_version = state.flow_version;
+        state.allow_skip = false;
         self.write_onboarding_state(&state)?;
         sayall_windows::gatt_note(format!(
             "onboarding event=completed flow_version={}",
+            state.flow_version
+        ));
+        Ok(state)
+    }
+
+    /// 跳过重新运行的向导（仅此前完成过当前流程版本的用户）：
+    /// 回滚未提交的 staged 绑定并标记完成，保留既有正式设置不变。
+    pub fn skip_onboarding(&self) -> Result<OnboardingState, String> {
+        let _guard = lock(&self.access);
+        let state = self.ensure_onboarding_state_unlocked()?;
+        if !state.is_active() || !state.allow_skip {
+            sayall_windows::gatt_note(
+                "onboarding event=skip phase=completed terminal_result=failed reason=skip_not_allowed"
+                    .to_owned(),
+            );
+            return Err("当前不允许跳过设置向导".to_owned());
+        }
+        self.restore_onboarding_staged_binding_unlocked("wizard_skip")?;
+        let mut state = self.ensure_onboarding_state_unlocked()?;
+        state.flow_version = onboarding::CURRENT_FLOW_VERSION;
+        state.completed_version = state.flow_version;
+        state.allow_skip = false;
+        self.write_onboarding_state(&state)?;
+        sayall_windows::gatt_note(format!(
+            "onboarding event=skipped flow_version={}",
             state.flow_version
         ));
         Ok(state)
@@ -2447,6 +2475,79 @@ mod tests {
         assert_eq!(
             store.load().unwrap().voice_input_tool,
             Some(VoiceInputTool::Vokie)
+        );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn onboarding_skip_allowed_only_after_restart_from_completed() {
+        let base = onboarding_test_dir("skip-lifecycle");
+        let store = SettingsStore::new(base.join("settings.json"));
+
+        // 全新安装（没走过向导）：进行中也不允许跳过。
+        let initial = store.ensure_onboarding_state().unwrap();
+        assert!(initial.is_active());
+        assert!(!initial.allow_skip);
+        assert!(store.skip_onboarding().is_err());
+
+        // 完成后再从设置页重新运行：允许跳过，跳过只恢复完成态。
+        store.complete_onboarding().unwrap();
+        let restarted = store.restart_onboarding().unwrap();
+        assert!(restarted.is_active());
+        assert!(restarted.allow_skip);
+        let skipped = store.skip_onboarding().unwrap();
+        assert!(!skipped.is_active());
+        assert!(!skipped.allow_skip);
+        assert!(store.skip_onboarding().is_err());
+
+        // 重新运行后正常完成：允许跳过标记被清掉。
+        store.restart_onboarding().unwrap();
+        let completed = store.complete_onboarding().unwrap();
+        assert!(!completed.is_active());
+        assert!(!completed.allow_skip);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn onboarding_skip_rolls_back_staged_binding_and_keeps_formal_settings() {
+        let base = onboarding_test_dir("skip-rollback");
+        let store = SettingsStore::new(base.join("settings.json"));
+        let right_alt = KeyChord {
+            keys: vec![KeyCode::RightAlt],
+        };
+
+        store.complete_onboarding().unwrap();
+        store
+            .save_voice_input_tool(Some(VoiceInputTool::Vokie))
+            .unwrap();
+        store
+            .save_voice_hold_hotkey(SettingsStore::default_voice_hold_hotkey())
+            .unwrap();
+        assert!(store.restart_onboarding().unwrap().allow_skip);
+
+        // 重跑时在第⑤步暂存了未验证的新绑定。
+        store
+            .stage_onboarding_voice_binding(VoiceInputTool::Other, Some(right_alt))
+            .unwrap();
+        assert_eq!(
+            store.load().unwrap().voice_input_tool,
+            Some(VoiceInputTool::Other)
+        );
+
+        // 跳过：回滚到进入向导前的正式值 + 清掉 staged + 完成态，不再允许跳过。
+        let skipped = store.skip_onboarding().unwrap();
+        assert!(!skipped.is_active());
+        assert!(!skipped.allow_skip);
+        assert!(skipped.staged.is_none());
+        assert_eq!(
+            store.load().unwrap().voice_input_tool,
+            Some(VoiceInputTool::Vokie)
+        );
+        assert_eq!(
+            store.load_voice_hold_hotkey().unwrap(),
+            SettingsStore::default_voice_hold_hotkey()
         );
 
         let _ = std::fs::remove_dir_all(base);

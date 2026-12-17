@@ -3596,6 +3596,35 @@ async fn complete_onboarding(
     }
 }
 
+/// 跳过重新运行的向导（仅此前完成过向导的用户）：回滚未提交的暂存绑定并返回主界面。
+///
+/// 回滚后的正式输入工具 / 按住说话快捷键同步推回平台（与暂存同一条链路）。
+#[tauri::command]
+async fn skip_onboarding(
+    state: tauri::State<'_, AppState>,
+) -> Result<onboarding::OnboardingStateView, String> {
+    let settings = state.settings.clone();
+    let platform = state.platform.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        let skipped = settings.skip_onboarding()?;
+        match settings.load() {
+            Ok(loaded) => platform.restore_voice_input_tool(loaded.voice_input_tool),
+            Err(error) => eprintln!("{error}"),
+        }
+        match settings.load_voice_hold_hotkey() {
+            Ok(hotkey) => platform.set_voice_hold_hotkey(hotkey),
+            Err(error) => eprintln!("{error}"),
+        }
+        Ok::<_, String>(skipped)
+    })
+    .await
+    {
+        Ok(Ok(value)) => Ok(value.view()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(onboarding_blocking_failure("skip")),
+    }
+}
+
 /// 第⑤步暂存语音绑定：落回滚快照 + 应用正式配置，并把工具/快捷键推给平台。
 ///
 /// 平台应用与 `restore_voice_input_tool` / `set_voice_hold_hotkey` 同一条链路：
@@ -6383,6 +6412,7 @@ pub fn run() {
         save_onboarding_step,
         restart_onboarding,
         complete_onboarding,
+        skip_onboarding,
         stage_onboarding_voice_binding,
         get_theme_preference,
         set_theme_preference,
@@ -6560,6 +6590,7 @@ pub fn run() {
         save_onboarding_step,
         restart_onboarding,
         complete_onboarding,
+        skip_onboarding,
         stage_onboarding_voice_binding,
         get_theme_preference,
         set_theme_preference,

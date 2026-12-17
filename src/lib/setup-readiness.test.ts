@@ -72,4 +72,24 @@ describe("setup readiness notices", () => {
     const main = buildSetupNotice({ ...base, rebootRequired: true }, "main");
     expect(main?.actionLabel).toBe("打开官方下载页");
   });
+
+  it("所有待重启提示都说明用开始菜单里的「重启」，不要选「关机」", () => {
+    const notices = [
+      buildSetupNotice({ ...base, rebootRequired: true }, "onboarding"),
+      buildSetupNotice({ ...base, rebootRequired: true }, "main"),
+      buildSetupNotice(
+        { ...base, rebootRequired: true, vbCableServiceInstalled: true },
+        "onboarding",
+      ),
+      buildSetupNotice(
+        { ...base, rebootRequired: true, vbCableServiceInstalled: true, vbCableEndpointPresent: true },
+        "main",
+      ),
+      buildSetupNotice(base, "onboarding"),
+      buildSetupNotice({ ...base, vbCableServiceInstalled: true }, "onboarding"),
+    ];
+    for (const notice of notices) {
+      expect(notice?.body).toContain("（用开始菜单里的「重启」，不要选「关机」）");
+    }
+  });
 });

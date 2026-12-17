@@ -130,6 +130,8 @@ pub struct OnboardingState {
     pub completed_version: u32,
     pub step: OnboardingStep,
     pub migration_version: u32,
+    /// 设置页「重新运行向导」进入的向导（此前已走过当前流程版本）：允许用户跳过。
+    pub allow_skip: bool,
     /// 未提交的 staged 语音绑定；None = 没有进行中的事务。
     pub staged: Option<OnboardingStagedBinding>,
 }
@@ -141,19 +143,23 @@ impl Default for OnboardingState {
             completed_version: 0,
             step: OnboardingStep::Welcome,
             migration_version: CURRENT_MIGRATION_VERSION,
+            allow_skip: false,
             staged: None,
         }
     }
 }
 
 impl OnboardingState {
-    /// 读入归一化：0 版本号补齐为当前版本；其余字段保持原意。
+    /// 读入归一化：0 版本号补齐为当前版本；已完成状态下清掉过期的允许跳过标记。
     pub fn normalized(mut self) -> Self {
         if self.flow_version == 0 {
             self.flow_version = CURRENT_FLOW_VERSION;
         }
         if self.migration_version == 0 {
             self.migration_version = CURRENT_MIGRATION_VERSION;
+        }
+        if self.completed_version >= self.flow_version {
+            self.allow_skip = false;
         }
         self
     }
@@ -169,6 +175,7 @@ impl OnboardingState {
             completed_version: self.completed_version,
             step: self.step.as_str(),
             is_active: self.is_active(),
+            allow_skip: self.allow_skip,
         }
     }
 }
@@ -181,6 +188,7 @@ pub struct OnboardingStateView {
     pub completed_version: u32,
     pub step: &'static str,
     pub is_active: bool,
+    pub allow_skip: bool,
 }
 
 /// 无状态文件时的初次判定：有任何旧安装证据即为老用户，直接标记完成。
@@ -270,6 +278,22 @@ mod tests {
         .unwrap();
         assert_eq!(decoded.step, OnboardingStep::Welcome);
         assert!(decoded.is_active());
+    }
+
+    #[test]
+    fn allow_skip_only_lives_while_active() {
+        let mut state = resolve_initial_state(false);
+        state.allow_skip = true;
+        assert!(state.view().allow_skip);
+        assert!(serde_json::to_string(&state.view())
+            .unwrap()
+            .contains("\"allowSkip\":true"));
+
+        // 已完成状态下过期的允许跳过标记一律读掉。
+        state.completed_version = CURRENT_FLOW_VERSION;
+        let normalized = state.normalized();
+        assert!(!normalized.allow_skip);
+        assert!(!normalized.view().allow_skip);
     }
 
     #[test]

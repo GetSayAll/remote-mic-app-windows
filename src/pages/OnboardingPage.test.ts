@@ -77,6 +77,7 @@ const mocks = vi.hoisted(() => ({
   stageOnboardingVoiceBinding: vi.fn(),
   setMappingSuspension: vi.fn(),
   completeOnboarding: vi.fn(),
+  skipOnboarding: vi.fn(),
   getRuntimeSnapshot: vi.fn(),
   openLogDirectory: vi.fn(),
   beginKeyObservation: vi.fn(),
@@ -132,6 +133,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     stageOnboardingVoiceBinding: mocks.stageOnboardingVoiceBinding,
     setMappingSuspension: mocks.setMappingSuspension,
     completeOnboarding: mocks.completeOnboarding,
+    skipOnboarding: mocks.skipOnboarding,
     getRuntimeSnapshot: mocks.getRuntimeSnapshot,
     openLogDirectory: mocks.openLogDirectory,
     beginKeyObservation: mocks.beginKeyObservation,
@@ -144,6 +146,7 @@ const activeState = (step: string) => ({
   completedVersion: 0,
   step,
   isActive: true,
+  allowSkip: false,
 });
 
 function runtimeWith(
@@ -334,6 +337,7 @@ function resetWizardMocks(): void {
     mocks.stageOnboardingVoiceBinding.mockReset();
     mocks.setMappingSuspension.mockReset();
     mocks.completeOnboarding.mockReset();
+    mocks.skipOnboarding.mockReset();
     mocks.getRuntimeSnapshot.mockReset();
     mocks.openLogDirectory.mockReset();
     mocks.beginKeyObservation.mockReset();
@@ -395,6 +399,13 @@ function resetWizardMocks(): void {
     mocks.stageOnboardingVoiceBinding.mockImplementation(async () => activeState("voice_tool"));
     mocks.setMappingSuspension.mockResolvedValue(true);
     mocks.completeOnboarding.mockImplementation(async () => activeState("complete"));
+    mocks.skipOnboarding.mockImplementation(async () => ({
+      flowVersion: 1,
+      completedVersion: 1,
+      step: "welcome",
+      isActive: false,
+      allowSkip: false,
+    }));
     mocks.getRuntimeSnapshot.mockImplementation(async () => runtimeWith());
     mocks.openLogDirectory.mockResolvedValue("C:\\Logs");
     let observationId = 0;
@@ -443,6 +454,72 @@ describe("Onboarding wizard shell", () => {
     expect(onboardingEvents("step_entered").some((p) => p.step === "remote")).toBe(true);
   });
 
+  it("设置页重新运行向导（allowSkip）：可跳过并直接回到主界面", async () => {
+    mocks.getOnboardingState.mockResolvedValue({ ...activeState("remote"), allowSkip: true });
+    const wrapper = await mountWizard(runtimeWith());
+
+    const skip = wrapper.findAll("button").find((node) => node.text().includes("跳过向导"));
+    expect(skip).toBeTruthy();
+    await skip!.trigger("click");
+    await flushPromises();
+
+    expect(mocks.skipOnboarding).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("completed")).toHaveLength(1);
+    expect(
+      onboardingEvents("navigation").some((p) => p.reason === "user_skip" && p.step === "remote"),
+    ).toBe(true);
+    expect(onboardingEvents("completed").some((p) => p.reason === "wizard_skipped")).toBe(true);
+  });
+
+  it("跳过向导失败：留在向导并提示重试", async () => {
+    mocks.getOnboardingState.mockResolvedValue({ ...activeState("remote"), allowSkip: true });
+    mocks.skipOnboarding.mockRejectedValueOnce(new Error("ipc failed"));
+    const wrapper = await mountWizard(runtimeWith());
+
+    const skip = wrapper.findAll("button").find((node) => node.text().includes("跳过向导"));
+    await skip!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.emitted("completed")).toBeUndefined();
+    expect(wrapper.text()).toContain("跳过向导失败，请重试。");
+    expect(
+      onboardingEvents("completed").some((p) => p.reason === "skip_save_failed"),
+    ).toBe(true);
+  });
+
+  it("未重启时的较长门禁提示允许换行（最小窗口下不越界裁字）", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: true,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: true,
+    });
+    const wrapper = await mountWizard(
+      runtimeWith({ connectionPhase: "ready", bleVoiceReady: true, rawInputPhase: "awaiting" }),
+    );
+    await flushPromises();
+
+    const hint = wrapper.find(".onboarding-block-hint");
+    expect(hint.text()).toContain("不要选「关机」");
+    expect(hint.classes()).toContain("onboarding-block-hint--wrap");
+  });
+
+  it("全新安装（未走过向导）：不显示跳过入口", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
+    const wrapper = await mountWizard(runtimeWith());
+
+    expect(wrapper.text()).not.toContain("跳过向导");
+  });
+
+  it("向导顶部显示图标 + 当前版本号", async () => {
+    const wrapper = await mountWizard(runtimeWith());
+
+    const version = wrapper.find(".onboarding-version");
+    expect(version.text()).toBe("0.6.0");
+    expect(version.find(".onboarding-version-logo").exists()).toBe(true);
+    expect(version.attributes("aria-label")).toBe("版本 0.6.0");
+  });
+
   it("首次安装未重启：顶部联合提示先装 VB-CABLE，再只重启一次", async () => {
     mocks.getSetupRequirements.mockResolvedValueOnce({
       rebootRequired: true,
@@ -456,6 +533,7 @@ describe("Onboarding wizard shell", () => {
     expect(notice.text()).toContain("先把语音和按键一起准备好");
     expect(notice.text()).toContain("先安装 VB-CABLE");
     expect(notice.text()).toContain("只需要重启这一次");
+    expect(notice.text()).toContain("用开始菜单里的「重启」，不要选「关机」");
     expect(notice.find(".setup-notice-action").text()).toContain("打开 VB-CABLE 下载页");
   });
 
@@ -1134,6 +1212,7 @@ describe("Onboarding wizard shell", () => {
     expect(wrapper.text()).toContain("重启一次电脑后，语音设备就会出现在列表里");
     expect(wrapper.text()).not.toContain("打开官方下载页");
     expect(wrapper.text()).toContain("重启一次电脑后再继续。");
+    expect(wrapper.text()).toContain("用开始菜单里的「重启」，不要选「关机」");
   });
 
   it("auto-selects the only recommended endpoint and unlocks the audio gate when ready", async () => {

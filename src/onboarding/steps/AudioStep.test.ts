@@ -28,6 +28,7 @@ describe("AudioStep 安装/待重启文案", () => {
     });
     expect(wrapper.text()).toContain("VB-CABLE 已经装好");
     expect(wrapper.text()).toContain("重启一次电脑后，语音设备就会出现在列表里");
+    expect(wrapper.text()).toContain("用开始菜单里的「重启」，不要选「关机」");
     expect(wrapper.text()).not.toContain("打开官方下载页");
     expect(wrapper.text()).toContain("重新检测");
     wrapper.unmount();

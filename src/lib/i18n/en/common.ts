@@ -37,10 +37,10 @@ export default {
   "无线麦已更新": "SayAll Updated",
   "已成功更新到版本 {version}。": "Successfully updated to version {version}.",
   // 覆盖升级/应用内升级后的按键待重启全局横幅（2026-12-10）。
-  "如果还要用语音输入，请先安装 VB-CABLE，装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前遥控器按键暂时不能用。":
-    "If you also use voice input, install VB-CABLE first, then restart the computer once. Voice and the remote buttons will both be ready after that single restart. The remote buttons will not work until you restart.",
-  "已打开官方下载页；安装完成后重启一次电脑":
-    "The official download page is open. Restart the computer once after installation.",
+  "如果还要用语音输入，请先安装 VB-CABLE，装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前遥控器按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）":
+    "If you also use voice input, install VB-CABLE first, then restart the computer once. Voice and the remote buttons will both be ready after that single restart. The remote buttons will not work until you restart. (Use Restart in the Start menu; do not choose Shut down.)",
+  "已打开官方下载页；安装完成后重启一次电脑（用开始菜单里的「重启」，不要选「关机」）":
+    "The official download page is open. Restart the computer once after installation. (Use Restart in the Start menu; do not choose Shut down.)",
   "VB-CABLE 已经装好": "VB-CABLE is installed",
   // 应用选择器（单一选择）
   "选择应用": "Choose App",

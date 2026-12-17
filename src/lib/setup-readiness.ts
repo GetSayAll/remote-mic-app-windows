@@ -45,8 +45,8 @@ export function buildSetupNotice(
         title: "先把语音和按键一起准备好",
         body:
           surface === "onboarding"
-            ? "这台电脑还没有安装 VB-CABLE。请先安装 VB-CABLE（需要管理员权限），装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前遥控器按键暂时不能用。"
-            : "如果还要用语音输入，请先安装 VB-CABLE，装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前遥控器按键暂时不能用。",
+            ? "这台电脑还没有安装 VB-CABLE。请先安装 VB-CABLE（需要管理员权限），装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前遥控器按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）"
+            : "如果还要用语音输入，请先安装 VB-CABLE，装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前遥控器按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）",
         actionLabel: DOWNLOAD_LABEL[surface],
       };
     }
@@ -55,7 +55,7 @@ export function buildSetupNotice(
         kind: "reboot-vb-pending",
         title: "重启一次就能用了",
         body:
-          "VB-CABLE 已经装好。重启一次电脑后，语音设备和遥控器按键都会生效；重启前遥控器按键暂时不能用。",
+          "VB-CABLE 已经装好。重启一次电脑后，语音设备和遥控器按键都会生效；重启前遥控器按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）",
         actionLabel: null,
       };
     }
@@ -63,7 +63,7 @@ export function buildSetupNotice(
       kind: "reboot-only",
       title: "遥控器按键需要重启一次",
       body:
-        "重启一次电脑后，遥控器按键就能用；重启前按键暂时不能用，语音不受影响。",
+        "重启一次电脑后，遥控器按键就能用；重启前按键暂时不能用，语音不受影响。（用开始菜单里的「重启」，不要选「关机」）",
       actionLabel: null,
     };
   }
@@ -76,7 +76,7 @@ export function buildSetupNotice(
       kind: "vb-missing",
       title: "还差语音设备",
       body:
-        "这台电脑还没有安装 VB-CABLE。先安装 VB-CABLE（需要管理员权限），装好后重启一次电脑，再回来点「重新检测」。",
+        "这台电脑还没有安装 VB-CABLE。先安装 VB-CABLE（需要管理员权限），装好后重启一次电脑，再回来点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）",
       actionLabel: DOWNLOAD_LABEL.onboarding,
     };
   }
@@ -84,7 +84,7 @@ export function buildSetupNotice(
     return {
       kind: "vb-pending",
       title: "语音设备需要重启一次",
-      body: "VB-CABLE 已经装好；重启一次电脑后语音设备就会出现在列表里。",
+      body: "VB-CABLE 已经装好；重启一次电脑后语音设备就会出现在列表里。（用开始菜单里的「重启」，不要选「关机」）",
       actionLabel: null,
     };
   }
