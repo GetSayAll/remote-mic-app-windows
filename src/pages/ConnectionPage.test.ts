@@ -1453,6 +1453,52 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
+  it("discards a completed draft when the window loses focus before saving", async () => {
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: false });
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
+    await settleVoiceCapture();
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("录入结果：右 Alt + D");
+
+    window.dispatchEvent(new Event("blur"));
+    await flushPromises();
+
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.text()).toContain("窗口失去焦点，已取消录入");
+    wrapper.unmount();
+  });
+
+  it("ignores a late capture-start failure after the editor was cancelled", async () => {
+    const startGate: { reject: ((error: Error) => void) | null } = { reject: null };
+    mocks.startShortcutCapture.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          startGate.reject = reject;
+        }),
+    );
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    await editorButton(wrapper, "取消")!.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.text()).toContain("已取消录入");
+
+    startGate.reject?.(new Error("late start failure"));
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("已取消录入");
+    expect(wrapper.text()).not.toContain("操作没有完成，请稍后重试。");
+    wrapper.unmount();
+  });
+
   it("cancels a recording on tool switch without saving", async () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
@@ -1632,6 +1678,50 @@ describe("VB-CABLE first-launch guidance", () => {
 
     await confirmHotkeySave(wrapper);
     expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledTimes(2);
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt + D");
+    wrapper.unmount();
+  });
+
+  it("blocks switching input tools while a shortcut save is in flight", async () => {
+    const gate: { release: (() => void) | null } = { release: null };
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: false });
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
+    await settleVoiceCapture();
+
+    mocks.saveOtherVoiceShortcut.mockImplementationOnce(
+      (hotkey: unknown) =>
+        new Promise((resolve) => {
+          gate.release = () => resolve(hotkey);
+        }),
+    );
+    await editorButton(wrapper, "保存")!.trigger("click");
+    await flushPromises();
+
+    // 保存已经发出，失焦不得取消或覆盖正在进行的保存。
+    window.dispatchEvent(new Event("blur"));
+    await flushPromises();
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("窗口失去焦点");
+
+    const vokieCard = wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Vokie"))!;
+    expect(vokieCard.attributes("disabled")).toBeDefined();
+    const toolSwitchCalls = mocks.setVoiceInputTool.mock.calls.length;
+    await vokieCard.trigger("click");
+    await flushPromises();
+    expect(mocks.setVoiceInputTool).toHaveBeenCalledTimes(toolSwitchCalls);
+    expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
+
+    gate.release?.();
+    await flushPromises();
     expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
     expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt + D");
     wrapper.unmount();

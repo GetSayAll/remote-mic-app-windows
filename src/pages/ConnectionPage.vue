@@ -344,7 +344,7 @@ function toolChordPill(tool: VoiceInputTool): { ok: boolean; label: string } {
  * 并把工具选择持久化（决定下次进页展示哪套引导与开关）。
  */
 async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
-  if (savingVoiceInputTool.value) return;
+  if (savingVoiceInputTool.value || savingVoiceHotkey.value) return;
   if (hotkeyEditorOpen.value || capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
     await cancelHotkeyEditor(t("已切换输入工具，已取消录入"));
   }
@@ -849,6 +849,7 @@ async function beginVoiceHotkeyCapture(): Promise<void> {
       void finishVoiceHotkeyCapture(t("录入已超时，请重新录入"));
     }, 15_000);
   } catch (error) {
+    if (unmounted || requestId !== voiceCaptureRequestId) return;
     voiceHotkeyMessage.value = actionErrorText("start_shortcut_capture", error);
     if (hotkeyEditorOpen.value && hotkeyEditorMode.value === "record") closeHotkeyEditor();
   } finally {
@@ -977,6 +978,14 @@ async function acceptVoiceCaptureEdge(edge: ShortcutCaptureEdge): Promise<void> 
 function handleVoiceCaptureBlur(): void {
   if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
     void finishVoiceHotkeyCapture(t("窗口失去焦点，已取消录入"));
+    return;
+  }
+  if (
+    !savingVoiceHotkey.value &&
+    hotkeyEditorOpen.value &&
+    hotkeyEditorMode.value === "record"
+  ) {
+    void cancelHotkeyEditor(t("窗口失去焦点，已取消录入"));
   }
 }
 
@@ -1913,7 +1922,7 @@ onUnmounted(() => {
               class="tool-card"
               :class="{ selected: voiceInputTool === card.id }"
               type="button"
-              :disabled="savingVoiceInputTool"
+              :disabled="savingVoiceInputTool || savingVoiceHotkey"
               @click="selectVoiceInputTool(card.id)"
             >
               <span class="radio" aria-hidden="true"></span>

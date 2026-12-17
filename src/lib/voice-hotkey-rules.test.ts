@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  VOICE_HOTKEY_NORMAL_KEYS,
   manualKeysFromChord,
   orderManualVoiceHotkeyKeys,
   validateVoiceHotkeyKeys,
@@ -54,5 +55,10 @@ describe("manual voice hotkey ordering", () => {
       "a",
     ]);
     expect(manualKeysFromChord(["volume_up"])).toEqual([]);
+  });
+
+  it("includes numpad keys in the manual key picker", () => {
+    expect(VOICE_HOTKEY_NORMAL_KEYS).toContain("numpad_add");
+    expect(VOICE_HOTKEY_NORMAL_KEYS).toContain("numpad_divide");
   });
 });

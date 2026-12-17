@@ -964,6 +964,8 @@ impl SettingsStore {
         self.save_voice_hold_hotkey_unlocked(hotkey)
     }
 
+    /// 旧版「修改快捷键」可能保存过单字母等宽松组合；通用保存保持基础校验，
+    /// 以免升级后恢复旧配置时被拒绝。新「其他工具」自定义入口走严格校验。
     fn save_voice_hold_hotkey_unlocked(
         &self,
         hotkey: Option<KeyChord>,
@@ -2299,6 +2301,32 @@ mod tests {
         assert!(store.save_other_voice_shortcut(Some(invalid)).is_err());
         assert_eq!(store.load_voice_hold_hotkey().unwrap(), None);
         assert_eq!(store.load_other_voice_hotkey().unwrap(), Some(Vec::new()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn other_voice_shortcut_rolls_back_active_hotkey_when_memory_write_fails() {
+        let base = std::env::temp_dir().join(format!(
+            "sayall-other-shortcut-rollback-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let store = SettingsStore::new(base.join("settings.json"));
+        let original = KeyChord {
+            keys: vec![KeyCode::RightAlt],
+        };
+        store
+            .save_other_voice_shortcut(Some(original.clone()))
+            .unwrap();
+
+        let other_path = store.other_voice_hotkey_path();
+        std::fs::remove_file(&other_path).unwrap();
+        std::fs::create_dir_all(&other_path).unwrap();
+        let replacement = KeyChord {
+            keys: vec![KeyCode::RightControl],
+        };
+        assert!(store.save_other_voice_shortcut(Some(replacement)).is_err());
+        assert_eq!(store.load_voice_hold_hotkey().unwrap(), Some(original));
         let _ = std::fs::remove_dir_all(&base);
     }
 
