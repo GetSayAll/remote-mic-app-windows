@@ -65,7 +65,7 @@ usage 0x00–0x65：字母、数字、F1–F12、导航、标点、小键盘、�
 ### 残余风险（评审记录）
 
 - **极窄双发窗口**：`unknown` 目标 + 门控存活 + 回声为 0 才升级；若 Shell 确实投递了但钩子宿主恰好错过回声（宿主重连瞬间），会出现一次重复按压。已知未消除，日志可回溯（`result=via_service` 前的 echo 行）。
-- **语音按住期间**：动作请求按 busy 回 `E`（400ms），该次动作丢失但语音不受影响；松开后下一次按键恢复。
+- **语音按住期间**：动作请求按 busy 回 `B`（400ms，链路保持、不重连），该次动作丢失但语音不受影响；松开后下一次按键恢复。
 - **服务不可用**：升级失败只记 `service_err` 并维持现状（老行为），管理员窗口内该次按键无效果。
 - **门控宿主死亡**（罕见错误态）：`unknown` 目标不升级（无法验证回声），管理员窗口按键回落到“死键”现状。
 - **媒体/音量键**：profile 描述符不覆盖（Consumer 页），管理员窗口内仍不可注入。
@@ -87,3 +87,37 @@ usage 0x00–0x65：字母、数字、F1–F12、导航、标点、小键盘、�
 - 真机矩阵（r11 本地包）：普通记事本（应仍走 SendInput + 回声）、提权记事本
   （`via_service` 落字）、Qoder（`via_service`）、任务管理器、锁屏/解锁（原生键）、
   语音按住并行按键（busy 回退）、服务停止（回退现状）。
+
+## 2026-12-17 追加：语音快捷键 / 组合动作 / 其余注入路径补齐
+
+客户反馈「打开任务管理器时遥控器没法用」（1.9.95 诊断包 + 本机复现确认）：
+管理员窗口在前台时 UIPI 静默丢弃 medium 的 `SendInput`，而上一批只兜底了
+`ButtonAction::Shortcut` 与 `Disabled` 回注。漏掉的路径与本次处理：
+
+| 路径 | 处理 |
+|---|---|
+| 按住说话快捷键（实体遥控器，非单 Alt broker） | 目标 `high/system` 或 `unknown`+门控存活时，按下由服务虚拟 HID **按住**（新 `D/K/U` 帧），释放成对；`voice_attempt path=service_hold`。单 Alt 仍走 `broker_alt`（不变）。 |
+| 组合动作 `send_shortcut` / `system_action` | 复用按键映射短路同款「回声校验 + `via_service`」；日志 `map_macro_step_detail delivery=via_service|service_err`。 |
+| 打开应用聚焦快捷键（`AppShortcut`）与 `select_all` | 同上（`tap_with_service_fallback`）。 |
+| 方向键按住（`directionalHold`）`key_down/key_up` + 补点按 | 按住改走服务虚拟键盘（`SendInputInjector` 持配对句柄），补点按走回声兜底。 |
+| Typeless 点按（遥控器 / 手机） | 目标提权时改走服务 tap，保留 `TYPELESS_TAP_HOLD=120ms`（`route=service_hold`）。 |
+| 手机语音按住 / Typeless | 与服务按住/点按同一路由（`source=phone`）。 |
+| 应用切换器（Alt+Tab） | 左 Alt 由服务虚拟键盘按住；Tab/Shift+Tab/Esc 走新 `M` 帧与基和弦合成后恢复按住（`path=service_hold|service_merged`）。 |
+| 打开应用前的解锁 Alt 对（`with_alt_foreground_unlock`） | 提权前台时改为服务虚拟键盘按住/释放 LeftAlt（`app_launcher foreground_unlock path=service_hold`）。 |
+
+服务端线协议同步扩展：`D mods:1 count:1 usages[…]`（按住）/ `K`（保活，2s）/
+`M mods:1 hold_ms:1 count:1 usages[…]`（按住期间叠加点按）/ `U`（释放）；busy 改为
+`B`（链路保持，供语音按住期间映射动作返回 busy 不打断按住）；按住空闲 10s 无保活、
+断链或锁屏/睡眠（`SessionGate`）均自动释放并归还槽位。
+
+**仍未覆盖（同一 UIPI 根因，需另行处理）**：
+- 鼠标移动/点击/滚轮与 `scroll_region` 滚轮兜底：需要 HIDMaestro 鼠标报告（profile 只有键盘），本批未接；
+- `OkContextClick` / `RecordedPoint` 点击、`AppShortcut` 聚焦后的点击：同上；
+- UIA 聚焦（`AutoComposer`/`RecordedElement`）与 UIA 滚动区域发现：取决于系统对跨完整性 UIA 的裁决，失败时按既有错误路径回报（不改行为）。
+- 音量/媒体键：`sayall-phone-voice` profile 只覆盖 Keyboard/Keypad 0x00–0x65，`usage_unsupported` 维持 SendInput（管理员窗口内仍不可用）。
+
+验证：`cargo test --workspace` 全绿（`sayall-windows` 788 passed）；C# `ProtocolTests` 全绿
+（Tap/Down/Keepalive/Up/Merged、busy、断链、锁屏、协议违规均覆盖）；
+`cargo fmt --all -- --check`、`cargo check -p sayall-windows --tests`、
+`dotnet build`（broker 与 service）通过。真机复测（任务管理器前台语音/宏/Alt+Tab）`deferred`，
+需出新本地测试包后现场确认。

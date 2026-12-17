@@ -236,6 +236,14 @@ echo_delta=0`，无法回答"注入了几个事件、什么形态、打给了哪
   `uipiBlocked` 是**当前连续被拦次数**：映射注入成功一次即清零，提示随下一次成功消失。
 - 该场景下改鼠标/滚动动作同样无效（同一 UIPI 路径）；唯一零改动解法是让目标 App 取消
   「以管理员身份运行」。
+- 2026-12-17 起，管理员窗口前台的以下路径也改走 SYSTEM 服务虚拟键盘（不受 UIPI），
+  各自留有固定字段便于判读：语音按住 `voice_attempt path=service_hold` +
+  `chord_press result=ok path=service_hold ...`（失败回落记 `chord_press result=fallback path=service_hold`）；
+  组合动作 `map_macro_step_detail action=send_shortcut delivery=via_service|service_err`；
+  应用切换器 `app_switcher_inject command=... path=service_hold|service_merged`；
+  Typeless `typeless_tap ... route=service_hold`；方向键按住 `map_directional_hold ... result=via_service`；
+  打开应用解锁 Alt `app_launcher foreground_unlock path=service_hold`。服务端日志对应
+  `inject=hold-down|hold-up|merged|busy|hold-release`。
 
 隐私：只落进程号、类名哈希、完整性级别、布局与错误码；不含窗口标题、可执行文件路径、
 用户名、输入文字或设备身份。

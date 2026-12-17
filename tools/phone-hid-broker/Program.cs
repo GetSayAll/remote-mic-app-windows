@@ -189,9 +189,12 @@ internal static class Program
             if (relayMode)
             {
                 var token = RelayProtocol.ReadToken(tokenFile);
+                // Service form: console lock / logoff / sleep aborts only the in-flight
+                // session (releases the key); the service and the uplink stay alive.
+                var gate = serviceMode ? new SessionGate() : null;
                 // D2 × UIPI（2026-12-13）：动作注入通道与语音中继并行。应用创建
                 // `SayAll.ActionInject.v1.<pid>` 后按 relay.allow 校验属主并反连；
-                // 管理员窗口前台的映射动作经虚拟 HID 提交（不受 UIPI）。
+                // 管理员窗口前台的映射动作/语音快捷键经虚拟 HID 提交（不受 UIPI）。
                 _ = ActionInjection.RunAsync(
                     (request, release) =>
                     {
@@ -209,10 +212,8 @@ internal static class Program
                     token,
                     allowFile,
                     stopping.Token,
-                    Console.WriteLine);
-                // Service form: console lock / logoff / sleep aborts only the in-flight
-                // session (releases the key); the service and the uplink stay alive.
-                var gate = serviceMode ? new SessionGate() : null;
+                    Console.WriteLine,
+                    gate);
                 // Break the ACTIVE uplink on console lock so the holder ends the in-flight
                 // app session as aborted instead of jamming on a muted executor; the auto
                 // loop reconnects right after and the unlock release clears the stuck bar.

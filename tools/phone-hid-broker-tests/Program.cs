@@ -78,8 +78,8 @@ foreach (var (frames, repliesTail, expected) in new[] {
 }
 Console.WriteLine("Relay protocol tests passed");
 
-// D2 × UIPI 动作注入通道（2026-12-13）：请求 = T + mods + hold + count + usages；
-// 成功回 K、busy/违规回 E；提交保持 slot 串行，finally 必须释放。
+// D2 × UIPI 动作注入通道（2026-12-13）：请求 = T/D/M + 字段；成功回 K、
+// busy 回 B（保持链路）、违规回 E；提交保持 slot 串行，finally 必须释放。
 {
     var tap = "T" + "\u0001" + "\u0028" + "\u0001" + "\u0017";
     using var slot = new SemaphoreSlim(1, 1);
@@ -100,7 +100,7 @@ Console.WriteLine("Relay protocol tests passed");
         var touched = false;
         var busyOutcome = await ActionInjection.ServeAsync(io2, busy,
             (_, _) => touched = true, CancellationToken.None, _ => { });
-        if (busyOutcome != "upstream" || io2.Replies != "E" || touched)
+        if (busyOutcome != "upstream" || io2.Replies != "B" || touched)
             throw new Exception("inject busy was not rejected: " + io2.Replies);
     }
 
@@ -141,6 +141,121 @@ Console.WriteLine("Relay protocol tests passed");
             throw new Exception($"inject failure path ack/slot wrong: {failureOutcome} {io5.Replies}");
         if (calls.Count < 2 || calls[0] || !calls[1])
             throw new Exception("inject failure path did not release the key");
+    }
+
+    // 按住（D）/ 保活（K）/ 按住期间的 T（读完负载回 B，不打断按住）/ 释放（U）。
+    {
+        var hDown = "D" + "	" + "" + "";
+        using var hSlot = new SemaphoreSlim(1, 1);
+        using var hIo = new ScriptedStream(hDown + "K" + tap + "U");
+        var hEvents = new List<string>();
+        var hOutcome = await ActionInjection.ServeAsync(hIo, hSlot,
+            (request, release) => hEvents.Add(release
+                ? "up"
+                : $"down:mods=0x{request.Modifiers:X2}:usages={string.Join("+", request.Usages.Select(u => u.ToString("X2")))}:hold={request.HoldMs}"),
+            CancellationToken.None, _ => { });
+        if (hOutcome != "upstream" || hIo.Replies != "KKBK" || hSlot.CurrentCount != 1)
+            throw new Exception($"inject hold outcome: {hOutcome} replies={hIo.Replies}");
+        if (string.Join(",", hEvents) != "down:mods=0x09:usages=17:hold=0,up")
+            throw new Exception("inject hold events: " + string.Join(",", hEvents));
+    }
+
+    // 按住期间断链：finally 必须释放并归还槽位。
+    {
+        var hDown = "D" + "	" + "" + "";
+        using var hSlot = new SemaphoreSlim(1, 1);
+        using var hIo = new ScriptedStream(hDown);
+        var hEvents = new List<bool>();
+        var hOutcome = await ActionInjection.ServeAsync(hIo, hSlot,
+            (_, release) => hEvents.Add(release), CancellationToken.None, _ => { });
+        if (hOutcome != "upstream" || hIo.Replies != "K" || hSlot.CurrentCount != 1)
+            throw new Exception($"inject hold eof: {hOutcome} replies={hIo.Replies}");
+        if (!hEvents.SequenceEqual([false, true]))
+            throw new Exception("inject hold eof did not release");
+    }
+
+    // 槽位被占：按住回 busy（B）且不提交；空闲时的 K/U 幂等回 K。
+    using (var hBusy = new SemaphoreSlim(0, 1))
+    using (var hIo2 = new ScriptedStream("D" + "	" + "" + "")) {
+        var hTouched = false;
+        await ActionInjection.ServeAsync(hIo2, hBusy, (_, _) => hTouched = true,
+            CancellationToken.None, _ => { });
+        if (hIo2.Replies != "B" || hTouched)
+            throw new Exception("inject hold busy: " + hIo2.Replies);
+    }
+    using (var hSlot2 = new SemaphoreSlim(1, 1))
+    using (var hIo3 = new ScriptedStream("UK")) {
+        var hEvents = new List<bool>();
+        await ActionInjection.ServeAsync(hIo3, hSlot2, (_, release) => hEvents.Add(release),
+            CancellationToken.None, _ => { });
+        if (hIo3.Replies != "KK" || hEvents.Count != 0 || hSlot2.CurrentCount != 1)
+            throw new Exception("idle keepalive/release not idempotent: " + hIo3.Replies);
+    }
+
+    // 按住期间再发 D：协议违规回 E 并断开，已按住的键必须释放。
+    {
+        var hDown = "D" + "	" + "" + "";
+        using var hSlot3 = new SemaphoreSlim(1, 1);
+        using var hIo4 = new ScriptedStream(hDown + hDown);
+        var hEvents = new List<bool>();
+        var hOutcome = await ActionInjection.ServeAsync(hIo4, hSlot3,
+            (_, release) => hEvents.Add(release), CancellationToken.None, _ => { });
+        if (hOutcome != "protocol" || hIo4.Replies != "KE" || hSlot3.CurrentCount != 1)
+            throw new Exception($"inject hold violation: {hOutcome} replies={hIo4.Replies}");
+        if (!hEvents.SequenceEqual([false, true]))
+            throw new Exception("inject hold violation did not release");
+    }
+
+    // 锁屏中止按住：释放按键并归还槽位，链路继续。
+    {
+        var hDown = "D" + "	" + "" + "";
+        using var hSlot4 = new SemaphoreSlim(1, 1);
+        var hGate = new SessionGate();
+        var hIo5 = new BlockingStream(hDown);
+        var hEvents = new List<string>();
+        var hRun = ActionInjection.ServeAsync(hIo5, hSlot4,
+            (_, release) => { lock (hEvents) hEvents.Add(release ? "up" : "down"); },
+            CancellationToken.None, _ => { }, hGate);
+        var hDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (true) {
+            lock (hEvents) { if (hEvents.Count >= 1) break; }
+            if (DateTime.UtcNow > hDeadline) throw new Exception("inject hold gate: never engaged");
+            await Task.Delay(20);
+        }
+        hGate.Abort();
+        hDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (true) {
+            lock (hEvents) { if (hEvents.Count >= 2) break; }
+            if (DateTime.UtcNow > hDeadline) throw new Exception("inject hold gate: never released");
+            await Task.Delay(20);
+        }
+        hIo5.Complete();
+        await hRun.WaitAsync(TimeSpan.FromSeconds(6));
+        string hJoined;
+        lock (hEvents) hJoined = string.Join(",", hEvents);
+        if (hJoined != "down,up" || hSlot4.CurrentCount != 1 || hIo5.Replies != "KE")
+            throw new Exception($"inject hold gate outcome: {hJoined} replies={hIo5.Replies}");
+        if (hGate.Token.IsCancellationRequested)
+            throw new Exception("inject hold gate was not re-armed");
+    }
+
+    // 按住期间叠加点按（M 帧，应用切换器 Alt 按住 + Tab）：合成 → 恢复基和弦，
+    // 按住不释放；U 才真正抬起。
+    {
+        var hDown = "D" + "" + " ";
+        var hMerged = "M" + "" + "(" + "" + "+";
+        using var hSlot5 = new SemaphoreSlim(1, 1);
+        using var hIo6 = new ScriptedStream(hDown + hMerged + "U");
+        var hEvents = new List<string>();
+        var hOutcome = await ActionInjection.ServeAsync(hIo6, hSlot5,
+            (request, release) => hEvents.Add(release
+                ? "up"
+                : $"down:mods=0x{request.Modifiers:X2}:usages={string.Join("+", request.Usages.Select(u => u.ToString("X2")))}:hold={request.HoldMs}"),
+            CancellationToken.None, _ => { });
+        if (hOutcome != "upstream" || hIo6.Replies != "KKK" || hSlot5.CurrentCount != 1)
+            throw new Exception($"inject merged outcome: {hOutcome} replies={hIo6.Replies}");
+        if (string.Join(",", hEvents) != "down:mods=0x04:usages=:hold=0,down:mods=0x06:usages=2B:hold=40,down:mods=0x04:usages=:hold=0,up")
+            throw new Exception("inject merged events: " + string.Join(",", hEvents));
     }
     Console.WriteLine("Action injection protocol tests passed");
 }
