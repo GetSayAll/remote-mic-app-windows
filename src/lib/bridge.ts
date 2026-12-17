@@ -23,6 +23,22 @@ export async function openIOSAppStore(): Promise<void> {
   await openUrl(url);
 }
 
+/** Android 下载入口（2026-12-18 对齐 Mac AppLinks.androidDownload：正式蒲公英页面）。 */
+export const ANDROID_DOWNLOAD_URL = "https://www.pgyer.com/sayall-android";
+
+export function androidDownloadUrl(): string {
+  return ANDROID_DOWNLOAD_URL;
+}
+
+export async function openAndroidDownload(): Promise<void> {
+  const url = androidDownloadUrl();
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await openUrl(url);
+}
+
 /**
  * 设置页“问题反馈”的外部入口（2026-10-01 用户指定，2026-10-02 官网地址改为
  * 带 `?from=win` 的来源标记，便于官网区分 Windows 版来客）：官网首页与 Windows

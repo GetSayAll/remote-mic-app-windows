@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { effectiveLanguage } from "./language-state";
 import {
+  ANDROID_DOWNLOAD_URL,
+  androidDownloadUrl,
   approvePhoneRemote,
   clearPhoneRemoteTrustedDevices,
   denyPhoneRemote,
+  openAndroidDownload,
   openIOSAppStore,
   startPhoneRemoteIos,
   startPhoneRemoteWeb,
@@ -52,6 +57,27 @@ describe("phone remote browser preview state", () => {
     await openIOSAppStore();
     expect(open).toHaveBeenCalledWith(
       "https://apps.apple.com/cn/app/sayall/id6797208067",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    open.mockRestore();
+  });
+
+  it("opens the Android download page and keeps it on the opener allowlist", async () => {
+    expect(androidDownloadUrl()).toBe("https://www.pgyer.com/sayall-android");
+    const capabilities = JSON.parse(
+      readFileSync(join(process.cwd(), "src-tauri/capabilities/default.json"), "utf8"),
+    ) as { permissions: Array<string | { identifier?: string; allow?: Array<{ url: string }> }> };
+    const opener = capabilities.permissions.find(
+      (permission): permission is { identifier: string; allow: Array<{ url: string }> } =>
+        typeof permission === "object" && permission.identifier === "opener:allow-open-url",
+    );
+    expect(opener?.allow.map(({ url }) => url)).toContain(ANDROID_DOWNLOAD_URL);
+
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    await openAndroidDownload();
+    expect(open).toHaveBeenCalledWith(
+      "https://www.pgyer.com/sayall-android",
       "_blank",
       "noopener,noreferrer",
     );

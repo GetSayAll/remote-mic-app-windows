@@ -1,5 +1,11 @@
 # TODO
 
+## Android App 共享连接入口（2026-12-18，对齐 Mac PR #1348，真机待验收）
+
+- [x] 连接页「无线麦 SayAll iOS App」合并为「无线麦 SayAll App」并加 `iOS / Android` 平台标识；说明与动态二维码文案改为平台中立（iOS 自动查找这台 Windows 电脑，Android 在“电脑”页选择这台 Windows 电脑，仅按键与触控，暂不支持语音输入）；新增「下载 Android App」（`https://www.pgyer.com/sayall-android`，与 Mac `AppLinks.androidDownload` 一致，已加入 `src-tauri/capabilities/default.json` opener 白名单），「复制链接」改为 iOS / Android 小菜单；等待状态字改为「正在等待 App」；手机批准弹窗正文说明 Android 与不支持语音时的边界。未新增协议、二维码或手机能力。
+- [x] 自动化 `passed`：定向 `vitest`（MobileRemoteSection / phone-remote-bridge / i18n）29 passed；全量 `pnpm test` 857 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。浏览器预览 `passed`（1067×772，中英文 × 浅色/深色，含等待动态二维码夹具）：无横向溢出、英文按钮不截断、复制菜单完整显示。
+- [ ] `deferred`：真实 Android 手机从蒲公英安装、会员门禁、扫描动态二维码或“电脑”页连接、首次批准、按键与触控、取消等待、断网恢复和升级回归；iOS App / 微信小程序语音与下载路径回归。验收手册见 `Testing/WindowsAndroidAppConnection.md`。
+
 ## 应用内一键导出诊断包（2026-12-14，实现完成，随下一版测试包验证）
 
 - [x] 设置页「诊断与日志」新增「导出诊断包」按钮：一键收集最近 3 份应用诊断日志、服务日志白名单（与 `sayall-diag-tool` 同一份）与服务状态（`sc query/qc` 原始输出），平铺打包为桌面 `sayall-diag-<时间戳>.zip`，成功后自动打开所在目录，失败给普通用户可读文案；普通用户权限即可（服务日志目录只读收集），日志仍只留在本机、由用户自行发送。

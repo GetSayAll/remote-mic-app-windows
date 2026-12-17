@@ -1,7 +1,7 @@
 const phoneRemote = {
   "尚未开启": "Not Started",
   "尚未开放": "Not available yet",
-  "正在等待手机": "Waiting for phone",
+  "正在等待 App": "Waiting for app",
   "等待确认": "Waiting for approval",
   "已连接": "Connected",
   "无法连接": "Unable to connect",
@@ -16,18 +16,21 @@ const phoneRemote = {
   "连接失败": "Connection failed",
   "显示二维码": "Show QR Code",
   "无线麦 SayAll 移动端": "SayAll Mobile",
-  "无线麦 SayAll iOS App": "SayAll iOS App",
-  "开启连接后，打开无线麦 SayAll 会优先自动连接，无需扫码。":
-    "Once connected, SayAll opens and connects automatically. No scanning needed.",
+  "无线麦 SayAll App": "SayAll App",
+  "开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑，当前支持按键与触控；找不到时再扫描二维码。":
+    "After connections are enabled, the iOS app finds this Windows computer automatically. In the Android app, choose this Windows computer on the Computers page. Android currently supports buttons and touchpad control. Scan the QR code if it is not found.",
   "打开 App Store": "Open App Store",
+  "下载 Android App": "Download Android App",
   "已复制": "Copied",
   "复制链接": "Copy Link",
-  "iPhone 连接二维码": "iPhone connection QR code",
-  "备用方式：使用 iOS App 扫码连接": "Alternative: scan with the iOS app",
-  "打开 iOS App 会优先自动连接，无需扫码。如果未找到这台电脑，可在 App 的电脑页面点按“扫描二维码”。":
-    "The iOS app connects automatically without scanning. If this computer does not appear, open the computer page in the app and tap Scan QR Code.",
-  "打开 iOS App 会优先自动连接，无需扫码。如果未找到这台 Windows 电脑，可在 App 的设置页面点按“扫描 Windows SayAll App”。":
-    "The iOS app connects automatically without scanning. If this Windows computer does not appear, open Settings in the app and tap Scan Windows SayAll App.",
+  "复制 iOS 下载链接": "Copy iOS Download Link",
+  "复制 Android 下载链接": "Copy Android Download Link",
+  "Android App 当前支持按键与触控，暂不支持语音输入":
+    "The Android app currently supports buttons and touchpad control. Voice input is not yet supported.",
+  "移动 App 连接二维码": "Mobile app connection QR code",
+  "备用方式：使用无线麦 SayAll App 扫码连接": "Alternative: scan with the SayAll app",
+  "iOS 和 Android App 均可扫描此二维码连接这台 Windows 电脑。iOS App 会自动查找这台 Windows 电脑；如果未找到，可在 App 的设置页面点按“扫描 Windows SayAll App”。":
+    "Both the iOS and Android apps can scan this code to connect to this Windows computer. The iOS app also finds this Windows computer automatically; if it does not appear, open Settings in the app and tap Scan Windows SayAll App.",
   "二维码短时有效并会自动更新；停止等待或重新开启后，需要扫描新的二维码。":
     "The QR code is short-lived and refreshes automatically. After you stop waiting or start again, scan the new code.",
   "无线麦 SayAll 微信小程序": "SayAll WeChat Mini Program",
@@ -82,8 +85,8 @@ const phoneRemote = {
   "{count} 台受信任设备": "{count} trusted devices",
   "清除受信任设备": "Clear Trusted Devices",
   "允许“{device}”连接？": "Allow “{device}” to connect?",
-  "这台手机会代替遥控器发送按键和麦克风声音。请确认手机屏幕上的校验码与下方一致。":
-    "This phone will send button presses and microphone audio in place of the remote. Confirm that the verification code on the phone matches the code below.",
+  "这台手机将连接无线麦 SayAll，代替实体遥控器发送按键。App 支持语音时，也可以发送麦克风声音。请确认手机屏幕上的校验码与下方一致。":
+    "This phone will connect to SayAll and send button presses in place of the physical remote. Apps that support voice can also send microphone audio. Confirm that the verification code on the phone matches the code below.",
   "校验码": "Verification code",
   "校验码 {code}": "Verification code {code}",
   "只允许你认识的设备。允许后，下次连接不再弹出确认。":

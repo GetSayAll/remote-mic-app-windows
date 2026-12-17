@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   stopPhoneRemoteWeb: vi.fn(),
   openIOSAppStore: vi.fn(),
   iosAppStoreUrl: vi.fn(() => "https://apps.apple.com/cn/app/sayall/id6797208067"),
+  openAndroidDownload: vi.fn(),
+  androidDownloadUrl: vi.fn(() => "https://www.pgyer.com/sayall-android"),
 }));
 
 vi.mock("../lib/bridge", async (importOriginal) => {
@@ -95,6 +97,68 @@ describe("MobileRemoteSection", () => {
     expect(wrapper.find(".mini-program-dialog").exists()).toBe(false);
   });
 
+  it("merges iOS and Android into one app row with both download entries", async () => {
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+    expect(wrapper.find(".mobile-remote-title h3").text()).toBe("无线麦 SayAll App");
+    expect(wrapper.find(".mobile-platform-badge").text()).toBe("iOS / Android");
+    expect(wrapper.find(".mobile-remote-copy").text()).toContain("iOS App 会自动查找这台 Windows 电脑");
+    expect(wrapper.find(".mobile-remote-copy").text()).toContain(
+      "Android App 可在“电脑”页选择这台 Windows 电脑，当前支持按键与触控",
+    );
+    expect(wrapper.find(".mobile-app-capability").text()).toBe(
+      "Android App 当前支持按键与触控，暂不支持语音输入",
+    );
+    const actionButtons = wrapper.findAll(".mobile-store-actions > button");
+    expect(actionButtons.map((button) => button.text())).toEqual([
+      "打开 App Store",
+      "下载 Android App",
+    ]);
+    await actionButtons[1].trigger("click");
+    expect(mocks.openAndroidDownload).toHaveBeenCalledOnce();
+    expect(wrapper.text()).not.toContain("无线麦 SayAll iOS App");
+  });
+
+  it("copies the iOS or Android download link from the copy menu", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+    const trigger = wrapper.find(".mobile-copy-trigger");
+    expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
+
+    await trigger.trigger("click");
+    expect(trigger.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.find(".mobile-copy-popover").attributes("role")).toBe("menu");
+    expect(wrapper.findAll(".mobile-copy-item").map((item) => item.text())).toEqual([
+      "复制 iOS 下载链接",
+      "复制 Android 下载链接",
+    ]);
+    await wrapper.findAll(".mobile-copy-item")[1].trigger("click");
+    await flushPromises();
+    expect(writeText).toHaveBeenCalledWith("https://www.pgyer.com/sayall-android");
+    expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
+    expect(wrapper.find(".mobile-copy-trigger").text()).toBe("已复制");
+
+    await wrapper.find(".mobile-copy-trigger").trigger("click");
+    await wrapper.findAll(".mobile-copy-item")[0].trigger("click");
+    await flushPromises();
+    expect(writeText).toHaveBeenLastCalledWith(
+      "https://apps.apple.com/cn/app/sayall/id6797208067",
+    );
+
+    await wrapper.find(".mobile-copy-trigger").trigger("click");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
+
+    await wrapper.find(".mobile-copy-trigger").trigger("click");
+    document.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
+  });
+
   it("shows the iOS QR only after connecting and hides it after cancelling", async () => {
     const waiting = snapshot({
       ios: {
@@ -114,9 +178,12 @@ describe("MobileRemoteSection", () => {
     await flushPromises();
 
     expect(wrapper.find(".mobile-qr-frame img").attributes("src")).toContain("data:image/png");
+    expect(wrapper.find(".mobile-qr-frame img").attributes("alt")).toBe("移动 App 连接二维码");
+    expect(wrapper.find(".mobile-qr-heading").text()).toContain("备用方式：使用无线麦 SayAll App 扫码连接");
+    expect(wrapper.find(".mobile-qr-copy").text()).toContain("iOS 和 Android App 均可扫描此二维码");
     expect(wrapper.find(".mobile-qr-copy").text()).toContain("App 的设置页面");
     expect(wrapper.find(".mobile-qr-copy").text()).toContain("Windows SayAll App");
-    expect(wrapper.text()).toContain("正在等待手机");
+    expect(wrapper.text()).toContain("正在等待 App");
 
     await wrapper.findAll(".mobile-action")[0].trigger("click");
     await flushPromises();
@@ -150,7 +217,7 @@ describe("MobileRemoteSection", () => {
       const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
       await wrapper.findAll(".mobile-action")[0].trigger("click");
       await flushPromises();
-      expect(wrapper.text()).toContain("正在等待手机");
+      expect(wrapper.text()).toContain("正在等待 App");
 
       await vi.advanceTimersByTimeAsync(260);
       await flushPromises();
@@ -293,6 +360,9 @@ describe("MobileRemoteSection", () => {
       },
     });
     expect(wrapper.text()).toContain("允许“Andy 的 iPhone”连接？");
+    expect(wrapper.find(".mobile-modal").text()).toContain(
+      "这台手机将连接无线麦 SayAll，代替实体遥控器发送按键。App 支持语音时，也可以发送麦克风声音。",
+    );
     expect(wrapper.text()).toContain("42");
     const allow = wrapper.findAll(".mobile-modal button").find((button) =>
       button.text().includes("允许连接"),
