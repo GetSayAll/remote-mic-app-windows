@@ -3815,7 +3815,7 @@ fn handle_control(
             send_input.release_stuck_f5();
             std::thread::sleep(Duration::from_millis(20));
             // 按住说话快捷键：实体语音（其他工具 + 单 Alt）走设备级虚拟键盘（broker）；
-            // 其他工具的快捷键走下方 SendInput / Typeless 既有路径。
+            // 其余多键快捷键普通前台走 SendInput，管理员窗口前台改走 SYSTEM 服务按住。
             let attempt_tool = *lock(voice_input_tool);
             let typeless_tool = is_typeless_tool(attempt_tool);
             let attempt_hotkey = lock(voice_hold_hotkey).clone();

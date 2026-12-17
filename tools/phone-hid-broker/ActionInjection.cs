@@ -13,6 +13,7 @@ using System.Runtime.Versioning;
 // 线协议（字节流）：
 //   App → 服务：T mods:1 hold_ms:1 count:1 usages[count]:1   （点按）
 //               D mods:1 count:1 usages[count]:1             （按住，直到 U）
+//               M mods:1 hold_ms:1 count:1 usages[count]:1   （按住期间叠加点按）
 //               K                                            （按住保活）
 //               U                                            （释放按住）
 //   服务 → App：K（成功）、B（busy：槽位被占用，链路保持）、E（失败/违规，断开）

@@ -446,12 +446,17 @@ pub fn hold_chord(chord: &KeyChord) -> Result<ServiceHold, &'static str> {
     };
     let (ready, ready_wait) = mpsc::sync_channel(1);
     let (stop, stop_wait) = mpsc::channel();
+    struct HoldClaimGuard;
+    impl Drop for HoldClaimGuard {
+        fn drop(&mut self) {
+            HOLD_TAKEN.store(false, Ordering::SeqCst);
+        }
+    }
     let worker = match thread::Builder::new()
         .name("service-hold".into())
         .spawn(move || {
-            let outcome = hold_worker(sender, request, ready, stop_wait);
-            HOLD_TAKEN.store(false, Ordering::SeqCst);
-            outcome
+            let _claim = HoldClaimGuard;
+            hold_worker(sender, request, ready, stop_wait)
         }) {
         Ok(worker) => worker,
         Err(_) => {
@@ -526,17 +531,13 @@ fn hold_worker(
         let _ = hold_exchange(&sender, |reply| Wire::HoldRelease { reply });
         return Err("relay_caller_dropped");
     }
-    loop {
-        match stop_wait.recv_timeout(HOLD_KEEPALIVE_INTERVAL) {
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if hold_exchange(&sender, |reply| Wire::HoldKeepalive { reply }).is_err() {
-                    // 保活失败：链路多半已断，尽力补发释放后退出；服务端另有
-                    // 断链/10s 无保活释放兜底。
-                    let _ = hold_exchange(&sender, |reply| Wire::HoldRelease { reply });
-                    return Err("relay_keepalive_failed");
-                }
-            }
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+    while let Err(mpsc::RecvTimeoutError::Timeout) = stop_wait.recv_timeout(HOLD_KEEPALIVE_INTERVAL)
+    {
+        if hold_exchange(&sender, |reply| Wire::HoldKeepalive { reply }).is_err() {
+            // 保活失败：链路多半已断，尽力补发释放后退出；服务端另有
+            // 断链/10s 无保活释放兜底。
+            let _ = hold_exchange(&sender, |reply| Wire::HoldRelease { reply });
+            return Err("relay_keepalive_failed");
         }
     }
     hold_exchange(&sender, |reply| Wire::HoldRelease { reply })
