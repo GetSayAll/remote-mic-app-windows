@@ -251,17 +251,16 @@ pub struct MembershipAlipayPurchase {
 
 /// 宿主访问会员功能的唯一接口。
 ///
-/// 线程约定：`snapshot()` 会被主线程按秒调用，**必须立刻返回**；其余方法都会走
-/// 网络，`on_foreground()` 由窗口事件在主线程触发，因此实现**必须把阻塞工作放到
-/// 别的线程**，不得在调用线程上等待 I/O。
+/// 线程约定：`snapshot()` 会被主线程按秒调用，**必须立刻返回**；其余会走网络
+/// 的方法由宿主放到阻塞线程调用，实现不得在调用线程上等待 I/O。
 pub trait MembershipRuntime: std::fmt::Debug + Send + Sync {
     /// 读取当前摘要。必须是非阻塞的：界面按秒轮询调用。
     fn snapshot(&self) -> MembershipSnapshot;
 
-    /// 主动刷新（进入前台、用户点刷新）。失败返回稳定错误码。
+    /// 主动刷新（用户手动刷新）。失败返回稳定错误码。
     fn refresh(&self) -> Result<MembershipSnapshot, MembershipError>;
 
-    /// 被动刷新（自动读取：支付成功后的跟进）。
+    /// 被动刷新（自动读取：进入会员页、支付成功后的跟进）。
     ///
     /// 与 [`Self::refresh`] 相同，但沿用服务端的 NowPay 访问缓存：产品基线
     /// 规定只有用户手动刷新才触发强制对账。默认实现退回主动刷新，未升级的
@@ -270,10 +269,11 @@ pub trait MembershipRuntime: std::fmt::Debug + Send + Sync {
         self.refresh()
     }
 
-    /// 进入会员页的自动读取（Mac 7 天租约机制）。
+    /// 进入会员页自动读取的兼容入口。
     ///
-    /// 已验签租约仍有效时不联网，直接返回宿主缓存；只有到期续期或发现窗口
-    /// 才走被动刷新。默认实现退回被动刷新，旧私有组件保持原来的进页读取行为。
+    /// 与 Mac 一致，进入会员页实时读取权益且不触发 NowPay 强制对账，等同
+    /// [`Self::refresh_passive`]。会员页现已直接调用 `refresh_membership_passive`，
+    /// 保留本方法给旧页面与旧私有组件兼容。
     fn refresh_if_due(&self) -> Result<MembershipSnapshot, MembershipError> {
         self.refresh_passive()
     }
@@ -387,7 +387,8 @@ pub trait MembershipRuntime: std::fmt::Debug + Send + Sync {
         Err(MembershipError::new("membership_unavailable"))
     }
 
-    /// 主窗口重新获得焦点。默认不做事。
+    /// 已停用：与 Mac 一致，窗口回焦不再刷新会员。保留空方法兼容旧私有组件，
+    /// 宿主不再调用。
     fn on_foreground(&self) {}
 
     /// 应用退出前释放后台任务（网络、凭据刷新、轮询）。
@@ -512,10 +513,48 @@ mod tests {
 
     #[test]
     fn lifecycle_hooks_are_optional() {
-        // 默认实现必须是 no-op：公开构建没有任何后台任务可释放。
+        // 默认实现必须是 no-op：on_foreground 已停用（保留兼容），公开构建
+        // 没有任何后台任务可释放。
         let runtime = UnavailableMembershipRuntime;
         runtime.on_foreground();
         runtime.shutdown();
+    }
+
+    #[derive(Debug)]
+    struct PassiveRefreshRuntime {
+        active: std::sync::atomic::AtomicUsize,
+        passive: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MembershipRuntime for PassiveRefreshRuntime {
+        fn snapshot(&self) -> MembershipSnapshot {
+            MembershipSnapshot::unavailable()
+        }
+
+        fn refresh(&self) -> Result<MembershipSnapshot, MembershipError> {
+            self.active
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(MembershipSnapshot::unavailable())
+        }
+
+        fn refresh_passive(&self) -> Result<MembershipSnapshot, MembershipError> {
+            self.passive
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(MembershipSnapshot::unavailable())
+        }
+    }
+
+    #[test]
+    fn the_due_page_entry_entrypoint_uses_the_passive_refresh() {
+        // 兼容命令 refresh_membership_if_due 与会员页现在的自动读取一致：
+        // 实时读取权益但不带 NowPay 强制校验头。
+        let runtime = PassiveRefreshRuntime {
+            active: std::sync::atomic::AtomicUsize::new(0),
+            passive: std::sync::atomic::AtomicUsize::new(0),
+        };
+        runtime.refresh_if_due().expect("due read");
+        assert_eq!(runtime.passive.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(runtime.active.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]
