@@ -70,7 +70,7 @@
 
 1. 在 Android 连接后检查 Windows 连接页与批准弹窗。预期：只说明按键与触控，不出现 Android 语音已可用、按住说话或语音测试通过等暗示。
 2. 检查 iOS/Android 共用批准弹窗正文：“这台手机将连接无线麦 SayAll，代替实体遥控器发送按键。App 支持语音时，也可以发送麦克风声音。请确认手机屏幕上的校验码与下方一致。”
-3. 只使用 Android 检查手机麦克风提示。预期：不得宣称 Android 可以完成语音说话。
+3. 只使用 Android 检查手机麦克风提示。预期：提示文案已限定为 iPhone（「iPhone 麦克风已就绪…」），不得出现面向 Android 的语音可用承诺。
 4. 使用 iOS App 完成原有按键、语音开始、首字、尾音、停止与文字上屏回归。
 
 预期：下载入口不等于语音能力。Android 可以证明按键与触控，但不能作为语音或 iOS 回归的证据。
@@ -101,6 +101,6 @@
 
 2026-12-18：
 
-- 自动化 `passed`：`pnpm exec vitest run src/components/MobileRemoteSection.test.ts src/lib/phone-remote-bridge.test.ts src/lib/i18n.test.ts` 29 passed；全量 `pnpm test` 857 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。
+- 自动化 `passed`：`pnpm exec vitest run src/components/MobileRemoteSection.test.ts src/lib/phone-remote-bridge.test.ts src/lib/i18n.test.ts` 30 passed；全量 `pnpm test` 858 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。
 - 浏览器预览 `passed`（vite 127.0.0.1:5199 + 无头 Chrome CDP，视口 `1067 × 772`，中文/英文 × 浅色/深色，含等待动态二维码状态）：三枚操作为 `打开 App Store` 102px / `下载 Android App` 117px / `复制链接` 70px（英文 107/147/74px），行与卡片 `scrollWidth <= clientWidth`，无横向溢出；复制菜单 `176 × 66px`（英文 `192 × 66px`）完整落在卡片内且未被裁剪；等待态状态字为“正在等待 App / Waiting for app”，二维码面板与能力说明完整显示。等待态使用临时合成二维码夹具，仅证明静态布局，不代表真实扫码。
 - `deferred`：真实 Android 安装、扫码或“电脑”页连接、会员门禁、首次批准、按键、触控、取消等待、断网恢复和升级回归；iOS App / 微信小程序语音与下载路径回归。在完成前不得把本项标记为已验收。

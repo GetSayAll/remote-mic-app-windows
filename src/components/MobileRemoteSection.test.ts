@@ -50,6 +50,18 @@ function snapshot(patch: Partial<PhoneRemoteSnapshot> = {}): PhoneRemoteSnapshot
   };
 }
 
+function stubClipboard(writeText: ReturnType<typeof vi.fn>): () => void {
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  });
+  return () => {
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  };
+}
+
 describe("MobileRemoteSection", () => {
   beforeEach(() => {
     effectiveLanguage.value = "zh-Hans";
@@ -120,43 +132,80 @@ describe("MobileRemoteSection", () => {
 
   it("copies the iOS or Android download link from the copy menu", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
+    const restoreClipboard = stubClipboard(writeText);
+    const wrapper = mount(MobileRemoteSection, {
+      props: { snapshot: snapshot() },
+      attachTo: document.body,
     });
+    try {
+      const trigger = wrapper.find(".mobile-copy-trigger");
+      const popoverId = trigger.attributes("aria-controls");
+      expect(popoverId).toBe("mobile-copy-links");
+      expect(trigger.attributes("aria-expanded")).toBe("false");
+      expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
+
+      await trigger.trigger("click");
+      expect(trigger.attributes("aria-expanded")).toBe("true");
+      expect(wrapper.find(".mobile-copy-popover").attributes("id")).toBe(popoverId);
+      expect(wrapper.findAll(".mobile-copy-item").map((item) => item.text())).toEqual([
+        "复制 iOS 下载链接",
+        "复制 Android 下载链接",
+      ]);
+      await wrapper.findAll(".mobile-copy-item")[1].trigger("click");
+      await flushPromises();
+      expect(writeText).toHaveBeenCalledWith("https://www.pgyer.com/sayall-android");
+      expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
+      expect(wrapper.find(".mobile-copy-trigger").text()).toBe("已复制");
+
+      await wrapper.find(".mobile-copy-trigger").trigger("click");
+      await wrapper.findAll(".mobile-copy-item")[0].trigger("click");
+      await flushPromises();
+      expect(writeText).toHaveBeenLastCalledWith(
+        "https://apps.apple.com/cn/app/sayall/id6797208067",
+      );
+
+      await wrapper.find(".mobile-copy-trigger").trigger("click");
+      (wrapper.find(".mobile-copy-item").element as HTMLElement).focus();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      await flushPromises();
+      expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
+      expect(document.activeElement).toBe(wrapper.find(".mobile-copy-trigger").element);
+
+      await wrapper.find(".mobile-copy-trigger").trigger("click");
+      document.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      await flushPromises();
+      expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+      restoreClipboard();
+    }
+  });
+
+  it("restarts the copied confirmation after copying twice quickly", async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const restoreClipboard = stubClipboard(writeText);
     const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
-    const trigger = wrapper.find(".mobile-copy-trigger");
-    expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
+    try {
+      await wrapper.find(".mobile-copy-trigger").trigger("click");
+      await wrapper.findAll(".mobile-copy-item")[0].trigger("click");
+      await flushPromises();
+      expect(wrapper.find(".mobile-copy-trigger").text()).toBe("已复制");
 
-    await trigger.trigger("click");
-    expect(trigger.attributes("aria-expanded")).toBe("true");
-    expect(wrapper.find(".mobile-copy-popover").attributes("role")).toBe("menu");
-    expect(wrapper.findAll(".mobile-copy-item").map((item) => item.text())).toEqual([
-      "复制 iOS 下载链接",
-      "复制 Android 下载链接",
-    ]);
-    await wrapper.findAll(".mobile-copy-item")[1].trigger("click");
-    await flushPromises();
-    expect(writeText).toHaveBeenCalledWith("https://www.pgyer.com/sayall-android");
-    expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
-    expect(wrapper.find(".mobile-copy-trigger").text()).toBe("已复制");
+      await vi.advanceTimersByTimeAsync(1_500);
+      await wrapper.find(".mobile-copy-trigger").trigger("click");
+      await wrapper.findAll(".mobile-copy-item")[1].trigger("click");
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(wrapper.find(".mobile-copy-trigger").text()).toBe("已复制");
 
-    await wrapper.find(".mobile-copy-trigger").trigger("click");
-    await wrapper.findAll(".mobile-copy-item")[0].trigger("click");
-    await flushPromises();
-    expect(writeText).toHaveBeenLastCalledWith(
-      "https://apps.apple.com/cn/app/sayall/id6797208067",
-    );
-
-    await wrapper.find(".mobile-copy-trigger").trigger("click");
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    await flushPromises();
-    expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
-
-    await wrapper.find(".mobile-copy-trigger").trigger("click");
-    document.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    await flushPromises();
-    expect(wrapper.find(".mobile-copy-popover").exists()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(wrapper.find(".mobile-copy-trigger").text()).toBe("复制链接");
+    } finally {
+      wrapper.unmount();
+      restoreClipboard();
+      vi.useRealTimers();
+    }
   });
 
   it("shows the iOS QR only after connecting and hides it after cancelling", async () => {
@@ -507,7 +556,7 @@ describe("MobileRemoteSection", () => {
     expect(wrapper.text()).toContain("0 台受信任设备");
   });
 
-  it("shows the phone microphone hint only while iOS is connected", () => {
+  it("scopes the phone microphone hint to iPhone only while connected", () => {
     const connected = snapshot({
       ios: {
         state: "connected",
@@ -519,7 +568,7 @@ describe("MobileRemoteSection", () => {
     const ready = mount(MobileRemoteSection, {
       props: { snapshot: connected, phoneVoiceReady: true },
     });
-    expect(ready.text()).toContain("手机麦克风已就绪，按住手机上的麦克风键即可说话");
+    expect(ready.text()).toContain("iPhone 麦克风已就绪，按住手机上的麦克风键即可说话");
     expect(ready.find(".mobile-voice-hint.ready").exists()).toBe(true);
     ready.unmount();
 
@@ -548,12 +597,12 @@ describe("MobileRemoteSection", () => {
       await vi.advanceTimersByTimeAsync(9_000);
       expect(wrapper.find(".mobile-voice-hint.warning").exists()).toBe(false);
       await vi.advanceTimersByTimeAsync(1_500);
-      expect(wrapper.text()).toContain("手机麦克风暂时不可用，请重新安装无线麦。");
+      expect(wrapper.text()).toContain("iPhone 麦克风暂时不可用，请重新安装无线麦。");
 
       await wrapper.setProps({ phoneVoiceReady: true });
       await vi.advanceTimersByTimeAsync(1_000);
       expect(wrapper.find(".mobile-voice-hint.warning").exists()).toBe(false);
-      expect(wrapper.text()).toContain("手机麦克风已就绪");
+      expect(wrapper.text()).toContain("iPhone 麦克风已就绪");
       wrapper.unmount();
     } finally {
       vi.useRealTimers();

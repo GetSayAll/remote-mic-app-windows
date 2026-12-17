@@ -23,7 +23,11 @@ export async function openIOSAppStore(): Promise<void> {
   await openUrl(url);
 }
 
-/** Android 下载入口（2026-12-18 对齐 Mac AppLinks.androidDownload：正式蒲公英页面）。 */
+/**
+ * Android 下载入口（2026-12-18 对齐 Mac AppLinks.androidDownload：正式蒲公英页面）。
+ * 与 iOS 商店链接一样是 `src-tauri/capabilities/default.json` 的 opener 白名单键，
+ * 改这里必须同步改那里（`phone-remote-bridge.test.ts` 断言两者一致）。
+ */
 export const ANDROID_DOWNLOAD_URL = "https://www.pgyer.com/sayall-android";
 
 export function androidDownloadUrl(): string {
@@ -939,7 +943,7 @@ export async function getRuntimeSnapshot(): Promise<RuntimeSnapshot> {
 }
 
 /**
- * 只读手机遥控快照。连接页在「正在等待手机 / 等待确认」时用它做快速刷新，
+ * 只读手机遥控快照。连接页在「正在等待 App / 等待确认」时用它做快速刷新，
  * 不需要等全局运行时快照（后者还要读 BLE、音频与统计）。
  */
 export async function getPhoneRemoteSnapshot(): Promise<PhoneRemoteSnapshot> {

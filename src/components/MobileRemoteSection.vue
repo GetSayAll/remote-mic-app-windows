@@ -57,9 +57,11 @@ const showClearConfirm = ref(false);
 const mobileLinkCopied = ref(false);
 const showCopyMenu = ref(false);
 const copyMenuRef = ref<HTMLElement | null>(null);
+const copyTriggerRef = ref<HTMLButtonElement | null>(null);
 const startingWeb = ref(false);
 const now = ref(Math.floor(Date.now() / 1000));
 let startingTimer: ReturnType<typeof setTimeout> | undefined;
+let copyResetTimer: number | undefined;
 
 function clearStartingTimer(): void {
   if (startingTimer) {
@@ -89,20 +91,29 @@ watch(
 
 /**
  * 手机麦克风提示：连接后告诉用户「按住手机麦克风键即可说话」。
+ * Android 走同一条连接状态但没有语音，文案限定到 iPhone，避免把 Android 写成可语音。
  * 链路未就绪时先静默观察 10 秒再给一句可行动提示——解锁/唤醒的瞬间
  * 重连（≤5 秒）不应让用户看到闪一下就消失的错误。
  */
 const PHONE_VOICE_DOWN_GRACE_SECONDS = 10;
 const phoneVoiceDownSeconds = ref(0);
 
+function closeCopyMenu(refocusTrigger = false): void {
+  if (!showCopyMenu.value) return;
+  showCopyMenu.value = false;
+  if (refocusTrigger) copyTriggerRef.value?.focus();
+}
+
 function onDocumentPointerDown(event: PointerEvent): void {
   if (showCopyMenu.value && !copyMenuRef.value?.contains(event.target as Node)) {
-    showCopyMenu.value = false;
+    closeCopyMenu();
   }
 }
 
 function onDocumentKeyDown(event: KeyboardEvent): void {
-  if (event.key === "Escape") showCopyMenu.value = false;
+  if (event.key === "Escape" && showCopyMenu.value) {
+    closeCopyMenu(copyMenuRef.value?.contains(document.activeElement) === true);
+  }
 }
 
 let clock: ReturnType<typeof setInterval> | undefined;
@@ -121,6 +132,10 @@ onMounted(() => {
 onUnmounted(() => {
   if (clock) clearInterval(clock);
   clearStartingTimer();
+  if (copyResetTimer !== undefined) {
+    window.clearTimeout(copyResetTimer);
+    copyResetTimer = undefined;
+  }
   stopFastPoll();
   document.removeEventListener("pointerdown", onDocumentPointerDown);
   document.removeEventListener("keydown", onDocumentKeyDown);
@@ -564,10 +579,12 @@ async function copyText(text: string): Promise<void> {
 async function onCopyMobileLink(url: string): Promise<void> {
   try {
     await copyText(url);
-    showCopyMenu.value = false;
+    closeCopyMenu(true);
     mobileLinkCopied.value = true;
-    window.setTimeout(() => {
+    if (copyResetTimer !== undefined) window.clearTimeout(copyResetTimer);
+    copyResetTimer = window.setTimeout(() => {
       mobileLinkCopied.value = false;
+      copyResetTimer = undefined;
     }, 2_000);
   } catch (error) {
     fail(error);
@@ -604,10 +621,10 @@ async function onCopyMobileLink(url: string): Promise<void> {
         </div>
         <p>{{ t("开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑，当前支持按键与触控；找不到时再扫描二维码。") }}</p>
         <p v-if="showPhoneVoiceReady" class="mobile-voice-hint ready">
-          {{ t("手机麦克风已就绪，按住手机上的麦克风键即可说话") }}
+          {{ t("iPhone 麦克风已就绪，按住手机上的麦克风键即可说话") }}
         </p>
         <p v-else-if="showPhoneVoiceUnavailable" class="mobile-voice-hint warning">
-          {{ t("手机麦克风暂时不可用，请重新安装无线麦。") }}
+          {{ t("iPhone 麦克风暂时不可用，请重新安装无线麦。") }}
         </p>
         <div class="mobile-store-actions">
           <button class="secondary-button compact" type="button" @click="onOpenAppStore">
@@ -618,19 +635,19 @@ async function onCopyMobileLink(url: string): Promise<void> {
           </button>
           <div ref="copyMenuRef" class="mobile-copy-menu">
             <button
+              ref="copyTriggerRef"
               class="secondary-button compact mobile-copy-trigger"
               type="button"
-              aria-haspopup="menu"
+              aria-controls="mobile-copy-links"
               :aria-expanded="showCopyMenu"
               @click="showCopyMenu = !showCopyMenu"
             >
               {{ mobileLinkCopied ? t("已复制") : t("复制链接") }}
             </button>
-            <div v-if="showCopyMenu" class="mobile-copy-popover" role="menu">
+            <div v-if="showCopyMenu" id="mobile-copy-links" class="mobile-copy-popover">
               <button
                 class="mobile-copy-item"
                 type="button"
-                role="menuitem"
                 @click="onCopyMobileLink(iosAppStoreUrl())"
               >
                 {{ t("复制 iOS 下载链接") }}
@@ -638,7 +655,6 @@ async function onCopyMobileLink(url: string): Promise<void> {
               <button
                 class="mobile-copy-item"
                 type="button"
-                role="menuitem"
                 @click="onCopyMobileLink(androidDownloadUrl())"
               >
                 {{ t("复制 Android 下载链接") }}
