@@ -21,6 +21,7 @@ import {
 import OptionCard from "../../components/onboarding/OptionCard.vue";
 import VoiceToolQuitControls from "../../components/onboarding/VoiceToolQuitControls.vue";
 import VoiceHotkeyHelp from "../../components/VoiceHotkeyHelp.vue";
+import { OTHER_CHORD_OPTIONS } from "../../lib/voice-hotkey-options";
 import { t } from "../../lib/i18n";
 import type { VoiceToolQuitTarget } from "../../onboarding/voice-tool-quit";
 
@@ -61,7 +62,7 @@ const TOOL_CARDS = computed<Array<{ id: VoiceInputTool; title: string; blurb: st
     blurb: t("按一下遥控器语音键 = 两次右 Alt 点按"),
   },
   { id: "vokie", title: "Vokie", blurb: t("按住遥控器语音键 = 右 Alt") },
-  { id: "other", title: t("其他工具"), blurb: t("自己选一个语音键") },
+  { id: "other", title: t("语音输入工具"), blurb: t("自己选一个语音键") },
 ]);
 
 const draftKeys = ref<KeyCode[]>([]);
@@ -102,6 +103,10 @@ function selectNormalKey(key: KeyCode): void {
 function confirmOtherKeys(): void {
   if (issue.value !== null) return;
   emit("chooseOtherKeys", [...draftKeys.value]);
+}
+
+function isOtherKeySelected(keys: KeyCode[]): boolean {
+  return JSON.stringify(props.otherKeys ?? null) === JSON.stringify(keys);
 }
 </script>
 
@@ -233,12 +238,24 @@ function confirmOtherKeys(): void {
     </div>
 
     <div v-else-if="tool === 'other'" class="onboarding-card">
-      <h4>{{ t("按住遥控器语音键 = {hotkey}", { hotkey: hotkeyLabel }) }}</h4>
-      <p>{{ t("选与该工具里一致的语音键（常用：右 Alt、左 Alt、Ctrl + Win）：") }}</p>
-      <div class="onboarding-hotkey-head">
-        <p class="onboarding-muted">{{ t("先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。") }}</p>
+      <div class="onboarding-other-head">
+        <h4>{{ t("按住遥控器语音键 = {hotkey}", { hotkey: hotkeyLabel }) }}</h4>
         <VoiceHotkeyHelp />
       </div>
+      <p>{{ t("选与该工具里一致的语音键（常用：右 Alt、左 Alt、Ctrl + Win）：") }}</p>
+      <div class="onboarding-chip-select onboarding-preset-select">
+        <button
+          v-for="option in OTHER_CHORD_OPTIONS"
+          :key="option.id"
+          type="button"
+          :class="{ selected: isOtherKeySelected(option.keys) }"
+          @click="$emit('chooseOtherKeys', option.keys)"
+        >
+          {{ t(option.label) }}
+        </button>
+      </div>
+      <p class="onboarding-muted">{{ t("也可以手动选择其他组合键：") }}</p>
+      <p class="onboarding-muted">{{ t("先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。") }}</p>
       <div class="onboarding-chip-select onboarding-modifier-select">
         <button
           v-for="modifier in VOICE_HOTKEY_MODIFIER_KEYS"

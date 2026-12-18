@@ -72,6 +72,13 @@ export default {
   "流式显示，智能整理，不占用输入法":
     "Shows text live, organizes speech intelligently, does not replace your input method",
   "其他工具": "Other App",
+  "语音输入工具": "Voice Input Tool",
+  "语音输入": "Voice Input",
+  "开口即文字：按住说，松开停，让表达快一步":
+    "Speak and it becomes text: hold to talk, release to stop, and express yourself faster",
+  "测试一下": "Try it out",
+  "鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字":
+    "Put the cursor here and hold the voice key to speak. For example: hold the voice key and your speech becomes text automatically",
   "自己指定按键": "Choose the key yourself",
   "已自动设置": "Set up automatically",
   "未同步，点左侧卡片重设": "Out of sync. Click the card on the left to reset.",
@@ -108,14 +115,14 @@ export default {
     "Choose Alt, Ctrl, Win, or similar modifier keys, then one key; up to 4 keys.",
   "常见语音快捷键": "Common voice shortcuts",
   "常见语音输入快捷键（仅供参考）": "Common voice input shortcuts (reference only)",
-  "常见语音输入工具的默认语音键": "Default voice key in common voice input tools",
-  "部分输入法的默认语音键": "Default voice key in some input methods",
-  "常见输入法的语音快捷键": "Voice shortcut in common input methods",
-  "右 Alt + 空格": "Right Alt + Space",
-  "部分输入法的免按或短按语音": "Tap-to-talk or hands-free voice in some input methods",
-  "修饰键 + 字母": "Modifier + letter",
-  "例如左 Alt + 左 Shift + L，可在「按键录入」里按下你工具里设置的组合":
-    "For example, Left Alt + Left Shift + L. Use Record keys to press the shortcut set in your tool.",
+  "单修饰键（尤其右 Alt）": "Single modifier (especially Right Alt)",
+  "右 Alt、右 Ctrl、左 Alt；左右区分很重要（右 Alt ≠ 左 Alt，右 Ctrl ≠ 左 Ctrl）。":
+    "Right Alt, Right Ctrl, Left Alt. Left and right matter (Right Alt ≠ Left Alt, Right Ctrl ≠ Left Ctrl).",
+  "2–3 个修饰键的组合": "Combinations of 2–3 modifiers",
+  "Ctrl + Win、Ctrl + Win + Space、Ctrl + Win + Shift、Ctrl + Space、Alt + Space。":
+    "Ctrl + Win, Ctrl + Win + Space, Ctrl + Win + Shift, Ctrl + Space, Alt + Space.",
+  "单个功能键": "Single function key",
+  "F6；以及系统级的 Win + H。": "F6; and the system shortcut Win + H.",
   "这里只是常见参考，请以你输入工具里实际设置的语音键为准；多个输入法设置同一个快捷键时容易被互相抢占。":
     "This is only a reference; use the shortcut actually set in your tool. When several input methods share the same shortcut, one may take over the other.",
   "未完整录入，请重试或手动选择": "Incomplete recording. Try again or choose keys manually.",

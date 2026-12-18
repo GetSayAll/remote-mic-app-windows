@@ -175,7 +175,7 @@ export default {
   "检测到 Typeless 正在运行": "Typeless is running",
   "Vokie 和 Typeless 正在运行，都会抢右 Alt；请先退出它们，再继续。":
     "Vokie and Typeless are both running and will take over Right Alt. Quit both before continuing.",
-  "其他工具": "Other App",
+  "语音输入工具": "Voice Input Tool",
   "自己选一个语音键": "Choose your own voice trigger key",
   "按住遥控器语音键 = 右 Alt": "Remote voice button = Right Alt",
   "按住遥控器语音键 = 左 Ctrl + 左 Win": "Remote voice button = Left Ctrl + Left Win",
@@ -221,12 +221,13 @@ export default {
     "Choose the same voice trigger key as in the app. “No key” sends audio to CABLE without pressing anything:",
   "选与该工具里一致的语音键（常用：右 Alt、左 Alt、Ctrl + Win）：":
     "Choose the same voice trigger key as in the app (common: Right Alt, Left Alt, Ctrl + Win):",
+  "也可以手动选择其他组合键：": "Or choose another combination manually:",
   "使用这个快捷键": "Use this shortcut",
   "推荐使用支持语音输入功能的输入法；在工具里把麦克风选为 CABLE Output。":
     "An input method with voice input support is recommended; set the microphone to CABLE Output in the tool.",
   "如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。":
     "If the tool is an input method, switch to it first, or turn on its global shortcut or global voice activation.",
-  "先为「其他工具」选一个语音键。": "Choose a voice trigger key for Other App first.",
+  "先为「语音输入工具」选一个语音键。": "Choose a voice trigger key for Voice Input Tool first.",
   "右 Alt": "Right Alt",
   "左 Alt": "Left Alt",
   "不按键": "No key",
@@ -260,7 +261,7 @@ export default {
   "没有检测到 Typeless；从官网安装后回来重新检测。":
     "Typeless was not found. Install it from the official website, then check again.",
   "Typeless 没有运行；打开它再重新检测。": "Typeless is not running. Open it, then check again.",
-  "为「其他工具」选择语音键，再继续。": "Choose a voice trigger key for Other App to continue.",
+  "为「语音输入工具」选择语音键，再继续。": "Choose a voice trigger key for Voice Input Tool to continue.",
 
   // ---- Step 6: voice test ----
   "按住遥控器语音键，试一句话": "Press and hold the remote's voice button and say a few words",

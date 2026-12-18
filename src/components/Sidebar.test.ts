@@ -36,6 +36,8 @@ describe("sidebar", () => {
 
     expect(items.map((item) => item.text())).toEqual([
       "按键",
+      // 对齐 Mac：语音输入紧跟在按键之后。
+      "语音输入",
       // 2026-11-09：聚焦与翻页紧跟在按键之后（对齐 Mac）。
       "聚焦与翻页",
       // 2026-10-25 用户指定：推荐放在连接上方。
@@ -46,20 +48,23 @@ describe("sidebar", () => {
       "设置",
       "我的",
     ]);
+    // 语音输入入口使用 Mac waveform 图标（5 条竖向音频条）。
+    const voiceIcon = items[1].get("svg");
+    expect(voiceIcon.findAll("path")).toHaveLength(5);
     // APP 适配入口使用四宫格图标（对齐 Mac square.grid.2x2）。
-    expect(items[1].get("svg").findAll("path")).toHaveLength(4);
+    expect(items[2].get("svg").findAll("path")).toHaveLength(4);
     // 推荐入口使用 Mac 的 sparkles 语义图标（大四角星 + 两颗小星）。
-    const recommendationIcon = items[3].get("svg");
+    const recommendationIcon = items[4].get("svg");
     expect(recommendationIcon.findAll("path")).toHaveLength(3);
     // 回眸入口使用 SF text.bubble.fill 的实心气泡 + 镂空文字；紧挨设置上方。
-    expect(items[5].text()).toBe("回眸");
-    const bubblePaths = items[5].get("svg").findAll("path");
+    expect(items[6].text()).toBe("回眸");
+    const bubblePaths = items[6].get("svg").findAll("path");
     expect(bubblePaths).toHaveLength(1);
     expect(bubblePaths[0].attributes("fill")).toBe("currentColor");
     expect(bubblePaths[0].attributes("fill-rule")).toBe("evenodd");
     // 组合动作入口使用层叠方块图标（3 条描边）。
-    expect(items[2].get("svg").findAll("path")).toHaveLength(3);
-    const settingsIcon = items[6].get("svg");
+    expect(items[3].get("svg").findAll("path")).toHaveLength(3);
+    const settingsIcon = items[7].get("svg");
     // 齿轮形状：外圈齿形 + 中央圆孔（区别于旧「关于」的 info.circle 单圆）。
     const paths = settingsIcon.findAll("path");
     expect(paths).toHaveLength(2);
@@ -136,11 +141,23 @@ describe("sidebar", () => {
     expect(paths[0].attributes("d")).toContain("l9 4.6");
   });
 
+  it("语音输入入口使用 waveform 图标并带玫红选中态类", () => {
+    const wrapper = mount(Sidebar, { props: { activePage: "voiceInput" } });
+    const voiceItem = wrapper
+      .findAll(".nav-item")
+      .find((item) => item.text() === "语音输入");
+    expect(voiceItem).toBeTruthy();
+    expect(voiceItem!.classes()).toContain("nav-item-voice");
+    expect(voiceItem!.classes()).toContain("active");
+    expect(voiceItem!.get("svg").findAll("path")).toHaveLength(5);
+  });
+
   it("英文模式下侧栏条目、导航标签切换为英文", () => {
     effectiveLanguage.value = "en";
     const wrapper = mount(Sidebar, { props: { activePage: "settings" } });
     const publicEnglishLabels = new Set([
       "Buttons",
+      "Voice Input",
       "Focus/Scroll",
       "Routines",
       "Picks",
@@ -155,6 +172,7 @@ describe("sidebar", () => {
 
     expect(items.map((item) => item.text())).toEqual([
       "Buttons",
+      "Voice Input",
       "Focus/Scroll",
       "Routines",
       "Picks",

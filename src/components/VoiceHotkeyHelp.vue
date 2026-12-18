@@ -1,12 +1,34 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, onUnmounted, ref } from "vue";
 import { t } from "../lib/i18n";
 
 const open = ref(false);
+const root = ref<HTMLElement | null>(null);
+
+function onPointerDown(event: PointerEvent): void {
+  if (!open.value) return;
+  const target = event.target;
+  if (target instanceof Node && root.value?.contains(target)) return;
+  open.value = false;
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape") open.value = false;
+}
+
+onMounted(() => {
+  document.addEventListener("pointerdown", onPointerDown, true);
+  document.addEventListener("keydown", onKeydown, true);
+});
+
+onUnmounted(() => {
+  document.removeEventListener("pointerdown", onPointerDown, true);
+  document.removeEventListener("keydown", onKeydown, true);
+});
 </script>
 
 <template>
-  <span class="hotkey-help">
+  <span ref="root" class="hotkey-help">
     <button
       class="hotkey-help-button"
       type="button"
@@ -19,28 +41,22 @@ const open = ref(false);
     </button>
     <div v-if="open" class="hotkey-help-panel" role="note">
       <p class="hotkey-help-title">{{ t("常见语音输入快捷键（仅供参考）") }}</p>
-      <ul class="hotkey-help-list">
-        <li>
-          <span class="hotkey-help-key">{{ t("右 Alt") }}</span>
-          <span>{{ t("常见语音输入工具的默认语音键") }}</span>
-        </li>
-        <li>
-          <span class="hotkey-help-key">{{ t("左 Alt") }}</span>
-          <span>{{ t("部分输入法的默认语音键") }}</span>
-        </li>
-        <li>
-          <span class="hotkey-help-key">{{ t("Ctrl + Win") }}</span>
-          <span>{{ t("常见输入法的语音快捷键") }}</span>
-        </li>
-        <li>
-          <span class="hotkey-help-key">{{ t("右 Alt + 空格") }}</span>
-          <span>{{ t("部分输入法的免按或短按语音") }}</span>
-        </li>
-        <li>
-          <span class="hotkey-help-key">{{ t("修饰键 + 字母") }}</span>
-          <span>{{ t("例如左 Alt + 左 Shift + L，可在「按键录入」里按下你工具里设置的组合") }}</span>
-        </li>
-      </ul>
+      <div class="hotkey-help-group">
+        <p class="hotkey-help-label">{{ t("单修饰键（尤其右 Alt）") }}</p>
+        <p class="hotkey-help-text">
+          {{ t("右 Alt、右 Ctrl、左 Alt；左右区分很重要（右 Alt ≠ 左 Alt，右 Ctrl ≠ 左 Ctrl）。") }}
+        </p>
+      </div>
+      <div class="hotkey-help-group">
+        <p class="hotkey-help-label">{{ t("2–3 个修饰键的组合") }}</p>
+        <p class="hotkey-help-text">
+          {{ t("Ctrl + Win、Ctrl + Win + Space、Ctrl + Win + Shift、Ctrl + Space、Alt + Space。") }}
+        </p>
+      </div>
+      <div class="hotkey-help-group">
+        <p class="hotkey-help-label">{{ t("单个功能键") }}</p>
+        <p class="hotkey-help-text">{{ t("F6；以及系统级的 Win + H。") }}</p>
+      </div>
       <p class="hotkey-help-note">
         {{ t("这里只是常见参考，请以你输入工具里实际设置的语音键为准；多个输入法设置同一个快捷键时容易被互相抢占。") }}
       </p>
