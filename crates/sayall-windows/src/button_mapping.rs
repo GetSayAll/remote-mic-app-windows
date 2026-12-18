@@ -363,6 +363,10 @@ pub struct SendInputInjector {
     focus_policy: crate::focus_service::FocusRetryPolicy,
     /// 可选常用语组件（私有实现注入；默认不可用）。
     common_phrase_host: RwLock<Arc<dyn crate::common_phrases::CommonPhraseHost>>,
+    /// 管理员窗口前台时，经 SYSTEM 服务虚拟键盘按住的方向键/快捷键（配对释放）。
+    service_holds: Mutex<Vec<(KeyChord, crate::service_inject::ServiceHold)>>,
+    /// 应用切换器（Alt+Tab）在管理员窗口前台时经服务虚拟键盘按住的左 Alt。
+    app_switcher_hold: Mutex<Option<crate::service_inject::ServiceHold>>,
 }
 
 impl SendInputInjector {
@@ -375,6 +379,8 @@ impl SendInputInjector {
             common_phrase_host: RwLock::new(Arc::new(
                 crate::common_phrases::DisabledCommonPhraseHost,
             )),
+            service_holds: Mutex::new(Vec::new()),
+            app_switcher_hold: Mutex::new(None),
         }
     }
 
@@ -474,6 +480,37 @@ impl MappingInjector for SendInputInjector {
     }
 
     fn key_down(&self, chord: &KeyChord) -> Result<(), String> {
+        let target = crate::input_target::probe_captured(crate::input_target::capture_target());
+        let gate_alive = crate::key_gate::is_gate_thread_alive();
+        if crate::service_inject::should_escalate(target.integrity, gate_alive) {
+            match crate::service_inject::hold_chord(chord) {
+                Ok(hold) => {
+                    let hold_epoch = crate::modifier_insurance::begin_hold(chord);
+                    let mut holds = self
+                        .service_holds
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(position) = holds.iter().position(|(held, _)| held == chord) {
+                        let (_, stale) = holds.remove(position);
+                        drop(stale);
+                    }
+                    holds.push((chord.clone(), hold));
+                    crate::ble::gatt_note(format!(
+                        "map_directional_hold phase=start result=via_service button_chord={} integrity={} epoch={hold_epoch}",
+                        chord_log(chord),
+                        target.integrity
+                    ));
+                    return Ok(());
+                }
+                Err(reason) => {
+                    crate::ble::gatt_note(format!(
+                        "map_directional_hold phase=start result=service_err reason={reason} chord={} integrity={} fallback=send_input",
+                        chord_log(chord),
+                        target.integrity
+                    ));
+                }
+            }
+        }
         self.runtime
             .press(chord)
             .map(|_| ())
@@ -481,6 +518,43 @@ impl MappingInjector for SendInputInjector {
     }
 
     fn key_up(&self, chord: &KeyChord) -> Result<(), String> {
+        let held = {
+            let mut holds = self
+                .service_holds
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            holds
+                .iter()
+                .position(|(held, _)| held == chord)
+                .map(|position| holds.remove(position))
+        };
+        if let Some((_, hold)) = held {
+            let hold_epoch = crate::modifier_insurance::end_hold();
+            let result = hold.release();
+            if let Some(epoch) = hold_epoch {
+                crate::modifier_insurance::insure_hold_released_async(
+                    chord,
+                    epoch,
+                    "directional_hold_service",
+                );
+            }
+            return match result {
+                Ok(()) => {
+                    crate::ble::gatt_note(format!(
+                        "map_directional_hold phase=stop result=via_service chord={}",
+                        chord_log(chord)
+                    ));
+                    Ok(())
+                }
+                Err(reason) => {
+                    crate::ble::gatt_note(format!(
+                        "map_directional_hold phase=stop result=err reason={reason} chord={}",
+                        chord_log(chord)
+                    ));
+                    Err(reason.to_string())
+                }
+            };
+        }
         self.runtime
             .release(chord)
             .map(|_| ())
@@ -592,12 +666,27 @@ impl MappingInjector for SendInputInjector {
                         );
                         return Ok(());
                     }
-                    if self.tap(&chord).is_err() {
-                        crate::ble::gatt_note(
-                            "open_app_focus_shortcut phase=failed error_code=shortcut_injection_failed"
-                                .to_owned(),
-                        );
-                        return Ok(());
+                    match tap_with_service_fallback(self, &chord, "focus_shortcut_service") {
+                        Ok(outcome) => {
+                            if let TapDelivery::ViaService = outcome.delivery {
+                                crate::ble::gatt_note(format!(
+                                    "open_app_focus_shortcut delivery=via_service integrity={} hook_calls_total={}",
+                                    outcome.integrity, outcome.hook_calls_total
+                                ));
+                            } else if let TapDelivery::ServiceFailed(reason) = outcome.delivery {
+                                crate::ble::gatt_note(format!(
+                                    "open_app_focus_shortcut delivery=service_err reason={reason} integrity={}",
+                                    outcome.integrity
+                                ));
+                            }
+                        }
+                        Err(_) => {
+                            crate::ble::gatt_note(
+                                "open_app_focus_shortcut phase=failed error_code=shortcut_injection_failed"
+                                    .to_owned(),
+                            );
+                            return Ok(());
+                        }
                     }
                     crate::ble::gatt_note("open_app_focus_shortcut phase=completed".to_owned());
                     // 网易云音乐的 Ctrl+F 只打开搜索页，不把焦点放进搜索框；
@@ -625,7 +714,9 @@ impl MappingInjector for SendInputInjector {
                         let select_all = KeyChord {
                             keys: vec![KeyCode::LeftControl, KeyCode::A],
                         };
-                        if self.tap(&select_all).is_err() {
+                        if tap_with_service_fallback(self, &select_all, "focus_select_all_service")
+                            .is_err()
+                        {
                             crate::ble::gatt_note(
                                 "open_app_focus_click phase=failed error_code=select_all_failed"
                                     .to_owned(),
@@ -741,6 +832,92 @@ impl MappingInjector for SendInputInjector {
                 keys: vec![KeyCode::Escape],
             },
         };
+        match command {
+            AppSwitcherCommand::AltDown => {
+                // 管理员窗口前台：medium 的 SendInput 会被 UIPI 静默丢弃，
+                // 改由 SYSTEM 服务虚拟键盘按住左 Alt（Tab 走 M 帧叠加）。
+                let target =
+                    crate::input_target::probe_captured(crate::input_target::capture_target());
+                let gate_alive = crate::key_gate::is_gate_thread_alive();
+                if crate::service_inject::should_escalate(target.integrity, gate_alive) {
+                    match crate::service_inject::hold_chord(&chord) {
+                        Ok(hold) => {
+                            let mut slot = self
+                                .app_switcher_hold
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if let Some(stale) = slot.replace(hold) {
+                                drop(stale);
+                            }
+                            drop(slot);
+                            crate::ble::gatt_note(format!(
+                                "app_switcher_inject command={command:?} result=submitted path=service_hold integrity={}",
+                                target.integrity
+                            ));
+                            return Ok(());
+                        }
+                        Err(reason) => crate::ble::gatt_note(format!(
+                            "app_switcher_inject command={command:?} result=service_err reason={reason} integrity={} fallback=send_input",
+                            target.integrity
+                        )),
+                    }
+                }
+            }
+            AppSwitcherCommand::AltUp => {
+                let held = {
+                    let mut slot = self
+                        .app_switcher_hold
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    slot.take()
+                };
+                if let Some(hold) = held {
+                    match hold.release() {
+                        Ok(()) => {
+                            // 等系统键态跟上虚拟 HID 抬起（release_alt 随后读回 left_alt_down）。
+                            for _ in 0..25 {
+                                if !crate::send_input_windows::left_alt_down() {
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(2));
+                            }
+                            crate::ble::gatt_note(format!(
+                                "app_switcher_inject command={command:?} result=submitted path=service_hold"
+                            ));
+                            return Ok(());
+                        }
+                        Err(reason) => {
+                            crate::ble::gatt_note(format!(
+                                "app_switcher_inject command={command:?} result=failed error_domain=service error={reason}"
+                            ));
+                            return Err(reason.to_string());
+                        }
+                    }
+                }
+            }
+            AppSwitcherCommand::Tab
+            | AppSwitcherCommand::ReverseTab
+            | AppSwitcherCommand::Escape => {
+                let service_held = self
+                    .app_switcher_hold
+                    .lock()
+                    .map(|slot| slot.is_some())
+                    .unwrap_or(false);
+                if service_held {
+                    match crate::service_inject::tap_merged_chord(&chord) {
+                        Ok(()) => {
+                            crate::ble::gatt_note(format!(
+                                "app_switcher_inject command={command:?} result=submitted path=service_merged"
+                            ));
+                            return Ok(());
+                        }
+                        Err(reason) => crate::ble::gatt_note(format!(
+                            "app_switcher_inject command={command:?} result=service_err reason={reason} fallback=send_input"
+                        )),
+                    }
+                }
+            }
+        }
         let result = match command {
             AppSwitcherCommand::AltDown => self.runtime.press(&chord),
             AppSwitcherCommand::AltUp => self.runtime.release(&chord),
@@ -2365,16 +2542,27 @@ fn apply_directional_step(
             }
         }
         DirectionalHoldStep::Tap(button, chord) => {
-            if let Err(error) = injector.tap(&chord) {
-                crate::ble::gatt_note(format!(
-                    "map_directional_hold phase=tap result=failed button={button:?} error_domain=send_input retryable=true error={error}"
-                ));
-                note_map_error(state, format!("方向键点按失败：{error}"));
-            } else {
-                crate::ble::gatt_note(format!(
-                    "map_directional_hold phase=tap result=ok button={button:?} chord={}",
-                    chord_log(&chord)
-                ));
+            match tap_with_service_fallback(injector, &chord, "directional_hold_service") {
+                Err(error) => {
+                    crate::ble::gatt_note(format!(
+                        "map_directional_hold phase=tap result=failed button={button:?} error_domain=send_input retryable=true error={error}"
+                    ));
+                    note_map_error(state, format!("方向键点按失败：{error}"));
+                }
+                Ok(outcome) => {
+                    if let TapDelivery::ViaService = outcome.delivery {
+                        crate::ble::gatt_note(format!(
+                            "map_directional_hold phase=tap result=ok delivery=via_service button={button:?} chord={} integrity={}",
+                            chord_log(&chord),
+                            outcome.integrity
+                        ));
+                    } else {
+                        crate::ble::gatt_note(format!(
+                            "map_directional_hold phase=tap result=ok button={button:?} chord={}",
+                            chord_log(&chord)
+                        ));
+                    }
+                }
             }
         }
         DirectionalHoldStep::TapAction => {}
@@ -3430,6 +3618,81 @@ fn shortcut_injection_note(echo: crate::key_gate::InjectedEcho, uipi_blocked: bo
             echo.flags
         )
     }
+}
+
+/// 一次「注入 → 回声校验 → 必要时服务兜底」的投递结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TapDelivery {
+    Echoed,
+    QueuedNoEcho,
+    ViaService,
+    ServiceFailed(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TapFallbackOutcome {
+    pub delivery: TapDelivery,
+    pub integrity: &'static str,
+    pub hook_calls_total: u64,
+}
+
+/// 非按键映射主路径（组合动作 / 聚焦快捷键 / 方向键按住补点按）复用的 UIPI 兜底：
+/// 先走注入器快速路径，无回声且目标为高完整性（或完整性未知但门控存活）时
+/// 改由 SYSTEM 服务经虚拟 HID 提交同一条和弦（与 `ButtonAction::Shortcut` 同款判据）。
+pub(crate) fn tap_with_service_fallback(
+    injector: &dyn MappingInjector,
+    chord: &KeyChord,
+    source: &'static str,
+) -> Result<TapFallbackOutcome, String> {
+    let target_handle = crate::input_target::capture_target();
+    let echo_before = crate::key_gate::injected_event_count();
+    injector.tap(chord)?;
+    let echo = observe_injection_echo(echo_before);
+    if echo.count > 0 {
+        crate::input_target::clear_uipi_blocked();
+        return Ok(TapFallbackOutcome {
+            delivery: TapDelivery::Echoed,
+            integrity: "unknown",
+            hook_calls_total: 0,
+        });
+    }
+    let target = crate::input_target::probe_captured(target_handle);
+    let hook_calls_total = crate::key_gate::hook_calls_total();
+    let gate_alive = crate::key_gate::is_gate_thread_alive();
+    if crate::service_inject::should_escalate(target.integrity, gate_alive) {
+        let (unstick_epoch, modifier_baseline) =
+            crate::modifier_insurance::begin_injection_and_capture(chord);
+        let service_result = crate::service_inject::tap_chord(chord);
+        crate::modifier_insurance::insure_released_async(modifier_baseline, unstick_epoch, source);
+        return Ok(match service_result {
+            Ok(()) => {
+                crate::input_target::clear_uipi_blocked();
+                TapFallbackOutcome {
+                    delivery: TapDelivery::ViaService,
+                    integrity: target.integrity,
+                    hook_calls_total,
+                }
+            }
+            Err(reason) => {
+                if crate::input_target::uipi_blocks_injection(&target) {
+                    crate::input_target::record_uipi_blocked();
+                }
+                TapFallbackOutcome {
+                    delivery: TapDelivery::ServiceFailed(reason),
+                    integrity: target.integrity,
+                    hook_calls_total,
+                }
+            }
+        });
+    }
+    if crate::input_target::uipi_blocks_injection(&target) {
+        crate::input_target::record_uipi_blocked();
+    }
+    Ok(TapFallbackOutcome {
+        delivery: TapDelivery::QueuedNoEcho,
+        integrity: target.integrity,
+        hook_calls_total,
+    })
 }
 
 fn read_lock<T>(mutex: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {

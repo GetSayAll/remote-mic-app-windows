@@ -200,20 +200,49 @@ pub fn press(
     } else {
         match hotkey {
             Some(chord) => {
-                if let Err(error) = send_input.press(&chord) {
-                    gatt_note(format!(
-                        "chord_press result=err source=phone session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
-                    ));
-                    return Err(PhoneVoiceError::new(
-                        voice_code::INJECTION_FAILED,
-                        format!("按住说话快捷键注入失败：{error}"),
-                    ));
+                // 管理员窗口前台：medium 的 SendInput 按住会被 UIPI 静默丢弃，
+                // 改由 SYSTEM 服务虚拟键盘按住（释放仍走 HeldTrigger::VirtualHid）。
+                let service_planned = {
+                    let target =
+                        crate::input_target::probe_captured(crate::input_target::capture_target());
+                    crate::ble::voice_hold_via_service(
+                        Some(&chord),
+                        target.integrity,
+                        crate::key_gate::is_gate_thread_alive(),
+                    )
+                };
+                let mut held = None;
+                if service_planned {
+                    match crate::service_inject::hold_chord(&chord) {
+                        Ok(hold) => {
+                            gatt_note(format!(
+                                "chord_press result=ok source=phone session={session_id} path=service_hold note=device_level_key"
+                            ));
+                            held = Some(HeldTrigger::VirtualHid(Box::new(hold)));
+                        }
+                        Err(reason) => gatt_note(format!(
+                            "chord_press result=fallback source=phone session={session_id} path=service_hold reason={reason} fallback=send_input"
+                        )),
+                    }
                 }
-                gatt_note(format!(
-                    "chord_press result=ok source=phone session={session_id} gap_ms={}",
-                    crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
-                ));
-                session.held = Some(HeldTrigger::Chord(chord));
+                if let Some(trigger) = held {
+                    session.held = Some(trigger);
+                } else {
+                    if let Err(error) = send_input.press(&chord) {
+                        gatt_note(format!(
+                            "chord_press result=err source=phone session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
+                        ));
+                        return Err(PhoneVoiceError::new(
+                            voice_code::INJECTION_FAILED,
+                            format!("按住说话快捷键注入失败：{error}"),
+                        ));
+                    }
+                    gatt_note(format!(
+                        "chord_press result=ok source=phone session={session_id} gap_ms={}",
+                        crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
+                    ));
+                    session.held = Some(HeldTrigger::Chord(chord));
+                }
             }
             None => {
                 gatt_note(format!(
@@ -313,6 +342,26 @@ fn send_typeless_tap(
     session_id: u64,
 ) -> Result<(), String> {
     let chord = stage.chord();
+    match crate::service_inject::elevated_tap_chord(&chord, TYPELESS_TAP_HOLD.as_millis() as u16) {
+        Some(Ok(())) => {
+            let still_down = crate::send_input_windows::right_alt_down();
+            gatt_note(format!(
+                "typeless_tap action={}_tap source=phone session={session_id} keys={} hold_ms={} result=passed route=service_hold still_down={still_down}",
+                stage.label(),
+                stage.keys_label(),
+                TYPELESS_TAP_HOLD.as_millis(),
+            ));
+            return Ok(());
+        }
+        Some(Err(reason)) => {
+            gatt_note(format!(
+                "typeless_tap action={}_tap source=phone session={session_id} keys={} route=service_err reason={reason} fallback=send_input",
+                stage.label(),
+                stage.keys_label(),
+            ));
+        }
+        None => {}
+    }
     let result = (|| {
         send_input
             .press(&chord)

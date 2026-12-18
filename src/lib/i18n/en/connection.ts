@@ -195,20 +195,20 @@ export default {
   "正在读取语音设备…": "Reading audio devices…",
   "已检测到 {count} 个 VB-CABLE 语音设备":
     "VB-CABLE audio devices found: {count}",
-  "未检测到 VB-CABLE；安装完成后需要重启电脑，再重新检测":
-    "VB-CABLE was not found. After installing it, restart your computer and check again.",
-  "重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。":
-    "After one computer restart, the voice device will appear in the list. Then select Rescan.",
+  "未检测到 VB-CABLE；安装完成后需要重启电脑，再重新检测（用开始菜单里的「重启」，不要选「关机」）":
+    "VB-CABLE was not found. After installing it, restart your computer and check again. (Use Restart in the Start menu; do not choose Shut down.)",
+  "重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）":
+    "After one computer restart, the voice device will appear in the list. Then select Rescan. (Use Restart in the Start menu; do not choose Shut down.)",
   "正在打开语音设备…": "Opening audio device…",
   "已自动选择 {name}": "Selected {name} automatically",
   "已选择 {name}": "Selected {name}",
   "已自动改用 {name}（{previous} 暂时打不开）":
     "Switched to {name} automatically ({previous} could not be opened for now).",
-  "已打开 VB-CABLE 官方下载页面；安装时需要管理员权限，完成后请重启电脑":
-    "Opened the official VB-CABLE download page. Installation requires administrator permission; restart your computer when it finishes.",
+  "已打开 VB-CABLE 官方下载页面；安装时需要管理员权限，完成后请重启电脑（用开始菜单里的「重启」，不要选「关机」）":
+    "Opened the official VB-CABLE download page. Installation requires administrator permission; restart your computer when it finishes. (Use Restart in the Start menu; do not choose Shut down.)",
   "需要安装 VB-CABLE": "VB-CABLE is required",
-  "由 VB-Audio 提供的免费虚拟声卡。安装需要管理员权限，完成后需重启电脑。":
-    "A free virtual audio device from VB-Audio. Installation requires administrator permission; restart your computer when it finishes.",
+  "由 VB-Audio 提供的免费虚拟声卡。安装需要管理员权限，完成后需重启电脑。（用开始菜单里的「重启」，不要选「关机」）":
+    "A free virtual audio device from VB-Audio. Installation requires administrator permission; restart your computer when it finishes. (Use Restart in the Start menu; do not choose Shut down.)",
   "正在打开…": "Opening…",
   "打开官方下载页": "Open official download page",
   "重新检测": "Check again",

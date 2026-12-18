@@ -484,6 +484,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.selectAudioEndpoint).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain("需要安装 VB-CABLE");
     expect(wrapper.text()).toContain("完成后需重启电脑");
+    expect(wrapper.text()).toContain("用开始菜单里的「重启」，不要选「关机」");
 
     await wrapper.get(".vb-cable-callout .primary-button").trigger("click");
     await flushPromises();
@@ -498,6 +499,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
     expect(wrapper.text()).toContain("VB-CABLE 已经装好");
     expect(wrapper.text()).toContain("重启一次电脑后，语音设备就会出现在列表里");
+    expect(wrapper.text()).toContain("用开始菜单里的「重启」，不要选「关机」");
     expect(wrapper.text()).not.toContain("需要安装 VB-CABLE");
     expect(wrapper.find(".vb-cable-callout .primary-button").exists()).toBe(false);
     wrapper.unmount();

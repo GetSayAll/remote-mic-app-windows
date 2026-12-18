@@ -179,10 +179,13 @@ pub fn start_modifier_watch() {
                 }
                 let now = Instant::now();
                 let tracked = crate::key_gate::tracked_modifier_mask();
-                let broker_hold = crate::ble::broker_alt_hold_active();
+                let voice_hold = crate::ble::voice_virtual_hold_active();
                 for (index, key) in ModifierKey::ALL.iter().enumerate() {
                     let down = unsafe { GetAsyncKeyState(key.vk() as i32) < 0 };
-                    let legit_hold = key.is_right_alt() && broker_hold;
+                    // 语音会话的设备级虚拟键盘（单 Alt 或服务按住的和弦）会持续
+                    // 按住修饰键，属于正当来源。
+                    let legit_hold =
+                        voice_hold && (key.is_right_alt() || tracked & key.tracked_bit() != 0);
                     let phantom = down && !legit_hold && tracked & key.tracked_bit() == 0;
                     if let Some((action, held_ms)) =
                         states[index].observe(down, now, phantom, legit_hold)
@@ -191,7 +194,7 @@ pub fn start_modifier_watch() {
                             "modifier_watch key={} action={} held_ms={held_ms} tracked=0x{tracked:02X} broker_hold={} keys_total={}",
                             key.label(),
                             action.label(),
-                            broker_hold as u8,
+                            voice_hold as u8,
                             crate::key_gate::hook_calls_total(),
                         ));
                     }

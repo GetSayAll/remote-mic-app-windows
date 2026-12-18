@@ -1776,6 +1776,8 @@ export interface OnboardingState {
   completedVersion: number;
   step: string;
   isActive: boolean;
+  /** 设置页「重新运行向导」进入（此前已走过向导）：允许用户跳过直接返回主界面。 */
+  allowSkip: boolean;
 }
 
 /**
@@ -1787,6 +1789,7 @@ const BROWSER_ONBOARDING_STATE: OnboardingState = {
   completedVersion: 1,
   step: "complete",
   isActive: false,
+  allowSkip: false,
 };
 
 export async function getOnboardingState(): Promise<OnboardingState> {
@@ -1816,6 +1819,14 @@ export async function completeOnboarding(): Promise<OnboardingState> {
     return { ...BROWSER_ONBOARDING_STATE };
   }
   return invoke<OnboardingState>("complete_onboarding");
+}
+
+/** 跳过重新运行的向导（仅走过向导的老用户重跑时可用）：回滚未提交改动并返回主界面。 */
+export async function skipOnboarding(): Promise<OnboardingState> {
+  if (!isTauriRuntime()) {
+    return { ...BROWSER_ONBOARDING_STATE };
+  }
+  return invoke<OnboardingState>("skip_onboarding");
 }
 
 /**

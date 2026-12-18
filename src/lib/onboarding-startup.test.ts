@@ -13,6 +13,7 @@ const activeState: OnboardingState = {
   completedVersion: 0,
   step: "welcome",
   isActive: true,
+  allowSkip: false,
 };
 
 const completedState: OnboardingState = {
@@ -20,6 +21,7 @@ const completedState: OnboardingState = {
   completedVersion: 1,
   step: "complete",
   isActive: false,
+  allowSkip: false,
 };
 
 const totalAttempts = ONBOARDING_STATE_RETRY_DELAYS_MS.length + 1;

@@ -933,7 +933,7 @@ async fn refresh_membership(
     Ok(snapshot)
 }
 
-/// 被动刷新会员状态（自动读取：支付成功后的跟进）。
+/// 被动刷新会员状态（自动读取：进入会员页、支付成功后的跟进）。
 ///
 /// 与 [`refresh_membership`] 相同，但不触发 NowPay 强制对账：沿用服务端
 /// 访问缓存（产品基线：只有用户手动刷新才发送强制校验头）。
@@ -947,10 +947,11 @@ async fn refresh_membership_passive(
     Ok(snapshot)
 }
 
-/// 进入会员页的自动读取（Mac 7 天租约机制）。
+/// 进入会员页自动读取的兼容入口。
 ///
-/// 已验签租约仍有效时直接返回宿主缓存，不联网；只有到期续期或发现窗口才走
-/// 被动刷新。手动刷新、登录、兑换和支付后的跟进使用各自的命令。
+/// 与 Mac 一致，进入会员页实时读取权益且不触发 NowPay 强制对账，等同
+/// [`refresh_membership_passive`]；会员页现已直接调用被动刷新命令，保留本命令
+/// 给旧页面与旧私有组件兼容。
 #[tauri::command]
 async fn refresh_membership_if_due(
     state: tauri::State<'_, AppState>,
@@ -3596,6 +3597,35 @@ async fn complete_onboarding(
     }
 }
 
+/// 跳过重新运行的向导（仅此前完成过向导的用户）：回滚未提交的暂存绑定并返回主界面。
+///
+/// 回滚后的正式输入工具 / 按住说话快捷键同步推回平台（与暂存同一条链路）。
+#[tauri::command]
+async fn skip_onboarding(
+    state: tauri::State<'_, AppState>,
+) -> Result<onboarding::OnboardingStateView, String> {
+    let settings = state.settings.clone();
+    let platform = state.platform.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        let skipped = settings.skip_onboarding()?;
+        match settings.load() {
+            Ok(loaded) => platform.restore_voice_input_tool(loaded.voice_input_tool),
+            Err(error) => eprintln!("{error}"),
+        }
+        match settings.load_voice_hold_hotkey() {
+            Ok(hotkey) => platform.set_voice_hold_hotkey(hotkey),
+            Err(error) => eprintln!("{error}"),
+        }
+        Ok::<_, String>(skipped)
+    })
+    .await
+    {
+        Ok(Ok(value)) => Ok(value.view()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(onboarding_blocking_failure("skip")),
+    }
+}
+
 /// 第⑤步暂存语音绑定：落回滚快照 + 应用正式配置，并把工具/快捷键推给平台。
 ///
 /// 平台应用与 `restore_voice_input_tool` / `set_voice_hold_hotkey` 同一条链路：
@@ -6197,12 +6227,9 @@ pub fn run() {
                     api.prevent_close();
                 }
             } else if let tauri::WindowEvent::Focused(true) = event {
-                // 会员组件回到前台时刷新（2026-10-15）：节流由私有实现负责，
-                // 公开实现是 no-op，不产生任何后台活动。
+                // 与 Mac 一致：窗口回焦不刷新会员（会员刷新在启动到期维护、
+                // 休眠唤醒、网络恢复、进入会员页、支付跟进和手动刷新时发生）。
                 if window.label() == "main" {
-                    if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        state.membership.on_foreground();
-                    }
                     // 回焦后恢复正常内存目标（失焦期间允许 WebView2 回收缓存）。
                     if let Some(webview) = main_webview(window.app_handle()) {
                         webview_memory::set_memory_level(&webview, "main", "focus_gained", false);
@@ -6421,6 +6448,7 @@ pub fn run() {
         save_onboarding_step,
         restart_onboarding,
         complete_onboarding,
+        skip_onboarding,
         stage_onboarding_voice_binding,
         get_theme_preference,
         set_theme_preference,
@@ -6599,6 +6627,7 @@ pub fn run() {
         save_onboarding_step,
         restart_onboarding,
         complete_onboarding,
+        skip_onboarding,
         stage_onboarding_voice_binding,
         get_theme_preference,
         set_theme_preference,
@@ -7733,6 +7762,34 @@ mod ui_hint_tests {
             source[start..end].contains("resume_webviews_after_show"),
             "自身窗口经 app_launcher ShowWindow 显示后必须恢复挂起的 WebView，\
              否则托盘隐藏再经按键打开会白屏"
+        );
+    }
+
+    /// 与 Mac 一致：窗口回焦/应用激活不刷新会员。Mac 由
+    /// MembershipRefreshRoutingTests 锁住同一路由；会员刷新只在启动到期维护、
+    /// 休眠唤醒、网络恢复、进入会员页、支付成功后的跟进和用户手动刷新时发生。
+    #[test]
+    fn window_focus_does_not_refresh_membership() {
+        let source = include_str!("lib.rs");
+        let focus_start = source
+            .find("WindowEvent::Focused(true)")
+            .expect("Focused(true) 分支必须存在");
+        let focus_end = source[focus_start..]
+            .find("WindowEvent::Focused(false)")
+            .map(|offset| focus_start + offset)
+            .expect("Focused(true) 分支后必须有 Focused(false) 分支");
+        let branch = &source[focus_start..focus_end];
+        assert!(
+            !branch.contains("on_foreground")
+                && !branch.contains("refresh_membership")
+                && !branch.contains("membership.refresh"),
+            "窗口回焦不得触发任何会员刷新"
+        );
+        // 组装搜索串，避免测试源码本身命中 include_str! 的文本。
+        let retired_call = ["state.membership.", "on_foreground()"].concat();
+        assert!(
+            !source.contains(&retired_call),
+            "宿主不再在窗口事件里触发会员刷新"
         );
     }
 }
