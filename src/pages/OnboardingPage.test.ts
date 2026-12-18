@@ -1888,6 +1888,8 @@ describe("Onboarding input tool step", () => {
     await toolCard(wrapper, "其他工具").trigger("click");
     await flushPromises();
     expect(mocks.stageOnboardingVoiceBinding).not.toHaveBeenCalled();
+    expect(wrapper.find(".hotkey-help-button").exists()).toBe(true);
+    expect(wrapper.findAll(".onboarding-normal-select button")[0].text()).toBe("A");
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("data-gate-code")).toBe("tool.hotkey_unset");
     expect(wrapper.findAll("button").some((button) => button.text() === "不按键")).toBe(false);

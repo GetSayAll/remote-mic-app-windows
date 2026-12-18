@@ -82,4 +82,13 @@ describe("manual voice hotkey ordering", () => {
     expect(VOICE_HOTKEY_NORMAL_KEYS).toContain("numpad_add");
     expect(VOICE_HOTKEY_NORMAL_KEYS).toContain("numpad_divide");
   });
+
+  it("lists letters first in the manual key picker", () => {
+    expect(VOICE_HOTKEY_NORMAL_KEYS.slice(0, 26)).toEqual(
+      "abcdefghijklmnopqrstuvwxyz".split(""),
+    );
+    expect(VOICE_HOTKEY_NORMAL_KEYS.indexOf("l")).toBeLessThan(
+      VOICE_HOTKEY_NORMAL_KEYS.indexOf("f1"),
+    );
+  });
 });

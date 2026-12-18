@@ -1306,7 +1306,91 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   color: var(--text-primary);
   font-size: 12.5px;
 }
-.hotkey-normal-select { max-height: 132px; overflow-y: auto; padding-right: 2px; }
+.hotkey-manual-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.hotkey-manual-head p { margin: 0; }
+.hotkey-help { position: relative; display: inline-flex; flex: none; }
+.hotkey-help-button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--surface-raised);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+.hotkey-help-button:hover,
+.hotkey-help-button[aria-expanded="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+  color: var(--accent-text);
+}
+.hotkey-help-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: 300px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  box-shadow: 0 6px 20px var(--shadow-control);
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  white-space: normal;
+}
+.hotkey-help-title {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.hotkey-help-list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.hotkey-help-list li {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+.hotkey-help-key {
+  justify-self: start;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--surface-subtle);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.hotkey-help-note {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.hotkey-normal-select {
+  max-height: 148px;
+  overflow-y: auto;
+  /* 给按钮边框与 focus-visible 外扩焦点环留出空间，避免首行顶部被滚动容器裁掉。 */
+  padding: 5px;
+}
 .voice-hotkey-editor .voice-hotkey-capture,
 .voice-hotkey-editor .voice-hotkey-result,
 .voice-hotkey-editor .voice-hotkey-issue p { margin: 0; }

@@ -1690,6 +1690,26 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
+  it("manual mode shows common voice shortcut reference via the info button", async () => {
+    mocks.getVoiceHoldHotkey.mockResolvedValue(null);
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    await switchToManualEditor(wrapper);
+    expect(wrapper.find(".hotkey-help-panel").exists()).toBe(false);
+    await wrapper.find(".hotkey-help-button").trigger("click");
+    const panel = wrapper.find(".hotkey-help-panel");
+    expect(panel.exists()).toBe(true);
+    expect(panel.text()).toContain("常见语音输入快捷键");
+    expect(panel.text()).toContain("右 Alt");
+    expect(panel.text()).toContain("Ctrl + Win");
+    expect(panel.text()).toContain("右 Alt + 空格");
+    await wrapper.find(".hotkey-help-button").trigger("click");
+    expect(wrapper.find(".hotkey-help-panel").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("manual mode rejects a standalone typing key until a modifier is added", async () => {
     mocks.getVoiceHoldHotkey.mockResolvedValue(null);
     const wrapper = mount(ConnectionPage, { props: { runtime } });

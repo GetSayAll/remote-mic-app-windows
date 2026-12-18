@@ -20,6 +20,7 @@ import {
 } from "../../lib/voice-hotkey-rules";
 import OptionCard from "../../components/onboarding/OptionCard.vue";
 import VoiceToolQuitControls from "../../components/onboarding/VoiceToolQuitControls.vue";
+import VoiceHotkeyHelp from "../../components/VoiceHotkeyHelp.vue";
 import { t } from "../../lib/i18n";
 import type { VoiceToolQuitTarget } from "../../onboarding/voice-tool-quit";
 
@@ -234,7 +235,10 @@ function confirmOtherKeys(): void {
     <div v-else-if="tool === 'other'" class="onboarding-card">
       <h4>{{ t("按住遥控器语音键 = {hotkey}", { hotkey: hotkeyLabel }) }}</h4>
       <p>{{ t("选与该工具里一致的语音键（常用：右 Alt、左 Alt、Ctrl + Win）：") }}</p>
-      <p class="onboarding-muted">{{ t("先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。") }}</p>
+      <div class="onboarding-hotkey-head">
+        <p class="onboarding-muted">{{ t("先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。") }}</p>
+        <VoiceHotkeyHelp />
+      </div>
       <div class="onboarding-chip-select onboarding-modifier-select">
         <button
           v-for="modifier in VOICE_HOTKEY_MODIFIER_KEYS"

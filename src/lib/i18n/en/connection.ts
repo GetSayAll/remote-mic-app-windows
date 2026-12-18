@@ -106,6 +106,18 @@ export default {
   "请选择修饰键或一个功能键": "Choose modifier keys or a function key",
   "先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。":
     "Choose Alt, Ctrl, Win, or similar modifier keys, then one key; up to 4 keys.",
+  "常见语音快捷键": "Common voice shortcuts",
+  "常见语音输入快捷键（仅供参考）": "Common voice input shortcuts (reference only)",
+  "常见语音输入工具的默认语音键": "Default voice key in common voice input tools",
+  "部分输入法的默认语音键": "Default voice key in some input methods",
+  "常见输入法的语音快捷键": "Voice shortcut in common input methods",
+  "右 Alt + 空格": "Right Alt + Space",
+  "部分输入法的免按或短按语音": "Tap-to-talk or hands-free voice in some input methods",
+  "修饰键 + 字母": "Modifier + letter",
+  "例如左 Alt + 左 Shift + L，可在「按键录入」里按下你工具里设置的组合":
+    "For example, Left Alt + Left Shift + L. Use Record keys to press the shortcut set in your tool.",
+  "这里只是常见参考，请以你输入工具里实际设置的语音键为准；多个输入法设置同一个快捷键时容易被互相抢占。":
+    "This is only a reference; use the shortcut actually set in your tool. When several input methods share the same shortcut, one may take over the other.",
   "未完整录入，请重试或手动选择": "Incomplete recording. Try again or choose keys manually.",
   "请至少选择一个按键。": "Choose at least one key.",
   "最多只能选 4 个按键。": "You can choose up to 4 keys.",

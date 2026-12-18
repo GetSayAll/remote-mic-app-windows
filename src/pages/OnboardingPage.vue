@@ -3873,10 +3873,16 @@ async function retryVoiceTest(): Promise<void> {
   cursor: default;
   opacity: 0.55;
 }
+.onboarding-hotkey-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
 .onboarding-normal-select {
-  max-height: 160px;
+  max-height: 174px;
   overflow-y: auto;
-  padding-right: 2px;
+  padding: 5px;
 }
 .onboarding-hotkey-search {
   box-sizing: border-box;

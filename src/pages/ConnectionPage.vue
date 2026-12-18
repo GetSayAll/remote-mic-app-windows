@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MobileRemoteSection from "../components/MobileRemoteSection.vue";
+import VoiceHotkeyHelp from "../components/VoiceHotkeyHelp.vue";
 import { privateFeaturePages } from "../private/feature-pages";
 import {
   MAX_VOICE_HOTKEY_KEYS,
@@ -2209,9 +2210,12 @@ onUnmounted(() => {
               </template>
 
               <template v-else>
-                <p class="tiny muted">
-                  {{ t("先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。") }}
-                </p>
+                <div class="hotkey-manual-head">
+                  <p class="tiny muted">
+                    {{ t("先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。") }}
+                  </p>
+                  <VoiceHotkeyHelp />
+                </div>
                 <div class="hotkey-modifier-select">
                   <button
                     v-for="modifier in VOICE_HOTKEY_MODIFIER_KEYS"
