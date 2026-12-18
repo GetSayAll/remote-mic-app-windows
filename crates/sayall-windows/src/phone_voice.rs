@@ -192,7 +192,8 @@ pub fn press(
         }
     }
 
-    // 触发语音键。自定义单 Alt 可走设备层虚拟 HID；其余工具沿用 SendInput 和弦。
+    // 触发语音键。自定义单 Alt 可走设备层虚拟 HID；其他工具自定义组合键与
+    // 管理员窗口前台的 SendInput 不可靠/被 UIPI 丢弃，改走服务虚拟键盘。
     if needs_virtual_hid {
         let trigger = virtual_hid.expect("no virtual HID checked above");
         let hold = press_virtual_hid(trigger.as_ref(), session_id)?;
@@ -200,15 +201,15 @@ pub fn press(
     } else {
         match hotkey {
             Some(chord) => {
-                // 管理员窗口前台：medium 的 SendInput 按住会被 UIPI 静默丢弃，
-                // 改由 SYSTEM 服务虚拟键盘按住（释放仍走 HeldTrigger::VirtualHid）。
                 let service_planned = {
                     let target =
                         crate::input_target::probe_captured(crate::input_target::capture_target());
                     crate::ble::voice_hold_via_service(
+                        tool,
                         Some(&chord),
                         target.integrity,
                         crate::key_gate::is_gate_thread_alive(),
+                        crate::service_inject::available(),
                     )
                 };
                 let mut held = None;

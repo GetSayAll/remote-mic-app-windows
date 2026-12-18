@@ -165,15 +165,22 @@ fn press_path(has_hotkey: bool) -> &'static str {
     }
 }
 
-/// 管理员窗口前台的按住说话和弦由 SYSTEM 服务虚拟键盘承担的判定（纯函数，
-/// 单测覆盖）：和弦必须可由服务 profile 提交，且目标完整性满足升级判据。
+/// 按住说话和弦由 SYSTEM 服务虚拟键盘承担的判定（纯函数，单测覆盖）：
+/// - 管理员窗口前台：medium 的 SendInput 会被 UIPI 静默丢弃，必须升级；
+/// - 其他工具的自定义组合键：豆包等输入法不响应带 `LLKHF_INJECTED` 的
+///   SendInput 合成事件（扫描码/虚拟键、不同键序与间隔均无效），服务已连接时
+///   改用设备级虚拟键盘，与物理键盘走同一条 HID 栈；
+/// - 和弦必须可由服务 profile 提交；服务未连接时其他工具维持 SendInput。
 pub(crate) fn voice_hold_via_service(
+    tool: Option<VoiceInputTool>,
     hotkey: Option<&KeyChord>,
     target_integrity: &str,
     gate_alive: bool,
+    service_ready: bool,
 ) -> bool {
     hotkey.is_some_and(crate::service_inject::chord_supported)
-        && crate::service_inject::should_escalate(target_integrity, gate_alive)
+        && (crate::service_inject::should_escalate(target_integrity, gate_alive)
+            || (matches!(tool, Some(VoiceInputTool::Other)) && service_ready))
 }
 
 fn chord_token(chord: &KeyChord) -> String {
@@ -641,19 +648,115 @@ mod physical_voice_path_tests {
         let chord = Some(KeyChord {
             keys: vec![KeyCode::LeftControl, KeyCode::LeftWindows],
         });
-        assert!(voice_hold_via_service(chord.as_ref(), "high", false));
-        assert!(voice_hold_via_service(chord.as_ref(), "system", false));
+        let vokie = Some(VoiceInputTool::Vokie);
+        assert!(voice_hold_via_service(
+            vokie,
+            chord.as_ref(),
+            "high",
+            false,
+            false
+        ));
+        assert!(voice_hold_via_service(
+            vokie,
+            chord.as_ref(),
+            "system",
+            false,
+            false
+        ));
         // Qoder 类读不到令牌：门控存活时才升级。
-        assert!(voice_hold_via_service(chord.as_ref(), "unknown", true));
-        assert!(!voice_hold_via_service(chord.as_ref(), "unknown", false));
+        assert!(voice_hold_via_service(
+            vokie,
+            chord.as_ref(),
+            "unknown",
+            true,
+            false
+        ));
+        assert!(!voice_hold_via_service(
+            vokie,
+            chord.as_ref(),
+            "unknown",
+            false,
+            false
+        ));
         // 同级/更低完整性、未配置、profile 不支持的键：维持 SendInput。
-        assert!(!voice_hold_via_service(chord.as_ref(), "medium", true));
-        assert!(!voice_hold_via_service(chord.as_ref(), "low", true));
-        assert!(!voice_hold_via_service(None, "high", true));
+        assert!(!voice_hold_via_service(
+            vokie,
+            chord.as_ref(),
+            "medium",
+            true,
+            true
+        ));
+        assert!(!voice_hold_via_service(
+            vokie,
+            chord.as_ref(),
+            "low",
+            true,
+            true
+        ));
+        assert!(!voice_hold_via_service(vokie, None, "high", true, false));
         let media = Some(KeyChord {
             keys: vec![KeyCode::LeftControl, KeyCode::VolumeUp],
         });
-        assert!(!voice_hold_via_service(media.as_ref(), "high", true));
+        assert!(!voice_hold_via_service(
+            vokie,
+            media.as_ref(),
+            "high",
+            true,
+            false
+        ));
+    }
+
+    /// 2026-12-18 豆包现场：自定义左 Alt+左 Shift+L 用 SendInput 扫描码/虚拟键、
+    /// 正反键序与间隔实测均不弹语音条，而默认右 Alt 走设备级虚拟键盘可用。
+    /// 其他工具的自定义组合键在服务已连接时必须优先设备级虚拟键盘。
+    #[test]
+    fn other_custom_chord_prefers_service_hold_for_medium_target() {
+        let custom = Some(KeyChord {
+            keys: vec![KeyCode::LeftShift, KeyCode::LeftAlt, KeyCode::L],
+        });
+        let other = Some(VoiceInputTool::Other);
+        assert!(voice_hold_via_service(
+            other,
+            custom.as_ref(),
+            "medium",
+            false,
+            true
+        ));
+        assert!(voice_hold_via_service(
+            other,
+            custom.as_ref(),
+            "low",
+            true,
+            true
+        ));
+        // 服务未连接：维持 SendInput，避免空转后每次都记 fallback。
+        assert!(!voice_hold_via_service(
+            other,
+            custom.as_ref(),
+            "medium",
+            true,
+            false
+        ));
+        // 非其他工具维持原判据。
+        assert!(!voice_hold_via_service(
+            Some(VoiceInputTool::Vokie),
+            custom.as_ref(),
+            "medium",
+            true,
+            true
+        ));
+        // 不按键或 profile 不支持的键仍不升级。
+        assert!(!voice_hold_via_service(other, None, "medium", true, true));
+        let media = Some(KeyChord {
+            keys: vec![KeyCode::LeftControl, KeyCode::VolumeUp],
+        });
+        assert!(!voice_hold_via_service(
+            other,
+            media.as_ref(),
+            "medium",
+            true,
+            true
+        ));
     }
 
     /// 2026-12-14 客户现场：设备级右 Alt 的 UP 未到达系统 → 之后键盘字母
@@ -3815,7 +3918,8 @@ fn handle_control(
             send_input.release_stuck_f5();
             std::thread::sleep(Duration::from_millis(20));
             // 按住说话快捷键：实体语音（其他工具 + 单 Alt）走设备级虚拟键盘（broker）；
-            // 其余多键快捷键普通前台走 SendInput，管理员窗口前台改走 SYSTEM 服务按住。
+            // 其他工具自定义组合键或管理员窗口前台的和弦走 SYSTEM 服务按住，
+            // 其余普通前台走 SendInput。
             let attempt_tool = *lock(voice_input_tool);
             let typeless_tool = is_typeless_tool(attempt_tool);
             let attempt_hotkey = lock(voice_hold_hotkey).clone();
@@ -3827,8 +3931,9 @@ fn handle_control(
             } else {
                 physical_voice_path(attempt_tool, attempt_hotkey.as_ref(), broker_ready)
             };
-            // 管理员窗口前台：medium 的 SendInput 会被 UIPI 静默丢弃，按住说话
-            // 和弦改由 SYSTEM 服务虚拟键盘按住（与 broker_alt 同为设备级输入）。
+            // 管理员窗口前台或服务可用的其他工具自定义组合键：medium 的 SendInput
+            // 会被 UIPI 丢弃，或输入法忽略合成注入事件，改由 SYSTEM 服务虚拟键盘按住
+            // （与 broker_alt 同为设备级输入）。
             let service_hold_planned =
                 if typeless_tool || physical_path.is_some() || attempt_hotkey.is_none() {
                     false
@@ -3836,9 +3941,11 @@ fn handle_control(
                     let target =
                         crate::input_target::probe_captured(crate::input_target::capture_target());
                     voice_hold_via_service(
+                        attempt_tool,
                         attempt_hotkey.as_ref(),
                         target.integrity,
                         crate::key_gate::is_gate_thread_alive(),
+                        crate::service_inject::available(),
                     )
                 };
             let fg_probe = crate::ime::foreground_probe();
