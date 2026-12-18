@@ -29,7 +29,9 @@
   - `voice-hotkey-rules.ts`：手动选择交互与校验文案共享，修改顺序不影响旧配置读取。
   - 连接页与向导增加多输入法同快捷键冲突提示。产品文案同步 `docs/product-copy.md`、`docs/installation-and-configuration.md`。
 - 验证：
-  - `pnpm test`：63 文件 900 passed（含取消后当前快捷键可见、旧预设/旧「不按键」继承、手动选择与向导用例）
+  - `pnpm test`：63 文件 902 passed（含取消后当前快捷键可见、旧预设/旧「不按键」继承、手动选择与向导用例、常见快捷键提示与字母优先排序）
   - `pnpm build`（vue-tsc + vite build）：passed
-  - 新 2.0.0 本地包已构建（build `dd49b923`，SHA-256 `88ac4e2675ef999a62833f8bb4ec63a634eb5fb6c82ad3943ceef4b912127bac`）；安装时 UAC 被取消，界面目视验收 deferred
+  - 新 2.0.0 本地包已构建并安装（build `5e96f3b4`，SHA-256 `4273c156d90e954a826baf910c4b0036d0a3b7a49322cb0b2f32af86f298af87`）；启动日志 `ver=2.0.0 build=5e96f3b47d89` 且 `service_inject result=attached`；PrintWindow 截图确认新面板：常显「当前快捷键：左 Ctrl + 左 Win」、仅保留「自定义组合键」入口。
+  - 追加修正：普通键列表首行按钮边框/焦点环被滚动区域裁切（给滚动容器增加内边距）、普通键排序改为字母 A–Z 最前、手动选择旁新增 `i` 提示按钮列出常见语音输入快捷键参考；自动化覆盖并在新包中生效。
+  - 真实输入法同快捷键冲突仍属第三方全局快捷键行为；界面提示已加，需用户给不同输入法错开快捷键。
 - 隐私检查：未记录个人路径、设备身份、语音内容或凭据。
