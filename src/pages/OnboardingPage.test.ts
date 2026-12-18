@@ -1873,11 +1873,16 @@ describe("Onboarding input tool step", () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getOtherVoiceHotkey.mockResolvedValue(["left_alt"]);
     const wrapper = await mountToolStep();
-    expect(wrapper.find(".onboarding-chip-select .selected").text()).toBe("Ctrl + Win");
+    expect(wrapper.find(".onboarding-card h4").text()).toContain(
+      "按住遥控器语音键 = 左 Ctrl + 左 Win",
+    );
+    expect(
+      wrapper.findAll(".onboarding-modifier-select button.selected").map((button) => button.text()),
+    ).toEqual(["左 Ctrl", "左 Win"]);
     expect(mocks.stageOnboardingVoiceBinding).not.toHaveBeenCalled();
   });
 
-  it("requires an explicit key choice for 其他工具 and remembers 不按键", async () => {
+  it("requires an explicit key choice for 其他工具 through manual selection and has no 不按键 option", async () => {
     const wrapper = await mountToolStep();
 
     await toolCard(wrapper, "其他工具").trigger("click");
@@ -1885,30 +1890,63 @@ describe("Onboarding input tool step", () => {
     expect(mocks.stageOnboardingVoiceBinding).not.toHaveBeenCalled();
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
     expect(continueButton.attributes("data-gate-code")).toBe("tool.hotkey_unset");
-    const ctrlWin = wrapper.findAll("button").find((button) => button.text() === "Ctrl + Win")!;
+    expect(wrapper.findAll("button").some((button) => button.text() === "不按键")).toBe(false);
+
+    const useButton = () =>
+      wrapper.findAll("button").find((button) => button.text() === "使用这个快捷键")!;
+    expect(useButton().attributes("disabled")).toBeDefined();
+
+    for (const label of ["左 Ctrl", "左 Win"]) {
+      await wrapper
+        .findAll(".onboarding-modifier-select button")
+        .find((button) => button.text() === label)!
+        .trigger("click");
+      await flushPromises();
+    }
+    expect(wrapper.text()).toContain("当前组合：左 Ctrl + 左 Win");
     mocks.stageOnboardingVoiceBinding.mockRejectedValueOnce(new Error("保存失败"));
-    await ctrlWin.trigger("click");
+    await useButton().trigger("click");
     await flushPromises();
     expect(mocks.setOtherVoiceHotkey).not.toHaveBeenCalled();
     expect(continueButton.attributes("data-gate-code")).toBe("tool.hotkey_unset");
-    await ctrlWin.trigger("click");
+
+    await useButton().trigger("click");
     await flushPromises();
     const keys = ["left_control", "left_windows"];
     expect(mocks.setOtherVoiceHotkey).toHaveBeenCalledWith(keys);
     expect(mocks.stageOnboardingVoiceBinding).toHaveBeenCalledWith("other", { keys });
     expect(continueButton.attributes("data-gate-ready")).toBe("true");
 
-    await wrapper.findAll("button").find((button) => button.text() === "右 Alt")!.trigger("click");
+    for (const label of ["左 Ctrl", "左 Win", "右 Alt"]) {
+      await wrapper
+        .findAll(".onboarding-modifier-select button")
+        .find((button) => button.text() === label)!
+        .trigger("click");
+      await flushPromises();
+    }
+    await useButton().trigger("click");
     await flushPromises();
     expect(mocks.setOtherVoiceHotkey).toHaveBeenCalledWith(["right_alt"]);
     expect(mocks.stageOnboardingVoiceBinding).toHaveBeenCalledWith("other", { keys: ["right_alt"] });
     expect(continueButton.attributes("data-gate-ready")).toBe("true");
+  });
 
-    await wrapper.findAll("button").find((button) => button.text() === "不按键")!.trigger("click");
-    await flushPromises();
-    expect(mocks.setOtherVoiceHotkey).toHaveBeenLastCalledWith([]);
-    expect(mocks.stageOnboardingVoiceBinding).toHaveBeenLastCalledWith("other", null);
-    expect(continueButton.attributes("data-gate-ready")).toBe("true");
+  it("keeps legacy 不按键 settings usable on the input tool step", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    mocks.getVoiceHoldHotkey.mockResolvedValue(null);
+    mocks.getOtherVoiceHotkey.mockResolvedValue([]);
+    const wrapper = await mountToolStep();
+    expect(wrapper.find(".onboarding-card h4").text()).toContain(
+      "按住遥控器语音键 = 不按键",
+    );
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+      "true",
+    );
+    const useButton = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "使用这个快捷键")!;
+    expect(useButton.attributes("disabled")).toBeDefined();
+    expect(mocks.stageOnboardingVoiceBinding).not.toHaveBeenCalled();
   });
 
 });

@@ -1,12 +1,23 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import type {
-  KeyCode,
-  TypelessInstallation,
-  VoiceInputTool,
-  VokieInstallation,
+import { computed, ref, watch } from "vue";
+import {
+  voiceHoldHotkeyLabel,
+  type KeyCode,
+  type TypelessInstallation,
+  type VoiceInputTool,
+  type VokieInstallation,
 } from "../../lib/bridge";
-import { OTHER_CHORD_OPTIONS } from "../../lib/voice-hotkey-options";
+import {
+  MAX_VOICE_HOTKEY_KEYS,
+  VOICE_HOTKEY_ISSUE_TEXT,
+  VOICE_HOTKEY_MODIFIER_KEYS,
+  VOICE_HOTKEY_NORMAL_KEYS,
+  isVoiceHotkeyModifierKey,
+  manualKeysFromChord,
+  selectManualVoiceHotkeyNormalKey,
+  toggleManualVoiceHotkeyModifier,
+  validateVoiceHotkeyKeys,
+} from "../../lib/voice-hotkey-rules";
 import OptionCard from "../../components/onboarding/OptionCard.vue";
 import VoiceToolQuitControls from "../../components/onboarding/VoiceToolQuitControls.vue";
 import { t } from "../../lib/i18n";
@@ -52,8 +63,44 @@ const TOOL_CARDS = computed<Array<{ id: VoiceInputTool; title: string; blurb: st
   { id: "other", title: t("其他工具"), blurb: t("自己选一个语音键") },
 ]);
 
-function isOtherKeySelected(keys: KeyCode[]): boolean {
-  return JSON.stringify(props.otherKeys ?? null) === JSON.stringify(keys);
+const draftKeys = ref<KeyCode[]>([]);
+const search = ref("");
+const manualNormalKey = computed(
+  () => draftKeys.value.find((key) => !isVoiceHotkeyModifierKey(key)) ?? null,
+);
+const issue = computed(() => validateVoiceHotkeyKeys(draftKeys.value));
+const issueText = computed(() => (issue.value ? t(VOICE_HOTKEY_ISSUE_TEXT[issue.value]) : ""));
+const manualKeyOptions = computed(() =>
+  VOICE_HOTKEY_NORMAL_KEYS.map((code) => ({
+    code,
+    label: voiceHoldHotkeyLabel({ keys: [code] }),
+  })),
+);
+const filteredManualKeys = computed(() => {
+  const query = search.value.trim().toLowerCase();
+  if (!query) return manualKeyOptions.value;
+  return manualKeyOptions.value.filter((option) => option.label.toLowerCase().includes(query));
+});
+
+watch(
+  () => props.otherKeys,
+  (keys) => {
+    draftKeys.value = keys && keys.length > 0 ? manualKeysFromChord(keys) : [];
+  },
+  { immediate: true },
+);
+
+function toggleModifier(modifier: KeyCode): void {
+  draftKeys.value = toggleManualVoiceHotkeyModifier(draftKeys.value, modifier);
+}
+
+function selectNormalKey(key: KeyCode): void {
+  draftKeys.value = selectManualVoiceHotkeyNormalKey(draftKeys.value, key);
+}
+
+function confirmOtherKeys(): void {
+  if (issue.value !== null) return;
+  emit("chooseOtherKeys", [...draftKeys.value]);
 }
 </script>
 
@@ -186,20 +233,68 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
 
     <div v-else-if="tool === 'other'" class="onboarding-card">
       <h4>{{ t("按住遥控器语音键 = {hotkey}", { hotkey: hotkeyLabel }) }}</h4>
-      <p>{{ t("选与该工具里一致的语音键；选「不按键」只把声音送到 CABLE，不替它按键：") }}</p>
-      <div class="onboarding-chip-select">
+      <p>{{ t("选与该工具里一致的语音键（常用：右 Alt、左 Alt、Ctrl + Win）：") }}</p>
+      <p class="onboarding-muted">{{ t("先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。") }}</p>
+      <div class="onboarding-chip-select onboarding-modifier-select">
         <button
-          v-for="option in OTHER_CHORD_OPTIONS"
-          :key="option.id"
+          v-for="modifier in VOICE_HOTKEY_MODIFIER_KEYS"
+          :key="modifier"
           type="button"
-          :class="{ selected: isOtherKeySelected(option.keys) }"
-          @click="$emit('chooseOtherKeys', option.keys)"
+          :class="{ selected: draftKeys.includes(modifier) }"
+          :disabled="
+            !draftKeys.includes(modifier) && draftKeys.length >= MAX_VOICE_HOTKEY_KEYS
+          "
+          @click="toggleModifier(modifier)"
         >
-          {{ t(option.label) }}
+          {{ voiceHoldHotkeyLabel({ keys: [modifier] }) }}
+        </button>
+      </div>
+      <input
+        v-model="search"
+        class="onboarding-hotkey-search"
+        type="search"
+        :aria-label="t('搜索按键')"
+        :placeholder="t('搜索按键')"
+      />
+      <div class="onboarding-chip-select onboarding-normal-select">
+        <button
+          v-for="option in filteredManualKeys"
+          :key="option.code"
+          type="button"
+          :class="{ selected: manualNormalKey === option.code }"
+          :disabled="
+            manualNormalKey !== option.code && draftKeys.length >= MAX_VOICE_HOTKEY_KEYS
+          "
+          @click="selectNormalKey(option.code)"
+        >
+          {{ option.label }}
+        </button>
+      </div>
+      <p class="onboarding-muted">
+        {{
+          draftKeys.length
+            ? t("当前组合：{chord}", {
+                chord: voiceHoldHotkeyLabel({ keys: draftKeys }),
+              })
+            : t("请选择修饰键或一个功能键")
+        }}
+      </p>
+      <p v-if="draftKeys.length > 0 && issueText" class="onboarding-other-error">
+        {{ issueText }}
+      </p>
+      <div class="onboarding-chips">
+        <button
+          class="onboarding-chip strong"
+          type="button"
+          :disabled="issue !== null"
+          @click="confirmOtherKeys"
+        >
+          {{ t("使用这个快捷键") }}
         </button>
       </div>
       <p class="onboarding-muted">{{ t("推荐使用支持语音输入功能的输入法；在工具里把麦克风选为 CABLE Output。") }}</p>
       <p class="onboarding-muted">{{ t("如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。") }}</p>
+      <p class="onboarding-muted">{{ t("如果多个输入法使用同一个快捷键，按下语音键可能被另一个输入法抢走，甚至切回另一个输入法；请给它们设置不同的快捷键。") }}</p>
     </div>
 
     <p v-if="message" class="onboarding-muted">{{ message }}</p>

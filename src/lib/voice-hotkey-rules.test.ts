@@ -3,6 +3,8 @@ import {
   VOICE_HOTKEY_NORMAL_KEYS,
   manualKeysFromChord,
   orderManualVoiceHotkeyKeys,
+  selectManualVoiceHotkeyNormalKey,
+  toggleManualVoiceHotkeyModifier,
   validateVoiceHotkeyKeys,
 } from "./voice-hotkey-rules";
 
@@ -38,13 +40,13 @@ describe("voice hotkey validation", () => {
 });
 
 describe("manual voice hotkey ordering", () => {
-  it("orders modifiers Ctrl→Shift→Alt→Win with left before right, then the normal key", () => {
+  it("orders common voice modifiers first (right/left Alt, Ctrl+Win) then Shift", () => {
     expect(
       orderManualVoiceHotkeyKeys(
         ["right_windows", "right_alt", "left_control", "left_shift"],
         "k",
       ),
-    ).toEqual(["left_control", "left_shift", "right_alt", "right_windows", "k"]);
+    ).toEqual(["right_alt", "left_control", "right_windows", "left_shift", "k"]);
   });
 
   it("seeds manual selection from an existing chord, dropping unsupported keys", () => {
@@ -55,6 +57,25 @@ describe("manual voice hotkey ordering", () => {
       "a",
     ]);
     expect(manualKeysFromChord(["volume_up"])).toEqual([]);
+  });
+
+  it("toggles modifiers and normal keys with the 4-key cap", () => {
+    expect(toggleManualVoiceHotkeyModifier(["left_control"], "left_windows")).toEqual([
+      "left_control",
+      "left_windows",
+    ]);
+    expect(toggleManualVoiceHotkeyModifier(["left_control", "left_windows"], "left_control")).toEqual([
+      "left_windows",
+    ]);
+    expect(selectManualVoiceHotkeyNormalKey(["left_control"], "k")).toEqual([
+      "left_control",
+      "k",
+    ]);
+    expect(selectManualVoiceHotkeyNormalKey(["left_control", "k"], "k")).toEqual([
+      "left_control",
+    ]);
+    const full = ["right_alt", "left_alt", "left_control", "left_windows"];
+    expect(selectManualVoiceHotkeyNormalKey(full, "k")).toEqual(full);
   });
 
   it("includes numpad keys in the manual key picker", () => {

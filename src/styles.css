@@ -1265,6 +1265,12 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   font-weight: 600;
 }
 .chip-select .chip:disabled { cursor: default; opacity: 0.55; }
+.voice-hotkey-current {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
 .voice-hotkey-editor {
   display: grid;
   gap: 8px;

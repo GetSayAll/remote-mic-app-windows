@@ -6,6 +6,8 @@ export default {
   "请确保语音输入工具使用相同的快捷键，并避免与其他应用冲突。": "Use the same shortcut in your voice input tool and avoid conflicts with other apps.",
   "如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。":
     "If you use an input method for voice input, switch to it manually first, or turn on its global shortcut or global voice activation in its settings.",
+  "如果多个输入法使用同一个快捷键，按下语音键可能被另一个输入法抢走，甚至切回另一个输入法；请给它们设置不同的快捷键。":
+    "If several input methods use the same shortcut, pressing the voice button may be taken over by another input method and even switch back to it. Give them different shortcuts.",
   "Vokie 没有运行：按住遥控器语音键不会唤起它。打开 Vokie 后再试。": "Vokie is not running. Open Vokie and try again.",
   "操作没有完成，请稍后重试。": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",
@@ -99,10 +101,11 @@ export default {
   "重新录入": "Record again",
   "搜索按键": "Search keys",
   "当前组合：{chord}": "Current combination: {chord}",
+  "当前快捷键：{chord}": "Current shortcut: {chord}",
   "录入结果：{chord}": "Recorded: {chord}",
   "请选择修饰键或一个功能键": "Choose modifier keys or a function key",
-  "先选 Ctrl、Shift、Alt、Win 这类键，再选一个按键；最多 4 个键。":
-    "Choose Ctrl, Shift, Alt, Win, or similar keys, then one key; up to 4 keys.",
+  "先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。":
+    "Choose Alt, Ctrl, Win, or similar modifier keys, then one key; up to 4 keys.",
   "未完整录入，请重试或手动选择": "Incomplete recording. Try again or choose keys manually.",
   "请至少选择一个按键。": "Choose at least one key.",
   "最多只能选 4 个按键。": "You can choose up to 4 keys.",

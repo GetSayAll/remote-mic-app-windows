@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MobileRemoteSection from "../components/MobileRemoteSection.vue";
 import { privateFeaturePages } from "../private/feature-pages";
 import {
   MAX_VOICE_HOTKEY_KEYS,
+  VOICE_HOTKEY_ISSUE_TEXT,
   VOICE_HOTKEY_MODIFIER_KEYS,
   VOICE_HOTKEY_NORMAL_KEYS,
   isVoiceHotkeyModifierKey,
   manualKeysFromChord,
-  orderManualVoiceHotkeyKeys,
+  selectManualVoiceHotkeyNormalKey,
+  toggleManualVoiceHotkeyModifier,
   validateVoiceHotkeyKeys,
   type VoiceHotkeyIssue,
 } from "../lib/voice-hotkey-rules";
@@ -238,7 +239,7 @@ let voiceCapturedKeys: KeyCode[] | null = null;
 /**
  * 输入工具 → "按住说话快捷键"（2026-09-30 连接页改版的设计契约）：
  * 选工具即自动落这个组合，用户不需要理解快捷键本身。
- * `other` 不预设——由用户在"其他工具"面板里自己选（右 Alt / 左 Alt / Ctrl + Win / 不按键）。
+ * `other` 不预设——由用户在"其他工具"面板里自行录入或手动选择组合键。
  */
 const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
   vokie: ["right_alt"],
@@ -265,17 +266,6 @@ const CAPTURE_MODIFIER_KEYS: ReadonlySet<KeyCode> = new Set<KeyCode>([
   "right_windows",
 ]);
 
-const VOICE_HOTKEY_ISSUE_TEXT: Record<VoiceHotkeyIssue, string> = {
-  empty: "请至少选择一个按键。",
-  too_many: "最多只能选 4 个按键。",
-  duplicate: "同一个按键不能重复选择。",
-  multiple_normal: "除了 Ctrl、Shift、Alt、Win 这类键，最多只能再选一个按键。",
-  media_key: "音量键和媒体键不能用作语音键。",
-  standalone_key: "单独一个键目前只支持 F1–F12 或 Esc；其他按键需要再配一个修饰键。",
-  standalone_win: "不能只选 Win 键，它会被系统开始菜单占用。",
-  reserved: "Win + L 和 Ctrl + Alt + Del 被系统占用，不能用作语音键。",
-};
-
 function hotkeyIssueText(issue: VoiceHotkeyIssue): string {
   return t(VOICE_HOTKEY_ISSUE_TEXT[issue]);
 }
@@ -301,7 +291,9 @@ const filteredManualKeys = computed(() => {
   if (!query) return manualKeyOptions.value;
   return manualKeyOptions.value.filter((option) => option.label.toLowerCase().includes(query));
 });
-const customChordActive = computed(() => !OTHER_CHORD_OPTIONS.some(otherChordActive));
+const currentOtherHotkeyLabel = computed(() =>
+  voiceHotkey.value ? voiceHoldHotkeyLabel(voiceHotkey.value) : t("不按键"),
+);
 
 const activeVoiceHotkeyKeys = computed(() =>
   voiceHotkey.value ? [...voiceHotkey.value.keys].sort().join("+") : "",
@@ -309,10 +301,6 @@ const activeVoiceHotkeyKeys = computed(() =>
 
 function chordKeysActive(keys: string[]): boolean {
   return [...keys].sort().join("+") === activeVoiceHotkeyKeys.value;
-}
-
-function otherChordActive(option: { keys: KeyCode[] }): boolean {
-  return option.keys.length ? chordKeysActive(option.keys) : activeVoiceHotkeyKeys.value === "";
 }
 
 /** 工具卡片/语音输入工具面板显示的"已自动设置"判据：当前快捷键 == 该工具要求的组合。 */
@@ -396,26 +384,6 @@ async function rememberOtherVoiceHotkey(keys: string[]): Promise<void> {
     await setOtherVoiceHotkey([...keys]);
   } catch (error) {
     voiceHotkeyMessage.value = actionErrorText("set_other_voice_hotkey", error);
-  }
-}
-
-/** 「其他工具」面板里选按键：当前生效值与工具记忆原子保存。 */
-async function applyOtherChord(keys: string[]): Promise<void> {
-  if (savingVoiceHotkey.value) return;
-  savingVoiceHotkey.value = true;
-  voiceHotkeyMessage.value = "";
-  try {
-    const saved = await saveOtherVoiceShortcut(keys.length ? { keys: [...keys] } : null);
-    if (unmounted) return;
-    voiceHotkey.value = saved;
-    voiceHotkeyMessage.value = saved
-      ? t("按住说话快捷键已设为 {chord}", { chord: voiceHoldHotkeyLabel(saved) })
-      : t("按住说话快捷键已关闭，语音键仅输出语音");
-  } catch (error) {
-    voiceHotkeyMessage.value = actionErrorText("save_other_voice_shortcut", error);
-    await refreshVoiceHotkey();
-  } finally {
-    savingVoiceHotkey.value = false;
   }
 }
 
@@ -513,25 +481,12 @@ async function restartRecordCapture(): Promise<void> {
 
 function toggleManualModifier(key: KeyCode): void {
   if (savingVoiceHotkey.value) return;
-  const modifiers = manualKeys.value.filter((item) => isVoiceHotkeyModifierKey(item));
-  const normalKey = manualKeys.value.find((item) => !isVoiceHotkeyModifierKey(item)) ?? null;
-  const nextModifiers = modifiers.includes(key)
-    ? modifiers.filter((item) => item !== key)
-    : [...modifiers, key];
-  if (nextModifiers.length + (normalKey ? 1 : 0) > MAX_VOICE_HOTKEY_KEYS) return;
-  manualKeys.value = orderManualVoiceHotkeyKeys(nextModifiers, normalKey);
+  manualKeys.value = toggleManualVoiceHotkeyModifier(manualKeys.value, key);
 }
 
 function selectManualNormalKey(key: KeyCode): void {
   if (savingVoiceHotkey.value) return;
-  const modifiers = manualKeys.value.filter((item) => isVoiceHotkeyModifierKey(item));
-  const currentNormal = manualKeys.value.find((item) => !isVoiceHotkeyModifierKey(item)) ?? null;
-  if (currentNormal === key) {
-    manualKeys.value = orderManualVoiceHotkeyKeys(modifiers, null);
-    return;
-  }
-  if (modifiers.length + 1 > MAX_VOICE_HOTKEY_KEYS) return;
-  manualKeys.value = orderManualVoiceHotkeyKeys(modifiers, key);
+  manualKeys.value = selectManualVoiceHotkeyNormalKey(manualKeys.value, key);
 }
 
 async function saveHotkeyEditor(): Promise<void> {
@@ -2131,23 +2086,14 @@ onUnmounted(() => {
           </div>
 
           <div v-else-if="voiceInputTool === 'other'" class="tool-panel">
-            <p class="tiny muted" style="margin-top: 0">{{ t("选与你输入工具里一致的语音键：") }}</p>
+            <p class="voice-hotkey-current">
+              {{ t("当前快捷键：{chord}", { chord: currentOtherHotkeyLabel }) }}
+            </p>
             <div class="chip-select">
               <button
-                v-for="option in OTHER_CHORD_OPTIONS"
-                :key="option.id"
                 class="chip"
                 type="button"
-                :aria-pressed="!hotkeyEditorOpen && otherChordActive(option)"
-                :disabled="savingVoiceHotkey || hotkeyEditorOpen || capturingVoiceHotkey"
-                @click="applyOtherChord(option.keys)"
-              >
-                {{ t(option.label) }}
-              </button>
-              <button
-                class="chip"
-                type="button"
-                :aria-pressed="hotkeyEditorOpen || customChordActive"
+                :aria-pressed="hotkeyEditorOpen"
                 :disabled="savingVoiceHotkey || captureStartingVoiceHotkey"
                 @click="
                   hotkeyEditorOpen
@@ -2264,7 +2210,7 @@ onUnmounted(() => {
 
               <template v-else>
                 <p class="tiny muted">
-                  {{ t("先选 Ctrl、Shift、Alt、Win 这类键，再选一个按键；最多 4 个键。") }}
+                  {{ t("先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。") }}
                 </p>
                 <div class="hotkey-modifier-select">
                   <button
@@ -2347,6 +2293,9 @@ onUnmounted(() => {
           <div v-if="voiceInputTool !== 'typeless'" class="info-callout callout-small">
             {{ t("请确保语音输入工具使用相同的快捷键，并避免与其他应用冲突。") }}<br />
             {{ t("如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。") }}
+            <template v-if="voiceInputTool === 'other'">
+              <br />{{ t("如果多个输入法使用同一个快捷键，按下语音键可能被另一个输入法抢走，甚至切回另一个输入法；请给它们设置不同的快捷键。") }}
+            </template>
           </div>
         </section>
 

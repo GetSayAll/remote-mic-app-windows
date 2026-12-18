@@ -2,16 +2,16 @@ import type { KeyCode } from "./bridge";
 
 export const MAX_VOICE_HOTKEY_KEYS = 4;
 
-/** 手动选键与显示顺序：Ctrl、Shift、Alt、Win，同族左键在前。 */
+/** 手动选键与显示顺序：常用语音键（右 Alt、左 Alt、Ctrl+Win）排在最前，其余按 Ctrl/Win/Shift 分组。 */
 export const VOICE_HOTKEY_MODIFIER_KEYS: readonly KeyCode[] = [
+  "right_alt",
+  "left_alt",
   "left_control",
+  "left_windows",
   "right_control",
+  "right_windows",
   "left_shift",
   "right_shift",
-  "left_alt",
-  "right_alt",
-  "left_windows",
-  "right_windows",
 ];
 
 export const VOICE_HOTKEY_NORMAL_KEYS: readonly KeyCode[] = [
@@ -153,6 +153,17 @@ export type VoiceHotkeyIssue =
   | "standalone_win"
   | "reserved";
 
+export const VOICE_HOTKEY_ISSUE_TEXT: Record<VoiceHotkeyIssue, string> = {
+  empty: "请至少选择一个按键。",
+  too_many: "最多只能选 4 个按键。",
+  duplicate: "同一个按键不能重复选择。",
+  multiple_normal: "除了 Ctrl、Shift、Alt、Win 这类键，最多只能再选一个按键。",
+  media_key: "音量键和媒体键不能用作语音键。",
+  standalone_key: "单独一个键目前只支持 F1–F12 或 Esc；其他按键需要再配一个修饰键。",
+  standalone_win: "不能只选 Win 键，它会被系统开始菜单占用。",
+  reserved: "Win + L 和 Ctrl + Alt + Del 被系统占用，不能用作语音键。",
+};
+
 export function isVoiceHotkeyModifierKey(key: KeyCode): boolean {
   return MODIFIER_KEYS.has(key);
 }
@@ -195,4 +206,31 @@ export function manualKeysFromChord(keys: readonly KeyCode[]): KeyCode[] {
   const modifiers = keys.filter((key) => VOICE_HOTKEY_MODIFIER_KEYS.includes(key));
   const normalKey = keys.find((key) => MANUAL_NORMAL_KEY_SET.has(key)) ?? null;
   return orderManualVoiceHotkeyKeys(modifiers, normalKey);
+}
+
+/** 手动选择器点选修饰键（最多 4 键；保留当前普通键）。 */
+export function toggleManualVoiceHotkeyModifier(
+  current: readonly KeyCode[],
+  key: KeyCode,
+): KeyCode[] {
+  if (!VOICE_HOTKEY_MODIFIER_KEYS.includes(key)) return [...current];
+  const modifiers = current.filter((item) => VOICE_HOTKEY_MODIFIER_KEYS.includes(item));
+  const normalKey = current.find((item) => !isVoiceHotkeyModifierKey(item)) ?? null;
+  const nextModifiers = modifiers.includes(key)
+    ? modifiers.filter((item) => item !== key)
+    : [...modifiers, key];
+  if (nextModifiers.length + (normalKey ? 1 : 0) > MAX_VOICE_HOTKEY_KEYS) return [...current];
+  return orderManualVoiceHotkeyKeys(nextModifiers, normalKey);
+}
+
+/** 手动选择器点选普通键（再点一次取消；最多 4 键）。 */
+export function selectManualVoiceHotkeyNormalKey(
+  current: readonly KeyCode[],
+  key: KeyCode,
+): KeyCode[] {
+  const modifiers = current.filter((item) => VOICE_HOTKEY_MODIFIER_KEYS.includes(item));
+  const currentNormal = current.find((item) => !isVoiceHotkeyModifierKey(item)) ?? null;
+  if (currentNormal === key) return orderManualVoiceHotkeyKeys(modifiers, null);
+  if (modifiers.length + 1 > MAX_VOICE_HOTKEY_KEYS) return [...current];
+  return orderManualVoiceHotkeyKeys(modifiers, key);
 }
