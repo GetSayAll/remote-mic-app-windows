@@ -115,11 +115,11 @@ describe("MobileRemoteSection", () => {
     expect(wrapper.find(".mobile-platform-badge").text()).toBe("iOS / Android");
     expect(wrapper.find(".mobile-remote-copy").text()).toContain("iOS App 会自动查找这台 Windows 电脑");
     expect(wrapper.find(".mobile-remote-copy").text()).toContain(
-      "Android App 可在“电脑”页选择这台 Windows 电脑，当前支持按键与触控",
+      "Android App 可在“电脑”页选择这台 Windows 电脑",
     );
-    expect(wrapper.find(".mobile-app-capability").text()).toBe(
-      "Android App 当前支持按键与触控，暂不支持语音输入",
-    );
+    expect(wrapper.find(".mobile-copy-trigger .mobile-copy-caret").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("暂不支持语音");
+    expect(wrapper.find(".mobile-voice-hint").exists()).toBe(false);
     const actionButtons = wrapper.findAll(".mobile-store-actions > button");
     expect(actionButtons.map((button) => button.text())).toEqual([
       "打开 App Store",
@@ -554,58 +554,5 @@ describe("MobileRemoteSection", () => {
     await flushPromises();
     expect(mocks.clearPhoneRemoteTrustedDevices).toHaveBeenCalledOnce();
     expect(wrapper.text()).toContain("0 台受信任设备");
-  });
-
-  it("scopes the phone microphone hint to iPhone only while connected", () => {
-    const connected = snapshot({
-      ios: {
-        state: "connected",
-        expiresAt: null,
-        deviceName: "Andy 的 iPhone",
-        qrCode: null,
-      },
-    });
-    const ready = mount(MobileRemoteSection, {
-      props: { snapshot: connected, phoneVoiceReady: true },
-    });
-    expect(ready.text()).toContain("iPhone 麦克风已就绪，按住手机上的麦克风键即可说话");
-    expect(ready.find(".mobile-voice-hint.ready").exists()).toBe(true);
-    ready.unmount();
-
-    const idle = mount(MobileRemoteSection, {
-      props: { snapshot: snapshot(), phoneVoiceReady: true },
-    });
-    expect(idle.find(".mobile-voice-hint").exists()).toBe(false);
-    idle.unmount();
-  });
-
-  it("waits ten seconds before reporting the phone microphone unavailable", async () => {
-    vi.useFakeTimers();
-    try {
-      const connected = snapshot({
-        ios: {
-          state: "connected",
-          expiresAt: null,
-          deviceName: "Andy 的 iPhone",
-          qrCode: null,
-        },
-      });
-      const wrapper = mount(MobileRemoteSection, {
-        props: { snapshot: connected, phoneVoiceReady: false },
-      });
-      expect(wrapper.find(".mobile-voice-hint").exists()).toBe(false);
-      await vi.advanceTimersByTimeAsync(9_000);
-      expect(wrapper.find(".mobile-voice-hint.warning").exists()).toBe(false);
-      await vi.advanceTimersByTimeAsync(1_500);
-      expect(wrapper.text()).toContain("iPhone 麦克风暂时不可用，请重新安装无线麦。");
-
-      await wrapper.setProps({ phoneVoiceReady: true });
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(wrapper.find(".mobile-voice-hint.warning").exists()).toBe(false);
-      expect(wrapper.text()).toContain("iPhone 麦克风已就绪");
-      wrapper.unmount();
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

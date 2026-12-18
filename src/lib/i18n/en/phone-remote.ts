@@ -17,16 +17,14 @@ const phoneRemote = {
   "显示二维码": "Show QR Code",
   "无线麦 SayAll 移动端": "SayAll Mobile",
   "无线麦 SayAll App": "SayAll App",
-  "开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑，当前支持按键与触控；找不到时再扫描二维码。":
-    "After connections are enabled, the iOS app finds this Windows computer automatically. In the Android app, choose this Windows computer on the Computers page. Android currently supports buttons and touchpad control. Scan the QR code if it is not found.",
+  "开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描二维码。":
+    "After connections are enabled, the iOS app finds this Windows computer automatically. In the Android app, choose this Windows computer on the Computers page. Scan the QR code if it is not found.",
   "打开 App Store": "Open App Store",
   "下载 Android App": "Download Android App",
   "已复制": "Copied",
   "复制链接": "Copy Link",
   "复制 iOS 下载链接": "Copy iOS Download Link",
   "复制 Android 下载链接": "Copy Android Download Link",
-  "Android App 当前支持按键与触控，暂不支持语音输入":
-    "The Android app currently supports buttons and touchpad control. Voice input is not yet supported",
   "移动 App 连接二维码": "Mobile app connection QR code",
   "备用方式：使用无线麦 SayAll App 扫码连接": "Alternative: scan with the SayAll app",
   "iOS 和 Android App 均可扫描此二维码连接这台 Windows 电脑。iOS App 会自动查找这台 Windows 电脑；如果未找到，可在 App 的设置页面点按“扫描 Windows SayAll App”。":
@@ -150,10 +148,6 @@ const phoneRemote = {
   "查看": "View",
   "查看说明": "View Details",
   "重新连接": "Reconnect",
-  "iPhone 麦克风已就绪，按住手机上的麦克风键即可说话":
-    "The iPhone microphone is ready. Hold the microphone button on your phone to talk.",
-  "iPhone 麦克风暂时不可用，请重新安装无线麦。":
-    "The iPhone microphone is unavailable. Please reinstall SayAll.",
 };
 
 export default phoneRemote;

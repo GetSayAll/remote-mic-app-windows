@@ -27,8 +27,6 @@ import { t } from "../lib/i18n";
 const props = defineProps<{
   snapshot?: PhoneRemoteSnapshot | null;
   macStyle?: boolean;
-  /** 手机语音链路是否就绪（RuntimeSnapshot.phoneVoiceBrokerReady）；undefined 表示未知。 */
-  phoneVoiceReady?: boolean;
 }>();
 const emit = defineEmits<{ navigate: [page: string] }>();
 
@@ -89,15 +87,6 @@ watch(
   },
 );
 
-/**
- * 手机麦克风提示：连接后告诉用户「按住手机麦克风键即可说话」。
- * Android 走同一条连接状态但没有语音，文案限定到 iPhone，避免把 Android 写成可语音。
- * 链路未就绪时先静默观察 10 秒再给一句可行动提示——解锁/唤醒的瞬间
- * 重连（≤5 秒）不应让用户看到闪一下就消失的错误。
- */
-const PHONE_VOICE_DOWN_GRACE_SECONDS = 10;
-const phoneVoiceDownSeconds = ref(0);
-
 function closeCopyMenu(refocusTrigger = false): void {
   if (!showCopyMenu.value) return;
   showCopyMenu.value = false;
@@ -120,11 +109,6 @@ let clock: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
   clock = setInterval(() => {
     now.value = Math.floor(Date.now() / 1000);
-    if (local.value?.ios.state === "connected" && props.phoneVoiceReady === false) {
-      phoneVoiceDownSeconds.value += 1;
-    } else {
-      phoneVoiceDownSeconds.value = 0;
-    }
   }, 1000);
   document.addEventListener("pointerdown", onDocumentPointerDown);
   document.addEventListener("keydown", onDocumentKeyDown);
@@ -147,16 +131,6 @@ const ios = computed<NearbyRemoteSnapshot>(() => local.value?.ios ?? emptyIos())
 const web = computed<WebRemoteSnapshot>(() => local.value?.web ?? emptyWeb());
 const approval = computed(() => local.value?.approval ?? null);
 const trustedCount = computed(() => local.value?.trustedDeviceCount ?? 0);
-
-const showPhoneVoiceReady = computed(
-  () => ios.value.state === "connected" && props.phoneVoiceReady === true,
-);
-const showPhoneVoiceUnavailable = computed(
-  () =>
-    ios.value.state === "connected" &&
-    props.phoneVoiceReady === false &&
-    phoneVoiceDownSeconds.value >= PHONE_VOICE_DOWN_GRACE_SECONDS,
-);
 
 const iosStatus = computed(() => {
   if (gated.value) return t("尚未开启");
@@ -619,13 +593,7 @@ async function onCopyMobileLink(url: string): Promise<void> {
           <h3>{{ t("无线麦 SayAll App") }}</h3>
           <span class="mobile-platform-badge">iOS / Android</span>
         </div>
-        <p>{{ t("开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑，当前支持按键与触控；找不到时再扫描二维码。") }}</p>
-        <p v-if="showPhoneVoiceReady" class="mobile-voice-hint ready">
-          {{ t("iPhone 麦克风已就绪，按住手机上的麦克风键即可说话") }}
-        </p>
-        <p v-else-if="showPhoneVoiceUnavailable" class="mobile-voice-hint warning">
-          {{ t("iPhone 麦克风暂时不可用，请重新安装无线麦。") }}
-        </p>
+        <p>{{ t("开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描二维码。") }}</p>
         <div class="mobile-store-actions">
           <button class="secondary-button compact" type="button" @click="onOpenAppStore">
             {{ t("打开 App Store") }}
@@ -642,7 +610,10 @@ async function onCopyMobileLink(url: string): Promise<void> {
               :aria-expanded="showCopyMenu"
               @click="showCopyMenu = !showCopyMenu"
             >
-              {{ mobileLinkCopied ? t("已复制") : t("复制链接") }}
+              <span>{{ mobileLinkCopied ? t("已复制") : t("复制链接") }}</span>
+              <svg class="mobile-copy-caret" viewBox="0 0 10 6" fill="none" aria-hidden="true">
+                <path d="m1 1 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
             </button>
             <div v-if="showCopyMenu" id="mobile-copy-links" class="mobile-copy-popover">
               <button
@@ -662,7 +633,6 @@ async function onCopyMobileLink(url: string): Promise<void> {
             </div>
           </div>
         </div>
-        <p class="mobile-app-capability">{{ t("Android App 当前支持按键与触控，暂不支持语音输入") }}</p>
       </div>
       <div class="mobile-remote-actions">
         <span class="mobile-status" :class="iosTone">{{ iosStatus }}</span>
@@ -912,24 +882,8 @@ async function onCopyMobileLink(url: string): Promise<void> {
 .mobile-remote-copy p {
   margin: 4px 0 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 11.5px;
   line-height: 1.5;
-}
-
-.mobile-app-capability {
-  font-size: 12px;
-}
-
-.mobile-voice-hint {
-  font-weight: 600;
-}
-
-.mobile-voice-hint.ready {
-  color: var(--dot-success);
-}
-
-.mobile-voice-hint.warning {
-  color: var(--dot-warning);
 }
 
 .mobile-store-actions {
@@ -948,6 +902,23 @@ async function onCopyMobileLink(url: string): Promise<void> {
 .mobile-copy-menu {
   position: relative;
   display: inline-flex;
+}
+
+.mobile-copy-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mobile-copy-caret {
+  width: 9px;
+  height: 6px;
+  flex: 0 0 auto;
+  transition: transform 0.12s ease;
+}
+
+.mobile-copy-trigger[aria-expanded="true"] .mobile-copy-caret {
+  transform: rotate(180deg);
 }
 
 .mobile-copy-popover {
@@ -1095,12 +1066,12 @@ async function onCopyMobileLink(url: string): Promise<void> {
 .mobile-qr-copy p {
   margin: 0 0 6px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 11.5px;
   line-height: 1.55;
 }
 
 .mobile-qr-copy p.small {
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .mobile-error {
