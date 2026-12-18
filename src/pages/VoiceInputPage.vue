@@ -20,8 +20,14 @@ import {
   shouldShowVoiceAudioDegraded,
   voiceAudioDegradedText,
 } from "../lib/voice-audio-health";
-import type { KeyChord, RuntimeSnapshot, VoiceInputTool } from "../lib/bridge";
+import type {
+  KeyChord,
+  RuntimeSnapshot,
+  VoiceInputMethodOption,
+  VoiceInputTool,
+} from "../lib/bridge";
 import {
+  getAutoSwitchInputMethod,
   getOtherVoiceHotkey,
   getTypelessInstallation,
   getVoiceHoldHotkey,
@@ -29,12 +35,14 @@ import {
   getVokieInstallation,
   launchTypeless,
   launchVokie,
+  listVoiceInputMethods,
   openTypelessHomepage,
   openVokieHomepage,
   quitTypeless,
   quitVokie,
   restoreVoiceInputTool,
   saveOtherVoiceShortcut,
+  setAutoSwitchInputMethod,
   setOtherVoiceHotkey,
   setVoiceHoldHotkey,
   setVoiceInputTool,
@@ -73,6 +81,13 @@ const manualSearch = ref("");
 /** 当前选择的输入工具；null = 尚未读取（或从未选择过，正在推断）。 */
 const voiceInputTool = ref<VoiceInputTool | null>(null);
 const savingVoiceInputTool = ref(false);
+const autoSwitchInputMethods = ref<VoiceInputMethodOption[]>([]);
+const autoSwitchActiveId = ref<string | null>(null);
+const autoSwitchEnabled = ref(false);
+const autoSwitchTargetId = ref("");
+const autoSwitchRestore = ref(false);
+const autoSwitchBusy = ref(false);
+const autoSwitchMessage = ref("");
 /**
  * 正在为哪个工具落"按住说话快捷键"（含两段 IPC 全程）。见 toolChordPill：
  * 这期间状态胶囊按乐观态显示，避免切换工具的瞬间闪一帧"未同步"黄标。
@@ -142,9 +157,9 @@ const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
 };
 
 const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
-  { id: "other", name: "语音输入工具", note: "自己指定按键" },
-  { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
-  { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
+  { id: "other", name: "语音输入工具", note: "按住发送；沿用当前语音键" },
+  { id: "vokie", name: "Vokie", note: "流式显示" },
+  { id: "typeless", name: "Typeless", note: "固定触发；支持翻译和问答" },
 ];
 
 const CAPTURE_MODIFIER_KEYS: ReadonlySet<KeyCode> = new Set<KeyCode>([
@@ -489,12 +504,8 @@ const checkingVoiceTools = computed(
   () => checkingVokie.value || checkingTypeless.value,
 );
 
-/** Typeless 不是“按一个键”，第②步标题不要再问“按哪个键”。 */
-const voiceInputStepTitle = computed(() =>
-  voiceInputTool.value === "typeless"
-    ? t("语音键怎么用")
-    : t("遥控器语音键替你按哪个键"),
-);
+/** 对齐 Mac 第②步标题。 */
+const voiceInputStepTitle = computed(() => t("语音输入工具的触发方式"));
 
 /** 第一次点「退出 Vokie / Typeless」：进入确认态，不结束任何进程。 */
 function requestQuitTool(tool: QuitTarget): void {
@@ -888,6 +899,75 @@ async function initializeShortcutSettings(): Promise<void> {
   void restoreVoiceInputTool(derived).catch(() => undefined);
 }
 
+const autoSwitchTargetMissing = computed(
+  () =>
+    Boolean(autoSwitchTargetId.value) &&
+    !autoSwitchInputMethods.value.some((method) => method.id === autoSwitchTargetId.value),
+);
+const autoSwitchCanEnable = computed(() => autoSwitchInputMethods.value.length > 0);
+
+async function refreshInputMethodSettings(): Promise<void> {
+  autoSwitchBusy.value = true;
+  try {
+    const [list, config] = await Promise.all([
+      listVoiceInputMethods(),
+      getAutoSwitchInputMethod(),
+    ]);
+    autoSwitchInputMethods.value = list.methods;
+    autoSwitchActiveId.value = list.activeId;
+    autoSwitchEnabled.value = config.enabled;
+    autoSwitchTargetId.value = config.targetId ?? "";
+    autoSwitchRestore.value = config.restore;
+    autoSwitchMessage.value = "";
+  } catch (error) {
+    autoSwitchMessage.value = actionErrorText("input_method_settings", error);
+  } finally {
+    autoSwitchBusy.value = false;
+  }
+}
+
+async function persistAutoSwitchInputMethod(): Promise<void> {
+  autoSwitchBusy.value = true;
+  autoSwitchMessage.value = "";
+  try {
+    const saved = await setAutoSwitchInputMethod({
+      enabled: autoSwitchEnabled.value,
+      targetId: autoSwitchTargetId.value || null,
+      restore: autoSwitchRestore.value,
+    });
+    autoSwitchEnabled.value = saved.enabled;
+    autoSwitchTargetId.value = saved.targetId ?? "";
+    autoSwitchRestore.value = saved.restore;
+  } catch (error) {
+    autoSwitchMessage.value = actionErrorText("auto_switch_input_method", error);
+  } finally {
+    autoSwitchBusy.value = false;
+  }
+}
+
+async function onAutoSwitchToggle(event: Event): Promise<void> {
+  const checked = (event.target as HTMLInputElement).checked;
+  if (checked && !autoSwitchTargetId.value) {
+    autoSwitchTargetId.value =
+      autoSwitchActiveId.value &&
+      autoSwitchInputMethods.value.some((method) => method.id === autoSwitchActiveId.value)
+        ? autoSwitchActiveId.value
+        : (autoSwitchInputMethods.value[0]?.id ?? "");
+  }
+  autoSwitchEnabled.value = checked;
+  await persistAutoSwitchInputMethod();
+}
+
+async function onAutoSwitchTargetChange(event: Event): Promise<void> {
+  autoSwitchTargetId.value = (event.target as HTMLSelectElement).value;
+  await persistAutoSwitchInputMethod();
+}
+
+async function onAutoSwitchRestoreChange(event: Event): Promise<void> {
+  autoSwitchRestore.value = (event.target as HTMLInputElement).checked;
+  await persistAutoSwitchInputMethod();
+}
+
 const voiceAudioDegradedDismissed = ref(false);
 watch(
   () => props.runtime?.platform.connection.voiceAudioHealth,
@@ -913,6 +993,7 @@ function dismissVoiceAudioDegradedNote(): void {
 onMounted(async () => {
   window.addEventListener("blur", handleVoiceCaptureBlur);
   void initializeShortcutSettings();
+  void refreshInputMethodSettings();
   void refreshVokieInstallation();
   void refreshTypelessInstallation();
   const stopCaptureEdges = await subscribeShortcutCaptureEdges((edge) => {
@@ -968,21 +1049,8 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- ============ 语音输入设置（三步，横向三列） ============ -->
+    <!-- ============ 语音输入设置（三步，横向三列，对齐 Mac） ============ -->
     <article class="card setup-card">
-      <div class="card-title-row">
-        <div>
-          <h2>{{ t("语音输入设置") }}</h2>
-          <p class="muted">
-            {{
-              voiceInputTool === "typeless"
-                ? t("设置一次，之后按一下遥控器语音键开始，说完再按一下。")
-                : t("设置一次，之后按住遥控器语音键说话，松开就出字。")
-            }}
-          </p>
-        </div>
-      </div>
-
       <div
         v-if="voiceAudioDegradedNote"
         class="info-callout warning callout-small voice-audio-callout"
@@ -1004,7 +1072,10 @@ onUnmounted(() => {
         <section class="setup-col">
           <div class="col-head">
             <span class="step-index">1</span>
-            <strong>{{ t("选择你在用的输入工具") }}</strong>
+            <div class="col-head-copy">
+              <strong>{{ t("选择语音工具") }}</strong>
+              <p class="col-subtitle">{{ t("选择要用的语音工具") }}</p>
+            </div>
           </div>
           <div class="tool-list">
             <button
@@ -1025,12 +1096,17 @@ onUnmounted(() => {
           </div>
         </section>
 
-        <!-- ② 遥控器语音键替你按哪个键 -->
+        <!-- ② 语音输入工具的触发方式 -->
         <section class="setup-col">
           <div class="col-head">
             <span class="step-index">2</span>
-            <strong>{{ voiceInputStepTitle }}</strong>
-            <VoiceHotkeyHelp v-if="voiceInputTool === 'other'" />
+            <div class="col-head-copy">
+              <div class="col-head-title-line">
+                <strong>{{ voiceInputStepTitle }}</strong>
+                <VoiceHotkeyHelp v-if="voiceInputTool === 'other'" />
+              </div>
+              <p class="col-subtitle">{{ t("「语音输入工具」与 SayAll 使用同一个语音键") }}</p>
+            </div>
           </div>
 
           <div v-if="voiceInputTool === 'vokie'" class="tool-panel">
@@ -1223,10 +1299,13 @@ onUnmounted(() => {
           </div>
 
           <div v-else-if="voiceInputTool === 'other'" class="tool-panel">
-            <p class="voice-hotkey-current">
-              {{ t("当前快捷键：{chord}", { chord: currentOtherHotkeyLabel }) }}
-            </p>
-            <div class="chip-select">
+            <div class="voice-trigger-head">
+              <strong>{{ t("语音触发键") }}</strong>
+              <span class="voice-hotkey-current">
+                {{ t("当前快捷键：{chord}", { chord: currentOtherHotkeyLabel }) }}
+              </span>
+            </div>
+            <div class="chip-select voice-trigger-options">
               <button
                 v-for="option in OTHER_CHORD_OPTIONS"
                 :key="option.id"
@@ -1435,6 +1514,54 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <div v-if="voiceInputTool === 'other'" class="voice-ime-auto-card">
+            <div class="voice-ime-auto-head">
+              <strong>{{ t("自动切换输入法") }}</strong>
+              <label class="toggle-switch-slot voice-ime-toggle">
+                <input
+                  type="checkbox"
+                  class="toggle-input"
+                  :checked="autoSwitchEnabled"
+                  :disabled="autoSwitchBusy || (!autoSwitchEnabled && !autoSwitchCanEnable)"
+                  :aria-label="t('自动切换输入法')"
+                  @change="onAutoSwitchToggle"
+                />
+              </label>
+            </div>
+            <div class="voice-ime-auto-row">
+              <label for="voice-ime-target">{{ t("目标输入法") }}</label>
+              <select
+                id="voice-ime-target"
+                class="voice-ime-select"
+                :value="autoSwitchTargetId"
+                :disabled="!autoSwitchEnabled || autoSwitchBusy"
+                @change="onAutoSwitchTargetChange"
+              >
+                <option value="">{{ t("请选择输入法") }}</option>
+                <option v-if="autoSwitchTargetMissing" :value="autoSwitchTargetId">
+                  {{ t("已保存的输入法（当前不可用）") }}
+                </option>
+                <option
+                  v-for="method in autoSwitchInputMethods"
+                  :key="method.id"
+                  :value="method.id"
+                >
+                  {{ method.name }}
+                </option>
+              </select>
+            </div>
+            <label class="voice-ime-auto-restore">
+              <input
+                type="checkbox"
+                :checked="autoSwitchRestore"
+                :disabled="!autoSwitchEnabled || autoSwitchBusy"
+                @change="onAutoSwitchRestoreChange"
+              />
+              <span>{{ t("语音输入结束后恢复原输入法") }}</span>
+            </label>
+            <p v-if="autoSwitchMessage" class="error-text">{{ autoSwitchMessage }}</p>
+          </div>
+
           <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
             {{ voiceHotkeyMessage }}
           </p>
@@ -1451,7 +1578,10 @@ onUnmounted(() => {
         <section class="setup-col">
           <div class="col-head">
             <span class="step-index">3</span>
-            <strong>{{ t("照着做（只做一次）") }}</strong>
+            <div class="col-head-copy">
+              <strong>{{ t("照着做") }}</strong>
+              <p class="col-subtitle">{{ t("按住说话") }}</p>
+            </div>
           </div>
 
           <ol v-if="voiceInputTool === 'vokie'" class="checklist">
@@ -1475,11 +1605,24 @@ onUnmounted(() => {
               </div>
             </li>
           </ol>
-          <ol v-else-if="voiceInputTool === 'other'" class="checklist">
-            <li><span class="mark">1</span><span>{{ t("输入工具麦克风选 CABLE Output") }}</span></li>
-            <li><span class="mark">2</span><span>{{ t("语音键与第 2 步选的键一致") }}</span></li>
-            <li><span class="mark">3</span><span>{{ t("按住遥控器语音键说话") }}</span></li>
-          </ol>
+          <template v-else-if="voiceInputTool === 'other'">
+            <div class="voice-setup-info-card">
+              <strong>{{ t("语音输入工具") }}</strong>
+              <p>{{ t("请在语音输入工具中设置与上方相同的语音键") }}</p>
+            </div>
+            <p class="voice-checklist-title"><span class="dot"></span>{{ t("一次性设置") }}</p>
+            <ol class="voice-numbered-steps">
+              <li><span class="num">1.</span><span>{{ t("在工具的麦克风里选 CABLE Output") }}</span></li>
+              <li><span class="num">2.</span><span>{{ t("「语音输入工具」保持按住说话") }}</span></li>
+              <li><span class="num">3.</span><span>{{ t("SayAll 的语音键与第 2 步选的键一致") }}</span></li>
+            </ol>
+            <p class="voice-checklist-title"><span class="dot"></span>{{ t("每次使用") }}</p>
+            <ol class="voice-numbered-steps">
+              <li><span class="num">1.</span><span>{{ t("按住遥控器语音键") }}</span></li>
+              <li><span class="num">2.</span><span>{{ t("说一句话") }}</span></li>
+              <li><span class="num">3.</span><span>{{ t("说完松开即可") }}</span></li>
+            </ol>
+          </template>
         </section>
       </div>
     </article>
@@ -1488,14 +1631,6 @@ onUnmounted(() => {
 
 <style scoped>
 .voice-input-page {
-  --accent: var(--voice-accent);
-  --accent-dark: var(--voice-accent-strong);
-  --accent-text: var(--voice-accent-text);
-  --accent-muted-text: var(--voice-accent-muted);
-  --accent-surface: var(--voice-accent-surface);
-  --accent-surface-strong: var(--voice-accent-surface-strong);
-  --accent-border: var(--voice-accent-border);
-  --accent-hover: var(--voice-accent-hover);
   padding-bottom: 8px;
 }
 .voice-input-header h1 {
@@ -1518,9 +1653,9 @@ onUnmounted(() => {
   gap: 14px;
   margin-top: 16px;
   padding: 16px 18px;
-  border: 1px solid var(--voice-panel-border);
+  border: 1px solid var(--accent-border);
   border-radius: 12px;
-  background: var(--voice-card-solid);
+  background: var(--card);
   box-shadow: 0 1px 3px var(--shadow-card);
 }
 .voice-test-icon {
@@ -1530,8 +1665,8 @@ onUnmounted(() => {
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: var(--voice-accent-surface);
-  color: var(--voice-accent);
+  background: var(--accent-surface);
+  color: var(--accent);
 }
 .voice-test-icon svg {
   width: 20px;
@@ -1554,7 +1689,7 @@ onUnmounted(() => {
   width: 100%;
   height: 42px;
   padding: 0 14px;
-  border: 1px solid var(--voice-accent-border);
+  border: 1px solid var(--accent-border);
   border-radius: 8px;
   background: var(--surface-solid);
   color: var(--text-primary);
@@ -1567,12 +1702,12 @@ onUnmounted(() => {
 }
 .voice-test-input:focus,
 .voice-test-input:focus-visible {
-  border-color: var(--voice-accent);
-  box-shadow: 0 0 0 3px var(--voice-accent-surface);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-surface);
   outline: none;
 }
 .voice-input-page .setup-card {
-  background: var(--voice-card-solid);
+  background: var(--card);
   border: 1px solid var(--border);
   box-shadow: 0 1px 3px var(--shadow-card);
 }

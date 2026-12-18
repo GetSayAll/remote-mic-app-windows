@@ -4408,6 +4408,105 @@ async fn save_other_voice_shortcut(
     result
 }
 
+/// 已安装输入法列表（自动切换输入法下拉框数据源）。
+#[tauri::command]
+async fn list_voice_input_methods() -> Result<sayall_windows::ime_switch::InputMethodList, String> {
+    let started = std::time::Instant::now();
+    let result =
+        match tauri::async_runtime::spawn_blocking(sayall_windows::ime_switch::list_input_methods)
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("读取输入法列表任务失败：{error}")),
+        };
+    sayall_windows::gatt_note(match &result {
+        Ok(list) => format!(
+            "ime_auto_switch feature=list action=list phase=completed terminal_result=passed count={} elapsed_ms={}",
+            list.methods.len(),
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "ime_auto_switch feature=list action=list phase=completed terminal_result=failed error_domain=tsf error_code=list_failed retryable=true elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+    });
+    result
+}
+
+#[tauri::command]
+async fn get_auto_switch_input_method(
+    state: tauri::State<'_, AppState>,
+) -> Result<sayall_windows::ime_switch::AutoSwitchConfig, String> {
+    let settings = state.settings.clone();
+    match tauri::async_runtime::spawn_blocking(move || settings.load()).await {
+        Ok(Ok(loaded)) => Ok(sayall_windows::ime_switch::AutoSwitchConfig {
+            enabled: loaded.auto_switch_input_method_enabled,
+            target_id: loaded.auto_switch_input_method_target,
+            restore: loaded.auto_switch_input_method_restore,
+        }),
+        Ok(Err(error)) => Err(error),
+        Err(error) => Err(format!("读取自动切换输入法设置任务失败：{error}")),
+    }
+}
+
+#[tauri::command]
+async fn set_auto_switch_input_method(
+    enabled: bool,
+    target_id: Option<String>,
+    restore: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<sayall_windows::ime_switch::AutoSwitchConfig, String> {
+    let started = std::time::Instant::now();
+    let target_id = target_id
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let config = sayall_windows::ime_switch::AutoSwitchConfig {
+        enabled,
+        target_id,
+        restore,
+    };
+    sayall_windows::gatt_note(format!(
+        "ime_auto_switch feature=settings action=save phase=requested enabled={enabled} target_set={} restore={restore}",
+        config.target_id.is_some()
+    ));
+    let settings = state.settings.clone();
+    let platform = state.platform.clone();
+    let saved = config.clone();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        settings.save_auto_switch_input_method(
+            saved.enabled,
+            saved.target_id.clone(),
+            saved.restore,
+        )?;
+        platform.set_auto_switch_input_method(
+            saved.enabled,
+            saved.target_id.clone(),
+            saved.restore,
+        );
+        Ok::<_, String>(saved)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("保存自动切换输入法设置任务失败：{error}")),
+    };
+    sayall_windows::gatt_note(match &result {
+        Ok(saved) => format!(
+            "ime_auto_switch feature=settings action=save phase=completed terminal_result=passed enabled={} target_set={} restore={} elapsed_ms={}",
+            saved.enabled,
+            saved.target_id.is_some(),
+            saved.restore,
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "ime_auto_switch feature=settings action=save phase=completed terminal_result=failed enabled={enabled} target_set={} restore={restore} error_domain=settings error_code=save_failed retryable=true elapsed_ms={}",
+            config.target_id.is_some(),
+            started.elapsed().as_millis()
+        ),
+    });
+    result
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FrontendDiagnosticEvent {
@@ -5839,6 +5938,17 @@ pub fn run() {
                         voice_input_tool_name(loaded.voice_input_tool)
                     ));
                     platform.restore_voice_input_tool(loaded.voice_input_tool);
+                    platform.set_auto_switch_input_method(
+                        loaded.auto_switch_input_method_enabled,
+                        loaded.auto_switch_input_method_target.clone(),
+                        loaded.auto_switch_input_method_restore,
+                    );
+                    sayall_windows::gatt_note(format!(
+                        "ime_auto_switch action=restore phase=completed terminal_result=passed enabled={} target_set={} restore={}",
+                        loaded.auto_switch_input_method_enabled,
+                        loaded.auto_switch_input_method_target.is_some(),
+                        loaded.auto_switch_input_method_restore
+                    ));
                 }
                 Err(error) => {
                     sayall_windows::gatt_note(
@@ -6444,6 +6554,9 @@ pub fn run() {
         get_other_voice_hotkey,
         set_other_voice_hotkey,
         save_other_voice_shortcut,
+        list_voice_input_methods,
+        get_auto_switch_input_method,
+        set_auto_switch_input_method,
         get_onboarding_state,
         save_onboarding_step,
         restart_onboarding,
@@ -6623,6 +6736,9 @@ pub fn run() {
         get_other_voice_hotkey,
         set_other_voice_hotkey,
         save_other_voice_shortcut,
+        list_voice_input_methods,
+        get_auto_switch_input_method,
+        set_auto_switch_input_method,
         get_onboarding_state,
         save_onboarding_step,
         restart_onboarding,

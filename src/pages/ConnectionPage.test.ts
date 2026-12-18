@@ -177,6 +177,9 @@ const mocks = vi.hoisted(() => ({
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
   saveOtherVoiceShortcut: vi.fn(),
+  listVoiceInputMethods: vi.fn(),
+  getAutoSwitchInputMethod: vi.fn(),
+  setAutoSwitchInputMethod: vi.fn(),
   startShortcutCapture: vi.fn(),
   stopShortcutCapture: vi.fn(),
   subscribeShortcutCaptureEdges: vi.fn(),
@@ -216,6 +219,9 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
     saveOtherVoiceShortcut: mocks.saveOtherVoiceShortcut,
+    listVoiceInputMethods: mocks.listVoiceInputMethods,
+    getAutoSwitchInputMethod: mocks.getAutoSwitchInputMethod,
+    setAutoSwitchInputMethod: mocks.setAutoSwitchInputMethod,
     startShortcutCapture: mocks.startShortcutCapture,
     stopShortcutCapture: mocks.stopShortcutCapture,
     subscribeShortcutCaptureEdges: mocks.subscribeShortcutCaptureEdges,
@@ -278,6 +284,19 @@ function stubConnectionPageBridge(): void {
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [
+        { id: "ime-wechat", name: "微信输入法" },
+        { id: "ime-doubao", name: "豆包输入法" },
+      ],
+      activeId: "ime-wechat",
+    });
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: false,
+      targetId: null,
+      restore: false,
+    });
+    mocks.setAutoSwitchInputMethod.mockImplementation(async (config) => config);
     mocks.openVokieHomepage.mockResolvedValue(undefined);
     mocks.launchVokie.mockResolvedValue(undefined);
     mocks.getRc003TaskStatus.mockResolvedValue({
@@ -634,10 +653,93 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(testInput.exists()).toBe(true);
     expect(testInput.attributes("placeholder")).toContain("按住语音键说话会自动转成文字");
     expect(voicePage.find(".setup-card").exists()).toBe(true);
+    expect(voicePage.find(".setup-card h2").exists()).toBe(false);
+    expect(voicePage.findAll(".col-head strong").map((node) => node.text())).toEqual([
+      "选择语音工具",
+      "语音输入工具的触发方式",
+      "照着做",
+    ]);
+    expect(voicePage.findAll(".col-subtitle").map((node) => node.text())).toEqual([
+      "选择要用的语音工具",
+      "「语音输入工具」与 SayAll 使用同一个语音键",
+      "按住说话",
+    ]);
     expect(connectionPage.find(".setup-card").exists()).toBe(false);
     expect(connectionPage.find(".tool-card").exists()).toBe(false);
     voicePage.unmount();
     connectionPage.unmount();
+  });
+
+  it("自动切换输入法：默认关闭，开启时默认选中当前输入法并保存开关/目标/恢复选项", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    const toggle = wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input");
+    expect(toggle.exists()).toBe(true);
+    expect(toggle.element.checked).toBe(false);
+    expect(wrapper.find(".voice-ime-select").attributes("disabled")).toBeDefined();
+    const options = wrapper.findAll(".voice-ime-select option").map((option) => option.text());
+    expect(options).toEqual(["请选择输入法", "微信输入法", "豆包输入法"]);
+
+    await toggle.setValue(true);
+    await flushPromises();
+    expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
+      enabled: true,
+      targetId: "ime-wechat",
+      restore: false,
+    });
+    const select = wrapper.find<HTMLSelectElement>(".voice-ime-select");
+    expect(select.element.value).toBe("ime-wechat");
+    expect(select.attributes("disabled")).toBeUndefined();
+
+    await select.setValue("ime-doubao");
+    await flushPromises();
+    expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
+      enabled: true,
+      targetId: "ime-doubao",
+      restore: false,
+    });
+
+    await wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").setValue(true);
+    await flushPromises();
+    expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
+      enabled: true,
+      targetId: "ime-doubao",
+      restore: true,
+    });
+    wrapper.unmount();
+  });
+
+  it("自动切换输入法：初始回显已保存配置，缺失的已保存输入法仍保留为不可用项", async () => {
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: true,
+      targetId: "ime-gone",
+      restore: true,
+    });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input").element.checked).toBe(
+      true,
+    );
+    expect(wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").element.checked).toBe(
+      true,
+    );
+    expect(wrapper.find(".voice-ime-select").text()).toContain("已保存的输入法（当前不可用）");
+    expect(wrapper.find(".voice-ime-select").text()).not.toContain("语音输入设置");
+    wrapper.unmount();
+  });
+
+  it("自动切换输入法保存失败时显示错误且不改写本地显示", async () => {
+    mocks.setAutoSwitchInputMethod.mockRejectedValueOnce(new Error("保存失败"));
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+    await wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input").setValue(true);
+    await flushPromises();
+    expect(wrapper.find(".voice-ime-auto-card .error-text").text()).toContain(
+      "操作没有完成，请稍后重试。",
+    );
+    wrapper.unmount();
   });
 
   // 输入工具卡片（2026-09-30 设计稿 v3）：选工具即自动落该工具的快捷键。
@@ -675,7 +777,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const typelessCard = wrapper
       .findAll(".tool-card")
       .find((card) => card.text().includes("Typeless"))!;
-    expect(typelessCard.text()).toContain("遥控器按住说话，移动端支持点按");
+    expect(typelessCard.text()).toContain("固定触发；支持翻译和问答");
     await typelessCard.trigger("click");
     await flushPromises();
 
@@ -685,7 +787,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt");
 
     const panel = wrapper.find(".setup-col:nth-child(2)");
-    expect(panel.text()).toContain("语音键怎么用");
+    expect(panel.text()).toContain("语音输入工具的触发方式");
     expect(panel.text()).toContain("按住遥控器语音键");
     expect(panel.text()).toContain("已自动设置");
     expect(panel.text()).toContain("按住说话快捷键已设为 右 Alt");
@@ -2111,6 +2213,19 @@ describe("connection page interface language", () => {
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [
+        { id: "ime-wechat", name: "微信输入法" },
+        { id: "ime-doubao", name: "豆包输入法" },
+      ],
+      activeId: "ime-wechat",
+    });
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: false,
+      targetId: null,
+      restore: false,
+    });
+    mocks.setAutoSwitchInputMethod.mockImplementation(async (config) => config);
     mocks.openVokieHomepage.mockResolvedValue(undefined);
     mocks.getRc003TaskStatus.mockResolvedValue({
       installed: true,
@@ -2149,7 +2264,11 @@ describe("connection page interface language", () => {
     const han = /[\u4e00-\u9fff]/;
     expect(wrapper.find("h1").text()).not.toMatch(han);
     expect(voicePage.find("h1").text()).not.toMatch(han);
-    expect(voicePage.find(".setup-card h2").text()).not.toMatch(han);
+    expect(voicePage.find(".col-subtitle").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-test-card").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-auto-head").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-auto-row label").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-auto-restore").text()).not.toMatch(han);
     expect(wrapper.find(".gain-label").text()).not.toMatch(han);
     expect(wrapper.find(".gain-help").text()).not.toMatch(han);
     for (const card of voicePage.findAll(".tool-card")) {
@@ -2158,11 +2277,15 @@ describe("connection page interface language", () => {
     for (const item of voicePage.findAll(".checklist li")) {
       expect(item.text()).not.toMatch(han);
     }
+    for (const item of voicePage.findAll(".voice-numbered-steps li")) {
+      expect(item.text()).not.toMatch(han);
+    }
 
     effectiveLanguage.value = "zh-Hans";
     await flushPromises();
 
-    expect(voicePage.find(".setup-card h2").text()).toBe("语音输入设置");
+    expect(voicePage.find(".voice-input-header h1").text()).toBe("语音输入");
+    expect(voicePage.find(".col-subtitle").text()).toBe("选择要用的语音工具");
     expect(wrapper.find(".gain-label").text()).toBe("增益");
     wrapper.unmount();
     voicePage.unmount();

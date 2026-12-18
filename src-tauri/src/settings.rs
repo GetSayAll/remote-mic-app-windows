@@ -209,6 +209,22 @@ impl SettingsStore {
         })
     }
 
+    pub fn save_auto_switch_input_method(
+        &self,
+        enabled: bool,
+        target_id: Option<String>,
+        restore: bool,
+    ) -> Result<(), String> {
+        let target_id = target_id
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        self.update("保存自动切换输入法设置", move |settings| {
+            settings.auto_switch_input_method_enabled = enabled;
+            settings.auto_switch_input_method_target = target_id;
+            settings.auto_switch_input_method_restore = restore;
+        })
+    }
+
     /// 首次使用向导状态（`onboarding.json`，设计稿 §6）。
     ///
     /// 第一次调用执行一次性迁移判定并落盘，必须在任何其他设置写入之前调用

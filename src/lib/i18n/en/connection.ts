@@ -251,6 +251,12 @@ export default {
   "设置一次，之后按住遥控器语音键说话，松开就出字。":
     "Set this up once. After that, hold the remote's voice button to speak and release to insert text.",
   "选择你在用的输入工具": "Choose the input tool you use",
+  "选择语音工具": "Choose voice tool",
+  "选择要用的语音工具": "Choose the voice tool you want to use",
+  "语音输入工具的触发方式": "How the voice input tool is triggered",
+  "「语音输入工具」与 SayAll 使用同一个语音键":
+    "Voice Input Tool and SayAll use the same voice trigger key",
+  "语音触发键": "Voice trigger",
   "遥控器语音键替你按哪个键": "Which key the remote's voice button presses",
   "按住遥控器语音键": "Hold the remote's voice button",
   "右 Alt": "Right Alt",
@@ -259,6 +265,25 @@ export default {
   "Ctrl + Win": "Ctrl + Win",
   "左 Alt": "Left Alt",
   "不按键": "No key",
+  "自动切换输入法": "Switch input method automatically",
+  "目标输入法": "Target input method",
+  "请选择输入法": "Choose an input method",
+  "已保存的输入法（当前不可用）": "Saved input method (currently unavailable)",
+  "语音输入结束后恢复原输入法": "Restore the previous input method after voice input",
+  "照着做": "Follow these steps",
+  "按住发送；沿用当前语音键": "Hold to send; uses the same voice trigger key",
+  "流式显示": "Live text",
+  "固定触发；支持翻译和问答": "Fixed trigger; supports translation and Q&A",
+  "请在语音输入工具中设置与上方相同的语音键":
+    "Set the same voice trigger key in Voice Input Tool as shown above",
+  "一次性设置": "One-time setup",
+  "在工具的麦克风里选 CABLE Output": "Select CABLE Output as the microphone in the tool",
+  "「语音输入工具」保持按住说话": "Keep Voice Input Tool in hold-to-talk mode",
+  "SayAll 的语音键与第 2 步选的键一致":
+    "SayAll's voice trigger key matches the one chosen in step 2",
+  "每次使用": "Every time you use it",
+  "说一句话": "Say a sentence",
+  "说完松开即可": "Release when you finish",
 
   // 照着做
   "照着做（只做一次）": "Follow these steps (once)",

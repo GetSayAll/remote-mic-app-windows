@@ -339,11 +339,6 @@ const ICON_PATHS: Record<NavIcon, { strokes: string[]; fills?: string[] }> = {
 .nav-icon-keyboard {
   transform: scale(0.9);
 }
-/* 语音输入页选中态对齐 Mac：玫红图标与浅粉底，不跟随系统强调色。 */
-.nav-item-voice.active {
-  color: var(--voice-accent);
-  background: var(--voice-accent-surface);
-}
 .nav-item-voice .nav-icon-waveform path {
   stroke-width: 2.2;
 }

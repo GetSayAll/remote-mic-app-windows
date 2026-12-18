@@ -46,18 +46,6 @@
   --surface-chip: rgba(255, 255, 255, 0.60);
   --surface-hover: rgba(255, 255, 255, 0.78);
   --surface-solid: #ffffff;
-  /* 语音输入页对齐 Mac：玫红强调色、浅粉卡片，独立于系统强调色。 */
-  --voice-accent: #e43d77;
-  --voice-accent-strong: #cf2f66;
-  --voice-accent-text: #c7265c;
-  --voice-accent-muted: #d95583;
-  --voice-accent-surface: #fdf0f5;
-  --voice-accent-surface-strong: #f9dfea;
-  --voice-accent-border: #f0a5be;
-  --voice-accent-hover: #fce6ee;
-  --voice-panel-border: #f2b8ca;
-  --voice-page-canvas: #ffffff;
-  --voice-card-solid: #ffffff;
   --border: rgba(31, 36, 48, 0.09);
   --border-strong: rgba(31, 36, 48, 0.13);
   --shadow-card: rgba(33, 38, 56, 0.055);
@@ -147,17 +135,6 @@ html[data-theme="dark"] {
   --surface-chip: rgba(54, 56, 66, 0.82);
   --surface-hover: rgba(61, 64, 75, 0.94);
   --surface-solid: #24262d;
-  --voice-accent: #ff6f9f;
-  --voice-accent-strong: #ff85ae;
-  --voice-accent-text: #ffb1cb;
-  --voice-accent-muted: #e77fa0;
-  --voice-accent-surface: rgba(255, 111, 159, 0.14);
-  --voice-accent-surface-strong: rgba(255, 111, 159, 0.20);
-  --voice-accent-border: rgba(255, 111, 159, 0.5);
-  --voice-accent-hover: rgba(255, 111, 159, 0.18);
-  --voice-panel-border: rgba(255, 111, 159, 0.35);
-  --voice-page-canvas: #15161a;
-  --voice-card-solid: #22242b;
   --border: rgba(231, 233, 241, 0.12);
   --border-strong: rgba(231, 233, 241, 0.20);
   --shadow-card: rgba(0, 0, 0, 0.24);
@@ -379,8 +356,6 @@ nav { display: grid; gap: 4px; }
 .content:has(.buttons-page.mapping-page) { overflow: hidden; }
 /* 回眸页与 Mac 截图一致使用纯白页面底，卡片采用浅灰材质。 */
 .content:has(.reflections-page) { background: var(--reflections-canvas); }
-/* 语音输入页对齐 Mac 截图：浅色纯白底（深色跟随主题画布）。 */
-.content:has(.voice-input-page) { background: var(--voice-page-canvas); }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
 /* 全应用隐藏滚动条（仍可滚动）：WebView2 的经典滚动条在卡片里很显眼。 */
 * { scrollbar-width: none; }
@@ -1162,29 +1137,32 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 }
 .setup-col { min-width: 0; }
 .setup-col + .setup-col { padding-left: 16px; border-left: 1px solid var(--border); }
-.col-head { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+.col-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+.col-head-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.col-head-title-line { display: flex; align-items: center; gap: 8px; }
+.col-subtitle { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.35; }
 .step-index {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   flex: 0 0 auto;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: var(--accent-surface-strong);
-  color: var(--accent-text);
+  background: var(--accent);
+  color: var(--text-on-accent);
   font-size: 12px;
   font-weight: 700;
 }
-.col-head strong { font-size: 13.5px; }
+.col-head strong { font-size: 14px; }
 .tool-list { display: grid; gap: 7px; }
 .tool-card {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
-  gap: 9px;
+  gap: 10px;
   align-items: start;
-  padding: 8px 11px;
+  padding: 11px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface-control);
   color: var(--text-primary);
   text-align: left;
@@ -1210,8 +1188,8 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   border-color: var(--accent);
   box-shadow: inset 0 0 0 3px var(--surface-raised), inset 0 0 0 8px var(--accent);
 }
-.tool-card strong { display: block; font-size: 13.5px; }
-.tool-card small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.35; }
+.tool-card strong { display: block; font-size: 14px; }
+.tool-card small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.35; }
 .chord-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13.5px; }
 .chord-status { margin: 4px 0 0; }
 /* Typeless 第③步：遥控器与移动端的语音手势不同，分两行说清楚。 */
@@ -1294,10 +1272,119 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .chip-select .chip:disabled { cursor: default; opacity: 0.55; }
 .voice-hotkey-current {
   margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.voice-trigger-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.voice-trigger-head strong { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.chip-select.voice-trigger-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.voice-trigger-options .chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 36px;
+  border-radius: 8px;
   font-size: 13px;
+}
+.voice-ime-auto-card {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+.voice-ime-auto-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.voice-ime-auto-head strong { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.voice-ime-auto-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.voice-ime-select {
+  min-width: 132px;
+  max-width: 190px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-solid);
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+.voice-ime-select:disabled { opacity: 0.55; }
+.voice-ime-auto-restore {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.voice-ime-auto-restore input { accent-color: var(--accent); }
+.voice-ime-auto-restore input:disabled { opacity: 0.55; }
+.voice-ime-auto-card .error-text { margin: 0; }
+.voice-setup-info-card {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+.voice-setup-info-card strong { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+.voice-setup-info-card p { margin: 4px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-secondary); }
+.voice-checklist-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 6px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
 }
+.voice-checklist-title .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.voice-numbered-steps {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.voice-numbered-steps li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.voice-numbered-steps .num { color: var(--accent-text); font-weight: 600; }
 .voice-hotkey-editor {
   display: grid;
   gap: 8px;

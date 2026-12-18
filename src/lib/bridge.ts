@@ -2365,6 +2365,49 @@ export async function restoreVoiceInputTool(tool: VoiceInputTool): Promise<Voice
   return saved ?? tool;
 }
 
+export interface VoiceInputMethodOption {
+  id: string;
+  name: string;
+}
+
+export interface VoiceInputMethodList {
+  methods: VoiceInputMethodOption[];
+  activeId: string | null;
+}
+
+export interface AutoSwitchInputMethodConfig {
+  enabled: boolean;
+  targetId: string | null;
+  restore: boolean;
+}
+
+export async function listVoiceInputMethods(): Promise<VoiceInputMethodList> {
+  if (!isTauriRuntime()) {
+    return { methods: [], activeId: null };
+  }
+  return invoke<VoiceInputMethodList>("list_voice_input_methods");
+}
+
+export async function getAutoSwitchInputMethod(): Promise<AutoSwitchInputMethodConfig> {
+  if (!isTauriRuntime()) {
+    return { enabled: false, targetId: null, restore: false };
+  }
+  return invoke<AutoSwitchInputMethodConfig>("get_auto_switch_input_method");
+}
+
+export async function setAutoSwitchInputMethod(
+  config: AutoSwitchInputMethodConfig,
+): Promise<AutoSwitchInputMethodConfig> {
+  if (!isTauriRuntime()) {
+    return config;
+  }
+  return invoke<AutoSwitchInputMethodConfig>("set_auto_switch_input_method", {
+    enabled: config.enabled,
+    targetId: config.targetId,
+    restore: config.restore,
+  });
+}
+
 /**
  * 「锁定当前按键」的持久化接口（2026-10-18 引入）。
  *
