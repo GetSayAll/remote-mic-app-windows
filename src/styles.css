@@ -1346,6 +1346,7 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   flex: none;
   margin-left: auto;
 }
+.col-head .hotkey-help { margin-left: 0; }
 .hotkey-help-button {
   display: grid;
   place-items: center;
