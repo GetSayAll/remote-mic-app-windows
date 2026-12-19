@@ -995,6 +995,7 @@ export function phoneRemoteButtonTitles(mappings: ButtonMappings): Record<string
 
 async function syncPhoneRemoteButtonTitles(force = true): Promise<void> {
   if (!isTauriRuntime()) return;
+  await primeActionTitleCaches();
   const mappings = await getEffectiveButtonMappings();
   const titles = phoneRemoteButtonTitles(mappings);
   const signature = JSON.stringify(titles);
@@ -3019,6 +3020,39 @@ let commonPhrasesAvailable = false;
  */
 export function registerCommonPhraseAvailability(available: boolean): void {
   commonPhrasesAvailable = available;
+}
+
+let actionTitleCachesPrime: Promise<void> | undefined;
+
+/**
+ * 预热动作标题缓存（预设应用名、组合动作名、常用语可用性）。
+ *
+ * 这些缓存原先只在按键页、个人中心或组合动作页挂载时注册；应用恢复到其它页面
+ * （如连接页）启动时，手机遥控标题同步会按默认值生成标题——「打开常用语（当前不可用）」
+ * 与通用「执行组合动作」，即使常用语组件实际可用。启动时调用一次，手机标题同步前
+ * await 同一个 promise；任一取数失败则清掉 promise，让下一次同步重试。
+ */
+export function primeActionTitleCaches(): Promise<void> {
+  if (!actionTitleCachesPrime) {
+    actionTitleCachesPrime = (async () => {
+      const [apps, macros, phrases] = await Promise.allSettled([
+        listPresetApps(),
+        getCombinedActions(),
+        getCommonPhrasePanelSnapshot(),
+      ]);
+      if (apps.status === "fulfilled") registerPresetAppNames(apps.value);
+      if (macros.status === "fulfilled") {
+        registerMacroNames(latestMacroDefinitions(macros.value.definitions));
+      }
+      if (phrases.status === "fulfilled") {
+        registerCommonPhraseAvailability(phrases.value.available);
+      }
+      if ([apps, macros, phrases].some((result) => result.status === "rejected")) {
+        actionTitleCachesPrime = undefined;
+      }
+    })();
+  }
+  return actionTitleCachesPrime;
 }
 
 /**

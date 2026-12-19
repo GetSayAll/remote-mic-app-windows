@@ -227,6 +227,87 @@ describe("common phrases action（公开构建兼容与可用性）", () => {
   });
 });
 
+describe("phone remote button titles", () => {
+  afterEach(() => {
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    vi.mocked(invoke).mockReset();
+    vi.resetModules();
+  });
+
+  it("primes action name and availability caches before syncing titles", async () => {
+    // 现场：应用恢复在连接页启动时，按键页/个人中心从未挂载，名称与常用语可用性缓存
+    // 保持默认值，手机遥控标题退化成「打开常用语（当前不可用）」与通用「执行组合动作」。
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const snapshot = {
+      availability: "available",
+      membership: "active",
+      ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
+      web: { state: "idle", expiresAt: null, deviceName: null, miniProgramCode: null },
+      trustedDeviceCount: 0,
+      approval: null,
+      webApproval: null,
+    };
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      switch (command) {
+        case "list_preset_apps":
+          return [{ id: "sayall", name: "无线麦 SayAll", installed: true }];
+        case "get_combined_actions":
+          return {
+            formatVersion: 1,
+            definitions: [
+              {
+                schemaVersion: "0.1",
+                macroId: "macro.1",
+                version: "1.0.0",
+                name: "组合动作 1",
+                steps: [],
+              },
+            ],
+          };
+        case "common_phrase_panel_snapshot":
+          return {
+            available: true,
+            access: "allowed",
+            canUse: true,
+            previewMode: false,
+            notice: null,
+            entries: [],
+            trustPrompt: null,
+          };
+        case "get_effective_button_mappings":
+          return {
+            enabled: true,
+            actions: {
+              home: { single: { type: "open_app", target: "sayall" } },
+              tv: {
+                single: { type: "run_macro", macroId: "macro.1", macroVersion: "1.0.0" },
+              },
+              volume_down: { single: { type: "open_common_phrases" } },
+            },
+          };
+        case "start_phone_remote_web":
+        case "stop_phone_remote_web":
+          return snapshot;
+        default:
+          return undefined;
+      }
+    });
+    const fresh = await import("./bridge");
+    await fresh.startPhoneRemoteWeb();
+    const titlesCall = vi
+      .mocked(invoke)
+      .mock.calls.find(([command]) => command === "set_phone_remote_button_titles");
+    expect(titlesCall?.[1]).toEqual({
+      titles: {
+        home: "打开无线麦 SayA",
+        tv: "执行组合动作 1",
+        volume_down: "打开常用语",
+      },
+    });
+    await fresh.stopPhoneRemoteWeb();
+  });
+});
+
 describe("mapping capability matrix（单响应判定，用于信息提示）", () => {
   it("无原生效果的电源全部触发单响应；菜单附带右键菜单", () => {
     expect(shortcutCapability("power", "long", "rc003")).toBe("all");
