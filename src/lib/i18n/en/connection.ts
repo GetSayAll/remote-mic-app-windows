@@ -6,6 +6,8 @@ export default {
   "请确保语音输入工具使用相同的快捷键，并避免与其他应用冲突。": "Use the same shortcut in your voice input tool and avoid conflicts with other apps.",
   "如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。":
     "If you use an input method for voice input, switch to it manually first, or turn on its global shortcut or global voice activation in its settings.",
+  "如果多个输入法使用同一个快捷键，按下语音键可能被另一个输入法抢走，甚至切回另一个输入法；请给它们设置不同的快捷键。":
+    "If several input methods use the same shortcut, pressing the voice button may be taken over by another input method and even switch back to it. Give them different shortcuts.",
   "Vokie 没有运行：按住遥控器语音键不会唤起它。打开 Vokie 后再试。": "Vokie is not running. Open Vokie and try again.",
   "操作没有完成，请稍后重试。": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",
@@ -32,6 +34,35 @@ export default {
   "点按：按一下开始，说完再点一下结束。": "Tap: tap once to start, then tap again when you finish.",
   "Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。":
     "Typeless only accepts taps. With the remote, just press and hold; SayAll converts it automatically.",
+  "Vokie 的触发方式": "How Vokie is triggered",
+  "Typeless 的触发方式": "How Typeless is triggered",
+  "Vokie 使用默认的右 Alt，SayAll 与它保持一致":
+    "Vokie uses the default Right Alt; SayAll matches it",
+  "SayAll 会把按住说话转成两次右 Alt 点按":
+    "SayAll turns hold-to-talk into two Right Alt taps",
+  "固定触发；保持 Vokie 默认的右 Alt 即可。":
+    "Fixed trigger; keep Vokie's default Right Alt.",
+  "只认点按；用遥控器时按住说话，SayAll 会自动转换。":
+    "Tap-only; with the remote, hold to talk and SayAll converts it automatically.",
+  "使用默认的右 Alt；SayAll 会把遥控器语音键转成右 Alt":
+    "Uses the default Right Alt; SayAll turns the remote's voice button into Right Alt",
+  "在 Vokie 的麦克风里选 CABLE Output": "Select CABLE Output as Vokie's microphone",
+  "Vokie 的按住说话快捷键保持默认的右 Alt":
+    "Keep Vokie's hold-to-talk shortcut at the default Right Alt",
+  "SayAll 的语音键已自动设为右 Alt，不用再改":
+    "SayAll's voice button is already set to Right Alt; no change needed",
+  "在要写字的地方按住遥控器语音键": "In the text field, hold the remote's voice button",
+  "只认点按；SayAll 会把遥控器按住转换成两次右 Alt 点按":
+    "Tap-only; SayAll turns holding the remote into two Right Alt taps",
+  "在 Typeless 的麦克风里选 CABLE Output": "Select CABLE Output as Typeless's microphone",
+  "将 Typeless 的「语音输入」快捷键改为右 Alt":
+    "Change Typeless's Voice Input shortcut to Right Alt",
+  "遥控器：按住语音键说话，松开结束":
+    "Remote: hold the voice button while speaking, then release",
+  "移动端长按：按住说话，松开结束":
+    "Mobile hold: press and hold while speaking, then release",
+  "移动端点按：按一下开始，说完再点一下结束":
+    "Mobile tap: tap once to start, tap again when finished",
   "Typeless 没有运行时不会响应；请先打开 Typeless 并保持它在后台运行。":
     "Typeless does not respond while it is not running. Open Typeless and leave it running in the background.",
   "Typeless 麦克风选 CABLE Output": "Set Typeless's microphone to CABLE Output",
@@ -70,6 +101,12 @@ export default {
   "流式显示，智能整理，不占用输入法":
     "Shows text live, organizes speech intelligently, does not replace your input method",
   "语音输入工具": "Voice Input Tool",
+  "语音输入": "Voice Input",
+  "开口即文字：按住说，松开停，让表达快一步":
+    "Speak and it becomes text: hold to talk, release to stop, and express yourself faster",
+  "测试一下": "Try it out",
+  "鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字":
+    "Put the cursor here and hold the voice key to speak. For example: hold the voice key and your speech becomes text automatically",
   "自己指定按键": "Choose the key yourself",
   "已自动设置": "Set up automatically",
   "未同步，点左侧卡片重设": "Out of sync. Click the card on the left to reset.",
@@ -93,6 +130,42 @@ export default {
   "录入中…（按 Esc 取消）": "Recording… (Esc to cancel)",
   "自定义组合键": "Custom shortcut",
   "自定义组合键（暂未开放）": "Custom shortcut (not available yet)",
+  "按键录入": "Record keys",
+  "手动选择": "Choose manually",
+  "手动修改": "Edit manually",
+  "重新录入": "Record again",
+  "搜索按键": "Search keys",
+  "当前组合：{chord}": "Current combination: {chord}",
+  "当前快捷键：{chord}": "Current shortcut: {chord}",
+  "录入结果：{chord}": "Recorded: {chord}",
+  "请选择修饰键或一个功能键": "Choose modifier keys or a function key",
+  "先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。":
+    "Choose Alt, Ctrl, Win, or similar modifier keys, then one key; up to 4 keys.",
+  "常见语音快捷键": "Common voice shortcuts",
+  "常见语音输入快捷键（仅供参考）": "Common voice input shortcuts (reference only)",
+  "单修饰键（尤其右 Alt）": "Single modifier (especially Right Alt)",
+  "右 Alt、右 Ctrl、左 Alt；左右区分很重要（右 Alt ≠ 左 Alt，右 Ctrl ≠ 左 Ctrl）。":
+    "Right Alt, Right Ctrl, Left Alt. Left and right matter (Right Alt ≠ Left Alt, Right Ctrl ≠ Left Ctrl).",
+  "2–3 个修饰键的组合": "Combinations of 2–3 modifiers",
+  "Ctrl + Win、Ctrl + Win + Space、Ctrl + Win + Shift、Ctrl + Space、Alt + Space。":
+    "Ctrl + Win, Ctrl + Win + Space, Ctrl + Win + Shift, Ctrl + Space, Alt + Space.",
+  "单个功能键": "Single function key",
+  "F6；以及系统级的 Win + H。": "F6; and the system shortcut Win + H.",
+  "这里只是常见参考，请以你输入工具里实际设置的语音键为准；多个输入法设置同一个快捷键时容易被互相抢占。":
+    "This is only a reference; use the shortcut actually set in your tool. When several input methods share the same shortcut, one may take over the other.",
+  "未完整录入，请重试或手动选择": "Incomplete recording. Try again or choose keys manually.",
+  "请至少选择一个按键。": "Choose at least one key.",
+  "最多只能选 4 个按键。": "You can choose up to 4 keys.",
+  "同一个按键不能重复选择。": "The same key cannot be selected twice.",
+  "除了 Ctrl、Shift、Alt、Win 这类键，最多只能再选一个按键。":
+    "Besides Ctrl, Shift, Alt, or Win, you can choose only one other key.",
+  "音量键和媒体键不能用作语音键。": "Volume and media keys cannot be used as the voice trigger key.",
+  "单独一个键目前只支持 F1–F12 或 Esc；其他按键需要再配一个修饰键。":
+    "A single key currently supports only F1–F12 or Esc; pair other keys with a modifier.",
+  "不能只选 Win 键，它会被系统开始菜单占用。":
+    "The Win key alone cannot be used because it opens the Start menu.",
+  "Win + L 和 Ctrl + Alt + Del 被系统占用，不能用作语音键。":
+    "Win + L and Ctrl + Alt + Del are reserved by Windows and cannot be used as the voice trigger key.",
   "已打开 Vokie 官网；安装后点“重新检测”。":
     "Opened the Vokie website. After installing, click “Check again”.",
   "Vokie 已在运行。": "Vokie is running.",
@@ -206,6 +279,12 @@ export default {
   "设置一次，之后按住遥控器语音键说话，松开就出字。":
     "Set this up once. After that, hold the remote's voice button to speak and release to insert text.",
   "选择你在用的输入工具": "Choose the input tool you use",
+  "选择语音工具": "Choose voice tool",
+  "选择要用的语音工具": "Choose the voice tool you want to use",
+  "语音输入工具的触发方式": "How the voice input tool is triggered",
+  "「语音输入工具」与 SayAll 使用同一个语音键":
+    "Voice Input Tool and SayAll use the same voice trigger key",
+  "语音触发键": "Voice trigger",
   "遥控器语音键替你按哪个键": "Which key the remote's voice button presses",
   "按住遥控器语音键": "Hold the remote's voice button",
   "右 Alt": "Right Alt",
@@ -214,6 +293,23 @@ export default {
   "Ctrl + Win": "Ctrl + Win",
   "左 Alt": "Left Alt",
   "不按键": "No key",
+  "自动切换输入法": "Switch input method automatically",
+  "目标输入法": "Target input method",
+  "请选择输入法": "Choose an input method",
+  "已保存的输入法（当前不可用）": "Saved input method (currently unavailable)",
+  "语音输入结束后恢复原输入法": "Restore the previous input method after voice input",
+  "照着做": "Follow these steps",
+  "按住发送；沿用当前语音键": "Hold to send; uses the same voice trigger key",
+  "请在语音输入工具中设置与上方相同的语音键":
+    "Set the same voice trigger key in Voice Input Tool as shown above",
+  "一次性设置": "One-time setup",
+  "在工具的麦克风里选 CABLE Output": "Select CABLE Output as the microphone in the tool",
+  "「语音输入工具」保持按住说话": "Keep Voice Input Tool in hold-to-talk mode",
+  "SayAll 的语音键与第 2 步选的键一致":
+    "SayAll's voice trigger key matches the one chosen in step 2",
+  "每次使用": "Every time you use it",
+  "说一句话": "Say a sentence",
+  "说完松开即可": "Release when you finish",
 
   // 照着做
   "照着做（只做一次）": "Follow these steps (once)",

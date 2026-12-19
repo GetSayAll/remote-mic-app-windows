@@ -4,6 +4,7 @@ import { privateFeaturePages, type PrivateFeaturePage } from "./private/feature-
 
 export type PageId =
   | "buttons"
+  | "voiceInput"
   | "apps"
   | "recommendations"
   | "macros"
@@ -14,6 +15,7 @@ export type PageId =
 
 export type NavIcon =
   | "keyboard"
+  | "waveform"
   | "apps"
   | "sparkles"
   | "layers"
@@ -47,6 +49,8 @@ export interface NavigationItem {
 /** 公开页面表。公开构建的侧栏就是它与私有页面注册表（通常为空）的合并结果。 */
 export const publicNavigationItems: NavigationItem[] = [
   { id: "buttons", label: "按键", icon: "keyboard" },
+  // 对齐 Mac 侧栏：语音输入紧跟在按键之后，使用玫红 waveform 图标。
+  { id: "voiceInput", label: "语音输入", icon: "waveform" },
   // 2026-11-09 对齐 Mac：聚焦与翻页紧跟在按键之后，拥有独立的 App 级作用域。
   { id: "apps", label: "聚焦与翻页", icon: "apps" },
   // 2026-10-15 组合动作（对齐 Mac 侧边栏「组合动作」条目与层叠方块图标）；

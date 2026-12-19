@@ -1796,6 +1796,19 @@ export async function setOtherVoiceHotkey(keys: KeyCode[]): Promise<KeyCode[] | 
 }
 
 /**
+ * 「其他工具」自定义组合键保存：当前生效快捷键与工具记忆由后端一次写入，
+ * 校验或落盘失败时两者都保持旧值。
+ */
+export async function saveOtherVoiceShortcut(
+  hotkey: KeyChord | null,
+): Promise<KeyChord | null> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前是浏览器预览，无法保存按住说话快捷键");
+  }
+  return invoke<KeyChord | null>("save_other_voice_shortcut", { hotkey });
+}
+
+/**
  * 首次使用向导状态（Rust `onboarding.json`，设计稿 §6）。
  *
  * `isActive` = 未完成当前流程版本；完成前不允许进入主界面。步骤 token 由
@@ -2414,6 +2427,53 @@ export async function restoreVoiceInputTool(tool: VoiceInputTool): Promise<Voice
   return saved ?? tool;
 }
 
+export interface VoiceInputMethodOption {
+  id: string;
+  name: string;
+}
+
+export interface VoiceInputMethodList {
+  methods: VoiceInputMethodOption[];
+  activeId: string | null;
+}
+
+export interface AutoSwitchInputMethodConfig {
+  enabled: boolean;
+  targetId: string | null;
+  restore: boolean;
+}
+
+export async function listVoiceInputMethods(options?: {
+  quiet?: boolean;
+}): Promise<VoiceInputMethodList> {
+  if (!isTauriRuntime()) {
+    return { methods: [], activeId: null };
+  }
+  return invoke<VoiceInputMethodList>("list_voice_input_methods", {
+    quiet: options?.quiet ?? false,
+  });
+}
+
+export async function getAutoSwitchInputMethod(): Promise<AutoSwitchInputMethodConfig> {
+  if (!isTauriRuntime()) {
+    return { enabled: false, targetId: null, restore: false };
+  }
+  return invoke<AutoSwitchInputMethodConfig>("get_auto_switch_input_method");
+}
+
+export async function setAutoSwitchInputMethod(
+  config: AutoSwitchInputMethodConfig,
+): Promise<AutoSwitchInputMethodConfig> {
+  if (!isTauriRuntime()) {
+    return config;
+  }
+  return invoke<AutoSwitchInputMethodConfig>("set_auto_switch_input_method", {
+    enabled: config.enabled,
+    targetId: config.targetId,
+    restore: config.restore,
+  });
+}
+
 /**
  * 「锁定当前按键」的持久化接口（2026-10-18 引入）。
  *
@@ -2601,6 +2661,17 @@ const voiceHotkeyKeyLabels: Record<string, string> = {
   escape: "Esc",
   space: "空格",
   tab: "Tab",
+  backspace: "Backspace",
+  delete: "Delete",
+  insert: "Insert",
+  home: "Home",
+  end: "End",
+  page_up: "Page Up",
+  page_down: "Page Down",
+  left: "←",
+  up: "↑",
+  right: "→",
+  down: "↓",
   apps: "右键菜单",
   oem1: ";",
   oem_plus: "=",

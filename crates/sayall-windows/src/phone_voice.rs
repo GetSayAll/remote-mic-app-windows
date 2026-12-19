@@ -43,6 +43,8 @@ pub struct PhoneVoiceSession {
     typeless: Option<TypelessTap>,
     /// 这一段语音的编号，由调用方给（手机遥控用语音启动的请求编号）。
     session_id: u64,
+    /// 自动切换输入法的恢复代次（0 = 未切换/无需恢复）。
+    ime_epoch: u64,
 }
 
 /// 语音键的按下方式。释放时必须按同一种方式成对放开。
@@ -192,23 +194,37 @@ pub fn press(
         }
     }
 
-    // 触发语音键。自定义单 Alt 可走设备层虚拟 HID；其余工具沿用 SendInput 和弦。
+    // 自动切换输入法（对齐 Mac）：与实体遥控器一样，其他工具先切输入法再注入。
+    session.ime_epoch = if matches!(tool, Some(VoiceInputTool::Other)) && hotkey.is_some() {
+        crate::ime_switch::begin_voice_session()
+    } else {
+        0
+    };
+
+    // 触发语音键。自定义单 Alt 可走设备层虚拟 HID；其他工具自定义组合键与
+    // 管理员窗口前台的 SendInput 不可靠/被 UIPI 丢弃，改走服务虚拟键盘。
     if needs_virtual_hid {
         let trigger = virtual_hid.expect("no virtual HID checked above");
-        let hold = press_virtual_hid(trigger.as_ref(), session_id)?;
+        let hold = match press_virtual_hid(trigger.as_ref(), session_id) {
+            Ok(hold) => hold,
+            Err(error) => {
+                crate::ime_switch::finish_voice_session(session.ime_epoch);
+                return Err(error);
+            }
+        };
         session.held = Some(HeldTrigger::VirtualHid(hold));
     } else {
         match hotkey {
             Some(chord) => {
-                // 管理员窗口前台：medium 的 SendInput 按住会被 UIPI 静默丢弃，
-                // 改由 SYSTEM 服务虚拟键盘按住（释放仍走 HeldTrigger::VirtualHid）。
                 let service_planned = {
                     let target =
                         crate::input_target::probe_captured(crate::input_target::capture_target());
                     crate::ble::voice_hold_via_service(
+                        tool,
                         Some(&chord),
                         target.integrity,
                         crate::key_gate::is_gate_thread_alive(),
+                        crate::service_inject::available(),
                     )
                 };
                 let mut held = None;
@@ -232,6 +248,7 @@ pub fn press(
                         gatt_note(format!(
                             "chord_press result=err source=phone session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
                         ));
+                        crate::ime_switch::finish_voice_session(session.ime_epoch);
                         return Err(PhoneVoiceError::new(
                             voice_code::INJECTION_FAILED,
                             format!("按住说话快捷键注入失败：{error}"),
@@ -512,6 +529,8 @@ pub fn release(
             ));
         }
     }
+    crate::ime_switch::finish_voice_session(session.ime_epoch);
+    session.ime_epoch = 0;
 }
 
 /// 立即中断：与 [`release`] 的区别是音频直接掐断，不放尾音。会话出错或退出时用。
@@ -540,6 +559,8 @@ pub fn interrupt(
     if session.audio_generation.take().is_some() {
         let _ = audio.interrupt_session();
     }
+    crate::ime_switch::finish_voice_session(session.ime_epoch);
+    session.ime_epoch = 0;
 }
 
 /// 平台层交给手机遥控的一组句柄。

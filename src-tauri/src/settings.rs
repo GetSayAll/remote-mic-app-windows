@@ -209,6 +209,22 @@ impl SettingsStore {
         })
     }
 
+    pub fn save_auto_switch_input_method(
+        &self,
+        enabled: bool,
+        target_id: Option<String>,
+        restore: bool,
+    ) -> Result<(), String> {
+        let target_id = target_id
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        self.update("保存自动切换输入法设置", move |settings| {
+            settings.auto_switch_input_method_enabled = enabled;
+            settings.auto_switch_input_method_target = target_id;
+            settings.auto_switch_input_method_restore = restore;
+        })
+    }
+
     /// 首次使用向导状态（`onboarding.json`，设计稿 §6）。
     ///
     /// 第一次调用执行一次性迁移判定并落盘，必须在任何其他设置写入之前调用
@@ -992,6 +1008,8 @@ impl SettingsStore {
         self.save_voice_hold_hotkey_unlocked(hotkey)
     }
 
+    /// 旧版「修改快捷键」可能保存过单字母等宽松组合；通用保存保持基础校验，
+    /// 以免升级后恢复旧配置时被拒绝。新「其他工具」自定义入口走严格校验。
     fn save_voice_hold_hotkey_unlocked(
         &self,
         hotkey: Option<KeyChord>,
@@ -1034,6 +1052,13 @@ impl SettingsStore {
         keys: Option<Vec<KeyCode>>,
     ) -> Result<Option<Vec<KeyCode>>, String> {
         let _guard = lock(&self.access);
+        self.save_other_voice_hotkey_unlocked(keys)
+    }
+
+    fn save_other_voice_hotkey_unlocked(
+        &self,
+        keys: Option<Vec<KeyCode>>,
+    ) -> Result<Option<Vec<KeyCode>>, String> {
         if let Some(keys) = &keys {
             if !keys.is_empty() {
                 KeyChord { keys: keys.clone() }
@@ -1050,6 +1075,37 @@ impl SettingsStore {
         fs::write(path, contents)
             .map_err(|error| format!("保存「其他工具」按键记忆失败：{error}"))?;
         Ok(keys)
+    }
+
+    /// 「其他工具」自定义组合键：当前生效值与工具记忆一起保存，任一步失败都保持旧值。
+    pub fn save_other_voice_shortcut(
+        &self,
+        hotkey: Option<KeyChord>,
+    ) -> Result<Option<KeyChord>, String> {
+        let _guard = lock(&self.access);
+        if let Some(chord) = &hotkey {
+            chord
+                .clone()
+                .validated_voice_hotkey()
+                .map_err(|error| format!("按住说话快捷键无效：{error}"))?;
+        }
+        let hold_path = self.voice_hold_hotkey_path();
+        let other_path = self.other_voice_hotkey_path();
+        let previous_hold = fs::read(&hold_path).ok();
+        let previous_other = fs::read(&other_path).ok();
+        self.save_voice_hold_hotkey_unlocked(hotkey.clone())?;
+        let other_keys = Some(
+            hotkey
+                .as_ref()
+                .map(|chord| chord.keys.clone())
+                .unwrap_or_default(),
+        );
+        if let Err(error) = self.save_other_voice_hotkey_unlocked(other_keys) {
+            restore_file_snapshot(&hold_path, previous_hold.as_deref());
+            restore_file_snapshot(&other_path, previous_other.as_deref());
+            return Err(error);
+        }
+        Ok(hotkey)
     }
 
     fn button_mappings_path(&self) -> PathBuf {
@@ -1093,6 +1149,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn restore_file_snapshot(path: &Path, snapshot: Option<&[u8]>) {
+    let restored = match snapshot {
+        Some(bytes) => fs::write(path, bytes),
+        None => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        },
+    };
+    let _ = restored;
 }
 
 fn log_onboarding_write_failure(reason: &str, retryable: bool) {
@@ -2236,8 +2304,74 @@ mod tests {
 
         let invalid = KeyChord { keys: vec![] };
         assert!(store.save_voice_hold_hotkey(Some(invalid)).is_err());
+        let invalid_standalone_key = KeyChord {
+            keys: vec![sayall_windows::send_input::KeyCode::A],
+        };
+        assert!(store
+            .save_other_voice_shortcut(Some(invalid_standalone_key))
+            .is_err());
 
         let _ = std::fs::remove_file(store.voice_hold_hotkey_path());
+    }
+
+    #[test]
+    fn other_voice_shortcut_saves_active_and_memory_together() {
+        let base =
+            std::env::temp_dir().join(format!("sayall-other-shortcut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let store = SettingsStore::new(base.join("settings.json"));
+        let chord = KeyChord {
+            keys: vec![KeyCode::RightAlt, KeyCode::D],
+        };
+        assert_eq!(
+            store
+                .save_other_voice_shortcut(Some(chord.clone()))
+                .unwrap(),
+            Some(chord.clone())
+        );
+        assert_eq!(store.load_voice_hold_hotkey().unwrap(), Some(chord.clone()));
+        assert_eq!(
+            store.load_other_voice_hotkey().unwrap(),
+            Some(vec![KeyCode::RightAlt, KeyCode::D])
+        );
+
+        assert_eq!(store.save_other_voice_shortcut(None).unwrap(), None);
+        assert_eq!(store.load_voice_hold_hotkey().unwrap(), None);
+        assert_eq!(store.load_other_voice_hotkey().unwrap(), Some(Vec::new()));
+
+        let invalid = KeyChord {
+            keys: vec![KeyCode::A],
+        };
+        assert!(store.save_other_voice_shortcut(Some(invalid)).is_err());
+        assert_eq!(store.load_voice_hold_hotkey().unwrap(), None);
+        assert_eq!(store.load_other_voice_hotkey().unwrap(), Some(Vec::new()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn other_voice_shortcut_rolls_back_active_hotkey_when_memory_write_fails() {
+        let base = std::env::temp_dir().join(format!(
+            "sayall-other-shortcut-rollback-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let store = SettingsStore::new(base.join("settings.json"));
+        let original = KeyChord {
+            keys: vec![KeyCode::RightAlt],
+        };
+        store
+            .save_other_voice_shortcut(Some(original.clone()))
+            .unwrap();
+
+        let other_path = store.other_voice_hotkey_path();
+        std::fs::remove_file(&other_path).unwrap();
+        std::fs::create_dir_all(&other_path).unwrap();
+        let replacement = KeyChord {
+            keys: vec![KeyCode::RightControl],
+        };
+        assert!(store.save_other_voice_shortcut(Some(replacement)).is_err());
+        assert_eq!(store.load_voice_hold_hotkey().unwrap(), Some(original));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn onboarding_test_dir(tag: &str) -> PathBuf {

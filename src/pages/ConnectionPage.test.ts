@@ -7,9 +7,9 @@ import type {
   PhoneRemoteSnapshot,
   RuntimeSnapshot,
 } from "../lib/bridge";
-import { VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED } from "../lib/feature-flags";
 import { effectiveLanguage } from "../lib/language-state";
 import ConnectionPage from "./ConnectionPage.vue";
+import VoiceInputPage from "./VoiceInputPage.vue";
 
 type ShortcutCaptureHandler = (edge: {
   key: string;
@@ -32,7 +32,7 @@ function selectedToolCard(wrapper: VueWrapper): string {
   return wrapper.find(".tool-card.selected").find("strong").text();
 }
 
-/** 切到"语音输入工具"并进入自定义组合键录入（录入入口在 feature flag 之后）。 */
+/** 切到"语音输入工具"并打开自定义组合键编辑器（默认进入按键录用）。 */
 async function startCustomCapture(wrapper: VueWrapper): Promise<void> {
   await wrapper
     .findAll(".tool-card")
@@ -43,6 +43,26 @@ async function startCustomCapture(wrapper: VueWrapper): Promise<void> {
     .findAll(".chip-select .chip")
     .find((chip) => chip.text() === "自定义组合键")!
     .trigger("click");
+  await flushPromises();
+}
+
+/** 编辑器动作区里的按钮（按文案查找）。 */
+function editorButton(wrapper: VueWrapper, text: string) {
+  return wrapper
+    .findAll(".voice-hotkey-editor .voice-hotkey-actions button")
+    .find((button) => button.text() === text);
+}
+
+async function switchToManualEditor(wrapper: VueWrapper): Promise<void> {
+  await wrapper
+    .findAll(".hotkey-editor-tabs .chip")
+    .find((chip) => chip.text() === "手动选择")!
+    .trigger("click");
+  await flushPromises();
+}
+
+async function confirmHotkeySave(wrapper: VueWrapper): Promise<void> {
+  await editorButton(wrapper, "保存")!.trigger("click");
   await flushPromises();
 }
 
@@ -156,6 +176,10 @@ const mocks = vi.hoisted(() => ({
   quitTypeless: vi.fn(),
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
+  saveOtherVoiceShortcut: vi.fn(),
+  listVoiceInputMethods: vi.fn(),
+  getAutoSwitchInputMethod: vi.fn(),
+  setAutoSwitchInputMethod: vi.fn(),
   startShortcutCapture: vi.fn(),
   stopShortcutCapture: vi.fn(),
   subscribeShortcutCaptureEdges: vi.fn(),
@@ -194,6 +218,10 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     quitTypeless: mocks.quitTypeless,
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
+    saveOtherVoiceShortcut: mocks.saveOtherVoiceShortcut,
+    listVoiceInputMethods: mocks.listVoiceInputMethods,
+    getAutoSwitchInputMethod: mocks.getAutoSwitchInputMethod,
+    setAutoSwitchInputMethod: mocks.setAutoSwitchInputMethod,
     startShortcutCapture: mocks.startShortcutCapture,
     stopShortcutCapture: mocks.stopShortcutCapture,
     subscribeShortcutCaptureEdges: mocks.subscribeShortcutCaptureEdges,
@@ -207,6 +235,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
 
 beforeEach(() => {
   mocks.getVbCableServiceInstalled.mockResolvedValue(false);
+  mocks.saveOtherVoiceShortcut.mockImplementation(async (hotkey) => hotkey);
   // Typeless 默认已安装但没运行：选择它时会出现启动提示；冲突用例自行覆盖。
   mocks.getTypelessRunning.mockResolvedValue({ running: false });
   mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
@@ -255,6 +284,19 @@ function stubConnectionPageBridge(): void {
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [
+        { id: "ime-wechat", name: "微信输入法" },
+        { id: "ime-doubao", name: "豆包输入法" },
+      ],
+      activeId: "ime-wechat",
+    });
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: false,
+      targetId: null,
+      restore: false,
+    });
+    mocks.setAutoSwitchInputMethod.mockImplementation(async (config) => config);
     mocks.openVokieHomepage.mockResolvedValue(undefined);
     mocks.launchVokie.mockResolvedValue(undefined);
     mocks.getRc003TaskStatus.mockResolvedValue({
@@ -361,7 +403,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(columns[1].children[0].classList.contains("mobile-remote-card")).toBe(true);
     expect(rc003.find(".connection-remote-card .remote-photo-frame img").attributes("src"))
       .toBe("/RC003-remote-photo@2x.webp");
-    expect(rc003.find(".setup-card").exists()).toBe(true);
+    expect(rc003.find(".setup-card").exists()).toBe(false);
     rc003.unmount();
 
     const rc001 = mounted("rc001");
@@ -394,7 +436,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".connection-remote-card").exists()).toBe(false);
     expect(wrapper.find(".connection-device-card").exists()).toBe(false);
     expect(wrapper.find(".connection-overview .mobile-remote-card").exists()).toBe(false);
-    expect(wrapper.find(".setup-card + .mobile-remote-card").exists()).toBe(true);
+    expect(wrapper.find(".connection-overview.is-legacy + .mobile-remote-card").exists()).toBe(true);
     wrapper.unmount();
   });
 
@@ -597,14 +639,190 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
+  it("语音输入页展示主标题、副标题与测试输入框，连接页不再承载语音设置", async () => {
+    const voicePage = mount(VoiceInputPage, { props: { runtime } });
+    const connectionPage = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(voicePage.find(".voice-input-header h1").text()).toBe("语音输入");
+    expect(voicePage.find(".voice-input-subtitle").text()).toBe(
+      "开口即文字：按住说，松开停，让表达快一步",
+    );
+    expect(voicePage.find(".voice-test-card h2").text()).toBe("测试一下");
+    const testInput = voicePage.find("input.voice-test-input");
+    expect(testInput.exists()).toBe(true);
+    expect(testInput.attributes("placeholder")).toContain("按住语音键说话会自动转成文字");
+    expect(voicePage.find(".setup-card").exists()).toBe(true);
+    expect(voicePage.find(".setup-card h2").exists()).toBe(false);
+    expect(voicePage.findAll(".col-head strong").map((node) => node.text())).toEqual([
+      "选择语音工具",
+      "语音输入工具的触发方式",
+      "照着做",
+    ]);
+    expect(voicePage.findAll(".col-subtitle").map((node) => node.text())).toEqual([
+      "选择要用的语音工具",
+      "「语音输入工具」与 SayAll 使用同一个语音键",
+      "按住说话",
+    ]);
+    expect(connectionPage.find(".setup-card").exists()).toBe(false);
+    expect(connectionPage.find(".tool-card").exists()).toBe(false);
+    voicePage.unmount();
+    connectionPage.unmount();
+  });
+
+  it("自动切换输入法：默认关闭，开启时默认选中当前输入法并保存开关/目标/恢复选项", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    const toggle = wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input");
+    expect(toggle.exists()).toBe(true);
+    expect(toggle.element.checked).toBe(false);
+    expect(wrapper.find(".voice-ime-select").attributes("disabled")).toBeDefined();
+    const options = wrapper.findAll(".voice-ime-select option").map((option) => option.text());
+    expect(options).toEqual(["请选择输入法", "微信输入法", "豆包输入法"]);
+
+    await toggle.setValue(true);
+    await flushPromises();
+    expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
+      enabled: true,
+      targetId: "ime-wechat",
+      restore: false,
+    });
+    const select = wrapper.find<HTMLSelectElement>(".voice-ime-select");
+    expect(select.element.value).toBe("ime-wechat");
+    expect(select.attributes("disabled")).toBeUndefined();
+
+    await select.setValue("ime-doubao");
+    await flushPromises();
+    expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
+      enabled: true,
+      targetId: "ime-doubao",
+      restore: false,
+    });
+
+    await wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").setValue(true);
+    await flushPromises();
+    expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
+      enabled: true,
+      targetId: "ime-doubao",
+      restore: true,
+    });
+    wrapper.unmount();
+  });
+
+  it("自动切换输入法：初始回显已保存配置，缺失的已保存输入法仍保留为不可用项", async () => {
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: true,
+      targetId: "ime-gone",
+      restore: true,
+    });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    expect(wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input").element.checked).toBe(
+      true,
+    );
+    expect(wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").element.checked).toBe(
+      true,
+    );
+    expect(wrapper.find(".voice-ime-select").text()).toContain("已保存的输入法（当前不可用）");
+    expect(wrapper.find(".voice-ime-select").text()).not.toContain("语音输入设置");
+    wrapper.unmount();
+  });
+
+  it("自动切换输入法：系统增删输入法时实时同步列表，失效目标标记不可用", async () => {
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: true,
+      targetId: "ime-wechat",
+      restore: false,
+    });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+    expect(wrapper.findAll(".voice-ime-select option").map((option) => option.text())).toEqual([
+      "请选择输入法",
+      "微信输入法",
+      "豆包输入法",
+    ]);
+
+    // 本地删除微信输入法，只剩豆包；窗口重新聚焦时立即同步。
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [{ id: "ime-doubao", name: "豆包输入法" }],
+      activeId: "ime-doubao",
+    });
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+    expect(wrapper.findAll(".voice-ime-select option").map((option) => option.text())).toEqual([
+      "请选择输入法",
+      "已保存的输入法（当前不可用）",
+      "豆包输入法",
+    ]);
+    expect(wrapper.find<HTMLSelectElement>(".voice-ime-select").element.value).toBe("ime-wechat");
+
+    // 本地再添加一个新输入法，页面恢复可见时同步进来。
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [
+        { id: "ime-doubao", name: "豆包输入法" },
+        { id: "ime-sogou", name: "搜狗拼音输入法" },
+      ],
+      activeId: "ime-sogou",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flushPromises();
+    expect(wrapper.findAll(".voice-ime-select option").map((option) => option.text())).toEqual([
+      "请选择输入法",
+      "已保存的输入法（当前不可用）",
+      "豆包输入法",
+      "搜狗拼音输入法",
+    ]);
+    wrapper.unmount();
+  });
+
+  it("自动切换输入法：页面打开期间定时同步本地输入法变化", async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = mount(VoiceInputPage, { props: { runtime } });
+      await flushPromises();
+      mocks.listVoiceInputMethods.mockResolvedValue({
+        methods: [{ id: "ime-doubao", name: "豆包输入法" }],
+        activeId: "ime-doubao",
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      await flushPromises();
+      expect(wrapper.findAll(".voice-ime-select option").map((option) => option.text())).toEqual([
+        "请选择输入法",
+        "豆包输入法",
+      ]);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("自动切换输入法保存失败时显示错误且不改写本地显示", async () => {
+    mocks.setAutoSwitchInputMethod.mockRejectedValueOnce(new Error("保存失败"));
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+    await wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input").setValue(true);
+    await flushPromises();
+    expect(wrapper.find(".voice-ime-auto-card .error-text").text()).toContain(
+      "操作没有完成，请稍后重试。",
+    );
+    wrapper.unmount();
+  });
+
   // 输入工具卡片（2026-09-30 设计稿 v3）：选工具即自动落该工具的快捷键。
   // 选中态跟随持久化的工具选择，而不是卡片顺序。
-  it("工具卡片顺序为Typeless/Vokie/其他，选中态跟随已保存的工具选择", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+  it("工具卡片顺序对齐 Mac：语音输入工具 / Vokie / Typeless，选中态跟随已保存的工具选择", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     const order = wrapper.findAll(".tool-card strong").map((node) => node.text());
-    expect(order).toEqual(["Typeless", "Vokie", "语音输入工具"]);
+    expect(order).toEqual(["语音输入工具", "Vokie", "Typeless"]);
+    expect(wrapper.findAll(".tool-card small").map((node) => node.text())).toEqual([
+      "按住发送；沿用当前语音键",
+      "流式显示，智能整理，不占用输入法",
+      "遥控器按住说话，移动端支持点按",
+    ]);
     expect(selectedToolCard(wrapper)).toBe("语音输入工具");
     // 2026-12-05：该名称已停用，连接页不再出现任何相关开关或文案。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
@@ -615,7 +833,7 @@ describe("VB-CABLE first-launch guidance", () => {
   it("老配置没有工具选择时按当前快捷键推断并落存一次", async () => {
     mocks.getVoiceInputTool.mockResolvedValue(null);
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     expect(selectedToolCard(wrapper)).toBe("语音输入工具");
@@ -626,7 +844,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
 
   it("点 Typeless 卡片：区分遥控器按住与移动端点按/长按", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     const typelessCard = wrapper
@@ -639,30 +857,37 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("typeless");
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Typeless");
-    expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt");
+    expect(wrapper.text()).toContain("当前快捷键：右 Alt");
 
     const panel = wrapper.find(".setup-col:nth-child(2)");
-    expect(panel.text()).toContain("语音键怎么用");
-    expect(panel.text()).toContain("按住遥控器语音键");
+    expect(panel.text()).toContain("Typeless 的触发方式");
+    expect(panel.find(".voice-hotkey-current").text()).toContain("当前快捷键：右 Alt");
+    expect(panel.find(".voice-trigger-fixed").text()).toContain("右 Alt");
     expect(panel.text()).toContain("已自动设置");
-    expect(panel.text()).toContain("按住说话快捷键已设为 右 Alt");
     expect(panel.text()).toContain("Typeless 本身只认点按");
     expect(panel.text()).toContain("无线麦会自动转换");
     expect(panel.text()).not.toContain("小米遥控器");
     expect(panel.text()).not.toContain("不需要按住语音键");
-    expect(panel.text()).not.toContain("两次右 Alt");
     expect(panel.text()).not.toContain("Right Alt");
     expect(panel.text()).not.toContain("Vokie 的优先级最高");
     expect(panel.text()).toContain("会抢走 Typeless 的语音键");
+    // Typeless 的第二步保持固定右 Alt，不提供自动切换输入法。
+    expect(panel.find(".voice-ime-auto-card").exists()).toBe(false);
 
     const step3 = wrapper.find(".setup-col:nth-child(3)");
-    expect(step3.text()).toContain("Typeless 麦克风选 CABLE Output");
-    expect(step3.text()).toContain("Typeless 的“语音输入”快捷键改为 右 Alt");
-    expect(step3.text()).toContain("遥控器：");
-    expect(step3.text()).toContain("按住语音键说话，松开结束。");
-    expect(step3.text()).toContain("移动端：");
-    expect(step3.text()).toContain("长按：按住说话，松开结束。");
-    expect(step3.text()).toContain("点按：按一下开始，说完再点一下结束。");
+    const lists = step3.findAll(".voice-numbered-steps");
+    expect(lists).toHaveLength(2);
+    expect(lists[0].findAll("li").map((item) => item.text())).toEqual([
+      "1.在 Typeless 的麦克风里选 CABLE Output",
+      "2.将 Typeless 的「语音输入」快捷键改为右 Alt",
+      "3.SayAll 的语音键已自动设为右 Alt，不用再改",
+    ]);
+    expect(lists[1].findAll("li").map((item) => item.text())).toEqual([
+      "1.遥控器：按住语音键说话，松开结束",
+      "2.移动端长按：按住说话，松开结束",
+      "3.移动端点按：按一下开始，说完再点一下结束",
+    ]);
+    expect(step3.text()).toContain("只认点按；SayAll 会把遥控器按住转换成两次右 Alt 点按");
     expect(step3.text()).not.toContain("在要写字的地方");
     expect(step3.text()).not.toContain("小米遥控器");
     expect(step3.text()).not.toContain("遥控器不支持点按");
@@ -675,7 +900,7 @@ describe("VB-CABLE first-launch guidance", () => {
   it("Typeless 已安装但没运行：提示打开 Typeless，并自动复查启动结果", async () => {
     vi.useFakeTimers();
     try {
-      const wrapper = mount(ConnectionPage, { props: { runtime } });
+      const wrapper = mount(VoiceInputPage, { props: { runtime } });
       await flushPromises();
 
       await wrapper
@@ -706,7 +931,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
   it("未安装 Typeless：显示官网入口与重新检测，点官网按钮调用 openTypelessHomepage", async () => {
     mocks.getTypelessInstallation.mockResolvedValue({ installed: false, running: false });
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await wrapper
@@ -737,7 +962,7 @@ describe("VB-CABLE first-launch guidance", () => {
   });
 
   it("选 Typeless 且 Vokie 正在运行：说明 Vokie 优先，并可重新检测", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await wrapper
@@ -762,11 +987,11 @@ describe("VB-CABLE first-launch guidance", () => {
   });
 
 
-  it("「语音输入工具」记住按键：切去 Vokie再切回来恢复上次选择（含「不按键」）", async () => {
+  it("「语音输入工具」记住按键：切去 Vokie 再切回来恢复上次选择", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_alt"] });
     mocks.getOtherVoiceHotkey.mockResolvedValue(["left_alt"]);
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     const otherCard = wrapper
@@ -785,17 +1010,31 @@ describe("VB-CABLE first-launch guidance", () => {
     await otherCard.trigger("click");
     await flushPromises();
     expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_alt"] });
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：左 Alt");
+    wrapper.unmount();
+  });
 
-    // 在「语音输入工具」面板里改选「不按键」：立即生效并记住（[] = 明确不按键）。
+  it("兼容低版本：旧的「不按键」设置升级后保持并显示为不按键", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue(null);
-    const noneChip = wrapper
-      .find(".setup-col:nth-child(2)")
-      .findAll("button")
-      .find((button) => button.text().includes("不按键"))!;
-    await noneChip.trigger("click");
+    mocks.getOtherVoiceHotkey.mockResolvedValue([]);
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith(null);
-    expect(mocks.setOtherVoiceHotkey).toHaveBeenLastCalledWith([]);
+
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：不按键");
+    // 已删除「不按键」可选项，但旧配置不改写、仍可继续使用。
+    expect(
+      wrapper.findAll(".chip-select .chip").some((chip) => chip.text().includes("不按键")),
+    ).toBe(false);
+    await wrapper
+      .findAll(".chip-select .chip")
+      .find((chip) => chip.text() === "自定义组合键")!
+      .trigger("click");
+    await flushPromises();
+    await switchToManualEditor(wrapper);
+    expect(wrapper.find(".hotkey-modifier-select .chip[aria-pressed='true']").exists()).toBe(false);
+    expect(editorButton(wrapper, "保存")!.attributes("disabled")).toBeDefined();
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
@@ -803,14 +1042,24 @@ describe("VB-CABLE first-launch guidance", () => {
     let memory = ["left_alt"];
     mocks.getOtherVoiceHotkey.mockImplementation(async () => memory);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => (memory = keys));
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
     for (const title of ["语音输入工具", "Vokie", "语音输入工具"]) {
       await wrapper.findAll(".tool-card").find((c) => c.text().includes(title))!.trigger("click");
       await flushPromises();
     }
     expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_control", "left_windows"] });
-    expect(wrapper.find(".chip-select .chip[aria-pressed='true']").text()).toBe("Ctrl + Win");
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：左 Ctrl + 左 Win");
+    // 旧预设组合继续在「手动选择」里继承为已选修饰键。
+    await wrapper
+      .findAll(".chip-select .chip")
+      .find((chip) => chip.text() === "自定义组合键")!
+      .trigger("click");
+    await flushPromises();
+    await switchToManualEditor(wrapper);
+    expect(
+      wrapper.findAll(".hotkey-modifier-select .chip[aria-pressed='true']").map((chip) => chip.text()),
+    ).toEqual(["左 Ctrl", "左 Win"]);
     wrapper.unmount();
   });
 
@@ -818,7 +1067,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_alt"] });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await wrapper
@@ -832,7 +1081,7 @@ describe("VB-CABLE first-launch guidance", () => {
   });
 
   it("点 Vokie 卡片：自动设为右 Alt、落存工具选择并显示 Vokie 的准备清单", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await wrapper
@@ -844,10 +1093,24 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("vokie");
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Vokie");
-    expect(wrapper.findAll(".checklist li").map((item) => item.text())).toEqual([
-      "1Vokie 麦克风选 CABLE Output",
-      "2Vokie 快捷键保持默认的 右 Alt",
-      "3在要写字的地方按住遥控器语音键说话",
+    const panel = wrapper.find(".setup-col:nth-child(2)");
+    expect(panel.text()).toContain("Vokie 的触发方式");
+    expect(panel.find(".voice-hotkey-current").text()).toContain("当前快捷键：右 Alt");
+    expect(panel.find(".voice-trigger-fixed").text()).toContain("右 Alt");
+    expect(panel.text()).toContain("固定触发；保持 Vokie 默认的右 Alt 即可。");
+    // Vokie 的第二步保持固定右 Alt，不提供自动切换输入法。
+    expect(panel.find(".voice-ime-auto-card").exists()).toBe(false);
+    const lists = wrapper.find(".setup-col:nth-child(3)").findAll(".voice-numbered-steps");
+    expect(lists).toHaveLength(2);
+    expect(lists[0].findAll("li").map((item) => item.text())).toEqual([
+      "1.在 Vokie 的麦克风里选 CABLE Output",
+      "2.Vokie 的按住说话快捷键保持默认的右 Alt",
+      "3.SayAll 的语音键已自动设为右 Alt，不用再改",
+    ]);
+    expect(lists[1].findAll("li").map((item) => item.text())).toEqual([
+      "1.在要写字的地方按住遥控器语音键",
+      "2.说一句话",
+      "3.说完松开即可",
     ]);
     // 已安装且在运行（默认 mock）：不显示官网入口，也不提示未运行。
     expect(wrapper.text()).not.toContain("没有检测到 Vokie");
@@ -859,7 +1122,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
   it("已安装但没运行：提示先启动 Vokie（没运行不会响应右 Alt）", async () => {
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await wrapper
@@ -901,7 +1164,7 @@ describe("VB-CABLE first-launch guidance", () => {
       mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
       mocks.getOtherVoiceHotkey.mockResolvedValue(null);
       mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
-      const wrapper = mount(ConnectionPage, { props: { runtime } });
+      const wrapper = mount(VoiceInputPage, { props: { runtime } });
       await flushPromises();
 
       await wrapper
@@ -933,7 +1196,7 @@ describe("VB-CABLE first-launch guidance", () => {
   });
 
   it("第 ② 步提示快捷键冲突", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
     expect(wrapper.text()).toContain("避免与其他应用冲突");
     wrapper.unmount();
@@ -946,7 +1209,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     const panel = wrapper.find(".setup-col:nth-child(2)");
@@ -975,7 +1238,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     const panel = wrapper.find(".setup-col:nth-child(2)");
@@ -999,7 +1262,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     const panel = wrapper.find(".setup-col:nth-child(2)");
@@ -1021,7 +1284,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
   it("未安装 Vokie：显示官网入口与重新检测，点官网按钮调用 openVokieHomepage", async () => {
     mocks.getVokieInstallation.mockResolvedValue({ installed: false, running: false });
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await wrapper
@@ -1062,12 +1325,12 @@ describe("VB-CABLE first-launch guidance", () => {
           gate.release = () => resolve(hotkey);
         }),
     );
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     const panelText = () =>
       wrapper.find(".setup-col:nth-child(2)").text();
-    expect(panelText()).toContain("选与你输入工具里一致");
+    expect(panelText()).toContain("当前快捷键：左 Ctrl + 左 Win");
 
     // 点语音输入工具：点击后 nextTick 已过、快捷键尚未写盘——旧实现这里会闪"未同步"。
     await wrapper
@@ -1085,7 +1348,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
   it("切换输入工具但快捷键写盘失败：回到「未同步」而不是停在乐观态", async () => {
     mocks.setVoiceHoldHotkey.mockRejectedValue(new Error("写入失败"));
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await wrapper
@@ -1098,8 +1361,8 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("点语音输入工具卡片：不改变当前快捷键，改为提供按键芯片与自定义占位", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+  it("点语音输入工具卡片：不改变当前快捷键，预设入口放回并显示当前快捷键", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await wrapper
@@ -1110,39 +1373,73 @@ describe("VB-CABLE first-launch guidance", () => {
 
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("other");
     expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain(
+      "当前快捷键：左 Ctrl + 左 Win",
+    );
     const chips = wrapper.findAll(".chip-select .chip").map((chip) => chip.text());
-    expect(chips.slice(0, 4)).toEqual(["右 Alt", "左 Alt", "Ctrl + Win", "不按键"]);
-    // 自定义组合键入口：feature flag 关闭时是禁用占位，打开时是可点入口。
-    expect(chips[4]).toBe(
-      VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED ? "自定义组合键" : "自定义组合键（暂未开放）",
-    );
-    expect(wrapper.find(".chip-select .chip:disabled").exists()).toBe(
-      !VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED,
-    );
+    expect(chips).toEqual(["右 Alt", "左 Alt", "Ctrl + Win", "自定义组合键"]);
+    expect(wrapper.find(".chip-select .chip[aria-pressed='true']").text()).toBe("Ctrl + Win");
+    expect(wrapper.find(".chip-select .chip:disabled").exists()).toBe(false);
     wrapper.unmount();
   });
 
-  it("语音输入工具可直接设置 Ctrl + Win，写入失败时不会覆盖按键记忆", async () => {
+  it("预设芯片可直接保存右 Alt，并同步当前快捷键显示", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await wrapper
+      .findAll(".chip-select .chip")
+      .find((chip) => chip.text() === "右 Alt")!
+      .trigger("click");
+    await flushPromises();
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenLastCalledWith({ keys: ["right_alt"] });
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：右 Alt");
+    expect(wrapper.find(".chip-select .chip[aria-pressed='true']").text()).toBe("右 Alt");
+    wrapper.unmount();
+  });
+
+  it("语音输入工具在手动选择里设置 Ctrl + Win，保存失败时不会改变当前按键", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_alt"] });
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
-    const chip = wrapper.findAll(".chip-select .chip").find((c) => c.text() === "Ctrl + Win")!;
-    mocks.setVoiceHoldHotkey.mockRejectedValueOnce(new Error("保存失败"));
-    await chip.trigger("click");
-    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    await switchToManualEditor(wrapper);
+    // 手动选择器以当前生效的左 Alt 为初值：先取消旧的左 Alt，再选 Ctrl + Win。
+    for (const label of ["左 Alt", "左 Ctrl", "左 Win"]) {
+      await wrapper
+        .findAll(".hotkey-modifier-select .chip")
+        .find((chip) => chip.text() === label)!
+        .trigger("click");
+      await flushPromises();
+    }
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("当前组合：左 Ctrl + 左 Win");
+
+    mocks.saveOtherVoiceShortcut.mockRejectedValueOnce(new Error("保存失败"));
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({
+      keys: ["left_control", "left_windows"],
+    });
+    expect(wrapper.text()).toContain("操作没有完成，请稍后重试。");
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(true);
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：左 Alt");
+
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenLastCalledWith({
+      keys: ["left_control", "left_windows"],
+    });
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain(
+      "当前快捷键：左 Ctrl + 左 Win",
+    );
+    expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
     expect(mocks.setOtherVoiceHotkey).not.toHaveBeenCalled();
-    await chip.trigger("click");
-    await flushPromises();
-    const keys = ["left_control", "left_windows"];
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys });
-    expect(mocks.setOtherVoiceHotkey).toHaveBeenLastCalledWith(keys);
-    expect(chip.attributes("aria-pressed")).toBe("true");
     wrapper.unmount();
   });
 
-  it("语音输入工具：选左 Alt 落盘左 Alt，选不按键落盘关闭", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+  it("语音输入工具：在手动选择里选左 Alt 并保存", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
     await wrapper
       .findAll(".tool-card")
@@ -1150,31 +1447,26 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
 
-    await wrapper
-      .findAll(".chip-select .chip")
-      .find((chip) => chip.text() === "左 Alt")!
-      .trigger("click");
-    await flushPromises();
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_alt"] });
-    expect(
-      wrapper.find(".chip-select .chip[aria-pressed='true']").text(),
-    ).toBe("左 Alt");
-
-    await wrapper
-      .findAll(".chip-select .chip")
-      .find((chip) => chip.text() === "不按键")!
-      .trigger("click");
-    await flushPromises();
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith(null);
-    expect(
-      wrapper.find(".chip-select .chip[aria-pressed='true']").text(),
-    ).toBe("不按键");
+    await startCustomCapture(wrapper);
+    await switchToManualEditor(wrapper);
+    // 当前是 Ctrl + Win：先取消两者，再手动选左 Alt。
+    for (const label of ["左 Ctrl", "左 Win", "左 Alt"]) {
+      await wrapper
+        .findAll(".hotkey-modifier-select .chip")
+        .find((chip) => chip.text() === label)!
+        .trigger("click");
+      await flushPromises();
+    }
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("当前组合：左 Alt");
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenLastCalledWith({ keys: ["left_alt"] });
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：左 Alt");
     wrapper.unmount();
   });
 
   it("工具选择保存失败时回退到原工具并显示错误", async () => {
     mocks.setVoiceInputTool.mockRejectedValueOnce(new Error("磁盘写入失败"));
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await wrapper
@@ -1191,42 +1483,72 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("accepts a lone modifier as the hold-to-talk hotkey (长按右 Alt 一类)", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+  it("accepts a lone modifier as the hold-to-talk hotkey (长按右 Alt 一类)", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await startCustomCapture(wrapper);
 
     mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
     await flushPromises();
-    expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-capture").text()).toContain("右 Alt");
 
     mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
     await settleVoiceCapture();
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("录入结果：右 Alt");
+
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({ keys: ["right_alt"] });
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
     expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt");
-    // 语音输入工具的按键芯片应与落盘结果一致（误录可一键换回）。
-    expect(wrapper.find(".chip-select .chip[aria-pressed='true']").text()).toBe("右 Alt");
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：右 Alt");
     wrapper.unmount();
   });
 
-  it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("cancels capture with Esc and keeps the current hotkey", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+  it("cancels capture with Esc and keeps the current hotkey", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await startCustomCapture(wrapper);
 
     mocks.captureEdgeHandler!({ key: "escape", isPressed: true });
     await flushPromises();
-    expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
     expect(mocks.stopShortcutCapture).toHaveBeenCalledOnce();
-    expect(wrapper.find(".voice-hotkey-capture").exists()).toBe(false);
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
     expect(wrapper.text()).toContain("已取消录入");
+    // 取消后仍能看到之前保存的快捷键。
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain(
+      "当前快捷键：左 Ctrl + 左 Win",
+    );
     wrapper.unmount();
   });
 
-  it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("records a custom hold-to-talk chord and only saves it after every key is released", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+  it("shows the previous custom shortcut after cancelling recording", async () => {
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_shift", "left_alt", "l"] });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    await flushPromises();
+    await editorButton(wrapper, "取消")!.trigger("click");
+    await flushPromises();
+
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.text()).toContain("已取消录入");
+    expect(wrapper.find(".voice-hotkey-current").text()).toContain(
+      "当前快捷键：左 Shift + 左 Alt + L",
+    );
+    wrapper.unmount();
+  });
+
+  it("records a custom hold-to-talk chord, shows a draft after release, and only saves on confirm", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await startCustomCapture(wrapper);
@@ -1240,32 +1562,37 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.captureEdgeHandler!({ key: "d", isPressed: true });
     await flushPromises();
     expect(wrapper.find(".voice-hotkey-capture").text()).toContain("右 Alt + D");
-    // 物理键未松开前不落盘：Win+L 一类组合不会在录入中提前生效。
-    expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
+    // 物理键未松开前不保存：Win+L 一类组合不会在录入中提前生效。
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
 
     mocks.captureEdgeHandler!({ key: "d", isPressed: false });
     expect(mocks.stopShortcutCapture).not.toHaveBeenCalled();
     mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
     await settleVoiceCapture();
 
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt", "d"] });
     expect(mocks.stopShortcutCapture).toHaveBeenCalledOnce();
-    expect(wrapper.find(".voice-hotkey-capture").exists()).toBe(false);
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("录入结果：右 Alt + D");
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(true);
+
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({ keys: ["right_alt", "d"] });
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
     expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt + D");
     wrapper.unmount();
   });
 
-  it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("asks to release pre-held keys first and saves the full chord after arming", async () => {
+  it("asks to release pre-held keys first and produces the full chord draft after arming", async () => {
     // 2026-09-27 回归：录入开始时仍有按键按住（preheld），其边沿对录入
     // 不可见；后端等 preheld 全部松开后才投递边沿，前端先提示松手，
     // 杜绝把新组合截断成半截（"只剩左 Ctrl"）。
     mocks.startShortcutCapture.mockResolvedValue(["left_windows"]);
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await startCustomCapture(wrapper);
     expect(wrapper.find(".voice-hotkey-capture").text()).toContain("请先松开所有按键");
-    expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
 
     // 后端武装后的第一条边沿：提示清除，正常进入录入。
     mocks.captureEdgeHandler!({ key: "left_control", isPressed: true });
@@ -1275,19 +1602,22 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.captureEdgeHandler!({ key: "left_windows", isPressed: true });
     mocks.captureEdgeHandler!({ key: "left_control", isPressed: false });
     await flushPromises();
-    // 组合未全部松开前不落盘（此处 Win 是松手后重新按下的新鲜按键）。
-    expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
+    // 组合未全部松开前不保存（此处 Win 是松手后重新按下的新鲜按键）。
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
 
     mocks.captureEdgeHandler!({ key: "left_windows", isPressed: false });
     await settleVoiceCapture();
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("录入结果：左 Ctrl + 左 Win");
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({
       keys: ["left_control", "left_windows"],
     });
     wrapper.unmount();
   });
 
-  it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("keeps every modifier of a modifier-only chord when keys are released out of order", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+  it("keeps every modifier of a modifier-only chord when keys are released out of order", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await startCustomCapture(wrapper);
@@ -1298,24 +1628,25 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.captureEdgeHandler!({ key: "left_windows", isPressed: true });
     mocks.captureEdgeHandler!({ key: "left_windows", isPressed: false });
     await flushPromises();
-    expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
 
     mocks.captureEdgeHandler!({ key: "left_control", isPressed: false });
     await settleVoiceCapture();
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("录入结果：左 Ctrl + 左 Win");
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({
       keys: ["left_control", "left_windows"],
     });
-    expect(mocks.stopShortcutCapture).toHaveBeenCalledOnce();
     expect(wrapper.text()).toContain("按住说话快捷键已设为 左 Ctrl + 左 Win");
     wrapper.unmount();
   });
 
-  it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("saves the full chord when the swallowed key only arrives as a replayed injected copy", async () => {
+  it("keeps the full chord when the swallowed key only arrives as a replayed injected copy", async () => {
     // 2026-09-27 真机回归（Bugs/2026-09-27-ime-chord-hook-eats-active-hotkey-capture.md）：
     // 语音输入工具的语音和弦就是默认的 左 Ctrl + 左 Win。按下该组合时它吞掉
     // 左 Win 的物理边沿、随后把整个组合以注入副本重放——真实到达后端的只有
     // 左 Ctrl 的真实边沿 + 左 Win 的注入副本，且副本可能晚于物理松开。
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await startCustomCapture(wrapper);
@@ -1325,8 +1656,8 @@ describe("VB-CABLE first-launch guidance", () => {
     // 物理松开：左 Ctrl 的真实抬起先到——此时组合看似"只剩左 Ctrl"。
     mocks.captureEdgeHandler!({ key: "left_control", isPressed: false, source: "real" });
     await flushPromises();
-    // 稳定窗口内不得提前落盘（否则就是"只剩左 Ctrl"）。
-    expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
+    // 稳定窗口内不得提前生成草稿（否则就是"只剩左 Ctrl"）。
+    expect(wrapper.find(".voice-hotkey-result").exists()).toBe(false);
 
     // 输入法重放的注入副本晚到：完整的两键组合。
     mocks.captureEdgeHandler!({ key: "left_control", isPressed: true, source: "injected" });
@@ -1335,15 +1666,16 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.captureEdgeHandler!({ key: "left_control", isPressed: false, source: "injected" });
     await settleVoiceCapture();
 
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("录入结果：左 Ctrl + 左 Win");
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({
       keys: ["left_control", "left_windows"],
     });
-    expect(wrapper.text()).toContain("按住说话快捷键已设为 左 Ctrl + 左 Win");
     wrapper.unmount();
   });
 
-  it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("keeps the whole modifier-only chord when the first-pressed modifier is released last", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+  it("keeps the whole modifier-only chord when the first-pressed modifier is released last", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await startCustomCapture(wrapper);
@@ -1354,18 +1686,18 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.captureEdgeHandler!({ key: "left_windows", isPressed: false });
     await settleVoiceCapture();
 
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("录入结果：左 Win + 左 Ctrl");
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({
       keys: ["left_windows", "left_control"],
     });
     expect(wrapper.text()).toContain("按住说话快捷键已设为 左 Win + 左 Ctrl");
-    // 默认组合不需要"与语音输入工具语音键不一致"的提醒（顺序无关比较）。
-    expect(wrapper.text()).not.toContain("不一致将无法生效");
     wrapper.unmount();
   });
 
-  it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("keeps a captured lone modifier", async () => {
+  it("keeps a captured lone modifier", async () => {
     // 单修饰键（语音输入工具"长按右 Alt"一类）合法：语音输入工具语音未被触发时不得推断。
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await startCustomCapture(wrapper);
@@ -1374,13 +1706,14 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
     await settleVoiceCapture();
 
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(wrapper.text()).not.toContain("已按语音输入工具语音键默认值");
     wrapper.unmount();
   });
 
-  it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("persists a captured custom chord", async () => {
-    const wrapper = mount(ConnectionPage, { props: { runtime } });
+  it("persists a captured custom chord only after explicit confirmation", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     await startCustomCapture(wrapper);
@@ -1390,11 +1723,337 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.captureEdgeHandler!({ key: "right_control", isPressed: false });
     mocks.captureEdgeHandler!({ key: "right_windows", isPressed: false });
     await settleVoiceCapture();
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
 
-    expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({
       keys: ["right_windows", "right_control"],
     });
     expect(wrapper.text()).toContain("已设为 右 Win + 右 Ctrl");
+    wrapper.unmount();
+  });
+
+  it("discards a captured chord on blur and never saves it", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    await flushPromises();
+
+    window.dispatchEvent(new Event("blur"));
+    await flushPromises();
+
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.text()).toContain("窗口失去焦点，已取消录入");
+    wrapper.unmount();
+  });
+
+  it("discards a completed draft when the window loses focus before saving", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: false });
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
+    await settleVoiceCapture();
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("录入结果：右 Alt + D");
+
+    window.dispatchEvent(new Event("blur"));
+    await flushPromises();
+
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.text()).toContain("窗口失去焦点，已取消录入");
+    wrapper.unmount();
+  });
+
+  it("ignores a late capture-start failure after the editor was cancelled", async () => {
+    const startGate: { reject: ((error: Error) => void) | null } = { reject: null };
+    mocks.startShortcutCapture.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          startGate.reject = reject;
+        }),
+    );
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    await editorButton(wrapper, "取消")!.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.text()).toContain("已取消录入");
+
+    startGate.reject?.(new Error("late start failure"));
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("已取消录入");
+    expect(wrapper.text()).not.toContain("操作没有完成，请稍后重试。");
+    wrapper.unmount();
+  });
+
+  it("cancels a recording on tool switch without saving", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    await flushPromises();
+
+    await wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Vokie"))!
+      .trigger("click");
+    await flushPromises();
+
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["right_alt"] });
+    wrapper.unmount();
+  });
+
+  it("cancels a recording after the 15-second timeout without saving", async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = mount(VoiceInputPage, { props: { runtime } });
+      await flushPromises();
+
+      await startCustomCapture(wrapper);
+      mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await flushPromises();
+
+      expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+      expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+      expect(wrapper.text()).toContain("录入已超时，请重新录入");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("records an incomplete draft as invalid and lets the user re-record or switch to manual", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "e", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "e", isPressed: false });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: false });
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
+    await settleVoiceCapture();
+
+    expect(wrapper.find(".voice-hotkey-issue").text()).toContain("未完整录入，请重试或手动选择");
+    expect(wrapper.find(".voice-hotkey-issue").text()).toContain("最多只能再选一个按键");
+    expect(editorButton(wrapper, "保存")).toBeUndefined();
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+
+    await editorButton(wrapper, "重新录入")!.trigger("click");
+    await flushPromises();
+    expect(mocks.startShortcutCapture).toHaveBeenCalledTimes(2);
+    expect(wrapper.find(".voice-hotkey-capture").exists()).toBe(true);
+
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: false });
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
+    await settleVoiceCapture();
+
+    await editorButton(wrapper, "手动修改")!.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".hotkey-editor-tabs .chip[aria-pressed='true']").text()).toBe("手动选择");
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("当前组合：右 Alt + D");
+    wrapper.unmount();
+  });
+
+  it("manual mode saves a single modifier shortcut", async () => {
+    mocks.getVoiceHoldHotkey.mockResolvedValue(null);
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    await switchToManualEditor(wrapper);
+    expect(mocks.stopShortcutCapture).toHaveBeenCalled();
+
+    await wrapper
+      .findAll(".hotkey-modifier-select .chip")
+      .find((chip) => chip.text() === "右 Ctrl")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("当前组合：右 Ctrl");
+
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({ keys: ["right_control"] });
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Ctrl");
+    wrapper.unmount();
+  });
+
+  it("manual mode supports searchable normal keys and orders modifiers before them", async () => {
+    mocks.getVoiceHoldHotkey.mockResolvedValue(null);
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    await switchToManualEditor(wrapper);
+
+    await wrapper
+      .findAll(".hotkey-modifier-select .chip")
+      .find((chip) => chip.text() === "左 Ctrl")!
+      .trigger("click");
+    await wrapper.find(".hotkey-key-search").setValue("k");
+    await flushPromises();
+    await wrapper
+      .findAll(".hotkey-normal-select .chip")
+      .find((chip) => chip.text() === "K")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("当前组合：左 Ctrl + K");
+
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({ keys: ["left_control", "k"] });
+    wrapper.unmount();
+  });
+
+  it("manual mode shows common voice shortcut reference via the info button", async () => {
+    mocks.getVoiceHoldHotkey.mockResolvedValue(null);
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    await switchToManualEditor(wrapper);
+    expect(wrapper.find(".setup-col:nth-child(2) .col-head .hotkey-help-button").exists()).toBe(
+      true,
+    );
+    expect(wrapper.find(".voice-hotkey-editor .hotkey-help-button").exists()).toBe(false);
+    expect(wrapper.find(".hotkey-help-panel").exists()).toBe(false);
+    await wrapper.find(".hotkey-help-button").trigger("click");
+    const panel = wrapper.find(".hotkey-help-panel");
+    expect(panel.exists()).toBe(true);
+    expect(panel.text()).toContain("常见语音输入快捷键");
+    expect(panel.text()).toContain("单修饰键（尤其右 Alt）");
+    expect(panel.text()).toContain("右 Ctrl");
+    expect(panel.text()).toContain("Ctrl + Win + Space");
+    expect(panel.text()).toContain("Win + H");
+    expect(panel.text()).not.toContain("Fn");
+    expect(panel.text()).not.toContain("Mac");
+    // 点击浮层内部不关闭；点击空白处关闭（不透明背景由样式变量保证）。
+    panel.element.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find(".hotkey-help-panel").exists()).toBe(true);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find(".hotkey-help-panel").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("manual mode rejects a standalone typing key until a modifier is added", async () => {
+    mocks.getVoiceHoldHotkey.mockResolvedValue(null);
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    await switchToManualEditor(wrapper);
+
+    await wrapper.find(".hotkey-key-search").setValue("d");
+    await flushPromises();
+    await wrapper
+      .findAll(".hotkey-normal-select .chip")
+      .find((chip) => chip.text() === "D")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("当前组合：D");
+    expect(wrapper.find(".voice-hotkey-editor .error-text").text()).toContain(
+      "单独一个键目前只支持 F1–F12 或 Esc",
+    );
+    expect(editorButton(wrapper, "保存")!.attributes("disabled")).toBeDefined();
+
+    await wrapper
+      .findAll(".hotkey-modifier-select .chip")
+      .find((chip) => chip.text() === "左 Ctrl")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-hotkey-editor .error-text").exists()).toBe(false);
+    expect(editorButton(wrapper, "保存")!.attributes("disabled")).toBeUndefined();
+
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({ keys: ["left_control", "d"] });
+    wrapper.unmount();
+  });
+
+  it("keeps the editor and old hotkey when saving fails, then allows retry", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: false });
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
+    await settleVoiceCapture();
+
+    mocks.saveOtherVoiceShortcut.mockRejectedValueOnce(new Error("保存失败"));
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(true);
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("录入结果：右 Alt + D");
+    expect(wrapper.text()).toContain("操作没有完成，请稍后重试。");
+
+    await confirmHotkeySave(wrapper);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledTimes(2);
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt + D");
+    wrapper.unmount();
+  });
+
+  it("blocks switching input tools while a shortcut save is in flight", async () => {
+    const gate: { release: (() => void) | null } = { release: null };
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: false });
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
+    await settleVoiceCapture();
+
+    mocks.saveOtherVoiceShortcut.mockImplementationOnce(
+      (hotkey: unknown) =>
+        new Promise((resolve) => {
+          gate.release = () => resolve(hotkey);
+        }),
+    );
+    await editorButton(wrapper, "保存")!.trigger("click");
+    await flushPromises();
+
+    // 保存已经发出，失焦不得取消或覆盖正在进行的保存。
+    window.dispatchEvent(new Event("blur"));
+    await flushPromises();
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("窗口失去焦点");
+
+    const vokieCard = wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Vokie"))!;
+    expect(vokieCard.attributes("disabled")).toBeDefined();
+    const toolSwitchCalls = mocks.setVoiceInputTool.mock.calls.length;
+    await vokieCard.trigger("click");
+    await flushPromises();
+    expect(mocks.setVoiceInputTool).toHaveBeenCalledTimes(toolSwitchCalls);
+    expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
+
+    gate.release?.();
+    await flushPromises();
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt + D");
     wrapper.unmount();
   });
 });
@@ -1648,6 +2307,19 @@ describe("connection page interface language", () => {
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [
+        { id: "ime-wechat", name: "微信输入法" },
+        { id: "ime-doubao", name: "豆包输入法" },
+      ],
+      activeId: "ime-wechat",
+    });
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: false,
+      targetId: null,
+      restore: false,
+    });
+    mocks.setAutoSwitchInputMethod.mockImplementation(async (config) => config);
     mocks.openVokieHomepage.mockResolvedValue(undefined);
     mocks.getRc003TaskStatus.mockResolvedValue({
       installed: true,
@@ -1675,6 +2347,7 @@ describe("connection page interface language", () => {
 
   it("英文模式渲染英文，切回中文立即恢复（无需重新挂载）", async () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
+    const voicePage = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
 
     effectiveLanguage.value = "en";
@@ -1684,22 +2357,29 @@ describe("connection page interface language", () => {
     // fragment 提供（共享字典按中文原文去重，个别 key 由其他页面提供）。
     const han = /[\u4e00-\u9fff]/;
     expect(wrapper.find("h1").text()).not.toMatch(han);
-    expect(wrapper.find(".setup-card h2").text()).not.toMatch(han);
+    expect(voicePage.find("h1").text()).not.toMatch(han);
+    expect(voicePage.find(".col-subtitle").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-test-card").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-auto-head").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-auto-row label").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-auto-restore").text()).not.toMatch(han);
     expect(wrapper.find(".gain-label").text()).not.toMatch(han);
     expect(wrapper.find(".gain-help").text()).not.toMatch(han);
-    for (const card of wrapper.findAll(".tool-card")) {
+    for (const card of voicePage.findAll(".tool-card")) {
       expect(card.text()).not.toMatch(han);
     }
-    for (const item of wrapper.findAll(".checklist li")) {
+    for (const item of voicePage.findAll(".voice-numbered-steps li")) {
       expect(item.text()).not.toMatch(han);
     }
 
     effectiveLanguage.value = "zh-Hans";
     await flushPromises();
 
-    expect(wrapper.find(".setup-card h2").text()).toBe("语音输入设置");
+    expect(voicePage.find(".voice-input-header h1").text()).toBe("语音输入");
+    expect(voicePage.find(".col-subtitle").text()).toBe("选择要用的语音工具");
     expect(wrapper.find(".gain-label").text()).toBe("增益");
     wrapper.unmount();
+    voicePage.unmount();
   });
 
   it("动态文案用占位符插值，设备名与数量来自运行时数据", async () => {

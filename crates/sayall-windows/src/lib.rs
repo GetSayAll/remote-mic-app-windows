@@ -100,6 +100,7 @@ pub use ble::{
 };
 #[cfg(windows)]
 mod ime;
+pub mod ime_switch;
 pub use transcript_capture::{
     new_session_id, CaptureSnapshot, CaptureText, CaptureTimings, CapturedTranscript,
     ResolvedTranscriptApplication, SnapshotError, SnapshotProvider, TranscriptCaptureRuntime,
@@ -1121,6 +1122,19 @@ impl WindowsPlatform {
     pub fn set_voice_input_tool(&self, tool: Option<VoiceInputTool>) {
         ime::note_tool_select();
         *lock(&self.voice_input_tool) = tool;
+    }
+
+    pub fn set_auto_switch_input_method(
+        &self,
+        enabled: bool,
+        target_id: Option<String>,
+        restore: bool,
+    ) {
+        ime_switch::configure(ime_switch::AutoSwitchConfig {
+            enabled,
+            target_id,
+            restore,
+        });
     }
 
     pub fn voice_input_tool(&self) -> Option<VoiceInputTool> {

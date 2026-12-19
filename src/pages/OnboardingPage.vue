@@ -3945,6 +3945,39 @@ async function retryVoiceTest(): Promise<void> {
   color: var(--accent-text);
   font-weight: 600;
 }
+.onboarding-chip-select button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.onboarding-other-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.onboarding-other-head h4 { flex: 1; }
+.onboarding-normal-select {
+  max-height: 174px;
+  overflow-y: auto;
+  padding: 5px;
+}
+.onboarding-hotkey-search {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 8px;
+  padding: 7px 12px;
+  border: 1px solid var(--border-strong, #c9cbd6);
+  border-radius: 8px;
+  background: var(--surface-raised, #fff);
+  color: var(--text-control);
+  font: inherit;
+  font-size: 14px;
+}
+.onboarding-other-error {
+  margin: 0;
+  font-size: 14px;
+  color: var(--error-text, #b3261e);
+}
 
 /* ---- 保存失败提示 ---- */
 .onboarding-error {

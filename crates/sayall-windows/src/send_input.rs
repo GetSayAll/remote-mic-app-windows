@@ -2401,6 +2401,77 @@ impl KeyChord {
         }
         Ok(self)
     }
+
+    /// 按住说话快捷键的额外约束（与前端 voice-hotkey-rules 保持一致）：
+    /// 最多一个普通键、排除音量/媒体键、单键只允许功能键/Esc 或修饰键，
+    /// 禁止单独 Win 与系统保留组合。
+    pub fn validated_voice_hotkey(self) -> Result<Self, SendInputError> {
+        let chord = self.validated()?;
+        let primary_keys = chord.keys.iter().filter(|key| !key.is_modifier()).count();
+        if primary_keys > 1 {
+            return Err(SendInputError::VoiceHotkeyMultiplePrimaryKeys);
+        }
+        if let Some(key) = chord.keys.iter().find(|key| {
+            matches!(
+                key,
+                KeyCode::VolumeMute
+                    | KeyCode::VolumeDown
+                    | KeyCode::VolumeUp
+                    | KeyCode::MediaPrev
+                    | KeyCode::MediaNext
+                    | KeyCode::MediaPlayPause
+            )
+        }) {
+            return Err(SendInputError::VoiceHotkeyMediaKey(*key));
+        }
+        if chord.keys.len() == 1 {
+            let key = chord.keys[0];
+            if matches!(key, KeyCode::LeftWindows | KeyCode::RightWindows) {
+                return Err(SendInputError::VoiceHotkeyStandaloneWindows);
+            }
+            if !key.is_modifier()
+                && !matches!(
+                    key,
+                    KeyCode::Escape
+                        | KeyCode::F1
+                        | KeyCode::F2
+                        | KeyCode::F3
+                        | KeyCode::F4
+                        | KeyCode::F5
+                        | KeyCode::F6
+                        | KeyCode::F7
+                        | KeyCode::F8
+                        | KeyCode::F9
+                        | KeyCode::F10
+                        | KeyCode::F11
+                        | KeyCode::F12
+                )
+            {
+                return Err(SendInputError::VoiceHotkeyStandaloneKey(key));
+            }
+        }
+        let has_win = chord
+            .keys
+            .iter()
+            .any(|key| matches!(key, KeyCode::LeftWindows | KeyCode::RightWindows));
+        if has_win && chord.keys.contains(&KeyCode::L) {
+            return Err(SendInputError::VoiceHotkeyReservedChord);
+        }
+        let has_ctrl = chord.keys.iter().any(|key| {
+            matches!(
+                key,
+                KeyCode::Control | KeyCode::LeftControl | KeyCode::RightControl
+            )
+        });
+        let has_alt = chord
+            .keys
+            .iter()
+            .any(|key| matches!(key, KeyCode::Alt | KeyCode::LeftAlt | KeyCode::RightAlt));
+        if has_ctrl && has_alt && chord.keys.contains(&KeyCode::Delete) {
+            return Err(SendInputError::VoiceHotkeyReservedChord);
+        }
+        Ok(chord)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2597,6 +2668,16 @@ pub enum SendInputError {
     ChordTooLong(usize),
     #[error("a shortcut contains duplicate key {0:?}")]
     DuplicateKey(KeyCode),
+    #[error("a voice shortcut may contain at most one non-modifier key")]
+    VoiceHotkeyMultiplePrimaryKeys,
+    #[error("a voice shortcut cannot use media or volume key {0:?}")]
+    VoiceHotkeyMediaKey(KeyCode),
+    #[error("a voice shortcut cannot be standalone key {0:?}")]
+    VoiceHotkeyStandaloneKey(KeyCode),
+    #[error("a voice shortcut cannot be the standalone Windows key")]
+    VoiceHotkeyStandaloneWindows,
+    #[error("a voice shortcut cannot use a reserved system combination")]
+    VoiceHotkeyReservedChord,
     #[error("SendInput delivered only {sent}/{expected} events; release rollback was attempted")]
     PartialDelivery { sent: usize, expected: usize },
     #[error("SendInput backend failed with unknown delivery state: {0}")]
@@ -2930,6 +3011,64 @@ mod tests {
         assert_eq!(
             chord(&[KeyCode::A, KeyCode::A]).validated(),
             Err(SendInputError::DuplicateKey(KeyCode::A))
+        );
+    }
+
+    #[test]
+    fn voice_hotkey_validation_accepts_common_hold_shortcuts() {
+        for keys in [
+            vec![KeyCode::RightAlt],
+            vec![KeyCode::LeftAlt],
+            vec![KeyCode::RightControl],
+            vec![KeyCode::LeftControl, KeyCode::LeftWindows],
+            vec![KeyCode::RightAlt, KeyCode::D],
+            vec![KeyCode::LeftControl, KeyCode::LeftShift, KeyCode::K],
+            vec![KeyCode::F6],
+            vec![KeyCode::Escape],
+            vec![KeyCode::RightWindows, KeyCode::RightControl],
+        ] {
+            assert!(chord(&keys).validated_voice_hotkey().is_ok(), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn voice_hotkey_validation_rejects_unsafe_or_unsupported_chords() {
+        assert_eq!(
+            chord(&[]).validated_voice_hotkey(),
+            Err(SendInputError::EmptyChord)
+        );
+        assert_eq!(
+            chord(&[KeyCode::LeftControl, KeyCode::A, KeyCode::B]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyMultiplePrimaryKeys)
+        );
+        assert_eq!(
+            chord(&[KeyCode::VolumeUp]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyMediaKey(KeyCode::VolumeUp))
+        );
+        assert_eq!(
+            chord(&[KeyCode::LeftControl, KeyCode::MediaPlayPause]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyMediaKey(KeyCode::MediaPlayPause))
+        );
+        assert_eq!(
+            chord(&[KeyCode::D]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyStandaloneKey(KeyCode::D))
+        );
+        assert_eq!(
+            chord(&[KeyCode::Space]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyStandaloneKey(KeyCode::Space))
+        );
+        assert_eq!(
+            chord(&[KeyCode::LeftWindows]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyStandaloneWindows)
+        );
+        assert_eq!(
+            chord(&[KeyCode::LeftWindows, KeyCode::L]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyReservedChord)
+        );
+        assert_eq!(
+            chord(&[KeyCode::LeftControl, KeyCode::LeftAlt, KeyCode::Delete])
+                .validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyReservedChord)
         );
     }
 
