@@ -10,7 +10,8 @@ internal static class BrokerStartupLog
 
     public static string Stopped(string stage, Exception error)
     {
-        var line = $"broker=stopped stage={stage} error={error.GetType().Name} hresult={error.HResult:X8}";
+        // 保留原有 `broker=stopped error=… hresult=…` 前缀，新字段只追加。
+        var line = $"broker=stopped error={error.GetType().Name} hresult={error.HResult:X8} stage={stage}";
         if (error is Win32Exception win32)
             line += $" native_error={win32.NativeErrorCode}";
         return line;

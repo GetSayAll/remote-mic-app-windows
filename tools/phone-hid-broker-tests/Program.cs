@@ -356,7 +356,7 @@ Console.WriteLine("Relay protocol tests passed");
     var win32 = new System.ComponentModel.Win32Exception(5, @"CreateFile('\\?\HID#secret') failed.");
     var stopped = BrokerStartupLog.Stopped("controller", win32);
     var expectedWin32 =
-        $"broker=stopped stage=controller error=Win32Exception hresult={win32.HResult:X8} native_error=5";
+        $"broker=stopped error=Win32Exception hresult={win32.HResult:X8} stage=controller native_error=5";
     if (stopped != expectedWin32)
         throw new Exception($"broker startup log mismatch: {stopped}");
     if (stopped.Contains("CreateFile") || stopped.Contains("HID#secret"))
@@ -365,7 +365,7 @@ Console.WriteLine("Relay protocol tests passed");
     var other = new InvalidOperationException(@"failed on C:\Users\secret\file");
     var stoppedOther = BrokerStartupLog.Stopped("profiles", other);
     var expectedOther =
-        $"broker=stopped stage=profiles error=InvalidOperationException hresult={other.HResult:X8}";
+        $"broker=stopped error=InvalidOperationException hresult={other.HResult:X8} stage=profiles";
     if (stoppedOther != expectedOther)
         throw new Exception($"broker startup log without native code: {stoppedOther}");
     if (stoppedOther.Contains("native_error=") || stoppedOther.Contains("secret"))
