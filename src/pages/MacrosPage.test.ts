@@ -597,7 +597,7 @@ describe("组合动作页 · 编辑向导", () => {
     shortcutCaptureHandler?.({ key: "left_alt", isPressed: false });
     await flushPromises();
 
-    expect(wrapper.text()).toContain("仅按住 Alt/Ctrl 等修饰键暂不支持");
+    expect(wrapper.text()).toContain("仅按住 Alt 或 Ctrl 等修饰键暂不支持");
   });
 
   it("常用快捷键里的 Enter 显示为 Enter，而不是 Return", async () => {

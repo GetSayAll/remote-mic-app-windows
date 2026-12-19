@@ -152,4 +152,35 @@ describe("全 UI i18n 完整性", () => {
     }
     expect(conflicts).toEqual([]);
   });
+
+  it("简体中文文案不使用斜杠", () => {
+    const withoutUrls = (value: string) =>
+      value.replace(/https?:\/\/\S*/g, "").replace(/<[^>]+>/g, "");
+    const violations = new Set<string>();
+    for (const [key, file] of literalKeys()) {
+      if (withoutUrls(key).includes("/")) violations.add(`${file}: ${key}`);
+    }
+    for (const key of Object.keys(ENGLISH_TRANSLATIONS)) {
+      if (han.test(key) && withoutUrls(key).includes("/")) violations.add(`en 词典: ${key}`);
+    }
+    for (const file of sourceFiles(sourceRoot)) {
+      if (!file.endsWith(".vue")) continue;
+      const text = readFileSync(file, "utf8");
+      const start = text.indexOf("<template>");
+      const end = text.lastIndexOf("</template>");
+      if (start < 0 || end < 0) continue;
+      const template = text
+        .slice(start, end)
+        .replace(/<!--[\s\S]*?-->/g, "")
+        .replace(/\{\{[\s\S]*?\}\}/g, "")
+        .replace(/<[^>]+>/g, "\n");
+      for (const line of template.split(/\r?\n/)) {
+        const value = line.trim();
+        if (han.test(value) && withoutUrls(value).includes("/")) {
+          violations.add(`${relative(sourceRoot, file)}（模板）: ${value}`);
+        }
+      }
+    }
+    expect([...violations].sort()).toEqual([]);
+  });
 });

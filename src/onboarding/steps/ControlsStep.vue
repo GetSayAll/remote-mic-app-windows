@@ -28,7 +28,7 @@ const distinctCount = computed(() => Math.min(3, observedCount.value));
   <section class="onboarding-step">
     <h1>{{ t("按一下遥控器的普通按键") }}</h1>
     <p class="onboarding-lede">
-      {{ t("请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页 / OK / 方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。") }}
+      {{ t("请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页、OK 或方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。") }}
     </p>
 
     <div class="onboarding-btnchips">

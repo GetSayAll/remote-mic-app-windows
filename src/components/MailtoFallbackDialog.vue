@@ -94,7 +94,7 @@ onBeforeUnmount(() => {
       <div class="mailto-hint">
         <strong>{{ t("如果邮件应用没有打开") }}</strong>
         <p>
-          {{ t("请打开") }}<strong class="mailto-path">{{ t("设置 → 应用 → 默认应用 → Outlook") }}</strong>{{ t("，把「邮件 / MAILTO」设为 Outlook；也可以复制上面的邮箱，手动发送。") }}
+          {{ t("请打开") }}<strong class="mailto-path">{{ t("设置 → 应用 → 默认应用 → Outlook") }}</strong>{{ t("，把「邮件（MAILTO）」设为 Outlook；也可以复制上面的邮箱，手动发送。") }}
         </p>
       </div>
 

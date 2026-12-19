@@ -613,7 +613,7 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "tool.typeless.not_running": "Typeless 没有运行；打开它再重新检测。",
   "tool.hotkey_unset": "为「语音输入工具」选择语音键，再继续。",
   "voice_test.not_verified": "完成一次真实的语音上屏测试，再继续。",
-  "controls.not_confirmed": "按 3 个不同的普通按键（推荐主页 / OK / 方向键），再继续。",
+  "controls.not_confirmed": "按 3 个不同的普通按键（推荐主页、OK 或方向键），再继续。",
   "complete.runtime_regressed": "有设置不再可用，回到对应步骤修复后再完成。",
 };
 

@@ -13,8 +13,7 @@ const mocks = vi.hoisted(() => ({
   getPhoneRemoteSnapshot: vi.fn(),
   startPhoneRemoteWeb: vi.fn(),
   stopPhoneRemoteWeb: vi.fn(),
-  openIOSAppStore: vi.fn(),
-  iosAppStoreUrl: vi.fn(() => "https://apps.apple.com/cn/app/sayall/id6797208067"),
+  openMobileDownloadPage: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", async (importOriginal) => {
@@ -95,6 +94,38 @@ describe("MobileRemoteSection", () => {
     expect(wrapper.find(".mini-program-dialog").exists()).toBe(false);
   });
 
+  it("shows one download-page entry and no old download or copy controls", async () => {
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+    expect(wrapper.find(".mobile-remote-title h3").text()).toBe("无线麦 SayAll App");
+    const downloadPage = wrapper.find(".mobile-download-pill");
+    expect(downloadPage.text()).toBe("下载 iOS 或 Android App");
+    await downloadPage.trigger("click");
+    expect(mocks.openMobileDownloadPage).toHaveBeenCalledOnce();
+    expect(wrapper.find(".mobile-remote-copy").text()).toContain("iOS App 会自动查找这台 Windows 电脑");
+    expect(wrapper.find(".mobile-remote-copy").text()).toContain(
+      "Android App 可在“电脑”页选择这台 Windows 电脑。",
+    );
+    expect(wrapper.find(".mobile-remote-copy").text()).toContain(
+      "找不到时，再扫描二维码连接手机 App。",
+    );
+    expect(wrapper.find(".mobile-remote-row .mobile-remote-copy").findAll("p")).toHaveLength(3);
+    expect(wrapper.text()).not.toContain("暂不支持语音");
+    expect(wrapper.find(".mobile-voice-hint").exists()).toBe(false);
+    expect(wrapper.find(".mobile-store-actions").exists()).toBe(false);
+    expect(wrapper.find(".mobile-copy-menu").exists()).toBe(false);
+    expect(wrapper.find(".mobile-copy-trigger").exists()).toBe(false);
+    for (const removed of [
+      "打开 App Store",
+      "下载 Android App",
+      "复制链接",
+      "复制 iOS 下载链接",
+      "复制 Android 下载链接",
+    ]) {
+      expect(wrapper.text()).not.toContain(removed);
+    }
+    expect(wrapper.text()).not.toContain("无线麦 SayAll iOS App");
+  });
+
   it("shows the iOS QR only after connecting and hides it after cancelling", async () => {
     const waiting = snapshot({
       ios: {
@@ -114,9 +145,13 @@ describe("MobileRemoteSection", () => {
     await flushPromises();
 
     expect(wrapper.find(".mobile-qr-frame img").attributes("src")).toContain("data:image/png");
-    expect(wrapper.find(".mobile-qr-copy").text()).toContain("App 的设置页面");
-    expect(wrapper.find(".mobile-qr-copy").text()).toContain("Windows SayAll App");
-    expect(wrapper.text()).toContain("正在等待手机");
+    expect(wrapper.find(".mobile-qr-frame img").attributes("alt")).toBe("手机 App 连接二维码");
+    expect(wrapper.find(".mobile-qr-heading").text()).toContain("用无线麦 SayAll App 连接这台 Windows 电脑");
+    expect(wrapper.find(".mobile-qr-copy").text()).toContain("此二维码仅用于连接这台 Windows 电脑");
+    expect(wrapper.find(".mobile-qr-copy").text()).toContain("找不到时，再扫描二维码连接手机 App");
+    expect(wrapper.find(".mobile-qr-copy .small").text()).toBe("手机 App 连接二维码短时有效，自动更新。");
+    expect(wrapper.text()).not.toContain("备用方式");
+    expect(wrapper.text()).toContain("正在等待 App");
 
     await wrapper.findAll(".mobile-action")[0].trigger("click");
     await flushPromises();
@@ -150,7 +185,7 @@ describe("MobileRemoteSection", () => {
       const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
       await wrapper.findAll(".mobile-action")[0].trigger("click");
       await flushPromises();
-      expect(wrapper.text()).toContain("正在等待手机");
+      expect(wrapper.text()).toContain("正在等待 App");
 
       await vi.advanceTimersByTimeAsync(260);
       await flushPromises();
@@ -293,6 +328,9 @@ describe("MobileRemoteSection", () => {
       },
     });
     expect(wrapper.text()).toContain("允许“Andy 的 iPhone”连接？");
+    expect(wrapper.find(".mobile-modal").text()).toContain(
+      "这台手机将连接无线麦 SayAll，代替实体遥控器发送按键。App 支持语音时，也可以发送麦克风声音。",
+    );
     expect(wrapper.text()).toContain("42");
     const allow = wrapper.findAll(".mobile-modal button").find((button) =>
       button.text().includes("允许连接"),
@@ -435,58 +473,5 @@ describe("MobileRemoteSection", () => {
     await flushPromises();
     expect(mocks.clearPhoneRemoteTrustedDevices).toHaveBeenCalledOnce();
     expect(wrapper.text()).toContain("0 台受信任设备");
-  });
-
-  it("shows the phone microphone hint only while iOS is connected", () => {
-    const connected = snapshot({
-      ios: {
-        state: "connected",
-        expiresAt: null,
-        deviceName: "Andy 的 iPhone",
-        qrCode: null,
-      },
-    });
-    const ready = mount(MobileRemoteSection, {
-      props: { snapshot: connected, phoneVoiceReady: true },
-    });
-    expect(ready.text()).toContain("手机麦克风已就绪，按住手机上的麦克风键即可说话");
-    expect(ready.find(".mobile-voice-hint.ready").exists()).toBe(true);
-    ready.unmount();
-
-    const idle = mount(MobileRemoteSection, {
-      props: { snapshot: snapshot(), phoneVoiceReady: true },
-    });
-    expect(idle.find(".mobile-voice-hint").exists()).toBe(false);
-    idle.unmount();
-  });
-
-  it("waits ten seconds before reporting the phone microphone unavailable", async () => {
-    vi.useFakeTimers();
-    try {
-      const connected = snapshot({
-        ios: {
-          state: "connected",
-          expiresAt: null,
-          deviceName: "Andy 的 iPhone",
-          qrCode: null,
-        },
-      });
-      const wrapper = mount(MobileRemoteSection, {
-        props: { snapshot: connected, phoneVoiceReady: false },
-      });
-      expect(wrapper.find(".mobile-voice-hint").exists()).toBe(false);
-      await vi.advanceTimersByTimeAsync(9_000);
-      expect(wrapper.find(".mobile-voice-hint.warning").exists()).toBe(false);
-      await vi.advanceTimersByTimeAsync(1_500);
-      expect(wrapper.text()).toContain("手机麦克风暂时不可用，请重新安装无线麦。");
-
-      await wrapper.setProps({ phoneVoiceReady: true });
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(wrapper.find(".mobile-voice-hint.warning").exists()).toBe(false);
-      expect(wrapper.text()).toContain("手机麦克风已就绪");
-      wrapper.unmount();
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

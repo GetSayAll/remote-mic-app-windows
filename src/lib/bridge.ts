@@ -24,6 +24,49 @@ export async function openIOSAppStore(): Promise<void> {
 }
 
 /**
+ * Android 下载入口（2026-12-18 对齐 Mac AppLinks.androidDownload：正式蒲公英页面）。
+ * 与 iOS 商店链接一样是 `src-tauri/capabilities/default.json` 的 opener 白名单键，
+ * 改这里必须同步改那里（`phone-remote-bridge.test.ts` 断言两者一致）。
+ */
+export const ANDROID_DOWNLOAD_URL = "https://www.pgyer.com/sayall-android";
+
+export function androidDownloadUrl(): string {
+  return ANDROID_DOWNLOAD_URL;
+}
+
+export async function openAndroidDownload(): Promise<void> {
+  const url = androidDownloadUrl();
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await openUrl(url);
+}
+
+/**
+ * 统一下载页（对齐 Mac AppLinks.mobileDownloadPage）：设置页手机行胶囊入口打开此页。
+ * 与 iOS 商店链接一样是 `src-tauri/capabilities/default.json` 的 opener 白名单键。
+ */
+export const MOBILE_DOWNLOAD_PAGE_URL = "https://sayall.app/mobile/";
+
+export function mobileDownloadPageUrl(): string {
+  return MOBILE_DOWNLOAD_PAGE_URL;
+}
+
+export async function openMobileDownloadPage(): Promise<void> {
+  const url = mobileDownloadPageUrl();
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await openUrl(url);
+}
+
+/** Google Play 商店地址（对齐 Mac AppLinks.androidGooglePlay；当前 UI 无直接入口）。 */
+export const ANDROID_GOOGLE_PLAY_URL =
+  "https://play.google.com/store/apps/details?id=app.sayall.android";
+
+/**
  * 设置页“问题反馈”的外部入口（2026-10-01 用户指定，2026-10-02 官网地址改为
  * 带 `?from=win` 的来源标记，便于官网区分 Windows 版来客）：官网首页与 Windows
  * 版源码仓库。
@@ -923,7 +966,7 @@ export async function getRuntimeSnapshot(): Promise<RuntimeSnapshot> {
 }
 
 /**
- * 只读手机遥控快照。连接页在「正在等待手机 / 等待确认」时用它做快速刷新，
+ * 只读手机遥控快照。连接页在「正在等待 App / 等待确认」时用它做快速刷新，
  * 不需要等全局运行时快照（后者还要读 BLE、音频与统计）。
  */
 export async function getPhoneRemoteSnapshot(): Promise<PhoneRemoteSnapshot> {
@@ -2819,7 +2862,7 @@ const keyLabels: Record<string, string> = {
   volume_mute: "静音",
   volume_down: "音量−",
   volume_up: "音量+",
-  media_play_pause: "播放/暂停",
+  media_play_pause: "播放和暂停",
   media_prev: "上一首",
   media_next: "下一首",
   f1: "F1",

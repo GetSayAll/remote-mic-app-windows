@@ -94,8 +94,8 @@ onBeforeUnmount(() => {
       <button
         class="window-control window-control-maximize"
         type="button"
-        :aria-label="t('最大化/还原')"
-        :title="t('最大化/还原')"
+        :aria-label="t('最大化或还原')"
+        :title="t('最大化或还原')"
         @click="toggleMaximized"
       >
         <svg
