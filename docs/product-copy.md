@@ -46,7 +46,7 @@
 | 第三方工具启动后自动检测（2026-11-30） | Vokie / Typeless 点「打开 …」后自动复查启动结果：每 1.5 秒一次、最多 8 次；检测到运行即自动勾选「Vokie 已运行 / Typeless 已运行」并放行；约 12 秒仍未检测到才提示「还没检测到 … 在运行；如果它已经打开，点「重新检测」。」，「重新检测」只作为兜底。已安装未运行文案为「打开它，启动后会自动检测。」 | `OnboardingPage.vue`、`VoiceToolStep.vue`、`ConnectionPage.vue` |
 | 向导冲突卡退出（2026-11-30） | 第⑤步检测到 Vokie / Typeless 抢键时，冲突卡提供「退出 Vokie / 退出 Typeless」：第一次点击只进入确认态，文案「退出 … 会立即结束它，未保存的内容可能丢失。」，按钮「确认退出 / 取消」；成功后自动复查并放行，所有抢键 App 都退出后才通过 | `VoiceToolStep.vue`、`VoiceToolQuitControls.vue`、`OnboardingPage.vue` |
 | 冲突工具一键退出（2026-11-30） | 连接页冲突卡新增「退出 Vokie」「退出 Typeless」；第一次点击只进入确认态，文案「退出 Vokie 会立即结束它，未保存的内容可能丢失。」/「退出 Typeless 会立即结束它，未保存的内容可能丢失。」，按钮为「确认退出 / 取消」。成功「已退出 Vokie。」/「已退出 Typeless。」；无权限「没有权限退出，请从任务栏或任务管理器手动退出。」；未找到「没有找到正在运行的应用；请点“重新检测”。」；其他失败「退出失败，请从任务栏或任务管理器手动退出。」。只在连接页冲突卡出现，向导不加入口 | `ConnectionPage.vue`、`src/lib/bridge.ts`、`src-tauri/src/lib.rs`、`crates/sayall-windows/src/vokie.rs`、`crates/sayall-windows/src/typeless_process.rs` |
-| Typeless 第②③步（2026-11-30 修订） | 卡片摘要「遥控器按住说话，移动端支持点按」。第②步标题「语音键怎么用」；保留「按住遥控器语音键 = 右 Alt / 已自动设置」和「按住说话快捷键已设为 右 Alt」。Typeless 运行中不再显示「Typeless 已在运行」卡片。第③步第 3 项改为分行「遥控器：/ 按住语音键说话，松开结束。」与「移动端：/ 长按… / 点按…」。冲突退出提示改为「若退出后仍在运行…」，退出后短暂复查，已退出则不再提示。Vokie 冲突句简化为「Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。」 | `ConnectionPage.vue`、`src/lib/i18n/en/connection.ts` |
+| Typeless 第②③步（2026-11-30 修订，2026-12-19 结构统一） | 卡片摘要「遥控器按住说话，移动端支持点按」。第②步与「语音输入工具」同构：显示「语音触发键 / 当前快捷键：右 Alt」与固定右 Alt 芯片，说明「Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。」；不提供自动切换输入法。保留 Vokie 冲突「Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。」与冲突退出提示。第③步改为信息卡 + 「一次性设置 / 每次使用」编号清单：一次性设置列出 CABLE Output、将「语音输入」快捷键改为右 Alt、SayAll 已自动设为右 Alt；每次使用列出遥控器按住、移动端长按与移动端点按。Vokie 同步改为「Vokie 的触发方式」+ 固定右 Alt 芯片，以及 Vokie 专属的一次性设置与每次使用清单 | `VoiceInputPage.vue`、`src/lib/i18n/en/connection.ts` |
 | 推荐页（侧栏，2026-10-18） | 侧栏与页面标题统一为「推荐」；英文为 Picks（对齐 Mac 补充页标题）。页面正文、筛选项、商品名与详情全部来自官网 `https://sayall.app/recommendations/`，不在本地维护推荐文案。英文设置下使用 `/en/recommendations/` 与 Mac 同款英文固定文案（Picks / Loading page… / This page is temporarily unavailable. Open the website or try again later. / Open website / Retry / Back） | `src/navigation.ts`、`RecommendationsPage.vue`、`RECOMMENDATIONS_URL` |
 | 侧栏末位页（原「关于」） | 设置 | `src/navigation.ts`、`SettingsPage.vue` |
 | 应用图标（设置页可切换） | 应用图标；两个选项写“默认”“几何鸭”（对齐 Mac `about.preferences.app_icon*`）；新装默认选中「几何鸭」（2026-10-04 用户定稿） | `SettingsPage.vue`、`AppSettings.app_icon` |
@@ -1097,3 +1097,8 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   增删）、「语音输入结束后恢复原输入法」复选框；语音开始前通过公开 TSF API 切到目标
   输入法，结束后按勾选恢复；仅「语音输入工具」显示与生效，默认关闭需用户显式开启。
   所有强调色改用主题色变量。
+- 2026-12-19（Vokie / Typeless 第②③步对齐语音输入工具）：第②步统一显示
+  「语音触发键 / 当前快捷键」与触发器区域；Vokie / Typeless 使用固定右 Alt 芯片，
+  不显示自动切换输入法。第③步统一为信息卡 + 「一次性设置 / 每次使用」编号清单，
+  内容按工具实际行为改写：Vokie 说明保持默认右 Alt；Typeless 说明点按限制、把
+  「语音输入」快捷键改为右 Alt，以及遥控器按住 / 移动端长按与点按。

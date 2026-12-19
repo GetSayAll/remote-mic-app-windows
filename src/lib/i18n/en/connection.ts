@@ -34,6 +34,35 @@ export default {
   "点按：按一下开始，说完再点一下结束。": "Tap: tap once to start, then tap again when you finish.",
   "Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。":
     "Typeless only accepts taps. With the remote, just press and hold; SayAll converts it automatically.",
+  "Vokie 的触发方式": "How Vokie is triggered",
+  "Typeless 的触发方式": "How Typeless is triggered",
+  "Vokie 使用默认的右 Alt，SayAll 与它保持一致":
+    "Vokie uses the default Right Alt; SayAll matches it",
+  "SayAll 会把按住说话转成两次右 Alt 点按":
+    "SayAll turns hold-to-talk into two Right Alt taps",
+  "固定触发；保持 Vokie 默认的右 Alt 即可。":
+    "Fixed trigger; keep Vokie's default Right Alt.",
+  "只认点按；用遥控器时按住说话，SayAll 会自动转换。":
+    "Tap-only; with the remote, hold to talk and SayAll converts it automatically.",
+  "使用默认的右 Alt；SayAll 会把遥控器语音键转成右 Alt":
+    "Uses the default Right Alt; SayAll turns the remote's voice button into Right Alt",
+  "在 Vokie 的麦克风里选 CABLE Output": "Select CABLE Output as Vokie's microphone",
+  "Vokie 的按住说话快捷键保持默认的右 Alt":
+    "Keep Vokie's hold-to-talk shortcut at the default Right Alt",
+  "SayAll 的语音键已自动设为右 Alt，不用再改":
+    "SayAll's voice button is already set to Right Alt; no change needed",
+  "在要写字的地方按住遥控器语音键": "In the text field, hold the remote's voice button",
+  "只认点按；SayAll 会把遥控器按住转换成两次右 Alt 点按":
+    "Tap-only; SayAll turns holding the remote into two Right Alt taps",
+  "在 Typeless 的麦克风里选 CABLE Output": "Select CABLE Output as Typeless's microphone",
+  "将 Typeless 的「语音输入」快捷键改为右 Alt":
+    "Change Typeless's Voice Input shortcut to Right Alt",
+  "遥控器：按住语音键说话，松开结束":
+    "Remote: hold the voice button while speaking, then release",
+  "移动端长按：按住说话，松开结束":
+    "Mobile hold: press and hold while speaking, then release",
+  "移动端点按：按一下开始，说完再点一下结束":
+    "Mobile tap: tap once to start, tap again when finished",
   "Typeless 没有运行时不会响应；请先打开 Typeless 并保持它在后台运行。":
     "Typeless does not respond while it is not running. Open Typeless and leave it running in the background.",
   "Typeless 麦克风选 CABLE Output": "Set Typeless's microphone to CABLE Output",

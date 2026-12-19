@@ -857,30 +857,37 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("typeless");
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Typeless");
-    expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt");
+    expect(wrapper.text()).toContain("当前快捷键：右 Alt");
 
     const panel = wrapper.find(".setup-col:nth-child(2)");
-    expect(panel.text()).toContain("语音输入工具的触发方式");
-    expect(panel.text()).toContain("按住遥控器语音键");
+    expect(panel.text()).toContain("Typeless 的触发方式");
+    expect(panel.find(".voice-hotkey-current").text()).toContain("当前快捷键：右 Alt");
+    expect(panel.find(".voice-trigger-fixed").text()).toContain("右 Alt");
     expect(panel.text()).toContain("已自动设置");
-    expect(panel.text()).toContain("按住说话快捷键已设为 右 Alt");
     expect(panel.text()).toContain("Typeless 本身只认点按");
     expect(panel.text()).toContain("无线麦会自动转换");
     expect(panel.text()).not.toContain("小米遥控器");
     expect(panel.text()).not.toContain("不需要按住语音键");
-    expect(panel.text()).not.toContain("两次右 Alt");
     expect(panel.text()).not.toContain("Right Alt");
     expect(panel.text()).not.toContain("Vokie 的优先级最高");
     expect(panel.text()).toContain("会抢走 Typeless 的语音键");
+    // Typeless 的第二步保持固定右 Alt，不提供自动切换输入法。
+    expect(panel.find(".voice-ime-auto-card").exists()).toBe(false);
 
     const step3 = wrapper.find(".setup-col:nth-child(3)");
-    expect(step3.text()).toContain("Typeless 麦克风选 CABLE Output");
-    expect(step3.text()).toContain("Typeless 的“语音输入”快捷键改为 右 Alt");
-    expect(step3.text()).toContain("遥控器：");
-    expect(step3.text()).toContain("按住语音键说话，松开结束。");
-    expect(step3.text()).toContain("移动端：");
-    expect(step3.text()).toContain("长按：按住说话，松开结束。");
-    expect(step3.text()).toContain("点按：按一下开始，说完再点一下结束。");
+    const lists = step3.findAll(".voice-numbered-steps");
+    expect(lists).toHaveLength(2);
+    expect(lists[0].findAll("li").map((item) => item.text())).toEqual([
+      "1.在 Typeless 的麦克风里选 CABLE Output",
+      "2.将 Typeless 的「语音输入」快捷键改为右 Alt",
+      "3.SayAll 的语音键已自动设为右 Alt，不用再改",
+    ]);
+    expect(lists[1].findAll("li").map((item) => item.text())).toEqual([
+      "1.遥控器：按住语音键说话，松开结束",
+      "2.移动端长按：按住说话，松开结束",
+      "3.移动端点按：按一下开始，说完再点一下结束",
+    ]);
+    expect(step3.text()).toContain("只认点按；SayAll 会把遥控器按住转换成两次右 Alt 点按");
     expect(step3.text()).not.toContain("在要写字的地方");
     expect(step3.text()).not.toContain("小米遥控器");
     expect(step3.text()).not.toContain("遥控器不支持点按");
@@ -1086,10 +1093,24 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("vokie");
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Vokie");
-    expect(wrapper.findAll(".checklist li").map((item) => item.text())).toEqual([
-      "1Vokie 麦克风选 CABLE Output",
-      "2Vokie 快捷键保持默认的 右 Alt",
-      "3在要写字的地方按住遥控器语音键说话",
+    const panel = wrapper.find(".setup-col:nth-child(2)");
+    expect(panel.text()).toContain("Vokie 的触发方式");
+    expect(panel.find(".voice-hotkey-current").text()).toContain("当前快捷键：右 Alt");
+    expect(panel.find(".voice-trigger-fixed").text()).toContain("右 Alt");
+    expect(panel.text()).toContain("固定触发；保持 Vokie 默认的右 Alt 即可。");
+    // Vokie 的第二步保持固定右 Alt，不提供自动切换输入法。
+    expect(panel.find(".voice-ime-auto-card").exists()).toBe(false);
+    const lists = wrapper.find(".setup-col:nth-child(3)").findAll(".voice-numbered-steps");
+    expect(lists).toHaveLength(2);
+    expect(lists[0].findAll("li").map((item) => item.text())).toEqual([
+      "1.在 Vokie 的麦克风里选 CABLE Output",
+      "2.Vokie 的按住说话快捷键保持默认的右 Alt",
+      "3.SayAll 的语音键已自动设为右 Alt，不用再改",
+    ]);
+    expect(lists[1].findAll("li").map((item) => item.text())).toEqual([
+      "1.在要写字的地方按住遥控器语音键",
+      "2.说一句话",
+      "3.说完松开即可",
     ]);
     // 已安装且在运行（默认 mock）：不显示官网入口，也不提示未运行。
     expect(wrapper.text()).not.toContain("没有检测到 Vokie");
@@ -2346,9 +2367,6 @@ describe("connection page interface language", () => {
     expect(wrapper.find(".gain-help").text()).not.toMatch(han);
     for (const card of voicePage.findAll(".tool-card")) {
       expect(card.text()).not.toMatch(han);
-    }
-    for (const item of voicePage.findAll(".checklist li")) {
-      expect(item.text()).not.toMatch(han);
     }
     for (const item of voicePage.findAll(".voice-numbered-steps li")) {
       expect(item.text()).not.toMatch(han);

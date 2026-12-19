@@ -1298,6 +1298,30 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   border-radius: 8px;
   font-size: 13px;
 }
+.voice-trigger-fixed {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.voice-trigger-fixed .voice-fixed-chip {
+  min-height: 36px;
+  padding: 0 18px;
+  border-color: var(--accent-border);
+  border-radius: 8px;
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  font-weight: 600;
+  cursor: default;
+}
+.voice-trigger-fixed .voice-fixed-chip:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  box-shadow: none;
+  transform: none;
+}
 .voice-ime-auto-card {
   display: grid;
   gap: 10px;

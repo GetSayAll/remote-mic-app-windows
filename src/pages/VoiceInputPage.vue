@@ -507,8 +507,21 @@ const checkingVoiceTools = computed(
   () => checkingVokie.value || checkingTypeless.value,
 );
 
-/** 对齐 Mac 第②步标题。 */
-const voiceInputStepTitle = computed(() => t("语音输入工具的触发方式"));
+/** 对齐 Mac 第②步标题；Vokie / Typeless 使用各自的固定触发方式。 */
+const voiceInputStepTitle = computed(() => {
+  if (voiceInputTool.value === "vokie") return t("Vokie 的触发方式");
+  if (voiceInputTool.value === "typeless") return t("Typeless 的触发方式");
+  return t("语音输入工具的触发方式");
+});
+const voiceInputStepSubtitle = computed(() => {
+  if (voiceInputTool.value === "vokie") {
+    return t("Vokie 使用默认的右 Alt，SayAll 与它保持一致");
+  }
+  if (voiceInputTool.value === "typeless") {
+    return t("SayAll 会把按住说话转成两次右 Alt 点按");
+  }
+  return t("「语音输入工具」与 SayAll 使用同一个语音键");
+});
 
 /** 第一次点「退出 Vokie / Typeless」：进入确认态，不结束任何进程。 */
 function requestQuitTool(tool: QuitTarget): void {
@@ -1171,11 +1184,26 @@ onUnmounted(() => {
                 <strong>{{ voiceInputStepTitle }}</strong>
                 <VoiceHotkeyHelp v-if="voiceInputTool === 'other'" />
               </div>
-              <p class="col-subtitle">{{ t("「语音输入工具」与 SayAll 使用同一个语音键") }}</p>
+              <p class="col-subtitle">{{ voiceInputStepSubtitle }}</p>
             </div>
           </div>
 
           <div v-if="voiceInputTool === 'vokie'" class="tool-panel">
+            <div class="voice-trigger-head">
+              <strong>{{ t("语音触发键") }}</strong>
+              <span class="voice-hotkey-current">
+                {{ t("当前快捷键：{chord}", { chord: t("右 Alt") }) }}
+              </span>
+            </div>
+            <div class="voice-trigger-fixed">
+              <span class="chip selected voice-fixed-chip" aria-pressed="true">
+                {{ t("右 Alt") }}
+              </span>
+              <span class="pill" :class="toolChordPill('vokie').ok ? 'ok' : 'warn'">
+                {{ toolChordPill("vokie").label }}
+              </span>
+            </div>
+            <p class="tiny muted">{{ t("固定触发；保持 Vokie 默认的右 Alt 即可。") }}</p>
             <div v-if="vokieInstalled === false" class="info-callout warning callout-small">
               {{ t("没有检测到 Vokie。先安装，再回来设置。") }}
               <div class="button-row">
@@ -1221,13 +1249,6 @@ onUnmounted(() => {
                 </button>
               </div>
             </div>
-            <div class="chord-line">
-              {{ t("按住遥控器语音键") }} <span class="muted">=</span>
-              <span class="key">{{ t("右 Alt") }}</span>
-              <span class="pill" :class="toolChordPill('vokie').ok ? 'ok' : 'warn'">
-                {{ toolChordPill("vokie").label }}
-              </span>
-            </div>
             <div v-if="vokieInstalled !== false" class="button-row">
               <button
                 class="secondary-button"
@@ -1242,15 +1263,22 @@ onUnmounted(() => {
           </div>
 
           <div v-else-if="voiceInputTool === 'typeless'" class="tool-panel">
-            <div class="chord-line">
-              {{ t("按住遥控器语音键") }} <span class="muted">=</span>
-              <span class="key">{{ t("右 Alt") }}</span>
+            <div class="voice-trigger-head">
+              <strong>{{ t("语音触发键") }}</strong>
+              <span class="voice-hotkey-current">
+                {{ t("当前快捷键：{chord}", { chord: t("右 Alt") }) }}
+              </span>
+            </div>
+            <div class="voice-trigger-fixed">
+              <span class="chip selected voice-fixed-chip" aria-pressed="true">
+                {{ t("右 Alt") }}
+              </span>
               <span class="pill" :class="toolChordPill('typeless').ok ? 'ok' : 'warn'">
                 {{ toolChordPill("typeless").label }}
               </span>
             </div>
-            <p v-if="toolChordActive('typeless')" class="tiny muted chord-status">
-              {{ t("按住说话快捷键已设为 {chord}", { chord: t("右 Alt") }) }}
+            <p class="tiny muted">
+              {{ t("Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。") }}
             </p>
             <div v-if="vokieRunning === true" class="info-callout warning callout-small">
               {{ t("Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。") }}
@@ -1348,9 +1376,6 @@ onUnmounted(() => {
                 </button>
               </div>
             </div>
-            <p class="tiny muted">
-              {{ t("Typeless 本身只认点按；用遥控器时，按住说话就行，无线麦会自动转换。") }}
-            </p>
             <div v-if="typelessInstalled !== false" class="button-row">
               <button
                 class="secondary-button"
@@ -1631,12 +1656,10 @@ onUnmounted(() => {
           <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
             {{ voiceHotkeyMessage }}
           </p>
-          <div v-if="voiceInputTool !== 'typeless'" class="info-callout callout-small">
+          <div v-if="voiceInputTool === 'other'" class="info-callout callout-small">
             {{ t("请确保语音输入工具使用相同的快捷键，并避免与其他应用冲突。") }}<br />
             {{ t("如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。") }}
-            <template v-if="voiceInputTool === 'other'">
-              <br />{{ t("如果多个输入法使用同一个快捷键，按下语音键可能被另一个输入法抢走，甚至切回另一个输入法；请给它们设置不同的快捷键。") }}
-            </template>
+            <br />{{ t("如果多个输入法使用同一个快捷键，按下语音键可能被另一个输入法抢走，甚至切回另一个输入法；请给它们设置不同的快捷键。") }}
           </div>
         </section>
 
@@ -1650,27 +1673,42 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <ol v-if="voiceInputTool === 'vokie'" class="checklist">
-            <li><span class="mark">1</span><span>{{ t("Vokie 麦克风选 CABLE Output") }}</span></li>
-            <li><span class="mark">2</span><span>{{ t("Vokie 快捷键保持默认的 右 Alt") }}</span></li>
-            <li><span class="mark">3</span><span>{{ t("在要写字的地方按住遥控器语音键说话") }}</span></li>
-          </ol>
-          <ol v-else-if="voiceInputTool === 'typeless'" class="checklist">
-            <li><span class="mark">1</span><span>{{ t("Typeless 麦克风选 CABLE Output") }}</span></li>
-            <li><span class="mark">2</span><span>{{ t("Typeless 的“语音输入”快捷键改为 右 Alt") }}</span></li>
-            <li>
-              <span class="mark">3</span>
-              <div class="gesture-guide checklist-gesture">
-                <p><strong>{{ t("遥控器：") }}</strong></p>
-                <p>{{ t("按住语音键说话，松开结束。") }}</p>
-                <div class="gesture-section">
-                  <p><strong>{{ t("移动端：") }}</strong></p>
-                  <p>{{ t("长按：按住说话，松开结束。") }}</p>
-                  <p>{{ t("点按：按一下开始，说完再点一下结束。") }}</p>
-                </div>
-              </div>
-            </li>
-          </ol>
+          <template v-if="voiceInputTool === 'vokie'">
+            <div class="voice-setup-info-card">
+              <strong>Vokie</strong>
+              <p>{{ t("使用默认的右 Alt；SayAll 会把遥控器语音键转成右 Alt") }}</p>
+            </div>
+            <p class="voice-checklist-title"><span class="dot"></span>{{ t("一次性设置") }}</p>
+            <ol class="voice-numbered-steps">
+              <li><span class="num">1.</span><span>{{ t("在 Vokie 的麦克风里选 CABLE Output") }}</span></li>
+              <li><span class="num">2.</span><span>{{ t("Vokie 的按住说话快捷键保持默认的右 Alt") }}</span></li>
+              <li><span class="num">3.</span><span>{{ t("SayAll 的语音键已自动设为右 Alt，不用再改") }}</span></li>
+            </ol>
+            <p class="voice-checklist-title"><span class="dot"></span>{{ t("每次使用") }}</p>
+            <ol class="voice-numbered-steps">
+              <li><span class="num">1.</span><span>{{ t("在要写字的地方按住遥控器语音键") }}</span></li>
+              <li><span class="num">2.</span><span>{{ t("说一句话") }}</span></li>
+              <li><span class="num">3.</span><span>{{ t("说完松开即可") }}</span></li>
+            </ol>
+          </template>
+          <template v-else-if="voiceInputTool === 'typeless'">
+            <div class="voice-setup-info-card">
+              <strong>Typeless</strong>
+              <p>{{ t("只认点按；SayAll 会把遥控器按住转换成两次右 Alt 点按") }}</p>
+            </div>
+            <p class="voice-checklist-title"><span class="dot"></span>{{ t("一次性设置") }}</p>
+            <ol class="voice-numbered-steps">
+              <li><span class="num">1.</span><span>{{ t("在 Typeless 的麦克风里选 CABLE Output") }}</span></li>
+              <li><span class="num">2.</span><span>{{ t("将 Typeless 的「语音输入」快捷键改为右 Alt") }}</span></li>
+              <li><span class="num">3.</span><span>{{ t("SayAll 的语音键已自动设为右 Alt，不用再改") }}</span></li>
+            </ol>
+            <p class="voice-checklist-title"><span class="dot"></span>{{ t("每次使用") }}</p>
+            <ol class="voice-numbered-steps">
+              <li><span class="num">1.</span><span>{{ t("遥控器：按住语音键说话，松开结束") }}</span></li>
+              <li><span class="num">2.</span><span>{{ t("移动端长按：按住说话，松开结束") }}</span></li>
+              <li><span class="num">3.</span><span>{{ t("移动端点按：按一下开始，说完再点一下结束") }}</span></li>
+            </ol>
+          </template>
           <template v-else-if="voiceInputTool === 'other'">
             <div class="voice-setup-info-card">
               <strong>{{ t("语音输入工具") }}</strong>
