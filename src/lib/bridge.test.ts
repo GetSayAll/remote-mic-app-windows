@@ -264,16 +264,8 @@ describe("phone remote button titles", () => {
               },
             ],
           };
-        case "common_phrase_panel_snapshot":
-          return {
-            available: true,
-            access: "allowed",
-            canUse: true,
-            previewMode: false,
-            notice: null,
-            entries: [],
-            trustPrompt: null,
-          };
+        case "common_phrase_panel_available":
+          return true;
         case "get_effective_button_mappings":
           return {
             enabled: true,
@@ -304,7 +296,56 @@ describe("phone remote button titles", () => {
         volume_down: "打开常用语",
       },
     });
+    // 预热只查可用性，不读取面板快照（会消费一次性失败提示）。
+    expect(
+      vi.mocked(invoke).mock.calls.some(([command]) => command === "common_phrase_panel_snapshot"),
+    ).toBe(false);
     await fresh.stopPhoneRemoteWeb();
+  });
+
+  it("retries only the failed cache source on the next prime", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    let macroAttempts = 0;
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      switch (command) {
+        case "list_preset_apps":
+          return [];
+        case "get_combined_actions":
+          macroAttempts += 1;
+          if (macroAttempts === 1) throw new Error("ipc_not_ready");
+          return {
+            formatVersion: 1,
+            definitions: [
+              {
+                schemaVersion: "0.1",
+                macroId: "macro.1",
+                version: "1.0.0",
+                name: "组合动作 1",
+                steps: [],
+              },
+            ],
+          };
+        case "common_phrase_panel_available":
+          return true;
+        default:
+          return undefined;
+      }
+    });
+    const fresh = await import("./bridge");
+    await fresh.primeActionTitleCaches();
+    expect(
+      fresh.actionSummary({ type: "run_macro", macroId: "macro.1", macroVersion: "1.0.0" }),
+    ).toBe("执行组合动作");
+
+    await fresh.primeActionTitleCaches();
+    expect(
+      fresh.actionSummary({ type: "run_macro", macroId: "macro.1", macroVersion: "1.0.0" }),
+    ).toBe("执行组合动作 1");
+    const callsOf = (name: string) =>
+      vi.mocked(invoke).mock.calls.filter(([command]) => command === name);
+    expect(callsOf("get_combined_actions")).toHaveLength(2);
+    expect(callsOf("list_preset_apps")).toHaveLength(1);
+    expect(callsOf("common_phrase_panel_available")).toHaveLength(1);
   });
 });
 

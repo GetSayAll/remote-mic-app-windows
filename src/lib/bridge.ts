@@ -3022,6 +3022,12 @@ export function registerCommonPhraseAvailability(available: boolean): void {
   commonPhrasesAvailable = available;
 }
 
+type ActionTitleCacheSource = "apps" | "macros" | "phrases";
+const pendingActionTitleCacheSources = new Set<ActionTitleCacheSource>([
+  "apps",
+  "macros",
+  "phrases",
+]);
 let actionTitleCachesPrime: Promise<void> | undefined;
 
 /**
@@ -3030,26 +3036,33 @@ let actionTitleCachesPrime: Promise<void> | undefined;
  * 这些缓存原先只在按键页、个人中心或组合动作页挂载时注册；应用恢复到其它页面
  * （如连接页）启动时，手机遥控标题同步会按默认值生成标题——「打开常用语（当前不可用）」
  * 与通用「执行组合动作」，即使常用语组件实际可用。启动时调用一次，手机标题同步前
- * await 同一个 promise；任一取数失败则清掉 promise，让下一次同步重试。
+ * await 同一个 promise；某个来源失败时保留待预热，下一次调用只重试失败的部分。
  */
 export function primeActionTitleCaches(): Promise<void> {
+  if (pendingActionTitleCacheSources.size === 0) return Promise.resolve();
   if (!actionTitleCachesPrime) {
     actionTitleCachesPrime = (async () => {
+      const needApps = pendingActionTitleCacheSources.has("apps");
+      const needMacros = pendingActionTitleCacheSources.has("macros");
+      const needPhrases = pendingActionTitleCacheSources.has("phrases");
       const [apps, macros, phrases] = await Promise.allSettled([
-        listPresetApps(),
-        getCombinedActions(),
-        getCommonPhrasePanelSnapshot(),
+        needApps ? listPresetApps() : Promise.resolve(null),
+        needMacros ? getCombinedActions() : Promise.resolve(null),
+        needPhrases ? getCommonPhrasePanelAvailable() : Promise.resolve(null),
       ]);
-      if (apps.status === "fulfilled") registerPresetAppNames(apps.value);
-      if (macros.status === "fulfilled") {
+      if (apps.status === "fulfilled" && apps.value) {
+        registerPresetAppNames(apps.value);
+        pendingActionTitleCacheSources.delete("apps");
+      }
+      if (macros.status === "fulfilled" && macros.value) {
         registerMacroNames(latestMacroDefinitions(macros.value.definitions));
+        pendingActionTitleCacheSources.delete("macros");
       }
-      if (phrases.status === "fulfilled") {
-        registerCommonPhraseAvailability(phrases.value.available);
+      if (phrases.status === "fulfilled" && phrases.value !== null) {
+        registerCommonPhraseAvailability(phrases.value);
+        pendingActionTitleCacheSources.delete("phrases");
       }
-      if ([apps, macros, phrases].some((result) => result.status === "rejected")) {
-        actionTitleCachesPrime = undefined;
-      }
+      actionTitleCachesPrime = undefined;
     })();
   }
   return actionTitleCachesPrime;
@@ -3562,6 +3575,12 @@ export function emptyCommonPhrasePanelSnapshot(): CommonPhrasePanelSnapshot {
     notice: null,
     entries: [],
   };
+}
+
+/** 只读查询常用语组件是否已注入（不消费面板的一次性失败提示）。 */
+export async function getCommonPhrasePanelAvailable(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("common_phrase_panel_available");
 }
 
 /** 读取浮层面板数据。未注入私有组件时 available=false、entries 为空。 */
