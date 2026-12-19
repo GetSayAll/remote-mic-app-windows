@@ -132,13 +132,14 @@ fn panel_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 
 /// 重设浮层窗口的 DWM 透明（blur-behind 空区域）。
 ///
-/// tao 只在创建窗口时设置一次；显示/恢复后实测透明会丢失，页面透明区变成
-/// 不透明黑底（圆角与半透明消失）。因此在创建后与每次 show 后都显式重设。
+/// tao 只在创建窗口时设置一次；系统睡眠/唤醒等导致 DWM 状态重置后该标志会丢失，
+/// 面板再次打开时页面透明区会变成不透明黑底（圆角与半透明消失）。
+/// 因此在创建后与每次 show 后都显式重设，确保任何打开路径都恢复透明。
 fn apply_panel_transparency(hwnd: Option<isize>) {
     use windows::core::BOOL;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmEnableBlurBehindWindow, DWM_BLURBEHIND, DWM_BB_BLURREGION, DWM_BB_ENABLE,
+        DwmEnableBlurBehindWindow, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
     };
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
 
@@ -151,6 +152,13 @@ fn apply_panel_transparency(hwnd: Option<isize>) {
     };
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     let region = unsafe { CreateRectRgn(0, 0, -1, -1) };
+    if region.is_invalid() {
+        sayall_windows::gatt_note(
+            "COMMON_PHRASES PANEL phase=transparency result=failed reason=region_unavailable"
+                .to_owned(),
+        );
+        return;
+    }
     let blur = DWM_BLURBEHIND {
         dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
         fEnable: BOOL::from(true),
@@ -163,7 +171,7 @@ fn apply_panel_transparency(hwnd: Option<isize>) {
     }
     if let Err(error) = result {
         sayall_windows::gatt_note(format!(
-            "COMMON_PHRASES PANEL phase=transparency result=failed detail={error}"
+            "COMMON_PHRASES PANEL phase=transparency result=failed reason=dwm_enable_failed detail={error}"
         ));
     }
 }
@@ -407,4 +415,26 @@ fn parse_button(button: &str) -> Option<RemoteButton> {
         "down" => RemoteButton::Down,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// 回归守卫：面板透明必须同时覆盖创建后与每次 show 后，并保留所需 windows 特性。
+    #[test]
+    fn panel_transparency_is_reapplied_on_show_and_create() {
+        let source = include_str!("common_phrase_panel.rs").replace("\r\n", "\n");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production section missing");
+        assert!(production.contains("apply_panel_transparency(hwnd);"));
+        let after_show = production
+            .split_once("let _ = window.show();")
+            .expect("panel show call missing")
+            .1;
+        assert!(after_show
+            .trim_start()
+            .starts_with("apply_panel_transparency("));
+        assert!(include_str!("../Cargo.toml").contains("\"Win32_Graphics_Dwm\""));
+    }
 }
