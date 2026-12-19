@@ -763,6 +763,28 @@ describe("MobileRemoteSection", () => {
     }
   });
 
+  it("does not schedule more automatic attempts while a start request is still pending", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.startPhoneRemoteWeb.mockReturnValue(new Promise(() => {}));
+      const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+      await wrapper.findAll(".mobile-action")[1].trigger("click");
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(20_100);
+      await flushPromises();
+      expect(wrapper.text()).toContain("操作没有完成，请稍后重试。");
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks before clearing trusted devices", async () => {
     mocks.clearPhoneRemoteTrustedDevices.mockResolvedValue(
       snapshot({ trustedDeviceCount: 0 }),

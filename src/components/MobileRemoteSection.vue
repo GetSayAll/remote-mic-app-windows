@@ -166,12 +166,10 @@ function scheduleWebAutoRecovery(): boolean {
       webAutoRetries.value >= WEB_AUTO_RETRY_LIMIT ||
       !webNeedsAutoRecovery()
     ) {
+      webAutoRecovering.value = false;
       return;
     }
-    if (busy.value || startingWeb.value) {
-      scheduleWebAutoRecovery();
-      return;
-    }
+    if (busy.value || startingWeb.value) return;
     webAutoRetries.value += 1;
     void startWeb({ auto: true });
   }, delay);
