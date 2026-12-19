@@ -124,8 +124,48 @@ fn panel_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         }
     })
     .build()?;
-    apply_no_activate(window.hwnd().map(|handle| handle.0 as isize).ok());
+    let hwnd = window.hwnd().map(|handle| handle.0 as isize).ok();
+    apply_no_activate(hwnd);
+    apply_panel_transparency(hwnd);
     Ok(window)
+}
+
+/// 重设浮层窗口的 DWM 透明（blur-behind 空区域）。
+///
+/// tao 只在创建窗口时设置一次；显示/恢复后实测透明会丢失，页面透明区变成
+/// 不透明黑底（圆角与半透明消失）。因此在创建后与每次 show 后都显式重设。
+fn apply_panel_transparency(hwnd: Option<isize>) {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmEnableBlurBehindWindow, DWM_BLURBEHIND, DWM_BB_BLURREGION, DWM_BB_ENABLE,
+    };
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
+
+    let Some(raw) = hwnd else {
+        sayall_windows::gatt_note(
+            "COMMON_PHRASES PANEL phase=transparency result=failed reason=hwnd_unavailable"
+                .to_owned(),
+        );
+        return;
+    };
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    let region = unsafe { CreateRectRgn(0, 0, -1, -1) };
+    let blur = DWM_BLURBEHIND {
+        dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+        fEnable: BOOL::from(true),
+        hRgnBlur: region,
+        fTransitionOnMaximized: BOOL::from(false),
+    };
+    let result = unsafe { DwmEnableBlurBehindWindow(hwnd, &blur) };
+    unsafe {
+        let _ = DeleteObject(region.into());
+    }
+    if let Err(error) = result {
+        sayall_windows::gatt_note(format!(
+            "COMMON_PHRASES PANEL phase=transparency result=failed detail={error}"
+        ));
+    }
 }
 
 /// 追加「绝不激活」扩展样式。拿不到窗口句柄时只记录，不影响功能。
@@ -190,6 +230,7 @@ impl PhrasePanelWindow for AppPanelWindow {
             // 面板平时是挂起的（加载完成即挂起/每次隐藏后挂起），先恢复再显示。
             crate::webview_memory::resume(window.as_ref(), "panel", "panel_shown", true);
             let _ = window.show();
+            apply_panel_transparency(window.hwnd().map(|handle| handle.0 as isize).ok());
             let _ = window.emit(PANEL_REFRESH_EVENT, ());
             // 真机判据：面板显示与鼠标点选都不得抢走前台焦点（前后进程号应一致，
             // 且都不是本应用）。点击面板后的读数另行从日志观察。
