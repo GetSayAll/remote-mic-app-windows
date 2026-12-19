@@ -9,7 +9,7 @@ $definitions = $ast.FindAll({ param($node) $node -is [Management.Automation.Lang
 $root = Join-Path $env:TEMP ("sayall-service-tests-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $root | Out-Null
 $results = @()
-foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback", "copy-failure", "start-failure", "stop-timeout", "invalid-token", "rollback-start-failure", "fresh-start-failure", "unprotected-dir", "allow-pinned", "driver-fail")) {
+foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback", "copy-failure", "start-failure", "start-retry-success", "fresh-start-retry-success", "stop-timeout", "invalid-token", "rollback-start-failure", "fresh-start-failure", "unprotected-dir", "allow-pinned", "driver-fail")) {
     try {
         & {
             foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
@@ -17,6 +17,7 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
             $SourceDir = Join-Path $caseDir "source"
             $installDir = Join-Path $caseDir "installed"
             $dataDir = Join-Path $caseDir "data"
+            $scriptLogPath = Join-Path $dataDir "install-service.log"
             $tokenPath = Join-Path $dataDir "relay.token"
             $logPath = Join-Path $dataDir "service.log"
             $serviceName = "SayAllInstallerFixture"
@@ -70,7 +71,16 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
             function New-Service { $state.Creates++; $state.Present = $true }
             function Start-SayAllService {
                 $state.Starts++
-                if ($case -eq "rollback-start-failure" -or ($case -in @("start-failure", "fresh-start-failure") -and $state.Starts -eq 1)) { throw "fixture start failure" }
+                $fail = $false
+                switch ($case) {
+                    # Activation start fails twice; rollback start (third call) succeeds.
+                    "start-failure" { $fail = ($state.Starts -le 2) }
+                    "fresh-start-failure" { $fail = $true }
+                    "rollback-start-failure" { $fail = $true }
+                    "start-retry-success" { $fail = ($state.Starts -eq 1) }
+                    "fresh-start-retry-success" { $fail = ($state.Starts -eq 1) }
+                }
+                if ($fail) { throw "fixture start failure" }
                 $state.Running = $true
             }
             function Start-Service { Start-SayAllService }
@@ -92,17 +102,26 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
                 "missing-dll" { Move-Item (Join-Path $SourceDir "PhoneHidBroker.dll") (Join-Path $caseDir "removed-dll") }
                 "invalid-token" { [IO.File]::WriteAllText($tokenPath, "invalid"); $tokenHash = (Get-FileHash -LiteralPath $tokenPath).Hash }
                 "fresh-start-failure" { $state.Present = $false; $state.Running = $false; Move-Item $installDir (Join-Path $caseDir "unused-old") }
+                "fresh-start-retry-success" { $state.Present = $false; $state.Running = $false; Move-Item $installDir (Join-Path $caseDir "unused-old") }
             }
             $failure = $null
             try { Install-Service } catch { $failure = $_ }
-            $expectedFailure = $case -notin @("upgrade", "repeat", "rollback", "allow-pinned")
+            $expectedFailure = $case -notin @("upgrade", "repeat", "rollback", "allow-pinned", "start-retry-success", "fresh-start-retry-success")
             if ($expectedFailure -ne ($null -ne $failure)) { throw "Unexpected failure state: $failure" }
             if ($case -in @("repeat", "rollback", "allow-pinned")) {
                 foreach ($name in $required) { [IO.File]::WriteAllText((Join-Path $SourceDir $name), $(if ($case -eq "rollback") { "A" } else { "B" })) }
                 Install-Service
             }
-            if ($case -eq "fresh-start-failure") {
-                if ($state.Present) { throw "Failed fresh service was not removed" }
+            if ($case -in @("fresh-start-failure", "fresh-start-retry-success")) {
+                if ($case -eq "fresh-start-failure") {
+                    if ($state.Present) { throw "Failed fresh service was not removed" }
+                } else {
+                    if (-not $state.Present -or -not $state.Running) { throw "Fresh retry did not leave the service running" }
+                    if ($state.Creates -ne 1 -or $state.Deletes -ne 0) { throw "Fresh retry changed the service registration" }
+                    foreach ($name in $required) {
+                        if ([IO.File]::ReadAllText((Join-Path $installDir $name)) -ne "B") { throw "Fresh retry payload mismatch: $name" }
+                    }
+                }
             } else {
                 $expected = if ($expectedFailure -or $case -eq "rollback") { "A" } else { "B" }
                 foreach ($name in $required) {
@@ -111,6 +130,23 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
                 if ($state.Deletes -ne 0 -or $state.Creates -ne 0) { throw "Existing service registration was replaced" }
                 if ($case -notin @("rollback-start-failure", "stop-timeout") -and -not $state.Running) { throw "Original running state was lost" }
                 if ($case -eq "stop-timeout" -and $state.Starts -ne 0) { throw "Timed-out stop restarted an uncertain executor" }
+            }
+            $expectedStarts = switch ($case) {
+                "start-retry-success" { 2 }
+                "fresh-start-retry-success" { 2 }
+                "start-failure" { 3 }
+                "fresh-start-failure" { 2 }
+                "rollback-start-failure" { 4 }
+                default { $null }
+            }
+            if ($null -ne $expectedStarts -and $state.Starts -ne $expectedStarts) { throw "Start count $($state.Starts), expected $expectedStarts for $case" }
+            if ($case -in @("start-retry-success", "fresh-start-retry-success", "start-failure", "fresh-start-failure")) {
+                $scriptLog = [IO.File]::ReadAllText($scriptLogPath)
+                if ($scriptLog -notmatch "service_start attempt=1 failed error=fixture start failure") { throw "Start failure attempt was not logged for $case" }
+            }
+            if ($case -in @("start-retry-success", "fresh-start-retry-success")) {
+                $scriptLog = [IO.File]::ReadAllText($scriptLogPath)
+                if ($scriptLog -notmatch "service_start attempt=2 result=ok") { throw "Retry success was not logged for $case" }
             }
             if (-not $expectedFailure -and (Test-Path -LiteralPath (Join-Path $installDir "old-only.txt"))) { throw "Stale payload survived replacement" }
             if ($case -in @("missing-exe", "missing-dll", "copy-failure", "invalid-token") -and $state.Stops -ne 0) { throw "Preflight failure stopped the existing service" }
@@ -140,18 +176,23 @@ foreach ($case in @("missing-exe", "missing-dll", "upgrade", "repeat", "rollback
         $results += [pscustomobject]@{ Case = $case; Result = "FAIL"; Error = $_.Exception.Message }
     }
 }
-foreach ($case in @("start-ready", "start-request-failure", "start-stale-log", "orphan-executor", "stop-clean")) {
+foreach ($case in @("start-ready", "start-request-failure", "start-stale-log", "start-broker-crash", "start-ready-then-crash", "start-stop-pending", "orphan-executor", "stop-clean")) {
     try {
         & {
             foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
             $installDir = Join-Path $root $case
             New-Item -ItemType Directory -Path $installDir | Out-Null
             $logPath = Join-Path $installDir "service.log"
-            [IO.File]::WriteAllText($logPath, "session-lock watchers=ready`n")
+            if ($case -eq "start-broker-crash") {
+                [IO.File]::WriteAllText($logPath, "broker=stopped error=OldStale hresult=00000000`n")
+            } else {
+                [IO.File]::WriteAllText($logPath, "session-lock watchers=ready`n")
+            }
             $state = @{ Gets = 0; Starts = 0; Status = "Stopped" }
             function Get-SayAllService {
                 $state.Gets++
                 if ($case -eq "start-stale-log" -and $state.Gets -ge 3) { $state.Status = "Stopped" }
+                if ($case -eq "start-stop-pending" -and $state.Gets -ge 3) { $state.Status = "StopPending" }
                 $controller = [pscustomobject]@{ Status = $state.Status }
                 $controller | Add-Member ScriptMethod Dispose { }
                 $controller | Add-Member ScriptMethod Start {
@@ -159,6 +200,12 @@ foreach ($case in @("start-ready", "start-request-failure", "start-stale-log", "
                     if ($case -eq "start-request-failure") { throw "fixture SCM start failure" }
                     $state.Status = "Running"
                     if ($case -eq "start-ready") { [IO.File]::AppendAllText($logPath, "session-lock watchers=ready`n") }
+                    if ($case -eq "start-broker-crash") {
+                        [IO.File]::AppendAllText($logPath, "broker=stage name=controller`nbroker=stopped error=Win32Exception hresult=80004005 stage=controller native_error=5`n")
+                    }
+                    if ($case -eq "start-ready-then-crash") {
+                        [IO.File]::AppendAllText($logPath, "session-lock watchers=ready`nbroker=stopped error=Win32Exception hresult=80004005 stage=relay native_error=32`n")
+                    }
                 }
                 return $controller
             }
@@ -174,13 +221,43 @@ foreach ($case in @("start-ready", "start-request-failure", "start-stale-log", "
             $expected = switch ($case) {
                 "start-request-failure" { "Executor service failed to start" }
                 "start-stale-log" { "Executor service stopped during startup" }
+                "start-stop-pending" { "Executor service stopped during startup" }
+                "start-broker-crash" { "Executor service stopped during startup: broker=stopped error=Win32Exception hresult=80004005 stage=controller native_error=5" }
+                "start-ready-then-crash" { "Executor service stopped during startup: broker=stopped error=Win32Exception hresult=80004005 stage=relay native_error=32" }
                 "orphan-executor" { "Executor remains alive" }
                 default { "" }
             }
             if ($expected) {
-                if (-not $failure -or $failure.Exception.Message -notmatch $expected) { throw "Expected $expected; received $failure" }
+                if (-not $failure -or $failure.Exception.Message -notmatch [regex]::Escape($expected)) { throw "Expected $expected; received $failure" }
             } elseif ($failure) { throw $failure }
+            if ($case -eq "start-broker-crash" -and $failure.Exception.Message -match "OldStale") { throw "Stale broker=stopped line before offset was reused" }
             if ($case -like "start-*" -and $state.Starts -ne 1) { throw "Expected exactly one SCM start request" }
+            if ($case -eq "start-broker-crash" -and $state.Gets -gt 3) { throw "Broker crash was not detected on the first polls (gets=$($state.Gets))" }
+        }
+        $results += [pscustomobject]@{ Case = $case; Result = "PASS" }
+    } catch {
+        $results += [pscustomobject]@{ Case = $case; Result = "FAIL"; Error = $_.Exception.Message }
+    }
+}
+foreach ($case in @("retry-cleanup-failure")) {
+    try {
+        & {
+            foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
+            $scriptLogPath = Join-Path $root ("wrapper-" + $case + ".log")
+            $state = @{ Starts = 0; Stops = 0 }
+            function Start-SayAllService {
+                $state.Starts++
+                throw "fixture start failure"
+            }
+            function Stop-SayAllService {
+                $state.Stops++
+                throw "fixture cleanup failure"
+            }
+            $failure = $null
+            try { Start-SayAllServiceWithRetry } catch { $failure = $_ }
+            if (-not $failure -or $failure.Exception.Message -notmatch "retry cleanup failed") { throw "Cleanup failure was not surfaced: $failure" }
+            if ($state.Starts -ne 1) { throw "Retry ran after cleanup failure (starts=$($state.Starts))" }
+            if ($state.Stops -ne 1) { throw "Retry cleanup was not attempted (stops=$($state.Stops))" }
         }
         $results += [pscustomobject]@{ Case = $case; Result = "PASS" }
     } catch {

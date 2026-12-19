@@ -7180,6 +7180,27 @@ mod tests {
         );
     }
 
+    /// 2026-12-19 现场：broker 秒崩时旧脚本等满 20 秒报泛化超时并回滚成
+    /// MISSING；升级后必须秒级识别 `broker=stopped` 并在同次安装内重试一次。
+    #[test]
+    fn install_service_fails_fast_on_broker_crash_and_retries_once() {
+        const INSTALL_SERVICE: &str =
+            include_str!("../../tools/phone-hid-broker-service/install-service.ps1");
+        for token in [
+            "Start-SayAllServiceWithRetry",
+            "(?m)^broker=stopped",
+            "Executor service stopped during startup: ",
+            "Status -eq \"StopPending\"",
+            "service_start attempt=",
+            "retry cleanup failed",
+        ] {
+            assert!(
+                INSTALL_SERVICE.contains(token),
+                "服务部署脚本缺少快速失败/重试契约 `{token}`"
+            );
+        }
+    }
+
     /// 2026-12-13 客户现场：.NET 10 的 apphost 默认带 CET 标记，Windows 10
     /// 的 CET 支持不完整，运行时启动即 fail-fast（0x80131506,
     /// "Your Windows doesn't fully support CET"）。两个随包 .NET 程序必须按
