@@ -1918,6 +1918,8 @@ export interface SetupRequirements {
   vbCableServiceInstalled: boolean;
   /** 系统已有带「推荐」条件的 CABLE 渲染端点（语音当下可用）。 */
   vbCableEndpointPresent: boolean;
+  /** 安装器状态显示按键/语音后台部署失败或未运行，需要应用内修复（2026-12-19）。 */
+  phoneServiceRepairRequired?: boolean;
 }
 
 export async function getSetupRequirements(): Promise<SetupRequirements> {
@@ -1926,9 +1928,26 @@ export async function getSetupRequirements(): Promise<SetupRequirements> {
       rebootRequired: false,
       vbCableServiceInstalled: false,
       vbCableEndpointPresent: false,
+      phoneServiceRepairRequired: false,
     };
   }
   return invoke<SetupRequirements>("get_setup_requirements");
+}
+
+export interface PhoneServiceRepairResult {
+  ok: boolean;
+  cancelled: boolean;
+  exitCode: number | null;
+  repairRequired: boolean;
+  restartRequired?: boolean;
+}
+
+/** 应用内「修复」：提权运行随包部署脚本，返回修复结果与刷新后的状态。 */
+export async function repairPhoneService(): Promise<PhoneServiceRepairResult> {
+  if (typeof window === "undefined" || !isTauriRuntime()) {
+    throw new Error("repair_unavailable_in_preview");
+  }
+  return invoke<PhoneServiceRepairResult>("repair_phone_service");
 }
 
 /** 连接页用：只读 VB-CABLE 服务键，不触发音频枚举。 */

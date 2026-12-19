@@ -13,7 +13,9 @@ export type SetupNoticeKind =
   | "reboot-vb-pending"
   | "reboot-only"
   | "vb-missing"
-  | "vb-pending";
+  | "vb-pending"
+  | "service-repair"
+  | "repair-restart";
 
 export type SetupSurface = "onboarding" | "main";
 
@@ -29,11 +31,31 @@ const DOWNLOAD_LABEL: Record<SetupSurface, string> = {
   main: "打开官方下载页",
 };
 
+/** 修复成功但进程内中继宿主启动时缺令牌（需重新打开应用才能连上新服务）。 */
+export function buildRepairRestartNotice(): SetupNotice {
+  return {
+    kind: "repair-restart",
+    title: "修复完成，需要重新打开无线麦",
+    body: "请退出无线麦 SayAll 后重新打开，按键和语音就会恢复。",
+    actionLabel: null,
+  };
+}
+
 export function buildSetupNotice(
   requirements: SetupRequirements | null,
   surface: SetupSurface,
 ): SetupNotice | null {
   if (!requirements) return null;
+  // 2026-12-19：上次安装没有把按键/语音后台装好（setup=failed 或服务未运行）。
+  // 这种情况下“重启一次”帮不上忙，必须优先提示重新安装并给出应用内修复入口。
+  if (requirements.phoneServiceRepairRequired) {
+    return {
+      kind: "service-repair",
+      title: "按键和语音还没有安装好",
+      body: "上次安装没有完成，遥控器按键和“其他工具”的语音暂时不能用。请点「修复」重新安装一次（不用重新下载安装包）；过程中 Windows 会弹出管理员确认。",
+      actionLabel: "修复",
+    };
+  }
   // 端点已经存在就是“语音当下可用”；服务键只用来区分“没装”和“装了但还没重启”。
   const vbInstalled =
     requirements.vbCableEndpointPresent || requirements.vbCableServiceInstalled;
