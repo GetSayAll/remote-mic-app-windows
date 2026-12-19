@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   actionSummary,
   activateAppForLearning,
@@ -228,8 +228,12 @@ describe("common phrases action（公开构建兼容与可用性）", () => {
 });
 
 describe("phone remote button titles", () => {
+  beforeEach(() => {
+    window.localStorage.removeItem("sayall.preset-app-names.v1");
+  });
   afterEach(() => {
     delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    window.localStorage.removeItem("sayall.preset-app-names.v1");
     vi.mocked(invoke).mockReset();
     vi.resetModules();
   });
@@ -285,22 +289,27 @@ describe("phone remote button titles", () => {
       }
     });
     const fresh = await import("./bridge");
-    await fresh.startPhoneRemoteWeb();
-    const titlesCall = vi
-      .mocked(invoke)
-      .mock.calls.find(([command]) => command === "set_phone_remote_button_titles");
-    expect(titlesCall?.[1]).toEqual({
-      titles: {
-        home: "打开无线麦 SayA",
-        tv: "执行组合动作 1",
-        volume_down: "打开常用语",
-      },
-    });
-    // 预热只查可用性，不读取面板快照（会消费一次性失败提示）。
-    expect(
-      vi.mocked(invoke).mock.calls.some(([command]) => command === "common_phrase_panel_snapshot"),
-    ).toBe(false);
-    await fresh.stopPhoneRemoteWeb();
+    try {
+      await fresh.startPhoneRemoteWeb();
+      const titlesCall = vi
+        .mocked(invoke)
+        .mock.calls.find(([command]) => command === "set_phone_remote_button_titles");
+      expect(titlesCall?.[1]).toEqual({
+        titles: {
+          home: "打开无线麦 SayA",
+          tv: "执行组合动作 1",
+          volume_down: "打开常用语",
+        },
+      });
+      // 预热只查可用性，不读取面板快照（会消费一次性失败提示）。
+      expect(
+        vi.mocked(invoke).mock.calls.some(
+          ([command]) => command === "common_phrase_panel_snapshot",
+        ),
+      ).toBe(false);
+    } finally {
+      await fresh.stopPhoneRemoteWeb();
+    }
   });
 
   it("retries only the failed cache source on the next prime", async () => {
