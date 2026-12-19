@@ -622,7 +622,7 @@ function onCaptureEdge(edge: ShortcutCaptureEdge): void {
       // 只按了修饰键（例如“长按 Alt”）：组合动作需要至少一个主键，
       // 必须明确告知，否则用户会以为录入没反应。
       setStatus(
-        t("组合键需要至少一个非修饰键；仅按住 Alt/Ctrl 等修饰键暂不支持"),
+        t("组合键需要至少一个非修饰键；仅按住 Alt 或 Ctrl 等修饰键暂不支持"),
         "error",
       );
     }

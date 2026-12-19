@@ -21,7 +21,7 @@ use crate::focus_service::{AttemptResult, FocusFailure};
 ///
 /// `NoAccessibleInput` 专门描述「前台应用根本没有可访问的文本输入」——
 /// 自绘界面（如微信 MMUI）连 UIA 焦点元素都只有窗口壳、没有 Edit/Document/
-/// TextPattern 子节点。调用方据此走「按应用信任」的确认流程；其它失败仍按
+/// TextPattern 子节点。调用方据此直接放行自绘应用并记住它；其它失败仍按
 /// 「光标不在输入框中」处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusInputState {
@@ -776,7 +776,7 @@ mod imp {
         }
     }
 
-    /// 常用语插入前的只读分类（供「按应用信任」区分自绘应用）。
+    /// 常用语插入前的只读分类（识别自绘应用后直接放行，不再向用户确认）。
     ///
     /// 判定顺序：目标进程/窗口 → 聚焦元素归属 → 门槛。插入是用户主动选中常用语
     /// 后的明确意图，因此用**学习门槛**（[`FocusCandidate::passes_learning_gate`]）：
@@ -856,8 +856,8 @@ mod imp {
     /// 窗口子树里是否存在文本类控件（Edit/Document 或带 TextPattern 的元素）。
     ///
     /// 只用于「聚焦在窗口根」的分支：普通应用即使当前焦点不在输入框，子树里
-    /// 也会有文本控件，从而保持严格拒绝；自绘应用（微信）子树为空壳 → 可进入
-    /// 按应用信任流程。查询失败按「有文本控件」处理（保守：不触发信任提示）。
+    /// 也会有文本控件，从而保持严格拒绝；自绘应用（微信）子树为空壳 → 识别为
+    /// `NoAccessibleInput` 直接插入。查询失败按「有文本控件」处理（保守）。
     fn has_text_control_descendant(session: &Session, root: &IUIAutomationElement) -> bool {
         let automation = &session.automation;
         let text_value = variant_bool(true);

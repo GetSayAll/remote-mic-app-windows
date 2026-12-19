@@ -49,7 +49,8 @@ import {
   type VokieInstallation,
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
-import { buildSetupNotice } from "../lib/setup-readiness";
+import { buildRepairRestartNotice, buildSetupNotice } from "../lib/setup-readiness";
+import { runSetupRepair } from "../lib/setup-repair";
 import { reportOnboardingEvent } from "../onboarding/diagnostics";
 import { voiceFailureText } from "../onboarding/voice-failure-text";
 import { normalizeVoiceAudioHealth } from "../lib/voice-audio-health";
@@ -106,7 +107,10 @@ const rebootPending = computed(() => setupRequirements.value?.rebootRequired ===
 const vbCableServiceInstalled = computed(
   () => setupRequirements.value?.vbCableServiceInstalled === true,
 );
-const setupNotice = computed(() => buildSetupNotice(setupRequirements.value, "onboarding"));
+const repairRestartNotice = ref<ReturnType<typeof buildRepairRestartNotice> | null>(null);
+const setupNotice = computed(
+  () => repairRestartNotice.value ?? buildSetupNotice(setupRequirements.value, "onboarding"),
+);
 // 「配置有问题？」二维码弹窗：只在本页打开/关闭，不写任何状态。
 const helpDialogOpen = ref(false);
 const wizardStartedAt = Math.round(performance.now());
@@ -316,6 +320,7 @@ const selectingEndpointId = ref("");
 let audioStepGeneration = 0;
 let audioSelectionGeneration = 0;
 const openingVbCablePage = ref(false);
+const repairingPhoneService = ref(false);
 
 let setupRefreshGeneration = 0;
 
@@ -335,8 +340,71 @@ function handleSetupWindowFocus(): void {
   const current = setupRequirements.value;
   // 已重启且语音就绪时无需再枚举音频端点；其余状态（含首次读取失败）在
   // 从 VB-CABLE 安装器返回后刷新一次。
-  if (current && !current.rebootRequired && current.vbCableEndpointPresent) return;
+  if (
+    current &&
+    !current.rebootRequired &&
+    !current.phoneServiceRepairRequired &&
+    current.vbCableEndpointPresent
+  ) {
+    return;
+  }
   void refreshSetupRequirements();
+}
+
+/** 顶部联合提示里的「修复」：提权运行随包部署脚本（2026-12-19）。 */
+async function repairSetupPhoneService(): Promise<void> {
+  if (repairingPhoneService.value) return;
+  repairingPhoneService.value = true;
+  setupFeedback.value = "";
+  const started = performance.now();
+  reportStepAction(step.value, "repair_phone_service", "unknown");
+  try {
+    const outcome = await runSetupRepair();
+    await refreshSetupRequirements();
+    if (outcome === "cancelled") {
+      setupFeedback.value = t("已取消管理员确认，按键和语音还没有修好。可以再点一次「修复」。");
+      reportStepAction(step.value, "repair_phone_service", "failed", {
+        elapsedMs: actionElapsed(started),
+        detail: "cancelled",
+      });
+    } else if (outcome === "ok") {
+      setupFeedback.value = t("修复完成，按键和语音已恢复。");
+      reportStepAction(step.value, "repair_phone_service", "passed", {
+        elapsedMs: actionElapsed(started),
+      });
+    } else if (outcome === "restart") {
+      repairRestartNotice.value = buildRepairRestartNotice();
+      setupFeedback.value = "";
+      reportStepAction(step.value, "repair_phone_service", "passed", {
+        elapsedMs: actionElapsed(started),
+        detail: "restart",
+      });
+    } else {
+      setupFeedback.value = t("修复没有完成，请到官网 sayall.app 重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
+      reportStepAction(step.value, "repair_phone_service", "failed", {
+        elapsedMs: actionElapsed(started),
+        detail: "failed",
+      });
+    }
+  } catch (error) {
+    logRawError("repair_phone_service", error);
+    await refreshSetupRequirements();
+    setupFeedback.value = t("修复没有完成，请到官网 sayall.app 重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
+    reportStepAction(step.value, "repair_phone_service", "failed", {
+      elapsedMs: actionElapsed(started),
+      detail: "error",
+    });
+  } finally {
+    repairingPhoneService.value = false;
+  }
+}
+
+async function handleSetupNoticeAction(): Promise<void> {
+  if (setupNotice.value?.kind === "service-repair") {
+    await repairSetupPhoneService();
+  } else {
+    await openSetupVbCablePage();
+  }
 }
 
 /** 顶部联合提示里的「打开 VB-CABLE 下载页」；安装完成后靠窗口焦点回来刷新。 */
@@ -472,12 +540,14 @@ const blockHintWraps = computed(
 const setupNoticeVisible = computed(
   () =>
     setupNotice.value !== null &&
-    !(
-      step.value === "remote" &&
-      gate.value.code === "remote.hid_interface_missing" &&
-      rebootPending.value
-    ) &&
-    !(step.value === "audio" && gate.value.code === "audio.install_required"),
+    (setupNotice.value.kind === "service-repair" ||
+      setupNotice.value.kind === "repair-restart" ||
+      (!(
+        step.value === "remote" &&
+        gate.value.code === "remote.hid_interface_missing" &&
+        rebootPending.value
+      ) &&
+        !(step.value === "audio" && gate.value.code === "audio.install_required"))),
 );
 const continueEnabled = computed(() => {
   if (!gate.value.ok) return false;
@@ -543,7 +613,7 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "tool.typeless.not_running": "Typeless 没有运行；打开它再重新检测。",
   "tool.hotkey_unset": "为「语音输入工具」选择语音键，再继续。",
   "voice_test.not_verified": "完成一次真实的语音上屏测试，再继续。",
-  "controls.not_confirmed": "按 3 个不同的普通按键（推荐主页 / OK / 方向键），再继续。",
+  "controls.not_confirmed": "按 3 个不同的普通按键（推荐主页、OK 或方向键），再继续。",
   "complete.runtime_regressed": "有设置不再可用，回到对应步骤修复后再完成。",
 };
 
@@ -2805,10 +2875,16 @@ async function retryVoiceTest(): Promise<void> {
         v-if="setupNotice.actionLabel"
         class="setup-notice-action"
         type="button"
-        :disabled="openingVbCablePage"
-        @click="openSetupVbCablePage"
+        :disabled="openingVbCablePage || repairingPhoneService"
+        @click="handleSetupNoticeAction"
       >
-        {{ openingVbCablePage ? t("正在打开…") : t(setupNotice.actionLabel) }}
+        {{
+          repairingPhoneService
+            ? t("正在修复…")
+            : openingVbCablePage
+              ? t("正在打开…")
+              : t(setupNotice.actionLabel)
+        }}
       </button>
     </section>
 

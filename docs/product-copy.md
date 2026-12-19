@@ -29,11 +29,11 @@
 | 型号未读回 | 退回蓝牙广播名；未连接时用阶段文案（不显示「连接后显示」这类占位） | 同上 |
 | 语音功能 | 按住说话 / 遥控器语音键 | 连接页 |
 | 按键单响应（2026-12-09 v1） | 不再有逐键「自定义按键」开关或授权弹窗；SayAll 运行时按键只生效一次（无动作键回注原生），未运行时保持原生 | `ButtonsPage.vue` |
-| 移动端连接分区（2026-11-27） | 标题「无线麦 SayAll 移动端」；两行「无线麦 SayAll iOS App」「无线麦 SayAll 微信小程序」；Apple Watch 本版本不显示。iOS 说明「开启连接后，打开无线麦 SayAll 会优先自动连接，无需扫码。」；小程序说明「微信扫码即可连接，手机和电脑可使用不同网络。」 | `MobileRemoteSection.vue` |
-| 移动端连接状态（2026-11-27，2026-11-28 更新） | 「尚未开启 / 连接」「正在等待手机 / 取消等待」「等待确认 / 取消等待」「已连接 / 取消连接」「等待扫码 / 显示二维码」「手机遥控已连接 / 显示二维码」「点击开通会员功能」；微信小程序弹窗内为「生成二维码 / 等待扫码 / 等待确认 / 已连接 / 二维码已过期 / 已拒绝」，断开按钮写「断开」 | 同上 |
+| 移动端连接分区（2026-11-27，2026-12-19 对齐 Mac #1402） | 标题「无线麦 SayAll 移动端」；两行「无线麦 SayAll App」「无线麦 SayAll 微信小程序」；Apple Watch 本版本不显示。App 行标题后为可点击胶囊「下载 iOS 或 Android App」（英文 `Download iOS or Android App`，12px 次要色），点击打开统一下载页 `https://sayall.app/mobile/`（灰色半透明胶囊底 `color-mix(text-secondary 12%)` + 圆角，对齐 Mac）；不再显示「打开 App Store」「下载 Android App」「复制链接」或复制菜单。App 说明分三行显示：「开启连接后，iOS App 会自动查找这台 Windows 电脑。」／「Android App 可在“电脑”页选择这台 Windows 电脑。」／「找不到时，再扫描二维码连接手机 App。」（说明文字 11.5px）；动态连接二维码（alt「手机 App 连接二维码」）标题「用无线麦 SayAll App 连接这台 Windows 电脑」，说明「此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时，再扫描二维码连接手机 App。」，有效期「手机 App 连接二维码短时有效，自动更新。」；小程序说明「微信扫码即可连接，手机和电脑可使用不同网络。」；Android 与 iOS 均支持按键、触控与语音输入，界面不写平台能力限制，也不显示手机麦克风就绪/不可用提示 | `MobileRemoteSection.vue` |
+| 移动端连接状态（2026-11-27，2026-11-28 更新，2026-12-19 更新） | 「尚未开启 / 连接」「正在等待 App / 取消等待」「等待确认 / 取消等待」「已连接 / 取消连接」「等待扫码 / 显示二维码」「手机遥控已连接 / 显示二维码」「点击开通会员功能」（状态字 11.5px）；App 批准弹窗正文「这台手机将连接无线麦 SayAll，代替实体遥控器发送按键。App 支持语音时，也可以发送麦克风声音。请确认手机屏幕上的校验码与下方一致。」；微信小程序弹窗内为「生成二维码 / 等待扫码 / 等待确认 / 已连接 / 二维码已过期 / 已拒绝」，断开按钮写「断开」 | 同上 |
 | 微信小程序连接弹窗（2026-11-28） | 标题「微信小程序与网页版」；说明「手机和这台电脑可以使用不同网络；每次扫码都需要在这台电脑上确认。」；未登录「需要登录 / 去登录 / 已登录，重新生成二维码」；未开通 Plus「需要 Plus / 去开通 Plus / 重新生成二维码」；等待扫码「使用微信扫描，打开小程序」「二维码将在 {minutes} 分钟后过期。」；等待确认「请和手机上的数字核对是否一致：」「允许连接 / 拒绝」；已连接「当前设备：{name}。按键和按住说话已经可用。」；空态、过期、拒绝、失败各自给下一步。校验码只在等待确认时出现，不放在二维码下方 | `MiniProgramDialog.vue`、`MobileRemoteSection.vue` |
 | 受信任设备（2026-11-27） | 「{N} 台受信任设备」「清除受信任设备」「清除所有受信任设备？」；说明「当前连接不会中断。下次连接时，需要在电脑上重新允许。」 | 同上 |
-| iOS App Store 入口（2026-11-27） | 「打开 App Store」「复制链接」；链接与 Mac `AppLinks.iOSAppStore(for:)` 一致，不新造商店地址 | `src/lib/bridge.ts`（`IOS_APP_STORE_URL_ZH` / `IOS_APP_STORE_URL_EN`） |
+| 移动 App 下载入口（2026-11-27，2026-12-19 对齐 Mac #1402） | 设置页只保留标题后胶囊「下载 iOS 或 Android App」→ `https://sayall.app/mobile/`（已加入 `src-tauri/capabilities/default.json` opener 白名单）；不再有 App Store、Android 下载或复制按钮。常量与 Mac `AppLinks` 对齐并保留测试：`IOS_APP_STORE_URL`、`ANDROID_DOWNLOAD_URL`（蒲公英 `https://www.pgyer.com/sayall-android`）、`MOBILE_DOWNLOAD_PAGE_URL`、`ANDROID_GOOGLE_PLAY_URL`（当前 UI 不直接使用）；App Store 与蒲公英地址保留在白名单 | `src/lib/bridge.ts`、`MobileRemoteSection.vue`、`src-tauri/capabilities/default.json` |
 | 按键配置 | 按键映射（2026-12-07 取消映射总开关，配置始终生效） | `ButtonsPage.vue` |
 | 更高版本写入的未知按键动作（2026-11-11） | 动作摘要显示「不支持的动作（来自更新版本）」；当前版本只保留、不执行；编辑时第一次选择只解除保护，再次选择才替换。配置结构版本不降级，未知字段随文件 round-trip | `src/lib/bridge.ts`（`actionSummary` / `isKnownButtonAction`）、`ButtonsPage.vue` |
 | Windows 应用切换器（按键页「系统与媒体」） | 「切换应用」；卡片显示 `Alt + Tab`；悬停提示「切换应用：用左、右键选择，按“确定”确认，返回取消」。会话内方向键 / 确定 / 返回只操作系统切换器，15 秒无操作自动取消（对齐 Mac `Command+Tab` 临时会话，平台动作换成 Alt+Tab）；旧的一次性 `Alt+Tab` 绑定保留可执行。按键页、组合动作页与键位方案的预设芯片统一只显示按键组合，功能描述只作悬停提示；`Win + D`/`Win + L`/`Win + S`/`Win + Shift + S` 保存后摘要也显示 `Win`，不显示「左 Win」或「右 Win」。组合动作里的 `Alt + Tab` 也启动应用切换器会话（运行时按 Alt+Tab 识别）；键位方案复用共享清单的 `app_switcher` 动作。组合动作步骤在会话启动后立即完成，建议把 `Alt + Tab` 放在最后一步，避免后续步骤在切换器打开时继续发送按键 | `src/lib/shortcut-presets.ts`、`ButtonsPage.vue`、`MacrosPage.vue`、`src/lib/bridge.ts`（`actionSummary`）、`sayall-windows::app_switcher` |
@@ -42,7 +42,7 @@
 | 虚拟键盘设备（设备级语音快捷键通道，随 SayAllService 运行出现，Windows「蓝牙和其他设备」列表内显示） | 无线麦 SayAll 语音键盘 | `tools/phone-hid-broker/profiles/keyboard.json`（`productString`；2026-12-11 由测试遗留名改定） |
 | 第三方语音工具 Vokie | Vokie；官网 vokie.com；说明文案“流式显示，智能整理，不占用输入法”（Vokie 官方口径，原样引用） | `VOKIE_HOMEPAGE_URL`（`src/lib/bridge.ts`）、`ConnectionPage.vue` |
 | 第三方语音工具 Typeless（2026-11-28，2026-11-30 更新） | Typeless；说明「按一下开始，再按一下结束」；触发键写「右 Alt」（对应键盘上的 Right Alt；要求用户把 Windows v2.13 的“语音输入”从默认 Left Alt + Z 改为右 Alt）；不把 Typeless 描述成输入法。2026-11-29 起还提供安装 / 运行检测：未安装给官网 `typeless.com` 入口，已安装未运行给「打开 Typeless」；2026-11-30 起点「打开 Typeless」后自动复查，检测到运行即自动勾选「Typeless 已运行」，正常路径不要求手动重检 | `ConnectionPage.vue`、`VoiceToolStep.vue`、`VoiceTestStep.vue`、`TYPELESS_HOMEPAGE_URL`（`src/lib/bridge.ts`）；官方帮助中心 `help/quickstart/dictate` 与发布说明 v1.2.0 |
-| 语音工具的说明与官网入口（2026-12-13，对齐 Mac #1359） | 连接页快捷键提示追加「如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。」；向导「其他工具」面板写明「推荐使用支持语音输入功能的输入法」；语音测试核对卡仅在选择「其他工具」时追加第三条输入法提示（Typeless / Vokie 不显示）；Typeless / Vokie 面板在运行中、已安装未运行、未安装三种状态都常驻「打开官网 typeless.com / vokie.com」入口（Vokie 地址对齐 Mac AppLinks：`https://vokie.com/?utm_source=sayall.app`；Typeless 地址对齐私有仓推荐内容配置：`https://www.typeless.com/?via=sayall`） | `ConnectionPage.vue`、`VoiceToolStep.vue`、`VoiceTestStep.vue`、`src/lib/bridge.ts`、`src-tauri/capabilities/default.json` |
+| 语音工具的说明与官网入口（2026-12-13，对齐 Mac #1359） | 连接页快捷键提示追加「如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。」；向导「语音输入工具」面板写明「推荐使用支持语音输入功能的输入法」；语音测试核对卡仅在选择「语音输入工具」时追加第三条输入法提示（Typeless / Vokie 不显示）；2026-12-19 起用户可见的「其他工具」统一改名「语音输入工具」（英文 Voice Input Tool，覆盖连接页工具卡与向导工具卡/提示）；Typeless / Vokie 面板在运行中、已安装未运行、未安装三种状态都常驻「打开官网 typeless.com / vokie.com」入口（Vokie 地址对齐 Mac AppLinks：`https://vokie.com/?utm_source=sayall.app`；Typeless 地址对齐私有仓推荐内容配置：`https://www.typeless.com/?via=sayall`） | `ConnectionPage.vue`、`VoiceToolStep.vue`、`VoiceTestStep.vue`、`src/lib/bridge.ts`、`src-tauri/capabilities/default.json` |
 | 第三方工具启动后自动检测（2026-11-30） | Vokie / Typeless 点「打开 …」后自动复查启动结果：每 1.5 秒一次、最多 8 次；检测到运行即自动勾选「Vokie 已运行 / Typeless 已运行」并放行；约 12 秒仍未检测到才提示「还没检测到 … 在运行；如果它已经打开，点「重新检测」。」，「重新检测」只作为兜底。已安装未运行文案为「打开它，启动后会自动检测。」 | `OnboardingPage.vue`、`VoiceToolStep.vue`、`ConnectionPage.vue` |
 | 向导冲突卡退出（2026-11-30） | 第⑤步检测到 Vokie / Typeless 抢键时，冲突卡提供「退出 Vokie / 退出 Typeless」：第一次点击只进入确认态，文案「退出 … 会立即结束它，未保存的内容可能丢失。」，按钮「确认退出 / 取消」；成功后自动复查并放行，所有抢键 App 都退出后才通过 | `VoiceToolStep.vue`、`VoiceToolQuitControls.vue`、`OnboardingPage.vue` |
 | 冲突工具一键退出（2026-11-30） | 连接页冲突卡新增「退出 Vokie」「退出 Typeless」；第一次点击只进入确认态，文案「退出 Vokie 会立即结束它，未保存的内容可能丢失。」/「退出 Typeless 会立即结束它，未保存的内容可能丢失。」，按钮为「确认退出 / 取消」。成功「已退出 Vokie。」/「已退出 Typeless。」；无权限「没有权限退出，请从任务栏或任务管理器手动退出。」；未找到「没有找到正在运行的应用；请点“重新检测”。」；其他失败「退出失败，请从任务栏或任务管理器手动退出。」。只在连接页冲突卡出现，向导不加入口 | `ConnectionPage.vue`、`src/lib/bridge.ts`、`src-tauri/src/lib.rs`、`crates/sayall-windows/src/vokie.rs`、`crates/sayall-windows/src/typeless_process.rs` |
@@ -75,7 +75,7 @@
 | 按键 | Buttons | 页面与侧栏 |
 | 组合动作 | Routine / Routines | 内容与动作单数；侧栏、页面标题、库标题用 Routines |
 | 连接 | Connection / Connect | 侧栏用 Connection；页面标题按 Mac `connection.page.title` 用 Connection & Voice；按钮动作「连接」用 Connect |
-| 移动端连接（2026-11-27） | SayAll Mobile / SayAll iOS App / SayAll WeChat Mini Program | 分区标题、两行标题；Apple Watch 本版本不显示 |
+| 移动端连接（2026-11-27，2026-12-19 更新） | SayAll Mobile / SayAll App / SayAll WeChat Mini Program / Download iOS or Android App | 分区标题、两行标题；Apple Watch 本版本不显示；App 行标题后为可点击统一下载页胶囊，无 App Store/Android 下载/复制按钮；Android 与 iOS 均支持按键、触控与语音输入，不写平台能力限制 |
 | 受信任设备（2026-11-27） | Trusted Devices / Clear Trusted Devices | `{count} trusted devices`；不写 iPhone 专属 |
 | 小程序码（2026-11-27，2026-11-28 更新） | Mini Program Code / Show QR Code / Generate QR Code | 行内按钮 `Show QR Code`；弹窗内 `Disconnect`、`Generate QR Code`、`Regenerate QR Code` |
 | 推荐 | Picks / Recommended | 页面/侧栏用 Picks；设备徽标用 Recommended |
@@ -130,6 +130,7 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
 - **一句一个意思**；状态句陈述现状，动作句以动词开头。
 - 称呼用户用「你」，不用「本应用 / 该功能 / 用户」。
 - **数字与拉丁词两侧加空格**：`左 Ctrl + 左 Win`、`小米蓝牙语音遥控器 2`、`约 0.5 秒`。
+- **简体中文文案不使用斜杠 `/`**（2026-12-19 对齐 Mac #1402）：并列用顿号、「和」或「或」，按键别名用中文括号（如「主页、OK 或方向键」），步骤计数写「第 N 步，共 M 步」；URL 协议（`http://`、`https://`）除外。`src/lib/i18n.test.ts` 有全量回归断言。
 - 引用界面上的名称用中文双引号 “”（如“按住说话”“是”）；
   「」只留给注释与文档。
 - 按钮是动词短语（2–6 字）：扫描已配对设备 / 断开 / 更换设备 / 打开官方下载页。

@@ -10,8 +10,7 @@ import {
   clearPhoneRemoteTrustedDevices,
   denyPhoneRemote,
   getPhoneRemoteSnapshot,
-  iosAppStoreUrl,
-  openIOSAppStore,
+  openMobileDownloadPage,
   startPhoneRemoteIos,
   startPhoneRemoteWeb,
   stopPhoneRemoteIos,
@@ -25,8 +24,6 @@ import { t } from "../lib/i18n";
 const props = defineProps<{
   snapshot?: PhoneRemoteSnapshot | null;
   macStyle?: boolean;
-  /** 手机语音链路是否就绪（RuntimeSnapshot.phoneVoiceBrokerReady）；undefined 表示未知。 */
-  phoneVoiceReady?: boolean;
 }>();
 const emit = defineEmits<{ navigate: [page: string] }>();
 
@@ -52,7 +49,6 @@ const actionError = ref("");
 const showWebDialog = ref(false);
 const webDisconnecting = ref(false);
 const showClearConfirm = ref(false);
-const appStoreCopied = ref(false);
 const startingWeb = ref(false);
 const now = ref(Math.floor(Date.now() / 1000));
 let startingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -83,23 +79,10 @@ watch(
   },
 );
 
-/**
- * 手机麦克风提示：连接后告诉用户「按住手机麦克风键即可说话」。
- * 链路未就绪时先静默观察 10 秒再给一句可行动提示——解锁/唤醒的瞬间
- * 重连（≤5 秒）不应让用户看到闪一下就消失的错误。
- */
-const PHONE_VOICE_DOWN_GRACE_SECONDS = 10;
-const phoneVoiceDownSeconds = ref(0);
-
 let clock: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
   clock = setInterval(() => {
     now.value = Math.floor(Date.now() / 1000);
-    if (local.value?.ios.state === "connected" && props.phoneVoiceReady === false) {
-      phoneVoiceDownSeconds.value += 1;
-    } else {
-      phoneVoiceDownSeconds.value = 0;
-    }
   }, 1000);
 });
 onUnmounted(() => {
@@ -115,21 +98,11 @@ const web = computed<WebRemoteSnapshot>(() => local.value?.web ?? emptyWeb());
 const approval = computed(() => local.value?.approval ?? null);
 const trustedCount = computed(() => local.value?.trustedDeviceCount ?? 0);
 
-const showPhoneVoiceReady = computed(
-  () => ios.value.state === "connected" && props.phoneVoiceReady === true,
-);
-const showPhoneVoiceUnavailable = computed(
-  () =>
-    ios.value.state === "connected" &&
-    props.phoneVoiceReady === false &&
-    phoneVoiceDownSeconds.value >= PHONE_VOICE_DOWN_GRACE_SECONDS,
-);
-
 const iosStatus = computed(() => {
   if (gated.value) return t("尚未开启");
   switch (ios.value.state) {
     case "waiting":
-      return t("正在等待手机");
+      return t("正在等待 App");
     case "waiting_for_approval":
       return t("等待确认");
     case "connected":
@@ -510,38 +483,9 @@ async function onClearTrusted(): Promise<void> {
   }
 }
 
-async function onOpenAppStore(): Promise<void> {
+async function onOpenMobileDownloadPage(): Promise<void> {
   try {
-    await openIOSAppStore();
-  } catch (error) {
-    fail(error);
-  }
-}
-
-async function copyText(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  document.body.appendChild(textarea);
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-  if (!copied) throw new Error("clipboard_unavailable");
-}
-
-async function onCopyAppStoreLink(): Promise<void> {
-  try {
-    await copyText(iosAppStoreUrl());
-    appStoreCopied.value = true;
-    window.setTimeout(() => {
-      appStoreCopied.value = false;
-    }, 2_000);
+    await openMobileDownloadPage();
   } catch (error) {
     fail(error);
   }
@@ -571,22 +515,19 @@ async function onCopyAppStoreLink(): Promise<void> {
         </svg>
       </span>
       <div class="mobile-remote-copy">
-        <h3>{{ t("无线麦 SayAll iOS App") }}</h3>
-        <p>{{ t("开启连接后，打开无线麦 SayAll 会优先自动连接，无需扫码。") }}</p>
-        <p v-if="showPhoneVoiceReady" class="mobile-voice-hint ready">
-          {{ t("手机麦克风已就绪，按住手机上的麦克风键即可说话") }}
-        </p>
-        <p v-else-if="showPhoneVoiceUnavailable" class="mobile-voice-hint warning">
-          {{ t("手机麦克风暂时不可用，请重新安装无线麦。") }}
-        </p>
-        <div class="mobile-store-actions">
-          <button class="secondary-button compact" type="button" @click="onOpenAppStore">
-            {{ t("打开 App Store") }}
-          </button>
-          <button class="secondary-button compact" type="button" @click="onCopyAppStoreLink">
-            {{ appStoreCopied ? t("已复制") : t("复制链接") }}
+        <div class="mobile-remote-title">
+          <h3>{{ t("无线麦 SayAll App") }}</h3>
+          <button
+            class="mobile-download-pill"
+            type="button"
+            @click="onOpenMobileDownloadPage"
+          >
+            {{ t("下载 iOS 或 Android App") }}
           </button>
         </div>
+        <p>{{ t("开启连接后，iOS App 会自动查找这台 Windows 电脑。") }}</p>
+        <p>{{ t("Android App 可在“电脑”页选择这台 Windows 电脑。") }}</p>
+        <p>{{ t("找不到时，再扫描二维码连接手机 App。") }}</p>
       </div>
       <div class="mobile-remote-actions">
         <span class="mobile-status" :class="iosTone">{{ iosStatus }}</span>
@@ -605,7 +546,7 @@ async function onCopyAppStoreLink(): Promise<void> {
 
     <div v-if="showIosQr" class="mobile-qr-panel">
       <div class="mobile-qr-frame">
-        <img :src="ios.qrCode!" :alt="t('iPhone 连接二维码')" />
+        <img :src="ios.qrCode!" :alt="t('手机 App 连接二维码')" />
       </div>
       <div class="mobile-qr-copy">
         <div class="mobile-qr-heading">
@@ -613,10 +554,10 @@ async function onCopyAppStoreLink(): Promise<void> {
             <path d="M2.5 2.5h4.2v4.2H2.5zM11.3 2.5h4.2v4.2h-4.2zM2.5 11.3h4.2v4.2H2.5z" stroke="currentColor" stroke-width="1.2" />
             <path d="M11.3 11.3h1.7v1.7h-1.7zM13.8 13.8h1.7v1.7h-1.7z" fill="currentColor" />
           </svg>
-          <h3>{{ t("备用方式：使用 iOS App 扫码连接") }}</h3>
+          <h3>{{ t("用无线麦 SayAll App 连接这台 Windows 电脑") }}</h3>
         </div>
-        <p>{{ t("打开 iOS App 会优先自动连接，无需扫码。如果未找到这台 Windows 电脑，可在 App 的设置页面点按“扫描 Windows SayAll App”。") }}</p>
-        <p class="small">{{ t("二维码短时有效并会自动更新；停止等待或重新开启后，需要扫描新的二维码。") }}</p>
+        <p>{{ t("此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时，再扫描二维码连接手机 App。") }}</p>
+        <p class="small">{{ t("手机 App 连接二维码短时有效，自动更新。") }}</p>
       </div>
     </div>
 
@@ -694,7 +635,7 @@ async function onCopyAppStoreLink(): Promise<void> {
           </svg>
         </div>
         <h2 id="phone-approval-title">{{ t("允许“{device}”连接？", { device: iosApproval.deviceName }) }}</h2>
-        <p>{{ t("这台手机会代替遥控器发送按键和麦克风声音。请确认手机屏幕上的校验码与下方一致。") }}</p>
+        <p>{{ t("这台手机将连接无线麦 SayAll，代替实体遥控器发送按键。App 支持语音时，也可以发送麦克风声音。请确认手机屏幕上的校验码与下方一致。") }}</p>
         <div class="mobile-pairing-label">{{ t("校验码") }}</div>
         <div class="mobile-pairing-code" :aria-label="t('校验码 {code}', { code: iosApproval.pairingCode })">
           {{ iosApproval.pairingCode }}
@@ -812,36 +753,39 @@ async function onCopyAppStoreLink(): Promise<void> {
   line-height: 1.35;
 }
 
+.mobile-remote-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mobile-download-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mobile-download-pill:hover {
+  background: color-mix(in srgb, var(--text-secondary) 18%, transparent);
+  color: var(--text-primary);
+}
+
 .mobile-remote-copy p {
   margin: 4px 0 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 11.5px;
   line-height: 1.5;
-}
-
-.mobile-voice-hint {
-  font-weight: 600;
-}
-
-.mobile-voice-hint.ready {
-  color: var(--dot-success);
-}
-
-.mobile-voice-hint.warning {
-  color: var(--dot-warning);
-}
-
-.mobile-store-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.mobile-store-actions .compact {
-  min-height: 28px;
-  padding: 3px 10px;
-  font-size: 12px;
 }
 
 .mobile-remote-actions {
@@ -859,7 +803,7 @@ async function onCopyAppStoreLink(): Promise<void> {
   align-items: center;
   gap: 7px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -958,12 +902,12 @@ async function onCopyAppStoreLink(): Promise<void> {
 .mobile-qr-copy p {
   margin: 0 0 6px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 11.5px;
   line-height: 1.55;
 }
 
 .mobile-qr-copy p.small {
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .mobile-error {

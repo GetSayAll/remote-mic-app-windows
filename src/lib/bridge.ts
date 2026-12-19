@@ -24,6 +24,49 @@ export async function openIOSAppStore(): Promise<void> {
 }
 
 /**
+ * Android 下载入口（2026-12-18 对齐 Mac AppLinks.androidDownload：正式蒲公英页面）。
+ * 与 iOS 商店链接一样是 `src-tauri/capabilities/default.json` 的 opener 白名单键，
+ * 改这里必须同步改那里（`phone-remote-bridge.test.ts` 断言两者一致）。
+ */
+export const ANDROID_DOWNLOAD_URL = "https://www.pgyer.com/sayall-android";
+
+export function androidDownloadUrl(): string {
+  return ANDROID_DOWNLOAD_URL;
+}
+
+export async function openAndroidDownload(): Promise<void> {
+  const url = androidDownloadUrl();
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await openUrl(url);
+}
+
+/**
+ * 统一下载页（对齐 Mac AppLinks.mobileDownloadPage）：设置页手机行胶囊入口打开此页。
+ * 与 iOS 商店链接一样是 `src-tauri/capabilities/default.json` 的 opener 白名单键。
+ */
+export const MOBILE_DOWNLOAD_PAGE_URL = "https://sayall.app/mobile/";
+
+export function mobileDownloadPageUrl(): string {
+  return MOBILE_DOWNLOAD_PAGE_URL;
+}
+
+export async function openMobileDownloadPage(): Promise<void> {
+  const url = mobileDownloadPageUrl();
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await openUrl(url);
+}
+
+/** Google Play 商店地址（对齐 Mac AppLinks.androidGooglePlay；当前 UI 无直接入口）。 */
+export const ANDROID_GOOGLE_PLAY_URL =
+  "https://play.google.com/store/apps/details?id=app.sayall.android";
+
+/**
  * 设置页“问题反馈”的外部入口（2026-10-01 用户指定，2026-10-02 官网地址改为
  * 带 `?from=win` 的来源标记，便于官网区分 Windows 版来客）：官网首页与 Windows
  * 版源码仓库。
@@ -923,7 +966,7 @@ export async function getRuntimeSnapshot(): Promise<RuntimeSnapshot> {
 }
 
 /**
- * 只读手机遥控快照。连接页在「正在等待手机 / 等待确认」时用它做快速刷新，
+ * 只读手机遥控快照。连接页在「正在等待 App / 等待确认」时用它做快速刷新，
  * 不需要等全局运行时快照（后者还要读 BLE、音频与统计）。
  */
 export async function getPhoneRemoteSnapshot(): Promise<PhoneRemoteSnapshot> {
@@ -1931,6 +1974,8 @@ export interface SetupRequirements {
   vbCableServiceInstalled: boolean;
   /** 系统已有带「推荐」条件的 CABLE 渲染端点（语音当下可用）。 */
   vbCableEndpointPresent: boolean;
+  /** 安装器状态显示按键/语音后台部署失败或未运行，需要应用内修复（2026-12-19）。 */
+  phoneServiceRepairRequired?: boolean;
 }
 
 export async function getSetupRequirements(): Promise<SetupRequirements> {
@@ -1939,9 +1984,26 @@ export async function getSetupRequirements(): Promise<SetupRequirements> {
       rebootRequired: false,
       vbCableServiceInstalled: false,
       vbCableEndpointPresent: false,
+      phoneServiceRepairRequired: false,
     };
   }
   return invoke<SetupRequirements>("get_setup_requirements");
+}
+
+export interface PhoneServiceRepairResult {
+  ok: boolean;
+  cancelled: boolean;
+  exitCode: number | null;
+  repairRequired: boolean;
+  restartRequired?: boolean;
+}
+
+/** 应用内「修复」：提权运行随包部署脚本，返回修复结果与刷新后的状态。 */
+export async function repairPhoneService(): Promise<PhoneServiceRepairResult> {
+  if (typeof window === "undefined" || !isTauriRuntime()) {
+    throw new Error("repair_unavailable_in_preview");
+  }
+  return invoke<PhoneServiceRepairResult>("repair_phone_service");
 }
 
 /** 连接页用：只读 VB-CABLE 服务键，不触发音频枚举。 */
@@ -2871,7 +2933,7 @@ const keyLabels: Record<string, string> = {
   volume_mute: "静音",
   volume_down: "音量−",
   volume_up: "音量+",
-  media_play_pause: "播放/暂停",
+  media_play_pause: "播放和暂停",
   media_prev: "上一首",
   media_next: "下一首",
   f1: "F1",
@@ -3525,13 +3587,6 @@ export interface CommonPhrasePanelSnapshot {
   /** 一次性失败提示的原因 key（**读取即消费**，Rust 侧读取后清空）；无提示为 null。 */
   notice: string | null;
   entries: CommonPhrasePanelEntry[];
-  /** 「按应用信任」确认提示（自绘应用没有可访问输入框时）。 */
-  trustPrompt: CommonPhraseTrustPrompt | null;
-}
-
-/** 「按应用信任」确认提示：按键映射由宿主处理，界面只负责展示。 */
-export interface CommonPhraseTrustPrompt {
-  appName: string;
 }
 
 /** 空快照：未注入私有组件或浏览器预览环境的回落值。 */
@@ -3543,7 +3598,6 @@ export function emptyCommonPhrasePanelSnapshot(): CommonPhrasePanelSnapshot {
     previewMode: false,
     notice: null,
     entries: [],
-    trustPrompt: null,
   };
 }
 
@@ -3641,19 +3695,6 @@ export interface CommonPhraseEditorSnapshot {
   entries: CommonPhraseEditorEntry[];
   /** 五个位置（ok/left/up/right/down）→ 条目 id；无分配的键位缺键。 */
   assignments: Record<string, string>;
-  /** 已允许「直接插入」的应用（自绘应用没有可访问输入框时由用户确认加入）。 */
-  trustedApps: CommonPhraseTrustedApp[];
-}
-
-/** 已允许直接插入的应用。 */
-export interface CommonPhraseTrustedApp {
-  path: string;
-  name: string;
-}
-
-/** 从信任列表移除应用；之后该应用恢复输入框检测。 */
-export async function removeTrustedApp(path: string): Promise<void> {
-  await dispatchCommonPhrase("trust_remove", { path });
 }
 
 /** 读取编辑器快照。未接通时抛错（调用方按会员提示处理）。 */

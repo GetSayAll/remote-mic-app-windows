@@ -434,7 +434,6 @@ beforeEach(() => {
     previewMode: false,
     notice: null,
     entries: [],
-    trustPrompt: null,
   });
   vi.mocked(setMappingSuspension).mockReset();
   vi.mocked(setMappingSuspension).mockResolvedValue(true);
@@ -754,7 +753,6 @@ describe("buttons mapping page", () => {
       previewMode: false,
       notice: null,
       entries: [],
-      trustPrompt: null,
     });
     const wrapper = await mountPage();
     await flushPromises();
@@ -795,7 +793,6 @@ describe("buttons mapping page", () => {
       previewMode: false,
       notice: null,
       entries: [],
-      trustPrompt: null,
     });
     const wrapper = await mountPage();
     await flushPromises();

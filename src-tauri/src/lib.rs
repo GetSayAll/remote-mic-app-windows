@@ -1890,6 +1890,8 @@ struct SetupRequirements {
     reboot_required: bool,
     vb_cable_service_installed: bool,
     vb_cable_endpoint_present: bool,
+    /// 2026-12-19：安装器状态显示按键/语音后台部署失败或未运行，需要应用内修复。
+    phone_service_repair_required: bool,
 }
 
 #[tauri::command]
@@ -1912,6 +1914,14 @@ async fn get_setup_requirements(
     // 活性取一次，判定与日志用同一份值：两次读取之间管线可能刚好收到报告，
     // 会出现“待重启=true 但已观测到报告”的矛盾日志，排查时误导。
     let key_reports_observed = state.platform.bthport_sensitive_reports_observed();
+    let phone_service_status = sayall_windows::phone_service::read_status();
+    #[cfg(windows)]
+    let phone_service_broker_ready =
+        sayall_windows::phone_hid::PhoneRelayHost::shared().is_some_and(|host| host.ready());
+    #[cfg(not(windows))]
+    let phone_service_broker_ready = false;
+    let phone_service_repair_required =
+        phone_service_status.repair_required() && !phone_service_broker_ready;
     let requirements = SetupRequirements {
         // 安装器标记 + 活性证据：本开机内已收到完整键盘报告时，重写相同配置
         // 值并无需重启，不再提示（2026-12-14 误报修复）。
@@ -1920,15 +1930,29 @@ async fn get_setup_requirements(
         ),
         vb_cable_service_installed: sayall_windows::vb_cable::service_installed(),
         vb_cable_endpoint_present,
+        phone_service_repair_required,
     };
     sayall_windows::gatt_note(format!(
-        "setup action=requirements phase=completed reboot_required={} vb_cable_service={} vb_cable_endpoint={} key_reports_observed={}",
+        "setup action=requirements phase=completed reboot_required={} vb_cable_service={} vb_cable_endpoint={} key_reports_observed={} phone_service_setup={} phone_service_state={} phone_service_repair={}",
         requirements.reboot_required,
         requirements.vb_cable_service_installed,
         requirements.vb_cable_endpoint_present,
-        key_reports_observed
+        key_reports_observed,
+        phone_service_status.setup.label(),
+        phone_service_status.service.label(),
+        requirements.phone_service_repair_required,
     ));
     Ok(requirements)
+}
+
+/// 应用内「修复按键和语音」：提权运行安装目录里随包的部署脚本并回写状态文件。
+#[tauri::command]
+async fn repair_phone_service(
+) -> Result<sayall_windows::phone_service::PhoneServiceRepairResult, String> {
+    tauri::async_runtime::spawn_blocking(sayall_windows::phone_service::repair_from_running_app)
+        .await
+        .map_err(|_| "repair_task_failed".to_owned())?
+        .map_err(|error| error.code().to_owned())
 }
 
 /// 仅探测 VB-CABLE 服务键（连接页用；不枚举音频端点）。
@@ -6519,6 +6543,7 @@ pub fn run() {
         get_rc003_etw_status,
         get_setup_requirements,
         get_vb_cable_service_installed,
+        repair_phone_service,
         start_raw_input,
         stop_raw_input,
         set_mapping_suspension,
@@ -6701,6 +6726,7 @@ pub fn run() {
         get_rc003_etw_status,
         get_setup_requirements,
         get_vb_cable_service_installed,
+        repair_phone_service,
         start_raw_input,
         stop_raw_input,
         set_mapping_suspension,
@@ -7378,6 +7404,27 @@ mod tests {
             INSTALL_SERVICE.is_ascii(),
             "install-service.ps1 必须保持 ASCII（PS5.1 编码陷阱）"
         );
+    }
+
+    /// 2026-12-19 现场：broker 秒崩时旧脚本等满 20 秒报泛化超时并回滚成
+    /// MISSING；升级后必须秒级识别 `broker=stopped` 并在同次安装内重试一次。
+    #[test]
+    fn install_service_fails_fast_on_broker_crash_and_retries_once() {
+        const INSTALL_SERVICE: &str =
+            include_str!("../../tools/phone-hid-broker-service/install-service.ps1");
+        for token in [
+            "Start-SayAllServiceWithRetry",
+            "(?m)^broker=stopped",
+            "Executor service stopped during startup: ",
+            "Status -eq \"StopPending\"",
+            "service_start attempt=",
+            "retry cleanup failed",
+        ] {
+            assert!(
+                INSTALL_SERVICE.contains(token),
+                "服务部署脚本缺少快速失败/重试契约 `{token}`"
+            );
+        }
     }
 
     /// 2026-12-13 客户现场：.NET 10 的 apphost 默认带 CET 标记，Windows 10

@@ -69,6 +69,7 @@ pub mod phone_hid;
 /// 手机触控板指针注入与光标光圈：纯状态机跨平台可单测，Windows 注入与分层窗口
 /// 只在 `cfg(windows)` 下编译。
 pub mod phone_pointer;
+pub mod phone_service;
 #[cfg(windows)]
 pub mod phone_voice;
 /// RC003 三键 ETW 派发管线与 §5.10 owner 交接（Phase 2 Stage 2）。

@@ -11,7 +11,7 @@ export default {
   "忽略此提醒": "Dismiss this notice",
   // 自定义标题栏
   "最小化": "Minimize",
-  "最大化/还原": "Maximize / Restore",
+  "最大化或还原": "Maximize / Restore",
   // 「自定义按键」确认弹窗
   "开启“自定义按键”？": "Turn on “Custom button”?",
   "打开后，下面这些按键只执行你设置的动作，不再执行它们原本的按键效果：": "Once on, these buttons run only your action and no longer perform their original key effects:",

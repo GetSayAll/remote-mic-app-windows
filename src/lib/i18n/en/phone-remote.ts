@@ -1,7 +1,7 @@
 const phoneRemote = {
   "尚未开启": "Not Started",
   "尚未开放": "Not available yet",
-  "正在等待手机": "Waiting for phone",
+  "正在等待 App": "Waiting for app",
   "等待确认": "Waiting for approval",
   "已连接": "Connected",
   "无法连接": "Unable to connect",
@@ -16,20 +16,20 @@ const phoneRemote = {
   "连接失败": "Connection failed",
   "显示二维码": "Show QR Code",
   "无线麦 SayAll 移动端": "SayAll Mobile",
-  "无线麦 SayAll iOS App": "SayAll iOS App",
-  "开启连接后，打开无线麦 SayAll 会优先自动连接，无需扫码。":
-    "Once connected, SayAll opens and connects automatically. No scanning needed.",
-  "打开 App Store": "Open App Store",
-  "已复制": "Copied",
-  "复制链接": "Copy Link",
-  "iPhone 连接二维码": "iPhone connection QR code",
-  "备用方式：使用 iOS App 扫码连接": "Alternative: scan with the iOS app",
-  "打开 iOS App 会优先自动连接，无需扫码。如果未找到这台电脑，可在 App 的电脑页面点按“扫描二维码”。":
-    "The iOS app connects automatically without scanning. If this computer does not appear, open the computer page in the app and tap Scan QR Code.",
-  "打开 iOS App 会优先自动连接，无需扫码。如果未找到这台 Windows 电脑，可在 App 的设置页面点按“扫描 Windows SayAll App”。":
-    "The iOS app connects automatically without scanning. If this Windows computer does not appear, open Settings in the app and tap Scan Windows SayAll App.",
-  "二维码短时有效并会自动更新；停止等待或重新开启后，需要扫描新的二维码。":
-    "The QR code is short-lived and refreshes automatically. After you stop waiting or start again, scan the new code.",
+  "无线麦 SayAll App": "SayAll App",
+  "下载 iOS 或 Android App": "Download iOS or Android App",
+  "开启连接后，iOS App 会自动查找这台 Windows 电脑。":
+    "After connections are enabled, the iOS app finds this Windows computer automatically.",
+  "Android App 可在“电脑”页选择这台 Windows 电脑。":
+    "In the Android app, choose this Windows computer on the Computers page.",
+  "找不到时，再扫描二维码连接手机 App。":
+    "If it is not found, scan the QR code to connect the phone app.",
+  "手机 App 连接二维码": "App connection QR code",
+  "用无线麦 SayAll App 连接这台 Windows 电脑": "Connect the SayAll app to this Windows computer",
+  "此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时，再扫描二维码连接手机 App。":
+    "This QR code is only for connecting to this Windows computer. The iOS app finds this Windows computer automatically; if it is not found, scan the QR code to connect the phone app.",
+  "手机 App 连接二维码短时有效，自动更新。":
+    "The app connection QR code expires quickly and refreshes automatically.",
   "无线麦 SayAll 微信小程序": "SayAll WeChat Mini Program",
   "微信扫码即可连接，手机和这台电脑可使用不同网络。":
     "Scan with WeChat. The phone and this computer can use different networks.",
@@ -82,8 +82,8 @@ const phoneRemote = {
   "{count} 台受信任设备": "{count} trusted devices",
   "清除受信任设备": "Clear Trusted Devices",
   "允许“{device}”连接？": "Allow “{device}” to connect?",
-  "这台手机会代替遥控器发送按键和麦克风声音。请确认手机屏幕上的校验码与下方一致。":
-    "This phone will send button presses and microphone audio in place of the remote. Confirm that the verification code on the phone matches the code below.",
+  "这台手机将连接无线麦 SayAll，代替实体遥控器发送按键。App 支持语音时，也可以发送麦克风声音。请确认手机屏幕上的校验码与下方一致。":
+    "This phone will connect to SayAll and send button presses in place of the physical remote. Apps that support voice can also send microphone audio. Confirm that the verification code on the phone matches the code below.",
   "校验码": "Verification code",
   "校验码 {code}": "Verification code {code}",
   "只允许你认识的设备。允许后，下次连接不再弹出确认。":
@@ -147,10 +147,6 @@ const phoneRemote = {
   "查看": "View",
   "查看说明": "View Details",
   "重新连接": "Reconnect",
-  "手机麦克风已就绪，按住手机上的麦克风键即可说话":
-    "Phone microphone is ready. Hold the microphone button on your phone to talk.",
-  "手机麦克风暂时不可用，请重新安装无线麦。":
-    "The phone microphone is unavailable. Please reinstall SayAll.",
 };
 
 export default phoneRemote;

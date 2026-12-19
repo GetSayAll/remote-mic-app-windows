@@ -100,7 +100,6 @@ export default {
     "Typeless itself only supports “tap once to start, tap again to stop”. SayAll sends two Right Alt taps for you; first change Typeless's Voice Input to Right Alt. With the remote, just press and hold to talk.",
   "流式显示，智能整理，不占用输入法":
     "Shows text live, organizes speech intelligently, does not replace your input method",
-  "其他工具": "Other App",
   "语音输入工具": "Voice Input Tool",
   "语音输入": "Voice Input",
   "开口即文字：按住说，松开停，让表达快一步":
