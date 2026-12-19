@@ -40,6 +40,6 @@
     - 工具卡副标题恢复原口径：Vokie「流式显示，智能整理，不占用输入法」、Typeless「遥控器按住说话，移动端支持点按」。
     - 验证：本机 TSF 列表实测由 5 项收敛为 2 项（微信输入法、豆包输入法），与 Windows 设置及 Win+Space 一致；已删除目标配置调用 `begin_voice_session` 返回 0 且活动输入法不变；`pnpm test` 63 文件 911 passed、`pnpm build` 通过；`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 均通过。
     - 2.0.0 私有注入包 `D:\SayAll\build\2.0.0-combo-key-ime-sync-20261219\`（build `a8e3f4e3`，SHA-256 `ca5422a8c50bcd432e32a35b3cec6c7770d2fceaf58fd60cdc442ad6f2f6a2c0`）已静默安装到 `D:\Apps\SayAll`（exit=0）并启动；日志 `ver=2.0.0 build=a8e3f4e30d49`、`ime_auto_switch feature=list ... count=2 changed=true`、`service_inject result=attached`，PrintWindow 截图确认副标题已恢复、自动切换输入法卡片目标显示微信输入法。
-    - 真实输入法本地增删的连续同步动作仍需用户在 Windows 设置里增删输入法时端到端确认（本机未改动用户输入法配置）。
+    - 2026-12-19 实机验证（应用运行中临时向当前用户语言列表添加微软五笔再删除，验证后恢复原 2 项）：添加于 05:31:36.798Z，应用在 05:31:37.622Z 记录 `action=sync count=3 changed=true`（约 0.8 秒）；删除于 05:31:39.952Z，应用在 05:31:40.624Z 记录 `action=sync count=2 changed=true`（约 0.7 秒）。二次复测同样得到 05:32:12.611Z count=3 与 05:32:16.426Z count=2；最终 Windows 输入法列表已恢复为微信输入法、豆包输入法两项。
   - 真实输入法同快捷键冲突仍属第三方全局快捷键行为；界面提示已加，需用户给不同输入法错开快捷键。
 - 隐私检查：未记录个人路径、设备身份、语音内容或凭据。
