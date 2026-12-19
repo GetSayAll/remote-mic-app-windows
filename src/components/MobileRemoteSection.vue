@@ -350,7 +350,7 @@ async function startWeb(): Promise<void> {
     if (web.value.state === "idle") {
       actionError.value = t("操作没有完成，请稍后重试");
     }
-    // 建会话在网络劣化时会重试并随后拉取小程序码，最坏可达约 36 秒；这里只做兜底。
+    // 建会话在网络劣化时会重试并随后拉取小程序码，耗时可能超过 30 秒；45 秒只做兜底。
   }, 45000);
   busy.value = "start";
   actionError.value = "";
