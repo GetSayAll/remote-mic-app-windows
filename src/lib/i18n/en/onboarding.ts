@@ -421,8 +421,8 @@ export default {
   "修复完成，需要重新打开无线麦": "Repair finished. Reopen SayAll",
   "请退出无线麦 SayAll 后重新打开，按键和语音就会恢复。":
     "Quit SayAll and open it again; the buttons and voice will work.",
-  "修复没有完成，请重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。":
-    "Repair did not finish. Download and run the SayAll installer again, or select Repair later to retry.",
+  "修复没有完成，请到官网 sayall.app 重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。":
+    "Repair did not finish. Download and run the SayAll installer again from sayall.app, or select Repair later to retry.",
 
   // ---- 首次安装/升级的联合准备提示（2026-12-10）----
   "先把语音和按键一起准备好": "Get voice and buttons ready together",

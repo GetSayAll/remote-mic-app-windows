@@ -189,6 +189,10 @@ fn same_path(left: &Path, right: &Path) -> bool {
 impl RepairPlan {
     pub fn is_present(&self) -> bool {
         self.script.is_file()
+            && self
+                .script
+                .with_file_name("verify-driver-package.ps1")
+                .is_file()
             && self.relay_allow.is_file()
             && self.payload_dir.join("PhoneHidBroker.exe").is_file()
     }
@@ -525,6 +529,36 @@ mod tests {
         let args = custom_plan.script_arguments();
         assert!(args.contains("-SourceDir \"D:\\Apps\\SayAll\\phone-service\\payload\""));
         assert!(args.contains("-ServiceDir \"D:\\Apps\\SayAll\\service\""));
+    }
+
+    #[test]
+    fn repair_plan_requires_script_verify_payload_and_exe() {
+        let root =
+            std::env::temp_dir().join(format!("sayall-phone-service-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("phone-service").join("payload")).unwrap();
+        let exe = app.join("sayall-windows-app.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let plan = build_repair_plan(&exe, Path::new(r"C:\Program Files\无线麦 SayAll"));
+        assert!(!plan.is_present());
+        std::fs::write(app.join("phone-service").join("install-service.ps1"), b"x").unwrap();
+        assert!(!plan.is_present());
+        std::fs::write(
+            app.join("phone-service").join("verify-driver-package.ps1"),
+            b"x",
+        )
+        .unwrap();
+        assert!(!plan.is_present());
+        std::fs::write(
+            app.join("phone-service")
+                .join("payload")
+                .join("PhoneHidBroker.exe"),
+            b"x",
+        )
+        .unwrap();
+        assert!(plan.is_present());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

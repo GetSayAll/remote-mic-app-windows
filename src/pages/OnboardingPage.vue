@@ -380,7 +380,7 @@ async function repairSetupPhoneService(): Promise<void> {
         detail: "restart",
       });
     } else {
-      setupFeedback.value = t("修复没有完成，请重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
+      setupFeedback.value = t("修复没有完成，请到官网 sayall.app 重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
       reportStepAction(step.value, "repair_phone_service", "failed", {
         elapsedMs: actionElapsed(started),
         detail: "failed",
@@ -389,7 +389,7 @@ async function repairSetupPhoneService(): Promise<void> {
   } catch (error) {
     logRawError("repair_phone_service", error);
     await refreshSetupRequirements();
-    setupFeedback.value = t("修复没有完成，请重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
+    setupFeedback.value = t("修复没有完成，请到官网 sayall.app 重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
     reportStepAction(step.value, "repair_phone_service", "failed", {
       elapsedMs: actionElapsed(started),
       detail: "error",

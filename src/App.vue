@@ -534,7 +534,7 @@ async function repairPhoneServiceFromBanner(): Promise<void> {
         elapsedMs,
       });
     } else {
-      rebootBannerFeedback.value = t("修复没有完成，请重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
+      rebootBannerFeedback.value = t("修复没有完成，请到官网 sayall.app 重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
       reportFrontendEvent({
         event: "setup_banner",
         phase: "completed",
@@ -545,7 +545,7 @@ async function repairPhoneServiceFromBanner(): Promise<void> {
     }
   } catch {
     await refreshSetupRequirements();
-    rebootBannerFeedback.value = t("修复没有完成，请重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
+    rebootBannerFeedback.value = t("修复没有完成，请到官网 sayall.app 重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
     reportFrontendEvent({
       event: "setup_banner",
       phase: "completed",
