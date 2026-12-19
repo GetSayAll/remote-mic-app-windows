@@ -61,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   setOtherVoiceHotkey: vi.fn(),
   getRc003TaskStatus: vi.fn(),
   getSetupRequirements: vi.fn(),
+  repairPhoneService: vi.fn(),
   getRc003BridgeSnapshot: vi.fn(),
   getCaptureSupport: vi.fn(),
   enableRc003Capture: vi.fn(),
@@ -117,6 +118,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
     getRc003TaskStatus: mocks.getRc003TaskStatus,
     getSetupRequirements: mocks.getSetupRequirements,
+    repairPhoneService: mocks.repairPhoneService,
     getRc003BridgeSnapshot: mocks.getRc003BridgeSnapshot,
     getCaptureSupport: mocks.getCaptureSupport,
     enableRc003Capture: mocks.enableRc003Capture,
@@ -321,6 +323,7 @@ function resetWizardMocks(): void {
       vbCableServiceInstalled: true,
       vbCableEndpointPresent: true,
     });
+    mocks.repairPhoneService.mockReset();
     mocks.getRc003BridgeSnapshot.mockReset();
     mocks.getCaptureSupport.mockReset();
     mocks.enableRc003Capture.mockReset();
@@ -548,6 +551,106 @@ describe("Onboarding wizard shell", () => {
     await wrapper.find(".setup-notice-action").trigger("click");
     await flushPromises();
     expect(mocks.openVbCableDownloadPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("按键和语音后台部署失败：顶部提示修复，点修复调用提权脚本并刷新状态", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: true,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: true,
+      phoneServiceRepairRequired: true,
+    });
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: true,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: true,
+      phoneServiceRepairRequired: false,
+    });
+    mocks.repairPhoneService.mockResolvedValue({
+      ok: true,
+      cancelled: false,
+      exitCode: 0,
+      repairRequired: false,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+    const notice = wrapper.find(".setup-notice");
+    expect(notice.text()).toContain("按键和语音还没有安装好");
+    expect(notice.find(".setup-notice-action").text()).toContain("修复");
+    await notice.find(".setup-notice-action").trigger("click");
+    await flushPromises();
+    expect(mocks.repairPhoneService).toHaveBeenCalledTimes(1);
+    expect(mocks.openVbCableDownloadPage).not.toHaveBeenCalled();
+    expect(wrapper.find(".setup-notice-feedback").text()).toContain("修复完成，按键和语音已恢复。");
+    expect(wrapper.find(".setup-notice").text()).toContain("遥控器按键需要重启一次");
+  });
+
+  it("取消管理员确认：提示仍需要修复", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
+    mocks.getSetupRequirements.mockResolvedValue({
+      rebootRequired: true,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: true,
+      phoneServiceRepairRequired: true,
+    });
+    mocks.repairPhoneService.mockResolvedValue({
+      ok: false,
+      cancelled: true,
+      exitCode: null,
+      repairRequired: true,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+    await wrapper.find(".setup-notice-action").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".setup-notice-feedback").text()).toContain("已取消管理员确认");
+    expect(wrapper.find(".setup-notice").text()).toContain("按键和语音还没有安装好");
+  });
+
+  it("修复失败：提示去官网重新下载安装包", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
+    mocks.getSetupRequirements.mockResolvedValue({
+      rebootRequired: true,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: true,
+      phoneServiceRepairRequired: true,
+    });
+    mocks.repairPhoneService.mockResolvedValue({
+      ok: false,
+      cancelled: false,
+      exitCode: 1,
+      repairRequired: true,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+    await wrapper.find(".setup-notice-action").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".setup-notice-feedback").text()).toContain("sayall.app");
+    expect(wrapper.find(".setup-notice").text()).toContain("按键和语音还没有安装好");
+  });
+
+  it("修复成功但需重开应用：提示重新打开无线麦", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
+    mocks.getSetupRequirements.mockResolvedValue({
+      rebootRequired: true,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: true,
+      phoneServiceRepairRequired: true,
+    });
+    mocks.repairPhoneService.mockResolvedValue({
+      ok: true,
+      cancelled: false,
+      exitCode: 0,
+      repairRequired: false,
+      restartRequired: true,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+    await wrapper.find(".setup-notice-action").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".setup-notice").text()).toContain("需要重新打开无线麦");
+    expect(wrapper.find(".setup-notice").text()).not.toContain("按键和语音还没有安装好");
   });
 
   it("advances from welcome to remote and persists the new step", async () => {

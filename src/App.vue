@@ -30,7 +30,8 @@ import {
 } from "./lib/bridge";
 import { prepareMailtoBackdrop, restoreMailtoBackdrop } from "./lib/mailto-dialog";
 import { profileAccountLabel } from "./lib/profile";
-import { buildSetupNotice } from "./lib/setup-readiness";
+import { buildRepairRestartNotice, buildSetupNotice } from "./lib/setup-readiness";
+import { runSetupRepair } from "./lib/setup-repair";
 import { reasonToken, reportFrontendEvent } from "./lib/frontend-diagnostics";
 import { readOnboardingStateWithRetry } from "./lib/onboarding-startup";
 import {
@@ -405,10 +406,14 @@ function closeUpdateCompletedDialog(): void {
 const setupRequirements = ref<SetupRequirements | null>(null);
 const rebootBannerFeedback = ref("");
 const openingRebootBannerPage = ref(false);
+const repairingPhoneService = ref(false);
 let setupRefreshGeneration = 0;
 
+const repairRestartPending = ref(false);
 const rebootBannerNotice = computed(() =>
-  buildSetupNotice(setupRequirements.value, "main"),
+  repairRestartPending.value
+    ? buildRepairRestartNotice()
+    : buildSetupNotice(setupRequirements.value, "main"),
 );
 const rebootBannerVisible = computed(
   () =>
@@ -453,8 +458,14 @@ watch(rebootBannerEl, (el) => {
 });
 
 function handleSetupWindowFocus(): void {
-  // 没有待重启的按键配置时，主界面不需要再枚举音频端点。
-  if (setupRequirements.value && !setupRequirements.value.rebootRequired) return;
+  // 没有待重启/待修复时，主界面不需要再枚举音频端点。
+  if (
+    setupRequirements.value &&
+    !setupRequirements.value.rebootRequired &&
+    !setupRequirements.value.phoneServiceRepairRequired
+  ) {
+    return;
+  }
   void refreshSetupRequirements();
 }
 
@@ -481,6 +492,76 @@ async function openRebootBannerDownload(): Promise<void> {
     rebootBannerFeedback.value = t("无法打开下载页，请重试。");
   } finally {
     openingRebootBannerPage.value = false;
+  }
+}
+
+/** 顶部提示里的「修复」：提权运行随包部署脚本，然后刷新横幅状态。 */
+async function repairPhoneServiceFromBanner(): Promise<void> {
+  if (repairingPhoneService.value) return;
+  repairingPhoneService.value = true;
+  rebootBannerFeedback.value = "";
+  const started = performance.now();
+  try {
+    const outcome = await runSetupRepair();
+    await refreshSetupRequirements();
+    const elapsedMs = Math.max(0, Math.round(performance.now() - started));
+    if (outcome === "cancelled") {
+      rebootBannerFeedback.value = t("已取消管理员确认，按键和语音还没有修好。可以再点一次「修复」。");
+      reportFrontendEvent({
+        event: "setup_banner",
+        phase: "completed",
+        result: "failed",
+        reason: "repair_phone_service_cancelled",
+        elapsedMs,
+      });
+    } else if (outcome === "ok") {
+      rebootBannerFeedback.value = t("修复完成，按键和语音已恢复。");
+      reportFrontendEvent({
+        event: "setup_banner",
+        phase: "completed",
+        result: "passed",
+        reason: "repair_phone_service",
+        elapsedMs,
+      });
+    } else if (outcome === "restart") {
+      repairRestartPending.value = true;
+      rebootBannerFeedback.value = "";
+      reportFrontendEvent({
+        event: "setup_banner",
+        phase: "completed",
+        result: "passed",
+        reason: "repair_phone_service_restart",
+        elapsedMs,
+      });
+    } else {
+      rebootBannerFeedback.value = t("修复没有完成，请到官网 sayall.app 重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
+      reportFrontendEvent({
+        event: "setup_banner",
+        phase: "completed",
+        result: "failed",
+        reason: "repair_phone_service_failed",
+        elapsedMs,
+      });
+    }
+  } catch {
+    await refreshSetupRequirements();
+    rebootBannerFeedback.value = t("修复没有完成，请到官网 sayall.app 重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。");
+    reportFrontendEvent({
+      event: "setup_banner",
+      phase: "completed",
+      result: "failed",
+      reason: "repair_phone_service_error",
+    });
+  } finally {
+    repairingPhoneService.value = false;
+  }
+}
+
+async function handleRebootBannerAction(): Promise<void> {
+  if (rebootBannerNotice.value?.kind === "service-repair") {
+    await repairPhoneServiceFromBanner();
+  } else {
+    await openRebootBannerDownload();
   }
 }
 
@@ -770,10 +851,16 @@ onUnmounted(() => {
         v-if="rebootBannerNotice.actionLabel"
         class="reboot-banner-action"
         type="button"
-        :disabled="openingRebootBannerPage"
-        @click="openRebootBannerDownload"
+        :disabled="openingRebootBannerPage || repairingPhoneService"
+        @click="handleRebootBannerAction"
       >
-        {{ openingRebootBannerPage ? t("正在打开…") : t(rebootBannerNotice.actionLabel) }}
+        {{
+          repairingPhoneService
+            ? t("正在修复…")
+            : openingRebootBannerPage
+              ? t("正在打开…")
+              : t(rebootBannerNotice.actionLabel)
+        }}
       </button>
     </section>
     <OnboardingPage
