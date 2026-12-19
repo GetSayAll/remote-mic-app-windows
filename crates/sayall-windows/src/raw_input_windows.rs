@@ -652,6 +652,11 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
                 let paths = &scan.paths;
                 if let Ok(found) = select_single_device_path(paths) {
                     context.selected_path = normalize_device_path(&found);
+                    // 绑定成功即在位：与 `set_listener_active(true)` / 审计的
+                    // `binding_present` 保持同一事实（2026-12-20：此前到达不置
+                    // 这一位，后续审计缺失分支会提前 return，把 listener_active
+                    // 永远留在 true）。
+                    context.binding_present = true;
                     let mut state = context.snapshot.lock().unwrap();
                     state.phase = RawInputPhase::Ready;
                     state.matched_device_count = paths.len() as u32;
@@ -680,6 +685,7 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
         } else if event == GIDC_REMOVAL {
             if device_path == context.selected_path {
                 context.selected_path.clear();
+                context.binding_present = false;
                 let mut state = context.snapshot.lock().unwrap();
                 state.phase = RawInputPhase::Awaiting;
                 state.last_error = Some(
@@ -744,6 +750,8 @@ fn audit_binding() {
                     paths.len()
                 ));
             }
+            // 仍绑定 = 归因来源在位：幂等同步，修复任何漏关/漏开。
+            key_gate::set_listener_active(true);
             return;
         }
         // 绑定已失效（或从未建立）：按当前枚举结果决定重绑还是转入等待。
@@ -801,6 +809,10 @@ fn audit_binding() {
                     state.last_error = Some(AWAITING_DEVICE_MESSAGE.to_owned());
                     state.stale_remote_event_count
                 };
+                // 设备缺失：无论 binding_present 此前是否已为 false，都要把
+                // listener_active 同步为 false（2026-12-20：提前 return 会把它
+                // 留在上一轮到达的 true，让「HID 在位」状态失真）。
+                key_gate::set_listener_active(false);
                 if !context.binding_present {
                     // 已经处于等待态：状态已对齐，不重复处理、不重复写日志。
                     return;
@@ -809,7 +821,6 @@ fn audit_binding() {
                 context.selected_path.clear();
                 // 接口消失：让引擎释放按住状态，避免留下永远等不到配对的按下边沿。
                 let _ = context.engine.send(EngineMessage::DeviceRemoved);
-                key_gate::set_listener_active(false);
                 // 带上陈旧报文计数：这是判断"按键失效是接口消失还是报文被路径过滤
                 // 丢弃"的关键数字（2026-09-18）。不打印丢失路径（LOGGING.md 隐私红线）。
                 crate::ble::gatt_note(format!(
@@ -822,6 +833,7 @@ fn audit_binding() {
                 // 换绑会让按住中的按键丢失释放边沿（粘键），代价高于等下一次审计。
                 if context.binding_present {
                     context.binding_present = false;
+                    key_gate::set_listener_active(false);
                     let stale_remote_event_count =
                         context.snapshot.lock().unwrap().stale_remote_event_count;
                     crate::ble::gatt_note(format!(
