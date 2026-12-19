@@ -109,6 +109,13 @@ pub fn begin_voice_session() -> u64 {
         let started = std::time::Instant::now();
         let outcome = windows_impl::run_sta(move || windows_impl::switch_to(target));
         match outcome {
+            Ok(windows_impl::SwitchOutcome::Unavailable) => {
+                note(
+                    "ime_auto_switch action=begin outcome=skipped reason=target_unavailable"
+                        .to_owned(),
+                );
+                0
+            }
             Ok(windows_impl::SwitchOutcome::AlreadyActive) => {
                 note(format!(
                     "ime_auto_switch action=begin outcome=already_active restore={} elapsed_ms={}",
@@ -210,7 +217,8 @@ mod windows_impl {
     use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
     use windows::Win32::UI::TextServices::{
         ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD,
-        TF_INPUTPROCESSORPROFILE, TF_IPPMF_FORSESSION, TF_PROFILETYPE_INPUTPROCESSOR,
+        TF_INPUTPROCESSORPROFILE, TF_IPPMF_FORSESSION, TF_IPP_FLAG_ENABLED,
+        TF_PROFILETYPE_INPUTPROCESSOR, TF_PROFILETYPE_KEYBOARDLAYOUT,
     };
 
     const CLSID_TF_INPUT_PROCESSOR_PROFILES: GUID =
@@ -229,6 +237,7 @@ mod windows_impl {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum SwitchOutcome {
+        Unavailable,
         AlreadyActive,
         Switched { previous: Option<ProfileKey> },
     }
@@ -386,6 +395,9 @@ mod windows_impl {
 
     pub(super) fn switch_to(target: ProfileKey) -> Result<SwitchOutcome, String> {
         let manager = manager()?;
+        if !profile_available(&manager, target) {
+            return Ok(SwitchOutcome::Unavailable);
+        }
         let previous = active_profile(&manager);
         if previous.as_ref().map(key_from_profile) == Some(target) {
             return Ok(SwitchOutcome::AlreadyActive);
@@ -395,6 +407,41 @@ mod windows_impl {
         Ok(SwitchOutcome::Switched {
             previous: previous.as_ref().map(key_from_profile),
         })
+    }
+
+    fn profile_is_selectable(profile: &TF_INPUTPROCESSORPROFILE) -> bool {
+        profile.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR
+            && profile.langid != 0
+            && (profile.dwFlags & TF_IPP_FLAG_ENABLED) != 0
+            && profile.clsid != ZERO_GUID
+            && profile.guidProfile != ZERO_GUID
+    }
+
+    fn profile_available(manager: &ITfInputProcessorProfileMgr, target: ProfileKey) -> bool {
+        let Ok(enumerator) = (unsafe { manager.EnumProfiles(target.langid) }) else {
+            return false;
+        };
+        let mut batch = [TF_INPUTPROCESSORPROFILE::default(); 16];
+        let mut scanned = 0usize;
+        loop {
+            let mut fetched: u32 = 0;
+            if unsafe { enumerator.Next(&mut batch, &mut fetched) }.is_err() || fetched == 0 {
+                break;
+            }
+            for profile in &batch[..fetched as usize] {
+                scanned += 1;
+                if profile_is_selectable(profile)
+                    && profile.langid == target.langid
+                    && key_from_profile(profile) == target
+                {
+                    return true;
+                }
+            }
+            if (fetched as usize) < batch.len() || scanned >= MAX_SCANNED_PROFILES {
+                break;
+            }
+        }
+        false
     }
 
     fn description(
@@ -426,7 +473,6 @@ mod windows_impl {
     }
 
     fn list_inner() -> Result<InputMethodList, String> {
-        use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutList;
         let manager = manager()?;
         let profiles: ITfInputProcessorProfiles = unsafe {
             CoCreateInstance(
@@ -438,62 +484,37 @@ mod windows_impl {
         };
         let active = active_profile(&manager);
         let active_id = active.as_ref().map(|p| profile_id(key_from_profile(p)));
-        // 只枚举系统已安装键盘布局对应的语言（EnumProfiles(0) 会把未安装语言的
-        // 系统内置 TIP 全列出来）；再补当前活动配置语言并回落 zh-CN。
-        let mut langids = std::collections::BTreeSet::new();
-        unsafe {
-            let mut layouts = [HKL::default(); 32];
-            let count = GetKeyboardLayoutList(Some(&mut layouts)).max(0) as usize;
-            for hkl in &layouts[..count.min(layouts.len())] {
-                let value = hkl.0 as usize;
-                let langid = (value & 0xFFFF) as u16;
-                if langid != 0 {
-                    langids.insert(langid);
-                }
-            }
-        }
-        if let Some(profile) = &active {
-            langids.insert(profile.langid);
-        }
-        if langids.is_empty() {
-            langids.insert(0x0804);
-        }
+        // EnumProfiles(0) 会列出所有注册过的 TIP（包括已从 Windows 设置里删除、
+        // 仅残留注册项的输入法）；只保留当前用户启用中的键盘输入法，且排除
+        // 触控更正等 langid=0 的系统 TIP，确保与「设置 → 语言和区域」实时一致。
         let mut methods = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for langid in langids {
-            let Ok(enumerator) = (unsafe { manager.EnumProfiles(langid) }) else {
-                continue;
-            };
-            let mut batch = [TF_INPUTPROCESSORPROFILE::default(); 16];
+        let enumerator = unsafe { manager.EnumProfiles(0) }
+            .map_err(|error| format!("枚举输入法失败：{error}"))?;
+        let mut batch = [TF_INPUTPROCESSORPROFILE::default(); 16];
+        let mut scanned = 0usize;
+        loop {
             let mut fetched: u32 = 0;
-            let mut scanned = 0usize;
-            loop {
-                let next = unsafe { enumerator.Next(&mut batch, &mut fetched) };
-                if next.is_err() || fetched == 0 {
-                    break;
+            if unsafe { enumerator.Next(&mut batch, &mut fetched) }.is_err() || fetched == 0 {
+                break;
+            }
+            for profile in &batch[..fetched as usize] {
+                scanned += 1;
+                if !profile_is_selectable(profile) {
+                    continue;
                 }
-                for profile in &batch[..fetched as usize] {
-                    scanned += 1;
-                    if profile.dwProfileType != TF_PROFILETYPE_INPUTPROCESSOR
-                        || profile.langid != langid
-                        || profile.clsid == ZERO_GUID
-                        || profile.guidProfile == ZERO_GUID
-                    {
-                        continue;
-                    }
-                    let key = key_from_profile(profile);
-                    let id = profile_id(key);
-                    if !seen.insert(id.clone()) {
-                        continue;
-                    }
-                    let Some(name) = description(&profiles, profile) else {
-                        continue;
-                    };
-                    methods.push(InputMethodOption { id, name });
+                let key = key_from_profile(profile);
+                let id = profile_id(key);
+                if !seen.insert(id.clone()) {
+                    continue;
                 }
-                if (fetched as usize) < batch.len() || scanned >= MAX_SCANNED_PROFILES {
-                    break;
-                }
+                let Some(name) = description(&profiles, profile) else {
+                    continue;
+                };
+                methods.push(InputMethodOption { id, name });
+            }
+            if (fetched as usize) < batch.len() || scanned >= MAX_SCANNED_PROFILES {
+                break;
             }
         }
         methods.sort_by(|left, right| {
@@ -522,6 +543,35 @@ mod windows_impl {
                 "0804:00000000000000000000000000000000:00000000000000000000000000000000"
             )
             .is_none());
+        }
+
+        #[test]
+        fn selectable_profiles_require_enabled_input_processor() {
+            let base = TF_INPUTPROCESSORPROFILE {
+                dwProfileType: TF_PROFILETYPE_INPUTPROCESSOR,
+                langid: 0x0804,
+                clsid: GUID::from_u128(1),
+                guidProfile: GUID::from_u128(2),
+                dwFlags: TF_IPP_FLAG_ENABLED,
+                ..Default::default()
+            };
+            assert!(profile_is_selectable(&base));
+
+            let mut disabled = base;
+            disabled.dwFlags = 0;
+            assert!(!profile_is_selectable(&disabled));
+
+            let mut active_only = base;
+            active_only.dwFlags = 1;
+            assert!(!profile_is_selectable(&active_only));
+
+            let mut touch = base;
+            touch.langid = 0;
+            assert!(!profile_is_selectable(&touch));
+
+            let mut layout = base;
+            layout.dwProfileType = TF_PROFILETYPE_KEYBOARDLAYOUT;
+            assert!(!profile_is_selectable(&layout));
         }
     }
 }

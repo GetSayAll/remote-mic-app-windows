@@ -158,8 +158,8 @@ const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
 
 const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
   { id: "other", name: "语音输入工具", note: "按住发送；沿用当前语音键" },
-  { id: "vokie", name: "Vokie", note: "流式显示" },
-  { id: "typeless", name: "Typeless", note: "固定触发；支持翻译和问答" },
+  { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
+  { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
 ];
 
 const CAPTURE_MODIFIER_KEYS: ReadonlySet<KeyCode> = new Set<KeyCode>([
@@ -283,6 +283,9 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
     }
   } finally {
     applyingTool.value = null;
+  }
+  if (tool === "other") {
+    void refreshInputMethodListFromSystem();
   }
   // Vokie / Typeless：每次选中都重查安装与运行状态（用户可能刚装好就回来选）。
   if (tool === "vokie" || tool === "typeless") {
@@ -899,6 +902,57 @@ async function initializeShortcutSettings(): Promise<void> {
   void restoreVoiceInputTool(derived).catch(() => undefined);
 }
 
+const INPUT_METHOD_SYNC_INTERVAL_MS = 1000;
+let inputMethodSyncTimer: number | null = null;
+let inputMethodListRequestId = 0;
+let inputMethodListRefreshing = false;
+
+function sameInputMethodList(
+  left: VoiceInputMethodOption[],
+  right: VoiceInputMethodOption[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((method, index) => method.id === right[index].id && method.name === right[index].name)
+  );
+}
+
+async function refreshInputMethodListFromSystem(): Promise<void> {
+  if (unmounted || inputMethodListRefreshing || autoSwitchBusy.value) return;
+  inputMethodListRefreshing = true;
+  const requestId = ++inputMethodListRequestId;
+  try {
+    const list = await listVoiceInputMethods({ quiet: true });
+    if (unmounted || requestId !== inputMethodListRequestId) return;
+    if (!sameInputMethodList(autoSwitchInputMethods.value, list.methods)) {
+      autoSwitchInputMethods.value = list.methods;
+    }
+    if (autoSwitchActiveId.value !== list.activeId) {
+      autoSwitchActiveId.value = list.activeId;
+    }
+  } catch (error) {
+    if (!unmounted && requestId === inputMethodListRequestId) {
+      console.warn("[voice-input] input_method_list_sync", error);
+    }
+  } finally {
+    if (requestId === inputMethodListRequestId) {
+      inputMethodListRefreshing = false;
+    }
+  }
+}
+
+function syncInputMethodListOnFocus(): void {
+  if (voiceInputTool.value === "other") {
+    void refreshInputMethodListFromSystem();
+  }
+}
+
+function syncInputMethodListOnVisibility(): void {
+  if (!document.hidden && voiceInputTool.value === "other") {
+    void refreshInputMethodListFromSystem();
+  }
+}
+
 const autoSwitchTargetMissing = computed(
   () =>
     Boolean(autoSwitchTargetId.value) &&
@@ -992,6 +1046,13 @@ function dismissVoiceAudioDegradedNote(): void {
 
 onMounted(async () => {
   window.addEventListener("blur", handleVoiceCaptureBlur);
+  window.addEventListener("focus", syncInputMethodListOnFocus);
+  document.addEventListener("visibilitychange", syncInputMethodListOnVisibility);
+  inputMethodSyncTimer = window.setInterval(() => {
+    if (!document.hidden && voiceInputTool.value === "other") {
+      void refreshInputMethodListFromSystem();
+    }
+  }, INPUT_METHOD_SYNC_INTERVAL_MS);
   void initializeShortcutSettings();
   void refreshInputMethodSettings();
   void refreshVokieInstallation();
@@ -1008,6 +1069,11 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unmounted = true;
+  inputMethodListRequestId += 1;
+  if (inputMethodSyncTimer !== null) window.clearInterval(inputMethodSyncTimer);
+  inputMethodSyncTimer = null;
+  window.removeEventListener("focus", syncInputMethodListOnFocus);
+  document.removeEventListener("visibilitychange", syncInputMethodListOnVisibility);
   window.removeEventListener("blur", handleVoiceCaptureBlur);
   cancelVoiceCaptureSettle();
   if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);

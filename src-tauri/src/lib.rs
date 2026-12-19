@@ -4408,9 +4408,39 @@ async fn save_other_voice_shortcut(
     result
 }
 
+#[derive(PartialEq, Eq)]
+enum InputMethodListSnapshot {
+    Ok {
+        methods: Vec<(String, String)>,
+        active_id: Option<String>,
+    },
+    Err,
+}
+
+fn input_method_list_snapshot_slot() -> &'static std::sync::Mutex<Option<InputMethodListSnapshot>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<InputMethodListSnapshot>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn input_method_list_snapshot(
+    list: &sayall_windows::ime_switch::InputMethodList,
+) -> InputMethodListSnapshot {
+    InputMethodListSnapshot::Ok {
+        methods: list
+            .methods
+            .iter()
+            .map(|method| (method.id.clone(), method.name.clone()))
+            .collect(),
+        active_id: list.active_id.clone(),
+    }
+}
+
 /// 已安装输入法列表（自动切换输入法下拉框数据源）。
 #[tauri::command]
-async fn list_voice_input_methods() -> Result<sayall_windows::ime_switch::InputMethodList, String> {
+async fn list_voice_input_methods(
+    quiet: bool,
+) -> Result<sayall_windows::ime_switch::InputMethodList, String> {
     let started = std::time::Instant::now();
     let result =
         match tauri::async_runtime::spawn_blocking(sayall_windows::ime_switch::list_input_methods)
@@ -4419,17 +4449,32 @@ async fn list_voice_input_methods() -> Result<sayall_windows::ime_switch::InputM
             Ok(result) => result,
             Err(error) => Err(format!("读取输入法列表任务失败：{error}")),
         };
-    sayall_windows::gatt_note(match &result {
-        Ok(list) => format!(
-            "ime_auto_switch feature=list action=list phase=completed terminal_result=passed count={} elapsed_ms={}",
-            list.methods.len(),
-            started.elapsed().as_millis()
-        ),
-        Err(_) => format!(
-            "ime_auto_switch feature=list action=list phase=completed terminal_result=failed error_domain=tsf error_code=list_failed retryable=true elapsed_ms={}",
-            started.elapsed().as_millis()
-        ),
-    });
+    let current = match &result {
+        Ok(list) => input_method_list_snapshot(list),
+        Err(_) => InputMethodListSnapshot::Err,
+    };
+    let changed = {
+        let mut slot = input_method_list_snapshot_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let changed = slot.as_ref() != Some(&current);
+        *slot = Some(current);
+        changed
+    };
+    if !quiet || changed {
+        let action = if quiet { "sync" } else { "list" };
+        sayall_windows::gatt_note(match &result {
+            Ok(list) => format!(
+                "ime_auto_switch feature=list action={action} phase=completed terminal_result=passed count={} changed={changed} elapsed_ms={}",
+                list.methods.len(),
+                started.elapsed().as_millis()
+            ),
+            Err(_) => format!(
+                "ime_auto_switch feature=list action={action} phase=completed terminal_result=failed error_domain=tsf error_code=list_failed retryable=true changed={changed} elapsed_ms={}",
+                started.elapsed().as_millis()
+            ),
+        });
+    }
     result
 }
 

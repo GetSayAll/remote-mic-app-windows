@@ -272,8 +272,6 @@ export default {
   "语音输入结束后恢复原输入法": "Restore the previous input method after voice input",
   "照着做": "Follow these steps",
   "按住发送；沿用当前语音键": "Hold to send; uses the same voice trigger key",
-  "流式显示": "Live text",
-  "固定触发；支持翻译和问答": "Fixed trigger; supports translation and Q&A",
   "请在语音输入工具中设置与上方相同的语音键":
     "Set the same voice trigger key in Voice Input Tool as shown above",
   "一次性设置": "One-time setup",

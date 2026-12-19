@@ -730,6 +730,74 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
+  it("自动切换输入法：系统增删输入法时实时同步列表，失效目标标记不可用", async () => {
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: true,
+      targetId: "ime-wechat",
+      restore: false,
+    });
+    const wrapper = mount(VoiceInputPage, { props: { runtime } });
+    await flushPromises();
+    expect(wrapper.findAll(".voice-ime-select option").map((option) => option.text())).toEqual([
+      "请选择输入法",
+      "微信输入法",
+      "豆包输入法",
+    ]);
+
+    // 本地删除微信输入法，只剩豆包；窗口重新聚焦时立即同步。
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [{ id: "ime-doubao", name: "豆包输入法" }],
+      activeId: "ime-doubao",
+    });
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+    expect(wrapper.findAll(".voice-ime-select option").map((option) => option.text())).toEqual([
+      "请选择输入法",
+      "已保存的输入法（当前不可用）",
+      "豆包输入法",
+    ]);
+    expect(wrapper.find<HTMLSelectElement>(".voice-ime-select").element.value).toBe("ime-wechat");
+
+    // 本地再添加一个新输入法，页面恢复可见时同步进来。
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [
+        { id: "ime-doubao", name: "豆包输入法" },
+        { id: "ime-sogou", name: "搜狗拼音输入法" },
+      ],
+      activeId: "ime-sogou",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flushPromises();
+    expect(wrapper.findAll(".voice-ime-select option").map((option) => option.text())).toEqual([
+      "请选择输入法",
+      "已保存的输入法（当前不可用）",
+      "豆包输入法",
+      "搜狗拼音输入法",
+    ]);
+    wrapper.unmount();
+  });
+
+  it("自动切换输入法：页面打开期间定时同步本地输入法变化", async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = mount(VoiceInputPage, { props: { runtime } });
+      await flushPromises();
+      mocks.listVoiceInputMethods.mockResolvedValue({
+        methods: [{ id: "ime-doubao", name: "豆包输入法" }],
+        activeId: "ime-doubao",
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      await flushPromises();
+      expect(wrapper.findAll(".voice-ime-select option").map((option) => option.text())).toEqual([
+        "请选择输入法",
+        "豆包输入法",
+      ]);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("自动切换输入法保存失败时显示错误且不改写本地显示", async () => {
     mocks.setAutoSwitchInputMethod.mockRejectedValueOnce(new Error("保存失败"));
     const wrapper = mount(VoiceInputPage, { props: { runtime } });
@@ -750,6 +818,11 @@ describe("VB-CABLE first-launch guidance", () => {
 
     const order = wrapper.findAll(".tool-card strong").map((node) => node.text());
     expect(order).toEqual(["语音输入工具", "Vokie", "Typeless"]);
+    expect(wrapper.findAll(".tool-card small").map((node) => node.text())).toEqual([
+      "按住发送；沿用当前语音键",
+      "流式显示，智能整理，不占用输入法",
+      "遥控器按住说话，移动端支持点按",
+    ]);
     expect(selectedToolCard(wrapper)).toBe("语音输入工具");
     // 2026-12-05：该名称已停用，连接页不再出现任何相关开关或文案。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
@@ -777,7 +850,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const typelessCard = wrapper
       .findAll(".tool-card")
       .find((card) => card.text().includes("Typeless"))!;
-    expect(typelessCard.text()).toContain("固定触发；支持翻译和问答");
+    expect(typelessCard.text()).toContain("遥控器按住说话，移动端支持点按");
     await typelessCard.trigger("click");
     await flushPromises();
 

@@ -2381,11 +2381,15 @@ export interface AutoSwitchInputMethodConfig {
   restore: boolean;
 }
 
-export async function listVoiceInputMethods(): Promise<VoiceInputMethodList> {
+export async function listVoiceInputMethods(options?: {
+  quiet?: boolean;
+}): Promise<VoiceInputMethodList> {
   if (!isTauriRuntime()) {
     return { methods: [], activeId: null };
   }
-  return invoke<VoiceInputMethodList>("list_voice_input_methods");
+  return invoke<VoiceInputMethodList>("list_voice_input_methods", {
+    quiet: options?.quiet ?? false,
+  });
 }
 
 export async function getAutoSwitchInputMethod(): Promise<AutoSwitchInputMethodConfig> {
