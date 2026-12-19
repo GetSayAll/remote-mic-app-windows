@@ -32,4 +32,10 @@ describe("按键页结构与样式同步", () => {
     expect(styles).toContain("height: 82px");
     expect(styles).toContain("-webkit-line-clamp: 2");
   });
+
+  it("键位方案胶囊文案有视觉居中样式", () => {
+    expect(pageSource).toContain("scope-chip__label");
+    expect(styles).toContain(".scope-chip__label");
+    expect(styles).toContain("translateY(-0.5px)");
+  });
 });

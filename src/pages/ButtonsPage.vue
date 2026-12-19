@@ -2761,7 +2761,7 @@ onUnmounted(() => {
           :class="{ selected: profileScopeSelected === null }"
           @click="selectProfileScope(null)"
         >
-          {{ t("默认") }}
+          <span class="scope-chip__label">{{ t("默认") }}</span>
         </button>
         <button
           v-for="profile in profileScopeProfiles"
@@ -2772,7 +2772,7 @@ onUnmounted(() => {
           :title="profile.name"
           @click="selectProfileScope(profile.id)"
         >
-          {{ profile.name }}
+          <span class="scope-chip__label">{{ profile.name }}</span>
         </button>
       </div>
       <span

@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { SetupRequirements } from "./bridge";
 import { ENGLISH_TRANSLATIONS } from "./i18n";
-import { buildSetupNotice } from "./setup-readiness";
+import { buildRepairRestartNotice, buildSetupNotice } from "./setup-readiness";
 
 const base: SetupRequirements = {
   rebootRequired: false,
   vbCableServiceInstalled: false,
   vbCableEndpointPresent: false,
+  phoneServiceRepairRequired: false,
 };
 
 describe("setup readiness notices", () => {
@@ -74,6 +75,50 @@ describe("setup readiness notices", () => {
     expect(main?.actionLabel).toBe("打开官方下载页");
   });
 
+  it("按键/语音后台部署失败时优先提示修复，而不是让人重启", () => {
+    for (const surface of ["main", "onboarding"] as const) {
+      const notice = buildSetupNotice(
+        {
+          ...base,
+          rebootRequired: true,
+          vbCableServiceInstalled: true,
+          vbCableEndpointPresent: true,
+          phoneServiceRepairRequired: true,
+        },
+        surface,
+      );
+      expect(notice?.kind).toBe("service-repair");
+      expect(notice?.title).toBe("按键和语音还没有安装好");
+      expect(notice?.actionLabel).toBe("修复");
+      expect(notice?.body).toContain("不用重新下载安装包");
+      expect(notice?.body).not.toContain("重启");
+    }
+  });
+
+  it("修复完成后回落到普通待重启/无提示", () => {
+    expect(
+      buildSetupNotice(
+        {
+          ...base,
+          rebootRequired: true,
+          vbCableServiceInstalled: true,
+          vbCableEndpointPresent: true,
+        },
+        "main",
+      )?.kind,
+    ).toBe("reboot-only");
+    expect(
+      buildSetupNotice(
+        {
+          ...base,
+          vbCableServiceInstalled: true,
+          vbCableEndpointPresent: true,
+        },
+        "main",
+      ),
+    ).toBeNull();
+  });
+
   it("所有待重启提示都说明用开始菜单里的「重启」，不要选「关机」", () => {
     const notices = [
       buildSetupNotice({ ...base, rebootRequired: true }, "onboarding"),
@@ -108,6 +153,9 @@ describe("setup readiness notices", () => {
       ),
       buildSetupNotice(base, "onboarding"),
       buildSetupNotice({ ...base, vbCableServiceInstalled: true }, "onboarding"),
+      buildSetupNotice({ ...base, phoneServiceRepairRequired: true }, "main"),
+      buildSetupNotice({ ...base, phoneServiceRepairRequired: true }, "onboarding"),
+      buildRepairRestartNotice(),
     ];
     for (const notice of notices) {
       expect(notice).not.toBeNull();

@@ -82,7 +82,7 @@ function Stop-SayAllService {
         if ($svc -and $svc.Status -ne "Stopped") {
             Write-Host "[svc] stopping $serviceName"
             if ($svc.Status -ne "StopPending") { $svc.Stop() }
-            $svc.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(20))
+            $svc.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(30))
         }
     } finally { if ($svc) { $svc.Dispose() } }
     # Variable-presence guards keep the isolated fixtures working: they load
@@ -111,22 +111,67 @@ function Start-SayAllService {
     do {
         $svc = Get-SayAllService
         try {
-            if (-not $svc -or $svc.Status -eq "Stopped") { throw "Executor service stopped during startup" }
-            if ($svc.Status -eq "Running" -and (Test-Path -LiteralPath $logPath)) {
+            $appended = ""
+            if (Test-Path -LiteralPath $logPath) {
                 $stream = [IO.File]::Open($logPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
                 $reader = New-Object IO.StreamReader($stream)
                 try {
                     $null = $stream.Seek($offset, [IO.SeekOrigin]::Begin)
-                    if ($reader.ReadToEnd() -match "session-lock watchers=ready") {
-                        Write-Host "[svc] running executor_initialized=true"
-                        return
-                    }
+                    $appended = $reader.ReadToEnd()
                 } finally { $reader.Dispose() }
+            }
+            # 2026-12-19: the broker child can crash immediately while the SCM host is
+            # still rolling through its Stop() teardown (observed ~20s in the field).
+            # Fail on the appended broker=stopped line instead of waiting out the
+            # whole timeout; include the stage/native_error tokens for install.log.
+            # Checked before the ready line: a broker that reaches ready and then
+            # crashes inside the same 200ms poll window must still fail this attempt.
+            $brokerStopped = [regex]::Match($appended, '(?m)^broker=stopped[^\r\n]*')
+            if ($brokerStopped.Success) {
+                throw ("Executor service stopped during startup: " + $brokerStopped.Value)
+            }
+            if ($svc -and $svc.Status -eq "Running" -and $appended -match "session-lock watchers=ready") {
+                Write-Host "[svc] running executor_initialized=true"
+                return
+            }
+            if (-not $svc -or $svc.Status -eq "Stopped" -or $svc.Status -eq "StopPending") {
+                throw "Executor service stopped during startup"
             }
         } finally { if ($svc) { $svc.Dispose() } }
         Start-Sleep -Milliseconds 200
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Executor did not initialize within 20 seconds"
+}
+
+function Start-SayAllServiceWithRetry {
+    # Bounded retry for transient startup failures (2026-12-19 field: a fresh
+    # upgrade on a hiberbooted machine failed once, then the same deploy
+    # succeeded after a full restart). One cleanup + retry inside the same
+    # install run; persistent failures still surface after the second attempt.
+    param([int]$Attempts = 2)
+    if ($Attempts -lt 1) { $Attempts = 1 }
+    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+        try {
+            Start-SayAllService
+            Write-StepLog ("service_start attempt={0} result=ok" -f $attempt)
+            if ($attempt -gt 1) {
+                Write-Host ("[svc] executor initialized after retry attempt={0}" -f $attempt)
+            }
+            return
+        } catch {
+            $message = $_.Exception.Message
+            Write-StepLog ("service_start attempt={0} failed error={1}" -f $attempt, $message)
+            Write-Host ("[svc] start attempt={0} failed: {1}" -f $attempt, $message)
+            if ($attempt -ge $Attempts) { throw }
+            try {
+                Stop-SayAllService
+            } catch {
+                $cleanup = $_.Exception.Message
+                Write-StepLog ("service_start retry_cleanup_failed error={0}" -f $cleanup)
+                throw ("Executor start failed ({0}); retry cleanup failed: {1}" -f $message, $cleanup)
+            }
+        }
+    }
 }
 
 function Remove-SayAllService {
@@ -578,7 +623,7 @@ function Install-Service {
             $createdService = $true
         }
         $script:Step = "start"
-        Start-SayAllService
+        Start-SayAllServiceWithRetry
         if ($migration) { Remove-PreviousServiceDirectory $migration.Directory }
         if ($movedOld -and (Test-Path -LiteralPath $backup)) {
             # The new service is proven running; the previous payload is only
@@ -600,18 +645,18 @@ function Install-Service {
                 if ($removedOldRegistration) {
                     New-Service -Name $serviceName -BinaryPathName $migration.PathName -StartupType Automatic `
                         -DisplayName "SayAll Service (internal)" | Out-Null
+                    if ($migration.WasRunning) { Start-SayAllServiceWithRetry }
                     $script:PreviousServiceDir = $null
-                    if ($migration.WasRunning) { Start-SayAllService }
                     Write-Host "[deploy] old service directory restored as the active service"
                 } elseif ($migration.WasRunning) {
                     $stillRegistered = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
                     if ($stillRegistered) {
+                        Start-SayAllServiceWithRetry
                         $script:PreviousServiceDir = $null
-                        Start-SayAllService
                     }
                 }
             } elseif ($wasRunning) {
-                Start-SayAllService
+                Start-SayAllServiceWithRetry
             }
             Write-Host "[deploy] failed previous_state_restored=true"
         } catch {

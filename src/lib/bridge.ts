@@ -1961,6 +1961,8 @@ export interface SetupRequirements {
   vbCableServiceInstalled: boolean;
   /** 系统已有带「推荐」条件的 CABLE 渲染端点（语音当下可用）。 */
   vbCableEndpointPresent: boolean;
+  /** 安装器状态显示按键/语音后台部署失败或未运行，需要应用内修复（2026-12-19）。 */
+  phoneServiceRepairRequired?: boolean;
 }
 
 export async function getSetupRequirements(): Promise<SetupRequirements> {
@@ -1969,9 +1971,26 @@ export async function getSetupRequirements(): Promise<SetupRequirements> {
       rebootRequired: false,
       vbCableServiceInstalled: false,
       vbCableEndpointPresent: false,
+      phoneServiceRepairRequired: false,
     };
   }
   return invoke<SetupRequirements>("get_setup_requirements");
+}
+
+export interface PhoneServiceRepairResult {
+  ok: boolean;
+  cancelled: boolean;
+  exitCode: number | null;
+  repairRequired: boolean;
+  restartRequired?: boolean;
+}
+
+/** 应用内「修复」：提权运行随包部署脚本，返回修复结果与刷新后的状态。 */
+export async function repairPhoneService(): Promise<PhoneServiceRepairResult> {
+  if (typeof window === "undefined" || !isTauriRuntime()) {
+    throw new Error("repair_unavailable_in_preview");
+  }
+  return invoke<PhoneServiceRepairResult>("repair_phone_service");
 }
 
 /** 连接页用：只读 VB-CABLE 服务键，不触发音频枚举。 */
@@ -3497,13 +3516,6 @@ export interface CommonPhrasePanelSnapshot {
   /** 一次性失败提示的原因 key（**读取即消费**，Rust 侧读取后清空）；无提示为 null。 */
   notice: string | null;
   entries: CommonPhrasePanelEntry[];
-  /** 「按应用信任」确认提示（自绘应用没有可访问输入框时）。 */
-  trustPrompt: CommonPhraseTrustPrompt | null;
-}
-
-/** 「按应用信任」确认提示：按键映射由宿主处理，界面只负责展示。 */
-export interface CommonPhraseTrustPrompt {
-  appName: string;
 }
 
 /** 空快照：未注入私有组件或浏览器预览环境的回落值。 */
@@ -3515,7 +3527,6 @@ export function emptyCommonPhrasePanelSnapshot(): CommonPhrasePanelSnapshot {
     previewMode: false,
     notice: null,
     entries: [],
-    trustPrompt: null,
   };
 }
 
@@ -3613,19 +3624,6 @@ export interface CommonPhraseEditorSnapshot {
   entries: CommonPhraseEditorEntry[];
   /** 五个位置（ok/left/up/right/down）→ 条目 id；无分配的键位缺键。 */
   assignments: Record<string, string>;
-  /** 已允许「直接插入」的应用（自绘应用没有可访问输入框时由用户确认加入）。 */
-  trustedApps: CommonPhraseTrustedApp[];
-}
-
-/** 已允许直接插入的应用。 */
-export interface CommonPhraseTrustedApp {
-  path: string;
-  name: string;
-}
-
-/** 从信任列表移除应用；之后该应用恢复输入框检测。 */
-export async function removeTrustedApp(path: string): Promise<void> {
-  await dispatchCommonPhrase("trust_remove", { path });
 }
 
 /** 读取编辑器快照。未接通时抛错（调用方按会员提示处理）。 */

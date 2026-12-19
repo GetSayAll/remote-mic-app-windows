@@ -347,6 +347,34 @@ Console.WriteLine("Relay protocol tests passed");
     if (overlapped) throw new Exception("submit gate: concurrent submits overlapped");
     Console.WriteLine("Submit gate serialization tests passed");
 }
+
+// 启动失败诊断（2026-12-19 笔记本客户现场）：service.log 原只有
+// `broker=stopped error=Win32Exception hresult=80004005`，Win32Exception 的 HResult
+// 固定是 E_FAIL，真实 Win32 错误码丢失。失败行必须带启动阶段与 NativeErrorCode，
+// 且不得回显异常 Message（可能含设备路径/身份）。
+{
+    var win32 = new System.ComponentModel.Win32Exception(5, @"CreateFile('\\?\HID#secret') failed.");
+    var stopped = BrokerStartupLog.Stopped("controller", win32);
+    var expectedWin32 =
+        $"broker=stopped error=Win32Exception hresult={win32.HResult:X8} stage=controller native_error=5";
+    if (stopped != expectedWin32)
+        throw new Exception($"broker startup log mismatch: {stopped}");
+    if (stopped.Contains("CreateFile") || stopped.Contains("HID#secret"))
+        throw new Exception($"broker startup log leaked exception message: {stopped}");
+
+    var other = new InvalidOperationException(@"failed on C:\Users\secret\file");
+    var stoppedOther = BrokerStartupLog.Stopped("profiles", other);
+    var expectedOther =
+        $"broker=stopped error=InvalidOperationException hresult={other.HResult:X8} stage=profiles";
+    if (stoppedOther != expectedOther)
+        throw new Exception($"broker startup log without native code: {stoppedOther}");
+    if (stoppedOther.Contains("native_error=") || stoppedOther.Contains("secret"))
+        throw new Exception($"broker startup log emitted unexpected detail: {stoppedOther}");
+
+    if (BrokerStartupLog.StageLine("controller") != "broker=stage name=controller")
+        throw new Exception("broker stage line mismatch: " + BrokerStartupLog.StageLine("controller"));
+    Console.WriteLine("Broker startup logging tests passed");
+}
 return 0;
 
 sealed class ScriptedStream(string commands) : MemoryStream(Encoding.ASCII.GetBytes(commands)) {
