@@ -59,7 +59,7 @@
     `GIDC_ARRIVAL` 绑定成功置 `binding_present = true`；`GIDC_REMOVAL` 清
     `binding_present = false`；审计 `still_bound` 幂等同步
     `set_listener_active(true)`；审计 `Missing` 在提前 return **之前**同步
-    `set_listener_active(false)`；审计 `Ambiguous` 清 `binding_present` 时同步
+    `set_listener_active(false)`；审计 `Ambiguous` 无条件同步
     `set_listener_active(false)`。`key_gate::listener_active()` 此后始终等于
     「Raw Input 正绑定唯一遥控器 HID」。
   - `crates/sayall-windows/src/ble.rs`：`should_skip_absent_connect` 新增

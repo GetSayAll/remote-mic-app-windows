@@ -744,7 +744,14 @@ fn audit_binding() {
         if still_bound {
             if !context.binding_present {
                 context.binding_present = true;
-                context.snapshot.lock().unwrap().last_error = None;
+                let mut state = context.snapshot.lock().unwrap();
+                // 在位状态归位：此前可能因探测失败/缺失审计停在
+                // `Awaiting`/`matched_device_count=0`，只清 last_error 会留下
+                // 「快照等待但设备在位」的不一致（2026-12-20 评审）。
+                state.phase = RawInputPhase::Ready;
+                state.matched_device_count = paths.len() as u32;
+                state.last_error = None;
+                drop(state);
                 crate::ble::gatt_note(format!(
                     "raw_input binding_audit action=present matched_device_count={}",
                     paths.len()
@@ -831,9 +838,11 @@ fn audit_binding() {
             Err(crate::raw_input::DevicePathError::Ambiguous(count)) => {
                 // 多候选且旧绑定已不在其中：不猜，保持现状并报告。
                 // 换绑会让按住中的按键丢失释放边沿（粘键），代价高于等下一次审计。
+                // 歧义 = 没有唯一绑定：无条件关闭归因来源（即使 binding_present
+                // 此前已为 false，也要同步 listener_active，避免残留 true）。
+                key_gate::set_listener_active(false);
                 if context.binding_present {
                     context.binding_present = false;
-                    key_gate::set_listener_active(false);
                     let stale_remote_event_count =
                         context.snapshot.lock().unwrap().stale_remote_event_count;
                     crate::ble::gatt_note(format!(

@@ -820,8 +820,9 @@ mod windows_impl {
         }
     }
 
-    /// Raw Input 监听器起止：监听器停止时应用切换器遮蔽 fail-open
-    /// （无归因来源，会话无法继续）。
+    /// Raw Input 与遥控器 HID 的绑定在位状态：true = 正绑定唯一遥控器 HID
+    /// （归因来源在位）；false = 未绑定/移除/缺失/歧义/监听器停止。
+    /// 置 false 时应用切换器遮蔽 fail-open（无归因来源，会话无法继续）。
     pub fn set_listener_active(active: bool) {
         LISTENER_ACTIVE.store(active, Ordering::Relaxed);
         if !active {
@@ -1071,7 +1072,8 @@ mod windows_impl {
         GATE_ACTIVE.load(Ordering::Relaxed)
     }
 
-    /// Raw Input 监听器是否运行中（决定门控是否具备归因来源）。
+    /// Raw Input 是否正绑定唯一遥控器 HID（在位状态，决定门控归因来源；
+    /// ble.rs 也用它作为「遥控器 HID 在位」的在场状态）。
     pub fn listener_active() -> bool {
         LISTENER_ACTIVE.load(Ordering::Relaxed)
     }
