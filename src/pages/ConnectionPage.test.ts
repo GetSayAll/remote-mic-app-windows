@@ -32,11 +32,11 @@ function selectedToolCard(wrapper: VueWrapper): string {
   return wrapper.find(".tool-card.selected").find("strong").text();
 }
 
-/** 切到"其他工具"并进入自定义组合键录入（录入入口在 feature flag 之后）。 */
+/** 切到"语音输入工具"并进入自定义组合键录入（录入入口在 feature flag 之后）。 */
 async function startCustomCapture(wrapper: VueWrapper): Promise<void> {
   await wrapper
     .findAll(".tool-card")
-    .find((card) => card.text().includes("其他工具"))!
+    .find((card) => card.text().includes("语音输入工具"))!
     .trigger("click");
   await flushPromises();
   await wrapper
@@ -604,8 +604,8 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
 
     const order = wrapper.findAll(".tool-card strong").map((node) => node.text());
-    expect(order).toEqual(["Typeless", "Vokie", "其他工具"]);
-    expect(selectedToolCard(wrapper)).toBe("其他工具");
+    expect(order).toEqual(["Typeless", "Vokie", "语音输入工具"]);
+    expect(selectedToolCard(wrapper)).toBe("语音输入工具");
     // 2026-12-05：该名称已停用，连接页不再出现任何相关开关或文案。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("支持更多输入工具");
@@ -618,7 +618,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
-    expect(selectedToolCard(wrapper)).toBe("其他工具");
+    expect(selectedToolCard(wrapper)).toBe("语音输入工具");
     // 老配置推断属于“恢复”，不能走会触发输入法对齐的 set（Issue #367）。
     expect(mocks.restoreVoiceInputTool).toHaveBeenCalledWith("other");
     wrapper.unmount();
@@ -762,7 +762,7 @@ describe("VB-CABLE first-launch guidance", () => {
   });
 
 
-  it("「其他工具」记住按键：切去 Vokie再切回来恢复上次选择（含「不按键」）", async () => {
+  it("「语音输入工具」记住按键：切去 Vokie再切回来恢复上次选择（含「不按键」）", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_alt"] });
     mocks.getOtherVoiceHotkey.mockResolvedValue(["left_alt"]);
@@ -771,9 +771,9 @@ describe("VB-CABLE first-launch guidance", () => {
 
     const otherCard = wrapper
       .findAll(".tool-card")
-      .find((card) => card.text().includes("其他工具"))!;
+      .find((card) => card.text().includes("语音输入工具"))!;
 
-    // 切去 Vokie（会改写按住说话快捷键），再切回「其他工具」：按记忆恢复左 Alt。
+    // 切去 Vokie（会改写按住说话快捷键），再切回「语音输入工具」：按记忆恢复左 Alt。
     await wrapper
       .findAll(".tool-card")
       .find((card) => card.text().includes("Vokie"))!
@@ -786,7 +786,7 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
     expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_alt"] });
 
-    // 在「其他工具」面板里改选「不按键」：立即生效并记住（[] = 明确不按键）。
+    // 在「语音输入工具」面板里改选「不按键」：立即生效并记住（[] = 明确不按键）。
     mocks.getVoiceHoldHotkey.mockResolvedValue(null);
     const noneChip = wrapper
       .find(".setup-col:nth-child(2)")
@@ -805,7 +805,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => (memory = keys));
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
-    for (const title of ["其他工具", "Vokie", "其他工具"]) {
+    for (const title of ["语音输入工具", "Vokie", "语音输入工具"]) {
       await wrapper.findAll(".tool-card").find((c) => c.text().includes(title))!.trigger("click");
       await flushPromises();
     }
@@ -814,7 +814,7 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("「其他工具」从未选过按键：切回来保持现状，不擅自改写", async () => {
+  it("「语音输入工具」从未选过按键：切回来保持现状，不擅自改写", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_alt"] });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
@@ -823,7 +823,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
     await wrapper
       .findAll(".tool-card")
-      .find((card) => card.text().includes("其他工具"))!
+      .find((card) => card.text().includes("语音输入工具"))!
       .trigger("click");
     await flushPromises();
 
@@ -1098,13 +1098,13 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("点其他工具卡片：不改变当前快捷键，改为提供按键芯片与自定义占位", async () => {
+  it("点语音输入工具卡片：不改变当前快捷键，改为提供按键芯片与自定义占位", async () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
     await wrapper
       .findAll(".tool-card")
-      .find((card) => card.text().includes("其他工具"))!
+      .find((card) => card.text().includes("语音输入工具"))!
       .trigger("click");
     await flushPromises();
 
@@ -1122,7 +1122,7 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("其他工具可直接设置 Ctrl + Win，写入失败时不会覆盖按键记忆", async () => {
+  it("语音输入工具可直接设置 Ctrl + Win，写入失败时不会覆盖按键记忆", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_alt"] });
     const wrapper = mount(ConnectionPage, { props: { runtime } });
@@ -1141,12 +1141,12 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("其他工具：选左 Alt 落盘左 Alt，选不按键落盘关闭", async () => {
+  it("语音输入工具：选左 Alt 落盘左 Alt，选不按键落盘关闭", async () => {
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
     await wrapper
       .findAll(".tool-card")
-      .find((card) => card.text().includes("其他工具"))!
+      .find((card) => card.text().includes("语音输入工具"))!
       .trigger("click");
     await flushPromises();
 
@@ -1183,7 +1183,7 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
 
-    expect(selectedToolCard(wrapper)).toBe("其他工具");
+    expect(selectedToolCard(wrapper)).toBe("语音输入工具");
     // 原始 IPC 错误只进控制台：界面显示与语言一致的短句（英文界面不夹带后端原文）。
     expect(wrapper.text()).toContain("操作没有完成，请稍后重试。");
     expect(wrapper.text()).not.toContain("磁盘写入失败");
@@ -1205,7 +1205,7 @@ describe("VB-CABLE first-launch guidance", () => {
     await settleVoiceCapture();
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt");
-    // 其他工具的按键芯片应与落盘结果一致（误录可一键换回）。
+    // 语音输入工具的按键芯片应与落盘结果一致（误录可一键换回）。
     expect(wrapper.find(".chip-select .chip[aria-pressed='true']").text()).toBe("右 Alt");
     wrapper.unmount();
   });
@@ -1312,7 +1312,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
   it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("saves the full chord when the swallowed key only arrives as a replayed injected copy", async () => {
     // 2026-09-27 真机回归（Bugs/2026-09-27-ime-chord-hook-eats-active-hotkey-capture.md）：
-    // 其他工具的语音和弦就是默认的 左 Ctrl + 左 Win。按下该组合时它吞掉
+    // 语音输入工具的语音和弦就是默认的 左 Ctrl + 左 Win。按下该组合时它吞掉
     // 左 Win 的物理边沿、随后把整个组合以注入副本重放——真实到达后端的只有
     // 左 Ctrl 的真实边沿 + 左 Win 的注入副本，且副本可能晚于物理松开。
     const wrapper = mount(ConnectionPage, { props: { runtime } });
@@ -1358,13 +1358,13 @@ describe("VB-CABLE first-launch guidance", () => {
       keys: ["left_windows", "left_control"],
     });
     expect(wrapper.text()).toContain("按住说话快捷键已设为 左 Win + 左 Ctrl");
-    // 默认组合不需要"与其他工具语音键不一致"的提醒（顺序无关比较）。
+    // 默认组合不需要"与语音输入工具语音键不一致"的提醒（顺序无关比较）。
     expect(wrapper.text()).not.toContain("不一致将无法生效");
     wrapper.unmount();
   });
 
   it.skipIf(!VOICE_HOTKEY_CUSTOM_CAPTURE_ENABLED)("keeps a captured lone modifier", async () => {
-    // 单修饰键（语音输入工具"长按右 Alt"一类）合法：其他工具语音未被触发时不得推断。
+    // 单修饰键（语音输入工具"长按右 Alt"一类）合法：语音输入工具语音未被触发时不得推断。
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
 
@@ -1375,7 +1375,7 @@ describe("VB-CABLE first-launch guidance", () => {
     await settleVoiceCapture();
 
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
-    expect(wrapper.text()).not.toContain("已按其他工具语音键默认值");
+    expect(wrapper.text()).not.toContain("已按语音输入工具语音键默认值");
     wrapper.unmount();
   });
 

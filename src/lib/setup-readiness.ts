@@ -52,7 +52,7 @@ export function buildSetupNotice(
     return {
       kind: "service-repair",
       title: "按键和语音还没有安装好",
-      body: "上次安装没有完成，遥控器按键和“其他工具”的语音暂时不能用。请点「修复」重新安装一次（不用重新下载安装包）；过程中 Windows 会弹出管理员确认。",
+      body: "上次安装没有完成，遥控器按键和“语音输入工具”的语音暂时不能用。请点「修复」重新安装一次（不用重新下载安装包）；过程中 Windows 会弹出管理员确认。",
       actionLabel: "修复",
     };
   }

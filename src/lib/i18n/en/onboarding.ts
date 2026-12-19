@@ -175,7 +175,7 @@ export default {
   "检测到 Typeless 正在运行": "Typeless is running",
   "Vokie 和 Typeless 正在运行，都会抢右 Alt；请先退出它们，再继续。":
     "Vokie and Typeless are both running and will take over Right Alt. Quit both before continuing.",
-  "其他工具": "Other App",
+  "语音输入工具": "Voice Input Tool",
   "自己选一个语音键": "Choose your own voice trigger key",
   "按住遥控器语音键 = 右 Alt": "Remote voice button = Right Alt",
   "按住遥控器语音键 = 左 Ctrl + 左 Win": "Remote voice button = Left Ctrl + Left Win",
@@ -223,7 +223,7 @@ export default {
     "An input method with voice input support is recommended; set the microphone to CABLE Output in the tool.",
   "如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。":
     "If the tool is an input method, switch to it first, or turn on its global shortcut or global voice activation.",
-  "先为「其他工具」选一个语音键。": "Choose a voice trigger key for Other App first.",
+  "先为「语音输入工具」选一个语音键。": "Choose a voice trigger key for Voice Input Tool first.",
   "右 Alt": "Right Alt",
   "左 Alt": "Left Alt",
   "不按键": "No key",
@@ -257,7 +257,7 @@ export default {
   "没有检测到 Typeless；从官网安装后回来重新检测。":
     "Typeless was not found. Install it from the official website, then check again.",
   "Typeless 没有运行；打开它再重新检测。": "Typeless is not running. Open it, then check again.",
-  "为「其他工具」选择语音键，再继续。": "Choose a voice trigger key for Other App to continue.",
+  "为「语音输入工具」选择语音键，再继续。": "Choose a voice trigger key for Voice Input Tool to continue.",
 
   // ---- Step 6: voice test ----
   "按住遥控器语音键，试一句话": "Press and hold the remote's voice button and say a few words",
@@ -409,8 +409,8 @@ export default {
 
   // ---- 按键/语音后台部署失败与修复（2026-12-19）----
   "按键和语音还没有安装好": "Buttons and voice are not set up yet",
-  "上次安装没有完成，遥控器按键和“其他工具”的语音暂时不能用。请点「修复」重新安装一次（不用重新下载安装包）；过程中 Windows 会弹出管理员确认。":
-    "The last installation did not finish, so the remote buttons and voice with Other tool will not work for now. Select Repair to install again (no need to download the installer again); Windows will ask for administrator confirmation.",
+  "上次安装没有完成，遥控器按键和“语音输入工具”的语音暂时不能用。请点「修复」重新安装一次（不用重新下载安装包）；过程中 Windows 会弹出管理员确认。":
+    "The last installation did not finish, so the remote buttons and voice with the Voice Input Tool will not work for now. Select Repair to install again (no need to download the installer again); Windows will ask for administrator confirmation.",
   "修复": "Repair",
   "正在修复…": "Repairing…",
   "已取消管理员确认，按键和语音还没有修好。可以再点一次「修复」。":
