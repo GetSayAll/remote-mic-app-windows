@@ -611,7 +611,7 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "tool.vokie.not_running": "Vokie 没有运行；打开它再重新检测。",
   "tool.typeless.not_installed": "没有检测到 Typeless；从官网安装后回来重新检测。",
   "tool.typeless.not_running": "Typeless 没有运行；打开它再重新检测。",
-  "tool.hotkey_unset": "为「其他工具」选择语音键，再继续。",
+  "tool.hotkey_unset": "为「语音输入工具」选择语音键，再继续。",
   "voice_test.not_verified": "完成一次真实的语音上屏测试，再继续。",
   "controls.not_confirmed": "按 3 个不同的普通按键（推荐主页 / OK / 方向键），再继续。",
   "complete.runtime_regressed": "有设置不再可用，回到对应步骤修复后再完成。",
@@ -1411,7 +1411,7 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
   }
   if (tool === "other" && otherKeys.value === null) {
     stagedTool.value = "other";
-    toolMessage.value = t("先为「其他工具」选一个语音键。");
+    toolMessage.value = t("先为「语音输入工具」选一个语音键。");
     void refreshVokieState();
     void refreshTypelessState();
     return;
@@ -2228,7 +2228,7 @@ const voiceToolLabel = computed(() => {
     case "typeless":
       return "Typeless";
     case "other":
-      return t("其他工具");
+      return t("语音输入工具");
     default:
       return t("你选的输入工具");
   }

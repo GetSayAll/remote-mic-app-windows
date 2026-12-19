@@ -701,6 +701,12 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
   color: var(--accent);
   font-weight: 600;
 }
+/* Segoe UI Variable 的字形视觉中心比弹性行框低约 0.5px（2x 下 1 物理像素）：
+   整体上移半像素，让胶囊文案在上下内边距里真正居中（2026-12-19 截图实测）。 */
+.scope-chip__label {
+  display: inline-block;
+  transform: translateY(-0.5px);
+}
 .profile-scope-bar > .secondary-button {
   flex: none;
   align-self: center;

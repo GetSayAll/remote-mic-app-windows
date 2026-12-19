@@ -49,7 +49,7 @@ const TOOL_CARDS = computed<Array<{ id: VoiceInputTool; title: string; blurb: st
     blurb: t("按一下遥控器语音键 = 两次右 Alt 点按"),
   },
   { id: "vokie", title: "Vokie", blurb: t("按住遥控器语音键 = 右 Alt") },
-  { id: "other", title: t("其他工具"), blurb: t("自己选一个语音键") },
+  { id: "other", title: t("语音输入工具"), blurb: t("自己选一个语音键") },
 ]);
 
 function isOtherKeySelected(keys: KeyCode[]): boolean {
