@@ -223,7 +223,7 @@ export default {
     "An input method with voice input support is recommended; set the microphone to CABLE Output in the tool.",
   "如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。":
     "If the tool is an input method, switch to it first, or turn on its global shortcut or global voice activation.",
-  "先为「语音输入工具」选一个语音键。": "Choose a voice trigger key for Voice Input Tool first.",
+  "先为「语音输入工具」选一个语音键。": "Choose a voice trigger key for the Voice Input Tool first.",
   "右 Alt": "Right Alt",
   "左 Alt": "Left Alt",
   "不按键": "No key",
@@ -257,7 +257,7 @@ export default {
   "没有检测到 Typeless；从官网安装后回来重新检测。":
     "Typeless was not found. Install it from the official website, then check again.",
   "Typeless 没有运行；打开它再重新检测。": "Typeless is not running. Open it, then check again.",
-  "为「语音输入工具」选择语音键，再继续。": "Choose a voice trigger key for Voice Input Tool to continue.",
+  "为「语音输入工具」选择语音键，再继续。": "Choose a voice trigger key for the Voice Input Tool to continue.",
 
   // ---- Step 6: voice test ----
   "按住遥控器语音键，试一句话": "Press and hold the remote's voice button and say a few words",
