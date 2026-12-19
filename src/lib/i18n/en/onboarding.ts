@@ -407,6 +407,23 @@ export default {
   "已打开日志目录；把其中的日志文件发给开发者。":
     "The log folder is open. Send its log files to the developer.",
 
+  // ---- 按键/语音后台部署失败与修复（2026-12-19）----
+  "按键和语音还没有安装好": "Buttons and voice are not set up yet",
+  "上次安装没有完成，遥控器按键和“其他工具”的语音暂时不能用。请点「修复」重新安装一次（不用重新下载安装包）；过程中 Windows 会弹出管理员确认。":
+    "The last installation did not finish, so the remote buttons and voice with Other tool will not work for now. Select Repair to install again (no need to download the installer again); Windows will ask for administrator confirmation.",
+  "修复": "Repair",
+  "正在修复…": "Repairing…",
+  "已取消管理员确认，按键和语音还没有修好。可以再点一次「修复」。":
+    "Administrator confirmation was cancelled, so buttons and voice are still not set up. Select Repair again.",
+  "修复完成，按键和语音已恢复。": "Repair finished. Buttons and voice are ready again.",
+  "修复完成，请退出并重新打开无线麦 SayAll 后使用按键和语音。":
+    "Repair finished. Quit and reopen SayAll to use the buttons and voice.",
+  "修复完成，需要重新打开无线麦": "Repair finished. Reopen SayAll",
+  "请退出无线麦 SayAll 后重新打开，按键和语音就会恢复。":
+    "Quit SayAll and open it again; the buttons and voice will work.",
+  "修复没有完成，请到官网 sayall.app 重新下载并运行无线麦 SayAll 安装包；也可以稍后再点「修复」重试。":
+    "Repair did not finish. Download and run the SayAll installer again from sayall.app, or select Repair later to retry.",
+
   // ---- 首次安装/升级的联合准备提示（2026-12-10）----
   "先把语音和按键一起准备好": "Get voice and buttons ready together",
   "这台电脑还没有安装 VB-CABLE。请先安装 VB-CABLE（需要管理员权限），装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前遥控器按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）":

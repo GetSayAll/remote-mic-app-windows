@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Include="../phone-hid-broker/ActionInjection.cs" Link="ActionInjection.cs" />
     <Compile Include="../phone-hid-broker/BrokerPipe.cs" Link="BrokerPipe.cs" />
+    <Compile Include="../phone-hid-broker/BrokerStartupLog.cs" Link="BrokerStartupLog.cs" />
     <Compile Include="../phone-hid-broker/HoldSession.cs" Link="HoldSession.cs" />
     <Compile Include="../phone-hid-broker/RelayProtocol.cs" Link="RelayProtocol.cs" />
     <Compile Include="../phone-hid-broker/RelaySession.cs" Link="RelaySession.cs" />

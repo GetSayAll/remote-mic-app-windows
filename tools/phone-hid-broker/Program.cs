@@ -103,11 +103,19 @@ internal static class Program
             if (!int.TryParse(Console.ReadLine(), out pid) || pid <= 0) return 2;
         }
 
+        var stage = "init";
+        void EnterStage(string name)
+        {
+            stage = name;
+            Console.WriteLine(BrokerStartupLog.StageLine(name));
+        }
+
         try
         {
             Process? client = null;
             if (!relayMode)
             {
+                EnterStage("client");
                 client = Process.GetProcessById(pid);
                 // Keep a handle to the original process object throughout the approval.
                 _ = client.SafeHandle;
@@ -123,6 +131,7 @@ internal static class Program
                 }
             }
 
+            EnterStage("context");
             using var context = new HMContext(HMBackend.Usbip);
             if (!context.IsDriverInstalled)
             {
@@ -137,9 +146,12 @@ internal static class Program
                 if (Console.ReadLine() != "INSTALL") return 2;
                 context.InstallDriver();
             }
+            EnterStage("profiles");
             context.LoadProfilesFromDirectory(Path.Combine(AppContext.BaseDirectory, "profiles"));
             var profile = context.GetProfile("sayall-phone-voice") ?? throw new InvalidDataException();
+            EnterStage("controller");
             using var keyboard = context.CreateController(profile, "sayall-phone-voice", HMBackend.Usbip);
+            EnterStage("runtime");
             // Process-lifetime token, also used by shutdown callbacks until process exit.
             var stopping = new CancellationTokenSource();
             using var slot = new SemaphoreSlim(1, 1);
@@ -188,6 +200,7 @@ internal static class Program
 
             if (relayMode)
             {
+                EnterStage("token");
                 var token = RelayProtocol.ReadToken(tokenFile);
                 // Service form: console lock / logoff / sleep aborts only the in-flight
                 // session (releases the key); the service and the uplink stay alive.
@@ -235,6 +248,7 @@ internal static class Program
                     Console.WriteLine("session-lock action=release");
                     try { SetKey(lastKey, false); } catch (Exception) { }
                 }
+                EnterStage("watchers");
                 using var lockWatcher = gate is null
                     ? null
                     : new SessionLockWatcher(Console.WriteLine, SuspendAbort, ResumeRelease);
@@ -243,6 +257,7 @@ internal static class Program
                     : new SessionStateWatcher(Console.WriteLine, SuspendAbort, ResumeRelease);
                 if (gate is not null) Console.WriteLine("session-lock watchers=ready");
 
+                EnterStage("relay");
                 if (autoHolder)
                 {
                     // Discovery reconnect loop: the service stays RUNNING across holder
@@ -333,6 +348,7 @@ internal static class Program
                 return 0;
             }
 
+            EnterStage("serving");
             var clientUser = BrokerPipe.ClientUser(client!);
             using var first = BrokerPipe.Listen(clientUser, first: true);
             using var second = BrokerPipe.Listen(clientUser, first: false);
@@ -367,7 +383,7 @@ internal static class Program
         }
         catch (Exception error)
         {
-            Console.Error.WriteLine($"broker=stopped error={error.GetType().Name} hresult={error.HResult:X8}");
+            Console.Error.WriteLine(BrokerStartupLog.Stopped(stage, error));
             return 1;
         }
     }
