@@ -1185,7 +1185,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
     expect(selectedToolCard(wrapper)).toBe("语音输入工具");
     // 原始 IPC 错误只进控制台：界面显示与语言一致的短句（英文界面不夹带后端原文）。
-    expect(wrapper.text()).toContain("操作没有完成，请稍后重试。");
+    expect(wrapper.text()).toContain("操作没有完成，请稍后重试");
     expect(wrapper.text()).not.toContain("磁盘写入失败");
     expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
     wrapper.unmount();

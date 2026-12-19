@@ -74,6 +74,9 @@ watch(
     if (state && state !== "idle") {
       startingWeb.value = false;
       clearStartingTimer();
+      if (!["failed", "expired", "rejected"].includes(state)) {
+        actionError.value = "";
+      }
     }
     if (state === "waiting_for_approval") showWebDialog.value = true;
   },
@@ -310,7 +313,7 @@ function applySnapshot(snapshot: PhoneRemoteSnapshot): void {
 
 function fail(error: unknown): void {
   console.error("[phone-remote]", error);
-  actionError.value = t("操作没有完成，请稍后重试。");
+  actionError.value = t("操作没有完成，请稍后重试");
 }
 
 async function onIosAction(): Promise<void> {
@@ -345,9 +348,10 @@ async function startWeb(): Promise<void> {
     startingWeb.value = false;
     startingTimer = undefined;
     if (web.value.state === "idle") {
-      actionError.value = t("操作没有完成，请稍后重试。");
+      actionError.value = t("操作没有完成，请稍后重试");
     }
-  }, 20000);
+    // 建会话在网络劣化时会重试并随后拉取小程序码，最坏可达约 36 秒；这里只做兜底。
+  }, 45000);
   busy.value = "start";
   actionError.value = "";
   try {

@@ -52,7 +52,7 @@ const code = computed(() => (props.pairingCode ?? "").split("").join(" "));
         {{ t("允许“{device}”连接？", { device: deviceLabel }) }}
       </h2>
       <p>
-        {{ t("微信小程序将通过一次性会话控制无线麦。请确认手机上显示的 4 位校验码与下方一致。本次允许不会保存为长期受信任设备。") }}
+        {{ t("微信小程序将通过一次性会话控制无线麦，请确认手机上显示的 4 位校验码与下方一致；本次允许不会保存为长期受信任设备") }}
       </p>
       <div
         class="mini-program-approval-code"

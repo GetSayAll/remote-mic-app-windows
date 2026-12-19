@@ -7,7 +7,7 @@ export default {
   "如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。":
     "If you use an input method for voice input, switch to it manually first, or turn on its global shortcut or global voice activation in its settings.",
   "Vokie 没有运行：按住遥控器语音键不会唤起它。打开 Vokie 后再试。": "Vokie is not running. Open Vokie and try again.",
-  "操作没有完成，请稍后重试。": "The action did not complete. Try again later.",
+  "操作没有完成，请稍后重试": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",
   "遥控器没有响应这台电脑": "The remote is not responding to this PC",
   "如果这支遥控器最近在别的电脑、手机或电视上配对过，这台电脑里的配对记录已经失效，它不会自己连回来。":

@@ -2,6 +2,8 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PhoneRemoteSnapshot } from "../lib/bridge";
 import { effectiveLanguage } from "../lib/language-state";
+import MiniProgramApprovalDialog from "./MiniProgramApprovalDialog.vue";
+import MiniProgramDialog, { type MiniProgramDialogState } from "./MiniProgramDialog.vue";
 import MobileRemoteSection from "./MobileRemoteSection.vue";
 
 const mocks = vi.hoisted(() => ({
@@ -456,7 +458,63 @@ describe("MobileRemoteSection", () => {
     await wrapper.findAll(".mobile-action")[1].trigger("click");
     await flushPromises();
     expect(wrapper.text()).toContain("手机遥控连接失败");
-    expect(wrapper.text()).toContain("无法连接云端手机遥控服务，请检查网络后重试。");
+    expect(wrapper.text()).toContain("无法连接云端手机遥控服务，请检查网络后重试");
+  });
+
+  it("never renders Chinese full stops in mini-program dialog copy", () => {
+    const states: MiniProgramDialogState[] = [
+      "unavailable",
+      "signInRequired",
+      "plusRequired",
+      "idle",
+      "connecting",
+      "waitingForScan",
+      "waitingForApproval",
+      "connected",
+      "expired",
+      "rejected",
+      "failed",
+    ];
+    const failureCodes = [
+      "sign_in_required",
+      "device_binding_required",
+      "plus_required",
+      "upgrade_required",
+      "network_unavailable",
+      "invalid_response",
+      "transport_failed",
+      "unauthorized",
+      "session_taken",
+      "unknown",
+    ];
+    const rendered: string[] = [];
+    for (const state of states) {
+      for (const minutesLeft of [null, 5]) {
+        const wrapper = mount(MiniProgramDialog, {
+          props: {
+            state,
+            code: "data:image/png;base64,AAAA",
+            deviceName: "微信小程序",
+            minutesLeft,
+          },
+        });
+        rendered.push(wrapper.text());
+        wrapper.unmount();
+      }
+    }
+    for (const failureCode of failureCodes) {
+      const wrapper = mount(MiniProgramDialog, {
+        props: { state: "failed", failureCode },
+      });
+      rendered.push(wrapper.text());
+      wrapper.unmount();
+    }
+    const approval = mount(MiniProgramApprovalDialog, {
+      props: { deviceName: "微信小程序", pairingCode: "4821" },
+    });
+    rendered.push(approval.text());
+    approval.unmount();
+    expect(rendered.join("\n")).not.toContain("。");
   });
 
   it("asks before clearing trusted devices", async () => {
