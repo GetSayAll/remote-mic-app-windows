@@ -80,6 +80,12 @@ pub fn is_available() -> bool {
     host().is_some()
 }
 
+/// 只读可用性查询（无副作用；`common_phrase_panel_snapshot` 会消费一次性失败提示）。
+#[tauri::command]
+pub fn common_phrase_panel_available() -> bool {
+    is_available()
+}
+
 /// 面板窗口是否「真正」可见（Win32 状态；tao 的可见性缓存可能滞后）。
 fn window_truly_visible(window: &WebviewWindow) -> bool {
     use windows::Win32::Foundation::HWND;
