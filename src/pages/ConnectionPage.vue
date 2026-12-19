@@ -231,7 +231,7 @@ const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
 const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
   { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
   { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
-  { id: "other", name: "其他工具", note: "自己指定按键" },
+  { id: "other", name: "语音输入工具", note: "自己指定按键" },
 ];
 
 const CAPTURE_MODIFIER_KEYS: ReadonlySet<KeyCode> = new Set<KeyCode>([

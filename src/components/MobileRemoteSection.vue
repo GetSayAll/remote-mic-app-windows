@@ -525,7 +525,9 @@ async function onOpenMobileDownloadPage(): Promise<void> {
             {{ t("下载 iOS 或 Android App") }}
           </button>
         </div>
-        <p>{{ t("开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描手机 App 连接二维码。") }}</p>
+        <p>{{ t("开启连接后，iOS App 会自动查找这台 Windows 电脑。") }}</p>
+        <p>{{ t("Android App 可在“电脑”页选择这台 Windows 电脑。") }}</p>
+        <p>{{ t("找不到时，再扫描二维码连接手机 App。") }}</p>
       </div>
       <div class="mobile-remote-actions">
         <span class="mobile-status" :class="iosTone">{{ iosStatus }}</span>
@@ -554,7 +556,7 @@ async function onOpenMobileDownloadPage(): Promise<void> {
           </svg>
           <h3>{{ t("用无线麦 SayAll App 连接这台 Windows 电脑") }}</h3>
         </div>
-        <p>{{ t("此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时再扫描手机 App 连接二维码。") }}</p>
+        <p>{{ t("此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时，再扫描二维码连接手机 App。") }}</p>
         <p class="small">{{ t("手机 App 连接二维码短时有效，自动更新。") }}</p>
       </div>
     </div>
@@ -761,11 +763,11 @@ async function onOpenMobileDownloadPage(): Promise<void> {
 .mobile-download-pill {
   display: inline-flex;
   align-items: center;
-  min-height: 20px;
-  padding: 1px 7px;
+  min-height: 22px;
+  padding: 2px 8px;
   border: 0;
   border-radius: 999px;
-  background: var(--surface-chip);
+  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
   color: var(--muted);
   font-size: 12px;
   font-weight: 500;
@@ -775,7 +777,7 @@ async function onOpenMobileDownloadPage(): Promise<void> {
 }
 
 .mobile-download-pill:hover {
-  background: var(--surface-hover);
+  background: color-mix(in srgb, var(--text-secondary) 18%, transparent);
   color: var(--text-primary);
 }
 
@@ -801,7 +803,7 @@ async function onOpenMobileDownloadPage(): Promise<void> {
   align-items: center;
   gap: 7px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
 }

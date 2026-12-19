@@ -1869,7 +1869,7 @@ describe("Onboarding input tool step", () => {
     }
   });
 
-  it("升级后优先显示正在使用的 Ctrl + Win，而非旧的其他工具记忆", async () => {
+  it("升级后优先显示正在使用的 Ctrl + Win，而非旧的语音输入工具记忆", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getOtherVoiceHotkey.mockResolvedValue(["left_alt"]);
     const wrapper = await mountToolStep();
@@ -1877,10 +1877,10 @@ describe("Onboarding input tool step", () => {
     expect(mocks.stageOnboardingVoiceBinding).not.toHaveBeenCalled();
   });
 
-  it("requires an explicit key choice for 其他工具 and remembers 不按键", async () => {
+  it("requires an explicit key choice for 语音输入工具 and remembers 不按键", async () => {
     const wrapper = await mountToolStep();
 
-    await toolCard(wrapper, "其他工具").trigger("click");
+    await toolCard(wrapper, "语音输入工具").trigger("click");
     await flushPromises();
     expect(mocks.stageOnboardingVoiceBinding).not.toHaveBeenCalled();
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
@@ -2126,10 +2126,10 @@ describe("Onboarding voice test step", () => {
     // 2026-10-05 要求：通过提示用绿色成功样式 + 对勾。
     expect(wrapper.find(".onboarding-card.success .onboarding-success .ok-mark").exists()).toBe(true);
     // 2026-10-05 改版定稿：核对卡是提示行（编号），不设勾选框——通过判据只有真实文字上屏。
-    // 2026-12-13（对齐 Mac #1359）：其他工具追加「输入法需先切换 / 全局快捷键 / 全局唤起语音」提示。
+    // 2026-12-13（对齐 Mac #1359）：语音输入工具追加「输入法需先切换 / 全局快捷键 / 全局唤起语音」提示。
     expect(wrapper.text()).toContain("按你选的工具核对三件事");
-    expect(wrapper.text()).toContain("其他工具");
-    expect(wrapper.text()).toContain("麦克风选 CABLE Output（在“其他工具”的语音输入设置里）。");
+    expect(wrapper.text()).toContain("语音输入工具");
+    expect(wrapper.text()).toContain("麦克风选 CABLE Output（在“语音输入工具”的语音输入设置里）。");
     expect(wrapper.text()).toContain("如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。");
     expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0);
     const continueButton = wrapper.find(".onboarding-actions .primary-button");
@@ -2401,7 +2401,7 @@ describe("Onboarding voice test step", () => {
     await flushPromises();
 
     // 工具名出现在核对卡里（此前 stagedTool 未读 ⇒ 回退文案"你选的输入工具"，2026-10-13 现场）。
-    expect(wrapper.text()).toContain("其他工具");
+    expect(wrapper.text()).toContain("语音输入工具");
     expect(wrapper.text()).not.toContain("你选的输入工具");
     expect(mocks.getVoiceInputTool).toHaveBeenCalled();
     wrapper.unmount();
@@ -2424,7 +2424,7 @@ describe("Onboarding voice test step", () => {
   });
 
 
-  // 2026-12-12 客户现场（1.9.7 + 其他工具，日志 after_10072）：会话/采样/投递全绿，
+  // 2026-12-12 客户现场（1.9.7 + 语音输入工具，日志 after_10072）：会话/采样/投递全绿，
   // 工具出字 2.4–10 s。判定窗口保持 3 s（Mac 同款），但失败卡延迟 3 s 展示——
   // 等待期内文字到达直接通过，不再先闪一次失败卡。
   it("慢转写 3 秒等待内文字到达：先等待、不弹失败卡，直接通过（2026-12-12 客户现场）", async () => {

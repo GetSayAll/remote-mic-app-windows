@@ -18,12 +18,16 @@ const phoneRemote = {
   "无线麦 SayAll 移动端": "SayAll Mobile",
   "无线麦 SayAll App": "SayAll App",
   "下载 iOS 或 Android App": "Download iOS or Android App",
-  "开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描手机 App 连接二维码。":
-    "After connections are enabled, the iOS app finds this Windows computer automatically. In the Android app, choose this Windows computer on the Computers page. Scan the app connection QR code if it is not found.",
+  "开启连接后，iOS App 会自动查找这台 Windows 电脑。":
+    "After connections are enabled, the iOS app finds this Windows computer automatically.",
+  "Android App 可在“电脑”页选择这台 Windows 电脑。":
+    "In the Android app, choose this Windows computer on the Computers page.",
+  "找不到时，再扫描二维码连接手机 App。":
+    "If it is not found, scan the QR code to connect the phone app.",
   "手机 App 连接二维码": "App connection QR code",
   "用无线麦 SayAll App 连接这台 Windows 电脑": "Connect the SayAll app to this Windows computer",
-  "此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时再扫描手机 App 连接二维码。":
-    "This QR code is only for connecting to this Windows computer. The iOS app finds this Windows computer automatically; scan the app connection QR code if it does not.",
+  "此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时，再扫描二维码连接手机 App。":
+    "This QR code is only for connecting to this Windows computer. The iOS app finds this Windows computer automatically; if it is not found, scan the QR code to connect the phone app.",
   "手机 App 连接二维码短时有效，自动更新。":
     "The app connection QR code expires quickly and refreshes automatically.",
   "无线麦 SayAll 微信小程序": "SayAll WeChat Mini Program",

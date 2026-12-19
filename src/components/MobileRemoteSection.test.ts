@@ -103,8 +103,12 @@ describe("MobileRemoteSection", () => {
     expect(mocks.openMobileDownloadPage).toHaveBeenCalledOnce();
     expect(wrapper.find(".mobile-remote-copy").text()).toContain("iOS App 会自动查找这台 Windows 电脑");
     expect(wrapper.find(".mobile-remote-copy").text()).toContain(
-      "Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描手机 App 连接二维码。",
+      "Android App 可在“电脑”页选择这台 Windows 电脑。",
     );
+    expect(wrapper.find(".mobile-remote-copy").text()).toContain(
+      "找不到时，再扫描二维码连接手机 App。",
+    );
+    expect(wrapper.find(".mobile-remote-row .mobile-remote-copy").findAll("p")).toHaveLength(3);
     expect(wrapper.text()).not.toContain("暂不支持语音");
     expect(wrapper.find(".mobile-voice-hint").exists()).toBe(false);
     expect(wrapper.find(".mobile-store-actions").exists()).toBe(false);
@@ -144,7 +148,7 @@ describe("MobileRemoteSection", () => {
     expect(wrapper.find(".mobile-qr-frame img").attributes("alt")).toBe("手机 App 连接二维码");
     expect(wrapper.find(".mobile-qr-heading").text()).toContain("用无线麦 SayAll App 连接这台 Windows 电脑");
     expect(wrapper.find(".mobile-qr-copy").text()).toContain("此二维码仅用于连接这台 Windows 电脑");
-    expect(wrapper.find(".mobile-qr-copy").text()).toContain("再扫描手机 App 连接二维码");
+    expect(wrapper.find(".mobile-qr-copy").text()).toContain("找不到时，再扫描二维码连接手机 App");
     expect(wrapper.find(".mobile-qr-copy .small").text()).toBe("手机 App 连接二维码短时有效，自动更新。");
     expect(wrapper.text()).not.toContain("备用方式");
     expect(wrapper.text()).toContain("正在等待 App");

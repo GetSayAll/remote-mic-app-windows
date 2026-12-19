@@ -22,11 +22,11 @@
 
 1. 在 Windows 打开“连接”，确认移动端仍为两行：无线麦 SayAll App、无线麦 SayAll 微信小程序（Apple Watch 行本版本不显示）。
 2. 检查第一行标题、胶囊入口与说明文案。
-   预期：标题后只有可点击胶囊「下载 iOS 或 Android App」（英文 `Download iOS or Android App`），说明为「开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描手机 App 连接二维码。」；界面不出现“暂不支持语音/仅按键与触控”等平台能力限制说明，也不显示手机麦克风就绪/不可用提示。
+   预期：标题后只有可点击胶囊「下载 iOS 或 Android App」（英文 `Download iOS or Android App`，带灰色半透明胶囊底与圆角，可辨识可点击），说明分三行显示：「开启连接后，iOS App 会自动查找这台 Windows 电脑。」／「Android App 可在“电脑”页选择这台 Windows 电脑。」／「找不到时，再扫描二维码连接手机 App。」；界面不出现“暂不支持语音/仅按键与触控”等平台能力限制说明，也不显示手机麦克风就绪/不可用提示。
 3. 点击「下载 iOS 或 Android App」，确认打开 `https://sayall.app/mobile/`；确认行内不存在「打开 App Store」「下载 Android App」「复制链接」或复制下拉菜单。
 4. 在最小窗口 `1067 × 772` 分别检查中文/英文、浅色/深色，以及等待连接状态。
 
-预期：设置页只保留一个可点击的下载页胶囊入口，点击进入 `https://sayall.app/mobile/` 或对应的正式下载页；英文 `Download iOS or Android App` 不得截断，胶囊字号 12px、说明文字 11.5px，状态与连接按钮不得被挤出或重叠。
+预期：设置页只保留一个可点击的下载页胶囊入口，点击进入 `https://sayall.app/mobile/` 或对应的正式下载页；英文 `Download iOS or Android App` 不得截断，胶囊字号 12px（灰色半透明底 + 圆角）、说明文字 11.5px（三行独立）、状态字 11.5px，状态与连接按钮不得被挤出或重叠。
 
 失败判定：仍显示独立 Android 连接行、仍出现 App Store/Android 下载/复制按钮或复制菜单、入口未打开统一下载页、英文入口被截断、出现横向溢出、出现平台语音限制或手机麦克风提示，均不通过。
 
@@ -34,7 +34,7 @@
 
 1. 在未登录或无 Plus 状态点击连接入口。预期：只显示会员入口，不生成可用连接码；下载页胶囊仍可点击。
 2. 开通或恢复有效 Plus，再次点击连接。预期：生成当前监听周期的动态连接二维码、扫码说明和有效期，不出现第二个 Android 专用二维码。
-3. 检查二维码区块文案：标题「用无线麦 SayAll App 连接这台 Windows 电脑」、说明「此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时再扫描手机 App 连接二维码。」、有效期「手机 App 连接二维码短时有效，自动更新。」，二维码图片替代文本为「手机 App 连接二维码」。
+3. 检查二维码区块文案：标题「用无线麦 SayAll App 连接这台 Windows 电脑」、说明「此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时，再扫描二维码连接手机 App。」、有效期「手机 App 连接二维码短时有效，自动更新。」，二维码图片替代文本为「手机 App 连接二维码」。
 4. 分别用 iOS 和 Android 扫描同一监听周期内的二维码。每次只让一台手机完成配对；需要新手机时重新生成当前邀请。
 5. 核对手机与 Windows 显示的校验码，在 Windows 批准首次连接。
 6. 停止等待后重新开启，确认旧二维码失效，新二维码可以连接。
@@ -82,6 +82,7 @@
 - 实体遥控器、音频、按键映射和受信任设备清理不变。
 - 设置页胶囊入口打开 `https://sayall.app/mobile/`；停止等待后旧连接码失效；`src-tauri/capabilities/default.json` 的 opener 白名单包含 `https://sayall.app/mobile/`、iOS App Store 与蒲公英 Android 下载地址（否则真机点击为 ForbiddenUrl）。
 - 简体中文 UI 文案不使用 `/`（URL 协议除外），`src/lib/i18n.test.ts` 有全量回归断言；按键学习计数显示「正在学习，第 1 步，共 3 步」/「第 1 步，共 3 步 · 单击一次」格式。
+- 连接页与首次使用向导里用户可见的「其他工具」统一显示「语音输入工具」（英文 Voice Input Tool），包括语音测试核对卡「麦克风选 CABLE Output（在“语音输入工具”的语音输入设置里）。」。
 
 ## 日志与证据
 
@@ -101,5 +102,5 @@
 2026-12-19（对齐 Mac #1402）：
 
 - 自动化 `passed`：定向 `pnpm exec vitest run src/components/MobileRemoteSection.test.ts src/lib/phone-remote-bridge.test.ts src/lib/i18n.test.ts` 28 passed；全量 `pnpm test` 856 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。
-- 浏览器预览 `passed`（vite 127.0.0.1:5199 + 无头 Chrome CDP，视口 `1067 × 772`，中文/英文 × 浅色/深色，含等待动态二维码夹具）：标题后胶囊「下载 iOS 或 Android App」宽 149px（英文 `Download iOS or Android App` 宽 180px，12px），点击调用 `window.open("https://sayall.app/mobile/")`；说明 11.5px、无横向溢出；旧 App Store / Android 下载 / 复制菜单 / 平台徽章节点不存在；等待态二维码标题、说明、有效期与小字 11px 均与文案一致。等待态使用临时合成二维码夹具，仅证明静态布局，不代表真实扫码。
+- 浏览器预览 `passed`（vite 127.0.0.1:5199 + 无头 Chrome CDP，视口 `1067 × 772`，中文/英文 × 浅色/深色，含等待动态二维码夹具）：标题后胶囊「下载 iOS 或 Android App」宽 151px（英文 `Download iOS or Android App` 宽 182px，12px，灰色半透明底 + 圆角），点击调用 `window.open("https://sayall.app/mobile/")`；说明三行独立、11.5px，状态字 11.5px，无横向溢出；旧 App Store / Android 下载 / 复制菜单 / 平台徽章节点不存在；等待态二维码标题、说明（新措辞）、有效期与小字 11px 均与文案一致。等待态使用临时合成二维码夹具，仅证明静态布局，不代表真实扫码。
 - `deferred`：真实 Android 安装、扫码或“电脑”页连接、会员门禁、首次批准、按键、触控、语音、取消等待、断网恢复和升级回归；iOS App / 微信小程序语音与下载路径回归。在完成前不得把本项标记为已验收。
