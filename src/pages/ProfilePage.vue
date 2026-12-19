@@ -377,7 +377,7 @@ onUnmounted(() => {
                 stroke-linejoin="round"
               />
             </svg>
-            <span>常用快捷键 / 动作</span>
+            <span>常用快捷键和动作</span>
           </h3>
           <ol v-if="actionRanking.length" class="ranking-list">
             <li v-for="(entry, index) in actionRanking" :key="entry.title" class="ranking-row">

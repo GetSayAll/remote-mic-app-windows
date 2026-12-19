@@ -31,8 +31,8 @@ export default {
 
   // ---- Step 2: remote connection ----
   "连接遥控器": "Connect the remote",
-  "无线麦只支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 / RC003）。":
-    "SayAll supports only the Xiaomi Bluetooth Voice Remote 2 and 2 Pro (RC001 / RC003).",
+  "无线麦只支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 和 RC003）。":
+    "SayAll supports only the Xiaomi Bluetooth Voice Remote 2 and 2 Pro (RC001 and RC003).",
   "正在扫描…": "Scanning…",
   "扫描已配对设备": "Scan for paired devices",
   "已配对的小米蓝牙语音遥控器": "Paired Xiaomi Bluetooth Voice Remote",
@@ -113,11 +113,11 @@ export default {
   "无法打开蓝牙设置，请重试。": "Could not open Bluetooth settings. Try again.",
 
   // ---- Step 4: full-key support (optional; 2026-12-05: three keys default on) ----
-  "返回 / 音量+ / 音量− 已经默认可用。开启后，其他按键在个别软件里不生效时，会改用增强方式接管。":
+  "返回、音量+、音量− 已经默认可用。开启后，其他按键在个别软件里不生效时，会改用增强方式接管。":
     "Back, Volume+, and Volume− already work by default. Turn this on if other buttons do not work in certain apps; SayAll will use the enhanced capture path for them.",
   "已开启。其他按键会优先使用增强方式接管。":
     "On. Other buttons will prefer the enhanced capture path.",
-  "不开启也可以继续，不影响返回 / 音量+ / 音量− 和语音。":
+  "不开启也可以继续，不影响返回、音量+、音量− 和语音。":
     "You can continue without it. Back, Volume+, Volume−, and voice are unaffected.",
   "开启时 Windows 会弹出授权窗口，请选择“是”。":
     "When you turn it on, Windows asks for authorization. Select Yes.",
@@ -324,7 +324,7 @@ export default {
 
   // ---- Step 7: control buttons ----
   "按一下遥控器的普通按键": "Press a regular button on the remote",
-  "请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页 / OK / 方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。":
+  "请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页、OK 或方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。":
     "Press three different buttons other than the voice button, such as Home, OK, or an arrow key. This step only checks that the buttons work; it does not run your configured actions.",
   "再按 {count} 个不同的普通按键。": "More different regular buttons needed: {count}.",
   "三个按键都收到了，这一项可以继续了。": "All three buttons received. You can continue.",
@@ -393,7 +393,7 @@ export default {
     "The connection is ready. Press any button on the remote other than the voice button (for example, the Home button).",
   "完成一次真实的语音上屏测试，再继续。":
     "Complete one real voice-to-text test to continue.",
-  "按 3 个不同的普通按键（推荐主页 / OK / 方向键），再继续。":
+  "按 3 个不同的普通按键（推荐主页、OK 或方向键），再继续。":
     "Press three different regular buttons, such as Home, OK, or an arrow key, to continue.",
 
   // ---- Progress / logs ----

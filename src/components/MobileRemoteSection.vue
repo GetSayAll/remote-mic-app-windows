@@ -6,14 +6,11 @@ import MiniProgramDialog, {
   type MiniProgramDialogState,
 } from "./MiniProgramDialog.vue";
 import {
-  androidDownloadUrl,
   approvePhoneRemote,
   clearPhoneRemoteTrustedDevices,
   denyPhoneRemote,
   getPhoneRemoteSnapshot,
-  iosAppStoreUrl,
-  openAndroidDownload,
-  openIOSAppStore,
+  openMobileDownloadPage,
   startPhoneRemoteIos,
   startPhoneRemoteWeb,
   stopPhoneRemoteIos,
@@ -52,14 +49,9 @@ const actionError = ref("");
 const showWebDialog = ref(false);
 const webDisconnecting = ref(false);
 const showClearConfirm = ref(false);
-const mobileLinkCopied = ref(false);
-const showCopyMenu = ref(false);
-const copyMenuRef = ref<HTMLElement | null>(null);
-const copyTriggerRef = ref<HTMLButtonElement | null>(null);
 const startingWeb = ref(false);
 const now = ref(Math.floor(Date.now() / 1000));
 let startingTimer: ReturnType<typeof setTimeout> | undefined;
-let copyResetTimer: number | undefined;
 
 function clearStartingTimer(): void {
   if (startingTimer) {
@@ -87,42 +79,16 @@ watch(
   },
 );
 
-function closeCopyMenu(refocusTrigger = false): void {
-  if (!showCopyMenu.value) return;
-  showCopyMenu.value = false;
-  if (refocusTrigger) copyTriggerRef.value?.focus();
-}
-
-function onDocumentPointerDown(event: PointerEvent): void {
-  if (showCopyMenu.value && !copyMenuRef.value?.contains(event.target as Node)) {
-    closeCopyMenu();
-  }
-}
-
-function onDocumentKeyDown(event: KeyboardEvent): void {
-  if (event.key === "Escape" && showCopyMenu.value) {
-    closeCopyMenu(copyMenuRef.value?.contains(document.activeElement) === true);
-  }
-}
-
 let clock: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
   clock = setInterval(() => {
     now.value = Math.floor(Date.now() / 1000);
   }, 1000);
-  document.addEventListener("pointerdown", onDocumentPointerDown);
-  document.addEventListener("keydown", onDocumentKeyDown);
 });
 onUnmounted(() => {
   if (clock) clearInterval(clock);
   clearStartingTimer();
-  if (copyResetTimer !== undefined) {
-    window.clearTimeout(copyResetTimer);
-    copyResetTimer = undefined;
-  }
   stopFastPoll();
-  document.removeEventListener("pointerdown", onDocumentPointerDown);
-  document.removeEventListener("keydown", onDocumentKeyDown);
 });
 
 const visible = computed(() => local.value?.availability === "available");
@@ -517,49 +483,9 @@ async function onClearTrusted(): Promise<void> {
   }
 }
 
-async function onOpenAppStore(): Promise<void> {
+async function onOpenMobileDownloadPage(): Promise<void> {
   try {
-    await openIOSAppStore();
-  } catch (error) {
-    fail(error);
-  }
-}
-
-async function onOpenAndroidDownload(): Promise<void> {
-  try {
-    await openAndroidDownload();
-  } catch (error) {
-    fail(error);
-  }
-}
-
-async function copyText(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  document.body.appendChild(textarea);
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-  if (!copied) throw new Error("clipboard_unavailable");
-}
-
-async function onCopyMobileLink(url: string): Promise<void> {
-  try {
-    await copyText(url);
-    closeCopyMenu(true);
-    mobileLinkCopied.value = true;
-    if (copyResetTimer !== undefined) window.clearTimeout(copyResetTimer);
-    copyResetTimer = window.setTimeout(() => {
-      mobileLinkCopied.value = false;
-      copyResetTimer = undefined;
-    }, 2_000);
+    await openMobileDownloadPage();
   } catch (error) {
     fail(error);
   }
@@ -591,48 +517,15 @@ async function onCopyMobileLink(url: string): Promise<void> {
       <div class="mobile-remote-copy">
         <div class="mobile-remote-title">
           <h3>{{ t("无线麦 SayAll App") }}</h3>
-          <span class="mobile-platform-badge">iOS / Android</span>
-        </div>
-        <p>{{ t("开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描二维码。") }}</p>
-        <div class="mobile-store-actions">
-          <button class="secondary-button compact" type="button" @click="onOpenAppStore">
-            {{ t("打开 App Store") }}
+          <button
+            class="mobile-download-pill"
+            type="button"
+            @click="onOpenMobileDownloadPage"
+          >
+            {{ t("下载 iOS 或 Android App") }}
           </button>
-          <button class="secondary-button compact" type="button" @click="onOpenAndroidDownload">
-            {{ t("下载 Android App") }}
-          </button>
-          <div ref="copyMenuRef" class="mobile-copy-menu">
-            <button
-              ref="copyTriggerRef"
-              class="secondary-button compact mobile-copy-trigger"
-              type="button"
-              aria-controls="mobile-copy-links"
-              :aria-expanded="showCopyMenu"
-              @click="showCopyMenu = !showCopyMenu"
-            >
-              <span>{{ mobileLinkCopied ? t("已复制") : t("复制链接") }}</span>
-              <svg class="mobile-copy-caret" viewBox="0 0 10 6" fill="none" aria-hidden="true">
-                <path d="m1 1 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </button>
-            <div v-if="showCopyMenu" id="mobile-copy-links" class="mobile-copy-popover">
-              <button
-                class="mobile-copy-item"
-                type="button"
-                @click="onCopyMobileLink(iosAppStoreUrl())"
-              >
-                {{ t("复制 iOS 下载链接") }}
-              </button>
-              <button
-                class="mobile-copy-item"
-                type="button"
-                @click="onCopyMobileLink(androidDownloadUrl())"
-              >
-                {{ t("复制 Android 下载链接") }}
-              </button>
-            </div>
-          </div>
         </div>
+        <p>{{ t("开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描手机 App 连接二维码。") }}</p>
       </div>
       <div class="mobile-remote-actions">
         <span class="mobile-status" :class="iosTone">{{ iosStatus }}</span>
@@ -651,7 +544,7 @@ async function onCopyMobileLink(url: string): Promise<void> {
 
     <div v-if="showIosQr" class="mobile-qr-panel">
       <div class="mobile-qr-frame">
-        <img :src="ios.qrCode!" :alt="t('移动 App 连接二维码')" />
+        <img :src="ios.qrCode!" :alt="t('手机 App 连接二维码')" />
       </div>
       <div class="mobile-qr-copy">
         <div class="mobile-qr-heading">
@@ -659,10 +552,10 @@ async function onCopyMobileLink(url: string): Promise<void> {
             <path d="M2.5 2.5h4.2v4.2H2.5zM11.3 2.5h4.2v4.2h-4.2zM2.5 11.3h4.2v4.2H2.5z" stroke="currentColor" stroke-width="1.2" />
             <path d="M11.3 11.3h1.7v1.7h-1.7zM13.8 13.8h1.7v1.7h-1.7z" fill="currentColor" />
           </svg>
-          <h3>{{ t("备用方式：使用无线麦 SayAll App 扫码连接") }}</h3>
+          <h3>{{ t("用无线麦 SayAll App 连接这台 Windows 电脑") }}</h3>
         </div>
-        <p>{{ t("iOS 和 Android App 均可扫描此二维码连接这台 Windows 电脑。iOS App 会自动查找这台 Windows 电脑；如果未找到，可在 App 的设置页面点按“扫描 Windows SayAll App”。") }}</p>
-        <p class="small">{{ t("二维码短时有效并会自动更新；停止等待或重新开启后，需要扫描新的二维码。") }}</p>
+        <p>{{ t("此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时再扫描手机 App 连接二维码。") }}</p>
+        <p class="small">{{ t("手机 App 连接二维码短时有效，自动更新。") }}</p>
       </div>
     </div>
 
@@ -865,18 +758,25 @@ async function onCopyMobileLink(url: string): Promise<void> {
   gap: 8px;
 }
 
-.mobile-platform-badge {
+.mobile-download-pill {
   display: inline-flex;
   align-items: center;
   min-height: 20px;
   padding: 1px 7px;
+  border: 0;
   border-radius: 999px;
   background: var(--surface-chip);
   color: var(--muted);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.4;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.mobile-download-pill:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
 }
 
 .mobile-remote-copy p {
@@ -884,72 +784,6 @@ async function onCopyMobileLink(url: string): Promise<void> {
   color: var(--muted);
   font-size: 11.5px;
   line-height: 1.5;
-}
-
-.mobile-store-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.mobile-store-actions .compact {
-  min-height: 28px;
-  padding: 3px 10px;
-  font-size: 12px;
-}
-
-.mobile-copy-menu {
-  position: relative;
-  display: inline-flex;
-}
-
-.mobile-copy-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.mobile-copy-caret {
-  width: 9px;
-  height: 6px;
-  flex: 0 0 auto;
-  transition: transform 0.12s ease;
-}
-
-.mobile-copy-trigger[aria-expanded="true"] .mobile-copy-caret {
-  transform: rotate(180deg);
-}
-
-.mobile-copy-popover {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  z-index: 30;
-  display: flex;
-  flex-direction: column;
-  min-width: 176px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-control);
-  box-shadow: 0 8px 24px var(--shadow-card);
-}
-
-.mobile-copy-item {
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 12.5px;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.mobile-copy-item:hover {
-  background: var(--surface-hover);
 }
 
 .mobile-remote-actions {

@@ -58,7 +58,7 @@ export default {
   "静音": "Mute",
   "音量+": "Volume Up",
   "音量−": "Volume Down",
-  "播放/暂停": "Play/Pause",
+  "播放和暂停": "Play/Pause",
   "上一首": "Previous track",
   "下一首": "Next track",
 

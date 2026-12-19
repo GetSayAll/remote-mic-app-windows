@@ -17,20 +17,15 @@ const phoneRemote = {
   "显示二维码": "Show QR Code",
   "无线麦 SayAll 移动端": "SayAll Mobile",
   "无线麦 SayAll App": "SayAll App",
-  "开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描二维码。":
-    "After connections are enabled, the iOS app finds this Windows computer automatically. In the Android app, choose this Windows computer on the Computers page. Scan the QR code if it is not found.",
-  "打开 App Store": "Open App Store",
-  "下载 Android App": "Download Android App",
-  "已复制": "Copied",
-  "复制链接": "Copy Link",
-  "复制 iOS 下载链接": "Copy iOS Download Link",
-  "复制 Android 下载链接": "Copy Android Download Link",
-  "移动 App 连接二维码": "Mobile app connection QR code",
-  "备用方式：使用无线麦 SayAll App 扫码连接": "Alternative: scan with the SayAll app",
-  "iOS 和 Android App 均可扫描此二维码连接这台 Windows 电脑。iOS App 会自动查找这台 Windows 电脑；如果未找到，可在 App 的设置页面点按“扫描 Windows SayAll App”。":
-    "Both the iOS and Android apps can scan this code to connect to this Windows computer. The iOS app also finds this Windows computer automatically; if it does not appear, open Settings in the app and tap Scan Windows SayAll App.",
-  "二维码短时有效并会自动更新；停止等待或重新开启后，需要扫描新的二维码。":
-    "The QR code is short-lived and refreshes automatically. After you stop waiting or start again, scan the new code.",
+  "下载 iOS 或 Android App": "Download iOS or Android App",
+  "开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描手机 App 连接二维码。":
+    "After connections are enabled, the iOS app finds this Windows computer automatically. In the Android app, choose this Windows computer on the Computers page. Scan the app connection QR code if it is not found.",
+  "手机 App 连接二维码": "App connection QR code",
+  "用无线麦 SayAll App 连接这台 Windows 电脑": "Connect the SayAll app to this Windows computer",
+  "此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时再扫描手机 App 连接二维码。":
+    "This QR code is only for connecting to this Windows computer. The iOS app finds this Windows computer automatically; scan the app connection QR code if it does not.",
+  "手机 App 连接二维码短时有效，自动更新。":
+    "The app connection QR code expires quickly and refreshes automatically.",
   "无线麦 SayAll 微信小程序": "SayAll WeChat Mini Program",
   "微信扫码即可连接，手机和这台电脑可使用不同网络。":
     "Scan with WeChat. The phone and this computer can use different networks.",

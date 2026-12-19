@@ -1,10 +1,10 @@
 # TODO
 
-## Android App 共享连接入口（2026-12-18，对齐 Mac PR #1348，真机待验收）
+## Android App 共享连接入口（2026-12-18/19，对齐 Mac #1348 + #1402，真机待验收）
 
-- [x] 连接页「无线麦 SayAll iOS App」合并为「无线麦 SayAll App」并加 `iOS / Android` 平台标识；说明与动态二维码文案改为平台中立（iOS 自动查找这台 Windows 电脑，Android 在“电脑”页选择这台 Windows 电脑，找不到时再扫码）；新增「下载 Android App」（`https://www.pgyer.com/sayall-android`，与 Mac `AppLinks.androidDownload` 一致，已加入 `src-tauri/capabilities/default.json` opener 白名单），「复制链接」改为带下拉箭头的 iOS / Android 小菜单；等待状态字改为「正在等待 App」；说明文字调小到 11.5px。按用户 2026-12-18 真机反馈修订：Android 端也支持语音输入，删除「暂不支持语音/仅按键与触控」能力说明；删除 Mac 没有的手机麦克风就绪/不可用提示（含 `phoneVoiceReady` 传参）；「复制链接」加下拉箭头。未新增协议、二维码或手机能力。
-- [x] 自动化 `passed`：定向 `vitest`（MobileRemoteSection / phone-remote-bridge / i18n）28 passed；全量 `pnpm test` 856 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。浏览器预览 `passed`（1067×772，中英文 × 浅色/深色，含等待动态二维码夹具）：说明文字 11.5px、无横向溢出、英文按钮不截断、复制菜单完整显示且按钮带下拉箭头、无能力限制/语音提示节点。
-- [ ] `deferred`：真实 Android 手机从蒲公英安装、会员门禁、扫描动态二维码或“电脑”页连接、首次批准、按键、触控与语音、取消等待、断网恢复和升级回归；iOS App / 微信小程序语音与下载路径回归。验收手册见 `Testing/WindowsAndroidAppConnection.md`。
+- [x] 连接页「无线麦 SayAll iOS App」合并为「无线麦 SayAll App」；2026-12-19 对齐 Mac #1402：标题后改为可点击胶囊「下载 iOS 或 Android App」→ `https://sayall.app/mobile/`（`MOBILE_DOWNLOAD_PAGE_URL` 已加入 `src-tauri/capabilities/default.json` opener 白名单），移除「打开 App Store」「下载 Android App」「复制链接」及复制状态/计时/菜单逻辑；保留 iOS App Store 与蒲公英常量及白名单并补 `ANDROID_GOOGLE_PLAY_URL` 常量（当前 UI 不使用）；说明与动态二维码文案对齐 Mac（「手机 App 连接二维码」「用无线麦 SayAll App 连接这台 Windows 电脑」等，保留「这台 Windows 电脑」措辞），说明文字 11.5px；等待状态字「正在等待 App」。按用户 2026-12-18 真机反馈：Android 端也支持语音输入，不写任何平台能力限制文案，删除 Mac 没有的手机麦克风就绪/不可用提示（含 `phoneVoiceReady` 传参）。中文 UI 文案全量清理 `/`（播放/暂停→播放和暂停、按键学习步数改「第 N 步，共 M 步」、主页、OK 或方向键、RC001 和 RC003 等）并在 `src/lib/i18n.test.ts` 新增回归断言（URL 协议除外）。未在 onboarding 新增手机连接逻辑，未新增协议或二维码。
+- [x] 自动化 `passed`：定向 `vitest`（MobileRemoteSection / phone-remote-bridge / i18n）28 passed；全量 `pnpm test` 856 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。浏览器预览 `passed`（1067×772，中英文 × 浅色/深色，含等待动态二维码夹具）：胶囊 149px（英文 180px）点击打开 `https://sayall.app/mobile/`、无旧按钮/复制菜单/平台徽章节点、说明 11.5px、无横向溢出、二维码区文案与 Mac 对齐。
+- [ ] `deferred`：真实 Android 手机从蒲公英/官网安装、会员门禁、扫描动态二维码或“电脑”页连接、首次批准、按键、触控与语音、取消等待、断网恢复和升级回归；iOS App / 微信小程序语音与下载路径回归；`https://sayall.app/mobile/` 页面正式上线。验收手册见 `Testing/WindowsAndroidAppConnection.md`。
 
 ## 应用内一键导出诊断包（2026-12-14，实现完成，随下一版测试包验证）
 

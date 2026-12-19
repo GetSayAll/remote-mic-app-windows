@@ -37,7 +37,7 @@ describe("window title bar", () => {
     const buttons = wrapper.findAll<HTMLButtonElement>(".window-control");
     expect(buttons.map((button) => button.attributes("aria-label"))).toEqual([
       "最小化",
-      "最大化/还原",
+      "最大化或还原",
       "关闭窗口",
     ]);
   });

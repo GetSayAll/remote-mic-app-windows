@@ -4,12 +4,16 @@ import { join } from "node:path";
 import { effectiveLanguage } from "./language-state";
 import {
   ANDROID_DOWNLOAD_URL,
-  androidDownloadUrl,
+  ANDROID_GOOGLE_PLAY_URL,
+  IOS_APP_STORE_URL,
+  MOBILE_DOWNLOAD_PAGE_URL,
   approvePhoneRemote,
   clearPhoneRemoteTrustedDevices,
   denyPhoneRemote,
+  mobileDownloadPageUrl,
   openAndroidDownload,
   openIOSAppStore,
+  openMobileDownloadPage,
   startPhoneRemoteIos,
   startPhoneRemoteWeb,
   stopPhoneRemoteIos,
@@ -63,8 +67,17 @@ describe("phone remote browser preview state", () => {
     open.mockRestore();
   });
 
-  it("opens the Android download page and keeps it on the opener allowlist", async () => {
-    expect(androidDownloadUrl()).toBe("https://www.pgyer.com/sayall-android");
+  it("keeps the Mac-aligned mobile download constants", () => {
+    expect(IOS_APP_STORE_URL).toBe("https://apps.apple.com/cn/app/sayall/id6797208067");
+    expect(ANDROID_DOWNLOAD_URL).toBe("https://www.pgyer.com/sayall-android");
+    expect(MOBILE_DOWNLOAD_PAGE_URL).toBe("https://sayall.app/mobile/");
+    expect(mobileDownloadPageUrl()).toBe("https://sayall.app/mobile/");
+    expect(ANDROID_GOOGLE_PLAY_URL).toBe(
+      "https://play.google.com/store/apps/details?id=app.sayall.android",
+    );
+  });
+
+  it("opens the mobile download page and keeps both download URLs on the opener allowlist", async () => {
     const capabilities = JSON.parse(
       readFileSync(join(process.cwd(), "src-tauri/capabilities/default.json"), "utf8"),
     ) as { permissions: Array<string | { identifier?: string; allow?: Array<{ url: string }> }> };
@@ -72,12 +85,28 @@ describe("phone remote browser preview state", () => {
       (permission): permission is { identifier: string; allow: Array<{ url: string }> } =>
         typeof permission === "object" && permission.identifier === "opener:allow-open-url",
     );
-    expect(opener?.allow.map(({ url }) => url)).toContain(ANDROID_DOWNLOAD_URL);
+    const allowlist = opener?.allow.map(({ url }) => url) ?? [];
+    expect(allowlist).toContain(MOBILE_DOWNLOAD_PAGE_URL);
+    expect(allowlist).toContain(IOS_APP_STORE_URL);
+    expect(allowlist).toContain(ANDROID_DOWNLOAD_URL);
+    expect(allowlist).not.toContain(ANDROID_GOOGLE_PLAY_URL);
 
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
-    await openAndroidDownload();
+    await openMobileDownloadPage();
     expect(open).toHaveBeenCalledWith(
+      "https://sayall.app/mobile/",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    await openAndroidDownload();
+    expect(open).toHaveBeenLastCalledWith(
       "https://www.pgyer.com/sayall-android",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    await openIOSAppStore();
+    expect(open).toHaveBeenLastCalledWith(
+      "https://apps.apple.com/cn/app/sayall/id6797208067",
       "_blank",
       "noopener,noreferrer",
     );

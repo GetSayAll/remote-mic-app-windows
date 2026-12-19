@@ -67,7 +67,7 @@ export default {
   "第 {step} 步还没设置完：{issue}": "Step {step} is not set up yet: {issue}",
   "请补全参数": "complete the settings",
   "已删除步骤": "Step deleted",
-  "组合键需要至少一个非修饰键；仅按住 Alt/Ctrl 等修饰键暂不支持":
+  "组合键需要至少一个非修饰键；仅按住 Alt 或 Ctrl 等修饰键暂不支持":
     "A shortcut needs at least one non-modifier key; holding only Alt/Ctrl is not supported",
   "窗口失去焦点，已取消录入":
     "The window lost focus. Recording cancelled.",

@@ -1460,9 +1460,9 @@ function cancelGestureLearning(): void {
 const gestureLearningStatusText = computed(() => {
   if (gestureLearningStarting.value) return t("正在暂停按键动作…");
   if (gestureLearning.step === "complete") return t("学习完成");
-  if (gestureLearning.step === "single") return t("正在学习 1/3");
-  if (gestureLearning.step === "double") return t("正在学习 2/3");
-  if (gestureLearning.step === "long") return t("正在学习 3/3");
+  if (gestureLearning.step === "single") return t("正在学习，第 1 步，共 3 步");
+  if (gestureLearning.step === "double") return t("正在学习，第 2 步，共 3 步");
+  if (gestureLearning.step === "long") return t("正在学习，第 3 步，共 3 步");
   return t("未开始学习");
 });
 
@@ -2970,7 +2970,7 @@ onUnmounted(() => {
           <strong>{{ t("语音键") }}</strong>
           <span class="badge pending voice-badge" :class="{ active: voiceActive }">{{ t("语音触发键") }}</span>
         </div>
-        <p class="voice-note">{{ t("按下开始、松开结束；不参与自定义映射，不加双击/长按延迟。") }}</p>
+        <p class="voice-note">{{ t("按下开始、松开结束；不参与自定义映射，不加双击或长按延迟。") }}</p>
       </article>
     </div>
 
@@ -3611,17 +3611,17 @@ onUnmounted(() => {
         </p>
         <div class="speed-learning-grid">
           <div class="speed-learning-step" :class="{ current: gestureLearning.step === 'single' }">
-            <strong>{{ t("1/3 · 单击一次") }}</strong>
+            <strong>{{ t("第 1 步，共 3 步 · 单击一次") }}</strong>
             <span>{{ t("按下后立即松开") }}</span>
             <output>{{ gestureLearning.single === null ? t("等待中") : `${gestureLearning.single} ms` }}</output>
           </div>
           <div class="speed-learning-step" :class="{ current: gestureLearning.step === 'double' }">
-            <strong>{{ t("2/3 · 双击一次") }}</strong>
+            <strong>{{ t("第 2 步，共 3 步 · 双击一次") }}</strong>
             <span>{{ t("连续按下两次") }}</span>
             <output>{{ gestureLearning.double === null ? t("等待中") : `${gestureLearning.double} ms` }}</output>
           </div>
           <div class="speed-learning-step" :class="{ current: gestureLearning.step === 'long' }">
-            <strong>{{ t("3/3 · 长按一次") }}</strong>
+            <strong>{{ t("第 3 步，共 3 步 · 长按一次") }}</strong>
             <span>{{ t("按住后自然松开") }}</span>
             <output>{{ gestureLearning.long === null ? t("等待中") : `${gestureLearning.long} ms` }}</output>
           </div>

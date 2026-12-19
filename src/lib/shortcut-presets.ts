@@ -110,7 +110,7 @@ export const SHORTCUT_PRESET_GROUPS: ShortcutPresetGroup[] = [
     preset("静音", ["volume_mute"]),
     preset("音量+", ["volume_up"]),
     preset("音量−", ["volume_down"]),
-    preset("播放/暂停", ["media_play_pause"]),
+    preset("播放和暂停", ["media_play_pause"]),
     preset("上一首", ["media_prev"]),
     preset("下一首", ["media_next"]),
   ]),

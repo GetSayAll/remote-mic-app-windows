@@ -29,11 +29,11 @@
 | 型号未读回 | 退回蓝牙广播名；未连接时用阶段文案（不显示「连接后显示」这类占位） | 同上 |
 | 语音功能 | 按住说话 / 遥控器语音键 | 连接页 |
 | 按键单响应（2026-12-09 v1） | 不再有逐键「自定义按键」开关或授权弹窗；SayAll 运行时按键只生效一次（无动作键回注原生），未运行时保持原生 | `ButtonsPage.vue` |
-| 移动端连接分区（2026-11-27，2026-12-18 更新） | 标题「无线麦 SayAll 移动端」；两行「无线麦 SayAll App」（带 `iOS / Android` 平台标识）「无线麦 SayAll 微信小程序」；Apple Watch 本版本不显示。App 说明「开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描二维码。」（说明文字 11.5px）；动态连接二维码标题「备用方式：使用无线麦 SayAll App 扫码连接」，说明「iOS 和 Android App 均可扫描此二维码连接这台 Windows 电脑。iOS App 会自动查找这台 Windows 电脑；如果未找到，可在 App 的设置页面点按“扫描 Windows SayAll App”。」；小程序说明「微信扫码即可连接，手机和电脑可使用不同网络。」；Android 与 iOS 均支持按键、触控与语音输入，界面不写任何 Android 语音/触控限制说明，也不显示手机麦克风就绪/不可用提示 | `MobileRemoteSection.vue` |
-| 移动端连接状态（2026-11-27，2026-11-28 更新，2026-12-18 更新） | 「尚未开启 / 连接」「正在等待 App / 取消等待」「等待确认 / 取消等待」「已连接 / 取消连接」「等待扫码 / 显示二维码」「手机遥控已连接 / 显示二维码」「点击开通会员功能」；App 批准弹窗正文「这台手机将连接无线麦 SayAll，代替实体遥控器发送按键。App 支持语音时，也可以发送麦克风声音。请确认手机屏幕上的校验码与下方一致。」；「复制链接」按钮带下拉箭头，展开「复制 iOS 下载链接 / 复制 Android 下载链接」；微信小程序弹窗内为「生成二维码 / 等待扫码 / 等待确认 / 已连接 / 二维码已过期 / 已拒绝」，断开按钮写「断开」 | 同上 |
+| 移动端连接分区（2026-11-27，2026-12-19 对齐 Mac #1402） | 标题「无线麦 SayAll 移动端」；两行「无线麦 SayAll App」「无线麦 SayAll 微信小程序」；Apple Watch 本版本不显示。App 行标题后为可点击胶囊「下载 iOS 或 Android App」（英文 `Download iOS or Android App`，12px 次要色），点击打开统一下载页 `https://sayall.app/mobile/`；不再显示「打开 App Store」「下载 Android App」「复制链接」或复制菜单。App 说明「开启连接后，iOS App 会自动查找这台 Windows 电脑。Android App 可在“电脑”页选择这台 Windows 电脑；找不到时再扫描手机 App 连接二维码。」（说明文字 11.5px）；动态连接二维码（alt「手机 App 连接二维码」）标题「用无线麦 SayAll App 连接这台 Windows 电脑」，说明「此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时再扫描手机 App 连接二维码。」，有效期「手机 App 连接二维码短时有效，自动更新。」；小程序说明「微信扫码即可连接，手机和电脑可使用不同网络。」；Android 与 iOS 均支持按键、触控与语音输入，界面不写平台能力限制，也不显示手机麦克风就绪/不可用提示 | `MobileRemoteSection.vue` |
+| 移动端连接状态（2026-11-27，2026-11-28 更新，2026-12-19 更新） | 「尚未开启 / 连接」「正在等待 App / 取消等待」「等待确认 / 取消等待」「已连接 / 取消连接」「等待扫码 / 显示二维码」「手机遥控已连接 / 显示二维码」「点击开通会员功能」；App 批准弹窗正文「这台手机将连接无线麦 SayAll，代替实体遥控器发送按键。App 支持语音时，也可以发送麦克风声音。请确认手机屏幕上的校验码与下方一致。」；微信小程序弹窗内为「生成二维码 / 等待扫码 / 等待确认 / 已连接 / 二维码已过期 / 已拒绝」，断开按钮写「断开」 | 同上 |
 | 微信小程序连接弹窗（2026-11-28） | 标题「微信小程序与网页版」；说明「手机和这台电脑可以使用不同网络；每次扫码都需要在这台电脑上确认。」；未登录「需要登录 / 去登录 / 已登录，重新生成二维码」；未开通 Plus「需要 Plus / 去开通 Plus / 重新生成二维码」；等待扫码「使用微信扫描，打开小程序」「二维码将在 {minutes} 分钟后过期。」；等待确认「请和手机上的数字核对是否一致：」「允许连接 / 拒绝」；已连接「当前设备：{name}。按键和按住说话已经可用。」；空态、过期、拒绝、失败各自给下一步。校验码只在等待确认时出现，不放在二维码下方 | `MiniProgramDialog.vue`、`MobileRemoteSection.vue` |
 | 受信任设备（2026-11-27） | 「{N} 台受信任设备」「清除受信任设备」「清除所有受信任设备？」；说明「当前连接不会中断。下次连接时，需要在电脑上重新允许。」 | 同上 |
-| 移动 App 下载入口（2026-11-27，2026-12-18 更新） | 「打开 App Store」「下载 Android App」「复制链接」小菜单（「复制 iOS 下载链接」「复制 Android 下载链接」）；iOS 链接与 Mac `AppLinks.iOSAppStore(for:)` 一致，Android 链接与 Mac `AppLinks.androidDownload` 一致（正式蒲公英页面 `https://www.pgyer.com/sayall-android`），不新造地址；两者同时在 `src-tauri/capabilities/default.json` 的 opener 白名单 | `src/lib/bridge.ts`（`IOS_APP_STORE_URL` / `ANDROID_DOWNLOAD_URL`）、`MobileRemoteSection.vue`、`src-tauri/capabilities/default.json` |
+| 移动 App 下载入口（2026-11-27，2026-12-19 对齐 Mac #1402） | 设置页只保留标题后胶囊「下载 iOS 或 Android App」→ `https://sayall.app/mobile/`（已加入 `src-tauri/capabilities/default.json` opener 白名单）；不再有 App Store、Android 下载或复制按钮。常量与 Mac `AppLinks` 对齐并保留测试：`IOS_APP_STORE_URL`、`ANDROID_DOWNLOAD_URL`（蒲公英 `https://www.pgyer.com/sayall-android`）、`MOBILE_DOWNLOAD_PAGE_URL`、`ANDROID_GOOGLE_PLAY_URL`（当前 UI 不直接使用）；App Store 与蒲公英地址保留在白名单 | `src/lib/bridge.ts`、`MobileRemoteSection.vue`、`src-tauri/capabilities/default.json` |
 | 按键配置 | 按键映射（2026-12-07 取消映射总开关，配置始终生效） | `ButtonsPage.vue` |
 | 更高版本写入的未知按键动作（2026-11-11） | 动作摘要显示「不支持的动作（来自更新版本）」；当前版本只保留、不执行；编辑时第一次选择只解除保护，再次选择才替换。配置结构版本不降级，未知字段随文件 round-trip | `src/lib/bridge.ts`（`actionSummary` / `isKnownButtonAction`）、`ButtonsPage.vue` |
 | Windows 应用切换器（按键页「系统与媒体」） | 「切换应用」；卡片显示 `Alt + Tab`；悬停提示「切换应用：用左、右键选择，按“确定”确认，返回取消」。会话内方向键 / 确定 / 返回只操作系统切换器，15 秒无操作自动取消（对齐 Mac `Command+Tab` 临时会话，平台动作换成 Alt+Tab）；旧的一次性 `Alt+Tab` 绑定保留可执行。按键页、组合动作页与键位方案的预设芯片统一只显示按键组合，功能描述只作悬停提示；`Win + D`/`Win + L`/`Win + S`/`Win + Shift + S` 保存后摘要也显示 `Win`，不显示「左 Win」或「右 Win」。组合动作里的 `Alt + Tab` 也启动应用切换器会话（运行时按 Alt+Tab 识别）；键位方案复用共享清单的 `app_switcher` 动作。组合动作步骤在会话启动后立即完成，建议把 `Alt + Tab` 放在最后一步，避免后续步骤在切换器打开时继续发送按键 | `src/lib/shortcut-presets.ts`、`ButtonsPage.vue`、`MacrosPage.vue`、`src/lib/bridge.ts`（`actionSummary`）、`sayall-windows::app_switcher` |
@@ -75,7 +75,7 @@
 | 按键 | Buttons | 页面与侧栏 |
 | 组合动作 | Routine / Routines | 内容与动作单数；侧栏、页面标题、库标题用 Routines |
 | 连接 | Connection / Connect | 侧栏用 Connection；页面标题按 Mac `connection.page.title` 用 Connection & Voice；按钮动作「连接」用 Connect |
-| 移动端连接（2026-11-27，2026-12-18 更新） | SayAll Mobile / SayAll App / SayAll WeChat Mini Program | 分区标题、两行标题；Apple Watch 本版本不显示；App 行带 iOS / Android 平台标识、Android 下载入口与带下拉箭头的复制链接菜单；Android 与 iOS 均支持按键、触控与语音输入，不写平台能力限制 |
+| 移动端连接（2026-11-27，2026-12-19 更新） | SayAll Mobile / SayAll App / SayAll WeChat Mini Program / Download iOS or Android App | 分区标题、两行标题；Apple Watch 本版本不显示；App 行标题后为可点击统一下载页胶囊，无 App Store/Android 下载/复制按钮；Android 与 iOS 均支持按键、触控与语音输入，不写平台能力限制 |
 | 受信任设备（2026-11-27） | Trusted Devices / Clear Trusted Devices | `{count} trusted devices`；不写 iPhone 专属 |
 | 小程序码（2026-11-27，2026-11-28 更新） | Mini Program Code / Show QR Code / Generate QR Code | 行内按钮 `Show QR Code`；弹窗内 `Disconnect`、`Generate QR Code`、`Regenerate QR Code` |
 | 推荐 | Picks / Recommended | 页面/侧栏用 Picks；设备徽标用 Recommended |
@@ -130,6 +130,7 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
 - **一句一个意思**；状态句陈述现状，动作句以动词开头。
 - 称呼用户用「你」，不用「本应用 / 该功能 / 用户」。
 - **数字与拉丁词两侧加空格**：`左 Ctrl + 左 Win`、`小米蓝牙语音遥控器 2`、`约 0.5 秒`。
+- **简体中文文案不使用斜杠 `/`**（2026-12-19 对齐 Mac #1402）：并列用顿号、「和」或「或」，按键别名用中文括号（如「主页、OK 或方向键」），步骤计数写「第 N 步，共 M 步」；URL 协议（`http://`、`https://`）除外。`src/lib/i18n.test.ts` 有全量回归断言。
 - 引用界面上的名称用中文双引号 “”（如“按住说话”“是”）；
   「」只留给注释与文档。
 - 按钮是动词短语（2–6 字）：扫描已配对设备 / 断开 / 更换设备 / 打开官方下载页。
