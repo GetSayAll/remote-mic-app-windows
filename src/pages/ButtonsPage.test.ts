@@ -833,6 +833,19 @@ describe("buttons mapping page", () => {
     expect(voiceCard.text()).toContain("语音触发键");
   });
 
+  it("clicking the voice card opens the voice input page", async () => {
+    const wrapper = await mountPage();
+    const voiceCard = wrapper.find(".voice-card");
+    expect(voiceCard.attributes("role")).toBe("button");
+    expect(voiceCard.attributes("tabindex")).toBe("0");
+    await voiceCard.trigger("click");
+    expect(wrapper.emitted("navigate")?.at(-1)).toEqual(["voiceInput"]);
+    await voiceCard.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("navigate")?.at(-1)).toEqual(["voiceInput"]);
+    await voiceCard.trigger("keydown", { key: " " });
+    expect(wrapper.emitted("navigate")?.at(-1)).toEqual(["voiceInput"]);
+  });
+
   it("does not register listeners or polling after unmounting during initial load", async () => {
     let resolveMappings!: (value: Awaited<ReturnType<typeof getButtonMappings>>) => void;
     const pendingMappings = new Promise<Awaited<ReturnType<typeof getButtonMappings>>>(

@@ -936,7 +936,8 @@ html[lang="en"] .mapping-cell span {
 /* 键位方案只覆盖 10 个普通按键；其他卡整卡置灰，仍保留基础映射执行。 */
 .mapping-card.is-profile-disabled { opacity: 0.4; cursor: default; }
 .mapping-card.is-profile-disabled:hover { background: var(--mapping-neutral); border-color: var(--border-strong); box-shadow: none; }
-.voice-card { cursor: default; justify-content: center; }
+.voice-card { cursor: pointer; justify-content: center; }
+.voice-card:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
 .voice-card .mapping-card-title { margin-bottom: 3px; }
 .voice-badge { margin-left: auto; font-size: 12px; font-weight: 600; min-height: 20px; padding: 2px 6px; }
 .voice-badge.active { color: var(--pressed-text); background: var(--pressed-surface); }
@@ -1765,4 +1766,5 @@ html[lang="en"] .mapping-cell span {
   -webkit-line-clamp: 2;
   white-space: normal;
 }
-.voice-card { cursor: default; justify-content: center; }
+.voice-card { cursor: pointer; justify-content: center; }
+.voice-card:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
