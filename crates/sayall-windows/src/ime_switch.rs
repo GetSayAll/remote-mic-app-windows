@@ -6,16 +6,29 @@
 //! 显示名或 GUID。
 
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// 关闭输入法恢复选项时不进入该窗口；开启时目标输入法提交文字需要时间。
+pub const RESTORE_COMMIT_WINDOW_MS: u64 = 1500;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoSwitchConfig {
     pub enabled: bool,
     pub target_id: Option<String>,
     pub restore: bool,
+}
+
+impl Default for AutoSwitchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            target_id: None,
+            restore: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,11 +43,46 @@ pub struct InputMethodOption {
 pub struct InputMethodList {
     pub methods: Vec<InputMethodOption>,
     pub active_id: Option<String>,
+    /// 最近一次自动切换失败（未选目标/目标不可用/切换未确认）；成功切换或修改设置后清除。
+    pub auto_switch_failed: bool,
+}
+
+/// 自动切换失败原因；调用方必须据此阻断本次语音键注入，不得静默继续。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchBlockReason {
+    NoTarget,
+    InvalidTarget,
+    Unavailable,
+    Failed,
+}
+
+impl SwitchBlockReason {
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::NoTarget => "no_target",
+            Self::InvalidTarget => "invalid_target",
+            Self::Unavailable => "target_unavailable",
+            Self::Failed => "switch_failed",
+        }
+    }
+}
+
+/// 给用户看的阻断原因（连接页/语音页错误与快照共用，不含输入法名称或 ID）。
+pub fn switch_block_user_message(reason: SwitchBlockReason) -> &'static str {
+    match reason {
+        SwitchBlockReason::NoTarget => "请先在「语音输入」页选择要自动切换的输入法",
+        SwitchBlockReason::InvalidTarget | SwitchBlockReason::Unavailable => {
+            "所选输入法当前不可用，请重新选择"
+        }
+        SwitchBlockReason::Failed => "未能确认语音输入法已选中，请重试",
+    }
 }
 
 static CONFIG: OnceLock<Mutex<AutoSwitchConfig>> = OnceLock::new();
 static ACTIVE_HOLD: OnceLock<Mutex<Option<ActiveImeRestore>>> = OnceLock::new();
 static EPOCH: AtomicU64 = AtomicU64::new(1);
+static RESTORE_GENERATION: AtomicU64 = AtomicU64::new(1);
+static FAILED: AtomicBool = AtomicBool::new(false);
 
 fn config_slot() -> &'static Mutex<AutoSwitchConfig> {
     CONFIG.get_or_init(|| Mutex::new(AutoSwitchConfig::default()))
@@ -54,6 +102,8 @@ struct ActiveImeRestore {
     epoch: u64,
     #[cfg(windows)]
     previous: windows_impl::ProfileKey,
+    #[cfg(windows)]
+    target: windows_impl::ProfileKey,
 }
 
 fn note(message: String) {
@@ -63,122 +113,231 @@ fn note(message: String) {
     let _ = message;
 }
 
+pub fn switch_failed() -> bool {
+    FAILED.load(Ordering::SeqCst)
+}
+
+fn mark_failed() {
+    FAILED.store(true, Ordering::SeqCst);
+}
+
+fn clear_failed() {
+    FAILED.store(false, Ordering::SeqCst);
+}
+
 /// 更新运行态配置（启动恢复、界面保存时调用）。
 pub fn configure(config: AutoSwitchConfig) {
     let enabled = config.enabled;
+    let restore = config.restore;
     *lock(config_slot()) = config;
+    clear_failed();
     if !enabled {
         finish_active_voice_session();
+    } else if !restore {
+        // 关闭恢复选项时保持目标输入法：取消尚未触发的恢复计时并释放持有，
+        // 不再进入提交窗口，也不在后续会话结束时恢复。
+        discard_active_voice_session();
     }
 }
 
-/// 已安装输入法列表（含当前会话活动输入法 id）。
+/// 已安装输入法列表（含当前会话活动输入法 id 与最近自动切换失败状态）。
 pub fn list_input_methods() -> Result<InputMethodList, String> {
     #[cfg(windows)]
     {
-        windows_impl::list_input_methods()
+        let mut list = windows_impl::list_input_methods()?;
+        list.auto_switch_failed = switch_failed();
+        Ok(list)
     }
     #[cfg(not(windows))]
     {
-        Ok(InputMethodList::default())
+        Ok(InputMethodList {
+            auto_switch_failed: switch_failed(),
+            ..InputMethodList::default()
+        })
     }
 }
 
-/// 语音开始前调用：按配置切到目标输入法。返回用于恢复的 epoch（0 = 无需恢复）。
-pub fn begin_voice_session() -> u64 {
+/// 语音开始前调用：按配置切到目标输入法并确认选中。
+///
+/// 返回用于恢复的 epoch（0 = 无需恢复）；Err = 未选择目标/目标不可用/切换未确认，
+/// 调用方必须停止发送语音键并在界面显示失败原因。
+pub fn begin_voice_session() -> Result<u64, SwitchBlockReason> {
     #[cfg(windows)]
     {
         let config = lock(config_slot()).clone();
         if !config.enabled {
-            return 0;
+            return Ok(0);
         }
         let Some(target_id) = config.target_id.as_deref().filter(|id| !id.is_empty()) else {
-            note("ime_auto_switch action=begin outcome=skipped reason=no_target".to_owned());
-            return 0;
+            mark_failed();
+            note(format!(
+                "ime_auto_switch action=begin outcome=blocked reason={}",
+                SwitchBlockReason::NoTarget.token()
+            ));
+            return Err(SwitchBlockReason::NoTarget);
+        };
+        let Some(target) = windows_impl::parse_profile_id(target_id) else {
+            mark_failed();
+            note(format!(
+                "ime_auto_switch action=begin outcome=blocked reason={}",
+                SwitchBlockReason::InvalidTarget.token()
+            ));
+            return Err(SwitchBlockReason::InvalidTarget);
         };
         if crate::ime::foreground_is_self() {
             note("ime_auto_switch action=begin outcome=skipped reason=self_foreground".to_owned());
-            return 0;
+            clear_failed();
+            return Ok(0);
         }
-        let Some(target) = windows_impl::parse_profile_id(target_id) else {
-            note("ime_auto_switch action=begin outcome=skipped reason=invalid_target".to_owned());
-            return 0;
-        };
-        // 上一轮若还未收尾，先恢复旧输入法再开始新一次切换。
-        finish_active_voice_session();
-        let started = std::time::Instant::now();
+        // 新会话开始：取消尚未触发的恢复计时，连续快速会话复用仍处于目标来源的会话。
+        RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst);
+        let started = Instant::now();
         let outcome = windows_impl::run_sta(move || windows_impl::switch_to(target));
         match outcome {
             Ok(windows_impl::SwitchOutcome::Unavailable) => {
-                note(
-                    "ime_auto_switch action=begin outcome=skipped reason=target_unavailable"
-                        .to_owned(),
-                );
-                0
+                mark_failed();
+                note(format!(
+                    "ime_auto_switch action=begin outcome=blocked reason={} elapsed_ms={}",
+                    SwitchBlockReason::Unavailable.token(),
+                    started.elapsed().as_millis()
+                ));
+                Err(SwitchBlockReason::Unavailable)
             }
             Ok(windows_impl::SwitchOutcome::AlreadyActive) => {
-                note(format!(
-                    "ime_auto_switch action=begin outcome=already_active restore={} elapsed_ms={}",
-                    config.restore,
-                    started.elapsed().as_millis()
-                ));
-                0
-            }
-            Ok(windows_impl::SwitchOutcome::Switched { previous }) => {
-                if config.restore && previous.is_some() {
-                    let epoch = EPOCH.fetch_add(1, Ordering::SeqCst);
-                    *lock(hold_slot()) = Some(ActiveImeRestore {
-                        epoch,
-                        previous: previous.expect("checked"),
-                    });
-                    note(format!(
-                        "ime_auto_switch action=begin outcome=switched restore_armed=true elapsed_ms={}",
-                        started.elapsed().as_millis()
-                    ));
-                    epoch
-                } else {
-                    note(format!(
-                        "ime_auto_switch action=begin outcome=switched restore_armed={} elapsed_ms={}",
-                        config.restore && previous.is_some(),
-                        started.elapsed().as_millis()
-                    ));
-                    0
+                let reused_epoch = lock(hold_slot())
+                    .as_ref()
+                    .filter(|active| active.target == target)
+                    .map(|active| active.epoch);
+                clear_failed();
+                match reused_epoch {
+                    Some(epoch) => {
+                        note(format!(
+                            "ime_auto_switch action=begin outcome=reused restore_armed=true elapsed_ms={}",
+                            started.elapsed().as_millis()
+                        ));
+                        Ok(epoch)
+                    }
+                    None => {
+                        note(format!(
+                            "ime_auto_switch action=begin outcome=already_active restore_armed=false elapsed_ms={}",
+                            started.elapsed().as_millis()
+                        ));
+                        Ok(0)
+                    }
                 }
             }
-            Err(_) => {
+            Ok(windows_impl::SwitchOutcome::Switched { previous }) => {
+                clear_failed();
+                if !config.restore {
+                    note(format!(
+                        "ime_auto_switch action=begin outcome=switched restore_armed=false elapsed_ms={}",
+                        started.elapsed().as_millis()
+                    ));
+                    *lock(hold_slot()) = None;
+                    return Ok(0);
+                }
+                let Some(previous) = previous else {
+                    note(format!(
+                        "ime_auto_switch action=begin outcome=switched restore_armed=false reason=previous_unknown elapsed_ms={}",
+                        started.elapsed().as_millis()
+                    ));
+                    *lock(hold_slot()) = None;
+                    return Ok(0);
+                };
+                let epoch = EPOCH.fetch_add(1, Ordering::SeqCst);
+                *lock(hold_slot()) = Some(ActiveImeRestore {
+                    epoch,
+                    previous,
+                    target,
+                });
                 note(format!(
-                    "ime_auto_switch action=begin outcome=failed error_domain=tsf retryable=true elapsed_ms={}",
+                    "ime_auto_switch action=begin outcome=switched restore_armed=true elapsed_ms={}",
                     started.elapsed().as_millis()
                 ));
-                0
+                Ok(epoch)
+            }
+            Err(_) => {
+                mark_failed();
+                note(format!(
+                    "ime_auto_switch action=begin outcome=blocked reason={} error_domain=tsf retryable=true elapsed_ms={}",
+                    SwitchBlockReason::Failed.token(),
+                    started.elapsed().as_millis()
+                ));
+                Err(SwitchBlockReason::Failed)
             }
         }
     }
     #[cfg(not(windows))]
     {
-        0
+        Ok(0)
     }
 }
 
-/// 语音会话结束：仅当 epoch 仍是当前持有者时恢复原输入法。
+/// 语音会话结束（音频尾部排空、会话回到空闲后）：保留有界提交窗口再恢复原输入法。
 pub fn finish_voice_session(epoch: u64) {
     if epoch == 0 {
         return;
     }
-    let token = {
-        let mut slot = lock(hold_slot());
-        match slot.as_ref() {
-            Some(active) if active.epoch == epoch => slot.take(),
-            _ => None,
-        }
+    let owns = lock(hold_slot())
+        .as_ref()
+        .is_some_and(|active| active.epoch == epoch);
+    if !owns {
+        return;
+    }
+    let delay = if lock(config_slot()).restore {
+        Duration::from_millis(RESTORE_COMMIT_WINDOW_MS)
+    } else {
+        Duration::ZERO
     };
+    schedule_restore(epoch, delay);
+}
+
+fn schedule_restore(epoch: u64, delay: Duration) {
+    let generation = RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let started = Instant::now();
+    note(format!(
+        "ime_auto_switch action=restore phase=scheduled epoch={epoch} delay_ms={} generation={generation}",
+        delay.as_millis()
+    ));
+    let spawned = std::thread::Builder::new()
+        .name("sayall-ime-restore".to_owned())
+        .spawn(move || {
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            if RESTORE_GENERATION.load(Ordering::SeqCst) != generation {
+                note(format!(
+                    "ime_auto_switch action=restore phase=cancelled epoch={epoch} generation={generation} elapsed_ms={}",
+                    started.elapsed().as_millis()
+                ));
+                return;
+            }
+            let active = {
+                let mut slot = lock(hold_slot());
+                match slot.as_ref() {
+                    Some(active) if active.epoch == epoch => slot.take(),
+                    _ => None,
+                }
+            };
+            restore_token(active);
+        });
+    if spawned.is_err() {
+        let active = lock(hold_slot()).take();
+        restore_token(active);
+    }
+}
+
+/// 无条件结束当前持有者（异常中止/关闭/关闭开关时兜底），立即恢复。
+pub fn finish_active_voice_session() {
+    RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let token = lock(hold_slot()).take();
     restore_token(token);
 }
 
-/// 无条件结束当前持有者（异常中止/关闭/关闭开关时兜底）。
-pub fn finish_active_voice_session() {
-    let token = lock(hold_slot()).take();
-    restore_token(token);
+/// 取消待执行的恢复并丢弃持有，不还原原输入法（关闭恢复选项时保持目标输入法）。
+fn discard_active_voice_session() {
+    RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst);
+    *lock(hold_slot()) = None;
 }
 
 fn restore_token(token: Option<ActiveImeRestore>) {
@@ -187,15 +346,26 @@ fn restore_token(token: Option<ActiveImeRestore>) {
     };
     #[cfg(windows)]
     {
-        let started = std::time::Instant::now();
-        let outcome = windows_impl::run_sta(move || windows_impl::activate(token.previous));
+        let started = Instant::now();
+        let target = token.target;
+        let previous = token.previous;
+        let outcome =
+            windows_impl::run_sta(move || windows_impl::restore_if_still_target(target, previous));
         match outcome {
-            Ok(()) => note(format!(
-                "ime_auto_switch action=restore outcome=restored elapsed_ms={}",
+            Ok(windows_impl::RestoreOutcome::Restored) => note(format!(
+                "ime_auto_switch action=restore phase=completed outcome=restored elapsed_ms={}",
+                started.elapsed().as_millis()
+            )),
+            Ok(windows_impl::RestoreOutcome::SkippedUserChanged) => note(format!(
+                "ime_auto_switch action=restore phase=completed outcome=skipped reason=user_changed elapsed_ms={}",
+                started.elapsed().as_millis()
+            )),
+            Ok(windows_impl::RestoreOutcome::Unconfirmed) => note(format!(
+                "ime_auto_switch action=restore phase=completed outcome=unconfirmed elapsed_ms={}",
                 started.elapsed().as_millis()
             )),
             Err(_) => note(format!(
-                "ime_auto_switch action=restore outcome=failed error_domain=tsf retryable=true elapsed_ms={}",
+                "ime_auto_switch action=restore phase=completed outcome=failed error_domain=tsf retryable=true elapsed_ms={}",
                 started.elapsed().as_millis()
             )),
         }
@@ -388,9 +558,37 @@ mod windows_impl {
         }
     }
 
-    pub(super) fn activate(key: ProfileKey) -> Result<(), String> {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum RestoreOutcome {
+        Restored,
+        SkippedUserChanged,
+        Unconfirmed,
+    }
+
+    pub(super) fn restore_if_still_target(
+        target: ProfileKey,
+        previous: ProfileKey,
+    ) -> Result<RestoreOutcome, String> {
         let manager = manager()?;
-        activate_profile(&manager, key)
+        let current = active_profile(&manager).map(|profile| key_from_profile(&profile));
+        if current != Some(target) {
+            return Ok(RestoreOutcome::SkippedUserChanged);
+        }
+        activate_profile(&manager, previous)?;
+        let mut confirmed = false;
+        for _ in 0..6 {
+            std::thread::sleep(SESSION_REBIND_SETTLE);
+            if active_profile(&manager).map(|profile| key_from_profile(&profile)) == Some(previous)
+            {
+                confirmed = true;
+                break;
+            }
+        }
+        Ok(if confirmed {
+            RestoreOutcome::Restored
+        } else {
+            RestoreOutcome::Unconfirmed
+        })
     }
 
     pub(super) fn switch_to(target: ProfileKey) -> Result<SwitchOutcome, String> {
@@ -403,7 +601,17 @@ mod windows_impl {
             return Ok(SwitchOutcome::AlreadyActive);
         }
         activate_profile(&manager, target)?;
-        std::thread::sleep(SESSION_REBIND_SETTLE);
+        let mut confirmed = false;
+        for _ in 0..6 {
+            std::thread::sleep(SESSION_REBIND_SETTLE);
+            if active_profile(&manager).map(|profile| key_from_profile(&profile)) == Some(target) {
+                confirmed = true;
+                break;
+            }
+        }
+        if !confirmed {
+            return Err("输入法切换后未确认选中".to_owned());
+        }
         Ok(SwitchOutcome::Switched {
             previous: previous.as_ref().map(key_from_profile),
         })
@@ -521,7 +729,11 @@ mod windows_impl {
             (left.name.to_lowercase(), &left.name).cmp(&(right.name.to_lowercase(), &right.name))
         });
         methods.truncate(64);
-        Ok(InputMethodList { methods, active_id })
+        Ok(InputMethodList {
+            methods,
+            active_id,
+            auto_switch_failed: switch_failed(),
+        })
     }
 
     #[cfg(test)]
@@ -581,10 +793,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_config_is_disabled() {
+    fn default_config_is_disabled_and_restores_by_default() {
         let config = AutoSwitchConfig::default();
         assert!(!config.enabled);
-        assert!(!config.restore);
+        assert!(config.restore);
         assert!(config.target_id.is_none());
     }
 
@@ -598,5 +810,26 @@ mod tests {
         .expect("serialize");
         assert_eq!(value["targetId"], "target");
         assert_eq!(value["restore"], true);
+    }
+
+    #[test]
+    fn list_and_block_reasons_expose_stable_tokens() {
+        let list = InputMethodList {
+            methods: vec![InputMethodOption {
+                id: "0804:aa:bb".to_owned(),
+                name: "输入法".to_owned(),
+            }],
+            active_id: Some("0804:aa:bb".to_owned()),
+            auto_switch_failed: true,
+        };
+        let value = serde_json::to_value(&list).expect("serialize");
+        assert_eq!(value["autoSwitchFailed"], true);
+        assert_eq!(value["activeId"], "0804:aa:bb");
+        assert_eq!(SwitchBlockReason::NoTarget.token(), "no_target");
+        assert_eq!(SwitchBlockReason::InvalidTarget.token(), "invalid_target");
+        assert_eq!(SwitchBlockReason::Unavailable.token(), "target_unavailable");
+        assert_eq!(SwitchBlockReason::Failed.token(), "switch_failed");
+        assert!(switch_block_user_message(SwitchBlockReason::NoTarget).contains("选择"));
+        assert!(switch_block_user_message(SwitchBlockReason::Failed).contains("未能确认"));
     }
 }

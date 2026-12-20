@@ -200,7 +200,7 @@ impl Default for AppSettings {
             voice_input_tool: None,
             auto_switch_input_method_enabled: false,
             auto_switch_input_method_target: None,
-            auto_switch_input_method_restore: false,
+            auto_switch_input_method_restore: true,
             launch_at_login: false,
             open_window_at_launch: true,
             check_prerelease_updates: false,
@@ -471,6 +471,29 @@ mod tests {
             let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded.normalized().theme_preference, preference);
         }
+    }
+
+    #[test]
+    fn auto_switch_input_method_defaults_and_compat_round_trip() {
+        let settings = AppSettings::default();
+        assert!(!settings.auto_switch_input_method_enabled);
+        assert!(settings.auto_switch_input_method_target.is_none());
+        assert!(settings.auto_switch_input_method_restore);
+
+        let legacy: AppSettings =
+            serde_json::from_str(r#"{"schema_version":8,"voice_input_tool":"typeless"}"#).unwrap();
+        assert!(!legacy.auto_switch_input_method_enabled);
+        assert!(legacy.auto_switch_input_method_target.is_none());
+        assert!(legacy.auto_switch_input_method_restore);
+
+        let mut custom = AppSettings::default();
+        custom.auto_switch_input_method_enabled = true;
+        custom.auto_switch_input_method_target = Some("0804:abc:def".to_owned());
+        custom.auto_switch_input_method_restore = false;
+        let encoded = serde_json::to_string(&custom).unwrap();
+        assert!(encoded.contains("\"auto_switch_input_method_enabled\":true"));
+        let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, custom);
     }
 
     #[test]

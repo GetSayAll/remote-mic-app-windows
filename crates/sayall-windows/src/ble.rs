@@ -242,8 +242,6 @@ impl VirtualHoldUnstick {
 struct VoiceVirtualHold {
     hold: Box<dyn crate::phone_voice::VirtualHidHold>,
     unstick: VirtualHoldUnstick,
-    /// 自动切换输入法的恢复代次（0 = 未切换/无需恢复）。
-    ime_epoch: u64,
 }
 
 /// 每次成功按下设备级 Alt 递增；释放后的保险只在"没有更新一代按下"时补发 UP，
@@ -342,11 +340,7 @@ fn release_virtual_hid_hold_async(held: &mut Option<VoiceVirtualHold>, source: &
         return;
     };
     VOICE_VIRTUAL_HOLD_ACTIVE.store(false, Ordering::Relaxed);
-    let VoiceVirtualHold {
-        hold,
-        unstick,
-        ime_epoch,
-    } = held;
+    let VoiceVirtualHold { hold, unstick } = held;
     let label = unstick.source_label();
     // 按住型和弦的代次在释放瞬间同步消费（必须早于下一次按下 begin_hold）。
     let chord_epoch = match &unstick {
@@ -380,7 +374,6 @@ fn release_virtual_hid_hold_async(held: &mut Option<VoiceVirtualHold>, source: &
                     }
                 }
             }
-            crate::ime_switch::finish_voice_session(ime_epoch);
         });
 }
 
@@ -1172,6 +1165,8 @@ fn worker_loop(
     // 设备级虚拟键盘（broker）持有的本轮语音手势；与 held_hotkey 一样必须
     // 在停止/中止/断连/退出路径成对释放（§5.11 的来源隔离）。
     let mut held_virtual_hid: Option<VoiceVirtualHold> = None;
+    // 本轮语音会话的自动切换输入法恢复代次（0 = 未切换/无需恢复）。
+    let mut active_ime_epoch = 0_u64;
     // Typeless「点按」会话：只有选中 Typeless 时进入非 Idle 阶段。
     let mut typeless_tap = TypelessTap::new();
     let mut extend_deadline: Option<Instant> = None;
@@ -1701,6 +1696,7 @@ fn worker_loop(
                         &mut extend_deadline,
                         &mut last_voice_audio_at,
                         &mut voice_stream_started_at,
+                        &mut active_ime_epoch,
                         &sender,
                         &voice_session_epoch,
                         &transcript_capture,
@@ -3788,6 +3784,7 @@ fn handle_control(
     extend_deadline: &mut Option<Instant>,
     last_voice_audio_at: &mut Option<Instant>,
     voice_stream_started_at: &mut Option<Instant>,
+    active_ime_epoch: &mut u64,
     sender: &Sender<WorkerMessage>,
     voice_session_epoch: &Arc<AtomicU64>,
     transcript_capture: &crate::transcript_capture::TranscriptCaptureRuntime,
@@ -4046,15 +4043,38 @@ fn handle_control(
                 ));
             }
             // 自动切换输入法（对齐 Mac）：仅在「语音输入工具」且配置了快捷键时触发；
-            // 先切输入法再注入语音键，避免目标输入法收到按键时已经错过语音会话。
-            let ime_epoch = if !typeless_tool
+            // 先切输入法并确认选中再注入语音键。未选目标/目标不可用/切换未确认时
+            // 必须阻断本次语音键（不得静默继续）。
+            *active_ime_epoch = 0;
+            if !typeless_tool
                 && matches!(attempt_tool, Some(VoiceInputTool::Other))
                 && attempt_hotkey.is_some()
             {
-                crate::ime_switch::begin_voice_session()
-            } else {
-                0
-            };
+                match crate::ime_switch::begin_voice_session() {
+                    Ok(epoch) => *active_ime_epoch = epoch,
+                    Err(reason) => {
+                        transcript_capture.cancel_audio();
+                        voice_level
+                            .log_and_reset(&session_id.to_string(), "aborted_ime_switch_blocked");
+                        abort_voice_session(
+                            session,
+                            pipeline,
+                            state,
+                            audio,
+                            send_input,
+                            typeless_tap,
+                            held_hotkey,
+                            held_virtual_hid,
+                            active_voice_samples,
+                            Some(session_id),
+                            crate::ime_switch::switch_block_user_message(reason).to_owned(),
+                            "ime_switch_blocked",
+                            usage,
+                        );
+                        return;
+                    }
+                }
+            }
             if typeless_tool {
                 // Typeless 是「按一下开始、再按一下结束」：走两次点按路径。
                 let now = Instant::now();
@@ -4082,7 +4102,6 @@ fn handle_control(
                                 usage: alt_usage,
                                 epoch: hold_epoch,
                             },
-                            ime_epoch,
                         });
                         VOICE_VIRTUAL_HOLD_ACTIVE.store(true, Ordering::Relaxed);
                         gatt_note(format!(
@@ -4128,7 +4147,6 @@ fn handle_control(
                                     chord: chord.clone(),
                                     epoch: hold_epoch,
                                 },
-                                ime_epoch,
                             });
                             VOICE_VIRTUAL_HOLD_ACTIVE.store(true, Ordering::Relaxed);
                             held_via_service = true;
@@ -4307,6 +4325,9 @@ fn handle_control(
                 apply_input_connection_phase(snapshot.phase);
                 snapshot.voice_state = VoiceSessionState::Idle;
             }
+            // 自动切换输入法：音频尾部排空且会话结束后才进入有界提交窗口并恢复原输入法。
+            crate::ime_switch::finish_voice_session(*active_ime_epoch);
+            *active_ime_epoch = 0;
         }
         PipelineOutput::DecoderSynchronized { .. }
         | PipelineOutput::UnknownControl { .. }
@@ -4509,7 +4530,6 @@ fn release_voice_hold_hotkey(send_input: &SendInputRuntime, held_hotkey: &mut Op
             },
             result.is_err(),
         ));
-        crate::ime_switch::finish_active_voice_session();
     }
 }
 

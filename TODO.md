@@ -1,5 +1,15 @@
 # TODO
 
+## 语音输入页对齐 Mac #1419（2026-12-20，真机与真实输入法待验收）
+
+- [x] 按 Mac PR #1419 产品规范与文档，在既有「语音输入」页基础上补齐 Windows 页面与功能：动态页头副标题、测试输入框自动聚焦与清空、三列「选择语音工具 / 触发方式 / 检查并修改」与 18px 圆角等宽列、工具卡选中态状态徽标（未安装/未打开/已打开）与「官网」入口、第三列工具状态卡（前往下载、打开 Vokie/Typeless、Vokie 设置提示、失败原因）与未连接遥控器阻断卡、次级颜色步骤与加粗强调。
+- [x] 自动切换输入法卡对齐：目标行改名「语音输入法」、关闭态带锁「开启后可选择」、只读「当前输入法」行（完整换行、未知回落）、卡片内展开目标列表（无行间分割线/无「当前」标签/右侧勾选/空态提示/每次展开重读）、底部加粗动态快捷键提示、开启不再自动挑目标并显示橙色提示、恢复选项默认开启。
+- [x] 新增测试框与三列之间的快捷键占用提示：切换工具点名前一工具与快捷键，改选自动切换目标点名前一输入法；支持查看/收起步骤、已安装时打开 Vokie/Typeless、关闭后在当前页面会话内按切换对记忆；关闭自动切换收起目标提示但不记为已关闭；日志只记枚举 token。
+- [x] 会话与写入边界：语音会话进行中（streaming/draining）禁用工具/触发键/自定义组合键/自动切换控件；后端拒绝会话中写入。自动切换在未选目标/目标不可用/切换未确认时不再静默继续而是阻断本次语音键；切换后确认选中，音频排空且会话结束后保留 1500ms 提交窗口恢复原输入法，用户手动切走不覆盖，连续快速会话复用目标来源并保留完整窗口。
+- [x] 个性化配置导出/导入携带自动切换开关、目标与恢复选项；缺失字段按默认关闭、无目标、恢复开启回落；旧工具值继续归一为语音输入工具。
+- [x] 自动化 `passed`：`cargo test -p sayall-core settings::`、`cargo test -p sayall-windows --lib ime_switch`、`cargo test -p sayall-windows-app --lib auto_switch_settings_export_import`、前端全量 `pnpm test` 933 passed、`pnpm build` passed；浏览器预览静态与交互截图通过（默认/Vokie/Typeless/未安装/未连接/自动切换开启与列表展开/切换提示）。
+- [ ] `deferred`：RC001/RC003 真机按住说话、真实 TSF 目标输入法切换与确认选中、1500ms 提交窗口下中文组合文字完整提交、用户手动切走不覆盖、自动切换失败阻断语音键、Vokie/Typeless 真实文字上屏与关闭快捷键现场验收；验收手册见 `Testing/WindowsVoiceInputSettings.md`。
+
 ## Android App 共享连接入口（2026-12-18/19，对齐 Mac #1348 + #1402，真机待验收）
 
 - [x] 连接页「无线麦 SayAll iOS App」合并为「无线麦 SayAll App」；2026-12-19 对齐 Mac #1402：标题后改为可点击胶囊「下载 iOS 或 Android App」→ `https://sayall.app/mobile/`（`MOBILE_DOWNLOAD_PAGE_URL` 已加入 `src-tauri/capabilities/default.json` opener 白名单），移除「打开 App Store」「下载 Android App」「复制链接」及复制状态/计时/菜单逻辑；保留 iOS App Store 与蒲公英常量及白名单并补 `ANDROID_GOOGLE_PLAY_URL` 常量（当前 UI 不使用）；说明与动态二维码文案对齐 Mac（「手机 App 连接二维码」「用无线麦 SayAll App 连接这台 Windows 电脑」等，保留「这台 Windows 电脑」措辞），说明文字 11.5px；等待状态字「正在等待 App」。按用户 2026-12-18 真机反馈：Android 端也支持语音输入，不写任何平台能力限制文案，删除 Mac 没有的手机麦克风就绪/不可用提示（含 `phoneVoiceReady` 传参）。中文 UI 文案全量清理 `/`（播放/暂停→播放和暂停、按键学习步数改「第 N 步，共 M 步」、主页、OK 或方向键、RC001 和 RC003 等）并在 `src/lib/i18n.test.ts` 新增回归断言（URL 协议除外）。2026-12-19 第二轮真机反馈：App 帮助拆成三行（第 3 行「找不到时，再扫描二维码连接手机 App。」）、下载胶囊加可见灰色半透明底与圆角（对齐 Mac）、状态字调小到 11.5px；连接页与 onboarding 用户可见的「其他工具」统一改名「语音输入工具」（英文 Voice Input Tool）。未在 onboarding 新增手机连接逻辑，未新增协议或二维码。

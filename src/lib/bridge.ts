@@ -1700,11 +1700,11 @@ export interface VokieInstallation {
   running: boolean;
 }
 
-export async function getVokieInstallation(): Promise<VokieInstallation> {
+export async function getVokieInstallation(quiet = false): Promise<VokieInstallation> {
   if (!isTauriRuntime()) {
     return { installed: false, running: false };
   }
-  return invoke<VokieInstallation>("get_vokie_installation");
+  return invoke<VokieInstallation>("get_vokie_installation", { quiet });
 }
 
 /** Typeless 是否正在运行（连接页/向导冲突提示；只读进程名）。 */
@@ -1725,11 +1725,11 @@ export interface TypelessInstallation {
   running: boolean;
 }
 
-export async function getTypelessInstallation(): Promise<TypelessInstallation> {
+export async function getTypelessInstallation(quiet = false): Promise<TypelessInstallation> {
   if (!isTauriRuntime()) {
     return { installed: false, running: false };
   }
-  return invoke<TypelessInstallation>("get_typeless_installation");
+  return invoke<TypelessInstallation>("get_typeless_installation", { quiet });
 }
 
 /**
@@ -2436,6 +2436,8 @@ export interface VoiceInputMethodOption {
 export interface VoiceInputMethodList {
   methods: VoiceInputMethodOption[];
   activeId: string | null;
+  /** 最近一次自动切换输入法失败（未选目标/目标不可用/未确认选中）。 */
+  autoSwitchFailed?: boolean;
 }
 
 export interface AutoSwitchInputMethodConfig {
@@ -2448,7 +2450,7 @@ export async function listVoiceInputMethods(options?: {
   quiet?: boolean;
 }): Promise<VoiceInputMethodList> {
   if (!isTauriRuntime()) {
-    return { methods: [], activeId: null };
+    return { methods: [], activeId: null, autoSwitchFailed: false };
   }
   return invoke<VoiceInputMethodList>("list_voice_input_methods", {
     quiet: options?.quiet ?? false,
@@ -2457,9 +2459,35 @@ export async function listVoiceInputMethods(options?: {
 
 export async function getAutoSwitchInputMethod(): Promise<AutoSwitchInputMethodConfig> {
   if (!isTauriRuntime()) {
-    return { enabled: false, targetId: null, restore: false };
+    return { enabled: false, targetId: null, restore: true };
   }
   return invoke<AutoSwitchInputMethodConfig>("get_auto_switch_input_method");
+}
+
+export interface VoiceInputLogEvent {
+  kind: "switch_hint" | "source_catalog";
+  phase?: "presented" | "suppressed" | "expanded" | "collapsed" | "dismissed";
+  subject?: "tool" | "input_source";
+  previousTool?: VoiceInputTool;
+  currentTool?: VoiceInputTool;
+  reason?: "already_dismissed" | "close";
+  trigger?:
+    | "appear"
+    | "foreground"
+    | "auto_switch_toggle"
+    | "menu_open"
+    | "enabled_sources_changed"
+    | "auto_sync";
+  count?: number;
+  targetConfigured?: boolean;
+  targetAvailable?: "true" | "false" | "none";
+}
+
+export function reportVoiceInputEvent(event: VoiceInputLogEvent): void {
+  if (!isTauriRuntime()) return;
+  void invoke("report_voice_input_event", { event }).catch(() => {
+    // 日志 IPC 失败不影响界面；不重试、不递归上报。
+  });
 }
 
 export async function setAutoSwitchInputMethod(

@@ -119,6 +119,8 @@ pub mod voice_code {
     pub const INJECTION_FAILED: &str = "voice_injection_failed";
     /// 音频会话没开起来。
     pub const AUDIO_UNAVAILABLE: &str = "voice_output_unavailable";
+    /// 自动切换输入法未完成：未发送语音键。
+    pub const IME_SWITCH_BLOCKED: &str = "voice_ime_switch_blocked";
 }
 
 /// 设备层虚拟 HID 触发器（手机：右 Alt；实体遥控器：左/右 Alt）。
@@ -194,9 +196,18 @@ pub fn press(
         }
     }
 
-    // 自动切换输入法（对齐 Mac）：与实体遥控器一样，其他工具先切输入法再注入。
+    // 自动切换输入法（对齐 Mac）：与实体遥控器一样，其他工具先切输入法并确认选中
+    // 再注入；未选目标/目标不可用/切换未确认时阻断本次语音键。
     session.ime_epoch = if matches!(tool, Some(VoiceInputTool::Other)) && hotkey.is_some() {
-        crate::ime_switch::begin_voice_session()
+        match crate::ime_switch::begin_voice_session() {
+            Ok(epoch) => epoch,
+            Err(reason) => {
+                return Err(PhoneVoiceError::new(
+                    voice_code::IME_SWITCH_BLOCKED,
+                    crate::ime_switch::switch_block_user_message(reason),
+                ));
+            }
+        }
     } else {
         0
     };

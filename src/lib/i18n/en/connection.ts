@@ -324,4 +324,101 @@ export default {
   "按住遥控器语音键说话":
     "Hold the remote's voice button and speak",
 
+  // 语音输入页对齐 Mac 2026-12-19/20
+  "流式显示": "Streaming display",
+  "语音键": "Voice Button",
+  "操作没有完成，请稍后重试。": "The action did not complete. Try again later.",
+  "按住说，松开停；目标工具用同一个键":
+    "Hold to speak, release to stop; use the same key in your target tool",
+  "「{tool}」的触发方式": "How {tool} is triggered",
+  "「{tool}」与 SayAll 使用同一个语音键":
+    "{tool} and SayAll use the same voice trigger key",
+  "检查并修改": "Check and edit",
+  "官网": "Website",
+  "未安装": "Not installed",
+  "未打开": "Not opened",
+  "已打开": "Opened",
+  "已安装": "Installed",
+  "清空": "Clear",
+  "请先安装「{tool}」": "Install {tool} first",
+  "Typeless 只支持点按触发": "Typeless only supports tap-to-talk",
+  "「{tool}」按住说话即可": "Hold the voice button to use {tool}",
+  "先安装语音工具": "Install a voice tool first",
+  "先处理连接问题": "Fix the connection first",
+  "按住触发 · 自动模拟 {key}": "Hold to trigger · simulates {key}",
+  "按住语音键": "Hold the voice button",
+  "在**「{tool}」**里选 **CABLE Output**":
+    "Choose **CABLE Output** as the microphone in **{tool}**",
+  "在**工具麦克风**里选 **CABLE Output**":
+    "Choose **CABLE Output** as the microphone in your tool",
+  "**「{name}」**保持按住说话": "Keep **{name}** in hold-to-talk mode",
+  "SayAll 的语音键也设为 **{key}**":
+    "Also set SayAll's voice trigger key to **{key}**",
+  "将 Typeless 的「语音输入」快捷键改为**右 Alt**":
+    "Change Typeless's “Voice Input” shortcut to **Right Alt**",
+  "SayAll 的语音键已自动设为**右 Alt**，不用再改":
+    "SayAll's voice trigger key is already set to **Right Alt**; no change needed",
+  "前往下载": "Download",
+  "「{tool}」未安装": "{tool} is not installed",
+  "安装后才能打开并使用「{tool}」": "Install {tool} before opening and using it",
+  "需要时点「打开 {tool}」": "Click “Open {tool}” when needed",
+  "设置请在 Vokie 里打开": "Open Vokie to change its settings",
+  "未能打开 {tool}，请稍后重试": "Could not open {tool}. Try again later.",
+  "已打开官网，安装后会自动检测。":
+    "Opened the official website. Installation will be detected automatically.",
+  "还没检测到 Vokie 在运行；如果它已经打开，请在本页稍候。":
+    "Vokie is not running yet. If it is already open, wait on this page for a moment.",
+  "还没检测到 Typeless 在运行；如果它已经打开，请在本页稍候。":
+    "Typeless is not running yet. If it is already open, wait on this page for a moment.",
+  "还没有连接遥控器": "No remote connected yet",
+  "语音输入需要遥控器的麦克风和按键能力":
+    "Voice input needs the remote's microphone and button",
+  "当前输入法": "Current input method",
+  "未知输入法": "Unknown input method",
+  "语音输入法": "Voice input method",
+  "开启后可选择": "Available after turning on",
+  "选择输入法": "Choose an input method",
+  "所选输入法不可用": "Selected input method unavailable",
+  "没有可用的系统输入法": "No system input methods available",
+  "请选择需要自动切换的输入法": "Choose an input method to switch to",
+  "所选输入法当前不可用，请重新选择":
+    "The selected input method is unavailable. Choose another one.",
+  "未能确认语音输入法已选中，请重试":
+    "Could not confirm the voice input method was selected. Try again.",
+  "关闭时不影响当前输入法": "When off, the current input method is not affected",
+  "开始语音输入时自动切换": "Switch automatically when voice input starts",
+  "所选语音输入法": "Selected voice input method",
+  "{name}按住说话快捷键需要是{key}，且{key}不能被其他应用使用":
+    "{name}'s hold-to-talk shortcut must be {key}, and {key} must not be used by other apps",
+  "之前的输入法": "Previous input method",
+  "查看步骤": "View steps",
+  "收起步骤": "Hide steps",
+  "关闭提示": "Close hint",
+  "先关闭 Vokie 的 {key} 快捷键": "Turn off Vokie's {key} shortcut first",
+  "如果 Vokie 仍用 {key} 触发语音，请先关闭或改掉它。":
+    "If Vokie still uses {key} to start voice input, turn it off or change it first.",
+  "打开 Vokie，进入它的设置。": "Open Vokie and open its settings.",
+  "把语音快捷键改为未设置或不冲突的按键。":
+    "Change the voice shortcut to unset or a key that does not conflict.",
+  "先关闭 Typeless 的 {key} 快捷键": "Turn off Typeless's {key} shortcut first",
+  "如果 Typeless 仍用 {key} 触发语音，请先关闭或改掉它。":
+    "If Typeless still uses {key} to start voice input, turn it off or change it first.",
+  "打开 Typeless，进入快捷键设置。":
+    "Open Typeless and open its shortcut settings.",
+  "先取消之前工具的 {key} 快捷键":
+    "Cancel the previous tool's {key} shortcut first",
+  "如果你在之前使用的语音输入工具里绑定了 {key}，请先取消。":
+    "If the voice input tool you used before is bound to {key}, cancel it first.",
+  "打开之前使用的语音输入工具。": "Open the voice input tool you used before.",
+  "取消绑定到 {key} 的语音快捷键。":
+    "Remove the voice shortcut bound to {key}.",
+  "先关闭「{name}」的 {key} 快捷键":
+    "Turn off the {key} shortcut of “{name}” first",
+  "如果「{name}」仍用 {key} 触发语音，请先关闭或改掉它。":
+    "If “{name}” still uses {key} to start voice input, turn it off or change it first.",
+  "打开「{name}」对应的语音工具设置。":
+    "Open the voice tool settings for “{name}”.",
+  "语音输入进行中，请结束后再修改。":
+    "Voice input is in progress. Change this after it ends.",
+
 } as Record<string, string>;

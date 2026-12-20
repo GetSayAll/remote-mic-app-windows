@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import VoiceHotkeyHelp from "../components/VoiceHotkeyHelp.vue";
 import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
 import {
@@ -40,6 +40,7 @@ import {
   openVokieHomepage,
   quitTypeless,
   quitVokie,
+  reportVoiceInputEvent,
   restoreVoiceInputTool,
   saveOtherVoiceShortcut,
   setAutoSwitchInputMethod,
@@ -85,9 +86,32 @@ const autoSwitchInputMethods = ref<VoiceInputMethodOption[]>([]);
 const autoSwitchActiveId = ref<string | null>(null);
 const autoSwitchEnabled = ref(false);
 const autoSwitchTargetId = ref("");
-const autoSwitchRestore = ref(false);
+const autoSwitchRestore = ref(true);
 const autoSwitchBusy = ref(false);
 const autoSwitchMessage = ref("");
+const autoSwitchFailed = ref(false);
+const imeListExpanded = ref(false);
+const voiceTestText = ref("");
+const voiceTestInput = ref<HTMLInputElement | null>(null);
+
+type AppToolId = "vokie" | "typeless";
+type SwitchHintState =
+  | {
+      kind: "tool";
+      previousTool: VoiceInputTool;
+      currentTool: VoiceInputTool;
+      previousKey: string;
+    }
+  | {
+      kind: "target";
+      previousId: string;
+      currentId: string;
+      previousName: string;
+    };
+const switchHint = ref<SwitchHintState | null>(null);
+const switchHintExpanded = ref(false);
+const dismissedToolPairs = new Set<string>();
+const dismissedTargetPairs = new Set<string>();
 /**
  * 正在为哪个工具落"按住说话快捷键"（含两段 IPC 全程）。见 toolChordPill：
  * 这期间状态胶囊按乐观态显示，避免切换工具的瞬间闪一帧"未同步"黄标。
@@ -105,6 +129,8 @@ const checkingVokie = ref(false);
 const openingVokiePage = ref(false);
 const launchingVokie = ref(false);
 const vokieCheckMessage = ref("");
+const vokieCheckError = ref(false);
+const vokieDetectionError = ref(false);
 /**
  * 选择 Typeless 而它没运行时，要像 Vokie 一样提示并提供「打开 Typeless」；
  * 未安装时给官网入口。检测只读公开安装登记与进程名，不读路径或私有配置。
@@ -115,6 +141,8 @@ const checkingTypeless = ref(false);
 const openingTypelessPage = ref(false);
 const launchingTypeless = ref(false);
 const typelessCheckMessage = ref("");
+const typelessCheckError = ref(false);
+const typelessDetectionError = ref(false);
 /**
  * 退出冲突工具（2026-11-30）：只在冲突卡上出现，先点「退出」进入确认态，
  * 再点「确认退出」才结束进程。避免误关正在使用的 Vokie / Typeless。
@@ -158,7 +186,7 @@ const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
 
 const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
   { id: "other", name: "语音输入工具", note: "按住发送；沿用当前语音键" },
-  { id: "vokie", name: "Vokie", note: "流式显示，智能整理，不占用输入法" },
+  { id: "vokie", name: "Vokie", note: "流式显示" },
   { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
 ];
 
@@ -245,11 +273,18 @@ function toolChordPill(tool: VoiceInputTool): { ok: boolean; label: string } {
  * 并把工具选择持久化（决定下次进页展示哪套引导与开关）。
  */
 async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
+  if (voiceSessionLocked.value) return;
   if (savingVoiceInputTool.value || savingVoiceHotkey.value) return;
   if (hotkeyEditorOpen.value || capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
     await cancelHotkeyEditor(t("已切换输入工具，已取消录入"));
   }
   const previous = voiceInputTool.value;
+  const previousKey =
+    previous === "other"
+      ? voiceHotkey.value
+        ? voiceHoldHotkeyLabel(voiceHotkey.value)
+        : t("语音键")
+      : t("右 Alt");
   savingVoiceInputTool.value = true;
   // 乐观态窗口：工具已切、快捷键还在写盘路上，期间状态胶囊不许判成"未同步"。
   applyingTool.value = tool;
@@ -269,6 +304,16 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
     return;
   }
   savingVoiceInputTool.value = false;
+  if (previous !== tool) {
+    vokieCheckMessage.value = "";
+    vokieCheckError.value = false;
+    typelessCheckMessage.value = "";
+    typelessCheckError.value = false;
+    if (tool !== "other") {
+      imeListExpanded.value = false;
+      clearTargetSwitchHint();
+    }
+  }
   const keys = VOICE_TOOL_CHORDS[tool];
   try {
     if (keys) {
@@ -284,8 +329,16 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   } finally {
     applyingTool.value = null;
   }
+  if (previous && previous !== tool) {
+    presentSwitchHint({
+      kind: "tool",
+      previousTool: previous,
+      currentTool: tool,
+      previousKey,
+    });
+  }
   if (tool === "other") {
-    void refreshInputMethodListFromSystem();
+    void refreshInputMethodListFromSystem("foreground");
   }
   // Vokie / Typeless：每次选中都重查安装与运行状态（用户可能刚装好就回来选）。
   if (tool === "vokie" || tool === "typeless") {
@@ -305,7 +358,7 @@ async function rememberOtherVoiceHotkey(keys: string[]): Promise<void> {
 
 /** 「语音输入工具」面板里选预设按键：当前生效值与工具记忆原子保存。 */
 async function applyOtherChord(keys: string[]): Promise<void> {
-  if (savingVoiceHotkey.value) return;
+  if (savingVoiceHotkey.value || voiceSessionLocked.value) return;
   savingVoiceHotkey.value = true;
   voiceHotkeyMessage.value = "";
   try {
@@ -359,7 +412,7 @@ async function stopActiveCaptureForModeSwitch(): Promise<void> {
 }
 
 async function openHotkeyEditor(mode: HotkeyEditorMode): Promise<void> {
-  if (savingVoiceHotkey.value) return;
+  if (savingVoiceHotkey.value || voiceSessionLocked.value) return;
   voiceHotkeyMessage.value = "";
   hotkeyEditorOpen.value = true;
   hotkeyEditorMode.value = mode;
@@ -426,7 +479,7 @@ function selectManualNormalKey(key: KeyCode): void {
 }
 
 async function saveHotkeyEditor(): Promise<void> {
-  if (savingVoiceHotkey.value) return;
+  if (savingVoiceHotkey.value || voiceSessionLocked.value) return;
   const keys =
     hotkeyEditorMode.value === "record"
       ? (recordCandidateKeys.value ?? [])
@@ -459,38 +512,76 @@ async function saveHotkeyEditor(): Promise<void> {
 }
 
 /** Vokie 检测；失败保持 null，不把"检测失败"当成"没装/没运行"。 */
-async function refreshVokieInstallation(): Promise<void> {
-  if (checkingVokie.value) return;
-  checkingVokie.value = true;
+let vokieRefreshSeq = 0;
+async function refreshVokieInstallation(quiet = false): Promise<void> {
+  const requestId = ++vokieRefreshSeq;
+  if (!quiet) checkingVokie.value = true;
   try {
-    const status = await getVokieInstallation();
+    const status = await getVokieInstallation(quiet);
+    if (unmounted || requestId !== vokieRefreshSeq) return;
+    const wasInstalled = vokieInstalled.value;
+    const wasRunning = vokieRunning.value;
     vokieInstalled.value = status.installed;
     vokieRunning.value = status.running;
-    vokieCheckMessage.value = "";
+    if (wasInstalled === false && status.installed) {
+      vokieCheckMessage.value = "";
+      vokieCheckError.value = false;
+    }
+    if (vokieDetectionError.value) {
+      vokieCheckMessage.value = "";
+      vokieCheckError.value = false;
+      vokieDetectionError.value = false;
+    }
+    if (wasRunning === true && !status.running && !launchingVokie.value) {
+      vokieCheckMessage.value = "";
+      vokieCheckError.value = false;
+    }
   } catch (error) {
+    if (unmounted || requestId !== vokieRefreshSeq) return;
     vokieInstalled.value = null;
     vokieRunning.value = null;
     vokieCheckMessage.value = actionErrorText("vokie_installation", error);
+    vokieCheckError.value = true;
+    vokieDetectionError.value = true;
   } finally {
-    checkingVokie.value = false;
+    if (!quiet) checkingVokie.value = false;
   }
 }
 
 /** Typeless 安装 / 运行检测；失败保持 null（不把检测失败当成“没装/没运行”）。 */
-async function refreshTypelessInstallation(): Promise<void> {
-  if (checkingTypeless.value) return;
-  checkingTypeless.value = true;
+let typelessRefreshSeq = 0;
+async function refreshTypelessInstallation(quiet = false): Promise<void> {
+  const requestId = ++typelessRefreshSeq;
+  if (!quiet) checkingTypeless.value = true;
   try {
-    const status = await getTypelessInstallation();
+    const status = await getTypelessInstallation(quiet);
+    if (unmounted || requestId !== typelessRefreshSeq) return;
+    const wasInstalled = typelessInstalled.value;
+    const wasRunning = typelessRunning.value;
     typelessInstalled.value = status.installed;
     typelessRunning.value = status.running;
-    typelessCheckMessage.value = "";
+    if (wasInstalled === false && status.installed) {
+      typelessCheckMessage.value = "";
+      typelessCheckError.value = false;
+    }
+    if (typelessDetectionError.value) {
+      typelessCheckMessage.value = "";
+      typelessCheckError.value = false;
+      typelessDetectionError.value = false;
+    }
+    if (wasRunning === true && !status.running && !launchingTypeless.value) {
+      typelessCheckMessage.value = "";
+      typelessCheckError.value = false;
+    }
   } catch (error) {
+    if (unmounted || requestId !== typelessRefreshSeq) return;
     typelessInstalled.value = null;
     typelessRunning.value = null;
     typelessCheckMessage.value = actionErrorText("typeless_installation", error);
+    typelessCheckError.value = true;
+    typelessDetectionError.value = true;
   } finally {
-    checkingTypeless.value = false;
+    if (!quiet) checkingTypeless.value = false;
   }
 }
 
@@ -509,18 +600,18 @@ const checkingVoiceTools = computed(
 
 /** 对齐 Mac 第②步标题；Vokie / Typeless 使用各自的固定触发方式。 */
 const voiceInputStepTitle = computed(() => {
-  if (voiceInputTool.value === "vokie") return t("Vokie 的触发方式");
+  if (voiceInputTool.value === "vokie") return t("「{tool}」的触发方式", { tool: "Vokie" });
   if (voiceInputTool.value === "typeless") return t("Typeless 的触发方式");
   return t("语音输入工具的触发方式");
 });
 const voiceInputStepSubtitle = computed(() => {
   if (voiceInputTool.value === "vokie") {
-    return t("Vokie 使用默认的右 Alt，SayAll 与它保持一致");
+    return t("「{tool}」与 SayAll 使用同一个语音键", { tool: "Vokie" });
   }
   if (voiceInputTool.value === "typeless") {
     return t("SayAll 会把按住说话转成两次右 Alt 点按");
   }
-  return t("「语音输入工具」与 SayAll 使用同一个语音键");
+  return t("按住说，松开停；目标工具用同一个键");
 });
 
 /** 第一次点「退出 Vokie / Typeless」：进入确认态，不结束任何进程。 */
@@ -586,11 +677,15 @@ async function confirmQuitTool(tool: QuitTarget): Promise<void> {
 
 async function openVokiePage(): Promise<void> {
   openingVokiePage.value = true;
+  vokieCheckError.value = false;
   try {
     await openVokieHomepage();
-    vokieCheckMessage.value = t("已打开 Vokie 官网；安装后点“重新检测”。");
+    if (vokieInstalled.value === false) {
+      vokieCheckMessage.value = t("已打开官网，安装后会自动检测。");
+    }
   } catch (error) {
     vokieCheckMessage.value = actionErrorText("open_vokie_homepage", error);
+    vokieCheckError.value = true;
   } finally {
     openingVokiePage.value = false;
   }
@@ -621,19 +716,22 @@ async function waitForVokieRunning(): Promise<void> {
     }
   }
   if (!unmounted) {
-    vokieCheckMessage.value = t("还没检测到 Vokie 在运行；如果它已经打开，点“重新检测”。");
+    vokieCheckMessage.value = t("还没检测到 Vokie 在运行；如果它已经打开，请在本页稍候。");
   }
 }
 
 /** 打开 Vokie（装了但没运行时）：启动后自动等待并复查，用户不用再点一次。 */
 async function launchVokieApp(): Promise<void> {
+  if (voiceSessionLocked.value) return;
   launchingVokie.value = true;
+  vokieCheckError.value = false;
   try {
     await launchVokie();
     vokieCheckMessage.value = t("已打开 Vokie；正在等待它启动…");
     void waitForVokieRunning();
   } catch (error) {
-    vokieCheckMessage.value = actionErrorText("launch_vokie", error);
+    vokieCheckMessage.value = t("未能打开 {tool}，请稍后重试", { tool: "Vokie" });
+    vokieCheckError.value = true;
   } finally {
     launchingVokie.value = false;
   }
@@ -641,11 +739,15 @@ async function launchVokieApp(): Promise<void> {
 
 async function openTypelessPage(): Promise<void> {
   openingTypelessPage.value = true;
+  typelessCheckError.value = false;
   try {
     await openTypelessHomepage();
-    typelessCheckMessage.value = t("已打开 Typeless 官网；安装后点“重新检测”。");
+    if (typelessInstalled.value === false) {
+      typelessCheckMessage.value = t("已打开官网，安装后会自动检测。");
+    }
   } catch (error) {
     typelessCheckMessage.value = actionErrorText("open_typeless_homepage", error);
+    typelessCheckError.value = true;
   } finally {
     openingTypelessPage.value = false;
   }
@@ -667,20 +769,23 @@ async function waitForTypelessRunning(): Promise<void> {
   }
   if (!unmounted) {
     typelessCheckMessage.value = t(
-      "还没检测到 Typeless 在运行；如果它已经打开，点“重新检测”。",
+      "还没检测到 Typeless 在运行；如果它已经打开，请在本页稍候。",
     );
   }
 }
 
 /** 打开 Typeless（装了但没有运行时）：启动后自动等待并复查。 */
 async function launchTypelessApp(): Promise<void> {
+  if (voiceSessionLocked.value) return;
   launchingTypeless.value = true;
+  typelessCheckError.value = false;
   try {
     await launchTypeless();
     typelessCheckMessage.value = t("已打开 Typeless；正在等待它启动…");
     void waitForTypelessRunning();
   } catch (error) {
-    typelessCheckMessage.value = actionErrorText("launch_typeless", error);
+    typelessCheckMessage.value = t("未能打开 {tool}，请稍后重试", { tool: "Typeless" });
+    typelessCheckError.value = true;
   } finally {
     launchingTypeless.value = false;
   }
@@ -916,9 +1021,19 @@ async function initializeShortcutSettings(): Promise<void> {
 }
 
 const INPUT_METHOD_SYNC_INTERVAL_MS = 1000;
+const TOOL_STATUS_SYNC_INTERVAL_MS = 1500;
 let inputMethodSyncTimer: number | null = null;
+let toolStatusSyncTimer: number | null = null;
 let inputMethodListRequestId = 0;
 let inputMethodListRefreshing = false;
+
+type SourceCatalogTrigger =
+  | "appear"
+  | "foreground"
+  | "auto_switch_toggle"
+  | "menu_open"
+  | "enabled_sources_changed"
+  | "auto_sync";
 
 function sameInputMethodList(
   left: VoiceInputMethodOption[],
@@ -930,7 +1045,29 @@ function sameInputMethodList(
   );
 }
 
-async function refreshInputMethodListFromSystem(): Promise<void> {
+function sourceCatalogLog(
+  trigger: SourceCatalogTrigger,
+  count: number,
+  targetId: string,
+  methods: VoiceInputMethodOption[],
+): void {
+  if (trigger === "auto_sync") return;
+  reportVoiceInputEvent({
+    kind: "source_catalog",
+    trigger,
+    count,
+    targetConfigured: Boolean(targetId),
+    targetAvailable: !targetId
+      ? "none"
+      : methods.some((method) => method.id === targetId)
+        ? "true"
+        : "false",
+  });
+}
+
+async function refreshInputMethodListFromSystem(
+  trigger: SourceCatalogTrigger = "auto_sync",
+): Promise<void> {
   if (unmounted || inputMethodListRefreshing || autoSwitchBusy.value) return;
   inputMethodListRefreshing = true;
   const requestId = ++inputMethodListRequestId;
@@ -943,6 +1080,8 @@ async function refreshInputMethodListFromSystem(): Promise<void> {
     if (autoSwitchActiveId.value !== list.activeId) {
       autoSwitchActiveId.value = list.activeId;
     }
+    autoSwitchFailed.value = list.autoSwitchFailed === true;
+    sourceCatalogLog(trigger, list.methods.length, autoSwitchTargetId.value, list.methods);
   } catch (error) {
     if (!unmounted && requestId === inputMethodListRequestId) {
       console.warn("[voice-input] input_method_list_sync", error);
@@ -954,16 +1093,25 @@ async function refreshInputMethodListFromSystem(): Promise<void> {
   }
 }
 
+function syncToolStatusOnActivate(): void {
+  if (document.hidden) return;
+  if (voiceInputTool.value === "vokie") void refreshVokieInstallation(true);
+  if (voiceInputTool.value === "typeless") void refreshTypelessInstallation(true);
+}
+
 function syncInputMethodListOnFocus(): void {
   if (voiceInputTool.value === "other") {
-    void refreshInputMethodListFromSystem();
+    void refreshInputMethodListFromSystem("foreground");
   }
+  syncToolStatusOnActivate();
 }
 
 function syncInputMethodListOnVisibility(): void {
-  if (!document.hidden && voiceInputTool.value === "other") {
-    void refreshInputMethodListFromSystem();
+  if (document.hidden) return;
+  if (voiceInputTool.value === "other") {
+    void refreshInputMethodListFromSystem("foreground");
   }
+  syncToolStatusOnActivate();
 }
 
 const autoSwitchTargetMissing = computed(
@@ -971,7 +1119,67 @@ const autoSwitchTargetMissing = computed(
     Boolean(autoSwitchTargetId.value) &&
     !autoSwitchInputMethods.value.some((method) => method.id === autoSwitchTargetId.value),
 );
-const autoSwitchCanEnable = computed(() => autoSwitchInputMethods.value.length > 0);
+const autoSwitchTargetName = computed(
+  () =>
+    autoSwitchInputMethods.value.find((method) => method.id === autoSwitchTargetId.value)?.name ??
+    "",
+);
+const autoSwitchTargetButtonLabel = computed(() => {
+  if (!autoSwitchTargetId.value) return t("选择输入法");
+  return autoSwitchTargetName.value || t("所选输入法不可用");
+});
+const currentInputMethodName = computed(
+  () =>
+    autoSwitchInputMethods.value.find((method) => method.id === autoSwitchActiveId.value)?.name ??
+    t("未知输入法"),
+);
+const selectedVoiceInputMethodName = computed(() =>
+  autoSwitchEnabled.value && autoSwitchTargetName.value
+    ? autoSwitchTargetName.value
+    : t("语音输入法"),
+);
+const currentTriggerKeyLabel = computed(() => {
+  if (voiceInputTool.value === "vokie" || voiceInputTool.value === "typeless") {
+    return t("右 Alt");
+  }
+  return voiceHotkey.value ? voiceHoldHotkeyLabel(voiceHotkey.value) : t("语音键");
+});
+const autoSwitchHintTargetName = computed(() => {
+  if (autoSwitchTargetName.value) return autoSwitchTargetName.value;
+  if (!autoSwitchTargetId.value) return t("语音输入法");
+  return t("所选语音输入法");
+});
+const autoSwitchHintSegments = computed(() => {
+  const placeholderName = "\u0000name\u0000";
+  const placeholderKey = "\u0000key\u0000";
+  const rendered = t("{name}按住说话快捷键需要是{key}，且{key}不能被其他应用使用", {
+    name: placeholderName,
+    key: placeholderKey,
+  });
+  return rendered
+    .split(/(\u0000(?:name|key)\u0000)/)
+    .filter((part) => part !== "")
+    .map((part) => {
+      if (part === placeholderName) {
+        return { text: autoSwitchHintTargetName.value, bold: true };
+      }
+      if (part === placeholderKey) {
+        return { text: currentTriggerKeyLabel.value, bold: true };
+      }
+      return { text: part, bold: false };
+    });
+});
+const autoSwitchNeedsAttention = computed(
+  () =>
+    autoSwitchEnabled.value &&
+    (!autoSwitchTargetId.value || autoSwitchTargetMissing.value || autoSwitchFailed.value),
+);
+const autoSwitchStatusText = computed(() => {
+  if (!autoSwitchTargetId.value) return t("请选择需要自动切换的输入法");
+  if (autoSwitchTargetMissing.value) return t("所选输入法当前不可用，请重新选择");
+  if (autoSwitchFailed.value) return t("未能确认语音输入法已选中，请重试");
+  return "";
+});
 
 async function refreshInputMethodSettings(): Promise<void> {
   autoSwitchBusy.value = true;
@@ -985,7 +1193,9 @@ async function refreshInputMethodSettings(): Promise<void> {
     autoSwitchEnabled.value = config.enabled;
     autoSwitchTargetId.value = config.targetId ?? "";
     autoSwitchRestore.value = config.restore;
+    autoSwitchFailed.value = list.autoSwitchFailed === true;
     autoSwitchMessage.value = "";
+    sourceCatalogLog("appear", list.methods.length, autoSwitchTargetId.value, list.methods);
   } catch (error) {
     autoSwitchMessage.value = actionErrorText("input_method_settings", error);
   } finally {
@@ -993,7 +1203,21 @@ async function refreshInputMethodSettings(): Promise<void> {
   }
 }
 
-async function persistAutoSwitchInputMethod(): Promise<void> {
+interface AutoSwitchSnapshot {
+  enabled: boolean;
+  targetId: string;
+  restore: boolean;
+}
+
+function autoSwitchSnapshot(): AutoSwitchSnapshot {
+  return {
+    enabled: autoSwitchEnabled.value,
+    targetId: autoSwitchTargetId.value,
+    restore: autoSwitchRestore.value,
+  };
+}
+
+async function persistAutoSwitchInputMethod(previous: AutoSwitchSnapshot): Promise<boolean> {
   autoSwitchBusy.value = true;
   autoSwitchMessage.value = "";
   try {
@@ -1005,34 +1229,346 @@ async function persistAutoSwitchInputMethod(): Promise<void> {
     autoSwitchEnabled.value = saved.enabled;
     autoSwitchTargetId.value = saved.targetId ?? "";
     autoSwitchRestore.value = saved.restore;
+    autoSwitchFailed.value = false;
+    return true;
   } catch (error) {
+    autoSwitchEnabled.value = previous.enabled;
+    autoSwitchTargetId.value = previous.targetId;
+    autoSwitchRestore.value = previous.restore;
     autoSwitchMessage.value = actionErrorText("auto_switch_input_method", error);
+    return false;
   } finally {
     autoSwitchBusy.value = false;
   }
 }
 
 async function onAutoSwitchToggle(event: Event): Promise<void> {
+  if (voiceSessionLocked.value) return;
   const checked = (event.target as HTMLInputElement).checked;
-  if (checked && !autoSwitchTargetId.value) {
-    autoSwitchTargetId.value =
-      autoSwitchActiveId.value &&
-      autoSwitchInputMethods.value.some((method) => method.id === autoSwitchActiveId.value)
-        ? autoSwitchActiveId.value
-        : (autoSwitchInputMethods.value[0]?.id ?? "");
-  }
+  const previous = autoSwitchSnapshot();
   autoSwitchEnabled.value = checked;
-  await persistAutoSwitchInputMethod();
-}
-
-async function onAutoSwitchTargetChange(event: Event): Promise<void> {
-  autoSwitchTargetId.value = (event.target as HTMLSelectElement).value;
-  await persistAutoSwitchInputMethod();
+  if (!checked) {
+    imeListExpanded.value = false;
+    clearTargetSwitchHint();
+  }
+  const saved = await persistAutoSwitchInputMethod(previous);
+  if (!saved) return;
+  void refreshInputMethodListFromSystem("auto_switch_toggle");
 }
 
 async function onAutoSwitchRestoreChange(event: Event): Promise<void> {
+  if (voiceSessionLocked.value) return;
+  const previous = autoSwitchSnapshot();
   autoSwitchRestore.value = (event.target as HTMLInputElement).checked;
-  await persistAutoSwitchInputMethod();
+  await persistAutoSwitchInputMethod(previous);
+}
+
+function toggleImeList(): void {
+  if (!autoSwitchEnabled.value || voiceSessionLocked.value || autoSwitchBusy.value) return;
+  if (!imeListExpanded.value) {
+    void refreshInputMethodListFromSystem("menu_open");
+    imeListExpanded.value = true;
+  } else {
+    imeListExpanded.value = false;
+  }
+}
+
+async function selectAutoSwitchTarget(method: VoiceInputMethodOption): Promise<void> {
+  if (voiceSessionLocked.value || autoSwitchBusy.value) return;
+  const previousId = autoSwitchTargetId.value;
+  const previousName = autoSwitchInputMethods.value.find(
+    (candidate) => candidate.id === previousId,
+  )?.name;
+  const previous = autoSwitchSnapshot();
+  autoSwitchTargetId.value = method.id;
+  imeListExpanded.value = false;
+  const saved = await persistAutoSwitchInputMethod(previous);
+  if (!saved || !previousId || previousId === method.id) return;
+  presentSwitchHint({
+    kind: "target",
+    previousId,
+    currentId: method.id,
+    previousName: previousName || t("之前的输入法"),
+  });
+}
+
+function toolName(tool: VoiceInputTool): string {
+  if (tool === "vokie") return "Vokie";
+  if (tool === "typeless") return "Typeless";
+  return t("语音输入工具");
+}
+
+function isAppTool(tool: VoiceInputTool | null): tool is AppToolId {
+  return tool === "vokie" || tool === "typeless";
+}
+
+function appToolInstalled(tool: VoiceInputTool): boolean | null {
+  if (tool === "vokie") return vokieInstalled.value;
+  if (tool === "typeless") return typelessInstalled.value;
+  return null;
+}
+
+function appToolRunning(tool: VoiceInputTool): boolean | null {
+  if (tool === "vokie") return vokieRunning.value;
+  if (tool === "typeless") return typelessRunning.value;
+  return null;
+}
+
+function toolStatusLabel(tool: VoiceInputTool): string {
+  const installed = appToolInstalled(tool);
+  if (installed === false) return t("未安装");
+  if (installed === true) return appToolRunning(tool) ? t("已打开") : t("未打开");
+  return "";
+}
+
+function toolStatusTone(tool: VoiceInputTool): "neutral" | "danger" | "ok" {
+  const installed = appToolInstalled(tool);
+  if (installed === false) return "neutral";
+  return appToolRunning(tool) ? "ok" : "danger";
+}
+
+function showsToolStatusBadge(tool: VoiceInputTool): boolean {
+  return (
+    voiceInputTool.value === tool &&
+    isAppTool(tool) &&
+    appToolInstalled(tool) !== null
+  );
+}
+
+function showsWebsiteLink(tool: VoiceInputTool): boolean {
+  return (
+    voiceInputTool.value === tool &&
+    isAppTool(tool) &&
+    appToolInstalled(tool) === true
+  );
+}
+
+function openToolWebsite(tool: VoiceInputTool): void {
+  if (tool === "vokie") void openVokiePage();
+  else if (tool === "typeless") void openTypelessPage();
+}
+
+const selectedAppTool = computed<AppToolId | null>(() =>
+  isAppTool(voiceInputTool.value) ? voiceInputTool.value : null,
+);
+const selectedToolInstalled = computed<boolean | null>(() => {
+  const tool = selectedAppTool.value;
+  return tool ? appToolInstalled(tool) : null;
+});
+const selectedToolRunning = computed<boolean | null>(() => {
+  const tool = selectedAppTool.value;
+  return tool ? appToolRunning(tool) : null;
+});
+const selectedToolNotInstalled = computed(
+  () => selectedAppTool.value !== null && selectedToolInstalled.value === false,
+);
+const selectedToolStatusCardVisible = computed(
+  () => selectedAppTool.value !== null && selectedToolInstalled.value !== null,
+);
+
+const remoteConnected = computed(() => {
+  const phase = props.runtime?.platform.connection.phase;
+  return phase === "ready" || phase === "streaming" || phase === "draining";
+});
+const voiceSessionLocked = computed(() => {
+  const state = props.runtime?.platform.connection.voiceState;
+  return state === "streaming" || state === "draining";
+});
+
+const headerSubtitle = computed(() => {
+  const tool = voiceInputTool.value;
+  if (!tool) return t("开口即文字：按住说，松开停，让表达快一步");
+  if (isAppTool(tool) && appToolInstalled(tool) === false) {
+    return t("请先安装「{tool}」", { tool: toolName(tool) });
+  }
+  if (tool === "typeless") return t("Typeless 只支持点按触发");
+  if (tool === "vokie") return t("「{tool}」按住说话即可", { tool: "Vokie" });
+  return t("开口即文字：按住说，松开停，让表达快一步");
+});
+
+const stepsHint = computed(() => {
+  if (selectedToolNotInstalled.value) return t("先安装语音工具");
+  if (!remoteConnected.value) return t("先处理连接问题");
+  if (voiceInputTool.value === "typeless") {
+    return t("按住触发 · 自动模拟 {key}", { key: t("右 Alt") });
+  }
+  return t("按住说话");
+});
+
+function stepSegments(step: string): Array<{ text: string; bold: boolean }> {
+  return step
+    .split("**")
+    .map((part, index) => ({ text: part, bold: index % 2 === 1 }))
+    .filter((segment) => segment.text !== "");
+}
+
+const setupSteps = computed<string[]>(() => {
+  const tool = voiceInputTool.value;
+  if (tool === "vokie") {
+    return [
+      t("在**「{tool}」**里选 **CABLE Output**", { tool: "Vokie" }),
+      t("**「{name}」**保持按住说话", { name: "Vokie" }),
+      t("SayAll 的语音键也设为 **{key}**", { key: t("右 Alt") }),
+    ];
+  }
+  if (tool === "typeless") {
+    return [
+      t("在**「{tool}」**里选 **CABLE Output**", { tool: "Typeless" }),
+      t("将 Typeless 的「语音输入」快捷键改为**右 Alt**"),
+      t("SayAll 的语音键已自动设为**右 Alt**，不用再改"),
+    ];
+  }
+  return [
+    t("在**工具麦克风**里选 **CABLE Output**"),
+    t("**「{name}」**保持按住说话", { name: selectedVoiceInputMethodName.value }),
+    t("SayAll 的语音键也设为 **{key}**", { key: currentTriggerKeyLabel.value }),
+  ];
+});
+
+const useSteps = computed<string[]>(() => {
+  if (voiceInputTool.value === "typeless") {
+    return [
+      t("遥控器：按住语音键说话，松开结束"),
+      t("移动端长按：按住说话，松开结束"),
+      t("移动端点按：按一下开始，说完再点一下结束"),
+    ];
+  }
+  return [t("按住语音键"), t("说一句话"), t("说完松开即可")];
+});
+
+type SwitchHintCopy = {
+  title: string;
+  text: string;
+  steps: string[];
+  openTool: AppToolId | null;
+};
+
+const activeSwitchHint = computed<SwitchHintCopy | null>(() => {
+  const hint = switchHint.value;
+  if (!hint) return null;
+  if (hint.kind === "tool") {
+    const key = hint.previousKey || currentTriggerKeyLabel.value;
+    if (hint.previousTool === "vokie") {
+      return {
+        title: t("先关闭 Vokie 的 {key} 快捷键", { key }),
+        text: t("如果 Vokie 仍用 {key} 触发语音，请先关闭或改掉它。", { key }),
+        steps: [
+          t("打开 Vokie，进入它的设置。"),
+          t("把语音快捷键改为未设置或不冲突的按键。"),
+        ],
+        openTool: "vokie",
+      };
+    }
+    if (hint.previousTool === "typeless") {
+      return {
+        title: t("先关闭 Typeless 的 {key} 快捷键", { key }),
+        text: t("如果 Typeless 仍用 {key} 触发语音，请先关闭或改掉它。", { key }),
+        steps: [
+          t("打开 Typeless，进入快捷键设置。"),
+          t("把语音快捷键改为未设置或不冲突的按键。"),
+        ],
+        openTool: "typeless",
+      };
+    }
+    return {
+      title: t("先取消之前工具的 {key} 快捷键", { key }),
+      text: t("如果你在之前使用的语音输入工具里绑定了 {key}，请先取消。", { key }),
+      steps: [
+        t("打开之前使用的语音输入工具。"),
+        t("取消绑定到 {key} 的语音快捷键。", { key }),
+      ],
+      openTool: null,
+    };
+  }
+  const name = hint.previousName;
+  const key = currentTriggerKeyLabel.value;
+  return {
+    title: t("先关闭「{name}」的 {key} 快捷键", { name, key }),
+    text: t("如果「{name}」仍用 {key} 触发语音，请先关闭或改掉它。", { name, key }),
+    steps: [
+      t("打开「{name}」对应的语音工具设置。", { name }),
+      t("取消绑定到 {key} 的语音快捷键。", { key }),
+    ],
+    openTool: null,
+  };
+});
+
+const switchHintOpenToolLabel = computed(() => {
+  const tool = activeSwitchHint.value?.openTool;
+  if (!tool) return "";
+  return tool === "vokie" ? t("打开 Vokie") : t("打开 Typeless");
+});
+const switchHintCanOpenTool = computed(() => {
+  const tool = activeSwitchHint.value?.openTool;
+  if (!tool) return false;
+  return appToolInstalled(tool) === true;
+});
+
+function logSwitchHint(
+  hint: SwitchHintState,
+  phase: "presented" | "suppressed" | "expanded" | "collapsed" | "dismissed",
+  reason?: "already_dismissed" | "close",
+): void {
+  reportVoiceInputEvent({
+    kind: "switch_hint",
+    phase,
+    subject: hint.kind === "tool" ? "tool" : "input_source",
+    ...(hint.kind === "tool"
+      ? { previousTool: hint.previousTool, currentTool: hint.currentTool }
+      : {}),
+    ...(reason ? { reason } : {}),
+  });
+}
+
+function switchHintDismissed(hint: SwitchHintState): boolean {
+  if (hint.kind === "tool") {
+    return dismissedToolPairs.has(`${hint.previousTool}>${hint.currentTool}`);
+  }
+  return dismissedTargetPairs.has(`${hint.previousId}>${hint.currentId}`);
+}
+
+function presentSwitchHint(hint: SwitchHintState): void {
+  if (switchHintDismissed(hint)) {
+    logSwitchHint(hint, "suppressed", "already_dismissed");
+    switchHint.value = null;
+    switchHintExpanded.value = false;
+    return;
+  }
+  switchHint.value = hint;
+  switchHintExpanded.value = false;
+  logSwitchHint(hint, "presented");
+}
+
+function toggleSwitchHintExpansion(): void {
+  const hint = switchHint.value;
+  if (!hint) return;
+  switchHintExpanded.value = !switchHintExpanded.value;
+  logSwitchHint(hint, switchHintExpanded.value ? "expanded" : "collapsed");
+}
+
+function dismissSwitchHint(): void {
+  const hint = switchHint.value;
+  if (!hint) return;
+  if (hint.kind === "tool") {
+    dismissedToolPairs.add(`${hint.previousTool}>${hint.currentTool}`);
+  } else {
+    dismissedTargetPairs.add(`${hint.previousId}>${hint.currentId}`);
+  }
+  switchHint.value = null;
+  switchHintExpanded.value = false;
+  logSwitchHint(hint, "dismissed", "close");
+}
+
+function clearTargetSwitchHint(): void {
+  if (switchHint.value?.kind !== "target") return;
+  switchHint.value = null;
+  switchHintExpanded.value = false;
+}
+
+function openSwitchHintTool(): void {
+  const tool = activeSwitchHint.value?.openTool;
+  if (tool === "vokie") void launchVokieApp();
+  else if (tool === "typeless") void launchTypelessApp();
 }
 
 const voiceAudioDegradedDismissed = ref(false);
@@ -1063,13 +1599,21 @@ onMounted(async () => {
   document.addEventListener("visibilitychange", syncInputMethodListOnVisibility);
   inputMethodSyncTimer = window.setInterval(() => {
     if (!document.hidden && voiceInputTool.value === "other") {
-      void refreshInputMethodListFromSystem();
+      void refreshInputMethodListFromSystem("auto_sync");
     }
   }, INPUT_METHOD_SYNC_INTERVAL_MS);
+  toolStatusSyncTimer = window.setInterval(() => {
+    if (document.hidden) return;
+    if (voiceInputTool.value === "vokie") void refreshVokieInstallation(true);
+    if (voiceInputTool.value === "typeless") void refreshTypelessInstallation(true);
+  }, TOOL_STATUS_SYNC_INTERVAL_MS);
   void initializeShortcutSettings();
   void refreshInputMethodSettings();
   void refreshVokieInstallation();
   void refreshTypelessInstallation();
+  void nextTick(() => {
+    voiceTestInput.value?.focus();
+  });
   const stopCaptureEdges = await subscribeShortcutCaptureEdges((edge) => {
     void acceptVoiceCaptureEdge(edge);
   });
@@ -1085,12 +1629,15 @@ onUnmounted(() => {
   inputMethodListRequestId += 1;
   if (inputMethodSyncTimer !== null) window.clearInterval(inputMethodSyncTimer);
   inputMethodSyncTimer = null;
+  if (toolStatusSyncTimer !== null) window.clearInterval(toolStatusSyncTimer);
+  toolStatusSyncTimer = null;
   window.removeEventListener("focus", syncInputMethodListOnFocus);
   document.removeEventListener("visibilitychange", syncInputMethodListOnVisibility);
   window.removeEventListener("blur", handleVoiceCaptureBlur);
   cancelVoiceCaptureSettle();
   if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
   voiceCaptureTimeout = null;
+  voiceTestText.value = "";
   unlistenVoiceCapture?.();
   unlistenVoiceCapture = null;
   void stopShortcutCapture().catch(() => undefined);
@@ -1101,7 +1648,7 @@ onUnmounted(() => {
   <section class="voice-input-page">
     <header class="voice-input-header">
       <h1>{{ t("语音输入") }}</h1>
-      <p class="voice-input-subtitle">{{ t("开口即文字：按住说，松开停，让表达快一步") }}</p>
+      <p class="voice-input-subtitle">{{ headerSubtitle }}</p>
     </header>
 
     <section class="voice-test-card" aria-labelledby="voice-test-title">
@@ -1117,19 +1664,105 @@ onUnmounted(() => {
       </div>
       <div class="voice-test-body">
         <h2 id="voice-test-title">{{ t("测试一下") }}</h2>
-        <input
-          class="voice-test-input"
-          type="text"
-          :aria-label="t('测试一下')"
-          :placeholder="t('鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字')"
-          autocomplete="off"
-          spellcheck="false"
-        />
+        <div class="voice-test-field">
+          <input
+            ref="voiceTestInput"
+            v-model="voiceTestText"
+            class="voice-test-input"
+            type="text"
+            :aria-label="t('测试一下')"
+            :placeholder="t('鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字')"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button
+            v-if="voiceTestText"
+            class="voice-test-clear"
+            type="button"
+            :aria-label="t('清空')"
+            :title="t('清空')"
+            @click="voiceTestText = ''"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="7" fill="currentColor" opacity="0.25" />
+              <path
+                d="M5.2 5.2l5.6 5.6M10.8 5.2l-5.6 5.6"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+        </div>
       </div>
     </section>
 
+    <section
+      v-if="activeSwitchHint"
+      class="voice-switch-hint"
+      :class="{ expanded: switchHintExpanded }"
+      role="status"
+    >
+      <div class="voice-switch-hint-head">
+        <span class="voice-switch-hint-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path
+              d="M4 8h13l-3-3M20 16H7l3 3"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </span>
+        <div class="voice-switch-hint-copy">
+          <strong>{{ activeSwitchHint.title }}</strong>
+          <span>{{ activeSwitchHint.text }}</span>
+        </div>
+        <div class="voice-switch-hint-actions">
+          <button
+            v-if="activeSwitchHint.openTool && switchHintCanOpenTool"
+            class="chip voice-switch-hint-button"
+            type="button"
+            @click="openSwitchHintTool"
+          >
+            {{ switchHintOpenToolLabel }}
+          </button>
+          <button
+            class="chip voice-switch-hint-button tinted"
+            type="button"
+            @click="toggleSwitchHintExpansion"
+          >
+            {{ switchHintExpanded ? t("收起步骤") : t("查看步骤") }}
+          </button>
+          <button
+            class="voice-switch-hint-close"
+            type="button"
+            :aria-label="t('关闭提示')"
+            :title="t('关闭提示')"
+            @click="dismissSwitchHint"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path
+                d="M4 4l8 8M12 4l-8 8"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <ol v-if="switchHintExpanded" class="voice-switch-hint-steps">
+        <li v-for="(step, index) in activeSwitchHint.steps" :key="index">
+          <span class="voice-switch-step-num">{{ index + 1 }}</span>
+          <span>{{ step }}</span>
+        </li>
+      </ol>
+    </section>
+
     <!-- ============ 语音输入设置（三步，横向三列，对齐 Mac） ============ -->
-    <article class="card setup-card">
+    <article class="card setup-card voice-guide-panel">
       <div
         v-if="voiceAudioDegradedNote"
         class="info-callout warning callout-small voice-audio-callout"
@@ -1157,25 +1790,44 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="tool-list">
-            <button
-              v-for="card in TOOL_CARDS"
-              :key="card.id"
-              class="tool-card"
-              :class="{ selected: voiceInputTool === card.id }"
-              type="button"
-              :disabled="savingVoiceInputTool || savingVoiceHotkey"
-              @click="selectVoiceInputTool(card.id)"
-            >
-              <span class="radio" aria-hidden="true"></span>
-              <span>
-                <strong>{{ t(card.name) }}</strong>
-                <small>{{ t(card.note) }}</small>
-              </span>
-            </button>
+            <div v-for="card in TOOL_CARDS" :key="card.id" class="tool-card-shell">
+              <button
+                class="tool-card"
+                :class="{
+                  selected: voiceInputTool === card.id,
+                  'has-website': showsWebsiteLink(card.id),
+                }"
+                type="button"
+                :disabled="voiceSessionLocked || savingVoiceInputTool || savingVoiceHotkey"
+                :aria-pressed="voiceInputTool === card.id"
+                @click="selectVoiceInputTool(card.id)"
+              >
+                <span class="radio" aria-hidden="true"></span>
+                <span class="tool-card-copy">
+                  <strong>{{ t(card.name) }}</strong>
+                  <small>{{ t(card.note) }}</small>
+                </span>
+                <span
+                  v-if="showsToolStatusBadge(card.id)"
+                  class="tool-status-badge"
+                  :class="toolStatusTone(card.id)"
+                >
+                  {{ toolStatusLabel(card.id) }}
+                </span>
+              </button>
+              <button
+                v-if="showsWebsiteLink(card.id)"
+                class="tool-website-link"
+                type="button"
+                @click="openToolWebsite(card.id)"
+              >
+                {{ t("官网") }}
+              </button>
+            </div>
           </div>
         </section>
 
-        <!-- ② 语音输入工具的触发方式 -->
+        <!-- ② 触发方式 -->
         <section class="setup-col">
           <div class="col-head">
             <span class="step-index">2</span>
@@ -1204,62 +1856,40 @@ onUnmounted(() => {
               </span>
             </div>
             <p class="tiny muted">{{ t("固定触发；保持 Vokie 默认的右 Alt 即可。") }}</p>
-            <div v-if="vokieInstalled === false" class="info-callout warning callout-small">
-              {{ t("没有检测到 Vokie。先安装，再回来设置。") }}
-              <div class="button-row">
-                <button
-                  class="primary-button"
-                  type="button"
-                  :disabled="openingVokiePage"
-                  @click="openVokiePage"
-                >
-                  {{ openingVokiePage ? t("正在打开…") : t("打开官网 vokie.com") }}
-                </button>
-                <button
-                  class="secondary-button"
-                  type="button"
-                  :disabled="checkingVokie"
-                  @click="refreshVokieInstallation"
-                >
-                  {{ checkingVokie ? t("检测中…") : t("重新检测") }}
-                </button>
+            <div class="voice-capability-card" :class="remoteConnected ? 'ok' : 'warn'">
+              <span class="voice-capability-icon" aria-hidden="true">
+                <svg viewBox="0 0 16 16" fill="none">
+                  <path
+                    v-if="remoteConnected"
+                    d="M3 8.5l3.2 3.2L13 4.8"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    v-else
+                    d="M8 2.5l6 10.5H2L8 2.5zM8 6.5v2.8M8 11.2v.2"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </span>
+              <div class="voice-capability-copy">
+                <strong>
+                  {{ remoteConnected ? t("按住遥控器语音键") : t("还没有连接遥控器") }}
+                </strong>
+                <p>
+                  {{
+                    remoteConnected
+                      ? t("无需额外设置")
+                      : t("语音输入需要遥控器的麦克风和按键能力")
+                  }}
+                </p>
               </div>
             </div>
-            <div
-              v-else-if="vokieRunning === false"
-              class="info-callout warning callout-small"
-            >
-              {{ t("Vokie 没有运行：按住遥控器语音键不会唤起它。打开 Vokie 后再试。") }}
-              <div class="button-row">
-                <button
-                  class="primary-button"
-                  type="button"
-                  :disabled="launchingVokie"
-                  @click="launchVokieApp"
-                >
-                  {{ launchingVokie ? t("正在打开…") : t("打开 Vokie") }}
-                </button>
-                <button
-                  class="secondary-button"
-                  type="button"
-                  :disabled="checkingVokie"
-                  @click="refreshVokieInstallation"
-                >
-                  {{ checkingVokie ? t("检测中…") : t("重新检测") }}
-                </button>
-              </div>
-            </div>
-            <div v-if="vokieInstalled !== false" class="button-row">
-              <button
-                class="secondary-button"
-                type="button"
-                :disabled="openingVokiePage"
-                @click="openVokiePage"
-              >
-                {{ openingVokiePage ? t("正在打开…") : t("打开官网 vokie.com") }}
-              </button>
-            </div>
-            <p v-if="vokieCheckMessage" class="tiny muted">{{ vokieCheckMessage }}</p>
           </div>
 
           <div v-else-if="voiceInputTool === 'typeless'" class="tool-panel">
@@ -1328,65 +1958,6 @@ onUnmounted(() => {
                 {{ quitNotice }}
               </p>
             </div>
-            <div
-              v-if="typelessInstalled === false"
-              class="info-callout warning callout-small"
-            >
-              {{ t("没有检测到 Typeless。先安装，再回来设置。") }}
-              <div class="button-row">
-                <button
-                  class="primary-button"
-                  type="button"
-                  :disabled="openingTypelessPage"
-                  @click="openTypelessPage"
-                >
-                  {{ openingTypelessPage ? t("正在打开…") : t("打开官网 typeless.com") }}
-                </button>
-                <button
-                  class="secondary-button"
-                  type="button"
-                  :disabled="checkingTypeless"
-                  @click="refreshTypelessInstallation"
-                >
-                  {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
-                </button>
-              </div>
-            </div>
-            <div
-              v-else-if="typelessRunning === false"
-              class="info-callout warning callout-small"
-            >
-              {{ t("Typeless 没有运行。打开它后再试。") }}
-              <div class="button-row">
-                <button
-                  class="primary-button"
-                  type="button"
-                  :disabled="launchingTypeless"
-                  @click="launchTypelessApp"
-                >
-                  {{ launchingTypeless ? t("正在打开…") : t("打开 Typeless") }}
-                </button>
-                <button
-                  class="secondary-button"
-                  type="button"
-                  :disabled="checkingTypeless"
-                  @click="refreshTypelessInstallation"
-                >
-                  {{ checkingTypeless ? t("检测中…") : t("重新检测") }}
-                </button>
-              </div>
-            </div>
-            <div v-if="typelessInstalled !== false" class="button-row">
-              <button
-                class="secondary-button"
-                type="button"
-                :disabled="openingTypelessPage"
-                @click="openTypelessPage"
-              >
-                {{ openingTypelessPage ? t("正在打开…") : t("打开官网 typeless.com") }}
-              </button>
-            </div>
-            <p v-if="typelessCheckMessage" class="tiny muted">{{ typelessCheckMessage }}</p>
           </div>
 
           <div v-else-if="voiceInputTool === 'other'" class="tool-panel">
@@ -1403,7 +1974,12 @@ onUnmounted(() => {
                 class="chip"
                 type="button"
                 :aria-pressed="!hotkeyEditorOpen && otherChordActive(option)"
-                :disabled="savingVoiceHotkey || hotkeyEditorOpen || capturingVoiceHotkey"
+                :disabled="
+                  voiceSessionLocked ||
+                  savingVoiceHotkey ||
+                  hotkeyEditorOpen ||
+                  capturingVoiceHotkey
+                "
                 @click="applyOtherChord(option.keys)"
               >
                 {{ t(option.label) }}
@@ -1412,7 +1988,7 @@ onUnmounted(() => {
                 class="chip"
                 type="button"
                 :aria-pressed="hotkeyEditorOpen || customChordActive"
-                :disabled="savingVoiceHotkey || captureStartingVoiceHotkey"
+                :disabled="voiceSessionLocked || savingVoiceHotkey || captureStartingVoiceHotkey"
                 @click="
                   hotkeyEditorOpen
                     ? cancelHotkeyEditor(hotkeyEditorMode === 'record' ? t('已取消录入') : undefined)
@@ -1429,7 +2005,7 @@ onUnmounted(() => {
                   class="chip"
                   type="button"
                   :aria-pressed="hotkeyEditorMode === 'record'"
-                  :disabled="savingVoiceHotkey"
+                  :disabled="savingVoiceHotkey || voiceSessionLocked"
                   @click="switchHotkeyEditorMode('record')"
                 >
                   {{ t("按键录入") }}
@@ -1438,7 +2014,7 @@ onUnmounted(() => {
                   class="chip"
                   type="button"
                   :aria-pressed="hotkeyEditorMode === 'manual'"
-                  :disabled="savingVoiceHotkey"
+                  :disabled="savingVoiceHotkey || voiceSessionLocked"
                   @click="switchHotkeyEditorMode('manual')"
                 >
                   {{ t("手动选择") }}
@@ -1478,7 +2054,7 @@ onUnmounted(() => {
                       v-if="hotkeyRecordState === 'candidate'"
                       class="primary-button"
                       type="button"
-                      :disabled="savingVoiceHotkey"
+                      :disabled="savingVoiceHotkey || voiceSessionLocked"
                       @click="saveHotkeyEditor"
                     >
                       {{ savingVoiceHotkey ? t("保存中…") : t("保存") }}
@@ -1486,7 +2062,7 @@ onUnmounted(() => {
                     <button
                       class="secondary-button"
                       type="button"
-                      :disabled="savingVoiceHotkey"
+                      :disabled="savingVoiceHotkey || voiceSessionLocked"
                       @click="restartRecordCapture"
                     >
                       {{ t("重新录入") }}
@@ -1494,7 +2070,7 @@ onUnmounted(() => {
                     <button
                       class="secondary-button"
                       type="button"
-                      :disabled="savingVoiceHotkey"
+                      :disabled="savingVoiceHotkey || voiceSessionLocked"
                       @click="switchHotkeyEditorMode('manual')"
                     >
                       {{ t("手动修改") }}
@@ -1502,7 +2078,7 @@ onUnmounted(() => {
                     <button
                       class="secondary-button"
                       type="button"
-                      :disabled="savingVoiceHotkey"
+                      :disabled="savingVoiceHotkey || voiceSessionLocked"
                       @click="cancelHotkeyEditor(t('已取消录入'))"
                     >
                       {{ t("取消") }}
@@ -1538,6 +2114,7 @@ onUnmounted(() => {
                     type="button"
                     :aria-pressed="manualKeys.includes(modifier)"
                     :disabled="
+                      voiceSessionLocked ||
                       savingVoiceHotkey ||
                       (!manualKeys.includes(modifier) &&
                         manualKeys.length >= MAX_VOICE_HOTKEY_KEYS)
@@ -1562,6 +2139,7 @@ onUnmounted(() => {
                     type="button"
                     :aria-pressed="manualNormalKey === option.code"
                     :disabled="
+                      voiceSessionLocked ||
                       savingVoiceHotkey ||
                       (manualNormalKey !== option.code &&
                         manualKeys.length >= MAX_VOICE_HOTKEY_KEYS)
@@ -1587,7 +2165,7 @@ onUnmounted(() => {
                   <button
                     class="primary-button"
                     type="button"
-                    :disabled="savingVoiceHotkey || manualValidation !== null"
+                    :disabled="voiceSessionLocked || savingVoiceHotkey || manualValidation !== null"
                     @click="saveHotkeyEditor"
                   >
                     {{ savingVoiceHotkey ? t("保存中…") : t("保存") }}
@@ -1605,7 +2183,11 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div v-if="voiceInputTool === 'other'" class="voice-ime-auto-card">
+          <div
+            v-if="voiceInputTool === 'other'"
+            class="voice-ime-auto-card"
+            :class="{ attention: autoSwitchNeedsAttention, locked: voiceSessionLocked }"
+          >
             <div class="voice-ime-auto-head">
               <strong>{{ t("自动切换输入法") }}</strong>
               <label class="toggle-switch-slot voice-ime-toggle">
@@ -1613,44 +2195,131 @@ onUnmounted(() => {
                   type="checkbox"
                   class="toggle-input"
                   :checked="autoSwitchEnabled"
-                  :disabled="autoSwitchBusy || (!autoSwitchEnabled && !autoSwitchCanEnable)"
+                  :disabled="voiceSessionLocked || autoSwitchBusy"
                   :aria-label="t('自动切换输入法')"
+                  :aria-description="
+                    autoSwitchEnabled
+                      ? autoSwitchStatusText || t('开始语音输入时自动切换')
+                      : t('关闭时不影响当前输入法')
+                  "
                   @change="onAutoSwitchToggle"
                 />
               </label>
             </div>
-            <div class="voice-ime-auto-row">
-              <label for="voice-ime-target">{{ t("目标输入法") }}</label>
-              <select
-                id="voice-ime-target"
-                class="voice-ime-select"
-                :value="autoSwitchTargetId"
-                :disabled="!autoSwitchEnabled || autoSwitchBusy"
-                @change="onAutoSwitchTargetChange"
-              >
-                <option value="">{{ t("请选择输入法") }}</option>
-                <option v-if="autoSwitchTargetMissing" :value="autoSwitchTargetId">
-                  {{ t("已保存的输入法（当前不可用）") }}
-                </option>
-                <option
-                  v-for="method in autoSwitchInputMethods"
-                  :key="method.id"
-                  :value="method.id"
-                >
-                  {{ method.name }}
-                </option>
-              </select>
+            <div class="voice-ime-auto-row voice-ime-current-row">
+              <span class="voice-ime-label">{{ t("当前输入法") }}</span>
+              <span class="voice-ime-current-name">
+                <i class="voice-ime-current-dot" aria-hidden="true"></i>
+                <span>{{ currentInputMethodName }}</span>
+              </span>
             </div>
-            <label class="voice-ime-auto-restore">
+            <div class="voice-ime-auto-row voice-ime-target-row">
+              <span class="voice-ime-label">{{ t("语音输入法") }}</span>
+              <div v-if="autoSwitchEnabled" class="voice-ime-target-control">
+                <button
+                  class="voice-ime-target-button"
+                  :class="{
+                    unavailable: Boolean(autoSwitchTargetId) && autoSwitchTargetMissing,
+                  }"
+                  type="button"
+                  :disabled="voiceSessionLocked || autoSwitchBusy"
+                  :aria-expanded="imeListExpanded"
+                  :aria-label="t('语音输入法')"
+                  @click="toggleImeList"
+                >
+                  <span class="voice-ime-target-name">{{ autoSwitchTargetButtonLabel }}</span>
+                  <span class="voice-ime-chevron" :class="{ open: imeListExpanded }" aria-hidden="true">
+                    <svg viewBox="0 0 12 12" fill="none">
+                      <path
+                        d="M2.5 4.5L6 8l3.5-3.5"
+                        stroke="currentColor"
+                        stroke-width="1.6"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </span>
+                </button>
+                <div v-if="imeListExpanded" class="voice-ime-list" role="listbox">
+                  <p v-if="autoSwitchInputMethods.length === 0" class="voice-ime-empty">
+                    {{ t("没有可用的系统输入法") }}
+                  </p>
+                  <button
+                    v-for="method in autoSwitchInputMethods"
+                    :key="method.id"
+                    class="voice-ime-option"
+                    :class="{ selected: method.id === autoSwitchTargetId }"
+                    type="button"
+                    role="option"
+                    :disabled="voiceSessionLocked || autoSwitchBusy"
+                    :aria-selected="method.id === autoSwitchTargetId"
+                    @click="selectAutoSwitchTarget(method)"
+                  >
+                    <strong>{{ method.name }}</strong>
+                    <span
+                      v-if="method.id === autoSwitchTargetId"
+                      class="voice-ime-check"
+                      aria-hidden="true"
+                    >
+                      <svg viewBox="0 0 16 16" fill="none">
+                        <path
+                          d="M3 8.5l3.2 3.2L13 4.8"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </span>
+                  </button>
+                </div>
+              </div>
+              <div v-else class="voice-ime-target-locked" aria-disabled="true">
+                <span>{{ t("开启后可选择") }}</span>
+                <span class="voice-ime-lock" aria-hidden="true">
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <rect
+                      x="3.2"
+                      y="7"
+                      width="9.6"
+                      height="6.5"
+                      rx="1.6"
+                      stroke="currentColor"
+                      stroke-width="1.4"
+                    />
+                    <path
+                      d="M5.4 7V5.2a2.6 2.6 0 015.2 0V7"
+                      stroke="currentColor"
+                      stroke-width="1.4"
+                      stroke-linecap="round"
+                    />
+                  </svg>
+                </span>
+              </div>
+            </div>
+            <label v-if="autoSwitchEnabled" class="voice-ime-auto-restore">
               <input
                 type="checkbox"
                 :checked="autoSwitchRestore"
-                :disabled="!autoSwitchEnabled || autoSwitchBusy"
+                :disabled="voiceSessionLocked || autoSwitchBusy"
                 @change="onAutoSwitchRestoreChange"
               />
               <span>{{ t("语音输入结束后恢复原输入法") }}</span>
             </label>
+            <p v-if="autoSwitchEnabled && autoSwitchNeedsAttention" class="voice-ime-attention">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.5" />
+                <path d="M8 4.8v3.6M8 10.9v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+              <span>{{ autoSwitchStatusText }}</span>
+            </p>
             <p v-if="autoSwitchMessage" class="error-text">{{ autoSwitchMessage }}</p>
+            <p class="voice-ime-shortcut-hint">
+              <template v-for="(segment, index) in autoSwitchHintSegments" :key="index">
+                <strong v-if="segment.bold">{{ segment.text }}</strong>
+                <template v-else>{{ segment.text }}</template>
+              </template>
+            </p>
           </div>
 
           <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
@@ -1663,69 +2332,128 @@ onUnmounted(() => {
           </div>
         </section>
 
-        <!-- ③ 照着做 -->
+        <!-- ③ 检查并修改 -->
         <section class="setup-col">
           <div class="col-head">
             <span class="step-index">3</span>
             <div class="col-head-copy">
-              <strong>{{ t("照着做") }}</strong>
-              <p class="col-subtitle">{{ t("按住说话") }}</p>
+              <strong>{{ t("检查并修改") }}</strong>
+              <p class="col-subtitle">{{ stepsHint }}</p>
             </div>
           </div>
 
-          <template v-if="voiceInputTool === 'vokie'">
-            <div class="voice-setup-info-card">
-              <strong>Vokie</strong>
-              <p>{{ t("使用默认的右 Alt；SayAll 会把遥控器语音键转成右 Alt") }}</p>
+          <template v-if="selectedToolStatusCardVisible && selectedAppTool">
+            <div v-if="selectedToolInstalled === false" class="voice-tool-status-card warn">
+              <div class="voice-tool-status-head">
+                <span class="tool-status-badge neutral">{{ t("未安装") }}</span>
+              </div>
+              <strong class="voice-tool-status-title">
+                {{ t("「{tool}」未安装", { tool: toolName(selectedAppTool) }) }}
+              </strong>
+              <p>{{ t("安装后才能打开并使用「{tool}」", { tool: toolName(selectedAppTool) }) }}</p>
+              <p
+                v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
+                class="voice-tool-feedback"
+                :class="{
+                  'error-text':
+                    selectedAppTool === 'vokie' ? vokieCheckError : typelessCheckError,
+                }"
+              >
+                {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
+              </p>
+              <div class="button-row">
+                <button
+                  class="primary-button"
+                  type="button"
+                  :disabled="
+                    selectedAppTool === 'vokie' ? openingVokiePage : openingTypelessPage
+                  "
+                  @click="openToolWebsite(selectedAppTool)"
+                >
+                  {{ t("前往下载") }}
+                </button>
+              </div>
             </div>
-            <p class="voice-checklist-title"><span class="dot"></span>{{ t("一次性设置") }}</p>
-            <ol class="voice-numbered-steps">
-              <li><span class="num">1.</span><span>{{ t("在 Vokie 的麦克风里选 CABLE Output") }}</span></li>
-              <li><span class="num">2.</span><span>{{ t("Vokie 的按住说话快捷键保持默认的右 Alt") }}</span></li>
-              <li><span class="num">3.</span><span>{{ t("SayAll 的语音键已自动设为右 Alt，不用再改") }}</span></li>
-            </ol>
-            <p class="voice-checklist-title"><span class="dot"></span>{{ t("每次使用") }}</p>
-            <ol class="voice-numbered-steps">
-              <li><span class="num">1.</span><span>{{ t("在要写字的地方按住遥控器语音键") }}</span></li>
-              <li><span class="num">2.</span><span>{{ t("说一句话") }}</span></li>
-              <li><span class="num">3.</span><span>{{ t("说完松开即可") }}</span></li>
-            </ol>
+            <div v-else class="voice-tool-status-card">
+              <div class="voice-tool-status-head">
+                <span class="tool-status-badge ok">
+                  {{ selectedToolRunning ? t("已打开") : t("已安装") }}
+                </span>
+                <button
+                  class="voice-tool-open-button"
+                  :class="{ warning: !selectedToolRunning }"
+                  type="button"
+                  :disabled="
+                    voiceSessionLocked ||
+                    (selectedAppTool === 'vokie' ? launchingVokie : launchingTypeless)
+                  "
+                  @click="selectedAppTool === 'vokie' ? launchVokieApp() : launchTypelessApp()"
+                >
+                  {{
+                    selectedAppTool === "vokie"
+                      ? launchingVokie
+                        ? t("正在打开…")
+                        : t("打开 Vokie")
+                      : launchingTypeless
+                        ? t("正在打开…")
+                        : t("打开 Typeless")
+                  }}
+                </button>
+              </div>
+              <p>{{ t("需要时点「打开 {tool}」", { tool: toolName(selectedAppTool) }) }}</p>
+              <p
+                v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
+                class="voice-tool-feedback"
+                :class="{
+                  'error-text':
+                    selectedAppTool === 'vokie' ? vokieCheckError : typelessCheckError,
+                }"
+              >
+                {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
+              </p>
+              <p v-if="selectedAppTool === 'vokie'" class="voice-tool-hint">
+                {{ t("设置请在 Vokie 里打开") }}
+              </p>
+            </div>
           </template>
-          <template v-else-if="voiceInputTool === 'typeless'">
-            <div class="voice-setup-info-card">
-              <strong>Typeless</strong>
-              <p>{{ t("只认点按；SayAll 会把遥控器按住转换成两次右 Alt 点按") }}</p>
+
+          <div
+            v-if="!selectedToolNotInstalled && !remoteConnected"
+            class="voice-blocked-card"
+          >
+            <strong>{{ t("还没有连接遥控器") }}</strong>
+            <p>{{ t("语音输入需要遥控器的麦克风和按键能力") }}</p>
+          </div>
+
+          <template v-else-if="!selectedToolNotInstalled && remoteConnected">
+            <div class="voice-instruction-section">
+              <p class="voice-checklist-title">
+                <span class="dot"></span>{{ t("一次性设置") }}
+              </p>
+              <ol class="voice-numbered-steps">
+                <li v-for="(step, index) in setupSteps" :key="index">
+                  <span class="num">{{ index + 1 }}.</span>
+                  <span class="voice-step-text">
+                    <template v-for="(segment, si) in stepSegments(step)" :key="si">
+                      <strong v-if="segment.bold">{{ segment.text }}</strong>
+                      <template v-else>{{ segment.text }}</template>
+                    </template>
+                  </span>
+                </li>
+              </ol>
             </div>
-            <p class="voice-checklist-title"><span class="dot"></span>{{ t("一次性设置") }}</p>
-            <ol class="voice-numbered-steps">
-              <li><span class="num">1.</span><span>{{ t("在 Typeless 的麦克风里选 CABLE Output") }}</span></li>
-              <li><span class="num">2.</span><span>{{ t("将 Typeless 的「语音输入」快捷键改为右 Alt") }}</span></li>
-              <li><span class="num">3.</span><span>{{ t("SayAll 的语音键已自动设为右 Alt，不用再改") }}</span></li>
-            </ol>
-            <p class="voice-checklist-title"><span class="dot"></span>{{ t("每次使用") }}</p>
-            <ol class="voice-numbered-steps">
-              <li><span class="num">1.</span><span>{{ t("遥控器：按住语音键说话，松开结束") }}</span></li>
-              <li><span class="num">2.</span><span>{{ t("移动端长按：按住说话，松开结束") }}</span></li>
-              <li><span class="num">3.</span><span>{{ t("移动端点按：按一下开始，说完再点一下结束") }}</span></li>
-            </ol>
-          </template>
-          <template v-else-if="voiceInputTool === 'other'">
-            <div class="voice-setup-info-card">
-              <strong>{{ t("语音输入工具") }}</strong>
-              <p>{{ t("请在语音输入工具中设置与上方相同的语音键") }}</p>
+            <div class="voice-instruction-divider"></div>
+            <div class="voice-instruction-section">
+              <p class="voice-checklist-title">
+                <span class="dot"></span>{{ t("每次使用") }}
+              </p>
+              <ol class="voice-numbered-steps">
+                <li v-for="(step, index) in useSteps" :key="index">
+                  <span class="num">{{ index + 1 }}.</span>
+                  <span class="voice-step-text">{{ step }}</span>
+                </li>
+              </ol>
             </div>
-            <p class="voice-checklist-title"><span class="dot"></span>{{ t("一次性设置") }}</p>
-            <ol class="voice-numbered-steps">
-              <li><span class="num">1.</span><span>{{ t("在工具的麦克风里选 CABLE Output") }}</span></li>
-              <li><span class="num">2.</span><span>{{ t("「语音输入工具」保持按住说话") }}</span></li>
-              <li><span class="num">3.</span><span>{{ t("SayAll 的语音键与第 2 步选的键一致") }}</span></li>
-            </ol>
-            <p class="voice-checklist-title"><span class="dot"></span>{{ t("每次使用") }}</p>
-            <ol class="voice-numbered-steps">
-              <li><span class="num">1.</span><span>{{ t("按住遥控器语音键") }}</span></li>
-              <li><span class="num">2.</span><span>{{ t("说一句话") }}</span></li>
-              <li><span class="num">3.</span><span>{{ t("说完松开即可") }}</span></li>
-            </ol>
           </template>
         </section>
       </div>
@@ -1735,46 +2463,55 @@ onUnmounted(() => {
 
 <style scoped>
 .voice-input-page {
+  width: 100%;
+  max-width: 1110px;
+  margin: 0 auto;
   padding-bottom: 8px;
 }
+
 .voice-input-header h1 {
   margin: 0;
   color: var(--text-primary);
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.5px;
-  line-height: 1.2;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  line-height: 1.25;
 }
 .voice-input-subtitle {
-  margin: 8px 0 0;
+  margin: 4px 0 0;
   color: var(--text-secondary);
-  font-size: 14px;
-  line-height: 1.4;
+  font-size: 13px;
+  line-height: 1.45;
 }
+
 .voice-test-card {
   display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-top: 16px;
-  padding: 16px 18px;
-  border: 1px solid var(--accent-border);
-  border-radius: 12px;
-  background: var(--card);
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: 16px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 7%, var(--card)),
+    var(--card)
+  );
   box-shadow: 0 1px 3px var(--shadow-card);
 }
 .voice-test-icon {
   display: grid;
   place-items: center;
   flex: none;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: var(--accent-surface);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
   color: var(--accent);
 }
 .voice-test-icon svg {
-  width: 20px;
-  height: 20px;
+  width: 19px;
+  height: 19px;
 }
 .voice-test-body {
   display: flex;
@@ -1785,20 +2522,28 @@ onUnmounted(() => {
 }
 .voice-test-body h2 {
   margin: 0;
+  padding-top: 3px;
   color: var(--text-primary);
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.voice-test-field {
+  position: relative;
 }
 .voice-test-input {
   width: 100%;
-  height: 42px;
-  padding: 0 14px;
-  border: 1px solid var(--accent-border);
-  border-radius: 8px;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  border-radius: 10px;
   background: var(--surface-solid);
   color: var(--text-primary);
   font-size: 13px;
+  line-height: 1.45;
   outline: none;
+}
+.voice-test-field .voice-test-input {
+  padding-right: 40px;
 }
 .voice-test-input::placeholder {
   color: var(--text-secondary);
@@ -1806,13 +2551,719 @@ onUnmounted(() => {
 }
 .voice-test-input:focus,
 .voice-test-input:focus-visible {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  border-width: 1.5px;
   box-shadow: 0 0 0 3px var(--accent-surface);
   outline: none;
 }
-.voice-input-page .setup-card {
-  background: var(--card);
+.voice-test-clear {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+.voice-test-clear:hover {
+  color: var(--text-primary);
+}
+.voice-test-clear svg {
+  width: 15px;
+  height: 15px;
+}
+
+.voice-switch-hint {
+  margin-top: 14px;
+  padding: 11px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--accent) 6%, var(--card));
+}
+.voice-switch-hint-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.voice-switch-hint-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.voice-switch-hint-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.voice-switch-hint-copy {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.voice-switch-hint-copy strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.voice-switch-hint-copy span {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.voice-switch-hint-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+.voice-switch-hint-button {
+  min-height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.voice-switch-hint-button:not(.tinted) {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+.voice-switch-hint-button.tinted {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.voice-switch-hint-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.voice-switch-hint-close:hover {
+  color: var(--text-primary);
+}
+.voice-switch-hint-close svg {
+  width: 12px;
+  height: 12px;
+}
+.voice-switch-hint-steps {
+  display: grid;
+  gap: 5px;
+  margin: 9px 0 0;
+  padding: 9px 0 0 36px;
+  border-top: 1px solid var(--border);
+  list-style: none;
+}
+.voice-switch-hint-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.voice-switch-step-num {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.voice-guide-panel {
+  margin-top: 14px;
+  padding: 0;
   border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--card);
   box-shadow: 0 1px 3px var(--shadow-card);
+  overflow: hidden;
+}
+.voice-guide-panel .setup-columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  margin-top: 0;
+}
+.voice-guide-panel .setup-col {
+  min-width: 0;
+  padding: 22px 22px 24px;
+}
+.voice-guide-panel .setup-col + .setup-col {
+  padding-left: 22px;
+  border-left: 1px solid var(--border);
+}
+.voice-guide-panel .col-head {
+  gap: 9px;
+  margin-bottom: 14px;
+}
+.voice-guide-panel .step-index {
+  width: 25px;
+  height: 25px;
+  font-size: 12px;
+}
+.voice-guide-panel .col-head strong {
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+}
+.voice-guide-panel .col-subtitle {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.tool-list {
+  display: grid;
+  gap: 9px;
+}
+.tool-card-shell {
+  position: relative;
+}
+.tool-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--surface-control);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+}
+.tool-card.has-website {
+  padding-bottom: 24px;
+}
+.tool-card:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-hover);
+}
+.tool-card.selected {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--card));
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.tool-card:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.tool-card .radio {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  border: 1.5px solid color-mix(in srgb, var(--text-secondary) 55%, transparent);
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: none;
+}
+.tool-card.selected .radio {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--card), inset 0 0 0 8px var(--accent);
+}
+.tool-card-copy {
+  flex: 1;
+  min-width: 0;
+}
+.tool-card strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.tool-card small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.tool-status-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.tool-card .tool-status-badge {
+  margin-left: auto;
+  margin-top: 1px;
+}
+.tool-status-badge.ok {
+  color: var(--success-text);
+  background: var(--success-surface);
+}
+.tool-status-badge.danger {
+  color: var(--error-text);
+  background: color-mix(in srgb, var(--error-text) 10%, transparent);
+}
+.tool-status-badge.neutral {
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
+}
+.tool-website-link {
+  position: absolute;
+  right: 12px;
+  bottom: 5px;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.tool-website-link:hover {
+  text-decoration: underline;
+}
+
+.voice-capability-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.voice-capability-card.ok {
+  border-color: color-mix(in srgb, var(--success-text) 25%, transparent);
+  background: var(--success-surface);
+  color: var(--success-text);
+}
+.voice-capability-card.warn {
+  border-color: color-mix(in srgb, var(--warning-text) 25%, transparent);
+  background: var(--warning-surface);
+  color: var(--warning-text);
+}
+.voice-capability-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.voice-capability-icon svg {
+  width: 11px;
+  height: 11px;
+}
+.voice-capability-copy strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.voice-capability-copy p {
+  margin: 3px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.voice-ime-auto-card {
+  display: grid;
+  gap: 9px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+.voice-ime-auto-card.attention {
+  border-color: color-mix(in srgb, var(--warning-text) 35%, transparent);
+}
+.voice-ime-auto-card.locked {
+  opacity: 0.55;
+}
+.voice-ime-auto-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.voice-ime-auto-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.voice-ime-label {
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.voice-ime-current-name {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: right;
+}
+.voice-ime-current-name > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.voice-ime-current-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.voice-ime-target-row .voice-ime-label {
+  padding-top: 7px;
+}
+.voice-ime-target-control {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+.voice-ime-target-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-solid);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.voice-ime-target-button.unavailable {
+  border-color: color-mix(in srgb, var(--warning-text) 55%, transparent);
+  color: var(--warning-text);
+}
+.voice-ime-target-button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.voice-ime-target-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.voice-ime-chevron {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--text-secondary);
+  transition: transform 0.15s;
+}
+.voice-ime-chevron.open {
+  transform: rotate(180deg);
+}
+.voice-ime-chevron svg {
+  width: 10px;
+  height: 10px;
+}
+.voice-ime-target-locked {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  opacity: 0.75;
+}
+.voice-ime-lock {
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.voice-ime-lock svg {
+  width: 11px;
+  height: 11px;
+}
+.voice-ime-list {
+  display: grid;
+  gap: 1px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.voice-ime-empty {
+  margin: 0;
+  padding: 5px 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.voice-ime-option {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+.voice-ime-option:hover {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.voice-ime-option.selected {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.voice-ime-option:focus-visible {
+  box-shadow: none;
+}
+.voice-ime-option strong {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.voice-ime-check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  color: var(--accent);
+}
+.voice-ime-check svg {
+  width: 12px;
+  height: 12px;
+}
+.voice-ime-auto-restore {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.voice-ime-auto-restore input {
+  accent-color: var(--accent);
+}
+.voice-ime-auto-restore input:disabled {
+  opacity: 0.55;
+}
+.voice-ime-attention {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 0;
+  color: var(--warning-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.voice-ime-attention svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
+}
+.voice-ime-auto-card .error-text {
+  margin: 0;
+  font-size: 12px;
+}
+.voice-ime-shortcut-hint {
+  margin: 1px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.voice-ime-shortcut-hint strong {
+  color: inherit;
+  font-weight: 600;
+}
+
+.voice-tool-status-card {
+  display: grid;
+  gap: 7px;
+  margin-bottom: 14px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--text-primary) 2.5%, var(--card));
+}
+.voice-tool-status-card.warn {
+  border-color: color-mix(in srgb, var(--warning-text) 25%, transparent);
+  background: var(--warning-surface);
+}
+.voice-tool-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.voice-tool-status-title {
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.voice-tool-status-card p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.voice-tool-status-card .voice-tool-feedback.error-text {
+  margin: 0;
+  color: var(--error-text);
+}
+.voice-tool-open-button {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.voice-tool-open-button.warning {
+  border-color: color-mix(in srgb, var(--error-text) 55%, transparent);
+  background: color-mix(in srgb, var(--error-text) 10%, transparent);
+  color: var(--error-text);
+}
+.voice-tool-open-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.voice-blocked-card {
+  display: grid;
+  gap: 6px;
+  padding: 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 14px;
+  background: var(--card);
+}
+.voice-blocked-card strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.voice-blocked-card p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.voice-instruction-section {
+  display: grid;
+  gap: 8px;
+}
+.voice-instruction-section .voice-checklist-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.voice-instruction-section .voice-numbered-steps {
+  gap: 5px;
+}
+.voice-instruction-section .voice-numbered-steps li {
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.voice-instruction-section .voice-numbered-steps .num {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.voice-step-text {
+  color: var(--text-secondary);
+}
+.voice-step-text strong {
+  color: inherit;
+  font-weight: 600;
+}
+.voice-instruction-divider {
+  height: 1px;
+  margin: 14px 0;
+  background: var(--border);
+}
+
+@media (max-width: 1020px) {
+  .voice-guide-panel .setup-columns {
+    grid-template-columns: 1fr;
+  }
+  .voice-guide-panel .setup-col + .setup-col {
+    padding-left: 22px;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .voice-switch-hint-head {
+    flex-wrap: wrap;
+  }
+  .voice-switch-hint-actions {
+    margin-left: 36px;
+  }
 }
 </style>

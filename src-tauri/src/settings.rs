@@ -753,6 +753,16 @@ impl SettingsStore {
             if let Some(value) = adoption.voice_input_tool {
                 settings.voice_input_tool = Some(value);
             }
+            if adoption.auto_switch_input_method_enabled.is_some()
+                || adoption.auto_switch_input_method_restore.is_some()
+                || adoption.auto_switch_input_method_target.is_some()
+            {
+                settings.auto_switch_input_method_enabled =
+                    adoption.auto_switch_input_method_enabled.unwrap_or(false);
+                settings.auto_switch_input_method_target = adoption.auto_switch_input_method_target;
+                settings.auto_switch_input_method_restore =
+                    adoption.auto_switch_input_method_restore.unwrap_or(true);
+            }
             if let Some(value) = adoption.lock_mapping_selection {
                 settings.lock_mapping_selection = value;
             }
@@ -2119,6 +2129,96 @@ mod tests {
                 }
             }
         );
+    }
+
+    #[test]
+    fn auto_switch_settings_export_import_round_trip_and_missing_defaults() {
+        let base = std::env::temp_dir().join(format!(
+            "sayall-test-auto-switch-import-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let store = SettingsStore::new(base.join("settings.json"));
+        store
+            .save_auto_switch_input_method(true, Some("target-a".to_owned()), false)
+            .unwrap();
+        let export_path = base.join("config.json");
+        store
+            .export_personalized_configuration(&export_path)
+            .unwrap();
+        let exported: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&export_path).unwrap()).unwrap();
+        assert_eq!(exported["windows"]["autoSwitchInputMethodEnabled"], true);
+        assert_eq!(
+            exported["windows"]["autoSwitchInputMethodTarget"],
+            "target-a"
+        );
+        assert_eq!(exported["windows"]["autoSwitchInputMethodRestore"], false);
+
+        let target_store = SettingsStore::new(base.join("target-settings.json"));
+        let result = target_store
+            .import_personalized_configuration(&export_path)
+            .unwrap();
+        let PersonalizedImportResult::Imported(outcome) = result else {
+            panic!("导出的配置必须可导入");
+        };
+        assert_eq!(
+            outcome.adoption.auto_switch_input_method_enabled,
+            Some(true)
+        );
+        assert_eq!(
+            outcome.adoption.auto_switch_input_method_target.as_deref(),
+            Some("target-a")
+        );
+        assert_eq!(
+            outcome.adoption.auto_switch_input_method_restore,
+            Some(false)
+        );
+        let loaded = target_store.load().unwrap();
+        assert!(loaded.auto_switch_input_method_enabled);
+        assert_eq!(
+            loaded.auto_switch_input_method_target.as_deref(),
+            Some("target-a")
+        );
+        assert!(!loaded.auto_switch_input_method_restore);
+
+        // 旧配置文件没有自动切换字段：导入时缺失字段回落默认值（关闭、无目标、恢复开启）。
+        let legacy_store = SettingsStore::new(base.join("legacy-settings.json"));
+        legacy_store
+            .save_auto_switch_input_method(true, Some("old-target".to_owned()), false)
+            .unwrap();
+        let legacy_export = base.join("legacy.json");
+        legacy_store
+            .export_personalized_configuration(&legacy_export)
+            .unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&legacy_export).unwrap()).unwrap();
+        let windows = json["windows"].as_object_mut().unwrap();
+        windows.remove("autoSwitchInputMethodEnabled");
+        windows.remove("autoSwitchInputMethodTarget");
+        windows.remove("autoSwitchInputMethodRestore");
+        // 只留一个自动切换字段：其余缺失字段按默认值回落。
+        windows.insert("autoSwitchInputMethodEnabled".to_owned(), true.into());
+        let legacy_import = base.join("legacy-import.json");
+        std::fs::write(&legacy_import, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+        let imported = target_store
+            .import_personalized_configuration(&legacy_import)
+            .unwrap();
+        let PersonalizedImportResult::Imported(outcome) = imported else {
+            panic!("旧配置必须可导入");
+        };
+        assert_eq!(
+            outcome.adoption.auto_switch_input_method_enabled,
+            Some(true)
+        );
+        assert!(outcome.adoption.auto_switch_input_method_target.is_none());
+        assert_eq!(outcome.adoption.auto_switch_input_method_restore, None);
+        let loaded = target_store.load().unwrap();
+        assert!(loaded.auto_switch_input_method_enabled);
+        assert!(loaded.auto_switch_input_method_target.is_none());
+        assert!(loaded.auto_switch_input_method_restore);
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
