@@ -1,7 +1,7 @@
 import { ref } from "vue";
 import type { MacroDefinition } from "../lib/bridge";
 
-export type MacroEditorStep = "basic" | "steps" | "review";
+export type MacroEditorStep = "basic" | "steps" | "loop" | "review";
 
 export interface MacroEditorSession {
   draft: MacroDefinition;

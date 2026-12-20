@@ -352,6 +352,8 @@ export interface MacroDefinition {
   name: string;
   summary?: string;
   steps: MacroStep[];
+  /** 整组步骤按顺序重复执行的遍数（1–99，默认 1；关闭循环时不写入该字段）。 */
+  repeatCount?: number;
 }
 
 export interface MacroLibraryDocument {
@@ -384,6 +386,8 @@ export interface MacroStepReport {
   action: MacroAction;
   outcome: MacroStepOutcome;
   elapsedMs: number;
+  /** 第几遍执行（1 起；循环执行时同一步骤每遍各有一条记录）。 */
+  iteration: number;
 }
 
 export interface MacroRunReport {
@@ -3458,6 +3462,9 @@ export function macroStartErrorLabel(code: string): string | null {
     if (issues.includes("name_too_long")) return t("组合动作名称太长，最多 20 个字符");
     if (issues.includes("too_few_steps") || issues.includes("too_many_steps")) {
       return t("步骤数量不对，请检查后重试");
+    }
+    if (issues.includes("repeat_count_out_of_range")) {
+      return t("循环次数需在 1–99 遍之间");
     }
     if (issues.some((issue) => issue.startsWith("missing_parameter"))) {
       return t("有步骤还没填写完整，请检查每一步的参数");

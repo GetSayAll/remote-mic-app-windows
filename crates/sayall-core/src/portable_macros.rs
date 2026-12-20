@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::macros::{
     latest_definitions, validate_http_url, validate_library, ApplicationWaitState, MacroAction,
     MacroChord, MacroDefinition, MacroLibraryDocument, MacroModifier, MacroParameters, MacroStep,
-    MACRO_LIBRARY_FORMAT_VERSION, MACRO_SCHEMA_VERSION,
+    DEFAULT_MACRO_REPEAT_COUNT, MACRO_LIBRARY_FORMAT_VERSION, MACRO_SCHEMA_VERSION,
+    MAX_MACRO_REPEAT_COUNT,
 };
 
 /// macOS `.sayall` 容器标识。
@@ -36,6 +37,8 @@ pub const PORTABLE_MIN_REMOTE_MIC_VERSION: &str = "1.9.21";
 pub const PORTABLE_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// `.sayall` 内每个组合动作的 schema 版本；macOS 共享格式要求 `1.0`。
 pub const PORTABLE_MACRO_SCHEMA_VERSION: &str = "1.0";
+/// 循环执行（`repeatCount` > 1）要求的共享格式能力标识（对齐 Mac `PortableTransferRequirements.macroRepeatCapability`）。
+pub const MACRO_REPEAT_CAPABILITY: &str = "macroRepeat";
 
 /// 转换错误。`code` 供日志和测试使用，`detail` 面向用户。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +162,9 @@ struct PortableMacro {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<PortableScope>,
     steps: Vec<PortableStep>,
+    /// 循环执行次数；1 遍（默认）不写出字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repeat_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,6 +281,13 @@ pub fn export_portable_library(document: &MacroLibraryDocument) -> Result<String
             id: definition.macro_id.clone(),
         });
     }
+    let mut capabilities = Vec::new();
+    if definitions
+        .iter()
+        .any(|definition| definition.repeat_count > 1)
+    {
+        capabilities.push(MACRO_REPEAT_CAPABILITY.to_owned());
+    }
     let package = PortablePackage {
         format: PORTABLE_FORMAT.to_owned(),
         schema_version: PORTABLE_SCHEMA_VERSION.to_owned(),
@@ -283,7 +296,7 @@ pub fn export_portable_library(document: &MacroLibraryDocument) -> Result<String
         requirements: PortableRequirements {
             minimum_reader_version: PORTABLE_MIN_READER_VERSION.to_owned(),
             minimum_remote_mic_version: PORTABLE_MIN_REMOTE_MIC_VERSION.to_owned(),
-            capabilities: Vec::new(),
+            capabilities,
         },
         export_purpose: "personalBackup".to_owned(),
         website: Some("https://sayall.app".to_owned()),
@@ -484,7 +497,36 @@ fn validate_package(package: &PortablePackage) -> Result<(), PortableError> {
             ))
         }
     }
+    if package_requires_macro_repeat(package)
+        && !package
+            .requirements
+            .capabilities
+            .iter()
+            .any(|capability| capability == MACRO_REPEAT_CAPABILITY)
+    {
+        return Err(PortableError::new(
+            "unsupported_capability",
+            "该组合动作包含循环执行，请升级到最新版本后再导入",
+        ));
+    }
     Ok(())
+}
+
+/// 包内是否存在循环执行（`repeatCount` > 1）的组合动作。
+fn package_requires_macro_repeat(package: &PortablePackage) -> bool {
+    let single = package.macro_definition.iter();
+    let backup = package
+        .backup
+        .iter()
+        .flat_map(|backup| backup.macros.iter());
+    let dependencies = package
+        .dependencies
+        .iter()
+        .flat_map(|dependencies| dependencies.macros.iter());
+    single
+        .chain(backup)
+        .chain(dependencies)
+        .any(|macro_definition| macro_definition.repeat_count.unwrap_or(1) > 1)
 }
 
 fn reject_unsupported_dependencies(
@@ -513,6 +555,7 @@ fn to_portable_macro(definition: &MacroDefinition) -> Result<PortableMacro, Port
         summary: definition.summary.clone(),
         scope: None,
         steps,
+        repeat_count: (definition.repeat_count > 1).then_some(definition.repeat_count),
     })
 }
 
@@ -652,6 +695,18 @@ fn from_portable_macro(definition: &PortableMacro) -> Result<MacroDefinition, Po
             ));
         }
     }
+    let repeat_count = definition
+        .repeat_count
+        .unwrap_or(DEFAULT_MACRO_REPEAT_COUNT);
+    if !(DEFAULT_MACRO_REPEAT_COUNT..=MAX_MACRO_REPEAT_COUNT).contains(&repeat_count) {
+        return Err(PortableError::new(
+            "invalid_package",
+            format!(
+                "组合动作 {} 的循环次数必须在 {}–{} 遍之间",
+                definition.macro_id, DEFAULT_MACRO_REPEAT_COUNT, MAX_MACRO_REPEAT_COUNT
+            ),
+        ));
+    }
     let steps = definition
         .steps
         .iter()
@@ -664,6 +719,7 @@ fn from_portable_macro(definition: &PortableMacro) -> Result<MacroDefinition, Po
         name: definition.name.clone(),
         summary: definition.summary.clone(),
         steps,
+        repeat_count,
     })
 }
 
@@ -1044,6 +1100,7 @@ mod tests {
             name: id.to_owned(),
             summary: None,
             steps,
+            repeat_count: DEFAULT_MACRO_REPEAT_COUNT,
         }
     }
 
@@ -1327,6 +1384,85 @@ mod tests {
         assert_eq!(
             import_portable_library(json.as_bytes()).unwrap_err().code(),
             "unsupported_content"
+        );
+    }
+
+    #[test]
+    fn repeated_macro_round_trips_with_macro_repeat_capability() {
+        let mut repeating = definition(
+            "macro.repeat",
+            vec![step(
+                MacroAction::OpenUrl,
+                MacroParameters {
+                    url: Some("https://example.com".to_owned()),
+                    ..MacroParameters::default()
+                },
+            )],
+        );
+        repeating.repeat_count = 3;
+        let text = export_portable_library(&library(vec![repeating.clone()])).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value["requirements"]["capabilities"],
+            serde_json::json!([MACRO_REPEAT_CAPABILITY])
+        );
+        assert_eq!(value["backup"]["macros"][0]["repeatCount"], 3);
+
+        let imported = import_portable_library(text.as_bytes()).unwrap();
+        assert_eq!(imported.definitions[0].repeat_count, 3);
+
+        // 去掉能力声明后导入必须被拒绝（对齐 Mac：包含重复配置要求 macroRepeat）。
+        let mut missing = value.clone();
+        missing["requirements"]["capabilities"] = serde_json::json!([]);
+        let missing_text = serde_json::to_string(&missing).unwrap();
+        assert_eq!(
+            import_portable_library(missing_text.as_bytes())
+                .unwrap_err()
+                .code(),
+            "unsupported_capability"
+        );
+
+        // 默认 1 遍：不写 repeatCount，也不声明 macroRepeat。
+        let plain = definition(
+            "macro.single",
+            vec![step(
+                MacroAction::OpenUrl,
+                MacroParameters {
+                    url: Some("https://example.com".to_owned()),
+                    ..MacroParameters::default()
+                },
+            )],
+        );
+        let plain_text = export_portable_library(&library(vec![plain])).unwrap();
+        let plain_value: serde_json::Value = serde_json::from_str(&plain_text).unwrap();
+        assert_eq!(
+            plain_value["requirements"]["capabilities"],
+            serde_json::json!([])
+        );
+        assert!(plain_value["backup"]["macros"][0]
+            .get("repeatCount")
+            .is_none());
+    }
+
+    #[test]
+    fn rejects_out_of_range_repeat_count_on_import() {
+        let json = r#"{
+  "format": "sayall-transfer",
+  "schemaVersion": "1.0",
+  "packageID": "example.repeat.bad",
+  "version": "1.0.0",
+  "requirements": {"minimumReaderVersion": "1.0", "minimumRemoteMicVersion": "1.9.21", "capabilities": ["macroRepeat"]},
+  "exportPurpose": "share",
+  "type": "macro",
+  "macro": {
+    "schemaVersion": "1.0", "macroID": "macro.repeatbad", "version": "1.0.0", "name": "Bad",
+    "repeatCount": 100,
+    "steps": [{"stepID": "step.01", "action": "openURL", "parameters": {"urlString": "https://example.com"}}]
+  }
+}"#;
+        assert_eq!(
+            import_portable_library(json.as_bytes()).unwrap_err().code(),
+            "invalid_package"
         );
     }
 }

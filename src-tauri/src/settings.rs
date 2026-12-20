@@ -1560,6 +1560,7 @@ mod tests {
                         ..MacroParameters::default()
                     },
                 }],
+                repeat_count: 1,
             }],
         };
         store.save_combined_actions(document.clone()).unwrap();
@@ -1624,6 +1625,7 @@ mod tests {
                     ..MacroParameters::default()
                 },
             }],
+            repeat_count: 1,
         };
         // 保存（从空库起步，正是现场路径）→ 文件里必须是当前版本。
         store
@@ -1687,6 +1689,7 @@ mod tests {
                     ..MacroParameters::default()
                 },
             }],
+            repeat_count: 1,
         };
         store
             .save_combined_actions(MacroLibraryDocument {
@@ -1754,6 +1757,7 @@ mod tests {
                     ..MacroParameters::default()
                 },
             }],
+            repeat_count: 1,
         };
         let library = sayall_core::MacroLibraryDocument {
             format_version: MACRO_LIBRARY_FORMAT_VERSION,

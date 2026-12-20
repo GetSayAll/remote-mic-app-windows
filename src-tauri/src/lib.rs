@@ -2594,10 +2594,11 @@ async fn save_macro(
 ) -> Result<MacroLibraryDocument, String> {
     let started = std::time::Instant::now();
     sayall_windows::gatt_note(format!(
-        "shortcut_settings feature=combined_actions action=save phase=requested macro_id={} version={} steps={}",
+        "shortcut_settings feature=combined_actions action=save phase=requested macro_id={} version={} steps={} repeat={}",
         definition.macro_id,
         definition.version,
-        definition.steps.len()
+        definition.steps.len(),
+        definition.repeat_count
     ));
     let settings = state.settings.clone();
     let platform = Arc::clone(&state.platform);
@@ -2838,8 +2839,9 @@ async fn test_macro_definition(
     let run_id = macro_test_run_id();
     let platform = Arc::clone(&state.platform);
     sayall_windows::gatt_note(format!(
-        "shortcut_settings feature=combined_actions action=test_definition phase=requested steps={}",
-        definition.steps.len()
+        "shortcut_settings feature=combined_actions action=test_definition phase=requested steps={} repeat={}",
+        definition.steps.len(),
+        definition.repeat_count
     ));
     let run_definition = MacroDefinition {
         macro_id: run_id.clone(),
@@ -2875,6 +2877,8 @@ async fn test_macro_step(
         macro_id: run_id.clone(),
         name: definition.name.clone(),
         steps: vec![step],
+        // 单步测试只执行 1 遍（对齐 Mac：循环次数只作用于整组测试与正式执行）。
+        repeat_count: 1,
         ..definition
     };
     tauri::async_runtime::spawn_blocking(move || platform.start_macro_definition(run_definition))

@@ -426,9 +426,12 @@ describe("组合动作页 · 编辑向导", () => {
     await wrapper.get('.basic-body input[type="text"]').setValue("新动作");
     await findButton(wrapper, "打开应用").trigger("click");
     await flushPromises();
-    // 基本设置 →（下一步）编排步骤 →（下一步）测试与保存。
+    // 基本设置 →（下一步）编排步骤 →（下一步）循环执行 →（下一步）测试与保存。
     await findButton(wrapper, "下一步").trigger("click");
     await flushPromises();
+    await findButton(wrapper, "下一步").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".loop-body").exists()).toBe(true);
     await findButton(wrapper, "下一步").trigger("click");
     await flushPromises();
     await findButton(wrapper, "保存修改").trigger("click");
@@ -436,6 +439,8 @@ describe("组合动作页 · 编辑向导", () => {
     const saved = saveMacroSpy.mock.calls[0][0] as MacroDefinition;
     expect(saved.version).toBe("1.0.0");
     expect(saved.name).toBe("新动作");
+    // 关闭循环保存时不写入 repeatCount 字段（对齐 Mac：旧格式保存）。
+    expect(saved.repeatCount).toBeUndefined();
   });
 
   it("快捷键录入：边沿累积，全部松开后写入组合键并显示", async () => {
@@ -1175,5 +1180,352 @@ describe("组合动作页 · 编辑向导", () => {
     };
     expect(saved.applications).toEqual([{ name: "自定义App", path: "C:\\Apps\\Custom.exe" }]);
     expect(wrapper.find(".chip.selected").text()).toBe("自定义App");
+  });
+});
+
+describe("组合动作页 · 循环执行", () => {
+  it("向导第 3 步「循环执行」默认关闭执行 1 遍；开启后默认 2 遍，可增减且下限为 2", async () => {
+    const wrapper = await mountPage();
+    await findButton(wrapper, "编辑").trigger("click");
+    await flushPromises();
+    // 四步向导：循环执行位于编排步骤与测试与保存之间。
+    const indicator = wrapper.find(".steps-indicator");
+    expect(indicator.findAll(".step-pill").map((pill) => pill.text())).toEqual([
+      "1基本设置",
+      "2编排步骤",
+      "3循环执行",
+      "4测试与保存",
+    ]);
+    await findButton(wrapper, "循环执行").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".loop-body").exists()).toBe(true);
+    expect(wrapper.text()).toContain("当前：执行 1 遍。这是默认设置。");
+    expect(wrapper.find('[data-testid="loop-count"]').exists()).toBe(false);
+
+    await wrapper.get('[data-testid="loop-toggle"]').setValue(true);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="loop-count"]').text()).toBe("2");
+    expect(wrapper.text()).toContain("全部 2 个步骤将按顺序重复执行 2 遍。");
+    expect(wrapper.get('[data-testid="loop-decrease"]').attributes("disabled")).toBeDefined();
+
+    await wrapper.get('[data-testid="loop-increase"]').trigger("click");
+    expect(wrapper.get('[data-testid="loop-count"]').text()).toBe("3");
+    expect(wrapper.text()).toContain("全部 2 个步骤将按顺序重复执行 3 遍。");
+    await wrapper.get('[data-testid="loop-decrease"]').trigger("click");
+    await wrapper.get('[data-testid="loop-decrease"]').trigger("click");
+    expect(wrapper.get('[data-testid="loop-count"]').text()).toBe("2");
+
+    await wrapper.get('[data-testid="loop-toggle"]').setValue(false);
+    await flushPromises();
+    expect(wrapper.text()).toContain("当前：执行 1 遍。这是默认设置。");
+    wrapper.unmount();
+  });
+
+  it("开启循环保存时写入 repeatCount，关闭循环保存不写入该字段", async () => {
+    const wrapper = await mountPage();
+    await findButton(wrapper, "编辑").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "循环执行").trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-testid="loop-toggle"]').setValue(true);
+    await wrapper.get('[data-testid="loop-increase"]').trigger("click");
+    expect(wrapper.get('[data-testid="loop-count"]').text()).toBe("3");
+    await findButton(wrapper, "测试与保存").trigger("click");
+    await flushPromises();
+    // 测试与保存页显示循环摘要。
+    const summary = wrapper.get('[data-testid="loop-summary"]');
+    expect(summary.text()).toContain("已开启");
+    expect(summary.text()).toContain("重复 3 遍");
+    await findButton(wrapper, "保存修改").trigger("click");
+    await flushPromises();
+    const saved = saveMacroSpy.mock.calls[0][0] as MacroDefinition;
+    expect(saved.repeatCount).toBe(3);
+    wrapper.unmount();
+  });
+
+  it("关闭循环（默认）保存时不带 repeatCount 字段", async () => {
+    const wrapper = await mountPage();
+    await findButton(wrapper, "编辑").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "测试与保存").trigger("click");
+    await flushPromises();
+    const summary = wrapper.get('[data-testid="loop-summary"]');
+    expect(summary.text()).toContain("未开启");
+    expect(summary.text()).toContain("执行 1 遍");
+    await findButton(wrapper, "保存修改").trigger("click");
+    await flushPromises();
+    const saved = saveMacroSpy.mock.calls[0][0] as MacroDefinition;
+    expect(saved.repeatCount).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("动作详情在「使用位置」上方显示只读循环配置；复制保留循环次数", async () => {
+    getCombinedActionsSpy.mockResolvedValue({
+      formatVersion: 1,
+      definitions: [{ ...baseDefinition, repeatCount: 3 }],
+    });
+    const wrapper = await mountPage();
+    const summary = wrapper.get('[data-testid="loop-summary"]');
+    expect(summary.text()).toContain("循环执行");
+    expect(summary.text()).toContain("已开启");
+    expect(summary.text()).toContain("重复 3 遍");
+    // 位于「使用位置」上方（DOM 顺序）。
+    const detail = wrapper.find(".detail-pane").element as HTMLElement;
+    const summaryEl = summary.element as HTMLElement;
+    const referencesEl = detail.querySelector(".references") as HTMLElement;
+    expect(
+      summaryEl.compareDocumentPosition(referencesEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await findButton(wrapper, "复制").trigger("click");
+    await flushPromises();
+    const copied = saveMacroSpy.mock.calls.at(-1)?.[0] as MacroDefinition;
+    expect(copied.repeatCount).toBe(3);
+    wrapper.unmount();
+  });
+});
+
+describe("组合动作页 · 测试反馈", () => {
+  function reportWith(overrides: Partial<{
+    macroId: string;
+    result: string;
+    steps: Array<{
+      index: number;
+      stepId: string;
+      action: string;
+      outcome: string;
+      elapsedMs: number;
+      iteration: number;
+    }>;
+  }> = {}) {
+    return {
+      macroId: "macro.aaaaaaa1",
+      result: "completed",
+      elapsedMs: 50,
+      steps: [
+        {
+          index: 0,
+          stepId: "step.01",
+          action: "open_application",
+          outcome: "done",
+          elapsedMs: 10,
+          iteration: 1,
+        },
+        {
+          index: 1,
+          stepId: "step.02",
+          action: "focus_input",
+          outcome: "unknown",
+          elapsedMs: 20,
+          iteration: 1,
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  it("动作详情测试：运行中按钮显示测试中并出现取消；完成后显示步骤结果与最近测试时间", async () => {
+    getMacroRunStatusSpy.mockResolvedValue({ running: false, report: reportWith() });
+    const wrapper = await mountPage();
+    vi.useFakeTimers();
+    await findButton(wrapper, "测试动作").trigger("click");
+    await flushPromises();
+    expect(testMacroSpy).toHaveBeenCalledWith("macro.aaaaaaa1");
+
+    const testing = wrapper.get('[data-testid="detail-test-button"]');
+    expect(testing.attributes("disabled")).toBeDefined();
+    expect(testing.text()).toContain("测试中…");
+    expect(wrapper.findAll("button").some((button) => button.text() === "取消")).toBe(true);
+    // 首次测试无旧结果：不显示空结果行。
+    expect(wrapper.find('[data-testid="saved-test-meta"]').exists()).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="saved-test-meta"]').text()).toMatch(
+      /^最近测试 \d{2}:\d{2}:\d{2}$/,
+    );
+    expect(wrapper.findAll(".step-item .step-outcome").map((item) => item.text())).toEqual([
+      "步骤已完成",
+      "请求已发送，请在目标 App 确认结果",
+    ]);
+    expect(wrapper.get('[data-testid="detail-test-button"]').text()).toContain("测试动作");
+    expect(wrapper.get('[data-testid="detail-test-button"]').attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("重复测试保持旧结果不闪烁：运行中显示「更新中…」，完成后原地更新", async () => {
+    getMacroRunStatusSpy.mockResolvedValue({ running: false, report: reportWith() });
+    const wrapper = await mountPage();
+    vi.useFakeTimers();
+    await findButton(wrapper, "测试动作").trigger("click");
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    const firstMeta = wrapper.get('[data-testid="saved-test-meta"]').text();
+
+    // 第二次测试：运行中保留旧结果与旧步骤状态。
+    getMacroRunStatusSpy.mockResolvedValue({ running: true, report: null });
+    await findButton(wrapper, "测试动作").trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="saved-test-meta"]').text()).toBe("更新中…");
+    expect(wrapper.findAll(".step-item .step-outcome")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(wrapper.get('[data-testid="saved-test-meta"]').text()).toBe("更新中…");
+
+    // 新结果落地：原地替换。
+    getMacroRunStatusSpy.mockResolvedValue({
+      running: false,
+      report: reportWith({
+        result: "step_failed",
+        steps: [
+          {
+            index: 0,
+            stepId: "step.01",
+            action: "open_application",
+            outcome: "done",
+            elapsedMs: 10,
+            iteration: 1,
+          },
+          {
+            index: 1,
+            stepId: "step.02",
+            action: "focus_input",
+            outcome: "failed",
+            elapsedMs: 20,
+            iteration: 1,
+          },
+        ],
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="saved-test-meta"]').text()).toMatch(
+      /^最近测试 \d{2}:\d{2}:\d{2}$/,
+    );
+    expect(wrapper.get('[data-testid="saved-test-meta"]').text()).not.toBe(firstMeta);
+    expect(wrapper.findAll(".step-item .step-outcome").map((item) => item.text())).toEqual([
+      "步骤已完成",
+      "执行失败，后续步骤已停止",
+    ]);
+    wrapper.unmount();
+  });
+
+  it("测试与保存页：测试动作显示测试中与取消，循环多遍取最后一遍记录", async () => {
+    testMacroDefinitionSpy.mockResolvedValue("test.00000000000000000000000000000001");
+    getMacroRunStatusSpy.mockResolvedValue({
+      running: false,
+      report: reportWith({
+        macroId: "test.00000000000000000000000000000001",
+        steps: [
+          {
+            index: 0,
+            stepId: "step.01",
+            action: "open_application",
+            outcome: "done",
+            elapsedMs: 10,
+            iteration: 1,
+          },
+          {
+            index: 1,
+            stepId: "step.02",
+            action: "focus_input",
+            outcome: "unknown",
+            elapsedMs: 20,
+            iteration: 1,
+          },
+          {
+            index: 0,
+            stepId: "step.01",
+            action: "open_application",
+            outcome: "done",
+            elapsedMs: 10,
+            iteration: 2,
+          },
+          {
+            index: 1,
+            stepId: "step.02",
+            action: "focus_input",
+            outcome: "done",
+            elapsedMs: 20,
+            iteration: 2,
+          },
+        ],
+      }),
+    });
+    const wrapper = await mountPage();
+    await findButton(wrapper, "编辑").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "测试与保存").trigger("click");
+    await flushPromises();
+    vi.useFakeTimers();
+
+    const testButton = wrapper.get('[data-testid="draft-test-button"]');
+    await testButton.trigger("click");
+    await flushPromises();
+    expect(testButton.attributes("disabled")).toBeDefined();
+    expect(testButton.text()).toContain("测试中…");
+    expect(wrapper.findAll("button").some((button) => button.text() === "取消")).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="draft-test-meta"]').text()).toMatch(
+      /^最近测试 \d{2}:\d{2}:\d{2}$/,
+    );
+    // 同一步骤两遍：取最后一遍（第 2 遍 done），不显示第 1 遍的 unknown。
+    expect(wrapper.findAll(".review-body .step-item .step-outcome").map((item) => item.text())).toEqual([
+      "步骤已完成",
+      "步骤已完成",
+    ]);
+    wrapper.unmount();
+  });
+
+  it("单步测试显示测试中、结果与最近测试；修改草稿后旧结果隐藏", async () => {
+    testMacroStepSpy.mockResolvedValue("test.00000000000000000000000000000002");
+    getMacroRunStatusSpy.mockResolvedValue({
+      running: false,
+      report: reportWith({
+        macroId: "test.00000000000000000000000000000002",
+        steps: [
+          {
+            index: 0,
+            stepId: "step.01",
+            action: "open_application",
+            outcome: "done",
+            elapsedMs: 10,
+            iteration: 1,
+          },
+        ],
+      }),
+    });
+    const wrapper = await mountPage();
+    await findButton(wrapper, "编辑").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "编排步骤").trigger("click");
+    await flushPromises();
+    vi.useFakeTimers();
+
+    const stepButton = wrapper.get('[data-testid="step-test-button"]');
+    await stepButton.trigger("click");
+    await flushPromises();
+    expect(testMacroStepSpy).toHaveBeenCalledWith(expect.anything(), "step.01");
+    expect(stepButton.attributes("disabled")).toBeDefined();
+    expect(stepButton.text()).toContain("测试中…");
+    expect(wrapper.findAll("button").some((button) => button.text() === "取消")).toBe(true);
+    expect(wrapper.find('[data-testid="step-test-row"]').exists()).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    const row = wrapper.get('[data-testid="step-test-row"]');
+    expect(row.text()).toContain("步骤已完成");
+    expect(row.text()).toMatch(/最近测试 \d{2}:\d{2}:\d{2}/);
+
+    // 修改草稿后旧的单步测试结果失效隐藏。
+    const otherApp = wrapper
+      .findAll(".step-card-body .chip")
+      .find((chip) => chip.text() === "微信")!;
+    await otherApp.trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="step-test-row"]').exists()).toBe(false);
+    wrapper.unmount();
   });
 });

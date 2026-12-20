@@ -9,9 +9,9 @@
 //! 不直接触碰系统（单测用记录型假实现，不碰真实输入/窗口）。
 
 use sayall_core::macros::{
-    latest_definition, validate_definition, ApplicationWaitState, MacroAction, MacroChord,
-    MacroDefinition, MacroLibraryDocument, MacroModifier, MacroStep,
-    DEFAULT_MACRO_OVERALL_TIMEOUT_MS, MAX_NESTED_DEPTH,
+    default_overall_timeout_ms, effective_repeat_count, latest_definition, validate_definition,
+    ApplicationWaitState, MacroAction, MacroChord, MacroDefinition, MacroLibraryDocument,
+    MacroModifier, MacroStep, MAX_NESTED_DEPTH,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -83,6 +83,8 @@ pub struct MacroStepReport {
     pub action: &'static str,
     pub outcome: StepOutcome,
     pub elapsed_ms: u64,
+    /// 第几遍执行（1 起；循环执行时同一步骤每遍各有一条记录）。
+    pub iteration: u32,
 }
 
 /// 一次执行的完整报告。
@@ -176,6 +178,7 @@ pub fn execute_macro(
     let mut steps: Vec<MacroStepReport> = Vec::new();
     let mut unknown_seen = false;
     let mut nested_missing_dependency = false;
+    let repeat_count = effective_repeat_count(definition.repeat_count);
     let finish = |result: MacroTerminalResult, steps: Vec<MacroStepReport>| MacroRunReport {
         macro_id: definition.macro_id.clone(),
         result,
@@ -183,68 +186,73 @@ pub fn execute_macro(
         steps,
     };
 
-    for (index, step) in definition.steps.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            return finish(MacroTerminalResult::Cancelled, steps);
-        }
-        let now = clock.now_ms();
-        if now >= deadline {
-            return finish(MacroTerminalResult::TimedOut, steps);
-        }
-        let step_timeout = sayall_core::effective_step_timeout(step, deadline.saturating_sub(now));
-        let step_started = clock.now_ms();
-        let outcome = match run_step(
-            step,
-            library,
-            stepper,
-            clock,
-            cancel,
-            step_timeout,
-            ancestry,
-        ) {
-            StepRun::Outcome(outcome) => outcome,
-            StepRun::Terminal(terminal, step_elapsed, action) => {
-                steps.push(MacroStepReport {
-                    index,
-                    step_id: step.step_id.clone(),
-                    action: action,
-                    outcome: StepOutcome::Failed,
-                    elapsed_ms: step_elapsed,
-                });
-                return finish(terminal, steps);
+    for iteration in 1..=repeat_count {
+        for (index, step) in definition.steps.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return finish(MacroTerminalResult::Cancelled, steps);
             }
-        };
-        steps.push(MacroStepReport {
-            index,
-            step_id: step.step_id.clone(),
-            action: step.action.as_str(),
-            outcome,
-            elapsed_ms: clock.now_ms().saturating_sub(step_started),
-        });
-        match outcome {
-            StepOutcome::Done => {}
-            StepOutcome::Unknown => unknown_seen = true,
-            StepOutcome::MissingDependency => {
-                // 嵌套动作缺依赖**不阻断后续步骤**（2026-10-19 现场：父动作里两个
-                // 「执行已有组合动作」，第一个子动作的 focus_input 没有学习档案 ⇒
-                // 整个父动作停在第一步，用户看到"只执行了一个"）。终态仍如实报
-                // missing_dependency，但后面的步骤继续跑完，报告里逐步可见。
-                if step.action == MacroAction::RunMacro {
-                    nested_missing_dependency = true;
-                } else {
-                    return finish(MacroTerminalResult::MissingDependency, steps);
+            let now = clock.now_ms();
+            if now >= deadline {
+                return finish(MacroTerminalResult::TimedOut, steps);
+            }
+            let step_timeout =
+                sayall_core::effective_step_timeout(step, deadline.saturating_sub(now));
+            let step_started = clock.now_ms();
+            let outcome = match run_step(
+                step,
+                library,
+                stepper,
+                clock,
+                cancel,
+                step_timeout,
+                ancestry,
+            ) {
+                StepRun::Outcome(outcome) => outcome,
+                StepRun::Terminal(terminal, step_elapsed, action) => {
+                    steps.push(MacroStepReport {
+                        index,
+                        step_id: step.step_id.clone(),
+                        action: action,
+                        outcome: StepOutcome::Failed,
+                        elapsed_ms: step_elapsed,
+                        iteration,
+                    });
+                    return finish(terminal, steps);
                 }
+            };
+            steps.push(MacroStepReport {
+                index,
+                step_id: step.step_id.clone(),
+                action: step.action.as_str(),
+                outcome,
+                elapsed_ms: clock.now_ms().saturating_sub(step_started),
+                iteration,
+            });
+            match outcome {
+                StepOutcome::Done => {}
+                StepOutcome::Unknown => unknown_seen = true,
+                StepOutcome::MissingDependency => {
+                    // 嵌套动作缺依赖**不阻断后续步骤**（2026-10-19 现场：父动作里两个
+                    // 「执行已有组合动作」，第一个子动作的 focus_input 没有学习档案 ⇒
+                    // 整个父动作停在第一步，用户看到"只执行了一个"）。终态仍如实报
+                    // missing_dependency，但后面的步骤继续跑完，报告里逐步可见。
+                    if step.action == MacroAction::RunMacro {
+                        nested_missing_dependency = true;
+                    } else {
+                        return finish(MacroTerminalResult::MissingDependency, steps);
+                    }
+                }
+                StepOutcome::PermissionDenied => {
+                    return finish(MacroTerminalResult::PermissionDenied, steps)
+                }
+                StepOutcome::Failed => return finish(MacroTerminalResult::StepFailed, steps),
             }
-            StepOutcome::PermissionDenied => {
-                return finish(MacroTerminalResult::PermissionDenied, steps)
+            // 取消在步骤边界生效：当前步骤返回后若取消标志已置位，必须如实报告
+            // Cancelled，而不是把最后一步的成功当成 Completed。单步宏尤其明显，
+            // 且这一步必须放在失败终态之后，保留原有失败诊断的优先级。
+            if cancel.load(Ordering::Relaxed) {
+                return finish(MacroTerminalResult::Cancelled, steps);
             }
-            StepOutcome::Failed => return finish(MacroTerminalResult::StepFailed, steps),
-        }
-        // 取消在步骤边界生效：当前步骤返回后若取消标志已置位，必须如实报告
-        // Cancelled，而不是把最后一步的成功当成 Completed。单步宏尤其明显，
-        // 且这一步必须放在失败终态之后，保留原有失败诊断的优先级。
-        if cancel.load(Ordering::Relaxed) {
-            return finish(MacroTerminalResult::Cancelled, steps);
         }
     }
     finish(
@@ -412,7 +420,6 @@ pub struct MacroRuntime {
     running: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
     reports: Arc<Mutex<BTreeMap<String, MacroRunReport>>>,
     stepper_source: Arc<dyn MacroStepperSource>,
-    overall_timeout_ms: u64,
 }
 
 impl MacroRuntime {
@@ -422,7 +429,6 @@ impl MacroRuntime {
             running: Arc::new(Mutex::new(BTreeMap::new())),
             reports: Arc::new(Mutex::new(BTreeMap::new())),
             stepper_source,
-            overall_timeout_ms: DEFAULT_MACRO_OVERALL_TIMEOUT_MS,
         }
     }
 
@@ -499,7 +505,8 @@ impl MacroRuntime {
         let stepper_source = Arc::clone(&self.stepper_source);
         let running = Arc::clone(&self.running);
         let reports = Arc::clone(&self.reports);
-        let overall_timeout_ms = self.overall_timeout_ms;
+        // 整组默认超时随循环次数放宽（60s × 遍数，封顶 300s，对齐 Mac）。
+        let overall_timeout_ms = default_overall_timeout_ms(definition.repeat_count);
         let thread_macro_id = macro_id.clone();
         let spawned = std::thread::Builder::new()
             .name(MACRO_RUN_THREAD_NAME.to_owned())
@@ -570,8 +577,9 @@ pub const MACRO_RUN_THREAD_NAME: &str = "sayall-macro";
 fn log_run_report(report: &MacroRunReport) {
     for step in &report.steps {
         crate::ble::gatt_note(format!(
-            "map_macro_step macro_id={} step={} action={} terminal_result={} elapsed_ms={}",
+            "map_macro_step macro_id={} iteration={} step={} action={} terminal_result={} elapsed_ms={}",
             report.macro_id,
+            step.iteration,
             step.index,
             step.action,
             outcome_token(step.outcome),
@@ -1263,6 +1271,7 @@ mod tests {
             name: "测试".to_owned(),
             summary: None,
             steps,
+            repeat_count: 1,
         }
     }
 
@@ -1695,6 +1704,244 @@ mod tests {
             60_000,
         );
         assert_eq!(report.result, MacroTerminalResult::PermissionDenied);
+    }
+
+    // ===== 循环执行（对齐 Mac PR #848）=====
+
+    fn shortcut_step() -> MacroStep {
+        make_step(
+            MacroAction::SendShortcut,
+            MacroParameters {
+                chord: Some(MacroChord {
+                    modifiers: Vec::new(),
+                    key: "escape".to_owned(),
+                }),
+                ..MacroParameters::default()
+            },
+        )
+    }
+
+    #[test]
+    fn repeat_count_runs_all_steps_in_order() {
+        let mut definition =
+            make_definition("macro.aaaaaaa", vec![open_app_step(), shortcut_step()]);
+        definition.repeat_count = 3;
+        let (report, calls) = run(
+            &definition,
+            std::slice::from_ref(&definition),
+            vec![],
+            180_000,
+        );
+        assert_eq!(report.result, MacroTerminalResult::Completed);
+        let actions: Vec<&str> = calls.iter().map(|call| call.action).collect();
+        assert_eq!(
+            actions,
+            vec![
+                "open_application",
+                "send_shortcut",
+                "open_application",
+                "send_shortcut",
+                "open_application",
+                "send_shortcut",
+            ]
+        );
+        let iterations: Vec<u32> = report.steps.iter().map(|step| step.iteration).collect();
+        assert_eq!(iterations, vec![1, 1, 2, 2, 3, 3]);
+    }
+
+    #[test]
+    fn later_iteration_failure_stops_remaining_steps() {
+        let mut definition =
+            make_definition("macro.aaaaaaa", vec![open_app_step(), shortcut_step()]);
+        definition.repeat_count = 3;
+        let (report, calls) = run(
+            &definition,
+            std::slice::from_ref(&definition),
+            vec![
+                StepOutcome::Done,
+                StepOutcome::Done,
+                StepOutcome::Done,
+                StepOutcome::Failed,
+            ],
+            180_000,
+        );
+        assert_eq!(report.result, MacroTerminalResult::StepFailed);
+        assert_eq!(calls.len(), 4);
+        let iterations: Vec<u32> = report.steps.iter().map(|step| step.iteration).collect();
+        assert_eq!(iterations, vec![1, 1, 2, 2]);
+        assert_eq!(
+            report.steps.last().map(|step| step.outcome),
+            Some(StepOutcome::Failed)
+        );
+    }
+
+    #[test]
+    fn unknown_result_continues_across_iterations() {
+        let mut definition =
+            make_definition("macro.aaaaaaa", vec![open_app_step(), shortcut_step()]);
+        definition.repeat_count = 3;
+        let (report, calls) = run(
+            &definition,
+            std::slice::from_ref(&definition),
+            vec![
+                StepOutcome::Done,
+                StepOutcome::Unknown,
+                StepOutcome::Done,
+                StepOutcome::Unknown,
+                StepOutcome::Done,
+                StepOutcome::Unknown,
+            ],
+            180_000,
+        );
+        assert_eq!(
+            report.result,
+            MacroTerminalResult::CompletedWithUnknownResult
+        );
+        assert_eq!(calls.len(), 6);
+        let iterations: Vec<u32> = report.steps.iter().map(|step| step.iteration).collect();
+        assert_eq!(iterations, vec![1, 1, 2, 2, 3, 3]);
+        assert_eq!(
+            report.steps.last().map(|step| step.outcome),
+            Some(StepOutcome::Unknown)
+        );
+    }
+
+    /// 步骤完成后取消（含循环跨遍）：立即停止后续步骤，终态 Cancelled。
+    struct CancelOnShortcutStepper {
+        cancel: Arc<AtomicBool>,
+        calls: Arc<StdMutex<usize>>,
+    }
+
+    impl MacroStepper for CancelOnShortcutStepper {
+        fn open_application(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
+            *self.calls.lock().unwrap() += 1;
+            StepOutcome::Done
+        }
+        fn wait_for_application(
+            &mut self,
+            _target: &str,
+            _state: ApplicationWaitState,
+            _timeout_ms: u64,
+        ) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn send_shortcut(&mut self, _chord: &MacroChord) -> StepOutcome {
+            *self.calls.lock().unwrap() += 1;
+            self.cancel.store(true, Ordering::Relaxed);
+            StepOutcome::Done
+        }
+        fn focus_input(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn focus_frontmost(&mut self) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn open_url(&mut self, _url: &str) -> StepOutcome {
+            StepOutcome::Done
+        }
+    }
+
+    #[test]
+    fn cancellation_stops_remaining_iterations() {
+        let mut definition =
+            make_definition("macro.aaaaaaa", vec![open_app_step(), shortcut_step()]);
+        definition.repeat_count = 99;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(StdMutex::new(0_usize));
+        let mut stepper = CancelOnShortcutStepper {
+            cancel: Arc::clone(&cancel),
+            calls: Arc::clone(&calls),
+        };
+        let clock = FakeClock::new();
+        let mut ancestry = vec![definition.macro_id.clone()];
+        let report = execute_macro(
+            &definition,
+            std::slice::from_ref(&definition),
+            &mut stepper,
+            &clock,
+            &cancel,
+            300_000,
+            0,
+            &mut ancestry,
+        );
+        assert_eq!(report.result, MacroTerminalResult::Cancelled);
+        assert_eq!(*calls.lock().unwrap(), 2);
+        assert_eq!(report.steps.len(), 2);
+        assert_eq!(report.steps.last().map(|step| step.iteration), Some(1));
+    }
+
+    /// 整组超时在循环中途到期：不再开始后续迭代（对齐 Mac：循环会尊重整宏超时）。
+    struct AdvancingStepper {
+        clock: Arc<FakeClock>,
+        step_cost_ms: u64,
+        calls: Arc<StdMutex<usize>>,
+    }
+
+    impl MacroStepper for AdvancingStepper {
+        fn open_application(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
+            *self.calls.lock().unwrap() += 1;
+            self.clock.advance(self.step_cost_ms);
+            StepOutcome::Done
+        }
+        fn wait_for_application(
+            &mut self,
+            _target: &str,
+            _state: ApplicationWaitState,
+            _timeout_ms: u64,
+        ) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn send_shortcut(&mut self, _chord: &MacroChord) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn focus_input(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn focus_frontmost(&mut self) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn open_url(&mut self, _url: &str) -> StepOutcome {
+            StepOutcome::Done
+        }
+    }
+
+    #[test]
+    fn overall_timeout_stops_remaining_iterations() {
+        let mut definition = make_definition("macro.aaaaaaa", vec![open_app_step()]);
+        definition.repeat_count = 99;
+        let clock = Arc::new(FakeClock::new());
+        let calls = Arc::new(StdMutex::new(0_usize));
+        let mut stepper = AdvancingStepper {
+            clock: Arc::clone(&clock),
+            step_cost_ms: 30,
+            calls: Arc::clone(&calls),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut ancestry = vec![definition.macro_id.clone()];
+        let report = execute_macro(
+            &definition,
+            std::slice::from_ref(&definition),
+            &mut stepper,
+            clock.as_ref(),
+            &cancel,
+            100,
+            0,
+            &mut ancestry,
+        );
+        assert_eq!(report.result, MacroTerminalResult::TimedOut);
+        let count = *calls.lock().unwrap();
+        assert!(count > 0);
+        assert!(count < 12, "超时后不应跑完 99 遍：{count}");
+    }
+
+    #[test]
+    fn repeat_count_clamps_after_validation_for_runtime() {
+        // 校验层已拒绝 0 / 100；运行器直接执行时按 1–99 收敛，不 panic 不空跑。
+        assert_eq!(effective_repeat_count(0), 1);
+        assert_eq!(effective_repeat_count(100), 99);
+        assert_eq!(default_overall_timeout_ms(1), 60_000);
+        assert_eq!(default_overall_timeout_ms(3), 180_000);
+        assert_eq!(default_overall_timeout_ms(99), 300_000);
     }
 
     // ===== 绑定与转换 =====

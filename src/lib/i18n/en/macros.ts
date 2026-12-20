@@ -211,4 +211,26 @@ export default {
   "下一步": "Continue",
   "保存修改": "Save Changes",
 
+  // ===== 循环执行 =====
+  "循环执行": "Repeat",
+  "关闭时，按顺序执行 1 遍。开启后可重复执行多遍。":
+    "Off runs the steps once. On repeats them multiple times.",
+  "重复次数": "Repeat count",
+  "遍": "times",
+  "可设置 2–99 遍。全部 {count} 个步骤将按顺序重复执行 {repeat} 遍。":
+    "Set 2–99 times. All {count} steps repeat in order {repeat} times.",
+  "当前：执行 1 遍。这是默认设置。": "Current: runs once. This is the default.",
+  "重复 {count} 遍": "Repeats {count} times",
+  "执行 1 遍": "Runs once",
+  "已开启": "On",
+  "未开启": "Off",
+  "减少重复次数": "Decrease repeat count",
+  "增加重复次数": "Increase repeat count",
+  "循环次数需在 1–99 遍之间": "Repeat count must be between 1 and 99",
+
+  // ===== 测试反馈 =====
+  "测试中…": "Testing…",
+  "更新中…": "Updating…",
+  "最近测试 {time}": "Tested at {time}",
+
 } as Record<string, string>;
