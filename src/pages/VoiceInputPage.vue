@@ -1547,9 +1547,9 @@ onUnmounted(() => {
 <template>
   <section class="voice-input-page">
     <template v-if="pageReady">
-    <header class="voice-input-header">
+    <header class="page-header voice-input-header">
       <h1>{{ t("语音输入") }}</h1>
-      <p class="voice-input-subtitle">{{ headerSubtitle }}</p>
+      <p class="page-subtitle voice-input-subtitle">{{ headerSubtitle }}</p>
     </header>
 
     <section class="voice-test-card" aria-labelledby="voice-test-title">
@@ -2294,31 +2294,23 @@ onUnmounted(() => {
 <style scoped>
 .voice-input-page {
   width: 100%;
-  max-width: 1110px;
-  margin: 0 auto;
   padding-bottom: 8px;
 }
 
-.voice-input-header h1 {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.3px;
-  line-height: 1.25;
+.voice-input-header {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
 }
-.voice-input-subtitle {
-  margin: 4px 0 0;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.45;
+.voice-input-header h1 {
+  font-size: 24px;
 }
 
 .voice-test-card {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  margin-top: 14px;
+  margin-top: 0;
   padding: 14px;
   border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
   border-radius: 16px;
@@ -3501,9 +3493,7 @@ onUnmounted(() => {
 
 /* 2026-12-21 用户反馈：压缩间距，默认四步尽量一屏显示 */
 .voice-input-page { padding-bottom: 2px; }
-.voice-input-header h1 { font-size: 22px; line-height: 1.2; }
-.voice-input-subtitle { margin-top: 2px; font-size: 12.5px; }
-.voice-test-card { margin-top: 8px; padding: 8px 12px; align-items: center; border-radius: 12px; }
+.voice-test-card { margin-top: 0; padding: 8px 12px; align-items: center; border-radius: 12px; }
 .voice-test-icon { width: 30px; height: 30px; border-radius: 9px; }
 .voice-test-body h2 { display: none; }
 .voice-test-input { height: 34px; padding: 0 10px; }
@@ -3553,9 +3543,7 @@ onUnmounted(() => {
 .voice-step-tool-setup .voice-numbered-steps li { gap: 4px; font-size: 12px; line-height: 1.45; }
 
 /* 2026-12-21 第二轮反馈：恢复测试框标题与适度间距，弹窗不被裁切 */
-.voice-input-header h1 { font-size: 24px; line-height: 1.25; }
-.voice-input-subtitle { margin-top: 4px; font-size: 13px; line-height: 1.45; }
-.voice-test-card { margin-top: 12px; padding: 12px 14px; align-items: flex-start; border-radius: 14px; }
+.voice-test-card { margin-top: 0; padding: 12px 14px; align-items: flex-start; border-radius: 14px; }
 .voice-test-icon { width: 34px; height: 34px; border-radius: 10px; }
 .voice-test-body h2 { display: block; margin: 0 0 7px; font-size: 14px; }
 .voice-test-input { height: 36px; padding: 0 12px; }

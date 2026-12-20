@@ -10,4 +10,16 @@ describe("语音输入页样式的图标与文字对齐", () => {
     expect(pageSource).toContain(".voice-step-tools .tool-card-copy { display: flex; align-items: center; }");
     expect(pageSource).toContain(".voice-step-tools .tool-card .radio { margin-top: 0;");
   });
+
+  it("主标题和副标题沿用全站 page-header / page-subtitle 位置，不居中限宽", () => {
+    expect(pageSource).toContain('<header class="page-header voice-input-header">');
+    expect(pageSource).toContain('class="page-subtitle voice-input-subtitle"');
+    const pageBlock = pageSource.match(/\.voice-input-page \{[^}]*\}/)?.[0] ?? "";
+    expect(pageBlock).toContain("width: 100%");
+    expect(pageBlock).not.toContain("max-width");
+    expect(pageBlock).not.toContain("margin: 0 auto");
+    expect(pageSource).toMatch(/\.voice-input-header h1 \{\s*font-size: 24px;/);
+    expect(pageSource).not.toContain(".voice-input-subtitle {");
+    expect(pageSource).not.toContain("margin-top: 14px;\n  padding: 14px;");
+  });
 });

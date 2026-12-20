@@ -5,6 +5,7 @@
 - [x] 自动切换输入法目标行标签改为「目标输入法」（同步 aria-label、测试、文档）。
 - [x] 老用户兼容：当前生效的自定义快捷键（即使 `voice-custom-shortcuts.json` 为空）显示为常用区选中项并自动迁入持久化列表；旧版宽松校验允许的历史快捷键仍显示为当前选中项且不崩溃；重启后保持选中（前后端持久化测试覆盖）。
 - [x] 首屏一次性渲染：`pageReady` 等待快捷键、输入法、Vokie/Typeless 状态四个初始化全部完成后再渲染整页，就绪后聚焦测试输入框；新增回归测试。
+- [x] 主标题/副标题与其他页面位置对齐：移除语音页独有的 `max-width:1110px; margin:0 auto` 居中限宽，页头改用全站 `page-header` + `page-subtitle`（主标题 24px、副标题 13px/上间距 6px、页头下间距 12px）；CDP 对照参考页头实测左/上偏移均为 0、标题/副标题间距与全局一致；补充样式回归测试。
 - [x] 第一步工具卡图标与名称垂直居中：`.voice-step-tools .tool-card` 显式 `align-items: center`（原 `flex-start` 导致内容贴卡片顶部）；浏览器 CDP 实测三张卡片的卡片/图标/文字中心一致，其余步骤编号、提示圆点、快捷键芯片、帮助按钮、输入法下拉与箭头、恢复复选框、Vokie/Typeless 固定芯片及弹窗按钮均居中（偏差 ≤0.5px）；新增样式回归测试 `VoiceInputPage.styles.test.ts`。
 - [x] 自动化 `passed`：`pnpm test`、`vue-tsc --noEmit`、`pnpm build` passed。
 - [ ] `deferred`：重新出包安装后在安装版目视确认工具卡居中、目标标签、老用户快捷键保留与首屏一次性出现。
