@@ -16,7 +16,10 @@
 //! - 只处理已连接的 BLE HID 设备，排除遥控器自身；不读取/修改第三方 App 数据。
 //! - 失败只记日志并继续正常语音，不阻塞、不回滚主链路。
 
-use crate::{ConnectionPhase, ConnectionSnapshot, VoicePrioritySnapshot, VoicePriorityState};
+use crate::{
+    ConnectionPhase, ConnectionSnapshot, VoiceAudioHealth, VoicePrioritySnapshot,
+    VoicePriorityState,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -256,13 +259,26 @@ pub struct VoicePriorityRuntime {
 
 impl VoicePriorityRuntime {
     pub fn new(connection: Arc<Mutex<ConnectionSnapshot>>) -> Self {
+        Self::new_with_connections(vec![connection])
+    }
+
+    /// 两条 BLE lane 共用一份语音优先状态：任一遥控器在线就保持键鼠吞吐参数，
+    /// 语音健康度取正在使用的那一路。两个后台 worker 不参与语音仲裁。
+    pub(crate) fn new_dual(
+        primary: Arc<Mutex<ConnectionSnapshot>>,
+        chromecast: Arc<Mutex<ConnectionSnapshot>>,
+    ) -> Self {
+        Self::new_with_connections(vec![primary, chromecast])
+    }
+
+    fn new_with_connections(connections: Vec<Arc<Mutex<ConnectionSnapshot>>>) -> Self {
         let state = Arc::new(Mutex::new(VoicePrioritySnapshot::default()));
         let (sender, receiver) = mpsc::channel();
         let worker_state = Arc::clone(&state);
         let worker = thread::Builder::new()
             .name("sayall-voice-priority".to_owned())
             .spawn(move || {
-                worker_loop(receiver, worker_state, connection);
+                worker_loop(receiver, worker_state, connections);
             });
         match worker {
             Ok(worker) => Self {
@@ -328,7 +344,7 @@ impl Drop for VoicePriorityRuntime {
 fn worker_loop(
     receiver: mpsc::Receiver<Command>,
     state: Arc<Mutex<VoicePrioritySnapshot>>,
-    connection: Arc<Mutex<ConnectionSnapshot>>,
+    connections: Vec<Arc<Mutex<ConnectionSnapshot>>>,
 ) {
     if let Err(error) = unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
         set_state(
@@ -346,16 +362,10 @@ fn worker_loop(
     let mut last_policy: Option<String> = None;
     let mut policy_store = PolicyStore::load_default();
     let mut observed_hid_count: Option<u32> = None;
-    let (mut last_phase, mut last_health) = {
-        let snapshot = lock(&connection);
-        (snapshot.phase, snapshot.voice_audio_health)
-    };
+    let (mut last_phase, mut last_health) = combined_connection_state(&connections);
 
     loop {
-        let (phase, health) = {
-            let snapshot = lock(&connection);
-            (snapshot.phase, snapshot.voice_audio_health)
-        };
+        let (phase, health) = combined_connection_state(&connections);
         let session_ended = matches!(phase, ConnectionPhase::Ready)
             && matches!(
                 last_phase,
@@ -477,7 +487,8 @@ fn worker_loop(
                                     continue;
                                 }
                                 // 遥控器断开/退出时不要继续占用键鼠链路。
-                                let still_wanted = yield_requested(lock(&connection).phase);
+                                let still_wanted =
+                                    yield_requested(combined_connection_state(&connections).0);
                                 if !still_wanted {
                                     let _ = device.Close();
                                     break;
@@ -580,6 +591,37 @@ fn remote_connected_phase(phase: ConnectionPhase) -> bool {
         phase,
         ConnectionPhase::Ready | ConnectionPhase::Streaming | ConnectionPhase::Draining
     )
+}
+
+/// Collapse both BLE lanes into the state that matters to voice priority:
+/// any connected remote keeps HID throughput elevated, and any degraded voice
+/// stream is surfaced even when the other lane is the focused connection.
+fn combined_connection_state(
+    connections: &[Arc<Mutex<ConnectionSnapshot>>],
+) -> (ConnectionPhase, VoiceAudioHealth) {
+    let mut phase = ConnectionPhase::Idle;
+    let mut health = VoiceAudioHealth::Unknown;
+    for connection in connections {
+        let snapshot = lock(connection);
+        phase = match (phase, snapshot.phase) {
+            (_, ConnectionPhase::Streaming) => ConnectionPhase::Streaming,
+            (ConnectionPhase::Streaming, _) => ConnectionPhase::Streaming,
+            (_, ConnectionPhase::Draining) => ConnectionPhase::Draining,
+            (ConnectionPhase::Draining, _) => ConnectionPhase::Draining,
+            (_, ConnectionPhase::Ready) => ConnectionPhase::Ready,
+            (ConnectionPhase::Ready, _) => ConnectionPhase::Ready,
+            (ConnectionPhase::Idle, other) => other,
+            (current, _) => current,
+        };
+        health = match (health, snapshot.voice_audio_health) {
+            (_, VoiceAudioHealth::Degraded) | (VoiceAudioHealth::Degraded, _) => {
+                VoiceAudioHealth::Degraded
+            }
+            (_, VoiceAudioHealth::Full) | (VoiceAudioHealth::Full, _) => VoiceAudioHealth::Full,
+            _ => VoiceAudioHealth::Unknown,
+        };
+    }
+    (phase, health)
 }
 
 /// 遥控器在线时保持 15 ms；遥控器断开或应用退出时恢复默认。

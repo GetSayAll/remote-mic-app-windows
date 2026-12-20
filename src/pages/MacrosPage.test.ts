@@ -149,7 +149,7 @@ beforeEach(() => {
     },
   });
   pickCustomAppSpy.mockReset().mockResolvedValue(null);
-  saveButtonMappingsSpy.mockReset().mockImplementation(async (mappings: unknown) => mappings);
+  saveButtonMappingsSpy.mockReset().mockImplementation(async (_profile: string, mappings: unknown) => mappings);
   startShortcutCaptureSpy.mockReset().mockResolvedValue([]);
   stopShortcutCaptureSpy.mockReset().mockResolvedValue(null);
   exportSpy.mockReset().mockResolvedValue(true);
@@ -1170,7 +1170,7 @@ describe("组合动作页 · 编辑向导", () => {
     await flushPromises();
     await wrapper.get(".registered-apps-dialog .primary-button").trigger("click");
     await flushPromises();
-    const saved = saveButtonMappingsSpy.mock.calls.at(-1)?.[0] as {
+    const saved = saveButtonMappingsSpy.mock.calls.at(-1)?.[1] as {
       applications?: Array<{ name: string; path: string }>;
     };
     expect(saved.applications).toEqual([{ name: "自定义App", path: "C:\\Apps\\Custom.exe" }]);

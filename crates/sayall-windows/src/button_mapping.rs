@@ -214,6 +214,8 @@ pub enum EngineMessage {
     Keyboard(RawKeyboardEvent),
     /// 监听器观察到的一份 HID 报文 usage 集合（绝对状态）。
     HidUsages(BTreeSet<u16>),
+    /// 监听器已解码好的 HID 按键集合（绝对状态，Chromecast Remote）。
+    HidButtons(BTreeSet<RemoteButton>),
     /// 门控吞下的键盘边沿（已归因到遥控器；RawInput 来源）。
     GateEdge(ButtonEdge),
     /// 带来源标签的边沿（RC003 三键的 legacy/ETW 来源，§5.8/§5.10）。
@@ -1120,6 +1122,10 @@ pub struct ButtonMappingRuntime {
     injector: Arc<dyn MappingInjector>,
     /// 组合动作运行时（RunMacro 手势分发与 UI 测试入口共用）。
     macro_runtime: Arc<crate::macro_runtime::MacroRuntime>,
+    /// Whether this engine owns process-wide singleton hooks.  The auxiliary
+    /// engine has its own mappings and gesture state but must not replace the
+    /// primary engine's gate/voice/app-switcher entry points.
+    owns_global_hooks: bool,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -1130,7 +1136,17 @@ impl ButtonMappingRuntime {
         snapshot: Arc<Mutex<RawInputSnapshot>>,
         macro_runtime: Arc<crate::macro_runtime::MacroRuntime>,
     ) -> Self {
-        Self::new_inner(injector, usage, snapshot, macro_runtime, None)
+        Self::new_inner(injector, usage, snapshot, macro_runtime, None, true)
+    }
+
+    /// Independent mapping engine for the second (Chromecast) remote.
+    pub(crate) fn new_auxiliary(
+        injector: Arc<dyn MappingInjector>,
+        usage: Arc<UsageCounters>,
+        snapshot: Arc<Mutex<RawInputSnapshot>>,
+        macro_runtime: Arc<crate::macro_runtime::MacroRuntime>,
+    ) -> Self {
+        Self::new_inner(injector, usage, snapshot, macro_runtime, None, false)
     }
 
     /// 测试专用：显式开启/关闭指针连续移动，绕过环境变量与 `cfg(test)`
@@ -1143,7 +1159,14 @@ impl ButtonMappingRuntime {
         macro_runtime: Arc<crate::macro_runtime::MacroRuntime>,
         enabled: bool,
     ) -> Self {
-        Self::new_inner(injector, usage, snapshot, macro_runtime, Some(enabled))
+        Self::new_inner(
+            injector,
+            usage,
+            snapshot,
+            macro_runtime,
+            Some(enabled),
+            true,
+        )
     }
 
     fn new_inner(
@@ -1152,15 +1175,18 @@ impl ButtonMappingRuntime {
         snapshot: Arc<Mutex<RawInputSnapshot>>,
         macro_runtime: Arc<crate::macro_runtime::MacroRuntime>,
         pointer_motion_override: Option<bool>,
+        owns_global_hooks: bool,
     ) -> Self {
         let (sender, receiver) = mpsc::channel();
         // 门控把被吞键盘边沿直接投递到引擎通道（钩子线程闭包投递，无阻塞）。
-        key_gate::set_edge_sink(Arc::new({
-            let sender = sender.clone();
-            move |edge| {
-                let _ = sender.send(EngineMessage::GateEdge(edge));
-            }
-        }));
+        if owns_global_hooks {
+            key_gate::set_edge_sink(Arc::new({
+                let sender = sender.clone();
+                move |edge| {
+                    let _ = sender.send(EngineMessage::GateEdge(edge));
+                }
+            }));
+        }
         let mappings = Arc::new(RwLock::new(ButtonMappings::default()));
         let profile_overlay = Arc::new(RwLock::new(None));
         let active_model = Arc::new(RwLock::new(RemoteModel::Unknown));
@@ -1170,16 +1196,26 @@ impl ButtonMappingRuntime {
 
         // BLE 语音开始（MIC_OPEN / STREAM_START）经这个端点取消应用切换器会话。
         // 进程内只有一个映射引擎；测试并行创建时后创建的会覆盖，发送失败是安全的空操作。
-        if let Ok(mut slot) = voice_session_sender_slot().lock() {
-            *slot = Some(sender.clone());
-        }
-        // 组合动作里的 Alt+Tab 经同一引擎通道启动应用切换器会话。
-        if let Ok(mut slot) = app_switcher_sender_slot().lock() {
-            *slot = Some(sender.clone());
-        }
-        // BLE 会话断开/Ready 经这个端点暂停/恢复映射执行。
-        if let Ok(mut slot) = session_sender_slot().lock() {
-            *slot = Some(sender.clone());
+        if owns_global_hooks {
+            if let Ok(mut slot) = voice_session_sender_slot().lock() {
+                *slot = Some(sender.clone());
+            }
+            // 组合动作里的 Alt+Tab 经同一引擎通道启动应用切换器会话。
+            if let Ok(mut slot) = app_switcher_sender_slot().lock() {
+                *slot = Some(sender.clone());
+            }
+            // BLE 会话断开/Ready 经这个端点暂停/恢复映射执行。
+            if let Ok(mut slot) = session_sender_slot().lock() {
+                *slot = Some(sender.clone());
+            }
+        } else {
+            // 第二支遥控器（Chromecast）拥有独立映射状态，通知必须送到它自己的引擎。
+            if let Ok(mut slot) = auxiliary_voice_session_sender_slot().lock() {
+                *slot = Some(sender.clone());
+            }
+            if let Ok(mut slot) = auxiliary_session_sender_slot().lock() {
+                *slot = Some(sender.clone());
+            }
         }
 
         let runtime = Self {
@@ -1193,6 +1229,7 @@ impl ButtonMappingRuntime {
             gesture_callbacks: Arc::clone(&gesture_callbacks),
             injector: Arc::clone(&injector),
             macro_runtime: Arc::clone(&macro_runtime),
+            owns_global_hooks,
             worker: None,
         };
 
@@ -1259,7 +1296,7 @@ impl ButtonMappingRuntime {
     /// 更新按键映射：热加载到引擎。
     ///
     /// 2026-12-05 additive 后门控不再需要映射掩码：普通键一律透传，
-    /// 映射投递只走设备过滤的 Raw Input 通道。
+    /// 映射投递只走设备过滤的 Raw Input 通道；型号剥离由持久化层完成。
     pub fn set_mappings(&self, mappings: ButtonMappings) {
         *self
             .mappings
@@ -1423,10 +1460,19 @@ impl Drop for ButtonMappingRuntime {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        // 引擎已经退出：任何应用切换器遮蔽都必须 fail-open。
-        key_gate::set_app_switcher_mask(0);
-        if let Ok(mut slot) = voice_session_sender_slot().lock() {
-            *slot = None;
+        if self.owns_global_hooks {
+            // 引擎已经退出：任何应用切换器遮蔽都必须 fail-open。
+            key_gate::set_app_switcher_mask(0);
+            if let Ok(mut slot) = voice_session_sender_slot().lock() {
+                *slot = None;
+            }
+        } else {
+            if let Ok(mut slot) = auxiliary_voice_session_sender_slot().lock() {
+                *slot = None;
+            }
+            if let Ok(mut slot) = auxiliary_session_sender_slot().lock() {
+                *slot = None;
+            }
         }
     }
 }
@@ -1675,7 +1721,18 @@ fn drain_app_switcher_end(session: &mut AppSwitcherSession, state: &Arc<Mutex<En
 /// 遥控器会话活跃态（断开/切换时 false，新会话 Ready 时 true）。
 /// 未创建引擎时是空操作。
 pub(crate) fn note_session_active(active: bool) {
-    if let Ok(slot) = session_sender_slot().lock() {
+    note_session_active_for_lane(crate::ble::BLE_LANE_XIAOMI, active);
+}
+
+/// 按 BLE lane 通知对应映射引擎：某一支掉线只暂停该支的迟到按键，
+/// 另一支仍在线时其普通按键保持可用。
+pub(crate) fn note_session_active_for_lane(lane: u8, active: bool) {
+    let slot = if lane == crate::ble::BLE_LANE_CHROMECAST {
+        auxiliary_session_sender_slot()
+    } else {
+        session_sender_slot()
+    };
+    if let Ok(slot) = slot.lock() {
         if let Some(sender) = slot.as_ref() {
             let _ = sender.send(EngineMessage::SessionActive(active));
         }
@@ -1689,10 +1746,22 @@ fn session_sender_slot() -> &'static Mutex<Option<Sender<EngineMessage>>> {
     SESSION_SENDER.get_or_init(|| Mutex::new(None))
 }
 
+static AUXILIARY_SESSION_SENDER: std::sync::OnceLock<Mutex<Option<Sender<EngineMessage>>>> =
+    std::sync::OnceLock::new();
+
+fn auxiliary_session_sender_slot() -> &'static Mutex<Option<Sender<EngineMessage>>> {
+    AUXILIARY_SESSION_SENDER.get_or_init(|| Mutex::new(None))
+}
+
 pub(crate) fn note_voice_session_started() {
-    if let Ok(slot) = voice_session_sender_slot().lock() {
-        if let Some(sender) = slot.as_ref() {
-            let _ = sender.send(EngineMessage::VoiceSessionStarted);
+    for slot in [
+        voice_session_sender_slot(),
+        auxiliary_voice_session_sender_slot(),
+    ] {
+        if let Ok(slot) = slot.lock() {
+            if let Some(sender) = slot.as_ref() {
+                let _ = sender.send(EngineMessage::VoiceSessionStarted);
+            }
         }
     }
 }
@@ -1702,6 +1771,13 @@ static VOICE_SESSION_SENDER: std::sync::OnceLock<Mutex<Option<Sender<EngineMessa
 
 fn voice_session_sender_slot() -> &'static Mutex<Option<Sender<EngineMessage>>> {
     VOICE_SESSION_SENDER.get_or_init(|| Mutex::new(None))
+}
+
+static AUXILIARY_VOICE_SESSION_SENDER: std::sync::OnceLock<Mutex<Option<Sender<EngineMessage>>>> =
+    std::sync::OnceLock::new();
+
+fn auxiliary_voice_session_sender_slot() -> &'static Mutex<Option<Sender<EngineMessage>>> {
+    AUXILIARY_VOICE_SESSION_SENDER.get_or_init(|| Mutex::new(None))
 }
 
 /// 组合动作（宏）启动应用切换器的引擎通道。
@@ -1996,6 +2072,32 @@ fn engine_worker(
             EngineMessage::HidUsages(usages) => {
                 let now = Instant::now();
                 let edges = merger.update_hid_usages(usages);
+                handle_edges(
+                    edges,
+                    now,
+                    &mut merger,
+                    &mut recognizer,
+                    &mappings,
+                    &profile_overlay,
+                    &state,
+                    &snapshot,
+                    &edge_callbacks,
+                    &gesture_callbacks,
+                    &injector,
+                    &usage,
+                    &mut native_pending,
+                    &mut repeat_runs,
+                    &mut phrase_claimed,
+                    &mut last_remote_move_at,
+                    &macro_runtime,
+                    &mut app_switcher,
+                    &mut directional_holds,
+                    &mut pointer_motion,
+                );
+            }
+            EngineMessage::HidButtons(buttons) => {
+                let now = Instant::now();
+                let edges = merger.update_hid_buttons(buttons);
                 handle_edges(
                     edges,
                     now,
@@ -6102,9 +6204,11 @@ mod tests {
     }
 
     #[test]
-    fn set_mappings_preserves_back_and_volume_buttons() {
+    fn set_mappings_keeps_buttons_and_sets_persistent_mask() {
         let _gate_lock = crate::key_gate::lock_gate_tests();
         // 返回/音量±现在属于可配置按键；左键映射也必须保留。
+        // 引擎不再按型号剥离（改由持久化层 normalized_for 完成）；此处验证映射
+        // 原样生效，且左键仍进入普通逐键武装机制。
         let runtime = ButtonMappingRuntime::new(
             Arc::new(RecordingInjector::default()) as Arc<dyn MappingInjector>,
             Arc::new(UsageCounters::default()),
@@ -6168,29 +6272,18 @@ mod tests {
             );
         }
         assert_eq!(
-            effective
-                .actions
-                .get(&RemoteButton::Tv)
-                .map(|a| a.single.clone()),
-            Some(ButtonAction::Shortcut {
+            effective.action_for(RemoteButton::Back, ButtonTrigger::Single),
+            ButtonAction::Shortcut {
                 chord: KeyChord {
-                    keys: vec![KeyCode::LeftWindows],
+                    keys: vec![KeyCode::Escape],
                 },
-            }),
+            },
         );
         assert_eq!(
             effective.action_for(RemoteButton::Left, ButtonTrigger::Single),
             ButtonAction::Shortcut {
                 chord: KeyChord {
                     keys: vec![KeyCode::Backspace],
-                },
-            },
-        );
-        assert_eq!(
-            effective.action_for(RemoteButton::Back, ButtonTrigger::Single),
-            ButtonAction::Shortcut {
-                chord: KeyChord {
-                    keys: vec![KeyCode::Escape],
                 },
             },
         );

@@ -43,7 +43,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
       focusProfiles: {},
       scrollRegions: {},
     })),
-    saveButtonMappings: vi.fn(async (mappings: unknown) => mappings),
+    saveButtonMappings: vi.fn(async (_profile: string, mappings: unknown) => mappings),
     getApplicationIcon: vi.fn(async (path: string) =>
       path.toLowerCase().endsWith("cursor.exe") ? "data:image/png;base64,AAAA" : null,
     ),
@@ -153,7 +153,7 @@ describe("APP adaptation page", () => {
     await wrapper.get(".picker-actions .primary-button").trigger("click");
     await flushPromises();
 
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       actions: Record<string, unknown>;
       applications: Array<{ name: string; path: string }>;
     };
@@ -219,7 +219,7 @@ describe("APP adaptation page", () => {
     await option.trigger("click");
     await flushPromises();
 
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       applications: Array<{ path: string }>;
       focusProfiles: Record<string, { strategy: string }>;
     };
@@ -251,7 +251,7 @@ describe("APP adaptation page", () => {
     await option.trigger("click");
     await flushPromises();
 
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       focusProfiles: Record<
         string,
         {
@@ -280,7 +280,7 @@ describe("APP adaptation page", () => {
 
     expect(activateAppForLearning).toHaveBeenCalledWith("C:\\Apps\\Cursor.exe");
     expect(learnFocusTarget).toHaveBeenCalled();
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       focusProfiles: Record<string, { strategy: string; recorded?: { automationId: string } }>;
     };
     expect(saved.focusProfiles["C:\\Apps\\Cursor.exe"]?.strategy).toBe("recorded_element");
@@ -325,7 +325,7 @@ describe("APP adaptation page", () => {
     });
     await flushPromises();
 
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       focusProfiles: Record<string, { strategy: string; recorded?: { automationId: string } }>;
     };
     expect(saved.focusProfiles["C:\\Apps\\Cursor.exe"]?.strategy).toBe("open_only");
@@ -389,7 +389,7 @@ describe("APP adaptation page", () => {
     await flushPromises();
 
     expect(learnFocusPoint).toHaveBeenCalledWith(target);
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       focusProfiles: Record<string, { strategy: string; point?: { xRatio: number } }>;
     };
     expect(saved.focusProfiles.wechat?.strategy).toBe("recorded_point");
@@ -437,7 +437,7 @@ describe("APP adaptation page", () => {
 
     expect(activateAppForLearning).toHaveBeenCalledWith(target);
     expect(learnScrollRegion).toHaveBeenCalled();
-    const learned = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const learned = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       scrollRegions?: Record<string, { automationId?: string }>;
     };
     expect(learned.scrollRegions?.wechat?.automationId).toBe("RootWebArea");
@@ -449,7 +449,7 @@ describe("APP adaptation page", () => {
       .find((button) => button.text() === "清除学习结果")!
       .trigger("click");
     await flushPromises();
-    const cleared = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const cleared = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       scrollRegions?: Record<string, unknown>;
     };
     expect(cleared.scrollRegions).toBeUndefined();
@@ -498,7 +498,7 @@ describe("APP adaptation page", () => {
     await wrapper.findAll("button").find((button) => button.text() === "删除设置")!.trigger("click");
     await flushPromises();
 
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       applications: Array<{ path: string }>;
       focusProfiles: Record<string, unknown>;
     };
@@ -553,7 +553,7 @@ describe("APP adaptation page", () => {
       .trigger("click");
     await flushPromises();
 
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       applications: Array<{ path: string }>;
       focusProfiles?: Record<string, unknown>;
     };
@@ -645,7 +645,7 @@ describe("APP adaptation page", () => {
     emitEdge!({ key: "left_control", isPressed: false });
     await flushPromises();
 
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       focusProfiles: Record<string, { strategy: string; shortcut?: { keys: string[] } }>;
     };
     expect(saved.focusProfiles["C:\\Apps\\Cursor.exe"]?.strategy).toBe("app_shortcut");
@@ -780,7 +780,7 @@ describe("APP adaptation page", () => {
 
     expect(activateAppForLearning).toHaveBeenCalledWith(target);
     expect(learnScrollRegion).toHaveBeenCalled();
-    const learned = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const learned = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       scrollRegions?: Record<string, { automationId?: string }>;
     };
     expect(learned.scrollRegions?.[target]?.automationId).toBe("RootWebArea");
@@ -791,7 +791,7 @@ describe("APP adaptation page", () => {
       .find((button) => button.text() === "清除学习结果")!
       .trigger("click");
     await flushPromises();
-    const cleared = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as {
+    const cleared = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as {
       scrollRegions?: Record<string, unknown>;
     };
     expect(cleared.scrollRegions).toBeUndefined();

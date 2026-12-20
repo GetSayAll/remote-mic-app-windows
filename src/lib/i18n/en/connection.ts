@@ -150,6 +150,11 @@ export default {
     "Paired Xiaomi remotes found: {count}",
   "没有找到已配对的小米遥控器": "No paired Xiaomi remote found",
   "已连接，正在确认语音功能": "Connected. Confirming voice support…",
+  "切换显示": "Show",
+  "已切换当前显示的遥控器，另一支仍保持连接":
+    "Switched the displayed remote. The other remote stays connected.",
+  "已连接 {count} 支遥控器：普通按键都可用；语音键先按的那支生效。":
+    "Remotes connected: {count}. Buttons on both work; the first voice button pressed wins.",
   "遥控器连接已释放，本次运行已停止自动重连":
     "Remote connection released. Automatic reconnection is off for this session.",
 
@@ -228,4 +233,7 @@ export default {
   "按住遥控器语音键说话":
     "Hold the remote's voice button and speak",
 
+  "当前显示": "Current",
+  "正在切换…": "Switching…",
+  "切换中…": "Switching…",
 } as Record<string, string>;

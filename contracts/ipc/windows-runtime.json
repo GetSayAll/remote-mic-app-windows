@@ -88,6 +88,13 @@
       "token": "33334444"
     },
     {
+      "id": "fixture-chromecast",
+      "name": "Chromecast Remote",
+      "model": "chromecast",
+      "isSupportedCandidate": true,
+      "token": "77778888"
+    },
+    {
       "id": "fixture-unknown",
       "name": "Approved Fixture Remote",
       "model": "unknown",

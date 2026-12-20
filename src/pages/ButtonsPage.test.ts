@@ -131,7 +131,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
       lastFired: null,
       lastError: null,
     })),
-    saveButtonMappings: vi.fn(async (mappings: unknown) => mappings),
+    saveButtonMappings: vi.fn(async (_profile: string, mappings: unknown) => mappings),
     resolvePresetTarget: vi.fn(async () => null),
     listPresetApps: vi.fn(async () => [
       { id: "sayall", name: "无线麦 SayAll", installed: true },
@@ -200,6 +200,8 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     // 遥控器信息卡片上的「重新连接」：扫描已配对设备 + 连接（默认空列表，用例内按需覆盖）。
     scanPairedRemotes: vi.fn(async () => []),
     connectRemote: vi.fn(async () => runtime.platform.connection),
+    getConnectionSnapshots: vi.fn(async () => [runtime.platform.connection]),
+    focusRemote: vi.fn(async () => runtime.platform.connection),
     // 常用语组件可用性：默认不可用（公开构建口径）；可用分支由专门用例覆盖。
     getCommonPhrasePanelSnapshot: vi.fn(async () => ({
       available: false,
@@ -215,10 +217,12 @@ vi.mock("../lib/bridge", async (importOriginal) => {
 import {
   activateAppForLearning,
   connectRemote,
+  focusRemote,
   getButtonMappings,
   getButtonMappingSnapshot,
   getCombinedActions,
   getCommonPhrasePanelSnapshot,
+  getConnectionSnapshots,
   learnFocusPoint,
   learnFocusTarget,
   listPresetApps,
@@ -296,7 +300,7 @@ const runtime: RuntimeSnapshot = {
 };
 
 async function mountPage(
-  model: "rc001" | "rc003" | "unknown" = "rc003",
+  model: "rc001" | "rc003" | "chromecast" | "unknown" = "rc003",
   initialEditor: { button: "ok"; trigger: "single" | "double" | "long" } | null = null,
 ): Promise<VueWrapper> {
   const snapshot =
@@ -425,6 +429,10 @@ beforeEach(() => {
   vi.mocked(scanPairedRemotes).mockReset();
   vi.mocked(scanPairedRemotes).mockResolvedValue([]);
   vi.mocked(connectRemote).mockClear();
+  vi.mocked(getConnectionSnapshots).mockReset();
+  vi.mocked(getConnectionSnapshots).mockResolvedValue([runtime.platform.connection]);
+  vi.mocked(focusRemote).mockReset();
+  vi.mocked(focusRemote).mockResolvedValue(runtime.platform.connection);
   // 常用语可用性：mockClear 不清实现，显式复位为公开构建口径（不可用）。
   vi.mocked(getCommonPhrasePanelSnapshot).mockReset();
   vi.mocked(getCommonPhrasePanelSnapshot).mockResolvedValue({
@@ -450,7 +458,7 @@ describe("buttons mapping page", () => {
     await showAllActions(wrapper);
     await addScannedApp(wrapper);
 
-    const saved = vi.mocked(saveButtonMappings).mock.lastCall![0];
+    const saved = vi.mocked(saveButtonMappings).mock.lastCall![1];
     expect(saved.applications).toEqual([
       { name: "Registered Example", path: "shell:AppsFolder\\Example!App" },
     ]);
@@ -493,13 +501,13 @@ describe("buttons mapping page", () => {
     await flushPromises();
     await wrapper.get(".registered-apps-dialog .primary-button").trigger("click");
     await vi.waitFor(() =>
-      expect(vi.mocked(saveButtonMappings).mock.lastCall?.[0].actions.power?.single).toEqual({
+      expect(vi.mocked(saveButtonMappings).mock.lastCall?.[1].actions.power?.single).toEqual({
         type: "open_app",
         target: "C:\\Apps\\Custom.exe",
       }),
     );
 
-    const saved = vi.mocked(saveButtonMappings).mock.lastCall![0] as ButtonMappings;
+    const saved = vi.mocked(saveButtonMappings).mock.lastCall![1] as ButtonMappings;
     expect(saved.applications).toContainEqual({
       name: "Custom",
       path: "C:\\Apps\\Custom.exe",
@@ -709,7 +717,7 @@ describe("buttons mapping page", () => {
     // 选中后写入映射（不切换应用、不输入文字，只有动作类型）。
     await focusChip!.trigger("click");
     await flushPromises();
-    expect(vi.mocked(saveButtonMappings).mock.lastCall![0].actions.power!.single).toEqual({
+    expect(vi.mocked(saveButtonMappings).mock.lastCall![1].actions.power!.single).toEqual({
       type: "focus_input",
     });
     wrapper.unmount();
@@ -777,7 +785,7 @@ describe("buttons mapping page", () => {
     await chip.trigger("click");
     await flushPromises();
 
-    const saved = vi.mocked(saveButtonMappings).mock.lastCall![0];
+    const saved = vi.mocked(saveButtonMappings).mock.lastCall![1];
     expect(saved.actions.power?.single).toEqual({ type: "open_common_phrases" });
     // 选中后按键格摘要显示为可用态（不带「当前不可用」后缀）。
     expect(powerCard.text()).toContain("打开常用语");
@@ -822,6 +830,31 @@ describe("buttons mapping page", () => {
     await adjust.trigger("click");
     expect(wrapper.emitted("navigate")?.[1]).toEqual(["membership"]);
     wrapper.unmount();
+  });
+
+  it("renders the Chromecast layout with its own photo and app/source keys", async () => {
+    const wrapper = await mountPage("chromecast");
+    await flushPromises();
+    const labels = wrapper
+      .findAll(".mapping-card-title strong")
+      .map((item) => item.text());
+    expect(labels).toContain("YouTube");
+    expect(labels).toContain("Netflix");
+    expect(labels).toContain("输入源");
+    expect(labels).toContain("返回键");
+    // Chromecast 右侧实体音量键走 BLE HID，可映射。
+    expect(labels).toContain("音量 +");
+    expect(labels).toContain("音量 −");
+    expect(labels).not.toContain("TV");
+    expect(labels).not.toContain("菜单");
+    expect(wrapper.find(".remote-photo img").attributes("src")).toBe(
+      "/chromecast-remote-photo@2x.png",
+    );
+    // 14 张按键卡（含右侧音量±）+ 语音卡。
+    expect(wrapper.findAll(".mapping-card")).toHaveLength(15);
+    // 左列 7 张（含搬到左侧的「确定」），右列 7 张 + 语音卡 1 张。
+    expect(wrapper.findAll(".mapping-card.left")).toHaveLength(7);
+    expect(wrapper.findAll(".mapping-card.right")).toHaveLength(8);
   });
 
   it("renders the remote canvas with 12 button cards, the voice card and 36 trigger cells", async () => {
@@ -920,7 +953,7 @@ describe("buttons mapping page", () => {
         throw new Error("自动保存未触发");
       }
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as {
       actions: Record<
         string,
         { single: { type: string; macroId?: string; macroVersion?: string } }
@@ -1010,7 +1043,7 @@ describe("buttons mapping page", () => {
         throw new Error("自动保存未触发");
       }
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as {
       actions: Record<string, { long: { type: string; chord?: { keys: string[] } } }>;
     };
     expect(saved.actions.power!.long.type).toBe("shortcut");
@@ -1029,7 +1062,7 @@ describe("buttons mapping page", () => {
         throw new Error("停用后未自动保存");
       }
     });
-    const disabledSaved = vi.mocked(saveButtonMappings).mock.calls[1]![0] as {
+    const disabledSaved = vi.mocked(saveButtonMappings).mock.calls[1]![1] as {
       actions: Record<string, { long: { type: string } }>;
     };
     expect(disabledSaved.actions.power!.long.type).toBe("disabled");
@@ -1087,7 +1120,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未自动保存");
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as {
       actions: Record<string, { holdRepeat?: string }>;
     };
     expect(saved.actions.up!.holdRepeat).toBe("single");
@@ -1103,7 +1136,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length < 2) throw new Error("关闭未保存");
     });
-    const off = vi.mocked(saveButtonMappings).mock.calls[1]![0] as {
+    const off = vi.mocked(saveButtonMappings).mock.calls[1]![1] as {
       actions: Record<string, { holdRepeat?: string }>;
     };
     expect(off.actions.up!.holdRepeat).toBeUndefined();
@@ -1153,7 +1186,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未自动保存");
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as {
       actions: Record<string, { directionalHold?: string; holdRepeat?: string }>;
     };
     expect(saved.actions.left!.directionalHold).toBe("single");
@@ -1166,7 +1199,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length < 2) throw new Error("关闭未保存");
     });
-    const off = vi.mocked(saveButtonMappings).mock.calls[1]![0] as {
+    const off = vi.mocked(saveButtonMappings).mock.calls[1]![1] as {
       actions: Record<string, { directionalHold?: string }>;
     };
     expect(off.actions.left!.directionalHold).toBeUndefined();
@@ -1216,7 +1249,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length < 2) throw new Error("选项未保存");
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[1]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[1]![1] as {
       actions: Record<string, { holdRepeat?: string }>;
     };
     expect(saved.actions.up!.holdRepeat).toBe("long");
@@ -1248,7 +1281,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as {
       actions: Record<string, { holdRepeat?: string }>;
     };
     expect(saved.actions.up!.holdRepeat).toBeUndefined();
@@ -1290,7 +1323,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as {
       actions: Record<string, { single?: { type?: string }; holdRepeat?: string }>;
     };
     expect(saved.actions.up!.single?.type).toBe("future_action");
@@ -1328,7 +1361,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as ButtonMappings;
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as ButtonMappings;
     expect(saved.actions.up!.single).toEqual({
       type: "shortcut",
       chord: { keys: ["backspace"] },
@@ -1364,7 +1397,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as {
       actions: Record<string, { long?: { type?: string }; holdRepeat?: string }>;
     };
     expect(saved.actions.up!.long?.type).toBe("future_long_action");
@@ -1398,7 +1431,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as {
       actions: Record<string, { holdRepeat?: string }>;
     };
     expect(saved.actions.up!.holdRepeat).toBeUndefined();
@@ -1467,7 +1500,7 @@ describe("buttons mapping page", () => {
     expect((chip.element as HTMLButtonElement).disabled).toBe(false);
     await chip.trigger("click");
     await flushPromises();
-    expect(vi.mocked(saveButtonMappings).mock.lastCall![0].actions.tv!.holdRepeat).toBe("single");
+    expect(vi.mocked(saveButtonMappings).mock.lastCall![1].actions.tv!.holdRepeat).toBe("single");
   });
 
   it("「按住时连续执行」：单击与长按并存时“重复单击动作”置灰并指向“重复长按动作”", async () => {
@@ -1623,7 +1656,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as {
       actions: Record<string, { holdRepeat?: string }>;
     };
     expect(saved.actions.up!.holdRepeat).toBeUndefined();
@@ -1671,7 +1704,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
     });
-    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.calls[0]![1] as {
       actions: Record<string, { okContextClick?: boolean }>;
     };
     expect(saved.actions.ok!.okContextClick).toBe(true);
@@ -1695,7 +1728,7 @@ describe("buttons mapping page", () => {
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length < 2) throw new Error("关闭未保存");
     });
-    const off = vi.mocked(saveButtonMappings).mock.calls[1]![0] as {
+    const off = vi.mocked(saveButtonMappings).mock.calls[1]![1] as {
       actions: Record<string, { okContextClick?: boolean }>;
     };
     expect(off.actions.ok!.okContextClick).toBeUndefined();
@@ -2053,7 +2086,7 @@ describe("buttons mapping page", () => {
     await wheelInput.setValue("5");
     await wheelInput.trigger("blur");
     await flushPromises();
-    expect(vi.mocked(saveButtonMappings).mock.lastCall![0].actions.power!.single).toEqual({
+    expect(vi.mocked(saveButtonMappings).mock.lastCall![1].actions.power!.single).toEqual({
       type: "scroll",
       direction: "down",
       steps: 5,
@@ -2063,7 +2096,7 @@ describe("buttons mapping page", () => {
     await wheelInput.setValue("100");
     await wheelInput.trigger("keydown", { key: "Enter" });
     await flushPromises();
-    expect(vi.mocked(saveButtonMappings).mock.lastCall![0].actions.power!.single).toEqual({
+    expect(vi.mocked(saveButtonMappings).mock.lastCall![1].actions.power!.single).toEqual({
       type: "scroll",
       direction: "down",
       steps: 100,
@@ -2105,7 +2138,7 @@ describe("buttons mapping page", () => {
     await moveInput.setValue("100");
     await moveInput.trigger("keydown", { key: "Enter" });
     await flushPromises();
-    expect(vi.mocked(saveButtonMappings).mock.lastCall![0].actions.power!.single).toEqual({
+    expect(vi.mocked(saveButtonMappings).mock.lastCall![1].actions.power!.single).toEqual({
       type: "mouse_move",
       direction: "right",
       distance: 100,
@@ -2128,7 +2161,7 @@ describe("buttons mapping page", () => {
     );
 
     await choose("左键双击");
-    expect(vi.mocked(saveButtonMappings).mock.lastCall![0].actions.power!.single).toEqual({
+    expect(vi.mocked(saveButtonMappings).mock.lastCall![1].actions.power!.single).toEqual({
       type: "mouse_click",
       kind: "double_left",
     });
@@ -2159,7 +2192,7 @@ describe("buttons mapping page", () => {
     await input.setValue("20");
     await input.trigger("keydown", { key: "Enter" });
     await flushPromises();
-    expect(vi.mocked(saveButtonMappings).mock.lastCall![0].actions.power!.single).toEqual({
+    expect(vi.mocked(saveButtonMappings).mock.lastCall![1].actions.power!.single).toEqual({
       type: "scroll",
       direction: "down",
       steps: 20,
@@ -2186,7 +2219,7 @@ describe("buttons mapping page", () => {
     expect(stopShortcutCapture).not.toHaveBeenCalled();
     shortcutCaptureHandler!({ key: "left_windows", isPressed: false });
     await vi.waitFor(() => expect(stopShortcutCapture).toHaveBeenCalledOnce());
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as ButtonMappings;
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as ButtonMappings;
     expect(saved.actions.power?.single).toEqual({
       type: "shortcut",
       chord: { keys: ["left_windows", "l"] },
@@ -2248,7 +2281,7 @@ describe("buttons mapping page", () => {
     shortcutCaptureHandler!({ key: "l", isPressed: true });
     await vi.waitFor(() => {
       const calls = vi.mocked(saveButtonMappings).mock.calls;
-      const saved = calls.at(-1)?.[0] as ButtonMappings | undefined;
+      const saved = calls.at(-1)?.[1] as ButtonMappings | undefined;
       const action = saved?.actions.power?.single;
       if (action?.type !== "shortcut" || action.chord.keys.join("+") !== "left_windows+l") {
         throw new Error("Win+L 未保存");
@@ -2279,7 +2312,7 @@ describe("buttons mapping page", () => {
     shortcutCaptureHandler!({ key: "oem4", isPressed: false });
     shortcutCaptureHandler!({ key: "left_control", isPressed: false });
     await vi.waitFor(() => expect(stopShortcutCapture).toHaveBeenCalledOnce());
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as ButtonMappings;
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as ButtonMappings;
     expect(saved.actions.power?.single).toEqual({
       type: "shortcut",
       chord: { keys: ["left_control", "oem4"] },
@@ -2307,7 +2340,7 @@ describe("buttons mapping page", () => {
     shortcutCaptureHandler!({ key: "oem6", isPressed: false });
     shortcutCaptureHandler!({ key: "left_control", isPressed: false });
     await vi.waitFor(() => expect(stopShortcutCapture).toHaveBeenCalledOnce());
-    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[0] as ButtonMappings;
+    const saved = vi.mocked(saveButtonMappings).mock.calls.at(-1)?.[1] as ButtonMappings;
     expect(saved.actions.power?.single).toEqual({
       type: "shortcut",
       chord: { keys: ["left_control", "oem6"] },
@@ -2557,7 +2590,7 @@ describe("buttons mapping page", () => {
     expect(chip).toBeDefined();
     await chip!.trigger("click");
     await vi.waitFor(() => expect(saveButtonMappings).toHaveBeenCalled());
-    const saved = vi.mocked(saveButtonMappings).mock.lastCall![0] as {
+    const saved = vi.mocked(saveButtonMappings).mock.lastCall![1] as {
       actions: Record<string, { single: unknown }>;
     };
     expect(saved.actions.power!.single).toEqual({ type: "app_switcher" });
@@ -2810,5 +2843,65 @@ describe("目标以管理员身份运行时的按键提示（2026-11-27）", () 
     const wrapper = await mountPage();
     await flushPromises();
     expect(wrapper.text()).not.toContain("以管理员身份运行");
+  });
+});
+
+describe("双遥控器按键标签", () => {
+  const xiaomiConnection = {
+    ...runtime.platform.connection,
+    phase: "ready" as const,
+    remoteModel: "rc003" as const,
+    remoteName: "小米蓝牙语音遥控器",
+    remoteToken: "token-xiaomi",
+  };
+  const chromecastConnection = {
+    ...runtime.platform.connection,
+    phase: "ready" as const,
+    remoteModel: "chromecast" as const,
+    remoteName: "Chromecast Remote",
+    remoteToken: "token-chromecast",
+  };
+
+  beforeEach(() => {
+    vi.mocked(getConnectionSnapshots).mockResolvedValue([xiaomiConnection, chromecastConnection]);
+    vi.mocked(focusRemote).mockResolvedValue(chromecastConnection);
+  });
+
+  it("同时在线时显示两支遥控器，v切换后加载并保存到所选遥控器的配置", async () => {
+    const page = await mountPage();
+    await vi.waitFor(() => expect(page.findAll(".remote-mapping-tab")).toHaveLength(2));
+
+    const labels = page.findAll(".remote-mapping-tab-label").map((label) => label.text());
+    expect(labels[0]).toContain("小米");
+    expect(labels[1]).toContain("Chromecast");
+    expect(page.findAll(".remote-mapping-tab")[0]!.classes()).toContain("selected");
+    expect(page.findAll(".remote-mapping-tab")[1]!.classes()).not.toContain("selected");
+
+    await page.findAll(".remote-mapping-tab")[1]!.trigger("click");
+    await vi.waitFor(() => expect(focusRemote).toHaveBeenCalledWith("token-chromecast"));
+    await vi.waitFor(() => expect(getButtonMappings).toHaveBeenCalledWith("chromecast"));
+    await flushPromises();
+
+    expect(page.findAll(".remote-mapping-tab")[1]!.classes()).toContain("selected");
+    expect(page.text()).toContain("正在编辑");
+    expect(page.text()).toContain("Chromecast Remote（谷歌）");
+
+    // 编辑并保存时必须落到 Chromecast 的 profile，而不是标签切换前的 rc003。
+    const powerCard = page.findAll(".mapping-card").find((card) => card.text().includes("电源"))!;
+    await powerCard.findAll(".mapping-cell")[0]!.trigger("click");
+    await flushPromises();
+    const allChip = page.findAll(".action-filter-chip").find((chip) => chip.text() === "全部");
+    if (allChip) {
+      await allChip.trigger("click");
+      await flushPromises();
+    }
+    const shortcutChip = page
+      .findAll(".mapping-editor .chip")
+      .find((chip) => chip.text() === "Win + D");
+    expect(shortcutChip).toBeDefined();
+    await shortcutChip!.trigger("click");
+    await vi.waitFor(() => expect(saveButtonMappings).toHaveBeenCalled());
+    expect(vi.mocked(saveButtonMappings).mock.lastCall?.[0]).toBe("chromecast");
+    page.unmount();
   });
 });

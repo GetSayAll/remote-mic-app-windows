@@ -4,7 +4,7 @@ use crate::{
     power::PowerNotifications,
     reconnect::ReconnectBackoff,
     remote_model_from_model_number, remote_model_from_name,
-    send_input::{KeyChord, KeyCode},
+    send_input::KeyChord,
     send_input_windows::SendInputRuntime,
     typeless_tap::{
         TypelessTap, TypelessTapPhase, TypelessTapStage, TypelessTapStep, TYPELESS_TAP_HOLD,
@@ -16,7 +16,7 @@ use sayall_core::settings::VoiceInputTool;
 use sayall_core::{AtvvCommand, AtvvVoicePipeline, PipelineOutput, VoiceSessionState};
 use std::collections::VecDeque;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     mpsc::{self, Receiver, Sender},
     Arc, Mutex, MutexGuard, OnceLock,
 };
@@ -155,6 +155,10 @@ const MICROPHONE_EXTEND_INTERVAL: Duration = Duration::from_millis(2500);
 /// 取 8 秒而不是 5 秒：覆盖冷启动后首个音频帧到达较慢的现场，同时仍能在
 /// 用户明显感到“卡住”之前释放键盘。正常会话的首帧在 1 秒内到达。
 const VOICE_AUDIO_STALL_TIMEOUT: Duration = Duration::from_secs(8);
+/// 第一支遥控器发出 MIC_OPEN 后，v等待它真正 STREAM_START 的上限。
+/// v若在这个窗口内没有进入语音流（v例如按住后马上松开或包丢失），v释放语音独占，
+/// v避免另一支遥控器此后一直被挡在门外。
+const VOICE_OPEN_CLAIM_TIMEOUT: Duration = Duration::from_secs(3);
 /// 本次按下将走的注入路径（与下方 `chord_press` 分支条件严格同源；供日志与单测，
 /// 避免日志判据与分支判据各写一遍后漂移）。
 fn press_path(has_hotkey: bool) -> &'static str {
@@ -243,6 +247,44 @@ static BROKER_ALT_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// 设备级虚拟键盘当前是否由语音会话持有（卡键观测据此区分"语音长按"与"残留按键"）。
 static VOICE_VIRTUAL_HOLD_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// 同一台电脑同时服务两支遥控器时，每个 BLE worker 有独立 lane。
+/// lane 用于协调跨 worker 的进程级副作用（按键门控、F5 抑制、语音独占）；
+/// 连接、ATVV 管线、按键映射和电量状态分别归各自 worker / engine 所有。
+pub(crate) const BLE_LANE_XIAOMI: u8 = 0;
+pub(crate) const BLE_LANE_CHROMECAST: u8 = 1;
+thread_local! {
+    static CURRENT_BLE_LANE: std::cell::Cell<u8> = const { std::cell::Cell::new(BLE_LANE_XIAOMI) };
+}
+fn current_ble_lane() -> u8 {
+    CURRENT_BLE_LANE.with(|lane| lane.get())
+}
+fn lane_index(lane: u8) -> usize {
+    usize::from(lane == BLE_LANE_CHROMECAST)
+}
+static LANE_REMOTE_CONNECTED_MASK: AtomicU8 = AtomicU8::new(0);
+static LANE_LINK_GUARD_ACTIVE_MASK: AtomicU8 = AtomicU8::new(0);
+/// 0 = 无人占用语音；1 = 小米 lane；2 = Chromecast lane。只在 STREAM_START 时抢占，
+/// 持有者正常 STOP / 中止 / 断连时释放。副遥控器此期间的 STREAM_START 与音频被丢弃。
+static VOICE_LANE_OWNER: AtomicU8 = AtomicU8::new(0);
+fn voice_lane_owns_current() -> bool {
+    VOICE_LANE_OWNER.load(Ordering::SeqCst) == current_ble_lane() + 1
+}
+fn claim_voice_lane() -> bool {
+    let me = current_ble_lane() + 1;
+    match VOICE_LANE_OWNER.compare_exchange(0, me, Ordering::SeqCst, Ordering::SeqCst) {
+        Ok(_) => true,
+        Err(owner) => owner == me,
+    }
+}
+fn release_voice_lane_if_owned() {
+    let me = current_ble_lane() + 1;
+    let _ = VOICE_LANE_OWNER.compare_exchange(me, 0, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+fn voice_claim_expired(claim_deadline: Option<Instant>, now: Instant) -> bool {
+    claim_deadline.is_some_and(|deadline| deadline <= now)
+}
 
 /// 卡键观测用：语音会话是否正持有设备级虚拟键盘（Alt 或服务和弦）。
 pub(crate) fn voice_virtual_hold_active() -> bool {
@@ -750,7 +792,7 @@ pub struct BleRuntime {
 }
 
 impl BleRuntime {
-    pub fn new(
+    pub(crate) fn new_for_lane(
         audio: Arc<AudioRuntime>,
         usage: Arc<UsageCounters>,
         send_input: Arc<SendInputRuntime>,
@@ -759,17 +801,25 @@ impl BleRuntime {
         gain_db: Arc<Mutex<f32>>,
         transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
         virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
+        lane: u8,
     ) -> Self {
         // 进程启动先清「正在用的遥控器」：地址只在会话真的建立后才有意义，
         // 上一轮的残留会把 Raw Input 绑定与助手选宿主的过滤条件带偏（2026-10-13）。
-        crate::remote_target::set(None);
+        if lane == BLE_LANE_XIAOMI {
+            crate::remote_target::set(None);
+        }
         let (sender, receiver) = mpsc::channel();
         let state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
         let worker_state = Arc::clone(&state);
         let worker_sender = sender.clone();
         let worker_capture = Arc::clone(&transcript_capture);
+        let thread_name = if lane == BLE_LANE_XIAOMI {
+            "sayall-ble"
+        } else {
+            "sayall-ble-chromecast"
+        };
         let worker = thread::Builder::new()
-            .name("sayall-ble".to_owned())
+            .name(thread_name.to_owned())
             .spawn(move || {
                 worker_loop(
                     receiver,
@@ -783,6 +833,7 @@ impl BleRuntime {
                     gain_db,
                     worker_capture,
                     virtual_hid,
+                    lane,
                 )
             });
 
@@ -1026,7 +1077,9 @@ fn worker_loop(
     gain_db: Arc<Mutex<f32>>,
     transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
     virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
+    lane: u8,
 ) {
+    CURRENT_BLE_LANE.with(|current| current.set(lane));
     // 进程级资源基线（2026-09-16）：与后续 episode_start / system_resume 对比，
     // 区分"资源由本进程累积"与"进程一启动系统即已被占满"。
     gatt_note(crate::resource_probe::resource_probe_note(
@@ -1044,6 +1097,8 @@ fn worker_loop(
     let mut session: Option<BleSession> = None;
     let mut pipeline = AtvvVoicePipeline::default();
     let mut active_voice_samples = 0_u64;
+    // 抢到语音独占后等待真正 STREAM_START 的本地期限（只在 MIC_OPEN 已到、流未到期间存在）。
+    let mut voice_claim_deadline: Option<Instant> = None;
     // 本轮语音会话的音频电平（2026-10-27）：会话结束时落一行 `voice_level`。
     let mut voice_level = VoiceLevelMeter::default();
     // 音频完整度判定的会话起点（2026-10-24）：只在 StreamStarted → StreamStopped
@@ -1097,7 +1152,10 @@ fn worker_loop(
                 nearest_deadline(capabilities_deadline, reconnect_deadline),
                 nearest_deadline(extend_deadline, voice_stall_deadline),
             ),
-            nearest_deadline(typeless_tap.next_deadline(), enrichment_deadline),
+            nearest_deadline(
+                nearest_deadline(typeless_tap.next_deadline(), enrichment_deadline),
+                voice_claim_deadline,
+            ),
         );
         let message = match deadline {
             Some(deadline) => {
@@ -1105,6 +1163,16 @@ fn worker_loop(
                     Ok(message) => message,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let now = Instant::now();
+                        if voice_claim_expired(voice_claim_deadline, now) {
+                            voice_claim_deadline = None;
+                            if pipeline.state() == VoiceSessionState::Idle {
+                                release_voice_lane_if_owned();
+                                gatt_note(
+                                    "voice_arbiter action=release_claim reason=stream_start_timeout"
+                                        .to_owned(),
+                                );
+                            }
+                        }
                         if typeless_tap
                             .next_deadline()
                             .is_some_and(|deadline| deadline <= now)
@@ -1383,9 +1451,6 @@ fn worker_loop(
                             ));
                         }
                     }
-                    reconnect_deadline = None;
-                    capabilities_deadline = None;
-                    backoff.reset();
                 }
                 preferred_device_id = Some(device_id.clone());
                 system_suspended = false;
@@ -1569,7 +1634,37 @@ fn worker_loop(
                 bytes,
             } => {
                 if message_generation == connection_generation {
-                    let was_streaming = pipeline.state() == VoiceSessionState::Streaming;
+                    let my_voice_lane = current_ble_lane() + 1;
+                    let owner = VOICE_LANE_OWNER.load(Ordering::SeqCst);
+                    if bytes.first() == Some(&0x08) {
+                        // 另一支已占用语音时，副遥控器的 MIC_OPEN 不得改写统计、请求麦克风或打开全局开关。
+                        if !claim_voice_lane() {
+                            gatt_note(format!(
+                                "voice_arbiter action=ignore_secondary lane={} owner={} note=first_voice_wins",
+                                current_ble_lane(), owner
+                            ));
+                            continue;
+                        }
+                        if pipeline.state() == VoiceSessionState::Idle {
+                            voice_claim_deadline = Some(Instant::now() + VOICE_OPEN_CLAIM_TIMEOUT);
+                        }
+                    } else if is_stream_start(&bytes) {
+                        if !claim_voice_lane() {
+                            gatt_note(format!(
+                                "voice_arbiter action=ignore_secondary lane={} owner={} note=first_voice_wins",
+                                current_ble_lane(), owner
+                            ));
+                            continue;
+                        }
+                        voice_claim_deadline = None;
+                    } else if owner != 0 && owner != my_voice_lane {
+                        continue;
+                    }
+                    if bytes.first() != Some(&0x08) {
+                        voice_claim_deadline = None;
+                    }
+                    let voice_state_before = pipeline.state();
+                    let was_streaming = voice_state_before == VoiceSessionState::Streaming;
                     // 会话号要在处理 STOP 之前取：收尾会把它清掉。
                     let level_session = pipeline
                         .session_id()
@@ -1601,6 +1696,9 @@ fn worker_loop(
                     // 正常收尾（StreamStopped 等）：本轮电平在此落盘。
                     if was_streaming && pipeline.state() != VoiceSessionState::Streaming {
                         voice_level.log_and_reset(&level_session, "stopped");
+                    }
+                    if pipeline.state() == VoiceSessionState::Idle && bytes.first() != Some(&0x08) {
+                        release_voice_lane_if_owned();
                     }
                     let phase = lock(&state).phase;
                     if phase != ConnectionPhase::AwaitingCapabilities {
@@ -1650,7 +1748,8 @@ fn worker_loop(
                 connection_generation: message_generation,
                 bytes,
             } => {
-                if message_generation == connection_generation {
+                if message_generation == connection_generation && voice_lane_owns_current() {
+                    let voice_state_before = pipeline.state();
                     handle_audio(
                         &mut session,
                         &mut pipeline,
@@ -1669,6 +1768,11 @@ fn worker_loop(
                         &transcript_capture,
                         &mut voice_level,
                     );
+                    if voice_state_before != VoiceSessionState::Idle
+                        && pipeline.state() == VoiceSessionState::Idle
+                    {
+                        release_voice_lane_if_owned();
+                    }
                 }
             }
             WorkerMessage::ConnectionChanged {
@@ -1909,6 +2013,7 @@ fn worker_loop(
                 let _ = audio.interrupt_session();
                 let _ = close_session(&mut session);
                 pipeline.interrupt();
+                release_voice_lane_if_owned();
                 // 回执放在清理之后：退出路径据此确认 `ble_session_cleanup` 已落盘。
                 if let Some(ack) = ack {
                     let _ = ack.send(());
@@ -1954,8 +2059,24 @@ fn gate_remote_connected(phase: ConnectionPhase) -> bool {
 /// 遥控器原生 F5、但 ATVV 会话尚未就绪的短暂建链窗口；稳定在线后继续由
 /// GATT 0x04 前置信号精确武装，失败/挂起/主动断开时不占用实体键盘 F5。
 fn apply_input_connection_phase(phase: ConnectionPhase) {
-    crate::key_gate::set_remote_connected(gate_remote_connected(phase));
-    crate::key_suppressor::set_link_guard_active(voice_link_guard_active(phase));
+    let slot = lane_index(current_ble_lane());
+    let bit = 1u8 << slot;
+    if gate_remote_connected(phase) {
+        LANE_REMOTE_CONNECTED_MASK.fetch_or(bit, Ordering::SeqCst);
+    } else {
+        LANE_REMOTE_CONNECTED_MASK.fetch_and(!bit, Ordering::SeqCst);
+    }
+    if voice_link_guard_active(phase) {
+        LANE_LINK_GUARD_ACTIVE_MASK.fetch_or(bit, Ordering::SeqCst);
+    } else {
+        LANE_LINK_GUARD_ACTIVE_MASK.fetch_and(!bit, Ordering::SeqCst);
+    }
+    // 位掩码更新与汇总都是单条原子操作，避免两条链路同时切换时
+    // 互相看到对方的旧相位而把门控短暂关掉。
+    let any_connected = LANE_REMOTE_CONNECTED_MASK.load(Ordering::SeqCst) != 0;
+    let any_guard = LANE_LINK_GUARD_ACTIVE_MASK.load(Ordering::SeqCst) != 0;
+    crate::key_gate::set_remote_connected(any_connected);
+    crate::key_suppressor::set_link_guard_active(any_guard);
 }
 
 fn voice_link_guard_active(phase: ConnectionPhase) -> bool {
@@ -2911,6 +3032,7 @@ fn invalidate_connection(
     }
     pipeline.interrupt();
     *pipeline = AtvvVoicePipeline::default();
+    release_voice_lane_if_owned();
     if cleanup_errors.is_empty() {
         Ok(())
     } else {
@@ -3644,7 +3766,7 @@ fn handle_control(
     extend_deadline: &mut Option<Instant>,
     last_voice_audio_at: &mut Option<Instant>,
     voice_stream_started_at: &mut Option<Instant>,
-    sender: &Sender<WorkerMessage>,
+    _sender: &Sender<WorkerMessage>,
     voice_session_epoch: &Arc<AtomicU64>,
     transcript_capture: &crate::transcript_capture::TranscriptCaptureRuntime,
     transcript_pending_started: &mut bool,
@@ -3705,8 +3827,10 @@ fn handle_control(
             // 两台同型号遥控器同时在线时，Raw Input 绑定与增强捕获助手都靠它消歧；
             // 发布在 Ready 而不是连接握手更早的时刻——此时的地址确实已经在用。
             if let Some(session) = session.as_ref() {
-                crate::remote_target::set(Some(session.address));
-                crate::button_mapping::note_session_active(true);
+                if current_ble_lane() == BLE_LANE_XIAOMI {
+                    crate::remote_target::set(Some(session.address));
+                }
+                crate::button_mapping::note_session_active_for_lane(current_ble_lane(), true);
                 session.log_connection_parameters("ready");
                 // §5.4 绑定证据：主路径的 Uncached UUID 查询可能被 Windows
                 // 以 PnP 服务缓存直接应答（不上线路由）。这里用一个独立
@@ -4311,6 +4435,7 @@ fn abort_voice_session(
     }
     let _ = audio.interrupt_session();
     pipeline.interrupt();
+    release_voice_lane_if_owned();
     *active_voice_samples = 0;
     let mut snapshot = lock(state);
     snapshot.phase = if snapshot.capabilities.is_some() {
@@ -4328,7 +4453,10 @@ fn abort_voice_session(
 /// 释放失败会记录在 SendInput 快照的 last_error 中，由诊断摘要呈现。
 /// 同时解除语音键 F5 抑制器的会话武装（覆盖停止/中止/断连/退出全部路径）。
 fn release_voice_hold_hotkey(send_input: &SendInputRuntime, held_hotkey: &mut Option<KeyChord>) {
-    crate::key_suppressor::set_session_active(false);
+    // 只有语音归属 lane 才能解除全局 F5 会话武装；副遥控器断连不能打断正在说话的主遥控器。
+    if voice_lane_owns_current() {
+        crate::key_suppressor::set_session_active(false);
+    }
     if let Some(chord) = held_hotkey.take() {
         // 功能点日志：释放结果（与 chord_press 成对，粘键排查的另一半）。
         let result = send_input.release(&chord);
@@ -4487,7 +4615,9 @@ impl PendingBleConnection {
 
     fn finish(mut self, name: String, model: RemoteModel) -> BleSession {
         self.release_diagnostic_link_observer("success");
-        set_active_remote_address(self.address, self.connection_generation);
+        if current_ble_lane() == BLE_LANE_XIAOMI {
+            set_active_remote_address(self.address, self.connection_generation);
+        }
         BleSession {
             connection_generation: self.connection_generation,
             battery_monitor: None,
@@ -4959,6 +5089,11 @@ impl BleSession {
             snapshot.remote_token = Some(crate::device_token(device_id));
             snapshot.last_error = None;
         }
+        // 型号落定：让 Raw Input 只绑定这台遥控器的 HID 接口（多遥控器同时
+        // 在线时避免混合厂商被判歧义而无法启动监听）。
+        #[cfg(windows)]
+        crate::raw_input_windows::set_active_profile(crate::hid_profile_for_model(model));
+
         // 一次枚举取回 transmit/audio/control 三个特征（2026-12-13 现场：逐 UUID
         // 的 Uncached 查询每次约 145ms，三次串起来把「见到广告 → 可用」拖到 2.8 秒）。
         // 探测语义不变：枚举本身走 Uncached，仍是对 ATT 可达性的真实验证。
@@ -5148,6 +5283,9 @@ impl BleSession {
                 Some(model) => {
                     self.model = model;
                     lock(state).remote_model = model;
+                    // 补读到的型号同样要落定 Raw Input 绑定型号（多遥控器并存时锁定接口）。
+                    #[cfg(windows)]
+                    crate::raw_input_windows::set_active_profile(crate::hid_profile_for_model(model));
                     gatt_note(format!(
                         "ble_model phase=completed terminal_result=passed source=gatt_2a24 model={model:?} connection_generation={generation}"
                     ));
@@ -5302,7 +5440,7 @@ impl BleSession {
         if !self.cleanup_started {
             self.cleanup_started = true;
             // 断开/切换：旧遥控器的迟到按键不得再触发映射动作。
-            crate::button_mapping::note_session_active(false);
+            crate::button_mapping::note_session_active_for_lane(current_ble_lane(), false);
             self.battery_monitor.take();
             let mut best_effort_failures = 0u32;
             let link_status = self.device.ConnectionStatus().ok();
@@ -5483,7 +5621,9 @@ fn hex_value(value: u8) -> Option<u8> {
 impl Drop for BleSession {
     fn drop(&mut self) {
         let _ = self.close();
-        clear_active_remote_address(self.connection_generation);
+        if current_ble_lane() == BLE_LANE_XIAOMI {
+            clear_active_remote_address(self.connection_generation);
+        }
     }
 }
 
@@ -7701,5 +7841,72 @@ mod tests {
         let not_connected =
             connection_params_context_token(ConnectionParametersObservation::NotConnected);
         assert_eq!(not_connected, "params_status=not_connected");
+    }
+
+    #[test]
+    fn voice_claim_is_first_press_wins_and_only_owner_can_release() {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        let _guard = SERIAL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        VOICE_LANE_OWNER.store(0, Ordering::SeqCst);
+
+        CURRENT_BLE_LANE.with(|lane| lane.set(BLE_LANE_XIAOMI));
+        assert!(claim_voice_lane(), "first voice press must win");
+        assert!(voice_lane_owns_current());
+
+        CURRENT_BLE_LANE.with(|lane| lane.set(BLE_LANE_CHROMECAST));
+        assert!(
+            !claim_voice_lane(),
+            "the second remote must be ignored while the first owns voice"
+        );
+        assert!(!voice_lane_owns_current());
+        release_voice_lane_if_owned();
+        assert_eq!(
+            VOICE_LANE_OWNER.load(Ordering::SeqCst),
+            BLE_LANE_XIAOMI + 1,
+            "a non-owner disconnect must not release the active voice lane"
+        );
+
+        CURRENT_BLE_LANE.with(|lane| lane.set(BLE_LANE_XIAOMI));
+        assert!(
+            claim_voice_lane(),
+            "the same owner may re-enter its own lane"
+        );
+        release_voice_lane_if_owned();
+        assert_eq!(VOICE_LANE_OWNER.load(Ordering::SeqCst), 0);
+
+        CURRENT_BLE_LANE.with(|lane| lane.set(BLE_LANE_CHROMECAST));
+        assert!(
+            claim_voice_lane(),
+            "the other remote becomes eligible after the owner releases"
+        );
+        release_voice_lane_if_owned();
+        assert_eq!(VOICE_LANE_OWNER.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn remote_connected_and_link_guard_masks_aggregate_lanes() {
+        LANE_REMOTE_CONNECTED_MASK.store(0, Ordering::SeqCst);
+        LANE_LINK_GUARD_ACTIVE_MASK.store(0, Ordering::SeqCst);
+        let xiaomi = 1_u8 << BLE_LANE_XIAOMI;
+        let chromecast = 1_u8 << BLE_LANE_CHROMECAST;
+
+        LANE_REMOTE_CONNECTED_MASK.fetch_or(xiaomi, Ordering::SeqCst);
+        assert_ne!(LANE_REMOTE_CONNECTED_MASK.load(Ordering::SeqCst), 0);
+        LANE_REMOTE_CONNECTED_MASK.fetch_or(chromecast, Ordering::SeqCst);
+        LANE_REMOTE_CONNECTED_MASK.fetch_and(!xiaomi, Ordering::SeqCst);
+        assert_ne!(
+            LANE_REMOTE_CONNECTED_MASK.load(Ordering::SeqCst),
+            0,
+            "disconnecting one remote must not make the other look disconnected"
+        );
+        LANE_REMOTE_CONNECTED_MASK.fetch_and(!chromecast, Ordering::SeqCst);
+        assert_eq!(LANE_REMOTE_CONNECTED_MASK.load(Ordering::SeqCst), 0);
+
+        LANE_LINK_GUARD_ACTIVE_MASK.fetch_or(chromecast, Ordering::SeqCst);
+        assert_ne!(LANE_LINK_GUARD_ACTIVE_MASK.load(Ordering::SeqCst), 0);
+        LANE_LINK_GUARD_ACTIVE_MASK.fetch_and(!chromecast, Ordering::SeqCst);
+        assert_eq!(LANE_LINK_GUARD_ACTIVE_MASK.load(Ordering::SeqCst), 0);
     }
 }

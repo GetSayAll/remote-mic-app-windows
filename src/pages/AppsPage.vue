@@ -7,6 +7,7 @@ import {
   buttonTriggerLabel,
   activateAppForLearning,
   getApplicationIcon,
+  buttonProfileForRuntime,
   getButtonMappings,
   getCombinedActions,
   learnScrollRegion,
@@ -251,7 +252,7 @@ async function load(): Promise<void> {
   loadError.value = null;
   try {
     const [saved, presets, macros] = await Promise.all([
-      getButtonMappings(),
+      getButtonMappings(buttonProfileForRuntime(props.runtime)),
       listPresetApps().catch(() => [] as PresetAppInfo[]),
       getCombinedActions()
         .then((document) => document.definitions)
@@ -292,7 +293,10 @@ async function persist(next: ButtonMappings): Promise<boolean> {
   if (saving.value) return false;
   saving.value = true;
   try {
-    mappings.value = await saveButtonMappings(mappingPayload(next));
+    mappings.value = await saveButtonMappings(
+      buttonProfileForRuntime(props.runtime),
+      mappingPayload(next),
+    );
     void loadIcons();
     void resolvePresetIds(mappings.value.applications ?? []);
     return true;

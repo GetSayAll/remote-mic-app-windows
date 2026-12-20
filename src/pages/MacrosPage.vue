@@ -30,6 +30,7 @@ import {
   cancelMacro,
   deleteMacro,
   exportCombinedActions,
+  buttonProfileForRuntime,
   getButtonMappings,
   getCombinedActions,
   getMacroRunStatus,
@@ -79,7 +80,7 @@ import {
   type ShortcutCaptureEdge,
 } from "../lib/bridge";
 
-defineProps<{ runtime: RuntimeSnapshot | null }>();
+const props = defineProps<{ runtime: RuntimeSnapshot | null }>();
 const emit = defineEmits<{ navigate: [request: string | import("../navigation").NavigationRequest] }>();
 
 /** 向导三步（对齐 Mac：基本设置 → 编排步骤 → 测试与保存）。 */
@@ -905,13 +906,16 @@ async function selectApp(app: CustomAppPick): Promise<void> {
   appPickerSaving.value = true;
   appPickerError.value = null;
   try {
-    const mappings = await getButtonMappings();
+    const mappings = await getButtonMappings(buttonProfileForRuntime(props.runtime));
     const key = app.path.toLowerCase();
     const applications = [...(mappings.applications ?? [])];
     if (!applications.some((candidate) => candidate.path.toLowerCase() === key)) {
       applications.push({ name: app.name, path: app.path });
     }
-    const saved = await saveButtonMappings({ ...mappings, applications });
+    const saved = await saveButtonMappings(buttonProfileForRuntime(props.runtime), {
+      ...mappings,
+      applications,
+    });
     customApps.value = (saved.applications ?? []).map((app) => ({
       id: app.path,
       name: app.name,
@@ -1083,7 +1087,7 @@ function applyFocusMappings(mappings: ButtonMappings): void {
 
 async function refreshFocusProfiles(): Promise<void> {
   try {
-    applyFocusMappings(await getButtonMappings());
+    applyFocusMappings(await getButtonMappings(buttonProfileForRuntime(props.runtime)));
   } catch {
     // 读取失败：状态显示为"未知"，不阻断页面其余功能。
   }
@@ -1291,7 +1295,7 @@ onMounted(async () => {
     presetApps.value = [];
   }
   try {
-    const mappings = await getButtonMappings();
+    const mappings = await getButtonMappings(buttonProfileForRuntime(props.runtime));
     customApps.value = (mappings.applications ?? []).map((app) => ({
       id: app.path,
       name: app.name,

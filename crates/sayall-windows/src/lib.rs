@@ -259,6 +259,8 @@ pub fn device_token(raw: &str) -> String {
 pub enum RemoteModel {
     Rc001,
     Rc003,
+    /// Chromecast Remote（Google 参考设计，ATVV v1.0 + 16 kHz + BLE HID 按键）。
+    Chromecast,
     #[default]
     Unknown,
 }
@@ -271,6 +273,7 @@ impl RemoteModel {
         match self {
             Self::Rc001 => "rc001",
             Self::Rc003 => "rc003",
+            Self::Chromecast => "chromecast",
             Self::Unknown => "unknown",
         }
     }
@@ -666,6 +669,16 @@ pub struct WindowsPlatform {
     key_gate: Arc<key_gate::KeyGate>,
     #[cfg(windows)]
     runtime: Arc<ble::BleRuntime>,
+    /// Chromecast Remote 独立 BLE worker：v与小米主运行时同时在线，v共享音频与注入器，
+    /// v但各自保有连接、ATVV 管线、语音独占仲裁与电量状态。
+    #[cfg(windows)]
+    chromecast_runtime: Arc<ble::BleRuntime>,
+    /// Chromecast 独立按键映射引擎：v普通按键始终可用，v使用 Chromecast 档案。
+    #[cfg(windows)]
+    chromecast_button_mapping: Arc<ButtonMappingRuntime>,
+    /// 最近一次连接/恢复的遥控器决定界面快照与映射 API 的焦点；v不改变两个 worker 的存活。
+    #[cfg(windows)]
+    focused_is_chromecast: Arc<AtomicBool>,
     /// 「语音优先」：遥控器在线期间把 BLE HID 键鼠常驻在 15 ms（2026-11-24）。
     #[cfg(windows)]
     voice_priority: Arc<voice_priority::VoicePriorityRuntime>,
@@ -761,6 +774,17 @@ fn log_phone_service_installer_status() {
     }
 }
 
+#[cfg(windows)]
+fn is_chromecast_remote_id(device_id: &str) -> bool {
+    let token = device_token(device_id);
+    scan_paired_remotes().is_ok_and(|remotes| {
+        remotes.iter().any(|remote| {
+            remote.model == RemoteModel::Chromecast
+                && (remote.token == token || remote.id.eq_ignore_ascii_case(device_id))
+        })
+    })
+}
+
 impl Default for WindowsPlatform {
     fn default() -> Self {
         let usage = Arc::new(UsageCounters::default());
@@ -798,6 +822,12 @@ impl Default for WindowsPlatform {
             );
             let macro_runtime = Arc::new(macro_runtime::MacroRuntime::new(macro_source));
             let button_mapping = Arc::new(ButtonMappingRuntime::new(
+                Arc::clone(&injector),
+                Arc::clone(&usage),
+                Arc::clone(&raw_input_snapshot),
+                Arc::clone(&macro_runtime),
+            ));
+            let chromecast_button_mapping = Arc::new(ButtonMappingRuntime::new_auxiliary(
                 injector,
                 Arc::clone(&usage),
                 Arc::clone(&raw_input_snapshot),
@@ -826,7 +856,18 @@ impl Default for WindowsPlatform {
             // 注入路径自动维持现状（SendInput）。
             let _ = service_inject::ServiceInjectHost::shared();
             log_phone_service_installer_status();
-            let runtime = Arc::new(ble::BleRuntime::new(
+            let runtime = Arc::new(ble::BleRuntime::new_for_lane(
+                Arc::clone(&audio),
+                Arc::clone(&usage),
+                Arc::clone(&send_input),
+                Arc::clone(&voice_hold_hotkey),
+                Arc::clone(&voice_input_tool),
+                Arc::clone(&gain_db),
+                Arc::clone(&transcript_capture),
+                virtual_hid.clone(),
+                ble::BLE_LANE_XIAOMI,
+            ));
+            let chromecast_runtime = Arc::new(ble::BleRuntime::new_for_lane(
                 Arc::clone(&audio),
                 Arc::clone(&usage),
                 Arc::clone(&send_input),
@@ -835,14 +876,17 @@ impl Default for WindowsPlatform {
                 Arc::clone(&gain_db),
                 Arc::clone(&transcript_capture),
                 virtual_hid,
+                ble::BLE_LANE_CHROMECAST,
             ));
-            let voice_priority = Arc::new(voice_priority::VoicePriorityRuntime::new(
+            let voice_priority = Arc::new(voice_priority::VoicePriorityRuntime::new_dual(
                 runtime.state_handle(),
+                chromecast_runtime.state_handle(),
             ));
             let raw_input = Arc::new(raw_input_windows::RawInputRuntime::new(
                 Arc::clone(&raw_input_snapshot),
                 button_mapping.sender(),
             ));
+            raw_input.set_auxiliary_engine(chromecast_button_mapping.sender());
             // 「三键默认开启」（2026-12-05）：安装授权即开启（默认 true）。
             let three_key_capture_enabled = Arc::new(AtomicBool::new(true));
             // RC003 三键 ETW 管线（Phase 2，开发/验证门禁 SAYALL_RC003_ETW=1；
@@ -899,15 +943,19 @@ impl Default for WindowsPlatform {
             }
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
+            let wake_chromecast_runtime = Arc::clone(&chromecast_runtime);
             key_suppressor::set_remote_hid_activity_notify(Box::new(move || {
                 wake_runtime.wake_reconnect();
+                wake_chromecast_runtime.wake_reconnect();
             }));
             // 遥控器 HID 接口重新出现接线（PnP `GIDC_ARRIVAL` → 立即重连）。
             // 与上面按键触发同源同理，但更早：设备一上线就重试，不必等
             // 用户先按一下，也不必等退避到期。
             let arrived_runtime = Arc::clone(&runtime);
+            let arrived_chromecast_runtime = Arc::clone(&chromecast_runtime);
             raw_input_windows::set_device_arrived_notify(Box::new(move || {
                 arrived_runtime.notify_remote_device_arrived();
+                arrived_chromecast_runtime.notify_remote_device_arrived();
             }));
             Self {
                 usage,
@@ -921,6 +969,9 @@ impl Default for WindowsPlatform {
                 voice_key_suppressor,
                 key_gate,
                 runtime,
+                chromecast_runtime,
+                chromecast_button_mapping,
+                focused_is_chromecast: Arc::new(AtomicBool::new(false)),
                 voice_priority,
                 audio,
                 raw_input,
@@ -1033,7 +1084,11 @@ impl WindowsPlatform {
             ));
         }
         let ble_timeout = timeout.saturating_sub(restore_started.elapsed());
-        self.runtime.shutdown_blocking(ble_timeout)
+        // 两条 lane 各自有界关闭，v各给一半预算；v空闲链路立即返回，v不会占满预算。
+        let lane_budget = ble_timeout / 2;
+        let primary_result = self.runtime.shutdown_blocking(lane_budget);
+        let chromecast_result = self.chromecast_runtime.shutdown_blocking(lane_budget);
+        primary_result.and(chromecast_result)
     }
 
     #[cfg(not(windows))]
@@ -1050,7 +1105,11 @@ impl WindowsPlatform {
     /// 才能保证不把按住的 Alt 留在系统键态。无活动会话时立即返回 true。
     #[cfg(windows)]
     pub fn release_app_switcher_for_exit(&self, timeout: std::time::Duration) -> bool {
-        self.button_mapping.release_app_switcher_for_exit(timeout)
+        let primary = self.button_mapping.release_app_switcher_for_exit(timeout);
+        let chromecast = self
+            .chromecast_button_mapping
+            .release_app_switcher_for_exit(timeout);
+        primary && chromecast
     }
 
     #[cfg(not(windows))]
@@ -1303,15 +1362,32 @@ impl WindowsPlatform {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             *mirror = profiles;
         }
-        self.button_mapping
-            .set_active_model(self.connection_snapshot().remote_model);
-        self.button_mapping.set_mappings(mappings);
+        let active_model = self.connection_snapshot().remote_model;
+        let mapping = self.focused_mapping();
+        mapping.set_active_model(active_model);
+        mapping.set_mappings(mappings);
+    }
+
+    /// 启动恢复：v按型号写入对应按键引擎，v不依赖/不改变当前连接焦点。
+    #[cfg(windows)]
+    pub fn set_button_mappings_for_model(
+        &self,
+        model: RemoteModel,
+        mappings: send_input::ButtonMappings,
+    ) {
+        let mapping = if model == RemoteModel::Chromecast {
+            &self.chromecast_button_mapping
+        } else {
+            &self.button_mapping
+        };
+        mapping.set_active_model(model);
+        mapping.set_mappings(mappings);
     }
 
     /// 安装/清除键位方案覆盖层（私有组件经公开宿主调用）。
     #[cfg(windows)]
     pub fn set_button_profile_overlay(&self, overlay: Option<send_input::ButtonMappings>) {
-        self.button_mapping.set_profile_overlay(overlay);
+        self.focused_mapping().set_profile_overlay(overlay);
     }
 
     /// 同步组合动作库快照（Tauri 层在加载/保存后调用；引擎与执行器共用）。
@@ -1377,17 +1453,21 @@ impl WindowsPlatform {
     }
 
     pub fn button_mappings(&self) -> send_input::ButtonMappings {
-        self.button_mapping.mappings()
+        self.focused_mapping().mappings()
     }
 
     pub fn button_mapping_snapshot(&self) -> ButtonMappingSnapshot {
-        self.button_mapping.snapshot()
+        self.focused_mapping().snapshot()
     }
 
     /// 按键引擎句柄：键位方案私有组件用它安装/清除覆盖层。
     #[cfg(windows)]
     pub fn button_mapping_runtime(&self) -> Arc<ButtonMappingRuntime> {
-        Arc::clone(&self.button_mapping)
+        Arc::clone(if self.focused_is_chromecast.load(Ordering::SeqCst) {
+            &self.chromecast_button_mapping
+        } else {
+            &self.button_mapping
+        })
     }
 
     /// 手机遥控用的音频渲染运行时：同一套，不是拷贝。
@@ -1419,28 +1499,28 @@ impl WindowsPlatform {
 
     /// UI「测试」按钮：聚焦当前前台应用输入框（异步受理，结果在快照的 `last_focus`）。
     pub fn test_focus_input(&self) -> Result<(), PlatformError> {
-        self.button_mapping
+        self.focused_mapping()
             .focus_frontmost_now()
             .map_err(PlatformError::SendInput)
     }
 
     /// UI「测试打开与聚焦」：打开/激活目标并按档案聚焦。
     pub fn test_app_focus(&self, target: &str) -> Result<(), PlatformError> {
-        self.button_mapping
+        self.focused_mapping()
             .launch_app_and_focus_now(target)
             .map_err(PlatformError::SendInput)
     }
 
     /// UI「开始学习输入框」：阻塞至多 3 秒捕获当前系统焦点对应的可编辑目标。
     pub fn learn_focus_target(&self) -> Result<focus::RecordedFocusTarget, PlatformError> {
-        self.button_mapping
+        self.focused_mapping()
             .learn_focus_target()
             .map_err(PlatformError::SendInput)
     }
 
     /// UI「记录点击位置」：读取物理光标并要求其落在目标应用窗口内。
     pub fn learn_focus_point(&self, target: &str) -> Result<focus::RecordedPoint, PlatformError> {
-        self.button_mapping
+        self.focused_mapping()
             .learn_focus_point(target)
             .map_err(PlatformError::SendInput)
     }
@@ -1484,17 +1564,24 @@ impl WindowsPlatform {
 
     /// 订阅语义按键边沿（画布高亮数据源）。
     pub fn subscribe_button_edges(&self, callback: button_mapping::ButtonEdgeCallback) {
-        self.button_mapping.subscribe_button_edges(callback);
+        self.button_mapping
+            .subscribe_button_edges(Arc::clone(&callback));
+        self.chromecast_button_mapping
+            .subscribe_button_edges(callback);
     }
 
     /// 订阅已触发手势（单击/双击/长按反馈）。
     pub fn subscribe_button_gestures(&self, callback: button_mapping::ButtonGestureCallback) {
-        self.button_mapping.subscribe_button_gestures(callback);
+        self.button_mapping
+            .subscribe_button_gestures(Arc::clone(&callback));
+        self.chromecast_button_mapping
+            .subscribe_button_gestures(callback);
     }
 
     /// 向导第⑥步：按键映射临时暂挂（只观察、不注入；内存态、不改用户配置）。
     pub fn set_mapping_suspension(&self, suspended: bool) {
         self.button_mapping.set_suspended(suspended);
+        self.chromecast_button_mapping.set_suspended(suspended);
     }
 
     /// 向导第⑤步前置（探针④）：打开物理键观察窗口（计数语义见 key_gate）。
@@ -1539,12 +1626,78 @@ impl WindowsPlatform {
     pub fn connection_snapshot(&self) -> ConnectionSnapshot {
         #[cfg(windows)]
         {
-            self.runtime.snapshot()
+            self.focused_runtime().snapshot()
         }
 
         #[cfg(not(windows))]
         {
             ConnectionSnapshot::default()
+        }
+    }
+
+    /// 返回当前同时维护的所有遥控器链路快照，并把最近聚焦的那一支放在首位。
+    ///
+    /// 界面只用这个只读视图展示“两支遥控器同时在线”；连接或断开仍按聚焦链路执行。
+    pub fn connection_snapshots(&self) -> Vec<ConnectionSnapshot> {
+        #[cfg(windows)]
+        {
+            if self.focused_is_chromecast.load(Ordering::SeqCst) {
+                vec![self.chromecast_runtime.snapshot(), self.runtime.snapshot()]
+            } else {
+                vec![self.runtime.snapshot(), self.chromecast_runtime.snapshot()]
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            vec![ConnectionSnapshot::default()]
+        }
+    }
+
+    /// 只切换界面与按键配置查看所跟随的已连接遥控器，不重连、不断开任何 BLE 链路。
+    pub fn focus_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+        #[cfg(windows)]
+        {
+            // The connection page can pass a full paired-device id, while the Buttons
+            // page tabs pass the short stable remote token from their snapshots.
+            // Match either form against the live lanes before falling back to a scan.
+            let chromecast = if remote_reference_matches_snapshot(
+                &self.chromecast_runtime.snapshot(),
+                &device_id,
+            ) {
+                true
+            } else if remote_reference_matches_snapshot(&self.runtime.snapshot(), &device_id) {
+                false
+            } else {
+                is_chromecast_remote_id(&device_id)
+            };
+            self.focused_is_chromecast
+                .store(chromecast, Ordering::SeqCst);
+            Ok(self.focused_runtime().snapshot())
+        }
+
+        #[cfg(not(windows))]
+        {
+            let _ = device_id;
+            Err(PlatformError::UnsupportedPlatform)
+        }
+    }
+
+    #[cfg(windows)]
+    fn focused_runtime(&self) -> &ble::BleRuntime {
+        if self.focused_is_chromecast.load(Ordering::SeqCst) {
+            self.chromecast_runtime.as_ref()
+        } else {
+            self.runtime.as_ref()
+        }
+    }
+
+    #[cfg(windows)]
+    fn focused_mapping(&self) -> &ButtonMappingRuntime {
+        if self.focused_is_chromecast.load(Ordering::SeqCst) {
+            self.chromecast_button_mapping.as_ref()
+        } else {
+            self.button_mapping.as_ref()
         }
     }
 
@@ -1557,9 +1710,17 @@ impl WindowsPlatform {
             // 刚点连接而能力协商还没回来的那段时间里，两支遥控器同时在线就又会
             // 歧义失败（现场：`raw_input_listener` 每 10 秒失败一次，向导卡在
             // `remote.listener_not_ready`）。
-            let address = crate::bluetooth_address_from_device_id(&device_id);
-            crate::remote_target::set(address);
-            self.runtime.connect(device_id)
+            let chromecast = is_chromecast_remote_id(&device_id);
+            self.focused_is_chromecast
+                .store(chromecast, Ordering::SeqCst);
+            if chromecast {
+                self.chromecast_runtime.connect(device_id)
+            } else {
+                // RC003 的 D2/ETW 目标仍只由小米主 lane 发布。
+                let address = crate::bluetooth_address_from_device_id(&device_id);
+                crate::remote_target::set(address);
+                self.runtime.connect(device_id)
+            }
         }
 
         #[cfg(not(windows))]
@@ -1572,7 +1733,11 @@ impl WindowsPlatform {
     pub fn disconnect_remote(&self) -> Result<ConnectionSnapshot, PlatformError> {
         #[cfg(windows)]
         {
-            self.runtime.disconnect()
+            if self.focused_is_chromecast.load(Ordering::SeqCst) {
+                self.chromecast_runtime.disconnect()
+            } else {
+                self.runtime.disconnect()
+            }
         }
 
         #[cfg(not(windows))]
@@ -1586,9 +1751,16 @@ impl WindowsPlatform {
         {
             // 启动时按已保存的选择立刻发布（同 `connect_remote` 的理由）：
             // 不等会话 Ready，Raw Input 就能在"两支同型号同时在位"时绑对那一支。
-            let address = crate::bluetooth_address_from_device_id(&device_id);
-            crate::remote_target::set(address);
-            self.runtime.restore(device_id)
+            let chromecast = is_chromecast_remote_id(&device_id);
+            self.focused_is_chromecast
+                .store(chromecast, Ordering::SeqCst);
+            if chromecast {
+                self.chromecast_runtime.restore(device_id)
+            } else {
+                let address = crate::bluetooth_address_from_device_id(&device_id);
+                crate::remote_target::set(address);
+                self.runtime.restore(device_id)
+            }
         }
 
         #[cfg(not(windows))]
@@ -1689,6 +1861,16 @@ impl WindowsPlatform {
         }
     }
 
+    /// 切换"当前遥控器"型号：Raw Input 重新绑定为这台遥控器的 HID 接口。
+    ///
+    /// 用于按键页 tab 切换（语音与按键都跟随当前遥控器）；BLE 连接确定型号时
+    /// 也会调用同一底层函数。
+    pub fn set_active_remote_model(&self, model: RemoteModel) {
+        // 并发双遥控器由 raw_input 自己按每条 HID 路径的厂商路由，v不能再把监听器
+        // 缩窄成单一厂商；保留入口兼容 Tauri 调用与既有测试。
+        let _ = model;
+    }
+
     pub fn stop_raw_input(&self) -> Result<RawInputSnapshot, PlatformError> {
         #[cfg(windows)]
         {
@@ -1730,6 +1912,18 @@ impl WindowsPlatform {
     }
 }
 
+#[cfg(windows)]
+fn remote_reference_matches_snapshot(snapshot: &ConnectionSnapshot, device_id: &str) -> bool {
+    let reference = device_id.trim();
+    if reference.is_empty() {
+        return false;
+    }
+    let computed_token = device_token(reference);
+    snapshot.remote_token.as_deref().is_some_and(|token| {
+        token.eq_ignore_ascii_case(reference) || token.eq_ignore_ascii_case(&computed_token)
+    })
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -1746,6 +1940,7 @@ pub fn is_supported_remote_name(raw_name: &str) -> bool {
             | "小米蓝牙遥控器2"
             | "小米蓝牙遥控器2 pro"
             | "arn9"
+            | "chromecast remote"
     )
 }
 
@@ -1768,6 +1963,7 @@ pub fn remote_model_from_name(raw_name: &str) -> RemoteModel {
         "xiaomibluetoothremote2pro" | "小米蓝牙遥控器2pro" | "小米蓝牙语音遥控器2pro" | "arn9" => {
             RemoteModel::Rc003
         }
+        "chromecastremote" => RemoteModel::Chromecast,
         _ => RemoteModel::Unknown,
     }
 }
@@ -1779,6 +1975,36 @@ pub fn remote_model_from_model_number(model_number: &str) -> Option<RemoteModel>
         "RC003" => Some(RemoteModel::Rc003),
         value if value.contains("ARN9") => Some(RemoteModel::Rc003),
         _ => None,
+    }
+}
+
+/// 按键配置 profile 字符串 → 型号（profile 即型号的 snake_case 名）。
+pub fn remote_model_from_profile(profile: &str) -> RemoteModel {
+    match profile.trim().to_ascii_lowercase().as_str() {
+        "rc001" => RemoteModel::Rc001,
+        "rc003" => RemoteModel::Rc003,
+        "chromecast" => RemoteModel::Chromecast,
+        _ => RemoteModel::Unknown,
+    }
+}
+
+/// 型号 → 按键配置 profile 字符串。
+pub fn profile_for_model(model: RemoteModel) -> &'static str {
+    match model {
+        RemoteModel::Rc001 => "rc001",
+        RemoteModel::Rc003 => "rc003",
+        RemoteModel::Chromecast => "chromecast",
+        RemoteModel::Unknown => "unknown",
+    }
+}
+
+/// 型号 → Raw Input HID 报文配置。多遥控器同时在线时用于锁定当前语音遥控器
+/// 应绑定的接口，避免把不同厂商的报文混在一起解析。
+pub fn hid_profile_for_model(model: RemoteModel) -> Option<raw_input::RemoteHidProfile> {
+    match model {
+        RemoteModel::Rc001 | RemoteModel::Rc003 => Some(raw_input::RemoteHidProfile::Xiaomi),
+        RemoteModel::Chromecast => Some(raw_input::RemoteHidProfile::Google),
+        RemoteModel::Unknown => None,
     }
 }
 
@@ -1798,6 +2024,19 @@ pub fn is_recommended_voice_endpoint_name(raw_name: &str) -> bool {
 
 #[cfg(windows)]
 fn scan_paired_remotes() -> Result<Vec<PairedRemote>, PlatformError> {
+    // WinRT 的 MTA 初始化会拒绝已经以 STA 启动的线程（Tauri 启动阶段的
+    // 主线程就是这种情况）。扫描始终放到自己的 MTA 线程，避免启动恢复
+    // 和连接时把 Chromecast 误判成小米遥控器。
+    std::thread::Builder::new()
+        .name("sayall-paired-scan".to_string())
+        .spawn(scan_paired_remotes_on_mta_thread)
+        .map_err(|error| PlatformError::WindowsApi(error.to_string()))?
+        .join()
+        .map_err(|_| PlatformError::WindowsApi("paired remote scan thread panicked".to_string()))?
+}
+
+#[cfg(windows)]
+fn scan_paired_remotes_on_mta_thread() -> Result<Vec<PairedRemote>, PlatformError> {
     use std::future::IntoFuture;
     use windows::Devices::Bluetooth::BluetoothLEDevice;
     use windows::Devices::Enumeration::DeviceInformation;
@@ -2083,6 +2322,7 @@ mod tests {
             "小米蓝牙语音遥控器",
             "小米蓝牙遥控器2",
             "ARN9",
+            "Chromecast Remote",
         ] {
             assert!(is_supported_remote_name(name), "expected match: {name}");
         }
@@ -2159,6 +2399,16 @@ mod tests {
             RemoteModel::Unknown
         );
         assert_eq!(remote_model_from_name("MI RC"), RemoteModel::Unknown);
+        assert_eq!(
+            remote_model_from_name("Chromecast Remote"),
+            RemoteModel::Chromecast
+        );
+        assert_eq!(
+            remote_model_from_name("  chromecast remote  "),
+            RemoteModel::Chromecast
+        );
+        // 2A24 的 `A3` 过泛，不作型号判据（避免误判其他设备）。
+        assert_eq!(remote_model_from_model_number("A3"), None);
 
         assert_eq!(
             remote_model_from_model_number(" RC001\r\n"),
