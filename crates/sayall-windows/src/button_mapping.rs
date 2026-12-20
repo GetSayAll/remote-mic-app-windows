@@ -984,6 +984,23 @@ fn focus_outcome(step: &'static str, focus: Result<(), String>) -> Result<(), St
 pub type ButtonEdgeCallback = Arc<dyn Fn(ButtonEdge) + Send + Sync>;
 pub type ButtonGestureCallback = Arc<dyn Fn(FiredGesture) + Send + Sync>;
 
+/// 多电脑共享（Plus）主控端按键转发回调。返回 `true` 表示该边沿已转发给
+/// 另一台电脑，本机不得再执行映射动作。
+#[derive(Clone)]
+pub struct HostRelayForwarder(Arc<dyn Fn(RemoteButton, bool) -> bool + Send + Sync>);
+
+impl HostRelayForwarder {
+    pub fn new(forwarder: Arc<dyn Fn(RemoteButton, bool) -> bool + Send + Sync>) -> Self {
+        Self(forwarder)
+    }
+}
+
+impl std::fmt::Debug for HostRelayForwarder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("HostRelayForwarder")
+    }
+}
+
 /// 一次触发的手势（用于 UI 反馈与事件推送）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1033,6 +1050,9 @@ struct EngineState {
     suspended: bool,
     /// 遥控器会话是否已结束（断开/切换中）：true 时观察照旧但不执行动作。
     session_inactive: bool,
+    /// 多电脑共享主控端按键转发：返回 `true` 的边沿只转发到另一台电脑，
+    /// 本机不执行映射动作。与向导暂挂分开保存，互不覆盖。
+    host_relay_forwarder: Option<HostRelayForwarder>,
     /// 常用语面板最近一次切换（按钮 + 时刻）。同一物理按键会被 RC003（ETW）
     /// 与 HID 两条通道各送达一次（2026-12-08 实测间隔约 150–200ms）；短窗口
     /// 内的第二次切换按重复事件忽略，否则面板刚打开就被同一次按键收起。
@@ -1332,6 +1352,11 @@ impl ButtonMappingRuntime {
     /// 只存在于引擎内存、不写入用户配置；用于向导第⑥步的"只看不动"。
     pub fn set_suspended(&self, suspended: bool) {
         let _ = self.sender.send(EngineMessage::SetSuspended(suspended));
+    }
+
+    /// 设置多电脑共享按键转发回调。回调返回 `true` 的边沿不再触发本机动作。
+    pub fn set_host_relay_forwarder(&self, forwarder: Option<HostRelayForwarder>) {
+        lock_state(&self.state).host_relay_forwarder = forwarder;
     }
 
     pub fn mappings(&self) -> ButtonMappings {
@@ -2715,7 +2740,13 @@ fn handle_edges(
         }
     }
 
+    let host_relay_forwarder = lock_state(state).host_relay_forwarder.clone();
     for edge in edges {
+        if let Some(forwarder) = host_relay_forwarder.as_ref() {
+            if (forwarder.0)(edge.button, edge.is_pressed) {
+                continue;
+            }
+        }
         #[cfg(windows)]
         if edge.button == RemoteButton::Tv && edge.is_pressed {
             crate::lock_open_with_guard::note_tv_press();

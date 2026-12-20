@@ -2920,6 +2920,17 @@ fn invalidate_connection(
     usage: &UsageCounters,
 ) -> Result<(), PlatformError> {
     *connection_generation = connection_generation.wrapping_add(1);
+    if session
+        .as_ref()
+        .is_some_and(|active| active.host_relay_forwarded)
+    {
+        if let Some(forwarder) = crate::phone_voice::host_relay_voice_forwarder() {
+            forwarder.stop();
+        }
+        if let Some(active) = session.as_mut() {
+            active.host_relay_forwarded = false;
+        }
+    }
     release_voice_hold_hotkey(send_input, held_hotkey);
     release_virtual_hid_hold_async(held_virtual_hid, "connection_reset");
     // 断连 / 睡眠 / 重连：Typeless 的第一次点按若已成功，必须补第二次点按，
@@ -3797,6 +3808,34 @@ fn handle_control(
             session_id,
             generation,
         } => {
+            // 多电脑共享主控端：目标不是本机时，语音只转发到另一台电脑。
+            if crate::phone_voice::host_relay_voice_forwarder()
+                .is_some_and(|forwarder| forwarder.start())
+            {
+                crate::button_mapping::note_voice_session_started();
+                usage.ensure_voice_session_started(crate::foreground::foreground_application_name());
+                transcript_capture.cancel_audio();
+                transcript_capture.cancel("host_relay_forwarded");
+                *transcript_pending_started = false;
+                *last_voice_audio_at = Some(Instant::now());
+                *active_voice_samples = 0;
+                *voice_stream_started_at = Some(Instant::now());
+                if let Some(session) = session.as_mut() {
+                    session.microphone_opened = true;
+                    session.host_relay_forwarded = true;
+                }
+                *extend_deadline = Some(Instant::now() + MICROPHONE_EXTEND_INTERVAL);
+                crate::key_suppressor::set_session_active(true);
+                {
+                    let mut snapshot = lock(state);
+                    snapshot.phase = ConnectionPhase::Streaming;
+                    apply_input_connection_phase(ConnectionPhase::Streaming);
+                    snapshot.voice_state = VoiceSessionState::Streaming;
+                    snapshot.generation = generation;
+                    snapshot.last_error = None;
+                }
+                return;
+            }
             // 报告层语音路径可能不经过 MIC_OPEN：这里再发一次取消（幂等）。
             crate::button_mapping::note_voice_session_started();
             // RC003 的报告层语音路径实测直接发 0x04 STREAM_START，不经过
@@ -4083,6 +4122,37 @@ fn handle_control(
             snapshot.last_error = None;
         }
         PipelineOutput::StreamStopped { generation, .. } => {
+            if session
+                .as_ref()
+                .is_some_and(|active| active.host_relay_forwarded)
+            {
+                if let Some(forwarder) = crate::phone_voice::host_relay_voice_forwarder() {
+                    forwarder.stop();
+                }
+                *last_voice_audio_at = None;
+                *extend_deadline = None;
+                *transcript_pending_started = false;
+                if let Some(session) = session.as_mut() {
+                    session.microphone_opened = false;
+                    session.host_relay_forwarded = false;
+                }
+                crate::key_suppressor::set_session_active(false);
+                if let Err(error) = pipeline.complete_drain(generation) {
+                    lock(state).last_error = Some(error.to_string());
+                    return;
+                }
+                usage.record_voice_session(*active_voice_samples);
+                usage.finish_voice_session();
+                *active_voice_samples = 0;
+                *voice_stream_started_at = None;
+                {
+                    let mut snapshot = lock(state);
+                    snapshot.phase = ConnectionPhase::Ready;
+                    apply_input_connection_phase(snapshot.phase);
+                    snapshot.voice_state = VoiceSessionState::Idle;
+                }
+                return;
+            }
             *last_voice_audio_at = None;
             // 回眸：先记结束时刻，文字稳定等待与音频排空互不影响。
             let transcript_ended_at = voice_timestamp_ms();
@@ -4216,6 +4286,31 @@ fn handle_audio(
     if pipeline.state() != VoiceSessionState::Streaming {
         return;
     }
+    if session
+        .as_ref()
+        .is_some_and(|active| active.host_relay_forwarded)
+    {
+        if let Some(active) = session.as_mut() {
+            active.last_notify_at = Some(Instant::now());
+        }
+        *last_voice_audio_at = Some(Instant::now());
+        pipeline.set_gain_db(*lock(gain_db));
+        match pipeline.handle_audio(bytes) {
+            Ok(PipelineOutput::Samples { samples, .. }) => {
+                *active_voice_samples = active_voice_samples.saturating_add(samples.len() as u64);
+                if let Some(forwarder) =
+                    crate::phone_voice::host_relay_voice_forwarder()
+                {
+                    let _ = forwarder.samples(&samples);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                lock(state).last_error = Some(error.to_string());
+            }
+        }
+        return;
+    }
     if let Some(active) = session.as_mut() {
         active.last_notify_at = Some(Instant::now());
     }
@@ -4330,6 +4425,17 @@ fn abort_voice_session(
     usage: &UsageCounters,
 ) {
     note_voice_terminal_failure(terminal_reason, *active_voice_samples);
+    if session
+        .as_ref()
+        .is_some_and(|active| active.host_relay_forwarded)
+    {
+        if let Some(forwarder) = crate::phone_voice::host_relay_voice_forwarder() {
+            forwarder.stop();
+        }
+        if let Some(active) = session.as_mut() {
+            active.host_relay_forwarded = false;
+        }
+    }
     release_voice_hold_hotkey(send_input, held_hotkey);
     release_virtual_hid_hold_async(held_virtual_hid, "session_aborted");
     // Typeless 只要第一次点按成功就已经在录音：中止路径必须补第二次点按。
@@ -4432,6 +4538,8 @@ struct BleSession {
     /// 改为连接返回后由 worker 在此时刻执行：语音主路径先就绪，电量随后补上。
     enrich_at: Option<Instant>,
     microphone_opened: bool,
+    /// 多电脑共享主控端：本轮语音由另一台电脑接收，本机不注入语音键或播放。
+    host_relay_forwarded: bool,
     cleanup_started: bool,
     service_closed: bool,
     device_closed: bool,
@@ -4562,6 +4670,7 @@ impl PendingBleConnection {
             last_notify_at: None,
             enrich_at: None,
             microphone_opened: false,
+            host_relay_forwarded: false,
             cleanup_started: false,
             service_closed: false,
             device_closed: false,

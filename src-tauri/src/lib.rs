@@ -24,6 +24,7 @@ mod button_profiles;
 mod common_phrase_panel;
 mod diagnostic_upload;
 mod diagnostics;
+mod host_relay;
 mod launch_state;
 mod membership;
 mod onboarding;
@@ -835,6 +836,12 @@ struct AppState {
     membership: Arc<dyn MembershipRuntime>,
     /// 移动端连接（iOS / 微信小程序）：公开构建返回 unavailable，私有构建注入。
     phone_remote: Arc<dyn remote::PhoneRemoteRuntime>,
+    /// 多电脑共享（Plus）：公开构建返回 unavailable，私有构建注入。
+    host_relay: Arc<dyn host_relay::HostRelayRuntime>,
+    /// 多电脑共享「快速切换目标」全局快捷键；公开构建或注册失败时为 None。
+    host_relay_shortcut: std::sync::Mutex<
+        Option<sayall_windows::global_shortcut::GlobalShortcutRegistration>,
+    >,
     /// check_app_update 暂存的待安装更新（install_app_update 取走）。
     /// tauri_plugin_updater::Update 未实现 Debug，用手写 impl 只呈现存在性。
     pending_update: std::sync::Mutex<Option<tauri_plugin_updater::Update>>,
@@ -5343,6 +5350,17 @@ fn shutdown_platform_for_exit(app: &tauri::AppHandle) {
     app.state::<AppState>().membership.shutdown();
     // 移动端连接收尾（幂等；公开实现 no-op）：停 TCP/BLE、审批和二维码。
     app.state::<AppState>().phone_remote.shutdown();
+    // 多电脑共享收尾（幂等；公开实现 no-op）：先停全局快捷键，再停监听、连接与转发。
+    let host_relay_shortcut = app
+        .state::<AppState>()
+        .host_relay_shortcut
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some(registration) = host_relay_shortcut {
+        registration.shutdown();
+    }
+    app.state::<AppState>().host_relay.shutdown();
     // 常用语收尾（幂等；未接入组件时空操作）：关面板并**等待**在途插入事务
     // 完成（含剪贴板恢复窗口）。退出是 process::exit，不执行析构——必须在这里
     // 显式等待，否则用户剪贴板可能停在常用语文本上。
@@ -6266,6 +6284,82 @@ pub fn run() {
                 #[cfg(windows)]
                 pointer: platform.phone_remote_pointer(),
             });
+            // 多电脑共享私有组件（可选）：公开构建返回 unavailable，入口不出现。
+            #[cfg(windows)]
+            let host_relay_attention: Option<Arc<dyn Fn() + Send + Sync>> = {
+                let attention_app = app.handle().clone();
+                Some(Arc::new(move || {
+                    show_main_window(&attention_app, "host_relay_approval");
+                }))
+            };
+            #[cfg(not(windows))]
+            let host_relay_attention: Option<Arc<dyn Fn() + Send + Sync>> = None;
+            let host_relay_runtime = host_relay::install(host_relay::HostRelayAccess {
+                membership: Arc::clone(&membership_runtime),
+                app_version: app.package_info().version.to_string(),
+                device_name: host_relay::local_device_name(),
+                on_approval: host_relay_attention,
+                #[cfg(windows)]
+                button_mapping: platform.phone_remote_button_mapping(),
+                #[cfg(windows)]
+                voice: platform.phone_remote_voice(),
+                #[cfg(windows)]
+                audio: platform.phone_remote_audio(),
+                #[cfg(windows)]
+                pointer: platform.phone_remote_pointer(),
+            });
+            host_relay::install_voice_forwarder(Arc::clone(&host_relay_runtime));
+            // 快速切换目标：仅私有运行时可用时注册默认全局快捷键（Ctrl+Alt+Shift+T）。
+            let host_relay_shortcut = {
+                #[cfg(windows)]
+                {
+                    if host_relay_runtime.snapshot().availability
+                        == host_relay::HostRelayAvailability::Available
+                    {
+                        let runtime = Arc::clone(&host_relay_runtime);
+                        match sayall_windows::global_shortcut::register_host_relay_quick_switch(
+                            Arc::new(move || match runtime.toggle_target() {
+                                Ok(snapshot) if snapshot.active_target_id.is_none() => {
+                                    sayall_windows::gatt_note(
+                                        "HOST RELAY quick_switch result=switched_to_local"
+                                            .to_owned(),
+                                    );
+                                }
+                                Ok(_) => sayall_windows::gatt_note(
+                                    "HOST RELAY quick_switch result=connecting".to_owned(),
+                                ),
+                                Err(reason) => sayall_windows::gatt_note(format!(
+                                    "HOST RELAY quick_switch result=failed reason={reason}"
+                                )),
+                            }),
+                        ) {
+                            Ok(registration) => Some(registration),
+                            Err(_) => {
+                                sayall_windows::gatt_note(
+                                    "HOST RELAY quick_switch_shortcut result=failed".to_owned(),
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    None
+                }
+            };
+            // 主控端按键转发：目标不是本机时，边沿由私有运行时转发并跳过本机映射。
+            #[cfg(windows)]
+            if let Some(mapping) = platform.phone_remote_button_mapping() {
+                let runtime = Arc::clone(&host_relay_runtime);
+                mapping.set_host_relay_forwarder(Some(
+                    sayall_windows::button_mapping::HostRelayForwarder::new(Arc::new(
+                        move |button, pressed| runtime.forward_button(button, pressed),
+                    )),
+                ));
+            }
             // 键位方案私有组件（可选）：未注入时空壳返回 false，入口不出现。
             button_profiles::install(
                 app.handle(),
@@ -6281,6 +6375,8 @@ pub fn run() {
                 usage,
                 membership: membership_runtime,
                 phone_remote: phone_remote_runtime,
+                host_relay: host_relay_runtime,
+                host_relay_shortcut: std::sync::Mutex::new(host_relay_shortcut),
                 pending_update: std::sync::Mutex::new(None),
                 update_completed_version: std::sync::Mutex::new(
                     completed_update.then(|| app.package_info().version.to_string()),

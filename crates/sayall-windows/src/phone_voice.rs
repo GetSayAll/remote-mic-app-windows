@@ -933,3 +933,37 @@ mod tests {
         assert!(!session.is_holding());
     }
 }
+
+/// 多电脑共享（Plus）主控端语音转发钩子。
+///
+/// 遥控器语音开始、解码出 PCM 与松开时由 BLE 语音路径调用。`start` 返回
+/// `true` 表示语音由另一台电脑接收，本机不再注入语音键或播放音频。
+pub trait HostRelayVoiceForwarder: Send + Sync {
+    fn start(&self) -> bool;
+    fn samples(&self, samples: &[i16]) -> bool;
+    fn stop(&self);
+}
+
+static HOST_RELAY_VOICE_FORWARDER: std::sync::OnceLock<
+    Mutex<Option<Arc<dyn HostRelayVoiceForwarder>>>,
+> = std::sync::OnceLock::new();
+
+fn host_relay_voice_forwarder_slot() -> &'static Mutex<Option<Arc<dyn HostRelayVoiceForwarder>>> {
+    HOST_RELAY_VOICE_FORWARDER.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_host_relay_voice_forwarder(forwarder: Option<Arc<dyn HostRelayVoiceForwarder>>) {
+    let mut slot = match host_relay_voice_forwarder_slot().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *slot = forwarder;
+}
+
+pub fn host_relay_voice_forwarder() -> Option<Arc<dyn HostRelayVoiceForwarder>> {
+    let slot = match host_relay_voice_forwarder_slot().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    slot.clone()
+}
