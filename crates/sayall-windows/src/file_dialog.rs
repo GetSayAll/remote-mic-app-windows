@@ -113,6 +113,17 @@ pub fn pick_audio_export_path() -> Result<Option<PathBuf>, String> {
     Err("文件选择器仅在 Windows 上可用".to_owned())
 }
 
+/// 选择要读取的组合动作脚本文件（纯文本；调用方再校验 UTF-8 与 64 KiB 上限）。
+#[cfg(windows)]
+pub fn pick_script_file_path() -> Result<Option<PathBuf>, String> {
+    pick_dialog(DialogKind::Open, DialogFlavor::ScriptFile, None)
+}
+
+#[cfg(not(windows))]
+pub fn pick_script_file_path() -> Result<Option<PathBuf>, String> {
+    Err("文件选择器仅在 Windows 上可用".to_owned())
+}
+
 #[cfg(windows)]
 #[derive(Clone, Copy)]
 enum DialogKind {
@@ -128,6 +139,7 @@ enum DialogFlavor {
     ButtonProfile,
     ButtonProfileExport,
     Audio,
+    ScriptFile,
 }
 
 #[cfg(windows)]
@@ -228,6 +240,13 @@ fn run_dialog(
                     "*.wav",
                     "SayAll-原始录音.wav",
                     "wav",
+                ),
+                DialogFlavor::ScriptFile => (
+                    "读取脚本文件",
+                    "脚本与文本文件 (*.ps1;*.cmd;*.bat;*.txt)",
+                    "*.ps1;*.cmd;*.bat;*.txt",
+                    "脚本.ps1",
+                    "ps1",
                 ),
             };
         let default_name_text = if matches!(flavor, DialogFlavor::ButtonProfileExport) {

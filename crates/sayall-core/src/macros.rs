@@ -51,6 +51,11 @@ pub fn effective_repeat_count(repeat_count: u32) -> u32 {
 /// 嵌套执行深度上限（对齐 Mac）。
 pub const MAX_NESTED_DEPTH: usize = 8;
 pub const MAX_URL_CHARS: usize = 2048;
+/// 本机脚本源码上限（UTF-8 字节，对齐 Mac 64 KiB）。
+pub const MAX_SCRIPT_SOURCE_BYTES: usize = 65_536;
+/// 脚本动作允许的解释器（对齐 Mac 的解释器白名单口径）。
+pub const POWERSHELL_INTERPRETERS: &[&str] = &["powershell", "pwsh"];
+pub const BATCH_INTERPRETERS: &[&str] = &["cmd"];
 /// 宏库文件体积上限（与按键映射导入上限同量级）。
 pub const MAX_LIBRARY_BYTES: usize = 1024 * 1024;
 /// 主键长度上限（可显示字符）。
@@ -75,6 +80,11 @@ pub enum MacroAction {
     OpenUrl,
     /// 执行已有组合动作（嵌套，默认 60 秒）。
     RunMacro,
+    /// 运行本机 PowerShell 脚本（默认 60 秒；需本机授权）。
+    #[serde(rename = "run_powershell_script")]
+    RunPowerShellScript,
+    /// 运行本机批处理脚本（命令提示符，默认 60 秒；需本机授权）。
+    RunBatchScript,
 }
 
 impl MacroAction {
@@ -90,14 +100,16 @@ impl MacroAction {
             Self::FocusFrontmost => 3_000,
             Self::SystemAction => 2_000,
             Self::OpenUrl => 5_000,
-            Self::RunMacro => 60_000,
+            Self::RunMacro | Self::RunPowerShellScript | Self::RunBatchScript => 60_000,
         }
     }
 
-    /// 显式超时的上限（`run_macro` 与其它步骤不同档，对齐 Mac）。
+    /// 显式超时的上限（`run_macro` 与脚本类步骤 60 秒，其它步骤 10 秒，对齐 Mac）。
     pub fn max_timeout_ms(self) -> u64 {
         match self {
-            Self::RunMacro => MAX_NESTED_STEP_TIMEOUT_MS,
+            Self::RunMacro | Self::RunPowerShellScript | Self::RunBatchScript => {
+                MAX_NESTED_STEP_TIMEOUT_MS
+            }
             _ => MAX_STEP_TIMEOUT_MS,
         }
     }
@@ -112,8 +124,29 @@ impl MacroAction {
             Self::SystemAction => "system_action",
             Self::OpenUrl => "open_url",
             Self::RunMacro => "run_macro",
+            Self::RunPowerShellScript => "run_powershell_script",
+            Self::RunBatchScript => "run_batch_script",
         }
     }
+
+    /// 是否为本机脚本步骤（需要本机授权；输入与输出受 64 KiB 限制）。
+    pub fn is_script(self) -> bool {
+        matches!(self, Self::RunPowerShellScript | Self::RunBatchScript)
+    }
+}
+
+/// 脚本动作允许的解释器（无效动作返回空表）。
+pub fn script_interpreters(action: MacroAction) -> &'static [&'static str] {
+    match action {
+        MacroAction::RunPowerShellScript => POWERSHELL_INTERPRETERS,
+        MacroAction::RunBatchScript => BATCH_INTERPRETERS,
+        _ => &[],
+    }
+}
+
+/// 脚本源码约束：非空白、UTF-8 字节不超过 64 KiB、不含 NUL（对齐 Mac 校验）。
+pub fn validate_script_source(source: &str) -> bool {
+    !source.trim().is_empty() && source.len() <= MAX_SCRIPT_SOURCE_BYTES && !source.contains('\0')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +222,12 @@ pub struct MacroParameters {
     /// `run_macro` 被引用动作的名称（展示用，运行期按 ID 解析最新版本）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested_macro_name: Option<String>,
+    /// 本机脚本源码（仅脚本动作使用；上限 64 KiB，不写入日志与导出）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_source: Option<String>,
+    /// 本机脚本解释器（`powershell` / `pwsh` / `cmd`，见 `script_interpreters`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_interpreter: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +343,8 @@ pub enum MacroIssue {
     InvalidUrl,
     InvalidChord,
     InvalidWaitState,
+    InvalidScriptSource,
+    InvalidScriptInterpreter,
     NestedSelf,
     NestedCycle,
     DuplicateDefinition,
@@ -332,6 +373,8 @@ impl MacroIssue {
             Self::InvalidUrl => "invalid_url".to_owned(),
             Self::InvalidChord => "invalid_chord".to_owned(),
             Self::InvalidWaitState => "invalid_wait_state".to_owned(),
+            Self::InvalidScriptSource => "invalid_script_source".to_owned(),
+            Self::InvalidScriptInterpreter => "invalid_script_interpreter".to_owned(),
             Self::NestedSelf => "nested_self".to_owned(),
             Self::NestedCycle => "nested_cycle".to_owned(),
             Self::DuplicateDefinition => "duplicate_definition".to_owned(),
@@ -448,6 +491,9 @@ fn allowed_parameters(action: MacroAction) -> &'static [&'static str] {
         MacroAction::SystemAction => &["chord"],
         MacroAction::OpenUrl => &["url"],
         MacroAction::RunMacro => &["nested_macro_id", "nested_macro_name"],
+        MacroAction::RunPowerShellScript | MacroAction::RunBatchScript => {
+            &["script_source", "script_interpreter"]
+        }
     }
 }
 
@@ -470,6 +516,8 @@ fn validate_step(step: &MacroStep) -> Vec<MacroIssue> {
         ("url", p.url.is_some()),
         ("nested_macro_id", p.nested_macro_id.is_some()),
         ("nested_macro_name", p.nested_macro_name.is_some()),
+        ("script_source", p.script_source.is_some()),
+        ("script_interpreter", p.script_interpreter.is_some()),
     ]
     .into_iter()
     .filter(|(field, present)| *present && !allowed.contains(field))
@@ -522,6 +570,20 @@ fn validate_step(step: &MacroStep) -> Vec<MacroIssue> {
                 .is_empty()
             {
                 issues.push(MacroIssue::MissingParameter("nested_macro_name"));
+            }
+        }
+        MacroAction::RunPowerShellScript | MacroAction::RunBatchScript => {
+            if !p
+                .script_source
+                .as_deref()
+                .map(validate_script_source)
+                .unwrap_or(false)
+            {
+                issues.push(MacroIssue::InvalidScriptSource);
+            }
+            let interpreter = p.script_interpreter.as_deref().unwrap_or_default();
+            if !script_interpreters(step.action).contains(&interpreter) {
+                issues.push(MacroIssue::InvalidScriptInterpreter);
             }
         }
     }
@@ -1440,5 +1502,132 @@ mod tests {
         assert_eq!(default_overall_timeout_ms(0), 60_000);
         assert_eq!(effective_repeat_count(0), 1);
         assert_eq!(effective_repeat_count(100), 99);
+    }
+
+    fn script_step(action: MacroAction, interpreter: &str, source: &str) -> MacroStep {
+        MacroStep {
+            step_id: "step.01".to_owned(),
+            action,
+            timeout_ms: None,
+            parameters: MacroParameters {
+                script_source: Some(source.to_owned()),
+                script_interpreter: Some(interpreter.to_owned()),
+                ..MacroParameters::default()
+            },
+        }
+    }
+
+    #[test]
+    fn script_actions_accept_allowlisted_interpreters_and_sources() {
+        for (action, interpreter) in [
+            (MacroAction::RunPowerShellScript, "powershell"),
+            (MacroAction::RunPowerShellScript, "pwsh"),
+            (MacroAction::RunBatchScript, "cmd"),
+        ] {
+            let def = definition(vec![script_step(action, interpreter, "Write-Output ok")]);
+            assert!(
+                validate_definition(&def).is_ok(),
+                "{action:?} {interpreter}"
+            );
+        }
+        // 序列化使用 camelCase 的 scriptSource / scriptInterpreter。
+        let def = definition(vec![script_step(
+            MacroAction::RunPowerShellScript,
+            "powershell",
+            "Write-Output 'hi'",
+        )]);
+        let json = serde_json::to_value(&def).unwrap();
+        assert_eq!(json["steps"][0]["action"], "run_powershell_script");
+        assert_eq!(
+            json["steps"][0]["parameters"]["scriptSource"],
+            "Write-Output 'hi'"
+        );
+        assert_eq!(
+            json["steps"][0]["parameters"]["scriptInterpreter"],
+            "powershell"
+        );
+        let parsed: MacroDefinition = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, def);
+        // 脚本显式超时上限 60 秒（与嵌套/快捷指令同档）。
+        let mut with_timeout = definition(vec![script_step(
+            MacroAction::RunBatchScript,
+            "cmd",
+            "echo ok",
+        )]);
+        with_timeout.steps[0].timeout_ms = Some(MAX_NESTED_STEP_TIMEOUT_MS);
+        assert!(validate_definition(&with_timeout).is_ok());
+        with_timeout.steps[0].timeout_ms = Some(MAX_NESTED_STEP_TIMEOUT_MS + 1);
+        assert!(validate_definition(&with_timeout)
+            .unwrap_err()
+            .contains(&MacroIssue::StepTimeoutOutOfRange));
+    }
+
+    #[test]
+    fn script_actions_reject_invalid_source_and_interpreter() {
+        for source in [
+            "",
+            "   \n\t",
+            "bad\0script",
+            &"a".repeat(MAX_SCRIPT_SOURCE_BYTES + 1),
+        ] {
+            let def = definition(vec![script_step(
+                MacroAction::RunPowerShellScript,
+                "powershell",
+                source,
+            )]);
+            let issues = validate_definition(&def).unwrap_err();
+            assert!(
+                issues.contains(&MacroIssue::InvalidScriptSource),
+                "source len {}",
+                source.len()
+            );
+        }
+        // 恰好 64 KiB 非空源码允许。
+        let boundary = definition(vec![script_step(
+            MacroAction::RunPowerShellScript,
+            "powershell",
+            &"a".repeat(MAX_SCRIPT_SOURCE_BYTES),
+        )]);
+        assert!(validate_definition(&boundary).is_ok());
+
+        for (action, interpreter) in [
+            (MacroAction::RunPowerShellScript, "cmd"),
+            (MacroAction::RunPowerShellScript, "bash"),
+            (MacroAction::RunPowerShellScript, ""),
+            (MacroAction::RunBatchScript, "powershell"),
+            (MacroAction::RunBatchScript, "sh"),
+        ] {
+            let def = definition(vec![script_step(action, interpreter, "echo ok")]);
+            assert!(
+                validate_definition(&def)
+                    .unwrap_err()
+                    .contains(&MacroIssue::InvalidScriptInterpreter),
+                "{action:?} {interpreter}"
+            );
+        }
+        // 脚本步骤不接受其它动作的参数（白名单）。
+        let mixed = definition(vec![MacroStep {
+            timeout_ms: None,
+            parameters: MacroParameters {
+                url: Some("https://example.com".to_owned()),
+                ..script_step(MacroAction::RunPowerShellScript, "powershell", "echo ok").parameters
+            },
+            ..script_step(MacroAction::RunPowerShellScript, "powershell", "echo ok")
+        }]);
+        assert!(validate_definition(&mixed)
+            .unwrap_err()
+            .contains(&MacroIssue::UnexpectedParameter("url")));
+        // 其它动作不允许携带脚本参数。
+        let stray = definition(vec![MacroStep {
+            parameters: MacroParameters {
+                target: Some("vscode".to_owned()),
+                script_source: Some("echo ok".to_owned()),
+                ..MacroParameters::default()
+            },
+            ..open_app_steps()[0].clone()
+        }]);
+        assert!(validate_definition(&stray)
+            .unwrap_err()
+            .contains(&MacroIssue::UnexpectedParameter("script_source")));
     }
 }

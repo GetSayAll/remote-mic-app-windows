@@ -2789,6 +2789,20 @@ async fn import_combined_actions(
             else {
                 return Ok(None);
             };
+            // 本机导入先撤销全部脚本授权（对齐 Mac：导入内容不得沿用旧授权）。
+            if let Some(authorization) = platform.script_authorization_store() {
+                match authorization.revoke_all() {
+                    Ok(()) => sayall_windows::gatt_note(
+                        "shortcut_settings feature=local_scripts action=revoke_all reason=import terminal_result=passed".to_owned(),
+                    ),
+                    Err(error) => {
+                        sayall_windows::gatt_note(
+                            "shortcut_settings feature=local_scripts action=revoke_all reason=import terminal_result=failed".to_owned(),
+                        );
+                        return Err(format!("撤销脚本授权失败：{error}"));
+                    }
+                }
+            }
             let merged = settings.import_combined_actions_sayall(&path)?;
             // 完整校验并持久化成功后才热加载。
             platform.set_macro_library(merged.clone());
@@ -2903,6 +2917,187 @@ fn get_macro_run_status(
     macro_id: String,
 ) -> sayall_windows::macro_runtime::MacroRunStatus {
     state.platform.macro_run_status(&macro_id)
+}
+
+// ===== 本机脚本授权（对齐 Mac LocalScriptAuthorization）=====
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepScriptAuthorizationSnapshot {
+    pub step_id: String,
+    pub requires_authorization: bool,
+    pub authorized: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptAuthorizationSnapshot {
+    pub enabled: bool,
+    pub steps: Vec<StepScriptAuthorizationSnapshot>,
+}
+
+fn script_authorization_snapshot_for(
+    authorization: Option<&sayall_core::ScriptAuthorization>,
+    definition: Option<&MacroDefinition>,
+) -> ScriptAuthorizationSnapshot {
+    let enabled = authorization
+        .map(sayall_core::ScriptAuthorization::is_enabled)
+        .unwrap_or(false);
+    let steps = definition
+        .map(|definition| {
+            definition
+                .steps
+                .iter()
+                .filter(|step| step.action.is_script())
+                .map(|step| {
+                    let requires_authorization = step
+                        .parameters
+                        .script_source
+                        .as_deref()
+                        .map(|source| !source.is_empty())
+                        .unwrap_or(false);
+                    let authorized = requires_authorization
+                        && authorization
+                            .map(|authorization| authorization.permits(step))
+                            .unwrap_or(false);
+                    StepScriptAuthorizationSnapshot {
+                        step_id: step.step_id.clone(),
+                        requires_authorization,
+                        authorized,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ScriptAuthorizationSnapshot { enabled, steps }
+}
+
+/// 读取本机脚本授权状态（传入当前草稿或已保存定义，返回每个脚本步骤是否已授权）。
+#[tauri::command]
+fn get_script_authorization_snapshot(
+    state: tauri::State<'_, AppState>,
+    definition: Option<MacroDefinition>,
+) -> ScriptAuthorizationSnapshot {
+    let authorization = state.platform.script_authorization_store();
+    script_authorization_snapshot_for(authorization.as_deref(), definition.as_ref())
+}
+
+/// 打开/关闭「启用本机脚本」；关闭时立即取消当前运行中的组合动作/脚本。
+#[tauri::command]
+fn set_scripts_enabled(state: tauri::State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    let authorization = state
+        .platform
+        .script_authorization_store()
+        .ok_or_else(|| "当前平台不支持本机脚本".to_owned())?;
+    match authorization.set_enabled(enabled) {
+        Ok(()) => {
+            if !enabled {
+                state.platform.cancel_all_macros();
+            }
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=local_scripts action=toggle phase=completed terminal_result=passed enabled={enabled}"
+            ));
+            Ok(())
+        }
+        Err(error) => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=local_scripts action=toggle phase=completed terminal_result=failed enabled={enabled}"
+            ));
+            Err(error)
+        }
+    }
+}
+
+/// 授权当前脚本步骤的精确内容（必须由用户显式点击触发；不自动授权）。
+#[tauri::command]
+fn authorize_script_step(
+    state: tauri::State<'_, AppState>,
+    definition: MacroDefinition,
+    step_id: String,
+) -> Result<(), String> {
+    let authorization = state
+        .platform
+        .script_authorization_store()
+        .ok_or_else(|| "当前平台不支持本机脚本".to_owned())?;
+    let step = definition
+        .steps
+        .iter()
+        .find(|step| step.step_id == step_id)
+        .ok_or_else(|| "找不到要授权的脚本步骤".to_owned())?;
+    if !step.action.is_script() {
+        return Err("只能授权脚本步骤".to_owned());
+    }
+    let source_valid = step
+        .parameters
+        .script_source
+        .as_deref()
+        .map(sayall_core::macros::validate_script_source)
+        .unwrap_or(false);
+    if !source_valid {
+        return Err("脚本内容不能为空、包含无效字符或超过 64 KB".to_owned());
+    }
+    let action = step.action.as_str();
+    match authorization.authorize(step) {
+        Ok(()) => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=local_scripts action=authorize phase=completed terminal_result=passed action={action}"
+            ));
+            Ok(())
+        }
+        Err(error) => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=local_scripts action=authorize phase=completed terminal_result=failed action={action}"
+            ));
+            Err(error)
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptFilePick {
+    pub name: String,
+    pub source: String,
+}
+
+/// 选择并读取脚本文件（UTF-8，上限 64 KiB；取消返回 None）。
+#[tauri::command]
+async fn pick_script_file() -> Result<Option<ScriptFilePick>, String> {
+    let result =
+        tauri::async_runtime::spawn_blocking(move || -> Result<Option<ScriptFilePick>, String> {
+            let Some(path) = sayall_windows::file_dialog::pick_script_file_path()? else {
+                return Ok(None);
+            };
+            let metadata =
+                std::fs::metadata(&path).map_err(|error| format!("读取脚本文件失败：{error}"))?;
+            if !metadata.is_file() {
+                return Err("所选路径不是文件".to_owned());
+            }
+            if metadata.len() > sayall_core::macros::MAX_SCRIPT_SOURCE_BYTES as u64 {
+                return Err("脚本文件超过 64 KB".to_owned());
+            }
+            let bytes =
+                std::fs::read(&path).map_err(|error| format!("读取脚本文件失败：{error}"))?;
+            let text =
+                String::from_utf8(bytes).map_err(|_| "脚本文件不是 UTF-8 文本".to_owned())?;
+            let source = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "script".to_owned());
+            Ok(Some(ScriptFilePick { name, source }))
+        })
+        .await
+        .map_err(|error| format!("读取脚本文件任务失败：{error}"))?;
+    sayall_windows::gatt_note(format!(
+        "shortcut_settings feature=local_scripts action=pick_file phase=completed terminal_result={}",
+        match &result {
+            Ok(Some(_)) => "passed",
+            Ok(None) => "cancelled",
+            Err(_) => "failed",
+        }
+    ));
+    result
 }
 
 /// 测试运行 ID：与库 ID 同形但前缀固定为 `test.`（重入互斥按它生效）。
@@ -5677,6 +5872,8 @@ pub fn run() {
             // 恢复使用）。该机制已按产品决策移除（会断开全部蓝牙设备），
             // 不再预热、不再请求无线电控制权限。
             let platform = create_platform();
+            // 本机脚本授权：与设置/组合动作库同目录独立保存；默认关闭，需用户启用并逐个授权。
+            platform.bind_script_authorization_path(settings.script_authorization_path());
             // Phase 3（2026-12-05）：三键 ETW 生产门控——意图/授权/注册表就绪
             // 三者独立记录，全部成立才启动生产采集（门禁环境变量在场时不重复
             // 启动）。门控关闭只落原因日志，等向导/设置接线。
@@ -6383,6 +6580,10 @@ pub fn run() {
         test_macro_step,
         cancel_macro,
         get_macro_run_status,
+        get_script_authorization_snapshot,
+        set_scripts_enabled,
+        authorize_script_step,
+        pick_script_file,
         test_button_mapping,
         learn_focus_target,
         learn_focus_point,
@@ -6563,6 +6764,10 @@ pub fn run() {
         test_macro_step,
         cancel_macro,
         get_macro_run_status,
+        get_script_authorization_snapshot,
+        set_scripts_enabled,
+        authorize_script_step,
+        pick_script_file,
         test_button_mapping,
         learn_focus_target,
         learn_focus_point,
@@ -7805,5 +8010,85 @@ mod ui_hint_tests {
             !source.contains(&retired_call),
             "宿主不再在窗口事件里触发会员刷新"
         );
+    }
+}
+
+#[cfg(test)]
+mod script_authorization_tests {
+    use super::{script_authorization_snapshot_for, MacroDefinition};
+    use sayall_core::macros::{MacroAction, MacroParameters, MacroStep};
+
+    fn definition(steps: Vec<MacroStep>) -> MacroDefinition {
+        MacroDefinition {
+            schema_version: sayall_core::MACRO_SCHEMA_VERSION.to_owned(),
+            macro_id: "macro.script01".to_owned(),
+            version: "1.0.0".to_owned(),
+            name: "脚本测试".to_owned(),
+            summary: None,
+            steps,
+            repeat_count: 1,
+        }
+    }
+
+    fn script_step(step_id: &str, source: &str) -> MacroStep {
+        MacroStep {
+            step_id: step_id.to_owned(),
+            action: MacroAction::RunPowerShellScript,
+            timeout_ms: None,
+            parameters: MacroParameters {
+                script_source: Some(source.to_owned()),
+                script_interpreter: Some("powershell".to_owned()),
+                ..MacroParameters::default()
+            },
+        }
+    }
+
+    #[test]
+    fn snapshot_reports_each_script_step_and_tracks_authorization() {
+        let authorization = sayall_core::ScriptAuthorization::in_memory();
+        let mut def = definition(vec![
+            script_step("step.01", "Write-Output ok"),
+            MacroStep {
+                step_id: "step.02".to_owned(),
+                action: MacroAction::RunBatchScript,
+                timeout_ms: None,
+                parameters: MacroParameters {
+                    script_source: Some(String::new()),
+                    script_interpreter: Some("cmd".to_owned()),
+                    ..MacroParameters::default()
+                },
+            },
+            MacroStep {
+                step_id: "step.03".to_owned(),
+                action: MacroAction::OpenUrl,
+                timeout_ms: None,
+                parameters: MacroParameters {
+                    url: Some("https://example.com".to_owned()),
+                    ..MacroParameters::default()
+                },
+            },
+        ]);
+
+        let snapshot = script_authorization_snapshot_for(Some(&authorization), Some(&def));
+        assert!(!snapshot.enabled);
+        assert_eq!(snapshot.steps.len(), 2);
+        assert_eq!(snapshot.steps[0].step_id, "step.01");
+        assert!(snapshot.steps[0].requires_authorization);
+        assert!(!snapshot.steps[0].authorized);
+        // 空源码步骤不算「需要授权」。
+        assert!(!snapshot.steps[1].requires_authorization);
+        assert!(!snapshot.steps[1].authorized);
+
+        authorization.set_enabled(true).unwrap();
+        authorization.authorize(&def.steps[0]).unwrap();
+        let snapshot = script_authorization_snapshot_for(Some(&authorization), Some(&def));
+        assert!(snapshot.enabled);
+        assert!(snapshot.steps[0].authorized);
+        assert!(!snapshot.steps[1].authorized);
+
+        // 修改源码（重新生成步骤）后授权立即失效。
+        def.steps[0].parameters.script_source = Some("Write-Output changed".to_owned());
+        let snapshot = script_authorization_snapshot_for(Some(&authorization), Some(&def));
+        assert!(!snapshot.steps[0].authorized);
     }
 }

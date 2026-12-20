@@ -8,6 +8,7 @@
  * - 浏览器预览下读演示库（bridge 里的 previewMacroLibrary），保存类操作报错。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import MacroScriptResultDisclosure from "../components/MacroScriptResultDisclosure.vue";
 import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
 import { t, tPage } from "../lib/i18n";
 import { effectiveLanguage } from "../lib/language-state";
@@ -25,6 +26,7 @@ import {
 } from "./macro-editor-session";
 import { macrosViewSession } from "./macros-view-session";
 import {
+  authorizeScriptStep,
   buttonLabel,
   buttonTriggerLabel,
   cancelMacro,
@@ -33,25 +35,30 @@ import {
   getButtonMappings,
   getCombinedActions,
   getMacroRunStatus,
+  getScriptAuthorizationSnapshot,
   importCombinedActions,
+  isMacroScriptAction,
   latestMacroDefinitions,
   listPresetApps,
   macroActionLabel,
   macroChordLabel,
+  macroPowerShellInterpreterOptions,
   macroReferences,
+  macroRunStatusLabel,
   macroStartErrorLabel,
   macroStepOutcomeLabel,
   macroStepSummary,
-  macroTerminalLabel,
   newMacroId,
   newStepId,
   nextMacroVersion,
   openAppLabel,
+  pickScriptFile,
   registerMacroNames,
   registerPresetAppNames,
   resolvePresetTarget,
   saveButtonMappings,
   saveMacro,
+  setScriptsEnabled,
   startShortcutCapture,
   stopShortcutCapture,
   subscribeShortcutCaptureEdges,
@@ -146,6 +153,11 @@ const testRunning = ref(false);
 const testTestedAt = ref<Date | null>(null);
 let testPollTimer: ReturnType<typeof setInterval> | undefined;
 
+// ===== 本机脚本：启用开关与逐步授权（对齐 Mac LocalScriptAuthorization）=====
+const scriptsEnabled = ref(false);
+const scriptStepAuth = ref<Record<string, boolean>>({});
+let scriptAuthRequest = 0;
+
 const selectedDefinition = computed(
   () => definitions.value.find((item) => item.macroId === selectedMacroId.value) ?? null,
 );
@@ -205,6 +217,8 @@ const ACTION_ORDER: MacroAction[] = [
   "open_url",
   "run_macro",
 ];
+/** 本机脚本步骤（需先开启「启用本机脚本」；对齐 Mac 的独立脚本区）。 */
+const SCRIPT_ACTION_ORDER: MacroAction[] = ["run_powershell_script", "run_batch_script"];
 
 const STATUS_VISIBLE_MS = 8_000;
 let statusTimer: number | null = null;
@@ -453,6 +467,7 @@ async function onImport(): Promise<void> {
       return;
     }
     applyLibrary(library);
+    void refreshScriptAuthorization();
     setStatus(t("组合动作已导入"), "success");
   } catch (error) {
     setStatus(t("导入失败：{error}", { error: messageOf(error) }), "error");
@@ -468,6 +483,7 @@ function renameDraft(value: string): void {
 
 function addStep(action: MacroAction): void {
   if (!draft.value) return;
+  if (isMacroScriptAction(action) && !scriptsEnabled.value) return;
   if (draft.value.steps.length >= MAX_STEPS) {
     setStatus(t("最多 {count} 个步骤", { count: MAX_STEPS }), "error");
     return;
@@ -580,6 +596,10 @@ function defaultParameters(action: MacroAction): MacroStep["parameters"] {
       return { url: "https://" };
     case "run_macro":
       return {};
+    case "run_powershell_script":
+      return { scriptInterpreter: "powershell", scriptSource: "" };
+    case "run_batch_script":
+      return { scriptInterpreter: "cmd", scriptSource: "" };
   }
 }
 
@@ -1004,6 +1024,15 @@ function stepConfigurationIssue(step: MacroStep): string | null {
         : t("网址需要以 http:// 或 https:// 开头");
     case "run_macro":
       return parameters.nestedMacroId ? null : t("还没有选择要执行的组合动作");
+    case "run_powershell_script":
+    case "run_batch_script": {
+      const source = parameters.scriptSource ?? "";
+      if (!source.trim()) return t("请先填写脚本内容");
+      if (new TextEncoder().encode(source).length > 65536 || source.includes("\u0000")) {
+        return t("脚本内容不能为空、包含无效字符或超过 64 KB");
+      }
+      return null;
+    }
     default:
       return null;
   }
@@ -1302,6 +1331,202 @@ function clearTestResult(): void {
   testRunning.value = false;
 }
 
+// ===== 本机脚本：授权状态、脚本编辑与折叠结果 =====
+
+function stepRequiresScriptAuthorization(step: MacroStep): boolean {
+  return isMacroScriptAction(step.action) && Boolean(step.parameters.scriptSource);
+}
+
+function stepScriptAuthorized(step: MacroStep): boolean {
+  return scriptStepAuth.value[step.stepId] === true;
+}
+
+function stepScriptUnauthorized(step: MacroStep | null | undefined): boolean {
+  if (!step) return false;
+  return stepRequiresScriptAuthorization(step) && !stepScriptAuthorized(step);
+}
+
+function definitionHasUnauthorizedScript(definition: MacroDefinition | null | undefined): boolean {
+  if (!definition) return false;
+  return definition.steps.some((step) => stepScriptUnauthorized(step));
+}
+
+const canTestSelectedStep = computed(() => {
+  const step = draft.value?.steps.find((item) => item.stepId === selectedStepId.value);
+  if (!step) return false;
+  if (isMacroScriptAction(step.action)) {
+    return scriptsEnabled.value && stepScriptAuthorized(step);
+  }
+  return true;
+});
+
+/** 当前界面正在查看的定义（向导内为草稿，否则为选中的已保存动作）。 */
+const scriptAuthTarget = computed<MacroDefinition | null>(() =>
+  wizardVisible.value ? draft.value : selectedDefinition.value,
+);
+
+/** 只在脚本步骤内容/开关变化时刷新授权快照（避免每次输入非脚本字段都请求）。 */
+const scriptAuthWatchKey = computed(() => {
+  const target = scriptAuthTarget.value;
+  if (!target) return "";
+  const scripts = target.steps
+    .filter((step) => isMacroScriptAction(step.action))
+    .map((step) => [
+      step.stepId,
+      step.action,
+      step.parameters.scriptInterpreter ?? "",
+      step.parameters.scriptSource ?? "",
+    ]);
+  return `${wizardVisible.value ? "draft" : "saved"}:${target.macroId}@${target.version}:${JSON.stringify(scripts)}`;
+});
+
+async function refreshScriptAuthorization(): Promise<void> {
+  const request = ++scriptAuthRequest;
+  const target = scriptAuthTarget.value;
+  if (!target) {
+    scriptsEnabled.value = false;
+    scriptStepAuth.value = {};
+    return;
+  }
+  try {
+    const snapshot = await getScriptAuthorizationSnapshot(target);
+    if (request !== scriptAuthRequest) return;
+    scriptsEnabled.value = snapshot.enabled;
+    const next: Record<string, boolean> = {};
+    for (const entry of snapshot.steps) next[entry.stepId] = entry.authorized;
+    scriptStepAuth.value = next;
+  } catch {
+    // 读取失败保持现状：不自动放行，也不清空已显示的授权状态。
+  }
+}
+
+watch(
+  scriptAuthWatchKey,
+  () => {
+    void refreshScriptAuthorization();
+  },
+  { immediate: true },
+);
+
+async function toggleScriptsEnabled(enabled: boolean, event?: Event): Promise<void> {
+  try {
+    await setScriptsEnabled(enabled);
+    await refreshScriptAuthorization();
+  } catch (error) {
+    // 保存失败：把复选框拨回实际状态，避免界面显示已开启但后端仍是关闭。
+    if (event?.target instanceof HTMLInputElement) {
+      event.target.checked = !enabled;
+    }
+    console.warn("macros: toggle local scripts failed", messageOf(error));
+    setStatus(t("无法保存脚本授权"), "error");
+    await refreshScriptAuthorization();
+  }
+}
+
+async function authorizeSelectedScript(): Promise<void> {
+  const definition = currentDraft();
+  if (!definition) return;
+  const stepId = selectedStepId.value;
+  if (!stepId) return;
+  const step = definition.steps.find((item) => item.stepId === stepId);
+  if (!step || !stepRequiresScriptAuthorization(step)) return;
+  try {
+    await authorizeScriptStep(definition, stepId);
+    await refreshScriptAuthorization();
+  } catch (error) {
+    console.warn("macros: authorize script failed", messageOf(error));
+    setStatus(t("无法保存脚本授权"), "error");
+  }
+}
+
+async function readScriptFileIntoStep(): Promise<void> {
+  if (!draft.value) return;
+  const stepId = selectedStepId.value;
+  if (!stepId) return;
+  try {
+    const picked = await pickScriptFile();
+    if (!picked) return;
+    const step = draft.value.steps.find((item) => item.stepId === stepId);
+    if (!step) return;
+    step.parameters.scriptSource = picked.source;
+  } catch (error) {
+    const raw = messageOf(error);
+    setStatus(
+      effectiveLanguage.value === "zh-Hans" ? raw : t("读取脚本文件失败"),
+      "error",
+    );
+  }
+}
+
+// 脚本结果折叠行的展开状态：按「测试目标键 + 步骤」记忆，重复测试保持展开，
+// 草稿修改/版本变化后换键自然回到默认折叠。
+const scriptResultExpanded = ref<Record<string, boolean>>({});
+
+function disclosureKey(scopeKey: string, stepId: string): string {
+  return `${scopeKey}::${stepId}`;
+}
+
+function isScriptResultExpanded(scopeKey: string, stepId: string): boolean {
+  return scriptResultExpanded.value[disclosureKey(scopeKey, stepId)] === true;
+}
+
+function toggleScriptResult(scopeKey: string, stepId: string): void {
+  const key = disclosureKey(scopeKey, stepId);
+  scriptResultExpanded.value = {
+    ...scriptResultExpanded.value,
+    [key]: !scriptResultExpanded.value[key],
+  };
+}
+
+function scriptRecordsFor(report: MacroRunReport | null, stepId: string): MacroStepReport[] {
+  if (!report) return [];
+  return report.steps.filter((record) => record.stepId === stepId);
+}
+
+/** 脚本步骤是否存在可展示的执行结果（仅未授权被拒绝时不显示空结果行）。 */
+function showScriptResult(step: MacroStep, records: MacroStepReport[]): boolean {
+  return (
+    isMacroScriptAction(step.action) &&
+    records.some((record) => record.outcome !== "permission_denied")
+  );
+}
+
+function draftScriptScopeKey(definition: MacroDefinition | null): string {
+  return definition ? draftTestKey(definition) : "";
+}
+
+function saveScriptScopeKey(definition: MacroDefinition): string {
+  return savedTestKey(definition);
+}
+
+function stepEditorScriptScopeKey(definition: MacroDefinition | null, stepId: string): string {
+  return definition ? stepTestKey(definition, stepId) : "";
+}
+
+function draftScriptRecords(
+  definition: MacroDefinition | null,
+  stepId: string,
+): MacroStepReport[] {
+  return scriptRecordsFor(draftReportFor(definition), stepId);
+}
+
+function savedScriptRecords(definition: MacroDefinition, stepId: string): MacroStepReport[] {
+  return scriptRecordsFor(savedReportFor(definition), stepId);
+}
+
+function stepEditorScriptRecords(
+  definition: MacroDefinition | null,
+  stepId: string,
+): MacroStepReport[] {
+  if (!definition) return [];
+  return scriptRecordsFor(visibleTestReport(stepTestKey(definition, stepId)), stepId);
+}
+
+function stepEditorReport(definition: MacroDefinition | null, stepId: string): MacroRunReport | null {
+  if (!definition) return null;
+  return visibleTestReport(stepTestKey(definition, stepId));
+}
+
 function beginTestRun(runId: string, key: string): void {
   testRunId.value = runId;
   activeTestKey.value = key;
@@ -1354,7 +1579,7 @@ function startPollingRun(runId: string, key: string): void {
         testReportKey.value = key;
         testTestedAt.value = new Date();
         setStatus(
-          tr(macroTerminalLabel(status.report.result)),
+          tr(macroRunStatusLabel(status.report)),
           status.report.result.startsWith("completed") ? "success" : "error",
         );
       }
@@ -1600,13 +1825,37 @@ watch(
           >
             {{ savedTestMeta(selectedDefinition) }}
           </p>
+          <div
+            v-if="definitionHasUnauthorizedScript(selectedDefinition)"
+            class="script-guide"
+            data-testid="script-guide-detail"
+          >
+            <p class="script-guide-title">
+              <span aria-hidden="true">ⓘ</span> {{ t("测试前需先授权脚本") }}
+            </p>
+            <p class="script-guide-line">{{ t("1. 点「编辑」，选中脚本步骤。") }}</p>
+            <p class="script-guide-line">{{ t("2. 确认「启用本机脚本」已开启，点「授权此脚本」。") }}</p>
+            <p class="script-guide-line">{{ t("3. 确认出现「已授权当前内容」，保存后点「测试动作」。") }}</p>
+          </div>
           <ol class="step-list">
             <li v-for="step in selectedDefinition.steps" :key="step.stepId" class="step-item">
               <span class="step-number">{{ selectedDefinition.steps.indexOf(step) + 1 }}</span>
-              <span class="step-text">
+              <div class="step-text">
                 <span class="step-title">{{ tr(macroActionLabel(step.action)) }}</span>
                 <span class="step-summary">{{ macroStepSummary(step) }}</span>
-              </span>
+                <MacroScriptResultDisclosure
+                  v-if="
+                    showScriptResult(step, savedScriptRecords(selectedDefinition, step.stepId))
+                  "
+                  :action="step.action"
+                  :records="savedScriptRecords(selectedDefinition, step.stepId)"
+                  :report="savedReportFor(selectedDefinition)"
+                  :expanded="
+                    isScriptResultExpanded(saveScriptScopeKey(selectedDefinition), step.stepId)
+                  "
+                  @toggle="toggleScriptResult(saveScriptScopeKey(selectedDefinition), step.stepId)"
+                />
+              </div>
               <span v-if="savedStepReport(selectedDefinition, step.stepId)" class="step-outcome">
                 {{ tr(macroStepOutcomeLabel(savedStepReport(selectedDefinition, step.stepId)!.outcome)) }}
               </span>
@@ -1775,6 +2024,35 @@ watch(
                 </span>
               </button>
             </div>
+            <div class="script-gate">
+              <label class="script-gate-toggle">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  class="loop-switch"
+                  data-testid="scripts-enabled-toggle"
+                  :checked="scriptsEnabled"
+                  @change="toggleScriptsEnabled(($event.target as HTMLInputElement).checked, $event)"
+                />
+                <span>{{ t("启用本机脚本") }}</span>
+              </label>
+              <div class="action-grid">
+                <button
+                  v-for="action in SCRIPT_ACTION_ORDER"
+                  :key="action"
+                  class="action-card"
+                  :class="{ selected: draft.steps[0]?.action === action }"
+                  type="button"
+                  :disabled="!scriptsEnabled"
+                  @click="addStep(action)"
+                >
+                  <span>{{ tr(macroActionLabel(action)) }}</span>
+                  <span v-if="draft.steps[0]?.action === action" class="action-check" aria-hidden="true">
+                    ✓
+                  </span>
+                </button>
+              </div>
+            </div>
             <p v-if="draft.steps.length > 0" class="field-hint">
               {{ t("已添加：") }}<strong>{{ tr(macroActionLabel(draft.steps[0].action)) }}</strong> ·
               {{ t("已有 {count} 个步骤，可在下一步修改顺序和参数。", { count: draft.steps.length }) }}
@@ -1839,6 +2117,31 @@ watch(
                   {{ tr(macroActionLabel(action)) }}
                 </button>
               </div>
+              <div class="script-gate">
+                <label class="script-gate-toggle">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    class="loop-switch"
+                    data-testid="scripts-enabled-toggle"
+                    :checked="scriptsEnabled"
+                    @change="toggleScriptsEnabled(($event.target as HTMLInputElement).checked, $event)"
+                  />
+                  <span>{{ t("启用本机脚本") }}</span>
+                </label>
+                <div class="action-grid">
+                  <button
+                    v-for="action in SCRIPT_ACTION_ORDER"
+                    :key="action"
+                    class="action-card"
+                    type="button"
+                    :disabled="!scriptsEnabled"
+                    @click="addStep(action)"
+                  >
+                    {{ tr(macroActionLabel(action)) }}
+                  </button>
+                </div>
+              </div>
             </div>
           </aside>
 
@@ -1852,7 +2155,7 @@ watch(
                   <button
                     class="btn"
                     type="button"
-                    :disabled="testRunning"
+                    :disabled="testRunning || !canTestSelectedStep"
                     data-testid="step-test-button"
                     @click="runStepTest(draft.steps[selectedStepIndex].stepId)"
                   >
@@ -1891,10 +2194,127 @@ watch(
                     {{ stepEditorTestMeta(draft, draft.steps[selectedStepIndex].stepId) }}
                   </span>
                 </div>
+                <div
+                  v-if="
+                    showScriptResult(
+                      draft.steps[selectedStepIndex],
+                      stepEditorScriptRecords(draft, draft.steps[selectedStepIndex].stepId),
+                    )
+                  "
+                  class="step-script-result"
+                >
+                  <MacroScriptResultDisclosure
+                    :action="draft.steps[selectedStepIndex].action"
+                    :records="stepEditorScriptRecords(draft, draft.steps[selectedStepIndex].stepId)"
+                    :report="stepEditorReport(draft, draft.steps[selectedStepIndex].stepId)"
+                    :expanded="
+                      isScriptResultExpanded(
+                        stepEditorScriptScopeKey(draft, draft.steps[selectedStepIndex].stepId),
+                        draft.steps[selectedStepIndex].stepId,
+                      )
+                    "
+                    @toggle="
+                      toggleScriptResult(
+                        stepEditorScriptScopeKey(draft, draft.steps[selectedStepIndex].stepId),
+                        draft.steps[selectedStepIndex].stepId,
+                      )
+                    "
+                  />
+                </div>
+
+                <!-- 本机脚本（PowerShell / 批处理） -->
+                <div
+                  v-if="isMacroScriptAction(draft.steps[selectedStepIndex].action)"
+                  class="step-card-body"
+                >
+                  <div v-if="draft.steps[selectedStepIndex].action === 'run_powershell_script'" class="field">
+                    <span class="field-label">{{ t("解释器") }}</span>
+                    <div class="segmented">
+                      <button
+                        v-for="option in macroPowerShellInterpreterOptions"
+                        :key="option.value"
+                        type="button"
+                        :class="{
+                          on:
+                            (draft.steps[selectedStepIndex].parameters.scriptInterpreter ??
+                              'powershell') === option.value,
+                        }"
+                        @click="
+                          updateSelectedStep((step) => {
+                            step.parameters.scriptInterpreter = option.value;
+                          })
+                        "
+                      >
+                        {{ option.label }}
+                      </button>
+                    </div>
+                  </div>
+                  <span class="field-hint">
+                    {{ t("脚本以你的用户权限运行。授权前请确认下方全部内容。") }}
+                  </span>
+                  <textarea
+                    class="text-input script-source-input"
+                    data-testid="script-source-input"
+                    spellcheck="false"
+                    rows="8"
+                    :value="draft.steps[selectedStepIndex].parameters.scriptSource ?? ''"
+                    @input="
+                      updateSelectedStep((step) => {
+                        step.parameters.scriptSource = (
+                          $event.target as HTMLTextAreaElement
+                        ).value;
+                      })
+                    "
+                  ></textarea>
+                  <div class="btn-row script-action-row">
+                    <button
+                      class="btn"
+                      type="button"
+                      data-testid="script-read-file"
+                      @click="readScriptFileIntoStep"
+                    >
+                      {{ t("读取脚本文件") }}
+                    </button>
+                    <span
+                      v-if="stepScriptAuthorized(draft.steps[selectedStepIndex])"
+                      class="script-authorized"
+                      data-testid="script-authorized"
+                    >
+                      ✓ {{ t("已授权当前内容") }}
+                    </span>
+                    <button
+                      v-else
+                      class="btn"
+                      type="button"
+                      data-testid="script-authorize"
+                      :disabled="
+                        !scriptsEnabled ||
+                        !draft.steps[selectedStepIndex].parameters.scriptSource
+                      "
+                      @click="authorizeSelectedScript"
+                    >
+                      {{ t("授权此脚本") }}
+                    </button>
+                  </div>
+                  <div
+                    v-if="stepScriptUnauthorized(draft.steps[selectedStepIndex])"
+                    class="script-guide"
+                    data-testid="script-guide-editor"
+                  >
+                    <p class="script-guide-title">
+                      <span aria-hidden="true">ⓘ</span> {{ t("测试前需先授权脚本") }}
+                    </p>
+                    <p class="script-guide-line">{{ t("1. 确认「启用本机脚本」已开启。") }}</p>
+                    <p class="script-guide-line">
+                      {{ t("2. 点「授权此脚本」，确认出现「已授权当前内容」。") }}
+                    </p>
+                    <p class="script-guide-line">{{ t("3. 再点「测试这步」。") }}</p>
+                  </div>
+                </div>
 
                 <!-- 打开应用 -->
                 <div
-                  v-if="draft.steps[selectedStepIndex].action === 'open_application'"
+                  v-else-if="draft.steps[selectedStepIndex].action === 'open_application'"
                   class="step-card-body"
                 >
                   <div class="field">
@@ -2315,16 +2735,36 @@ watch(
               }}
             </span>
           </div>
+          <div
+            v-if="definitionHasUnauthorizedScript(draft)"
+            class="script-guide"
+            data-testid="script-guide-review"
+          >
+            <p class="script-guide-title">
+              <span aria-hidden="true">ⓘ</span> {{ t("测试前需先授权脚本") }}
+            </p>
+            <p class="script-guide-line">{{ t("1. 点「上一步」，选中脚本步骤。") }}</p>
+            <p class="script-guide-line">{{ t("2. 确认「启用本机脚本」已开启，点「授权此脚本」。") }}</p>
+            <p class="script-guide-line">{{ t("3. 确认出现「已授权当前内容」，再点「测试动作」。") }}</p>
+          </div>
           <p v-if="draftTestMeta(draft)" class="test-meta" data-testid="draft-test-meta">
             {{ draftTestMeta(draft) }}
           </p>
           <ol class="step-list">
             <li v-for="(step, index) in draft.steps" :key="step.stepId" class="step-item">
               <span class="step-number">{{ index + 1 }}</span>
-              <span class="step-text">
+              <div class="step-text">
                 <span class="step-title">{{ tr(macroActionLabel(step.action)) }}</span>
                 <span class="step-summary">{{ macroStepSummary(step) }}</span>
-              </span>
+                <MacroScriptResultDisclosure
+                  v-if="showScriptResult(step, draftScriptRecords(draft, step.stepId))"
+                  :action="step.action"
+                  :records="draftScriptRecords(draft, step.stepId)"
+                  :report="draftReportFor(draft)"
+                  :expanded="isScriptResultExpanded(draftScriptScopeKey(draft), step.stepId)"
+                  @toggle="toggleScriptResult(draftScriptScopeKey(draft), step.stepId)"
+                />
+              </div>
               <span v-if="draftStepReport(draft, step.stepId)" class="step-outcome">
                 {{ tr(macroStepOutcomeLabel(draftStepReport(draft, step.stepId)!.outcome)) }}
               </span>
@@ -3263,5 +3703,72 @@ watch(
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-subtle);
+}
+
+/* ===== 本机脚本步骤（启用开关 / 编辑器 / 授权指引）===== */
+.script-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.script-gate-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.script-gate .action-card:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.script-source-input {
+  min-height: 140px;
+  max-height: 260px;
+  resize: vertical;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.script-action-row {
+  flex-wrap: wrap;
+}
+.script-authorized {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--success-text);
+}
+.script-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--warning-surface-soft);
+  border: 1px solid var(--warning-surface);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.script-guide-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.script-guide-line {
+  margin: 0;
+  line-height: 1.5;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.step-script-result {
+  padding: 0 16px 10px;
 }
 </style>

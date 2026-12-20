@@ -13,6 +13,7 @@ use sayall_core::macros::{
     ApplicationWaitState, MacroAction, MacroChord, MacroDefinition, MacroLibraryDocument,
     MacroModifier, MacroStep, MAX_NESTED_DEPTH,
 };
+use sayall_core::ScriptAuthorization;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,6 +86,36 @@ pub struct MacroStepReport {
     pub elapsed_ms: u64,
     /// 第几遍执行（1 起；循环执行时同一步骤每遍各有一条记录）。
     pub iteration: u32,
+    /// 脚本步骤本次执行的退出码与输出（只在内存报告里；不写日志、宏定义或导出文件）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script_result: Option<MacroScriptResult>,
+}
+
+/// 本机脚本单次执行结果（对齐 Mac `MacroScriptExecutionResult`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacroScriptResult {
+    pub exit_code: i32,
+    pub output: String,
+    pub output_truncated: bool,
+}
+
+/// 本机脚本执行结果（平台 stepper 返回；输出只留在内存报告中）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptOutcome {
+    Completed {
+        exit_code: i32,
+        output: String,
+        output_truncated: bool,
+    },
+    /// 未启用本机脚本或当前内容未授权。
+    Unauthorized,
+    /// 超过步骤/整组超时。
+    TimedOut,
+    /// 运行中被取消。
+    Cancelled,
+    /// 无法启动（解释器缺失、临时文件或进程创建失败等）。
+    LaunchFailed,
 }
 
 /// 一次执行的完整报告。
@@ -95,6 +126,9 @@ pub struct MacroRunReport {
     pub result: MacroTerminalResult,
     pub elapsed_ms: u64,
     pub steps: Vec<MacroStepReport>,
+    /// 可选的稳定原因码（如 `script_not_authorized` / `script_exit_nonzero`），供界面文案映射。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// 平台步骤执行接口（生产实现见 [`WindowsMacroStepper`]；测试用记录型假实现）。
@@ -121,6 +155,17 @@ pub trait MacroStepper: Send {
     /// 聚焦当前前台应用的输入框（不切换应用）。
     fn focus_frontmost(&mut self) -> StepOutcome;
     fn open_url(&mut self, url: &str) -> StepOutcome;
+    /// 运行本机脚本步骤（需已授权；`timeout_ms` 为运行循环算好的有效超时）。
+    ///
+    /// 默认实现不支持脚本（非 Windows / 测试替身）：返回启动失败，不谎报成功。
+    fn run_script(
+        &mut self,
+        _step: &MacroStep,
+        _timeout_ms: u64,
+        _cancel: &AtomicBool,
+    ) -> ScriptOutcome {
+        ScriptOutcome::LaunchFailed
+    }
 }
 
 /// 每次执行构造一个新 stepper（不跨执行共享平台句柄内部状态）。
@@ -179,26 +224,32 @@ pub fn execute_macro(
     let mut unknown_seen = false;
     let mut nested_missing_dependency = false;
     let repeat_count = effective_repeat_count(definition.repeat_count);
-    let finish = |result: MacroTerminalResult, steps: Vec<MacroStepReport>| MacroRunReport {
-        macro_id: definition.macro_id.clone(),
-        result,
-        elapsed_ms: clock.now_ms().saturating_sub(started_ms),
-        steps,
+    let finish = |result: MacroTerminalResult,
+                  steps: Vec<MacroStepReport>,
+                  detail: Option<String>|
+     -> MacroRunReport {
+        MacroRunReport {
+            macro_id: definition.macro_id.clone(),
+            result,
+            elapsed_ms: clock.now_ms().saturating_sub(started_ms),
+            steps,
+            detail,
+        }
     };
 
     for iteration in 1..=repeat_count {
         for (index, step) in definition.steps.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
-                return finish(MacroTerminalResult::Cancelled, steps);
+                return finish(MacroTerminalResult::Cancelled, steps, None);
             }
             let now = clock.now_ms();
             if now >= deadline {
-                return finish(MacroTerminalResult::TimedOut, steps);
+                return finish(MacroTerminalResult::TimedOut, steps, None);
             }
             let step_timeout =
                 sayall_core::effective_step_timeout(step, deadline.saturating_sub(now));
             let step_started = clock.now_ms();
-            let outcome = match run_step(
+            let step_run = run_step(
                 step,
                 library,
                 stepper,
@@ -206,18 +257,29 @@ pub fn execute_macro(
                 cancel,
                 step_timeout,
                 ancestry,
-            ) {
-                StepRun::Outcome(outcome) => outcome,
-                StepRun::Terminal(terminal, step_elapsed, action) => {
+            );
+            let (outcome, script_result, detail) = match step_run {
+                StepRun::Outcome {
+                    outcome,
+                    script_result,
+                    detail,
+                } => (outcome, script_result, detail),
+                StepRun::Terminal {
+                    terminal,
+                    action,
+                    script_result,
+                    detail,
+                } => {
                     steps.push(MacroStepReport {
                         index,
                         step_id: step.step_id.clone(),
-                        action: action,
+                        action,
                         outcome: StepOutcome::Failed,
-                        elapsed_ms: step_elapsed,
+                        elapsed_ms: clock.now_ms().saturating_sub(step_started),
                         iteration,
+                        script_result,
                     });
-                    return finish(terminal, steps);
+                    return finish(terminal, steps, detail);
                 }
             };
             steps.push(MacroStepReport {
@@ -227,6 +289,7 @@ pub fn execute_macro(
                 outcome,
                 elapsed_ms: clock.now_ms().saturating_sub(step_started),
                 iteration,
+                script_result,
             });
             match outcome {
                 StepOutcome::Done => {}
@@ -239,19 +302,21 @@ pub fn execute_macro(
                     if step.action == MacroAction::RunMacro {
                         nested_missing_dependency = true;
                     } else {
-                        return finish(MacroTerminalResult::MissingDependency, steps);
+                        return finish(MacroTerminalResult::MissingDependency, steps, detail);
                     }
                 }
                 StepOutcome::PermissionDenied => {
-                    return finish(MacroTerminalResult::PermissionDenied, steps)
+                    return finish(MacroTerminalResult::PermissionDenied, steps, detail)
                 }
-                StepOutcome::Failed => return finish(MacroTerminalResult::StepFailed, steps),
+                StepOutcome::Failed => {
+                    return finish(MacroTerminalResult::StepFailed, steps, detail)
+                }
             }
             // 取消在步骤边界生效：当前步骤返回后若取消标志已置位，必须如实报告
             // Cancelled，而不是把最后一步的成功当成 Completed。单步宏尤其明显，
             // 且这一步必须放在失败终态之后，保留原有失败诊断的优先级。
             if cancel.load(Ordering::Relaxed) {
-                return finish(MacroTerminalResult::Cancelled, steps);
+                return finish(MacroTerminalResult::Cancelled, steps, None);
             }
         }
     }
@@ -264,13 +329,33 @@ pub fn execute_macro(
             MacroTerminalResult::Completed
         },
         steps,
+        None,
     )
 }
 
-/// 单步执行结果：正常 outcome，或直接携带整宏终态（嵌套类步骤）。
+/// 单步执行结果：正常 outcome（可携带脚本结果与稳定原因码），或直接携带整宏终态。
 enum StepRun {
-    Outcome(StepOutcome),
-    Terminal(MacroTerminalResult, u64, &'static str),
+    Outcome {
+        outcome: StepOutcome,
+        script_result: Option<MacroScriptResult>,
+        detail: Option<String>,
+    },
+    Terminal {
+        terminal: MacroTerminalResult,
+        action: &'static str,
+        script_result: Option<MacroScriptResult>,
+        detail: Option<String>,
+    },
+}
+
+impl StepRun {
+    fn outcome(outcome: StepOutcome) -> Self {
+        Self::Outcome {
+            outcome,
+            script_result: None,
+            detail: None,
+        }
+    }
 }
 
 /// 组合动作里的 Alt+Tab 不是一次性按键：启动应用切换器会话。
@@ -293,11 +378,11 @@ fn run_step(
 ) -> StepRun {
     let parameters = &step.parameters;
     match step.action {
-        MacroAction::OpenApplication => StepRun::Outcome(stepper.open_application(
+        MacroAction::OpenApplication => StepRun::outcome(stepper.open_application(
             parameters.target.as_deref().unwrap_or_default(),
             step_timeout_ms,
         )),
-        MacroAction::WaitForApplication => StepRun::Outcome(
+        MacroAction::WaitForApplication => StepRun::outcome(
             stepper.wait_for_application(
                 parameters.target.as_deref().unwrap_or_default(),
                 parameters
@@ -306,23 +391,23 @@ fn run_step(
                 step_timeout_ms,
             ),
         ),
-        MacroAction::SendShortcut => StepRun::Outcome(match &parameters.chord {
+        MacroAction::SendShortcut => StepRun::outcome(match &parameters.chord {
             Some(chord) if is_app_switcher_chord(chord) => stepper.start_app_switcher(),
             Some(chord) => stepper.send_shortcut(chord),
             // 校验层已保证 chord 存在；损坏配置防御。
             None => StepOutcome::Failed,
         }),
-        MacroAction::FocusInput => StepRun::Outcome(stepper.focus_input(
+        MacroAction::FocusInput => StepRun::outcome(stepper.focus_input(
             parameters.target.as_deref().unwrap_or_default(),
             step_timeout_ms,
         )),
-        MacroAction::FocusFrontmost => StepRun::Outcome(stepper.focus_frontmost()),
-        MacroAction::SystemAction => StepRun::Outcome(match &parameters.chord {
+        MacroAction::FocusFrontmost => StepRun::outcome(stepper.focus_frontmost()),
+        MacroAction::SystemAction => StepRun::outcome(match &parameters.chord {
             Some(chord) if is_app_switcher_chord(chord) => stepper.start_app_switcher(),
             Some(chord) => stepper.send_shortcut(chord),
             None => StepOutcome::Failed,
         }),
-        MacroAction::OpenUrl => StepRun::Outcome(match parameters.url.as_deref() {
+        MacroAction::OpenUrl => StepRun::outcome(match parameters.url.as_deref() {
             Some(url) => stepper.open_url(url),
             None => StepOutcome::Failed,
         }),
@@ -335,6 +420,56 @@ fn run_step(
             step_timeout_ms,
             ancestry,
         ),
+        MacroAction::RunPowerShellScript | MacroAction::RunBatchScript => {
+            match stepper.run_script(step, step_timeout_ms, cancel) {
+                ScriptOutcome::Completed {
+                    exit_code,
+                    output,
+                    output_truncated,
+                } => {
+                    let result = MacroScriptResult {
+                        exit_code,
+                        output,
+                        output_truncated,
+                    };
+                    if exit_code == 0 {
+                        StepRun::Outcome {
+                            outcome: StepOutcome::Done,
+                            script_result: Some(result),
+                            detail: None,
+                        }
+                    } else {
+                        StepRun::Outcome {
+                            outcome: StepOutcome::Failed,
+                            script_result: Some(result),
+                            detail: Some("script_exit_nonzero".to_owned()),
+                        }
+                    }
+                }
+                ScriptOutcome::Unauthorized => StepRun::Outcome {
+                    outcome: StepOutcome::PermissionDenied,
+                    script_result: None,
+                    detail: Some("script_not_authorized".to_owned()),
+                },
+                ScriptOutcome::TimedOut => StepRun::Terminal {
+                    terminal: MacroTerminalResult::TimedOut,
+                    action: step.action.as_str(),
+                    script_result: None,
+                    detail: Some("script_timed_out".to_owned()),
+                },
+                ScriptOutcome::Cancelled => StepRun::Terminal {
+                    terminal: MacroTerminalResult::Cancelled,
+                    action: step.action.as_str(),
+                    script_result: None,
+                    detail: Some("script_cancelled".to_owned()),
+                },
+                ScriptOutcome::LaunchFailed => StepRun::Outcome {
+                    outcome: StepOutcome::Failed,
+                    script_result: None,
+                    detail: Some("script_launch_failed".to_owned()),
+                },
+            }
+        }
     }
 }
 
@@ -351,13 +486,23 @@ fn run_nested(
     let action = MacroAction::RunMacro.as_str();
     // 循环拦截（运行期防线；保存期已查过一次，这里兜底损坏的导入数据）。
     if ancestry.iter().any(|id| id == nested_id) {
-        return StepRun::Terminal(MacroTerminalResult::CycleDetected, 0, action);
+        return StepRun::Terminal {
+            terminal: MacroTerminalResult::CycleDetected,
+            action,
+            script_result: None,
+            detail: None,
+        };
     }
     if ancestry.len() >= MAX_NESTED_DEPTH {
-        return StepRun::Terminal(MacroTerminalResult::NestedTooDeep, 0, action);
+        return StepRun::Terminal {
+            terminal: MacroTerminalResult::NestedTooDeep,
+            action,
+            script_result: None,
+            detail: None,
+        };
     }
     let Some(nested) = latest_definition(library, nested_id) else {
-        return StepRun::Outcome(StepOutcome::MissingDependency);
+        return StepRun::outcome(StepOutcome::MissingDependency);
     };
     let nested = nested.clone();
     ancestry.push(nested_id.to_owned());
@@ -373,15 +518,29 @@ fn run_nested(
         ancestry,
     );
     ancestry.pop();
-    let elapsed = clock.now_ms().saturating_sub(started);
-    match report.result {
-        MacroTerminalResult::Completed => StepRun::Outcome(StepOutcome::Done),
-        MacroTerminalResult::CompletedWithUnknownResult => StepRun::Outcome(StepOutcome::Unknown),
-        MacroTerminalResult::MissingDependency => StepRun::Outcome(StepOutcome::MissingDependency),
-        MacroTerminalResult::PermissionDenied => StepRun::Outcome(StepOutcome::PermissionDenied),
-        MacroTerminalResult::StepFailed => StepRun::Outcome(StepOutcome::Failed),
+    let result = report.result;
+    let detail = report.detail;
+    match result {
+        MacroTerminalResult::Completed => StepRun::outcome(StepOutcome::Done),
+        MacroTerminalResult::CompletedWithUnknownResult => StepRun::outcome(StepOutcome::Unknown),
+        MacroTerminalResult::MissingDependency => StepRun::outcome(StepOutcome::MissingDependency),
+        MacroTerminalResult::PermissionDenied => StepRun::Outcome {
+            outcome: StepOutcome::PermissionDenied,
+            script_result: None,
+            detail,
+        },
+        MacroTerminalResult::StepFailed => StepRun::Outcome {
+            outcome: StepOutcome::Failed,
+            script_result: None,
+            detail,
+        },
         // 超时/取消/深度/循环：按同终态整体中止（不再降级为普通步骤失败）。
-        terminal => StepRun::Terminal(terminal, elapsed, action),
+        terminal => StepRun::Terminal {
+            terminal,
+            action,
+            script_result: None,
+            detail,
+        },
     }
 }
 
@@ -919,6 +1078,7 @@ pub fn macro_chord_to_key_chord(chord: &MacroChord) -> Option<crate::send_input:
 pub struct WindowsMacroStepperSource {
     injector: Arc<dyn crate::button_mapping::MappingInjector>,
     focus_profiles: Arc<dyn Fn(&str) -> Option<crate::focus::AppFocusProfile> + Send + Sync>,
+    script_authorization: Arc<ScriptAuthorization>,
 }
 
 #[cfg(windows)]
@@ -926,10 +1086,12 @@ impl WindowsMacroStepperSource {
     pub fn new(
         injector: Arc<dyn crate::button_mapping::MappingInjector>,
         focus_profiles: Arc<dyn Fn(&str) -> Option<crate::focus::AppFocusProfile> + Send + Sync>,
+        script_authorization: Arc<ScriptAuthorization>,
     ) -> Self {
         Self {
             injector,
             focus_profiles,
+            script_authorization,
         }
     }
 }
@@ -940,15 +1102,17 @@ impl MacroStepperSource for WindowsMacroStepperSource {
         Box::new(WindowsMacroStepper {
             injector: Arc::clone(&self.injector),
             focus_profiles: Arc::clone(&self.focus_profiles),
+            script_authorization: Arc::clone(&self.script_authorization),
         })
     }
 }
 
-/// 生产 stepper：打开/激活应用、就绪轮询、SendInput 注入、UIA 聚焦、受限 URL 打开。
+/// 生产 stepper：打开/激活应用、就绪轮询、SendInput 注入、UIA 聚焦、受限 URL 打开、本机脚本。
 #[cfg(windows)]
 pub struct WindowsMacroStepper {
     injector: Arc<dyn crate::button_mapping::MappingInjector>,
     focus_profiles: Arc<dyn Fn(&str) -> Option<crate::focus::AppFocusProfile> + Send + Sync>,
+    script_authorization: Arc<ScriptAuthorization>,
 }
 
 /// 就绪轮询间隔（与 Mac 的 45×100ms 同款节奏）。
@@ -1128,6 +1292,29 @@ impl MacroStepper for WindowsMacroStepper {
         match crate::app_launcher::open_web_url(url) {
             Ok(()) => StepOutcome::Done,
             Err(_error) => StepOutcome::Failed,
+        }
+    }
+
+    fn run_script(
+        &mut self,
+        step: &MacroStep,
+        timeout_ms: u64,
+        cancel: &AtomicBool,
+    ) -> ScriptOutcome {
+        match crate::script_runner::run_script(step, &self.script_authorization, timeout_ms, cancel)
+        {
+            Ok(result) => ScriptOutcome::Completed {
+                exit_code: result.exit_code,
+                output: result.output,
+                output_truncated: result.output_truncated,
+            },
+            Err(crate::script_runner::ScriptRunError::Unauthorized) => ScriptOutcome::Unauthorized,
+            Err(crate::script_runner::ScriptRunError::TimedOut) => ScriptOutcome::TimedOut,
+            Err(crate::script_runner::ScriptRunError::Cancelled) => ScriptOutcome::Cancelled,
+            Err(crate::script_runner::ScriptRunError::Invalid)
+            | Err(crate::script_runner::ScriptRunError::LaunchFailed) => {
+                ScriptOutcome::LaunchFailed
+            }
         }
     }
 }
@@ -1942,6 +2129,265 @@ mod tests {
         assert_eq!(default_overall_timeout_ms(1), 60_000);
         assert_eq!(default_overall_timeout_ms(3), 180_000);
         assert_eq!(default_overall_timeout_ms(99), 300_000);
+    }
+
+    // ===== 本机脚本步骤（对齐 Mac #852 的输出保留与终态映射）=====
+
+    struct ScriptFakeStepper {
+        outcomes: Vec<ScriptOutcome>,
+        calls: Arc<StdMutex<Vec<String>>>,
+    }
+
+    impl MacroStepper for ScriptFakeStepper {
+        fn open_application(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn wait_for_application(
+            &mut self,
+            _target: &str,
+            _state: ApplicationWaitState,
+            _timeout_ms: u64,
+        ) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn send_shortcut(&mut self, _chord: &MacroChord) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn focus_input(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn focus_frontmost(&mut self) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn open_url(&mut self, _url: &str) -> StepOutcome {
+            StepOutcome::Done
+        }
+        fn run_script(
+            &mut self,
+            step: &MacroStep,
+            _timeout_ms: u64,
+            _cancel: &AtomicBool,
+        ) -> ScriptOutcome {
+            self.calls.lock().unwrap().push(step.step_id.clone());
+            if self.outcomes.is_empty() {
+                ScriptOutcome::Completed {
+                    exit_code: 0,
+                    output: String::new(),
+                    output_truncated: false,
+                }
+            } else {
+                self.outcomes.remove(0)
+            }
+        }
+    }
+
+    fn script_step(action: MacroAction, interpreter: &str, source: &str) -> MacroStep {
+        MacroStep {
+            step_id: "step.01".to_owned(),
+            action,
+            timeout_ms: None,
+            parameters: MacroParameters {
+                script_source: Some(source.to_owned()),
+                script_interpreter: Some(interpreter.to_owned()),
+                ..MacroParameters::default()
+            },
+        }
+    }
+
+    fn run_with_script_stepper(
+        definition: &MacroDefinition,
+        outcomes: Vec<ScriptOutcome>,
+        overall_timeout_ms: u64,
+    ) -> (MacroRunReport, usize) {
+        let calls = Arc::new(StdMutex::new(Vec::new()));
+        let mut stepper = ScriptFakeStepper {
+            outcomes,
+            calls: Arc::clone(&calls),
+        };
+        let clock = FakeClock::new();
+        let cancel = AtomicBool::new(false);
+        let mut ancestry = vec![definition.macro_id.clone()];
+        let report = execute_macro(
+            definition,
+            std::slice::from_ref(definition),
+            &mut stepper,
+            &clock,
+            &cancel,
+            overall_timeout_ms,
+            0,
+            &mut ancestry,
+        );
+        let count = calls.lock().unwrap().len();
+        (report, count)
+    }
+
+    #[test]
+    fn script_output_persists_across_iterations() {
+        let mut definition = make_definition(
+            "macro.aaaaaaa",
+            vec![script_step(
+                MacroAction::RunPowerShellScript,
+                "powershell",
+                "Write-Output ok",
+            )],
+        );
+        definition.repeat_count = 2;
+        let (report, calls) = run_with_script_stepper(
+            &definition,
+            vec![
+                ScriptOutcome::Completed {
+                    exit_code: 0,
+                    output: "first\n".to_owned(),
+                    output_truncated: false,
+                },
+                ScriptOutcome::Completed {
+                    exit_code: 0,
+                    output: "second\n".to_owned(),
+                    output_truncated: false,
+                },
+            ],
+            120_000,
+        );
+        assert_eq!(report.result, MacroTerminalResult::Completed);
+        assert_eq!(calls, 2);
+        assert_eq!(report.steps.len(), 2);
+        assert_eq!(report.steps[0].iteration, 1);
+        assert_eq!(report.steps[1].iteration, 2);
+        assert_eq!(
+            report.steps[0]
+                .script_result
+                .as_ref()
+                .map(|result| result.output.as_str()),
+            Some("first\n")
+        );
+        assert_eq!(
+            report.steps[1]
+                .script_result
+                .as_ref()
+                .map(|result| result.output.as_str()),
+            Some("second\n")
+        );
+        assert_eq!(report.detail, None);
+    }
+
+    #[test]
+    fn nonzero_script_exit_stops_iterations_and_preserves_output() {
+        let mut definition = make_definition(
+            "macro.aaaaaaa",
+            vec![script_step(MacroAction::RunBatchScript, "cmd", "exit /b 7")],
+        );
+        definition.repeat_count = 3;
+        let (report, calls) = run_with_script_stepper(
+            &definition,
+            vec![
+                ScriptOutcome::Completed {
+                    exit_code: 0,
+                    output: "ok\n".to_owned(),
+                    output_truncated: false,
+                },
+                ScriptOutcome::Completed {
+                    exit_code: 7,
+                    output: "bad\n".to_owned(),
+                    output_truncated: true,
+                },
+                ScriptOutcome::Completed {
+                    exit_code: 0,
+                    output: "unused\n".to_owned(),
+                    output_truncated: false,
+                },
+            ],
+            180_000,
+        );
+        assert_eq!(report.result, MacroTerminalResult::StepFailed);
+        assert_eq!(report.detail.as_deref(), Some("script_exit_nonzero"));
+        assert_eq!(calls, 2);
+        assert_eq!(report.steps.len(), 2);
+        let last = report.steps.last().unwrap();
+        assert_eq!(last.outcome, StepOutcome::Failed);
+        assert_eq!(last.iteration, 2);
+        assert_eq!(
+            last.script_result,
+            Some(MacroScriptResult {
+                exit_code: 7,
+                output: "bad\n".to_owned(),
+                output_truncated: true,
+            })
+        );
+    }
+
+    #[test]
+    fn script_failure_outcomes_map_to_expected_terminals() {
+        // 未授权：步骤记权限未授权，终态 PermissionDenied + 原因码。
+        let definition = make_definition(
+            "macro.aaaaaaa",
+            vec![script_step(
+                MacroAction::RunPowerShellScript,
+                "powershell",
+                "Write-Output ok",
+            )],
+        );
+        let (report, _) =
+            run_with_script_stepper(&definition, vec![ScriptOutcome::Unauthorized], 60_000);
+        assert_eq!(report.result, MacroTerminalResult::PermissionDenied);
+        assert_eq!(report.detail.as_deref(), Some("script_not_authorized"));
+        assert_eq!(report.steps[0].outcome, StepOutcome::PermissionDenied);
+        assert!(report.steps[0].script_result.is_none());
+
+        // 超时 / 取消：整组同终态 + 原因码。
+        let (report, _) =
+            run_with_script_stepper(&definition, vec![ScriptOutcome::TimedOut], 60_000);
+        assert_eq!(report.result, MacroTerminalResult::TimedOut);
+        assert_eq!(report.detail.as_deref(), Some("script_timed_out"));
+        assert_eq!(report.steps.len(), 1);
+        assert_eq!(report.steps[0].outcome, StepOutcome::Failed);
+
+        let (report, _) =
+            run_with_script_stepper(&definition, vec![ScriptOutcome::Cancelled], 60_000);
+        assert_eq!(report.result, MacroTerminalResult::Cancelled);
+        assert_eq!(report.detail.as_deref(), Some("script_cancelled"));
+
+        // 无法启动：步骤失败 + 原因码。
+        let (report, _) =
+            run_with_script_stepper(&definition, vec![ScriptOutcome::LaunchFailed], 60_000);
+        assert_eq!(report.result, MacroTerminalResult::StepFailed);
+        assert_eq!(report.detail.as_deref(), Some("script_launch_failed"));
+        assert_eq!(report.steps[0].outcome, StepOutcome::Failed);
+    }
+
+    #[test]
+    fn nested_script_detail_propagates_to_parent_report() {
+        let parent = nested_definition("macro.child01");
+        let child = make_definition(
+            "macro.child01",
+            vec![script_step(
+                MacroAction::RunPowerShellScript,
+                "powershell",
+                "exit 1",
+            )],
+        );
+        let library = vec![parent.clone(), child];
+        let calls = Arc::new(StdMutex::new(Vec::new()));
+        let mut stepper = ScriptFakeStepper {
+            outcomes: vec![ScriptOutcome::Unauthorized],
+            calls: Arc::clone(&calls),
+        };
+        let clock = FakeClock::new();
+        let cancel = AtomicBool::new(false);
+        let mut ancestry = vec![parent.macro_id.clone()];
+        let report = execute_macro(
+            &parent,
+            &library,
+            &mut stepper,
+            &clock,
+            &cancel,
+            60_000,
+            0,
+            &mut ancestry,
+        );
+        assert_eq!(report.result, MacroTerminalResult::PermissionDenied);
+        assert_eq!(report.detail.as_deref(), Some("script_not_authorized"));
+        assert_eq!(report.steps.len(), 1);
+        assert_eq!(report.steps[0].outcome, StepOutcome::PermissionDenied);
     }
 
     // ===== 绑定与转换 =====

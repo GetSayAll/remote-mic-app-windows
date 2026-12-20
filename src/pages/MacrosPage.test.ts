@@ -33,6 +33,10 @@ const testMacroDefinitionSpy = vi.hoisted(() => vi.fn());
 const testMacroStepSpy = vi.hoisted(() => vi.fn());
 const testMacroSpy = vi.hoisted(() => vi.fn());
 const getMacroRunStatusSpy = vi.hoisted(() => vi.fn());
+const getScriptAuthorizationSnapshotSpy = vi.hoisted(() => vi.fn());
+const setScriptsEnabledSpy = vi.hoisted(() => vi.fn());
+const authorizeScriptStepSpy = vi.hoisted(() => vi.fn());
+const pickScriptFileSpy = vi.hoisted(() => vi.fn());
 const activateAppForLearningSpy = vi.hoisted(() => vi.fn());
 const learnFocusTargetSpy = vi.hoisted(() => vi.fn());
 const learnFocusPointSpy = vi.hoisted(() => vi.fn());
@@ -60,6 +64,10 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     testMacroDefinition: testMacroDefinitionSpy,
     testMacroStep: testMacroStepSpy,
     getMacroRunStatus: getMacroRunStatusSpy,
+    getScriptAuthorizationSnapshot: getScriptAuthorizationSnapshotSpy,
+    setScriptsEnabled: setScriptsEnabledSpy,
+    authorizeScriptStep: authorizeScriptStepSpy,
+    pickScriptFile: pickScriptFileSpy,
     cancelMacro: vi.fn(async () => true),
     activateAppForLearning: activateAppForLearningSpy,
     learnFocusTarget: learnFocusTargetSpy,
@@ -125,6 +133,12 @@ beforeEach(() => {
   testMacroStepSpy.mockReset().mockResolvedValue("test.00000000000000000000000000000002");
   testMacroSpy.mockReset().mockResolvedValue(undefined);
   getMacroRunStatusSpy.mockReset().mockResolvedValue({ running: false, report: null });
+  getScriptAuthorizationSnapshotSpy
+    .mockReset()
+    .mockResolvedValue({ enabled: false, steps: [] });
+  setScriptsEnabledSpy.mockReset().mockResolvedValue(undefined);
+  authorizeScriptStepSpy.mockReset().mockResolvedValue(undefined);
+  pickScriptFileSpy.mockReset().mockResolvedValue(null);
   vi.mocked(resolvePresetTarget).mockResolvedValue(null);
   activateAppForLearningSpy.mockReset().mockResolvedValue(undefined);
   learnFocusTargetSpy.mockReset().mockResolvedValue({
@@ -1362,6 +1376,9 @@ describe("组合动作页 · 测试反馈", () => {
     await vi.advanceTimersByTimeAsync(400);
     await flushPromises();
     const firstMeta = wrapper.get('[data-testid="saved-test-meta"]').text();
+    expect(firstMeta).toMatch(/^最近测试 \d{2}:\d{2}:\d{2}$/);
+    // 推进 1 秒多，确保两次完成时间的「最近测试 HH:mm:ss」可见变化。
+    await vi.advanceTimersByTimeAsync(1100);
 
     // 第二次测试：运行中保留旧结果与旧步骤状态。
     getMacroRunStatusSpy.mockResolvedValue({ running: true, report: null });
@@ -1526,6 +1543,398 @@ describe("组合动作页 · 测试反馈", () => {
     await otherApp.trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-testid="step-test-row"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe("组合动作页 · 本机脚本步骤", () => {
+  const scriptDefinition: MacroDefinition = {
+    schemaVersion: "0.1",
+    macroId: "macro.script01",
+    version: "1.0.0",
+    name: "运行脚本",
+    steps: [
+      {
+        stepId: "step.script1",
+        action: "run_powershell_script",
+        parameters: {
+          scriptInterpreter: "powershell",
+          scriptSource: "Write-Output 'hello'",
+        },
+      },
+    ],
+  };
+
+  type TestStep = MacroDefinition["steps"][number];
+
+  function scriptAuthKey(step: TestStep): string {
+    return [
+      step.stepId,
+      step.action,
+      step.parameters.scriptInterpreter ?? "",
+      step.parameters.scriptSource ?? "",
+    ].join("|");
+  }
+
+  /** 复刻后端授权语义：启用开关 + 精确内容指纹（源码/解释器/步骤任一变化即失效）。 */
+  function installScriptAuthMock(options: { enabled?: boolean; approved?: string[] } = {}) {
+    const state = {
+      enabled: options.enabled ?? false,
+      approved: new Set<string>(options.approved ?? []),
+    };
+    getScriptAuthorizationSnapshotSpy.mockImplementation(
+      async (definition: MacroDefinition | null) => {
+        const steps = (definition?.steps ?? [])
+          .filter(
+            (step) =>
+              step.action === "run_powershell_script" || step.action === "run_batch_script",
+          )
+          .map((step) => ({
+            stepId: step.stepId,
+            requiresAuthorization: Boolean(step.parameters.scriptSource),
+            authorized: state.enabled && state.approved.has(scriptAuthKey(step)),
+          }));
+        return { enabled: state.enabled, steps };
+      },
+    );
+    setScriptsEnabledSpy.mockImplementation(async (enabled: boolean) => {
+      state.enabled = enabled;
+    });
+    authorizeScriptStepSpy.mockImplementation(
+      async (definition: MacroDefinition, stepId: string) => {
+        const step = definition.steps.find((item) => item.stepId === stepId);
+        if (step) state.approved.add(scriptAuthKey(step));
+      },
+    );
+    return state;
+  }
+
+  it("「启用本机脚本」默认关闭：脚本步骤入口禁用，开启后可添加", async () => {
+    installScriptAuthMock({ enabled: false });
+    const wrapper = await mountPage();
+    await findButton(wrapper, "新建").trigger("click");
+    await flushPromises();
+    const toggle = wrapper.get('[data-testid="scripts-enabled-toggle"]');
+    expect((toggle.element as HTMLInputElement).checked).toBe(false);
+    const scriptButton = wrapper
+      .findAll(".script-gate .action-card")
+      .find((item) => item.text().includes("PowerShell 脚本"))!;
+    expect(scriptButton.attributes("disabled")).toBeDefined();
+
+    await toggle.setValue(true);
+    await flushPromises();
+    expect(setScriptsEnabledSpy).toHaveBeenCalledWith(true);
+    expect(
+      wrapper
+        .findAll(".script-gate .action-card")
+        .find((item) => item.text().includes("PowerShell 脚本"))!
+        .attributes("disabled"),
+    ).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("脚本编辑器：未填内容不能下一步；填写后可授权并回显已授权；改源码后需重新授权", async () => {
+    installScriptAuthMock({ enabled: true });
+    const wrapper = await mountPage();
+    await findButton(wrapper, "新建").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "PowerShell 脚本").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "下一步").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".steps-body").exists()).toBe(true);
+    expect(wrapper.text()).toContain("第 1 步还没设置完：请先填写脚本内容");
+    expect(findButton(wrapper, "下一步").attributes("disabled")).toBeDefined();
+
+    const textarea = wrapper.get('[data-testid="script-source-input"]');
+    expect(wrapper.get('[data-testid="script-authorize"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="step-test-button"]').attributes("disabled")).toBeDefined();
+
+    await textarea.setValue("Write-Output 'hello'");
+    await flushPromises();
+    const authorize = wrapper.get('[data-testid="script-authorize"]');
+    expect(authorize.attributes("disabled")).toBeUndefined();
+    expect(wrapper.find('[data-testid="script-guide-editor"]').exists()).toBe(true);
+    await authorize.trigger("click");
+    await flushPromises();
+    expect(authorizeScriptStepSpy).toHaveBeenCalledTimes(1);
+    expect(wrapper.get('[data-testid="script-authorized"]').text()).toContain("已授权当前内容");
+    expect(wrapper.find('[data-testid="script-guide-editor"]').exists()).toBe(false);
+    expect(
+      wrapper.get('[data-testid="step-test-button"]').attributes("disabled"),
+    ).toBeUndefined();
+
+    // 修改源码：授权失效，指引重新出现。
+    await textarea.setValue("Write-Output 'changed'");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="script-authorized"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="script-guide-editor"]').exists()).toBe(true);
+    expect(
+      wrapper.get('[data-testid="step-test-button"]').attributes("disabled"),
+    ).toBeDefined();
+    wrapper.unmount();
+  });
+
+  it("「读取脚本文件」把文件内容写入脚本编辑器", async () => {
+    installScriptAuthMock({ enabled: true });
+    pickScriptFileSpy.mockResolvedValue({ name: "demo.ps1", source: "Write-Output 'file'" });
+    const wrapper = await mountPage();
+    await findButton(wrapper, "新建").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "PowerShell 脚本").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "下一步").trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-testid="script-read-file"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-testid="script-source-input"]').element as HTMLTextAreaElement).value).toBe(
+      "Write-Output 'file'",
+    );
+    wrapper.unmount();
+  });
+
+  it("未授权脚本步骤在动作详情与「测试与保存」显示授权指引（含三步说明）", async () => {
+    getCombinedActionsSpy.mockResolvedValue({
+      formatVersion: 1,
+      definitions: [scriptDefinition],
+    });
+    installScriptAuthMock({ enabled: true });
+    const wrapper = await mountPage();
+    const detailGuide = wrapper.get('[data-testid="script-guide-detail"]');
+    expect(detailGuide.text()).toContain("测试前需先授权脚本");
+    expect(detailGuide.text()).toContain("1. 点「编辑」，选中脚本步骤。");
+    expect(detailGuide.text()).toContain("2. 确认「启用本机脚本」已开启，点「授权此脚本」。");
+    expect(detailGuide.text()).toContain("3. 确认出现「已授权当前内容」，保存后点「测试动作」。");
+
+    await findButton(wrapper, "编辑").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "测试与保存").trigger("click");
+    await flushPromises();
+    const reviewGuide = wrapper.get('[data-testid="script-guide-review"]');
+    expect(reviewGuide.text()).toContain("1. 点「上一步」，选中脚本步骤。");
+    expect(reviewGuide.text()).toContain("3. 确认出现「已授权当前内容」，再点「测试动作」。");
+    wrapper.unmount();
+  });
+
+  it("已授权脚本步骤不再显示授权指引", async () => {
+    getCombinedActionsSpy.mockResolvedValue({
+      formatVersion: 1,
+      definitions: [scriptDefinition],
+    });
+    installScriptAuthMock({
+      enabled: true,
+      approved: [scriptAuthKey(scriptDefinition.steps[0])],
+    });
+    const wrapper = await mountPage();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="script-guide-detail"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  function scriptReport(
+    overrides: Partial<{
+      result: string;
+      detail: string;
+      steps: Array<Record<string, unknown>>;
+    }> = {},
+  ) {
+    return {
+      macroId: "macro.script01",
+      result: "completed",
+      elapsedMs: 40,
+      ...overrides,
+      steps: overrides.steps ?? [
+        {
+          index: 0,
+          stepId: "step.script1",
+          action: "run_powershell_script",
+          outcome: "done",
+          elapsedMs: 30,
+          iteration: 1,
+          scriptResult: { exitCode: 0, output: "hello\nworld\n", outputTruncated: false },
+        },
+      ],
+    };
+  }
+
+  it("脚本结果折叠行：折叠摘要、展开输出、重复测试保持展开并原地更新", async () => {
+    getCombinedActionsSpy.mockResolvedValue({
+      formatVersion: 1,
+      definitions: [scriptDefinition],
+    });
+    installScriptAuthMock({
+      enabled: true,
+      approved: [scriptAuthKey(scriptDefinition.steps[0])],
+    });
+    getMacroRunStatusSpy.mockResolvedValue({ running: false, report: scriptReport() });
+    const wrapper = await mountPage();
+    await flushPromises();
+    vi.useFakeTimers();
+    await findButton(wrapper, "测试动作").trigger("click");
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+
+    const disclosure = wrapper.get('[data-testid="script-disclosure"]');
+    expect(disclosure.text()).toContain("PowerShell 脚本结果 · 成功 · 退出码 0 · 输出 2 行");
+    expect(wrapper.find('[data-testid="script-output"]').exists()).toBe(false);
+    await disclosure.get(".script-disclosure-head").trigger("click");
+    expect(wrapper.get('[data-testid="script-output"]').text()).toContain("hello");
+    expect(wrapper.get('[data-testid="script-output"]').text()).toContain("world");
+
+    // 重复测试：结果行保持展开并原地更新。
+    getMacroRunStatusSpy.mockResolvedValue({
+      running: false,
+      report: scriptReport({
+        steps: [
+          {
+            index: 0,
+            stepId: "step.script1",
+            action: "run_powershell_script",
+            outcome: "done",
+            elapsedMs: 20,
+            iteration: 1,
+            scriptResult: { exitCode: 0, output: "second line\n", outputTruncated: false },
+          },
+        ],
+      }),
+    });
+    await findButton(wrapper, "测试动作").trigger("click");
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="script-disclosure"]').text()).toContain("输出 1 行");
+    expect(wrapper.get('[data-testid="script-output"]').text()).toContain("second line");
+    wrapper.unmount();
+  });
+
+  it("脚本多遍循环逐遍展示；截断提示可见", async () => {
+    getCombinedActionsSpy.mockResolvedValue({
+      formatVersion: 1,
+      definitions: [scriptDefinition],
+    });
+    installScriptAuthMock({
+      enabled: true,
+      approved: [scriptAuthKey(scriptDefinition.steps[0])],
+    });
+    getMacroRunStatusSpy.mockResolvedValue({
+      running: false,
+      report: scriptReport({
+        result: "step_failed",
+        detail: "script_exit_nonzero",
+        steps: [
+          {
+            index: 0,
+            stepId: "step.script1",
+            action: "run_powershell_script",
+            outcome: "done",
+            elapsedMs: 25,
+            iteration: 1,
+            scriptResult: { exitCode: 0, output: "first\n", outputTruncated: false },
+          },
+          {
+            index: 0,
+            stepId: "step.script1",
+            action: "run_powershell_script",
+            outcome: "failed",
+            elapsedMs: 15,
+            iteration: 2,
+            scriptResult: { exitCode: 7, output: "bad\n", outputTruncated: true },
+          },
+        ],
+      }),
+    });
+    const wrapper = await mountPage();
+    await flushPromises();
+    vi.useFakeTimers();
+    await findButton(wrapper, "测试动作").trigger("click");
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+
+    const summary = wrapper.get('[data-testid="script-disclosure"]').text();
+    expect(summary).toContain("第 2 遍失败");
+    expect(summary).toContain("退出码 7");
+    expect(summary).toContain("输出 2 行");
+    // 中文状态栏显示原因码文案（不显示脚本退出码非 0 的机器标识）。
+    expect(wrapper.find(".macros-inline-status").text()).toContain("脚本退出码非 0");
+    await wrapper.get(".script-disclosure-head").trigger("click");
+    expect(wrapper.get(".script-disclosure-body").text()).toContain("第 1 遍 · 退出码 0");
+    expect(wrapper.get(".script-disclosure-body").text()).toContain("第 2 遍 · 退出码 7");
+    expect(wrapper.get(".script-disclosure-body").text()).toContain("输出已截断，仅显示前 64 KB");
+    wrapper.unmount();
+  });
+
+  it("脚本未授权与超时：不显示空结果行并给出对应状态文案", async () => {
+    getCombinedActionsSpy.mockResolvedValue({
+      formatVersion: 1,
+      definitions: [scriptDefinition],
+    });
+    installScriptAuthMock({ enabled: true });
+    getMacroRunStatusSpy.mockResolvedValue({
+      running: false,
+      report: scriptReport({
+        result: "permission_denied",
+        detail: "script_not_authorized",
+        steps: [
+          {
+            index: 0,
+            stepId: "step.script1",
+            action: "run_powershell_script",
+            outcome: "permission_denied",
+            elapsedMs: 5,
+            iteration: 1,
+          },
+        ],
+      }),
+    });
+    const wrapper = await mountPage();
+    await flushPromises();
+    vi.useFakeTimers();
+    await findButton(wrapper, "测试动作").trigger("click");
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="script-disclosure"]').exists()).toBe(false);
+    expect(wrapper.find(".macros-inline-status").text()).toContain("脚本未授权");
+    expect(wrapper.findAll(".detail-pane .step-item .step-outcome").map((item) => item.text())).toEqual([
+      "权限未授权",
+    ]);
+    wrapper.unmount();
+  });
+
+  it("脚本超时显示已超时摘要与「脚本执行超时」状态", async () => {
+    getCombinedActionsSpy.mockResolvedValue({
+      formatVersion: 1,
+      definitions: [scriptDefinition],
+    });
+    installScriptAuthMock({
+      enabled: true,
+      approved: [scriptAuthKey(scriptDefinition.steps[0])],
+    });
+    getMacroRunStatusSpy.mockResolvedValue({
+      running: false,
+      report: scriptReport({
+        result: "timed_out",
+        detail: "script_timed_out",
+        steps: [
+          {
+            index: 0,
+            stepId: "step.script1",
+            action: "run_powershell_script",
+            outcome: "failed",
+            elapsedMs: 60000,
+            iteration: 1,
+          },
+        ],
+      }),
+    });
+    const wrapper = await mountPage();
+    await flushPromises();
+    vi.useFakeTimers();
+    await findButton(wrapper, "测试动作").trigger("click");
+    await vi.advanceTimersByTimeAsync(400);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="script-disclosure"]').text()).toContain("已超时");
+    expect(wrapper.find(".macros-inline-status").text()).toContain("脚本执行超时");
+    await wrapper.get(".script-disclosure-head").trigger("click");
+    expect(wrapper.get(".script-disclosure-body").text()).toContain("无输出");
     wrapper.unmount();
   });
 });
