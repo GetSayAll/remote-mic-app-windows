@@ -18,6 +18,7 @@ import {
   hideRecommendationsForMailtoDialog,
   isTauriRuntime,
   openVbCableDownloadPage,
+  primeActionTitleCaches,
   restoreRecommendationsAfterMailtoDialog,
   setRecommendationsPageHeaderOffset,
   subscribeButtonProfileOpenFile,
@@ -745,6 +746,9 @@ onMounted(async () => {
   // 首次安装/覆盖升级后：读取一次联合准备状态；焦点回来时再刷新
   //（用户在安装器里装完 VB-CABLE 回到应用，文案要变成“重启一次即可”）。
   void refreshSetupRequirements();
+  // 动作摘要缓存（预设应用名 / 组合动作名 / 常用语可用性）不依赖哪个页面先挂载；
+  // 否则恢复到连接页启动时，手机遥控同步出的按键标题会退回默认文案。
+  void primeActionTitleCaches();
   // 首次使用向导：读取向导状态决定是否进入向导模式。启动早期 IPC 可能尚未就绪，
   // 读取做有界重试（2026-12-01，见 lib/onboarding-startup.ts）；仍失败不阻断启动
   // （日志已记录失败原因，用户仍可用主界面）。仿真冒烟构建跳过（见上方说明）。

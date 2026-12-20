@@ -2254,24 +2254,48 @@ fn attempt_connection(
     // **例外：遥控器刚有真实按键时不许跳过**（2026-12-12 14:26 现场，P0 回归）：
     // 遥控器被 Windows 自己连上后就不再广播，扫描必然一直报 `target_absent`；
     // 此时跳过开门会永远连不上，而 `link_guard` 又把用户按键全部吞掉。
-    // 判据用「最近 3 秒内见过语音键」而不是 HID 节点存在：节点可能是残留的
-    // （08:05 现场：HID 在场但 GATT 不可达，开门 10.9 秒全空转）。
+    // 判据最初用「最近 3 秒内见过语音键」而不是 HID 节点存在，因为当时以为
+    // `key_gate::listener_active()` 会残留（08:05 现场读成「HID 在场但 GATT
+    // 不可达，开门 10.9 秒全空转」）。**2026-12-20 根因修正**：残留是
+    // raw_input 在位状态维护的断点造成的（到达不置 `binding_present`、审计缺失
+    // 分支提前 return 漏关 `listener_active`），修好后方可把 HID 在位当作
+    // 「遥控器醒着」的真实状态——它不再广播时只有这个状态能把醒着判成在场，
+    // 不能等用户按第二次键。08:05 类场景改由失败后的退避节奏兜住。
     //
-    // 另外给一条时间兜底：连续跳过超过 `GATE_MAX_SKIPS_BEFORE_DOOR` 后恢复开门，
-    // 避免「按键与广播两条判据都没有」时永久卡死。
+    // 另外保留一条时间兜底（仅最后保险，本次修复不依赖它）：连续跳过超过
+    // `GATE_MAX_SKIPS_BEFORE_DOOR` 后恢复开门，避免所有在场信号都缺失时永久卡死。
     //
     // 2026-12-14：恢复链的后续轮次（attempt ≥ 1）也走缺席门——8.7 秒盲开门会把
     // 按键唤醒的短广播一起吞掉。但恢复后的第 1 轮（attempt 0）必须照旧开门：
     // 2026-12-14 晚真机复位实测，34 秒全部跳过、零连接请求，遥控器的**静默重连**
     // （全程零广告）没有门可接，只能按键；旧包同样场景 3.4 秒自动连上。
     // 详见 `should_skip_absent_connect` 的注释。
-    if should_skip_absent_connect(
+    // HID 接口此刻在位 = 遥控器在无线电上（Raw Input 绑定着唯一遥控器 HID），
+    // 是状态不是时间窗：在缺席门里直接否决跳过（2026-12-20 现场：合盖唤醒后
+    // 缺席门把 HID 已回来的遥控器判成缺席，空扫 6 轮等第二次按键，共 19.5 秒）。
+    let remote_hid_present = reconnecting && crate::key_gate::listener_active();
+    let would_skip_without_hid = should_skip_absent_connect(
         reconnecting,
         probed_remote_absent,
         remote_active_recently,
+        false,
         resumed_from_sleep,
         reconnect_attempt,
-    ) {
+    );
+    let skip_absent_gate = should_skip_absent_connect(
+        reconnecting,
+        probed_remote_absent,
+        remote_active_recently,
+        remote_hid_present,
+        resumed_from_sleep,
+        reconnect_attempt,
+    );
+    if would_skip_without_hid && remote_hid_present {
+        gatt_note(format!(
+            "ble_connect evidence=remote_hid_present attempt={reconnect_attempt} gate_open=true"
+        ));
+    }
+    if skip_absent_gate {
         let skip_error =
             PlatformError::GattUnreachable("遥控器当前不在空口广播，本轮跳过开连接门".to_owned());
         gatt_note(format!(
@@ -3177,16 +3201,24 @@ const GATE_MAX_SKIPS_BEFORE_DOOR: u32 = 6;
 /// ② attempt ≥ 1 采用「先扫描、见到才开门」——一轮约 1 秒，按键唤醒后最多 1 秒
 ///    就有一次开门；任意按键活动（含 OK/方向键）当轮立即开门；
 /// ③ 连续跳过 `GATE_MAX_SKIPS_BEFORE_DOOR` 次后强制开门（≈40 秒）兜底。
+///
+/// **2026-12-20 根因：HID 在位是真实在场状态。** 遥控器醒着、已由 Windows 连上
+/// HID 时不再广播（扫描必然 `target_absent`）；只认按键活动会把醒着的遥控器判成
+/// 缺席并跳过开门，直到用户按第二次键（合盖唤醒实测 19.5 秒）。
+/// `remote_hid_present` 取 Raw Input 监听器的真实绑定状态（`key_gate::listener_active()`，
+/// 到达/移除/审计各路径与真实绑定保持一致）：在位即否决跳过，不靠时间窗或到点兜底。
 fn should_skip_absent_connect(
     reconnecting: bool,
     probed_absent: Option<bool>,
     remote_active_recently: bool,
+    remote_hid_present: bool,
     resumed_from_sleep: bool,
     reconnect_attempt: u32,
 ) -> bool {
     reconnecting
         && probed_absent == Some(true)
         && !remote_active_recently
+        && !remote_hid_present
         && !(resumed_from_sleep && reconnect_attempt == 0)
         && reconnect_attempt < GATE_MAX_SKIPS_BEFORE_DOOR
 }
@@ -6791,23 +6823,36 @@ mod tests {
         // 任意按键活动（语音键 / OK / 方向键）→ 当轮立刻开门。
         for attempt in [0u32, 1, 5] {
             assert!(
-                should_skip_absent_connect(true, Some(true), false, false, attempt),
+                should_skip_absent_connect(true, Some(true), false, false, false, attempt),
                 "缺席且无按键必须跳过盲开门 attempt={attempt}"
             );
             assert!(
-                !should_skip_absent_connect(true, Some(true), true, false, attempt),
+                !should_skip_absent_connect(true, Some(true), true, false, false, attempt),
                 "任意按键活动必须开门 attempt={attempt}"
+            );
+        }
+        // 2026-12-20 现场：遥控器醒着、已由 Windows 连上 HID（不再广播，扫描
+        // target_absent）时，HID 在位就是「它在场」的真实状态 → 不许跳过开门，
+        // 不靠「再按一次键」或 40 秒到点兜底。
+        for attempt in [0u32, 1, 5] {
+            assert!(
+                !should_skip_absent_connect(true, Some(true), false, true, false, attempt),
+                "HID 在位必须开门 attempt={attempt}"
+            );
+            assert!(
+                !should_skip_absent_connect(true, Some(true), false, true, true, attempt),
+                "恢复链 HID 在位同样必须开门 attempt={attempt}"
             );
         }
         // 2026-12-14 晚现场：恢复后的第 1 轮不能跳过——静默重连（零广告）要靠这轮
         // 开门接住（旧包同场景 3.4 秒自动连上）；恢复链 attempt ≥ 1 才走缺席门。
         assert!(
-            !should_skip_absent_connect(true, Some(true), false, true, 0),
+            !should_skip_absent_connect(true, Some(true), false, false, true, 0),
             "恢复后的 attempt 0 必须开门接住静默重连"
         );
         for attempt in [1u32, 5] {
             assert!(
-                should_skip_absent_connect(true, Some(true), false, true, attempt),
+                should_skip_absent_connect(true, Some(true), false, false, true, attempt),
                 "恢复链 attempt≥1 缺席且无按键要跳过 attempt={attempt}"
             );
         }
@@ -6815,6 +6860,7 @@ mod tests {
         assert!(!should_skip_absent_connect(
             true,
             Some(true),
+            false,
             false,
             false,
             GATE_MAX_SKIPS_BEFORE_DOOR
@@ -6825,12 +6871,16 @@ mod tests {
             Some(false),
             false,
             false,
+            false,
             0
         ));
-        assert!(!should_skip_absent_connect(true, None, false, false, 0));
+        assert!(!should_skip_absent_connect(
+            true, None, false, false, false, 0
+        ));
         assert!(!should_skip_absent_connect(
             false,
             Some(true),
+            false,
             false,
             false,
             0

@@ -63,25 +63,25 @@ const failureText = computed(() => {
   if (props.message) return props.message;
   switch (props.failureCode) {
     case "sign_in_required":
-      return t("请先在会员页面登录邮箱账号，再创建手机遥控会话。");
+      return t("请先在会员页面登录邮箱账号，再创建手机遥控会话");
     case "device_binding_required":
-      return t("请先在会员页面重新登录，让这台电脑完成账号绑定。");
+      return t("请先在会员页面重新登录，让这台电脑完成账号绑定");
     case "plus_required":
-      return t("小程序遥控需要 Plus 会员，请先开通 Plus。");
+      return t("小程序遥控需要 Plus 会员，请先开通 Plus");
     case "upgrade_required":
-      return t("当前版本不支持新的云端会话，请更新无线麦 SayAll 后重试。");
+      return t("当前版本不支持新的云端会话，请更新无线麦 SayAll 后重试");
     case "network_unavailable":
-      return t("无法连接云端手机遥控服务，请检查网络后重试。");
+      return t("无法连接云端手机遥控服务，请检查网络后重试");
     case "invalid_response":
-      return t("云端手机遥控返回了无效结果，请稍后重试。");
+      return t("云端手机遥控返回了无效结果，请稍后重试");
     case "transport_failed":
-      return t("无法连接云端手机遥控服务，请检查网络后重试。");
+      return t("无法连接云端手机遥控服务，请检查网络后重试");
     case "unauthorized":
-      return t("当前连接已失效，请重新连接。");
+      return t("当前连接已失效，请重新连接");
     case "session_taken":
-      return t("这台电脑已有一台设备在连接，请先在原设备断开。");
+      return t("这台电脑已有一台设备在连接，请先在原设备断开");
     default:
-      return t("云端手机遥控当前不可用，请稍后重试。");
+      return t("云端手机遥控当前不可用，请稍后重试");
   }
 });
 </script>
@@ -98,7 +98,7 @@ const failureText = computed(() => {
       <header class="mini-program-header">
         <h2 id="mini-program-title">{{ t("无线麦 SayAll 微信小程序") }}</h2>
         <p class="muted">
-          {{ t("微信扫码后自动连接，无需输入验证码。") }}
+          {{ t("微信扫码后自动连接，无需输入验证码") }}
         </p>
       </header>
 
@@ -117,7 +117,7 @@ const failureText = computed(() => {
               </svg>
             </div>
             <h3>{{ t("正式服务尚未配置") }}</h3>
-            <p class="muted">{{ t("当前构建没有可用的云端手机遥控服务。") }}</p>
+            <p class="muted">{{ t("当前构建没有可用的云端手机遥控服务") }}</p>
           </div>
         </template>
 
@@ -131,7 +131,7 @@ const failureText = computed(() => {
             </div>
             <h3>{{ t("需要登录") }}</h3>
             <p class="muted">
-              {{ t("先登录账号。登录后，有 Plus 的手机才能连上这台电脑。") }}
+              {{ t("先登录账号；登录后，有 Plus 的手机才能连上这台电脑") }}
             </p>
             <div class="mini-program-actions">
               <button
@@ -156,7 +156,7 @@ const failureText = computed(() => {
             <p class="mini-program-caption">{{ t("微信扫码，自动连接") }}</p>
           </div>
           <h3>{{ t("此连接需要 Plus 会员") }}</h3>
-          <p class="muted">{{ t("二维码已准备好，开通后即可在手机上连接。") }}</p>
+          <p class="muted">{{ t("二维码已准备好，开通后即可在手机上连接") }}</p>
           <div class="mini-program-actions">
             <button
               type="button"
@@ -185,10 +185,10 @@ const failureText = computed(() => {
           </div>
           <h3>{{ t("等待扫码") }}</h3>
           <p v-if="minutesLeft !== null && minutesLeft !== undefined" class="muted">
-            {{ t("二维码将在 {minutes} 分钟后过期。", { minutes: minutesLeft }) }}
+            {{ t("二维码将在 {minutes} 分钟后过期", { minutes: minutesLeft }) }}
           </p>
           <p v-else class="muted">
-            {{ t("二维码短时有效；过期后可以重新生成。") }}
+            {{ t("二维码短时有效；过期后可以重新生成") }}
           </p>
           <div v-if="!showCode" class="mini-program-actions">
             <button
@@ -214,7 +214,7 @@ const failureText = computed(() => {
           <h3>{{ t("等待确认") }}</h3>
           <p class="muted">{{ t("等待扫码") }}</p>
           <p class="muted">
-            {{ t("正在等待允许“{device}”连接。", { device: deviceLabel }) }}
+            {{ t("正在等待允许“{device}”连接", { device: deviceLabel }) }}
           </p>
         </template>
 
@@ -228,7 +228,7 @@ const failureText = computed(() => {
             </div>
             <h3>{{ t("手机遥控已连接") }}</h3>
             <p class="muted">
-              {{ t("当前设备：{name}。按键和按住说话已经可用。", { name: deviceLabel }) }}
+              {{ t("当前设备：{name}，按键和按住说话已经可用", { name: deviceLabel }) }}
             </p>
           </div>
         </template>
@@ -237,7 +237,7 @@ const failureText = computed(() => {
           <div class="mini-program-status">
             <div class="mini-program-spinner" aria-hidden="true"></div>
             <h3>{{ t("正在创建手机遥控会话") }}</h3>
-            <p class="muted">{{ t("正在确认会员权益并准备云端连接。") }}</p>
+            <p class="muted">{{ t("正在确认会员权益并准备云端连接") }}</p>
           </div>
         </template>
 
@@ -250,7 +250,7 @@ const failureText = computed(() => {
               </svg>
             </div>
             <h3>{{ t("连接已过期") }}</h3>
-            <p class="muted">{{ t("二维码已过期。重新生成一个再扫。") }}</p>
+            <p class="muted">{{ t("二维码已过期，重新生成一个再扫") }}</p>
           </div>
         </template>
 
@@ -263,7 +263,7 @@ const failureText = computed(() => {
               </svg>
             </div>
             <h3>{{ t("已拒绝连接") }}</h3>
-            <p class="muted">{{ t("已拒绝这次连接。") }}</p>
+            <p class="muted">{{ t("已拒绝这次连接") }}</p>
           </div>
         </template>
 
@@ -296,7 +296,7 @@ const failureText = computed(() => {
               </svg>
             </div>
             <h3>{{ t("尚未开启") }}</h3>
-            <p class="muted">{{ t("点击重新连接，生成新的临时二维码。") }}</p>
+            <p class="muted">{{ t("点击重新连接，生成新的临时二维码") }}</p>
           </div>
         </template>
 
