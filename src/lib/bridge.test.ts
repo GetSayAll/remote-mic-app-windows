@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   actionSummary,
   activateAppForLearning,
@@ -224,6 +224,137 @@ describe("common phrases action（公开构建兼容与可用性）", () => {
     expect(actionSummary({ type: "open_common_phrases" })).toBe("打开常用语");
     // 复原全局状态，避免污染其他用例（注册是模块级缓存，同预设应用名）。
     registerCommonPhraseAvailability(false);
+  });
+});
+
+describe("phone remote button titles", () => {
+  beforeEach(() => {
+    window.localStorage.removeItem("sayall.preset-app-names.v1");
+  });
+  afterEach(() => {
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    window.localStorage.removeItem("sayall.preset-app-names.v1");
+    vi.mocked(invoke).mockReset();
+    vi.resetModules();
+  });
+
+  it("primes action name and availability caches before syncing titles", async () => {
+    // 现场：应用恢复在连接页启动时，按键页/个人中心从未挂载，名称与常用语可用性缓存
+    // 保持默认值，手机遥控标题退化成「打开常用语（当前不可用）」与通用「执行组合动作」。
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const snapshot = {
+      availability: "available",
+      membership: "active",
+      ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
+      web: { state: "idle", expiresAt: null, deviceName: null, miniProgramCode: null },
+      trustedDeviceCount: 0,
+      approval: null,
+      webApproval: null,
+    };
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      switch (command) {
+        case "list_preset_apps":
+          return [{ id: "sayall", name: "无线麦 SayAll", installed: true }];
+        case "get_combined_actions":
+          return {
+            formatVersion: 1,
+            definitions: [
+              {
+                schemaVersion: "0.1",
+                macroId: "macro.1",
+                version: "1.0.0",
+                name: "组合动作 1",
+                steps: [],
+              },
+            ],
+          };
+        case "common_phrase_panel_available":
+          return true;
+        case "get_effective_button_mappings":
+          return {
+            enabled: true,
+            actions: {
+              home: { single: { type: "open_app", target: "sayall" } },
+              tv: {
+                single: { type: "run_macro", macroId: "macro.1", macroVersion: "1.0.0" },
+              },
+              volume_down: { single: { type: "open_common_phrases" } },
+            },
+          };
+        case "start_phone_remote_web":
+        case "stop_phone_remote_web":
+          return snapshot;
+        default:
+          return undefined;
+      }
+    });
+    const fresh = await import("./bridge");
+    try {
+      await fresh.startPhoneRemoteWeb();
+      const titlesCall = vi
+        .mocked(invoke)
+        .mock.calls.find(([command]) => command === "set_phone_remote_button_titles");
+      expect(titlesCall?.[1]).toEqual({
+        titles: {
+          home: "打开无线麦 SayA",
+          tv: "执行组合动作 1",
+          volume_down: "打开常用语",
+        },
+      });
+      // 预热只查可用性，不读取面板快照（会消费一次性失败提示）。
+      expect(
+        vi.mocked(invoke).mock.calls.some(
+          ([command]) => command === "common_phrase_panel_snapshot",
+        ),
+      ).toBe(false);
+    } finally {
+      await fresh.stopPhoneRemoteWeb();
+    }
+  });
+
+  it("retries only the failed cache source on the next prime", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    let macroAttempts = 0;
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      switch (command) {
+        case "list_preset_apps":
+          return [];
+        case "get_combined_actions":
+          macroAttempts += 1;
+          if (macroAttempts === 1) throw new Error("ipc_not_ready");
+          return {
+            formatVersion: 1,
+            definitions: [
+              {
+                schemaVersion: "0.1",
+                macroId: "macro.1",
+                version: "1.0.0",
+                name: "组合动作 1",
+                steps: [],
+              },
+            ],
+          };
+        case "common_phrase_panel_available":
+          return true;
+        default:
+          return undefined;
+      }
+    });
+    const fresh = await import("./bridge");
+    await fresh.primeActionTitleCaches();
+    expect(
+      fresh.actionSummary({ type: "run_macro", macroId: "macro.1", macroVersion: "1.0.0" }),
+    ).toBe("执行组合动作");
+
+    await fresh.primeActionTitleCaches();
+    expect(
+      fresh.actionSummary({ type: "run_macro", macroId: "macro.1", macroVersion: "1.0.0" }),
+    ).toBe("执行组合动作 1");
+    const callsOf = (name: string) =>
+      vi.mocked(invoke).mock.calls.filter(([command]) => command === name);
+    expect(callsOf("get_combined_actions")).toHaveLength(2);
+    expect(callsOf("list_preset_apps")).toHaveLength(1);
+    expect(callsOf("common_phrase_panel_available")).toHaveLength(1);
   });
 });
 
