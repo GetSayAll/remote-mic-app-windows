@@ -27,6 +27,13 @@
 | `src-tauri/src/remote/runtime.rs` | `PhoneRemoteRuntime` 接口、`PhoneRemoteSnapshot` 与公开空实现 `UnavailablePhoneRemoteRuntime`；只暴露派生展示值，不暴露邀请/小程序 token |
 | `src-tauri/src/remote/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
 | `src-tauri/src/remote/mod.rs` | `install()`：拿到 `hook` 的运行时，拿不到就用空实现；快照随 `get_runtime_snapshot` 每秒返回，公开构建 `availability=unavailable` |
+| `src-tauri/src/host_relay/runtime.rs` | 多电脑共享 `HostRelayRuntime` 接口、`HostRelaySnapshot` 与公开空实现 `UnavailableHostRelayRuntime`；只暴露展示派生值，不暴露会话密钥、身份私钥或局域网地址 |
+| `src-tauri/src/host_relay/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
+| `src-tauri/src/host_relay/mod.rs` | `install()`：拿到 `hook` 的运行时，拿不到就用空实现；`HostRelayAccess` 携带会员、按键映射、语音会话、音频与指针句柄；公开构建不监听、不配对、不转发 |
+| `src-tauri/src/lib.rs` | 多电脑共享接线：安装 `host_relay` 运行时、把按键边沿交给 `HostRelayForwarder`、私有运行时可用时注册默认快捷键、退出时先注销快捷键再调用 `host_relay.shutdown()`；公开构建不注册前端页面 |
+| `crates/sayall-windows/src/button_mapping.rs` | `HostRelayForwarder`：主控端按键边沿可先交给私有运行时转发，返回 `true` 时跳过本机动作；公开构建未设置回调时行为不变 |
+| `crates/sayall-windows/src/phone_voice.rs` | `HostRelayVoiceForwarder`：主控端语音开始、PCM 与结束可交给私有运行时；返回 `true` 时本机不注入语音键或播放 |
+| `crates/sayall-windows/src/global_shortcut.rs` | 「快速切换目标」默认全局快捷键 `Ctrl+Alt+Shift+T`；仅在私有运行时可用时由宿主注册，公开构建不注册 |
 | `src-tauri/src/lib.rs` | 移动端命令接线：`start_phone_remote_ios`、`stop_phone_remote_ios`、`approve_phone_remote`、`deny_phone_remote`、`clear_phone_remote_trusted_devices`、`start_phone_remote_web`、`stop_phone_remote_web`；退出收尾调用 `phone_remote.shutdown()` |
 | `src-tauri/src/diagnostic_upload/runtime.rs` | `DiagnosticUploadRuntime` 接口、`DiagnosticUploadState`、稳定错误码；公开构建没有运行时 |
 | `src-tauri/src/diagnostic_upload/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |

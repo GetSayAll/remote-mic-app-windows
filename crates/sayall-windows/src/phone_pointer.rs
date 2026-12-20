@@ -24,6 +24,11 @@ use std::time::Duration;
 /// 单次事件允许的位移上限。真实手指位移远小于此值；超出视为异常输入。
 pub const MAX_DELTA: f64 = 4096.0;
 
+/// 协议滚动像素换算成系统滚轮刻度的基准：40 像素折合一行（120 单位）。
+pub const SCROLL_PIXELS_PER_LINE: f64 = 40.0;
+/// Windows 标准滚轮刻度。
+pub const WHEEL_DELTA_UNITS: f64 = 120.0;
+
 /// 光圈基准直径（Mac 规格为 36pt）。
 pub const BASE_DIAMETER_POINTS: f32 = 36.0;
 /// 1pt = 1/72 英寸；Windows 逻辑单位 1/96 英寸。
@@ -63,7 +68,7 @@ pub enum PointerPhase {
     Release,
 }
 
-/// 手机触控板首版只支持相对移动与左键。
+/// 指针事件：相对移动、左键与滚动。滚动由协议像素换算成系统滚轮刻度。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerEvent {
     Move {
@@ -73,6 +78,10 @@ pub enum PointerEvent {
     Button {
         button: PointerButton,
         phase: PointerPhase,
+    },
+    Scroll {
+        dx: f64,
+        dy: f64,
     },
 }
 
@@ -90,6 +99,8 @@ pub enum PointerOutcome {
 pub trait PointerSink {
     fn move_by(&self, dx: i32, dy: i32) -> bool;
     fn left_button(&self, down: bool) -> bool;
+    /// `dx` / `dy` 是系统滚轮单位（120 的整数倍），正值为向上或向右。
+    fn scroll(&self, dx: i32, dy: i32) -> bool;
 }
 
 /// 指针会话状态机。时间与系统副作用都由调用方注入，便于跨平台单测。
@@ -101,6 +112,8 @@ pub struct PointerStateMachine {
     needs_release: bool,
     residual_x: f64,
     residual_y: f64,
+    scroll_residual_x: f64,
+    scroll_residual_y: f64,
 }
 
 impl PointerStateMachine {
@@ -129,6 +142,8 @@ impl PointerStateMachine {
         self.active_generation = 0;
         self.residual_x = 0.0;
         self.residual_y = 0.0;
+        self.scroll_residual_x = 0.0;
+        self.scroll_residual_y = 0.0;
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
         self.active_generation = self.next_generation;
         self.active_generation
@@ -149,6 +164,7 @@ impl PointerStateMachine {
         }
         match event {
             PointerEvent::Move { dx, dy } => self.move_by(dx, dy, sink),
+            PointerEvent::Scroll { dx, dy } => self.scroll_by(dx, dy, sink),
             PointerEvent::Button { button, phase } => match (button, phase) {
                 (PointerButton::Left, PointerPhase::Press) => self.press(sink),
                 (PointerButton::Left, PointerPhase::Release) => {
@@ -174,6 +190,8 @@ impl PointerStateMachine {
         self.active_generation = 0;
         self.residual_x = 0.0;
         self.residual_y = 0.0;
+        self.scroll_residual_x = 0.0;
+        self.scroll_residual_y = 0.0;
         if self.release(sink) {
             PointerOutcome::Applied
         } else {
@@ -193,6 +211,8 @@ impl PointerStateMachine {
         self.active_generation = 0;
         self.residual_x = 0.0;
         self.residual_y = 0.0;
+        self.scroll_residual_x = 0.0;
+        self.scroll_residual_y = 0.0;
         self.release(sink)
     }
 
@@ -213,6 +233,30 @@ impl PointerStateMachine {
             return PointerOutcome::Applied;
         }
         if sink.move_by(step_x, step_y) {
+            PointerOutcome::Applied
+        } else {
+            PointerOutcome::Unavailable
+        }
+    }
+
+    fn scroll_by(&mut self, dx: f64, dy: f64, sink: &dyn PointerSink) -> PointerOutcome {
+        if !dx.is_finite() || !dy.is_finite() || dx.abs() > MAX_DELTA || dy.abs() > MAX_DELTA {
+            return PointerOutcome::Ignored;
+        }
+        let scale = WHEEL_DELTA_UNITS / SCROLL_PIXELS_PER_LINE;
+        self.scroll_residual_x += dx * scale;
+        self.scroll_residual_y += dy * scale;
+        let steps_x = (self.scroll_residual_x / WHEEL_DELTA_UNITS).trunc();
+        let steps_y = (self.scroll_residual_y / WHEEL_DELTA_UNITS).trunc();
+        self.scroll_residual_x -= steps_x * WHEEL_DELTA_UNITS;
+        self.scroll_residual_y -= steps_y * WHEEL_DELTA_UNITS;
+        let wheel_x = (steps_x * WHEEL_DELTA_UNITS) as i32;
+        let wheel_y = (steps_y * WHEEL_DELTA_UNITS) as i32;
+        if wheel_x == 0 && wheel_y == 0 {
+            // 不足一行的滚动留在余量里，下一次事件继续累计。
+            return PointerOutcome::Applied;
+        }
+        if sink.scroll(wheel_x, wheel_y) {
             PointerOutcome::Applied
         } else {
             PointerOutcome::Unavailable
@@ -433,6 +477,7 @@ impl PhonePointerRuntime {
                     phase: PointerPhase::Release,
                     ..
                 } => self.overlay.hide("pointer_release"),
+                PointerEvent::Scroll { .. } => {}
             },
             PointerOutcome::Unavailable => {
                 self.overlay.hide("pointer_unavailable");
@@ -546,6 +591,10 @@ impl PointerSink for UnsupportedPointerSink {
     fn left_button(&self, _down: bool) -> bool {
         false
     }
+
+    fn scroll(&self, _dx: i32, _dy: i32) -> bool {
+        false
+    }
 }
 
 #[cfg(not(windows))]
@@ -599,8 +648,8 @@ mod windows_impl {
     use windows::Win32::System::Threading::{CreateEventW, SetEvent, INFINITE};
     use windows::Win32::UI::HiDpi::GetDpiForMonitor;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-        MOUSEEVENTF_MOVE, MOUSEINPUT,
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW,
@@ -685,6 +734,41 @@ mod windows_impl {
                     "button_release"
                 },
             )
+        }
+
+        fn scroll(&self, dx: i32, dy: i32) -> bool {
+            let mut succeeded = true;
+            if dy != 0 {
+                succeeded &= self.submit(
+                    INPUT {
+                        r#type: INPUT_MOUSE,
+                        Anonymous: INPUT_0 {
+                            mi: MOUSEINPUT {
+                                mouseData: dy as u32,
+                                dwFlags: MOUSEEVENTF_WHEEL,
+                                ..Default::default()
+                            },
+                        },
+                    },
+                    "scroll_vertical",
+                );
+            }
+            if dx != 0 {
+                succeeded &= self.submit(
+                    INPUT {
+                        r#type: INPUT_MOUSE,
+                        Anonymous: INPUT_0 {
+                            mi: MOUSEINPUT {
+                                mouseData: dx as u32,
+                                dwFlags: MOUSEEVENTF_HWHEEL,
+                                ..Default::default()
+                            },
+                        },
+                    },
+                    "scroll_horizontal",
+                );
+            }
+            succeeded
         }
     }
 
@@ -1260,8 +1344,10 @@ mod tests {
     struct RecordingSink {
         moves: RefCell<Vec<(i32, i32)>>,
         buttons: RefCell<Vec<bool>>,
+        scrolls: RefCell<Vec<(i32, i32)>>,
         fail_move: RefCell<bool>,
         fail_button: RefCell<bool>,
+        fail_scroll: RefCell<bool>,
     }
 
     impl RecordingSink {
@@ -1271,6 +1357,10 @@ mod tests {
 
         fn buttons(&self) -> Vec<bool> {
             self.buttons.borrow().clone()
+        }
+
+        fn scrolls(&self) -> Vec<(i32, i32)> {
+            self.scrolls.borrow().clone()
         }
     }
 
@@ -1290,6 +1380,51 @@ mod tests {
             self.buttons.borrow_mut().push(down);
             true
         }
+
+        fn scroll(&self, dx: i32, dy: i32) -> bool {
+            if *self.fail_scroll.borrow() {
+                return false;
+            }
+            self.scrolls.borrow_mut().push((dx, dy));
+            true
+        }
+    }
+
+    #[test]
+    fn scroll_accumulates_pixels_into_wheel_detents() {
+        let mut state = PointerStateMachine::new();
+        let sink = RecordingSink::default();
+        let generation = state.begin(&sink);
+
+        assert_eq!(
+            state.handle(generation, PointerEvent::Scroll { dx: 0.0, dy: 20.0 }, &sink),
+            PointerOutcome::Applied
+        );
+        assert!(sink.scrolls().is_empty());
+        assert_eq!(
+            state.handle(generation, PointerEvent::Scroll { dx: 0.0, dy: 20.0 }, &sink),
+            PointerOutcome::Applied
+        );
+        assert_eq!(sink.scrolls(), vec![(0, 120)]);
+        assert_eq!(
+            state.handle(generation, PointerEvent::Scroll { dx: 0.0, dy: -40.0 }, &sink),
+            PointerOutcome::Applied
+        );
+        assert_eq!(
+            state.handle(generation, PointerEvent::Scroll { dx: 40.0, dy: 0.0 }, &sink),
+            PointerOutcome::Applied
+        );
+        assert_eq!(sink.scrolls(), vec![(0, 120), (0, -120), (120, 0)]);
+        assert_eq!(
+            state.handle(generation, PointerEvent::Scroll { dx: f64::NAN, dy: 0.0 }, &sink),
+            PointerOutcome::Ignored
+        );
+
+        *sink.fail_scroll.borrow_mut() = true;
+        assert_eq!(
+            state.handle(generation, PointerEvent::Scroll { dx: 0.0, dy: 40.0 }, &sink),
+            PointerOutcome::Unavailable
+        );
     }
 
     #[test]

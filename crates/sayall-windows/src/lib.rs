@@ -57,6 +57,8 @@ pub mod focus_windows;
 pub mod foreground;
 #[cfg(windows)]
 pub mod graceful_exit;
+/// 全局快捷键注册（多电脑共享快速切换目标）；非 Windows 返回平台不可用。
+pub mod global_shortcut;
 /// 注入目标诊断探针（2026-11-26）：注入前只读采样前台/焦点/完整性/可见性，
 /// 回答"键打给了谁、对方什么权限、焦点在不在同一个进程"。纯诊断，不改行为。
 pub mod input_target;
