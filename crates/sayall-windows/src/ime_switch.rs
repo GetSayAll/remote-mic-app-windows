@@ -129,6 +129,8 @@ fn clear_failed() {
 pub fn configure(config: AutoSwitchConfig) {
     let enabled = config.enabled;
     let restore = config.restore;
+    #[cfg(windows)]
+    windows_impl::ensure_session_watcher();
     *lock(config_slot()) = config;
     clear_failed();
     if !enabled {
@@ -182,11 +184,6 @@ pub fn begin_voice_session() -> Result<u64, SwitchBlockReason> {
             ));
             return Err(SwitchBlockReason::InvalidTarget);
         };
-        if crate::ime::foreground_is_self() {
-            note("ime_auto_switch action=begin outcome=skipped reason=self_foreground".to_owned());
-            clear_failed();
-            return Ok(0);
-        }
         // 新会话开始：取消尚未触发的恢复计时，连续快速会话复用仍处于目标来源的会话。
         // 与恢复线程共用 hold 锁，避免恢复线程已通过代次检查又抢在新会话前还原旧来源。
         {
@@ -414,6 +411,7 @@ fn restore_token(token: Option<ActiveImeRestore>) {
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
+    use std::sync::Condvar;
     use windows::core::GUID;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -421,9 +419,13 @@ mod windows_impl {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
     use windows::Win32::UI::TextServices::{
-        ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD,
-        TF_INPUTPROCESSORPROFILE, TF_IPPMF_FORSESSION, TF_IPP_FLAG_ENABLED,
-        TF_PROFILETYPE_INPUTPROCESSOR, TF_PROFILETYPE_KEYBOARDLAYOUT,
+        CLSID_TF_ThreadMgr, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, ITfThreadMgrEx,
+        GUID_TFCAT_TIP_KEYBOARD, TF_INPUTPROCESSORPROFILE, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+        TF_IPPMF_FORSESSION, TF_IPP_FLAG_ENABLED, TF_PROFILETYPE_INPUTPROCESSOR,
+        TF_PROFILETYPE_KEYBOARDLAYOUT, TF_TMAE_NOACTIVATETIP,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
     };
 
     const CLSID_TF_INPUT_PROCESSOR_PROFILES: GUID =
@@ -521,6 +523,117 @@ mod windows_impl {
         }
     }
 
+    #[derive(Debug, Clone, Copy, Default)]
+    struct SessionReading {
+        ready: bool,
+        profile: Option<ProfileKey>,
+    }
+
+    fn session_slot() -> &'static (Mutex<SessionReading>, Condvar) {
+        static SLOT: OnceLock<(Mutex<SessionReading>, Condvar)> = OnceLock::new();
+        SLOT.get_or_init(|| (Mutex::new(SessionReading::default()), Condvar::new()))
+    }
+
+    fn read_active_key(manager: &ITfInputProcessorProfileMgr) -> Option<ProfileKey> {
+        let mut profile = TF_INPUTPROCESSORPROFILE::default();
+        unsafe {
+            manager
+                .GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile)
+                .ok()?;
+        }
+        (profile.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR
+            && profile.clsid != ZERO_GUID
+            && profile.guidProfile != ZERO_GUID)
+            .then(|| key_from_profile(&profile))
+    }
+
+    /// 常驻 TSF 会话线程：只有真正运行 TSF（ITfThreadMgrEx::ActivateEx）的线程，
+    /// GetActiveProfile 才代表当前桌面会话的输入法；临时 New 出来的 STA 线程只代表它自己。
+    /// TF_TMAE_NOACTIVATETIP 避免把第三方输入法 DLL 加载进本进程。
+    pub(super) fn ensure_session_watcher() {
+        static STARTED: OnceLock<()> = OnceLock::new();
+        STARTED.get_or_init(|| {
+            let spawned = std::thread::Builder::new()
+                .name("sayall-ime-session".to_owned())
+                .spawn(|| unsafe {
+                    if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                        return;
+                    }
+                    let threads: ITfThreadMgrEx =
+                        match CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER) {
+                            Ok(threads) => threads,
+                            Err(_) => return,
+                        };
+                    let mut client = 0u32;
+                    if threads
+                        .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let manager: ITfInputProcessorProfileMgr = match CoCreateInstance(
+                        &CLSID_TF_INPUT_PROCESSOR_PROFILES,
+                        None,
+                        CLSCTX_INPROC_SERVER,
+                    ) {
+                        Ok(manager) => manager,
+                        Err(_) => return,
+                    };
+                    loop {
+                        let mut msg = MSG::default();
+                        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        let profile = read_active_key(&manager);
+                        let (lock, wake) = session_slot();
+                        {
+                            let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                            if !guard.ready || guard.profile != profile {
+                                guard.ready = true;
+                                guard.profile = profile;
+                                wake.notify_all();
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(40));
+                    }
+                });
+            if spawned.is_err() {
+                let (lock, wake) = session_slot();
+                let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                guard.ready = true;
+                wake.notify_all();
+            }
+        });
+    }
+
+    fn wait_session_reading(timeout: Duration) -> Option<SessionReading> {
+        ensure_session_watcher();
+        let (lock, wake) = session_slot();
+        let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let (guard, _) = wake
+            .wait_timeout_while(guard, timeout, |state| !state.ready)
+            .unwrap_or_else(|p| p.into_inner());
+        guard.ready.then_some(*guard)
+    }
+
+    fn session_active_key(timeout: Duration) -> Option<ProfileKey> {
+        wait_session_reading(timeout).and_then(|reading| reading.profile)
+    }
+
+    fn confirm_session_key(target: ProfileKey, timeout: Duration) -> bool {
+        let started = Instant::now();
+        loop {
+            if session_active_key(Duration::from_millis(100)) == Some(target) {
+                return true;
+            }
+            if started.elapsed() >= timeout {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     pub(super) fn run_sta<T, F>(task: F) -> Result<T, String>
     where
         T: Send + 'static,
@@ -565,16 +678,6 @@ mod windows_impl {
         }
     }
 
-    fn active_profile(manager: &ITfInputProcessorProfileMgr) -> Option<TF_INPUTPROCESSORPROFILE> {
-        let mut profile = TF_INPUTPROCESSORPROFILE::default();
-        unsafe {
-            manager
-                .GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile)
-                .ok()?;
-        }
-        (profile.clsid != ZERO_GUID).then_some(profile)
-    }
-
     fn activate_profile(
         manager: &ITfInputProcessorProfileMgr,
         key: ProfileKey,
@@ -587,7 +690,7 @@ mod windows_impl {
                     &key.clsid,
                     &key.guid_profile,
                     HKL::default(),
-                    TF_IPPMF_FORSESSION,
+                    TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
                 )
                 .map_err(|error| format!("激活输入法失败：{error}"))
         }
@@ -605,20 +708,21 @@ mod windows_impl {
         previous: ProfileKey,
     ) -> Result<RestoreOutcome, String> {
         let manager = manager()?;
-        let current = active_profile(&manager).map(|profile| key_from_profile(&profile));
+        let watcher = wait_session_reading(Duration::from_millis(500));
+        let current = match &watcher {
+            Some(reading) => reading.profile,
+            None => read_active_key(&manager),
+        };
         if current != Some(target) {
             return Ok(RestoreOutcome::SkippedUserChanged);
         }
         activate_profile(&manager, previous)?;
-        let mut confirmed = false;
-        for _ in 0..6 {
+        let confirmed = if watcher.is_some() {
+            confirm_session_key(previous, Duration::from_millis(900))
+        } else {
             std::thread::sleep(SESSION_REBIND_SETTLE);
-            if active_profile(&manager).map(|profile| key_from_profile(&profile)) == Some(previous)
-            {
-                confirmed = true;
-                break;
-            }
-        }
+            read_active_key(&manager) == Some(previous)
+        };
         Ok(if confirmed {
             RestoreOutcome::Restored
         } else {
@@ -631,25 +735,27 @@ mod windows_impl {
         if !profile_available(&manager, target) {
             return Ok(SwitchOutcome::Unavailable);
         }
-        let previous = active_profile(&manager);
-        if previous.as_ref().map(key_from_profile) == Some(target) {
-            return Ok(SwitchOutcome::AlreadyActive);
-        }
+        // 当前输入法从运行 TSF 的会话线程读取（临时 STA 线程的 GetActiveProfile 只代表它自己）。
+        let watcher = wait_session_reading(Duration::from_millis(500));
+        let previous = match &watcher {
+            Some(reading) => reading.profile,
+            None => read_active_key(&manager),
+        };
+        // 即使会话线程报告已经是目标也再激活一次：会话读取可能滞后于用户刚做的切换。
         activate_profile(&manager, target)?;
-        let mut confirmed = false;
-        for _ in 0..6 {
+        let confirmed = if watcher.is_some() {
+            confirm_session_key(target, Duration::from_millis(900))
+        } else {
             std::thread::sleep(SESSION_REBIND_SETTLE);
-            if active_profile(&manager).map(|profile| key_from_profile(&profile)) == Some(target) {
-                confirmed = true;
-                break;
-            }
-        }
+            read_active_key(&manager) == Some(target)
+        };
         if !confirmed {
             return Err("输入法切换后未确认选中".to_owned());
         }
-        Ok(SwitchOutcome::Switched {
-            previous: previous.as_ref().map(key_from_profile),
-        })
+        if previous == Some(target) {
+            return Ok(SwitchOutcome::AlreadyActive);
+        }
+        Ok(SwitchOutcome::Switched { previous })
     }
 
     fn profile_is_selectable(profile: &TF_INPUTPROCESSORPROFILE) -> bool {
@@ -725,8 +831,11 @@ mod windows_impl {
             )
             .map_err(|error| format!("创建 TSF 配置列表接口失败：{error}"))?
         };
-        let active = active_profile(&manager);
-        let active_id = active.as_ref().map(|p| profile_id(key_from_profile(p)));
+        let session = wait_session_reading(Duration::from_millis(400));
+        let active_id = match session {
+            Some(reading) => reading.profile.map(profile_id),
+            None => read_active_key(&manager).map(profile_id),
+        };
         // EnumProfiles(0) 会列出所有注册过的 TIP（包括已从 Windows 设置里删除、
         // 仅残留注册项的输入法）；只保留当前用户启用中的键盘输入法，且排除
         // 触控更正等 langid=0 的系统 TIP，确保与「设置 → 语言和区域」实时一致。

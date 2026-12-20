@@ -8,6 +8,7 @@
 - [x] 会话与写入边界：语音会话进行中（streaming/draining）禁用工具/触发键/自定义组合键/自动切换控件；后端拒绝会话中写入。自动切换在未选目标时跳过切换并在卡片提示（不阻断默认语音），目标不可用/切换未确认时阻断本次语音键；切换后确认选中，音频排空且会话结束后保留 1500ms 提交窗口恢复原输入法，用户手动切走不覆盖，连续快速会话复用目标来源并保留完整窗口。
 - [x] 个性化配置导出/导入携带自动切换开关、目标与恢复选项；缺失字段按默认开启、无目标、恢复开启回落；旧工具值继续归一为语音输入工具。
 - [x] 自动化 `passed`：`cargo test -p sayall-core settings::`、`cargo test -p sayall-windows --lib ime_switch`、`cargo test -p sayall-windows-app --lib auto_switch_settings_export_import`、前端全量 `pnpm test` 933 passed、`pnpm build` passed；浏览器预览静态与交互截图通过（默认/Vokie/Typeless/未安装/未连接/自动切换开启与列表展开/切换提示）。
+- [x] 自动切换读取与确认：新增常驻 TSF 会话线程读取当前输入法（临时 STA 线程的 GetActiveProfile 只代表自身，会误判 already_active）；移除 SayAll 前台跳过逻辑，使语音输入页测试输入框也能自动切到目标输入法并恢复；激活改用 FORSESSION + DONTCARECURRENTINPUTLANGUAGE 并确认选中后再发送语音键。
 - [ ] `deferred`：RC001/RC003 真机按住说话、真实 TSF 目标输入法切换与确认选中、1500ms 提交窗口下中文组合文字完整提交、用户手动切走不覆盖、自动切换失败阻断语音键、Vokie/Typeless 真实文字上屏与关闭快捷键现场验收；验收手册见 `Testing/WindowsVoiceInputSettings.md`。
 
 ## Android App 共享连接入口（2026-12-18/19，对齐 Mac #1348 + #1402，真机待验收）
