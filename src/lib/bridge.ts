@@ -2459,7 +2459,7 @@ export async function listVoiceInputMethods(options?: {
 
 export async function getAutoSwitchInputMethod(): Promise<AutoSwitchInputMethodConfig> {
   if (!isTauriRuntime()) {
-    return { enabled: false, targetId: null, restore: true };
+    return { enabled: true, targetId: null, restore: true };
   }
   return invoke<AutoSwitchInputMethodConfig>("get_auto_switch_input_method");
 }

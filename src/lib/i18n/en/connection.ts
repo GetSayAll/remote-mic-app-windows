@@ -420,5 +420,14 @@ export default {
     "Open the voice tool settings for “{name}”.",
   "语音输入进行中，请结束后再修改。":
     "Voice input is in progress. Change this after it ends.",
+  "快捷键一致": "Same shortcut",
+  "语音输入工具的快捷键与上方保持一致。":
+    "Use the same shortcut in your voice input tool as shown above.",
+  "输入法语音": "IME voice input",
+  "使用输入法的语音输入时，在输入法设置里打开「全局快捷键」或「全局唤起语音」。":
+    "For IME voice input, enable “Global hotkey” or “Global voice activation” in the IME settings.",
+  "避免冲突": "Avoid conflicts",
+  "多个输入法不要设同一个快捷键，否则可能被抢走。":
+    "Do not assign the same shortcut to multiple input methods, or another IME may take it over.",
 
 } as Record<string, string>;

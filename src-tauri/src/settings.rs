@@ -758,7 +758,7 @@ impl SettingsStore {
                 || adoption.auto_switch_input_method_target.is_some()
             {
                 settings.auto_switch_input_method_enabled =
-                    adoption.auto_switch_input_method_enabled.unwrap_or(false);
+                    adoption.auto_switch_input_method_enabled.unwrap_or(true);
                 settings.auto_switch_input_method_target = adoption.auto_switch_input_method_target;
                 settings.auto_switch_input_method_restore =
                     adoption.auto_switch_input_method_restore.unwrap_or(true);
@@ -2183,7 +2183,7 @@ mod tests {
         );
         assert!(!loaded.auto_switch_input_method_restore);
 
-        // 旧配置文件没有自动切换字段：导入时缺失字段回落默认值（关闭、无目标、恢复开启）。
+        // 旧配置文件没有自动切换字段：导入时缺失字段回落默认值（开启、无目标、恢复开启）。
         let legacy_store = SettingsStore::new(base.join("legacy-settings.json"));
         legacy_store
             .save_auto_switch_input_method(true, Some("old-target".to_owned()), false)

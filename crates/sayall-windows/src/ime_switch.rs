@@ -24,7 +24,7 @@ pub struct AutoSwitchConfig {
 impl Default for AutoSwitchConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             target_id: None,
             restore: true,
         }
@@ -793,9 +793,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_config_is_disabled_and_restores_by_default() {
+    fn default_config_is_enabled_and_restores_by_default() {
         let config = AutoSwitchConfig::default();
-        assert!(!config.enabled);
+        assert!(config.enabled);
         assert!(config.restore);
         assert!(config.target_id.is_none());
     }

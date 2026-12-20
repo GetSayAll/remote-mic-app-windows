@@ -84,7 +84,7 @@ const voiceInputTool = ref<VoiceInputTool | null>(null);
 const savingVoiceInputTool = ref(false);
 const autoSwitchInputMethods = ref<VoiceInputMethodOption[]>([]);
 const autoSwitchActiveId = ref<string | null>(null);
-const autoSwitchEnabled = ref(false);
+const autoSwitchEnabled = ref(true);
 const autoSwitchTargetId = ref("");
 const autoSwitchRestore = ref(true);
 const autoSwitchBusy = ref(false);
@@ -2325,11 +2325,20 @@ onUnmounted(() => {
           <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
             {{ voiceHotkeyMessage }}
           </p>
-          <div v-if="voiceInputTool === 'other'" class="info-callout callout-small">
-            {{ t("请确保语音输入工具使用相同的快捷键，并避免与其他应用冲突。") }}<br />
-            {{ t("如果使用输入法进行语音输入，请先手动切换到该输入法，或在它的设置里打开「全局快捷键」或「全局唤起语音」。") }}
-            <br />{{ t("如果多个输入法使用同一个快捷键，按下语音键可能被另一个输入法抢走，甚至切回另一个输入法；请给它们设置不同的快捷键。") }}
-          </div>
+          <ul v-if="voiceInputTool === 'other'" class="voice-other-tips">
+            <li>
+              <strong>{{ t("快捷键一致") }}</strong>
+              <span>{{ t("语音输入工具的快捷键与上方保持一致。") }}</span>
+            </li>
+            <li>
+              <strong>{{ t("输入法语音") }}</strong>
+              <span>{{ t("使用输入法的语音输入时，在输入法设置里打开「全局快捷键」或「全局唤起语音」。") }}</span>
+            </li>
+            <li>
+              <strong>{{ t("避免冲突") }}</strong>
+              <span>{{ t("多个输入法不要设同一个快捷键，否则可能被抢走。") }}</span>
+            </li>
+          </ul>
         </section>
 
         <!-- ③ 检查并修改 -->
@@ -3139,6 +3148,30 @@ onUnmounted(() => {
 .voice-ime-shortcut-hint strong {
   color: inherit;
   font-weight: 600;
+}
+
+.voice-other-tips {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  list-style: none;
+}
+.voice-other-tips li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.voice-other-tips strong {
+  color: var(--text-primary);
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .voice-tool-status-card {

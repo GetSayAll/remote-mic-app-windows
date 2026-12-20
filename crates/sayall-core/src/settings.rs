@@ -198,7 +198,7 @@ impl Default for AppSettings {
             gain_db: 0.0,
             voice_trigger_mode: VoiceTriggerMode::Hold,
             voice_input_tool: None,
-            auto_switch_input_method_enabled: false,
+            auto_switch_input_method_enabled: true,
             auto_switch_input_method_target: None,
             auto_switch_input_method_restore: true,
             launch_at_login: false,
@@ -476,13 +476,13 @@ mod tests {
     #[test]
     fn auto_switch_input_method_defaults_and_compat_round_trip() {
         let settings = AppSettings::default();
-        assert!(!settings.auto_switch_input_method_enabled);
+        assert!(settings.auto_switch_input_method_enabled);
         assert!(settings.auto_switch_input_method_target.is_none());
         assert!(settings.auto_switch_input_method_restore);
 
         let legacy: AppSettings =
             serde_json::from_str(r#"{"schema_version":8,"voice_input_tool":"typeless"}"#).unwrap();
-        assert!(!legacy.auto_switch_input_method_enabled);
+        assert!(legacy.auto_switch_input_method_enabled);
         assert!(legacy.auto_switch_input_method_target.is_none());
         assert!(legacy.auto_switch_input_method_restore);
 

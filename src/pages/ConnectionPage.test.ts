@@ -300,7 +300,7 @@ function stubConnectionPageBridge(): void {
       activeId: "ime-wechat",
     });
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
-      enabled: false,
+      enabled: true,
       targetId: null,
       restore: true,
     });
@@ -696,17 +696,20 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("自动切换输入法：默认关闭、恢复默认勾选、目标锁定并显示当前输入法与动态提示", async () => {
+  it("自动切换输入法：默认开启、恢复默认勾选、未选目标显示提示与可选目标", async () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
 
     const toggle = wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input");
     expect(toggle.exists()).toBe(true);
-    expect(toggle.element.checked).toBe(false);
+    expect(toggle.element.checked).toBe(true);
     expect(wrapper.find(".voice-ime-select").exists()).toBe(false);
-    expect(wrapper.find(".voice-ime-target-locked").text()).toContain("开启后可选择");
+    expect(wrapper.find(".voice-ime-target-button").text()).toContain("选择输入法");
+    expect(wrapper.find(".voice-ime-attention").text()).toContain("请选择需要自动切换的输入法");
     expect(wrapper.find(".voice-ime-current-row").text()).toContain("微信输入法");
-    expect(wrapper.find(".voice-ime-auto-restore").exists()).toBe(false);
+    expect(wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").element.checked).toBe(
+      true,
+    );
     const hint = wrapper.find(".voice-ime-shortcut-hint");
     expect(hint.findAll("strong").map((node) => node.text())).toEqual([
       "语音输入法",
@@ -714,9 +717,20 @@ describe("VB-CABLE first-launch guidance", () => {
       "左 Ctrl + 左 Win",
     ]);
 
+    // 关闭后目标锁定且恢复选项隐藏；再次开启仍不自动挑选目标。
+    await toggle.setValue(false);
+    await flushPromises();
+    expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
+      enabled: false,
+      targetId: null,
+      restore: true,
+    });
+    expect(wrapper.find(".voice-ime-target-locked").text()).toContain("开启后可选择");
+    expect(wrapper.find(".voice-ime-auto-restore").exists()).toBe(false);
+    expect(wrapper.find(".voice-ime-attention").exists()).toBe(false);
+
     await toggle.setValue(true);
     await flushPromises();
-    // 开启后不自动挑选目标：未选目标显示橙色提示并阻止静默成功。
     expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
       enabled: true,
       targetId: null,
@@ -846,9 +860,7 @@ describe("VB-CABLE first-launch guidance", () => {
         activeId: "ime-doubao",
         autoSwitchFailed: false,
       });
-      // Tokens 未选目标，先开启并展开列表再推进定时器。
-      await wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input").setValue(true);
-      await flushPromises();
+      // 默认开启但未选目标：直接展开列表再推进定时器。
       await wrapper.find(".voice-ime-target-button").trigger("click");
       await flushPromises();
       await vi.advanceTimersByTimeAsync(1000);
@@ -864,6 +876,11 @@ describe("VB-CABLE first-launch guidance", () => {
   });
 
   it("自动切换输入法保存失败时显示错误且不改写本地显示", async () => {
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: false,
+      targetId: null,
+      restore: true,
+    });
     mocks.setAutoSwitchInputMethod.mockRejectedValueOnce(new Error("保存失败"));
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
@@ -1469,10 +1486,16 @@ describe("VB-CABLE first-launch guidance", () => {
     }
   });
 
-  it("第 ② 步提示快捷键冲突", async () => {
+  it("第 ② 步提示快捷键冲突：精简分段只保留关键信息", async () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
-    expect(wrapper.text()).toContain("避免与其他应用冲突");
+    const tips = wrapper.find(".voice-other-tips");
+    expect(tips.findAll("li").map((item) => item.text())).toEqual([
+      "快捷键一致语音输入工具的快捷键与上方保持一致。",
+      "输入法语音使用输入法的语音输入时，在输入法设置里打开「全局快捷键」或「全局唤起语音」。",
+      "避免冲突多个输入法不要设同一个快捷键，否则可能被抢走。",
+    ]);
+    expect(wrapper.text()).not.toContain("如果多个输入法使用同一个快捷键");
     wrapper.unmount();
   });
 
@@ -2592,7 +2615,7 @@ describe("connection page interface language", () => {
       activeId: "ime-wechat",
     });
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
-      enabled: false,
+      enabled: true,
       targetId: null,
       restore: true,
     });
@@ -2640,8 +2663,13 @@ describe("connection page interface language", () => {
     expect(voicePage.find(".voice-ime-auto-head").text()).not.toMatch(han);
     // 当前输入法名称是系统数据（夹具为中文输入法名），只校验标签已翻译。
     expect(voicePage.find(".voice-ime-current-row .voice-ime-label").text()).not.toMatch(han);
-    expect(voicePage.find(".voice-ime-target-locked").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-target-button").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-attention").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-auto-restore").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-shortcut-hint").text()).not.toMatch(han);
+    for (const item of voicePage.findAll(".voice-other-tips li")) {
+      expect(item.text()).not.toMatch(han);
+    }
     expect(wrapper.find(".gain-label").text()).not.toMatch(han);
     expect(wrapper.find(".gain-help").text()).not.toMatch(han);
     for (const card of voicePage.findAll(".tool-card")) {
