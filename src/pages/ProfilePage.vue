@@ -5,6 +5,7 @@ import SharePanel from "../components/SharePanel.vue";
 import { anonymousUsageUploadEnabled } from "../private/build-flavor";
 import type { ButtonMappings, RuntimeSnapshot, UsageProfile } from "../lib/bridge";
 import {
+  buttonProfileForRuntime,
   getButtonMappings,
   getCombinedActions,
   getCommonPhrasePanelSnapshot,
@@ -31,7 +32,7 @@ import {
 
 const showLocalOnlyBadge = shouldShowLocalOnlyBadge(anonymousUsageUploadEnabled);
 
-defineProps<{ runtime?: RuntimeSnapshot | null }>();
+const props = defineProps<{ runtime?: RuntimeSnapshot | null }>();
 
 // App.vue 的 KeepAlive 用组件名匹配（`include="ProfilePage"`）；显式声明，避免
 // 依赖「文件名推导组件名」在重命名/包装后静默失效。
@@ -216,7 +217,9 @@ async function refresh(options: { reloadMappings?: boolean } = {}): Promise<void
     const needsMappings = options.reloadMappings === true || !mappings.value;
     const [nextProfile, nextMappings] = await Promise.all([
       getUsageProfile(),
-      needsMappings ? getButtonMappings().catch(() => null) : Promise.resolve(mappings.value),
+      needsMappings
+        ? getButtonMappings(buttonProfileForRuntime(props.runtime)).catch(() => null)
+        : Promise.resolve(mappings.value),
     ]);
     if (generation !== requestGeneration) return;
     profile.value = nextProfile;

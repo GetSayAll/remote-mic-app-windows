@@ -1740,6 +1740,41 @@ async fn get_connection_snapshot(
 }
 
 #[tauri::command]
+async fn get_connection_snapshots(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ConnectionSnapshot>, String> {
+    let platform = Arc::clone(&state.platform);
+    tauri::async_runtime::spawn_blocking(move || platform.connection_snapshots())
+        .await
+        .map_err(|error| format!("读取多遥控器连接状态失败：{error}"))
+}
+
+#[tauri::command]
+async fn focus_remote(
+    device_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ConnectionSnapshot, String> {
+    let platform = Arc::clone(&state.platform);
+    let settings = state.settings.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = platform
+            .focus_remote(device_id)
+            .map_err(sayall_windows::PlatformError::into_public)
+            .map_err(|error| error.to_string())?;
+        if snapshot.remote_model != sayall_windows::RemoteModel::Unknown {
+            let profile = sayall_windows::profile_for_model(snapshot.remote_model);
+            settings.set_active_button_profile(profile)?;
+            let mappings = settings.load_button_mappings_for(profile)?;
+            platform.set_active_remote_model(snapshot.remote_model);
+            platform.set_button_mappings_for_model(snapshot.remote_model, mappings);
+        }
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|error| format!("切换当前遥控器任务失败：{error}"))?
+}
+
+#[tauri::command]
 async fn connect_remote(
     device_id: String,
     state: tauri::State<'_, AppState>,
@@ -1748,12 +1783,22 @@ async fn connect_remote(
     let settings = state.settings.clone();
     tauri::async_runtime::spawn_blocking(move || {
         settings.save_selected_remote_id(device_id.clone())?;
-        platform
+        let snapshot = platform
             .connect_remote(device_id)
             // 跨到前端的错误统一归并回公开的 `Gatt(String)` 形状（2026-09-22）：
             // 内部细分变体只服务结构化日志与文案分流，前端契约保持不变。
             .map_err(sayall_windows::PlatformError::into_public)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        // 连接后型号才确定（小米广播名不区分 RC001/RC003，需读 2A24）：
+        // 同步该型号 profile 的按键映射，使按键配置跟随当前遥控器。
+        if snapshot.remote_model != sayall_windows::RemoteModel::Unknown {
+            let profile = sayall_windows::profile_for_model(snapshot.remote_model);
+            settings.set_active_button_profile(profile)?;
+            let mappings = settings.load_button_mappings_for(profile)?;
+            platform.set_active_remote_model(snapshot.remote_model);
+            platform.set_button_mappings_for_model(snapshot.remote_model, mappings);
+        }
+        Ok(snapshot)
     })
     .await
     .map_err(|error| format!("连接任务失败：{error}"))?
@@ -2267,8 +2312,11 @@ fn end_key_observation(window_id: u64, state: tauri::State<'_, AppState>) -> Opt
 }
 
 #[tauri::command]
-fn get_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
-    state.platform.button_mappings()
+fn get_button_mappings(
+    profile: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ButtonMappings, String> {
+    state.settings.load_button_mappings_for(&profile)
 }
 
 /// 手机遥控按键标题要用“基础映射 + 当前键位方案”的有效结果。
@@ -2283,6 +2331,7 @@ fn get_effective_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMap
 
 #[tauri::command]
 async fn save_button_mappings(
+    profile: String,
     mappings: ButtonMappings,
     state: tauri::State<'_, AppState>,
 ) -> Result<ButtonMappings, String> {
@@ -2295,7 +2344,7 @@ async fn save_button_mappings(
     let platform = Arc::clone(&state.platform);
     let result =
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
-            let saved = settings.save_button_mappings(mappings)?;
+            let saved = settings.save_button_mappings_for(&profile, mappings)?;
             // 持久化成功后热加载到引擎与门控（保存即生效）。
             platform.set_button_mappings(saved.clone());
             Ok(saved)
@@ -2321,6 +2370,7 @@ async fn save_button_mappings(
 
 #[tauri::command]
 async fn reset_button_mappings(
+    profile: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<ButtonMappings, String> {
     let started = std::time::Instant::now();
@@ -2333,7 +2383,8 @@ async fn reset_button_mappings(
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
             // 恢复默认是用户显式覆盖：允许替换读不出的现有文件，
             // 但存储层会先留时间戳备份（2026-11-11 升级丢配置反馈）。
-            let saved = settings.replace_button_mappings(ButtonMappings::default())?;
+            let saved =
+                settings.replace_button_mappings_for(&profile, ButtonMappings::default())?;
             platform.set_button_mappings(saved.clone());
             Ok(saved)
         })
@@ -5721,12 +5772,24 @@ pub fn run() {
                     "thread_spawn_failed"
                 }
             ));
-            let button_mappings = match settings.load_button_mappings() {
+
+            // 启动时优先加载已保存的生效 profile；旧版单文件映射迁移后没有
+            // activeProfile，此时沿用 rc003 作为默认，保证老用户的既有映射在
+            // 首次启动或未连接时仍然生效。设备连接或切换型号后，connect_remote
+            // 会再按实际型号加载对应 profile 的映射。
+            let active_profile = settings
+                .active_button_profile()
+                .unwrap_or(None)
+                .unwrap_or_else(|| "rc003".to_owned());
+            let button_mappings = match settings.load_button_mappings_for(&active_profile) {
                 Ok(mappings) => {
                     sayall_windows::gatt_note(format!(
-                        "shortcut_settings feature=button_mapping action=load phase=completed terminal_result=passed {}",
+                        "shortcut_settings feature=button_mapping action=load phase=completed terminal_result=passed profile={active_profile} {}",
                         button_mapping_log_summary(&mappings)
                     ));
+                    platform.set_active_remote_model(
+                        sayall_windows::remote_model_from_profile(&active_profile),
+                    );
                     mappings
                 }
                 Err(error) => {
@@ -5790,11 +5853,74 @@ pub fn run() {
             }
 
             #[cfg(windows)]
-            if let Some(device_id) = saved_settings.selected_remote_id {
-                if let Err(error) = platform.restore_remote(device_id) {
-                    eprintln!(
-                        "恢复已保存的小米语音遥控器失败：{}",
-                        error.into_public()
+            {
+                let mut restore_ids = saved_settings.selected_remote_ids.clone();
+                if restore_ids.is_empty() {
+                    if let Some(device_id) = saved_settings.selected_remote_id.clone() {
+                        restore_ids.push(device_id);
+                    }
+                }
+                // 两支遥控器都恢复连接；v列表末尾（v最近连接）的一支成为当前焦点。
+                // Legacy settings may contain only the last focused remote. Add the
+                // other Windows-paired supported remote before the focus so both
+                // lanes reconnect on startup while the saved focus stays last.
+                if let Ok(remotes) = platform.scan_paired_remotes() {
+                    for remote in remotes {
+                        if remote.model == sayall_windows::RemoteModel::Unknown
+                            && !sayall_windows::is_supported_remote_name(&remote.name)
+                        {
+                            continue;
+                        }
+                        if restore_ids
+                            .iter()
+                            .any(|saved| saved.eq_ignore_ascii_case(&remote.id))
+                        {
+                            continue;
+                        }
+                        let focus = restore_ids.pop();
+                        restore_ids.push(remote.id);
+                        if let Some(focus) = focus {
+                            restore_ids.push(focus);
+                        }
+                    }
+                }
+                for device_id in restore_ids {
+                    if let Err(error) = platform.restore_remote(device_id) {
+                        eprintln!("恢复已保存的遥控器失败：{}", error.into_public());
+                    }
+                }
+                // 两个按键引擎各自加载对应型号的映射。vactive_button_profile 可能停在
+                // Chromecast；v这时从已配对列表选回小米型号，找不到再沿用 rc003。
+                let mut xiaomi_profile = settings
+                    .active_button_profile()
+                    .unwrap_or(None)
+                    .unwrap_or_else(|| "rc003".to_owned());
+                if xiaomi_profile == "chromecast" {
+                    xiaomi_profile = platform
+                        .scan_paired_remotes()
+                        .ok()
+                        .and_then(|remotes| {
+                            remotes.into_iter().find_map(|remote| {
+                                (!matches!(
+                                    remote.model,
+                                    sayall_windows::RemoteModel::Unknown
+                                        | sayall_windows::RemoteModel::Chromecast
+                                ))
+                                .then(|| sayall_windows::profile_for_model(remote.model).to_owned())
+                            })
+                        })
+                        .unwrap_or_else(|| "rc003".to_owned());
+                }
+                if let Ok(mappings) = settings.load_button_mappings_for(&xiaomi_profile) {
+                    platform.set_button_mappings_for_model(
+                        sayall_windows::remote_model_from_profile(&xiaomi_profile),
+                        mappings,
+                    );
+                }
+                if let Ok(mappings) = settings.load_button_mappings_for("chromecast") {
+                    platform.set_button_mappings_for_model(
+                        sayall_windows::RemoteModel::Chromecast,
+                        mappings,
                     );
                 }
             }
@@ -6342,6 +6468,8 @@ pub fn run() {
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
+        get_connection_snapshots,
+        focus_remote,
         connect_remote,
         disconnect_remote,
         list_audio_endpoints,
@@ -6522,6 +6650,8 @@ pub fn run() {
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
+        get_connection_snapshots,
+        focus_remote,
         connect_remote,
         disconnect_remote,
         list_audio_endpoints,

@@ -86,6 +86,7 @@ export default {
   "没有找到已配对的遥控器；到连接页扫描后再试。": "No paired remote was found. Scan on the Connection page, then try again.",
   "没能连接遥控器，请重试。": "Could not connect the remote. Try again.",
   "返回": "Back",
+  "输入源": "Input",
   "调整常用语": "Edit Common Phrases",
   "按键映射": "Button Mapping",
   "自定义按键": "Custom button",
@@ -317,4 +318,7 @@ export default {
     "Open Common Phrases requires Plus membership. Subscribe to use it.",
   "有按键没能送达：当前窗口的应用以管理员身份运行时，Windows 会拦截无线麦发送的按键。请取消它的“以管理员身份运行”后再试。":
     "Some button presses could not be delivered: when the app in the current window runs as administrator, Windows blocks the keys SayAll sends. Turn off \u201cRun as administrator\u201d for that app and try again.",
+  "正在编辑“{name}”的按键": "Editing buttons for “{name}”",
+  "正在切换…": "Switching…",
+  "选择要调整的遥控器": "Choose a remote to edit",
 } as Record<string, string>;

@@ -794,10 +794,12 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
   position: relative;
   width: 100%;
   min-width: 800px;
-  height: 570px;
-  margin-bottom: calc(-600px * (1 - var(--map-scale)) + 5px);
+  /* 高度按型号由组件内联 --canvas-height 提供（Vue 侧固定画布：570 / 684）。 */
+  height: var(--canvas-height, 570px);
+  margin-bottom: calc((var(--canvas-height, 570px) + 30px) * (var(--map-scale) - 1) + 5px);
   flex: 0 0 auto;
-  --map-scale: min(1, (100vw - 152px) / 800px, 100vh / 640px);
+  /* 分母取最高画布 + 余量（660 + 70）：高窗口不缩放，矮窗口连续缩放兜底。 */
+  --map-scale: min(1, (100vw - 152px) / 800px, 100vh / 754px);
   transform: scale(var(--map-scale));
   transform-origin: top left;
 }
@@ -826,8 +828,6 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
 .anchor-dot.visible { opacity: 1; }
 .mapping-card { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; height: 82px; padding: 4px 8px 8px; border-radius: 10px; border: 1px solid var(--border-strong); background: #fff; cursor: pointer; }
 html[data-theme="dark"] .mapping-card { background: var(--card); }
-.mapping-card.left { left: 0; }
-.mapping-card.right { right: 0; }
 .mapping-card:hover { background: var(--surface-hover); border-color: var(--accent-border); box-shadow: 0 3px 12px var(--shadow-control); }
 .mapping-card.selected { background: var(--accent-surface); border-color: var(--accent-border); }
 .mapping-card.active { background: var(--pressed-surface); border-color: var(--pressed-border); }
@@ -1397,7 +1397,7 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mapping-canvas { margin-bottom: calc(-600px * (1 - var(--map-scale)) + 5px); }
+.mapping-canvas { margin-bottom: calc((var(--canvas-height, 570px) + 30px) * (var(--map-scale) - 1) + 5px); }
 .mapping-card {
   position: absolute;
   display: flex;
@@ -1493,3 +1493,112 @@ html[lang="en"] .mapping-cell span {
   white-space: normal;
 }
 .voice-card { cursor: default; justify-content: center; }
+
+
+/* 双遥控器：v连接页列表与按键页标签。 */
+.remote-mapping-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.remote-mapping-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 176px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.remote-mapping-tab:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: var(--surface-subtle);
+}
+.remote-mapping-tab.selected {
+  border-color: var(--accent);
+  background: var(--accent-surface);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.remote-mapping-tab:disabled {
+  cursor: default;
+  opacity: 0.68;
+}
+.remote-mapping-tab-label {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.remote-mapping-tab-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.remote-connection-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 0;
+  list-style: none;
+}
+.device-list.remote-connection-list > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+.device-list.remote-connection-list > li.focused {
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+}
+.remote-connection-row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.remote-connection-row-copy {
+  min-width: 0;
+}
+.remote-connection-row-copy strong,
+.remote-connection-row-copy small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remote-connection-row-copy strong {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.remote-connection-row-copy small {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.remote-connection-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.remote-connection-row-actions button {
+  min-width: 76px;
+}

@@ -133,6 +133,8 @@ const mocks = vi.hoisted(() => ({
   endpoints: [] as AudioEndpoint[],
   captureEdgeHandler: null as ShortcutCaptureHandler | null,
   getConnectionSnapshot: vi.fn(),
+  getConnectionSnapshots: vi.fn(),
+  focusRemote: vi.fn(),
   getAudioSnapshot: vi.fn(),
   listAudioEndpoints: vi.fn(),
   selectAudioEndpoint: vi.fn(),
@@ -171,6 +173,8 @@ vi.mock("../lib/bridge", async (importOriginal) => {
   return {
     ...original,
     getConnectionSnapshot: mocks.getConnectionSnapshot,
+    getConnectionSnapshots: mocks.getConnectionSnapshots,
+    focusRemote: mocks.focusRemote,
     getAudioSnapshot: mocks.getAudioSnapshot,
     listAudioEndpoints: mocks.listAudioEndpoints,
     selectAudioEndpoint: mocks.selectAudioEndpoint,
@@ -205,6 +209,10 @@ vi.mock("../lib/bridge", async (importOriginal) => {
   };
 });
 
+// Older focused-snapshot fixtures keep working: the multi-link API mirrors the one focused value.
+mocks.getConnectionSnapshots.mockImplementation(async () => [await mocks.getConnectionSnapshot()]);
+mocks.focusRemote.mockImplementation(async () => mocks.getConnectionSnapshot());
+
 beforeEach(() => {
   mocks.getVbCableServiceInstalled.mockResolvedValue(false);
   // Typeless 默认已安装但没运行：选择它时会出现启动提示；冲突用例自行覆盖。
@@ -231,6 +239,10 @@ beforeEach(() => {
  * 可跑（2026-12-10 评审：新增用例原先依赖上一个 describe 的残留桩，`-t` 单跑会挂）。
  */
 function stubConnectionPageBridge(): void {
+    mocks.getConnectionSnapshots.mockReset();
+    mocks.getConnectionSnapshots.mockImplementation(async () => [await mocks.getConnectionSnapshot()]);
+    mocks.focusRemote.mockReset();
+    mocks.focusRemote.mockImplementation(async () => mocks.getConnectionSnapshot());
     mocks.endpoints = [];
     mocks.captureEdgeHandler = null;
     mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
@@ -1842,6 +1854,67 @@ describe("遥控器没有响应时的排查卡", () => {
     const card = wrapper.find(".reconnect-repair-hint");
     expect(card.exists()).toBe(true);
     expect(card.text()).toContain("删除这支遥控器");
+    wrapper.unmount();
+  });
+});
+
+describe("双遥控器连接列表", () => {
+  const xiaomi = {
+    ...emptyConnection,
+    phase: "ready" as const,
+    remoteName: "小米蓝牙语音遥控器",
+    remoteModel: "rc003" as const,
+    remoteToken: "token-xiaomi",
+  };
+  const chromecast = {
+    ...emptyConnection,
+    phase: "ready" as const,
+    remoteName: "Chromecast Remote",
+    remoteModel: "chromecast" as const,
+    remoteToken: "token-chromecast",
+  };
+
+  beforeEach(() => {
+    stubConnectionPageBridge();
+    mocks.getConnectionSnapshots.mockResolvedValue([xiaomi, chromecast]);
+    mocks.focusRemote.mockImplementation(async (reference: string) =>
+      reference === "token-chromecast" ? chromecast : xiaomi,
+    );
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("同时在线时把两支遥控器都列出来，v并可直接切换当前显示的一支", async () => {
+    const wrapper = mount(ConnectionPage, {
+      props: {
+        runtime: {
+          ...runtime,
+          platform: { ...runtime.platform, connection: xiaomi },
+        },
+        connectionLayout: "private",
+      },
+    });
+    await flushPromises();
+    await vi.waitFor(() => expect(wrapper.findAll(".remote-connection-list > li")).toHaveLength(2));
+
+    let rows = wrapper.findAll(".remote-connection-list > li");
+    expect(rows[0]!.text()).toContain("小米蓝牙语音遥控器 2 Pro");
+    expect(rows[1]!.text()).toContain("Chromecast Remote（谷歌）");
+    expect(rows[0]!.classes()).toContain("focused");
+    expect(rows[0]!.find(".remote-connection-row-actions button").text()).toBe("当前显示");
+    expect(rows[1]!.find(".remote-connection-row-actions button").text()).toBe("切换显示");
+
+    await rows[1]!.find(".remote-connection-row-actions button").trigger("click");
+    await vi.waitFor(() => expect(mocks.focusRemote).toHaveBeenCalledWith("token-chromecast"));
+    await flushPromises();
+
+    rows = wrapper.findAll(".remote-connection-list > li");
+    expect(rows[0]!.text()).toContain("Chromecast Remote（谷歌）");
+    expect(rows[1]!.text()).toContain("小米蓝牙语音遥控器 2 Pro");
+    expect(rows[0]!.find(".remote-connection-row-actions button").text()).toBe("当前显示");
+    expect(rows[0]!.find(".remote-connection-row-actions button").attributes("disabled")).toBeDefined();
     wrapper.unmount();
   });
 });

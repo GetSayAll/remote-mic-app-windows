@@ -1524,6 +1524,9 @@ fn button_wire_name(button: RemoteButton) -> &'static str {
         RemoteButton::VolumeMute => "volume_mute",
         RemoteButton::VolumeUp => "volume_up",
         RemoteButton::VolumeDown => "volume_down",
+        RemoteButton::Youtube => "youtube",
+        RemoteButton::Netflix => "netflix",
+        RemoteButton::Input => "input",
     }
 }
 
@@ -1949,8 +1952,8 @@ impl<'de> serde::Deserialize<'de> for ButtonMappings {
 impl ButtonMappings {
     /// 当前型号生效的手势时间。
     ///
-    /// 优先级：型号分桶（`gestureTimingsByModel[<model token>]`）→ 旧版单值
-    /// `gestureTiming`（仅当还没有任何分桶时）→ 历史默认值。桶与单值都在这里归一化，
+    /// 优先级：型号分桶（gestureTimingsByModel[<model token>]）→ 旧版单值
+    /// gestureTiming（仅当还没有任何分桶时）→ 历史默认值。桶与单值都在这里归一化，
     /// 读取方无需再处理越界/非步长数据。
     pub fn gesture_timing_for(&self, model: RemoteModel) -> ButtonGestureTiming {
         if let Some(timing) = self.gesture_timings_by_model.get(model.token()) {
@@ -1968,7 +1971,7 @@ impl ButtonMappings {
     }
 
     /// 键位方案的私有页可能仍把预设写成一次性 Alt+Tab；覆盖层加载时把它升级为
-    /// `app_switcher` 会话动作。基础映射不调用本方法，旧的一次性 Alt+Tab 绑定
+    /// pp_switcher 会话动作。基础映射不调用本方法，旧的一次性 Alt+Tab 绑定
     /// 继续按字面快捷键执行。
     pub fn promote_app_switcher_shortcuts(mut self) -> Self {
         for actions in self.actions.values_mut() {
@@ -2001,14 +2004,14 @@ impl ButtonMappings {
     }
 
     /// 旧文件（结构版本 0，本功能之前保存）迁移：为「旧版自动连发成立」的
-    /// 按键补上显式 `holdRepeat = 单击`，让升级用户的按住行为保持不变。
+    /// 按键补上显式 holdRepeat = 单击，让升级用户的按住行为保持不变。
     ///
-    /// 规则 = 旧版 `GestureConfig::for_button` 的连发条件：单击已配置、无双击、
+    /// 规则 = 旧版 GestureConfig::for_button 的连发条件：单击已配置、无双击、
     /// 无长按、动作可连续执行（新判定）、该键有连发区间。**只填空值**：文件里
     /// 已有显式值的按键不覆盖。调用方在 `normalized()` 之前、load/import 路径上执行。
     pub fn migrate_legacy_hold_repeat(mut self) -> Self {
-        // 固定阈值 1（写入显式 `holdRepeat` 的最低代次），**不要用
-        // `BUTTON_MAPPINGS_SCHEMA_VERSION`**：当前版本升到 2 后，用当前版本
+        // 固定阈值 1（写入显式 holdRepeat 的最低代次），**不要用
+        // BUTTON_MAPPINGS_SCHEMA_VERSION**：当前版本升到 2 后，用当前版本
         // 当阈值会把 1 代文件重新按"旧版自动连发"补写，覆盖用户显式关闭。
         if self.schema_version >= 1 {
             return self;
@@ -2049,15 +2052,12 @@ impl ButtonMappings {
         self
     }
 
-    /// 结构版本 < 8 的加载迁移（2026-12-07，按键页逐键「自定义按键」改版）：
     /// 界面总开关取消 —— `enabled` 恒 true。旧文件里关闭态（映射不执行）
     /// 在升级后恢复执行；这是产品拍板的迁移边界，之后不再有"全局停用"状态。
-    ///
     /// 旧版逐键清键集合（`replace`）随 Helper 退役失去作用，只保留反序列化
     /// 兼容；迁移不再搬移旧开关键（单响应由 D2 负责）。
-    ///
     /// 幂等：只对结构版本 < 8 生效；`normalized()` 会盖章为当前版本，保存后
-    /// 不再迁移。幂等性对"加载迁移但用户尚未保存"的重复加载同样成立。
+    /// 不再迁移。幂等性对「加载迁移但用户尚未保存」的重复加载同样成立。
     pub fn migrate_per_button_replace(mut self) -> Self {
         if self.schema_version >= 8 {
             return self;
@@ -2066,7 +2066,14 @@ impl ButtonMappings {
         self
     }
 
+    /// 全型号兼容入口。
     pub fn normalized(self) -> Result<Self, SendInputError> {
+        self.normalized_for(crate::RemoteModel::Unknown)
+    }
+
+    /// 按型号 profile 的归一化入口。逐键改版后返回/音量±在全部型号都可自定义，
+    /// 不再按型号剥离按键；保留签名供持久化层按 profile 调用。
+    pub fn normalized_for(self, _model: crate::RemoteModel) -> Result<Self, SendInputError> {
         let mut this = self;
         // 前向兼容：更高结构版本不拒绝加载。未知动作与未知字段已在反序列化
         // 时原样保留；这里保留更高的版本号，旧构建保存后文件仍标记为新版本，
@@ -2365,6 +2372,7 @@ pub fn native_key(button: RemoteButton) -> Option<KeyCode> {
         RemoteButton::VolumeDown => KeyCode::VolumeDown,
         RemoteButton::Tv => KeyCode::Oem3,
         RemoteButton::Back | RemoteButton::Power => return None,
+        RemoteButton::Youtube | RemoteButton::Netflix | RemoteButton::Input => return None,
     })
 }
 

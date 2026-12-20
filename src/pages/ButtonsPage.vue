@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
@@ -31,6 +31,8 @@ import {
   buttonTriggerLabel,
   chordLabel,
   connectRemote,
+  focusRemote,
+  getConnectionSnapshots,
   connectionPhaseLabel,
   getButtonMappingSnapshot,
   getButtonMappings,
@@ -65,6 +67,7 @@ import {
   type ButtonMappingSnapshot,
   type ButtonMappings,
   type ButtonTrigger,
+  type ConnectionSnapshot,
   type CommonPhraseAccess,
   type CustomAppPick,
   type AppFocusProfile,
@@ -284,21 +287,24 @@ const CANVAS_MIN_WIDTH = 800;
 const CANVAS_BASE_HEIGHT = 570;
 const CARD_GAP_EXTRA = 5;
 const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
-// 遥控器实物图尺寸（2026-10-07 放大到可见约 115×480）：PNG 为 404×820，含透明边
-// ——可见遥控器只占图内 187×768（46.3%×93.7%），所以容器比可见尺寸大：
-// 250×508 ⇒ 可见 ≈ 115.9×475.8（缩放约 1.24×，图与容器同比例，object-fit: cover
-// 不裁掉可见像素）。锚点/橙点/连线一律用归一化比例 × 本尺寸，故全部按比例跟随。
+/** Chromecast 按键更多（v物理左右 7/7 + v语音卡）：v画布加高避免卡片重叠。
+ *  684 = 82px 卡片高度下 targetY 0.06/0.94 两端都不越界的最小整数高度。 */
+const CHROMECAST_CANVAS_HEIGHT = 684;
+/** 卡片内边缘与遥控器之间的固定水平间距（v不随窗口宽度变化）。 */
+const CARD_GAP = 40;
+// 遥控器实物图尺寸：RC003 WebP 为 250×508 容器（可见约 115×480），v尺寸见 styles.css。
 const REMOTE_WIDTH = 250;
 const REMOTE_HEIGHT = 508;
 const CARD_HEIGHT = 82;
-const REMOTE_TOP = (CANVAS_BASE_HEIGHT - REMOTE_HEIGHT) / 2;
 
 const canvasEl = ref<HTMLElement | null>(null);
 const canvasWidth = ref(CANVAS_MIN_WIDTH);
-const cardWidth = computed(() =>
-  Math.min(300, Math.max(270, (canvasWidth.value - 260) / 2)),
-);
-const remoteLeft = computed(() => (canvasWidth.value - REMOTE_WIDTH) / 2);
+const cardWidth = computed(() => {
+  const fluid = Math.min(300, Math.max(270, (canvasWidth.value - 260) / 2));
+  // 窄窗口下收缩卡片宽度，保证"与遥控器固定间距"仍放得下（宽窗口不生效）。
+  const fit = (canvasWidth.value - remoteWidth.value - 2 * CARD_GAP) / 2;
+  return Math.max(180, Math.min(fluid, fit));
+});
 
 interface Placement {
   button: RemoteButton;
@@ -306,8 +312,31 @@ interface Placement {
   anchor: [number, number];
   targetY: number;
   /** 所在列的卡片序号（0 起）；相邻卡片额外增加 CARD_GAP_EXTRA 的纵向间距。 */
-  gapIndex: number;
+  gapIndex?: number;
 }
+
+/** 遥控器示意图视觉参数：v不同型号的产品图尺寸与长宽比不同。 */
+interface RemoteVisual {
+  width: number;
+  height: number;
+  image: string;
+  alt: string;
+}
+
+/** RC001/RC003 共用 RC003 产品图（v主线 2026-10-28 起使用 WebP，v250×508 容器）。 */
+const RC003_VISUAL: RemoteVisual = {
+  width: REMOTE_WIDTH,
+  height: REMOTE_HEIGHT,
+  image: "/RC003-remote-photo@2x.webp",
+  alt: "小米蓝牙语音遥控器 2 Pro 示意图",
+};
+/** Chromecast Remote 产品图为 1600×1600 正方形，v容器同步为正方形（cover 即完整显示）。 */
+const CHROMECAST_VISUAL: RemoteVisual = {
+  width: 300,
+  height: 300,
+  image: "/chromecast-remote-photo@2x.png",
+  alt: "Chromecast Remote 示意图",
+};
 
 /** 按键卡片布局表：对齐 Mac RemoteMappingLayout.buttonPlacements。 */
 const PLACEMENTS: Placement[] = [
@@ -324,19 +353,128 @@ const PLACEMENTS: Placement[] = [
   { button: "volume_down", side: "right", anchor: [0.604, 0.48], targetY: 0.795, gapIndex: 5 },
   { button: "tv", side: "right", anchor: [0.604, 0.569], targetY: 0.94, gapIndex: 6 },
 ];
-const VOICE_PLACEMENT: Placement = {
+const RC003_VOICE_PLACEMENT: Placement = {
   button: "ok", // 语音卡不对应 RemoteButton；占位仅用于定位。
   side: "right",
   anchor: [0.63, 0.099],
   targetY: 0.07,
   gapIndex: 0,
 };
+
+/**
+ * Chromecast Remote 布局（1600×1600 正方形产品图内的相对坐标）：方向环在上，
+ * 返回与语音键（Google Assistant）同行，Home/静音、YouTube/Netflix、
+ * 电源/输入源依次向下；右侧边缘有音量±实体键；该遥控器没有 TV/菜单键。
+ * 锚点由产品图像素实测标定（遥控器 bbox x 0.370–0.649 / y 0.059–0.955，
+ * Assistant 黑键中心 (0.578, 0.378)，方向环中心 (0.509, 0.231)）。
+ */
+const CHROMECAST_PLACEMENTS: Placement[] = [
+  // 左列 7 键（含搬到左侧的「确定」）：上、左、确定、返回、主页、YouTube、电源。
+  { button: "up", side: "left", anchor: [0.509, 0.125], targetY: 0.06 },
+  { button: "left", side: "left", anchor: [0.423, 0.211], targetY: 0.206 },
+  { button: "ok", side: "left", anchor: [0.509, 0.211], targetY: 0.352 },
+  { button: "back", side: "left", anchor: [0.44, 0.378], targetY: 0.498 },
+  { button: "home", side: "left", anchor: [0.44, 0.516], targetY: 0.644 },
+  { button: "youtube", side: "left", anchor: [0.44, 0.629], targetY: 0.79 },
+  { button: "power", side: "left", anchor: [0.435, 0.716], targetY: 0.94 },
+  // 右列含语音卡共 8 项，纵向跨度与左列一致（0.06→0.94），使左右两列上下对齐。
+  // 音量± 是右侧边缘实体键、位置略高于语音键，且正面产品照看不到：
+  // 锚点取机身右边缘 y≈0.29/0.35。
+  { button: "right", side: "right", anchor: [0.595, 0.211], targetY: 0.1857 },
+  { button: "down", side: "right", anchor: [0.509, 0.297], targetY: 0.3114 },
+  { button: "volume_up", side: "right", anchor: [0.649, 0.29], targetY: 0.4371 },
+  { button: "volume_down", side: "right", anchor: [0.649, 0.35], targetY: 0.5629 },
+  { button: "volume_mute", side: "right", anchor: [0.578, 0.516], targetY: 0.6886 },
+  { button: "netflix", side: "right", anchor: [0.578, 0.629], targetY: 0.8143 },
+  { button: "input", side: "right", anchor: [0.565, 0.716], targetY: 0.94 },
+];
+const CHROMECAST_VOICE_PLACEMENT: Placement = {
+  button: "ok",
+  side: "right",
+  anchor: [0.578, 0.378],
+  targetY: 0.06,
+};
+
 const TRIGGERS: ButtonTrigger[] = ["single", "double", "long"];
 
-/** 当前连接的遥控器型号（未连接时 unknown，按 RC003 保守处理）。 */
-const remoteModel = computed<RemoteModel>(
-  () => props.runtime?.platform.connection.remoteModel ?? "unknown",
+/**
+ * 当前连接的遥控器型号。设备连接/切换只在「连接与语音」页完成，本页直接
+ * 显示该型号的按键配置；未连接时按 RC003 保守布局。
+ */
+const REMOTE_MAPPING_ACTIVE_PHASES: ReadonlySet<ConnectionSnapshot["phase"]> = new Set([
+  "connecting",
+  "discovering",
+  "awaiting_capabilities",
+  "ready",
+  "streaming",
+  "draining",
+  "reconnecting",
+  "suspended",
+]);
+
+interface RemoteMappingTab {
+  key: string;
+  token: string | null;
+  model: RemoteModel;
+  label: string;
+  phase: ConnectionSnapshot["phase"];
+}
+
+const connectedRemotes = ref<ConnectionSnapshot[]>([]);
+const selectedRemoteToken = ref<string | null>(null);
+const switchingRemoteToken = ref<string | null>(null);
+
+const activeRemoteMappingSnapshots = (snapshots: ConnectionSnapshot[]) =>
+  snapshots.filter((snapshot) => REMOTE_MAPPING_ACTIVE_PHASES.has(snapshot.phase));
+
+function remoteMappingLabel(snapshot: ConnectionSnapshot): string {
+  if (snapshot.remoteModel !== "unknown") return remoteModelLabel(snapshot.remoteModel);
+  return snapshot.remoteName ?? connectionPhaseLabel(snapshot.phase);
+}
+
+const remoteMappingTabs = computed<RemoteMappingTab[]>(() =>
+  activeRemoteMappingSnapshots(connectedRemotes.value).map((snapshot) => ({
+    key: snapshot.remoteToken ?? `${snapshot.remoteModel}-${snapshot.generation}`,
+    token: snapshot.remoteToken ?? null,
+    model: snapshot.remoteModel,
+    label: remoteMappingLabel(snapshot),
+    phase: snapshot.phase,
+  })),
 );
+
+const selectedRemoteSnapshot = computed<ConnectionSnapshot | null>(() => {
+  if (!selectedRemoteToken.value) return null;
+  return connectedRemotes.value.find((snapshot) => snapshot.remoteToken === selectedRemoteToken.value) ?? null;
+});
+
+const remoteModel = computed<RemoteModel>(() => {
+  const selected = selectedRemoteSnapshot.value;
+  if (selected) return selected.remoteModel;
+  return props.runtime?.platform.connection.remoteModel ?? "unknown";
+});
+
+const selectedRemoteTabKey = computed(() => selectedRemoteToken.value ?? "");
+
+const isChromecast = computed(() => remoteModel.value === "chromecast");
+/** 按键配置 profile：与型号同名的 snake_case 字符串。 */
+const activeProfile = computed<string>(() => remoteModel.value);
+/** 画布高度按型号：Chromecast 按键更多，需要更高的画布避免卡片重叠。 */
+const canvasHeight = computed(() =>
+  isChromecast.value ? CHROMECAST_CANVAS_HEIGHT : CANVAS_HEIGHT,
+);
+const remoteVisual = computed<RemoteVisual>(() =>
+  isChromecast.value ? CHROMECAST_VISUAL : RC003_VISUAL,
+);
+const placements = computed<Placement[]>(() =>
+  isChromecast.value ? CHROMECAST_PLACEMENTS : PLACEMENTS,
+);
+const voicePlacement = computed<Placement>(() =>
+  isChromecast.value ? CHROMECAST_VOICE_PLACEMENT : RC003_VOICE_PLACEMENT,
+);
+const remoteWidth = computed(() => remoteVisual.value.width);
+const remoteHeight = computed(() => remoteVisual.value.height);
+const remoteTop = computed(() => (canvasHeight.value - remoteHeight.value) / 2);
+const remoteLeft = computed(() => (canvasWidth.value - remoteWidth.value) / 2);
 
 /**
  * 头部设备胶囊（2026-10-01）：优先显示已识别的型号（RC001 = 小米蓝牙语音遥控器 2、
@@ -369,16 +507,16 @@ function operationErrorText(
 
 function anchorPoint(placement: Placement): { x: number; y: number } {
   return {
-    x: remoteLeft.value + REMOTE_WIDTH * placement.anchor[0],
-    y: REMOTE_TOP + REMOTE_HEIGHT * placement.anchor[1],
+    x: remoteLeft.value + remoteWidth.value * placement.anchor[0],
+    y: remoteTop.value + remoteHeight.value * placement.anchor[1],
   };
 }
 
 /** 照片容器内相对坐标（锚点橙点渲染在 .remote-photo 内部，坐标系是照片自身）。 */
 function photoAnchorPoint(placement: Placement): { x: number; y: number } {
   return {
-    x: REMOTE_WIDTH * placement.anchor[0],
-    y: REMOTE_HEIGHT * placement.anchor[1],
+    x: remoteWidth.value * placement.anchor[0],
+    y: remoteHeight.value * placement.anchor[1],
   };
 }
 
@@ -386,9 +524,12 @@ function photoAnchorPoint(placement: Placement): { x: number; y: number } {
 const CARD_CENTER_OFFSET = 2;
 
 function placementCenterY(placement: Placement): number {
+  // Chromecast 的 targetY 本身就是相对整张画布 0..1 的比例。
+  if (isChromecast.value) return placement.targetY * canvasHeight.value;
+  // RC001/RC003 沿用主线经真机视觉校准的纵向几何（基础画布 + 逐列间距）。
   return (
     placement.targetY * CANVAS_BASE_HEIGHT +
-    placement.gapIndex * CARD_GAP_EXTRA +
+    (placement.gapIndex ?? 0) * CARD_GAP_EXTRA +
     CARD_CENTER_OFFSET
   );
 }
@@ -397,12 +538,20 @@ function cardTop(placement: Placement): number {
   return placementCenterY(placement) - CARD_HEIGHT / 2;
 }
 
-/** 卡片朝向遥控器一侧的边缘中点（箭头/连线的落点基准）。 */
+/** 卡片朝向遥控器一侧的边缘中点（箭头/连线的落点基准）。
+ *  钉在遥控器两侧、间距固定，不随窗口宽度变化。 */
 function cardEdgePoint(placement: Placement): { x: number; y: number } {
-  return {
-    x: placement.side === "left" ? cardWidth.value : canvasWidth.value - cardWidth.value,
-    y: placementCenterY(placement),
-  };
+  const x =
+    placement.side === "left"
+      ? remoteLeft.value - CARD_GAP
+      : remoteLeft.value + remoteWidth.value + CARD_GAP;
+  return { x, y: placementCenterY(placement) };
+}
+
+/** 卡片左边缘（v绝对定位 left）：左列贴在遥控器左侧，v右列贴在右侧。 */
+function cardLeft(placement: Placement): number {
+  const edge = cardEdgePoint(placement);
+  return placement.side === "left" ? edge.x - cardWidth.value : edge.x;
 }
 
 /** 连线与箭头一体化：线画到箭头底部（距卡边 13px），箭头补足到距卡边 7px，
@@ -460,6 +609,12 @@ const buttonIcons: Record<RemoteButton, string[]> = {
     "M15 9a4.2 4.2 0 0 1 0 6",
   ],
   volume_mute: ["M11 5.5L6.5 9H3v6h3.5L11 18.5z", "M15.5 9.5l5 5", "M20.5 9.5l-5 5"],
+  youtube: [
+    "M3.5 8.5a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-11a3 3 0 0 1-3-3z",
+    "M10.5 9.3l5 2.7-5 2.7z",
+  ],
+  netflix: ["M8 3h2.6l3.4 9.4V3H17v18h-2.6L11 11.6V21H8z"],
+  input: ["M4 6h11v12H4z", "M15 12h5.5", "M18 9.2l3 2.8-3 2.8"],
 };
 /** 语音键图标（Mac mic.fill：实心话筒）。 */
 const VOICE_ICON_FILLED = "M12 2.8a3.4 3.4 0 0 1 3.4 3.4v5.6a3.4 3.4 0 0 1-6.8 0V6.2A3.4 3.4 0 0 1 12 2.8z";
@@ -1059,7 +1214,7 @@ async function selectApp(app: CustomAppPick): Promise<void> {
       next.actions[target.button] = reconciled.actions;
       notice = reconciled.notice;
     }
-    const saved = await saveButtonMappings(next);
+    const saved = await saveButtonMappings(activeProfile.value, next);
     mappings.value = saved;
     savedSnapshot.value = JSON.parse(JSON.stringify(saved)) as ButtonMappings;
     customAppsOpen.value = true;
@@ -2239,7 +2394,7 @@ async function persist(
   let ok = false;
   const task = saveQueue.then(async () => {
     try {
-      const saved = await saveButtonMappings(payload);
+      const saved = await saveButtonMappings(activeProfile.value, payload);
       savedSnapshot.value = JSON.parse(JSON.stringify(saved)) as ButtonMappings;
       if (request === saveRequest) {
         mappings.value = saved;
@@ -2440,7 +2595,7 @@ watch(editingTarget, async (target) => {
 });
 
 const rawInput = computed(() => props.runtime?.platform.rawInput);
-const connectionInfo = computed(() => props.runtime?.platform.connection);
+const connectionInfo = computed(() => selectedRemoteSnapshot.value ?? props.runtime?.platform.connection);
 
 /** 头部遥控器信息卡片（2026-10-04）：连接态、电量与「重新连接」按钮。 */
 const connectionReady = computed(() => {
@@ -2524,6 +2679,103 @@ async function reconnectRemote(): Promise<void> {
 }
 
 /** 页面挂载：读取授权/桥接对账、映射与偏好，并订阅边沿与手势事件。 */
+
+/** 当前编辑区已加载的 profile（v型号切换时用于判断是否需要重新加载）。 */
+const loadedProfile = ref<string | null>(null);
+
+/** 加载指定型号 profile 的映射与快照到编辑区。 */
+/**
+ * 刷新当前同时在线的遥控器。浏览器测试夹具没有多链路时，保留 props 单链路回退。
+ */
+async function refreshConnectedRemotes(): Promise<void> {
+  try {
+    const snapshots = activeRemoteMappingSnapshots(await getConnectionSnapshots());
+    if (unmounted) return;
+    connectedRemotes.value = snapshots;
+    const selectedStillConnected =
+      selectedRemoteToken.value !== null &&
+      snapshots.some((snapshot) => snapshot.remoteToken === selectedRemoteToken.value);
+    if (!selectedStillConnected) {
+      const focusedToken = props.runtime?.platform.connection.remoteToken ?? null;
+      selectedRemoteToken.value =
+        snapshots.find((snapshot) => snapshot.remoteToken === focusedToken)?.remoteToken ??
+        snapshots[0]?.remoteToken ??
+        null;
+    }
+  } catch {
+    // 读取多链路失败时保留已有标签与单链路回退，不影响当前编辑。
+  }
+}
+
+async function loadProfileMappings(model: RemoteModel): Promise<void> {
+  const [loaded, snapshot] = await Promise.all([
+    getButtonMappings(model),
+    getButtonMappingSnapshot(),
+  ]);
+  if (unmounted) return;
+  loadedProfile.value = model;
+  mappings.value = loaded;
+  savedSnapshot.value = JSON.parse(JSON.stringify(loaded)) as ButtonMappings;
+  mappingSnapshot.value = snapshot;
+  selectedButton.value = null;
+  editingTarget.value = null;
+}
+
+
+function isRemoteTabSelected(tab: RemoteMappingTab): boolean {
+  return tab.token !== null && tab.token === selectedRemoteToken.value;
+}
+
+/**
+ * 切换正在编辑的遥控器。先等旧配置的落盘队列清空，再切换后端焦点和本地 profile，
+ * 这样后续自动保存会落到用户眼前这一支遥控器的配置上，另一支仍保持连接。
+ */
+async function selectRemoteTab(tab: RemoteMappingTab): Promise<void> {
+  if (switchingRemoteToken.value || tab.token === null) return;
+  if (selectedRemoteToken.value === tab.token && loadedProfile.value === tab.model) return;
+  switchingRemoteToken.value = tab.key;
+  statusMessage.value = null;
+  try {
+    await saveQueue;
+    const snapshot = await focusRemote(tab.token);
+    if (unmounted) return;
+    const selectedToken = snapshot.remoteToken ?? tab.token;
+    selectedRemoteToken.value = selectedToken;
+    connectedRemotes.value = connectedRemotes.value.map((item) =>
+      item.remoteToken === selectedToken || item.remoteToken === tab.token ? snapshot : item,
+    );
+    const nextModel = snapshot.remoteModel !== "unknown" ? snapshot.remoteModel : tab.model;
+    await loadProfileMappings(nextModel);
+    if (!unmounted) {
+      statusMessage.value = t("正在编辑“{name}”的按键", { name: tab.label });
+    }
+  } catch (error) {
+    if (!unmounted) {
+      statusMessage.value = operationErrorText(
+        "select remote mapping tab failed",
+        error,
+        "没能切换到这支遥控器，请重试。",
+      );
+    }
+  } finally {
+    switchingRemoteToken.value = null;
+  }
+}
+
+// 设备连接/v切换只在「v连接与语音」v页发生；v型号变化时加载该型号的独立配置。
+watch(
+  remoteModel,
+  async (model) => {
+    if (switchingRemoteToken.value || unmounted) return;
+    if (!model || model === "unknown" || model === loadedProfile.value) return;
+    try {
+      await loadProfileMappings(model);
+    } catch {
+      // 加载失败时保留当前编辑内容与错误提示。
+    }
+  },
+);
+
 onMounted(async () => {
   const setupStarted = performance.now();
   // 画布宽度必须在首个 await 之前同步测量。canvasWidth 初值是
@@ -2545,8 +2797,9 @@ onMounted(async () => {
   // 同一条链上：`listPresetApps` 实测 379 ms（要探测已安装应用），而
   // `getCombinedActions` 还额外 `await` 在映射赋值之前——于是"配置内容要等上一两秒"
   // （2026-10-28 用户反馈）。现在它们就绪后各自补齐。
+  await refreshConnectedRemotes();
   const [loaded, snapshot] = await Promise.all([
-    getButtonMappings(),
+    getButtonMappings(activeProfile.value),
     getButtonMappingSnapshot(),
   ]);
   if (unmounted) {
@@ -2555,6 +2808,7 @@ onMounted(async () => {
   mappings.value = loaded;
   savedSnapshot.value = JSON.parse(JSON.stringify(loaded)) as ButtonMappings;
   mappingsLoaded.value = true;
+  loadedProfile.value = activeProfile.value;
   mappingSnapshot.value = snapshot;
   if (props.initialProfileId && profileScope) {
     await profileScope.load();
@@ -2665,6 +2919,7 @@ onMounted(async () => {
 
   snapshotTimer = window.setInterval(async () => {
     mappingSnapshot.value = await getButtonMappingSnapshot();
+    void refreshConnectedRemotes();
     // 按住集合对账：快照是并集真值（覆盖漏事件漂移）。
     if (rawInput.value?.activeButtons) {
       activeButtons.value = new Set(rawInput.value.activeButtons);
@@ -2751,6 +3006,34 @@ onUnmounted(() => {
     </header>
 
     <div
+      v-if="remoteMappingTabs.length > 1"
+      class="remote-mapping-tabs"
+      role="tablist"
+      :aria-label="t('选择要调整的遥控器')"
+    >
+      <button
+        v-for="tab in remoteMappingTabs"
+        :key="tab.key"
+        type="button"
+        role="tab"
+        class="remote-mapping-tab"
+        :class="{ selected: isRemoteTabSelected(tab) }"
+        :aria-selected="isRemoteTabSelected(tab)"
+        :disabled="Boolean(switchingRemoteToken)"
+        @click="selectRemoteTab(tab)"
+      >
+        <span class="remote-mapping-tab-label">{{ tab.label }}</span>
+        <span class="remote-mapping-tab-meta">
+          <span
+            class="status-dot"
+            :class="tab.phase === 'streaming' ? 'active' : tab.phase === 'ready' ? 'success' : 'pending'"
+          ></span>
+          {{ switchingRemoteToken === tab.key ? t("正在切换…") : connectionPhaseLabel(tab.phase) }}
+        </span>
+      </button>
+    </div>
+
+    <div
       v-if="profileScopeAvailable"
       class="profile-scope-bar"
     >
@@ -2816,14 +3099,21 @@ onUnmounted(() => {
          （title 悬停看文案），开启失败走底部提示条——独立行的 v-if 插入 /
          移除会引起整页回流（抖动），胶囊底色与状态光晕还会染到标题区。 -->
 
-    <div ref="canvasEl" class="mapping-canvas" :style="{ height: `${CANVAS_HEIGHT}px` }">
+    <div
+      ref="canvasEl"
+      class="mapping-canvas"
+      :style="{
+        height: `${canvasHeight}px`,
+        '--canvas-height': `${canvasHeight}px`,
+      }"
+    >
       <svg
         class="mapping-connections"
         :width="canvasWidth"
-        :height="CANVAS_HEIGHT"
+        :height="canvasHeight"
         aria-hidden="true"
       >
-        <template v-for="placement in PLACEMENTS" :key="placement.button">
+        <template v-for="placement in placements" :key="placement.button">
           <path
             :d="connectionPath(placement)"
             :class="{ selected: selectedButton === placement.button, active: activeButtons.has(placement.button) }"
@@ -2835,17 +3125,25 @@ onUnmounted(() => {
           />
         </template>
         <path
-          :d="connectionPath(VOICE_PLACEMENT)"
+          :d="connectionPath(voicePlacement)"
           :class="{ active: voiceActive }"
           fill="none"
         />
-        <polygon :points="arrowPolygon(VOICE_PLACEMENT)" :class="{ active: voiceActive }" />
+        <polygon :points="arrowPolygon(voicePlacement)" :class="{ active: voiceActive }" />
       </svg>
 
-      <figure class="remote-photo" :style="{ left: `${remoteLeft}px`, top: `${REMOTE_TOP}px` }">
-        <img src="/RC003-remote-photo@2x.webp" :alt="t('小米蓝牙语音遥控器 2 Pro 示意图')" draggable="false" />
+      <figure
+        class="remote-photo"
+        :style="{
+          left: `${remoteLeft}px`,
+          top: `${remoteTop}px`,
+          width: `${remoteWidth}px`,
+          height: `${remoteHeight}px`,
+        }"
+      >
+        <img :src="remoteVisual.image" :alt="t(remoteVisual.alt)" draggable="false" />
         <span
-          v-for="placement in PLACEMENTS"
+          v-for="placement in placements"
           :key="placement.button"
           class="anchor-dot"
           :class="{ visible: activeButtons.has(placement.button) }"
@@ -2858,14 +3156,14 @@ onUnmounted(() => {
           class="anchor-dot voice"
           :class="{ visible: voiceActive }"
           :style="{
-            left: `${photoAnchorPoint(VOICE_PLACEMENT).x - 4}px`,
-            top: `${photoAnchorPoint(VOICE_PLACEMENT).y - 4}px`,
+            left: `${photoAnchorPoint(voicePlacement).x - 4}px`,
+            top: `${photoAnchorPoint(voicePlacement).y - 4}px`,
           }"
         ></span>
       </figure>
 
       <article
-        v-for="placement in PLACEMENTS"
+        v-for="placement in placements"
         :key="placement.button"
         class="mapping-card"
         :class="{
@@ -2877,7 +3175,7 @@ onUnmounted(() => {
           'is-profile-disabled':
             profileScopeSelected !== null && !profileScopeSupports(placement.button),
         }"
-        :style="{ top: `${cardTop(placement)}px`, width: `${cardWidth}px` }"
+        :style="{ top: `${cardTop(placement)}px`, left: `${cardLeft(placement)}px`, width: `${cardWidth}px` }"
         :title="
           profileScopeSelected !== null && !profileScopeSupports(placement.button)
             ? profileScopeUnsupportedTitle
@@ -2951,7 +3249,7 @@ onUnmounted(() => {
           active: voiceActive,
           'is-profile-disabled': profileScopeSelected !== null,
         }"
-        :style="{ top: `${cardTop(VOICE_PLACEMENT)}px`, width: `${cardWidth}px` }"
+        :style="{ top: `${cardTop(voicePlacement)}px`, left: `${cardLeft(voicePlacement)}px`, width: `${cardWidth}px` }"
         :title="profileScopeSelected !== null ? profileScopeUnsupportedTitle : undefined"
       >
         <div class="mapping-card-title">

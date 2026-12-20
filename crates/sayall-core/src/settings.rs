@@ -111,6 +111,10 @@ pub struct AppSettings {
     #[serde(default = "missing_schema_version")]
     pub schema_version: u32,
     pub selected_remote_id: Option<String>,
+    /// 同时保留的遥控器（小米与 Chromecast）；v旧配置没有该字段时由
+    /// `selected_remote_id` 自动迁移出单项列表。
+    #[serde(default)]
+    pub selected_remote_ids: Vec<String>,
     pub audio_endpoint_id: Option<String>,
     pub audio_endpoint_name: Option<String>,
     pub gain_db: f32,
@@ -187,6 +191,7 @@ impl Default for AppSettings {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             selected_remote_id: None,
+            selected_remote_ids: Vec::new(),
             audio_endpoint_id: None,
             audio_endpoint_name: None,
             gain_db: 0.0,
@@ -230,6 +235,16 @@ impl AppSettings {
         // 不变量：总开关关闭时录音开关必须关闭。
         if !self.local_transcript_history_enabled {
             self.local_original_audio_recording_enabled = false;
+        }
+        // 双遥控器迁移：旧配置只有一个 selected_remote_id。
+        if self.selected_remote_ids.is_empty() {
+            if let Some(device_id) = self.selected_remote_id.clone() {
+                self.selected_remote_ids.push(device_id);
+            }
+        } else if let Some(device_id) = self.selected_remote_id.clone() {
+            // v以设备 ID 去重；v最近连接的一支保持在列表末尾。
+            self.selected_remote_ids.retain(|saved| saved != &device_id);
+            self.selected_remote_ids.push(device_id);
         }
         self.schema_version = CURRENT_SCHEMA_VERSION;
         self.gain_db = crate::normalize_gain_db(self.gain_db);
@@ -301,6 +316,31 @@ mod tests {
         assert!(!settings.local_transcript_history_enabled);
         assert_eq!(settings.theme_preference, ThemePreference::System);
         assert_eq!(settings.usage_statistics, UsageStatistics::default());
+    }
+
+    #[test]
+    fn remote_ids_migrate_from_single_and_keep_most_recent_last() {
+        let old: AppSettings =
+            serde_json::from_str(r#"{"schema_version":8,"selected_remote_id":"xiaomi"}"#).unwrap();
+        assert_eq!(old.normalized().selected_remote_ids, vec!["xiaomi"]);
+
+        let both: AppSettings = serde_json::from_str(
+            r#"{"schema_version":8,"selected_remote_id":"chromecast","selected_remote_ids":["xiaomi","chromecast"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            both.normalized().selected_remote_ids,
+            vec!["xiaomi", "chromecast"]
+        );
+
+        let refocused: AppSettings = serde_json::from_str(
+            r#"{"schema_version":8,"selected_remote_id":"xiaomi","selected_remote_ids":["xiaomi","chromecast"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            refocused.normalized().selected_remote_ids,
+            vec!["chromecast", "xiaomi"]
+        );
     }
 
     #[test]

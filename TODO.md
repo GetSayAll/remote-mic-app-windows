@@ -599,6 +599,20 @@
   `docs/plan/2026-10-15-common-phrases-windows.md`；平台边界 `feature/common-phrases/platform-windows.md`。
 - [ ] 快速启动（hiberboot）蓝牙断连取证（2026-10-15 用户现场反馈，2026-10-20 落地取证）：Windows 10 开启「启用快速启动」时，已配对遥控器每隔几十秒掉线、几秒后自连；重启能缓解一阵、关快速启动则消失。用户自写 `BT-FastStartup-Fix.ps1`（用 `pnputil /restart-device` 在登录后重置无线电）解决，脚本与说明存 `artifacts/user-feedback-fastboot/`（本地，未入库）。根因在 OS/驱动层（hiberboot 恢复内核镜像时 Realtek 8852 系固件带着旧状态），应用侧重连无法自愈。第一期只做**只读取证**、不做任何系统级动作：启动落 `app_lifecycle event=boot_context boot_type=full|hiberboot|hibernate_resume|unknown fast_startup_enabled=…`（来源 Kernel-Boot 事件 27 + `HiberbootEnabled`）；BLE 工作线程落 `ble_disconnect_loop phase=detected short_sessions=N window_s=900 session_max_s=90 … action=log_only`（纯逻辑：15 分钟内 ≥3 次 ≤90 秒会话；睡眠/退出清零、长会话复位重新武装、同代会话只计一次）。同轮把开机上下文并入「复制诊断信息」：诊断报告 **schema v3 → v4**（新增 `bootType` / `fastStartupEnabled`，`null` = 读不到）、复制块加 `Boot: type=… fast_startup=yes|no|unknown`、启动日志 `diagnostic_schema=` 改取 `DIAGNOSTIC_SCHEMA_VERSION`（原来日志写死 2、报告已是 3）。自动化 passed：`cargo test -p sayall-windows --lib` 365 passed | 11 ignored、`cargo test -p sayall-windows-app diagnostics::`、`cargo check -p sayall-windows-app --features runtime-simulation`、`cargo fmt --all -- --check`、前端 396 passed | 11 skipped + `vue-tsc`/`vite build`；真机探针 `boot_type=full fast_startup_enabled=true`（`elapsed_ms=2..6`）与 PowerShell 真值一致。**deferred**：真机 hiberboot 复现 + 完整启动对照样本，再决定是否上「用户确认后一次性提权重置无线电」或 Helper 自动恢复（须修订 2026-10-14 决策）。记录：`Bugs/2026-10-15-win10-fast-startup-bt-disconnect-loop.md`。
 
+## Chromecast Remote（2026-09-18 新增）
+
+- [ ] Chromecast Remote 支持（Google 参考设计，ATVV v1.0 16 kHz + BLE HID）：
+  广播名 `Chromecast Remote` 型号识别、Google VID `0x18D1`/PID `0x9450` 的 HID
+  匹配与 Col01/Col02 多集合绑定、`Report ID 0x01` 三字节报文解码与按键码表、
+  新增 `YouTube`/`Netflix`/`输入源` 三个语义键，以及按键页按型号切换产品图与布局，
+  均已实现并通过 Rust/前端自动化；**Windows 真机验收 deferred**（语音生命周期、
+  全部按键、快速连按、断连/睡眠恢复、与小米遥控器共存），清单见
+  [Testing/WindowsChromecastRemote.md](Testing/WindowsChromecastRemote.md)。
+  协议与输入形态真机探测结论见
+  [docs/investigations/evidence/2026-09-18-chromecast-remote-atvv-hid-probe.md](docs/investigations/evidence/2026-09-18-chromecast-remote-atvv-hid-probe.md)。
+- [ ] 按键页 Chromecast 产品图资源（`public/chromecast-remote-photo@2x.png`）已加入仓库，
+  锚点为视觉初值，需真机截图复核微调。
+
 ## Windows RC001 / RC003
 
 - [x] 参考 macOS `SMAppService.mainApp` 实现 Windows 当前用户登录自启动：关于页可开关，使用 `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run`，启动时同步并记录结构化日志；不需要管理员权限。**2026-09-15 本机 Windows 真机 passed**：release 安装版 0.2.6 注销重登后自动启动，进程父进程为 `explorer`（由登录 shell 拉起，非手动启动），启动链 `document_load finished → vue_mount(80ms) → initial_ipc_ready(337ms)` 完整，日志 `startup feature=launch_at_login action=sync terminal_result=passed enabled=true`。验证要点：`Win+L` 锁屏再解锁**不会**触发 `Run` 项（用户会话未结束），必须注销（`shutdown /l`）或重启才能验证。

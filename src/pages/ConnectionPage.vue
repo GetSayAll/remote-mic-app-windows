@@ -36,7 +36,8 @@ import {
   connectionPhaseLabel,
   disconnectRemote,
   getAudioSnapshot,
-  getConnectionSnapshot,
+  getConnectionSnapshots,
+  focusRemote,
   getGainDb,
   getOtherVoiceHotkey,
   getTypelessInstallation,
@@ -121,6 +122,8 @@ function actionErrorText(scope: string, error: unknown): string {
 }
 
 const connection = ref<ConnectionSnapshot>(emptyConnection());
+/** 当前同时维护的 BLE 链路；v首项是界面聚焦的那一支（后端保证排序）。 */
+const connections = ref<ConnectionSnapshot[]>([]);
 const audio = ref<AudioSnapshot>(emptyAudio());
 const scanning = ref(false);
 const connectingDeviceId = ref("");
@@ -128,6 +131,139 @@ const disconnecting = ref(false);
 const devices = ref<PairedRemote[]>([]);
 const scanMessage = ref("");
 const operationMessage = ref("");
+
+const CONNECTION_ACTIVE_PHASES = [
+  "connecting",
+  "discovering",
+  "awaiting_capabilities",
+  "ready",
+  "streaming",
+  "draining",
+  "reconnecting",
+  "suspended",
+];
+
+function isConnectionActive(snapshot: ConnectionSnapshot | undefined | null): boolean {
+  return Boolean(snapshot && CONNECTION_ACTIVE_PHASES.includes(snapshot.phase));
+}
+
+const activeConnections = computed(() => connections.value.filter(isConnectionActive));
+
+function activeConnectionForDevice(device: PairedRemote): ConnectionSnapshot | undefined {
+  if (!device.token) return undefined;
+  return connections.value.find(
+    (candidate) => isConnectionActive(candidate) && candidate.remoteToken === device.token,
+  );
+}
+
+interface RemoteConnectionRow {
+  key: string;
+  token: string | null;
+  snapshot: ConnectionSnapshot | null;
+  device: PairedRemote | null;
+  title: string;
+  subtitle: string;
+}
+
+function remoteSnapshotTitle(snapshot: ConnectionSnapshot): string {
+  if (snapshot.remoteModel !== "unknown") return remoteModelLabel(snapshot.remoteModel);
+  return snapshot.remoteName || connectionPhaseLabel(snapshot.phase);
+}
+
+const remoteConnectionRows = computed<RemoteConnectionRow[]>(() => {
+  const rows: RemoteConnectionRow[] = [];
+  const seenTokens = new Set<string>();
+  for (const snapshot of activeConnections.value) {
+    const token = snapshot.remoteToken ?? null;
+    const device = (token ? devices.value.find((candidate) => candidate.token === token) : undefined) ?? null;
+    rows.push({
+      key: `active-${token ?? `${snapshot.remoteModel}-${snapshot.generation}`}`,
+      token,
+      snapshot,
+      device,
+      title: remoteSnapshotTitle(snapshot),
+      subtitle: connectionPhaseLabel(snapshot.phase),
+    });
+    if (token) seenTokens.add(token);
+  }
+  for (const device of devices.value) {
+    if (device.token && seenTokens.has(device.token)) continue;
+    rows.push({
+      key: `paired-${device.id}`,
+      token: device.token ?? null,
+      snapshot: null,
+      device,
+      title: device.name,
+      subtitle: remoteModelLabel(device.model),
+    });
+  }
+  return rows;
+});
+
+function isRemoteRowFocused(row: RemoteConnectionRow): boolean {
+  if (!row.snapshot) return false;
+  if (row.token && connection.value.remoteToken) return row.token === connection.value.remoteToken;
+  return row.snapshot === connection.value;
+}
+
+function remoteRowDetail(row: RemoteConnectionRow): string {
+  if (!row.snapshot) return row.subtitle;
+  const phase = connectionPhaseLabel(row.snapshot.phase);
+  const name = row.snapshot.remoteName;
+  return name && name !== row.title ? `${phase} · ${name}` : phase;
+}
+
+function remoteRowTone(row: RemoteConnectionRow): string {
+  const phase = row.snapshot?.phase;
+  if (phase === "failed") return "error";
+  if (phase === "streaming" || phase === "draining") return "active";
+  if (phase === "ready") return "success";
+  return "pending";
+}
+
+function remoteRowActionKey(row: RemoteConnectionRow): string {
+  return row.device?.id ?? row.token ?? row.key;
+}
+
+function remoteRowActionLabel(row: RemoteConnectionRow): string {
+  if (isRemoteRowFocused(row)) return t("当前显示");
+  if (connectingDeviceId.value === remoteRowActionKey(row)) {
+    return row.snapshot ? t("切换中…") : t("连接中…");
+  }
+  return row.snapshot ? t("切换显示") : t("连接");
+}
+
+async function focusConnectionRow(row: RemoteConnectionRow): Promise<void> {
+  if (!row.snapshot || connectingDeviceId.value) return;
+  const focusId = row.device?.id ?? row.token;
+  if (!focusId) return;
+  connectingDeviceId.value = remoteRowActionKey(row);
+  operationMessage.value = "";
+  try {
+    const snapshot = await focusRemote(focusId);
+    connection.value = snapshot;
+    const focusedToken = snapshot.remoteToken ?? row.token;
+    connections.value = [
+      snapshot,
+      ...connections.value.filter((item) =>
+        focusedToken ? item.remoteToken !== focusedToken : item !== snapshot,
+      ),
+    ];
+  } catch (error) {
+    operationMessage.value = actionErrorText("focus_remote", error);
+  } finally {
+    connectingDeviceId.value = "";
+  }
+}
+
+function activateConnectionRow(row: RemoteConnectionRow): void {
+  if (!row.snapshot) {
+    if (row.device) void connect(row.device);
+    return;
+  }
+  void focusConnectionRow(row);
+}
+
 const audioEndpoints = ref<AudioEndpoint[]>([]);
 const showEndpointList = ref(false);
 const scanningAudio = ref(false);
@@ -773,7 +909,10 @@ async function initializeShortcutSettings(): Promise<void> {
 watch(
   () => props.runtime?.platform.connection,
   (snapshot) => {
-    if (snapshot) connection.value = snapshot;
+    if (snapshot) {
+      connection.value = snapshot;
+      if (!connections.value.length) connections.value = [snapshot];
+    }
   },
   { immediate: true },
 );
@@ -786,18 +925,7 @@ watch(
   { immediate: true },
 );
 
-const connectionActive = computed(() =>
-  [
-    "connecting",
-    "discovering",
-    "awaiting_capabilities",
-    "ready",
-    "streaming",
-    "draining",
-    "reconnecting",
-    "suspended",
-  ].includes(connection.value.phase),
-);
+const connectionActive = computed(() => isConnectionActive(connection.value));
 
 const atvvReady = computed(() =>
   ["ready", "streaming", "draining"].includes(connection.value.phase),
@@ -1031,9 +1159,11 @@ async function refreshConnection() {
   if (connectionRefreshInFlight) return;
   connectionRefreshInFlight = true;
   try {
-    connection.value = await getConnectionSnapshot();
+    const snapshots = await getConnectionSnapshots();
+    connections.value = snapshots;
+    if (snapshots[0]) connection.value = snapshots[0];
   } catch (error) {
-    operationMessage.value = actionErrorText("get_connection_snapshot", error);
+    operationMessage.value = actionErrorText("get_connection_snapshots", error);
   } finally {
     connectionRefreshInFlight = false;
   }
@@ -1066,11 +1196,40 @@ async function scan() {
   }
 }
 
-async function connect(device: PairedRemote) {
+async function focus(device: PairedRemote) {
   connectingDeviceId.value = device.id;
   operationMessage.value = "";
   try {
-    connection.value = await connectRemote(device.id);
+    const snapshot = await focusRemote(device.id);
+    connection.value = snapshot;
+    connections.value = [
+      snapshot,
+      ...connections.value.filter((item) => item.remoteToken !== snapshot.remoteToken),
+    ];
+    operationMessage.value = t("已切换当前显示的遥控器，另一支仍保持连接");
+  } catch (error) {
+    operationMessage.value = actionErrorText("focus_remote", error);
+    await refreshConnection();
+  } finally {
+    connectingDeviceId.value = "";
+  }
+}
+
+async function connect(device: PairedRemote) {
+  // 已连接的另一支只切换界面跟随，不重复发起 GATT 连接而打断现有链路。
+  if (activeConnectionForDevice(device)) {
+    await focus(device);
+    return;
+  }
+  connectingDeviceId.value = device.id;
+  operationMessage.value = "";
+  try {
+    const snapshot = await connectRemote(device.id);
+    connection.value = snapshot;
+    connections.value = [
+      snapshot,
+      ...connections.value.filter((item) => item.remoteToken !== snapshot.remoteToken),
+    ];
     operationMessage.value = t("已连接，正在确认语音功能");
   } catch (error) {
     operationMessage.value = actionErrorText("connect_remote", error);
@@ -1085,6 +1244,7 @@ async function disconnect() {
   operationMessage.value = "";
   try {
     connection.value = await disconnectRemote();
+    await refreshConnection();
     operationMessage.value = t("遥控器连接已释放，本次运行已停止自动重连");
   } catch (error) {
     operationMessage.value = actionErrorText("disconnect_remote", error);
@@ -1377,7 +1537,7 @@ onUnmounted(() => {
             <button
               class="primary-button"
               type="button"
-              :disabled="scanning || connectionActive || !runtime?.platform.bleScanAvailable"
+              :disabled="scanning || !runtime?.platform.bleScanAvailable"
               @click="scan"
             >
               {{ scanning ? t("扫描中…") : t("扫描已配对设备") }}
@@ -1417,6 +1577,14 @@ onUnmounted(() => {
             </span>
           </div>
 
+          <p v-if="activeConnections.length > 1" class="operation-message" role="status">
+            {{
+              t(
+                "已连接 {count} 支遥控器：普通按键都可用；语音键先按的那支生效。",
+                { count: activeConnections.length },
+              )
+            }}
+          </p>
           <p v-if="scanMessage" class="muted scan-summary">{{ scanMessage }}</p>
           <p v-if="operationMessage" class="operation-message">{{ operationMessage }}</p>
 
@@ -1445,18 +1613,32 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <ul v-if="devices.length" class="device-list">
-            <li v-for="device in devices" :key="device.id">
-              <div><strong>{{ device.name }}</strong><small>{{ remoteModelLabel(device.model) }}</small></div>
-              <button
-                type="button"
-                :disabled="connectionActive || Boolean(connectingDeviceId)"
-                @click="connect(device)"
-              >
-                {{ connectingDeviceId === device.id ? t("连接中…") : t("连接") }}
-              </button>
-            </li>
-          </ul>
+<ul v-if="remoteConnectionRows.length" class="device-list remote-connection-list">
+                  <li
+                    v-for="row in remoteConnectionRows"
+                    :key="row.key"
+                    :class="{ focused: isRemoteRowFocused(row) }"
+                    :data-remote-token="row.token ?? undefined"
+                  >
+                    <div class="remote-connection-row-main">
+                      <span v-if="row.snapshot" class="status-dot" :class="remoteRowTone(row)"></span>
+                      <div class="remote-connection-row-copy">
+                        <strong>{{ row.title }}</strong>
+                        <small>{{ remoteRowDetail(row) }}</small>
+                      </div>
+                    </div>
+                    <div class="remote-connection-row-actions">
+                      <BatteryIndicator v-if="row.snapshot" :connection="row.snapshot" />
+                      <button
+                        type="button"
+                        :disabled="isRemoteRowFocused(row) || Boolean(connectingDeviceId)"
+                        @click="activateConnectionRow(row)"
+                      >
+                        {{ remoteRowActionLabel(row) }}
+                      </button>
+                    </div>
+                  </li>
+                </ul>
         </article>
 
         <article v-if="usePrivateConnectionLayout" class="card connection-device-card">
@@ -1469,7 +1651,7 @@ onUnmounted(() => {
           <button
             class="connect-remote-row"
             type="button"
-            :disabled="scanning || connectionActive || !runtime?.platform.bleScanAvailable"
+            :disabled="scanning || !runtime?.platform.bleScanAvailable"
             @click="scan"
           >
             <span class="connect-remote-plus" aria-hidden="true">+</span>
@@ -1479,20 +1661,42 @@ onUnmounted(() => {
             </span>
             <span class="connect-remote-chevron" aria-hidden="true">›</span>
           </button>
+          <p v-if="activeConnections.length > 1" class="operation-message" role="status">
+            {{
+              t(
+                "已连接 {count} 支遥控器：普通按键都可用；语音键先按的那支生效。",
+                { count: activeConnections.length },
+              )
+            }}
+          </p>
           <p v-if="scanMessage" class="muted scan-summary">{{ scanMessage }}</p>
           <p v-if="operationMessage" class="operation-message">{{ operationMessage }}</p>
-          <ul v-if="devices.length" class="device-list">
-            <li v-for="device in devices" :key="device.id">
-              <div><strong>{{ device.name }}</strong><small>{{ remoteModelLabel(device.model) }}</small></div>
-              <button
-                type="button"
-                :disabled="connectionActive || Boolean(connectingDeviceId)"
-                @click="connect(device)"
-              >
-                {{ connectingDeviceId === device.id ? t("连接中…") : t("连接") }}
-              </button>
-            </li>
-          </ul>
+<ul v-if="remoteConnectionRows.length" class="device-list remote-connection-list">
+                  <li
+                    v-for="row in remoteConnectionRows"
+                    :key="row.key"
+                    :class="{ focused: isRemoteRowFocused(row) }"
+                    :data-remote-token="row.token ?? undefined"
+                  >
+                    <div class="remote-connection-row-main">
+                      <span v-if="row.snapshot" class="status-dot" :class="remoteRowTone(row)"></span>
+                      <div class="remote-connection-row-copy">
+                        <strong>{{ row.title }}</strong>
+                        <small>{{ remoteRowDetail(row) }}</small>
+                      </div>
+                    </div>
+                    <div class="remote-connection-row-actions">
+                      <BatteryIndicator v-if="row.snapshot" :connection="row.snapshot" />
+                      <button
+                        type="button"
+                        :disabled="isRemoteRowFocused(row) || Boolean(connectingDeviceId)"
+                        @click="activateConnectionRow(row)"
+                      >
+                        {{ remoteRowActionLabel(row) }}
+                      </button>
+                    </div>
+                  </li>
+                </ul>
         </article>
       </div>
 

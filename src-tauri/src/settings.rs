@@ -37,6 +37,53 @@ pub struct PersonalizedImportOutcome {
     pub settings: AppSettings,
 }
 
+const BUTTON_MAPPING_EXPORT_VERSION: u32 = 1;
+const MAX_BUTTON_MAPPING_IMPORT_BYTES: u64 = 1024 * 1024;
+/// 本地按键映射存储版本：v2 = 按型号 profile 隔离。
+const BUTTON_MAPPING_PROFILES_SCHEMA_VERSION: u32 = 2;
+/// 默认生效 profile：v旧版单份配置迁移到 rc001/rc003 两份后，v未连接过遥控器
+/// v或旧调用方按主力型号 RC003 的语义继续工作。
+const DEFAULT_BUTTON_PROFILE: &str = "rc003";
+/// 支持的按键配置 profile（v型号 snake_case 名）。
+const KNOWN_BUTTON_PROFILES: [&str; 4] = ["rc001", "rc003", "chromecast", "unknown"];
+
+/// 按键映射配置文件（v导出/v导入）格式。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ButtonMappingConfiguration {
+    format_version: u32,
+    button_mappings: ButtonMappings,
+}
+
+/// 本地按键映射存储：v按型号（profile）隔离的多份配置 + v当前生效 profile。
+///
+/// 旧版单份文件（v无 `profiles`/`activeProfile`）v在读取时迁移为 rc001/rc003
+/// 两份，vChromecast 作为新型号从空配置开始，v避免继承小米动作。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ButtonMappingProfiles {
+    #[serde(default = "default_button_mapping_profiles_schema_version")]
+    schema_version: u32,
+    #[serde(default)]
+    active_profile: Option<String>,
+    #[serde(default)]
+    profiles: std::collections::BTreeMap<String, ButtonMappings>,
+}
+
+fn default_button_mapping_profiles_schema_version() -> u32 {
+    BUTTON_MAPPING_PROFILES_SCHEMA_VERSION
+}
+
+impl Default for ButtonMappingProfiles {
+    fn default() -> Self {
+        Self {
+            schema_version: BUTTON_MAPPING_PROFILES_SCHEMA_VERSION,
+            active_profile: None,
+            profiles: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
 impl SettingsStore {
     pub fn new(path: PathBuf) -> Self {
         Self {
@@ -86,7 +133,12 @@ impl SettingsStore {
     }
 
     pub fn save_selected_remote_id(&self, device_id: String) -> Result<(), String> {
-        self.update("保存小米语音遥控器设置", move |settings| {
+        self.update("保存遥控器设置", move |settings| {
+            // 两部遥控器都可被记住，v最近连接的一支作为当前焦点。
+            settings
+                .selected_remote_ids
+                .retain(|saved| saved != &device_id);
+            settings.selected_remote_ids.push(device_id.clone());
             settings.selected_remote_id = Some(device_id);
         })
     }
@@ -477,135 +529,160 @@ impl SettingsStore {
         Ok(true)
     }
 
+    /// 当前生效的按键配置 profile（型号字符串）；v未设置时为 None。
+    pub fn active_button_profile(&self) -> Result<Option<String>, String> {
+        let _guard = lock(&self.access);
+        Ok(self.load_button_mapping_profiles()?.active_profile)
+    }
+
+    /// 记录当前生效的 profile（v连接/v切换遥控器或保存按键配置时写入）。
+    pub fn set_active_button_profile(&self, profile: &str) -> Result<(), String> {
+        validate_button_profile(profile)?;
+        let _guard = lock(&self.access);
+        let mut file = self.load_button_mapping_profiles()?;
+        if file.active_profile.as_deref() == Some(profile) {
+            return Ok(());
+        }
+        file.active_profile = Some(profile.to_owned());
+        self.save_button_mapping_profiles(&file)
+    }
+
+    /// 读取当前生效 profile 的按键映射（v旧调用方兼容入口：v无生效 profile 时
+    /// 按主力型号 RC003 处理）。
     pub fn load_button_mappings(&self) -> Result<ButtonMappings, String> {
         let _guard = lock(&self.access);
+        let file = self.load_button_mapping_profiles()?;
+        let profile = effective_button_profile(&file);
+        let model = sayall_windows::remote_model_from_profile(&profile);
+        file.profiles
+            .get(&profile)
+            .cloned()
+            .unwrap_or_default()
+            .normalized_for(model)
+            .map_err(|error| format!("按键映射无效：{error}"))
+    }
+
+    /// 读取指定型号 profile 的按键映射（v不存在时返回该型号的空配置）。
+    pub fn load_button_mappings_for(&self, profile: &str) -> Result<ButtonMappings, String> {
+        validate_button_profile(profile)?;
+        let _guard = lock(&self.access);
+        let file = self.load_button_mapping_profiles()?;
+        let model = sayall_windows::remote_model_from_profile(profile);
+        file.profiles
+            .get(profile)
+            .cloned()
+            .unwrap_or_default()
+            .normalized_for(model)
+            .map_err(|error| format!("按键映射无效：{error}"))
+    }
+
+    /// 普通保存（v旧调用方兼容入口）：v写入当前生效 profile。
+    pub fn save_button_mappings(&self, mappings: ButtonMappings) -> Result<ButtonMappings, String> {
+        self.save_button_mappings_inner(None, mappings, false)
+    }
+
+    /// 显式「v恢复默认 / v导入配置」v保存：v允许替换读不出的现有文件，
+    /// v但覆盖前同样必须留下时间戳备份。
+    pub fn replace_button_mappings(
+        &self,
+        mappings: ButtonMappings,
+    ) -> Result<ButtonMappings, String> {
+        self.save_button_mappings_inner(None, mappings, true)
+    }
+
+    /// 显式「恢复默认」for a specific profile: allowed to replace an unreadable
+    /// existing file after the storage layer has kept a timestamped backup.
+    pub fn replace_button_mappings_for(
+        &self,
+        profile: &str,
+        mappings: ButtonMappings,
+    ) -> Result<ButtonMappings, String> {
+        validate_button_profile(profile)?;
+        self.save_button_mappings_inner(Some(profile), mappings, true)
+    }
+
+    /// 保存指定型号 profile 的按键映射，v并把它记为当前生效 profile。
+    pub fn save_button_mappings_for(
+        &self,
+        profile: &str,
+        mappings: ButtonMappings,
+    ) -> Result<ButtonMappings, String> {
+        validate_button_profile(profile)?;
+        self.save_button_mappings_inner(Some(profile), mappings, false)
+    }
+
+    fn save_button_mappings_inner(
+        &self,
+        profile: Option<&str>,
+        mappings: ButtonMappings,
+        allow_replace_unreadable: bool,
+    ) -> Result<ButtonMappings, String> {
+        let _guard = lock(&self.access);
         let path = self.button_mappings_path();
-        let contents = match fs::read_to_string(&path) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Ok(ButtonMappings::default())
-            }
-            Err(error) => return Err(format!("读取按键映射失败：{error}")),
+        // 保存前检查现有文件：v读不出（v损坏、v非 UTF-8、v校验失败或存储版本
+        // 不支持）v时先留时间戳备份，v普通保存拒绝覆盖；v显式恢复/v导入允许替换。
+        // v更高结构版本的按键映射内容仍走前向兼容（v不拒载，v保存时保留）。
+        let existing = inspect_existing_button_mappings(&path)?;
+        let existing_store = match &existing {
+            ExistingButtonMappings::Readable => fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| parse_button_mappings_store(&text).ok()),
+            _ => None,
         };
-        // 文件由更高版本写入：现在可以前向兼容读取（未知动作/字段原样保留），
-        // 但仍先留一份按结构版本命名的旁证，避免未来出现无法解析的扩展时
-        // 用户在本版本保存后丢掉更高版本的数据（2026-10-05 评审发现 3；
-        // 2026-11-11 用户反馈后改为可读不拒载）。
-        if let Some(version) = button_mappings_schema_version(&contents) {
-            if version > u64::from(BUTTON_MAPPINGS_SCHEMA_VERSION) {
-                match ensure_versioned_button_mappings_backup(&path, version) {
+        let target = profile
+            .map(str::to_owned)
+            .or_else(|| {
+                existing_store
+                    .as_ref()
+                    .and_then(|store| store.active_profile.clone())
+            })
+            .unwrap_or_else(|| DEFAULT_BUTTON_PROFILE.to_owned());
+        let model = sayall_windows::remote_model_from_profile(&target);
+        // 旧调用方（v单份配置语义）v按全型号保守口径；v指定 profile 时按型号口径。
+        let mut normalized = match profile {
+            Some(_) => mappings.normalized_for(model),
+            None => mappings.normalized(),
+        }
+        .map_err(|error| format!("按键映射无效：{error}"))?;
+        let existing_raw = existing_store
+            .as_ref()
+            .and_then(|store| store.profiles.get(&target));
+        // 更高结构版本必须在写入前确认版本旁证存在。v加载/v检查时的那一次备份
+        // v可能因权限/v磁盘失败而没写成；v不能依赖那一次结果（2026-11-11 评审）。
+        if let Some(existing_mapping) = existing_raw {
+            let version = existing_mapping.schema_version;
+            if version > BUTTON_MAPPINGS_SCHEMA_VERSION {
+                match ensure_versioned_button_mappings_backup(&path, u64::from(version)) {
                     Ok(backup) => sayall_windows::gatt_note(format!(
-                        "button_mappings schema_version={version} supported_max={BUTTON_MAPPINGS_SCHEMA_VERSION} action=backup result=passed backup_file={}",
+                        "button_mappings schema_version={version} supported_max={BUTTON_MAPPINGS_SCHEMA_VERSION} action=backup result=passed backup_file={} phase=before_save",
                         backup
                             .file_name()
                             .and_then(|name| name.to_str())
                             .unwrap_or("unknown")
                     )),
-                    Err(error) => {
-                        // 不阻断加载：保存路径会再次尝试备份，失败则拒绝覆盖。
-                        // 不记录 error 正文（可能包含用户目录路径）。
-                        let _ = error;
+                    Err(_) => {
                         sayall_windows::gatt_note(format!(
-                            "button_mappings schema_version={version} supported_max={BUTTON_MAPPINGS_SCHEMA_VERSION} action=backup result=failed reason=backup_failed"
+                            "button_mappings schema_version={version} supported_max={BUTTON_MAPPINGS_SCHEMA_VERSION} action=backup result=failed reason=backup_failed phase=before_save"
                         ));
+                        return Err(
+                            "无法保留更高版本按键映射的备份，v已停止保存以免覆盖。v请检查磁盘空间或权限后重试。"
+                                .to_owned(),
+                        );
                     }
                 }
             }
         }
-        // 逐条容错：单个按键/动作/档案损坏只保留（或丢弃）它自己，
-        // 不再让整份配置拒载（2026-12-04 用户反馈：一处问题导致整体丢失）。
-        let (mappings, repairs) = serde_json::from_str::<ButtonMappings>(&contents)
-            .map_err(|error| format!("解析按键映射失败：{error}"))?
-            // 旧文件（结构版本 < 1）按旧版自动连发行为迁移为显式开关，
-            // 再宽容修复单格残值，最后统一校验并盖章为当前版本。
-            .migrate_legacy_hold_repeat()
-            .migrate_preset_focus_profiles()
-            .migrate_per_button_replace()
-            .repaired_for_load();
-        log_button_mapping_repairs(&repairs);
-        mappings
-            .normalized()
-            .map_err(|error| format!("按键映射无效：{error}"))
-    }
-
-    /// 普通保存：若磁盘上的现有文件确实无法读取（损坏、非 UTF-8 或当前
-    /// 字段校验失败），拒绝覆盖并保留时间戳备份。更高结构版本不再属于
-    /// 此列——它走前向兼容读取，保存时保留未知内容与版本号
-    /// （2026-11-11 用户反馈）。
-    pub fn save_button_mappings(&self, mappings: ButtonMappings) -> Result<ButtonMappings, String> {
-        self.save_button_mappings_inner(mappings, false)
-    }
-
-    /// 显式「恢复默认 / 导入配置」保存：允许替换读不出的现有文件，
-    /// 但覆盖前同样必须留下时间戳备份。
-    pub fn replace_button_mappings(
-        &self,
-        mappings: ButtonMappings,
-    ) -> Result<ButtonMappings, String> {
-        self.save_button_mappings_inner(mappings, true)
-    }
-
-    fn save_button_mappings_inner(
-        &self,
-        mappings: ButtonMappings,
-        allow_replace_unreadable: bool,
-    ) -> Result<ButtonMappings, String> {
-        let _guard = lock(&self.access);
-        let mut mappings = mappings
-            .normalized()
-            .map_err(|error| format!("按键映射无效：{error}"))?;
-        let path = self.button_mappings_path();
-        let mut existing_version = None;
-        let mut existing_mappings = None;
-        // 更高结构版本必须在写入前确认版本旁证存在。加载时的备份一次
-        // 可能因权限/磁盘失败而没写成；不能依赖那一次结果（2026-11-11 评审）。
-        if let Ok(contents) = fs::read(&path) {
-            if let Ok(text) = std::str::from_utf8(&contents) {
-                if let Ok(parsed) = serde_json::from_str::<ButtonMappings>(text) {
-                    existing_mappings = Some(parsed);
-                }
-                if let Some(version) = button_mappings_schema_version(text) {
-                    existing_version = Some(version);
-                    if version > u64::from(BUTTON_MAPPINGS_SCHEMA_VERSION) {
-                        match ensure_versioned_button_mappings_backup(&path, version) {
-                            Ok(backup) => sayall_windows::gatt_note(format!(
-                                "button_mappings schema_version={version} supported_max={BUTTON_MAPPINGS_SCHEMA_VERSION} action=backup result=passed backup_file={} phase=before_save",
-                                backup
-                                    .file_name()
-                                    .and_then(|name| name.to_str())
-                                    .unwrap_or("unknown")
-                            )),
-                            Err(_) => {
-                                sayall_windows::gatt_note(format!(
-                                    "button_mappings schema_version={version} supported_max={BUTTON_MAPPINGS_SCHEMA_VERSION} action=backup result=failed reason=backup_failed phase=before_save"
-                                ));
-                                return Err(
-                                    "无法保留更高版本按键映射的备份，已停止保存以免覆盖。请检查磁盘空间或权限后重试。"
-                                        .to_owned(),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // 普通保存绝不把磁盘上的更高结构版本降级；显式「恢复默认/导入」
-        // 仍按用户选择写入（例如 reset 写当前版本）。
+        // 普通保存绝不把磁盘上的更高结构版本降级；v也不信任调用方完整携带未知
+        // v字段：v把磁盘上该 profile 已有的前向兼容数据合并回来（2026-11-11 反馈）。
         if !allow_replace_unreadable {
-            if let Some(version) = existing_version {
-                if version > u64::from(mappings.schema_version) {
-                    mappings.schema_version = version.min(u64::from(u32::MAX)) as u32;
+            if let Some(existing_mapping) = existing_raw {
+                if existing_mapping.schema_version > normalized.schema_version {
+                    normalized.schema_version = existing_mapping.schema_version;
                 }
-            }
-            // 普通保存不信任调用方完整携带未知字段：把磁盘上已有的
-            // 前向兼容数据合并回来，避免 IPC/未来调用方漏字段时丢配置。
-            if let Some(existing) = existing_mappings.as_ref() {
-                merge_forward_compatible_extras(&mut mappings, existing);
+                merge_forward_compatible_extras(&mut normalized, existing_mapping);
             }
         }
-        if let ExistingButtonMappings::Unreadable { reason } =
-            inspect_existing_button_mappings(&path)?
-        {
+        if let ExistingButtonMappings::Unreadable { reason } = &existing {
             let backup = backup_unreadable_button_mappings(&path)?;
             let backup_name = backup
                 .as_deref()
@@ -618,19 +695,130 @@ impl SettingsStore {
             if !allow_replace_unreadable {
                 return Err(match backup {
                     Some(_) => unreadable_button_mappings_message(backup_name),
-                    None => {
-                        "读取现有按键映射失败，已停止保存以免覆盖。请重试或升级无线麦。".to_owned()
-                    }
+                    None => "读取现有按键映射失败，v已停止保存以免覆盖。v请重试或升级无线麦。"
+                        .to_owned(),
                 });
             }
         }
+        let mut file = ButtonMappingProfiles {
+            schema_version: BUTTON_MAPPING_PROFILES_SCHEMA_VERSION,
+            active_profile: Some(target.clone()),
+            profiles: existing_store
+                .map(|store| store.profiles)
+                .unwrap_or_default(),
+        };
+        file.profiles.insert(target, normalized.clone());
+        self.save_button_mapping_profiles(&file)?;
+        Ok(normalized)
+    }
+
+    /// 读取按键映射存储并按各 profile 型号口径迁移/v修复/v归一化。
+    fn load_button_mapping_profiles(&self) -> Result<ButtonMappingProfiles, String> {
+        let path = self.button_mappings_path();
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok(ButtonMappingProfiles::default())
+            }
+            Err(error) => return Err(format!("读取按键映射失败：{error}")),
+        };
+        // 空文件与缺失同义（v与保存前检查同口径）。
+        if contents.trim().is_empty() {
+            return Ok(ButtonMappingProfiles::default());
+        }
+        let store = parse_button_mappings_store(&contents).map_err(button_mappings_store_error)?;
+        // 更高结构版本：v先留一份按结构版本命名的旁证，v仍前向兼容读取
+        // （v已知动作/v未知字段原样保留；2026-11-11 用户反馈改为可读不拒载）。
+        for (profile, raw) in &store.profiles {
+            let version = raw.schema_version;
+            if version > BUTTON_MAPPINGS_SCHEMA_VERSION {
+                match ensure_versioned_button_mappings_backup(&path, u64::from(version)) {
+                    Ok(backup) => sayall_windows::gatt_note(format!(
+                        "button_mappings profile={profile} schema_version={version} supported_max={BUTTON_MAPPINGS_SCHEMA_VERSION} action=backup result=passed backup_file={}",
+                        backup
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("unknown")
+                    )),
+                    Err(_) => {
+                        // 不阻断加载：v保存路径会再次尝试备份，v失败则拒绝覆盖。
+                        // 不记录 error 正文（v可能包含用户目录路径）。
+                        sayall_windows::gatt_note(format!(
+                            "button_mappings profile={profile} schema_version={version} supported_max={BUTTON_MAPPINGS_SCHEMA_VERSION} action=backup result=failed reason=backup_failed"
+                        ));
+                    }
+                }
+            }
+        }
+        let mut file = ButtonMappingProfiles {
+            schema_version: BUTTON_MAPPING_PROFILES_SCHEMA_VERSION,
+            active_profile: store.active_profile,
+            profiles: std::collections::BTreeMap::new(),
+        };
+        for (profile, raw) in store.profiles {
+            // 逐条容错：v单键/v单动作/v单档案损坏只影响它自己，v不再让整份配置拒载。
+            let normalized =
+                normalize_stored_mapping(&profile, raw).map_err(button_mappings_store_error)?;
+            file.profiles.insert(profile, normalized);
+        }
+        Ok(file)
+    }
+
+    fn save_button_mapping_profiles(&self, file: &ButtonMappingProfiles) -> Result<(), String> {
+        let path = self.button_mappings_path();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| format!("创建应用设置目录失败：{error}"))?;
         }
-        let contents = serde_json::to_vec_pretty(&mappings)
+        let contents = serde_json::to_vec_pretty(file)
             .map_err(|error| format!("序列化按键映射失败：{error}"))?;
-        write_button_mappings_atomically(&path, &contents)?;
-        Ok(mappings)
+        write_button_mappings_atomically(&path, &contents)
+    }
+
+    /// 导出指定型号 profile 的按键映射为可跨机携带的配置文件。
+    pub fn export_button_mappings_for(
+        &self,
+        profile: &str,
+        path: &Path,
+        mappings: ButtonMappings,
+    ) -> Result<(), String> {
+        validate_button_profile(profile)?;
+        let model = sayall_windows::remote_model_from_profile(profile);
+        let mappings = mappings
+            .normalized_for(model)
+            .map_err(|error| format!("按键映射无效：{error}"))?;
+        let configuration = ButtonMappingConfiguration {
+            format_version: BUTTON_MAPPING_EXPORT_VERSION,
+            button_mappings: mappings,
+        };
+        let contents = serde_json::to_vec_pretty(&configuration)
+            .map_err(|error| format!("序列化按键映射配置失败：{error}"))?;
+        fs::write(path, contents).map_err(|error| format!("写入按键映射配置失败：{error}"))
+    }
+
+    /// 导入按键映射配置文件到指定型号 profile（v用户显式覆盖：v允许替换读不出
+    /// 的现有文件，v但覆盖前同样先留时间戳备份）。
+    pub fn import_button_mappings_for(
+        &self,
+        profile: &str,
+        path: &Path,
+    ) -> Result<ButtonMappings, String> {
+        validate_button_profile(profile)?;
+        let metadata =
+            fs::metadata(path).map_err(|error| format!("读取按键映射配置失败：{error}"))?;
+        if metadata.len() > MAX_BUTTON_MAPPING_IMPORT_BYTES {
+            return Err("按键映射配置文件过大".to_owned());
+        }
+        let contents = fs::read(path).map_err(|error| format!("读取按键映射配置失败：{error}"))?;
+        let configuration: ButtonMappingConfiguration = serde_json::from_slice(&contents)
+            .map_err(|error| format!("解析按键映射配置失败：{error}"))?;
+        if configuration.format_version != BUTTON_MAPPING_EXPORT_VERSION {
+            return Err(format!(
+                "不支持的按键映射配置版本：{}",
+                configuration.format_version
+            ));
+        }
+        // 完整解析并规范化通过后才触碰应用配置，v实现失败不改变现状。
+        self.save_button_mappings_inner(Some(profile), configuration.button_mappings, true)
     }
 
     /// 导出个性化配置（Mac 公共核心 + `buttonMappings` + `windows` 扩展）。
@@ -1222,29 +1410,20 @@ fn inspect_existing_button_mappings(path: &Path) -> Result<ExistingButtonMapping
         });
     };
     // 更高结构版本现在可以前向兼容读取（未知动作/字段原样保留），
-    // 不再算“读不出”；只有 JSON 损坏或当前字段校验失败才阻止覆盖。
-    let mappings = match serde_json::from_str::<ButtonMappings>(text) {
-        Ok(mappings) => mappings,
-        Err(_) => {
-            return Ok(ExistingButtonMappings::Unreadable {
-                reason: "parse_failed",
-            })
-        }
+    // 与加载路径同一口径：v存储结构可解析、v逐条修复后能通过校验的文件算「v可读」，
+    // v普通保存不得因为一个坏槽位被拒绝（v修复结果会随本次保存写回）。
+    let store = match parse_button_mappings_store(text) {
+        Ok(store) => store,
+        Err(reason) => return Ok(ExistingButtonMappings::Unreadable { reason }),
     };
-    // 与加载路径同一口径：单格残值可修复的文件算「可读」，
-    // 普通保存不得因为一个坏槽位被拒绝（修复结果会随本次保存写回）。
-    match mappings
-        .migrate_legacy_hold_repeat()
-        .migrate_preset_focus_profiles()
-        .repaired_for_load()
-        .0
-        .normalized()
-    {
-        Ok(_) => Ok(ExistingButtonMappings::Readable),
-        Err(_) => Ok(ExistingButtonMappings::Unreadable {
-            reason: "validation_failed",
-        }),
+    for (profile, raw) in store.profiles {
+        if normalize_stored_mapping(&profile, raw).is_err() {
+            return Ok(ExistingButtonMappings::Unreadable {
+                reason: "validation_failed",
+            });
+        }
     }
+    Ok(ExistingButtonMappings::Readable)
 }
 
 /// 覆盖读不出的现有文件前，必须留下一份时间戳旁证。相同内容只保留一份
@@ -1338,12 +1517,89 @@ fn write_bytes_atomically(path: &Path, contents: &[u8], operation: &str) -> Resu
     Ok(())
 }
 
-/// 按键映射文件里的结构版本号（缺省或非法均为 None）。
-fn button_mappings_schema_version(contents: &str) -> Option<u64> {
-    serde_json::from_str::<serde_json::Value>(contents)
-        .ok()?
-        .get("schemaVersion")?
-        .as_u64()
+/// 校验按键配置 profile 名（v只接受已知型号，v防止任意键写进存储）。
+fn validate_button_profile(profile: &str) -> Result<(), String> {
+    if KNOWN_BUTTON_PROFILES.contains(&profile) {
+        Ok(())
+    } else {
+        Err(format!("不支持的按键配置型号：{profile}"))
+    }
+}
+
+fn effective_button_profile(file: &ButtonMappingProfiles) -> String {
+    file.active_profile
+        .clone()
+        .unwrap_or_else(|| DEFAULT_BUTTON_PROFILE.to_owned())
+}
+
+/// 从磁盘原文解析出的按键映射存储（v原始映射，v未修复、v未归一化）。
+struct StoredButtonMappings {
+    active_profile: Option<String>,
+    profiles: std::collections::BTreeMap<String, ButtonMappings>,
+}
+
+/// 解析按键映射存储原文。
+///
+/// - 新格式：v含 `profiles`/`activeProfile` 的按 profile 存储；
+/// - 旧格式：v单份 `ButtonMappings`，v迁移为 rc001/rc003 两份，vChromecast
+///   从空配置开始，v避免继承小米动作；
+/// - v失败返回稳定原因码（v不含用户路径），v由调用方决定拒载/备份后拒覆盖。
+fn parse_button_mappings_store(contents: &str) -> Result<StoredButtonMappings, &'static str> {
+    let value: serde_json::Value = serde_json::from_str(contents).map_err(|_| "parse_failed")?;
+    if value.get("profiles").is_some() || value.get("activeProfile").is_some() {
+        let file: ButtonMappingProfiles =
+            serde_json::from_value(value).map_err(|_| "parse_failed")?;
+        if file.schema_version != BUTTON_MAPPING_PROFILES_SCHEMA_VERSION {
+            return Err("unsupported_storage_version");
+        }
+        if let Some(active) = file.active_profile.as_deref() {
+            validate_button_profile(active).map_err(|_| "validation_failed")?;
+        }
+        for profile in file.profiles.keys() {
+            validate_button_profile(profile).map_err(|_| "validation_failed")?;
+        }
+        Ok(StoredButtonMappings {
+            active_profile: file.active_profile,
+            profiles: file.profiles,
+        })
+    } else {
+        let legacy: ButtonMappings = serde_json::from_value(value).map_err(|_| "parse_failed")?;
+        let mut profiles = std::collections::BTreeMap::new();
+        profiles.insert("rc001".to_owned(), legacy.clone());
+        profiles.insert("rc003".to_owned(), legacy);
+        Ok(StoredButtonMappings {
+            active_profile: None,
+            profiles,
+        })
+    }
+}
+
+/// 把某个 profile 的原始映射按加载口径迁移、v逐条修复并按型号归一化。
+fn normalize_stored_mapping(
+    profile: &str,
+    raw: ButtonMappings,
+) -> Result<ButtonMappings, &'static str> {
+    let (migrated, repairs) = raw
+        .migrate_legacy_hold_repeat()
+        .migrate_preset_focus_profiles()
+        .migrate_per_button_replace()
+        .repaired_for_load();
+    log_button_mapping_repairs(&repairs);
+    let model = sayall_windows::remote_model_from_profile(profile);
+    migrated
+        .normalized_for(model)
+        .map_err(|_| "validation_failed")
+}
+
+fn button_mappings_store_error(reason: &'static str) -> String {
+    match reason {
+        "unsupported_storage_version" => {
+            "不支持的按键映射存储版本，v已停止读取以免丢失数据".to_owned()
+        }
+        "validation_failed" => "按键映射无效".to_owned(),
+        "parse_failed" => "解析按键映射失败".to_owned(),
+        other => format!("解析按键映射失败（{other}）"),
+    }
 }
 
 /// 组合动作库文件里的结构版本号（缺省或非法均为 None）。
@@ -1495,6 +1751,7 @@ mod tests {
         usage_statistics.record_voice_sessions("2026-09-01", 2, 4.5);
         let settings = AppSettings {
             selected_remote_id: Some("test-remote-id".to_owned()),
+            selected_remote_ids: vec!["test-remote-id".to_owned()],
             audio_endpoint_id: Some("test-endpoint-id".to_owned()),
             audio_endpoint_name: Some("CABLE Input (Test)".to_owned()),
             gain_db: 6.0,
@@ -2721,8 +2978,7 @@ mod tests {
 
         // 正常保存（相当于界面把读到的映射写回）不得丢掉未知动作/字段。
         store.save_button_mappings(loaded).unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let saved = stored_profile(&path, "rc003");
         assert_eq!(saved["schemaVersion"].as_u64(), Some(9));
         assert_eq!(
             saved["actions"]["up"]["single"]["type"].as_str(),
@@ -2740,6 +2996,18 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 读取按键映射存储文件中指定 profile 的映射（v用于断言落盘内容）。
+    fn stored_profile(path: &Path, profile: &str) -> serde_json::Value {
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(
+            file["schemaVersion"].as_u64(),
+            Some(u64::from(BUTTON_MAPPING_PROFILES_SCHEMA_VERSION)),
+            "保存后应为按型号 profile 隔离的存储格式"
+        );
+        file["profiles"][profile].clone()
     }
 
     fn mapping_test_dir(tag: &str) -> PathBuf {
@@ -2801,8 +3069,7 @@ mod tests {
         };
         store.save_button_mappings(incoming).unwrap();
 
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let saved = stored_profile(&path, "rc003");
         assert_eq!(saved["schemaVersion"].as_u64(), Some(9));
         assert_eq!(saved["futureTopLevel"].as_str(), Some("keep"));
         assert_eq!(
@@ -2849,8 +3116,7 @@ mod tests {
         store
             .save_button_mappings(loaded)
             .expect("加载成功的配置必须能保存");
-        let persisted: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let persisted = stored_profile(&path, "rc003");
         assert_eq!(
             persisted["actions"]["ok"]["single"]["type"].as_str(),
             Some("shortcut"),
@@ -2890,8 +3156,7 @@ mod tests {
             .hold_repeat = Some(ButtonTrigger::Single);
         store.save_button_mappings(mappings).unwrap();
 
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let saved = stored_profile(&path, "rc003");
         assert_eq!(
             saved["actions"]["back"]["holdRepeat"].as_str(),
             Some("single"),
@@ -2925,8 +3190,7 @@ mod tests {
         loaded.unparsed_actions.clear();
         store.save_button_mappings(loaded).unwrap();
 
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let saved = stored_profile(&path, "rc003");
         assert_eq!(
             saved["actions"]["air_mouse"]["single"]["type"].as_str(),
             Some("future_action"),
@@ -2956,9 +3220,12 @@ mod tests {
             .expect("保存前必须能补出版本备份");
 
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), newer);
-        let saved: ButtonMappings =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved.schema_version, 9, "普通保存不得把版本降级");
+        let saved = stored_profile(&path, "rc003");
+        assert_eq!(
+            saved["schemaVersion"].as_u64(),
+            Some(9),
+            "普通保存不得把版本降级"
+        );
 
         let _ = std::fs::remove_dir_all(base);
     }
@@ -3045,9 +3312,11 @@ mod tests {
             .save_button_mappings(ButtonMappings::default())
             .expect("空文件应允许保存恢复");
         assert_eq!(saved.schema_version, BUTTON_MAPPINGS_SCHEMA_VERSION);
-        let on_disk: ButtonMappings =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(on_disk.schema_version, BUTTON_MAPPINGS_SCHEMA_VERSION);
+        let on_disk = stored_profile(&path, "rc003");
+        assert_eq!(
+            on_disk["schemaVersion"].as_u64(),
+            Some(u64::from(BUTTON_MAPPINGS_SCHEMA_VERSION))
+        );
 
         let _ = std::fs::remove_dir_all(base);
     }
@@ -3117,9 +3386,11 @@ mod tests {
         store
             .replace_button_mappings(ButtonMappings::default())
             .expect("显式重置必须能恢复可用状态");
-        let saved: ButtonMappings =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved.schema_version, BUTTON_MAPPINGS_SCHEMA_VERSION);
+        let saved = stored_profile(&path, "rc003");
+        assert_eq!(
+            saved["schemaVersion"].as_u64(),
+            Some(u64::from(BUTTON_MAPPINGS_SCHEMA_VERSION))
+        );
         let backup = unreadable_backup(&path).expect("覆盖前必须留时间戳备份");
         assert_eq!(std::fs::read_to_string(backup).unwrap(), corrupt);
 
@@ -3187,6 +3458,200 @@ mod tests {
             )),
             "导出统一写当前结构版本：{exported}"
         );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 按键映射按型号 profile 隔离：v保存某型号的配置不影响另一型号，
+    /// v并记录当前生效 profile。
+    #[test]
+    fn button_mapping_profiles_are_isolated_and_model_aware() {
+        use sayall_windows::raw_input::RemoteButton;
+        use sayall_windows::send_input::{ButtonAction, ButtonActions, KeyCode};
+
+        let base = mapping_test_dir("profiles");
+        let store = SettingsStore::new(base.join("app-settings.json"));
+        assert_eq!(store.active_button_profile().unwrap(), None);
+
+        let xiaomi_single = ButtonActions {
+            single: ButtonAction::Shortcut {
+                chord: KeyChord {
+                    keys: vec![KeyCode::Escape],
+                },
+            },
+            ..ButtonActions::default()
+        };
+        let mut xiaomi = ButtonMappings::default();
+        xiaomi.actions.insert(RemoteButton::Back, xiaomi_single);
+        // 小米 profile：逐键改版后返回键同样可自定义（v与 Chromecast 一致保留）。
+        let saved_xiaomi = store.save_button_mappings_for("rc003", xiaomi).unwrap();
+        assert!(saved_xiaomi.actions.contains_key(&RemoteButton::Back));
+
+        // Chromecast profile：v返回键保留，v且与小米配置互不影响。
+        let mut chromecast = ButtonMappings::default();
+        chromecast.actions.insert(
+            RemoteButton::Back,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Escape],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        let saved_chromecast = store
+            .save_button_mappings_for("chromecast", chromecast)
+            .unwrap();
+        assert!(saved_chromecast.actions.contains_key(&RemoteButton::Back));
+
+        assert_eq!(
+            store.load_button_mappings_for("chromecast").unwrap(),
+            saved_chromecast
+        );
+        assert_eq!(
+            store.load_button_mappings_for("rc003").unwrap(),
+            saved_xiaomi
+        );
+        // 保存会记录当前生效 profile。
+        assert_eq!(
+            store.active_button_profile().unwrap().as_deref(),
+            Some("chromecast")
+        );
+        assert!(store
+            .load_button_mappings_for("rc001")
+            .unwrap()
+            .actions
+            .is_empty());
+        // 任意 profile 名不得写进存储。
+        assert!(store
+            .save_button_mappings_for("../evil", ButtonMappings::default())
+            .is_err());
+        assert!(store.load_button_mappings_for("").is_err());
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 旧版单份文件迁移：vrc001/rc003 得到同一份配置，vChromecast 从空开始；
+    /// v保存某型号不污染其它型号。
+    #[test]
+    fn legacy_single_file_migrates_into_xiaomi_profiles() {
+        let base = mapping_test_dir("profiles-legacy");
+        let store = SettingsStore::new(base.join("app-settings.json"));
+        let path = store.button_mappings_path();
+        std::fs::write(
+            &path,
+            r#"{"schemaVersion":8,"enabled":true,"actions":{"up":{"single":{"type":"shortcut","chord":{"keys":["volume_up"]}},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#,
+        )
+        .unwrap();
+
+        let rc001_loaded = store.load_button_mappings_for("rc001").unwrap();
+        let rc003_loaded = store.load_button_mappings_for("rc003").unwrap();
+        assert_eq!(rc001_loaded, rc003_loaded);
+        assert!(rc003_loaded
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Up));
+        let chromecast_loaded = store.load_button_mappings_for("chromecast").unwrap();
+        assert!(chromecast_loaded.actions.is_empty());
+        assert_eq!(store.active_button_profile().unwrap(), None);
+
+        // 普通保存写 rc001 后：vrc003 保留迁移内容，vChromecast 仍为空。
+        store
+            .save_button_mappings_for("rc001", ButtonMappings::default())
+            .unwrap();
+        assert!(store
+            .load_button_mappings_for("rc001")
+            .unwrap()
+            .actions
+            .is_empty());
+        assert!(store
+            .load_button_mappings_for("rc003")
+            .unwrap()
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Up));
+        assert_eq!(
+            store.active_button_profile().unwrap().as_deref(),
+            Some("rc001")
+        );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 按键配置导出/v导入按型号往返：v导出配置不含文件名语义，v导入写进目标
+    /// profile 并记录生效；v不支持的格式版本与超限文件拒收，v现有配置不变。
+    #[test]
+    fn button_mapping_configuration_export_import_round_trip_per_profile() {
+        use sayall_windows::raw_input::RemoteButton;
+        use sayall_windows::send_input::{ButtonAction, ButtonActions, KeyCode};
+
+        let base = mapping_test_dir("profiles-export-import");
+        let store = SettingsStore::new(base.join("app-settings.json"));
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Up,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::VolumeUp],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        let saved = store
+            .save_button_mappings_for("rc003", mappings.clone())
+            .unwrap();
+
+        let export_path = base.join("mappings.json");
+        store
+            .export_button_mappings_for("rc003", &export_path, saved.clone())
+            .unwrap();
+        let exported: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&export_path).unwrap()).unwrap();
+        assert_eq!(exported["formatVersion"].as_u64(), Some(1));
+        assert_eq!(
+            exported["buttonMappings"]["actions"]["up"]["single"]["chord"]["keys"][0].as_str(),
+            Some("volume_up")
+        );
+
+        // 导入到另一个型号：v只影响该 profile。
+        let imported = store
+            .import_button_mappings_for("rc001", &export_path)
+            .unwrap();
+        assert_eq!(imported, saved);
+        assert_eq!(store.load_button_mappings_for("rc001").unwrap(), saved);
+        assert_eq!(store.load_button_mappings_for("rc003").unwrap(), saved);
+        // Chromecast 没导入过，仍为空。
+        assert!(store
+            .load_button_mappings_for("chromecast")
+            .unwrap()
+            .actions
+            .is_empty());
+        assert_eq!(
+            store.active_button_profile().unwrap().as_deref(),
+            Some("rc001")
+        );
+
+        // 不支持的格式版本 / 非法 JSON / 过大文件：v拒收且现有配置不变。
+        let bad_version = base.join("bad-version.json");
+        std::fs::write(
+            &bad_version,
+            r#"{"formatVersion":99,"buttonMappings":{"schemaVersion":8,"enabled":true,"actions":{}}}"#,
+        )
+        .unwrap();
+        assert!(store
+            .import_button_mappings_for("rc003", &bad_version)
+            .is_err());
+        let bad_json = base.join("bad.json");
+        std::fs::write(&bad_json, "{not json").unwrap();
+        assert!(store
+            .import_button_mappings_for("rc003", &bad_json)
+            .is_err());
+        let huge = base.join("huge.json");
+        std::fs::write(&huge, vec![b' '; 1024 * 1024 + 1]).unwrap();
+        assert!(store.import_button_mappings_for("rc003", &huge).is_err());
+        assert_eq!(store.load_button_mappings_for("rc003").unwrap(), saved);
+        assert!(store.load_button_mappings_for("rc001").unwrap() == saved);
 
         let _ = std::fs::remove_dir_all(base);
     }

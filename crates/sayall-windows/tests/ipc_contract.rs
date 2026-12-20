@@ -102,6 +102,13 @@ fn rust_serialization_matches_the_shared_windows_runtime_contract() {
                 token: "33334444".into(),
             },
             PairedRemote {
+                id: "fixture-chromecast".into(),
+                name: "Chromecast Remote".into(),
+                model: RemoteModel::Chromecast,
+                is_supported_candidate: true,
+                token: "77778888".into(),
+            },
+            PairedRemote {
                 id: "fixture-unknown".into(),
                 name: "Approved Fixture Remote".into(),
                 model: RemoteModel::Unknown,

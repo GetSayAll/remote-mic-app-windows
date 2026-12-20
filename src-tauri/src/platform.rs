@@ -14,6 +14,14 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn snapshot(&self) -> PlatformSnapshot;
     fn scan_paired_remotes(&self) -> Result<Vec<PairedRemote>, PlatformError>;
     fn connection_snapshot(&self) -> ConnectionSnapshot;
+    /// 同时维护的遥控器链路快照（聚焦项在首位）；默认平台只有一条。
+    fn connection_snapshots(&self) -> Vec<ConnectionSnapshot> {
+        vec![self.connection_snapshot()]
+    }
+    /// 仅切换界面跟随的遥控器，不重连。默认平台不支持多链路聚焦切换。
+    fn focus_remote(&self, _device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+        Err(PlatformError::UnsupportedPlatform)
+    }
     fn connect_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError>;
     fn disconnect_remote(&self) -> Result<ConnectionSnapshot, PlatformError>;
     #[cfg(windows)]
@@ -46,6 +54,8 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     }
     fn start_raw_input(&self) -> Result<RawInputSnapshot, PlatformError>;
     fn stop_raw_input(&self) -> Result<RawInputSnapshot, PlatformError>;
+    /// 切换"当前遥控器"型号（Raw Input 只绑定这台遥控器的接口）。
+    fn set_active_remote_model(&self, model: sayall_windows::RemoteModel);
     fn send_input_snapshot(&self) -> SendInputSnapshot;
     fn test_shortcut(&self, chord: KeyChord) -> Result<SendInputSnapshot, PlatformError>;
     fn test_scroll(
@@ -125,6 +135,15 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     }
     fn button_mappings(&self) -> sayall_windows::send_input::ButtonMappings;
     fn set_button_mappings(&self, mappings: sayall_windows::send_input::ButtonMappings);
+    /// 按型号把映射写入对应引擎（v不改变当前焦点；v启动恢复两支遥控器时用）。
+    #[cfg(windows)]
+    fn set_button_mappings_for_model(
+        &self,
+        _model: sayall_windows::RemoteModel,
+        mappings: sayall_windows::send_input::ButtonMappings,
+    ) {
+        self.set_button_mappings(mappings);
+    }
     /// 手机遥控使用的音频/按键/语音句柄；默认无（仿真与无手机遥控的平台）。
     #[cfg(windows)]
     fn phone_remote_audio(&self) -> Option<Arc<sayall_windows::audio::AudioRuntime>> {
@@ -249,6 +268,14 @@ impl PlatformRuntime for WindowsPlatform {
         self.connection_snapshot()
     }
 
+    fn connection_snapshots(&self) -> Vec<ConnectionSnapshot> {
+        WindowsPlatform::connection_snapshots(self)
+    }
+
+    fn focus_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+        WindowsPlatform::focus_remote(self, device_id)
+    }
+
     fn connect_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
         self.connect_remote(device_id)
     }
@@ -308,6 +335,10 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn stop_raw_input(&self) -> Result<RawInputSnapshot, PlatformError> {
         self.stop_raw_input()
+    }
+
+    fn set_active_remote_model(&self, model: sayall_windows::RemoteModel) {
+        WindowsPlatform::set_active_remote_model(self, model)
     }
 
     fn send_input_snapshot(&self) -> SendInputSnapshot {
@@ -436,6 +467,14 @@ impl PlatformRuntime for WindowsPlatform {
         WindowsPlatform::set_button_mappings(self, mappings)
     }
 
+    fn set_button_mappings_for_model(
+        &self,
+        model: sayall_windows::RemoteModel,
+        mappings: sayall_windows::send_input::ButtonMappings,
+    ) {
+        WindowsPlatform::set_button_mappings_for_model(self, model, mappings)
+    }
+
     fn phone_remote_audio(&self) -> Option<Arc<sayall_windows::audio::AudioRuntime>> {
         Some(WindowsPlatform::audio_runtime(self))
     }
@@ -552,6 +591,7 @@ mod simulation {
 
     const RC001_ID: &str = "ci-simulation-rc001";
     const RC003_ID: &str = "ci-simulation-rc003";
+    const CHROMECAST_ID: &str = "ci-simulation-chromecast";
     const CABLE_ENDPOINT_ID: &str = "ci-simulation-cable-input";
     // 名称必须包含 "VB-Audio Virtual Cable"：向导的推荐判定（isRecommendedVoiceEndpoint）以此为准，
     // 仿真端点用真实世界的命名结构，否则第③步在仿真里进不去（2026-10-05 实测）。
@@ -628,6 +668,13 @@ mod simulation {
                     model: RemoteModel::Rc003,
                     is_supported_candidate: true,
                     token: sayall_windows::device_token(RC003_ID),
+                },
+                PairedRemote {
+                    id: CHROMECAST_ID.to_owned(),
+                    name: "Chromecast Remote".to_owned(),
+                    model: RemoteModel::Chromecast,
+                    is_supported_candidate: true,
+                    token: sayall_windows::device_token(CHROMECAST_ID),
                 },
             ]
         }
@@ -1019,6 +1066,8 @@ mod simulation {
             Ok(state.raw_input.clone())
         }
 
+        fn set_active_remote_model(&self, _model: sayall_windows::RemoteModel) {}
+
         fn send_input_snapshot(&self) -> SendInputSnapshot {
             lock(&self.state).send_input.clone()
         }
@@ -1343,13 +1392,20 @@ mod simulation {
         #[test]
         fn simulation_runs_connection_audio_raw_input_and_send_input_journey() {
             let platform = SimulatedPlatform::default();
-            assert_eq!(platform.scan_paired_remotes().unwrap().len(), 2);
+            assert_eq!(platform.scan_paired_remotes().unwrap().len(), 3);
             assert_eq!(
                 platform
                     .connect_remote(RC001_ID.to_owned())
                     .unwrap()
                     .remote_model,
                 RemoteModel::Rc001
+            );
+            assert_eq!(
+                platform
+                    .connect_remote(CHROMECAST_ID.to_owned())
+                    .unwrap()
+                    .remote_model,
+                RemoteModel::Chromecast
             );
             assert_eq!(
                 platform

@@ -486,6 +486,8 @@ fn mac_button_name(button: RemoteButton) -> Option<&'static str> {
         RemoteButton::VolumeMute => "mute",
         RemoteButton::VolumeUp => "volume_up",
         RemoteButton::VolumeDown => "volume_down",
+        // Chromecast Remote 独有按键在 Mac 的按键动作里没有对应项。
+        RemoteButton::Youtube | RemoteButton::Netflix | RemoteButton::Input => return None,
     })
 }
 
