@@ -98,6 +98,7 @@ const imeListExpanded = ref(false);
 const imeTargetControl = ref<HTMLElement | null>(null);
 const voiceTestText = ref("");
 const voiceTestInput = ref<HTMLInputElement | null>(null);
+const pageReady = ref(false);
 
 type AppToolId = "vokie" | "typeless";
 /**
@@ -237,8 +238,9 @@ const customShortcutOptions = computed<
 >(() => {
   const seen = new Set(OTHER_CHORD_OPTIONS.map((option) => shortcutIdentity(option.keys)));
   const result: Array<{ id: string; keys: KeyCode[]; label: string; custom: boolean }> = [];
-  const add = (chord: KeyChord | null | undefined) => {
-    if (!validShortcutChord(chord)) return;
+  const add = (chord: KeyChord | null | undefined, allowLegacy: boolean) => {
+    if (!chord || !Array.isArray(chord.keys) || chord.keys.length === 0) return;
+    if (!allowLegacy && !validShortcutChord(chord)) return;
     const id = shortcutIdentity(chord.keys);
     if (seen.has(id)) return;
     seen.add(id);
@@ -249,8 +251,9 @@ const customShortcutOptions = computed<
       custom: true,
     });
   };
-  for (const chord of customShortcuts.value) add(chord);
-  add(voiceHotkey.value);
+  for (const chord of customShortcuts.value) add(chord, false);
+  // 老用户当前生效的自定义键即使不符合现行严格校验也要显示并保持选中，不能“丢失”。
+  add(voiceHotkey.value, true);
   return result;
 });
 const commonShortcutOptions = computed(() => [
@@ -310,6 +313,7 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
     const remembered = await getOtherVoiceHotkey();
     if (remembered) {
       await applyVoiceHotkey([...remembered]);
+      await ensureLegacyCustomShortcutSaved(voiceHotkey.value);
     }
   }
   if (tool === "other") {
@@ -348,6 +352,21 @@ async function applyOtherChord(keys: string[]): Promise<void> {
     await refreshVoiceHotkey();
   } finally {
     savingVoiceHotkey.value = false;
+  }
+}
+
+/** 老用户已有的自定义快捷键迁移进常用列表并持久化（失败保留本地显示）。 */
+async function ensureLegacyCustomShortcutSaved(chord: KeyChord | null): Promise<void> {
+  if (!validShortcutChord(chord) || isPresetShortcut(chord.keys)) return;
+  const id = shortcutIdentity(chord.keys);
+  if (customShortcuts.value.some((item) => shortcutIdentity(item.keys) === id)) return;
+  const next = [...customShortcuts.value, { keys: [...chord.keys] }];
+  customShortcuts.value = next;
+  try {
+    const saved = await setVoiceCustomShortcuts(next);
+    if (!unmounted) customShortcuts.value = Array.isArray(saved) ? saved : next;
+  } catch (error) {
+    console.warn("[voice-input] migrate_custom_shortcut", error);
   }
 }
 
@@ -1044,6 +1063,7 @@ async function initializeShortcutSettings(): Promise<void> {
         (item) => validShortcutChord(item) && !isPresetShortcut(item.keys),
       )
     : [];
+  await ensureLegacyCustomShortcutSaved(chord);
   if (storedTool) {
     voiceInputTool.value = storedTool;
     return;
@@ -1464,6 +1484,19 @@ function dismissVoiceAudioDegradedNote(): void {
   voiceAudioDegradedDismissed.value = true;
 }
 
+async function initializeVoicePage(): Promise<void> {
+  await Promise.all([
+    initializeShortcutSettings(),
+    refreshInputMethodSettings(),
+    refreshVokieInstallation(),
+    refreshTypelessInstallation(),
+  ]);
+  if (unmounted) return;
+  pageReady.value = true;
+  await nextTick();
+  if (!unmounted) voiceTestInput.value?.focus();
+}
+
 onMounted(async () => {
   window.addEventListener("blur", handleVoiceCaptureBlur);
   window.addEventListener("focus", syncInputMethodListOnFocus);
@@ -1479,13 +1512,7 @@ onMounted(async () => {
     if (voiceInputTool.value === "vokie") void refreshVokieInstallation(true);
     if (voiceInputTool.value === "typeless") void refreshTypelessInstallation(true);
   }, TOOL_STATUS_SYNC_INTERVAL_MS);
-  void initializeShortcutSettings();
-  void refreshInputMethodSettings();
-  void refreshVokieInstallation();
-  void refreshTypelessInstallation();
-  void nextTick(() => {
-    voiceTestInput.value?.focus();
-  });
+  void initializeVoicePage();
   const stopCaptureEdges = await subscribeShortcutCaptureEdges((edge) => {
     void acceptVoiceCaptureEdge(edge);
   });
@@ -1519,6 +1546,7 @@ onUnmounted(() => {
 
 <template>
   <section class="voice-input-page">
+    <template v-if="pageReady">
     <header class="voice-input-header">
       <h1>{{ t("语音输入") }}</h1>
       <p class="voice-input-subtitle">{{ headerSubtitle }}</p>
@@ -1893,7 +1921,7 @@ onUnmounted(() => {
               </span>
             </div>
             <div class="voice-ime-auto-row voice-ime-target-row">
-              <span class="voice-ime-label">{{ t("语音输入法") }}</span>
+              <span class="voice-ime-label">{{ t("目标输入法") }}</span>
               <div v-if="autoSwitchEnabled" ref="imeTargetControl" class="voice-ime-target-control">
                 <button
                   class="voice-ime-target-button"
@@ -1903,7 +1931,7 @@ onUnmounted(() => {
                   type="button"
                   :disabled="voiceSessionLocked || autoSwitchBusy"
                   :aria-expanded="imeListExpanded"
-                  :aria-label="t('语音输入法')"
+                  :aria-label="t('目标输入法')"
                   @click="toggleImeList"
                 >
                   <span class="voice-ime-target-name">{{ autoSwitchTargetButtonLabel }}</span>
@@ -2259,6 +2287,7 @@ onUnmounted(() => {
             </div>
       </div>
     </div>
+    </template>
   </section>
 </template>
 

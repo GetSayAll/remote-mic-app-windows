@@ -732,6 +732,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-ime-target-button").text()).toContain("选择输入法");
     expect(wrapper.find(".voice-ime-attention").text()).toContain("请选择需要自动切换的输入法");
     expect(wrapper.find(".voice-ime-current-row").text()).toContain("微信输入法");
+    expect(wrapper.find(".voice-ime-target-row .voice-ime-label").text()).toBe("目标输入法");
     expect(wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").element.checked).toBe(
       true,
     );
@@ -1032,6 +1033,65 @@ describe("VB-CABLE first-launch guidance", () => {
     // 2026-12-05：该名称已停用，连接页不再出现任何相关开关或文案。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("支持更多输入工具");
+    wrapper.unmount();
+  });
+
+  it("首次进入等待全部初始数据齐备后一次性渲染", async () => {
+    const pending: { release?: () => void } = {};
+    mocks.getVoiceCustomShortcuts.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          pending.release = () => resolve([]);
+        }),
+    );
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    expect(wrapper.find(".voice-input-header").exists()).toBe(false);
+    expect(wrapper.find(".voice-test-card").exists()).toBe(false);
+    expect(wrapper.find(".setup-card").exists()).toBe(false);
+
+    pending.release?.();
+    await flushPromises();
+    expect(wrapper.find(".voice-input-header h1").text()).toBe("语音输入");
+    expect(wrapper.find(".voice-test-card h2").text()).toBe("测试一下");
+    expect(wrapper.findAll(".tool-card")).toHaveLength(3);
+    expect(selectedShortcutLabel(wrapper)).toBe("Ctrl + Win");
+    expect(wrapper.find(".voice-ime-current-row").text()).toContain("微信输入法");
+    wrapper.unmount();
+  });
+
+  it("老用户自定义快捷键重启后保持选中，并在首次加载时迁入常用区", async () => {
+    const legacyKeys = ["right_alt", "left_windows", "e"];
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: legacyKeys });
+    mocks.getOtherVoiceHotkey.mockResolvedValue(legacyKeys);
+    mocks.getVoiceCustomShortcuts.mockResolvedValue([]);
+    const first = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    expect(selectedShortcutLabel(first)).toBe("右 Alt + 左 Win + E");
+    expect(mocks.setVoiceCustomShortcuts).toHaveBeenLastCalledWith([
+      { keys: legacyKeys },
+    ]);
+    expect(first.find(".voice-shortcut-chip.custom .voice-shortcut-delete").exists()).toBe(true);
+    first.unmount();
+
+    mocks.getVoiceCustomShortcuts.mockResolvedValue([{ keys: legacyKeys }]);
+    const restarted = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    expect(selectedShortcutLabel(restarted)).toBe("右 Alt + 左 Win + E");
+    expect(restarted.find(".voice-shortcut-chip.custom .voice-shortcut-delete").exists()).toBe(
+      true,
+    );
+    restarted.unmount();
+  });
+
+  it("老用户旧版宽松快捷键仍作为当前选中项显示", async () => {
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["l"] });
+    mocks.getVoiceCustomShortcuts.mockResolvedValue([]);
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    expect(selectedShortcutLabel(wrapper)).toBe("L");
+    expect(wrapper.find(".voice-shortcut-chip.custom").exists()).toBe(true);
+    expect(mocks.setVoiceCustomShortcuts).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
