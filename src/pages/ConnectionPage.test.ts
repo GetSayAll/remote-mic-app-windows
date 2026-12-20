@@ -670,8 +670,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(voicePage.find(".voice-input-subtitle").text()).toBe(
       "开口即文字：按住说，松开停，让表达快一步",
     );
-    expect(voicePage.find(".voice-test-card h2").exists()).toBe(false);
-    expect(voicePage.find(".voice-test-card").text()).not.toContain("测试一下");
+    expect(voicePage.find(".voice-test-card h2").text()).toBe("测试一下");
     const testInput = voicePage.find<HTMLInputElement>("input.voice-test-input");
     expect(testInput.exists()).toBe(true);
     expect(testInput.attributes("placeholder")).toContain("按住语音键说话会自动转成文字");
@@ -800,6 +799,18 @@ describe("VB-CABLE first-launch guidance", () => {
       targetId: "ime-doubao",
       restore: false,
     });
+    wrapper.unmount();
+  });
+
+  it("自动切换输入法：点击卡片外部收起目标列表", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    await wrapper.find(".voice-ime-target-button").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-ime-list").exists()).toBe(true);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find(".voice-ime-list").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -1638,6 +1649,10 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(mocks.saveOtherVoiceShortcut).toHaveBeenLastCalledWith({ keys: ["right_alt"] });
+    expect(wrapper.find(".voice-shortcut-panel .voice-hotkey-message").text()).toContain(
+      "按住说话快捷键已设为 右 Alt",
+    );
+    expect(wrapper.find(".voice-step-shortcuts .step-body > .voice-hotkey-message").exists()).toBe(false);
     expect(selectedShortcutLabel(wrapper)).toBe("右 Alt");
     expect(wrapper.find(".chip-select .chip[aria-pressed='true']").text()).toBe("右 Alt");
     expect(mocks.setVoiceCustomShortcuts).not.toHaveBeenCalled();

@@ -95,6 +95,7 @@ const autoSwitchBusy = ref(false);
 const autoSwitchMessage = ref("");
 const autoSwitchFailed = ref(false);
 const imeListExpanded = ref(false);
+const imeTargetControl = ref<HTMLElement | null>(null);
 const voiceTestText = ref("");
 const voiceTestInput = ref<HTMLInputElement | null>(null);
 
@@ -1275,6 +1276,14 @@ function toggleImeList(): void {
   }
 }
 
+function handleImeTargetOutsidePointer(event: Event): void {
+  if (!imeListExpanded.value) return;
+  const target = event.target;
+  const control = imeTargetControl.value;
+  if (control && target instanceof Node && control.contains(target)) return;
+  imeListExpanded.value = false;
+}
+
 async function selectAutoSwitchTarget(method: VoiceInputMethodOption): Promise<void> {
   if (voiceSessionLocked.value || autoSwitchBusy.value) return;
   const previous = autoSwitchSnapshot();
@@ -1459,6 +1468,7 @@ onMounted(async () => {
   window.addEventListener("blur", handleVoiceCaptureBlur);
   window.addEventListener("focus", syncInputMethodListOnFocus);
   document.addEventListener("visibilitychange", syncInputMethodListOnVisibility);
+  document.addEventListener("pointerdown", handleImeTargetOutsidePointer);
   inputMethodSyncTimer = window.setInterval(() => {
     if (!document.hidden && voiceInputTool.value === "other") {
       void refreshInputMethodListFromSystem("auto_sync");
@@ -1495,6 +1505,7 @@ onUnmounted(() => {
   toolStatusSyncTimer = null;
   window.removeEventListener("focus", syncInputMethodListOnFocus);
   document.removeEventListener("visibilitychange", syncInputMethodListOnVisibility);
+  document.removeEventListener("pointerdown", handleImeTargetOutsidePointer);
   window.removeEventListener("blur", handleVoiceCaptureBlur);
   cancelVoiceCaptureSettle();
   if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
@@ -1513,7 +1524,7 @@ onUnmounted(() => {
       <p class="voice-input-subtitle">{{ headerSubtitle }}</p>
     </header>
 
-    <section class="voice-test-card" :aria-label="t('测试一下')">
+    <section class="voice-test-card" aria-labelledby="voice-test-title">
       <div class="voice-test-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none">
           <path
@@ -1525,6 +1536,7 @@ onUnmounted(() => {
         </svg>
       </div>
       <div class="voice-test-body">
+        <h2 id="voice-test-title">{{ t("测试一下") }}</h2>
         <div class="voice-test-field">
           <input
             ref="voiceTestInput"
@@ -1779,6 +1791,9 @@ onUnmounted(() => {
                 t("遥控器按住说话时，会自动转换成两次点按。")
               }}</template>
             </p>
+            <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
+              {{ voiceHotkeyMessage }}
+            </p>
           </div>
 
           <div v-else class="voice-step3-grid">
@@ -1843,6 +1858,9 @@ onUnmounted(() => {
                   {{ t("自定义") }}
                 </button>
               </div>
+              <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
+                {{ voiceHotkeyMessage }}
+              </p>
             </div>
             <div
             v-if="voiceInputTool === 'other'"
@@ -1876,7 +1894,7 @@ onUnmounted(() => {
             </div>
             <div class="voice-ime-auto-row voice-ime-target-row">
               <span class="voice-ime-label">{{ t("语音输入法") }}</span>
-              <div v-if="autoSwitchEnabled" class="voice-ime-target-control">
+              <div v-if="autoSwitchEnabled" ref="imeTargetControl" class="voice-ime-target-control">
                 <button
                   class="voice-ime-target-button"
                   :class="{
@@ -1977,9 +1995,6 @@ onUnmounted(() => {
             <p v-if="autoSwitchMessage" class="error-text">{{ autoSwitchMessage }}</p>
           </div>
           </div>
-          <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
-            {{ voiceHotkeyMessage }}
-          </p>
         </div>
       </section>
 
@@ -3082,6 +3097,7 @@ onUnmounted(() => {
   margin-top: 16px;
   padding: 2px 20px;
   border-radius: 16px;
+  overflow: visible;
 }
 .setup-step {
   display: grid;
@@ -3505,4 +3521,50 @@ onUnmounted(() => {
 .voice-step-tool-setup .voice-instruction-section .voice-checklist-title { margin: 0; font-size: 12px; }
 .voice-step-tool-setup .voice-numbered-steps { gap: 2px; }
 .voice-step-tool-setup .voice-numbered-steps li { gap: 4px; font-size: 12px; line-height: 1.45; }
+
+/* 2026-12-21 第二轮反馈：恢复测试框标题与适度间距，弹窗不被裁切 */
+.voice-input-header h1 { font-size: 24px; line-height: 1.25; }
+.voice-input-subtitle { margin-top: 4px; font-size: 13px; line-height: 1.45; }
+.voice-test-card { margin-top: 12px; padding: 12px 14px; align-items: flex-start; border-radius: 14px; }
+.voice-test-icon { width: 34px; height: 34px; border-radius: 10px; }
+.voice-test-body h2 { display: block; margin: 0 0 7px; font-size: 14px; }
+.voice-test-input { height: 36px; padding: 0 12px; }
+.voice-guide-panel { margin-top: 12px; padding: 0 20px; border-radius: 16px; overflow: visible; }
+.setup-step { grid-template-columns: 220px minmax(0, 1fr); gap: 18px; padding: 14px 0; }
+.step-head { gap: 10px; }
+.voice-guide-panel .step-index { width: 24px; height: 24px; font-size: 12px; }
+.step-head-copy strong { font-size: 15px; line-height: 1.35; }
+.step-head-copy .col-subtitle { margin-top: 2px; font-size: 12px; line-height: 1.4; }
+.voice-step-tools .tool-list { gap: 10px; }
+.voice-step-tools .tool-card { min-height: 44px; padding: 10px 12px; border-radius: 11px; }
+.voice-step-tools .tool-card strong { font-size: 13.5px; }
+.voice-step-tools .tool-card .radio { width: 15px; height: 15px; }
+.voice-step-tips .voice-tool-status-card { margin-bottom: 10px; gap: 6px; padding: 10px 12px; border-radius: 11px; }
+.voice-step-tips .info-callout { margin: 0 0 10px; padding: 9px 12px; font-size: 12.5px; }
+.voice-tips-panel { gap: 6px; padding: 10px 12px; border-radius: 11px; }
+.voice-tip-row { gap: 8px; font-size: 12.5px; line-height: 1.55; }
+.voice-tip-dot { width: 17px; height: 17px; font-size: 10px; }
+.voice-tip-row > strong { width: 68px; }
+.voice-step3-grid { gap: 14px; align-items: start; }
+.voice-shortcut-panel { padding: 12px 13px; border-radius: 12px; }
+.voice-shortcut-panel-title { font-size: 13px; }
+.voice-shortcut-chips { gap: 8px; margin-top: 10px; }
+.voice-shortcut-chip { height: 32px; }
+.voice-shortcut-chip .voice-shortcut-select { min-height: 30px; padding: 0 12px; font-size: 12.5px; }
+.voice-shortcut-delete { width: 24px; font-size: 14px; }
+.chip.voice-shortcut-add { height: 32px; padding: 0 12px; font-size: 12.5px; }
+.voice-shortcut-note { margin: 8px 0 0; font-size: 12px; line-height: 1.5; }
+.voice-fixed-shortcut-row .voice-fixed-chip { min-height: 30px; padding: 0 12px; font-size: 12.5px; }
+.voice-step3-grid .voice-ime-auto-card { padding: 12px 13px; gap: 8px; border-radius: 12px; }
+.voice-step3-grid .voice-ime-auto-head strong { font-size: 13px; }
+.voice-step3-grid .voice-ime-auto-row { min-height: 30px; font-size: 12.5px; }
+.voice-step3-grid .voice-ime-target-button { height: 30px; font-size: 12.5px; }
+.voice-step3-grid .voice-ime-auto-restore { font-size: 12.5px; }
+.voice-step-tool-setup .step-body { gap: 16px; }
+.voice-step-tool-setup .voice-instruction-section { gap: 6px; }
+.voice-step-tool-setup .voice-instruction-section .voice-checklist-title { font-size: 12.5px; }
+.voice-step-tool-setup .voice-numbered-steps { gap: 4px; }
+.voice-step-tool-setup .voice-numbered-steps li { gap: 6px; font-size: 12.5px; line-height: 1.5; }
+.voice-hotkey-message { margin: 8px 0 0; }
+.voice-step-shortcuts :deep(.hotkey-help-panel) { left: 0; right: auto; }
 </style>
