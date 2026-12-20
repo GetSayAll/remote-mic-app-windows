@@ -3188,6 +3188,7 @@ onUnmounted(() => {
   min-width: 0;
 }
 .voice-step-tools .tool-card {
+  align-items: center;
   width: 100%;
   min-height: 58px;
   padding: 10px 11px;
