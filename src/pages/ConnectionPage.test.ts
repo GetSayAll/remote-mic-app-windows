@@ -1062,7 +1062,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("typeless");
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Typeless");
-    expect(wrapper.find(".voice-input-subtitle").text()).toBe("Typeless 只支持点按触发");
+    expect(wrapper.find(".voice-input-subtitle").text()).toBe("遥控器按住说话，移动端支持点按");
 
     const tips = stepSection(wrapper, "tips");
     expect(tips.text()).toContain("Vokie 正在运行");
@@ -1179,7 +1179,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
-    expect(wrapper.find(".voice-input-subtitle").text()).toBe("Typeless 只支持点按触发");
+    expect(wrapper.find(".voice-input-subtitle").text()).toBe("遥控器按住说话，移动端支持点按");
     expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
     expect(wrapper.find(".tool-website-link").text()).toBe("官网");
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
@@ -1318,7 +1318,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("vokie");
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Vokie");
-    expect(wrapper.find(".voice-input-subtitle").text()).toBe("「Vokie」按住说话即可");
+    expect(wrapper.find(".voice-input-subtitle").text()).toBe("流式显示");
     const tips = stepSection(wrapper, "tips");
     expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
       "快捷键一致",
@@ -1581,7 +1581,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
-    expect(wrapper.find(".voice-input-subtitle").text()).toBe("「Vokie」按住说话即可");
+    expect(wrapper.find(".voice-input-subtitle").text()).toBe("流式显示");
     expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
     expect(wrapper.find(".tool-website-link").text()).toBe("官网");
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);

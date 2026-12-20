@@ -1,5 +1,10 @@
 # TODO
 
+## 页头副标题对齐原第一步工具卡说明（2026-12-21）
+
+- [x] Vokie / Typeless 页头副标题改为原第一步工具卡副标题：Vokie「流式显示」、Typeless「遥控器按住说话，移动端支持点按」；未安装仍「请先安装「X」」，语音输入工具不变；同步测试/文档。
+- [x] 自动化 `passed`：`pnpm test`、`vue-tsc --noEmit`、`pnpm build` passed。
+
 ## 语音输入页第二轮反馈（2026-12-21）
 
 - [x] 修复图 1 第 3 步 `i` 参考浮层被裁切：录入页 `VoiceHotkeyHelp` 的 `.hotkey-help-panel` 通过 scoped `:deep()` 改为从按钮左侧起向右展开，并让设置卡片 `overflow: visible`；1066×900 预览全部分组完整可见。

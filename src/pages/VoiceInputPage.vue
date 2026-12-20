@@ -1356,8 +1356,8 @@ const headerSubtitle = computed(() => {
   if (isAppTool(tool) && appToolInstalled(tool) === false) {
     return t("请先安装「{tool}」", { tool: toolName(tool) });
   }
-  if (tool === "typeless") return t("Typeless 只支持点按触发");
-  if (tool === "vokie") return t("「{tool}」按住说话即可", { tool: "Vokie" });
+  if (tool === "typeless") return t("遥控器按住说话，移动端支持点按");
+  if (tool === "vokie") return t("流式显示");
   return t("开口即文字：按住说，松开停，让表达快一步");
 });
 
