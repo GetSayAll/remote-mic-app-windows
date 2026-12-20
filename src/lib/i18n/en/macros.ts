@@ -211,4 +211,82 @@ export default {
   "下一步": "Continue",
   "保存修改": "Save Changes",
 
+  // ===== 循环执行 =====
+  "循环执行": "Repeat",
+  "关闭时，按顺序执行 1 遍。开启后可重复执行多遍。":
+    "Off runs the steps once. On repeats them multiple times.",
+  "重复次数": "Repeat count",
+  "遍": "times",
+  "可设置 2–99 遍。全部 {count} 个步骤将按顺序重复执行 {repeat} 遍。":
+    "Set 2–99 times. All {count} steps repeat in order {repeat} times.",
+  "当前：执行 1 遍。这是默认设置。": "Current: runs once. This is the default.",
+  "重复 {count} 遍": "Repeats {count} times",
+  "执行 1 遍": "Runs once",
+  "已开启": "On",
+  "未开启": "Off",
+  "减少重复次数": "Decrease repeat count",
+  "增加重复次数": "Increase repeat count",
+  "循环次数需在 1–99 遍之间": "Repeat count must be between 1 and 99",
+
+  // ===== 测试反馈 =====
+  "测试中…": "Testing…",
+  "更新中…": "Updating…",
+  "最近测试 {time}": "Tested at {time}",
+
+  // ===== 组合动作 · 本机脚本步骤 =====
+  "PowerShell 脚本": "PowerShell Script",
+  "批处理脚本": "Batch Script",
+  "Windows PowerShell": "Windows PowerShell",
+  "PowerShell 7": "PowerShell 7",
+  "命令提示符": "Command Prompt",
+  "启用本机脚本": "Enable local scripts",
+  "解释器": "Interpreter",
+  "脚本以你的用户权限运行。授权前请确认下方全部内容。":
+    "Scripts run with your user permissions. Review the full source before authorizing.",
+  "读取脚本文件": "Read script file",
+  "授权此脚本": "Authorize this script",
+  "已授权当前内容": "Current source authorized",
+  "无法保存脚本授权": "Could not save script authorization",
+  "读取脚本文件失败": "Could not read the script file",
+  "请先填写脚本内容": "Enter the script first",
+  "脚本内容不能为空、包含无效字符或超过 64 KB":
+    "The script cannot be empty, contain invalid characters, or exceed 64 KB",
+  "脚本解释器无效": "Invalid script interpreter",
+  "脚本未授权": "Script not authorized",
+  "脚本退出码非 0": "Script exited with a nonzero status",
+  "脚本执行超时": "Script timed out",
+  "脚本无法启动": "Script could not start",
+  "脚本已取消": "Script canceled",
+  "测试前需先授权脚本": "Authorize the script before testing",
+  "1. 点「上一步」，选中脚本步骤。": "1. Click Back and select the script step.",
+  "2. 确认「启用本机脚本」已开启，点「授权此脚本」。":
+    "2. Make sure Enable local scripts is on, then click Authorize this script.",
+  "3. 确认出现「已授权当前内容」，再点「测试动作」。":
+    "3. Wait for Current source authorized, then click Test Action.",
+  "1. 点「编辑」，选中脚本步骤。": "1. Click Edit and select the script step.",
+  "3. 确认出现「已授权当前内容」，保存后点「测试动作」。":
+    "3. Wait for Current source authorized, save, then click Test Action.",
+  "1. 确认「启用本机脚本」已开启。": "1. Make sure Enable local scripts is on.",
+  "2. 点「授权此脚本」，确认出现「已授权当前内容」。":
+    "2. Click Authorize this script and wait for Current source authorized.",
+  "3. 再点「测试这步」。": "3. Click Test this step.",
+  "PowerShell 脚本结果": "PowerShell script result",
+  "批处理脚本结果": "Batch script result",
+  "成功": "Succeeded",
+  "失败": "Failed",
+  "已超时": "Timed out",
+  "已取消": "Cancelled",
+  "退出码 {code}": "Exit code {code}",
+  "输出 {count} 行": "Output: {count} lines",
+  "无输出": "No output",
+  "输出已截断，仅显示前 64 KB": "Output truncated to the first 64 KB",
+  "{count} 遍成功": "{count} runs succeeded",
+  "第 {run} 遍失败": "Run {run} failed",
+  "第 {run} 遍已超时": "Run {run} timed out",
+  "第 {run} 遍已取消": "Run {run} canceled",
+  "第 {run} 遍 · 退出码 {code}": "Run {run} · exit code {code}",
+  "第 {run} 遍 · 失败": "Run {run} · failed",
+  "第 {run} 遍 · 已超时": "Run {run} · timed out",
+  "第 {run} 遍 · 已取消": "Run {run} · canceled",
+
 } as Record<string, string>;

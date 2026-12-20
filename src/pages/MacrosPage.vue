@@ -8,6 +8,7 @@
  * - 浏览器预览下读演示库（bridge 里的 previewMacroLibrary），保存类操作报错。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import MacroScriptResultDisclosure from "../components/MacroScriptResultDisclosure.vue";
 import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
 import { t, tPage } from "../lib/i18n";
 import { effectiveLanguage } from "../lib/language-state";
@@ -25,6 +26,7 @@ import {
 } from "./macro-editor-session";
 import { macrosViewSession } from "./macros-view-session";
 import {
+  authorizeScriptStep,
   buttonLabel,
   buttonTriggerLabel,
   cancelMacro,
@@ -33,25 +35,30 @@ import {
   getButtonMappings,
   getCombinedActions,
   getMacroRunStatus,
+  getScriptAuthorizationSnapshot,
   importCombinedActions,
+  isMacroScriptAction,
   latestMacroDefinitions,
   listPresetApps,
   macroActionLabel,
   macroChordLabel,
+  macroPowerShellInterpreterOptions,
   macroReferences,
+  macroRunStatusLabel,
   macroStartErrorLabel,
   macroStepOutcomeLabel,
   macroStepSummary,
-  macroTerminalLabel,
   newMacroId,
   newStepId,
   nextMacroVersion,
   openAppLabel,
+  pickScriptFile,
   registerMacroNames,
   registerPresetAppNames,
   resolvePresetTarget,
   saveButtonMappings,
   saveMacro,
+  setScriptsEnabled,
   startShortcutCapture,
   stopShortcutCapture,
   subscribeShortcutCaptureEdges,
@@ -71,6 +78,7 @@ import {
   type MacroReferenceReport,
   type MacroRunReport,
   type MacroStep,
+  type MacroStepReport,
   type ButtonTrigger,
   type PresetAppInfo,
   type RemoteButton,
@@ -82,12 +90,16 @@ import {
 defineProps<{ runtime: RuntimeSnapshot | null }>();
 const emit = defineEmits<{ navigate: [request: string | import("../navigation").NavigationRequest] }>();
 
-/** 向导三步（对齐 Mac：基本设置 → 编排步骤 → 测试与保存）。 */
-type EditorStep = "basic" | "steps" | "review";
+/** 向导四步（对齐 Mac：基本设置 → 编排步骤 → 循环执行 → 测试与保存）。 */
+type EditorStep = "basic" | "steps" | "loop" | "review";
+const EDITOR_STEPS: EditorStep[] = ["basic", "steps", "loop", "review"];
 type WizardStepCard = "library" | "editor";
 
 const MAX_NAME_CHARS = 20;
 const MAX_STEPS = 20;
+/** 循环执行：开启后 2–99 遍（关闭即 1 遍）。 */
+const MIN_REPEAT_COUNT = 2;
+const MAX_REPEAT_COUNT = 99;
 
 /**
  * 共享模块（bridge 的动作/按键文案、预设清单标签）返回的显示文案。
@@ -133,8 +145,18 @@ const captureActive = ref(false);
 
 const testRunId = ref<string | null>(null);
 const testReport = ref<MacroRunReport | null>(null);
+/** `testReport` 对应的测试目标键；只有同一目标的结果才会展示（草稿改动/版本变化后自动隐藏）。 */
+const testReportKey = ref<string | null>(null);
+/** 正在进行的测试目标键（运行中按钮与结果行反馈用）。 */
+const activeTestKey = ref<string | null>(null);
 const testRunning = ref(false);
+const testTestedAt = ref<Date | null>(null);
 let testPollTimer: ReturnType<typeof setInterval> | undefined;
+
+// ===== 本机脚本：启用开关与逐步授权（对齐 Mac LocalScriptAuthorization）=====
+const scriptsEnabled = ref(false);
+const scriptStepAuth = ref<Record<string, boolean>>({});
+let scriptAuthRequest = 0;
 
 const selectedDefinition = computed(
   () => definitions.value.find((item) => item.macroId === selectedMacroId.value) ?? null,
@@ -195,6 +217,8 @@ const ACTION_ORDER: MacroAction[] = [
   "open_url",
   "run_macro",
 ];
+/** 本机脚本步骤（需先开启「启用本机脚本」；对齐 Mac 的独立脚本区）。 */
+const SCRIPT_ACTION_ORDER: MacroAction[] = ["run_powershell_script", "run_batch_script"];
 
 const STATUS_VISIBLE_MS = 8_000;
 let statusTimer: number | null = null;
@@ -339,7 +363,7 @@ function cancelEditing(): void {
   stopCapture();
   wizardVisible.value = false;
   draft.value = null;
-  testReport.value = null;
+  clearTestResult();
   clearMacroEditorSession();
   setStatus(t("已取消编辑"));
 }
@@ -443,6 +467,7 @@ async function onImport(): Promise<void> {
       return;
     }
     applyLibrary(library);
+    void refreshScriptAuthorization();
     setStatus(t("组合动作已导入"), "success");
   } catch (error) {
     setStatus(t("导入失败：{error}", { error: messageOf(error) }), "error");
@@ -458,6 +483,7 @@ function renameDraft(value: string): void {
 
 function addStep(action: MacroAction): void {
   if (!draft.value) return;
+  if (isMacroScriptAction(action) && !scriptsEnabled.value) return;
   if (draft.value.steps.length >= MAX_STEPS) {
     setStatus(t("最多 {count} 个步骤", { count: MAX_STEPS }), "error");
     return;
@@ -479,7 +505,7 @@ function addStep(action: MacroAction): void {
   capturedChord.value = null;
 }
 
-/** 向导步骤跳转门禁：名称非空才能进第②步，有步骤才能进第③步。 */
+/** 向导步骤跳转门禁：名称非空才能进第②步；有步骤且配置完整才能进第③④步。 */
 function goToStep(step: EditorStep): void {
   if (step === "basic") {
     editorStep.value = "basic";
@@ -489,11 +515,11 @@ function goToStep(step: EditorStep): void {
     setStatus(t("先填写组合动作名称"), "error");
     return;
   }
-  if (step === "review" && (draft.value?.steps.length ?? 0) === 0) {
+  if (step !== "steps" && (draft.value?.steps.length ?? 0) === 0) {
     setStatus(t("先添加第一个步骤"), "error");
     return;
   }
-  if (step === "review" && firstUnconfiguredStep.value !== null) {
+  if (step !== "steps" && firstUnconfiguredStep.value !== null) {
     const index = firstUnconfiguredStep.value;
     const issue = stepConfigurationIssue(draft.value!.steps[index]);
     setStatus(
@@ -507,6 +533,46 @@ function goToStep(step: EditorStep): void {
     return;
   }
   editorStep.value = step;
+}
+
+function goPrevious(): void {
+  const index = EDITOR_STEPS.indexOf(editorStep.value);
+  if (index > 0) goToStep(EDITOR_STEPS[index - 1]);
+}
+
+function goNext(): void {
+  const index = EDITOR_STEPS.indexOf(editorStep.value);
+  if (index >= 0 && index < EDITOR_STEPS.length - 1) {
+    goToStep(EDITOR_STEPS[index + 1]);
+  }
+}
+
+const nextStepDisabled = computed(() => {
+  if (editorStep.value === "basic") {
+    return !draft.value?.name.trim() || (draft.value?.steps.length ?? 0) === 0;
+  }
+  if (editorStep.value === "steps" || editorStep.value === "loop") {
+    return firstUnconfiguredStep.value !== null;
+  }
+  return false;
+});
+
+// ===== 循环执行（对齐 Mac：关闭=1 遍，开启=2–99 遍）=====
+
+function repeatCountOf(definition: MacroDefinition | null | undefined): number {
+  const count = definition?.repeatCount ?? 1;
+  return count > 1 ? Math.min(count, MAX_REPEAT_COUNT) : 1;
+}
+
+function setLoopEnabled(enabled: boolean): void {
+  if (!draft.value) return;
+  draft.value.repeatCount = enabled ? MIN_REPEAT_COUNT : 1;
+}
+
+function adjustRepeatCount(delta: number): void {
+  if (!draft.value) return;
+  const next = repeatCountOf(draft.value) + delta;
+  draft.value.repeatCount = Math.min(MAX_REPEAT_COUNT, Math.max(MIN_REPEAT_COUNT, next));
 }
 
 function defaultParameters(action: MacroAction): MacroStep["parameters"] {
@@ -530,6 +596,10 @@ function defaultParameters(action: MacroAction): MacroStep["parameters"] {
       return { url: "https://" };
     case "run_macro":
       return {};
+    case "run_powershell_script":
+      return { scriptInterpreter: "powershell", scriptSource: "" };
+    case "run_batch_script":
+      return { scriptInterpreter: "cmd", scriptSource: "" };
   }
 }
 
@@ -721,6 +791,10 @@ async function stopCapture(): Promise<void> {
 
 onUnmounted(() => {
   clearStatusTimer();
+  if (testPollTimer) {
+    clearInterval(testPollTimer);
+    testPollTimer = undefined;
+  }
   // 页面切走时后端仍在录入态会全局吞键，必须在卸载时成对停止。
   void stopCapture();
 });
@@ -950,6 +1024,15 @@ function stepConfigurationIssue(step: MacroStep): string | null {
         : t("网址需要以 http:// 或 https:// 开头");
     case "run_macro":
       return parameters.nestedMacroId ? null : t("还没有选择要执行的组合动作");
+    case "run_powershell_script":
+    case "run_batch_script": {
+      const source = parameters.scriptSource ?? "";
+      if (!source.trim()) return t("请先填写脚本内容");
+      if (new TextEncoder().encode(source).length > 65536 || source.includes("\u0000")) {
+        return t("脚本内容不能为空、包含无效字符或超过 64 KB");
+      }
+      return null;
+    }
     default:
       return null;
   }
@@ -1145,56 +1228,366 @@ function currentDraft(): MacroDefinition | null {
   return draft.value ? cloneDefinition(draft.value) : null;
 }
 
-async function runDraftTest(): Promise<void> {
+function draftSignature(definition: MacroDefinition | null): string {
+  return definition ? JSON.stringify(definition) : "";
+}
+
+function draftTestKey(definition: MacroDefinition): string {
+  return `draft:${draftSignature(definition)}`;
+}
+
+function stepTestKey(definition: MacroDefinition, stepId: string): string {
+  return `step:${stepId}:${draftSignature(definition)}`;
+}
+
+function savedTestKey(definition: MacroDefinition): string {
+  return `saved:${definition.macroId}@${definition.version}:${definition.steps[0]?.stepId ?? ""}`;
+}
+
+function formatTestTime(value: Date): string {
+  const pad = (part: number) => part.toString().padStart(2, "0");
+  return `${pad(value.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}`;
+}
+
+/** 指定测试目标当前可展示的结果（运行中只保留上一次结果，直到新结果落地）。 */
+function visibleTestReport(key: string): MacroRunReport | null {
+  if (!testReport.value || testReportKey.value !== key) return null;
+  return testReport.value;
+}
+
+/** 结果区反馈：运行中「更新中…」，完成后「最近测试 HH:mm:ss」（对齐 Mac）。 */
+function testMetaFor(key: string): string | null {
+  if (testRunning.value && activeTestKey.value === key) {
+    return visibleTestReport(key) ? t("更新中…") : null;
+  }
+  if (visibleTestReport(key) && testTestedAt.value) {
+    return t("最近测试 {time}", { time: formatTestTime(testTestedAt.value) });
+  }
+  return null;
+}
+
+/** 同一步骤多遍执行时取最后一遍记录（对齐 Mac：最新记录为准）。 */
+function lastStepReport(report: MacroRunReport | null, stepId: string): MacroStepReport | null {
+  if (!report) return null;
+  for (let index = report.steps.length - 1; index >= 0; index -= 1) {
+    if (report.steps[index].stepId === stepId) return report.steps[index];
+  }
+  return null;
+}
+
+function draftReportFor(definition: MacroDefinition | null): MacroRunReport | null {
+  if (!definition) return null;
+  return visibleTestReport(draftTestKey(definition));
+}
+
+function draftStepReport(
+  definition: MacroDefinition | null,
+  stepId: string,
+): MacroStepReport | null {
+  return lastStepReport(draftReportFor(definition), stepId);
+}
+
+function draftTestMeta(definition: MacroDefinition | null): string | null {
+  if (!definition) return null;
+  return testMetaFor(draftTestKey(definition));
+}
+
+function savedReportFor(definition: MacroDefinition): MacroRunReport | null {
+  return visibleTestReport(savedTestKey(definition));
+}
+
+function savedStepReport(
+  definition: MacroDefinition,
+  stepId: string,
+): MacroStepReport | null {
+  return lastStepReport(savedReportFor(definition), stepId);
+}
+
+function savedTestMeta(definition: MacroDefinition): string | null {
+  return testMetaFor(savedTestKey(definition));
+}
+
+function stepEditorStepReport(
+  definition: MacroDefinition | null,
+  stepId: string,
+): MacroStepReport | null {
+  if (!definition) return null;
+  return lastStepReport(visibleTestReport(stepTestKey(definition, stepId)), stepId);
+}
+
+function stepEditorTestMeta(
+  definition: MacroDefinition | null,
+  stepId: string,
+): string | null {
+  if (!definition) return null;
+  return testMetaFor(stepTestKey(definition, stepId));
+}
+
+function clearTestResult(): void {
+  testReport.value = null;
+  testReportKey.value = null;
+  testTestedAt.value = null;
+  activeTestKey.value = null;
+  testRunning.value = false;
+}
+
+// ===== 本机脚本：授权状态、脚本编辑与折叠结果 =====
+
+function stepRequiresScriptAuthorization(step: MacroStep): boolean {
+  return isMacroScriptAction(step.action) && Boolean(step.parameters.scriptSource);
+}
+
+function stepScriptAuthorized(step: MacroStep): boolean {
+  return scriptStepAuth.value[step.stepId] === true;
+}
+
+function stepScriptUnauthorized(step: MacroStep | null | undefined): boolean {
+  if (!step) return false;
+  return stepRequiresScriptAuthorization(step) && !stepScriptAuthorized(step);
+}
+
+function definitionHasUnauthorizedScript(definition: MacroDefinition | null | undefined): boolean {
+  if (!definition) return false;
+  return definition.steps.some((step) => stepScriptUnauthorized(step));
+}
+
+const canTestSelectedStep = computed(() => {
+  const step = draft.value?.steps.find((item) => item.stepId === selectedStepId.value);
+  if (!step) return false;
+  if (isMacroScriptAction(step.action)) {
+    return scriptsEnabled.value && stepScriptAuthorized(step);
+  }
+  return true;
+});
+
+/** 当前界面正在查看的定义（向导内为草稿，否则为选中的已保存动作）。 */
+const scriptAuthTarget = computed<MacroDefinition | null>(() =>
+  wizardVisible.value ? draft.value : selectedDefinition.value,
+);
+
+/** 只在脚本步骤内容/开关变化时刷新授权快照（避免每次输入非脚本字段都请求）。 */
+const scriptAuthWatchKey = computed(() => {
+  const target = scriptAuthTarget.value;
+  if (!target) return "";
+  const scripts = target.steps
+    .filter((step) => isMacroScriptAction(step.action))
+    .map((step) => [
+      step.stepId,
+      step.action,
+      step.parameters.scriptInterpreter ?? "",
+      step.parameters.scriptSource ?? "",
+    ]);
+  return `${wizardVisible.value ? "draft" : "saved"}:${target.macroId}@${target.version}:${JSON.stringify(scripts)}`;
+});
+
+async function refreshScriptAuthorization(): Promise<void> {
+  const request = ++scriptAuthRequest;
+  const target = scriptAuthTarget.value;
+  if (!target) {
+    scriptsEnabled.value = false;
+    scriptStepAuth.value = {};
+    return;
+  }
+  try {
+    const snapshot = await getScriptAuthorizationSnapshot(target);
+    if (request !== scriptAuthRequest) return;
+    scriptsEnabled.value = snapshot.enabled;
+    const next: Record<string, boolean> = {};
+    for (const entry of snapshot.steps) next[entry.stepId] = entry.authorized;
+    scriptStepAuth.value = next;
+  } catch {
+    // 读取失败保持现状：不自动放行，也不清空已显示的授权状态。
+  }
+}
+
+watch(
+  scriptAuthWatchKey,
+  () => {
+    void refreshScriptAuthorization();
+  },
+  { immediate: true },
+);
+
+async function toggleScriptsEnabled(enabled: boolean, event?: Event): Promise<void> {
+  try {
+    await setScriptsEnabled(enabled);
+    await refreshScriptAuthorization();
+  } catch (error) {
+    // 保存失败：把复选框拨回实际状态，避免界面显示已开启但后端仍是关闭。
+    if (event?.target instanceof HTMLInputElement) {
+      event.target.checked = !enabled;
+    }
+    console.warn("macros: toggle local scripts failed", messageOf(error));
+    setStatus(t("无法保存脚本授权"), "error");
+    await refreshScriptAuthorization();
+  }
+}
+
+async function authorizeSelectedScript(): Promise<void> {
   const definition = currentDraft();
   if (!definition) return;
-  testReport.value = null;
+  const stepId = selectedStepId.value;
+  if (!stepId) return;
+  const step = definition.steps.find((item) => item.stepId === stepId);
+  if (!step || !stepRequiresScriptAuthorization(step)) return;
   try {
-    testRunId.value = await testMacroDefinition(definition);
-    testRunning.value = true;
-    setStatus(t("组合动作已开始执行"));
-    startPollingRun(testRunId.value);
+    await authorizeScriptStep(definition, stepId);
+    await refreshScriptAuthorization();
   } catch (error) {
+    console.warn("macros: authorize script failed", messageOf(error));
+    setStatus(t("无法保存脚本授权"), "error");
+  }
+}
+
+async function readScriptFileIntoStep(): Promise<void> {
+  if (!draft.value) return;
+  const stepId = selectedStepId.value;
+  if (!stepId) return;
+  try {
+    const picked = await pickScriptFile();
+    if (!picked) return;
+    const step = draft.value.steps.find((item) => item.stepId === stepId);
+    if (!step) return;
+    step.parameters.scriptSource = picked.source;
+  } catch (error) {
+    const raw = messageOf(error);
+    setStatus(
+      effectiveLanguage.value === "zh-Hans" ? raw : t("读取脚本文件失败"),
+      "error",
+    );
+  }
+}
+
+// 脚本结果折叠行的展开状态：按「测试目标键 + 步骤」记忆，重复测试保持展开，
+// 草稿修改/版本变化后换键自然回到默认折叠。
+const scriptResultExpanded = ref<Record<string, boolean>>({});
+
+function disclosureKey(scopeKey: string, stepId: string): string {
+  return `${scopeKey}::${stepId}`;
+}
+
+function isScriptResultExpanded(scopeKey: string, stepId: string): boolean {
+  return scriptResultExpanded.value[disclosureKey(scopeKey, stepId)] === true;
+}
+
+function toggleScriptResult(scopeKey: string, stepId: string): void {
+  const key = disclosureKey(scopeKey, stepId);
+  scriptResultExpanded.value = {
+    ...scriptResultExpanded.value,
+    [key]: !scriptResultExpanded.value[key],
+  };
+}
+
+function scriptRecordsFor(report: MacroRunReport | null, stepId: string): MacroStepReport[] {
+  if (!report) return [];
+  return report.steps.filter((record) => record.stepId === stepId);
+}
+
+/** 脚本步骤是否存在可展示的执行结果（仅未授权被拒绝时不显示空结果行）。 */
+function showScriptResult(step: MacroStep, records: MacroStepReport[]): boolean {
+  return (
+    isMacroScriptAction(step.action) &&
+    records.some((record) => record.outcome !== "permission_denied")
+  );
+}
+
+function draftScriptScopeKey(definition: MacroDefinition | null): string {
+  return definition ? draftTestKey(definition) : "";
+}
+
+function saveScriptScopeKey(definition: MacroDefinition): string {
+  return savedTestKey(definition);
+}
+
+function stepEditorScriptScopeKey(definition: MacroDefinition | null, stepId: string): string {
+  return definition ? stepTestKey(definition, stepId) : "";
+}
+
+function draftScriptRecords(
+  definition: MacroDefinition | null,
+  stepId: string,
+): MacroStepReport[] {
+  return scriptRecordsFor(draftReportFor(definition), stepId);
+}
+
+function savedScriptRecords(definition: MacroDefinition, stepId: string): MacroStepReport[] {
+  return scriptRecordsFor(savedReportFor(definition), stepId);
+}
+
+function stepEditorScriptRecords(
+  definition: MacroDefinition | null,
+  stepId: string,
+): MacroStepReport[] {
+  if (!definition) return [];
+  return scriptRecordsFor(visibleTestReport(stepTestKey(definition, stepId)), stepId);
+}
+
+function stepEditorReport(definition: MacroDefinition | null, stepId: string): MacroRunReport | null {
+  if (!definition) return null;
+  return visibleTestReport(stepTestKey(definition, stepId));
+}
+
+function beginTestRun(runId: string, key: string): void {
+  testRunId.value = runId;
+  activeTestKey.value = key;
+  testRunning.value = true;
+  startPollingRun(runId, key);
+}
+
+async function runDraftTest(): Promise<void> {
+  if (testRunning.value) return;
+  const definition = currentDraft();
+  if (!definition) return;
+  const key = draftTestKey(definition);
+  try {
+    const runId = await testMacroDefinition(definition);
+    beginTestRun(runId, key);
+    setStatus(t("组合动作已开始执行"));
+  } catch (error) {
+    clearTestResult();
     setStatus(testFailureText(error), "error");
   }
 }
 
 async function runStepTest(stepId: string): Promise<void> {
+  if (testRunning.value) return;
   const definition = currentDraft();
   if (!definition) return;
-  testReport.value = null;
+  const key = stepTestKey(definition, stepId);
   try {
-    testRunId.value = await testMacroStep(definition, stepId);
-    testRunning.value = true;
-    startPollingRun(testRunId.value);
+    const runId = await testMacroStep(definition, stepId);
+    beginTestRun(runId, key);
   } catch (error) {
+    clearTestResult();
     setStatus(testFailureText(error), "error");
   }
 }
 
-function startPollingRun(runId: string): void {
+function startPollingRun(runId: string, key: string): void {
   if (testPollTimer) clearInterval(testPollTimer);
   testPollTimer = setInterval(async () => {
     try {
       const status = await getMacroRunStatus(runId);
+      if (status.running) return;
+      if (testPollTimer) clearInterval(testPollTimer);
+      testPollTimer = undefined;
+      testRunning.value = false;
+      if (activeTestKey.value === key) activeTestKey.value = null;
       if (status.report) {
+        // 新结果落地才替换旧结果：测试期间旧结果保持不动、不闪烁。
         testReport.value = status.report;
-        testRunning.value = status.running;
-        if (!status.running) {
-          if (testPollTimer) clearInterval(testPollTimer);
-          testPollTimer = undefined;
-          setStatus(
-            tr(macroTerminalLabel(status.report.result)),
-            status.report.result.startsWith("completed") ? "success" : "error",
-          );
-        }
-      } else {
-        testRunning.value = status.running;
+        testReportKey.value = key;
+        testTestedAt.value = new Date();
+        setStatus(
+          tr(macroRunStatusLabel(status.report)),
+          status.report.result.startsWith("completed") ? "success" : "error",
+        );
       }
     } catch {
       if (testPollTimer) clearInterval(testPollTimer);
       testPollTimer = undefined;
       testRunning.value = false;
+      if (activeTestKey.value === key) activeTestKey.value = null;
     }
   }, 400);
 }
@@ -1237,13 +1630,19 @@ async function saveDraft(): Promise<void> {
   } else {
     definition.version = nextMacroVersion(definition.version);
   }
+  // 关闭循环保存时不写入 repeatCount 字段（对齐 Mac：旧格式保存）。
+  if (repeatCountOf(definition) <= 1) {
+    delete definition.repeatCount;
+  } else {
+    definition.repeatCount = repeatCountOf(definition);
+  }
   try {
     const library = await saveMacro(definition);
     applyLibrary(library);
     selectedMacroId.value = definition.macroId;
     wizardVisible.value = false;
     draft.value = null;
-    testReport.value = null;
+    clearTestResult();
     clearMacroEditorSession();
     statusMessage.value = "";
     statusKind.value = "info";
@@ -1252,15 +1651,15 @@ async function saveDraft(): Promise<void> {
   }
 }
 
-async function testSavedMacro(macroId: string): Promise<void> {
-  testReport.value = null;
+async function testSavedMacro(definition: MacroDefinition): Promise<void> {
+  if (testRunning.value) return;
+  const key = savedTestKey(definition);
   try {
-    await testMacro(macroId);
-    testRunId.value = macroId;
-    testRunning.value = true;
+    await testMacro(definition.macroId);
+    beginTestRun(definition.macroId, key);
     setStatus(t("组合动作已开始执行"));
-    startPollingRun(macroId);
   } catch (error) {
+    clearTestResult();
     setStatus(testFailureText(error), "error");
   }
 }
@@ -1277,10 +1676,6 @@ function testFailureText(error: unknown): string {
   return effectiveLanguage.value === "zh-Hans"
     ? t("测试失败：{reason}", { reason: raw })
     : t("测试失败");
-}
-
-function stepReportFor(stepId: string) {
-  return testReport.value?.steps.find((report) => report.stepId === stepId) ?? null;
 }
 
 onMounted(async () => {
@@ -1406,22 +1801,63 @@ watch(
           <div class="detail-head">
             <h2>{{ selectedDefinition.name }}</h2>
             <span class="spacer"></span>
-            <button class="btn" type="button" @click="testSavedMacro(selectedDefinition.macroId)">
-              {{ t("测试动作") }}
+            <button
+              class="btn"
+              type="button"
+              :disabled="testRunning"
+              data-testid="detail-test-button"
+              @click="testSavedMacro(selectedDefinition)"
+            >
+              <span v-if="testRunning" class="spinner" aria-hidden="true"></span>
+              {{ testRunning ? t("测试中…") : t("测试动作") }}
+            </button>
+            <button v-if="testRunning" class="btn" type="button" @click="cancelTest">
+              {{ t("取消") }}
             </button>
             <button class="btn primary" type="button" @click="startEdit(selectedDefinition)">
               {{ t("编辑") }}
             </button>
           </div>
+          <p
+            v-if="savedTestMeta(selectedDefinition)"
+            class="test-meta"
+            data-testid="saved-test-meta"
+          >
+            {{ savedTestMeta(selectedDefinition) }}
+          </p>
+          <div
+            v-if="definitionHasUnauthorizedScript(selectedDefinition)"
+            class="script-guide"
+            data-testid="script-guide-detail"
+          >
+            <p class="script-guide-title">
+              <span aria-hidden="true">ⓘ</span> {{ t("测试前需先授权脚本") }}
+            </p>
+            <p class="script-guide-line">{{ t("1. 点「编辑」，选中脚本步骤。") }}</p>
+            <p class="script-guide-line">{{ t("2. 确认「启用本机脚本」已开启，点「授权此脚本」。") }}</p>
+            <p class="script-guide-line">{{ t("3. 确认出现「已授权当前内容」，保存后点「测试动作」。") }}</p>
+          </div>
           <ol class="step-list">
             <li v-for="step in selectedDefinition.steps" :key="step.stepId" class="step-item">
               <span class="step-number">{{ selectedDefinition.steps.indexOf(step) + 1 }}</span>
-              <span class="step-text">
+              <div class="step-text">
                 <span class="step-title">{{ tr(macroActionLabel(step.action)) }}</span>
                 <span class="step-summary">{{ macroStepSummary(step) }}</span>
-              </span>
-              <span v-if="stepReportFor(step.stepId)" class="step-outcome">
-                {{ tr(macroStepOutcomeLabel(stepReportFor(step.stepId)!.outcome)) }}
+                <MacroScriptResultDisclosure
+                  v-if="
+                    showScriptResult(step, savedScriptRecords(selectedDefinition, step.stepId))
+                  "
+                  :action="step.action"
+                  :records="savedScriptRecords(selectedDefinition, step.stepId)"
+                  :report="savedReportFor(selectedDefinition)"
+                  :expanded="
+                    isScriptResultExpanded(saveScriptScopeKey(selectedDefinition), step.stepId)
+                  "
+                  @toggle="toggleScriptResult(saveScriptScopeKey(selectedDefinition), step.stepId)"
+                />
+              </div>
+              <span v-if="savedStepReport(selectedDefinition, step.stepId)" class="step-outcome">
+                {{ tr(macroStepOutcomeLabel(savedStepReport(selectedDefinition, step.stepId)!.outcome)) }}
               </span>
             </li>
           </ol>
@@ -1432,6 +1868,24 @@ watch(
             <button class="btn danger" type="button" @click="toggleDelete(selectedDefinition.macroId)">
               {{ t("删除") }}
             </button>
+          </div>
+          <div
+            class="loop-summary"
+            :class="{ on: repeatCountOf(selectedDefinition) > 1 }"
+            data-testid="loop-summary"
+          >
+            <span class="loop-summary-title">{{ t("循环执行") }}</span>
+            <span class="loop-summary-state">
+              {{ t(repeatCountOf(selectedDefinition) > 1 ? "已开启" : "未开启") }}
+            </span>
+            <span class="spacer"></span>
+            <span class="loop-summary-value">
+              {{
+                repeatCountOf(selectedDefinition) > 1
+                  ? t("重复 {count} 遍", { count: repeatCountOf(selectedDefinition) })
+                  : t("执行 1 遍")
+              }}
+            </span>
           </div>
           <section class="references">
             <h3 class="references-title">{{ t("使用位置") }}</h3>
@@ -1521,11 +1975,20 @@ watch(
             <span class="line"></span>
             <button
               class="step-pill"
+              :class="{ active: editorStep === 'loop' }"
+              type="button"
+              @click="goToStep('loop')"
+            >
+              <span class="dot">3</span>{{ t("循环执行") }}
+            </button>
+            <span class="line"></span>
+            <button
+              class="step-pill"
               :class="{ active: editorStep === 'review' }"
               type="button"
               @click="goToStep('review')"
             >
-              <span class="dot">3</span>{{ t("测试与保存") }}
+              <span class="dot">4</span>{{ t("测试与保存") }}
             </button>
           </div>
         </header>
@@ -1560,6 +2023,35 @@ watch(
                   ✓
                 </span>
               </button>
+            </div>
+            <div class="script-gate">
+              <label class="script-gate-toggle">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  class="loop-switch"
+                  data-testid="scripts-enabled-toggle"
+                  :checked="scriptsEnabled"
+                  @change="toggleScriptsEnabled(($event.target as HTMLInputElement).checked, $event)"
+                />
+                <span>{{ t("启用本机脚本") }}</span>
+              </label>
+              <div class="action-grid">
+                <button
+                  v-for="action in SCRIPT_ACTION_ORDER"
+                  :key="action"
+                  class="action-card"
+                  :class="{ selected: draft.steps[0]?.action === action }"
+                  type="button"
+                  :disabled="!scriptsEnabled"
+                  @click="addStep(action)"
+                >
+                  <span>{{ tr(macroActionLabel(action)) }}</span>
+                  <span v-if="draft.steps[0]?.action === action" class="action-check" aria-hidden="true">
+                    ✓
+                  </span>
+                </button>
+              </div>
             </div>
             <p v-if="draft.steps.length > 0" class="field-hint">
               {{ t("已添加：") }}<strong>{{ tr(macroActionLabel(draft.steps[0].action)) }}</strong> ·
@@ -1625,6 +2117,31 @@ watch(
                   {{ tr(macroActionLabel(action)) }}
                 </button>
               </div>
+              <div class="script-gate">
+                <label class="script-gate-toggle">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    class="loop-switch"
+                    data-testid="scripts-enabled-toggle"
+                    :checked="scriptsEnabled"
+                    @change="toggleScriptsEnabled(($event.target as HTMLInputElement).checked, $event)"
+                  />
+                  <span>{{ t("启用本机脚本") }}</span>
+                </label>
+                <div class="action-grid">
+                  <button
+                    v-for="action in SCRIPT_ACTION_ORDER"
+                    :key="action"
+                    class="action-card"
+                    type="button"
+                    :disabled="!scriptsEnabled"
+                    @click="addStep(action)"
+                  >
+                    {{ tr(macroActionLabel(action)) }}
+                  </button>
+                </div>
+              </div>
             </div>
           </aside>
 
@@ -1638,9 +2155,15 @@ watch(
                   <button
                     class="btn"
                     type="button"
+                    :disabled="testRunning || !canTestSelectedStep"
+                    data-testid="step-test-button"
                     @click="runStepTest(draft.steps[selectedStepIndex].stepId)"
                   >
-                    {{ t("测试这步") }}
+                    <span v-if="testRunning" class="spinner" aria-hidden="true"></span>
+                    {{ testRunning ? t("测试中…") : t("测试这步") }}
+                  </button>
+                  <button v-if="testRunning" class="btn" type="button" @click="cancelTest">
+                    {{ t("取消") }}
                   </button>
                   <button
                     class="btn danger"
@@ -1650,10 +2173,148 @@ watch(
                     {{ t("删除") }}
                   </button>
                 </header>
+                <div
+                  v-if="
+                    stepEditorStepReport(draft, draft.steps[selectedStepIndex].stepId) ||
+                    stepEditorTestMeta(draft, draft.steps[selectedStepIndex].stepId)
+                  "
+                  class="step-test-row"
+                  data-testid="step-test-row"
+                >
+                  <span
+                    v-if="stepEditorStepReport(draft, draft.steps[selectedStepIndex].stepId)"
+                    class="step-outcome"
+                  >
+                    {{ tr(macroStepOutcomeLabel(stepEditorStepReport(draft, draft.steps[selectedStepIndex].stepId)!.outcome)) }}
+                  </span>
+                  <span
+                    v-if="stepEditorTestMeta(draft, draft.steps[selectedStepIndex].stepId)"
+                    class="test-meta"
+                  >
+                    {{ stepEditorTestMeta(draft, draft.steps[selectedStepIndex].stepId) }}
+                  </span>
+                </div>
+                <div
+                  v-if="
+                    showScriptResult(
+                      draft.steps[selectedStepIndex],
+                      stepEditorScriptRecords(draft, draft.steps[selectedStepIndex].stepId),
+                    )
+                  "
+                  class="step-script-result"
+                >
+                  <MacroScriptResultDisclosure
+                    :action="draft.steps[selectedStepIndex].action"
+                    :records="stepEditorScriptRecords(draft, draft.steps[selectedStepIndex].stepId)"
+                    :report="stepEditorReport(draft, draft.steps[selectedStepIndex].stepId)"
+                    :expanded="
+                      isScriptResultExpanded(
+                        stepEditorScriptScopeKey(draft, draft.steps[selectedStepIndex].stepId),
+                        draft.steps[selectedStepIndex].stepId,
+                      )
+                    "
+                    @toggle="
+                      toggleScriptResult(
+                        stepEditorScriptScopeKey(draft, draft.steps[selectedStepIndex].stepId),
+                        draft.steps[selectedStepIndex].stepId,
+                      )
+                    "
+                  />
+                </div>
+
+                <!-- 本机脚本（PowerShell / 批处理） -->
+                <div
+                  v-if="isMacroScriptAction(draft.steps[selectedStepIndex].action)"
+                  class="step-card-body"
+                >
+                  <div v-if="draft.steps[selectedStepIndex].action === 'run_powershell_script'" class="field">
+                    <span class="field-label">{{ t("解释器") }}</span>
+                    <div class="segmented">
+                      <button
+                        v-for="option in macroPowerShellInterpreterOptions"
+                        :key="option.value"
+                        type="button"
+                        :class="{
+                          on:
+                            (draft.steps[selectedStepIndex].parameters.scriptInterpreter ??
+                              'powershell') === option.value,
+                        }"
+                        @click="
+                          updateSelectedStep((step) => {
+                            step.parameters.scriptInterpreter = option.value;
+                          })
+                        "
+                      >
+                        {{ option.label }}
+                      </button>
+                    </div>
+                  </div>
+                  <span class="field-hint">
+                    {{ t("脚本以你的用户权限运行。授权前请确认下方全部内容。") }}
+                  </span>
+                  <textarea
+                    class="text-input script-source-input"
+                    data-testid="script-source-input"
+                    spellcheck="false"
+                    rows="8"
+                    :value="draft.steps[selectedStepIndex].parameters.scriptSource ?? ''"
+                    @input="
+                      updateSelectedStep((step) => {
+                        step.parameters.scriptSource = (
+                          $event.target as HTMLTextAreaElement
+                        ).value;
+                      })
+                    "
+                  ></textarea>
+                  <div class="btn-row script-action-row">
+                    <button
+                      class="btn"
+                      type="button"
+                      data-testid="script-read-file"
+                      @click="readScriptFileIntoStep"
+                    >
+                      {{ t("读取脚本文件") }}
+                    </button>
+                    <span
+                      v-if="stepScriptAuthorized(draft.steps[selectedStepIndex])"
+                      class="script-authorized"
+                      data-testid="script-authorized"
+                    >
+                      ✓ {{ t("已授权当前内容") }}
+                    </span>
+                    <button
+                      v-else
+                      class="btn"
+                      type="button"
+                      data-testid="script-authorize"
+                      :disabled="
+                        !scriptsEnabled ||
+                        !draft.steps[selectedStepIndex].parameters.scriptSource
+                      "
+                      @click="authorizeSelectedScript"
+                    >
+                      {{ t("授权此脚本") }}
+                    </button>
+                  </div>
+                  <div
+                    v-if="stepScriptUnauthorized(draft.steps[selectedStepIndex])"
+                    class="script-guide"
+                    data-testid="script-guide-editor"
+                  >
+                    <p class="script-guide-title">
+                      <span aria-hidden="true">ⓘ</span> {{ t("测试前需先授权脚本") }}
+                    </p>
+                    <p class="script-guide-line">{{ t("1. 确认「启用本机脚本」已开启。") }}</p>
+                    <p class="script-guide-line">
+                      {{ t("2. 点「授权此脚本」，确认出现「已授权当前内容」。") }}
+                    </p>
+                    <p class="script-guide-line">{{ t("3. 再点「测试这步」。") }}</p>
+                  </div>
+                </div>
 
                 <!-- 打开应用 -->
                 <div
-                  v-if="draft.steps[selectedStepIndex].action === 'open_application'"
+                  v-else-if="draft.steps[selectedStepIndex].action === 'open_application'"
                   class="step-card-body"
                 >
                   <div class="field">
@@ -1970,7 +2631,69 @@ watch(
           </section>
         </div>
 
-        <!-- ③ 测试与保存 -->
+        <!-- ③ 循环执行 -->
+        <div v-else-if="editorStep === 'loop'" class="wizard-body loop-body">
+          <div class="loop-panel">
+            <div class="name-banner">{{ draft.name || t("未命名") }}</div>
+            <h3 class="loop-title">{{ t("循环执行") }}</h3>
+            <div class="loop-card">
+              <label class="loop-toggle">
+                <span class="loop-toggle-text">
+                  <span class="loop-toggle-title">{{ t("循环执行") }}</span>
+                  <span class="field-hint">{{ t("关闭时，按顺序执行 1 遍。开启后可重复执行多遍。") }}</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  class="loop-switch"
+                  data-testid="loop-toggle"
+                  :checked="repeatCountOf(draft) > 1"
+                  @change="setLoopEnabled(($event.target as HTMLInputElement).checked)"
+                />
+              </label>
+              <div class="loop-divider"></div>
+              <template v-if="repeatCountOf(draft) > 1">
+                <div class="loop-stepper-row">
+                  <span class="loop-count-label">{{ t("重复次数") }}</span>
+                  <span class="spacer"></span>
+                  <button
+                    class="btn loop-step-button"
+                    type="button"
+                    data-testid="loop-decrease"
+                    :disabled="repeatCountOf(draft) <= MIN_REPEAT_COUNT"
+                    :aria-label="t('减少重复次数')"
+                    @click="adjustRepeatCount(-1)"
+                  >
+                    −
+                  </button>
+                  <span class="loop-count-value" data-testid="loop-count">{{ repeatCountOf(draft) }}</span>
+                  <button
+                    class="btn loop-step-button"
+                    type="button"
+                    data-testid="loop-increase"
+                    :disabled="repeatCountOf(draft) >= MAX_REPEAT_COUNT"
+                    :aria-label="t('增加重复次数')"
+                    @click="adjustRepeatCount(1)"
+                  >
+                    ＋
+                  </button>
+                  <span class="loop-unit">{{ t("遍") }}</span>
+                </div>
+                <p class="field-hint">
+                  {{
+                    t("可设置 2–99 遍。全部 {count} 个步骤将按顺序重复执行 {repeat} 遍。", {
+                      count: draft.steps.length,
+                      repeat: repeatCountOf(draft),
+                    })
+                  }}
+                </p>
+              </template>
+              <p v-else class="field-hint">{{ t("当前：执行 1 遍。这是默认设置。") }}</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- ④ 测试与保存 -->
         <div v-else class="wizard-body review-body">
           <div class="review-summary">
             <div>
@@ -1980,18 +2703,70 @@ watch(
               </p>
             </div>
             <span class="spacer"></span>
-            <button v-if="testRunning" class="btn" type="button" @click="cancelTest">{{ t("取消") }}</button>
-            <button v-else class="btn primary" type="button" @click="runDraftTest">{{"▶ "}}{{ t("测试动作") }}</button>
+            <button
+              class="btn primary"
+              type="button"
+              :disabled="testRunning"
+              data-testid="draft-test-button"
+              @click="runDraftTest"
+            >
+              <span v-if="testRunning" class="spinner" aria-hidden="true"></span>
+              {{ testRunning ? t("测试中…") : "▶ " + t("测试动作") }}
+            </button>
+            <button v-if="testRunning" class="btn" type="button" @click="cancelTest">
+              {{ t("取消") }}
+            </button>
           </div>
+          <div
+            class="loop-summary"
+            :class="{ on: repeatCountOf(draft) > 1 }"
+            data-testid="loop-summary"
+          >
+            <span class="loop-summary-title">{{ t("循环执行") }}</span>
+            <span class="loop-summary-state">
+              {{ t(repeatCountOf(draft) > 1 ? "已开启" : "未开启") }}
+            </span>
+            <span class="spacer"></span>
+            <span class="loop-summary-value">
+              {{
+                repeatCountOf(draft) > 1
+                  ? t("重复 {count} 遍", { count: repeatCountOf(draft) })
+                  : t("执行 1 遍")
+              }}
+            </span>
+          </div>
+          <div
+            v-if="definitionHasUnauthorizedScript(draft)"
+            class="script-guide"
+            data-testid="script-guide-review"
+          >
+            <p class="script-guide-title">
+              <span aria-hidden="true">ⓘ</span> {{ t("测试前需先授权脚本") }}
+            </p>
+            <p class="script-guide-line">{{ t("1. 点「上一步」，选中脚本步骤。") }}</p>
+            <p class="script-guide-line">{{ t("2. 确认「启用本机脚本」已开启，点「授权此脚本」。") }}</p>
+            <p class="script-guide-line">{{ t("3. 确认出现「已授权当前内容」，再点「测试动作」。") }}</p>
+          </div>
+          <p v-if="draftTestMeta(draft)" class="test-meta" data-testid="draft-test-meta">
+            {{ draftTestMeta(draft) }}
+          </p>
           <ol class="step-list">
             <li v-for="(step, index) in draft.steps" :key="step.stepId" class="step-item">
               <span class="step-number">{{ index + 1 }}</span>
-              <span class="step-text">
+              <div class="step-text">
                 <span class="step-title">{{ tr(macroActionLabel(step.action)) }}</span>
                 <span class="step-summary">{{ macroStepSummary(step) }}</span>
-              </span>
-              <span v-if="stepReportFor(step.stepId)" class="step-outcome">
-                {{ tr(macroStepOutcomeLabel(stepReportFor(step.stepId)!.outcome)) }}
+                <MacroScriptResultDisclosure
+                  v-if="showScriptResult(step, draftScriptRecords(draft, step.stepId))"
+                  :action="step.action"
+                  :records="draftScriptRecords(draft, step.stepId)"
+                  :report="draftReportFor(draft)"
+                  :expanded="isScriptResultExpanded(draftScriptScopeKey(draft), step.stepId)"
+                  @toggle="toggleScriptResult(draftScriptScopeKey(draft), step.stepId)"
+                />
+              </div>
+              <span v-if="draftStepReport(draft, step.stepId)" class="step-outcome">
+                {{ tr(macroStepOutcomeLabel(draftStepReport(draft, step.stepId)!.outcome)) }}
               </span>
               <span v-else class="step-outcome muted">{{ t("未测试") }}</span>
             </li>
@@ -2013,23 +2788,15 @@ watch(
         <footer class="wizard-foot">
           <button class="btn" type="button" @click="cancelEditing">{{ t("取消编辑") }}</button>
           <span class="spacer"></span>
-          <button
-            v-if="editorStep !== 'basic'"
-            class="btn"
-            type="button"
-            @click="goToStep(editorStep === 'review' ? 'steps' : 'basic')"
-          >
+          <button v-if="editorStep !== 'basic'" class="btn" type="button" @click="goPrevious">
             {{ t("上一步") }}
           </button>
           <button
             v-if="editorStep !== 'review'"
             class="btn primary"
             type="button"
-            :disabled="
-              (editorStep === 'basic' && (!draft.name.trim() || draft.steps.length === 0)) ||
-              (editorStep === 'steps' && firstUnconfiguredStep !== null)
-            "
-            @click="goToStep(editorStep === 'basic' ? 'steps' : 'review')"
+            :disabled="nextStepDisabled"
+            @click="goNext"
           >
             {{ t("下一步") }}
           </button>
@@ -2753,5 +3520,255 @@ watch(
 }
 .macros-inline-status[data-kind="error"] {
   color: var(--error-text);
+}
+
+/* ===== 循环执行（对齐 Mac loopSettings / loopSummaryRow）===== */
+.loop-body {
+  flex-direction: column;
+  padding: 20px 0;
+  overflow-y: auto;
+}
+.loop-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 640px;
+}
+.loop-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.loop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--card);
+}
+.loop-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+}
+.loop-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.loop-toggle-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.loop-switch {
+  flex: none;
+  width: 38px;
+  height: 22px;
+  appearance: none;
+  -webkit-appearance: none;
+  border-radius: 99px;
+  background: var(--track);
+  border: 1px solid var(--border-strong);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.loop-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform 0.15s ease;
+}
+.loop-switch:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.loop-switch:checked::after {
+  transform: translateX(16px);
+}
+.loop-divider {
+  height: 1px;
+  background: var(--border);
+}
+.loop-stepper-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.loop-count-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.loop-step-button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+}
+.loop-count-value {
+  min-width: 28px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.loop-unit {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.loop-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 13px;
+}
+.loop-summary.on {
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+}
+.loop-summary-title {
+  font-weight: 600;
+}
+.loop-summary-state {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  color: var(--text-secondary);
+  background: var(--track);
+}
+.loop-summary.on .loop-summary-state {
+  color: var(--accent-text);
+  background: var(--accent-surface-strong);
+}
+.loop-summary-value {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.loop-summary.on .loop-summary-value {
+  color: var(--accent-text);
+}
+.detail-pane .loop-summary {
+  margin-top: 18px;
+}
+
+/* ===== 测试反馈（对齐 Mac 运行中 / 最近测试）===== */
+.spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: macros-spin 0.8s linear infinite;
+}
+@keyframes macros-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.test-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.detail-pane .test-meta {
+  margin: 0 0 10px;
+}
+.step-test-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+/* ===== 本机脚本步骤（启用开关 / 编辑器 / 授权指引）===== */
+.script-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.script-gate-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.script-gate .action-card:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.script-source-input {
+  min-height: 140px;
+  max-height: 260px;
+  resize: vertical;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.script-action-row {
+  flex-wrap: wrap;
+}
+.script-authorized {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--success-text);
+}
+.script-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--warning-surface-soft);
+  border: 1px solid var(--warning-surface);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.script-guide-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.script-guide-line {
+  margin: 0;
+  line-height: 1.5;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.step-script-result {
+  padding: 0 16px 10px;
 }
 </style>

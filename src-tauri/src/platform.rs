@@ -179,6 +179,14 @@ pub trait PlatformRuntime: Debug + Send + Sync {
             report: None,
         }
     }
+    /// 本机脚本授权存储（None = 当前平台不支持本机脚本）。
+    fn script_authorization_store(&self) -> Option<Arc<sayall_core::ScriptAuthorization>> {
+        None
+    }
+    /// 绑定本机脚本授权文件路径并读取现有内容（启动时调用一次）。
+    fn bind_script_authorization_path(&self, _path: std::path::PathBuf) {}
+    /// 取消当前全部组合动作/脚本运行（关闭「启用本机脚本」时调用）。
+    fn cancel_all_macros(&self) {}
     fn button_mapping_snapshot(&self) -> sayall_windows::button_mapping::ButtonMappingSnapshot;
     fn subscribe_button_edges(&self, callback: sayall_windows::button_mapping::ButtonEdgeCallback);
     fn subscribe_button_gestures(
@@ -488,6 +496,18 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn macro_run_status(&self, macro_id: &str) -> sayall_windows::macro_runtime::MacroRunStatus {
         WindowsPlatform::macro_runtime(self).run_status(macro_id)
+    }
+
+    fn script_authorization_store(&self) -> Option<Arc<sayall_core::ScriptAuthorization>> {
+        Some(WindowsPlatform::script_authorization(self))
+    }
+
+    fn bind_script_authorization_path(&self, path: std::path::PathBuf) {
+        WindowsPlatform::script_authorization(self).bind_path(path);
+    }
+
+    fn cancel_all_macros(&self) {
+        WindowsPlatform::macro_runtime(self).cancel_all();
     }
 
     fn button_mapping_snapshot(&self) -> sayall_windows::button_mapping::ButtonMappingSnapshot {

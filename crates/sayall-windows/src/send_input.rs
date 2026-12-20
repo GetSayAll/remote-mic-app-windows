@@ -4428,6 +4428,7 @@ mod tests {
                 name: "被删的动作".to_owned(),
                 summary: None,
                 steps: vec![step(MacroAction::OpenUrl, None)],
+                repeat_count: 1,
             },
             MacroDefinition {
                 schema_version: MACRO_SCHEMA_VERSION.to_owned(),
@@ -4436,6 +4437,7 @@ mod tests {
                 name: "父动作".to_owned(),
                 summary: None,
                 steps: vec![step(MacroAction::RunMacro, Some("macro.delete1"))],
+                repeat_count: 1,
             },
         ];
         let mut mappings = ButtonMappings::default();

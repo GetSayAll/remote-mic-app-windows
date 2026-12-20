@@ -1060,6 +1060,11 @@ impl SettingsStore {
         self.path.with_file_name("combined-actions.json")
     }
 
+    /// 本机脚本授权文件：与组合动作库同目录独立保存，绝不进入宏定义或导出。
+    pub fn script_authorization_path(&self) -> PathBuf {
+        self.path.with_file_name("script-authorization.json")
+    }
+
     fn voice_hold_hotkey_path(&self) -> PathBuf {
         self.path.with_file_name("voice-hold-hotkey.json")
     }
@@ -1560,6 +1565,7 @@ mod tests {
                         ..MacroParameters::default()
                     },
                 }],
+                repeat_count: 1,
             }],
         };
         store.save_combined_actions(document.clone()).unwrap();
@@ -1624,6 +1630,7 @@ mod tests {
                     ..MacroParameters::default()
                 },
             }],
+            repeat_count: 1,
         };
         // 保存（从空库起步，正是现场路径）→ 文件里必须是当前版本。
         store
@@ -1687,6 +1694,7 @@ mod tests {
                     ..MacroParameters::default()
                 },
             }],
+            repeat_count: 1,
         };
         store
             .save_combined_actions(MacroLibraryDocument {
@@ -1754,6 +1762,7 @@ mod tests {
                     ..MacroParameters::default()
                 },
             }],
+            repeat_count: 1,
         };
         let library = sayall_core::MacroLibraryDocument {
             format_version: MACRO_LIBRARY_FORMAT_VERSION,
