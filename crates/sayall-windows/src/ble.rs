@@ -4300,6 +4300,8 @@ fn handle_control(
             }
             if let Err(error) = pipeline.complete_drain(generation) {
                 lock(state).last_error = Some(error.to_string());
+                crate::ime_switch::finish_voice_session_now(*active_ime_epoch);
+                *active_ime_epoch = 0;
                 return;
             }
             let duration_ms = voice_stream_started_at

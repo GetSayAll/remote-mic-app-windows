@@ -5501,6 +5501,7 @@ fn shutdown_platform_for_exit(app: &tauri::AppHandle) {
         return;
     }
     let started = std::time::Instant::now();
+    sayall_windows::ime_switch::finish_active_voice_session();
     // 按键宿主随退出收尾关闭（幂等；宿主自身 EOF 兜底同样保证不驻留）。
     sayall_windows::key_host::shutdown_global();
     // 会员组件收尾（2026-10-15）：私有实现在这里释放网络与凭据刷新任务，

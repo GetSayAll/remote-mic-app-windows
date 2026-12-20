@@ -515,6 +515,8 @@ pub fn release(
     if let Some(mut tap) = session.typeless.take() {
         let generation = session.audio_generation.take();
         finish_typeless(send_input, audio, &mut tap, session.session_id, generation);
+        crate::ime_switch::finish_voice_session(session.ime_epoch);
+        session.ime_epoch = 0;
         return;
     }
     match session.held.take() {
@@ -556,6 +558,8 @@ pub fn interrupt(
         let _ = audio.interrupt_session();
         session.audio_generation = None;
         abort_typeless(send_input, &mut tap, session.session_id);
+        crate::ime_switch::finish_voice_session_now(session.ime_epoch);
+        session.ime_epoch = 0;
         return;
     }
     match session.held.take() {
