@@ -1172,25 +1172,6 @@ const selectedVoiceInputMethodName = computed(() =>
     ? autoSwitchTargetName.value
     : t("语音输入法"),
 );
-const autoSwitchHintTargetName = computed(() => {
-  if (autoSwitchTargetName.value) return autoSwitchTargetName.value;
-  if (!autoSwitchTargetId.value) return t("语音输入法");
-  return t("所选语音输入法");
-});
-const autoSwitchHintSegments = computed(() => {
-  const placeholderName = "\u0000name\u0000";
-  const rendered = t("{name}按住说话快捷键需要与已设置的语音快捷键一致，且不能被其他应用使用", {
-    name: placeholderName,
-  });
-  return rendered
-    .split(/(\u0000name\u0000)/)
-    .filter((part) => part !== "")
-    .map((part) =>
-      part === placeholderName
-        ? { text: autoSwitchHintTargetName.value, bold: true }
-        : { text: part, bold: false },
-    );
-});
 const autoSwitchNeedsAttention = computed(
   () =>
     autoSwitchEnabled.value &&
@@ -1994,12 +1975,6 @@ onUnmounted(() => {
               <span>{{ autoSwitchStatusText }}</span>
             </p>
             <p v-if="autoSwitchMessage" class="error-text">{{ autoSwitchMessage }}</p>
-            <p class="voice-ime-shortcut-hint">
-              <template v-for="(segment, index) in autoSwitchHintSegments" :key="index">
-                <strong v-if="segment.bold">{{ segment.text }}</strong>
-                <template v-else>{{ segment.text }}</template>
-              </template>
-            </p>
           </div>
           </div>
           <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
@@ -3524,7 +3499,6 @@ onUnmounted(() => {
 .voice-step3-grid .voice-ime-auto-row { min-height: 26px; margin-top: 0; font-size: 12px; }
 .voice-step3-grid .voice-ime-target-button { height: 28px; font-size: 12px; }
 .voice-step3-grid .voice-ime-auto-restore { font-size: 12px; }
-.voice-step3-grid .voice-ime-shortcut-hint { margin: 0; font-size: 11.5px; line-height: 1.4; }
 .voice-hotkey-message { margin: 6px 0 0; }
 .voice-step-tool-setup .step-body { gap: 12px; }
 .voice-step-tool-setup .voice-instruction-section { gap: 4px; }

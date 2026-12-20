@@ -1,5 +1,11 @@
 # TODO
 
+## 自动切换输入法卡片提示精简（2026-12-21）
+
+- [x] 按用户截图反馈删除自动切换输入法卡片底部提示文字「<名称>按住说话快捷键需要与已设置的语音快捷键一致，且不能被其他应用使用」（模板/计算属性/测试/文档同步）；「语音输入结束后恢复原输入法」确认默认开启（`AutoSwitchConfig::default`、`AppSettings::default`、前端默认与旧配置缺失字段回落均为 true，既有测试覆盖）。
+- [x] 自动化 `passed`：`pnpm test` 963 passed、`vue-tsc --noEmit`、`pnpm build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 均通过。
+- [ ] `deferred`：重新出包安装后在安装版确认页面与默认勾选状态。
+
 ## 语音输入页截图反馈调整 + 快捷键录入让位输入法（2026-12-21）
 
 - [x] 界面反馈：测试输入框去掉「测试一下」标题并上移；第 1 步只显示三个工具名称（无副标题/说明，说明移入 title），安装/运行状态与官网入口移至第 2 步状态卡、第 4 步不再显示；删除切换工具/目标时的快捷键占用提示（横幅 + 状态/日志逻辑）；Vokie/Typeless 固定「右 Alt」标签移到第 3 步标题右侧同一行并合并说明；压缩四步间距与行高，1066×768 预览一屏显示全部默认步骤。

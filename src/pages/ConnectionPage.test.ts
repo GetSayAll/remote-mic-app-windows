@@ -736,9 +736,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").element.checked).toBe(
       true,
     );
-    const hint = wrapper.find(".voice-ime-shortcut-hint");
-    expect(hint.findAll("strong").map((node) => node.text())).toEqual(["语音输入法"]);
-    expect(hint.text()).toContain("需要与已设置的语音快捷键一致");
+    expect(wrapper.find(".voice-ime-shortcut-hint").exists()).toBe(false);
 
     // 关闭后目标锁定且恢复选项隐藏；再次开启仍不自动挑选目标。
     await toggle.setValue(false);
@@ -793,7 +791,7 @@ describe("VB-CABLE first-launch guidance", () => {
       "3.输入法设置：在输入法设置里打开「全局快捷键」或「全局唤起语音」",
       "4.「豆包输入法」保持按住说话",
     ]);
-    expect(wrapper.findAll(".voice-ime-shortcut-hint strong")[0].text()).toBe("豆包输入法");
+    expect(wrapper.find(".voice-ime-shortcut-hint").exists()).toBe(false);
 
     await wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").setValue(false);
     await flushPromises();
@@ -824,10 +822,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-ime-attention").text()).toContain(
       "所选输入法当前不可用，请重新选择",
     );
-    expect(wrapper.findAll(".voice-ime-shortcut-hint strong")[0].text()).toBe(
-      "所选语音输入法",
-    );
-    expect(wrapper.find(".voice-ime-shortcut-hint").text()).not.toContain("语音输入设置");
+    expect(wrapper.find(".voice-ime-shortcut-hint").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -2699,7 +2694,7 @@ describe("connection page interface language", () => {
     expect(voicePage.find(".voice-ime-target-button").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-attention").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-auto-restore").text()).not.toMatch(han);
-    expect(voicePage.find(".voice-ime-shortcut-hint").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-shortcut-hint").exists()).toBe(false);
     for (const item of voicePage.findAll(".voice-tip-row")) {
       expect(item.text()).not.toMatch(han);
     }
