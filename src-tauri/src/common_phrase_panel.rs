@@ -80,6 +80,12 @@ pub fn is_available() -> bool {
     host().is_some()
 }
 
+/// 只读可用性查询（无副作用；`common_phrase_panel_snapshot` 会消费一次性失败提示）。
+#[tauri::command]
+pub fn common_phrase_panel_available() -> bool {
+    is_available()
+}
+
 /// 面板窗口是否「真正」可见（Win32 状态；tao 的可见性缓存可能滞后）。
 fn window_truly_visible(window: &WebviewWindow) -> bool {
     use windows::Win32::Foundation::HWND;
@@ -124,8 +130,56 @@ fn panel_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         }
     })
     .build()?;
-    apply_no_activate(window.hwnd().map(|handle| handle.0 as isize).ok());
+    let hwnd = window.hwnd().map(|handle| handle.0 as isize).ok();
+    apply_no_activate(hwnd);
+    apply_panel_transparency(hwnd);
     Ok(window)
+}
+
+/// 重设浮层窗口的 DWM 透明（blur-behind 空区域）。
+///
+/// tao 只在创建窗口时设置一次；系统睡眠/唤醒等导致 DWM 状态重置后该标志会丢失，
+/// 面板再次打开时页面透明区会变成不透明黑底（圆角与半透明消失）。
+/// 因此在创建后与每次 show 后都显式重设，确保任何打开路径都恢复透明。
+fn apply_panel_transparency(hwnd: Option<isize>) {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmEnableBlurBehindWindow, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
+    };
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
+
+    let Some(raw) = hwnd else {
+        sayall_windows::gatt_note(
+            "COMMON_PHRASES PANEL phase=transparency result=failed reason=hwnd_unavailable"
+                .to_owned(),
+        );
+        return;
+    };
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    let region = unsafe { CreateRectRgn(0, 0, -1, -1) };
+    if region.is_invalid() {
+        sayall_windows::gatt_note(
+            "COMMON_PHRASES PANEL phase=transparency result=failed reason=region_unavailable"
+                .to_owned(),
+        );
+        return;
+    }
+    let blur = DWM_BLURBEHIND {
+        dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+        fEnable: BOOL::from(true),
+        hRgnBlur: region,
+        fTransitionOnMaximized: BOOL::from(false),
+    };
+    let result = unsafe { DwmEnableBlurBehindWindow(hwnd, &blur) };
+    unsafe {
+        let _ = DeleteObject(region.into());
+    }
+    if let Err(error) = result {
+        sayall_windows::gatt_note(format!(
+            "COMMON_PHRASES PANEL phase=transparency result=failed reason=dwm_enable_failed detail={error}"
+        ));
+    }
 }
 
 /// 追加「绝不激活」扩展样式。拿不到窗口句柄时只记录，不影响功能。
@@ -190,6 +244,7 @@ impl PhrasePanelWindow for AppPanelWindow {
             // 面板平时是挂起的（加载完成即挂起/每次隐藏后挂起），先恢复再显示。
             crate::webview_memory::resume(window.as_ref(), "panel", "panel_shown", true);
             let _ = window.show();
+            apply_panel_transparency(window.hwnd().map(|handle| handle.0 as isize).ok());
             let _ = window.emit(PANEL_REFRESH_EVENT, ());
             // 真机判据：面板显示与鼠标点选都不得抢走前台焦点（前后进程号应一致，
             // 且都不是本应用）。点击面板后的读数另行从日志观察。
@@ -366,4 +421,26 @@ fn parse_button(button: &str) -> Option<RemoteButton> {
         "down" => RemoteButton::Down,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// 回归守卫：面板透明必须同时覆盖创建后与每次 show 后，并保留所需 windows 特性。
+    #[test]
+    fn panel_transparency_is_reapplied_on_show_and_create() {
+        let source = include_str!("common_phrase_panel.rs").replace("\r\n", "\n");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production section missing");
+        assert!(production.contains("apply_panel_transparency(hwnd);"));
+        let after_show = production
+            .split_once("let _ = window.show();")
+            .expect("panel show call missing")
+            .1;
+        assert!(after_show
+            .trim_start()
+            .starts_with("apply_panel_transparency("));
+        assert!(include_str!("../Cargo.toml").contains("\"Win32_Graphics_Dwm\""));
+    }
 }
