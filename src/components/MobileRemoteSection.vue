@@ -53,6 +53,33 @@ const startingWeb = ref(false);
 const now = ref(Math.floor(Date.now() / 1000));
 let startingTimer: ReturnType<typeof setTimeout> | undefined;
 
+const WEB_AUTO_RETRY_LIMIT = 3;
+const WEB_RENEW_LEAD_SECONDS = 15;
+const WEB_AUTO_RETRY_DELAY_MS = 1500;
+const TRANSIENT_WEB_FAILURES = new Set([
+  "network_unavailable",
+  "transport_failed",
+  "invalid_response",
+]);
+const webAutoRetries = ref(0);
+const webAutoRecovering = ref(false);
+const webAutoRecoveryAllowed = ref(true);
+let webAutoRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearWebAutoRetryTimer(): void {
+  if (webAutoRetryTimer !== undefined) {
+    clearTimeout(webAutoRetryTimer);
+    webAutoRetryTimer = undefined;
+  }
+}
+
+function resetWebAutoRecovery(): void {
+  clearWebAutoRetryTimer();
+  webAutoRetries.value = 0;
+  webAutoRecovering.value = false;
+  webAutoRecoveryAllowed.value = true;
+}
+
 function clearStartingTimer(): void {
   if (startingTimer) {
     clearTimeout(startingTimer);
@@ -86,11 +113,13 @@ let clock: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
   clock = setInterval(() => {
     now.value = Math.floor(Date.now() / 1000);
+    syncWebAutoRecovery();
   }, 1000);
 });
 onUnmounted(() => {
   if (clock) clearInterval(clock);
   clearStartingTimer();
+  clearWebAutoRetryTimer();
   stopFastPoll();
 });
 
@@ -100,6 +129,109 @@ const ios = computed<NearbyRemoteSnapshot>(() => local.value?.ios ?? emptyIos())
 const web = computed<WebRemoteSnapshot>(() => local.value?.web ?? emptyWeb());
 const approval = computed(() => local.value?.approval ?? null);
 const trustedCount = computed(() => local.value?.trustedDeviceCount ?? 0);
+
+function webFailureIsTransient(code: string | null | undefined): boolean {
+  return typeof code === "string" && TRANSIENT_WEB_FAILURES.has(code);
+}
+
+function webNeedsAutoRecovery(): boolean {
+  if (
+    !webAutoRecoveryAllowed.value ||
+    !showWebDialog.value ||
+    !visible.value ||
+    gated.value
+  ) {
+    return false;
+  }
+  if (web.value.state === "expired") return true;
+  if (web.value.state === "failed") {
+    return webFailureIsTransient(web.value.failureCode);
+  }
+  if (web.value.state === "waiting_for_scan") {
+    return (
+      web.value.expiresAt !== null &&
+      web.value.expiresAt - now.value <= WEB_RENEW_LEAD_SECONDS
+    );
+  }
+  return web.value.state === "idle" && webAutoRecovering.value;
+}
+
+function scheduleWebAutoRecovery(): boolean {
+  if (
+    webAutoRetries.value >= WEB_AUTO_RETRY_LIMIT ||
+    !webNeedsAutoRecovery()
+  ) {
+    return false;
+  }
+  if (webAutoRetryTimer !== undefined) return true;
+  webAutoRecovering.value = true;
+  const delay =
+    web.value.state === "waiting_for_scan" ? 0 : WEB_AUTO_RETRY_DELAY_MS;
+  webAutoRetryTimer = setTimeout(() => {
+    webAutoRetryTimer = undefined;
+    if (
+      webAutoRetries.value >= WEB_AUTO_RETRY_LIMIT ||
+      !webNeedsAutoRecovery()
+    ) {
+      webAutoRecovering.value = false;
+      return;
+    }
+    if (busy.value || startingWeb.value) return;
+    webAutoRetries.value += 1;
+    void startWeb({ auto: true });
+  }, delay);
+  return true;
+}
+
+function syncWebAutoRecovery(): void {
+  if (!showWebDialog.value || !visible.value || gated.value) {
+    clearWebAutoRetryTimer();
+    webAutoRecovering.value = false;
+    return;
+  }
+  if (webAutoRetries.value >= WEB_AUTO_RETRY_LIMIT) {
+    clearWebAutoRetryTimer();
+    webAutoRecovering.value = false;
+    return;
+  }
+  if (startingWeb.value || busy.value) return;
+  if (!webNeedsAutoRecovery()) {
+    clearWebAutoRetryTimer();
+    webAutoRecovering.value = false;
+    return;
+  }
+  scheduleWebAutoRecovery();
+}
+
+watch(
+  () => [web.value.state, web.value.expiresAt, web.value.failureCode] as const,
+  ([state]) => {
+    if (state === "waiting_for_approval" || state === "connected") {
+      resetWebAutoRecovery();
+      webAutoRecoveryAllowed.value = false;
+    } else if (
+      state === "rejected" ||
+      state === "sign_in_required" ||
+      state === "plus_required" ||
+      state === "unavailable"
+    ) {
+      resetWebAutoRecovery();
+    } else if (state === "waiting_for_scan") {
+      clearWebAutoRetryTimer();
+      webAutoRecovering.value = false;
+    }
+    syncWebAutoRecovery();
+  },
+  { immediate: true },
+);
+
+watch(showWebDialog, (open) => {
+  if (open) {
+    syncWebAutoRecovery();
+  } else {
+    resetWebAutoRecovery();
+  }
+});
 
 const iosStatus = computed(() => {
   if (gated.value) return t("尚未开启");
@@ -149,7 +281,7 @@ const iosAction = computed(() => {
 
 const webStatus = computed(() => {
   if (!local.value || local.value.availability !== "available") return t("尚未开放");
-  if (startingWeb.value && web.value.state === "idle") {
+  if (startingWeb.value || webAutoRecovering.value) {
     return t("正在创建手机遥控会话");
   }
   switch (web.value.state) {
@@ -176,6 +308,7 @@ const webStatus = computed(() => {
 
 const webTone = computed(() => {
   if (gated.value) return "";
+  if (startingWeb.value || webAutoRecovering.value) return "";
   switch (web.value.state) {
     case "connected":
       return "success";
@@ -190,10 +323,10 @@ const webTone = computed(() => {
 });
 
 const webAction = computed(() => {
-  if (startingWeb.value && web.value.state === "idle") return t("正在创建…");
   if (web.value.state === "connected") {
     return webDisconnecting.value ? t("正在断开…") : t("断开连接");
   }
+  if (startingWeb.value || webAutoRecovering.value) return t("正在创建…");
   if (
     web.value.state === "waiting_for_scan" ||
     web.value.state === "waiting_for_approval"
@@ -209,7 +342,13 @@ const webDialogState = computed<MiniProgramDialogState>(() => {
   if (!local.value || local.value.availability !== "available") return "unavailable";
   if (local.value.membership === "sign_in_required") return "signInRequired";
   if (local.value.membership === "plus_required") return "plusRequired";
-  if (startingWeb.value && web.value.state === "idle") return "connecting";
+  if (
+    (startingWeb.value || webAutoRecovering.value) &&
+    web.value.state !== "connected" &&
+    web.value.state !== "waiting_for_approval"
+  ) {
+    return "connecting";
+  }
   switch (web.value.state) {
     case "sign_in_required":
       return "signInRequired";
@@ -340,14 +479,21 @@ async function onIosAction(): Promise<void> {
   }
 }
 
-async function startWeb(): Promise<void> {
+async function startWeb(options: { auto?: boolean } = {}): Promise<void> {
   if (busy.value || startingWeb.value) return;
+  clearWebAutoRetryTimer();
+  if (!options.auto) {
+    webAutoRetries.value = 0;
+    webAutoRecovering.value = false;
+    webAutoRecoveryAllowed.value = true;
+  }
   startingWeb.value = true;
   clearStartingTimer();
   startingTimer = setTimeout(() => {
     startingWeb.value = false;
     startingTimer = undefined;
     if (web.value.state === "idle") {
+      webAutoRecovering.value = false;
       actionError.value = t("操作没有完成，请稍后重试");
     }
     // 建会话在网络劣化时会重试并随后拉取小程序码，耗时可能超过 30 秒；45 秒只做兜底。
@@ -356,13 +502,33 @@ async function startWeb(): Promise<void> {
   actionError.value = "";
   try {
     applySnapshot(await startPhoneRemoteWeb());
+    if (web.value.state !== "idle") {
+      startingWeb.value = false;
+      clearStartingTimer();
+    }
   } catch (error) {
     startingWeb.value = false;
     clearStartingTimer();
+    if (showWebDialog.value && webAutoRetries.value < WEB_AUTO_RETRY_LIMIT) {
+      webAutoRecovering.value = true;
+      if (scheduleWebAutoRecovery()) return;
+    }
+    webAutoRecovering.value = false;
     fail(error);
   } finally {
     busy.value = "";
+    syncWebAutoRecovery();
   }
+}
+
+async function onManualRetryWeb(): Promise<void> {
+  resetWebAutoRecovery();
+  await startWeb();
+}
+
+function closeWebDialog(): void {
+  showWebDialog.value = false;
+  resetWebAutoRecovery();
 }
 
 async function onWebAction(): Promise<void> {
@@ -460,6 +626,7 @@ async function onCancelWaiting(): Promise<void> {
 
 async function onDisconnectWeb(): Promise<void> {
   if (busy.value) return;
+  resetWebAutoRecovery();
   webDisconnecting.value = true;
   busy.value = "disconnect";
   actionError.value = "";
@@ -596,7 +763,7 @@ async function onOpenMobileDownloadPage(): Promise<void> {
           class="secondary-button mobile-action"
           :class="{ 'crown-action': gated, danger: web.state === 'connected' }"
           type="button"
-          :disabled="busy !== '' || startingWeb"
+          :disabled="busy !== '' || startingWeb || webAutoRecovering"
           @click="onWebAction"
         >
           <CrownIcon v-if="gated" class="crown-icon" />
@@ -668,8 +835,8 @@ async function onOpenMobileDownloadPage(): Promise<void> {
       :busy="dialogBusy"
       :message="actionError"
       :failure-code="web.failureCode ?? null"
-      @close="showWebDialog = false"
-      @start="startWeb"
+      @close="closeWebDialog"
+      @start="onManualRetryWeb"
       @disconnect="onDisconnectWeb"
       @open-membership="emit('navigate', 'membership')"
     />
