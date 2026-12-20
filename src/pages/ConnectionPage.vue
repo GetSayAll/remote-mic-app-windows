@@ -117,7 +117,7 @@ const emptyAudio = (): AudioSnapshot => ({
  */
 function actionErrorText(scope: string, error: unknown): string {
   console.error(`[connection] ${scope}`, error);
-  return t("操作没有完成，请稍后重试。");
+  return t("操作没有完成，请稍后重试");
 }
 
 const connection = ref<ConnectionSnapshot>(emptyConnection());
