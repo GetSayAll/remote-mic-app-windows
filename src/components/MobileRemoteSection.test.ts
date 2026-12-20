@@ -723,6 +723,81 @@ describe("MobileRemoteSection", () => {
     }
   });
 
+  it("does not auto-recover a transient failure after the phone is approved", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-20T00:00:00Z"));
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const waiting = snapshot({
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: nowSeconds + 300,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,WAIT",
+        },
+      });
+      const connected = snapshot({
+        web: {
+          state: "connected",
+          expiresAt: nowSeconds + 7200,
+          deviceName: "微信小程序",
+          miniProgramCode: null,
+        },
+      });
+      const failed = snapshot({
+        web: {
+          state: "failed",
+          expiresAt: null,
+          deviceName: null,
+          miniProgramCode: null,
+          failureCode: "transport_failed",
+        },
+      });
+      const wrapper = mount(MobileRemoteSection, { props: { snapshot: waiting } });
+      await wrapper.findAll(".mobile-action")[1].trigger("click");
+      await flushPromises();
+      await wrapper.setProps({ snapshot: connected });
+      await flushPromises();
+      await wrapper.setProps({ snapshot: failed });
+      await flushPromises();
+
+      await vi.advanceTimersByTimeAsync(5000);
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+      expect(wrapper.text()).toContain("手机遥控连接失败");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows an unknown task failure without automatic retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const failed = snapshot({
+        web: {
+          state: "failed",
+          expiresAt: null,
+          deviceName: null,
+          miniProgramCode: null,
+          failureCode: "phone_remote_task_failed",
+        },
+      });
+      mocks.startPhoneRemoteWeb.mockResolvedValue(failed);
+      const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+      await wrapper.findAll(".mobile-action")[1].trigger("click");
+      await flushPromises();
+
+      await vi.advanceTimersByTimeAsync(5000);
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+      expect(wrapper.text()).toContain("手机遥控连接失败");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("resets the automatic retry budget on manual retry", async () => {
     vi.useFakeTimers();
     try {
@@ -772,9 +847,9 @@ describe("MobileRemoteSection", () => {
       await flushPromises();
       expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
 
-      await vi.advanceTimersByTimeAsync(20_100);
+      await vi.advanceTimersByTimeAsync(45_100);
       await flushPromises();
-      expect(wrapper.text()).toContain("操作没有完成，请稍后重试。");
+      expect(wrapper.text()).toContain("操作没有完成，请稍后重试");
 
       await vi.advanceTimersByTimeAsync(10_000);
       await flushPromises();

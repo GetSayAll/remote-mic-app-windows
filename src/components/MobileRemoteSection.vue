@@ -60,11 +60,10 @@ const TRANSIENT_WEB_FAILURES = new Set([
   "network_unavailable",
   "transport_failed",
   "invalid_response",
-  "phone_remote_task_failed",
-  "task_failed",
 ]);
 const webAutoRetries = ref(0);
 const webAutoRecovering = ref(false);
+const webAutoRecoveryAllowed = ref(true);
 let webAutoRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
 function clearWebAutoRetryTimer(): void {
@@ -78,6 +77,7 @@ function resetWebAutoRecovery(): void {
   clearWebAutoRetryTimer();
   webAutoRetries.value = 0;
   webAutoRecovering.value = false;
+  webAutoRecoveryAllowed.value = true;
 }
 
 function clearStartingTimer(): void {
@@ -131,11 +131,18 @@ const approval = computed(() => local.value?.approval ?? null);
 const trustedCount = computed(() => local.value?.trustedDeviceCount ?? 0);
 
 function webFailureIsTransient(code: string | null | undefined): boolean {
-  return !code || TRANSIENT_WEB_FAILURES.has(code);
+  return typeof code === "string" && TRANSIENT_WEB_FAILURES.has(code);
 }
 
 function webNeedsAutoRecovery(): boolean {
-  if (!showWebDialog.value || !visible.value || gated.value) return false;
+  if (
+    !webAutoRecoveryAllowed.value ||
+    !showWebDialog.value ||
+    !visible.value ||
+    gated.value
+  ) {
+    return false;
+  }
   if (web.value.state === "expired") return true;
   if (web.value.state === "failed") {
     return webFailureIsTransient(web.value.failureCode);
@@ -199,9 +206,10 @@ function syncWebAutoRecovery(): void {
 watch(
   () => [web.value.state, web.value.expiresAt, web.value.failureCode] as const,
   ([state]) => {
-    if (
-      state === "waiting_for_approval" ||
-      state === "connected" ||
+    if (state === "waiting_for_approval" || state === "connected") {
+      resetWebAutoRecovery();
+      webAutoRecoveryAllowed.value = false;
+    } else if (
       state === "rejected" ||
       state === "sign_in_required" ||
       state === "plus_required" ||
@@ -214,6 +222,7 @@ watch(
     }
     syncWebAutoRecovery();
   },
+  { immediate: true },
 );
 
 watch(showWebDialog, (open) => {
@@ -476,6 +485,7 @@ async function startWeb(options: { auto?: boolean } = {}): Promise<void> {
   if (!options.auto) {
     webAutoRetries.value = 0;
     webAutoRecovering.value = false;
+    webAutoRecoveryAllowed.value = true;
   }
   startingWeb.value = true;
   clearStartingTimer();
