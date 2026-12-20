@@ -1228,6 +1228,23 @@ const visibleShortcutGroups = computed(() => {
   }
   return [];
 });
+/**
+ * 动作选择芯片的展示项（对齐 Mac #1426）：左侧动作名、右侧固定快捷键提示。
+ * 提示与读屏名称都在这里一次算好；不显示提示的预设读屏名称退回动作名。
+ */
+const shortcutPresetGroups = computed(() =>
+  visibleShortcutGroups.value.map((group) => ({
+    label: group.label,
+    items: group.items.map((preset) => {
+      const shortcutHint = shortcutPresetShortcutHint(preset);
+      return {
+        preset,
+        shortcutHint,
+        ariaLabel: shortcutHint ? `${preset.label} · ${shortcutHint}` : undefined,
+      };
+    }),
+  })),
+);
 const showCustomShortcutSection = computed(
   () => activeActionFilter.value === "all" || activeActionFilter.value === "customActions",
 );
@@ -3075,27 +3092,28 @@ onUnmounted(() => {
         >
           {{ t("这个动作来自更新版本：当前版本保留它但不执行。选择下面的任意动作后，再选一次才会替换它；如需使用原动作，请升级无线麦。") }}
         </p>
-        <section v-for="group in visibleShortcutGroups" :key="group.label" class="action-section">
+        <section v-for="group in shortcutPresetGroups" :key="group.label" class="action-section">
           <h4 class="action-section-title">{{ group.label }}</h4>
           <div class="preset-grid">
             <!-- 动作名在左、固定快捷键提示在右（对齐 Mac #1426：键名动作、
                  回车及其组合、方向键、退格、显示桌面、切换应用与没有固定
                  快捷键的动作不显示提示）；点击后仍写入同一按键组合。 -->
             <button
-              v-for="preset in group.items"
-              :key="preset.label"
+              v-for="entry in group.items"
+              :key="entry.preset.label"
               class="chip preset-chip"
-              :class="{ selected: isActivePresetItem(preset) }"
+              :class="{ selected: isActivePresetItem(entry.preset) }"
               type="button"
-              :title="shortcutPresetHint(preset)"
-              @click="applyPresetItem(preset)"
+              :title="shortcutPresetHint(entry.preset)"
+              :aria-label="entry.ariaLabel"
+              @click="applyPresetItem(entry.preset)"
             >
-              <span class="preset-chip-label">{{ preset.label }}</span>
+              <span class="preset-chip-label">{{ entry.preset.label }}</span>
               <span
-                v-if="shortcutPresetShortcutHint(preset)"
+                v-if="entry.shortcutHint"
                 class="preset-chip-hint"
                 aria-hidden="true"
-              >{{ shortcutPresetShortcutHint(preset) }}</span>
+              >{{ entry.shortcutHint }}</span>
             </button>
           </div>
         </section>

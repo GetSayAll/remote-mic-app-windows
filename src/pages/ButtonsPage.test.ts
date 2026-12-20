@@ -2464,6 +2464,7 @@ describe("buttons mapping page", () => {
     expect(chipByLabel("复制").find(".preset-chip-hint").text()).toBe("Ctrl + C");
     expect(chipByLabel("复制").find(".preset-chip-hint").attributes("aria-hidden")).toBe("true");
     expect(chipByLabel("复制").attributes("title")).toBe("复制");
+    expect(chipByLabel("复制").attributes("aria-label")).toBe("复制 · Ctrl + C");
     expect(chipByLabel("关闭当前窗口").find(".preset-chip-hint").text()).toBe("Alt + F4");
     expect(chipByLabel("关闭当前窗口").attributes("title")).toBe("关闭当前窗口");
     expect(chipByLabel("截图").find(".preset-chip-hint").text()).toBe("Win + Shift + S");
@@ -2484,7 +2485,9 @@ describe("buttons mapping page", () => {
       expect(chipByLabel(label).find(".preset-chip-hint").exists(), label).toBe(false);
     }
     expect(chipByLabel("Esc").text()).toBe("Esc");
+    expect(chipByLabel("Esc").attributes("aria-label")).toBeUndefined();
     expect(chipByLabel("退格").text()).toBe("退格");
+    expect(chipByLabel("退格").attributes("aria-label")).toBeUndefined();
     expect(chipByLabel("显示桌面").text()).toBe("显示桌面");
     expect(chipByLabel("切换应用").attributes("title")).toBe(
       "切换应用：用左、右键选择，按“确定”确认，返回取消",
