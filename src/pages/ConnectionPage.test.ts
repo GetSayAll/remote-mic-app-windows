@@ -670,7 +670,8 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(voicePage.find(".voice-input-subtitle").text()).toBe(
       "开口即文字：按住说，松开停，让表达快一步",
     );
-    expect(voicePage.find(".voice-test-card h2").text()).toBe("测试一下");
+    expect(voicePage.find(".voice-test-card h2").exists()).toBe(false);
+    expect(voicePage.find(".voice-test-card").text()).not.toContain("测试一下");
     const testInput = voicePage.find<HTMLInputElement>("input.voice-test-input");
     expect(testInput.exists()).toBe(true);
     expect(testInput.attributes("placeholder")).toContain("按住语音键说话会自动转成文字");
@@ -693,11 +694,16 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(
       voicePage.findAll(".setup-step .step-head-copy .col-subtitle").map((node) => node.text()),
     ).toEqual([
-      "选择要用的语音输入工具",
       "提前确认，避免快捷键冲突",
       "选择常用或自定义语音快捷键",
       "完成语音工具内设置",
     ]);
+    // 第 1 步只保留三个工具名称，不显示副标题和卡片说明。
+    const step1 = stepSection(voicePage, "tools");
+    expect(step1.find(".col-subtitle").exists()).toBe(false);
+    expect(step1.find(".tool-card small").exists()).toBe(false);
+    expect(step1.find(".tool-status-badge").exists()).toBe(false);
+    expect(step1.find(".tool-website-link").exists()).toBe(false);
     expect(connectionPage.find(".setup-card").exists()).toBe(false);
     expect(connectionPage.find(".tool-card").exists()).toBe(false);
     voicePage.unmount();
@@ -941,72 +947,7 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("切换快捷键提示：点名前一个工具、展开收起步骤、关闭后同组不再提示", async () => {
-    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
-    await flushPromises();
-
-    // 初次进入与点击当前已选工具都不显示提示。
-    expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
-    await wrapper.findAll(".tool-card")[0].trigger("click");
-    await flushPromises();
-    expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
-
-    // 语音输入工具 → Vokie：提示前一个工具的当前快捷键。
-    await wrapper.findAll(".tool-card")[1].trigger("click");
-    await flushPromises();
-    let hint = wrapper.find(".voice-switch-hint");
-    expect(hint.exists()).toBe(true);
-    expect(hint.text()).toContain("先取消之前工具的 左 Ctrl + 左 Win 快捷键");
-    expect(hint.findAll("button").some((button) => button.text() === "打开 Vokie")).toBe(false);
-    await hint
-      .findAll("button")
-      .find((button) => button.text() === "查看步骤")!
-      .trigger("click");
-    expect(hint.text()).toContain("打开之前使用的语音输入工具。");
-    expect(hint.text()).toContain("取消绑定到 左 Ctrl + 左 Win 的语音快捷键。");
-    expect(hint.text()).toContain("收起步骤");
-    expect(hint.text()).not.toContain("我已关闭");
-
-    // Vokie → Typeless：点名 Vokie 的右 Alt，已安装时提供打开 Vokie。
-    await wrapper.findAll(".tool-card")[2].trigger("click");
-    await flushPromises();
-    hint = wrapper.find(".voice-switch-hint");
-    expect(hint.text()).toContain("先关闭 Vokie 的 右 Alt 快捷键");
-    expect(hint.text()).toContain("如果 Vokie 仍用 右 Alt 触发语音，请先关闭或改掉它。");
-    const openVokie = hint
-      .findAll("button")
-      .find((button) => button.text() === "打开 Vokie")!;
-    expect(openVokie).toBeDefined();
-    await openVokie.trigger("click");
-    await flushPromises();
-    expect(mocks.launchVokie).toHaveBeenCalledTimes(1);
-    expect(wrapper.find(".voice-switch-hint").exists()).toBe(true);
-    await hint
-      .findAll("button")
-      .find((button) => button.text() === "查看步骤")!
-      .trigger("click");
-    expect(hint.text()).toContain("打开 Vokie，进入它的设置。");
-    expect(hint.text()).toContain("收起步骤");
-    expect(hint.text()).not.toContain("我已关闭");
-
-    // 关闭后在当前页面会话内记住该切换对。
-    await hint.find(".voice-switch-hint-close").trigger("click");
-    expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
-    await wrapper.findAll(".tool-card")[1].trigger("click");
-    await flushPromises();
-    expect(wrapper.find(".voice-switch-hint").text()).toContain("先关闭 Typeless 的 右 Alt 快捷键");
-    await wrapper.findAll(".tool-card")[2].trigger("click");
-    await flushPromises();
-    expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
-
-    // 另一组切换对仍正常显示新提示（Typeless → 语音输入工具）。
-    await wrapper.findAll(".tool-card")[0].trigger("click");
-    await flushPromises();
-    expect(wrapper.find(".voice-switch-hint").text()).toContain("先关闭 Typeless 的 右 Alt 快捷键");
-    wrapper.unmount();
-  });
-
-  it("自动切换目标提示：改选目标点名前一个输入法，关闭后同组不再提示", async () => {
+  it("切换工具与输入法目标不再弹出快捷键占用提示", async () => {
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
       enabled: true,
       targetId: "ime-wechat",
@@ -1015,56 +956,21 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
 
-    await wrapper.find(".voice-ime-target-button").trigger("click");
-    await flushPromises();
-    await wrapper.findAll(".voice-ime-option")[1].trigger("click");
-    await flushPromises();
-    let hint = wrapper.find(".voice-switch-hint");
-    expect(hint.exists()).toBe(true);
-    expect(hint.text()).toContain("先关闭「微信输入法」的 左 Ctrl + 左 Win 快捷键");
-    expect(hint.text()).toContain(
-      "如果「微信输入法」仍用 左 Ctrl + 左 Win 触发语音，请先关闭或改掉它。",
-    );
-    expect(hint.findAll("button").some((button) => button.text().includes("打开"))).toBe(false);
-    await hint
-      .findAll("button")
-      .find((button) => button.text() === "查看步骤")!
-      .trigger("click");
-    expect(hint.text()).toContain("打开「微信输入法」对应的语音工具设置。");
-    expect(hint.text()).toContain("取消绑定到 左 Ctrl + 左 Win 的语音快捷键。");
-    await hint.find(".voice-switch-hint-close").trigger("click");
     expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
-
-    // 再改回微信输入法：豆包 → 微信是新的一组，仍显示并点名豆包。
-    await wrapper.find(".voice-ime-target-button").trigger("click");
-    await flushPromises();
-    await wrapper.findAll(".voice-ime-option")[0].trigger("click");
-    await flushPromises();
-    hint = wrapper.find(".voice-switch-hint");
-    expect(hint.text()).toContain("先关闭「豆包输入法」的 左 Ctrl + 左 Win 快捷键");
-
-    // 关闭自动切换立即收起目标提示并收起列表，且不记为已关闭。
-    await wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input").setValue(false);
+    await wrapper.findAll(".tool-card")[1].trigger("click");
     await flushPromises();
     expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
-    expect(wrapper.find(".voice-ime-list").exists()).toBe(false);
-    await wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input").setValue(true);
+    await wrapper.findAll(".tool-card")[2].trigger("click");
     await flushPromises();
     expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
-
-    // 微信 → 豆包那组已关闭过，不再提示；豆包 → 微信那组只是被收起，重新形成时仍提示。
+    await wrapper.findAll(".tool-card")[0].trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
     await wrapper.find(".voice-ime-target-button").trigger("click");
     await flushPromises();
     await wrapper.findAll(".voice-ime-option")[1].trigger("click");
     await flushPromises();
     expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
-    await wrapper.find(".voice-ime-target-button").trigger("click");
-    await flushPromises();
-    await wrapper.findAll(".voice-ime-option")[0].trigger("click");
-    await flushPromises();
-    hint = wrapper.find(".voice-switch-hint");
-    expect(hint.exists()).toBe(true);
-    expect(hint.text()).toContain("先关闭「豆包输入法」的 左 Ctrl + 左 Win 快捷键");
     wrapper.unmount();
   });
 
@@ -1108,11 +1014,14 @@ describe("VB-CABLE first-launch guidance", () => {
 
     const order = wrapper.findAll(".tool-card strong").map((node) => node.text());
     expect(order).toEqual(["语音输入工具", "Vokie", "Typeless"]);
-    expect(wrapper.findAll(".tool-card small").map((node) => node.text())).toEqual([
+    expect(wrapper.find(".tool-card small").exists()).toBe(false);
+    expect(wrapper.findAll(".tool-card").map((card) => card.attributes("title"))).toEqual([
       "按住发送；沿用当前语音键",
       "流式显示",
       "遥控器按住说话，移动端支持点按",
     ]);
+    expect(wrapper.find(".tool-card .tool-status-badge").exists()).toBe(false);
+    expect(wrapper.find(".tool-card .tool-website-link").exists()).toBe(false);
     expect(selectedToolCard(wrapper)).toBe("语音输入工具");
     // 2026-12-05：该名称已停用，连接页不再出现任何相关开关或文案。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
@@ -1140,7 +1049,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const typelessCard = wrapper
       .findAll(".tool-card")
       .find((card) => card.text().includes("Typeless"))!;
-    expect(typelessCard.text()).toContain("遥控器按住说话，移动端支持点按");
+    expect(typelessCard.attributes("title")).toContain("遥控器按住说话，移动端支持点按");
     await typelessCard.trigger("click");
     await flushPromises();
 
@@ -1162,23 +1071,25 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(tips.text()).not.toContain("当前快捷键");
 
     const shortcuts = stepSection(wrapper, "shortcuts");
-    expect(shortcuts.find(".voice-fixed-chip").text()).toBe("右 Alt");
-    expect(shortcuts.text()).toContain("此语音工具固定使用上面的快捷键。");
+    expect(shortcuts.find(".voice-fixed-shortcut-row .voice-fixed-chip").text()).toBe("右 Alt");
+    expect(shortcuts.text()).toContain("此语音工具固定使用上面的快捷键；自带输入法设置，无需自动切换。");
     expect(shortcuts.text()).toContain("遥控器按住说话时，会自动转换成两次点按。");
     expect(shortcuts.find(".voice-ime-auto-card").exists()).toBe(false);
 
-    // 选中的应用工具：工具卡右上角状态 + 官网入口，第 4 步顶部状态卡。
+    // 安装/运行状态与官网入口位于第 2 步，不再放在第 4 步。
+    expect(tips.find(".voice-tool-status-card").exists()).toBe(true);
+    expect(tips.find(".tool-website-link").text()).toBe("官网");
     const selectedCard = wrapper.find(".tool-card.selected");
-    expect(selectedCard.find(".tool-status-badge").text()).toBe("未打开");
-    expect(selectedCard.find(".tool-status-badge").classes()).toContain("danger");
-    expect(wrapper.find(".tool-website-link").text()).toBe("官网");
+    expect(selectedCard.find(".tool-status-badge").exists()).toBe(false);
     const setup = stepSection(wrapper, "tool-setup");
     expect(setup.find(".col-subtitle").text()).toBe("完成语音工具内设置");
-    const statusCard = setup.find(".voice-tool-status-card");
+    const statusCard = tips.find(".voice-tool-status-card");
     expect(statusCard.find(".tool-status-badge").text()).toBe("已安装");
     expect(statusCard.find(".voice-tool-open-button").text()).toBe("打开 Typeless");
     expect(statusCard.find(".voice-tool-open-button").classes()).toContain("warning");
     expect(statusCard.text()).toContain("需要时点「打开 Typeless」");
+    expect(setup.find(".voice-tool-status-card").exists()).toBe(false);
+    expect(setup.find(".tool-website-link").exists()).toBe(false);
     const lists = setup.findAll(".voice-numbered-steps");
     expect(lists).toHaveLength(2);
     expect(lists[0].findAll("li").map((item) => item.text())).toEqual([
@@ -1212,7 +1123,6 @@ describe("VB-CABLE first-launch guidance", () => {
         .find((card) => card.text().includes("Typeless"))!
         .trigger("click");
       await flushPromises();
-      expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("未打开");
       expect(wrapper.find(".voice-tool-status-card .tool-status-badge").text()).toBe("已安装");
 
       await wrapper.find(".voice-tool-open-button").trigger("click");
@@ -1223,7 +1133,7 @@ describe("VB-CABLE first-launch guidance", () => {
       mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
       await vi.advanceTimersByTimeAsync(1500);
       await flushPromises();
-      expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("已打开");
+      expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
       expect(wrapper.find(".voice-tool-status-card .tool-status-badge").text()).toBe("已打开");
       expect(wrapper.find(".voice-tool-open-button").classes()).not.toContain("warning");
       expect(wrapper.text()).not.toContain("Typeless 已在运行");
@@ -1244,9 +1154,10 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("请先安装「Typeless」");
-    expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("未安装");
-    expect(wrapper.find(".tool-card.selected .tool-status-badge").classes()).toContain("neutral");
+    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("未安装");
+    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').classes()).toContain("neutral");
     expect(wrapper.find(".tool-website-link").exists()).toBe(false);
+    expect(wrapper.find(".tool-card.selected .tool-status-badge").exists()).toBe(false);
     const statusCard = wrapper.find(".voice-tool-status-card");
     expect(statusCard.classes()).toContain("warn");
     expect(statusCard.text()).toContain("「Typeless」未安装");
@@ -1263,7 +1174,7 @@ describe("VB-CABLE first-launch guidance", () => {
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("Typeless 只支持点按触发");
-    expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("已打开");
+    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
     expect(wrapper.find(".tool-website-link").text()).toBe("官网");
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
     wrapper.unmount();
@@ -1411,15 +1322,16 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(tips.text()).toContain("Vokie 的语音快捷键要与第 3 步一致。");
     expect(tips.text()).toContain("在 Vokie 里把麦克风选为 CABLE Output。");
     const shortcuts = stepSection(wrapper, "shortcuts");
-    expect(shortcuts.find(".voice-fixed-chip").text()).toBe("右 Alt");
+    expect(shortcuts.find(".voice-fixed-shortcut-row .voice-fixed-chip").text()).toBe("右 Alt");
     expect(shortcuts.find(".voice-ime-auto-card").exists()).toBe(false);
     const setup = stepSection(wrapper, "tool-setup");
-    const statusCard = setup.find(".voice-tool-status-card");
+    const statusCard = tips.find(".voice-tool-status-card");
     expect(statusCard.find(".tool-status-badge").text()).toBe("已打开");
     expect(statusCard.find(".voice-tool-open-button").text()).toBe("打开 Vokie");
     expect(statusCard.find(".voice-tool-open-button").classes()).not.toContain("warning");
     expect(statusCard.text()).toContain("设置请在 Vokie 里打开");
-    expect(wrapper.find(".tool-website-link").text()).toBe("官网");
+    expect(tips.find(".tool-website-link").text()).toBe("官网");
+    expect(setup.find(".voice-tool-status-card").exists()).toBe(false);
     const lists = setup.findAll(".voice-numbered-steps");
     expect(lists).toHaveLength(2);
     expect(lists[0].findAll("li").map((item) => item.text())).toEqual([
@@ -1451,7 +1363,6 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
 
-    expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("未打开");
     expect(wrapper.find(".voice-tool-status-card .tool-status-badge").text()).toBe("已安装");
     const launchButton = wrapper.find(".voice-tool-open-button");
     expect(launchButton.text()).toBe("打开 Vokie");
@@ -1467,7 +1378,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
-    expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("已打开");
+    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
     expect(wrapper.find(".voice-tool-open-button").classes()).not.toContain("warning");
     wrapper.unmount();
   });
@@ -1486,7 +1397,7 @@ describe("VB-CABLE first-launch guidance", () => {
         .find((card) => card.text().includes("Vokie"))!
         .trigger("click");
       await flushPromises();
-      expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("未打开");
+      expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已安装");
 
       await wrapper.find(".voice-tool-open-button").trigger("click");
       await flushPromises();
@@ -1498,7 +1409,7 @@ describe("VB-CABLE first-launch guidance", () => {
       mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
       await vi.advanceTimersByTimeAsync(1500);
       await flushPromises();
-      expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("已打开");
+      expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
       expect(wrapper.text()).toContain("Vokie 已在运行");
       wrapper.unmount();
     } finally {
@@ -1645,7 +1556,8 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
 
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("请先安装「Vokie」");
-    expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("未安装");
+    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("未安装");
+    expect(wrapper.find(".tool-card.selected .tool-status-badge").exists()).toBe(false);
     expect(wrapper.find(".tool-website-link").exists()).toBe(false);
     const statusCard = wrapper.find(".voice-tool-status-card");
     expect(statusCard.classes()).toContain("warn");
@@ -1664,7 +1576,7 @@ describe("VB-CABLE first-launch guidance", () => {
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("「Vokie」按住说话即可");
-    expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("已打开");
+    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
     expect(wrapper.find(".tool-website-link").text()).toBe("官网");
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
     wrapper.unmount();
@@ -2804,7 +2716,7 @@ describe("connection page interface language", () => {
     await flushPromises();
 
     expect(voicePage.find(".voice-input-header h1").text()).toBe("语音输入");
-    expect(voicePage.find(".col-subtitle").text()).toBe("选择要用的语音输入工具");
+    expect(voicePage.find(".col-subtitle").text()).toBe("提前确认，避免快捷键冲突");
     expect(wrapper.find(".gain-label").text()).toBe("增益");
     wrapper.unmount();
     voicePage.unmount();

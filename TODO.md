@@ -1,5 +1,13 @@
 # TODO
 
+## 语音输入页截图反馈调整 + 快捷键录入让位输入法（2026-12-21）
+
+- [x] 界面反馈：测试输入框去掉「测试一下」标题并上移；第 1 步只显示三个工具名称（无副标题/说明，说明移入 title），安装/运行状态与官网入口移至第 2 步状态卡、第 4 步不再显示；删除切换工具/目标时的快捷键占用提示（横幅 + 状态/日志逻辑）；Vokie/Typeless 固定「右 Alt」标签移到第 3 步标题右侧同一行并合并说明；压缩四步间距与行高，1066×768 预览一屏显示全部默认步骤。
+- [x] 录入不全根因与修复：日志实证微信输入法（全局快捷键 左Alt+左Shift+L）先于本应用 LL 钩子安装，吞掉完成键 L，本应用只收到修饰键；恢复录入期「输入法让位」——`start_shortcut_capture` 在主线程把窗口输入区域临时切到非 IME 布局（`ActivateKeyboardLayout`，无候选时加载 en-US），`stop/finish/watchdog/启动失败` 统一恢复；探针验证切到 en-US 后 L 边沿到达钩子。
+- [x] 每次保存的自定义组合都写入常用快捷键区并持久化（已有 `voice-custom-shortcuts.json`，测试覆盖）；更新测试、英文词典与文档。
+- [x] 自动化 `passed`：`pnpm test` 64 文件 963 passed、`vue-tsc --noEmit` passed、`pnpm build` passed、`cargo fmt --all -- --check` passed、`cargo test --workspace` passed（sayall-windows 821、sayall-windows-app 244 等）、`cargo check -p sayall-windows-app --features runtime-simulation` passed；浏览器预览 1066×768 截图确认一屏显示。
+- [ ] `deferred`：重新出包安装后在安装版实测微信输入法同快捷键完整录入、保存后常用区保留/删除、布局一屏效果与 WebView 不重载。
+
 ## 语音输入页当前输入法实时刷新（2026-12-20）
 
 - [x] 根因：常驻 TSF 会话线程的 `GetActiveProfile` 收不到用户手动 Win+Space / 任务栏切换（线程 TSF 上下文停留在旧值）；新 STA 线程上的 TSF 管理器能读到真实当前输入法。修复：`list_input_methods`、自动切换的开始读取（previous）与恢复前的用户改选判断、切换/恢复确认统一优先用新 STA 线程读取，常驻会话仅作读取失败回落；前端当前输入法轮询间隔 1000ms→500ms。

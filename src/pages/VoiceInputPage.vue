@@ -99,23 +99,6 @@ const voiceTestText = ref("");
 const voiceTestInput = ref<HTMLInputElement | null>(null);
 
 type AppToolId = "vokie" | "typeless";
-type SwitchHintState =
-  | {
-      kind: "tool";
-      previousTool: VoiceInputTool;
-      currentTool: VoiceInputTool;
-      previousKey: string;
-    }
-  | {
-      kind: "target";
-      previousId: string;
-      currentId: string;
-      previousName: string;
-    };
-const switchHint = ref<SwitchHintState | null>(null);
-const switchHintExpanded = ref(false);
-const dismissedToolPairs = new Set<string>();
-const dismissedTargetPairs = new Set<string>();
 /**
  * Vokie 检测状态（2026-10-01 Andy 需求 + 快捷键冲突处理）：
  * - `installed === false`：Vokie 面板显示官网入口；
@@ -290,12 +273,6 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
     await cancelHotkeyEditor(t("已切换输入工具，已取消录入"));
   }
   const previous = voiceInputTool.value;
-  const previousKey =
-    previous === "other"
-      ? voiceHotkey.value
-        ? voiceHoldHotkeyLabel(voiceHotkey.value)
-        : t("语音键")
-      : t("右 Alt");
   savingVoiceInputTool.value = true;
   voiceHotkeyMessage.value = "";
   voiceInputTool.value = tool;
@@ -321,7 +298,6 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
     typelessDetectionError.value = false;
     if (tool !== "other") {
       imeListExpanded.value = false;
-      clearTargetSwitchHint();
     }
   }
   const keys = VOICE_TOOL_CHORDS[tool];
@@ -334,14 +310,6 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
     if (remembered) {
       await applyVoiceHotkey([...remembered]);
     }
-  }
-  if (previous && previous !== tool) {
-    presentSwitchHint({
-      kind: "tool",
-      previousTool: previous,
-      currentTool: tool,
-      previousKey,
-    });
   }
   if (tool === "other") {
     void refreshInputMethodListFromSystem("foreground");
@@ -664,7 +632,7 @@ const checkingVoiceTools = computed(
 
 const step3Subtitle = computed(() => {
   if (voiceInputTool.value === "vokie" || voiceInputTool.value === "typeless") {
-    return t("固定使用语音快捷键，无需修改");
+    return t("固定快捷键，无需修改");
   }
   return t("选择常用或自定义语音快捷键");
 });
@@ -1204,12 +1172,6 @@ const selectedVoiceInputMethodName = computed(() =>
     ? autoSwitchTargetName.value
     : t("语音输入法"),
 );
-const currentTriggerKeyLabel = computed(() => {
-  if (voiceInputTool.value === "vokie" || voiceInputTool.value === "typeless") {
-    return t("右 Alt");
-  }
-  return voiceHotkey.value ? voiceHoldHotkeyLabel(voiceHotkey.value) : t("语音键");
-});
 const autoSwitchHintTargetName = computed(() => {
   if (autoSwitchTargetName.value) return autoSwitchTargetName.value;
   if (!autoSwitchTargetId.value) return t("语音输入法");
@@ -1309,7 +1271,6 @@ async function onAutoSwitchToggle(event: Event): Promise<void> {
   autoSwitchEnabled.value = checked;
   if (!checked) {
     imeListExpanded.value = false;
-    clearTargetSwitchHint();
   }
   const saved = await persistAutoSwitchInputMethod(previous);
   if (!saved) return;
@@ -1335,21 +1296,10 @@ function toggleImeList(): void {
 
 async function selectAutoSwitchTarget(method: VoiceInputMethodOption): Promise<void> {
   if (voiceSessionLocked.value || autoSwitchBusy.value) return;
-  const previousId = autoSwitchTargetId.value;
-  const previousName = autoSwitchInputMethods.value.find(
-    (candidate) => candidate.id === previousId,
-  )?.name;
   const previous = autoSwitchSnapshot();
   autoSwitchTargetId.value = method.id;
   imeListExpanded.value = false;
-  const saved = await persistAutoSwitchInputMethod(previous);
-  if (!saved || !previousId || previousId === method.id) return;
-  presentSwitchHint({
-    kind: "target",
-    previousId,
-    currentId: method.id,
-    previousName: previousName || t("之前的输入法"),
-  });
+  await persistAutoSwitchInputMethod(previous);
 }
 
 function toolName(tool: VoiceInputTool): string {
@@ -1374,34 +1324,9 @@ function appToolRunning(tool: VoiceInputTool): boolean | null {
   return null;
 }
 
-function toolStatusLabel(tool: VoiceInputTool): string {
-  const installed = appToolInstalled(tool);
-  if (installed === false) return t("未安装");
-  if (installed === true) return appToolRunning(tool) ? t("已打开") : t("未打开");
-  return "";
-}
 
-function toolStatusTone(tool: VoiceInputTool): "neutral" | "danger" | "ok" {
-  const installed = appToolInstalled(tool);
-  if (installed === false) return "neutral";
-  return appToolRunning(tool) ? "ok" : "danger";
-}
 
-function showsToolStatusBadge(tool: VoiceInputTool): boolean {
-  return (
-    voiceInputTool.value === tool &&
-    isAppTool(tool) &&
-    appToolInstalled(tool) !== null
-  );
-}
 
-function showsWebsiteLink(tool: VoiceInputTool): boolean {
-  return (
-    voiceInputTool.value === tool &&
-    isAppTool(tool) &&
-    appToolInstalled(tool) === true
-  );
-}
 
 function openToolWebsite(tool: VoiceInputTool): void {
   if (tool === "vokie") void openVokiePage();
@@ -1527,141 +1452,6 @@ const useSteps = computed<string[]>(() => {
   return [t("按住语音键"), t("说一句话"), t("说完松开即可")];
 });
 
-type SwitchHintCopy = {
-  title: string;
-  text: string;
-  steps: string[];
-  openTool: AppToolId | null;
-};
-
-const activeSwitchHint = computed<SwitchHintCopy | null>(() => {
-  const hint = switchHint.value;
-  if (!hint) return null;
-  if (hint.kind === "tool") {
-    const key = hint.previousKey || currentTriggerKeyLabel.value;
-    if (hint.previousTool === "vokie") {
-      return {
-        title: t("先关闭 Vokie 的 {key} 快捷键", { key }),
-        text: t("如果 Vokie 仍用 {key} 触发语音，请先关闭或改掉它。", { key }),
-        steps: [
-          t("打开 Vokie，进入它的设置。"),
-          t("把语音快捷键改为未设置或不冲突的按键。"),
-        ],
-        openTool: "vokie",
-      };
-    }
-    if (hint.previousTool === "typeless") {
-      return {
-        title: t("先关闭 Typeless 的 {key} 快捷键", { key }),
-        text: t("如果 Typeless 仍用 {key} 触发语音，请先关闭或改掉它。", { key }),
-        steps: [
-          t("打开 Typeless，进入快捷键设置。"),
-          t("把语音快捷键改为未设置或不冲突的按键。"),
-        ],
-        openTool: "typeless",
-      };
-    }
-    return {
-      title: t("先取消之前工具的 {key} 快捷键", { key }),
-      text: t("如果你在之前使用的语音输入工具里绑定了 {key}，请先取消。", { key }),
-      steps: [
-        t("打开之前使用的语音输入工具。"),
-        t("取消绑定到 {key} 的语音快捷键。", { key }),
-      ],
-      openTool: null,
-    };
-  }
-  const name = hint.previousName;
-  const key = currentTriggerKeyLabel.value;
-  return {
-    title: t("先关闭「{name}」的 {key} 快捷键", { name, key }),
-    text: t("如果「{name}」仍用 {key} 触发语音，请先关闭或改掉它。", { name, key }),
-    steps: [
-      t("打开「{name}」对应的语音工具设置。", { name }),
-      t("取消绑定到 {key} 的语音快捷键。", { key }),
-    ],
-    openTool: null,
-  };
-});
-
-const switchHintOpenToolLabel = computed(() => {
-  const tool = activeSwitchHint.value?.openTool;
-  if (!tool) return "";
-  return tool === "vokie" ? t("打开 Vokie") : t("打开 Typeless");
-});
-const switchHintCanOpenTool = computed(() => {
-  const tool = activeSwitchHint.value?.openTool;
-  if (!tool) return false;
-  return appToolInstalled(tool) === true;
-});
-
-function logSwitchHint(
-  hint: SwitchHintState,
-  phase: "presented" | "suppressed" | "expanded" | "collapsed" | "dismissed",
-  reason?: "already_dismissed" | "close",
-): void {
-  reportVoiceInputEvent({
-    kind: "switch_hint",
-    phase,
-    subject: hint.kind === "tool" ? "tool" : "input_source",
-    ...(hint.kind === "tool"
-      ? { previousTool: hint.previousTool, currentTool: hint.currentTool }
-      : {}),
-    ...(reason ? { reason } : {}),
-  });
-}
-
-function switchHintDismissed(hint: SwitchHintState): boolean {
-  if (hint.kind === "tool") {
-    return dismissedToolPairs.has(`${hint.previousTool}>${hint.currentTool}`);
-  }
-  return dismissedTargetPairs.has(`${hint.previousId}>${hint.currentId}`);
-}
-
-function presentSwitchHint(hint: SwitchHintState): void {
-  if (switchHintDismissed(hint)) {
-    logSwitchHint(hint, "suppressed", "already_dismissed");
-    switchHint.value = null;
-    switchHintExpanded.value = false;
-    return;
-  }
-  switchHint.value = hint;
-  switchHintExpanded.value = false;
-  logSwitchHint(hint, "presented");
-}
-
-function toggleSwitchHintExpansion(): void {
-  const hint = switchHint.value;
-  if (!hint) return;
-  switchHintExpanded.value = !switchHintExpanded.value;
-  logSwitchHint(hint, switchHintExpanded.value ? "expanded" : "collapsed");
-}
-
-function dismissSwitchHint(): void {
-  const hint = switchHint.value;
-  if (!hint) return;
-  if (hint.kind === "tool") {
-    dismissedToolPairs.add(`${hint.previousTool}>${hint.currentTool}`);
-  } else {
-    dismissedTargetPairs.add(`${hint.previousId}>${hint.currentId}`);
-  }
-  switchHint.value = null;
-  switchHintExpanded.value = false;
-  logSwitchHint(hint, "dismissed", "close");
-}
-
-function clearTargetSwitchHint(): void {
-  if (switchHint.value?.kind !== "target") return;
-  switchHint.value = null;
-  switchHintExpanded.value = false;
-}
-
-function openSwitchHintTool(): void {
-  const tool = activeSwitchHint.value?.openTool;
-  if (tool === "vokie") void launchVokieApp();
-  else if (tool === "typeless") void launchTypelessApp();
-}
-
 const voiceAudioDegradedDismissed = ref(false);
 watch(
   () => props.runtime?.platform.connection.voiceAudioHealth,
@@ -1742,7 +1532,7 @@ onUnmounted(() => {
       <p class="voice-input-subtitle">{{ headerSubtitle }}</p>
     </header>
 
-    <section class="voice-test-card" aria-labelledby="voice-test-title">
+    <section class="voice-test-card" :aria-label="t('测试一下')">
       <div class="voice-test-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none">
           <path
@@ -1754,7 +1544,6 @@ onUnmounted(() => {
         </svg>
       </div>
       <div class="voice-test-body">
-        <h2 id="voice-test-title">{{ t("测试一下") }}</h2>
         <div class="voice-test-field">
           <input
             ref="voiceTestInput"
@@ -1811,7 +1600,6 @@ onUnmounted(() => {
           <span class="step-index">1</span>
           <div class="step-head-copy">
             <strong id="voiceStepToolsTitle">{{ t("选择语音输入工具") }}</strong>
-            <p class="col-subtitle">{{ t("选择要用的语音输入工具") }}</p>
           </div>
         </div>
         <div class="step-body">
@@ -1819,11 +1607,9 @@ onUnmounted(() => {
             <div v-for="card in TOOL_CARDS" :key="card.id" class="tool-card-shell">
               <button
                 class="tool-card"
-                :class="{
-                  selected: voiceInputTool === card.id,
-                  'has-website': showsWebsiteLink(card.id),
-                }"
+                :class="{ selected: voiceInputTool === card.id }"
                 type="button"
+                :title="t(card.note)"
                 :disabled="voiceSessionLocked || savingVoiceInputTool || savingVoiceHotkey"
                 :aria-pressed="voiceInputTool === card.id"
                 @click="selectVoiceInputTool(card.id)"
@@ -1831,23 +1617,7 @@ onUnmounted(() => {
                 <span class="radio" aria-hidden="true"></span>
                 <span class="tool-card-copy">
                   <strong>{{ t(card.name) }}</strong>
-                  <small>{{ t(card.note) }}</small>
                 </span>
-                <span
-                  v-if="showsToolStatusBadge(card.id)"
-                  class="tool-status-badge"
-                  :class="toolStatusTone(card.id)"
-                >
-                  {{ toolStatusLabel(card.id) }}
-                </span>
-              </button>
-              <button
-                v-if="showsWebsiteLink(card.id)"
-                class="tool-website-link"
-                type="button"
-                @click="openToolWebsite(card.id)"
-              >
-                {{ t("官网") }}
               </button>
             </div>
           </div>
@@ -1863,7 +1633,90 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="step-body">
-          <div v-if="voiceInputTool === 'typeless' && vokieRunning === true" class="info-callout warning callout-small">
+          <template v-if="selectedToolStatusCardVisible && selectedAppTool">
+            <div v-if="selectedToolInstalled === false" class="voice-tool-status-card warn">
+              <div class="voice-tool-status-head">
+                <span class="tool-status-badge neutral">{{ t("未安装") }}</span>
+              </div>
+              <strong class="voice-tool-status-title">
+                {{ t("「{tool}」未安装", { tool: toolName(selectedAppTool) }) }}
+              </strong>
+              <p>{{ t("安装后才能打开并使用「{tool}」", { tool: toolName(selectedAppTool) }) }}</p>
+              <p
+                v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
+                class="voice-tool-feedback"
+                :class="{
+                  'error-text':
+                    selectedAppTool === 'vokie' ? vokieCheckError : typelessCheckError,
+                }"
+              >
+                {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
+              </p>
+              <div class="button-row">
+                <button
+                  class="primary-button"
+                  type="button"
+                  :disabled="
+                    selectedAppTool === 'vokie' ? openingVokiePage : openingTypelessPage
+                  "
+                  @click="openToolWebsite(selectedAppTool)"
+                >
+                  {{ t("前往下载") }}
+                </button>
+              </div>
+            </div>
+            <div v-else class="voice-tool-status-card">
+              <div class="voice-tool-status-head">
+                <span class="tool-status-badge ok">
+                  {{ selectedToolRunning ? t("已打开") : t("已安装") }}
+                </span>
+                <div class="voice-tool-status-actions">
+                  <button
+                    class="tool-website-link"
+                    type="button"
+                    @click="openToolWebsite(selectedAppTool)"
+                  >
+                    {{ t("官网") }}
+                  </button>
+                  <button
+                    class="voice-tool-open-button"
+                  :class="{ warning: !selectedToolRunning }"
+                  type="button"
+                  :disabled="
+                    voiceSessionLocked ||
+                    (selectedAppTool === 'vokie' ? launchingVokie : launchingTypeless)
+                  "
+                    @click="selectedAppTool === 'vokie' ? launchVokieApp() : launchTypelessApp()"
+                  >
+                    {{
+                      selectedAppTool === "vokie"
+                        ? launchingVokie
+                          ? t("正在打开…")
+                          : t("打开 Vokie")
+                        : launchingTypeless
+                          ? t("正在打开…")
+                          : t("打开 Typeless")
+                    }}
+                  </button>
+                </div>
+              </div>
+              <p>{{ t("需要时点「打开 {tool}」", { tool: toolName(selectedAppTool) }) }}</p>
+              <p
+                v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
+                class="voice-tool-feedback"
+                :class="{
+                  'error-text':
+                    selectedAppTool === 'vokie' ? vokieCheckError : typelessCheckError,
+                }"
+              >
+                {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
+              </p>
+              <p v-if="selectedAppTool === 'vokie'" class="voice-tool-hint">
+                {{ t("设置请在 Vokie 里打开") }}
+              </p>
+            </div>
+          </template>
+          <div v-if="voiceInputTool === 'typeless' && vokieRunning === true" class="info-callout warning callout-small voice-tool-conflict">
               {{ t("Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。") }}
               <div class="button-row">
                 <template v-if="quitTarget === 'vokie'">
@@ -1911,69 +1764,6 @@ onUnmounted(() => {
                 {{ quitNotice }}
               </p>
             </div>
-          <section
-      v-if="activeSwitchHint"
-      class="voice-switch-hint"
-      :class="{ expanded: switchHintExpanded }"
-      role="status"
-    >
-      <div class="voice-switch-hint-head">
-        <span class="voice-switch-hint-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none">
-            <path
-              d="M4 8h13l-3-3M20 16H7l3 3"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </span>
-        <div class="voice-switch-hint-copy">
-          <strong>{{ activeSwitchHint.title }}</strong>
-          <span>{{ activeSwitchHint.text }}</span>
-        </div>
-        <div class="voice-switch-hint-actions">
-          <button
-            v-if="activeSwitchHint.openTool && switchHintCanOpenTool"
-            class="chip voice-switch-hint-button"
-            type="button"
-            @click="openSwitchHintTool"
-          >
-            {{ switchHintOpenToolLabel }}
-          </button>
-          <button
-            class="chip voice-switch-hint-button tinted"
-            type="button"
-            @click="toggleSwitchHintExpansion"
-          >
-            {{ switchHintExpanded ? t("收起步骤") : t("查看步骤") }}
-          </button>
-          <button
-            class="voice-switch-hint-close"
-            type="button"
-            :aria-label="t('关闭提示')"
-            :title="t('关闭提示')"
-            @click="dismissSwitchHint"
-          >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path
-                d="M4 4l8 8M12 4l-8 8"
-                stroke="currentColor"
-                stroke-width="1.6"
-                stroke-linecap="round"
-              />
-            </svg>
-          </button>
-        </div>
-      </div>
-      <ol v-if="switchHintExpanded" class="voice-switch-hint-steps">
-        <li v-for="(step, index) in activeSwitchHint.steps" :key="index">
-          <span class="voice-switch-step-num">{{ index + 1 }}</span>
-          <span>{{ step }}</span>
-        </li>
-      </ol>
-    </section>
           <div class="voice-other-tips voice-tips-panel">
             <div v-for="(tip, index) in step2Tips" :key="tip.title" class="voice-tip-row">
               <span class="voice-tip-dot" aria-hidden="true">{{ index + 1 }}</span>
@@ -1997,17 +1787,17 @@ onUnmounted(() => {
         </div>
         <div class="step-body">
           <div v-if="voiceInputTool === 'vokie' || voiceInputTool === 'typeless'" class="voice-shortcut-panel voice-fixed-shortcut-panel">
-            <strong class="voice-shortcut-panel-title">{{ t("语音快捷键") }}</strong>
-            <div class="chip-select voice-shortcut-chips">
+            <div class="voice-fixed-shortcut-row">
+              <strong class="voice-shortcut-panel-title">{{ t("语音快捷键") }}</strong>
               <button class="chip selected voice-fixed-chip" type="button" aria-pressed="true" disabled>
                 {{ t("右 Alt") }}
               </button>
             </div>
-            <p class="voice-shortcut-note">{{ t("此语音工具固定使用上面的快捷键。") }}</p>
-            <p v-if="voiceInputTool === 'typeless'" class="voice-shortcut-note">
-              {{ t("遥控器按住说话时，会自动转换成两次点按。") }}
+            <p class="voice-shortcut-note">
+              {{ t("此语音工具固定使用上面的快捷键；自带输入法设置，无需自动切换。") }}<template v-if="voiceInputTool === 'typeless'">{{
+                t("遥控器按住说话时，会自动转换成两次点按。")
+              }}</template>
             </p>
-            <p class="voice-shortcut-note">{{ t("此语音工具自带输入法设置，无需自动切换。") }}</p>
           </div>
 
           <div v-else class="voice-step3-grid">
@@ -2227,82 +2017,7 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="step-body">
-          <template v-if="selectedToolStatusCardVisible && selectedAppTool">
-            <div v-if="selectedToolInstalled === false" class="voice-tool-status-card warn">
-              <div class="voice-tool-status-head">
-                <span class="tool-status-badge neutral">{{ t("未安装") }}</span>
-              </div>
-              <strong class="voice-tool-status-title">
-                {{ t("「{tool}」未安装", { tool: toolName(selectedAppTool) }) }}
-              </strong>
-              <p>{{ t("安装后才能打开并使用「{tool}」", { tool: toolName(selectedAppTool) }) }}</p>
-              <p
-                v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
-                class="voice-tool-feedback"
-                :class="{
-                  'error-text':
-                    selectedAppTool === 'vokie' ? vokieCheckError : typelessCheckError,
-                }"
-              >
-                {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
-              </p>
-              <div class="button-row">
-                <button
-                  class="primary-button"
-                  type="button"
-                  :disabled="
-                    selectedAppTool === 'vokie' ? openingVokiePage : openingTypelessPage
-                  "
-                  @click="openToolWebsite(selectedAppTool)"
-                >
-                  {{ t("前往下载") }}
-                </button>
-              </div>
-            </div>
-            <div v-else class="voice-tool-status-card">
-              <div class="voice-tool-status-head">
-                <span class="tool-status-badge ok">
-                  {{ selectedToolRunning ? t("已打开") : t("已安装") }}
-                </span>
-                <button
-                  class="voice-tool-open-button"
-                  :class="{ warning: !selectedToolRunning }"
-                  type="button"
-                  :disabled="
-                    voiceSessionLocked ||
-                    (selectedAppTool === 'vokie' ? launchingVokie : launchingTypeless)
-                  "
-                  @click="selectedAppTool === 'vokie' ? launchVokieApp() : launchTypelessApp()"
-                >
-                  {{
-                    selectedAppTool === "vokie"
-                      ? launchingVokie
-                        ? t("正在打开…")
-                        : t("打开 Vokie")
-                      : launchingTypeless
-                        ? t("正在打开…")
-                        : t("打开 Typeless")
-                  }}
-                </button>
-              </div>
-              <p>{{ t("需要时点「打开 {tool}」", { tool: toolName(selectedAppTool) }) }}</p>
-              <p
-                v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
-                class="voice-tool-feedback"
-                :class="{
-                  'error-text':
-                    selectedAppTool === 'vokie' ? vokieCheckError : typelessCheckError,
-                }"
-              >
-                {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
-              </p>
-              <p v-if="selectedAppTool === 'vokie'" class="voice-tool-hint">
-                {{ t("设置请在 Vokie 里打开") }}
-              </p>
-            </div>
-          </template>
-
-          <div
+                    <div
             v-if="!selectedToolNotInstalled && !remoteConnected"
             class="voice-blocked-card"
           >
@@ -3762,4 +3477,58 @@ onUnmounted(() => {
     border-left: 0;
   }
 }
+
+/* 2026-12-21 用户反馈：压缩间距，默认四步尽量一屏显示 */
+.voice-input-page { padding-bottom: 2px; }
+.voice-input-header h1 { font-size: 22px; line-height: 1.2; }
+.voice-input-subtitle { margin-top: 2px; font-size: 12.5px; }
+.voice-test-card { margin-top: 8px; padding: 8px 12px; align-items: center; border-radius: 12px; }
+.voice-test-icon { width: 30px; height: 30px; border-radius: 9px; }
+.voice-test-body h2 { display: none; }
+.voice-test-input { height: 34px; padding: 0 10px; }
+.voice-guide-panel { margin-top: 10px; padding: 0 16px; border-radius: 14px; }
+.setup-step { grid-template-columns: 185px minmax(0, 1fr); gap: 14px; padding: 9px 0; }
+.step-head { gap: 8px; }
+.voice-guide-panel .step-index { width: 22px; height: 22px; font-size: 11.5px; }
+.step-head-copy strong { font-size: 14px; line-height: 1.3; }
+.step-head-copy .col-subtitle { margin-top: 1px; font-size: 11.5px; line-height: 1.35; }
+.voice-step-tools .tool-list { gap: 8px; }
+.voice-step-tools .tool-card-shell { display: block; }
+.voice-step-tools .tool-card { min-height: 38px; padding: 7px 10px; border-radius: 10px; }
+.voice-step-tools .tool-card-copy { display: flex; align-items: center; }
+.voice-step-tools .tool-card strong { font-size: 13px; line-height: 1.25; }
+.voice-step-tools .tool-card .radio { margin-top: 0; width: 14px; height: 14px; }
+.voice-step-tips .voice-tool-status-card { margin-bottom: 8px; gap: 4px; padding: 8px 10px; border-radius: 10px; }
+.voice-tool-status-actions { display: flex; align-items: center; gap: 8px; }
+.voice-tool-status-card .tool-website-link { position: static; right: auto; bottom: auto; padding: 2px 4px; }
+.voice-step-tips .info-callout { margin: 0 0 8px; padding: 7px 10px; font-size: 12px; }
+.voice-step-tips .info-callout .button-row { margin-top: 5px; }
+.voice-tips-panel { gap: 4px; padding: 8px 10px; border-radius: 10px; }
+.voice-tip-row { gap: 6px; font-size: 12px; line-height: 1.5; }
+.voice-tip-dot { width: 16px; height: 16px; font-size: 9.5px; }
+.voice-tip-row > strong { width: 60px; }
+.voice-step3-grid { gap: 10px; }
+.voice-shortcut-panel { padding: 9px 10px; border-radius: 10px; }
+.voice-shortcut-panel-title { font-size: 12px; }
+.voice-shortcut-chips { gap: 6px; margin-top: 8px; }
+.voice-shortcut-chip { height: 29px; }
+.voice-shortcut-chip .voice-shortcut-select { min-height: 27px; padding: 0 11px; font-size: 12px; }
+.voice-shortcut-delete { width: 22px; font-size: 14px; }
+.chip.voice-shortcut-add { height: 29px; padding: 0 11px; font-size: 12px; }
+.voice-shortcut-note { margin: 6px 0 0; font-size: 11.5px; line-height: 1.4; }
+.voice-fixed-shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.voice-fixed-shortcut-row .voice-fixed-chip { min-height: 28px; padding: 0 11px; border-radius: 999px; font-size: 12px; }
+.voice-fixed-shortcut-row .voice-fixed-chip:disabled { opacity: 1; color: var(--accent-text); border-color: var(--accent-border); background: var(--accent-surface); cursor: default; }
+.voice-step3-grid .voice-ime-auto-card { padding: 9px 10px; gap: 5px; border-radius: 10px; }
+.voice-step3-grid .voice-ime-auto-head strong { font-size: 12.5px; }
+.voice-step3-grid .voice-ime-auto-row { min-height: 26px; margin-top: 0; font-size: 12px; }
+.voice-step3-grid .voice-ime-target-button { height: 28px; font-size: 12px; }
+.voice-step3-grid .voice-ime-auto-restore { font-size: 12px; }
+.voice-step3-grid .voice-ime-shortcut-hint { margin: 0; font-size: 11.5px; line-height: 1.4; }
+.voice-hotkey-message { margin: 6px 0 0; }
+.voice-step-tool-setup .step-body { gap: 12px; }
+.voice-step-tool-setup .voice-instruction-section { gap: 4px; }
+.voice-step-tool-setup .voice-instruction-section .voice-checklist-title { margin: 0; font-size: 12px; }
+.voice-step-tool-setup .voice-numbered-steps { gap: 2px; }
+.voice-step-tool-setup .voice-numbered-steps li { gap: 4px; font-size: 12px; line-height: 1.45; }
 </style>

@@ -100,6 +100,8 @@ pub use ble::{
 };
 #[cfg(windows)]
 mod ime;
+#[cfg(windows)]
+pub use ime::{restore_input_method_after_capture, suspend_input_method_for_capture};
 pub mod ime_switch;
 pub use transcript_capture::{
     new_session_id, CaptureSnapshot, CaptureText, CaptureTimings, CapturedTranscript,

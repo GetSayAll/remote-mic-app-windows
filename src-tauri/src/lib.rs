@@ -3443,15 +3443,46 @@ fn claim_shortcut_capture_finish(expected: Option<u64>) -> bool {
     }
 }
 
+fn run_capture_layout_on_window_thread(
+    app: &tauri::AppHandle,
+    task: fn() -> String,
+) -> Option<String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = sender.send(task());
+    })
+    .ok()?;
+    receiver
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .ok()
+}
+
 #[tauri::command]
-fn start_shortcut_capture(
+async fn start_shortcut_capture(
     app: tauri::AppHandle,
 ) -> Result<Vec<sayall_windows::send_input::KeyCode>, String> {
     let started = std::time::Instant::now();
     sayall_windows::gatt_note(format!(
-        "shortcut_capture action=start phase=requested suppression=global_paired_edges capture_mode=main_key_only",
+        "shortcut_capture action=start phase=requested suppression=global_paired_edges capture_mode=main_key_only ime_yield=pending",
     ));
+    // 录入期让位：LL 钩子链 FIFO，输入法钩子先于本应用安装；切到非 IME 布局，
+    // 让输入法对同一快捷键的判定失效，完成键才能到达本应用钩子（结束后恢复）。
+    match run_capture_layout_on_window_thread(
+        &app,
+        sayall_windows::suspend_input_method_for_capture,
+    ) {
+        Some(note) => sayall_windows::gatt_note(note),
+        None => sayall_windows::gatt_note(
+            "capture_ime_yield outcome=unavailable reason=window_thread_timeout".to_owned(),
+        ),
+    }
     if !sayall_windows::key_gate::set_shortcut_capture_active(true) {
+        if let Some(note) = run_capture_layout_on_window_thread(
+            &app,
+            sayall_windows::restore_input_method_after_capture,
+        ) {
+            sayall_windows::gatt_note(note);
+        }
         sayall_windows::gatt_note(format!(
             "shortcut_capture action=start phase=completed terminal_result=failed error_domain=keyboard_hook error_code=gate_unavailable reason=hook_not_active retryable=true elapsed_ms={}",
             started.elapsed().as_millis()
@@ -3486,7 +3517,7 @@ fn start_shortcut_capture(
 }
 
 #[tauri::command]
-fn stop_shortcut_capture(app: tauri::AppHandle) {
+async fn stop_shortcut_capture(app: tauri::AppHandle) {
     finish_shortcut_capture(&app, "command", None)
 }
 
@@ -3496,7 +3527,7 @@ fn stop_shortcut_capture(app: tauri::AppHandle) {
 /// 已有新的 start/stop，直接返回、不得停掉新会话。正常 stop 传 None 总是认领。
 /// 清理动作本身幂等（`set_shortcut_capture_active(false)` / 恢复目标 / 恢复 IME
 /// 均可重复）。
-fn finish_shortcut_capture(_app: &tauri::AppHandle, reason: &str, expected: Option<u64>) {
+fn finish_shortcut_capture(app: &tauri::AppHandle, reason: &str, expected: Option<u64>) {
     if !claim_shortcut_capture_finish(expected) {
         return;
     }
@@ -3506,6 +3537,15 @@ fn finish_shortcut_capture(_app: &tauri::AppHandle, reason: &str, expected: Opti
         );
     }
     let _ = sayall_windows::key_gate::set_shortcut_capture_active(false);
+    match run_capture_layout_on_window_thread(
+        app,
+        sayall_windows::restore_input_method_after_capture,
+    ) {
+        Some(note) => sayall_windows::gatt_note(note),
+        None => sayall_windows::gatt_note(
+            "capture_ime_restore outcome=unavailable reason=window_thread_timeout".to_owned(),
+        ),
+    }
     sayall_windows::gatt_note(format!(
         "shortcut_capture action=finish phase=completed reason={reason}"
     ));

@@ -439,11 +439,14 @@ export default {
   "语音输入工具设置": "Voice input tool settings",
   "选择常用或自定义语音快捷键": "Choose a common shortcut or add your own",
   "固定使用语音快捷键，无需修改": "Fixed voice shortcut; no change needed",
+  "固定快捷键，无需修改": "Fixed shortcut; no change needed",
   "常用语音快捷键": "Common voice shortcuts",
   "语音快捷键": "Voice shortcut",
   "自定义": "Custom",
   "此语音工具固定使用上面的快捷键。":
     "This voice tool always uses the shortcut shown above.",
+  "此语音工具固定使用上面的快捷键；自带输入法设置，无需自动切换。":
+    "This voice tool always uses the shortcut shown above; it handles its own input method, so automatic switching is not needed.",
   "遥控器按住说话时，会自动转换成两次点按。":
     "Holding the remote's voice button is converted into two taps automatically.",
   "此语音工具自带输入法设置，无需自动切换。":
