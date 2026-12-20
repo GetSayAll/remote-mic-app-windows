@@ -22,4 +22,9 @@ describe("语音输入页样式的图标与文字对齐", () => {
     expect(pageSource).not.toContain(".voice-input-subtitle {");
     expect(pageSource).not.toContain("margin-top: 14px;\n  padding: 14px;");
   });
+
+  it("默认最小窗口的窄短屏收紧步骤留白以保持一屏显示", () => {
+    expect(pageSource).toContain("@media (max-height: 790px) and (max-width: 1239px)");
+    expect(pageSource).toMatch(/@media \(max-height: 790px\)[\s\S]*?\.setup-step \{ padding: 10px 0; \}/);
+  });
 });

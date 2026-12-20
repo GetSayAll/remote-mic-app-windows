@@ -3585,4 +3585,10 @@ onUnmounted(() => {
 .voice-step-tool-setup .voice-numbered-steps li { gap: 6px; font-size: 12.5px; line-height: 1.5; }
 .voice-hotkey-message { margin: 8px 0 0; }
 .voice-step-shortcuts :deep(.hotkey-help-panel) { left: 0; right: auto; }
+
+/* 默认最小窗口（1066×772）在扣除侧栏后步骤 4 会换行多占约 24px；
+   仅在窄且短的窗口略收紧步骤上下留白，宽窗口维持原间距。 */
+@media (max-height: 790px) and (max-width: 1239px) {
+  .setup-step { padding: 10px 0; }
+}
 </style>
