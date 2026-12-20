@@ -6,6 +6,27 @@
 - [x] 自动化 `passed`：定向 `vitest`（MobileRemoteSection / phone-remote-bridge / i18n）28 passed；全量 `pnpm test` 856 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。浏览器预览 `passed`（1067×772，中英文 × 浅色/深色，含等待动态二维码夹具）：胶囊 151px（英文 182px，灰色半透明底+圆角）点击打开 `https://sayall.app/mobile/`、无旧按钮/复制菜单/平台徽章节点、说明三行 11.5px、状态字 11.5px、无横向溢出、二维码区文案与 Mac 对齐；连接页/向导「语音输入工具」改名测试通过。
 - [ ] `deferred`：真实 Android 手机从蒲公英/官网安装、会员门禁、扫描动态二维码或“电脑”页连接、首次批准、按键、触控与语音、取消等待、断网恢复和升级回归；iOS App / 微信小程序语音与下载路径回归；`https://sayall.app/mobile/` 页面正式上线。验收手册见 `Testing/WindowsAndroidAppConnection.md`。
 
+## 合盖唤醒后首次按键未连上（2026-12-20 用户现场「首次合盖后启动遥控器连接没有很快连上」，已修）
+
+- [x] 根因：缺席门的在场判据不含真实状态「遥控器 HID 接口在位」——遥控器醒着被
+  Windows 连上 HID 后不再广播，扫描 `target_absent`，门只认按键报告/40 秒到点兜底，
+  HID 已回来仍被当作缺席、空扫 6 轮到第二次按键才连上（共 19.5 秒）。之前不用 HID
+  在位，是因为 `key_gate::listener_active()` 状态维护有断点（到达不置
+  `binding_present`、审计 Missing 提前 return 漏关 listener_active、移除不清
+  binding_present），掉线后可长期残留 true。详见
+  `Bugs/2026-12-20-resume-reconnect-hid-arrival-gated.md`。
+- [x] 根因修复（按状态，不靠时间窗/到点放行）：raw_input 在到达/移除/审计
+  （present/rebound/missing/ambiguous）各路径同步在位状态与 `listener_active`；
+  `should_skip_absent_connect` 新增 `remote_hid_present`（`listener_active()`）——
+  HID 在位即不跳过开门，落 `ble_connect evidence=remote_hid_present attempt=… gate_open=true`。
+  原 40 秒兜底仅保留为最后保险，本次不依赖。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib` 795 passed / 0 failed /
+  24 ignored（gate 测试含 HID 在位档）；`cargo test --workspace`、`cargo check --workspace`、
+  runtime-simulation check、`cargo fmt --all -- --check` 均通过。
+- [ ] `deferred`：真机再次合盖唤醒复验——应看到 `device_arrived` 后下一轮出现
+  `ble_connect evidence=remote_hid_present` 并连上，不再等第二次按键；HID 掉线后
+  不再出现 `remote_hid_present` 证据。
+
 ## 应用内一键导出诊断包（2026-12-14，实现完成，随下一版测试包验证）
 
 - [x] 设置页「诊断与日志」新增「导出诊断包」按钮：一键收集最近 3 份应用诊断日志、服务日志白名单（与 `sayall-diag-tool` 同一份）与服务状态（`sc query/qc` 原始输出），平铺打包为桌面 `sayall-diag-<时间戳>.zip`，成功后自动打开所在目录，失败给普通用户可读文案；普通用户权限即可（服务日志目录只读收集），日志仍只留在本机、由用户自行发送。
