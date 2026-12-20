@@ -1486,6 +1486,34 @@ describe("VB-CABLE first-launch guidance", () => {
     }
   });
 
+  it("切换工具后旧的启动轮询不再回写提示", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
+      const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+      await flushPromises();
+      await wrapper.findAll(".tool-card")[1].trigger("click");
+      await flushPromises();
+      await wrapper.find(".voice-tool-open-button").trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain("正在等待它启动");
+
+      // 切走后 Vokie 才启动：旧轮询必须停止，不再写回「Vokie 已在运行。」。
+      await wrapper.findAll(".tool-card")[2].trigger("click");
+      await flushPromises();
+      mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+      await vi.advanceTimersByTimeAsync(1500);
+      await flushPromises();
+      await wrapper.findAll(".tool-card")[1].trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("Vokie 已在运行");
+      expect(wrapper.text()).not.toContain("正在等待它启动");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("第 ② 步提示快捷键冲突：精简分段只保留关键信息", async () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();

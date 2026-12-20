@@ -169,12 +169,10 @@ pub fn begin_voice_session() -> Result<u64, SwitchBlockReason> {
             return Ok(0);
         }
         let Some(target_id) = config.target_id.as_deref().filter(|id| !id.is_empty()) else {
-            mark_failed();
-            note(format!(
-                "ime_auto_switch action=begin outcome=blocked reason={}",
-                SwitchBlockReason::NoTarget.token()
-            ));
-            return Err(SwitchBlockReason::NoTarget);
+            // 默认开启但尚未选择目标时跳过切换（不阻断语音键）；界面仍显示选择提示。
+            clear_failed();
+            note("ime_auto_switch action=begin outcome=skipped reason=no_target".to_owned());
+            return Ok(0);
         };
         let Some(target) = windows_impl::parse_profile_id(target_id) else {
             mark_failed();
@@ -190,7 +188,11 @@ pub fn begin_voice_session() -> Result<u64, SwitchBlockReason> {
             return Ok(0);
         }
         // 新会话开始：取消尚未触发的恢复计时，连续快速会话复用仍处于目标来源的会话。
-        RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst);
+        // 与恢复线程共用 hold 锁，避免恢复线程已通过代次检查又抢在新会话前还原旧来源。
+        {
+            let _slot = lock(hold_slot());
+            RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst);
+        }
         let started = Instant::now();
         let outcome = windows_impl::run_sta(move || windows_impl::switch_to(target));
         match outcome {
@@ -206,8 +208,13 @@ pub fn begin_voice_session() -> Result<u64, SwitchBlockReason> {
             Ok(windows_impl::SwitchOutcome::AlreadyActive) => {
                 let reused_epoch = lock(hold_slot())
                     .as_ref()
-                    .filter(|active| active.target == target)
+                    .filter(|active| config.restore && active.target == target)
                     .map(|active| active.epoch);
+                if reused_epoch.is_none() {
+                    // 目标是系统当前输入法但并非本模块切换所得：清掉可能残留的旧持有，
+                    // 避免下一次释放错误恢复更早的来源。
+                    *lock(hold_slot()) = None;
+                }
                 clear_failed();
                 match reused_epoch {
                     Some(epoch) => {
@@ -293,7 +300,10 @@ pub fn finish_voice_session(epoch: u64) {
 }
 
 fn schedule_restore(epoch: u64, delay: Duration) {
-    let generation = RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let generation = {
+        let _slot = lock(hold_slot());
+        RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+    };
     let started = Instant::now();
     note(format!(
         "ime_auto_switch action=restore phase=scheduled epoch={epoch} delay_ms={} generation={generation}",
@@ -305,20 +315,25 @@ fn schedule_restore(epoch: u64, delay: Duration) {
             if !delay.is_zero() {
                 std::thread::sleep(delay);
             }
-            if RESTORE_GENERATION.load(Ordering::SeqCst) != generation {
+            let (active, cancelled) = {
+                let mut slot = lock(hold_slot());
+                if RESTORE_GENERATION.load(Ordering::SeqCst) != generation {
+                    (None, true)
+                } else {
+                    let active = match slot.as_ref() {
+                        Some(active) if active.epoch == epoch => slot.take(),
+                        _ => None,
+                    };
+                    (active, false)
+                }
+            };
+            if cancelled {
                 note(format!(
                     "ime_auto_switch action=restore phase=cancelled epoch={epoch} generation={generation} elapsed_ms={}",
                     started.elapsed().as_millis()
                 ));
                 return;
             }
-            let active = {
-                let mut slot = lock(hold_slot());
-                match slot.as_ref() {
-                    Some(active) if active.epoch == epoch => slot.take(),
-                    _ => None,
-                }
-            };
             restore_token(active);
         });
     if spawned.is_err() {
@@ -329,15 +344,35 @@ fn schedule_restore(epoch: u64, delay: Duration) {
 
 /// 无条件结束当前持有者（异常中止/关闭/关闭开关时兜底），立即恢复。
 pub fn finish_active_voice_session() {
-    RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst);
-    let token = lock(hold_slot()).take();
+    let token = {
+        let mut slot = lock(hold_slot());
+        RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst);
+        slot.take()
+    };
+    restore_token(token);
+}
+
+/// 指定会话号立即恢复（错误/中断路径，不等待提交窗口）。
+pub fn finish_voice_session_now(epoch: u64) {
+    if epoch == 0 {
+        return;
+    }
+    let token = {
+        let mut slot = lock(hold_slot());
+        RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst);
+        match slot.as_ref() {
+            Some(active) if active.epoch == epoch => slot.take(),
+            _ => None,
+        }
+    };
     restore_token(token);
 }
 
 /// 取消待执行的恢复并丢弃持有，不还原原输入法（关闭恢复选项时保持目标输入法）。
 fn discard_active_voice_session() {
+    let mut slot = lock(hold_slot());
     RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst);
-    *lock(hold_slot()) = None;
+    *slot = None;
 }
 
 fn restore_token(token: Option<ActiveImeRestore>) {
@@ -798,6 +833,18 @@ mod tests {
         assert!(config.enabled);
         assert!(config.restore);
         assert!(config.target_id.is_none());
+    }
+
+    #[test]
+    fn enabled_without_target_skips_switch_without_blocking_voice() {
+        configure(AutoSwitchConfig {
+            enabled: true,
+            target_id: None,
+            restore: true,
+        });
+        assert_eq!(begin_voice_session(), Ok(0));
+        assert!(!switch_failed());
+        configure(AutoSwitchConfig::default());
     }
 
     #[test]

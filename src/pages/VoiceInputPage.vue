@@ -307,8 +307,10 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   if (previous !== tool) {
     vokieCheckMessage.value = "";
     vokieCheckError.value = false;
+    vokieDetectionError.value = false;
     typelessCheckMessage.value = "";
     typelessCheckError.value = false;
+    typelessDetectionError.value = false;
     if (tool !== "other") {
       imeListExpanded.value = false;
       clearTargetSwitchHint();
@@ -707,15 +709,15 @@ async function waitForVokieRunning(): Promise<void> {
     await new Promise<void>((resolve) =>
       window.setTimeout(resolve, VOKIE_LAUNCH_POLL_INTERVAL_MS),
     );
-    if (unmounted) return;
+    if (unmounted || voiceInputTool.value !== "vokie") return;
     await refreshVokieInstallation();
-    if (unmounted) return;
+    if (unmounted || voiceInputTool.value !== "vokie") return;
     if (vokieRunning.value === true) {
       vokieCheckMessage.value = t("Vokie 已在运行。");
       return;
     }
   }
-  if (!unmounted) {
+  if (!unmounted && voiceInputTool.value === "vokie") {
     vokieCheckMessage.value = t("还没检测到 Vokie 在运行；如果它已经打开，请在本页稍候。");
   }
 }
@@ -759,15 +761,15 @@ async function waitForTypelessRunning(): Promise<void> {
     await new Promise<void>((resolve) =>
       window.setTimeout(resolve, VOKIE_LAUNCH_POLL_INTERVAL_MS),
     );
-    if (unmounted) return;
+    if (unmounted || voiceInputTool.value !== "typeless") return;
     await refreshTypelessInstallation();
-    if (unmounted) return;
+    if (unmounted || voiceInputTool.value !== "typeless") return;
     if (typelessRunning.value === true) {
       // 「Typeless 已在运行」由状态卡展示，不再重复塞一条底部提示。
       return;
     }
   }
-  if (!unmounted) {
+  if (!unmounted && voiceInputTool.value === "typeless") {
     typelessCheckMessage.value = t(
       "还没检测到 Typeless 在运行；如果它已经打开，请在本页稍候。",
     );
@@ -1068,7 +1070,9 @@ function sourceCatalogLog(
 async function refreshInputMethodListFromSystem(
   trigger: SourceCatalogTrigger = "auto_sync",
 ): Promise<void> {
-  if (unmounted || inputMethodListRefreshing || autoSwitchBusy.value) return;
+  if (unmounted) return;
+  // 后台轮询可与在途请求合并跳过；展开/聚焦/开关等显式刷新必须真正重读并留日志。
+  if (trigger === "auto_sync" && (inputMethodListRefreshing || autoSwitchBusy.value)) return;
   inputMethodListRefreshing = true;
   const requestId = ++inputMethodListRequestId;
   try {

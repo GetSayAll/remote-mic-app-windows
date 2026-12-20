@@ -219,7 +219,7 @@ pub fn press(
         let hold = match press_virtual_hid(trigger.as_ref(), session_id) {
             Ok(hold) => hold,
             Err(error) => {
-                crate::ime_switch::finish_voice_session(session.ime_epoch);
+                crate::ime_switch::finish_voice_session_now(session.ime_epoch);
                 return Err(error);
             }
         };
@@ -259,7 +259,7 @@ pub fn press(
                         gatt_note(format!(
                             "chord_press result=err source=phone session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
                         ));
-                        crate::ime_switch::finish_voice_session(session.ime_epoch);
+                        crate::ime_switch::finish_voice_session_now(session.ime_epoch);
                         return Err(PhoneVoiceError::new(
                             voice_code::INJECTION_FAILED,
                             format!("按住说话快捷键注入失败：{error}"),
@@ -285,7 +285,9 @@ pub fn press(
         gatt_note(format!(
             "audio_begin result=err source=phone session={session_id} error_domain=audio error_code=begin_failed reason=wasapi_rejected retryable=true"
         ));
+        let ime_epoch = session.ime_epoch;
         release(send_input, audio, &mut session);
+        crate::ime_switch::finish_voice_session_now(ime_epoch);
         return Err(PhoneVoiceError::new(
             voice_code::AUDIO_UNAVAILABLE,
             error.to_string(),
@@ -570,7 +572,7 @@ pub fn interrupt(
     if session.audio_generation.take().is_some() {
         let _ = audio.interrupt_session();
     }
-    crate::ime_switch::finish_voice_session(session.ime_epoch);
+    crate::ime_switch::finish_voice_session_now(session.ime_epoch);
     session.ime_epoch = 0;
 }
 
