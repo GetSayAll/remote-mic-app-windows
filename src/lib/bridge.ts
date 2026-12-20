@@ -3135,7 +3135,7 @@ export function actionSummary(action: ButtonAction | undefined): string {
   if (!action || action.type === "disabled") return t("未设置");
   if (!isKnownButtonAction(action)) return t("不支持的动作（来自更新版本）");
   if (action.type === "focus_input") return t("聚焦输入框");
-  // 与预设芯片、按键格保持一致：只显示实际组合键；动作名「切换应用」
+  // 与按键格保持一致：只显示实际组合键；动作名「切换应用」
   // 只保留在悬停提示和文档里。
   if (action.type === "app_switcher") return "Alt + Tab";
   if (action.type === "open_common_phrases") {

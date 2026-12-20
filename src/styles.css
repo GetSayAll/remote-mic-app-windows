@@ -961,6 +961,12 @@ html[lang="en"] .mapping-cell span {
 .chip:active { transform: translateY(0); }
 .chip.selected { border-color: var(--accent-border); background: var(--accent-surface); font-weight: 600; color: var(--accent-text); box-shadow: 0 1px 5px var(--accent-surface); }
 .chip:disabled, .chip:disabled:hover { opacity: 0.45; cursor: default; transform: none; box-shadow: none; border-color: var(--border-strong); background: var(--surface-chip); color: var(--muted); }
+/* 动作选择芯片（对齐 Mac #1426）：动作名在左、固定快捷键提示在右且与标题
+   同一行垂直居中；提示 10px Medium，选中用主题色、未选中用次要色，单行
+   不换行，只作视觉提示（aria-hidden）。芯片高度/内边距/圆角保持不变。 */
+.chip.preset-chip { display: inline-flex; align-items: center; gap: 6px; }
+.preset-chip-hint { flex: none; color: var(--muted); font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap; }
+.chip.selected .preset-chip-hint { color: var(--accent-text); }
 /* 「打开常用语」的会员标识（对齐 macOS 常用语分组的粉色徽标）。 */
 .member-badge { display: inline-flex; align-items: center; margin-left: 6px; padding: 0 7px; border-radius: 999px; background: rgba(233, 30, 99, 0.14); color: #c2185b; font-size: 11px; font-weight: 700; line-height: 18px; }
 html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); color: #f9a8d4; }

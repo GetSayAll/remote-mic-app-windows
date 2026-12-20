@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { SHORTCUT_PRESET_GROUPS, shortcutPresetHint } from "./shortcut-presets";
+import {
+  SHORTCUT_PRESET_GROUPS,
+  shortcutPresetHint,
+  shortcutPresetShortcutHint,
+} from "./shortcut-presets";
 
 /**
  * 2026-11-22 Andy：按键页与组合动作页共用的「系统与媒体」清单中，
@@ -27,5 +31,70 @@ describe("系统与媒体预设", () => {
     expect(item).toBeDefined();
     expect(item!.keys).toEqual(["alt", "f4"]);
     expect(shortcutPresetHint(item!)).toBe("关闭当前窗口");
+  });
+});
+
+/**
+ * 对齐 Mac PR #1426：动作选择按钮右侧显示固定快捷键提示；
+ * 键名动作、显示桌面、切换应用与没有固定快捷键的动作不显示。
+ */
+describe("动作选择按钮的固定快捷键提示", () => {
+  const allItems = SHORTCUT_PRESET_GROUPS.flatMap((group) => group.items);
+  const findPreset = (label: string) => {
+    const item = allItems.find((entry) => entry.label === label);
+    expect(item, `未找到预设：${label}`).toBeDefined();
+    return item!;
+  };
+
+  it("有固定快捷键的动作显示紧凑快捷键提示", () => {
+    const expected: Array<[string, string]> = [
+      ["复制", "Ctrl + C"],
+      ["粘贴", "Ctrl + V"],
+      ["剪切", "Ctrl + X"],
+      ["全选", "Ctrl + A"],
+      ["撤销", "Ctrl + Z"],
+      ["重做", "Ctrl + Y"],
+      ["查找", "Ctrl + F"],
+      ["保存", "Ctrl + S"],
+      ["刷新", "F5"],
+      ["关闭当前窗口", "Alt + F4"],
+      ["关闭窗口", "Ctrl + W"],
+      ["锁定", "Win + L"],
+      ["搜索", "Win + S"],
+      ["截图", "Win + Shift + S"],
+    ];
+    for (const [label, hint] of expected) {
+      expect(shortcutPresetShortcutHint(findPreset(label)), label).toBe(hint);
+    }
+  });
+
+  it("键名动作、回车及其组合、显示桌面、切换应用和无固定快捷键的动作不显示提示", () => {
+    const hidden = [
+      "Esc",
+      "Enter",
+      "空格",
+      "Tab",
+      "退格",
+      "删除",
+      "↑",
+      "↓",
+      "←",
+      "→",
+      "Home",
+      "发送",
+      "换行",
+      "右键菜单",
+      "切换应用",
+      "显示桌面",
+      "静音",
+      "音量+",
+      "音量−",
+      "播放和暂停",
+      "上一首",
+      "下一首",
+    ];
+    for (const label of hidden) {
+      expect(shortcutPresetShortcutHint(findPreset(label)), label).toBeNull();
+    }
   });
 });

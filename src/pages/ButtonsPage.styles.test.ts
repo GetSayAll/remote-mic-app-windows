@@ -38,4 +38,17 @@ describe("按键页结构与样式同步", () => {
     expect(styles).toContain(".scope-chip__label");
     expect(styles).toContain("translateY(-0.5px)");
   });
+
+  it("动作选择芯片的固定快捷键提示有独立样式（对齐 Mac #1426）", () => {
+    expect(pageSource).toContain("preset-chip-label");
+    expect(pageSource).toContain("preset-chip-hint");
+    expect(pageSource).toContain("shortcutPresetShortcutHint");
+    expect(styles).toContain(".chip.preset-chip");
+    expect(styles).toContain(".preset-chip-hint");
+    const hintRule = styles.match(/\.preset-chip-hint\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(hintRule).toContain("font-size: 10px");
+    expect(hintRule).toContain("font-weight: 500");
+    expect(hintRule).toContain("white-space: nowrap");
+    expect(styles).toContain(".chip.selected .preset-chip-hint");
+  });
 });

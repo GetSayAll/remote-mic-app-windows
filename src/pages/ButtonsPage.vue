@@ -6,6 +6,7 @@ import MembershipRequiredButton from "../components/MembershipRequiredButton.vue
 import {
   SHORTCUT_PRESET_GROUPS,
   shortcutPresetHint,
+  shortcutPresetShortcutHint,
   type ShortcutPresetItem,
 } from "../lib/shortcut-presets";
 import { reportFrontendEvent } from "../lib/frontend-diagnostics";
@@ -3077,18 +3078,24 @@ onUnmounted(() => {
         <section v-for="group in visibleShortcutGroups" :key="group.label" class="action-section">
           <h4 class="action-section-title">{{ group.label }}</h4>
           <div class="preset-grid">
-            <!-- 芯片显示实际按键组合（组合在不同 App 里语义不同，功能描述
-                 只作悬停提示，避免把 Ctrl+C 一类写成"复制"造成误判）。 -->
+            <!-- 动作名在左、固定快捷键提示在右（对齐 Mac #1426：键名动作、
+                 回车及其组合、方向键、退格、显示桌面、切换应用与没有固定
+                 快捷键的动作不显示提示）；点击后仍写入同一按键组合。 -->
             <button
               v-for="preset in group.items"
               :key="preset.label"
-              class="chip"
+              class="chip preset-chip"
               :class="{ selected: isActivePresetItem(preset) }"
               type="button"
               :title="shortcutPresetHint(preset)"
               @click="applyPresetItem(preset)"
             >
-              {{ preset.display ?? chordLabel({ keys: preset.keys }) }}
+              <span class="preset-chip-label">{{ preset.label }}</span>
+              <span
+                v-if="shortcutPresetShortcutHint(preset)"
+                class="preset-chip-hint"
+                aria-hidden="true"
+              >{{ shortcutPresetShortcutHint(preset) }}</span>
             </button>
           </div>
         </section>
