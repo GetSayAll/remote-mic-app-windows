@@ -183,7 +183,7 @@ pub(crate) fn voice_hold_via_service(
             || (matches!(tool, Some(VoiceInputTool::Other)) && service_ready))
 }
 
-fn chord_token(chord: &KeyChord) -> String {
+pub(crate) fn chord_token(chord: &KeyChord) -> String {
     chord
         .keys
         .iter()
@@ -3603,10 +3603,8 @@ fn typeless_phase_label(phase: TypelessTapPhase) -> &'static str {
     }
 }
 
-/// 注入一次 Typeless 快捷键点按：按下、保持、抬起。
-///
-/// - 开始：Right Alt（要求用户把 Typeless v2.13「语音输入」改为 Right Alt）；
-/// - 结束：Right Alt（Typeless 主快捷键）。
+/// 注入一次 Typeless 快捷键点按：按下、保持、抬起。使用当前会话的快捷键
+/// （默认 Right Alt，Vokie / Typeless 常用快捷键可选其他组合）。
 ///
 /// 不能使用 `SendInputRuntime::tap()` 的零间隔批次：Typeless 与语音输入工具一样
 /// 需要真实的按住时长（Mac 侧 Fn 点按为 120 ms）。任何一步失败都必须
@@ -3615,50 +3613,58 @@ fn send_typeless_tap(
     send_input: &SendInputRuntime,
     generation: u64,
     stage: TypelessTapStage,
+    chord: &KeyChord,
 ) -> Result<(), String> {
-    let chord = stage.chord();
+    let keys_label = if *chord == TypelessTapStage::Start.chord() {
+        stage.keys_label().to_owned()
+    } else {
+        chord_token(chord)
+    };
+    let still_down = |chord: &KeyChord| {
+        chord
+            .keys
+            .iter()
+            .any(|key| crate::send_input_windows::key_down(*key))
+    };
     // 管理员窗口前台：SendInput 点按会被 UIPI 静默丢弃 → 服务虚拟键盘点按
     // （仍保留 Typeless 需要的 120ms 按住时长）。
-    match crate::service_inject::elevated_tap_chord(&chord, TYPELESS_TAP_HOLD.as_millis() as u16) {
+    match crate::service_inject::elevated_tap_chord(chord, TYPELESS_TAP_HOLD.as_millis() as u16) {
         Some(Ok(())) => {
-            let still_down = crate::send_input_windows::right_alt_down();
+            let still_down = still_down(chord);
             gatt_note(format!(
-                "typeless_tap action={}_tap generation={generation} keys={} hold_ms={} result=passed route=service_hold still_down={still_down}",
+                "typeless_tap action={}_tap generation={generation} keys={keys_label} hold_ms={} result=passed route=service_hold still_down={still_down}",
                 stage.label(),
-                stage.keys_label(),
                 TYPELESS_TAP_HOLD.as_millis(),
             ));
             return Ok(());
         }
         Some(Err(reason)) => {
             gatt_note(format!(
-                "typeless_tap action={}_tap generation={generation} keys={} route=service_err reason={reason} fallback=send_input",
+                "typeless_tap action={}_tap generation={generation} keys={keys_label} route=service_err reason={reason} fallback=send_input",
                 stage.label(),
-                stage.keys_label(),
             ));
         }
         None => {}
     }
     let result = (|| {
         send_input
-            .press(&chord)
-            .map_err(|error| format!("按下 {} 失败：{error}", stage.keys_label()))?;
+            .press(chord)
+            .map_err(|error| format!("按下 {keys_label} 失败：{error}"))?;
         thread::sleep(TYPELESS_TAP_HOLD);
         send_input
-            .release(&chord)
-            .map_err(|error| format!("抬起 {} 失败：{error}", stage.keys_label()))
+            .release(chord)
+            .map_err(|error| format!("抬起 {keys_label} 失败：{error}"))
     })();
     if result.is_err() {
         // 第一次补发抬起失败（例如 UIPI 丢事件）时再给一次机会；仍失败就在
         // 日志里留下 OS 键态读回，用户/诊断摘要能直接看到修饰键是否粘住。
         thread::sleep(Duration::from_millis(20));
-        let _ = send_input.release(&chord);
+        let _ = send_input.release(chord);
     }
-    let still_down = crate::send_input_windows::right_alt_down();
+    let still_down = still_down(chord);
     gatt_note(format!(
-        "typeless_tap action={}_tap generation={generation} keys={} hold_ms={} result={} still_down={still_down}",
+        "typeless_tap action={}_tap generation={generation} keys={keys_label} hold_ms={} result={} still_down={still_down}",
         stage.label(),
-        stage.keys_label(),
         TYPELESS_TAP_HOLD.as_millis(),
         if result.is_ok() { "passed" } else { "failed" }
     ));
@@ -3684,9 +3690,11 @@ fn drive_typeless_steps(
         let mut next = Vec::new();
         for step in steps.drain(..) {
             let generation = tap.generation().unwrap_or(0);
+            let chord = tap.chord();
             match step {
                 TypelessTapStep::StartTap => {
-                    match send_typeless_tap(send_input, generation, TypelessTapStage::Start) {
+                    match send_typeless_tap(send_input, generation, TypelessTapStage::Start, &chord)
+                    {
                         Ok(()) => next.extend(tap.on_start_tap_succeeded(Instant::now())),
                         Err(error) => {
                             tap.on_start_tap_failed();
@@ -3731,7 +3739,7 @@ fn drive_typeless_steps(
                         }
                     }
                     if let Err(error) =
-                        send_typeless_tap(send_input, generation, TypelessTapStage::Stop)
+                        send_typeless_tap(send_input, generation, TypelessTapStage::Stop, &chord)
                     {
                         first_error.get_or_insert(error);
                     }
@@ -4078,9 +4086,12 @@ fn handle_control(
             if typeless_tool {
                 // Typeless 是「按一下开始、再按一下结束」：走两次点按路径。
                 let now = Instant::now();
-                typeless_tap.begin(generation, now);
+                let typeless_chord = attempt_hotkey
+                    .clone()
+                    .unwrap_or_else(|| TypelessTapStage::Start.chord());
+                typeless_tap.begin_with_chord(generation, now, typeless_chord);
                 gatt_note(format!(
-                    "typeless_tap action=session_start session={session_id} generation={generation} phase={} start_delay_ms={} note=two_right_alt_taps",
+                    "typeless_tap action=session_start session={session_id} generation={generation} phase={} start_delay_ms={} note=two_taps",
                     typeless_phase_label(typeless_tap.phase()),
                     crate::typeless_tap::TYPELESS_START_DELAY.as_millis(),
                 ));

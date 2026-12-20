@@ -183,7 +183,10 @@ pub fn press(
         gatt_note(format!(
             "typeless_tap action=session_start source=phone session={session_id} generation={generation}"
         ));
-        match start_typeless(send_input, generation, session_id) {
+        let typeless_chord = hotkey
+            .clone()
+            .unwrap_or_else(|| TypelessTapStage::Start.chord());
+        match start_typeless(send_input, generation, session_id, typeless_chord) {
             Ok(tap) => {
                 session.typeless = Some(tap);
                 return Ok(session);
@@ -331,7 +334,7 @@ fn press_virtual_hid(
     Ok(hold)
 }
 
-/// 开始 Typeless 会话：发第一次 Right Alt 点按。
+/// 开始 Typeless 会话：发第一次点按（默认 Right Alt，可配置常用快捷键）。
 ///
 /// 手机路径的音频在 `voiceStart` 之后才到；这里同步完成点按后再让调用方
 /// 报告启动成功，音频消息随后才会被读取，因此不需要 pre-roll。
@@ -339,9 +342,11 @@ fn start_typeless(
     send_input: &SendInputRuntime,
     generation: u64,
     session_id: u64,
+    chord: KeyChord,
 ) -> Result<TypelessTap, String> {
-    start_typeless_with(generation, session_id, |stage, id| {
-        send_typeless_tap(send_input, stage, id)
+    let injector_chord = chord.clone();
+    start_typeless_with_chord(generation, session_id, chord, |stage, id| {
+        send_typeless_tap(send_input, stage, id, &injector_chord)
     })
 }
 
@@ -350,8 +355,22 @@ fn start_typeless_with(
     session_id: u64,
     tap_injector: impl Fn(TypelessTapStage, u64) -> Result<(), String>,
 ) -> Result<TypelessTap, String> {
+    start_typeless_with_chord(
+        generation,
+        session_id,
+        TypelessTapStage::Start.chord(),
+        tap_injector,
+    )
+}
+
+fn start_typeless_with_chord(
+    generation: u64,
+    session_id: u64,
+    chord: KeyChord,
+    tap_injector: impl Fn(TypelessTapStage, u64) -> Result<(), String>,
+) -> Result<TypelessTap, String> {
     let mut tap = TypelessTap::new();
-    let steps = tap.begin_immediate(generation, Instant::now());
+    let steps = tap.begin_immediate_with_chord(generation, Instant::now(), chord);
     debug_assert_eq!(steps, vec![TypelessTapStep::StartTap]);
     tap_injector(TypelessTapStage::Start, session_id)?;
     let follow_up = tap.on_start_tap_succeeded(Instant::now());
@@ -370,54 +389,62 @@ fn send_typeless_tap(
     send_input: &SendInputRuntime,
     stage: TypelessTapStage,
     session_id: u64,
+    chord: &KeyChord,
 ) -> Result<(), String> {
-    let chord = stage.chord();
-    match crate::service_inject::elevated_tap_chord(&chord, TYPELESS_TAP_HOLD.as_millis() as u16) {
+    let keys_label = if *chord == TypelessTapStage::Start.chord() {
+        stage.keys_label().to_owned()
+    } else {
+        crate::ble::chord_token(chord)
+    };
+    let still_down = |chord: &KeyChord| {
+        chord
+            .keys
+            .iter()
+            .any(|key| crate::send_input_windows::key_down(*key))
+    };
+    match crate::service_inject::elevated_tap_chord(chord, TYPELESS_TAP_HOLD.as_millis() as u16) {
         Some(Ok(())) => {
-            let still_down = crate::send_input_windows::right_alt_down();
+            let still_down = still_down(chord);
             gatt_note(format!(
-                "typeless_tap action={}_tap source=phone session={session_id} keys={} hold_ms={} result=passed route=service_hold still_down={still_down}",
+                "typeless_tap action={}_tap source=phone session={session_id} keys={keys_label} hold_ms={} result=passed route=service_hold still_down={still_down}",
                 stage.label(),
-                stage.keys_label(),
                 TYPELESS_TAP_HOLD.as_millis(),
             ));
             return Ok(());
         }
         Some(Err(reason)) => {
             gatt_note(format!(
-                "typeless_tap action={}_tap source=phone session={session_id} keys={} route=service_err reason={reason} fallback=send_input",
+                "typeless_tap action={}_tap source=phone session={session_id} keys={keys_label} route=service_err reason={reason} fallback=send_input",
                 stage.label(),
-                stage.keys_label(),
             ));
         }
         None => {}
     }
     let result = (|| {
         send_input
-            .press(&chord)
-            .map_err(|error| format!("按下 {} 失败：{error}", stage.keys_label()))?;
+            .press(chord)
+            .map_err(|error| format!("按下 {keys_label} 失败：{error}"))?;
         std::thread::sleep(TYPELESS_TAP_HOLD);
         send_input
-            .release(&chord)
-            .map_err(|error| format!("抬起 {} 失败：{error}", stage.keys_label()))
+            .release(chord)
+            .map_err(|error| format!("抬起 {keys_label} 失败：{error}"))
     })();
     if result.is_err() {
         // 与遥控器路径同款兜底：抬起失败时再补一次，避免修饰键粘住。
         std::thread::sleep(Duration::from_millis(20));
-        let _ = send_input.release(&chord);
+        let _ = send_input.release(chord);
     }
-    let still_down = crate::send_input_windows::right_alt_down();
+    let still_down = still_down(chord);
     gatt_note(format!(
-        "typeless_tap action={}_tap source=phone session={session_id} keys={} hold_ms={} result={} still_down={still_down}",
+        "typeless_tap action={}_tap source=phone session={session_id} keys={keys_label} hold_ms={} result={} still_down={still_down}",
         stage.label(),
-        stage.keys_label(),
         TYPELESS_TAP_HOLD.as_millis(),
         if result.is_ok() { "passed" } else { "failed" }
     ));
     result.map(|_| ())
 }
 
-/// 松开：先排空 CABLE 尾音，再发第二次点按。
+/// 松开：先排空 CABLE 尾音，再发第二次点按（使用本会话快捷键）。
 fn finish_typeless(
     send_input: &SendInputRuntime,
     audio: &AudioRuntime,
@@ -425,6 +452,7 @@ fn finish_typeless(
     session_id: u64,
     generation: Option<u64>,
 ) {
+    let chord = tap.chord();
     finish_typeless_with(
         tap,
         session_id,
@@ -435,7 +463,7 @@ fn finish_typeless(
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         },
-        |stage, id| send_typeless_tap(send_input, stage, id),
+        |stage, id| send_typeless_tap(send_input, stage, id, &chord),
     );
 }
 
@@ -486,7 +514,8 @@ fn abort_typeless(send_input: &SendInputRuntime, tap: &mut TypelessTap, session_
         "typeless_tap action=abort source=phone session={session_id}"
     ));
     wait_typeless_stop_gap(tap);
-    if let Err(error) = send_typeless_tap(send_input, TypelessTapStage::Stop, session_id) {
+    let chord = tap.chord();
+    if let Err(error) = send_typeless_tap(send_input, TypelessTapStage::Stop, session_id, &chord) {
         gatt_note(format!(
             "typeless_tap action=abort_stop_tap source=phone session={session_id} result=failed detail={}",
             error.replace(' ', "_")
@@ -869,6 +898,16 @@ mod tests {
 
         assert_eq!(calls.into_inner(), vec!["tap:start:7"]);
         assert!(tap.has_started_tap());
+    }
+
+    #[test]
+    fn phone_typeless_session_remembers_configured_chord() {
+        let custom = KeyChord {
+            keys: vec![KeyCode::LeftAlt],
+        };
+        let tap =
+            start_typeless_with_chord(11, 11, custom.clone(), |_, _| Ok(())).expect("起点按成功");
+        assert_eq!(tap.chord(), custom);
     }
 
     #[test]

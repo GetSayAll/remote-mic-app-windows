@@ -435,6 +435,13 @@ export default {
   "选择要用的语音输入工具": "Choose the voice input tool you want to use",
   "设置前的提示": "Before you set up",
   "提前确认，避免快捷键冲突": "Check these first to avoid shortcut conflicts",
+  "下载安装后打开语音输入工具": "Download, install, then open your voice input tool",
+  "下载安装后打开 Vokie": "Download, install, then open Vokie",
+  "下载安装后打开 Typeless": "Download, install, then open Typeless",
+  "下载安装": "Download and install",
+  "下载并安装你喜欢的语音输入工具，装好后打开它。":
+    "Download and install your favorite voice input tool, then open it.",
+  "语音快捷键已设为 {chord}": "Voice shortcut set to {chord}",
   "语音快捷键设置": "Voice shortcut settings",
   "语音输入工具设置": "Voice input tool settings",
   "选择常用或自定义语音快捷键": "Choose a common shortcut or add your own",

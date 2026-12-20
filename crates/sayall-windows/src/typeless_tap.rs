@@ -115,6 +115,8 @@ pub struct TypelessTap {
     pre_roll: Vec<i16>,
     /// 第一次点按完成时刻：第二次点按必须等够最小间隔。
     start_tap_completed_at: Option<Instant>,
+    /// 本会话两次点按使用的按键；未指定时回落默认 Right Alt。
+    chord: Option<KeyChord>,
 }
 
 impl Default for TypelessTapPhase {
@@ -134,6 +136,19 @@ impl TypelessTap {
 
     pub fn generation(&self) -> Option<u64> {
         self.generation
+    }
+
+    /// 当前会话使用的点按键；未显式设置时保持默认 Right Alt。
+    pub fn chord(&self) -> KeyChord {
+        self.chord
+            .clone()
+            .unwrap_or_else(|| TypelessTapStage::Start.chord())
+    }
+
+    /// 带配置快捷键开始新会话（Vokie / Typeless 常用快捷键默认 Right Alt，可选其他组合）。
+    pub fn begin_with_chord(&mut self, generation: u64, now: Instant, chord: KeyChord) {
+        self.chord = Some(chord);
+        self.begin(generation, now);
     }
 
     pub fn is_tracking(&self, generation: u64) -> bool {
@@ -178,6 +193,17 @@ impl TypelessTap {
         self.begin(generation, now);
         self.start_deadline = Some(now);
         self.poll(now)
+    }
+
+    /// 手机遥控：带配置快捷键立即开始。
+    pub fn begin_immediate_with_chord(
+        &mut self,
+        generation: u64,
+        now: Instant,
+        chord: KeyChord,
+    ) -> Vec<TypelessTapStep> {
+        self.chord = Some(chord);
+        self.begin_immediate(generation, now)
     }
 
     /// 定时检查：到点则要求第一次点按。
@@ -354,6 +380,28 @@ mod tests {
         assert_eq!(TypelessTapStage::Stop.label(), "stop");
         assert_eq!(TypelessTapStage::Start.keys_label(), "right_alt");
         assert_eq!(TypelessTapStage::Stop.keys_label(), "right_alt");
+    }
+
+    #[test]
+    fn configured_chord_is_used_for_both_taps_and_defaults_to_right_alt() {
+        let mut tap = TypelessTap::new();
+        assert_eq!(
+            tap.chord(),
+            KeyChord {
+                keys: vec![KeyCode::RightAlt],
+            }
+        );
+        let custom = KeyChord {
+            keys: vec![KeyCode::LeftAlt],
+        };
+        tap.begin_with_chord(3, Instant::now(), custom.clone());
+        assert_eq!(tap.chord(), custom);
+        assert_eq!(
+            TypelessTapStage::Stop.chord(),
+            KeyChord {
+                keys: vec![KeyCode::RightAlt],
+            }
+        );
     }
 
     #[test]

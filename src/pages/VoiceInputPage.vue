@@ -162,8 +162,8 @@ let voiceCapturedKeys: KeyCode[] | null = null;
  */
 const VOICE_TOOL_CHORDS: Record<VoiceInputTool, KeyCode[] | null> = {
   vokie: ["right_alt"],
-  // Typeless 不使用「按住说话」，而是两次 Right Alt 点按；这里保留 Right Alt
-  // 作为设置结构中的标记值，实际点按由 `typeless_tap` 固定注入，不读这个值。
+  // Typeless 默认右 Alt，作为两次点按的初始值；可在常用快捷键区改选，
+  // 实际点按按当前生效快捷键执行。
   typeless: ["right_alt"],
   other: null,
 };
@@ -304,7 +304,7 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
       imeListExpanded.value = false;
     }
   }
-  const keys = VOICE_TOOL_CHORDS[tool];
+  const keys = previous !== tool ? VOICE_TOOL_CHORDS[tool] : null;
   if (keys) {
     await applyVoiceHotkey([...keys]);
   } else if (tool === "other" && previous !== "other") {
@@ -332,6 +332,22 @@ async function rememberOtherVoiceHotkey(keys: string[]): Promise<void> {
     await setOtherVoiceHotkey([...keys]);
   } catch (error) {
     voiceHotkeyMessage.value = actionErrorText("set_other_voice_hotkey", error);
+  }
+}
+
+function hotkeySavedMessage(chord: KeyChord): string {
+  const label = voiceHoldHotkeyLabel(chord);
+  return voiceInputTool.value === "typeless"
+    ? t("语音快捷键已设为 {chord}", { chord: label })
+    : t("按住说话快捷键已设为 {chord}", { chord: label });
+}
+
+/** 常用语音快捷键选择：其他工具同时记住面板选择，Vokie / Typeless 直接更新按住说话快捷键。 */
+async function applyShortcutOption(keys: string[]): Promise<void> {
+  if (voiceInputTool.value === "other") {
+    await applyOtherChord(keys);
+  } else {
+    await applyVoiceHotkey(keys);
   }
 }
 
@@ -399,7 +415,7 @@ async function removeCustomShortcut(id: string): Promise<void> {
   const previous = customShortcuts.value;
   const next = previous.filter((chord) => shortcutIdentity(chord.keys) !== id);
   if (next.length === previous.length) {
-    if (activeVoiceHotkeyKeys.value === id) await applyOtherChord(fallback);
+    if (activeVoiceHotkeyKeys.value === id) await applyShortcutOption(fallback);
     return;
   }
   savingCustomShortcuts.value = true;
@@ -409,7 +425,7 @@ async function removeCustomShortcut(id: string): Promise<void> {
     if (unmounted) return;
     customShortcuts.value = Array.isArray(saved) ? saved : next;
     if (activeVoiceHotkeyKeys.value === id) {
-      await applyOtherChord(fallback);
+      await applyShortcutOption(fallback);
     }
   } catch (error) {
     if (unmounted) return;
@@ -538,8 +554,11 @@ async function saveHotkeyEditor(): Promise<void> {
   }
   savingVoiceHotkey.value = true;
   voiceHotkeyMessage.value = "";
+  const usingOtherTool = voiceInputTool.value === "other";
   try {
-    const saved = await saveOtherVoiceShortcut({ keys: [...keys] });
+    const saved = usingOtherTool
+      ? await saveOtherVoiceShortcut({ keys: [...keys] })
+      : await setVoiceHoldHotkey({ keys: [...keys] });
     if (unmounted) return;
     voiceHotkey.value = saved;
     if (saved) {
@@ -551,12 +570,15 @@ async function saveHotkeyEditor(): Promise<void> {
       }
     }
     voiceHotkeyMessage.value = saved
-      ? t("按住说话快捷键已设为 {chord}", { chord: voiceHoldHotkeyLabel(saved) })
+      ? hotkeySavedMessage(saved)
       : t("按住说话快捷键已关闭，语音键仅输出语音");
     closeHotkeyEditor();
   } catch (error) {
     if (unmounted) return;
-    voiceHotkeyMessage.value = actionErrorText("save_other_voice_shortcut", error);
+    voiceHotkeyMessage.value = actionErrorText(
+      usingOtherTool ? "save_other_voice_shortcut" : "set_voice_hold_hotkey",
+      error,
+    );
     await refreshVoiceHotkey();
   } finally {
     savingVoiceHotkey.value = false;
@@ -650,12 +672,7 @@ const checkingVoiceTools = computed(
   () => checkingVokie.value || checkingTypeless.value,
 );
 
-const step3Subtitle = computed(() => {
-  if (voiceInputTool.value === "vokie" || voiceInputTool.value === "typeless") {
-    return t("固定快捷键，无需修改");
-  }
-  return t("选择常用或自定义语音快捷键");
-});
+const step3Subtitle = computed(() => t("选择常用或自定义语音快捷键"));
 
 /** 第一次点「退出 Vokie / Typeless」：进入确认态，不结束任何进程。 */
 function requestQuitTool(tool: QuitTarget): void {
@@ -842,11 +859,7 @@ async function applyVoiceHotkey(keys: string[]) {
       keys.length ? { keys: [...keys] } : null,
     );
     voiceHotkeyMessage.value = voiceHotkey.value
-      ? voiceInputTool.value === "typeless"
-        ? ""
-        : t("按住说话快捷键已设为 {chord}", {
-            chord: voiceHoldHotkeyLabel(voiceHotkey.value),
-          })
+      ? hotkeySavedMessage(voiceHotkey.value)
       : t("按住说话快捷键已关闭，语音键仅输出语音");
     return true;
   } catch (error) {
@@ -1387,20 +1400,27 @@ const step4Subtitle = computed(() => {
   return t("完成语音工具内设置");
 });
 
+const step2Subtitle = computed(() => {
+  if (voiceInputTool.value === "vokie") return t("下载安装后打开 Vokie");
+  if (voiceInputTool.value === "typeless") return t("下载安装后打开 Typeless");
+  return t("下载安装后打开语音输入工具");
+});
+
 const step2Tips = computed<Array<{ title: string; text: string }>>(() => {
+  const installTip = {
+    title: t("下载安装"),
+    text: t("下载并安装你喜欢的语音输入工具，装好后打开它。"),
+  };
   if (voiceInputTool.value === "vokie") {
     return [
-      { title: t("快捷键一致"), text: t("Vokie 的语音快捷键要与第 3 步一致。") },
+      installTip,
       { title: t("麦克风"), text: t("在 Vokie 里把麦克风选为 CABLE Output。") },
       { title: t("避免冲突"), text: t("不要和其他语音工具使用同一个快捷键。") },
     ];
   }
   if (voiceInputTool.value === "typeless") {
     return [
-      {
-        title: t("快捷键一致"),
-        text: t("Typeless 的「语音输入」快捷键要与第 3 步一致。"),
-      },
+      installTip,
       {
         title: t("点按触发"),
         text: t("Typeless 使用点按触发，无线麦会自动把遥控器按键转换成点按。"),
@@ -1409,7 +1429,7 @@ const step2Tips = computed<Array<{ title: string; text: string }>>(() => {
     ];
   }
   return [
-    { title: t("快捷键一致"), text: t("语音工具的快捷键要与第 3 步一致。") },
+    installTip,
     {
       title: t("输入法语音"),
       text: t(
@@ -1650,7 +1670,7 @@ onUnmounted(() => {
           <span class="step-index">2</span>
           <div class="step-head-copy">
             <strong id="voiceStepTipsTitle">{{ t("设置前的提示") }}</strong>
-            <p class="col-subtitle">{{ t("提前确认，避免快捷键冲突") }}</p>
+            <p class="col-subtitle">{{ step2Subtitle }}</p>
           </div>
         </div>
         <div class="step-body">
@@ -1732,9 +1752,6 @@ onUnmounted(() => {
               >
                 {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
               </p>
-              <p v-if="selectedAppTool === 'vokie'" class="voice-tool-hint">
-                {{ t("设置请在 Vokie 里打开") }}
-              </p>
             </div>
           </template>
           <div v-if="voiceInputTool === 'typeless' && vokieRunning === true" class="info-callout warning callout-small voice-tool-conflict">
@@ -1801,30 +1818,16 @@ onUnmounted(() => {
           <div class="step-head-copy">
             <div class="step-head-title-line">
               <strong id="voiceStepShortcutsTitle">{{ t("语音快捷键设置") }}</strong>
-              <VoiceHotkeyHelp v-if="voiceInputTool === 'other'" />
+              <VoiceHotkeyHelp />
             </div>
             <p class="col-subtitle">{{ step3Subtitle }}</p>
           </div>
         </div>
         <div class="step-body">
-          <div v-if="voiceInputTool === 'vokie' || voiceInputTool === 'typeless'" class="voice-shortcut-panel voice-fixed-shortcut-panel">
-            <div class="voice-fixed-shortcut-row">
-              <strong class="voice-shortcut-panel-title">{{ t("语音快捷键") }}</strong>
-              <button class="chip selected voice-fixed-chip" type="button" aria-pressed="true" disabled>
-                {{ t("右 Alt") }}
-              </button>
-            </div>
-            <p class="voice-shortcut-note">
-              {{ t("此语音工具固定使用上面的快捷键；自带输入法设置，无需自动切换。") }}<template v-if="voiceInputTool === 'typeless'">{{
-                t("遥控器按住说话时，会自动转换成两次点按。")
-              }}</template>
-            </p>
-            <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
-              {{ voiceHotkeyMessage }}
-            </p>
-          </div>
-
-          <div v-else class="voice-step3-grid">
+          <div
+            class="voice-step3-grid"
+            :class="{ 'voice-step3-single': voiceInputTool !== 'other' }"
+          >
             <div class="voice-shortcut-panel">
               <strong class="voice-shortcut-panel-title">{{ t("常用语音快捷键") }}</strong>
               <div class="chip-select voice-shortcut-chips">
@@ -1845,7 +1848,7 @@ onUnmounted(() => {
                       hotkeyEditorOpen ||
                       capturingVoiceHotkey
                     "
-                    @click="applyOtherChord([...option.keys])"
+                    @click="applyShortcutOption([...option.keys])"
                   >
                     {{ option.label }}
                   </button>
@@ -1886,6 +1889,9 @@ onUnmounted(() => {
                   {{ t("自定义") }}
                 </button>
               </div>
+              <p v-if="voiceInputTool === 'typeless'" class="voice-shortcut-note">
+                {{ t("遥控器按住说话时，会自动转换成两次点按。") }}
+              </p>
               <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
                 {{ voiceHotkeyMessage }}
               </p>
@@ -3246,6 +3252,9 @@ onUnmounted(() => {
   gap: 12px;
   align-items: start;
 }
+.voice-step3-grid.voice-step3-single {
+  grid-template-columns: minmax(0, 1fr);
+}
 .voice-shortcut-panel {
   padding: 12px 13px;
   border: 1px solid var(--border);
@@ -3358,9 +3367,6 @@ onUnmounted(() => {
   color: var(--text-secondary);
   font-size: 11.5px;
   line-height: 1.45;
-}
-.voice-fixed-chip {
-  cursor: default;
 }
 .voice-step3-grid .voice-ime-auto-card {
   margin-top: 0;
@@ -3527,9 +3533,6 @@ onUnmounted(() => {
 .voice-shortcut-delete { width: 22px; font-size: 14px; }
 .chip.voice-shortcut-add { height: 29px; padding: 0 11px; font-size: 12px; }
 .voice-shortcut-note { margin: 6px 0 0; font-size: 11.5px; line-height: 1.4; }
-.voice-fixed-shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.voice-fixed-shortcut-row .voice-fixed-chip { min-height: 28px; padding: 0 11px; border-radius: 999px; font-size: 12px; }
-.voice-fixed-shortcut-row .voice-fixed-chip:disabled { opacity: 1; color: var(--accent-text); border-color: var(--accent-border); background: var(--accent-surface); cursor: default; }
 .voice-step3-grid .voice-ime-auto-card { padding: 9px 10px; gap: 5px; border-radius: 10px; }
 .voice-step3-grid .voice-ime-auto-head strong { font-size: 12.5px; }
 .voice-step3-grid .voice-ime-auto-row { min-height: 26px; margin-top: 0; font-size: 12px; }
@@ -3572,7 +3575,6 @@ onUnmounted(() => {
 .voice-shortcut-delete { width: 24px; font-size: 14px; }
 .chip.voice-shortcut-add { height: 32px; padding: 0 12px; font-size: 12.5px; }
 .voice-shortcut-note { margin: 8px 0 0; font-size: 12px; line-height: 1.5; }
-.voice-fixed-shortcut-row .voice-fixed-chip { min-height: 30px; padding: 0 12px; font-size: 12.5px; }
 .voice-step3-grid .voice-ime-auto-card { padding: 12px 13px; gap: 8px; border-radius: 12px; }
 .voice-step3-grid .voice-ime-auto-head strong { font-size: 13px; }
 .voice-step3-grid .voice-ime-auto-row { min-height: 30px; font-size: 12.5px; }

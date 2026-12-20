@@ -1,5 +1,14 @@
 # TODO
 
+## 语音输入页第五轮反馈：第 2 步措辞与 Vokie/Typeless 常用快捷键（2026-12-21）
+
+- [x] 第 2 步副标题改为随工具显示「下载安装后打开语音输入工具 / Vokie / Typeless」；第 2 步第一条提示改为「下载安装：下载并安装你喜欢的语音输入工具，装好后打开它。」（对应英文翻译同步）。
+- [x] 删除 Vokie 状态卡「设置请在 Vokie 里打开」提示及对应测试断言。
+- [x] Vokie / Typeless 第 3 步加入常用语音快捷键面板：默认右 Alt，可切换常用/自定义快捷键并持久化到当前快捷键；不显示自动切换输入法卡，改为单列布局；Typeless 保留两次点按转换说明；标题旁 `i` 参考提示对所有工具显示。
+- [x] 平台层 Typeless 两次点按改用当前生效快捷键（默认 Right Alt，可切换），覆盖遥控器与手机路径及自定义快捷键单测；Vokie 沿用现有按住说话注入路径。
+- [x] 自动化 `passed`：`pnpm test`、`vue-tsc --noEmit`、`pnpm build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
+- [ ] `deferred`：重新出包安装后在安装版目视确认第 2 步新文案、Vokie/Typeless 常用快捷键弹窗/切换与真实按键注入；RC001/RC003 真机验收。
+
 ## 语音输入页第四轮反馈：目标输入法标签、老用户兼容与首屏一次性渲染（2026-12-21）
 
 - [x] 自动切换输入法目标行标签改为「目标输入法」（同步 aria-label、测试、文档）。
