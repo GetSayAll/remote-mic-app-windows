@@ -167,6 +167,8 @@ mod reconnect;
 pub mod remote_target;
 #[cfg(windows)]
 mod resource_probe;
+/// 本机脚本执行器（PowerShell / 批处理；受本机授权约束，输出截断 64 KiB）。
+pub mod script_runner;
 pub mod scroll_region;
 #[cfg(windows)]
 pub mod scroll_region_windows;
@@ -651,6 +653,8 @@ pub struct WindowsPlatform {
     button_mapping: Arc<ButtonMappingRuntime>,
     /// 组合动作运行时（引擎 RunMacro 手势与 UI 测试入口共用）。
     macro_runtime: Arc<macro_runtime::MacroRuntime>,
+    /// 本机脚本授权（默认关闭；启动时由设置层绑定 `script-authorization.json`）。
+    script_authorization: Arc<sayall_core::ScriptAuthorization>,
     /// 组合动作执行器读取的聚焦档案镜像：与 `set_button_mappings` 同步
     /// （执行器不直接持有 `ButtonMappingRuntime`，避免引用环）。
     #[cfg(windows)]
@@ -786,17 +790,21 @@ impl Default for WindowsPlatform {
             // 平台步骤实现走真实 SendInput / 应用启动 / UIA 聚焦 / 受限 URL 打开。
             let macro_focus_profiles =
                 Arc::new(std::sync::RwLock::new(std::collections::BTreeMap::new()));
-            let macro_source: Arc<dyn macro_runtime::MacroStepperSource> = Arc::new(
-                macro_runtime::WindowsMacroStepperSource::new(Arc::clone(&injector), {
-                    let profiles = Arc::clone(&macro_focus_profiles);
-                    Arc::new(move |target: &str| {
-                        let profiles = profiles
-                            .read()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        crate::button_mapping::focus_profile_for_target(&profiles, target)
-                    })
-                }),
-            );
+            let script_authorization = Arc::new(sayall_core::ScriptAuthorization::in_memory());
+            let macro_source: Arc<dyn macro_runtime::MacroStepperSource> =
+                Arc::new(macro_runtime::WindowsMacroStepperSource::new(
+                    Arc::clone(&injector),
+                    {
+                        let profiles = Arc::clone(&macro_focus_profiles);
+                        Arc::new(move |target: &str| {
+                            let profiles = profiles
+                                .read()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            crate::button_mapping::focus_profile_for_target(&profiles, target)
+                        })
+                    },
+                    Arc::clone(&script_authorization),
+                ));
             let macro_runtime = Arc::new(macro_runtime::MacroRuntime::new(macro_source));
             let button_mapping = Arc::new(ButtonMappingRuntime::new(
                 injector,
@@ -917,6 +925,7 @@ impl Default for WindowsPlatform {
                 gain_db,
                 button_mapping,
                 macro_runtime,
+                script_authorization,
                 macro_focus_profiles,
                 raw_input_snapshot,
                 voice_key_suppressor,
@@ -942,6 +951,7 @@ impl Default for WindowsPlatform {
             let macro_runtime = Arc::new(macro_runtime::MacroRuntime::new(Arc::new(
                 macro_runtime::UnsupportedStepperSource,
             )));
+            let script_authorization = Arc::new(sayall_core::ScriptAuthorization::in_memory());
             let button_mapping = Arc::new(ButtonMappingRuntime::new(
                 Arc::new(UnsupportedInjector),
                 Arc::clone(&usage),
@@ -959,6 +969,7 @@ impl Default for WindowsPlatform {
                 gain_db,
                 button_mapping,
                 macro_runtime,
+                script_authorization,
                 raw_input_snapshot,
                 transcript_capture,
             }
@@ -1336,6 +1347,11 @@ impl WindowsPlatform {
     /// 组合动作运行时句柄（IPC 层做"测试动作/测试这步/取消"时用）。
     pub fn macro_runtime(&self) -> Arc<macro_runtime::MacroRuntime> {
         Arc::clone(&self.macro_runtime)
+    }
+
+    /// 本机脚本授权句柄（IPC 层读取状态/授权/开关时用）。
+    pub fn script_authorization(&self) -> Arc<sayall_core::ScriptAuthorization> {
+        Arc::clone(&self.script_authorization)
     }
 
     /// Phase 3：生产 ETW 采集是否已启动（诊断读取；非 Windows 恒 false）。

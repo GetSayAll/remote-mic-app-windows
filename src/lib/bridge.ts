@@ -308,7 +308,9 @@ export type MacroAction =
   | "focus_frontmost"
   | "system_action"
   | "open_url"
-  | "run_macro";
+  | "run_macro"
+  | "run_powershell_script"
+  | "run_batch_script";
 
 export type MacroModifier = "control" | "alt" | "shift" | "win";
 
@@ -336,6 +338,10 @@ export interface MacroParameters {
   url?: string;
   nestedMacroId?: string;
   nestedMacroName?: string;
+  /** 本机脚本源码（仅脚本步骤；上限 64 KiB，不写入日志与导出）。 */
+  scriptSource?: string;
+  /** 本机脚本解释器（powershell / pwsh / cmd）。 */
+  scriptInterpreter?: string;
 }
 
 export interface MacroStep {
@@ -352,6 +358,8 @@ export interface MacroDefinition {
   name: string;
   summary?: string;
   steps: MacroStep[];
+  /** 整组步骤按顺序重复执行的遍数（1–99，默认 1；关闭循环时不写入该字段）。 */
+  repeatCount?: number;
 }
 
 export interface MacroLibraryDocument {
@@ -384,6 +392,17 @@ export interface MacroStepReport {
   action: MacroAction;
   outcome: MacroStepOutcome;
   elapsedMs: number;
+  /** 第几遍执行（1 起；循环执行时同一步骤每遍各有一条记录）。 */
+  iteration: number;
+  /** 脚本步骤本次执行的退出码与输出（只在内存报告里；不写日志、定义或导出）。 */
+  scriptResult?: MacroScriptResult;
+}
+
+/** 脚本步骤单次执行结果（对齐 Mac `MacroScriptExecutionResult`）。 */
+export interface MacroScriptResult {
+  exitCode: number;
+  output: string;
+  outputTruncated: boolean;
 }
 
 export interface MacroRunReport {
@@ -391,6 +410,8 @@ export interface MacroRunReport {
   result: MacroTerminalResult;
   elapsedMs: number;
   steps: MacroStepReport[];
+  /** 稳定原因码（如 script_not_authorized / script_exit_nonzero），供状态栏文案映射。 */
+  detail?: string;
 }
 
 export interface MacroRunStatus {
@@ -3427,6 +3448,66 @@ export async function getMacroRunStatus(macroId: string): Promise<MacroRunStatus
   return invoke<MacroRunStatus>("get_macro_run_status", { macroId });
 }
 
+// ===== 本机脚本授权（对齐 Mac LocalScriptAuthorization）=====
+
+export interface MacroScriptStepAuthorization {
+  stepId: string;
+  requiresAuthorization: boolean;
+  authorized: boolean;
+}
+
+export interface MacroScriptAuthorizationSnapshot {
+  enabled: boolean;
+  steps: MacroScriptStepAuthorization[];
+}
+
+/**
+ * 读取本机脚本授权状态：传入当前草稿或已保存定义，返回其中每个脚本步骤是否已授权。
+ * 授权只保存在本机独立文件里，不属于宏定义或导出内容。
+ */
+export async function getScriptAuthorizationSnapshot(
+  definition: MacroDefinition | null,
+): Promise<MacroScriptAuthorizationSnapshot> {
+  if (!isTauriRuntime()) {
+    const steps = (definition?.steps ?? [])
+      .filter((step) => isMacroScriptAction(step.action))
+      .map((step) => ({
+        stepId: step.stepId,
+        requiresAuthorization: Boolean(step.parameters.scriptSource),
+        authorized: false,
+      }));
+    return { enabled: false, steps };
+  }
+  return invoke<MacroScriptAuthorizationSnapshot>("get_script_authorization_snapshot", {
+    definition,
+  });
+}
+
+export async function setScriptsEnabled(enabled: boolean): Promise<void> {
+  if (!isTauriRuntime()) throw new Error("当前是浏览器预览，无法更改脚本设置");
+  return invoke<void>("set_scripts_enabled", { enabled });
+}
+
+/** 授权当前脚本步骤的精确内容（修改源码或解释器后需要重新授权）。 */
+export async function authorizeScriptStep(
+  definition: MacroDefinition,
+  stepId: string,
+): Promise<void> {
+  if (!isTauriRuntime()) throw new Error("当前是浏览器预览，无法授权脚本");
+  return invoke<void>("authorize_script_step", { definition, stepId });
+}
+
+export interface ScriptFilePick {
+  name: string;
+  source: string;
+}
+
+/** 读取脚本文件：用户取消返回 null；文件须为 UTF-8 且不超过 64 KiB。 */
+export async function pickScriptFile(): Promise<ScriptFilePick | null> {
+  if (!isTauriRuntime()) throw new Error("当前是浏览器预览，无法读取脚本文件");
+  return invoke<ScriptFilePick | null>("pick_script_file");
+}
+
 /** 组合动作步骤类型的中文名（对齐 Mac `macro.step.*` 文案）。 */
 export const macroActionLabels: Record<MacroAction, string> = {
   get open_application() {
@@ -3452,6 +3533,12 @@ export const macroActionLabels: Record<MacroAction, string> = {
   },
   get run_macro() {
     return t("执行已有组合动作");
+  },
+  get run_powershell_script() {
+    return t("PowerShell 脚本");
+  },
+  get run_batch_script() {
+    return t("批处理脚本");
   },
 };
 
@@ -3507,7 +3594,35 @@ export function macroStepSummary(step: MacroStep): string {
       return parameters.url ?? t("尚未填写网址");
     case "run_macro":
       return parameters.nestedMacroName ?? t("尚未选择组合动作");
+    case "run_powershell_script":
+    case "run_batch_script":
+      return macroScriptInterpreterLabel(parameters.scriptInterpreter);
   }
+}
+
+/** 本机脚本解释器选项（PowerShell 动作可切换 Windows PowerShell / PowerShell 7）。 */
+export const macroPowerShellInterpreterOptions: Array<{ value: string; label: string }> = [
+  { value: "powershell", get label() { return t("Windows PowerShell"); } },
+  { value: "pwsh", get label() { return t("PowerShell 7"); } },
+];
+
+/** 解释器显示名（批处理固定命令提示符）。 */
+export function macroScriptInterpreterLabel(interpreter: string | undefined): string {
+  switch (interpreter) {
+    case "powershell":
+      return t("Windows PowerShell");
+    case "pwsh":
+      return t("PowerShell 7");
+    case "cmd":
+      return t("命令提示符");
+    default:
+      return interpreter ?? "";
+  }
+}
+
+/** 是否为本机脚本步骤（需要「启用本机脚本」+ 逐个授权）。 */
+export function isMacroScriptAction(action: MacroAction): boolean {
+  return action === "run_powershell_script" || action === "run_batch_script";
 }
 
 function appTargetLabel(target: string | undefined): string {
@@ -3573,6 +3688,15 @@ export function macroStartErrorLabel(code: string): string | null {
     if (issues.includes("too_few_steps") || issues.includes("too_many_steps")) {
       return t("步骤数量不对，请检查后重试");
     }
+    if (issues.includes("repeat_count_out_of_range")) {
+      return t("循环次数需在 1–99 遍之间");
+    }
+    if (issues.includes("invalid_script_source")) {
+      return t("脚本内容不能为空、包含无效字符或超过 64 KB");
+    }
+    if (issues.includes("invalid_script_interpreter")) {
+      return t("脚本解释器无效");
+    }
     if (issues.some((issue) => issue.startsWith("missing_parameter"))) {
       return t("有步骤还没填写完整，请检查每一步的参数");
     }
@@ -3607,9 +3731,26 @@ export function macroTerminalLabel(result: MacroTerminalResult): string {
   }
 }
 
+/** 终态附带的稳定原因码 → 用户文案（脚本未授权/退出码非 0 等）；无原因码回落终态文案。 */
+export function macroRunStatusLabel(report: MacroRunReport): string {
+  switch (report.detail) {
+    case "script_not_authorized":
+      return t("脚本未授权");
+    case "script_exit_nonzero":
+      return t("脚本退出码非 0");
+    case "script_timed_out":
+      return t("脚本执行超时");
+    case "script_launch_failed":
+      return t("脚本无法启动");
+    case "script_cancelled":
+      return t("脚本已取消");
+    default:
+      return macroTerminalLabel(report.result);
+  }
+}
+
 /** 单步结果文案（对齐 Mac `macro.test.step.*`）。 */
-export function macroStepOutcomeLabel(outcome: MacroStepOutcome): string {
-  switch (outcome) {
+export function macroStepOutcomeLabel(outcome: MacroStepOutcome): string {  switch (outcome) {
     case "done":
       return t("步骤已完成");
     case "unknown":
