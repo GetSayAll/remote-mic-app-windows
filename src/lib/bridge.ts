@@ -1809,6 +1809,21 @@ export async function saveOtherVoiceShortcut(
   return invoke<KeyChord | null>("save_other_voice_shortcut", { hotkey });
 }
 
+/** 常用语音快捷键里的自定义组合列表：重启后仍保留，删除即从列表移除。 */
+export async function getVoiceCustomShortcuts(): Promise<KeyChord[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invoke<KeyChord[]>("get_voice_custom_shortcuts");
+}
+
+export async function setVoiceCustomShortcuts(shortcuts: KeyChord[]): Promise<KeyChord[]> {
+  if (!isTauriRuntime()) {
+    return shortcuts;
+  }
+  return invoke<KeyChord[]>("set_voice_custom_shortcuts", { shortcuts });
+}
+
 /**
  * 首次使用向导状态（Rust `onboarding.json`，设计稿 §6）。
  *

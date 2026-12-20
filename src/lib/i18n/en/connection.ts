@@ -430,4 +430,63 @@ export default {
   "多个输入法不要设同一个快捷键，否则可能被抢走。":
     "Do not assign the same shortcut to multiple input methods, or another IME may take it over.",
 
+  // 语音输入页四步重设计 2026-12-20
+  "选择语音输入工具": "Choose voice input tool",
+  "选择要用的语音输入工具": "Choose the voice input tool you want to use",
+  "设置前的提示": "Before you set up",
+  "提前确认，避免快捷键冲突": "Check these first to avoid shortcut conflicts",
+  "语音快捷键设置": "Voice shortcut settings",
+  "语音输入工具设置": "Voice input tool settings",
+  "选择常用或自定义语音快捷键": "Choose a common shortcut or add your own",
+  "固定使用语音快捷键，无需修改": "Fixed voice shortcut; no change needed",
+  "常用语音快捷键": "Common voice shortcuts",
+  "语音快捷键": "Voice shortcut",
+  "自定义": "Custom",
+  "此语音工具固定使用上面的快捷键。":
+    "This voice tool always uses the shortcut shown above.",
+  "遥控器按住说话时，会自动转换成两次点按。":
+    "Holding the remote's voice button is converted into two taps automatically.",
+  "此语音工具自带输入法设置，无需自动切换。":
+    "This voice tool handles its own input method, so automatic switching is not needed.",
+  "删除 {chord}": "Delete {chord}",
+  "设置语音输入工具的快捷键，保存后会加入常用快捷键。":
+    "Set the shortcut for Voice Input Tool. Saved shortcuts are added to Common shortcuts.",
+  "麦克风": "Microphone",
+  "点按触发": "Tap to trigger",
+  "语音工具的快捷键要与第 3 步一致。":
+    "The voice tool's shortcut must match the one selected in step 3.",
+  "Vokie 的语音快捷键要与第 3 步一致。":
+    "Vokie's voice shortcut must match the one selected in step 3.",
+  "在 Vokie 里把麦克风选为 CABLE Output。":
+    "Set Vokie's microphone to CABLE Output.",
+  "不要和其他语音工具使用同一个快捷键。":
+    "Do not use the same shortcut as another voice tool.",
+  "Typeless 的「语音输入」快捷键要与第 3 步一致。":
+    "Typeless's “Voice Input” shortcut must match the one selected in step 3.",
+  "Typeless 使用点按触发，无线麦会自动把遥控器按键转换成点按。":
+    "Typeless uses tap-to-talk; SayAll converts the remote's voice button into two taps automatically.",
+  "多个语音工具不要设同一个快捷键。":
+    "Do not assign the same shortcut to multiple voice tools.",
+  "完成语音工具内设置": "Finish setting up the voice tool",
+  "{name}按住说话快捷键需要与已设置的语音快捷键一致，且不能被其他应用使用":
+    "{name}'s hold-to-talk shortcut must match the selected voice shortcut and must not be used by other apps",
+  "**快捷键一致**：Vokie 的语音快捷键要与第 3 步一致":
+    "**Same shortcut**: Vokie's voice shortcut must match the one selected in step 3",
+  "**设置麦克风**：在 Vokie 里选 **CABLE Output**":
+    "**Set the microphone**: select **CABLE Output** in Vokie",
+  "**按住说话**：Vokie 保持按住说话":
+    "**Hold to talk**: keep Vokie in hold-to-talk mode",
+  "**快捷键一致**：将 Typeless 的「语音输入」快捷键改为与第 3 步一致":
+    "**Same shortcut**: change Typeless's “Voice Input” shortcut to match the one selected in step 3",
+  "**设置麦克风**：在 Typeless 里选 **CABLE Output**":
+    "**Set the microphone**: select **CABLE Output** in Typeless",
+  "**保持运行**：Typeless 运行时才能响应语音键":
+    "**Keep it running**: Typeless only responds to the voice button while it is running",
+  "**快捷键一致**：语音工具的快捷键要与第 3 步一致":
+    "**Same shortcut**: the voice tool's shortcut must match the one selected in step 3",
+  "**设置麦克风**：在语音工具里把麦克风选为 **CABLE Output**":
+    "**Set the microphone**: select **CABLE Output** as the microphone in your voice tool",
+  "**输入法设置**：在输入法设置里打开「全局快捷键」或「全局唤起语音」":
+    "**IME settings**: enable “Global hotkey” or “Global voice activation” in the input method settings",
+
 } as Record<string, string>;

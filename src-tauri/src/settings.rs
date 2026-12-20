@@ -1118,6 +1118,56 @@ impl SettingsStore {
         Ok(hotkey)
     }
 
+    /// 自定义语音快捷键（常用区域里用户新增的组合）：只保存用户自定义项，
+    /// 预设项由界面固定提供。读取时过滤无效/重复项，避免旧文件把界面弄坏。
+    pub fn load_voice_custom_shortcuts(&self) -> Result<Vec<KeyChord>, String> {
+        let _guard = lock(&self.access);
+        let path = self.voice_custom_shortcuts_path();
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(format!("读取自定义语音快捷键失败：{error}")),
+        };
+        let chords = serde_json::from_str::<Vec<KeyChord>>(&contents)
+            .map_err(|error| format!("解析自定义语音快捷键失败：{error}"))?;
+        Ok(sanitize_voice_custom_shortcuts(chords))
+    }
+
+    pub fn save_voice_custom_shortcuts(
+        &self,
+        shortcuts: Vec<KeyChord>,
+    ) -> Result<Vec<KeyChord>, String> {
+        let _guard = lock(&self.access);
+        if shortcuts.len() > MAX_VOICE_CUSTOM_SHORTCUTS {
+            return Err(format!(
+                "自定义语音快捷键最多保留 {MAX_VOICE_CUSTOM_SHORTCUTS} 个"
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut normalized = Vec::with_capacity(shortcuts.len());
+        for chord in shortcuts {
+            chord
+                .clone()
+                .validated_voice_hotkey()
+                .map_err(|error| format!("自定义语音快捷键无效：{error}"))?;
+            if seen.insert(voice_shortcut_identity(&chord)) {
+                normalized.push(chord);
+            }
+        }
+        let path = self.voice_custom_shortcuts_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("创建应用设置目录失败：{error}"))?;
+        }
+        let contents = serde_json::to_vec_pretty(&normalized)
+            .map_err(|error| format!("序列化自定义语音快捷键失败：{error}"))?;
+        fs::write(path, contents).map_err(|error| format!("保存自定义语音快捷键失败：{error}"))?;
+        Ok(normalized)
+    }
+
+    fn voice_custom_shortcuts_path(&self) -> PathBuf {
+        self.path.with_file_name("voice-custom-shortcuts.json")
+    }
+
     fn button_mappings_path(&self) -> PathBuf {
         self.path.with_file_name("button-mappings.json")
     }
@@ -1159,6 +1209,31 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+const MAX_VOICE_CUSTOM_SHORTCUTS: usize = 16;
+
+fn voice_shortcut_identity(chord: &KeyChord) -> Vec<KeyCode> {
+    let mut keys = chord.keys.clone();
+    keys.sort();
+    keys
+}
+
+fn sanitize_voice_custom_shortcuts(chords: Vec<KeyChord>) -> Vec<KeyChord> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut result = Vec::new();
+    for chord in chords {
+        if result.len() >= MAX_VOICE_CUSTOM_SHORTCUTS {
+            break;
+        }
+        if chord.clone().validated_voice_hotkey().is_err() {
+            continue;
+        }
+        if seen.insert(voice_shortcut_identity(&chord)) {
+            result.push(chord);
+        }
+    }
+    result
 }
 
 fn restore_file_snapshot(path: &Path, snapshot: Option<&[u8]>) {
@@ -1450,6 +1525,52 @@ mod tests {
         store.save_other_voice_hotkey(Some(keys.clone())).unwrap();
         assert_eq!(store.load_other_voice_hotkey().unwrap(), Some(keys));
         let _ = std::fs::remove_file(store.path.with_file_name("other-voice-hotkey.json"));
+    }
+
+    #[test]
+    fn voice_custom_shortcuts_round_trip_validate_and_deduplicate() {
+        let base = std::env::temp_dir().join(format!(
+            "sayall-voice-custom-shortcuts-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let store = SettingsStore::new(base.join("settings.json"));
+        assert_eq!(store.load_voice_custom_shortcuts().unwrap(), Vec::new());
+
+        let chord = KeyChord {
+            keys: vec![KeyCode::LeftControl, KeyCode::J],
+        };
+        let duplicate = KeyChord {
+            keys: vec![KeyCode::J, KeyCode::LeftControl],
+        };
+        let saved = store
+            .save_voice_custom_shortcuts(vec![chord.clone(), duplicate])
+            .unwrap();
+        assert_eq!(saved, vec![chord.clone()]);
+        assert_eq!(
+            store.load_voice_custom_shortcuts().unwrap(),
+            vec![chord.clone()]
+        );
+
+        let invalid = KeyChord {
+            keys: vec![KeyCode::A],
+        };
+        assert!(store.save_voice_custom_shortcuts(vec![invalid]).is_err());
+        assert_eq!(store.load_voice_custom_shortcuts().unwrap(), vec![chord]);
+
+        let path = store.voice_custom_shortcuts_path();
+        std::fs::write(
+            &path,
+            "[{\"keys\":[\"a\"]},{\"keys\":[\"left_control\",\"j\"]}]",
+        )
+        .unwrap();
+        assert_eq!(
+            store.load_voice_custom_shortcuts().unwrap(),
+            vec![KeyChord {
+                keys: vec![KeyCode::LeftControl, KeyCode::J]
+            }]
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

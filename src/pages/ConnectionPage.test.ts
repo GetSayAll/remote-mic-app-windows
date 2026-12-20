@@ -32,6 +32,14 @@ function selectedToolCard(wrapper: VueWrapper): string {
   return wrapper.find(".tool-card.selected").find("strong").text();
 }
 
+function stepSection(wrapper: VueWrapper, step: string) {
+  return wrapper.find(`.setup-step[data-step="${step}"]`);
+}
+
+function selectedShortcutLabel(wrapper: VueWrapper): string {
+  return wrapper.find(".voice-shortcut-chip.selected .voice-shortcut-select").text();
+}
+
 /** 切到"语音输入工具"并打开自定义组合键编辑器（默认进入按键录用）。 */
 async function startCustomCapture(wrapper: VueWrapper): Promise<void> {
   await wrapper
@@ -41,7 +49,7 @@ async function startCustomCapture(wrapper: VueWrapper): Promise<void> {
   await flushPromises();
   await wrapper
     .findAll(".chip-select .chip")
-    .find((chip) => chip.text() === "自定义组合键")!
+    .find((chip) => chip.text() === "自定义")!
     .trigger("click");
   await flushPromises();
 }
@@ -185,6 +193,8 @@ const mocks = vi.hoisted(() => ({
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
   saveOtherVoiceShortcut: vi.fn(),
+  getVoiceCustomShortcuts: vi.fn(),
+  setVoiceCustomShortcuts: vi.fn(),
   listVoiceInputMethods: vi.fn(),
   getAutoSwitchInputMethod: vi.fn(),
   setAutoSwitchInputMethod: vi.fn(),
@@ -227,6 +237,8 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
     saveOtherVoiceShortcut: mocks.saveOtherVoiceShortcut,
+    getVoiceCustomShortcuts: mocks.getVoiceCustomShortcuts,
+    setVoiceCustomShortcuts: mocks.setVoiceCustomShortcuts,
     listVoiceInputMethods: mocks.listVoiceInputMethods,
     getAutoSwitchInputMethod: mocks.getAutoSwitchInputMethod,
     setAutoSwitchInputMethod: mocks.setAutoSwitchInputMethod,
@@ -244,6 +256,8 @@ vi.mock("../lib/bridge", async (importOriginal) => {
 beforeEach(() => {
   mocks.getVbCableServiceInstalled.mockResolvedValue(false);
   mocks.saveOtherVoiceShortcut.mockImplementation(async (hotkey) => hotkey);
+  mocks.getVoiceCustomShortcuts.mockResolvedValue([]);
+  mocks.setVoiceCustomShortcuts.mockImplementation(async (shortcuts) => shortcuts);
   // Typeless 默认已安装但没运行：选择它时会出现启动提示；冲突用例自行覆盖。
   mocks.getTypelessRunning.mockResolvedValue({ running: false });
   mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: false });
@@ -668,15 +682,21 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(voicePage.find(".voice-test-clear").exists()).toBe(false);
     expect(voicePage.find(".setup-card").exists()).toBe(true);
     expect(voicePage.find(".setup-card h2").exists()).toBe(false);
-    expect(voicePage.findAll(".col-head strong").map((node) => node.text())).toEqual([
-      "选择语音工具",
-      "语音输入工具的触发方式",
-      "检查并修改",
+    expect(
+      voicePage.findAll(".setup-step .step-head-copy strong").map((node) => node.text()),
+    ).toEqual([
+      "选择语音输入工具",
+      "设置前的提示",
+      "语音快捷键设置",
+      "语音输入工具设置",
     ]);
-    expect(voicePage.findAll(".col-subtitle").map((node) => node.text())).toEqual([
-      "选择要用的语音工具",
-      "按住说，松开停；目标工具用同一个键",
-      "按住说话",
+    expect(
+      voicePage.findAll(".setup-step .step-head-copy .col-subtitle").map((node) => node.text()),
+    ).toEqual([
+      "选择要用的语音输入工具",
+      "提前确认，避免快捷键冲突",
+      "选择常用或自定义语音快捷键",
+      "完成语音工具内设置",
     ]);
     expect(connectionPage.find(".setup-card").exists()).toBe(false);
     expect(connectionPage.find(".tool-card").exists()).toBe(false);
@@ -711,11 +731,8 @@ describe("VB-CABLE first-launch guidance", () => {
       true,
     );
     const hint = wrapper.find(".voice-ime-shortcut-hint");
-    expect(hint.findAll("strong").map((node) => node.text())).toEqual([
-      "语音输入法",
-      "左 Ctrl + 左 Win",
-      "左 Ctrl + 左 Win",
-    ]);
+    expect(hint.findAll("strong").map((node) => node.text())).toEqual(["语音输入法"]);
+    expect(hint.text()).toContain("需要与已设置的语音快捷键一致");
 
     // 关闭后目标锁定且恢复选项隐藏；再次开启仍不自动挑选目标。
     await toggle.setValue(false);
@@ -761,12 +778,15 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-ime-target-button").text()).toContain("豆包输入法");
     expect(wrapper.find(".voice-ime-attention").exists()).toBe(false);
     expect(wrapper.find(".voice-ime-list").exists()).toBe(false);
-    // 首次选择目标不显示切换提示；第三列第 2 步使用所选输入法名称。
+    // 首次选择目标不显示切换提示；第 4 步第 4 条使用所选输入法名称。
     expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
     const steps = wrapper.findAll(".voice-numbered-steps")[0];
-    expect(steps.findAll("li").map((item) => item.text())[1]).toContain(
-      "2.「豆包输入法」保持按住说话",
-    );
+    expect(steps.findAll("li").map((item) => item.text())).toEqual([
+      "1.快捷键一致：语音工具的快捷键要与第 3 步一致",
+      "2.设置麦克风：在语音工具里把麦克风选为 CABLE Output",
+      "3.输入法设置：在输入法设置里打开「全局快捷键」或「全局唤起语音」",
+      "4.「豆包输入法」保持按住说话",
+    ]);
     expect(wrapper.findAll(".voice-ime-shortcut-hint strong")[0].text()).toBe("豆包输入法");
 
     await wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").setValue(false);
@@ -1127,54 +1147,55 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("typeless");
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Typeless");
-    expect(wrapper.text()).toContain("当前快捷键：右 Alt");
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("Typeless 只支持点按触发");
 
-    const panel = wrapper.find(".setup-col:nth-child(2)");
-    expect(panel.text()).toContain("Typeless 的触发方式");
-    expect(panel.find(".voice-hotkey-current").text()).toContain("当前快捷键：右 Alt");
-    expect(panel.find(".voice-trigger-fixed").text()).toContain("右 Alt");
-    expect(panel.text()).toContain("已自动设置");
-    expect(panel.text()).toContain("Typeless 本身只认点按");
-    expect(panel.text()).toContain("无线麦会自动转换");
-    expect(panel.text()).not.toContain("小米遥控器");
-    expect(panel.text()).not.toContain("不需要按住语音键");
-    expect(panel.text()).not.toContain("Right Alt");
-    expect(panel.text()).not.toContain("Vokie 的优先级最高");
-    expect(panel.text()).toContain("会抢走 Typeless 的语音键");
-    // Typeless 的第二步保持固定右 Alt，不提供自动切换输入法。
-    expect(panel.find(".voice-ime-auto-card").exists()).toBe(false);
+    const tips = stepSection(wrapper, "tips");
+    expect(tips.text()).toContain("Vokie 正在运行");
+    expect(tips.text()).toContain("会抢走 Typeless 的语音键");
+    expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
+      "快捷键一致",
+      "点按触发",
+      "避免冲突",
+    ]);
+    expect(tips.text()).toContain("Typeless 的「语音输入」快捷键要与第 3 步一致。");
+    expect(tips.text()).toContain("Typeless 使用点按触发，无线麦会自动把遥控器按键转换成点按。");
+    expect(tips.text()).not.toContain("当前快捷键");
 
-    // 选中的应用工具：工具卡右上角状态 + 官网入口，第三列顶部状态卡。
+    const shortcuts = stepSection(wrapper, "shortcuts");
+    expect(shortcuts.find(".voice-fixed-chip").text()).toBe("右 Alt");
+    expect(shortcuts.text()).toContain("此语音工具固定使用上面的快捷键。");
+    expect(shortcuts.text()).toContain("遥控器按住说话时，会自动转换成两次点按。");
+    expect(shortcuts.find(".voice-ime-auto-card").exists()).toBe(false);
+
+    // 选中的应用工具：工具卡右上角状态 + 官网入口，第 4 步顶部状态卡。
     const selectedCard = wrapper.find(".tool-card.selected");
     expect(selectedCard.find(".tool-status-badge").text()).toBe("未打开");
     expect(selectedCard.find(".tool-status-badge").classes()).toContain("danger");
     expect(wrapper.find(".tool-website-link").text()).toBe("官网");
-    const step3 = wrapper.find(".setup-col:nth-child(3)");
-    expect(step3.find(".col-head strong").text()).toBe("检查并修改");
-    expect(step3.find(".col-subtitle").text()).toBe("按住触发 · 自动模拟 右 Alt");
-    const statusCard = step3.find(".voice-tool-status-card");
+    const setup = stepSection(wrapper, "tool-setup");
+    expect(setup.find(".col-subtitle").text()).toBe("完成语音工具内设置");
+    const statusCard = setup.find(".voice-tool-status-card");
     expect(statusCard.find(".tool-status-badge").text()).toBe("已安装");
     expect(statusCard.find(".voice-tool-open-button").text()).toBe("打开 Typeless");
     expect(statusCard.find(".voice-tool-open-button").classes()).toContain("warning");
     expect(statusCard.text()).toContain("需要时点「打开 Typeless」");
-    const lists = step3.findAll(".voice-numbered-steps");
+    const lists = setup.findAll(".voice-numbered-steps");
     expect(lists).toHaveLength(2);
     expect(lists[0].findAll("li").map((item) => item.text())).toEqual([
-      "1.在「Typeless」里选 CABLE Output",
-      "2.将 Typeless 的「语音输入」快捷键改为右 Alt",
-      "3.SayAll 的语音键已自动设为右 Alt，不用再改",
+      "1.快捷键一致：将 Typeless 的「语音输入」快捷键改为与第 3 步一致",
+      "2.设置麦克风：在 Typeless 里选 CABLE Output",
+      "3.保持运行：Typeless 运行时才能响应语音键",
     ]);
     expect(lists[1].findAll("li").map((item) => item.text())).toEqual([
       "1.遥控器：按住语音键说话，松开结束",
       "2.移动端长按：按住说话，松开结束",
       "3.移动端点按：按一下开始，说完再点一下结束",
     ]);
-    expect(step3.text()).not.toContain("照着做");
-    expect(step3.text()).not.toContain("在要写字的地方");
-    expect(step3.text()).not.toContain("小米遥控器");
-    expect(step3.text()).not.toContain("遥控器不支持点按");
-    expect(step3.text()).not.toContain("按一下遥控器语音键");
+    expect(setup.text()).not.toContain("照着做");
+    expect(setup.text()).not.toContain("在要写字的地方");
+    expect(setup.text()).not.toContain("小米遥控器");
+    expect(setup.text()).not.toContain("遥控器不支持点按");
+    expect(setup.text()).not.toContain("按一下遥控器语音键");
     // Typeless 不是输入法，也没有报告层按住合成需求。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
     wrapper.unmount();
@@ -1230,7 +1251,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(statusCard.classes()).toContain("warn");
     expect(statusCard.text()).toContain("「Typeless」未安装");
     expect(statusCard.text()).toContain("安装后才能打开并使用「Typeless」");
-    expect(wrapper.find(".setup-col:nth-child(3) .col-subtitle").text()).toBe("先安装语音工具");
+    expect(wrapper.find('.setup-step[data-step="tool-setup"] .col-subtitle').text()).toBe("先安装语音工具");
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(false);
 
     await statusCard.find("button").trigger("click");
@@ -1262,7 +1283,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
-    const panel = wrapper.find(".setup-col:nth-child(2)");
+    const panel = stepSection(wrapper, "tips");
     await panel
       .findAll("button")
       .find((button) => button.text().includes("重新检测"))!
@@ -1297,7 +1318,7 @@ describe("VB-CABLE first-launch guidance", () => {
     await otherCard.trigger("click");
     await flushPromises();
     expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_alt"] });
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：左 Alt");
+    expect(selectedShortcutLabel(wrapper)).toBe("左 Alt");
     wrapper.unmount();
   });
 
@@ -1308,14 +1329,14 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
 
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：不按键");
+    expect(wrapper.find(".voice-shortcut-chip.selected").exists()).toBe(false);
     // 已删除「不按键」可选项，但旧配置不改写、仍可继续使用。
     expect(
       wrapper.findAll(".chip-select .chip").some((chip) => chip.text().includes("不按键")),
     ).toBe(false);
     await wrapper
       .findAll(".chip-select .chip")
-      .find((chip) => chip.text() === "自定义组合键")!
+      .find((chip) => chip.text() === "自定义")!
       .trigger("click");
     await flushPromises();
     await switchToManualEditor(wrapper);
@@ -1336,11 +1357,11 @@ describe("VB-CABLE first-launch guidance", () => {
       await flushPromises();
     }
     expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_control", "left_windows"] });
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：左 Ctrl + 左 Win");
+    expect(selectedShortcutLabel(wrapper)).toBe("Ctrl + Win");
     // 旧预设组合继续在「手动选择」里继承为已选修饰键。
     await wrapper
       .findAll(".chip-select .chip")
-      .find((chip) => chip.text() === "自定义组合键")!
+      .find((chip) => chip.text() === "自定义")!
       .trigger("click");
     await flushPromises();
     await switchToManualEditor(wrapper);
@@ -1381,31 +1402,30 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Vokie");
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("「Vokie」按住说话即可");
-    const panel = wrapper.find(".setup-col:nth-child(2)");
-    expect(panel.text()).toContain("「Vokie」的触发方式");
-    expect(panel.find(".col-subtitle").text()).toBe("「Vokie」与 SayAll 使用同一个语音键");
-    expect(panel.find(".voice-hotkey-current").text()).toContain("当前快捷键：右 Alt");
-    expect(panel.find(".voice-trigger-fixed").text()).toContain("右 Alt");
-    expect(panel.text()).toContain("固定触发；保持 Vokie 默认的右 Alt 即可。");
-    const capability = panel.find(".voice-capability-card");
-    expect(capability.classes()).toContain("ok");
-    expect(capability.text()).toContain("按住遥控器语音键");
-    expect(capability.text()).toContain("无需额外设置");
-    // Vokie 的第二步保持固定右 Alt，不提供自动切换输入法。
-    expect(panel.find(".voice-ime-auto-card").exists()).toBe(false);
-    const step3 = wrapper.find(".setup-col:nth-child(3)");
-    const statusCard = step3.find(".voice-tool-status-card");
+    const tips = stepSection(wrapper, "tips");
+    expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
+      "快捷键一致",
+      "麦克风",
+      "避免冲突",
+    ]);
+    expect(tips.text()).toContain("Vokie 的语音快捷键要与第 3 步一致。");
+    expect(tips.text()).toContain("在 Vokie 里把麦克风选为 CABLE Output。");
+    const shortcuts = stepSection(wrapper, "shortcuts");
+    expect(shortcuts.find(".voice-fixed-chip").text()).toBe("右 Alt");
+    expect(shortcuts.find(".voice-ime-auto-card").exists()).toBe(false);
+    const setup = stepSection(wrapper, "tool-setup");
+    const statusCard = setup.find(".voice-tool-status-card");
     expect(statusCard.find(".tool-status-badge").text()).toBe("已打开");
     expect(statusCard.find(".voice-tool-open-button").text()).toBe("打开 Vokie");
     expect(statusCard.find(".voice-tool-open-button").classes()).not.toContain("warning");
     expect(statusCard.text()).toContain("设置请在 Vokie 里打开");
     expect(wrapper.find(".tool-website-link").text()).toBe("官网");
-    const lists = step3.findAll(".voice-numbered-steps");
+    const lists = setup.findAll(".voice-numbered-steps");
     expect(lists).toHaveLength(2);
     expect(lists[0].findAll("li").map((item) => item.text())).toEqual([
-      "1.在「Vokie」里选 CABLE Output",
-      "2.「Vokie」保持按住说话",
-      "3.SayAll 的语音键也设为 右 Alt",
+      "1.快捷键一致：Vokie 的语音快捷键要与第 3 步一致",
+      "2.设置麦克风：在 Vokie 里选 CABLE Output",
+      "3.按住说话：Vokie 保持按住说话",
     ]);
     expect(lists[1].findAll("li").map((item) => item.text())).toEqual([
       "1.按住语音键",
@@ -1416,7 +1436,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.text()).not.toContain("没有检测到 Vokie");
     expect(wrapper.text()).not.toContain("Vokie 没有运行");
     // Vokie 面板不显示“支持更多输入工具”开关（2026-10-01 Andy 要求）。
-    expect(wrapper.find(".setup-col:nth-child(2) .capture-switch").exists()).toBe(false);
+    expect(wrapper.find(".voice-step-tips .capture-switch").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -1518,11 +1538,17 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
     const tips = wrapper.find(".voice-other-tips");
-    expect(tips.findAll("li").map((item) => item.text())).toEqual([
-      "快捷键一致语音输入工具的快捷键与上方保持一致。",
-      "输入法语音使用输入法的语音输入时，在输入法设置里打开「全局快捷键」或「全局唤起语音」。",
-      "避免冲突多个输入法不要设同一个快捷键，否则可能被抢走。",
+    expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
+      "快捷键一致",
+      "输入法语音",
+      "避免冲突",
     ]);
+    expect(tips.text()).toContain("语音工具的快捷键要与第 3 步一致。");
+    expect(tips.text()).toContain(
+      "使用输入法的语音输入时，在输入法设置里打开「全局快捷键」或「全局唤起语音」。",
+    );
+    expect(tips.text()).toContain("多个输入法不要设同一个快捷键，否则可能被抢走。");
+    expect(tips.text()).not.toContain("上方保持一致");
     expect(wrapper.text()).not.toContain("如果多个输入法使用同一个快捷键");
     wrapper.unmount();
   });
@@ -1537,7 +1563,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
 
-    const panel = wrapper.find(".setup-col:nth-child(2)");
+    const panel = stepSection(wrapper, "tips");
     expect(panel.text()).toContain("请先退出 Vokie");
     expect(panel.text()).not.toContain("Typeless 已在运行");
     const quit = panel.findAll("button").find((button) => button.text() === "退出 Vokie")!;
@@ -1566,7 +1592,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
 
-    const panel = wrapper.find(".setup-col:nth-child(2)");
+    const panel = stepSection(wrapper, "tips");
     await panel
       .findAll("button")
       .find((button) => button.text() === "退出 Vokie")!
@@ -1590,7 +1616,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
 
-    const panel = wrapper.find(".setup-col:nth-child(2)");
+    const panel = stepSection(wrapper, "tips");
     await panel
       .findAll("button")
       .find((button) => button.text() === "退出 Vokie")!
@@ -1644,37 +1670,20 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("切换输入工具期间不闪「未同步」黄标（两段 IPC 之间按乐观态显示）", async () => {
-    // 按住说话快捷键写入挂在半路：复现"工具已切、快捷键还在写盘"的中间态。
-    const gate: { release: (() => void) | null } = { release: null };
-    mocks.setVoiceHoldHotkey.mockImplementation(
-      (hotkey: unknown) =>
-        new Promise((resolve) => {
-          gate.release = () => resolve(hotkey);
-        }),
-    );
+  it("快捷键只显示一处：四步里不再重复当前快捷键与状态胶囊", async () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
-
-    const panelText = () =>
-      wrapper.find(".setup-col:nth-child(2)").text();
-    expect(panelText()).toContain("当前快捷键：左 Ctrl + 左 Win");
-
-    // 点语音输入工具：点击后 nextTick 已过、快捷键尚未写盘——旧实现这里会闪"未同步"。
-    await wrapper
-      .findAll(".tool-card")
-      .find((card) => card.text().includes("Vokie"))!
-      .trigger("click");
-    expect(panelText()).not.toContain("未同步");
-
-    gate.release?.();
-    await flushPromises();
-    expect(panelText()).toContain("已自动设置");
-    expect(panelText()).not.toContain("未同步");
+    expect(selectedShortcutLabel(wrapper)).toBe("Ctrl + Win");
+    expect(wrapper.text().match(/Ctrl \+ Win/g)).toHaveLength(1);
+    expect(wrapper.find(".voice-hotkey-current").exists()).toBe(false);
+    expect(wrapper.find(".voice-trigger-fixed").exists()).toBe(false);
+    expect(wrapper.find(".voice-capability-card").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("已自动设置");
+    expect(wrapper.text()).not.toContain("当前快捷键：");
     wrapper.unmount();
   });
 
-  it("切换输入工具但快捷键写盘失败：回到「未同步」而不是停在乐观态", async () => {
+  it("切换输入工具但快捷键写盘失败：显示错误并保持原有快捷键显示", async () => {
     mocks.setVoiceHoldHotkey.mockRejectedValue(new Error("写入失败"));
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
@@ -1685,7 +1694,10 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
 
-    expect(wrapper.find(".setup-col:nth-child(2)").text()).toContain("未同步");
+    expect(wrapper.find(".voice-hotkey-message").text()).toContain(
+      "操作没有完成，请稍后重试。",
+    );
+    expect(stepSection(wrapper, "shortcuts").find(".voice-fixed-chip").text()).toBe("右 Alt");
     wrapper.unmount();
   });
 
@@ -1701,11 +1713,9 @@ describe("VB-CABLE first-launch guidance", () => {
 
     expect(mocks.setVoiceInputTool).toHaveBeenCalledWith("other");
     expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain(
-      "当前快捷键：左 Ctrl + 左 Win",
-    );
+    expect(selectedShortcutLabel(wrapper)).toBe("Ctrl + Win");
     const chips = wrapper.findAll(".chip-select .chip").map((chip) => chip.text());
-    expect(chips).toEqual(["右 Alt", "左 Alt", "Ctrl + Win", "自定义组合键"]);
+    expect(chips).toEqual(["右 Alt", "左 Alt", "Ctrl + Win", "自定义"]);
     expect(wrapper.find(".chip-select .chip[aria-pressed='true']").text()).toBe("Ctrl + Win");
     expect(wrapper.find(".chip-select .chip:disabled").exists()).toBe(false);
     wrapper.unmount();
@@ -1721,8 +1731,9 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(mocks.saveOtherVoiceShortcut).toHaveBeenLastCalledWith({ keys: ["right_alt"] });
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：右 Alt");
+    expect(selectedShortcutLabel(wrapper)).toBe("右 Alt");
     expect(wrapper.find(".chip-select .chip[aria-pressed='true']").text()).toBe("右 Alt");
+    expect(mocks.setVoiceCustomShortcuts).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
@@ -1751,16 +1762,14 @@ describe("VB-CABLE first-launch guidance", () => {
     });
     expect(wrapper.text()).toContain("操作没有完成，请稍后重试。");
     expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(true);
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：左 Alt");
+    expect(selectedShortcutLabel(wrapper)).toBe("左 Alt");
 
     await confirmHotkeySave(wrapper);
     expect(mocks.saveOtherVoiceShortcut).toHaveBeenLastCalledWith({
       keys: ["left_control", "left_windows"],
     });
     expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain(
-      "当前快捷键：左 Ctrl + 左 Win",
-    );
+    expect(selectedShortcutLabel(wrapper)).toBe("Ctrl + Win");
     expect(mocks.setVoiceHoldHotkey).not.toHaveBeenCalled();
     expect(mocks.setOtherVoiceHotkey).not.toHaveBeenCalled();
     wrapper.unmount();
@@ -1788,7 +1797,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-hotkey-result").text()).toContain("当前组合：左 Alt");
     await confirmHotkeySave(wrapper);
     expect(mocks.saveOtherVoiceShortcut).toHaveBeenLastCalledWith({ keys: ["left_alt"] });
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：左 Alt");
+    expect(selectedShortcutLabel(wrapper)).toBe("左 Alt");
     wrapper.unmount();
   });
 
@@ -1831,7 +1840,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.saveOtherVoiceShortcut).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
     expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt");
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain("当前快捷键：右 Alt");
+    expect(selectedShortcutLabel(wrapper)).toBe("右 Alt");
     wrapper.unmount();
   });
 
@@ -1848,9 +1857,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
     expect(wrapper.text()).toContain("已取消录入");
     // 取消后仍能看到之前保存的快捷键。
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain(
-      "当前快捷键：左 Ctrl + 左 Win",
-    );
+    expect(selectedShortcutLabel(wrapper)).toBe("Ctrl + Win");
     wrapper.unmount();
   });
 
@@ -1869,9 +1876,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
     expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
     expect(wrapper.text()).toContain("已取消录入");
-    expect(wrapper.find(".voice-hotkey-current").text()).toContain(
-      "当前快捷键：左 Shift + 左 Alt + L",
-    );
+    expect(selectedShortcutLabel(wrapper)).toBe("左 Shift + 左 Alt + L");
     wrapper.unmount();
   });
 
@@ -2257,7 +2262,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
     await startCustomCapture(wrapper);
     await switchToManualEditor(wrapper);
-    expect(wrapper.find(".setup-col:nth-child(2) .col-head .hotkey-help-button").exists()).toBe(
+    expect(wrapper.find(".voice-step-shortcuts .hotkey-help-button").exists()).toBe(
       true,
     );
     expect(wrapper.find(".voice-hotkey-editor .hotkey-help-button").exists()).toBe(false);
@@ -2382,6 +2387,91 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
     expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
     expect(wrapper.text()).toContain("按住说话快捷键已设为 右 Alt + D");
+    wrapper.unmount();
+  });
+
+  it("常用语音快捷键：加载自定义项、新增进入常用区并可删除", async () => {
+    mocks.getVoiceCustomShortcuts.mockResolvedValue([{ keys: ["right_control", "space"] }]);
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+
+    expect(wrapper.findAll(".chip-select .chip").map((chip) => chip.text())).toEqual([
+      "右 Alt",
+      "左 Alt",
+      "Ctrl + Win",
+      "右 Ctrl + 空格",
+      "自定义",
+    ]);
+    const deleteButton = wrapper.find(".voice-shortcut-chip.custom .voice-shortcut-delete");
+    expect(deleteButton.exists()).toBe(true);
+    expect(deleteButton.attributes("aria-label")).toContain("右 Ctrl + 空格");
+
+    await wrapper
+      .findAll(".chip-select .chip")
+      .find((chip) => chip.text() === "右 Ctrl + 空格")!
+      .trigger("click");
+    await flushPromises();
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenLastCalledWith({
+      keys: ["right_control", "space"],
+    });
+    expect(selectedShortcutLabel(wrapper)).toBe("右 Ctrl + 空格");
+
+    await deleteButton.trigger("click");
+    await flushPromises();
+    expect(mocks.setVoiceCustomShortcuts).toHaveBeenLastCalledWith([]);
+    expect(mocks.saveOtherVoiceShortcut).toHaveBeenLastCalledWith({ keys: ["right_alt"] });
+    expect(wrapper.find(".voice-shortcut-chip.custom").exists()).toBe(false);
+    expect(selectedShortcutLabel(wrapper)).toBe("右 Alt");
+    wrapper.unmount();
+  });
+
+  it("删除自定义快捷键失败时保留列表并提示错误", async () => {
+    mocks.getVoiceCustomShortcuts.mockResolvedValue([{ keys: ["right_control", "space"] }]);
+    mocks.setVoiceCustomShortcuts.mockRejectedValueOnce(new Error("保存失败"));
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+
+    await wrapper.find(".voice-shortcut-chip.custom .voice-shortcut-delete").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-shortcut-chip.custom").exists()).toBe(true);
+    expect(wrapper.text()).toContain("操作没有完成，请稍后重试。");
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("自定义组合键保存后进入常用区，并且只在常用区显示一次", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+
+    await startCustomCapture(wrapper);
+    expect(wrapper.find(".voice-shortcut-modal-overlay").exists()).toBe(true);
+    expect(wrapper.find(".voice-shortcut-modal-card").attributes("role")).toBe("dialog");
+    expect(wrapper.find(".voice-shortcut-modal-copy strong").text()).toBe("自定义组合键");
+
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: false });
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
+    await settleVoiceCapture();
+    await confirmHotkeySave(wrapper);
+
+    expect(mocks.setVoiceCustomShortcuts).toHaveBeenLastCalledWith([
+      { keys: ["right_alt", "d"] },
+    ]);
+    expect(wrapper.find(".voice-hotkey-editor").exists()).toBe(false);
+    expect(wrapper.findAll(".chip-select .chip").map((chip) => chip.text())).toEqual([
+      "右 Alt",
+      "左 Alt",
+      "Ctrl + Win",
+      "右 Alt + D",
+      "自定义",
+    ]);
+    expect(selectedShortcutLabel(wrapper)).toBe("右 Alt + D");
+    const customDelete = wrapper.find(".voice-shortcut-chip.custom .voice-shortcut-delete");
+    expect(customDelete.exists()).toBe(true);
+    expect(customDelete.attributes("aria-label")).toContain("右 Alt + D");
+    const pageTextWithoutMessage = wrapper.text().replace(wrapper.find(".voice-hotkey-message").text(), "");
+    expect(pageTextWithoutMessage.match(/右 Alt \+ D/g)).toHaveLength(1);
     wrapper.unmount();
   });
 });
@@ -2687,6 +2777,9 @@ describe("connection page interface language", () => {
     expect(wrapper.find("h1").text()).not.toMatch(han);
     expect(voicePage.find("h1").text()).not.toMatch(han);
     expect(voicePage.find(".col-subtitle").text()).not.toMatch(han);
+    for (const item of voicePage.findAll(".step-head-copy strong, .voice-tip-row strong, .voice-shortcut-panel-title")) {
+      expect(item.text()).not.toMatch(han);
+    }
     expect(voicePage.find(".voice-test-card").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-auto-head").text()).not.toMatch(han);
     // 当前输入法名称是系统数据（夹具为中文输入法名），只校验标签已翻译。
@@ -2695,7 +2788,7 @@ describe("connection page interface language", () => {
     expect(voicePage.find(".voice-ime-attention").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-auto-restore").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-shortcut-hint").text()).not.toMatch(han);
-    for (const item of voicePage.findAll(".voice-other-tips li")) {
+    for (const item of voicePage.findAll(".voice-tip-row")) {
       expect(item.text()).not.toMatch(han);
     }
     expect(wrapper.find(".gain-label").text()).not.toMatch(han);
@@ -2711,7 +2804,7 @@ describe("connection page interface language", () => {
     await flushPromises();
 
     expect(voicePage.find(".voice-input-header h1").text()).toBe("语音输入");
-    expect(voicePage.find(".col-subtitle").text()).toBe("选择要用的语音工具");
+    expect(voicePage.find(".col-subtitle").text()).toBe("选择要用的语音输入工具");
     expect(wrapper.find(".gain-label").text()).toBe("增益");
     wrapper.unmount();
     voicePage.unmount();

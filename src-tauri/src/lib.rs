@@ -4518,6 +4518,67 @@ async fn save_other_voice_shortcut(
     result
 }
 
+/// 常用语音快捷键里用户自定义的组合列表。
+#[tauri::command]
+async fn get_voice_custom_shortcuts(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<KeyChord>, String> {
+    let settings = state.settings.clone();
+    let result =
+        match tauri::async_runtime::spawn_blocking(move || settings.load_voice_custom_shortcuts())
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("读取自定义语音快捷键任务失败：{error}")),
+        };
+    sayall_windows::gatt_note(match &result {
+        Ok(shortcuts) => format!(
+            "shortcut_settings feature=voice_custom_shortcuts action=load phase=completed terminal_result=passed count={}",
+            shortcuts.len()
+        ),
+        Err(_) => "shortcut_settings feature=voice_custom_shortcuts action=load phase=completed terminal_result=failed error_domain=settings error_code=load_failed reason=settings_load_failed retryable=true".to_owned(),
+    });
+    result
+}
+
+#[tauri::command]
+async fn set_voice_custom_shortcuts(
+    shortcuts: Vec<KeyChord>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<KeyChord>, String> {
+    if let Some(message) =
+        voice_session_edit_rejected(state.platform.as_ref(), "voice_custom_shortcuts")
+    {
+        return Err(message);
+    }
+    let started = std::time::Instant::now();
+    let input_count = shortcuts.len();
+    sayall_windows::gatt_note(format!(
+        "shortcut_settings feature=voice_custom_shortcuts action=save phase=requested count={input_count}"
+    ));
+    let settings = state.settings.clone();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        settings.save_voice_custom_shortcuts(shortcuts)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("保存自定义语音快捷键任务失败：{error}")),
+    };
+    sayall_windows::gatt_note(match &result {
+        Ok(shortcuts) => format!(
+            "shortcut_settings feature=voice_custom_shortcuts action=save phase=completed terminal_result=passed count={} elapsed_ms={}",
+            shortcuts.len(),
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "shortcut_settings feature=voice_custom_shortcuts action=save phase=completed terminal_result=failed count={input_count} error_domain=settings error_code=save_failed reason=validation_or_persistence_failed retryable=true elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+    });
+    result
+}
+
 #[derive(PartialEq, Eq)]
 enum InputMethodListSnapshot {
     Ok {
@@ -6809,6 +6870,8 @@ pub fn run() {
         get_other_voice_hotkey,
         set_other_voice_hotkey,
         save_other_voice_shortcut,
+        get_voice_custom_shortcuts,
+        set_voice_custom_shortcuts,
         list_voice_input_methods,
         get_auto_switch_input_method,
         set_auto_switch_input_method,
@@ -6994,6 +7057,8 @@ pub fn run() {
         get_other_voice_hotkey,
         set_other_voice_hotkey,
         save_other_voice_shortcut,
+        get_voice_custom_shortcuts,
+        set_voice_custom_shortcuts,
         list_voice_input_methods,
         get_auto_switch_input_method,
         set_auto_switch_input_method,
