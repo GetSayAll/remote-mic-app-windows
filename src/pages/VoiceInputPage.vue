@@ -1084,7 +1084,7 @@ async function initializeShortcutSettings(): Promise<void> {
   void restoreVoiceInputTool(derived).catch(() => undefined);
 }
 
-const INPUT_METHOD_SYNC_INTERVAL_MS = 1000;
+const INPUT_METHOD_SYNC_INTERVAL_MS = 500;
 const TOOL_STATUS_SYNC_INTERVAL_MS = 1500;
 let inputMethodSyncTimer: number | null = null;
 let toolStatusSyncTimer: number | null = null;

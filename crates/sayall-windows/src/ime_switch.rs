@@ -432,7 +432,6 @@ mod windows_impl {
         GUID::from_u128(0x33c53a50_f456_4884_b049_85fd643e_cfed);
     const ZERO_GUID: GUID = GUID::from_u128(0);
     const STA_TIMEOUT: Duration = Duration::from_millis(800);
-    const SESSION_REBIND_SETTLE: Duration = Duration::from_millis(50);
     const MAX_SCANNED_PROFILES: usize = 256;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -547,8 +546,9 @@ mod windows_impl {
             .then(|| key_from_profile(&profile))
     }
 
-    /// 常驻 TSF 会话线程：只有真正运行 TSF（ITfThreadMgrEx::ActivateEx）的线程，
-    /// GetActiveProfile 才代表当前桌面会话的输入法；临时 New 出来的 STA 线程只代表它自己。
+    /// 常驻 TSF 会话线程：只作为新 STA 线程读取失败时的后备快照。它收不到用户
+    /// 手动 Win+Space / 任务栏切换造成的 profile 变更（TSF 上下文停留在旧值），
+    /// 因此当前输入法优先由每次操作新起 STA 线程上的管理器读取（见 current_active_key）。
     /// TF_TMAE_NOACTIVATETIP 避免把第三方输入法 DLL 加载进本进程。
     pub(super) fn ensure_session_watcher() {
         static STARTED: OnceLock<()> = OnceLock::new();
@@ -617,14 +617,23 @@ mod windows_impl {
         guard.ready.then_some(*guard)
     }
 
-    fn session_active_key(timeout: Duration) -> Option<ProfileKey> {
-        wait_session_reading(timeout).and_then(|reading| reading.profile)
+    /// 当前输入法优先用「新 STA 线程上的 TSF 管理器」读取：常驻会话线程收不到用户
+    /// 手动 Win+Space / 任务栏切换造成的 profile 变更（其 TSF 上下文停留在旧值），
+    /// 而每次查询新起的 STA 线程能读到真实当前输入法；新线程读取失败时再回落常驻会话。
+    fn current_active_key(manager: &ITfInputProcessorProfileMgr) -> Option<ProfileKey> {
+        read_active_key(manager).or_else(|| {
+            wait_session_reading(Duration::from_millis(200)).and_then(|reading| reading.profile)
+        })
     }
 
-    fn confirm_session_key(target: ProfileKey, timeout: Duration) -> bool {
+    fn confirm_active_key(
+        manager: &ITfInputProcessorProfileMgr,
+        target: ProfileKey,
+        timeout: Duration,
+    ) -> bool {
         let started = Instant::now();
         loop {
-            if session_active_key(Duration::from_millis(100)) == Some(target) {
+            if current_active_key(manager) == Some(target) {
                 return true;
             }
             if started.elapsed() >= timeout {
@@ -708,21 +717,12 @@ mod windows_impl {
         previous: ProfileKey,
     ) -> Result<RestoreOutcome, String> {
         let manager = manager()?;
-        let watcher = wait_session_reading(Duration::from_millis(500));
-        let current = match &watcher {
-            Some(reading) => reading.profile,
-            None => read_active_key(&manager),
-        };
+        let current = current_active_key(&manager);
         if current != Some(target) {
             return Ok(RestoreOutcome::SkippedUserChanged);
         }
         activate_profile(&manager, previous)?;
-        let confirmed = if watcher.is_some() {
-            confirm_session_key(previous, Duration::from_millis(900))
-        } else {
-            std::thread::sleep(SESSION_REBIND_SETTLE);
-            read_active_key(&manager) == Some(previous)
-        };
+        let confirmed = confirm_active_key(&manager, previous, Duration::from_millis(900));
         Ok(if confirmed {
             RestoreOutcome::Restored
         } else {
@@ -735,20 +735,11 @@ mod windows_impl {
         if !profile_available(&manager, target) {
             return Ok(SwitchOutcome::Unavailable);
         }
-        // 当前输入法从运行 TSF 的会话线程读取（临时 STA 线程的 GetActiveProfile 只代表它自己）。
-        let watcher = wait_session_reading(Duration::from_millis(500));
-        let previous = match &watcher {
-            Some(reading) => reading.profile,
-            None => read_active_key(&manager),
-        };
-        // 即使会话线程报告已经是目标也再激活一次：会话读取可能滞后于用户刚做的切换。
+        // 优先用新 STA 线程上的 TSF 管理器读取当前输入法（要能跟上用户手动切换）。
+        let previous = current_active_key(&manager);
+        // 即使读取结果已经是目标也再激活一次：读取可能滞后于用户刚做的切换。
         activate_profile(&manager, target)?;
-        let confirmed = if watcher.is_some() {
-            confirm_session_key(target, Duration::from_millis(900))
-        } else {
-            std::thread::sleep(SESSION_REBIND_SETTLE);
-            read_active_key(&manager) == Some(target)
-        };
+        let confirmed = confirm_active_key(&manager, target, Duration::from_millis(900));
         if !confirmed {
             return Err("输入法切换后未确认选中".to_owned());
         }
@@ -831,11 +822,7 @@ mod windows_impl {
             )
             .map_err(|error| format!("创建 TSF 配置列表接口失败：{error}"))?
         };
-        let session = wait_session_reading(Duration::from_millis(400));
-        let active_id = match session {
-            Some(reading) => reading.profile.map(profile_id),
-            None => read_active_key(&manager).map(profile_id),
-        };
+        let active_id = current_active_key(&manager).map(profile_id);
         // EnumProfiles(0) 会列出所有注册过的 TIP（包括已从 Windows 设置里删除、
         // 仅残留注册项的输入法）；只保留当前用户启用中的键盘输入法，且排除
         // 触控更正等 langid=0 的系统 TIP，确保与「设置 → 语言和区域」实时一致。
