@@ -508,8 +508,7 @@ mod windows_impl {
         TF_PROFILETYPE_KEYBOARDLAYOUT, TF_TMAE_NOACTIVATETIP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, PeekMessageW,
-        TranslateMessage, MSG, PM_REMOVE,
+        DispatchMessageW, GetForegroundWindow, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
     };
 
     const CLSID_TF_INPUT_PROCESSOR_PROFILES: GUID =
@@ -751,7 +750,9 @@ mod windows_impl {
     }
 
     /// 观察前台焦点控件是否还有文字提交活动（只订阅 TextChanged 事件，不读取文字内容）。
-    /// 与 `focus_windows` 的 UIA 工作线程一致，在不拥有窗口的 MTA 线程上使用。
+    /// 与 `focus_windows` 的 UIA 工作线程一致，在不拥有窗口的 MTA 线程上使用；
+    /// 自身窗口（测试输入框所在的 WebView2 子进程）也允许观察，否则测试框里慢速
+    /// 云识别会退回 1.5 秒兜底并提前恢复输入法。
     pub(super) fn watch_commit_activity(cancel: &dyn Fn() -> bool) -> CommitWatchOutcome {
         unsafe {
             let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -771,11 +772,6 @@ mod windows_impl {
         if foreground.0.is_null() {
             return CommitWatchOutcome::Unavailable;
         }
-        let mut foreground_pid = 0u32;
-        unsafe { GetWindowThreadProcessId(foreground, Some(&mut foreground_pid)) };
-        if foreground_pid == 0 || foreground_pid == std::process::id() {
-            return CommitWatchOutcome::Unavailable;
-        }
         let automation: IUIAutomation =
             match unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
                 Ok(value) => value,
@@ -785,10 +781,6 @@ mod windows_impl {
             Ok(element) => element,
             Err(_) => return CommitWatchOutcome::Unavailable,
         };
-        let element_pid = unsafe { element.CurrentProcessId() }.unwrap_or(0) as u32;
-        if element_pid == 0 || element_pid == std::process::id() {
-            return CommitWatchOutcome::Unavailable;
-        }
         if unsafe { element.CurrentIsPassword() }
             .map(|value| value.as_bool())
             .unwrap_or(true)
