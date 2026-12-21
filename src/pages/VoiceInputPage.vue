@@ -1378,6 +1378,17 @@ const remoteConnected = computed(() => {
   const phase = props.runtime?.platform.connection.phase;
   return phase === "ready" || phase === "streaming" || phase === "draining";
 });
+const remoteConnectionPending = computed(() => {
+  const connection = props.runtime?.platform.connection;
+  if (!connection || connection.remoteAbsent === true) return false;
+  return (
+    connection.phase === "connecting" ||
+    connection.phase === "discovering" ||
+    connection.phase === "awaiting_capabilities" ||
+    connection.phase === "reconnecting"
+  );
+});
+const setupAvailable = computed(() => remoteConnected.value || remoteConnectionPending.value);
 const voiceSessionLocked = computed(() => {
   const state = props.runtime?.platform.connection.voiceState;
   return state === "streaming" || state === "draining";
@@ -1396,7 +1407,6 @@ const headerSubtitle = computed(() => {
 
 const step4Subtitle = computed(() => {
   if (selectedToolNotInstalled.value) return t("先安装语音工具");
-  if (!remoteConnected.value) return t("先处理连接问题");
   return t("完成语音工具内设置");
 });
 
@@ -2106,15 +2116,11 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="step-body">
-                    <div
-            v-if="!selectedToolNotInstalled && !remoteConnected"
-            class="voice-blocked-card"
-          >
-            <strong>{{ t("还没有连接遥控器") }}</strong>
-            <p>{{ t("语音输入需要遥控器的麦克风和按键能力") }}</p>
-          </div>
-
-          <template v-else-if="!selectedToolNotInstalled && remoteConnected">
+          <template v-if="!selectedToolNotInstalled">
+            <div v-if="!setupAvailable" class="voice-connection-hint">
+              <strong>{{ t("还没有连接遥控器") }}</strong>
+              <p>{{ t("语音输入需要遥控器的麦克风和按键能力") }}</p>
+            </div>
             <div class="voice-instruction-section">
               <p class="voice-checklist-title">
                 <span class="dot"></span>{{ t("一次性设置") }}
@@ -3129,20 +3135,20 @@ onUnmounted(() => {
   cursor: default;
   opacity: 0.55;
 }
-.voice-blocked-card {
+.voice-connection-hint {
   display: grid;
   gap: 6px;
-  padding: 16px;
+  padding: 12px 14px;
   border: 1px dashed var(--border-strong);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--card);
 }
-.voice-blocked-card strong {
+.voice-connection-hint strong {
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 600;
 }
-.voice-blocked-card p {
+.voice-connection-hint p {
   margin: 0;
   color: var(--text-secondary);
   font-size: 12.5px;

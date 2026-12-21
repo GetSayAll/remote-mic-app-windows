@@ -709,15 +709,64 @@ describe("VB-CABLE first-launch guidance", () => {
     connectionPage.unmount();
   });
 
-  it("远程未连接时语音输入页显示阻断卡而不是准备步骤", async () => {
+  it("远程未连接时第四步显示连接提示且仍展示准备步骤", async () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime } });
     await flushPromises();
-    expect(wrapper.find(".voice-blocked-card").text()).toContain("还没有连接遥控器");
-    expect(wrapper.find(".voice-blocked-card").text()).toContain(
+    expect(wrapper.find(".voice-connection-hint").text()).toContain("还没有连接遥控器");
+    expect(wrapper.find(".voice-connection-hint").text()).toContain(
       "语音输入需要遥控器的麦克风和按键能力",
     );
-    expect(wrapper.find(".voice-numbered-steps").exists()).toBe(false);
-    expect(wrapper.findAll(".col-subtitle").at(-1)!.text()).toBe("先处理连接问题");
+    expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
+    expect(wrapper.findAll(".col-subtitle").at(-1)!.text()).toBe("完成语音工具内设置");
+    wrapper.unmount();
+  });
+
+  it("重启连接/重连阶段直接显示第四步设置，不先闪阻断卡", async () => {
+    const reconnectingRuntime = {
+      ...connectedRuntime,
+      platform: {
+        ...connectedRuntime.platform,
+        connection: { ...emptyConnection, phase: "reconnecting" as const },
+      },
+    };
+    const wrapper = mount(VoiceInputPage, { props: { runtime: reconnectingRuntime } });
+    await flushPromises();
+    expect(wrapper.find(".voice-connection-hint").exists()).toBe(false);
+    expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
+    expect(wrapper.findAll(".col-subtitle").at(-1)!.text()).toBe("完成语音工具内设置");
+    wrapper.unmount();
+
+    const connectingRuntime = {
+      ...connectedRuntime,
+      platform: {
+        ...connectedRuntime.platform,
+        connection: { ...emptyConnection, phase: "connecting" as const },
+      },
+    };
+    const connecting = mount(VoiceInputPage, { props: { runtime: connectingRuntime } });
+    await flushPromises();
+    expect(connecting.find(".voice-connection-hint").exists()).toBe(false);
+    expect(connecting.find(".voice-numbered-steps").exists()).toBe(true);
+    connecting.unmount();
+  });
+
+  it("确认遥控器缺席的重连显示连接提示且不隐藏准备步骤", async () => {
+    const absentRuntime = {
+      ...connectedRuntime,
+      platform: {
+        ...connectedRuntime.platform,
+        connection: {
+          ...emptyConnection,
+          phase: "reconnecting" as const,
+          remoteAbsent: true,
+        },
+      },
+    };
+    const wrapper = mount(VoiceInputPage, { props: { runtime: absentRuntime } });
+    await flushPromises();
+    expect(wrapper.find(".voice-connection-hint").text()).toContain("还没有连接遥控器");
+    expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
+    expect(wrapper.findAll(".col-subtitle").at(-1)!.text()).toBe("完成语音工具内设置");
     wrapper.unmount();
   });
 
