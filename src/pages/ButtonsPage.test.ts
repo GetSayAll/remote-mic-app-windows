@@ -2494,6 +2494,55 @@ describe("buttons mapping page", () => {
     );
   });
 
+  it("老用户已保存的按键映射沿用原数据，新芯片样式下仍正确选中（无需转换）", async () => {
+    // 老配置数据形状与改动前完全一致：快捷键仍是 chord keys，切换应用仍是
+    // app_switcher 会话动作；本次只改芯片展示，不重写、不迁移这些数据。
+    vi.mocked(getButtonMappings).mockResolvedValueOnce({
+      schemaVersion: 8,
+      enabled: true,
+      actions: {
+        back: {
+          single: { type: "shortcut", chord: { keys: ["backspace"] } },
+          double: { type: "disabled" },
+          long: { type: "disabled" },
+        },
+        power: {
+          single: { type: "shortcut", chord: { keys: ["control", "w"] } },
+          double: { type: "disabled" },
+          long: { type: "shortcut", chord: { keys: ["left_windows", "l"] } },
+        },
+        menu: {
+          single: { type: "app_switcher" },
+          double: { type: "disabled" },
+          long: { type: "disabled" },
+        },
+      },
+    });
+    const wrapper = await mountPage();
+    const selectedChip = () => {
+      const chips = wrapper.findAll(".mapping-editor .chip.preset-chip.selected");
+      expect(chips.length, "应有且仅有一个预设芯片处于选中态").toBe(1);
+      const chip = chips[0]!;
+      return {
+        label: chip.find(".preset-chip-label").text(),
+        hint: chip.find(".preset-chip-hint").exists() ? chip.find(".preset-chip-hint").text() : null,
+      };
+    };
+
+    await openCell(wrapper, "返回", 0);
+    expect(selectedChip()).toEqual({ label: "退格", hint: null });
+
+    await openCell(wrapper, "电源", 0);
+    expect(selectedChip()).toEqual({ label: "关闭窗口", hint: "Ctrl + W" });
+
+    await openCell(wrapper, "电源", 2);
+    expect(selectedChip()).toEqual({ label: "锁定", hint: "Win + L" });
+
+    await openCell(wrapper, "菜单", 0);
+    expect(selectedChip()).toEqual({ label: "切换应用", hint: null });
+    expect(saveButtonMappings).not.toHaveBeenCalled();
+  });
+
   it("方向键箭头用加粗描边，普通文字不受影响", async () => {
     vi.mocked(getButtonMappings).mockResolvedValueOnce({
       enabled: true,
