@@ -31,6 +31,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Raw Input 键盘监听是否已注册成功：录入期由它决定物理边沿由 Raw Input
+/// （设备级、绕过输入法吞键与语言切换）投递；监听器不可用时钩子仍兜底。
+static KEYBOARD_RAW_CAPTURE_READY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn keyboard_raw_capture_available() -> bool {
+    KEYBOARD_RAW_CAPTURE_READY.load(Ordering::Relaxed)
+}
 /// WM_INPUT_DEVICE_CHANGE 的 wParam 取值（windows crate 未导出）：
 /// GIDC_ARRIVAL=1（设备接入）、GIDC_REMOVAL=2（设备移除）。
 const GIDC_ARRIVAL: u32 = 1;
@@ -402,6 +409,7 @@ fn run_listener(
         let _ = unsafe { UnregisterClassW(class_name_ptr, Some(instance)) };
         return Err(format!("RegisterRawInputDevices failed: {error}"));
     }
+    KEYBOARD_RAW_CAPTURE_READY.store(true, Ordering::Relaxed);
 
     // 设备选择：缺失（系统 HOGP 接口缺失/遥控器未连接）不视为失败，进入 Awaiting；
     // 多候选（两支同型号遥控器同时在线，或同一支换过实例、旧实例还在枚举里）**不再判失败**
@@ -523,6 +531,7 @@ fn run_listener(
             hwndTarget: HWND::default(),
         },
     ];
+    KEYBOARD_RAW_CAPTURE_READY.store(false, Ordering::Relaxed);
     let unregister_result =
         unsafe { RegisterRawInputDevices(&removals, size_of::<RAWINPUTDEVICE>() as u32) };
     let _ = unsafe { UnregisterClassW(class_name_ptr, Some(instance)) };
@@ -886,14 +895,26 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
         return Ok(());
     }
     let device_path = get_device_name(header.hDevice)?;
+    let normalized = normalize_device_path(&device_path);
     let body = &bytes[header_size as usize..];
+
+    // 录入期：物理键盘边沿从 Raw Input 设备级链路直接投递（注入副本 hDevice 为空，
+    // 上面已过滤；遥控器自身设备路径排除）。输入法快捷键或 Alt+Shift 语言切换
+    // 吞掉完成键、把钩子链截断时，这里仍能拿到完整物理组合。
+    if header.dwType == RIM_TYPEKEYBOARD.0
+        && key_gate::shortcut_capture_active()
+        && !crate::raw_input::device_path_matches_xiaomi_remote(&normalized)
+        && body.len() >= size_of::<RAWKEYBOARD>()
+    {
+        let keyboard = unsafe { body.as_ptr().cast::<RAWKEYBOARD>().read_unaligned() };
+        key_gate::deliver_raw_capture_key(keyboard.Flags, keyboard.VKey, keyboard.MakeCode);
+    }
 
     THREAD_CONTEXT.with(|slot| {
         let mut borrowed = slot.borrow_mut();
         let context = borrowed
             .as_mut()
             .ok_or_else(|| "Raw Input listener context is unavailable".to_owned())?;
-        let normalized = normalize_device_path(&device_path);
         // 接受判据（2026-10-13 现场，纯逻辑在 `raw_input::report_path_accepted`）：
         // 有目标地址时**只认那一支**（绑定路径或同地址的其他实例）；绑定若停在另一支上，
         // 那一支的报文一律按"另一支"处理；还没有目标时沿用旧行为（只认绑定路径）。

@@ -37,8 +37,8 @@ internal static class ActionInjection
     public const int MaxUsages = 6;
     public const byte MaxHoldMs = 200;
     public const byte MinHoldMs = 10;
-    /// <summary>F8：普通功能键，用于打断被输入法消费的 Ctrl/Alt+Shift 切换序列。</summary>
-    public const byte ImeSwitchGuardUsage = 0x41;
+    /// <summary>F24：普通功能键，避免与输入法/应用快捷键冲突。</summary>
+    public const byte ImeSwitchGuardUsage = 0x73;
     public const int ImeSwitchGuardGapMs = 80;
 
     /// <summary>一条注入请求：HID 修饰位 + 按住时长 + Keyboard/Keypad usage 列表。</summary>
@@ -376,7 +376,7 @@ internal static class ActionInjection
     /// <summary>
     /// Shift + Ctrl/Alt 组合若含被输入法消费的快捷键（如 Ctrl+Shift+K），系统可能
     /// 只看到修饰键而把释放当成输入法切换。先单独提交去掉普通键、保留修饰键的报告，
-    /// 再用按住的修饰键点一次中性键 F8 重置切换序列，最后清空报告；
+    /// 再用按住的修饰键点一次中性键 F24 重置切换序列，最后清空报告；
     /// 守卫失败也必须继续最终释放。
     /// </summary>
     static void ReleaseWithImeSwitchGuard(Action<TapRequest, bool> submit, TapRequest request)
