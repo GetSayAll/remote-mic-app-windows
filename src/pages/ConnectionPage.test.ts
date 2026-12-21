@@ -1169,7 +1169,8 @@ describe("VB-CABLE first-launch guidance", () => {
     const shortcuts = stepSection(wrapper, "shortcuts");
     expect(shortcuts.find(".col-subtitle").text()).toBe("选择常用或自定义语音快捷键");
     expect(shortcuts.find(".step-head-title-line .hotkey-help-button").exists()).toBe(false);
-    expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(true);
+    expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(false);
+    expect(shortcuts.find(".hotkey-help-panel").exists()).toBe(false);
     expect(shortcuts.findAll(".voice-shortcut-chip .voice-shortcut-select").map((node) => node.text())).toEqual([
       "右 Alt",
       "左 Alt",
@@ -1444,7 +1445,8 @@ describe("VB-CABLE first-launch guidance", () => {
     const shortcuts = stepSection(wrapper, "shortcuts");
     expect(shortcuts.find(".col-subtitle").text()).toBe("选择常用或自定义语音快捷键");
     expect(shortcuts.find(".step-head-title-line .hotkey-help-button").exists()).toBe(false);
-    expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(true);
+    expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(false);
+    expect(shortcuts.find(".hotkey-help-panel").exists()).toBe(false);
     expect(shortcuts.findAll(".voice-shortcut-chip .voice-shortcut-select").map((node) => node.text())).toEqual([
       "右 Alt",
       "左 Alt",
@@ -1834,7 +1836,8 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.text()).not.toContain("如果多个输入法使用同一个快捷键");
     const shortcuts = stepSection(wrapper, "shortcuts");
     expect(shortcuts.find(".step-head-title-line .hotkey-help-button").exists()).toBe(false);
-    expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(true);
+    expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(false);
+    expect(shortcuts.find(".hotkey-help-panel").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -2563,49 +2566,17 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("manual mode shows common voice shortcut reference via the info button", async () => {
+  it("manual mode does not show the common voice shortcut reference entry or dialog", async () => {
     mocks.getVoiceHoldHotkey.mockResolvedValue(null);
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
 
     await startCustomCapture(wrapper);
     await switchToManualEditor(wrapper);
-    expect(wrapper.find(".voice-step-shortcuts .hotkey-help-button").exists()).toBe(
-      true,
-    );
+    expect(wrapper.find(".voice-step-shortcuts .hotkey-help-button").exists()).toBe(false);
     expect(wrapper.find(".voice-hotkey-editor .hotkey-help-button").exists()).toBe(false);
     expect(wrapper.find(".hotkey-help-panel").exists()).toBe(false);
-    await wrapper.find(".hotkey-help-button").trigger("click");
-    const panel = wrapper.find(".hotkey-help-panel");
-    expect(panel.exists()).toBe(true);
-    expect(wrapper.find(".hotkey-help-overlay").exists()).toBe(true);
-    expect(panel.attributes("role")).toBe("dialog");
-    expect(panel.attributes("aria-modal")).toBe("true");
-    expect(panel.text()).toContain("常见语音输入快捷键");
-    expect(panel.text()).toContain("单修饰键（尤其右 Alt）");
-    expect(panel.text()).toContain("右 Ctrl");
-    expect(panel.text()).toContain("Ctrl + Win + Space");
-    expect(panel.text()).toContain("Win + H");
-    expect(panel.text()).toContain("不建议设置的组合");
-    expect(panel.text()).toContain("Ctrl + Shift、Alt + Shift");
-    expect(panel.text()).toContain("Ctrl + Shift + K");
-    expect(panel.text()).toContain("Win + Space");
-    expect(panel.text()).not.toContain("Ctrl + Win + Shift");
-    expect(panel.text()).not.toContain("Fn");
-    expect(panel.text()).not.toContain("Mac");
-    // 点击弹窗内部不关闭；点击遮罩关闭，关闭按钮也可关闭。
-    panel.element.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    await flushPromises();
-    expect(wrapper.find(".hotkey-help-panel").exists()).toBe(true);
-    wrapper
-      .find(".hotkey-help-overlay")
-      .element.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    await flushPromises();
-    expect(wrapper.find(".hotkey-help-panel").exists()).toBe(false);
-    await wrapper.find(".hotkey-help-button").trigger("click");
-    await wrapper.find(".hotkey-help-close").trigger("click");
-    await flushPromises();
-    expect(wrapper.find(".hotkey-help-panel").exists()).toBe(false);
+    expect(wrapper.find(".hotkey-help-overlay").exists()).toBe(false);
     wrapper.unmount();
   });
 

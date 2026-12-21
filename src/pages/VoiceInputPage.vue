@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import VoiceHotkeyHelp from "../components/VoiceHotkeyHelp.vue";
 import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
 import {
   MAX_VOICE_HOTKEY_KEYS,
@@ -1921,10 +1920,7 @@ onUnmounted(() => {
             :class="{ 'voice-step3-single': voiceInputTool !== 'other' }"
           >
             <div class="voice-shortcut-panel">
-              <div class="voice-shortcut-panel-head">
-                <strong class="voice-shortcut-panel-title">{{ t("常用语音快捷键") }}</strong>
-                <VoiceHotkeyHelp />
-              </div>
+              <strong class="voice-shortcut-panel-title">{{ t("常用语音快捷键") }}</strong>
               <div class="chip-select voice-shortcut-chips">
                 <span
                   v-for="option in commonShortcutOptions"
@@ -3095,14 +3091,6 @@ onUnmounted(() => {
   color: var(--text-primary);
   font-size: 12.5px;
   font-weight: 600;
-}
-.voice-shortcut-panel-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.voice-shortcut-panel-head :deep(.hotkey-help) {
-  margin-left: 0;
 }
 .voice-shortcut-chips {
   display: flex;
