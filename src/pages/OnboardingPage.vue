@@ -518,36 +518,20 @@ const gateContext = computed<OnboardingContext>(() => {
 
 const gate = computed(() => evaluateGate(step.value, gateContext.value));
 const blockMessage = computed(() => {
-  // 首次安装/升级未重启时，Raw Input 的 awaiting 不是配对故障，而是按键
-  // 配置尚未生效：别再引导用户去重新配对（2026-12-10 审计）。
-  if (gate.value.code === "remote.hid_interface_missing" && rebootPending.value) {
-    return vbCableServiceInstalled.value
-      ? t("按键要等重启一次电脑后才能用；重启前按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）")
-      : t("按键要等重启一次电脑后才能用；先安装 VB-CABLE，再一起重启，只需这一次。（用开始菜单里的「重启」，不要选「关机」）");
-  }
   if (gate.value.code === "audio.install_required" && vbCableServiceInstalled.value) {
     return t("重启一次电脑后再继续。（用开始菜单里的「重启」，不要选「关机」）");
   }
   return gate.value.code ? t(BLOCK_COPY[gate.value.code]) : "";
 });
-/** 较长门禁提示允许换行：按键等待句（2026-10-13）与未重启提示补说明后变长（2026-12-17）。 */
-const blockHintWraps = computed(
-  () =>
-    gate.value.code === "remote.button_not_ready" ||
-    (gate.value.code === "remote.hid_interface_missing" && rebootPending.value),
-);
-/** 第②步/第③步已有同内容的步骤卡时，不再重复显示全局提示（只保留一处下载入口）。 */
+/** 较长门禁提示允许换行：按键等待句（2026-10-13）变长（2026-12-17）。 */
+const blockHintWraps = computed(() => gate.value.code === "remote.button_not_ready");
+/** 第③步已有同内容的步骤卡时，不再重复显示全局提示（只保留一处下载入口）。 */
 const setupNoticeVisible = computed(
   () =>
     setupNotice.value !== null &&
     (setupNotice.value.kind === "service-repair" ||
       setupNotice.value.kind === "repair-restart" ||
-      (!(
-        step.value === "remote" &&
-        gate.value.code === "remote.hid_interface_missing" &&
-        rebootPending.value
-      ) &&
-        !(step.value === "audio" && gate.value.code === "audio.install_required"))),
+      !(step.value === "audio" && gate.value.code === "audio.install_required")),
 );
 const continueEnabled = computed(() => {
   if (!gate.value.ok) return false;
@@ -2934,13 +2918,9 @@ async function retryVoiceTest(): Promise<void> {
             :other-remote-activity="otherRemoteActivity"
             :voice-key-mistake="voiceKeyMistake"
             :gate-code="gate.code"
-            :reboot-pending="rebootPending"
-            :vb-cable-installed="vbCableServiceInstalled"
-            :vb-cable-feedback="setupFeedback"
             @scan="scanRemotes"
             @connect="connectDevice"
             @open-bluetooth-settings="openBluetoothSettings"
-            @open-vb-cable-page="openSetupVbCablePage"
           />
           <AudioStep
             v-else-if="step === 'audio'"

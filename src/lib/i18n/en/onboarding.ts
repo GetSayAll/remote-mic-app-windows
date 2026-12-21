@@ -430,14 +430,14 @@ export default {
 
   // ---- 首次安装/升级的联合准备提示（2026-12-10）----
   "先把语音和按键一起准备好": "Get voice and buttons ready together",
-  "这台电脑还没有安装 VB-CABLE。请先安装 VB-CABLE（需要管理员权限），装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前遥控器按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）":
-    "VB-CABLE is not installed on this PC yet. Install VB-CABLE first (administrator permission is required), then restart the computer once. Voice and the remote buttons will both be ready after that single restart. The remote buttons will not work until you restart. (Use Restart in the Start menu; do not choose Shut down.)",
+  "这台电脑还没有安装 VB-CABLE。请先安装 VB-CABLE（需要管理员权限），装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前普通按键可以先用来继续设置。（用开始菜单里的「重启」，不要选「关机」）":
+    "VB-CABLE is not installed on this PC yet. Install VB-CABLE first (administrator permission is required), then restart the computer once. Voice and the remote buttons will both be ready after that single restart. Regular buttons still work before the restart so you can continue setup. (Use Restart in the Start menu; do not choose Shut down.)",
   "重启一次就能用了": "One restart and you're set",
-  "VB-CABLE 已经装好。重启一次电脑后，语音设备和遥控器按键都会生效；重启前遥控器按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）":
-    "VB-CABLE is already installed. Restart the computer once to make both the voice device and the remote buttons work. The remote buttons will not work until you restart. (Use Restart in the Start menu; do not choose Shut down.)",
-  "遥控器按键需要重启一次": "Remote buttons need one restart",
-  "重启一次电脑后，遥控器按键就能用；重启前按键暂时不能用，语音不受影响。（用开始菜单里的「重启」，不要选「关机」）":
-    "After one computer restart, the remote buttons will work. Until then, the buttons will not work; voice is unaffected. (Use Restart in the Start menu; do not choose Shut down.)",
+  "VB-CABLE 已经装好。重启一次电脑后，语音设备和遥控器按键都会生效；重启前普通按键可以先正常使用。（用开始菜单里的「重启」，不要选「关机」）":
+    "VB-CABLE is already installed. Restart the computer once to make both the voice device and the remote buttons work. Regular buttons already work before the restart. (Use Restart in the Start menu; do not choose Shut down.)",
+  "重启一次电脑后按键功能更完整": "One computer restart enables all button features",
+  "重启一次电脑后，遥控器的返回、音量键才会生效，按键也只会执行一次；现在普通按键可以先正常使用，语音不受影响。（用开始菜单里的「重启」，不要选「关机」）":
+    "After one computer restart, Back and the volume keys will work, and each button press will act only once. Regular buttons already work for now; voice is unaffected. (Use Restart in the Start menu; do not choose Shut down.)",
   "还差语音设备": "One more thing: the voice device",
   "这台电脑还没有安装 VB-CABLE。先安装 VB-CABLE（需要管理员权限），装好后重启一次电脑，再回来点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）":
     "VB-CABLE is not installed on this PC yet. Install it first (administrator permission is required), restart the computer once, then come back and select Rescan. (Use Restart in the Start menu; do not choose Shut down.)",
@@ -445,17 +445,6 @@ export default {
   "VB-CABLE 已经装好；重启一次电脑后语音设备就会出现在列表里。（用开始菜单里的「重启」，不要选「关机」）":
     "VB-CABLE is already installed. After one computer restart, the voice device will appear in the list. (Use Restart in the Start menu; do not choose Shut down.)",
   "打开 VB-CABLE 下载页": "Open VB-CABLE Download Page",
-  "按键要等重启一次电脑后才能用；重启前按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）":
-    "Buttons will work after one computer restart. Until then, the buttons will not work. (Use Restart in the Start menu; do not choose Shut down.)",
-  "按键要等重启一次电脑后才能用；先安装 VB-CABLE，再一起重启，只需这一次。（用开始菜单里的「重启」，不要选「关机」）":
-    "Buttons will work after one computer restart. If VB-CABLE is not installed yet, install it first and restart once; that single restart covers both. (Use Restart in the Start menu; do not choose Shut down.)",
-  "按键要等重启一次电脑后生效": "Buttons take effect after one computer restart",
-  "先安装 VB-CABLE，装好后重启一次电脑；语音和遥控器按键会一起准备好，只需要重启这一次。（用开始菜单里的「重启」，不要选「关机」）":
-    "Install VB-CABLE first, then restart the computer once. Voice and the remote buttons will both be ready after that single restart. (Use Restart in the Start menu; do not choose Shut down.)",
-  "重启一次电脑后，遥控器按键就能用；语音不受影响。（用开始菜单里的「重启」，不要选「关机」）":
-    "After one computer restart, the remote buttons will work; voice is unaffected. (Use Restart in the Start menu; do not choose Shut down.)",
-  "重启一次电脑后再按按键；重启前按键暂时不能用。（用开始菜单里的「重启」，不要选「关机」）":
-    "Restart the computer once, then press a button. Until then, the buttons will not work. (Use Restart in the Start menu; do not choose Shut down.)",
   "重启一次电脑后再继续。（用开始菜单里的「重启」，不要选「关机」）": "Restart the computer once to continue. (Use Restart in the Start menu; do not choose Shut down.)",
   "暂未检测到语音设备。": "No voice device detected yet.",
   "重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）":

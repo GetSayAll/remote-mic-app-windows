@@ -257,15 +257,21 @@ fn trusted_stats_fresh(last_trusted_at: Option<Instant>, now: Instant) -> bool {
     last_trusted_at.is_some_and(|at| now.saturating_duration_since(at) <= TRUSTED_FRESHNESS)
 }
 
-/// D2 改绑只在 ETW 真正接管派发（owner=etw）期间保持：ETW 不可信/未绑定时
-/// 改绑态下没有任何普通键输入来源，必须先恢复原生键盘（fail-open）。
-fn d2_rebind_allowed(owner: ThreeKeyOwner) -> bool {
-    owner == ThreeKeyOwner::Etw
+/// D2 改绑只在 ETW 真正接管派发（owner=etw）且敏感日志配置已生效时保持：
+/// - ETW 不可信/未绑定时改绑态下没有任何普通键输入来源，必须先恢复原生键盘（fail-open）；
+/// - 首次安装未重启时 BthPort 报告仍被脱敏，此时改绑会压掉原生键且 ETW 拿不到完整值
+///   （死键），必须等配置真正生效（已重启，或本次运行收到完整报告）后再允许改绑。
+fn d2_rebind_allowed(owner: ThreeKeyOwner, etw_sensitive_ready: bool) -> bool {
+    owner == ThreeKeyOwner::Etw && etw_sensitive_ready
 }
 
 /// 把 D2 改绑保持许可发布给意图管道；状态变化时记一条日志，返回是否变化。
-fn publish_d2_rebind_allowed(flag: &AtomicBool, owner: ThreeKeyOwner) -> bool {
-    let allowed = d2_rebind_allowed(owner);
+fn publish_d2_rebind_allowed(
+    flag: &AtomicBool,
+    owner: ThreeKeyOwner,
+    etw_sensitive_ready: bool,
+) -> bool {
+    let allowed = d2_rebind_allowed(owner, etw_sensitive_ready);
     let changed = flag.swap(allowed, Ordering::Relaxed) != allowed;
     if changed {
         crate::ble::gatt_note(format!(
@@ -305,7 +311,8 @@ pub struct PipelineDeps {
     /// 中继附着回调：绑定窗口补偿（开机时 Discovery 可能早于采集器附着）。
     pub on_attach: Option<crate::bthport_etw_relay::AttachNotify>,
     /// 本次运行内是否已收到完整（未截断）的 0x0064 键盘报告——敏感日志
-    /// 配置已实际生效的直接证据，设置层据此消除安装器“待重启”误报。
+    /// 配置已实际生效的直接证据，设置层据此消除安装器“待重启”误报；
+    /// D2 改绑门控也以它作为初始判定与放行依据（未生效前不改绑，避免死键）。
     pub key_report_seen: Arc<AtomicBool>,
     /// D2 改绑保持许可（管线每拍回写）：只有 owner=etw 时才允许意图管道向
     /// 采集器上报遥控器地址保持改绑，否则退化为空目标让采集器恢复键盘。
@@ -414,6 +421,11 @@ fn spawn_pipeline_thread(
         .name("rc003-etw-pipeline".to_owned())
         .spawn(move || {
             let _d2_rebind_reset = D2RebindReset(Arc::clone(&deps.d2_rebind_allowed));
+            // 初始「敏感日志已生效」判定：安装标记已过时（真重启过/配置早已生效），
+            // 或共享标志已有完整报告证据；标记仍待重启时先保持原生键盘，等本次管线
+            // 收到完整（未截断）报告再放开 D2，避免首次安装未重启时出现死键。
+            let etw_sensitive_ready = !crate::bthport_etw::etw_reboot_pending_with_evidence(false)
+                || deps.key_report_seen.load(Ordering::Relaxed);
             run_pipeline(
                 receiver,
                 deps.intent,
@@ -422,6 +434,7 @@ fn spawn_pipeline_thread(
                 deps.bound,
                 deps.raw_input_snapshot,
                 deps.key_report_seen,
+                etw_sensitive_ready,
                 deps.d2_rebind_allowed,
                 keep_alive,
             );
@@ -522,6 +535,7 @@ fn run_pipeline(
     bound: Arc<AtomicBool>,
     raw_input_snapshot: Arc<Mutex<RawInputSnapshot>>,
     key_report_seen: Arc<AtomicBool>,
+    mut etw_sensitive_ready: bool,
     d2_rebind_allowed: Arc<AtomicBool>,
     _keep_alive: Option<Arc<EtwSession>>,
 ) {
@@ -531,6 +545,11 @@ fn run_pipeline(
             "etw_ordinary requested=1 gate=raw_keyboard_report_liveness window_ms={}",
             RAW_KEYBOARD_LIVENESS.as_millis()
         ));
+    }
+    if !etw_sensitive_ready {
+        crate::ble::gatt_note(
+            "d2_intent notice=awaiting_sensitive_report reason=reboot_pending".to_owned(),
+        );
     }
     let mut owner = OwnerTracker::default();
     let mut binding = BindingState::default();
@@ -595,11 +614,14 @@ fn run_pipeline(
                 usages,
             })) => {
                 // 完整报告（未截断）= 敏感日志配置已在蓝牙栈生效的证据；一次即可。
-                if !truncated && !key_report_seen.swap(true, Ordering::Relaxed) {
-                    crate::ble::gatt_note(
-                        "three_key_etw notice=sensitive_report_observed hint=reboot_not_required"
-                            .to_owned(),
-                    );
+                if !truncated {
+                    etw_sensitive_ready = true;
+                    if !key_report_seen.swap(true, Ordering::Relaxed) {
+                        crate::ble::gatt_note(
+                            "three_key_etw notice=sensitive_report_observed hint=reboot_not_required"
+                                .to_owned(),
+                        );
+                    }
                 }
                 if probe && !seen.1 {
                     seen.1 = true;
@@ -729,8 +751,9 @@ fn run_pipeline(
             }
             apply_transition(&transition, &mut binding, &engine, ordinary_requested);
         }
-        // D2 改绑只跟随 ETW 是否真正接管派发；未接管时让采集器恢复原生键盘。
-        publish_d2_rebind_allowed(&d2_rebind_allowed, owner.current());
+        // D2 改绑只跟随 ETW 真正接管派发且敏感日志配置已生效；未接管或未生效时
+        // 让采集器保持/恢复原生键盘，避免改绑态下断键。
+        publish_d2_rebind_allowed(&d2_rebind_allowed, owner.current(), etw_sensitive_ready);
     }
     release_etw_full(
         &mut binding,
@@ -738,7 +761,7 @@ fn run_pipeline(
         "pipeline_stopped",
         ordinary_requested,
     );
-    publish_d2_rebind_allowed(&d2_rebind_allowed, ThreeKeyOwner::Disabled);
+    publish_d2_rebind_allowed(&d2_rebind_allowed, ThreeKeyOwner::Disabled, false);
 }
 
 /// 把绑定边沿送入映射引擎；8 个原生效果键先过 [`OrdinaryGate`]。
@@ -1215,26 +1238,48 @@ mod tests {
 
     #[test]
     fn d2_rebind_is_held_only_while_etw_dispatches() {
-        assert!(!d2_rebind_allowed(ThreeKeyOwner::Disabled));
-        assert!(!d2_rebind_allowed(ThreeKeyOwner::Legacy));
-        assert!(d2_rebind_allowed(ThreeKeyOwner::Etw));
+        assert!(!d2_rebind_allowed(ThreeKeyOwner::Disabled, true));
+        assert!(!d2_rebind_allowed(ThreeKeyOwner::Legacy, true));
+        // 首次安装未重启（报告仍脱敏）：ETW 接管也不能改绑，否则原生被压且无完整报告 = 死键。
+        assert!(!d2_rebind_allowed(ThreeKeyOwner::Etw, false));
+        assert!(d2_rebind_allowed(ThreeKeyOwner::Etw, true));
     }
 
     #[test]
     fn d2_rebind_signal_follows_owner_transitions() {
         let flag = AtomicBool::new(false);
         // 启动/未就绪：默认禁止改绑（没有 ETW 派发时改绑必然断键）。
-        assert!(!publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Disabled));
+        assert!(!publish_d2_rebind_allowed(
+            &flag,
+            ThreeKeyOwner::Disabled,
+            true
+        ));
         assert!(!flag.load(Ordering::Relaxed));
-        assert!(!publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Legacy));
+        assert!(!publish_d2_rebind_allowed(
+            &flag,
+            ThreeKeyOwner::Legacy,
+            true
+        ));
         assert!(!flag.load(Ordering::Relaxed));
-        // ETW 接管：允许保持改绑；同状态重复发布保持幂等。
-        assert!(publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Etw));
+        // ETW 已接管但敏感配置尚未生效（首次安装未重启）：保持不改绑。
+        assert!(!publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Etw, false));
+        assert!(!flag.load(Ordering::Relaxed));
+        // 配置生效 / 收到完整报告：允许保持改绑；同状态重复发布保持幂等。
+        assert!(publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Etw, true));
         assert!(flag.load(Ordering::Relaxed));
-        assert!(!publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Etw));
+        assert!(!publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Etw, true));
         assert!(flag.load(Ordering::Relaxed));
-        // ETW 丢失回退 legacy：立即撤回许可，采集器恢复原生键盘。
-        assert!(publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Legacy));
+        // 敏感门撤回（例如证据失效）：立即撤回许可，采集器恢复原生键盘。
+        assert!(publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Etw, false));
+        assert!(!flag.load(Ordering::Relaxed));
+        // 重新生效后再次允许；ETW 丢失回退 legacy：立即撤回许可。
+        assert!(publish_d2_rebind_allowed(&flag, ThreeKeyOwner::Etw, true));
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(publish_d2_rebind_allowed(
+            &flag,
+            ThreeKeyOwner::Legacy,
+            true
+        ));
         assert!(!flag.load(Ordering::Relaxed));
     }
 
@@ -1278,6 +1323,7 @@ mod tests {
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(Mutex::new(RawInputSnapshot::default())),
                 Arc::new(AtomicBool::new(false)),
+                false,
                 d2_rebind_allowed,
                 None,
             );
@@ -1315,6 +1361,76 @@ mod tests {
             .send(PipelineEvent::Loss(LossReason::EventsLost))
             .expect("send loss");
         wait_for(&flag, false);
+        drop(events_tx);
+        pipeline.join().expect("pipeline thread");
+    }
+
+    #[test]
+    fn pipeline_holds_d2_rebind_until_complete_report_when_sensitive_pending() {
+        // 首次安装未重启：报告仍是脱敏（truncated）；即使 ETW 绑定且统计可信，
+        // 也不能允许 D2 改绑（否则原生键被压、ETW 又无完整值 = 死键）。
+        // 收到第一份完整报告后立即放开。
+        let (events_tx, events_rx) = mpsc::channel();
+        let (engine_tx, _engine_rx) = mpsc::channel();
+        let d2_rebind_allowed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&d2_rebind_allowed);
+        let pipeline = std::thread::spawn(move || {
+            run_pipeline(
+                events_rx,
+                Arc::new(AtomicBool::new(true)),
+                engine_tx,
+                Arc::new(Mutex::new(crate::ConnectionSnapshot::default())),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(Mutex::new(RawInputSnapshot::default())),
+                Arc::new(AtomicBool::new(false)),
+                false,
+                d2_rebind_allowed,
+                None,
+            );
+        });
+        events_tx
+            .send(PipelineEvent::Frame(EtwFrame::Discovery {
+                connection: 23,
+                mentions_rc003: true,
+            }))
+            .expect("send discovery");
+        events_tx
+            .send(PipelineEvent::Frame(EtwFrame::KeyReport {
+                connection: 23,
+                truncated: true,
+                expected_value_len: 8,
+                usages: Vec::new(),
+            }))
+            .expect("send truncated key report");
+        events_tx
+            .send(PipelineEvent::Trusted)
+            .expect("send trusted");
+        events_tx
+            .send(PipelineEvent::Trusted)
+            .expect("send trusted");
+        for _ in 0..50 {
+            assert!(
+                !flag.load(Ordering::Relaxed),
+                "D2 rebind must stay off while BthPort reports are still truncated"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        events_tx
+            .send(PipelineEvent::Frame(EtwFrame::KeyReport {
+                connection: 23,
+                truncated: false,
+                expected_value_len: 8,
+                usages: Vec::new(),
+            }))
+            .expect("send complete key report");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !flag.load(Ordering::Relaxed) {
+            assert!(
+                Instant::now() < deadline,
+                "D2 rebind never turned on after a complete report"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         drop(events_tx);
         pipeline.join().expect("pipeline thread");
     }
