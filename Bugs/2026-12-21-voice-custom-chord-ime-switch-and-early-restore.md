@@ -18,7 +18,7 @@
   1. 自定义语音键同时包含 Shift 与 Ctrl/Alt，松键序列被 Windows 当作输入法切换热键（`Ctrl+Shift` / `Alt+Shift`）处理，在语音工具提交文字前就把当前输入法切走。
   2. 自动切换恢复使用固定 1500ms 提交窗口，而云识别/流式输入法常在松键后数秒才提交文字，提前恢复会切走目标输入法导致提交失败并回退剪贴板。
 - 修复：
-  - `crates/sayall-windows/src/send_input.rs`、`send_input_windows.rs`：按住释放时识别 Shift+Ctrl/Alt 组合，先释放普通键，保留修饰键插入一次 `VK_NONAME` 中性键点击，再释放修饰键；新增规划函数与单测。
+  - `crates/sayall-windows/src/send_input.rs`、`send_input_windows.rs`：按住释放与映射点按路径都识别 Shift+Ctrl/Alt 组合，先释放普通键，保留修饰键插入一次 `VK_NONAME` 中性键点击，再释放修饰键；新增规划函数与单测。
   - `tools/phone-hid-broker/ActionInjection.cs`：虚拟 HID 按住/点按释放在 Shift+Ctrl/Alt 组合下先释放普通键，保留修饰键点按一次 HID `Pause`（usage `0x48`）中性键再清空报告；补 C# 协议测试。
   - `crates/sayall-windows/src/ime_switch.rs`：恢复原输入法不再依赖固定 1.5 秒窗口；通过 UIA `TextChanged` 事件观察前台焦点控件（只订阅事件、不读取文字内容），最后一次文字变化稳定 900ms 后恢复；无提交活动 12 秒、总等待 30 秒为上限；UIA 观察器不可用时退回 1.5 秒兜底窗口；新会话/设置变更/立即中止会取消旧观察。
 - 验证：

@@ -1,8 +1,8 @@
 use crate::send_input::{
     needs_language_switch_guard, plan_guarded_key_up, plan_key_down, plan_key_up, send_click_with,
-    send_key_edges_spaced_with, send_key_tap_with, send_wheel_with, KeyChord, KeyCode,
-    MouseClickKind, MoveDirection, PlannedKeyEvent, ScrollDirection, SendInputError,
-    SendInputSnapshot, HOLD_CHORD_EVENT_GAP,
+    send_key_edges_spaced_with, send_key_tap_guarded_with, send_key_tap_with, send_wheel_with,
+    KeyChord, KeyCode, MouseClickKind, MoveDirection, PlannedKeyEvent, ScrollDirection,
+    SendInputError, SendInputSnapshot, HOLD_CHORD_EVENT_GAP,
 };
 use crate::PlatformError;
 use std::cell::Cell;
@@ -304,9 +304,18 @@ impl SendInputRuntime {
         // 物理按键都会变成组合键。注入前取基线，注入后异步校验补发（不回加延迟）。
         let (modifier_epoch, modifier_baseline) =
             crate::modifier_insurance::begin_injection_and_capture(&chord);
-        let result = send_key_tap_with(&chord, real_send_input_batch);
+        let guarded = needs_language_switch_guard(&chord);
+        let result = if guarded {
+            send_key_tap_guarded_with(
+                &chord,
+                real_send_input_batch,
+                send_neutral_language_guard_tap,
+            )
+        } else {
+            send_key_tap_with(&chord, real_send_input_batch)
+        };
         let win32_error = LAST_SEND_INPUT_ERROR.with(Cell::get).unwrap_or(0);
-        let expected = chord.keys.len().saturating_mul(2);
+        let expected = chord.keys.len().saturating_mul(2) + usize::from(guarded) * 2;
         // 2026-11-27：完整提交不落盘——每次映射键一次同步打开/写入会占用注入路径。
         // 只有拒收/部分提交才记一行；完整提交是否被目标收到由 `map_inject echo_delta` 判。
         if !matches!(&result, Ok(sent) if *sent == expected) {
@@ -448,6 +457,14 @@ fn send_neutral_key_edge(up: bool) -> Result<usize, String> {
     }
 }
 
+fn send_neutral_language_guard_tap() -> Result<usize, String> {
+    let down = send_neutral_key_edge(false)?;
+    std::thread::sleep(IME_SWITCH_GUARD_GAP);
+    let up = send_neutral_key_edge(true)?;
+    std::thread::sleep(IME_SWITCH_GUARD_GAP);
+    Ok(down + up)
+}
+
 fn release_chord_with_language_guard(chord: &KeyChord) -> Result<usize, SendInputError> {
     let plan = plan_guarded_key_up(chord)?;
     let mut first_error: Option<SendInputError> = None;
@@ -466,14 +483,7 @@ fn release_chord_with_language_guard(chord: &KeyChord) -> Result<usize, SendInpu
         }
     }
     if first_error.is_none() {
-        let tap = || -> Result<usize, String> {
-            let down = send_neutral_key_edge(false)?;
-            std::thread::sleep(IME_SWITCH_GUARD_GAP);
-            let up = send_neutral_key_edge(true)?;
-            std::thread::sleep(IME_SWITCH_GUARD_GAP);
-            Ok(down + up)
-        };
-        match tap() {
+        match send_neutral_language_guard_tap() {
             Ok(count) => sent += count,
             Err(error) => first_error = Some(SendInputError::Backend(error)),
         }

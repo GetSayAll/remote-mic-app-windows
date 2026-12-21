@@ -493,7 +493,7 @@ mod windows_impl {
     use windows::core::{implement, GUID, HRESULT};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_APARTMENTTHREADED,
+        COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationEventHandler,
@@ -751,9 +751,10 @@ mod windows_impl {
     }
 
     /// 观察前台焦点控件是否还有文字提交活动（只订阅 TextChanged 事件，不读取文字内容）。
+    /// 与 `focus_windows` 的 UIA 工作线程一致，在不拥有窗口的 MTA 线程上使用。
     pub(super) fn watch_commit_activity(cancel: &dyn Fn() -> bool) -> CommitWatchOutcome {
         unsafe {
-            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             if hr.is_err() && hr != HRESULT(1) {
                 return CommitWatchOutcome::Unavailable;
             }
@@ -816,11 +817,6 @@ mod windows_impl {
         }
         let started = Instant::now();
         let outcome = loop {
-            let mut msg = MSG::default();
-            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-                let _ = unsafe { TranslateMessage(&msg) };
-                unsafe { DispatchMessageW(&msg) };
-            }
             if cancel() {
                 break CommitWatchOutcome::Cancelled;
             }

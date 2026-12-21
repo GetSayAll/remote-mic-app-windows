@@ -2604,6 +2604,83 @@ pub fn send_key_tap_with(
     })
 }
 
+/// 带输入法切换守卫的点按：松主键后保留修饰键点一次中性键，再松修饰键。
+/// 仅用于同时含 Shift 与 Ctrl/Alt 的组合；普通组合仍走 `send_key_tap_with`。
+pub fn send_key_tap_guarded_with(
+    chord: &KeyChord,
+    mut sender: impl FnMut(&[PlannedKeyEvent]) -> Result<usize, String>,
+    mut send_neutral_tap: impl FnMut() -> Result<usize, String>,
+) -> Result<usize, SendInputError> {
+    let down_events = plan_key_down(chord)?;
+    let plan = plan_guarded_key_up(chord)?;
+    let expected_total = chord.keys.len().saturating_mul(2) + 2;
+    let rollback = |sender: &mut dyn FnMut(&[PlannedKeyEvent]) -> Result<usize, String>| {
+        for key in chord.keys.iter().rev() {
+            let _ = sender(&[PlannedKeyEvent {
+                key: *key,
+                is_key_up: true,
+            }]);
+        }
+    };
+
+    let down_sent = match sender(&down_events) {
+        Ok(sent) => sent,
+        Err(error) => {
+            rollback(&mut sender);
+            return Err(SendInputError::Backend(error));
+        }
+    };
+    if down_sent != down_events.len() {
+        rollback(&mut sender);
+        return Err(SendInputError::PartialDelivery {
+            sent: down_sent,
+            expected: expected_total,
+        });
+    }
+    let mut sent_total = down_sent;
+
+    if !plan.main_keys.is_empty() {
+        match sender(&plan.main_keys) {
+            Ok(sent) if sent == plan.main_keys.len() => sent_total += sent,
+            Ok(sent) => {
+                rollback(&mut sender);
+                return Err(SendInputError::PartialDelivery {
+                    sent: sent_total + sent,
+                    expected: expected_total,
+                });
+            }
+            Err(error) => {
+                rollback(&mut sender);
+                return Err(SendInputError::Backend(error));
+            }
+        }
+    }
+    match send_neutral_tap() {
+        Ok(sent) => sent_total += sent,
+        Err(error) => {
+            rollback(&mut sender);
+            return Err(SendInputError::Backend(error));
+        }
+    }
+    if !plan.modifier_keys.is_empty() {
+        match sender(&plan.modifier_keys) {
+            Ok(sent) if sent == plan.modifier_keys.len() => sent_total += sent,
+            Ok(sent) => {
+                rollback(&mut sender);
+                return Err(SendInputError::PartialDelivery {
+                    sent: sent_total + sent,
+                    expected: expected_total,
+                });
+            }
+            Err(error) => {
+                rollback(&mut sender);
+                return Err(SendInputError::Backend(error));
+            }
+        }
+    }
+    Ok(sent_total)
+}
+
 /// 注入形态（纯函数）：本次 chord 走的是扫描码注入还是虚拟键注入。
 ///
 /// 现场判据用（2026-11-26 拼多多商家版）：带 PS/2 扫描码的键以
@@ -5318,5 +5395,43 @@ mod tests {
                 .expect("modifier-only guard plan");
         assert!(modifier_only.main_keys.is_empty());
         assert_eq!(modifier_only.modifier_keys.len(), 2);
+    }
+
+    #[test]
+    fn guarded_tap_releases_main_key_before_modifiers_with_neutral_tap() {
+        let chord = chord(&[KeyCode::LeftShift, KeyCode::LeftControl, KeyCode::K]);
+        let mut batches: Vec<Vec<(KeyCode, bool)>> = Vec::new();
+        let mut neutral_calls = 0usize;
+        let sent = send_key_tap_guarded_with(
+            &chord,
+            |events| {
+                batches.push(
+                    events
+                        .iter()
+                        .map(|event| (event.key, event.is_key_up))
+                        .collect(),
+                );
+                Ok(events.len())
+            },
+            || {
+                neutral_calls += 1;
+                Ok(2)
+            },
+        )
+        .expect("guarded tap");
+        assert_eq!(sent, 8);
+        assert_eq!(neutral_calls, 1);
+        assert_eq!(
+            batches,
+            vec![
+                vec![
+                    (KeyCode::LeftShift, false),
+                    (KeyCode::LeftControl, false),
+                    (KeyCode::K, false),
+                ],
+                vec![(KeyCode::K, true)],
+                vec![(KeyCode::LeftControl, true), (KeyCode::LeftShift, true)],
+            ]
+        );
     }
 }
