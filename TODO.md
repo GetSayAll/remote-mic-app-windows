@@ -2,11 +2,10 @@
 
 ## 微信目标输入法仍异常：SERVICE 虚拟 HID 的 Ctrl+Shift 松键守卫（2026-12-21）
 
-- [x] 日志确认 `Ctrl+Shift+K` 走 `service_hold` 时松键仍被 Windows 当作切换输入法；服务虚拟 HID 侧的中性键（`Pause`/`F12`）未生效，而释放后回切输入法又会打断微信提交（导致目标豆包/微信都回退复制）。
-- [x] 根因：服务端释放按住时用**单个 HID 报告同时清空主键与修饰键**，Windows 把修饰键释放当成 `Ctrl+Shift` 切换输入法；客户端在清空前注入中性键没有改变这次释放顺序。
-- [x] 最终修复：服务端 `ActionInjection.ReleaseWithImeSwitchGuard` 对含 `Shift + Ctrl/Alt` 且有普通键的按住/点按，先单独提交一次“仅修饰键、无普通键”的报告，让系统看到普通键先抬起、修饰键仍按住，再清空报告释放修饰键；等价于物理键盘先松普通键再松修饰键。移除客户端在虚拟键盘清空前的 `VK_NONAME` 预注入；SendInput 按住/点按路径保留原有释放顺序守卫。
-- [x] 自动化 `passed`：`dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 按住/点按主键先释放守卫）、`cargo test -p sayall-windows --lib`（827 passed / 24 ignored）。
-- [ ] `deferred`：重新出包安装后在测试框/外部应用复验微信快捷键 `Ctrl+Shift+K` 与目标输入法微信/豆包的上屏与恢复；RC001/RC003 真机。
+- [x] 根因复现（本机中等完整性探针 + 虚拟 HID/TSF）：目标输入法激活时，`Ctrl+Shift+K` 会被输入法自身快捷键消费，Windows 只看到 `Ctrl+Shift` 松键而切到另一输入法；无中性键的单次清空、先松主键再松修饰键、长按 0.5–2 秒都会切换，而同结构 `Ctrl+Shift+L` 不切换；在主键松开前后插入中性键（F8/F9/F12）可阻止切换。
+- [x] 最终修复：服务端 `ActionInjection.ReleaseWithImeSwitchGuard` 对 Shift + Ctrl/Alt 释放先提交仅修饰键报告，再用按住的修饰键点一次 F8 中性键（usage `0x41`，间隔 80ms），最后清空报告；点按/按住共用；移除客户端在虚拟键盘清空前的预注入。SendInput 按住/点按路径保留原有 `VK_NONAME` 中性键守卫。
+- [x] 自动化 `passed`：`dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 点按/按住 F8 守卫）、已安装服务 2.0.0 `18196554` 高完整性前台组合动作测试连续 2 次 `delivery=via_service` / 服务 `inject=ok mods=0x03`，TSF 读回前后均保持目标输入法；修复前同路径会切换。
+- [ ] `deferred`：完整语音长按云识别/写回/恢复现场与 RC001/RC003 真机。
 
 ## 语音输入页第八轮反馈：居中快捷键弹窗、第四步删减与测试框恢复（2026-12-21）
 
@@ -21,7 +20,7 @@
 - [x] 根因一：自定义语音键含 `Ctrl/Alt + Shift`（现场 `LeftShift+LeftControl+K`）时，松键被 Windows 当成输入法切换热键（`Ctrl+Shift`），语音未提交就把当前输入法切回豆包；日志出现 `begin outcome=switched` 后 `restore outcome=skipped reason=user_changed`。修复：SendInput 按住/释放与点按路径在松开普通键后保留修饰键、插入一次 `VK_NONAME` 中性键再释放修饰键；SERVICE 按住由客户端在修饰键仍按住时先注入 `VK_NONAME` 再由服务清空按键。
 - [x] 根因二：自动切换输入法恢复固定等待 1500ms，而微信输入法云识别/流式上屏常在松键后 3–7 秒才提交，提前恢复会把目标输入法切走导致「已复制 · 粘贴即可使用」或文字不完整。修复：恢复前用 UIA `TextChanged` 事件观察前台文本提交（只订阅事件、不读取文字内容），最后一次文字变化稳定 900ms 后恢复；无活动 12 秒、总等待 30 秒为上限；无法观察时退回 1.5 秒兜底窗口。
 - [x] 常用语音快捷键参考弹窗新增「不建议设置的组合」提示（`Ctrl + Shift`、`Alt + Shift` 及其与其他键的组合，如 `Ctrl + Shift + K`，以及 `Win + Space`），从推荐组合中移除 `Ctrl + Win + Shift`；同步英文翻译、前端测试与文档。
-- [x] 代码评审修复：映射快捷键点按的 SendInput 路径也加入中性键守卫；SERVICE 虚拟 HID 点按/按住由服务端 `ReleaseWithImeSwitchGuard` 先松普通键再松修饰键；UIA 提交观察线程按仓库约定改为不拥有窗口的 MTA 线程。
+- [x] 代码评审修复：映射快捷键点按的 SendInput 路径也加入中性键守卫；SERVICE 虚拟 HID 点按/按住由服务端 `ReleaseWithImeSwitchGuard` 先保留修饰键点 F8 中性键再释放；UIA 提交观察线程按仓库约定改为不拥有窗口的 MTA 线程。
 - [x] 自动化 `passed`：`cargo test -p sayall-windows --lib language_switch_guard`、`guarded_key_up`、`guarded_tap`、`commit_wait_decision`；`dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 点按/按住释放顺序守卫）；前端全量 `pnpm test`、`vue-tsc --noEmit`、`pnpm build`。
 - [ ] `deferred`：RC001/RC003 真机 + 微信输入法/豆包输入法自定义 Ctrl+Shift 键、慢速云识别连续会话与跨应用前台提交复验；需重新出包后现场验收。
 
