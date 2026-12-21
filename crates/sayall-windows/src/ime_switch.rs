@@ -10,8 +10,41 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// 关闭输入法恢复选项时不进入该窗口；开启时目标输入法提交文字需要时间。
+/// 提交观察器不可用时的兜底窗口；正常路径等待目标输入法文字提交稳定后恢复。
 pub const RESTORE_COMMIT_WINDOW_MS: u64 = 1500;
+const COMMIT_QUIET_MS: u64 = 900;
+const COMMIT_NO_ACTIVITY_TIMEOUT_MS: u64 = 12_000;
+const COMMIT_WATCH_MAX_MS: u64 = 30_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommitWaitDecision {
+    Continue,
+    Settled,
+    NoActivity,
+    MaxWait,
+}
+
+fn commit_wait_decision(
+    now_ms: u64,
+    started_ms: u64,
+    last_activity_ms: Option<u64>,
+    quiet_ms: u64,
+    no_activity_timeout_ms: u64,
+    max_wait_ms: u64,
+) -> CommitWaitDecision {
+    if let Some(last) = last_activity_ms {
+        if now_ms.saturating_sub(last) >= quiet_ms {
+            return CommitWaitDecision::Settled;
+        }
+    }
+    if last_activity_ms.is_none() && now_ms.saturating_sub(started_ms) >= no_activity_timeout_ms {
+        return CommitWaitDecision::NoActivity;
+    }
+    if now_ms.saturating_sub(started_ms) >= max_wait_ms {
+        return CommitWaitDecision::MaxWait;
+    }
+    CommitWaitDecision::Continue
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -277,7 +310,16 @@ pub fn begin_voice_session() -> Result<u64, SwitchBlockReason> {
     }
 }
 
-/// 语音会话结束（音频尾部排空、会话回到空闲后）：保留有界提交窗口再恢复原输入法。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommitWatchOutcome {
+    Settled { events: u32 },
+    NoActivity,
+    MaxWait { events: u32 },
+    Unavailable,
+    Cancelled,
+}
+
+/// 语音会话结束（音频尾部排空、会话回到空闲后）：等目标输入法提交稳定再恢复原输入法。
 pub fn finish_voice_session(epoch: u64) {
     if epoch == 0 {
         return;
@@ -288,29 +330,64 @@ pub fn finish_voice_session(epoch: u64) {
     if !owns {
         return;
     }
-    let delay = if lock(config_slot()).restore {
-        Duration::from_millis(RESTORE_COMMIT_WINDOW_MS)
-    } else {
-        Duration::ZERO
-    };
-    schedule_restore(epoch, delay);
+    schedule_commit_restore(epoch);
 }
 
-fn schedule_restore(epoch: u64, delay: Duration) {
+fn schedule_commit_restore(epoch: u64) {
     let generation = {
         let _slot = lock(hold_slot());
         RESTORE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1
     };
     let started = Instant::now();
     note(format!(
-        "ime_auto_switch action=restore phase=scheduled epoch={epoch} delay_ms={} generation={generation}",
-        delay.as_millis()
+        "ime_auto_switch action=restore phase=scheduled epoch={epoch} mode=commit_watch quiet_ms={COMMIT_QUIET_MS} no_activity_ms={COMMIT_NO_ACTIVITY_TIMEOUT_MS} generation={generation}"
     ));
     let spawned = std::thread::Builder::new()
         .name("sayall-ime-restore".to_owned())
         .spawn(move || {
-            if !delay.is_zero() {
-                std::thread::sleep(delay);
+            let cancel = || RESTORE_GENERATION.load(Ordering::SeqCst) != generation;
+            #[cfg(windows)]
+            let outcome = windows_impl::watch_commit_activity(&cancel);
+            #[cfg(not(windows))]
+            let outcome = {
+                let _ = &cancel;
+                CommitWatchOutcome::Unavailable
+            };
+            let elapsed_ms = started.elapsed().as_millis();
+            match outcome {
+                CommitWatchOutcome::Settled { events } => note(format!(
+                    "ime_auto_switch action=commit_watch phase=completed outcome=settled events={events} elapsed_ms={elapsed_ms}"
+                )),
+                CommitWatchOutcome::NoActivity => note(format!(
+                    "ime_auto_switch action=commit_watch phase=completed outcome=no_activity events=0 elapsed_ms={elapsed_ms}"
+                )),
+                CommitWatchOutcome::MaxWait { events } => note(format!(
+                    "ime_auto_switch action=commit_watch phase=completed outcome=max_wait events={events} elapsed_ms={elapsed_ms}"
+                )),
+                CommitWatchOutcome::Unavailable => {
+                    note(format!(
+                        "ime_auto_switch action=commit_watch phase=completed outcome=unavailable elapsed_ms={elapsed_ms}"
+                    ));
+                    let remaining = Duration::from_millis(RESTORE_COMMIT_WINDOW_MS)
+                        .saturating_sub(started.elapsed());
+                    if !remaining.is_zero() {
+                        std::thread::sleep(remaining);
+                    }
+                }
+                CommitWatchOutcome::Cancelled => {
+                    note(format!(
+                        "ime_auto_switch action=restore phase=cancelled epoch={epoch} generation={generation} elapsed_ms={}",
+                        started.elapsed().as_millis()
+                    ));
+                    return;
+                }
+            }
+            if cancel() {
+                note(format!(
+                    "ime_auto_switch action=restore phase=cancelled epoch={epoch} generation={generation} elapsed_ms={}",
+                    started.elapsed().as_millis()
+                ));
+                return;
             }
             let (active, cancelled) = {
                 let mut slot = lock(hold_slot());
@@ -411,11 +488,17 @@ fn restore_token(token: Option<ActiveImeRestore>) {
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
+    use std::sync::Arc;
     use std::sync::Condvar;
-    use windows::core::GUID;
+    use windows::core::{implement, GUID, HRESULT};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationEventHandler,
+        IUIAutomationEventHandler_Impl, TreeScope_Element, UIA_TextPatternId,
+        UIA_Text_TextChangedEventId, UIA_ValuePatternId, UIA_EVENT_ID,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
     use windows::Win32::UI::TextServices::{
@@ -425,7 +508,8 @@ mod windows_impl {
         TF_PROFILETYPE_KEYBOARDLAYOUT, TF_TMAE_NOACTIVATETIP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+        DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, PeekMessageW,
+        TranslateMessage, MSG, PM_REMOVE,
     };
 
     const CLSID_TF_INPUT_PROCESSOR_PROFILES: GUID =
@@ -641,6 +725,134 @@ mod windows_impl {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    #[derive(Default)]
+    struct CommitActivity {
+        last: Option<Instant>,
+        events: u32,
+    }
+
+    #[implement(IUIAutomationEventHandler)]
+    struct TextActivityHandler(Arc<Mutex<CommitActivity>>);
+
+    impl IUIAutomationEventHandler_Impl for TextActivityHandler_Impl {
+        fn HandleAutomationEvent(
+            &self,
+            _sender: windows::core::Ref<IUIAutomationElement>,
+            _eventid: UIA_EVENT_ID,
+        ) -> windows::core::Result<()> {
+            if let Ok(mut guard) = self.0.lock() {
+                guard.last = Some(Instant::now());
+                guard.events = guard.events.saturating_add(1);
+            }
+            Ok(())
+        }
+    }
+
+    /// 观察前台焦点控件是否还有文字提交活动（只订阅 TextChanged 事件，不读取文字内容）。
+    pub(super) fn watch_commit_activity(cancel: &dyn Fn() -> bool) -> CommitWatchOutcome {
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            if hr.is_err() && hr != HRESULT(1) {
+                return CommitWatchOutcome::Unavailable;
+            }
+        }
+        let outcome = watch_commit_activity_inner(cancel);
+        unsafe {
+            CoUninitialize();
+        }
+        outcome
+    }
+
+    fn watch_commit_activity_inner(cancel: &dyn Fn() -> bool) -> CommitWatchOutcome {
+        let foreground = unsafe { GetForegroundWindow() };
+        if foreground.0.is_null() {
+            return CommitWatchOutcome::Unavailable;
+        }
+        let mut foreground_pid = 0u32;
+        unsafe { GetWindowThreadProcessId(foreground, Some(&mut foreground_pid)) };
+        if foreground_pid == 0 || foreground_pid == std::process::id() {
+            return CommitWatchOutcome::Unavailable;
+        }
+        let automation: IUIAutomation =
+            match unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
+                Ok(value) => value,
+                Err(_) => return CommitWatchOutcome::Unavailable,
+            };
+        let element = match unsafe { automation.GetFocusedElement() } {
+            Ok(element) => element,
+            Err(_) => return CommitWatchOutcome::Unavailable,
+        };
+        let element_pid = unsafe { element.CurrentProcessId() }.unwrap_or(0) as u32;
+        if element_pid == 0 || element_pid == std::process::id() {
+            return CommitWatchOutcome::Unavailable;
+        }
+        if unsafe { element.CurrentIsPassword() }
+            .map(|value| value.as_bool())
+            .unwrap_or(true)
+        {
+            return CommitWatchOutcome::Unavailable;
+        }
+        let has_text_surface = unsafe { element.GetCurrentPattern(UIA_TextPatternId) }.is_ok()
+            || unsafe { element.GetCurrentPattern(UIA_ValuePatternId) }.is_ok();
+        if !has_text_surface {
+            return CommitWatchOutcome::Unavailable;
+        }
+        let activity = Arc::new(Mutex::new(CommitActivity::default()));
+        let handler: IUIAutomationEventHandler = TextActivityHandler(Arc::clone(&activity)).into();
+        if unsafe {
+            automation.AddAutomationEventHandler(
+                UIA_Text_TextChangedEventId,
+                &element,
+                TreeScope_Element,
+                None,
+                &handler,
+            )
+        }
+        .is_err()
+        {
+            return CommitWatchOutcome::Unavailable;
+        }
+        let started = Instant::now();
+        let outcome = loop {
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                let _ = unsafe { TranslateMessage(&msg) };
+                unsafe { DispatchMessageW(&msg) };
+            }
+            if cancel() {
+                break CommitWatchOutcome::Cancelled;
+            }
+            let (last_ms, events) = {
+                let guard = lock(activity.as_ref());
+                (
+                    guard
+                        .last
+                        .map(|last| last.saturating_duration_since(started).as_millis() as u64),
+                    guard.events,
+                )
+            };
+            let now_ms = started.elapsed().as_millis() as u64;
+            match commit_wait_decision(
+                now_ms,
+                0,
+                last_ms,
+                COMMIT_QUIET_MS,
+                COMMIT_NO_ACTIVITY_TIMEOUT_MS,
+                COMMIT_WATCH_MAX_MS,
+            ) {
+                CommitWaitDecision::Continue => {}
+                CommitWaitDecision::Settled => break CommitWatchOutcome::Settled { events },
+                CommitWaitDecision::NoActivity => break CommitWatchOutcome::NoActivity,
+                CommitWaitDecision::MaxWait => break CommitWatchOutcome::MaxWait { events },
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _ = unsafe {
+            automation.RemoveAutomationEventHandler(UIA_Text_TextChangedEventId, &element, &handler)
+        };
+        outcome
     }
 
     pub(super) fn run_sta<T, F>(task: F) -> Result<T, String>
@@ -974,5 +1186,39 @@ mod tests {
         assert_eq!(SwitchBlockReason::Failed.token(), "switch_failed");
         assert!(switch_block_user_message(SwitchBlockReason::NoTarget).contains("选择"));
         assert!(switch_block_user_message(SwitchBlockReason::Failed).contains("未能确认"));
+    }
+
+    #[test]
+    fn commit_wait_decision_waits_for_text_activity_to_settle() {
+        assert_eq!(
+            commit_wait_decision(1500, 0, None, 900, 12_000, 30_000),
+            CommitWaitDecision::Continue
+        );
+        assert_eq!(
+            commit_wait_decision(12_000, 0, None, 900, 12_000, 30_000),
+            CommitWaitDecision::NoActivity
+        );
+        // 慢速云识别 3.2s 后才开始上屏：稳定窗口从最后一次文字变化起算。
+        assert_eq!(
+            commit_wait_decision(4000, 0, Some(3200), 900, 12_000, 30_000),
+            CommitWaitDecision::Continue
+        );
+        assert_eq!(
+            commit_wait_decision(4100, 0, Some(3200), 900, 12_000, 30_000),
+            CommitWaitDecision::Settled
+        );
+        // 连续流式更新会不断推迟恢复，但总等待有上限。
+        assert_eq!(
+            commit_wait_decision(19_900, 0, Some(19_500), 900, 12_000, 30_000),
+            CommitWaitDecision::Continue
+        );
+        assert_eq!(
+            commit_wait_decision(30_000, 0, Some(29_500), 900, 12_000, 30_000),
+            CommitWaitDecision::MaxWait
+        );
+        assert_eq!(
+            commit_wait_decision(30_800, 0, Some(29_900), 900, 12_000, 30_000),
+            CommitWaitDecision::Settled
+        );
     }
 }

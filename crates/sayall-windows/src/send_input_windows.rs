@@ -1,13 +1,14 @@
 use crate::send_input::{
-    plan_key_down, plan_key_up, send_click_with, send_key_edges_spaced_with, send_key_tap_with,
-    send_wheel_with, KeyChord, KeyCode, MouseClickKind, MoveDirection, PlannedKeyEvent,
-    ScrollDirection, SendInputError, SendInputSnapshot, HOLD_CHORD_EVENT_GAP,
+    needs_language_switch_guard, plan_guarded_key_up, plan_key_down, plan_key_up, send_click_with,
+    send_key_edges_spaced_with, send_key_tap_with, send_wheel_with, KeyChord, KeyCode,
+    MouseClickKind, MoveDirection, PlannedKeyEvent, ScrollDirection, SendInputError,
+    SendInputSnapshot, HOLD_CHORD_EVENT_GAP,
 };
 use crate::PlatformError;
 use std::cell::Cell;
 use std::mem::size_of;
 use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{GetLastError, SetLastError, POINT, WIN32_ERROR};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::HiDpi::{
@@ -352,10 +353,13 @@ impl SendInputRuntime {
         // 补发 UP（2026-12-14：语音快捷键/应用切换器的 UP 丢失同样会让键盘
         // 变组合键）。
         let hold_epoch = crate::modifier_insurance::end_hold();
-        let events =
-            plan_key_up(chord).map_err(|error| PlatformError::SendInput(error.to_string()))?;
-        let result =
-            send_key_edges_spaced_with(&events, HOLD_CHORD_EVENT_GAP, real_send_input_batch);
+        let result = if needs_language_switch_guard(chord) {
+            release_chord_with_language_guard(chord)
+        } else {
+            let events =
+                plan_key_up(chord).map_err(|error| PlatformError::SendInput(error.to_string()))?;
+            send_key_edges_spaced_with(&events, HOLD_CHORD_EVENT_GAP, real_send_input_batch)
+        };
         if let Some(epoch) = hold_epoch {
             crate::modifier_insurance::insure_hold_released_async(chord, epoch, "hold_chord");
         }
@@ -413,6 +417,84 @@ impl SendInputRuntime {
 impl Default for SendInputRuntime {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+const IME_SWITCH_GUARD_KEY: u16 = 0xFC;
+const IME_SWITCH_GUARD_GAP: Duration = Duration::from_millis(20);
+
+fn send_neutral_key_edge(up: bool) -> Result<usize, String> {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(IME_SWITCH_GUARD_KEY),
+                wScan: 0,
+                dwFlags: if up {
+                    KEYBD_EVENT_FLAGS(KEYEVENTF_KEYUP.0)
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } as usize;
+    if sent == 1 {
+        Ok(1)
+    } else {
+        Err("neutral key rejected".to_owned())
+    }
+}
+
+fn release_chord_with_language_guard(chord: &KeyChord) -> Result<usize, SendInputError> {
+    let plan = plan_guarded_key_up(chord)?;
+    let mut first_error: Option<SendInputError> = None;
+    let mut sent = 0usize;
+    if !plan.main_keys.is_empty() {
+        match send_key_edges_spaced_with(
+            &plan.main_keys,
+            HOLD_CHORD_EVENT_GAP,
+            real_send_input_batch,
+        ) {
+            Ok(count) => {
+                sent += count;
+                std::thread::sleep(IME_SWITCH_GUARD_GAP);
+            }
+            Err(error) => first_error = Some(error),
+        }
+    }
+    if first_error.is_none() {
+        let tap = || -> Result<usize, String> {
+            let down = send_neutral_key_edge(false)?;
+            std::thread::sleep(IME_SWITCH_GUARD_GAP);
+            let up = send_neutral_key_edge(true)?;
+            std::thread::sleep(IME_SWITCH_GUARD_GAP);
+            Ok(down + up)
+        };
+        match tap() {
+            Ok(count) => sent += count,
+            Err(error) => first_error = Some(SendInputError::Backend(error)),
+        }
+    }
+    if !plan.modifier_keys.is_empty() {
+        match send_key_edges_spaced_with(
+            &plan.modifier_keys,
+            HOLD_CHORD_EVENT_GAP,
+            real_send_input_batch,
+        ) {
+            Ok(count) => sent += count,
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(sent),
     }
 }
 

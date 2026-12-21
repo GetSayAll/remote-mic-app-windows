@@ -2505,6 +2505,59 @@ pub fn plan_key_up(chord: &KeyChord) -> Result<Vec<PlannedKeyEvent>, SendInputEr
         .collect())
 }
 
+/// 同时包含 Shift 与 Ctrl/Alt 的按住和弦在松键时会被 Windows 的输入法切换
+/// 热键吞掉：实际语音工具还没提交文字，当前输入法就被切走了。松主键后、
+/// 松修饰键前需插入一次中性键点击打断该热键序列。
+pub fn needs_language_switch_guard(chord: &KeyChord) -> bool {
+    let has_shift = chord.keys.iter().any(|key| {
+        matches!(
+            key,
+            KeyCode::Shift | KeyCode::LeftShift | KeyCode::RightShift
+        )
+    });
+    let has_ctrl_or_alt = chord.keys.iter().any(|key| {
+        matches!(
+            key,
+            KeyCode::Control
+                | KeyCode::LeftControl
+                | KeyCode::RightControl
+                | KeyCode::Alt
+                | KeyCode::LeftAlt
+                | KeyCode::RightAlt
+        )
+    });
+    has_shift && has_ctrl_or_alt
+}
+
+/// 带输入法切换守卫的按住释放顺序：先放普通键，保留修饰键给调用方插入
+/// 中性点击，最后才放修饰键。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardedKeyUpPlan {
+    pub main_keys: Vec<PlannedKeyEvent>,
+    pub modifier_keys: Vec<PlannedKeyEvent>,
+}
+
+pub fn plan_guarded_key_up(chord: &KeyChord) -> Result<GuardedKeyUpPlan, SendInputError> {
+    let chord = chord.clone().validated()?;
+    let mut main_keys = Vec::new();
+    let mut modifier_keys = Vec::new();
+    for key in chord.keys.into_iter().rev() {
+        let event = PlannedKeyEvent {
+            key,
+            is_key_up: true,
+        };
+        if key.is_modifier() {
+            modifier_keys.push(event);
+        } else {
+            main_keys.push(event);
+        }
+    }
+    Ok(GuardedKeyUpPlan {
+        main_keys,
+        modifier_keys,
+    })
+}
+
 pub fn plan_key_tap(chord: &KeyChord) -> Result<Vec<PlannedKeyEvent>, SendInputError> {
     let mut events = plan_key_down(chord)?;
     events.extend(plan_key_up(chord)?);
@@ -5214,5 +5267,56 @@ mod tests {
         assert_eq!(repaired.applications.len(), 1);
         assert_eq!(repaired.applications[0].name, "Good");
         repaired.normalized().unwrap();
+    }
+
+    #[test]
+    fn language_switch_guard_targets_shift_with_ctrl_or_alt() {
+        assert!(needs_language_switch_guard(&chord(&[
+            KeyCode::LeftShift,
+            KeyCode::LeftControl,
+            KeyCode::K
+        ])));
+        assert!(needs_language_switch_guard(&chord(&[
+            KeyCode::RightShift,
+            KeyCode::LeftAlt,
+            KeyCode::E
+        ])));
+        assert!(!needs_language_switch_guard(&chord(&[
+            KeyCode::LeftControl,
+            KeyCode::LeftWindows
+        ])));
+        assert!(!needs_language_switch_guard(&chord(&[
+            KeyCode::LeftControl,
+            KeyCode::LeftAlt,
+            KeyCode::K
+        ])));
+        assert!(!needs_language_switch_guard(&chord(&[KeyCode::RightAlt])));
+    }
+
+    #[test]
+    fn guarded_key_up_releases_main_key_before_modifiers() {
+        let plan = plan_guarded_key_up(&chord(&[
+            KeyCode::LeftShift,
+            KeyCode::LeftControl,
+            KeyCode::K,
+        ]))
+        .expect("guard plan");
+        assert_eq!(plan.main_keys.len(), 1);
+        assert_eq!(plan.main_keys[0].key, KeyCode::K);
+        assert!(plan.main_keys[0].is_key_up);
+        assert_eq!(
+            plan.modifier_keys
+                .iter()
+                .map(|event| event.key)
+                .collect::<Vec<_>>(),
+            vec![KeyCode::LeftControl, KeyCode::LeftShift]
+        );
+        assert!(plan.modifier_keys.iter().all(|event| event.is_key_up));
+
+        let modifier_only =
+            plan_guarded_key_up(&chord(&[KeyCode::LeftControl, KeyCode::LeftShift]))
+                .expect("modifier-only guard plan");
+        assert!(modifier_only.main_keys.is_empty());
+        assert_eq!(modifier_only.modifier_keys.len(), 2);
     }
 }
