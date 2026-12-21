@@ -13,17 +13,17 @@
 - 证据：
   - 应用日志（2026-12-21 03:37）：自动切换先 `begin outcome=switched` 切到目标输入法，会话结束约 1.5 秒后 `restore outcome=restored` 切回原输入法；随后目标输入法在约 3.1 秒后才开始流式写文字，只写入 1 个字符后焦点变为 Pane，页面出现「已复制 · 粘贴即可使用」提示。下一次 `begin outcome=already_active`（未武装恢复）的会话在松键约 3.7 秒后正常连续上屏 14 个字符。
   - 应用日志（2026-12-21 03:41–03:45）：自定义组合键为 `LeftShift+LeftControl+K` 的多轮会话中，`begin outcome=switched` 后约 1.5 秒的恢复检查均报 `skipped reason=user_changed`；此时用户未手动切换，当前输入法已被系统切走。
-  - 本机探针（2026-12-21）：先切换到目标输入法，再注入 `Ctrl+Shift+K`；按住期间输入法保持目标，松开后约 300ms 内系统切到另一个输入法。单独注入 `Ctrl+Shift` 同样触发切换；把 `Ctrl+Shift` 的松开顺序改成其他顺序或在主键松开后、修饰键松开前注入一次中性键（`VK_NONAME` / `F24` / `Pause`）后，输入法保持目标输入法不变。
+  - 本机探针（2026-12-21）：先切换到目标输入法，再注入 `Ctrl+Shift+K`；按住期间输入法保持目标，松开后约 300ms 内系统切到另一个输入法。单独注入 `Ctrl+Shift` 同样触发切换；把 `Ctrl+Shift` 的松开顺序改成先释放普通键、保留修饰键再释放修饰键后，输入法保持目标输入法不变。
 - 根因：
-  1. 自定义语音键同时包含 Shift 与 Ctrl/Alt，松键序列被 Windows 当作输入法切换热键（`Ctrl+Shift` / `Alt+Shift`）处理，在语音工具提交文字前就把当前输入法切走。
+  1. 自定义语音键同时包含 Shift 与 Ctrl/Alt，SERVICE 虚拟键盘在松键时用**单个 HID 报告同时清空主键与修饰键**，被 Windows 当作输入法切换热键（`Ctrl+Shift` / `Alt+Shift`），在语音工具提交文字前就把当前输入法切走。
   2. 自动切换恢复使用固定 1500ms 提交窗口，而云识别/流式输入法常在松键后数秒才提交文字，提前恢复会切走目标输入法导致提交失败并回退剪贴板。
 - 修复：
-  - `crates/sayall-windows/src/send_input.rs`、`send_input_windows.rs`：按住释放与映射点按路径都识别 Shift+Ctrl/Alt 组合，先释放普通键，保留修饰键插入一次 `VK_NONAME` 中性键点击，再释放修饰键；新增规划函数与单测。
-  - SERVICE 虚拟键盘按住：服务侧 HID 中性键（`Pause`/`F12`）在实机未能阻止系统切换，释放后 TSF 回切又打断了目标输入法的提交；改为客户端在**虚拟键盘仍按住修饰键时**先用 SendInput 注入不可见 `VK_NONAME` 中性键（本机探针确认可阻止 `Ctrl+Shift` 切换），再让服务清空按键。`tools/phone-hid-broker/ActionInjection.cs` 与测试保持原释放协议。
+  - `crates/sayall-windows/src/send_input.rs`、`send_input_windows.rs`：SendInput 按住释放与映射点按路径识别 Shift+Ctrl/Alt 组合，先释放普通键，保留修饰键插入一次 `VK_NONAME` 中性键点击，再释放修饰键；新增规划函数与单测。
+  - SERVICE 虚拟键盘按住/点按：`tools/phone-hid-broker/ActionInjection.cs` 对含 `Shift + Ctrl/Alt` 且有普通键的释放，先单独提交一次“仅修饰键、无普通键”的报告，让普通键先抬起且修饰键仍按住，间隔 20ms 后再清空报告释放修饰键；与物理键盘先松普通键再松修饰键一致。异常/锁屏释放路径保持直接清空；不再做释放后 TSF 回切，也不在客户端清空前预注入中性键。
   - `crates/sayall-windows/src/ime_switch.rs`：恢复原输入法不再依赖固定 1.5 秒窗口；通过 UIA `TextChanged` 事件观察前台焦点控件（只订阅事件、不读取文字内容），最后一次文字变化稳定 900ms 后恢复；无提交活动 12 秒、总等待 30 秒为上限；UIA 观察器不可用时退回 1.5 秒兜底窗口；新会话/设置变更/立即中止会取消旧观察。测试框场景（无线麦自身 WebView2 前台）同样观察焦点输入框，避免测试框内慢速云识别被 1.5 秒兜底提前切走。
 - 验证：
-  - 探针实验（本机，passed）：`Ctrl+Shift` 松键触发输入法切换；`VK_NONAME` / `F24` / `Pause` 中性键可阻止切换。
-  - `cargo test -p sayall-windows --lib language_switch_guard`、`guarded_key_up`、`commit_wait_decision`：passed。
-  - `dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 点按/按住中性键守卫）：passed。
+  - 探针实验（本机，passed）：`Ctrl+Shift` 松键触发输入法切换；先释放普通键、保留修饰键再释放修饰键后保持目标输入法不变。
+  - `cargo test -p sayall-windows --lib language_switch_guard`、`guarded_key_up`、`guarded_tap`、`commit_wait_decision`：passed。
+  - `dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 点按/按住先松普通键守卫）：passed。
   - RC001/RC003 真机、真实第三方云输入法慢速提交、连续会话与跨应用恢复：deferred（需重新出包后现场验收）。
 - 隐私检查：未记录输入法私有配置、输入法显示名、用户文字、设备地址或个人路径；文档与测试代码使用中性名称。

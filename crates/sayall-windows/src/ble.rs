@@ -349,21 +349,9 @@ fn release_virtual_hid_hold_async(held: &mut Option<VoiceVirtualHold>, source: &
         }
         VirtualHoldUnstick::Alt { .. } => None,
     };
-    let needs_ime_switch_guard = matches!(
-        &unstick,
-        VirtualHoldUnstick::Chord { chord, .. }
-            if crate::send_input::needs_language_switch_guard(chord)
-    );
     let _ = thread::Builder::new()
         .name("voice-virtual-hold-release".into())
         .spawn(move || {
-            // 修饰键仍由虚拟键盘按住时，先用客户端 SendInput 注入一次不可见中性键，
-            // 打断 Windows 把 Ctrl/Alt+Shift 松键当作切换输入法的序列；随后再清空虚拟键盘。
-            if needs_ime_switch_guard {
-                if let Err(error) = crate::send_input_windows::send_neutral_language_guard_tap() {
-                    gatt_note(format!("ime_switch_guard result=err reason={error}"));
-                }
-            }
             match hold.release() {
                 Ok(()) => gatt_note(format!(
                     "chord_release result=ok source={label} reason={source}"

@@ -457,7 +457,7 @@ fn send_neutral_key_edge(up: bool) -> Result<usize, String> {
     }
 }
 
-pub(crate) fn send_neutral_language_guard_tap() -> Result<usize, String> {
+fn send_neutral_language_guard_tap() -> Result<usize, String> {
     let down = send_neutral_key_edge(false)?;
     std::thread::sleep(IME_SWITCH_GUARD_GAP);
     let up = send_neutral_key_edge(true)?;

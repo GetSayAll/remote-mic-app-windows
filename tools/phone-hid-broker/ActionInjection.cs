@@ -37,6 +37,7 @@ internal static class ActionInjection
     public const int MaxUsages = 6;
     public const byte MaxHoldMs = 200;
     public const byte MinHoldMs = 10;
+    public const int ImeSwitchGuardGapMs = 20;
 
     /// <summary>一条注入请求：HID 修饰位 + 按住时长 + Keyboard/Keypad usage 列表。</summary>
     public sealed record TapRequest(byte Modifiers, byte HoldMs, byte[] Usages);
@@ -209,7 +210,7 @@ internal static class ActionInjection
                     try { await Task.Delay(request.HoldMs, stopping); }
                     finally
                     {
-                        submit(request, true);
+                        ReleaseWithImeSwitchGuard(submit, request);
                         released = true;
                     }
                     await TryAckAsync(stream, AckOk, stopping);
@@ -312,7 +313,14 @@ internal static class ActionInjection
                         log($"inject=protocol-violation kind=0x{next:X2}");
                         return "protocol";
                     }
-                    submit(request, true);
+                    if (abnormalRelease)
+                    {
+                        submit(request, true);
+                    }
+                    else
+                    {
+                        ReleaseWithImeSwitchGuard(submit, request);
+                    }
                     released = true;
                     slot.Release();
                     if (!abnormalRelease)
@@ -334,7 +342,7 @@ internal static class ActionInjection
                 {
                     if (!released)
                     {
-                        try { submit(request, true); } catch (Exception) { }
+                        try { ReleaseWithImeSwitchGuard(submit, request); } catch (Exception) { }
                         slot.Release();
                     }
                 }
@@ -353,6 +361,36 @@ internal static class ActionInjection
             return "protocol";
         }
         return "upstream";
+    }
+
+    /// <summary>Shift + Ctrl/Alt 松开会被 Windows 当成输入法切换热键（如 Ctrl+Shift）。</summary>
+    public static bool NeedsImeSwitchGuard(byte modifiers)
+    {
+        var shift = (modifiers & 0x22) != 0;
+        var ctrlOrAlt = (modifiers & 0x55) != 0;
+        return shift && ctrlOrAlt;
+    }
+
+    /// <summary>
+    /// 先单独提交一次去掉普通键、保留修饰键的报告，再清空报告释放修饰键；
+    /// 等价于物理键盘先松普通键再松修饰键，避免系统把同时清空当成
+    /// Ctrl+Shift / Alt+Shift 输入法切换热键。守卫失败也必须继续最终释放。
+    /// </summary>
+    static void ReleaseWithImeSwitchGuard(Action<TapRequest, bool> submit, TapRequest request)
+    {
+        if (NeedsImeSwitchGuard(request.Modifiers) && request.Usages.Length > 0)
+        {
+            try
+            {
+                submit(new TapRequest(request.Modifiers, 0, Array.Empty<byte>()), false);
+                Thread.Sleep(ImeSwitchGuardGapMs);
+            }
+            catch (Exception)
+            {
+                // 守卫只负责规避输入法切换，失败也必须继续最终释放。
+            }
+        }
+        submit(request, true);
     }
 
     static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, CancellationToken stopping)
