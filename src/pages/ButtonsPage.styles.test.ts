@@ -33,11 +33,11 @@ describe("按键页结构与样式同步", () => {
     expect(styles).toContain("-webkit-line-clamp: 2");
   });
 
-  it("灰色动作格高度在 -2px 基础上再 -1px，外层卡片保持 82px", () => {
+  it("灰色动作格高度在 -2px 基础上再 -2px，外层卡片保持 82px", () => {
     const cellsRules = styles.match(/(?:^|\n)\.mapping-cells\s*\{[^}]*\}/g) ?? [];
     expect(cellsRules.length).toBeGreaterThan(0);
     for (const rule of cellsRules) {
-      expect(rule).toContain("margin: 1px 0 2px");
+      expect(rule).toContain("margin: 1px 0 3px");
     }
     const cardRules = styles.match(/(?:^|\n)\.mapping-card\s*\{[^}]*\}/g) ?? [];
     expect(cardRules.length).toBeGreaterThan(0);
@@ -51,13 +51,14 @@ describe("按键页结构与样式同步", () => {
     expect(rule).toContain("padding-bottom: 10px");
   });
 
-  it("键位方案胶囊行单行横向滚动、不显示滚动条，并挂载滚轮横向滚动", () => {
+  it("键位方案胶囊行单行横向滚动、不显示滚动条，并通过整块作用域区接收滚轮", () => {
     const rule = styles.match(/(?:^|\n)\.scope-chips\s*\{[^}]*\}/)?.[0] ?? "";
     expect(rule).toContain("flex-wrap: nowrap");
     expect(rule).toContain("overflow-x: auto");
     expect(rule).toContain("overflow-y: hidden");
     expect(rule).toContain("scrollbar-width: none");
     expect(rule).not.toContain("max-height");
+    expect(pageSource).toContain('class="profile-scope-block"');
     expect(pageSource).toContain('@wheel="handleScopeChipsWheel"');
   });
 

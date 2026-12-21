@@ -1,5 +1,13 @@
 # TODO
 
+## 按键页滚轮区域扩大/局部胶囊自动滚入 + 灰色动作格再 -1px（2026-12-21）
+
+- [x] 键位方案区域 `.profile-scope-block` 包住胶囊行与下方提示文字，`@wheel="handleScopeChipsWheel"` 移到整块：鼠标悬停在提示文字或胶囊行上均可把普通滚轮转为胶囊行横向滚动（无溢出时放行）。
+- [x] 点击只露出一部分的键位方案胶囊时，`revealScopeChip` 按胶囊与 `.scope-chips` 的可见边界调整 `scrollLeft`，把该胶囊滚入完全可视区。
+- [x] 灰色动作格高度再 -1px（压缩中间灰色块）：两处 `.mapping-cells` 的 `margin` 由 `1px 0 2px` 改为 `1px 0 3px`，动作格 46.5→45.5px，外层卡片保持 82px。
+- [x] 自动化 `passed`：`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts` 定向 97 passed（新增提示区滚轮、局部胶囊点击滚入断言）；全量 `pnpm test` 908 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x）：动作格 45.5px/卡片 82px；提示文字区滚轮使 `scrollLeft` 0→100 且页面不滚动；点击被裁切的「钉钉」胶囊后 `scrollLeft` 0→11.5、胶囊完全可见并选中。
+- [ ] `deferred`：本地安装包与真机目视复核。
+
 ## 按键页键位方案提示间距 +2px（2026-12-21）
 
 - [x] `.profile-scope-hint` 增加 2px 上外边距（`margin: 2px 0 0`）：键位方案胶囊行与下方「键位方案只覆盖这些按键…」提示文字的间距 2→4px（顶部固定区高度随之 +2px）。

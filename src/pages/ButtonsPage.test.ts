@@ -885,6 +885,86 @@ describe("buttons mapping page", () => {
     wrapper.unmount();
   });
 
+  it("键位方案提示文字区域悬停滚轮同样横向滚动胶囊行", async () => {
+    profileMock.state.value = {
+      ...emptyProfileState(),
+      available: true,
+      access: "allowed",
+      selectedProfileId: "p-chrome",
+      editing: true,
+      profiles: [{ id: "p-chrome", name: "Chrome" }],
+    };
+    const wrapper = await mountPage();
+    await flushPromises();
+    const hint = wrapper.find(".profile-scope-hint");
+    expect(hint.exists()).toBe(true);
+    const chipsEl = wrapper.find(".scope-chips").element as HTMLElement;
+    Object.defineProperty(chipsEl, "clientWidth", { configurable: true, value: 200 });
+    Object.defineProperty(chipsEl, "scrollWidth", { configurable: true, value: 600 });
+    let scrollLeft = 0;
+    Object.defineProperty(chipsEl, "scrollLeft", {
+      configurable: true,
+      get: () => scrollLeft,
+      set: (value: number) => {
+        scrollLeft = value;
+      },
+    });
+
+    const wheel = new WheelEvent("wheel", { deltaY: 60, bubbles: true, cancelable: true });
+    hint.element.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(scrollLeft).toBe(60);
+    wrapper.unmount();
+  });
+
+  it("点击只露出一部分的键位方案胶囊会把它滚入完全可视区", async () => {
+    profileMock.state.value = {
+      ...emptyProfileState(),
+      available: true,
+      access: "allowed",
+      profiles: [
+        { id: "p-one", name: "方案一" },
+        { id: "p-two", name: "方案二" },
+      ],
+    };
+    const wrapper = await mountPage();
+    await flushPromises();
+    const chipsEl = wrapper.find(".scope-chips").element as HTMLElement;
+    const chipButtons = wrapper.findAll(".scope-chip");
+    expect(chipButtons).toHaveLength(3);
+    let scrollLeft = 0;
+    Object.defineProperty(chipsEl, "scrollLeft", {
+      configurable: true,
+      get: () => scrollLeft,
+      set: (value: number) => {
+        scrollLeft = value;
+      },
+    });
+    const rect = (left: number, right: number) =>
+      ({
+        left,
+        right,
+        top: 0,
+        bottom: 24,
+        width: right - left,
+        height: 24,
+        x: left,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    chipsEl.getBoundingClientRect = () => rect(0, 200);
+    // 方案一完整可见；方案二只露出左半（180..260，容器右边界 200）。
+    chipButtons[1].element.getBoundingClientRect = () => rect(60, 180);
+    chipButtons[2].element.getBoundingClientRect = () => rect(180, 260);
+
+    await chipButtons[1].trigger("click");
+    expect(scrollLeft).toBe(0);
+
+    await chipButtons[2].trigger("click");
+    expect(scrollLeft).toBe(60);
+    wrapper.unmount();
+  });
+
   it("does not register listeners or polling after unmounting during initial load", async () => {
     let resolveMappings!: (value: Awaited<ReturnType<typeof getButtonMappings>>) => void;
     const pendingMappings = new Promise<Awaited<ReturnType<typeof getButtonMappings>>>(

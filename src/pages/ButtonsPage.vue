@@ -265,13 +265,29 @@ function profileScopeSupports(button: RemoteButton): boolean {
   return !profileScopeSelected.value || !profileScope || profileScope.supportsButton(button);
 }
 
-function selectProfileScope(profileId: string | null): void {
+function selectProfileScope(profileId: string | null, event?: MouseEvent): void {
   profileScope?.select(profileId);
+  const target = event?.currentTarget as HTMLElement | null;
+  if (target) revealScopeChip(target);
 }
 
-/** 方案胶囊行只展示一行：悬停时把普通鼠标滚轮的竖直滚动转成横向滚动。 */
+/** 点击只露出一部分的方案胶囊时，把它水平滚入胶囊行的完全可视区。 */
+function revealScopeChip(chip: HTMLElement): void {
+  const container = chip.closest(".scope-chips") as HTMLElement | null;
+  if (!container) return;
+  const chipRect = chip.getBoundingClientRect();
+  const boxRect = container.getBoundingClientRect();
+  if (chipRect.left < boxRect.left) {
+    container.scrollLeft -= boxRect.left - chipRect.left;
+  } else if (chipRect.right > boxRect.right) {
+    container.scrollLeft += chipRect.right - boxRect.right;
+  }
+}
+
+/** 键位方案区域（胶囊行 + 提示文字）：悬停时把普通鼠标滚轮的竖直滚动转成胶囊行横向滚动。 */
 function handleScopeChipsWheel(event: WheelEvent): void {
-  const el = event.currentTarget as HTMLElement | null;
+  const root = event.currentTarget as HTMLElement | null;
+  const el = root?.querySelector<HTMLElement>(".scope-chips") ?? null;
   if (!el || el.scrollWidth <= el.clientWidth) return;
   const delta =
     Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
@@ -2782,14 +2798,16 @@ onUnmounted(() => {
 
     <div
       v-if="profileScopeAvailable"
-      class="profile-scope-bar"
+      class="profile-scope-block"
+      @wheel="handleScopeChipsWheel"
     >
-      <div class="scope-chips" @wheel="handleScopeChipsWheel">
+    <div class="profile-scope-bar">
+      <div class="scope-chips">
         <button
           type="button"
           class="scope-chip"
           :class="{ selected: profileScopeSelected === null }"
-          @click="selectProfileScope(null)"
+          @click="selectProfileScope(null, $event)"
         >
           <span class="scope-chip__label">{{ t("默认") }}</span>
         </button>
@@ -2800,7 +2818,7 @@ onUnmounted(() => {
           class="scope-chip"
           :class="{ selected: profileScopeSelected === profile.id }"
           :title="profile.name"
-          @click="selectProfileScope(profile.id)"
+          @click="selectProfileScope(profile.id, $event)"
         >
           <span class="scope-chip__label">{{ profile.name }}</span>
         </button>
@@ -2833,11 +2851,12 @@ onUnmounted(() => {
       </button>
     </div>
     <p
-      v-if="profileScopeAvailable && profileScopeSelected !== null"
+      v-if="profileScopeSelected !== null"
       class="profile-scope-hint"
     >
       {{ t("键位方案只覆盖这些按键：电源键、方向键、确定键、返回键、主页键、音量 +、音量 −；其他按键仍按基础映射执行。") }}
     </p>
+    </div>
     </div>
 
     <div class="mapping-scroll-area">
