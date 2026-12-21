@@ -894,21 +894,28 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
     if header.dwType == RIM_TYPEMOUSE.0 {
         return Ok(());
     }
-    let device_path = get_device_name(header.hDevice)?;
-    let normalized = normalize_device_path(&device_path);
     let body = &bytes[header_size as usize..];
+    let device_path = get_device_name(header.hDevice);
 
     // 录入期：物理键盘边沿从 Raw Input 设备级链路直接投递（注入副本 hDevice 为空，
     // 上面已过滤；遥控器自身设备路径排除）。输入法快捷键或 Alt+Shift 语言切换
-    // 吞掉完成键、把钩子链截断时，这里仍能拿到完整物理组合。
+    // 吞掉完成键、把钩子链截断时，这里仍能拿到完整物理组合。路径查询失败时为
+    // 了录入可用性按普通键盘处理（后续遥控器归因仍要求路径可用）。
     if header.dwType == RIM_TYPEKEYBOARD.0
         && key_gate::shortcut_capture_active()
-        && !crate::raw_input::device_path_matches_xiaomi_remote(&normalized)
         && body.len() >= size_of::<RAWKEYBOARD>()
     {
-        let keyboard = unsafe { body.as_ptr().cast::<RAWKEYBOARD>().read_unaligned() };
-        key_gate::deliver_raw_capture_key(keyboard.Flags, keyboard.VKey, keyboard.MakeCode);
+        let normalized = device_path
+            .as_deref()
+            .map(normalize_device_path)
+            .unwrap_or_default();
+        if !crate::raw_input::device_path_matches_xiaomi_remote(&normalized) {
+            let keyboard = unsafe { body.as_ptr().cast::<RAWKEYBOARD>().read_unaligned() };
+            key_gate::deliver_raw_capture_key(keyboard.Flags, keyboard.VKey, keyboard.MakeCode);
+        }
     }
+    let device_path = device_path?;
+    let normalized = normalize_device_path(&device_path);
 
     THREAD_CONTEXT.with(|slot| {
         let mut borrowed = slot.borrow_mut();
