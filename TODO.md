@@ -1,5 +1,11 @@
 # TODO
 
+## 按键页外层按键卡 80px、动作格间距 2px（2026-12-21）
+
+- [x] 两处 `.mapping-card` 高度 81→80px（`ButtonsPage.vue` 的 `CARD_HEIGHT` 同步 80px，卡片中心保持对齐连线）；两处 `.mapping-cells` 的 `gap` 3→2px（下外边距保持 3px），动作格高度随卡片 44.5→43.5px。
+- [x] 自动化 `passed`：全量 `pnpm test` 913 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x）实测卡片 80px、动作格 43.5px、间距 2px；真实鼠标普通点击、拖动 120px、拖动后再点击另一胶囊均正常。
+- [ ] `deferred`：本地安装包与真机复验。
+
 ## 按键页胶囊行拖动后无法点击选中的修复（2026-12-21）
 
 - [x] 根因：`pointerdown` 即调用 `setPointerCapture` 把后续 click 事件目标重定向到 `.scope-chips` 容器，胶囊按钮收不到 click 而选不中。改为越过 4px 拖动阈值确认拖动后才 `setPointerCapture`（未拖动不捕获、不释放），拖动结束后仍拦截补发 click；拖动中 `releasePointerCapture` 仅在拖动后调用。

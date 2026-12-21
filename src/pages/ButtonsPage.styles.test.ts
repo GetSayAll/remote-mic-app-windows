@@ -29,21 +29,21 @@ describe("按键页结构与样式同步", () => {
   });
 
   it("按键卡与动作格不再使用旧的固定高度/单行省略规则", () => {
-    expect(styles).toContain("height: 81px");
+    expect(styles).toContain("height: 80px");
     expect(styles).toContain("-webkit-line-clamp: 2");
   });
 
-  it("外层按键卡随动作格同步 82→81px，动作格高度再 -1px、间距 -1px", () => {
+  it("外层按键卡 80px，动作格间距 2px", () => {
     const cellsRules = styles.match(/(?:^|\n)\.mapping-cells\s*\{[^}]*\}/g) ?? [];
     expect(cellsRules.length).toBeGreaterThan(0);
     for (const rule of cellsRules) {
       expect(rule).toContain("margin: 1px 0 3px");
-      expect(rule).toContain("gap: 3px");
+      expect(rule).toContain("gap: 2px");
     }
     const cardRules = styles.match(/(?:^|\n)\.mapping-card\s*\{[^}]*\}/g) ?? [];
     expect(cardRules.length).toBeGreaterThan(0);
     for (const rule of cardRules) {
-      expect(rule).toContain("height: 81px");
+      expect(rule).toContain("height: 80px");
     }
   });
 
