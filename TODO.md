@@ -1,5 +1,12 @@
 # TODO
 
+## Ctrl+Shift+K 仅首次上屏 + Alt+Shift+K 录入丢失主键（2026-12-21）
+
+- [x] 语音快捷键松键守卫的中性键由 F8 改为 F24（usage `0x73`，虚拟键盘描述符 Usage/Logical Maximum `0x65→0x73`，间隔 80ms），避免中性键与输入法/应用功能键冲突；已安装服务经组合动作高完整性前台路径验证 `delivery=via_service`、`inject=ok mods=0x03`，前后输入法保持目标不变。
+- [x] 录入丢主键根因：输入法全局快捷键钩子晚于门控钩子安装、先收到并吞掉主键；切非 IME 布局对“快捷键全局生效”输入法无效，且本机探针确认被 LL 钩子吞掉的键在 Raw Input 与 `GetAsyncKeyState` 中也不可见。修复：`start_shortcut_capture` 请求 `key-host` 执行 `BUMP_GATE`，在保持旧钩子可用的前提下重装门控钩子到较新链位置，先于输入法收到并成对吞下完整组合。
+- [x] 安装版 `38395790` 本机复现验证（passed）：聚焦输入框 + 输入法激活下用 HID 物理键盘序列录入 `Ctrl+Shift+K`；修复前日志仅收到 `LeftControl/LeftShift`，修复后完整收到 `LeftControl/LeftShift/K`（`source=real`）。`cargo test -p sayall-windows --lib key_host` 12 passed，`ProtocolTests` passed。
+- [ ] `deferred`：真实物理键盘 + 真实输入法 `Alt+Shift+K` 录入现场、连续多次语音上屏与 RC001/RC003 真机复验。
+
 ## Vokie / Typeless 快捷键切换工具后回落右 Alt（2026-12-21）
 
 - [x] 根因：切换输入工具会统一改写当前生效「按住说话快捷键」，但只有「语音输入工具」有后端记忆（`other-voice-hotkey.json`）；Vokie / Typeless 每次进入都按 `VOICE_TOOL_CHORDS` 回落默认右 Alt。
@@ -10,8 +17,8 @@
 ## 微信目标输入法仍异常：SERVICE 虚拟 HID 的 Ctrl+Shift 松键守卫（2026-12-21）
 
 - [x] 根因复现（本机中等完整性探针 + 虚拟 HID/TSF）：目标输入法激活时，`Ctrl+Shift+K` 会被输入法自身快捷键消费，Windows 只看到 `Ctrl+Shift` 松键而切到另一输入法；无中性键的单次清空、先松主键再松修饰键、长按 0.5–2 秒都会切换，而同结构 `Ctrl+Shift+L` 不切换；在主键松开前后插入中性键（F8/F9/F12）可阻止切换。
-- [x] 最终修复：服务端 `ActionInjection.ReleaseWithImeSwitchGuard` 对 Shift + Ctrl/Alt 释放先提交仅修饰键报告，再用按住的修饰键点一次 F8 中性键（usage `0x41`，间隔 80ms），最后清空报告；点按/按住共用；移除客户端在虚拟键盘清空前的预注入。SendInput 按住/点按路径保留原有 `VK_NONAME` 中性键守卫。
-- [x] 自动化 `passed`：`dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 点按/按住 F8 守卫）、已安装服务 2.0.0 `18196554` 高完整性前台组合动作测试连续 2 次 `delivery=via_service` / 服务 `inject=ok mods=0x03`，TSF 读回前后均保持目标输入法；修复前同路径会切换。
+- [x] 最终修复：服务端 `ActionInjection.ReleaseWithImeSwitchGuard` 对 Shift + Ctrl/Alt 释放先提交仅修饰键报告，再用按住的修饰键点一次 F24 中性键（usage `0x73`，间隔 80ms），最后清空报告；点按/按住共用；移除客户端在虚拟键盘清空前的预注入。SendInput 按住/点按路径保留原有 `VK_NONAME` 中性键守卫。
+- [x] 自动化 `passed`：`dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 点按/按住 F24 守卫）、已安装服务 2.0.0 高完整性前台组合动作测试 `delivery=via_service` / 服务 `inject=ok mods=0x03`，TSF 读回前后均保持目标输入法；修复前同路径会切换。
 - [ ] `deferred`：完整语音长按云识别/写回/恢复现场与 RC001/RC003 真机。
 
 ## 语音输入页第八轮反馈：居中快捷键弹窗、第四步删减与测试框恢复（2026-12-21）
