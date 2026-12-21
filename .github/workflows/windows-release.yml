@@ -4,8 +4,11 @@ name: Windows Release
 # 1. push 形如 v0.2.0 的 tag 触发；
 # 2. 用仓库 Secret TAURI_SIGNING_PRIVATE_KEY 构建 minisign 签名的 NSIS 安装器
 #    （缺 Secret 直接失败——禁止用一次性密钥发布正式更新包）；
-# 3. 生成 latest.json（updater 静态清单）并把资产重命名为纯 ASCII 文件名；
-# 4. 创建 DRAFT Release 并挂载资产——人工核对后点 Publish 才对全量用户生效
+# 3. 官方完整包不在这里编译私有源码：从私有仓该版本的 Release 资产下载预编译
+#    应用二进制（SHA-256 pin 在 config/windows-private-dependency.json），校验
+#    后由本流程打包成安装器并签名；公开源码单独构建时仍走公开兼容层；
+# 4. 生成 latest.json（updater 静态清单）并把资产重命名为纯 ASCII 文件名；
+# 5. 创建 DRAFT Release 并挂载资产——人工核对后点 Publish 才对全量用户生效
 #    （releases/latest/download/latest.json 只统计已发布的稳定 Release）。
 on:
   push:
@@ -19,6 +22,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The pinned private artifact records the public host commit; the
+          # verifier diffs that commit against HEAD, so the history must exist.
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         with:
@@ -59,28 +66,32 @@ jobs:
       - name: Stage phone voice service payload (release)
         run: node scripts/stage-phone-service.cjs
 
-      - name: Build signed NSIS installer
-        run: pnpm tauri build --bundles nsis
+      - name: Prepare pinned private Windows application artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.SAYALL_PRIVATE_RELEASE_READ_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+            throw "缺少 SAYALL_PRIVATE_RELEASE_READ_TOKEN 仓库 Secret：官方公开包必须校验并消费私有仓 Release 里的预编译应用二进制"
+          }
+          ./scripts/prepare-private-windows-artifact.ps1 -Tag $env:GITHUB_REF_NAME
+
+      - name: Build signed NSIS installer from verified artifact
+        run: pnpm tauri bundle --bundles nsis --ci --no-binary-patching --config target/private-windows-bundle-overrides.json
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          # 密码变量缺失时 tauri build 会交互式等待输入（无 TTY 的 CI 上挂死，
+          # 密码变量缺失时 tauri 会交互式等待输入（无 TTY 的 CI 上挂死，
           # 2026-09-06 本机矩阵实验实证）；正式密钥为无密码密钥，Secret 未配置时
           # 此处求值为空字符串，实测空字符串 + 无密码密钥可免交互完成签名。
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-
-      # 防回归（2026-10-03 本机实证）：补丁 build.frontendDist 误用 Windows 绝对路径时，
-      # tauri 会把它当单字母 scheme 的 URL，前端资源不嵌入、界面变成目录列表。
-      - name: Verify frontend assets are embedded in the executable
-        shell: pwsh
-        run: ./scripts/verify-frontend-embedded.ps1
 
       - name: Generate updater manifest and stage release assets
         shell: pwsh
         run: ./scripts/generate-updater-manifest.ps1 -Tag $env:GITHUB_REF_NAME
 
-      - name: Verify public repository boundary
+      - name: Verify official public release boundary
         shell: pwsh
-        run: ./scripts/verify-public-boundary.ps1
+        run: ./scripts/verify-public-release-boundary.ps1
 
       - name: Show staged assets before release (delete-free verification)
         shell: pwsh

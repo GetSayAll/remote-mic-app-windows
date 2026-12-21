@@ -99,6 +99,32 @@
   `package_info().version` 与 config 一致（删掉 config 的 `version` 会同时丢掉 exe 的
   版本资源并让测试失败）；`generate-updater-manifest.ps1` 继续强制 Tag 与 config 版本一致。
 
+## 官方完整包（私有组件二进制依赖）
+
+公开仓可以单独从公开源码构建 `public-only` 版本（CI / 贡献者，无需任何私有权限）。
+带私有组件的官方完整包不在公开仓编译私有源码：由公开仓 Release workflow 读取
+`config/windows-private-dependency.json`（私有仓、私有 tag `windows-app-<version>`、
+版本、`hostCommit`、资产名、ZIP SHA-256）：
+
+1. 用 `SAYALL_PRIVATE_RELEASE_READ_TOKEN`（只读、仅私有平台仓）下载私有 Release
+   资产 `SayAll-Windows-private-<version>.zip`；
+2. `scripts/prepare-private-windows-artifact.ps1` 校验 pin、ZIP SHA-256、
+   provenance（release/production、三项密钥与前端嵌入断言）、内嵌
+   `source_revision=<hostCommit>`、全部前端资源键、`bundle-overrides.json` 仅含
+   `bundle.fileAssociations`，并把 exe 放到 `target/release/sayall-windows-app.exe`；
+   同时要求公开源码树相对 `hostCommit` 只改了发布元数据（版本、pin、文档、发布脚本）；
+3. `pnpm tauri bundle --bundles nsis --ci --no-binary-patching --config target/private-windows-bundle-overrides.json`
+   用正式 `TAURI_SIGNING_PRIVATE_KEY` 生成安装器与 `.sig`（不重新编译 exe，不改二进制）；
+4. `generate-updater-manifest.ps1` 生成 `latest.json`/ASCII 资产，随后
+   `scripts/verify-public-release-boundary.ps1` 校验上传面只有四个公开资产、exe 哈希
+   未变、内嵌修订号与前端资源仍在、更新清单与签名一致；
+5. 创建公开仓 Draft Release，人工核对后 Publish；更新检查与 CDN 同步沿用现有流程。
+
+改动公开应用源码后必须重新从新的宿主提交构建并发布私有二进制；只改版本/pin/文档
+时可直接沿用既有私有发布。发布顺序：私有仓先打 `windows-app-<version>` tag 并上传
+4 个资产，公开仓再合入版本/pin PR 并推 `v<version>` tag。本机调试可在
+`prepare-private-windows-artifact.ps1` 传 `-ArchivePath` 指向已打包 ZIP（仍校验 SHA）。
+
 ## Preview
 
 1. 先完成本地测试包的构建和验证，并向用户报告结果；没有用户随后给出的明确预览发布指令时，到此停止。
