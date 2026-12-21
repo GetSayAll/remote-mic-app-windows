@@ -1200,3 +1200,4 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
 - 2026-12-21（按键页外层按键卡同步 -1px 至 81px）：`.mapping-card` 高度 82→81px（`CARD_HEIGHT` 同步 81px），灰色动作格保持 44.5px（下外边距 3px）、动作格间距 3px。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`src/pages/ButtonsPage.styles.test.ts`。
 - 2026-12-21（按键页胶囊行拖动后点击失效修复）：`setPointerCapture` 延后到越过 4px 拖动阈值之后，普通点击不再被重定向到容器，拖动滚动后点击仍可选中方案。落点：`src/pages/ButtonsPage.vue`、`src/pages/ButtonsPage.test.ts`。
 - 2026-12-21（按键页外层按键卡 80px、动作格间距 2px）：`.mapping-card` 高度 81→80px（`CARD_HEIGHT` 80px），`.mapping-cells` 间距 3→2px（动作格 43.5px）。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`src/pages/ButtonsPage.styles.test.ts`。
+- 2026-12-21（按键页 TV 键在键位方案提示下显示不全）：根因是卡片中心固定、降高仅按半高生效且提示行占高约 20px；`CARD_GAP_EXTRA` 5→2px（画布高 582px）、`CARD_CENTER_OFFSET` 2→1px，800 高窗口下 TV 卡底距内容区底约 8px 且无滚动。落点：`src/pages/ButtonsPage.vue`、`src/styles.css`、`src/pages/ButtonsPage.styles.test.ts`。
