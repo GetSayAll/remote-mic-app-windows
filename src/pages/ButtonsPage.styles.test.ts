@@ -33,6 +33,19 @@ describe("按键页结构与样式同步", () => {
     expect(styles).toContain("-webkit-line-clamp: 2");
   });
 
+  it("灰色动作格高度在 -2px 基础上再 -1px，外层卡片保持 82px", () => {
+    const cellsRules = styles.match(/(?:^|\n)\.mapping-cells\s*\{[^}]*\}/g) ?? [];
+    expect(cellsRules.length).toBeGreaterThan(0);
+    for (const rule of cellsRules) {
+      expect(rule).toContain("margin: 1px 0 2px");
+    }
+    const cardRules = styles.match(/(?:^|\n)\.mapping-card\s*\{[^}]*\}/g) ?? [];
+    expect(cardRules.length).toBeGreaterThan(0);
+    for (const rule of cardRules) {
+      expect(rule).toContain("height: 82px");
+    }
+  });
+
   it("键位方案胶囊文案有视觉居中样式", () => {
     expect(pageSource).toContain("scope-chip__label");
     expect(styles).toContain(".scope-chip__label");

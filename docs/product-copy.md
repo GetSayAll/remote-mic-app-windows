@@ -1049,3 +1049,4 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   读出当前版本；版本号未读到时不占位。落点：`src-tauri/src/onboarding.rs`、
   `src-tauri/src/settings.rs`、`src-tauri/src/lib.rs`、`src/lib/bridge.ts`、
   `src/pages/OnboardingPage.vue`、`src/lib/i18n/en/onboarding.ts`。
+- 2026-12-21（按键页灰色动作格高度再 -1px）：按键卡内灰色动作格（单击/双击/长按）高度由 47.5px 降为 46.5px——`.mapping-cells` 上下外边距 1px/1px → 1px/2px（累计比可用高度小 3px），外层按键卡仍保持 82px，标题/动作文字不改。落点：`src/styles.css`（两处重复规则同步）、`src/pages/ButtonsPage.styles.test.ts`。

@@ -1,5 +1,11 @@
 # TODO
 
+## 按键页灰色动作格高度再 -1px（2026-12-21）
+
+- [x] 按键页按键卡片内灰色动作格（单击/双击/长按）高度在 2026-12-09 的 -2px 基础上再 -1px：`.mapping-cells` 上下外边距由 1px/1px 改为 1px/2px（外层按键卡仍为 82px），灰色动作格 47.5→46.5px；`ButtonsPage.styles.test.ts` 新增回归断言同步锁定两处重复规则。
+- [x] 自动化 `passed`：定向 `vitest` ButtonsPage.styles.test.ts 6 passed；全量 `pnpm test` 902 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。浏览器预览（1066×800@2x，RC003 已连接态）实测动作格高度 47.5→46.5px、12 张卡片保持 82px。
+- [ ] `deferred`：本地安装包与真机目视复核。
+
 ## Android App 共享连接入口（2026-12-18/19，对齐 Mac #1348 + #1402，真机待验收）
 
 - [x] 连接页「无线麦 SayAll iOS App」合并为「无线麦 SayAll App」；2026-12-19 对齐 Mac #1402：标题后改为可点击胶囊「下载 iOS 或 Android App」→ `https://sayall.app/mobile/`（`MOBILE_DOWNLOAD_PAGE_URL` 已加入 `src-tauri/capabilities/default.json` opener 白名单），移除「打开 App Store」「下载 Android App」「复制链接」及复制状态/计时/菜单逻辑；保留 iOS App Store 与蒲公英常量及白名单并补 `ANDROID_GOOGLE_PLAY_URL` 常量（当前 UI 不使用）；说明与动态二维码文案对齐 Mac（「手机 App 连接二维码」「用无线麦 SayAll App 连接这台 Windows 电脑」等，保留「这台 Windows 电脑」措辞），说明文字 11.5px；等待状态字「正在等待 App」。按用户 2026-12-18 真机反馈：Android 端也支持语音输入，不写任何平台能力限制文案，删除 Mac 没有的手机麦克风就绪/不可用提示（含 `phoneVoiceReady` 传参）。中文 UI 文案全量清理 `/`（播放/暂停→播放和暂停、按键学习步数改「第 N 步，共 M 步」、主页、OK 或方向键、RC001 和 RC003 等）并在 `src/lib/i18n.test.ts` 新增回归断言（URL 协议除外）。2026-12-19 第二轮真机反馈：App 帮助拆成三行（第 3 行「找不到时，再扫描二维码连接手机 App。」）、下载胶囊加可见灰色半透明底与圆角（对齐 Mac）、状态字调小到 11.5px；连接页与 onboarding 用户可见的「其他工具」统一改名「语音输入工具」（英文 Voice Input Tool）。未在 onboarding 新增手机连接逻辑，未新增协议或二维码。
