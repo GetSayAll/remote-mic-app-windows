@@ -693,7 +693,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(
       voicePage.findAll(".setup-step .step-head-copy .col-subtitle").map((node) => node.text()),
     ).toEqual([
-      "下载安装后打开语音输入工具",
+      "下载安装后切换语音输入法",
       "选择常用或自定义语音快捷键",
       "完成语音工具内设置",
     ]);
@@ -1129,18 +1129,17 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(tips.text()).toContain("Vokie 正在运行");
     expect(tips.text()).toContain("会抢走 Typeless 的语音键");
     expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
-      "下载安装",
-      "点按触发",
       "避免冲突",
     ]);
-    expect(tips.text()).toContain("下载并安装你喜欢的语音输入工具，装好后打开它。");
-    expect(tips.text()).toContain("Typeless 使用点按触发，无线麦会自动把遥控器按键转换成点按。");
+    expect(tips.text()).not.toContain("下载并安装你喜欢的语音输入工具");
+    expect(tips.text()).not.toContain("Typeless 使用点按触发");
     expect(tips.text()).not.toContain("Typeless 的「语音输入」快捷键要与第 3 步一致。");
     expect(tips.text()).not.toContain("当前快捷键");
 
     const shortcuts = stepSection(wrapper, "shortcuts");
     expect(shortcuts.find(".col-subtitle").text()).toBe("选择常用或自定义语音快捷键");
-    expect(shortcuts.find(".hotkey-help-button").exists()).toBe(true);
+    expect(shortcuts.find(".step-head-title-line .hotkey-help-button").exists()).toBe(false);
+    expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(true);
     expect(shortcuts.findAll(".voice-shortcut-chip .voice-shortcut-select").map((node) => node.text())).toEqual([
       "右 Alt",
       "左 Alt",
@@ -1166,7 +1165,9 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(statusCard.find(".tool-status-badge").text()).toBe("已安装");
     expect(statusCard.find(".voice-tool-open-button").text()).toBe("打开 Typeless");
     expect(statusCard.find(".voice-tool-open-button").classes()).toContain("warning");
-    expect(statusCard.text()).toContain("需要时点「打开 Typeless」");
+    expect(statusCard.find(".voice-tool-recheck-button").text()).toBe("重新检查");
+    expect(statusCard.text()).toContain("使用时先打开 Typeless");
+    expect(statusCard.text()).not.toContain("需要时点");
     expect(setup.find(".voice-tool-status-card").exists()).toBe(false);
     expect(setup.find(".tool-website-link").exists()).toBe(false);
     const lists = setup.findAll(".voice-numbered-steps");
@@ -1235,26 +1236,35 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("请先安装「Typeless」");
     expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("未安装");
     expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').classes()).toContain("neutral");
-    expect(wrapper.find(".tool-website-link").exists()).toBe(false);
+    expect(wrapper.find(".tool-website-link").exists()).toBe(true);
+    expect(wrapper.find(".tool-website-link").text()).toBe("官网");
     expect(wrapper.find(".tool-card.selected .tool-status-badge").exists()).toBe(false);
     const statusCard = wrapper.find(".voice-tool-status-card");
     expect(statusCard.classes()).toContain("warn");
     expect(statusCard.text()).toContain("「Typeless」未安装");
-    expect(statusCard.text()).toContain("安装后才能打开并使用「Typeless」");
+    expect(statusCard.text()).toContain("请前往官网下载并安装「Typeless」");
+    const tips = wrapper.find('.setup-step[data-step="tips"]');
+    expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
+      "下载安装",
+      "避免冲突",
+    ]);
+    expect(tips.text()).toContain("下载并安装你喜欢的语音输入工具，装好后打开它。");
     expect(wrapper.find('.setup-step[data-step="tool-setup"] .col-subtitle').text()).toBe("先安装语音工具");
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(false);
 
-    await statusCard.find("button").trigger("click");
+    await statusCard.findAll("button").find((button) => button.text() === "前往下载")!.trigger("click");
     await flushPromises();
     expect(mocks.openTypelessHomepage).toHaveBeenCalledOnce();
 
-    // 装好之后窗口聚焦复查：状态自动更新，工具卡出现官网入口。
+    // 装好之后窗口聚焦复查：状态自动更新，下载安装提示隐藏，工具卡出现官网入口。
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("遥控器按住说话，移动端支持点按");
     expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
     expect(wrapper.find(".tool-website-link").text()).toBe("官网");
+    expect(wrapper.find(".voice-tip-row").exists()).toBe(true);
+    expect(wrapper.find(".voice-tip-row strong").text()).toBe("避免冲突");
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
     wrapper.unmount();
   });
@@ -1395,16 +1405,15 @@ describe("VB-CABLE first-launch guidance", () => {
     const tips = stepSection(wrapper, "tips");
     expect(tips.find(".col-subtitle").text()).toBe("下载安装后打开 Vokie");
     expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
-      "下载安装",
-      "麦克风",
       "避免冲突",
     ]);
-    expect(tips.text()).toContain("下载并安装你喜欢的语音输入工具，装好后打开它。");
-    expect(tips.text()).toContain("在 Vokie 里把麦克风选为 CABLE Output。");
+    expect(tips.text()).not.toContain("下载并安装你喜欢的语音输入工具");
+    expect(tips.text()).not.toContain("在 Vokie 里把麦克风选为 CABLE Output。");
     expect(tips.text()).not.toContain("Vokie 的语音快捷键要与第 3 步一致。");
     const shortcuts = stepSection(wrapper, "shortcuts");
     expect(shortcuts.find(".col-subtitle").text()).toBe("选择常用或自定义语音快捷键");
-    expect(shortcuts.find(".hotkey-help-button").exists()).toBe(true);
+    expect(shortcuts.find(".step-head-title-line .hotkey-help-button").exists()).toBe(false);
+    expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(true);
     expect(shortcuts.findAll(".voice-shortcut-chip .voice-shortcut-select").map((node) => node.text())).toEqual([
       "右 Alt",
       "左 Alt",
@@ -1419,8 +1428,10 @@ describe("VB-CABLE first-launch guidance", () => {
     const setup = stepSection(wrapper, "tool-setup");
     const statusCard = tips.find(".voice-tool-status-card");
     expect(statusCard.find(".tool-status-badge").text()).toBe("已打开");
-    expect(statusCard.find(".voice-tool-open-button").text()).toBe("打开 Vokie");
+    expect(statusCard.find(".voice-tool-open-button").text()).toBe("退出 Vokie");
     expect(statusCard.find(".voice-tool-open-button").classes()).not.toContain("warning");
+    expect(statusCard.find(".voice-tool-recheck-button").text()).toBe("重新检查");
+    expect(statusCard.text()).not.toContain("使用时先打开 Vokie");
     expect(statusCard.text()).not.toContain("设置请在 Vokie 里打开");
     expect(tips.find(".tool-website-link").text()).toBe("官网");
     expect(setup.find(".voice-tool-status-card").exists()).toBe(false);
@@ -1513,6 +1524,8 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
 
     expect(wrapper.find(".voice-tool-status-card .tool-status-badge").text()).toBe("已安装");
+    expect(wrapper.find(".voice-tool-status-card").text()).toContain("使用时先打开 Vokie");
+    expect(wrapper.find(".voice-tool-recheck-button").text()).toBe("重新检查");
     const launchButton = wrapper.find(".voice-tool-open-button");
     expect(launchButton.text()).toBe("打开 Vokie");
     expect(launchButton.classes()).toContain("warning");
@@ -1528,8 +1541,68 @@ describe("VB-CABLE first-launch guidance", () => {
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
     expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
+    expect(wrapper.find(".voice-tool-open-button").text()).toBe("退出 Vokie");
     expect(wrapper.find(".voice-tool-open-button").classes()).not.toContain("warning");
     wrapper.unmount();
+  });
+
+  it("Vokie / Typeless 已打开时状态卡提供退出与重新检查，先确认再退出", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("vokie");
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+    const vokie = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    let card = stepSection(vokie, "tips").find(".voice-tool-status-card");
+    expect(card.find(".voice-tool-open-button").text()).toBe("退出 Vokie");
+    expect(card.find(".voice-tool-recheck-button").text()).toBe("重新检查");
+    mocks.getVokieInstallation.mockClear();
+    await card.find(".voice-tool-recheck-button").trigger("click");
+    await flushPromises();
+    expect(mocks.getVokieInstallation).toHaveBeenCalled();
+    await card
+      .findAll("button")
+      .find((button) => button.text() === "退出 Vokie")!
+      .trigger("click");
+    expect(mocks.quitVokie).not.toHaveBeenCalled();
+    expect(card.text()).toContain("退出 Vokie 会立即结束它");
+    await card
+      .findAll("button")
+      .find((button) => button.text() === "取消")!
+      .trigger("click");
+    expect(card.text()).not.toContain("退出 Vokie 会立即结束它");
+    await card
+      .findAll("button")
+      .find((button) => button.text() === "退出 Vokie")!
+      .trigger("click");
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
+    await card
+      .findAll("button")
+      .find((button) => button.text() === "确认退出")!
+      .trigger("click");
+    await flushPromises();
+    expect(mocks.quitVokie).toHaveBeenCalledTimes(1);
+    card = stepSection(vokie, "tips").find(".voice-tool-status-card");
+    expect(card.find(".tool-status-badge").text()).toBe("已安装");
+    expect(card.text()).toContain("使用时先打开 Vokie");
+    expect(card.text()).toContain("已退出 Vokie。");
+    expect(card.find(".voice-tool-open-button").text()).toBe("打开 Vokie");
+    vokie.unmount();
+
+    mocks.getVoiceInputTool.mockResolvedValue("typeless");
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    const typeless = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    card = stepSection(typeless, "tips").find(".voice-tool-status-card");
+    expect(card.find(".voice-tool-open-button").text()).toBe("退出 Typeless");
+    expect(card.find(".voice-tool-recheck-button").text()).toBe("重新检查");
+    expect(card.text()).not.toContain("使用时先打开 Typeless");
+    await card
+      .findAll("button")
+      .find((button) => button.text() === "退出 Typeless")!
+      .trigger("click");
+    expect(mocks.quitTypeless).not.toHaveBeenCalled();
+    expect(card.text()).toContain("退出 Typeless 会立即结束它");
+    typeless.unmount();
   });
 
   it("点「打开 Vokie」后自动复查：Vokie 起来后状态自动更新", async () => {
@@ -1594,23 +1667,26 @@ describe("VB-CABLE first-launch guidance", () => {
     }
   });
 
-  it("第 ② 步提示安装语音工具、输入法语音与避免冲突", async () => {
+  it("第 ② 步提示安装语音工具与避免冲突", async () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
     const tips = wrapper.find(".voice-other-tips");
     expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
       "下载安装",
-      "输入法语音",
       "避免冲突",
     ]);
-    expect(tips.text()).toContain("下载并安装你喜欢的语音输入工具，装好后打开它。");
     expect(tips.text()).toContain(
-      "使用输入法的语音输入时，在输入法设置里打开「全局快捷键」或「全局唤起语音」。",
+      "下载并安装你喜欢的语音输入工具，装好后切换到该输入法。",
     );
     expect(tips.text()).toContain("多个输入法不要设同一个快捷键，否则可能被抢走。");
+    expect(tips.text()).not.toContain("输入法语音");
+    expect(tips.text()).not.toContain("全局快捷键");
     expect(tips.text()).not.toContain("语音工具的快捷键要与第 3 步一致。");
     expect(tips.text()).not.toContain("上方保持一致");
     expect(wrapper.text()).not.toContain("如果多个输入法使用同一个快捷键");
+    const shortcuts = stepSection(wrapper, "shortcuts");
+    expect(shortcuts.find(".step-head-title-line .hotkey-help-button").exists()).toBe(false);
+    expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(true);
     wrapper.unmount();
   });
 
@@ -1694,7 +1770,7 @@ describe("VB-CABLE first-launch guidance", () => {
   });
 
 
-  it("未安装 Vokie：工具卡标记未安装，第三列状态卡前往下载调用 openVokieHomepage", async () => {
+  it("未安装 Vokie：工具卡标记未安装，状态卡提示前往官网安装并提供官网入口", async () => {
     mocks.getVokieInstallation.mockResolvedValue({ installed: false, running: false });
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
@@ -1708,18 +1784,26 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("请先安装「Vokie」");
     expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("未安装");
     expect(wrapper.find(".tool-card.selected .tool-status-badge").exists()).toBe(false);
-    expect(wrapper.find(".tool-website-link").exists()).toBe(false);
+    expect(wrapper.find(".tool-website-link").exists()).toBe(true);
+    expect(wrapper.find(".tool-website-link").text()).toBe("官网");
     const statusCard = wrapper.find(".voice-tool-status-card");
     expect(statusCard.classes()).toContain("warn");
     expect(statusCard.text()).toContain("「Vokie」未安装");
-    expect(statusCard.text()).toContain("安装后才能打开并使用「Vokie」");
-    const siteButton = statusCard.find("button");
+    expect(statusCard.text()).toContain("请前往官网下载并安装「Vokie」");
+    const tips = wrapper.find('.setup-step[data-step="tips"]');
+    expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
+      "下载安装",
+      "避免冲突",
+    ]);
+    const siteButton = statusCard
+      .findAll("button")
+      .find((button) => button.text() === "前往下载")!;
     expect(siteButton.text()).toBe("前往下载");
     await siteButton.trigger("click");
     await flushPromises();
     expect(mocks.openVokieHomepage).toHaveBeenCalledOnce();
 
-    // 装好之后窗口聚焦复查：状态自动恢复并出现步骤。
+    // 装好之后窗口聚焦复查：状态自动恢复、下载提示隐藏并出现步骤。
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
@@ -1728,6 +1812,8 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("流式显示");
     expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
     expect(wrapper.find(".tool-website-link").text()).toBe("官网");
+    expect(wrapper.find(".voice-tip-row").exists()).toBe(true);
+    expect(wrapper.find(".voice-tip-row strong").text()).toBe("避免冲突");
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
     wrapper.unmount();
   });
@@ -2874,7 +2960,7 @@ describe("connection page interface language", () => {
     await flushPromises();
 
     expect(voicePage.find(".voice-input-header h1").text()).toBe("语音输入");
-    expect(voicePage.find(".col-subtitle").text()).toBe("下载安装后打开语音输入工具");
+    expect(voicePage.find(".col-subtitle").text()).toBe("下载安装后切换语音输入法");
     expect(wrapper.find(".gain-label").text()).toBe("增益");
     wrapper.unmount();
     voicePage.unmount();

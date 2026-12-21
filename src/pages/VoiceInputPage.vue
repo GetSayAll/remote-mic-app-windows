@@ -1403,38 +1403,31 @@ const step4Subtitle = computed(() => {
 const step2Subtitle = computed(() => {
   if (voiceInputTool.value === "vokie") return t("下载安装后打开 Vokie");
   if (voiceInputTool.value === "typeless") return t("下载安装后打开 Typeless");
-  return t("下载安装后打开语音输入工具");
+  return t("下载安装后切换语音输入法");
 });
 
 const step2Tips = computed<Array<{ title: string; text: string }>>(() => {
-  const installTip = {
-    title: t("下载安装"),
-    text: t("下载并安装你喜欢的语音输入工具，装好后打开它。"),
-  };
-  if (voiceInputTool.value === "vokie") {
-    return [
-      installTip,
-      { title: t("麦克风"), text: t("在 Vokie 里把麦克风选为 CABLE Output。") },
-      { title: t("避免冲突"), text: t("不要和其他语音工具使用同一个快捷键。") },
-    ];
-  }
-  if (voiceInputTool.value === "typeless") {
-    return [
-      installTip,
-      {
-        title: t("点按触发"),
-        text: t("Typeless 使用点按触发，无线麦会自动把遥控器按键转换成点按。"),
-      },
-      { title: t("避免冲突"), text: t("多个语音工具不要设同一个快捷键。") },
-    ];
+  if (voiceInputTool.value === "vokie" || voiceInputTool.value === "typeless") {
+    const tips: Array<{ title: string; text: string }> = [];
+    if (selectedToolInstalled.value !== true) {
+      tips.push({
+        title: t("下载安装"),
+        text: t("下载并安装你喜欢的语音输入工具，装好后打开它。"),
+      });
+    }
+    tips.push({
+      title: t("避免冲突"),
+      text:
+        voiceInputTool.value === "vokie"
+          ? t("不要和其他语音工具使用同一个快捷键。")
+          : t("多个语音工具不要设同一个快捷键。"),
+    });
+    return tips;
   }
   return [
-    installTip,
     {
-      title: t("输入法语音"),
-      text: t(
-        "使用输入法的语音输入时，在输入法设置里打开「全局快捷键」或「全局唤起语音」。",
-      ),
+      title: t("下载安装"),
+      text: t("下载并安装你喜欢的语音输入工具，装好后切换到该输入法。"),
     },
     { title: t("避免冲突"), text: t("多个输入法不要设同一个快捷键，否则可能被抢走。") },
   ];
@@ -1678,11 +1671,20 @@ onUnmounted(() => {
             <div v-if="selectedToolInstalled === false" class="voice-tool-status-card warn">
               <div class="voice-tool-status-head">
                 <span class="tool-status-badge neutral">{{ t("未安装") }}</span>
+                <div class="voice-tool-status-actions">
+                  <button
+                    class="tool-website-link"
+                    type="button"
+                    @click="openToolWebsite(selectedAppTool)"
+                  >
+                    {{ t("官网") }}
+                  </button>
+                </div>
               </div>
               <strong class="voice-tool-status-title">
                 {{ t("「{tool}」未安装", { tool: toolName(selectedAppTool) }) }}
               </strong>
-              <p>{{ t("安装后才能打开并使用「{tool}」", { tool: toolName(selectedAppTool) }) }}</p>
+              <p>{{ t("请前往官网下载并安装「{tool}」", { tool: toolName(selectedAppTool) }) }}</p>
               <p
                 v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
                 class="voice-tool-feedback"
@@ -1720,13 +1722,21 @@ onUnmounted(() => {
                     {{ t("官网") }}
                   </button>
                   <button
-                    class="voice-tool-open-button"
-                  :class="{ warning: !selectedToolRunning }"
-                  type="button"
-                  :disabled="
-                    voiceSessionLocked ||
-                    (selectedAppTool === 'vokie' ? launchingVokie : launchingTypeless)
-                  "
+                    class="voice-tool-recheck-button"
+                    type="button"
+                    :disabled="checkingVoiceTools"
+                    @click="refreshVoiceToolDetection"
+                  >
+                    {{ checkingVoiceTools ? t("检测中…") : t("重新检查") }}
+                  </button>
+                  <button
+                    v-if="!selectedToolRunning"
+                    class="voice-tool-open-button warning"
+                    type="button"
+                    :disabled="
+                      voiceSessionLocked ||
+                      (selectedAppTool === 'vokie' ? launchingVokie : launchingTypeless)
+                    "
                     @click="selectedAppTool === 'vokie' ? launchVokieApp() : launchTypelessApp()"
                   >
                     {{
@@ -1739,9 +1749,24 @@ onUnmounted(() => {
                           : t("打开 Typeless")
                     }}
                   </button>
+                  <button
+                    v-else
+                    class="voice-tool-open-button"
+                    type="button"
+                    :disabled="voiceSessionLocked || quittingTool === selectedAppTool"
+                    @click="requestQuitTool(selectedAppTool)"
+                  >
+                    {{
+                      quittingTool === selectedAppTool
+                        ? t("正在退出 {tool}…", { tool: toolName(selectedAppTool) })
+                        : t("退出 {tool}", { tool: toolName(selectedAppTool) })
+                    }}
+                  </button>
                 </div>
               </div>
-              <p>{{ t("需要时点「打开 {tool}」", { tool: toolName(selectedAppTool) }) }}</p>
+              <p v-if="!selectedToolRunning">
+                {{ t("使用时先打开 {tool}", { tool: toolName(selectedAppTool) }) }}
+              </p>
               <p
                 v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
                 class="voice-tool-feedback"
@@ -1751,6 +1776,44 @@ onUnmounted(() => {
                 }"
               >
                 {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
+              </p>
+              <template v-if="selectedToolRunning && quitTarget === selectedAppTool">
+                <p>
+                  {{
+                    t("退出 {tool} 会立即结束它，未保存的内容可能丢失。", {
+                      tool: toolName(selectedAppTool),
+                    })
+                  }}
+                </p>
+                <div class="button-row">
+                  <button
+                    class="danger-button"
+                    type="button"
+                    :disabled="quittingTool === selectedAppTool"
+                    @click="confirmQuitTool(selectedAppTool)"
+                  >
+                    {{
+                      quittingTool === selectedAppTool
+                        ? t("正在退出 {tool}…", { tool: toolName(selectedAppTool) })
+                        : t("确认退出")
+                    }}
+                  </button>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    :disabled="quittingTool === selectedAppTool"
+                    @click="cancelQuitTool"
+                  >
+                    {{ t("取消") }}
+                  </button>
+                </div>
+              </template>
+              <p
+                v-if="quitNotice && quitNoticeTool === selectedAppTool"
+                class="voice-tool-feedback"
+                :class="quitNoticeError ? 'error-text' : 'muted'"
+              >
+                {{ quitNotice }}
               </p>
             </div>
           </template>
@@ -1818,7 +1881,6 @@ onUnmounted(() => {
           <div class="step-head-copy">
             <div class="step-head-title-line">
               <strong id="voiceStepShortcutsTitle">{{ t("语音快捷键设置") }}</strong>
-              <VoiceHotkeyHelp />
             </div>
             <p class="col-subtitle">{{ step3Subtitle }}</p>
           </div>
@@ -1829,7 +1891,10 @@ onUnmounted(() => {
             :class="{ 'voice-step3-single': voiceInputTool !== 'other' }"
           >
             <div class="voice-shortcut-panel">
-              <strong class="voice-shortcut-panel-title">{{ t("常用语音快捷键") }}</strong>
+              <div class="voice-shortcut-panel-head">
+                <strong class="voice-shortcut-panel-title">{{ t("常用语音快捷键") }}</strong>
+                <VoiceHotkeyHelp />
+              </div>
               <div class="chip-select voice-shortcut-chips">
                 <span
                   v-for="option in commonShortcutOptions"
@@ -3046,6 +3111,24 @@ onUnmounted(() => {
   cursor: default;
   opacity: 0.55;
 }
+.voice-tool-recheck-button {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.voice-tool-recheck-button:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+.voice-tool-recheck-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
 .voice-blocked-card {
   display: grid;
   gap: 6px;
@@ -3266,6 +3349,14 @@ onUnmounted(() => {
   color: var(--text-primary);
   font-size: 12.5px;
   font-weight: 600;
+}
+.voice-shortcut-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.voice-shortcut-panel-head :deep(.hotkey-help) {
+  margin-left: 0;
 }
 .voice-shortcut-chips {
   display: flex;

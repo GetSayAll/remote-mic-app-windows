@@ -438,9 +438,20 @@ export default {
   "下载安装后打开语音输入工具": "Download, install, then open your voice input tool",
   "下载安装后打开 Vokie": "Download, install, then open Vokie",
   "下载安装后打开 Typeless": "Download, install, then open Typeless",
+  "下载安装后切换语音输入法": "Download, install, then switch to that input method",
   "下载安装": "Download and install",
   "下载并安装你喜欢的语音输入工具，装好后打开它。":
     "Download and install your favorite voice input tool, then open it.",
+  "下载并安装你喜欢的语音输入工具，装好后切换到该输入法。":
+    "Download and install your favorite voice input tool, then switch to that input method.",
+  "请前往官网下载并安装「{tool}」":
+    "Download and install “{tool}” from its official website",
+  "使用时先打开 {tool}": "Open {tool} before using it",
+  "重新检查": "Check again",
+  "退出 {tool}": "Quit {tool}",
+  "正在退出 {tool}…": "Quitting {tool}…",
+  "退出 {tool} 会立即结束它，未保存的内容可能丢失。":
+    "Quitting {tool} ends it immediately; unsaved changes may be lost.",
   "语音快捷键已设为 {chord}": "Voice shortcut set to {chord}",
   "语音快捷键设置": "Voice shortcut settings",
   "语音输入工具设置": "Voice input tool settings",
