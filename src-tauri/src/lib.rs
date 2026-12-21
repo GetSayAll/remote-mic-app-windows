@@ -1747,7 +1747,13 @@ async fn connect_remote(
     let platform = Arc::clone(&state.platform);
     let settings = state.settings.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        settings.save_selected_remote_id(device_id.clone())?;
+        // 记住所选设备是次要动作：持久化失败只落日志，不得阻断本次连接
+        // （2026-12-21 现场：settings.json 读不出导致连接在保存选择时 2ms 内失败）。
+        if let Err(_error) = settings.save_selected_remote_id(device_id.clone()) {
+            sayall_windows::gatt_note(
+                "settings feature=application action=save_selected_remote phase=completed terminal_result=failed error_domain=settings error_code=save_failed retryable=true reason=connect_continues".to_owned(),
+            );
+        }
         platform
             .connect_remote(device_id)
             // 跨到前端的错误统一归并回公开的 `Gatt(String)` 形状（2026-09-22）：

@@ -1,5 +1,29 @@
 # TODO
 
+## 用户现场「无法连接」：settings.json 无法解析阻断向导连接（2026-12-21）
+
+- [x] 根因（用户诊断日志 + 代码链路）：1.9.7/1.9.95 每次启动
+  `settings feature=application action=load ... parse_or_read_failed reason=defaults_applied` 且
+  `usage_stats ... detail=解析应用设置失败：expected value at line 1 column 1`——`settings.json`
+  不可解析，读取回退默认值但所有保存因重新解析失败而永久报错。`connect_remote` 命令先
+  `settings.save_selected_remote_id(...)?` 再发起 BLE 连接，故自动/手动连接全部 2–3ms 失败、
+  全日志 0 条 `ble_connect`（从未进入 BLE 层）；同期扫描 `found_count=1` 正常。详见
+  `Bugs/2026-12-21-corrupt-settings-blocks-remote-connect.md`。
+- [x] 根因修复：`SettingsStore::update_unlocked` 读不出文件时先按时间戳备份原始字节（与按键映射
+  共用 `backup_unreadable_file`，同内容只留一份，备份失败拒绝覆盖），空白文件按缺失处理，
+  瞬时读错但内容有效时沿用原设置，随后写入本次修改；设置写入改原子写；`load_unlocked` 容忍
+  UTF-8 BOM（BOM 用例可复现现场同款 `expected value at line 1 column 1`）；
+  `connect_remote` 保存设备选择改为 best-effort、失败只落
+  `settings feature=application action=save_selected_remote ... reason=connect_continues`。
+- [x] 自动化 `passed`：TDD 新增 5 个 `SettingsStore` 用例（损坏自愈+备份、同内容单份备份、
+  非 UTF-8 自愈、空白不备份、BOM 容忍）先失败后通过；`cargo fmt --all -- --check`、
+  `cargo test --workspace`（sayall-windows 830 passed / 24 ignored，sayall-windows-app
+  250 passed / 2 ignored，sayall-core 114 passed，全 workspace 0 failed）、
+  `cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`、
+  `scripts/ci-preflight.ps1` 8 步全部通过。
+- [ ] `deferred`：出新版本安装包后在用户机器复验——向导②步连接成功、`settings.json` 自愈为有效
+  JSON 且同目录留下 `settings.json.unreadable-*.bak`、下次启动 `settings ... action=load` 为 passed。
+
 ## 键位方案作用域下 TV 键卡显示不全的根因修复（2026-12-21）
 
 - [x] 根因：右列 7 张卡中心纵坐标固定为 `targetY×570 + gapIndex×5 + 2 ≈ 567.8px`，降低卡片高度只让卡片底边按半高上移（几次 -1px 仅累计 1.5px）；而选中键位方案后提示行占用约 20px，且之前按钮页浏览器预览未含 32px 标题栏，未暴露真实裁切。800 高窗口实测 TV 底 802.75px > 内容区底 792px（裁切约 10.75px）。

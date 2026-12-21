@@ -64,11 +64,13 @@ impl SettingsStore {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(AppSettings::default()),
             Err(error) => return Err(format!("读取应用设置失败：{error}")),
         };
-        let previous_schema = serde_json::from_str::<serde_json::Value>(&contents)
+        // UTF-8 BOM 不是损坏（2026-12-21 现场：`expected value at line 1 column 1`）。
+        let contents = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
+        let previous_schema = serde_json::from_str::<serde_json::Value>(contents)
             .ok()
             .and_then(|value| value.get("schema_version").and_then(|v| v.as_u64()))
             .unwrap_or(0) as u32;
-        let settings = parse_settings(&contents)?;
+        let settings = parse_settings(contents)?;
         if previous_schema < sayall_core::settings::TRANSCRIPT_ALLOWLIST_MIN_SCHEMA_VERSION {
             // 一次性迁移只在内存与后续保存时落盘：读取路径不得改写 settings.json，
             // 否则升级/降级安装生命周期里“启动后设置文件逐字节不变”的契约会被破坏。
@@ -1278,14 +1280,49 @@ impl SettingsStore {
         operation: &str,
         update: impl FnOnce(&mut AppSettings),
     ) -> Result<(), String> {
-        let mut settings = self.load_unlocked()?;
+        let mut settings = match self.load_unlocked() {
+            Ok(settings) => settings,
+            Err(_) => self.recover_unreadable_for_update()?,
+        };
         settings.schema_version = AppSettings::default().schema_version;
         update(&mut settings);
         let contents = serialize_settings(&settings)?;
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(|error| format!("创建应用设置目录失败：{error}"))?;
         }
-        fs::write(&self.path, contents).map_err(|error| format!("{operation}失败：{error}"))
+        write_bytes_atomically(&self.path, &contents, &format!("{operation}失败"))
+    }
+
+    /// 读不出的设置文件不能永久阻断保存（2026-12-21 现场：`settings.json` 无法解析，
+    /// 启动回退默认值但所有保存都失败，向导连接遥控器在保存设备选择时 2ms 内失败）。
+    /// 覆盖前按时间戳保留原始字节；备份失败则拒绝覆盖，宁可不保存也不丢数据。
+    fn recover_unreadable_for_update(&self) -> Result<AppSettings, String> {
+        let contents = match fs::read(&self.path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(AppSettings::default()),
+            Err(error) => return Err(format!("读取应用设置失败：{error}")),
+        };
+        // 空白文件没有可丢的内容，直接按默认值保存。
+        if contents.iter().all(u8::is_ascii_whitespace) {
+            return Ok(AppSettings::default());
+        }
+        // 首次读取失败属瞬时错误时内容其实有效：沿用原设置，不备份也不重置。
+        if let Ok(text) = std::str::from_utf8(&contents) {
+            let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+            if let Ok(settings) = parse_settings(text) {
+                return Ok(settings);
+            }
+        }
+        let backup = backup_unreadable_file(&self.path, "应用设置")?;
+        let backup_name = backup
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .unwrap_or("none");
+        sayall_windows::gatt_note(format!(
+            "settings feature=application action=recover_unreadable phase=completed terminal_result=passed error_domain=settings error_code=unreadable_existing_file reason=defaults_applied backup_file={backup_name}"
+        ));
+        Ok(AppSettings::default())
     }
 }
 
@@ -1488,10 +1525,19 @@ fn inspect_existing_button_mappings(path: &Path) -> Result<ExistingButtonMapping
 /// （避免用户在保存失败后反复操作时无限堆积备份）。源文件在检查后消失
 /// 时返回 `None`（没有内容可备份），其余失败一律阻止覆盖。
 fn backup_unreadable_button_mappings(path: &Path) -> Result<Option<PathBuf>, String> {
+    backup_unreadable_file(path, "按键映射")
+}
+
+/// 覆盖读不出的文件前，必须留下一份时间戳旁证（按键映射与应用设置共用）。
+/// 相同内容只保留一份（避免反复重试无限堆积备份）。源文件在检查后消失
+/// 时返回 `None`（没有内容可备份），其余失败一律阻止覆盖。
+fn backup_unreadable_file(path: &Path, label: &str) -> Result<Option<PathBuf>, String> {
     let contents = match fs::read(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("保留按键映射备份失败，已停止保存以免覆盖：{error}")),
+        Err(error) => {
+            return Err(format!("保留{label}备份失败，已停止保存以免覆盖：{error}"));
+        }
     };
     let name = path
         .file_name()
@@ -1533,11 +1579,11 @@ fn backup_unreadable_button_mappings(path: &Path) -> Result<Option<PathBuf>, Str
         write_bytes_atomically(
             &backup,
             &contents,
-            "保留按键映射备份失败，已停止保存以免覆盖",
+            &format!("保留{label}备份失败，已停止保存以免覆盖"),
         )?;
         return Ok(Some(backup));
     }
-    Err("保留按键映射备份失败：备份文件名冲突".to_owned())
+    Err(format!("保留{label}备份失败：备份文件名冲突"))
 }
 
 fn unreadable_button_mappings_message(backup_name: &str) -> String {
@@ -1769,6 +1815,144 @@ mod tests {
         assert!(store.load_lock_mapping_selection().unwrap());
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn settings_backup_count(path: &Path) -> usize {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return 0;
+        };
+        let prefix = format!("{name}.unreadable-");
+        let Some(parent) = path.parent() else {
+            return 0;
+        };
+        std::fs::read_dir(parent)
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|value| value.starts_with(&prefix))
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// 2026-12-21 现场：settings.json 无法解析时启动按默认值继续，但所有保存都
+    /// 因重新解析失败而报错，向导连接遥控器在保存设备选择时 2ms 内失败。
+    /// 保存路径必须自愈：先按时间戳保留原始字节，再写入本次修改后的有效设置。
+    #[test]
+    fn corrupt_settings_file_is_recovered_on_save_with_timestamp_backup() {
+        let base = mapping_test_dir("settings-corrupt");
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path.clone());
+        let corrupt = "{\"schema_version\":8,\"gain_db\":";
+        std::fs::write(&path, corrupt).unwrap();
+
+        assert!(
+            store.load().is_err(),
+            "损坏文件读取应报错（由启动路径兜底）"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
+
+        store
+            .save_selected_remote_id("remote-1".to_owned())
+            .expect("损坏的设置文件不能永久阻断保存");
+        let loaded = store.load().expect("自愈后设置文件必须可读");
+        assert_eq!(loaded.selected_remote_id.as_deref(), Some("remote-1"));
+        assert_eq!(loaded.schema_version, AppSettings::default().schema_version);
+        let backup = unreadable_backup(&path).expect("覆盖前必须保留时间戳备份");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), corrupt);
+
+        // 自愈后的正常保存不再产生新备份。
+        store.save_launch_at_login(true).unwrap();
+        assert!(store.load().unwrap().launch_at_login);
+        assert_eq!(settings_backup_count(&path), 1);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 与按键映射同一口径：内容相同的读不出文件只留一份备份，反复失败不堆积。
+    #[test]
+    fn repeated_recovery_reuses_single_backup_for_equal_corrupt_settings() {
+        let base = mapping_test_dir("settings-corrupt-repeat");
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path.clone());
+        std::fs::write(&path, "not json at all").unwrap();
+
+        assert!(store.save_selected_remote_id("remote-1".to_owned()).is_ok());
+        std::fs::write(&path, "not json at all").unwrap();
+        assert!(store.save_selected_remote_id("remote-2".to_owned()).is_ok());
+
+        assert_eq!(settings_backup_count(&path), 1);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn non_utf8_settings_file_is_recovered_on_save_with_backup() {
+        let base = mapping_test_dir("settings-non-utf8");
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path.clone());
+        let corrupt = [0xff_u8, 0xfe, 0x00, 0x7b];
+        std::fs::write(&path, corrupt).unwrap();
+
+        store
+            .save_launch_at_login(true)
+            .expect("非 UTF-8 设置文件应可自愈");
+        assert!(store.load().unwrap().launch_at_login);
+        let backup = unreadable_backup(&path).expect("覆盖前必须保留原始字节备份");
+        assert_eq!(std::fs::read(backup).unwrap(), corrupt);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 空白文件没有可丢的内容：直接按默认值保存，不产生无用备份。
+    #[test]
+    fn whitespace_only_settings_file_is_saved_without_backup() {
+        let base = mapping_test_dir("settings-whitespace");
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path.clone());
+        std::fs::write(&path, "  \r\n\t").unwrap();
+
+        store
+            .save_launch_at_login(true)
+            .expect("空白设置文件应允许保存");
+        assert!(store.load().unwrap().launch_at_login);
+        assert_eq!(settings_backup_count(&path), 0);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 带 UTF-8 BOM 的设置文件是可读的（不是损坏），读取保留用户配置且不产生备份。
+    #[test]
+    fn settings_load_and_save_tolerate_utf8_bom() {
+        let base = mapping_test_dir("settings-bom");
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path.clone());
+        std::fs::write(
+            &path,
+            "\u{feff}{\"schema_version\":8,\"gain_db\":7.5,\"voice_trigger_mode\":\"hold\",\"launch_at_login\":false}",
+        )
+        .unwrap();
+
+        let loaded = store.load().expect("带 UTF-8 BOM 的设置文件应可读");
+        assert_eq!(loaded.gain_db, 7.5);
+        assert!(!loaded.launch_at_login);
+
+        store.save_launch_at_login(true).unwrap();
+        let reloaded = store.load().unwrap();
+        assert!(reloaded.launch_at_login);
+        assert_eq!(reloaded.gain_db, 7.5);
+        assert_eq!(
+            settings_backup_count(&path),
+            0,
+            "可读文件不应被当作损坏备份"
+        );
+
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
