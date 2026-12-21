@@ -15,8 +15,8 @@
   UTF-8 BOM（BOM 用例可复现现场同款 `expected value at line 1 column 1`）；
   `connect_remote` 保存设备选择改为 best-effort、失败只落
   `settings feature=application action=save_selected_remote ... reason=connect_continues`。
-- [x] 自动化 `passed`：TDD 新增 5 个 `SettingsStore` 用例（损坏自愈+备份、同内容单份备份、
-  非 UTF-8 自愈、空白不备份、BOM 容忍）先失败后通过；`cargo fmt --all -- --check`、
+- [x] 自动化 `passed`：TDD 新增 6 个 `SettingsStore` 用例（损坏自愈+备份、同内容单份备份、
+  非 UTF-8 自愈、空白不备份、瞬时读错沿用原设置、BOM 容忍）先失败后通过；`cargo fmt --all -- --check`、
   `cargo test --workspace`（sayall-windows 830 passed / 24 ignored，sayall-windows-app
   250 passed / 2 ignored，sayall-core 114 passed，全 workspace 0 failed）、
   `cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`、

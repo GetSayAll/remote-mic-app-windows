@@ -39,9 +39,9 @@
     失败只落 `settings feature=application action=save_selected_remote ... error_code=save_failed reason=connect_continues`，
     不阻断连接。
 - 验证：
-  - TDD：新增 5 个 `SettingsStore` 测试先在旧实现失败（BOM 用例即报
-    `解析应用设置失败：expected value at line 1 column 1`），实现后全部通过；
-    既有损坏按键映射 4 个用例不回退。
+  - TDD：新增 6 个 `SettingsStore` 测试先在旧实现失败（BOM 用例即报
+    `解析应用设置失败：expected value at line 1 column 1`），实现后全部通过
+    （含「瞬时读错但内容有效沿用原设置」防御分支）；既有损坏按键映射 4 个用例不回退。
   - `cargo fmt --all -- --check` passed。
   - `cargo test --workspace` passed：sayall-windows 830 passed / 24 ignored，
     sayall-windows-app 250 passed / 2 ignored，sayall-core 114 passed，全 workspace 0 failed。

@@ -1926,6 +1926,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    /// 首次读取失败属瞬时错误、重新读到的内容其实是有效设置：沿用原设置，不备份不重置。
+    #[test]
+    fn recovery_keeps_valid_settings_when_first_read_failed_transiently() {
+        let base = mapping_test_dir("settings-transient-read");
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path.clone());
+        std::fs::write(
+            &path,
+            r#"{"schema_version":8,"gain_db":3.0,"voice_trigger_mode":"hold","launch_at_login":true}"#,
+        )
+        .unwrap();
+
+        let recovered = store
+            .recover_unreadable_for_update()
+            .expect("有效内容应沿用原设置");
+        assert_eq!(recovered.gain_db, 3.0);
+        assert!(recovered.launch_at_login);
+        assert_eq!(settings_backup_count(&path), 0);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     /// 带 UTF-8 BOM 的设置文件是可读的（不是损坏），读取保留用户配置且不产生备份。
     #[test]
     fn settings_load_and_save_tolerate_utf8_bom() {
