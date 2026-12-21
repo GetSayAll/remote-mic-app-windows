@@ -167,7 +167,7 @@ fn press_path(has_hotkey: bool) -> &'static str {
 
 /// 按住说话和弦由 SYSTEM 服务虚拟键盘承担的判定（纯函数，单测覆盖）：
 /// - 管理员窗口前台：medium 的 SendInput 会被 UIPI 静默丢弃，必须升级；
-/// - 其他工具的自定义组合键：豆包等输入法不响应带 `LLKHF_INJECTED` 的
+/// - 其他工具的自定义组合键：部分输入法不响应带 `LLKHF_INJECTED` 的
 ///   SendInput 合成事件（扫描码/虚拟键、不同键序与间隔均无效），服务已连接时
 ///   改用设备级虚拟键盘，与物理键盘走同一条 HID 栈；
 /// - 和弦必须可由服务 profile 提交；服务未连接时其他工具维持 SendInput。
@@ -706,7 +706,7 @@ mod physical_voice_path_tests {
         ));
     }
 
-    /// 2026-12-18 豆包现场：自定义左 Alt+左 Shift+L 用 SendInput 扫描码/虚拟键、
+    /// 2026-12-18 输入法现场：自定义左 Alt+左 Shift+L 用 SendInput 扫描码/虚拟键、
     /// 正反键序与间隔实测均不弹语音条，而默认右 Alt 走设备级虚拟键盘可用。
     /// 其他工具的自定义组合键在服务已连接时必须优先设备级虚拟键盘。
     #[test]

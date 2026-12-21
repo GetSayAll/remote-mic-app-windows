@@ -308,10 +308,10 @@ function stubConnectionPageBridge(): void {
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
     mocks.listVoiceInputMethods.mockResolvedValue({
       methods: [
-        { id: "ime-wechat", name: "微信输入法" },
-        { id: "ime-doubao", name: "豆包输入法" },
+        { id: "ime-alpha", name: "输入法甲" },
+        { id: "ime-beta", name: "输入法乙" },
       ],
-      activeId: "ime-wechat",
+      activeId: "ime-alpha",
     });
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
       enabled: true,
@@ -731,7 +731,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-ime-select").exists()).toBe(false);
     expect(wrapper.find(".voice-ime-target-button").text()).toContain("选择输入法");
     expect(wrapper.find(".voice-ime-attention").text()).toContain("请选择需要自动切换的输入法");
-    expect(wrapper.find(".voice-ime-current-row").text()).toContain("微信输入法");
+    expect(wrapper.find(".voice-ime-current-row").text()).toContain("输入法甲");
     expect(wrapper.find(".voice-ime-target-row .voice-ime-label").text()).toBe("目标输入法");
     expect(wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").element.checked).toBe(
       true,
@@ -768,18 +768,18 @@ describe("VB-CABLE first-launch guidance", () => {
     const list = wrapper.find(".voice-ime-list");
     expect(list.find(".voice-ime-empty").exists()).toBe(false);
     expect(list.findAll(".voice-ime-option strong").map((node) => node.text())).toEqual([
-      "微信输入法",
-      "豆包输入法",
+      "输入法甲",
+      "输入法乙",
     ]);
     expect(list.text()).not.toContain("当前");
     await list.findAll(".voice-ime-option")[1].trigger("click");
     await flushPromises();
     expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
       enabled: true,
-      targetId: "ime-doubao",
+      targetId: "ime-beta",
       restore: true,
     });
-    expect(wrapper.find(".voice-ime-target-button").text()).toContain("豆包输入法");
+    expect(wrapper.find(".voice-ime-target-button").text()).toContain("输入法乙");
     expect(wrapper.find(".voice-ime-attention").exists()).toBe(false);
     expect(wrapper.find(".voice-ime-list").exists()).toBe(false);
     // 首次选择目标不显示切换提示；第 4 步第 4 条使用所选输入法名称。
@@ -789,7 +789,7 @@ describe("VB-CABLE first-launch guidance", () => {
       "1.快捷键一致：语音工具的快捷键要与第 3 步一致",
       "2.设置麦克风：在语音工具里把麦克风选为 CABLE Output",
       "3.输入法设置：在输入法设置里打开「全局快捷键」或「全局唤起语音」",
-      "4.「豆包输入法」保持按住说话",
+      "4.「输入法乙」保持按住说话",
     ]);
     expect(wrapper.find(".voice-ime-shortcut-hint").exists()).toBe(false);
 
@@ -797,7 +797,7 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
     expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
       enabled: true,
-      targetId: "ime-doubao",
+      targetId: "ime-beta",
       restore: false,
     });
     wrapper.unmount();
@@ -841,33 +841,33 @@ describe("VB-CABLE first-launch guidance", () => {
   it("自动切换输入法：系统增删输入法时实时同步列表，失效目标标记不可用", async () => {
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
       enabled: true,
-      targetId: "ime-wechat",
+      targetId: "ime-alpha",
       restore: false,
     });
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
-    expect(wrapper.find(".voice-ime-target-button").text()).toContain("微信输入法");
+    expect(wrapper.find(".voice-ime-target-button").text()).toContain("输入法甲");
 
-    // 本地删除微信输入法，只剩豆包；窗口重新聚焦时立即同步。
+    // 本地删除输入法甲，只剩输入法乙；窗口重新聚焦时立即同步。
     mocks.listVoiceInputMethods.mockResolvedValue({
-      methods: [{ id: "ime-doubao", name: "豆包输入法" }],
-      activeId: "ime-doubao",
+      methods: [{ id: "ime-beta", name: "输入法乙" }],
+      activeId: "ime-beta",
       autoSwitchFailed: false,
     });
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
     expect(wrapper.find(".voice-ime-target-button").text()).toContain("所选输入法不可用");
-    expect(wrapper.find(".voice-ime-current-row").text()).toContain("豆包输入法");
+    expect(wrapper.find(".voice-ime-current-row").text()).toContain("输入法乙");
     await wrapper.find(".voice-ime-target-button").trigger("click");
     await flushPromises();
     expect(wrapper.findAll(".voice-ime-option strong").map((node) => node.text())).toEqual([
-      "豆包输入法",
+      "输入法乙",
     ]);
 
     // 本地再添加一个新输入法，页面恢复可见时同步进来。
     mocks.listVoiceInputMethods.mockResolvedValue({
       methods: [
-        { id: "ime-doubao", name: "豆包输入法" },
+        { id: "ime-beta", name: "输入法乙" },
         { id: "ime-sogou", name: "搜狗拼音输入法" },
       ],
       activeId: "ime-sogou",
@@ -877,7 +877,7 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
     // 展开状态在刷新后保持，列表反映新增项。
     expect(wrapper.findAll(".voice-ime-option strong").map((node) => node.text())).toEqual([
-      "豆包输入法",
+      "输入法乙",
       "搜狗拼音输入法",
     ]);
     wrapper.unmount();
@@ -889,8 +889,8 @@ describe("VB-CABLE first-launch guidance", () => {
       const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
       await flushPromises();
       mocks.listVoiceInputMethods.mockResolvedValue({
-        methods: [{ id: "ime-doubao", name: "豆包输入法" }],
-        activeId: "ime-doubao",
+        methods: [{ id: "ime-beta", name: "输入法乙" }],
+        activeId: "ime-beta",
         autoSwitchFailed: false,
       });
       // 默认开启但未选目标：直接展开列表再推进定时器。
@@ -899,9 +899,9 @@ describe("VB-CABLE first-launch guidance", () => {
       await vi.advanceTimersByTimeAsync(1000);
       await flushPromises();
       expect(wrapper.findAll(".voice-ime-option strong").map((node) => node.text())).toEqual([
-        "豆包输入法",
+        "输入法乙",
       ]);
-      expect(wrapper.find(".voice-ime-current-row").text()).toContain("豆包输入法");
+      expect(wrapper.find(".voice-ime-current-row").text()).toContain("输入法乙");
       wrapper.unmount();
     } finally {
       vi.useRealTimers();
@@ -932,7 +932,7 @@ describe("VB-CABLE first-launch guidance", () => {
   it("自动切换开启但未选目标：卡片显示橙色提示；后端失败状态也显示提示", async () => {
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
       enabled: true,
-      targetId: "ime-wechat",
+      targetId: "ime-alpha",
       restore: true,
     });
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
@@ -940,10 +940,10 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-ime-attention").exists()).toBe(false);
     mocks.listVoiceInputMethods.mockResolvedValue({
       methods: [
-        { id: "ime-wechat", name: "微信输入法" },
-        { id: "ime-doubao", name: "豆包输入法" },
+        { id: "ime-alpha", name: "输入法甲" },
+        { id: "ime-beta", name: "输入法乙" },
       ],
-      activeId: "ime-wechat",
+      activeId: "ime-alpha",
       autoSwitchFailed: true,
     });
     window.dispatchEvent(new Event("focus"));
@@ -957,7 +957,7 @@ describe("VB-CABLE first-launch guidance", () => {
   it("切换工具与输入法目标不再弹出快捷键占用提示", async () => {
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
       enabled: true,
-      targetId: "ime-wechat",
+      targetId: "ime-alpha",
       restore: true,
     });
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
@@ -1056,7 +1056,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-test-card h2").text()).toBe("测试一下");
     expect(wrapper.findAll(".tool-card")).toHaveLength(3);
     expect(selectedShortcutLabel(wrapper)).toBe("Ctrl + Win");
-    expect(wrapper.find(".voice-ime-current-row").text()).toContain("微信输入法");
+    expect(wrapper.find(".voice-ime-current-row").text()).toContain("输入法甲");
     wrapper.unmount();
   });
 
@@ -2883,10 +2883,10 @@ describe("connection page interface language", () => {
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
     mocks.listVoiceInputMethods.mockResolvedValue({
       methods: [
-        { id: "ime-wechat", name: "微信输入法" },
-        { id: "ime-doubao", name: "豆包输入法" },
+        { id: "ime-alpha", name: "输入法甲" },
+        { id: "ime-beta", name: "输入法乙" },
       ],
-      activeId: "ime-wechat",
+      activeId: "ime-alpha",
     });
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
       enabled: true,
