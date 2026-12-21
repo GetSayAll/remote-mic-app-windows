@@ -639,7 +639,7 @@ describe("组合动作页 · 编辑向导", () => {
     expect(display).not.toMatch(/return/i);
   });
 
-  it("系统与媒体预设只显示按键组合，功能描述退为悬停提示", async () => {
+  it("系统与媒体预设显示动作名与固定快捷键提示，与按键页同步", async () => {
     const wrapper = await mountPage();
     await findButton(wrapper, "编辑").trigger("click");
     await flushPromises();
@@ -651,32 +651,34 @@ describe("组合动作页 · 编辑向导", () => {
     await shortcutCard.trigger("click");
     await flushPromises();
 
-    const chips = wrapper.findAll(".preset-grid .chip");
-    const texts = chips.map((chip) => chip.text());
-    expect(texts).toContain("Alt + Tab");
-    expect(texts).toContain("Win + D");
-    expect(texts).toContain("Alt + F4");
-    expect(texts).toContain("Ctrl + W");
-    expect(texts).not.toContain("切换应用");
-    expect(texts).not.toContain("显示桌面");
-    expect(texts).not.toContain("关闭窗口");
-
-    const chip = (text: string) => chips.find((item) => item.text() === text)!;
-    expect(chip("Alt + Tab").attributes("title")).toBe(
+    const chips = wrapper.findAll(".preset-grid .chip.preset-chip");
+    const chipByLabel = (label: string) => {
+      const chip = chips.find((item) => item.find(".preset-chip-label").text() === label);
+      expect(chip, `未找到预设芯片：${label}`).toBeDefined();
+      return chip!;
+    };
+    expect(chipByLabel("关闭当前窗口").find(".preset-chip-hint").text()).toBe("Alt + F4");
+    expect(chipByLabel("关闭当前窗口").attributes("aria-label")).toBe("关闭当前窗口 · Alt + F4");
+    expect(chipByLabel("关闭窗口").find(".preset-chip-hint").text()).toBe("Ctrl + W");
+    expect(chipByLabel("截图").find(".preset-chip-hint").text()).toBe("Win + Shift + S");
+    for (const label of ["切换应用", "显示桌面", "退格", "静音"]) {
+      expect(chipByLabel(label).find(".preset-chip-hint").exists(), label).toBe(false);
+    }
+    expect(chipByLabel("切换应用").attributes("title")).toBe(
       "切换应用：用左、右键选择，按“确定”确认，返回取消",
     );
-    expect(chip("Win + D").attributes("title")).toBe("显示桌面");
-    expect(chip("Alt + F4").attributes("title")).toBe("关闭当前窗口");
+    expect(chipByLabel("显示桌面").attributes("title")).toBe("显示桌面");
+    expect(chipByLabel("关闭当前窗口").attributes("title")).toBe("关闭当前窗口");
 
-    await chip("Alt + Tab").trigger("click");
+    await chipByLabel("切换应用").trigger("click");
     await flushPromises();
     expect(wrapper.get('[data-testid="chord-display"]').text()).toContain("Alt + Tab");
 
-    await chip("Win + D").trigger("click");
+    await chipByLabel("显示桌面").trigger("click");
     await flushPromises();
     expect(wrapper.get('[data-testid="chord-display"]').text()).toContain("Win + D");
 
-    await chip("Alt + F4").trigger("click");
+    await chipByLabel("关闭当前窗口").trigger("click");
     await flushPromises();
     expect(wrapper.get('[data-testid="chord-display"]').text()).toContain("Alt + F4");
   });
@@ -1168,8 +1170,12 @@ describe("组合动作页 · 编辑向导", () => {
     await flushPromises();
     expect(wrapper.text()).toContain("已保存的快捷键");
     expect(wrapper.text()).toContain("记事本 · Ctrl + K");
-    const copy = wrapper.findAll(".chip").find((chip) => chip.text() === "Ctrl + C")!;
+    const copy = wrapper
+      .findAll(".chip.preset-chip")
+      .find((chip) => chip.find(".preset-chip-label").text() === "复制")!;
+    expect(copy.find(".preset-chip-hint").text()).toBe("Ctrl + C");
     expect(copy.attributes("title")).toBe("复制");
+    expect(copy.attributes("aria-label")).toBe("复制 · Ctrl + C");
     await copy.trigger("click");
     await flushPromises();
     expect(wrapper.get('[data-testid="chord-display"]').text()).toContain("Ctrl + C");

@@ -38,6 +38,36 @@ export function shortcutPresetHint(
   return item.action === "app_switcher" ? appSwitcherHint() : item.label;
 }
 
+/** 按组合键查找预设条目（动作格语义名与芯片选中匹配共用同一份清单）。 */
+export function shortcutPresetForKeys(
+  keys: readonly KeyCode[],
+): ShortcutPresetItem | null {
+  for (const group of SHORTCUT_PRESET_GROUPS) {
+    for (const item of group.items) {
+      if (
+        item.keys.length === keys.length &&
+        item.keys.every((key, index) => key === keys[index])
+      ) {
+        return item;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 按键格与动作摘要里的动作语义名（对齐 Mac `actionSummary`）：命中预设快捷键
+ * 时返回预设名称；「切换应用」是会话动作，旧的一次性 Alt + Tab 仍显示组合键，
+ * 不在本映射内。
+ */
+export function shortcutPresetActionLabel(
+  keys: readonly KeyCode[],
+): string | null {
+  const preset = shortcutPresetForKeys(keys);
+  if (!preset || preset.action === "app_switcher") return null;
+  return preset.label;
+}
+
 /** label 用 getter：常量表也要在语言切换后按当前语言重新取值。 */
 function localize(label: string): string {
   return /[\u4e00-\u9fff]/.test(label) ? t(label) : label;

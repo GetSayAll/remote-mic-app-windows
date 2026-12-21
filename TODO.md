@@ -147,6 +147,58 @@
 - [x] 自动化 `passed`：`cargo test -p sayall-core settings::`、`cargo test -p sayall-windows --lib ime_switch`、`cargo test -p sayall-windows-app --lib auto_switch_settings_export_import`、前端全量 `pnpm test` 933 passed、`pnpm build` passed；浏览器预览静态与交互截图通过（默认/Vokie/Typeless/未安装/未连接/自动切换开启与列表展开/切换提示）。
 - [x] 自动切换读取与确认：新增常驻 TSF 会话线程读取当前输入法（临时 STA 线程的 GetActiveProfile 只代表自身，会误判 already_active）；移除 SayAll 前台跳过逻辑，使语音输入页测试输入框也能自动切到目标输入法并恢复；激活改用 FORSESSION + DONTCARECURRENTINPUTLANGUAGE 并确认选中后再发送语音键。
 - [ ] `deferred`：RC001/RC003 真机按住说话、真实 TSF 目标输入法切换与确认选中、提交稳定观察下中文组合文字完整提交（含慢速云识别）、用户手动切走不覆盖、自动切换失败阻断语音键、Vokie/Typeless 真实文字上屏与关闭快捷键现场验收；验收手册见 `Testing/WindowsVoiceInputSettings.md`。
+## 按键页外层按键卡 80px、动作格间距 2px（2026-12-21）
+
+- [x] 两处 `.mapping-card` 高度 81→80px（`ButtonsPage.vue` 的 `CARD_HEIGHT` 同步 80px，卡片中心保持对齐连线）；两处 `.mapping-cells` 的 `gap` 3→2px（下外边距保持 3px），动作格高度随卡片 44.5→43.5px。
+- [x] 自动化 `passed`：全量 `pnpm test` 913 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x）实测卡片 80px、动作格 43.5px、间距 2px；真实鼠标普通点击、拖动 120px、拖动后再点击另一胶囊均正常。
+- [ ] `deferred`：本地安装包与真机复验。
+
+## 按键页胶囊行拖动后无法点击选中的修复（2026-12-21）
+
+- [x] 根因：`pointerdown` 即调用 `setPointerCapture` 把后续 click 事件目标重定向到 `.scope-chips` 容器，胶囊按钮收不到 click 而选不中。改为越过 4px 拖动阈值确认拖动后才 `setPointerCapture`（未拖动不捕获、不释放），拖动结束后仍拦截补发 click；拖动中 `releasePointerCapture` 仅在拖动后调用。
+- [x] 自动化 `passed`：定向 98 passed（新增断言：阈值内不调用 setPointerCapture，越过阈值后才调用，拖动后释放）；全量 `pnpm test` 913 passed / 9 skipped；`pnpm build` 通过。浏览器预览真实鼠标实测：普通点击选中「微信输入法」；拖动 120px 后 `scrollLeft` 120 且选中不变；拖动后点击另一可见胶囊成功选中「网易云音乐桌面版」。
+- [ ] `deferred`：安装版复验（当前安装的 r3 包早于本修复，需重新出包安装）。
+
+## 按键页外层按键卡随动作格同步缩小至 81px（2026-12-21）
+
+- [x] 两处 `.mapping-card` 高度 82→81px，`ButtonsPage.vue` 的 `CARD_HEIGHT` 同步 82→81px（卡片中心继续对齐连线）；`.mapping-cells` 下外边距保持 3px、`gap` 3px，灰色动作格维持本轮目标 44.5px（相比上一轮 45.5px 再 -1px、卡片同步 -1px）。
+- [x] 自动化 `passed`：定向样式测试通过；全量 `pnpm test` 913 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x）实测卡片 81px、动作格 44.5px、间距 3px。
+- [ ] `deferred`：本地安装包与真机目视复核。
+
+## 按键页胶囊行拖动滚动 + 移除点击滚入 + 动作格再 -1px/间距 -1px（2026-12-21）
+
+- [x] 移除点击只露出一部分的键位方案胶囊自动滚入（`revealScopeChip`、`` 传参及相关测试）；点击仍正常选中方案但不滚动。
+- [x] 新增胶囊行拖动滚动：`.scope-chips` 监听 pointerdown/move/up/cancel，拖动超过 4px 阈值后按 `startScrollLeft - deltaX` 更新 `scrollLeft`，拖动中加 `.is-dragging`；拖动结束拦截浏览器补发的 click（`handleScopeChipsClickCapture`）避免误选方案；保留滚轮横向滚动与扩大命中区（`.profile-scope-block`）。
+- [x] 灰色动作格高度再 -1px（压缩中间灰色块）：两处 `.mapping-cells` 下外边距 3→4px，动作格 45.5→44.5px；动作格间距 4→3px（gap）。
+- [x] 自动化 `passed`：定向 98 passed；全量 `pnpm test` 913 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x）实测：动作格 44.5px、间距 3px、卡片 82px；真实鼠标拖动 120px 后 `scrollLeft` 120 且选中不变；点击被裁切胶囊 `scrollLeft` 仍 0（不再自动滚入）但可选中；提示文字区滚轮 `scrollLeft` 90。
+- [ ] `deferred`：本地安装包与真机目视复核。
+
+## 按键页滚轮区域扩大/局部胶囊自动滚入 + 灰色动作格再 -1px（2026-12-21）
+
+- [x] 键位方案区域 `.profile-scope-block` 包住胶囊行与下方提示文字，`@wheel="handleScopeChipsWheel"` 移到整块：鼠标悬停在提示文字或胶囊行上均可把普通滚轮转为胶囊行横向滚动（无溢出时放行）。
+- [x] 点击只露出一部分的键位方案胶囊时，`revealScopeChip` 按胶囊与 `.scope-chips` 的可见边界调整 `scrollLeft`，把该胶囊滚入完全可视区。（2026-12-21 同日按用户要求移除，改为整行拖动滚动）
+- [x] 灰色动作格高度再 -1px（压缩中间灰色块）：两处 `.mapping-cells` 的 `margin` 由 `1px 0 2px` 改为 `1px 0 3px`，动作格 46.5→45.5px，外层卡片保持 82px。
+- [x] 自动化 `passed`：`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts` 定向 97 passed（新增提示区滚轮、局部胶囊点击滚入断言）；全量 `pnpm test` 908 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x）：动作格 45.5px/卡片 82px；提示文字区滚轮使 `scrollLeft` 0→100 且页面不滚动；点击被裁切的「钉钉」胶囊后 `scrollLeft` 0→11.5、胶囊完全可见并选中。
+- [ ] `deferred`：本地安装包与真机目视复核。
+
+## 按键页键位方案提示间距 +2px（2026-12-21）
+
+- [x] `.profile-scope-hint` 增加 2px 上外边距（`margin: 2px 0 0`）：键位方案胶囊行与下方「键位方案只覆盖这些按键…」提示文字的间距 2→4px（顶部固定区高度随之 +2px）。
+- [x] 自动化 `passed`：`ButtonsPage.styles.test.ts` 新增断言；全量 `pnpm test` 906 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x，多方案 Chrome 选中态）实测胶囊底到提示顶 2→4px。
+- [ ] `deferred`：本地安装包与真机目视复核。
+
+## 按键页顶部留白 -4px 与键位方案条单行横向滚动（2026-12-21）
+
+- [x] 顶部固定区底部留白 `.mapping-fixed-top` 14→10px：顶部固定区高度与下方画布起始位置同步上移 4px。
+- [x] 键位方案胶囊行 `.scope-chips` 改为单行横向滚动：不换行（`flex-wrap: nowrap`）、`overflow-x: auto`、`overflow-y: hidden`、不显示滚动条（`scrollbar-width: none`，沿用全局隐藏）；鼠标悬停在胶囊行时普通滚轮经 `handleScopeChipsWheel` 转为横向滚动（无溢出时放行，不拦截）。
+- [x] 自动化 `passed`：`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts` 定向 94 passed；全量 `pnpm test` 905 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。浏览器预览（1066×800@2x，Chrome 选中态）实测顶部固定区 136.95→132.95px（-4.00px）、首卡片 top 171.54→167.54px；11 个方案时胶囊 753/916px 单行无滚动条，滚轮后 scrollLeft 163.5（页面不滚动）。
+- [ ] `deferred`：本地安装包与真机悬停滚轮目视复核。
+
+## 按键页灰色动作格高度再 -1px（2026-12-21）
+
+- [x] 按键页按键卡片内灰色动作格（单击/双击/长按）高度在 2026-12-09 的 -2px 基础上再 -1px：`.mapping-cells` 上下外边距由 1px/1px 改为 1px/2px（外层按键卡仍为 82px），灰色动作格 47.5→46.5px；`ButtonsPage.styles.test.ts` 新增回归断言同步锁定两处重复规则。
+- [x] 自动化 `passed`：定向 `vitest` ButtonsPage.styles.test.ts 6 passed；全量 `pnpm test` 902 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。浏览器预览（1066×800@2x，RC003 已连接态）实测动作格高度 47.5→46.5px、12 张卡片保持 82px。
+- [ ] `deferred`：本地安装包与真机目视复核。
 
 ## Android App 共享连接入口（2026-12-18/19，对齐 Mac #1348 + #1402，真机待验收）
 

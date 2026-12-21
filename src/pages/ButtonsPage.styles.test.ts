@@ -29,13 +29,64 @@ describe("按键页结构与样式同步", () => {
   });
 
   it("按键卡与动作格不再使用旧的固定高度/单行省略规则", () => {
-    expect(styles).toContain("height: 82px");
+    expect(styles).toContain("height: 80px");
     expect(styles).toContain("-webkit-line-clamp: 2");
+  });
+
+  it("外层按键卡 80px，动作格间距 2px", () => {
+    const cellsRules = styles.match(/(?:^|\n)\.mapping-cells\s*\{[^}]*\}/g) ?? [];
+    expect(cellsRules.length).toBeGreaterThan(0);
+    for (const rule of cellsRules) {
+      expect(rule).toContain("margin: 1px 0 3px");
+      expect(rule).toContain("gap: 2px");
+    }
+    const cardRules = styles.match(/(?:^|\n)\.mapping-card\s*\{[^}]*\}/g) ?? [];
+    expect(cardRules.length).toBeGreaterThan(0);
+    for (const rule of cardRules) {
+      expect(rule).toContain("height: 80px");
+    }
+  });
+
+  it("顶部固定区底部留白再 -4px（14→10px），顶部高度随之减少 4px", () => {
+    const rule = styles.match(/(?:^|\n)\.mapping-fixed-top\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toContain("padding-bottom: 10px");
+  });
+
+  it("键位方案胶囊行单行横向滚动、不显示滚动条，并通过整块作用域区接收滚轮", () => {
+    const rule = styles.match(/(?:^|\n)\.scope-chips\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toContain("flex-wrap: nowrap");
+    expect(rule).toContain("overflow-x: auto");
+    expect(rule).toContain("overflow-y: hidden");
+    expect(rule).toContain("scrollbar-width: none");
+    expect(rule).not.toContain("max-height");
+    expect(pageSource).toContain('class="profile-scope-block"');
+    expect(pageSource).toContain('@wheel="handleScopeChipsWheel"');
+    expect(pageSource).toContain('@pointerdown="startScopeChipsDrag"');
+    expect(pageSource).toContain('@click.capture="handleScopeChipsClickCapture"');
+    expect(styles).toContain(".scope-chips.is-dragging .scope-chip");
+  });
+
+  it("键位方案提示文字与上方胶囊行多留 2px 间距", () => {
+    const rule = styles.match(/(?:^|\n)\.profile-scope-hint\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toContain("margin: 2px 0 0");
   });
 
   it("键位方案胶囊文案有视觉居中样式", () => {
     expect(pageSource).toContain("scope-chip__label");
     expect(styles).toContain(".scope-chip__label");
     expect(styles).toContain("translateY(-0.5px)");
+  });
+
+  it("动作选择芯片的固定快捷键提示有独立样式（对齐 Mac #1426）", () => {
+    expect(pageSource).toContain("preset-chip-label");
+    expect(pageSource).toContain("preset-chip-hint");
+    expect(pageSource).toContain("shortcutPresetShortcutHint");
+    expect(styles).toContain(".chip.preset-chip");
+    expect(styles).toContain(".preset-chip-hint");
+    const hintRule = styles.match(/\.preset-chip-hint\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(hintRule).toContain("font-size: 10px");
+    expect(hintRule).toContain("font-weight: 500");
+    expect(hintRule).toContain("white-space: nowrap");
+    expect(styles).toContain(".chip.selected .preset-chip-hint");
   });
 });

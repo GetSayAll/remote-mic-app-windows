@@ -36,8 +36,8 @@
 | 移动 App 下载入口（2026-11-27，2026-12-19 对齐 Mac #1402） | 设置页只保留标题后胶囊「下载 iOS 或 Android App」→ `https://sayall.app/mobile/`（已加入 `src-tauri/capabilities/default.json` opener 白名单）；不再有 App Store、Android 下载或复制按钮。常量与 Mac `AppLinks` 对齐并保留测试：`IOS_APP_STORE_URL`、`ANDROID_DOWNLOAD_URL`（蒲公英 `https://www.pgyer.com/sayall-android`）、`MOBILE_DOWNLOAD_PAGE_URL`、`ANDROID_GOOGLE_PLAY_URL`（当前 UI 不直接使用）；App Store 与蒲公英地址保留在白名单 | `src/lib/bridge.ts`、`MobileRemoteSection.vue`、`src-tauri/capabilities/default.json` |
 | 按键配置 | 按键映射（2026-12-07 取消映射总开关，配置始终生效） | `ButtonsPage.vue` |
 | 更高版本写入的未知按键动作（2026-11-11） | 动作摘要显示「不支持的动作（来自更新版本）」；当前版本只保留、不执行；编辑时第一次选择只解除保护，再次选择才替换。配置结构版本不降级，未知字段随文件 round-trip | `src/lib/bridge.ts`（`actionSummary` / `isKnownButtonAction`）、`ButtonsPage.vue` |
-| Windows 应用切换器（按键页「系统与媒体」） | 「切换应用」；卡片显示 `Alt + Tab`；悬停提示「切换应用：用左、右键选择，按“确定”确认，返回取消」。会话内方向键 / 确定 / 返回只操作系统切换器，15 秒无操作自动取消（对齐 Mac `Command+Tab` 临时会话，平台动作换成 Alt+Tab）；旧的一次性 `Alt+Tab` 绑定保留可执行。按键页、组合动作页与键位方案的预设芯片统一只显示按键组合，功能描述只作悬停提示；`Win + D`/`Win + L`/`Win + S`/`Win + Shift + S` 保存后摘要也显示 `Win`，不显示「左 Win」或「右 Win」。组合动作里的 `Alt + Tab` 也启动应用切换器会话（运行时按 Alt+Tab 识别）；键位方案复用共享清单的 `app_switcher` 动作。组合动作步骤在会话启动后立即完成，建议把 `Alt + Tab` 放在最后一步，避免后续步骤在切换器打开时继续发送按键 | `src/lib/shortcut-presets.ts`、`ButtonsPage.vue`、`MacrosPage.vue`、`src/lib/bridge.ts`（`actionSummary`）、`sayall-windows::app_switcher` |
-| 关闭当前窗口快捷键（按键页「系统与媒体」，2026-11-22） | 卡片显示 `Alt + F4`，紧跟在 `Win + D` 右侧；悬停提示「关闭当前窗口」；`Ctrl + W` 的「关闭窗口」保留。英文 `Close Current Window` | `src/lib/shortcut-presets.ts`、`src/lib/i18n/en/lib.ts` |
+| Windows 应用切换器（按键页「系统与媒体」） | 「切换应用」；动作格摘要与动作选择按钮显示「切换应用」（旧的一次性 `Alt+Tab` 绑定卡片仍显示 `Alt + Tab`）；悬停提示「切换应用：用左、右键选择，按“确定”确认，返回取消」。会话内方向键 / 确定 / 返回只操作系统切换器，15 秒无操作自动取消（对齐 Mac `Command+Tab` 临时会话，平台动作换成 Alt+Tab）；旧的一次性 `Alt+Tab` 绑定保留可执行。2026-12-21 对齐 Mac #1426：按键页与组合动作页的动作选择按钮左侧显示动作名、右侧显示固定快捷键提示（10px Medium；选中主题色、未选中次要色；`Esc`、`Enter`（回车）及其组合、方向键、`退格`、`删除`、空格、`Tab`、`Home`、`右键菜单`、`显示桌面`、`切换应用`以及静音/音量等没有固定快捷键的动作不显示提示），悬停提示仍为动作名或切换应用说明；键位方案的预设芯片仍只显示按键组合，功能描述只作悬停提示。按键卡片动作格摘要对齐 Mac `actionSummary`：命中预设快捷键显示动作名（如「显示桌面」「复制」「关闭窗口」「锁定」「搜索」「截图」「关闭当前窗口」），自定义快捷键仍显示实际组合键（Win 组合显示 `Win`，不显示「左 Win」或「右 Win」）。组合动作里的 `Alt + Tab` 也启动应用切换器会话（运行时按 Alt+Tab 识别）；键位方案复用共享清单的 `app_switcher` 动作。组合动作步骤在会话启动后立即完成，建议把 `Alt + Tab` 放在最后一步，避免后续步骤在切换器打开时继续发送按键 | `src/lib/shortcut-presets.ts`、`src/lib/shortcut-preset-hints.ts`、`ButtonsPage.vue`、`MacrosPage.vue`、`src/lib/bridge.ts`（`actionSummary`）、`sayall-windows::app_switcher` |
+| 关闭当前窗口快捷键（按键页「系统与媒体」，2026-11-22） | 动作格摘要与动作选择按钮显示「关闭当前窗口」、提示 `Alt + F4`，紧跟在「显示桌面」右侧；悬停提示「关闭当前窗口」；`Ctrl + W` 的「关闭窗口」保留。英文 `Close Current Window` | `src/lib/shortcut-presets.ts`、`src/lib/i18n/en/lib.ts` |
 | 虚拟声卡端点 | CABLE Input / CABLE Output（经典 2 通道驱动）；CABLE In 16 Ch（3.3.1.7 起的新版 16 通道驱动，渲染端） | VB-Audio 官方名称；界面文案只说“选择带『推荐』标记的 CABLE 设备”，不硬编码单独一个名字（2026-10-02 现场教训） |
 | 虚拟键盘设备（设备级语音快捷键通道，随 SayAllService 运行出现，Windows「蓝牙和其他设备」列表内显示） | 无线麦 SayAll 语音键盘 | `tools/phone-hid-broker/profiles/keyboard.json`（`productString`；2026-12-11 由测试遗留名改定） |
 | 第三方语音工具 Vokie | Vokie；官网 vokie.com；说明文案“流式显示，智能整理，不占用输入法”（Vokie 官方口径，原样引用） | `VOKIE_HOMEPAGE_URL`（`src/lib/bridge.ts`）、`ConnectionPage.vue` |
@@ -88,7 +88,7 @@
 | 自定义按键（逐键开关，2026-12-09 停用） | （不再出现在界面） | 原「全按键支持 / Full-key support」于 2026-12-07 停用；2026-12-09 起逐键开关也移除 |
 | 遥控器语音键 | Voice Button | 遥控器上的语音键；相关句子用 voice button |
 | 按住说话快捷键（输入工具触发键） | Voice Trigger Key / voice shortcut | 对齐 Mac `connection.voice_key_mode.title` / `onboarding.voice_tool.*` |
-| 切换应用（按键动作） | Switch Apps | 对齐 Mac `shortcut.preset.app_switcher`；卡片显示 `Alt + Tab` |
+| 切换应用（按键动作） | Switch Apps | 对齐 Mac `shortcut.preset.app_switcher`；动作格摘要显示「切换应用」 |
 | 单击 / 双击 | Single Press / Double Press | 遥控器按键触发方式；鼠标单击仍用 click |
 | 上一曲 / 下一曲 | Previous track / Next track | 对齐 Mac |
 | 小米蓝牙语音遥控器 2 / 2 Pro | Xiaomi Bluetooth Voice Remote 2 / 2 Pro | 包含「语音」与版本后缀 |
@@ -1191,3 +1191,12 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   - 第 4 步「语音输入工具」的一次性设置删除第 4 条「「<所选输入法>」保持按住说话」，固定为「快捷键一致」「设置麦克风」「输入法设置」3 条。
   - 语音输入页测试框内的 UIA `TextChanged` 提交观察不再跳过无线麦自身（WebView2 子进程），目标输入法为云识别时不会在 1.5 秒兜底窗口提前恢复原输入法。
 - 2026-12-21（目标输入法主题色与提示）：自动切换输入法卡片「目标输入法」标签改为主题色；目标输入法下拉行下方新增提示「切换到正确的输入法能加快语音响应。」。
+- 2026-12-21（删除常用语音快捷键参考入口）：语音输入页「常用语音快捷键」标题右侧的 `i` 按钮及居中参考弹窗整体移除，只保留常用与自定义快捷键芯片。落点：`src/pages/VoiceInputPage.vue`。
+- 2026-12-21（按键页灰色动作格高度再 -1px）：按键卡内灰色动作格（单击/双击/长按）高度由 47.5px 降为 46.5px——`.mapping-cells` 上下外边距 1px/1px → 1px/2px（累计比可用高度小 3px），外层按键卡仍保持 82px，标题/动作文字不改。落点：`src/styles.css`（两处重复规则同步）、`src/pages/ButtonsPage.styles.test.ts`。
+- 2026-12-21（按键页顶部留白 -4px 与键位方案条单行横向滚动）：顶部固定区底部留白 14→10px（顶部高度与画布起始同步上移 4px）；键位方案胶囊行改为单行横向滚动、不显示滚动条，鼠标悬停时普通滚轮转为横向滚动（无溢出时不拦截）。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts`。
+- 2026-12-21（按键页键位方案提示间距 +2px）：`.profile-scope-hint` 上外边距 0→2px，胶囊行底到提示文字顶 2→4px。落点：`src/styles.css`、`src/pages/ButtonsPage.styles.test.ts`。
+- 2026-12-21（按键页滚轮区域扩大 + 局部胶囊滚入 + 灰色动作格再 -1px）：键位方案胶囊行与提示文字合并为同一滚轮命中区（提示文字上悬停滚轮也可横向滚动胶囊行）；点击被裁切的方案胶囊自动滚入完全可视区；灰色动作格高度 46.5→45.5px（`.mapping-cells` 下外边距 2→3px），卡片保持 82px。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts`。
+- 2026-12-21（按键页胶囊行拖动滚动 + 动作格再 -1px/间距 -1px）：移除点击局部胶囊自动滚入；胶囊行支持按住拖动横向滚动（4px 阈值，拖动后拦截补发 click 避免误选）；灰色动作格 45.5→44.5px（`.mapping-cells` 下外边距 4px），动作格水平间距 4→3px。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts`。
+- 2026-12-21（按键页外层按键卡同步 -1px 至 81px）：`.mapping-card` 高度 82→81px（`CARD_HEIGHT` 同步 81px），灰色动作格保持 44.5px（下外边距 3px）、动作格间距 3px。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`src/pages/ButtonsPage.styles.test.ts`。
+- 2026-12-21（按键页胶囊行拖动后点击失效修复）：`setPointerCapture` 延后到越过 4px 拖动阈值之后，普通点击不再被重定向到容器，拖动滚动后点击仍可选中方案。落点：`src/pages/ButtonsPage.vue`、`src/pages/ButtonsPage.test.ts`。
+- 2026-12-21（按键页外层按键卡 80px、动作格间距 2px）：`.mapping-card` 高度 81→80px（`CARD_HEIGHT` 80px），`.mapping-cells` 间距 3→2px（动作格 43.5px）。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`src/pages/ButtonsPage.styles.test.ts`。

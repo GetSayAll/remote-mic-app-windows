@@ -13,6 +13,7 @@ import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
 import { t, tPage } from "../lib/i18n";
 import { effectiveLanguage } from "../lib/language-state";
 import { SHORTCUT_PRESET_GROUPS, shortcutPresetHint } from "../lib/shortcut-presets";
+import { shortcutPresetShortcutHint } from "../lib/shortcut-preset-hints";
 import { presetFocusDefault } from "../lib/focus-defaults";
 import {
   effectiveProfileForTarget,
@@ -943,17 +944,25 @@ const savedShortcuts = computed<Array<{ label: string; chord: MacroChord }>>(() 
 /**
  * 常用快捷键（与按键页同一份清单，只保留能换算成组合动作的条目）。
  *
- * chips 一律显示实际按键组合（`display` 优先），功能描述只作悬停提示，
- * 与按键页一致；`app_switcher` 由运行时识别 Alt+Tab 后启动会话。
+ * 芯片样式与按键页同步（对齐 Mac #1426）：动作名在左、固定快捷键提示在右，
+ * 显隐规则与按键页一致；`app_switcher` 由运行时识别 Alt+Tab 后启动会话。
  */
 const commonShortcutGroups = computed(() =>
   SHORTCUT_PRESET_GROUPS.map((group) => ({
     label: group.label,
     items: group.items.flatMap((item) => {
       const chord = macroChordFromKeys(item.keys);
-      return chord
-        ? [{ label: item.label, display: item.display, action: item.action, chord }]
-        : [];
+      if (!chord) return [];
+      const shortcutHint = shortcutPresetShortcutHint(item);
+      return [
+        {
+          label: item.label,
+          action: item.action,
+          chord,
+          shortcutHint,
+          ariaLabel: shortcutHint ? `${item.label} · ${shortcutHint}` : undefined,
+        },
+      ];
     }),
   })).filter((group) => group.items.length > 0),
 );
@@ -2449,7 +2458,7 @@ watch(
                         <button
                           v-for="item in group.items"
                           :key="item.label"
-                          class="chip"
+                          class="chip preset-chip"
                           :class="{
                             selected: sameChord(
                               draft.steps[selectedStepIndex].parameters.chord,
@@ -2458,9 +2467,15 @@ watch(
                           }"
                           type="button"
                           :title="shortcutPresetHint(item)"
+                          :aria-label="item.ariaLabel"
                           @click="applyChordToSelectedStep(item.chord)"
                         >
-                          {{ item.display ?? macroChordLabel(item.chord) }}
+                          <span class="preset-chip-label">{{ item.label }}</span>
+                          <span
+                            v-if="item.shortcutHint"
+                            class="preset-chip-hint"
+                            aria-hidden="true"
+                          >{{ item.shortcutHint }}</span>
                         </button>
                       </div>
                     </template>

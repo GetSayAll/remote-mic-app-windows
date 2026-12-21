@@ -846,6 +846,158 @@ describe("buttons mapping page", () => {
     expect(wrapper.emitted("navigate")?.at(-1)).toEqual(["voiceInput"]);
   });
 
+  it("键位方案胶囊行：悬停滚轮把竖直滚动转为横向滚动", async () => {
+    profileMock.state.value = {
+      ...emptyProfileState(),
+      available: true,
+      access: "allowed",
+      profiles: [
+        { id: "p-chrome", name: "Chrome" },
+        { id: "p-wechat", name: "微信" },
+      ],
+    };
+    const wrapper = await mountPage();
+    await flushPromises();
+    const chips = wrapper.find(".scope-chips");
+    expect(chips.exists()).toBe(true);
+    const el = chips.element as HTMLElement;
+    Object.defineProperty(el, "clientWidth", { configurable: true, value: 200 });
+    let scrollLeft = 0;
+    Object.defineProperty(el, "scrollLeft", {
+      configurable: true,
+      get: () => scrollLeft,
+      set: (value: number) => {
+        scrollLeft = value;
+      },
+    });
+
+    // 没有横向溢出：放行事件，不滚动。
+    Object.defineProperty(el, "scrollWidth", { configurable: true, value: 200 });
+    const idle = new WheelEvent("wheel", { deltaY: 80, bubbles: true, cancelable: true });
+    el.dispatchEvent(idle);
+    expect(idle.defaultPrevented).toBe(false);
+    expect(scrollLeft).toBe(0);
+
+    // 有溢出：普通竖直滚轮变成横向滚动，并阻止默认行为。
+    Object.defineProperty(el, "scrollWidth", { configurable: true, value: 600 });
+    const vertical = new WheelEvent("wheel", { deltaY: 80, bubbles: true, cancelable: true });
+    el.dispatchEvent(vertical);
+    expect(vertical.defaultPrevented).toBe(true);
+    expect(scrollLeft).toBe(80);
+
+    // 横向滚轮（触控板/横向滚轮）按 deltaX 滚动。
+    const horizontal = new WheelEvent("wheel", {
+      deltaX: -40,
+      deltaY: 10,
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(horizontal);
+    expect(horizontal.defaultPrevented).toBe(true);
+    expect(scrollLeft).toBe(40);
+    wrapper.unmount();
+  });
+
+  it("键位方案提示文字区域悬停滚轮同样横向滚动胶囊行", async () => {
+    profileMock.state.value = {
+      ...emptyProfileState(),
+      available: true,
+      access: "allowed",
+      selectedProfileId: "p-chrome",
+      editing: true,
+      profiles: [{ id: "p-chrome", name: "Chrome" }],
+    };
+    const wrapper = await mountPage();
+    await flushPromises();
+    const hint = wrapper.find(".profile-scope-hint");
+    expect(hint.exists()).toBe(true);
+    const chipsEl = wrapper.find(".scope-chips").element as HTMLElement;
+    Object.defineProperty(chipsEl, "clientWidth", { configurable: true, value: 200 });
+    Object.defineProperty(chipsEl, "scrollWidth", { configurable: true, value: 600 });
+    let scrollLeft = 0;
+    Object.defineProperty(chipsEl, "scrollLeft", {
+      configurable: true,
+      get: () => scrollLeft,
+      set: (value: number) => {
+        scrollLeft = value;
+      },
+    });
+
+    const wheel = new WheelEvent("wheel", { deltaY: 60, bubbles: true, cancelable: true });
+    hint.element.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(scrollLeft).toBe(60);
+    wrapper.unmount();
+  });
+
+  it("按住键位方案胶囊行左右拖动可横向滚动，拖动后的补发 click 不误选方案", async () => {
+    profileMock.state.value = {
+      ...emptyProfileState(),
+      available: true,
+      access: "allowed",
+      profiles: [
+        { id: "p-one", name: "方案一" },
+        { id: "p-two", name: "方案二" },
+      ],
+    };
+    const select = profileMock.scope.select as ReturnType<typeof vi.fn>;
+    select.mockClear();
+    const wrapper = await mountPage();
+    await flushPromises();
+    const chipsEl = wrapper.find(".scope-chips").element as HTMLElement;
+    Object.defineProperty(chipsEl, "clientWidth", { configurable: true, value: 200 });
+    Object.defineProperty(chipsEl, "scrollWidth", { configurable: true, value: 600 });
+    let scrollLeft = 0;
+    Object.defineProperty(chipsEl, "scrollLeft", {
+      configurable: true,
+      get: () => scrollLeft,
+      set: (value: number) => {
+        scrollLeft = value;
+      },
+    });
+    const setCapture = vi.fn();
+    const releaseCapture = vi.fn();
+    Object.defineProperty(chipsEl, "setPointerCapture", { configurable: true, value: setCapture });
+    Object.defineProperty(chipsEl, "releasePointerCapture", {
+      configurable: true,
+      value: releaseCapture,
+    });
+
+    // 拖动幅度小于阈值：不滚动、不进入拖动态，也不捕获指针（避免普通点击被重定向到容器）。
+    chipsEl.dispatchEvent(new MouseEvent("pointerdown", { clientX: 100, button: 0, bubbles: true }));
+    chipsEl.dispatchEvent(new MouseEvent("pointermove", { clientX: 102, bubbles: true }));
+    expect(scrollLeft).toBe(0);
+    expect(chipsEl.classList.contains("is-dragging")).toBe(false);
+    expect(setCapture).not.toHaveBeenCalled();
+    chipsEl.dispatchEvent(new MouseEvent("pointerup", { clientX: 102, bubbles: true }));
+    expect(releaseCapture).not.toHaveBeenCalled();
+
+    // 向左拖动 100px：越过阈值后才捕获指针并向右滚动 100px；反方向拖动按起点回算。
+    chipsEl.dispatchEvent(new MouseEvent("pointerdown", { clientX: 300, button: 0, bubbles: true }));
+    expect(setCapture).not.toHaveBeenCalled();
+    chipsEl.dispatchEvent(new MouseEvent("pointermove", { clientX: 200, bubbles: true }));
+    expect(scrollLeft).toBe(100);
+    expect(chipsEl.classList.contains("is-dragging")).toBe(true);
+    expect(setCapture).toHaveBeenCalledTimes(1);
+    chipsEl.dispatchEvent(new MouseEvent("pointermove", { clientX: 220, bubbles: true }));
+    expect(scrollLeft).toBe(80);
+    chipsEl.dispatchEvent(new MouseEvent("pointerup", { clientX: 220, bubbles: true }));
+    expect(chipsEl.classList.contains("is-dragging")).toBe(false);
+    expect(releaseCapture).toHaveBeenCalledTimes(1);
+
+    // 拖动结束后浏览器补发的 click 被拦下，不触发方案选择；下一次正常点击可选中。
+    const secondChip = wrapper.findAll(".scope-chip")[1];
+    secondChip.element.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    expect(select).not.toHaveBeenCalled();
+    secondChip.element.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    expect(select).toHaveBeenCalledWith("p-one");
+    wrapper.unmount();
+  });
+
   it("does not register listeners or polling after unmounting during initial load", async () => {
     let resolveMappings!: (value: Awaited<ReturnType<typeof getButtonMappings>>) => void;
     const pendingMappings = new Promise<Awaited<ReturnType<typeof getButtonMappings>>>(
@@ -1210,11 +1362,11 @@ describe("buttons mapping page", () => {
     expect(wrapper.find(".mapping-editor").text()).toContain("先给这个按键配置长按动作");
     expect((chip("重复长按动作")!.element as HTMLButtonElement).disabled).toBe(true);
 
-    // 选择可连续执行的长按动作（Backspace）后该选项可用。
+    // 选择可连续执行的长按动作（退格）后该选项可用。
     const backspaceChip = wrapper
       .find(".mapping-editor")
       .findAll(".chip")
-      .find((item) => item.text() === "Backspace");
+      .find((item) => item.text() === "退格");
     await backspaceChip!.trigger("click");
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("长按动作未保存");
@@ -1256,7 +1408,7 @@ describe("buttons mapping page", () => {
     const backspaceChip = wrapper
       .find(".mapping-editor")
       .findAll(".chip")
-      .find((item) => item.text() === "Backspace");
+      .find((item) => item.text() === "退格");
     await backspaceChip!.trigger("click");
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
@@ -1298,7 +1450,7 @@ describe("buttons mapping page", () => {
     const backspaceChip = wrapper
       .find(".mapping-editor")
       .findAll(".chip")
-      .find((item) => item.text() === "Backspace");
+      .find((item) => item.text() === "退格");
     await backspaceChip!.trigger("click");
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
@@ -1332,7 +1484,7 @@ describe("buttons mapping page", () => {
       wrapper
         .find(".mapping-editor")
         .findAll(".chip")
-        .find((item) => item.text() === "Backspace");
+        .find((item) => item.text() === "退格");
     await backspaceChip()!.trigger("click");
     expect(saveButtonMappings).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain("再次选择任意动作将替换它");
@@ -1372,7 +1524,7 @@ describe("buttons mapping page", () => {
     const backspaceChip = wrapper
       .find(".mapping-editor")
       .findAll(".chip")
-      .find((item) => item.text() === "Backspace");
+      .find((item) => item.text() === "退格");
     await backspaceChip!.trigger("click");
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
@@ -1406,7 +1558,7 @@ describe("buttons mapping page", () => {
     const backspaceChip = wrapper
       .find(".mapping-editor")
       .findAll(".chip")
-      .find((item) => item.text() === "Backspace");
+      .find((item) => item.text() === "退格");
     await backspaceChip!.trigger("click");
     await vi.waitFor(() => {
       if (vi.mocked(saveButtonMappings).mock.calls.length === 0) throw new Error("未保存");
@@ -2464,27 +2616,104 @@ describe("buttons mapping page", () => {
 
 
 
-  it("预设芯片显示实际按键组合，功能描述退为悬停提示", async () => {
+  it("预设芯片左侧显示动作名、右侧显示固定快捷键提示（对齐 Mac #1426）", async () => {
     const wrapper = await mountPage();
     await openCell(wrapper, "电源", 0);
-    const chips = wrapper.findAll(".mapping-editor .chip");
-    const texts = chips.map((chip) => chip.text());
+    const chips = wrapper.findAll(".mapping-editor .chip.preset-chip");
+    const chipByLabel = (label: string) => {
+      const chip = chips.find((item) => item.find(".preset-chip-label").text() === label);
+      expect(chip, `未找到预设芯片：${label}`).toBeDefined();
+      return chip!;
+    };
 
-    expect(texts).toContain("Ctrl + C");
-    expect(texts).toContain("Alt + Tab");
-    expect(texts).toContain("Alt + F4");
-    expect(texts).toContain("Backspace");
-    expect(texts).toContain("Win + Shift + S");
-    expect(texts).not.toContain("复制");
-    expect(texts).not.toContain("退格");
-    expect(texts).not.toContain("截图");
-    expect(chips.find((chip) => chip.text() === "Ctrl + C")!.attributes("title")).toBe("复制");
-    expect(chips.find((chip) => chip.text() === "Alt + Tab")!.attributes("title")).toBe(
+    expect(chipByLabel("复制").find(".preset-chip-hint").text()).toBe("Ctrl + C");
+    expect(chipByLabel("复制").find(".preset-chip-hint").attributes("aria-hidden")).toBe("true");
+    expect(chipByLabel("复制").attributes("title")).toBe("复制");
+    expect(chipByLabel("复制").attributes("aria-label")).toBe("复制 · Ctrl + C");
+    expect(chipByLabel("关闭当前窗口").find(".preset-chip-hint").text()).toBe("Alt + F4");
+    expect(chipByLabel("关闭当前窗口").attributes("title")).toBe("关闭当前窗口");
+    expect(chipByLabel("截图").find(".preset-chip-hint").text()).toBe("Win + Shift + S");
+
+    // 键名动作、回车及其组合、显示桌面、切换应用与媒体键不显示提示。
+    for (const label of [
+      "Esc",
+      "Enter",
+      "发送",
+      "换行",
+      "↑",
+      "退格",
+      "删除",
+      "显示桌面",
+      "切换应用",
+      "静音",
+    ]) {
+      expect(chipByLabel(label).find(".preset-chip-hint").exists(), label).toBe(false);
+    }
+    expect(chipByLabel("Esc").text()).toBe("Esc");
+    expect(chipByLabel("Esc").attributes("aria-label")).toBeUndefined();
+    expect(chipByLabel("退格").text()).toBe("退格");
+    expect(chipByLabel("退格").attributes("aria-label")).toBeUndefined();
+    expect(chipByLabel("显示桌面").text()).toBe("显示桌面");
+    expect(chipByLabel("切换应用").attributes("title")).toBe(
       "切换应用：用左、右键选择，按“确定”确认，返回取消",
     );
-    expect(chips.find((chip) => chip.text() === "Alt + F4")!.attributes("title")).toBe(
-      "关闭当前窗口",
-    );
+  });
+
+  it("老用户已保存的按键映射沿用原数据，新芯片样式下仍正确选中（无需转换）", async () => {
+    // 老配置数据形状与改动前完全一致：快捷键仍是 chord keys，切换应用仍是
+    // app_switcher 会话动作；本次只改芯片展示，不重写、不迁移这些数据。
+    vi.mocked(getButtonMappings).mockResolvedValueOnce({
+      schemaVersion: 8,
+      enabled: true,
+      actions: {
+        back: {
+          single: { type: "shortcut", chord: { keys: ["backspace"] } },
+          double: { type: "disabled" },
+          long: { type: "disabled" },
+        },
+        power: {
+          single: { type: "shortcut", chord: { keys: ["control", "w"] } },
+          double: { type: "disabled" },
+          long: { type: "shortcut", chord: { keys: ["left_windows", "l"] } },
+        },
+        menu: {
+          single: { type: "app_switcher" },
+          double: { type: "disabled" },
+          long: { type: "disabled" },
+        },
+      },
+    });
+    const wrapper = await mountPage();
+    const selectedChip = () => {
+      const chips = wrapper.findAll(".mapping-editor .chip.preset-chip.selected");
+      expect(chips.length, "应有且仅有一个预设芯片处于选中态").toBe(1);
+      const chip = chips[0]!;
+      return {
+        label: chip.find(".preset-chip-label").text(),
+        hint: chip.find(".preset-chip-hint").exists() ? chip.find(".preset-chip-hint").text() : null,
+      };
+    };
+
+    await openCell(wrapper, "返回", 0);
+    expect(selectedChip()).toEqual({ label: "退格", hint: null });
+
+    await openCell(wrapper, "电源", 0);
+    expect(selectedChip()).toEqual({ label: "关闭窗口", hint: "Ctrl + W" });
+
+    await openCell(wrapper, "电源", 2);
+    expect(selectedChip()).toEqual({ label: "锁定", hint: "Win + L" });
+
+    await openCell(wrapper, "菜单", 0);
+    expect(selectedChip()).toEqual({ label: "切换应用", hint: null });
+    expect(saveButtonMappings).not.toHaveBeenCalled();
+
+    // 老数据在动作格里的摘要同样显示动作语义名（对齐 Mac actionSummary）。
+    const cardText = (label: string) =>
+      wrapper.findAll(".mapping-card").find((card) => card.text().includes(label))!.text();
+    expect(cardText("返回")).toContain("退格");
+    expect(cardText("电源")).toContain("关闭窗口");
+    expect(cardText("电源")).toContain("锁定");
+    expect(cardText("菜单")).toContain("切换应用");
   });
 
   it("方向键箭头用加粗描边，普通文字不受影响", async () => {
@@ -2539,26 +2768,48 @@ describe("buttons mapping page", () => {
     ]);
   });
 
-  it("选中 Win 组合后摘要与卡片显示 Win，而不是左 Win", async () => {
+  it("选中显示桌面后摘要与卡片显示动作语义名，而不是 Win 组合键", async () => {
     const wrapper = await mountPage();
     await openCell(wrapper, "电源", 0);
     const chip = wrapper
       .findAll(".mapping-editor .chip")
-      .find((element) => element.text() === "Win + D");
+      .find((element) => element.text() === "显示桌面");
     expect(chip).toBeDefined();
     await chip!.trigger("click");
     await vi.waitFor(() => expect(saveButtonMappings).toHaveBeenCalled());
     await flushPromises();
 
     const editorText = wrapper.find(".mapping-editor").text();
-    expect(editorText).toContain("当前：Win + D");
+    expect(editorText).toContain("当前：显示桌面");
+    expect(editorText).not.toContain("Win + D");
     expect(editorText).not.toContain("左 Win");
 
     const powerCard = wrapper
       .findAll(".mapping-card")
       .find((card) => card.text().includes("电源"))!;
-    expect(powerCard.text()).toContain("Win + D");
+    expect(powerCard.text()).toContain("显示桌面");
+    expect(powerCard.text()).not.toContain("Win + D");
     expect(powerCard.text()).not.toContain("左 Win");
+  });
+
+  it("自定义 Win 组合的摘要与卡片仍显示 Win，而不是左 Win", async () => {
+    vi.mocked(getButtonMappings).mockResolvedValueOnce({
+      enabled: true,
+      actions: {
+        power: {
+          single: { type: "shortcut", chord: { keys: ["right_windows", "k"] } },
+          double: { type: "disabled" },
+          long: { type: "disabled" },
+        },
+      },
+    });
+    const wrapper = await mountPage();
+    const powerCard = wrapper
+      .findAll(".mapping-card")
+      .find((card) => card.text().includes("电源"))!;
+    expect(powerCard.text()).toContain("Win + K");
+    expect(powerCard.text()).not.toContain("左 Win");
+    expect(powerCard.text()).not.toContain("右 Win");
   });
 
   it("切换应用芯片写入 app_switcher 会话动作而不是一次性快捷键", async () => {
@@ -2566,7 +2817,7 @@ describe("buttons mapping page", () => {
     await openCell(wrapper, "电源", 0);
     const chip = wrapper
       .findAll(".mapping-editor .chip")
-      .find((element) => element.text() === "Alt + Tab");
+      .find((element) => element.text() === "切换应用");
     expect(chip).toBeDefined();
     await chip!.trigger("click");
     await vi.waitFor(() => expect(saveButtonMappings).toHaveBeenCalled());
@@ -2575,8 +2826,8 @@ describe("buttons mapping page", () => {
     };
     expect(saved.actions.power!.single).toEqual({ type: "app_switcher" });
     const summary = wrapper.find(".mapping-editor .card-title-row p").text();
-    expect(summary).toContain("Alt + Tab");
-    expect(summary).not.toContain("切换应用");
+    expect(summary).toContain("切换应用");
+    expect(summary).not.toContain("Alt + Tab");
   });
 
 
@@ -2584,7 +2835,7 @@ describe("buttons mapping page", () => {
     const wrapper = await mountPage();
     await openCell(wrapper, "电源", 2);
     expect(await chipState(wrapper, "Esc")).toBe(false);
-    expect(await chipState(wrapper, "Win + Shift + S")).toBe(false);
+    expect(await chipState(wrapper, "截图")).toBe(false);
     expect(await chipState(wrapper, "录入自定义快捷键")).toBe(false);
     expect(await chipState(wrapper, "添加应用")).toBe(false);
     expect(wrapper.find(".mapping-editor").text()).not.toContain("原生按键动作");
