@@ -37,6 +37,9 @@ internal static class ActionInjection
     public const int MaxUsages = 6;
     public const byte MaxHoldMs = 200;
     public const byte MinHoldMs = 10;
+    /// <summary>F24：普通功能键，避免与输入法/应用快捷键冲突。</summary>
+    public const byte ImeSwitchGuardUsage = 0x73;
+    public const int ImeSwitchGuardGapMs = 80;
 
     /// <summary>一条注入请求：HID 修饰位 + 按住时长 + Keyboard/Keypad usage 列表。</summary>
     public sealed record TapRequest(byte Modifiers, byte HoldMs, byte[] Usages);
@@ -209,7 +212,7 @@ internal static class ActionInjection
                     try { await Task.Delay(request.HoldMs, stopping); }
                     finally
                     {
-                        submit(request, true);
+                        ReleaseWithImeSwitchGuard(submit, request);
                         released = true;
                     }
                     await TryAckAsync(stream, AckOk, stopping);
@@ -312,7 +315,14 @@ internal static class ActionInjection
                         log($"inject=protocol-violation kind=0x{next:X2}");
                         return "protocol";
                     }
-                    submit(request, true);
+                    if (abnormalRelease)
+                    {
+                        submit(request, true);
+                    }
+                    else
+                    {
+                        ReleaseWithImeSwitchGuard(submit, request);
+                    }
                     released = true;
                     slot.Release();
                     if (!abnormalRelease)
@@ -334,7 +344,7 @@ internal static class ActionInjection
                 {
                     if (!released)
                     {
-                        try { submit(request, true); } catch (Exception) { }
+                        try { ReleaseWithImeSwitchGuard(submit, request); } catch (Exception) { }
                         slot.Release();
                     }
                 }
@@ -353,6 +363,46 @@ internal static class ActionInjection
             return "protocol";
         }
         return "upstream";
+    }
+
+    /// <summary>Shift + Ctrl/Alt 松开会被 Windows 当成输入法切换热键（如 Ctrl+Shift）。</summary>
+    public static bool NeedsImeSwitchGuard(byte modifiers)
+    {
+        var shift = (modifiers & 0x22) != 0;
+        var ctrlOrAlt = (modifiers & 0x55) != 0;
+        return shift && ctrlOrAlt;
+    }
+
+    /// <summary>
+    /// Shift + Ctrl/Alt 组合若含被输入法消费的快捷键（如 Ctrl+Shift+K），系统可能
+    /// 只看到修饰键而把释放当成输入法切换。先单独提交去掉普通键、保留修饰键的报告，
+    /// 再用按住的修饰键点一次中性键 F24 重置切换序列，最后清空报告；
+    /// 守卫失败也必须继续最终释放。
+    /// </summary>
+    static void ReleaseWithImeSwitchGuard(Action<TapRequest, bool> submit, TapRequest request)
+    {
+        if (NeedsImeSwitchGuard(request.Modifiers))
+        {
+            var modsOnly = new TapRequest(request.Modifiers, 0, Array.Empty<byte>());
+            var neutral = new TapRequest(request.Modifiers, 0, new[] { ImeSwitchGuardUsage });
+            try
+            {
+                if (request.Usages.Length > 0)
+                {
+                    submit(modsOnly, false);
+                    Thread.Sleep(ImeSwitchGuardGapMs);
+                }
+                submit(neutral, false);
+                Thread.Sleep(ImeSwitchGuardGapMs);
+                submit(modsOnly, false);
+                Thread.Sleep(ImeSwitchGuardGapMs);
+            }
+            catch (Exception)
+            {
+                // 守卫只负责规避输入法切换，失败也必须继续最终释放。
+            }
+        }
+        submit(request, true);
     }
 
     static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, CancellationToken stopping)

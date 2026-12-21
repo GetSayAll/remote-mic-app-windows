@@ -2401,6 +2401,77 @@ impl KeyChord {
         }
         Ok(self)
     }
+
+    /// 按住说话快捷键的额外约束（与前端 voice-hotkey-rules 保持一致）：
+    /// 最多一个普通键、排除音量/媒体键、单键只允许功能键/Esc 或修饰键，
+    /// 禁止单独 Win 与系统保留组合。
+    pub fn validated_voice_hotkey(self) -> Result<Self, SendInputError> {
+        let chord = self.validated()?;
+        let primary_keys = chord.keys.iter().filter(|key| !key.is_modifier()).count();
+        if primary_keys > 1 {
+            return Err(SendInputError::VoiceHotkeyMultiplePrimaryKeys);
+        }
+        if let Some(key) = chord.keys.iter().find(|key| {
+            matches!(
+                key,
+                KeyCode::VolumeMute
+                    | KeyCode::VolumeDown
+                    | KeyCode::VolumeUp
+                    | KeyCode::MediaPrev
+                    | KeyCode::MediaNext
+                    | KeyCode::MediaPlayPause
+            )
+        }) {
+            return Err(SendInputError::VoiceHotkeyMediaKey(*key));
+        }
+        if chord.keys.len() == 1 {
+            let key = chord.keys[0];
+            if matches!(key, KeyCode::LeftWindows | KeyCode::RightWindows) {
+                return Err(SendInputError::VoiceHotkeyStandaloneWindows);
+            }
+            if !key.is_modifier()
+                && !matches!(
+                    key,
+                    KeyCode::Escape
+                        | KeyCode::F1
+                        | KeyCode::F2
+                        | KeyCode::F3
+                        | KeyCode::F4
+                        | KeyCode::F5
+                        | KeyCode::F6
+                        | KeyCode::F7
+                        | KeyCode::F8
+                        | KeyCode::F9
+                        | KeyCode::F10
+                        | KeyCode::F11
+                        | KeyCode::F12
+                )
+            {
+                return Err(SendInputError::VoiceHotkeyStandaloneKey(key));
+            }
+        }
+        let has_win = chord
+            .keys
+            .iter()
+            .any(|key| matches!(key, KeyCode::LeftWindows | KeyCode::RightWindows));
+        if has_win && chord.keys.contains(&KeyCode::L) {
+            return Err(SendInputError::VoiceHotkeyReservedChord);
+        }
+        let has_ctrl = chord.keys.iter().any(|key| {
+            matches!(
+                key,
+                KeyCode::Control | KeyCode::LeftControl | KeyCode::RightControl
+            )
+        });
+        let has_alt = chord
+            .keys
+            .iter()
+            .any(|key| matches!(key, KeyCode::Alt | KeyCode::LeftAlt | KeyCode::RightAlt));
+        if has_ctrl && has_alt && chord.keys.contains(&KeyCode::Delete) {
+            return Err(SendInputError::VoiceHotkeyReservedChord);
+        }
+        Ok(chord)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2432,6 +2503,59 @@ pub fn plan_key_up(chord: &KeyChord) -> Result<Vec<PlannedKeyEvent>, SendInputEr
             is_key_up: true,
         })
         .collect())
+}
+
+/// 同时包含 Shift 与 Ctrl/Alt 的按住和弦在松键时会被 Windows 的输入法切换
+/// 热键吞掉：实际语音工具还没提交文字，当前输入法就被切走了。松主键后、
+/// 松修饰键前需插入一次中性键点击打断该热键序列。
+pub fn needs_language_switch_guard(chord: &KeyChord) -> bool {
+    let has_shift = chord.keys.iter().any(|key| {
+        matches!(
+            key,
+            KeyCode::Shift | KeyCode::LeftShift | KeyCode::RightShift
+        )
+    });
+    let has_ctrl_or_alt = chord.keys.iter().any(|key| {
+        matches!(
+            key,
+            KeyCode::Control
+                | KeyCode::LeftControl
+                | KeyCode::RightControl
+                | KeyCode::Alt
+                | KeyCode::LeftAlt
+                | KeyCode::RightAlt
+        )
+    });
+    has_shift && has_ctrl_or_alt
+}
+
+/// 带输入法切换守卫的按住释放顺序：先放普通键，保留修饰键给调用方插入
+/// 中性点击，最后才放修饰键。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardedKeyUpPlan {
+    pub main_keys: Vec<PlannedKeyEvent>,
+    pub modifier_keys: Vec<PlannedKeyEvent>,
+}
+
+pub fn plan_guarded_key_up(chord: &KeyChord) -> Result<GuardedKeyUpPlan, SendInputError> {
+    let chord = chord.clone().validated()?;
+    let mut main_keys = Vec::new();
+    let mut modifier_keys = Vec::new();
+    for key in chord.keys.into_iter().rev() {
+        let event = PlannedKeyEvent {
+            key,
+            is_key_up: true,
+        };
+        if key.is_modifier() {
+            modifier_keys.push(event);
+        } else {
+            main_keys.push(event);
+        }
+    }
+    Ok(GuardedKeyUpPlan {
+        main_keys,
+        modifier_keys,
+    })
 }
 
 pub fn plan_key_tap(chord: &KeyChord) -> Result<Vec<PlannedKeyEvent>, SendInputError> {
@@ -2478,6 +2602,83 @@ pub fn send_key_tap_with(
         sent,
         expected: events.len(),
     })
+}
+
+/// 带输入法切换守卫的点按：松主键后保留修饰键点一次中性键，再松修饰键。
+/// 仅用于同时含 Shift 与 Ctrl/Alt 的组合；普通组合仍走 `send_key_tap_with`。
+pub fn send_key_tap_guarded_with(
+    chord: &KeyChord,
+    mut sender: impl FnMut(&[PlannedKeyEvent]) -> Result<usize, String>,
+    mut send_neutral_tap: impl FnMut() -> Result<usize, String>,
+) -> Result<usize, SendInputError> {
+    let down_events = plan_key_down(chord)?;
+    let plan = plan_guarded_key_up(chord)?;
+    let expected_total = chord.keys.len().saturating_mul(2) + 2;
+    let rollback = |sender: &mut dyn FnMut(&[PlannedKeyEvent]) -> Result<usize, String>| {
+        for key in chord.keys.iter().rev() {
+            let _ = sender(&[PlannedKeyEvent {
+                key: *key,
+                is_key_up: true,
+            }]);
+        }
+    };
+
+    let down_sent = match sender(&down_events) {
+        Ok(sent) => sent,
+        Err(error) => {
+            rollback(&mut sender);
+            return Err(SendInputError::Backend(error));
+        }
+    };
+    if down_sent != down_events.len() {
+        rollback(&mut sender);
+        return Err(SendInputError::PartialDelivery {
+            sent: down_sent,
+            expected: expected_total,
+        });
+    }
+    let mut sent_total = down_sent;
+
+    if !plan.main_keys.is_empty() {
+        match sender(&plan.main_keys) {
+            Ok(sent) if sent == plan.main_keys.len() => sent_total += sent,
+            Ok(sent) => {
+                rollback(&mut sender);
+                return Err(SendInputError::PartialDelivery {
+                    sent: sent_total + sent,
+                    expected: expected_total,
+                });
+            }
+            Err(error) => {
+                rollback(&mut sender);
+                return Err(SendInputError::Backend(error));
+            }
+        }
+    }
+    match send_neutral_tap() {
+        Ok(sent) => sent_total += sent,
+        Err(error) => {
+            rollback(&mut sender);
+            return Err(SendInputError::Backend(error));
+        }
+    }
+    if !plan.modifier_keys.is_empty() {
+        match sender(&plan.modifier_keys) {
+            Ok(sent) if sent == plan.modifier_keys.len() => sent_total += sent,
+            Ok(sent) => {
+                rollback(&mut sender);
+                return Err(SendInputError::PartialDelivery {
+                    sent: sent_total + sent,
+                    expected: expected_total,
+                });
+            }
+            Err(error) => {
+                rollback(&mut sender);
+                return Err(SendInputError::Backend(error));
+            }
+        }
+    }
+    Ok(sent_total)
 }
 
 /// 注入形态（纯函数）：本次 chord 走的是扫描码注入还是虚拟键注入。
@@ -2597,6 +2798,16 @@ pub enum SendInputError {
     ChordTooLong(usize),
     #[error("a shortcut contains duplicate key {0:?}")]
     DuplicateKey(KeyCode),
+    #[error("a voice shortcut may contain at most one non-modifier key")]
+    VoiceHotkeyMultiplePrimaryKeys,
+    #[error("a voice shortcut cannot use media or volume key {0:?}")]
+    VoiceHotkeyMediaKey(KeyCode),
+    #[error("a voice shortcut cannot be standalone key {0:?}")]
+    VoiceHotkeyStandaloneKey(KeyCode),
+    #[error("a voice shortcut cannot be the standalone Windows key")]
+    VoiceHotkeyStandaloneWindows,
+    #[error("a voice shortcut cannot use a reserved system combination")]
+    VoiceHotkeyReservedChord,
     #[error("SendInput delivered only {sent}/{expected} events; release rollback was attempted")]
     PartialDelivery { sent: usize, expected: usize },
     #[error("SendInput backend failed with unknown delivery state: {0}")]
@@ -2930,6 +3141,64 @@ mod tests {
         assert_eq!(
             chord(&[KeyCode::A, KeyCode::A]).validated(),
             Err(SendInputError::DuplicateKey(KeyCode::A))
+        );
+    }
+
+    #[test]
+    fn voice_hotkey_validation_accepts_common_hold_shortcuts() {
+        for keys in [
+            vec![KeyCode::RightAlt],
+            vec![KeyCode::LeftAlt],
+            vec![KeyCode::RightControl],
+            vec![KeyCode::LeftControl, KeyCode::LeftWindows],
+            vec![KeyCode::RightAlt, KeyCode::D],
+            vec![KeyCode::LeftControl, KeyCode::LeftShift, KeyCode::K],
+            vec![KeyCode::F6],
+            vec![KeyCode::Escape],
+            vec![KeyCode::RightWindows, KeyCode::RightControl],
+        ] {
+            assert!(chord(&keys).validated_voice_hotkey().is_ok(), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn voice_hotkey_validation_rejects_unsafe_or_unsupported_chords() {
+        assert_eq!(
+            chord(&[]).validated_voice_hotkey(),
+            Err(SendInputError::EmptyChord)
+        );
+        assert_eq!(
+            chord(&[KeyCode::LeftControl, KeyCode::A, KeyCode::B]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyMultiplePrimaryKeys)
+        );
+        assert_eq!(
+            chord(&[KeyCode::VolumeUp]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyMediaKey(KeyCode::VolumeUp))
+        );
+        assert_eq!(
+            chord(&[KeyCode::LeftControl, KeyCode::MediaPlayPause]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyMediaKey(KeyCode::MediaPlayPause))
+        );
+        assert_eq!(
+            chord(&[KeyCode::D]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyStandaloneKey(KeyCode::D))
+        );
+        assert_eq!(
+            chord(&[KeyCode::Space]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyStandaloneKey(KeyCode::Space))
+        );
+        assert_eq!(
+            chord(&[KeyCode::LeftWindows]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyStandaloneWindows)
+        );
+        assert_eq!(
+            chord(&[KeyCode::LeftWindows, KeyCode::L]).validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyReservedChord)
+        );
+        assert_eq!(
+            chord(&[KeyCode::LeftControl, KeyCode::LeftAlt, KeyCode::Delete])
+                .validated_voice_hotkey(),
+            Err(SendInputError::VoiceHotkeyReservedChord)
         );
     }
 
@@ -5075,5 +5344,94 @@ mod tests {
         assert_eq!(repaired.applications.len(), 1);
         assert_eq!(repaired.applications[0].name, "Good");
         repaired.normalized().unwrap();
+    }
+
+    #[test]
+    fn language_switch_guard_targets_shift_with_ctrl_or_alt() {
+        assert!(needs_language_switch_guard(&chord(&[
+            KeyCode::LeftShift,
+            KeyCode::LeftControl,
+            KeyCode::K
+        ])));
+        assert!(needs_language_switch_guard(&chord(&[
+            KeyCode::RightShift,
+            KeyCode::LeftAlt,
+            KeyCode::E
+        ])));
+        assert!(!needs_language_switch_guard(&chord(&[
+            KeyCode::LeftControl,
+            KeyCode::LeftWindows
+        ])));
+        assert!(!needs_language_switch_guard(&chord(&[
+            KeyCode::LeftControl,
+            KeyCode::LeftAlt,
+            KeyCode::K
+        ])));
+        assert!(!needs_language_switch_guard(&chord(&[KeyCode::RightAlt])));
+    }
+
+    #[test]
+    fn guarded_key_up_releases_main_key_before_modifiers() {
+        let plan = plan_guarded_key_up(&chord(&[
+            KeyCode::LeftShift,
+            KeyCode::LeftControl,
+            KeyCode::K,
+        ]))
+        .expect("guard plan");
+        assert_eq!(plan.main_keys.len(), 1);
+        assert_eq!(plan.main_keys[0].key, KeyCode::K);
+        assert!(plan.main_keys[0].is_key_up);
+        assert_eq!(
+            plan.modifier_keys
+                .iter()
+                .map(|event| event.key)
+                .collect::<Vec<_>>(),
+            vec![KeyCode::LeftControl, KeyCode::LeftShift]
+        );
+        assert!(plan.modifier_keys.iter().all(|event| event.is_key_up));
+
+        let modifier_only =
+            plan_guarded_key_up(&chord(&[KeyCode::LeftControl, KeyCode::LeftShift]))
+                .expect("modifier-only guard plan");
+        assert!(modifier_only.main_keys.is_empty());
+        assert_eq!(modifier_only.modifier_keys.len(), 2);
+    }
+
+    #[test]
+    fn guarded_tap_releases_main_key_before_modifiers_with_neutral_tap() {
+        let chord = chord(&[KeyCode::LeftShift, KeyCode::LeftControl, KeyCode::K]);
+        let mut batches: Vec<Vec<(KeyCode, bool)>> = Vec::new();
+        let mut neutral_calls = 0usize;
+        let sent = send_key_tap_guarded_with(
+            &chord,
+            |events| {
+                batches.push(
+                    events
+                        .iter()
+                        .map(|event| (event.key, event.is_key_up))
+                        .collect(),
+                );
+                Ok(events.len())
+            },
+            || {
+                neutral_calls += 1;
+                Ok(2)
+            },
+        )
+        .expect("guarded tap");
+        assert_eq!(sent, 8);
+        assert_eq!(neutral_calls, 1);
+        assert_eq!(
+            batches,
+            vec![
+                vec![
+                    (KeyCode::LeftShift, false),
+                    (KeyCode::LeftControl, false),
+                    (KeyCode::K, false),
+                ],
+                vec![(KeyCode::K, true)],
+                vec![(KeyCode::LeftControl, true), (KeyCode::LeftShift, true)],
+            ]
+        );
     }
 }

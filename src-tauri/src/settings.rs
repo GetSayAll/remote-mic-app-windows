@@ -7,6 +7,7 @@ use sayall_core::{
 use sayall_windows::send_input::{
     ButtonMappings, ButtonTrigger, KeyChord, KeyCode, BUTTON_MAPPINGS_SCHEMA_VERSION,
 };
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,13 @@ use crate::personalized_configuration::{
 pub struct SettingsStore {
     path: PathBuf,
     access: Arc<Mutex<()>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct VoiceToolHotkeyMemory {
+    vokie: Option<Vec<KeyCode>>,
+    typeless: Option<Vec<KeyCode>>,
 }
 
 /// 个性化配置导入结果：整份拒收与成功分开，让界面给出与 Mac 对齐的提示。
@@ -206,6 +214,22 @@ impl SettingsStore {
     pub fn save_voice_input_tool(&self, tool: Option<VoiceInputTool>) -> Result<(), String> {
         self.update("保存输入工具设置", move |settings| {
             settings.voice_input_tool = tool;
+        })
+    }
+
+    pub fn save_auto_switch_input_method(
+        &self,
+        enabled: bool,
+        target_id: Option<String>,
+        restore: bool,
+    ) -> Result<(), String> {
+        let target_id = target_id
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        self.update("保存自动切换输入法设置", move |settings| {
+            settings.auto_switch_input_method_enabled = enabled;
+            settings.auto_switch_input_method_target = target_id;
+            settings.auto_switch_input_method_restore = restore;
         })
     }
 
@@ -737,6 +761,16 @@ impl SettingsStore {
             if let Some(value) = adoption.voice_input_tool {
                 settings.voice_input_tool = Some(value);
             }
+            if adoption.auto_switch_input_method_enabled.is_some()
+                || adoption.auto_switch_input_method_restore.is_some()
+                || adoption.auto_switch_input_method_target.is_some()
+            {
+                settings.auto_switch_input_method_enabled =
+                    adoption.auto_switch_input_method_enabled.unwrap_or(true);
+                settings.auto_switch_input_method_target = adoption.auto_switch_input_method_target;
+                settings.auto_switch_input_method_restore =
+                    adoption.auto_switch_input_method_restore.unwrap_or(true);
+            }
             if let Some(value) = adoption.lock_mapping_selection {
                 settings.lock_mapping_selection = value;
             }
@@ -992,6 +1026,8 @@ impl SettingsStore {
         self.save_voice_hold_hotkey_unlocked(hotkey)
     }
 
+    /// 旧版「修改快捷键」可能保存过单字母等宽松组合；通用保存保持基础校验，
+    /// 以免升级后恢复旧配置时被拒绝。新「其他工具」自定义入口走严格校验。
     fn save_voice_hold_hotkey_unlocked(
         &self,
         hotkey: Option<KeyChord>,
@@ -1034,6 +1070,13 @@ impl SettingsStore {
         keys: Option<Vec<KeyCode>>,
     ) -> Result<Option<Vec<KeyCode>>, String> {
         let _guard = lock(&self.access);
+        self.save_other_voice_hotkey_unlocked(keys)
+    }
+
+    fn save_other_voice_hotkey_unlocked(
+        &self,
+        keys: Option<Vec<KeyCode>>,
+    ) -> Result<Option<Vec<KeyCode>>, String> {
         if let Some(keys) = &keys {
             if !keys.is_empty() {
                 KeyChord { keys: keys.clone() }
@@ -1050,6 +1093,154 @@ impl SettingsStore {
         fs::write(path, contents)
             .map_err(|error| format!("保存「其他工具」按键记忆失败：{error}"))?;
         Ok(keys)
+    }
+
+    fn load_voice_tool_hotkeys_unlocked(&self) -> Result<VoiceToolHotkeyMemory, String> {
+        let path = self.voice_tool_hotkeys_path();
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok(VoiceToolHotkeyMemory::default())
+            }
+            Err(error) => return Err(format!("读取语音工具快捷键记忆失败：{error}")),
+        };
+        serde_json::from_str::<VoiceToolHotkeyMemory>(&contents)
+            .map_err(|error| format!("解析语音工具快捷键记忆失败：{error}"))
+    }
+
+    fn save_voice_tool_hotkeys_unlocked(
+        &self,
+        memory: &VoiceToolHotkeyMemory,
+    ) -> Result<(), String> {
+        let path = self.voice_tool_hotkeys_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("创建应用设置目录失败：{error}"))?;
+        }
+        let contents = serde_json::to_vec_pretty(memory)
+            .map_err(|error| format!("序列化语音工具快捷键记忆失败：{error}"))?;
+        fs::write(path, contents).map_err(|error| format!("保存语音工具快捷键记忆失败：{error}"))
+    }
+
+    /// Vokie / Typeless 各自的快捷键记忆：切换工具会改写当前生效快捷键，
+    /// 切回来时按各自上次选择恢复，而不是回落默认右 Alt。
+    pub fn load_voice_tool_hotkey(
+        &self,
+        tool: VoiceInputTool,
+    ) -> Result<Option<Vec<KeyCode>>, String> {
+        let _guard = lock(&self.access);
+        let memory = self.load_voice_tool_hotkeys_unlocked()?;
+        match tool {
+            VoiceInputTool::Vokie => Ok(memory.vokie),
+            VoiceInputTool::Typeless => Ok(memory.typeless),
+            VoiceInputTool::Other => Err("仅支持 Vokie / Typeless 的快捷键记忆".to_owned()),
+        }
+    }
+
+    pub fn save_voice_tool_hotkey(
+        &self,
+        tool: VoiceInputTool,
+        keys: Vec<KeyCode>,
+    ) -> Result<Vec<KeyCode>, String> {
+        let _guard = lock(&self.access);
+        if !matches!(tool, VoiceInputTool::Vokie | VoiceInputTool::Typeless) {
+            return Err("仅支持 Vokie / Typeless 的快捷键记忆".to_owned());
+        }
+        if keys.is_empty() {
+            return Err("语音快捷键无效：组合不能为空".to_owned());
+        }
+        let chord = KeyChord { keys: keys.clone() };
+        chord
+            .validated()
+            .map_err(|error| format!("语音快捷键无效：{error}"))?;
+        let mut memory = self.load_voice_tool_hotkeys_unlocked()?;
+        match tool {
+            VoiceInputTool::Vokie => memory.vokie = Some(keys.clone()),
+            VoiceInputTool::Typeless => memory.typeless = Some(keys.clone()),
+            VoiceInputTool::Other => return Err("仅支持 Vokie / Typeless 的快捷键记忆".to_owned()),
+        }
+        self.save_voice_tool_hotkeys_unlocked(&memory)?;
+        Ok(keys)
+    }
+
+    /// 「其他工具」自定义组合键：当前生效值与工具记忆一起保存，任一步失败都保持旧值。
+    pub fn save_other_voice_shortcut(
+        &self,
+        hotkey: Option<KeyChord>,
+    ) -> Result<Option<KeyChord>, String> {
+        let _guard = lock(&self.access);
+        if let Some(chord) = &hotkey {
+            chord
+                .clone()
+                .validated_voice_hotkey()
+                .map_err(|error| format!("按住说话快捷键无效：{error}"))?;
+        }
+        let hold_path = self.voice_hold_hotkey_path();
+        let other_path = self.other_voice_hotkey_path();
+        let previous_hold = fs::read(&hold_path).ok();
+        let previous_other = fs::read(&other_path).ok();
+        self.save_voice_hold_hotkey_unlocked(hotkey.clone())?;
+        let other_keys = Some(
+            hotkey
+                .as_ref()
+                .map(|chord| chord.keys.clone())
+                .unwrap_or_default(),
+        );
+        if let Err(error) = self.save_other_voice_hotkey_unlocked(other_keys) {
+            restore_file_snapshot(&hold_path, previous_hold.as_deref());
+            restore_file_snapshot(&other_path, previous_other.as_deref());
+            return Err(error);
+        }
+        Ok(hotkey)
+    }
+
+    /// 自定义语音快捷键（常用区域里用户新增的组合）：只保存用户自定义项，
+    /// 预设项由界面固定提供。读取时过滤无效/重复项，避免旧文件把界面弄坏。
+    pub fn load_voice_custom_shortcuts(&self) -> Result<Vec<KeyChord>, String> {
+        let _guard = lock(&self.access);
+        let path = self.voice_custom_shortcuts_path();
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(format!("读取自定义语音快捷键失败：{error}")),
+        };
+        let chords = serde_json::from_str::<Vec<KeyChord>>(&contents)
+            .map_err(|error| format!("解析自定义语音快捷键失败：{error}"))?;
+        Ok(sanitize_voice_custom_shortcuts(chords))
+    }
+
+    pub fn save_voice_custom_shortcuts(
+        &self,
+        shortcuts: Vec<KeyChord>,
+    ) -> Result<Vec<KeyChord>, String> {
+        let _guard = lock(&self.access);
+        if shortcuts.len() > MAX_VOICE_CUSTOM_SHORTCUTS {
+            return Err(format!(
+                "自定义语音快捷键最多保留 {MAX_VOICE_CUSTOM_SHORTCUTS} 个"
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut normalized = Vec::with_capacity(shortcuts.len());
+        for chord in shortcuts {
+            chord
+                .clone()
+                .validated_voice_hotkey()
+                .map_err(|error| format!("自定义语音快捷键无效：{error}"))?;
+            if seen.insert(voice_shortcut_identity(&chord)) {
+                normalized.push(chord);
+            }
+        }
+        let path = self.voice_custom_shortcuts_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("创建应用设置目录失败：{error}"))?;
+        }
+        let contents = serde_json::to_vec_pretty(&normalized)
+            .map_err(|error| format!("序列化自定义语音快捷键失败：{error}"))?;
+        fs::write(path, contents).map_err(|error| format!("保存自定义语音快捷键失败：{error}"))?;
+        Ok(normalized)
+    }
+
+    fn voice_custom_shortcuts_path(&self) -> PathBuf {
+        self.path.with_file_name("voice-custom-shortcuts.json")
     }
 
     fn button_mappings_path(&self) -> PathBuf {
@@ -1071,6 +1262,10 @@ impl SettingsStore {
 
     fn other_voice_hotkey_path(&self) -> PathBuf {
         self.path.with_file_name("other-voice-hotkey.json")
+    }
+
+    fn voice_tool_hotkeys_path(&self) -> PathBuf {
+        self.path.with_file_name("voice-tool-hotkeys.json")
     }
 
     fn update(&self, operation: &str, update: impl FnOnce(&mut AppSettings)) -> Result<(), String> {
@@ -1098,6 +1293,43 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+const MAX_VOICE_CUSTOM_SHORTCUTS: usize = 16;
+
+fn voice_shortcut_identity(chord: &KeyChord) -> Vec<KeyCode> {
+    let mut keys = chord.keys.clone();
+    keys.sort();
+    keys
+}
+
+fn sanitize_voice_custom_shortcuts(chords: Vec<KeyChord>) -> Vec<KeyChord> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut result = Vec::new();
+    for chord in chords {
+        if result.len() >= MAX_VOICE_CUSTOM_SHORTCUTS {
+            break;
+        }
+        if chord.clone().validated_voice_hotkey().is_err() {
+            continue;
+        }
+        if seen.insert(voice_shortcut_identity(&chord)) {
+            result.push(chord);
+        }
+    }
+    result
+}
+
+fn restore_file_snapshot(path: &Path, snapshot: Option<&[u8]>) {
+    let restored = match snapshot {
+        Some(bytes) => fs::write(path, bytes),
+        None => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        },
+    };
+    let _ = restored;
 }
 
 fn log_onboarding_write_failure(reason: &str, retryable: bool) {
@@ -1377,6 +1609,52 @@ mod tests {
         store.save_other_voice_hotkey(Some(keys.clone())).unwrap();
         assert_eq!(store.load_other_voice_hotkey().unwrap(), Some(keys));
         let _ = std::fs::remove_file(store.path.with_file_name("other-voice-hotkey.json"));
+    }
+
+    #[test]
+    fn voice_custom_shortcuts_round_trip_validate_and_deduplicate() {
+        let base = std::env::temp_dir().join(format!(
+            "sayall-voice-custom-shortcuts-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let store = SettingsStore::new(base.join("settings.json"));
+        assert_eq!(store.load_voice_custom_shortcuts().unwrap(), Vec::new());
+
+        let chord = KeyChord {
+            keys: vec![KeyCode::LeftControl, KeyCode::J],
+        };
+        let duplicate = KeyChord {
+            keys: vec![KeyCode::J, KeyCode::LeftControl],
+        };
+        let saved = store
+            .save_voice_custom_shortcuts(vec![chord.clone(), duplicate])
+            .unwrap();
+        assert_eq!(saved, vec![chord.clone()]);
+        assert_eq!(
+            store.load_voice_custom_shortcuts().unwrap(),
+            vec![chord.clone()]
+        );
+
+        let invalid = KeyChord {
+            keys: vec![KeyCode::A],
+        };
+        assert!(store.save_voice_custom_shortcuts(vec![invalid]).is_err());
+        assert_eq!(store.load_voice_custom_shortcuts().unwrap(), vec![chord]);
+
+        let path = store.voice_custom_shortcuts_path();
+        std::fs::write(
+            &path,
+            "[{\"keys\":[\"a\"]},{\"keys\":[\"left_control\",\"j\"]}]",
+        )
+        .unwrap();
+        assert_eq!(
+            store.load_voice_custom_shortcuts().unwrap(),
+            vec![KeyChord {
+                keys: vec![KeyCode::LeftControl, KeyCode::J]
+            }]
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -2063,6 +2341,96 @@ mod tests {
     }
 
     #[test]
+    fn auto_switch_settings_export_import_round_trip_and_missing_defaults() {
+        let base = std::env::temp_dir().join(format!(
+            "sayall-test-auto-switch-import-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let store = SettingsStore::new(base.join("settings.json"));
+        store
+            .save_auto_switch_input_method(true, Some("target-a".to_owned()), false)
+            .unwrap();
+        let export_path = base.join("config.json");
+        store
+            .export_personalized_configuration(&export_path)
+            .unwrap();
+        let exported: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&export_path).unwrap()).unwrap();
+        assert_eq!(exported["windows"]["autoSwitchInputMethodEnabled"], true);
+        assert_eq!(
+            exported["windows"]["autoSwitchInputMethodTarget"],
+            "target-a"
+        );
+        assert_eq!(exported["windows"]["autoSwitchInputMethodRestore"], false);
+
+        let target_store = SettingsStore::new(base.join("target-settings.json"));
+        let result = target_store
+            .import_personalized_configuration(&export_path)
+            .unwrap();
+        let PersonalizedImportResult::Imported(outcome) = result else {
+            panic!("导出的配置必须可导入");
+        };
+        assert_eq!(
+            outcome.adoption.auto_switch_input_method_enabled,
+            Some(true)
+        );
+        assert_eq!(
+            outcome.adoption.auto_switch_input_method_target.as_deref(),
+            Some("target-a")
+        );
+        assert_eq!(
+            outcome.adoption.auto_switch_input_method_restore,
+            Some(false)
+        );
+        let loaded = target_store.load().unwrap();
+        assert!(loaded.auto_switch_input_method_enabled);
+        assert_eq!(
+            loaded.auto_switch_input_method_target.as_deref(),
+            Some("target-a")
+        );
+        assert!(!loaded.auto_switch_input_method_restore);
+
+        // 旧配置文件没有自动切换字段：导入时缺失字段回落默认值（开启、无目标、恢复开启）。
+        let legacy_store = SettingsStore::new(base.join("legacy-settings.json"));
+        legacy_store
+            .save_auto_switch_input_method(true, Some("old-target".to_owned()), false)
+            .unwrap();
+        let legacy_export = base.join("legacy.json");
+        legacy_store
+            .export_personalized_configuration(&legacy_export)
+            .unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&legacy_export).unwrap()).unwrap();
+        let windows = json["windows"].as_object_mut().unwrap();
+        windows.remove("autoSwitchInputMethodEnabled");
+        windows.remove("autoSwitchInputMethodTarget");
+        windows.remove("autoSwitchInputMethodRestore");
+        // 只留一个自动切换字段：其余缺失字段按默认值回落。
+        windows.insert("autoSwitchInputMethodEnabled".to_owned(), true.into());
+        let legacy_import = base.join("legacy-import.json");
+        std::fs::write(&legacy_import, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+        let imported = target_store
+            .import_personalized_configuration(&legacy_import)
+            .unwrap();
+        let PersonalizedImportResult::Imported(outcome) = imported else {
+            panic!("旧配置必须可导入");
+        };
+        assert_eq!(
+            outcome.adoption.auto_switch_input_method_enabled,
+            Some(true)
+        );
+        assert!(outcome.adoption.auto_switch_input_method_target.is_none());
+        assert_eq!(outcome.adoption.auto_switch_input_method_restore, None);
+        let loaded = target_store.load().unwrap();
+        assert!(loaded.auto_switch_input_method_enabled);
+        assert!(loaded.auto_switch_input_method_target.is_none());
+        assert!(loaded.auto_switch_input_method_restore);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn personalized_configuration_export_import_contract() {
         use sayall_windows::raw_input::RemoteButton;
         use sayall_windows::send_input::{ButtonAction, ButtonActions, KeyChord, KeyCode};
@@ -2245,8 +2613,140 @@ mod tests {
 
         let invalid = KeyChord { keys: vec![] };
         assert!(store.save_voice_hold_hotkey(Some(invalid)).is_err());
+        let invalid_standalone_key = KeyChord {
+            keys: vec![sayall_windows::send_input::KeyCode::A],
+        };
+        assert!(store
+            .save_other_voice_shortcut(Some(invalid_standalone_key))
+            .is_err());
 
         let _ = std::fs::remove_file(store.voice_hold_hotkey_path());
+    }
+
+    #[test]
+    fn voice_tool_hotkey_memory_is_per_tool_and_validated() {
+        let base =
+            std::env::temp_dir().join(format!("sayall-voice-tool-hotkeys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let store = SettingsStore::new(base.join("settings.json"));
+        assert_eq!(
+            store.load_voice_tool_hotkey(VoiceInputTool::Vokie).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .load_voice_tool_hotkey(VoiceInputTool::Typeless)
+                .unwrap(),
+            None
+        );
+
+        let vokie = vec![KeyCode::LeftAlt];
+        let typeless = vec![KeyCode::RightControl];
+        assert_eq!(
+            store
+                .save_voice_tool_hotkey(VoiceInputTool::Vokie, vokie.clone())
+                .unwrap(),
+            vokie
+        );
+        assert_eq!(
+            store
+                .save_voice_tool_hotkey(VoiceInputTool::Typeless, typeless.clone())
+                .unwrap(),
+            typeless
+        );
+        assert_eq!(
+            store.load_voice_tool_hotkey(VoiceInputTool::Vokie).unwrap(),
+            Some(vec![KeyCode::LeftAlt])
+        );
+        assert_eq!(
+            store
+                .load_voice_tool_hotkey(VoiceInputTool::Typeless)
+                .unwrap(),
+            Some(vec![KeyCode::RightControl])
+        );
+
+        let vokie_next = vec![KeyCode::LeftControl, KeyCode::LeftWindows];
+        store
+            .save_voice_tool_hotkey(VoiceInputTool::Vokie, vokie_next.clone())
+            .unwrap();
+        assert_eq!(
+            store.load_voice_tool_hotkey(VoiceInputTool::Vokie).unwrap(),
+            Some(vokie_next)
+        );
+        assert_eq!(
+            store
+                .load_voice_tool_hotkey(VoiceInputTool::Typeless)
+                .unwrap(),
+            Some(typeless)
+        );
+        assert!(store
+            .save_voice_tool_hotkey(VoiceInputTool::Vokie, Vec::new())
+            .is_err());
+        assert!(store
+            .save_voice_tool_hotkey(VoiceInputTool::Other, vec![KeyCode::LeftAlt])
+            .is_err());
+        assert!(store.load_voice_tool_hotkey(VoiceInputTool::Other).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn other_voice_shortcut_saves_active_and_memory_together() {
+        let base =
+            std::env::temp_dir().join(format!("sayall-other-shortcut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let store = SettingsStore::new(base.join("settings.json"));
+        let chord = KeyChord {
+            keys: vec![KeyCode::RightAlt, KeyCode::D],
+        };
+        assert_eq!(
+            store
+                .save_other_voice_shortcut(Some(chord.clone()))
+                .unwrap(),
+            Some(chord.clone())
+        );
+        assert_eq!(store.load_voice_hold_hotkey().unwrap(), Some(chord.clone()));
+        assert_eq!(
+            store.load_other_voice_hotkey().unwrap(),
+            Some(vec![KeyCode::RightAlt, KeyCode::D])
+        );
+
+        assert_eq!(store.save_other_voice_shortcut(None).unwrap(), None);
+        assert_eq!(store.load_voice_hold_hotkey().unwrap(), None);
+        assert_eq!(store.load_other_voice_hotkey().unwrap(), Some(Vec::new()));
+
+        let invalid = KeyChord {
+            keys: vec![KeyCode::A],
+        };
+        assert!(store.save_other_voice_shortcut(Some(invalid)).is_err());
+        assert_eq!(store.load_voice_hold_hotkey().unwrap(), None);
+        assert_eq!(store.load_other_voice_hotkey().unwrap(), Some(Vec::new()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn other_voice_shortcut_rolls_back_active_hotkey_when_memory_write_fails() {
+        let base = std::env::temp_dir().join(format!(
+            "sayall-other-shortcut-rollback-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let store = SettingsStore::new(base.join("settings.json"));
+        let original = KeyChord {
+            keys: vec![KeyCode::RightAlt],
+        };
+        store
+            .save_other_voice_shortcut(Some(original.clone()))
+            .unwrap();
+
+        let other_path = store.other_voice_hotkey_path();
+        std::fs::remove_file(&other_path).unwrap();
+        std::fs::create_dir_all(&other_path).unwrap();
+        let replacement = KeyChord {
+            keys: vec![KeyCode::RightControl],
+        };
+        assert!(store.save_other_voice_shortcut(Some(replacement)).is_err());
+        assert_eq!(store.load_voice_hold_hotkey().unwrap(), Some(original));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn onboarding_test_dir(tag: &str) -> PathBuf {

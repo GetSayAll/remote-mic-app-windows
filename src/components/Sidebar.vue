@@ -72,10 +72,19 @@ const ICON_PATHS: Record<NavIcon, { strokes: string[]; fills?: string[] }> = {
       "M6.6 17.2h10.8",
     ],
   },
+  waveform: {
+    // SF "waveform"：竖向音频条（对齐 Mac 语音输入入口）。
+    strokes: [
+      "M4 10v4",
+      "M8 7.5v9",
+      "M12 4.5v15",
+      "M16 7.5v9",
+      "M20 10v4",
+    ],
+  },
   apps: {
     // SF "square.grid.2x2"：四宫格（对齐 Mac APP 适配入口）
-    strokes: [
-      "M4.6 3h4.8A1.6 1.6 0 0 1 11 4.6v4.8A1.6 1.6 0 0 1 9.4 11H4.6A1.6 1.6 0 0 1 3 9.4V4.6A1.6 1.6 0 0 1 4.6 3z",
+    strokes: [      "M4.6 3h4.8A1.6 1.6 0 0 1 11 4.6v4.8A1.6 1.6 0 0 1 9.4 11H4.6A1.6 1.6 0 0 1 3 9.4V4.6A1.6 1.6 0 0 1 4.6 3z",
       "M14.6 3h4.8A1.6 1.6 0 0 1 21 4.6v4.8a1.6 1.6 0 0 1-1.6 1.6h-4.8A1.6 1.6 0 0 1 13 9.4V4.6A1.6 1.6 0 0 1 14.6 3z",
       "M4.6 13h4.8a1.6 1.6 0 0 1 1.6 1.6v4.8A1.6 1.6 0 0 1 9.4 21H4.6A1.6 1.6 0 0 1 3 19.4v-4.8A1.6 1.6 0 0 1 4.6 13z",
       "M14.6 13h4.8a1.6 1.6 0 0 1 1.6 1.6v4.8a1.6 1.6 0 0 1-1.6 1.6h-4.8a1.6 1.6 0 0 1-1.6-1.6v-4.8a1.6 1.6 0 0 1 1.6-1.6z",
@@ -156,7 +165,11 @@ const ICON_PATHS: Record<NavIcon, { strokes: string[]; fills?: string[] }> = {
         v-for="item in topNavigationItems"
         :key="item.id"
         class="nav-item"
-        :class="{ active: activePage === item.id, 'has-badge': badgeFor(item) !== null }"
+        :class="{
+          active: activePage === item.id,
+          'has-badge': badgeFor(item) !== null,
+          'nav-item-voice': item.id === 'voiceInput',
+        }"
         type="button"
         :aria-description="badgeFor(item) ?? undefined"
         @click="emit('select', item.id)"
@@ -325,6 +338,9 @@ const ICON_PATHS: Record<NavIcon, { strokes: string[]; fills?: string[] }> = {
 /* SF keyboard 是横向符号，18px 槽位里仍显得比其余图标大；缩 10% 做光学配重。 */
 .nav-icon-keyboard {
   transform: scale(0.9);
+}
+.nav-item-voice .nav-icon-waveform path {
+  stroke-width: 2.2;
 }
 
 /* 账号区由 40 行 + 上下 6 内边距组成（Mac 设计稿最小 56），长账号名换行时不显拥挤。 */

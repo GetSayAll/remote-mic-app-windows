@@ -43,6 +43,8 @@ pub struct PhoneVoiceSession {
     typeless: Option<TypelessTap>,
     /// 这一段语音的编号，由调用方给（手机遥控用语音启动的请求编号）。
     session_id: u64,
+    /// 自动切换输入法的恢复代次（0 = 未切换/无需恢复）。
+    ime_epoch: u64,
 }
 
 /// 语音键的按下方式。释放时必须按同一种方式成对放开。
@@ -117,6 +119,8 @@ pub mod voice_code {
     pub const INJECTION_FAILED: &str = "voice_injection_failed";
     /// 音频会话没开起来。
     pub const AUDIO_UNAVAILABLE: &str = "voice_output_unavailable";
+    /// 自动切换输入法未完成：未发送语音键。
+    pub const IME_SWITCH_BLOCKED: &str = "voice_ime_switch_blocked";
 }
 
 /// 设备层虚拟 HID 触发器（手机：右 Alt；实体遥控器：左/右 Alt）。
@@ -179,7 +183,10 @@ pub fn press(
         gatt_note(format!(
             "typeless_tap action=session_start source=phone session={session_id} generation={generation}"
         ));
-        match start_typeless(send_input, generation, session_id) {
+        let typeless_chord = hotkey
+            .clone()
+            .unwrap_or_else(|| TypelessTapStage::Start.chord());
+        match start_typeless(send_input, generation, session_id, typeless_chord) {
             Ok(tap) => {
                 session.typeless = Some(tap);
                 return Ok(session);
@@ -192,26 +199,53 @@ pub fn press(
         }
     }
 
-    // 触发语音键。自定义单 Alt 可走设备层虚拟 HID；其余工具沿用 SendInput 和弦。
+    // 自动切换输入法（对齐 Mac）：与实体遥控器一样，其他工具先切输入法并确认选中
+    // 再注入；未选目标/目标不可用/切换未确认时阻断本次语音键。
+    session.ime_epoch = if matches!(tool, Some(VoiceInputTool::Other)) && hotkey.is_some() {
+        match crate::ime_switch::begin_voice_session() {
+            Ok(epoch) => epoch,
+            Err(reason) => {
+                return Err(PhoneVoiceError::new(
+                    voice_code::IME_SWITCH_BLOCKED,
+                    crate::ime_switch::switch_block_user_message(reason),
+                ));
+            }
+        }
+    } else {
+        0
+    };
+
+    // 触发语音键。自定义单 Alt 可走设备层虚拟 HID；其他工具自定义组合键与
+    // 管理员窗口前台的 SendInput 不可靠/被 UIPI 丢弃，改走服务虚拟键盘。
     if needs_virtual_hid {
         let trigger = virtual_hid.expect("no virtual HID checked above");
-        let hold = press_virtual_hid(trigger.as_ref(), session_id)?;
+        let hold = match press_virtual_hid(trigger.as_ref(), session_id) {
+            Ok(hold) => hold,
+            Err(error) => {
+                crate::ime_switch::finish_voice_session_now(session.ime_epoch);
+                return Err(error);
+            }
+        };
         session.held = Some(HeldTrigger::VirtualHid(hold));
     } else {
         match hotkey {
             Some(chord) => {
-                // 管理员窗口前台：medium 的 SendInput 按住会被 UIPI 静默丢弃，
-                // 改由 SYSTEM 服务虚拟键盘按住（释放仍走 HeldTrigger::VirtualHid）。
-                let service_planned = {
-                    let target =
-                        crate::input_target::probe_captured(crate::input_target::capture_target());
-                    crate::ble::voice_hold_via_service(
+                let target =
+                    crate::input_target::probe_captured(crate::input_target::capture_target());
+                let gate_alive = crate::key_gate::is_gate_thread_alive();
+                let service_ready = crate::service_inject::available();
+                let service_planned =
+                    crate::ble::voice_hold_via_service(Some(&chord), target.integrity, gate_alive);
+                let probe_needed = !service_planned
+                    && crate::ble::voice_capture_probe_needed(
+                        tool,
                         Some(&chord),
                         target.integrity,
-                        crate::key_gate::is_gate_thread_alive(),
-                    )
-                };
+                        gate_alive,
+                        service_ready,
+                    );
                 let mut held = None;
+                let mut send_input_error = None;
                 if service_planned {
                     match crate::service_inject::hold_chord(&chord) {
                         Ok(hold) => {
@@ -225,23 +259,99 @@ pub fn press(
                         )),
                     }
                 }
+                if held.is_none() {
+                    let probe_baseline = if probe_needed {
+                        crate::ime_capture_probe::active_external_capture_pids()
+                    } else {
+                        None
+                    };
+                    match send_input.press(&chord) {
+                        Ok(_) => {
+                            let mut accepted = true;
+                            let mut probe_elapsed_ms = 0u128;
+                            if probe_needed {
+                                let started = Instant::now();
+                                match probe_baseline.as_deref() {
+                                    Some(baseline) => match crate::ime_capture_probe::wait_for_new_active_capture(
+                                        baseline,
+                                        crate::ble::IME_CAPTURE_PROBE_TIMEOUT,
+                                    ) {
+                                        Some(result) => {
+                                            accepted = result;
+                                            probe_elapsed_ms = started.elapsed().as_millis();
+                                        }
+                                        None => gatt_note(format!(
+                                            "voice_ime_probe source=phone session={session_id} outcome=unavailable"
+                                        )),
+                                    },
+                                    None => gatt_note(format!(
+                                        "voice_ime_probe source=phone session={session_id} outcome=baseline_unavailable"
+                                    )),
+                                }
+                            }
+                            if accepted {
+                                gatt_note(format!(
+                                    "chord_press result=ok source=phone session={session_id} gap_ms={}",
+                                    crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
+                                ));
+                                if probe_needed {
+                                    gatt_note(format!(
+                                        "voice_ime_probe source=phone session={session_id} outcome=accepted elapsed_ms={probe_elapsed_ms}"
+                                    ));
+                                }
+                                held = Some(HeldTrigger::Chord(chord));
+                            } else {
+                                gatt_note(format!(
+                                    "voice_ime_probe source=phone session={session_id} outcome=unresponsive elapsed_ms={probe_elapsed_ms} action=service_fallback"
+                                ));
+                                match send_input.release(&chord) {
+                                    Ok(_) => gatt_note(format!(
+                                        "chord_release result=ok source=phone session={session_id} reason=ime_probe_fallback"
+                                    )),
+                                    Err(error) => gatt_note(format!(
+                                        "chord_release result=err source=phone session={session_id} reason=ime_probe_fallback error={error}"
+                                    )),
+                                }
+                                match crate::service_inject::hold_chord(&chord) {
+                                    Ok(hold) => {
+                                        gatt_note(format!(
+                                            "chord_press result=ok source=phone session={session_id} path=service_hold note=ime_probe_fallback"
+                                        ));
+                                        held = Some(HeldTrigger::VirtualHid(Box::new(hold)));
+                                    }
+                                    Err(reason) => {
+                                        gatt_note(format!(
+                                            "chord_press result=fallback source=phone session={session_id} path=service_hold reason={reason} fallback=send_input"
+                                        ));
+                                        match send_input.press(&chord) {
+                                            Ok(_) => {
+                                                gatt_note(format!(
+                                                    "chord_press result=ok source=phone session={session_id} gap_ms={}",
+                                                    crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
+                                                ));
+                                                held = Some(HeldTrigger::Chord(chord));
+                                            }
+                                            Err(error) => send_input_error = Some(error),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(error) => send_input_error = Some(error),
+                    }
+                }
+                if let Some(error) = send_input_error {
+                    gatt_note(format!(
+                        "chord_press result=err source=phone session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
+                    ));
+                    crate::ime_switch::finish_voice_session_now(session.ime_epoch);
+                    return Err(PhoneVoiceError::new(
+                        voice_code::INJECTION_FAILED,
+                        format!("按住说话快捷键注入失败：{error}"),
+                    ));
+                }
                 if let Some(trigger) = held {
                     session.held = Some(trigger);
-                } else {
-                    if let Err(error) = send_input.press(&chord) {
-                        gatt_note(format!(
-                            "chord_press result=err source=phone session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
-                        ));
-                        return Err(PhoneVoiceError::new(
-                            voice_code::INJECTION_FAILED,
-                            format!("按住说话快捷键注入失败：{error}"),
-                        ));
-                    }
-                    gatt_note(format!(
-                        "chord_press result=ok source=phone session={session_id} gap_ms={}",
-                        crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
-                    ));
-                    session.held = Some(HeldTrigger::Chord(chord));
                 }
             }
             None => {
@@ -257,7 +367,9 @@ pub fn press(
         gatt_note(format!(
             "audio_begin result=err source=phone session={session_id} error_domain=audio error_code=begin_failed reason=wasapi_rejected retryable=true"
         ));
+        let ime_epoch = session.ime_epoch;
         release(send_input, audio, &mut session);
+        crate::ime_switch::finish_voice_session_now(ime_epoch);
         return Err(PhoneVoiceError::new(
             voice_code::AUDIO_UNAVAILABLE,
             error.to_string(),
@@ -301,7 +413,7 @@ fn press_virtual_hid(
     Ok(hold)
 }
 
-/// 开始 Typeless 会话：发第一次 Right Alt 点按。
+/// 开始 Typeless 会话：发第一次点按（默认 Right Alt，可配置常用快捷键）。
 ///
 /// 手机路径的音频在 `voiceStart` 之后才到；这里同步完成点按后再让调用方
 /// 报告启动成功，音频消息随后才会被读取，因此不需要 pre-roll。
@@ -309,9 +421,11 @@ fn start_typeless(
     send_input: &SendInputRuntime,
     generation: u64,
     session_id: u64,
+    chord: KeyChord,
 ) -> Result<TypelessTap, String> {
-    start_typeless_with(generation, session_id, |stage, id| {
-        send_typeless_tap(send_input, stage, id)
+    let injector_chord = chord.clone();
+    start_typeless_with_chord(generation, session_id, chord, |stage, id| {
+        send_typeless_tap(send_input, stage, id, &injector_chord)
     })
 }
 
@@ -320,8 +434,22 @@ fn start_typeless_with(
     session_id: u64,
     tap_injector: impl Fn(TypelessTapStage, u64) -> Result<(), String>,
 ) -> Result<TypelessTap, String> {
+    start_typeless_with_chord(
+        generation,
+        session_id,
+        TypelessTapStage::Start.chord(),
+        tap_injector,
+    )
+}
+
+fn start_typeless_with_chord(
+    generation: u64,
+    session_id: u64,
+    chord: KeyChord,
+    tap_injector: impl Fn(TypelessTapStage, u64) -> Result<(), String>,
+) -> Result<TypelessTap, String> {
     let mut tap = TypelessTap::new();
-    let steps = tap.begin_immediate(generation, Instant::now());
+    let steps = tap.begin_immediate_with_chord(generation, Instant::now(), chord);
     debug_assert_eq!(steps, vec![TypelessTapStep::StartTap]);
     tap_injector(TypelessTapStage::Start, session_id)?;
     let follow_up = tap.on_start_tap_succeeded(Instant::now());
@@ -340,54 +468,62 @@ fn send_typeless_tap(
     send_input: &SendInputRuntime,
     stage: TypelessTapStage,
     session_id: u64,
+    chord: &KeyChord,
 ) -> Result<(), String> {
-    let chord = stage.chord();
-    match crate::service_inject::elevated_tap_chord(&chord, TYPELESS_TAP_HOLD.as_millis() as u16) {
+    let keys_label = if *chord == TypelessTapStage::Start.chord() {
+        stage.keys_label().to_owned()
+    } else {
+        crate::ble::chord_token(chord)
+    };
+    let still_down = |chord: &KeyChord| {
+        chord
+            .keys
+            .iter()
+            .any(|key| crate::send_input_windows::key_down(*key))
+    };
+    match crate::service_inject::elevated_tap_chord(chord, TYPELESS_TAP_HOLD.as_millis() as u16) {
         Some(Ok(())) => {
-            let still_down = crate::send_input_windows::right_alt_down();
+            let still_down = still_down(chord);
             gatt_note(format!(
-                "typeless_tap action={}_tap source=phone session={session_id} keys={} hold_ms={} result=passed route=service_hold still_down={still_down}",
+                "typeless_tap action={}_tap source=phone session={session_id} keys={keys_label} hold_ms={} result=passed route=service_hold still_down={still_down}",
                 stage.label(),
-                stage.keys_label(),
                 TYPELESS_TAP_HOLD.as_millis(),
             ));
             return Ok(());
         }
         Some(Err(reason)) => {
             gatt_note(format!(
-                "typeless_tap action={}_tap source=phone session={session_id} keys={} route=service_err reason={reason} fallback=send_input",
+                "typeless_tap action={}_tap source=phone session={session_id} keys={keys_label} route=service_err reason={reason} fallback=send_input",
                 stage.label(),
-                stage.keys_label(),
             ));
         }
         None => {}
     }
     let result = (|| {
         send_input
-            .press(&chord)
-            .map_err(|error| format!("按下 {} 失败：{error}", stage.keys_label()))?;
+            .press(chord)
+            .map_err(|error| format!("按下 {keys_label} 失败：{error}"))?;
         std::thread::sleep(TYPELESS_TAP_HOLD);
         send_input
-            .release(&chord)
-            .map_err(|error| format!("抬起 {} 失败：{error}", stage.keys_label()))
+            .release(chord)
+            .map_err(|error| format!("抬起 {keys_label} 失败：{error}"))
     })();
     if result.is_err() {
         // 与遥控器路径同款兜底：抬起失败时再补一次，避免修饰键粘住。
         std::thread::sleep(Duration::from_millis(20));
-        let _ = send_input.release(&chord);
+        let _ = send_input.release(chord);
     }
-    let still_down = crate::send_input_windows::right_alt_down();
+    let still_down = still_down(chord);
     gatt_note(format!(
-        "typeless_tap action={}_tap source=phone session={session_id} keys={} hold_ms={} result={} still_down={still_down}",
+        "typeless_tap action={}_tap source=phone session={session_id} keys={keys_label} hold_ms={} result={} still_down={still_down}",
         stage.label(),
-        stage.keys_label(),
         TYPELESS_TAP_HOLD.as_millis(),
         if result.is_ok() { "passed" } else { "failed" }
     ));
     result.map(|_| ())
 }
 
-/// 松开：先排空 CABLE 尾音，再发第二次点按。
+/// 松开：先排空 CABLE 尾音，再发第二次点按（使用本会话快捷键）。
 fn finish_typeless(
     send_input: &SendInputRuntime,
     audio: &AudioRuntime,
@@ -395,6 +531,7 @@ fn finish_typeless(
     session_id: u64,
     generation: Option<u64>,
 ) {
+    let chord = tap.chord();
     finish_typeless_with(
         tap,
         session_id,
@@ -405,7 +542,7 @@ fn finish_typeless(
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         },
-        |stage, id| send_typeless_tap(send_input, stage, id),
+        |stage, id| send_typeless_tap(send_input, stage, id, &chord),
     );
 }
 
@@ -456,7 +593,8 @@ fn abort_typeless(send_input: &SendInputRuntime, tap: &mut TypelessTap, session_
         "typeless_tap action=abort source=phone session={session_id}"
     ));
     wait_typeless_stop_gap(tap);
-    if let Err(error) = send_typeless_tap(send_input, TypelessTapStage::Stop, session_id) {
+    let chord = tap.chord();
+    if let Err(error) = send_typeless_tap(send_input, TypelessTapStage::Stop, session_id, &chord) {
         gatt_note(format!(
             "typeless_tap action=abort_stop_tap source=phone session={session_id} result=failed detail={}",
             error.replace(' ', "_")
@@ -485,6 +623,8 @@ pub fn release(
     if let Some(mut tap) = session.typeless.take() {
         let generation = session.audio_generation.take();
         finish_typeless(send_input, audio, &mut tap, session.session_id, generation);
+        crate::ime_switch::finish_voice_session(session.ime_epoch);
+        session.ime_epoch = 0;
         return;
     }
     match session.held.take() {
@@ -512,6 +652,8 @@ pub fn release(
             ));
         }
     }
+    crate::ime_switch::finish_voice_session(session.ime_epoch);
+    session.ime_epoch = 0;
 }
 
 /// 立即中断：与 [`release`] 的区别是音频直接掐断，不放尾音。会话出错或退出时用。
@@ -524,6 +666,8 @@ pub fn interrupt(
         let _ = audio.interrupt_session();
         session.audio_generation = None;
         abort_typeless(send_input, &mut tap, session.session_id);
+        crate::ime_switch::finish_voice_session_now(session.ime_epoch);
+        session.ime_epoch = 0;
         return;
     }
     match session.held.take() {
@@ -540,6 +684,8 @@ pub fn interrupt(
     if session.audio_generation.take().is_some() {
         let _ = audio.interrupt_session();
     }
+    crate::ime_switch::finish_voice_session_now(session.ime_epoch);
+    session.ime_epoch = 0;
 }
 
 /// 平台层交给手机遥控的一组句柄。
@@ -831,6 +977,16 @@ mod tests {
 
         assert_eq!(calls.into_inner(), vec!["tap:start:7"]);
         assert!(tap.has_started_tap());
+    }
+
+    #[test]
+    fn phone_typeless_session_remembers_configured_chord() {
+        let custom = KeyChord {
+            keys: vec![KeyCode::LeftAlt],
+        };
+        let tap =
+            start_typeless_with_chord(11, 11, custom.clone(), |_, _| Ok(())).expect("起点按成功");
+        assert_eq!(tap.chord(), custom);
     }
 
     #[test]

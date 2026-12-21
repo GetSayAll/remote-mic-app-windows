@@ -117,6 +117,12 @@ pub struct AppSettings {
     pub voice_trigger_mode: VoiceTriggerMode,
     /// 连接页选择的输入工具。
     pub voice_input_tool: Option<VoiceInputTool>,
+    /// 自动切换输入法（对齐 Mac「语音输入」页）：语音开始前切到目标输入法。
+    pub auto_switch_input_method_enabled: bool,
+    /// 目标输入法标识（TSF profile `langid:clsid:guid`；未选择为 None）。
+    pub auto_switch_input_method_target: Option<String>,
+    /// 语音输入结束后恢复原输入法。
+    pub auto_switch_input_method_restore: bool,
     pub launch_at_login: bool,
     /// 启动时是否自动打开主面板（设置页「启动行为」第二项，默认 **开启**）。
     ///
@@ -192,6 +198,9 @@ impl Default for AppSettings {
             gain_db: 0.0,
             voice_trigger_mode: VoiceTriggerMode::Hold,
             voice_input_tool: None,
+            auto_switch_input_method_enabled: true,
+            auto_switch_input_method_target: None,
+            auto_switch_input_method_restore: true,
             launch_at_login: false,
             open_window_at_launch: true,
             check_prerelease_updates: false,
@@ -462,6 +471,29 @@ mod tests {
             let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded.normalized().theme_preference, preference);
         }
+    }
+
+    #[test]
+    fn auto_switch_input_method_defaults_and_compat_round_trip() {
+        let settings = AppSettings::default();
+        assert!(settings.auto_switch_input_method_enabled);
+        assert!(settings.auto_switch_input_method_target.is_none());
+        assert!(settings.auto_switch_input_method_restore);
+
+        let legacy: AppSettings =
+            serde_json::from_str(r#"{"schema_version":8,"voice_input_tool":"typeless"}"#).unwrap();
+        assert!(legacy.auto_switch_input_method_enabled);
+        assert!(legacy.auto_switch_input_method_target.is_none());
+        assert!(legacy.auto_switch_input_method_restore);
+
+        let mut custom = AppSettings::default();
+        custom.auto_switch_input_method_enabled = true;
+        custom.auto_switch_input_method_target = Some("0804:abc:def".to_owned());
+        custom.auto_switch_input_method_restore = false;
+        let encoded = serde_json::to_string(&custom).unwrap();
+        assert!(encoded.contains("\"auto_switch_input_method_enabled\":true"));
+        let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, custom);
     }
 
     #[test]

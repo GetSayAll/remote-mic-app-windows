@@ -1722,11 +1722,11 @@ export interface VokieInstallation {
   running: boolean;
 }
 
-export async function getVokieInstallation(): Promise<VokieInstallation> {
+export async function getVokieInstallation(quiet = false): Promise<VokieInstallation> {
   if (!isTauriRuntime()) {
     return { installed: false, running: false };
   }
-  return invoke<VokieInstallation>("get_vokie_installation");
+  return invoke<VokieInstallation>("get_vokie_installation", { quiet });
 }
 
 /** Typeless 是否正在运行（连接页/向导冲突提示；只读进程名）。 */
@@ -1747,11 +1747,11 @@ export interface TypelessInstallation {
   running: boolean;
 }
 
-export async function getTypelessInstallation(): Promise<TypelessInstallation> {
+export async function getTypelessInstallation(quiet = false): Promise<TypelessInstallation> {
   if (!isTauriRuntime()) {
     return { installed: false, running: false };
   }
-  return invoke<TypelessInstallation>("get_typeless_installation");
+  return invoke<TypelessInstallation>("get_typeless_installation", { quiet });
 }
 
 /**
@@ -1816,6 +1816,57 @@ export async function setOtherVoiceHotkey(keys: KeyCode[]): Promise<KeyCode[] | 
     return keys;
   }
   return invoke<KeyCode[] | null>("set_other_voice_hotkey", { keys });
+}
+
+/**
+ * Vokie / Typeless 各自的快捷键记忆：切换输入工具会改写当前生效快捷键，
+ * 切回该工具时按这里记住的组合恢复；`null` = 尚未改过，使用默认右 Alt。
+ */
+export async function getVoiceToolHotkey(
+  tool: Exclude<VoiceInputTool, "other">,
+): Promise<KeyCode[] | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<KeyCode[] | null>("get_voice_tool_hotkey", { tool });
+}
+
+export async function setVoiceToolHotkey(
+  tool: Exclude<VoiceInputTool, "other">,
+  keys: KeyCode[],
+): Promise<KeyCode[]> {
+  if (!isTauriRuntime()) {
+    return keys;
+  }
+  return invoke<KeyCode[]>("set_voice_tool_hotkey", { tool, keys });
+}
+
+/**
+ * 「其他工具」自定义组合键保存：当前生效快捷键与工具记忆由后端一次写入，
+ * 校验或落盘失败时两者都保持旧值。
+ */
+export async function saveOtherVoiceShortcut(
+  hotkey: KeyChord | null,
+): Promise<KeyChord | null> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前是浏览器预览，无法保存按住说话快捷键");
+  }
+  return invoke<KeyChord | null>("save_other_voice_shortcut", { hotkey });
+}
+
+/** 常用语音快捷键里的自定义组合列表：重启后仍保留，删除即从列表移除。 */
+export async function getVoiceCustomShortcuts(): Promise<KeyChord[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invoke<KeyChord[]>("get_voice_custom_shortcuts");
+}
+
+export async function setVoiceCustomShortcuts(shortcuts: KeyChord[]): Promise<KeyChord[]> {
+  if (!isTauriRuntime()) {
+    return shortcuts;
+  }
+  return invoke<KeyChord[]>("set_voice_custom_shortcuts", { shortcuts });
 }
 
 /**
@@ -2437,6 +2488,81 @@ export async function restoreVoiceInputTool(tool: VoiceInputTool): Promise<Voice
   return saved ?? tool;
 }
 
+export interface VoiceInputMethodOption {
+  id: string;
+  name: string;
+}
+
+export interface VoiceInputMethodList {
+  methods: VoiceInputMethodOption[];
+  activeId: string | null;
+  /** 最近一次自动切换输入法失败（未选目标/目标不可用/未确认选中）。 */
+  autoSwitchFailed?: boolean;
+}
+
+export interface AutoSwitchInputMethodConfig {
+  enabled: boolean;
+  targetId: string | null;
+  restore: boolean;
+}
+
+export async function listVoiceInputMethods(options?: {
+  quiet?: boolean;
+}): Promise<VoiceInputMethodList> {
+  if (!isTauriRuntime()) {
+    return { methods: [], activeId: null, autoSwitchFailed: false };
+  }
+  return invoke<VoiceInputMethodList>("list_voice_input_methods", {
+    quiet: options?.quiet ?? false,
+  });
+}
+
+export async function getAutoSwitchInputMethod(): Promise<AutoSwitchInputMethodConfig> {
+  if (!isTauriRuntime()) {
+    return { enabled: true, targetId: null, restore: true };
+  }
+  return invoke<AutoSwitchInputMethodConfig>("get_auto_switch_input_method");
+}
+
+export interface VoiceInputLogEvent {
+  kind: "switch_hint" | "source_catalog";
+  phase?: "presented" | "suppressed" | "expanded" | "collapsed" | "dismissed";
+  subject?: "tool" | "input_source";
+  previousTool?: VoiceInputTool;
+  currentTool?: VoiceInputTool;
+  reason?: "already_dismissed" | "close";
+  trigger?:
+    | "appear"
+    | "foreground"
+    | "auto_switch_toggle"
+    | "menu_open"
+    | "enabled_sources_changed"
+    | "auto_sync";
+  count?: number;
+  targetConfigured?: boolean;
+  targetAvailable?: "true" | "false" | "none";
+}
+
+export function reportVoiceInputEvent(event: VoiceInputLogEvent): void {
+  if (!isTauriRuntime()) return;
+  void invoke("report_voice_input_event", { event }).catch(() => {
+    // 日志 IPC 失败不影响界面；不重试、不递归上报。
+  });
+}
+
+export async function setAutoSwitchInputMethod(
+  config: AutoSwitchInputMethodConfig,
+): Promise<AutoSwitchInputMethodConfig> {
+  if (!isTauriRuntime()) {
+    return config;
+  }
+  return invoke<AutoSwitchInputMethodConfig>("set_auto_switch_input_method", {
+    enabled: config.enabled,
+    targetId: config.targetId,
+    restore: config.restore,
+  });
+}
+
 /**
  * 「锁定当前按键」的持久化接口（2026-10-18 引入）。
  *
@@ -2624,6 +2750,17 @@ const voiceHotkeyKeyLabels: Record<string, string> = {
   escape: "Esc",
   space: "空格",
   tab: "Tab",
+  backspace: "Backspace",
+  delete: "Delete",
+  insert: "Insert",
+  home: "Home",
+  end: "End",
+  page_up: "Page Up",
+  page_down: "Page Down",
+  left: "←",
+  up: "↑",
+  right: "→",
+  down: "↓",
   apps: "右键菜单",
   oem1: ";",
   oem_plus: "=",

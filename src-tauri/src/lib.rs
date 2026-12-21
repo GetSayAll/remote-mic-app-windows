@@ -2519,6 +2519,11 @@ async fn import_personalized_configuration(
             if let Some(tool) = outcome.adoption.voice_input_tool {
                 platform.restore_voice_input_tool(Some(tool));
             }
+            platform.set_auto_switch_input_method(
+                outcome.settings.auto_switch_input_method_enabled,
+                outcome.settings.auto_switch_input_method_target.clone(),
+                outcome.settings.auto_switch_input_method_restore,
+            );
             // 回眸开关、允许列表与录音开关按导入后的最终设置同步到运行态（含不变量）。
             platform
                 .set_transcript_capture_enabled(outcome.settings.local_transcript_history_enabled);
@@ -3438,15 +3443,46 @@ fn claim_shortcut_capture_finish(expected: Option<u64>) -> bool {
     }
 }
 
+fn run_capture_layout_on_window_thread(
+    app: &tauri::AppHandle,
+    task: fn() -> String,
+) -> Option<String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = sender.send(task());
+    })
+    .ok()?;
+    receiver
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .ok()
+}
+
 #[tauri::command]
-fn start_shortcut_capture(
+async fn start_shortcut_capture(
     app: tauri::AppHandle,
 ) -> Result<Vec<sayall_windows::send_input::KeyCode>, String> {
     let started = std::time::Instant::now();
     sayall_windows::gatt_note(format!(
-        "shortcut_capture action=start phase=requested suppression=global_paired_edges capture_mode=main_key_only",
+        "shortcut_capture action=start phase=requested suppression=global_paired_edges capture_mode=main_key_only ime_yield=pending",
     ));
+    // 录入期让位：LL 钩子链 FIFO，输入法钩子先于本应用安装；切到非 IME 布局，
+    // 让输入法对同一快捷键的判定失效，完成键才能到达本应用钩子（结束后恢复）。
+    match run_capture_layout_on_window_thread(
+        &app,
+        sayall_windows::suspend_input_method_for_capture,
+    ) {
+        Some(note) => sayall_windows::gatt_note(note),
+        None => sayall_windows::gatt_note(
+            "capture_ime_yield outcome=unavailable reason=window_thread_timeout".to_owned(),
+        ),
+    }
     if !sayall_windows::key_gate::set_shortcut_capture_active(true) {
+        if let Some(note) = run_capture_layout_on_window_thread(
+            &app,
+            sayall_windows::restore_input_method_after_capture,
+        ) {
+            sayall_windows::gatt_note(note);
+        }
         sayall_windows::gatt_note(format!(
             "shortcut_capture action=start phase=completed terminal_result=failed error_domain=keyboard_hook error_code=gate_unavailable reason=hook_not_active retryable=true elapsed_ms={}",
             started.elapsed().as_millis()
@@ -3454,6 +3490,7 @@ fn start_shortcut_capture(
         return Err("键盘保护钩子尚未就绪，请稍后重试".to_owned());
     }
     let preheld = sayall_windows::key_gate::take_preheld_capture_keys();
+    sayall_windows::key_host::bump_capture_hook();
     sayall_windows::gatt_note(format!(
         "shortcut_capture action=start phase=completed terminal_result=passed capture_mode=main_key_only preheld_count={} preheld_keys={:?} elapsed_ms={} {}",
         preheld.len(),
@@ -3481,7 +3518,7 @@ fn start_shortcut_capture(
 }
 
 #[tauri::command]
-fn stop_shortcut_capture(app: tauri::AppHandle) {
+async fn stop_shortcut_capture(app: tauri::AppHandle) {
     finish_shortcut_capture(&app, "command", None)
 }
 
@@ -3491,7 +3528,7 @@ fn stop_shortcut_capture(app: tauri::AppHandle) {
 /// 已有新的 start/stop，直接返回、不得停掉新会话。正常 stop 传 None 总是认领。
 /// 清理动作本身幂等（`set_shortcut_capture_active(false)` / 恢复目标 / 恢复 IME
 /// 均可重复）。
-fn finish_shortcut_capture(_app: &tauri::AppHandle, reason: &str, expected: Option<u64>) {
+fn finish_shortcut_capture(app: &tauri::AppHandle, reason: &str, expected: Option<u64>) {
     if !claim_shortcut_capture_finish(expected) {
         return;
     }
@@ -3501,6 +3538,15 @@ fn finish_shortcut_capture(_app: &tauri::AppHandle, reason: &str, expected: Opti
         );
     }
     let _ = sayall_windows::key_gate::set_shortcut_capture_active(false);
+    match run_capture_layout_on_window_thread(
+        app,
+        sayall_windows::restore_input_method_after_capture,
+    ) {
+        Some(note) => sayall_windows::gatt_note(note),
+        None => sayall_windows::gatt_note(
+            "capture_ime_restore outcome=unavailable reason=window_thread_timeout".to_owned(),
+        ),
+    }
     sayall_windows::gatt_note(format!(
         "shortcut_capture action=finish phase=completed reason={reason}"
     ));
@@ -3526,11 +3572,32 @@ fn get_voice_hold_hotkey(state: tauri::State<'_, AppState>) -> Option<KeyChord> 
     hotkey
 }
 
+/// 语音会话进行中（含音频排空）拒绝修改语音输入相关设置：模型层兜底，
+/// 界面同时禁用控件。返回用户可读原因；未锁定时返回 None。
+fn voice_session_edit_rejected(
+    platform: &dyn PlatformRuntime,
+    feature: &'static str,
+) -> Option<String> {
+    if matches!(
+        platform.connection_snapshot().voice_state,
+        sayall_core::VoiceSessionState::Idle
+    ) {
+        return None;
+    }
+    sayall_windows::gatt_note(format!(
+        "shortcut_settings feature={feature} action=save phase=rejected reason=voice_session_active"
+    ));
+    Some("语音输入进行中，请结束后再修改。".to_owned())
+}
+
 #[tauri::command]
 async fn set_voice_hold_hotkey(
     hotkey: Option<KeyChord>,
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<KeyChord>, String> {
+    if let Some(message) = voice_session_edit_rejected(state.platform.as_ref(), "voice_hold") {
+        return Err(message);
+    }
     let started = std::time::Instant::now();
     let enabled = hotkey.is_some();
     let key_count = hotkey.as_ref().map(|chord| chord.keys.len()).unwrap_or(0);
@@ -3667,6 +3734,10 @@ async fn set_voice_input_tool(
     tool: Option<VoiceInputTool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<VoiceInputTool>, String> {
+    if let Some(message) = voice_session_edit_rejected(state.platform.as_ref(), "voice_input_tool")
+    {
+        return Err(message);
+    }
     write_voice_input_tool(
         tool,
         state.settings.clone(),
@@ -4315,34 +4386,72 @@ pub(crate) fn voice_input_tool_name(tool: Option<VoiceInputTool>) -> &'static st
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolDetectSnapshot {
+    Failed,
+    Observed { installed: bool, running: bool },
+}
+
+fn tool_detect_slot(
+    slot: &'static std::sync::OnceLock<std::sync::Mutex<Option<ToolDetectSnapshot>>>,
+) -> &'static std::sync::Mutex<Option<ToolDetectSnapshot>> {
+    slot.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn tool_detect_should_log(
+    slot: &'static std::sync::OnceLock<std::sync::Mutex<Option<ToolDetectSnapshot>>>,
+    current: ToolDetectSnapshot,
+    quiet: bool,
+) -> bool {
+    let mut guard = tool_detect_slot(slot)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let changed = *guard != Some(current);
+    *guard = Some(current);
+    !quiet || changed
+}
+
 /// Vokie 安装 / 运行检测（连接页“选择输入工具”→“Vokie”卡片）。
 ///
 /// `installed` 决定显示官网入口，`running` 决定提示“没有运行”——右键 Alt 冲突的
 /// 判据是“在跑”（没运行就不会响应遥控器按键，2026-10-01 Andy 提出的冲突点）。
 ///
 /// 只读：不启动 Vokie、不读它的配置。日志只记结果与命中的判据标签（source），
-/// **绝不记路径**（隐私红线）。
+/// **绝不记路径**（隐私红线）。`quiet=true` 时只在结果变化时记日志（页面轮询）。
 #[tauri::command]
-async fn get_vokie_installation() -> VokieInstallationSnapshot {
+async fn get_vokie_installation(quiet: bool) -> VokieInstallationSnapshot {
+    static VOKIE_SLOT: std::sync::OnceLock<std::sync::Mutex<Option<ToolDetectSnapshot>>> =
+        std::sync::OnceLock::new();
     let result = match tauri::async_runtime::spawn_blocking(sayall_windows::vokie::detect).await {
         Ok(installation) => installation,
         Err(_) => {
-            sayall_windows::gatt_note(
-                "voice_input_tool feature=vokie_install action=detect phase=completed terminal_result=failed installed=false source=task_failed error_domain=task error_code=join_failed retryable=true"
-                    .to_owned(),
-            );
+            if tool_detect_should_log(&VOKIE_SLOT, ToolDetectSnapshot::Failed, quiet) {
+                sayall_windows::gatt_note(
+                    "voice_input_tool feature=vokie_install action=detect phase=completed terminal_result=failed installed=false source=task_failed error_domain=task error_code=join_failed retryable=true"
+                        .to_owned(),
+                );
+            }
             return VokieInstallationSnapshot {
                 installed: false,
                 running: false,
             };
         }
     };
-    sayall_windows::gatt_note(format!(
-        "voice_input_tool feature=vokie_install action=detect phase=completed terminal_result=passed installed={} running={} source={}",
-        result.installed,
-        result.running,
-        result.source_label()
-    ));
+    if tool_detect_should_log(
+        &VOKIE_SLOT,
+        ToolDetectSnapshot::Observed {
+            installed: result.installed,
+            running: result.running,
+        },
+        quiet,
+    ) {
+        sayall_windows::gatt_note(format!(
+            "voice_input_tool feature=vokie_install action=detect phase=completed terminal_result=passed installed={} running={} source={}",
+            result.installed,
+            result.running,
+            result.source_label()
+        ));
+    }
     VokieInstallationSnapshot {
         installed: result.installed,
         running: result.running,
@@ -4388,7 +4497,9 @@ struct TypelessInstallationSnapshot {
 }
 
 #[tauri::command]
-async fn get_typeless_installation() -> TypelessInstallationSnapshot {
+async fn get_typeless_installation(quiet: bool) -> TypelessInstallationSnapshot {
+    static TYPELESS_SLOT: std::sync::OnceLock<std::sync::Mutex<Option<ToolDetectSnapshot>>> =
+        std::sync::OnceLock::new();
     let result = match tauri::async_runtime::spawn_blocking(
         sayall_windows::typeless_process::detect,
     )
@@ -4396,22 +4507,33 @@ async fn get_typeless_installation() -> TypelessInstallationSnapshot {
     {
         Ok(installation) => installation,
         Err(_) => {
-            sayall_windows::gatt_note(
-                    "voice_input_tool feature=typeless_install action=detect phase=completed terminal_result=failed installed=false running=false source=task_failed error_domain=task error_code=join_failed retryable=true"
-                        .to_owned(),
-                );
+            if tool_detect_should_log(&TYPELESS_SLOT, ToolDetectSnapshot::Failed, quiet) {
+                sayall_windows::gatt_note(
+                        "voice_input_tool feature=typeless_install action=detect phase=completed terminal_result=failed installed=false running=false source=task_failed error_domain=task error_code=join_failed retryable=true"
+                            .to_owned(),
+                    );
+            }
             return TypelessInstallationSnapshot {
                 installed: false,
                 running: false,
             };
         }
     };
-    sayall_windows::gatt_note(format!(
-        "voice_input_tool feature=typeless_install action=detect phase=completed terminal_result=passed installed={} running={} source={}",
-        result.installed,
-        result.running,
-        result.source_label()
-    ));
+    if tool_detect_should_log(
+        &TYPELESS_SLOT,
+        ToolDetectSnapshot::Observed {
+            installed: result.installed,
+            running: result.running,
+        },
+        quiet,
+    ) {
+        sayall_windows::gatt_note(format!(
+            "voice_input_tool feature=typeless_install action=detect phase=completed terminal_result=passed installed={} running={} source={}",
+            result.installed,
+            result.running,
+            result.source_label()
+        ));
+    }
     TypelessInstallationSnapshot {
         installed: result.installed,
         running: result.running,
@@ -4594,6 +4716,318 @@ async fn set_other_voice_hotkey(
     result
 }
 
+#[tauri::command]
+async fn get_voice_tool_hotkey(
+    tool: sayall_core::VoiceInputTool,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<Vec<sayall_windows::send_input::KeyCode>>, String> {
+    let tool_name = voice_input_tool_name(Some(tool));
+    let settings = state.settings.clone();
+    let result =
+        match tauri::async_runtime::spawn_blocking(move || settings.load_voice_tool_hotkey(tool))
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("读取语音工具快捷键记忆任务失败：{error}")),
+        };
+    sayall_windows::gatt_note(match &result {
+        Ok(keys) => format!(
+            "shortcut_settings feature=voice_tool_hotkey action=load phase=completed terminal_result=passed tool={tool_name} chosen={} key_count={}",
+            keys.is_some(),
+            keys.as_ref().map(|keys| keys.len()).unwrap_or(0)
+        ),
+        Err(_) => format!(
+            "shortcut_settings feature=voice_tool_hotkey action=load phase=completed terminal_result=failed tool={tool_name} error_domain=settings error_code=load_failed reason=settings_load_failed retryable=true"
+        ),
+    });
+    result
+}
+
+#[tauri::command]
+async fn set_voice_tool_hotkey(
+    tool: sayall_core::VoiceInputTool,
+    keys: Vec<sayall_windows::send_input::KeyCode>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<sayall_windows::send_input::KeyCode>, String> {
+    if let Some(message) = voice_session_edit_rejected(state.platform.as_ref(), "voice_tool_hotkey")
+    {
+        return Err(message);
+    }
+    let tool_name = voice_input_tool_name(Some(tool));
+    let key_count = keys.len();
+    let started = std::time::Instant::now();
+    let settings = state.settings.clone();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        settings.save_voice_tool_hotkey(tool, keys)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("保存语音工具快捷键记忆任务失败：{error}")),
+    };
+    sayall_windows::gatt_note(match &result {
+        Ok(_) => format!(
+            "shortcut_settings feature=voice_tool_hotkey action=save phase=completed terminal_result=passed tool={tool_name} key_count={key_count} elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "shortcut_settings feature=voice_tool_hotkey action=save phase=completed terminal_result=failed tool={tool_name} key_count={key_count} error_domain=settings error_code=save_failed reason=settings_save_failed retryable=true elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+    });
+    result
+}
+
+/// 「其他工具」自定义组合键：当前生效值与工具记忆原子保存。
+#[tauri::command]
+async fn save_other_voice_shortcut(
+    hotkey: Option<KeyChord>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<KeyChord>, String> {
+    if let Some(message) =
+        voice_session_edit_rejected(state.platform.as_ref(), "other_voice_shortcut")
+    {
+        return Err(message);
+    }
+    let started = std::time::Instant::now();
+    let enabled = hotkey.is_some();
+    let key_count = hotkey.as_ref().map(|chord| chord.keys.len()).unwrap_or(0);
+    sayall_windows::gatt_note(format!(
+        "shortcut_settings feature=other_voice_shortcut action=save phase=requested enabled={enabled} key_count={key_count}"
+    ));
+    let platform = Arc::clone(&state.platform);
+    let settings = state.settings.clone();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        let saved = settings.save_other_voice_shortcut(hotkey)?;
+        platform.set_voice_hold_hotkey(saved.clone());
+        Ok(saved)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("保存「其他工具」快捷键任务失败：{error}")),
+    };
+    sayall_windows::gatt_note(match &result {
+        Ok(_) => format!(
+            "shortcut_settings feature=other_voice_shortcut action=save phase=completed terminal_result=passed enabled={enabled} key_count={key_count} elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "shortcut_settings feature=other_voice_shortcut action=save phase=completed terminal_result=failed enabled={enabled} key_count={key_count} error_domain=settings error_code=save_failed reason=validation_or_persistence_failed retryable=true elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+    });
+    result
+}
+
+/// 常用语音快捷键里用户自定义的组合列表。
+#[tauri::command]
+async fn get_voice_custom_shortcuts(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<KeyChord>, String> {
+    let settings = state.settings.clone();
+    let result =
+        match tauri::async_runtime::spawn_blocking(move || settings.load_voice_custom_shortcuts())
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("读取自定义语音快捷键任务失败：{error}")),
+        };
+    sayall_windows::gatt_note(match &result {
+        Ok(shortcuts) => format!(
+            "shortcut_settings feature=voice_custom_shortcuts action=load phase=completed terminal_result=passed count={}",
+            shortcuts.len()
+        ),
+        Err(_) => "shortcut_settings feature=voice_custom_shortcuts action=load phase=completed terminal_result=failed error_domain=settings error_code=load_failed reason=settings_load_failed retryable=true".to_owned(),
+    });
+    result
+}
+
+#[tauri::command]
+async fn set_voice_custom_shortcuts(
+    shortcuts: Vec<KeyChord>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<KeyChord>, String> {
+    if let Some(message) =
+        voice_session_edit_rejected(state.platform.as_ref(), "voice_custom_shortcuts")
+    {
+        return Err(message);
+    }
+    let started = std::time::Instant::now();
+    let input_count = shortcuts.len();
+    sayall_windows::gatt_note(format!(
+        "shortcut_settings feature=voice_custom_shortcuts action=save phase=requested count={input_count}"
+    ));
+    let settings = state.settings.clone();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        settings.save_voice_custom_shortcuts(shortcuts)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("保存自定义语音快捷键任务失败：{error}")),
+    };
+    sayall_windows::gatt_note(match &result {
+        Ok(shortcuts) => format!(
+            "shortcut_settings feature=voice_custom_shortcuts action=save phase=completed terminal_result=passed count={} elapsed_ms={}",
+            shortcuts.len(),
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "shortcut_settings feature=voice_custom_shortcuts action=save phase=completed terminal_result=failed count={input_count} error_domain=settings error_code=save_failed reason=validation_or_persistence_failed retryable=true elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+    });
+    result
+}
+
+#[derive(PartialEq, Eq)]
+enum InputMethodListSnapshot {
+    Ok {
+        methods: Vec<(String, String)>,
+        active_id: Option<String>,
+    },
+    Err,
+}
+
+fn input_method_list_snapshot_slot() -> &'static std::sync::Mutex<Option<InputMethodListSnapshot>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<InputMethodListSnapshot>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn input_method_list_snapshot(
+    list: &sayall_windows::ime_switch::InputMethodList,
+) -> InputMethodListSnapshot {
+    InputMethodListSnapshot::Ok {
+        methods: list
+            .methods
+            .iter()
+            .map(|method| (method.id.clone(), method.name.clone()))
+            .collect(),
+        active_id: list.active_id.clone(),
+    }
+}
+
+/// 已安装输入法列表（自动切换输入法下拉框数据源）。
+#[tauri::command]
+async fn list_voice_input_methods(
+    quiet: bool,
+) -> Result<sayall_windows::ime_switch::InputMethodList, String> {
+    let started = std::time::Instant::now();
+    let result =
+        match tauri::async_runtime::spawn_blocking(sayall_windows::ime_switch::list_input_methods)
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("读取输入法列表任务失败：{error}")),
+        };
+    let current = match &result {
+        Ok(list) => input_method_list_snapshot(list),
+        Err(_) => InputMethodListSnapshot::Err,
+    };
+    let changed = {
+        let mut slot = input_method_list_snapshot_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let changed = slot.as_ref() != Some(&current);
+        *slot = Some(current);
+        changed
+    };
+    if !quiet || changed {
+        let action = if quiet { "sync" } else { "list" };
+        sayall_windows::gatt_note(match &result {
+            Ok(list) => format!(
+                "ime_auto_switch feature=list action={action} phase=completed terminal_result=passed count={} changed={changed} elapsed_ms={}",
+                list.methods.len(),
+                started.elapsed().as_millis()
+            ),
+            Err(_) => format!(
+                "ime_auto_switch feature=list action={action} phase=completed terminal_result=failed error_domain=tsf error_code=list_failed retryable=true changed={changed} elapsed_ms={}",
+                started.elapsed().as_millis()
+            ),
+        });
+    }
+    result
+}
+
+#[tauri::command]
+async fn get_auto_switch_input_method(
+    state: tauri::State<'_, AppState>,
+) -> Result<sayall_windows::ime_switch::AutoSwitchConfig, String> {
+    let settings = state.settings.clone();
+    match tauri::async_runtime::spawn_blocking(move || settings.load()).await {
+        Ok(Ok(loaded)) => Ok(sayall_windows::ime_switch::AutoSwitchConfig {
+            enabled: loaded.auto_switch_input_method_enabled,
+            target_id: loaded.auto_switch_input_method_target,
+            restore: loaded.auto_switch_input_method_restore,
+        }),
+        Ok(Err(error)) => Err(error),
+        Err(error) => Err(format!("读取自动切换输入法设置任务失败：{error}")),
+    }
+}
+
+#[tauri::command]
+async fn set_auto_switch_input_method(
+    enabled: bool,
+    target_id: Option<String>,
+    restore: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<sayall_windows::ime_switch::AutoSwitchConfig, String> {
+    if let Some(message) = voice_session_edit_rejected(state.platform.as_ref(), "ime_auto_switch") {
+        return Err(message);
+    }
+    let started = std::time::Instant::now();
+    let target_id = target_id
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let config = sayall_windows::ime_switch::AutoSwitchConfig {
+        enabled,
+        target_id,
+        restore,
+    };
+    sayall_windows::gatt_note(format!(
+        "ime_auto_switch feature=settings action=save phase=requested enabled={enabled} target_set={} restore={restore}",
+        config.target_id.is_some()
+    ));
+    let settings = state.settings.clone();
+    let platform = state.platform.clone();
+    let saved = config.clone();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        settings.save_auto_switch_input_method(
+            saved.enabled,
+            saved.target_id.clone(),
+            saved.restore,
+        )?;
+        platform.set_auto_switch_input_method(
+            saved.enabled,
+            saved.target_id.clone(),
+            saved.restore,
+        );
+        Ok::<_, String>(saved)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("保存自动切换输入法设置任务失败：{error}")),
+    };
+    sayall_windows::gatt_note(match &result {
+        Ok(saved) => format!(
+            "ime_auto_switch feature=settings action=save phase=completed terminal_result=passed enabled={} target_set={} restore={} elapsed_ms={}",
+            saved.enabled,
+            saved.target_id.is_some(),
+            saved.restore,
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "ime_auto_switch feature=settings action=save phase=completed terminal_result=failed enabled={enabled} target_set={} restore={restore} error_domain=settings error_code=save_failed retryable=true elapsed_ms={}",
+            config.target_id.is_some(),
+            started.elapsed().as_millis()
+        ),
+    });
+    result
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FrontendDiagnosticEvent {
@@ -4664,6 +5098,100 @@ fn diagnostic_token(value: &str) -> &str {
         value
     } else {
         "invalid"
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceInputLogEvent {
+    kind: String,
+    #[serde(default)]
+    phase: Option<String>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    previous_tool: Option<String>,
+    #[serde(default)]
+    current_tool: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    trigger: Option<String>,
+    #[serde(default)]
+    count: Option<u32>,
+    #[serde(default)]
+    target_configured: Option<bool>,
+    #[serde(default)]
+    target_available: Option<String>,
+}
+
+fn allowlisted_token<'a>(value: Option<&'a str>, allowed: &[&'a str]) -> Option<&'a str> {
+    value.filter(|candidate| allowed.contains(candidate))
+}
+
+/// 语音输入页的脱敏结构化日志：切换快捷键提示阶段与输入源目录刷新。
+/// 调用方只传枚举 token、计数和布尔值，不传输入法名称、ID 或用户文字。
+#[tauri::command]
+fn report_voice_input_event(event: VoiceInputLogEvent) {
+    const TOOLS: &[&str] = &["other", "vokie", "typeless"];
+    match event.kind.as_str() {
+        "switch_hint" => {
+            let Some(phase) = allowlisted_token(
+                event.phase.as_deref(),
+                &[
+                    "presented",
+                    "suppressed",
+                    "expanded",
+                    "collapsed",
+                    "dismissed",
+                ],
+            ) else {
+                return;
+            };
+            let Some(subject) =
+                allowlisted_token(event.subject.as_deref(), &["tool", "input_source"])
+            else {
+                return;
+            };
+            let mut line = format!("VOICE INPUT switch_hint phase={phase} kind={subject}");
+            if let Some(previous) = allowlisted_token(event.previous_tool.as_deref(), TOOLS) {
+                line.push_str(&format!(" previous_tool={previous}"));
+            }
+            if let Some(current) = allowlisted_token(event.current_tool.as_deref(), TOOLS) {
+                line.push_str(&format!(" current_tool={current}"));
+            }
+            if let Some(reason) =
+                allowlisted_token(event.reason.as_deref(), &["already_dismissed", "close"])
+            {
+                line.push_str(&format!(" reason={reason}"));
+            }
+            sayall_windows::gatt_note(line);
+        }
+        "source_catalog" => {
+            let trigger = allowlisted_token(
+                event.trigger.as_deref(),
+                &[
+                    "appear",
+                    "foreground",
+                    "auto_switch_toggle",
+                    "menu_open",
+                    "enabled_sources_changed",
+                    "auto_sync",
+                ],
+            )
+            .unwrap_or("unknown");
+            let count = event.count.unwrap_or(0).min(999);
+            let target_configured = event.target_configured.unwrap_or(false);
+            let target_available = allowlisted_token(
+                event.target_available.as_deref(),
+                &["true", "false", "none"],
+            )
+            .unwrap_or("none");
+            sayall_windows::gatt_note(format!(
+                "VOICE INPUT source_catalog refresh trigger={trigger} count={count} target_configured={target_configured} target_available={target_available}"
+            ));
+        }
+        _ => {}
     }
 }
 
@@ -5336,6 +5864,7 @@ fn shutdown_platform_for_exit(app: &tauri::AppHandle) {
         return;
     }
     let started = std::time::Instant::now();
+    sayall_windows::ime_switch::finish_active_voice_session();
     // 按键宿主随退出收尾关闭（幂等；宿主自身 EOF 兜底同样保证不驻留）。
     sayall_windows::key_host::shutdown_global();
     // 会员组件收尾（2026-10-15）：私有实现在这里释放网络与凭据刷新任务，
@@ -6027,6 +6556,17 @@ pub fn run() {
                         voice_input_tool_name(loaded.voice_input_tool)
                     ));
                     platform.restore_voice_input_tool(loaded.voice_input_tool);
+                    platform.set_auto_switch_input_method(
+                        loaded.auto_switch_input_method_enabled,
+                        loaded.auto_switch_input_method_target.clone(),
+                        loaded.auto_switch_input_method_restore,
+                    );
+                    sayall_windows::gatt_note(format!(
+                        "ime_auto_switch action=restore phase=completed terminal_result=passed enabled={} target_set={} restore={}",
+                        loaded.auto_switch_input_method_enabled,
+                        loaded.auto_switch_input_method_target.is_some(),
+                        loaded.auto_switch_input_method_restore
+                    ));
                 }
                 Err(error) => {
                     sayall_windows::gatt_note(
@@ -6637,6 +7177,14 @@ pub fn run() {
         quit_typeless,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
+        get_voice_tool_hotkey,
+        set_voice_tool_hotkey,
+        save_other_voice_shortcut,
+        get_voice_custom_shortcuts,
+        set_voice_custom_shortcuts,
+        list_voice_input_methods,
+        get_auto_switch_input_method,
+        set_auto_switch_input_method,
         get_onboarding_state,
         save_onboarding_step,
         restart_onboarding,
@@ -6660,6 +7208,7 @@ pub fn run() {
         check_app_update,
         install_app_update,
         report_frontend_event,
+        report_voice_input_event,
         run_runtime_simulation_voice_session,
         get_runtime_simulation_options,
         complete_runtime_simulation_smoke
@@ -6821,6 +7370,14 @@ pub fn run() {
         quit_typeless,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
+        get_voice_tool_hotkey,
+        set_voice_tool_hotkey,
+        save_other_voice_shortcut,
+        get_voice_custom_shortcuts,
+        set_voice_custom_shortcuts,
+        list_voice_input_methods,
+        get_auto_switch_input_method,
+        set_auto_switch_input_method,
         get_onboarding_state,
         save_onboarding_step,
         restart_onboarding,
@@ -6843,7 +7400,8 @@ pub fn run() {
         set_app_update_preferences,
         check_app_update,
         install_app_update,
-        report_frontend_event
+        report_frontend_event,
+        report_voice_input_event
     ]);
 
     // 退出收尾（2026-09-16）：`RunEvent::ExitRequested` 覆盖全部退出入口

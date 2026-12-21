@@ -4,6 +4,7 @@
 export default {
   "nav.键位方案": "Profiles",
   "nav.按键": "Buttons",
+  "nav.语音输入": "Voice Input",
   "nav.组合动作": "Routines",
   "nav.连接": "Connection",
   "nav.推荐": "Picks",
