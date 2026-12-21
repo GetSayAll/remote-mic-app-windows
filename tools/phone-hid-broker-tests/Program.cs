@@ -257,38 +257,6 @@ Console.WriteLine("Relay protocol tests passed");
         if (string.Join(",", hEvents) != "down:mods=0x04:usages=:hold=0,down:mods=0x06:usages=2B:hold=40,down:mods=0x04:usages=:hold=0,up")
             throw new Exception("inject merged events: " + string.Join(",", hEvents));
     }
-    // Ctrl/Shift 按住释放会触发 Windows 输入法切换：主键先放，保留修饰键点一次
-    // Pause 中性键，再清空报告；普通修饰组合不增加额外报告。
-    {
-        var down = "D" + "\u0003" + "\u0001" + "\u000E";
-        using var gSlot = new SemaphoreSlim(1, 1);
-        using var gIo = new ScriptedStream(down + "U");
-        var gEvents = new List<string>();
-        var gOutcome = await ActionInjection.ServeAsync(gIo, gSlot,
-            (request, release) => gEvents.Add(release
-                ? "up"
-                : $"down:mods=0x{request.Modifiers:X2}:usages={string.Join("+", request.Usages.Select(u => u.ToString("X2")))}"),
-            CancellationToken.None, _ => { });
-        if (gOutcome != "upstream" || gIo.Replies != "KK" || gSlot.CurrentCount != 1)
-            throw new Exception($"inject guard hold outcome: {gOutcome} replies={gIo.Replies}");
-        if (string.Join(",", gEvents) != "down:mods=0x03:usages=0E,down:mods=0x03:usages=,down:mods=0x03:usages=45,down:mods=0x03:usages=,up")
-            throw new Exception("inject guard hold events: " + string.Join(",", gEvents));
-    }
-    {
-        var tapGuard = "T" + "\u0003" + "\u0028" + "\u0001" + "\u0017";
-        using var gSlot = new SemaphoreSlim(1, 1);
-        using var gIo = new ScriptedStream(tapGuard);
-        var gEvents = new List<string>();
-        var gOutcome = await ActionInjection.ServeAsync(gIo, gSlot,
-            (request, release) => gEvents.Add(release
-                ? "up"
-                : $"down:mods=0x{request.Modifiers:X2}:usages={string.Join("+", request.Usages.Select(u => u.ToString("X2")))}"),
-            CancellationToken.None, _ => { });
-        if (gOutcome != "upstream" || gIo.Replies != "K" || gSlot.CurrentCount != 1)
-            throw new Exception($"inject guard tap outcome: {gOutcome} replies={gIo.Replies}");
-        if (string.Join(",", gEvents) != "down:mods=0x03:usages=17,down:mods=0x03:usages=,down:mods=0x03:usages=45,down:mods=0x03:usages=,up")
-            throw new Exception("inject guard tap events: " + string.Join(",", gEvents));
-    }
     Console.WriteLine("Action injection protocol tests passed");
 }
 

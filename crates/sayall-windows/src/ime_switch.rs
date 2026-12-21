@@ -426,43 +426,6 @@ pub fn finish_active_voice_session() {
     restore_token(token);
 }
 
-/// 服务虚拟键盘/HID 和弦释放完成后：若 Windows 把 Ctrl/Alt+Shift 误判成
-/// 输入法切换并切到了上一个输入法，先把目标输入法切回来，避免慢速语音提交被截断；
-/// 后续仍由 `restore_if_still_target` 在提交稳定后恢复原输入法。
-pub fn ensure_target_active_after_release() {
-    #[cfg(windows)]
-    {
-        let Some((target, previous)) = lock(hold_slot())
-            .as_ref()
-            .map(|active| (active.target, active.previous))
-        else {
-            return;
-        };
-        if target == previous {
-            return;
-        }
-        let started = Instant::now();
-        match windows_impl::run_sta(move || {
-            windows_impl::reassert_target_if_switched_back(target, previous)
-        }) {
-            Ok(windows_impl::ReassertOutcome::AlreadyTarget) => {}
-            Ok(windows_impl::ReassertOutcome::Reactivated) => note(format!(
-                "ime_auto_switch action=commit_guard phase=completed outcome=reactivated elapsed_ms={}",
-                started.elapsed().as_millis()
-            )),
-            Ok(windows_impl::ReassertOutcome::SkippedUserChanged) => {}
-            Ok(windows_impl::ReassertOutcome::Unconfirmed) => note(format!(
-                "ime_auto_switch action=commit_guard phase=completed outcome=unconfirmed elapsed_ms={}",
-                started.elapsed().as_millis()
-            )),
-            Err(_) => note(format!(
-                "ime_auto_switch action=commit_guard phase=completed outcome=failed error_domain=tsf retryable=true elapsed_ms={}",
-                started.elapsed().as_millis()
-            )),
-        }
-    }
-}
-
 /// 指定会话号立即恢复（错误/中断路径，不等待提交窗口）。
 pub fn finish_voice_session_now(epoch: u64) {
     if epoch == 0 {
@@ -947,35 +910,6 @@ mod windows_impl {
         Restored,
         SkippedUserChanged,
         Unconfirmed,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(super) enum ReassertOutcome {
-        AlreadyTarget,
-        Reactivated,
-        SkippedUserChanged,
-        Unconfirmed,
-    }
-
-    pub(super) fn reassert_target_if_switched_back(
-        target: ProfileKey,
-        previous: ProfileKey,
-    ) -> Result<ReassertOutcome, String> {
-        let manager = manager()?;
-        let current = current_active_key(&manager);
-        if current == Some(target) {
-            return Ok(ReassertOutcome::AlreadyTarget);
-        }
-        if current != Some(previous) {
-            return Ok(ReassertOutcome::SkippedUserChanged);
-        }
-        activate_profile(&manager, target)?;
-        let confirmed = confirm_active_key(&manager, target, Duration::from_millis(900));
-        Ok(if confirmed {
-            ReassertOutcome::Reactivated
-        } else {
-            ReassertOutcome::Unconfirmed
-        })
     }
 
     pub(super) fn restore_if_still_target(

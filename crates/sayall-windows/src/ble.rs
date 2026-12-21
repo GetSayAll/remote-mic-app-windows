@@ -357,6 +357,13 @@ fn release_virtual_hid_hold_async(held: &mut Option<VoiceVirtualHold>, source: &
     let _ = thread::Builder::new()
         .name("voice-virtual-hold-release".into())
         .spawn(move || {
+            // 修饰键仍由虚拟键盘按住时，先用客户端 SendInput 注入一次不可见中性键，
+            // 打断 Windows 把 Ctrl/Alt+Shift 松键当作切换输入法的序列；随后再清空虚拟键盘。
+            if needs_ime_switch_guard {
+                if let Err(error) = crate::send_input_windows::send_neutral_language_guard_tap() {
+                    gatt_note(format!("ime_switch_guard result=err reason={error}"));
+                }
+            }
             match hold.release() {
                 Ok(()) => gatt_note(format!(
                     "chord_release result=ok source={label} reason={source}"
@@ -364,9 +371,6 @@ fn release_virtual_hid_hold_async(held: &mut Option<VoiceVirtualHold>, source: &
                 Err(error) => gatt_note(format!(
                     "chord_release result=err source={label} reason={source} error={error}"
                 )),
-            }
-            if needs_ime_switch_guard {
-                crate::ime_switch::ensure_target_active_after_release();
             }
             match unstick {
                 VirtualHoldUnstick::Alt { usage, epoch } => {
@@ -4533,7 +4537,6 @@ fn abort_voice_session(
 fn release_voice_hold_hotkey(send_input: &SendInputRuntime, held_hotkey: &mut Option<KeyChord>) {
     crate::key_suppressor::set_session_active(false);
     if let Some(chord) = held_hotkey.take() {
-        let needs_ime_switch_guard = crate::send_input::needs_language_switch_guard(&chord);
         // 功能点日志：释放结果（与 chord_press 成对，粘键排查的另一半）。
         let result = send_input.release(&chord);
         gatt_note(format!(
@@ -4552,11 +4555,6 @@ fn release_voice_hold_hotkey(send_input: &SendInputRuntime, held_hotkey: &mut Op
             },
             result.is_err(),
         ));
-        if needs_ime_switch_guard {
-            let _ = thread::Builder::new()
-                .name("voice-ime-commit-guard".into())
-                .spawn(crate::ime_switch::ensure_target_active_after_release);
-        }
     }
 }
 

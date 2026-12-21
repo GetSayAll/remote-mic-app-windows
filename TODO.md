@@ -2,9 +2,9 @@
 
 ## 微信目标输入法仍异常：SERVICE 虚拟 HID 的 Ctrl+Shift 松键守卫（2026-12-21）
 
-- [x] 日志确认目标输入法=微信 + `LeftAlt+E` 可正常提交并恢复；仅 `Ctrl+Shift+K` 走 `service_hold` 时 Windows 仍切走输入法（`restore outcome=skipped reason=user_changed`）。原因定位到 SERVICE 虚拟 HID 使用 HID `Pause`（0x48）作为中性键未拦住系统的 `Ctrl+Shift` 切换。
-- [x] 修复：`ActionInjection.cs` 的中性键改用普通功能键 `F12`（0x45）；`ime_switch` 新增 `ensure_target_active_after_release`，在 SERVICE/SendInput 守卫和弦释放完成后若发现已被系统切回上一个输入法，先切回目标输入法供文字提交，再按设置恢复原输入法。
-- [ ] `deferred`：重新出包安装后在测试框/外部应用复验目标输入法微信 + `Ctrl+Shift+K` 不切换、文字直接上屏、恢复原输入法及下划线状态；RC001/RC003 真机。
+- [x] 日志确认 `Ctrl+Shift+K` 走 `service_hold` 时松键仍被 Windows 当作切换输入法；服务虚拟 HID 侧的中性键（`Pause`/`F12`）未生效，而释放后回切输入法又会打断微信提交（导致目标豆包/微信都回退复制）。
+- [x] 最终修复：移除服务 HID 中性键和释放后回切保护；改为在 **虚拟键盘仍按住修饰键时，由客户端先 SendInput 注入一次不可见中性键 `VK_NONAME`**，再让服务清空按键。本机探针确认修饰键按住期间注入中性键可阻止 `Ctrl+Shift` 切换；SendInput 按住/点按路径继续使用原有中性键守卫。
+- [ ] `deferred`：重新出包安装后在测试框/外部应用复验微信快捷键 `Ctrl+Shift+K` 与目标输入法微信/豆包的上屏与恢复；RC001/RC003 真机。
 
 ## 语音输入页第八轮反馈：居中快捷键弹窗、第四步删减与测试框恢复（2026-12-21）
 
@@ -16,7 +16,7 @@
 
 ## 自定义 Ctrl/Shift 语音键触发输入法切换与自动恢复过早（2026-12-21）
 
-- [x] 根因一：自定义语音键含 `Ctrl/Alt + Shift`（现场 `LeftShift+LeftControl+K`）时，松键被 Windows 当成输入法切换热键（`Ctrl+Shift`），语音未提交就把当前输入法切回豆包；日志出现 `begin outcome=switched` 后 `restore outcome=skipped reason=user_changed`。修复：SendInput 按住释放与 SayAllService 虚拟 HID 按住/释放都在松开普通键后保留修饰键、插入一次中性键（`VK_NONAME` / HID `Pause 0x48`），再释放修饰键，避免触发系统切换热键。
+- [x] 根因一：自定义语音键含 `Ctrl/Alt + Shift`（现场 `LeftShift+LeftControl+K`）时，松键被 Windows 当成输入法切换热键（`Ctrl+Shift`），语音未提交就把当前输入法切回豆包；日志出现 `begin outcome=switched` 后 `restore outcome=skipped reason=user_changed`。修复：SendInput 按住/释放与点按路径在松开普通键后保留修饰键、插入一次 `VK_NONAME` 中性键再释放修饰键；SERVICE 按住由客户端在修饰键仍按住时先注入 `VK_NONAME` 再由服务清空按键。
 - [x] 根因二：自动切换输入法恢复固定等待 1500ms，而微信输入法云识别/流式上屏常在松键后 3–7 秒才提交，提前恢复会把目标输入法切走导致「已复制 · 粘贴即可使用」或文字不完整。修复：恢复前用 UIA `TextChanged` 事件观察前台文本提交（只订阅事件、不读取文字内容），最后一次文字变化稳定 900ms 后恢复；无活动 12 秒、总等待 30 秒为上限；无法观察时退回 1.5 秒兜底窗口。
 - [x] 常用语音快捷键参考弹窗新增「不建议设置的组合」提示（`Ctrl + Shift`、`Alt + Shift` 及其与其他键的组合，如 `Ctrl + Shift + K`，以及 `Win + Space`），从推荐组合中移除 `Ctrl + Win + Shift`；同步英文翻译、前端测试与文档。
 - [x] 代码评审修复：映射快捷键点按的 SendInput 路径也加入中性键守卫（虚拟 HID 点按/按住已覆盖）；UIA 提交观察线程按仓库约定改为不拥有窗口的 MTA 线程。
