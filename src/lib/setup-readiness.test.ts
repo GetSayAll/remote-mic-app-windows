@@ -29,13 +29,16 @@ describe("setup readiness notices", () => {
     expect(notice?.actionLabel).toBeNull();
   });
 
-  it("VB 已就绪：只提示按键待重启，并说明语音不受影响", () => {
+  it("VB 已就绪：只提示按键功能待重启，并说明语音不受影响、普通按键可先使用", () => {
     const notice = buildSetupNotice(
       { ...base, rebootRequired: true, vbCableServiceInstalled: true, vbCableEndpointPresent: true },
       "main",
     );
     expect(notice?.kind).toBe("reboot-only");
+    expect(notice?.title).toBe("重启一次电脑后按键功能更完整");
     expect(notice?.body).toContain("语音不受影响");
+    expect(notice?.body).toContain("现在普通按键可以先正常使用");
+    expect(notice?.body).not.toContain("暂时不能用");
     expect(notice?.actionLabel).toBeNull();
   });
 

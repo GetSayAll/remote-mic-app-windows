@@ -490,21 +490,25 @@ describe("Onboarding wizard shell", () => {
     ).toBe(true);
   });
 
-  it("未重启时的较长门禁提示允许换行（最小窗口下不越界裁字）", async () => {
+  it("首次安装未重启但 Raw Input 就绪：按普通键即可通过按键步骤，不再要求先重启", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
     mocks.getSetupRequirements.mockResolvedValueOnce({
       rebootRequired: true,
       vbCableServiceInstalled: true,
       vbCableEndpointPresent: true,
     });
-    const wrapper = await mountWizard(
-      runtimeWith({ connectionPhase: "ready", bleVoiceReady: true, rawInputPhase: "awaiting" }),
-    );
+    const wrapper = await mountWizard(connectedRuntime());
     await flushPromises();
 
-    const hint = wrapper.find(".onboarding-block-hint");
-    expect(hint.text()).toContain("不要选「关机」");
-    expect(hint.classes()).toContain("onboarding-block-hint--wrap");
+    expect(wrapper.text()).toContain("连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。");
+    expect(wrapper.text()).not.toContain("按键要等重启一次电脑后");
+    expect(wrapper.find(".setup-notice").text()).toContain("重启一次电脑后按键功能更完整");
+    expect(wrapper.find(".onboarding-block-hint").classes()).toContain("onboarding-block-hint--wrap");
+
+    mocks.buttonHandler?.({ button: "home", isPressed: true });
+    await flushPromises();
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe("true");
+    wrapper.unmount();
   });
 
   it("全新安装（未走过向导）：不显示跳过入口", async () => {
@@ -583,7 +587,7 @@ describe("Onboarding wizard shell", () => {
     expect(mocks.repairPhoneService).toHaveBeenCalledTimes(1);
     expect(mocks.openVbCableDownloadPage).not.toHaveBeenCalled();
     expect(wrapper.find(".setup-notice-feedback").text()).toContain("修复完成，按键和语音已恢复。");
-    expect(wrapper.find(".setup-notice").text()).toContain("遥控器按键需要重启一次");
+    expect(wrapper.find(".setup-notice").text()).toContain("重启一次电脑后按键功能更完整");
   });
 
   it("取消管理员确认：提示仍需要修复", async () => {
