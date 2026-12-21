@@ -632,7 +632,7 @@ pub fn release(
             match send_input.release(&chord) {
                 Ok(_) => crate::ble::cancel_own_webview_alt_menu_mode(
                     send_input,
-                    crate::ble::chord_contains_alt(&chord),
+                    crate::ble::alt_menu_cancel_key(&chord),
                     crate::ime::foreground_is_self(),
                     "send_input",
                 ),
@@ -650,7 +650,7 @@ pub fn release(
             release_hid(hold);
             crate::ble::cancel_own_webview_alt_menu_mode(
                 send_input,
-                true,
+                Some(crate::send_input::KeyCode::LeftAlt),
                 crate::ime::foreground_is_self(),
                 "virtual_hid",
             );
@@ -687,7 +687,7 @@ pub fn interrupt(
             match send_input.release(&chord) {
                 Ok(_) => crate::ble::cancel_own_webview_alt_menu_mode(
                     send_input,
-                    crate::ble::chord_contains_alt(&chord),
+                    crate::ble::alt_menu_cancel_key(&chord),
                     crate::ime::foreground_is_self(),
                     "send_input",
                 ),
@@ -700,7 +700,7 @@ pub fn interrupt(
             release_hid(hold);
             crate::ble::cancel_own_webview_alt_menu_mode(
                 send_input,
-                true,
+                Some(crate::send_input::KeyCode::LeftAlt),
                 crate::ime::foreground_is_self(),
                 "virtual_hid",
             );
