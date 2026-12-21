@@ -34,4 +34,12 @@ describe("语音输入页样式的图标与文字对齐", () => {
     expect(pageSource).not.toContain("voice-fixed-shortcut-panel");
     expect(pageSource).not.toContain("voice-fixed-chip");
   });
+
+  it("自动切换输入法：目标标签使用主题色并提供响应速度提示", () => {
+    expect(pageSource).toMatch(
+      /\.voice-ime-target-row \.voice-ime-label \{[^}]*color: var\(--accent-text\);/,
+    );
+    expect(pageSource).toContain("voice-ime-auto-hint");
+    expect(pageSource).toContain("切换到正确的输入法能加快语音响应。");
+  });
 });

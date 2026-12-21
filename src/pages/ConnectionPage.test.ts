@@ -741,6 +741,9 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-ime-attention").text()).toContain("请选择需要自动切换的输入法");
     expect(wrapper.find(".voice-ime-current-row").text()).toContain("输入法甲");
     expect(wrapper.find(".voice-ime-target-row .voice-ime-label").text()).toBe("目标输入法");
+    expect(wrapper.find(".voice-ime-auto-hint").text()).toBe(
+      "切换到正确的输入法能加快语音响应。",
+    );
     expect(wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").element.checked).toBe(
       true,
     );
@@ -2956,6 +2959,7 @@ describe("connection page interface language", () => {
     expect(voicePage.find(".voice-ime-target-button").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-attention").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-auto-restore").text()).not.toMatch(han);
+    expect(voicePage.find(".voice-ime-auto-hint").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-shortcut-hint").exists()).toBe(false);
     for (const item of voicePage.findAll(".voice-tip-row")) {
       expect(item.text()).not.toMatch(han);

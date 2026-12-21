@@ -2070,6 +2070,9 @@ onUnmounted(() => {
               />
               <span>{{ t("语音输入结束后恢复原输入法") }}</span>
             </label>
+            <p class="voice-ime-auto-hint">
+              {{ t("切换到正确的输入法能加快语音响应。") }}
+            </p>
             <p v-if="autoSwitchEnabled && autoSwitchNeedsAttention" class="voice-ime-attention">
               <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.5" />
@@ -2830,6 +2833,7 @@ onUnmounted(() => {
 }
 .voice-ime-target-row .voice-ime-label {
   padding-top: 7px;
+  color: var(--accent-text);
 }
 .voice-ime-target-control {
   display: grid;
@@ -2978,6 +2982,12 @@ onUnmounted(() => {
 }
 .voice-ime-auto-restore input:disabled {
   opacity: 0.55;
+}
+.voice-ime-auto-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 .voice-ime-attention {
   display: flex;

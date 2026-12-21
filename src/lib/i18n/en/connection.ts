@@ -298,6 +298,8 @@ export default {
   "请选择输入法": "Choose an input method",
   "已保存的输入法（当前不可用）": "Saved input method (currently unavailable)",
   "语音输入结束后恢复原输入法": "Restore the previous input method after voice input",
+  "切换到正确的输入法能加快语音响应。":
+    "Switching to the correct input method can speed up voice responses.",
   "照着做": "Follow these steps",
   "按住发送；沿用当前语音键": "Hold to send; uses the same voice trigger key",
   "请在语音输入工具中设置与上方相同的语音键":
