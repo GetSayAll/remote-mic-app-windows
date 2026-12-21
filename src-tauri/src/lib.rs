@@ -3490,6 +3490,7 @@ async fn start_shortcut_capture(
         return Err("键盘保护钩子尚未就绪，请稍后重试".to_owned());
     }
     let preheld = sayall_windows::key_gate::take_preheld_capture_keys();
+    sayall_windows::key_host::bump_capture_hook();
     sayall_windows::gatt_note(format!(
         "shortcut_capture action=start phase=completed terminal_result=passed capture_mode=main_key_only preheld_count={} preheld_keys={:?} elapsed_ms={} {}",
         preheld.len(),

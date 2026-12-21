@@ -139,49 +139,6 @@ pub fn take_preheld_capture_keys() -> Vec<KeyCode> {
     std::mem::take(&mut *PREHELD_CAPTURE_DRAIN.lock().unwrap())
 }
 
-/// Raw Input 键盘报文里的虚拟键可能是通用修饰键 VK（0x10/0x11/0x12）；
-/// preheld 表按带左右区分的 VK 索引，这里先做收敛，避免按住修饰键开始录入时
-/// 原始边沿绕过 preheld 抑制。
-fn raw_capture_sided_vk(vkey: u16, make_code: u16, extended: bool) -> u32 {
-    match vkey {
-        0x10 => {
-            if make_code == 0x36 {
-                0xA1
-            } else {
-                0xA0
-            }
-        }
-        0x11 => {
-            if extended {
-                0xA3
-            } else {
-                0xA2
-            }
-        }
-        0x12 => {
-            if extended {
-                0xA5
-            } else {
-                0xA4
-            }
-        }
-        _ => vkey as u32,
-    }
-}
-
-/// Raw Input 物理键盘边沿 → 录入协议键与按下状态（纯函数，便于单测）。
-/// flags：bit0=RI_KEY_BREAK，bit1=RI_KEY_E0；VKey=0xFF 是伪键，忽略。
-pub fn raw_capture_edge(flags: u16, vkey: u16, make_code: u16) -> Option<(KeyCode, bool)> {
-    const RI_KEY_BREAK: u16 = 0x0001;
-    const RI_KEY_E0: u16 = 0x0002;
-    if vkey == 0xFF {
-        return None;
-    }
-    let is_pressed = flags & RI_KEY_BREAK == 0;
-    let extended = flags & RI_KEY_E0 != 0;
-    capture_key_code(vkey as u32, make_code, extended).map(|key| (key, is_pressed))
-}
-
 /// 低级键盘钩子的 VK/scan code → 持久化 KeyCode。保持为纯函数以便在
 /// 非 Windows CI 上验证录入协议；左右修饰键优先使用专用 VK，通用 VK
 /// 再以 extended/scan code 区分。
@@ -347,15 +304,6 @@ mod windows_impl {
         const FALSE: AtomicBool = AtomicBool::new(false);
         [FALSE; 256]
     };
-    /// Raw Input 物理边沿来源单独维护一份 preheld 状态：钩子侧仍需负责
-    /// preheld 键的放行配对，但边沿投递已切换到 Raw Input（输入法/语言切换
-    /// 吞键时钩子拿不到完成键）。
-    static RAW_CAPTURE_PREHELD: [AtomicBool; 256] = {
-        #[allow(clippy::declare_interior_mutable_const)]
-        const FALSE: AtomicBool = AtomicBool::new(false);
-        [FALSE; 256]
-    };
-    static RAW_PREHELD_PENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
     /// 录入开始时仍被按住的 preheld 键数量（仅统计钩子会报告的键盘 VK）。
     /// >0 期间录入"未武装"：物理按键照常成对吞下但不投递录入通道——
     /// preheld 键的边沿对录入不可见，此时按下的新组合会被静默截断成
@@ -659,12 +607,7 @@ mod windows_impl {
             // 录入未武装（仍有 preheld 键按住）：物理按键照常成对吞下，
             // 但不投递录入通道——preheld 键的边沿本就不可见，此时投递的
             // 新组合会被前端按"全部松开"截断成半截组合落盘。
-            // Raw Input 可用时边沿统一由物理 Raw Input 链路投递，钩子只负责
-            // 成对吞键，避免同一物理键被投递两次（输入法重放的注入副本也由
-            // Raw Input 的 hDevice 过滤掉）。
-            if PREHELD_PENDING_COUNT.load(Ordering::Relaxed) == 0
-                && !crate::raw_input_windows::keyboard_raw_capture_available()
-            {
+            if PREHELD_PENDING_COUNT.load(Ordering::Relaxed) == 0 {
                 match (
                     super::capture_key_code(vk_code, make_code, flags.contains(LLKHF_EXTENDED)),
                     SHORTCUT_CAPTURE_SINK.get(),
@@ -919,49 +862,6 @@ mod windows_impl {
         )
     }
 
-    /// Raw Input 物理键盘边沿投递（仅录入期有效）：绕过输入法/语言切换吞键，
-    /// 把设备级物理按键送入同一录入通道；preheld 键与钩子侧一样等到松开。
-    pub(crate) fn deliver_raw_capture_key(flags: u16, vkey: u16, make_code: u16) {
-        if !SHORTCUT_CAPTURE_ACTIVE.load(Ordering::Relaxed) {
-            return;
-        }
-        let extended = flags & 0x0002 != 0;
-        let sided_vk = super::raw_capture_sided_vk(vkey, make_code, extended);
-        let vk_index = sided_vk as usize;
-        if vk_index < RAW_CAPTURE_PREHELD.len()
-            && RAW_CAPTURE_PREHELD[vk_index].load(Ordering::Relaxed)
-        {
-            let is_key_up = flags & 0x0001 != 0;
-            if is_key_up && RAW_CAPTURE_PREHELD[vk_index].swap(false, Ordering::Relaxed) {
-                let _ = RAW_PREHELD_PENDING_COUNT.fetch_update(
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                    |n| Some(n.saturating_sub(1)),
-                );
-            }
-            return;
-        }
-        if RAW_PREHELD_PENDING_COUNT.load(Ordering::Relaxed) != 0 {
-            return;
-        }
-        match (
-            super::raw_capture_edge(flags, vkey, make_code),
-            SHORTCUT_CAPTURE_SINK.get(),
-        ) {
-            (Some((key, is_pressed)), Some(sink)) => sink(super::ShortcutCaptureEdge {
-                key,
-                is_pressed,
-                source: super::EdgeSource::Real,
-            }),
-            (None, _) => {
-                CAPTURE_UNMAPPED_SEEN.fetch_add(1, Ordering::Relaxed);
-                LAST_UNMAPPED_VK.store(vkey as u64, Ordering::Relaxed);
-                LAST_UNMAPPED_INJECTED.store(0, Ordering::Relaxed);
-            }
-            _ => {}
-        }
-    }
-
     pub fn set_shortcut_capture_active(active: bool) -> bool {
         if active && !GATE_ACTIVE.load(Ordering::Relaxed) {
             return false;
@@ -977,24 +877,20 @@ mod windows_impl {
             use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
             let mut preheld = Vec::new();
             let mut pending = 0usize;
-            let mut raw_pending = 0usize;
             for vk in 0x08u32..=0xFF {
                 if !super::is_hook_reported_vk(vk) {
                     continue;
                 }
                 let down = unsafe { GetAsyncKeyState(vk as i32) } < 0;
                 SHORTCUT_CAPTURE_PREHELD[vk as usize].store(down, Ordering::Relaxed);
-                RAW_CAPTURE_PREHELD[vk as usize].store(down, Ordering::Relaxed);
                 if down {
                     if let Some(key) = super::capture_key_code(vk, 0, false) {
                         pending += 1;
-                        raw_pending += 1;
                         preheld.push(key);
                     }
                 }
             }
             PREHELD_PENDING_COUNT.store(pending, Ordering::Relaxed);
-            RAW_PREHELD_PENDING_COUNT.store(raw_pending, Ordering::Relaxed);
             *super::PREHELD_CAPTURE_DRAIN.lock().unwrap() = preheld;
         }
         SHORTCUT_CAPTURE_ACTIVE.store(active, Ordering::Relaxed);
@@ -1181,10 +1077,6 @@ mod windows_impl {
     pub fn listener_active() -> bool {
         LISTENER_ACTIVE.load(Ordering::Relaxed)
     }
-
-    pub fn shortcut_capture_active() -> bool {
-        SHORTCUT_CAPTURE_ACTIVE.load(Ordering::Relaxed)
-    }
 }
 
 #[cfg(windows)]
@@ -1194,13 +1086,8 @@ pub use windows_impl::{
     leaked_down_count, listener_active, observed_foreground_skips, observed_keys, observed_last_vk,
     persistent_swallow_total, phrase_panel_mask, set_app_switcher_mask, set_edge_sink,
     set_listener_active, set_phrase_panel_mask, set_remote_connected, set_shortcut_capture_active,
-    set_shortcut_capture_sink, shortcut_capture_active, swallowed_edge_count,
-    tracked_modifier_mask, KeyGate,
+    set_shortcut_capture_sink, swallowed_edge_count, tracked_modifier_mask, KeyGate,
 };
-
-/// Raw Input 录入边沿入口（仅 crate 内可见）。
-#[cfg(windows)]
-pub(crate) use windows_impl::deliver_raw_capture_key;
 
 /// 宿主消息路径（key_host 读线程调用；仅 crate 内可见）。
 #[cfg(windows)]
@@ -1321,10 +1208,6 @@ mod fallback {
     pub fn listener_active() -> bool {
         false
     }
-
-    pub fn shortcut_capture_active() -> bool {
-        false
-    }
 }
 
 #[cfg(not(windows))]
@@ -1356,43 +1239,6 @@ pub(crate) fn lock_gate_tests() -> std::sync::MutexGuard<'static, ()> {
 mod tests {
     #[cfg(windows)]
     use super::*;
-
-    #[test]
-    fn raw_capture_edge_maps_break_extended_and_ignores_fake_key() {
-        assert_eq!(
-            raw_capture_edge(0x0000, 0x4B, 0x25),
-            Some((KeyCode::K, true))
-        );
-        assert_eq!(
-            raw_capture_edge(0x0001, 0x4B, 0x25),
-            Some((KeyCode::K, false))
-        );
-        // 通用修饰键 VK + E0/scan 区分左右。
-        assert_eq!(
-            raw_capture_edge(0x0002, 0x11, 0x1D),
-            Some((KeyCode::RightControl, true))
-        );
-        assert_eq!(
-            raw_capture_edge(0x0000, 0x11, 0x1D),
-            Some((KeyCode::LeftControl, true))
-        );
-        assert_eq!(
-            raw_capture_edge(0x0000, 0x10, 0x36),
-            Some((KeyCode::RightShift, true))
-        );
-        assert_eq!(
-            raw_capture_edge(0x0000, 0x12, 0x38),
-            Some((KeyCode::LeftAlt, true))
-        );
-        assert_eq!(
-            raw_capture_edge(0x0002, 0x12, 0x38),
-            Some((KeyCode::RightAlt, true))
-        );
-        assert_eq!(raw_capture_edge(0x0000, 0xFF, 0x45), None);
-        assert_eq!(raw_capture_sided_vk(0x10, 0x36, false), 0xA1);
-        assert_eq!(raw_capture_sided_vk(0x11, 0x1D, true), 0xA3);
-        assert_eq!(raw_capture_sided_vk(0x12, 0x38, false), 0xA4);
-    }
 
     #[test]
     fn capture_protocol_preserves_sided_modifiers_and_letters() {
