@@ -1,5 +1,11 @@
 # TODO
 
+## 按键页外层按键卡随动作格同步缩小至 81px（2026-12-21）
+
+- [x] 两处 `.mapping-card` 高度 82→81px，`ButtonsPage.vue` 的 `CARD_HEIGHT` 同步 82→81px（卡片中心继续对齐连线）；`.mapping-cells` 下外边距保持 3px、`gap` 3px，灰色动作格维持本轮目标 44.5px（相比上一轮 45.5px 再 -1px、卡片同步 -1px）。
+- [x] 自动化 `passed`：定向样式测试通过；全量 `pnpm test` 913 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x）实测卡片 81px、动作格 44.5px、间距 3px。
+- [ ] `deferred`：本地安装包与真机目视复核。
+
 ## 按键页胶囊行拖动滚动 + 移除点击滚入 + 动作格再 -1px/间距 -1px（2026-12-21）
 
 - [x] 移除点击只露出一部分的键位方案胶囊自动滚入（`revealScopeChip`、`` 传参及相关测试）；点击仍正常选中方案但不滚动。

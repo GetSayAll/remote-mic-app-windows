@@ -384,7 +384,7 @@ const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
 // 不裁掉可见像素）。锚点/橙点/连线一律用归一化比例 × 本尺寸，故全部按比例跟随。
 const REMOTE_WIDTH = 250;
 const REMOTE_HEIGHT = 508;
-const CARD_HEIGHT = 82;
+const CARD_HEIGHT = 81;
 const REMOTE_TOP = (CANVAS_BASE_HEIGHT - REMOTE_HEIGHT) / 2;
 
 const canvasEl = ref<HTMLElement | null>(null);
