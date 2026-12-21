@@ -833,6 +833,58 @@ describe("buttons mapping page", () => {
     expect(voiceCard.text()).toContain("语音触发键");
   });
 
+  it("键位方案胶囊行：悬停滚轮把竖直滚动转为横向滚动", async () => {
+    profileMock.state.value = {
+      ...emptyProfileState(),
+      available: true,
+      access: "allowed",
+      profiles: [
+        { id: "p-chrome", name: "Chrome" },
+        { id: "p-wechat", name: "微信" },
+      ],
+    };
+    const wrapper = await mountPage();
+    await flushPromises();
+    const chips = wrapper.find(".scope-chips");
+    expect(chips.exists()).toBe(true);
+    const el = chips.element as HTMLElement;
+    Object.defineProperty(el, "clientWidth", { configurable: true, value: 200 });
+    let scrollLeft = 0;
+    Object.defineProperty(el, "scrollLeft", {
+      configurable: true,
+      get: () => scrollLeft,
+      set: (value: number) => {
+        scrollLeft = value;
+      },
+    });
+
+    // 没有横向溢出：放行事件，不滚动。
+    Object.defineProperty(el, "scrollWidth", { configurable: true, value: 200 });
+    const idle = new WheelEvent("wheel", { deltaY: 80, bubbles: true, cancelable: true });
+    el.dispatchEvent(idle);
+    expect(idle.defaultPrevented).toBe(false);
+    expect(scrollLeft).toBe(0);
+
+    // 有溢出：普通竖直滚轮变成横向滚动，并阻止默认行为。
+    Object.defineProperty(el, "scrollWidth", { configurable: true, value: 600 });
+    const vertical = new WheelEvent("wheel", { deltaY: 80, bubbles: true, cancelable: true });
+    el.dispatchEvent(vertical);
+    expect(vertical.defaultPrevented).toBe(true);
+    expect(scrollLeft).toBe(80);
+
+    // 横向滚轮（触控板/横向滚轮）按 deltaX 滚动。
+    const horizontal = new WheelEvent("wheel", {
+      deltaX: -40,
+      deltaY: 10,
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(horizontal);
+    expect(horizontal.defaultPrevented).toBe(true);
+    expect(scrollLeft).toBe(40);
+    wrapper.unmount();
+  });
+
   it("does not register listeners or polling after unmounting during initial load", async () => {
     let resolveMappings!: (value: Awaited<ReturnType<typeof getButtonMappings>>) => void;
     const pendingMappings = new Promise<Awaited<ReturnType<typeof getButtonMappings>>>(

@@ -269,6 +269,18 @@ function selectProfileScope(profileId: string | null): void {
   profileScope?.select(profileId);
 }
 
+/** 方案胶囊行只展示一行：悬停时把普通鼠标滚轮的竖直滚动转成横向滚动。 */
+function handleScopeChipsWheel(event: WheelEvent): void {
+  const el = event.currentTarget as HTMLElement | null;
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  const delta =
+    Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+  if (delta === 0) return;
+  const before = el.scrollLeft;
+  el.scrollLeft += delta;
+  if (el.scrollLeft !== before) event.preventDefault();
+}
+
 function membershipRoute(): void {
   emit("navigate", "membership");
 }
@@ -2772,7 +2784,7 @@ onUnmounted(() => {
       v-if="profileScopeAvailable"
       class="profile-scope-bar"
     >
-      <div class="scope-chips">
+      <div class="scope-chips" @wheel="handleScopeChipsWheel">
         <button
           type="button"
           class="scope-chip"

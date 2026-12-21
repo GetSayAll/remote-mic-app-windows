@@ -46,6 +46,21 @@ describe("按键页结构与样式同步", () => {
     }
   });
 
+  it("顶部固定区底部留白再 -4px（14→10px），顶部高度随之减少 4px", () => {
+    const rule = styles.match(/(?:^|\n)\.mapping-fixed-top\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toContain("padding-bottom: 10px");
+  });
+
+  it("键位方案胶囊行单行横向滚动、不显示滚动条，并挂载滚轮横向滚动", () => {
+    const rule = styles.match(/(?:^|\n)\.scope-chips\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toContain("flex-wrap: nowrap");
+    expect(rule).toContain("overflow-x: auto");
+    expect(rule).toContain("overflow-y: hidden");
+    expect(rule).toContain("scrollbar-width: none");
+    expect(rule).not.toContain("max-height");
+    expect(pageSource).toContain('@wheel="handleScopeChipsWheel"');
+  });
+
   it("键位方案胶囊文案有视觉居中样式", () => {
     expect(pageSource).toContain("scope-chip__label");
     expect(styles).toContain(".scope-chip__label");

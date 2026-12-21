@@ -1,5 +1,12 @@
 # TODO
 
+## 按键页顶部留白 -4px 与键位方案条单行横向滚动（2026-12-21）
+
+- [x] 顶部固定区底部留白 `.mapping-fixed-top` 14→10px：顶部固定区高度与下方画布起始位置同步上移 4px。
+- [x] 键位方案胶囊行 `.scope-chips` 改为单行横向滚动：不换行（`flex-wrap: nowrap`）、`overflow-x: auto`、`overflow-y: hidden`、不显示滚动条（`scrollbar-width: none`，沿用全局隐藏）；鼠标悬停在胶囊行时普通滚轮经 `handleScopeChipsWheel` 转为横向滚动（无溢出时放行，不拦截）。
+- [x] 自动化 `passed`：`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts` 定向 94 passed；全量 `pnpm test` 905 passed / 9 skipped；`pnpm build`（vue-tsc + vite）passed。浏览器预览（1066×800@2x，Chrome 选中态）实测顶部固定区 136.95→132.95px（-4.00px）、首卡片 top 171.54→167.54px；11 个方案时胶囊 753/916px 单行无滚动条，滚轮后 scrollLeft 163.5（页面不滚动）。
+- [ ] `deferred`：本地安装包与真机悬停滚轮目视复核。
+
 ## 按键页灰色动作格高度再 -1px（2026-12-21）
 
 - [x] 按键页按键卡片内灰色动作格（单击/双击/长按）高度在 2026-12-09 的 -2px 基础上再 -1px：`.mapping-cells` 上下外边距由 1px/1px 改为 1px/2px（外层按键卡仍为 82px），灰色动作格 47.5→46.5px；`ButtonsPage.styles.test.ts` 新增回归断言同步锁定两处重复规则。
