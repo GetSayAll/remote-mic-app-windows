@@ -197,6 +197,23 @@ RC003 提权助手的日志**与主程序写进同一个文件**，报障收集�
 首读成功不落额外日志。日志只含尝试次数，不含向导状态正文、设备身份或用户数据。
 相应现场记录见 `Bugs/2026-12-01-first-run-wizard-skipped-on-startup-ipc-race.md`。
 
+### 设置文件读不出时的保存自愈与连接续行（2026-12-21）
+
+现场（`Bugs/2026-12-21-corrupt-settings-blocks-remote-connect.md`）：`settings.json`
+无法解析（启动已落 `settings feature=application action=load ... parse_or_read_failed
+reason=defaults_applied`），但保存路径重新解析同一文件持续失败，向导连接遥控器在保存
+设备选择时 2ms 内失败且日志没有记录原因。补两类结构化行：
+
+- `settings feature=application action=recover_unreadable phase=completed terminal_result=passed error_domain=settings error_code=unreadable_existing_file reason=defaults_applied backup_file=<文件名>`：
+  保存时发现现有设置读不出，先把原始字节按时间戳备份到同目录 `settings.json.unreadable-<ms>.bak`
+  （相同内容只复用一份备份）再写入本次修改后的有效设置。`backup_file=none` 表示没有可备份内容；
+  备份失败则拒绝覆盖，保存返回错误、文件保持原样。读路径不修复（保持安装生命周期逐字节契约），
+  下一次成功保存后自愈。
+- `settings feature=application action=save_selected_remote phase=completed terminal_result=failed error_domain=settings error_code=save_failed retryable=true reason=connect_continues`：
+  `connect_remote` 命令保存所选遥控器失败；连接继续发起，是否连上以 `ble_connect` 行为准。
+
+隐私：只落固定错误码与备份文件名（`settings.json.unreadable-*.bak`），不含用户目录路径或设置内容。
+
 ### 按键映射注入目标与提交形态（2026-11-26）
 
 现场（`Bugs/2026-11-26-pinduoduo-injected-keys-dropped.md`）：遥控器映射的方向键/回车/字母在
