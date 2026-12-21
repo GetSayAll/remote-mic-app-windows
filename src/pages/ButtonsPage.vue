@@ -6,9 +6,9 @@ import MembershipRequiredButton from "../components/MembershipRequiredButton.vue
 import {
   SHORTCUT_PRESET_GROUPS,
   shortcutPresetHint,
-  shortcutPresetShortcutHint,
   type ShortcutPresetItem,
 } from "../lib/shortcut-presets";
+import { shortcutPresetShortcutHint } from "../lib/shortcut-preset-hints";
 import { reportFrontendEvent } from "../lib/frontend-diagnostics";
 import { t, tPage } from "../lib/i18n";
 import { effectiveLanguage } from "../lib/language-state";

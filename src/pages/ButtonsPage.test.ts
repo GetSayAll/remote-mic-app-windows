@@ -2727,7 +2727,7 @@ describe("buttons mapping page", () => {
     ]);
   });
 
-  it("选中 Win 组合后摘要与卡片显示 Win，而不是左 Win", async () => {
+  it("选中显示桌面后摘要与卡片显示动作语义名，而不是 Win 组合键", async () => {
     const wrapper = await mountPage();
     await openCell(wrapper, "电源", 0);
     const chip = wrapper
@@ -2739,14 +2739,36 @@ describe("buttons mapping page", () => {
     await flushPromises();
 
     const editorText = wrapper.find(".mapping-editor").text();
-    expect(editorText).toContain("当前：Win + D");
+    expect(editorText).toContain("当前：显示桌面");
+    expect(editorText).not.toContain("Win + D");
     expect(editorText).not.toContain("左 Win");
 
     const powerCard = wrapper
       .findAll(".mapping-card")
       .find((card) => card.text().includes("电源"))!;
-    expect(powerCard.text()).toContain("Win + D");
+    expect(powerCard.text()).toContain("显示桌面");
+    expect(powerCard.text()).not.toContain("Win + D");
     expect(powerCard.text()).not.toContain("左 Win");
+  });
+
+  it("自定义 Win 组合的摘要与卡片仍显示 Win，而不是左 Win", async () => {
+    vi.mocked(getButtonMappings).mockResolvedValueOnce({
+      enabled: true,
+      actions: {
+        power: {
+          single: { type: "shortcut", chord: { keys: ["right_windows", "k"] } },
+          double: { type: "disabled" },
+          long: { type: "disabled" },
+        },
+      },
+    });
+    const wrapper = await mountPage();
+    const powerCard = wrapper
+      .findAll(".mapping-card")
+      .find((card) => card.text().includes("电源"))!;
+    expect(powerCard.text()).toContain("Win + K");
+    expect(powerCard.text()).not.toContain("左 Win");
+    expect(powerCard.text()).not.toContain("右 Win");
   });
 
   it("切换应用芯片写入 app_switcher 会话动作而不是一次性快捷键", async () => {
@@ -2763,8 +2785,8 @@ describe("buttons mapping page", () => {
     };
     expect(saved.actions.power!.single).toEqual({ type: "app_switcher" });
     const summary = wrapper.find(".mapping-editor .card-title-row p").text();
-    expect(summary).toContain("Alt + Tab");
-    expect(summary).not.toContain("切换应用");
+    expect(summary).toContain("切换应用");
+    expect(summary).not.toContain("Alt + Tab");
   });
 
 

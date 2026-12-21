@@ -1,4 +1,4 @@
-import { chordLabel, type KeyCode } from "./bridge";
+import type { KeyCode } from "./bridge";
 import { t } from "./i18n";
 
 /**
@@ -38,45 +38,34 @@ export function shortcutPresetHint(
   return item.action === "app_switcher" ? appSwitcherHint() : item.label;
 }
 
-/**
- * 键名动作：动作名就是键帽上的文字，右侧不再重复显示固定快捷键提示。
- * 中文下「退格/删除」与 `Backspace/Delete` 字面不同，但仍属于键名动作。
- */
-const KEY_NAME_PRESET_KEYS = new Set<KeyCode>([
-  "escape",
-  "enter",
-  "space",
-  "tab",
-  "backspace",
-  "delete",
-  "up",
-  "down",
-  "left",
-  "right",
-  "home",
-  "apps",
-]);
+/** 按组合键查找预设条目（动作格语义名与芯片选中匹配共用同一份清单）。 */
+export function shortcutPresetForKeys(
+  keys: readonly KeyCode[],
+): ShortcutPresetItem | null {
+  for (const group of SHORTCUT_PRESET_GROUPS) {
+    for (const item of group.items) {
+      if (
+        item.keys.length === keys.length &&
+        item.keys.every((key, index) => key === keys[index])
+      ) {
+        return item;
+      }
+    }
+  }
+  return null;
+}
 
 /**
- * 动作选择芯片右侧的固定快捷键提示（对齐 Mac PR #1426 `mappingShortcutHint`）。
- *
- * 键名动作（Esc、回车及其组合、方向键、退格等）、显示桌面、切换应用，以及没有
- * 固定快捷键的动作返回 `null`，避免提示与标题重复；其余返回固定快捷键文本
- * （如 `Ctrl + C`、`Win + Shift + S`）。提示只作展示，不改变点击后的写入。
+ * 按键格与动作摘要里的动作语义名（对齐 Mac `actionSummary`）：命中预设快捷键
+ * 时返回预设名称；「切换应用」是会话动作，旧的一次性 Alt + Tab 仍显示组合键，
+ * 不在本映射内。
  */
-export function shortcutPresetShortcutHint(
-  item: Pick<ShortcutPresetItem, "label" | "keys" | "display" | "action">,
+export function shortcutPresetActionLabel(
+  keys: readonly KeyCode[],
 ): string | null {
-  if (item.action === "app_switcher") return null;
-  // 回车及其组合：Enter、发送 Ctrl + Enter、换行 Shift + Enter 只显示标题。
-  if (item.keys.includes("enter")) return null;
-  if (item.keys.length === 1 && KEY_NAME_PRESET_KEYS.has(item.keys[0])) return null;
-  // 显示桌面为语义动作，不显示 Win + D 提示（对齐 Mac #1426）。
-  if (item.keys.length === 2 && item.keys[0] === "left_windows" && item.keys[1] === "d") {
-    return null;
-  }
-  const hint = item.display ?? chordLabel({ keys: item.keys });
-  return hint === item.label ? null : hint;
+  const preset = shortcutPresetForKeys(keys);
+  if (!preset || preset.action === "app_switcher") return null;
+  return preset.label;
 }
 
 /** label 用 getter：常量表也要在语言切换后按当前语言重新取值。 */

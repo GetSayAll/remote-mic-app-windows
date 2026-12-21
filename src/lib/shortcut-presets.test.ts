@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { shortcutPresetShortcutHint } from "./shortcut-preset-hints";
 import {
   SHORTCUT_PRESET_GROUPS,
+  shortcutPresetActionLabel,
   shortcutPresetHint,
-  shortcutPresetShortcutHint,
 } from "./shortcut-presets";
 
 /**
@@ -96,5 +97,29 @@ describe("动作选择按钮的固定快捷键提示", () => {
     for (const label of hidden) {
       expect(shortcutPresetShortcutHint(findPreset(label)), label).toBeNull();
     }
+  });
+});
+
+/**
+ * 动作格摘要的动作语义名（对齐 Mac `actionSummary`）：命中预设快捷键显示预设名，
+ * 自定义快捷键返回 null，由调用方回退到组合键文本。
+ */
+describe("动作格的预设动作语义名", () => {
+  it("预设快捷键返回动作名（显示桌面/复制/关闭窗口等）", () => {
+    expect(shortcutPresetActionLabel(["left_windows", "d"])).toBe("显示桌面");
+    expect(shortcutPresetActionLabel(["control", "c"])).toBe("复制");
+    expect(shortcutPresetActionLabel(["control", "w"])).toBe("关闭窗口");
+    expect(shortcutPresetActionLabel(["left_windows", "l"])).toBe("锁定");
+    expect(shortcutPresetActionLabel(["left_windows", "shift", "s"])).toBe("截图");
+    expect(shortcutPresetActionLabel(["alt", "f4"])).toBe("关闭当前窗口");
+    expect(shortcutPresetActionLabel(["backspace"])).toBe("退格");
+    expect(shortcutPresetActionLabel(["volume_up"])).toBe("音量+");
+  });
+
+  it("自定义快捷键与旧的一次性 Alt + Tab 不在预设语义名内", () => {
+    expect(shortcutPresetActionLabel(["control", "k"])).toBeNull();
+    expect(shortcutPresetActionLabel(["right_windows", "d"])).toBeNull();
+    // 「切换应用」是会话动作：一次性 Alt + Tab 仍显示组合键。
+    expect(shortcutPresetActionLabel(["alt", "tab"])).toBeNull();
   });
 });
