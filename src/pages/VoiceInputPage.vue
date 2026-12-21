@@ -2061,6 +2061,9 @@ onUnmounted(() => {
                 </span>
               </div>
             </div>
+            <p class="voice-ime-auto-hint">
+              {{ t("切换到正确的输入法能加快语音响应。") }}
+            </p>
             <label v-if="autoSwitchEnabled" class="voice-ime-auto-restore">
               <input
                 type="checkbox"
@@ -2070,9 +2073,6 @@ onUnmounted(() => {
               />
               <span>{{ t("语音输入结束后恢复原输入法") }}</span>
             </label>
-            <p class="voice-ime-auto-hint">
-              {{ t("切换到正确的输入法能加快语音响应。") }}
-            </p>
             <p v-if="autoSwitchEnabled && autoSwitchNeedsAttention" class="voice-ime-attention">
               <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.5" />
