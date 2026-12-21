@@ -1208,11 +1208,6 @@ const currentInputMethodName = computed(
     autoSwitchInputMethods.value.find((method) => method.id === autoSwitchActiveId.value)?.name ??
     t("未知输入法"),
 );
-const selectedVoiceInputMethodName = computed(() =>
-  autoSwitchEnabled.value && autoSwitchTargetName.value
-    ? autoSwitchTargetName.value
-    : t("语音输入法"),
-);
 const autoSwitchNeedsAttention = computed(
   () =>
     autoSwitchEnabled.value &&
@@ -1452,7 +1447,6 @@ const setupSteps = computed<string[]>(() => {
     t("**快捷键一致**：语音工具的快捷键要与第 3 步一致"),
     t("**设置麦克风**：在语音工具里把麦克风选为 **CABLE Output**"),
     t("**输入法设置**：在输入法设置里打开「全局快捷键」或「全局唤起语音」"),
-    t("**「{name}」**保持按住说话", { name: selectedVoiceInputMethodName.value }),
   ];
 });
 
@@ -3348,7 +3342,6 @@ onUnmounted(() => {
 .voice-step-tool-setup .voice-numbered-steps { gap: 4px; }
 .voice-step-tool-setup .voice-numbered-steps li { gap: 6px; font-size: 12.5px; line-height: 1.5; }
 .voice-hotkey-message { margin: 8px 0 0; }
-.voice-step-shortcuts :deep(.hotkey-help-panel) { left: 0; right: auto; }
 
 /* 默认最小窗口（1066×772）在扣除侧栏后步骤 4 会换行多占约 24px；
    仅在窄且短的窗口略收紧步骤上下留白，宽窗口维持原间距。 */

@@ -309,7 +309,6 @@ export default {
     "Set the same voice trigger key in Voice Input Tool as shown above",
   "一次性设置": "One-time setup",
   "在工具的麦克风里选 CABLE Output": "Select CABLE Output as the microphone in the tool",
-  "「语音输入工具」保持按住说话": "Keep Voice Input Tool in hold-to-talk mode",
   "SayAll 的语音键与第 2 步选的键一致":
     "SayAll's voice trigger key matches the one chosen in step 2",
   "每次使用": "Every time you use it",
@@ -356,7 +355,6 @@ export default {
     "Choose **CABLE Output** as the microphone in **{tool}**",
   "在**工具麦克风**里选 **CABLE Output**":
     "Choose **CABLE Output** as the microphone in your tool",
-  "**「{name}」**保持按住说话": "Keep **{name}** in hold-to-talk mode",
   "SayAll 的语音键也设为 **{key}**":
     "Also set SayAll's voice trigger key to **{key}**",
   "将 Typeless 的「语音输入」快捷键改为**右 Alt**":

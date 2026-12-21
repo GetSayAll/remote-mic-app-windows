@@ -1486,40 +1486,74 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   background: var(--accent-surface);
   color: var(--accent-text);
 }
+.hotkey-help-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(22, 26, 38, 0.34);
+  backdrop-filter: blur(3px);
+}
 .hotkey-help-panel {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 30;
-  width: 320px;
+  position: relative;
+  width: 540px;
   max-width: calc(100vw - 32px);
-  padding: 12px 14px;
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 20px 22px 18px;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: 18px;
   background: var(--surface-solid);
-  opacity: 1;
-  backdrop-filter: none;
-  box-shadow: 0 8px 24px var(--shadow-control);
   color: var(--text-primary);
-  font-size: 12px;
+  box-shadow: 0 26px 70px rgba(17, 21, 36, 0.24);
+  font-size: 12.5px;
   line-height: 1.5;
   text-align: left;
   white-space: normal;
 }
+.hotkey-help-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 8px;
+}
 .hotkey-help-title {
-  margin: 0 0 8px;
-  font-size: 12.5px;
+  margin: 0;
+  font-size: 16px;
   font-weight: 600;
+  letter-spacing: -0.2px;
+}
+.hotkey-help-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.hotkey-help-close:hover {
+  background: var(--accent-hover);
+  color: var(--text-primary);
 }
 .hotkey-help-group {
   margin: 0;
-  padding: 7px 0 0;
+  padding: 9px 0 0;
   border-top: 1px solid var(--border);
 }
 .hotkey-help-label {
   margin: 0 0 2px;
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
 }
 .hotkey-help-group.is-warn .hotkey-help-label {
@@ -1528,14 +1562,14 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .hotkey-help-text {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 .hotkey-help-note {
-  margin: 8px 0 0;
-  padding-top: 7px;
+  margin: 10px 0 0;
+  padding-top: 9px;
   border-top: 1px solid var(--border);
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .hotkey-normal-select {
   max-height: 148px;

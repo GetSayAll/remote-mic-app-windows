@@ -1,5 +1,13 @@
 # TODO
 
+## 语音输入页第八轮反馈：居中快捷键弹窗、第四步删减与测试框恢复（2026-12-21）
+
+- [x] 常见语音快捷键参考改为 App 居中的模态弹窗（遮罩 + 关闭按钮 + `dialog`/`aria-modal`，支持遮罩/Esc 关闭），不再使用按钮旁浮层；同步样式与测试。
+- [x] 第 4 步「语音输入工具」一次性设置删除第 4 条「「所选输入法」保持按住说话」，固定为 3 条；移除对应计算属性、翻译与测试断言。
+- [x] 修复测试框（无线麦自身 WebView2 前台）中目标输入法为微信时文字不直接上屏：提交观察器不再因自身窗口直接返回 `unavailable`，可订阅 WebView2 焦点输入框的 UIA `TextChanged` 事件；不再在 1.5 秒兜底窗口提前切回原输入法。
+- [x] 自动化：`vitest`（ConnectionPage / styles）、`vue-tsc --noEmit`、`vite build`、`cargo test -p sayall-windows --lib`、runtime-simulation `cargo check`。
+- [ ] `deferred`：重新出包安装后在测试框/外部应用分别复验目标输入法微信与豆包的上屏及下划线状态，RC001/RC003 真机验收。
+
 ## 自定义 Ctrl/Shift 语音键触发输入法切换与自动恢复过早（2026-12-21）
 
 - [x] 根因一：自定义语音键含 `Ctrl/Alt + Shift`（现场 `LeftShift+LeftControl+K`）时，松键被 Windows 当成输入法切换热键（`Ctrl+Shift`），语音未提交就把当前输入法切回豆包；日志出现 `begin outcome=switched` 后 `restore outcome=skipped reason=user_changed`。修复：SendInput 按住释放与 SayAllService 虚拟 HID 按住/释放都在松开普通键后保留修饰键、插入一次中性键（`VK_NONAME` / HID `Pause 0x48`），再释放修饰键，避免触发系统切换热键。

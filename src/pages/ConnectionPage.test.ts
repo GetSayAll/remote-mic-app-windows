@@ -793,15 +793,15 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-ime-target-button").text()).toContain("输入法乙");
     expect(wrapper.find(".voice-ime-attention").exists()).toBe(false);
     expect(wrapper.find(".voice-ime-list").exists()).toBe(false);
-    // 首次选择目标不显示切换提示；第 4 步第 4 条使用所选输入法名称。
+    // 首次选择目标不显示切换提示；第 4 步一次性设置固定 3 条，不再显示输入法名称条目。
     expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
     const steps = wrapper.findAll(".voice-numbered-steps")[0];
     expect(steps.findAll("li").map((item) => item.text())).toEqual([
       "1.快捷键一致：语音工具的快捷键要与第 3 步一致",
       "2.设置麦克风：在语音工具里把麦克风选为 CABLE Output",
       "3.输入法设置：在输入法设置里打开「全局快捷键」或「全局唤起语音」",
-      "4.「输入法乙」保持按住说话",
     ]);
+    expect(steps.text()).not.toContain("保持按住说话");
     expect(wrapper.find(".voice-ime-shortcut-hint").exists()).toBe(false);
 
     await wrapper.find<HTMLInputElement>(".voice-ime-auto-restore input").setValue(false);
@@ -2476,6 +2476,9 @@ describe("VB-CABLE first-launch guidance", () => {
     await wrapper.find(".hotkey-help-button").trigger("click");
     const panel = wrapper.find(".hotkey-help-panel");
     expect(panel.exists()).toBe(true);
+    expect(wrapper.find(".hotkey-help-overlay").exists()).toBe(true);
+    expect(panel.attributes("role")).toBe("dialog");
+    expect(panel.attributes("aria-modal")).toBe("true");
     expect(panel.text()).toContain("常见语音输入快捷键");
     expect(panel.text()).toContain("单修饰键（尤其右 Alt）");
     expect(panel.text()).toContain("右 Ctrl");
@@ -2488,11 +2491,17 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(panel.text()).not.toContain("Ctrl + Win + Shift");
     expect(panel.text()).not.toContain("Fn");
     expect(panel.text()).not.toContain("Mac");
-    // 点击浮层内部不关闭；点击空白处关闭（不透明背景由样式变量保证）。
+    // 点击弹窗内部不关闭；点击遮罩关闭，关闭按钮也可关闭。
     panel.element.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     await flushPromises();
     expect(wrapper.find(".hotkey-help-panel").exists()).toBe(true);
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    wrapper
+      .find(".hotkey-help-overlay")
+      .element.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find(".hotkey-help-panel").exists()).toBe(false);
+    await wrapper.find(".hotkey-help-button").trigger("click");
+    await wrapper.find(".hotkey-help-close").trigger("click");
     await flushPromises();
     expect(wrapper.find(".hotkey-help-panel").exists()).toBe(false);
     wrapper.unmount();

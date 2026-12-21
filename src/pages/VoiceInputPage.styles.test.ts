@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const pageSource = readFileSync(join(process.cwd(), "src/pages/VoiceInputPage.vue"), "utf8");
+const stylesSource = readFileSync(join(process.cwd(), "src/styles.css"), "utf8");
 
 describe("语音输入页样式的图标与文字对齐", () => {
   it("第一步工具卡的单选图标与名称在卡片内垂直居中", () => {
@@ -48,5 +49,14 @@ describe("语音输入页样式的图标与文字对齐", () => {
     );
     expect(pageSource).toContain("voice-ime-auto-hint");
     expect(pageSource).toContain("切换到正确的输入法能加快语音响应。");
+  });
+
+  it("快捷键参考改为 App 居中的模态弹窗", () => {
+    expect(stylesSource).toMatch(
+      /\.hotkey-help-overlay \{\s*position: fixed;\s*inset: 0;[^}]*place-items: center;/,
+    );
+    expect(stylesSource).toMatch(/\.hotkey-help-panel \{\s*position: relative;\s*width: 540px;/);
+    expect(stylesSource).not.toMatch(/\.hotkey-help-panel \{[^}]*position: absolute;/);
+    expect(pageSource).not.toContain(":deep(.hotkey-help-panel)");
   });
 });
