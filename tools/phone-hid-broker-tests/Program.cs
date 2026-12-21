@@ -271,7 +271,7 @@ Console.WriteLine("Relay protocol tests passed");
             CancellationToken.None, _ => { });
         if (gOutcome != "upstream" || gIo.Replies != "KK" || gSlot.CurrentCount != 1)
             throw new Exception($"inject guard hold outcome: {gOutcome} replies={gIo.Replies}");
-        if (string.Join(",", gEvents) != "down:mods=0x03:usages=0E,down:mods=0x03:usages=,up")
+        if (string.Join(",", gEvents) != "down:mods=0x03:usages=0E,down:mods=0x03:usages=,down:mods=0x03:usages=41,down:mods=0x03:usages=,up")
             throw new Exception("inject guard hold events: " + string.Join(",", gEvents));
     }
     {
@@ -286,7 +286,7 @@ Console.WriteLine("Relay protocol tests passed");
             CancellationToken.None, _ => { });
         if (gOutcome != "upstream" || gIo.Replies != "K" || gSlot.CurrentCount != 1)
             throw new Exception($"inject guard tap outcome: {gOutcome} replies={gIo.Replies}");
-        if (string.Join(",", gEvents) != "down:mods=0x03:usages=17,down:mods=0x03:usages=,up")
+        if (string.Join(",", gEvents) != "down:mods=0x03:usages=17,down:mods=0x03:usages=,down:mods=0x03:usages=41,down:mods=0x03:usages=,up")
             throw new Exception("inject guard tap events: " + string.Join(",", gEvents));
     }
     Console.WriteLine("Action injection protocol tests passed");

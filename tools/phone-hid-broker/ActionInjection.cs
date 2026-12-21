@@ -37,7 +37,9 @@ internal static class ActionInjection
     public const int MaxUsages = 6;
     public const byte MaxHoldMs = 200;
     public const byte MinHoldMs = 10;
-    public const int ImeSwitchGuardGapMs = 20;
+    /// <summary>F8：普通功能键，用于打断被输入法消费的 Ctrl/Alt+Shift 切换序列。</summary>
+    public const byte ImeSwitchGuardUsage = 0x41;
+    public const int ImeSwitchGuardGapMs = 80;
 
     /// <summary>一条注入请求：HID 修饰位 + 按住时长 + Keyboard/Keypad usage 列表。</summary>
     public sealed record TapRequest(byte Modifiers, byte HoldMs, byte[] Usages);
@@ -372,17 +374,27 @@ internal static class ActionInjection
     }
 
     /// <summary>
-    /// 先单独提交一次去掉普通键、保留修饰键的报告，再清空报告释放修饰键；
-    /// 等价于物理键盘先松普通键再松修饰键，避免系统把同时清空当成
-    /// Ctrl+Shift / Alt+Shift 输入法切换热键。守卫失败也必须继续最终释放。
+    /// Shift + Ctrl/Alt 组合若含被输入法消费的快捷键（如 Ctrl+Shift+K），系统可能
+    /// 只看到修饰键而把释放当成输入法切换。先单独提交去掉普通键、保留修饰键的报告，
+    /// 再用按住的修饰键点一次中性键 F8 重置切换序列，最后清空报告；
+    /// 守卫失败也必须继续最终释放。
     /// </summary>
     static void ReleaseWithImeSwitchGuard(Action<TapRequest, bool> submit, TapRequest request)
     {
-        if (NeedsImeSwitchGuard(request.Modifiers) && request.Usages.Length > 0)
+        if (NeedsImeSwitchGuard(request.Modifiers))
         {
+            var modsOnly = new TapRequest(request.Modifiers, 0, Array.Empty<byte>());
+            var neutral = new TapRequest(request.Modifiers, 0, new[] { ImeSwitchGuardUsage });
             try
             {
-                submit(new TapRequest(request.Modifiers, 0, Array.Empty<byte>()), false);
+                if (request.Usages.Length > 0)
+                {
+                    submit(modsOnly, false);
+                    Thread.Sleep(ImeSwitchGuardGapMs);
+                }
+                submit(neutral, false);
+                Thread.Sleep(ImeSwitchGuardGapMs);
+                submit(modsOnly, false);
                 Thread.Sleep(ImeSwitchGuardGapMs);
             }
             catch (Exception)
