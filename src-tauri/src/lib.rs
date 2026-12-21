@@ -4664,6 +4664,20 @@ async fn quit_typeless() -> Result<ToolQuitSnapshot, String> {
     }
 }
 
+#[tauri::command]
+fn get_voice_test_clipboard_sequence() -> u32 {
+    sayall_windows::voice_test_clipboard::sequence()
+}
+
+#[tauri::command]
+async fn poll_voice_test_clipboard_text(baseline: u32) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        sayall_windows::voice_test_clipboard::text_if_changed(baseline)
+    })
+    .await
+    .map_err(|error| format!("读取测试框剪贴板任务失败：{error}"))
+}
+
 /// 「其他工具」面板记住的按键（2026-10-01 Andy 反馈：选了「不按键 / 左 Alt」
 /// 后切去语音输入工具再切回「其他工具」，会退回默认右 Alt）。
 ///
@@ -7179,6 +7193,8 @@ pub fn run() {
         set_other_voice_hotkey,
         get_voice_tool_hotkey,
         set_voice_tool_hotkey,
+        get_voice_test_clipboard_sequence,
+        poll_voice_test_clipboard_text,
         save_other_voice_shortcut,
         get_voice_custom_shortcuts,
         set_voice_custom_shortcuts,
@@ -7372,6 +7388,8 @@ pub fn run() {
         set_other_voice_hotkey,
         get_voice_tool_hotkey,
         set_voice_tool_hotkey,
+        get_voice_test_clipboard_sequence,
+        poll_voice_test_clipboard_text,
         save_other_voice_shortcut,
         get_voice_custom_shortcuts,
         set_voice_custom_shortcuts,

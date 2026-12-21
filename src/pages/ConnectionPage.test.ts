@@ -194,6 +194,8 @@ const mocks = vi.hoisted(() => ({
   setOtherVoiceHotkey: vi.fn(),
   getVoiceToolHotkey: vi.fn(),
   setVoiceToolHotkey: vi.fn(),
+  getVoiceTestClipboardSequence: vi.fn(),
+  pollVoiceTestClipboardText: vi.fn(),
   saveOtherVoiceShortcut: vi.fn(),
   getVoiceCustomShortcuts: vi.fn(),
   setVoiceCustomShortcuts: vi.fn(),
@@ -240,6 +242,8 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
     getVoiceToolHotkey: mocks.getVoiceToolHotkey,
     setVoiceToolHotkey: mocks.setVoiceToolHotkey,
+    getVoiceTestClipboardSequence: mocks.getVoiceTestClipboardSequence,
+    pollVoiceTestClipboardText: mocks.pollVoiceTestClipboardText,
     saveOtherVoiceShortcut: mocks.saveOtherVoiceShortcut,
     getVoiceCustomShortcuts: mocks.getVoiceCustomShortcuts,
     setVoiceCustomShortcuts: mocks.setVoiceCustomShortcuts,
@@ -262,6 +266,8 @@ beforeEach(() => {
   mocks.saveOtherVoiceShortcut.mockImplementation(async (hotkey) => hotkey);
   mocks.getVoiceToolHotkey.mockResolvedValue(null);
   mocks.setVoiceToolHotkey.mockImplementation(async (_tool, keys) => keys);
+  mocks.getVoiceTestClipboardSequence.mockResolvedValue(0);
+  mocks.pollVoiceTestClipboardText.mockResolvedValue(null);
   mocks.getVoiceCustomShortcuts.mockResolvedValue([]);
   mocks.setVoiceCustomShortcuts.mockImplementation(async (shortcuts) => shortcuts);
   // Typeless 默认已安装但没运行：选择它时会出现启动提示；冲突用例自行覆盖。
@@ -1028,6 +1034,103 @@ describe("VB-CABLE first-launch guidance", () => {
     }
     expect(wrapper.find(".voice-ime-auto-card").classes()).toContain("locked");
     wrapper.unmount();
+  });
+
+  it("语音会话结束后测试框自动填入输入法新复制的文字，避免“已复制”不上屏", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getVoiceTestClipboardSequence.mockResolvedValue(41);
+      mocks.pollVoiceTestClipboardText
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce("你好，世界");
+      const wrapper = mount(VoiceInputPage, {
+        props: { runtime: connectedRuntime },
+        attachTo: document.body,
+      });
+      await flushPromises();
+      const input = wrapper.find<HTMLInputElement>(".voice-test-input");
+      input.element.focus();
+      const streamingRuntime: RuntimeSnapshot = {
+        ...connectedRuntime,
+        platform: {
+          ...connectedRuntime.platform,
+          connection: {
+            ...connectedRuntime.platform.connection,
+            phase: "streaming",
+            voiceState: "streaming",
+          },
+        },
+      };
+      await wrapper.setProps({ runtime: streamingRuntime });
+      await flushPromises();
+      await wrapper.setProps({ runtime: connectedRuntime });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(200);
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(200);
+      await flushPromises();
+      expect(mocks.pollVoiceTestClipboardText).toHaveBeenCalledWith(41);
+      expect(wrapper.find<HTMLInputElement>(".voice-test-input").element.value).toBe(
+        "你好，世界",
+      );
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("测试框已收到直接上屏文字或会话开始时未聚焦时，不读取剪贴板兜底", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getVoiceTestClipboardSequence.mockResolvedValue(42);
+      const wrapper = mount(VoiceInputPage, {
+        props: { runtime: connectedRuntime },
+        attachTo: document.body,
+      });
+      await flushPromises();
+      const input = wrapper.find<HTMLInputElement>(".voice-test-input");
+      input.element.focus();
+      const streamingRuntime: RuntimeSnapshot = {
+        ...connectedRuntime,
+        platform: {
+          ...connectedRuntime.platform,
+          connection: {
+            ...connectedRuntime.platform.connection,
+            phase: "streaming",
+            voiceState: "streaming",
+          },
+        },
+      };
+      await wrapper.setProps({ runtime: streamingRuntime });
+      await flushPromises();
+      await input.setValue("直接上屏");
+      await wrapper.setProps({ runtime: connectedRuntime });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(400);
+      await flushPromises();
+      expect(mocks.pollVoiceTestClipboardText).not.toHaveBeenCalled();
+      expect(wrapper.find<HTMLInputElement>(".voice-test-input").element.value).toBe(
+        "直接上屏",
+      );
+      wrapper.unmount();
+
+      mocks.getVoiceTestClipboardSequence.mockClear();
+      mocks.pollVoiceTestClipboardText.mockClear();
+      const inactive = mount(VoiceInputPage, {
+        props: { runtime: connectedRuntime },
+      });
+      await flushPromises();
+      await inactive.setProps({ runtime: streamingRuntime });
+      await flushPromises();
+      await inactive.setProps({ runtime: connectedRuntime });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(400);
+      await flushPromises();
+      expect(mocks.pollVoiceTestClipboardText).not.toHaveBeenCalled();
+      inactive.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // 输入工具卡片（2026-09-30 设计稿 v3）：选工具即自动落该工具的快捷键。

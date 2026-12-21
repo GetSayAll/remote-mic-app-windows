@@ -1,5 +1,13 @@
 # TODO
 
+## 语音输入测试框：目标输入法“已复制”兜底（2026-12-21）
+
+- [x] 根因（本机虚拟 HID + TTS 复现）：在无线麦自身测试框（Tauri 宿主窗口前台、焦点在 WebView2 子进程）中，目标输入法在语音结束后保留约 0.4–0.8 秒以上尾部静音再松开时，会提前收音并把识别结果写入剪贴板而不直接上屏；同一序列在 Chrome、WinForms 原生输入框和 Qoder 中可直接上屏。剪贴板探针确认测试框为空时剪贴板由哨兵变成识别文本；语音结束接近松键时正常上屏。
+- [x] 修复：新增 `voice_test_clipboard` 平台模块与 `get_voice_test_clipboard_sequence` / `poll_voice_test_clipboard_text` IPC；测试框在语音会话开始且自身聚焦时记录剪贴板序列号与输入值，结束后 4 秒内若仍聚焦、输入值未被直接上屏改变且序列号变化，则把新复制的 Unicode 文本填入测试框（去掉首尾换行、限制长度；日志只记字数，不记内容）。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib voice_test_clipboard` 2 passed；前端 `vitest` 982 passed（含剪贴板兜底与防重复用例）、`vue-tsc --noEmit`、`cargo check -p sayall-windows-app` passed。
+- [ ] `deferred`：安装版测试框长尾静音复验、真实 RC001/RC003 真机与真实输入法现场。
+
+
 ## Ctrl+Shift+K 仅首次上屏 + Alt+Shift+K 录入丢失主键（2026-12-21）
 
 - [x] 语音快捷键松键守卫的中性键由 F8 改为 F24（usage `0x73`，虚拟键盘描述符 Usage/Logical Maximum `0x65→0x73`，间隔 80ms），避免中性键与输入法/应用功能键冲突；已安装服务经组合动作高完整性前台路径验证 `delivery=via_service`、`inject=ok mods=0x03`，前后输入法保持目标不变。

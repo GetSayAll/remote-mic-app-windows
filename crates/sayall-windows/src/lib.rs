@@ -85,6 +85,8 @@ pub mod service_inject;
 pub mod vb_cable;
 /// 回眸原始录音：WAV 写入、终态清理与 manifest。跨平台可单测，写入只在启用时发生。
 pub mod voice_recording;
+/// 语音输入测试框的剪贴板兜底（按住说话尾部静音时输入法改为复制收尾）。
+pub mod voice_test_clipboard;
 // 硬件信号脚本（仿真回放用；见模块注释）：解析模拟器导出的信号脚本。
 // 无副作用、不进入基础路径，仅仿真平台消费。
 pub mod hardware_script;
