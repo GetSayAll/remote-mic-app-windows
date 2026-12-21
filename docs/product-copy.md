@@ -1083,8 +1083,10 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   按钮移到第 ② 步标题行右侧，弹层改为不透明并支持点击空白处或 Esc 关闭；
   提示内容整理为「单修饰键（尤其右 Alt）：右 Alt、右 Ctrl、左 Alt；左右区分
   很重要（右 Alt ≠ 左 Alt，右 Ctrl ≠ 左 Ctrl）」「2–3 个修饰键的组合：
-  Ctrl + Win、Ctrl + Win + Space、Ctrl + Win + Shift、Ctrl + Space、
-  Alt + Space」「单个功能键：F6；以及系统级的 Win + H」，不包含 Mac 端快捷键。
+  Ctrl + Win、Ctrl + Win + Space、Ctrl + Space、Alt + Space」「单个功能键：
+  F6；以及系统级的 Win + H」「不建议设置的组合：Ctrl + Shift、Alt + Shift
+  及其与其他键的组合（如 Ctrl + Shift + K），容易被 Windows 当作切换输入法；
+  Win + Space 也属于系统切换输入法快捷键」，不包含 Mac 端快捷键。
   页面使用系统主题强调色（`--accent` 族，不写死固定色；tooltip 用实色底
   `--surface-solid`），与 Mac 界面统一。
 - 2026-12-19（Mac 文案/布局对齐 + 自动切换输入法）：语音输入页去掉内层

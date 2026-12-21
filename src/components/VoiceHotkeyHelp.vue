@@ -50,12 +50,22 @@ onUnmounted(() => {
       <div class="hotkey-help-group">
         <p class="hotkey-help-label">{{ t("2–3 个修饰键的组合") }}</p>
         <p class="hotkey-help-text">
-          {{ t("Ctrl + Win、Ctrl + Win + Space、Ctrl + Win + Shift、Ctrl + Space、Alt + Space。") }}
+          {{ t("Ctrl + Win、Ctrl + Win + Space、Ctrl + Space、Alt + Space。") }}
         </p>
       </div>
       <div class="hotkey-help-group">
         <p class="hotkey-help-label">{{ t("单个功能键") }}</p>
         <p class="hotkey-help-text">{{ t("F6；以及系统级的 Win + H。") }}</p>
+      </div>
+      <div class="hotkey-help-group is-warn">
+        <p class="hotkey-help-label">{{ t("不建议设置的组合") }}</p>
+        <p class="hotkey-help-text">
+          {{
+            t(
+              "Ctrl + Shift、Alt + Shift 及其与其他键的组合（如 Ctrl + Shift + K），容易被 Windows 当作切换输入法；Win + Space 也属于系统切换输入法快捷键。",
+            )
+          }}
+        </p>
       </div>
       <p class="hotkey-help-note">
         {{ t("这里只是常见参考，请以你输入工具里实际设置的语音键为准；多个输入法设置同一个快捷键时容易被互相抢占。") }}

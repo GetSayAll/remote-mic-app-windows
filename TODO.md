@@ -4,7 +4,9 @@
 
 - [x] 根因一：自定义语音键含 `Ctrl/Alt + Shift`（现场 `LeftShift+LeftControl+K`）时，松键被 Windows 当成输入法切换热键（`Ctrl+Shift`），语音未提交就把当前输入法切回豆包；日志出现 `begin outcome=switched` 后 `restore outcome=skipped reason=user_changed`。修复：SendInput 按住释放与 SayAllService 虚拟 HID 按住/释放都在松开普通键后保留修饰键、插入一次中性键（`VK_NONAME` / HID `Pause 0x48`），再释放修饰键，避免触发系统切换热键。
 - [x] 根因二：自动切换输入法恢复固定等待 1500ms，而微信输入法云识别/流式上屏常在松键后 3–7 秒才提交，提前恢复会把目标输入法切走导致「已复制 · 粘贴即可使用」或文字不完整。修复：恢复前用 UIA `TextChanged` 事件观察前台文本提交（只订阅事件、不读取文字内容），最后一次文字变化稳定 900ms 后恢复；无活动 12 秒、总等待 30 秒为上限；无法观察时退回 1.5 秒兜底窗口。
-- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib language_switch_guard`、`guarded_key_up`、`commit_wait_decision`；`dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 点按/按住中性键守卫）。
+- [x] 常用语音快捷键参考弹窗新增「不建议设置的组合」提示（`Ctrl + Shift`、`Alt + Shift` 及其与其他键的组合，如 `Ctrl + Shift + K`，以及 `Win + Space`），从推荐组合中移除 `Ctrl + Win + Shift`；同步英文翻译、前端测试与文档。
+- [x] 代码评审修复：映射快捷键点按的 SendInput 路径也加入中性键守卫（虚拟 HID 点按/按住已覆盖）；UIA 提交观察线程按仓库约定改为不拥有窗口的 MTA 线程。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib language_switch_guard`、`guarded_key_up`、`guarded_tap`、`commit_wait_decision`；`dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 点按/按住中性键守卫）；前端全量 `pnpm test`、`vue-tsc --noEmit`、`pnpm build`。
 - [ ] `deferred`：RC001/RC003 真机 + 微信输入法/豆包输入法自定义 Ctrl+Shift 键、慢速云识别连续会话与跨应用前台提交复验；需重新出包后现场验收。
 
 ## 语音输入页第七轮反馈：目标输入法主题色与响应提示（2026-12-21）

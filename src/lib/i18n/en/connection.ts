@@ -147,10 +147,13 @@ export default {
   "右 Alt、右 Ctrl、左 Alt；左右区分很重要（右 Alt ≠ 左 Alt，右 Ctrl ≠ 左 Ctrl）。":
     "Right Alt, Right Ctrl, Left Alt. Left and right matter (Right Alt ≠ Left Alt, Right Ctrl ≠ Left Ctrl).",
   "2–3 个修饰键的组合": "Combinations of 2–3 modifiers",
-  "Ctrl + Win、Ctrl + Win + Space、Ctrl + Win + Shift、Ctrl + Space、Alt + Space。":
-    "Ctrl + Win, Ctrl + Win + Space, Ctrl + Win + Shift, Ctrl + Space, Alt + Space.",
+  "Ctrl + Win、Ctrl + Win + Space、Ctrl + Space、Alt + Space。":
+    "Ctrl + Win, Ctrl + Win + Space, Ctrl + Space, Alt + Space.",
   "单个功能键": "Single function key",
   "F6；以及系统级的 Win + H。": "F6; and the system shortcut Win + H.",
+  "不建议设置的组合": "Combinations not recommended",
+  "Ctrl + Shift、Alt + Shift 及其与其他键的组合（如 Ctrl + Shift + K），容易被 Windows 当作切换输入法；Win + Space 也属于系统切换输入法快捷键。":
+    "Ctrl + Shift, Alt + Shift, and combinations with other keys (e.g. Ctrl + Shift + K) are easily treated by Windows as input-method switch shortcuts; Win + Space is also a system input-method switch shortcut.",
   "这里只是常见参考，请以你输入工具里实际设置的语音键为准；多个输入法设置同一个快捷键时容易被互相抢占。":
     "This is only a reference; use the shortcut actually set in your tool. When several input methods share the same shortcut, one may take over the other.",
   "未完整录入，请重试或手动选择": "Incomplete recording. Try again or choose keys manually.",

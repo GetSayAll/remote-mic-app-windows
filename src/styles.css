@@ -1522,6 +1522,9 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   font-size: 12px;
   font-weight: 600;
 }
+.hotkey-help-group.is-warn .hotkey-help-label {
+  color: var(--warning-text);
+}
 .hotkey-help-text {
   margin: 0;
   color: var(--text-secondary);

@@ -2481,6 +2481,11 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(panel.text()).toContain("右 Ctrl");
     expect(panel.text()).toContain("Ctrl + Win + Space");
     expect(panel.text()).toContain("Win + H");
+    expect(panel.text()).toContain("不建议设置的组合");
+    expect(panel.text()).toContain("Ctrl + Shift、Alt + Shift");
+    expect(panel.text()).toContain("Ctrl + Shift + K");
+    expect(panel.text()).toContain("Win + Space");
+    expect(panel.text()).not.toContain("Ctrl + Win + Shift");
     expect(panel.text()).not.toContain("Fn");
     expect(panel.text()).not.toContain("Mac");
     // 点击浮层内部不关闭；点击空白处关闭（不透明背景由样式变量保证）。
