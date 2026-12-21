@@ -105,6 +105,19 @@ describe("动作选择按钮的固定快捷键提示", () => {
  * 自定义快捷键返回 null，由调用方回退到组合键文本。
  */
 describe("动作格的预设动作语义名", () => {
+  it("预设快捷键在清单中唯一，按组合键查找结果稳定", () => {
+    const seen = new Map<string, string>();
+    for (const group of SHORTCUT_PRESET_GROUPS) {
+      for (const item of group.items) {
+        const keys = item.keys.join("+");
+        expect(seen.has(keys), `${keys} 被 ${seen.get(keys)} / ${item.label} 重复定义`).toBe(
+          false,
+        );
+        seen.set(keys, item.label);
+      }
+    }
+  });
+
   it("预设快捷键返回动作名（显示桌面/复制/关闭窗口等）", () => {
     expect(shortcutPresetActionLabel(["left_windows", "d"])).toBe("显示桌面");
     expect(shortcutPresetActionLabel(["control", "c"])).toBe("复制");

@@ -2673,6 +2673,14 @@ describe("buttons mapping page", () => {
     await openCell(wrapper, "菜单", 0);
     expect(selectedChip()).toEqual({ label: "切换应用", hint: null });
     expect(saveButtonMappings).not.toHaveBeenCalled();
+
+    // 老数据在动作格里的摘要同样显示动作语义名（对齐 Mac actionSummary）。
+    const cardText = (label: string) =>
+      wrapper.findAll(".mapping-card").find((card) => card.text().includes(label))!.text();
+    expect(cardText("返回")).toContain("退格");
+    expect(cardText("电源")).toContain("关闭窗口");
+    expect(cardText("电源")).toContain("锁定");
+    expect(cardText("菜单")).toContain("切换应用");
   });
 
   it("方向键箭头用加粗描边，普通文字不受影响", async () => {
