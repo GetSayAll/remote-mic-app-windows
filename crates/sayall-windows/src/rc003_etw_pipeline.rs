@@ -311,7 +311,8 @@ pub struct PipelineDeps {
     /// 中继附着回调：绑定窗口补偿（开机时 Discovery 可能早于采集器附着）。
     pub on_attach: Option<crate::bthport_etw_relay::AttachNotify>,
     /// 本次运行内是否已收到完整（未截断）的 0x0064 键盘报告——敏感日志
-    /// 配置已实际生效的直接证据，设置层据此消除安装器“待重启”误报。
+    /// 配置已实际生效的直接证据，设置层据此消除安装器“待重启”误报；
+    /// D2 改绑门控也以它作为初始判定与放行依据（未生效前不改绑，避免死键）。
     pub key_report_seen: Arc<AtomicBool>,
     /// D2 改绑保持许可（管线每拍回写）：只有 owner=etw 时才允许意图管道向
     /// 采集器上报遥控器地址保持改绑，否则退化为空目标让采集器恢复键盘。

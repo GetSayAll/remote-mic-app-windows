@@ -29,7 +29,7 @@ describe("update completed dialog", () => {
 
   it("升级后若有按键待重启，补一句待重启说明", () => {
     const wrapper = mount(UpdateCompletedDialog, {
-      props: { version: "1.0.0", rebootNote: "遥控器按键需要重启一次电脑后生效。" },
+      props: { version: "1.0.0", rebootNote: "重启一次电脑后按键功能更完整。" },
     });
     expect(wrapper.get(".update-completed-reboot").text()).toContain("重启一次");
     wrapper.unmount();
