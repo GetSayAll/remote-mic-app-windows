@@ -230,18 +230,22 @@ pub fn press(
     } else {
         match hotkey {
             Some(chord) => {
-                let service_planned = {
-                    let target =
-                        crate::input_target::probe_captured(crate::input_target::capture_target());
-                    crate::ble::voice_hold_via_service(
+                let target =
+                    crate::input_target::probe_captured(crate::input_target::capture_target());
+                let gate_alive = crate::key_gate::is_gate_thread_alive();
+                let service_ready = crate::service_inject::available();
+                let service_planned =
+                    crate::ble::voice_hold_via_service(Some(&chord), target.integrity, gate_alive);
+                let probe_needed = !service_planned
+                    && crate::ble::voice_capture_probe_needed(
                         tool,
                         Some(&chord),
                         target.integrity,
-                        crate::key_gate::is_gate_thread_alive(),
-                        crate::service_inject::available(),
-                    )
-                };
+                        gate_alive,
+                        service_ready,
+                    );
                 let mut held = None;
+                let mut send_input_error = None;
                 if service_planned {
                     match crate::service_inject::hold_chord(&chord) {
                         Ok(hold) => {
@@ -255,24 +259,99 @@ pub fn press(
                         )),
                     }
                 }
+                if held.is_none() {
+                    let probe_baseline = if probe_needed {
+                        crate::ime_capture_probe::active_external_capture_pids()
+                    } else {
+                        None
+                    };
+                    match send_input.press(&chord) {
+                        Ok(_) => {
+                            let mut accepted = true;
+                            let mut probe_elapsed_ms = 0u128;
+                            if probe_needed {
+                                let started = Instant::now();
+                                match probe_baseline.as_deref() {
+                                    Some(baseline) => match crate::ime_capture_probe::wait_for_new_active_capture(
+                                        baseline,
+                                        crate::ble::IME_CAPTURE_PROBE_TIMEOUT,
+                                    ) {
+                                        Some(result) => {
+                                            accepted = result;
+                                            probe_elapsed_ms = started.elapsed().as_millis();
+                                        }
+                                        None => gatt_note(format!(
+                                            "voice_ime_probe source=phone session={session_id} outcome=unavailable"
+                                        )),
+                                    },
+                                    None => gatt_note(format!(
+                                        "voice_ime_probe source=phone session={session_id} outcome=baseline_unavailable"
+                                    )),
+                                }
+                            }
+                            if accepted {
+                                gatt_note(format!(
+                                    "chord_press result=ok source=phone session={session_id} gap_ms={}",
+                                    crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
+                                ));
+                                if probe_needed {
+                                    gatt_note(format!(
+                                        "voice_ime_probe source=phone session={session_id} outcome=accepted elapsed_ms={probe_elapsed_ms}"
+                                    ));
+                                }
+                                held = Some(HeldTrigger::Chord(chord));
+                            } else {
+                                gatt_note(format!(
+                                    "voice_ime_probe source=phone session={session_id} outcome=unresponsive elapsed_ms={probe_elapsed_ms} action=service_fallback"
+                                ));
+                                match send_input.release(&chord) {
+                                    Ok(_) => gatt_note(format!(
+                                        "chord_release result=ok source=phone session={session_id} reason=ime_probe_fallback"
+                                    )),
+                                    Err(error) => gatt_note(format!(
+                                        "chord_release result=err source=phone session={session_id} reason=ime_probe_fallback error={error}"
+                                    )),
+                                }
+                                match crate::service_inject::hold_chord(&chord) {
+                                    Ok(hold) => {
+                                        gatt_note(format!(
+                                            "chord_press result=ok source=phone session={session_id} path=service_hold note=ime_probe_fallback"
+                                        ));
+                                        held = Some(HeldTrigger::VirtualHid(Box::new(hold)));
+                                    }
+                                    Err(reason) => {
+                                        gatt_note(format!(
+                                            "chord_press result=fallback source=phone session={session_id} path=service_hold reason={reason} fallback=send_input"
+                                        ));
+                                        match send_input.press(&chord) {
+                                            Ok(_) => {
+                                                gatt_note(format!(
+                                                    "chord_press result=ok source=phone session={session_id} gap_ms={}",
+                                                    crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
+                                                ));
+                                                held = Some(HeldTrigger::Chord(chord));
+                                            }
+                                            Err(error) => send_input_error = Some(error),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(error) => send_input_error = Some(error),
+                    }
+                }
+                if let Some(error) = send_input_error {
+                    gatt_note(format!(
+                        "chord_press result=err source=phone session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
+                    ));
+                    crate::ime_switch::finish_voice_session_now(session.ime_epoch);
+                    return Err(PhoneVoiceError::new(
+                        voice_code::INJECTION_FAILED,
+                        format!("按住说话快捷键注入失败：{error}"),
+                    ));
+                }
                 if let Some(trigger) = held {
                     session.held = Some(trigger);
-                } else {
-                    if let Err(error) = send_input.press(&chord) {
-                        gatt_note(format!(
-                            "chord_press result=err source=phone session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
-                        ));
-                        crate::ime_switch::finish_voice_session_now(session.ime_epoch);
-                        return Err(PhoneVoiceError::new(
-                            voice_code::INJECTION_FAILED,
-                            format!("按住说话快捷键注入失败：{error}"),
-                        ));
-                    }
-                    gatt_note(format!(
-                        "chord_press result=ok source=phone session={session_id} gap_ms={}",
-                        crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
-                    ));
-                    session.held = Some(HeldTrigger::Chord(chord));
                 }
             }
             None => {

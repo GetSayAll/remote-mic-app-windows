@@ -9,6 +9,14 @@
 - [ ] `deferred`：安装版测试框/外部应用长尾静音复验、真实 RC001/RC003 真机与真实输入法现场。
 
 
+## 其他工具自定义组合键走服务虚拟键盘后不再实时转写（2026-12-21）
+
+- [x] 根因：其他工具自定义组合键被一律路由到服务虚拟键盘；支持 SendInput 的实时转写输入法经该路径只在结束后写剪贴板，失去按住期间逐段上屏。对照实验：输入法 active 时 SendInput `Ctrl+Shift+K` 在 Chrome、Vue v-model 与 SayAll WebView2 均实时逐段更新，F24 守卫释放后剪贴板不变。
+- [x] 修复：其他工具自定义组合键在普通前台先走 SendInput；新增 `ime_capture_probe` 通过 WASAPI 录音会话枚举探测输入法是否响应（实测约 2ms 打开录音），150ms 内无新活跃录音会话才释放 SendInput 并回退服务虚拟键盘；管理员/未知完整性前台仍直接走服务。BLE 与手机语音路径同步。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib physical_voice_path_tests` 6 passed、`ime_capture_probe` 1 passed；生产探测模块对照 `wait_for_new_active_capture` 返回 `Some(true)`（4ms）。
+- [ ] `deferred`：安装包后真实遥控器 + RC001/RC003 现场复测 `Ctrl+Shift+K` 实时转写与忽略注入输入法的服务回退。
+
+
 ## Ctrl+Shift+K 仅首次上屏 + Alt+Shift+K 录入丢失主键（2026-12-21）
 
 - [x] 语音快捷键松键守卫的中性键由 F8 改为 F24（usage `0x73`，虚拟键盘描述符 Usage/Logical Maximum `0x65→0x73`，间隔 80ms），避免中性键与输入法/应用功能键冲突；已安装服务经组合动作高完整性前台路径验证 `delivery=via_service`、`inject=ok mods=0x03`，前后输入法保持目标不变。
