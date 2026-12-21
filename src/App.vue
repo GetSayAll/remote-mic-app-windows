@@ -59,6 +59,7 @@ import SettingsPage from "./pages/SettingsPage.vue";
 import AppsPage from "./pages/AppsPage.vue";
 import ButtonsPage from "./pages/ButtonsPage.vue";
 import ConnectionPage from "./pages/ConnectionPage.vue";
+import VoiceInputPage from "./pages/VoiceInputPage.vue";
 import MacrosPage from "./pages/MacrosPage.vue";
 import OnboardingPage from "./pages/OnboardingPage.vue";
 import RecommendationsPage from "./pages/RecommendationsPage.vue";
@@ -613,6 +614,7 @@ function handleWindowKeydown(event: KeyboardEvent): void {
 /** 公开页面 + 私有页面（通常为空）的组件表。私有页面缺席时保持原行为。 */
 const pageComponents: Record<string, Component> = {
   buttons: ButtonsPage,
+  voiceInput: VoiceInputPage,
   apps: AppsPage,
   recommendations: RecommendationsPage,
   macros: MacrosPage,

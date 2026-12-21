@@ -95,6 +95,13 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn set_voice_hold_hotkey(&self, hotkey: Option<KeyChord>);
     fn set_voice_input_tool(&self, _tool: Option<VoiceInputTool>) {}
     fn restore_voice_input_tool(&self, _tool: Option<VoiceInputTool>) {}
+    fn set_auto_switch_input_method(
+        &self,
+        _enabled: bool,
+        _target_id: Option<String>,
+        _restore: bool,
+    ) {
+    }
     /// 语音增益（dB，0–24）：推给平台侧解码管道。默认实现为空——
     /// 仿真与不支持增益的平台保持 0 dB（原始音量）。
     fn set_gain_db(&self, _gain_db: f32) {}
@@ -396,6 +403,15 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn restore_voice_input_tool(&self, tool: Option<VoiceInputTool>) {
         WindowsPlatform::restore_voice_input_tool(self, tool)
+    }
+
+    fn set_auto_switch_input_method(
+        &self,
+        enabled: bool,
+        target_id: Option<String>,
+        restore: bool,
+    ) {
+        WindowsPlatform::set_auto_switch_input_method(self, enabled, target_id, restore)
     }
 
     fn set_gain_db(&self, gain_db: f32) {

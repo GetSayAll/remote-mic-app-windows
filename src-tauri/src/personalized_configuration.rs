@@ -82,6 +82,9 @@ pub struct SettingAdoption {
     pub app_icon: Option<AppIconIdentifier>,
     pub launch_at_login: Option<bool>,
     pub voice_input_tool: Option<VoiceInputTool>,
+    pub auto_switch_input_method_enabled: Option<bool>,
+    pub auto_switch_input_method_target: Option<String>,
+    pub auto_switch_input_method_restore: Option<bool>,
     pub lock_mapping_selection: Option<bool>,
     pub local_transcript_history_enabled: Option<bool>,
     pub local_original_audio_recording_enabled: Option<bool>,
@@ -256,6 +259,21 @@ pub struct WindowsPlatformSettings {
         deserialize_with = "lenient_option"
     )]
     pub voice_input_tool: Option<VoiceInputTool>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub auto_switch_input_method_enabled: Option<bool>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub auto_switch_input_method_target: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub auto_switch_input_method_restore: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_mapping_selection: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -348,6 +366,9 @@ pub fn build_export(settings: &AppSettings, mappings: &ButtonMappings) -> Export
         app_icon: Some(settings.app_icon),
         launch_at_login: Some(settings.launch_at_login),
         voice_input_tool: settings.voice_input_tool,
+        auto_switch_input_method_enabled: Some(settings.auto_switch_input_method_enabled),
+        auto_switch_input_method_target: settings.auto_switch_input_method_target.clone(),
+        auto_switch_input_method_restore: Some(settings.auto_switch_input_method_restore),
         lock_mapping_selection: Some(settings.lock_mapping_selection),
         local_transcript_history_enabled: Some(settings.local_transcript_history_enabled),
         local_original_audio_recording_enabled: Some(
@@ -589,6 +610,14 @@ pub fn parse_import(
         app_icon: windows.app_icon,
         launch_at_login: windows.launch_at_login,
         voice_input_tool: windows.voice_input_tool,
+        auto_switch_input_method_enabled: windows.auto_switch_input_method_enabled,
+        auto_switch_input_method_target: windows
+            .auto_switch_input_method_target
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= MAX_AUDIO_ENDPOINT_ID)
+            .map(str::to_owned),
+        auto_switch_input_method_restore: windows.auto_switch_input_method_restore,
         lock_mapping_selection: windows.lock_mapping_selection,
         local_transcript_history_enabled: windows.local_transcript_history_enabled,
         local_original_audio_recording_enabled: windows.local_original_audio_recording_enabled,

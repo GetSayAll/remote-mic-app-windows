@@ -369,6 +369,10 @@ function membershipRoute(): void {
   emit("navigate", "membership");
 }
 
+function openVoiceInputPage(): void {
+  emit("navigate", "voiceInput");
+}
+
 void profileScope?.load();
 
 /** 画布几何：对齐 Mac RemoteMappingCanvas——基础高度 570，宽度流式
@@ -3073,12 +3077,14 @@ onUnmounted(() => {
 
       <article
         class="mapping-card voice-card right"
-        :class="{
-          active: voiceActive,
-          'is-profile-disabled': profileScopeSelected !== null,
-        }"
+        :class="{ active: voiceActive }"
         :style="{ top: `${cardTop(VOICE_PLACEMENT)}px`, width: `${cardWidth}px` }"
-        :title="profileScopeSelected !== null ? profileScopeUnsupportedTitle : undefined"
+        role="button"
+        tabindex="0"
+        :aria-label="t('语音输入')"
+        @click="openVoiceInputPage"
+        @keydown.enter.prevent="openVoiceInputPage"
+        @keydown.space.prevent="openVoiceInputPage"
       >
         <div class="mapping-card-title">
           <svg class="mapping-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">

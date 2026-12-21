@@ -57,6 +57,8 @@ pub mod focus_windows;
 pub mod foreground;
 #[cfg(windows)]
 pub mod graceful_exit;
+/// 输入法是否响应 SendInput 语音快捷键的录音会话探测（未响应时回退虚拟 HID）。
+pub mod ime_capture_probe;
 /// 注入目标诊断探针（2026-11-26）：注入前只读采样前台/焦点/完整性/可见性，
 /// 回答"键打给了谁、对方什么权限、焦点在不在同一个进程"。纯诊断，不改行为。
 pub mod input_target;
@@ -83,6 +85,8 @@ pub mod relay_common;
 pub mod service_inject;
 /// VB-CABLE 安装检测（服务键；端点是否出现由调用方另行判断）。
 pub mod vb_cable;
+/// 外部应用语音输入后的剪贴板兜底（输入法长尾音复制收尾时自动粘贴）。
+pub mod voice_clipboard_paste;
 /// 回眸原始录音：WAV 写入、终态清理与 manifest。跨平台可单测，写入只在启用时发生。
 pub mod voice_recording;
 // 硬件信号脚本（仿真回放用；见模块注释）：解析模拟器导出的信号脚本。
@@ -100,6 +104,9 @@ pub use ble::{
 };
 #[cfg(windows)]
 mod ime;
+#[cfg(windows)]
+pub use ime::{restore_input_method_after_capture, suspend_input_method_for_capture};
+pub mod ime_switch;
 pub use transcript_capture::{
     new_session_id, CaptureSnapshot, CaptureText, CaptureTimings, CapturedTranscript,
     ResolvedTranscriptApplication, SnapshotError, SnapshotProvider, TranscriptCaptureRuntime,
@@ -1132,6 +1139,19 @@ impl WindowsPlatform {
     pub fn set_voice_input_tool(&self, tool: Option<VoiceInputTool>) {
         ime::note_tool_select();
         *lock(&self.voice_input_tool) = tool;
+    }
+
+    pub fn set_auto_switch_input_method(
+        &self,
+        enabled: bool,
+        target_id: Option<String>,
+        restore: bool,
+    ) {
+        ime_switch::configure(ime_switch::AutoSwitchConfig {
+            enabled,
+            target_id,
+            restore,
+        });
     }
 
     pub fn voice_input_tool(&self) -> Option<VoiceInputTool> {

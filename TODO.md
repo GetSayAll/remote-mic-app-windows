@@ -7,6 +7,153 @@
 - [x] 自动化 `passed`：新增样式/常量回归断言；全量 `pnpm test` 913 passed / 9 skipped；`pnpm build` 通过。浏览器预览（含 32px 标题栏，1066×800，选中 Chrome 显示提示）：TV 底 783.74px、距内容区底 792px 余 8.26px；scrollHeight=607=clientHeight（无需滚动）；最小高度 772 时提示态需滚动约 26px。
 - [ ] `deferred`：本地安装包与真机目视复核（800 高窗口）。
 
+## 语音输入测试框：目标输入法“已复制”兜底（2026-12-21）
+
+- [x] 根因（本机虚拟 HID + TTS 复现）：在无线麦自身测试框（Tauri 宿主窗口前台、焦点在 WebView2 子进程）中，目标输入法在语音结束后保留约 0.4–0.8 秒以上尾部静音再松开时，会提前收音并把识别结果写入剪贴板而不直接上屏；同一序列在 Chrome、WinForms 原生输入框和 Qoder 中可直接上屏。剪贴板探针确认测试框为空时剪贴板由哨兵变成识别文本；语音结束接近松键时正常上屏。
+- [x] 统一兜底：新增 `voice_clipboard_paste` 平台模块并在 BLE 语音会话正常结束/中止路径接线；「其他工具」语音会话开始时记住剪贴板序列号与前台/焦点窗口，会话结束 10 秒内若剪贴板序列号变化、前台与焦点窗口未变且剪贴板含 Unicode 文本，则经服务虚拟 HID（失败回退 SendInput）补发 Ctrl+V，外部应用与无线麦测试框统一处理。
+- [x] 延迟收窄：移除测试框前端 1 秒轮询等待的 `voice_test_clipboard` 兜底（删除对应 IPC/前端代码），改由后端在语音结束后立即观察剪贴板，避免等待前端轮询后才上屏。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib voice_clipboard` 2 passed；前端 `vitest` ConnectionPage 100 passed、`vue-tsc --noEmit`、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
+- [ ] `deferred`：安装版测试框/外部应用长尾静音复验、真实 RC001/RC003 真机与真实输入法现场。
+
+
+## 其他工具自定义组合键走服务虚拟键盘后不再实时转写（2026-12-21）
+
+- [x] 根因：其他工具自定义组合键被一律路由到服务虚拟键盘；支持 SendInput 的实时转写输入法经该路径只在结束后写剪贴板，失去按住期间逐段上屏。对照实验：输入法 active 时 SendInput `Ctrl+Shift+K` 在 Chrome、Vue v-model 与 SayAll WebView2 均实时逐段更新，F24 守卫释放后剪贴板不变。
+- [x] 修复：其他工具自定义组合键在普通前台先走 SendInput；新增 `ime_capture_probe` 通过 WASAPI 录音会话枚举探测输入法是否响应（实测约 2ms 打开录音），150ms 内无新活跃录音会话才释放 SendInput 并回退服务虚拟键盘；管理员/未知完整性前台仍直接走服务。BLE 与手机语音路径同步。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib physical_voice_path_tests` 6 passed、`ime_capture_probe` 1 passed；生产探测模块对照 `wait_for_new_active_capture` 返回 `Some(true)`（4ms）。
+- [ ] `deferred`：安装包后真实遥控器 + RC001/RC003 现场复测 `Ctrl+Shift+K` 实时转写与忽略注入输入法的服务回退。
+
+
+## Ctrl+Shift+K 仅首次上屏 + Alt+Shift+K 录入丢失主键（2026-12-21）
+
+- [x] 语音快捷键松键守卫的中性键由 F8 改为 F24（usage `0x73`，虚拟键盘描述符 Usage/Logical Maximum `0x65→0x73`，间隔 80ms），避免中性键与输入法/应用功能键冲突；已安装服务经组合动作高完整性前台路径验证 `delivery=via_service`、`inject=ok mods=0x03`，前后输入法保持目标不变。
+- [x] 录入丢主键根因：输入法全局快捷键钩子晚于门控钩子安装、先收到并吞掉主键；切非 IME 布局对“快捷键全局生效”输入法无效，且本机探针确认被 LL 钩子吞掉的键在 Raw Input 与 `GetAsyncKeyState` 中也不可见。修复：`start_shortcut_capture` 请求 `key-host` 执行 `BUMP_GATE`，在保持旧钩子可用的前提下重装门控钩子到较新链位置，先于输入法收到并成对吞下完整组合。
+- [x] 安装版 `38395790` 本机复现验证（passed）：聚焦输入框 + 输入法激活下用 HID 物理键盘序列录入 `Ctrl+Shift+K`；修复前日志仅收到 `LeftControl/LeftShift`，修复后完整收到 `LeftControl/LeftShift/K`（`source=real`）。`cargo test -p sayall-windows --lib key_host` 12 passed，`ProtocolTests` passed。
+- [ ] `deferred`：真实物理键盘 + 真实输入法 `Alt+Shift+K` 录入现场、连续多次语音上屏与 RC001/RC003 真机复验。
+
+## Vokie / Typeless 快捷键切换工具后回落右 Alt（2026-12-21）
+
+- [x] 根因：切换输入工具会统一改写当前生效「按住说话快捷键」，但只有「语音输入工具」有后端记忆（`other-voice-hotkey.json`）；Vokie / Typeless 每次进入都按 `VOICE_TOOL_CHORDS` 回落默认右 Alt。
+- [x] 修复：新增 Vokie / Typeless 各自的持久化快捷键记忆（`voice-tool-hotkeys.json`，`get_voice_tool_hotkey` / `set_voice_tool_hotkey` IPC）；离开工具前记住当前快捷键，切回时恢复记忆，没有记忆才用默认右 Alt；常用快捷键选择与自定义弹窗保存都同步更新当前工具记忆。
+- [x] 自动化 `passed`：ConnectionPage 100 passed（含 Vokie/Typeless 切换其他工具后恢复上次选择、手动保存自定义键更新记忆）、`vue-tsc --noEmit`、`cargo test -p sayall-windows-app voice_tool_hotkey_memory`。
+- [ ] `deferred`：重新出包安装后在安装版 UI 复验切换工具与重启后记忆保持。
+
+## 微信目标输入法仍异常：SERVICE 虚拟 HID 的 Ctrl+Shift 松键守卫（2026-12-21）
+
+- [x] 根因复现（本机中等完整性探针 + 虚拟 HID/TSF）：目标输入法激活时，`Ctrl+Shift+K` 会被输入法自身快捷键消费，Windows 只看到 `Ctrl+Shift` 松键而切到另一输入法；无中性键的单次清空、先松主键再松修饰键、长按 0.5–2 秒都会切换，而同结构 `Ctrl+Shift+L` 不切换；在主键松开前后插入中性键（F8/F9/F12）可阻止切换。
+- [x] 最终修复：服务端 `ActionInjection.ReleaseWithImeSwitchGuard` 对 Shift + Ctrl/Alt 释放先提交仅修饰键报告，再用按住的修饰键点一次 F24 中性键（usage `0x73`，间隔 80ms），最后清空报告；点按/按住共用；移除客户端在虚拟键盘清空前的预注入。SendInput 按住/点按路径保留原有 `VK_NONAME` 中性键守卫。
+- [x] 自动化 `passed`：`dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 点按/按住 F24 守卫）、已安装服务 2.0.0 高完整性前台组合动作测试 `delivery=via_service` / 服务 `inject=ok mods=0x03`，TSF 读回前后均保持目标输入法；修复前同路径会切换。
+- [ ] `deferred`：完整语音长按云识别/写回/恢复现场与 RC001/RC003 真机。
+
+## 语音输入页第八轮反馈：居中快捷键弹窗、第四步删减与测试框恢复（2026-12-21）
+
+- [x] 常见语音快捷键参考改为 App 居中的模态弹窗（遮罩 + 关闭按钮 + `dialog`/`aria-modal`，支持遮罩/Esc 关闭），不再使用按钮旁浮层；同步样式与测试。
+- [x] 第 4 步「语音输入工具」一次性设置删除第 4 条「「所选输入法」保持按住说话」，固定为 3 条；移除对应计算属性、翻译与测试断言。
+- [x] 修复测试框（无线麦自身 WebView2 前台）中目标输入法为微信时文字不直接上屏：提交观察器不再因自身窗口直接返回 `unavailable`，可订阅 WebView2 焦点输入框的 UIA `TextChanged` 事件；不再在 1.5 秒兜底窗口提前切回原输入法。
+- [x] 自动化：`vitest`（ConnectionPage / styles）、`vue-tsc --noEmit`、`vite build`、`cargo test -p sayall-windows --lib`、runtime-simulation `cargo check`。
+- [ ] `deferred`：重新出包安装后在测试框/外部应用分别复验目标输入法微信与豆包的上屏及下划线状态，RC001/RC003 真机验收。
+
+## 自定义 Ctrl/Shift 语音键触发输入法切换与自动恢复过早（2026-12-21）
+
+- [x] 根因一：自定义语音键含 `Ctrl/Alt + Shift`（现场 `LeftShift+LeftControl+K`）时，松键被 Windows 当成输入法切换热键（`Ctrl+Shift`），语音未提交就把当前输入法切回豆包；日志出现 `begin outcome=switched` 后 `restore outcome=skipped reason=user_changed`。修复：SendInput 按住/释放与点按路径在松开普通键后保留修饰键、插入一次 `VK_NONAME` 中性键再释放修饰键；SERVICE 按住由客户端在修饰键仍按住时先注入 `VK_NONAME` 再由服务清空按键。
+- [x] 根因二：自动切换输入法恢复固定等待 1500ms，而微信输入法云识别/流式上屏常在松键后 3–7 秒才提交，提前恢复会把目标输入法切走导致「已复制 · 粘贴即可使用」或文字不完整。修复：恢复前用 UIA `TextChanged` 事件观察前台文本提交（只订阅事件、不读取文字内容），最后一次文字变化稳定 900ms 后恢复；无活动 12 秒、总等待 30 秒为上限；无法观察时退回 1.5 秒兜底窗口。
+- [x] 常用语音快捷键参考弹窗新增「不建议设置的组合」提示（`Ctrl + Shift`、`Alt + Shift` 及其与其他键的组合，如 `Ctrl + Shift + K`，以及 `Win + Space`），从推荐组合中移除 `Ctrl + Win + Shift`；同步英文翻译、前端测试与文档。
+- [x] 代码评审修复：映射快捷键点按的 SendInput 路径也加入中性键守卫；SERVICE 虚拟 HID 点按/按住由服务端 `ReleaseWithImeSwitchGuard` 先保留修饰键点 F8 中性键再释放；UIA 提交观察线程按仓库约定改为不拥有窗口的 MTA 线程。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib language_switch_guard`、`guarded_key_up`、`guarded_tap`、`commit_wait_decision`；`dotnet run --project tools/phone-hid-broker-tests/ProtocolTests.csproj -c Release`（含 Ctrl+Shift 点按/按住释放顺序守卫）；前端全量 `pnpm test`、`vue-tsc --noEmit`、`pnpm build`。
+- [ ] `deferred`：RC001/RC003 真机 + 微信输入法/豆包输入法自定义 Ctrl+Shift 键、慢速云识别连续会话与跨应用前台提交复验；需重新出包后现场验收。
+
+## 语音输入页第七轮反馈：目标输入法主题色与响应提示（2026-12-21）
+
+- [x] 自动切换输入法卡片的「目标输入法」标签改为主题色（`var(--accent-text)`）；目标输入法下拉行下方新增提示「切换到正确的输入法能加快语音响应。」（同步英文词典、测试、文档与样式回归测试）。
+- [x] 自动化 `passed`：`pnpm test`、`vue-tsc --noEmit`、`pnpm build` passed。
+- [ ] `deferred`：重新出包安装后在安装版目视确认目标标签主题色与提示文案。
+
+## 重启后第四步设置界面延迟显示（2026-12-21）
+
+- [x] 根因：重启应用时 BLE 处于连接/重连阶段约 1 秒，旧逻辑只把 ready/streaming/draining 视为可用，第四步先渲染「还没有连接遥控器」阻断卡，连接就绪后才切回设置清单。
+- [x] 修复：第四步不再依赖连接与安装状态，始终显示「一次性设置 / 每次使用」及副标题「完成语音工具内设置」；移除连接提示卡与「先安装语音工具 / 先处理连接问题」分支，未安装提示仅在第二步展示；同时删除 Typeless 常用快捷键面板下方「遥控器按住说话时，会自动转换成两次点按。」说明，与其他工具一致只显示常用快捷键；新增回归测试。
+- [x] 自动化 `passed`：`pnpm test`、`vue-tsc --noEmit`、`pnpm build` passed。
+- [ ] `deferred`：重新出包安装后重启安装版目视确认第四步无延迟闪烁。
+
+## 语音输入页第六轮反馈：第 2 步条件提示与 Vokie/Typeless 状态卡交互（2026-12-21）
+
+- [x] 「语音输入工具」第 2 步副标题改为「下载安装后切换语音输入法」，第一条提示改为「下载并安装你喜欢的语音输入工具，装好后切换到该输入法。」，删除「输入法语音」提示（保留下载安装 / 避免冲突两条）；Vokie/Typeless 第 2 步删除第二条工具提示，下载安装提示仅在未安装时显示。
+- [x] 第 3 步 `i` 快捷键参考按钮从步骤标题移到「常用语音快捷键」面板标题右侧（同步测试）。
+- [x] Vokie/Typeless 状态卡：未安装提示前往官网下载安装并提供「官网」入口与「前往下载」；已安装未运行提示「使用时先打开 X」，提供「打开 X / 重新检查 / 官网」；运行中按钮改为「退出 X」，提供「重新检查 / 官网」，退出先确认（确认退出 / 取消）并显示退出结果；隐藏「设置请在 Vokie 里打开」。
+- [x] 自动化 `passed`：`pnpm test`、`vue-tsc --noEmit`、`pnpm build` passed。
+- [ ] `deferred`：重新出包安装后在安装版目视确认第 2 步条件提示、i 按钮位置、Vokie/Typeless 打开/退出/重新检查交互。
+
+## 语音输入页第五轮反馈：第 2 步措辞与 Vokie/Typeless 常用快捷键（2026-12-21）
+
+- [x] 第 2 步副标题改为随工具显示「下载安装后打开语音输入工具 / Vokie / Typeless」；第 2 步第一条提示改为「下载安装：下载并安装你喜欢的语音输入工具，装好后打开它。」（对应英文翻译同步）。
+- [x] 删除 Vokie 状态卡「设置请在 Vokie 里打开」提示及对应测试断言。
+- [x] Vokie / Typeless 第 3 步加入常用语音快捷键面板：默认右 Alt，可切换常用/自定义快捷键并持久化到当前快捷键；不显示自动切换输入法卡，改为单列布局；Typeless 保留两次点按转换说明；标题旁 `i` 参考提示对所有工具显示。
+- [x] 平台层 Typeless 两次点按改用当前生效快捷键（默认 Right Alt，可切换），覆盖遥控器与手机路径及自定义快捷键单测；Vokie 沿用现有按住说话注入路径。
+- [x] 自动化 `passed`：`pnpm test`、`vue-tsc --noEmit`、`pnpm build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
+- [ ] `deferred`：重新出包安装后在安装版目视确认第 2 步新文案、Vokie/Typeless 常用快捷键弹窗/切换与真实按键注入；RC001/RC003 真机验收。
+
+## 语音输入页第四轮反馈：目标输入法标签、老用户兼容与首屏一次性渲染（2026-12-21）
+
+- [x] 自动切换输入法目标行标签改为「目标输入法」（同步 aria-label、测试、文档）。
+- [x] 老用户兼容：当前生效的自定义快捷键（即使 `voice-custom-shortcuts.json` 为空）显示为常用区选中项并自动迁入持久化列表；旧版宽松校验允许的历史快捷键仍显示为当前选中项且不崩溃；重启后保持选中（前后端持久化测试覆盖）。
+- [x] 首屏一次性渲染：`pageReady` 等待快捷键、输入法、Vokie/Typeless 状态四个初始化全部完成后再渲染整页，就绪后聚焦测试输入框；新增回归测试。
+- [x] 主标题/副标题与其他页面位置对齐：移除语音页独有的 `max-width:1110px; margin:0 auto` 居中限宽，页头改用全站 `page-header` + `page-subtitle`（主标题 24px、副标题 13px/上间距 6px、页头下间距 12px）；CDP 对照参考页头实测左/上偏移均为 0、标题/副标题间距与全局一致；补充样式回归测试。
+- [x] 第一步工具卡图标与名称垂直居中：`.voice-step-tools .tool-card` 显式 `align-items: center`（原 `flex-start` 导致内容贴卡片顶部）；浏览器 CDP 实测三张卡片的卡片/图标/文字中心一致，其余步骤编号、提示圆点、快捷键芯片、帮助按钮、输入法下拉与箭头、恢复复选框、Vokie/Typeless 固定芯片及弹窗按钮均居中（偏差 ≤0.5px）；新增样式回归测试 `VoiceInputPage.styles.test.ts`。
+- [x] 移除限宽后一屏检查与适配：按真实内容宽度（扣除 130px 侧栏）测得 1066×800 可一屏、默认 1066×772 与 1066×768 溢出 24–28px；增加 `@media (max-height: 790px) and (max-width: 1239px)` 将步骤上下留白 14px→10px；复测 1066×768/772/800 与 1066–1280 宽度均 `overflowPx=0`（1066×772 底部余 10px、1066×768 余 6px、1066×800 仍余 6px，宽窗口间距不变）；补充样式回归测试。
+- [x] 自动化 `passed`：`pnpm test`、`vue-tsc --noEmit`、`pnpm build` passed。
+- [ ] `deferred`：重新出包安装后在安装版目视确认工具卡居中、目标标签、老用户快捷键保留与首屏一次性出现。
+
+## 页头副标题对齐原第一步工具卡说明（2026-12-21）
+
+- [x] Vokie / Typeless 页头副标题改为原第一步工具卡副标题：Vokie「流式显示」、Typeless「遥控器按住说话，移动端支持点按」；未安装仍「请先安装「X」」，语音输入工具不变；同步测试/文档。
+- [x] 自动化 `passed`：`pnpm test`、`vue-tsc --noEmit`、`pnpm build` passed。
+
+## 语音输入页第二轮反馈（2026-12-21）
+
+- [x] 修复图 1 第 3 步 `i` 参考浮层被裁切：录入页 `VoiceHotkeyHelp` 的 `.hotkey-help-panel` 通过 scoped `:deep()` 改为从按钮左侧起向右展开，并让设置卡片 `overflow: visible`；1066×900 预览全部分组完整可见。
+- [x] 图 2：保存/切换快捷键状态提示移到「常用语音快捷键」面板下方；自动切换输入法目标列表增加文档级 `pointerdown` 外部点击收起逻辑（点击控件/选项内部不误收，单元测试覆盖）。
+- [x] 测试框恢复「测试一下」标题与原始输入框布局；把上一轮过度压缩的间距/字号调回适中（页头 24px、步骤 220px 标题列、上下 14px 留白、卡片/提示/指令行距放大），1066×768 预览下默认四步仍一屏显示且底部留白合理。
+- [x] 自动化 `passed`：`pnpm test` 64 文件 964 passed、`vue-tsc --noEmit` passed、`pnpm build` passed。
+- [ ] `deferred`：重新出包安装后在安装版目视确认 `i` 浮层、下拉外部点击收起与间距效果。
+
+## 自动切换输入法卡片提示精简（2026-12-21）
+
+- [x] 按用户截图反馈删除自动切换输入法卡片底部提示文字「<名称>按住说话快捷键需要与已设置的语音快捷键一致，且不能被其他应用使用」（模板/计算属性/测试/文档同步）；「语音输入结束后恢复原输入法」确认默认开启（`AutoSwitchConfig::default`、`AppSettings::default`、前端默认与旧配置缺失字段回落均为 true，既有测试覆盖）。
+- [x] 自动化 `passed`：`pnpm test` 963 passed、`vue-tsc --noEmit`、`pnpm build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 均通过。
+- [ ] `deferred`：重新出包安装后在安装版确认页面与默认勾选状态。
+
+## 语音输入页截图反馈调整 + 快捷键录入让位输入法（2026-12-21）
+
+- [x] 界面反馈：测试输入框去掉「测试一下」标题并上移；第 1 步只显示三个工具名称（无副标题/说明，说明移入 title），安装/运行状态与官网入口移至第 2 步状态卡、第 4 步不再显示；删除切换工具/目标时的快捷键占用提示（横幅 + 状态/日志逻辑）；Vokie/Typeless 固定「右 Alt」标签移到第 3 步标题右侧同一行并合并说明；压缩四步间距与行高，1066×768 预览一屏显示全部默认步骤。
+- [x] 录入不全根因与修复：日志实证某输入法（全局快捷键 左Alt+左Shift+L）先于本应用 LL 钩子安装，吞掉完成键 L，本应用只收到修饰键；恢复录入期「输入法让位」——`start_shortcut_capture` 在主线程把窗口输入区域临时切到非 IME 布局（`ActivateKeyboardLayout`，无候选时加载 en-US），`stop/finish/watchdog/启动失败` 统一恢复；探针验证切到 en-US 后 L 边沿到达钩子。
+- [x] 每次保存的自定义组合都写入常用快捷键区并持久化（已有 `voice-custom-shortcuts.json`，测试覆盖）；更新测试、英文词典与文档。
+- [x] 自动化 `passed`：`pnpm test` 64 文件 963 passed、`vue-tsc --noEmit` passed、`pnpm build` passed、`cargo fmt --all -- --check` passed、`cargo test --workspace` passed（sayall-windows 821、sayall-windows-app 244 等）、`cargo check -p sayall-windows-app --features runtime-simulation` passed；浏览器预览 1066×768 截图确认一屏显示。
+- [ ] `deferred`：重新出包安装后在安装版实测输入法同快捷键完整录入、保存后常用区保留/删除、布局一屏效果与 WebView 不重载。
+
+## 语音输入页当前输入法实时刷新（2026-12-20）
+
+- [x] 根因：常驻 TSF 会话线程的 `GetActiveProfile` 收不到用户手动 Win+Space / 任务栏切换（线程 TSF 上下文停留在旧值）；新 STA 线程上的 TSF 管理器能读到真实当前输入法。修复：`list_input_methods`、自动切换的开始读取（previous）与恢复前的用户改选判断、切换/恢复确认统一优先用新 STA 线程读取，常驻会话仅作读取失败回落；前端当前输入法轮询间隔 1000ms→500ms。
+- [x] 真机探针 `passed`：手动 Win+Space 切到输入法乙后 `list_input_methods` 跟随更新（输入法甲→输入法乙）；自动切换开始读到输入法乙为原输入法并切到目标输入法甲，结束后恢复输入法乙（不再被旧缓存覆盖）。`pnpm test` 64 文件 947 passed、`cargo test --workspace` passed、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
+- [ ] `deferred`：重新出包安装后在安装版页面目视确认「当前输入法」行实时刷新与真实语音会话结束恢复。
+
+## 语音输入页四步改版与常用语音快捷键（2026-12-20，真机待验收）
+
+- [x] 按确认的 HTML 原型改为纵向四步：①「选择语音输入工具」（工具卡保持原内容/状态徽标/官网）②「设置前的提示」（逐行三条提示，统一使用「语音工具」措辞；快捷键占用提示与 Typeless 的 Vokie 冲突提示移入本步）③「语音快捷键设置」（常用右 Alt / 左 Alt / Ctrl + Win +「自定义」按钮；选中的快捷键只在本步常用区显示一次，删除页头与其余步骤的「当前快捷键」与状态胶囊）④「语音输入工具设置」（工具状态卡/阻断卡 + 一次性设置依次为快捷键一致、设置麦克风、输入法设置、按住说话；每次使用沿用原内容）。
+- [x] 自定义组合键改为弹窗（遮罩 + 居中卡片，按键录入/手动选择，关闭/取消/点击遮罩取消）；保存的非预设组合进入常用区并可删除（删除当前项回退到右 Alt）；新增后端持久化 `voice-custom-shortcuts.json`（`get_voice_custom_shortcuts` / `set_voice_custom_shortcuts`，校验/去重/上限 16，会话中拒绝写入）；删除失败保留列表并提示错误。
+- [x] 文案同步：删除第 3 步两句说明；第二步提示换行并改「语音工具」；自动切换底部提示改为「<名称>按住说话快捷键需要与已设置的语音快捷键一致，且不能被其他应用使用」（不再重复快捷键）；更新英文词典、安装配置文档、文案规范与测试手册。
+- [x] 自动化 `passed`：`pnpm test` 64 文件 947 passed、`vue-tsc --noEmit` passed、`pnpm build` passed、`cargo fmt --all -- --check` passed、`cargo test --workspace` passed（应用 243、sayall-windows 804 等）、`cargo check -p sayall-windows-app --features runtime-simulation` passed；本地浏览器预览对照原型截图通过（其他工具 / Typeless / 自定义弹窗）。
+- [ ] `deferred`：真实 Windows 安装版与 RC001/RC003 真机验证自定义快捷键弹窗、常用区持久化与删除、自动切换及恢复输入法；验收手册见 `Testing/WindowsVoiceInputSettings.md`。
+
+## 语音输入页对齐 Mac #1419（2026-12-20，真机与真实输入法待验收）
+
+- [x] 按 Mac PR #1419 产品规范与文档，在既有「语音输入」页基础上补齐 Windows 页面与功能：动态页头副标题、测试输入框自动聚焦与清空、三列「选择语音工具 / 触发方式 / 检查并修改」与 18px 圆角等宽列、工具卡选中态状态徽标（未安装/未打开/已打开）与「官网」入口、第三列工具状态卡（前往下载、打开 Vokie/Typeless、Vokie 设置提示、失败原因）与未连接遥控器阻断卡、次级颜色步骤与加粗强调；按键页画布上的语音键卡片改为可点击/键盘激活，点击直接进入「语音输入」页。
+- [x] 自动切换输入法卡对齐：目标行改名「语音输入法」、默认开启、关闭态带锁「开启后可选择」、只读「当前输入法」行（完整换行、未知回落）、卡片内展开目标列表（无行间分割线/无「当前」标签/右侧勾选/空态提示/每次展开重读）、底部加粗动态快捷键提示、开启不自动挑目标并显示橙色提示、恢复选项默认开启；第②步底部快捷键说明精简为三条要点（快捷键一致 / 输入法语音 / 避免冲突）。
+- [x] 新增测试框与三列之间的快捷键占用提示：切换工具点名前一工具与快捷键，改选自动切换目标点名前一输入法；支持查看/收起步骤、已安装时打开 Vokie/Typeless、关闭后在当前页面会话内按切换对记忆；关闭自动切换收起目标提示但不记为已关闭；日志只记枚举 token。
+- [x] 会话与写入边界：语音会话进行中（streaming/draining）禁用工具/触发键/自定义组合键/自动切换控件；后端拒绝会话中写入。自动切换在未选目标时跳过切换并在卡片提示（不阻断默认语音），目标不可用/切换未确认时阻断本次语音键；切换后确认选中，音频排空且会话结束后等待目标输入法提交稳定再恢复原输入法（无提交活动 12 秒/总 30 秒上限；观察器不可用时 1.5 秒兜底），用户手动切走不覆盖，连续快速会话复用目标来源并保留完整观察。
+- [x] 个性化配置导出/导入携带自动切换开关、目标与恢复选项；缺失字段按默认开启、无目标、恢复开启回落；旧工具值继续归一为语音输入工具。
+- [x] 自动化 `passed`：`cargo test -p sayall-core settings::`、`cargo test -p sayall-windows --lib ime_switch`、`cargo test -p sayall-windows-app --lib auto_switch_settings_export_import`、前端全量 `pnpm test` 933 passed、`pnpm build` passed；浏览器预览静态与交互截图通过（默认/Vokie/Typeless/未安装/未连接/自动切换开启与列表展开/切换提示）。
+- [x] 自动切换读取与确认：新增常驻 TSF 会话线程读取当前输入法（临时 STA 线程的 GetActiveProfile 只代表自身，会误判 already_active）；移除 SayAll 前台跳过逻辑，使语音输入页测试输入框也能自动切到目标输入法并恢复；激活改用 FORSESSION + DONTCARECURRENTINPUTLANGUAGE 并确认选中后再发送语音键。
+- [ ] `deferred`：RC001/RC003 真机按住说话、真实 TSF 目标输入法切换与确认选中、提交稳定观察下中文组合文字完整提交（含慢速云识别）、用户手动切走不覆盖、自动切换失败阻断语音键、Vokie/Typeless 真实文字上屏与关闭快捷键现场验收；验收手册见 `Testing/WindowsVoiceInputSettings.md`。
 ## 按键页外层按键卡 80px、动作格间距 2px（2026-12-21）
 
 - [x] 两处 `.mapping-card` 高度 81→80px（`ButtonsPage.vue` 的 `CARD_HEIGHT` 同步 80px，卡片中心保持对齐连线）；两处 `.mapping-cells` 的 `gap` 3→2px（下外边距保持 3px），动作格高度随卡片 44.5→43.5px。
@@ -717,6 +864,7 @@
 - [x] 实现显式 WASAPI 输出端点枚举、选择、16 kHz PCM 写入、有界队列和真实 padding 排空代码路径。
 - [x] 实现用户显式配置的语音键按住说话快捷键（连接页：默认预设左 Ctrl + 左 Win，可“修改快捷键”自由录入任意组合（OS 级录入，全部按键松开后才落盘），另有“关闭”；2026-09-26 由固定预设改为可自由修改，默认值与注入时序不变。2026-09-27 录入修复：纯修饰键组合（左 Ctrl + 左 Win）按会话内全部修饰键落盘，不再被截断成最后松开的单个修饰键，见 Bugs\2026-09-27-voice-hotkey-capture-drops-modifier.md。2026-09-27 录入修复二：录入开始把 key_gate 钩子提升到 LL 链头——指定输入法 B等外部钩子先于本应用看到与自身语音和弦相同的组合（实测 左 Alt + 左 Win）并整对吞掉完成键边沿，导致"已设置过的组合录不全"；录入期间本钩子先于所有外部钩子成对吞下并投递录入通道（Bugs\2026-09-27-ime-chord-hook-eats-active-hotkey-capture.md，真机复测 deferred）。2026-09-27 录入修复三：preheld 透明化——录入开始上报仍被按住的键并提示"请先松开"，preheld 未清零期间吞键但不投递边沿（杜绝半截组合与零边沿会话），录入期间 bump 定时器切 200ms 持续保持链头（Bugs\2026-09-27-capture-preheld-keys-block-recording.md；同文件二次定位：定期链头 bump 从未执行——hWnd=NULL 线程定时器忽略传入 nIDEvent，原按传入 id 匹配 WM_TIMER 永不命中，本机 hook_bump_probe 实证修前 ticks=0/修后 63，已按返回值匹配 + 每条边沿重抢链头，真机复测 deferred））：按下语音键先注入 DOWN 再开始音频会话，释放统一注入 UP，断连/睡眠/中止/退出强制释放；注入时序参考 ZSTDJan 按住说话快捷键与 Voice_VibeCoding 的 Hold 语义，仅使用 SendInput 公共 API（见 ATTRIBUTION.md）。2026-09-04 修复一：和弦改为逐事件提交、事件间 80ms 间隔（输入法 B 拒绝单批零间隔，evidence/p）。修复二：F5 抑制器会话武装信号误接未启动的旧模块 voice_key_suppressor（ble.rs），遥控器 F5 泄漏进和弦致 输入法 B "额外按键"拒绝——改接 key_suppressor 并删除旧模块（Bugs\2026-09-04-zero-gap-injection.md）。2026-09-10 再修复：两套同类 Raw Input 注册互相覆盖导致重连期设备归因失效，改为主监听器统一转发，并在建链四相位临时保护 F5，防止记事本收到 F5 插入时间戳；新增逐阶段 BLE 重连日志（Bugs\2026-09-10-voice-f5-timestamp-during-reconnect.md）。加固：钩子链头 bump（会话开始 + 10s 定时）+ Raw Input 单一注册。**RC001 真机端到端 passed（2026-09-04，用户确认文字上屏；前提=输出端点 CABLE Input + 系统默认录音 CABLE Output）**。2026-09-27 录入修复四（根因修正）：本机实验实证 LL 键盘钩子链为 **FIFO（最早安装最先调用）**（docs\investigations\2026-09-27-ll-hook-chain-order-fifo.md），"重装到链头"是反向操作——已删除录入开始/定期/每条边沿的全部 bump；真正机制是输入法的**"吞下 + 重放"**：被吞的完成键只以**注入副本**到达本钩子，而录入通道此前按"防自吞"跳过注入事件＝把完成键整对丢弃（真机实测：每次按组合 `keys_seen` +6 = 2 条真实（Ctrl）+ 4 条注入，落盘 `key_count=1`）。修复：录入期接受注入副本（`injected_edge_is_passthrough` 纯函数 + 边沿新增 `source=real|injected`），前端新增 200ms 落盘稳定窗口等重放副本到齐（Bugs\2026-09-27-ime-chord-hook-eats-active-hotkey-capture.md 三次定位，真机复测 deferred。；RC003 本修复真机待验。
 - [ ] 使用真实 RC001/RC003 和第三方语音程序（指定输入法 B、Win+H 等）验证按住说话快捷键：DOWN/UP 严格成对、无粘键、无重复音频，且断连和睡眠恢复后不残留按住的快捷键。RC001 基本链路与加固版回归均已 passed（2026-09-04，型号经应用 2A24 显示双证）；RC003 基本链路 passed（连接/触发/MIC_EXTEND 续期正常），音频送达率经**重配对后复测 passed**（55%→98.7%，与 RC001 基准持平，文字"一二三四五六七八九十"全对——初次配对的连接参数带宽不足，重配对即修复，已列为标准处置；Bugs\2026-09-04-rc003-voice-quality.md）。剩余待验：快速连按成对性、断连/睡眠恢复残留复验。
+- [x] 连接页「其他工具」自定义组合键（2026-12-17，混合模式）：开放「自定义组合键」编辑框，支持 OS 级按键录入（松开经 200ms 稳定窗口后先显示待确认草稿，点「保存」才落盘）与手动选键（8 个左右修饰键 + 可搜索普通键，固定顺序、最多 4 键），取消/超时/失焦/切工具/离开页面均不写配置；前后端统一校验（最多 1 个普通键、排除音量/媒体键、单键仅 F1–F12 或 Esc、禁止单独 Win 与 Win+L / Ctrl+Alt+Del、保留左右修饰键）；新增原子 IPC `save_other_voice_shortcut` 同时写当前生效值与「其他工具」记忆，失败保持旧值。自动化：前端 `pnpm test` 63 文件 889 passed（含新规则 22 例与 ConnectionPage 72 项自定义录入/手动选键/确认/失败重试/并发取消用例）、`pnpm build`（vue-tsc + vite build）、`cargo test --workspace`（含 `sayall-windows` 787 passed / `sayall-windows-app` 232 passed）、`cargo fmt --all -- --check`、`cargo check -p sayall-windows-app --features runtime-simulation` 均 passed；真实键盘/输入法录制与 RC001/RC003 端到端真机验收 deferred（2026-12-19 本机 2.0.0 私有注入包已出并安装，某输入法自定义组合键改走服务虚拟 HID `7af0a027`，待按遥控器语音键复测）。
 - [x] 实现 RC001/RC003 选择持久化、意外断连指数退避重连和 Windows 睡眠/恢复通知代码路径；2026-09-12 修复 BLE MTA 线程误用 UI-thread-only `FromIdAsync` 导致 Windows 资源错误/工作线程卡死，改由配对 ID 的对端地址调用 `FromBluetoothAddressAsync`，并补齐连接阶段、退避与无线电恢复结构化日志；2026-09-13 针对 `0x80070008` 补充启动期 Radio 预热缓存，把“两次恢复后永久耗尽”改为 60 秒冷却后自动重开恢复窗口，并补齐设备创建后所有连接失败路径的事件退订、CCCD、连接参数、GATT service 和设备显式释放，避免重试自身持续泄漏 WinRT BLE 资源；2026-09-14 增加系统 BLE 栈已经连 Radio 枚举都失败时的 BTHUSB 设备节点自动重启兜底（系统 UAC 明示授权、精确选择唯一适配器、独立 WinRT 读回验证），并修复会话 Close 首次失败后不再真正重试 service/device 释放的问题。现场 `0x80070008` 经新兜底恢复 passed；本地包与 RC001/RC003 各自端到端验收见 `Testing/WindowsBleResourceRecovery.md`。
 - [x] 在 Windows 主机编译 Tauri NSIS Preview 安装包；Windows CI 已生成并复验绑定精确来源 Commit、SHA-256 和未签名状态的 artifact，安装、升级、卸载与正式签名仍待完成。
 - [x] 提供去标识化运行诊断摘要和页面内复制入口；自动化已证明不导出设备身份、路径、端点名称或错误原文，Windows WebView 剪贴板仍待运行验收。2026-09-16 诊断入口从权限页迁到关于页（权限页只保留蓝牙/按键/音频三项状态，仿真新增断言防止入口回流），并在关于页增加"打开日志目录"：目录由 Rust 从日志初始化的实际落盘路径推导、前端不传路径（维持 capabilities 最小权限），打开复用 ShellExecuteW 链路；Windows CI 仿真只验证 WebView → Tauri IPC → Rust → shell 的往返与终态消息，真实桌面资源管理器打开仍 deferred。**2026-10-01 按用户要求迁回权限页**（与蓝牙/按键/音频三项状态同页；原"防止入口回流"的仿真断言随之反转为"权限页必须有摘要入口"，关于页不再提供生成或复制）。

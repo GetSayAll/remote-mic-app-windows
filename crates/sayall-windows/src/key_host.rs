@@ -61,6 +61,7 @@ const START_RETRY_THREAD_NAME: &str = "sayall-key-host-retry";
 const ASK_TIMEOUT: Duration = Duration::from_millis(200);
 /// 抑制器链头 bump 的线程消息与定时器（迁移自 key_suppressor，语义不变）。
 const WM_HOOK_BUMP: u32 = WM_APP + 0x50;
+const WM_GATE_BUMP: u32 = WM_APP + 0x51;
 const BUMP_TIMER_ID: usize = 0x5A11;
 const BUMP_TIMER_MS: u32 = 10_000;
 
@@ -342,6 +343,23 @@ fn install_gate_hook(current: &mut Option<HHOOK>) -> Result<(), u32> {
     }
 }
 
+/// 录入开始前把门控钩子重装到 LL 链较新位置：输入法（尤其“快捷键全局生效”
+/// 的输入法）会先于旧钩子吞掉完成键，导致录入只剩修饰键；重装后本钩子先收到
+/// 完整物理组合并按录入边沿成对吞下，输入法不再看到这次快捷键。
+/// 先装新钩子再卸旧钩子，失败时保留旧钩子，保证吞键链路不中断。
+fn reinstall_gate_hook(current: &mut Option<HHOOK>) {
+    if let Ok(new_hook) =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(gate_hook_proc), None, 0) }
+    {
+        let old = current.replace(new_hook);
+        if let Some(old) = old {
+            unsafe {
+                let _ = UnhookWindowsHookEx(old);
+            }
+        }
+    }
+}
+
 /// 门控钩子回调：对每条键盘事件同步询问主进程（决策在主进程
 /// `key_gate::handle_host_event`；普通键直接放行，仅遮蔽族/录入期吞键）。
 /// fail-open：任何失败（降级/超时/主进程缺席）按放行。
@@ -401,8 +419,10 @@ fn gate_hook_thread(wire: Arc<Wire>, hook_thread_id: Arc<AtomicU32>, shutdown: A
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            if message.message == WM_QUIT {
-                break;
+            match message.message {
+                WM_QUIT => break,
+                WM_GATE_BUMP => reinstall_gate_hook(&mut current),
+                _ => {}
             }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
@@ -420,6 +440,7 @@ fn host_reader_loop(
     wire: Arc<Wire>,
     exit: mpsc::Sender<i32>,
     hook_thread_id: Arc<AtomicU32>,
+    gate_thread_id: Arc<AtomicU32>,
 ) {
     let mut line = String::new();
     loop {
@@ -442,6 +463,14 @@ fn host_reader_loop(
                         unsafe {
                             let _ =
                                 PostThreadMessageW(thread_id, WM_HOOK_BUMP, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                } else if command == "BUMP_GATE" {
+                    let thread_id = gate_thread_id.load(Ordering::Relaxed);
+                    if thread_id != 0 {
+                        unsafe {
+                            let _ =
+                                PostThreadMessageW(thread_id, WM_GATE_BUMP, WPARAM(0), LPARAM(0));
                         }
                     }
                 } else if let Some(rest) = command.strip_prefix("VERDICT ") {
@@ -542,9 +571,10 @@ pub fn run_host(launch: HostLaunch) -> i32 {
     let reader_handle = {
         let wire = Arc::clone(&wire);
         let hook_thread_id = Arc::clone(&hook_thread_id);
+        let gate_thread_id = Arc::clone(&gate_thread_id);
         std::thread::Builder::new()
             .name("sayall-key-host-reader".to_owned())
-            .spawn(move || host_reader_loop(reader, wire, exit_tx, hook_thread_id))
+            .spawn(move || host_reader_loop(reader, wire, exit_tx, hook_thread_id, gate_thread_id))
             .ok()
     };
     let hook_handle = {
@@ -1348,6 +1378,15 @@ pub(crate) fn bump_suppressor_hook() {
     if let Some(handle) = current_handle() {
         if handle.is_ready() {
             let _ = handle.send_line("BUMP");
+        }
+    }
+}
+
+/// 录入开始前把门控钩子重装到 LL 链较新位置（跳过输入法全局快捷键钩子的吞键）。
+pub fn bump_capture_hook() {
+    if let Some(handle) = current_handle() {
+        if handle.is_ready() {
+            let _ = handle.send_line("BUMP_GATE");
         }
     }
 }

@@ -165,8 +165,13 @@ fn press_path(has_hotkey: bool) -> &'static str {
     }
 }
 
-/// 管理员窗口前台的按住说话和弦由 SYSTEM 服务虚拟键盘承担的判定（纯函数，
-/// 单测覆盖）：和弦必须可由服务 profile 提交，且目标完整性满足升级判据。
+/// 等待输入法打开录音会话的响应预算；实测实时转写输入法约 2ms 打开录音。
+pub(crate) const IME_CAPTURE_PROBE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(150);
+
+/// 按住说话和弦由 SYSTEM 服务虚拟键盘承担的判定（纯函数，单测覆盖）：
+/// - 管理员窗口前台：medium 的 SendInput 会被 UIPI 静默丢弃，必须升级；
+/// - 和弦必须可由服务 profile 提交；服务未连接或同级前台维持 SendInput。
 pub(crate) fn voice_hold_via_service(
     hotkey: Option<&KeyChord>,
     target_integrity: &str,
@@ -176,7 +181,22 @@ pub(crate) fn voice_hold_via_service(
         && crate::service_inject::should_escalate(target_integrity, gate_alive)
 }
 
-fn chord_token(chord: &KeyChord) -> String {
+/// 其他工具自定义组合键在普通前台先走 SendInput；只有观察到输入法
+/// 打开录音会话才保持该路径（可保留实时转写），否则回退服务虚拟键盘。
+pub(crate) fn voice_capture_probe_needed(
+    tool: Option<VoiceInputTool>,
+    hotkey: Option<&KeyChord>,
+    target_integrity: &str,
+    gate_alive: bool,
+    service_ready: bool,
+) -> bool {
+    matches!(tool, Some(VoiceInputTool::Other))
+        && hotkey.is_some_and(crate::service_inject::chord_supported)
+        && service_ready
+        && !crate::service_inject::should_escalate(target_integrity, gate_alive)
+}
+
+pub(crate) fn chord_token(chord: &KeyChord) -> String {
     chord
         .keys
         .iter()
@@ -576,7 +596,7 @@ mod voice_attempt_tests {
 mod physical_voice_path_tests {
     use super::{
         alt_key_label, alt_release_insurance_allowed, alt_vk_for_usage, custom_alt_usage,
-        physical_voice_path, voice_hold_via_service,
+        physical_voice_path, voice_capture_probe_needed, voice_hold_via_service,
     };
     use crate::send_input::{KeyChord, KeyCode};
     use sayall_core::settings::VoiceInputTool;
@@ -654,6 +674,71 @@ mod physical_voice_path_tests {
             keys: vec![KeyCode::LeftControl, KeyCode::VolumeUp],
         });
         assert!(!voice_hold_via_service(media.as_ref(), "high", true));
+    }
+
+    /// 其他工具的自定义组合键在普通前台先走 SendInput 并探测录音会话：
+    /// 响应的输入法（可实时转写）保持 SendInput；忽略合成事件的输入法
+    /// 未打开录音会话，再回退设备级虚拟键盘。
+    #[test]
+    fn other_custom_chord_probes_ime_response_before_service_fallback() {
+        let custom = Some(KeyChord {
+            keys: vec![KeyCode::LeftShift, KeyCode::LeftAlt, KeyCode::L],
+        });
+        let other = Some(VoiceInputTool::Other);
+        assert!(!voice_hold_via_service(custom.as_ref(), "medium", false));
+        assert!(!voice_hold_via_service(custom.as_ref(), "low", true));
+        assert!(voice_capture_probe_needed(
+            other,
+            custom.as_ref(),
+            "medium",
+            false,
+            true
+        ));
+        assert!(voice_capture_probe_needed(
+            other,
+            custom.as_ref(),
+            "low",
+            true,
+            true
+        ));
+        // 服务未连接：无可回退目标，直接维持 SendInput。
+        assert!(!voice_capture_probe_needed(
+            other,
+            custom.as_ref(),
+            "medium",
+            true,
+            false
+        ));
+        // 高完整性目标直接走服务，不需要探测。
+        assert!(!voice_capture_probe_needed(
+            other,
+            custom.as_ref(),
+            "high",
+            true,
+            true
+        ));
+        // 非其他工具维持原判据。
+        assert!(!voice_capture_probe_needed(
+            Some(VoiceInputTool::Vokie),
+            custom.as_ref(),
+            "medium",
+            true,
+            true
+        ));
+        // 不按键或 profile 不支持的键仍不探测。
+        assert!(!voice_capture_probe_needed(
+            other, None, "medium", true, true
+        ));
+        let media = Some(KeyChord {
+            keys: vec![KeyCode::LeftControl, KeyCode::VolumeUp],
+        });
+        assert!(!voice_capture_probe_needed(
+            other,
+            media.as_ref(),
+            "medium",
+            true,
+            true
+        ));
     }
 
     /// 2026-12-14 客户现场：设备级右 Alt 的 UP 未到达系统 → 之后键盘字母
@@ -1062,6 +1147,8 @@ fn worker_loop(
     // 设备级虚拟键盘（broker）持有的本轮语音手势；与 held_hotkey 一样必须
     // 在停止/中止/断连/退出路径成对释放（§5.11 的来源隔离）。
     let mut held_virtual_hid: Option<VoiceVirtualHold> = None;
+    // 本轮语音会话的自动切换输入法恢复代次（0 = 未切换/无需恢复）。
+    let mut active_ime_epoch = 0_u64;
     // Typeless「点按」会话：只有选中 Typeless 时进入非 Idle 阶段。
     let mut typeless_tap = TypelessTap::new();
     let mut extend_deadline: Option<Instant> = None;
@@ -1591,6 +1678,7 @@ fn worker_loop(
                         &mut extend_deadline,
                         &mut last_voice_audio_at,
                         &mut voice_stream_started_at,
+                        &mut active_ime_epoch,
                         &sender,
                         &voice_session_epoch,
                         &transcript_capture,
@@ -1903,6 +1991,7 @@ fn worker_loop(
                 let _ = disconnect_loop.on_disconnected(Instant::now(), DisconnectCause::Shutdown);
                 release_voice_hold_hotkey(&send_input, &mut held_hotkey);
                 release_virtual_hid_hold_async(&mut held_virtual_hid, "shutdown");
+                crate::ime_switch::finish_active_voice_session();
                 // Typeless 第一次点按成功后可能仍在录音，退出前必须补第二次点按。
                 abort_typeless_tap(&mut typeless_tap, &send_input, &audio);
                 usage.finish_voice_session();
@@ -2919,9 +3008,11 @@ fn invalidate_connection(
     connection_generation: &mut u64,
     usage: &UsageCounters,
 ) -> Result<(), PlatformError> {
+    crate::voice_clipboard_paste::cancel();
     *connection_generation = connection_generation.wrapping_add(1);
     release_voice_hold_hotkey(send_input, held_hotkey);
     release_virtual_hid_hold_async(held_virtual_hid, "connection_reset");
+    crate::ime_switch::finish_active_voice_session();
     // 断连 / 睡眠 / 重连：Typeless 的第一次点按若已成功，必须补第二次点按，
     // 否则它会一直占用麦克风录音，后续语音输入全部失效。
     abort_typeless_tap(typeless_tap, send_input, audio);
@@ -3495,10 +3586,8 @@ fn typeless_phase_label(phase: TypelessTapPhase) -> &'static str {
     }
 }
 
-/// 注入一次 Typeless 快捷键点按：按下、保持、抬起。
-///
-/// - 开始：Right Alt（要求用户把 Typeless v2.13「语音输入」改为 Right Alt）；
-/// - 结束：Right Alt（Typeless 主快捷键）。
+/// 注入一次 Typeless 快捷键点按：按下、保持、抬起。使用当前会话的快捷键
+/// （默认 Right Alt，Vokie / Typeless 常用快捷键可选其他组合）。
 ///
 /// 不能使用 `SendInputRuntime::tap()` 的零间隔批次：Typeless 与语音输入工具一样
 /// 需要真实的按住时长（Mac 侧 Fn 点按为 120 ms）。任何一步失败都必须
@@ -3507,50 +3596,58 @@ fn send_typeless_tap(
     send_input: &SendInputRuntime,
     generation: u64,
     stage: TypelessTapStage,
+    chord: &KeyChord,
 ) -> Result<(), String> {
-    let chord = stage.chord();
+    let keys_label = if *chord == TypelessTapStage::Start.chord() {
+        stage.keys_label().to_owned()
+    } else {
+        chord_token(chord)
+    };
+    let still_down = |chord: &KeyChord| {
+        chord
+            .keys
+            .iter()
+            .any(|key| crate::send_input_windows::key_down(*key))
+    };
     // 管理员窗口前台：SendInput 点按会被 UIPI 静默丢弃 → 服务虚拟键盘点按
     // （仍保留 Typeless 需要的 120ms 按住时长）。
-    match crate::service_inject::elevated_tap_chord(&chord, TYPELESS_TAP_HOLD.as_millis() as u16) {
+    match crate::service_inject::elevated_tap_chord(chord, TYPELESS_TAP_HOLD.as_millis() as u16) {
         Some(Ok(())) => {
-            let still_down = crate::send_input_windows::right_alt_down();
+            let still_down = still_down(chord);
             gatt_note(format!(
-                "typeless_tap action={}_tap generation={generation} keys={} hold_ms={} result=passed route=service_hold still_down={still_down}",
+                "typeless_tap action={}_tap generation={generation} keys={keys_label} hold_ms={} result=passed route=service_hold still_down={still_down}",
                 stage.label(),
-                stage.keys_label(),
                 TYPELESS_TAP_HOLD.as_millis(),
             ));
             return Ok(());
         }
         Some(Err(reason)) => {
             gatt_note(format!(
-                "typeless_tap action={}_tap generation={generation} keys={} route=service_err reason={reason} fallback=send_input",
+                "typeless_tap action={}_tap generation={generation} keys={keys_label} route=service_err reason={reason} fallback=send_input",
                 stage.label(),
-                stage.keys_label(),
             ));
         }
         None => {}
     }
     let result = (|| {
         send_input
-            .press(&chord)
-            .map_err(|error| format!("按下 {} 失败：{error}", stage.keys_label()))?;
+            .press(chord)
+            .map_err(|error| format!("按下 {keys_label} 失败：{error}"))?;
         thread::sleep(TYPELESS_TAP_HOLD);
         send_input
-            .release(&chord)
-            .map_err(|error| format!("抬起 {} 失败：{error}", stage.keys_label()))
+            .release(chord)
+            .map_err(|error| format!("抬起 {keys_label} 失败：{error}"))
     })();
     if result.is_err() {
         // 第一次补发抬起失败（例如 UIPI 丢事件）时再给一次机会；仍失败就在
         // 日志里留下 OS 键态读回，用户/诊断摘要能直接看到修饰键是否粘住。
         thread::sleep(Duration::from_millis(20));
-        let _ = send_input.release(&chord);
+        let _ = send_input.release(chord);
     }
-    let still_down = crate::send_input_windows::right_alt_down();
+    let still_down = still_down(chord);
     gatt_note(format!(
-        "typeless_tap action={}_tap generation={generation} keys={} hold_ms={} result={} still_down={still_down}",
+        "typeless_tap action={}_tap generation={generation} keys={keys_label} hold_ms={} result={} still_down={still_down}",
         stage.label(),
-        stage.keys_label(),
         TYPELESS_TAP_HOLD.as_millis(),
         if result.is_ok() { "passed" } else { "failed" }
     ));
@@ -3576,9 +3673,11 @@ fn drive_typeless_steps(
         let mut next = Vec::new();
         for step in steps.drain(..) {
             let generation = tap.generation().unwrap_or(0);
+            let chord = tap.chord();
             match step {
                 TypelessTapStep::StartTap => {
-                    match send_typeless_tap(send_input, generation, TypelessTapStage::Start) {
+                    match send_typeless_tap(send_input, generation, TypelessTapStage::Start, &chord)
+                    {
                         Ok(()) => next.extend(tap.on_start_tap_succeeded(Instant::now())),
                         Err(error) => {
                             tap.on_start_tap_failed();
@@ -3623,7 +3722,7 @@ fn drive_typeless_steps(
                         }
                     }
                     if let Err(error) =
-                        send_typeless_tap(send_input, generation, TypelessTapStage::Stop)
+                        send_typeless_tap(send_input, generation, TypelessTapStage::Stop, &chord)
                     {
                         first_error.get_or_insert(error);
                     }
@@ -3676,6 +3775,7 @@ fn handle_control(
     extend_deadline: &mut Option<Instant>,
     last_voice_audio_at: &mut Option<Instant>,
     voice_stream_started_at: &mut Option<Instant>,
+    active_ime_epoch: &mut u64,
     sender: &Sender<WorkerMessage>,
     voice_session_epoch: &Arc<AtomicU64>,
     transcript_capture: &crate::transcript_capture::TranscriptCaptureRuntime,
@@ -3847,7 +3947,8 @@ fn handle_control(
             send_input.release_stuck_f5();
             std::thread::sleep(Duration::from_millis(20));
             // 按住说话快捷键：实体语音（其他工具 + 单 Alt）走设备级虚拟键盘（broker）；
-            // 其余多键快捷键普通前台走 SendInput，管理员窗口前台改走 SYSTEM 服务按住。
+            // 其他工具自定义组合键或管理员窗口前台的和弦走 SYSTEM 服务按住，
+            // 其余普通前台走 SendInput。
             let attempt_tool = *lock(voice_input_tool);
             let typeless_tool = is_typeless_tool(attempt_tool);
             let attempt_hotkey = lock(voice_hold_hotkey).clone();
@@ -3859,20 +3960,33 @@ fn handle_control(
             } else {
                 physical_voice_path(attempt_tool, attempt_hotkey.as_ref(), broker_ready)
             };
-            // 管理员窗口前台：medium 的 SendInput 会被 UIPI 静默丢弃，按住说话
-            // 和弦改由 SYSTEM 服务虚拟键盘按住（与 broker_alt 同为设备级输入）。
+            // 管理员窗口前台：medium 的 SendInput 会被 UIPI 丢弃，改由 SYSTEM 服务
+            // 虚拟键盘按住（与 broker_alt 同为设备级输入）。其他工具自定义组合键
+            // 先走 SendInput，再按录音会话探测是否被输入法接受；未接受才回退服务。
+            let target = crate::input_target::probe_captured(crate::input_target::capture_target());
+            let gate_alive = crate::key_gate::is_gate_thread_alive();
+            let service_ready = crate::service_inject::available();
             let service_hold_planned =
                 if typeless_tool || physical_path.is_some() || attempt_hotkey.is_none() {
                     false
                 } else {
-                    let target =
-                        crate::input_target::probe_captured(crate::input_target::capture_target());
-                    voice_hold_via_service(
-                        attempt_hotkey.as_ref(),
-                        target.integrity,
-                        crate::key_gate::is_gate_thread_alive(),
-                    )
+                    voice_hold_via_service(attempt_hotkey.as_ref(), target.integrity, gate_alive)
                 };
+            let ime_response_probe = if typeless_tool
+                || physical_path.is_some()
+                || attempt_hotkey.is_none()
+                || service_hold_planned
+            {
+                false
+            } else {
+                voice_capture_probe_needed(
+                    attempt_tool,
+                    attempt_hotkey.as_ref(),
+                    target.integrity,
+                    gate_alive,
+                    service_ready,
+                )
+            };
             let fg_probe = crate::ime::foreground_probe();
             // `path=` 必须反映本轮真实派发路由（实体语音走 broker 时不能报成
             // send_input）；`voice_owner=` 再给出 §5.11 的来源归属。
@@ -3929,12 +4043,48 @@ fn handle_control(
                     crate::ime::tool_label(attempt_tool)
                 ));
             }
+            // 自动切换输入法（对齐 Mac）：仅在「语音输入工具」且配置了快捷键时触发；
+            // 先切输入法并确认选中再注入语音键。未选目标/目标不可用/切换未确认时
+            // 必须阻断本次语音键（不得静默继续）。
+            *active_ime_epoch = 0;
+            if !typeless_tool
+                && matches!(attempt_tool, Some(VoiceInputTool::Other))
+                && attempt_hotkey.is_some()
+            {
+                match crate::ime_switch::begin_voice_session() {
+                    Ok(epoch) => *active_ime_epoch = epoch,
+                    Err(reason) => {
+                        transcript_capture.cancel_audio();
+                        voice_level
+                            .log_and_reset(&session_id.to_string(), "aborted_ime_switch_blocked");
+                        abort_voice_session(
+                            session,
+                            pipeline,
+                            state,
+                            audio,
+                            send_input,
+                            typeless_tap,
+                            held_hotkey,
+                            held_virtual_hid,
+                            active_voice_samples,
+                            Some(session_id),
+                            crate::ime_switch::switch_block_user_message(reason).to_owned(),
+                            "ime_switch_blocked",
+                            usage,
+                        );
+                        return;
+                    }
+                }
+            }
             if typeless_tool {
                 // Typeless 是「按一下开始、再按一下结束」：走两次点按路径。
                 let now = Instant::now();
-                typeless_tap.begin(generation, now);
+                let typeless_chord = attempt_hotkey
+                    .clone()
+                    .unwrap_or_else(|| TypelessTapStage::Start.chord());
+                typeless_tap.begin_with_chord(generation, now, typeless_chord);
                 gatt_note(format!(
-                    "typeless_tap action=session_start session={session_id} generation={generation} phase={} start_delay_ms={} note=two_right_alt_taps",
+                    "typeless_tap action=session_start session={session_id} generation={generation} phase={} start_delay_ms={} note=two_taps",
                     typeless_phase_label(typeless_tap.phase()),
                     crate::typeless_tap::TYPELESS_START_DELAY.as_millis(),
                 ));
@@ -3990,6 +4140,7 @@ fn handle_control(
                 }
             } else if let Some(chord) = lock(voice_hold_hotkey).clone() {
                 let mut held_via_service = false;
+                let mut send_input_error: Option<PlatformError> = None;
                 if service_hold_planned {
                     release_virtual_hid_hold_async(held_virtual_hid, "press_replaces_hold");
                     match crate::service_inject::hold_chord(&chord) {
@@ -4015,37 +4166,121 @@ fn handle_control(
                     }
                 }
                 if !held_via_service {
-                    if let Err(error) = send_input.press(&chord) {
-                        gatt_note(format!(
-                            "chord_press result=err session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
-                        ));
-                        transcript_capture.cancel_audio();
-                        // 注入失败会中止会话：本轮电平同样要落一行，否则"连音频都没进来"
-                        // 与"音频正常但键没注入"在日志里长得一样。
-                        voice_level.log_and_reset(&session_id.to_string(), "aborted_press_failed");
-                        abort_voice_session(
-                            session,
-                            pipeline,
-                            state,
-                            audio,
-                            send_input,
-                            typeless_tap,
-                            held_hotkey,
-                            held_virtual_hid,
-                            active_voice_samples,
-                            Some(session_id),
-                            format!("按住说话快捷键注入失败：{error}"),
-                            "voice_key_press_failed",
-                            usage,
-                        );
-                        return;
+                    let probe_baseline = if ime_response_probe {
+                        crate::ime_capture_probe::active_external_capture_pids()
+                    } else {
+                        None
+                    };
+                    match send_input.press(&chord) {
+                        Ok(_) => {
+                            let mut accepted = true;
+                            let mut probe_elapsed_ms = 0u128;
+                            if ime_response_probe {
+                                let started = Instant::now();
+                                match probe_baseline.as_deref() {
+                                    Some(baseline) => match crate::ime_capture_probe::wait_for_new_active_capture(
+                                        baseline,
+                                        IME_CAPTURE_PROBE_TIMEOUT,
+                                    ) {
+                                        Some(result) => {
+                                            accepted = result;
+                                            probe_elapsed_ms = started.elapsed().as_millis();
+                                        }
+                                        None => gatt_note(format!(
+                                            "voice_ime_probe session={session_id} outcome=unavailable"
+                                        )),
+                                    },
+                                    None => gatt_note(format!(
+                                        "voice_ime_probe session={session_id} outcome=baseline_unavailable"
+                                    )),
+                                }
+                            }
+                            if accepted {
+                                // 功能点日志：成功按下（含会话号，与 C 04 行对齐即可归因）。
+                                gatt_note(format!(
+                                    "chord_press result=ok session={session_id} gap_ms={}",
+                                    crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
+                                ));
+                                if ime_response_probe {
+                                    gatt_note(format!(
+                                        "voice_ime_probe session={session_id} outcome=accepted elapsed_ms={probe_elapsed_ms}"
+                                    ));
+                                }
+                                *held_hotkey = Some(chord);
+                            } else {
+                                gatt_note(format!(
+                                    "voice_ime_probe session={session_id} outcome=unresponsive elapsed_ms={probe_elapsed_ms} action=service_fallback"
+                                ));
+                                *held_hotkey = Some(chord.clone());
+                                release_voice_hold_hotkey(send_input, held_hotkey);
+                                release_virtual_hid_hold_async(
+                                    held_virtual_hid,
+                                    "press_replaces_hold",
+                                );
+                                let mut service_ok = false;
+                                match crate::service_inject::hold_chord(&chord) {
+                                    Ok(hold) => {
+                                        let hold_epoch =
+                                            crate::modifier_insurance::begin_hold(&chord);
+                                        *held_virtual_hid = Some(VoiceVirtualHold {
+                                            hold: Box::new(hold),
+                                            unstick: VirtualHoldUnstick::Chord {
+                                                chord: chord.clone(),
+                                                epoch: hold_epoch,
+                                            },
+                                        });
+                                        VOICE_VIRTUAL_HOLD_ACTIVE.store(true, Ordering::Relaxed);
+                                        service_ok = true;
+                                        gatt_note(format!(
+                                            "chord_press result=ok path=service_hold session={session_id} keys={} epoch={hold_epoch} note=ime_probe_fallback",
+                                            chord_token(&chord)
+                                        ));
+                                    }
+                                    Err(reason) => gatt_note(format!(
+                                        "chord_press result=fallback path=service_hold session={session_id} reason={reason} fallback=send_input"
+                                    )),
+                                }
+                                if !service_ok {
+                                    match send_input.press(&chord) {
+                                        Ok(_) => {
+                                            gatt_note(format!(
+                                                "chord_press result=ok session={session_id} gap_ms={}",
+                                                crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
+                                            ));
+                                            *held_hotkey = Some(chord);
+                                        }
+                                        Err(error) => send_input_error = Some(error),
+                                    }
+                                }
+                            }
+                        }
+                        Err(error) => send_input_error = Some(error),
                     }
-                    // 功能点日志：成功按下（含会话号，与 C 04 行对齐即可归因）。
+                }
+                if let Some(error) = send_input_error {
                     gatt_note(format!(
-                        "chord_press result=ok session={session_id} gap_ms={}",
-                        crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
+                        "chord_press result=err session={session_id} error_domain=send_input error_code=press_failed reason=injection_failed retryable=true"
                     ));
-                    *held_hotkey = Some(chord);
+                    transcript_capture.cancel_audio();
+                    // 注入失败会中止会话：本轮电平同样要落一行，否则"连音频都没进来"
+                    // 与"音频正常但键没注入"在日志里长得一样。
+                    voice_level.log_and_reset(&session_id.to_string(), "aborted_press_failed");
+                    abort_voice_session(
+                        session,
+                        pipeline,
+                        state,
+                        audio,
+                        send_input,
+                        typeless_tap,
+                        held_hotkey,
+                        held_virtual_hid,
+                        active_voice_samples,
+                        Some(session_id),
+                        format!("按住说话快捷键注入失败：{error}"),
+                        "voice_key_press_failed",
+                        usage,
+                    );
+                    return;
                 }
             } else {
                 // 功能点日志：会话开始但未配置按住说话快捷键（无注入环节）。
@@ -4053,6 +4288,11 @@ fn handle_control(
                     "chord_press result=skipped session={session_id} reason=no_hotkey"
                 ));
             }
+            crate::voice_clipboard_paste::begin(
+                matches!(attempt_tool, Some(VoiceInputTool::Other))
+                    && !typeless_tool
+                    && attempt_hotkey.is_some(),
+            );
             if let Err(error) = audio.begin_session(generation) {
                 gatt_note(format!(
                     "audio_begin result=err session={session_id} error_domain=audio error_code=begin_failed reason=wasapi_rejected retryable=true"
@@ -4154,6 +4394,8 @@ fn handle_control(
             }
             if let Err(error) = pipeline.complete_drain(generation) {
                 lock(state).last_error = Some(error.to_string());
+                crate::ime_switch::finish_voice_session_now(*active_ime_epoch);
+                *active_ime_epoch = 0;
                 return;
             }
             let duration_ms = voice_stream_started_at
@@ -4179,6 +4421,10 @@ fn handle_control(
                 apply_input_connection_phase(snapshot.phase);
                 snapshot.voice_state = VoiceSessionState::Idle;
             }
+            // 自动切换输入法：音频尾部排空且会话结束后才进入有界提交窗口并恢复原输入法。
+            crate::ime_switch::finish_voice_session(*active_ime_epoch);
+            *active_ime_epoch = 0;
+            crate::voice_clipboard_paste::finish();
         }
         PipelineOutput::DecoderSynchronized { .. }
         | PipelineOutput::UnknownControl { .. }
@@ -4330,8 +4576,10 @@ fn abort_voice_session(
     usage: &UsageCounters,
 ) {
     note_voice_terminal_failure(terminal_reason, *active_voice_samples);
+    crate::voice_clipboard_paste::cancel();
     release_voice_hold_hotkey(send_input, held_hotkey);
     release_virtual_hid_hold_async(held_virtual_hid, "session_aborted");
+    crate::ime_switch::finish_active_voice_session();
     // Typeless 只要第一次点按成功就已经在录音：中止路径必须补第二次点按。
     // 点按失败只记录，不阻断后续音频 / 管道清理（用户仍能重新按一次右 Alt 收尾）。
     abort_typeless_tap(typeless_tap, send_input, audio);

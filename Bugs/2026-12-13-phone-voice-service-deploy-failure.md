@@ -11,7 +11,7 @@
   安装器 POSTINSTALL 的手机语音服务部署未成功；此后每次按语音键都会被
   明确中止。
 - 正常预期：安装器在本机注册 SayAllService 并启动；应用启动时服务反连
-  `SayAll.PhoneDoubaoRelay.v1.<pid>` 管道（`relay_accept result=ok`），
+  `SayAll.Phone*Relay.v1.<pid>` 旧版中继管道（`relay_accept result=ok`），
   语音键经设备级虚拟键盘触发。
 
 ## 证据

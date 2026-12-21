@@ -1245,10 +1245,6 @@ mod tests {
                 "腾讯电脑管家截图工具",
                 "C:\\Program Files\\Tencent\\PCManager\\qmcapture64.exe",
             ),
-            (
-                "微信输入法",
-                "C:\\Program Files\\Tencent\\WeType\\WeType.exe",
-            ),
         ] {
             assert!(
                 transcript_application_target_is_excluded(name, target),
