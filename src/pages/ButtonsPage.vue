@@ -376,10 +376,12 @@ void profileScope?.load();
  * 与 Mac cardWidth(for:) 同公式；容器不足最小画布 800px 时由 CSS
  * --map-scale 连续缩放兜底（小于最小窗口的恢复态窗口）。
  * 2026-12-09：相邻按键卡片纵向间距统一 +4px，画布高度按最长一列
- * （右列 6 个间隔）加高 24px。 */
+ * （右列 6 个间隔）加高 24px。
+ * 2026-12-21：额外间距 5→2px（画布高度 570 + 6×2 = 582px），压缩右列 7 卡总高，
+ * 让选中键位方案显示提示行时 TV 键卡也能在 800px 高窗口内完整可见。 */
 const CANVAS_MIN_WIDTH = 800;
 const CANVAS_BASE_HEIGHT = 570;
-const CARD_GAP_EXTRA = 5;
+const CARD_GAP_EXTRA = 2;
 const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
 // 遥控器实物图尺寸（2026-10-07 放大到可见约 115×480）：PNG 为 404×820，含透明边
 // ——可见遥控器只占图内 187×768（46.3%×93.7%），所以容器比可见尺寸大：
@@ -479,8 +481,8 @@ function photoAnchorPoint(placement: Placement): { x: number; y: number } {
   };
 }
 
-/** 卡片高度 78→82 后中心下移 2px，保持第一排卡片上沿不跳；不额外拉开中心距。 */
-const CARD_CENTER_OFFSET = 2;
+/** 卡片高度 78→80 后中心下移 1px，保持第一排卡片上沿不跳；不额外拉开中心距。 */
+const CARD_CENTER_OFFSET = 1;
 
 function placementCenterY(placement: Placement): number {
   return (

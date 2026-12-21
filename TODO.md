@@ -1,5 +1,12 @@
 # TODO
 
+## 键位方案作用域下 TV 键卡显示不全的根因修复（2026-12-21）
+
+- [x] 根因：右列 7 张卡中心纵坐标固定为 `targetY×570 + gapIndex×5 + 2 ≈ 567.8px`，降低卡片高度只让卡片底边按半高上移（几次 -1px 仅累计 1.5px）；而选中键位方案后提示行占用约 20px，且之前按钮页浏览器预览未含 32px 标题栏，未暴露真实裁切。800 高窗口实测 TV 底 802.75px > 内容区底 792px（裁切约 10.75px）。
+- [x] 修复：`CARD_GAP_EXTRA` 5→2px（画布高度 570+6×2=582px；`.mapping-canvas` margin-bottom 补偿 -600→-582px 两处同步），`CARD_CENTER_OFFSET` 2→1px（卡片 80px 保持首排上沿不跳）。
+- [x] 自动化 `passed`：新增样式/常量回归断言；全量 `pnpm test` 913 passed / 9 skipped；`pnpm build` 通过。浏览器预览（含 32px 标题栏，1066×800，选中 Chrome 显示提示）：TV 底 783.74px、距内容区底 792px 余 8.26px；scrollHeight=607=clientHeight（无需滚动）；最小高度 772 时提示态需滚动约 26px。
+- [ ] `deferred`：本地安装包与真机目视复核（800 高窗口）。
+
 ## 按键页外层按键卡 80px、动作格间距 2px（2026-12-21）
 
 - [x] 两处 `.mapping-card` 高度 81→80px（`ButtonsPage.vue` 的 `CARD_HEIGHT` 同步 80px，卡片中心保持对齐连线）；两处 `.mapping-cells` 的 `gap` 3→2px（下外边距保持 3px），动作格高度随卡片 44.5→43.5px。

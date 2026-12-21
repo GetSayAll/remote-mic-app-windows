@@ -66,6 +66,16 @@ describe("按键页结构与样式同步", () => {
     expect(styles).toContain(".scope-chips.is-dragging .scope-chip");
   });
 
+  it("画布纵向压缩后键位方案提示显示时 TV 卡在 800 高窗口内完整可见", () => {
+    expect(pageSource).toContain("const CARD_GAP_EXTRA = 2;");
+    expect(pageSource).toContain("const CARD_CENTER_OFFSET = 1;");
+    const canvasRules = styles.match(/(?:^|\n)\.mapping-canvas\s*\{[^}]*\}/g) ?? [];
+    expect(canvasRules.length).toBeGreaterThan(0);
+    for (const rule of canvasRules) {
+      expect(rule).toContain("calc(-582px * (1 - var(--map-scale)) + 5px)");
+    }
+  });
+
   it("键位方案提示文字与上方胶囊行多留 2px 间距", () => {
     const rule = styles.match(/(?:^|\n)\.profile-scope-hint\s*\{[^}]*\}/)?.[0] ?? "";
     expect(rule).toContain("margin: 2px 0 0");
