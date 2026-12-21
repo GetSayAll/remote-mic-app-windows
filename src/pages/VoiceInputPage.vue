@@ -294,6 +294,10 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   }
   savingVoiceInputTool.value = false;
   if (previous !== tool) {
+    cancelQuitTool();
+    quitNotice.value = "";
+    quitNoticeTool.value = null;
+    quitNoticeError.value = false;
     vokieCheckMessage.value = "";
     vokieCheckError.value = false;
     vokieDetectionError.value = false;
@@ -1059,6 +1063,7 @@ async function refreshVoiceHotkey() {
 }
 
 async function initializeShortcutSettings(): Promise<void> {
+  let customShortcutsLoadFailed = false;
   const [chord, storedTool, savedCustomShortcuts] = await Promise.all([
     getVoiceHoldHotkey().catch((error) => {
       voiceHotkeyMessage.value = actionErrorText("get_voice_hold_hotkey", error);
@@ -1066,6 +1071,7 @@ async function initializeShortcutSettings(): Promise<void> {
     }),
     getVoiceInputTool().catch(() => null),
     getVoiceCustomShortcuts().catch((error) => {
+      customShortcutsLoadFailed = true;
       voiceHotkeyMessage.value = actionErrorText("get_voice_custom_shortcuts", error);
       return [] as KeyChord[];
     }),
@@ -1076,7 +1082,8 @@ async function initializeShortcutSettings(): Promise<void> {
         (item) => validShortcutChord(item) && !isPresetShortcut(item.keys),
       )
     : [];
-  await ensureLegacyCustomShortcutSaved(chord);
+  // 读取失败时列表是未知状态，不能把当前键写回去覆盖已有自定义列表。
+  if (!customShortcutsLoadFailed) await ensureLegacyCustomShortcutSaved(chord);
   if (storedTool) {
     voiceInputTool.value = storedTool;
     return;
@@ -1346,10 +1353,6 @@ function appToolRunning(tool: VoiceInputTool): boolean | null {
   if (tool === "typeless") return typelessRunning.value;
   return null;
 }
-
-
-
-
 
 function openToolWebsite(tool: VoiceInputTool): void {
   if (tool === "vokie") void openVokiePage();
@@ -1948,140 +1951,140 @@ onUnmounted(() => {
               </p>
             </div>
             <div
-            v-if="voiceInputTool === 'other'"
-            class="voice-ime-auto-card"
-            :class="{ attention: autoSwitchNeedsAttention, locked: voiceSessionLocked }"
-          >
-            <div class="voice-ime-auto-head">
-              <strong>{{ t("自动切换输入法") }}</strong>
-              <label class="toggle-switch-slot voice-ime-toggle">
-                <input
-                  type="checkbox"
-                  class="toggle-input"
-                  :checked="autoSwitchEnabled"
-                  :disabled="voiceSessionLocked || autoSwitchBusy"
-                  :aria-label="t('自动切换输入法')"
-                  :aria-description="
-                    autoSwitchEnabled
-                      ? autoSwitchStatusText || t('开始语音输入时自动切换')
-                      : t('关闭时不影响当前输入法')
-                  "
-                  @change="onAutoSwitchToggle"
-                />
-              </label>
-            </div>
-            <div class="voice-ime-auto-row voice-ime-current-row">
-              <span class="voice-ime-label">{{ t("当前输入法") }}</span>
-              <span class="voice-ime-current-name">
-                <i class="voice-ime-current-dot" aria-hidden="true"></i>
-                <span>{{ currentInputMethodName }}</span>
-              </span>
-            </div>
-            <div class="voice-ime-auto-row voice-ime-target-row">
-              <span class="voice-ime-label">{{ t("目标输入法") }}</span>
-              <div v-if="autoSwitchEnabled" ref="imeTargetControl" class="voice-ime-target-control">
-                <button
-                  class="voice-ime-target-button"
-                  :class="{
-                    unavailable: Boolean(autoSwitchTargetId) && autoSwitchTargetMissing,
-                  }"
-                  type="button"
-                  :disabled="voiceSessionLocked || autoSwitchBusy"
-                  :aria-expanded="imeListExpanded"
-                  :aria-label="t('目标输入法')"
-                  @click="toggleImeList"
-                >
-                  <span class="voice-ime-target-name">{{ autoSwitchTargetButtonLabel }}</span>
-                  <span class="voice-ime-chevron" :class="{ open: imeListExpanded }" aria-hidden="true">
-                    <svg viewBox="0 0 12 12" fill="none">
-                      <path
-                        d="M2.5 4.5L6 8l3.5-3.5"
-                        stroke="currentColor"
-                        stroke-width="1.6"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  </span>
-                </button>
-                <div v-if="imeListExpanded" class="voice-ime-list" role="listbox">
-                  <p v-if="autoSwitchInputMethods.length === 0" class="voice-ime-empty">
-                    {{ t("没有可用的系统输入法") }}
-                  </p>
-                  <button
-                    v-for="method in autoSwitchInputMethods"
-                    :key="method.id"
-                    class="voice-ime-option"
-                    :class="{ selected: method.id === autoSwitchTargetId }"
-                    type="button"
-                    role="option"
+              v-if="voiceInputTool === 'other'"
+              class="voice-ime-auto-card"
+              :class="{ attention: autoSwitchNeedsAttention, locked: voiceSessionLocked }"
+            >
+              <div class="voice-ime-auto-head">
+                <strong>{{ t("自动切换输入法") }}</strong>
+                <label class="toggle-switch-slot voice-ime-toggle">
+                  <input
+                    type="checkbox"
+                    class="toggle-input"
+                    :checked="autoSwitchEnabled"
                     :disabled="voiceSessionLocked || autoSwitchBusy"
-                    :aria-selected="method.id === autoSwitchTargetId"
-                    @click="selectAutoSwitchTarget(method)"
+                    :aria-label="t('自动切换输入法')"
+                    :aria-description="
+                      autoSwitchEnabled
+                        ? autoSwitchStatusText || t('开始语音输入时自动切换')
+                        : t('关闭时不影响当前输入法')
+                    "
+                    @change="onAutoSwitchToggle"
+                  />
+                </label>
+              </div>
+              <div class="voice-ime-auto-row voice-ime-current-row">
+                <span class="voice-ime-label">{{ t("当前输入法") }}</span>
+                <span class="voice-ime-current-name">
+                  <i class="voice-ime-current-dot" aria-hidden="true"></i>
+                  <span>{{ currentInputMethodName }}</span>
+                </span>
+              </div>
+              <div class="voice-ime-auto-row voice-ime-target-row">
+                <span class="voice-ime-label">{{ t("目标输入法") }}</span>
+                <div v-if="autoSwitchEnabled" ref="imeTargetControl" class="voice-ime-target-control">
+                  <button
+                    class="voice-ime-target-button"
+                    :class="{
+                      unavailable: Boolean(autoSwitchTargetId) && autoSwitchTargetMissing,
+                    }"
+                    type="button"
+                    :disabled="voiceSessionLocked || autoSwitchBusy"
+                    :aria-expanded="imeListExpanded"
+                    :aria-label="t('目标输入法')"
+                    @click="toggleImeList"
                   >
-                    <strong>{{ method.name }}</strong>
-                    <span
-                      v-if="method.id === autoSwitchTargetId"
-                      class="voice-ime-check"
-                      aria-hidden="true"
-                    >
-                      <svg viewBox="0 0 16 16" fill="none">
+                    <span class="voice-ime-target-name">{{ autoSwitchTargetButtonLabel }}</span>
+                    <span class="voice-ime-chevron" :class="{ open: imeListExpanded }" aria-hidden="true">
+                      <svg viewBox="0 0 12 12" fill="none">
                         <path
-                          d="M3 8.5l3.2 3.2L13 4.8"
+                          d="M2.5 4.5L6 8l3.5-3.5"
                           stroke="currentColor"
-                          stroke-width="2"
+                          stroke-width="1.6"
                           stroke-linecap="round"
                           stroke-linejoin="round"
                         />
                       </svg>
                     </span>
                   </button>
+                  <div v-if="imeListExpanded" class="voice-ime-list" role="listbox">
+                    <p v-if="autoSwitchInputMethods.length === 0" class="voice-ime-empty">
+                      {{ t("没有可用的系统输入法") }}
+                    </p>
+                    <button
+                      v-for="method in autoSwitchInputMethods"
+                      :key="method.id"
+                      class="voice-ime-option"
+                      :class="{ selected: method.id === autoSwitchTargetId }"
+                      type="button"
+                      role="option"
+                      :disabled="voiceSessionLocked || autoSwitchBusy"
+                      :aria-selected="method.id === autoSwitchTargetId"
+                      @click="selectAutoSwitchTarget(method)"
+                    >
+                      <strong>{{ method.name }}</strong>
+                      <span
+                        v-if="method.id === autoSwitchTargetId"
+                        class="voice-ime-check"
+                        aria-hidden="true"
+                      >
+                        <svg viewBox="0 0 16 16" fill="none">
+                          <path
+                            d="M3 8.5l3.2 3.2L13 4.8"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                <div v-else class="voice-ime-target-locked" aria-disabled="true">
+                  <span>{{ t("开启后可选择") }}</span>
+                  <span class="voice-ime-lock" aria-hidden="true">
+                    <svg viewBox="0 0 16 16" fill="none">
+                      <rect
+                        x="3.2"
+                        y="7"
+                        width="9.6"
+                        height="6.5"
+                        rx="1.6"
+                        stroke="currentColor"
+                        stroke-width="1.4"
+                      />
+                      <path
+                        d="M5.4 7V5.2a2.6 2.6 0 015.2 0V7"
+                        stroke="currentColor"
+                        stroke-width="1.4"
+                        stroke-linecap="round"
+                      />
+                    </svg>
+                  </span>
                 </div>
               </div>
-              <div v-else class="voice-ime-target-locked" aria-disabled="true">
-                <span>{{ t("开启后可选择") }}</span>
-                <span class="voice-ime-lock" aria-hidden="true">
-                  <svg viewBox="0 0 16 16" fill="none">
-                    <rect
-                      x="3.2"
-                      y="7"
-                      width="9.6"
-                      height="6.5"
-                      rx="1.6"
-                      stroke="currentColor"
-                      stroke-width="1.4"
-                    />
-                    <path
-                      d="M5.4 7V5.2a2.6 2.6 0 015.2 0V7"
-                      stroke="currentColor"
-                      stroke-width="1.4"
-                      stroke-linecap="round"
-                    />
-                  </svg>
-                </span>
-              </div>
+              <p class="voice-ime-auto-hint">
+                {{ t("切换到正确的输入法能加快语音响应。") }}
+              </p>
+              <label v-if="autoSwitchEnabled" class="voice-ime-auto-restore">
+                <input
+                  type="checkbox"
+                  :checked="autoSwitchRestore"
+                  :disabled="voiceSessionLocked || autoSwitchBusy"
+                  @change="onAutoSwitchRestoreChange"
+                />
+                <span>{{ t("语音输入结束后恢复原输入法") }}</span>
+              </label>
+              <p v-if="autoSwitchEnabled && autoSwitchNeedsAttention" class="voice-ime-attention">
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.5" />
+                  <path d="M8 4.8v3.6M8 10.9v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                </svg>
+                <span>{{ autoSwitchStatusText }}</span>
+              </p>
+              <p v-if="autoSwitchMessage" class="error-text">{{ autoSwitchMessage }}</p>
             </div>
-            <p class="voice-ime-auto-hint">
-              {{ t("切换到正确的输入法能加快语音响应。") }}
-            </p>
-            <label v-if="autoSwitchEnabled" class="voice-ime-auto-restore">
-              <input
-                type="checkbox"
-                :checked="autoSwitchRestore"
-                :disabled="voiceSessionLocked || autoSwitchBusy"
-                @change="onAutoSwitchRestoreChange"
-              />
-              <span>{{ t("语音输入结束后恢复原输入法") }}</span>
-            </label>
-            <p v-if="autoSwitchEnabled && autoSwitchNeedsAttention" class="voice-ime-attention">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.5" />
-                <path d="M8 4.8v3.6M8 10.9v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-              </svg>
-              <span>{{ autoSwitchStatusText }}</span>
-            </p>
-            <p v-if="autoSwitchMessage" class="error-text">{{ autoSwitchMessage }}</p>
-          </div>
           </div>
         </div>
       </section>
@@ -2095,34 +2098,34 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="step-body">
-            <div class="voice-instruction-section">
-              <p class="voice-checklist-title">
-                <span class="dot"></span>{{ t("一次性设置") }}
-              </p>
-              <ol class="voice-numbered-steps">
-                <li v-for="(step, index) in setupSteps" :key="index">
-                  <span class="num">{{ index + 1 }}.</span>
-                  <span class="voice-step-text">
-                    <template v-for="(segment, si) in stepSegments(step)" :key="si">
-                      <strong v-if="segment.bold">{{ segment.text }}</strong>
-                      <template v-else>{{ segment.text }}</template>
-                    </template>
-                  </span>
-                </li>
-              </ol>
-            </div>
-            <div class="voice-instruction-divider"></div>
-            <div class="voice-instruction-section">
-              <p class="voice-checklist-title">
-                <span class="dot"></span>{{ t("每次使用") }}
-              </p>
-              <ol class="voice-numbered-steps">
-                <li v-for="(step, index) in useSteps" :key="index">
-                  <span class="num">{{ index + 1 }}.</span>
-                  <span class="voice-step-text">{{ step }}</span>
-                </li>
-              </ol>
-            </div>
+          <div class="voice-instruction-section">
+            <p class="voice-checklist-title">
+              <span class="dot"></span>{{ t("一次性设置") }}
+            </p>
+            <ol class="voice-numbered-steps">
+              <li v-for="(step, index) in setupSteps" :key="index">
+                <span class="num">{{ index + 1 }}.</span>
+                <span class="voice-step-text">
+                  <template v-for="(segment, si) in stepSegments(step)" :key="si">
+                    <strong v-if="segment.bold">{{ segment.text }}</strong>
+                    <template v-else>{{ segment.text }}</template>
+                  </template>
+                </span>
+              </li>
+            </ol>
+          </div>
+          <div class="voice-instruction-divider"></div>
+          <div class="voice-instruction-section">
+            <p class="voice-checklist-title">
+              <span class="dot"></span>{{ t("每次使用") }}
+            </p>
+            <ol class="voice-numbered-steps">
+              <li v-for="(step, index) in useSteps" :key="index">
+                <span class="num">{{ index + 1 }}.</span>
+                <span class="voice-step-text">{{ step }}</span>
+              </li>
+            </ol>
+          </div>
         </div>
       </section>
     </article>
@@ -2452,123 +2455,6 @@ onUnmounted(() => {
   height: 15px;
 }
 
-.voice-switch-hint {
-  margin-top: 14px;
-  padding: 11px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--accent) 6%, var(--card));
-}
-.voice-switch-hint-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.voice-switch-hint-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-}
-.voice-switch-hint-icon svg {
-  width: 15px;
-  height: 15px;
-}
-.voice-switch-hint-copy {
-  display: flex;
-  flex: 1;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
-  min-width: 0;
-}
-.voice-switch-hint-copy strong {
-  color: var(--text-primary);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.voice-switch-hint-copy span {
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.45;
-}
-.voice-switch-hint-actions {
-  display: flex;
-  align-items: center;
-  flex: none;
-  gap: 6px;
-}
-.voice-switch-hint-button {
-  min-height: 26px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--accent-text);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.voice-switch-hint-button:not(.tinted) {
-  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
-}
-.voice-switch-hint-button.tinted {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.voice-switch-hint-close {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-.voice-switch-hint-close:hover {
-  color: var(--text-primary);
-}
-.voice-switch-hint-close svg {
-  width: 12px;
-  height: 12px;
-}
-.voice-switch-hint-steps {
-  display: grid;
-  gap: 5px;
-  margin: 9px 0 0;
-  padding: 9px 0 0 36px;
-  border-top: 1px solid var(--border);
-  list-style: none;
-}
-.voice-switch-hint-steps li {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.45;
-}
-.voice-switch-step-num {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin-top: 1px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 700;
-}
-
 .voice-guide-panel {
   margin-top: 14px;
   padding: 0;
@@ -2578,41 +2464,6 @@ onUnmounted(() => {
   box-shadow: 0 1px 3px var(--shadow-card);
   overflow: hidden;
 }
-.voice-guide-panel .setup-columns {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
-  margin-top: 0;
-}
-.voice-guide-panel .setup-col {
-  min-width: 0;
-  padding: 22px 22px 24px;
-}
-.voice-guide-panel .setup-col + .setup-col {
-  padding-left: 22px;
-  border-left: 1px solid var(--border);
-}
-.voice-guide-panel .col-head {
-  gap: 9px;
-  margin-bottom: 14px;
-}
-.voice-guide-panel .step-index {
-  width: 25px;
-  height: 25px;
-  font-size: 12px;
-}
-.voice-guide-panel .col-head strong {
-  color: var(--text-primary);
-  font-size: 15px;
-  font-weight: 600;
-}
-.voice-guide-panel .col-subtitle {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  line-height: 1.4;
-}
-
 .tool-list {
   display: grid;
   gap: 9px;
@@ -2633,9 +2484,6 @@ onUnmounted(() => {
   text-align: left;
   cursor: pointer;
   transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
-}
-.tool-card.has-website {
-  padding-bottom: 24px;
 }
 .tool-card:hover {
   border-color: var(--accent-border);
@@ -2673,13 +2521,6 @@ onUnmounted(() => {
   font-size: 13.5px;
   font-weight: 600;
   line-height: 1.35;
-}
-.tool-card small {
-  display: block;
-  margin-top: 2px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
 }
 .tool-status-badge {
   display: inline-flex;
@@ -2722,52 +2563,6 @@ onUnmounted(() => {
 }
 .tool-website-link:hover {
   text-decoration: underline;
-}
-
-.voice-capability-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  margin-top: 12px;
-  padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-}
-.voice-capability-card.ok {
-  border-color: color-mix(in srgb, var(--success-text) 25%, transparent);
-  background: var(--success-surface);
-  color: var(--success-text);
-}
-.voice-capability-card.warn {
-  border-color: color-mix(in srgb, var(--warning-text) 25%, transparent);
-  background: var(--warning-surface);
-  color: var(--warning-text);
-}
-.voice-capability-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin-top: 1px;
-  border-radius: 50%;
-  background: color-mix(in srgb, currentColor 12%, transparent);
-}
-.voice-capability-icon svg {
-  width: 11px;
-  height: 11px;
-}
-.voice-capability-copy strong {
-  display: block;
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.voice-capability-copy p {
-  margin: 3px 0 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.45;
 }
 
 .voice-ime-auto-card {
@@ -3008,36 +2803,6 @@ onUnmounted(() => {
   margin: 0;
   font-size: 12px;
 }
-.voice-ime-shortcut-hint {
-  margin: 1px 0 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-.voice-ime-shortcut-hint strong {
-  color: inherit;
-  font-weight: 600;
-}
-
-.voice-other-tips {
-  display: grid;
-  gap: 6px;
-  margin: 10px 0 0;
-  padding: 9px 10px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-subtle);
-  list-style: none;
-}
-.voice-other-tips li {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.45;
-}
 .voice-other-tips strong {
   color: var(--text-primary);
   font-weight: 600;
@@ -3152,23 +2917,6 @@ onUnmounted(() => {
   background: var(--border);
 }
 
-@media (max-width: 1020px) {
-  .voice-guide-panel .setup-columns {
-    grid-template-columns: 1fr;
-  }
-  .voice-guide-panel .setup-col + .setup-col {
-    padding-left: 22px;
-    border-left: 0;
-    border-top: 1px solid var(--border);
-  }
-  .voice-switch-hint-head {
-    flex-wrap: wrap;
-  }
-  .voice-switch-hint-actions {
-    margin-left: 36px;
-  }
-}
-
 /* 四步纵向设置布局 */
 .voice-guide-panel {
   margin-top: 16px;
@@ -3241,14 +2989,7 @@ onUnmounted(() => {
   min-height: 58px;
   padding: 10px 11px;
 }
-.voice-step-tools .tool-card .tool-status-badge {
-  margin-left: auto;
-}
-
 /* 第 2 步：提示逐行展示 */
-.voice-step-tips .voice-switch-hint {
-  margin: 0 0 10px;
-}
 .voice-step-tips .info-callout {
   margin: 0 0 10px;
 }
@@ -3549,52 +3290,23 @@ onUnmounted(() => {
   }
 }
 
-/* 2026-12-21 用户反馈：压缩间距，默认四步尽量一屏显示 */
+/* 一屏布局共享约束（间距与字号以下方当前规则为准） */
 .voice-input-page { padding-bottom: 2px; }
-.voice-test-card { margin-top: 0; padding: 8px 12px; align-items: center; border-radius: 12px; }
-.voice-test-icon { width: 30px; height: 30px; border-radius: 9px; }
-.voice-test-body h2 { display: none; }
-.voice-test-input { height: 34px; padding: 0 10px; }
-.voice-guide-panel { margin-top: 10px; padding: 0 16px; border-radius: 14px; }
-.setup-step { grid-template-columns: 185px minmax(0, 1fr); gap: 14px; padding: 9px 0; }
-.step-head { gap: 8px; }
-.voice-guide-panel .step-index { width: 22px; height: 22px; font-size: 11.5px; }
-.step-head-copy strong { font-size: 14px; line-height: 1.3; }
-.step-head-copy .col-subtitle { margin-top: 1px; font-size: 11.5px; line-height: 1.35; }
-.voice-step-tools .tool-list { gap: 8px; }
 .voice-step-tools .tool-card-shell { display: block; }
-.voice-step-tools .tool-card { min-height: 38px; padding: 7px 10px; border-radius: 10px; }
 .voice-step-tools .tool-card-copy { display: flex; align-items: center; }
-.voice-step-tools .tool-card strong { font-size: 13px; line-height: 1.25; }
-.voice-step-tools .tool-card .radio { margin-top: 0; width: 14px; height: 14px; }
-.voice-step-tips .voice-tool-status-card { margin-bottom: 8px; gap: 4px; padding: 8px 10px; border-radius: 10px; }
+.voice-step-tools .tool-card .radio { margin-top: 0; }
 .voice-tool-status-actions { display: flex; align-items: center; gap: 8px; }
 .voice-tool-status-card .tool-website-link { position: static; right: auto; bottom: auto; padding: 2px 4px; }
-.voice-step-tips .info-callout { margin: 0 0 8px; padding: 7px 10px; font-size: 12px; }
 .voice-step-tips .info-callout .button-row { margin-top: 5px; }
-.voice-tips-panel { gap: 4px; padding: 8px 10px; border-radius: 10px; }
-.voice-tip-row { gap: 6px; font-size: 12px; line-height: 1.5; }
-.voice-tip-dot { width: 16px; height: 16px; font-size: 9.5px; }
-.voice-tip-row > strong { width: 60px; }
-.voice-step3-grid { gap: 10px; }
-.voice-shortcut-panel { padding: 9px 10px; border-radius: 10px; }
-.voice-shortcut-panel-title { font-size: 12px; }
-.voice-shortcut-chips { gap: 6px; margin-top: 8px; }
-.voice-shortcut-chip { height: 29px; }
-.voice-shortcut-chip .voice-shortcut-select { min-height: 27px; padding: 0 11px; font-size: 12px; }
-.voice-shortcut-delete { width: 22px; font-size: 14px; }
-.chip.voice-shortcut-add { height: 29px; padding: 0 11px; font-size: 12px; }
-.voice-step3-grid .voice-ime-auto-card { padding: 9px 10px; gap: 5px; border-radius: 10px; }
-.voice-step3-grid .voice-ime-auto-head strong { font-size: 12.5px; }
-.voice-step3-grid .voice-ime-auto-row { min-height: 26px; margin-top: 0; font-size: 12px; }
-.voice-step3-grid .voice-ime-target-button { height: 28px; font-size: 12px; }
-.voice-step3-grid .voice-ime-auto-restore { font-size: 12px; }
-.voice-hotkey-message { margin: 6px 0 0; }
-.voice-step-tool-setup .step-body { gap: 12px; }
-.voice-step-tool-setup .voice-instruction-section { gap: 4px; }
-.voice-step-tool-setup .voice-instruction-section .voice-checklist-title { margin: 0; font-size: 12px; }
-.voice-step-tool-setup .voice-numbered-steps { gap: 2px; }
-.voice-step-tool-setup .voice-numbered-steps li { gap: 4px; font-size: 12px; line-height: 1.45; }
+.voice-step-tips .voice-tool-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.voice-step-tips .voice-tool-conflict .button-row { margin-top: 0; }
+.voice-step-tool-setup .voice-instruction-section .voice-checklist-title { margin: 0; }
 
 /* 2026-12-21 第二轮反馈：恢复测试框标题与适度间距，弹窗不被裁切 */
 .voice-test-card { margin-top: 0; padding: 12px 14px; align-items: flex-start; border-radius: 14px; }

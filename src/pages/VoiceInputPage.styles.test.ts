@@ -28,6 +28,13 @@ describe("语音输入页样式的图标与文字对齐", () => {
     expect(pageSource).toMatch(/@media \(max-height: 790px\)[\s\S]*?\.setup-step \{ padding: 10px 0; \}/);
   });
 
+  it("Typeless 冲突提示与操作按钮并排，避免窄短屏一屏溢出", () => {
+    expect(pageSource).toMatch(
+      /\.voice-step-tips \.voice-tool-conflict \{\s*display: flex;\s*flex-wrap: wrap;/,
+    );
+    expect(pageSource).toContain(".voice-step-tips .voice-tool-conflict .button-row { margin-top: 0; }");
+  });
+
   it("Vokie / Typeless 使用常用快捷键单列布局，不再显示固定快捷键面板", () => {
     expect(pageSource).toContain("voice-step3-single");
     expect(pageSource).toMatch(/\.voice-step3-grid\.voice-step3-single \{\s*grid-template-columns: minmax\(0, 1fr\);/);

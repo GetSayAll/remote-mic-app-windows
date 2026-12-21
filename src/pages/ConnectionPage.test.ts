@@ -1095,6 +1095,19 @@ describe("VB-CABLE first-launch guidance", () => {
     restarted.unmount();
   });
 
+  it("自定义快捷键读取失败时保留迁移前的本地显示且不覆盖已有列表", async () => {
+    const legacyKeys = ["right_alt", "left_windows", "e"];
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: legacyKeys });
+    mocks.getVoiceCustomShortcuts.mockRejectedValue(new Error("读取失败"));
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    expect(selectedShortcutLabel(wrapper)).toBe("右 Alt + 左 Win + E");
+    expect(wrapper.find(".voice-shortcut-chip.custom").exists()).toBe(true);
+    expect(mocks.setVoiceCustomShortcuts).not.toHaveBeenCalled();
+    expect(wrapper.find(".voice-hotkey-message").text()).toContain("操作没有完成");
+    wrapper.unmount();
+  });
+
   it("老用户旧版宽松快捷键仍作为当前选中项显示", async () => {
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["l"] });
     mocks.getVoiceCustomShortcuts.mockResolvedValue([]);
@@ -1615,6 +1628,27 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.quitTypeless).not.toHaveBeenCalled();
     expect(card.text()).toContain("退出 Typeless 会立即结束它");
     typeless.unmount();
+  });
+
+  it("切换工具会取消未确认的退出确认并清除旧提示", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    await wrapper.findAll(".tool-card")[1].trigger("click");
+    await flushPromises();
+    let tips = stepSection(wrapper, "tips");
+    await tips
+      .findAll("button")
+      .find((button) => button.text() === "退出 Vokie")!
+      .trigger("click");
+    expect(tips.text()).toContain("退出 Vokie 会立即结束它");
+    await wrapper.findAll(".tool-card")[2].trigger("click");
+    await flushPromises();
+    await wrapper.findAll(".tool-card")[1].trigger("click");
+    await flushPromises();
+    tips = stepSection(wrapper, "tips");
+    expect(tips.text()).not.toContain("退出 Vokie 会立即结束它");
+    expect(tips.find(".voice-tool-open-button").text()).toBe("退出 Vokie");
+    wrapper.unmount();
   });
 
   it("点「打开 Vokie」后自动复查：Vokie 起来后状态自动更新", async () => {

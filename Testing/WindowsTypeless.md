@@ -56,9 +56,9 @@ voiceStop
 | # | 场景 | 步骤 | 通过判据（可观察） |
 | --- | --- | --- | --- |
 | T1 | 选择与落键 | 选择 Typeless | 工具选择落盘；第 ② 步显示两次 Right Alt 点按；第 ③ 步清单为 Typeless 三条；日志 `ime_tool_select ... tool=typeless` |
-| T2 | 首按启动 | 目标输入框聚焦，按一下遥控器语音键 | 约 150–300 ms 内开始录音；日志顺序 `typeless_tap action=session_start` → `action=start_tap keys=right_alt result=passed` |
+| T2 | 首按启动 | 目标输入框聚焦，按一下遥控器语音键 | 约 150–300 ms 内开始录音；日志顺序 `typeless_tap action=session_start` → `action=start_tap keys=<当前生效快捷键，默认 right_alt> result=passed` |
 | T3 | 首字不丢 | 按下后立即说第一个字 | 转写包含第一个字；日志有 `action=enqueue_preroll samples>0` |
-| T4 | 松开结束 | 说完再按一下遥控器语音键 | Typeless 停止录音并上屏；日志 `action=remote_release` → `action=drain result=passed` → `action=stop_tap keys=right_alt result=passed` |
+| T4 | 松开结束 | 说完再按一下遥控器语音键 | Typeless 停止录音并上屏；日志 `action=remote_release` → `action=drain result=passed` → `action=stop_tap keys=<当前生效快捷键，默认 right_alt> result=passed` |
 | T5 | 尾字完整 | 说一个以重音结尾的短句 | 最后一个字出现在转写中；`drain` 在 `stop_tap` 之前 |
 | T6 | 快速连按 | 1 秒内连按 3 次（按一下、松开、再按一下…） | 每次会话都成对结束；Typeless 不会持续录音；日志无 `stop_tap result=failed` |
 | T7 | 长会话 | 按住 10 秒以上再松开 | 正常结束，MIC_EXTEND 续期生效，末段音频完整 |
