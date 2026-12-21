@@ -1,5 +1,11 @@
 # TODO
 
+## 微信目标输入法仍异常：SERVICE 虚拟 HID 的 Ctrl+Shift 松键守卫（2026-12-21）
+
+- [x] 日志确认目标输入法=微信 + `LeftAlt+E` 可正常提交并恢复；仅 `Ctrl+Shift+K` 走 `service_hold` 时 Windows 仍切走输入法（`restore outcome=skipped reason=user_changed`）。原因定位到 SERVICE 虚拟 HID 使用 HID `Pause`（0x48）作为中性键未拦住系统的 `Ctrl+Shift` 切换。
+- [x] 修复：`ActionInjection.cs` 的中性键改用普通功能键 `F12`（0x45）；`ime_switch` 新增 `ensure_target_active_after_release`，在 SERVICE/SendInput 守卫和弦释放完成后若发现已被系统切回上一个输入法，先切回目标输入法供文字提交，再按设置恢复原输入法。
+- [ ] `deferred`：重新出包安装后在测试框/外部应用复验目标输入法微信 + `Ctrl+Shift+K` 不切换、文字直接上屏、恢复原输入法及下划线状态；RC001/RC003 真机。
+
 ## 语音输入页第八轮反馈：居中快捷键弹窗、第四步删减与测试框恢复（2026-12-21）
 
 - [x] 常见语音快捷键参考改为 App 居中的模态弹窗（遮罩 + 关闭按钮 + `dialog`/`aria-modal`，支持遮罩/Esc 关闭），不再使用按钮旁浮层；同步样式与测试。

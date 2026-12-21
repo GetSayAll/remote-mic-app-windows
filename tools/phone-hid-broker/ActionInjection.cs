@@ -37,7 +37,7 @@ internal static class ActionInjection
     public const int MaxUsages = 6;
     public const byte MaxHoldMs = 200;
     public const byte MinHoldMs = 10;
-    public const byte ImeSwitchGuardUsage = 0x48; // Pause：无副作用的中性键
+    public const byte ImeSwitchGuardUsage = 0x45; // F12：普通功能键，避免 Pause 被系统特殊处理
     public const int ImeSwitchGuardGapMs = 20;
 
     /// <summary>一条注入请求：HID 修饰位 + 按住时长 + Keyboard/Keypad usage 列表。</summary>

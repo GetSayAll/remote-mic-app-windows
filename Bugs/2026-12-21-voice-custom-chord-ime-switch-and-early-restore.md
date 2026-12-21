@@ -19,7 +19,8 @@
   2. 自动切换恢复使用固定 1500ms 提交窗口，而云识别/流式输入法常在松键后数秒才提交文字，提前恢复会切走目标输入法导致提交失败并回退剪贴板。
 - 修复：
   - `crates/sayall-windows/src/send_input.rs`、`send_input_windows.rs`：按住释放与映射点按路径都识别 Shift+Ctrl/Alt 组合，先释放普通键，保留修饰键插入一次 `VK_NONAME` 中性键点击，再释放修饰键；新增规划函数与单测。
-  - `tools/phone-hid-broker/ActionInjection.cs`：虚拟 HID 按住/点按释放在 Shift+Ctrl/Alt 组合下先释放普通键，保留修饰键点按一次 HID `Pause`（usage `0x48`）中性键再清空报告；补 C# 协议测试。
+  - `tools/phone-hid-broker/ActionInjection.cs`：虚拟 HID 按住/点按释放在 Shift+Ctrl/Alt 组合下先释放普通键，保留修饰键点按一次普通功能键 `F12`（usage `0x45`；`Pause` 0x48 在实机 SERVICE 路径未能打断系统切换）中性键再清空报告；补 C# 协议测试。
+  - `crates/sayall-windows/src/ime_switch.rs`、`ble.rs`：按住和弦（SERVICE 虚拟 HID / SendInput）释放完成后复查当前输入法；若 Windows 仍把它切回上一个输入法，先切回目标输入法保证提交窗口，再按原逻辑恢复。
   - `crates/sayall-windows/src/ime_switch.rs`：恢复原输入法不再依赖固定 1.5 秒窗口；通过 UIA `TextChanged` 事件观察前台焦点控件（只订阅事件、不读取文字内容），最后一次文字变化稳定 900ms 后恢复；无提交活动 12 秒、总等待 30 秒为上限；UIA 观察器不可用时退回 1.5 秒兜底窗口；新会话/设置变更/立即中止会取消旧观察。测试框场景（无线麦自身 WebView2 前台）同样观察焦点输入框，避免测试框内慢速云识别被 1.5 秒兜底提前切走。
 - 验证：
   - 探针实验（本机，passed）：`Ctrl+Shift` 松键触发输入法切换；`VK_NONAME` / `F24` / `Pause` 中性键可阻止切换。
