@@ -3026,6 +3026,7 @@ fn invalidate_connection(
     connection_generation: &mut u64,
     usage: &UsageCounters,
 ) -> Result<(), PlatformError> {
+    crate::voice_clipboard_paste::cancel();
     *connection_generation = connection_generation.wrapping_add(1);
     release_voice_hold_hotkey(send_input, held_hotkey);
     release_virtual_hid_hold_async(held_virtual_hid, "connection_reset");
@@ -4210,6 +4211,11 @@ fn handle_control(
                     "chord_press result=skipped session={session_id} reason=no_hotkey"
                 ));
             }
+            crate::voice_clipboard_paste::begin(
+                matches!(attempt_tool, Some(VoiceInputTool::Other))
+                    && !typeless_tool
+                    && attempt_hotkey.is_some(),
+            );
             if let Err(error) = audio.begin_session(generation) {
                 gatt_note(format!(
                     "audio_begin result=err session={session_id} error_domain=audio error_code=begin_failed reason=wasapi_rejected retryable=true"
@@ -4341,6 +4347,7 @@ fn handle_control(
             // 自动切换输入法：音频尾部排空且会话结束后才进入有界提交窗口并恢复原输入法。
             crate::ime_switch::finish_voice_session(*active_ime_epoch);
             *active_ime_epoch = 0;
+            crate::voice_clipboard_paste::finish();
         }
         PipelineOutput::DecoderSynchronized { .. }
         | PipelineOutput::UnknownControl { .. }
@@ -4492,6 +4499,7 @@ fn abort_voice_session(
     usage: &UsageCounters,
 ) {
     note_voice_terminal_failure(terminal_reason, *active_voice_samples);
+    crate::voice_clipboard_paste::cancel();
     release_voice_hold_hotkey(send_input, held_hotkey);
     release_virtual_hid_hold_async(held_virtual_hid, "session_aborted");
     crate::ime_switch::finish_active_voice_session();

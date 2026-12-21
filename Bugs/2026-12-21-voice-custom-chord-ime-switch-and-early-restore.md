@@ -25,6 +25,7 @@
   - 录入：`start_shortcut_capture` 在设置录入态后请求 key-host 重装门控钩子（`BUMP_GATE`），使录入期间钩子位于输入法快捷键钩子之前；正常放行路径不变，录入结束无需卸载。
   - `crates/sayall-windows/src/ime_switch.rs`：恢复原输入法不再依赖固定 1.5 秒窗口；通过 UIA `TextChanged` 事件观察前台焦点控件（只订阅事件、不读取文字内容），最后一次文字变化稳定 900ms 后恢复；无提交活动 12 秒、总等待 30 秒为上限；UIA 观察器不可用时退回 1.5 秒兜底窗口；新会话/设置变更/立即中止会取消旧观察。测试框场景（无线麦自身 WebView2 前台）同样观察焦点输入框，避免测试框内慢速云识别被 1.5 秒兜底提前切走。
   - `crates/sayall-windows/src/voice_test_clipboard.rs`、`src-tauri/src/lib.rs`、`src/lib/bridge.ts`、`src/pages/VoiceInputPage.vue`：测试框在语音会话开始且测试输入框聚焦时记录剪贴板序列号与输入值；会话结束后 4 秒内若仍聚焦、输入值未被直接上屏改变且剪贴板序列号变化，则读取新复制的 Unicode 文本并填入测试框（去掉首尾换行、内部换行折成空格、长度上限 4096 字符）；日志仅记录 `voice_test_clipboard_fallback outcome=text chars=N`，不记录文字内容。仅作用于无线麦自身测试框，不影响外部应用与剪贴板内容。
+  - `crates/sayall-windows/src/voice_clipboard_paste.rs`、`crates/sayall-windows/src/ble.rs`：外部应用（前景不是无线麦自身、工具为「其他工具」）语音会话开始时记录剪贴板序列号及前台/焦点窗口；会话正常结束后 10 秒内若剪贴板序列号变化、前台与焦点窗口未变且剪贴板出现 Unicode 文本，则经服务虚拟 HID（失败回退 SendInput）补发 Ctrl+V，把输入法复制收尾的识别文本自动粘贴到原焦点窗口。中止/断连/新会话会取消观察；日志仅记录 `voice_clipboard_fallback outcome=pasted target=external delivery=service|send_input|failed`，不记录窗口身份或文字内容。
 - 验证：
   - 本机中等完整性探针（passed）：从目标输入法激活开始，`Ctrl+Shift+K` 无中性键时切换到另一输入法；`Ctrl+Shift+L` 不切换；松开主键前/后插入 F8/F9/F12/F24 中性键后保持目标输入法。
   - 已安装 2.0.0 构建 + 运行中的 SayAllService（passed）：以高完整性窗口为前台，通过组合动作测试发送 `Ctrl+Shift+K`，日志确认 `map_macro_step_detail action=send_shortcut delivery=via_service ... integrity=high`、服务 `inject=ok mods=0x03 count=1 hold_ms=40`，执行前后 TSF 读回的当前输入法均为目标输入法（未再切换）；修复前同一路径会切到另一输入法。

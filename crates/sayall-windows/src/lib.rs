@@ -83,6 +83,8 @@ pub mod relay_common;
 pub mod service_inject;
 /// VB-CABLE 安装检测（服务键；端点是否出现由调用方另行判断）。
 pub mod vb_cable;
+/// 外部应用语音输入后的剪贴板兜底（输入法长尾音复制收尾时自动粘贴）。
+pub mod voice_clipboard_paste;
 /// 回眸原始录音：WAV 写入、终态清理与 manifest。跨平台可单测，写入只在启用时发生。
 pub mod voice_recording;
 /// 语音输入测试框的剪贴板兜底（按住说话尾部静音时输入法改为复制收尾）。
