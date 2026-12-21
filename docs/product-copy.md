@@ -1051,3 +1051,4 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   `src/pages/OnboardingPage.vue`、`src/lib/i18n/en/onboarding.ts`。
 - 2026-12-21（按键页灰色动作格高度再 -1px）：按键卡内灰色动作格（单击/双击/长按）高度由 47.5px 降为 46.5px——`.mapping-cells` 上下外边距 1px/1px → 1px/2px（累计比可用高度小 3px），外层按键卡仍保持 82px，标题/动作文字不改。落点：`src/styles.css`（两处重复规则同步）、`src/pages/ButtonsPage.styles.test.ts`。
 - 2026-12-21（按键页顶部留白 -4px 与键位方案条单行横向滚动）：顶部固定区底部留白 14→10px（顶部高度与画布起始同步上移 4px）；键位方案胶囊行改为单行横向滚动、不显示滚动条，鼠标悬停时普通滚轮转为横向滚动（无溢出时不拦截）。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts`。
+- 2026-12-21（按键页键位方案提示间距 +2px）：`.profile-scope-hint` 上外边距 0→2px，胶囊行底到提示文字顶 2→4px。落点：`src/styles.css`、`src/pages/ButtonsPage.styles.test.ts`。

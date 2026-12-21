@@ -61,6 +61,11 @@ describe("按键页结构与样式同步", () => {
     expect(pageSource).toContain('@wheel="handleScopeChipsWheel"');
   });
 
+  it("键位方案提示文字与上方胶囊行多留 2px 间距", () => {
+    const rule = styles.match(/(?:^|\n)\.profile-scope-hint\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toContain("margin: 2px 0 0");
+  });
+
   it("键位方案胶囊文案有视觉居中样式", () => {
     expect(pageSource).toContain("scope-chip__label");
     expect(styles).toContain(".scope-chip__label");

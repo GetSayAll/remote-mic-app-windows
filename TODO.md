@@ -1,5 +1,11 @@
 # TODO
 
+## 按键页键位方案提示间距 +2px（2026-12-21）
+
+- [x] `.profile-scope-hint` 增加 2px 上外边距（`margin: 2px 0 0`）：键位方案胶囊行与下方「键位方案只覆盖这些按键…」提示文字的间距 2→4px（顶部固定区高度随之 +2px）。
+- [x] 自动化 `passed`：`ButtonsPage.styles.test.ts` 新增断言；全量 `pnpm test` 906 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x，多方案 Chrome 选中态）实测胶囊底到提示顶 2→4px。
+- [ ] `deferred`：本地安装包与真机目视复核。
+
 ## 按键页顶部留白 -4px 与键位方案条单行横向滚动（2026-12-21）
 
 - [x] 顶部固定区底部留白 `.mapping-fixed-top` 14→10px：顶部固定区高度与下方画布起始位置同步上移 4px。

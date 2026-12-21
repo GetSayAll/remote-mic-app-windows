@@ -722,8 +722,9 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
   font-size: 12px;
   white-space: nowrap;
 }
+/* 2026-12-21：提示文字与上方键位方案胶囊行的间距再 +2px（胶囊行下内边距 2px 之外）。 */
 .profile-scope-hint {
-  margin: 0;
+  margin: 2px 0 0;
   padding: 0 0 2px;
   color: var(--muted);
   font-size: 11px;
