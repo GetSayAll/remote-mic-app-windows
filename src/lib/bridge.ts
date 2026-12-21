@@ -1841,24 +1841,6 @@ export async function setVoiceToolHotkey(
 }
 
 /**
- * 测试框剪贴板兜底：部分输入法长按尾部静音后会改为“已复制”而不直接上屏。
- * 语音会话开始前记录序列号，结束后序列号变化才取回新文本。
- */
-export async function getVoiceTestClipboardSequence(): Promise<number> {
-  if (!isTauriRuntime()) {
-    return 0;
-  }
-  return invoke<number>("get_voice_test_clipboard_sequence");
-}
-
-export async function pollVoiceTestClipboardText(baseline: number): Promise<string | null> {
-  if (!isTauriRuntime()) {
-    return null;
-  }
-  return invoke<string | null>("poll_voice_test_clipboard_text", { baseline });
-}
-
-/**
  * 「其他工具」自定义组合键保存：当前生效快捷键与工具记忆由后端一次写入，
  * 校验或落盘失败时两者都保持旧值。
  */

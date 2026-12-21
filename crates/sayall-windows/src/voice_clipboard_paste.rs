@@ -1,11 +1,9 @@
-//! 外部应用语音输入时的剪贴板兜底。
+//! 语音输入后的剪贴板兜底（统一处理外部应用与无线麦测试框）。
 //!
 //! 输入法「按住说话」在说完后停顿约半秒再松手时会提前收音，并把识别结果
 //! 写入剪贴板（「已复制」）而不向目标应用上屏。这里在语音会话开始前记住
-//! 剪贴板序列号、前台/焦点窗口；会话正常结束后若剪贴板被输入法更新、前台
-//! 焦点未变且用户期间没有手动输入，就补发一次 Ctrl+V 把识别结果上屏。
-//!
-//! 只处理外部窗口；前台是无线麦自身测试框时由页面内的测试框兜底处理。
+//! 剪贴板序列号、前台/焦点窗口；会话正常结束后若剪贴板被输入法更新且前台
+//! 焦点未变，就直接补发一次 Ctrl+V 把识别结果上屏（测试框不再等前端轮询）。
 
 #[cfg(windows)]
 mod windows_impl {
@@ -75,7 +73,7 @@ mod windows_impl {
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         let mut slot = lock_state();
         *slot = None;
-        if !enabled || crate::foreground::own_process_is_foreground() {
+        if !enabled {
             return;
         }
         let foreground = unsafe { GetForegroundWindow() };

@@ -68,7 +68,7 @@
    - 预期：点「保存」后该组合进入常用快捷键区（持久化到 `voice-custom-shortcuts.json`，重启后仍在）并可点 × 删除；「按住说话快捷键已设为 …」状态提示显示在常用语音快捷键面板正下方，而不是整步底部。
    - 预期：输入法开启「快捷键全局生效」且同快捷键含 `Ctrl+Shift` / `Alt+Shift`（如 `Ctrl+Shift+K`、`Alt+Shift+K`）时，录入仍能收到包含主键的完整组合；日志 `shortcut_capture action=edge` 包含全部按下/抬起边沿（录入开始会重装门控钩子到较新链位置）。
 8. 测试框长尾静音兜底：聚焦测试框，按住语音键说话后停顿约 1 秒再松开。
-   - 预期：即使输入法提前收音并以「已复制」收尾，识别文本也会自动填入测试框；日志出现 `voice_test_clipboard_fallback outcome=text chars=N`（不记录文字内容）；直接上屏成功时不应重复追加。
+   - 预期：即使输入法提前收音并以「已复制」收尾，识别文本也会自动粘贴上屏（外部应用与测试框一致）；日志出现 `voice_clipboard_fallback outcome=pasted target=external delivery=service|send_input|failed`（不记录文字内容）；直接上屏成功时不应重复粘贴。
 8. 点「常用语音快捷键」面板标题右侧的 `i` 参考提示。
    - 预期：参考浮层完整显示在卡片内（向右展开），左侧/下方文字不被裁切，所有分组和参考说明均可见；点击空白处关闭。
 

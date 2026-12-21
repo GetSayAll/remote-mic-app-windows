@@ -33,7 +33,6 @@ import {
   getVoiceCustomShortcuts,
   getVoiceHoldHotkey,
   getVoiceInputTool,
-  getVoiceTestClipboardSequence,
   getVoiceToolHotkey,
   getVokieInstallation,
   launchTypeless,
@@ -41,7 +40,6 @@ import {
   listVoiceInputMethods,
   openTypelessHomepage,
   openVokieHomepage,
-  pollVoiceTestClipboardText,
   quitTypeless,
   quitVokie,
   reportVoiceInputEvent,
@@ -103,15 +101,6 @@ const imeTargetControl = ref<HTMLElement | null>(null);
 const voiceTestText = ref("");
 const voiceTestInput = ref<HTMLInputElement | null>(null);
 const pageReady = ref(false);
-const VOICE_TEST_CLIPBOARD_POLL_MS = 4000;
-const VOICE_TEST_CLIPBOARD_POLL_INTERVAL_MS = 160;
-interface VoiceTestClipboardSession {
-  generation: number;
-  baseline: Promise<number | null>;
-  valueAtStart: string;
-}
-let voiceTestClipboardGeneration = 0;
-let voiceTestClipboardSession: VoiceTestClipboardSession | null = null;
 
 type AppToolId = "vokie" | "typeless";
 /**
@@ -1538,91 +1527,6 @@ function dismissVoiceAudioDegradedNote(): void {
   voiceAudioDegradedDismissed.value = true;
 }
 
-function cancelVoiceTestClipboardFallback(): void {
-  voiceTestClipboardGeneration += 1;
-  voiceTestClipboardSession = null;
-}
-
-function armVoiceTestClipboardFallback(): void {
-  cancelVoiceTestClipboardFallback();
-  const input = voiceTestInput.value;
-  if (!input || document.activeElement !== input || !document.hasFocus()) {
-    return;
-  }
-  voiceTestClipboardSession = {
-    generation: voiceTestClipboardGeneration,
-    baseline: getVoiceTestClipboardSequence().catch(() => null),
-    valueAtStart: voiceTestText.value,
-  };
-}
-
-async function settleVoiceTestClipboardFallback(): Promise<void> {
-  const session = voiceTestClipboardSession;
-  voiceTestClipboardSession = null;
-  if (!session) {
-    return;
-  }
-  const baseline = await session.baseline;
-  if (baseline === null || voiceTestClipboardGeneration !== session.generation) {
-    return;
-  }
-  const deadline = Date.now() + VOICE_TEST_CLIPBOARD_POLL_MS;
-  while (Date.now() < deadline) {
-    await new Promise((resolve) =>
-      window.setTimeout(resolve, VOICE_TEST_CLIPBOARD_POLL_INTERVAL_MS),
-    );
-    if (unmounted || voiceTestClipboardGeneration !== session.generation) {
-      return;
-    }
-    const input = voiceTestInput.value;
-    if (!input || document.activeElement !== input || !document.hasFocus()) {
-      return;
-    }
-    if (voiceTestText.value !== session.valueAtStart) {
-      return;
-    }
-    const voiceState = props.runtime?.platform.connection.voiceState;
-    if (voiceState === "streaming" || voiceState === "draining") {
-      return;
-    }
-    let text: string | null = null;
-    try {
-      text = await pollVoiceTestClipboardText(baseline);
-    } catch (error) {
-      console.error("[voice-input] voice_test_clipboard", error);
-      return;
-    }
-    if (!text) {
-      continue;
-    }
-    if (unmounted || voiceTestClipboardGeneration !== session.generation) {
-      return;
-    }
-    const target = voiceTestInput.value;
-    if (!target || document.activeElement !== target || !document.hasFocus()) {
-      return;
-    }
-    if (voiceTestText.value !== session.valueAtStart) {
-      return;
-    }
-    voiceTestText.value = `${session.valueAtStart}${text}`;
-    return;
-  }
-}
-
-watch(
-  () => props.runtime?.platform.connection.voiceState,
-  (state, previous) => {
-    const active = state === "streaming" || state === "draining";
-    const wasActive = previous === "streaming" || previous === "draining";
-    if (active && !wasActive) {
-      armVoiceTestClipboardFallback();
-    } else if (!active && wasActive) {
-      void settleVoiceTestClipboardFallback();
-    }
-  },
-);
-
 async function initializeVoicePage(): Promise<void> {
   await Promise.all([
     initializeShortcutSettings(),
@@ -1676,7 +1580,6 @@ onUnmounted(() => {
   cancelVoiceCaptureSettle();
   if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
   voiceCaptureTimeout = null;
-  cancelVoiceTestClipboardFallback();
   voiceTestText.value = "";
   unlistenVoiceCapture?.();
   unlistenVoiceCapture = null;

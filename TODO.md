@@ -3,9 +3,9 @@
 ## 语音输入测试框：目标输入法“已复制”兜底（2026-12-21）
 
 - [x] 根因（本机虚拟 HID + TTS 复现）：在无线麦自身测试框（Tauri 宿主窗口前台、焦点在 WebView2 子进程）中，目标输入法在语音结束后保留约 0.4–0.8 秒以上尾部静音再松开时，会提前收音并把识别结果写入剪贴板而不直接上屏；同一序列在 Chrome、WinForms 原生输入框和 Qoder 中可直接上屏。剪贴板探针确认测试框为空时剪贴板由哨兵变成识别文本；语音结束接近松键时正常上屏。
-- [x] 修复：新增 `voice_test_clipboard` 平台模块与 `get_voice_test_clipboard_sequence` / `poll_voice_test_clipboard_text` IPC；测试框在语音会话开始且自身聚焦时记录剪贴板序列号与输入值，结束后 4 秒内若仍聚焦、输入值未被直接上屏改变且序列号变化，则把新复制的 Unicode 文本填入测试框（去掉首尾换行、限制长度；日志只记字数，不记内容）。
-- [x] 外部应用兜底：新增 `voice_clipboard_paste` 平台模块并在 BLE 语音会话正常结束/中止路径接线；仅「其他工具」外部窗口前台时武装，记住剪贴板序列号与前台/焦点窗口，会话结束 10 秒内若序列号变化、前台与焦点未变且剪贴板含 Unicode 文本，则经服务虚拟 HID（失败回退 SendInput）补发 Ctrl+V；测试框场景仍由页面兜底处理，避免重复。日志 `voice_clipboard_fallback outcome=pasted target=external delivery=...`。
-- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib voice_test_clipboard voice_clipboard` 4 passed；前端 `vitest` 982 passed（含剪贴板兜底与防重复用例）、`vue-tsc --noEmit`、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
+- [x] 统一兜底：新增 `voice_clipboard_paste` 平台模块并在 BLE 语音会话正常结束/中止路径接线；「其他工具」语音会话开始时记住剪贴板序列号与前台/焦点窗口，会话结束 10 秒内若剪贴板序列号变化、前台与焦点窗口未变且剪贴板含 Unicode 文本，则经服务虚拟 HID（失败回退 SendInput）补发 Ctrl+V，外部应用与无线麦测试框统一处理。
+- [x] 延迟收窄：移除测试框前端 1 秒轮询等待的 `voice_test_clipboard` 兜底（删除对应 IPC/前端代码），改由后端在语音结束后立即观察剪贴板，避免等待前端轮询后才上屏。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib voice_clipboard` 2 passed；前端 `vitest` ConnectionPage 100 passed、`vue-tsc --noEmit`、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
 - [ ] `deferred`：安装版测试框/外部应用长尾静音复验、真实 RC001/RC003 真机与真实输入法现场。
 
 
