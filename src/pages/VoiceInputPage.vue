@@ -1367,28 +1367,10 @@ const selectedToolRunning = computed<boolean | null>(() => {
   const tool = selectedAppTool.value;
   return tool ? appToolRunning(tool) : null;
 });
-const selectedToolNotInstalled = computed(
-  () => selectedAppTool.value !== null && selectedToolInstalled.value === false,
-);
 const selectedToolStatusCardVisible = computed(
   () => selectedAppTool.value !== null && selectedToolInstalled.value !== null,
 );
 
-const remoteConnected = computed(() => {
-  const phase = props.runtime?.platform.connection.phase;
-  return phase === "ready" || phase === "streaming" || phase === "draining";
-});
-const remoteConnectionPending = computed(() => {
-  const connection = props.runtime?.platform.connection;
-  if (!connection || connection.remoteAbsent === true) return false;
-  return (
-    connection.phase === "connecting" ||
-    connection.phase === "discovering" ||
-    connection.phase === "awaiting_capabilities" ||
-    connection.phase === "reconnecting"
-  );
-});
-const setupAvailable = computed(() => remoteConnected.value || remoteConnectionPending.value);
 const voiceSessionLocked = computed(() => {
   const state = props.runtime?.platform.connection.voiceState;
   return state === "streaming" || state === "draining";
@@ -1405,10 +1387,7 @@ const headerSubtitle = computed(() => {
   return t("开口即文字：按住说，松开停，让表达快一步");
 });
 
-const step4Subtitle = computed(() => {
-  if (selectedToolNotInstalled.value) return t("先安装语音工具");
-  return t("完成语音工具内设置");
-});
+const step4Subtitle = computed(() => t("完成语音工具内设置"));
 
 const step2Subtitle = computed(() => {
   if (voiceInputTool.value === "vokie") return t("下载安装后打开 Vokie");
@@ -1964,9 +1943,6 @@ onUnmounted(() => {
                   {{ t("自定义") }}
                 </button>
               </div>
-              <p v-if="voiceInputTool === 'typeless'" class="voice-shortcut-note">
-                {{ t("遥控器按住说话时，会自动转换成两次点按。") }}
-              </p>
               <p v-if="voiceHotkeyMessage" class="tiny muted voice-hotkey-message">
                 {{ voiceHotkeyMessage }}
               </p>
@@ -2116,11 +2092,6 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="step-body">
-          <template v-if="!selectedToolNotInstalled">
-            <div v-if="!setupAvailable" class="voice-connection-hint">
-              <strong>{{ t("还没有连接遥控器") }}</strong>
-              <p>{{ t("语音输入需要遥控器的麦克风和按键能力") }}</p>
-            </div>
             <div class="voice-instruction-section">
               <p class="voice-checklist-title">
                 <span class="dot"></span>{{ t("一次性设置") }}
@@ -2149,7 +2120,6 @@ onUnmounted(() => {
                 </li>
               </ol>
             </div>
-          </template>
         </div>
       </section>
     </article>
@@ -3135,25 +3105,6 @@ onUnmounted(() => {
   cursor: default;
   opacity: 0.55;
 }
-.voice-connection-hint {
-  display: grid;
-  gap: 6px;
-  padding: 12px 14px;
-  border: 1px dashed var(--border-strong);
-  border-radius: 12px;
-  background: var(--card);
-}
-.voice-connection-hint strong {
-  color: var(--text-primary);
-  font-size: 13px;
-  font-weight: 600;
-}
-.voice-connection-hint p {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  line-height: 1.45;
-}
 .voice-instruction-section {
   display: grid;
   gap: 8px;
@@ -3459,12 +3410,6 @@ onUnmounted(() => {
   color: var(--accent-text);
   font-weight: 600;
 }
-.voice-shortcut-note {
-  margin: 9px 0 0;
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  line-height: 1.45;
-}
 .voice-step3-grid .voice-ime-auto-card {
   margin-top: 0;
 }
@@ -3629,7 +3574,6 @@ onUnmounted(() => {
 .voice-shortcut-chip .voice-shortcut-select { min-height: 27px; padding: 0 11px; font-size: 12px; }
 .voice-shortcut-delete { width: 22px; font-size: 14px; }
 .chip.voice-shortcut-add { height: 29px; padding: 0 11px; font-size: 12px; }
-.voice-shortcut-note { margin: 6px 0 0; font-size: 11.5px; line-height: 1.4; }
 .voice-step3-grid .voice-ime-auto-card { padding: 9px 10px; gap: 5px; border-radius: 10px; }
 .voice-step3-grid .voice-ime-auto-head strong { font-size: 12.5px; }
 .voice-step3-grid .voice-ime-auto-row { min-height: 26px; margin-top: 0; font-size: 12px; }
@@ -3671,7 +3615,6 @@ onUnmounted(() => {
 .voice-shortcut-chip .voice-shortcut-select { min-height: 30px; padding: 0 12px; font-size: 12.5px; }
 .voice-shortcut-delete { width: 24px; font-size: 14px; }
 .chip.voice-shortcut-add { height: 32px; padding: 0 12px; font-size: 12.5px; }
-.voice-shortcut-note { margin: 8px 0 0; font-size: 12px; line-height: 1.5; }
 .voice-step3-grid .voice-ime-auto-card { padding: 12px 13px; gap: 8px; border-radius: 12px; }
 .voice-step3-grid .voice-ime-auto-head strong { font-size: 13px; }
 .voice-step3-grid .voice-ime-auto-row { min-height: 30px; font-size: 12.5px; }

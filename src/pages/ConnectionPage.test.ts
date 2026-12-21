@@ -709,65 +709,24 @@ describe("VB-CABLE first-launch guidance", () => {
     connectionPage.unmount();
   });
 
-  it("远程未连接时第四步显示连接提示且仍展示准备步骤", async () => {
-    const wrapper = mount(VoiceInputPage, { props: { runtime } });
-    await flushPromises();
-    expect(wrapper.find(".voice-connection-hint").text()).toContain("还没有连接遥控器");
-    expect(wrapper.find(".voice-connection-hint").text()).toContain(
-      "语音输入需要遥控器的麦克风和按键能力",
-    );
-    expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
-    expect(wrapper.findAll(".col-subtitle").at(-1)!.text()).toBe("完成语音工具内设置");
-    wrapper.unmount();
-  });
-
-  it("重启连接/重连阶段直接显示第四步设置，不先闪阻断卡", async () => {
-    const reconnectingRuntime = {
-      ...connectedRuntime,
-      platform: {
-        ...connectedRuntime.platform,
-        connection: { ...emptyConnection, phase: "reconnecting" as const },
-      },
-    };
-    const wrapper = mount(VoiceInputPage, { props: { runtime: reconnectingRuntime } });
-    await flushPromises();
-    expect(wrapper.find(".voice-connection-hint").exists()).toBe(false);
-    expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
-    expect(wrapper.findAll(".col-subtitle").at(-1)!.text()).toBe("完成语音工具内设置");
-    wrapper.unmount();
-
-    const connectingRuntime = {
-      ...connectedRuntime,
-      platform: {
-        ...connectedRuntime.platform,
-        connection: { ...emptyConnection, phase: "connecting" as const },
-      },
-    };
-    const connecting = mount(VoiceInputPage, { props: { runtime: connectingRuntime } });
-    await flushPromises();
-    expect(connecting.find(".voice-connection-hint").exists()).toBe(false);
-    expect(connecting.find(".voice-numbered-steps").exists()).toBe(true);
-    connecting.unmount();
-  });
-
-  it("确认遥控器缺席的重连显示连接提示且不隐藏准备步骤", async () => {
-    const absentRuntime = {
-      ...connectedRuntime,
-      platform: {
-        ...connectedRuntime.platform,
-        connection: {
-          ...emptyConnection,
-          phase: "reconnecting" as const,
-          remoteAbsent: true,
-        },
-      },
-    };
-    const wrapper = mount(VoiceInputPage, { props: { runtime: absentRuntime } });
-    await flushPromises();
-    expect(wrapper.find(".voice-connection-hint").text()).toContain("还没有连接遥控器");
-    expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
-    expect(wrapper.findAll(".col-subtitle").at(-1)!.text()).toBe("完成语音工具内设置");
-    wrapper.unmount();
+  it("语音输入页第四步不依赖连接与安装状态，始终显示设置清单", async () => {
+    for (const connection of [
+      emptyConnection,
+      { ...emptyConnection, phase: "reconnecting" as const },
+      { ...emptyConnection, phase: "reconnecting" as const, remoteAbsent: true },
+    ]) {
+      const runtimeWithConnection = {
+        ...connectedRuntime,
+        platform: { ...connectedRuntime.platform, connection },
+      };
+      const wrapper = mount(VoiceInputPage, { props: { runtime: runtimeWithConnection } });
+      await flushPromises();
+      expect(wrapper.find(".voice-connection-hint").exists()).toBe(false);
+      expect(wrapper.text()).not.toContain("还没有连接遥控器");
+      expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
+      expect(wrapper.findAll(".col-subtitle").at(-1)!.text()).toBe("完成语音工具内设置");
+      wrapper.unmount();
+    }
   });
 
   it("自动切换输入法：默认开启、恢复默认勾选、未选目标显示提示与可选目标", async () => {
@@ -1198,7 +1157,8 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(shortcuts.find(".voice-shortcut-add").text()).toBe("自定义");
     expect(shortcuts.find(".voice-fixed-shortcut-panel").exists()).toBe(false);
     expect(shortcuts.find(".voice-fixed-chip").exists()).toBe(false);
-    expect(shortcuts.text()).toContain("遥控器按住说话时，会自动转换成两次点按。");
+    expect(shortcuts.find(".voice-shortcut-note").exists()).toBe(false);
+    expect(shortcuts.text()).not.toContain("遥控器按住说话时，会自动转换成两次点按。");
     expect(shortcuts.text()).not.toContain("固定使用上面的快捷键");
     expect(shortcuts.find(".voice-ime-auto-card").exists()).toBe(false);
     expect(shortcuts.find(".voice-step3-grid").classes()).toContain("voice-step3-single");
@@ -1298,8 +1258,8 @@ describe("VB-CABLE first-launch guidance", () => {
       "避免冲突",
     ]);
     expect(tips.text()).toContain("下载并安装你喜欢的语音输入工具，装好后打开它。");
-    expect(wrapper.find('.setup-step[data-step="tool-setup"] .col-subtitle').text()).toBe("先安装语音工具");
-    expect(wrapper.find(".voice-numbered-steps").exists()).toBe(false);
+    expect(wrapper.find('.setup-step[data-step="tool-setup"] .col-subtitle').text()).toBe("完成语音工具内设置");
+    expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
 
     await statusCard.findAll("button").find((button) => button.text() === "前往下载")!.trigger("click");
     await flushPromises();
@@ -1844,6 +1804,10 @@ describe("VB-CABLE first-launch guidance", () => {
       "下载安装",
       "避免冲突",
     ]);
+    expect(wrapper.find('.setup-step[data-step="tool-setup"] .col-subtitle').text()).toBe(
+      "完成语音工具内设置",
+    );
+    expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
     const siteButton = statusCard
       .findAll("button")
       .find((button) => button.text() === "前往下载")!;
