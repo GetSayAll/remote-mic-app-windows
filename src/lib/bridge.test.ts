@@ -120,8 +120,30 @@ describe("mouse actions", () => {
     expect(actionSummary({ type: "focus_input" })).toBe("聚焦输入框");
   });
 
-  it("summarizes the app switcher session by its key chord", () => {
-    expect(actionSummary({ type: "app_switcher" })).toBe("Alt + Tab");
+  it("summarizes the app switcher session by its action name, like Mac actionSummary", () => {
+    expect(actionSummary({ type: "app_switcher" })).toBe("切换应用");
+    // 旧的一次性 Alt + Tab 快捷键仍按组合键显示，与新会话动作区分。
+    expect(actionSummary({ type: "shortcut", chord: { keys: ["alt", "tab"] } })).toBe(
+      "Alt + Tab",
+    );
+  });
+
+  it("shows preset action names on mapping cells like Mac actionSummary", () => {
+    expect(actionSummary({ type: "shortcut", chord: { keys: ["left_windows", "d"] } })).toBe(
+      "显示桌面",
+    );
+    expect(actionSummary({ type: "shortcut", chord: { keys: ["control", "c"] } })).toBe("复制");
+    expect(actionSummary({ type: "shortcut", chord: { keys: ["left_windows", "l"] } })).toBe(
+      "锁定",
+    );
+    expect(actionSummary({ type: "shortcut", chord: { keys: ["control", "w"] } })).toBe(
+      "关闭窗口",
+    );
+    expect(actionSummary({ type: "shortcut", chord: { keys: ["backspace"] } })).toBe("退格");
+    // 自定义（非预设）快捷键仍显示实际组合键。
+    expect(actionSummary({ type: "shortcut", chord: { keys: ["control", "k"] } })).toBe(
+      "Ctrl + K",
+    );
   });
 
   it("labels actions written by a newer schema instead of treating them as unset", () => {
@@ -130,7 +152,9 @@ describe("mouse actions", () => {
     const future = { type: "future_action", foo: 1 } as unknown as ButtonAction;
     expect(isKnownButtonAction(future)).toBe(false);
     expect(actionSummary(future)).toBe("不支持的动作（来自更新版本）");
-    expect(actionSummary({ type: "shortcut", chord: { keys: ["delete"] } })).toBe("Delete");
+    expect(actionSummary({ type: "shortcut", chord: { keys: ["control", "k"] } })).toBe(
+      "Ctrl + K",
+    );
   });
 
   it("recognizes only the Alt + Tab macro chord as the switcher session", () => {

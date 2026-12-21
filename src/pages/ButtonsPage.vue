@@ -8,6 +8,7 @@ import {
   shortcutPresetHint,
   type ShortcutPresetItem,
 } from "../lib/shortcut-presets";
+import { shortcutPresetShortcutHint } from "../lib/shortcut-preset-hints";
 import { reportFrontendEvent } from "../lib/frontend-diagnostics";
 import { t, tPage } from "../lib/i18n";
 import { effectiveLanguage } from "../lib/language-state";
@@ -268,6 +269,102 @@ function selectProfileScope(profileId: string | null): void {
   profileScope?.select(profileId);
 }
 
+/** 键位方案区域（胶囊行 + 提示文字）：悬停时把普通鼠标滚轮的竖直滚动转成胶囊行横向滚动。 */
+function handleScopeChipsWheel(event: WheelEvent): void {
+  const root = event.currentTarget as HTMLElement | null;
+  const el = root?.querySelector<HTMLElement>(".scope-chips") ?? null;
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  const delta =
+    Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+  if (delta === 0) return;
+  const before = el.scrollLeft;
+  el.scrollLeft += delta;
+  if (el.scrollLeft !== before) event.preventDefault();
+}
+
+const SCOPE_CHIPS_DRAG_THRESHOLD = 4;
+let scopeChipsDrag: {
+  pointerId: number;
+  startX: number;
+  startScrollLeft: number;
+  moved: boolean;
+} | null = null;
+let suppressScopeChipsClick = false;
+let suppressScopeChipsClickTimer: number | undefined;
+
+/** 按住胶囊行左右拖动也可以横向滚动（与滚轮滚动并存）。 */
+function startScopeChipsDrag(event: PointerEvent): void {
+  const el = event.currentTarget as HTMLElement | null;
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  scopeChipsDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startScrollLeft: el.scrollLeft,
+    moved: false,
+  };
+  suppressScopeChipsClick = false;
+}
+
+function moveScopeChipsDrag(event: PointerEvent): void {
+  const drag = scopeChipsDrag;
+  if (!drag) return;
+  const el = event.currentTarget as HTMLElement | null;
+  if (!el) return;
+  const deltaX = event.clientX - drag.startX;
+  if (!drag.moved) {
+    if (Math.abs(deltaX) < SCOPE_CHIPS_DRAG_THRESHOLD) return;
+    drag.moved = true;
+    el.classList.add("is-dragging");
+    // 越过阈值确认在拖动后才捕获指针，避免普通点击被重定向到容器而选不中方案。
+    try {
+      el.setPointerCapture?.(drag.pointerId);
+    } catch {
+      // 指针已释放（例如合成事件）时忽略捕获失败，仍按元素内拖动处理。
+    }
+  }
+  el.scrollLeft = drag.startScrollLeft - deltaX;
+  event.preventDefault();
+}
+
+function endScopeChipsDrag(event: PointerEvent): void {
+  const drag = scopeChipsDrag;
+  if (!drag) return;
+  scopeChipsDrag = null;
+  const el = event.currentTarget as HTMLElement | null;
+  if (el) {
+    el.classList.remove("is-dragging");
+    if (drag.moved) {
+      try {
+        el.releasePointerCapture?.(drag.pointerId);
+      } catch {
+        // 指针已释放时忽略。
+      }
+    }
+  }
+  if (!drag.moved) return;
+  suppressScopeChipsClick = true;
+  if (suppressScopeChipsClickTimer !== undefined) {
+    window.clearTimeout(suppressScopeChipsClickTimer);
+  }
+  suppressScopeChipsClickTimer = window.setTimeout(() => {
+    suppressScopeChipsClick = false;
+    suppressScopeChipsClickTimer = undefined;
+  }, 0);
+}
+
+/** 拖动结束后浏览器仍会在起点胶囊上补发一次 click，拦下它避免误选方案。 */
+function handleScopeChipsClickCapture(event: MouseEvent): void {
+  if (!suppressScopeChipsClick) return;
+  suppressScopeChipsClick = false;
+  if (suppressScopeChipsClickTimer !== undefined) {
+    window.clearTimeout(suppressScopeChipsClickTimer);
+    suppressScopeChipsClickTimer = undefined;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 function membershipRoute(): void {
   emit("navigate", "membership");
 }
@@ -290,7 +387,7 @@ const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
 // 不裁掉可见像素）。锚点/橙点/连线一律用归一化比例 × 本尺寸，故全部按比例跟随。
 const REMOTE_WIDTH = 250;
 const REMOTE_HEIGHT = 508;
-const CARD_HEIGHT = 82;
+const CARD_HEIGHT = 80;
 const REMOTE_TOP = (CANVAS_BASE_HEIGHT - REMOTE_HEIGHT) / 2;
 
 const canvasEl = ref<HTMLElement | null>(null);
@@ -1227,6 +1324,23 @@ const visibleShortcutGroups = computed(() => {
   }
   return [];
 });
+/**
+ * 动作选择芯片的展示项（对齐 Mac #1426）：左侧动作名、右侧固定快捷键提示。
+ * 提示与读屏名称都在这里一次算好；不显示提示的预设读屏名称退回动作名。
+ */
+const shortcutPresetGroups = computed(() =>
+  visibleShortcutGroups.value.map((group) => ({
+    label: group.label,
+    items: group.items.map((preset) => {
+      const shortcutHint = shortcutPresetShortcutHint(preset);
+      return {
+        preset,
+        shortcutHint,
+        ariaLabel: shortcutHint ? `${preset.label} · ${shortcutHint}` : undefined,
+      };
+    }),
+  })),
+);
 const showCustomShortcutSection = computed(
   () => activeActionFilter.value === "all" || activeActionFilter.value === "customActions",
 );
@@ -2752,9 +2866,18 @@ onUnmounted(() => {
 
     <div
       v-if="profileScopeAvailable"
-      class="profile-scope-bar"
+      class="profile-scope-block"
+      @wheel="handleScopeChipsWheel"
     >
-      <div class="scope-chips">
+    <div class="profile-scope-bar">
+      <div
+        class="scope-chips"
+        @pointerdown="startScopeChipsDrag"
+        @pointermove="moveScopeChipsDrag"
+        @pointerup="endScopeChipsDrag"
+        @pointercancel="endScopeChipsDrag"
+        @click.capture="handleScopeChipsClickCapture"
+      >
         <button
           type="button"
           class="scope-chip"
@@ -2803,11 +2926,12 @@ onUnmounted(() => {
       </button>
     </div>
     <p
-      v-if="profileScopeAvailable && profileScopeSelected !== null"
+      v-if="profileScopeSelected !== null"
       class="profile-scope-hint"
     >
       {{ t("键位方案只覆盖这些按键：电源键、方向键、确定键、返回键、主页键、音量 +、音量 −；其他按键仍按基础映射执行。") }}
     </p>
+    </div>
     </div>
 
     <div class="mapping-scroll-area">
@@ -3074,21 +3198,28 @@ onUnmounted(() => {
         >
           {{ t("这个动作来自更新版本：当前版本保留它但不执行。选择下面的任意动作后，再选一次才会替换它；如需使用原动作，请升级无线麦。") }}
         </p>
-        <section v-for="group in visibleShortcutGroups" :key="group.label" class="action-section">
+        <section v-for="group in shortcutPresetGroups" :key="group.label" class="action-section">
           <h4 class="action-section-title">{{ group.label }}</h4>
           <div class="preset-grid">
-            <!-- 芯片显示实际按键组合（组合在不同 App 里语义不同，功能描述
-                 只作悬停提示，避免把 Ctrl+C 一类写成"复制"造成误判）。 -->
+            <!-- 动作名在左、固定快捷键提示在右（对齐 Mac #1426：键名动作、
+                 回车及其组合、方向键、退格、显示桌面、切换应用与没有固定
+                 快捷键的动作不显示提示）；点击后仍写入同一按键组合。 -->
             <button
-              v-for="preset in group.items"
-              :key="preset.label"
-              class="chip"
-              :class="{ selected: isActivePresetItem(preset) }"
+              v-for="entry in group.items"
+              :key="entry.preset.label"
+              class="chip preset-chip"
+              :class="{ selected: isActivePresetItem(entry.preset) }"
               type="button"
-              :title="shortcutPresetHint(preset)"
-              @click="applyPresetItem(preset)"
+              :title="shortcutPresetHint(entry.preset)"
+              :aria-label="entry.ariaLabel"
+              @click="applyPresetItem(entry.preset)"
             >
-              {{ preset.display ?? chordLabel({ keys: preset.keys }) }}
+              <span class="preset-chip-label">{{ entry.preset.label }}</span>
+              <span
+                v-if="entry.shortcutHint"
+                class="preset-chip-hint"
+                aria-hidden="true"
+              >{{ entry.shortcutHint }}</span>
             </button>
           </div>
         </section>

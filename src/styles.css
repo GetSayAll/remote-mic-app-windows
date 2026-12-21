@@ -653,7 +653,9 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
 .remote-info-status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 /* 按钮文案在「重新连接 / 连接中… / 立即连接」之间切换，锁个最小宽度避免卡片左右抖。 */
 .remote-info-card button { min-width: 84px; }
-/* 键位方案作用域条：固定在页头下，方案多时只滚动胶囊。 */
+/* 键位方案作用域条：固定在页头下，方案多时只滚动胶囊。
+   2026-12-21：胶囊只展示一行并横向滚动（不换行、不显示滚动条）；鼠标悬停时
+   普通滚轮由 ButtonsPage 映射为横向滚动。 */
 .profile-scope-bar {
   position: static;
   display: flex;
@@ -669,17 +671,18 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
 .scope-chips {
   display: flex;
   flex: 1 1 auto;
-  flex-wrap: wrap;
-  align-content: flex-start;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  max-height: 60px;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
   padding: 2px 2px 2px 0;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  touch-action: pan-y;
 }
+.scope-chips.is-dragging .scope-chip { cursor: grabbing; }
 .scope-chip {
   flex: none;
   display: inline-flex;
@@ -721,8 +724,9 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
   font-size: 12px;
   white-space: nowrap;
 }
+/* 2026-12-21：提示文字与上方键位方案胶囊行的间距再 +2px（胶囊行下内边距 2px 之外）。 */
 .profile-scope-hint {
-  margin: 0;
+  margin: 2px 0 0;
   padding: 0 0 2px;
   color: var(--muted);
   font-size: 11px;
@@ -824,7 +828,7 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
    卡上出现两种时序。 */
 .anchor-dot { position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--pressed); opacity: 0; pointer-events: none; }
 .anchor-dot.visible { opacity: 1; }
-.mapping-card { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; height: 82px; padding: 4px 8px 8px; border-radius: 10px; border: 1px solid var(--border-strong); background: #fff; cursor: pointer; }
+.mapping-card { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; height: 80px; padding: 4px 8px 8px; border-radius: 10px; border: 1px solid var(--border-strong); background: #fff; cursor: pointer; }
 html[data-theme="dark"] .mapping-card { background: var(--card); }
 .mapping-card.left { left: 0; }
 .mapping-card.right { right: 0; }
@@ -887,8 +891,9 @@ html[lang="en"] .mapping-cell span {
   text-overflow: clip;
 }
 .mapping-icon { width: 15px; height: 15px; flex: 0 0 auto; color: var(--accent-text); }
-/* 2026-12-09：外层卡片高度不变，灰色动作块高度 -2px（上下各留 1px）。 */
-.mapping-cells { display: grid; flex: 1; min-height: 0; margin: 1px 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+/* 2026-12-09：外层卡片高度不变，灰色动作块高度 -2px（上下各留 1px）。
+   2026-12-21：外层卡片 81→80px；灰色动作块间距 3→2px（下外边距 3px 不变）。 */
+.mapping-cells { display: grid; flex: 1; min-height: 0; margin: 1px 0 3px; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
 .mapping-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 0; padding: 2px 3px; border: 0; border-radius: 6px; background: var(--mapping-neutral); text-align: center; cursor: pointer; transition: background-color 0.15s ease, box-shadow 0.15s ease; }
 .mapping-cell:hover { background: var(--accent-surface); box-shadow: inset 0 0 0 1px var(--accent-surface-strong); }
 .mapping-cell small { display: block; font-size: 10px; font-weight: 500; color: var(--muted); line-height: 1.1; }
@@ -961,6 +966,12 @@ html[lang="en"] .mapping-cell span {
 .chip:active { transform: translateY(0); }
 .chip.selected { border-color: var(--accent-border); background: var(--accent-surface); font-weight: 600; color: var(--accent-text); box-shadow: 0 1px 5px var(--accent-surface); }
 .chip:disabled, .chip:disabled:hover { opacity: 0.45; cursor: default; transform: none; box-shadow: none; border-color: var(--border-strong); background: var(--surface-chip); color: var(--muted); }
+/* 动作选择芯片（对齐 Mac #1426）：动作名在左、固定快捷键提示在右且与标题
+   同一行垂直居中；提示 10px Medium，选中用主题色、未选中用次要色，单行
+   不换行，只作视觉提示（aria-hidden）。芯片高度/内边距/圆角保持不变。 */
+.chip.preset-chip { display: inline-flex; align-items: center; gap: 6px; }
+.preset-chip-hint { flex: none; color: var(--muted); font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap; }
+.chip.selected .preset-chip-hint { color: var(--accent-text); }
 /* 「打开常用语」的会员标识（对齐 macOS 常用语分组的粉色徽标）。 */
 .member-badge { display: inline-flex; align-items: center; margin-left: 6px; padding: 0 7px; border-radius: 999px; background: rgba(233, 30, 99, 0.14); color: #c2185b; font-size: 11px; font-weight: 700; line-height: 18px; }
 html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); color: #f9a8d4; }
@@ -1345,8 +1356,9 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .mapping-fixed-top {
   flex: 0 0 auto;
   z-index: 5;
-  /* 2026-12-09：顶部固定区高度 +8px（边界阴影随之下移），内容由固定区推动。 */
-  padding-bottom: 14px;
+  /* 2026-12-09：顶部固定区高度 +8px（边界阴影随之下移），内容由固定区推动。
+     2026-12-21：底部留白 14→10px，顶部固定区高度再 -4px。 */
+  padding-bottom: 10px;
   background: var(--surface-canvas);
   box-shadow: 0 10px 10px -10px rgba(0, 0, 0, 0.18);
 }
@@ -1403,7 +1415,7 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  height: 82px;
+  height: 80px;
   padding: 4px 8px 8px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
@@ -1463,8 +1475,9 @@ html[lang="en"] .mapping-cell span {
   overflow: hidden;
   text-overflow: clip;
 }
-/* 2026-12-09：外层卡片高度不变，灰色动作块高度 -2px（上下各留 1px）。 */
-.mapping-cells { display: grid; flex: 1; min-height: 0; margin: 1px 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+/* 2026-12-09：外层卡片高度不变，灰色动作块高度 -2px（上下各留 1px）。
+   2026-12-21：外层卡片 81→80px；灰色动作块间距 3→2px（下外边距 3px 不变）。 */
+.mapping-cells { display: grid; flex: 1; min-height: 0; margin: 1px 0 3px; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
 .mapping-cell {
   display: flex;
   flex-direction: column;
