@@ -1,5 +1,11 @@
 # TODO
 
+## 按键页胶囊行拖动后无法点击选中的修复（2026-12-21）
+
+- [x] 根因：`pointerdown` 即调用 `setPointerCapture` 把后续 click 事件目标重定向到 `.scope-chips` 容器，胶囊按钮收不到 click 而选不中。改为越过 4px 拖动阈值确认拖动后才 `setPointerCapture`（未拖动不捕获、不释放），拖动结束后仍拦截补发 click；拖动中 `releasePointerCapture` 仅在拖动后调用。
+- [x] 自动化 `passed`：定向 98 passed（新增断言：阈值内不调用 setPointerCapture，越过阈值后才调用，拖动后释放）；全量 `pnpm test` 913 passed / 9 skipped；`pnpm build` 通过。浏览器预览真实鼠标实测：普通点击选中「微信输入法」；拖动 120px 后 `scrollLeft` 120 且选中不变；拖动后点击另一可见胶囊成功选中「网易云音乐桌面版」。
+- [ ] `deferred`：安装版复验（当前安装的 r3 包早于本修复，需重新出包安装）。
+
 ## 按键页外层按键卡随动作格同步缩小至 81px（2026-12-21）
 
 - [x] 两处 `.mapping-card` 高度 82→81px，`ButtonsPage.vue` 的 `CARD_HEIGHT` 同步 82→81px（卡片中心继续对齐连线）；`.mapping-cells` 下外边距保持 3px、`gap` 3px，灰色动作格维持本轮目标 44.5px（相比上一轮 45.5px 再 -1px、卡片同步 -1px）。

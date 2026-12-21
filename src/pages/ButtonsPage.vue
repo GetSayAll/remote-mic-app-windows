@@ -304,11 +304,6 @@ function startScopeChipsDrag(event: PointerEvent): void {
     moved: false,
   };
   suppressScopeChipsClick = false;
-  try {
-    el.setPointerCapture?.(event.pointerId);
-  } catch {
-    // 指针已释放（例如合成事件）时忽略捕获失败，仍按元素内拖动处理。
-  }
 }
 
 function moveScopeChipsDrag(event: PointerEvent): void {
@@ -321,6 +316,12 @@ function moveScopeChipsDrag(event: PointerEvent): void {
     if (Math.abs(deltaX) < SCOPE_CHIPS_DRAG_THRESHOLD) return;
     drag.moved = true;
     el.classList.add("is-dragging");
+    // 越过阈值确认在拖动后才捕获指针，避免普通点击被重定向到容器而选不中方案。
+    try {
+      el.setPointerCapture?.(drag.pointerId);
+    } catch {
+      // 指针已释放（例如合成事件）时忽略捕获失败，仍按元素内拖动处理。
+    }
   }
   el.scrollLeft = drag.startScrollLeft - deltaX;
   event.preventDefault();
@@ -333,10 +334,12 @@ function endScopeChipsDrag(event: PointerEvent): void {
   const el = event.currentTarget as HTMLElement | null;
   if (el) {
     el.classList.remove("is-dragging");
-    try {
-      el.releasePointerCapture?.(drag.pointerId);
-    } catch {
-      // 指针已释放时忽略。
+    if (drag.moved) {
+      try {
+        el.releasePointerCapture?.(drag.pointerId);
+      } catch {
+        // 指针已释放时忽略。
+      }
     }
   }
   if (!drag.moved) return;

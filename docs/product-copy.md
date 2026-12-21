@@ -1055,3 +1055,4 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
 - 2026-12-21（按键页滚轮区域扩大 + 局部胶囊滚入 + 灰色动作格再 -1px）：键位方案胶囊行与提示文字合并为同一滚轮命中区（提示文字上悬停滚轮也可横向滚动胶囊行）；点击被裁切的方案胶囊自动滚入完全可视区；灰色动作格高度 46.5→45.5px（`.mapping-cells` 下外边距 2→3px），卡片保持 82px。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts`。
 - 2026-12-21（按键页胶囊行拖动滚动 + 动作格再 -1px/间距 -1px）：移除点击局部胶囊自动滚入；胶囊行支持按住拖动横向滚动（4px 阈值，拖动后拦截补发 click 避免误选）；灰色动作格 45.5→44.5px（`.mapping-cells` 下外边距 4px），动作格水平间距 4→3px。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts`。
 - 2026-12-21（按键页外层按键卡同步 -1px 至 81px）：`.mapping-card` 高度 82→81px（`CARD_HEIGHT` 同步 81px），灰色动作格保持 44.5px（下外边距 3px）、动作格间距 3px。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`src/pages/ButtonsPage.styles.test.ts`。
+- 2026-12-21（按键页胶囊行拖动后点击失效修复）：`setPointerCapture` 延后到越过 4px 拖动阈值之后，普通点击不再被重定向到容器，拖动滚动后点击仍可选中方案。落点：`src/pages/ButtonsPage.vue`、`src/pages/ButtonsPage.test.ts`。

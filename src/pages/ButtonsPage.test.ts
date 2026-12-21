@@ -942,23 +942,35 @@ describe("buttons mapping page", () => {
         scrollLeft = value;
       },
     });
+    const setCapture = vi.fn();
+    const releaseCapture = vi.fn();
+    Object.defineProperty(chipsEl, "setPointerCapture", { configurable: true, value: setCapture });
+    Object.defineProperty(chipsEl, "releasePointerCapture", {
+      configurable: true,
+      value: releaseCapture,
+    });
 
-    // 拖动幅度小于阈值：不滚动、不进入拖动态。
+    // 拖动幅度小于阈值：不滚动、不进入拖动态，也不捕获指针（避免普通点击被重定向到容器）。
     chipsEl.dispatchEvent(new MouseEvent("pointerdown", { clientX: 100, button: 0, bubbles: true }));
     chipsEl.dispatchEvent(new MouseEvent("pointermove", { clientX: 102, bubbles: true }));
     expect(scrollLeft).toBe(0);
     expect(chipsEl.classList.contains("is-dragging")).toBe(false);
+    expect(setCapture).not.toHaveBeenCalled();
     chipsEl.dispatchEvent(new MouseEvent("pointerup", { clientX: 102, bubbles: true }));
+    expect(releaseCapture).not.toHaveBeenCalled();
 
-    // 向左拖动 100px：内容向右滚动 100px；反方向拖动按起点回算。
+    // 向左拖动 100px：越过阈值后才捕获指针并向右滚动 100px；反方向拖动按起点回算。
     chipsEl.dispatchEvent(new MouseEvent("pointerdown", { clientX: 300, button: 0, bubbles: true }));
+    expect(setCapture).not.toHaveBeenCalled();
     chipsEl.dispatchEvent(new MouseEvent("pointermove", { clientX: 200, bubbles: true }));
     expect(scrollLeft).toBe(100);
     expect(chipsEl.classList.contains("is-dragging")).toBe(true);
+    expect(setCapture).toHaveBeenCalledTimes(1);
     chipsEl.dispatchEvent(new MouseEvent("pointermove", { clientX: 220, bubbles: true }));
     expect(scrollLeft).toBe(80);
     chipsEl.dispatchEvent(new MouseEvent("pointerup", { clientX: 220, bubbles: true }));
     expect(chipsEl.classList.contains("is-dragging")).toBe(false);
+    expect(releaseCapture).toHaveBeenCalledTimes(1);
 
     // 拖动结束后浏览器补发的 click 被拦下，不触发方案选择；下一次正常点击可选中。
     const secondChip = wrapper.findAll(".scope-chip")[1];
