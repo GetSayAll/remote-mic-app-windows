@@ -1,5 +1,12 @@
 # TODO
 
+## Vokie 在无线麦测试框中不上屏（Alt 语音快捷键→WebView2 菜单模式，2026-12-22）
+
+- [x] 根因（本机最小探针 + TTS 完整链路复现）：语音快捷键含 Alt（Vokie 默认 `右 Alt + V`）时，按住期间会让前台的 Chromium/WebView2（无线麦自身测试框）进入 Alt 菜单模式；释放后 Ctrl+V / Ctrl+A / Shift+Insert 等编辑加速键被吞，直到点击页面或按 Esc / Alt 才恢复；Qoder（Electron）不受影响。Vokie 识别成功后通过剪贴板 + Ctrl+V 上屏，因此表现为「识别成功但测试框不上屏」。
+- [x] 修复：实体遥控器 `release_voice_hold_hotkey` / `release_virtual_hid_hold_async` 与手机遥控 `phone_voice::release` / `interrupt` 在释放含 Alt 的按住快捷键成功后，仅当前台仍为本应用时补发一次 Esc 退出 Alt 菜单模式（`voice_alt_menu_cancel result=ok source=... reason=own_webview_alt_menu_mode`）；外部应用前台不注入。详见 `Bugs/2026-12-22-vokie-test-box-alt-menu-mode.md`。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib alt_menu_mode_cancel_tests` 2 passed；`cargo fmt --all -- --check`、`cargo test --workspace`（sayall-windows 833 passed / 24 ignored、sayall-windows-app 251 passed / 2 ignored、sayall-core 114 passed，0 failed）、`cargo check -p sayall-windows-app --features runtime-simulation`、`scripts/ci-preflight.ps1` 8/8 步全部通过（前端 996 passed）。
+- [ ] `deferred`：重新出包后的安装版测试框 Vokie 现场复验、RC001/RC003 真机。
+
 ## 用户现场「无法连接」：settings.json 无法解析阻断向导连接（2026-12-21）
 
 - [x] 根因（用户诊断日志 + 代码链路）：1.9.7/1.9.95 每次启动
