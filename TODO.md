@@ -1,9 +1,17 @@
 # TODO
 
+## 按键页胶囊行拖动滚动 + 移除点击滚入 + 动作格再 -1px/间距 -1px（2026-12-21）
+
+- [x] 移除点击只露出一部分的键位方案胶囊自动滚入（`revealScopeChip`、`` 传参及相关测试）；点击仍正常选中方案但不滚动。
+- [x] 新增胶囊行拖动滚动：`.scope-chips` 监听 pointerdown/move/up/cancel，拖动超过 4px 阈值后按 `startScrollLeft - deltaX` 更新 `scrollLeft`，拖动中加 `.is-dragging`；拖动结束拦截浏览器补发的 click（`handleScopeChipsClickCapture`）避免误选方案；保留滚轮横向滚动与扩大命中区（`.profile-scope-block`）。
+- [x] 灰色动作格高度再 -1px（压缩中间灰色块）：两处 `.mapping-cells` 下外边距 3→4px，动作格 45.5→44.5px；动作格间距 4→3px（gap）。
+- [x] 自动化 `passed`：定向 98 passed；全量 `pnpm test` 913 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x）实测：动作格 44.5px、间距 3px、卡片 82px；真实鼠标拖动 120px 后 `scrollLeft` 120 且选中不变；点击被裁切胶囊 `scrollLeft` 仍 0（不再自动滚入）但可选中；提示文字区滚轮 `scrollLeft` 90。
+- [ ] `deferred`：本地安装包与真机目视复核。
+
 ## 按键页滚轮区域扩大/局部胶囊自动滚入 + 灰色动作格再 -1px（2026-12-21）
 
 - [x] 键位方案区域 `.profile-scope-block` 包住胶囊行与下方提示文字，`@wheel="handleScopeChipsWheel"` 移到整块：鼠标悬停在提示文字或胶囊行上均可把普通滚轮转为胶囊行横向滚动（无溢出时放行）。
-- [x] 点击只露出一部分的键位方案胶囊时，`revealScopeChip` 按胶囊与 `.scope-chips` 的可见边界调整 `scrollLeft`，把该胶囊滚入完全可视区。
+- [x] 点击只露出一部分的键位方案胶囊时，`revealScopeChip` 按胶囊与 `.scope-chips` 的可见边界调整 `scrollLeft`，把该胶囊滚入完全可视区。（2026-12-21 同日按用户要求移除，改为整行拖动滚动）
 - [x] 灰色动作格高度再 -1px（压缩中间灰色块）：两处 `.mapping-cells` 的 `margin` 由 `1px 0 2px` 改为 `1px 0 3px`，动作格 46.5→45.5px，外层卡片保持 82px。
 - [x] 自动化 `passed`：`ButtonsPage.test.ts` / `ButtonsPage.styles.test.ts` 定向 97 passed（新增提示区滚轮、局部胶囊点击滚入断言）；全量 `pnpm test` 908 passed / 9 skipped；`pnpm build` 通过。浏览器预览（1066×800@2x）：动作格 45.5px/卡片 82px；提示文字区滚轮使 `scrollLeft` 0→100 且页面不滚动；点击被裁切的「钉钉」胶囊后 `scrollLeft` 0→11.5、胶囊完全可见并选中。
 - [ ] `deferred`：本地安装包与真机目视复核。

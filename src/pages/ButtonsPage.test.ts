@@ -917,7 +917,7 @@ describe("buttons mapping page", () => {
     wrapper.unmount();
   });
 
-  it("点击只露出一部分的键位方案胶囊会把它滚入完全可视区", async () => {
+  it("按住键位方案胶囊行左右拖动可横向滚动，拖动后的补发 click 不误选方案", async () => {
     profileMock.state.value = {
       ...emptyProfileState(),
       available: true,
@@ -927,11 +927,13 @@ describe("buttons mapping page", () => {
         { id: "p-two", name: "方案二" },
       ],
     };
+    const select = profileMock.scope.select as ReturnType<typeof vi.fn>;
+    select.mockClear();
     const wrapper = await mountPage();
     await flushPromises();
     const chipsEl = wrapper.find(".scope-chips").element as HTMLElement;
-    const chipButtons = wrapper.findAll(".scope-chip");
-    expect(chipButtons).toHaveLength(3);
+    Object.defineProperty(chipsEl, "clientWidth", { configurable: true, value: 200 });
+    Object.defineProperty(chipsEl, "scrollWidth", { configurable: true, value: 600 });
     let scrollLeft = 0;
     Object.defineProperty(chipsEl, "scrollLeft", {
       configurable: true,
@@ -940,28 +942,34 @@ describe("buttons mapping page", () => {
         scrollLeft = value;
       },
     });
-    const rect = (left: number, right: number) =>
-      ({
-        left,
-        right,
-        top: 0,
-        bottom: 24,
-        width: right - left,
-        height: 24,
-        x: left,
-        y: 0,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    chipsEl.getBoundingClientRect = () => rect(0, 200);
-    // 方案一完整可见；方案二只露出左半（180..260，容器右边界 200）。
-    chipButtons[1].element.getBoundingClientRect = () => rect(60, 180);
-    chipButtons[2].element.getBoundingClientRect = () => rect(180, 260);
 
-    await chipButtons[1].trigger("click");
+    // 拖动幅度小于阈值：不滚动、不进入拖动态。
+    chipsEl.dispatchEvent(new MouseEvent("pointerdown", { clientX: 100, button: 0, bubbles: true }));
+    chipsEl.dispatchEvent(new MouseEvent("pointermove", { clientX: 102, bubbles: true }));
     expect(scrollLeft).toBe(0);
+    expect(chipsEl.classList.contains("is-dragging")).toBe(false);
+    chipsEl.dispatchEvent(new MouseEvent("pointerup", { clientX: 102, bubbles: true }));
 
-    await chipButtons[2].trigger("click");
-    expect(scrollLeft).toBe(60);
+    // 向左拖动 100px：内容向右滚动 100px；反方向拖动按起点回算。
+    chipsEl.dispatchEvent(new MouseEvent("pointerdown", { clientX: 300, button: 0, bubbles: true }));
+    chipsEl.dispatchEvent(new MouseEvent("pointermove", { clientX: 200, bubbles: true }));
+    expect(scrollLeft).toBe(100);
+    expect(chipsEl.classList.contains("is-dragging")).toBe(true);
+    chipsEl.dispatchEvent(new MouseEvent("pointermove", { clientX: 220, bubbles: true }));
+    expect(scrollLeft).toBe(80);
+    chipsEl.dispatchEvent(new MouseEvent("pointerup", { clientX: 220, bubbles: true }));
+    expect(chipsEl.classList.contains("is-dragging")).toBe(false);
+
+    // 拖动结束后浏览器补发的 click 被拦下，不触发方案选择；下一次正常点击可选中。
+    const secondChip = wrapper.findAll(".scope-chip")[1];
+    secondChip.element.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    expect(select).not.toHaveBeenCalled();
+    secondChip.element.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    expect(select).toHaveBeenCalledWith("p-one");
     wrapper.unmount();
   });
 

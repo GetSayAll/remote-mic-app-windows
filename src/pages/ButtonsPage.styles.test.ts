@@ -33,11 +33,12 @@ describe("按键页结构与样式同步", () => {
     expect(styles).toContain("-webkit-line-clamp: 2");
   });
 
-  it("灰色动作格高度在 -2px 基础上再 -2px，外层卡片保持 82px", () => {
+  it("灰色动作格高度在 -2px 基础上再 -3px、间距 -1px，外层卡片保持 82px", () => {
     const cellsRules = styles.match(/(?:^|\n)\.mapping-cells\s*\{[^}]*\}/g) ?? [];
     expect(cellsRules.length).toBeGreaterThan(0);
     for (const rule of cellsRules) {
-      expect(rule).toContain("margin: 1px 0 3px");
+      expect(rule).toContain("margin: 1px 0 4px");
+      expect(rule).toContain("gap: 3px");
     }
     const cardRules = styles.match(/(?:^|\n)\.mapping-card\s*\{[^}]*\}/g) ?? [];
     expect(cardRules.length).toBeGreaterThan(0);
@@ -60,6 +61,9 @@ describe("按键页结构与样式同步", () => {
     expect(rule).not.toContain("max-height");
     expect(pageSource).toContain('class="profile-scope-block"');
     expect(pageSource).toContain('@wheel="handleScopeChipsWheel"');
+    expect(pageSource).toContain('@pointerdown="startScopeChipsDrag"');
+    expect(pageSource).toContain('@click.capture="handleScopeChipsClickCapture"');
+    expect(styles).toContain(".scope-chips.is-dragging .scope-chip");
   });
 
   it("键位方案提示文字与上方胶囊行多留 2px 间距", () => {

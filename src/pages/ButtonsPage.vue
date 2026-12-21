@@ -265,23 +265,8 @@ function profileScopeSupports(button: RemoteButton): boolean {
   return !profileScopeSelected.value || !profileScope || profileScope.supportsButton(button);
 }
 
-function selectProfileScope(profileId: string | null, event?: MouseEvent): void {
+function selectProfileScope(profileId: string | null): void {
   profileScope?.select(profileId);
-  const target = event?.currentTarget as HTMLElement | null;
-  if (target) revealScopeChip(target);
-}
-
-/** 点击只露出一部分的方案胶囊时，把它水平滚入胶囊行的完全可视区。 */
-function revealScopeChip(chip: HTMLElement): void {
-  const container = chip.closest(".scope-chips") as HTMLElement | null;
-  if (!container) return;
-  const chipRect = chip.getBoundingClientRect();
-  const boxRect = container.getBoundingClientRect();
-  if (chipRect.left < boxRect.left) {
-    container.scrollLeft -= boxRect.left - chipRect.left;
-  } else if (chipRect.right > boxRect.right) {
-    container.scrollLeft += chipRect.right - boxRect.right;
-  }
 }
 
 /** 键位方案区域（胶囊行 + 提示文字）：悬停时把普通鼠标滚轮的竖直滚动转成胶囊行横向滚动。 */
@@ -295,6 +280,86 @@ function handleScopeChipsWheel(event: WheelEvent): void {
   const before = el.scrollLeft;
   el.scrollLeft += delta;
   if (el.scrollLeft !== before) event.preventDefault();
+}
+
+const SCOPE_CHIPS_DRAG_THRESHOLD = 4;
+let scopeChipsDrag: {
+  pointerId: number;
+  startX: number;
+  startScrollLeft: number;
+  moved: boolean;
+} | null = null;
+let suppressScopeChipsClick = false;
+let suppressScopeChipsClickTimer: number | undefined;
+
+/** 按住胶囊行左右拖动也可以横向滚动（与滚轮滚动并存）。 */
+function startScopeChipsDrag(event: PointerEvent): void {
+  const el = event.currentTarget as HTMLElement | null;
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  scopeChipsDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startScrollLeft: el.scrollLeft,
+    moved: false,
+  };
+  suppressScopeChipsClick = false;
+  try {
+    el.setPointerCapture?.(event.pointerId);
+  } catch {
+    // 指针已释放（例如合成事件）时忽略捕获失败，仍按元素内拖动处理。
+  }
+}
+
+function moveScopeChipsDrag(event: PointerEvent): void {
+  const drag = scopeChipsDrag;
+  if (!drag) return;
+  const el = event.currentTarget as HTMLElement | null;
+  if (!el) return;
+  const deltaX = event.clientX - drag.startX;
+  if (!drag.moved) {
+    if (Math.abs(deltaX) < SCOPE_CHIPS_DRAG_THRESHOLD) return;
+    drag.moved = true;
+    el.classList.add("is-dragging");
+  }
+  el.scrollLeft = drag.startScrollLeft - deltaX;
+  event.preventDefault();
+}
+
+function endScopeChipsDrag(event: PointerEvent): void {
+  const drag = scopeChipsDrag;
+  if (!drag) return;
+  scopeChipsDrag = null;
+  const el = event.currentTarget as HTMLElement | null;
+  if (el) {
+    el.classList.remove("is-dragging");
+    try {
+      el.releasePointerCapture?.(drag.pointerId);
+    } catch {
+      // 指针已释放时忽略。
+    }
+  }
+  if (!drag.moved) return;
+  suppressScopeChipsClick = true;
+  if (suppressScopeChipsClickTimer !== undefined) {
+    window.clearTimeout(suppressScopeChipsClickTimer);
+  }
+  suppressScopeChipsClickTimer = window.setTimeout(() => {
+    suppressScopeChipsClick = false;
+    suppressScopeChipsClickTimer = undefined;
+  }, 0);
+}
+
+/** 拖动结束后浏览器仍会在起点胶囊上补发一次 click，拦下它避免误选方案。 */
+function handleScopeChipsClickCapture(event: MouseEvent): void {
+  if (!suppressScopeChipsClick) return;
+  suppressScopeChipsClick = false;
+  if (suppressScopeChipsClickTimer !== undefined) {
+    window.clearTimeout(suppressScopeChipsClickTimer);
+    suppressScopeChipsClickTimer = undefined;
+  }
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 function membershipRoute(): void {
@@ -2802,12 +2867,19 @@ onUnmounted(() => {
       @wheel="handleScopeChipsWheel"
     >
     <div class="profile-scope-bar">
-      <div class="scope-chips">
+      <div
+        class="scope-chips"
+        @pointerdown="startScopeChipsDrag"
+        @pointermove="moveScopeChipsDrag"
+        @pointerup="endScopeChipsDrag"
+        @pointercancel="endScopeChipsDrag"
+        @click.capture="handleScopeChipsClickCapture"
+      >
         <button
           type="button"
           class="scope-chip"
           :class="{ selected: profileScopeSelected === null }"
-          @click="selectProfileScope(null, $event)"
+          @click="selectProfileScope(null)"
         >
           <span class="scope-chip__label">{{ t("默认") }}</span>
         </button>
@@ -2818,7 +2890,7 @@ onUnmounted(() => {
           class="scope-chip"
           :class="{ selected: profileScopeSelected === profile.id }"
           :title="profile.name"
-          @click="selectProfileScope(profile.id, $event)"
+          @click="selectProfileScope(profile.id)"
         >
           <span class="scope-chip__label">{{ profile.name }}</span>
         </button>
