@@ -192,6 +192,8 @@ const mocks = vi.hoisted(() => ({
   quitTypeless: vi.fn(),
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
+  getVoiceToolHotkey: vi.fn(),
+  setVoiceToolHotkey: vi.fn(),
   saveOtherVoiceShortcut: vi.fn(),
   getVoiceCustomShortcuts: vi.fn(),
   setVoiceCustomShortcuts: vi.fn(),
@@ -236,6 +238,8 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     quitTypeless: mocks.quitTypeless,
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
+    getVoiceToolHotkey: mocks.getVoiceToolHotkey,
+    setVoiceToolHotkey: mocks.setVoiceToolHotkey,
     saveOtherVoiceShortcut: mocks.saveOtherVoiceShortcut,
     getVoiceCustomShortcuts: mocks.getVoiceCustomShortcuts,
     setVoiceCustomShortcuts: mocks.setVoiceCustomShortcuts,
@@ -256,6 +260,8 @@ vi.mock("../lib/bridge", async (importOriginal) => {
 beforeEach(() => {
   mocks.getVbCableServiceInstalled.mockResolvedValue(false);
   mocks.saveOtherVoiceShortcut.mockImplementation(async (hotkey) => hotkey);
+  mocks.getVoiceToolHotkey.mockResolvedValue(null);
+  mocks.setVoiceToolHotkey.mockImplementation(async (_tool, keys) => keys);
   mocks.getVoiceCustomShortcuts.mockResolvedValue([]);
   mocks.setVoiceCustomShortcuts.mockImplementation(async (shortcuts) => shortcuts);
   // Typeless 默认已安装但没运行：选择它时会出现启动提示；冲突用例自行覆盖。
@@ -1497,6 +1503,7 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_alt"] });
+    expect(mocks.setVoiceToolHotkey).toHaveBeenLastCalledWith("vokie", ["left_alt"]);
     expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
     expect(
       stepSection(vokie, "shortcuts")
@@ -1524,6 +1531,7 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_alt"] });
+    expect(mocks.setVoiceToolHotkey).toHaveBeenLastCalledWith("typeless", ["left_alt"]);
     expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
     expect(
       stepSection(typeless, "shortcuts")
@@ -1535,6 +1543,100 @@ describe("VB-CABLE first-launch guidance", () => {
     );
     expect(stepSection(typeless, "shortcuts").find(".voice-ime-auto-card").exists()).toBe(false);
     typeless.unmount();
+  });
+
+  it("Vokie / Typeless 各自记住快捷键：切去其他工具再切回来恢复上次选择", async () => {
+    const memory: { vokie: string[] | null; typeless: string[] | null } = {
+      vokie: null,
+      typeless: null,
+    };
+    mocks.getVoiceToolHotkey.mockImplementation(async (tool: "vokie" | "typeless") => memory[tool]);
+    mocks.setVoiceToolHotkey.mockImplementation(
+      async (tool: "vokie" | "typeless", keys: string[]) => {
+        memory[tool] = [...keys];
+        return keys;
+      },
+    );
+    mocks.getOtherVoiceHotkey.mockResolvedValue(["left_alt"]);
+    mocks.getVoiceInputTool.mockResolvedValue("vokie");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+
+    const clickTool = async (title: string) => {
+      await wrapper
+        .findAll(".tool-card")
+        .find((card) => card.text().includes(title))!
+        .trigger("click");
+      await flushPromises();
+    };
+    const clickShortcut = async (label: string) => {
+      await stepSection(wrapper, "shortcuts")
+        .findAll(".voice-shortcut-chip .voice-shortcut-select")
+        .find((chip) => chip.text() === label)!
+        .trigger("click");
+      await flushPromises();
+    };
+
+    // Vokie 改为 Ctrl + Win，Typeless 改为左 Alt。
+    await clickShortcut("Ctrl + Win");
+    expect(memory.vokie).toEqual(["left_control", "left_windows"]);
+    await clickTool("Typeless");
+    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["right_alt"] });
+    await clickShortcut("左 Alt");
+    expect(memory.typeless).toEqual(["left_alt"]);
+
+    // 切去「语音输入工具」再切回：各自恢复上次选择，而不是默认右 Alt。
+    await clickTool("语音输入工具");
+    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_alt"] });
+    await clickTool("Vokie");
+    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({
+      keys: ["left_control", "left_windows"],
+    });
+    expect(selectedShortcutLabel(wrapper)).toBe("Ctrl + Win");
+    await clickTool("Typeless");
+    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({ keys: ["left_alt"] });
+    expect(selectedShortcutLabel(wrapper)).toBe("左 Alt");
+    wrapper.unmount();
+  });
+
+  it("Vokie 在手动选择里保存自定义组合键也会更新该工具记忆", async () => {
+    const memory: { vokie: string[] | null; typeless: string[] | null } = {
+      vokie: null,
+      typeless: null,
+    };
+    mocks.getVoiceToolHotkey.mockImplementation(async (tool: "vokie" | "typeless") => memory[tool]);
+    mocks.setVoiceToolHotkey.mockImplementation(
+      async (tool: "vokie" | "typeless", keys: string[]) => {
+        memory[tool] = [...keys];
+        return keys;
+      },
+    );
+    mocks.getVoiceInputTool.mockResolvedValue("vokie");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+
+    await stepSection(wrapper, "shortcuts")
+      .findAll(".chip-select .chip")
+      .find((chip) => chip.text() === "自定义")!
+      .trigger("click");
+    await flushPromises();
+    await switchToManualEditor(wrapper);
+    for (const label of ["右 Alt", "左 Ctrl", "左 Win"]) {
+      await wrapper
+        .findAll(".hotkey-modifier-select .chip")
+        .find((chip) => chip.text() === label)!
+        .trigger("click");
+      await flushPromises();
+    }
+    await confirmHotkeySave(wrapper);
+    expect(mocks.setVoiceHoldHotkey).toHaveBeenLastCalledWith({
+      keys: ["left_control", "left_windows"],
+    });
+    expect(memory.vokie).toEqual(["left_control", "left_windows"]);
+    expect(mocks.saveOtherVoiceShortcut).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it("已安装但没运行：Vokie 状态卡以红色提示打开，启动后状态恢复", async () => {

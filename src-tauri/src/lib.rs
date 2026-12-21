@@ -4715,6 +4715,68 @@ async fn set_other_voice_hotkey(
     result
 }
 
+#[tauri::command]
+async fn get_voice_tool_hotkey(
+    tool: sayall_core::VoiceInputTool,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<Vec<sayall_windows::send_input::KeyCode>>, String> {
+    let tool_name = voice_input_tool_name(Some(tool));
+    let settings = state.settings.clone();
+    let result =
+        match tauri::async_runtime::spawn_blocking(move || settings.load_voice_tool_hotkey(tool))
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("读取语音工具快捷键记忆任务失败：{error}")),
+        };
+    sayall_windows::gatt_note(match &result {
+        Ok(keys) => format!(
+            "shortcut_settings feature=voice_tool_hotkey action=load phase=completed terminal_result=passed tool={tool_name} chosen={} key_count={}",
+            keys.is_some(),
+            keys.as_ref().map(|keys| keys.len()).unwrap_or(0)
+        ),
+        Err(_) => format!(
+            "shortcut_settings feature=voice_tool_hotkey action=load phase=completed terminal_result=failed tool={tool_name} error_domain=settings error_code=load_failed reason=settings_load_failed retryable=true"
+        ),
+    });
+    result
+}
+
+#[tauri::command]
+async fn set_voice_tool_hotkey(
+    tool: sayall_core::VoiceInputTool,
+    keys: Vec<sayall_windows::send_input::KeyCode>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<sayall_windows::send_input::KeyCode>, String> {
+    if let Some(message) = voice_session_edit_rejected(state.platform.as_ref(), "voice_tool_hotkey")
+    {
+        return Err(message);
+    }
+    let tool_name = voice_input_tool_name(Some(tool));
+    let key_count = keys.len();
+    let started = std::time::Instant::now();
+    let settings = state.settings.clone();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        settings.save_voice_tool_hotkey(tool, keys)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("保存语音工具快捷键记忆任务失败：{error}")),
+    };
+    sayall_windows::gatt_note(match &result {
+        Ok(_) => format!(
+            "shortcut_settings feature=voice_tool_hotkey action=save phase=completed terminal_result=passed tool={tool_name} key_count={key_count} elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "shortcut_settings feature=voice_tool_hotkey action=save phase=completed terminal_result=failed tool={tool_name} key_count={key_count} error_domain=settings error_code=save_failed reason=settings_save_failed retryable=true elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+    });
+    result
+}
+
 /// 「其他工具」自定义组合键：当前生效值与工具记忆原子保存。
 #[tauri::command]
 async fn save_other_voice_shortcut(
@@ -7114,6 +7176,8 @@ pub fn run() {
         quit_typeless,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
+        get_voice_tool_hotkey,
+        set_voice_tool_hotkey,
         save_other_voice_shortcut,
         get_voice_custom_shortcuts,
         set_voice_custom_shortcuts,
@@ -7305,6 +7369,8 @@ pub fn run() {
         quit_typeless,
         get_other_voice_hotkey,
         set_other_voice_hotkey,
+        get_voice_tool_hotkey,
+        set_voice_tool_hotkey,
         save_other_voice_shortcut,
         get_voice_custom_shortcuts,
         set_voice_custom_shortcuts,

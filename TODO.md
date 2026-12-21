@@ -1,5 +1,12 @@
 # TODO
 
+## Vokie / Typeless 快捷键切换工具后回落右 Alt（2026-12-21）
+
+- [x] 根因：切换输入工具会统一改写当前生效「按住说话快捷键」，但只有「语音输入工具」有后端记忆（`other-voice-hotkey.json`）；Vokie / Typeless 每次进入都按 `VOICE_TOOL_CHORDS` 回落默认右 Alt。
+- [x] 修复：新增 Vokie / Typeless 各自的持久化快捷键记忆（`voice-tool-hotkeys.json`，`get_voice_tool_hotkey` / `set_voice_tool_hotkey` IPC）；离开工具前记住当前快捷键，切回时恢复记忆，没有记忆才用默认右 Alt；常用快捷键选择与自定义弹窗保存都同步更新当前工具记忆。
+- [x] 自动化 `passed`：ConnectionPage 100 passed（含 Vokie/Typeless 切换其他工具后恢复上次选择、手动保存自定义键更新记忆）、`vue-tsc --noEmit`、`cargo test -p sayall-windows-app voice_tool_hotkey_memory`。
+- [ ] `deferred`：重新出包安装后在安装版 UI 复验切换工具与重启后记忆保持。
+
 ## 微信目标输入法仍异常：SERVICE 虚拟 HID 的 Ctrl+Shift 松键守卫（2026-12-21）
 
 - [x] 根因复现（本机中等完整性探针 + 虚拟 HID/TSF）：目标输入法激活时，`Ctrl+Shift+K` 会被输入法自身快捷键消费，Windows 只看到 `Ctrl+Shift` 松键而切到另一输入法；无中性键的单次清空、先松主键再松修饰键、长按 0.5–2 秒都会切换，而同结构 `Ctrl+Shift+L` 不切换；在主键松开前后插入中性键（F8/F9/F12）可阻止切换。

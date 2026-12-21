@@ -33,6 +33,7 @@ import {
   getVoiceCustomShortcuts,
   getVoiceHoldHotkey,
   getVoiceInputTool,
+  getVoiceToolHotkey,
   getVokieInstallation,
   launchTypeless,
   launchVokie,
@@ -49,6 +50,7 @@ import {
   setVoiceCustomShortcuts,
   setVoiceHoldHotkey,
   setVoiceInputTool,
+  setVoiceToolHotkey,
   startShortcutCapture,
   stopShortcutCapture,
   subscribeShortcutCaptureEdges,
@@ -281,9 +283,13 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   voiceHotkeyMessage.value = "";
   voiceInputTool.value = tool;
   try {
-    // 旧选择迁移到其他工具后，活动快捷键可能比面板记忆更新。
-    if (previous === "other" && tool !== "other" && voiceHotkey.value) {
-      await rememberOtherVoiceHotkey(voiceHotkey.value.keys);
+    // 切换工具会改写当前生效快捷键：离开前先记住上一工具自己的选择。
+    if (previous && previous !== tool && voiceHotkey.value?.keys.length) {
+      if (previous === "other") {
+        await rememberOtherVoiceHotkey(voiceHotkey.value.keys);
+      } else {
+        await rememberVoiceToolHotkey(previous, voiceHotkey.value.keys);
+      }
     }
     await setVoiceInputTool(tool);
   } catch (error) {
@@ -308,16 +314,27 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
       imeListExpanded.value = false;
     }
   }
-  const keys = previous !== tool ? VOICE_TOOL_CHORDS[tool] : null;
-  if (keys) {
-    await applyVoiceHotkey([...keys]);
-  } else if (tool === "other" && previous !== "other") {
-    // 「其他工具」有自己的记忆：切换工具会改写"按住说话快捷键"，
-    // 切回来时按用户上次选的恢复（never = 从未选过 → 保持现状）。
-    const remembered = await getOtherVoiceHotkey();
-    if (remembered) {
-      await applyVoiceHotkey([...remembered]);
-      await ensureLegacyCustomShortcutSaved(voiceHotkey.value);
+  if (previous !== tool) {
+    if (tool === "vokie" || tool === "typeless") {
+      let remembered: KeyCode[] | null = null;
+      try {
+        remembered = await getVoiceToolHotkey(tool);
+      } catch (error) {
+        voiceHotkeyMessage.value = actionErrorText("get_voice_tool_hotkey", error);
+      }
+      const keys =
+        remembered && remembered.length > 0 ? remembered : VOICE_TOOL_CHORDS[tool];
+      if (keys) {
+        await applyVoiceHotkey([...keys]);
+      }
+    } else if (tool === "other") {
+      // 「其他工具」有自己的记忆：切换工具会改写"按住说话快捷键"，
+      // 切回来时按用户上次选的恢复（never = 从未选过 → 保持现状）。
+      const remembered = await getOtherVoiceHotkey();
+      if (remembered) {
+        await applyVoiceHotkey([...remembered]);
+        await ensureLegacyCustomShortcutSaved(voiceHotkey.value);
+      }
     }
   }
   if (tool === "other") {
@@ -339,6 +356,21 @@ async function rememberOtherVoiceHotkey(keys: string[]): Promise<void> {
   }
 }
 
+/** Vokie / Typeless 各自记住快捷键：切换工具后回来按记忆恢复，不回落默认右 Alt。 */
+async function rememberVoiceToolHotkey(
+  tool: AppToolId,
+  keys: readonly KeyCode[],
+): Promise<boolean> {
+  if (keys.length === 0) return true;
+  try {
+    await setVoiceToolHotkey(tool, [...keys]);
+    return true;
+  } catch (error) {
+    voiceHotkeyMessage.value = actionErrorText("set_voice_tool_hotkey", error);
+    return false;
+  }
+}
+
 function hotkeySavedMessage(chord: KeyChord): string {
   const label = voiceHoldHotkeyLabel(chord);
   return voiceInputTool.value === "typeless"
@@ -351,7 +383,11 @@ async function applyShortcutOption(keys: string[]): Promise<void> {
   if (voiceInputTool.value === "other") {
     await applyOtherChord(keys);
   } else {
-    await applyVoiceHotkey(keys);
+    const applied = await applyVoiceHotkey(keys);
+    const tool = voiceInputTool.value;
+    if (applied && (tool === "vokie" || tool === "typeless") && voiceHotkey.value?.keys.length) {
+      await rememberVoiceToolHotkey(tool, voiceHotkey.value.keys);
+    }
   }
 }
 
@@ -558,13 +594,19 @@ async function saveHotkeyEditor(): Promise<void> {
   }
   savingVoiceHotkey.value = true;
   voiceHotkeyMessage.value = "";
-  const usingOtherTool = voiceInputTool.value === "other";
+  const tool = voiceInputTool.value;
+  const usingOtherTool = tool === "other";
   try {
     const saved = usingOtherTool
       ? await saveOtherVoiceShortcut({ keys: [...keys] })
       : await setVoiceHoldHotkey({ keys: [...keys] });
     if (unmounted) return;
     voiceHotkey.value = saved;
+    let toolMemorySaved = true;
+    if (saved && (tool === "vokie" || tool === "typeless")) {
+      toolMemorySaved = await rememberVoiceToolHotkey(tool, saved.keys);
+      if (unmounted) return;
+    }
     if (saved) {
       const remembered = await rememberCustomShortcut(saved);
       if (unmounted) return;
@@ -573,9 +615,11 @@ async function saveHotkeyEditor(): Promise<void> {
         return;
       }
     }
-    voiceHotkeyMessage.value = saved
-      ? hotkeySavedMessage(saved)
-      : t("按住说话快捷键已关闭，语音键仅输出语音");
+    if (toolMemorySaved) {
+      voiceHotkeyMessage.value = saved
+        ? hotkeySavedMessage(saved)
+        : t("按住说话快捷键已关闭，语音键仅输出语音");
+    }
     closeHotkeyEditor();
   } catch (error) {
     if (unmounted) return;

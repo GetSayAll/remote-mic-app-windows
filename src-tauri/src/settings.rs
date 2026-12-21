@@ -7,6 +7,7 @@ use sayall_core::{
 use sayall_windows::send_input::{
     ButtonMappings, ButtonTrigger, KeyChord, KeyCode, BUTTON_MAPPINGS_SCHEMA_VERSION,
 };
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,13 @@ use crate::personalized_configuration::{
 pub struct SettingsStore {
     path: PathBuf,
     access: Arc<Mutex<()>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct VoiceToolHotkeyMemory {
+    vokie: Option<Vec<KeyCode>>,
+    typeless: Option<Vec<KeyCode>>,
 }
 
 /// 个性化配置导入结果：整份拒收与成功分开，让界面给出与 Mac 对齐的提示。
@@ -1087,6 +1095,73 @@ impl SettingsStore {
         Ok(keys)
     }
 
+    fn load_voice_tool_hotkeys_unlocked(&self) -> Result<VoiceToolHotkeyMemory, String> {
+        let path = self.voice_tool_hotkeys_path();
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok(VoiceToolHotkeyMemory::default())
+            }
+            Err(error) => return Err(format!("读取语音工具快捷键记忆失败：{error}")),
+        };
+        serde_json::from_str::<VoiceToolHotkeyMemory>(&contents)
+            .map_err(|error| format!("解析语音工具快捷键记忆失败：{error}"))
+    }
+
+    fn save_voice_tool_hotkeys_unlocked(
+        &self,
+        memory: &VoiceToolHotkeyMemory,
+    ) -> Result<(), String> {
+        let path = self.voice_tool_hotkeys_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("创建应用设置目录失败：{error}"))?;
+        }
+        let contents = serde_json::to_vec_pretty(memory)
+            .map_err(|error| format!("序列化语音工具快捷键记忆失败：{error}"))?;
+        fs::write(path, contents).map_err(|error| format!("保存语音工具快捷键记忆失败：{error}"))
+    }
+
+    /// Vokie / Typeless 各自的快捷键记忆：切换工具会改写当前生效快捷键，
+    /// 切回来时按各自上次选择恢复，而不是回落默认右 Alt。
+    pub fn load_voice_tool_hotkey(
+        &self,
+        tool: VoiceInputTool,
+    ) -> Result<Option<Vec<KeyCode>>, String> {
+        let _guard = lock(&self.access);
+        let memory = self.load_voice_tool_hotkeys_unlocked()?;
+        match tool {
+            VoiceInputTool::Vokie => Ok(memory.vokie),
+            VoiceInputTool::Typeless => Ok(memory.typeless),
+            VoiceInputTool::Other => Err("仅支持 Vokie / Typeless 的快捷键记忆".to_owned()),
+        }
+    }
+
+    pub fn save_voice_tool_hotkey(
+        &self,
+        tool: VoiceInputTool,
+        keys: Vec<KeyCode>,
+    ) -> Result<Vec<KeyCode>, String> {
+        let _guard = lock(&self.access);
+        if !matches!(tool, VoiceInputTool::Vokie | VoiceInputTool::Typeless) {
+            return Err("仅支持 Vokie / Typeless 的快捷键记忆".to_owned());
+        }
+        if keys.is_empty() {
+            return Err("语音快捷键无效：组合不能为空".to_owned());
+        }
+        let chord = KeyChord { keys: keys.clone() };
+        chord
+            .validated()
+            .map_err(|error| format!("语音快捷键无效：{error}"))?;
+        let mut memory = self.load_voice_tool_hotkeys_unlocked()?;
+        match tool {
+            VoiceInputTool::Vokie => memory.vokie = Some(keys.clone()),
+            VoiceInputTool::Typeless => memory.typeless = Some(keys.clone()),
+            VoiceInputTool::Other => return Err("仅支持 Vokie / Typeless 的快捷键记忆".to_owned()),
+        }
+        self.save_voice_tool_hotkeys_unlocked(&memory)?;
+        Ok(keys)
+    }
+
     /// 「其他工具」自定义组合键：当前生效值与工具记忆一起保存，任一步失败都保持旧值。
     pub fn save_other_voice_shortcut(
         &self,
@@ -1187,6 +1262,10 @@ impl SettingsStore {
 
     fn other_voice_hotkey_path(&self) -> PathBuf {
         self.path.with_file_name("other-voice-hotkey.json")
+    }
+
+    fn voice_tool_hotkeys_path(&self) -> PathBuf {
+        self.path.with_file_name("voice-tool-hotkeys.json")
     }
 
     fn update(&self, operation: &str, update: impl FnOnce(&mut AppSettings)) -> Result<(), String> {
@@ -2542,6 +2621,72 @@ mod tests {
             .is_err());
 
         let _ = std::fs::remove_file(store.voice_hold_hotkey_path());
+    }
+
+    #[test]
+    fn voice_tool_hotkey_memory_is_per_tool_and_validated() {
+        let base =
+            std::env::temp_dir().join(format!("sayall-voice-tool-hotkeys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let store = SettingsStore::new(base.join("settings.json"));
+        assert_eq!(
+            store.load_voice_tool_hotkey(VoiceInputTool::Vokie).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .load_voice_tool_hotkey(VoiceInputTool::Typeless)
+                .unwrap(),
+            None
+        );
+
+        let vokie = vec![KeyCode::LeftAlt];
+        let typeless = vec![KeyCode::RightControl];
+        assert_eq!(
+            store
+                .save_voice_tool_hotkey(VoiceInputTool::Vokie, vokie.clone())
+                .unwrap(),
+            vokie
+        );
+        assert_eq!(
+            store
+                .save_voice_tool_hotkey(VoiceInputTool::Typeless, typeless.clone())
+                .unwrap(),
+            typeless
+        );
+        assert_eq!(
+            store.load_voice_tool_hotkey(VoiceInputTool::Vokie).unwrap(),
+            Some(vec![KeyCode::LeftAlt])
+        );
+        assert_eq!(
+            store
+                .load_voice_tool_hotkey(VoiceInputTool::Typeless)
+                .unwrap(),
+            Some(vec![KeyCode::RightControl])
+        );
+
+        let vokie_next = vec![KeyCode::LeftControl, KeyCode::LeftWindows];
+        store
+            .save_voice_tool_hotkey(VoiceInputTool::Vokie, vokie_next.clone())
+            .unwrap();
+        assert_eq!(
+            store.load_voice_tool_hotkey(VoiceInputTool::Vokie).unwrap(),
+            Some(vokie_next)
+        );
+        assert_eq!(
+            store
+                .load_voice_tool_hotkey(VoiceInputTool::Typeless)
+                .unwrap(),
+            Some(typeless)
+        );
+        assert!(store
+            .save_voice_tool_hotkey(VoiceInputTool::Vokie, Vec::new())
+            .is_err());
+        assert!(store
+            .save_voice_tool_hotkey(VoiceInputTool::Other, vec![KeyCode::LeftAlt])
+            .is_err());
+        assert!(store.load_voice_tool_hotkey(VoiceInputTool::Other).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

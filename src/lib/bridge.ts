@@ -1818,6 +1818,29 @@ export async function setOtherVoiceHotkey(keys: KeyCode[]): Promise<KeyCode[] | 
 }
 
 /**
+ * Vokie / Typeless 各自的快捷键记忆：切换输入工具会改写当前生效快捷键，
+ * 切回该工具时按这里记住的组合恢复；`null` = 尚未改过，使用默认右 Alt。
+ */
+export async function getVoiceToolHotkey(
+  tool: Exclude<VoiceInputTool, "other">,
+): Promise<KeyCode[] | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<KeyCode[] | null>("get_voice_tool_hotkey", { tool });
+}
+
+export async function setVoiceToolHotkey(
+  tool: Exclude<VoiceInputTool, "other">,
+  keys: KeyCode[],
+): Promise<KeyCode[]> {
+  if (!isTauriRuntime()) {
+    return keys;
+  }
+  return invoke<KeyCode[]>("set_voice_tool_hotkey", { tool, keys });
+}
+
+/**
  * 「其他工具」自定义组合键保存：当前生效快捷键与工具记忆由后端一次写入，
  * 校验或落盘失败时两者都保持旧值。
  */
