@@ -500,6 +500,32 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
   !insertmacro SayAllUserScopeEnd
 !macroend
 
+; ── 手机语音服务运行状态复查（2026-12-22）────────────────────────────────
+; 部署完成后独立复查服务状态：$R7=1/0（是否运行），$R8=RUNNING/STOPPED/MISSING。
+; 所有命令都走 $SYSDIR 绝对路径：安装器进程可能继承被改写过的 PATH——2026-12-22
+; 现场里 Git/MSYS 的 find.exe 排在 System32 前面，裸 `find "RUNNING"` 恒失败退出 1，
+; 正在运行的服务被误判成 STOPPED，新版应用据此误报「上次安装没有完成」。
+; `cmd /c` 后整条命令外层多包一对引号，cmd 才会剥掉最外层引号、保留各可执行文件
+; 自己的引号（否则带引号的首个程序名会被 cmd 解析错）。
+!macro SayAllQueryPhoneServiceRunning _service
+  nsExec::ExecToStack '"$SYSDIR\cmd.exe" /c ""$SYSDIR\sc.exe" query ${_service} | "$SYSDIR\find.exe" "RUNNING""'
+  Pop $2
+  Pop $3
+  ${If} $2 = 0
+    StrCpy $R7 "1"
+    StrCpy $R8 "RUNNING"
+  ${Else}
+    nsExec::ExecToStack '"$SYSDIR\sc.exe" query ${_service}'
+    Pop $2
+    Pop $3
+    ${If} $2 = 0
+      StrCpy $R8 "STOPPED"
+    ${Else}
+      StrCpy $R8 "MISSING"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; ── 手机语音服务随安装包部署（第 6 项，2026-12-04）────────────────────
 ; 载荷随包分发到 $INSTDIR\phone-service（payload/ 自包含发布 + install-service.ps1）。
 ; 安装器此时已提权：直接以 -SourceDir 模式部署——注册/换新服务、
@@ -566,22 +592,7 @@ LangString SAYALL_INSTALL_DIR_FIXED_DRIVE_ONLY 1033 "Install SayAll on a local f
     ; 2026-12-13 客户现场：脚本 exit=1 只说明"部署失败"，看不出失败在哪一步或
     ; 服务是否真的起来了。这里独立复查服务状态（sc 的状态名不随系统语言变化），
     ; 并把结果同时写进机器日志和用户可读状态文件。
-    nsExec::ExecToStack 'cmd /c sc.exe query SayAllService | find "RUNNING"'
-    Pop $2
-    Pop $3
-    ${If} $2 = 0
-      StrCpy $R7 "1"
-      StrCpy $R8 "RUNNING"
-    ${Else}
-      nsExec::ExecToStack 'sc.exe query SayAllService'
-      Pop $2
-      Pop $3
-      ${If} $2 = 0
-        StrCpy $R8 "STOPPED"
-      ${Else}
-        StrCpy $R8 "MISSING"
-      ${EndIf}
-    ${EndIf}
+    !insertmacro SayAllQueryPhoneServiceRunning "SayAllService"
     ${If} $0 = 0
     ${AndIf} $R7 = "1"
       StrCpy $R9 "ok"
