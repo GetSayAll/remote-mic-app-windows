@@ -18,9 +18,10 @@
 //! K | B | E                                    （服务 → App：成功 / busy / 失败断开）
 //! ```
 //!
-//! usages 为 HID Keyboard/Keypad 页 usage；`sayall-phone-voice` profile 的
-//! 描述符只覆盖 0x00–0x65，媒体/音量键（Consumer 页）不在可注入范围——这类
-//! 和弦返回 `usage_unsupported`，调用方维持现状（SendInput）。
+//! usages 为 HID usage：`< 0x80` 走 Keyboard/Keypad 页（`sayall-phone-voice`
+//! 的键盘集合，0x00–0x73）；`≥ 0x80` 为 Consumer 页（音量/静音键
+//! 0xE9/0xEA/0xE2 与媒体播放控制键 0xCD/0xB5/0xB6，描述符的 Consumer Control
+//! 集合，服务经 HIDMaestro `SubmitConsumer` 提交，与物理媒体键等价）。
 
 use crate::relay_common::{create_pipe_instance, read_token, PipeSecurity, TOKEN_HELLO, TOKEN_LEN};
 use crate::send_input::{KeyChord, KeyCode};
@@ -45,6 +46,9 @@ const ACK_OK: u8 = b'K';
 const ACK_BUSY: u8 = b'B';
 const ACK_ERR: u8 = b'E';
 pub const MAX_USAGES: usize = 6;
+/// usage 值 ≥ 该阈值为 Consumer 页（键盘页最大 0x73；服务端按同一阈值分流到 HIDMaestro
+/// `SubmitConsumer`；目前映射 0xE2 静音 / 0xE9 音量+ / 0xEA 音量−）。
+pub const CONSUMER_USAGE_MIN: u8 = 0x80;
 pub const MIN_HOLD_MS: u8 = 10;
 pub const MAX_HOLD_MS: u8 = 200;
 pub const DEFAULT_HOLD_MS: u8 = 40;
@@ -95,8 +99,10 @@ impl TapRequest {
     }
 }
 
-/// KeyCode → HID Keyboard/Keypad usage。`None` = 本 profile 描述符不覆盖
-/// （媒体键/音量键在 Consumer 页），调用方保持 SendInput 路径。
+/// KeyCode → HID usage。`v < CONSUMER_USAGE_MIN` 为 Keyboard/Keypad 页 usage；
+/// `v >= CONSUMER_USAGE_MIN` 为 Consumer 页 usage（音量 0xE9/0xEA、静音 0xE2、
+/// 播放暂停 0xCD、下一首 0xB5、上一首 0xB6）。
+/// `None` = 未覆盖（仅修饰键由 `chord_to_request` 归入 modifiers），调用方保持 SendInput。
 pub fn key_usage(key: KeyCode) -> Option<u8> {
     Some(match key {
         KeyCode::A => 0x04,
@@ -191,8 +197,14 @@ pub fn key_usage(key: KeyCode) -> Option<u8> {
         KeyCode::NumpadDecimal => 0x63,
         KeyCode::Oem102 => 0x64,
         KeyCode::Apps => 0x65,
-        // 修饰键由 chord_to_tap 归入 modifiers，不会走到这里；媒体/音量键
-        // （Consumer 页）超出本 profile 描述符范围。
+        // 修饰键由 chord_to_tap 归入 modifiers，不会走到这里；音量/静音/媒体
+        // 播放控制键走 Consumer 页（见上），描述符 Consumer Control 集合覆盖。
+        KeyCode::VolumeMute => 0xE2,
+        KeyCode::VolumeUp => 0xE9,
+        KeyCode::VolumeDown => 0xEA,
+        KeyCode::MediaPlayPause => 0xCD,
+        KeyCode::MediaNext => 0xB5,
+        KeyCode::MediaPrev => 0xB6,
         KeyCode::Control
         | KeyCode::LeftControl
         | KeyCode::RightControl
@@ -203,13 +215,7 @@ pub fn key_usage(key: KeyCode) -> Option<u8> {
         | KeyCode::LeftAlt
         | KeyCode::RightAlt
         | KeyCode::LeftWindows
-        | KeyCode::RightWindows
-        | KeyCode::VolumeMute
-        | KeyCode::VolumeDown
-        | KeyCode::VolumeUp
-        | KeyCode::MediaPrev
-        | KeyCode::MediaNext
-        | KeyCode::MediaPlayPause => return None,
+        | KeyCode::RightWindows => return None,
     })
 }
 
@@ -244,6 +250,11 @@ fn chord_to_request(chord: &KeyChord, hold_ms: u8) -> Option<TapRequest> {
             continue;
         }
         let usage = key_usage(*key)?;
+        // Consumer 页（音量键）只支持单键无修饰：与系统音量键语义一致，避免把
+        // 组合快捷键误提交成系统音量/静音动作。
+        if usage >= CONSUMER_USAGE_MIN && (modifiers != 0 || count > 0 || chord.keys.len() != 1) {
+            return None;
+        }
         if count == MAX_USAGES {
             return None;
         }
@@ -732,18 +743,28 @@ mod tests {
     }
 
     #[test]
-    fn chord_to_tap_rejects_media_and_volume_keys() {
-        for key in [
-            KeyCode::MediaPlayPause,
-            KeyCode::MediaNext,
-            KeyCode::MediaPrev,
-            KeyCode::VolumeUp,
-            KeyCode::VolumeDown,
-            KeyCode::VolumeMute,
+    fn chord_to_tap_maps_media_keys_to_consumer_page() {
+        for (key, usage) in [
+            (KeyCode::VolumeMute, 0xE2),
+            (KeyCode::VolumeUp, 0xE9),
+            (KeyCode::VolumeDown, 0xEA),
+            (KeyCode::MediaPlayPause, 0xCD),
+            (KeyCode::MediaNext, 0xB5),
+            (KeyCode::MediaPrev, 0xB6),
         ] {
-            assert_eq!(key_usage(key), None, "{key:?}");
-            assert!(chord_to_tap(&chord(&[key])).is_none(), "{key:?}");
+            assert_eq!(key_usage(key), Some(usage), "{key:?}");
+            let tap = chord_to_tap(&chord(&[key])).expect("consumer tap");
+            assert_eq!(tap.modifiers, 0);
+            assert_eq!(tap.count, 1);
+            assert_eq!(tap.usages[0], usage);
         }
+    }
+
+    #[test]
+    fn chord_to_tap_rejects_consumer_keys_in_combinations() {
+        assert!(chord_to_tap(&chord(&[KeyCode::LeftControl, KeyCode::VolumeUp])).is_none());
+        assert!(chord_to_tap(&chord(&[KeyCode::VolumeUp, KeyCode::VolumeDown])).is_none());
+        assert!(chord_to_tap(&chord(&[KeyCode::LeftAlt, KeyCode::MediaPlayPause])).is_none());
     }
 
     #[test]
@@ -807,7 +828,8 @@ mod tests {
             MAX_HOLD_MS
         );
         assert!(chord_supported(&voice));
-        assert!(!chord_supported(&chord(&[KeyCode::VolumeUp])));
+        assert!(chord_supported(&chord(&[KeyCode::VolumeUp])));
+        assert!(chord_supported(&chord(&[KeyCode::MediaPlayPause])));
     }
 
     #[test]
