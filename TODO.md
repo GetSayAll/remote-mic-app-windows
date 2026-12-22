@@ -2,10 +2,10 @@
 
 ## 豆包输入法测试框下划线残留 / 「已复制」兜底粘贴不上屏（单侧 Alt 不补点取消键，2026-12-22）
 
-- [x] 根因（用户日志 + 设备级虚拟键盘/ TTS 本机探针复现；详见 `Bugs/2026-12-22-doubao-test-box-alt-cancel-breaks-ime-commit.md`）：当日 Vokie 修复给含 Alt 的按住释放统一补点另一侧 Alt，设备级单 Alt（`broker_alt`，其他工具 + 单侧 Alt，如豆包输入法长按右 Alt）也被补点了左 Alt。这类输入法在全局钩子里消费触发键，WebView2 不会进入 Alt 菜单模式；补点左 Alt 反而把测试框切进菜单模式，并打断豆包正在进行的 TSF composition/提交，留下下划线预编辑/内容不完整，同时吞掉后续 Ctrl+V（「已复制」兜底粘贴不上屏）。
-- [x] 修复：`ble.rs` 新增 `virtual_hold_cancel_key`——`VirtualHoldUnstick::Alt`（单侧 Alt 设备级按住）不再补点另一侧 Alt；`VirtualHoldUnstick::Chord` 保持 `alt_menu_cancel_key`（Vokie/Typeless/服务和弦）。`phone_voice.rs` 的 `HeldTrigger::VirtualHid` 携带 `cancel_key`：单侧 Alt 按住为 `None`，服务虚拟键盘弦取 `alt_menu_cancel_key(&chord)`（`release`/`interrupt` 同步）。SendInput 和弦取消与外部应用行为不变。
-- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib` 834 passed / 24 ignored（新增 `single_alt_device_hold_never_taps_another_alt`；`phone_voice` 11 passed、`physical_voice_path_tests` 6 passed）；`cargo fmt --all -- --check` passed。本机探针复现：不补取消键时豆包在测试框提交「你好世界」且无下划线、Ctrl+V 可用；补点左 Alt（84/104/500ms）复现下划线预编辑残留与编辑加速键被吞；设备级虚拟键盘 Ctrl+V 可直接粘贴。
-- [ ] `deferred`：重新出包安装后在安装版测试框/外部应用分别复验豆包输入法（直接提交无下划线、「已复制」兜底自动粘贴），RC001/RC003 真机与 Vokie 回归。
+- [x] 根因（用户日志 + 设备级虚拟键盘/ TTS 本机探针复现；详见 `Bugs/2026-12-22-doubao-test-box-alt-cancel-breaks-ime-commit.md`）：当日 Vokie 修复给含 Alt 的按住释放统一补点另一侧 Alt；「语音输入工具」（Other，如豆包输入法长按右 Alt）也会被补点。这类输入法在全局钩子里消费触发键，WebView2 不会进入 Alt 菜单模式；补点左 Alt 反而把测试框切进菜单模式，并打断豆包正在进行的 TSF composition/提交，留下下划线预编辑/内容不完整，同时吞掉后续 Ctrl+V（「已复制」兜底粘贴不上屏）。
+- [x] 修复：`ble.rs` 新增 `voice_hold_cancel_key(tool, chord)`——`Other` 对任意快捷键（单侧 Alt 或自定义含 Alt 和弦）都不补点另一侧 Alt；Vokie/Typeless 保留 `alt_menu_cancel_key`。`VoiceVirtualHold` / `HeldVoiceHotkey` 在按下时记录取消键，`release_virtual_hid_hold_async` / `release_voice_hold_hotkey` 释放时直接使用。`phone_voice.rs` 的 `HeldTrigger::Chord` / `VirtualHid` 同样携带按工具计算的 `cancel_key`（`Other` 不补点；Vokie/Typeless 服务和弦取另一侧 Alt，顺带修正旧逻辑虚拟键盘弦一律点左 Alt）。SendInput 和弦取消与外部应用行为不变。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows --lib` 834 passed / 24 ignored（`other_tool_never_taps_another_alt` 覆盖 Other 单侧 Alt/含 Alt 和弦、Vokie/Typeless、不含 Alt 和弦；`phone_voice` 11 passed、`physical_voice_path_tests` 6 passed）；`cargo fmt --all -- --check`、`cargo test --workspace` 通过。本机探针复现：不补取消键时豆包在测试框提交「你好世界」且无下划线、Ctrl+V 可用；补点左 Alt（84/104/500ms）复现下划线预编辑残留与编辑加速键被吞；设备级虚拟键盘 Ctrl+V 可直接粘贴。
+- [ ] `deferred`：重新出包安装后在安装版测试框/外部应用分别复验豆包输入法（单侧 Alt，直接提交无下划线、「已复制」兜底自动粘贴）、自定义含 Alt 快捷键（如另配 Other 输入法）、Vokie 回归，以及 RC001/RC003 真机验收。
 
 ## Vokie 在无线麦测试框中不上屏（Alt 语音快捷键→WebView2 菜单模式，2026-12-22）
 

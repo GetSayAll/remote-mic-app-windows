@@ -50,9 +50,12 @@ pub struct PhoneVoiceSession {
 /// 语音键的按下方式。释放时必须按同一种方式成对放开。
 #[derive(Debug)]
 enum HeldTrigger {
-    /// 通过 `SendInput` 注入的「按住说话」和弦。
-    Chord(KeyChord),
-    /// 通过设备层虚拟键盘发出的按键：单侧 Alt（`cancel_key = None`）或服务和弦。
+    /// 通过 `SendInput` 注入的「按住说话」和弦（含释放后的 Alt 菜单取消键）。
+    Chord {
+        chord: KeyChord,
+        cancel_key: Option<KeyCode>,
+    },
+    /// 通过设备层虚拟键盘发出的按键：取消键在按下时按工具与和弦计算。
     VirtualHid {
         hold: Box<dyn VirtualHidHold>,
         cancel_key: Option<KeyCode>,
@@ -262,7 +265,7 @@ pub fn press(
                             ));
                             held = Some(HeldTrigger::VirtualHid {
                                 hold: Box::new(hold),
-                                cancel_key: crate::ble::alt_menu_cancel_key(&chord),
+                                cancel_key: crate::ble::voice_hold_cancel_key(tool, &chord),
                             });
                         }
                         Err(reason) => gatt_note(format!(
@@ -310,7 +313,8 @@ pub fn press(
                                         "voice_ime_probe source=phone session={session_id} outcome=accepted elapsed_ms={probe_elapsed_ms}"
                                     ));
                                 }
-                                held = Some(HeldTrigger::Chord(chord));
+                                let cancel_key = crate::ble::voice_hold_cancel_key(tool, &chord);
+                                held = Some(HeldTrigger::Chord { chord, cancel_key });
                             } else {
                                 gatt_note(format!(
                                     "voice_ime_probe source=phone session={session_id} outcome=unresponsive elapsed_ms={probe_elapsed_ms} action=service_fallback"
@@ -330,7 +334,9 @@ pub fn press(
                                         ));
                                         held = Some(HeldTrigger::VirtualHid {
                                             hold: Box::new(hold),
-                                            cancel_key: crate::ble::alt_menu_cancel_key(&chord),
+                                            cancel_key: crate::ble::voice_hold_cancel_key(
+                                                tool, &chord,
+                                            ),
                                         });
                                     }
                                     Err(reason) => {
@@ -343,7 +349,10 @@ pub fn press(
                                                     "chord_press result=ok source=phone session={session_id} gap_ms={}",
                                                     crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
                                                 ));
-                                                held = Some(HeldTrigger::Chord(chord));
+                                                let cancel_key =
+                                                    crate::ble::voice_hold_cancel_key(tool, &chord);
+                                                held =
+                                                    Some(HeldTrigger::Chord { chord, cancel_key });
                                             }
                                             Err(error) => send_input_error = Some(error),
                                         }
@@ -642,11 +651,11 @@ pub fn release(
         return;
     }
     match session.held.take() {
-        Some(HeldTrigger::Chord(chord)) => {
+        Some(HeldTrigger::Chord { chord, cancel_key }) => {
             match send_input.release(&chord) {
                 Ok(_) => crate::ble::cancel_own_webview_alt_menu_mode(
                     send_input,
-                    crate::ble::alt_menu_cancel_key(&chord),
+                    cancel_key,
                     crate::ime::foreground_is_self(),
                     "send_input",
                 ),
@@ -697,11 +706,11 @@ pub fn interrupt(
         return;
     }
     match session.held.take() {
-        Some(HeldTrigger::Chord(chord)) => {
+        Some(HeldTrigger::Chord { chord, cancel_key }) => {
             match send_input.release(&chord) {
                 Ok(_) => crate::ble::cancel_own_webview_alt_menu_mode(
                     send_input,
-                    crate::ble::alt_menu_cancel_key(&chord),
+                    cancel_key,
                     crate::ime::foreground_is_self(),
                     "send_input",
                 ),

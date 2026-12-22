@@ -251,10 +251,18 @@ impl VirtualHoldUnstick {
     }
 }
 
-/// 虚拟键盘按住的手势：关联解粘保险参数，释放后据此补发 UP。
+/// 虚拟键盘按住的手势：关联解粘保险参数与释放后的 Alt 菜单取消键。
 struct VoiceVirtualHold {
     hold: Box<dyn crate::phone_voice::VirtualHidHold>,
     unstick: VirtualHoldUnstick,
+    cancel_key: Option<KeyCode>,
+}
+
+/// 通过 SendInput 按住的说话和弦：同时记住释放后是否补点另一侧 Alt。
+#[derive(Debug, Clone)]
+struct HeldVoiceHotkey {
+    chord: KeyChord,
+    cancel_key: Option<KeyCode>,
 }
 
 /// 每次成功按下设备级 Alt 递增；释放后的保险只在"没有更新一代按下"时补发 UP，
@@ -371,18 +379,23 @@ pub(crate) fn alt_menu_cancel_key(chord: &KeyChord) -> Option<KeyCode> {
     }
 }
 
-/// 设备级虚拟键盘按住释放后要补点的 Alt 菜单模式取消键。
+/// 语音键释放后是否要补点另一侧 Alt，退出前台 WebView2 的 Alt 菜单模式。
 ///
-/// 单侧 Alt（`broker_alt`，只用于「语音输入工具」+ 单侧 Alt，如豆包输入法
-/// 的长按右 Alt）**不补点**：这类输入法会在全局钩子里消费掉触发键，前台
-/// WebView2 根本不会进入 Alt 菜单模式；释放后再点另一侧 Alt 反而会把测试框
-/// 切进菜单模式，并打断输入法正在进行的 TSF composition/提交，留下下划线
-/// 预编辑、吞掉后续 Ctrl+V（2026-12-22 虚拟 HID + TTS 复现）。
-/// 含 Alt 的和弦（Vokie/Typeless/服务虚拟键盘和弦）仍按旧规则取另一侧 Alt。
-fn virtual_hold_cancel_key(unstick: &VirtualHoldUnstick) -> Option<KeyCode> {
-    match unstick {
-        VirtualHoldUnstick::Alt { .. } => None,
-        VirtualHoldUnstick::Chord { chord, .. } => alt_menu_cancel_key(chord),
+/// 「语音输入工具」（Other）是输入法语音入口（豆包输入法 / 微信输入法等）：
+/// 这类工具通常在全局快捷键钩子里消费触发键，前台 WebView2 根本不会进入
+/// Alt 菜单模式；释放后再点另一侧 Alt 反而会把测试框切进菜单模式，并打断
+/// 输入法正在进行的 TSF composition/提交，留下下划线预编辑、吞掉后续 Ctrl+V
+/// （2026-12-22 虚拟 HID + TTS 复现）。因此 Other 的任意快捷键（单侧 Alt 或
+/// 自定义含 Alt 和弦）都不补点。
+/// Vokie / Typeless 等独立语音工具不消费 Alt，含 Alt 的和弦（如右 Alt + V）
+/// 仍按旧规则取快捷键不含的另一侧 Alt。
+pub(crate) fn voice_hold_cancel_key(
+    tool: Option<VoiceInputTool>,
+    chord: &KeyChord,
+) -> Option<KeyCode> {
+    match tool {
+        Some(VoiceInputTool::Other) => None,
+        _ => alt_menu_cancel_key(chord),
     }
 }
 
@@ -430,7 +443,11 @@ fn release_virtual_hid_hold_async(held: &mut Option<VoiceVirtualHold>, source: &
         return;
     };
     VOICE_VIRTUAL_HOLD_ACTIVE.store(false, Ordering::Relaxed);
-    let VoiceVirtualHold { hold, unstick } = held;
+    let VoiceVirtualHold {
+        hold,
+        unstick,
+        cancel_key,
+    } = held;
     let label = unstick.source_label();
     // 按住型和弦的代次在释放瞬间同步消费（必须早于下一次按下 begin_hold）。
     let chord_epoch = match &unstick {
@@ -439,7 +456,6 @@ fn release_virtual_hid_hold_async(held: &mut Option<VoiceVirtualHold>, source: &
         }
         VirtualHoldUnstick::Alt { .. } => None,
     };
-    let cancel_key = virtual_hold_cancel_key(&unstick);
     let _ = thread::Builder::new()
         .name("voice-virtual-hold-release".into())
         .spawn(move || {
@@ -1225,7 +1241,7 @@ fn worker_loop(
     let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
     // 缺席态连续短扫描的计数（每 N 次折算一次「重连次数」，见 `schedule_absent_scan`）。
     let mut gate_scans: u32 = 0;
-    let mut held_hotkey: Option<KeyChord> = None;
+    let mut held_hotkey: Option<HeldVoiceHotkey> = None;
     // 设备级虚拟键盘（broker）持有的本轮语音手势；与 held_hotkey 一样必须
     // 在停止/中止/断连/退出路径成对释放（§5.11 的来源隔离）。
     let mut held_virtual_hid: Option<VoiceVirtualHold> = None;
@@ -2226,7 +2242,7 @@ fn attempt_connection(
     audio: &AudioRuntime,
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
-    held_hotkey: &mut Option<KeyChord>,
+    held_hotkey: &mut Option<HeldVoiceHotkey>,
     held_virtual_hid: &mut Option<VoiceVirtualHold>,
     session: &mut Option<BleSession>,
     pipeline: &mut AtvvVoicePipeline,
@@ -3085,7 +3101,7 @@ fn invalidate_connection(
     audio: &AudioRuntime,
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
-    held_hotkey: &mut Option<KeyChord>,
+    held_hotkey: &mut Option<HeldVoiceHotkey>,
     held_virtual_hid: &mut Option<VoiceVirtualHold>,
     connection_generation: &mut u64,
     usage: &UsageCounters,
@@ -3849,7 +3865,7 @@ fn handle_control(
     voice_hold_hotkey: &Mutex<Option<KeyChord>>,
     voice_input_tool: &Mutex<Option<VoiceInputTool>>,
     typeless_tap: &mut TypelessTap,
-    held_hotkey: &mut Option<KeyChord>,
+    held_hotkey: &mut Option<HeldVoiceHotkey>,
     held_virtual_hid: &mut Option<VoiceVirtualHold>,
     virtual_hid: Option<&dyn crate::phone_voice::VirtualHidTrigger>,
     usage: &UsageCounters,
@@ -4188,6 +4204,8 @@ fn handle_control(
                                 usage: alt_usage,
                                 epoch: hold_epoch,
                             },
+                            // 单侧 Alt 只用于 Other（输入法语音入口），消费触发键且不补点。
+                            cancel_key: None,
                         });
                         VOICE_VIRTUAL_HOLD_ACTIVE.store(true, Ordering::Relaxed);
                         gatt_note(format!(
@@ -4234,6 +4252,7 @@ fn handle_control(
                                     chord: chord.clone(),
                                     epoch: hold_epoch,
                                 },
+                                cancel_key: voice_hold_cancel_key(attempt_tool, &chord),
                             });
                             VOICE_VIRTUAL_HOLD_ACTIVE.store(true, Ordering::Relaxed);
                             held_via_service = true;
@@ -4288,12 +4307,16 @@ fn handle_control(
                                         "voice_ime_probe session={session_id} outcome=accepted elapsed_ms={probe_elapsed_ms}"
                                     ));
                                 }
-                                *held_hotkey = Some(chord);
+                                let cancel_key = voice_hold_cancel_key(attempt_tool, &chord);
+                                *held_hotkey = Some(HeldVoiceHotkey { chord, cancel_key });
                             } else {
                                 gatt_note(format!(
                                     "voice_ime_probe session={session_id} outcome=unresponsive elapsed_ms={probe_elapsed_ms} action=service_fallback"
                                 ));
-                                *held_hotkey = Some(chord.clone());
+                                *held_hotkey = Some(HeldVoiceHotkey {
+                                    chord: chord.clone(),
+                                    cancel_key: voice_hold_cancel_key(attempt_tool, &chord),
+                                });
                                 release_voice_hold_hotkey(send_input, held_hotkey);
                                 release_virtual_hid_hold_async(
                                     held_virtual_hid,
@@ -4310,6 +4333,7 @@ fn handle_control(
                                                 chord: chord.clone(),
                                                 epoch: hold_epoch,
                                             },
+                                            cancel_key: voice_hold_cancel_key(attempt_tool, &chord),
                                         });
                                         VOICE_VIRTUAL_HOLD_ACTIVE.store(true, Ordering::Relaxed);
                                         service_ok = true;
@@ -4329,7 +4353,10 @@ fn handle_control(
                                                 "chord_press result=ok session={session_id} gap_ms={}",
                                                 crate::send_input::HOLD_CHORD_EVENT_GAP.as_millis(),
                                             ));
-                                            *held_hotkey = Some(chord);
+                                            let cancel_key =
+                                                voice_hold_cancel_key(attempt_tool, &chord);
+                                            *held_hotkey =
+                                                Some(HeldVoiceHotkey { chord, cancel_key });
                                         }
                                         Err(error) => send_input_error = Some(error),
                                     }
@@ -4530,7 +4557,7 @@ fn handle_audio(
     audio: &AudioRuntime,
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
-    held_hotkey: &mut Option<KeyChord>,
+    held_hotkey: &mut Option<HeldVoiceHotkey>,
     held_virtual_hid: &mut Option<VoiceVirtualHold>,
     active_voice_samples: &mut u64,
     gain_db: &Mutex<f32>,
@@ -4649,7 +4676,7 @@ fn abort_voice_session(
     audio: &AudioRuntime,
     send_input: &SendInputRuntime,
     typeless_tap: &mut TypelessTap,
-    held_hotkey: &mut Option<KeyChord>,
+    held_hotkey: &mut Option<HeldVoiceHotkey>,
     held_virtual_hid: &mut Option<VoiceVirtualHold>,
     active_voice_samples: &mut u64,
     session_id: Option<u8>,
@@ -4689,9 +4716,12 @@ fn abort_voice_session(
 /// 并立即清除持有状态，保证断连、睡眠、中止和退出路径不会留下粘住的按键。
 /// 释放失败会记录在 SendInput 快照的 last_error 中，由诊断摘要呈现。
 /// 同时解除语音键 F5 抑制器的会话武装（覆盖停止/中止/断连/退出全部路径）。
-fn release_voice_hold_hotkey(send_input: &SendInputRuntime, held_hotkey: &mut Option<KeyChord>) {
+fn release_voice_hold_hotkey(
+    send_input: &SendInputRuntime,
+    held_hotkey: &mut Option<HeldVoiceHotkey>,
+) {
     crate::key_suppressor::set_session_active(false);
-    if let Some(chord) = held_hotkey.take() {
+    if let Some(HeldVoiceHotkey { chord, cancel_key }) = held_hotkey.take() {
         // 功能点日志：释放结果（与 chord_press 成对，粘键排查的另一半）。
         let result = send_input.release(&chord);
         let released = result.is_ok();
@@ -4710,7 +4740,7 @@ fn release_voice_hold_hotkey(send_input: &SendInputRuntime, held_hotkey: &mut Op
         if released {
             cancel_own_webview_alt_menu_mode(
                 send_input,
-                alt_menu_cancel_key(&chord),
+                cancel_key,
                 crate::ime::foreground_is_self(),
                 "send_input",
             );
@@ -4723,10 +4753,10 @@ fn release_voice_hold_hotkey(send_input: &SendInputRuntime, held_hotkey: &mut Op
 #[cfg(test)]
 mod alt_menu_mode_cancel_tests {
     use super::{
-        alt_menu_cancel_key, should_cancel_own_webview_alt_menu_mode, virtual_hold_cancel_key,
-        VirtualHoldUnstick,
+        alt_menu_cancel_key, should_cancel_own_webview_alt_menu_mode, voice_hold_cancel_key,
     };
     use crate::send_input::{KeyChord, KeyCode};
+    use sayall_core::settings::VoiceInputTool;
 
     fn chord(keys: &[KeyCode]) -> KeyChord {
         KeyChord {
@@ -4772,30 +4802,44 @@ mod alt_menu_mode_cancel_tests {
     }
 
     #[test]
-    fn single_alt_device_hold_never_taps_another_alt() {
-        // 豆包输入法等消费右 Alt 的 IME：单侧 Alt 按住释放后不补点另一侧 Alt，
-        // 否则会进入 WebView2 Alt 菜单模式并打断 IME 提交。
+    fn other_tool_never_taps_another_alt() {
+        // 豆包/微信等输入法（语音输入工具 Other）会消费触发键：单侧 Alt 或自定义
+        // 含 Alt 和弦都不补点，否则进入 WebView2 菜单模式并打断 IME 提交。
         assert_eq!(
-            virtual_hold_cancel_key(&VirtualHoldUnstick::Alt {
-                usage: 0x00E6,
-                epoch: 1,
-            }),
+            voice_hold_cancel_key(Some(VoiceInputTool::Other), &chord(&[KeyCode::RightAlt])),
             None
         );
         assert_eq!(
-            virtual_hold_cancel_key(&VirtualHoldUnstick::Alt {
-                usage: 0x00E2,
-                epoch: 2,
-            }),
+            voice_hold_cancel_key(
+                Some(VoiceInputTool::Other),
+                &chord(&[KeyCode::RightAlt, KeyCode::V])
+            ),
             None
         );
-        // 含 Alt 的服务虚拟键盘和弦（如 Vokie 右 Alt + V）仍保留另一侧 Alt 取消。
         assert_eq!(
-            virtual_hold_cancel_key(&VirtualHoldUnstick::Chord {
-                chord: chord(&[KeyCode::RightAlt, KeyCode::V]),
-                epoch: 3,
-            }),
+            voice_hold_cancel_key(
+                Some(VoiceInputTool::Other),
+                &chord(&[KeyCode::LeftAlt, KeyCode::Space])
+            ),
+            None
+        );
+        // Vokie / Typeless 是独立语音工具（不消费 Alt），含 Alt 和弦仍取消菜单模式。
+        let vokie_chord = chord(&[KeyCode::RightAlt, KeyCode::V]);
+        assert_eq!(
+            voice_hold_cancel_key(Some(VoiceInputTool::Vokie), &vokie_chord),
             Some(KeyCode::LeftAlt)
+        );
+        assert_eq!(
+            voice_hold_cancel_key(Some(VoiceInputTool::Typeless), &chord(&[KeyCode::LeftAlt])),
+            Some(KeyCode::RightAlt)
+        );
+        // 不含 Alt 的和弦无需取消。
+        assert_eq!(
+            voice_hold_cancel_key(
+                Some(VoiceInputTool::Vokie),
+                &chord(&[KeyCode::LeftControl, KeyCode::LeftShift])
+            ),
+            None
         );
     }
 }
