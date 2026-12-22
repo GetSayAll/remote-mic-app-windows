@@ -3333,8 +3333,11 @@ fn fire_gesture(
                             // 高完整性窗口（或读不到完整性但键门控存活——Qoder 类管理员
                             // 进程）时，改由 SYSTEM 服务经虚拟 HID 提交同一和弦；普通
                             // 窗口维持进程内注入（有回声校验、无额外往返）。
-                            if crate::service_inject::should_escalate(target.integrity, gate_alive)
-                            {
+                            let escalate = crate::service_inject::should_escalate(
+                                target.integrity,
+                                gate_alive,
+                            );
+                            if escalate {
                                 // 服务回放走虚拟 HID，UP 同样可能在提交后丢失；
                                 // 与进程内注入共用同一套修饰键解粘保险。
                                 let (unstick_epoch, modifier_baseline) =
@@ -3359,6 +3362,34 @@ fn fire_gesture(
                                             "map_inject result=service_err reason={reason} button={button:?} integrity={} hook_calls_total={hook_calls_total}",
                                             target.integrity
                                         ));
+                                    }
+                                }
+                            }
+                            // 2026-12-22：音量键（媒体键）兜底。服务虚拟键盘的
+                            // `sayall-phone-voice` 描述符只含 Keyboard/Keypad 页（服务回
+                            // `usage_unsupported`），管理员窗口前台时 SendInput 又被 UIPI
+                            // 丢弃——直接调整默认播放端点音量，用户可见效果与按音量键一致。
+                            // 仅在升级判定成立（目标提权/完整性未知且门控存活）时启用，
+                            // 普通窗口的 SendInput 路径不受影响。
+                            if escalate {
+                                if let Some(media_key) =
+                                    crate::system_volume::media_volume_key(&chord)
+                                {
+                                    match crate::system_volume::apply(media_key) {
+                                        Ok(()) => {
+                                            crate::input_target::clear_uipi_blocked();
+                                            crate::ble::gatt_note(format!(
+                                                "map_inject result=system_volume key={} button={button:?} integrity={} hook_calls_total={hook_calls_total}",
+                                                media_key.label(),
+                                                target.integrity,
+                                            ));
+                                            return terminal_action;
+                                        }
+                                        Err(reason) => crate::ble::gatt_note(format!(
+                                            "map_inject result=system_volume_err reason={reason} key={} button={button:?} integrity={} hook_calls_total={hook_calls_total}",
+                                            media_key.label(),
+                                            target.integrity,
+                                        )),
                                     }
                                 }
                             }

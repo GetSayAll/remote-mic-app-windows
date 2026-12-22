@@ -183,6 +183,8 @@ pub mod send_input;
 /// examples/preset_inject_probe.rs 需复用与映射引擎完全相同的管线）。
 #[cfg(windows)]
 pub mod send_input_windows;
+/// 音量键在提权窗口前台的系统音量兜底（UIPI 丢弃 SendInput 且服务虚拟键盘无 Consumer 页）。
+pub mod system_volume;
 /// 回眸文字捕获状态机（跨平台可单测；UIA 实现见 `transcript_capture_windows`）。
 pub mod transcript_capture;
 #[cfg(windows)]
