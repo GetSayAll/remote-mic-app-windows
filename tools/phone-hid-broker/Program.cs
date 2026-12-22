@@ -163,6 +163,12 @@ internal static class Program
             {
                 submitGate.Run(() => keyboard.SubmitKeyboard(modifiers, keys));
             }
+            // Consumer 页（媒体/音量键）：描述符里声明了 Report ID 2 的
+            // Consumer Control 集合；SubmitConsumer 按 HIDMaestro 约定填数组报告。
+            void SubmitConsumerSerialized(ushort[] usages)
+            {
+                submitGate.Run(() => keyboard.SubmitConsumer(usages));
+            }
             // Key of the most recent hold; ResumeRelease re-sends the matching key-up
             // after unlock/resume (right Alt default, 'X' selector may switch to left).
             byte lastKey = RelayProtocol.KeyRightAlt;
@@ -214,12 +220,24 @@ internal static class Program
                         if (release)
                         {
                             SubmitKeyboardSerialized(HMKeyModifiers.None, []);
+                            SubmitConsumerSerialized([]);
                             return;
                         }
-                        var usages = request.Usages
+                        // usage ≥ 0xE0 为 Consumer 页（音量/静音键：0xE2/0xE9/0xEA），
+                        // 其余按 Keyboard/Keypad 页处理（与 Rust service_inject 约定一致）。
+                        var (keyboardUsages, consumer) =
+                            ActionInjection.PartitionUsages(request.Usages);
+                        var keys = keyboardUsages
                             .Select(usage => (HMKey)usage)
                             .ToArray();
-                        SubmitKeyboardSerialized((HMKeyModifiers)request.Modifiers, usages);
+                        if (consumer.Length > 0)
+                        {
+                            SubmitConsumerSerialized(consumer);
+                        }
+                        if (keys.Length > 0 || request.Modifiers != 0)
+                        {
+                            SubmitKeyboardSerialized((HMKeyModifiers)request.Modifiers, keys);
+                        }
                     },
                     slot,
                     token,

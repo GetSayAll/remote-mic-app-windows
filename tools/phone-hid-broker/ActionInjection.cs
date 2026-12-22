@@ -35,6 +35,8 @@ internal static class ActionInjection
     public const byte AckBusy = (byte)'B';
     public const byte AckErr = (byte)'E';
     public const int MaxUsages = 6;
+    /// <summary>usage ≥ 该值为 Consumer 页（音量/静音 0xE9/0xEA/0xE2），其余走键盘页。</summary>
+    public const byte ConsumerUsageMin = 0xE0;
     public const byte MaxHoldMs = 200;
     public const byte MinHoldMs = 10;
     /// <summary>F24：普通功能键，避免与输入法/应用快捷键冲突。</summary>
@@ -379,6 +381,22 @@ internal static class ActionInjection
     /// 再用按住的修饰键点一次中性键 F24 重置切换序列，最后清空报告；
     /// 守卫失败也必须继续最终释放。
     /// </summary>
+    /// <summary>
+    /// 按页拆分 usage：≥ <see cref="ConsumerUsageMin"/> 为 Consumer 页（音量/静音，
+    /// 由 HIDMaestro SubmitConsumer 提交），其余为 Keyboard/Keypad 页。
+    /// </summary>
+    public static (byte[] Keyboard, ushort[] Consumer) PartitionUsages(byte[] usages)
+    {
+        var keyboard = new List<byte>();
+        var consumer = new List<ushort>();
+        foreach (var usage in usages)
+        {
+            if (usage >= ConsumerUsageMin) consumer.Add(usage);
+            else keyboard.Add(usage);
+        }
+        return (keyboard.ToArray(), consumer.ToArray());
+    }
+
     static void ReleaseWithImeSwitchGuard(Action<TapRequest, bool> submit, TapRequest request)
     {
         if (NeedsImeSwitchGuard(request.Modifiers))

@@ -289,6 +289,13 @@ Console.WriteLine("Relay protocol tests passed");
         if (string.Join(",", gEvents) != "down:mods=0x03:usages=17,down:mods=0x03:usages=,down:mods=0x03:usages=73,down:mods=0x03:usages=,up")
             throw new Exception("inject guard tap events: " + string.Join(",", gEvents));
     }
+    // Consumer 页分流：音量/静音 usage（≥0xE0）走 SubmitConsumer，其余走键盘页。
+    {
+        var (k, c) = ActionInjection.PartitionUsages([0x17, 0xE9, 0xEA, 0xE2]);
+        if (string.Join(",", k.Select(b => b.ToString("X2"))) != "17" ||
+            string.Join(",", c.Select(u => u.ToString("X2"))) != "E9,EA,E2")
+            throw new Exception("partition usages failed");
+    }
     Console.WriteLine("Action injection protocol tests passed");
 }
 
