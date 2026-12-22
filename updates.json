@@ -194,6 +194,30 @@
         "en": "Windows 2.0.2 feature and stability updates."
       },
       "href": "https://github.com/GetSayAll/remote-mic-app-windows/releases/tag/v2.0.2"
+    },
+    {
+      "id": "2026-12-22-windows-2-0-3",
+      "order": 2,
+      "date": "2026-12-22",
+      "categories": [
+        "windows"
+      ],
+      "tag": {
+        "zh": "预览版",
+        "en": "Preview"
+      },
+      "version": "2.0.3",
+      "channel": "preview",
+      "featured": false,
+      "title": {
+        "zh": "Windows 2.0.3 预览版",
+        "en": "Windows 2.0.3 Preview"
+      },
+      "summary": {
+        "zh": "新增会员中心与 Plus 会员：支持登录邮箱账号、查看会员状态、使用微信或支付宝开通 Plus，以及兑换码兑换；开通后可在侧栏「会员」查看和管理当前权益。",
+        "en": "Windows 2.0.3 feature and stability updates."
+      },
+      "href": "https://github.com/GetSayAll/remote-mic-app-windows/releases/tag/v2.0.3"
     }
   ]
 }
