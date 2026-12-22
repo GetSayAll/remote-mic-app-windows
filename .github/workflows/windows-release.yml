@@ -4,8 +4,11 @@ name: Windows Release
 # 1. push 形如 v0.2.0 的 tag 触发；
 # 2. 用仓库 Secret TAURI_SIGNING_PRIVATE_KEY 构建 minisign 签名的 NSIS 安装器
 #    （缺 Secret 直接失败——禁止用一次性密钥发布正式更新包）；
-# 3. 生成 latest.json（updater 静态清单）并把资产重命名为纯 ASCII 文件名；
-# 4. 创建 DRAFT Release 并挂载资产——人工核对后点 Publish 才对全量用户生效
+# 3. 官方完整包不在这里编译私有源码：从私有仓该版本的 Release 资产下载预编译
+#    应用二进制（SHA-256 pin 在 config/windows-private-dependency.json），校验
+#    后由本流程打包成安装器并签名；公开源码单独构建时仍走公开兼容层；
+# 4. 生成 latest.json（updater 静态清单）并把资产重命名为纯 ASCII 文件名；
+# 5. 创建 DRAFT Release 并挂载资产——人工核对后点 Publish 才对全量用户生效
 #    （releases/latest/download/latest.json 只统计已发布的稳定 Release）。
 on:
   push:
@@ -19,6 +22,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The pinned private artifact records the public host commit; the
+          # verifier diffs that commit against HEAD, so the history must exist.
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         with:
@@ -59,28 +66,32 @@ jobs:
       - name: Stage phone voice service payload (release)
         run: node scripts/stage-phone-service.cjs
 
-      - name: Build signed NSIS installer
-        run: pnpm tauri build --bundles nsis
+      - name: Prepare pinned private Windows application artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.SAYALL_PRIVATE_RELEASE_READ_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+            throw "缺少 SAYALL_PRIVATE_RELEASE_READ_TOKEN 仓库 Secret：官方公开包必须校验并消费私有仓 Release 里的预编译应用二进制"
+          }
+          ./scripts/prepare-private-windows-artifact.ps1 -Tag $env:GITHUB_REF_NAME
+
+      - name: Build signed NSIS installer from verified artifact
+        run: pnpm tauri bundle --bundles nsis --ci --no-binary-patching --config target/private-windows-bundle-overrides.json
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          # 密码变量缺失时 tauri build 会交互式等待输入（无 TTY 的 CI 上挂死，
+          # 密码变量缺失时 tauri 会交互式等待输入（无 TTY 的 CI 上挂死，
           # 2026-09-06 本机矩阵实验实证）；正式密钥为无密码密钥，Secret 未配置时
           # 此处求值为空字符串，实测空字符串 + 无密码密钥可免交互完成签名。
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-
-      # 防回归（2026-10-03 本机实证）：补丁 build.frontendDist 误用 Windows 绝对路径时，
-      # tauri 会把它当单字母 scheme 的 URL，前端资源不嵌入、界面变成目录列表。
-      - name: Verify frontend assets are embedded in the executable
-        shell: pwsh
-        run: ./scripts/verify-frontend-embedded.ps1
 
       - name: Generate updater manifest and stage release assets
         shell: pwsh
         run: ./scripts/generate-updater-manifest.ps1 -Tag $env:GITHUB_REF_NAME
 
-      - name: Verify public repository boundary
+      - name: Verify official public release boundary
         shell: pwsh
-        run: ./scripts/verify-public-boundary.ps1
+        run: ./scripts/verify-public-release-boundary.ps1
 
       - name: Show staged assets before release (delete-free verification)
         shell: pwsh
@@ -97,65 +108,9 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $assets = Get-ChildItem -LiteralPath "artifacts/windows-release" -File | ForEach-Object { $_.FullName }
           # Release Notes 正文（按 docs/release-notes-spec.md 撰写；聚合口径 = 相对
-          # 上一个已发布版本 v1.9.90）。内容变化要回到普通 PR 改这里，再打新 tag，
+          # 上一个已发布版本 v1.9.95）。内容变化要回到普通 PR 改这里，再打新 tag，
           # 不覆盖旧正文。
-          $notes = @"
-          # 无线麦 SayAll Windows 版 $tag 预览版
-
-          本次更新（相对上一个已发布版本 v1.9.90）：
-
-          ## 新增
-
-          - 回眸新增「允许的 App」：只有你添加的应用才会记录文字和原始录音，未添加的应用不读取也不保存；可以随时在回眸页添加或删除应用。
-          - 设置页「诊断与日志」新增「导出诊断包」：一键收集最近的应用日志、服务日志和服务状态，打包成桌面上的压缩包并打开所在目录；内容只保存在本机，由你自行发送。
-          - 有新版本时，侧栏「设置」旁会显示小红点；打开设置页后自动清除，同一版本不会重复提醒，出现更高版本会再次提醒。
-          - 设置页「检查预览版更新」现在只决定是否同时检查预览版：自动检查始终开启（启动后、每天一次、从托盘恢复时补查）；关闭开关只检查正式版，打开会同时检查正式版和最新预览版。
-
-          ## 改进
-
-          - 睡眠唤醒后的连接恢复更快：按一下任意键即可在几秒内恢复连接，连接建立过程中会更早给出提示，睡眠恢复时不再过早弹出「删除配对」。
-          - 连接状态提示精简为四句话，建立连接过程中不再显示容易让人反复按键的「暂时没找到遥控器」。
-          - 优化遥控器连接握手：电量和型号查询不再拖慢连接就绪，唤醒后第一次按键的响应更及时。
-          - 应用安装到其他磁盘时，后台服务会跟随应用一起部署；升级时自动迁移并清理旧位置，默认安装位置保持不变。
-          - 窗口标题栏的最小化、最大化、还原和关闭按钮样式调整一致，窗口最大化后显示还原图标。
-          - 回眸界面与 Mac 版对齐：优化应用栏、标题布局、录音导出图标和回收站恢复后的刷新，回眸不再提供旧的本地 Agent 访问入口；已有记录仍保存在本机。
-          - 增加按键卡住时的自动解除保护：快捷键或手机语音按键使用后若修饰键没有正常松开，会自动补发释放，避免后续快捷键失效。
-          - 改善遥控器普通按键长时间使用后的稳定性，避免普通键整组无响应；按键接管异常退出时会自动恢复系统原生键盘行为。
-
-          ## 修复
-
-          - 修复语音输入工具使用的 CABLE Output 录音设备被系统或其它软件静音时，按遥控器语音键没有反应也不出字的问题；应用会在打开设备和每次说话前自动检查并解除静音，无法解除时会明确提示。
-          - 修复从较旧版本升级后，桌面和开始菜单快捷方式丢失、搜索不到应用的问题；升级后会自动恢复应用入口。
-          - 修复部分 Windows 10 电脑上手机语音与按键服务安装失败，导致语音和按键不可用的问题。
-          - 修复按键已经实际生效时仍提示需要重启的问题，以及推荐页顶部提示被遮挡的问题。
-
-          ## 验证
-
-          - 本次发布提交的前端测试、Rust 工作区测试与 Windows 运行时仿真检查：passed（同一提交）。
-          - 安装、升级、降级与卸载矩阵（含应用运行中执行安装）：由安装器流水线在同一提交运行，发布前请核对结果。
-          - CABLE Output 录音端静音：真实 VB-CABLE 录音端点用例与本机安装版启动自愈实测 passed；真实遥控器→输入法文字上屏端到端复验 deferred。
-          - 一键导出诊断包：本机真机点击与导出文件实测 passed。
-          - 升级后快捷方式入口重建：本机在旧版本基线上验证 passed；其他升级起点与自愈分支真机复验 deferred。
-          - 后台服务跟随安装盘：本机默认目录、自定义磁盘迁移、失败回退与卸载清理场景 passed；交互安装页面网络盘/移动盘提示目视 deferred。
-          - 睡眠唤醒重连：本机真机睡眠恢复复验 passed；更长时间与其他蓝牙适配器仍 deferred。
-          - 回眸允许列表与更新红点：自动化与浏览器预览 passed；安装版真机目视与线上新版本提醒仍 deferred。
-          - 按键卡住自动解除与普通键稳定性：自动化验证 passed；RC001 / RC003 真机复验 deferred。
-
-          ## 已知边界
-
-          - 安装器尚未配置 Windows 代码签名，首次运行可能出现 SmartScreen 提示。
-          - 遥控器按键由应用在运行时接管；应用退出、锁屏或按键接管停用时，键盘恢复为 Windows 原生行为。
-          - 系统策略或权限不允许接管时，部分按键可能同时触发 Windows 原生动作和你的映射动作，方向键、OK / 回车可能出现双响应。
-          - 安装包不再包含旧版的增强文件；覆盖升级或卸载后，安装目录里不会残留旧文件。
-          - 部分蓝牙适配器或系统环境下，遥控器仍可能停在“已配对但链路不在”；USB 2.0 接口提示只是排查建议，不保证解决连接问题。
-          - 蓝牙键鼠共存首次遇到语音降级时，本次语音仍可能丢字；从下一次起会按已记住的结果自动调整。
-          - 启用键鼠让出后，语音期间键鼠响应可能略慢；键盘、鼠标耗电变化尚未测量。
-          - 语音输入工具的麦克风要选 **CABLE Output**，不要用「自动检测」：自动检测跟随系统默认录音设备，若默认设备是内置麦克风或「立体声混音」，识别结果会与你说的话出入较大；本版会自动解除被静音的 CABLE Output，若仍无反应请检查语音工具的麦克风选择。
-          - 把应用安装到网络盘或移动盘时只安装应用本体，不部署后台服务。
-          - 已经用过的电脑升级后不会自动进入首次设置向导，可在设置页点「重新运行向导」。
-          - Windows 11 ARM64 上应用以 x64 兼容方式运行；遥控器按键接管尚未在 ARM64 真机验收。
-          "@
-          gh release create $tag --draft --prerelease --title "无线麦 SayAll Windows $tag 预览版" --notes $notes @assets
+          gh release create $tag --draft --prerelease --title "无线麦 SayAll Windows $tag 预览版" --notes-file docs/release-notes-2.0.0.md @assets
           if ($LASTEXITCODE -ne 0) {
             throw "gh release create 失败（exit $LASTEXITCODE；若 Release 已存在请人工核对后处理，本流程不做任何删除/覆盖）"
           }
