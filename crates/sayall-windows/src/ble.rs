@@ -345,6 +345,68 @@ fn insure_broker_alt_released(usage: u16, epoch: u64, source: &'static str) {
     ));
 }
 
+/// 语音快捷键含 Alt 时，按下期间会让前台 Chromium/WebView2（无线麦自身测试框）
+/// 进入 Alt 菜单模式：释放后 Ctrl+V / Ctrl+A / Shift+Insert 等编辑加速键会被
+/// 吞掉，直到点击页面或再按一次 Alt（2026-12-22 现场：Vokie 在测试框不上屏、
+/// Qoder 正常）。释放后若前台仍是本应用，轻点一次**不在快捷键中的另一侧 Alt**
+/// 退出该模式。
+///
+/// 不能用 Esc：Vokie 在松键后等待云端识别终态期间会把 Esc 注册为「取消转写」
+/// 全局键（key-monitor `kind: 'voiceCancel', combo: 'Escape'`），注入的 Esc 会
+/// 取消转写并弹出「转写已取消」（2026-12-22 07:49/07:54 现场）。
+pub(crate) fn alt_menu_cancel_key(chord: &KeyChord) -> Option<KeyCode> {
+    let has_alt = chord
+        .keys
+        .iter()
+        .any(|key| matches!(key, KeyCode::Alt | KeyCode::LeftAlt | KeyCode::RightAlt));
+    if !has_alt {
+        return None;
+    }
+    let has_left = chord.keys.contains(&KeyCode::LeftAlt);
+    let has_right = chord.keys.contains(&KeyCode::RightAlt);
+    if has_left && !has_right {
+        Some(KeyCode::RightAlt)
+    } else {
+        Some(KeyCode::LeftAlt)
+    }
+}
+
+fn should_cancel_own_webview_alt_menu_mode(
+    cancel_key: Option<KeyCode>,
+    foreground_is_self: bool,
+) -> bool {
+    cancel_key.is_some() && foreground_is_self
+}
+
+fn cancel_alt_key_label(key: KeyCode) -> &'static str {
+    if key == KeyCode::RightAlt {
+        "right_alt"
+    } else {
+        "left_alt"
+    }
+}
+
+pub(crate) fn cancel_own_webview_alt_menu_mode(
+    send_input: &SendInputRuntime,
+    cancel_key: Option<KeyCode>,
+    foreground_is_self: bool,
+    source: &'static str,
+) {
+    if !should_cancel_own_webview_alt_menu_mode(cancel_key, foreground_is_self) {
+        return;
+    }
+    let Some(key) = cancel_key else {
+        return;
+    };
+    let tap = KeyChord { keys: vec![key] };
+    let result = send_input.tap(tap);
+    gatt_note(format!(
+        "voice_alt_menu_cancel result={} source={source} key={} reason=own_webview_alt_menu_mode",
+        if result.is_ok() { "ok" } else { "err" },
+        cancel_alt_key_label(key)
+    ));
+}
+
 /// 释放虚拟键盘按住（异步：hold 的释放会 join 中继线程，链路异常时
 /// 最长等一个 echo 超时；BLE 工作线程不能被它卡住）。进程被杀时由服务端
 /// 看门狗（keepalive 超时/断链）兜底释放。释放收尾后做一次解粘保险。
@@ -361,6 +423,15 @@ fn release_virtual_hid_hold_async(held: &mut Option<VoiceVirtualHold>, source: &
             Some(crate::modifier_insurance::end_hold().unwrap_or(*epoch))
         }
         VirtualHoldUnstick::Alt { .. } => None,
+    };
+    let cancel_key = match &unstick {
+        // 设备级单 Alt：触发键是左 Alt 时点右 Alt，其余（右 Alt）点左 Alt。
+        VirtualHoldUnstick::Alt { usage, .. } => Some(if *usage == 0x00E2 {
+            KeyCode::RightAlt
+        } else {
+            KeyCode::LeftAlt
+        }),
+        VirtualHoldUnstick::Chord { chord, .. } => alt_menu_cancel_key(chord),
     };
     let _ = thread::Builder::new()
         .name("voice-virtual-hold-release".into())
@@ -386,6 +457,10 @@ fn release_virtual_hid_hold_async(held: &mut Option<VoiceVirtualHold>, source: &
                         );
                     }
                 }
+            }
+            if cancel_key.is_some() && crate::ime::foreground_is_self() {
+                let runtime = SendInputRuntime::new();
+                cancel_own_webview_alt_menu_mode(&runtime, cancel_key, true, label);
             }
         });
 }
@@ -4612,22 +4687,78 @@ fn release_voice_hold_hotkey(send_input: &SendInputRuntime, held_hotkey: &mut Op
     if let Some(chord) = held_hotkey.take() {
         // 功能点日志：释放结果（与 chord_press 成对，粘键排查的另一半）。
         let result = send_input.release(&chord);
+        let released = result.is_ok();
         gatt_note(format!(
             "chord_release result={} error_domain={} error_code={} reason={} retryable={}",
-            if result.is_ok() { "ok" } else { "err" },
-            if result.is_ok() { "none" } else { "send_input" },
-            if result.is_ok() {
-                "none"
-            } else {
-                "release_failed"
-            },
-            if result.is_ok() {
+            if released { "ok" } else { "err" },
+            if released { "none" } else { "send_input" },
+            if released { "none" } else { "release_failed" },
+            if released {
                 "released"
             } else {
                 "backend_rejected"
             },
             result.is_err(),
         ));
+        if released {
+            cancel_own_webview_alt_menu_mode(
+                send_input,
+                alt_menu_cancel_key(&chord),
+                crate::ime::foreground_is_self(),
+                "send_input",
+            );
+        }
+    }
+}
+
+/// 测试覆盖：含 Alt 快捷键的取消键选择（取另一侧 Alt，避开 Vokie 的 Esc 取消键）
+/// 与"仅本应用前台才轻点"门槛（纯函数）。
+#[cfg(test)]
+mod alt_menu_mode_cancel_tests {
+    use super::{alt_menu_cancel_key, should_cancel_own_webview_alt_menu_mode};
+    use crate::send_input::{KeyChord, KeyCode};
+
+    fn chord(keys: &[KeyCode]) -> KeyChord {
+        KeyChord {
+            keys: keys.to_vec(),
+        }
+    }
+
+    #[test]
+    fn cancel_key_taps_the_other_alt_and_never_escape() {
+        // 右 Alt + V（Vokie 默认）→ 点左 Alt；左 Alt → 点右 Alt。
+        assert_eq!(
+            alt_menu_cancel_key(&chord(&[KeyCode::RightAlt, KeyCode::V])),
+            Some(KeyCode::LeftAlt)
+        );
+        assert_eq!(
+            alt_menu_cancel_key(&chord(&[KeyCode::LeftAlt])),
+            Some(KeyCode::RightAlt)
+        );
+        assert_eq!(
+            alt_menu_cancel_key(&chord(&[KeyCode::Alt, KeyCode::T])),
+            Some(KeyCode::LeftAlt)
+        );
+        // 不含 Alt：无需取消，更不会点 Esc。
+        assert_eq!(
+            alt_menu_cancel_key(&chord(&[KeyCode::LeftControl, KeyCode::LeftShift])),
+            None
+        );
+        assert_eq!(alt_menu_cancel_key(&chord(&[])), None);
+    }
+
+    #[test]
+    fn cancel_only_when_alt_held_and_foreground_is_own_webview() {
+        assert!(should_cancel_own_webview_alt_menu_mode(
+            Some(KeyCode::LeftAlt),
+            true
+        ));
+        assert!(!should_cancel_own_webview_alt_menu_mode(
+            Some(KeyCode::LeftAlt),
+            false
+        ));
+        assert!(!should_cancel_own_webview_alt_menu_mode(None, true));
+        assert!(!should_cancel_own_webview_alt_menu_mode(None, false));
     }
 }
 
