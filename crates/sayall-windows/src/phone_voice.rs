@@ -629,10 +629,16 @@ pub fn release(
     }
     match session.held.take() {
         Some(HeldTrigger::Chord(chord)) => {
-            if let Err(error) = send_input.release(&chord) {
-                gatt_note(format!(
+            match send_input.release(&chord) {
+                Ok(_) => crate::ble::cancel_own_webview_alt_menu_mode(
+                    send_input,
+                    crate::ble::alt_menu_cancel_key(&chord),
+                    crate::ime::foreground_is_self(),
+                    "send_input",
+                ),
+                Err(error) => gatt_note(format!(
                     "chord_release result=err source=phone error_domain=send_input error_code=release_failed retryable=true detail={error}"
-                ));
+                )),
             }
         }
         Some(HeldTrigger::VirtualHid(hold)) => {
@@ -642,6 +648,12 @@ pub fn release(
                 }
             }
             release_hid(hold);
+            crate::ble::cancel_own_webview_alt_menu_mode(
+                send_input,
+                Some(crate::send_input::KeyCode::LeftAlt),
+                crate::ime::foreground_is_self(),
+                "virtual_hid",
+            );
         }
         None => {}
     }
@@ -672,13 +684,27 @@ pub fn interrupt(
     }
     match session.held.take() {
         Some(HeldTrigger::Chord(chord)) => {
-            if let Err(error) = send_input.release(&chord) {
-                gatt_note(format!(
+            match send_input.release(&chord) {
+                Ok(_) => crate::ble::cancel_own_webview_alt_menu_mode(
+                    send_input,
+                    crate::ble::alt_menu_cancel_key(&chord),
+                    crate::ime::foreground_is_self(),
+                    "send_input",
+                ),
+                Err(error) => gatt_note(format!(
                     "chord_release result=err source=phone reason=interrupt error_domain=send_input error_code=release_failed retryable=true detail={error}"
-                ));
+                )),
             }
         }
-        Some(HeldTrigger::VirtualHid(hold)) => release_hid(hold),
+        Some(HeldTrigger::VirtualHid(hold)) => {
+            release_hid(hold);
+            crate::ble::cancel_own_webview_alt_menu_mode(
+                send_input,
+                Some(crate::send_input::KeyCode::LeftAlt),
+                crate::ime::foreground_is_self(),
+                "virtual_hid",
+            );
+        }
         None => {}
     }
     if session.audio_generation.take().is_some() {

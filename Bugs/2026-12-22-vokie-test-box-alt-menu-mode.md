@@ -1,0 +1,31 @@
+# Vokie 在无线麦测试框中不上屏（含 Alt 语音快捷键→WebView2 Alt 菜单模式）
+
+- 发现日期：2026-12-22
+- 状态：已修复（本机自动化与本机复现 passed；真机 RC001/RC003 现场复验 deferred）
+- 影响范围：2.0.0 本地测试包 `45e02bb0`、Windows 11 26300、RC001、Vokie、语音输入页「测试一下」输入框（焦点在 WebView2 子进程窗口）；Qoder 对照正常
+- 功能点：语音快捷键注入、测试框语音工具上屏
+- 现象：选择 Vokie 后聚焦「测试一下」输入框，按住遥控器语音键说话并松开，Vokie 已识别并执行 Ctrl+V 粘贴，但测试框内没有文字上屏；同一操作把焦点放到 Qoder 时可以正常上屏。
+- 复现条件：
+  - 语音工具选 Vokie（语音快捷键含 Alt，如默认 `右 Alt + V`），Vokie 运行中且麦克风为 CABLE Output；
+  - 打开「语音输入」页，鼠标点击「测试一下」输入框使其聚焦；
+  - 按住遥控器语音键说话后松开。
+- 正常预期：Vokie 的识别结果粘贴进测试框；外部应用（Qoder）行为不变。
+- 证据：
+  - 应用日志（2026-12-22 00:42–00:49 本地会话）：`voice_attempt session=111 tool=vokie path=send_input fg_self=true fg_pid=<本应用> fg_class=<宿主窗口> fg_focus=<webview 窗口>` → `chord_press result=ok gap_ms=80` → `chord_release result=ok`；期间压键会话正常、音频与会话状态正常。
+  - Vokie 日志同一轮：`recording-active-app-captured { appName: '无线麦 SayAll', canInput: true }`、`paste-clipboard-write-succeeded`、`paste-combo-finished { pasteCombo: 'ctrl+v', durationMs: 64 }`、`result-paste-decision { pasted: true }`（粘贴已执行；同一时段 Qoder 会话粘贴成功并上屏）。
+  - 本机最小探针（聚焦测试框 + SendInput 注入）：仅按下/释放 Alt（右 Alt 或左 Alt、扫描码或 VK 任一形态，最短 60ms）后，Ctrl+V、Ctrl+A、Shift+Insert 全部不再生效，普通字符输入正常；鼠标点击测试框或再点一次 Alt（或按 Esc）后 Ctrl+V 恢复；Ctrl 单独长按、V 单独长按均不影响 Ctrl+V。
+  - 本机完整链路复现（虚拟快捷键按住 5 秒 + TTS 写入 CABLE In 16ch → Vokie 识别并 Ctrl+V）：不补取消键时测试框保持为空；按键释放后补点一次**另一侧 Alt**，Vokie 识别文本「你好，世界」成功上屏，日志同时出现 `voice_alt_menu_cancel result=ok ... key=left_alt`。
+  - 首版修复（释放后补发 Esc）安装版现场（2026-12-22 07:48–07:54）：第 1 次（Vokie 会话 15）成功粘贴 6 字上屏；后续会话 16–20 的 `recording-awaiting-final-started` 后没有终态，用户在界面看到「转写已取消」。Vokie 日志与 key-monitor 显示：松键等待云端终态期间会把 `Escape` 注册为全局取消键（`kind: 'voiceCancel', combo: 'Escape'`），对应用 `VOICE_CANCEL_COMBO = "Escape"`，收到 Esc 即 `cancelCloudAsr()` 并弹出 `dictationCancelled: "转写已取消"`；第 1 次恰好 Esc 早于注册完成才成功。由此改用**快捷键不含的另一侧 Alt 轻点**退出菜单模式，并在本机 TTS 完整链路复验通过（Vokie 正常拿到终态并粘贴上屏）。
+- 根因：语音快捷键含 Alt 时，按住期间会让处于前台的 Chromium/WebView2（无线麦自身测试框）进入 Alt 菜单模式；按键释放后该模式仍保持，后续外部工具发来的编辑加速键（Ctrl+V / Ctrl+A / Shift+Insert）被吞掉，直到用户点击页面或再按一次 Alt 才退出；Qoder（Electron）不进入该状态，因此正常。Vokie 通过剪贴板 + Ctrl+V 上屏，故在测试框表现为「识别成功但不上屏」。取消键不能用 Esc：Vokie 松键后等待云端终态时把 Esc 当作「取消转写」全局键。
+- 修复：`crates/sayall-windows/src/ble.rs`、`crates/sayall-windows/src/phone_voice.rs`
+  - 新增 `alt_menu_cancel_key(chord)`：快捷键含 Alt 时选出**不在快捷键里的另一侧 Alt**（`右 Alt + V` → 左 Alt；左 Alt → 右 Alt；通用 Alt → 左 Alt），不含 Alt 返回 `None`；绝不下发 Esc。
+  - 实体遥控器：`release_voice_hold_hotkey` 与 `release_virtual_hid_hold_async` 在释放按住快捷键成功后，仅当前台仍为本应用（`ime::foreground_is_self()`）时轻点一次该 Alt，退出 WebView2 的 Alt 菜单模式；外部应用前台不注入任何键。设备级单 Alt 按住（broker_alt）按 usage 取另一侧 Alt。
+  - 手机遥控：`phone_voice::release` 与 `phone_voice::interrupt` 的按住释放路径同样在释放成功后轻点（虚拟键盘按住固定按右 Alt，取左 Alt）。
+  - 功能点日志：`voice_alt_menu_cancel result=ok source=send_input|broker_alt|service_hold|virtual_hid key=left_alt|right_alt reason=own_webview_alt_menu_mode`。
+  - 覆盖 send_input 按住（Vokie / Typeless / 其他工具自定义组合）与设备级虚拟键盘单 Alt（其他工具默认右 Alt）两条按住路径；不影响不按住说话的按键映射与媒体键。
+- 验证：
+  - `cargo test -p sayall-windows --lib alt_menu_mode_cancel_tests`：2 passed（取消键取另一侧 Alt 且永不为 Esc；仅「含 Alt 且本应用前台」才轻点）。
+  - 本机复现（passed）：完整 Vokie TTS 流程 + 释放后轻点另一侧 Alt，Vokie 正常拿到终态并粘贴上屏（测试框出现「你好，世界」）；对照（不补）不上屏；补 Esc 会触发 Vokie「转写已取消」（已由现场日志与安装版复现证实）。
+  - `cargo fmt --all -- --check`、`cargo test --workspace`（sayall-windows 833 passed / 24 ignored、sayall-windows-app 251 passed / 2 ignored、sayall-core 114 passed，0 failed）、`cargo check -p sayall-windows-app --features runtime-simulation`、`scripts/ci-preflight.ps1` 8/8 步全部通过（前端 996 passed）：passed。
+  - RC001/RC003 真机、真实 Vokie 现场复验：deferred（需重新出包后现场验收）。
+- 隐私检查：未记录输入法私有配置、设备地址、个人路径或用户文字；文档中的识别文本来自本机 TTS 测试音频。
