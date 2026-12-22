@@ -874,15 +874,26 @@ impl Default for WindowsPlatform {
             let bthport_key_report_seen = Arc::new(AtomicBool::new(false));
             let attach_rediscover_runtime = Arc::clone(&runtime);
             let attach_bound = Arc::clone(&etw_bound);
+            let attach_intent = Arc::clone(&three_key_capture_enabled);
+            // 看门狗常驻（2026-12-22）：只拉起一次，绑定成功后继续监视；后续
+            // 中继重连 attach 不再重复起线程。
+            let attach_watchdog_started = Arc::new(AtomicBool::new(false));
             let etw_on_attach: crate::bthport_etw_relay::AttachNotify = Arc::new(move || {
+                if attach_watchdog_started.swap(true, Ordering::Relaxed) {
+                    return;
+                }
                 let runtime = Arc::clone(&attach_rediscover_runtime);
                 let bound = Arc::clone(&attach_bound);
-                let _ = std::thread::Builder::new()
+                let intent = Arc::clone(&attach_intent);
+                let spawned = std::thread::Builder::new()
                     .name("etw-attach-rebind".to_owned())
                     .spawn(move || {
                         let state = runtime.state_handle();
-                        etw_rebind_watchdog(&runtime, &state, &bound);
+                        etw_rebind_watchdog(&runtime, &state, &bound, &intent);
                     });
+                if spawned.is_err() {
+                    attach_watchdog_started.store(false, Ordering::Relaxed);
+                }
             });
             // D2 改绑保持许可：只有 ETW 管线真正接管派发（owner=etw）时才为真；
             // 意图管道只在为真时上报遥控器地址（否则空目标让采集器恢复原生键盘）。
@@ -1986,6 +1997,11 @@ const ETW_REBIND_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 const ETW_SOFT_REFRESH_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(windows)]
 const ETW_WATCHDOG_TICK: std::time::Duration = std::time::Duration::from_millis(200);
+/// 绑定丢失后拆链重建的退避：30 秒起步，逐次翻倍，封顶 5 分钟。
+#[cfg(windows)]
+const ETW_REBIND_COOLDOWN_BASE: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(windows)]
+const ETW_REBIND_COOLDOWN_CAP: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// 看门狗下一步（纯逻辑，单测覆盖）。`since_soft_refresh` 为 `None` 表示还没
 /// 做过软重试；`Some` 表示已做过，并给出距软重试的时长。
@@ -2026,24 +2042,55 @@ fn link_reached_ready(phase: ConnectionPhase) -> bool {
     matches!(phase, ConnectionPhase::Ready | ConnectionPhase::Streaming)
 }
 
-/// 三键 ETW 绑定看门狗（2026-12-12 修正）。
+/// 常驻看门狗是否应补偿：仅当三键意图开启、目标遥控器是 RC003 且链路已
+/// Ready/Streaming 才动作。RC001 没有这三键、中继永远绑定不上，不得被
+/// 常驻监视反复刷新或拆链。
+#[cfg(windows)]
+fn etw_rebind_monitor_eligible(
+    intent_on: bool,
+    model: RemoteModel,
+    phase: ConnectionPhase,
+) -> bool {
+    intent_on && model == RemoteModel::Rc003 && link_reached_ready(phase)
+}
+
+/// 拆链重建后的退避时长：30 秒起步、逐次翻倍、封顶 5 分钟。绑定成功即清零；
+/// 绑定持续不可得时仍周期性自愈，不要求用户重启应用。
+#[cfg(windows)]
+fn etw_rebind_cooldown(teardowns: u32) -> std::time::Duration {
+    let exponent = teardowns.saturating_sub(1).min(4);
+    (ETW_REBIND_COOLDOWN_BASE * (1u32 << exponent)).min(ETW_REBIND_COOLDOWN_CAP)
+}
+
+/// 三键 ETW 绑定看门狗（2026-12-12 修正，2026-12-22 常驻化）。
 ///
 /// 它只负责一件事：让 RC003 的返回/音量± 三键能用——这三键不进 Windows HID
 /// 输入栈，只能靠 BthPort ETW 在「空口发现响应」上绑定（中继的 `D` 记录）。
 /// 绑定不上不影响连接、语音或其它按键，所以这是可以等的事，不该拿健康链路去换。
-/// 流程：等链路 Ready → 宽限 3 秒 → 未绑定先补一次无缓存发现（不拆链）→
-/// 仍绑定不上才拆链重建。
+/// 首轮（中继 attach 补偿）：等链路 Ready → 宽限 3 秒 → 未绑定先补一次无缓存
+/// 发现（不拆链）→ 仍绑定不上才拆链重建。
+///
+/// 2026-12-22 常驻化：绑定成功后线程不再退出，而是低频监视。绑定位可能在锁屏
+/// 休眠 / HCI 断开后丢失（例如 12-22 真机：锁屏唤醒时重连帧被暂停门丢掉，
+/// 绑定清空后再没有发现事件，三键失效直到重启应用）。现在绑定丢失后对
+/// RC003 且链路 Ready 的连接自动重走宽限 → 软刷新 → 兜底拆链，拆链按指数
+/// 退避；绑定成功即清零。
 #[cfg(windows)]
 fn etw_rebind_watchdog(
     runtime: &ble::BleRuntime,
     state: &Arc<Mutex<ConnectionSnapshot>>,
     bound: &Arc<AtomicBool>,
+    intent: &Arc<AtomicBool>,
 ) {
+    let mut teardowns: u32 = 0;
+    let mut cooldown_until: Option<Instant> = None;
+
+    // 首轮（attach 补偿）：等链路 Ready 最多 20 秒，再走宽限 → 软刷新 → 兜底拆链。
     let attach = Instant::now();
     let mut ready_seen = None;
     while attach.elapsed() < ETW_ANCHOR_WAIT {
         if bound.load(Ordering::Relaxed) {
-            return;
+            break;
         }
         if link_reached_ready(lock(state).phase) {
             ready_seen = Some(Instant::now());
@@ -2051,30 +2098,92 @@ fn etw_rebind_watchdog(
         }
         std::thread::sleep(ETW_WATCHDOG_TICK);
     }
-    let anchor = etw_rebind_anchor(attach, ready_seen);
+    if !bound.load(Ordering::Relaxed) {
+        let anchor = etw_rebind_anchor(attach, ready_seen);
+        let mut soft_started: Option<Instant> = None;
+        loop {
+            match etw_rebind_step(
+                bound.load(Ordering::Relaxed),
+                anchor.elapsed(),
+                soft_started.map(|started| started.elapsed()),
+            ) {
+                EtwRebindStep::Done => break,
+                EtwRebindStep::KeepWaiting => std::thread::sleep(ETW_WATCHDOG_TICK),
+                EtwRebindStep::SoftRefresh => {
+                    ble::gatt_note("three_key_etw attach=unbound action=soft_refresh".to_owned());
+                    match remote_target::get() {
+                        Some(address) => ble::spawn_uncached_service_refresh(address),
+                        None => ble::gatt_note(
+                            "three_key_etw soft_refresh=skipped reason=no_target".to_owned(),
+                        ),
+                    }
+                    soft_started = Some(Instant::now());
+                }
+                EtwRebindStep::Teardown => {
+                    ble::gatt_note("three_key_etw attach=unbound action=rediscover".to_owned());
+                    runtime.rediscover_now();
+                    teardowns = 1;
+                    cooldown_until = Some(Instant::now() + etw_rebind_cooldown(teardowns));
+                    break;
+                }
+            }
+        }
+    }
+
+    // 常驻监视：绑定丢失（睡眠唤醒 / HCI 断连 / 状态帧丢失）后自动重绑。
+    let mut anchor: Option<Instant> = None;
     let mut soft_started: Option<Instant> = None;
     loop {
+        std::thread::sleep(ETW_WATCHDOG_TICK);
+        if bound.load(Ordering::Relaxed) {
+            anchor = None;
+            soft_started = None;
+            cooldown_until = None;
+            teardowns = 0;
+            continue;
+        }
+        let eligible = {
+            let snapshot = lock(state);
+            etw_rebind_monitor_eligible(
+                intent.load(Ordering::Relaxed),
+                snapshot.remote_model,
+                snapshot.phase,
+            )
+        };
+        if !eligible {
+            anchor = None;
+            soft_started = None;
+            continue;
+        }
+        let now = Instant::now();
+        if cooldown_until.is_some_and(|until| now < until) {
+            continue;
+        }
+        cooldown_until = None;
+        let started = *anchor.get_or_insert(now);
         match etw_rebind_step(
-            bound.load(Ordering::Relaxed),
-            anchor.elapsed(),
-            soft_started.map(|started| started.elapsed()),
+            false,
+            now.saturating_duration_since(started),
+            soft_started.map(|soft| now.saturating_duration_since(soft)),
         ) {
-            EtwRebindStep::Done => return,
-            EtwRebindStep::KeepWaiting => std::thread::sleep(ETW_WATCHDOG_TICK),
+            EtwRebindStep::Done | EtwRebindStep::KeepWaiting => {}
             EtwRebindStep::SoftRefresh => {
-                ble::gatt_note("three_key_etw attach=unbound action=soft_refresh".to_owned());
+                ble::gatt_note("three_key_etw rebind action=soft_refresh".to_owned());
                 match remote_target::get() {
                     Some(address) => ble::spawn_uncached_service_refresh(address),
                     None => ble::gatt_note(
-                        "three_key_etw soft_refresh=skipped reason=no_target".to_owned(),
+                        "three_key_etw rebind soft_refresh_skipped reason=no_target".to_owned(),
                     ),
                 }
-                soft_started = Some(Instant::now());
+                soft_started = Some(now);
             }
             EtwRebindStep::Teardown => {
-                ble::gatt_note("three_key_etw attach=unbound action=rediscover".to_owned());
+                ble::gatt_note("three_key_etw rebind action=rediscover".to_owned());
                 runtime.rediscover_now();
-                return;
+                teardowns = teardowns.saturating_add(1);
+                cooldown_until = Some(now + etw_rebind_cooldown(teardowns));
+                anchor = None;
+                soft_started = None;
             }
         }
     }
@@ -2513,5 +2622,80 @@ mod tests {
             etw_rebind_step(true, ETW_REBIND_GRACE, Some(ETW_SOFT_REFRESH_WINDOW)),
             EtwRebindStep::Done
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn etw_rebind_monitor_only_targets_rc003_ready_link() {
+        // 常驻监控只在「三键意图开启 + RC003 + 链路 Ready/Streaming」时补偿。
+        assert!(etw_rebind_monitor_eligible(
+            true,
+            RemoteModel::Rc003,
+            ConnectionPhase::Ready
+        ));
+        assert!(etw_rebind_monitor_eligible(
+            true,
+            RemoteModel::Rc003,
+            ConnectionPhase::Streaming
+        ));
+        // RC001 没有三键，中继永远绑定不上，不得被常驻看门狗反复刷新或拆链。
+        assert!(!etw_rebind_monitor_eligible(
+            true,
+            RemoteModel::Rc001,
+            ConnectionPhase::Ready
+        ));
+        assert!(!etw_rebind_monitor_eligible(
+            false,
+            RemoteModel::Rc003,
+            ConnectionPhase::Ready
+        ));
+        assert!(!etw_rebind_monitor_eligible(
+            true,
+            RemoteModel::Rc003,
+            ConnectionPhase::Connecting
+        ));
+        assert!(!etw_rebind_monitor_eligible(
+            true,
+            RemoteModel::Unknown,
+            ConnectionPhase::Ready
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn etw_rebind_monitor_rearms_after_binding_loss() {
+        // 绑定丢失（锁屏唤醒 / HCI 断连 / 状态帧丢失）后，从丢失时刻重新计：
+        // 宽限内等待 → 软刷新 → 软刷新窗口后仍未绑定才拆链重建。
+        assert_eq!(
+            etw_rebind_step(false, Duration::from_secs(0), None),
+            EtwRebindStep::KeepWaiting
+        );
+        assert_eq!(
+            etw_rebind_step(false, Duration::from_secs(2), None),
+            EtwRebindStep::KeepWaiting
+        );
+        assert_eq!(
+            etw_rebind_step(false, ETW_REBIND_GRACE, None),
+            EtwRebindStep::SoftRefresh
+        );
+        assert_eq!(
+            etw_rebind_step(
+                false,
+                ETW_REBIND_GRACE + ETW_SOFT_REFRESH_WINDOW,
+                Some(ETW_SOFT_REFRESH_WINDOW)
+            ),
+            EtwRebindStep::Teardown
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn etw_rebind_cooldown_backs_off_with_a_cap() {
+        assert_eq!(etw_rebind_cooldown(1), Duration::from_secs(30));
+        assert_eq!(etw_rebind_cooldown(2), Duration::from_secs(60));
+        assert_eq!(etw_rebind_cooldown(3), Duration::from_secs(120));
+        assert_eq!(etw_rebind_cooldown(4), Duration::from_secs(240));
+        assert_eq!(etw_rebind_cooldown(5), Duration::from_secs(300));
+        assert_eq!(etw_rebind_cooldown(50), Duration::from_secs(300));
     }
 }
