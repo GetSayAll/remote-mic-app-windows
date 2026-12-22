@@ -220,8 +220,9 @@ mod collector {
         let sensitive_seen = Arc::new(AtomicBool::new(false));
         let live_logger = Arc::clone(&logger);
         let session = match EtwSession::start(Arc::new(move |frame, event_time: i64| {
-            // 锁屏期间丢弃帧：设备已恢复原生，应用若同时消费会双发。
-            if frames_paused_sink.load(Ordering::Relaxed) {
+            // 锁屏暂停只丢按键报告（设备已恢复原生，应用若同时消费会双发）；
+            // 连接完成/断开/发现响应不产生按键动作，继续转发以保持 ETW 绑定。
+            if frames_paused_sink.load(Ordering::Relaxed) && paused_drops_frame(&frame) {
                 return;
             }
             {
@@ -1112,6 +1113,16 @@ mod collector {
         overflowed: Arc<AtomicBool>,
     }
 
+    /// 锁屏暂停期间要丢弃的帧：只有按键报告（0x0064 通知）。
+    ///
+    /// 2026-12-22：此前暂停丢弃全部帧，锁屏休眠唤醒时遥控器重连的
+    /// ConnectionComplete / 发现响应一起被丢，应用侧 ETW 绑定被清空后无法
+    /// 重建，返回/音量± 三键一直失效到应用重启。连接/断开/发现是绑定状态，
+    /// 不产生按键动作，暂停期间必须继续转发。
+    fn paused_drops_frame(frame: &EtwFrame) -> bool {
+        matches!(frame, EtwFrame::KeyReport { .. })
+    }
+
     fn record_for_frame(frame: EtwFrame) -> Option<Vec<u8>> {
         match frame {
             EtwFrame::KeyReport {
@@ -1334,6 +1345,36 @@ mod collector {
                 truncated: false,
                 expected_value_len: 8,
                 usages: vec![0x0028],
+            }));
+        }
+
+        #[test]
+        fn pause_gate_drops_only_key_reports() {
+            // 锁屏暂停：按键报告照旧丢弃（原生键盘已恢复，继续消费会双发），
+            // 连接完成/断开/发现响应必须放行，否则绑定丢失后无法重建。
+            assert!(paused_drops_frame(&EtwFrame::KeyReport {
+                connection: 7,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x00F1],
+            }));
+            assert!(paused_drops_frame(&EtwFrame::KeyReport {
+                connection: 7,
+                truncated: true,
+                expected_value_len: 8,
+                usages: Vec::new(),
+            }));
+            assert!(!paused_drops_frame(&EtwFrame::Discovery {
+                connection: 7,
+                mentions_rc003: true,
+            }));
+            assert!(!paused_drops_frame(&EtwFrame::ConnectionComplete {
+                connection: 7,
+                address: [1, 2, 3, 4, 5, 6],
+            }));
+            assert!(!paused_drops_frame(&EtwFrame::Disconnected {
+                connection: 7,
+                reason: Some(0x16),
             }));
         }
 
