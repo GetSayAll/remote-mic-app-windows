@@ -2062,6 +2062,18 @@ fn etw_rebind_cooldown(teardowns: u32) -> std::time::Duration {
     (ETW_REBIND_COOLDOWN_BASE * (1u32 << exponent)).min(ETW_REBIND_COOLDOWN_CAP)
 }
 
+/// 补一次无缓存服务刷新（不拆链）；`tag` 区分首轮 attach 补偿与常驻重绑。
+#[cfg(windows)]
+fn etw_soft_refresh(tag: &str) {
+    ble::gatt_note(format!("three_key_etw {tag} action=soft_refresh"));
+    match remote_target::get() {
+        Some(address) => ble::spawn_uncached_service_refresh(address),
+        None => ble::gatt_note(format!(
+            "three_key_etw {tag} action=soft_refresh_skipped reason=no_target"
+        )),
+    }
+}
+
 /// 三键 ETW 绑定看门狗（2026-12-12 修正，2026-12-22 常驻化）。
 ///
 /// 它只负责一件事：让 RC003 的返回/音量± 三键能用——这三键不进 Windows HID
@@ -2110,13 +2122,7 @@ fn etw_rebind_watchdog(
                 EtwRebindStep::Done => break,
                 EtwRebindStep::KeepWaiting => std::thread::sleep(ETW_WATCHDOG_TICK),
                 EtwRebindStep::SoftRefresh => {
-                    ble::gatt_note("three_key_etw attach=unbound action=soft_refresh".to_owned());
-                    match remote_target::get() {
-                        Some(address) => ble::spawn_uncached_service_refresh(address),
-                        None => ble::gatt_note(
-                            "three_key_etw soft_refresh=skipped reason=no_target".to_owned(),
-                        ),
-                    }
+                    etw_soft_refresh("attach=unbound");
                     soft_started = Some(Instant::now());
                 }
                 EtwRebindStep::Teardown => {
@@ -2168,13 +2174,7 @@ fn etw_rebind_watchdog(
         ) {
             EtwRebindStep::Done | EtwRebindStep::KeepWaiting => {}
             EtwRebindStep::SoftRefresh => {
-                ble::gatt_note("three_key_etw rebind action=soft_refresh".to_owned());
-                match remote_target::get() {
-                    Some(address) => ble::spawn_uncached_service_refresh(address),
-                    None => ble::gatt_note(
-                        "three_key_etw rebind soft_refresh_skipped reason=no_target".to_owned(),
-                    ),
-                }
+                etw_soft_refresh("rebind");
                 soft_started = Some(now);
             }
             EtwRebindStep::Teardown => {
@@ -2686,6 +2686,8 @@ mod tests {
             ),
             EtwRebindStep::Teardown
         );
+        // 拆链后进入退避：退避时长大于「宽限 + 软刷新窗口」，重连后不会立刻再拆。
+        assert!(etw_rebind_cooldown(1) > ETW_REBIND_GRACE + ETW_SOFT_REFRESH_WINDOW);
     }
 
     #[cfg(windows)]
