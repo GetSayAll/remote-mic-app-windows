@@ -47,8 +47,8 @@
     `map_inject result=system_volume key=…`。普通窗口路径不变。
   - 服务虚拟键盘补 Consumer 页（2026-12-22 追补）：`profiles/keyboard.json`
     描述符改复合布局（Report ID 1 键盘 + Report ID 2 Consumer Control 数组）；
-    `service_inject::key_usage` 把音量±/静音映射到 Consumer usage
-    0xE9/0xEA/0xE2（仅限单键无修饰），broker 对 usage ≥ 0xE0 走 HIDMaestro
+    `service_inject::key_usage` 把音量±/静音与媒体播放控制键映射到 Consumer usage
+    0xE9/0xEA/0xE2 / 0xCD/0xB5/0xB6（仅限单键无修饰），broker 对 usage ≥ 0x80 走 HIDMaestro
     `SubmitConsumer` 提交。管理员窗口前台时服务即可注入真实媒体键
     （`map_inject result=via_service`，系统音量 OSD 同步显示）；
     `system_volume` 作为服务不可用时的兜底保留。

@@ -52,9 +52,9 @@
 `sayall-phone-voice` profile 的 report descriptor 覆盖 Keyboard/Keypad
 usage 0x00–0x73（字母、数字、F1–F12、导航、标点、小键盘、修饰键）与
 **2026-12-22 起的 Consumer Control 集合**（Report ID 2，usage 0..0x3FF 数组）：
-音量+ 0xE9 / 音量− 0xEA / 静音 0xE2（usage ≥ 0xE0 由服务经 HIDMaestro
+音量+ 0xE9 / 音量− 0xEA / 静音 0xE2（usage ≥ 0x80 由服务经 HIDMaestro
 `SubmitConsumer` 提交，与物理媒体键等价、管理员窗口内可用并触发系统音量 OSD）。
-其它媒体播放控制键（上一曲/下一曲/播放暂停）仍未映射。鼠标动作（移动/点击）
+媒体播放控制键 0xCD 播放暂停 / 0xB5 下一首 / 0xB6 上一首同样走 Consumer 页（仅限单键无修饰）。鼠标动作（移动/点击）
 不在本批范围，后续可经 HIDMaestro 鼠标报告扩展。
 
 ### 失败与回退
@@ -70,7 +70,7 @@ usage 0x00–0x73（字母、数字、F1–F12、导航、标点、小键盘、�
 - **语音按住期间**：动作请求按 busy 回 `B`（400ms，链路保持、不重连），该次动作丢失但语音不受影响；松开后下一次按键恢复。
 - **服务不可用**：升级失败只记 `service_err` 并维持现状（老行为），管理员窗口内该次按键无效果。
 - **门控宿主死亡**（罕见错误态）：`unknown` 目标不升级（无法验证回声），管理员窗口按键回落到“死键”现状。
-- **媒体/音量键**：2026-12-22 起音量±/静音已走 Consumer 页经 `SubmitConsumer` 注入（管理员窗口内可用）；其它媒体播放控制键仍未映射。
+- **媒体/音量键**：2026-12-22 起音量±/静音/播放暂停/上一首/下一首均走 Consumer 页经 `SubmitConsumer` 注入（管理员窗口内可用）。
 - **鼠标动作**（移动/点击）：本批未接服务通道，管理员窗口内仍受 UIPI 限制（v2 可经 HIDMaestro 鼠标报告扩展）。
 - **虚拟 HID 输入无 `LLKHF_INJECTED` 标记**：门控的会话遮蔽（常用语面板/切换器）会把它当物理键处理；面板打开期间映射动作可能被吞（与物理键盘同语义）。
 
@@ -116,7 +116,7 @@ usage 0x00–0x73（字母、数字、F1–F12、导航、标点、小键盘、�
 - 鼠标移动/点击/滚轮与 `scroll_region` 滚轮兜底：需要 HIDMaestro 鼠标报告（profile 只有键盘），本批未接；
 - `OkContextClick` / `RecordedPoint` 点击、`AppShortcut` 聚焦后的点击：同上；
 - UIA 聚焦（`AutoComposer`/`RecordedElement`）与 UIA 滚动区域发现：取决于系统对跨完整性 UIA 的裁决，失败时按既有错误路径回报（不改行为）。
-- 音量/静音键：2026-12-22 起由 `sayall-phone-voice` 的 Consumer Control 集合（Report ID 2）经 `SubmitConsumer` 注入；其余媒体播放控制键仍 `usage_unsupported` 维持 SendInput（管理员窗口内不可用）。
+- 音量/静音/媒体播放控制键：2026-12-22 起由 `sayall-phone-voice` 的 Consumer Control 集合（Report ID 2）经 `SubmitConsumer` 注入（仅限单键无修饰）。
 
 验证：`cargo test --workspace` 全绿（`sayall-windows` 788 passed）；C# `ProtocolTests` 全绿
 （Tap/Down/Keepalive/Up/Merged、busy、断链、锁屏、协议违规均覆盖）；

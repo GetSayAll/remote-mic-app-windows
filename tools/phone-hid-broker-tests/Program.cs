@@ -291,9 +291,9 @@ Console.WriteLine("Relay protocol tests passed");
     }
     // Consumer 页分流：音量/静音 usage（≥0xE0）走 SubmitConsumer，其余走键盘页。
     {
-        var (k, c) = ActionInjection.PartitionUsages([0x17, 0xE9, 0xEA, 0xE2]);
+        var (k, c) = ActionInjection.PartitionUsages([0x17, 0xCD, 0xB5, 0xB6, 0xE9, 0xEA, 0xE2]);
         if (string.Join(",", k.Select(b => b.ToString("X2"))) != "17" ||
-            string.Join(",", c.Select(u => u.ToString("X2"))) != "E9,EA,E2")
+            string.Join(",", c.Select(u => u.ToString("X2"))) != "CD,B5,B6,E9,EA,E2")
             throw new Exception("partition usages failed");
     }
     Console.WriteLine("Action injection protocol tests passed");

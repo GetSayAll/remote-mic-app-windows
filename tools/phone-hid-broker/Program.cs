@@ -223,7 +223,7 @@ internal static class Program
                             SubmitConsumerSerialized([]);
                             return;
                         }
-                        // usage ≥ 0xE0 为 Consumer 页（音量/静音键：0xE2/0xE9/0xEA），
+                        // usage ≥ 0x80 为 Consumer 页（音量/静音 0xE2/0xE9/0xEA、媒体 0xCD/0xB5/0xB6），
                         // 其余按 Keyboard/Keypad 页处理（与 Rust service_inject 约定一致）。
                         var (keyboardUsages, consumer) =
                             ActionInjection.PartitionUsages(request.Usages);
