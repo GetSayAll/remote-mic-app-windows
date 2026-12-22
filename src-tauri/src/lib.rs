@@ -7872,13 +7872,33 @@ mod tests {
         // 2026-12-13：服务部署后独立复查服务状态，并写用户可读状态文件
         // （客户现场 exit=1 时无法从安装日志判断服务是否存在）。
         for token in [
-            "sc.exe query SayAllService",
+            "!insertmacro SayAllQueryPhoneServiceRunning \"SayAllService\"",
             "service state=$R8 running=$R7",
             "phone-service-status.txt",
             "setup=$R9",
         ] {
             assert!(ensure.contains(token), "服务部署宏缺少状态校验 `{token}`");
         }
+        // 2026-12-22 现场：服务状态复查原先用裸 `cmd /c sc.exe ... | find "RUNNING"`，
+        // `find` 走 PATH 查找。安装器继承的 PATH 里 Git/MSYS 的 find.exe 排在
+        // System32 前面时，`find` 报错退出 1，正在运行的服务被写成 STOPPED，
+        // 新版应用据此误报「上次安装没有完成」。复查必须全部走 `$SYSDIR`
+        // 绝对路径，不依赖 PATH。
+        let check = macro_body(INSTALLER_HOOKS, "SayAllQueryPhoneServiceRunning");
+        for token in [
+            "\"$SYSDIR\\cmd.exe\" /c",
+            "\"$SYSDIR\\sc.exe\" query ${_service}",
+            "\"$SYSDIR\\find.exe\" \"RUNNING\"",
+            "StrCpy $R7 \"1\"",
+            "StrCpy $R8 \"STOPPED\"",
+            "StrCpy $R8 \"MISSING\"",
+        ] {
+            assert!(check.contains(token), "服务状态复查宏缺少 `{token}`");
+        }
+        assert!(
+            !check.contains("sc.exe query SayAllService | find"),
+            "服务状态复查不得用裸命令名依赖 PATH 解析"
+        );
         assert!(
             ensure.contains("${ElseIf} $R7 != \"1\""),
             "服务部署宏必须在脚本成功但服务未运行时给出可见失败"
