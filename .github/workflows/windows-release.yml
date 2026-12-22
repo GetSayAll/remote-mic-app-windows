@@ -107,10 +107,15 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $assets = Get-ChildItem -LiteralPath "artifacts/windows-release" -File | ForEach-Object { $_.FullName }
+          $version = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath "src-tauri/tauri.conf.json" | ConvertFrom-Json).version
+          $notesFile = "docs/release-notes-$version.md"
+          if (-not (Test-Path -LiteralPath $notesFile -PathType Leaf)) {
+            throw "缺少版本对应的发布说明文件：$notesFile"
+          }
           # Release Notes 正文（按 docs/release-notes-spec.md 撰写；聚合口径 = 相对
-          # 上一个已发布版本 v1.9.95）。内容变化要回到普通 PR 改这里，再打新 tag，
+          # 上一个已发布版本）。内容变化要回到普通 PR 改这里，再打新 tag，
           # 不覆盖旧正文。
-          gh release create $tag --draft --prerelease --title "无线麦 SayAll Windows $tag 预览版" --notes-file docs/release-notes-2.0.0.md @assets
+          gh release create $tag --draft --prerelease --title "无线麦 SayAll Windows $tag 预览版" --notes-file $notesFile @assets
           if ($LASTEXITCODE -ne 0) {
             throw "gh release create 失败（exit $LASTEXITCODE；若 Release 已存在请人工核对后处理，本流程不做任何删除/覆盖）"
           }
