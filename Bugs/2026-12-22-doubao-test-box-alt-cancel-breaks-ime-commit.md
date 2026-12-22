@@ -1,0 +1,30 @@
+# 豆包输入法在测试框：下划线预编辑残留 / 「已复制」兜底粘贴不上屏
+
+- 发现日期：2026-12-22
+- 状态：已修复（根因由设备级虚拟键盘 + TTS 本机复现证实；自动化通过；新安装包与真机复验 deferred）
+- 影响范围：2.0.0 本地测试包 `aafa764b`、Windows 11 26300、RC001/RC003、语音输入工具 + 单侧 Alt（豆包输入法长按右 Alt）、语音输入页「测试一下」输入框；Qoder / 微信 / 记事本对照正常
+- 功能点：语音快捷键释放、测试框 Alt 菜单模式取消、输入法 TSF 提交、剪贴板兜底粘贴
+- 现象：
+  - 在测试框用豆包输入法语音输入，有时文字停在带下划线的预编辑状态（内容还不完整），不会正常提交；
+  - 有时豆包把识别结果以「已复制」收尾，随后没有自动粘贴上屏；
+  - 同一套语音在 Qoder、微信、记事本里均正常。
+- 证据：
+  - 应用日志（2026-12-22 10:48–10:53 本地，`aafa764b`、豆包输入法为当前/目标输入法）：测试框 9 轮语音会话（session 6/7/10/11/15/16/19/20/21）均为 `voice_attempt ... tool=other path=broker_alt fg_self=true`，`chord_release` 后约 84ms 出现 `voice_alt_menu_cancel result=ok source=broker_alt key=left_alt reason=own_webview_alt_menu_mode`；其中 2 轮（session 10/11）随后 `voice_clipboard_fallback outcome=pasted ... delivery=service`，其余 7 轮无剪贴板变化。同期 Qoder/记事本会话能看到文本正常提交（`transcript_capture` 连续插入），微信正常；这些外部应用前台时**没有** `voice_alt_menu_cancel`。
+  - 设备级虚拟键盘 + TTS 本机探针（`HIDMaestro Usbip` 发右 Alt 按住 + CABLE In 播音，测试框聚焦；截屏取 0.6–6.5 秒）：
+    - 不补取消键：约 1.4 秒时测试框出现**正常提交**的「你好世界」（无下划线、清空按钮出现）；末尾 Ctrl+A / Delete / Ctrl+V 全部可用。
+    - 释放后补点左 Alt（84ms 或 104ms 批量、或 500ms）：停在**下划线预编辑**且不完整（如「你好」「你好，」），持续到 6.5 秒仍不提交；之后 Ctrl+A / Delete 无法选中/清空这段预编辑，Ctrl+V 只能追加。
+    - 补点 F24 不会退出 WebView2 Alt 菜单模式（单独 Ctrl+V 对照不上屏），不能替代 Alt 取消键。
+    - 设备级虚拟键盘直接提交 Ctrl+V（`LeftControl + V`）可以把剪贴板文本粘贴进测试框，说明剪贴板兜底输入本身可用。
+    - 推演：豆包输入法在全局快捷键钩子里**消费了右 Alt**，释放时 WebView2 并未进入 Alt 菜单模式；当日 Vokie 修复为「含 Alt 快捷键释放后补点另一侧 Alt」而统一给设备级单 Alt 也补点了左 Alt，这个左 Alt 反而把测试框切进了 Alt 菜单模式，并打断豆包正在进行的 TSF composition/提交——留下下划线预编辑，同时吞掉后续编辑加速键（剪贴板兜底 Ctrl+V 因而粘贴不上屏）。
+- 根因：单侧 Alt 设备级按住（`broker_alt`，仅用于语音输入工具 + 单侧 Alt，如豆包输入法）释放后补点另一侧 Alt 属于误伤：这类输入法消费触发键，WebView2 不会进入 Alt 菜单模式；补点左 Alt 会进入菜单模式并打断 IME 提交，导致下划线残留与「已复制」兜底粘贴失败。
+- 修复：
+  - `crates/sayall-windows/src/ble.rs`：新增 `voice_hold_cancel_key(tool, chord)`——`VoiceInputTool::Other`（语音输入工具/输入法入口）返回 `None`，对任意快捷键（单侧 Alt 或自定义含 Alt 和弦）都不补点另一侧 Alt；Vokie / Typeless 等独立工具仍返回 `alt_menu_cancel_key(chord)`。`VoiceVirtualHold` 与 SendInput 的 `HeldVoiceHotkey` 在按下时按工具记录 `cancel_key`，`release_virtual_hid_hold_async` / `release_voice_hold_hotkey` 释放时直接使用；单侧 Alt 设备级按住（`VirtualHoldUnstick::Alt`）固定不补点。
+  - `crates/sayall-windows/src/phone_voice.rs`：`HeldTrigger::Chord` 与 `HeldTrigger::VirtualHid` 都携带按下时按工具计算的 `cancel_key`——`Other` 的单侧 Alt 与自定义和弦为 `None`；Vokie / Typeless 及服务虚拟键盘弦取 `voice_hold_cancel_key(tool, &chord)`（顺带修正旧逻辑在虚拟键盘弦路径一律点左 Alt 的问题）。`release` / `interrupt` 均按携带的取消键处理。
+  - 保留：Vokie / Typeless 的 SendInput 和弦（如右 Alt + V）仍按 `alt_menu_cancel_key` 取消；外部应用前台仍不注入任何键。
+  - 代码评审补充：所有 `Other` 工具的自定义快捷键（含 Alt）统一不再补点，覆盖「换一个快捷键」与「其他输入法」的同类场景；Typeless 两次点按路径的 Alt 菜单边界为既有行为，未在本次改动。非输入法外部语音工具若放在「其他工具」下并使用含 Alt 快捷键，测试框内不再补点（其粘贴依赖既有剪贴板兜底/测试框边界）。
+- 验证：
+  - 单测：`cargo test -p sayall-windows --lib alt_menu_mode_cancel_tests` 3 passed（`other_tool_never_taps_another_alt`：Other 的单侧 Alt / 含 Alt 和弦均不补点，Vokie / Typeless 仍补另一侧 Alt，不含 Alt 和弦不补点；原有取消键规则不变）；`phone_voice` 11 passed、`physical_voice_path_tests` 6 passed。
+  - `cargo fmt --all -- --check`、`cargo test --workspace` 通过（`sayall-windows` 834 passed / 24 ignored）。
+  - 本机探针复现（passed）：见上；不补取消键时豆包在测试框正常提交且 Ctrl+V 可用，补点左 Alt 时复现下划线残留/粘贴异常。
+  - 新安装包与 RC001/RC003 真机现场复验：deferred（当前安装包 `aafa764b` 早于本修复，需重新出包后验收）。
+- 隐私检查：日志与探针只使用合成 TTS 文本（「你好，世界」）、帧计数、序列号与布尔结果；未记录输入法私有配置、用户文字、设备地址或个人信息。
