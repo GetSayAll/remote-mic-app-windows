@@ -371,6 +371,21 @@ pub(crate) fn alt_menu_cancel_key(chord: &KeyChord) -> Option<KeyCode> {
     }
 }
 
+/// 设备级虚拟键盘按住释放后要补点的 Alt 菜单模式取消键。
+///
+/// 单侧 Alt（`broker_alt`，只用于「语音输入工具」+ 单侧 Alt，如豆包输入法
+/// 的长按右 Alt）**不补点**：这类输入法会在全局钩子里消费掉触发键，前台
+/// WebView2 根本不会进入 Alt 菜单模式；释放后再点另一侧 Alt 反而会把测试框
+/// 切进菜单模式，并打断输入法正在进行的 TSF composition/提交，留下下划线
+/// 预编辑、吞掉后续 Ctrl+V（2026-12-22 虚拟 HID + TTS 复现）。
+/// 含 Alt 的和弦（Vokie/Typeless/服务虚拟键盘和弦）仍按旧规则取另一侧 Alt。
+fn virtual_hold_cancel_key(unstick: &VirtualHoldUnstick) -> Option<KeyCode> {
+    match unstick {
+        VirtualHoldUnstick::Alt { .. } => None,
+        VirtualHoldUnstick::Chord { chord, .. } => alt_menu_cancel_key(chord),
+    }
+}
+
 fn should_cancel_own_webview_alt_menu_mode(
     cancel_key: Option<KeyCode>,
     foreground_is_self: bool,
@@ -424,15 +439,7 @@ fn release_virtual_hid_hold_async(held: &mut Option<VoiceVirtualHold>, source: &
         }
         VirtualHoldUnstick::Alt { .. } => None,
     };
-    let cancel_key = match &unstick {
-        // 设备级单 Alt：触发键是左 Alt 时点右 Alt，其余（右 Alt）点左 Alt。
-        VirtualHoldUnstick::Alt { usage, .. } => Some(if *usage == 0x00E2 {
-            KeyCode::RightAlt
-        } else {
-            KeyCode::LeftAlt
-        }),
-        VirtualHoldUnstick::Chord { chord, .. } => alt_menu_cancel_key(chord),
-    };
+    let cancel_key = virtual_hold_cancel_key(&unstick);
     let _ = thread::Builder::new()
         .name("voice-virtual-hold-release".into())
         .spawn(move || {
@@ -4715,7 +4722,10 @@ fn release_voice_hold_hotkey(send_input: &SendInputRuntime, held_hotkey: &mut Op
 /// 与"仅本应用前台才轻点"门槛（纯函数）。
 #[cfg(test)]
 mod alt_menu_mode_cancel_tests {
-    use super::{alt_menu_cancel_key, should_cancel_own_webview_alt_menu_mode};
+    use super::{
+        alt_menu_cancel_key, should_cancel_own_webview_alt_menu_mode, virtual_hold_cancel_key,
+        VirtualHoldUnstick,
+    };
     use crate::send_input::{KeyChord, KeyCode};
 
     fn chord(keys: &[KeyCode]) -> KeyChord {
@@ -4759,6 +4769,34 @@ mod alt_menu_mode_cancel_tests {
         ));
         assert!(!should_cancel_own_webview_alt_menu_mode(None, true));
         assert!(!should_cancel_own_webview_alt_menu_mode(None, false));
+    }
+
+    #[test]
+    fn single_alt_device_hold_never_taps_another_alt() {
+        // 豆包输入法等消费右 Alt 的 IME：单侧 Alt 按住释放后不补点另一侧 Alt，
+        // 否则会进入 WebView2 Alt 菜单模式并打断 IME 提交。
+        assert_eq!(
+            virtual_hold_cancel_key(&VirtualHoldUnstick::Alt {
+                usage: 0x00E6,
+                epoch: 1,
+            }),
+            None
+        );
+        assert_eq!(
+            virtual_hold_cancel_key(&VirtualHoldUnstick::Alt {
+                usage: 0x00E2,
+                epoch: 2,
+            }),
+            None
+        );
+        // 含 Alt 的服务虚拟键盘和弦（如 Vokie 右 Alt + V）仍保留另一侧 Alt 取消。
+        assert_eq!(
+            virtual_hold_cancel_key(&VirtualHoldUnstick::Chord {
+                chord: chord(&[KeyCode::RightAlt, KeyCode::V]),
+                epoch: 3,
+            }),
+            Some(KeyCode::LeftAlt)
+        );
     }
 }
 

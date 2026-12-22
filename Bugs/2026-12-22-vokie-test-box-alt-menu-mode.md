@@ -19,8 +19,8 @@
 - 根因：语音快捷键含 Alt 时，按住期间会让处于前台的 Chromium/WebView2（无线麦自身测试框）进入 Alt 菜单模式；按键释放后该模式仍保持，后续外部工具发来的编辑加速键（Ctrl+V / Ctrl+A / Shift+Insert）被吞掉，直到用户点击页面或再按一次 Alt 才退出；Qoder（Electron）不进入该状态，因此正常。Vokie 通过剪贴板 + Ctrl+V 上屏，故在测试框表现为「识别成功但不上屏」。取消键不能用 Esc：Vokie 松键后等待云端终态时把 Esc 当作「取消转写」全局键。
 - 修复：`crates/sayall-windows/src/ble.rs`、`crates/sayall-windows/src/phone_voice.rs`
   - 新增 `alt_menu_cancel_key(chord)`：快捷键含 Alt 时选出**不在快捷键里的另一侧 Alt**（`右 Alt + V` → 左 Alt；左 Alt → 右 Alt；通用 Alt → 左 Alt），不含 Alt 返回 `None`；绝不下发 Esc。
-  - 实体遥控器：`release_voice_hold_hotkey` 与 `release_virtual_hid_hold_async` 在释放按住快捷键成功后，仅当前台仍为本应用（`ime::foreground_is_self()`）时轻点一次该 Alt，退出 WebView2 的 Alt 菜单模式；外部应用前台不注入任何键。设备级单 Alt 按住（broker_alt）按 usage 取另一侧 Alt。
-  - 手机遥控：`phone_voice::release` 与 `phone_voice::interrupt` 的按住释放路径同样在释放成功后轻点（虚拟键盘按住固定按右 Alt，取左 Alt）。
+  - 实体遥控器：`release_voice_hold_hotkey` 与 `release_virtual_hid_hold_async` 在释放按住快捷键成功后，仅当前台仍为本应用（`ime::foreground_is_self()`）时轻点一次该 Alt，退出 WebView2 的 Alt 菜单模式；外部应用前台不注入任何键。设备级单 Alt 按住（broker_alt）按 usage 取另一侧 Alt。**2026-12-22 后续修正**：单侧 Alt 设备级按住（其他工具 + 单侧 Alt，如豆包输入法）不再补点另一侧 Alt——这类输入法消费触发键，补点反而进入菜单模式并打断 IME 提交；详见 `Bugs/2026-12-22-doubao-test-box-alt-cancel-breaks-ime-commit.md`。
+  - 手机遥控：`phone_voice::release` 与 `phone_voice::interrupt` 的按住释放路径同样在释放成功后轻点（虚拟键盘按住固定按右 Alt，取左 Alt）。**2026-12-22 后续修正**：单侧 Alt 设备级按住不再补点；服务虚拟键盘弦改为按和弦取另一侧 Alt（同上文档）。
   - 功能点日志：`voice_alt_menu_cancel result=ok source=send_input|broker_alt|service_hold|virtual_hid key=left_alt|right_alt reason=own_webview_alt_menu_mode`。
   - 覆盖 send_input 按住（Vokie / Typeless / 其他工具自定义组合）与设备级虚拟键盘单 Alt（其他工具默认右 Alt）两条按住路径；不影响不按住说话的按键映射与媒体键。
 - 验证：

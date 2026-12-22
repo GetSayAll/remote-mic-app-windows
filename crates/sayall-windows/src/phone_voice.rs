@@ -25,7 +25,7 @@ use sayall_core::transcripts::TranscriptSource;
 
 use crate::audio::AudioRuntime;
 use crate::ble::gatt_note;
-use crate::send_input::KeyChord;
+use crate::send_input::{KeyChord, KeyCode};
 use crate::send_input_windows::SendInputRuntime;
 use crate::transcript_capture::{self, TranscriptCaptureRuntime};
 use crate::typeless_tap::{
@@ -52,8 +52,11 @@ pub struct PhoneVoiceSession {
 enum HeldTrigger {
     /// 通过 `SendInput` 注入的「按住说话」和弦。
     Chord(KeyChord),
-    /// 通过设备层虚拟 HID 发出的右 Alt。
-    VirtualHid(Box<dyn VirtualHidHold>),
+    /// 通过设备层虚拟键盘发出的按键：单侧 Alt（`cancel_key = None`）或服务和弦。
+    VirtualHid {
+        hold: Box<dyn VirtualHidHold>,
+        cancel_key: Option<KeyCode>,
+    },
 }
 
 impl PhoneVoiceSession {
@@ -226,7 +229,12 @@ pub fn press(
                 return Err(error);
             }
         };
-        session.held = Some(HeldTrigger::VirtualHid(hold));
+        session.held = Some(HeldTrigger::VirtualHid {
+            hold,
+            // 单侧 Alt 的输入法会消费触发键，WebView2 未进入 Alt 菜单模式；
+            // 释放后补点另一侧 Alt 会打断 IME 提交（与实体遥控器 broker_alt 同理）。
+            cancel_key: None,
+        });
     } else {
         match hotkey {
             Some(chord) => {
@@ -252,7 +260,10 @@ pub fn press(
                             gatt_note(format!(
                                 "chord_press result=ok source=phone session={session_id} path=service_hold note=device_level_key"
                             ));
-                            held = Some(HeldTrigger::VirtualHid(Box::new(hold)));
+                            held = Some(HeldTrigger::VirtualHid {
+                                hold: Box::new(hold),
+                                cancel_key: crate::ble::alt_menu_cancel_key(&chord),
+                            });
                         }
                         Err(reason) => gatt_note(format!(
                             "chord_press result=fallback source=phone session={session_id} path=service_hold reason={reason} fallback=send_input"
@@ -317,7 +328,10 @@ pub fn press(
                                         gatt_note(format!(
                                             "chord_press result=ok source=phone session={session_id} path=service_hold note=ime_probe_fallback"
                                         ));
-                                        held = Some(HeldTrigger::VirtualHid(Box::new(hold)));
+                                        held = Some(HeldTrigger::VirtualHid {
+                                            hold: Box::new(hold),
+                                            cancel_key: crate::ble::alt_menu_cancel_key(&chord),
+                                        });
                                     }
                                     Err(reason) => {
                                         gatt_note(format!(
@@ -641,7 +655,7 @@ pub fn release(
                 )),
             }
         }
-        Some(HeldTrigger::VirtualHid(hold)) => {
+        Some(HeldTrigger::VirtualHid { hold, cancel_key }) => {
             if let Some(generation) = session.audio_generation.take() {
                 if audio.finish_session(generation).is_err() {
                     gatt_note("audio_finish result=err source=phone trigger=virtual_hid".into());
@@ -650,7 +664,7 @@ pub fn release(
             release_hid(hold);
             crate::ble::cancel_own_webview_alt_menu_mode(
                 send_input,
-                Some(crate::send_input::KeyCode::LeftAlt),
+                cancel_key,
                 crate::ime::foreground_is_self(),
                 "virtual_hid",
             );
@@ -696,11 +710,11 @@ pub fn interrupt(
                 )),
             }
         }
-        Some(HeldTrigger::VirtualHid(hold)) => {
+        Some(HeldTrigger::VirtualHid { hold, cancel_key }) => {
             release_hid(hold);
             crate::ble::cancel_own_webview_alt_menu_mode(
                 send_input,
-                Some(crate::send_input::KeyCode::LeftAlt),
+                cancel_key,
                 crate::ime::foreground_is_self(),
                 "virtual_hid",
             );
@@ -1106,7 +1120,10 @@ mod tests {
         assert_eq!(hid.presses.load(Ordering::SeqCst), 1);
 
         let mut session = PhoneVoiceSession {
-            held: Some(HeldTrigger::VirtualHid(hold)),
+            held: Some(HeldTrigger::VirtualHid {
+                hold,
+                cancel_key: None,
+            }),
             ..PhoneVoiceSession::default()
         };
         assert!(session.is_holding());
