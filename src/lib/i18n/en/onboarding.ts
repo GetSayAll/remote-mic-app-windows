@@ -465,4 +465,22 @@ export default {
   "待满足": "Pending",
   "进行中": "In progress",
   "需处理": "Needs attention",
+
+  // ---- 2026-12-24 语音两页改版（对齐「语音输入」设置页 + Mac 文案） ----
+  "你准备在哪个工具里说话？": "Which app do you use for voice typing?",
+  "选择常用工具，无线麦 SayAll 会适配语音键；之后仍可在设置中修改。":
+    "Choose the app you normally use for voice typing. You can change it later in Settings.",
+  "如需使用其他语音输入工具，请选择「语音输入工具」。":
+    "To use another voice input tool, choose “Voice Input Tool”.",
+  "实时显示并整理文字": "Shows text live and tidies it up",
+  "装好后打开 Vokie": "Open Vokie once it is installed",
+  "装好后打开 Typeless": "Open Typeless once it is installed",
+  "装好后切换输入法": "Switch to it once it is installed",
+  "常用或自定义快捷键": "Common or custom shortcut",
+  "快捷键：{hotkey}（本次设置） · 语音设备：{audio}":
+    "Shortcut: {hotkey} (this setup) · Audio device: {audio}",
+  "按下面两步设置好，再点输入框，按住遥控器语音键说一句话，然后松开。":
+    "Finish the two steps below, then select the field, press and hold the remote's voice button, say a few words, and release.",
+  "按下面两步设置好，再点输入框，按一下语音键开始说话，说完再按一下。":
+    "Finish the two steps below, then select the field, tap the voice button to start speaking, and tap it again when you finish.",
 } as Record<string, string>;

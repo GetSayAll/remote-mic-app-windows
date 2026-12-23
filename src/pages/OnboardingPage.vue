@@ -6,6 +6,7 @@ import {
   connectRemote,
   endKeyObservation,
   getAudioSnapshot,
+  getAutoSwitchInputMethod,
   getOnboardingState,
   getOtherVoiceHotkey,
   getRuntimeSnapshot,
@@ -18,6 +19,7 @@ import {
   launchTypeless,
   launchVokie,
   listAudioEndpoints,
+  listVoiceInputMethods,
   openLogDirectory,
   openTypelessHomepage,
   openVbCableDownloadPage,
@@ -28,6 +30,7 @@ import {
   saveOnboardingStep,
   scanPairedRemotes,
   selectAudioEndpoint,
+  setAutoSwitchInputMethod,
   setMappingSuspension,
   setOtherVoiceHotkey,
   skipOnboarding,
@@ -44,11 +47,13 @@ import {
   type RuntimeSnapshot,
   type SetupRequirements,
   type TypelessInstallation,
+  type VoiceInputMethodOption,
   type VoiceInputTool,
   type VoiceSessionState,
   type VokieInstallation,
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
+import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
 import { buildRepairRestartNotice, buildSetupNotice } from "../lib/setup-readiness";
 import { runSetupRepair } from "../lib/setup-repair";
 import { reportOnboardingEvent } from "../onboarding/diagnostics";
@@ -472,6 +477,104 @@ const hotkeyLabel = computed(() =>
   currentHotkey.value ? voiceHoldHotkeyLabel(currentHotkey.value) : t("不按键"),
 );
 
+// ---- 自动切换输入法（第 1 页「语音输入工具」选中时展开；2026-12-24 改版） ----
+// 与「语音输入」设置页同一套 IPC 与配置；保存失败只回退并提示，不参与门禁判定
+// （不因为输入法选择问题阻挡继续）。
+const imeMethods = ref<VoiceInputMethodOption[]>([]);
+const imeActiveId = ref<string | null>(null);
+const imeEnabled = ref(true);
+const imeTargetId = ref<string | null>(null);
+const imeRestore = ref(true);
+const imeBusy = ref(false);
+const imeMessage = ref("");
+let imeRefreshGeneration = 0;
+
+async function refreshImeSettings(options: { silent?: boolean } = {}): Promise<void> {
+  const generation = ++imeRefreshGeneration;
+  if (!options.silent) imeMessage.value = "";
+  try {
+    const [list, config] = await Promise.all([
+      listVoiceInputMethods({ quiet: options.silent === true }),
+      getAutoSwitchInputMethod(),
+    ]);
+    if (generation !== imeRefreshGeneration || onboardingUnmounted) return;
+    imeMethods.value = list.methods;
+    imeActiveId.value = list.activeId;
+    imeEnabled.value = config.enabled;
+    imeTargetId.value = config.targetId;
+    imeRestore.value = config.restore;
+  } catch (error) {
+    if (options.silent) return;
+    logRawError("ime_settings", error);
+    imeMessage.value = t("操作没有完成，请稍后重试。");
+  }
+}
+
+interface ImeConfigSnapshot {
+  enabled: boolean;
+  targetId: string | null;
+  restore: boolean;
+}
+
+function imeSnapshot(): ImeConfigSnapshot {
+  return { enabled: imeEnabled.value, targetId: imeTargetId.value, restore: imeRestore.value };
+}
+
+async function persistImeSettings(previous: ImeConfigSnapshot): Promise<void> {
+  imeBusy.value = true;
+  imeMessage.value = "";
+  const started = performance.now();
+  reportStepAction("voice_tool", "ime_auto_switch_save", "unknown");
+  try {
+    const saved = await setAutoSwitchInputMethod({
+      enabled: imeEnabled.value,
+      targetId: imeTargetId.value,
+      restore: imeRestore.value,
+    });
+    if (onboardingUnmounted) return;
+    imeEnabled.value = saved.enabled;
+    imeTargetId.value = saved.targetId;
+    imeRestore.value = saved.restore;
+    reportStepAction("voice_tool", "ime_auto_switch_save", "passed", {
+      detail: `enabled_${saved.enabled ? 1 : 0}_restore_${saved.restore ? 1 : 0}_target_${saved.targetId ? "set" : "none"}`,
+      elapsedMs: actionElapsed(started),
+    });
+  } catch (error) {
+    if (onboardingUnmounted) return;
+    imeEnabled.value = previous.enabled;
+    imeTargetId.value = previous.targetId;
+    imeRestore.value = previous.restore;
+    logRawError("auto_switch_input_method", error);
+    imeMessage.value = t("操作没有完成，请稍后重试。");
+    reportStepAction("voice_tool", "ime_auto_switch_save", "failed", {
+      elapsedMs: actionElapsed(started),
+    });
+  } finally {
+    imeBusy.value = false;
+  }
+}
+
+async function setImeEnabled(enabled: boolean): Promise<void> {
+  if (imeBusy.value) return;
+  const previous = imeSnapshot();
+  imeEnabled.value = enabled;
+  await persistImeSettings(previous);
+}
+
+async function selectImeTarget(id: string): Promise<void> {
+  if (imeBusy.value) return;
+  const previous = imeSnapshot();
+  imeTargetId.value = id;
+  await persistImeSettings(previous);
+}
+
+async function setImeRestore(restore: boolean): Promise<void> {
+  if (imeBusy.value) return;
+  const previous = imeSnapshot();
+  imeRestore.value = restore;
+  await persistImeSettings(previous);
+}
+
 // ---- 普通按键体验 / 完成步骤 ----
 const observedButtons = ref<Map<RemoteButton, number>>(new Map());
 const observedList = computed(() =>
@@ -682,6 +785,7 @@ watch(
     }
     if (current === "voice_tool") {
       void prepareVoiceToolStep();
+      void refreshImeSettings();
     }
     if (current === "voice_test") {
       // 重启后直接落在⑥步时补读工具配置（2026-10-13 现场：不补读会显示"你选的输入工具"，
@@ -761,6 +865,7 @@ onUnmounted(() => {
   window.removeEventListener("focus", handleVoiceToolWindowFocus);
   window.removeEventListener("focus", handleSetupWindowFocus);
   voiceToolFocusCheckGeneration += 1;
+  imeRefreshGeneration += 1;
   if (layoutReportTimer !== null) {
     window.clearTimeout(layoutReportTimer);
     layoutReportTimer = null;
@@ -1394,10 +1499,19 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
     resetVoiceToolQuitState();
   }
   if (tool === "other" && otherKeys.value === null) {
+    // 2026-12-24 改版：快捷键设置移到第 2 页 ③；这里先沿用当前生效的语音键
+    // （新装默认左 Ctrl + 左 Win，或用户已有配置）暂存绑定，第 1 页选卡即可继续，
+    // 之后在第 2 页可改常用快捷键或自定义。暂存失败退回原工具，避免停在本页却被门禁卡住。
+    const previous = stagedTool.value;
     stagedTool.value = "other";
-    toolMessage.value = t("先为「语音输入工具」选一个语音键。");
-    void refreshVokieState();
-    void refreshTypelessState();
+    toolMessage.value = "";
+    const fallbackKeys = currentHotkey.value?.keys?.length
+      ? [...currentHotkey.value.keys]
+      : [...OTHER_CHORD_OPTIONS[0].keys];
+    const staged = await chooseOtherKeys(fallbackKeys);
+    if (!staged && stagedTool.value === "other") {
+      stagedTool.value = previous;
+    }
     return;
   }
   const hotkey = hotkeyForTool(tool);
@@ -1438,7 +1552,7 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
   }
 }
 
-async function chooseOtherKeys(keys: KeyCode[]): Promise<void> {
+async function chooseOtherKeys(keys: KeyCode[]): Promise<boolean> {
   toolMessage.value = "";
   const keyDetail = keys.length ? "with_keys" : "disabled";
   const started = performance.now();
@@ -1465,7 +1579,7 @@ async function chooseOtherKeys(keys: KeyCode[]): Promise<void> {
       detail: "other",
       elapsedMs: actionElapsed(started),
     });
-    return;
+    return false;
   }
   const saveStarted = performance.now();
   reportStepAction("voice_tool", "save_other_keys", "unknown", { detail: keyDetail });
@@ -1483,6 +1597,13 @@ async function chooseOtherKeys(keys: KeyCode[]): Promise<void> {
       elapsedMs: actionElapsed(saveStarted),
     });
   }
+  // 第 2 页（试一下）里改快捷键：物理键观察窗口的排除集是在 attempt 开始时按
+  // 当时的快捷键算的（observationExcludeVks）。不重开的话，新快捷键的按键会被
+  // 当成「键盘输入」把这次测试判失败（阴性对照误伤）；重开一轮让它按新键重算。
+  if (step.value === "voice_test" && !voiceVerified.value) {
+    await startVoiceTestSession();
+  }
+  return true;
 }
 
 function resetVoiceToolQuitState(): void {
@@ -1701,6 +1822,10 @@ function startVoiceToolLaunchPoll(tool: VoiceToolApp): void {
  */
 function handleVoiceToolWindowFocus(): void {
   if (step.value !== "voice_tool") return;
+  if (stagedTool.value === "other") {
+    // 用户可能在别的窗口里换了输入法 / 改了自动切换设置，回到本页顺手同步。
+    void refreshImeSettings({ silent: true });
+  }
   const tool = stagedTool.value;
   if (tool !== "vokie" && tool !== "typeless") return;
   const wasRunning =
@@ -2203,19 +2328,6 @@ const voiceFailureCardPending = computed(() => {
     terminal.code === "voice.no_transcript" &&
     !voiceFailureCardVisible.value
   );
-});
-
-const voiceToolLabel = computed(() => {
-  switch (stagedTool.value) {
-    case "vokie":
-      return "Vokie";
-    case "typeless":
-      return "Typeless";
-    case "other":
-      return t("语音输入工具");
-    default:
-      return t("你选的输入工具");
-  }
 });
 
 /** Typeless 是点按触发：向导第⑥步的测试文案必须换成「按一下开始、再按一下结束」。 */
@@ -2940,7 +3052,6 @@ async function retryVoiceTest(): Promise<void> {
           <VoiceToolStep
             v-else-if="step === 'voice_tool'"
             :tool="stagedTool"
-            :hotkey-label="hotkeyLabel"
             :vokie="vokie"
             :vokie-busy="vokieBusy"
             :typeless="typeless"
@@ -2950,8 +3061,14 @@ async function retryVoiceTest(): Promise<void> {
             :quit-notice="quitNotice"
             :quit-notice-tool="quitNoticeTool"
             :quit-notice-error="quitNoticeError"
-            :other-keys="otherKeys"
             :message="toolMessage"
+            :ime-methods="imeMethods"
+            :ime-active-id="imeActiveId"
+            :ime-enabled="imeEnabled"
+            :ime-target-id="imeTargetId"
+            :ime-restore="imeRestore"
+            :ime-busy="imeBusy"
+            :ime-message="imeMessage"
             @select-tool="selectTool"
             @open-vokie-site="openVokieSite"
             @launch-vokie="launchVokieApp"
@@ -2962,7 +3079,10 @@ async function retryVoiceTest(): Promise<void> {
             @request-quit="requestQuitTool"
             @confirm-quit="confirmQuitTool"
             @cancel-quit="cancelQuitTool"
-            @choose-other-keys="chooseOtherKeys"
+            @set-ime-enabled="setImeEnabled"
+            @set-ime-restore="setImeRestore"
+            @select-ime-target="selectImeTarget"
+            @refresh-ime-list="refreshImeSettings({ silent: true })"
           />
           <VoiceTestStep
             v-else-if="step === 'voice_test'"
@@ -2972,15 +3092,17 @@ async function retryVoiceTest(): Promise<void> {
             :failure-message="voiceFailureMessage"
             :waiting-delayed-failure="voiceFailureCardPending"
             :focused="voiceFocused"
-            :tool-label="voiceToolLabel"
             :hotkey-text="hotkeyLabel"
             :audio-text="voiceAudioText"
             :tap-mode="voiceToolTapMode"
-            :input-method-hint="stagedTool === 'other'"
+            :tool="stagedTool"
+            :other-keys="otherKeys"
+            :tool-message="toolMessage"
             @input="onVoiceInput"
             @focus="onVoiceBoxFocus"
             @blur="onVoiceBoxBlur"
             @retry="retryVoiceTest"
+            @choose-other-keys="chooseOtherKeys"
           />
           <ControlsStep
             v-else-if="step === 'controls'"
@@ -3441,7 +3563,6 @@ async function retryVoiceTest(): Promise<void> {
 }
 /* 冲突卡后直接接工具卡片网格时，卡片自身没有下边距；不补这一段会贴在一起
    （2026-11-30 用户截图反馈）。同理，按钮行后接提示卡也要留间距。 */
-.onboarding-card + .onboarding-grid2,
 .onboarding-chips + .onboarding-card {
   margin-top: 14px;
 }
@@ -3774,15 +3895,6 @@ async function retryVoiceTest(): Promise<void> {
 .onboarding-option .option-state.ok {
   color: var(--success-text);
 }
-.onboarding-grid2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-.onboarding-grid2 .onboarding-option {
-  margin-top: 0;
-}
 
 /* ---- 按键 chip 网格 / 进度点 ---- */
 .onboarding-btnchips {
@@ -3855,16 +3967,20 @@ async function retryVoiceTest(): Promise<void> {
 .onboarding-voice-input {
   width: 100%;
   box-sizing: border-box;
-  min-height: 64px;
-  margin: 20px 0 14px;
-  padding: 16px 16px;
-  border: 1.5px solid var(--accent-border);
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
   border-radius: 10px;
-  background: var(--card);
+  background: var(--surface-solid);
   color: var(--text-primary);
   font: inherit;
-  font-size: 16px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.onboarding-voice-input::placeholder {
+  color: var(--text-secondary);
+  opacity: 0.85;
 }
 .onboarding-voice-input:focus,
 .onboarding-voice-input:focus-visible {
@@ -3929,13 +4045,6 @@ async function retryVoiceTest(): Promise<void> {
   cursor: default;
   opacity: 0.55;
 }
-.onboarding-other-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.onboarding-other-head h4 { flex: 1; }
 .onboarding-normal-select {
   max-height: 174px;
   overflow-y: auto;
@@ -4076,6 +4185,763 @@ async function retryVoiceTest(): Promise<void> {
   .onboarding-check-card {
     flex: 1;
   }
+}
+
+/* ---- 2026-12-24 向导语音两页改版（第 1 页 ① ② + 第 2 页 ③ ④ 测试一下） ----
+   复用「语音输入」设置页的步骤面板样式；全部限定在 .onboarding-step 内，
+   避免与「语音输入」页 / 连接页的同名类（.tool-card / .voice-test-card 等）串样式。 */
+.onboarding-step .voice-guide-panel {
+  margin-top: 10px;
+  padding: 2px 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: 0 8px 30px var(--shadow-card);
+}
+.onboarding-step .setup-step {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 16px;
+  padding: 7px 0;
+  border-top: 1px solid color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+.onboarding-step .voice-guide-panel > .setup-step:first-of-type {
+  border-top: 0;
+}
+.onboarding-step .step-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-top: 1px;
+}
+.onboarding-step .step-head-copy {
+  min-width: 0;
+}
+.onboarding-step .step-head-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.onboarding-step .step-head-copy strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.onboarding-step .step-head-copy .col-subtitle {
+  margin: 3px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.onboarding-step .step-body {
+  min-width: 0;
+}
+.onboarding-step .voice-guide-panel .step-index {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  box-shadow: 0 2px 7px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+/* 工具卡 */
+.onboarding-step .tool-list {
+  display: grid;
+  gap: 8px;
+}
+.onboarding-step .tool-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-control);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background-color 0.15s,
+    box-shadow 0.15s;
+}
+.onboarding-step .tool-card:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-hover);
+}
+.onboarding-step .tool-card.selected {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--card));
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.onboarding-step .tool-card .radio {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  border: 1.5px solid color-mix(in srgb, var(--text-secondary) 55%, transparent);
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: none;
+}
+.onboarding-step .tool-card.selected .radio {
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 0 0 3px var(--card),
+    inset 0 0 0 8px var(--accent);
+}
+.onboarding-step .tool-card-copy {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  text-align: left;
+}
+.onboarding-step .tool-card strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.onboarding-step .tool-card small {
+  display: block;
+  margin-top: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.onboarding-step .info-callout.callout-small.onboarding-tool-hint {
+  margin: 0 0 6px;
+  padding: 5px 10px;
+  border-left-width: 3px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* 自动切换输入法（仅「语音输入工具」选中时展开） */
+.onboarding-step .voice-ime-auto-card {
+  display: grid;
+  gap: 5px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--card);
+}
+.onboarding-step .voice-ime-auto-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.onboarding-step .voice-ime-auto-head strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.onboarding-step .voice-ime-auto-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.onboarding-step .voice-ime-label {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.onboarding-step .voice-ime-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.onboarding-step .voice-ime-current i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.onboarding-step .voice-ime-target-label {
+  margin-left: auto;
+  color: var(--accent-text);
+}
+.onboarding-step .voice-ime-target-control {
+  position: relative;
+  flex: none;
+}
+.onboarding-step .voice-ime-target-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-height: 26px;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-solid);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.onboarding-step .voice-ime-target-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.onboarding-step .voice-ime-target-name {
+  max-width: 118px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.onboarding-step .voice-ime-chevron {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--text-secondary);
+}
+.onboarding-step .voice-ime-chevron.open {
+  transform: rotate(180deg);
+}
+.onboarding-step .voice-ime-chevron svg {
+  width: 10px;
+  height: 10px;
+}
+.onboarding-step .voice-ime-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 8;
+  display: grid;
+  gap: 1px;
+  min-width: 168px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-solid);
+  box-shadow: 0 10px 24px var(--shadow-card);
+}
+.onboarding-step .voice-ime-empty {
+  margin: 0;
+  padding: 4px 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.onboarding-step .voice-ime-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.onboarding-step .voice-ime-option:hover {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.onboarding-step .voice-ime-option.selected {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.onboarding-step .voice-ime-option strong {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.onboarding-step .voice-ime-check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+.onboarding-step .voice-ime-check svg {
+  width: 12px;
+  height: 12px;
+}
+.onboarding-step .voice-ime-target-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  opacity: 0.75;
+}
+.onboarding-step .voice-ime-auto-restore {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.onboarding-step .voice-ime-auto-restore input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.onboarding-step .voice-ime-message {
+  margin: 0;
+  color: var(--error-text);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+/* 工具状态卡 + 提示行（② 设置前的提示） */
+.onboarding-step .voice-tool-status-card {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 8px;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--text-primary) 2.5%, var(--card));
+}
+.onboarding-step .voice-tool-status-card.warn {
+  border-color: color-mix(in srgb, var(--warning-text) 25%, transparent);
+  background: var(--warning-surface);
+}
+.onboarding-step .voice-tool-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.onboarding-step .voice-tool-status-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.onboarding-step .tool-status-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
+}
+.onboarding-step .tool-status-badge.ok {
+  color: var(--success-text);
+  background: var(--success-surface);
+}
+.onboarding-step .tool-website-link {
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.onboarding-step .voice-tool-recheck-button {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.onboarding-step .voice-tool-recheck-button:hover {
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+.onboarding-step .voice-tool-open-button {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.onboarding-step .voice-tool-open-button.warning {
+  border-color: color-mix(in srgb, var(--error-text) 55%, transparent);
+  background: color-mix(in srgb, var(--error-text) 10%, transparent);
+  color: var(--error-text);
+}
+.onboarding-step .voice-tool-status-card .primary-button {
+  min-height: 26px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.onboarding-step .voice-tool-status-card p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.onboarding-step .voice-tool-conflict {
+  margin: 0 0 8px;
+  padding: 8px 11px;
+  border-left-width: 3px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.onboarding-step .voice-tool-conflict p {
+  margin: 0;
+}
+.onboarding-step .voice-tool-conflict .onboarding-chips {
+  margin-top: 6px;
+}
+.onboarding-step .voice-tool-conflict .onboarding-chip {
+  padding: 5px 10px;
+  font-size: 12.5px;
+}
+.onboarding-step .voice-tool-conflict .onboarding-quit-warning,
+.onboarding-step .voice-tool-conflict .onboarding-quit-notice {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+}
+.onboarding-step .voice-tips-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-subtle);
+  list-style: none;
+}
+.onboarding-step .voice-tip-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.onboarding-step .voice-tip-dot {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 700;
+}
+.onboarding-step .voice-tip-row > strong {
+  flex: none;
+  width: 68px;
+  color: var(--text-primary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.onboarding-step .voice-tip-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ③ 语音快捷键设置 */
+.onboarding-step .voice-shortcut-panel {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+}
+.onboarding-step .voice-shortcut-panel-title {
+  display: block;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.onboarding-step .voice-shortcut-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.onboarding-step .voice-shortcut-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.onboarding-step .voice-shortcut-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-chip);
+  overflow: hidden;
+}
+.onboarding-step .voice-shortcut-chip.selected {
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  box-shadow: 0 1px 5px var(--accent-surface);
+}
+.onboarding-step .voice-shortcut-chip .voice-shortcut-select {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  min-height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.onboarding-step .voice-shortcut-chip.selected .voice-shortcut-select {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.onboarding-step .voice-shortcut-chip .voice-shortcut-select:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.onboarding-step .chip.voice-shortcut-add {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 12px;
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  box-shadow: none;
+  transform: none;
+}
+.onboarding-step .chip.voice-shortcut-add:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: var(--accent-hover);
+  color: var(--accent-text);
+  box-shadow: none;
+  transform: none;
+}
+.onboarding-step .chip.voice-shortcut-add.selected {
+  border-color: var(--accent-border);
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.onboarding-step .voice-hotkey-message {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.onboarding-step .onboarding-tool-message {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+}
+
+/* ④ 语音输入工具设置（一次性设置 / 每次使用） */
+.onboarding-step .step-body.two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 222fr) minmax(0, 110fr);
+  gap: 8px;
+  align-items: start;
+}
+.onboarding-step .step-body.two-col > .voice-instruction-section + .voice-instruction-section {
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+.onboarding-step .voice-instruction-section {
+  display: grid;
+  gap: 5px;
+}
+.onboarding-step .voice-instruction-section .voice-checklist-title {
+  gap: 6px;
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.onboarding-step .voice-instruction-section .voice-numbered-steps {
+  gap: 4px;
+}
+.onboarding-step .voice-instruction-section .voice-numbered-steps li {
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.onboarding-step .voice-instruction-section .voice-numbered-steps .num {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.onboarding-step .voice-step-text {
+  color: var(--text-secondary);
+}
+.onboarding-step .voice-step-text strong {
+  color: inherit;
+  font-weight: 600;
+}
+
+/* 测试一下（第 2 页底部，与「语音输入」页顶部同款） */
+.onboarding-step .voice-test-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: 14px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 7%, var(--card)),
+    var(--card)
+  );
+  box-shadow: 0 1px 3px var(--shadow-card);
+}
+.onboarding-step .voice-test-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  color: var(--accent);
+}
+.onboarding-step .voice-test-icon svg {
+  width: 19px;
+  height: 19px;
+}
+.onboarding-step .voice-test-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.onboarding-step .voice-test-body h2 {
+  display: block;
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.onboarding-step .voice-test-field {
+  position: relative;
+}
+.onboarding-step .voice-test-meta {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.onboarding-step .onboarding-test-status {
+  margin: 6px 0 0 2px;
+}
+.onboarding-step .onboarding-test-hint {
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+
+/* 自定义组合键弹窗（③ 的「自定义」） */
+.onboarding-hotkey-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(22, 26, 38, 0.34);
+  backdrop-filter: blur(3px);
+}
+.onboarding-hotkey-modal-card {
+  width: 520px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 16px 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--surface-solid);
+  color: var(--text-primary);
+  box-shadow: 0 26px 70px rgba(17, 21, 36, 0.24);
+}
+.onboarding-hotkey-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.onboarding-hotkey-modal-head strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+.onboarding-hotkey-modal-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.onboarding-hotkey-modal-close:hover {
+  background: var(--accent-hover);
+  color: var(--text-primary);
+}
+.onboarding-hotkey-modal-hint {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+}
+.onboarding-hotkey-modal-card .onboarding-chip-select {
+  margin-top: 8px;
+}
+.onboarding-hotkey-modal-card .onboarding-normal-select {
+  max-height: 174px;
+  margin-top: 2px;
+}
+.onboarding-hotkey-current {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+.onboarding-hotkey-modal-actions {
+  justify-content: flex-end;
+  margin-top: 10px;
 }
 </style>
 
