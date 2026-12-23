@@ -4,7 +4,7 @@ use sayall_windows::send_input::{ButtonAction, KeyChord, ScrollDirection, SendIn
 use sayall_windows::transcript_capture::CapturedTranscript;
 use sayall_windows::{
     AudioEndpoint, AudioSnapshot, ConnectionSnapshot, PairedRemote, PlatformError,
-    PlatformSnapshot, UsageCounters, VoicePrioritySnapshot, WindowsPlatform,
+    PlatformSnapshot, RemoteDeviceSnapshot, UsageCounters, VoicePrioritySnapshot, WindowsPlatform,
 };
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -14,8 +14,17 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn snapshot(&self) -> PlatformSnapshot;
     fn scan_paired_remotes(&self) -> Result<Vec<PairedRemote>, PlatformError>;
     fn connection_snapshot(&self) -> ConnectionSnapshot;
+    /// 多遥控器（2026-12-24）：所有已记住/已连接设备的快照；仿真平台为空。
+    fn remote_device_snapshots(&self) -> Vec<RemoteDeviceSnapshot> {
+        Vec::new()
+    }
     fn connect_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError>;
     fn disconnect_remote(&self) -> Result<ConnectionSnapshot, PlatformError>;
+    /// 多遥控器（2026-12-24）：断开指定设备；默认退化为断开当前设备。
+    fn disconnect_remote_device(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+        let _ = device_id;
+        self.disconnect_remote()
+    }
     #[cfg(windows)]
     fn restore_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError>;
     fn list_audio_endpoints(&self) -> Result<Vec<AudioEndpoint>, PlatformError>;
@@ -264,12 +273,23 @@ impl PlatformRuntime for WindowsPlatform {
         self.connection_snapshot()
     }
 
+    fn remote_device_snapshots(&self) -> Vec<RemoteDeviceSnapshot> {
+        self.remote_device_snapshots()
+    }
+
     fn connect_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
         self.connect_remote(device_id)
     }
 
     fn disconnect_remote(&self) -> Result<ConnectionSnapshot, PlatformError> {
         self.disconnect_remote()
+    }
+
+    fn disconnect_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        self.disconnect_remote_device(device_id)
     }
 
     #[cfg(windows)]

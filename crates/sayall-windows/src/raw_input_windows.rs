@@ -1,8 +1,8 @@
 use crate::button_mapping::EngineMessage;
 use crate::key_gate;
 use crate::raw_input::{
-    decode_report_usages, normalize_device_path, parse_raw_hid_body, select_single_device_path,
-    DevicePathError, RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
+    decode_report_usages, normalize_device_path, parse_raw_hid_body, DevicePathError,
+    RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
 };
 use crate::PlatformError;
 use std::cell::RefCell;
@@ -276,6 +276,31 @@ fn voice_f5_wake_edge(was_pressed: bool, is_pressed: bool) -> bool {
     is_pressed && !was_pressed
 }
 
+/// 从过滤后的遥控器候选里选监听器的绑定路径（`selected_path`）。
+///
+/// 单遥控器（地址未知）沿用 fail-closed 的旧选择（多候选拒绝盲选，`Ambiguous`）；
+/// 多遥控器（2026-12-24：目标地址集合已知）时所有候选都属于已连接遥控器——
+/// 不是歧义，优先沿用旧绑定，否则取第一路（报文接受按地址集合判定，见
+/// `report_path_accepted_for_targets`）。
+fn select_listener_path(
+    paths: &[String],
+    previous: &str,
+    targets_known: bool,
+) -> Result<String, crate::raw_input::DevicePathError> {
+    if paths.is_empty() {
+        return Err(crate::raw_input::DevicePathError::Missing);
+    }
+    if targets_known {
+        let previous = normalize_device_path(previous);
+        let preferred = paths
+            .iter()
+            .map(|path| normalize_device_path(path))
+            .find(|path| *path == previous);
+        return Ok(preferred.unwrap_or_else(|| normalize_device_path(&paths[0])));
+    }
+    crate::raw_input::select_single_device_path_preferring(paths, previous)
+}
+
 fn listener_thread(
     snapshot: Arc<Mutex<RawInputSnapshot>>,
     engine: Sender<EngineMessage>,
@@ -409,7 +434,12 @@ fn run_listener(
     // 这 10 秒 | 更长窗口内按键完全不可用，而且失败与用户看到的现象毫无关联。候选只决定
     // "从哪一路开始听"；真正的归属由「应用正在用的那支」（`remote_target`）在枚举过滤
     // （`filter_paths_for_target`）、绑定审计与报文接受（同地址的其他实例路径也接受）三处收窄。
-    let selected_path = match select_single_device_path(paths) {
+    // 多遥控器（2026-12-24）：目标地址集合已知时候选按集合收窄，多支同时在用不再算歧义。
+    let selected_path = match select_listener_path(
+        paths,
+        "",
+        !crate::remote_target::addresses().is_empty(),
+    ) {
         Ok(path) => normalize_device_path(&path),
         Err(DevicePathError::Missing) => String::new(),
         Err(DevicePathError::Ambiguous(count)) => {
@@ -650,7 +680,11 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
                 };
                 let _ = log_scan_if_changed(context, &scan);
                 let paths = &scan.paths;
-                if let Ok(found) = select_single_device_path(paths) {
+                if let Ok(found) = select_listener_path(
+                    paths,
+                    &context.selected_path,
+                    !crate::remote_target::addresses().is_empty(),
+                ) {
                     context.selected_path = normalize_device_path(&found);
                     // 绑定成功即在位：与 `set_listener_active(true)` / 审计的
                     // `binding_present` 保持同一事实（2026-12-20：此前到达不置
@@ -684,21 +718,52 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
             }
         } else if event == GIDC_REMOVAL {
             if device_path == context.selected_path {
-                context.selected_path.clear();
-                context.binding_present = false;
-                let mut state = context.snapshot.lock().unwrap();
-                state.phase = RawInputPhase::Awaiting;
-                state.last_error = Some(
-                    "小米遥控器 HID 接口已移除（断连/睡眠），等待重新连接后自动恢复".to_owned(),
-                );
-                drop(state);
-                let _ = context.engine.send(EngineMessage::DeviceRemoved);
-                // 解绑即失去归因来源：关闭门控并清空武装宽限，避免按住中的键在
-                // 接口恢复重绑后仍带着旧武装状态被吞。
-                key_gate::set_listener_active(false);
-                crate::ble::gatt_note(
-                    "raw_input device_change action=device_removed phase=awaiting".to_owned(),
-                );
+                // 多遥控器（2026-12-24）：移除的可能是其中一支——先看还有没有别的
+                // 可用遥控器路径；仍有则改绑到它并保持 Ready，否则照旧转等待。
+                let remaining = match scan_raw_input_devices() {
+                    Ok(scan) => {
+                        let _ = log_scan_if_changed(context, &scan);
+                        scan.paths
+                    }
+                    Err(_) => Vec::new(),
+                };
+                if let Ok(found) = select_listener_path(
+                    &remaining,
+                    "",
+                    !crate::remote_target::addresses().is_empty(),
+                ) {
+                    context.selected_path = normalize_device_path(&found);
+                    context.binding_present = true;
+                    let mut state = context.snapshot.lock().unwrap();
+                    state.phase = RawInputPhase::Ready;
+                    state.matched_device_count = remaining.len() as u32;
+                    state.last_error = None;
+                    drop(state);
+                    // 被移除的设备可能留下按住状态：让引擎释放一次。当前引擎还没有
+                    // 设备维度（下一阶段），会连带取消在场设备的按住手势——比粘键安全。
+                    let _ = context.engine.send(EngineMessage::DeviceRemoved);
+                    crate::ble::gatt_note(
+                        "raw_input device_change action=device_removed phase=ready reason=other_remote_present"
+                            .to_owned(),
+                    );
+                    notify_device_arrived();
+                } else {
+                    context.selected_path.clear();
+                    context.binding_present = false;
+                    let mut state = context.snapshot.lock().unwrap();
+                    state.phase = RawInputPhase::Awaiting;
+                    state.last_error = Some(
+                        "小米遥控器 HID 接口已移除（断连/睡眠），等待重新连接后自动恢复".to_owned(),
+                    );
+                    drop(state);
+                    let _ = context.engine.send(EngineMessage::DeviceRemoved);
+                    // 解绑即失去归因来源：关闭门控并清空武装宽限，避免按住中的键在
+                    // 接口恢复重绑后仍带着旧武装状态被吞。
+                    key_gate::set_listener_active(false);
+                    crate::ble::gatt_note(
+                        "raw_input device_change action=device_removed phase=awaiting".to_owned(),
+                    );
+                }
             }
         }
     });
@@ -768,9 +833,14 @@ fn audit_binding() {
         // 盲选——选中哪个由枚举顺序决定，每次审计可能不同。换绑会让按住中的按键
         // 永远等不到释放边沿（粘键），代价远高于沿用旧绑定。旧路径确实还在候选里时
         // 沿用它是无代价的；真换了设备/实例（旧路径不在候选里）才退回 Ambiguous。
+        // 多遥控器（2026-12-24）：目标地址集合已知时，过滤后的多路候选都属于已连接
+        // 遥控器，不是歧义（`select_listener_path` 优先沿用旧绑定，否则取第一路）。
         let candidate_count = paths.len();
-        match crate::raw_input::select_single_device_path_preferring(&paths, &context.selected_path)
-        {
+        match select_listener_path(
+            &paths,
+            &context.selected_path,
+            !crate::remote_target::addresses().is_empty(),
+        ) {
             Ok(path) => {
                 let rebound_path = normalize_device_path(&path);
                 // 换了还是没换？前者说明设备/实例真的变了，后者说明多候选里沿用了
@@ -895,13 +965,15 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             .ok_or_else(|| "Raw Input listener context is unavailable".to_owned())?;
         let normalized = normalize_device_path(&device_path);
         // 接受判据（2026-10-13 现场，纯逻辑在 `raw_input::report_path_accepted`）：
-        // 有目标地址时**只认那一支**（绑定路径或同地址的其他实例）；绑定若停在另一支上，
-        // 那一支的报文一律按"另一支"处理；还没有目标时沿用旧行为（只认绑定路径）。
-        // 现场教训：只看"报文路径 == 绑定路径"，会在启动抢绑或换机时把**另一支遥控器**的
-        // 按键当成本机按键（用户连的是 2 Pro、按 2 却让②步通过了）。
-        let accepted = crate::raw_input::report_path_accepted(
+        // 有目标地址时**只认目标地址**（绑定路径或同地址的其他实例）；多遥控器
+        // （2026-12-24）时任一已连接遥控器地址都接受；还没有目标时沿用旧行为
+        // （只认绑定路径）。现场教训：只看"报文路径 == 绑定路径"，会在启动抢绑或
+        // 换机时把**另一支遥控器**的按键当成本机按键（用户连的是 2 Pro、按 2
+        // 却让②步通过了）。
+        let targets = crate::remote_target::addresses();
+        let accepted = crate::raw_input::report_path_accepted_for_targets(
             &context.selected_path,
-            crate::remote_target::get(),
+            &targets,
             &normalized,
         );
         if !accepted {
@@ -932,17 +1004,15 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                     // 路径不能进日志；用两个布尔值保留同样的分流能力：
                     // target_known=false 说明还没连任何一支，无法按地址判断；
                     // target_known=true + address_matches_target=false = 报文来自另一支。
-                    let target = crate::remote_target::get();
-                    let address_matches_target = target
-                        .map(|address| crate::remote_target::matches_address(&normalized, address))
-                        .unwrap_or(false);
+                    let addresses = crate::remote_target::addresses();
+                    let address_matches_target = crate::remote_target::matches_any(&normalized);
                     crate::ble::gatt_note(format!(
                         "raw_input stale_remote_event first_seen binding_present={binding_present} \
                          phase={phase:?} target_known={} \
                          address_matches_target={address_matches_target} \
                          hint=遥控器仍在发报文但路径与绑定不符（多候选时期最可能），\
                          或绑定被审计清空后报文仍到达",
-                        target.is_some()
+                        !addresses.is_empty()
                     ));
                 }
                 let _ = count;
@@ -958,6 +1028,9 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 );
             }
         }
+        // 多遥控器（2026-12-24，对齐 Mac「操作实体遥控器时页面自动切到对应设备」）：
+        // 报文来自集合里的哪一支，哪一支就成为当前活动设备（界面/按键页跟随）。
+        crate::remote_target::activate_matching(&normalized);
         let now = Instant::now();
         let raw_event_count = {
             let mut state = context.snapshot.lock().unwrap();
@@ -1055,7 +1128,7 @@ impl RawInputDeviceScan {
             hid_devices: 0,
             name_failures: 0,
             remote_paths: 0,
-            target_known: crate::remote_target::get().is_some(),
+            target_known: !crate::remote_target::addresses().is_empty(),
             paths: Vec::new(),
         }
     }
@@ -1149,11 +1222,12 @@ fn scan_raw_input_devices() -> Result<RawInputDeviceScan, String> {
             Err(_) => name_failures += 1,
         }
     }
-    // 两台同型号遥控器同时在线时按「应用正在用的那支」收窄候选（2026-10-13）：
-    // 地址未知时这一行是恒等变换（行为与过去完全一致）。
-    let target = crate::remote_target::get();
-    let target_known = target.is_some();
-    let paths = crate::raw_input::filter_paths_for_target(&remote_paths, target);
+    // 两台同型号遥控器同时在线时按「应用正在用的那支」收窄候选（2026-10-13）；
+    // 多遥控器（2026-12-24）按**全部已连接遥控器地址**收窄，多支同时在用时
+    // 各保留一路候选。地址未知时这一行是恒等变换（行为与过去完全一致）。
+    let targets = crate::remote_target::addresses();
+    let target_known = !targets.is_empty();
+    let paths = crate::raw_input::filter_paths_for_targets(&remote_paths, &targets);
     let remote_paths = remote_paths.len();
     Ok(RawInputDeviceScan {
         total_devices,
@@ -1200,7 +1274,7 @@ fn record_failure(snapshot: &Arc<Mutex<RawInputSnapshot>>, error: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{raw_input_scan_note, voice_f5_wake_edge, RawInputDeviceScan};
+    use super::{raw_input_scan_note, select_listener_path, voice_f5_wake_edge, RawInputDeviceScan};
 
     fn scan(
         total_devices: usize,
@@ -1265,5 +1339,39 @@ mod tests {
         assert!(!voice_f5_wake_edge(true, true));
         assert!(!voice_f5_wake_edge(true, false));
         assert!(voice_f5_wake_edge(false, true));
+    }
+
+    /// 多遥控器（2026-12-24）：目标地址已知时，过滤后的多路候选不是歧义——
+    /// 优先沿用旧绑定、否则取第一路；地址未知时保持旧的 fail-closed。
+    #[test]
+    fn select_listener_path_handles_multi_target_and_legacy_modes() {
+        let first = r"\\?\hid#vid_2717&pid_32b8#one".to_owned();
+        let second = r"\\?\hid#vid_2717&pid_32b8#two".to_owned();
+        let paths = vec![first.clone(), second.clone()];
+
+        assert_eq!(
+            select_listener_path(&paths, &first, true),
+            Ok(first.clone())
+        );
+        assert_eq!(
+            select_listener_path(&paths, &second.to_uppercase(), true),
+            Ok(second.clone())
+        );
+        // 旧绑定不在候选里：取第一路，不判失败（多支遥控器都算有效来源）。
+        assert_eq!(
+            select_listener_path(&paths, r"\\?\hid#vid_2717&pid_32b8#gone", true),
+            Ok(first.clone())
+        );
+        assert!(select_listener_path(&[], "whatever", true).is_err());
+
+        // 地址未知（单设备旧语义）：多候选仍然 fail-closed，单候选正常。
+        assert_eq!(
+            select_listener_path(&paths, "", false),
+            Err(crate::raw_input::DevicePathError::Ambiguous(2))
+        );
+        assert_eq!(
+            select_listener_path(&paths[..1], "", false),
+            Ok(first.clone())
+        );
     }
 }

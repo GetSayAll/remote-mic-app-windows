@@ -5056,26 +5056,41 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         None
     }
 
-    /// 解析目标文件正文（与主程序 `remote_target::file_body` 同源）：
-    /// `version=1` + `address=<12 位十六进制>`；其它形态一律 `None`，不猜。
+    /// 解析目标文件正文（与主程序 `remote_target` 同源）：
+    /// - `version=2`（2026-12-24 多遥控器）：`active=<12 位十六进制>` 可缺/零值 +
+    ///   多行 `address=`；助手是单目标旧链路，取 `active`，缺失/零值时取第一条
+    ///   `address`（同一支正在用的遥控器优先级不变）；
+    /// - `version=1`：`address=<12 位十六进制>`（旧单设备形态）；
+    /// 其它形态一律 `None`，不猜。
     fn parse_target_body(text: &str) -> Option<u64> {
-        let mut version_ok = false;
-        let mut address: Option<u64> = None;
+        let mut version: Option<u32> = None;
+        let mut active: Option<u64> = None;
+        let mut first_address: Option<u64> = None;
         for line in text.lines() {
             let line = line.trim();
             if let Some(value) = line.strip_prefix("version=") {
-                version_ok = value.trim() == "1";
+                version = value.trim().parse::<u32>().ok();
+            } else if let Some(value) = line.strip_prefix("active=") {
+                let value = value.trim().to_ascii_lowercase();
+                if value.len() != 12 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return None;
+                }
+                active = u64::from_str_radix(&value, 16).ok().filter(|v| *v != 0);
             } else if let Some(value) = line.strip_prefix("address=") {
                 let value = value.trim().to_ascii_lowercase();
-                if value.len() == 12 {
-                    address = u64::from_str_radix(&value, 16).ok().filter(|v| *v != 0);
+                if value.len() != 12 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return None;
+                }
+                let address = u64::from_str_radix(&value, 16).ok().filter(|v| *v != 0)?;
+                if first_address.is_none() {
+                    first_address = Some(address);
                 }
             }
         }
-        if version_ok {
-            address
-        } else {
-            None
+        match version {
+            Some(1) => first_address,
+            Some(2) => active.or(first_address),
+            _ => None,
         }
     }
 
@@ -10976,7 +10991,12 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
         check(
             "目标地址匹配（两支同型号遥控器消歧）",
             parse_target_body("version=1\naddress=c05d39c2d9db\n") == Some(address)
-                && parse_target_body("version=2\naddress=c05d39c2d9db\n").is_none()
+                && parse_target_body(
+                    "version=2\nactive=c05d39c2d9db\naddress=c05d39c2d9db\naddress=e85540b1b76b\n",
+                ) == Some(address)
+                && parse_target_body(
+                    "version=2\nactive=000000000000\naddress=e85540b1b76b\n",
+                ) == Some(0x00E8_5540_B1B7_6B)
                 && parse_target_body("address=c05d39c2d9db\n").is_none()
                 && instance_matches_address(instance, address)
                 && !instance_matches_address(other_instance, address),
@@ -13056,8 +13076,9 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
             assert_eq!(host_pid_for_address(&entries, 0x0011_2233_4455_66), None);
         }
 
-        /// 目标地址解析：只认 `version=1` + 12 位十六进制；半截 / 旧版 / 0 一律 `None`
-        /// （带歪过滤条件比不带更糟：会去注入另一支遥控器的宿主）。
+        /// 目标地址解析：`version=1`（单 address）与 `version=2`（active + 多 address）；
+        /// 半截 / 未知版本 / 0 / 坏地址一律 `None`（带歪过滤条件比不带更糟：
+        /// 会去注入另一支遥控器的宿主）。
         #[test]
         fn target_body_requires_its_own_version_and_a_full_address() {
             let address = 0x00C0_5D39_C2D9_DBu64;
@@ -13069,10 +13090,27 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 parse_target_body("version=1\naddress=C05D39C2D9DB\n"),
                 Some(address)
             );
+            // v2：优先 active；active 缺失/零值时回退第一条 address。
+            assert_eq!(
+                parse_target_body(
+                    "version=2\nactive=c05d39c2d9db\naddress=e85540b1b76b\naddress=c05d39c2d9db\n",
+                ),
+                Some(address)
+            );
+            assert_eq!(
+                parse_target_body("version=2\naddress=e85540b1b76b\n"),
+                Some(0x00E8_5540_B1B7_6B)
+            );
+            assert_eq!(
+                parse_target_body("version=2\nactive=000000000000\naddress=e85540b1b76b\n"),
+                Some(0x00E8_5540_B1B7_6B)
+            );
             assert_eq!(parse_target_body("address=c05d39c2d9db\n"), None);
-            assert_eq!(parse_target_body("version=2\naddress=c05d39c2d9db\n"), None);
+            assert_eq!(parse_target_body("version=2\n"), None);
+            assert_eq!(parse_target_body("version=3\naddress=c05d39c2d9db\n"), None);
             assert_eq!(parse_target_body("version=1\naddress=000000000000\n"), None);
             assert_eq!(parse_target_body("version=1\naddress=zz\n"), None);
+            assert_eq!(parse_target_body("version=2\naddress=zz\n"), None);
             assert_eq!(parse_target_body(""), None);
         }
 

@@ -438,6 +438,18 @@ pub struct ConnectionSnapshot {
     pub resumed_from_sleep: bool,
 }
 
+/// 多遥控器（2026-12-24）：界面多设备卡片用的每设备快照。
+/// `token` 与 `PairedRemote.token` / `ConnectionSnapshot.remote_token` 同一套
+/// `device_token`；`active` = 当前活动设备（最近连接/按键/语音操作的那支）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDeviceSnapshot {
+    pub device_id: String,
+    pub token: String,
+    pub active: bool,
+    pub connection: ConnectionSnapshot,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageCounterSnapshot {
@@ -1606,8 +1618,13 @@ impl WindowsPlatform {
             // 刚点连接而能力协商还没回来的那段时间里，两支遥控器同时在线就又会
             // 歧义失败（现场：`raw_input_listener` 每 10 秒失败一次，向导卡在
             // `remote.listener_not_ready`）。
+            // 多遥控器（2026-12-24）：加入已连接集合（不再覆盖其他设备），并设为
+            // 当前活动设备；其他设备保持连接。
             let address = crate::bluetooth_address_from_device_id(&device_id);
-            crate::remote_target::set(address);
+            if let Some(address) = address {
+                crate::remote_target::add_connected(address);
+                crate::remote_target::set_active(Some(address));
+            }
             self.runtime.connect(device_id)
         }
 
@@ -1621,7 +1638,7 @@ impl WindowsPlatform {
     pub fn disconnect_remote(&self) -> Result<ConnectionSnapshot, PlatformError> {
         #[cfg(windows)]
         {
-            self.runtime.disconnect()
+            self.runtime.disconnect(None)
         }
 
         #[cfg(not(windows))]
@@ -1630,13 +1647,46 @@ impl WindowsPlatform {
         }
     }
 
+    /// 多遥控器（2026-12-24）：断开指定设备（其他设备不受影响）。
+    pub fn disconnect_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        #[cfg(windows)]
+        {
+            self.runtime.disconnect(Some(device_id))
+        }
+
+        #[cfg(not(windows))]
+        {
+            let _ = device_id;
+            Err(PlatformError::UnsupportedPlatform)
+        }
+    }
+
+    /// 多遥控器（2026-12-24）：所有已记住/已连接设备的快照（界面多设备卡片）。
+    pub fn remote_device_snapshots(&self) -> Vec<RemoteDeviceSnapshot> {
+        #[cfg(windows)]
+        {
+            self.runtime.device_snapshots()
+        }
+
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    }
+
     pub fn restore_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
         #[cfg(windows)]
         {
             // 启动时按已保存的选择立刻发布（同 `connect_remote` 的理由）：
             // 不等会话 Ready，Raw Input 就能在"两支同型号同时在位"时绑对那一支。
+            // 多遥控器（2026-12-24）：多台设备都要进集合（恢复按活动设备优先的顺序调用）。
             let address = crate::bluetooth_address_from_device_id(&device_id);
-            crate::remote_target::set(address);
+            if let Some(address) = address {
+                crate::remote_target::add_connected(address);
+            }
             self.runtime.restore(device_id)
         }
 

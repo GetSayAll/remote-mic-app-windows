@@ -96,9 +96,37 @@ impl SettingsStore {
     }
 
     pub fn save_selected_remote_id(&self, device_id: String) -> Result<(), String> {
+        self.remember_remote_device(device_id)
+    }
+
+    /// 多遥控器（2026-12-24，对齐 Mac `registerBluetoothRemote` + 自动选中）：
+    /// 记住连接过的设备并设为**活动设备**。
+    ///
+    /// 同一支遥控器只保留一条记录：`device_token` 把同一设备的多种 id 形态
+    /// （扫描 / 恢复 / 保存的差异）归一，命中时用最新的形态覆盖，
+    /// 免得启动恢复拿陈旧 id 去连。
+    pub fn remember_remote_device(&self, device_id: String) -> Result<(), String> {
+        let token = sayall_windows::device_token(&device_id);
         self.update("保存小米语音遥控器设置", move |settings| {
+            if let Some(existing) = settings
+                .remote_devices
+                .iter_mut()
+                .find(|known| sayall_windows::device_token(known) == token)
+            {
+                *existing = device_id.clone();
+            } else {
+                settings.remote_devices.push(device_id.clone());
+            }
+            settings.active_remote_id = Some(device_id.clone());
+            // 旧字段继续写同一个值：降级安装的旧版本用它恢复单支设备。
             settings.selected_remote_id = Some(device_id);
         })
+    }
+
+    /// 多遥控器：操作某支遥控器（按键/语音）时切换当前活动设备（对齐 Mac
+    /// `selectRemoteProfile`）。设备若还不在列表里会补进列表。
+    pub fn save_active_remote_id(&self, device_id: String) -> Result<(), String> {
+        self.remember_remote_device(device_id)
     }
 
     pub fn save_check_prerelease_updates(&self, enabled: bool) -> Result<(), String> {
@@ -1776,7 +1804,10 @@ mod tests {
         assert_eq!(loaded[0].name, "记事本");
         let rewritten: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(rewritten["schema_version"], 8);
+        assert_eq!(
+            rewritten["schema_version"],
+            serde_json::json!(AppSettings::default().schema_version)
+        );
         assert_eq!(rewritten["local_transcript_history_enabled"], false);
 
         // 关闭总开关强制关闭录音；关闭状态下不能单独打开录音。
@@ -1887,6 +1918,63 @@ mod tests {
         assert!(store.save_selected_remote_id("remote-2".to_owned()).is_ok());
 
         assert_eq!(settings_backup_count(&path), 1);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 多遥控器（2026-12-24）：`remember_remote_device` 累积设备列表并把最新连接
+    /// 设为活动设备；同一支（按 `device_token` 归一）只保留一条，旧形态被新形态覆盖。
+    #[test]
+    fn remember_remote_device_keeps_multiple_devices_and_marks_active() {
+        let base = mapping_test_dir("settings-multi-remote");
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path.clone());
+
+        store.remember_remote_device("remote-a".to_owned()).unwrap();
+        store.remember_remote_device("remote-b".to_owned()).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(
+            loaded.remote_devices,
+            vec!["remote-a".to_owned(), "remote-b".to_owned()]
+        );
+        assert_eq!(loaded.active_remote_id.as_deref(), Some("remote-b"));
+        assert_eq!(
+            loaded.selected_remote_id.as_deref(),
+            Some("remote-b"),
+            "旧单值字段同步最新活动设备（降级兼容）"
+        );
+
+        // 重新选中已记住的设备：不重复入列，只切换活动设备。
+        store.remember_remote_device("remote-a".to_owned()).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(
+            loaded.remote_devices,
+            vec!["remote-a".to_owned(), "remote-b".to_owned()]
+        );
+        assert_eq!(loaded.active_remote_id.as_deref(), Some("remote-a"));
+
+        // 同一支设备的不同 id 形态（Windows 按蓝牙地址归一 token）：只留一条，
+        // 用最新形态覆盖，避免启动恢复拿陈旧 id 去连。
+        #[cfg(windows)]
+        {
+            let upper = "BluetoothLE#BluetoothLE00:11:22:33:44:55-C0:5D:39:C2:D9:DB";
+            let lower = "BluetoothLE#BluetoothLE00:11:22:33:44:55-c0:5d:39:c2:d9:db";
+            store.remember_remote_device(upper.to_owned()).unwrap();
+            store.remember_remote_device(lower.to_owned()).unwrap();
+            let loaded = store.load().unwrap();
+            assert_eq!(
+                loaded
+                    .remote_devices
+                    .iter()
+                    .filter(|device| device.starts_with("BluetoothLE"))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                loaded.remote_devices.last().map(String::as_str),
+                Some(lower)
+            );
+        }
 
         let _ = std::fs::remove_dir_all(base);
     }

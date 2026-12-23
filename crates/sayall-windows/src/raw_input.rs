@@ -255,9 +255,24 @@ pub fn normalize_device_path(path: &str) -> String {
 /// - `target = None`（还没连任何一支）：沿用旧行为——只认绑定路径。
 pub fn report_path_accepted(bound_path: &str, target: Option<u64>, report_path: &str) -> bool {
     match target {
-        Some(address) => crate::remote_target::matches_address(report_path, address),
-        None => normalize_device_path(report_path) == normalize_device_path(bound_path),
+        Some(address) => report_path_accepted_for_targets(bound_path, &[address], report_path),
+        None => report_path_accepted_for_targets(bound_path, &[], report_path),
     }
+}
+
+/// 多遥控器（2026-12-24，对齐 Mac 同时连接多只遥控器）：`targets` 为已连接/在用的
+/// 全部遥控器地址，报文属于**任一**一支即接受；集合为空时沿用旧行为（只认绑定路径）。
+pub fn report_path_accepted_for_targets(
+    bound_path: &str,
+    targets: &[u64],
+    report_path: &str,
+) -> bool {
+    if targets.is_empty() {
+        return normalize_device_path(report_path) == normalize_device_path(bound_path);
+    }
+    targets
+        .iter()
+        .any(|address| crate::remote_target::matches_address(report_path, *address))
 }
 
 /// 报告流间隔的日志判据（纯函数，单测覆盖）。
@@ -294,13 +309,29 @@ pub fn select_single_device_path(paths: &[String]) -> Result<String, DevicePathE
 ///   之间绑错设备（用户按 A 支、程序听 B 支），比暂时不绑定更糟。
 pub fn filter_paths_for_target(paths: &[String], target: Option<u64>) -> Vec<String> {
     match target {
-        None => paths.to_vec(),
-        Some(address) => paths
-            .iter()
-            .filter(|path| crate::remote_target::matches_address(path, address))
-            .cloned()
-            .collect(),
+        None => filter_paths_for_targets(paths, &[]),
+        Some(address) => filter_paths_for_targets(paths, &[address]),
     }
+}
+
+/// 多遥控器（2026-12-24）：按**全部已连接遥控器地址**收窄候选。
+///
+/// - `targets` 为空（还没有任何目标地址）⇒ 原样返回，与旧行为一致；
+/// - 非空 ⇒ 只留属于任一目标地址的候选；**一个都不匹配时返回空**，由调用方按
+///   「设备不在位」处理（转等待、等接口恢复）——绝不退回未过滤集合。
+pub fn filter_paths_for_targets(paths: &[String], targets: &[u64]) -> Vec<String> {
+    if targets.is_empty() {
+        return paths.to_vec();
+    }
+    paths
+        .iter()
+        .filter(|path| {
+            targets
+                .iter()
+                .any(|address| crate::remote_target::matches_address(path, *address))
+        })
+        .cloned()
+        .collect()
 }
 
 /// 在多个候选中选出唯一绑定，且**优先保持既有绑定**（2026-09-18）。
@@ -641,6 +672,55 @@ mod tests {
         assert!(report_path_accepted(bound, None, &bound.to_uppercase()));
         assert!(!report_path_accepted(bound, None, sibling));
         assert!(!report_path_accepted(bound, None, other));
+    }
+
+    /// 多遥控器（2026-12-24）：两支遥控器都在用时，任一支的报文都接受；
+    /// 不在集合里的第三支仍不算；集合为空时退回"只认绑定路径"。
+    #[test]
+    fn report_path_accepted_for_targets_accepts_every_connected_remote() {
+        let first = 0xc05d_39c2_d9db_u64;
+        let second = 0xe855_40b1_b76b_u64;
+        let first_path = "\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&012717_pid&32b8_rev&00a4_c05d39c2d9db#a&29fe826e&2&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+        let second_path = "\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&012717_pid&32b8_rev&00a4_e85540b1b76b#a&842e54&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+        let third_path = "\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&012717_pid&32b8_rev&00a4_001122334455#a&1&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+
+        assert!(report_path_accepted_for_targets(
+            first_path,
+            &[first, second],
+            first_path
+        ));
+        assert!(report_path_accepted_for_targets(
+            first_path,
+            &[first, second],
+            second_path
+        ));
+        assert!(!report_path_accepted_for_targets(
+            first_path,
+            &[first, second],
+            third_path
+        ));
+        // 集合为空：退回旧行为（只认绑定路径）。
+        assert!(report_path_accepted_for_targets(first_path, &[], first_path));
+        assert!(!report_path_accepted_for_targets(
+            first_path,
+            &[],
+            second_path
+        ));
+
+        // 候选过滤按集合收窄：两支都保留，第三支被过滤掉。
+        let paths = vec![
+            first_path.to_owned(),
+            second_path.to_owned(),
+            third_path.to_owned(),
+        ];
+        assert_eq!(
+            filter_paths_for_targets(&paths, &[first, second]),
+            vec![first_path.to_owned(), second_path.to_owned()]
+        );
+        // 集合为空：原样返回（旧行为）。
+        assert_eq!(filter_paths_for_targets(&paths, &[]), paths);
+        // 一个都不匹配：返回空（绝不退回未过滤集合）。
+        assert!(filter_paths_for_targets(&paths, &[0x9999_9999_9999]).is_empty());
     }
 
     #[test]

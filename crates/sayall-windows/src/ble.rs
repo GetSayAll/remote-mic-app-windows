@@ -14,7 +14,8 @@ use crate::{
 };
 use sayall_core::settings::VoiceInputTool;
 use sayall_core::{AtvvCommand, AtvvVoicePipeline, PipelineOutput, VoiceSessionState};
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
@@ -925,49 +926,245 @@ mod voice_level_tests {
     }
 }
 
-pub struct BleRuntime {
+/// 多遥控器（2026-12-24，对齐 Mac 单 `bluetoothVoiceActive`）：
+/// 同一时间只允许一路遥控器语音。各设备的 link 在语音开始前抢占，结束时释放；
+/// 占用方状态已不在语音（Streaming/Draining）且超过抢占宽限的陈旧占用可被接管
+/// （自愈：异常路径漏释放不会永久堵死另一支）。
+pub(crate) struct VoiceArbiter {
+    owner: Mutex<Option<VoiceClaim>>,
+}
+
+struct VoiceClaim {
+    key: String,
+    state: Arc<Mutex<ConnectionSnapshot>>,
+    claimed_at: Instant,
+}
+
+impl VoiceArbiter {
+    /// 抢占宽限：抢占后刚开始的语音可能还没来得及把快照写成 Streaming。
+    const CLAIM_GRACE: Duration = Duration::from_secs(3);
+
+    fn new() -> Self {
+        Self {
+            owner: Mutex::new(None),
+        }
+    }
+
+    /// 尝试成为语音 owner（同一设备重复调用保持成功）。
+    fn try_begin(&self, key: &str, state: &Arc<Mutex<ConnectionSnapshot>>) -> bool {
+        let mut owner = self.owner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(claim) = owner.as_ref() {
+            if claim.key == key {
+                return true;
+            }
+            let other_busy = {
+                let snapshot = claim.state.lock().unwrap_or_else(|p| p.into_inner());
+                matches!(
+                    snapshot.voice_state,
+                    VoiceSessionState::Streaming | VoiceSessionState::Draining
+                )
+            };
+            if other_busy || claim.claimed_at.elapsed() < Self::CLAIM_GRACE {
+                return false;
+            }
+        }
+        *owner = Some(VoiceClaim {
+            key: key.to_owned(),
+            state: Arc::clone(state),
+            claimed_at: Instant::now(),
+        });
+        true
+    }
+
+    fn release(&self, key: &str) {
+        let mut owner = self.owner.lock().unwrap_or_else(|p| p.into_inner());
+        if owner.as_ref().is_some_and(|claim| claim.key == key) {
+            *owner = None;
+        }
+    }
+}
+
+/// 多遥控器（2026-12-24）：普通按键门控 / 语音 F5 保护 / 会话活跃态是
+/// 「任一遥控器在线」的聚合，而不是最后一个写全局的 worker 说了算。
+/// 每个设备 link 上报自己的相位；聚合结果变化时才写全局。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LinkFlags {
+    gate_connected: bool,
+    link_guard: bool,
+    session_active: bool,
+}
+
+#[derive(Debug, Default)]
+struct AggregateInner {
+    links: BTreeMap<String, LinkFlags>,
+    dispatched: LinkFlags,
+}
+
+struct ConnectionAggregate {
+    inner: Mutex<AggregateInner>,
+}
+
+impl ConnectionAggregate {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(AggregateInner::default()),
+        }
+    }
+
+    fn set_phase(&self, key: &str, phase: ConnectionPhase) {
+        let (dispatch, next) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let flags = inner.links.entry(key.to_owned()).or_default();
+            flags.gate_connected = gate_remote_connected(phase);
+            flags.link_guard = voice_link_guard_active(phase);
+            let next = aggregate_flags(&inner.links);
+            let dispatch = next != inner.dispatched;
+            inner.dispatched = next;
+            (dispatch, next)
+        };
+        if dispatch {
+            dispatch_aggregate(next);
+        }
+    }
+
+    fn set_session_active(&self, key: &str, active: bool) {
+        let (dispatch, next) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let flags = inner.links.entry(key.to_owned()).or_default();
+            flags.session_active = active;
+            let next = aggregate_flags(&inner.links);
+            let dispatch = next != inner.dispatched;
+            inner.dispatched = next;
+            (dispatch, next)
+        };
+        if dispatch {
+            dispatch_aggregate(next);
+        }
+    }
+
+    fn remove(&self, key: &str) {
+        let (dispatch, next) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if inner.links.remove(key).is_none() {
+                return;
+            }
+            let next = aggregate_flags(&inner.links);
+            let dispatch = next != inner.dispatched;
+            inner.dispatched = next;
+            (dispatch, next)
+        };
+        if dispatch {
+            dispatch_aggregate(next);
+        }
+    }
+}
+
+fn aggregate_flags(links: &BTreeMap<String, LinkFlags>) -> LinkFlags {
+    LinkFlags {
+        gate_connected: links.values().any(|flags| flags.gate_connected),
+        link_guard: links.values().any(|flags| flags.link_guard),
+        session_active: links.values().any(|flags| flags.session_active),
+    }
+}
+
+fn dispatch_aggregate(flags: LinkFlags) {
+    crate::key_gate::set_remote_connected(flags.gate_connected);
+    crate::key_suppressor::set_link_guard_active(flags.link_guard);
+    crate::button_mapping::note_session_active(flags.session_active);
+}
+
+/// 当前 BLE worker 线程的 link 上下文（线程局部）：让散落各处的
+/// `apply_input_connection_phase` / `note_session_active` 能按设备聚合，
+/// 不把 link key 穿过几十个函数签名。测试/非 worker 线程没有上下文时
+/// 退回旧的全局直写行为（单设备等价）。
+struct LinkContext {
+    key: String,
+    aggregate: Arc<ConnectionAggregate>,
+    voice_arbiter: Arc<VoiceArbiter>,
+}
+
+thread_local! {
+    static LINK_CONTEXT: RefCell<Option<LinkContext>> = RefCell::new(None);
+}
+
+fn current_link_context<R>(project: impl FnOnce(&LinkContext) -> R) -> Option<R> {
+    LINK_CONTEXT.with(|slot| slot.borrow().as_ref().map(project))
+}
+
+/// worker 退出（含提前 return / panic 展开）时摘掉本设备在聚合里的登记并释放语音占用。
+struct LinkContextGuard;
+
+impl Drop for LinkContextGuard {
+    fn drop(&mut self) {
+        LINK_CONTEXT.with(|slot| {
+            if let Some(context) = slot.borrow_mut().take() {
+                context.aggregate.remove(&context.key);
+                context.voice_arbiter.release(&context.key);
+            }
+        });
+    }
+}
+
+fn voice_begin_allowed(state: &Arc<Mutex<ConnectionSnapshot>>) -> bool {
+    current_link_context(|context| context.voice_arbiter.try_begin(&context.key, state)).unwrap_or(true)
+}
+
+fn voice_release() {
+    current_link_context(|context| context.voice_arbiter.release(&context.key));
+}
+
+fn note_link_session_active(active: bool) {
+    if current_link_context(|context| context.aggregate.set_session_active(&context.key, active))
+        .is_some()
+    {
+        return;
+    }
+    crate::button_mapping::note_session_active(active);
+}
+
+/// 每个设备 link 共享的进程级依赖（clone 即共享同一个 Arc）。
+#[derive(Clone)]
+struct DeviceLinkShared {
+    audio: Arc<AudioRuntime>,
+    usage: Arc<UsageCounters>,
+    send_input: Arc<SendInputRuntime>,
+    voice_hold_hotkey: Arc<Mutex<Option<KeyChord>>>,
+    voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
+    gain_db: Arc<Mutex<f32>>,
+    transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
+    virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
+}
+
+pub(crate) struct DeviceLink {
     sender: Sender<WorkerMessage>,
     state: Arc<Mutex<ConnectionSnapshot>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     power_notifications: Mutex<Option<PowerNotifications>>,
 }
 
-impl BleRuntime {
-    pub fn new(
-        audio: Arc<AudioRuntime>,
-        usage: Arc<UsageCounters>,
-        send_input: Arc<SendInputRuntime>,
-        voice_hold_hotkey: Arc<Mutex<Option<KeyChord>>>,
-        voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
-        gain_db: Arc<Mutex<f32>>,
-        transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
-        virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
+impl DeviceLink {
+    fn new(
+        key: String,
+        shared: DeviceLinkShared,
+        voice_arbiter: Arc<VoiceArbiter>,
+        aggregate: Arc<ConnectionAggregate>,
     ) -> Self {
-        // 进程启动先清「正在用的遥控器」：地址只在会话真的建立后才有意义，
-        // 上一轮的残留会把 Raw Input 绑定与助手选宿主的过滤条件带偏（2026-10-13）。
-        crate::remote_target::set(None);
         let (sender, receiver) = mpsc::channel();
         let state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
         let worker_state = Arc::clone(&state);
         let worker_sender = sender.clone();
-        let worker_capture = Arc::clone(&transcript_capture);
-        let worker = thread::Builder::new()
-            .name("sayall-ble".to_owned())
-            .spawn(move || {
-                worker_loop(
-                    receiver,
-                    worker_sender,
-                    worker_state,
-                    audio,
-                    usage,
-                    send_input,
-                    voice_hold_hotkey,
-                    voice_input_tool,
-                    gain_db,
-                    worker_capture,
-                    virtual_hid,
-                )
-            });
+        let thread_name = format!("sayall-ble-{key}");
+        let worker = thread::Builder::new().name(thread_name).spawn(move || {
+            worker_loop(
+                receiver,
+                worker_sender,
+                worker_state,
+                shared,
+                key,
+                voice_arbiter,
+                aggregate,
+            )
+        });
 
         match worker {
             Ok(worker) => {
@@ -991,25 +1188,19 @@ impl BleRuntime {
         }
     }
 
-    pub fn snapshot(&self) -> ConnectionSnapshot {
+    fn snapshot(&self) -> ConnectionSnapshot {
         self.decorate_snapshot(lock(&self.state).clone())
     }
 
-    /// 供「语音优先」运行时只读判断遥控器是否 Ready；不暴露写入口，
-    /// 也不把地址或设备身份带出 BLE 层。
-    pub(crate) fn state_handle(&self) -> Arc<Mutex<ConnectionSnapshot>> {
-        Arc::clone(&self.state)
-    }
-
-    pub fn connect(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+    fn connect(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
         self.request(|reply| WorkerMessage::Connect { device_id, reply })
     }
 
-    pub fn disconnect(&self) -> Result<ConnectionSnapshot, PlatformError> {
+    fn disconnect(&self) -> Result<ConnectionSnapshot, PlatformError> {
         self.request(|reply| WorkerMessage::Disconnect { reply })
     }
 
-    pub fn restore(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+    fn restore(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
         self.request(|reply| WorkerMessage::Restore { device_id, reply })
     }
 
@@ -1109,7 +1300,7 @@ impl BleRuntime {
     }
 }
 
-impl Drop for BleRuntime {
+impl Drop for DeviceLink {
     fn drop(&mut self) {
         lock(&self.power_notifications).take();
         // ack: None —— 析构路径不阻塞等待（可能根本不会被执行：见 shutdown_blocking）。
@@ -1117,6 +1308,302 @@ impl Drop for BleRuntime {
         if let Some(worker) = lock(&self.worker).take() {
             let _ = worker.join();
         }
+    }
+}
+
+/// 多遥控器（2026-12-24，对齐 Mac 多只遥控器同时在线）：BLE 运行时 hub。
+///
+/// 每个已连接/已记住的遥控器一个独立的 [`DeviceLink`]（各自 worker、状态快照、
+/// 重连退避与电源通知订阅）；hub 负责：
+/// - 活动设备（最近连接/按键/语音操作的那支）；
+/// - 跨设备聚合快照（`state_handle` 给语音优先、ETW 看门狗等单消费者用）；
+/// - 语音互斥（[`VoiceArbiter`]）与门控聚合（[`ConnectionAggregate`]）。
+pub struct BleRuntime {
+    links: Arc<Mutex<BTreeMap<String, Arc<DeviceLink>>>>,
+    /// link key → 最近一次使用的 device id（界面/断连需要；key 是 device_token）。
+    devices: Mutex<BTreeMap<String, String>>,
+    active_key: Arc<Mutex<Option<String>>>,
+    aggregate_state: Arc<Mutex<ConnectionSnapshot>>,
+    aggregate: Arc<ConnectionAggregate>,
+    voice_arbiter: Arc<VoiceArbiter>,
+    shared: DeviceLinkShared,
+    housekeeping: Mutex<Option<JoinHandle<()>>>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl BleRuntime {
+    pub fn new(
+        audio: Arc<AudioRuntime>,
+        usage: Arc<UsageCounters>,
+        send_input: Arc<SendInputRuntime>,
+        voice_hold_hotkey: Arc<Mutex<Option<KeyChord>>>,
+        voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
+        gain_db: Arc<Mutex<f32>>,
+        transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
+        virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
+    ) -> Self {
+        // 进程启动先清「正在用的遥控器」：地址只在会话真的建立后才有意义，
+        // 上一轮的残留会把 Raw Input 绑定与助手选宿主的过滤条件带偏（2026-10-13）。
+        crate::remote_target::set(None);
+        let links: Arc<Mutex<BTreeMap<String, Arc<DeviceLink>>>> =
+            Arc::new(Mutex::new(BTreeMap::new()));
+        let active_key: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let aggregate_state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
+        let aggregate = Arc::new(ConnectionAggregate::new());
+        let voice_arbiter = Arc::new(VoiceArbiter::new());
+        let stopping = Arc::new(AtomicBool::new(false));
+
+        let housekeeping_links = Arc::clone(&links);
+        let housekeeping_active = Arc::clone(&active_key);
+        let housekeeping_state = Arc::clone(&aggregate_state);
+        let housekeeping_stopping = Arc::clone(&stopping);
+        let housekeeping = thread::Builder::new()
+            .name("sayall-ble-hub".to_owned())
+            .spawn(move || {
+                while !housekeeping_stopping.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(120));
+                    let snapshot =
+                        aggregate_link_snapshots(&housekeeping_links, &housekeeping_active);
+                    let mut current = lock(&housekeeping_state);
+                    if *current != snapshot {
+                        *current = snapshot;
+                    }
+                }
+            })
+            .ok();
+
+        Self {
+            links,
+            devices: Mutex::new(BTreeMap::new()),
+            active_key,
+            aggregate_state,
+            aggregate,
+            voice_arbiter,
+            shared: DeviceLinkShared {
+                audio,
+                usage,
+                send_input,
+                voice_hold_hotkey,
+                voice_input_tool,
+                gain_db,
+                transcript_capture,
+                virtual_hid,
+            },
+            housekeeping: Mutex::new(housekeeping),
+            stopping,
+        }
+    }
+
+    pub fn snapshot(&self) -> ConnectionSnapshot {
+        let active = lock(&self.active_key).clone();
+        if let Some(key) = active {
+            let link = lock(&self.links).get(&key).cloned();
+            if let Some(link) = link {
+                return link.snapshot();
+            }
+        }
+        ConnectionSnapshot::default()
+    }
+
+    /// 供「语音优先」/ETW 看门狗等单消费者只读判断是否有遥控器在线：
+    /// 多设备聚合快照（任一在线即在线；Streaming 优先于 Ready）。
+    pub(crate) fn state_handle(&self) -> Arc<Mutex<ConnectionSnapshot>> {
+        Arc::clone(&self.aggregate_state)
+    }
+
+    fn ensure_link(&self, key: &str, device_id: &str) -> Arc<DeviceLink> {
+        lock(&self.devices).insert(key.to_owned(), device_id.to_owned());
+        let mut links = lock(&self.links);
+        if let Some(link) = links.get(key) {
+            return Arc::clone(link);
+        }
+        let link = Arc::new(DeviceLink::new(
+            key.to_owned(),
+            self.shared.clone(),
+            Arc::clone(&self.voice_arbiter),
+            Arc::clone(&self.aggregate),
+        ));
+        links.insert(key.to_owned(), Arc::clone(&link));
+        link
+    }
+
+    /// 连接指定设备（多设备并存：不再断开其他设备）。该设备成为活动设备。
+    pub fn connect(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+        let key = crate::device_token(&device_id);
+        let link = self.ensure_link(&key, &device_id);
+        *lock(&self.active_key) = Some(key);
+        link.connect(device_id)
+    }
+
+    /// 断开指定设备（`None` = 当前活动设备）。其他设备不受影响。
+    pub fn disconnect(
+        &self,
+        device_id: Option<String>,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        let key = match device_id {
+            Some(device_id) => Some(crate::device_token(&device_id)),
+            None => lock(&self.active_key).clone(),
+        };
+        let Some(key) = key else {
+            return Ok(ConnectionSnapshot::default());
+        };
+        let link = lock(&self.links).get(&key).cloned();
+        let Some(link) = link else {
+            return Ok(ConnectionSnapshot::default());
+        };
+        let result = link.disconnect();
+        if result.is_ok() {
+            let mut active = lock(&self.active_key);
+            if active.as_deref() == Some(key.as_str()) {
+                let links = lock(&self.links);
+                *active = links
+                    .keys()
+                    .find(|other| other.as_str() != key.as_str())
+                    .cloned();
+            }
+        }
+        result
+    }
+
+    pub fn restore(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+        let key = crate::device_token(&device_id);
+        let link = self.ensure_link(&key, &device_id);
+        let mut active = lock(&self.active_key);
+        if active.is_none() {
+            *active = Some(key);
+        }
+        drop(active);
+        link.restore(device_id)
+    }
+
+    /// 多遥控器（2026-12-24）：当前所有已记住/已连接的设备快照（界面多设备卡片）。
+    pub fn device_snapshots(&self) -> Vec<crate::RemoteDeviceSnapshot> {
+        let links: Vec<(String, Arc<DeviceLink>)> = lock(&self.links)
+            .iter()
+            .map(|(key, link)| (key.clone(), Arc::clone(link)))
+            .collect();
+        let devices = lock(&self.devices).clone();
+        let active = lock(&self.active_key).clone();
+        let mut snapshots: Vec<crate::RemoteDeviceSnapshot> = links
+            .into_iter()
+            .map(|(key, link)| crate::RemoteDeviceSnapshot {
+                device_id: devices.get(&key).cloned().unwrap_or_default(),
+                token: key.clone(),
+                active: active.as_deref() == Some(key.as_str()),
+                connection: link.snapshot(),
+            })
+            .collect();
+        snapshots.sort_by(|left, right| left.device_id.cmp(&right.device_id));
+        snapshots
+    }
+
+    pub fn wake_reconnect(&self) {
+        for link in lock(&self.links).values() {
+            link.wake_reconnect();
+        }
+    }
+
+    pub fn rediscover_now(&self) {
+        for link in lock(&self.links).values() {
+            link.rediscover_now();
+        }
+    }
+
+    pub fn notify_remote_device_arrived(&self) {
+        for link in lock(&self.links).values() {
+            link.notify_remote_device_arrived();
+        }
+    }
+
+    pub fn shutdown_blocking(&self, timeout: Duration) -> Result<(), PlatformError> {
+        self.stopping.store(true, Ordering::Relaxed);
+        if let Some(housekeeping) = lock(&self.housekeeping).take() {
+            let _ = housekeeping.join();
+        }
+        let started = Instant::now();
+        gatt_note(format!(
+            "app_exit ble_session_shutdown phase=requested timeout_ms={} devices={}",
+            timeout.as_millis(),
+            lock(&self.links).len()
+        ));
+        let links: Vec<Arc<DeviceLink>> = lock(&self.links).values().cloned().collect();
+        let mut outcome: Result<(), PlatformError> = Ok(());
+        for link in links {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                outcome = Err(PlatformError::OperationTimedOut);
+                break;
+            }
+            if let Err(error) = link.shutdown_blocking(remaining) {
+                outcome = Err(error);
+                break;
+            }
+        }
+        gatt_note(format!(
+            "app_exit ble_session_shutdown phase=completed terminal_result={} error_code={} elapsed_ms={}",
+            if outcome.is_ok() { "passed" } else { "failed" },
+            match &outcome {
+                Ok(()) => "none",
+                Err(PlatformError::OperationTimedOut) => "shutdown_timeout",
+                Err(_) => "worker_unavailable",
+            },
+            started.elapsed().as_millis()
+        ));
+        outcome
+    }
+}
+
+impl Drop for BleRuntime {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        if let Some(housekeeping) = lock(&self.housekeeping).take() {
+            let _ = housekeeping.join();
+        }
+    }
+}
+
+/// 聚合快照：任一设备在线即在线；按相位优先级（Streaming > Draining > Ready >
+/// 建链/重连中 > 失败/空闲）取最活跃的一支；同优先级优先当前活动设备。
+fn aggregate_link_snapshots(
+    links: &Arc<Mutex<BTreeMap<String, Arc<DeviceLink>>>>,
+    active_key: &Arc<Mutex<Option<String>>>,
+) -> ConnectionSnapshot {
+    let active = lock(active_key).clone();
+    let mut ordered: Vec<(String, Arc<DeviceLink>)> = lock(links)
+        .iter()
+        .map(|(key, link)| (key.clone(), Arc::clone(link)))
+        .collect();
+    if let Some(active) = active.as_ref() {
+        ordered.sort_by_key(|(key, _)| key != active);
+    }
+    let mut best: Option<(u8, ConnectionSnapshot)> = None;
+    for (_, link) in ordered {
+        let snapshot = link.snapshot();
+        let priority = connection_phase_priority(snapshot.phase);
+        let better = match &best {
+            None => true,
+            Some((best_priority, _)) => priority < *best_priority,
+        };
+        if better {
+            best = Some((priority, snapshot));
+        }
+    }
+    best.map(|(_, snapshot)| snapshot).unwrap_or_default()
+}
+
+fn connection_phase_priority(phase: ConnectionPhase) -> u8 {
+    match phase {
+        ConnectionPhase::Streaming => 0,
+        ConnectionPhase::Draining => 1,
+        ConnectionPhase::Ready => 2,
+        ConnectionPhase::AwaitingCapabilities => 3,
+        ConnectionPhase::Discovering => 4,
+        ConnectionPhase::Connecting => 5,
+        ConnectionPhase::Reconnecting => 6,
+        ConnectionPhase::Suspended => 7,
+        ConnectionPhase::Failed => 8,
+        ConnectionPhase::Disconnected => 9,
+        ConnectionPhase::Idle => 10,
     }
 }
 
@@ -1201,15 +1688,31 @@ fn worker_loop(
     receiver: Receiver<WorkerMessage>,
     sender: Sender<WorkerMessage>,
     state: Arc<Mutex<ConnectionSnapshot>>,
-    audio: Arc<AudioRuntime>,
-    usage: Arc<UsageCounters>,
-    send_input: Arc<SendInputRuntime>,
-    voice_hold_hotkey: Arc<Mutex<Option<KeyChord>>>,
-    voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
-    gain_db: Arc<Mutex<f32>>,
-    transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
-    virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
+    shared: DeviceLinkShared,
+    link_key: String,
+    voice_arbiter: Arc<VoiceArbiter>,
+    aggregate: Arc<ConnectionAggregate>,
 ) {
+    // 多遥控器（2026-12-24）：本线程的 link 上下文——门控/语音仲裁按设备聚合，
+    // 退出（含提前 return）时由 guard 摘掉登记并释放语音占用。
+    LINK_CONTEXT.with(|slot| {
+        *slot.borrow_mut() = Some(LinkContext {
+            key: link_key,
+            aggregate,
+            voice_arbiter,
+        });
+    });
+    let _link_scope = LinkContextGuard;
+    let DeviceLinkShared {
+        audio,
+        usage,
+        send_input,
+        voice_hold_hotkey,
+        voice_input_tool,
+        gain_db,
+        transcript_capture,
+        virtual_hid,
+    } = shared;
     // 进程级资源基线（2026-09-16）：与后续 episode_start / system_resume 对比，
     // 区分"资源由本进程累积"与"进程一启动系统即已被占满"。
     gatt_note(crate::resource_probe::resource_probe_note(
@@ -2140,7 +2643,15 @@ fn gate_remote_connected(phase: ConnectionPhase) -> bool {
 /// 同步连接相位到普通按键门控与语音 F5 保护。语音保护只覆盖可能收到
 /// 遥控器原生 F5、但 ATVV 会话尚未就绪的短暂建链窗口；稳定在线后继续由
 /// GATT 0x04 前置信号精确武装，失败/挂起/主动断开时不占用实体键盘 F5。
+///
+/// 多遥控器（2026-12-24）：worker 线程按设备聚合「任一在线即在线」，
+/// 不再由单个设备的相位直接覆盖全局；没有 link 上下文（测试/直接调用）时
+/// 保持旧的全局直写。
 fn apply_input_connection_phase(phase: ConnectionPhase) {
+    if current_link_context(|context| context.aggregate.set_phase(&context.key, phase)).is_some()
+    {
+        return;
+    }
     crate::key_gate::set_remote_connected(gate_remote_connected(phase));
     crate::key_suppressor::set_link_guard_active(voice_link_guard_active(phase));
 }
@@ -3124,6 +3635,8 @@ fn invalidate_connection(
     }
     pipeline.interrupt();
     *pipeline = AtvvVoicePipeline::default();
+    // 多遥控器（2026-12-24）：断连/切换的重置路径释放语音互斥占用。
+    voice_release();
     if cleanup_errors.is_empty() {
         Ok(())
     } else {
@@ -3931,12 +4444,13 @@ fn handle_control(
 
     match output {
         PipelineOutput::Ready(capabilities) => {
-            // 会话真的建立了：把「应用正在用的那支遥控器」发布出去（2026-10-13）。
+            // 会话真的建立了：把「应用正在用的遥控器」发布出去（2026-10-13）。
             // 两台同型号遥控器同时在线时，Raw Input 绑定与增强捕获助手都靠它消歧；
             // 发布在 Ready 而不是连接握手更早的时刻——此时的地址确实已经在用。
+            // 多遥控器（2026-12-24）：加入已连接集合（不再覆盖其他设备的地址）。
             if let Some(session) = session.as_ref() {
-                crate::remote_target::set(Some(session.address));
-                crate::button_mapping::note_session_active(true);
+                crate::remote_target::add_connected(session.address);
+                note_link_session_active(true);
                 session.log_connection_parameters("ready");
                 // §5.4 绑定证据：主路径的 Uncached UUID 查询可能被 Windows
                 // 以 PnP 服务缓存直接应答（不上线路由）。这里用一个独立
@@ -3965,6 +4479,20 @@ fn handle_control(
             let Some(capabilities) = pipeline.capabilities() else {
                 return;
             };
+            // 多遥控器（2026-12-24，对齐 Mac 单 bluetoothVoiceActive）：同一时间只允许
+            // 一路遥控器语音。已有另一支在语音时直接拒绝（不发送 MIC_OPEN，不触碰
+            // 快捷键/统计/回眸——它们属于正在说话的那一支）。
+            if !voice_begin_allowed(state) {
+                gatt_note(
+                    "voice_session action=rejected phase=microphone_open terminal_result=failed reason=other_remote_streaming source=bluetooth"
+                        .to_owned(),
+                );
+                return;
+            }
+            // 操作哪支切到哪支（对齐 Mac：语音开始自动选中该设备）。
+            if let Some(active_session) = session.as_ref() {
+                crate::remote_target::set_active(Some(active_session.address));
+            }
             // 语音键开始：应用切换器（Alt+Tab）会话必须释放 Alt，否则按住说话
             // 快捷键会带着按住的 Alt 进入输入法（对齐 Mac：语音开始取消切换器）。
             crate::button_mapping::note_voice_session_started();
@@ -3995,6 +4523,28 @@ fn handle_control(
             session_id,
             generation,
         } => {
+            // 多遥控器（2026-12-24，对齐 Mac 单 bluetoothVoiceActive）：报告层直接
+            // 0x04 STREAM_START 不经过 MIC_OPEN，这里再判一次。已有另一支在语音时
+            // 中断本设备的 pipeline 并请求遥控器关闭麦克风；不触碰音频/快捷键/
+            // 统计/回眸（它们属于正在说话的那一支）。
+            if !voice_begin_allowed(state) {
+                pipeline.interrupt();
+                if let (Some(connected), Some(capabilities)) =
+                    (session.as_mut(), pipeline.capabilities())
+                {
+                    let _ = connected.request_microphone_close(capabilities.version, session_id);
+                }
+                let mut snapshot = lock(state);
+                snapshot.voice_state = VoiceSessionState::Idle;
+                gatt_note(format!(
+                    "voice_session action=rejected terminal_result=failed reason=other_remote_streaming source=bluetooth session={session_id}"
+                ));
+                return;
+            }
+            // 操作哪支切到哪支（对齐 Mac：语音开始自动选中该设备）。
+            if let Some(active_session) = session.as_ref() {
+                crate::remote_target::set_active(Some(active_session.address));
+            }
             // 报告层语音路径可能不经过 MIC_OPEN：这里再发一次取消（幂等）。
             crate::button_mapping::note_voice_session_started();
             // RC003 的报告层语音路径实测直接发 0x04 STREAM_START，不经过
@@ -4534,6 +5084,8 @@ fn handle_control(
             crate::ime_switch::finish_voice_session(*active_ime_epoch);
             *active_ime_epoch = 0;
             crate::voice_clipboard_paste::finish();
+            // 多遥控器（2026-12-24）：本支语音彻底结束，释放语音互斥占用。
+            voice_release();
         }
         PipelineOutput::DecoderSynchronized { .. }
         | PipelineOutput::UnknownControl { .. }
@@ -4710,6 +5262,9 @@ fn abort_voice_session(
     apply_input_connection_phase(snapshot.phase);
     snapshot.voice_state = VoiceSessionState::Idle;
     snapshot.last_error = Some(error);
+    drop(snapshot);
+    // 多遥控器（2026-12-24）：中止即释放语音互斥占用，另一支可立即开始语音。
+    voice_release();
 }
 
 /// 统一释放按住说话快捷键：只在当前持有和弦时发送一次反向 UP 边沿，
@@ -5795,7 +6350,8 @@ impl BleSession {
         if !self.cleanup_started {
             self.cleanup_started = true;
             // 断开/切换：旧遥控器的迟到按键不得再触发映射动作。
-            crate::button_mapping::note_session_active(false);
+            // 多遥控器（2026-12-24）：按设备聚合，其他仍在线设备不受影响。
+            note_link_session_active(false);
             self.battery_monitor.take();
             let mut best_effort_failures = 0u32;
             let link_status = self.device.ConnectionStatus().ok();
@@ -5976,7 +6532,7 @@ fn hex_value(value: u8) -> Option<u8> {
 impl Drop for BleSession {
     fn drop(&mut self) {
         let _ = self.close();
-        clear_active_remote_address(self.connection_generation);
+        clear_active_remote_address(self.address, self.connection_generation);
     }
 }
 
@@ -5998,38 +6554,53 @@ pub struct DiagnosticLogMetadata {
     pub release_tag: String,
 }
 
-/// 当前连接遥控器的 BLE 地址（低 48 位）；0 = 未连接。
+/// 当前在线（已建立会话）的遥控器 BLE 地址集合与各自代次（低 48 位）。
 /// 意图通道用它定向 D2 改绑（多台小米遥控器共享同一 VID/PID，不能按第一个匹配）。
 ///
 /// 与 [`crate::remote_target`] 刻意分开：remote_target 在会话 Ready 发布、
 /// 断开后保留上次值（供 Raw Input/助手消歧）；D2 意图要求“应用已断开 ⇒ 不保持
 /// 改绑”，因此这里以 BleSession 生命周期为准（finish 写入、Drop 严格清除）。
-static ACTIVE_REMOTE_ADDRESS: AtomicU64 = AtomicU64::new(0);
-/// 写入代次：同地址快速重连时，旧会话的迟到 Drop 不得清掉新会话的地址。
-static ACTIVE_REMOTE_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// 多遥控器（2026-12-24）：多支同时在用——目标 = remote_target 的当前活动设备
+/// （若它在线），否则任一在线设备。
+static LIVE_REMOTE_ADDRESSES: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
 pub fn active_remote_address() -> Option<u64> {
-    if ACTIVE_REMOTE_GENERATION.load(Ordering::Acquire) == 0 {
+    let live = LIVE_REMOTE_ADDRESSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if live.is_empty() {
         return None;
     }
-    let value = ACTIVE_REMOTE_ADDRESS.load(Ordering::Acquire);
-    (value != 0).then_some(value)
+    if let Some(target) = crate::remote_target::get() {
+        if live.iter().any(|(address, _)| *address == target) {
+            return Some(target);
+        }
+    }
+    live.first().map(|(address, _)| *address)
 }
 
 fn set_active_remote_address(address: u64, generation: u64) {
-    // 先写地址再写代次（Release/Acquire 配对），读者看到新代次即看到新地址。
-    ACTIVE_REMOTE_ADDRESS.store(address & 0xFFFF_FFFF_FFFF, Ordering::Release);
-    ACTIVE_REMOTE_GENERATION.store(generation.max(1), Ordering::Release);
+    let address = address & 0xFFFF_FFFF_FFFF;
+    let mut live = LIVE_REMOTE_ADDRESSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = live.iter_mut().find(|(known, _)| *known == address) {
+        *entry = (address, generation.max(1));
+    } else {
+        live.push((address, generation.max(1)));
+    }
 }
 
-fn clear_active_remote_address(generation: u64) {
-    // 仅当全局仍是该会话的代次时清零（旧会话迟到 Drop 不得清掉新会话）。
-    let _ = ACTIVE_REMOTE_GENERATION.compare_exchange(
-        generation.max(1),
-        0,
-        Ordering::SeqCst,
-        Ordering::SeqCst,
-    );
+fn clear_active_remote_address(address: u64, generation: u64) {
+    let address = address & 0xFFFF_FFFF_FFFF;
+    let generation = generation.max(1);
+    let mut live = LIVE_REMOTE_ADDRESSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // 仅当该地址的代次仍是该会话的代次时移除（旧会话迟到 Drop 不得清掉新会话）。
+    live.retain(|(known, known_generation)| {
+        !(*known == address && *known_generation == generation)
+    });
 }
 
 static DIAGNOSTIC_LOG_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();

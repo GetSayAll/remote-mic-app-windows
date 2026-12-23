@@ -6,7 +6,7 @@ use sayall_windows::send_input::{
 };
 use sayall_windows::{
     AudioEndpoint, AudioSnapshot, ConnectionSnapshot, PairedRemote, PlatformSnapshot,
-    WindowsPlatform,
+    RemoteDeviceSnapshot, WindowsPlatform,
 };
 use serde::{Deserialize, Serialize};
 use settings::SettingsStore;
@@ -1737,6 +1737,30 @@ async fn get_connection_snapshot(
     tauri::async_runtime::spawn_blocking(move || platform.connection_snapshot())
         .await
         .map_err(|error| format!("读取连接状态失败：{error}"))
+}
+
+/// 多遥控器（2026-12-24）：所有已记住/已连接设备的快照（界面多设备卡片）。
+#[tauri::command]
+async fn get_remote_devices_snapshot(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<RemoteDeviceSnapshot>, String> {
+    let platform = Arc::clone(&state.platform);
+    tauri::async_runtime::spawn_blocking(move || platform.remote_device_snapshots())
+        .await
+        .map_err(|error| format!("读取遥控器设备列表失败：{error}"))
+}
+
+/// 多遥控器（2026-12-24）：断开指定设备（其他设备不受影响）。
+#[tauri::command]
+async fn disconnect_remote_device(
+    device_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ConnectionSnapshot, String> {
+    let platform = Arc::clone(&state.platform);
+    tauri::async_runtime::spawn_blocking(move || platform.disconnect_remote_device(device_id))
+        .await
+        .map_err(|error| format!("断开任务失败：{error}"))?
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -6526,12 +6550,26 @@ pub fn run() {
             }
 
             #[cfg(windows)]
-            if let Some(device_id) = saved_settings.selected_remote_id {
-                if let Err(error) = platform.restore_remote(device_id) {
-                    eprintln!(
-                        "恢复已保存的小米语音遥控器失败：{}",
-                        error.into_public()
-                    );
+            {
+                // 多遥控器（2026-12-24，对齐 Mac）：启动恢复所有记住的遥控器，
+                // 不限一支。活动设备排第一——hub 的 restore 只在还没有活动设备时
+                // 选中它，先恢复它即成为初始活动设备。
+                let mut restore_devices = saved_settings.remote_devices.clone();
+                if let Some(active) = saved_settings.active_remote_id.clone() {
+                    restore_devices.retain(|device| device != &active);
+                    restore_devices.insert(0, active);
+                } else if let Some(selected) = saved_settings.selected_remote_id.clone() {
+                    if !restore_devices.contains(&selected) {
+                        restore_devices.insert(0, selected);
+                    }
+                }
+                for device_id in restore_devices {
+                    if let Err(error) = platform.restore_remote(device_id) {
+                        eprintln!(
+                            "恢复已保存的小米语音遥控器失败：{}",
+                            error.into_public()
+                        );
+                    }
                 }
             }
 
@@ -7089,8 +7127,10 @@ pub fn run() {
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
+        get_remote_devices_snapshot,
         connect_remote,
         disconnect_remote,
+        disconnect_remote_device,
         list_audio_endpoints,
         get_audio_snapshot,
         select_audio_endpoint,
@@ -7282,8 +7322,10 @@ pub fn run() {
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
+        get_remote_devices_snapshot,
         connect_remote,
         disconnect_remote,
+        disconnect_remote_device,
         list_audio_endpoints,
         get_audio_snapshot,
         select_audio_endpoint,
