@@ -1,0 +1,132 @@
+import { mount } from "@vue/test-utils";
+import { describe, expect, it } from "vitest";
+import type { PhoneRemoteSnapshot } from "../../lib/bridge";
+import MobileConnectStep from "./MobileConnectStep.vue";
+
+function snapshot(patch: Partial<PhoneRemoteSnapshot> = {}): PhoneRemoteSnapshot {
+  return {
+    availability: "available",
+    membership: "plus_required",
+    ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
+    web: { state: "idle", expiresAt: null, deviceName: null, miniProgramCode: null },
+    trustedDeviceCount: 0,
+    approval: null,
+    webApproval: null,
+    ...patch,
+  };
+}
+
+describe("MobileConnectStep", () => {
+  it("phone gated state shows membership CTA, install confirmation and retry is hidden", async () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "phone_app",
+        snapshot: snapshot(),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        message: "",
+      },
+    });
+    const text = wrapper.text();
+    expect(text).toContain("连接手机");
+    expect(text).not.toContain("Apple Watch");
+    expect(text).toContain("此连接是会员功能");
+    expect(text).toContain("开通会员后即可连接");
+    expect(text).toContain("点击开通会员功能");
+    expect(text).toContain("我已安装手机 App");
+    expect(wrapper.find(".install-confirm.pending").exists()).toBe(true);
+    expect(text).not.toContain("重试连接");
+
+    await wrapper.find(".install-confirm").trigger("click");
+    expect(wrapper.emitted("toggle-install")).toHaveLength(1);
+    await wrapper.find(".membership-cta").trigger("click");
+    expect(wrapper.emitted("open-membership")).toHaveLength(1);
+  });
+
+  it("phone active waiting shows waiting status, confirmed install row and retry", async () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "phone_app",
+        snapshot: snapshot({
+          membership: "active",
+          ios: { state: "waiting", expiresAt: 1, deviceName: null, qrCode: "data:image/png;base64,x" },
+        }),
+        installConfirmed: true,
+        buttonObserved: false,
+        busy: false,
+        message: "",
+      },
+    });
+    const text = wrapper.text();
+    expect(text).toContain("等待手机");
+    expect(text).not.toContain("点击开通会员功能");
+    expect(wrapper.find(".install-confirm.confirmed").exists()).toBe(true);
+    expect(text).toContain("已确认，连接成功后会验证按键");
+    expect(text).toContain("重试连接");
+    expect(text).toContain("等待控制按键");
+    await wrapper.find(".onboarding-chip").trigger("click");
+    expect(wrapper.emitted("retry")).toHaveLength(1);
+  });
+
+  it("web gated state keeps membership CTA in the step column and has no install row", async () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "web_remote",
+        snapshot: snapshot({ membership: "plus_required" }),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        message: "",
+      },
+    });
+    const text = wrapper.text();
+    expect(text).toContain("用微信连接这台 Windows 电脑");
+    expect(text).toContain("此连接需要 Plus 会员");
+    expect(text).toContain("点击开通会员功能");
+    expect(text).not.toContain("我已安装手机 App");
+    expect(wrapper.find(".membership-cta").exists()).toBe(true);
+    expect(wrapper.find(".install-confirm").exists()).toBe(false);
+  });
+
+  it("web active waiting shows scan status and regenerate action", async () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "web_remote",
+        snapshot: snapshot({
+          membership: "active",
+          web: { state: "waiting_for_scan", expiresAt: 1, deviceName: null, miniProgramCode: "data:image/png;base64,x" },
+        }),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        message: "",
+      },
+    });
+    const text = wrapper.text();
+    expect(text).toContain("等待手机扫码连接");
+    expect(text).toContain("二维码是临时的；连接成功前请保持此页面打开");
+    expect(text).toContain("重新生成二维码");
+    await wrapper.find(".onboarding-chip").trigger("click");
+    expect(wrapper.emitted("regenerate")).toHaveLength(1);
+  });
+
+  it("shows received control button state and error message", () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "phone_app",
+        snapshot: snapshot({
+          membership: "active",
+          ios: { state: "connected", expiresAt: null, deviceName: "小米 15", qrCode: null },
+        }),
+        installConfirmed: true,
+        buttonObserved: true,
+        busy: false,
+        message: "操作没有完成，请稍后重试",
+      },
+    });
+    expect(wrapper.text()).toContain("已收到控制按键");
+    expect(wrapper.text()).toContain("操作没有完成，请稍后重试");
+    expect(wrapper.find(".onboarding-chip").exists()).toBe(false);
+  });
+});

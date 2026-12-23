@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
+  approvePhoneRemote,
   beginKeyObservation,
   completeOnboarding,
   connectRemote,
+  denyPhoneRemote,
   endKeyObservation,
   getAudioSnapshot,
   getOnboardingState,
   getOtherVoiceHotkey,
+  getPhoneRemoteSnapshot,
   getRuntimeSnapshot,
   getSetupRequirements,
   getTypelessInstallation,
@@ -19,12 +22,14 @@ import {
   launchVokie,
   listAudioEndpoints,
   openLogDirectory,
+  openMobileDownloadPage,
   openTypelessHomepage,
   openVbCableDownloadPage,
   openVokieHomepage,
   openWindowsSettings,
   quitTypeless,
   quitVokie,
+  saveOnboardingControlSource,
   saveOnboardingStep,
   scanPairedRemotes,
   selectAudioEndpoint,
@@ -32,6 +37,10 @@ import {
   setOtherVoiceHotkey,
   skipOnboarding,
   stageOnboardingVoiceBinding,
+  startPhoneRemoteIos,
+  startPhoneRemoteWeb,
+  stopPhoneRemoteIos,
+  stopPhoneRemoteWeb,
   subscribeButtonEdges,
   voiceHoldHotkeyLabel,
   type AudioEndpoint,
@@ -40,6 +49,7 @@ import {
   type KeyChord,
   type KeyCode,
   type PairedRemote,
+  type PhoneRemoteSnapshot,
   type RemoteButton,
   type RuntimeSnapshot,
   type SetupRequirements,
@@ -57,7 +67,10 @@ import { normalizeVoiceAudioHealth } from "../lib/voice-audio-health";
 import type { VoiceToolQuitTarget } from "../onboarding/voice-tool-quit";
 import {
   CONNECTED_PHASES,
+  DEFAULT_CONTROL_SOURCE,
   evaluateGate,
+  evaluateRemoteConnectionReady,
+  isOnboardingControlSource,
   nextStep,
   normalizeStep,
   phaseOf,
@@ -65,8 +78,14 @@ import {
   stepProgressPercent,
   type OnboardingBlockCode,
   type OnboardingContext,
+  type OnboardingControlSource,
   type OnboardingStep,
 } from "../onboarding/flow";
+import {
+  filterRemoteDevicesForModel,
+  isPhysicalControlSource,
+  selectedRemoteModelForSource,
+} from "../onboarding/control-source";
 import { buildSidePanel } from "../onboarding/panel";
 import {
   connectionPhaseCode,
@@ -76,7 +95,11 @@ import {
 } from "../onboarding/remote-state";
 import { layoutLogDetail, measureOnboardingLayout } from "../onboarding/layout-snapshot";
 import StepSide from "../components/onboarding/StepSide.vue";
+import MobileConnectVisual from "../components/onboarding/MobileConnectVisual.vue";
+import PhoneRemoteApprovalDialog from "../components/onboarding/PhoneRemoteApprovalDialog.vue";
+import MiniProgramApprovalDialog from "../components/MiniProgramApprovalDialog.vue";
 import HelpQrDialog from "../components/HelpQrDialog.vue";
+import { privatePageComponents } from "../private/feature-pages";
 import {
   createVoiceAttemptTracker,
   isTornVoiceEndFrame,
@@ -87,7 +110,9 @@ import {
 } from "../onboarding/voice-attempt";
 import AudioStep from "../onboarding/steps/AudioStep.vue";
 import CompleteStep from "../onboarding/steps/CompleteStep.vue";
+import ControlSourceStep from "../onboarding/steps/ControlSourceStep.vue";
 import ControlsStep from "../onboarding/steps/ControlsStep.vue";
+import MobileConnectStep from "../onboarding/steps/MobileConnectStep.vue";
 import RemoteStep from "../onboarding/steps/RemoteStep.vue";
 import VoiceTestStep from "../onboarding/steps/VoiceTestStep.vue";
 import VoiceToolStep from "../onboarding/steps/VoiceToolStep.vue";
@@ -223,6 +248,63 @@ let lastStaleRemoteEventCount = 0;
 const voiceKeyMistake = ref(false);
 let buttonEdgeUnsubscribe: (() => void) | null = null;
 let buttonEdgeSubscribed = false;
+
+// ---- 控制来源 / 移动端连接（2026-12-24「连接移动端」）----
+const controlSource = ref<OnboardingControlSource>(DEFAULT_CONTROL_SOURCE);
+/** 「我已安装手机 App」确认项：未勾选时门禁挡住手机 App 路径的「继续」。 */
+const phoneAppInstalledConfirmed = ref(false);
+const phoneSnapshotLocal = ref<PhoneRemoteSnapshot | null>(null);
+const mobileBusy = ref<"" | "start" | "approve" | "deny">("");
+const mobileActionError = ref("");
+const membershipModalOpen = ref(false);
+const startedIosByOnboarding = ref(false);
+const startedWebByOnboarding = ref(false);
+
+const EMPTY_PHONE_REMOTE: PhoneRemoteSnapshot = {
+  availability: "unavailable",
+  membership: "plus_required",
+  ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
+  web: { state: "idle", expiresAt: null, deviceName: null, miniProgramCode: null },
+  trustedDeviceCount: 0,
+  approval: null,
+  webApproval: null,
+};
+
+/**
+ * 命令结果 / 快照的单调版本号：刷新快照（异步读）返回时若已有更新的
+ * 命令结果（如 start 返回 waiting），丢弃这次过期读取，避免把等待态打回 idle。
+ */
+let mobileSnapshotRevision = 0;
+function applyPhoneSnapshot(snapshot: PhoneRemoteSnapshot): void {
+  mobileSnapshotRevision += 1;
+  phoneSnapshotLocal.value = snapshot;
+}
+
+/** 运行快照里的手机连接信息（1 秒轮询）或快速轮询/命令返回的最新快照。 */
+const phoneSnapshot = computed<PhoneRemoteSnapshot>(
+  () => phoneSnapshotLocal.value ?? props.runtime?.phoneRemote ?? EMPTY_PHONE_REMOTE,
+);
+const phoneAvailable = computed(() => phoneSnapshot.value.availability === "available");
+const isPhysicalSource = computed(() => isPhysicalControlSource(controlSource.value));
+const isMobileSource = computed(
+  () => controlSource.value === "phone_app" || controlSource.value === "web_remote",
+);
+const selectedRemoteModel = computed(() => selectedRemoteModelForSource(controlSource.value));
+/** 实体遥控器扫描列表按所选型号筛选（型号未知的记录保留）。 */
+const visibleDevices = computed(() =>
+  filterRemoteDevicesForModel(devices.value, selectedRemoteModel.value),
+);
+const membershipPageComponent = computed(() => privatePageComponents()["membership"] ?? null);
+const phoneApproval = computed(() =>
+  step.value === "remote" && controlSource.value === "phone_app"
+    ? phoneSnapshot.value.approval
+    : null,
+);
+const webApproval = computed(() =>
+  step.value === "remote" && controlSource.value === "web_remote"
+    ? phoneSnapshot.value.webApproval
+    : null,
+);
 
 /**
  * 连接/按键步骤的脱敏快照（2026-11-21 用户要求：现场卡住时只靠日志定位）。
@@ -488,11 +570,20 @@ const gateContext = computed<OnboardingContext>(() => {
   const selectedId =
     audioSnapshot.value?.selectedEndpointId ?? platform?.audio.selectedEndpointId ?? null;
   return {
+    controlSource: controlSource.value,
     remote: {
       connectionPhase: platform?.connection.phase ?? "idle",
       bleVoiceReady: platform?.bleVoiceReady ?? false,
       rawInputPhase: platform?.rawInput.phase ?? "stopped",
       remoteButtonObserved: remoteButtonObserved.value,
+    },
+    phone: {
+      available: phoneAvailable.value,
+      membership: phoneSnapshot.value.membership,
+      iosState: phoneSnapshot.value.ios.state,
+      webState: phoneSnapshot.value.web.state,
+      installConfirmed: phoneAppInstalledConfirmed.value,
+      buttonObserved: remoteButtonObserved.value,
     },
     audio: {
       recommendedEndpointAvailable: recommended.length > 0,
@@ -524,7 +615,16 @@ const blockMessage = computed(() => {
   return gate.value.code ? t(BLOCK_COPY[gate.value.code]) : "";
 });
 /** 较长门禁提示允许换行：按键等待句（2026-10-13）变长（2026-12-17）。 */
-const blockHintWraps = computed(() => gate.value.code === "remote.button_not_ready");
+const blockHintWraps = computed(() =>
+  [
+    "remote.button_not_ready",
+    "phone.install_not_confirmed",
+    "phone.not_connected",
+    "phone.button_not_ready",
+    "web.not_connected",
+    "web.button_not_ready",
+  ].includes(gate.value.code ?? ""),
+);
 /** 第③步已有同内容的步骤卡时，不再重复显示全局提示（只保留一处下载入口）。 */
 const setupNoticeVisible = computed(
   () =>
@@ -551,9 +651,15 @@ const sidePanel = computed(() => {
   const recommended = audioEndpoints.value.filter(isRecommendedVoiceEndpoint);
   const tool = stagedTool.value ?? configuredTool.value;
   return buildSidePanel(step.value, {
+    controlSource: controlSource.value,
     connectionPhase: platform?.connection.phase ?? "idle",
     bleVoiceReady: platform?.bleVoiceReady ?? false,
     remoteButtonObserved: remoteButtonObserved.value,
+    phoneAvailable: phoneAvailable.value,
+    phoneMembership: phoneSnapshot.value.membership,
+    phoneIosState: phoneSnapshot.value.ios.state,
+    phoneWebState: phoneSnapshot.value.web.state,
+    phoneInstallConfirmed: phoneAppInstalledConfirmed.value,
     recommendedEndpointCount: recommended.length,
     selectedRecommended: recommended.some((endpoint) => endpoint.id === selectedId),
     wasapiReady:
@@ -580,12 +686,23 @@ const sidePanel = computed(() => {
 });
 
 const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
+  "source.unselected": "先选择一个控制设备，再继续。",
+  "source.unavailable": "当前版本不支持所选控制方式，请返回上一步选择实体遥控器。",
   "remote.not_connected": "先连接遥控器，再继续。",
   "remote.listener_not_ready": "按键监听正在启动，请稍等一下。",
   "remote.hid_interface_missing":
     "Windows 还没有识别到这支遥控器的按键通道。打开蓝牙设置重新配对。",
   "remote.button_not_ready":
     "连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。",
+  "phone.unavailable": "当前版本不支持连接手机，请返回上一步选择实体遥控器。",
+  "phone.install_not_confirmed": "请先勾选「我已安装手机 App」并完成连接。",
+  "phone.membership_required": "开通会员后即可连接手机。",
+  "phone.not_connected": "等待手机连接；保持无线麦 SayAll App 打开。",
+  "phone.button_not_ready": "连接已就绪，在手机 App 中按任意普通按键。",
+  "web.unavailable": "当前版本不支持微信小程序连接，请返回上一步选择实体遥控器。",
+  "web.membership_required": "开通会员后即可用微信连接。",
+  "web.not_connected": "等待微信扫码连接；连接成功前请保持此页面打开。",
+  "web.button_not_ready": "连接已就绪，在无线麦 SayAll 中按任意普通按键。",
   "audio.install_required": "这台电脑还没有 VB-CABLE 语音设备，先安装再继续。",
   "audio.not_selected": "选择带「推荐」标记的语音设备，再继续。",
   "audio.not_ready": "语音设备没准备好；重新选择或刷新设备列表后再试。",
@@ -712,6 +829,7 @@ watch(
   (voiceState) => {
     if (voiceState === "idle") return;
     if (step.value !== "remote" && step.value !== "controls") return;
+    if (!isPhysicalSource.value) return;
     if (voiceKeyMistake.value) return;
     if (step.value === "remote" && remoteButtonObserved.value) return;
     voiceKeyMistake.value = true;
@@ -743,6 +861,7 @@ onMounted(async () => {
   window.visualViewport?.addEventListener("resize", scheduleLayoutReport);
   window.addEventListener("focus", handleVoiceToolWindowFocus);
   window.addEventListener("focus", handleSetupWindowFocus);
+  window.addEventListener("focus", handleMobileWindowFocus);
   // 首次安装/升级后：联合判断“按键待重启 + VB-CABLE 已装/未装”，
   // 避免在欢迎页就把用户推去为按键重启、到语音设备步骤再重启第二次。
   void refreshSetupRequirements();
@@ -760,6 +879,8 @@ onUnmounted(() => {
   window.visualViewport?.removeEventListener("resize", scheduleLayoutReport);
   window.removeEventListener("focus", handleVoiceToolWindowFocus);
   window.removeEventListener("focus", handleSetupWindowFocus);
+  window.removeEventListener("focus", handleMobileWindowFocus);
+  stopMobilePoll();
   voiceToolFocusCheckGeneration += 1;
   if (layoutReportTimer !== null) {
     window.clearTimeout(layoutReportTimer);
@@ -789,6 +910,17 @@ async function restoreStep(): Promise<void> {
   try {
     const state = await getOnboardingState();
     allowSkip.value = state.allowSkip === true;
+    if (isOnboardingControlSource(state.controlSource)) {
+      controlSource.value = state.controlSource;
+      // 移动端来源恢复时默认未勾选「我已安装手机 App」，需要用户重新确认。
+      if (!isPhysicalControlSource(controlSource.value)) {
+        phoneAppInstalledConfirmed.value = false;
+        void refreshPhoneSnapshot();
+      }
+    } else {
+      // 旧进度文件没有控制来源：按推荐的实体遥控器 2 Pro 继续（不强制回新首步）。
+      controlSource.value = DEFAULT_CONTROL_SOURCE;
+    }
     if (!state.isActive) {
       reportOnboardingEvent({
         kind: "started",
@@ -876,6 +1008,305 @@ async function onBack(): Promise<void> {
   await setStep(target, "back");
 }
 
+// ---- 控制来源 / 移动端连接（2026-12-24）----
+
+watch(
+  () => props.runtime?.phoneRemote,
+  (snapshot) => {
+    if (snapshot) applyPhoneSnapshot(snapshot);
+  },
+  { immediate: true },
+);
+
+async function refreshPhoneSnapshot(): Promise<void> {
+  const revision = mobileSnapshotRevision;
+  try {
+    const snapshot = await getPhoneRemoteSnapshot();
+    if (revision === mobileSnapshotRevision) applyPhoneSnapshot(snapshot);
+  } catch (error) {
+    logRawError("phone_remote_snapshot", error);
+  }
+}
+
+async function stopMobileChannel(channel: "ios" | "web"): Promise<void> {
+  try {
+    if (channel === "ios") {
+      applyPhoneSnapshot(await stopPhoneRemoteIos());
+      startedIosByOnboarding.value = false;
+    } else {
+      applyPhoneSnapshot(await stopPhoneRemoteWeb());
+      startedWebByOnboarding.value = false;
+    }
+  } catch (error) {
+    logRawError("phone_remote_stop", error);
+  }
+}
+
+async function stopOwnedMobileChannels(): Promise<void> {
+  const tasks: Promise<void>[] = [];
+  if (startedIosByOnboarding.value) tasks.push(stopMobileChannel("ios"));
+  if (startedWebByOnboarding.value) tasks.push(stopMobileChannel("web"));
+  await Promise.allSettled(tasks);
+}
+
+/**
+ * 进入手机连接页（或会员变为有效）时自动发起手机连接。
+ * 未开会员时 start_ios 会返回 plus_required/sign_in_required，这里先按快照
+ * 会员态拦截，避免把门禁误报成操作失败。
+ */
+async function ensurePhoneChannelStarted(force = false): Promise<void> {
+  if (step.value !== "remote" || controlSource.value !== "phone_app") return;
+  const snapshot = phoneSnapshot.value;
+  if (!phoneAvailable.value || snapshot.membership !== "active") return;
+  const state = snapshot.ios.state;
+  if (
+    !force &&
+    (state === "connected" || state === "waiting" || state === "waiting_for_approval")
+  ) {
+    return;
+  }
+  if (mobileBusy.value) return;
+  mobileBusy.value = "start";
+  mobileActionError.value = "";
+  const started = performance.now();
+  reportStepAction("remote", "mobile_connect_start", "unknown", { detail: "ios" });
+  try {
+    applyPhoneSnapshot(await startPhoneRemoteIos());
+    startedIosByOnboarding.value = true;
+    reportStepAction("remote", "mobile_connect_start", "passed", {
+      detail: "ios",
+      elapsedMs: actionElapsed(started),
+    });
+  } catch (error) {
+    logRawError("phone_remote_start", error);
+    reportStepAction("remote", "mobile_connect_start", "failed", {
+      detail: "ios",
+      elapsedMs: actionElapsed(started),
+    });
+    const code = String(error);
+    if (code !== "plus_required" && code !== "sign_in_required") {
+      mobileActionError.value = t("操作没有完成，请稍后重试");
+    }
+  } finally {
+    mobileBusy.value = "";
+  }
+}
+
+/** 进入微信连接页（或会员变为有效）时自动创建小程序会话并获取小程序码。 */
+async function ensureWebChannelStarted(force = false): Promise<void> {
+  if (step.value !== "remote" || controlSource.value !== "web_remote") return;
+  const snapshot = phoneSnapshot.value;
+  if (!phoneAvailable.value || snapshot.membership !== "active") return;
+  const state = snapshot.web.state;
+  if (
+    !force &&
+    (state === "connected" || state === "waiting_for_scan" || state === "waiting_for_approval")
+  ) {
+    return;
+  }
+  if (mobileBusy.value) return;
+  mobileBusy.value = "start";
+  mobileActionError.value = "";
+  const started = performance.now();
+  reportStepAction("remote", "mobile_connect_start", "unknown", { detail: "web" });
+  try {
+    applyPhoneSnapshot(await startPhoneRemoteWeb());
+    startedWebByOnboarding.value = true;
+    reportStepAction("remote", "mobile_connect_start", "passed", {
+      detail: "web",
+      elapsedMs: actionElapsed(started),
+    });
+  } catch (error) {
+    logRawError("web_remote_start", error);
+    reportStepAction("remote", "mobile_connect_start", "failed", {
+      detail: "web",
+      elapsedMs: actionElapsed(started),
+    });
+    const code = String(error);
+    if (code !== "plus_required" && code !== "sign_in_required") {
+      mobileActionError.value = t("操作没有完成，请稍后重试");
+    }
+  } finally {
+    mobileBusy.value = "";
+  }
+}
+
+function onMobileRetry(): void {
+  if (controlSource.value === "phone_app") {
+    void ensurePhoneChannelStarted(true);
+  } else if (controlSource.value === "web_remote") {
+    void ensureWebChannelStarted(true);
+  }
+}
+
+async function onMobileApprove(): Promise<void> {
+  const request = phoneApproval.value ?? webApproval.value;
+  if (!request || mobileBusy.value) return;
+  mobileBusy.value = "approve";
+  mobileActionError.value = "";
+  try {
+    applyPhoneSnapshot(await approvePhoneRemote(request.requestId));
+  } catch (error) {
+    logRawError("phone_remote_approve", error);
+    mobileActionError.value = t("操作没有完成，请稍后重试");
+  } finally {
+    mobileBusy.value = "";
+  }
+}
+
+async function onMobileDeny(): Promise<void> {
+  const request = phoneApproval.value ?? webApproval.value;
+  if (!request || mobileBusy.value) return;
+  mobileBusy.value = "deny";
+  mobileActionError.value = "";
+  try {
+    applyPhoneSnapshot(await denyPhoneRemote(request.requestId));
+  } catch (error) {
+    logRawError("phone_remote_deny", error);
+    mobileActionError.value = t("操作没有完成，请稍后重试");
+  } finally {
+    mobileBusy.value = "";
+  }
+}
+
+async function onOpenMobileDownload(): Promise<void> {
+  try {
+    await openMobileDownloadPage();
+  } catch (error) {
+    logRawError("open_mobile_download", error);
+    mobileActionError.value = t("操作没有完成，请稍后重试");
+  }
+}
+
+function openMembershipModal(): void {
+  if (!membershipPageComponent.value) {
+    mobileActionError.value = t("当前版本没有可用的会员页面，请更新无线麦 SayAll 后重试。");
+    return;
+  }
+  mobileActionError.value = "";
+  membershipModalOpen.value = true;
+  reportStepAction(step.value, "open_membership", "passed");
+}
+
+async function closeMembershipModal(): Promise<void> {
+  membershipModalOpen.value = false;
+  await refreshPhoneSnapshot();
+  if (step.value !== "remote") return;
+  if (controlSource.value === "phone_app") {
+    void ensurePhoneChannelStarted();
+  } else if (controlSource.value === "web_remote") {
+    void ensureWebChannelStarted();
+  }
+}
+
+/** 切换控制来源时清掉上一步观察到的连接/按键状态，避免把旧来源进度带进新来源。 */
+function resetRemoteObservationForSourceChange(): void {
+  remoteButtonObserved.value = false;
+  voiceKeyMistake.value = false;
+  otherRemoteActivity.value = false;
+  operationMessage.value = "";
+  connectedDeviceId.value = "";
+  devices.value = [];
+  scanMessage.value = "";
+  observedButtons.value = new Map();
+  mobileActionError.value = "";
+}
+
+async function selectControlSource(source: OnboardingControlSource): Promise<void> {
+  if (source === controlSource.value) return;
+  const previous = controlSource.value;
+  controlSource.value = source;
+  resetRemoteObservationForSourceChange();
+  if (previous === "phone_app" && startedIosByOnboarding.value) void stopMobileChannel("ios");
+  if (previous === "web_remote" && startedWebByOnboarding.value) void stopMobileChannel("web");
+  if (isMobileSource.value) void refreshPhoneSnapshot();
+  reportStepAction("control_source", "control_source_selected", "passed", { detail: source });
+  try {
+    await saveOnboardingControlSource(source);
+    saveMessage.value = "";
+  } catch (error) {
+    logRawError("save_control_source", error);
+    saveMessage.value = t("进度保存失败，请重试。");
+  }
+}
+
+// 移动端连接状态变化（会员生效 / 进入远端步骤）时自动发起连接。
+watch(
+  () => [step.value, controlSource.value, phoneSnapshot.value.membership] as const,
+  ([current, source, membership]) => {
+    if (current !== "remote" || membership !== "active") return;
+    if (source === "phone_app") void ensurePhoneChannelStarted();
+    else if (source === "web_remote") void ensureWebChannelStarted();
+  },
+  { immediate: true },
+);
+
+// 等待手机 / 扫码期间的 250ms 快速轮询（与连接页同一口径；离开等待态立即停）。
+let mobilePollTimer: number | undefined;
+let mobilePollInFlight = false;
+
+function stopMobilePoll(): void {
+  if (mobilePollTimer !== undefined) {
+    window.clearInterval(mobilePollTimer);
+    mobilePollTimer = undefined;
+  }
+}
+
+function mobileWaitingForSnapshot(): boolean {
+  if (step.value !== "remote" || !isMobileSource.value) return false;
+  const snapshot = phoneSnapshot.value;
+  if (snapshot.membership !== "active") return false;
+  return (
+    snapshot.ios.state === "waiting" ||
+    snapshot.ios.state === "waiting_for_approval" ||
+    snapshot.web.state === "waiting_for_scan" ||
+    snapshot.web.state === "waiting_for_approval"
+  );
+}
+
+function syncMobilePoll(): void {
+  if (!mobileWaitingForSnapshot()) {
+    stopMobilePoll();
+    return;
+  }
+  if (mobilePollTimer !== undefined) return;
+  mobilePollTimer = window.setInterval(() => {
+    if (mobilePollInFlight || mobileBusy.value) return;
+    mobilePollInFlight = true;
+    const revision = mobileSnapshotRevision;
+    void getPhoneRemoteSnapshot()
+      .then((snapshot) => {
+        if (!mobileBusy.value && revision === mobileSnapshotRevision) {
+          applyPhoneSnapshot(snapshot);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        mobilePollInFlight = false;
+      });
+  }, 250);
+}
+
+watch(
+  () =>
+    [
+      step.value,
+      controlSource.value,
+      phoneSnapshot.value.membership,
+      phoneSnapshot.value.ios.state,
+      phoneSnapshot.value.web.state,
+    ] as const,
+  syncMobilePoll,
+  { immediate: true },
+);
+
+/** 从会员页 / 手机 App 切回窗口时刷新一次连接快照。 */
+function handleMobileWindowFocus(): void {
+  if (step.value === "remote" && isMobileSource.value) {
+    void refreshPhoneSnapshot();
+  }
+}
+
 // ---- 遥控器 / 普通按键步骤：边沿观察 ----
 
 async function startButtonObservation(): Promise<void> {
@@ -961,12 +1392,20 @@ async function scanRemotes(mode: "auto" | "manual" | "entry" = "manual"): Promis
   reportStepAction("remote", "scan_requested", "unknown", { detail: mode });
   try {
     devices.value = await scanPairedRemotes();
-    scanMessage.value =
-      devices.value.length === 0
-        ? t("当前没有已配对设备，请先按照上一步完成设备配对。")
-        : devices.value.length === 1
-          ? t("找到 1 个已配对的小米遥控器")
-          : t("找到 {count} 个已配对的小米遥控器", { count: devices.value.length });
+    const visible = filterRemoteDevicesForModel(devices.value, selectedRemoteModel.value);
+    if (devices.value.length > 0 && visible.length === 0) {
+      scanMessage.value =
+        selectedRemoteModel.value === "rc001"
+          ? t("没有找到已配对的小米蓝牙遥控器 2；请确认型号，或返回上一步切换控制设备。")
+          : t("没有找到已配对的小米蓝牙遥控器 2 Pro；请确认型号，或返回上一步切换控制设备。");
+    } else {
+      scanMessage.value =
+        visible.length === 0
+          ? t("当前没有已配对设备，请先按照上一步完成设备配对。")
+          : visible.length === 1
+            ? t("找到 1 个已配对的小米遥控器")
+            : t("找到 {count} 个已配对的小米遥控器", { count: visible.length });
+    }
     reportStepAction("remote", "scan_requested", "passed", {
       detail: `${mode}_found_${devices.value.length}`,
       elapsedMs: actionElapsed(started),
@@ -1070,7 +1509,7 @@ async function openBluetoothSettingsFromWelcome(): Promise<void> {
 // 一个都没有、连接已就绪/进行中/用户已手动断开时不触发；自动连接与手动点设备卡
 // 走同一条 connectDevice（保存设备 + 连接），日志用 detail=auto|manual 区分。
 const shouldAutoConnectRemote = computed(() => {
-  if (step.value !== "remote") return false;
+  if (step.value !== "remote" || !isPhysicalSource.value) return false;
   const platform = props.runtime?.platform;
   if ((platform?.connection.phase ?? "idle") !== "idle") return false;
   // 系统里确实有遥控器（输入通道已在位）才值得扫描；还没配对时保持手动流程。
@@ -1091,15 +1530,16 @@ let autoConnectRunning = false;
  */
 async function ensureRemoteListAndMaybeConnect(mode: "entry" | "auto"): Promise<void> {
   if (autoConnectRunning || connectingDeviceId.value) return;
+  if (!isPhysicalSource.value) return;
   autoConnectRunning = true;
   try {
     if (scanning.value) return; // 已有一轮扫描在跑（例如用户刚点了扫描），由它带出列表。
     if (devices.value.length === 0) {
       await scanRemotes(mode);
     }
-    if (step.value !== "remote" || devices.value.length !== 1) return;
+    if (step.value !== "remote" || visibleDevices.value.length !== 1) return;
     if (!shouldAutoConnectRemote.value) return;
-    const device = devices.value[0];
+    const device = visibleDevices.value[0];
     if (!device) return;
     await connectDevice(device, "auto");
   } finally {
@@ -1932,12 +2372,15 @@ async function refreshCompleteState(): Promise<void> {
 }
 
 const completeChecks = computed(() => {
-  const platform = props.runtime?.platform;
-  const remoteReady =
-    CONNECTED_PHASES.includes(platform?.connection.phase ?? "idle") &&
-    (platform?.bleVoiceReady ?? false);
+  const connectionReady = evaluateRemoteConnectionReady(gateContext.value).ok;
+  const connectionLabel =
+    controlSource.value === "phone_app"
+      ? t("手机 App 已连接")
+      : controlSource.value === "web_remote"
+        ? t("微信小程序已连接")
+        : t("遥控器已连接，语音按键可用");
   return [
-    { label: t("遥控器已连接，语音按键可用"), ok: remoteReady },
+    { label: connectionLabel, ok: connectionReady },
     { label: t("语音设备已就绪"), ok: evaluateGate("audio", gateContext.value).ok },
     { label: t("输入工具已就绪"), ok: evaluateGate("voice_tool", gateContext.value).ok },
     { label: t("语音键验证已通过"), ok: voiceVerified.value },
@@ -1948,7 +2391,10 @@ const regressedStep = computed<OnboardingStep | null>(() => {
   if (step.value !== "complete") return null;
   const code = gate.value.code;
   if (!code) return null;
-  if (code.startsWith("remote.")) return "remote";
+  if (code.startsWith("source.")) return "control_source";
+  if (code.startsWith("remote.") || code.startsWith("phone.") || code.startsWith("web.")) {
+    return "remote";
+  }
   if (code.startsWith("audio.")) return "audio";
   if (code.startsWith("tool.")) return "voice_tool";
   if (code.startsWith("voice_test.")) return "voice_test";
@@ -2004,6 +2450,7 @@ async function onSkipWizard(): Promise<void> {
   try {
     await skipOnboarding();
     allowSkip.value = false;
+    await stopOwnedMobileChannels();
     reportOnboardingEvent({
       kind: "navigation",
       result: "passed",
@@ -2243,17 +2690,33 @@ function chordUsesDeviceAlt(chord: KeyChord | null): boolean {
   );
 }
 
+/**
+ * 第⑥步的「语音会话状态」。
+ * 实体遥控器看 BLE 语音状态；手机 App / 微信小程序的语音走注入快捷键 + 音频会话
+ * （`phone_voice`），BLE 语音状态保持 idle，因此移动端来源用音频会话阶段映射为
+ * 同语义的 streaming / draining / idle，复用现有 attempt 判据与迟到翻案逻辑。
+ */
+function effectiveVoiceSessionState(platform: RuntimeSnapshot["platform"]): VoiceSessionState {
+  if (isMobileSource.value) {
+    if (platform.audio.phase === "streaming") return "streaming";
+    if (platform.audio.phase === "draining") return "draining";
+    return "idle";
+  }
+  return platform.connection.voiceState;
+}
+
 function voiceAttemptInput(snapshot: RuntimeSnapshot): VoiceAttemptInput {
   const platform = snapshot.platform;
   const tool = stagedTool.value ?? configuredTool.value;
+  const mobile = isMobileSource.value;
   return {
-    voiceState: platform.connection.voiceState,
-    decodedSamples: platform.connection.decodedSamples,
+    voiceState: effectiveVoiceSessionState(platform),
+    decodedSamples: mobile ? 0 : platform.connection.decodedSamples,
     audioPhase: platform.audio.phase,
     submittedSamples: platform.audio.submittedSamples,
     queuedSamples: platform.audio.queuedSamples,
     audioLastError: platform.audio.lastError,
-    generation: platform.connection.generation,
+    generation: mobile ? platform.audio.generation : platform.connection.generation,
     // 设备级通道未就绪时按键到不了工具：失败归因到"语音功能未就绪"，
     // 不误导用户去查麦克风；其他链路（SendInput/点按）不受影响。
     serviceReady:
@@ -2585,10 +3048,11 @@ async function pollVoiceTest(): Promise<void> {
       });
     }
     if (stateNow !== "terminal") {
-      if (
-        stateNow !== "waiting_start" &&
-        !CONNECTED_PHASES.includes(snapshot.platform.connection.phase)
-      ) {
+      // 移动端来源没有 BLE 连接阶段；会话是否仍在进行由音频会话状态判定。
+      const voiceConnectionLive =
+        isMobileSource.value ||
+        CONNECTED_PHASES.includes(snapshot.platform.connection.phase);
+      if (stateNow !== "waiting_start" && !voiceConnectionLive) {
         // 会话进行中连接掉线：按已知原因终止，不谎报通过。
         const terminal = tracker.abort("voice.session_not_started", now);
         if (terminal) {
@@ -2755,7 +3219,7 @@ async function maybeRearmAfterFailure(
       return;
     }
     if (voiceResult.value?.result !== "failed") return;
-    const state = snapshot.platform.connection.voiceState;
+    const state = effectiveVoiceSessionState(snapshot.platform);
     if (state === "idle") {
       voiceIdleAfterFailure = true;
       return;
@@ -2905,10 +3369,16 @@ async function retryVoiceTest(): Promise<void> {
             v-if="step === 'welcome'"
             @open-bluetooth-settings="openBluetoothSettingsFromWelcome"
           />
+          <ControlSourceStep
+            v-else-if="step === 'control_source'"
+            :selected="controlSource"
+            :phone-available="phoneAvailable"
+            @select="selectControlSource"
+          />
           <RemoteStep
-            v-else-if="step === 'remote'"
+            v-else-if="step === 'remote' && isPhysicalSource"
             :runtime="runtime"
-            :devices="devices"
+            :devices="visibleDevices"
             :scanning="scanning"
             :scan-message="scanMessage"
             :connecting-device-id="connectingDeviceId"
@@ -2921,6 +3391,19 @@ async function retryVoiceTest(): Promise<void> {
             @scan="scanRemotes"
             @connect="connectDevice"
             @open-bluetooth-settings="openBluetoothSettings"
+          />
+          <MobileConnectStep
+            v-else-if="step === 'remote'"
+            :source="controlSource"
+            :snapshot="phoneSnapshot"
+            :install-confirmed="phoneAppInstalledConfirmed"
+            :button-observed="remoteButtonObserved"
+            :busy="mobileBusy !== ''"
+            :message="mobileActionError"
+            @open-membership="openMembershipModal"
+            @retry="onMobileRetry"
+            @regenerate="onMobileRetry"
+            @toggle-install="phoneAppInstalledConfirmed = !phoneAppInstalledConfirmed"
           />
           <AudioStep
             v-else-if="step === 'audio'"
@@ -2977,6 +3460,7 @@ async function retryVoiceTest(): Promise<void> {
             :audio-text="voiceAudioText"
             :tap-mode="voiceToolTapMode"
             :input-method-hint="stagedTool === 'other'"
+            :mobile="isMobileSource"
             @input="onVoiceInput"
             @focus="onVoiceBoxFocus"
             @blur="onVoiceBoxBlur"
@@ -2986,6 +3470,7 @@ async function retryVoiceTest(): Promise<void> {
             v-else-if="step === 'controls'"
             :observed="observedList"
             :voice-key-mistake="voiceKeyMistake"
+            :mobile="isMobileSource"
           />
           <CompleteStep
             v-else-if="step === 'complete'"
@@ -3056,12 +3541,62 @@ async function retryVoiceTest(): Promise<void> {
         </div>
       </div>
 
-      <StepSide :panel="sidePanel" />
+      <StepSide :panel="sidePanel" :use-visual-slot="step === 'remote' && isMobileSource">
+        <template #visual>
+          <MobileConnectVisual
+            v-if="step === 'remote' && isMobileSource"
+            :source="controlSource"
+            :snapshot="phoneSnapshot"
+            @open-download="onOpenMobileDownload"
+          />
+        </template>
+      </StepSide>
     </main>
 
     <p v-if="saveMessage" class="onboarding-error">{{ saveMessage }}</p>
 
     <HelpQrDialog v-if="helpDialogOpen" @close="helpDialogOpen = false" />
+    <PhoneRemoteApprovalDialog
+      v-if="phoneApproval"
+      :device-name="phoneApproval.deviceName"
+      :pairing-code="phoneApproval.pairingCode"
+      :busy="mobileBusy === 'approve' || mobileBusy === 'deny'"
+      @allow="onMobileApprove"
+      @deny="onMobileDeny"
+    />
+    <MiniProgramApprovalDialog
+      v-if="webApproval"
+      :device-name="webApproval.deviceName"
+      :pairing-code="webApproval.pairingCode"
+      :busy="mobileBusy === 'approve' || mobileBusy === 'deny'"
+      @allow="onMobileApprove"
+      @deny="onMobileDeny"
+    />
+    <div
+      v-if="membershipModalOpen && membershipPageComponent"
+      class="onboarding-membership-layer"
+      role="presentation"
+      @click.self="closeMembershipModal"
+    >
+      <section
+        class="onboarding-membership-modal"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="t('会员页面')"
+      >
+        <button
+          class="onboarding-membership-close"
+          type="button"
+          :aria-label="t('关闭')"
+          @click="closeMembershipModal"
+        >
+          {{ t("关闭") }}
+        </button>
+        <div class="onboarding-membership-content">
+          <component :is="membershipPageComponent" />
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -4069,6 +4604,14 @@ async function retryVoiceTest(): Promise<void> {
   .side-visual {
     display: none;
   }
+  /* 移动端连接步骤（手机 / 微信）的二维码与扫码标志不可在矮窗隐藏。 */
+  .onboarding-side.keep-visual {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .onboarding-side.keep-visual .side-visual {
+    display: flex;
+  }
   /* 准备页/完成页没有检查卡：折叠时右栏只剩内边距和上边框，整栏隐藏。 */
   .onboarding-side.is-empty {
     display: none;
@@ -4076,6 +4619,52 @@ async function retryVoiceTest(): Promise<void> {
   .onboarding-check-card {
     flex: 1;
   }
+}
+
+/* ---- 向导内会员弹窗（复用私有注入的会员页组件） ---- */
+.onboarding-membership-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 20px 30px;
+  background: rgba(12, 15, 22, 0.42);
+  box-sizing: border-box;
+}
+.onboarding-membership-modal {
+  position: relative;
+  width: min(940px, 100%);
+  height: min(660px, 100%);
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--surface-canvas);
+  box-shadow: 0 30px 80px rgba(8, 11, 18, 0.34);
+  display: flex;
+  flex-direction: column;
+}
+.onboarding-membership-close {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  z-index: 2;
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text-control);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.onboarding-membership-close:hover {
+  color: var(--accent-text);
+}
+.onboarding-membership-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 </style>
 

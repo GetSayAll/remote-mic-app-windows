@@ -307,6 +307,25 @@ impl SettingsStore {
         Ok(state)
     }
 
+    /// 持久化所选控制来源（2026-12-24「连接移动端」）。未变化时不重写。
+    /// 读写失败只由调用方提示，不阻断向导门禁（门禁使用前端当前选择）。
+    pub fn save_onboarding_control_source(
+        &self,
+        source: onboarding::OnboardingControlSource,
+    ) -> Result<OnboardingState, String> {
+        let _guard = lock(&self.access);
+        let mut state = self.ensure_onboarding_state_unlocked()?;
+        if state.control_source != Some(source) {
+            state.control_source = Some(source);
+            self.write_onboarding_state(&state)?;
+            sayall_windows::gatt_note(format!(
+                "onboarding event=control_source_persisted source={}",
+                source.as_str()
+            ));
+        }
+        Ok(state)
+    }
+
     /// 设置页「重新运行设置向导」：先回滚未提交的 staged 绑定，再重置向导进度；
     /// 不清除设备/映射/音频/其他设置。此前已完成过向导的用户允许中途跳过。
     pub fn restart_onboarding(&self) -> Result<OnboardingState, String> {
@@ -3051,8 +3070,36 @@ mod tests {
     }
 
     #[test]
-    fn onboarding_step_save_restart_and_complete_lifecycle() {
-        let base = onboarding_test_dir("lifecycle");
+    fn onboarding_control_source_save_persists_and_round_trips() {
+        let base = onboarding_test_dir("control-source");
+        let store = SettingsStore::new(base.join("settings.json"));
+
+        let saved = store
+            .save_onboarding_control_source(onboarding::OnboardingControlSource::WebRemote)
+            .unwrap();
+        assert_eq!(
+            saved.control_source,
+            Some(onboarding::OnboardingControlSource::WebRemote)
+        );
+        let reloaded = store.ensure_onboarding_state().unwrap();
+        assert_eq!(
+            reloaded.control_source,
+            Some(onboarding::OnboardingControlSource::WebRemote)
+        );
+        assert!(reloaded.is_active());
+
+        // 旧状态文件没有 control_source：仍可读，来源为空由前端按实体遥控器继续。
+        std::fs::write(
+            onboarding::state_path(&store.path),
+            r#"{"flow_version":1,"completed_version":0,"step":"remote","migration_version":1}"#,
+        )
+        .unwrap();
+        assert_eq!(store.ensure_onboarding_state().unwrap().control_source, None);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn onboarding_step_save_restart_and_complete_lifecycle() {        let base = onboarding_test_dir("lifecycle");
         let store = SettingsStore::new(base.join("settings.json"));
 
         store

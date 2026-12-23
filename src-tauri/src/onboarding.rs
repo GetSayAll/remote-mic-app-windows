@@ -41,6 +41,7 @@ pub const INSTALL_EVIDENCE_FILES: [&str; 4] = [
 #[serde(rename_all = "snake_case")]
 pub enum OnboardingStep {
     Welcome,
+    ControlSource,
     Remote,
     Audio,
     VoiceTool,
@@ -53,6 +54,7 @@ impl OnboardingStep {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Welcome => "welcome",
+            Self::ControlSource => "control_source",
             Self::Remote => "remote",
             Self::Audio => "audio",
             Self::VoiceTool => "voice_tool",
@@ -60,6 +62,48 @@ impl OnboardingStep {
             Self::Controls => "controls",
             Self::Complete => "complete",
         }
+    }
+}
+
+/// 所选控制来源（2026-12-24 新增「连接移动端」）：两款小米实体遥控器 +
+/// 手机 App + 微信小程序。缺失（旧进度文件）由前端按推荐的 2 Pro 继续。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingControlSource {
+    XiaomiRc003,
+    XiaomiRc001,
+    PhoneApp,
+    WebRemote,
+}
+
+impl OnboardingControlSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::XiaomiRc003 => "xiaomi_rc003",
+            Self::XiaomiRc001 => "xiaomi_rc001",
+            Self::PhoneApp => "phone_app",
+            Self::WebRemote => "web_remote",
+        }
+    }
+}
+
+pub fn parse_control_source(value: &str) -> Option<OnboardingControlSource> {
+    Some(match value {
+        "xiaomi_rc003" => OnboardingControlSource::XiaomiRc003,
+        "xiaomi_rc001" => OnboardingControlSource::XiaomiRc001,
+        "phone_app" => OnboardingControlSource::PhoneApp,
+        "web_remote" => OnboardingControlSource::WebRemote,
+        _ => return None,
+    })
+}
+
+impl<'de> Deserialize<'de> for OnboardingControlSource {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Ok(parse_control_source(&value).unwrap_or(OnboardingControlSource::XiaomiRc003))
     }
 }
 
@@ -75,6 +119,7 @@ impl<'de> Deserialize<'de> for OnboardingStep {
         let value = String::deserialize(deserializer)?;
         Ok(match value.as_str() {
             "welcome" => Self::Welcome,
+            "control_source" => Self::ControlSource,
             "remote" => Self::Remote,
             // 已删除步骤的续接迁移（2026-12-07）：停在旧第④步的进度直接前进一步。
             "full_key" => Self::VoiceTool,
@@ -92,6 +137,7 @@ impl<'de> Deserialize<'de> for OnboardingStep {
 pub fn parse_step(value: &str) -> Option<OnboardingStep> {
     Some(match value {
         "welcome" => OnboardingStep::Welcome,
+        "control_source" => OnboardingStep::ControlSource,
         "remote" => OnboardingStep::Remote,
         "audio" => OnboardingStep::Audio,
         "voice_tool" => OnboardingStep::VoiceTool,
@@ -129,6 +175,8 @@ pub struct OnboardingState {
     pub flow_version: u32,
     pub completed_version: u32,
     pub step: OnboardingStep,
+    /// 所选控制来源；旧状态文件缺失时为 None（前端按推荐的实体遥控器继续）。
+    pub control_source: Option<OnboardingControlSource>,
     pub migration_version: u32,
     /// 设置页「重新运行向导」进入的向导（此前已走过当前流程版本）：允许用户跳过。
     pub allow_skip: bool,
@@ -142,6 +190,7 @@ impl Default for OnboardingState {
             flow_version: CURRENT_FLOW_VERSION,
             completed_version: 0,
             step: OnboardingStep::Welcome,
+            control_source: None,
             migration_version: CURRENT_MIGRATION_VERSION,
             allow_skip: false,
             staged: None,
@@ -176,6 +225,7 @@ impl OnboardingState {
             step: self.step.as_str(),
             is_active: self.is_active(),
             allow_skip: self.allow_skip,
+            control_source: self.control_source.map(OnboardingControlSource::as_str),
         }
     }
 }
@@ -189,6 +239,7 @@ pub struct OnboardingStateView {
     pub step: &'static str,
     pub is_active: bool,
     pub allow_skip: bool,
+    pub control_source: Option<&'static str>,
 }
 
 /// 无状态文件时的初次判定：有任何旧安装证据即为老用户，直接标记完成。
@@ -254,8 +305,67 @@ mod tests {
     }
 
     #[test]
-    fn state_json_round_trips_and_unknown_step_falls_back_to_welcome() {
+    fn control_source_step_and_selection_round_trip_with_legacy_files_readable() {
+        assert_eq!(
+            parse_step("control_source"),
+            Some(OnboardingStep::ControlSource)
+        );
+        assert_eq!(
+            OnboardingStep::ControlSource.as_str(),
+            "control_source"
+        );
+        assert_eq!(parse_step("control_sources"), None);
+        assert_eq!(
+            parse_control_source("xiaomi_rc003"),
+            Some(OnboardingControlSource::XiaomiRc003)
+        );
+        assert_eq!(
+            parse_control_source("xiaomi_rc001"),
+            Some(OnboardingControlSource::XiaomiRc001)
+        );
+        assert_eq!(
+            parse_control_source("phone_app"),
+            Some(OnboardingControlSource::PhoneApp)
+        );
+        assert_eq!(
+            parse_control_source("web_remote"),
+            Some(OnboardingControlSource::WebRemote)
+        );
+        assert_eq!(parse_control_source("weird"), None);
+
         let mut state = OnboardingState::default();
+        state.step = OnboardingStep::ControlSource;
+        state.control_source = Some(OnboardingControlSource::WebRemote);
+        let encoded = serde_json::to_string(&state).unwrap();
+        assert!(encoded.contains("\"step\":\"control_source\""));
+        assert!(encoded.contains("\"control_source\":\"web_remote\""));
+        let decoded: OnboardingState = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, state);
+        assert_eq!(decoded.view().step, "control_source");
+        assert_eq!(decoded.view().control_source, Some("web_remote"));
+
+        // 旧状态文件没有 control_source 字段：可读且为 None（前端按实体遥控器继续）。
+        let legacy: OnboardingState = serde_json::from_str(
+            r#"{"flow_version":1,"completed_version":0,"step":"remote","migration_version":1}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.step, OnboardingStep::Remote);
+        assert_eq!(legacy.control_source, None);
+        assert_eq!(legacy.view().control_source, None);
+
+        // 未知控制来源不破坏反序列化，回退推荐的实体遥控器。
+        let unknown: OnboardingState = serde_json::from_str(
+            r#"{"flow_version":1,"completed_version":0,"step":"remote","control_source":"weird","migration_version":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            unknown.control_source,
+            Some(OnboardingControlSource::XiaomiRc003)
+        );
+    }
+
+    #[test]
+    fn state_json_round_trips_and_unknown_step_falls_back_to_welcome() {        let mut state = OnboardingState::default();
         state.step = OnboardingStep::VoiceTest;
         state.completed_version = 0;
         let encoded = serde_json::to_string(&state).unwrap();

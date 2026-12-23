@@ -465,4 +465,116 @@ export default {
   "待满足": "Pending",
   "进行中": "In progress",
   "需处理": "Needs attention",
+
+  // ---- Control source / mobile connect (2026-12-24) ----
+  "选择控制设备": "Choose a control device",
+  "优先选择实体遥控器；只有当前安装包实际支持的设备和备用方式会显示":
+    "Prefer a physical remote. Only devices and alternatives actually supported by this build are shown.",
+  "实体遥控器": "Physical remote",
+  "小米蓝牙遥控器 2 Pro": "Xiaomi Bluetooth Remote 2 Pro",
+  "小米蓝牙遥控器 2": "Xiaomi Bluetooth Remote 2",
+  "实体语音键，按住说话、松开结束":
+    "Physical voice button. Hold to talk, release to finish.",
+  "更多控制方式": "More control methods",
+  "手机 App": "Phone App",
+  "手机 App 支持 iOS 和 Android，均支持语音输入":
+    "The phone app supports iOS and Android, and both support voice input.",
+  "微信扫码连接，支持点按说话和按住说话":
+    "Connect by scanning with WeChat. Supports tap-to-talk and hold-to-talk.",
+  "连接手机": "Connect your phone",
+  "打开手机 App 连接这台 Windows 电脑。iOS App 和 Android App 均可完成后续语音测试":
+    "Open the phone app to connect to this Windows PC. Both the iOS and Android apps can complete the upcoming voice test.",
+  "用微信连接这台 Windows 电脑": "Connect this Windows PC with WeChat",
+  "用微信扫描右侧小程序码，打开无线麦 SayAll 后自动连接，无需输入验证码":
+    "Scan the mini program code on the right with WeChat. SayAll connects automatically without a verification code.",
+  "此连接是会员功能": "This connection requires Plus",
+  "开通会员后即可连接": "Upgrade to Plus to connect.",
+  "此连接需要 Plus 会员": "This connection requires Plus",
+  "开通会员后即可连接手机。": "Upgrade to Plus to connect a phone.",
+  "开通会员后即可用微信连接。": "Upgrade to Plus to connect with WeChat.",
+  "手机已连接": "Phone connected",
+  "保持无线麦 SayAll App 打开，并完成当前 Windows 电脑的连接":
+    "Keep the SayAll app open and complete the connection to this Windows PC.",
+  "无法连接": "Unable to connect",
+  "点下方「重试连接」重新发起连接":
+    "Select Retry Connection below to start connecting again.",
+  "等待手机": "Waiting for phone",
+  "小程序已连接": "Mini Program connected",
+  "连接后，在无线麦 SayAll 中按任意普通按键":
+    "After connecting, press any regular button in SayAll.",
+  "等待手机扫码连接": "Waiting for phone scan",
+  "二维码是临时的；连接成功前请保持此页面打开":
+    "The QR code is temporary. Keep this page open until the connection succeeds.",
+  "重新生成二维码后再试": "Regenerate the QR code and try again.",
+  "小程序暂时不可用": "Mini Program is temporarily unavailable",
+  "云端手机遥控当前不可用，请稍后重试":
+    "Cloud phone remote is currently unavailable. Try again later.",
+  "正在准备安全连接": "Preparing a secure connection",
+  "下一步生成二维码": "QR code will be generated next",
+  "已收到控制按键": "Control button received",
+  "连接后，在手机 App 中按任意普通按键":
+    "After connecting, press any regular button in the phone app.",
+  "我已安装手机 App": "I have installed the phone app",
+  "已确认，连接成功后会验证按键":
+    "Confirmed. Buttons will be verified once connected.",
+  "还没安装？先用右侧二维码安装手机 App；装好后勾选，才能继续":
+    "Not installed yet? Use the QR code on the right to install the phone app, then check this box to continue.",
+  "重试连接": "Retry Connection",
+  "用无线麦 SayAll App 扫码连接": "Scan to connect with the SayAll app",
+  "手机 App 连接二维码短时有效，自动更新":
+    "The app connection QR code is short-lived and refreshes automatically.",
+  "此二维码仅用于连接这台 Windows 电脑；iOS 和 Android 均可扫描":
+    "This QR code is only for connecting to this Windows PC. Both iOS and Android can scan it.",
+  "打开 SayAll iOS 和 Android 下载页": "Open SayAll iOS and Android download page",
+  "iOS 和 Android 下载二维码": "iOS and Android download QR code",
+  "无法连接，请点左侧「重试连接」":
+    "Unable to connect. Select Retry Connection on the left.",
+  "用微信扫描小程序码": "Scan the mini program code with WeChat",
+  "请点左侧「重新生成二维码」后再试":
+    "Select Regenerate QR Code on the left and try again.",
+  "当前版本没有可用的会员页面，请更新无线麦 SayAll 后重试。":
+    "The Membership page is unavailable in this build. Update SayAll and try again.",
+  "手机 App 已连接": "Phone app connected",
+  "微信小程序已连接": "WeChat Mini Program connected",
+  "会员页面": "Membership page",
+  "选择现在就能使用的控制方式":
+    "Choose a control method you can use right now",
+  "控制方式检查": "Control method check",
+  "已选择控制设备": "Control device selected",
+  "已确认安装手机 App": "Phone app installation confirmed",
+  "请先勾选「我已安装手机 App」并完成连接。":
+    "Check “I have installed the phone app” and finish connecting first.",
+  "等待手机连接；保持无线麦 SayAll App 打开。":
+    "Waiting for the phone to connect. Keep the SayAll app open.",
+  "连接已就绪，在手机 App 中按任意普通按键。":
+    "Connected. Press any regular button in the phone app.",
+  "等待微信扫码连接；连接成功前请保持此页面打开。":
+    "Waiting for WeChat scan. Keep this page open until connected.",
+  "连接已就绪，在无线麦 SayAll 中按任意普通按键。":
+    "Connected. Press any regular button in SayAll.",
+  "先选择一个控制设备，再继续。": "Choose a control device to continue.",
+  "当前版本不支持所选控制方式，请返回上一步选择实体遥控器。":
+    "This version does not support the selected control method. Go back and choose a physical remote.",
+  "当前版本不支持连接手机，请返回上一步选择实体遥控器。":
+    "This version does not support connecting a phone. Go back and choose a physical remote.",
+  "当前版本不支持微信小程序连接，请返回上一步选择实体遥控器。":
+    "This version does not support WeChat Mini Program connection. Go back and choose a physical remote.",
+  "没有找到已配对的小米蓝牙遥控器 2；请确认型号，或返回上一步切换控制设备。":
+    "No paired Xiaomi Bluetooth Voice Remote 2 was found. Confirm the model or go back to change the control device.",
+  "没有找到已配对的小米蓝牙遥控器 2 Pro；请确认型号，或返回上一步切换控制设备。":
+    "No paired Xiaomi Bluetooth Voice Remote 2 Pro was found. Confirm the model or go back to change the control device.",
+  "按住语音键，试一句话": "Hold the voice button and try a sentence",
+  "点一下下面的输入框，按一下语音键开始说话，说完再按一下。文字应该会出现在输入框里。":
+    "Click the input box below, tap the voice button to start speaking, then tap again when done. The text should appear in the input box.",
+  "点一下下面的输入框，按住语音键说一句话，然后松开。文字应该会出现在输入框里。":
+    "Click the input box below, hold the voice button and say a sentence, then release. The text should appear in the input box.",
+  "等待你按一下语音键。": "Waiting for you to tap the voice button.",
+  "等待你按住语音键。": "Waiting for you to hold the voice button.",
+  "先点一下输入框，再按一下语音键。": "Click the input box first, then tap the voice button.",
+  "先点一下输入框，再按住语音键。": "Click the input box first, then hold the voice button.",
+  "按 3 个不同的普通按键": "Press 3 different regular buttons",
+  "请按 3 个不同的普通按键（比如方向、确定、返回或音量）。这一步只看按键能不能用，不会执行你以前配置的动作。":
+    "Press 3 different regular buttons (for example a direction, OK, Back, or volume). This step only checks whether buttons work; your existing actions will not run.",
+  "还没有收到按键；按一下任意普通按键开始。":
+    "No button received yet. Press any regular button to begin.",
 } as Record<string, string>;

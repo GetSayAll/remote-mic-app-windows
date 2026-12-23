@@ -3,9 +3,15 @@ import { buildSidePanel, type SidePanelContext } from "./panel";
 
 function context(patch: Partial<SidePanelContext> = {}): SidePanelContext {
   return {
+    controlSource: "xiaomi_rc003",
     connectionPhase: "idle",
     bleVoiceReady: false,
     remoteButtonObserved: false,
+    phoneAvailable: true,
+    phoneMembership: "plus_required",
+    phoneIosState: "idle",
+    phoneWebState: "idle",
+    phoneInstallConfirmed: false,
     recommendedEndpointCount: 0,
     selectedRecommended: false,
     wasapiReady: false,
@@ -203,5 +209,111 @@ describe("onboarding side panel", () => {
     const three = buildSidePanel("controls", context({ distinctButtons: 3 }));
     expect(three.rows?.[0]?.state).toBe("ok");
     expect(three.rows?.[1]?.state).toBe("pending");
+  });
+
+  it("control source panel reflects the selected method and keeps the single-method visual", () => {
+    const physical = buildSidePanel("control_source", context({ controlSource: "xiaomi_rc003" }));
+    expect(physical.visual).toBe("remote");
+    expect(physical.cardTitle).toBe("控制方式检查");
+    expect(physical.rows).toEqual([{ label: "已选择控制设备", state: "ok" }]);
+
+    const phone = buildSidePanel("control_source", context({ controlSource: "phone_app" }));
+    expect(phone.visual).toBe("source-phone");
+    expect(phone.caption).toBe("选择现在就能使用的控制方式");
+    expect(phone.rows).toEqual([{ label: "已选择控制设备", state: "ok" }]);
+
+    const web = buildSidePanel("control_source", context({ controlSource: "web_remote" }));
+    expect(web.visual).toBe("source-web");
+    expect(web.caption).toBe("选择现在就能使用的控制方式");
+
+    const unselected = buildSidePanel("control_source", context({ controlSource: null }));
+    expect(unselected.rows).toEqual([{ label: "已选择控制设备", state: "pending" }]);
+  });
+
+  it("phone app connection rows follow install confirmation, connection and button observation", () => {
+    const gated = buildSidePanel(
+      "remote",
+      context({ controlSource: "phone_app", phoneMembership: "plus_required" }),
+    );
+    expect(gated.visual).toBe("phone");
+    expect(gated.cardTitle).toBe("连接检查");
+    expect(gated.rows?.map((row) => row.label)).toEqual([
+      "已确认安装手机 App",
+      "手机已连接",
+      "控制按键已收到",
+    ]);
+    expect(gated.rows?.map((row) => row.state)).toEqual(["pending", "pending", "pending"]);
+
+    const waiting = buildSidePanel(
+      "remote",
+      context({
+        controlSource: "phone_app",
+        phoneMembership: "active",
+        phoneInstallConfirmed: true,
+        phoneIosState: "waiting",
+      }),
+    );
+    expect(waiting.rows?.map((row) => row.state)).toEqual(["ok", "busy", "pending"]);
+
+    const connected = buildSidePanel(
+      "remote",
+      context({
+        controlSource: "phone_app",
+        phoneMembership: "active",
+        phoneInstallConfirmed: true,
+        phoneIosState: "connected",
+        remoteButtonObserved: true,
+      }),
+    );
+    expect(connected.rows?.map((row) => row.state)).toEqual(["ok", "ok", "ok"]);
+
+    const failed = buildSidePanel(
+      "remote",
+      context({
+        controlSource: "phone_app",
+        phoneMembership: "active",
+        phoneInstallConfirmed: true,
+        phoneIosState: "failed",
+      }),
+    );
+    expect(failed.rows?.[1]?.state).toBe("warn");
+  });
+
+  it("WeChat connection rows follow the mini program session and button observation", () => {
+    const waiting = buildSidePanel(
+      "remote",
+      context({
+        controlSource: "web_remote",
+        phoneMembership: "active",
+        phoneWebState: "waiting_for_scan",
+      }),
+    );
+    expect(waiting.visual).toBe("web");
+    expect(waiting.rows?.map((row) => row.label)).toEqual([
+      "小程序已连接",
+      "控制按键已收到",
+    ]);
+    expect(waiting.rows?.map((row) => row.state)).toEqual(["busy", "pending"]);
+
+    const connected = buildSidePanel(
+      "remote",
+      context({
+        controlSource: "web_remote",
+        phoneMembership: "active",
+        phoneWebState: "connected",
+        remoteButtonObserved: true,
+      }),
+    );
+    expect(connected.rows?.map((row) => row.state)).toEqual(["ok", "ok"]);
+
+    const expired = buildSidePanel(
+      "remote",
+      context({
+        controlSource: "web_remote",
+        phoneMembership: "active",
+        phoneWebState: "expired",
+      }),
+    );
+    expect(expired.rows?.[0]?.state).toBe("warn");
   });
 });

@@ -7,6 +7,8 @@ import { ONBOARDING_CONTROL_BUTTONS, isOnboardingControlButton } from "../contro
 const props = defineProps<{
   observed: Array<{ button: RemoteButton; count: number }>;
   voiceKeyMistake: boolean;
+  /** 控制来源为手机 App / 微信小程序：普通按键不在实体遥控器上。 */
+  mobile?: boolean;
 }>();
 
 /** 固定展示顺序（见 `control-buttons.ts`）：静音键不参与本步骤。 */
@@ -26,9 +28,13 @@ const distinctCount = computed(() => Math.min(3, observedCount.value));
 
 <template>
   <section class="onboarding-step">
-    <h1>{{ t("按一下遥控器的普通按键") }}</h1>
+    <h1>{{ props.mobile ? t("按 3 个不同的普通按键") : t("按一下遥控器的普通按键") }}</h1>
     <p class="onboarding-lede">
-      {{ t("请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页、OK 或方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。") }}
+      {{
+        props.mobile
+          ? t("请按 3 个不同的普通按键（比如方向、确定、返回或音量）。这一步只看按键能不能用，不会执行你以前配置的动作。")
+          : t("请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页、OK 或方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。")
+      }}
     </p>
 
     <div class="onboarding-btnchips">
@@ -48,7 +54,11 @@ const distinctCount = computed(() => Math.min(3, observedCount.value));
         t("再按 {count} 个不同的普通按键。", { count: 3 - observedCount })
       }}</span>
       <span v-else-if="observedCount >= 3">{{ t("三个按键都收到了，这一项可以继续了。") }}</span>
-      <span v-else>{{ t("还没有收到按键；按一下遥控器上的任意普通按键开始。") }}</span>
+      <span v-else>{{
+        props.mobile
+          ? t("还没有收到按键；按一下任意普通按键开始。")
+          : t("还没有收到按键；按一下遥控器上的任意普通按键开始。")
+      }}</span>
     </div>
 
     <div v-if="voiceKeyMistake" class="onboarding-card warn">

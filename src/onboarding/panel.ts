@@ -5,10 +5,19 @@
  * attempt 终态），输出可直接渲染的行；不改任何判据——`flow.evaluateGate` 仍是
  * 「继续」的唯一裁决者，这里只是把同一批事实画出来。
  */
-import type { VoiceInputTool } from "../lib/bridge";
+import type {
+  ConnectionPhase,
+  NearbyRemoteState,
+  PhoneRemoteMembershipState,
+  VoiceInputTool,
+  WebRemoteState,
+} from "../lib/bridge";
 import { t } from "../lib/i18n";
-import { CONNECTED_PHASES, type OnboardingStep } from "./flow";
-import type { ConnectionPhase } from "../lib/bridge";
+import {
+  CONNECTED_PHASES,
+  type OnboardingControlSource,
+  type OnboardingStep,
+} from "./flow";
 import type { VoiceAttemptState } from "./voice-attempt";
 
 /** 状态四态：待满足 / 进行中 / 已通过 / 需处理（与状态行组件一致）。 */
@@ -21,8 +30,17 @@ export interface SideCheckRow {
   value?: string;
 }
 
+export type SideVisual =
+  | "remote"
+  | "app"
+  | "done"
+  | "source-phone"
+  | "source-web"
+  | "phone"
+  | "web";
+
 export interface SidePanel {
-  visual: "remote" | "app" | "done";
+  visual: SideVisual;
   caption?: string;
   cardTitle?: string;
   rows?: SideCheckRow[];
@@ -30,9 +48,15 @@ export interface SidePanel {
 
 /** 右栏推导的全部输入（页面统一收集后调用；全部为只读事实）。 */
 export interface SidePanelContext {
+  controlSource: OnboardingControlSource | null;
   connectionPhase: ConnectionPhase;
   bleVoiceReady: boolean;
   remoteButtonObserved: boolean;
+  phoneAvailable: boolean;
+  phoneMembership: PhoneRemoteMembershipState;
+  phoneIosState: NearbyRemoteState;
+  phoneWebState: WebRemoteState;
+  phoneInstallConfirmed: boolean;
   recommendedEndpointCount: number;
   selectedRecommended: boolean;
   wasapiReady: boolean;
@@ -59,7 +83,87 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
     case "welcome":
       return { visual: "app", caption: t("无线说话，也能随手控制") };
 
+    case "control_source": {
+      const mobile =
+        ctx.controlSource === "phone_app" || ctx.controlSource === "web_remote";
+      return {
+        visual:
+          ctx.controlSource === "phone_app"
+            ? "source-phone"
+            : ctx.controlSource === "web_remote"
+              ? "source-web"
+              : "remote",
+        ...(mobile ? { caption: t("选择现在就能使用的控制方式") } : {}),
+        cardTitle: t("控制方式检查"),
+        rows: [
+          {
+            label: t("已选择控制设备"),
+            state: ctx.controlSource ? "ok" : "pending",
+          },
+        ],
+      };
+    }
+
     case "remote": {
+      if (ctx.controlSource === "phone_app") {
+        const ios = ctx.phoneIosState;
+        const waiting = ios === "waiting" || ios === "waiting_for_approval";
+        return {
+          visual: "phone",
+          cardTitle: t("连接检查"),
+          rows: [
+            {
+              label: t("已确认安装手机 App"),
+              state: ctx.phoneInstallConfirmed ? "ok" : "pending",
+            },
+            {
+              label: t("手机已连接"),
+              state:
+                ios === "connected"
+                  ? "ok"
+                  : waiting
+                    ? "busy"
+                    : ios === "failed"
+                      ? "warn"
+                      : "pending",
+            },
+            {
+              label: t("控制按键已收到"),
+              state: ctx.remoteButtonObserved ? "ok" : "pending",
+            },
+          ],
+        };
+      }
+      if (ctx.controlSource === "web_remote") {
+        const web = ctx.phoneWebState;
+        const waiting = web === "waiting_for_scan" || web === "waiting_for_approval";
+        const failed =
+          web === "failed" ||
+          web === "expired" ||
+          web === "rejected" ||
+          web === "unavailable";
+        return {
+          visual: "web",
+          cardTitle: t("连接检查"),
+          rows: [
+            {
+              label: t("小程序已连接"),
+              state:
+                web === "connected"
+                  ? "ok"
+                  : waiting
+                    ? "busy"
+                    : failed
+                      ? "warn"
+                      : "pending",
+            },
+            {
+              label: t("控制按键已收到"),
+              state: ctx.remoteButtonObserved ? "ok" : "pending",
+            },
+          ],
+        };
+      }
       const connected =
         CONNECTED_PHASES.includes(ctx.connectionPhase) && ctx.bleVoiceReady;
       const connecting =
@@ -156,7 +260,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
             ? "ok"
             : "pending";
       const samplesState: StatusRowState =
-        evidence && evidence.decodedSamples > 0
+        evidence && (evidence.decodedSamples > 0 || evidence.submittedSamples > 0)
           ? "ok"
           : terminal === "voice.no_samples"
             ? "warn"

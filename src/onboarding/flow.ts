@@ -10,10 +10,18 @@
  * - 每一步「能否继续」都由实时能力状态决定（页面访问与点击不是通过条件）；
  * - 阻断一律返回稳定失败码（小写 token），供页面显示与结构化日志使用。
  */
-import type { ConnectionPhase, RawInputPhase, VoiceInputTool } from "../lib/bridge";
+import type {
+  ConnectionPhase,
+  NearbyRemoteState,
+  PhoneRemoteMembershipState,
+  RawInputPhase,
+  VoiceInputTool,
+  WebRemoteState,
+} from "../lib/bridge";
 
 export type OnboardingStep =
   | "welcome"
+  | "control_source"
   | "remote"
   | "audio"
   | "voice_tool"
@@ -23,9 +31,36 @@ export type OnboardingStep =
 
 export type OnboardingPhase = "prepare" | "setup" | "try_it";
 
+/** 控制来源：实体遥控器（两款小米型号）或移动端（手机 App / 微信小程序）。 */
+export type OnboardingControlSource =
+  | "xiaomi_rc003"
+  | "xiaomi_rc001"
+  | "phone_app"
+  | "web_remote";
+
+export const ONBOARDING_CONTROL_SOURCES: readonly OnboardingControlSource[] = [
+  "xiaomi_rc003",
+  "xiaomi_rc001",
+  "phone_app",
+  "web_remote",
+];
+
+/** 默认/旧进度兼容来源：推荐的实体遥控器 2 Pro。 */
+export const DEFAULT_CONTROL_SOURCE: OnboardingControlSource = "xiaomi_rc003";
+
+export function isOnboardingControlSource(
+  value: unknown,
+): value is OnboardingControlSource {
+  return (
+    typeof value === "string" &&
+    (ONBOARDING_CONTROL_SOURCES as readonly string[]).includes(value)
+  );
+}
+
 /** 顺序即导航顺序；不提供「跳过」，完成前没有进入主界面的旁路。 */
 export const ONBOARDING_STEPS: readonly OnboardingStep[] = [
   "welcome",
+  "control_source",
   "remote",
   "audio",
   "voice_tool",
@@ -36,6 +71,7 @@ export const ONBOARDING_STEPS: readonly OnboardingStep[] = [
 
 const PHASES: Record<OnboardingStep, OnboardingPhase> = {
   welcome: "prepare",
+  control_source: "prepare",
   remote: "setup",
   audio: "setup",
   voice_tool: "setup",
@@ -46,10 +82,21 @@ const PHASES: Record<OnboardingStep, OnboardingPhase> = {
 
 /** 稳定失败码（小写 token，日志安全；设计稿 §7）。 */
 export type OnboardingBlockCode =
+  | "source.unselected"
+  | "source.unavailable"
   | "remote.not_connected"
   | "remote.listener_not_ready"
   | "remote.hid_interface_missing"
   | "remote.button_not_ready"
+  | "phone.unavailable"
+  | "phone.install_not_confirmed"
+  | "phone.membership_required"
+  | "phone.not_connected"
+  | "phone.button_not_ready"
+  | "web.unavailable"
+  | "web.membership_required"
+  | "web.not_connected"
+  | "web.button_not_ready"
   | "audio.install_required"
   | "audio.not_selected"
   | "audio.not_ready"
@@ -114,7 +161,18 @@ export function stepProgressPercent(step: OnboardingStep): number {
 }
 
 /** 门禁上下文：由页面从运行快照/设备探测组装，本模块不发起任何调用。 */
+export interface OnboardingPhoneContext {
+  available: boolean;
+  membership: PhoneRemoteMembershipState;
+  iosState: NearbyRemoteState;
+  webState: WebRemoteState;
+  installConfirmed: boolean;
+  buttonObserved: boolean;
+}
+
 export interface OnboardingContext {
+  /** 所选控制来源；null 表示尚未选择（旧进度/默认在页面层归一化为实体遥控器）。 */
+  controlSource: OnboardingControlSource | null;
   remote: {
     connectionPhase: ConnectionPhase;
     bleVoiceReady: boolean;
@@ -122,6 +180,7 @@ export interface OnboardingContext {
     /** 本向导会话里已观察到至少一个普通按键（生产链路）。 */
     remoteButtonObserved: boolean;
   };
+  phone: OnboardingPhoneContext;
   audio: {
     /** 系统里存在带「推荐」标记的 CABLE 播放端。 */
     recommendedEndpointAvailable: boolean;
@@ -168,8 +227,10 @@ export function evaluateGate(step: OnboardingStep, context: OnboardingContext): 
   switch (step) {
     case "welcome":
       return pass();
+    case "control_source":
+      return evaluateControlSource(context);
     case "remote":
-      return evaluateRemote(context.remote);
+      return evaluateRemoteSource(context);
     case "audio":
       return evaluateAudio(context.audio);
     case "voice_tool":
@@ -183,6 +244,91 @@ export function evaluateGate(step: OnboardingStep, context: OnboardingContext): 
   }
   // 未知步骤不应出现（normalizeStep 已兜底）；防御性阻断，并给出可诊断的失败码。
   return block("complete.runtime_regressed");
+}
+
+function isMobileSource(source: OnboardingControlSource | null): boolean {
+  return source === "phone_app" || source === "web_remote";
+}
+
+function evaluateControlSource(context: OnboardingContext): StepGate {
+  const source = context.controlSource;
+  if (!isOnboardingControlSource(source)) {
+    return block("source.unselected");
+  }
+  if (isMobileSource(source) && !context.phone.available) {
+    return block("source.unavailable");
+  }
+  return pass();
+}
+
+/** 「连接」步骤按所选控制来源分支：实体遥控器 / 手机 App / 微信小程序。 */
+function evaluateRemoteSource(context: OnboardingContext): StepGate {
+  switch (context.controlSource) {
+    case "phone_app":
+      return evaluatePhoneRemote(context.phone);
+    case "web_remote":
+      return evaluateWebRemote(context.phone);
+    default:
+      return evaluateRemote(context.remote);
+  }
+}
+
+function evaluatePhoneRemote(phone: OnboardingPhoneContext): StepGate {
+  if (!phone.available) {
+    return block("phone.unavailable");
+  }
+  if (!phone.installConfirmed) {
+    return block("phone.install_not_confirmed");
+  }
+  if (phone.membership !== "active") {
+    return block("phone.membership_required");
+  }
+  if (phone.iosState !== "connected") {
+    return block("phone.not_connected");
+  }
+  if (!phone.buttonObserved) {
+    return block("phone.button_not_ready");
+  }
+  return pass();
+}
+
+function evaluateWebRemote(phone: OnboardingPhoneContext): StepGate {
+  if (!phone.available) {
+    return block("web.unavailable");
+  }
+  if (phone.membership !== "active") {
+    return block("web.membership_required");
+  }
+  if (phone.webState !== "connected") {
+    return block("web.not_connected");
+  }
+  if (!phone.buttonObserved) {
+    return block("web.button_not_ready");
+  }
+  return pass();
+}
+
+/**
+ * 「连接是否仍就绪」——完成页重查与门禁共用；不要求重新按过按键。
+ * 实体遥控器看 BLE 连接，移动端看会员有效且对应通道处于已连接。
+ */
+export function evaluateRemoteConnectionReady(context: OnboardingContext): StepGate {
+  switch (context.controlSource) {
+    case "phone_app":
+      if (!context.phone.available) return block("phone.unavailable");
+      if (context.phone.membership !== "active") return block("phone.membership_required");
+      return context.phone.iosState === "connected"
+        ? pass()
+        : block("phone.not_connected");
+    case "web_remote":
+      if (!context.phone.available) return block("web.unavailable");
+      if (context.phone.membership !== "active") return block("web.membership_required");
+      return context.phone.webState === "connected"
+        ? pass()
+        : block("web.not_connected");
+    default:
+      return evaluateRemoteReady(context.remote);
+  }
 }
 
 function evaluateRemote(remote: OnboardingContext["remote"]): StepGate {
@@ -266,7 +412,7 @@ function evaluateComplete(context: OnboardingContext): StepGate {
   // 完成页只重查"关键运行条件是否仍然成立"（连接/音频/工具前置），
   // 不重验本会话的按键观察等过程证据——那些是各步当时的门禁，不是完成条件。
   const gates = [
-    evaluateRemoteReady(context.remote),
+    evaluateRemoteConnectionReady(context),
     evaluateAudio(context.audio),
     evaluateVoiceTool(context.voiceTool),
     context.voiceTest.verified ? pass() : block("voice_test.not_verified"),

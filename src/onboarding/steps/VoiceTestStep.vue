@@ -20,6 +20,8 @@ const props = defineProps<{
   tapMode: boolean;
   /** 其他工具：核对卡追加输入法提示（切换输入法 / 全局快捷键 / 全局唤起语音）。 */
   inputMethodHint: boolean;
+  /** 控制来源为手机 App / 微信小程序：语音键不在实体遥控器上，文案不写「遥控器」。 */
+  mobile?: boolean;
 }>();
 
 const checklist = computed(() => {
@@ -52,6 +54,11 @@ const statusText = computed(() => {
     case "terminal":
       return "";
     default:
+      if (props.mobile) {
+        return props.tapMode
+          ? t("等待你按一下语音键。")
+          : t("等待你按住语音键。");
+      }
       return props.tapMode
         ? t("等待你按一下遥控器语音键。")
         : t("等待你按住遥控器语音键。");
@@ -96,12 +103,24 @@ defineExpose({ focusBox, clearBox, readValue });
 
 <template>
   <section class="onboarding-step">
-    <h1>{{ tapMode ? t("按一下语音键开始，再按一下结束") : t("按住遥控器语音键，试一句话") }}</h1>
+    <h1>
+      {{
+        tapMode
+          ? t("按一下语音键开始，再按一下结束")
+          : props.mobile
+            ? t("按住语音键，试一句话")
+            : t("按住遥控器语音键，试一句话")
+      }}
+    </h1>
     <p class="onboarding-lede">
       {{
         tapMode
-          ? t("点一下下面的输入框，按一下遥控器语音键开始说话，说完再按一下。文字应该会出现在输入框里。")
-          : t("点一下下面的输入框，按住遥控器上的语音键说一句话，然后松开。文字应该会出现在输入框里。")
+          ? props.mobile
+            ? t("点一下下面的输入框，按一下语音键开始说话，说完再按一下。文字应该会出现在输入框里。")
+            : t("点一下下面的输入框，按一下遥控器语音键开始说话，说完再按一下。文字应该会出现在输入框里。")
+          : props.mobile
+            ? t("点一下下面的输入框，按住语音键说一句话，然后松开。文字应该会出现在输入框里。")
+            : t("点一下下面的输入框，按住遥控器上的语音键说一句话，然后松开。文字应该会出现在输入框里。")
       }}
     </p>
 
@@ -138,7 +157,15 @@ defineExpose({ focusBox, clearBox, readValue });
       <span class="onboarding-wave-mark" aria-hidden="true">▍▍▍</span>{{ statusText }}
     </p>
     <p v-if="!focused" class="onboarding-muted">
-      {{ tapMode ? t("先点一下输入框，再按一下遥控器语音键。") : t("先点一下输入框，再按住遥控器语音键。") }}
+      {{
+        tapMode
+          ? props.mobile
+            ? t("先点一下输入框，再按一下语音键。")
+            : t("先点一下输入框，再按一下遥控器语音键。")
+          : props.mobile
+            ? t("先点一下输入框，再按住语音键。")
+            : t("先点一下输入框，再按住遥控器语音键。")
+      }}
     </p>
 
     <div v-if="result === 'passed'" class="onboarding-card success">
