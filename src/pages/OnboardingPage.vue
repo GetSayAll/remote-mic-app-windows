@@ -6,7 +6,6 @@ import {
   connectRemote,
   endKeyObservation,
   getAudioSnapshot,
-  getAutoSwitchInputMethod,
   getOnboardingState,
   getOtherVoiceHotkey,
   getRuntimeSnapshot,
@@ -19,7 +18,6 @@ import {
   launchTypeless,
   launchVokie,
   listAudioEndpoints,
-  listVoiceInputMethods,
   openLogDirectory,
   openTypelessHomepage,
   openVbCableDownloadPage,
@@ -30,7 +28,6 @@ import {
   saveOnboardingStep,
   scanPairedRemotes,
   selectAudioEndpoint,
-  setAutoSwitchInputMethod,
   setMappingSuspension,
   setOtherVoiceHotkey,
   skipOnboarding,
@@ -47,13 +44,11 @@ import {
   type RuntimeSnapshot,
   type SetupRequirements,
   type TypelessInstallation,
-  type VoiceInputMethodOption,
   type VoiceInputTool,
   type VoiceSessionState,
   type VokieInstallation,
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
-import { IME_METHOD_SYNC_INTERVAL_MS, sameImeMethodList } from "../lib/ime-method-sync";
 import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
 import { buildRepairRestartNotice, buildSetupNotice } from "../lib/setup-readiness";
 import { runSetupRepair } from "../lib/setup-repair";
@@ -478,161 +473,6 @@ const hotkeyLabel = computed(() =>
   currentHotkey.value ? voiceHoldHotkeyLabel(currentHotkey.value) : t("不按键"),
 );
 
-// ---- 自动切换输入法（第 1 页「语音输入工具」选中时展开；2026-12-24 改版） ----
-// 与「语音输入」设置页同一套 IPC 与配置；保存失败只回退并提示，不参与门禁判定
-// （不因为输入法选择问题阻挡继续）。
-const imeMethods = ref<VoiceInputMethodOption[]>([]);
-const imeActiveId = ref<string | null>(null);
-const imeEnabled = ref(true);
-const imeTargetId = ref<string | null>(null);
-const imeRestore = ref(true);
-const imeBusy = ref(false);
-const imeMessage = ref("");
-/** 至少成功读取过一次真实配置；未就绪时界面禁用控件，避免把默认值写回覆盖用户配置。 */
-const imeReady = ref(false);
-let imeRefreshGeneration = 0;
-/** 输入法列表静默同步（与「语音输入」页共用节奏）：中途装完新输入法回到本页即可看到。 */
-let imeMethodsRefreshing = false;
-let imeMethodsRequestId = 0;
-let imeSyncTimer: number | null = null;
-
-/**
- * 只重读输入法列表与当前输入法（不含配置）；供轮询 / 切回窗口 / 展开列表使用。
- * 失败静默（下一轮重试），不提示也不影响门禁。
- */
-async function refreshImeMethodsSilently(): Promise<void> {
-  if (imeMethodsRefreshing || imeBusy.value || !imeReady.value) return;
-  imeMethodsRefreshing = true;
-  const requestId = ++imeMethodsRequestId;
-  try {
-    const list = await listVoiceInputMethods({ quiet: true });
-    if (requestId !== imeMethodsRequestId || onboardingUnmounted) return;
-    if (!sameImeMethodList(imeMethods.value, list.methods)) {
-      imeMethods.value = list.methods;
-    }
-    if (imeActiveId.value !== list.activeId) {
-      imeActiveId.value = list.activeId;
-    }
-  } catch {
-    // 静默同步失败：下一轮（或下次聚焦/展开）重试。
-  } finally {
-    if (requestId === imeMethodsRequestId) {
-      imeMethodsRefreshing = false;
-    }
-  }
-}
-
-async function refreshImeSettings(options: { silent?: boolean } = {}): Promise<void> {
-  // 静默刷新（窗口聚焦 / 展开列表）不能打断正在保存的请求，否则旧值会盖掉刚保存的结果；
-  // 列表同步在途时也跳过（它马上会带回最新列表）。
-  if (options.silent && (imeBusy.value || imeMethodsRefreshing)) return;
-  const generation = ++imeRefreshGeneration;
-  if (!options.silent) imeMessage.value = "";
-  try {
-    const [list, config] = await Promise.all([
-      listVoiceInputMethods({ quiet: options.silent === true }),
-      getAutoSwitchInputMethod(),
-    ]);
-    if (generation !== imeRefreshGeneration || onboardingUnmounted) return;
-    imeMethods.value = list.methods;
-    imeActiveId.value = list.activeId;
-    imeEnabled.value = config.enabled;
-    imeTargetId.value = config.targetId;
-    imeRestore.value = config.restore;
-    imeReady.value = true;
-    imeMessage.value = "";
-  } catch (error) {
-    if (options.silent) return;
-    logRawError("ime_settings", error);
-    imeMessage.value = t("操作没有完成，请稍后重试。");
-  }
-}
-
-interface ImeConfigSnapshot {
-  enabled: boolean;
-  targetId: string | null;
-  restore: boolean;
-}
-
-function imeSnapshot(): ImeConfigSnapshot {
-  return { enabled: imeEnabled.value, targetId: imeTargetId.value, restore: imeRestore.value };
-}
-
-async function persistImeSettings(previous: ImeConfigSnapshot): Promise<void> {
-  imeBusy.value = true;
-  imeMessage.value = "";
-  const started = performance.now();
-  reportStepAction("voice_tool", "ime_auto_switch_save", "unknown");
-  try {
-    const saved = await setAutoSwitchInputMethod({
-      enabled: imeEnabled.value,
-      targetId: imeTargetId.value,
-      restore: imeRestore.value,
-    });
-    if (onboardingUnmounted) return;
-    imeEnabled.value = saved.enabled;
-    imeTargetId.value = saved.targetId;
-    imeRestore.value = saved.restore;
-    reportStepAction("voice_tool", "ime_auto_switch_save", "passed", {
-      detail: `enabled_${saved.enabled ? 1 : 0}_restore_${saved.restore ? 1 : 0}_target_${saved.targetId ? "set" : "none"}`,
-      elapsedMs: actionElapsed(started),
-    });
-  } catch (error) {
-    if (onboardingUnmounted) return;
-    imeEnabled.value = previous.enabled;
-    imeTargetId.value = previous.targetId;
-    imeRestore.value = previous.restore;
-    logRawError("auto_switch_input_method", error);
-    imeMessage.value = t("操作没有完成，请稍后重试。");
-    reportStepAction("voice_tool", "ime_auto_switch_save", "failed", {
-      elapsedMs: actionElapsed(started),
-    });
-  } finally {
-    imeBusy.value = false;
-  }
-}
-
-async function setImeEnabled(enabled: boolean): Promise<void> {
-  if (imeBusy.value || !imeReady.value) return;
-  const previous = imeSnapshot();
-  imeEnabled.value = enabled;
-  await persistImeSettings(previous);
-}
-
-async function selectImeTarget(id: string): Promise<void> {
-  if (imeBusy.value || !imeReady.value) return;
-  const previous = imeSnapshot();
-  imeTargetId.value = id;
-  await persistImeSettings(previous);
-}
-
-async function setImeRestore(restore: boolean): Promise<void> {
-  if (imeBusy.value || !imeReady.value) return;
-  const previous = imeSnapshot();
-  imeRestore.value = restore;
-  await persistImeSettings(previous);
-}
-
-/** 展开目标输入法列表 / 错误行「重新检测」：刷新列表（配置未就绪时重试整份配置）。 */
-function handleImeListRefresh(): void {
-  if (imeReady.value) {
-    void refreshImeMethodsSilently();
-  } else {
-    void refreshImeSettings();
-  }
-}
-
-/** 窗口恢复可见（装完输入法切回来）：立即同步列表与当前输入法。 */
-function handleImeVisibility(): void {
-  if (document.hidden) return;
-  if (step.value !== "voice_tool" || stagedTool.value !== "other") return;
-  if (imeReady.value) {
-    void refreshImeMethodsSilently();
-  } else {
-    void refreshImeSettings();
-  }
-}
-
 // ---- 普通按键体验 / 完成步骤 ----
 const observedButtons = ref<Map<RemoteButton, number>>(new Map());
 const observedList = computed(() =>
@@ -843,7 +683,6 @@ watch(
     }
     if (current === "voice_tool") {
       void prepareVoiceToolStep();
-      void refreshImeSettings();
     }
     if (current === "voice_test") {
       // 重启后直接落在⑥步时补读工具配置（2026-10-13 现场：不补读会显示"你选的输入工具"，
@@ -905,12 +744,6 @@ onMounted(async () => {
   window.visualViewport?.addEventListener("resize", scheduleLayoutReport);
   window.addEventListener("focus", handleVoiceToolWindowFocus);
   window.addEventListener("focus", handleSetupWindowFocus);
-  document.addEventListener("visibilitychange", handleImeVisibility);
-  imeSyncTimer = window.setInterval(() => {
-    if (document.hidden) return;
-    if (step.value !== "voice_tool" || stagedTool.value !== "other") return;
-    void refreshImeMethodsSilently();
-  }, IME_METHOD_SYNC_INTERVAL_MS);
   // 首次安装/升级后：联合判断“按键待重启 + VB-CABLE 已装/未装”，
   // 避免在欢迎页就把用户推去为按键重启、到语音设备步骤再重启第二次。
   void refreshSetupRequirements();
@@ -928,14 +761,7 @@ onUnmounted(() => {
   window.visualViewport?.removeEventListener("resize", scheduleLayoutReport);
   window.removeEventListener("focus", handleVoiceToolWindowFocus);
   window.removeEventListener("focus", handleSetupWindowFocus);
-  document.removeEventListener("visibilitychange", handleImeVisibility);
-  if (imeSyncTimer !== null) {
-    window.clearInterval(imeSyncTimer);
-    imeSyncTimer = null;
-  }
   voiceToolFocusCheckGeneration += 1;
-  imeRefreshGeneration += 1;
-  imeMethodsRequestId += 1;
   if (layoutReportTimer !== null) {
     window.clearTimeout(layoutReportTimer);
     layoutReportTimer = null;
@@ -1568,14 +1394,6 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
     stopVoiceToolLaunchPoll("cancelled");
     resetVoiceToolQuitState();
   }
-  if (tool === "other") {
-    // 装完输入法切回本页 / 在窗口内切过输入法：选中即重读列表（不参与门禁）。
-    if (imeReady.value) {
-      void refreshImeMethodsSilently();
-    } else {
-      void refreshImeSettings();
-    }
-  }
   if (tool === "other" && otherKeys.value === null) {
     // 2026-12-24 改版：快捷键设置移到第 2 页 ③；这里先沿用当前生效的语音键
     // （新装默认左 Ctrl + 左 Win，或用户已有配置）暂存绑定，第 1 页选卡即可继续，
@@ -1900,10 +1718,6 @@ function startVoiceToolLaunchPoll(tool: VoiceToolApp): void {
  */
 function handleVoiceToolWindowFocus(): void {
   if (step.value !== "voice_tool") return;
-  if (stagedTool.value === "other") {
-    // 用户可能在别的窗口里换了输入法 / 改了自动切换设置，回到本页顺手同步。
-    void refreshImeSettings({ silent: true });
-  }
   const tool = stagedTool.value;
   if (tool !== "vokie" && tool !== "typeless") return;
   const wasRunning =
@@ -3140,14 +2954,6 @@ async function retryVoiceTest(): Promise<void> {
             :quit-notice-tool="quitNoticeTool"
             :quit-notice-error="quitNoticeError"
             :message="toolMessage"
-            :ime-methods="imeMethods"
-            :ime-active-id="imeActiveId"
-            :ime-enabled="imeEnabled"
-            :ime-target-id="imeTargetId"
-            :ime-restore="imeRestore"
-            :ime-ready="imeReady"
-            :ime-busy="imeBusy"
-            :ime-message="imeMessage"
             @select-tool="selectTool"
             @open-vokie-site="openVokieSite"
             @launch-vokie="launchVokieApp"
@@ -3158,10 +2964,6 @@ async function retryVoiceTest(): Promise<void> {
             @request-quit="requestQuitTool"
             @confirm-quit="confirmQuitTool"
             @cancel-quit="cancelQuitTool"
-            @set-ime-enabled="setImeEnabled"
-            @set-ime-restore="setImeRestore"
-            @select-ime-target="selectImeTarget"
-            @refresh-ime-list="handleImeListRefresh"
           />
           <VoiceTestStep
             v-else-if="step === 'voice_test'"
@@ -4400,210 +4202,6 @@ async function retryVoiceTest(): Promise<void> {
 }
 
 /* 自动切换输入法（仅「语音输入工具」选中时展开） */
-.onboarding-step .voice-ime-auto-card {
-  display: grid;
-  gap: 5px;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  background: var(--card);
-}
-.onboarding-step .voice-ime-auto-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.onboarding-step .voice-ime-auto-head strong {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.onboarding-step .voice-ime-auto-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: 6px;
-  row-gap: 4px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.onboarding-step .voice-ime-label {
-  flex: none;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  line-height: 1.4;
-}
-.onboarding-step .voice-ime-current {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.onboarding-step .voice-ime-current > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.onboarding-step .voice-ime-current i {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.onboarding-step .voice-ime-target-label {
-  margin-left: auto;
-  color: var(--accent-text);
-}
-.onboarding-step .voice-ime-target-control {
-  position: relative;
-  flex: none;
-}
-.onboarding-step .voice-ime-target-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 5px;
-  min-height: 26px;
-  padding: 3px 7px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface-solid);
-  color: var(--text-primary);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.onboarding-step .voice-ime-target-button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-.onboarding-step .voice-ime-target-name {
-  max-width: 84px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.onboarding-step .voice-ime-chevron {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 12px;
-  height: 12px;
-  color: var(--text-secondary);
-}
-.onboarding-step .voice-ime-chevron.open {
-  transform: rotate(180deg);
-}
-.onboarding-step .voice-ime-chevron svg {
-  width: 10px;
-  height: 10px;
-}
-.onboarding-step .voice-ime-list {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 8;
-  display: grid;
-  gap: 1px;
-  min-width: 168px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--surface-solid);
-  box-shadow: 0 10px 24px var(--shadow-card);
-}
-.onboarding-step .voice-ime-empty {
-  margin: 0;
-  padding: 4px 6px;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-.onboarding-step .voice-ime-option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 7px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-.onboarding-step .voice-ime-option:hover {
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
-}
-.onboarding-step .voice-ime-option.selected {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-}
-.onboarding-step .voice-ime-option strong {
-  min-width: 0;
-  font-size: 12px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.onboarding-step .voice-ime-check {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--accent);
-}
-.onboarding-step .voice-ime-check svg {
-  width: 12px;
-  height: 12px;
-}
-.onboarding-step .voice-ime-target-locked {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 26px;
-  padding: 3px 8px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface-subtle);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  opacity: 0.75;
-}
-.onboarding-step .voice-ime-auto-restore {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  cursor: pointer;
-}
-.onboarding-step .voice-ime-auto-restore input {
-  margin: 0;
-  accent-color: var(--accent);
-}
-.onboarding-step .voice-ime-message {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 0;
-  color: var(--error-text);
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-
-/* 工具状态卡 + 提示行（② 设置前的提示） */
 .onboarding-step .voice-tool-status-card {
   display: grid;
   gap: 5px;

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import ImeAutoSwitchCard from "../components/ImeAutoSwitchCard.vue";
+import { useImeAutoSwitch } from "../lib/ime-auto-switch";
 import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
-import { IME_METHOD_SYNC_INTERVAL_MS, sameImeMethodList } from "../lib/ime-method-sync";
 import {
   MAX_VOICE_HOTKEY_KEYS,
   VOICE_HOTKEY_ISSUE_TEXT,
@@ -23,11 +24,9 @@ import {
 import type {
   KeyChord,
   RuntimeSnapshot,
-  VoiceInputMethodOption,
   VoiceInputTool,
 } from "../lib/bridge";
 import {
-  getAutoSwitchInputMethod,
   getOtherVoiceHotkey,
   getTypelessInstallation,
   getVoiceCustomShortcuts,
@@ -37,7 +36,6 @@ import {
   getVokieInstallation,
   launchTypeless,
   launchVokie,
-  listVoiceInputMethods,
   openTypelessHomepage,
   openVokieHomepage,
   quitTypeless,
@@ -45,7 +43,6 @@ import {
   reportVoiceInputEvent,
   restoreVoiceInputTool,
   saveOtherVoiceShortcut,
-  setAutoSwitchInputMethod,
   setOtherVoiceHotkey,
   setVoiceCustomShortcuts,
   setVoiceHoldHotkey,
@@ -88,18 +85,16 @@ const manualSearch = ref("");
 /** 当前选择的输入工具；null = 尚未读取（或从未选择过，正在推断）。 */
 const voiceInputTool = ref<VoiceInputTool | null>(null);
 const savingVoiceInputTool = ref(false);
-const autoSwitchInputMethods = ref<VoiceInputMethodOption[]>([]);
-const autoSwitchActiveId = ref<string | null>(null);
-const autoSwitchEnabled = ref(true);
-const autoSwitchTargetId = ref("");
-const autoSwitchRestore = ref(true);
-const autoSwitchBusy = ref(false);
-const autoSwitchMessage = ref("");
-const autoSwitchFailed = ref(false);
-/** 至少成功读到过一次真实配置；未就绪时禁用控件，避免把默认值写回覆盖用户配置（与向导同口径）。 */
-const autoSwitchConfigLoaded = ref(false);
-const imeListExpanded = ref(false);
-const imeTargetControl = ref<HTMLElement | null>(null);
+/** 自动切换输入法：状态机与向导共用（src/lib/ime-auto-switch.ts），界面用 ImeAutoSwitchCard。 */
+const imeAuto = useImeAutoSwitch({
+  isActive: () => voiceInputTool.value === "other",
+  isLocked: () => voiceSessionLocked.value,
+  immediate: false,
+  logScope: "voice-input",
+  onSourceCatalog: ({ trigger, count, targetConfigured, targetAvailable }) => {
+    reportVoiceInputEvent({ kind: "source_catalog", trigger, count, targetConfigured, targetAvailable });
+  },
+});
 const voiceTestText = ref("");
 const voiceTestInput = ref<HTMLInputElement | null>(null);
 const pageReady = ref(false);
@@ -277,10 +272,6 @@ const commonShortcutOptions = computed(() => [
 async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   if (voiceSessionLocked.value) return;
   if (savingVoiceInputTool.value || savingVoiceHotkey.value) return;
-  if (tool === "other" && !autoSwitchConfigLoaded.value) {
-    // 配置没读到时控件是禁用的：重新点选「语音输入工具」即重试读取。
-    void refreshInputMethodSettings();
-  }
   if (hotkeyEditorOpen.value || capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
     await cancelHotkeyEditor(t("已切换输入工具，已取消录入"));
   }
@@ -317,7 +308,7 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
     typelessCheckError.value = false;
     typelessDetectionError.value = false;
     if (tool !== "other") {
-      imeListExpanded.value = false;
+      imeAuto.closeList();
     }
   }
   if (previous !== tool) {
@@ -344,7 +335,7 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
     }
   }
   if (tool === "other") {
-    void refreshInputMethodListFromSystem("foreground");
+    void imeAuto.refreshOnActivate();
   }
   // Vokie / Typeless：每次选中都重查安装与运行状态（用户可能刚装好就回来选）。
   if (tool === "vokie" || tool === "typeless") {
@@ -1144,68 +1135,7 @@ async function initializeShortcutSettings(): Promise<void> {
 }
 
 const TOOL_STATUS_SYNC_INTERVAL_MS = 1500;
-let inputMethodSyncTimer: number | null = null;
 let toolStatusSyncTimer: number | null = null;
-let inputMethodListRequestId = 0;
-let inputMethodListRefreshing = false;
-
-type SourceCatalogTrigger =
-  | "appear"
-  | "foreground"
-  | "auto_switch_toggle"
-  | "menu_open"
-  | "enabled_sources_changed"
-  | "auto_sync";
-
-function sourceCatalogLog(
-  trigger: SourceCatalogTrigger,
-  count: number,
-  targetId: string,
-  methods: VoiceInputMethodOption[],
-): void {
-  if (trigger === "auto_sync") return;
-  reportVoiceInputEvent({
-    kind: "source_catalog",
-    trigger,
-    count,
-    targetConfigured: Boolean(targetId),
-    targetAvailable: !targetId
-      ? "none"
-      : methods.some((method) => method.id === targetId)
-        ? "true"
-        : "false",
-  });
-}
-
-async function refreshInputMethodListFromSystem(
-  trigger: SourceCatalogTrigger = "auto_sync",
-): Promise<void> {
-  if (unmounted) return;
-  // 后台轮询可与在途请求合并跳过；展开/聚焦/开关等显式刷新必须真正重读并留日志。
-  if (trigger === "auto_sync" && (inputMethodListRefreshing || autoSwitchBusy.value)) return;
-  inputMethodListRefreshing = true;
-  const requestId = ++inputMethodListRequestId;
-  try {
-    const list = await listVoiceInputMethods({ quiet: true });
-    if (unmounted || requestId !== inputMethodListRequestId) return;
-    if (!sameImeMethodList(autoSwitchInputMethods.value, list.methods)) {
-      autoSwitchInputMethods.value = list.methods;
-    }
-    if (autoSwitchActiveId.value !== list.activeId) {
-      autoSwitchActiveId.value = list.activeId;
-    }
-    autoSwitchFailed.value = list.autoSwitchFailed === true;
-    sourceCatalogLog(trigger, list.methods.length, autoSwitchTargetId.value, list.methods);
-  } catch (error) {
-    if (!unmounted && requestId === inputMethodListRequestId) {
-      console.warn("[voice-input] input_method_list_sync", error);
-    }
-  } finally {
-    if (requestId === inputMethodListRequestId) {
-      inputMethodListRefreshing = false;
-    }
-  }
-}
 
 function syncToolStatusOnActivate(): void {
   if (document.hidden) return;
@@ -1213,174 +1143,13 @@ function syncToolStatusOnActivate(): void {
   if (voiceInputTool.value === "typeless") void refreshTypelessInstallation(true);
 }
 
-function syncInputMethodListOnFocus(): void {
-  if (voiceInputTool.value === "other") {
-    if (autoSwitchConfigLoaded.value) {
-      void refreshInputMethodListFromSystem("foreground");
-    } else {
-      // 初始配置没读到时控件是禁用的：回到窗口时重试整份读取，避免把默认值写回。
-      void refreshInputMethodSettings();
-    }
-  }
+function syncToolStatusOnFocus(): void {
   syncToolStatusOnActivate();
 }
 
-function syncInputMethodListOnVisibility(): void {
+function syncToolStatusOnVisibility(): void {
   if (document.hidden) return;
-  if (voiceInputTool.value === "other") {
-    if (autoSwitchConfigLoaded.value) {
-      void refreshInputMethodListFromSystem("foreground");
-    } else {
-      void refreshInputMethodSettings();
-    }
-  }
   syncToolStatusOnActivate();
-}
-
-const autoSwitchTargetMissing = computed(
-  () =>
-    Boolean(autoSwitchTargetId.value) &&
-    !autoSwitchInputMethods.value.some((method) => method.id === autoSwitchTargetId.value),
-);
-const autoSwitchTargetName = computed(
-  () =>
-    autoSwitchInputMethods.value.find((method) => method.id === autoSwitchTargetId.value)?.name ??
-    "",
-);
-const autoSwitchTargetButtonLabel = computed(() => {
-  if (!autoSwitchTargetId.value) return t("选择输入法");
-  return autoSwitchTargetName.value || t("所选输入法不可用");
-});
-const currentInputMethodName = computed(
-  () =>
-    autoSwitchInputMethods.value.find((method) => method.id === autoSwitchActiveId.value)?.name ??
-    t("未知输入法"),
-);
-const autoSwitchNeedsAttention = computed(
-  () =>
-    autoSwitchEnabled.value &&
-    (!autoSwitchTargetId.value || autoSwitchTargetMissing.value || autoSwitchFailed.value),
-);
-const autoSwitchStatusText = computed(() => {
-  if (!autoSwitchTargetId.value) return t("请选择需要自动切换的输入法");
-  if (autoSwitchTargetMissing.value) return t("所选输入法当前不可用，请重新选择");
-  if (autoSwitchFailed.value) return t("未能确认语音输入法已选中，请重试");
-  return "";
-});
-
-async function refreshInputMethodSettings(): Promise<void> {
-  autoSwitchBusy.value = true;
-  try {
-    const [list, config] = await Promise.all([
-      listVoiceInputMethods(),
-      getAutoSwitchInputMethod(),
-    ]);
-    autoSwitchInputMethods.value = list.methods;
-    autoSwitchActiveId.value = list.activeId;
-    autoSwitchEnabled.value = config.enabled;
-    autoSwitchTargetId.value = config.targetId ?? "";
-    autoSwitchRestore.value = config.restore;
-    autoSwitchFailed.value = list.autoSwitchFailed === true;
-    autoSwitchConfigLoaded.value = true;
-    autoSwitchMessage.value = "";
-    sourceCatalogLog("appear", list.methods.length, autoSwitchTargetId.value, list.methods);
-  } catch (error) {
-    autoSwitchMessage.value = actionErrorText("input_method_settings", error);
-  } finally {
-    autoSwitchBusy.value = false;
-  }
-}
-
-interface AutoSwitchSnapshot {
-  enabled: boolean;
-  targetId: string;
-  restore: boolean;
-}
-
-function autoSwitchSnapshot(): AutoSwitchSnapshot {
-  return {
-    enabled: autoSwitchEnabled.value,
-    targetId: autoSwitchTargetId.value,
-    restore: autoSwitchRestore.value,
-  };
-}
-
-async function persistAutoSwitchInputMethod(previous: AutoSwitchSnapshot): Promise<boolean> {
-  autoSwitchBusy.value = true;
-  autoSwitchMessage.value = "";
-  try {
-    const saved = await setAutoSwitchInputMethod({
-      enabled: autoSwitchEnabled.value,
-      targetId: autoSwitchTargetId.value || null,
-      restore: autoSwitchRestore.value,
-    });
-    autoSwitchEnabled.value = saved.enabled;
-    autoSwitchTargetId.value = saved.targetId ?? "";
-    autoSwitchRestore.value = saved.restore;
-    autoSwitchFailed.value = false;
-    return true;
-  } catch (error) {
-    autoSwitchEnabled.value = previous.enabled;
-    autoSwitchTargetId.value = previous.targetId;
-    autoSwitchRestore.value = previous.restore;
-    autoSwitchMessage.value = actionErrorText("auto_switch_input_method", error);
-    return false;
-  } finally {
-    autoSwitchBusy.value = false;
-  }
-}
-
-async function onAutoSwitchToggle(event: Event): Promise<void> {
-  if (voiceSessionLocked.value || !autoSwitchConfigLoaded.value) return;
-  const checked = (event.target as HTMLInputElement).checked;
-  const previous = autoSwitchSnapshot();
-  autoSwitchEnabled.value = checked;
-  if (!checked) {
-    imeListExpanded.value = false;
-  }
-  const saved = await persistAutoSwitchInputMethod(previous);
-  if (!saved) return;
-  void refreshInputMethodListFromSystem("auto_switch_toggle");
-}
-
-async function onAutoSwitchRestoreChange(event: Event): Promise<void> {
-  if (voiceSessionLocked.value || !autoSwitchConfigLoaded.value) return;
-  const previous = autoSwitchSnapshot();
-  autoSwitchRestore.value = (event.target as HTMLInputElement).checked;
-  await persistAutoSwitchInputMethod(previous);
-}
-
-function toggleImeList(): void {
-  if (
-    !autoSwitchEnabled.value ||
-    voiceSessionLocked.value ||
-    autoSwitchBusy.value ||
-    !autoSwitchConfigLoaded.value
-  ) {
-    return;
-  }
-  if (!imeListExpanded.value) {
-    void refreshInputMethodListFromSystem("menu_open");
-    imeListExpanded.value = true;
-  } else {
-    imeListExpanded.value = false;
-  }
-}
-
-function handleImeTargetOutsidePointer(event: Event): void {
-  if (!imeListExpanded.value) return;
-  const target = event.target;
-  const control = imeTargetControl.value;
-  if (control && target instanceof Node && control.contains(target)) return;
-  imeListExpanded.value = false;
-}
-
-async function selectAutoSwitchTarget(method: VoiceInputMethodOption): Promise<void> {
-  if (voiceSessionLocked.value || autoSwitchBusy.value || !autoSwitchConfigLoaded.value) return;
-  const previous = autoSwitchSnapshot();
-  autoSwitchTargetId.value = method.id;
-  imeListExpanded.value = false;
-  await persistAutoSwitchInputMethod(previous);
 }
 
 function toolName(tool: VoiceInputTool): string {
@@ -1542,7 +1311,7 @@ function dismissVoiceAudioDegradedNote(): void {
 async function initializeVoicePage(): Promise<void> {
   await Promise.all([
     initializeShortcutSettings(),
-    refreshInputMethodSettings(),
+    imeAuto.refreshAll(),
     refreshVokieInstallation(),
     refreshTypelessInstallation(),
   ]);
@@ -1554,14 +1323,8 @@ async function initializeVoicePage(): Promise<void> {
 
 onMounted(async () => {
   window.addEventListener("blur", handleVoiceCaptureBlur);
-  window.addEventListener("focus", syncInputMethodListOnFocus);
-  document.addEventListener("visibilitychange", syncInputMethodListOnVisibility);
-  document.addEventListener("pointerdown", handleImeTargetOutsidePointer);
-  inputMethodSyncTimer = window.setInterval(() => {
-    if (!document.hidden && voiceInputTool.value === "other") {
-      void refreshInputMethodListFromSystem("auto_sync");
-    }
-  }, IME_METHOD_SYNC_INTERVAL_MS);
+  window.addEventListener("focus", syncToolStatusOnFocus);
+  document.addEventListener("visibilitychange", syncToolStatusOnVisibility);
   toolStatusSyncTimer = window.setInterval(() => {
     if (document.hidden) return;
     if (voiceInputTool.value === "vokie") void refreshVokieInstallation(true);
@@ -1580,14 +1343,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unmounted = true;
-  inputMethodListRequestId += 1;
-  if (inputMethodSyncTimer !== null) window.clearInterval(inputMethodSyncTimer);
-  inputMethodSyncTimer = null;
   if (toolStatusSyncTimer !== null) window.clearInterval(toolStatusSyncTimer);
   toolStatusSyncTimer = null;
-  window.removeEventListener("focus", syncInputMethodListOnFocus);
-  document.removeEventListener("visibilitychange", syncInputMethodListOnVisibility);
-  document.removeEventListener("pointerdown", handleImeTargetOutsidePointer);
+  window.removeEventListener("focus", syncToolStatusOnFocus);
+  document.removeEventListener("visibilitychange", syncToolStatusOnVisibility);
   window.removeEventListener("blur", handleVoiceCaptureBlur);
   cancelVoiceCaptureSettle();
   if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
@@ -1997,141 +1756,11 @@ onUnmounted(() => {
                 {{ voiceHotkeyMessage }}
               </p>
             </div>
-            <div
+            <ImeAutoSwitchCard
               v-if="voiceInputTool === 'other'"
-              class="voice-ime-auto-card"
-              :class="{ attention: autoSwitchNeedsAttention, locked: voiceSessionLocked }"
-            >
-              <div class="voice-ime-auto-head">
-                <strong>{{ t("自动切换输入法") }}</strong>
-                <label class="toggle-switch-slot voice-ime-toggle">
-                  <input
-                    type="checkbox"
-                    class="toggle-input"
-                    :checked="autoSwitchEnabled"
-                    :disabled="voiceSessionLocked || autoSwitchBusy || !autoSwitchConfigLoaded"
-                    :aria-label="t('自动切换输入法')"
-                    :aria-description="
-                      autoSwitchEnabled
-                        ? autoSwitchStatusText || t('开始语音输入时自动切换')
-                        : t('关闭时不影响当前输入法')
-                    "
-                    @change="onAutoSwitchToggle"
-                  />
-                </label>
-              </div>
-              <div class="voice-ime-auto-row voice-ime-current-row">
-                <span class="voice-ime-label">{{ t("当前输入法") }}</span>
-                <span class="voice-ime-current-name">
-                  <i class="voice-ime-current-dot" aria-hidden="true"></i>
-                  <span>{{ currentInputMethodName }}</span>
-                </span>
-              </div>
-              <div class="voice-ime-auto-row voice-ime-target-row">
-                <span class="voice-ime-label">{{ t("目标输入法") }}</span>
-                <div v-if="autoSwitchEnabled" ref="imeTargetControl" class="voice-ime-target-control">
-                  <button
-                    class="voice-ime-target-button"
-                    :class="{
-                      unavailable: Boolean(autoSwitchTargetId) && autoSwitchTargetMissing,
-                    }"
-                    type="button"
-                    :disabled="voiceSessionLocked || autoSwitchBusy || !autoSwitchConfigLoaded"
-                    :aria-expanded="imeListExpanded"
-                    :aria-label="t('目标输入法')"
-                    @click="toggleImeList"
-                  >
-                    <span class="voice-ime-target-name">{{ autoSwitchTargetButtonLabel }}</span>
-                    <span class="voice-ime-chevron" :class="{ open: imeListExpanded }" aria-hidden="true">
-                      <svg viewBox="0 0 12 12" fill="none">
-                        <path
-                          d="M2.5 4.5L6 8l3.5-3.5"
-                          stroke="currentColor"
-                          stroke-width="1.6"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                  <div v-if="imeListExpanded" class="voice-ime-list" role="listbox">
-                    <p v-if="autoSwitchInputMethods.length === 0" class="voice-ime-empty">
-                      {{ t("没有可用的系统输入法") }}
-                    </p>
-                    <button
-                      v-for="method in autoSwitchInputMethods"
-                      :key="method.id"
-                      class="voice-ime-option"
-                      :class="{ selected: method.id === autoSwitchTargetId }"
-                      type="button"
-                      role="option"
-                      :disabled="voiceSessionLocked || autoSwitchBusy || !autoSwitchConfigLoaded"
-                      :aria-selected="method.id === autoSwitchTargetId"
-                      @click="selectAutoSwitchTarget(method)"
-                    >
-                      <strong>{{ method.name }}</strong>
-                      <span
-                        v-if="method.id === autoSwitchTargetId"
-                        class="voice-ime-check"
-                        aria-hidden="true"
-                      >
-                        <svg viewBox="0 0 16 16" fill="none">
-                          <path
-                            d="M3 8.5l3.2 3.2L13 4.8"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
-                      </span>
-                    </button>
-                  </div>
-                </div>
-                <div v-else class="voice-ime-target-locked" aria-disabled="true">
-                  <span>{{ t("开启后可选择") }}</span>
-                  <span class="voice-ime-lock" aria-hidden="true">
-                    <svg viewBox="0 0 16 16" fill="none">
-                      <rect
-                        x="3.2"
-                        y="7"
-                        width="9.6"
-                        height="6.5"
-                        rx="1.6"
-                        stroke="currentColor"
-                        stroke-width="1.4"
-                      />
-                      <path
-                        d="M5.4 7V5.2a2.6 2.6 0 015.2 0V7"
-                        stroke="currentColor"
-                        stroke-width="1.4"
-                        stroke-linecap="round"
-                      />
-                    </svg>
-                  </span>
-                </div>
-              </div>
-              <p class="voice-ime-auto-hint">
-                {{ t("切换到正确的输入法能加快语音响应。") }}
-              </p>
-              <label v-if="autoSwitchEnabled" class="voice-ime-auto-restore">
-                <input
-                  type="checkbox"
-                  :checked="autoSwitchRestore"
-                  :disabled="voiceSessionLocked || autoSwitchBusy || !autoSwitchConfigLoaded"
-                  @change="onAutoSwitchRestoreChange"
-                />
-                <span>{{ t("语音输入结束后恢复原输入法") }}</span>
-              </label>
-              <p v-if="autoSwitchEnabled && autoSwitchNeedsAttention" class="voice-ime-attention">
-                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.5" />
-                  <path d="M8 4.8v3.6M8 10.9v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-                </svg>
-                <span>{{ autoSwitchStatusText }}</span>
-              </p>
-              <p v-if="autoSwitchMessage" class="error-text">{{ autoSwitchMessage }}</p>
-            </div>
+              :ime="imeAuto"
+              variant="stacked"
+            />
           </div>
         </div>
       </section>
@@ -2612,244 +2241,6 @@ onUnmounted(() => {
   text-decoration: underline;
 }
 
-.voice-ime-auto-card {
-  display: grid;
-  gap: 9px;
-  margin-top: 12px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
-}
-.voice-ime-auto-card.attention {
-  border-color: color-mix(in srgb, var(--warning-text) 35%, transparent);
-}
-.voice-ime-auto-card.locked {
-  opacity: 0.55;
-}
-.voice-ime-auto-head strong {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.voice-ime-auto-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.voice-ime-label {
-  flex: none;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  line-height: 1.4;
-}
-.voice-ime-current-name {
-  display: flex;
-  flex: 1;
-  align-items: flex-start;
-  justify-content: flex-end;
-  gap: 5px;
-  min-width: 0;
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
-  text-align: right;
-}
-.voice-ime-current-name > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-.voice-ime-current-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  margin-top: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.voice-ime-target-row .voice-ime-label {
-  padding-top: 7px;
-  color: var(--accent-text);
-}
-.voice-ime-target-control {
-  display: grid;
-  flex: 1;
-  gap: 4px;
-  min-width: 0;
-}
-.voice-ime-target-button {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  width: 100%;
-  min-height: 28px;
-  padding: 4px 9px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface-solid);
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-}
-.voice-ime-target-button.unavailable {
-  border-color: color-mix(in srgb, var(--warning-text) 55%, transparent);
-  color: var(--warning-text);
-}
-.voice-ime-target-button:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-.voice-ime-target-name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.voice-ime-chevron {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 12px;
-  height: 12px;
-  color: var(--text-secondary);
-  transition: transform 0.15s;
-}
-.voice-ime-chevron.open {
-  transform: rotate(180deg);
-}
-.voice-ime-chevron svg {
-  width: 10px;
-  height: 10px;
-}
-.voice-ime-target-locked {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
-  min-height: 28px;
-  padding: 4px 9px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface-subtle);
-  color: var(--text-secondary);
-  font-size: 12px;
-  opacity: 0.75;
-}
-.voice-ime-lock {
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-.voice-ime-lock svg {
-  width: 11px;
-  height: 11px;
-}
-.voice-ime-list {
-  display: grid;
-  gap: 1px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
-}
-.voice-ime-empty {
-  margin: 0;
-  padding: 5px 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-.voice-ime-option {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 8px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-  outline: none;
-}
-.voice-ime-option:hover {
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
-}
-.voice-ime-option.selected {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-}
-.voice-ime-option:focus-visible {
-  box-shadow: none;
-}
-.voice-ime-option strong {
-  min-width: 0;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-.voice-ime-check {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin-top: 1px;
-  color: var(--accent);
-}
-.voice-ime-check svg {
-  width: 12px;
-  height: 12px;
-}
-.voice-ime-auto-restore {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-}
-.voice-ime-auto-restore input {
-  accent-color: var(--accent);
-}
-.voice-ime-auto-restore input:disabled {
-  opacity: 0.55;
-}
-.voice-ime-auto-hint {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-.voice-ime-attention {
-  display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  margin: 0;
-  color: var(--warning-text);
-  font-size: 12px;
-  line-height: 1.4;
-}
-.voice-ime-attention svg {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  margin-top: 2px;
-}
-.voice-ime-auto-card .error-text {
-  margin: 0;
-  font-size: 12px;
-}
 .voice-other-tips strong {
   color: var(--text-primary);
   font-weight: 600;
@@ -3200,9 +2591,6 @@ onUnmounted(() => {
   color: var(--accent-text);
   font-weight: 600;
 }
-.voice-step3-grid .voice-ime-auto-card {
-  margin-top: 0;
-}
 .voice-hotkey-message {
   margin: 9px 0 0;
 }
@@ -3376,11 +2764,6 @@ onUnmounted(() => {
 .voice-shortcut-chip .voice-shortcut-select { min-height: 30px; padding: 0 12px; font-size: 12.5px; }
 .voice-shortcut-delete { width: 24px; font-size: 14px; }
 .chip.voice-shortcut-add { height: 32px; padding: 0 12px; font-size: 12.5px; }
-.voice-step3-grid .voice-ime-auto-card { padding: 12px 13px; gap: 8px; border-radius: 12px; }
-.voice-step3-grid .voice-ime-auto-head strong { font-size: 13px; }
-.voice-step3-grid .voice-ime-auto-row { min-height: 30px; font-size: 12.5px; }
-.voice-step3-grid .voice-ime-target-button { height: 30px; font-size: 12.5px; }
-.voice-step3-grid .voice-ime-auto-restore { font-size: 12.5px; }
 .voice-step-tool-setup .step-body { gap: 16px; }
 .voice-step-tool-setup .voice-instruction-section { gap: 6px; }
 .voice-step-tool-setup .voice-instruction-section .voice-checklist-title { font-size: 12.5px; }

@@ -8,14 +8,15 @@
  * - 语音快捷键设置已移到第 2 页（VoiceTestStep 步骤 ③）；本页只负责选工具与
  *   工具就绪状态，避免旧版把快捷键网格全展开撑爆页面。
  */
-import { computed, onMounted, onUnmounted, ref, type ComponentPublicInstance } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   type TypelessInstallation,
-  type VoiceInputMethodOption,
   type VoiceInputTool,
   type VokieInstallation,
 } from "../../lib/bridge";
+import ImeAutoSwitchCard from "../../components/ImeAutoSwitchCard.vue";
 import VoiceToolQuitControls from "../../components/onboarding/VoiceToolQuitControls.vue";
+import { useImeAutoSwitch } from "../../lib/ime-auto-switch";
 import { t } from "../../lib/i18n";
 import type { VoiceToolQuitTarget } from "../../onboarding/voice-tool-quit";
 
@@ -31,16 +32,6 @@ const props = defineProps<{
   quitNoticeTool: VoiceToolQuitTarget | null;
   quitNoticeError: boolean;
   message: string;
-  /** 自动切换输入法（仅「语音输入工具」显示）：系统输入法列表与当前配置。 */
-  imeMethods: VoiceInputMethodOption[];
-  imeActiveId: string | null;
-  imeEnabled: boolean;
-  imeTargetId: string | null;
-  imeRestore: boolean;
-  /** 已成功读取到真实输入法配置；未就绪时禁用控件，避免用默认值覆盖用户配置。 */
-  imeReady: boolean;
-  imeBusy: boolean;
-  imeMessage: string;
 }>();
 
 const emit = defineEmits<{
@@ -54,10 +45,6 @@ const emit = defineEmits<{
   requestQuit: [tool: VoiceToolQuitTarget];
   confirmQuit: [tool: VoiceToolQuitTarget];
   cancelQuit: [];
-  setImeEnabled: [enabled: boolean];
-  setImeRestore: [restore: boolean];
-  selectImeTarget: [id: string];
-  refreshImeList: [];
 }>();
 
 const TOOL_CARDS = computed<Array<{ id: VoiceInputTool; title: string; blurb: string }>>(() => [
@@ -118,72 +105,19 @@ const typelessTips = computed(() => {
   return tips;
 });
 
-const imeCardRef = ref<HTMLElement | null>(null);
-const imeListExpanded = ref(false);
-
-/** v-for 里的 ref 会收集成数组，用函数 ref 只保留这一张卡片节点（点外关闭用）。 */
-function setImeCardRef(el: Element | ComponentPublicInstance | null): void {
-  imeCardRef.value = el instanceof HTMLElement ? el : null;
-}
-
-const imeCurrentName = computed(() => {
-  const active = props.imeMethods.find((method) => method.id === props.imeActiveId);
-  return active?.name ?? t("未知输入法");
+/** 自动切换输入法：状态机与「语音输入」页共用；卡片只在选中「语音输入工具」时渲染。 */
+const ime = useImeAutoSwitch({
+  isActive: () => props.tool === "other",
+  immediate: true,
+  logScope: "onboarding",
 });
-
-const imeTargetLabel = computed(() => {
-  if (!props.imeTargetId) return t("选择输入法");
-  const target = props.imeMethods.find((method) => method.id === props.imeTargetId);
-  return target?.name ?? t("所选输入法不可用");
-});
-
-function toggleImeList(): void {
-  if (!props.imeReady || !props.imeEnabled || props.imeBusy) return;
-  if (!imeListExpanded.value) {
-    imeListExpanded.value = true;
-    emit("refreshImeList");
-    return;
-  }
-  imeListExpanded.value = false;
-}
-
-function chooseImeTarget(id: string): void {
-  imeListExpanded.value = false;
-  emit("selectImeTarget", id);
-}
-
-function onImeToggle(event: Event): void {
-  const checked = (event.target as HTMLInputElement).checked;
-  if (!checked) imeListExpanded.value = false;
-  emit("setImeEnabled", checked);
-}
-
-function onImeRestoreChange(event: Event): void {
-  emit("setImeRestore", (event.target as HTMLInputElement).checked);
-}
-
-function onDocumentPointerDown(event: PointerEvent): void {
-  if (!imeListExpanded.value) return;
-  const target = event.target;
-  if (target instanceof Node && imeCardRef.value?.contains(target)) return;
-  imeListExpanded.value = false;
-}
-
-function onDocumentKeydown(event: KeyboardEvent): void {
-  if (event.key === "Escape" && imeListExpanded.value) {
-    imeListExpanded.value = false;
-  }
-}
-
-onMounted(() => {
-  document.addEventListener("pointerdown", onDocumentPointerDown, true);
-  document.addEventListener("keydown", onDocumentKeydown, true);
-});
-
-onUnmounted(() => {
-  document.removeEventListener("pointerdown", onDocumentPointerDown, true);
-  document.removeEventListener("keydown", onDocumentKeydown, true);
-});
+watch(
+  () => props.tool,
+  (tool, previous) => {
+    // 中途装完 / 切过输入法后重新点选「语音输入工具」：重读列表（配置未就绪则重试整份读取）。
+    if (tool === "other" && previous !== "other") void ime.refreshOnActivate();
+  },
+);
 </script>
 
 <template>
@@ -221,107 +155,11 @@ onUnmounted(() => {
                 </span>
               </button>
               <!-- 「语音输入工具」选中时才展开自动切换输入法；选其他工具收起 -->
-              <div
+              <ImeAutoSwitchCard
                 v-if="card.id === 'other' && tool === 'other'"
-                :ref="setImeCardRef"
-                class="voice-ime-auto-card onboarding-ime-card"
-              >
-                <div class="voice-ime-auto-head">
-                  <strong>{{ t("自动切换输入法") }}</strong>
-                  <label class="toggle-switch-slot">
-                    <input
-                      class="toggle-input"
-                      type="checkbox"
-                      :checked="imeEnabled"
-                      :disabled="imeBusy || !imeReady"
-                      :aria-label="t('自动切换输入法')"
-                      @change="onImeToggle"
-                    />
-                  </label>
-                </div>
-                <div class="voice-ime-auto-row">
-                  <span class="voice-ime-label">{{ t("当前输入法") }}</span>
-                  <span class="voice-ime-current">
-                    <i aria-hidden="true"></i>
-                    <span>{{ imeCurrentName }}</span>
-                  </span>
-                  <span class="voice-ime-label voice-ime-target-label">{{ t("目标输入法") }}</span>
-                  <div v-if="imeEnabled" class="voice-ime-target-control">
-                    <button
-                      class="voice-ime-target-button"
-                      type="button"
-                      :disabled="imeBusy || !imeReady"
-                      :aria-expanded="imeListExpanded"
-                      :aria-label="t('目标输入法')"
-                      @click="toggleImeList"
-                    >
-                      <span class="voice-ime-target-name">{{ imeTargetLabel }}</span>
-                      <span class="voice-ime-chevron" :class="{ open: imeListExpanded }" aria-hidden="true">
-                        <svg viewBox="0 0 12 12" fill="none">
-                          <path
-                            d="M2.5 4.5L6 8l3.5-3.5"
-                            stroke="currentColor"
-                            stroke-width="1.6"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
-                      </span>
-                    </button>
-                    <div v-if="imeListExpanded" class="voice-ime-list" role="listbox">
-                      <p v-if="imeMethods.length === 0" class="voice-ime-empty">
-                        {{ t("没有可用的系统输入法") }}
-                      </p>
-                      <button
-                        v-for="method in imeMethods"
-                        :key="method.id"
-                        class="voice-ime-option"
-                        :class="{ selected: method.id === imeTargetId }"
-                        type="button"
-                        role="option"
-                        :aria-selected="method.id === imeTargetId"
-                        @click="chooseImeTarget(method.id)"
-                      >
-                        <strong>{{ method.name }}</strong>
-                        <span v-if="method.id === imeTargetId" class="voice-ime-check" aria-hidden="true">
-                          <svg viewBox="0 0 16 16" fill="none">
-                            <path
-                              d="M3 8.5l3.2 3.2L13 4.8"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            />
-                          </svg>
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                  <div v-else class="voice-ime-target-locked" aria-disabled="true">
-                    <span>{{ t("开启后可选择") }}</span>
-                  </div>
-                </div>
-                <label class="voice-ime-auto-restore">
-                  <input
-                    type="checkbox"
-                    :checked="imeRestore"
-                    :disabled="imeBusy || !imeEnabled || !imeReady"
-                    @change="onImeRestoreChange"
-                  />
-                  <span>{{ t("语音输入结束后恢复原输入法") }}</span>
-                </label>
-                <div v-if="imeMessage" class="voice-ime-message">
-                  <span>{{ imeMessage }}</span>
-                  <button
-                    v-if="!imeReady && !imeBusy"
-                    class="tool-website-link"
-                    type="button"
-                    @click="$emit('refreshImeList')"
-                  >
-                    {{ t("重新检测") }}
-                  </button>
-                </div>
-              </div>
+                :ime="ime"
+                variant="compact"
+              />
             </template>
           </div>
         </div>
