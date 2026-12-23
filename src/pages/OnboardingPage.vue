@@ -83,6 +83,7 @@ import {
 } from "../onboarding/flow";
 import {
   filterRemoteDevicesForModel,
+  hasFilteredOutOtherModel,
   isPhysicalControlSource,
   selectedRemoteModelForSource,
 } from "../onboarding/control-source";
@@ -254,11 +255,18 @@ const controlSource = ref<OnboardingControlSource>(DEFAULT_CONTROL_SOURCE);
 /** 「我已安装手机 App」确认项：未勾选时门禁挡住手机 App 路径的「继续」。 */
 const phoneAppInstalledConfirmed = ref(false);
 const phoneSnapshotLocal = ref<PhoneRemoteSnapshot | null>(null);
-const mobileBusy = ref<"" | "start" | "approve" | "deny">("");
+const mobileBusy = ref<"" | "approve" | "deny">("");
+/** 正在进行的移动端连接启动数（手机 / 小程序各自独立，互不阻塞）。 */
+const mobileStartInFlight = ref(0);
 const mobileActionError = ref("");
 const membershipModalOpen = ref(false);
 const startedIosByOnboarding = ref(false);
 const startedWebByOnboarding = ref(false);
+/** 两条移动通道各自的启动/停止操作代次：迟到的旧结果不得覆盖更新状态。 */
+let iosOperationGeneration = 0;
+let webOperationGeneration = 0;
+let iosStartInFlight = false;
+let webStartInFlight = false;
 
 const EMPTY_PHONE_REMOTE: PhoneRemoteSnapshot = {
   availability: "unavailable",
@@ -1029,14 +1037,24 @@ async function refreshPhoneSnapshot(): Promise<void> {
 }
 
 async function stopMobileChannel(channel: "ios" | "web"): Promise<void> {
+  const operation =
+    channel === "ios" ? ++iosOperationGeneration : ++webOperationGeneration;
+  const revision = mobileSnapshotRevision;
   try {
-    if (channel === "ios") {
-      applyPhoneSnapshot(await stopPhoneRemoteIos());
-      startedIosByOnboarding.value = false;
-    } else {
-      applyPhoneSnapshot(await stopPhoneRemoteWeb());
-      startedWebByOnboarding.value = false;
+    const snapshot = await (channel === "ios"
+      ? stopPhoneRemoteIos()
+      : stopPhoneRemoteWeb());
+    // 同一通道之后又发生了新的启动/停止操作：丢弃这次迟到结果。
+    if (
+      operation !==
+      (channel === "ios" ? iosOperationGeneration : webOperationGeneration)
+    ) {
+      return;
     }
+    if (channel === "ios") startedIosByOnboarding.value = false;
+    else startedWebByOnboarding.value = false;
+    // 其它通道已产生更新的快照时不回写，避免把新连接状态打回旧快照。
+    if (revision === mobileSnapshotRevision) applyPhoneSnapshot(snapshot);
   } catch (error) {
     logRawError("phone_remote_stop", error);
   }
@@ -1065,30 +1083,46 @@ async function ensurePhoneChannelStarted(force = false): Promise<void> {
   ) {
     return;
   }
-  if (mobileBusy.value) return;
-  mobileBusy.value = "start";
+  if (iosStartInFlight) return;
+  iosStartInFlight = true;
+  const operation = ++iosOperationGeneration;
+  mobileStartInFlight.value += 1;
   mobileActionError.value = "";
   const started = performance.now();
   reportStepAction("remote", "mobile_connect_start", "unknown", { detail: "ios" });
   try {
-    applyPhoneSnapshot(await startPhoneRemoteIos());
+    const next = await startPhoneRemoteIos();
+    if (operation !== iosOperationGeneration) return;
+    if (step.value !== "remote" || controlSource.value !== "phone_app") {
+      // 启动期间已离开连接页或切换来源：收掉刚启动的通道，避免后台残留。
+      reportStepAction("remote", "mobile_connect_start", "passed", {
+        detail: "ios_abandoned",
+        elapsedMs: actionElapsed(started),
+      });
+      void stopMobileChannel("ios");
+      return;
+    }
+    applyPhoneSnapshot(next);
     startedIosByOnboarding.value = true;
     reportStepAction("remote", "mobile_connect_start", "passed", {
       detail: "ios",
       elapsedMs: actionElapsed(started),
     });
   } catch (error) {
+    if (operation !== iosOperationGeneration) return;
     logRawError("phone_remote_start", error);
     reportStepAction("remote", "mobile_connect_start", "failed", {
       detail: "ios",
       elapsedMs: actionElapsed(started),
     });
+    if (step.value !== "remote" || controlSource.value !== "phone_app") return;
     const code = String(error);
     if (code !== "plus_required" && code !== "sign_in_required") {
       mobileActionError.value = t("操作没有完成，请稍后重试");
     }
   } finally {
-    mobileBusy.value = "";
+    iosStartInFlight = false;
+    mobileStartInFlight.value = Math.max(0, mobileStartInFlight.value - 1);
   }
 }
 
@@ -1104,30 +1138,45 @@ async function ensureWebChannelStarted(force = false): Promise<void> {
   ) {
     return;
   }
-  if (mobileBusy.value) return;
-  mobileBusy.value = "start";
+  if (webStartInFlight) return;
+  webStartInFlight = true;
+  const operation = ++webOperationGeneration;
+  mobileStartInFlight.value += 1;
   mobileActionError.value = "";
   const started = performance.now();
   reportStepAction("remote", "mobile_connect_start", "unknown", { detail: "web" });
   try {
-    applyPhoneSnapshot(await startPhoneRemoteWeb());
+    const next = await startPhoneRemoteWeb();
+    if (operation !== webOperationGeneration) return;
+    if (step.value !== "remote" || controlSource.value !== "web_remote") {
+      reportStepAction("remote", "mobile_connect_start", "passed", {
+        detail: "web_abandoned",
+        elapsedMs: actionElapsed(started),
+      });
+      void stopMobileChannel("web");
+      return;
+    }
+    applyPhoneSnapshot(next);
     startedWebByOnboarding.value = true;
     reportStepAction("remote", "mobile_connect_start", "passed", {
       detail: "web",
       elapsedMs: actionElapsed(started),
     });
   } catch (error) {
+    if (operation !== webOperationGeneration) return;
     logRawError("web_remote_start", error);
     reportStepAction("remote", "mobile_connect_start", "failed", {
       detail: "web",
       elapsedMs: actionElapsed(started),
     });
+    if (step.value !== "remote" || controlSource.value !== "web_remote") return;
     const code = String(error);
     if (code !== "plus_required" && code !== "sign_in_required") {
       mobileActionError.value = t("操作没有完成，请稍后重试");
     }
   } finally {
-    mobileBusy.value = "";
+    webStartInFlight = false;
+    mobileStartInFlight.value = Math.max(0, mobileStartInFlight.value - 1);
   }
 }
 
@@ -1271,12 +1320,16 @@ function syncMobilePoll(): void {
   }
   if (mobilePollTimer !== undefined) return;
   mobilePollTimer = window.setInterval(() => {
-    if (mobilePollInFlight || mobileBusy.value) return;
+    if (mobilePollInFlight || mobileBusy.value || mobileStartInFlight.value > 0) return;
     mobilePollInFlight = true;
     const revision = mobileSnapshotRevision;
     void getPhoneRemoteSnapshot()
       .then((snapshot) => {
-        if (!mobileBusy.value && revision === mobileSnapshotRevision) {
+        if (
+          !mobileBusy.value &&
+          mobileStartInFlight.value === 0 &&
+          revision === mobileSnapshotRevision
+        ) {
           applyPhoneSnapshot(snapshot);
         }
       })
@@ -1393,7 +1446,7 @@ async function scanRemotes(mode: "auto" | "manual" | "entry" = "manual"): Promis
   try {
     devices.value = await scanPairedRemotes();
     const visible = filterRemoteDevicesForModel(devices.value, selectedRemoteModel.value);
-    if (devices.value.length > 0 && visible.length === 0) {
+    if (hasFilteredOutOtherModel(devices.value, visible)) {
       scanMessage.value =
         selectedRemoteModel.value === "rc001"
           ? t("没有找到已配对的小米蓝牙遥控器 2；请确认型号，或返回上一步切换控制设备。")
@@ -3398,7 +3451,7 @@ async function retryVoiceTest(): Promise<void> {
             :snapshot="phoneSnapshot"
             :install-confirmed="phoneAppInstalledConfirmed"
             :button-observed="remoteButtonObserved"
-            :busy="mobileBusy !== ''"
+            :busy="mobileBusy !== '' || mobileStartInFlight > 0"
             :message="mobileActionError"
             @open-membership="openMembershipModal"
             @retry="onMobileRetry"

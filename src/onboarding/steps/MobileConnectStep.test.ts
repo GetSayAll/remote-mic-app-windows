@@ -111,6 +111,23 @@ describe("MobileConnectStep", () => {
     expect(wrapper.emitted("regenerate")).toHaveLength(1);
   });
 
+  it("unavailable runtime hides membership CTA and retry and shows the unsupported message", () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "phone_app",
+        snapshot: snapshot({ availability: "unavailable", membership: "plus_required" }),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        message: "",
+      },
+    });
+    expect(wrapper.text()).toContain("当前版本不支持此控制方式");
+    expect(wrapper.text()).toContain("请返回上一步选择实体遥控器");
+    expect(wrapper.find(".membership-cta").exists()).toBe(false);
+    expect(wrapper.find(".onboarding-chip").exists()).toBe(false);
+  });
+
   it("shows received control button state and error message", () => {
     const wrapper = mount(MobileConnectStep, {
       props: {

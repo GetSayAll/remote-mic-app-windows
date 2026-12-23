@@ -577,4 +577,6 @@ export default {
     "Press 3 different regular buttons (for example a direction, OK, Back, or volume). This step only checks whether buttons work; your existing actions will not run.",
   "还没有收到按键；按一下任意普通按键开始。":
     "No button received yet. Press any regular button to begin.",
+  "当前版本不支持此控制方式": "This control method is not supported in this version",
+  "请返回上一步选择实体遥控器": "Go back and choose a physical remote",
 } as Record<string, string>;

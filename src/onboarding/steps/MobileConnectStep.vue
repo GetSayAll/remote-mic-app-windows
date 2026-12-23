@@ -22,11 +22,20 @@ const emit = defineEmits<{
 }>();
 
 const isPhone = computed(() => props.source === "phone_app");
-const membershipBlocked = computed(() => props.snapshot.membership !== "active");
+const membershipBlocked = computed(
+  () => props.snapshot.availability === "available" && props.snapshot.membership !== "active",
+);
 
 type Tone = "pending" | "busy" | "ok" | "warn";
 
 const connectionCard = computed<{ tone: Tone; title: string; detail: string }>(() => {
+  if (props.snapshot.availability !== "available") {
+    return {
+      tone: "warn",
+      title: t("当前版本不支持此控制方式"),
+      detail: t("请返回上一步选择实体遥控器"),
+    };
+  }
   if (membershipBlocked.value) {
     return isPhone.value
       ? {
@@ -46,7 +55,7 @@ const connectionCard = computed<{ tone: Tone; title: string; detail: string }>((
       return {
         tone: "ok",
         title: t("手机已连接"),
-        detail: ios.deviceName ?? t("保持无线麦 SayAll App 打开，并完成当前 Windows 电脑的连接"),
+        detail: ios.deviceName ?? t("手机 App 已连接"),
       };
     }
     if (ios.state === "failed") {
@@ -68,7 +77,7 @@ const connectionCard = computed<{ tone: Tone; title: string; detail: string }>((
       return {
         tone: "ok",
         title: t("小程序已连接"),
-        detail: web.deviceName ?? t("连接后，在无线麦 SayAll 中按任意普通按键"),
+        detail: web.deviceName ?? t("微信小程序已连接"),
       };
     case "waiting_for_scan":
       return {
@@ -143,6 +152,7 @@ const buttonCard = computed(() => {
 
 const showRetry = computed(
   () =>
+    props.snapshot.availability === "available" &&
     !membershipBlocked.value &&
     (isPhone.value
       ? props.snapshot.ios.state !== "connected"

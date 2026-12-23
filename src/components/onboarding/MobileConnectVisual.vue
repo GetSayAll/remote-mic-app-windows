@@ -62,7 +62,7 @@ const webFailed = computed(() =>
             :src="props.snapshot.ios.qrCode"
             :alt="t('手机 App 连接二维码')"
           />
-          <span v-else class="qr-placeholder">{{ t("手机 App 连接二维码短时有效，自动更新") }}</span>
+          <span v-else class="qr-placeholder">{{ t("正在生成二维码…") }}</span>
         </div>
         <p class="qr-note">{{ t("此二维码仅用于连接这台 Windows 电脑；iOS 和 Android 均可扫描") }}</p>
         <p class="qr-note">{{ t("手机 App 连接二维码短时有效，自动更新") }}</p>

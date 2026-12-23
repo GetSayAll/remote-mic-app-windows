@@ -3534,6 +3534,66 @@ describe("Onboarding mobile connect", () => {
     wrapper.unmount();
   });
 
+  it("手机连接启动期间切到微信：迟到的启动结果被收掉且不覆盖当前小程序码", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("remote"),
+      controlSource: "phone_app",
+    });
+    const idle = phoneRemoteSnapshot({ membership: "active" });
+    const phoneWaiting = phoneRemoteSnapshot({
+      membership: "active",
+      ios: { state: "waiting", expiresAt: 1, deviceName: null, qrCode: "data:image/png;base64,qr" },
+    });
+    const webWaiting = phoneRemoteSnapshot({
+      membership: "active",
+      web: {
+        state: "waiting_for_scan",
+        expiresAt: 1,
+        deviceName: null,
+        miniProgramCode: "data:image/png;base64,code",
+      },
+    });
+    let resolvePhoneStart: (snapshot: PhoneRemoteSnapshot) => void = () => {};
+    mocks.startPhoneRemoteIos.mockImplementation(
+      () =>
+        new Promise<PhoneRemoteSnapshot>((resolve) => {
+          resolvePhoneStart = resolve;
+        }),
+    );
+    mocks.startPhoneRemoteWeb.mockResolvedValue(webWaiting);
+    mocks.stopPhoneRemoteIos.mockResolvedValue(webWaiting);
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
+
+    const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
+    await flushPromises();
+    expect(mocks.startPhoneRemoteIos).toHaveBeenCalledTimes(1);
+
+    // 返回并切到微信小程序，继续进入连接页（手机启动仍在途）。
+    await wrapper.find(".onboarding-back").trigger("click");
+    await flushPromises();
+    const options = wrapper.findAll(".onboarding-option");
+    // 手机 App 来源默认展开：2 个实体遥控器 + 手机 App + 微信小程序。
+    expect(options).toHaveLength(4);
+    await options[3]!.trigger("click");
+    await flushPromises();
+    await wrapper.find(".primary-button").trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
+
+    // 迟到的手机启动结果返回：自动收掉手机通道，右栏仍保持小程序码。
+    resolvePhoneStart(phoneWaiting);
+    await flushPromises();
+    await flushPromises();
+    expect(mocks.stopPhoneRemoteIos).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
+    expect(wrapper.find(".onboarding-side").text()).not.toContain(
+      "用无线麦 SayAll App 扫码连接",
+    );
+    wrapper.unmount();
+  });
+
   it("公开构建没有手机运行时：选择控制设备页不显示更多控制方式", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("control_source"));
     const wrapper = await mountWizard(runtimeWith());
