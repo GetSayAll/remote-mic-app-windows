@@ -576,6 +576,9 @@ onUnmounted(() => {
   padding: 7px 10px;
   border-radius: 11px;
 }
+.voice-ime-card--compact .voice-ime-auto-head {
+  gap: 8px;
+}
 .voice-ime-card--compact .voice-ime-auto-head strong {
   font-size: 12.5px;
 }
@@ -626,6 +629,7 @@ onUnmounted(() => {
 }
 .voice-ime-card--compact .voice-ime-target-button {
   display: inline-flex;
+  gap: 5px;
   width: auto;
   height: auto;
   min-height: 26px;
