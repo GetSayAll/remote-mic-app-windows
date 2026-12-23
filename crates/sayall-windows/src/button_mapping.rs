@@ -212,8 +212,19 @@ fn schedule_open_only_foreground(target: &str) {
 pub enum EngineMessage {
     /// 监听器观察到的遥控器键盘事件（未被吞的；被吞的走 [`Self::GateEdge`]）。
     Keyboard(RawKeyboardEvent),
+    /// 多遥控器（2026-12-24）：带设备标识的键盘事件（Raw Input 按设备路径归因）。
+    /// 每台遥控器一条手势通道：设备标识 = BLE 地址 token（12 位十六进制）。
+    KeyboardFrom {
+        device: String,
+        event: RawKeyboardEvent,
+    },
     /// 监听器观察到的一份 HID 报文 usage 集合（绝对状态）。
     HidUsages(BTreeSet<u16>),
+    /// 多遥控器：带设备标识的 HID 报文 usage 集合。
+    HidUsagesFrom {
+        device: String,
+        usages: BTreeSet<u16>,
+    },
     /// 门控吞下的键盘边沿（已归因到遥控器；RawInput 来源）。
     GateEdge(ButtonEdge),
     /// 带来源标签的边沿（RC003 三键的 legacy/ETW 来源，§5.8/§5.10）。
@@ -221,12 +232,29 @@ pub enum EngineMessage {
         source: crate::raw_input::InputSource,
         edge: ButtonEdge,
     },
+    /// 多遥控器：带设备标识的来源边沿（ETW 按绑定连接归因到设备）。
+    SourceEdgeFrom {
+        source: crate::raw_input::InputSource,
+        device: String,
+        edge: ButtonEdge,
+    },
     /// 来源级释放：只取消该来源持有的按键手势，其他来源继续（§5.8）。
     ReleaseSource(crate::raw_input::InputSource),
+    /// 多遥控器：带设备标识的来源级释放（只收尾该设备的该来源手势）。
+    ReleaseSourceFrom {
+        source: crate::raw_input::InputSource,
+        device: String,
+    },
     /// Raw Input 监听器已停止：释放全部按住状态。
     ListenerStopped,
     /// 匹配的遥控器 HID 设备被移除（断连/睡眠）：释放全部按住状态。
     DeviceRemoved,
+    /// 多遥控器：指定设备的 HID 接口被移除——只重置该设备的手势通道，
+    /// 其他仍在线设备的按住/手势不受影响（对齐硬件契约「一只设备断连不得
+    /// 取消另一只设备的有效状态」）。
+    DeviceRemovedFrom {
+        device: String,
+    },
     /// 按键映射已更新：重建手势配置。
     MappingsChanged,
     /// 键位方案覆盖层已更新：重建手势配置。
@@ -1750,6 +1778,51 @@ fn note_advance_ticks(repeat_runs: &mut RepeatRuns, ticks: Vec<(RemoteButton, Bu
     }
 }
 
+/// 多遥控器（2026-12-24，对齐 Mac 多遥控器按键隔离 / 硬件契约「不同设备、相同按键
+/// 和并行会话按实例隔离」）：每台遥控器一条手势通道。
+///
+/// 每通道独立维护按键状态并集（HID/ETW/门控来源）、手势识别（双击/长按/连发）、
+/// 泄漏对冲标记、连续触发统计、常用语认领与方向键按住。设备 `None` 是旧的
+/// 单设备默认通道（无设备标识的事件与既有测试走这里，行为与过去一致）。
+/// 应用切换器与鼠标连续移动仍是全局单份（系统只有一个前台切换会话/光标）。
+struct DeviceLane {
+    merger: ButtonStateMerger,
+    recognizer: GestureRecognizer,
+    native_pending: BTreeSet<RemoteButton>,
+    repeat_runs: RepeatRuns,
+    phrase_claimed: BTreeSet<RemoteButton>,
+    directional_holds: DirectionalHolds,
+}
+
+impl DeviceLane {
+    fn new(merged: &ButtonMappings, timing: crate::send_input::ButtonGestureTiming) -> Self {
+        let mut recognizer = GestureRecognizer::new();
+        recognizer.configure_with_timing(merged, timing);
+        let mut directional_holds = DirectionalHolds::default();
+        directional_holds.set_long_press(timing.long_press_threshold());
+        Self {
+            merger: ButtonStateMerger::default(),
+            recognizer,
+            native_pending: BTreeSet::new(),
+            repeat_runs: BTreeMap::new(),
+            phrase_claimed: BTreeSet::new(),
+            directional_holds,
+        }
+    }
+}
+
+fn new_device_lane(
+    mappings: &Arc<RwLock<ButtonMappings>>,
+    profile_overlay: &Arc<RwLock<Option<ButtonMappings>>>,
+    active_model: &Arc<RwLock<RemoteModel>>,
+) -> DeviceLane {
+    let base = read_lock(mappings).clone();
+    let overlay = read_lock(profile_overlay).clone();
+    let merged = merged_mappings(&base, overlay.as_ref());
+    let timing = merged.gesture_timing_for(*read_lock(active_model));
+    DeviceLane::new(&merged, timing)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn engine_worker(
     receiver: Receiver<EngineMessage>,
@@ -1765,31 +1838,18 @@ fn engine_worker(
     macro_runtime: Arc<crate::macro_runtime::MacroRuntime>,
     pointer_motion_override: Option<bool>,
 ) {
-    let mut merger = ButtonStateMerger::default();
-    let mut recognizer = GestureRecognizer::new();
-    let initial_overlay = read_lock(&profile_overlay).clone();
-    let initial_mappings = merged_mappings(&read_lock(&mappings).clone(), initial_overlay.as_ref());
-    let initial_timing = initial_mappings.gesture_timing_for(*read_lock(&active_model));
-    recognizer.configure_with_timing(&initial_mappings, initial_timing);
-    // 泄漏对冲标记：本次按住的原始键已交付原生动作（additive：遥控器
-    // 键盘事件都会先经过 OS）。由 [`EngineMessage::Keyboard`] 的按压边沿
-    // 置位，Single 同键映射触发时消费并跳过注入；遮蔽族/来源边沿
-    // （[`EngineMessage::GateEdge`] / `SourceEdge`）置位前清除。见模块
-    // 文档"泄漏对冲"。
-    let mut native_pending: BTreeSet<RemoteButton> = BTreeSet::new();
-    // 「按住连续触发」统计：起拍建条目，释放/复位时聚合落一行。
-    let mut repeat_runs: RepeatRuns = BTreeMap::new();
-    // 常用语面板认领的按下（公开侧自持配对，2026-10-15 评审 M2）：被认领的
-    // 按下不进手势识别，其释放沿也由引擎直接消费——不依赖组件在释放沿的
-    // 返回值（那一瞬面板可能已关闭）。见 `CommonPhraseHost::handle` 的配对约定。
-    let mut phrase_claimed: BTreeSet<RemoteButton> = BTreeSet::new();
+    // 多遥控器（2026-12-24）：每设备一条手势通道；`None` 为旧的单设备默认通道。
+    // 泄漏对冲标记、连续触发统计、常用语认领、方向键按住都随通道隔离：
+    // 原先它们是引擎局部变量（单份），两只遥控器同按键并行会互相清状态/串手势。
+    let mut lanes: BTreeMap<Option<String>, DeviceLane> = BTreeMap::new();
+    lanes.insert(
+        None,
+        new_device_lane(&mappings, &profile_overlay, &active_model),
+    );
     // OK 键上下文点击：最近一次由遥控器注入成功的鼠标移动时刻（5 秒窗口）。
     let mut last_remote_move_at: Option<Instant> = None;
     // 应用切换器（Alt+Tab）临时会话：状态与计时都留在引擎线程，避免跨线程锁。
     let mut app_switcher = AppSwitcherSession::new();
-    // 方向键按住：按下/释放/长按阈值都由本表配对，配置变化与设备移除统一补释放。
-    let mut directional_holds = DirectionalHolds::default();
-    directional_holds.set_long_press(initial_timing.long_press_threshold());
     // 鼠标连续移动（issue #407）：默认启用；仅诊断/回退可用
     // SAYALL_POINTER_MOTION=0 显式关闭。
     // 只接管方向键的 mouse_move + 已开启连续执行的路径；其余行为不变。
@@ -1808,6 +1868,41 @@ fn engine_worker(
         pointer_motion::ACCEL.as_millis(),
         pointer_motion::MAX_SESSION.as_millis()
     ));
+
+    // 多遥控器（2026-12-24）：按消息的设备标识取/建对应手势通道。
+    macro_rules! lane_for {
+        ($device:expr) => {
+            lanes
+                .entry($device)
+                .or_insert_with(|| new_device_lane(&mappings, &profile_overlay, &active_model))
+        };
+    }
+    macro_rules! handle_lane_edges {
+        ($lane:expr, $edges:expr, $now:expr) => {
+            handle_edges(
+                $edges,
+                $now,
+                &mut $lane.merger,
+                &mut $lane.recognizer,
+                &mappings,
+                &profile_overlay,
+                &state,
+                &snapshot,
+                &edge_callbacks,
+                &gesture_callbacks,
+                &injector,
+                &usage,
+                &mut $lane.native_pending,
+                &mut $lane.repeat_runs,
+                &mut $lane.phrase_claimed,
+                &mut last_remote_move_at,
+                &macro_runtime,
+                &mut app_switcher,
+                &mut $lane.directional_holds,
+                &mut pointer_motion,
+            );
+        };
+    }
 
     loop {
         // 消息密集时 recv_timeout 可能一直不超时；在每条消息前补一次会话心跳，
@@ -1844,70 +1939,80 @@ fn engine_worker(
             drain_app_switcher_end(&mut app_switcher, &state);
         }
 
-        let timeout = [
-            recognizer.next_deadline(),
-            app_switcher.next_deadline(),
-            directional_holds.next_deadline(),
-            pointer_motion.next_deadline(),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        // 多遥控器：每设备通道的手势/方向按住截止时间都参与最近截止计算。
+        let timeout = app_switcher
+            .next_deadline()
+            .into_iter()
+            .chain(pointer_motion.next_deadline())
+            .chain(
+                lanes
+                    .values()
+                    .flat_map(|lane| lane.recognizer.next_deadline()),
+            )
+            .chain(
+                lanes
+                    .values()
+                    .flat_map(|lane| lane.directional_holds.next_deadline()),
+            )
+            .min()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
         let message = match timeout {
             Some(timeout) => match receiver.recv_timeout(timeout) {
                 Ok(message) => message,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let now = Instant::now();
-                    for step in directional_holds.due(now) {
-                        apply_directional_step(
-                            step,
-                            injector.as_ref(),
-                            &state,
-                            &mut directional_holds,
-                        );
-                    }
-                    // 只有连续触发计时器产生的拍才计入 map_repeat 聚合；
-                    // 双击窗补发的单击与首次长按是一次性手势（2026-10-05 评审发现 1）。
-                    let (fired, ticks) = recognizer.advance_with_ticks(now);
-                    note_advance_ticks(&mut repeat_runs, ticks);
-                    for (button, trigger) in fired {
-                        let continuous = recognizer.is_pressed(button)
-                            && recognizer.repeats_slot(button, trigger);
-                        if fire_gesture(
-                            button,
-                            trigger,
-                            now,
-                            &mappings,
-                            &profile_overlay,
-                            &state,
-                            &gesture_callbacks,
-                            &injector,
-                            &mut native_pending,
-                            &mut last_remote_move_at,
-                            &mut pointer_motion,
-                            continuous,
-                            &macro_runtime,
-                            &mut app_switcher,
-                        ) {
-                            release_directional_holds(
-                                &mut directional_holds,
+                    // 多遥控器：逐设备通道补拍（各自的识别器/方向按住互不影响）。
+                    for lane in lanes.values_mut() {
+                        for step in lane.directional_holds.due(now) {
+                            apply_directional_step(
+                                step,
                                 injector.as_ref(),
                                 &state,
-                                "terminal_action",
+                                &mut lane.directional_holds,
                             );
-                            reset_after_terminal_action(
-                                "lock_workstation",
-                                &mut merger,
-                                &mut recognizer,
-                                &mut repeat_runs,
-                                &snapshot,
-                                &edge_callbacks,
-                                &mut native_pending,
+                        }
+                        // 只有连续触发计时器产生的拍才计入 map_repeat 聚合；
+                        // 双击窗补发的单击与首次长按是一次性手势（2026-10-05 评审发现 1）。
+                        let (fired, ticks) = lane.recognizer.advance_with_ticks(now);
+                        note_advance_ticks(&mut lane.repeat_runs, ticks);
+                        for (button, trigger) in fired {
+                            let continuous = lane.recognizer.is_pressed(button)
+                                && lane.recognizer.repeats_slot(button, trigger);
+                            if fire_gesture(
+                                button,
+                                trigger,
+                                now,
+                                &mappings,
+                                &profile_overlay,
+                                &state,
+                                &gesture_callbacks,
                                 &injector,
+                                &mut lane.native_pending,
+                                &mut last_remote_move_at,
                                 &mut pointer_motion,
-                            );
-                            break;
+                                continuous,
+                                &macro_runtime,
+                                &mut app_switcher,
+                            ) {
+                                release_directional_holds(
+                                    &mut lane.directional_holds,
+                                    injector.as_ref(),
+                                    &state,
+                                    "terminal_action",
+                                );
+                                reset_after_terminal_action(
+                                    "lock_workstation",
+                                    &mut lane.merger,
+                                    &mut lane.recognizer,
+                                    &mut lane.repeat_runs,
+                                    &snapshot,
+                                    &edge_callbacks,
+                                    &mut lane.native_pending,
+                                    &injector,
+                                    &mut pointer_motion,
+                                );
+                                break;
+                            }
                         }
                     }
                     {
@@ -1929,14 +2034,16 @@ fn engine_worker(
                     app_switcher.cancel(EndReason::EngineStopped, Instant::now(), &io);
                     drain_app_switcher_end(&mut app_switcher, &state);
                     key_gate::set_app_switcher_mask(0);
-                    release_directional_holds(
-                        &mut directional_holds,
-                        injector.as_ref(),
-                        &state,
-                        "engine_stopped",
-                    );
+                    for lane in lanes.values_mut() {
+                        release_directional_holds(
+                            &mut lane.directional_holds,
+                            injector.as_ref(),
+                            &state,
+                            "engine_stopped",
+                        );
+                        finish_all_repeat_runs(&mut lane.repeat_runs, "shutdown");
+                    }
                     stop_pointer_motion(&mut pointer_motion, &injector, "engine_stopped");
-                    finish_all_repeat_runs(&mut repeat_runs, "shutdown");
                     break;
                 }
             },
@@ -1947,14 +2054,16 @@ fn engine_worker(
                     app_switcher.cancel(EndReason::EngineStopped, Instant::now(), &io);
                     drain_app_switcher_end(&mut app_switcher, &state);
                     key_gate::set_app_switcher_mask(0);
-                    release_directional_holds(
-                        &mut directional_holds,
-                        injector.as_ref(),
-                        &state,
-                        "engine_stopped",
-                    );
+                    for lane in lanes.values_mut() {
+                        release_directional_holds(
+                            &mut lane.directional_holds,
+                            injector.as_ref(),
+                            &state,
+                            "engine_stopped",
+                        );
+                        finish_all_repeat_runs(&mut lane.repeat_runs, "shutdown");
+                    }
                     stop_pointer_motion(&mut pointer_motion, &injector, "engine_stopped");
-                    finish_all_repeat_runs(&mut repeat_runs, "shutdown");
                     break;
                 }
             },
@@ -1962,155 +2071,115 @@ fn engine_worker(
 
         match message {
             EngineMessage::Keyboard(event) => {
+                if let Some(lane) = lanes.get_mut(&None) {
+                    let now = Instant::now();
+                    let edges = lane.merger.update_keyboard(event);
+                    // 遥控器键盘事件的按压边沿：原生动作已进 OS，标记待对冲。
+                    for edge in &edges {
+                        if edge.is_pressed {
+                            lane.native_pending.insert(edge.button);
+                        }
+                    }
+                    handle_lane_edges!(lane, edges, now);
+                }
+            }
+            EngineMessage::KeyboardFrom { device, event } => {
+                let lane = lane_for!(Some(device));
                 let now = Instant::now();
-                let edges = merger.update_keyboard(event);
-                // 遥控器键盘事件的按压边沿：原生动作已进 OS，标记待对冲。
+                let edges = lane.merger.update_keyboard(event);
                 for edge in &edges {
                     if edge.is_pressed {
-                        native_pending.insert(edge.button);
+                        lane.native_pending.insert(edge.button);
                     }
                 }
-                handle_edges(
-                    edges,
-                    now,
-                    &mut merger,
-                    &mut recognizer,
-                    &mappings,
-                    &profile_overlay,
-                    &state,
-                    &snapshot,
-                    &edge_callbacks,
-                    &gesture_callbacks,
-                    &injector,
-                    &usage,
-                    &mut native_pending,
-                    &mut repeat_runs,
-                    &mut phrase_claimed,
-                    &mut last_remote_move_at,
-                    &macro_runtime,
-                    &mut app_switcher,
-                    &mut directional_holds,
-                    &mut pointer_motion,
-                );
+                handle_lane_edges!(lane, edges, now);
             }
             EngineMessage::HidUsages(usages) => {
+                if let Some(lane) = lanes.get_mut(&None) {
+                    let now = Instant::now();
+                    let edges = lane.merger.update_hid_usages(usages);
+                    handle_lane_edges!(lane, edges, now);
+                }
+            }
+            EngineMessage::HidUsagesFrom { device, usages } => {
+                let lane = lane_for!(Some(device));
                 let now = Instant::now();
-                let edges = merger.update_hid_usages(usages);
-                handle_edges(
-                    edges,
-                    now,
-                    &mut merger,
-                    &mut recognizer,
-                    &mappings,
-                    &profile_overlay,
-                    &state,
-                    &snapshot,
-                    &edge_callbacks,
-                    &gesture_callbacks,
-                    &injector,
-                    &usage,
-                    &mut native_pending,
-                    &mut repeat_runs,
-                    &mut phrase_claimed,
-                    &mut last_remote_move_at,
-                    &macro_runtime,
-                    &mut app_switcher,
-                    &mut directional_holds,
-                    &mut pointer_motion,
-                );
+                let edges = lane.merger.update_hid_usages(usages);
+                handle_lane_edges!(lane, edges, now);
             }
             EngineMessage::GateEdge(edge) => {
-                let now = Instant::now();
-                let edges = merger.apply_keyboard_button_edge(edge.button, edge.is_pressed);
-                // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
-                if edge.is_pressed {
-                    native_pending.remove(&edge.button);
+                if let Some(lane) = lanes.get_mut(&None) {
+                    let now = Instant::now();
+                    let edges = lane
+                        .merger
+                        .apply_keyboard_button_edge(edge.button, edge.is_pressed);
+                    // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
+                    if edge.is_pressed {
+                        lane.native_pending.remove(&edge.button);
+                    }
+                    handle_lane_edges!(lane, edges, now);
                 }
-                handle_edges(
-                    edges,
-                    now,
-                    &mut merger,
-                    &mut recognizer,
-                    &mappings,
-                    &profile_overlay,
-                    &state,
-                    &snapshot,
-                    &edge_callbacks,
-                    &gesture_callbacks,
-                    &injector,
-                    &usage,
-                    &mut native_pending,
-                    &mut repeat_runs,
-                    &mut phrase_claimed,
-                    &mut last_remote_move_at,
-                    &macro_runtime,
-                    &mut app_switcher,
-                    &mut directional_holds,
-                    &mut pointer_motion,
-                );
             }
             EngineMessage::SourceEdge { source, edge } => {
+                if let Some(lane) = lanes.get_mut(&None) {
+                    let now = Instant::now();
+                    let edges = lane
+                        .merger
+                        .apply_source_edge(edge.button, edge.is_pressed, source);
+                    // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
+                    if edge.is_pressed {
+                        lane.native_pending.remove(&edge.button);
+                    }
+                    handle_lane_edges!(lane, edges, now);
+                }
+            }
+            EngineMessage::SourceEdgeFrom {
+                source,
+                device,
+                edge,
+            } => {
+                let lane = lane_for!(Some(device));
                 let now = Instant::now();
-                let edges = merger.apply_source_edge(edge.button, edge.is_pressed, source);
+                let edges = lane
+                    .merger
+                    .apply_source_edge(edge.button, edge.is_pressed, source);
                 // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
                 if edge.is_pressed {
-                    native_pending.remove(&edge.button);
+                    lane.native_pending.remove(&edge.button);
                 }
-                handle_edges(
-                    edges,
-                    now,
-                    &mut merger,
-                    &mut recognizer,
-                    &mappings,
-                    &profile_overlay,
-                    &state,
-                    &snapshot,
-                    &edge_callbacks,
-                    &gesture_callbacks,
-                    &injector,
-                    &usage,
-                    &mut native_pending,
-                    &mut repeat_runs,
-                    &mut phrase_claimed,
-                    &mut last_remote_move_at,
-                    &macro_runtime,
-                    &mut app_switcher,
-                    &mut directional_holds,
-                    &mut pointer_motion,
-                );
+                handle_lane_edges!(lane, edges, now);
             }
             EngineMessage::ReleaseSource(source) => {
+                // 全局来源级释放（所有设备通道）：统计丢失/管线停止等跨设备失效；
+                // 单设备的来源释放走 `ReleaseSourceFrom`。
+                for lane in lanes.values_mut() {
+                    let now = Instant::now();
+                    let edges = lane.merger.release_source(source);
+                    if !edges.is_empty() {
+                        // §5.8：只收尾该来源持有的手势；普通键与其他来源不受影响。
+                        crate::ble::gatt_note(format!(
+                            "map_release_source source={} released={}",
+                            source.label(),
+                            edges.len()
+                        ));
+                        handle_lane_edges!(lane, edges, now);
+                    }
+                }
+            }
+            EngineMessage::ReleaseSourceFrom { source, device } => {
+                let Some(lane) = lanes.get_mut(&Some(device)) else {
+                    continue;
+                };
                 let now = Instant::now();
-                let edges = merger.release_source(source);
+                let edges = lane.merger.release_source(source);
                 if !edges.is_empty() {
-                    // §5.8：只收尾该来源持有的手势；普通键与其他来源不受影响。
+                    // §5.8：只收尾该设备该来源持有的手势；其他设备不受影响。
                     crate::ble::gatt_note(format!(
                         "map_release_source source={} released={}",
                         source.label(),
                         edges.len()
                     ));
-                    handle_edges(
-                        edges,
-                        now,
-                        &mut merger,
-                        &mut recognizer,
-                        &mappings,
-                        &profile_overlay,
-                        &state,
-                        &snapshot,
-                        &edge_callbacks,
-                        &gesture_callbacks,
-                        &injector,
-                        &usage,
-                        &mut native_pending,
-                        &mut repeat_runs,
-                        &mut phrase_claimed,
-                        &mut last_remote_move_at,
-                        &macro_runtime,
-                        &mut app_switcher,
-                        &mut directional_holds,
-                        &mut pointer_motion,
-                    );
+                    handle_lane_edges!(lane, edges, now);
                 }
             }
             EngineMessage::ListenerStopped | EngineMessage::DeviceRemoved => {
@@ -2133,44 +2202,49 @@ fn engine_worker(
                 // 常用语面板（可选私有组件）：来源失效（断连、监听停止、睡眠
                 // 唤醒后的 HID 接口移除）时关闭面板并清认领状态；未接入时空操作。
                 injector.common_phrase_host().reset(reason);
-                release_directional_holds(
-                    &mut directional_holds,
-                    injector.as_ref(),
-                    &state,
-                    reason,
-                );
                 stop_pointer_motion(&mut pointer_motion, &injector, reason);
                 last_remote_move_at = None;
-                // 释放全部按住状态：取消所有手势计时，不触发动作。
-                recognizer.release_all();
-                let edges = merger.release_all();
-                native_pending.clear();
-                finish_all_repeat_runs(&mut repeat_runs, "reset");
+                // 释放全部设备通道的按住状态：取消所有手势计时，不触发动作。
                 let now = Instant::now();
-                handle_edges(
-                    edges,
-                    now,
-                    &mut merger,
-                    &mut recognizer,
-                    &mappings,
-                    &profile_overlay,
-                    &state,
-                    &snapshot,
-                    &edge_callbacks,
-                    &gesture_callbacks,
-                    &injector,
-                    &usage,
-                    &mut native_pending,
-                    &mut repeat_runs,
-                    &mut phrase_claimed,
-                    &mut last_remote_move_at,
-                    &macro_runtime,
-                    &mut app_switcher,
-                    &mut directional_holds,
-                    &mut pointer_motion,
-                );
+                for lane in lanes.values_mut() {
+                    release_directional_holds(
+                        &mut lane.directional_holds,
+                        injector.as_ref(),
+                        &state,
+                        reason,
+                    );
+                    lane.recognizer.release_all();
+                    let edges = lane.merger.release_all();
+                    lane.native_pending.clear();
+                    finish_all_repeat_runs(&mut lane.repeat_runs, "reset");
+                    handle_lane_edges!(lane, edges, now);
+                }
                 // 认领集合无需在此显式清理：被认领的按住都在上面 release_all
                 // 产生的释放边沿里配对消费并移出（见 handle_edges 释放分支）。
+            }
+            EngineMessage::DeviceRemovedFrom { device } => {
+                // 多遥控器（2026-12-24）：只重置被移除设备的手势通道——
+                // 其他仍在线设备的按住/手势/切换器不受影响（硬件契约：
+                // 一只设备断连不得取消另一只设备的有效状态）。
+                let Some(lane) = lanes.get_mut(&Some(device)) else {
+                    continue;
+                };
+                let now = Instant::now();
+                release_directional_holds(
+                    &mut lane.directional_holds,
+                    injector.as_ref(),
+                    &state,
+                    "device_removed",
+                );
+                lane.recognizer.release_all();
+                let edges = lane.merger.release_all();
+                lane.native_pending.clear();
+                finish_all_repeat_runs(&mut lane.repeat_runs, "reset");
+                let released = edges.len();
+                handle_lane_edges!(lane, edges, now);
+                crate::ble::gatt_note(format!(
+                    "map_reset source=device_removed scope=single_device released={released}"
+                ));
             }
             message @ (EngineMessage::MappingsChanged
             | EngineMessage::ProfileOverlayChanged
@@ -2189,19 +2263,22 @@ fn engine_worker(
                 let overlay = read_lock(&profile_overlay).clone();
                 let merged = merged_mappings(&base, overlay.as_ref());
                 let timing = merged.gesture_timing_for(*read_lock(&active_model));
-                release_directional_holds(
-                    &mut directional_holds,
-                    injector.as_ref(),
-                    &state,
-                    "reconfigure",
-                );
                 stop_pointer_motion(&mut pointer_motion, &injector, "reconfigure");
-                recognizer.configure_with_timing(&merged, timing);
-                directional_holds.set_long_press(timing.long_press_threshold());
-                // 配置变化重置全部手势状态：挂起的泄漏对冲标记一并失效。
-                // 常用语认领集合保留：正被认领按住的键仍靠它的释放沿配对消费。
-                native_pending.clear();
-                finish_all_repeat_runs(&mut repeat_runs, "reconfigure");
+                for lane in lanes.values_mut() {
+                    release_directional_holds(
+                        &mut lane.directional_holds,
+                        injector.as_ref(),
+                        &state,
+                        "reconfigure",
+                    );
+                    lane.recognizer.configure_with_timing(&merged, timing);
+                    lane.directional_holds
+                        .set_long_press(timing.long_press_threshold());
+                    // 配置变化重置全部手势状态：挂起的泄漏对冲标记一并失效。
+                    // 常用语认领集合保留：正被认领按住的键仍靠它的释放沿配对消费。
+                    lane.native_pending.clear();
+                    finish_all_repeat_runs(&mut lane.repeat_runs, "reconfigure");
+                }
                 let configured = crate::raw_input::ALL_BUTTONS
                     .iter()
                     .filter(|button| {
@@ -2224,20 +2301,24 @@ fn engine_worker(
                     let io = InjectorAppSwitcherIo(injector.as_ref());
                     app_switcher.cancel(EndReason::Suspended, Instant::now(), &io);
                     drain_app_switcher_end(&mut app_switcher, &state);
-                    release_directional_holds(
-                        &mut directional_holds,
-                        injector.as_ref(),
-                        &state,
-                        "suspended",
-                    );
                     stop_pointer_motion(&mut pointer_motion, &injector, "suspended");
                     last_remote_move_at = None;
                 }
                 // 暂挂边界必须丢弃手势计时。否则学习最后一下若被识别为单击，
                 // 双击窗会在解除暂挂后补发一次单击（2026-11-24 现场：学完长按
                 // 后 150ms 打开记事本）。两端都清，避免学习前遗留的计时跨入。
-                recognizer.release_all();
-                finish_all_repeat_runs(&mut repeat_runs, "suspension");
+                for lane in lanes.values_mut() {
+                    if suspended {
+                        release_directional_holds(
+                            &mut lane.directional_holds,
+                            injector.as_ref(),
+                            &state,
+                            "suspended",
+                        );
+                    }
+                    lane.recognizer.release_all();
+                    finish_all_repeat_runs(&mut lane.repeat_runs, "suspension");
+                }
                 lock_state(&state).suspended = suspended;
                 crate::ble::gatt_note(format!("map_suspension suspended={suspended}"));
             }
@@ -2248,17 +2329,21 @@ fn engine_worker(
                     let io = InjectorAppSwitcherIo(injector.as_ref());
                     app_switcher.cancel(EndReason::DeviceRemoved, Instant::now(), &io);
                     drain_app_switcher_end(&mut app_switcher, &state);
-                    release_directional_holds(
-                        &mut directional_holds,
-                        injector.as_ref(),
-                        &state,
-                        "session_inactive",
-                    );
                     stop_pointer_motion(&mut pointer_motion, &injector, "session_inactive");
                     last_remote_move_at = None;
                 }
-                recognizer.release_all();
-                finish_all_repeat_runs(&mut repeat_runs, "session_inactive");
+                for lane in lanes.values_mut() {
+                    if !active {
+                        release_directional_holds(
+                            &mut lane.directional_holds,
+                            injector.as_ref(),
+                            &state,
+                            "session_inactive",
+                        );
+                    }
+                    lane.recognizer.release_all();
+                    finish_all_repeat_runs(&mut lane.repeat_runs, "session_inactive");
+                }
                 lock_state(&state).session_inactive = !active;
                 crate::ble::gatt_note(format!("map_session active={active}"));
             }
@@ -2326,15 +2411,17 @@ fn engine_worker(
                 app_switcher.cancel(EndReason::Shutdown, Instant::now(), &io);
                 drain_app_switcher_end(&mut app_switcher, &state);
                 key_gate::set_app_switcher_mask(0);
-                release_directional_holds(
-                    &mut directional_holds,
-                    injector.as_ref(),
-                    &state,
-                    "shutdown",
-                );
+                for lane in lanes.values_mut() {
+                    release_directional_holds(
+                        &mut lane.directional_holds,
+                        injector.as_ref(),
+                        &state,
+                        "shutdown",
+                    );
+                    // 显式关闭同样要补齐进行中的连续触发聚合日志（评审发现 2）。
+                    finish_all_repeat_runs(&mut lane.repeat_runs, "shutdown");
+                }
                 stop_pointer_motion(&mut pointer_motion, &injector, "shutdown");
-                // 显式关闭同样要补齐进行中的连续触发聚合日志（评审发现 2）。
-                finish_all_repeat_runs(&mut repeat_runs, "shutdown");
                 break;
             }
         }
@@ -7508,5 +7595,174 @@ mod tests {
         );
         drop(runtime);
         drop(gate);
+    }
+
+    /// 多遥控器（2026-12-24）：两支遥控器按同一按键并行时手势状态按设备隔离
+    /// （硬件契约：不同设备、相同按键和并行会话按实例隔离）。
+    #[test]
+    fn multi_device_lanes_isolate_same_button_gestures() {
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let shortcut = |key: KeyCode| ButtonAction::Shortcut {
+            chord: KeyChord { keys: vec![key] },
+        };
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Ok,
+            ButtonActions {
+                single: shortcut(KeyCode::Enter),
+                double: shortcut(KeyCode::Space),
+                ..ButtonActions::default()
+            },
+        );
+        runtime.set_mappings(mappings);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let tap = |device: &str, sender: &Sender<EngineMessage>| {
+            sender
+                .send(EngineMessage::HidUsagesFrom {
+                    device: device.to_owned(),
+                    usages: hid_usages_of(RemoteButton::Ok),
+                })
+                .unwrap();
+            sender
+                .send(EngineMessage::HidUsagesFrom {
+                    device: device.to_owned(),
+                    usages: BTreeSet::new(),
+                })
+                .unwrap();
+        };
+        let device_a = "c05d39c2d9db";
+        let device_b = "e85540b1b76b";
+
+        // 两支遥控器在双击窗内各按一次同一键：各自独立成单击，不拼成双击。
+        tap(device_a, &sender);
+        tap(device_b, &sender);
+        assert!(wait_until(
+            || fired.lock().unwrap().len() >= 2,
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(200));
+        {
+            let triggers = fired.lock().unwrap();
+            assert_eq!(triggers.len(), 2, "{triggers:?}");
+            assert!(
+                triggers
+                    .iter()
+                    .all(|trigger| *trigger == ButtonTrigger::Single),
+                "{triggers:?}"
+            );
+        }
+
+        // A 连按两下 → A 双击；B 期间按下的一击仍独立成单击（互不吞并）。
+        fired.lock().unwrap().clear();
+        tap(device_a, &sender);
+        tap(device_b, &sender);
+        tap(device_a, &sender);
+        assert!(wait_until(
+            || fired.lock().unwrap().len() >= 2,
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(350));
+        {
+            let triggers = fired.lock().unwrap();
+            assert_eq!(triggers.len(), 2, "{triggers:?}");
+            assert_eq!(
+                triggers
+                    .iter()
+                    .filter(|trigger| **trigger == ButtonTrigger::Double)
+                    .count(),
+                1,
+                "{triggers:?}"
+            );
+            assert_eq!(
+                triggers
+                    .iter()
+                    .filter(|trigger| **trigger == ButtonTrigger::Single)
+                    .count(),
+                1,
+                "{triggers:?}"
+            );
+        }
+        drop(runtime);
+    }
+
+    /// 多遥控器：一只设备的接口移除只重置它自己的手势通道——另一只设备
+    /// 挂起的单击不被取消（对齐硬件契约「一只设备断连不得取消另一只」）。
+    #[test]
+    fn device_removed_from_only_resets_its_own_lane() {
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let shortcut = |key: KeyCode| ButtonAction::Shortcut {
+            chord: KeyChord { keys: vec![key] },
+        };
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Ok,
+            ButtonActions {
+                single: shortcut(KeyCode::Enter),
+                double: shortcut(KeyCode::Space),
+                ..ButtonActions::default()
+            },
+        );
+        runtime.set_mappings(mappings);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let device_a = "c05d39c2d9db";
+        let device_b = "e85540b1b76b";
+        // B 按下并松开：进入双击窗等待（挂起的单击）。
+        sender
+            .send(EngineMessage::HidUsagesFrom {
+                device: device_b.to_owned(),
+                usages: hid_usages_of(RemoteButton::Ok),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::HidUsagesFrom {
+                device: device_b.to_owned(),
+                usages: BTreeSet::new(),
+            })
+            .unwrap();
+        // A 的接口移除：只重置 A 的通道，不得取消 B 的挂起单击。
+        sender
+            .send(EngineMessage::DeviceRemovedFrom {
+                device: device_a.to_owned(),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || fired.lock().unwrap().len() >= 1,
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            fired.lock().unwrap().len(),
+            1,
+            "另一只设备移除不应取消 B 的挂起单击"
+        );
+        drop(runtime);
     }
 }

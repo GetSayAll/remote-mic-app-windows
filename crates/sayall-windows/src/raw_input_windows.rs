@@ -736,9 +736,18 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
                     state.matched_device_count = remaining.len() as u32;
                     state.last_error = None;
                     drop(state);
-                    // 被移除的设备可能留下按住状态：让引擎释放一次。当前引擎还没有
-                    // 设备维度（下一阶段），会连带取消在场设备的按住手势——比粘键安全。
-                    let _ = context.engine.send(EngineMessage::DeviceRemoved);
+                    // 被移除的设备可能留下按住状态：只重置这台设备的手势通道，
+                    // 其他仍在线设备的按住/手势不受影响（多遥控器 2026-12-24）。
+                    match crate::remote_target::match_token(&device_path) {
+                        Some(device) => {
+                            let _ = context
+                                .engine
+                                .send(EngineMessage::DeviceRemovedFrom { device });
+                        }
+                        None => {
+                            let _ = context.engine.send(EngineMessage::DeviceRemoved);
+                        }
+                    }
                     crate::ble::gatt_note(
                         "raw_input device_change action=device_removed phase=ready reason=other_remote_present"
                             .to_owned(),
@@ -1025,8 +1034,10 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             }
         }
         // 多遥控器（2026-12-24，对齐 Mac「操作实体遥控器时页面自动切到对应设备」）：
-        // 报文来自集合里的哪一支，哪一支就成为当前活动设备（界面/按键页跟随）。
-        crate::remote_target::activate_matching(&normalized);
+        // 报文来自集合里的哪一支，哪一支就成为当前活动设备（界面/按键页跟随），
+        // 同时作为按键边沿的设备标识（手势状态按设备隔离）。
+        let device = crate::remote_target::activate_matching(&normalized)
+            .map(crate::remote_target::address_token);
         let now = Instant::now();
         let raw_event_count = {
             let mut state = context.snapshot.lock().unwrap();
@@ -1077,11 +1088,30 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             }
             // 设备已归因的键盘事件交给引擎（additive：普通键的映射投递
             // 只走本通道，钩子不再按 VK 吞键）。
-            let _ = context.engine.send(EngineMessage::Keyboard(event));
+            match device {
+                Some(device) => {
+                    let _ = context
+                        .engine
+                        .send(EngineMessage::KeyboardFrom { device, event });
+                }
+                None => {
+                    let _ = context.engine.send(EngineMessage::Keyboard(event));
+                }
+            }
         } else if header.dwType == RIM_TYPEHID.0 {
             for report in parse_raw_hid_body(body).map_err(|error| error.to_string())? {
                 let usages = decode_report_usages(report).map_err(|error| error.to_string())?;
-                let _ = context.engine.send(EngineMessage::HidUsages(usages));
+                match &device {
+                    Some(device) => {
+                        let _ = context.engine.send(EngineMessage::HidUsagesFrom {
+                            device: device.clone(),
+                            usages,
+                        });
+                    }
+                    None => {
+                        let _ = context.engine.send(EngineMessage::HidUsages(usages));
+                    }
+                }
             }
         }
         Ok(())

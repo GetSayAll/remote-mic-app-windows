@@ -19,7 +19,7 @@ use crate::bthport_etw::{
 };
 use crate::button_mapping::EngineMessage;
 use crate::raw_input::{InputSource, RawInputSnapshot, RemoteButton};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -155,11 +155,135 @@ pub(crate) fn address_bytes_from_u64(address: u64) -> [u8; 6] {
     [be[7], be[6], be[5], be[4], be[3], be[2]]
 }
 
-/// 生产地址来源（Phase 3）：环境变量（门禁）优先，否则用应用正在用的那支
-/// 遥控器（`remote_target`，随 BLE 会话发布/清除）。动态求值——BLE 会话
+/// 生产地址来源（Phase 3）：环境变量（门禁）优先，否则用应用已连接的遥控器
+/// 地址集合（`remote_target`，随 BLE 会话发布/清除）。动态求值——BLE 会话
 /// 通常晚于管线线程就绪。
-fn current_expected_address() -> Option<[u8; 6]> {
-    expected_address_from_env().or_else(|| crate::remote_target::get().map(address_bytes_from_u64))
+///
+/// 多遥控器（2026-12-24）：返回**全部**预期地址（各支 RC003 各自绑定自己的
+/// 连接）；单设备时与旧的单地址行为一致。
+fn current_expected_addresses() -> Vec<[u8; 6]> {
+    if let Some(address) = expected_address_from_env() {
+        return vec![address];
+    }
+    crate::remote_target::addresses()
+        .into_iter()
+        .map(address_bytes_from_u64)
+        .collect()
+}
+
+/// 多遥控器（2026-12-24）：每连接一个独立的单设备 [`BindingState`]。
+///
+/// 不同 RC003 的 BLE 连接句柄各自观察发现/完成/0x0064 通知，互不干扰：
+/// 每连接独立 tracker / 恢复窗口 / 基线；边沿带上设备 token，交给引擎按设备
+/// 手势通道隔离。单连接时行为与原单实例 BindingState 完全一致。
+#[derive(Default)]
+struct BindingSet {
+    states: BTreeMap<u16, BindingState>,
+    /// 连接句柄 → 对端地址（LE 6 字节），来自 ConnectionComplete。
+    addresses: BTreeMap<u16, [u8; 6]>,
+}
+
+impl BindingSet {
+    fn token_for(&self, connection: u16) -> Option<String> {
+        self.addresses.get(&connection).map(|address| {
+            crate::remote_target::address_token(crate::bthport_etw::address_u64(address))
+        })
+    }
+
+    fn is_bound(&self, connection: u16) -> bool {
+        self.states
+            .get(&connection)
+            .is_some_and(|state| state.bound_handle() == Some(connection))
+    }
+
+    fn any_bound(&self) -> bool {
+        self.states
+            .values()
+            .any(|state| state.bound_handle().is_some())
+    }
+
+    fn is_dispatch_ready(&self) -> bool {
+        self.states.values().any(|state| state.is_dispatch_ready())
+    }
+
+    fn epoch(&self) -> u64 {
+        self.states.values().map(|state| state.epoch()).sum()
+    }
+
+    /// 发现响应：已知非目标的连接忽略（防误绑）；命中目标的连接各自绑定。
+    fn observe_discovery(&mut self, connection: u16, expected: &[[u8; 6]], fresh: bool) {
+        let target = match self.addresses.get(&connection).copied() {
+            Some(address) if !expected.is_empty() && !expected.contains(&address) => return,
+            Some(address) if !expected.is_empty() => Some(address),
+            None if !expected.is_empty() => expected.first().copied(),
+            _ => None,
+        };
+        let state = self.states.entry(connection).or_default();
+        state.observe_discovery_expected(connection, target, fresh && target.is_some());
+    }
+
+    /// LE 连接完成：登记地址；地址在预期集合里才建立权威绑定。
+    fn observe_connection_complete(
+        &mut self,
+        connection: u16,
+        address: &[u8; 6],
+        expected: &[[u8; 6]],
+    ) {
+        self.addresses.insert(connection, *address);
+        if expected.iter().any(|candidate| candidate == address) {
+            self.states
+                .entry(connection)
+                .or_default()
+                .observe_connection_complete(connection, address, address);
+        }
+    }
+
+    fn observe_notification(
+        &mut self,
+        connection: u16,
+        truncated: bool,
+        usages: &[u16],
+    ) -> Option<Vec<KeyEdge>> {
+        self.states
+            .get_mut(&connection)?
+            .observe_notification(connection, truncated, usages)
+    }
+
+    /// 单连接断开：只移除该连接的绑定；返回它的释放边沿与该连接设备 token。
+    fn forget_connection(&mut self, connection: u16) -> Option<(Vec<KeyEdge>, Option<String>)> {
+        let token = self.token_for(connection);
+        self.addresses.remove(&connection);
+        let mut state = self.states.remove(&connection)?;
+        if state.bound_handle() != Some(connection) {
+            return None;
+        }
+        Some((state.release(), token))
+    }
+
+    /// 预期地址与已知连接对齐（切换设备/地址晚发布）：按地址绑定/改绑对应连接。
+    fn reconcile(&mut self, expected: &[[u8; 6]]) -> Vec<(Option<String>, Vec<KeyEdge>)> {
+        if expected.is_empty() {
+            return Vec::new();
+        }
+        let mut groups = Vec::new();
+        let connections: Vec<(u16, [u8; 6])> = self
+            .addresses
+            .iter()
+            .map(|(connection, address)| (*connection, *address))
+            .collect();
+        for (connection, address) in connections {
+            if !expected.contains(&address) {
+                continue;
+            }
+            let token = self.token_for(connection);
+            let state = self.states.entry(connection).or_default();
+            let edges = state.reconcile(Some(address));
+            if !edges.is_empty() {
+                groups.push((token, edges));
+            }
+        }
+        groups
+    }
 }
 
 const FRAME_QUEUE: usize = 4096;
@@ -552,7 +676,7 @@ fn run_pipeline(
         );
     }
     let mut owner = OwnerTracker::default();
-    let mut binding = BindingState::default();
+    let mut binding = BindingSet::default();
     let mut ordinary_gate = OrdinaryGate::default();
     let mut trusted_runs: u32 = 0;
     let mut last_trusted_at: Option<Instant> = None;
@@ -575,12 +699,12 @@ fn run_pipeline(
                     ));
                 }
                 if mentions_rc003 {
-                    let expected = current_expected_address();
-                    let expected_fresh = expected.is_some()
+                    let expected = current_expected_addresses();
+                    let expected_fresh = !expected.is_empty()
                         && crate::remote_target::updated_recently(std::time::Duration::from_secs(
                             3,
                         ));
-                    binding.observe_discovery_expected(connection, expected, expected_fresh);
+                    binding.observe_discovery(connection, &expected, expected_fresh);
                     crate::ble::gatt_note(format!(
                         "three_key_etw bound conn={connection} epoch={}",
                         binding.epoch()
@@ -592,19 +716,17 @@ fn run_pipeline(
                 address,
             })) => {
                 // 地址动态求值：BLE 会话晚于管线就绪（生产由 remote_target 提供）。
-                match current_expected_address() {
-                    Some(expected) => {
-                        binding.observe_connection_complete(connection, &address, &expected);
+                let expected = current_expected_addresses();
+                if expected.is_empty() {
+                    if !address_notice_logged {
+                        address_notice_logged = true;
+                        crate::ble::gatt_note(
+                            "three_key_etw notice=no_expected_address reason=no_env_and_no_remote_target"
+                                .to_owned(),
+                        );
                     }
-                    None => {
-                        if !address_notice_logged {
-                            address_notice_logged = true;
-                            crate::ble::gatt_note(
-                                "three_key_etw notice=no_expected_address reason=no_env_and_no_remote_target"
-                                    .to_owned(),
-                            );
-                        }
-                    }
+                } else {
+                    binding.observe_connection_complete(connection, &address, &expected);
                 }
             }
             Ok(PipelineEvent::Frame(EtwFrame::KeyReport {
@@ -642,6 +764,7 @@ fn run_pipeline(
                 let edges = binding.observe_notification(connection, truncated, &usages);
                 if let Some(edges) = edges {
                     let owner_is_etw = owner.current() == ThreeKeyOwner::Etw;
+                    let device = binding.token_for(connection);
                     send_edges(
                         &edges,
                         &engine,
@@ -649,6 +772,7 @@ fn run_pipeline(
                         ordinary_requested,
                         &raw_input_snapshot,
                         &mut ordinary_gate,
+                        device.as_deref(),
                     );
                 }
             }
@@ -661,7 +785,7 @@ fn run_pipeline(
                 if probe {
                     crate::ble::gatt_note(format!(
                         "three_key_etw notice=trusted run={trusted_runs} bound={} ready={}",
-                        binding.bound_handle().is_some(),
+                        binding.any_bound(),
                         binding.is_dispatch_ready()
                     ));
                 }
@@ -679,8 +803,29 @@ fn run_pipeline(
                 );
             }
             Ok(PipelineEvent::Disconnected { connection, reason }) => {
-                binding.forget_connection(connection);
-                if binding.bound_handle() == Some(connection) {
+                let was_bound = binding.is_bound(connection);
+                let released = binding.forget_connection(connection);
+                if let Some((edges, token)) = released {
+                    // 多遥控器（2026-12-24）：只释放该连接持有的边沿/来源，其他设备不受影响。
+                    let device = token.as_deref();
+                    send_release_edges(&edges, &engine, ordinary_requested, device);
+                    match device {
+                        Some(device) => {
+                            let _ = engine.send(EngineMessage::ReleaseSourceFrom {
+                                source: InputSource::Etw,
+                                device: device.to_owned(),
+                            });
+                        }
+                        None => {
+                            let _ = engine.send(EngineMessage::ReleaseSource(InputSource::Etw));
+                        }
+                    }
+                    crate::ble::gatt_note(format!(
+                        "three_key_etw action=release reason=hci_disconnected released={}",
+                        edges.len()
+                    ));
+                }
+                if was_bound {
                     let reason_code =
                         reason.map_or_else(|| "none".to_owned(), |value| format!("0x{value:02X}"));
                     crate::ble::gatt_note(format!(
@@ -688,12 +833,6 @@ fn run_pipeline(
                         hci_disconnect_cause_label(reason),
                     ));
                     ordinary_gate.clear();
-                    release_etw_full(
-                        &mut binding,
-                        &engine,
-                        "hci_disconnected",
-                        ordinary_requested,
-                    );
                     trusted_runs = 0;
                     etw_ready = false;
                 }
@@ -701,8 +840,8 @@ fn run_pipeline(
             Err(RecvTimeoutError::Timeout) => {
                 // 切换遥控器时连接完成早于地址发布：按预期地址与观察到的
                 // 连接表对齐绑定（不依赖 discovery，避开采集器过滤窗口）。
-                let edges = binding.reconcile(current_expected_address());
-                if !edges.is_empty() {
+                let expected = current_expected_addresses();
+                for (device, edges) in binding.reconcile(&expected) {
                     send_edges(
                         &edges,
                         &engine,
@@ -710,6 +849,7 @@ fn run_pipeline(
                         ordinary_requested,
                         &raw_input_snapshot,
                         &mut ordinary_gate,
+                        device.as_deref(),
                     );
                 }
             }
@@ -724,7 +864,7 @@ fn run_pipeline(
 
         // 绑定状态回写（attach 补偿据此外判）：每拍从当前绑定推导，
         // 覆盖绑定/释放/断连等全部路径，不依赖单独事件。
-        bound.store(binding.bound_handle().is_some(), Ordering::Relaxed);
+        bound.store(binding.any_bound(), Ordering::Relaxed);
 
         // 统计心跳超时（中继断开/采集器停滞）：按丢失处理并释放 ETW 来源，
         // 不能停留在旧的 trusted 状态（否则 owner/D2 都不会回退）。
@@ -765,6 +905,8 @@ fn run_pipeline(
 }
 
 /// 把绑定边沿送入映射引擎；8 个原生效果键先过 [`OrdinaryGate`]。
+/// 多遥控器（2026-12-24）：`device` 为来源设备的 BLE 地址 token（None = 旧默认通道）。
+#[allow(clippy::too_many_arguments)]
 fn send_edges(
     edges: &[KeyEdge],
     engine: &mpsc::Sender<EngineMessage>,
@@ -772,6 +914,7 @@ fn send_edges(
     ordinary_requested: bool,
     raw_input_snapshot: &Arc<Mutex<RawInputSnapshot>>,
     ordinary_gate: &mut OrdinaryGate,
+    device: Option<&str>,
 ) {
     if !source_ready {
         return;
@@ -829,13 +972,22 @@ fn send_edges(
                 }
             }
         }
-        let _ = engine.send(EngineMessage::SourceEdge {
-            source: InputSource::Etw,
-            edge: crate::raw_input::ButtonEdge {
-                button,
-                is_pressed: edge.down,
+        let edge = crate::raw_input::ButtonEdge {
+            button,
+            is_pressed: edge.down,
+        };
+        let message = match device {
+            Some(device) => EngineMessage::SourceEdgeFrom {
+                source: InputSource::Etw,
+                device: device.to_owned(),
+                edge,
             },
-        });
+            None => EngineMessage::SourceEdge {
+                source: InputSource::Etw,
+                edge,
+            },
+        };
+        let _ = engine.send(message);
     }
 }
 
@@ -868,39 +1020,67 @@ fn hci_disconnect_cause_label(reason: Option<u8>) -> &'static str {
     }
 }
 
-/// 全量释放（断连/管线停止）：解绑并收尾；重连后需重新发现绑定。
+/// 全量释放（统计丢失/管线停止）：释放全部连接的绑定并收尾（每连接独立边沿 +
+/// 设备标识）；重连后需重新发现绑定。
 fn release_etw_full(
-    binding: &mut BindingState,
+    binding: &mut BindingSet,
     engine: &mpsc::Sender<EngineMessage>,
     reason: &'static str,
     ordinary_requested: bool,
 ) {
-    let edges = binding.release();
-    send_release_edges(&edges, engine, ordinary_requested);
+    let connections: Vec<u16> = binding.states.keys().copied().collect();
+    let mut released = 0usize;
+    for connection in &connections {
+        let device = binding.token_for(*connection);
+        if let Some(state) = binding.states.get_mut(connection) {
+            let edges = state.release();
+            released += edges.len();
+            send_release_edges(&edges, engine, ordinary_requested, device.as_deref());
+        }
+    }
     let _ = engine.send(EngineMessage::ReleaseSource(InputSource::Etw));
-    binding.mark_recovering();
-    crate::ble::gatt_note(format!("three_key_etw action=release reason={reason}"));
+    for state in binding.states.values_mut() {
+        state.mark_recovering();
+    }
+    crate::ble::gatt_note(format!(
+        "three_key_etw action=release reason={reason} devices={} released={released}",
+        connections.len()
+    ));
 }
 
 /// 链路仍在的失效（统计丢失/owner 回退）：保留绑定，只收尾已派发的手势，
 /// 随后进入基线窗口（§5.8：恢复后的首份报告只建基线，不重放 DOWN）。
 fn release_etw_keep_binding(
-    binding: &mut BindingState,
+    binding: &mut BindingSet,
     engine: &mpsc::Sender<EngineMessage>,
     reason: &'static str,
     ordinary_requested: bool,
 ) {
-    let edges = binding.release_held_keep_binding();
-    send_release_edges(&edges, engine, ordinary_requested);
+    let connections: Vec<u16> = binding.states.keys().copied().collect();
+    let mut released = 0usize;
+    for connection in &connections {
+        let device = binding.token_for(*connection);
+        if let Some(state) = binding.states.get_mut(connection) {
+            let edges = state.release_held_keep_binding();
+            released += edges.len();
+            send_release_edges(&edges, engine, ordinary_requested, device.as_deref());
+        }
+    }
     let _ = engine.send(EngineMessage::ReleaseSource(InputSource::Etw));
-    binding.mark_recovering();
-    crate::ble::gatt_note(format!("three_key_etw action=release reason={reason}"));
+    for state in binding.states.values_mut() {
+        state.mark_recovering();
+    }
+    crate::ble::gatt_note(format!(
+        "three_key_etw action=release reason={reason} devices={} released={released}",
+        connections.len()
+    ));
 }
 
 fn send_release_edges(
     edges: &[KeyEdge],
     engine: &mpsc::Sender<EngineMessage>,
     ordinary_requested: bool,
+    device: Option<&str>,
 ) {
     for edge in edges {
         if edge.down {
@@ -909,18 +1089,27 @@ fn send_release_edges(
         let Some(button) = etw_button_for_usage(edge.usage, ordinary_requested) else {
             continue;
         };
-        let _ = engine.send(EngineMessage::SourceEdge {
-            source: InputSource::Etw,
-            edge: crate::raw_input::ButtonEdge {
-                button,
-                is_pressed: false,
+        let edge = crate::raw_input::ButtonEdge {
+            button,
+            is_pressed: false,
+        };
+        let message = match device {
+            Some(device) => EngineMessage::SourceEdgeFrom {
+                source: InputSource::Etw,
+                device: device.to_owned(),
+                edge,
             },
-        });
+            None => EngineMessage::SourceEdge {
+                source: InputSource::Etw,
+                edge,
+            },
+        };
+        let _ = engine.send(message);
     }
 }
 
 fn handle_untrusted(
-    binding: &mut BindingState,
+    binding: &mut BindingSet,
     engine: &mpsc::Sender<EngineMessage>,
     reason: &str,
     ordinary_requested: bool,
@@ -931,7 +1120,7 @@ fn handle_untrusted(
 
 fn apply_transition(
     transition: &OwnerTransition,
-    binding: &mut BindingState,
+    binding: &mut BindingSet,
     engine: &mpsc::Sender<EngineMessage>,
     ordinary_requested: bool,
 ) {
@@ -1090,7 +1279,7 @@ mod tests {
         gate: &mut OrdinaryGate,
     ) -> Vec<(RemoteButton, bool)> {
         let (sender, receiver) = mpsc::channel();
-        send_edges(edges, &sender, true, true, snapshot, gate);
+        send_edges(edges, &sender, true, true, snapshot, gate, None);
         let mut dispatched = Vec::new();
         while let Ok(message) = receiver.try_recv() {
             if let EngineMessage::SourceEdge {
@@ -1450,5 +1639,54 @@ mod tests {
         assert_eq!(hci_disconnect_cause_label(Some(0x15)), "remote_power_off");
         assert_eq!(hci_disconnect_cause_label(Some(0xFE)), "other");
         assert_eq!(hci_disconnect_cause_label(None), "unknown");
+    }
+
+    /// 多遥控器（2026-12-24）：每连接独立绑定——两支 RC003 同时在线时各自
+    /// 绑定、各自跟踪键态；断开一支只释放它自己的边沿与来源，另一支仍可派发。
+    #[test]
+    fn binding_set_binds_two_connections_independently_and_releases_one() {
+        let mut set = BindingSet::default();
+        let target_a = address_bytes_from_u64(0x00C0_5D39_C2D9_DBu64);
+        let target_b = address_bytes_from_u64(0x00E8_5540_B1B7_6Bu64);
+        let expected = [target_a, target_b];
+        set.observe_connection_complete(0x0200, &target_a, &expected);
+        set.observe_connection_complete(0x0300, &target_b, &expected);
+        assert!(set.any_bound());
+        assert!(set.is_dispatch_ready());
+        assert_eq!(set.token_for(0x0200).as_deref(), Some("c05d39c2d9db"));
+        assert_eq!(set.token_for(0x0300).as_deref(), Some("e85540b1b76b"));
+
+        // 两个连接各自产生边沿（独立 tracker）——同时按住同一键互不影响。
+        let a = set.observe_notification(0x0200, false, &[0x00F1]).unwrap();
+        let b = set.observe_notification(0x0300, false, &[0x00F1]).unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(b.len(), 1);
+
+        // 断开 A：只释放 A 的按住与绑定；B 仍就绪。
+        let (released, token) = set.forget_connection(0x0200).expect("A bound");
+        assert_eq!(token.as_deref(), Some("c05d39c2d9db"));
+        assert_eq!(released.len(), 1);
+        assert!(set.is_dispatch_ready(), "B 仍应保持可派发");
+        assert_eq!(set.token_for(0x0200), None);
+        // B 解除按住照常产生 UP。
+        let b_up = set.observe_notification(0x0300, false, &[]).unwrap();
+        assert_eq!(b_up.len(), 1);
+        assert!(!b_up[0].down);
+    }
+
+    /// 多遥控器：已知非目标连接的发现/通知不绑定、不派发（防误绑）。
+    #[test]
+    fn binding_set_ignores_non_target_connection_discovery() {
+        let mut set = BindingSet::default();
+        let target = address_bytes_from_u64(0x00C0_5D39_C2D9_DBu64);
+        let other = address_bytes_from_u64(0x0011_2233_4455_66u64);
+        let expected = [target];
+        set.observe_connection_complete(0x0200, &other, &expected);
+        assert!(!set.any_bound());
+        set.observe_discovery(0x0200, &expected, true);
+        assert!(!set.any_bound(), "已知非目标连接的发现不得建立绑定");
+        set.observe_connection_complete(0x0300, &target, &expected);
+        assert!(set.is_dispatch_ready());
+        assert!(set.observe_notification(0x0200, false, &[0x00F1]).is_none());
     }
 }

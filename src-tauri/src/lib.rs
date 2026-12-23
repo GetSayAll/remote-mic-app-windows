@@ -6573,6 +6573,47 @@ pub fn run() {
                 }
             }
 
+            // 多遥控器（2026-12-24）：活动设备变化回写设置——按键/语音自动切到
+            // 另一支后，把当前活动设备记进 settings（1s 低频轮询，变化才写盘），
+            // 下次启动按活动设备优先恢复。
+            #[cfg(windows)]
+            {
+                let active_platform = Arc::clone(&platform);
+                let active_settings = settings.clone();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("sayall-active-remote".to_owned())
+                    .spawn(move || {
+                        let mut last = active_settings
+                            .load()
+                            .map(|loaded| loaded.active_remote_id)
+                            .unwrap_or(None);
+                        loop {
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                            let Some(active) = active_platform
+                                .remote_device_snapshots()
+                                .into_iter()
+                                .find(|device| device.active && !device.device_id.is_empty())
+                            else {
+                                continue;
+                            };
+                            if last.as_deref() == Some(active.device_id.as_str()) {
+                                continue;
+                            }
+                            if active_settings
+                                .save_active_remote_id(active.device_id.clone())
+                                .is_ok()
+                            {
+                                last = Some(active.device_id);
+                            }
+                        }
+                    })
+                {
+                    sayall_windows::gatt_note(format!(
+                        "settings feature=application action=spawn_active_remote_sync phase=completed terminal_result=failed error={error}"
+                    ));
+                }
+            }
+
             match settings.load_voice_hold_hotkey() {
                 Ok(hotkey) => {
                     sayall_windows::gatt_note(format!(

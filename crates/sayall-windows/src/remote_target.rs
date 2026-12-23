@@ -150,6 +150,16 @@ pub fn matches_any(text: &str) -> bool {
         .any(|address| matches_address(text, *address))
 }
 
+/// 多遥控器（2026-12-24）：文本命中的设备 token（BLE 地址 12 位十六进制）；
+/// 未命中返回 None。供 Raw Input 给按键边沿打设备标识（手势按设备隔离）。
+pub fn match_token(text: &str) -> Option<String> {
+    lock()
+        .addresses
+        .iter()
+        .find(|address| matches_address(text, **address))
+        .map(|address| address_token(*address))
+}
+
 /// 多遥控器（2026-12-24，对齐 Mac「操作实体遥控器时页面自动切到对应设备」）：
 /// 报文/报道路径命中集合里的某一支 ⇒ 把它切为当前活动设备。返回命中的地址；
 /// 没命中或未变化时返回当前活动（或 None）。
