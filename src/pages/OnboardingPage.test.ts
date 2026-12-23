@@ -2121,6 +2121,27 @@ describe("Onboarding input tool step", () => {
     expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
       "true",
     );
+    // 没读到真实配置前禁用控件：避免把默认值写回覆盖用户已有配置。
+    expect(wrapper.find(".voice-ime-auto-card .toggle-input").attributes("disabled")).toBeDefined();
+
+    // 输入法卡片里的「重新检测」可重试读取，成功后恢复控件并显示真实配置。
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [{ id: "ime-1", name: "微软拼音" }],
+      activeId: "ime-1",
+    });
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: false,
+      targetId: null,
+      restore: false,
+    });
+    await wrapper.find(".voice-ime-message .tool-website-link").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".voice-ime-auto-card").text()).toContain("微软拼音");
+    expect(wrapper.find(".voice-ime-auto-card").text()).not.toContain("操作没有完成，请稍后重试。");
+    expect(
+      wrapper.find(".voice-ime-auto-card .toggle-input").attributes("disabled"),
+    ).toBeUndefined();
   });
 
   it("keeps legacy 不按键 settings usable on the input tool step", async () => {

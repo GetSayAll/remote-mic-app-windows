@@ -37,6 +37,8 @@ const props = defineProps<{
   imeEnabled: boolean;
   imeTargetId: string | null;
   imeRestore: boolean;
+  /** 已成功读取到真实输入法配置；未就绪时禁用控件，避免用默认值覆盖用户配置。 */
+  imeReady: boolean;
   imeBusy: boolean;
   imeMessage: string;
 }>();
@@ -136,7 +138,7 @@ const imeTargetLabel = computed(() => {
 });
 
 function toggleImeList(): void {
-  if (!props.imeEnabled || props.imeBusy) return;
+  if (!props.imeReady || !props.imeEnabled || props.imeBusy) return;
   if (!imeListExpanded.value) {
     imeListExpanded.value = true;
     emit("refreshImeList");
@@ -231,7 +233,7 @@ onUnmounted(() => {
                       class="toggle-input"
                       type="checkbox"
                       :checked="imeEnabled"
-                      :disabled="imeBusy"
+                      :disabled="imeBusy || !imeReady"
                       :aria-label="t('自动切换输入法')"
                       @change="onImeToggle"
                     />
@@ -248,7 +250,7 @@ onUnmounted(() => {
                     <button
                       class="voice-ime-target-button"
                       type="button"
-                      :disabled="imeBusy"
+                      :disabled="imeBusy || !imeReady"
                       :aria-expanded="imeListExpanded"
                       :aria-label="t('目标输入法')"
                       @click="toggleImeList"
@@ -303,12 +305,22 @@ onUnmounted(() => {
                   <input
                     type="checkbox"
                     :checked="imeRestore"
-                    :disabled="imeBusy || !imeEnabled"
+                    :disabled="imeBusy || !imeEnabled || !imeReady"
                     @change="onImeRestoreChange"
                   />
                   <span>{{ t("语音输入结束后恢复原输入法") }}</span>
                 </label>
-                <p v-if="imeMessage" class="voice-ime-message">{{ imeMessage }}</p>
+                <div v-if="imeMessage" class="voice-ime-message">
+                  <span>{{ imeMessage }}</span>
+                  <button
+                    v-if="!imeReady && !imeBusy"
+                    class="tool-website-link"
+                    type="button"
+                    @click="$emit('refreshImeList')"
+                  >
+                    {{ t("重新检测") }}
+                  </button>
+                </div>
               </div>
             </template>
           </div>

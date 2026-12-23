@@ -487,9 +487,13 @@ const imeTargetId = ref<string | null>(null);
 const imeRestore = ref(true);
 const imeBusy = ref(false);
 const imeMessage = ref("");
+/** 至少成功读取过一次真实配置；未就绪时界面禁用控件，避免把默认值写回覆盖用户配置。 */
+const imeReady = ref(false);
 let imeRefreshGeneration = 0;
 
 async function refreshImeSettings(options: { silent?: boolean } = {}): Promise<void> {
+  // 静默刷新（窗口聚焦 / 展开列表）不能打断正在保存的请求，否则旧值会盖掉刚保存的结果。
+  if (options.silent && imeBusy.value) return;
   const generation = ++imeRefreshGeneration;
   if (!options.silent) imeMessage.value = "";
   try {
@@ -503,6 +507,8 @@ async function refreshImeSettings(options: { silent?: boolean } = {}): Promise<v
     imeEnabled.value = config.enabled;
     imeTargetId.value = config.targetId;
     imeRestore.value = config.restore;
+    imeReady.value = true;
+    imeMessage.value = "";
   } catch (error) {
     if (options.silent) return;
     logRawError("ime_settings", error);
@@ -555,21 +561,21 @@ async function persistImeSettings(previous: ImeConfigSnapshot): Promise<void> {
 }
 
 async function setImeEnabled(enabled: boolean): Promise<void> {
-  if (imeBusy.value) return;
+  if (imeBusy.value || !imeReady.value) return;
   const previous = imeSnapshot();
   imeEnabled.value = enabled;
   await persistImeSettings(previous);
 }
 
 async function selectImeTarget(id: string): Promise<void> {
-  if (imeBusy.value) return;
+  if (imeBusy.value || !imeReady.value) return;
   const previous = imeSnapshot();
   imeTargetId.value = id;
   await persistImeSettings(previous);
 }
 
 async function setImeRestore(restore: boolean): Promise<void> {
-  if (imeBusy.value) return;
+  if (imeBusy.value || !imeReady.value) return;
   const previous = imeSnapshot();
   imeRestore.value = restore;
   await persistImeSettings(previous);
@@ -1497,6 +1503,10 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
   if (tool !== stagedTool.value) {
     stopVoiceToolLaunchPoll("cancelled");
     resetVoiceToolQuitState();
+  }
+  if (tool === "other" && !imeReady.value) {
+    // 读取失败后重新点选工具卡即重试一次输入法配置（不参与门禁）。
+    void refreshImeSettings();
   }
   if (tool === "other" && otherKeys.value === null) {
     // 2026-12-24 改版：快捷键设置移到第 2 页 ③；这里先沿用当前生效的语音键
@@ -3067,6 +3077,7 @@ async function retryVoiceTest(): Promise<void> {
             :ime-enabled="imeEnabled"
             :ime-target-id="imeTargetId"
             :ime-restore="imeRestore"
+            :ime-ready="imeReady"
             :ime-busy="imeBusy"
             :ime-message="imeMessage"
             @select-tool="selectTool"
@@ -4342,8 +4353,10 @@ async function retryVoiceTest(): Promise<void> {
 }
 .onboarding-step .voice-ime-auto-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  column-gap: 6px;
+  row-gap: 4px;
   min-width: 0;
   font-size: 12px;
   color: var(--text-secondary);
@@ -4359,11 +4372,18 @@ async function retryVoiceTest(): Promise<void> {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
+}
+.onboarding-step .voice-ime-current > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .onboarding-step .voice-ime-current i {
   flex: none;
@@ -4401,7 +4421,7 @@ async function retryVoiceTest(): Promise<void> {
   cursor: default;
 }
 .onboarding-step .voice-ime-target-name {
-  max-width: 118px;
+  max-width: 84px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -4505,6 +4525,10 @@ async function retryVoiceTest(): Promise<void> {
   accent-color: var(--accent);
 }
 .onboarding-step .voice-ime-message {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin: 0;
   color: var(--error-text);
   font-size: 11.5px;
@@ -4527,14 +4551,16 @@ async function retryVoiceTest(): Promise<void> {
 }
 .onboarding-step .voice-tool-status-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
 }
 .onboarding-step .voice-tool-status-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
 }
 .onboarding-step .tool-status-badge {
   display: inline-flex;
@@ -4660,10 +4686,11 @@ async function retryVoiceTest(): Promise<void> {
 }
 .onboarding-step .voice-tip-row > strong {
   flex: none;
-  width: 68px;
+  min-width: 68px;
+  max-width: 112px;
   color: var(--text-primary);
   font-weight: 600;
-  white-space: nowrap;
+  white-space: normal;
 }
 .onboarding-step .voice-tip-text {
   flex: 1;
