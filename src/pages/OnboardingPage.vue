@@ -490,10 +490,52 @@ const imeMessage = ref("");
 /** 至少成功读取过一次真实配置；未就绪时界面禁用控件，避免把默认值写回覆盖用户配置。 */
 const imeReady = ref(false);
 let imeRefreshGeneration = 0;
+/** 输入法列表静默同步（对齐「语音输入」页 500ms 节奏）：中途装完新输入法回到本页即可看到。 */
+const IME_METHOD_SYNC_INTERVAL_MS = 500;
+let imeMethodsRefreshing = false;
+let imeMethodsRequestId = 0;
+let imeSyncTimer: number | null = null;
+
+function sameImeMethods(
+  left: VoiceInputMethodOption[],
+  right: VoiceInputMethodOption[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((method, index) => method.id === right[index].id && method.name === right[index].name)
+  );
+}
+
+/**
+ * 只重读输入法列表与当前输入法（不含配置）；供轮询 / 切回窗口 / 展开列表使用。
+ * 失败静默（下一轮重试），不提示也不影响门禁。
+ */
+async function refreshImeMethodsSilently(): Promise<void> {
+  if (imeMethodsRefreshing || imeBusy.value || !imeReady.value) return;
+  imeMethodsRefreshing = true;
+  const requestId = ++imeMethodsRequestId;
+  try {
+    const list = await listVoiceInputMethods({ quiet: true });
+    if (requestId !== imeMethodsRequestId || onboardingUnmounted) return;
+    if (!sameImeMethods(imeMethods.value, list.methods)) {
+      imeMethods.value = list.methods;
+    }
+    if (imeActiveId.value !== list.activeId) {
+      imeActiveId.value = list.activeId;
+    }
+  } catch {
+    // 静默同步失败：下一轮（或下次聚焦/展开）重试。
+  } finally {
+    if (requestId === imeMethodsRequestId) {
+      imeMethodsRefreshing = false;
+    }
+  }
+}
 
 async function refreshImeSettings(options: { silent?: boolean } = {}): Promise<void> {
-  // 静默刷新（窗口聚焦 / 展开列表）不能打断正在保存的请求，否则旧值会盖掉刚保存的结果。
-  if (options.silent && imeBusy.value) return;
+  // 静默刷新（窗口聚焦 / 展开列表）不能打断正在保存的请求，否则旧值会盖掉刚保存的结果；
+  // 列表同步在途时也跳过（它马上会带回最新列表）。
+  if (options.silent && (imeBusy.value || imeMethodsRefreshing)) return;
   const generation = ++imeRefreshGeneration;
   if (!options.silent) imeMessage.value = "";
   try {
@@ -579,6 +621,26 @@ async function setImeRestore(restore: boolean): Promise<void> {
   const previous = imeSnapshot();
   imeRestore.value = restore;
   await persistImeSettings(previous);
+}
+
+/** 展开目标输入法列表 / 错误行「重新检测」：刷新列表（配置未就绪时重试整份配置）。 */
+function handleImeListRefresh(): void {
+  if (imeReady.value) {
+    void refreshImeMethodsSilently();
+  } else {
+    void refreshImeSettings();
+  }
+}
+
+/** 窗口恢复可见（装完输入法切回来）：立即同步列表与当前输入法。 */
+function handleImeVisibility(): void {
+  if (document.hidden) return;
+  if (step.value !== "voice_tool" || stagedTool.value !== "other") return;
+  if (imeReady.value) {
+    void refreshImeMethodsSilently();
+  } else {
+    void refreshImeSettings();
+  }
 }
 
 // ---- 普通按键体验 / 完成步骤 ----
@@ -853,6 +915,12 @@ onMounted(async () => {
   window.visualViewport?.addEventListener("resize", scheduleLayoutReport);
   window.addEventListener("focus", handleVoiceToolWindowFocus);
   window.addEventListener("focus", handleSetupWindowFocus);
+  document.addEventListener("visibilitychange", handleImeVisibility);
+  imeSyncTimer = window.setInterval(() => {
+    if (document.hidden) return;
+    if (step.value !== "voice_tool" || stagedTool.value !== "other") return;
+    void refreshImeMethodsSilently();
+  }, IME_METHOD_SYNC_INTERVAL_MS);
   // 首次安装/升级后：联合判断“按键待重启 + VB-CABLE 已装/未装”，
   // 避免在欢迎页就把用户推去为按键重启、到语音设备步骤再重启第二次。
   void refreshSetupRequirements();
@@ -870,8 +938,14 @@ onUnmounted(() => {
   window.visualViewport?.removeEventListener("resize", scheduleLayoutReport);
   window.removeEventListener("focus", handleVoiceToolWindowFocus);
   window.removeEventListener("focus", handleSetupWindowFocus);
+  document.removeEventListener("visibilitychange", handleImeVisibility);
+  if (imeSyncTimer !== null) {
+    window.clearInterval(imeSyncTimer);
+    imeSyncTimer = null;
+  }
   voiceToolFocusCheckGeneration += 1;
   imeRefreshGeneration += 1;
+  imeMethodsRequestId += 1;
   if (layoutReportTimer !== null) {
     window.clearTimeout(layoutReportTimer);
     layoutReportTimer = null;
@@ -1504,9 +1578,13 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
     stopVoiceToolLaunchPoll("cancelled");
     resetVoiceToolQuitState();
   }
-  if (tool === "other" && !imeReady.value) {
-    // 读取失败后重新点选工具卡即重试一次输入法配置（不参与门禁）。
-    void refreshImeSettings();
+  if (tool === "other") {
+    // 装完输入法切回本页 / 在窗口内切过输入法：选中即重读列表（不参与门禁）。
+    if (imeReady.value) {
+      void refreshImeMethodsSilently();
+    } else {
+      void refreshImeSettings();
+    }
   }
   if (tool === "other" && otherKeys.value === null) {
     // 2026-12-24 改版：快捷键设置移到第 2 页 ③；这里先沿用当前生效的语音键
@@ -3093,7 +3171,7 @@ async function retryVoiceTest(): Promise<void> {
             @set-ime-enabled="setImeEnabled"
             @set-ime-restore="setImeRestore"
             @select-ime-target="selectImeTarget"
-            @refresh-ime-list="refreshImeSettings({ silent: true })"
+            @refresh-ime-list="handleImeListRefresh"
           />
           <VoiceTestStep
             v-else-if="step === 'voice_test'"

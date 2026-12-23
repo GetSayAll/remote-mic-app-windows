@@ -2144,6 +2144,87 @@ describe("Onboarding input tool step", () => {
     ).toBeUndefined();
   });
 
+  it("picks up a newly installed input method and current method without leaving the tool step", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.listVoiceInputMethods.mockResolvedValue({
+        methods: [{ id: "ime-1", name: "微软拼音" }],
+        activeId: "ime-1",
+      });
+      const wrapper = await mountToolStep();
+      await toolCard(wrapper, "语音输入工具").trigger("click");
+      await flushPromises();
+      expect(wrapper.find(".voice-ime-auto-card").text()).toContain("微软拼音");
+      expect(wrapper.find(".voice-ime-auto-card").text()).not.toContain("豆包输入法");
+
+      // 用户在本步骤期间装好并切到新输入法：下一次静默同步就能看到新列表与当前输入法。
+      mocks.listVoiceInputMethods.mockResolvedValue({
+        methods: [
+          { id: "ime-1", name: "微软拼音" },
+          { id: "ime-2", name: "豆包输入法" },
+        ],
+        activeId: "ime-2",
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      await flushPromises();
+
+      const card = wrapper.find(".voice-ime-auto-card");
+      expect(card.find(".voice-ime-current").text()).toContain("豆包输入法");
+
+      // 展开目标输入法列表即可看到并选中新装的输入法。
+      await card.find(".voice-ime-target-button").trigger("click");
+      await flushPromises();
+      expect(wrapper.findAll(".voice-ime-option").map((option) => option.text())).toEqual([
+        "微软拼音",
+        "豆包输入法",
+      ]);
+
+      // 点下拉外部收起列表（函数 ref 需绑定 `:ref`，字符串 ref 在正式构建里不生效）。
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      await flushPromises();
+      expect(wrapper.find(".voice-ime-list").exists()).toBe(false);
+
+      await card.find(".voice-ime-target-button").trigger("click");
+      await flushPromises();
+      await wrapper.findAll(".voice-ime-option")[1].trigger("click");
+      await flushPromises();
+      expect(mocks.setAutoSwitchInputMethod).toHaveBeenCalledWith({
+        enabled: true,
+        targetId: "ime-2",
+        restore: true,
+      });
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes the input method list when the window regains focus on the tool step", async () => {
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [{ id: "ime-1", name: "微软拼音" }],
+      activeId: "ime-1",
+    });
+    const wrapper = await mountToolStep();
+    await toolCard(wrapper, "语音输入工具").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-ime-auto-card").text()).not.toContain("搜狗输入法");
+
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [
+        { id: "ime-1", name: "微软拼音" },
+        { id: "ime-2", name: "搜狗输入法" },
+      ],
+      activeId: "ime-2",
+    });
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find(".voice-ime-auto-card").text()).toContain("搜狗输入法");
+    expect(wrapper.find(".voice-ime-current").text()).toContain("搜狗输入法");
+    wrapper.unmount();
+  });
+
   it("keeps legacy 不按键 settings usable on the input tool step", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue(null);

@@ -223,7 +223,7 @@ onUnmounted(() => {
               <!-- 「语音输入工具」选中时才展开自动切换输入法；选其他工具收起 -->
               <div
                 v-if="card.id === 'other' && tool === 'other'"
-                ref="setImeCardRef"
+                :ref="setImeCardRef"
                 class="voice-ime-auto-card onboarding-ime-card"
               >
                 <div class="voice-ime-auto-head">
