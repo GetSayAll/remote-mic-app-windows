@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
+import { IME_METHOD_SYNC_INTERVAL_MS, sameImeMethodList } from "../lib/ime-method-sync";
 import {
   MAX_VOICE_HOTKEY_KEYS,
   VOICE_HOTKEY_ISSUE_TEXT,
@@ -95,6 +96,8 @@ const autoSwitchRestore = ref(true);
 const autoSwitchBusy = ref(false);
 const autoSwitchMessage = ref("");
 const autoSwitchFailed = ref(false);
+/** 至少成功读到过一次真实配置；未就绪时禁用控件，避免把默认值写回覆盖用户配置（与向导同口径）。 */
+const autoSwitchConfigLoaded = ref(false);
 const imeListExpanded = ref(false);
 const imeTargetControl = ref<HTMLElement | null>(null);
 const voiceTestText = ref("");
@@ -274,6 +277,10 @@ const commonShortcutOptions = computed(() => [
 async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   if (voiceSessionLocked.value) return;
   if (savingVoiceInputTool.value || savingVoiceHotkey.value) return;
+  if (tool === "other" && !autoSwitchConfigLoaded.value) {
+    // 配置没读到时控件是禁用的：重新点选「语音输入工具」即重试读取。
+    void refreshInputMethodSettings();
+  }
   if (hotkeyEditorOpen.value || capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
     await cancelHotkeyEditor(t("已切换输入工具，已取消录入"));
   }
@@ -1136,7 +1143,6 @@ async function initializeShortcutSettings(): Promise<void> {
   void restoreVoiceInputTool(derived).catch(() => undefined);
 }
 
-const INPUT_METHOD_SYNC_INTERVAL_MS = 500;
 const TOOL_STATUS_SYNC_INTERVAL_MS = 1500;
 let inputMethodSyncTimer: number | null = null;
 let toolStatusSyncTimer: number | null = null;
@@ -1150,16 +1156,6 @@ type SourceCatalogTrigger =
   | "menu_open"
   | "enabled_sources_changed"
   | "auto_sync";
-
-function sameInputMethodList(
-  left: VoiceInputMethodOption[],
-  right: VoiceInputMethodOption[],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((method, index) => method.id === right[index].id && method.name === right[index].name)
-  );
-}
 
 function sourceCatalogLog(
   trigger: SourceCatalogTrigger,
@@ -1192,7 +1188,7 @@ async function refreshInputMethodListFromSystem(
   try {
     const list = await listVoiceInputMethods({ quiet: true });
     if (unmounted || requestId !== inputMethodListRequestId) return;
-    if (!sameInputMethodList(autoSwitchInputMethods.value, list.methods)) {
+    if (!sameImeMethodList(autoSwitchInputMethods.value, list.methods)) {
       autoSwitchInputMethods.value = list.methods;
     }
     if (autoSwitchActiveId.value !== list.activeId) {
@@ -1219,7 +1215,12 @@ function syncToolStatusOnActivate(): void {
 
 function syncInputMethodListOnFocus(): void {
   if (voiceInputTool.value === "other") {
-    void refreshInputMethodListFromSystem("foreground");
+    if (autoSwitchConfigLoaded.value) {
+      void refreshInputMethodListFromSystem("foreground");
+    } else {
+      // 初始配置没读到时控件是禁用的：回到窗口时重试整份读取，避免把默认值写回。
+      void refreshInputMethodSettings();
+    }
   }
   syncToolStatusOnActivate();
 }
@@ -1227,7 +1228,11 @@ function syncInputMethodListOnFocus(): void {
 function syncInputMethodListOnVisibility(): void {
   if (document.hidden) return;
   if (voiceInputTool.value === "other") {
-    void refreshInputMethodListFromSystem("foreground");
+    if (autoSwitchConfigLoaded.value) {
+      void refreshInputMethodListFromSystem("foreground");
+    } else {
+      void refreshInputMethodSettings();
+    }
   }
   syncToolStatusOnActivate();
 }
@@ -1276,6 +1281,7 @@ async function refreshInputMethodSettings(): Promise<void> {
     autoSwitchTargetId.value = config.targetId ?? "";
     autoSwitchRestore.value = config.restore;
     autoSwitchFailed.value = list.autoSwitchFailed === true;
+    autoSwitchConfigLoaded.value = true;
     autoSwitchMessage.value = "";
     sourceCatalogLog("appear", list.methods.length, autoSwitchTargetId.value, list.methods);
   } catch (error) {
@@ -1325,7 +1331,7 @@ async function persistAutoSwitchInputMethod(previous: AutoSwitchSnapshot): Promi
 }
 
 async function onAutoSwitchToggle(event: Event): Promise<void> {
-  if (voiceSessionLocked.value) return;
+  if (voiceSessionLocked.value || !autoSwitchConfigLoaded.value) return;
   const checked = (event.target as HTMLInputElement).checked;
   const previous = autoSwitchSnapshot();
   autoSwitchEnabled.value = checked;
@@ -1338,14 +1344,21 @@ async function onAutoSwitchToggle(event: Event): Promise<void> {
 }
 
 async function onAutoSwitchRestoreChange(event: Event): Promise<void> {
-  if (voiceSessionLocked.value) return;
+  if (voiceSessionLocked.value || !autoSwitchConfigLoaded.value) return;
   const previous = autoSwitchSnapshot();
   autoSwitchRestore.value = (event.target as HTMLInputElement).checked;
   await persistAutoSwitchInputMethod(previous);
 }
 
 function toggleImeList(): void {
-  if (!autoSwitchEnabled.value || voiceSessionLocked.value || autoSwitchBusy.value) return;
+  if (
+    !autoSwitchEnabled.value ||
+    voiceSessionLocked.value ||
+    autoSwitchBusy.value ||
+    !autoSwitchConfigLoaded.value
+  ) {
+    return;
+  }
   if (!imeListExpanded.value) {
     void refreshInputMethodListFromSystem("menu_open");
     imeListExpanded.value = true;
@@ -1363,7 +1376,7 @@ function handleImeTargetOutsidePointer(event: Event): void {
 }
 
 async function selectAutoSwitchTarget(method: VoiceInputMethodOption): Promise<void> {
-  if (voiceSessionLocked.value || autoSwitchBusy.value) return;
+  if (voiceSessionLocked.value || autoSwitchBusy.value || !autoSwitchConfigLoaded.value) return;
   const previous = autoSwitchSnapshot();
   autoSwitchTargetId.value = method.id;
   imeListExpanded.value = false;
@@ -1548,7 +1561,7 @@ onMounted(async () => {
     if (!document.hidden && voiceInputTool.value === "other") {
       void refreshInputMethodListFromSystem("auto_sync");
     }
-  }, INPUT_METHOD_SYNC_INTERVAL_MS);
+  }, IME_METHOD_SYNC_INTERVAL_MS);
   toolStatusSyncTimer = window.setInterval(() => {
     if (document.hidden) return;
     if (voiceInputTool.value === "vokie") void refreshVokieInstallation(true);
@@ -1996,7 +2009,7 @@ onUnmounted(() => {
                     type="checkbox"
                     class="toggle-input"
                     :checked="autoSwitchEnabled"
-                    :disabled="voiceSessionLocked || autoSwitchBusy"
+                    :disabled="voiceSessionLocked || autoSwitchBusy || !autoSwitchConfigLoaded"
                     :aria-label="t('自动切换输入法')"
                     :aria-description="
                       autoSwitchEnabled
@@ -2023,7 +2036,7 @@ onUnmounted(() => {
                       unavailable: Boolean(autoSwitchTargetId) && autoSwitchTargetMissing,
                     }"
                     type="button"
-                    :disabled="voiceSessionLocked || autoSwitchBusy"
+                    :disabled="voiceSessionLocked || autoSwitchBusy || !autoSwitchConfigLoaded"
                     :aria-expanded="imeListExpanded"
                     :aria-label="t('目标输入法')"
                     @click="toggleImeList"
@@ -2052,7 +2065,7 @@ onUnmounted(() => {
                       :class="{ selected: method.id === autoSwitchTargetId }"
                       type="button"
                       role="option"
-                      :disabled="voiceSessionLocked || autoSwitchBusy"
+                      :disabled="voiceSessionLocked || autoSwitchBusy || !autoSwitchConfigLoaded"
                       :aria-selected="method.id === autoSwitchTargetId"
                       @click="selectAutoSwitchTarget(method)"
                     >
@@ -2105,7 +2118,7 @@ onUnmounted(() => {
                 <input
                   type="checkbox"
                   :checked="autoSwitchRestore"
-                  :disabled="voiceSessionLocked || autoSwitchBusy"
+                  :disabled="voiceSessionLocked || autoSwitchBusy || !autoSwitchConfigLoaded"
                   @change="onAutoSwitchRestoreChange"
                 />
                 <span>{{ t("语音输入结束后恢复原输入法") }}</span>

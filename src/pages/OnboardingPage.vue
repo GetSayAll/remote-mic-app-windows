@@ -53,6 +53,7 @@ import {
   type VokieInstallation,
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
+import { IME_METHOD_SYNC_INTERVAL_MS, sameImeMethodList } from "../lib/ime-method-sync";
 import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
 import { buildRepairRestartNotice, buildSetupNotice } from "../lib/setup-readiness";
 import { runSetupRepair } from "../lib/setup-repair";
@@ -490,21 +491,10 @@ const imeMessage = ref("");
 /** 至少成功读取过一次真实配置；未就绪时界面禁用控件，避免把默认值写回覆盖用户配置。 */
 const imeReady = ref(false);
 let imeRefreshGeneration = 0;
-/** 输入法列表静默同步（对齐「语音输入」页 500ms 节奏）：中途装完新输入法回到本页即可看到。 */
-const IME_METHOD_SYNC_INTERVAL_MS = 500;
+/** 输入法列表静默同步（与「语音输入」页共用节奏）：中途装完新输入法回到本页即可看到。 */
 let imeMethodsRefreshing = false;
 let imeMethodsRequestId = 0;
 let imeSyncTimer: number | null = null;
-
-function sameImeMethods(
-  left: VoiceInputMethodOption[],
-  right: VoiceInputMethodOption[],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((method, index) => method.id === right[index].id && method.name === right[index].name)
-  );
-}
 
 /**
  * 只重读输入法列表与当前输入法（不含配置）；供轮询 / 切回窗口 / 展开列表使用。
@@ -517,7 +507,7 @@ async function refreshImeMethodsSilently(): Promise<void> {
   try {
     const list = await listVoiceInputMethods({ quiet: true });
     if (requestId !== imeMethodsRequestId || onboardingUnmounted) return;
-    if (!sameImeMethods(imeMethods.value, list.methods)) {
+    if (!sameImeMethodList(imeMethods.value, list.methods)) {
       imeMethods.value = list.methods;
     }
     if (imeActiveId.value !== list.activeId) {
