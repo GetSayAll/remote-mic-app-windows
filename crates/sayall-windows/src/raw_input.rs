@@ -700,7 +700,11 @@ mod tests {
             third_path
         ));
         // 集合为空：退回旧行为（只认绑定路径）。
-        assert!(report_path_accepted_for_targets(first_path, &[], first_path));
+        assert!(report_path_accepted_for_targets(
+            first_path,
+            &[],
+            first_path
+        ));
         assert!(!report_path_accepted_for_targets(
             first_path,
             &[],

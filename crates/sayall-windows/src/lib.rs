@@ -902,8 +902,7 @@ impl Default for WindowsPlatform {
                 let spawned = std::thread::Builder::new()
                     .name("etw-attach-rebind".to_owned())
                     .spawn(move || {
-                        let state = runtime.state_handle();
-                        etw_rebind_watchdog(&runtime, &state, &bound, &intent);
+                        etw_rebind_watchdog(&runtime, &bound, &intent);
                     });
                 if spawned.is_err() {
                     attach_watchdog_started.store(false, Ordering::Relaxed);
@@ -2142,7 +2141,6 @@ fn etw_soft_refresh(tag: &str) {
 #[cfg(windows)]
 fn etw_rebind_watchdog(
     runtime: &ble::BleRuntime,
-    state: &Arc<Mutex<ConnectionSnapshot>>,
     bound: &Arc<AtomicBool>,
     intent: &Arc<AtomicBool>,
 ) {
@@ -2156,7 +2154,13 @@ fn etw_rebind_watchdog(
         if bound.load(Ordering::Relaxed) {
             break;
         }
-        if link_reached_ready(lock(state).phase) {
+        // 多遥控器（2026-12-24）：逐设备判定「任一链路 Ready」，不用聚合快照——
+        // 聚合快照只保留最活跃的一支，RC001 活跃时会把 RC003 的 Ready 盖住。
+        if runtime
+            .device_snapshots()
+            .iter()
+            .any(|device| link_reached_ready(device.connection.phase))
+        {
             ready_seen = Some(Instant::now());
             break;
         }
@@ -2200,14 +2204,14 @@ fn etw_rebind_watchdog(
             teardowns = 0;
             continue;
         }
-        let eligible = {
-            let snapshot = lock(state);
-            etw_rebind_monitor_eligible(
-                intent.load(Ordering::Relaxed),
-                snapshot.remote_model,
-                snapshot.phase,
-            )
-        };
+        let eligible = intent.load(Ordering::Relaxed)
+            && runtime.device_snapshots().iter().any(|device| {
+                etw_rebind_monitor_eligible(
+                    true,
+                    device.connection.remote_model,
+                    device.connection.phase,
+                )
+            });
         if !eligible {
             anchor = None;
             soft_started = None;

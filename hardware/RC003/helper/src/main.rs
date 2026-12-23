@@ -10994,9 +10994,8 @@ Raw Input 与键盘钩子同样拿不到它们（那正是 kbdhid 丢弃的直�
                 && parse_target_body(
                     "version=2\nactive=c05d39c2d9db\naddress=c05d39c2d9db\naddress=e85540b1b76b\n",
                 ) == Some(address)
-                && parse_target_body(
-                    "version=2\nactive=000000000000\naddress=e85540b1b76b\n",
-                ) == Some(0x00E8_5540_B1B7_6B)
+                && parse_target_body("version=2\nactive=000000000000\naddress=e85540b1b76b\n")
+                    == Some(0x00E8_5540_B1B7_6B)
                 && parse_target_body("address=c05d39c2d9db\n").is_none()
                 && instance_matches_address(instance, address)
                 && !instance_matches_address(other_instance, address),

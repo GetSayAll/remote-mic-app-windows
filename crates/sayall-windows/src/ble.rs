@@ -952,6 +952,15 @@ impl VoiceArbiter {
 
     /// 尝试成为语音 owner（同一设备重复调用保持成功）。
     fn try_begin(&self, key: &str, state: &Arc<Mutex<ConnectionSnapshot>>) -> bool {
+        self.try_begin_with_grace(key, state, Self::CLAIM_GRACE)
+    }
+
+    fn try_begin_with_grace(
+        &self,
+        key: &str,
+        state: &Arc<Mutex<ConnectionSnapshot>>,
+        grace: Duration,
+    ) -> bool {
         let mut owner = self.owner.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(claim) = owner.as_ref() {
             if claim.key == key {
@@ -964,7 +973,7 @@ impl VoiceArbiter {
                     VoiceSessionState::Streaming | VoiceSessionState::Draining
                 )
             };
-            if other_busy || claim.claimed_at.elapsed() < Self::CLAIM_GRACE {
+            if other_busy || claim.claimed_at.elapsed() < grace {
                 return false;
             }
         }
@@ -981,6 +990,92 @@ impl VoiceArbiter {
         if owner.as_ref().is_some_and(|claim| claim.key == key) {
             *owner = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod voice_arbiter_tests {
+    use super::*;
+
+    fn state_with(voice_state: VoiceSessionState) -> Arc<Mutex<ConnectionSnapshot>> {
+        Arc::new(Mutex::new(ConnectionSnapshot {
+            voice_state,
+            ..ConnectionSnapshot::default()
+        }))
+    }
+
+    fn set_voice_state(state: &Arc<Mutex<ConnectionSnapshot>>, voice_state: VoiceSessionState) {
+        state.lock().unwrap().voice_state = voice_state;
+    }
+
+    #[test]
+    fn first_device_holds_voice_and_second_is_rejected_until_release() {
+        let arbiter = VoiceArbiter::new();
+        let first = state_with(VoiceSessionState::Idle);
+        let second = state_with(VoiceSessionState::Idle);
+
+        assert!(arbiter.try_begin("a", &first));
+        // 另一支在抢占宽限内被拒（即使占用方快照暂未写成 Streaming）。
+        assert!(!arbiter.try_begin("b", &second));
+        // 同一支重复开始保持成功（MIC_OPEN 与 STREAM_START 两次判断）。
+        assert!(arbiter.try_begin("a", &first));
+
+        // 释放后另一支立即可开始。
+        arbiter.release("a");
+        assert!(arbiter.try_begin("b", &second));
+        // 非占用方释放不影响当前占用。
+        arbiter.release("a");
+        assert!(!arbiter.try_begin("a", &first));
+    }
+
+    #[test]
+    fn busy_owner_keeps_voice_past_grace_and_stale_claim_is_taken_over() {
+        let arbiter = VoiceArbiter::new();
+        let first = state_with(VoiceSessionState::Idle);
+        let second = state_with(VoiceSessionState::Idle);
+        assert!(arbiter.try_begin_with_grace("a", &first, Duration::ZERO));
+
+        // 占用方仍在 Streaming：即使宽限为 0 也不得抢占。
+        set_voice_state(&first, VoiceSessionState::Streaming);
+        assert!(!arbiter.try_begin_with_grace("b", &second, Duration::ZERO));
+
+        // 占用方已不在语音（异常路径漏释放）：超过宽限后由下一支接管（自愈）。
+        set_voice_state(&first, VoiceSessionState::Idle);
+        assert!(arbiter.try_begin_with_grace("b", &second, Duration::ZERO));
+        // 接管后 B 正在语音：A 仍被拒。
+        set_voice_state(&second, VoiceSessionState::Streaming);
+        assert!(!arbiter.try_begin_with_grace("a", &first, Duration::ZERO));
+    }
+
+    /// 门控/保护/会话活跃态按「任一设备」聚合；移除一支后按剩余设备重算。
+    #[test]
+    fn aggregate_flags_are_any_true_across_links() {
+        let mut links = BTreeMap::new();
+        links.insert(
+            "a".to_owned(),
+            LinkFlags {
+                gate_connected: true,
+                link_guard: false,
+                session_active: true,
+            },
+        );
+        let only_a = aggregate_flags(&links);
+        assert!(only_a.gate_connected && only_a.session_active && !only_a.link_guard);
+
+        links.insert(
+            "b".to_owned(),
+            LinkFlags {
+                gate_connected: false,
+                link_guard: true,
+                session_active: false,
+            },
+        );
+        let both = aggregate_flags(&links);
+        assert!(both.gate_connected && both.link_guard && both.session_active);
+
+        links.remove("a");
+        let only_b = aggregate_flags(&links);
+        assert!(!only_b.gate_connected && only_b.link_guard && !only_b.session_active);
     }
 }
 
@@ -1012,49 +1107,49 @@ impl ConnectionAggregate {
     }
 
     fn set_phase(&self, key: &str, phase: ConnectionPhase) {
-        let (dispatch, next) = {
+        let (dispatch, previous, next) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let flags = inner.links.entry(key.to_owned()).or_default();
             flags.gate_connected = gate_remote_connected(phase);
             flags.link_guard = voice_link_guard_active(phase);
             let next = aggregate_flags(&inner.links);
-            let dispatch = next != inner.dispatched;
+            let previous = inner.dispatched;
             inner.dispatched = next;
-            (dispatch, next)
+            (next != previous, previous, next)
         };
         if dispatch {
-            dispatch_aggregate(next);
+            dispatch_aggregate(previous, next);
         }
     }
 
     fn set_session_active(&self, key: &str, active: bool) {
-        let (dispatch, next) = {
+        let (dispatch, previous, next) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let flags = inner.links.entry(key.to_owned()).or_default();
             flags.session_active = active;
             let next = aggregate_flags(&inner.links);
-            let dispatch = next != inner.dispatched;
+            let previous = inner.dispatched;
             inner.dispatched = next;
-            (dispatch, next)
+            (next != previous, previous, next)
         };
         if dispatch {
-            dispatch_aggregate(next);
+            dispatch_aggregate(previous, next);
         }
     }
 
     fn remove(&self, key: &str) {
-        let (dispatch, next) = {
+        let (dispatch, previous, next) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if inner.links.remove(key).is_none() {
                 return;
             }
             let next = aggregate_flags(&inner.links);
-            let dispatch = next != inner.dispatched;
+            let previous = inner.dispatched;
             inner.dispatched = next;
-            (dispatch, next)
+            (next != previous, previous, next)
         };
         if dispatch {
-            dispatch_aggregate(next);
+            dispatch_aggregate(previous, next);
         }
     }
 }
@@ -1067,10 +1162,20 @@ fn aggregate_flags(links: &BTreeMap<String, LinkFlags>) -> LinkFlags {
     }
 }
 
-fn dispatch_aggregate(flags: LinkFlags) {
-    crate::key_gate::set_remote_connected(flags.gate_connected);
-    crate::key_suppressor::set_link_guard_active(flags.link_guard);
-    crate::button_mapping::note_session_active(flags.session_active);
+/// 只派发**真正变化**的那一个全局回调。
+/// 评审发现：旧实现任一标志变化就重发全部三个；`note_session_active(true)`
+/// 会 `recognizer.release_all()`，会在另一支遥控器在线且正做手势时把它的
+/// 挂起手势（双击等待/长按）清掉——必须按标志逐个去重。
+fn dispatch_aggregate(previous: LinkFlags, next: LinkFlags) {
+    if next.gate_connected != previous.gate_connected {
+        crate::key_gate::set_remote_connected(next.gate_connected);
+    }
+    if next.link_guard != previous.link_guard {
+        crate::key_suppressor::set_link_guard_active(next.link_guard);
+    }
+    if next.session_active != previous.session_active {
+        crate::button_mapping::note_session_active(next.session_active);
+    }
 }
 
 /// 当前 BLE worker 线程的 link 上下文（线程局部）：让散落各处的
@@ -1106,7 +1211,8 @@ impl Drop for LinkContextGuard {
 }
 
 fn voice_begin_allowed(state: &Arc<Mutex<ConnectionSnapshot>>) -> bool {
-    current_link_context(|context| context.voice_arbiter.try_begin(&context.key, state)).unwrap_or(true)
+    current_link_context(|context| context.voice_arbiter.try_begin(&context.key, state))
+        .unwrap_or(true)
 }
 
 fn voice_release() {
@@ -1726,7 +1832,12 @@ fn worker_loop(
         return;
     }
     let _apartment = WinRtApartment;
-    spawn_adapter_capability_probe(AdapterProbeTrigger::Startup);
+    // 多遥控器（2026-12-24）：每个设备一个 worker，适配器能力探针是进程级诊断，
+    // 只在首个 worker 启动时做一次（否则 N 支遥控器启动会重复 N 次探针日志）。
+    static STARTUP_PROBE_ONCE: OnceLock<()> = OnceLock::new();
+    if STARTUP_PROBE_ONCE.set(()).is_ok() {
+        spawn_adapter_capability_probe(AdapterProbeTrigger::Startup);
+    }
     let mut session: Option<BleSession> = None;
     let mut pipeline = AtvvVoicePipeline::default();
     let mut active_voice_samples = 0_u64;
@@ -2648,8 +2759,7 @@ fn gate_remote_connected(phase: ConnectionPhase) -> bool {
 /// 不再由单个设备的相位直接覆盖全局；没有 link 上下文（测试/直接调用）时
 /// 保持旧的全局直写。
 fn apply_input_connection_phase(phase: ConnectionPhase) {
-    if current_link_context(|context| context.aggregate.set_phase(&context.key, phase)).is_some()
-    {
+    if current_link_context(|context| context.aggregate.set_phase(&context.key, phase)).is_some() {
         return;
     }
     crate::key_gate::set_remote_connected(gate_remote_connected(phase));

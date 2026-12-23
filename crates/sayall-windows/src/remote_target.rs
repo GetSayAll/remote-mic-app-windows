@@ -49,7 +49,9 @@ fn lock() -> MutexGuard<'static, TargetState> {
 }
 
 fn normalize(address: Option<u64>) -> Option<u64> {
-    address.filter(|value| *value != 0).map(|value| value & 0xFFFF_FFFF_FFFF)
+    address
+        .filter(|value| *value != 0)
+        .map(|value| value & 0xFFFF_FFFF_FFFF)
 }
 
 fn now_ms() -> u64 {
@@ -78,7 +80,14 @@ pub fn set(address: Option<u64>) {
     if let Some(value) = next {
         state.addresses.insert(value);
     }
-    announce_and_persist(&state, if next.is_some() { "published" } else { "cleared" });
+    announce_and_persist(
+        &state,
+        if next.is_some() {
+            "published"
+        } else {
+            "cleared"
+        },
+    );
 }
 
 /// 切换当前活动设备（按键/语音操作自动切换时调用）。不移除其他已连接地址。
@@ -418,11 +427,12 @@ mod tests {
         let first = 0x0000_1111_2222_3333u64;
         let second = 0x0000_4444_5555_6666u64;
         let path = format!("_dev_vid&012717_pid&32b8_rev&00a4_{}", address_token(first));
-        let other_path = format!("_dev_vid&012717_pid&32b8_rev&00a4_{}", address_token(second));
-        let base = std::env::temp_dir().join(format!(
-            "sayall-remote-target-test-{}",
-            std::process::id()
-        ));
+        let other_path = format!(
+            "_dev_vid&012717_pid&32b8_rev&00a4_{}",
+            address_token(second)
+        );
+        let base =
+            std::env::temp_dir().join(format!("sayall-remote-target-test-{}", std::process::id()));
         let file = base.join("rc003-target.ini");
         *TEST_FILE_PATH.lock().unwrap_or_else(|p| p.into_inner()) = Some(file.clone());
 
@@ -459,7 +469,11 @@ mod tests {
         assert_eq!(get(), Some(first));
         set_active(Some(second));
         assert_eq!(get(), Some(second));
-        assert_eq!(addresses(), vec![first, second], "切换活动设备不移除已连接地址");
+        assert_eq!(
+            addresses(),
+            vec![first, second],
+            "切换活动设备不移除已连接地址"
+        );
         assert_eq!(
             read_target_file(&file).unwrap().active,
             Some(second),

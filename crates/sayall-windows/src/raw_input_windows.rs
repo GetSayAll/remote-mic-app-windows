@@ -435,23 +435,20 @@ fn run_listener(
     // "从哪一路开始听"；真正的归属由「应用正在用的那支」（`remote_target`）在枚举过滤
     // （`filter_paths_for_target`）、绑定审计与报文接受（同地址的其他实例路径也接受）三处收窄。
     // 多遥控器（2026-12-24）：目标地址集合已知时候选按集合收窄，多支同时在用不再算歧义。
-    let selected_path = match select_listener_path(
-        paths,
-        "",
-        !crate::remote_target::addresses().is_empty(),
-    ) {
-        Ok(path) => normalize_device_path(&path),
-        Err(DevicePathError::Missing) => String::new(),
-        Err(DevicePathError::Ambiguous(count)) => {
-            let first =
-                normalize_device_path(paths.first().map(String::as_str).unwrap_or_default());
-            // 不打印候选路径：HID 路径含设备实例身份（LOGGING.md 隐私红线）。
-            crate::ble::gatt_note(format!(
-                "raw_input binding_initial action=ambiguous_pick matched_device_count={count}"
-            ));
-            first
-        }
-    };
+    let selected_path =
+        match select_listener_path(paths, "", !crate::remote_target::addresses().is_empty()) {
+            Ok(path) => normalize_device_path(&path),
+            Err(DevicePathError::Missing) => String::new(),
+            Err(DevicePathError::Ambiguous(count)) => {
+                let first =
+                    normalize_device_path(paths.first().map(String::as_str).unwrap_or_default());
+                // 不打印候选路径：HID 路径含设备实例身份（LOGGING.md 隐私红线）。
+                crate::ble::gatt_note(format!(
+                    "raw_input binding_initial action=ambiguous_pick matched_device_count={count}"
+                ));
+                first
+            }
+        };
     THREAD_CONTEXT.with(|slot| {
         *slot.borrow_mut() = Some(ListenerContext {
             selected_path: selected_path.clone(),
@@ -746,7 +743,6 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
                         "raw_input device_change action=device_removed phase=ready reason=other_remote_present"
                             .to_owned(),
                     );
-                    notify_device_arrived();
                 } else {
                     context.selected_path.clear();
                     context.binding_present = false;
@@ -1153,8 +1149,11 @@ fn raw_input_scan_note(scan: &RawInputDeviceScan) -> String {
         "no_remote_hid"
     } else if scan.paths.is_empty() && scan.target_known {
         "target_filtered"
-    } else if scan.paths.len() > 1 {
+    } else if scan.paths.len() > 1 && !scan.target_known {
         "ambiguous"
+    } else if scan.paths.len() > 1 {
+        // 多遥控器（2026-12-24）：目标地址集合已知时多路候选是正常的（每支一路）。
+        "matched_multi"
     } else {
         "matched"
     };
@@ -1274,7 +1273,9 @@ fn record_failure(snapshot: &Arc<Mutex<RawInputSnapshot>>, error: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{raw_input_scan_note, select_listener_path, voice_f5_wake_edge, RawInputDeviceScan};
+    use super::{
+        raw_input_scan_note, select_listener_path, voice_f5_wake_edge, RawInputDeviceScan,
+    };
 
     fn scan(
         total_devices: usize,
@@ -1321,8 +1322,15 @@ mod tests {
         let matched = raw_input_scan_note(&scan(3, 1, 2, 0, 1, 1, true));
         assert!(matched.contains("reason=matched"), "{matched}");
 
-        let ambiguous = raw_input_scan_note(&scan(3, 1, 2, 0, 2, 2, true));
+        let ambiguous = raw_input_scan_note(&scan(3, 1, 2, 0, 2, 2, false));
         assert!(ambiguous.contains("reason=ambiguous"), "{ambiguous}");
+
+        // 多遥控器（2026-12-24）：目标地址已知时多路候选 = 多支各一路，不是歧义。
+        let matched_multi = raw_input_scan_note(&scan(3, 1, 2, 0, 2, 2, true));
+        assert!(
+            matched_multi.contains("reason=matched_multi"),
+            "{matched_multi}"
+        );
     }
 
     #[test]

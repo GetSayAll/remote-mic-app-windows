@@ -21,7 +21,10 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn connect_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError>;
     fn disconnect_remote(&self) -> Result<ConnectionSnapshot, PlatformError>;
     /// 多遥控器（2026-12-24）：断开指定设备；默认退化为断开当前设备。
-    fn disconnect_remote_device(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+    fn disconnect_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
         let _ = device_id;
         self.disconnect_remote()
     }
