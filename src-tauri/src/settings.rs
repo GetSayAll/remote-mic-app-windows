@@ -504,8 +504,19 @@ impl SettingsStore {
     }
 
     pub fn load_button_mappings(&self) -> Result<ButtonMappings, String> {
+        self.load_button_mappings_from_path(self.button_mappings_path())
+    }
+
+    /// Chromecast 使用独立按键配置文件（不覆盖小米映射）。
+    pub fn load_button_mappings_for_model(
+        &self,
+        model: sayall_windows::RemoteModel,
+    ) -> Result<ButtonMappings, String> {
+        self.load_button_mappings_from_path(self.button_mappings_path_for_model(model))
+    }
+
+    fn load_button_mappings_from_path(&self, path: PathBuf) -> Result<ButtonMappings, String> {
         let _guard = lock(&self.access);
-        let path = self.button_mappings_path();
         let contents = match fs::read_to_string(&path) {
             Ok(contents) => contents,
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -559,7 +570,15 @@ impl SettingsStore {
     /// 此列——它走前向兼容读取，保存时保留未知内容与版本号
     /// （2026-11-11 用户反馈）。
     pub fn save_button_mappings(&self, mappings: ButtonMappings) -> Result<ButtonMappings, String> {
-        self.save_button_mappings_inner(mappings, false)
+        self.save_button_mappings_at(self.button_mappings_path(), mappings, false)
+    }
+
+    pub fn save_button_mappings_for_model(
+        &self,
+        model: sayall_windows::RemoteModel,
+        mappings: ButtonMappings,
+    ) -> Result<ButtonMappings, String> {
+        self.save_button_mappings_at(self.button_mappings_path_for_model(model), mappings, false)
     }
 
     /// 显式「恢复默认 / 导入配置」保存：允许替换读不出的现有文件，
@@ -568,11 +587,20 @@ impl SettingsStore {
         &self,
         mappings: ButtonMappings,
     ) -> Result<ButtonMappings, String> {
-        self.save_button_mappings_inner(mappings, true)
+        self.save_button_mappings_at(self.button_mappings_path(), mappings, true)
     }
 
-    fn save_button_mappings_inner(
+    pub fn replace_button_mappings_for_model(
         &self,
+        model: sayall_windows::RemoteModel,
+        mappings: ButtonMappings,
+    ) -> Result<ButtonMappings, String> {
+        self.save_button_mappings_at(self.button_mappings_path_for_model(model), mappings, true)
+    }
+
+    fn save_button_mappings_at(
+        &self,
+        path: PathBuf,
         mappings: ButtonMappings,
         allow_replace_unreadable: bool,
     ) -> Result<ButtonMappings, String> {
@@ -580,7 +608,6 @@ impl SettingsStore {
         let mut mappings = mappings
             .normalized()
             .map_err(|error| format!("按键映射无效：{error}"))?;
-        let path = self.button_mappings_path();
         let mut existing_version = None;
         let mut existing_mappings = None;
         // 更高结构版本必须在写入前确认版本旁证存在。加载时的备份一次
@@ -1247,6 +1274,18 @@ impl SettingsStore {
 
     fn button_mappings_path(&self) -> PathBuf {
         self.path.with_file_name("button-mappings.json")
+    }
+
+    fn chromecast_button_mappings_path(&self) -> PathBuf {
+        self.path.with_file_name("button-mappings-chromecast.json")
+    }
+
+    fn button_mappings_path_for_model(&self, model: sayall_windows::RemoteModel) -> PathBuf {
+        if model == sayall_windows::RemoteModel::Chromecast {
+            self.chromecast_button_mappings_path()
+        } else {
+            self.button_mappings_path()
+        }
     }
 
     fn combined_actions_path(&self) -> PathBuf {
@@ -2350,6 +2389,49 @@ mod tests {
         assert!(reloaded.focus_profiles["notepad"].point.is_none());
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn chromecast_button_mappings_are_isolated_from_xiaomi_profile() {
+        let path = std::env::temp_dir().join(format!(
+            "sayall-test-chromecast-mappings-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let store = SettingsStore::new(path.clone());
+        let chromecast_path = store.chromecast_button_mappings_path();
+        let _ = std::fs::remove_file(&chromecast_path);
+
+        let mut xiaomi = ButtonMappings::default();
+        xiaomi.focus_profiles.insert(
+            "xiaomi-profile".to_owned(),
+            sayall_windows::focus::AppFocusProfile::default(),
+        );
+        let mut chromecast = ButtonMappings::default();
+        chromecast.focus_profiles.insert(
+            "chromecast-profile".to_owned(),
+            sayall_windows::focus::AppFocusProfile::default(),
+        );
+        store.save_button_mappings(xiaomi).unwrap();
+        store
+            .save_button_mappings_for_model(sayall_windows::RemoteModel::Chromecast, chromecast)
+            .unwrap();
+
+        let legacy = store.load_button_mappings().unwrap();
+        assert!(legacy.focus_profiles.contains_key("xiaomi-profile"));
+        assert!(!legacy.focus_profiles.contains_key("chromecast-profile"));
+        let cast = store
+            .load_button_mappings_for_model(sayall_windows::RemoteModel::Chromecast)
+            .unwrap();
+        assert!(cast.focus_profiles.contains_key("chromecast-profile"));
+        assert!(!cast.focus_profiles.contains_key("xiaomi-profile"));
+        assert_ne!(
+            store.button_mappings_path(),
+            store.chromecast_button_mappings_path()
+        );
+
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(chromecast_path);
     }
 
     #[test]

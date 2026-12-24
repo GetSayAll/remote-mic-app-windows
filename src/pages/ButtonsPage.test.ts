@@ -296,7 +296,7 @@ const runtime: RuntimeSnapshot = {
 };
 
 async function mountPage(
-  model: "rc001" | "rc003" | "unknown" = "rc003",
+  model: "rc001" | "rc003" | "chromecast" | "unknown" = "rc003",
   initialEditor: { button: "ok"; trigger: "single" | "double" | "long" } | null = null,
 ): Promise<VueWrapper> {
   const snapshot =
@@ -831,6 +831,31 @@ describe("buttons mapping page", () => {
     const voiceCard = wrapper.find(".voice-card");
     expect(voiceCard.text()).toContain("语音键");
     expect(voiceCard.text()).toContain("语音触发键");
+  });
+
+  it("uses the Chromecast layout: Chromecast photo, 14 keys incl. side volume keys, no TV/Menu", async () => {
+    const wrapper = await mountPage("chromecast");
+    expect(wrapper.find(".remote-photo img").attributes("src")).toBe(
+      "/chromecast-remote-photo@2x.png",
+    );
+    const cards = wrapper.findAll(".mapping-card");
+    expect(cards).toHaveLength(15);
+    expect(wrapper.findAll(".mapping-cell")).toHaveLength(42);
+    const labels = cards
+      .filter((card) => !card.classes().includes("voice-card"))
+      .map((card) => card.find(".mapping-card-title strong").text());
+    for (const label of [
+      "YouTube 键",
+      "Netflix 键",
+      "输入源键",
+      "音量 +",
+      "音量 −",
+    ]) {
+      expect(labels).toContain(label);
+    }
+    expect(labels).not.toContain("TV 键");
+    expect(labels).not.toContain("菜单键");
+    expect(wrapper.find(".voice-card").text()).toContain("语音键");
   });
 
   it("clicking the voice card opens the voice input page", async () => {

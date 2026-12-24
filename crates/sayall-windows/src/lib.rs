@@ -136,6 +136,7 @@ pub fn repair_transcript_allowed_applications(
 /// 本次开机的引导类型与「快速启动」开关状态（只读取证，2026-10-20）。
 /// 现场背景：hiberboot 开机后部分蓝牙适配器带旧固件状态，链路反复断开。
 pub mod boot_type;
+pub mod chromecast;
 /// 断连循环检测（纯逻辑）：识别"短时间内连续多次短会话"，只报告不恢复。
 #[cfg_attr(not(windows), allow(dead_code))]
 mod disconnect_loop;
@@ -270,6 +271,8 @@ pub fn device_token(raw: &str) -> String {
 pub enum RemoteModel {
     Rc001,
     Rc003,
+    /// Google Chromecast Remote (ATVV v1.0 voice + ETW vendor-key buttons).
+    Chromecast,
     #[default]
     Unknown,
 }
@@ -282,6 +285,7 @@ impl RemoteModel {
         match self {
             Self::Rc001 => "rc001",
             Self::Rc003 => "rc003",
+            Self::Chromecast => "chromecast",
             Self::Unknown => "unknown",
         }
     }
@@ -1795,6 +1799,7 @@ pub fn is_supported_remote_name(raw_name: &str) -> bool {
             | "小米蓝牙遥控器2"
             | "小米蓝牙遥控器2 pro"
             | "arn9"
+            | "chromecast remote"
     )
 }
 
@@ -1817,6 +1822,7 @@ pub fn remote_model_from_name(raw_name: &str) -> RemoteModel {
         "xiaomibluetoothremote2pro" | "小米蓝牙遥控器2pro" | "小米蓝牙语音遥控器2pro" | "arn9" => {
             RemoteModel::Rc003
         }
+        "chromecastremote" => RemoteModel::Chromecast,
         _ => RemoteModel::Unknown,
     }
 }
@@ -2230,6 +2236,8 @@ mod tests {
             "小米蓝牙语音遥控器",
             "小米蓝牙遥控器2",
             "ARN9",
+            "Chromecast Remote",
+            "  chromecast remote  ",
         ] {
             assert!(is_supported_remote_name(name), "expected match: {name}");
         }
@@ -2300,6 +2308,14 @@ mod tests {
             remote_model_from_name("小米蓝牙遥控器 2 pro"),
             RemoteModel::Rc003
         );
+        assert_eq!(
+            remote_model_from_name("Chromecast Remote"),
+            RemoteModel::Chromecast
+        );
+        assert_eq!(
+            remote_model_from_name("  chromecast  remote "),
+            RemoteModel::Chromecast
+        );
         // 没有型号后缀的名称不猜（两种型号都可能是它）。
         assert_eq!(
             remote_model_from_name("小米蓝牙语音遥控器"),
@@ -2320,7 +2336,12 @@ mod tests {
 
     #[test]
     fn remote_model_token_matches_serde_snake_case() {
-        for model in [RemoteModel::Rc001, RemoteModel::Rc003, RemoteModel::Unknown] {
+        for model in [
+            RemoteModel::Rc001,
+            RemoteModel::Rc003,
+            RemoteModel::Chromecast,
+            RemoteModel::Unknown,
+        ] {
             assert_eq!(
                 serde_json::to_value(model).unwrap(),
                 serde_json::Value::String(model.token().to_owned())
@@ -2328,6 +2349,7 @@ mod tests {
         }
         assert_eq!(RemoteModel::Rc001.token(), "rc001");
         assert_eq!(RemoteModel::Rc003.token(), "rc003");
+        assert_eq!(RemoteModel::Chromecast.token(), "chromecast");
     }
 
     #[test]

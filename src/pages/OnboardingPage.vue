@@ -1011,7 +1011,7 @@ function stopButtonObservation(): void {
 async function scanRemotes(mode: "auto" | "manual" | "entry" = "manual"): Promise<void> {
   if (scanning.value) return;
   scanning.value = true;
-  scanMessage.value = t("正在寻找小米遥控器…");
+  scanMessage.value = t("正在寻找遥控器…");
   const started = performance.now();
   // 脱敏：device.id / 名称不进日志，只记录扫描方式与数量（auto = ②步自动连接触发）。
   reportStepAction("remote", "scan_requested", "unknown", { detail: mode });
@@ -1021,8 +1021,8 @@ async function scanRemotes(mode: "auto" | "manual" | "entry" = "manual"): Promis
       devices.value.length === 0
         ? t("当前没有已配对设备，请先按照上一步完成设备配对。")
         : devices.value.length === 1
-          ? t("找到 1 个已配对的小米遥控器")
-          : t("找到 {count} 个已配对的小米遥控器", { count: devices.value.length });
+          ? t("找到 1 个已配对的遥控器")
+          : t("找到 {count} 个已配对的遥控器", { count: devices.value.length });
     reportStepAction("remote", "scan_requested", "passed", {
       detail: `${mode}_found_${devices.value.length}`,
       elapsedMs: actionElapsed(started),

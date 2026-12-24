@@ -507,6 +507,9 @@ fn mac_button_name(button: RemoteButton) -> Option<&'static str> {
         RemoteButton::VolumeMute => "mute",
         RemoteButton::VolumeUp => "volume_up",
         RemoteButton::VolumeDown => "volume_down",
+        RemoteButton::Youtube => "youtube",
+        RemoteButton::Netflix => "netflix",
+        RemoteButton::Input => "input",
     })
 }
 

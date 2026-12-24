@@ -22,10 +22,13 @@ pub enum RemoteButton {
     VolumeMute,
     VolumeUp,
     VolumeDown,
+    Youtube,
+    Netflix,
+    Input,
 }
 
 /// 语义按键的稳定顺序：key_gate 的映射位掩码、UI 画布布局都依赖该表。
-pub const ALL_BUTTONS: [RemoteButton; 13] = [
+pub const ALL_BUTTONS: [RemoteButton; 16] = [
     RemoteButton::Back,
     RemoteButton::Ok,
     RemoteButton::Tv,
@@ -39,6 +42,9 @@ pub const ALL_BUTTONS: [RemoteButton; 13] = [
     RemoteButton::VolumeMute,
     RemoteButton::VolumeUp,
     RemoteButton::VolumeDown,
+    RemoteButton::Youtube,
+    RemoteButton::Netflix,
+    RemoteButton::Input,
 ];
 
 /// Report ID 1 中可进入按键映射引擎的全部语义按键。
@@ -101,6 +107,9 @@ impl RemoteButton {
             Self::VolumeMute => "button.volume_mute",
             Self::VolumeUp => "button.volume_up",
             Self::VolumeDown => "button.volume_down",
+            Self::Youtube => "button.youtube",
+            Self::Netflix => "button.netflix",
+            Self::Input => "button.input",
         }
     }
 
@@ -780,16 +789,35 @@ mod tests {
     }
 
     #[test]
-    fn remote_button_usage_table_is_a_complete_bijection() {
-        assert_eq!(REMOTE_BUTTON_USAGES.len(), ALL_BUTTONS.len());
+    fn xiaomi_button_usage_table_covers_xiaomi_buttons_and_new_buttons_are_cast_only() {
+        let xiaomi: Vec<_> = ALL_BUTTONS
+            .iter()
+            .copied()
+            .filter(|button| {
+                !matches!(
+                    button,
+                    RemoteButton::Youtube | RemoteButton::Netflix | RemoteButton::Input
+                )
+            })
+            .collect();
+        assert_eq!(REMOTE_BUTTON_USAGES.len(), xiaomi.len());
         let usages: BTreeSet<_> = REMOTE_BUTTON_USAGES
             .iter()
             .map(|(_, usage)| *usage)
             .collect();
-        assert_eq!(usages.len(), ALL_BUTTONS.len());
-        for button in ALL_BUTTONS {
+        assert_eq!(usages.len(), xiaomi.len());
+        for button in xiaomi {
             let usage = usage_for_button(button);
             assert_eq!(button_for_usage(usage), Some(button));
+        }
+        for button in [
+            RemoteButton::Youtube,
+            RemoteButton::Netflix,
+            RemoteButton::Input,
+        ] {
+            assert!(REMOTE_BUTTON_USAGES
+                .iter()
+                .all(|(candidate, _)| *candidate != button));
         }
         assert_eq!(button_for_usage(0x003E), None, "voice stays on ATVV");
     }

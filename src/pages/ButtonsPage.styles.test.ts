@@ -72,7 +72,11 @@ describe("按键页结构与样式同步", () => {
     const canvasRules = styles.match(/(?:^|\n)\.mapping-canvas\s*\{[^}]*\}/g) ?? [];
     expect(canvasRules.length).toBeGreaterThan(0);
     for (const rule of canvasRules) {
-      expect(rule).toContain("calc(-582px * (1 - var(--map-scale)) + 5px)");
+      // 画布高度按型号由组件内联 --canvas-height 提供（小米 582 / Chromecast 684）；
+      // scale=1 时默认 582 与旧公式 calc(-582px * (1 - var(--map-scale)) + 5px) 等价。
+      expect(rule).toContain(
+        "calc(var(--canvas-height, 582px) * (var(--map-scale) - 1) + 5px)",
+      );
     }
   });
 

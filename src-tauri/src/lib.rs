@@ -847,6 +847,8 @@ struct AppState {
     transcript_allowlist_lock: std::sync::Mutex<()>,
     /// 用户主动触发的诊断上传（公开构建无传输层，界面不显示入口）。
     diagnostic_upload: Arc<DiagnosticUploadService>,
+    /// 当前按键映射 profile 是否为 Chromecast（独立配置文件切换缓存）。
+    mapping_profile_chromecast: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for AppState {
@@ -1286,6 +1288,24 @@ fn get_runtime_snapshot(
     note_frontend_signal(&app);
     let app_version = app.package_info().version.to_string();
     let platform = state.platform.snapshot();
+    // 遥控器型号变化（Xiaomi <-> Chromecast）时切换按键映射 profile：
+    // Chromecast 使用独立配置文件，不覆盖小米映射。只在切换瞬间读盘。
+    let use_chromecast =
+        platform.connection.remote_model == sayall_windows::RemoteModel::Chromecast;
+    if state
+        .mapping_profile_chromecast
+        .swap(use_chromecast, std::sync::atomic::Ordering::Relaxed)
+        != use_chromecast
+    {
+        let model = platform.connection.remote_model;
+        match state.settings.load_button_mappings_for_model(model) {
+            Ok(mappings) => state.platform.set_button_mappings(mappings),
+            Err(_) => sayall_windows::gatt_note(
+                "shortcut_settings feature=button_mapping action=profile_switch phase=completed terminal_result=failed reason=load_failed retryable=true"
+                    .to_owned(),
+            ),
+        }
+    }
     // 只在私有传输层注入时收集可上传事件；公开构建是 no-op。
     state
         .diagnostic_upload
@@ -2274,7 +2294,11 @@ fn end_key_observation(window_id: u64, state: tauri::State<'_, AppState>) -> Opt
 
 #[tauri::command]
 fn get_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
-    state.platform.button_mappings()
+    let model = state.platform.connection_snapshot().remote_model;
+    match state.settings.load_button_mappings_for_model(model) {
+        Ok(mappings) => mappings,
+        Err(_) => state.platform.button_mappings(),
+    }
 }
 
 /// 手机遥控按键标题要用“基础映射 + 当前键位方案”的有效结果。
@@ -2299,9 +2323,10 @@ async fn save_button_mappings(
     ));
     let settings = state.settings.clone();
     let platform = Arc::clone(&state.platform);
+    let model = state.platform.connection_snapshot().remote_model;
     let result =
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
-            let saved = settings.save_button_mappings(mappings)?;
+            let saved = settings.save_button_mappings_for_model(model, mappings)?;
             // 持久化成功后热加载到引擎与门控（保存即生效）。
             platform.set_button_mappings(saved.clone());
             Ok(saved)
@@ -2335,11 +2360,13 @@ async fn reset_button_mappings(
     );
     let settings = state.settings.clone();
     let platform = Arc::clone(&state.platform);
+    let model = state.platform.connection_snapshot().remote_model;
     let result =
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
             // 恢复默认是用户显式覆盖：允许替换读不出的现有文件，
             // 但存储层会先留时间戳备份（2026-11-11 升级丢配置反馈）。
-            let saved = settings.replace_button_mappings(ButtonMappings::default())?;
+            let saved =
+                settings.replace_button_mappings_for_model(model, ButtonMappings::default())?;
             platform.set_button_mappings(saved.clone());
             Ok(saved)
         })
@@ -6834,6 +6861,7 @@ pub fn run() {
                 transcripts: transcript_store,
                 transcript_allowlist_lock: std::sync::Mutex::new(()),
                 diagnostic_upload,
+                mapping_profile_chromecast: std::sync::atomic::AtomicBool::new(false),
             });
             // 首次进入回眸不必等待磁盘扫描：启动稳定后在后台预热一次快照缓存。
             let _ = std::thread::Builder::new()

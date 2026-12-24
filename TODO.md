@@ -1,5 +1,15 @@
 # TODO
 
+## Chromecast 语音遥控器接入（2026-12-24）
+
+- [x] 型号识别与连接：`RemoteModel::Chromecast`、配对扫描白名单 `Chromecast Remote`、型号标签与图标/示意图；语音沿用现有 ATVV 管线，按型号隔离小米 F5 抑制与 `MIC_CLOSE`（Chromecast 由遥控器自行开/停流，宿主不发 `MIC_OPEN`/`MIC_CLOSE`；`04` 先于 `08` 到达）。
+- [x] 普通键：BthPort ETW 小尺寸通知通道（真机实测本机 HID Raw Input 0 报文、WinRT BFFC5 0 通知，按键只出现在 handle 0x0029 的 8 字节 `[code,0…]` 厂商通知）；解码兼容 8 字节厂商码、padded HID report 1、消费页 report 2，未知布局留证；ATVV CONTROL 小通知单独剔除。
+- [x] 采集/中继/管线：collector 通过 Google 键服务 `D343BFC0` 发现识别 Chromecast 连接并只转发其按键通知（不进入 RC003 绑定/D2）；relay 新增 `G`/`N` 记录；管线在型号切到 Chromecast 时释放 RC003 来源并派发 Chromecast 边沿到映射引擎。
+- [x] 按键配置隔离：Chromecast 使用独立 `button-mappings-chromecast.json`（小米仍用原文件），型号切换时自动加载对应配置；新增 YouTube/Netflix/输入源三个按键；按键页 Chromecast 布局（14 键，含遥控器侧面的音量±实体键）。
+- [x] 自动化 `passed`：Rust `sayall-windows` lib 847 passed（含 Chromecast 解码/状态机/ETW 发现/relay 往返/collector 路由）；Tauri Chromecast 配置隔离测试 passed；前端定向 vitest（bridge/ipc/Buttons/Onboarding/Connection/styles/i18n）passed、`vue-tsc --noEmit` 与 `vite build` passed。
+- [x] 真机验证 `passed`（debug 便携版 + 进程内 ETW，隔离配置目录）：自动恢复连接 Chromecast；12 个普通键逐键 `cast_key edge` → `map_fire`（Enter/Tab/方向/Home/M/Y/N/I/P 等）→ `map_inject queued`，松开成对；语音会话 `voice_attempt` → `chord_press ok` → `audio_pump` → `chord_release ok`，无 F5 抑制武装、无 `MIC_OPEN`/`MIC_CLOSE`。
+- [ ] `deferred`：生产采集器/安装包真机复验（需更新 SayAllService 随包采集器与安装包）；音量± 实体键补按；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归。
+
 ## 向导语音两页改版与快捷键对齐（2026-12-24）
 
 - [x] 第 1 页（设置）：Mac 标题文案；工具卡选择；选中「语音输入工具」展开自动切换输入法（共享状态机/卡片，紧凑版补「切换到正确的输入法能加快语音响应。」提示）；目标输入法默认取当前输入法并落盘，为空/不可用时阻断继续（自动切换关闭、读取失败、无可选输入法不阻断）；右栏只保留工具/运行状态/目标输入法，不再把语音键作为本页阻断项。

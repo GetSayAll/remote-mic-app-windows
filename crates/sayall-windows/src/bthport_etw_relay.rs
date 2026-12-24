@@ -41,12 +41,17 @@ const RECORD_DISCONNECT: u8 = b'P';
 const RECORD_DISCONNECT_REASON: u8 = b'Q';
 /// LE 连接完成：conn:2 + 对端地址:6（LE 字节序）。
 const RECORD_CONNECT: u8 = b'C';
+/// Chromecast 连接识别：conn:2（发现响应含 Google 键服务 UUID）。
+const RECORD_CAST_DISCOVERY: u8 = b'G';
+/// Chromecast 小尺寸通知：conn:2 + attr:2 + flags:1 + value(<=16)。
+/// flags = (expected/actual len << 1) | truncated。
+const RECORD_CAST_KEY: u8 = b'N';
 
 /// 记录编码（服务端采集器使用；与 [`RecordReader`] 严格互为逆）。
 pub mod encode {
     use super::{
-        RECORD_CONNECT, RECORD_DISCONNECT, RECORD_DISCONNECT_REASON, RECORD_DISCOVERY, RECORD_KEY,
-        RECORD_LOSS, RECORD_TRUSTED,
+        RECORD_CAST_DISCOVERY, RECORD_CAST_KEY, RECORD_CONNECT, RECORD_DISCONNECT,
+        RECORD_DISCONNECT_REASON, RECORD_DISCOVERY, RECORD_KEY, RECORD_LOSS, RECORD_TRUSTED,
     };
 
     pub fn discovery(connection: u16) -> [u8; 3] {
@@ -71,6 +76,37 @@ pub mod encode {
         out[2] = high;
         out[3..9].copy_from_slice(address);
         out
+    }
+
+    pub fn cast_discovery(connection: u16) -> [u8; 3] {
+        let [low, high] = connection.to_le_bytes();
+        [RECORD_CAST_DISCOVERY, low, high]
+    }
+
+    /// Chromecast 小尺寸通知；截断时只记录 expected_value_len，不携带 value。
+    pub fn cast_notification(
+        connection: u16,
+        attribute: u16,
+        truncated: bool,
+        payload: &[u8],
+    ) -> Option<Vec<u8>> {
+        if payload.len() > crate::bthport_etw::CAST_NOTIFICATION_MAX_VALUE_LEN {
+            return None;
+        }
+        let [conn_low, conn_high] = connection.to_le_bytes();
+        let [attr_low, attr_high] = attribute.to_le_bytes();
+        let flags = ((payload.len() as u8) << 1) | u8::from(truncated);
+        let mut out = Vec::with_capacity(6 + payload.len());
+        out.extend_from_slice(&[
+            RECORD_CAST_KEY,
+            conn_low,
+            conn_high,
+            attr_low,
+            attr_high,
+            flags,
+        ]);
+        out.extend_from_slice(payload);
+        Some(out)
     }
 
     /// 0x0064 通知记录；值最长 127 字节（长度打包进 flags 高 7 位）。
@@ -188,6 +224,42 @@ impl RecordReader {
                     truncated,
                     expected_value_len: 8,
                     usages,
+                }));
+                Ok(Some(total))
+            }
+            RECORD_CAST_DISCOVERY => {
+                if buffer.len() < 3 {
+                    return Ok(None);
+                }
+                let connection = u16::from_le_bytes([buffer[1], buffer[2]]);
+                events.push(PipelineEvent::Frame(EtwFrame::CastDiscovery { connection }));
+                Ok(Some(3))
+            }
+            RECORD_CAST_KEY => {
+                if buffer.len() < 6 {
+                    return Ok(None);
+                }
+                let connection = u16::from_le_bytes([buffer[1], buffer[2]]);
+                let attribute = u16::from_le_bytes([buffer[3], buffer[4]]);
+                let truncated = buffer[5] & 1 == 1;
+                let len = usize::from(buffer[5] >> 1);
+                if len > crate::bthport_etw::CAST_NOTIFICATION_MAX_VALUE_LEN {
+                    return Err(());
+                }
+                let total = if truncated { 6 } else { 6 + len };
+                if buffer.len() < total {
+                    return Ok(None);
+                }
+                events.push(PipelineEvent::Frame(EtwFrame::CastNotification {
+                    connection,
+                    attribute,
+                    truncated,
+                    expected_value_len: len as u16,
+                    payload: if truncated {
+                        Vec::new()
+                    } else {
+                        buffer[6..total].to_vec()
+                    },
                 }));
                 Ok(Some(total))
             }
@@ -379,6 +451,53 @@ mod tests {
         out.push(flags | ((value.len() as u8) << 1));
         out.extend_from_slice(value);
         out
+    }
+
+    #[test]
+    fn chromecast_records_round_trip_across_chunk_boundaries() {
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&encode::cast_discovery(0x0201));
+        let payload = [0x07, 0, 0, 0, 0, 0, 0, 0];
+        stream.extend_from_slice(
+            &encode::cast_notification(0x0201, 0x0029, false, &payload).expect("cast key"),
+        );
+        stream.extend_from_slice(
+            &encode::cast_notification(0x0201, 0x0029, true, &[]).expect("truncated"),
+        );
+        let mut reader = RecordReader::default();
+        let mut events = Vec::new();
+        for chunk in stream.chunks(2) {
+            events.extend(reader.feed(chunk).expect("valid stream"));
+        }
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[0],
+            PipelineEvent::Frame(EtwFrame::CastDiscovery { connection: 0x0201 })
+        );
+        assert_eq!(
+            events[1],
+            PipelineEvent::Frame(EtwFrame::CastNotification {
+                connection: 0x0201,
+                attribute: 0x0029,
+                truncated: false,
+                expected_value_len: 8,
+                payload: payload.to_vec(),
+            })
+        );
+        assert_eq!(
+            events[2],
+            PipelineEvent::Frame(EtwFrame::CastNotification {
+                connection: 0x0201,
+                attribute: 0x0029,
+                truncated: true,
+                expected_value_len: 0,
+                payload: Vec::new(),
+            })
+        );
+        assert!(
+            encode::cast_notification(0x0201, 0x0029, false, &[0u8; 17]).is_none(),
+            "payloads longer than the cap are rejected"
+        );
     }
 
     #[test]

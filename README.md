@@ -74,7 +74,7 @@
 
 产品事实：
 - 支持 64 位 Windows 10 1809（内部版本 17763）或更高版本。ARM64 电脑上，基础语音和按键可用，“全按键支持”需要安装包带 arm64 组件；官方最新安装包已包含。如果应用提示缺少组件，重新安装本版本。
-- 遥控器只支持小米蓝牙语音遥控器 2（RC001）和小米蓝牙语音遥控器 2 Pro（RC003）。
+- 遥控器支持小米蓝牙语音遥控器 2（RC001）、小米蓝牙语音遥控器 2 Pro（RC003）和 Chromecast 语音遥控器。
 - 安装包优先从官方 GitHub Releases 下载：https://github.com/GetSayAll/remote-mic-app-windows/releases。选最新的预览版（或最新正式版），文件名是 SayAll-Windows-<版本号>-x64-setup.exe。不要下载 latest.json 或 .sig，也不要从软件站或搜索结果里的其他地址找安装包。
 - 如果 GitHub 打不开，停下来告诉我，我会按项目 README（https://github.com/GetSayAll/remote-mic-app-windows）里的百度网盘备份下载。
 - 官方安装指南：https://github.com/GetSayAll/remote-mic-app-windows/blob/main/docs/installation-and-configuration.md

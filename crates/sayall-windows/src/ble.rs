@@ -16,7 +16,7 @@ use sayall_core::settings::VoiceInputTool;
 use sayall_core::{AtvvCommand, AtvvVoicePipeline, PipelineOutput, VoiceSessionState};
 use std::collections::VecDeque;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     mpsc::{self, Receiver, Sender},
     Arc, Mutex, MutexGuard, OnceLock,
 };
@@ -3962,6 +3962,16 @@ fn handle_control(
             if pipeline.state() != VoiceSessionState::Idle {
                 return;
             }
+            // Chromecast 固件在按下时同时发 0x04（AUDIO_START）与 0x08（START_SEARCH）；
+            // 旧固件只发 0x08 也不该由宿主补 MIC_OPEN：HTT/远端发起的流由遥控器自己
+            // 开关麦克风，补发 MIC_OPEN 会把正在推送的流切到 stream 0 导致零音频
+            //（Mac 2026-09-15 真机根因）。等后续 0x04 走 StreamStarted 正常起会话。
+            if session
+                .as_ref()
+                .is_some_and(|active| active.model == RemoteModel::Chromecast)
+            {
+                return;
+            }
             let Some(capabilities) = pipeline.capabilities() else {
                 return;
             };
@@ -4024,26 +4034,29 @@ fn handle_control(
             let epoch = voice_session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             *active_voice_samples = 0;
             *voice_stream_started_at = Some(Instant::now());
+            let chromecast_session = session
+                .as_ref()
+                .is_some_and(|active| active.model == RemoteModel::Chromecast);
             if let Some(session) = session {
                 session.microphone_opened = true;
             }
             // 排定 MIC_EXTEND 续期节拍：遥控器固件只给约 5-6 秒免费音频窗口，
             // 未续期即停止推流（RC003 长按实测掐断，RC001 短按不触窗）。
             *extend_deadline = Some(Instant::now() + MICROPHONE_EXTEND_INTERVAL);
-            // 遥控器语音键同时以 HID 键盘 F5 上报，会让语音输入工具的语音和弦
-            // 因“额外按键”被拒绝：会话期间武装 F5 抑制器（见 key_suppressor）。
-            // 注意：必须武装 key_suppressor（lib.rs 实际启动的抑制器）；
-            // 2026-09-04 曾因误接未启动的 voice_key_suppressor 模块导致 F5
-            // 泄漏进和弦、语音输入工具拒绝触发（evidence/p 复盘）。
-            crate::key_suppressor::set_session_active(true);
-            // F5 解粘保险（2026-09-05 21:08 实证链路）：断连重连场景下
-            // 首个 F5 D 在 0x04 之前泄漏进 OS（重连需 ~3s，武装不可能
-            // 提前），其 UP 沿若丢失则 OS 键态 F5 永久按下——后续和弦
-            // 全部变成 F5+Ctrl+Win 三键被拒。注入一个 F5 UP 清理：
-            // 干净场景（本抑制器全吞）下该 UP 也会被吞（配对规则），
-            // 仅在确有泄漏时放行到 OS——恰好只在需要时生效。
-            send_input.release_stuck_f5();
-            std::thread::sleep(Duration::from_millis(20));
+            // 小米遥控器语音键同时以 HID 键盘 F5 上报（Chromecast 没有 HID 语音
+            // 报文），会话期间才需要武装 F5 抑制器与 F5 解粘保险。Chromecast 若也
+            // 武装，会话期间会误吞实体键盘 F5。
+            if !chromecast_session {
+                crate::key_suppressor::set_session_active(true);
+                // F5 解粘保险（2026-09-05 21:08 实证链路）：断连重连场景下
+                // 首个 F5 D 在 0x04 之前泄漏进 OS（重连需 ~3s，武装不可能
+                // 提前），其 UP 沿若丢失则 OS 键态 F5 永久按下——后续和弦
+                // 全部变成 F5+Ctrl+Win 三键被拒。注入一个 F5 UP 清理：
+                // 干净场景（本抑制器全吞）下该 UP 也会被吞（配对规则），
+                // 仅在确有泄漏时放行到 OS——恰好只在需要时生效。
+                send_input.release_stuck_f5();
+                std::thread::sleep(Duration::from_millis(20));
+            }
             // 按住说话快捷键：实体语音（其他工具 + 单 Alt）走设备级虚拟键盘（broker）；
             // 其他工具自定义组合键或管理员窗口前台的和弦走 SYSTEM 服务按住，
             // 其余普通前台走 SendInput。
@@ -4440,6 +4453,7 @@ fn handle_control(
             *transcript_pending_started = false;
             if let Some(session) = session {
                 session.microphone_opened = false;
+                session.host_microphone_opened = false;
             }
             // 会话结束：取消 MIC_EXTEND 续期节拍（中止路径的过期节拍会在触发时
             // 自行检查会话状态并清除，无需逐处清理）。
@@ -4893,6 +4907,10 @@ struct BleSession {
     /// 改为连接返回后由 worker 在此时刻执行：语音主路径先就绪，电量随后补上。
     enrich_at: Option<Instant>,
     microphone_opened: bool,
+    /// 宿主真的写过 ATVV `MIC_OPEN`（宿主发起的流才需要宿主再发 `MIC_CLOSE`）。
+    /// Chromecast HTT 由遥控器自己开流/停流：收到 0x04 后再来的 0x08 不得补发
+    /// `MIC_OPEN`，清理时也不得发 `MIC_CLOSE`（远端流只由远端 `AUDIO_STOP` 结束）。
+    host_microphone_opened: bool,
     cleanup_started: bool,
     service_closed: bool,
     device_closed: bool,
@@ -4980,7 +4998,7 @@ impl PendingBleConnection {
 
     fn finish(mut self, name: String, model: RemoteModel) -> BleSession {
         self.release_diagnostic_link_observer("success");
-        set_active_remote_address(self.address, self.connection_generation);
+        set_active_remote_address(self.address, self.connection_generation, model);
         BleSession {
             connection_generation: self.connection_generation,
             battery_monitor: None,
@@ -5023,6 +5041,7 @@ impl PendingBleConnection {
             last_notify_at: None,
             enrich_at: None,
             microphone_opened: false,
+            host_microphone_opened: false,
             cleanup_started: false,
             service_closed: false,
             device_closed: false,
@@ -5764,6 +5783,7 @@ impl BleSession {
             .ok_or_else(|| PlatformError::Protocol("无法编码 MIC_OPEN".to_owned()))?;
         self.write(&command)?;
         self.microphone_opened = true;
+        self.host_microphone_opened = true;
         Ok(())
     }
 
@@ -5772,6 +5792,11 @@ impl BleSession {
         version: u16,
         session_id: u8,
     ) -> Result<(), PlatformError> {
+        // 远端发起的流（Chromecast HTT）：宿主没开过麦，不由宿主关闭。
+        if !self.host_microphone_opened {
+            self.microphone_opened = false;
+            return Ok(());
+        }
         let command = AtvvCommand::MicrophoneClose {
             version,
             session_id,
@@ -5780,6 +5805,7 @@ impl BleSession {
         .ok_or_else(|| PlatformError::Protocol("无法编码 MIC_CLOSE".to_owned()))?;
         self.write(&command)?;
         self.microphone_opened = false;
+        self.host_microphone_opened = false;
         Ok(())
     }
 
@@ -6007,6 +6033,8 @@ pub struct DiagnosticLogMetadata {
 static ACTIVE_REMOTE_ADDRESS: AtomicU64 = AtomicU64::new(0);
 /// 写入代次：同地址快速重连时，旧会话的迟到 Drop 不得清掉新会话的地址。
 static ACTIVE_REMOTE_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// 当前连接遥控器型号（0=无，1=Rc001，2=Rc003，3=Chromecast，4=Unknown）。
+static ACTIVE_REMOTE_MODEL: AtomicU8 = AtomicU8::new(0);
 
 pub fn active_remote_address() -> Option<u64> {
     if ACTIVE_REMOTE_GENERATION.load(Ordering::Acquire) == 0 {
@@ -6016,20 +6044,44 @@ pub fn active_remote_address() -> Option<u64> {
     (value != 0).then_some(value)
 }
 
-fn set_active_remote_address(address: u64, generation: u64) {
-    // 先写地址再写代次（Release/Acquire 配对），读者看到新代次即看到新地址。
+/// 当前连接遥控器型号（BleSession 生命周期；未连接返回 None）。
+pub fn active_remote_model() -> Option<RemoteModel> {
+    if ACTIVE_REMOTE_GENERATION.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    Some(match ACTIVE_REMOTE_MODEL.load(Ordering::Acquire) {
+        1 => RemoteModel::Rc001,
+        2 => RemoteModel::Rc003,
+        3 => RemoteModel::Chromecast,
+        _ => RemoteModel::Unknown,
+    })
+}
+
+fn remote_model_code(model: RemoteModel) -> u8 {
+    match model {
+        RemoteModel::Rc001 => 1,
+        RemoteModel::Rc003 => 2,
+        RemoteModel::Chromecast => 3,
+        RemoteModel::Unknown => 4,
+    }
+}
+
+fn set_active_remote_address(address: u64, generation: u64, model: RemoteModel) {
+    // 先写地址/型号再写代次（Release/Acquire 配对），读者看到新代次即看到新值。
     ACTIVE_REMOTE_ADDRESS.store(address & 0xFFFF_FFFF_FFFF, Ordering::Release);
+    ACTIVE_REMOTE_MODEL.store(remote_model_code(model), Ordering::Release);
     ACTIVE_REMOTE_GENERATION.store(generation.max(1), Ordering::Release);
 }
 
 fn clear_active_remote_address(generation: u64) {
     // 仅当全局仍是该会话的代次时清零（旧会话迟到 Drop 不得清掉新会话）。
-    let _ = ACTIVE_REMOTE_GENERATION.compare_exchange(
-        generation.max(1),
-        0,
-        Ordering::SeqCst,
-        Ordering::SeqCst,
-    );
+    if ACTIVE_REMOTE_GENERATION
+        .compare_exchange(generation.max(1), 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        ACTIVE_REMOTE_ADDRESS.store(0, Ordering::Release);
+        ACTIVE_REMOTE_MODEL.store(0, Ordering::Release);
+    }
 }
 
 static DIAGNOSTIC_LOG_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();

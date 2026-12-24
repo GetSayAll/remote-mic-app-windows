@@ -800,8 +800,8 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
   position: relative;
   width: 100%;
   min-width: 800px;
-  height: 570px;
-  margin-bottom: calc(-582px * (1 - var(--map-scale)) + 5px);
+  height: var(--canvas-height, 582px);
+  margin-bottom: calc(var(--canvas-height, 582px) * (var(--map-scale) - 1) + 5px);
   flex: 0 0 auto;
   --map-scale: min(1, (100vw - 152px) / 800px, 100vh / 640px);
   transform: scale(var(--map-scale));
@@ -1720,7 +1720,7 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mapping-canvas { margin-bottom: calc(-582px * (1 - var(--map-scale)) + 5px); }
+.mapping-canvas { margin-bottom: calc(var(--canvas-height, 582px) * (var(--map-scale) - 1) + 5px); }
 .mapping-card {
   position: absolute;
   display: flex;

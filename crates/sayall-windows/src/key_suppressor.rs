@@ -459,8 +459,12 @@ mod windows_impl {
             // 宿主未就绪时为 no-op）。
             crate::key_host::bump_suppressor_hook();
         } else {
-            SESSION_ACTIVE.store(false, Ordering::Relaxed);
-            ARMED_UNTIL_MS.store(now_ms() + ARM_GRACE_MS, Ordering::Relaxed);
+            let was_active = SESSION_ACTIVE.swap(false, Ordering::Relaxed);
+            // 未武装过（如 Chromecast 语音会话）不得进入 F5 宽限：否则会话结束
+            // 后 250ms 内用户按实体键盘 F5 会被误吞。
+            if was_active {
+                ARMED_UNTIL_MS.store(now_ms() + ARM_GRACE_MS, Ordering::Relaxed);
+            }
         }
     }
 }

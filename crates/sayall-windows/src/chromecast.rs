@@ -1,0 +1,388 @@
+//! Chromecast Remote ordinary-key decoding (Windows ETW transport).
+//!
+//! 2026-12-24 real-device evidence (`D:\SayAll\build\chromecast-phase0`):
+//! - On a host where HID reports are not delivered to the OS, every ordinary key
+//!   arrives as an 8-byte BthPort ETW notification `[code, 0, 0, 0, 0, 0, 0, 0]`
+//!   (`0` = release); the key codes share the legacy report-1 index table.
+//! - Other firmware batches send padded HID reports (`01 <code> 00`,
+//!   `0D 00`, `01 <code> 00 00 00`) or Consumer-page usages (`02 <u16le>`).
+//!   Padded forms are accepted only when every high byte is zero; non-zero high
+//!   bytes are reported as unsupported instead of being guessed.
+
+use crate::raw_input::{ButtonEdge, RemoteButton};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastKeyNotification {
+    Press(RemoteButton),
+    Release,
+    UnknownCode(u8),
+    UnsupportedLayout { len: usize },
+}
+
+/// ATVV 控制/语音特征上的小通知（与按键共用小尺寸通道时需要剔除）。
+pub fn is_atvv_control_payload(payload: &[u8]) -> bool {
+    if matches!(payload, [0x08] | [0x00, 0x02]) {
+        return true;
+    }
+    if let [0x04, a, b, c] = payload {
+        if *a != 0 || *b != 0 || *c != 0 {
+            return true;
+        }
+    }
+    payload.len() >= 7 && matches!(payload.first(), Some(0x0A | 0x0B))
+}
+
+/// Legacy report-1 index / vendor notification code → semantic button.
+pub fn cast_button_for_legacy_index(index: u8) -> Option<RemoteButton> {
+    Some(match index {
+        0x01 => RemoteButton::Power,
+        0x03 => RemoteButton::Up,
+        0x04 => RemoteButton::Down,
+        0x05 => RemoteButton::Left,
+        0x06 => RemoteButton::Right,
+        0x07 => RemoteButton::Ok,
+        0x08 => RemoteButton::VolumeMute,
+        0x0A => RemoteButton::Home,
+        0x0B => RemoteButton::Back,
+        0x0C => RemoteButton::VolumeUp,
+        0x0D => RemoteButton::VolumeDown,
+        0x0E => RemoteButton::Youtube,
+        0x0F => RemoteButton::Netflix,
+        0x11 => RemoteButton::Input,
+        _ => return None,
+    })
+}
+
+/// Consumer-page usage (`[0x02, usage_lo, usage_hi]`) → semantic button.
+pub fn cast_button_for_consumer_usage(usage: u16) -> Option<RemoteButton> {
+    Some(match usage {
+        0x019E => RemoteButton::Power,
+        0x0089 | 0x0189 => RemoteButton::Input,
+        0x0042 => RemoteButton::Up,
+        0x0043 => RemoteButton::Down,
+        0x0044 => RemoteButton::Left,
+        0x0045 => RemoteButton::Right,
+        0x0041 => RemoteButton::Ok,
+        0x0224 => RemoteButton::Back,
+        0x0223 => RemoteButton::Home,
+        0x00E9 => RemoteButton::VolumeUp,
+        0x00EA => RemoteButton::VolumeDown,
+        0x00E2 => RemoteButton::VolumeMute,
+        0x0077 => RemoteButton::Youtube,
+        0x0078 => RemoteButton::Netflix,
+        _ => return None,
+    })
+}
+
+fn code_notification(code: u8) -> CastKeyNotification {
+    if code == 0 {
+        CastKeyNotification::Release
+    } else {
+        match cast_button_for_legacy_index(code) {
+            Some(button) => CastKeyNotification::Press(button),
+            None => CastKeyNotification::UnknownCode(code),
+        }
+    }
+}
+
+/// Decode one notification/ATT value from the Chromecast key characteristic.
+pub fn decode_cast_key_payload(payload: &[u8]) -> CastKeyNotification {
+    match payload {
+        [] => CastKeyNotification::UnsupportedLayout { len: 0 },
+        // Windows ETW 实测（2026-12-24）：8 字节 `[code, 0..]`。
+        [code, rest @ ..] if rest.len() == 7 && rest.iter().all(|byte| *byte == 0) => {
+            code_notification(*code)
+        }
+        // 标准 HID report-1 布局（PR #105 样机）：`[0x01, code, 0x00]`。
+        [0x01, code, 0x00] => code_notification(*code),
+        // Consumer-page 16 位 usage（另一批固件）：`[0x02, usage_lo, usage_hi]`。
+        [0x02, low, high] => {
+            let usage = u16::from_le_bytes([*low, *high]);
+            if usage == 0 {
+                CastKeyNotification::Release
+            } else {
+                match cast_button_for_consumer_usage(usage) {
+                    Some(button) => CastKeyNotification::Press(button),
+                    None => CastKeyNotification::UnknownCode(0x02),
+                }
+            }
+        }
+        // 2 字节补零 payload（Mac 2026-12-09 现场 `0D 00` / `08 00`）。
+        [code, 0x00] => code_notification(*code),
+        // 带 report ID 的 4 字节补零 payload：`[0x01, code, 0, 0, 0]`。
+        [0x01, code, 0x00, 0x00, 0x00] => code_notification(*code),
+        // 无 report ID 的 4 字节补零 payload：`[code, 0, 0, 0]`。
+        [code, 0x00, 0x00, 0x00] => code_notification(*code),
+        other => CastKeyNotification::UnsupportedLayout { len: other.len() },
+    }
+}
+
+/// Single-key flip state tracker: the remote carries one pressed key per
+/// report and releases with a zero code. A new key code first releases the
+/// previous key so a lost release report cannot leave a stuck button.
+#[derive(Debug, Default)]
+pub struct CastKeyTracker {
+    pressed: Option<RemoteButton>,
+}
+
+impl CastKeyTracker {
+    pub fn pressed(&self) -> Option<RemoteButton> {
+        self.pressed
+    }
+
+    pub fn ingest(&mut self, payload: &[u8]) -> CastKeyNotification {
+        let notification = decode_cast_key_payload(payload);
+        match notification {
+            CastKeyNotification::Press(button) => {
+                if self.pressed != Some(button) {
+                    self.pressed = Some(button);
+                }
+            }
+            CastKeyNotification::Release => {
+                self.pressed = None;
+            }
+            CastKeyNotification::UnknownCode(_) | CastKeyNotification::UnsupportedLayout { .. } => {
+            }
+        }
+        notification
+    }
+
+    /// Apply one payload and return semantic edges (previous key released
+    /// before a different new key is pressed; duplicate presses are ignored).
+    pub fn edges_for(&mut self, payload: &[u8]) -> (CastKeyNotification, Vec<ButtonEdge>) {
+        let notification = decode_cast_key_payload(payload);
+        let mut edges = Vec::new();
+        match notification {
+            CastKeyNotification::Press(button) => {
+                if self.pressed != Some(button) {
+                    if let Some(previous) = self.pressed.replace(button) {
+                        edges.push(ButtonEdge {
+                            button: previous,
+                            is_pressed: false,
+                        });
+                    }
+                    edges.push(ButtonEdge {
+                        button,
+                        is_pressed: true,
+                    });
+                }
+            }
+            CastKeyNotification::Release => {
+                if let Some(previous) = self.pressed.take() {
+                    edges.push(ButtonEdge {
+                        button: previous,
+                        is_pressed: false,
+                    });
+                }
+            }
+            CastKeyNotification::UnknownCode(_) | CastKeyNotification::UnsupportedLayout { .. } => {
+            }
+        }
+        (notification, edges)
+    }
+
+    /// Synthesize the release edge for the currently held key (disconnect /
+    /// pipeline reset). Returns empty when nothing is held; idempotent.
+    pub fn release_all(&mut self) -> Vec<ButtonEdge> {
+        self.pressed
+            .take()
+            .map(|button| ButtonEdge {
+                button,
+                is_pressed: false,
+            })
+            .into_iter()
+            .collect()
+    }
+
+    pub fn reset(&mut self) {
+        self.pressed = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_atvv_control_payloads_separately_from_keys() {
+        assert!(is_atvv_control_payload(&[0x08]));
+        assert!(is_atvv_control_payload(&[0x00, 0x02]));
+        assert!(is_atvv_control_payload(&[0x04, 0x03, 0x02, 0x09]));
+        assert!(is_atvv_control_payload(&[
+            0x0A, 0x02, 0x00, 0x10, 0x00, 0x00, 0x00
+        ]));
+        assert!(is_atvv_control_payload(&[
+            0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xA0, 0x00, 0x00
+        ]));
+        // 8 字节按键报告与 4 字节补零按键报告不能被误判成 ATVV 控制帧。
+        assert!(!is_atvv_control_payload(&[0x04, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(!is_atvv_control_payload(&[0x04, 0x00, 0x00, 0x00]));
+        assert!(!is_atvv_control_payload(&[0x01, 0x0D, 0x00]));
+    }
+
+    #[test]
+    fn legacy_index_table_matches_captured_keys() {
+        let expected = [
+            (0x01, RemoteButton::Power),
+            (0x03, RemoteButton::Up),
+            (0x04, RemoteButton::Down),
+            (0x05, RemoteButton::Left),
+            (0x06, RemoteButton::Right),
+            (0x07, RemoteButton::Ok),
+            (0x08, RemoteButton::VolumeMute),
+            (0x0A, RemoteButton::Home),
+            (0x0B, RemoteButton::Back),
+            (0x0C, RemoteButton::VolumeUp),
+            (0x0D, RemoteButton::VolumeDown),
+            (0x0E, RemoteButton::Youtube),
+            (0x0F, RemoteButton::Netflix),
+            (0x11, RemoteButton::Input),
+        ];
+        for (code, button) in expected {
+            assert_eq!(cast_button_for_legacy_index(code), Some(button));
+        }
+        assert_eq!(cast_button_for_legacy_index(0x00), None);
+        assert_eq!(cast_button_for_legacy_index(0x02), None);
+        assert_eq!(cast_button_for_legacy_index(0x10), None);
+        assert_eq!(cast_button_for_legacy_index(0x12), None);
+    }
+
+    #[test]
+    fn decodes_windows_etw_eight_byte_vendor_layout() {
+        assert_eq!(
+            decode_cast_key_payload(&[0x07, 0, 0, 0, 0, 0, 0, 0]),
+            CastKeyNotification::Press(RemoteButton::Ok)
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x0E, 0, 0, 0, 0, 0, 0, 0]),
+            CastKeyNotification::Press(RemoteButton::Youtube)
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0, 0, 0, 0, 0, 0, 0, 0]),
+            CastKeyNotification::Release
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x02, 0, 0, 0, 0, 0, 0, 0]),
+            CastKeyNotification::UnknownCode(0x02)
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x07, 1, 0, 0, 0, 0, 0, 0]),
+            CastKeyNotification::UnsupportedLayout { len: 8 }
+        );
+    }
+
+    #[test]
+    fn accepts_padded_hid_report_layouts_only_with_zero_high_bytes() {
+        assert_eq!(
+            decode_cast_key_payload(&[0x01, 0x0D, 0x00]),
+            CastKeyNotification::Press(RemoteButton::VolumeDown)
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x0D, 0x00]),
+            CastKeyNotification::Press(RemoteButton::VolumeDown)
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x01, 0x08, 0x00, 0x00, 0x00]),
+            CastKeyNotification::Press(RemoteButton::VolumeMute)
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x08, 0x00, 0x00, 0x00]),
+            CastKeyNotification::Press(RemoteButton::VolumeMute)
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x01, 0x42, 0x01]),
+            CastKeyNotification::UnsupportedLayout { len: 3 }
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x42, 0x01]),
+            CastKeyNotification::UnsupportedLayout { len: 2 }
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0, 0]),
+            CastKeyNotification::Release
+        );
+    }
+
+    #[test]
+    fn decodes_consumer_page_usage_reports() {
+        assert_eq!(
+            decode_cast_key_payload(&[0x02, 0x41, 0x00]),
+            CastKeyNotification::Press(RemoteButton::Ok)
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x02, 0x24, 0x02]),
+            CastKeyNotification::Press(RemoteButton::Back)
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x02, 0x00, 0x00]),
+            CastKeyNotification::Release
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x02, 0xFF, 0x00]),
+            CastKeyNotification::UnknownCode(0x02)
+        );
+    }
+
+    #[test]
+    fn tracker_presses_releases_and_switches_keys() {
+        let mut tracker = CastKeyTracker::default();
+        let (_, edges) = tracker.edges_for(&[0x07, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            edges,
+            vec![ButtonEdge {
+                button: RemoteButton::Ok,
+                is_pressed: true
+            }]
+        );
+        // Repeated press of the same key emits nothing.
+        let (_, edges) = tracker.edges_for(&[0x07, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(edges.is_empty());
+        // A different key releases the previous one first.
+        let (_, edges) = tracker.edges_for(&[0x0B, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            edges,
+            vec![
+                ButtonEdge {
+                    button: RemoteButton::Ok,
+                    is_pressed: false
+                },
+                ButtonEdge {
+                    button: RemoteButton::Back,
+                    is_pressed: true
+                },
+            ]
+        );
+        let (_, edges) = tracker.edges_for(&[0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            edges,
+            vec![ButtonEdge {
+                button: RemoteButton::Back,
+                is_pressed: false
+            }]
+        );
+        assert!(tracker.release_all().is_empty());
+    }
+
+    #[test]
+    fn tracker_ignores_unknown_layouts_without_losing_state() {
+        let mut tracker = CastKeyTracker::default();
+        let (_, edges) = tracker.edges_for(&[0x06, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(edges.len(), 1);
+        let (notification, edges) = tracker.edges_for(&[0x42, 0x01]);
+        assert_eq!(
+            notification,
+            CastKeyNotification::UnsupportedLayout { len: 2 }
+        );
+        assert!(edges.is_empty());
+        assert_eq!(tracker.pressed(), Some(RemoteButton::Right));
+        let edges = tracker.release_all();
+        assert_eq!(
+            edges,
+            vec![ButtonEdge {
+                button: RemoteButton::Right,
+                is_pressed: false
+            }]
+        );
+        assert!(tracker.release_all().is_empty());
+    }
+}

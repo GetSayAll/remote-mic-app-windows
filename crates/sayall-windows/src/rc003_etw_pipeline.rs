@@ -18,7 +18,8 @@ use crate::bthport_etw::{
     LossVerdict, PipelineEvent, USAGE_VOICE_F5,
 };
 use crate::button_mapping::EngineMessage;
-use crate::raw_input::{InputSource, RawInputSnapshot, RemoteButton};
+use crate::chromecast::{CastKeyNotification, CastKeyTracker};
+use crate::raw_input::{ButtonEdge, InputSource, RawInputSnapshot, RemoteButton};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, TrySendError};
@@ -159,7 +160,44 @@ pub(crate) fn address_bytes_from_u64(address: u64) -> [u8; 6] {
 /// 遥控器（`remote_target`，随 BLE 会话发布/清除）。动态求值——BLE 会话
 /// 通常晚于管线线程就绪。
 fn current_expected_address() -> Option<[u8; 6]> {
+    // Chromecast 连接不得交给 RC003 绑定：两者共享 ATVV 服务 UUID，绑定后
+    // 会把 Chromecast 误当 RC003 并触发 D2 改绑。Chromecast 普通键走独立路径。
+    if cast_model_active() {
+        return None;
+    }
     expected_address_from_env().or_else(|| crate::remote_target::get().map(address_bytes_from_u64))
+}
+
+fn cast_model_active() -> bool {
+    crate::ble::active_remote_model() == Some(crate::RemoteModel::Chromecast)
+}
+
+fn send_cast_edges(edges: &[ButtonEdge], engine: &mpsc::Sender<EngineMessage>) {
+    for edge in edges {
+        crate::ble::gatt_note(format!(
+            "cast_key edge button={:?} down={}",
+            edge.button, edge.is_pressed
+        ));
+        let _ = engine.send(EngineMessage::SourceEdge {
+            source: InputSource::Etw,
+            edge: *edge,
+        });
+    }
+}
+
+/// 释放 Chromecast 按键来源：先补抬起边沿，再让引擎清掉 Etw 来源桶。
+fn release_cast_source(
+    tracker: &mut CastKeyTracker,
+    bound: &mut Option<u16>,
+    engine: &mpsc::Sender<EngineMessage>,
+    reason: &'static str,
+) {
+    let edges = tracker.release_all();
+    tracker.reset();
+    *bound = None;
+    send_cast_edges(&edges, engine);
+    let _ = engine.send(EngineMessage::ReleaseSource(InputSource::Etw));
+    crate::ble::gatt_note(format!("cast_keys action=release reason={reason}"));
 }
 
 const FRAME_QUEUE: usize = 4096;
@@ -561,13 +599,29 @@ fn run_pipeline(
     let mut address_notice_logged = false;
     let probe = probe_enabled();
     let mut seen = (false, false); // discovery, key（门禁诊断）
+                                   // Chromecast 普通键（ETW 厂商通知）状态：与 RC003 绑定互斥，按当前连接型号切换。
+    let mut cast_tracker = CastKeyTracker::default();
+    let mut cast_bound: Option<u16> = None;
+    let mut cast_discoveries: BTreeSet<u16> = BTreeSet::new();
+    let mut cast_connections: std::collections::BTreeMap<u16, [u8; 6]> =
+        std::collections::BTreeMap::new();
+    let mut cast_was_active = false;
+    let mut cast_unsupported_logged: u64 = 0;
+    let mut cast_unknown_logged: u64 = 0;
+    let mut cast_truncated_logged = false;
+    let mut cast_atvv_control: Option<(u16, u16)> = None;
 
     loop {
+        let cast_active_now = cast_model_active();
         match receiver.recv_timeout(TICK) {
             Ok(PipelineEvent::Frame(EtwFrame::Discovery {
                 connection,
                 mentions_rc003,
             })) => {
+                if cast_active_now {
+                    // 同一连接上的 AB5E 发现：Chromecast 不进入 RC003 绑定。
+                    continue;
+                }
                 if probe && !seen.0 {
                     seen.0 = true;
                     crate::ble::gatt_note(format!(
@@ -591,6 +645,21 @@ fn run_pipeline(
                 connection,
                 address,
             })) => {
+                cast_connections.insert(connection, address);
+                if cast_active_now {
+                    if cast_bound.is_none() && cast_discoveries.contains(&connection) {
+                        let matches_target = crate::remote_target::get()
+                            .map(address_bytes_from_u64)
+                            .is_some_and(|expected| expected == address);
+                        if matches_target {
+                            cast_bound = Some(connection);
+                            crate::ble::gatt_note(format!(
+                                "cast_keys action=bind conn={connection} source=address"
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 // 地址动态求值：BLE 会话晚于管线就绪（生产由 remote_target 提供）。
                 match current_expected_address() {
                     Some(expected) => {
@@ -613,6 +682,9 @@ fn run_pipeline(
                 expected_value_len,
                 usages,
             })) => {
+                if cast_active_now {
+                    continue;
+                }
                 // 完整报告（未截断）= 敏感日志配置已在蓝牙栈生效的证据；一次即可。
                 if !truncated {
                     etw_sensitive_ready = true;
@@ -652,6 +724,102 @@ fn run_pipeline(
                     );
                 }
             }
+            Ok(PipelineEvent::Frame(EtwFrame::CastDiscovery { connection })) => {
+                if cast_active_now {
+                    if cast_discoveries.insert(connection) {
+                        crate::ble::gatt_note(format!(
+                            "cast_keys notice=discovery conn={connection}"
+                        ));
+                    }
+                    let expected = crate::remote_target::get().map(address_bytes_from_u64);
+                    let preferred = expected.and_then(|expected| {
+                        cast_connections.iter().find_map(|(candidate, address)| {
+                            (*address == expected && cast_discoveries.contains(candidate))
+                                .then_some(*candidate)
+                        })
+                    });
+                    if cast_bound.is_none() || preferred == Some(connection) {
+                        let next = preferred.unwrap_or(connection);
+                        cast_bound = Some(next);
+                        crate::ble::gatt_note(format!(
+                            "cast_keys action=bind conn={next} source=discovery"
+                        ));
+                    }
+                }
+            }
+            Ok(PipelineEvent::Frame(EtwFrame::CastNotification {
+                connection,
+                attribute,
+                truncated,
+                expected_value_len,
+                payload,
+            })) => {
+                if !cast_active_now {
+                    continue;
+                }
+                // ATVV CONTROL 与按键通知共享小尺寸通道：识别出 AUDIO_START
+                // 的属性句柄后，该句柄上的通知全部跳过（语音链路本身走 WinRT）。
+                if cast_atvv_control == Some((connection, attribute)) {
+                    continue;
+                }
+                if !truncated && crate::chromecast::is_atvv_control_payload(&payload) {
+                    cast_atvv_control = Some((connection, attribute));
+                    continue;
+                }
+                if cast_bound.is_none() {
+                    // 发现帧可能早于中继附着丢失；首个通知仍按当前型号兜底绑定。
+                    cast_bound = Some(connection);
+                    crate::ble::gatt_note(format!(
+                        "cast_keys action=bind conn={connection} source=first_notification"
+                    ));
+                }
+                if cast_bound != Some(connection) {
+                    continue;
+                }
+                if truncated {
+                    if !cast_truncated_logged {
+                        cast_truncated_logged = true;
+                        crate::ble::gatt_note(format!(
+                            "cast_keys notice=truncated expected_len={expected_value_len} hint=EtwLogSensitiveData_requires_reboot"
+                        ));
+                    }
+                    continue;
+                }
+                // 完整通知同样证明 BthPort 敏感日志配置已在蓝牙栈生效。
+                if !etw_sensitive_ready {
+                    etw_sensitive_ready = true;
+                    if !key_report_seen.swap(true, Ordering::Relaxed) {
+                        crate::ble::gatt_note(
+                            "cast_keys notice=sensitive_report_observed hint=reboot_not_required"
+                                .to_owned(),
+                        );
+                    }
+                }
+                let (notification, edges) = cast_tracker.edges_for(&payload);
+                match notification {
+                    CastKeyNotification::UnsupportedLayout { len } => {
+                        cast_unsupported_logged = cast_unsupported_logged.saturating_add(1);
+                        if cast_unsupported_logged == 1 || cast_unsupported_logged % 50 == 0 {
+                            crate::ble::gatt_note(format!(
+                                "cast_keys notice=layout_unrecognized n={} len={len} head={:02X?}",
+                                cast_unsupported_logged,
+                                payload.iter().take(4).copied().collect::<Vec<_>>()
+                            ));
+                        }
+                    }
+                    CastKeyNotification::UnknownCode(code) => {
+                        cast_unknown_logged = cast_unknown_logged.saturating_add(1);
+                        if cast_unknown_logged == 1 || cast_unknown_logged % 50 == 0 {
+                            crate::ble::gatt_note(format!(
+                                "cast_keys notice=unknown_code n={} code=0x{code:02X}",
+                                cast_unknown_logged
+                            ));
+                        }
+                    }
+                    CastKeyNotification::Press(_) | CastKeyNotification::Release => {}
+                }
+                send_cast_edges(&edges, &engine);
+            }
             // 帧适配器把 Disconnected 归一为 PipelineEvent::Disconnected；
             // 此处兜底任何未匹配的帧类型（防御性，不派发）。
             Ok(PipelineEvent::Frame(_)) => {}
@@ -671,14 +839,34 @@ fn run_pipeline(
                 last_trusted_at = None;
                 etw_ready = false;
                 ordinary_gate.clear();
-                handle_untrusted(
-                    &mut binding,
-                    &engine,
-                    loss_reason_label(reason),
-                    ordinary_requested,
-                );
+                if cast_active_now {
+                    release_cast_source(&mut cast_tracker, &mut cast_bound, &engine, "stats_loss");
+                } else {
+                    handle_untrusted(
+                        &mut binding,
+                        &engine,
+                        loss_reason_label(reason),
+                        ordinary_requested,
+                    );
+                }
             }
             Ok(PipelineEvent::Disconnected { connection, reason }) => {
+                cast_connections.remove(&connection);
+                cast_discoveries.remove(&connection);
+                if cast_atvv_control.is_some_and(|(conn, _)| conn == connection) {
+                    cast_atvv_control = None;
+                }
+                if cast_bound == Some(connection) {
+                    release_cast_source(
+                        &mut cast_tracker,
+                        &mut cast_bound,
+                        &engine,
+                        "hci_disconnected",
+                    );
+                }
+                if cast_active_now {
+                    continue;
+                }
                 binding.forget_connection(connection);
                 if binding.bound_handle() == Some(connection) {
                     let reason_code =
@@ -699,21 +887,70 @@ fn run_pipeline(
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                // 切换遥控器时连接完成早于地址发布：按预期地址与观察到的
-                // 连接表对齐绑定（不依赖 discovery，避开采集器过滤窗口）。
-                let edges = binding.reconcile(current_expected_address());
-                if !edges.is_empty() {
-                    send_edges(
-                        &edges,
-                        &engine,
-                        owner.current() == ThreeKeyOwner::Etw,
-                        ordinary_requested,
-                        &raw_input_snapshot,
-                        &mut ordinary_gate,
-                    );
+                if cast_active_now {
+                    if cast_bound.is_none() {
+                        let expected = crate::remote_target::get().map(address_bytes_from_u64);
+                        if let Some(expected) = expected {
+                            if let Some((connection, _)) = cast_connections
+                                .iter()
+                                .find(|(c, a)| **a == expected && cast_discoveries.contains(c))
+                            {
+                                cast_bound = Some(*connection);
+                                crate::ble::gatt_note(format!(
+                                    "cast_keys action=bind conn={connection} source=reconcile"
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    // 切换遥控器时连接完成早于地址发布：按预期地址与观察到的
+                    // 连接表对齐绑定（不依赖 discovery，避开采集器过滤窗口）。
+                    let edges = binding.reconcile(current_expected_address());
+                    if !edges.is_empty() {
+                        send_edges(
+                            &edges,
+                            &engine,
+                            owner.current() == ThreeKeyOwner::Etw,
+                            ordinary_requested,
+                            &raw_input_snapshot,
+                            &mut ordinary_gate,
+                        );
+                    }
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+
+        // 型号切换：Chromecast 与 RC003 共用 InputSource::Etw，切换时必须先
+        // 释放旧来源，避免残留按住或把 Chromecast 误交给 RC003 绑定/D2。
+        let cast_active = cast_model_active();
+        if cast_active != cast_was_active {
+            if cast_active {
+                release_etw_full(
+                    &mut binding,
+                    &engine,
+                    "model_switched_to_chromecast",
+                    ordinary_requested,
+                );
+                ordinary_gate.clear();
+                trusted_runs = 0;
+                etw_ready = false;
+                cast_tracker.reset();
+                cast_bound = None;
+                cast_discoveries.clear();
+                cast_atvv_control = None;
+                crate::ble::gatt_note("cast_keys action=activate model=chromecast".to_owned());
+            } else {
+                release_cast_source(
+                    &mut cast_tracker,
+                    &mut cast_bound,
+                    &engine,
+                    "model_switched_away",
+                );
+                cast_discoveries.clear();
+                crate::ble::gatt_note("cast_keys action=deactivate model=chromecast".to_owned());
+            }
+            cast_was_active = cast_active;
         }
 
         // 不再因「应用侧 BLE 语音链路断开」释放绑定/所有权：语音键结束后应用
@@ -741,10 +978,11 @@ fn run_pipeline(
         // §5.10 owner 选举（意图 = 全按键开关；ETW 就绪才接管）。
         // `etw_ready` 每拍按"可信拍数 + 绑定状态 + 心跳新鲜度"实时计算：绑定常
         // 发生在两次心跳之间，只在 Trusted 事件里重算会永远错过这次交接（真机门禁实测）。
-        etw_ready = trusted_runs >= TRUSTED_RUNS_TO_RECOVER
+        etw_ready = !cast_active
+            && trusted_runs >= TRUSTED_RUNS_TO_RECOVER
             && trusted_stats_fresh(last_trusted_at, now)
             && binding.is_dispatch_ready();
-        let intent_on = intent.load(Ordering::Relaxed);
+        let intent_on = intent.load(Ordering::Relaxed) && !cast_active;
         if let Some(transition) = owner.update(intent_on, true, etw_ready, binding.epoch()) {
             if transition.to != ThreeKeyOwner::Etw {
                 ordinary_gate.clear();
@@ -755,6 +993,12 @@ fn run_pipeline(
         // 让采集器保持/恢复原生键盘，避免改绑态下断键。
         publish_d2_rebind_allowed(&d2_rebind_allowed, owner.current(), etw_sensitive_ready);
     }
+    release_cast_source(
+        &mut cast_tracker,
+        &mut cast_bound,
+        &engine,
+        "pipeline_stopped",
+    );
     release_etw_full(
         &mut binding,
         &engine,

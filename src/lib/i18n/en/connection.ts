@@ -222,6 +222,9 @@ export default {
   "语音功能已就绪，按住遥控器语音键就能说话":
     "Voice is ready. Hold the remote's voice button and speak.",
   "正在寻找小米遥控器…": "Looking for Xiaomi remotes…",
+  "正在寻找遥控器…": "Looking for remotes…",
+  "找到 {count} 个已配对的遥控器": "Paired remotes found: {count}",
+  "没有找到已配对的遥控器": "No paired remote found",
   "找到 {count} 个已配对的小米遥控器":
     "Paired Xiaomi remotes found: {count}",
   "没有找到已配对的小米遥控器": "No paired Xiaomi remote found",
