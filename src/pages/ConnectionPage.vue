@@ -733,6 +733,38 @@ onUnmounted(() => {
                 </div>
               </div>
             </div>
+            <div class="remote-photo-frame" :class="{ empty: !remotePhoto }">
+              <img v-if="remotePhoto" :src="remotePhoto" :alt="remotePhotoAlt" draggable="false" />
+              <div v-else class="remote-photo-empty">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <rect x="7" y="2.6" width="10" height="18.8" rx="3" stroke="currentColor" stroke-width="1.4" />
+                  <circle cx="12" cy="7" r="1.4" stroke="currentColor" stroke-width="1.2" />
+                  <path d="M9.7 12.3h4.6M9.7 15.2h4.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+                </svg>
+                <span>{{ t("连接后显示对应型号的遥控器") }}</span>
+              </div>
+            </div>
+            <div class="remote-status-lines">
+              <p class="remote-status-line">
+                <svg class="remote-status-icon" :class="connectionActive ? 'tone-success' : 'tone-' + phaseTone" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M12 3.2v17.6M12 3.2l4.8 3.7-9.6 9.8M12 20.8l4.8-3.7-9.6-9.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>{{ connectionActive ? t("遥控器已连接") : phaseDetail }}</span>
+              </p>
+              <p v-if="connectionActive" class="remote-status-line">
+                <svg class="remote-status-icon" :class="atvvReady ? 'tone-active' : 'tone-pending'" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <rect x="9" y="2.8" width="6" height="10.4" rx="3" stroke="currentColor" stroke-width="1.7" />
+                  <path d="M5.8 10.8a6.2 6.2 0 0 0 12.4 0M12 17.2v3M9.2 20.2h5.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                </svg>
+                <span>{{ atvvReady ? (voiceInputTool === "typeless" ? t("语音功能已就绪，按一下遥控器语音键就能说话") : t("语音功能已就绪，按住遥控器语音键就能说话")) : t("正在确认语音功能") }}</span>
+              </p>
+              <p v-if="connectionActive && connection.powerNotificationsAvailable" class="remote-status-line muted-line">
+                <svg class="remote-status-icon tone-pending" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M20.2 14.6A8.2 8.2 0 0 1 9.4 3.8a8.2 8.2 0 1 0 10.8 10.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                </svg>
+                <span>{{ t("睡眠唤醒后自动重连") }}</span>
+              </p>
+            </div>
           </template>
           <template v-else>
             <div class="remote-photo-frame empty">

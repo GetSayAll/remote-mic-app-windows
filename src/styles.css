@@ -1878,3 +1878,8 @@ html[lang="en"] .mapping-cell span {
 .remote-device-bottom .battery-indicator { flex: 0 0 auto; white-space: nowrap; font-size: 12px; }
 .remote-device-spacer { flex: 1 1 0; min-width: 0; }
 .remote-device-disconnect { flex: 0 0 auto; white-space: nowrap; padding: 3px 9px; font-size: 12px; border-radius: 7px; }
+
+/* 连接页：卡片列表下方恢复当前设备真机图与三行状态（对齐 Mac connectionDevicePanel，紧凑尺寸）。 */
+.connection-remote-card .remote-photo-frame { height: 168px; margin-top: 8px; }
+.connection-remote-card .remote-photo-frame img { height: 156px; }
+.connection-remote-card .remote-status-lines { margin-top: 10px; padding-top: 10px; }
