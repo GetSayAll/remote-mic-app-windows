@@ -37,6 +37,7 @@ import {
   getButtonMappings,
   getCombinedActions,
   getCommonPhrasePanelSnapshot,
+  getRemoteDevicesSnapshot,
 
   identityShortcutByButton,
   listPresetApps,
@@ -51,6 +52,7 @@ import {
   latestMacroDefinitions,
   remoteModelLabel,
   saveButtonMappings,
+  setActiveRemoteDevice,
   setMappingSuspension,
   scanPairedRemotes,
   shortcutCapability,
@@ -66,6 +68,7 @@ import {
   type ButtonMappingSnapshot,
   type ButtonMappings,
   type ButtonTrigger,
+  type RemoteDeviceSnapshot,
   type CommonPhraseAccess,
   type CustomAppPick,
   type AppFocusProfile,
@@ -2562,6 +2565,80 @@ watch(editingTarget, async (target) => {
 const rawInput = computed(() => props.runtime?.platform.rawInput);
 const connectionInfo = computed(() => props.runtime?.platform.connection);
 
+/** 多遥控器（2026-12-24）：切换条只在 ≥2 台在线时出现；一支时与现状完全一致。 */
+const deviceSnapshots = ref<RemoteDeviceSnapshot[]>([]);
+const deviceOnlinePhases = [
+  "connecting",
+  "discovering",
+  "awaiting_capabilities",
+  "ready",
+  "streaming",
+  "draining",
+  "reconnecting",
+  "suspended",
+];
+const onlineDeviceSnapshots = computed(() =>
+  deviceSnapshots.value.filter((device) =>
+    deviceOnlinePhases.includes(device.connection.phase),
+  ),
+);
+const deviceSwitcherVisible = computed(() => onlineDeviceSnapshots.value.length > 1);
+let devicePollTimer: ReturnType<typeof setInterval> | undefined;
+let knownActiveDeviceId = "";
+
+function shortDeviceName(device: RemoteDeviceSnapshot): string {
+  const model = device.connection.remoteModel;
+  if (model === "rc003") return t("小米遥控器 2 Pro");
+  if (model === "rc001") return t("小米遥控器 2");
+  return device.connection.remoteName ?? t("小米遥控器");
+}
+
+async function reloadMappingsForActiveDevice(): Promise<void> {
+  try {
+    const loaded = await getButtonMappings();
+    if (unmounted) return;
+    mappings.value = loaded;
+    savedSnapshot.value = JSON.parse(JSON.stringify(loaded)) as ButtonMappings;
+  } catch {
+    // 读取失败保留当前页面内容，不打断编辑。
+  }
+}
+
+async function refreshRemoteDevices(): Promise<void> {
+  try {
+    const next = await getRemoteDevicesSnapshot();
+    if (unmounted) return;
+    deviceSnapshots.value = next;
+    const active = next.find((device) => device.active);
+    if (!active) return;
+    if (knownActiveDeviceId === "") {
+      knownActiveDeviceId = active.deviceId;
+      return;
+    }
+    if (knownActiveDeviceId !== active.deviceId) {
+      knownActiveDeviceId = active.deviceId;
+      // 当前设备切换（点切换条或操作实体遥控器）：按键映射改为编辑新设备的。
+      await reloadMappingsForActiveDevice();
+    }
+  } catch {
+    // 轮询失败保持上一次结果。
+  }
+}
+
+async function switchActiveDevice(device: RemoteDeviceSnapshot): Promise<void> {
+  if (device.active) return;
+  try {
+    await setActiveRemoteDevice(device.deviceId);
+    await refreshRemoteDevices();
+  } catch (error) {
+    statusMessageText.value = operationErrorText(
+      "switch active device failed",
+      error,
+      "没能切换遥控器，请重试。",
+    );
+  }
+}
+
 /** 头部遥控器信息卡片（2026-10-04）：连接态、电量与「重新连接」按钮。 */
 const connectionReady = computed(() => {
   const phase = connectionInfo.value?.phase;
@@ -2676,6 +2753,13 @@ onMounted(async () => {
   savedSnapshot.value = JSON.parse(JSON.stringify(loaded)) as ButtonMappings;
   mappingsLoaded.value = true;
   mappingSnapshot.value = snapshot;
+  // 多遥控器（2026-12-24）：轮询设备列表——≥2 台在线时显示切换条；
+  // 当前设备变化（点切换条或操作实体遥控器）时重载该设备的按键映射。
+  // 放在首批必需数据就绪与卸载检查之后：初始加载期已卸载页面不得再注册轮询。
+  void refreshRemoteDevices();
+  devicePollTimer = setInterval(() => {
+    void refreshRemoteDevices();
+  }, 1_000);
   if (props.initialProfileId && profileScope) {
     await profileScope.load();
     profileScope.select(props.initialProfileId);
@@ -2814,6 +2898,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unmounted = true;
+  if (devicePollTimer) {
+    clearInterval(devicePollTimer);
+    devicePollTimer = undefined;
+  }
   releaseGestureLearningSuspension();
   releasePageResources();
   reportFrontendEvent({
@@ -2851,6 +2939,7 @@ onUnmounted(() => {
         <!-- 遥控器信息卡片：型号 + 状态/电量 + 重新连接。 -->
         <div class="remote-info-card" :class="{ connected: connectionReady }">
           <div class="remote-info-main">
+            <span v-if="deviceSwitcherVisible" class="remote-info-eyebrow">{{ t("当前设备") }}</span>
             <strong>{{ deviceLabel }}</strong>
             <span class="remote-info-status">
               <span class="status-dot" :class="connectionTone"></span>{{ connectionPhaseLabel(connectionInfo?.phase ?? "idle") }}
@@ -2865,6 +2954,26 @@ onUnmounted(() => {
             @click="reconnectRemote"
           >
             {{ reconnectLabel }}
+          </button>
+        </div>
+        <div v-if="deviceSwitcherVisible" class="device-switcher" aria-label="切换当前设备">
+          <button
+            v-for="device in onlineDeviceSnapshots"
+            :key="device.deviceId"
+            type="button"
+            class="device-pill"
+            :class="{ current: device.active }"
+            @click="switchActiveDevice(device)"
+          >
+            <span
+              class="device-pill-dot"
+              :class="{ online: device.connection.phase === 'ready' || device.connection.phase === 'streaming' }"
+            ></span>
+            {{ shortDeviceName(device) }}
+            <span
+              v-if="device.connection.batteryLevel !== null && device.connection.batteryLevel !== undefined"
+              class="device-pill-batt"
+            >{{ device.connection.batteryLevel }}%</span>
           </button>
         </div>
       </div>

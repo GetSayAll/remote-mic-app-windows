@@ -169,6 +169,9 @@ const mocks = vi.hoisted(() => ({
   endpoints: [] as AudioEndpoint[],
   captureEdgeHandler: null as ShortcutCaptureHandler | null,
   getConnectionSnapshot: vi.fn(),
+  getRemoteDevicesSnapshot: vi.fn(),
+  disconnectRemoteDevice: vi.fn(),
+  setActiveRemoteDevice: vi.fn(),
   getAudioSnapshot: vi.fn(),
   listAudioEndpoints: vi.fn(),
   selectAudioEndpoint: vi.fn(),
@@ -215,6 +218,9 @@ vi.mock("../lib/bridge", async (importOriginal) => {
   return {
     ...original,
     getConnectionSnapshot: mocks.getConnectionSnapshot,
+    getRemoteDevicesSnapshot: mocks.getRemoteDevicesSnapshot,
+    disconnectRemoteDevice: mocks.disconnectRemoteDevice,
+    setActiveRemoteDevice: mocks.setActiveRemoteDevice,
     getAudioSnapshot: mocks.getAudioSnapshot,
     listAudioEndpoints: mocks.listAudioEndpoints,
     selectAudioEndpoint: mocks.selectAudioEndpoint,
@@ -261,6 +267,9 @@ beforeEach(() => {
   mocks.getVbCableServiceInstalled.mockResolvedValue(false);
   mocks.saveOtherVoiceShortcut.mockImplementation(async (hotkey) => hotkey);
   mocks.getVoiceToolHotkey.mockResolvedValue(null);
+  mocks.getRemoteDevicesSnapshot.mockResolvedValue([]);
+  mocks.disconnectRemoteDevice.mockResolvedValue(emptyConnection);
+  mocks.setActiveRemoteDevice.mockResolvedValue(emptyConnection);
   mocks.setVoiceToolHotkey.mockImplementation(async (_tool, keys) => keys);
   mocks.getVoiceCustomShortcuts.mockResolvedValue([]);
   mocks.setVoiceCustomShortcuts.mockImplementation(async (shortcuts) => shortcuts);
@@ -407,6 +416,9 @@ describe("VB-CABLE first-launch guidance", () => {
         batteryLevel: 80,
       };
       mocks.getConnectionSnapshot.mockResolvedValue(connected);
+      mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+        { deviceId: "remote-1", token: "token-1", active: true, connection: connected },
+      ]);
       return mount(ConnectionPage, {
         props: {
           runtime: {
@@ -429,14 +441,14 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(columns[0].children[0].classList.contains("connection-remote-card")).toBe(true);
     expect(columns[0].children[1].classList.contains("connection-device-card")).toBe(true);
     expect(columns[1].children[0].classList.contains("mobile-remote-card")).toBe(true);
-    expect(rc003.find(".connection-remote-card .remote-photo-frame img").attributes("src"))
+    expect(rc003.find(".connection-remote-card .remote-device-thumb img").attributes("src"))
       .toBe("/RC003-remote-photo@2x.webp");
     expect(rc003.find(".setup-card").exists()).toBe(false);
     rc003.unmount();
 
     const rc001 = mounted("rc001");
     await flushPromises();
-    expect(rc001.find(".connection-remote-card .remote-photo-frame img").attributes("src"))
+    expect(rc001.find(".connection-remote-card .remote-device-thumb img").attributes("src"))
       .toBe("/RC001-remote-photo@2x.webp");
     rc001.unmount();
   });
@@ -468,16 +480,23 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("uses one aligned status icon per remote status line", async () => {
+  it("shows a status dot in each connected remote device card", async () => {
+    const connected = {
+      ...emptyConnection,
+      phase: "ready" as const,
+      remoteName: "小米蓝牙语音遥控器 2 Pro",
+      remoteModel: "rc003" as const,
+      batteryLevel: 80,
+    };
+    mocks.getConnectionSnapshot.mockResolvedValue(connected);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "remote-1", token: "token-1", active: true, connection: connected },
+    ]);
     const wrapper = mount(ConnectionPage, { props: { runtime, connectionLayout: "private" } });
     await flushPromises();
 
-    const remoteLines = wrapper.findAll(".remote-status-line");
-    expect(remoteLines.length).toBeGreaterThan(0);
-    for (const line of remoteLines) {
-      expect(line.find("svg.remote-status-icon").exists()).toBe(true);
-      expect(line.find(".status-dot").exists()).toBe(false);
-    }
+    const card = wrapper.get(".remote-device-card");
+    expect(card.find(".device-status .status-dot").exists()).toBe(true);
     const audioHeading = wrapper.get(".status-heading");
     expect(audioHeading.find(".status-dot").exists()).toBe(true);
     expect(audioHeading.find("strong").exists()).toBe(true);

@@ -1582,6 +1582,20 @@ impl BleRuntime {
         link.restore(device_id)
     }
 
+    /// 多遥控器（2026-12-24）：手动切换当前活动设备（连接页点卡片 / 按键页切换条）。
+    pub fn set_active_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        let key = crate::device_token(&device_id);
+        let link = lock(&self.links).get(&key).cloned();
+        let Some(link) = link else {
+            return Err(PlatformError::Gatt("未知的遥控器设备".to_owned()));
+        };
+        *lock(&self.active_key) = Some(key);
+        Ok(link.snapshot())
+    }
+
     /// 多遥控器（2026-12-24）：当前所有已记住/已连接的设备快照（界面多设备卡片）。
     pub fn device_snapshots(&self) -> Vec<crate::RemoteDeviceSnapshot> {
         let links: Vec<(String, Arc<DeviceLink>)> = lock(&self.links)

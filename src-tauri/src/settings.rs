@@ -8,6 +8,7 @@ use sayall_windows::send_input::{
     ButtonMappings, ButtonTrigger, KeyChord, KeyCode, BUTTON_MAPPINGS_SCHEMA_VERSION,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,24 @@ pub struct SettingsStore {
 struct VoiceToolHotkeyMemory {
     vokie: Option<Vec<KeyCode>>,
     typeless: Option<Vec<KeyCode>>,
+}
+
+/// 多遥控器（2026-12-24）：按设备的按键映射（`remote-button-mappings.json`）。
+/// `devices` 键 = BLE 地址 token（12 位十六进制小写）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct RemoteButtonMappingsFile {
+    version: u32,
+    devices: BTreeMap<String, ButtonMappings>,
+}
+
+impl Default for RemoteButtonMappingsFile {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            devices: BTreeMap::new(),
+        }
+    }
 }
 
 /// 个性化配置导入结果：整份拒收与成功分开，让界面给出与 Mac 对齐的提示。
@@ -1275,6 +1294,110 @@ impl SettingsStore {
 
     fn button_mappings_path(&self) -> PathBuf {
         self.path.with_file_name("button-mappings.json")
+    }
+
+    fn remote_button_mappings_path(&self) -> PathBuf {
+        self.path.with_file_name("remote-button-mappings.json")
+    }
+
+    fn load_remote_button_mappings_file(&self) -> Result<RemoteButtonMappingsFile, String> {
+        match fs::read_to_string(self.remote_button_mappings_path()) {
+            Ok(contents) => {
+                let contents = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
+                serde_json::from_str(contents)
+                    .map_err(|error| format!("解析按设备按键映射失败：{error}"))
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                Ok(RemoteButtonMappingsFile::default())
+            }
+            Err(error) => Err(format!("读取按设备按键映射失败：{error}")),
+        }
+    }
+
+    fn write_remote_button_mappings_file(
+        &self,
+        file: &RemoteButtonMappingsFile,
+    ) -> Result<(), String> {
+        let contents = serde_json::to_vec_pretty(file)
+            .map_err(|error| format!("序列化按设备按键映射失败：{error}"))?;
+        let path = self.remote_button_mappings_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("创建按设备按键映射目录失败：{error}"))?;
+        }
+        write_bytes_atomically(&path, &contents, "保存按设备按键映射失败")
+    }
+
+    /// 多遥控器（2026-12-24）：按设备的按键映射全集（键 = BLE 地址 token）。
+    pub fn load_remote_button_mappings(&self) -> Result<BTreeMap<String, ButtonMappings>, String> {
+        let file = self.load_remote_button_mappings_file()?;
+        Ok(file
+            .devices
+            .into_iter()
+            .filter_map(|(device, mappings)| {
+                mappings
+                    .normalized()
+                    .ok()
+                    .map(|normalized| (device, normalized))
+            })
+            .collect())
+    }
+
+    /// 多遥控器（对齐 Mac「首支遥控器沿用现有配置、新遥控器从默认映射开始」）：
+    /// 确保该设备在按设备映射表里有一条记录。
+    pub fn ensure_remote_mapping_for_device(&self, device_id: &str) -> Result<(), String> {
+        let Some(token) = sayall_windows::remote_address_token(device_id) else {
+            return Ok(());
+        };
+        let mut file = self.load_remote_button_mappings_file()?;
+        if file.devices.contains_key(&token) {
+            return Ok(());
+        }
+        let mapping = if file.devices.is_empty() {
+            self.load_button_mappings()?
+        } else {
+            ButtonMappings::default()
+        };
+        file.version = 1;
+        file.devices.insert(token, mapping);
+        self.write_remote_button_mappings_file(&file)
+    }
+
+    /// 保存当前设备的按键映射：沿用全局保存路径（归一化校验/备份/前向兼容），
+    /// 同时写入该设备自己的条目。
+    pub fn save_device_button_mappings(
+        &self,
+        device_id: &str,
+        mappings: ButtonMappings,
+    ) -> Result<ButtonMappings, String> {
+        let saved = self.save_button_mappings(mappings)?;
+        self.write_device_mapping_entry(device_id, &saved)?;
+        Ok(saved)
+    }
+
+    /// 恢复默认（显式覆盖）：同时写入该设备自己的条目。
+    pub fn replace_device_button_mappings(
+        &self,
+        device_id: &str,
+        mappings: ButtonMappings,
+    ) -> Result<ButtonMappings, String> {
+        let saved = self.replace_button_mappings(mappings)?;
+        self.write_device_mapping_entry(device_id, &saved)?;
+        Ok(saved)
+    }
+
+    fn write_device_mapping_entry(
+        &self,
+        device_id: &str,
+        mappings: &ButtonMappings,
+    ) -> Result<(), String> {
+        let Some(token) = sayall_windows::remote_address_token(device_id) else {
+            return Ok(());
+        };
+        let mut file = self.load_remote_button_mappings_file()?;
+        file.version = 1;
+        file.devices.insert(token, mappings.clone());
+        self.write_remote_button_mappings_file(&file)
     }
 
     fn combined_actions_path(&self) -> PathBuf {

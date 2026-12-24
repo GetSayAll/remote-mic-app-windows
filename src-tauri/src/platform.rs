@@ -144,6 +144,21 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     }
     fn button_mappings(&self) -> sayall_windows::send_input::ButtonMappings;
     fn set_button_mappings(&self, mappings: sayall_windows::send_input::ButtonMappings);
+    /// 多遥控器（2026-12-24）：全量下发按设备的按键映射；仿真平台空实现。
+    fn set_device_mappings(
+        &self,
+        mappings: std::collections::BTreeMap<String, sayall_windows::send_input::ButtonMappings>,
+    ) {
+        let _ = mappings;
+    }
+    /// 多遥控器：手动切换当前活动设备（连接页点卡片 / 按键页切换条）。
+    fn set_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        let _ = device_id;
+        Err(PlatformError::UnsupportedPlatform)
+    }
     /// 手机遥控使用的音频/按键/语音句柄；默认无（仿真与无手机遥控的平台）。
     #[cfg(windows)]
     fn phone_remote_audio(&self) -> Option<Arc<sayall_windows::audio::AudioRuntime>> {
@@ -481,6 +496,20 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn set_button_mappings(&self, mappings: sayall_windows::send_input::ButtonMappings) {
         WindowsPlatform::set_button_mappings(self, mappings)
+    }
+
+    fn set_device_mappings(
+        &self,
+        mappings: std::collections::BTreeMap<String, sayall_windows::send_input::ButtonMappings>,
+    ) {
+        WindowsPlatform::set_device_mappings(self, mappings)
+    }
+
+    fn set_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        WindowsPlatform::set_active_remote_device(self, device_id)
     }
 
     fn phone_remote_audio(&self) -> Option<Arc<sayall_windows::audio::AudioRuntime>> {

@@ -1763,6 +1763,30 @@ async fn disconnect_remote_device(
         .map_err(|error| error.to_string())
 }
 
+/// 多遥控器（2026-12-24）：切换当前活动设备（连接页点卡片 / 按键页设备切换条）。
+#[tauri::command]
+async fn set_active_remote_device(
+    device_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ConnectionSnapshot, String> {
+    let platform = Arc::clone(&state.platform);
+    let settings = state.settings.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = platform
+            .set_active_remote_device(device_id.clone())
+            .map_err(sayall_windows::PlatformError::into_public)
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = settings.save_active_remote_id(device_id) {
+            sayall_windows::gatt_note(format!(
+                "settings feature=application action=save_active_remote phase=completed terminal_result=failed reason={error} retryable=true"
+            ));
+        }
+        Ok::<ConnectionSnapshot, String>(snapshot)
+    })
+    .await
+    .map_err(|error| format!("切换当前设备任务失败：{error}"))?
+}
+
 #[tauri::command]
 async fn connect_remote(
     device_id: String,
@@ -1777,6 +1801,14 @@ async fn connect_remote(
             sayall_windows::gatt_note(
                 "settings feature=application action=save_selected_remote phase=completed terminal_result=failed error_domain=settings error_code=save_failed retryable=true reason=connect_continues".to_owned(),
             );
+        }
+        // 多遥控器（2026-12-24）：连接时确保该设备有按设备映射（首支沿用现有
+        // 配置，新设备默认映射——对齐 Mac），并热更新到引擎。
+        if let Err(error) = settings.ensure_remote_mapping_for_device(&device_id) {
+            eprintln!("准备按设备按键映射失败：{error}");
+        }
+        if let Ok(device_mappings) = settings.load_remote_button_mappings() {
+            platform.set_device_mappings(device_mappings);
         }
         platform
             .connect_remote(device_id)
@@ -2301,6 +2333,15 @@ fn get_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
     state.platform.button_mappings()
 }
 
+/// 多遥控器（2026-12-24）：当前活动设备的 device id（按键页读写映射用）。
+fn active_remote_device_id(platform: &dyn PlatformRuntime) -> Option<String> {
+    platform
+        .remote_device_snapshots()
+        .into_iter()
+        .find(|device| device.active && !device.device_id.is_empty())
+        .map(|device| device.device_id)
+}
+
 /// 手机遥控按键标题要用“基础映射 + 当前键位方案”的有效结果。
 #[tauri::command]
 fn get_effective_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
@@ -2325,9 +2366,17 @@ async fn save_button_mappings(
     let platform = Arc::clone(&state.platform);
     let result =
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
-            let saved = settings.save_button_mappings(mappings)?;
+            // 多遥控器（2026-12-24）：有当前活动设备时保存为它的映射（对齐 Mac
+            // 每只遥控器独立快捷键）；没有活动设备时回落旧的全局保存。
+            let saved = match active_remote_device_id(platform.as_ref()) {
+                Some(device_id) => settings.save_device_button_mappings(&device_id, mappings)?,
+                None => settings.save_button_mappings(mappings)?,
+            };
             // 持久化成功后热加载到引擎与门控（保存即生效）。
             platform.set_button_mappings(saved.clone());
+            if let Ok(device_mappings) = settings.load_remote_button_mappings() {
+                platform.set_device_mappings(device_mappings);
+            }
             Ok(saved)
         })
         .await
@@ -2363,8 +2412,16 @@ async fn reset_button_mappings(
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
             // 恢复默认是用户显式覆盖：允许替换读不出的现有文件，
             // 但存储层会先留时间戳备份（2026-11-11 升级丢配置反馈）。
-            let saved = settings.replace_button_mappings(ButtonMappings::default())?;
+            // 多遥控器（2026-12-24）：有活动设备时只恢复该设备的映射。
+            let saved = match active_remote_device_id(platform.as_ref()) {
+                Some(device_id) => settings
+                    .replace_device_button_mappings(&device_id, ButtonMappings::default())?,
+                None => settings.replace_button_mappings(ButtonMappings::default())?,
+            };
             platform.set_button_mappings(saved.clone());
+            if let Ok(device_mappings) = settings.load_remote_button_mappings() {
+                platform.set_device_mappings(device_mappings);
+            }
             Ok(saved)
         })
         .await
@@ -6499,6 +6556,17 @@ pub fn run() {
             };
             // 启动即热加载已保存映射（引擎与门控吞键配置同步就绪）。
             platform.set_button_mappings(button_mappings);
+            // 多遥控器（2026-12-24）：按设备的按键映射同步进引擎（设备通道各自取用）。
+            match settings.load_remote_button_mappings() {
+                Ok(device_mappings) => platform.set_device_mappings(device_mappings),
+                Err(error) => {
+                    sayall_windows::gatt_note(
+                        "shortcut_settings feature=button_mapping action=load_device_mappings phase=completed terminal_result=failed reason=defaults_applied"
+                            .to_owned(),
+                    );
+                    eprintln!("{error}");
+                }
+            }
             // 组合动作库：与按键映射同一启动时序同步到执行器（RunMacro 引用
             // 在引擎点火前即可解析；缺失引用按 missing_dependency 处理）。
             let combined_actions = match settings.load_combined_actions() {
@@ -6564,12 +6632,20 @@ pub fn run() {
                     }
                 }
                 for device_id in restore_devices {
+                    // 多遥控器（2026-12-24）：确保该设备有按设备映射（首支沿用
+                    // 现有全局配置，新设备默认映射——对齐 Mac）。
+                    if let Err(error) = settings.ensure_remote_mapping_for_device(&device_id) {
+                        eprintln!("准备按设备按键映射失败：{error}");
+                    }
                     if let Err(error) = platform.restore_remote(device_id) {
                         eprintln!(
                             "恢复已保存的小米语音遥控器失败：{}",
                             error.into_public()
                         );
                     }
+                }
+                if let Ok(device_mappings) = settings.load_remote_button_mappings() {
+                    platform.set_device_mappings(device_mappings);
                 }
             }
 
@@ -7172,6 +7248,7 @@ pub fn run() {
         connect_remote,
         disconnect_remote,
         disconnect_remote_device,
+        set_active_remote_device,
         list_audio_endpoints,
         get_audio_snapshot,
         select_audio_endpoint,
@@ -7367,6 +7444,7 @@ pub fn run() {
         connect_remote,
         disconnect_remote,
         disconnect_remote_device,
+        set_active_remote_device,
         list_audio_endpoints,
         get_audio_snapshot,
         select_audio_endpoint,

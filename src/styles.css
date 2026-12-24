@@ -1818,3 +1818,34 @@ html[lang="en"] .mapping-cell span {
 }
 .voice-card { cursor: pointer; justify-content: center; }
 .voice-card:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+
+/* 多遥控器（2026-12-24）：连接页多设备卡片 + 按键页设备切换条（按设计稿）。 */
+.remote-count { font-size: 12px; }
+.remote-device-list { display: grid; gap: 10px; margin-top: 10px; }
+.remote-device-card { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-solid); cursor: pointer; }
+.remote-device-card.current { border-color: var(--accent-border); background: var(--accent-surface); }
+.remote-device-card:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+.remote-device-thumb { width: 52px; height: 52px; flex: 0 0 52px; display: grid; place-items: center; border-radius: 10px; background: var(--surface-solid); border: 1px solid var(--border); color: var(--muted); }
+.remote-device-thumb img { max-width: 42px; max-height: 46px; width: auto; height: auto; }
+.remote-device-thumb svg { width: 24px; height: 24px; }
+.remote-device-copy { flex: 1; min-width: 0; }
+.remote-device-copy .name-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.remote-device-copy .name-row strong { min-width: 0; font-size: 13.5px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.current-tag { flex: 0 0 auto; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--accent-border); background: var(--surface-raised); color: var(--accent-text); font-size: 11px; font-weight: 700; }
+.remote-device-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 5px; color: var(--text-secondary); font-size: 12px; }
+.remote-device-meta .device-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.remote-device-meta .battery-indicator { font-size: 12px; }
+.hint-line { display: flex; align-items: flex-start; gap: 7px; margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.hint-line svg { width: 14px; height: 14px; flex: 0 0 14px; margin-top: 1px; color: var(--accent); }
+.remote-empty-detail { margin: 10px 0 0; color: var(--text-secondary); font-size: 12.5px; line-height: 1.5; }
+.row-action { display: flex; align-items: center; gap: 8px; }
+.row-tag { font-size: 11px; font-weight: 700; color: var(--accent-text); background: var(--accent-surface); border-radius: 999px; padding: 1px 7px; }
+/* 按键页：多设备时的当前设备小标题与切换条 */
+.remote-info-eyebrow { display: block; color: var(--accent-text); font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; margin-bottom: 1px; }
+.device-switcher { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.device-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface-solid); color: var(--text-control); font-size: 12px; font-weight: 600; font-family: inherit; cursor: pointer; }
+.device-pill.current { border-color: var(--accent-border); background: var(--accent-surface); color: var(--accent-text); }
+.device-pill .device-pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dot-pending, #a2a7b4); }
+.device-pill .device-pill-dot.online { background: var(--dot-success, #34c759); }
+.device-pill .device-pill-batt { color: var(--text-secondary); font-weight: 500; font-size: 11.5px; }
+.device-pill.current .device-pill-batt { color: var(--accent-text); }

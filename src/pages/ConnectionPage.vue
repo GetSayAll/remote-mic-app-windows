@@ -19,6 +19,7 @@ import type {
   AudioSnapshot,
   ConnectionSnapshot,
   PairedRemote,
+  RemoteDeviceSnapshot,
   RuntimeSnapshot,
   VoiceInputTool,
 } from "../lib/bridge";
@@ -27,9 +28,11 @@ import {
   connectRemote,
   connectionPhaseLabel,
   disconnectRemote,
+  disconnectRemoteDevice,
   getAudioSnapshot,
   getConnectionSnapshot,
   getGainDb,
+  getRemoteDevicesSnapshot,
   getVbCableServiceInstalled,
   getVoiceInputTool,
   isRecommendedVoiceEndpoint,
@@ -39,6 +42,7 @@ import {
   remoteModelLabel,
   scanPairedRemotes,
   selectAudioEndpoint,
+  setActiveRemoteDevice,
   setGainDb,
 } from "../lib/bridge";
 
@@ -93,6 +97,9 @@ function actionErrorText(scope: string, error: unknown): string {
 }
 
 const connection = ref<ConnectionSnapshot>(emptyConnection());
+/** 多遥控器（2026-12-24）：所有已连接/已记住设备的快照（每设备一张卡片）。 */
+const deviceSnapshots = ref<RemoteDeviceSnapshot[]>([]);
+const disconnectingDeviceId = ref("");
 const audio = ref<AudioSnapshot>(emptyAudio());
 const scanning = ref(false);
 const connectingDeviceId = ref("");
@@ -336,6 +343,114 @@ const remotePhotoAlt = computed(() =>
   t("{model} 示意图", { model: remoteModelLabel(connection.value.remoteModel) }),
 );
 
+/** 多遥控器（2026-12-24）：在线遥控器卡片 / 当前设备 / 断开辅助（按设计稿）。 */
+const onlinePhases = [
+  "connecting",
+  "discovering",
+  "awaiting_capabilities",
+  "ready",
+  "streaming",
+  "draining",
+  "reconnecting",
+  "suspended",
+];
+const onlineDevices = computed(() =>
+  deviceSnapshots.value.filter((device) => onlinePhases.includes(device.connection.phase)),
+);
+const anyDeviceOnline = computed(() => onlineDevices.value.length > 0);
+const topBadgeTone = computed(() => (anyDeviceOnline.value ? "success" : phaseTone.value));
+const topBadgeLabel = computed(() =>
+  anyDeviceOnline.value ? t("已连接") : connectionPhaseLabel(connection.value.phase),
+);
+
+function photoForModel(model: string): string | null {
+  switch (model) {
+    case "rc001":
+      return "/RC001-remote-photo@2x.webp";
+    case "rc003":
+      return "/RC003-remote-photo@2x.webp";
+    default:
+      return null;
+  }
+}
+
+function deviceCardTitle(device: RemoteDeviceSnapshot): string {
+  const model = device.connection.remoteModel;
+  if (model !== "unknown") return remoteModelLabel(model);
+  return device.connection.remoteName ?? t("小米遥控器");
+}
+
+function deviceCardStatus(device: RemoteDeviceSnapshot): string {
+  const snapshot = device.connection;
+  const phase = snapshot.phase;
+  if (phase === "reconnecting") {
+    return snapshot.remoteAbsent
+      ? t("没找到遥控器，按一下遥控器任意键唤醒。")
+      : t("正在连接遥控器…");
+  }
+  if (["connecting", "discovering", "awaiting_capabilities"].includes(phase)) {
+    return t("正在连接遥控器…");
+  }
+  if (phase === "suspended") return t("睡眠后自动重连");
+  if (snapshot.capabilities) {
+    return voiceInputTool.value === "typeless"
+      ? t("语音功能已就绪，按一下遥控器语音键就能说话")
+      : t("语音功能已就绪，按住遥控器语音键就能说话");
+  }
+  return connectionPhaseLabel(phase);
+}
+
+function deviceCardTone(device: RemoteDeviceSnapshot): string {
+  const phase = device.connection.phase;
+  if (phase === "failed") return "error";
+  if (phase === "streaming") return "active";
+  if (phase === "ready") return "success";
+  return "pending";
+}
+
+function pairedSnapshot(device: PairedRemote): RemoteDeviceSnapshot | undefined {
+  return deviceSnapshots.value.find(
+    (snapshot) =>
+      snapshot.deviceId === device.id ||
+      (Boolean(device.token) && snapshot.token === device.token),
+  );
+}
+
+function isPairedDeviceOnline(device: PairedRemote): boolean {
+  const snapshot = pairedSnapshot(device);
+  return Boolean(snapshot && onlinePhases.includes(snapshot.connection.phase));
+}
+
+async function disconnectPairedDevice(device: PairedRemote): Promise<void> {
+  const snapshot = pairedSnapshot(device);
+  if (snapshot) await disconnectDevice(snapshot);
+}
+
+async function makeActive(device: RemoteDeviceSnapshot): Promise<void> {
+  if (device.active) return;
+  operationMessage.value = "";
+  try {
+    await setActiveRemoteDevice(device.deviceId);
+    await refreshConnection();
+  } catch (error) {
+    operationMessage.value = actionErrorText("set_active_remote_device", error);
+  }
+}
+
+async function disconnectDevice(device: RemoteDeviceSnapshot): Promise<void> {
+  if (disconnectingDeviceId.value) return;
+  disconnectingDeviceId.value = device.deviceId;
+  operationMessage.value = "";
+  try {
+    await disconnectRemoteDevice(device.deviceId);
+    await refreshConnection();
+  } catch (error) {
+    operationMessage.value = actionErrorText("disconnect_remote_device", error);
+  } finally {
+    disconnectingDeviceId.value = "";
+  }
+}
+
 const audioTone = computed(() => {
   if (audio.value.phase === "failed") return "error";
   if (audio.value.phase === "streaming") return "active";
@@ -365,6 +480,8 @@ async function refreshConnection() {
   connectionRefreshInFlight = true;
   try {
     connection.value = await getConnectionSnapshot();
+    const snapshots = await getRemoteDevicesSnapshot();
+    if (Array.isArray(snapshots)) deviceSnapshots.value = snapshots;
   } catch (error) {
     operationMessage.value = actionErrorText("get_connection_snapshot", error);
   } finally {
@@ -405,6 +522,7 @@ async function connect(device: PairedRemote) {
   try {
     connection.value = await connectRemote(device.id);
     operationMessage.value = t("已连接，正在确认语音功能");
+    void refreshConnection();
   } catch (error) {
     operationMessage.value = actionErrorText("connect_remote", error);
     await refreshConnection();
@@ -574,7 +692,7 @@ onUnmounted(() => {
       <div>
         <h1>{{ tPage("连接") }}</h1>
       </div>
-      <span class="badge" :class="phaseTone">{{ connectionPhaseLabel(connection.phase) }}</span>
+      <span class="badge" :class="topBadgeTone">{{ topBadgeLabel }}</span>
     </header>
 
     <!-- ============ Mac 风格概览：左遥控器/设备；右移动端/语音设备 ============ -->
@@ -584,77 +702,74 @@ onUnmounted(() => {
     >
       <div class="connection-left">
         <article v-if="usePrivateConnectionLayout" class="card connection-remote-card">
-          <div class="remote-summary" :class="phaseTone" aria-live="polite">
-            <div class="remote-summary-copy">
-              <strong class="remote-name connection-title">{{ connectionTitle }}</strong>
-              <small v-if="connectionActive && connection.remoteName && connection.remoteName !== connectionTitle">{{ connection.remoteName }}</small>
-              <div class="remote-summary-status">
-                <span class="status-dot" :class="phaseTone"></span>
-                <span>{{ connectionPhaseLabel(connection.phase) }}</span>
-                <BatteryIndicator v-if="connectionActive" :connection="connection" />
+          <div class="card-title-row">
+            <div>
+              <h2>{{ t("遥控器连接") }}</h2>
+            </div>
+            <span v-if="onlineDevices.length" class="muted remote-count">{{ t("已连接 {count} 台", { count: onlineDevices.length }) }}</span>
+          </div>
+
+          <template v-if="onlineDevices.length">
+            <div class="remote-device-list">
+              <div
+                v-for="device in onlineDevices"
+                :key="device.deviceId"
+                class="remote-device-card"
+                :class="{ current: device.active }"
+                role="button"
+                tabindex="0"
+                @click="makeActive(device)"
+                @keydown.enter.prevent="makeActive(device)"
+              >
+                <div class="remote-device-thumb">
+                  <img v-if="photoForModel(device.connection.remoteModel)" :src="photoForModel(device.connection.remoteModel) ?? undefined" :alt="deviceCardTitle(device)" draggable="false" />
+                  <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <rect x="7" y="2.6" width="10" height="18.8" rx="3" stroke="currentColor" stroke-width="1.4" />
+                    <circle cx="12" cy="7" r="1.4" stroke="currentColor" stroke-width="1.2" />
+                    <path d="M9.7 12.3h4.6M9.7 15.2h4.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+                  </svg>
+                </div>
+                <div class="remote-device-copy">
+                  <div class="name-row">
+                    <strong>{{ deviceCardTitle(device) }}</strong>
+                    <span v-if="device.active" class="current-tag">{{ t("当前") }}</span>
+                  </div>
+                  <div class="remote-device-meta">
+                    <span class="device-status"><span class="status-dot" :class="deviceCardTone(device)"></span>{{ deviceCardStatus(device) }}</span>
+                    <BatteryIndicator v-if="device.connection.batteryLevel !== null" :connection="device.connection" />
+                  </div>
+                </div>
+                <button
+                  class="secondary-button status-action"
+                  type="button"
+                  :disabled="disconnectingDeviceId === device.deviceId"
+                  @click.stop="disconnectDevice(device)"
+                >
+                  {{ disconnectingDeviceId === device.deviceId ? t("断开中…") : t("断开") }}
+                </button>
               </div>
             </div>
-            <button
-              v-if="connectionActive"
-              class="secondary-button status-action"
-              type="button"
-              :disabled="disconnecting"
-              @click="disconnect"
-            >
-              {{ disconnecting ? t("断开中…") : t("断开") }}
-            </button>
-          </div>
-
-          <div class="remote-photo-frame" :class="{ empty: !remotePhoto }">
-            <img v-if="remotePhoto" :src="remotePhoto" :alt="remotePhotoAlt" draggable="false" />
-            <div v-else class="remote-photo-empty">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <rect x="7" y="2.6" width="10" height="18.8" rx="3" stroke="currentColor" stroke-width="1.4" />
-                <circle cx="12" cy="7" r="1.4" stroke="currentColor" stroke-width="1.2" />
-                <path d="M9.7 12.3h4.6M9.7 15.2h4.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+            <p class="hint-line">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.4" />
+                <path d="M8 7.2v3.4M8 5.2v.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
               </svg>
-              <span>{{ t("连接后显示对应型号的遥控器") }}</span>
+              <span>{{ t("按哪支遥控器（按键或语音），哪支就会成为「当前」设备；「断开」只断这一支，其他遥控器继续工作。") }}</span>
+            </p>
+          </template>
+          <template v-else>
+            <div class="remote-photo-frame empty">
+              <div class="remote-photo-empty">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <rect x="7" y="2.6" width="10" height="18.8" rx="3" stroke="currentColor" stroke-width="1.4" />
+                  <circle cx="12" cy="7" r="1.4" stroke="currentColor" stroke-width="1.2" />
+                  <path d="M9.7 12.3h4.6M9.7 15.2h4.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+                </svg>
+                <span>{{ t("连接后显示对应型号的遥控器") }}</span>
+              </div>
             </div>
-          </div>
-
-          <div class="remote-status-lines">
-            <p class="remote-status-line">
-              <svg
-                class="remote-status-icon"
-                :class="connectionActive ? 'tone-success' : 'tone-' + phaseTone"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path d="M12 3.2v17.6M12 3.2l4.8 3.7-9.6 9.8M12 20.8l4.8-3.7-9.6-9.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-              <span>{{ connectionActive ? t("遥控器已连接") : phaseDetail }}</span>
-            </p>
-            <p v-if="connectionActive" class="remote-status-line">
-              <svg
-                class="remote-status-icon"
-                :class="atvvReady ? 'tone-active' : 'tone-pending'"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-              >
-                <rect x="9" y="2.8" width="6" height="10.4" rx="3" stroke="currentColor" stroke-width="1.7" />
-                <path d="M5.8 10.8a6.2 6.2 0 0 0 12.4 0M12 17.2v3M9.2 20.2h5.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-              </svg>
-              <span>{{ atvvReady ? t("语音已就绪，按住麦克风键即可说话") : t("正在确认语音功能") }}</span>
-            </p>
-            <p v-if="connectionActive && connection.powerNotificationsAvailable" class="remote-status-line muted-line">
-              <svg
-                class="remote-status-icon tone-pending"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path d="M20.2 14.6A8.2 8.2 0 0 1 9.4 3.8a8.2 8.2 0 1 0 10.8 10.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
-              </svg>
-              <span>{{ t("睡眠唤醒后自动重连") }}</span>
-            </p>
-          </div>
+            <p class="remote-empty-detail">{{ phaseDetail }}</p>
+          </template>
 
           <div
             v-if="showReconnectRepairHint"
@@ -663,7 +778,6 @@ onUnmounted(() => {
           >
             <strong>{{ t(RECONNECT_REPAIR_TITLE) }}</strong>
             <p>{{ t(RECONNECT_REPAIR_LEAD) }}</p>
-            <!-- 动作先于长说明（2026-11-06 最小窗口教训）：内容区可能只露出卡片上半部分。 -->
             <div class="reconnect-repair-actions">
               <button class="primary-button" type="button" @click="openBluetoothSettings">
                 {{ t("打开蓝牙设置") }}
@@ -691,7 +805,7 @@ onUnmounted(() => {
             <button
               class="primary-button"
               type="button"
-              :disabled="scanning || connectionActive || !runtime?.platform.bleScanAvailable"
+              :disabled="scanning || !runtime?.platform.bleScanAvailable"
               @click="scan"
             >
               {{ scanning ? t("扫描中…") : t("扫描已配对设备") }}
@@ -762,13 +876,25 @@ onUnmounted(() => {
           <ul v-if="devices.length" class="device-list">
             <li v-for="device in devices" :key="device.id">
               <div><strong>{{ device.name }}</strong><small>{{ remoteModelLabel(device.model) }}</small></div>
-              <button
-                type="button"
-                :disabled="connectionActive || Boolean(connectingDeviceId)"
-                @click="connect(device)"
-              >
-                {{ connectingDeviceId === device.id ? t("连接中…") : t("连接") }}
-              </button>
+              <div class="row-action">
+                <span v-if="isPairedDeviceOnline(device)" class="row-tag">{{ t("已连接") }}</span>
+                <button
+                  v-if="isPairedDeviceOnline(device)"
+                  type="button"
+                  :disabled="Boolean(disconnectingDeviceId)"
+                  @click="disconnectPairedDevice(device)"
+                >
+                  {{ t("断开") }}
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  :disabled="Boolean(connectingDeviceId)"
+                  @click="connect(device)"
+                >
+                  {{ connectingDeviceId === device.id ? t("连接中…") : t("连接") }}
+                </button>
+              </div>
             </li>
           </ul>
         </article>
@@ -783,7 +909,7 @@ onUnmounted(() => {
           <button
             class="connect-remote-row"
             type="button"
-            :disabled="scanning || connectionActive || !runtime?.platform.bleScanAvailable"
+            :disabled="scanning || !runtime?.platform.bleScanAvailable"
             @click="scan"
           >
             <span class="connect-remote-plus" aria-hidden="true">+</span>
@@ -798,13 +924,25 @@ onUnmounted(() => {
           <ul v-if="devices.length" class="device-list">
             <li v-for="device in devices" :key="device.id">
               <div><strong>{{ device.name }}</strong><small>{{ remoteModelLabel(device.model) }}</small></div>
-              <button
-                type="button"
-                :disabled="connectionActive || Boolean(connectingDeviceId)"
-                @click="connect(device)"
-              >
-                {{ connectingDeviceId === device.id ? t("连接中…") : t("连接") }}
-              </button>
+              <div class="row-action">
+                <span v-if="isPairedDeviceOnline(device)" class="row-tag">{{ t("已连接") }}</span>
+                <button
+                  v-if="isPairedDeviceOnline(device)"
+                  type="button"
+                  :disabled="Boolean(disconnectingDeviceId)"
+                  @click="disconnectPairedDevice(device)"
+                >
+                  {{ t("断开") }}
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  :disabled="Boolean(connectingDeviceId)"
+                  @click="connect(device)"
+                >
+                  {{ connectingDeviceId === device.id ? t("连接中…") : t("连接") }}
+                </button>
+              </div>
             </li>
           </ul>
         </article>

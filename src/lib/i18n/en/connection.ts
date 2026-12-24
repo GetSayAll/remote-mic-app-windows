@@ -512,5 +512,10 @@ export default {
     "**Set the microphone**: select **CABLE Output** as the microphone in your voice tool",
   "**输入法设置**：在输入法设置里打开「全局快捷键」或「全局唤起语音」":
     "**IME settings**: enable “Global hotkey” or “Global voice activation” in the input method settings",
+  "睡眠后自动重连": "Reconnects automatically after sleep",
+  "已连接 {count} 台": "{count} connected",
+  "当前": "Current",
+  "按哪支遥控器（按键或语音），哪支就会成为「当前」设备；「断开」只断这一支，其他遥控器继续工作。":
+    "Press a button or the voice key on a remote to make it the Current device. Disconnect only affects that remote; the others keep working.",
 
 } as Record<string, string>;

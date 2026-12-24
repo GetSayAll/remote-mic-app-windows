@@ -809,6 +809,14 @@ export interface PairedRemote {
   token?: string;
 }
 
+/** 多遥控器（2026-12-24）：每设备连接快照（`get_remote_devices_snapshot` 契约）。 */
+export interface RemoteDeviceSnapshot {
+  deviceId: string;
+  token: string;
+  active: boolean;
+  connection: ConnectionSnapshot;
+}
+
 /** 应用内更新（Rust updater command 契约，camelCase 对齐 src-tauri/src/updater.rs）。 */
 export interface AppUpdateInfo {
   currentVersion: string;
@@ -1512,6 +1520,37 @@ export async function disconnectRemote(): Promise<ConnectionSnapshot> {
     throw new Error("当前是浏览器预览，无法断开遥控器");
   }
   return invoke<ConnectionSnapshot>("disconnect_remote");
+}
+
+/** 多遥控器（2026-12-24）：所有已记住/已连接设备的快照。 */
+export async function getRemoteDevicesSnapshot(): Promise<RemoteDeviceSnapshot[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        deviceId: "browser-remote",
+        token: "browser",
+        active: true,
+        connection: browserSnapshot.platform.connection,
+      },
+    ];
+  }
+  return invoke<RemoteDeviceSnapshot[]>("get_remote_devices_snapshot");
+}
+
+/** 多遥控器：断开指定设备（其他设备不受影响）。 */
+export async function disconnectRemoteDevice(deviceId: string): Promise<ConnectionSnapshot> {
+  if (!isTauriRuntime()) {
+    return browserSnapshot.platform.connection;
+  }
+  return invoke<ConnectionSnapshot>("disconnect_remote_device", { deviceId });
+}
+
+/** 多遥控器：手动切换当前活动设备（连接页点卡片 / 按键页切换条）。 */
+export async function setActiveRemoteDevice(deviceId: string): Promise<ConnectionSnapshot> {
+  if (!isTauriRuntime()) {
+    return browserSnapshot.platform.connection;
+  }
+  return invoke<ConnectionSnapshot>("set_active_remote_device", { deviceId });
 }
 
 export async function listAudioEndpoints(): Promise<AudioEndpoint[]> {

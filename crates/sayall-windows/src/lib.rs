@@ -245,6 +245,20 @@ pub struct PairedRemote {
 /// 它不是安全边界、也不进日志：与 `LOGGING.md` 的脱敏口径一致（只做不可逆的短标识）。
 /// 归一化大小写与首尾空白——注册表实例 id 是大写、Raw Input 路径是小写，同一台设备
 /// 在不同来源里的写法必须得到同一个令牌。
+/// 多遥控器（2026-12-24）：设备 id → BLE 地址 token（12 位十六进制小写）。
+/// 用于按设备存取按键映射（与按键引擎的设备通道键一致）；解析不出返回 None。
+pub fn remote_address_token(device_id: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        crate::bluetooth_address_from_device_id(device_id).map(crate::remote_target::address_token)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_id;
+        None
+    }
+}
+
 pub fn device_token(raw: &str) -> String {
     let normalized = raw.trim().to_ascii_lowercase();
     // 2026-10-13 现场加固：能解析出蓝牙地址就以**地址**为基准。Windows 对同一支遥控器
@@ -1437,7 +1451,61 @@ impl WindowsPlatform {
     }
 
     pub fn button_mappings(&self) -> send_input::ButtonMappings {
+        // 多遥控器（2026-12-24）：当前活动设备有独立映射时返回它（按键页展示
+        // 与编辑的就是当前设备的映射）；否则回落全局默认映射。
+        #[cfg(windows)]
+        {
+            if let Some(token) = self.active_remote_token() {
+                if let Some(mappings) = self.button_mapping.device_mapping(&token) {
+                    return mappings;
+                }
+            }
+        }
         self.button_mapping.mappings()
+    }
+
+    /// 多遥控器：当前活动设备（hub）的 BLE 地址 token。
+    #[cfg(windows)]
+    fn active_remote_token(&self) -> Option<String> {
+        self.runtime
+            .device_snapshots()
+            .into_iter()
+            .find(|device| device.active && !device.device_id.is_empty())
+            .and_then(|device| remote_address_token(&device.device_id))
+    }
+
+    /// 多遥控器（2026-12-24）：全量下发按设备的按键映射（按键引擎热更新）。
+    pub fn set_device_mappings(
+        &self,
+        mappings: std::collections::BTreeMap<String, send_input::ButtonMappings>,
+    ) {
+        #[cfg(windows)]
+        {
+            self.button_mapping.set_device_mappings(mappings);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = mappings;
+        }
+    }
+
+    /// 多遥控器：手动切换当前活动设备（并同步 Raw Input/ETW 的活动地址）。
+    pub fn set_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        #[cfg(windows)]
+        {
+            if let Some(address) = crate::bluetooth_address_from_device_id(&device_id) {
+                crate::remote_target::set_active(Some(address));
+            }
+            self.runtime.set_active_device(device_id)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = device_id;
+            Err(PlatformError::UnsupportedPlatform)
+        }
     }
 
     pub fn button_mapping_snapshot(&self) -> ButtonMappingSnapshot {

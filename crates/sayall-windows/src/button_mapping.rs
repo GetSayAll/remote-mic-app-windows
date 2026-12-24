@@ -1134,6 +1134,11 @@ fn action_is_app_switcher(actions: &ButtonActions) -> bool {
 /// 按键映射引擎运行时。持有句柄即运行；线程在 `Shutdown` 或通道关闭时退出。
 pub struct ButtonMappingRuntime {
     mappings: Arc<RwLock<ButtonMappings>>,
+    /// 多遥控器（2026-12-24，对齐 Mac 每只遥控器独立快捷键）：按设备（BLE 地址
+    /// token）独立的按键映射。`set_device_mappings` 复用已有 Arc，引擎通道热更新。
+    device_mappings: Arc<RwLock<BTreeMap<String, Arc<RwLock<ButtonMappings>>>>>,
+    /// 未建档设备（新遥控器）的默认映射（对齐 Mac：新遥控器从默认映射开始）。
+    default_mappings: Arc<RwLock<ButtonMappings>>,
     /// 键位方案覆盖层：`None` = 无方案生效，完全走基础映射。
     /// 私有组件在前后台切换时更新；公开引擎只负责合并与执行。
     profile_overlay: Arc<RwLock<Option<ButtonMappings>>>,
@@ -1190,6 +1195,9 @@ impl ButtonMappingRuntime {
             }
         }));
         let mappings = Arc::new(RwLock::new(ButtonMappings::default()));
+        let device_mappings: Arc<RwLock<BTreeMap<String, Arc<RwLock<ButtonMappings>>>>> =
+            Arc::new(RwLock::new(BTreeMap::new()));
+        let default_mappings = Arc::new(RwLock::new(ButtonMappings::default()));
         let profile_overlay = Arc::new(RwLock::new(None));
         let active_model = Arc::new(RwLock::new(RemoteModel::Unknown));
         let state = Arc::new(Mutex::new(EngineState::default()));
@@ -1212,6 +1220,8 @@ impl ButtonMappingRuntime {
 
         let runtime = Self {
             mappings: Arc::clone(&mappings),
+            device_mappings: Arc::clone(&device_mappings),
+            default_mappings: Arc::clone(&default_mappings),
             profile_overlay: Arc::clone(&profile_overlay),
             active_model: Arc::clone(&active_model),
             sender,
@@ -1228,6 +1238,8 @@ impl ButtonMappingRuntime {
             .name("sayall-button-mapping".to_owned())
             .spawn({
                 let mappings = Arc::clone(&mappings);
+                let device_mappings = Arc::clone(&device_mappings);
+                let default_mappings = Arc::clone(&default_mappings);
                 let profile_overlay = Arc::clone(&profile_overlay);
                 let active_model = Arc::clone(&active_model);
                 let state = Arc::clone(&state);
@@ -1244,6 +1256,8 @@ impl ButtonMappingRuntime {
                     engine_worker(
                         receiver,
                         mappings,
+                        device_mappings,
+                        default_mappings,
                         profile_overlay,
                         active_model,
                         state,
@@ -1364,6 +1378,41 @@ impl ButtonMappingRuntime {
 
     pub fn mappings(&self) -> ButtonMappings {
         read_lock(&self.mappings).clone()
+    }
+
+    /// 多遥控器（2026-12-24）：全量下发按设备的按键映射。
+    ///
+    /// 已有设备的 Arc 优先复用（引擎通道持有同一句柄，写入即生效）；新设备建新句柄；
+    /// 被移除设备的旧句柄随后续 `MappingsChanged` 从通道解绑。
+    pub fn set_device_mappings(&self, device_mappings: BTreeMap<String, ButtonMappings>) {
+        {
+            let mut current = self
+                .device_mappings
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let previous = std::mem::take(&mut *current);
+            for (device, next) in device_mappings {
+                match previous.get(&device) {
+                    Some(existing) => {
+                        *existing
+                            .write()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
+                        current.insert(device, Arc::clone(existing));
+                    }
+                    None => {
+                        current.insert(device, Arc::new(RwLock::new(next)));
+                    }
+                }
+            }
+        }
+        let _ = self.sender.send(EngineMessage::MappingsChanged);
+    }
+
+    /// 多遥控器：某设备当前生效的基础映射（无条目返回 None）。
+    pub fn device_mapping(&self, device: &str) -> Option<ButtonMappings> {
+        let handle = read_lock(&self.device_mappings).get(device).cloned()?;
+        let mapping = read_lock(&handle).clone();
+        Some(mapping)
     }
 
     /// 组合动作运行时句柄（平台层在加载/保存组合动作后经它同步库快照）。
@@ -1786,6 +1835,8 @@ fn note_advance_ticks(repeat_runs: &mut RepeatRuns, ticks: Vec<(RemoteButton, Bu
 /// 单设备默认通道（无设备标识的事件与既有测试走这里，行为与过去一致）。
 /// 应用切换器与鼠标连续移动仍是全局单份（系统只有一个前台切换会话/光标）。
 struct DeviceLane {
+    /// 本通道的基础映射句柄（每设备一份；默认通道 = 全局 legacy 映射）。
+    base_mappings: Arc<RwLock<ButtonMappings>>,
     merger: ButtonStateMerger,
     recognizer: GestureRecognizer,
     native_pending: BTreeSet<RemoteButton>,
@@ -1795,12 +1846,17 @@ struct DeviceLane {
 }
 
 impl DeviceLane {
-    fn new(merged: &ButtonMappings, timing: crate::send_input::ButtonGestureTiming) -> Self {
+    fn new(
+        base_mappings: Arc<RwLock<ButtonMappings>>,
+        merged: &ButtonMappings,
+        timing: crate::send_input::ButtonGestureTiming,
+    ) -> Self {
         let mut recognizer = GestureRecognizer::new();
         recognizer.configure_with_timing(merged, timing);
         let mut directional_holds = DirectionalHolds::default();
         directional_holds.set_long_press(timing.long_press_threshold());
         Self {
+            base_mappings,
             merger: ButtonStateMerger::default(),
             recognizer,
             native_pending: BTreeSet::new(),
@@ -1811,22 +1867,46 @@ impl DeviceLane {
     }
 }
 
-fn new_device_lane(
+/// 解析某设备通道的基础映射句柄：默认通道 = 全局 legacy 映射；
+/// 设备通道 = 按设备表里的句柄，未建档设备回落默认映射（对齐 Mac：新遥控器用默认）。
+fn resolve_lane_base(
+    device: &Option<String>,
     mappings: &Arc<RwLock<ButtonMappings>>,
+    default_mappings: &Arc<RwLock<ButtonMappings>>,
+    device_mappings: &Arc<RwLock<BTreeMap<String, Arc<RwLock<ButtonMappings>>>>>,
+) -> Arc<RwLock<ButtonMappings>> {
+    match device {
+        None => Arc::clone(mappings),
+        Some(key) => read_lock(device_mappings)
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| Arc::clone(default_mappings)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn new_device_lane(
+    device: &Option<String>,
+    mappings: &Arc<RwLock<ButtonMappings>>,
+    default_mappings: &Arc<RwLock<ButtonMappings>>,
+    device_mappings: &Arc<RwLock<BTreeMap<String, Arc<RwLock<ButtonMappings>>>>>,
     profile_overlay: &Arc<RwLock<Option<ButtonMappings>>>,
     active_model: &Arc<RwLock<RemoteModel>>,
 ) -> DeviceLane {
-    let base = read_lock(mappings).clone();
+    let base_handle = resolve_lane_base(device, mappings, default_mappings, device_mappings);
+    let base = read_lock(&base_handle).clone();
     let overlay = read_lock(profile_overlay).clone();
     let merged = merged_mappings(&base, overlay.as_ref());
     let timing = merged.gesture_timing_for(*read_lock(active_model));
-    DeviceLane::new(&merged, timing)
+    DeviceLane::new(base_handle, &merged, timing)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn engine_worker(
     receiver: Receiver<EngineMessage>,
     mappings: Arc<RwLock<ButtonMappings>>,
+    device_mappings: Arc<RwLock<BTreeMap<String, Arc<RwLock<ButtonMappings>>>>>,
+    default_mappings: Arc<RwLock<ButtonMappings>>,
     profile_overlay: Arc<RwLock<Option<ButtonMappings>>>,
     active_model: Arc<RwLock<RemoteModel>>,
     state: Arc<Mutex<EngineState>>,
@@ -1844,7 +1924,14 @@ fn engine_worker(
     let mut lanes: BTreeMap<Option<String>, DeviceLane> = BTreeMap::new();
     lanes.insert(
         None,
-        new_device_lane(&mappings, &profile_overlay, &active_model),
+        new_device_lane(
+            &None,
+            &mappings,
+            &default_mappings,
+            &device_mappings,
+            &profile_overlay,
+            &active_model,
+        ),
     );
     // OK 键上下文点击：最近一次由遥控器注入成功的鼠标移动时刻（5 秒窗口）。
     let mut last_remote_move_at: Option<Instant> = None;
@@ -1871,11 +1958,20 @@ fn engine_worker(
 
     // 多遥控器（2026-12-24）：按消息的设备标识取/建对应手势通道。
     macro_rules! lane_for {
-        ($device:expr) => {
-            lanes
-                .entry($device)
-                .or_insert_with(|| new_device_lane(&mappings, &profile_overlay, &active_model))
-        };
+        ($device:expr) => {{
+            let key: Option<String> = $device;
+            let lookup = key.clone();
+            lanes.entry(key).or_insert_with(|| {
+                new_device_lane(
+                    &lookup,
+                    &mappings,
+                    &default_mappings,
+                    &device_mappings,
+                    &profile_overlay,
+                    &active_model,
+                )
+            })
+        }};
     }
     macro_rules! handle_lane_edges {
         ($lane:expr, $edges:expr, $now:expr) => {
@@ -1884,7 +1980,7 @@ fn engine_worker(
                 $now,
                 &mut $lane.merger,
                 &mut $lane.recognizer,
-                &mappings,
+                &$lane.base_mappings,
                 &profile_overlay,
                 &state,
                 &snapshot,
@@ -1982,7 +2078,7 @@ fn engine_worker(
                                 button,
                                 trigger,
                                 now,
-                                &mappings,
+                                &lane.base_mappings,
                                 &profile_overlay,
                                 &state,
                                 &gesture_callbacks,
@@ -2259,12 +2355,16 @@ fn engine_worker(
                     app_switcher.cancel(EndReason::MappingsChanged, Instant::now(), &io);
                     drain_app_switcher_end(&mut app_switcher, &state);
                 }
-                let base = read_lock(&mappings).clone();
                 let overlay = read_lock(&profile_overlay).clone();
-                let merged = merged_mappings(&base, overlay.as_ref());
-                let timing = merged.gesture_timing_for(*read_lock(&active_model));
                 stop_pointer_motion(&mut pointer_motion, &injector, "reconfigure");
-                for lane in lanes.values_mut() {
+                // 多遥控器（2026-12-24）：每个设备通道路由到自己的基础映射句柄。
+                let mut logged = (false, 0usize);
+                for (device, lane) in lanes.iter_mut() {
+                    lane.base_mappings =
+                        resolve_lane_base(device, &mappings, &default_mappings, &device_mappings);
+                    let base = read_lock(&lane.base_mappings).clone();
+                    let merged = merged_mappings(&base, overlay.as_ref());
+                    let timing = merged.gesture_timing_for(*read_lock(&active_model));
                     release_directional_holds(
                         &mut lane.directional_holds,
                         injector.as_ref(),
@@ -2278,20 +2378,23 @@ fn engine_worker(
                     // 常用语认领集合保留：正被认领按住的键仍靠它的释放沿配对消费。
                     lane.native_pending.clear();
                     finish_all_repeat_runs(&mut lane.repeat_runs, "reconfigure");
+                    if device.is_none() {
+                        let configured = crate::raw_input::ALL_BUTTONS
+                            .iter()
+                            .filter(|button| {
+                                crate::button_gestures::GestureConfig::for_button_with_timing(
+                                    &merged, **button, timing,
+                                )
+                                .is_some()
+                            })
+                            .count();
+                        logged = (merged.enabled, configured);
+                    }
                 }
-                let configured = crate::raw_input::ALL_BUTTONS
-                    .iter()
-                    .filter(|button| {
-                        crate::button_gestures::GestureConfig::for_button_with_timing(
-                            &merged, **button, timing,
-                        )
-                        .is_some()
-                    })
-                    .count();
                 crate::ble::gatt_note(format!(
                     "map_reconfig enabled={} buttons_configured={} profile_overlay={}",
-                    merged.enabled,
-                    configured,
+                    logged.0,
+                    logged.1,
                     overlay.is_some()
                 ));
             }
@@ -7622,7 +7725,11 @@ mod tests {
                 ..ButtonActions::default()
             },
         );
+        let mut device_mappings = BTreeMap::new();
+        device_mappings.insert("c05d39c2d9db".to_owned(), mappings.clone());
+        device_mappings.insert("e85540b1b76b".to_owned(), mappings.clone());
         runtime.set_mappings(mappings);
+        runtime.set_device_mappings(device_mappings);
         let fired = Arc::new(StdMutex::new(Vec::new()));
         let fired_sink = Arc::clone(&fired);
         runtime.subscribe_button_gestures(Arc::new(move |gesture| {
@@ -7724,7 +7831,11 @@ mod tests {
                 ..ButtonActions::default()
             },
         );
+        let mut device_mappings = BTreeMap::new();
+        device_mappings.insert("c05d39c2d9db".to_owned(), mappings.clone());
+        device_mappings.insert("e85540b1b76b".to_owned(), mappings.clone());
         runtime.set_mappings(mappings);
+        runtime.set_device_mappings(device_mappings);
         let fired = Arc::new(StdMutex::new(Vec::new()));
         let fired_sink = Arc::clone(&fired);
         runtime.subscribe_button_gestures(Arc::new(move |gesture| {

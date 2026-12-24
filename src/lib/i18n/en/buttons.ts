@@ -317,4 +317,7 @@ export default {
     "Open Common Phrases requires Plus membership. Subscribe to use it.",
   "有按键没能送达：当前窗口的应用以管理员身份运行时，Windows 会拦截无线麦发送的按键。请取消它的“以管理员身份运行”后再试。":
     "Some button presses could not be delivered: when the app in the current window runs as administrator, Windows blocks the keys SayAll sends. Turn off \u201cRun as administrator\u201d for that app and try again.",
+  "小米遥控器 2 Pro": "Xiaomi Remote 2 Pro",
+  "小米遥控器 2": "Xiaomi Remote 2",
+  "小米遥控器": "Xiaomi Remote",
 } as Record<string, string>;
