@@ -12,6 +12,7 @@ pub enum VoiceSessionState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceSessionEvent {
     StreamStarted { session_id: u8 },
+    StreamSwitched { session_id: u8 },
     AudioAccepted { sample_count: usize },
     StreamStopped { session_id: u8 },
     DrainCompleted { generation: u64 },
@@ -64,6 +65,13 @@ impl VoiceSession {
                 self.session_id = Some(session_id);
                 self.accepted_samples = 0;
                 self.state = VoiceSessionState::Streaming;
+            }
+            VoiceSessionEvent::StreamSwitched { session_id } => {
+                if self.state != VoiceSessionState::Streaming {
+                    return Err(VoiceSessionError::NotStreaming);
+                }
+                self.session_id = Some(session_id);
+                self.accepted_samples = 0;
             }
             VoiceSessionEvent::AudioAccepted { sample_count } => {
                 if self.state != VoiceSessionState::Streaming {
@@ -162,5 +170,30 @@ mod tests {
             .unwrap();
         session.apply(VoiceSessionEvent::Interrupted).unwrap();
         assert_eq!(session.state(), VoiceSessionState::Idle);
+    }
+
+    #[test]
+    fn switching_stream_keeps_generation_and_state() {
+        let mut session = VoiceSession::default();
+        session
+            .apply(VoiceSessionEvent::StreamStarted { session_id: 9 })
+            .unwrap();
+        let generation = session.generation();
+        session
+            .apply(VoiceSessionEvent::StreamSwitched { session_id: 10 })
+            .unwrap();
+        assert_eq!(session.state(), VoiceSessionState::Streaming);
+        assert_eq!(session.generation(), generation);
+        assert_eq!(session.session_id(), Some(10));
+        assert_eq!(session.accepted_samples(), 0);
+        assert_eq!(
+            session.apply(VoiceSessionEvent::StreamSwitched { session_id: 11 }),
+            Ok(())
+        );
+        assert_eq!(
+            session.apply(VoiceSessionEvent::StreamStopped { session_id: 11 }),
+            Ok(())
+        );
+        assert_eq!(session.state(), VoiceSessionState::Draining);
     }
 }

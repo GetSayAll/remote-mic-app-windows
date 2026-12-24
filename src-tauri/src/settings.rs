@@ -551,8 +551,11 @@ impl SettingsStore {
     }
 
     pub fn load_button_mappings(&self) -> Result<ButtonMappings, String> {
+        self.load_button_mappings_from_path(self.button_mappings_path())
+    }
+
+    fn load_button_mappings_from_path(&self, path: PathBuf) -> Result<ButtonMappings, String> {
         let _guard = lock(&self.access);
-        let path = self.button_mappings_path();
         let contents = match fs::read_to_string(&path) {
             Ok(contents) => contents,
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -606,7 +609,7 @@ impl SettingsStore {
     /// 此列——它走前向兼容读取，保存时保留未知内容与版本号
     /// （2026-11-11 用户反馈）。
     pub fn save_button_mappings(&self, mappings: ButtonMappings) -> Result<ButtonMappings, String> {
-        self.save_button_mappings_inner(mappings, false)
+        self.save_button_mappings_at(self.button_mappings_path(), mappings, false)
     }
 
     /// 显式「恢复默认 / 导入配置」保存：允许替换读不出的现有文件，
@@ -615,11 +618,12 @@ impl SettingsStore {
         &self,
         mappings: ButtonMappings,
     ) -> Result<ButtonMappings, String> {
-        self.save_button_mappings_inner(mappings, true)
+        self.save_button_mappings_at(self.button_mappings_path(), mappings, true)
     }
 
-    fn save_button_mappings_inner(
+    fn save_button_mappings_at(
         &self,
+        path: PathBuf,
         mappings: ButtonMappings,
         allow_replace_unreadable: bool,
     ) -> Result<ButtonMappings, String> {
@@ -627,7 +631,6 @@ impl SettingsStore {
         let mut mappings = mappings
             .normalized()
             .map_err(|error| format!("按键映射无效：{error}"))?;
-        let path = self.button_mappings_path();
         let mut existing_version = None;
         let mut existing_mappings = None;
         // 更高结构版本必须在写入前确认版本旁证存在。加载时的备份一次

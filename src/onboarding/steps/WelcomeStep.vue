@@ -21,7 +21,7 @@ defineEmits<{ openBluetoothSettings: [] }>();
       <ul class="onboarding-numlist">
         <li>
           <span class="onboarding-num">1</span>
-          <span>{{ t("准备好：小米蓝牙语音遥控器 2 或 2 Pro（目前只支持这两种型号），并确保它有电。") }}</span>
+          <span>{{ t("准备好遥控器：小米蓝牙语音遥控器 2 或 2 Pro，或 Chromecast 语音遥控器，并确保它有电。") }}</span>
         </li>
         <li>
           <span class="onboarding-num">2</span>
@@ -50,6 +50,12 @@ defineEmits<{ openBluetoothSettings: [] }>();
           <span class="onboarding-num">5</span>
           <span>
             {{ t("选中「小米蓝牙语音遥控器」，等待配对完成，找不到时可以点开「显示所有设备」。部分电脑在蓝牙列表里找不到遥控器时，可以打开高级设置：设置 → 蓝牙和其他设备 → 设备 → 向下滚动 → 蓝牙设备发现 → 高级。") }}
+          </span>
+        </li>
+        <li>
+          <span class="onboarding-num">6</span>
+          <span>
+            {{ t("Chromecast 语音遥控器：同时长按遥控器上的「返回」+「主页」进入配对模式，然后在蓝牙列表里选择「Chromecast Remote」完成配对。") }}
           </span>
         </li>
       </ul>

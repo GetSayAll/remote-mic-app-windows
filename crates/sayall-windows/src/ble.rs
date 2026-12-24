@@ -1,5 +1,9 @@
 use crate::{
     audio::AudioRuntime,
+    chromecast_voice::{
+        ChromecastOpenWriteOutcome, ChromecastStartOutcome, ChromecastStopOutcome,
+        ChromecastTimerAction, ChromecastVoiceRuntime,
+    },
     disconnect_loop::{DisconnectCause, DisconnectLoopDetector, LoopReport},
     power::PowerNotifications,
     reconnect::ReconnectBackoff,
@@ -17,7 +21,7 @@ use sayall_core::{AtvvCommand, AtvvVoicePipeline, PipelineOutput, VoiceSessionSt
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     mpsc::{self, Receiver, Sender},
     Arc, Mutex, MutexGuard, OnceLock,
 };
@@ -1948,12 +1952,18 @@ fn worker_loop(
         };
         // 连接成功后的增益步骤（电量/型号）由这里定时触发，而不是卡在握手里面。
         let enrichment_deadline = session.as_ref().and_then(|session| session.enrich_at);
+        let chromecast_deadline = session
+            .as_ref()
+            .and_then(|active| active.chromecast_voice.next_deadline());
         let deadline = nearest_deadline(
             nearest_deadline(
                 nearest_deadline(capabilities_deadline, reconnect_deadline),
                 nearest_deadline(extend_deadline, voice_stall_deadline),
             ),
-            nearest_deadline(typeless_tap.next_deadline(), enrichment_deadline),
+            nearest_deadline(
+                typeless_tap.next_deadline(),
+                nearest_deadline(enrichment_deadline, chromecast_deadline),
+            ),
         );
         let message = match deadline {
             Some(deadline) => {
@@ -2150,22 +2160,102 @@ fn worker_loop(
                             );
                             extend_deadline = None;
                             last_voice_audio_at = None;
+                        } else if chromecast_deadline.is_some_and(|deadline| deadline <= now) {
+                            let action = session
+                                .as_mut()
+                                .and_then(|active| active.chromecast_voice.poll_due(now));
+                            match action {
+                                Some(ChromecastTimerAction::WriteMicrophoneOpen) => {
+                                    let capabilities = pipeline.capabilities().cloned();
+                                    let result = match (session.as_mut(), capabilities) {
+                                        (Some(active), Some(capabilities)) => active
+                                            .request_chromecast_microphone_open(
+                                                capabilities.version,
+                                                capabilities.selected_codec,
+                                            ),
+                                        _ => Err(PlatformError::Protocol(
+                                            "Chromecast 能力未确认".to_owned(),
+                                        )),
+                                    };
+                                    let success = result.is_ok();
+                                    let outcome = session.as_mut().map(|active| {
+                                        active.chromecast_voice.on_open_write_result(now, success)
+                                    });
+                                    gatt_note(format!(
+                                        "cast_voice action=mic_open result={}",
+                                        if success { "passed" } else { "failed" }
+                                    ));
+                                    if outcome == Some(ChromecastOpenWriteOutcome::Failed) {
+                                        gatt_note(
+                                            "cast_voice action=latch phase=failed reason=mic_open_write_failed"
+                                                .to_owned(),
+                                        );
+                                        let failed_session = pipeline.session_id();
+                                        transcript_capture.cancel_audio();
+                                        abort_voice_session(
+                                            &mut session,
+                                            &mut pipeline,
+                                            &state,
+                                            &audio,
+                                            &send_input,
+                                            &mut typeless_tap,
+                                            &mut held_hotkey,
+                                            &mut held_virtual_hid,
+                                            &mut active_voice_samples,
+                                            failed_session,
+                                            "Chromecast 持续收音请求失败，已结束本次语音"
+                                                .to_owned(),
+                                            "stream_open_failed",
+                                            &usage,
+                                        );
+                                    }
+                                }
+                                Some(ChromecastTimerAction::LatchFailed) => {
+                                    gatt_note(
+                                        "cast_voice action=latch phase=failed reason=no_response"
+                                            .to_owned(),
+                                    );
+                                    let failed_session = pipeline.session_id();
+                                    transcript_capture.cancel_audio();
+                                    abort_voice_session(
+                                        &mut session,
+                                        &mut pipeline,
+                                        &state,
+                                        &audio,
+                                        &send_input,
+                                        &mut typeless_tap,
+                                        &mut held_hotkey,
+                                        &mut held_virtual_hid,
+                                        &mut active_voice_samples,
+                                        failed_session,
+                                        "Chromecast 持续收音未收到响应，已结束本次语音".to_owned(),
+                                        "stream_open_failed",
+                                        &usage,
+                                    );
+                                }
+                                None => {}
+                            }
                         } else if extend_deadline.is_some_and(|deadline| deadline <= now) {
                             extend_deadline = None;
                             // MIC_EXTEND 续期：仅在流式会话进行中发送；编码失败
                             // （协议版本 <0x0100 不支持延长）则不再排期，避免空转。
                             if pipeline.state() == VoiceSessionState::Streaming {
-                                if let (Some(connected), Some(capabilities), Some(session_id)) = (
-                                    session.as_ref(),
-                                    pipeline.capabilities(),
-                                    pipeline.session_id(),
-                                ) {
+                                if let (Some(capabilities), Some(session_id)) =
+                                    (pipeline.capabilities(), pipeline.session_id())
+                                {
+                                    let extend_stream_id =
+                                        session.as_ref().map_or(session_id, |active| {
+                                            active.chromecast_voice.keepalive_stream_id(session_id)
+                                        });
                                     if let Some(command) = (AtvvCommand::MicrophoneExtend {
                                         version: capabilities.version,
-                                        session_id,
+                                        session_id: extend_stream_id,
                                     })
                                     .encode()
                                     {
+                                        let Some(connected) = session.as_ref() else {
+                                            continue;
+                                        };
                                         match connected.write(&command) {
                                             Ok(()) => {
                                                 extend_deadline =
@@ -4536,6 +4626,41 @@ fn abort_typeless_tap(tap: &mut TypelessTap, send_input: &SendInputRuntime, audi
     }
 }
 
+fn stream_id_token(id: Option<u8>) -> String {
+    id.map_or_else(|| "none".to_owned(), |id| format!("0x{id:02X}"))
+}
+
+fn close_chromecast_streams(
+    session: &mut Option<BleSession>,
+    pipeline: &AtvvVoicePipeline,
+    stream_ids: Vec<u8>,
+) {
+    let Some(capabilities) = pipeline.capabilities() else {
+        return;
+    };
+    let version = capabilities.version;
+    let Some(active) = session.as_mut() else {
+        return;
+    };
+    for stream_id in stream_ids {
+        let Some(command) = AtvvCommand::MicrophoneClose {
+            version,
+            session_id: stream_id,
+        }
+        .encode() else {
+            gatt_note(format!(
+                "cast_voice action=mic_close stream={stream_id} result=unsupported"
+            ));
+            continue;
+        };
+        let result = active.write(&command);
+        gatt_note(format!(
+            "cast_voice action=mic_close stream={stream_id} result={}",
+            if result.is_ok() { "passed" } else { "failed" }
+        ));
+    }
+}
+
 fn handle_control(
     session: &mut Option<BleSession>,
     pipeline: &mut AtvvVoicePipeline,
@@ -4566,6 +4691,164 @@ fn handle_control(
     }
     if bytes.first() == Some(&0x00) && pipeline.state() == VoiceSessionState::Idle {
         return;
+    }
+    let chromecast_toggle = session.as_ref().is_some_and(|active| {
+        active.model == RemoteModel::Chromecast && active.chromecast_voice.is_toggle_interaction()
+    });
+    if chromecast_toggle {
+        let now = Instant::now();
+        if is_stream_start(bytes) {
+            let reason = bytes.get(1).copied().unwrap_or(0);
+            let stream_id = bytes.get(3).copied().unwrap_or(0);
+            let outcome = session
+                .as_mut()
+                .map_or(ChromecastStartOutcome::Unsupported, |active| {
+                    if active
+                        .chromecast_voice
+                        .try_consume_host_stream_grant(now, stream_id)
+                    {
+                        ChromecastStartOutcome::HostStreamGranted
+                    } else {
+                        active
+                            .chromecast_voice
+                            .on_stream_start(now, reason, stream_id)
+                    }
+                });
+            match outcome {
+                ChromecastStartOutcome::BeginFirstPress => {
+                    gatt_note(format!(
+                        "cast_voice action=physical_down stream={stream_id} mode=toggle"
+                    ));
+                }
+                ChromecastStartOutcome::SustainedSecondPress => {
+                    if let Err(error) = pipeline.switch_stream(stream_id) {
+                        lock(state).last_error = Some(error.to_string());
+                    } else {
+                        *last_voice_audio_at = Some(now);
+                        *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
+                        gatt_note(format!(
+                            "cast_voice action=second_tap phase=sustain stream={stream_id}"
+                        ));
+                    }
+                    return;
+                }
+                ChromecastStartOutcome::DuplicatePhysical => {
+                    let _ = pipeline.switch_stream(stream_id);
+                    *last_voice_audio_at = Some(now);
+                    *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
+                    gatt_note(format!(
+                        "cast_voice action=physical_down phase=duplicate stream={stream_id}"
+                    ));
+                    return;
+                }
+                ChromecastStartOutcome::HostStreamGranted => {
+                    if let Err(error) = pipeline.switch_stream(stream_id) {
+                        lock(state).last_error = Some(error.to_string());
+                    } else {
+                        *last_voice_audio_at = Some(now);
+                        *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
+                        gatt_note(format!(
+                            "cast_voice action=latch phase=granted stream={stream_id}"
+                        ));
+                    }
+                    return;
+                }
+                ChromecastStartOutcome::Unsupported => {}
+            }
+        } else if bytes.first() == Some(&0x00) {
+            let reason = bytes.get(1).copied().unwrap_or(0);
+            let outcome = session
+                .as_mut()
+                .map(|active| active.chromecast_voice.on_stream_stopped(now, reason))
+                .unwrap_or(ChromecastStopOutcome::Ignore);
+            let duration_ms = session
+                .as_ref()
+                .and_then(|active| active.chromecast_voice.last_gesture_duration())
+                .map(|duration| duration.as_millis())
+                .unwrap_or(0);
+            match outcome {
+                ChromecastStopOutcome::Ignore => return,
+                ChromecastStopOutcome::Latch { close_physical } => {
+                    close_chromecast_streams(
+                        session,
+                        pipeline,
+                        close_physical.into_iter().collect(),
+                    );
+                    *extend_deadline = None;
+                    gatt_note(format!(
+                        "cast_voice action=latch phase=pending reason=first_tap_release duration_ms={duration_ms} close_physical={}",
+                        stream_id_token(close_physical)
+                    ));
+                    return;
+                }
+                ChromecastStopOutcome::Debounced { close_physical } => {
+                    close_chromecast_streams(
+                        session,
+                        pipeline,
+                        close_physical.into_iter().collect(),
+                    );
+                    let host_open = session
+                        .as_ref()
+                        .is_some_and(|active| active.chromecast_voice.host_stream_is_open());
+                    if host_open {
+                        *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
+                    } else {
+                        *extend_deadline = None;
+                    }
+                    gatt_note(format!(
+                        "cast_voice action=debounce reason=rapid_second_tap duration_ms={duration_ms} close_physical={}",
+                        stream_id_token(close_physical)
+                    ));
+                    return;
+                }
+                ChromecastStopOutcome::Stop {
+                    close_physical,
+                    close_host,
+                    end,
+                } => {
+                    close_chromecast_streams(
+                        session,
+                        pipeline,
+                        [close_physical, close_host].into_iter().flatten().collect(),
+                    );
+                    gatt_note(format!(
+                        "cast_voice action=stop reason={} duration_ms={duration_ms} close_physical={} close_host={}",
+                        end.log_token(),
+                        stream_id_token(close_physical),
+                        stream_id_token(close_host)
+                    ));
+                }
+            }
+        } else if bytes.first() == Some(&0x0C) {
+            let close_streams = session
+                .as_mut()
+                .map(|active| active.chromecast_voice.on_microphone_open_error())
+                .unwrap_or_default();
+            close_chromecast_streams(session, pipeline, close_streams);
+            gatt_note("cast_voice action=latch phase=failed reason=mic_open_error".to_owned());
+            let level_session = pipeline
+                .session_id()
+                .map_or_else(|| "unknown".to_owned(), |id| id.to_string());
+            transcript_capture.cancel_audio();
+            voice_level.log_and_reset(&level_session, "aborted_mic_open_error");
+            let failed_session = pipeline.session_id();
+            abort_voice_session(
+                session,
+                pipeline,
+                state,
+                audio,
+                send_input,
+                typeless_tap,
+                held_hotkey,
+                held_virtual_hid,
+                active_voice_samples,
+                failed_session,
+                "Chromecast 持续收音请求被遥控器拒绝".to_owned(),
+                "stream_open_failed",
+                usage,
+            );
+            return;
+        }
     }
     // 上一轮 STOP 丢失后用户又按了一次：先收尾旧会话（释放旧和弦、音频与
     // MIC_CLOSE），再让新会话走正常开始路径。否则 pipeline 会以 AlreadyActive
@@ -4630,6 +4913,13 @@ fn handle_control(
                 // ATT 发现响应，供 RC003 ETW 绑定（best-effort、异步、不阻塞）。
                 spawn_uncached_service_refresh(session.address);
             }
+            let capability_version = capabilities.version;
+            let capability_interaction = capabilities.interaction;
+            if let Some(active) = session.as_mut() {
+                active
+                    .chromecast_voice
+                    .capabilities_ready(capability_version, capability_interaction);
+            }
             let mut snapshot = lock(state);
             snapshot.phase = ConnectionPhase::Ready;
             apply_input_connection_phase(snapshot.phase);
@@ -4646,6 +4936,16 @@ fn handle_control(
         }
         PipelineOutput::MicrophoneOpenRequested => {
             if pipeline.state() != VoiceSessionState::Idle {
+                return;
+            }
+            // Chromecast 固件在按下时同时发 0x04（AUDIO_START）与 0x08（START_SEARCH）；
+            // 旧固件只发 0x08 也不该由宿主补 MIC_OPEN：HTT/远端发起的流由遥控器自己
+            // 开关麦克风，补发 MIC_OPEN 会把正在推送的流切到 stream 0 导致零音频
+            //（Mac 2026-09-15 真机根因）。等后续 0x04 走 StreamStarted 正常起会话。
+            if session
+                .as_ref()
+                .is_some_and(|active| active.model == RemoteModel::Chromecast)
+            {
                 return;
             }
             let Some(capabilities) = pipeline.capabilities() else {
@@ -4694,6 +4994,7 @@ fn handle_control(
         PipelineOutput::StreamStarted {
             session_id,
             generation,
+            ..
         } => {
             // 多遥控器（2026-12-24，对齐 Mac 单 bluetoothVoiceActive）：报告层直接
             // 0x04 STREAM_START 不经过 MIC_OPEN，这里再判一次。已有另一支在语音时
@@ -4746,26 +5047,29 @@ fn handle_control(
             let epoch = voice_session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             *active_voice_samples = 0;
             *voice_stream_started_at = Some(Instant::now());
+            let chromecast_session = session
+                .as_ref()
+                .is_some_and(|active| active.model == RemoteModel::Chromecast);
             if let Some(session) = session {
                 session.microphone_opened = true;
             }
             // 排定 MIC_EXTEND 续期节拍：遥控器固件只给约 5-6 秒免费音频窗口，
             // 未续期即停止推流（RC003 长按实测掐断，RC001 短按不触窗）。
             *extend_deadline = Some(Instant::now() + MICROPHONE_EXTEND_INTERVAL);
-            // 遥控器语音键同时以 HID 键盘 F5 上报，会让语音输入工具的语音和弦
-            // 因“额外按键”被拒绝：会话期间武装 F5 抑制器（见 key_suppressor）。
-            // 注意：必须武装 key_suppressor（lib.rs 实际启动的抑制器）；
-            // 2026-09-04 曾因误接未启动的 voice_key_suppressor 模块导致 F5
-            // 泄漏进和弦、语音输入工具拒绝触发（evidence/p 复盘）。
-            crate::key_suppressor::set_session_active(true);
-            // F5 解粘保险（2026-09-05 21:08 实证链路）：断连重连场景下
-            // 首个 F5 D 在 0x04 之前泄漏进 OS（重连需 ~3s，武装不可能
-            // 提前），其 UP 沿若丢失则 OS 键态 F5 永久按下——后续和弦
-            // 全部变成 F5+Ctrl+Win 三键被拒。注入一个 F5 UP 清理：
-            // 干净场景（本抑制器全吞）下该 UP 也会被吞（配对规则），
-            // 仅在确有泄漏时放行到 OS——恰好只在需要时生效。
-            send_input.release_stuck_f5();
-            std::thread::sleep(Duration::from_millis(20));
+            // 小米遥控器语音键同时以 HID 键盘 F5 上报（Chromecast 没有 HID 语音
+            // 报文），会话期间才需要武装 F5 抑制器与 F5 解粘保险。Chromecast 若也
+            // 武装，会话期间会误吞实体键盘 F5。
+            if !chromecast_session {
+                crate::key_suppressor::set_session_active(true);
+                // F5 解粘保险（2026-09-05 21:08 实证链路）：断连重连场景下
+                // 首个 F5 D 在 0x04 之前泄漏进 OS（重连需 ~3s，武装不可能
+                // 提前），其 UP 沿若丢失则 OS 键态 F5 永久按下——后续和弦
+                // 全部变成 F5+Ctrl+Win 三键被拒。注入一个 F5 UP 清理：
+                // 干净场景（本抑制器全吞）下该 UP 也会被吞（配对规则），
+                // 仅在确有泄漏时放行到 OS——恰好只在需要时生效。
+                send_input.release_stuck_f5();
+                std::thread::sleep(Duration::from_millis(20));
+            }
             // 按住说话快捷键：实体语音（其他工具 + 单 Alt）走设备级虚拟键盘（broker）；
             // 其他工具自定义组合键或管理员窗口前台的和弦走 SYSTEM 服务按住，
             // 其余普通前台走 SendInput。
@@ -5162,6 +5466,10 @@ fn handle_control(
             *transcript_pending_started = false;
             if let Some(session) = session {
                 session.microphone_opened = false;
+                session.host_microphone_opened = false;
+                if session.model == RemoteModel::Chromecast {
+                    session.chromecast_voice.reset_stream_state();
+                }
             }
             // 会话结束：取消 MIC_EXTEND 续期节拍（中止路径的过期节拍会在触发时
             // 自行检查会话状态并清除，无需逐处清理）。
@@ -5261,6 +5569,7 @@ fn handle_control(
         }
         PipelineOutput::DecoderSynchronized { .. }
         | PipelineOutput::UnknownControl { .. }
+        | PipelineOutput::MicrophoneOpenError { .. }
         | PipelineOutput::Samples { .. } => {}
     }
 }
@@ -5421,6 +5730,11 @@ fn abort_voice_session(
         (session.as_mut(), pipeline.capabilities(), session_id)
     {
         let _ = connected.request_microphone_close(capabilities.version, session_id);
+    }
+    if let Some(connected) = session.as_mut() {
+        if connected.model == RemoteModel::Chromecast {
+            connected.chromecast_voice.reset_stream_state();
+        }
     }
     let _ = audio.interrupt_session();
     pipeline.interrupt();
@@ -5620,6 +5934,12 @@ struct BleSession {
     /// 改为连接返回后由 worker 在此时刻执行：语音主路径先就绪，电量随后补上。
     enrich_at: Option<Instant>,
     microphone_opened: bool,
+    /// 宿主真的写过 ATVV `MIC_OPEN`（宿主发起的流才需要宿主再发 `MIC_CLOSE`）。
+    /// Chromecast HTT 由遥控器自己开流/停流：收到 0x04 后再来的 0x08 不得补发
+    /// `MIC_OPEN`，清理时也不得发 `MIC_CLOSE`（远端流只由远端 `AUDIO_STOP` 结束）。
+    host_microphone_opened: bool,
+    /// Chromecast 点按开关的语音会话状态与锁存定时器（其它型号保持默认不使用）。
+    chromecast_voice: ChromecastVoiceRuntime,
     cleanup_started: bool,
     service_closed: bool,
     device_closed: bool,
@@ -5707,7 +6027,7 @@ impl PendingBleConnection {
 
     fn finish(mut self, name: String, model: RemoteModel) -> BleSession {
         self.release_diagnostic_link_observer("success");
-        set_active_remote_address(self.address, self.connection_generation);
+        set_active_remote_address(self.address, self.connection_generation, model);
         BleSession {
             connection_generation: self.connection_generation,
             battery_monitor: None,
@@ -5750,6 +6070,8 @@ impl PendingBleConnection {
             last_notify_at: None,
             enrich_at: None,
             microphone_opened: false,
+            host_microphone_opened: false,
+            chromecast_voice: ChromecastVoiceRuntime::default(),
             cleanup_started: false,
             service_closed: false,
             device_closed: false,
@@ -6168,6 +6490,9 @@ impl BleSession {
         // 更容易错过遥控器刚醒来的短窗口。型号改为 ATVV 会话完整建立后再
         // best-effort 读取（见本函数末尾）。
         let model = inferred_model;
+        // 多遥控器（2026-12-24）：早于会话就绪发布设备型号，ETW 管线按地址区分
+        // Chromecast 普通键与 RC003 三键（避免共享 ATVV 服务时互相误绑）。
+        note_remote_model(address, model);
         {
             let mut snapshot = lock(state);
             snapshot.phase = ConnectionPhase::Discovering;
@@ -6491,6 +6816,21 @@ impl BleSession {
             .ok_or_else(|| PlatformError::Protocol("无法编码 MIC_OPEN".to_owned()))?;
         self.write(&command)?;
         self.microphone_opened = true;
+        self.host_microphone_opened = true;
+        Ok(())
+    }
+
+    fn request_chromecast_microphone_open(
+        &mut self,
+        version: u16,
+        codec: u8,
+    ) -> Result<(), PlatformError> {
+        let command = AtvvCommand::MicrophoneOpenCapture { version, codec }
+            .encode()
+            .ok_or_else(|| PlatformError::Protocol("无法编码 Chromecast MIC_OPEN".to_owned()))?;
+        self.write(&command)?;
+        self.microphone_opened = true;
+        self.host_microphone_opened = true;
         Ok(())
     }
 
@@ -6499,6 +6839,38 @@ impl BleSession {
         version: u16,
         session_id: u8,
     ) -> Result<(), PlatformError> {
+        if self.model == RemoteModel::Chromecast {
+            let mut ids = self.chromecast_voice.take_streams_for_close();
+            if ids.is_empty() && self.host_microphone_opened {
+                ids.push(session_id);
+            }
+            let mut first_error = None;
+            for id in ids {
+                if let Some(command) = (AtvvCommand::MicrophoneClose {
+                    version,
+                    session_id: id,
+                })
+                .encode()
+                {
+                    if let Err(error) = self.write(&command) {
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                    }
+                }
+            }
+            self.microphone_opened = false;
+            self.host_microphone_opened = false;
+            return match first_error {
+                Some(error) => Err(error),
+                None => Ok(()),
+            };
+        }
+        // 远端发起的流（Chromecast HTT）：宿主没开过麦，不由宿主关闭。
+        if !self.host_microphone_opened {
+            self.microphone_opened = false;
+            return Ok(());
+        }
         let command = AtvvCommand::MicrophoneClose {
             version,
             session_id,
@@ -6507,6 +6879,7 @@ impl BleSession {
         .ok_or_else(|| PlatformError::Protocol("无法编码 MIC_CLOSE".to_owned()))?;
         self.write(&command)?;
         self.microphone_opened = false;
+        self.host_microphone_opened = false;
         Ok(())
     }
 
@@ -6528,6 +6901,31 @@ impl BleSession {
             let mut best_effort_failures = 0u32;
             let link_status = self.device.ConnectionStatus().ok();
             let link_connected = should_disable_notifications(link_status);
+            if self.model == RemoteModel::Chromecast {
+                let version = self.chromecast_voice.version().unwrap_or(0x0100);
+                let ids = self.chromecast_voice.take_streams_for_close();
+                if link_connected && !ids.is_empty() {
+                    for id in ids {
+                        if let Some(command) = (AtvvCommand::MicrophoneClose {
+                            version,
+                            session_id: id,
+                        })
+                        .encode()
+                        {
+                            if self.write(&command).is_ok() {
+                                gatt_note(format!(
+                                    "cast_voice action=cleanup_close stream={id} result=passed"
+                                ));
+                            } else {
+                                gatt_note(format!(
+                                    "cast_voice action=cleanup_close stream={id} result=failed"
+                                ));
+                            }
+                        }
+                    }
+                }
+                self.chromecast_voice.reset_stream_state();
+            }
             if !link_connected {
                 gatt_note(format!(
                     "ble_session_cleanup phase=notify_disable_skipped reason=link_disconnected status={link_status:?} connection_generation={}",
@@ -6732,34 +7130,115 @@ pub struct DiagnosticLogMetadata {
 /// 与 [`crate::remote_target`] 刻意分开：remote_target 在会话 Ready 发布、
 /// 断开后保留上次值（供 Raw Input/助手消歧）；D2 意图要求“应用已断开 ⇒ 不保持
 /// 改绑”，因此这里以 BleSession 生命周期为准（finish 写入、Drop 严格清除）。
-/// 多遥控器（2026-12-24）：多支同时在用——目标 = remote_target 的当前活动设备
-/// （若它在线），否则任一在线设备。
-static LIVE_REMOTE_ADDRESSES: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+/// 多遥控器（2026-12-24）：所有在线（已建立会话）的遥控器（地址 + 代次 + 型号）。
+/// 意图通道用它定向 D2 改绑（多台同型号共享 VID/PID，不能按第一个匹配）；
+/// 管线按各连接的型号区分 Chromecast 普通键 / RC003 三键。
+///
+/// 与 [`crate::remote_target`] 刻意分开：remote_target 在会话 Ready 发布、
+/// 断开后保留上次值（供 Raw Input/助手消歧）；D2 意图要求“应用已断开 ⇒ 不保持
+/// 改绑”，因此这里以 BleSession 生命周期为准（finish 写入、Drop 严格清除）。
+#[derive(Debug, Clone, Copy)]
+struct LiveRemoteSession {
+    address: u64,
+    generation: u64,
+    model: RemoteModel,
+}
 
-pub fn active_remote_address() -> Option<u64> {
-    let live = LIVE_REMOTE_ADDRESSES
+static LIVE_REMOTE_ADDRESSES: Mutex<Vec<LiveRemoteSession>> = Mutex::new(Vec::new());
+
+/// 设备地址 → 型号（连接建立早期写入；供 ETW 管线按连接区分 Chromecast/RC003）。
+static KNOWN_REMOTE_MODELS: Mutex<Vec<(u64, RemoteModel)>> = Mutex::new(Vec::new());
+
+/// 多遥控器（2026-12-24）：连接早期记录设备型号（按 BLE 地址）。
+pub fn note_remote_model(address: u64, model: RemoteModel) {
+    let address = address & 0xFFFF_FFFF_FFFF;
+    let mut models = KNOWN_REMOTE_MODELS
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = models.iter_mut().find(|(known, _)| *known == address) {
+        entry.1 = model;
+    } else {
+        models.push((address, model));
+    }
+}
+
+/// 按 BLE 地址查设备型号（在线会话优先，其次连接早期记录的型号）。
+pub fn remote_model_for_address(address: u64) -> Option<RemoteModel> {
+    let address = address & 0xFFFF_FFFF_FFFF;
+    {
+        let live = LIVE_REMOTE_ADDRESSES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(session) = live.iter().find(|session| session.address == address) {
+            return Some(session.model);
+        }
+    }
+    KNOWN_REMOTE_MODELS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|(known, _)| *known == address)
+        .map(|(_, model)| *model)
+}
+
+fn active_address_from(live: &[LiveRemoteSession]) -> Option<u64> {
     if live.is_empty() {
         return None;
     }
     if let Some(target) = crate::remote_target::get() {
-        if live.iter().any(|(address, _)| *address == target) {
+        if live.iter().any(|session| session.address == target) {
             return Some(target);
         }
     }
-    live.first().map(|(address, _)| *address)
+    live.first().map(|session| session.address)
 }
 
-fn set_active_remote_address(address: u64, generation: u64) {
+/// 当前活动在线遥控器的地址：目标 = remote_target 的当前活动设备（若它在线），
+/// 否则任一在线设备。
+pub fn active_remote_address() -> Option<u64> {
+    let live = LIVE_REMOTE_ADDRESSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    active_address_from(live.as_slice())
+}
+
+/// 当前活动在线遥控器的型号（多遥控器：优先活动地址；否则第一支在线）。
+pub fn active_remote_model() -> Option<RemoteModel> {
+    let live = LIVE_REMOTE_ADDRESSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let active = active_address_from(live.as_slice())?;
+    live.iter()
+        .find(|session| session.address == active)
+        .map(|session| session.model)
+}
+
+/// 多遥控器（2026-12-24）：全部在线会话的（地址, 型号）——管线按连接分别处理
+/// Chromecast 普通键与 RC003 三键。
+pub fn live_remote_sessions() -> Vec<(u64, RemoteModel)> {
+    LIVE_REMOTE_ADDRESSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .map(|session| (session.address, session.model))
+        .collect()
+}
+
+fn set_active_remote_address(address: u64, generation: u64, model: RemoteModel) {
     let address = address & 0xFFFF_FFFF_FFFF;
+    let generation = generation.max(1);
     let mut live = LIVE_REMOTE_ADDRESSES
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if let Some(entry) = live.iter_mut().find(|(known, _)| *known == address) {
-        *entry = (address, generation.max(1));
+    if let Some(entry) = live.iter_mut().find(|session| session.address == address) {
+        entry.generation = generation;
+        entry.model = model;
     } else {
-        live.push((address, generation.max(1)));
+        live.push(LiveRemoteSession {
+            address,
+            generation,
+            model,
+        });
     }
 }
 
@@ -6770,9 +7249,7 @@ fn clear_active_remote_address(address: u64, generation: u64) {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     // 仅当该地址的代次仍是该会话的代次时移除（旧会话迟到 Drop 不得清掉新会话）。
-    live.retain(|(known, known_generation)| {
-        !(*known == address && *known_generation == generation)
-    });
+    live.retain(|session| !(session.address == address && session.generation == generation));
 }
 
 static DIAGNOSTIC_LOG_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();

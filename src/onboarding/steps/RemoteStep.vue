@@ -210,7 +210,7 @@ const scanRow = computed(() => {
     // 2026-10-13 现场：去掉"保持遥控器在旁边…"那句（点击后不再出提示词）。
     return {
       state: "busy" as const,
-      title: t("正在寻找小米遥控器…"),
+      title: t("正在寻找遥控器…"),
       desc: "",
     };
   }
@@ -219,8 +219,8 @@ const scanRow = computed(() => {
       state: "ok" as const,
       title:
         props.devices.length === 1
-          ? t("找到 1 个已配对的小米遥控器")
-          : t("找到 {count} 个已配对的小米遥控器", { count: props.devices.length }),
+          ? t("找到 1 个已配对的遥控器")
+          : t("找到 {count} 个已配对的遥控器", { count: props.devices.length }),
       desc: "",
     };
   }
@@ -324,7 +324,7 @@ watch(
   <section class="onboarding-step">
     <h1>{{ t("连接遥控器") }}</h1>
     <p class="onboarding-lede">
-      {{ t("无线麦只支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 和 RC003）。") }}
+      {{ t("无线麦支持小米蓝牙语音遥控器 2、小米蓝牙语音遥控器 2 Pro（RC001、RC003）和 Chromecast 语音遥控器。Chromecast 配对方式：同时长按「返回」+「主页」进入配对模式，在 Windows 蓝牙设置中选择「Chromecast Remote」。") }}
     </p>
 
     <!-- 「扫描已配对设备」保持常显（2026-10-13 现场），下方留出间距；
@@ -377,7 +377,7 @@ watch(
             ? connectedModelLabel
             : device.name
         }}</strong>
-        <small>{{ t("已配对的小米蓝牙语音遥控器") }}</small>
+        <small>{{ t("已配对的小米或 Chromecast 遥控器") }}</small>
         <template #trailing>
           <span
             class="option-action"

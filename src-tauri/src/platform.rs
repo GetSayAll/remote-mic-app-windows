@@ -866,6 +866,7 @@ mod simulation {
                         PipelineOutput::MicrophoneOpenRequested => {
                             // 脚本不经主机麦克风通道；记录即可（ATVV 直传路径不要求它）。
                         }
+                        PipelineOutput::MicrophoneOpenError { .. } => {}
                     }
                     Ok(format!("voice={:?}", state.connection.voice_state))
                 }
