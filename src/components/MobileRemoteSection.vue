@@ -112,9 +112,8 @@ watch(
     if (state && state !== "idle") {
       startingWeb.value = false;
       clearStartingTimer();
-      if (!["failed", "expired", "rejected"].includes(state)) {
-        actionError.value = "";
-      }
+      // 宿主快照状态优先于本地通用提示（例如 45 秒兜底文案）。
+      actionError.value = "";
     }
     if (state === "waiting_for_approval") showWebDialog.value = true;
   },
