@@ -11,6 +11,25 @@ pub enum VoiceTriggerMode {
     Hold,
 }
 
+/// Chromecast 语音键模式：`toggle`（按一次开始，再按一次结束；产品默认）或
+/// `hold`（按住说话，松开结束）。小米遥控器不使用此设置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChromecastVoiceMode {
+    #[default]
+    Toggle,
+    Hold,
+}
+
+impl ChromecastVoiceMode {
+    pub fn log_token(self) -> &'static str {
+        match self {
+            Self::Toggle => "toggle",
+            Self::Hold => "hold",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreference {
@@ -117,6 +136,8 @@ pub struct AppSettings {
     pub voice_trigger_mode: VoiceTriggerMode,
     /// 连接页选择的输入工具。
     pub voice_input_tool: Option<VoiceInputTool>,
+    /// Chromecast 语音键模式：点按开关（默认）或按住说话。
+    pub chromecast_voice_mode: ChromecastVoiceMode,
     /// 自动切换输入法（对齐 Mac「语音输入」页）：语音开始前切到目标输入法。
     pub auto_switch_input_method_enabled: bool,
     /// 目标输入法标识（TSF profile `langid:clsid:guid`；未选择为 None）。
@@ -198,6 +219,7 @@ impl Default for AppSettings {
             gain_db: 0.0,
             voice_trigger_mode: VoiceTriggerMode::Hold,
             voice_input_tool: None,
+            chromecast_voice_mode: ChromecastVoiceMode::Toggle,
             auto_switch_input_method_enabled: true,
             auto_switch_input_method_target: None,
             auto_switch_input_method_restore: true,
@@ -706,5 +728,26 @@ mod tests {
         assert!(!migrated.local_original_audio_recording_enabled);
         assert!(migrated.local_transcript_allowed_applications.is_empty());
         assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn chromecast_voice_mode_defaults_to_toggle_and_round_trips() {
+        assert_eq!(
+            AppSettings::default().chromecast_voice_mode,
+            ChromecastVoiceMode::Toggle
+        );
+        let older: AppSettings = serde_json::from_str(
+            r#"{"schema_version":8,"gain_db":0.0,"voice_trigger_mode":"hold"}"#,
+        )
+        .unwrap();
+        assert_eq!(older.chromecast_voice_mode, ChromecastVoiceMode::Toggle);
+        let settings = AppSettings {
+            chromecast_voice_mode: ChromecastVoiceMode::Hold,
+            ..AppSettings::default()
+        };
+        let encoded = serde_json::to_string(&settings).unwrap();
+        assert!(encoded.contains("\"chromecast_voice_mode\":\"hold\""));
+        let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.chromecast_voice_mode, ChromecastVoiceMode::Hold);
     }
 }

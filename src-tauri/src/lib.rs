@@ -53,7 +53,9 @@ use recommendations::{
     retry_recommendations, set_recommendations_header_offset, show_recommendations,
     update_recommendations_accent,
 };
-use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
+use sayall_core::{
+    AppIconIdentifier, AppLanguage, ChromecastVoiceMode, ThemePreference, VoiceInputTool,
+};
 use updater::{
     check_app_update, get_app_update_preferences, install_app_update, set_app_update_preferences,
 };
@@ -3605,6 +3607,44 @@ fn get_voice_hold_hotkey(state: tauri::State<'_, AppState>) -> Option<KeyChord> 
     hotkey
 }
 
+#[tauri::command]
+fn get_chromecast_voice_mode(
+    state: tauri::State<'_, AppState>,
+) -> Result<ChromecastVoiceMode, String> {
+    state.settings.load_chromecast_voice_mode()
+}
+
+#[tauri::command]
+fn set_chromecast_voice_mode(
+    mode: ChromecastVoiceMode,
+    state: tauri::State<'_, AppState>,
+) -> Result<ChromecastVoiceMode, String> {
+    if let Some(message) =
+        voice_session_edit_rejected(state.platform.as_ref(), "chromecast_voice_mode")
+    {
+        return Err(message);
+    }
+    let started = std::time::Instant::now();
+    match state.settings.save_chromecast_voice_mode(mode) {
+        Ok(saved) => {
+            state.platform.set_chromecast_voice_mode(saved);
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=chromecast_voice_mode action=save phase=completed terminal_result=passed mode={} elapsed_ms={}",
+                saved.log_token(),
+                started.elapsed().as_millis()
+            ));
+            Ok(saved)
+        }
+        Err(error) => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=chromecast_voice_mode action=save phase=completed terminal_result=failed error_domain=settings error_code=save_failed reason=settings_save_failed retryable=true elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Err(error)
+        }
+    }
+}
+
 /// 语音会话进行中（含音频排空）拒绝修改语音输入相关设置：模型层兜底，
 /// 界面同时禁用控件。返回用户可读原因；未锁定时返回 None。
 fn voice_session_edit_rejected(
@@ -6589,6 +6629,11 @@ pub fn run() {
                         voice_input_tool_name(loaded.voice_input_tool)
                     ));
                     platform.restore_voice_input_tool(loaded.voice_input_tool);
+                    platform.set_chromecast_voice_mode(loaded.chromecast_voice_mode);
+                    sayall_windows::gatt_note(format!(
+                        "shortcut_settings feature=chromecast_voice_mode action=restore phase=completed terminal_result=passed mode={}",
+                        loaded.chromecast_voice_mode.log_token()
+                    ));
                     platform.set_auto_switch_input_method(
                         loaded.auto_switch_input_method_enabled,
                         loaded.auto_switch_input_method_target.clone(),
@@ -7188,6 +7233,8 @@ pub fn run() {
         get_voice_input_tool,
         set_voice_input_tool,
         restore_voice_input_tool,
+        get_chromecast_voice_mode,
+        set_chromecast_voice_mode,
         get_lock_mapping_selection,
         set_lock_mapping_selection,
         get_gain_db,
@@ -7381,6 +7428,8 @@ pub fn run() {
         get_voice_input_tool,
         set_voice_input_tool,
         restore_voice_input_tool,
+        get_chromecast_voice_mode,
+        set_chromecast_voice_mode,
         get_lock_mapping_selection,
         set_lock_mapping_selection,
         get_gain_db,

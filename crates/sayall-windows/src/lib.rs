@@ -1,6 +1,6 @@
 use button_mapping::{ButtonMappingRuntime, ButtonMappingSnapshot, MappingInjector};
 use raw_input::{RawInputPhase, RawInputSnapshot, RemoteButton};
-use sayall_core::settings::VoiceInputTool;
+use sayall_core::settings::{ChromecastVoiceMode, VoiceInputTool};
 use sayall_core::{AtvvCapabilities, VoiceSessionState};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -659,6 +659,7 @@ pub struct WindowsPlatform {
     usage: Arc<UsageCounters>,
     voice_hold_hotkey: Arc<Mutex<Option<send_input::KeyChord>>>,
     voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
+    chromecast_voice_mode: Arc<Mutex<ChromecastVoiceMode>>,
     /// 语音增益（dB，0–24）：BLE 工作线程每批音频前读取，改动下一批即生效
     /// （对齐 Mac 逐帧读 `settings.gainDB` 的语义）。持久化由设置层负责。
     gain_db: Arc<Mutex<f32>>,
@@ -784,6 +785,7 @@ impl Default for WindowsPlatform {
         let usage = Arc::new(UsageCounters::default());
         let voice_hold_hotkey = Arc::new(Mutex::new(None));
         let voice_input_tool = Arc::new(Mutex::new(None));
+        let chromecast_voice_mode = Arc::new(Mutex::new(ChromecastVoiceMode::default()));
         let gain_db = Arc::new(Mutex::new(0.0));
         #[cfg(windows)]
         let raw_input_snapshot = Arc::new(Mutex::new(RawInputSnapshot::default()));
@@ -854,6 +856,7 @@ impl Default for WindowsPlatform {
                 Arc::clone(&send_input),
                 Arc::clone(&voice_hold_hotkey),
                 Arc::clone(&voice_input_tool),
+                Arc::clone(&chromecast_voice_mode),
                 Arc::clone(&gain_db),
                 Arc::clone(&transcript_capture),
                 virtual_hid,
@@ -946,6 +949,7 @@ impl Default for WindowsPlatform {
                 usage,
                 voice_hold_hotkey,
                 voice_input_tool,
+                chromecast_voice_mode,
                 gain_db,
                 button_mapping,
                 macro_runtime,
@@ -990,6 +994,7 @@ impl Default for WindowsPlatform {
                 usage,
                 voice_hold_hotkey,
                 voice_input_tool,
+                chromecast_voice_mode,
                 gain_db,
                 button_mapping,
                 macro_runtime,
@@ -1174,6 +1179,14 @@ impl WindowsPlatform {
 
     pub fn voice_input_tool(&self) -> Option<VoiceInputTool> {
         *lock(&self.voice_input_tool)
+    }
+
+    pub fn set_chromecast_voice_mode(&self, mode: ChromecastVoiceMode) {
+        *lock(&self.chromecast_voice_mode) = mode;
+    }
+
+    pub fn chromecast_voice_mode(&self) -> ChromecastVoiceMode {
+        *lock(&self.chromecast_voice_mode)
     }
 
     /// 语音增益（dB，0–24）：写入共享值供 BLE 工作线程逐批读取。

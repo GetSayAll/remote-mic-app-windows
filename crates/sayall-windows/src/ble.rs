@@ -16,7 +16,7 @@ use crate::{
     ConnectionPhase, ConnectionSnapshot, PlatformError, RemoteModel, UsageCounters,
     VoiceAudioHealth,
 };
-use sayall_core::settings::VoiceInputTool;
+use sayall_core::settings::{ChromecastVoiceMode, VoiceInputTool};
 use sayall_core::{AtvvCommand, AtvvVoicePipeline, PipelineOutput, VoiceSessionState};
 use std::collections::VecDeque;
 use std::sync::{
@@ -943,6 +943,7 @@ impl BleRuntime {
         send_input: Arc<SendInputRuntime>,
         voice_hold_hotkey: Arc<Mutex<Option<KeyChord>>>,
         voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
+        chromecast_voice_mode: Arc<Mutex<ChromecastVoiceMode>>,
         gain_db: Arc<Mutex<f32>>,
         transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
         virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
@@ -967,6 +968,7 @@ impl BleRuntime {
                     send_input,
                     voice_hold_hotkey,
                     voice_input_tool,
+                    chromecast_voice_mode,
                     gain_db,
                     worker_capture,
                     virtual_hid,
@@ -1210,6 +1212,7 @@ fn worker_loop(
     send_input: Arc<SendInputRuntime>,
     voice_hold_hotkey: Arc<Mutex<Option<KeyChord>>>,
     voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
+    chromecast_voice_mode: Arc<Mutex<ChromecastVoiceMode>>,
     gain_db: Arc<Mutex<f32>>,
     transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
     virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
@@ -1490,6 +1493,13 @@ fn worker_loop(
                             extend_deadline = None;
                             last_voice_audio_at = None;
                         } else if chromecast_deadline.is_some_and(|deadline| deadline <= now) {
+                            if let Some(active) = session.as_mut() {
+                                if active.model == RemoteModel::Chromecast {
+                                    active
+                                        .chromecast_voice
+                                        .set_mode(*lock(&chromecast_voice_mode));
+                                }
+                            }
                             let action = session
                                 .as_mut()
                                 .and_then(|active| active.chromecast_voice.poll_due(now));
@@ -1844,6 +1854,13 @@ fn worker_loop(
                 bytes,
             } => {
                 if message_generation == connection_generation {
+                    if let Some(active) = session.as_mut() {
+                        if active.model == RemoteModel::Chromecast {
+                            active
+                                .chromecast_voice
+                                .set_mode(*lock(&chromecast_voice_mode));
+                        }
+                    }
                     let was_streaming = pipeline.state() == VoiceSessionState::Streaming;
                     // 会话号要在处理 STOP 之前取：收尾会把它清掉。
                     let level_session = pipeline
@@ -4012,10 +4029,10 @@ fn handle_control(
     if bytes.first() == Some(&0x00) && pipeline.state() == VoiceSessionState::Idle {
         return;
     }
-    let chromecast_toggle = session.as_ref().is_some_and(|active| {
-        active.model == RemoteModel::Chromecast && active.chromecast_voice.is_toggle_interaction()
+    let chromecast_voice_managed = session.as_ref().is_some_and(|active| {
+        active.model == RemoteModel::Chromecast && active.chromecast_voice.is_managed_interaction()
     });
-    if chromecast_toggle {
+    if chromecast_voice_managed {
         let now = Instant::now();
         if is_stream_start(bytes) {
             let reason = bytes.get(1).copied().unwrap_or(0);
@@ -4036,8 +4053,12 @@ fn handle_control(
                 });
             match outcome {
                 ChromecastStartOutcome::BeginFirstPress => {
+                    let mode = session
+                        .as_ref()
+                        .map(|active| active.chromecast_voice.mode().log_token())
+                        .unwrap_or("unknown");
                     gatt_note(format!(
-                        "cast_voice action=physical_down stream={stream_id} mode=toggle"
+                        "cast_voice action=physical_down stream={stream_id} mode={mode}"
                     ));
                 }
                 ChromecastStartOutcome::SustainedSecondPress => {

@@ -1,8 +1,9 @@
 use sayall_core::{
     export_portable_library, import_portable_library, merge_library, normalize_gain_db,
     sanitize_allowed_transcript_applications, validate_library, AllowedTranscriptApplication,
-    AppIconIdentifier, AppLanguage, AppSettings, MacroLibraryDocument, ThemePreference,
-    UsageStatistics, VoiceInputTool, MACRO_LIBRARY_FORMAT_VERSION, PORTABLE_MAX_BYTES,
+    AppIconIdentifier, AppLanguage, AppSettings, ChromecastVoiceMode, MacroLibraryDocument,
+    ThemePreference, UsageStatistics, VoiceInputTool, MACRO_LIBRARY_FORMAT_VERSION,
+    PORTABLE_MAX_BYTES,
 };
 use sayall_windows::send_input::{
     ButtonMappings, ButtonTrigger, KeyChord, KeyCode, BUTTON_MAPPINGS_SCHEMA_VERSION,
@@ -217,6 +218,20 @@ impl SettingsStore {
         self.update("保存输入工具设置", move |settings| {
             settings.voice_input_tool = tool;
         })
+    }
+
+    pub fn load_chromecast_voice_mode(&self) -> Result<ChromecastVoiceMode, String> {
+        self.load().map(|settings| settings.chromecast_voice_mode)
+    }
+
+    pub fn save_chromecast_voice_mode(
+        &self,
+        mode: ChromecastVoiceMode,
+    ) -> Result<ChromecastVoiceMode, String> {
+        self.update("保存 Chromecast 语音键模式设置", move |settings| {
+            settings.chromecast_voice_mode = mode;
+        })?;
+        Ok(mode)
     }
 
     pub fn save_auto_switch_input_method(
@@ -2520,6 +2535,43 @@ mod tests {
         assert_eq!(
             store.load().unwrap().voice_input_tool,
             Some(VoiceInputTool::Other)
+        );
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn chromecast_voice_mode_defaults_to_toggle_and_persists() {
+        let path = std::env::temp_dir().join(format!(
+            "sayall-test-chromecast-voice-mode-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let store = SettingsStore::new(path.clone());
+
+        assert_eq!(
+            store.load_chromecast_voice_mode().unwrap(),
+            ChromecastVoiceMode::Toggle
+        );
+        assert_eq!(
+            store
+                .save_chromecast_voice_mode(ChromecastVoiceMode::Hold)
+                .unwrap(),
+            ChromecastVoiceMode::Hold
+        );
+        assert_eq!(
+            store.load_chromecast_voice_mode().unwrap(),
+            ChromecastVoiceMode::Hold
+        );
+        assert_eq!(
+            store
+                .save_chromecast_voice_mode(ChromecastVoiceMode::Toggle)
+                .unwrap(),
+            ChromecastVoiceMode::Toggle
+        );
+        assert_eq!(
+            store.load_chromecast_voice_mode().unwrap(),
+            ChromecastVoiceMode::Toggle
         );
 
         let _ = std::fs::remove_file(path);
