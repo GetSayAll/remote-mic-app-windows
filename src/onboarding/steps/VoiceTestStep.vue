@@ -1,5 +1,22 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+/**
+ * 向导 · 第 2 页（试一下）：③ 语音快捷键设置 → ④ 语音输入工具设置 → 测试一下。
+ *
+ * 2026-12-24 改版（对齐「语音输入」设置页 + 评审结论）：
+ * - ③ 常用语音快捷键与「语音输入」设置页共用同一份选项（可新增/删除自定义、切换预设），
+ *   自定义弹窗也共用（按键录入 + 手动选择）；落盘走页面统一的暂存链路。
+ * - 原第 2 页黄色核对卡拆成 ④「一次性设置 / 每次使用」。
+ * - 输入框（测试框）与焦点/读回/清空逻辑保持 2026-10-13 起的口径不变：
+ *   文字上屏判据、手动输入阴性对照、迟到翻案都依赖这里的 DOM 行为，不要改
+ *   onFocus/onBlur/readValue/clearBox/focusBox 的语义。
+ */
+import { computed, nextTick, ref } from "vue";
+import HotkeyEditorDialog from "../../components/HotkeyEditorDialog.vue";
+import { type KeyCode, type VoiceInputTool } from "../../lib/bridge";
+import {
+  shortcutIdentity,
+  type VoiceShortcutOption,
+} from "../../lib/voice-shortcut-catalog";
 import { t } from "../../lib/i18n";
 import type { VoiceAttemptState } from "../voice-attempt";
 
@@ -12,29 +29,33 @@ const props = defineProps<{
    * 为真时状态行显示等待文案，不显示失败卡。
    */
   waitingDelayedFailure: boolean;
-  focused: boolean;
-  toolLabel: string;
   hotkeyText: string;
   audioText: string;
   /** Typeless：语音键是「按一下开始、再按一下结束」，文案与等待状态随之切换。 */
   tapMode: boolean;
-  /** 其他工具：核对卡追加输入法提示（切换输入法 / 全局快捷键 / 全局唤起语音）。 */
-  inputMethodHint: boolean;
+  /** 当前输入工具（决定 ③ 的快捷键交互与 ④ 的设置清单）。 */
+  tool: VoiceInputTool | null;
+  /** 常用语音快捷键选项（预设 + 已保存/当前自定义，与「语音输入」页同源）。 */
+  shortcutOptions: VoiceShortcutOption[];
+  /** 当前生效快捷键；null 表示未设置/旧版「不按键」。 */
+  currentKeys: KeyCode[] | null;
+  /** 保存快捷键失败等提示（来自页面 toolMessage）。 */
+  toolMessage: string;
+  /** 选择常用快捷键（暂存 + 落盘）；返回 false 时由页面显示错误。 */
+  applyShortcutKeys: (keys: KeyCode[]) => Promise<boolean>;
+  /** 自定义弹窗保存：应用快捷键并记入常用列表；返回 false 时弹窗保持打开。 */
+  saveCustomShortcutKeys: (keys: KeyCode[]) => Promise<boolean>;
+  /** 删除常用区里的自定义快捷键。 */
+  removeCustomShortcut: (id: string) => Promise<void>;
 }>();
 
-const checklist = computed(() => {
-  const items: string[] = [];
-  items.push(
-    t("麦克风选 CABLE Output（在“{tool}”的语音输入设置里）。", { tool: props.toolLabel }),
-  );
-  items.push(t("工具里的语音键和这次设置一致（{hotkey}）。", { hotkey: props.hotkeyText }));
-  if (props.inputMethodHint) {
-    items.push(t("如果工具本身是输入法，需要先切换到它，或打开它的「全局快捷键」或「全局唤起语音」。"));
-  }
-  return items;
-});
-
-const emit = defineEmits<{ input: []; focus: []; blur: []; retry: [] }>();
+const emit = defineEmits<{
+  input: [];
+  focus: [];
+  blur: [];
+  retry: [];
+  shortcutCancelled: [];
+}>();
 
 const box = ref<HTMLInputElement | null>(null);
 
@@ -57,6 +78,132 @@ const statusText = computed(() => {
         : t("等待你按住遥控器语音键。");
   }
 });
+
+const sessionLocked = computed(
+  () =>
+    props.phase === "streaming" ||
+    props.phase === "waiting_end" ||
+    props.phase === "waiting_transcript",
+);
+
+// ---- 步骤 ③：语音快捷键设置 ----
+const customOpen = ref(false);
+const customError = ref("");
+const customNotice = ref("");
+const savingCustom = ref(false);
+const applyingShortcut = ref(false);
+const shortcutBusy = computed(
+  () => sessionLocked.value || applyingShortcut.value || savingCustom.value,
+);
+const activeShortcutId = computed(() =>
+  props.currentKeys?.length ? shortcutIdentity(props.currentKeys) : "",
+);
+
+function shortcutActive(keys: readonly KeyCode[]): boolean {
+  return shortcutIdentity(keys) === activeShortcutId.value;
+}
+
+async function selectShortcut(keys: KeyCode[]): Promise<void> {
+  if (shortcutBusy.value) return;
+  customNotice.value = "";
+  applyingShortcut.value = true;
+  try {
+    await props.applyShortcutKeys([...keys]);
+  } finally {
+    applyingShortcut.value = false;
+  }
+}
+
+async function deleteCustomShortcut(id: string): Promise<void> {
+  if (shortcutBusy.value) return;
+  customNotice.value = "";
+  applyingShortcut.value = true;
+  try {
+    await props.removeCustomShortcut(id);
+  } finally {
+    applyingShortcut.value = false;
+  }
+}
+
+// ---- 自定义组合键弹窗（与「语音输入」设置页共用：按键录入 + 手动选择） ----
+function openCustomEditor(): void {
+  if (shortcutBusy.value) return;
+  customNotice.value = "";
+  customError.value = "";
+  customOpen.value = true;
+}
+
+function closeCustomEditor(): void {
+  if (!customOpen.value) return;
+  customOpen.value = false;
+  customError.value = "";
+  // 点「自定义」按钮时输入框会失焦；取消/关闭弹窗后把焦点还给测试框，
+  // 避免用户按遥控器语音键时落到“输入框没有聚焦”的失败上。
+  if (!sessionLocked.value) {
+    void nextTick(() => focusBox());
+  }
+}
+
+function onCustomCancel(message?: string): void {
+  closeCustomEditor();
+  if (message) customNotice.value = message;
+  emit("shortcutCancelled");
+}
+
+async function saveCustomKeys(keys: KeyCode[]): Promise<void> {
+  if (sessionLocked.value || savingCustom.value) return;
+  savingCustom.value = true;
+  customError.value = "";
+  try {
+    const ok = await props.saveCustomShortcutKeys(keys);
+    await nextTick();
+    if (!ok) {
+      customError.value = props.toolMessage || t("保存语音键失败，请重试。");
+      return;
+    }
+    customNotice.value = "";
+    closeCustomEditor();
+  } finally {
+    savingCustom.value = false;
+  }
+}
+
+// ---- 步骤 ④：语音输入工具设置 ----
+function stepSegments(step: string): Array<{ text: string; bold: boolean }> {
+  return step
+    .split("**")
+    .map((part, index) => ({ text: part, bold: index % 2 === 1 }))
+    .filter((segment) => segment.text !== "");
+}
+
+const oneTimeSteps = computed<string[]>(() => {
+  const tool = props.tool;
+  if (tool === "vokie") {
+    return [
+      t("**快捷键一致**：Vokie 的语音快捷键要与第 3 步一致"),
+      t("**设置麦克风**：在 Vokie 里选 **CABLE Output**"),
+      t("**按住说话**：Vokie 保持按住说话"),
+    ];
+  }
+  if (tool === "typeless") {
+    return [
+      t("**快捷键一致**：将 Typeless 的「语音输入」快捷键改为与第 3 步一致"),
+      t("**设置麦克风**：在 Typeless 里选 **CABLE Output**"),
+      t("**保持运行**：Typeless 运行时才能响应语音键"),
+    ];
+  }
+  return [
+    t("**快捷键一致**：语音工具的快捷键要与第 3 步一致"),
+    t("**设置麦克风**：在语音工具里把麦克风选为 **CABLE Output**"),
+    t("**输入法设置**：在输入法设置里打开「全局快捷键」或「全局唤起语音」"),
+  ];
+});
+
+const everyTimeSteps = computed<string[]>(() => [
+  t("按住语音键"),
+  t("说一句话"),
+  t("说完松开即可"),
+]);
 
 function onFocus(): void {
   emit("focus");
@@ -100,45 +247,149 @@ defineExpose({ focusBox, clearBox, readValue });
     <p class="onboarding-lede">
       {{
         tapMode
-          ? t("点一下下面的输入框，按一下遥控器语音键开始说话，说完再按一下。文字应该会出现在输入框里。")
-          : t("点一下下面的输入框，按住遥控器上的语音键说一句话，然后松开。文字应该会出现在输入框里。")
+          ? t("按下面两步设置好，再点输入框，按一下语音键开始说话，说完再按一下。")
+          : t("按下面两步设置好，再点输入框，按住遥控器语音键说一句话，然后松开。")
       }}
     </p>
 
-    <div class="onboarding-card warn">
-      <h4>
-        {{
-          checklist.length === 3
-            ? t("开始之前，按你选的工具核对三件事")
-            : t("开始之前，按你选的工具核对两件事")
-        }}
-      </h4>
-      <ul class="onboarding-numlist">
-        <li v-for="(item, index) in checklist" :key="item">
-          <span class="onboarding-num">{{ index + 1 }}</span>
-          <span>{{ item }}</span>
-        </li>
-      </ul>
-      <p>{{ t("本次设置快捷键：{hotkey}（“本次设置”）；语音设备：{audio}。", { hotkey: hotkeyText, audio: audioText }) }}</p>
-    </div>
+    <article class="voice-guide-panel onboarding-voice-panel">
+      <section class="setup-step">
+        <div class="step-head">
+          <span class="step-index">3</span>
+          <div class="step-head-copy">
+            <strong>{{ t("语音快捷键设置") }}</strong>
+            <p class="col-subtitle">{{ t("常用或自定义快捷键") }}</p>
+          </div>
+        </div>
+        <div class="step-body">
+          <div v-if="tool" class="voice-shortcut-panel">
+            <strong class="voice-shortcut-panel-title">{{ t("常用语音快捷键") }}</strong>
+            <div class="voice-shortcut-chips onboarding-preset-select">
+              <span
+                v-for="option in shortcutOptions"
+                :key="option.id"
+                class="voice-shortcut-chip"
+                :class="{ selected: shortcutActive(option.keys), custom: option.custom }"
+              >
+                <button
+                  class="voice-shortcut-select"
+                  type="button"
+                  :aria-pressed="shortcutActive(option.keys)"
+                  :disabled="shortcutBusy"
+                  @click="selectShortcut(option.keys)"
+                >
+                  {{ option.label }}
+                </button>
+                <button
+                  v-if="option.custom"
+                  class="voice-shortcut-delete"
+                  type="button"
+                  :aria-label="t('删除 {chord}', { chord: option.label })"
+                  :title="t('删除')"
+                  :disabled="shortcutBusy"
+                  @click="deleteCustomShortcut(option.id)"
+                >
+                  ×
+                </button>
+              </span>
+              <button
+                class="chip voice-shortcut-add"
+                :class="{ selected: customOpen }"
+                type="button"
+                :aria-pressed="customOpen"
+                :disabled="shortcutBusy"
+                @click="openCustomEditor"
+              >
+                {{ t("自定义") }}
+              </button>
+            </div>
+            <p v-if="customNotice" class="tiny muted onboarding-hotkey-notice">
+              {{ customNotice }}
+            </p>
+          </div>
+          <p v-if="toolMessage" class="onboarding-muted onboarding-tool-message">{{ toolMessage }}</p>
+        </div>
+      </section>
 
-    <input
-      ref="box"
-      class="onboarding-voice-input"
-      type="text"
-      :placeholder="t('你说的话会出现在这里')"
-      autocomplete="off"
-      spellcheck="false"
-      @input="$emit('input')"
-      @focus="onFocus"
-      @blur="onBlur"
-    />
+      <section class="setup-step">
+        <div class="step-head">
+          <span class="step-index">4</span>
+          <div class="step-head-copy">
+            <strong>{{ t("语音输入工具设置") }}</strong>
+            <p class="col-subtitle">{{ t("完成语音工具内设置") }}</p>
+          </div>
+        </div>
+        <div class="step-body two-col">
+          <div class="voice-instruction-section">
+            <p class="voice-checklist-title">
+              <span class="dot"></span>{{ t("一次性设置") }}
+            </p>
+            <ol class="voice-numbered-steps">
+              <li v-for="(step, index) in oneTimeSteps" :key="index">
+                <span class="num">{{ index + 1 }}.</span>
+                <span class="voice-step-text">
+                  <template v-for="(segment, si) in stepSegments(step)" :key="si">
+                    <strong v-if="segment.bold">{{ segment.text }}</strong>
+                    <template v-else>{{ segment.text }}</template>
+                  </template>
+                </span>
+              </li>
+            </ol>
+          </div>
+          <div class="voice-instruction-section">
+            <p class="voice-checklist-title">
+              <span class="dot"></span>{{ t("每次使用") }}
+            </p>
+            <ol class="voice-numbered-steps">
+              <li v-for="(step, index) in everyTimeSteps" :key="index">
+                <span class="num">{{ index + 1 }}.</span>
+                <span class="voice-step-text">{{ step }}</span>
+              </li>
+            </ol>
+          </div>
+        </div>
+      </section>
+    </article>
 
-    <p v-if="statusText" class="onboarding-status-line">
+    <section class="voice-test-card onboarding-test-card">
+      <div class="voice-test-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none">
+          <path
+            d="M4 10v4M8 7.5v9M12 4.5v15M16 7.5v9M20 10v4"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+          />
+        </svg>
+      </div>
+      <div class="voice-test-body">
+        <h2>{{ t("测试一下") }}</h2>
+        <div class="voice-test-field">
+          <input
+            ref="box"
+            class="voice-test-input onboarding-voice-input"
+            type="text"
+            :placeholder="t('鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字')"
+            autocomplete="off"
+            spellcheck="false"
+            @input="$emit('input')"
+            @focus="onFocus"
+            @blur="onBlur"
+          />
+        </div>
+        <p class="voice-test-meta">
+          {{
+            t("快捷键：{hotkey}（本次设置） · 语音设备：{audio}", {
+              hotkey: hotkeyText,
+              audio: audioText,
+            })
+          }}
+        </p>
+      </div>
+    </section>
+
+    <p v-if="statusText" class="onboarding-status-line onboarding-test-status">
       <span class="onboarding-wave-mark" aria-hidden="true">▍▍▍</span>{{ statusText }}
-    </p>
-    <p v-if="!focused" class="onboarding-muted">
-      {{ tapMode ? t("先点一下输入框，再按一下遥控器语音键。") : t("先点一下输入框，再按住遥控器语音键。") }}
     </p>
 
     <div v-if="result === 'passed'" class="onboarding-card success">
@@ -155,5 +406,17 @@ defineExpose({ focusBox, clearBox, readValue });
         </button>
       </div>
     </div>
+
+    <HotkeyEditorDialog
+      :open="customOpen"
+      :subtitle="t('设置语音输入工具的快捷键，保存后立即生效。')"
+      :current-keys="currentKeys"
+      :saving="savingCustom"
+      :locked="sessionLocked"
+      :error-message="customError"
+      @save="saveCustomKeys"
+      @cancel="onCustomCancel"
+      @clear-error="customError = ''"
+    />
   </section>
 </template>

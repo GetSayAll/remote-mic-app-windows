@@ -851,6 +851,30 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
+  it("自动切换输入法：配置读取失败时禁用控件且不写回默认值，重新聚焦可重试", async () => {
+    mocks.listVoiceInputMethods.mockRejectedValueOnce(new Error("ipc failed"));
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+
+    const card = wrapper.find(".voice-ime-auto-card");
+    expect(card.find(".error-text").text()).toContain("操作没有完成，请稍后重试。");
+    const toggle = wrapper.find<HTMLInputElement>(".voice-ime-auto-card .toggle-input");
+    expect(toggle.attributes("disabled")).toBeDefined();
+    await toggle.trigger("change");
+    await flushPromises();
+    expect(mocks.setAutoSwitchInputMethod).not.toHaveBeenCalled();
+
+    // 窗口重新获得焦点（或恢复可见）时重试整份读取；成功后恢复控件并显示真实配置。
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+    expect(wrapper.find(".voice-ime-auto-card .error-text").exists()).toBe(false);
+    expect(
+      wrapper.find(".voice-ime-auto-card .toggle-input").attributes("disabled"),
+    ).toBeUndefined();
+    expect(wrapper.find(".voice-ime-current-row").text()).toContain("输入法甲");
+    wrapper.unmount();
+  });
+
   it("自动切换输入法：初始回显已保存配置，缺失目标显示不可用提示", async () => {
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
       enabled: true,
