@@ -7,8 +7,9 @@
 - [x] 采集/中继/管线：collector 通过 Google 键服务 `D343BFC0` 发现识别 Chromecast 连接并只转发其按键通知（不进入 RC003 绑定/D2）；relay 新增 `G`/`N` 记录；管线在型号切到 Chromecast 时释放 RC003 来源并派发 Chromecast 边沿到映射引擎。
 - [x] 按键配置隔离：Chromecast 使用独立 `button-mappings-chromecast.json`（小米仍用原文件），型号切换时自动加载对应配置；新增 YouTube/Netflix/输入源三个按键；按键页 Chromecast 布局（14 键，含遥控器侧面的音量±实体键）。
 - [x] 自动化 `passed`：Rust `sayall-windows` lib 847 passed（含 Chromecast 解码/状态机/ETW 发现/relay 往返/collector 路由）；Tauri Chromecast 配置隔离测试 passed；前端定向 vitest（bridge/ipc/Buttons/Onboarding/Connection/styles/i18n）passed、`vue-tsc --noEmit` 与 `vite build` passed。
-- [x] 真机验证 `passed`（debug 便携版 + 进程内 ETW，隔离配置目录）：自动恢复连接 Chromecast；12 个普通键逐键 `cast_key edge` → `map_fire`（Enter/Tab/方向/Home/M/Y/N/I/P 等）→ `map_inject queued`，松开成对；语音会话 `voice_attempt` → `chord_press ok` → `audio_pump` → `chord_release ok`，无 F5 抑制武装、无 `MIC_OPEN`/`MIC_CLOSE`。
-- [ ] `deferred`：生产采集器/安装包真机复验（需更新 SayAllService 随包采集器与安装包）；音量± 实体键补按；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归。
+- [x] 真机验证 `passed`（debug 便携版 + 进程内 ETW，隔离配置目录）：自动恢复连接 Chromecast；14 个普通键（含侧面音量±）逐键 `cast_key edge` → `map_fire` → `map_inject queued`，松开成对；语音会话 `voice_attempt` → `chord_press ok` → `audio_pump` → `chord_release ok`，无 F5 抑制武装、无 `MIC_OPEN`/`MIC_CLOSE`。
+- [x] 生产采集器/中继路径真机 `passed`（临时替换 service 采集器 + relay.allow 指向隔离 debug 版，测后还原）：`relay_accept ok`、`attached`、`bind source=discovery`，14 键 + 语音（`broker_alt`）全部通过；修复 RC003 attach 看门狗对 Chromecast 误软刷新/重连、ATVV 过滤误杀 Home/Back。
+- [ ] `deferred`：NSIS 安装包构建/安装真机复验；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归。
 
 ## 向导语音两页改版与快捷键对齐（2026-12-24）
 

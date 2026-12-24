@@ -20,7 +20,13 @@ pub enum CastKeyNotification {
 }
 
 /// ATVV 控制/语音特征上的小通知（与按键共用小尺寸通道时需要剔除）。
+///
+/// 注意：8 字节厂商按键通知的 Home/Back 首字节正是 0x0A/0x0B，绝不能按
+/// “首字节 + 长查询”误杀；DECODER_SYNC 固定 7 字节、GET_CAPS_RESP 为 7 或 9 字节。
 pub fn is_atvv_control_payload(payload: &[u8]) -> bool {
+    if payload.len() == 8 {
+        return false;
+    }
     if matches!(payload, [0x08] | [0x00, 0x02]) {
         return true;
     }
@@ -29,7 +35,8 @@ pub fn is_atvv_control_payload(payload: &[u8]) -> bool {
             return true;
         }
     }
-    payload.len() >= 7 && matches!(payload.first(), Some(0x0A | 0x0B))
+    (payload.len() == 7 && payload.first() == Some(&0x0A))
+        || (matches!(payload.len(), 7 | 9) && payload.first() == Some(&0x0B))
 }
 
 /// Legacy report-1 index / vendor notification code → semantic button.
@@ -214,7 +221,9 @@ mod tests {
         assert!(is_atvv_control_payload(&[
             0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xA0, 0x00, 0x00
         ]));
-        // 8 字节按键报告与 4 字节补零按键报告不能被误判成 ATVV 控制帧。
+        // 8 字节按键报告（含 Home 0x0A / Back 0x0B 首字节）不能被误判成 ATVV 控制帧。
+        assert!(!is_atvv_control_payload(&[0x0A, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(!is_atvv_control_payload(&[0x0B, 0, 0, 0, 0, 0, 0, 0]));
         assert!(!is_atvv_control_payload(&[0x04, 0, 0, 0, 0, 0, 0, 0]));
         assert!(!is_atvv_control_payload(&[0x04, 0x00, 0x00, 0x00]));
         assert!(!is_atvv_control_payload(&[0x01, 0x0D, 0x00]));

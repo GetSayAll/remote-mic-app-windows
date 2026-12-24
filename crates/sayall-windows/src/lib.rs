@@ -2106,19 +2106,32 @@ fn etw_rebind_watchdog(
     let mut cooldown_until: Option<Instant> = None;
 
     // 首轮（attach 补偿）：等链路 Ready 最多 20 秒，再走宽限 → 软刷新 → 兜底拆链。
+    // 仅 RC003 需要该补偿：Chromecast/RC001 普通键不依赖这里，跳过首轮避免误
+    // 软刷新/拆链（Chromecast 下曾导致连接刚成立就被 rediscover 断开重连）；
+    // 之后仍进入常驻监视，用户切换到 RC003 时按 eligibility 正常接管。
     let attach = Instant::now();
     let mut ready_seen = None;
+    let mut skip_attach_compensation = false;
     while attach.elapsed() < ETW_ANCHOR_WAIT {
         if bound.load(Ordering::Relaxed) {
             break;
         }
-        if link_reached_ready(lock(state).phase) {
-            ready_seen = Some(Instant::now());
+        let snapshot = lock(state);
+        if link_reached_ready(snapshot.phase) {
+            if matches!(
+                snapshot.remote_model,
+                RemoteModel::Rc001 | RemoteModel::Chromecast
+            ) {
+                skip_attach_compensation = true;
+            } else {
+                ready_seen = Some(Instant::now());
+            }
             break;
         }
+        drop(snapshot);
         std::thread::sleep(ETW_WATCHDOG_TICK);
     }
-    if !bound.load(Ordering::Relaxed) {
+    if !skip_attach_compensation && !bound.load(Ordering::Relaxed) {
         let anchor = etw_rebind_anchor(attach, ready_seen);
         let mut soft_started: Option<Instant> = None;
         loop {
