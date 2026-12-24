@@ -4021,7 +4021,7 @@ describe("Onboarding mobile connect", () => {
       membership: "active",
       ios: {
         state: "waiting_for_approval",
-        expiresAt: 1,
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
         deviceName: null,
         qrCode: "data:image/png;base64,qr",
       },
@@ -4096,7 +4096,7 @@ describe("Onboarding mobile connect", () => {
       membership: "active",
       web: {
         state: "waiting_for_scan",
-        expiresAt: 1,
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
         deviceName: null,
         miniProgramCode: "data:image/png;base64,code",
       },
@@ -4155,7 +4155,7 @@ describe("Onboarding mobile connect", () => {
     const idle = phoneRemoteSnapshot({ membership: "active" });
     const waiting = phoneRemoteSnapshot({
       membership: "active",
-      ios: { state: "waiting", expiresAt: 1, deviceName: null, qrCode: "data:image/png;base64,qr" },
+      ios: { state: "waiting", expiresAt: Math.floor(Date.now() / 1000) + 300, deviceName: null, qrCode: "data:image/png;base64,qr" },
     });
     mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
     mocks.startPhoneRemoteIos.mockResolvedValue(waiting);
@@ -4186,13 +4186,13 @@ describe("Onboarding mobile connect", () => {
     const idle = phoneRemoteSnapshot({ membership: "active" });
     const phoneWaiting = phoneRemoteSnapshot({
       membership: "active",
-      ios: { state: "waiting", expiresAt: 1, deviceName: null, qrCode: "data:image/png;base64,qr" },
+      ios: { state: "waiting", expiresAt: Math.floor(Date.now() / 1000) + 300, deviceName: null, qrCode: "data:image/png;base64,qr" },
     });
     const webWaiting = phoneRemoteSnapshot({
       membership: "active",
       web: {
         state: "waiting_for_scan",
-        expiresAt: 1,
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
         deviceName: null,
         miniProgramCode: "data:image/png;base64,code",
       },
@@ -4308,7 +4308,7 @@ describe("Onboarding mobile connect", () => {
       membership: "active",
       web: {
         state: "waiting_for_scan",
-        expiresAt: 1,
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
         deviceName: null,
         miniProgramCode: "data:image/png;base64,code",
       },
@@ -4346,7 +4346,7 @@ describe("Onboarding mobile connect", () => {
     const activeIdle = phoneRemoteSnapshot({ membership: "active" });
     const waiting = phoneRemoteSnapshot({
       membership: "active",
-      ios: { state: "waiting", expiresAt: 1, deviceName: null, qrCode: "data:image/png;base64,qr" },
+      ios: { state: "waiting", expiresAt: Math.floor(Date.now() / 1000) + 300, deviceName: null, qrCode: "data:image/png;base64,qr" },
     });
     mocks.getPhoneRemoteSnapshot.mockResolvedValue(gated);
     const wrapper = await mountWizard(runtimeWith({ phoneRemote: gated }));
@@ -4392,7 +4392,7 @@ describe("Onboarding mobile connect", () => {
       membership: "active",
       web: {
         state: "waiting_for_scan",
-        expiresAt: 1,
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
         deviceName: null,
         miniProgramCode: "data:image/png;base64,code",
       },
@@ -4435,5 +4435,108 @@ describe("Onboarding mobile connect", () => {
     expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
     expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
     wrapper.unmount();
+  });
+
+  it("微信小程序：二维码到期前自动续期", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    try {
+      mocks.getOnboardingState.mockResolvedValue({
+        ...activeState("remote"),
+        controlSource: "web_remote",
+      });
+      const nowSec = Math.floor(Date.now() / 1000);
+      const idle = phoneRemoteSnapshot({ membership: "active" });
+      const expiring = phoneRemoteSnapshot({
+        membership: "active",
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: nowSec + 10,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,old",
+        },
+      });
+      const renewed = phoneRemoteSnapshot({
+        membership: "active",
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: nowSec + 300,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,new",
+        },
+      });
+      mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
+      mocks.startPhoneRemoteWeb.mockResolvedValue(idle);
+      const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+
+      mocks.getPhoneRemoteSnapshot.mockResolvedValue(expiring);
+      await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: expiring }) });
+      await flushPromises();
+      expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
+        "data:image/png;base64,old",
+      );
+
+      // 250ms 轮询发现剩余 ≤15 秒 → 立即自动续期，重新生成二维码。
+      await vi.advanceTimersByTimeAsync(300);
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
+      await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: renewed }) });
+      await flushPromises();
+      expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
+        "data:image/png;base64,new",
+      );
+      expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("微信小程序：瞬时失败自动重试最多 3 次，耗尽后交回手动重新生成", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    try {
+      mocks.getOnboardingState.mockResolvedValue({
+        ...activeState("remote"),
+        controlSource: "web_remote",
+      });
+      const idle = phoneRemoteSnapshot({ membership: "active" });
+      const failedTransient = () =>
+        phoneRemoteSnapshot({
+          membership: "active",
+          web: {
+            state: "failed",
+            expiresAt: null,
+            deviceName: null,
+            miniProgramCode: null,
+            failureCode: "network_unavailable",
+          },
+        });
+      mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
+      mocks.startPhoneRemoteWeb.mockResolvedValue(idle);
+      const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: failedTransient() }) });
+        await flushPromises();
+        await vi.advanceTimersByTimeAsync(1600);
+        await flushPromises();
+        expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1 + attempt);
+      }
+
+      // 第 4 次失败：不再自动重试，显示失败状态与手动「重新生成二维码」。
+      await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: failedTransient() }) });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(5000);
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(4);
+      expect(wrapper.text()).toContain("小程序暂时不可用");
+      expect(wrapper.find(".onboarding-chip").exists()).toBe(true);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -123,7 +123,7 @@ describe("MobileConnectStep", () => {
     });
     const text = preparing.text();
     expect(text).toContain("正在准备安全连接");
-    expect(text).toContain("下一步生成二维码");
+    expect(text).toContain("二维码是临时的；连接成功前请保持此页面打开");
     expect(text).not.toContain("等待控制按键");
     expect(text).not.toContain("重新生成二维码");
     expect(preparing.find(".onboarding-chip").exists()).toBe(false);

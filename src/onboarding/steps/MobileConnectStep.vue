@@ -60,7 +60,7 @@ const connectionCard = computed<{ tone: Tone; title: string; detail: string }>((
     return {
       tone: "busy",
       title: t("正在准备安全连接"),
-      detail: t("下一步生成二维码"),
+      detail: t("二维码是临时的；连接成功前请保持此页面打开"),
     };
   }
   if (isPhone.value) {

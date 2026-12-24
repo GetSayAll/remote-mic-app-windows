@@ -285,6 +285,18 @@ const startedWebByOnboarding = ref(false);
 const webSessionPreparing = ref(false);
 let webPrepareTimeout: number | undefined;
 const WEB_PREPARE_TIMEOUT_MS = 25_000;
+/** 小程序码自动续期 / 瞬时失败自动重试（对齐连接页同一口径）。 */
+const WEB_AUTO_RETRY_LIMIT = 3;
+const WEB_RENEW_LEAD_SECONDS = 15;
+const WEB_AUTO_RETRY_DELAY_MS = 1_500;
+const TRANSIENT_WEB_FAILURES = new Set([
+  "network_unavailable",
+  "transport_failed",
+  "invalid_response",
+]);
+const webAutoRetries = ref(0);
+const webAutoRecovering = ref(false);
+let webAutoRetryTimer: number | undefined;
 /** 两条移动通道各自的启动/停止操作代次：迟到的旧结果不得覆盖更新状态。 */
 let iosOperationGeneration = 0;
 let webOperationGeneration = 0;
@@ -686,7 +698,7 @@ const blockMessage = computed(() => {
   if (gate.value.code === "audio.install_required" && vbCableServiceInstalled.value) {
     return t("重启一次电脑后再继续。（用开始菜单里的「重启」，不要选「关机」）");
   }
-  if (gate.value.code === "web.not_connected" && webSessionPreparing.value) {
+  if (gate.value.code === "web.not_connected" && webPreparingOrRecovering.value) {
     return t("正在准备安全连接…");
   }
   return gate.value.code ? t(BLOCK_COPY[gate.value.code]) : "";
@@ -971,6 +983,7 @@ onUnmounted(() => {
   stopVoiceToolLaunchPoll("cancelled");
   stopMobilePoll();
   clearWebPrepareTimeout();
+  resetWebAutoRecovery();
   // 安全网：向导卸载（完成/退出）时恢复映射执行；进程退出后内存态自然复位。
   if (mappingSuspended.value) {
     void setMappingSuspension(false);
@@ -1217,6 +1230,11 @@ async function ensurePhoneChannelStarted(force = false): Promise<void> {
   }
 }
 
+/** 小程序会话正在准备或自动续期/重试中：界面统一呈现「正在准备安全连接」。 */
+const webPreparingOrRecovering = computed(
+  () => webSessionPreparing.value || webAutoRecovering.value,
+);
+
 function clearWebPrepareTimeout(): void {
   if (webPrepareTimeout !== undefined) {
     window.clearTimeout(webPrepareTimeout);
@@ -1243,15 +1261,79 @@ function beginWebPreparing(): void {
   }, WEB_PREPARE_TIMEOUT_MS);
 }
 
+function clearWebAutoRetryTimer(): void {
+  if (webAutoRetryTimer !== undefined) {
+    window.clearTimeout(webAutoRetryTimer);
+    webAutoRetryTimer = undefined;
+  }
+}
+
+function resetWebAutoRecovery(): void {
+  clearWebAutoRetryTimer();
+  webAutoRetries.value = 0;
+  webAutoRecovering.value = false;
+}
+
+function webFailureIsTransient(code: string | null | undefined): boolean {
+  return typeof code === "string" && TRANSIENT_WEB_FAILURES.has(code);
+}
+
+/** 与连接页同口径：到期前 15 秒、过期或瞬时失败时自动续期/重试。 */
+function webNeedsAutoRecovery(snapshot: PhoneRemoteSnapshot = phoneSnapshot.value): boolean {
+  if (step.value !== "remote" || controlSource.value !== "web_remote") return false;
+  if (snapshot.availability !== "available" || snapshot.membership !== "active") return false;
+  if (webStartInFlight || webSessionPreparing.value) return false;
+  const web = snapshot.web;
+  if (web.state === "expired") return true;
+  if (web.state === "failed" && webFailureIsTransient(web.failureCode)) return true;
+  if (web.state === "waiting_for_scan" && web.expiresAt !== null) {
+    return web.expiresAt - Math.floor(Date.now() / 1000) <= WEB_RENEW_LEAD_SECONDS;
+  }
+  return false;
+}
+
+function scheduleWebAutoRenew(): void {
+  if (webAutoRetryTimer !== undefined) return;
+  if (webAutoRetries.value >= WEB_AUTO_RETRY_LIMIT) {
+    webAutoRecovering.value = false;
+    return;
+  }
+  const delay =
+    phoneSnapshot.value.web.state === "waiting_for_scan" ? 0 : WEB_AUTO_RETRY_DELAY_MS;
+  webAutoRecovering.value = true;
+  webAutoRetryTimer = window.setTimeout(() => {
+    webAutoRetryTimer = undefined;
+    if (webAutoRetries.value >= WEB_AUTO_RETRY_LIMIT) {
+      webAutoRecovering.value = false;
+      return;
+    }
+    if (!webNeedsAutoRecovery()) {
+      webAutoRecovering.value = false;
+      return;
+    }
+    webAutoRetries.value += 1;
+    void ensureWebChannelStarted(true, true);
+  }, delay);
+}
+
+function checkWebAutoRenew(): void {
+  if (!webNeedsAutoRecovery()) return;
+  scheduleWebAutoRenew();
+}
+
 /** 进入微信连接页（或会员变为有效）时自动创建小程序会话并获取小程序码。 */
-async function ensureWebChannelStarted(force = false): Promise<void> {
+async function ensureWebChannelStarted(force = false, auto = false): Promise<void> {
   if (step.value !== "remote" || controlSource.value !== "web_remote") return;
   const snapshot = phoneSnapshot.value;
   if (!phoneAvailable.value || snapshot.membership !== "active") return;
   const state = snapshot.web.state;
   if (
     !force &&
-    (state === "connected" || state === "waiting_for_scan" || state === "waiting_for_approval")
+    (webSessionPreparing.value ||
+      webAutoRecovering.value ||
+      state === "connected" ||
+      state === "waiting_for_scan" ||
+      state === "waiting_for_approval")
   ) {
     return;
   }
@@ -1293,6 +1375,15 @@ async function ensureWebChannelStarted(force = false): Promise<void> {
     });
     if (step.value !== "remote" || controlSource.value !== "web_remote") return;
     const code = String(error);
+    if (auto) {
+      if (webAutoRetries.value < WEB_AUTO_RETRY_LIMIT) {
+        scheduleWebAutoRenew();
+      } else {
+        webAutoRecovering.value = false;
+        mobileActionError.value = t("操作没有完成，请稍后重试");
+      }
+      return;
+    }
     if (code !== "plus_required" && code !== "sign_in_required") {
       mobileActionError.value = t("操作没有完成，请稍后重试");
     }
@@ -1306,6 +1397,8 @@ function onMobileRetry(): void {
   if (controlSource.value === "phone_app") {
     void ensurePhoneChannelStarted(true);
   } else if (controlSource.value === "web_remote") {
+    resetWebAutoRecovery();
+    mobileActionError.value = "";
     void ensureWebChannelStarted(true);
   }
 }
@@ -1382,6 +1475,7 @@ function resetRemoteObservationForSourceChange(): void {
   observedButtons.value = new Map();
   mobileActionError.value = "";
   endWebPreparing();
+  resetWebAutoRecovery();
 }
 
 async function selectControlSource(source: OnboardingControlSource): Promise<void> {
@@ -1421,12 +1515,11 @@ async function selectControlSource(source: OnboardingControlSource): Promise<voi
  * 不在已进入连接页后改写来源）。
  */
 watch(
-  () =>
-    [
-      step.value,
-      props.runtime?.platform.connection.remoteModel,
-      controlSourceFromPersistedState.value,
-    ] as const,
+  [
+    () => step.value,
+    () => props.runtime?.platform.connection.remoteModel,
+    () => controlSourceFromPersistedState.value,
+  ],
   ([current, remoteModel, persisted]) => {
     if (persisted || current !== "control_source") return;
     if (remoteModel !== "rc001" && remoteModel !== "rc003") return;
@@ -1439,12 +1532,42 @@ watch(
 );
 
 // 移动端连接状态变化（会员生效 / 进入远端步骤）时自动发起连接。
+// 用多个 getter 而不是返回新数组：避免任意快照字段变化都触发重启。
 watch(
-  () => [step.value, controlSource.value, phoneSnapshot.value.membership] as const,
+  [() => step.value, () => controlSource.value, () => phoneSnapshot.value.membership],
   ([current, source, membership]) => {
+    if (source === "web_remote" && (current !== "remote" || membership !== "active")) {
+      resetWebAutoRecovery();
+    }
     if (current !== "remote" || membership !== "active") return;
     if (source === "phone_app") void ensurePhoneChannelStarted();
     else if (source === "web_remote") void ensureWebChannelStarted();
+  },
+  { immediate: true },
+);
+
+// 小程序码过期 / 瞬时失败自动续期重试；进入等待或门禁态时复位计数。
+watch(
+  [
+    () => phoneSnapshot.value.web.state,
+    () => phoneSnapshot.value.web.expiresAt,
+    () => phoneSnapshot.value.web.failureCode,
+  ],
+  ([state, , failureCode]) => {
+    if (step.value !== "remote" || controlSource.value !== "web_remote") return;
+    if (
+      state === "waiting_for_scan" ||
+      state === "waiting_for_approval" ||
+      state === "connected" ||
+      state === "rejected" ||
+      state === "sign_in_required" ||
+      state === "plus_required" ||
+      state === "unavailable"
+    ) {
+      resetWebAutoRecovery();
+    } else if (state === "expired" || (state === "failed" && webFailureIsTransient(failureCode))) {
+      scheduleWebAutoRenew();
+    }
   },
   { immediate: true },
 );
@@ -1469,7 +1592,9 @@ function mobileWaitingForSnapshot(): boolean {
     snapshot.ios.state === "waiting_for_approval" ||
     snapshot.web.state === "waiting_for_scan" ||
     snapshot.web.state === "waiting_for_approval" ||
-    (controlSource.value === "web_remote" && webSessionPreparing.value)
+    (controlSource.value === "web_remote" &&
+      webSessionPreparing.value &&
+      snapshot.web.state === "idle")
   );
 }
 
@@ -1480,6 +1605,7 @@ function syncMobilePoll(): void {
   }
   if (mobilePollTimer !== undefined) return;
   mobilePollTimer = window.setInterval(() => {
+    checkWebAutoRenew();
     if (mobilePollInFlight || mobileBusy.value || mobileStartInFlight.value > 0) return;
     mobilePollInFlight = true;
     const revision = mobileSnapshotRevision;
@@ -1501,15 +1627,14 @@ function syncMobilePoll(): void {
 }
 
 watch(
-  () =>
-    [
-      step.value,
-      controlSource.value,
-      phoneSnapshot.value.membership,
-      phoneSnapshot.value.ios.state,
-      phoneSnapshot.value.web.state,
-      webSessionPreparing.value,
-    ] as const,
+  [
+    () => step.value,
+    () => controlSource.value,
+    () => phoneSnapshot.value.membership,
+    () => phoneSnapshot.value.ios.state,
+    () => phoneSnapshot.value.web.state,
+    () => webSessionPreparing.value,
+  ],
   syncMobilePoll,
   { immediate: true },
 );
@@ -3816,7 +3941,7 @@ async function retryVoiceTest(): Promise<void> {
             :install-confirmed="phoneAppInstalledConfirmed"
             :button-observed="remoteButtonObserved"
             :busy="mobileBusy !== '' || mobileStartInFlight > 0"
-            :web-preparing="webSessionPreparing"
+            :web-preparing="webPreparingOrRecovering"
             :message="mobileActionError"
             @open-membership="openMembershipModal"
             @retry="onMobileRetry"
@@ -3969,7 +4094,7 @@ async function retryVoiceTest(): Promise<void> {
             v-if="step === 'remote' && isMobileSource"
             :source="controlSource"
             :snapshot="phoneSnapshot"
-            :preparing="webSessionPreparing"
+            :preparing="webPreparingOrRecovering"
             @open-download="onOpenMobileDownload"
           />
         </template>
