@@ -24,8 +24,10 @@
 - 真机 `passed`（隔离 identifier 的 debug 便携版，`SAYALL_RC003_ETW=1` 进程内 ETW，服务暂停）：预置选中 Chromecast 后自动恢复连接（`cast_keys action=activate`、`bind conn=513`）；12 个普通键逐键 `cast_key edge` → `map_edges` → `map_fire`（Enter/Tab/Up/Down/Left/Right/Home/M/Y/N/I/P）→ `map_inject result=queued`，松开成对；语音 `voice_attempt session=9` → `chord_press result=ok` → `audio_pump` → `chord_release result=ok`，无 `suppressor_stats`、无 `0C`/`0D` GATT 写入；`0E 09`（MIC_EXTEND）正常。
 - 真机验证（隔离 debug 便携版，进程内 ETW）：14 个普通键全部逐键 `cast_key edge` → `map_fire`（含音量±）+ 语音会话通过。
 - 生产采集器/中继路径真机验证 `passed`：临时替换 SayAllService 目录的 `sayall-bth-etw-collector.exe` 为本次构建并把 `relay.allow` 指向隔离 debug 版（测后完整还原），同一 debug 版以普通权限运行，日志确认 `relay_accept ok`、`bthport_etw_relay result=attached`、`cast_keys notice=discovery` + `bind source=discovery`；14 个普通键（含音量±）与语音（broker_alt）全部通过。期间修复两处问题：RC003 attach 看门狗对 Chromecast 误触发软刷新/重连（现跳过非 RC003 型号）；ATVV 小通知过滤误杀 8 字节 Home/Back（0x0A/0x0B）厂商通知（已按长度区分并补测试）。
-- **待验证测试点（Chromecast 点按）**：
-  - 点按第一次：松开后 `AUDIO_STOP 0x00` 不得结束会话，日志应出现 `cast_voice ... latch phase=pending` → `cast_voice action=mic_open result=passed` → `cast_voice action=latch phase=granted stream=…`，随后音频持续进入 `audio_pump`。
-  - 点按第二次：日志 `cast_voice action=second_tap phase=sustain` → `cast_voice action=stop reason=toggle_second_tap`，并成对 `MIC_CLOSE` 物理流与宿主流精确 id，`chord_release` 成对。
-  - **语音时长上限**：点按锁存后分别保持 **15 秒、60 秒**再第二次点按结束；确认持续流不提前中断（`MIC_EXTEND` 每 2.5s 续期）、采样连续、`voice_level` 的时长/样本与按键时长一致；记录第三方工具或远端是否存在更短上限。
-- **NSIS 安装包/正式安装流程未构建安装，端到端复验 `deferred`**；HID 流主机上的 D2 抑制/原生回注、RC001/RC003 真机回归仍 `deferred`。
+- **点按开关与语音时长真机验证 `passed`（2026-12-24，隔离 debug 版构建 `be0bfd68` + 服务虚拟 HID 中继 `broker_alt`，用户确认语音条出现并输入成功）**：
+  - 根因修复：① 旧实现没有点按锁存（松键即结束），新增 `chromecast_voice.rs` 实现第一次点按锁存持续流、第二次点按结束；② `MIC_CLOSE` 后遥控器的 `AUDIO_STOP reason=0x00` 关闭确认曾被误判为异常停流（30ms 收尾），现仅物理松键 `reason=0x02` 改变点按状态，`0x00/0x04/0x08` 等非物理停流一律忽略。
+  - 第一次点按：`cast_voice action=latch phase=pending` → `mic_open result=passed`（`0C 01`）→ `latch phase=granted stream=0`，随后 `audio_pump` 持续；第二次点按：`second_tap phase=sustain` → `stop reason=toggle_second_tap`，物理流与宿主流按精确 id 成对 `MIC_CLOSE`，`chord_press/chord_release` 走 `broker_alt` 成对。
+  - **快速会话**：`11:10:06.3 → 11:10:17.2`，`voice_level samples=166720`（约 10.4s），正常收尾。
+  - **长时会话（覆盖 15s / 60s 上限）**：`11:10:22.334 → 11:12:11.132`，`voice_level samples=1,738,560`（约 **108.66s@16k**，从首次点按到第二次点按约 110s）；期间 `MIC_EXTEND 0E 00` 每 2.5s 成功续期共 **43 次**，音频连续、无中途断开、无 15s/60s 截断；结束关流与快捷键释放成对。
+  - 结论：应用侧无 15s/60s 语音时长上限；唯一自动收尾为 8s 无音频帧静默看门狗，实测长时间持续推帧不触发。
+- **NSIS 安装包/正式安装流程**：修复前 2.0.10 包已安装并验证 14 键与基础连接；含点按修复的 2.0.10 本地包已构建（SHA-256 `02f5d6c2…`），本机因并行会话安装 2.0.11 触发降级守卫未覆盖安装，修复后在安装版上的端到端复验 `deferred`；HID 流主机上的 D2 抑制/原生回注、RC001/RC003 真机回归仍 `deferred`。
