@@ -564,14 +564,10 @@ export default {
   "没有找到已配对的小米蓝牙遥控器 2 Pro；请确认型号，或返回上一步切换控制设备。":
     "No paired Xiaomi Bluetooth Voice Remote 2 Pro was found. Confirm the model or go back to change the control device.",
   "按住语音键，试一句话": "Hold the voice button and try a sentence",
-  "点一下下面的输入框，按一下语音键开始说话，说完再按一下。文字应该会出现在输入框里。":
-    "Click the input box below, tap the voice button to start speaking, then tap again when done. The text should appear in the input box.",
-  "点一下下面的输入框，按住语音键说一句话，然后松开。文字应该会出现在输入框里。":
-    "Click the input box below, hold the voice button and say a sentence, then release. The text should appear in the input box.",
+  "按下面两步设置好，再点输入框，按住语音键说一句话，然后松开。":
+    "Finish the two steps below, then select the field, press and hold the voice button, say a few words, and release.",
   "等待你按一下语音键。": "Waiting for you to tap the voice button.",
   "等待你按住语音键。": "Waiting for you to hold the voice button.",
-  "先点一下输入框，再按一下语音键。": "Click the input box first, then tap the voice button.",
-  "先点一下输入框，再按住语音键。": "Click the input box first, then hold the voice button.",
   "按 3 个不同的普通按键": "Press 3 different regular buttons",
   "请按 3 个不同的普通按键（比如方向、确定、返回或音量）。这一步只看按键能不能用，不会执行你以前配置的动作。":
     "Press 3 different regular buttons (for example a direction, OK, Back, or volume). This step only checks whether buttons work; your existing actions will not run.",
@@ -579,4 +575,25 @@ export default {
     "No button received yet. Press any regular button to begin.",
   "当前版本不支持此控制方式": "This control method is not supported in this version",
   "请返回上一步选择实体遥控器": "Go back and choose a physical remote",
+  // ---- 2026-12-24 语音两页改版（对齐「语音输入」设置页 + Mac 文案） ----
+  "你准备在哪个工具里说话？": "Which app do you use for voice typing?",
+  "选择常用工具，无线麦 SayAll 会适配语音键；之后仍可在设置中修改。":
+    "Choose the app you normally use for voice typing. You can change it later in Settings.",
+  "如需使用其他语音输入工具，请选择「语音输入工具」。":
+    "To use another voice input tool, choose “Voice Input Tool”.",
+  "实时显示并整理文字": "Shows text live and tidies it up",
+  "装好后打开 Vokie": "Open Vokie once it is installed",
+  "装好后打开 Typeless": "Open Typeless once it is installed",
+  "装好后切换输入法": "Switch to it once it is installed",
+  "常用或自定义快捷键": "Common or custom shortcut",
+  "快捷键：{hotkey}（本次设置） · 语音设备：{audio}":
+    "Shortcut: {hotkey} (this setup) · Audio device: {audio}",
+  "按下面两步设置好，再点输入框，按住遥控器语音键说一句话，然后松开。":
+    "Finish the two steps below, then select the field, press and hold the remote's voice button, say a few words, and release.",
+  "按下面两步设置好，再点输入框，按一下语音键开始说话，说完再按一下。":
+    "Finish the two steps below, then select the field, tap the voice button to start speaking, and tap it again when you finish.",
+  "选择目标输入法，再继续。": "Choose a target input method to continue.",
+  "已选择目标输入法": "Target input method selected",
+  "设置语音输入工具的快捷键，保存后立即生效。":
+    "Set the shortcut for Voice Input Tool. It takes effect as soon as you save.",
 } as Record<string, string>;

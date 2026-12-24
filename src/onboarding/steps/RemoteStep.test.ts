@@ -283,18 +283,48 @@ describe("RemoteStep 重置遥控器指引（2026-11-21）", () => {
 
   // 2026-12-21：未重启时 D2 不再改绑（保持原生键盘 + Raw Input），按键步骤不再被
   // 重启卡阻断；只有真的看不到按键通道时才给重新配对的修复卡。
-  it("按键通道缺席时给重新配对的修复卡，不再提示必须重启", () => {
+  it("Raw Input awaiting 时先提示按普通按键，20 秒仍无按键才显示重置引导", async () => {
+    vi.useFakeTimers();
     const wrapper = mount(RemoteStep, {
       props: {
         ...baseProps,
         runtime: runtime("ready", 0, "awaiting"),
-        gateCode: "remote.hid_interface_missing",
+        gateCode: "remote.button_not_ready",
       },
     });
-    expect(wrapper.text()).toContain("没有识别到遥控器的按键通道");
-    expect(wrapper.text()).toContain("重新配对");
+
+    expect(wrapper.text()).not.toContain("没有识别到遥控器的按键通道");
+    expect(wrapper.text()).not.toContain("遥控器已连接，但没有收到按键");
+    expect(wrapper.text()).not.toContain("按下面的步骤重新配对");
+    expect(wrapper.text()).toContain(
+      "按一下遥控器上的普通按键（比如主页键），不要按语音键。",
+    );
     expect(wrapper.text()).not.toContain("按键要等重启");
     expect(wrapper.text()).not.toContain("打开 VB-CABLE 下载页");
+
+    vi.advanceTimersByTime(20_000);
+    await nextTick();
+    expect(wrapper.text()).toContain("遥控器已连接，但没有收到按键");
+    expect(wrapper.text()).toContain("同时长按「主页」+「菜单」");
+    expect(wrapper.text()).toContain("在 Windows 蓝牙设置里删除这支遥控器。");
+    wrapper.unmount();
+  });
+
+  it("Raw Input awaiting 时收到按键（ETW 路径）不显示重置引导", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(RemoteStep, {
+      props: {
+        ...baseProps,
+        runtime: runtime("ready", 0, "awaiting"),
+        buttonObserved: true,
+        gateCode: "remote.button_not_ready",
+      },
+    });
+
+    vi.advanceTimersByTime(20_000);
+    await nextTick();
+    expect(wrapper.text()).not.toContain("遥控器已连接，但没有收到按键");
+    expect(wrapper.text()).not.toContain("没有识别到遥控器的按键通道");
     wrapper.unmount();
   });
 });
