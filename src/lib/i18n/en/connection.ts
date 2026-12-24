@@ -513,6 +513,8 @@ export default {
   "**输入法设置**：在输入法设置里打开「全局快捷键」或「全局唤起语音」":
     "**IME settings**: enable “Global hotkey” or “Global voice activation” in the input method settings",
   "睡眠后自动重连": "Reconnects automatically after sleep",
+  "正在寻找遥控器": "Looking for the remote",
+  "已连接 · 语音已就绪": "Connected · Voice ready",
   "已连接 {count} 台": "{count} connected",
   "当前": "Current",
   "按哪支遥控器（按键或语音），哪支就会成为「当前」设备；「断开」只断这一支，其他遥控器继续工作。":

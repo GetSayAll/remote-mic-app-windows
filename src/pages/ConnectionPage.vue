@@ -385,18 +385,16 @@ function deviceCardStatus(device: RemoteDeviceSnapshot): string {
   const phase = snapshot.phase;
   if (phase === "reconnecting") {
     return snapshot.remoteAbsent
-      ? t("没找到遥控器，按一下遥控器任意键唤醒。")
+      ? t("正在寻找遥控器")
       : t("正在连接遥控器…");
   }
   if (["connecting", "discovering", "awaiting_capabilities"].includes(phase)) {
     return t("正在连接遥控器…");
   }
   if (phase === "suspended") return t("睡眠后自动重连");
-  if (snapshot.capabilities) {
-    return voiceInputTool.value === "typeless"
-      ? t("语音功能已就绪，按一下遥控器语音键就能说话")
-      : t("语音功能已就绪，按住遥控器语音键就能说话");
-  }
+  if (phase === "failed") return connectionPhaseLabel(phase);
+  if (snapshot.capabilities) return t("已连接 · 语音已就绪");
+  if (["ready", "streaming", "draining"].includes(phase)) return t("已连接");
   return connectionPhaseLabel(phase);
 }
 
@@ -735,7 +733,7 @@ onUnmounted(() => {
                     <span v-if="device.active" class="current-tag">{{ t("当前") }}</span>
                   </div>
                   <div class="remote-device-meta">
-                    <span class="device-status"><span class="status-dot" :class="deviceCardTone(device)"></span>{{ deviceCardStatus(device) }}</span>
+                    <span class="device-status"><span class="status-dot" :class="deviceCardTone(device)"></span><span class="device-status-text">{{ deviceCardStatus(device) }}</span></span>
                     <BatteryIndicator v-if="device.connection.batteryLevel !== null" :connection="device.connection" />
                   </div>
                 </div>
