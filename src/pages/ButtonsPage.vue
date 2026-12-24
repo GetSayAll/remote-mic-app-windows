@@ -387,10 +387,9 @@ const CANVAS_MIN_WIDTH = 800;
 const CANVAS_BASE_HEIGHT = 570;
 const CARD_GAP_EXTRA = 2;
 const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
-/** Chromecast 画布加高：左列 7 卡、右列 7 卡 + 语音卡，80px 卡片不重叠。 */
-const CHROMECAST_CANVAS_HEIGHT = 684;
-/** Chromecast 卡片与遥控器之间的固定水平间距。 */
-const CHROMECAST_CARD_GAP = 40;
+/** Chromecast 画布与小米一致（582px）：14 个普通键分两列各 7 张，语音卡移到顶部中央，
+ * 整页一屏可见，卡片尺寸与小米布局保持一致。 */
+const CHROMECAST_CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
 // 遥控器实物图尺寸（2026-10-07 放大到可见约 115×480）：PNG 为 404×820，含透明边
 // ——可见遥控器只占图内 187×768（46.3%×93.7%），所以容器比可见尺寸大：
 // 250×508 ⇒ 可见 ≈ 115.9×475.8（缩放约 1.24×，图与容器同比例，object-fit: cover
@@ -414,8 +413,8 @@ const RC003_VISUAL: RemoteVisual = {
   alt: "小米蓝牙语音遥控器 2 Pro 示意图",
 };
 const CHROMECAST_VISUAL: RemoteVisual = {
-  width: 300,
-  height: 300,
+  width: 450,
+  height: 450,
   image: "/chromecast-remote-photo@2x.png",
   alt: "Chromecast 语音遥控器示意图",
 };
@@ -438,17 +437,23 @@ const remoteTop = computed(() => (canvasHeight.value - remoteHeight.value) / 2);
 const canvasEl = ref<HTMLElement | null>(null);
 const canvasWidth = ref(CANVAS_MIN_WIDTH);
 const remoteLeft = computed(() => (canvasWidth.value - remoteWidth.value) / 2);
-const cardWidth = computed(() => {
-  const fluid = Math.min(300, Math.max(270, (canvasWidth.value - 260) / 2));
-  if (!isChromecast.value) return fluid;
-  // Chromecast：卡片固定在遥控器两侧，窄窗口收缩卡宽保证不重叠。
-  const fit = (canvasWidth.value - remoteWidth.value - 2 * CHROMECAST_CARD_GAP) / 2;
-  return Math.max(180, Math.min(fluid, fit));
+const cardWidth = computed(() =>
+  Math.min(300, Math.max(270, (canvasWidth.value - 260) / 2)),
+);
+/** Chromecast 顶部中央语音卡夹在左右两列之间，宽度自适应中央空隙（左右各留 12px）。 */
+const voiceCardWidth = computed(() => {
+  if (!isChromecast.value) return cardWidth.value;
+  const fit = canvasWidth.value - 2 * cardWidth.value - 24;
+  return Math.max(180, Math.min(cardWidth.value, fit));
 });
+
+function placementCardWidth(placement: Placement): number {
+  return placement.side === "center" ? voiceCardWidth.value : cardWidth.value;
+}
 
 interface Placement {
   button: RemoteButton;
-  side: "left" | "right";
+  side: "left" | "right" | "center";
   anchor: [number, number];
   targetY: number;
   /** 所在列的卡片序号（0 起）；相邻卡片额外增加 CARD_GAP_EXTRA 的纵向间距。 */
@@ -483,28 +488,31 @@ const VOICE_PLACEMENT: Placement = {
  * 返回与语音键（Google Assistant）同行，Home/静音、YouTube/Netflix、
  * 电源/输入源依次向下；右侧边缘有音量±实体键（正面产品照看不到，锚点取机身
  * 右边缘 y≈0.29/0.35）。该遥控器没有 TV/菜单键。
+ *
+ * 一屏布局对齐小米：左右两列各 7 张卡（与小米同为 80px 卡高 + 582px 画布），
+ * 第 15 张语音卡放在顶部中央（遥控器图上方），避免右列 8 张卡把画布拉高。
  */
 const CHROMECAST_PLACEMENTS: Placement[] = [
-  { button: "up", side: "left", anchor: [0.509, 0.125], targetY: 0.06 },
-  { button: "left", side: "left", anchor: [0.423, 0.211], targetY: 0.206 },
-  { button: "ok", side: "left", anchor: [0.509, 0.211], targetY: 0.352 },
-  { button: "back", side: "left", anchor: [0.44, 0.378], targetY: 0.498 },
-  { button: "home", side: "left", anchor: [0.44, 0.516], targetY: 0.644 },
-  { button: "youtube", side: "left", anchor: [0.44, 0.629], targetY: 0.79 },
-  { button: "power", side: "left", anchor: [0.435, 0.716], targetY: 0.94 },
-  { button: "right", side: "right", anchor: [0.595, 0.211], targetY: 0.1857 },
-  { button: "down", side: "right", anchor: [0.509, 0.297], targetY: 0.3114 },
-  { button: "volume_up", side: "right", anchor: [0.649, 0.29], targetY: 0.4371 },
-  { button: "volume_down", side: "right", anchor: [0.649, 0.35], targetY: 0.5629 },
-  { button: "volume_mute", side: "right", anchor: [0.578, 0.516], targetY: 0.6886 },
-  { button: "netflix", side: "right", anchor: [0.578, 0.629], targetY: 0.8143 },
-  { button: "input", side: "right", anchor: [0.565, 0.716], targetY: 0.94 },
+  { button: "up", side: "left", anchor: [0.509, 0.125], targetY: 0.07 },
+  { button: "left", side: "left", anchor: [0.423, 0.211], targetY: 0.2133 },
+  { button: "ok", side: "left", anchor: [0.509, 0.211], targetY: 0.3567 },
+  { button: "back", side: "left", anchor: [0.44, 0.378], targetY: 0.5 },
+  { button: "home", side: "left", anchor: [0.44, 0.516], targetY: 0.6433 },
+  { button: "youtube", side: "left", anchor: [0.44, 0.629], targetY: 0.7867 },
+  { button: "power", side: "left", anchor: [0.435, 0.716], targetY: 0.93 },
+  { button: "right", side: "right", anchor: [0.595, 0.211], targetY: 0.07 },
+  { button: "down", side: "right", anchor: [0.509, 0.297], targetY: 0.2133 },
+  { button: "volume_up", side: "right", anchor: [0.649, 0.29], targetY: 0.3567 },
+  { button: "volume_down", side: "right", anchor: [0.649, 0.35], targetY: 0.5 },
+  { button: "volume_mute", side: "right", anchor: [0.578, 0.516], targetY: 0.6433 },
+  { button: "netflix", side: "right", anchor: [0.578, 0.629], targetY: 0.7867 },
+  { button: "input", side: "right", anchor: [0.565, 0.716], targetY: 0.93 },
 ];
 const CHROMECAST_VOICE_PLACEMENT: Placement = {
   button: "ok",
-  side: "right",
+  side: "center",
   anchor: [0.578, 0.378],
-  targetY: 0.06,
+  targetY: 0.07,
 };
 const placements = computed<Placement[]>(() =>
   isChromecast.value ? CHROMECAST_PLACEMENTS : PLACEMENTS,
@@ -577,21 +585,23 @@ function cardTop(placement: Placement): number {
 }
 
 function cardLeft(placement: Placement): number {
-  if (isChromecast.value) {
-    const edge =
-      placement.side === "left"
-        ? remoteLeft.value - CHROMECAST_CARD_GAP
-        : remoteLeft.value + remoteWidth.value + CHROMECAST_CARD_GAP;
-    return placement.side === "left" ? edge - cardWidth.value : edge;
+  if (placement.side === "center") {
+    return (canvasWidth.value - placementCardWidth(placement)) / 2;
   }
-  return placement.side === "left" ? 0 : canvasWidth.value - cardWidth.value;
+  return placement.side === "left" ? 0 : canvasWidth.value - placementCardWidth(placement);
 }
 
 /** 卡片朝向遥控器一侧的边缘中点（箭头/连线的落点基准）。 */
 function cardEdgePoint(placement: Placement): { x: number; y: number } {
+  if (placement.side === "center") {
+    return {
+      x: cardLeft(placement) + placementCardWidth(placement) / 2,
+      y: cardTop(placement) + CARD_HEIGHT,
+    };
+  }
   const left = cardLeft(placement);
   return {
-    x: placement.side === "left" ? left + cardWidth.value : left,
+    x: placement.side === "left" ? left + placementCardWidth(placement) : left,
     y: placementCenterY(placement),
   };
 }
@@ -600,6 +610,9 @@ function cardEdgePoint(placement: Placement): { x: number; y: number } {
  * 整体读作一条带箭头的连线（线不再穿过箭头延伸到卡片边缘）。 */
 function lineEndPoint(placement: Placement): { x: number; y: number } {
   const edge = cardEdgePoint(placement);
+  if (placement.side === "center") {
+    return { x: edge.x, y: edge.y + 13 };
+  }
   const direction = placement.side === "left" ? -1 : 1;
   return { x: edge.x - direction * 13, y: edge.y };
 }
@@ -607,6 +620,12 @@ function lineEndPoint(placement: Placement): { x: number; y: number } {
 function connectionPath(placement: Placement): string {
   const start = anchorPoint(placement);
   const end = lineEndPoint(placement);
+  if (placement.side === "center") {
+    const deltaY = end.y - start.y;
+    const control1 = { x: start.x, y: start.y + deltaY * 0.45 };
+    const control2 = { x: end.x, y: end.y - deltaY * 0.35 };
+    return `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} C ${control1.x.toFixed(1)} ${control1.y.toFixed(1)}, ${control2.x.toFixed(1)} ${control2.y.toFixed(1)}, ${end.x.toFixed(1)} ${end.y.toFixed(1)}`;
+  }
   const direction = placement.side === "left" ? -1 : 1;
   const distance = Math.min(70, Math.max(34, Math.abs(end.x - start.x) * 0.58));
   const endpointDistance = Math.min(42, Math.max(24, distance * 0.6));
@@ -619,6 +638,11 @@ function connectionPath(placement: Placement): string {
  * 底部与连线终点重合（整体一条连线）。 */
 function arrowPolygon(placement: Placement): string {
   const edge = cardEdgePoint(placement);
+  if (placement.side === "center") {
+    const tipY = edge.y + 7;
+    const baseY = edge.y + 13;
+    return `${edge.x.toFixed(1)},${tipY.toFixed(1)} ${(edge.x - 4).toFixed(1)},${baseY.toFixed(1)} ${(edge.x + 4).toFixed(1)},${baseY.toFixed(1)}`;
+  }
   const direction = placement.side === "left" ? -1 : 1;
   const tip = { x: edge.x - direction * 7, y: edge.y };
   const baseX = tip.x - direction * 6;
@@ -3198,12 +3222,17 @@ onUnmounted(() => {
       </article>
 
       <article
-        class="mapping-card voice-card right"
-        :class="{ active: voiceActive }"
+        class="mapping-card voice-card"
+        :class="{
+          left: voicePlacement.side === 'left',
+          right: voicePlacement.side === 'right',
+          center: voicePlacement.side === 'center',
+          active: voiceActive,
+        }"
         :style="{
           top: `${cardTop(voicePlacement)}px`,
           left: `${cardLeft(voicePlacement)}px`,
-          width: `${cardWidth}px`,
+          width: `${voiceCardWidth}px`,
         }"
         role="button"
         tabindex="0"
@@ -3228,7 +3257,15 @@ onUnmounted(() => {
           <strong>{{ t("语音键") }}</strong>
           <span class="badge pending voice-badge" :class="{ active: voiceActive }">{{ t("语音触发键") }}</span>
         </div>
-        <p class="voice-note">{{ t("按下开始、松开结束；不参与自定义映射，不加双击或长按延迟。") }}</p>
+        <p class="voice-note">
+          {{
+            t(
+              isChromecast
+                ? "按一下开始、再按一下结束；不参与自定义映射，不加双击或长按延迟。"
+                : "按下开始、松开结束；不参与自定义映射，不加双击或长按延迟。",
+            )
+          }}
+        </p>
       </article>
     </div>
 

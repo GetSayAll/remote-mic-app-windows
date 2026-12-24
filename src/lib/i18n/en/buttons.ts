@@ -141,6 +141,7 @@ export default {
   "语音触发键": "Voice trigger",
   "按住说话": "Hold to Talk",
   "按下开始、松开结束；不参与自定义映射，不加双击或长按延迟。": "Press to start, release to stop. Not part of custom mappings and no double-click or long-press delay.",
+  "按一下开始、再按一下结束；不参与自定义映射，不加双击或长按延迟。": "Tap once to start, tap again to stop. Not part of custom mappings and no double-click or long-press delay.",
   "当前：{summary}": "Current: {summary}",
   "停用此动作": "Disable This Action",
   "全部": "All",

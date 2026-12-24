@@ -855,7 +855,14 @@ describe("buttons mapping page", () => {
     }
     expect(labels).not.toContain("TV 键");
     expect(labels).not.toContain("菜单键");
-    expect(wrapper.find(".voice-card").text()).toContain("语音键");
+    const voiceCard = wrapper.find(".voice-card");
+    expect(voiceCard.text()).toContain("语音键");
+    expect(voiceCard.classes()).toContain("center");
+    expect(voiceCard.text()).toContain("按一下开始、再按一下结束");
+    // 一屏布局对齐小米：582px 画布、左右各 7 卡、语音卡在顶部中央。
+    expect(wrapper.find(".mapping-canvas").attributes("style")).toContain("height: 582px");
+    expect(cards.filter((card) => card.classes().includes("left"))).toHaveLength(7);
+    expect(cards.filter((card) => card.classes().includes("right"))).toHaveLength(7);
   });
 
   it("clicking the voice card opens the voice input page", async () => {
