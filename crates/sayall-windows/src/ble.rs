@@ -4138,15 +4138,6 @@ fn handle_control(
                         stream_id_token(close_host)
                     ));
                 }
-                ChromecastStopOutcome::Unexpected {
-                    close_streams,
-                    reason,
-                } => {
-                    close_chromecast_streams(session, pipeline, close_streams);
-                    gatt_note(format!(
-                        "cast_voice action=stop reason=unexpected_stream_stop stop_reason=0x{reason:02X} duration_ms={duration_ms}"
-                    ));
-                }
             }
         } else if bytes.first() == Some(&0x0C) {
             let close_streams = session

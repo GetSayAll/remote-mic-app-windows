@@ -4,8 +4,6 @@ use std::time::{Duration, Instant};
 pub const CHROMECAST_HTT_INTERACTION: u8 = 0x03;
 pub const CHROMECAST_PHYSICAL_PRESSED_REASON: u8 = 0x03;
 pub const CHROMECAST_PHYSICAL_RELEASED_REASON: u8 = 0x02;
-/// `AUDIO_STOP reason=0x04`：紧接着有新流到来，不是手势结束。
-pub const CHROMECAST_SUPERSEDED_REASON: u8 = 0x04;
 
 /// 与 macOS `ChromecastAudioClient` 对齐的点按锁存参数（均由真机验证得出）。
 const LATCH_SETTLE_DELAY: Duration = Duration::from_millis(250);
@@ -60,8 +58,6 @@ pub enum ChromecastStopOutcome {
     },
     /// 刚开启持续流后的连按防抖：保持识别，仅关闭这次物理流。
     Debounced { close_physical: Option<u8> },
-    /// 非松键原因导致流结束：关闭残留流并走正常收尾。
-    Unexpected { close_streams: Vec<u8>, reason: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,19 +366,11 @@ impl ChromecastVoiceRuntime {
         if !self.is_toggle_interaction() {
             return ChromecastStopOutcome::Ignore;
         }
-        if reason == CHROMECAST_SUPERSEDED_REASON {
-            return ChromecastStopOutcome::Ignore;
-        }
+        // 只有物理松键（0x02）改变点按状态。其余停流通知——包括宿主 MIC_CLOSE
+        // 后的关闭确认 reason=0x00、换流 reason=0x04、超时 reason=0x08——都必须忽略：
+        // 关闭确认若被当成异常结束，会让点按刚开始就被收尾（真机 2026-12-24）。
         if reason != CHROMECAST_PHYSICAL_RELEASED_REASON {
-            if !self.arbiter.recognition_open() && self.pending_latch.is_none() {
-                return ChromecastStopOutcome::Ignore;
-            }
-            let close_streams = self.take_streams_for_close();
-            self.reset_stream_state();
-            return ChromecastStopOutcome::Unexpected {
-                close_streams,
-                reason,
-            };
+            return ChromecastStopOutcome::Ignore;
         }
         if !self.arbiter.recognition_open() {
             return ChromecastStopOutcome::Ignore;
@@ -737,24 +725,38 @@ mod tests {
     }
 
     #[test]
-    fn unexpected_stream_stop_closes_both_streams_and_resets() {
+    fn nonphysical_stream_stop_is_ignored_while_latching() {
         let (mut runtime, now) = ready_runtime();
         runtime.on_stream_start(now, 0x03, 0x0C);
-        let _ = runtime.on_stream_stopped(now + Duration::from_millis(80), 0x02);
-        let due = runtime.next_deadline().unwrap();
-        let _ = runtime.poll_due(due);
-        let _ = runtime.on_open_write_result(due, true);
-        assert!(runtime.try_consume_host_stream_grant(due + Duration::from_millis(20), 0x0D));
-        runtime.on_stream_start(due + Duration::from_secs(2), 0x03, 0x0E);
+        let release = now + Duration::from_millis(150);
+        assert!(matches!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Latch { .. }
+        ));
+        // 宿主 MIC_CLOSE 后远端回 AUDIO_STOP reason=0x00：必须忽略并继续等待 MIC_OPEN。
         assert_eq!(
-            runtime.on_stream_stopped(due + Duration::from_millis(2200), 0x08),
-            ChromecastStopOutcome::Unexpected {
-                close_streams: vec![0x0E, 0x0D],
-                reason: 0x08,
-            }
+            runtime.on_stream_stopped(release + Duration::from_millis(30), 0x00),
+            ChromecastStopOutcome::Ignore
         );
-        assert!(!runtime.recognition_open());
-        assert!(!runtime.host_stream_is_open());
+        assert!(runtime.recognition_open());
+        assert!(runtime.has_pending_latch());
+        assert_eq!(
+            runtime.on_stream_stopped(release + Duration::from_millis(40), 0x08),
+            ChromecastStopOutcome::Ignore
+        );
+        // 忽略后仍可按原时点发出 MIC_OPEN 并拿到宿主持续流。
+        let due = runtime.next_deadline().unwrap();
+        assert_eq!(
+            runtime.poll_due(due),
+            Some(ChromecastTimerAction::WriteMicrophoneOpen)
+        );
+        assert_eq!(
+            runtime.on_open_write_result(due, true),
+            ChromecastOpenWriteOutcome::WaitingResponse
+        );
+        assert!(runtime.try_consume_host_stream_grant(due + Duration::from_millis(20), 0x0D));
+        assert!(runtime.recognition_open());
+        assert!(runtime.host_stream_is_open());
     }
 
     #[test]
