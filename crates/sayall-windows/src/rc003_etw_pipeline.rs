@@ -972,6 +972,13 @@ fn send_edges(
                 }
             }
         }
+        // 多遥控器（2026-12-24，对齐 Mac「操作实体遥控器时页面自动切到对应设备」）：
+        // ETW 派发的按下沿也算操作——切换当前活动设备（hub 活动同步跟随）。
+        if edge.down {
+            if let Some(device) = device {
+                crate::remote_target::activate_matching(device);
+            }
+        }
         let edge = crate::raw_input::ButtonEdge {
             button,
             is_pressed: edge.down,

@@ -1426,8 +1426,8 @@ impl Drop for DeviceLink {
 /// - 语音互斥（[`VoiceArbiter`]）与门控聚合（[`ConnectionAggregate`]）。
 pub struct BleRuntime {
     links: Arc<Mutex<BTreeMap<String, Arc<DeviceLink>>>>,
-    /// link key → 最近一次使用的 device id（界面/断连需要；key 是 device_token）。
-    devices: Mutex<BTreeMap<String, String>>,
+    /// link key → 最近一次使用的 device id（界面/断连/活动同步需要；key 是 device_token）。
+    devices: Arc<Mutex<BTreeMap<String, String>>>,
     active_key: Arc<Mutex<Option<String>>>,
     aggregate_state: Arc<Mutex<ConnectionSnapshot>>,
     aggregate: Arc<ConnectionAggregate>,
@@ -1459,8 +1459,10 @@ impl BleRuntime {
         let voice_arbiter = Arc::new(VoiceArbiter::new());
         let stopping = Arc::new(AtomicBool::new(false));
 
+        let devices: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(BTreeMap::new()));
         let housekeeping_links = Arc::clone(&links);
         let housekeeping_active = Arc::clone(&active_key);
+        let housekeeping_devices = Arc::clone(&devices);
         let housekeeping_state = Arc::clone(&aggregate_state);
         let housekeeping_stopping = Arc::clone(&stopping);
         let housekeeping = thread::Builder::new()
@@ -1468,6 +1470,15 @@ impl BleRuntime {
             .spawn(move || {
                 while !housekeeping_stopping.load(Ordering::Relaxed) {
                     thread::sleep(Duration::from_millis(120));
+                    // 多遥控器（2026-12-24，对齐 Mac「操作实体遥控器时页面自动切到对应设备」）：
+                    // 物理操作（Raw Input 报文 / ETW 三键）经 `remote_target::activate_matching`
+                    // 换活动地址；这里把 hub 的「当前设备」同步过去，界面卡片、按设备
+                    // 按键映射与活动设备持久化才会一起跟随。
+                    sync_active_from_remote_target(
+                        &housekeeping_links,
+                        &housekeeping_devices,
+                        &housekeeping_active,
+                    );
                     let snapshot =
                         aggregate_link_snapshots(&housekeeping_links, &housekeeping_active);
                     let mut current = lock(&housekeeping_state);
@@ -1480,7 +1491,7 @@ impl BleRuntime {
 
         Self {
             links,
-            devices: Mutex::new(BTreeMap::new()),
+            devices,
             active_key,
             aggregate_state,
             aggregate,
@@ -1679,6 +1690,38 @@ impl Drop for BleRuntime {
         if let Some(housekeeping) = lock(&self.housekeeping).take() {
             let _ = housekeeping.join();
         }
+    }
+}
+
+/// 多遥控器（2026-12-24）：把 `remote_target` 的活动地址（物理操作切换）同步到
+/// hub 的 active_key——按 device_id 解析出的蓝牙地址匹配对应 link。
+fn sync_active_from_remote_target(
+    links: &Arc<Mutex<BTreeMap<String, Arc<DeviceLink>>>>,
+    devices: &Arc<Mutex<BTreeMap<String, String>>>,
+    active_key: &Arc<Mutex<Option<String>>>,
+) {
+    let Some(address) = crate::remote_target::get() else {
+        return;
+    };
+    let matched_key = {
+        let links = lock(links);
+        let devices = lock(devices);
+        links
+            .keys()
+            .find(|key| {
+                devices
+                    .get(*key)
+                    .and_then(|device_id| crate::bluetooth_address_from_device_id(device_id))
+                    .is_some_and(|candidate| candidate == address)
+            })
+            .cloned()
+    };
+    let Some(key) = matched_key else {
+        return;
+    };
+    let mut active = lock(active_key);
+    if active.as_deref() != Some(key.as_str()) {
+        *active = Some(key);
     }
 }
 
@@ -4575,6 +4618,11 @@ fn handle_control(
             if let Some(session) = session.as_ref() {
                 crate::remote_target::add_connected(session.address);
                 note_link_session_active(true);
+                // 多遥控器（2026-12-24）：把该设备型号告诉按键引擎（手势时间桶按设备型号）。
+                crate::button_mapping::note_device_model(
+                    crate::remote_target::address_token(session.address),
+                    session.model,
+                );
                 session.log_connection_parameters("ready");
                 // §5.4 绑定证据：主路径的 Uncached UUID 查询可能被 Windows
                 // 以 PnP 服务缓存直接应答（不上线路由）。这里用一个独立

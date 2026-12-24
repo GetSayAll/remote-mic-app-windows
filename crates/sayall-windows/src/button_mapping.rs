@@ -261,6 +261,12 @@ pub enum EngineMessage {
     ProfileOverlayChanged,
     /// 当前遥控器型号已变化：按新型号的分桶手势时间重建配置。
     ActiveModelChanged,
+    /// 多遥控器（2026-12-24）：某设备（BLE 地址 token）已就绪，记录它的型号——
+    /// 该设备手势通道按自己的型号选 gestureTimingsByModel 桶（对齐 Mac 每设备型号）。
+    DeviceModel {
+        device: String,
+        model: RemoteModel,
+    },
     /// 临时暂挂（向导第⑥步"只看不动"）：仍观察边沿与手势，但不执行任何动作。
     /// 内存态、不落盘；进程结束自然消失。
     SetSuspended(bool),
@@ -1774,6 +1780,16 @@ pub(crate) fn note_voice_session_started() {
     }
 }
 
+/// 多遥控器（2026-12-24）：BLE 会话 Ready 时发布该设备型号（按地址 token）；
+/// 引擎给该设备的手势通道按它自己的型号选手势时间桶。
+pub(crate) fn note_device_model(device: String, model: RemoteModel) {
+    if let Ok(slot) = session_sender_slot().lock() {
+        if let Some(sender) = slot.as_ref() {
+            let _ = sender.send(EngineMessage::DeviceModel { device, model });
+        }
+    }
+}
+
 static VOICE_SESSION_SENDER: std::sync::OnceLock<Mutex<Option<Sender<EngineMessage>>>> =
     std::sync::OnceLock::new();
 
@@ -1890,6 +1906,7 @@ fn new_device_lane(
     mappings: &Arc<RwLock<ButtonMappings>>,
     default_mappings: &Arc<RwLock<ButtonMappings>>,
     device_mappings: &Arc<RwLock<BTreeMap<String, Arc<RwLock<ButtonMappings>>>>>,
+    device_models: &BTreeMap<String, RemoteModel>,
     profile_overlay: &Arc<RwLock<Option<ButtonMappings>>>,
     active_model: &Arc<RwLock<RemoteModel>>,
 ) -> DeviceLane {
@@ -1897,7 +1914,11 @@ fn new_device_lane(
     let base = read_lock(&base_handle).clone();
     let overlay = read_lock(profile_overlay).clone();
     let merged = merged_mappings(&base, overlay.as_ref());
-    let timing = merged.gesture_timing_for(*read_lock(active_model));
+    let model = device
+        .as_ref()
+        .and_then(|key| device_models.get(key).copied())
+        .unwrap_or(*read_lock(active_model));
+    let timing = merged.gesture_timing_for(model);
     DeviceLane::new(base_handle, &merged, timing)
 }
 
@@ -1922,6 +1943,8 @@ fn engine_worker(
     // 泄漏对冲标记、连续触发统计、常用语认领、方向键按住都随通道隔离：
     // 原先它们是引擎局部变量（单份），两只遥控器同按键并行会互相清状态/串手势。
     let mut lanes: BTreeMap<Option<String>, DeviceLane> = BTreeMap::new();
+    // 多遥控器（2026-12-24）：设备 token → 型号（Ready 时由 BLE worker 发布）。
+    let mut device_models: BTreeMap<String, RemoteModel> = BTreeMap::new();
     lanes.insert(
         None,
         new_device_lane(
@@ -1929,6 +1952,7 @@ fn engine_worker(
             &mappings,
             &default_mappings,
             &device_mappings,
+            &device_models,
             &profile_overlay,
             &active_model,
         ),
@@ -1967,6 +1991,7 @@ fn engine_worker(
                     &mappings,
                     &default_mappings,
                     &device_mappings,
+                    &device_models,
                     &profile_overlay,
                     &active_model,
                 )
@@ -2165,7 +2190,18 @@ fn engine_worker(
             },
         };
 
+        // 多遥控器（2026-12-24）：`DeviceModel` 先落型号表，再按配置变化统一重配
+        // 各设备通道（手势时间桶按该设备自己的型号选）。
+        let message = match message {
+            EngineMessage::DeviceModel { device, model } => {
+                device_models.insert(device, model);
+                EngineMessage::ActiveModelChanged
+            }
+            other => other,
+        };
         match message {
+            // 上面已归一为 ActiveModelChanged；此臂仅为类型穷尽。
+            EngineMessage::DeviceModel { .. } => {}
             EngineMessage::Keyboard(event) => {
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
@@ -2364,7 +2400,11 @@ fn engine_worker(
                         resolve_lane_base(device, &mappings, &default_mappings, &device_mappings);
                     let base = read_lock(&lane.base_mappings).clone();
                     let merged = merged_mappings(&base, overlay.as_ref());
-                    let timing = merged.gesture_timing_for(*read_lock(&active_model));
+                    let model = device
+                        .as_ref()
+                        .and_then(|key| device_models.get(key).copied())
+                        .unwrap_or(*read_lock(&active_model));
+                    let timing = merged.gesture_timing_for(model);
                     release_directional_holds(
                         &mut lane.directional_holds,
                         injector.as_ref(),
@@ -7873,6 +7913,112 @@ mod tests {
             fired.lock().unwrap().len(),
             1,
             "另一只设备移除不应取消 B 的挂起单击"
+        );
+        drop(runtime);
+    }
+
+    /// 多遥控器（2026-12-24）：手势时间桶按各设备自己的型号选（对齐 Mac 每设备型号），
+    /// 不受全局活动型号影响。
+    #[test]
+    fn device_lanes_use_their_own_model_gesture_timing() {
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let shortcut = |key: KeyCode| ButtonAction::Shortcut {
+            chord: KeyChord { keys: vec![key] },
+        };
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Ok,
+            ButtonActions {
+                single: shortcut(KeyCode::Enter),
+                double: shortcut(KeyCode::Space),
+                ..ButtonActions::default()
+            },
+        );
+        mappings.gesture_timings_by_model.insert(
+            "rc001".to_owned(),
+            crate::send_input::ButtonGestureTiming {
+                double_click_ms: 500,
+                ..crate::send_input::ButtonGestureTiming::DEFAULT
+            },
+        );
+        mappings.gesture_timings_by_model.insert(
+            "rc003".to_owned(),
+            crate::send_input::ButtonGestureTiming {
+                double_click_ms: 100,
+                ..crate::send_input::ButtonGestureTiming::DEFAULT
+            },
+        );
+        let device_a = "c05d39c2d9db";
+        let device_b = "e85540b1b76b";
+        let mut device_mappings = BTreeMap::new();
+        device_mappings.insert(device_a.to_owned(), mappings.clone());
+        device_mappings.insert(device_b.to_owned(), mappings.clone());
+        runtime.set_mappings(mappings);
+        runtime.set_device_mappings(device_mappings);
+        runtime.set_active_model(crate::RemoteModel::Rc001);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+        let sender = runtime.sender();
+        sender
+            .send(EngineMessage::DeviceModel {
+                device: device_a.to_owned(),
+                model: crate::RemoteModel::Rc001,
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::DeviceModel {
+                device: device_b.to_owned(),
+                model: crate::RemoteModel::Rc003,
+            })
+            .unwrap();
+        let tap = |device: &str, sender: &Sender<EngineMessage>| {
+            sender
+                .send(EngineMessage::HidUsagesFrom {
+                    device: device.to_owned(),
+                    usages: hid_usages_of(RemoteButton::Ok),
+                })
+                .unwrap();
+            sender
+                .send(EngineMessage::HidUsagesFrom {
+                    device: device.to_owned(),
+                    usages: BTreeSet::new(),
+                })
+                .unwrap();
+        };
+        tap(device_a, &sender);
+        std::thread::sleep(Duration::from_millis(300));
+        tap(device_a, &sender);
+        tap(device_b, &sender);
+        std::thread::sleep(Duration::from_millis(300));
+        tap(device_b, &sender);
+        std::thread::sleep(Duration::from_millis(500));
+        let triggers = fired.lock().unwrap().clone();
+        assert_eq!(
+            triggers
+                .iter()
+                .filter(|trigger| **trigger == ButtonTrigger::Double)
+                .count(),
+            1,
+            "{triggers:?}"
+        );
+        assert_eq!(
+            triggers
+                .iter()
+                .filter(|trigger| **trigger == ButtonTrigger::Single)
+                .count(),
+            2,
+            "{triggers:?}"
         );
         drop(runtime);
     }

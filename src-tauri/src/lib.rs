@@ -6631,6 +6631,7 @@ pub fn run() {
                         restore_devices.insert(0, selected);
                     }
                 }
+                let initial_active_device = restore_devices.first().cloned();
                 for device_id in restore_devices {
                     // 多遥控器（2026-12-24）：确保该设备有按设备映射（首支沿用
                     // 现有全局配置，新设备默认映射——对齐 Mac）。
@@ -6646,6 +6647,11 @@ pub fn run() {
                 }
                 if let Ok(device_mappings) = settings.load_remote_button_mappings() {
                     platform.set_device_mappings(device_mappings);
+                }
+                // 多遥控器（2026-12-24）：把启动时的活动设备同步进 remote_target
+                // （Raw Input/ETW/D2 的目标地址），与 hub 的 active 一致。
+                if let Some(active_device) = initial_active_device {
+                    let _ = platform.set_active_remote_device(active_device);
                 }
             }
 
