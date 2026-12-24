@@ -77,7 +77,7 @@ const savingChromecastVoiceMode = ref(false);
 const chromecastVoiceModeMessage = ref("");
 const chromecastVoiceModeDetail = computed(() =>
   chromecastVoiceMode.value === "toggle"
-    ? t("按一下开始收音，再按一下结束；适合豆包「免按模式」等点按式语音工具。")
+    ? t("按一下开始收音，再按一下结束；按住说话松开也会结束。适合豆包「免按模式」等点按式语音工具。")
     : t("按住语音键收音，松开即结束；适合豆包「长按模式」等按住式语音工具。"),
 );
 const voiceTestPlaceholder = computed(() =>
@@ -957,6 +957,11 @@ const setupSteps = computed<string[]>(() => {
 });
 
 const useSteps = computed<string[]>(() => {
+  if (isChromecastRemote.value) {
+    return chromecastVoiceMode.value === "toggle"
+      ? [t("按一下语音键开始说话"), t("说一句话"), t("说完再按一下结束")]
+      : [t("按住语音键"), t("说一句话"), t("说完松开即可")];
+  }
   if (voiceInputTool.value === "typeless") {
     return [
       t("遥控器：按住语音键说话，松开结束"),

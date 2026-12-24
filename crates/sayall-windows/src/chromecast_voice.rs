@@ -12,6 +12,9 @@ const OPEN_RETRY_DELAY: Duration = Duration::from_millis(50);
 const OPEN_RESPONSE_TIMEOUT: Duration = Duration::from_millis(400);
 const HOST_STREAM_GRANT_WINDOW: Duration = Duration::from_millis(1500);
 const LATCH_GRACE: Duration = Duration::from_millis(600);
+/// 默认点按模式也兼容「按住说话」：首按持续至少该时长后松开，直接结束本次语音，
+/// 不再进入点按锁存（用户真机反馈按住 4s 松开仍继续收音）。
+const HOLD_RELEASE_THRESHOLD: Duration = Duration::from_millis(600);
 const MAX_OPEN_ATTEMPTS: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +159,8 @@ impl ChromecastVoiceArbiter {
         self.last_gesture_duration = None;
         self.last_gesture_was_debounced = false;
         let gesture = self.gesture.take()?;
-        self.last_gesture_duration = Some(now.saturating_duration_since(gesture.began_at));
+        let duration = now.saturating_duration_since(gesture.began_at);
+        self.last_gesture_duration = Some(duration);
 
         if gesture.recognition_was_open_at_down {
             if !self.recognition_open {
@@ -165,7 +169,7 @@ impl ChromecastVoiceArbiter {
             if self.mode == ChromecastVoiceMode::Hold {
                 return Some(self.finish(ChromecastVoiceEnd::HoldRelease));
             }
-            if gesture.within_latch_grace {
+            if gesture.within_latch_grace && duration < HOLD_RELEASE_THRESHOLD {
                 self.last_gesture_was_debounced = true;
                 return None;
             }
@@ -175,7 +179,7 @@ impl ChromecastVoiceArbiter {
         if !self.recognition_open {
             return None;
         }
-        if self.mode == ChromecastVoiceMode::Hold {
+        if self.mode == ChromecastVoiceMode::Hold || duration >= HOLD_RELEASE_THRESHOLD {
             return Some(self.finish(ChromecastVoiceEnd::HoldRelease));
         }
         self.is_latched = true;
@@ -823,6 +827,27 @@ mod tests {
             ChromecastStartOutcome::Unsupported
         );
         assert_eq!(runtime.keepalive_stream_id(0x0C), 0x0C);
+    }
+
+    #[test]
+    fn toggle_mode_long_hold_ends_on_release_without_latching() {
+        let (mut runtime, now) = ready_runtime();
+        assert_eq!(
+            runtime.on_stream_start(now, 0x03, 0x0C),
+            ChromecastStartOutcome::BeginFirstPress
+        );
+        let release = now + Duration::from_millis(4000);
+        assert_eq!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Stop {
+                close_physical: Some(0x0C),
+                close_host: None,
+                end: ChromecastVoiceEnd::HoldRelease,
+            }
+        );
+        assert!(!runtime.recognition_open());
+        assert!(!runtime.is_latched());
+        assert_eq!(runtime.next_deadline(), None);
     }
 
     #[test]
