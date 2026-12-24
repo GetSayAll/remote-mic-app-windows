@@ -1,3 +1,4 @@
+use sayall_core::settings::ChromecastVoiceMode;
 use std::time::{Duration, Instant};
 
 /// Chromecast 遥控器实测采用 HTT 交互模型（`AUDIO_START interaction=0x03`）。
@@ -15,6 +16,7 @@ const MAX_OPEN_ATTEMPTS: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChromecastVoiceEnd {
+    HoldRelease,
     ToggleSecondTap,
     HostStop,
     Cancelled,
@@ -23,6 +25,7 @@ pub enum ChromecastVoiceEnd {
 impl ChromecastVoiceEnd {
     pub fn log_token(self) -> &'static str {
         match self {
+            Self::HoldRelease => "hold_release",
             Self::ToggleSecondTap => "toggle_second_tap",
             Self::HostStop => "host_stop",
             Self::Cancelled => "cancelled",
@@ -90,6 +93,7 @@ struct Gesture {
 
 #[derive(Debug, Default)]
 struct ChromecastVoiceArbiter {
+    mode: ChromecastVoiceMode,
     recognition_open: bool,
     is_latched: bool,
     gesture: Option<Gesture>,
@@ -99,6 +103,16 @@ struct ChromecastVoiceArbiter {
 }
 
 impl ChromecastVoiceArbiter {
+    fn set_mode(&mut self, mode: ChromecastVoiceMode) {
+        if self.mode != mode {
+            self.mode = mode;
+            // 对齐 Mac：切换模式丢弃未完成的物理手势，但不打断当前收音。
+            self.gesture = None;
+            self.last_gesture_duration = None;
+            self.last_gesture_was_debounced = false;
+        }
+    }
+
     fn recognition_open(&self) -> bool {
         self.recognition_open
     }
@@ -148,6 +162,9 @@ impl ChromecastVoiceArbiter {
             if !self.recognition_open {
                 return None;
             }
+            if self.mode == ChromecastVoiceMode::Hold {
+                return Some(self.finish(ChromecastVoiceEnd::HoldRelease));
+            }
             if gesture.within_latch_grace {
                 self.last_gesture_was_debounced = true;
                 return None;
@@ -157,6 +174,9 @@ impl ChromecastVoiceArbiter {
 
         if !self.recognition_open {
             return None;
+        }
+        if self.mode == ChromecastVoiceMode::Hold {
+            return Some(self.finish(ChromecastVoiceEnd::HoldRelease));
         }
         self.is_latched = true;
         self.latched_at = Some(now);
@@ -218,6 +238,7 @@ struct PendingLatch {
 /// 关闭物理流和宿主持续流。
 #[derive(Debug, Default)]
 pub struct ChromecastVoiceRuntime {
+    mode: ChromecastVoiceMode,
     version: Option<u16>,
     interaction_model: u8,
     arbiter: ChromecastVoiceArbiter,
@@ -236,11 +257,20 @@ impl ChromecastVoiceRuntime {
         self.reset_stream_state();
     }
 
+    pub fn set_mode(&mut self, mode: ChromecastVoiceMode) {
+        self.mode = mode;
+        self.arbiter.set_mode(mode);
+    }
+
+    pub fn mode(&self) -> ChromecastVoiceMode {
+        self.mode
+    }
+
     pub fn version(&self) -> Option<u16> {
         self.version
     }
 
-    pub fn is_toggle_interaction(&self) -> bool {
+    pub fn is_managed_interaction(&self) -> bool {
         self.interaction_model == CHROMECAST_HTT_INTERACTION
     }
 
@@ -277,7 +307,7 @@ impl ChromecastVoiceRuntime {
     }
 
     pub fn keepalive_stream_id(&self, fallback: u8) -> u8 {
-        if !self.is_toggle_interaction() {
+        if !self.is_managed_interaction() {
             return fallback;
         }
         match self.stream_origin {
@@ -290,7 +320,10 @@ impl ChromecastVoiceRuntime {
     /// 若当前 `AUDIO_START` 紧跟已写出的 `MIC_OPEN`（固件把它也报成 reason=0x03），
     /// 则识别为宿主持续流，不产生第二次按键手势。
     pub fn try_consume_host_stream_grant(&mut self, now: Instant, stream_id: u8) -> bool {
-        if !self.is_toggle_interaction() || !self.arbiter.recognition_open() {
+        if !self.is_managed_interaction()
+            || self.mode != ChromecastVoiceMode::Toggle
+            || !self.arbiter.recognition_open()
+        {
             return false;
         }
         if self.pending_latch.is_none() {
@@ -318,7 +351,7 @@ impl ChromecastVoiceRuntime {
         reason: u8,
         stream_id: u8,
     ) -> ChromecastStartOutcome {
-        if !self.is_toggle_interaction() {
+        if !self.is_managed_interaction() {
             return ChromecastStartOutcome::Unsupported;
         }
         if reason == 0x00 {
@@ -353,6 +386,7 @@ impl ChromecastVoiceRuntime {
             Some(outcome @ ChromecastStartOutcome::BeginFirstPress) => {
                 self.stream_origin = ChromecastStreamOrigin::RemoteInitiated;
                 self.physical_stream_id = Some(stream_id);
+                self.host_stream_id = None;
                 self.pending_latch = None;
                 self.last_open_written_at = None;
                 self.host_requested_stream_open = false;
@@ -363,7 +397,7 @@ impl ChromecastVoiceRuntime {
     }
 
     pub fn on_stream_stopped(&mut self, now: Instant, reason: u8) -> ChromecastStopOutcome {
-        if !self.is_toggle_interaction() {
+        if !self.is_managed_interaction() {
             return ChromecastStopOutcome::Ignore;
         }
         // 只有物理松键（0x02）改变点按状态。其余停流通知——包括宿主 MIC_CLOSE
@@ -451,6 +485,11 @@ impl ChromecastVoiceRuntime {
         if success {
             self.last_open_written_at = Some(now);
             self.host_requested_stream_open = true;
+            // MIC_OPEN 捕获模式由宿主申请固定 stream 0（续期也走 0E 00）；在远端
+            // 回 AUDIO_START 前先记住它，断连/超时/中止时才能按精确 id 成对关闭。
+            if self.host_stream_id.is_none() {
+                self.host_stream_id = Some(0x00);
+            }
             pending.stage = PendingStage::WaitResponse {
                 due: now + OPEN_RESPONSE_TIMEOUT,
             };
@@ -498,7 +537,9 @@ impl ChromecastVoiceRuntime {
     }
 
     pub fn reset_stream_state(&mut self) {
+        let mode = self.mode;
         self.arbiter = ChromecastVoiceArbiter::default();
+        self.arbiter.set_mode(mode);
         self.stream_origin = ChromecastStreamOrigin::None;
         self.physical_stream_id = None;
         self.host_stream_id = None;
@@ -776,11 +817,71 @@ mod tests {
         let mut runtime = ChromecastVoiceRuntime::default();
         let now = Instant::now();
         runtime.capabilities_ready(0x0100, 0x00);
-        assert!(!runtime.is_toggle_interaction());
+        assert!(!runtime.is_managed_interaction());
         assert_eq!(
             runtime.on_stream_start(now, 0x03, 0x0C),
             ChromecastStartOutcome::Unsupported
         );
         assert_eq!(runtime.keepalive_stream_id(0x0C), 0x0C);
+    }
+
+    #[test]
+    fn hold_mode_ends_on_physical_release_without_latching() {
+        let (mut runtime, now) = ready_runtime();
+        runtime.set_mode(ChromecastVoiceMode::Hold);
+        assert_eq!(runtime.mode(), ChromecastVoiceMode::Hold);
+        assert_eq!(
+            runtime.on_stream_start(now, 0x03, 0x0C),
+            ChromecastStartOutcome::BeginFirstPress
+        );
+        assert!(runtime.recognition_open());
+        assert_eq!(runtime.keepalive_stream_id(0x0C), 0x0C);
+        let release = now + Duration::from_millis(850);
+        assert_eq!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Stop {
+                close_physical: Some(0x0C),
+                close_host: None,
+                end: ChromecastVoiceEnd::HoldRelease,
+            }
+        );
+        assert!(!runtime.recognition_open());
+        assert!(!runtime.is_latched());
+        assert_eq!(runtime.next_deadline(), None);
+    }
+
+    #[test]
+    fn switching_between_modes_preserves_mode_across_capabilities_reset() {
+        let (mut runtime, _now) = ready_runtime();
+        runtime.set_mode(ChromecastVoiceMode::Hold);
+        runtime.capabilities_ready(0x0100, CHROMECAST_HTT_INTERACTION);
+        assert_eq!(runtime.mode(), ChromecastVoiceMode::Hold);
+        runtime.set_mode(ChromecastVoiceMode::Toggle);
+        runtime.reset_stream_state();
+        assert_eq!(runtime.mode(), ChromecastVoiceMode::Toggle);
+    }
+
+    #[test]
+    fn successful_mic_open_tracks_stream_zero_for_close_before_grant() {
+        let (mut runtime, now) = ready_runtime();
+        runtime.on_stream_start(now, 0x03, 0x0C);
+        let release = now + Duration::from_millis(120);
+        assert!(matches!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Latch {
+                close_physical: Some(0x0C)
+            }
+        ));
+        let due = runtime.next_deadline().unwrap();
+        assert_eq!(
+            runtime.poll_due(due),
+            Some(ChromecastTimerAction::WriteMicrophoneOpen)
+        );
+        assert_eq!(
+            runtime.on_open_write_result(due, true),
+            ChromecastOpenWriteOutcome::WaitingResponse
+        );
+        // 远端尚未回 AUDIO_START 就断连/中止：宿主申请的 stream 0 仍须被关闭。
+        assert_eq!(runtime.take_streams_for_close(), vec![0x00]);
     }
 }

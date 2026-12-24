@@ -687,16 +687,22 @@ const mappings = ref<ButtonMappings>({ enabled: true, actions: {} });
 const mappingsLoaded = ref(false);
 const savedSnapshot = ref<ButtonMappings>({ enabled: true, actions: {} });
 
-// 遥控器型号切换（Xiaomi <-> Chromecast）时加载对应型号的独立映射配置。
-watch(remoteModel, async (next, previous) => {
-  if (next === previous || !mappingsLoaded.value) return;
+// 遥控器型号/当前设备切换时加载该设备自己的映射配置；序号防止异步回包串档。
+let mappingReloadSerial = 0;
+async function reloadMappingsFromBackend(): Promise<void> {
+  const serial = ++mappingReloadSerial;
   try {
     const loaded = await getButtonMappings();
+    if (unmounted || serial !== mappingReloadSerial) return;
     mappings.value = loaded;
     savedSnapshot.value = JSON.parse(JSON.stringify(loaded)) as ButtonMappings;
   } catch {
     // 读取失败保留当前展示；下次切换或保存时再同步。
   }
+}
+watch(remoteModel, (next, previous) => {
+  if (next === previous || !mappingsLoaded.value) return;
+  void reloadMappingsFromBackend();
 });
 /** 已安装的预设应用（打开应用动作可选列表）。 */
 const presetApps = ref<PresetAppInfo[]>([]);
@@ -2693,14 +2699,7 @@ let devicePollTimer: ReturnType<typeof setInterval> | undefined;
 let knownActiveDeviceId = "";
 
 async function reloadMappingsForActiveDevice(): Promise<void> {
-  try {
-    const loaded = await getButtonMappings();
-    if (unmounted) return;
-    mappings.value = loaded;
-    savedSnapshot.value = JSON.parse(JSON.stringify(loaded)) as ButtonMappings;
-  } catch {
-    // 读取失败保留当前页面内容，不打断编辑。
-  }
+  await reloadMappingsFromBackend();
 }
 
 async function refreshRemoteDevices(): Promise<void> {
@@ -3320,7 +3319,7 @@ onUnmounted(() => {
           {{
             t(
               isChromecast
-                ? "按一下开始、再按一下结束；不参与自定义映射，不加双击或长按延迟。"
+                ? "可在「语音输入」页切换按一次说话或按住说话；不参与自定义映射，不加双击或长按延迟。"
                 : "按下开始、松开结束；不参与自定义映射，不加双击或长按延迟。",
             )
           }}

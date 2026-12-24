@@ -84,19 +84,26 @@ pub mod encode {
     }
 
     /// Chromecast 小尺寸通知；截断时只记录 expected_value_len，不携带 value。
+    /// 非截断时长度取实际 value 长度；截断时调用方传入 ETW 报告的期望长度。
     pub fn cast_notification(
         connection: u16,
         attribute: u16,
         truncated: bool,
+        expected_value_len: u16,
         payload: &[u8],
     ) -> Option<Vec<u8>> {
-        if payload.len() > crate::bthport_etw::CAST_NOTIFICATION_MAX_VALUE_LEN {
+        let len = if truncated {
+            usize::from(expected_value_len)
+        } else {
+            payload.len()
+        };
+        if len > crate::bthport_etw::CAST_NOTIFICATION_MAX_VALUE_LEN {
             return None;
         }
         let [conn_low, conn_high] = connection.to_le_bytes();
         let [attr_low, attr_high] = attribute.to_le_bytes();
-        let flags = ((payload.len() as u8) << 1) | u8::from(truncated);
-        let mut out = Vec::with_capacity(6 + payload.len());
+        let flags = ((len as u8) << 1) | u8::from(truncated);
+        let mut out = Vec::with_capacity(6 + len);
         out.extend_from_slice(&[
             RECORD_CAST_KEY,
             conn_low,
@@ -105,7 +112,13 @@ pub mod encode {
             attr_high,
             flags,
         ]);
-        out.extend_from_slice(payload);
+        if truncated {
+            if !payload.is_empty() {
+                return None;
+            }
+        } else {
+            out.extend_from_slice(payload);
+        }
         Some(out)
     }
 
@@ -459,10 +472,10 @@ mod tests {
         stream.extend_from_slice(&encode::cast_discovery(0x0201));
         let payload = [0x07, 0, 0, 0, 0, 0, 0, 0];
         stream.extend_from_slice(
-            &encode::cast_notification(0x0201, 0x0029, false, &payload).expect("cast key"),
+            &encode::cast_notification(0x0201, 0x0029, false, 8, &payload).expect("cast key"),
         );
         stream.extend_from_slice(
-            &encode::cast_notification(0x0201, 0x0029, true, &[]).expect("truncated"),
+            &encode::cast_notification(0x0201, 0x0029, true, 8, &[]).expect("truncated"),
         );
         let mut reader = RecordReader::default();
         let mut events = Vec::new();
@@ -490,12 +503,12 @@ mod tests {
                 connection: 0x0201,
                 attribute: 0x0029,
                 truncated: true,
-                expected_value_len: 0,
+                expected_value_len: 8,
                 payload: Vec::new(),
             })
         );
         assert!(
-            encode::cast_notification(0x0201, 0x0029, false, &[0u8; 17]).is_none(),
+            encode::cast_notification(0x0201, 0x0029, false, 17, &[0u8; 17]).is_none(),
             "payloads longer than the cap are rejected"
         );
     }

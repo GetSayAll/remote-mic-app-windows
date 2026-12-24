@@ -80,6 +80,14 @@ describe("按键页结构与样式同步", () => {
     }
   });
 
+  it("遥控器透明图不拦截卡片/动作格点击，按下高亮不叠加双层橙色描边", () => {
+    const photoRule = styles.match(/(?:^|\n)\.remote-photo\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(photoRule).toContain("pointer-events: none");
+    expect(photoRule).not.toContain("z-index: 1");
+    expect(styles).toContain(".mapping-card.active, .mapping-card.flashed");
+    expect(styles).not.toContain("box-shadow: 0 0 0 2px var(--pressed-ring)");
+  });
+
   it("键位方案提示文字与上方胶囊行多留 2px 间距", () => {
     const rule = styles.match(/(?:^|\n)\.profile-scope-hint\s*\{[^}]*\}/)?.[0] ?? "";
     expect(rule).toContain("margin: 2px 0 0");

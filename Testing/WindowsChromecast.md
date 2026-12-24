@@ -17,6 +17,14 @@
 - `rc003_etw_pipeline.rs`：按 `ble::active_remote_model()` 在 Chromecast / 小米间切换来源；Chromecast 边沿以 `InputSource::Etw` 进入映射引擎，断连/型号切换补抬起并 `ReleaseSource(Etw)`；Chromecast 激活时 RC003 owner 置 disabled、D2 回退 fail-open。
 - `ble.rs` / `chromecast_voice.rs`：Chromecast 语音键默认点按开关（第一次点按锁存持续流、第二次点按结束）；不武装 F5 抑制器；`MIC_OPEN`/`MIC_CLOSE`/`MIC_EXTEND` 只按跟踪到的精确 stream id 或宿主流 0x00 发送，断连/退出/中止成对关闭；普通小米遥控器保持原有按住说话路径。
 - 配置/UI：`RemoteModel::Chromecast` 贯通 Rust/IPC/前端；Chromecast 按键使用独立 `button-mappings-chromecast.json`，型号切换自动切换 profile；新增 YouTube/Netflix/输入源按键与 Chromecast 布局/示意图。
+- 双模式与交互：语音输入页「语音键模式」支持 `toggle`（默认：第一次点按锁存、第二次点按结束）与 `hold`（按住说话、松开结束）；设置持久化，语音会话中拒绝切换；向导第⑥步按 Chromecast 当前模式切换点按/按住文案。按键页透明遥控器图不再拦截卡片点击，按下高亮合并为单层橙色边框/浅橙底；型号切换加载映射带序列号避免异步串档。
+
+## 代码评审修复（2026-12-24）
+
+- 小米 RC001/RC003：`request_microphone_close` 恢复原有总是发送 `MIC_CLOSE` 的语义（此前 Chromecast 的 `host_microphone_opened` 条件误伤了报告层直接 `0x04` 的 RC003 路径）；collector Chromecast 路由改为先于目标过滤观察并在新 `ConnectionComplete` 清除句柄复用残留，避免误吞后来连上的小米发现/报告；ETW 管线在 Chromecast 未激活时不再因其它 BLE 小通知跳过 owner/D2 状态更新，退出时仅在 Chromecast 激活过才释放 ETW 来源。
+- 映射配置隔离：profile 切换读盘失败回落空映射而不是保留旧型号映射；保存/重置/个性化配置导入导出/组合动作删除与引用检查按当前激活 profile 处理（删除组合动作同时清理两份 profile，未激活 Chromecast 配置损坏不阻断小米）；Mac 个性化配置导入补齐 YouTube/Netflix/输入源按键；Android/iOS 手机/小程序共用按键标题读取路径未改接口与协议。
+- 语音行为：Chromecast `MIC_OPEN` 成功写下即记录宿主流 0x00，断连/超时/中止在远端回 `AUDIO_START` 前也能按精确 id 关闭；中继截断通知保留 `expected_value_len` 供诊断。
+- 自动化 `passed`：`cargo fmt --all -- --check`；`sayall-windows` lib 859 passed / 24 ignored；`sayall-core` 117 passed；`sayall-bth-etw-collector` 10 passed；`sayall-windows-app` lib 255 passed / 2 ignored；前端 `pnpm test` 1019 passed、`pnpm build` passed；`cargo check --workspace` 与 `cargo check -p sayall-windows-app --features runtime-simulation` passed。真机复验（按住模式、点击/高亮、onboarding 文案、小米回归）`deferred`。
 
 ## 自动化与真机证据（2026-12-24）
 

@@ -53,7 +53,9 @@ use recommendations::{
     retry_recommendations, set_recommendations_header_offset, show_recommendations,
     update_recommendations_accent,
 };
-use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
+use sayall_core::{
+    AppIconIdentifier, AppLanguage, ChromecastVoiceMode, ThemePreference, VoiceInputTool,
+};
 use updater::{
     check_app_update, get_app_update_preferences, install_app_update, set_app_update_preferences,
 };
@@ -2484,6 +2486,7 @@ async fn export_personalized_configuration(
             .to_owned(),
     );
     let settings = state.settings.clone();
+    let device_id = active_remote_device_id(state.platform.as_ref());
     let result =
         match tauri::async_runtime::spawn_blocking(move || -> Result<Option<u32>, String> {
             let Some(path) =
@@ -2491,7 +2494,8 @@ async fn export_personalized_configuration(
             else {
                 return Ok(None);
             };
-            let outcome = settings.export_personalized_configuration(&path)?;
+            let outcome = settings
+                .export_personalized_configuration_for_device(&path, device_id.as_deref())?;
             Ok(Some(outcome.unconvertible_actions))
         })
         .await
@@ -2527,6 +2531,7 @@ async fn import_personalized_configuration(
             .to_owned(),
     );
     let settings = state.settings.clone();
+    let device_id = active_remote_device_id(state.platform.as_ref());
     let result = match tauri::async_runtime::spawn_blocking(
         move || -> Result<ImportCommandOutcome, String> {
             let Some(path) =
@@ -2534,17 +2539,21 @@ async fn import_personalized_configuration(
             else {
                 return Ok(ImportCommandOutcome::Cancelled);
             };
-            Ok(match settings.import_personalized_configuration(&path)? {
-                settings::PersonalizedImportResult::Imported(outcome) => {
-                    ImportCommandOutcome::Imported(outcome)
-                }
-                settings::PersonalizedImportResult::UnsupportedVersion => {
-                    ImportCommandOutcome::UnsupportedVersion
-                }
-                settings::PersonalizedImportResult::InvalidFile => {
-                    ImportCommandOutcome::InvalidFile
-                }
-            })
+            Ok(
+                match settings
+                    .import_personalized_configuration_for_device(&path, device_id.as_deref())?
+                {
+                    settings::PersonalizedImportResult::Imported(outcome) => {
+                        ImportCommandOutcome::Imported(outcome)
+                    }
+                    settings::PersonalizedImportResult::UnsupportedVersion => {
+                        ImportCommandOutcome::UnsupportedVersion
+                    }
+                    settings::PersonalizedImportResult::InvalidFile => {
+                        ImportCommandOutcome::InvalidFile
+                    }
+                },
+            )
         },
     )
     .await
@@ -2600,6 +2609,9 @@ async fn import_personalized_configuration(
             let platform = Arc::clone(&state.platform);
             // 文件完整校验并持久化成功后才热加载，失败时运行态保持原值。
             platform.set_button_mappings(outcome.button_mappings.clone());
+            if let Ok(device_mappings) = state.settings.load_remote_button_mappings() {
+                platform.set_device_mappings(device_mappings);
+            }
             platform.set_gain_db(outcome.settings.gain_db);
             // 语音输入工具与回眸开关写进设置文件后，运行态也要跟着换，
             // 否则要重启才生效（与各自的保存命令同一应用口径）。
@@ -2742,12 +2754,32 @@ async fn macro_references(
     tauri::async_runtime::spawn_blocking(
         move || -> Result<sayall_windows::send_input::MacroReferenceReport, String> {
             let library = settings.load_combined_actions()?;
-            let mappings = settings.load_button_mappings()?;
-            Ok(sayall_windows::send_input::collect_macro_references(
+            let mut report = sayall_windows::send_input::collect_macro_references(
                 &macro_id,
                 &library.definitions,
-                &mappings,
-            ))
+                &settings.load_button_mappings()?,
+            );
+            // 多遥控器：按设备映射（Chromecast / 其他遥控器）里的引用同样要告知用户。
+            if let Ok(device_mappings) = settings.load_remote_button_mappings() {
+                for mappings in device_mappings.values() {
+                    let device_report = sayall_windows::send_input::collect_macro_references(
+                        &macro_id,
+                        &library.definitions,
+                        mappings,
+                    );
+                    for button in device_report.buttons {
+                        if !report.buttons.contains(&button) {
+                            report.buttons.push(button);
+                        }
+                    }
+                    for nested in device_report.nested_in {
+                        if !report.nested_in.contains(&nested) {
+                            report.nested_in.push(nested);
+                        }
+                    }
+                }
+            }
+            Ok(report)
         },
     )
     .await
@@ -2769,6 +2801,7 @@ async fn delete_macro(
     ));
     let settings = state.settings.clone();
     let platform = Arc::clone(&state.platform);
+    let active_device_id = active_remote_device_id(state.platform.as_ref());
     let log_macro_id = macro_id.clone();
     let result = match tauri::async_runtime::spawn_blocking(
         move || -> Result<(MacroDeleteResult, usize), String> {
@@ -2777,16 +2810,42 @@ async fn delete_macro(
             current = outcome.document;
             let saved = settings.save_combined_actions(current)?;
             platform.set_macro_library(saved.clone());
-            // 按键绑定联动：引用被删动作的槽位一律改成「未设置」（含级联删除的动作）。
-            let mut mappings = settings.load_button_mappings()?;
+            // 按键绑定联动：全局与所有按设备映射都清理引用，
+            // 不能因当前连接的是另一支遥控器而给其他设备留下悬空引用。
             let mut cleared = 0usize;
+            let mut legacy = settings.load_button_mappings()?;
+            let legacy_before = cleared;
             for removed in &outcome.removed_macro_ids {
-                cleared +=
-                    sayall_windows::send_input::clear_macro_references(&mut mappings, removed);
+                cleared += sayall_windows::send_input::clear_macro_references(&mut legacy, removed);
             }
-            if cleared > 0 {
-                let saved_mappings = settings.save_button_mappings(mappings)?;
-                platform.set_button_mappings(saved_mappings);
+            if cleared > legacy_before {
+                let saved_legacy = settings.save_button_mappings(legacy)?;
+                if active_device_id.is_none() {
+                    platform.set_button_mappings(saved_legacy);
+                }
+            }
+            let devices = settings.load_remote_button_mappings()?;
+            let mut device_changed = false;
+            for (token, mut mappings) in devices {
+                let before = cleared;
+                for removed in &outcome.removed_macro_ids {
+                    cleared +=
+                        sayall_windows::send_input::clear_macro_references(&mut mappings, removed);
+                }
+                if cleared > before {
+                    settings.save_remote_mapping_by_token(&token, mappings)?;
+                    device_changed = true;
+                }
+            }
+            if device_changed {
+                let device_mappings = settings.load_remote_button_mappings()?;
+                if let Some(saved_active) = active_device_id.as_deref().and_then(|device_id| {
+                    sayall_windows::remote_address_token(device_id)
+                        .and_then(|token| device_mappings.get(&token).cloned())
+                }) {
+                    platform.set_button_mappings(saved_active);
+                }
+                platform.set_device_mappings(device_mappings);
             }
             let report = MacroDeleteResult {
                 library: saved,
@@ -3657,6 +3716,44 @@ fn get_voice_hold_hotkey(state: tauri::State<'_, AppState>) -> Option<KeyChord> 
         hotkey.as_ref().map(|chord| chord.keys.len()).unwrap_or(0)
     ));
     hotkey
+}
+
+#[tauri::command]
+fn get_chromecast_voice_mode(
+    state: tauri::State<'_, AppState>,
+) -> Result<ChromecastVoiceMode, String> {
+    state.settings.load_chromecast_voice_mode()
+}
+
+#[tauri::command]
+fn set_chromecast_voice_mode(
+    mode: ChromecastVoiceMode,
+    state: tauri::State<'_, AppState>,
+) -> Result<ChromecastVoiceMode, String> {
+    if let Some(message) =
+        voice_session_edit_rejected(state.platform.as_ref(), "chromecast_voice_mode")
+    {
+        return Err(message);
+    }
+    let started = std::time::Instant::now();
+    match state.settings.save_chromecast_voice_mode(mode) {
+        Ok(saved) => {
+            state.platform.set_chromecast_voice_mode(saved);
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=chromecast_voice_mode action=save phase=completed terminal_result=passed mode={} elapsed_ms={}",
+                saved.log_token(),
+                started.elapsed().as_millis()
+            ));
+            Ok(saved)
+        }
+        Err(error) => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=chromecast_voice_mode action=save phase=completed terminal_result=failed error_domain=settings error_code=save_failed reason=settings_save_failed retryable=true elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Err(error)
+        }
+    }
 }
 
 /// 语音会话进行中（含音频排空）拒绝修改语音输入相关设置：模型层兜底，
@@ -6723,6 +6820,11 @@ pub fn run() {
                         voice_input_tool_name(loaded.voice_input_tool)
                     ));
                     platform.restore_voice_input_tool(loaded.voice_input_tool);
+                    platform.set_chromecast_voice_mode(loaded.chromecast_voice_mode);
+                    sayall_windows::gatt_note(format!(
+                        "shortcut_settings feature=chromecast_voice_mode action=restore phase=completed terminal_result=passed mode={}",
+                        loaded.chromecast_voice_mode.log_token()
+                    ));
                     platform.set_auto_switch_input_method(
                         loaded.auto_switch_input_method_enabled,
                         loaded.auto_switch_input_method_target.clone(),
@@ -7324,6 +7426,8 @@ pub fn run() {
         get_voice_input_tool,
         set_voice_input_tool,
         restore_voice_input_tool,
+        get_chromecast_voice_mode,
+        set_chromecast_voice_mode,
         get_lock_mapping_selection,
         set_lock_mapping_selection,
         get_gain_db,
@@ -7520,6 +7624,8 @@ pub fn run() {
         get_voice_input_tool,
         set_voice_input_tool,
         restore_voice_input_tool,
+        get_chromecast_voice_mode,
+        set_chromecast_voice_mode,
         get_lock_mapping_selection,
         set_lock_mapping_selection,
         get_gain_db,

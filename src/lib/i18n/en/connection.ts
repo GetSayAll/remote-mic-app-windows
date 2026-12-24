@@ -439,6 +439,16 @@ export default {
   // 语音输入页四步重设计 2026-12-20
   "选择语音输入工具": "Choose voice input tool",
   "选择要用的语音输入工具": "Choose the voice input tool you want to use",
+  "语音键模式": "Voice Button Mode",
+  "按一次说话": "Press Once to Talk",
+  "按一下开始收音，再按一下结束；适合豆包「免按模式」等点按式语音工具。":
+    "Press once to start recording, then again to stop. Fits tap-style voice tools such as Doubao Hands-Free mode.",
+  "按住语音键收音，松开即结束；适合豆包「长按模式」等按住式语音工具。":
+    "Hold the voice button to record and release to stop. Fits hold-style voice tools such as Doubao Hold mode.",
+  "点一下语音键开始，再点一下结束，比如说：按一下语音键说话会自动转成文字":
+    "Tap the voice button to start and tap again to stop, for example: tap the voice button to turn speech into text.",
+  "按一下开始，再按一下结束，让表达更轻松":
+    "Tap once to start, tap once to stop — speak with ease.",
   "设置前的提示": "Before you set up",
   "提前确认，避免快捷键冲突": "Check these first to avoid shortcut conflicts",
   "下载安装后打开语音输入工具": "Download, install, then open your voice input tool",

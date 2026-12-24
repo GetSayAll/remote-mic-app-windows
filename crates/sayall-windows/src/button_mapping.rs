@@ -8022,4 +8022,51 @@ mod tests {
         );
         drop(runtime);
     }
+
+    /// 多遥控器真机缺陷（2026-12-24）：Chromecast 设备通道必须只用自己的映射，
+    /// 未建档时回落空默认映射，绝不能回落到旧全局（小米）映射执行 Backspace。
+    #[test]
+    fn device_lane_without_entry_uses_empty_default_not_legacy_mapping() {
+        let legacy = Arc::new(RwLock::new(ButtonMappings::default()));
+        {
+            let mut mappings = legacy.write().unwrap();
+            mappings.actions.insert(
+                RemoteButton::Back,
+                ButtonActions {
+                    single: ButtonAction::Shortcut {
+                        chord: KeyChord {
+                            keys: vec![KeyCode::Backspace],
+                        },
+                    },
+                    ..ButtonActions::default()
+                },
+            );
+        }
+        let default_mappings = Arc::new(RwLock::new(ButtonMappings::default()));
+        let device_mappings = Arc::new(RwLock::new(BTreeMap::new()));
+
+        let legacy_lane = resolve_lane_base(&None, &legacy, &default_mappings, &device_mappings);
+        assert_eq!(
+            read_lock(&legacy_lane).action_for(RemoteButton::Back, ButtonTrigger::Single),
+            ButtonAction::Shortcut {
+                chord: KeyChord {
+                    keys: vec![KeyCode::Backspace]
+                }
+            }
+        );
+
+        let cast_lane = resolve_lane_base(
+            &Some("47545145a82a".to_owned()),
+            &legacy,
+            &default_mappings,
+            &device_mappings,
+        );
+        let cast = read_lock(&cast_lane);
+        assert!(cast.actions.is_empty());
+        assert_eq!(
+            cast.action_for(RemoteButton::Back, ButtonTrigger::Single),
+            ButtonAction::Disabled,
+            "Chromecast 未建档通道不得回落到旧全局小米映射"
+        );
+    }
 }
