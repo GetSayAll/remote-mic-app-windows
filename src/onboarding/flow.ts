@@ -48,7 +48,6 @@ const PHASES: Record<OnboardingStep, OnboardingPhase> = {
 export type OnboardingBlockCode =
   | "remote.not_connected"
   | "remote.listener_not_ready"
-  | "remote.hid_interface_missing"
   | "remote.button_not_ready"
   | "audio.install_required"
   | "audio.not_selected"
@@ -59,7 +58,7 @@ export type OnboardingBlockCode =
   | "tool.vokie.not_running"
   | "tool.typeless.not_installed"
   | "tool.typeless.not_running"
-  | "tool.hotkey_unset"
+  | "tool.im_target_unset"
   | "voice_test.not_verified"
   | "controls.not_confirmed"
   | "complete.runtime_regressed";
@@ -140,8 +139,11 @@ export interface OnboardingContext {
      * 选择 Vokie 不受影响——Vokie 优先级最高，Typeless 在运行时 Vokie 仍可用。
      */
     typelessRunning: boolean;
-    /** 「其他工具」的按键已选定（含明确的「不按键」）。 */
-    otherHotkeyChosen: boolean;
+    /**
+     * 「其他工具」+ 自动切换输入法开启时，目标输入法是可用选项（2026-12-24：选择目标输入法
+     * 作为阻断项；默认取当前输入法）。自动切换关闭时不适用、恒为 true。
+     */
+    otherImeTargetReady: boolean;
   };
   voiceTest: {
     /** 已产生一次终态为通过的验证 attempt（不持久化的已通过标志除外）。 */
@@ -196,14 +198,11 @@ function evaluateRemote(remote: OnboardingContext["remote"]): StepGate {
   if (remote.remoteButtonObserved) {
     return pass();
   }
-  // 「监听器还在启动」与「监听器在跑、但系统里没有匹配这支遥控器的 HID 接口」
-  // 是两种不同的阻断：前者等一下就好，后者按多少次都不会有按键。2026-11-06 现场
-  // （1.8.0、RC003 已连接、`Raw input: phase=awaiting matched=0 raw_events=0`）
-  // 界面一直写「按键监听正在启动，请稍等一下」，用户没有任何可执行动作。
-  if (remote.rawInputPhase === "awaiting") {
-    return block("remote.hid_interface_missing");
-  }
-  if (remote.rawInputPhase !== "ready") {
+  // awaiting / failed / unsupported = Raw Input 匹配不到这支遥控器的 HID 接口或不可用；
+  // ETW/桥接路径仍可能收到普通按键（上面的 remoteButtonObserved 分支已直接放行）。
+  // 没有按键前先按普通方式提示用户按一下，不提前断言“没有识别到按键通道”或要求重新配对；
+  // 连接后 20 秒仍无按键由 RemoteStep 的重置引导接管（2026-12-24 用户反馈）。
+  if (remote.rawInputPhase === "starting" || remote.rawInputPhase === "stopped") {
     return block("remote.listener_not_ready");
   }
   return block("remote.button_not_ready");
@@ -239,10 +238,10 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
     return pass();
   }
   if (tool === "other") {
-    return voiceTool.otherHotkeyChosen ? pass() : block("tool.hotkey_unset");
+    if (!voiceTool.otherImeTargetReady) return block("tool.im_target_unset");
+    return pass();
   }
-  // Typeless：点按触发，不切输入法；两次都用 Right Alt（要求用户先把
-  // Typeless“语音输入”改为 Right Alt）。运行中的 Vokie 会抢占 Right Alt，
+  // Typeless：点按触发，不切输入法；运行中的 Vokie 会抢占右 Alt，
   // 仍必须先退出 Vokie；Typeless 自身未安装 / 未运行也要先处理。
   if (tool === "typeless") {
     if (voiceTool.vokieRunning) {

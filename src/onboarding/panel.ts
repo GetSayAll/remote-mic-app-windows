@@ -39,7 +39,10 @@ export interface SidePanelContext {
   audioLastError: string | null;
   scanningAudio: boolean;
   tool: VoiceInputTool | null;
-  hotkeyReady: boolean;
+  /** 「语音输入工具」的自动切换输入法是否开启（开启时才显示目标输入法检查行）。 */
+  imeEnabled: boolean;
+  /** 目标输入法已选且可用（默认取当前输入法）。 */
+  imeTargetReady: boolean;
   vokieRunning: boolean;
   typelessRunning: boolean;
   voicePhase: VoiceAttemptState;
@@ -115,7 +118,6 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
     case "voice_tool": {
       const rows: SideCheckRow[] = [
         { label: t("已选择输入工具"), state: ctx.tool ? "ok" : "pending" },
-        { label: t("语音键已适配"), state: ctx.hotkeyReady ? "ok" : "pending" },
       ];
       switch (ctx.tool) {
         case "vokie":
@@ -131,10 +133,12 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
           });
           break;
         case "other":
-          rows.push({
-            label: t("已选择语音键"),
-            state: ctx.hotkeyReady ? "ok" : "pending",
-          });
+          if (ctx.imeEnabled) {
+            rows.push({
+              label: t("已选择目标输入法"),
+              state: ctx.imeTargetReady ? "ok" : "pending",
+            });
+          }
           break;
         default:
           rows.push({ label: t("等待选择输入工具"), state: "pending" });

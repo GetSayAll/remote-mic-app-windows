@@ -3,6 +3,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const pageSource = readFileSync(join(process.cwd(), "src/pages/VoiceInputPage.vue"), "utf8");
+const imeCardSource = readFileSync(
+  join(process.cwd(), "src/components/ImeAutoSwitchCard.vue"),
+  "utf8",
+);
 const stylesSource = readFileSync(join(process.cwd(), "src/styles.css"), "utf8");
 
 describe("语音输入页样式的图标与文字对齐", () => {
@@ -43,12 +47,14 @@ describe("语音输入页样式的图标与文字对齐", () => {
     expect(pageSource).not.toContain("voice-fixed-chip");
   });
 
-  it("自动切换输入法：目标标签使用主题色并提供响应速度提示", () => {
-    expect(pageSource).toMatch(
+  it("自动切换输入法：目标标签使用主题色并提供响应速度提示（共享卡片组件）", () => {
+    // 2026-12-24：自动切换输入法抽成共享组件（设置页与向导共用），样式/文案随组件走。
+    expect(pageSource).toContain("<ImeAutoSwitchCard");
+    expect(imeCardSource).toMatch(
       /\.voice-ime-target-row \.voice-ime-label \{[^}]*color: var\(--accent-text\);/,
     );
-    expect(pageSource).toContain("voice-ime-auto-hint");
-    expect(pageSource).toContain("切换到正确的输入法能加快语音响应。");
+    expect(imeCardSource).toContain("voice-ime-auto-hint");
+    expect(imeCardSource).toContain("切换到正确的输入法能加快语音响应。");
   });
 
   it("快捷键参考改为 App 居中的模态弹窗", () => {
