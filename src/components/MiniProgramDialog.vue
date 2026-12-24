@@ -187,6 +187,9 @@ const failureText = computed(() => {
             />
             <div v-else class="mini-program-code-placeholder">
               <span v-if="busy === 'start'">{{ t("正在生成小程序码…") }}</span>
+              <span v-else-if="(retryAfterSeconds ?? 0) > 0">
+                {{ t("请求过于频繁，请在 {seconds} 秒后重试", { seconds: retryAfterSeconds ?? 0 }) }}
+              </span>
               <span v-else>{{ t("小程序码暂时无法加载") }}</span>
             </div>
             <p class="mini-program-caption">{{ t("微信扫码，自动连接") }}</p>
@@ -202,7 +205,7 @@ const failureText = computed(() => {
             <button
               type="button"
               class="secondary-button"
-              :disabled="busy !== ''"
+              :disabled="busy !== '' || (retryAfterSeconds ?? 0) > 0"
               @click="emit('start')"
             >
               {{ t("重试") }}

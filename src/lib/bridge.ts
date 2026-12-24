@@ -707,8 +707,7 @@ export interface WebRemoteSnapshot {
 export type PhoneRemoteStartSource = "manual" | "auto" | "retry";
 
 /**
- * 判定 web 快照新旧：先比代次，再比代内序号。任一侧缺少字段（旧宿主或公开
- * 构建）时按「接受」处理，保持向后兼容。
+ * 先比代次，再比代内序号。旧宿主仍可连续更新，收到完整序号后不再回退。
  */
 export function isNewerWebRemoteSnapshot(
   incoming: WebRemoteSnapshot,
@@ -719,14 +718,8 @@ export function isNewerWebRemoteSnapshot(
   const incomingSequence = incoming.sequence;
   const currentGeneration = current.generation;
   const currentSequence = current.sequence;
-  if (
-    incomingGeneration === undefined ||
-    incomingSequence === undefined ||
-    currentGeneration === undefined ||
-    currentSequence === undefined
-  ) {
-    return true;
-  }
+  if (currentGeneration === undefined || currentSequence === undefined) return true;
+  if (incomingGeneration === undefined || incomingSequence === undefined) return false;
   if (incomingGeneration !== currentGeneration) {
     return incomingGeneration > currentGeneration;
   }

@@ -88,9 +88,10 @@ function acceptSnapshot(snapshot: PhoneRemoteSnapshot): void {
     // 迟到的 web 快照不得覆盖较新状态；其他通道（附近连接等）照常更新。
     snapshotRevision += 1;
     local.value = {
-      ...snapshot,
-      web: current.web,
-      webApproval: current.webApproval,
+      ...current,
+      ios: snapshot.ios,
+      approval: snapshot.approval,
+      trustedDeviceCount: snapshot.trustedDeviceCount,
     };
     return;
   }
@@ -144,7 +145,7 @@ interface WebRenewalNeed {
 
 function webRenewalNeed(): WebRenewalNeed | null {
   if (!showWebDialog.value || !visible.value || gated.value) return null;
-  if (busy.value || startingWeb.value || webPreparing.value) return null;
+  if (busy.value || startingWeb.value || webPreparing.value || (webRetrySeconds.value ?? 0) > 0) return null;
   if (web.value.state === "waiting_for_scan") {
     const expiresAt = web.value.expiresAt;
     if (expiresAt !== null && expiresAt - now.value <= WEB_RENEW_LEAD_SECONDS) {
@@ -180,8 +181,11 @@ function syncWebAutoRenewal(): void {
     webRenewTimer = undefined;
     webAutoRenewing.value = false;
     const latest = webRenewalNeed();
-    if (!latest || latest.key !== need.key) return;
-    if (busy.value || startingWeb.value) return;
+    if (!latest || latest.key !== need.key) {
+      // 冷却或其他动作抢先到达，本次未发出请求，允许下一次轮询重新安排。
+      webRenewKey = "";
+      return;
+    }
     void startWeb({ auto: true });
   }, need.delay);
 }

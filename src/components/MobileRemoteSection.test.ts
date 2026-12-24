@@ -718,6 +718,37 @@ describe("MobileRemoteSection", () => {
     }
   });
 
+  it("accepts legacy updates until a versioned snapshot arrives and rejects stale gates and approvals", async () => {
+    const legacy = snapshot({ availability: "unavailable" });
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: legacy } });
+    try {
+      await wrapper.setProps({ snapshot: snapshot() });
+      expect(wrapper.find(".mobile-remote-card").exists()).toBe(true);
+      const ready = snapshot({
+        web: { ...snapshot().web, state: "connected", deviceName: "New phone", generation: 3, sequence: 5 },
+      });
+      await wrapper.setProps({ snapshot: ready });
+      expect(wrapper.text()).toContain("手机遥控已连接");
+      await wrapper.setProps({ snapshot: snapshot({
+        membership: "sign_in_required",
+        web: { ...ready.web, sequence: 4, state: "waiting_for_approval" },
+        webApproval: { requestId: "stale", pairingCode: "123456", deviceName: "Old phone" },
+      }) });
+      expect(wrapper.text()).toContain("手机遥控已连接");
+      expect(wrapper.text()).not.toContain("Old phone");
+      expect(wrapper.findAll(".mobile-action")[0].text()).not.toContain("点击开通会员功能");
+      await wrapper.setProps({ snapshot: legacy });
+      expect(wrapper.text()).toContain("手机遥控已连接");
+      await wrapper.setProps({ snapshot: snapshot({
+        membership: "sign_in_required",
+        web: { ...legacy.web, generation: 4, sequence: 0 },
+      }) });
+      expect(wrapper.text()).not.toContain("手机遥控已连接");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("keeps showing connecting from the host preparing flag, ignores stale snapshots and only hints after 45 seconds", async () => {
     vi.useFakeTimers();
     try {
@@ -811,6 +842,45 @@ describe("MobileRemoteSection", () => {
     wrapper.unmount();
   });
 
+  it("waits out a code-fetch cooldown and retries on the current session", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const waiting = snapshot({
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: now + 300,
+          deviceName: null,
+          miniProgramCode: null,
+          generation: 7,
+          sequence: 2,
+          retryAt: now + 3,
+        },
+      });
+      const ready = snapshot({
+        web: { ...waiting.web, sequence: 3, retryAt: null, miniProgramCode: "data:image/png;base64,OK" },
+      });
+      mocks.startPhoneRemoteWeb.mockResolvedValueOnce(ready);
+      const wrapper = mount(MobileRemoteSection, { props: { snapshot: waiting } });
+      await wrapper.findAll(".mobile-action")[1].trigger("click");
+      const retry = () => wrapper.get(".mini-program-actions button");
+      expect(retry().attributes("disabled")).toBeDefined();
+      expect(wrapper.text()).toContain("请求过于频繁，请在 3 秒后重试");
+      await retry().trigger("click");
+      expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(retry().attributes("disabled")).toBeUndefined();
+      await retry().trigger("click");
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+      expect(wrapper.get(".mini-program-code").attributes("src")).toContain("OK");
+      expect(mocks.stopPhoneRemoteWeb).not.toHaveBeenCalled();
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the rate-limit cooldown and keeps retry disabled until it expires", async () => {
     vi.useFakeTimers();
     try {
@@ -869,6 +939,30 @@ describe("MobileRemoteSection", () => {
       expect(wrapper.find(".mini-program-code").attributes("src")).toContain("OK");
       wrapper.unmount();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not consume a renewal if a cooldown arrives before the timer fires", async () => {
+    vi.useFakeTimers();
+    const now = Math.floor(Date.now() / 1000);
+    const near = snapshot({
+      web: { ...snapshot().web, state: "waiting_for_scan", expiresAt: now + 12, generation: 2, sequence: 1 },
+    });
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: near } });
+    try {
+      mocks.startPhoneRemoteWeb.mockResolvedValue(near);
+      await wrapper.findAll(".mobile-action")[1].trigger("click");
+      await wrapper.setProps({ snapshot: snapshot({
+        web: { ...near.web, sequence: 2, retryAt: now + 3 },
+      }) });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2200);
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledWith("auto");
+    } finally {
+      wrapper.unmount();
       vi.useRealTimers();
     }
   });

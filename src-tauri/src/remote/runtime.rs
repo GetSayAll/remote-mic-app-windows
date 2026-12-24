@@ -209,6 +209,10 @@ mod tests {
         assert!(snapshot.web_approval.is_none());
         assert_eq!(runtime.start_ios().unwrap_err(), "phone_remote_unavailable");
         assert_eq!(runtime.start_web().unwrap_err(), "phone_remote_unavailable");
+        assert_eq!(
+            runtime.start_web_with_source("auto").unwrap_err(),
+            "phone_remote_unavailable"
+        );
     }
 
     #[test]
@@ -221,6 +225,10 @@ mod tests {
         assert_eq!(json["web"]["generation"], 0);
         assert_eq!(json["web"]["sequence"], 0);
         assert_eq!(json["web"]["preparing"], false);
+        assert!(json["web"].get("retryAt").is_none());
+        let mut web = PhoneRemoteSnapshot::unavailable().web;
+        web.retry_at = Some(123);
+        assert_eq!(serde_json::to_value(web).unwrap()["retryAt"], 123);
         assert_eq!(json["trustedDeviceCount"], 0);
         assert!(json["approval"].is_null());
         assert!(json["webApproval"].is_null());
