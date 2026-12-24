@@ -694,6 +694,36 @@ export interface WebRemoteSnapshot {
   deviceName: string | null;
   miniProgramCode: string | null;
   failureCode?: string | null;
+  /** 快照代次；旧宿主或公开构建可能没有该字段。 */
+  generation?: number;
+  /** 代内递增序号；与 generation 一起判定快照新旧。 */
+  sequence?: number;
+  /** 宿主正在准备（授权、退避、取码或等待旧任务释放）。 */
+  preparing?: boolean;
+  /** 被限流时的冷却结束时刻（Unix 秒）。 */
+  retryAt?: number | null;
+}
+
+export type PhoneRemoteStartSource = "manual" | "auto" | "retry";
+
+/**
+ * 先比代次，再比代内序号。旧宿主仍可连续更新，收到完整序号后不再回退。
+ */
+export function isNewerWebRemoteSnapshot(
+  incoming: WebRemoteSnapshot,
+  current: WebRemoteSnapshot | null | undefined,
+): boolean {
+  if (!current) return true;
+  const incomingGeneration = incoming.generation;
+  const incomingSequence = incoming.sequence;
+  const currentGeneration = current.generation;
+  const currentSequence = current.sequence;
+  if (currentGeneration === undefined || currentSequence === undefined) return true;
+  if (incomingGeneration === undefined || incomingSequence === undefined) return false;
+  if (incomingGeneration !== currentGeneration) {
+    return incomingGeneration > currentGeneration;
+  }
+  return incomingSequence >= currentSequence;
 }
 
 export interface PhoneRemoteApproval {
@@ -1131,10 +1161,12 @@ export async function clearPhoneRemoteTrustedDevices(): Promise<PhoneRemoteSnaps
   return invoke<PhoneRemoteSnapshot>("clear_phone_remote_trusted_devices");
 }
 
-export async function startPhoneRemoteWeb(): Promise<PhoneRemoteSnapshot> {
+export async function startPhoneRemoteWeb(
+  source: PhoneRemoteStartSource = "manual",
+): Promise<PhoneRemoteSnapshot> {
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
-    snapshot.web = { ...snapshot.web, state: "waiting_for_scan" };
+    snapshot.web = { ...snapshot.web, state: "waiting_for_scan", preparing: false };
     browserSnapshot.phoneRemote = snapshot;
     return browserPhoneRemoteSnapshot();
   }
@@ -1143,7 +1175,9 @@ export async function startPhoneRemoteWeb(): Promise<PhoneRemoteSnapshot> {
   } catch (error) {
     console.error("[phone-remote] button titles", error);
   }
-  const snapshot = await invoke<PhoneRemoteSnapshot>("start_phone_remote_web");
+  const snapshot = await invoke<PhoneRemoteSnapshot>("start_phone_remote_web", {
+    source,
+  });
   startPhoneRemoteTitleSync();
   return snapshot;
 }
