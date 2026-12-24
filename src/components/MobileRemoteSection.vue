@@ -10,6 +10,7 @@ import {
   clearPhoneRemoteTrustedDevices,
   denyPhoneRemote,
   getPhoneRemoteSnapshot,
+  isNewerWebRemoteSnapshot,
   openMobileDownloadPage,
   startPhoneRemoteIos,
   startPhoneRemoteWeb,
@@ -17,6 +18,7 @@ import {
   stopPhoneRemoteWeb,
   type NearbyRemoteSnapshot,
   type PhoneRemoteSnapshot,
+  type PhoneRemoteStartSource,
   type WebRemoteSnapshot,
 } from "../lib/bridge";
 import { t } from "../lib/i18n";
@@ -52,32 +54,25 @@ const showClearConfirm = ref(false);
 const startingWeb = ref(false);
 const now = ref(Math.floor(Date.now() / 1000));
 let startingTimer: ReturnType<typeof setTimeout> | undefined;
+let snapshotRevision = 0;
 
-const WEB_AUTO_RETRY_LIMIT = 3;
 const WEB_RENEW_LEAD_SECONDS = 15;
-const WEB_AUTO_RETRY_DELAY_MS = 1500;
-const TRANSIENT_WEB_FAILURES = new Set([
-  "network_unavailable",
-  "transport_failed",
-  "invalid_response",
-]);
-const webAutoRetries = ref(0);
-const webAutoRecovering = ref(false);
-const webAutoRecoveryAllowed = ref(true);
-let webAutoRetryTimer: ReturnType<typeof setTimeout> | undefined;
+const WEB_EXPIRED_RENEW_DELAY_MS = 1500;
+let webRenewTimer: ReturnType<typeof setTimeout> | undefined;
+const webAutoRenewing = ref(false);
+let webRenewKey = "";
 
-function clearWebAutoRetryTimer(): void {
-  if (webAutoRetryTimer !== undefined) {
-    clearTimeout(webAutoRetryTimer);
-    webAutoRetryTimer = undefined;
+function clearWebRenewTimer(): void {
+  if (webRenewTimer !== undefined) {
+    clearTimeout(webRenewTimer);
+    webRenewTimer = undefined;
   }
 }
 
-function resetWebAutoRecovery(): void {
-  clearWebAutoRetryTimer();
-  webAutoRetries.value = 0;
-  webAutoRecovering.value = false;
-  webAutoRecoveryAllowed.value = true;
+function resetWebAutoRenewal(): void {
+  clearWebRenewTimer();
+  webAutoRenewing.value = false;
+  webRenewKey = "";
 }
 
 function clearStartingTimer(): void {
@@ -87,10 +82,26 @@ function clearStartingTimer(): void {
   }
 }
 
+function acceptSnapshot(snapshot: PhoneRemoteSnapshot): void {
+  const current = local.value;
+  if (current && !isNewerWebRemoteSnapshot(snapshot.web, current.web)) {
+    // 迟到的 web 快照不得覆盖较新状态；其他通道（附近连接等）照常更新。
+    snapshotRevision += 1;
+    local.value = {
+      ...snapshot,
+      web: current.web,
+      webApproval: current.webApproval,
+    };
+    return;
+  }
+  snapshotRevision += 1;
+  local.value = snapshot;
+}
+
 watch(
   () => props.snapshot,
   (snapshot) => {
-    if (snapshot) local.value = snapshot;
+    if (snapshot) acceptSnapshot(snapshot);
   },
   { immediate: true },
 );
@@ -109,20 +120,6 @@ watch(
   },
 );
 
-let clock: ReturnType<typeof setInterval> | undefined;
-onMounted(() => {
-  clock = setInterval(() => {
-    now.value = Math.floor(Date.now() / 1000);
-    syncWebAutoRecovery();
-  }, 1000);
-});
-onUnmounted(() => {
-  if (clock) clearInterval(clock);
-  clearStartingTimer();
-  clearWebAutoRetryTimer();
-  stopFastPoll();
-});
-
 const visible = computed(() => local.value?.availability === "available");
 const gated = computed(() => local.value?.membership !== "active");
 const ios = computed<NearbyRemoteSnapshot>(() => local.value?.ios ?? emptyIos());
@@ -130,107 +127,108 @@ const web = computed<WebRemoteSnapshot>(() => local.value?.web ?? emptyWeb());
 const approval = computed(() => local.value?.approval ?? null);
 const trustedCount = computed(() => local.value?.trustedDeviceCount ?? 0);
 
-function webFailureIsTransient(code: string | null | undefined): boolean {
-  return typeof code === "string" && TRANSIENT_WEB_FAILURES.has(code);
+const webPreparing = computed(() => web.value.preparing === true);
+const webCreating = computed(
+  () => startingWeb.value || webPreparing.value || webAutoRenewing.value,
+);
+const webRetrySeconds = computed<number | null>(() => {
+  const retryAt = web.value.retryAt;
+  if (retryAt === null || retryAt === undefined) return null;
+  const left = retryAt - now.value;
+  return left > 0 ? left : 0;
+});
+
+interface WebRenewalNeed {
+  key: string;
+  delay: number;
 }
 
-function webNeedsAutoRecovery(): boolean {
-  if (
-    !webAutoRecoveryAllowed.value ||
-    !showWebDialog.value ||
-    !visible.value ||
-    gated.value
-  ) {
-    return false;
-  }
-  if (web.value.state === "expired") return true;
-  if (web.value.state === "failed") {
-    return webFailureIsTransient(web.value.failureCode);
-  }
+function webRenewalNeed(): WebRenewalNeed | null {
+  if (!showWebDialog.value || !visible.value || gated.value) return null;
+  if (busy.value || startingWeb.value || webPreparing.value) return null;
   if (web.value.state === "waiting_for_scan") {
-    return (
-      web.value.expiresAt !== null &&
-      web.value.expiresAt - now.value <= WEB_RENEW_LEAD_SECONDS
-    );
-  }
-  return web.value.state === "idle" && webAutoRecovering.value;
-}
-
-function scheduleWebAutoRecovery(): boolean {
-  if (
-    webAutoRetries.value >= WEB_AUTO_RETRY_LIMIT ||
-    !webNeedsAutoRecovery()
-  ) {
-    return false;
-  }
-  if (webAutoRetryTimer !== undefined) return true;
-  webAutoRecovering.value = true;
-  const delay =
-    web.value.state === "waiting_for_scan" ? 0 : WEB_AUTO_RETRY_DELAY_MS;
-  webAutoRetryTimer = setTimeout(() => {
-    webAutoRetryTimer = undefined;
-    if (
-      webAutoRetries.value >= WEB_AUTO_RETRY_LIMIT ||
-      !webNeedsAutoRecovery()
-    ) {
-      webAutoRecovering.value = false;
-      return;
+    const expiresAt = web.value.expiresAt;
+    if (expiresAt !== null && expiresAt - now.value <= WEB_RENEW_LEAD_SECONDS) {
+      return {
+        key: `${web.value.generation ?? "legacy"}:${expiresAt}`,
+        delay: 0,
+      };
     }
-    if (busy.value || startingWeb.value) return;
-    webAutoRetries.value += 1;
-    void startWeb({ auto: true });
-  }, delay);
-  return true;
+    return null;
+  }
+  if (web.value.state === "expired") {
+    return {
+      key: `${web.value.generation ?? "legacy"}:expired`,
+      delay: WEB_EXPIRED_RENEW_DELAY_MS,
+    };
+  }
+  return null;
 }
 
-function syncWebAutoRecovery(): void {
+function syncWebAutoRenewal(): void {
   if (!showWebDialog.value || !visible.value || gated.value) {
-    clearWebAutoRetryTimer();
-    webAutoRecovering.value = false;
+    clearWebRenewTimer();
+    webAutoRenewing.value = false;
     return;
   }
-  if (webAutoRetries.value >= WEB_AUTO_RETRY_LIMIT) {
-    clearWebAutoRetryTimer();
-    webAutoRecovering.value = false;
-    return;
-  }
-  if (startingWeb.value || busy.value) return;
-  if (!webNeedsAutoRecovery()) {
-    clearWebAutoRetryTimer();
-    webAutoRecovering.value = false;
-    return;
-  }
-  scheduleWebAutoRecovery();
+  if (webRenewTimer !== undefined || webAutoRenewing.value) return;
+  if (busy.value || startingWeb.value || webPreparing.value) return;
+  const need = webRenewalNeed();
+  if (!need || webRenewKey === need.key) return;
+  webRenewKey = need.key;
+  webAutoRenewing.value = true;
+  webRenewTimer = setTimeout(() => {
+    webRenewTimer = undefined;
+    webAutoRenewing.value = false;
+    const latest = webRenewalNeed();
+    if (!latest || latest.key !== need.key) return;
+    if (busy.value || startingWeb.value) return;
+    void startWeb({ auto: true });
+  }, need.delay);
 }
 
 watch(
-  () => [web.value.state, web.value.expiresAt, web.value.failureCode] as const,
-  ([state]) => {
-    if (state === "waiting_for_approval" || state === "connected") {
-      resetWebAutoRecovery();
-      webAutoRecoveryAllowed.value = false;
-    } else if (
-      state === "rejected" ||
-      state === "sign_in_required" ||
-      state === "plus_required" ||
-      state === "unavailable"
-    ) {
-      resetWebAutoRecovery();
-    } else if (state === "waiting_for_scan") {
-      clearWebAutoRetryTimer();
-      webAutoRecovering.value = false;
+  () => [web.value.state, web.value.expiresAt, web.value.failureCode, web.value.generation] as const,
+  ([state, expiresAt, failureCode, generation]) => {
+    void failureCode;
+    const snapshotKey =
+      state === "waiting_for_scan"
+        ? `${generation ?? "legacy"}:${expiresAt}`
+        : state === "expired"
+          ? `${generation ?? "legacy"}:expired`
+          : "";
+    if (snapshotKey !== webRenewKey) {
+      clearWebRenewTimer();
+      webAutoRenewing.value = false;
     }
-    syncWebAutoRecovery();
+    syncWebAutoRenewal();
   },
-  { immediate: true },
 );
 
 watch(showWebDialog, (open) => {
   if (open) {
-    syncWebAutoRecovery();
+    syncWebAutoRenewal();
   } else {
-    resetWebAutoRecovery();
+    resetWebAutoRenewal();
   }
+});
+
+watch(webCreating, (creating) => {
+  if (!creating) clearStartingTimer();
+});
+
+let clock: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  clock = setInterval(() => {
+    now.value = Math.floor(Date.now() / 1000);
+    syncWebAutoRenewal();
+  }, 1000);
+});
+onUnmounted(() => {
+  if (clock) clearInterval(clock);
+  clearStartingTimer();
+  resetWebAutoRenewal();
+  stopFastPoll();
 });
 
 const iosStatus = computed(() => {
@@ -281,7 +279,7 @@ const iosAction = computed(() => {
 
 const webStatus = computed(() => {
   if (!local.value || local.value.availability !== "available") return t("尚未开放");
-  if (startingWeb.value || webAutoRecovering.value) {
+  if (webCreating.value) {
     return t("正在创建手机遥控会话");
   }
   switch (web.value.state) {
@@ -308,7 +306,7 @@ const webStatus = computed(() => {
 
 const webTone = computed(() => {
   if (gated.value) return "";
-  if (startingWeb.value || webAutoRecovering.value) return "";
+  if (webCreating.value) return "";
   switch (web.value.state) {
     case "connected":
       return "success";
@@ -326,7 +324,7 @@ const webAction = computed(() => {
   if (web.value.state === "connected") {
     return webDisconnecting.value ? t("正在断开…") : t("断开连接");
   }
-  if (startingWeb.value || webAutoRecovering.value) return t("正在创建…");
+  if (webCreating.value) return t("正在创建…");
   if (
     web.value.state === "waiting_for_scan" ||
     web.value.state === "waiting_for_approval"
@@ -343,7 +341,7 @@ const webDialogState = computed<MiniProgramDialogState>(() => {
   if (local.value.membership === "sign_in_required") return "signInRequired";
   if (local.value.membership === "plus_required") return "plusRequired";
   if (
-    (startingWeb.value || webAutoRecovering.value) &&
+    webCreating.value &&
     web.value.state !== "connected" &&
     web.value.state !== "waiting_for_approval"
   ) {
@@ -409,7 +407,6 @@ const waitingForPhone = computed(
  */
 let fastPollTimer: number | undefined;
 let fastPollInFlight = false;
-let snapshotRevision = 0;
 
 function stopFastPoll(): void {
   if (fastPollTimer !== undefined) {
@@ -432,7 +429,7 @@ function syncFastPoll(): void {
     void getPhoneRemoteSnapshot()
       .then((snapshot) => {
         if (revision === snapshotRevision && !busy.value) {
-          local.value = snapshot;
+          acceptSnapshot(snapshot);
         }
       })
       .catch(() => undefined)
@@ -445,8 +442,7 @@ function syncFastPoll(): void {
 watch([visible, gated, waitingForPhone], syncFastPoll, { immediate: true });
 
 function applySnapshot(snapshot: PhoneRemoteSnapshot): void {
-  snapshotRevision += 1;
-  local.value = snapshot;
+  acceptSnapshot(snapshot);
   actionError.value = "";
 }
 
@@ -481,54 +477,41 @@ async function onIosAction(): Promise<void> {
 
 async function startWeb(options: { auto?: boolean } = {}): Promise<void> {
   if (busy.value || startingWeb.value) return;
-  clearWebAutoRetryTimer();
-  if (!options.auto) {
-    webAutoRetries.value = 0;
-    webAutoRecovering.value = false;
-    webAutoRecoveryAllowed.value = true;
-  }
+  if (webRetrySeconds.value !== null && webRetrySeconds.value > 0) return;
+  const source: PhoneRemoteStartSource = options.auto ? "auto" : "manual";
+  clearWebRenewTimer();
+  webAutoRenewing.value = false;
   startingWeb.value = true;
   clearStartingTimer();
   startingTimer = setTimeout(() => {
-    startingWeb.value = false;
     startingTimer = undefined;
-    if (web.value.state === "idle") {
-      webAutoRecovering.value = false;
+    if (webCreating.value) {
+      // 45 秒只更新提示，不解锁新创建：是否结束由宿主快照决定。
       actionError.value = t("操作没有完成，请稍后重试");
     }
-    // 建会话在网络劣化时会重试并随后拉取小程序码，耗时可能超过 30 秒；45 秒只做兜底。
   }, 45000);
   busy.value = "start";
   actionError.value = "";
   try {
-    applySnapshot(await startPhoneRemoteWeb());
-    if (web.value.state !== "idle") {
-      startingWeb.value = false;
-      clearStartingTimer();
-    }
+    const snapshot = await startPhoneRemoteWeb(source);
+    applySnapshot(snapshot);
   } catch (error) {
-    startingWeb.value = false;
-    clearStartingTimer();
-    if (showWebDialog.value && webAutoRetries.value < WEB_AUTO_RETRY_LIMIT) {
-      webAutoRecovering.value = true;
-      if (scheduleWebAutoRecovery()) return;
-    }
-    webAutoRecovering.value = false;
     fail(error);
   } finally {
+    startingWeb.value = false;
     busy.value = "";
-    syncWebAutoRecovery();
+    syncWebAutoRenewal();
   }
 }
 
 async function onManualRetryWeb(): Promise<void> {
-  resetWebAutoRecovery();
+  if (webRetrySeconds.value !== null && webRetrySeconds.value > 0) return;
   await startWeb();
 }
 
 function closeWebDialog(): void {
   showWebDialog.value = false;
-  resetWebAutoRecovery();
+  resetWebAutoRenewal();
 }
 
 async function onWebAction(): Promise<void> {
@@ -545,6 +528,7 @@ async function onWebAction(): Promise<void> {
   showWebDialog.value = true;
   if (web.value.state === "unavailable") return;
   if (local.value?.membership === "sign_in_required") return;
+  if (webPreparing.value) return;
   const refreshable = ["idle", "expired", "rejected", "failed"].includes(
     web.value.state,
   );
@@ -626,7 +610,7 @@ async function onCancelWaiting(): Promise<void> {
 
 async function onDisconnectWeb(): Promise<void> {
   if (busy.value) return;
-  resetWebAutoRecovery();
+  resetWebAutoRenewal();
   webDisconnecting.value = true;
   busy.value = "disconnect";
   actionError.value = "";
@@ -763,7 +747,7 @@ async function onOpenMobileDownloadPage(): Promise<void> {
           class="secondary-button mobile-action"
           :class="{ 'crown-action': gated, danger: web.state === 'connected' }"
           type="button"
-          :disabled="busy !== '' || startingWeb || webAutoRecovering"
+          :disabled="busy !== '' || webCreating"
           @click="onWebAction"
         >
           <CrownIcon v-if="gated" class="crown-icon" />
@@ -835,6 +819,7 @@ async function onOpenMobileDownloadPage(): Promise<void> {
       :busy="dialogBusy"
       :message="actionError"
       :failure-code="web.failureCode ?? null"
+      :retry-after-seconds="webRetrySeconds"
       @close="closeWebDialog"
       @start="onManualRetryWeb"
       @disconnect="onDisconnectWeb"

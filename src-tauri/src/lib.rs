@@ -1361,8 +1361,11 @@ fn clear_phone_remote_trusted_devices(
 #[tauri::command]
 fn start_phone_remote_web(
     state: tauri::State<'_, AppState>,
+    source: Option<String>,
 ) -> Result<remote::PhoneRemoteSnapshot, String> {
-    state.phone_remote.start_web()
+    state
+        .phone_remote
+        .start_web_with_source(source.as_deref().unwrap_or("manual"))
 }
 
 #[tauri::command]

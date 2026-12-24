@@ -72,6 +72,15 @@ pub struct WebRemoteSnapshot {
     /// 失败时由私有宿主带出的稳定错误码；成功时省略。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_code: Option<String>,
+    /// 快照代次（公开不可用或旧宿主为 0）。界面据此丢弃迟到快照。
+    pub generation: u64,
+    /// 代内递增序号。
+    pub sequence: u64,
+    /// 正在准备（授权、退避、取码或等待旧任务释放后启动）。
+    pub preparing: bool,
+    /// 被限流时的冷却结束时刻（Unix 秒）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -112,6 +121,10 @@ impl PhoneRemoteSnapshot {
                 device_name: None,
                 mini_program_code: None,
                 failure_code: None,
+                generation: 0,
+                sequence: 0,
+                preparing: false,
+                retry_at: None,
             },
             trusted_device_count: 0,
             approval: None,
@@ -131,6 +144,10 @@ pub trait PhoneRemoteRuntime: Send + Sync {
     fn set_button_titles(&self, _titles: BTreeMap<String, String>) {}
 
     fn start_web(&self) -> Result<PhoneRemoteSnapshot, String>;
+    /// 带启动来源的建连（manual / auto_renew / retry）。旧私有组件只实现 start_web。
+    fn start_web_with_source(&self, _source: &str) -> Result<PhoneRemoteSnapshot, String> {
+        self.start_web()
+    }
     fn stop_web(&self) -> Result<PhoneRemoteSnapshot, String>;
 
     /// 退出前调用；必须幂等。公开实现是 no-op。
@@ -201,6 +218,9 @@ mod tests {
         assert_eq!(json["membership"], "plus_required");
         assert_eq!(json["ios"]["state"], "idle");
         assert_eq!(json["web"]["state"], "idle");
+        assert_eq!(json["web"]["generation"], 0);
+        assert_eq!(json["web"]["sequence"], 0);
+        assert_eq!(json["web"]["preparing"], false);
         assert_eq!(json["trustedDeviceCount"], 0);
         assert!(json["approval"].is_null());
         assert!(json["webApproval"].is_null());
