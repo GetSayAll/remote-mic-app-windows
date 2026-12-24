@@ -4,7 +4,13 @@ import HotkeyEditorDialog from "../components/HotkeyEditorDialog.vue";
 import ImeAutoSwitchCard from "../components/ImeAutoSwitchCard.vue";
 import { useImeAutoSwitch } from "../lib/ime-auto-switch";
 import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
-import { validateVoiceHotkeyKeys } from "../lib/voice-hotkey-rules";
+import {
+  buildCommonVoiceShortcutOptions,
+  isPresetShortcut,
+  sanitizeCustomShortcuts,
+  shortcutIdentity,
+  validShortcutChord,
+} from "../lib/voice-shortcut-catalog";
 import { t } from "../lib/i18n";
 import {
   normalizeVoiceAudioHealth,
@@ -131,21 +137,6 @@ const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
   { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
 ];
 
-function shortcutIdentity(keys: readonly string[]): string {
-  return [...keys].sort().join("+");
-}
-function isPresetShortcut(keys: readonly string[]): boolean {
-  const id = shortcutIdentity(keys);
-  return OTHER_CHORD_OPTIONS.some((option) => shortcutIdentity(option.keys) === id);
-}
-function validShortcutChord(chord: KeyChord | null | undefined): chord is KeyChord {
-  return Boolean(
-    chord &&
-      Array.isArray(chord.keys) &&
-      chord.keys.length > 0 &&
-      validateVoiceHotkeyKeys(chord.keys) === null,
-  );
-}
 const activeVoiceHotkeyKeys = computed(() =>
   voiceHotkey.value ? shortcutIdentity(voiceHotkey.value.keys) : "",
 );
@@ -154,38 +145,9 @@ function chordKeysActive(keys: readonly string[]): boolean {
 }
 
 /** 常用语音快捷键：固定预设 + 用户自定义项（含旧配置里当前生效的自定义组合）。 */
-const customShortcutOptions = computed<
-  Array<{ id: string; keys: KeyCode[]; label: string; custom: boolean }>
->(() => {
-  const seen = new Set(OTHER_CHORD_OPTIONS.map((option) => shortcutIdentity(option.keys)));
-  const result: Array<{ id: string; keys: KeyCode[]; label: string; custom: boolean }> = [];
-  const add = (chord: KeyChord | null | undefined, allowLegacy: boolean) => {
-    if (!chord || !Array.isArray(chord.keys) || chord.keys.length === 0) return;
-    if (!allowLegacy && !validShortcutChord(chord)) return;
-    const id = shortcutIdentity(chord.keys);
-    if (seen.has(id)) return;
-    seen.add(id);
-    result.push({
-      id,
-      keys: [...chord.keys],
-      label: voiceHoldHotkeyLabel({ keys: chord.keys }),
-      custom: true,
-    });
-  };
-  for (const chord of customShortcuts.value) add(chord, false);
-  // 老用户当前生效的自定义键即使不符合现行严格校验也要显示并保持选中，不能“丢失”。
-  add(voiceHotkey.value, true);
-  return result;
-});
-const commonShortcutOptions = computed(() => [
-  ...OTHER_CHORD_OPTIONS.map((option) => ({
-    id: shortcutIdentity(option.keys),
-    keys: [...option.keys],
-    label: t(option.label),
-    custom: false,
-  })),
-  ...customShortcutOptions.value,
-]);
+const commonShortcutOptions = computed(() =>
+  buildCommonVoiceShortcutOptions(customShortcuts.value, voiceHotkey.value),
+);
 
 /**
  * 选择输入工具：立即把该工具要求的"按住说话快捷键"落盘（用户不需要理解快捷键），
@@ -368,7 +330,7 @@ async function rememberCustomShortcut(chord: KeyChord): Promise<boolean> {
 
 async function removeCustomShortcut(id: string): Promise<void> {
   if (voiceSessionLocked.value || savingCustomShortcuts.value || savingVoiceHotkey.value) return;
-  const option = customShortcutOptions.value.find((item) => item.id === id);
+  const option = commonShortcutOptions.value.find((item) => item.custom && item.id === id);
   if (!option) return;
   const fallback = [...(OTHER_CHORD_OPTIONS[0]?.keys ?? ["right_alt"])];
   const previous = customShortcuts.value;
@@ -786,9 +748,7 @@ async function initializeShortcutSettings(): Promise<void> {
   ]);
   voiceHotkey.value = chord;
   customShortcuts.value = Array.isArray(savedCustomShortcuts)
-    ? savedCustomShortcuts.filter(
-        (item) => validShortcutChord(item) && !isPresetShortcut(item.keys),
-      )
+    ? sanitizeCustomShortcuts(savedCustomShortcuts)
     : [];
   // 读取失败时列表是未知状态，不能把当前键写回去覆盖已有自定义列表。
   if (!customShortcutsLoadFailed) await ensureLegacyCustomShortcutSaved(chord);
@@ -896,10 +856,7 @@ const step2Tips = computed<Array<{ title: string; text: string }>>(() => {
     }
     tips.push({
       title: t("避免冲突"),
-      text:
-        voiceInputTool.value === "vokie"
-          ? t("不要和其他语音工具使用同一个快捷键。")
-          : t("多个语音工具不要设同一个快捷键。"),
+      text: t("多个语音工具不要设同一个快捷键。"),
     });
     return tips;
   }

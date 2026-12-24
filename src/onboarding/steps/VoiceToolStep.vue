@@ -87,7 +87,7 @@ const vokieTips = computed(() => {
   }
   tips.push({
     title: t("避免冲突"),
-    text: t("不要和其他语音工具使用同一个快捷键。"),
+    text: t("多个语音工具不要设同一个快捷键。"),
   });
   return tips;
 });

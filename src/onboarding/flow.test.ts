@@ -41,7 +41,6 @@ function makeContext(
       vokieRunning: false,
       typelessInstalled: false,
       typelessRunning: false,
-      otherHotkeyChosen: true,
       otherImeTargetReady: true,
       ...patch.voiceTool,
     },
@@ -157,11 +156,6 @@ describe("onboarding gates", () => {
       "voice_tool",
       { voiceTool: { tool: "vokie", vokieInstalled: true, vokieRunning: false } },
       "tool.vokie.not_running",
-    ],
-    [
-      "voice_tool",
-      { voiceTool: { tool: "other", otherHotkeyChosen: false } },
-      "tool.hotkey_unset",
     ],
     [
       "voice_tool",

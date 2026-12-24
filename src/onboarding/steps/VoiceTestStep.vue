@@ -3,8 +3,8 @@
  * 向导 · 第 2 页（试一下）：③ 语音快捷键设置 → ④ 语音输入工具设置 → 测试一下。
  *
  * 2026-12-24 改版（对齐「语音输入」设置页 + 评审结论）：
- * - ③ 的「自定义」弹窗与「语音输入」设置页共用（按键录入 + 手动选择）；
- *   常用快捷键芯片直接复用 chooseOtherKeys（沿用暂存 + 落盘链路，不改变按键注入行为）。
+ * - ③ 常用语音快捷键与「语音输入」设置页共用同一份选项（可新增/删除自定义、切换预设），
+ *   自定义弹窗也共用（按键录入 + 手动选择）；落盘走页面统一的暂存链路。
  * - 原第 2 页黄色核对卡拆成 ④「一次性设置 / 每次使用」。
  * - 输入框（测试框）与焦点/读回/清空逻辑保持 2026-10-13 起的口径不变：
  *   文字上屏判据、手动输入阴性对照、迟到翻案都依赖这里的 DOM 行为，不要改
@@ -12,12 +12,11 @@
  */
 import { computed, nextTick, ref } from "vue";
 import HotkeyEditorDialog from "../../components/HotkeyEditorDialog.vue";
+import { type KeyCode, type VoiceInputTool } from "../../lib/bridge";
 import {
-  voiceHoldHotkeyLabel,
-  type KeyCode,
-  type VoiceInputTool,
-} from "../../lib/bridge";
-import { OTHER_CHORD_OPTIONS } from "../../lib/voice-hotkey-options";
+  shortcutIdentity,
+  type VoiceShortcutOption,
+} from "../../lib/voice-shortcut-catalog";
 import { t } from "../../lib/i18n";
 import type { VoiceAttemptState } from "../voice-attempt";
 
@@ -30,19 +29,24 @@ const props = defineProps<{
    * 为真时状态行显示等待文案，不显示失败卡。
    */
   waitingDelayedFailure: boolean;
-  focused: boolean;
   hotkeyText: string;
   audioText: string;
   /** Typeless：语音键是「按一下开始、再按一下结束」，文案与等待状态随之切换。 */
   tapMode: boolean;
   /** 当前输入工具（决定 ③ 的快捷键交互与 ④ 的设置清单）。 */
   tool: VoiceInputTool | null;
-  /** 「语音输入工具」已保存的按键（null = 从未选过；[] = 旧版「不按键」）。 */
-  otherKeys: KeyCode[] | null;
+  /** 常用语音快捷键选项（预设 + 已保存/当前自定义，与「语音输入」页同源）。 */
+  shortcutOptions: VoiceShortcutOption[];
+  /** 当前生效快捷键；null 表示未设置/旧版「不按键」。 */
+  currentKeys: KeyCode[] | null;
   /** 保存快捷键失败等提示（来自页面 toolMessage）。 */
   toolMessage: string;
-  /** 保存「语音输入工具」快捷键（暂存 + 落盘）；返回 false 时弹窗保持打开并显示错误。 */
-  saveOtherKeys: (keys: KeyCode[]) => Promise<boolean>;
+  /** 选择常用快捷键（暂存 + 落盘）；返回 false 时由页面显示错误。 */
+  applyShortcutKeys: (keys: KeyCode[]) => Promise<boolean>;
+  /** 自定义弹窗保存：应用快捷键并记入常用列表；返回 false 时弹窗保持打开。 */
+  saveCustomShortcutKeys: (keys: KeyCode[]) => Promise<boolean>;
+  /** 删除常用区里的自定义快捷键。 */
+  removeCustomShortcut: (id: string) => Promise<void>;
 }>();
 
 const emit = defineEmits<{
@@ -50,7 +54,6 @@ const emit = defineEmits<{
   focus: [];
   blur: [];
   retry: [];
-  chooseOtherKeys: [keys: KeyCode[]];
 }>();
 
 const box = ref<HTMLInputElement | null>(null);
@@ -83,49 +86,47 @@ const sessionLocked = computed(
 );
 
 // ---- 步骤 ③：语音快捷键设置 ----
-const presetSelected = computed(() =>
-  OTHER_CHORD_OPTIONS.some((option) => isOtherKeySelected(option.keys)),
-);
-const customChordActive = computed(() => props.otherKeys !== null && !presetSelected.value);
-const currentChordHint = computed(() => {
-  if (props.otherKeys === null) return "";
-  const chord = props.otherKeys.length
-    ? voiceHoldHotkeyLabel({ keys: props.otherKeys })
-    : t("不按键");
-  return t("当前快捷键：{chord}", { chord });
-});
-const fixedShortcutHint = computed(() =>
-  props.tapMode
-    ? t("按一下遥控器语音键 = 两次右 Alt 点按")
-    : t("此语音工具固定使用上面的快捷键。"),
-);
-/** ③ 面板底部的小字：other 仅在自定义/旧「不按键」时显示当前组合；Vokie/Typeless 显示固定键说明。 */
-const shortcutHint = computed(() => {
-  if (!props.tool) return "";
-  if (props.tool === "other") {
-    return customChordActive.value ? currentChordHint.value : "";
-  }
-  return fixedShortcutHint.value;
-});
-
-function isOtherKeySelected(keys: KeyCode[]): boolean {
-  return JSON.stringify(props.otherKeys ?? null) === JSON.stringify(keys);
-}
-
-function choosePreset(keys: KeyCode[]): void {
-  if (sessionLocked.value) return;
-  customNotice.value = "";
-  emit("chooseOtherKeys", [...keys]);
-}
-
-// ---- 自定义组合键弹窗（与「语音输入」设置页共用：按键录入 + 手动选择） ----
 const customOpen = ref(false);
 const customError = ref("");
 const customNotice = ref("");
 const savingCustom = ref(false);
+const applyingShortcut = ref(false);
+const shortcutBusy = computed(
+  () => sessionLocked.value || applyingShortcut.value || savingCustom.value,
+);
+const activeShortcutId = computed(() =>
+  props.currentKeys?.length ? shortcutIdentity(props.currentKeys) : "",
+);
 
+function shortcutActive(keys: readonly KeyCode[]): boolean {
+  return shortcutIdentity(keys) === activeShortcutId.value;
+}
+
+async function selectShortcut(keys: KeyCode[]): Promise<void> {
+  if (shortcutBusy.value) return;
+  customNotice.value = "";
+  applyingShortcut.value = true;
+  try {
+    await props.applyShortcutKeys([...keys]);
+  } finally {
+    applyingShortcut.value = false;
+  }
+}
+
+async function deleteCustomShortcut(id: string): Promise<void> {
+  if (shortcutBusy.value) return;
+  customNotice.value = "";
+  applyingShortcut.value = true;
+  try {
+    await props.removeCustomShortcut(id);
+  } finally {
+    applyingShortcut.value = false;
+  }
+}
+
+// ---- 自定义组合键弹窗（与「语音输入」设置页共用：按键录入 + 手动选择） ----
 function openCustomEditor(): void {
-  if (sessionLocked.value) return;
+  if (shortcutBusy.value) return;
   customNotice.value = "";
   customError.value = "";
   customOpen.value = true;
@@ -152,7 +153,7 @@ async function saveCustomKeys(keys: KeyCode[]): Promise<void> {
   savingCustom.value = true;
   customError.value = "";
   try {
-    const ok = await props.saveOtherKeys(keys);
+    const ok = await props.saveCustomShortcutKeys(keys);
     await nextTick();
     if (!ok) {
       customError.value = props.toolMessage || t("保存语音键失败，请重试。");
@@ -260,47 +261,46 @@ defineExpose({ focusBox, clearBox, readValue });
         </div>
         <div class="step-body">
           <div v-if="tool" class="voice-shortcut-panel">
-            <div class="voice-shortcut-panel-head">
-              <strong class="voice-shortcut-panel-title">{{ t("常用语音快捷键") }}</strong>
-            </div>
-            <div v-if="tool === 'other'" class="voice-shortcut-chips onboarding-preset-select">
+            <strong class="voice-shortcut-panel-title">{{ t("常用语音快捷键") }}</strong>
+            <div class="voice-shortcut-chips onboarding-preset-select">
               <span
-                v-for="option in OTHER_CHORD_OPTIONS"
+                v-for="option in shortcutOptions"
                 :key="option.id"
                 class="voice-shortcut-chip"
-                :class="{ selected: isOtherKeySelected(option.keys) }"
+                :class="{ selected: shortcutActive(option.keys), custom: option.custom }"
               >
                 <button
                   class="voice-shortcut-select"
                   type="button"
-                  :aria-pressed="isOtherKeySelected(option.keys)"
-                  :disabled="sessionLocked"
-                  @click="choosePreset(option.keys)"
+                  :aria-pressed="shortcutActive(option.keys)"
+                  :disabled="shortcutBusy"
+                  @click="selectShortcut(option.keys)"
                 >
-                  {{ t(option.label) }}
+                  {{ option.label }}
+                </button>
+                <button
+                  v-if="option.custom"
+                  class="voice-shortcut-delete"
+                  type="button"
+                  :aria-label="t('删除 {chord}', { chord: option.label })"
+                  :title="t('删除')"
+                  :disabled="shortcutBusy"
+                  @click="deleteCustomShortcut(option.id)"
+                >
+                  ×
                 </button>
               </span>
               <button
                 class="chip voice-shortcut-add"
-                :class="{ selected: customChordActive }"
+                :class="{ selected: customOpen }"
                 type="button"
-                :aria-pressed="customChordActive"
-                :disabled="sessionLocked"
+                :aria-pressed="customOpen"
+                :disabled="shortcutBusy"
                 @click="openCustomEditor"
               >
                 {{ t("自定义") }}
               </button>
             </div>
-            <div v-else class="voice-shortcut-chips">
-              <span class="voice-shortcut-chip selected">
-                <button class="voice-shortcut-select" type="button" disabled>
-                  {{ t("右 Alt") }}
-                </button>
-              </span>
-            </div>
-            <p v-if="shortcutHint" class="voice-hotkey-message tiny muted">
-              {{ shortcutHint }}
-            </p>
             <p v-if="customNotice" class="tiny muted onboarding-hotkey-notice">
               {{ customNotice }}
             </p>
@@ -367,7 +367,7 @@ defineExpose({ focusBox, clearBox, readValue });
             ref="box"
             class="voice-test-input onboarding-voice-input"
             type="text"
-            :placeholder="t('你说的话会出现在这里')"
+            :placeholder="t('鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字')"
             autocomplete="off"
             spellcheck="false"
             @input="$emit('input')"
@@ -389,13 +389,6 @@ defineExpose({ focusBox, clearBox, readValue });
     <p v-if="statusText" class="onboarding-status-line onboarding-test-status">
       <span class="onboarding-wave-mark" aria-hidden="true">▍▍▍</span>{{ statusText }}
     </p>
-    <p v-if="!focused" class="onboarding-muted onboarding-test-hint">
-      {{
-        tapMode
-          ? t("先点一下输入框，再按一下遥控器语音键。")
-          : t("先点一下输入框，再按住遥控器语音键。")
-      }}
-    </p>
 
     <div v-if="result === 'passed'" class="onboarding-card success">
       <p class="onboarding-success">
@@ -415,7 +408,7 @@ defineExpose({ focusBox, clearBox, readValue });
     <HotkeyEditorDialog
       :open="customOpen"
       :subtitle="t('设置语音输入工具的快捷键，保存后立即生效。')"
-      :current-keys="otherKeys"
+      :current-keys="currentKeys"
       :saving="savingCustom"
       :locked="sessionLocked"
       :error-message="customError"

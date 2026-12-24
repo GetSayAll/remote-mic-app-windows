@@ -9,11 +9,13 @@ import {
   getOnboardingState,
   getOtherVoiceHotkey,
   getRuntimeSnapshot,
+  getVoiceCustomShortcuts,
   getSetupRequirements,
   getTypelessInstallation,
   getVokieInstallation,
   getVoiceHoldHotkey,
   getVoiceInputTool,
+  getVoiceToolHotkey,
   isRecommendedVoiceEndpoint,
   launchTypeless,
   launchVokie,
@@ -30,6 +32,8 @@ import {
   selectAudioEndpoint,
   setMappingSuspension,
   setOtherVoiceHotkey,
+  setVoiceCustomShortcuts,
+  setVoiceToolHotkey,
   skipOnboarding,
   stageOnboardingVoiceBinding,
   subscribeButtonEdges,
@@ -51,6 +55,13 @@ import {
 import { t } from "../lib/i18n";
 import { useImeAutoSwitch } from "../lib/ime-auto-switch";
 import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
+import {
+  buildCommonVoiceShortcutOptions,
+  isPresetShortcut,
+  sanitizeCustomShortcuts,
+  shortcutIdentity,
+  validShortcutChord,
+} from "../lib/voice-shortcut-catalog";
 import { buildRepairRestartNotice, buildSetupNotice } from "../lib/setup-readiness";
 import { runSetupRepair } from "../lib/setup-repair";
 import { reportOnboardingEvent } from "../onboarding/diagnostics";
@@ -441,6 +452,14 @@ let voiceToolStateLoaded = false;
 const configuredTool = ref<VoiceInputTool | null>(null);
 const currentHotkey = ref<KeyChord | null>(null);
 const otherKeys = ref<KeyCode[] | null>(null);
+const customShortcuts = ref<KeyChord[]>([]);
+const savingCustomShortcuts = ref(false);
+let customShortcutsLoadFailed = false;
+/** Vokie / Typeless 各自的快捷键记忆（切换工具再回来时按它恢复）。 */
+const toolHotkeyMemory = ref<Record<"vokie" | "typeless", KeyCode[] | null>>({
+  vokie: null,
+  typeless: null,
+});
 const vokie = ref<VokieInstallation | null>(null);
 const typeless = ref<TypelessInstallation | null>(null);
 const typelessRunning = computed(() => typeless.value?.running === true);
@@ -472,6 +491,12 @@ const quitNoticeTool = ref<VoiceToolQuitTarget | null>(null);
 const quitNoticeError = ref(false);
 const hotkeyLabel = computed(() =>
   currentHotkey.value ? voiceHoldHotkeyLabel(currentHotkey.value) : t("不按键"),
+);
+const shortcutOptions = computed(() =>
+  buildCommonVoiceShortcutOptions(customShortcuts.value, currentHotkey.value),
+);
+const activeShortcutKeys = computed<KeyCode[] | null>(() =>
+  currentHotkey.value?.keys?.length ? [...currentHotkey.value.keys] : null,
 );
 
 // ---- 自动切换输入法（第 1 页「语音输入工具」选中时展开；2026-12-24 改版） ----
@@ -539,7 +564,6 @@ const gateContext = computed<OnboardingContext>(() => {
       vokieRunning: vokie.value?.running === true,
       typelessInstalled: typeless.value?.installed === true,
       typelessRunning: typelessRunning.value,
-      otherHotkeyChosen: otherKeys.value !== null,
       otherImeTargetReady: otherImeTargetReady.value,
     },
     // 步骤⑤–⑦ 的上下文：①②④ 的真实验证在会话内由对应步骤置位。
@@ -593,7 +617,6 @@ const sidePanel = computed(() => {
     audioLastError: audioSnapshot.value?.lastError ?? platform?.audio.lastError ?? null,
     scanningAudio: scanningAudio.value,
     tool,
-    hotkeyReady: tool !== null && (tool !== "other" || otherKeys.value !== null),
     imeEnabled: otherImeTargetApplicable.value,
     imeTargetReady: otherImeTargetReady.value,
     vokieRunning: vokie.value?.running === true,
@@ -629,7 +652,6 @@ const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "tool.vokie.not_running": "Vokie 没有运行；打开它再重新检测。",
   "tool.typeless.not_installed": "没有检测到 Typeless；从官网安装后回来重新检测。",
   "tool.typeless.not_running": "Typeless 没有运行；打开它再重新检测。",
-  "tool.hotkey_unset": "为「语音输入工具」选择语音键，再继续。",
   "tool.im_target_unset": "选择目标输入法，再继续。",
   "voice_test.not_verified": "完成一次真实的语音上屏测试，再继续。",
   "controls.not_confirmed": "按 3 个不同的普通按键（推荐主页、OK 或方向键），再继续。",
@@ -1373,8 +1395,12 @@ async function openDownloadPage(): Promise<void> {
 function hotkeyForTool(tool: VoiceInputTool): KeyChord | null {
   switch (tool) {
     case "vokie":
-    case "typeless":
-      return { keys: ["right_alt"] };
+    case "typeless": {
+      const remembered = toolHotkeyMemory.value[tool];
+      return {
+        keys: remembered?.length ? [...remembered] : [...OTHER_CHORD_OPTIONS[0].keys],
+      };
+    }
     case "other": {
       const keys = otherKeys.value ?? [];
       return keys.length ? { keys } : null;
@@ -1385,22 +1411,47 @@ function hotkeyForTool(tool: VoiceInputTool): KeyChord | null {
 async function prepareVoiceToolStep(): Promise<void> {
   toolMessage.value = "";
   voiceToolStateLoaded = true;
+  customShortcutsLoadFailed = false;
   const started = performance.now();
   // 该调用同时服务第⑤步与第⑥步（重启后直接落在第⑥步时补读配置），故按当前步骤记录。
   reportStepAction(step.value, "read_tool_state", "unknown");
   try {
-    const [tool, hotkey, other, vokieState, typelessState] = await Promise.all([
+    const [
+      tool,
+      hotkey,
+      other,
+      vokieState,
+      typelessState,
+      savedCustomShortcuts,
+      vokieHotkey,
+      typelessHotkey,
+    ] = await Promise.all([
       getVoiceInputTool(),
       getVoiceHoldHotkey(),
       getOtherVoiceHotkey(),
       getVokieInstallation().catch(() => null),
       getTypelessInstallation().catch(() => null),
+      getVoiceCustomShortcuts().catch((error) => {
+        customShortcutsLoadFailed = true;
+        console.warn("[onboarding] get_voice_custom_shortcuts", error);
+        return [] as KeyChord[];
+      }),
+      getVoiceToolHotkey("vokie").catch(() => null),
+      getVoiceToolHotkey("typeless").catch(() => null),
     ]);
     stagedTool.value = tool;
     currentHotkey.value = hotkey;
     otherKeys.value = tool === "other" ? hotkey?.keys ?? [] : other;
+    customShortcuts.value = sanitizeCustomShortcuts(savedCustomShortcuts);
+    const activeKeys = hotkey?.keys?.length ? [...hotkey.keys] : null;
+    toolHotkeyMemory.value = {
+      vokie: tool === "vokie" && activeKeys ? activeKeys : vokieHotkey?.length ? [...vokieHotkey] : null,
+      typeless:
+        tool === "typeless" && activeKeys ? activeKeys : typelessHotkey?.length ? [...typelessHotkey] : null,
+    };
     vokie.value = vokieState;
     typeless.value = typelessState;
+    if (!customShortcutsLoadFailed) await ensureLegacyOnboardingCustomShortcutSaved(hotkey);
     reportStepAction(step.value, "read_tool_state", "passed", {
       elapsedMs: actionElapsed(started),
     });
@@ -1417,6 +1468,22 @@ async function prepareVoiceToolStep(): Promise<void> {
     reportStepAction(step.value, "read_tool_state", "failed", {
       elapsedMs: actionElapsed(started),
     });
+  }
+}
+
+async function ensureLegacyOnboardingCustomShortcutSaved(
+  chord: KeyChord | null,
+): Promise<void> {
+  if (!validShortcutChord(chord) || isPresetShortcut(chord.keys)) return;
+  const id = shortcutIdentity(chord.keys);
+  if (customShortcuts.value.some((item) => shortcutIdentity(item.keys) === id)) return;
+  const next = [...customShortcuts.value, { keys: [...chord.keys] }];
+  customShortcuts.value = next;
+  try {
+    const saved = await setVoiceCustomShortcuts(next);
+    if (Array.isArray(saved)) customShortcuts.value = saved;
+  } catch (error) {
+    console.warn("[onboarding] migrate_custom_shortcut", error);
   }
 }
 
@@ -1475,9 +1542,8 @@ async function selectTool(tool: VoiceInputTool): Promise<void> {
     });
     return;
   }
-  // 语音输入工具/Vokie 用右 Alt；Typeless 的结束键也是右 Alt。选中即刷新 Vokie
-  // 运行状态，冲突要立刻可见。
   if (tool === "vokie" || tool === "typeless") {
+    if (hotkey?.keys?.length) toolHotkeyMemory.value[tool] = [...hotkey.keys];
     // refreshVokieState 内部会一起刷新 Typeless。
     void refreshVokieState();
   }
@@ -1535,6 +1601,116 @@ async function chooseOtherKeys(keys: KeyCode[]): Promise<boolean> {
     await startVoiceTestSession();
   }
   return true;
+}
+
+async function applyAppToolShortcutKeys(
+  tool: "vokie" | "typeless",
+  keys: KeyCode[],
+): Promise<boolean> {
+  if (keys.length === 0) return false;
+  toolMessage.value = "";
+  const chord: KeyChord = { keys: [...keys] };
+  const started = performance.now();
+  reportStepAction(step.value, "stage_binding", "unknown", { detail: tool });
+  try {
+    await stageOnboardingVoiceBinding(tool, chord);
+    reportStepAction(step.value, "stage_binding", "passed", {
+      detail: tool,
+      elapsedMs: actionElapsed(started),
+    });
+  } catch (error) {
+    logRawError("stage_binding", error);
+    toolMessage.value = t("保存语音键失败，请重试。");
+    reportStepAction(step.value, "stage_binding", "failed", {
+      detail: tool,
+      elapsedMs: actionElapsed(started),
+    });
+    return false;
+  }
+  currentHotkey.value = chord;
+  toolHotkeyMemory.value[tool] = chord.keys;
+  try {
+    await setVoiceToolHotkey(tool, chord.keys);
+  } catch (error) {
+    logRawError("save_voice_tool_hotkey", error);
+    toolMessage.value = t("操作没有完成，请稍后重试。");
+  }
+  reportOnboardingEvent({
+    kind: "tool_selected",
+    result: "passed",
+    reason: "tool_keys",
+    step: "voice_tool",
+    detail: tool,
+  });
+  if (step.value === "voice_test" && !voiceVerified.value) {
+    await startVoiceTestSession();
+  }
+  return true;
+}
+
+async function applyShortcutKeys(keys: KeyCode[]): Promise<boolean> {
+  const tool = stagedTool.value ?? configuredTool.value;
+  if (!tool) return false;
+  if (tool === "other") return chooseOtherKeys([...keys]);
+  return applyAppToolShortcutKeys(tool, keys);
+}
+
+async function rememberOnboardingCustomShortcut(chord: KeyChord): Promise<void> {
+  if (!validShortcutChord(chord) || isPresetShortcut(chord.keys)) return;
+  if (customShortcutsLoadFailed) {
+    try {
+      const loaded = await getVoiceCustomShortcuts();
+      customShortcuts.value = sanitizeCustomShortcuts(loaded);
+      customShortcutsLoadFailed = false;
+    } catch (error) {
+      logRawError("load_voice_custom_shortcuts", error);
+      toolMessage.value = t("操作没有完成，请稍后重试。");
+      return;
+    }
+  }
+  const id = shortcutIdentity(chord.keys);
+  if (customShortcuts.value.some((item) => shortcutIdentity(item.keys) === id)) return;
+  const next = [...customShortcuts.value, { keys: [...chord.keys] }];
+  try {
+    const saved = await setVoiceCustomShortcuts(next);
+    customShortcuts.value = Array.isArray(saved) ? saved : next;
+  } catch (error) {
+    logRawError("save_voice_custom_shortcuts", error);
+    toolMessage.value = t("操作没有完成，请稍后重试。");
+  }
+}
+
+async function saveCustomShortcutKeys(keys: KeyCode[]): Promise<boolean> {
+  const applied = await applyShortcutKeys(keys);
+  if (!applied) return false;
+  await rememberOnboardingCustomShortcut({ keys: [...keys] });
+  return true;
+}
+
+async function removeOnboardingCustomShortcut(id: string): Promise<void> {
+  if (savingCustomShortcuts.value) return;
+  const option = shortcutOptions.value.find((item) => item.custom && item.id === id);
+  if (!option) return;
+  toolMessage.value = "";
+  const fallback = [...OTHER_CHORD_OPTIONS[0].keys];
+  const previous = customShortcuts.value;
+  const next = previous.filter((chord) => shortcutIdentity(chord.keys) !== id);
+  savingCustomShortcuts.value = true;
+  try {
+    if (next.length !== previous.length) {
+      const saved = await setVoiceCustomShortcuts(next);
+      customShortcuts.value = Array.isArray(saved) ? saved : next;
+    }
+    if (shortcutIdentity(currentHotkey.value?.keys ?? []) === id) {
+      await applyShortcutKeys(fallback);
+    }
+  } catch (error) {
+    customShortcuts.value = previous;
+    logRawError("save_voice_custom_shortcuts", error);
+    toolMessage.value = t("操作没有完成，请稍后重试。");
+  } finally {
+    savingCustomShortcuts.value = false;
+  }
 }
 
 function resetVoiceToolQuitState(): void {
@@ -2698,6 +2874,26 @@ async function pollVoiceTest(): Promise<void> {
 }
 
 function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
+  if (terminal.result === "failed" && terminal.code === "voice.input_target_not_ready") {
+    // 输入框没聚焦时自动聚焦并重开一轮，不再展示「输入框没有聚焦」失败卡。
+    reportOnboardingEvent({
+      kind: "voice_attempt",
+      result: terminal.result,
+      reason: terminal.code ?? "failed",
+      step: "voice_test",
+      detail: `d${terminal.evidence.decodedSamples}_s${terminal.evidence.submittedSamples}_q${terminal.evidence.queuedEnd}_drain${terminal.evidence.drainObserved ? 1 : 0}${terminal.evidence.endFrameTorn ? "_torn1" : ""}`,
+      elapsedMs: terminal.elapsedMs,
+    });
+    const serial = voiceAttemptSerial;
+    voicePhase.value = "waiting_start";
+    voiceResult.value = null;
+    void (async () => {
+      await focusVoiceBox();
+      if (serial !== voiceAttemptSerial || step.value !== "voice_test") return;
+      await startVoiceTestSession();
+    })();
+    return;
+  }
   // 2026-12-12 客户现场：慢转写时 no_transcript 先进入无声等待期，失败卡延迟展示
   // （见 VOICE_FAILURE_CARD_DELAY_MS）；判定与日志仍按 3 s 窗口记终态。
   voiceFailureCardVisible.value = !(
@@ -3008,19 +3204,20 @@ async function retryVoiceTest(): Promise<void> {
             :result="voiceStepResult"
             :failure-message="voiceFailureMessage"
             :waiting-delayed-failure="voiceFailureCardPending"
-            :focused="voiceFocused"
             :hotkey-text="hotkeyLabel"
             :audio-text="voiceAudioText"
             :tap-mode="voiceToolTapMode"
             :tool="stagedTool"
-            :other-keys="otherKeys"
+            :shortcut-options="shortcutOptions"
+            :current-keys="activeShortcutKeys"
             :tool-message="toolMessage"
-            :save-other-keys="chooseOtherKeys"
+            :apply-shortcut-keys="applyShortcutKeys"
+            :save-custom-shortcut-keys="saveCustomShortcutKeys"
+            :remove-custom-shortcut="removeOnboardingCustomShortcut"
             @input="onVoiceInput"
             @focus="onVoiceBoxFocus"
             @blur="onVoiceBoxBlur"
             @retry="retryVoiceTest"
-            @choose-other-keys="chooseOtherKeys"
           />
           <ControlsStep
             v-else-if="step === 'controls'"
@@ -4366,12 +4563,6 @@ async function retryVoiceTest(): Promise<void> {
   font-size: 13px;
   font-weight: 600;
 }
-.onboarding-step .voice-shortcut-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
 .onboarding-step .voice-shortcut-chips {
   display: flex;
   flex-wrap: wrap;
@@ -4414,6 +4605,28 @@ async function retryVoiceTest(): Promise<void> {
   cursor: default;
   opacity: 0.55;
 }
+.onboarding-step .voice-shortcut-delete {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.onboarding-step .voice-shortcut-delete:hover:not(:disabled) {
+  color: var(--delete-text-hover);
+  background: var(--delete-surface);
+}
+.onboarding-step .voice-shortcut-delete:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .onboarding-step .chip.voice-shortcut-add {
   min-height: 30px;
   height: 30px;
@@ -4439,6 +4652,12 @@ async function retryVoiceTest(): Promise<void> {
   font-weight: 600;
 }
 .onboarding-step .voice-hotkey-message {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.onboarding-hotkey-notice {
   margin: 6px 0 0;
   color: var(--text-secondary);
   font-size: 12px;
@@ -4549,10 +4768,6 @@ async function retryVoiceTest(): Promise<void> {
 }
 .onboarding-step .onboarding-test-status {
   margin: 6px 0 0 2px;
-}
-.onboarding-step .onboarding-test-hint {
-  margin: 6px 0 0;
-  font-size: 13px;
 }
 
 

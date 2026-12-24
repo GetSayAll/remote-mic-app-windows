@@ -59,7 +59,6 @@ export type OnboardingBlockCode =
   | "tool.vokie.not_running"
   | "tool.typeless.not_installed"
   | "tool.typeless.not_running"
-  | "tool.hotkey_unset"
   | "tool.im_target_unset"
   | "voice_test.not_verified"
   | "controls.not_confirmed"
@@ -141,8 +140,6 @@ export interface OnboardingContext {
      * 选择 Vokie 不受影响——Vokie 优先级最高，Typeless 在运行时 Vokie 仍可用。
      */
     typelessRunning: boolean;
-    /** 「其他工具」的按键已选定（含明确的「不按键」）。 */
-    otherHotkeyChosen: boolean;
     /**
      * 「其他工具」+ 自动切换输入法开启时，目标输入法是可用选项（2026-12-24：选择目标输入法
      * 作为阻断项；默认取当前输入法）。自动切换关闭时不适用、恒为 true。
@@ -245,7 +242,6 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
     return pass();
   }
   if (tool === "other") {
-    if (!voiceTool.otherHotkeyChosen) return block("tool.hotkey_unset");
     if (!voiceTool.otherImeTargetReady) return block("tool.im_target_unset");
     return pass();
   }

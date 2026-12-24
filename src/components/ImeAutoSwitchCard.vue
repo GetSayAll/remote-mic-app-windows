@@ -283,6 +283,9 @@ onUnmounted(() => {
         <span>{{ t("开启后可选择") }}</span>
       </div>
     </div>
+    <p class="voice-ime-auto-hint">
+      {{ t("切换到正确的输入法能加快语音响应。") }}
+    </p>
     <label class="voice-ime-auto-restore">
       <input
         type="checkbox"
