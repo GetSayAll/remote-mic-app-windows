@@ -754,71 +754,75 @@ fn run_pipeline(
                 expected_value_len,
                 payload,
             })) => {
-                if !cast_active_now {
-                    continue;
-                }
-                // ATVV CONTROL 与按键通知共享小尺寸通道：识别出 AUDIO_START
-                // 的属性句柄后，该句柄上的通知全部跳过（语音链路本身走 WinRT）。
-                if cast_atvv_control == Some((connection, attribute)) {
-                    continue;
-                }
-                if !truncated && crate::chromecast::is_atvv_control_payload(&payload) {
-                    cast_atvv_control = Some((connection, attribute));
-                    continue;
-                }
-                if cast_bound.is_none() {
-                    // 发现帧可能早于中继附着丢失；首个通知仍按当前型号兜底绑定。
-                    cast_bound = Some(connection);
-                    crate::ble::gatt_note(format!(
-                        "cast_keys action=bind conn={connection} source=first_notification"
-                    ));
-                }
-                if cast_bound != Some(connection) {
-                    continue;
-                }
-                if truncated {
-                    if !cast_truncated_logged {
-                        cast_truncated_logged = true;
-                        crate::ble::gatt_note(format!(
-                            "cast_keys notice=truncated expected_len={expected_value_len} hint=EtwLogSensitiveData_requires_reboot"
-                        ));
-                    }
-                    continue;
-                }
-                // 完整通知同样证明 BthPort 敏感日志配置已在蓝牙栈生效。
-                if !etw_sensitive_ready {
-                    etw_sensitive_ready = true;
-                    if !key_report_seen.swap(true, Ordering::Relaxed) {
-                        crate::ble::gatt_note(
-                            "cast_keys notice=sensitive_report_observed hint=reboot_not_required"
-                                .to_owned(),
-                        );
-                    }
-                }
-                let (notification, edges) = cast_tracker.edges_for(&payload);
-                match notification {
-                    CastKeyNotification::UnsupportedLayout { len } => {
-                        cast_unsupported_logged = cast_unsupported_logged.saturating_add(1);
-                        if cast_unsupported_logged == 1 || cast_unsupported_logged % 50 == 0 {
+                // 仅在 Chromecast 激活时处理；否则必须落到循环尾部的 owner/D2 状态更新，
+                // 不能被其它 BLE 设备的小通知饿死。
+                if cast_active_now {
+                    'cast: {
+                        // ATVV CONTROL 与按键通知共享小尺寸通道：识别出 AUDIO_START
+                        // 的属性句柄后，该句柄上的通知全部跳过（语音链路本身走 WinRT）。
+                        if cast_atvv_control == Some((connection, attribute)) {
+                            break 'cast;
+                        }
+                        if !truncated && crate::chromecast::is_atvv_control_payload(&payload) {
+                            cast_atvv_control = Some((connection, attribute));
+                            break 'cast;
+                        }
+                        if cast_bound.is_none() {
+                            // 发现帧可能早于中继附着丢失；首个通知仍按当前型号兜底绑定。
+                            cast_bound = Some(connection);
                             crate::ble::gatt_note(format!(
-                                "cast_keys notice=layout_unrecognized n={} len={len} head={:02X?}",
-                                cast_unsupported_logged,
-                                payload.iter().take(4).copied().collect::<Vec<_>>()
+                                "cast_keys action=bind conn={connection} source=first_notification"
                             ));
                         }
-                    }
-                    CastKeyNotification::UnknownCode(code) => {
-                        cast_unknown_logged = cast_unknown_logged.saturating_add(1);
-                        if cast_unknown_logged == 1 || cast_unknown_logged % 50 == 0 {
-                            crate::ble::gatt_note(format!(
-                                "cast_keys notice=unknown_code n={} code=0x{code:02X}",
-                                cast_unknown_logged
-                            ));
+                        if cast_bound != Some(connection) {
+                            break 'cast;
                         }
+                        if truncated {
+                            if !cast_truncated_logged {
+                                cast_truncated_logged = true;
+                                crate::ble::gatt_note(format!(
+                                    "cast_keys notice=truncated expected_len={expected_value_len} hint=EtwLogSensitiveData_requires_reboot"
+                                ));
+                            }
+                            break 'cast;
+                        }
+                        // 完整通知同样证明 BthPort 敏感日志配置已在蓝牙栈生效。
+                        if !etw_sensitive_ready {
+                            etw_sensitive_ready = true;
+                            if !key_report_seen.swap(true, Ordering::Relaxed) {
+                                crate::ble::gatt_note(
+                                    "cast_keys notice=sensitive_report_observed hint=reboot_not_required"
+                                        .to_owned(),
+                                );
+                            }
+                        }
+                        let (notification, edges) = cast_tracker.edges_for(&payload);
+                        match notification {
+                            CastKeyNotification::UnsupportedLayout { len } => {
+                                cast_unsupported_logged = cast_unsupported_logged.saturating_add(1);
+                                if cast_unsupported_logged == 1 || cast_unsupported_logged % 50 == 0
+                                {
+                                    crate::ble::gatt_note(format!(
+                                        "cast_keys notice=layout_unrecognized n={} len={len} head={:02X?}",
+                                        cast_unsupported_logged,
+                                        payload.iter().take(4).copied().collect::<Vec<_>>()
+                                    ));
+                                }
+                            }
+                            CastKeyNotification::UnknownCode(code) => {
+                                cast_unknown_logged = cast_unknown_logged.saturating_add(1);
+                                if cast_unknown_logged == 1 || cast_unknown_logged % 50 == 0 {
+                                    crate::ble::gatt_note(format!(
+                                        "cast_keys notice=unknown_code n={} code=0x{code:02X}",
+                                        cast_unknown_logged
+                                    ));
+                                }
+                            }
+                            CastKeyNotification::Press(_) | CastKeyNotification::Release => {}
+                        }
+                        send_cast_edges(&edges, &engine);
                     }
-                    CastKeyNotification::Press(_) | CastKeyNotification::Release => {}
                 }
-                send_cast_edges(&edges, &engine);
             }
             // 帧适配器把 Disconnected 归一为 PipelineEvent::Disconnected；
             // 此处兜底任何未匹配的帧类型（防御性，不派发）。
@@ -993,12 +997,14 @@ fn run_pipeline(
         // 让采集器保持/恢复原生键盘，避免改绑态下断键。
         publish_d2_rebind_allowed(&d2_rebind_allowed, owner.current(), etw_sensitive_ready);
     }
-    release_cast_source(
-        &mut cast_tracker,
-        &mut cast_bound,
-        &engine,
-        "pipeline_stopped",
-    );
+    if cast_was_active {
+        release_cast_source(
+            &mut cast_tracker,
+            &mut cast_bound,
+            &engine,
+            "pipeline_stopped",
+        );
+    }
     release_etw_full(
         &mut binding,
         &engine,

@@ -58,6 +58,7 @@ const mocks = vi.hoisted(() => ({
   openVbCableDownloadPage: vi.fn(),
   openWindowsSettings: vi.fn(),
   getVoiceInputTool: vi.fn(),
+  getChromecastVoiceMode: vi.fn(),
   getVoiceHoldHotkey: vi.fn(),
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
@@ -126,6 +127,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     openVbCableDownloadPage: mocks.openVbCableDownloadPage,
     openWindowsSettings: mocks.openWindowsSettings,
     getVoiceInputTool: mocks.getVoiceInputTool,
+    getChromecastVoiceMode: mocks.getChromecastVoiceMode,
     getVoiceHoldHotkey: mocks.getVoiceHoldHotkey,
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
@@ -187,7 +189,7 @@ function runtimeWith(
     queuedSamples?: number;
     audioLastError?: string | null;
     connectionGeneration?: number;
-    remoteModel?: "rc001" | "rc003" | "unknown";
+    remoteModel?: "rc001" | "rc003" | "chromecast" | "unknown";
     staleRemoteEventCount?: number;
     voiceAudioHealth?: VoiceAudioHealth;
     phoneVoiceBrokerReady?: boolean;
@@ -336,6 +338,7 @@ function resetWizardMocks(): void {
     mocks.openVbCableDownloadPage.mockReset();
     mocks.openWindowsSettings.mockReset();
     mocks.getVoiceInputTool.mockReset();
+    mocks.getChromecastVoiceMode.mockReset();
     mocks.getVoiceHoldHotkey.mockReset();
     mocks.getOtherVoiceHotkey.mockReset();
     mocks.setOtherVoiceHotkey.mockReset();
@@ -401,6 +404,7 @@ function resetWizardMocks(): void {
       lastError: null,
     } satisfies AudioSnapshot);
     mocks.getVoiceInputTool.mockResolvedValue(null);
+    mocks.getChromecastVoiceMode.mockResolvedValue("toggle");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_control", "left_windows"] });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
@@ -2893,8 +2897,37 @@ describe("Onboarding voice test step", () => {
     expect(wrapper.text()).not.toContain("固定使用上面的快捷键");
     expect(
       wrapper.find("input.onboarding-voice-input").attributes("placeholder"),
-    ).toContain("按住语音键说话会自动转成文字");
+    ).toContain("点一下语音键开始");
     wrapper.unmount();
+  });
+
+  it("uses Chromecast tap copy for toggle mode and hold copy for hold mode", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    mocks.getChromecastVoiceMode.mockResolvedValue("toggle");
+    const tapWrapper = await mountWizard(
+      runtimeWith({ connectionPhase: "ready", bleVoiceReady: true, remoteModel: "chromecast" }),
+      { attach: true },
+    );
+    await flushPromises();
+    expect(tapWrapper.text()).toContain("按一下语音键开始，再按一下结束");
+    expect(tapWrapper.text()).toContain("按一下语音键开始说话");
+    expect(
+      tapWrapper.find("input.onboarding-voice-input").attributes("placeholder"),
+    ).toContain("点一下语音键开始");
+    tapWrapper.unmount();
+
+    mocks.getChromecastVoiceMode.mockResolvedValue("hold");
+    const holdWrapper = await mountWizard(
+      runtimeWith({ connectionPhase: "ready", bleVoiceReady: true, remoteModel: "chromecast" }),
+      { attach: true },
+    );
+    await flushPromises();
+    expect(holdWrapper.text()).toContain("按住遥控器语音键，试一句话");
+    expect(
+      holdWrapper.find("input.onboarding-voice-input").attributes("placeholder"),
+    ).toContain("按住语音键说话");
+    holdWrapper.unmount();
   });
 
   it("passes a held session once delivered samples and text are observed", async () => {

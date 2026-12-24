@@ -43,6 +43,8 @@ export default {
   "正在寻找遥控器…": "Looking for remotes…",
   "找到 1 个已配对的遥控器": "Found 1 paired remote",
   "找到 {count} 个已配对的遥控器": "Paired remotes found: {count}",
+  "按一下语音键开始说话": "Tap the voice button to start talking",
+  "说完再按一下结束": "Tap it again when you finish",
   "正在扫描…": "Scanning…",
   "扫描已配对设备": "Scan for paired devices",
   "已配对的小米蓝牙语音遥控器": "Paired Xiaomi Bluetooth Voice Remote",

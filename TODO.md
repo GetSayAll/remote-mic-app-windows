@@ -10,7 +10,8 @@
 - [x] 真机验证 `passed`（debug 便携版 + 进程内 ETW，隔离配置目录）：自动恢复连接 Chromecast；14 个普通键（含侧面音量±）逐键 `cast_key edge` → `map_fire` → `map_inject queued`，松开成对；语音会话 `voice_attempt` → `chord_press ok` → `audio_pump` → `chord_release ok`，无 F5 抑制武装。
 - [x] 生产采集器/中继路径真机 `passed`（临时替换 service 采集器 + relay.allow 指向隔离 debug 版，测后还原）：`relay_accept ok`、`attached`、`bind source=discovery`，14 键 + 语音（`broker_alt`）全部通过；修复 RC003 attach 看门狗对 Chromecast 误软刷新/重连、ATVV 过滤误杀 Home/Back。
 - [x] Chromecast 点按语音键真机复验 `passed`（debug 构建 `be0bfd68` + 服务虚拟 HID `broker_alt`，用户确认语音条出现并输入成功）：第一次点按锁存持续流、第二次点按结束；修复“无点按锁存”与“`AUDIO_STOP 0x00` 关闭确认被误判为停流”两处根因；快速会话 ~10.4s，长时会话 **108.66s**（覆盖 15s/60s 上限，`MIC_EXTEND 0E 00` 每 2.5s 续期 43 次、音频连续、`voice_level` 样本 1,738,560 一致），无 15s/60s 时长限制。
-- [ ] `deferred`：含点按修复的 2.0.10 包（SHA `02f5d6c2…`）在安装版上的端到端复验（本机并行 2.0.11 降级守卫未覆盖安装）；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归。
+- [x] 双语音键模式与按键页交互修复：语音输入页新增「语音键模式」（按一次说话默认 / 按住说话，设置持久化、录音中锁定）；向导第⑥步按 Chromecast 模式切换点按/按住文案；按键页透明遥控器图不拦截点击、清理双层橙色描边、型号切换加载序列防串档；评审修复小米 RC003 清理语义、映射 profile 导入导出/宏引用隔离、collector 句柄复用防护与中继截断长度。
+- [ ] `deferred`：含点按修复的 2.0.10 包（SHA `02f5d6c2…`）在安装版上的端到端复验（本机并行 2.0.11 降级守卫未覆盖安装）；Chromecast 按住说话模式、按键页点击/高亮与 onboarding 点按文案的安装版真机复验；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归。
 
 ## 向导语音两页改版与快捷键对齐（2026-12-24）
 

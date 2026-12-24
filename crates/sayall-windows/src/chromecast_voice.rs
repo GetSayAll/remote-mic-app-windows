@@ -386,6 +386,7 @@ impl ChromecastVoiceRuntime {
             Some(outcome @ ChromecastStartOutcome::BeginFirstPress) => {
                 self.stream_origin = ChromecastStreamOrigin::RemoteInitiated;
                 self.physical_stream_id = Some(stream_id);
+                self.host_stream_id = None;
                 self.pending_latch = None;
                 self.last_open_written_at = None;
                 self.host_requested_stream_open = false;
@@ -484,6 +485,11 @@ impl ChromecastVoiceRuntime {
         if success {
             self.last_open_written_at = Some(now);
             self.host_requested_stream_open = true;
+            // MIC_OPEN 捕获模式由宿主申请固定 stream 0（续期也走 0E 00）；在远端
+            // 回 AUDIO_START 前先记住它，断连/超时/中止时才能按精确 id 成对关闭。
+            if self.host_stream_id.is_none() {
+                self.host_stream_id = Some(0x00);
+            }
             pending.stage = PendingStage::WaitResponse {
                 due: now + OPEN_RESPONSE_TIMEOUT,
             };
@@ -853,5 +859,29 @@ mod tests {
         runtime.set_mode(ChromecastVoiceMode::Toggle);
         runtime.reset_stream_state();
         assert_eq!(runtime.mode(), ChromecastVoiceMode::Toggle);
+    }
+
+    #[test]
+    fn successful_mic_open_tracks_stream_zero_for_close_before_grant() {
+        let (mut runtime, now) = ready_runtime();
+        runtime.on_stream_start(now, 0x03, 0x0C);
+        let release = now + Duration::from_millis(120);
+        assert!(matches!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Latch {
+                close_physical: Some(0x0C)
+            }
+        ));
+        let due = runtime.next_deadline().unwrap();
+        assert_eq!(
+            runtime.poll_due(due),
+            Some(ChromecastTimerAction::WriteMicrophoneOpen)
+        );
+        assert_eq!(
+            runtime.on_open_write_result(due, true),
+            ChromecastOpenWriteOutcome::WaitingResponse
+        );
+        // 远端尚未回 AUDIO_START 就断连/中止：宿主申请的 stream 0 仍须被关闭。
+        assert_eq!(runtime.take_streams_for_close(), vec![0x00]);
     }
 }

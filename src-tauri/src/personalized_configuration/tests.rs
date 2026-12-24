@@ -254,6 +254,37 @@ fn mac_export_converts_into_windows_mappings() {
 }
 
 #[test]
+fn mac_import_maps_chromecast_buttons() {
+    let mut value = mac_file_json();
+    value["buttonBindings"] = json!({
+        "youtube": "escape",
+        "netflix": "returnKey",
+        "input": "openChrome"
+    });
+    value["buttonShortcuts"] = json!({});
+    value["secondaryButtonBindings"] = json!({});
+    let parsed = parse_import(value.to_string().as_bytes()).expect("mac chromecast file");
+    let ImportedMappings::Converted(mappings) = parsed.mappings else {
+        panic!("mac chromecast file must convert");
+    };
+    let actions = |button: RemoteButton| mappings.actions.get(&button).cloned().unwrap_or_default();
+    assert_eq!(
+        actions(RemoteButton::Youtube).single,
+        shortcut_action(&[KeyCode::Escape])
+    );
+    assert_eq!(
+        actions(RemoteButton::Netflix).single,
+        shortcut_action(&[KeyCode::Enter])
+    );
+    assert_eq!(
+        actions(RemoteButton::Input).single,
+        ButtonAction::OpenApp {
+            target: "chrome".to_owned()
+        }
+    );
+}
+
+#[test]
 fn legacy_windows_file_still_parses_as_legacy_mappings() {
     let legacy = json!({
         "formatVersion": 1,

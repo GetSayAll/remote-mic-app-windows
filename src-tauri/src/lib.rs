@@ -1279,6 +1279,20 @@ fn capture_health() -> &'static str {
     }
 }
 
+/// 当前按键映射 profile 对应的型号：连接断开（Unknown）的短窗口内沿用上次已加载的
+/// Chromecast profile，避免编辑中的保存/导出误写到小米配置文件；新会话建立前仍回落到
+/// 默认小米配置。
+fn mapping_model_for_state(state: &AppState) -> sayall_windows::RemoteModel {
+    let connection_model = state.platform.connection_snapshot().remote_model;
+    if connection_model == sayall_windows::RemoteModel::Unknown
+        && state.mapping_profile_chromecast.load(Ordering::Relaxed)
+    {
+        sayall_windows::RemoteModel::Chromecast
+    } else {
+        connection_model
+    }
+}
+
 #[tauri::command]
 fn get_runtime_snapshot(
     app: tauri::AppHandle,
@@ -1296,17 +1310,27 @@ fn get_runtime_snapshot(
         platform.connection.remote_model == sayall_windows::RemoteModel::Chromecast;
     if state
         .mapping_profile_chromecast
-        .swap(use_chromecast, std::sync::atomic::Ordering::Relaxed)
+        .load(std::sync::atomic::Ordering::Relaxed)
         != use_chromecast
     {
         let model = platform.connection.remote_model;
+        // 读盘失败也不能把旧型号的映射继续套到当前遥控器上：回落到空映射并记录；
+        // 标记仍推进到当前型号，避免每秒重复读坏文件/刷日志（重置或导入可恢复）。
         match state.settings.load_button_mappings_for_model(model) {
             Ok(mappings) => state.platform.set_button_mappings(mappings),
-            Err(_) => sayall_windows::gatt_note(
-                "shortcut_settings feature=button_mapping action=profile_switch phase=completed terminal_result=failed reason=load_failed retryable=true"
-                    .to_owned(),
-            ),
+            Err(_) => {
+                state
+                    .platform
+                    .set_button_mappings(ButtonMappings::default());
+                sayall_windows::gatt_note(
+                    "shortcut_settings feature=button_mapping action=profile_switch phase=completed terminal_result=failed reason=load_failed retryable=true"
+                        .to_owned(),
+                );
+            }
         }
+        state
+            .mapping_profile_chromecast
+            .store(use_chromecast, std::sync::atomic::Ordering::Relaxed);
     }
     // 只在私有传输层注入时收集可上传事件；公开构建是 no-op。
     state
@@ -2296,7 +2320,7 @@ fn end_key_observation(window_id: u64, state: tauri::State<'_, AppState>) -> Opt
 
 #[tauri::command]
 fn get_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
-    let model = state.platform.connection_snapshot().remote_model;
+    let model = mapping_model_for_state(&state);
     match state.settings.load_button_mappings_for_model(model) {
         Ok(mappings) => mappings,
         Err(_) => state.platform.button_mappings(),
@@ -2325,7 +2349,7 @@ async fn save_button_mappings(
     ));
     let settings = state.settings.clone();
     let platform = Arc::clone(&state.platform);
-    let model = state.platform.connection_snapshot().remote_model;
+    let model = mapping_model_for_state(&state);
     let result =
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
             let saved = settings.save_button_mappings_for_model(model, mappings)?;
@@ -2362,7 +2386,7 @@ async fn reset_button_mappings(
     );
     let settings = state.settings.clone();
     let platform = Arc::clone(&state.platform);
-    let model = state.platform.connection_snapshot().remote_model;
+    let model = mapping_model_for_state(&state);
     let result =
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
             // 恢复默认是用户显式覆盖：允许替换读不出的现有文件，
@@ -2432,6 +2456,7 @@ async fn export_personalized_configuration(
             .to_owned(),
     );
     let settings = state.settings.clone();
+    let model = mapping_model_for_state(&state);
     let result =
         match tauri::async_runtime::spawn_blocking(move || -> Result<Option<u32>, String> {
             let Some(path) =
@@ -2439,7 +2464,7 @@ async fn export_personalized_configuration(
             else {
                 return Ok(None);
             };
-            let outcome = settings.export_personalized_configuration(&path)?;
+            let outcome = settings.export_personalized_configuration_for_model(&path, model)?;
             Ok(Some(outcome.unconvertible_actions))
         })
         .await
@@ -2475,6 +2500,7 @@ async fn import_personalized_configuration(
             .to_owned(),
     );
     let settings = state.settings.clone();
+    let model = mapping_model_for_state(&state);
     let result = match tauri::async_runtime::spawn_blocking(
         move || -> Result<ImportCommandOutcome, String> {
             let Some(path) =
@@ -2482,17 +2508,19 @@ async fn import_personalized_configuration(
             else {
                 return Ok(ImportCommandOutcome::Cancelled);
             };
-            Ok(match settings.import_personalized_configuration(&path)? {
-                settings::PersonalizedImportResult::Imported(outcome) => {
-                    ImportCommandOutcome::Imported(outcome)
-                }
-                settings::PersonalizedImportResult::UnsupportedVersion => {
-                    ImportCommandOutcome::UnsupportedVersion
-                }
-                settings::PersonalizedImportResult::InvalidFile => {
-                    ImportCommandOutcome::InvalidFile
-                }
-            })
+            Ok(
+                match settings.import_personalized_configuration_for_model(&path, model)? {
+                    settings::PersonalizedImportResult::Imported(outcome) => {
+                        ImportCommandOutcome::Imported(outcome)
+                    }
+                    settings::PersonalizedImportResult::UnsupportedVersion => {
+                        ImportCommandOutcome::UnsupportedVersion
+                    }
+                    settings::PersonalizedImportResult::InvalidFile => {
+                        ImportCommandOutcome::InvalidFile
+                    }
+                },
+            )
         },
     )
     .await
@@ -2690,12 +2718,32 @@ async fn macro_references(
     tauri::async_runtime::spawn_blocking(
         move || -> Result<sayall_windows::send_input::MacroReferenceReport, String> {
             let library = settings.load_combined_actions()?;
-            let mappings = settings.load_button_mappings()?;
-            Ok(sayall_windows::send_input::collect_macro_references(
+            let mut report = sayall_windows::send_input::collect_macro_references(
                 &macro_id,
                 &library.definitions,
-                &mappings,
-            ))
+                &settings.load_button_mappings()?,
+            );
+            // Chromecast 独立 profile 中的引用同样要告知用户（读不出不阻断小米）。
+            if let Ok(cast) =
+                settings.load_button_mappings_for_model(sayall_windows::RemoteModel::Chromecast)
+            {
+                let cast_report = sayall_windows::send_input::collect_macro_references(
+                    &macro_id,
+                    &library.definitions,
+                    &cast,
+                );
+                for button in cast_report.buttons {
+                    if !report.buttons.contains(&button) {
+                        report.buttons.push(button);
+                    }
+                }
+                for nested in cast_report.nested_in {
+                    if !report.nested_in.contains(&nested) {
+                        report.nested_in.push(nested);
+                    }
+                }
+            }
+            Ok(report)
         },
     )
     .await
@@ -2717,6 +2765,7 @@ async fn delete_macro(
     ));
     let settings = state.settings.clone();
     let platform = Arc::clone(&state.platform);
+    let active_model = mapping_model_for_state(&state);
     let log_macro_id = macro_id.clone();
     let result = match tauri::async_runtime::spawn_blocking(
         move || -> Result<(MacroDeleteResult, usize), String> {
@@ -2725,16 +2774,44 @@ async fn delete_macro(
             current = outcome.document;
             let saved = settings.save_combined_actions(current)?;
             platform.set_macro_library(saved.clone());
-            // 按键绑定联动：引用被删动作的槽位一律改成「未设置」（含级联删除的动作）。
-            let mut mappings = settings.load_button_mappings()?;
+            // 按键绑定联动：小米与 Chromecast 两份独立映射都清理引用，
+            // 不能因当前连接的是另一型号而给另一个端留下悬空引用。
             let mut cleared = 0usize;
-            for removed in &outcome.removed_macro_ids {
-                cleared +=
-                    sayall_windows::send_input::clear_macro_references(&mut mappings, removed);
-            }
-            if cleared > 0 {
-                let saved_mappings = settings.save_button_mappings(mappings)?;
-                platform.set_button_mappings(saved_mappings);
+            for model in [
+                sayall_windows::RemoteModel::Unknown,
+                sayall_windows::RemoteModel::Chromecast,
+            ] {
+                let mut mappings = match settings.load_button_mappings_for_model(model) {
+                    Ok(mappings) => mappings,
+                    Err(error)
+                        if model == sayall_windows::RemoteModel::Chromecast
+                            && active_model != sayall_windows::RemoteModel::Chromecast =>
+                    {
+                        // 未使用/未激活的 Chromecast 配置损坏不得阻断小米侧删除组合动作。
+                        let _ = error;
+                        sayall_windows::gatt_note(
+                            "shortcut_settings feature=combined_actions action=delete profile=chromecast result=skipped reason=unreadable_mapping"
+                                .to_owned(),
+                        );
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                let cleared_before = cleared;
+                for removed in &outcome.removed_macro_ids {
+                    cleared +=
+                        sayall_windows::send_input::clear_macro_references(&mut mappings, removed);
+                }
+                if cleared > cleared_before {
+                    let saved_mappings =
+                        settings.save_button_mappings_for_model(model, mappings)?;
+                    if model == active_model
+                        || (model == sayall_windows::RemoteModel::Unknown
+                            && active_model != sayall_windows::RemoteModel::Chromecast)
+                    {
+                        platform.set_button_mappings(saved_mappings);
+                    }
+                }
             }
             let report = MacroDeleteResult {
                 library: saved,

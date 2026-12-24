@@ -693,10 +693,13 @@ const mappingsLoaded = ref(false);
 const savedSnapshot = ref<ButtonMappings>({ enabled: true, actions: {} });
 
 // 遥控器型号切换（Xiaomi <-> Chromecast）时加载对应型号的独立映射配置。
+let mappingReloadSerial = 0;
 watch(remoteModel, async (next, previous) => {
   if (next === previous || !mappingsLoaded.value) return;
+  const serial = ++mappingReloadSerial;
   try {
     const loaded = await getButtonMappings();
+    if (serial !== mappingReloadSerial) return;
     mappings.value = loaded;
     savedSnapshot.value = JSON.parse(JSON.stringify(loaded)) as ButtonMappings;
   } catch {

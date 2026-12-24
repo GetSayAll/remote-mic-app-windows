@@ -199,11 +199,17 @@ const oneTimeSteps = computed<string[]>(() => {
   ];
 });
 
-const everyTimeSteps = computed<string[]>(() => [
-  t("按住语音键"),
-  t("说一句话"),
-  t("说完松开即可"),
-]);
+const everyTimeSteps = computed<string[]>(() =>
+  props.tapMode
+    ? [t("按一下语音键开始说话"), t("说一句话"), t("说完再按一下结束")]
+    : [t("按住语音键"), t("说一句话"), t("说完松开即可")],
+);
+
+const testPlaceholder = computed(() =>
+  props.tapMode
+    ? t("点一下语音键开始，再点一下结束，比如说：按一下语音键说话会自动转成文字")
+    : t("鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字"),
+);
 
 function onFocus(): void {
   emit("focus");
@@ -369,7 +375,7 @@ defineExpose({ focusBox, clearBox, readValue });
             ref="box"
             class="voice-test-input onboarding-voice-input"
             type="text"
-            :placeholder="t('鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字')"
+            :placeholder="testPlaceholder"
             autocomplete="off"
             spellcheck="false"
             @input="$emit('input')"

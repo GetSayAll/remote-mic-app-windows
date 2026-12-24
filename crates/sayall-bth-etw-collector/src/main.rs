@@ -228,16 +228,16 @@ mod collector {
                 return;
             }
             {
-                let mut filter = filter_sink.lock().unwrap();
-                filter.observe(&frame);
-                if filter.suppresses(&frame) {
+                let mut routing = cast_sink.lock().unwrap();
+                routing.observe(&frame);
+                if routing.suppresses(&frame) {
                     return;
                 }
             }
             {
-                let mut routing = cast_sink.lock().unwrap();
-                routing.observe(&frame);
-                if routing.suppresses(&frame) {
+                let mut filter = filter_sink.lock().unwrap();
+                filter.observe(&frame);
+                if filter.suppresses(&frame) {
                     return;
                 }
             }
@@ -544,6 +544,11 @@ mod collector {
             match frame {
                 EtwFrame::CastDiscovery { connection } => {
                     self.connections.insert(*connection);
+                }
+                // 句柄会被 HCI 复用；新的连接完成先清掉上次残留，避免把后来连上的
+                // 非 Chromecast 设备（如小米遥控器）误当 Chromecast 而吞掉发现/报告。
+                EtwFrame::ConnectionComplete { connection, .. } => {
+                    self.connections.remove(connection);
                 }
                 EtwFrame::Disconnected { connection, .. } => {
                     self.connections.remove(connection);
@@ -1227,9 +1232,15 @@ mod collector {
                 connection,
                 attribute,
                 truncated,
+                expected_value_len,
                 payload,
-                ..
-            } => encode::cast_notification(connection, attribute, truncated, &payload),
+            } => encode::cast_notification(
+                connection,
+                attribute,
+                truncated,
+                expected_value_len,
+                &payload,
+            ),
         }
     }
 
@@ -1413,6 +1424,27 @@ mod collector {
                 reason: None,
             });
             assert!(routing.suppresses(&cast));
+
+            // HCI 句柄复用：未见到断开就收到新的连接完成时必须清掉旧标记，
+            // 否则后来连上的小米遥控器发现/报告会被误吞、三键绑定失败。
+            routing.observe(&EtwFrame::CastDiscovery { connection: 0x0202 });
+            let reused_cast = EtwFrame::CastNotification {
+                connection: 0x0202,
+                attribute: 0x0029,
+                truncated: false,
+                expected_value_len: 8,
+                payload: vec![0x07, 0, 0, 0, 0, 0, 0, 0],
+            };
+            assert!(!routing.suppresses(&reused_cast));
+            routing.observe(&EtwFrame::ConnectionComplete {
+                connection: 0x0202,
+                address: [1, 2, 3, 4, 5, 6],
+            });
+            assert!(!routing.suppresses(&EtwFrame::Discovery {
+                connection: 0x0202,
+                mentions_rc003: true,
+            }));
+            assert!(routing.suppresses(&reused_cast));
         }
 
         #[test]
@@ -1430,7 +1462,7 @@ mod collector {
             .expect("cast key record");
             assert_eq!(
                 key,
-                encode::cast_notification(0x0201, 0x0029, false, &[0x07, 0, 0, 0, 0, 0, 0, 0])
+                encode::cast_notification(0x0201, 0x0029, false, 8, &[0x07, 0, 0, 0, 0, 0, 0, 0])
                     .unwrap()
             );
             assert!(paused_drops_frame(&EtwFrame::CastNotification {

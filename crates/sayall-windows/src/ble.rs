@@ -6157,11 +6157,8 @@ impl BleSession {
                 None => Ok(()),
             };
         }
-        // 远端发起的流（Chromecast HTT）：宿主没开过麦，不由宿主关闭。
-        if !self.host_microphone_opened {
-            self.microphone_opened = false;
-            return Ok(());
-        }
+        // 小米 RC001/RC003 保持原有行为：即使流由远端发起（报告层直接 0x04），
+        // 结束时仍由宿主补发 MIC_CLOSE，不能因 Chromecast 的配对规则改变清理语义。
         let command = AtvvCommand::MicrophoneClose {
             version,
             session_id,
