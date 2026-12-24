@@ -483,4 +483,8 @@ export default {
     "Finish the two steps below, then select the field, press and hold the remote's voice button, say a few words, and release.",
   "按下面两步设置好，再点输入框，按一下语音键开始说话，说完再按一下。":
     "Finish the two steps below, then select the field, tap the voice button to start speaking, and tap it again when you finish.",
+  "选择目标输入法，再继续。": "Choose a target input method to continue.",
+  "已选择目标输入法": "Target input method selected",
+  "设置语音输入工具的快捷键，保存后立即生效。":
+    "Set the shortcut for Voice Input Tool. It takes effect as soon as you save.",
 } as Record<string, string>;

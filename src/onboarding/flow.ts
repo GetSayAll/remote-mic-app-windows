@@ -60,6 +60,7 @@ export type OnboardingBlockCode =
   | "tool.typeless.not_installed"
   | "tool.typeless.not_running"
   | "tool.hotkey_unset"
+  | "tool.im_target_unset"
   | "voice_test.not_verified"
   | "controls.not_confirmed"
   | "complete.runtime_regressed";
@@ -142,6 +143,11 @@ export interface OnboardingContext {
     typelessRunning: boolean;
     /** 「其他工具」的按键已选定（含明确的「不按键」）。 */
     otherHotkeyChosen: boolean;
+    /**
+     * 「其他工具」+ 自动切换输入法开启时，目标输入法是可用选项（2026-12-24：选择目标输入法
+     * 作为阻断项；默认取当前输入法）。自动切换关闭时不适用、恒为 true。
+     */
+    otherImeTargetReady: boolean;
   };
   voiceTest: {
     /** 已产生一次终态为通过的验证 attempt（不持久化的已通过标志除外）。 */
@@ -239,7 +245,9 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
     return pass();
   }
   if (tool === "other") {
-    return voiceTool.otherHotkeyChosen ? pass() : block("tool.hotkey_unset");
+    if (!voiceTool.otherHotkeyChosen) return block("tool.hotkey_unset");
+    if (!voiceTool.otherImeTargetReady) return block("tool.im_target_unset");
+    return pass();
   }
   // Typeless：点按触发，不切输入法；两次都用 Right Alt（要求用户先把
   // Typeless“语音输入”改为 Right Alt）。运行中的 Vokie 会抢占 Right Alt，

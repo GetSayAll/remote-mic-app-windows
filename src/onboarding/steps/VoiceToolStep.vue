@@ -8,7 +8,7 @@
  * - 语音快捷键设置已移到第 2 页（VoiceTestStep 步骤 ③）；本页只负责选工具与
  *   工具就绪状态，避免旧版把快捷键网格全展开撑爆页面。
  */
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import {
   type TypelessInstallation,
   type VoiceInputTool,
@@ -16,7 +16,7 @@ import {
 } from "../../lib/bridge";
 import ImeAutoSwitchCard from "../../components/ImeAutoSwitchCard.vue";
 import VoiceToolQuitControls from "../../components/onboarding/VoiceToolQuitControls.vue";
-import { useImeAutoSwitch } from "../../lib/ime-auto-switch";
+import type { ImeAutoSwitchController } from "../../lib/ime-auto-switch";
 import { t } from "../../lib/i18n";
 import type { VoiceToolQuitTarget } from "../../onboarding/voice-tool-quit";
 
@@ -32,6 +32,8 @@ const props = defineProps<{
   quitNoticeTool: VoiceToolQuitTarget | null;
   quitNoticeError: boolean;
   message: string;
+  /** 自动切换输入法控制器（页面级持有，门禁与右栏检查卡共用同一状态）。 */
+  ime: ImeAutoSwitchController;
 }>();
 
 const emit = defineEmits<{
@@ -105,19 +107,6 @@ const typelessTips = computed(() => {
   return tips;
 });
 
-/** 自动切换输入法：状态机与「语音输入」页共用；卡片只在选中「语音输入工具」时渲染。 */
-const ime = useImeAutoSwitch({
-  isActive: () => props.tool === "other",
-  immediate: true,
-  logScope: "onboarding",
-});
-watch(
-  () => props.tool,
-  (tool, previous) => {
-    // 中途装完 / 切过输入法后重新点选「语音输入工具」：重读列表（配置未就绪则重试整份读取）。
-    if (tool === "other" && previous !== "other") void ime.refreshOnActivate();
-  },
-);
 </script>
 
 <template>

@@ -1,20 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import HotkeyEditorDialog from "../components/HotkeyEditorDialog.vue";
 import ImeAutoSwitchCard from "../components/ImeAutoSwitchCard.vue";
 import { useImeAutoSwitch } from "../lib/ime-auto-switch";
 import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
-import {
-  MAX_VOICE_HOTKEY_KEYS,
-  VOICE_HOTKEY_ISSUE_TEXT,
-  VOICE_HOTKEY_MODIFIER_KEYS,
-  VOICE_HOTKEY_NORMAL_KEYS,
-  isVoiceHotkeyModifierKey,
-  manualKeysFromChord,
-  selectManualVoiceHotkeyNormalKey,
-  toggleManualVoiceHotkeyModifier,
-  validateVoiceHotkeyKeys,
-  type VoiceHotkeyIssue,
-} from "../lib/voice-hotkey-rules";
+import { validateVoiceHotkeyKeys } from "../lib/voice-hotkey-rules";
 import { t } from "../lib/i18n";
 import {
   normalizeVoiceAudioHealth,
@@ -48,12 +38,8 @@ import {
   setVoiceHoldHotkey,
   setVoiceInputTool,
   setVoiceToolHotkey,
-  startShortcutCapture,
-  stopShortcutCapture,
-  subscribeShortcutCaptureEdges,
   voiceHoldHotkeyLabel,
   type KeyCode,
-  type ShortcutCaptureEdge,
 } from "../lib/bridge";
 
 const props = defineProps<{ runtime: RuntimeSnapshot | null }>();
@@ -68,20 +54,9 @@ const customShortcuts = ref<KeyChord[]>([]);
 const savingVoiceHotkey = ref(false);
 const savingCustomShortcuts = ref(false);
 const voiceHotkeyMessage = ref("");
-const capturingVoiceHotkey = ref(false);
-const captureStartingVoiceHotkey = ref(false);
-/** 录入开始时仍有 preheld 键按住：后端吞键但不投递边沿，直到全部松开。 */
-const waitingPreheldRelease = ref(false);
-const voiceCaptureDisplay = ref<KeyCode[]>([]);
-type HotkeyEditorMode = "record" | "manual";
-type HotkeyRecordState = "recording" | "candidate" | "invalid";
 const hotkeyEditorOpen = ref(false);
-const hotkeyEditorMode = ref<HotkeyEditorMode>("record");
-const hotkeyRecordState = ref<HotkeyRecordState>("recording");
-const recordCandidateKeys = ref<KeyCode[] | null>(null);
-const recordIssue = ref<VoiceHotkeyIssue | null>(null);
-const manualKeys = ref<KeyCode[]>([]);
-const manualSearch = ref("");
+const hotkeyEditorError = ref("");
+const hotkeyDialogRef = ref<InstanceType<typeof HotkeyEditorDialog> | null>(null);
 /** 当前选择的输入工具；null = 尚未读取（或从未选择过，正在推断）。 */
 const voiceInputTool = ref<VoiceInputTool | null>(null);
 const savingVoiceInputTool = ref(false);
@@ -136,24 +111,7 @@ const quittingTool = ref<QuitTarget | null>(null);
 const quitNotice = ref("");
 const quitNoticeTool = ref<QuitTarget | null>(null);
 const quitNoticeError = ref(false);
-let unlistenVoiceCapture: (() => void) | null = null;
-let voiceCaptureTimeout: number | null = null;
-/**
- * 落盘稳定窗口：外部钩子（语音输入工具等）会吞掉完成键的物理边沿、随后把整个
- * 组合以注入副本重放（见 Bugs/2026-09-27-ime-chord-hook-eats-active-hotkey-capture.md）。
- * 副本可能晚于用户物理松开到达，因此"全部松开"后不立即落盘，先等一个短窗口；
- * 窗口内又出现按下沿则取消并重新等待。
- */
-let voiceCaptureSettleTimeout: number | null = null;
-let voiceCaptureRequestId = 0;
 let unmounted = false;
-const voiceCapturePressed = new Set<KeyCode>();
-/** 本次录入会话按过的全部按键（按首次按下顺序，去重）。 */
-const voiceCaptureEverPressed: KeyCode[] = [];
-const voiceCaptureMainKeys: KeyCode[] = [];
-let voiceCapturedKeys: KeyCode[] | null = null;
-
-
 /**
  * 输入工具 → "按住说话快捷键"（2026-09-30 连接页改版的设计契约）：
  * 选工具即自动落这个组合，用户不需要理解快捷键本身。
@@ -173,42 +131,6 @@ const TOOL_CARDS: Array<{ id: VoiceInputTool; name: string; note: string }> = [
   { id: "typeless", name: "Typeless", note: "遥控器按住说话，移动端支持点按" },
 ];
 
-const CAPTURE_MODIFIER_KEYS: ReadonlySet<KeyCode> = new Set<KeyCode>([
-  "left_control",
-  "right_control",
-  "left_shift",
-  "right_shift",
-  "left_alt",
-  "right_alt",
-  "left_windows",
-  "right_windows",
-]);
-
-function hotkeyIssueText(issue: VoiceHotkeyIssue): string {
-  return t(VOICE_HOTKEY_ISSUE_TEXT[issue]);
-}
-
-const manualNormalKey = computed<KeyCode | null>(
-  () => manualKeys.value.find((key) => !isVoiceHotkeyModifierKey(key)) ?? null,
-);
-const manualValidation = computed(() => validateVoiceHotkeyKeys(manualKeys.value));
-const recordIssueText = computed(() =>
-  recordIssue.value ? hotkeyIssueText(recordIssue.value) : "",
-);
-const manualIssueText = computed(() =>
-  manualValidation.value ? hotkeyIssueText(manualValidation.value) : "",
-);
-const manualKeyOptions = computed(() =>
-  VOICE_HOTKEY_NORMAL_KEYS.map((code) => ({
-    code,
-    label: voiceHoldHotkeyLabel({ keys: [code] }),
-  })),
-);
-const filteredManualKeys = computed(() => {
-  const query = manualSearch.value.trim().toLowerCase();
-  if (!query) return manualKeyOptions.value;
-  return manualKeyOptions.value.filter((option) => option.label.toLowerCase().includes(query));
-});
 function shortcutIdentity(keys: readonly string[]): string {
   return [...keys].sort().join("+");
 }
@@ -272,7 +194,7 @@ const commonShortcutOptions = computed(() => [
 async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   if (voiceSessionLocked.value) return;
   if (savingVoiceInputTool.value || savingVoiceHotkey.value) return;
-  if (hotkeyEditorOpen.value || capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
+  if (hotkeyEditorOpen.value) {
     await cancelHotkeyEditor(t("已切换输入工具，已取消录入"));
   }
   const previous = voiceInputTool.value;
@@ -475,122 +397,44 @@ async function removeCustomShortcut(id: string): Promise<void> {
 
 function closeHotkeyEditor(): void {
   hotkeyEditorOpen.value = false;
-  hotkeyEditorMode.value = "record";
-  hotkeyRecordState.value = "recording";
-  recordCandidateKeys.value = null;
-  recordIssue.value = null;
-  manualKeys.value = [];
-  manualSearch.value = "";
+  hotkeyEditorError.value = "";
 }
 
-function seedManualKeys(seed: KeyCode[] | null): KeyCode[] {
-  if (seed && seed.length > 0) {
-    const fromSeed = manualKeysFromChord(seed);
-    if (fromSeed.length > 0) return fromSeed;
-  }
-  const current = voiceHotkey.value?.keys ?? [];
-  return validateVoiceHotkeyKeys(current) === null ? manualKeysFromChord(current) : [];
-}
-
-async function stopActiveCaptureForModeSwitch(): Promise<void> {
-  voiceCaptureRequestId += 1;
-  captureStartingVoiceHotkey.value = false;
-  capturingVoiceHotkey.value = false;
-  waitingPreheldRelease.value = false;
-  cancelVoiceCaptureSettle();
-  if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
-  voiceCaptureTimeout = null;
-  voiceCapturePressed.clear();
-  voiceCaptureEverPressed.length = 0;
-  voiceCaptureMainKeys.length = 0;
-  voiceCapturedKeys = null;
-  voiceCaptureDisplay.value = [];
-  await stopShortcutCapture().catch(() => undefined);
-}
-
-async function openHotkeyEditor(mode: HotkeyEditorMode): Promise<void> {
-  if (savingVoiceHotkey.value || voiceSessionLocked.value) return;
+async function openHotkeyEditor(): Promise<void> {
+  if (savingVoiceHotkey.value || voiceSessionLocked.value || hotkeyEditorOpen.value) return;
   voiceHotkeyMessage.value = "";
+  hotkeyEditorError.value = "";
   hotkeyEditorOpen.value = true;
-  hotkeyEditorMode.value = mode;
-  if (mode === "record") {
-    recordCandidateKeys.value = null;
-    recordIssue.value = null;
-    hotkeyRecordState.value = "recording";
-    await beginVoiceHotkeyCapture();
-    return;
-  }
-  if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
-    await stopActiveCaptureForModeSwitch();
-  }
-  manualKeys.value = seedManualKeys(null);
-  manualSearch.value = "";
 }
 
-async function cancelHotkeyEditor(message?: string): Promise<void> {
-  if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
-    await finishVoiceHotkeyCapture(message ?? t("已取消录入"));
-    return;
-  }
-  await stopActiveCaptureForModeSwitch();
+function onHotkeyEditorCancel(message?: string): void {
   closeHotkeyEditor();
   if (message) voiceHotkeyMessage.value = message;
 }
 
-async function switchHotkeyEditorMode(mode: HotkeyEditorMode): Promise<void> {
-  if (savingVoiceHotkey.value || mode === hotkeyEditorMode.value) return;
+function onHotkeyEditorClearError(): void {
+  hotkeyEditorError.value = "";
   voiceHotkeyMessage.value = "";
-  if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
-    await stopActiveCaptureForModeSwitch();
-  }
-  hotkeyEditorMode.value = mode;
-  if (mode === "manual") {
-    manualKeys.value = seedManualKeys(recordCandidateKeys.value);
-    manualSearch.value = "";
+}
+
+async function cancelHotkeyEditor(message?: string): Promise<void> {
+  if (!hotkeyEditorOpen.value) {
+    if (message) voiceHotkeyMessage.value = message;
     return;
   }
-  recordCandidateKeys.value = null;
-  recordIssue.value = null;
-  hotkeyRecordState.value = "recording";
-  await beginVoiceHotkeyCapture();
+  if (hotkeyDialogRef.value) {
+    await hotkeyDialogRef.value.cancel(message);
+    return;
+  }
+  closeHotkeyEditor();
+  if (message) voiceHotkeyMessage.value = message;
 }
 
-async function restartRecordCapture(): Promise<void> {
-  if (savingVoiceHotkey.value) return;
-  voiceHotkeyMessage.value = "";
-  hotkeyEditorMode.value = "record";
-  recordCandidateKeys.value = null;
-  recordIssue.value = null;
-  hotkeyRecordState.value = "recording";
-  await beginVoiceHotkeyCapture();
-}
-
-function toggleManualModifier(key: KeyCode): void {
-  if (savingVoiceHotkey.value) return;
-  manualKeys.value = toggleManualVoiceHotkeyModifier(manualKeys.value, key);
-}
-
-function selectManualNormalKey(key: KeyCode): void {
-  if (savingVoiceHotkey.value) return;
-  manualKeys.value = selectManualVoiceHotkeyNormalKey(manualKeys.value, key);
-}
-
-async function saveHotkeyEditor(): Promise<void> {
+async function saveHotkeyEditor(keys: KeyCode[]): Promise<void> {
   if (savingVoiceHotkey.value || voiceSessionLocked.value) return;
-  const keys =
-    hotkeyEditorMode.value === "record"
-      ? (recordCandidateKeys.value ?? [])
-      : [...manualKeys.value];
-  const issue = validateVoiceHotkeyKeys(keys);
-  if (issue) {
-    if (hotkeyEditorMode.value === "record") {
-      recordIssue.value = issue;
-      hotkeyRecordState.value = "invalid";
-    }
-    return;
-  }
   savingVoiceHotkey.value = true;
   voiceHotkeyMessage.value = "";
+  hotkeyEditorError.value = "";
   const tool = voiceInputTool.value;
   const usingOtherTool = tool === "other";
   try {
@@ -620,10 +464,12 @@ async function saveHotkeyEditor(): Promise<void> {
     closeHotkeyEditor();
   } catch (error) {
     if (unmounted) return;
-    voiceHotkeyMessage.value = actionErrorText(
+    const message = actionErrorText(
       usingOtherTool ? "save_other_voice_shortcut" : "set_voice_hold_hotkey",
       error,
     );
+    voiceHotkeyMessage.value = message;
+    hotkeyEditorError.value = message;
     await refreshVoiceHotkey();
   } finally {
     savingVoiceHotkey.value = false;
@@ -916,185 +762,6 @@ async function applyVoiceHotkey(keys: string[]) {
   }
 }
 
-/**
- * 按住说话快捷键录入：录入门走 OS 级低级钩子（与按键映射页的自定义录入
- * 同一条链路），Win+L 之类的系统组合在到达 Shell 前就被成对吞下，不会
- * 真的锁屏。全部按键松开并经过稳定窗口后只生成待确认草稿，不直接保存；
- * 用户点「保存」才落盘。Esc（未按修饰键）、15 秒超时、失焦与切换工具
- * 均取消并保留旧配置。
- */
-async function beginVoiceHotkeyCapture(): Promise<void> {
-  if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) return;
-  const requestId = ++voiceCaptureRequestId;
-  captureStartingVoiceHotkey.value = true;
-  voiceHotkeyMessage.value = "";
-  cancelVoiceCaptureSettle();
-  try {
-    const preheld = await startShortcutCapture();
-    if (unmounted || requestId !== voiceCaptureRequestId) {
-      await stopShortcutCapture().catch(() => undefined);
-      return;
-    }
-    voiceCapturePressed.clear();
-    voiceCaptureEverPressed.length = 0;
-    voiceCaptureMainKeys.length = 0;
-    voiceCapturedKeys = null;
-    voiceCaptureDisplay.value = [];
-    capturingVoiceHotkey.value = true;
-    // preheld 键的边沿对录入不可见（其 DOWN 已进 OS，UP 必须放行），
-    // 后端等它们全部松开后才开始投递边沿；提示用户先松手，避免把
-    // "按住中打开录入"截断成半截组合。
-    waitingPreheldRelease.value = preheld.length > 0;
-    if (preheld.length > 0) {
-      voiceHotkeyMessage.value = t(
-        "检测到仍有按住的按键，请先松开所有按键；松开后即可按新组合，录入将自动开始",
-      );
-    }
-    if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
-    voiceCaptureTimeout = window.setTimeout(() => {
-      void finishVoiceHotkeyCapture(t("录入已超时，请重新录入"));
-    }, 15_000);
-  } catch (error) {
-    if (unmounted || requestId !== voiceCaptureRequestId) return;
-    voiceHotkeyMessage.value = actionErrorText("start_shortcut_capture", error);
-    if (hotkeyEditorOpen.value && hotkeyEditorMode.value === "record") closeHotkeyEditor();
-  } finally {
-    if (requestId === voiceCaptureRequestId) captureStartingVoiceHotkey.value = false;
-  }
-}
-
-/**
- * 结束当前捕获会话。
- * - 带 cancelMessage：取消/超时/失焦/切工具，关闭编辑器且绝不写配置；
- * - 不带参数：松开并走完稳定窗口后的草稿定稿，校验后交由用户确认保存。
- */
-async function finishVoiceHotkeyCapture(cancelMessage?: string): Promise<void> {
-  voiceCaptureRequestId += 1;
-  captureStartingVoiceHotkey.value = false;
-  capturingVoiceHotkey.value = false;
-  waitingPreheldRelease.value = false;
-  cancelVoiceCaptureSettle();
-  if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
-  voiceCaptureTimeout = null;
-  voiceCapturePressed.clear();
-  voiceCaptureEverPressed.length = 0;
-  const keys = voiceCapturedKeys;
-  const mainKeys = [...voiceCaptureMainKeys];
-  voiceCaptureMainKeys.length = 0;
-  voiceCapturedKeys = null;
-  voiceCaptureDisplay.value = [];
-  await stopShortcutCapture().catch(() => null);
-  if (cancelMessage !== undefined) {
-    closeHotkeyEditor();
-    voiceHotkeyMessage.value = cancelMessage;
-    return;
-  }
-  if (!hotkeyEditorOpen.value || hotkeyEditorMode.value !== "record") return;
-  if (!keys || keys.length === 0) {
-    recordCandidateKeys.value = null;
-    recordIssue.value = "empty";
-    hotkeyRecordState.value = "invalid";
-    return;
-  }
-  const candidate = [...keys];
-  for (const extra of mainKeys) {
-    if (!candidate.includes(extra)) candidate.push(extra);
-  }
-  const issue = validateVoiceHotkeyKeys(candidate);
-  recordCandidateKeys.value = candidate;
-  recordIssue.value = issue;
-  hotkeyRecordState.value = issue ? "invalid" : "candidate";
-}
-
-/** 落盘稳定窗口时长：外部钩子重放的注入副本通常在物理边沿的同一输入批次内到达。 */
-const VOICE_CAPTURE_SETTLE_MS = 200;
-
-/** 取消待执行的落盘稳定窗口（新按下沿到来时需要重新计时）。 */
-function cancelVoiceCaptureSettle(): void {
-  if (voiceCaptureSettleTimeout !== null) window.clearTimeout(voiceCaptureSettleTimeout);
-  voiceCaptureSettleTimeout = null;
-}
-
-/**
- * 全部按键松开后延迟定稿：外部钩子吞掉完成键的物理边沿后会以注入副本重放
- * 整个组合，副本可能晚于物理松开到达；立即落盘会把组合截断成"只剩第一个键"
- * （Bugs/2026-09-27）。窗口内若再出现按下沿，cancelVoiceCaptureSettle 会取消
- * 本次计时并重新等待。
- */
-function scheduleVoiceCaptureFinish(): void {
-  cancelVoiceCaptureSettle();
-  voiceCaptureSettleTimeout = window.setTimeout(() => {
-    voiceCaptureSettleTimeout = null;
-    if (!capturingVoiceHotkey.value || voiceCapturePressed.size > 0) return;
-    if (!voiceCapturedKeys && voiceCaptureEverPressed.length > 0) {
-      voiceCapturedKeys = [...voiceCaptureEverPressed];
-    }
-    void finishVoiceHotkeyCapture();
-  }, VOICE_CAPTURE_SETTLE_MS);
-}
-
-async function acceptVoiceCaptureEdge(edge: ShortcutCaptureEdge): Promise<void> {
-  if (!capturingVoiceHotkey.value) return;
-  // 后端只在 preheld 键全部松开后才开始投递边沿：第一条边沿即已武装。
-  if (waitingPreheldRelease.value) {
-    waitingPreheldRelease.value = false;
-    voiceHotkeyMessage.value = "";
-  }
-  const { key, isPressed } = edge;
-  if (!isPressed) {
-    voiceCapturePressed.delete(key);
-    if (voiceCapturedKeys) {
-      voiceCaptureDisplay.value = voiceCapturedKeys;
-      if (voiceCapturePressed.size === 0) scheduleVoiceCaptureFinish();
-      return;
-    }
-    // 组合里没有主键时（默认的 左 Ctrl + 左 Win、语音输入工具的"长按右 Alt"都是这种），
-    // 在最后一个按键松开时按本次会话按过的全部修饰键落盘。不能只看最后松开
-    // 的那个键：Ctrl+Win 先松 Win 会把组合截断成只剩 Ctrl（Bugs/2026-09-27）。
-    // 能走到这里说明会话里没有主键（主键按下时即成组），故全部是修饰键。
-    // 定稿延后到稳定窗口（见 scheduleVoiceCaptureFinish）：被吞掉的完成键只
-    // 会以输入法重放的注入副本形式稍后到达，立即落盘会把它丢掉。
-    if (voiceCapturePressed.size === 0 && voiceCaptureEverPressed.length > 0) {
-      voiceCaptureDisplay.value = [...voiceCaptureEverPressed];
-      scheduleVoiceCaptureFinish();
-    }
-    return;
-  }
-  // 已经拿到终止键后继续保持原生拦截，直到本次组合的所有 DOWN 都收到配对 UP。
-  // 主键之后又按下的普通键也要记下来，供定稿校验（多个普通键判无效）。
-  if (!CAPTURE_MODIFIER_KEYS.has(key) && !voiceCaptureMainKeys.includes(key)) {
-    voiceCaptureMainKeys.push(key);
-  }
-  if (voiceCapturedKeys) return;
-  cancelVoiceCaptureSettle();
-  if (key === "escape" && voiceCapturePressed.size === 0) {
-    await finishVoiceHotkeyCapture(t("已取消录入"));
-    return;
-  }
-  voiceCapturePressed.add(key);
-  if (!voiceCaptureEverPressed.includes(key)) voiceCaptureEverPressed.push(key);
-  if (CAPTURE_MODIFIER_KEYS.has(key)) {
-    voiceCaptureDisplay.value = [...voiceCapturePressed];
-    return;
-  }
-  voiceCapturedKeys = [...voiceCapturePressed];
-  voiceCaptureDisplay.value = voiceCapturedKeys;
-}
-
-function handleVoiceCaptureBlur(): void {
-  if (capturingVoiceHotkey.value || captureStartingVoiceHotkey.value) {
-    void finishVoiceHotkeyCapture(t("窗口失去焦点，已取消录入"));
-    return;
-  }
-  if (
-    !savingVoiceHotkey.value &&
-    hotkeyEditorOpen.value &&
-    hotkeyEditorMode.value === "record"
-  ) {
-    void cancelHotkeyEditor(t("窗口失去焦点，已取消录入"));
-  }
-}
-
 async function refreshVoiceHotkey() {
   try {
     voiceHotkey.value = await getVoiceHoldHotkey();
@@ -1321,8 +988,7 @@ async function initializeVoicePage(): Promise<void> {
   if (!unmounted) voiceTestInput.value?.focus();
 }
 
-onMounted(async () => {
-  window.addEventListener("blur", handleVoiceCaptureBlur);
+onMounted(() => {
   window.addEventListener("focus", syncToolStatusOnFocus);
   document.addEventListener("visibilitychange", syncToolStatusOnVisibility);
   toolStatusSyncTimer = window.setInterval(() => {
@@ -1331,14 +997,6 @@ onMounted(async () => {
     if (voiceInputTool.value === "typeless") void refreshTypelessInstallation(true);
   }, TOOL_STATUS_SYNC_INTERVAL_MS);
   void initializeVoicePage();
-  const stopCaptureEdges = await subscribeShortcutCaptureEdges((edge) => {
-    void acceptVoiceCaptureEdge(edge);
-  });
-  if (unmounted) {
-    stopCaptureEdges();
-    return;
-  }
-  unlistenVoiceCapture = stopCaptureEdges;
 });
 
 onUnmounted(() => {
@@ -1347,14 +1005,7 @@ onUnmounted(() => {
   toolStatusSyncTimer = null;
   window.removeEventListener("focus", syncToolStatusOnFocus);
   document.removeEventListener("visibilitychange", syncToolStatusOnVisibility);
-  window.removeEventListener("blur", handleVoiceCaptureBlur);
-  cancelVoiceCaptureSettle();
-  if (voiceCaptureTimeout !== null) window.clearTimeout(voiceCaptureTimeout);
-  voiceCaptureTimeout = null;
   voiceTestText.value = "";
-  unlistenVoiceCapture?.();
-  unlistenVoiceCapture = null;
-  void stopShortcutCapture().catch(() => undefined);
 });
 </script>
 
@@ -1708,8 +1359,7 @@ onUnmounted(() => {
                       voiceSessionLocked ||
                       savingVoiceHotkey ||
                       savingCustomShortcuts ||
-                      hotkeyEditorOpen ||
-                      capturingVoiceHotkey
+                      hotkeyEditorOpen
                     "
                     @click="applyShortcutOption([...option.keys])"
                   >
@@ -1725,8 +1375,7 @@ onUnmounted(() => {
                       voiceSessionLocked ||
                       savingVoiceHotkey ||
                       savingCustomShortcuts ||
-                      hotkeyEditorOpen ||
-                      capturingVoiceHotkey
+                      hotkeyEditorOpen
                     "
                     @click="removeCustomShortcut(option.id)"
                   >
@@ -1740,14 +1389,9 @@ onUnmounted(() => {
                   :disabled="
                     voiceSessionLocked ||
                     savingVoiceHotkey ||
-                    savingCustomShortcuts ||
-                    captureStartingVoiceHotkey
+                    savingCustomShortcuts
                   "
-                  @click="
-                    hotkeyEditorOpen
-                      ? cancelHotkeyEditor(hotkeyEditorMode === 'record' ? t('已取消录入') : undefined)
-                      : openHotkeyEditor('record')
-                  "
+                  @click="hotkeyEditorOpen ? cancelHotkeyEditor() : openHotkeyEditor()"
                 >
                   {{ t("自定义") }}
                 </button>
@@ -1806,216 +1450,18 @@ onUnmounted(() => {
       </section>
     </article>
 
-    <div
-      v-if="hotkeyEditorOpen"
-      class="voice-shortcut-modal-overlay"
-      @mousedown.self="cancelHotkeyEditor(capturingVoiceHotkey ? t('已取消录入') : undefined)"
-    >
-      <div
-        class="voice-shortcut-modal-card"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="voiceShortcutModalTitle"
-      >
-        <div class="voice-shortcut-modal-head">
-          <div class="voice-shortcut-modal-copy">
-            <strong id="voiceShortcutModalTitle">{{ t("自定义组合键") }}</strong>
-            <p>{{ t("设置语音输入工具的快捷键，保存后会加入常用快捷键。") }}</p>
-          </div>
-          <button
-            class="voice-shortcut-modal-close"
-            type="button"
-            :aria-label="t('关闭')"
-            :title="t('关闭')"
-            @click="cancelHotkeyEditor(capturingVoiceHotkey ? t('已取消录入') : undefined)"
-          >
-            ×
-          </button>
-        </div>
-        <div class="voice-hotkey-editor">
-              <div class="hotkey-editor-tabs">
-                <button
-                  class="chip"
-                  type="button"
-                  :aria-pressed="hotkeyEditorMode === 'record'"
-                  :disabled="savingVoiceHotkey || voiceSessionLocked"
-                  @click="switchHotkeyEditorMode('record')"
-                >
-                  {{ t("按键录入") }}
-                </button>
-                <button
-                  class="chip"
-                  type="button"
-                  :aria-pressed="hotkeyEditorMode === 'manual'"
-                  :disabled="savingVoiceHotkey || voiceSessionLocked"
-                  @click="switchHotkeyEditorMode('manual')"
-                >
-                  {{ t("手动选择") }}
-                </button>
-              </div>
-
-              <template v-if="hotkeyEditorMode === 'record'">
-                <p
-                  v-if="hotkeyRecordState === 'recording'"
-                  class="capture-display voice-hotkey-capture"
-                >
-                  {{
-                    voiceCaptureDisplay.length
-                      ? voiceHoldHotkeyLabel({ keys: voiceCaptureDisplay })
-                      : waitingPreheldRelease
-                        ? t("检测到仍有按住的按键，请先松开所有按键；松开后即可按新组合，录入将自动开始")
-                        : t("请按下你输入工具当前设置的语音键（也可单独按一个修饰键）；按 Esc 取消")
-                  }}
-                </p>
-                <template v-else>
-                  <p
-                    v-if="hotkeyRecordState === 'candidate'"
-                    class="capture-display voice-hotkey-result"
-                  >
-                    {{
-                      t("录入结果：{chord}", {
-                        chord: voiceHoldHotkeyLabel({ keys: recordCandidateKeys ?? [] }),
-                      })
-                    }}
-                  </p>
-                  <div v-else class="voice-hotkey-issue">
-                    <p class="error-text">{{ t("未完整录入，请重试或手动选择") }}</p>
-                    <p v-if="recordIssueText" class="tiny muted">{{ recordIssueText }}</p>
-                  </div>
-                  <div class="button-row voice-hotkey-actions">
-                    <button
-                      v-if="hotkeyRecordState === 'candidate'"
-                      class="primary-button"
-                      type="button"
-                      :disabled="savingVoiceHotkey || voiceSessionLocked"
-                      @click="saveHotkeyEditor"
-                    >
-                      {{ savingVoiceHotkey ? t("保存中…") : t("保存") }}
-                    </button>
-                    <button
-                      class="secondary-button"
-                      type="button"
-                      :disabled="savingVoiceHotkey || voiceSessionLocked"
-                      @click="restartRecordCapture"
-                    >
-                      {{ t("重新录入") }}
-                    </button>
-                    <button
-                      class="secondary-button"
-                      type="button"
-                      :disabled="savingVoiceHotkey || voiceSessionLocked"
-                      @click="switchHotkeyEditorMode('manual')"
-                    >
-                      {{ t("手动修改") }}
-                    </button>
-                    <button
-                      class="secondary-button"
-                      type="button"
-                      :disabled="savingVoiceHotkey || voiceSessionLocked"
-                      @click="cancelHotkeyEditor(t('已取消录入'))"
-                    >
-                      {{ t("取消") }}
-                    </button>
-                  </div>
-                </template>
-                <div
-                  v-if="hotkeyRecordState === 'recording'"
-                  class="button-row voice-hotkey-actions"
-                >
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    @click="cancelHotkeyEditor(t('已取消录入'))"
-                  >
-                    {{ t("取消") }}
-                  </button>
-                </div>
-                <p v-if="capturingVoiceHotkey && waitingPreheldRelease" class="tiny muted">
-                  {{ t("按“自定义组合键”时仍按着键的组合不会完整录入，先松手即可。") }}
-                </p>
-              </template>
-
-              <template v-else>
-                <p class="tiny muted">
-                  {{ t("先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。") }}
-                </p>
-                <div class="hotkey-modifier-select">
-                  <button
-                    v-for="modifier in VOICE_HOTKEY_MODIFIER_KEYS"
-                    :key="modifier"
-                    class="chip"
-                    type="button"
-                    :aria-pressed="manualKeys.includes(modifier)"
-                    :disabled="
-                      voiceSessionLocked ||
-                      savingVoiceHotkey ||
-                      (!manualKeys.includes(modifier) &&
-                        manualKeys.length >= MAX_VOICE_HOTKEY_KEYS)
-                    "
-                    @click="toggleManualModifier(modifier)"
-                  >
-                    {{ voiceHoldHotkeyLabel({ keys: [modifier] }) }}
-                  </button>
-                </div>
-                <input
-                  v-model="manualSearch"
-                  class="hotkey-key-search"
-                  type="search"
-                  :aria-label="t('搜索按键')"
-                  :placeholder="t('搜索按键')"
-                />
-                <div class="hotkey-normal-select">
-                  <button
-                    v-for="option in filteredManualKeys"
-                    :key="option.code"
-                    class="chip"
-                    type="button"
-                    :aria-pressed="manualNormalKey === option.code"
-                    :disabled="
-                      voiceSessionLocked ||
-                      savingVoiceHotkey ||
-                      (manualNormalKey !== option.code &&
-                        manualKeys.length >= MAX_VOICE_HOTKEY_KEYS)
-                    "
-                    @click="selectManualNormalKey(option.code)"
-                  >
-                    {{ option.label }}
-                  </button>
-                </div>
-                <p class="capture-display voice-hotkey-result">
-                  {{
-                    manualKeys.length
-                      ? t("当前组合：{chord}", {
-                          chord: voiceHoldHotkeyLabel({ keys: manualKeys }),
-                        })
-                      : t("请选择修饰键或一个功能键")
-                  }}
-                </p>
-                <p v-if="manualKeys.length > 0 && manualIssueText" class="error-text">
-                  {{ manualIssueText }}
-                </p>
-                <div class="button-row voice-hotkey-actions">
-                  <button
-                    class="primary-button"
-                    type="button"
-                    :disabled="voiceSessionLocked || savingVoiceHotkey || manualValidation !== null"
-                    @click="saveHotkeyEditor"
-                  >
-                    {{ savingVoiceHotkey ? t("保存中…") : t("保存") }}
-                  </button>
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    :disabled="savingVoiceHotkey"
-                    @click="cancelHotkeyEditor()"
-                  >
-                    {{ t("取消") }}
-                  </button>
-                </div>
-              </template>
-            </div>
-      </div>
-    </div>
+    <HotkeyEditorDialog
+      ref="hotkeyDialogRef"
+      :open="hotkeyEditorOpen"
+      :subtitle="t('设置语音输入工具的快捷键，保存后会加入常用快捷键。')"
+      :current-keys="voiceHotkey?.keys ?? null"
+      :saving="savingVoiceHotkey"
+      :locked="voiceSessionLocked"
+      :error-message="hotkeyEditorError"
+      @save="saveHotkeyEditor"
+      @cancel="onHotkeyEditorCancel"
+      @clear-error="onHotkeyEditorClearError"
+    />
     </template>
   </section>
 </template>
@@ -2619,77 +2065,6 @@ onUnmounted(() => {
 }
 .voice-step-tool-setup .voice-instruction-section .voice-checklist-title {
   margin-top: 0;
-}
-
-/* 自定义组合键弹窗 */
-.voice-shortcut-modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(22, 26, 38, 0.34);
-  backdrop-filter: blur(3px);
-}
-.voice-shortcut-modal-card {
-  width: 540px;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 48px);
-  overflow: auto;
-  padding: 20px 22px 18px;
-  border: 1px solid var(--border-strong);
-  border-radius: 18px;
-  background: var(--surface-solid);
-  color: var(--text-primary);
-  box-shadow: 0 26px 70px rgba(17, 21, 36, 0.24);
-}
-.voice-shortcut-modal-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-}
-.voice-shortcut-modal-copy {
-  min-width: 0;
-}
-.voice-shortcut-modal-copy strong {
-  display: block;
-  color: var(--text-primary);
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -0.2px;
-}
-.voice-shortcut-modal-copy p {
-  margin: 4px 0 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.voice-shortcut-modal-close {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 20px;
-  line-height: 1;
-  cursor: pointer;
-}
-.voice-shortcut-modal-close:hover {
-  background: var(--accent-hover);
-  color: var(--text-primary);
-}
-.voice-shortcut-modal-card .voice-hotkey-editor {
-  margin-top: 12px;
-  padding: 0;
-  border: 0;
-  background: transparent;
 }
 
 @media (max-width: 980px) {

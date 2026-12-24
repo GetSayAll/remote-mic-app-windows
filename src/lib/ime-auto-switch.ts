@@ -32,6 +32,11 @@ export interface UseImeAutoSwitchOptions {
   isLocked?: () => boolean;
   /** 挂载即读取整份配置（向导）；「语音输入」页由 initializeVoicePage 显式 await。 */
   immediate?: boolean;
+  /**
+   * 目标输入法为空时默认取当前输入法并保存（向导用）：避免继续后目标为空。
+   * 「语音输入」页保持原有「未选目标提示」行为，不开启。
+   */
+  defaultTargetToCurrent?: boolean;
   /** source_catalog 日志上报（「语音输入」页）；不传则不上报。 */
   onSourceCatalog?: (event: ImeSourceCatalogEvent) => void;
   /** 错误日志前缀（控制台）。 */
@@ -133,6 +138,7 @@ export function useImeAutoSwitch(options: UseImeAutoSwitchOptions) {
     if (busy.value || unmounted) return;
     busy.value = true;
     message.value = "";
+    let defaultTargetNeeded = false;
     try {
       const [list, config] = await Promise.all([
         listVoiceInputMethods(),
@@ -147,12 +153,32 @@ export function useImeAutoSwitch(options: UseImeAutoSwitchOptions) {
       failed.value = list.autoSwitchFailed === true;
       configLoaded.value = true;
       reportCatalog("appear", list.methods);
+      defaultTargetNeeded = shouldDefaultTarget();
     } catch (error) {
       if (unmounted) return;
       message.value = errorText("input_method_settings", error);
     } finally {
       if (!unmounted) busy.value = false;
     }
+    if (defaultTargetNeeded && !unmounted) await applyDefaultTarget();
+  }
+
+  function shouldDefaultTarget(): boolean {
+    if (!options.defaultTargetToCurrent) return false;
+    if (!options.isActive()) return false;
+    if (!configLoaded.value || !enabled.value || targetId.value) return false;
+    const fallback = activeId.value;
+    return Boolean(fallback) && methods.value.some((method) => method.id === fallback);
+  }
+
+  /** 目标输入法为空时默认取当前输入法并落盘；失败按普通保存失败处理（回退并提示）。 */
+  async function applyDefaultTarget(): Promise<void> {
+    if (busy.value || unmounted || !shouldDefaultTarget()) return;
+    const fallback = activeId.value;
+    if (!fallback) return;
+    const previous = snapshot();
+    targetId.value = fallback;
+    await persist(previous);
   }
 
   /**
@@ -225,7 +251,10 @@ export function useImeAutoSwitch(options: UseImeAutoSwitchOptions) {
     enabled.value = next;
     if (!next) listExpanded.value = false;
     const saved = await persist(previous);
-    if (saved) void refreshList("auto_switch_toggle");
+    if (!saved) return;
+    void refreshList("auto_switch_toggle");
+    // 打开自动切换时如果还没有目标输入法：默认取当前输入法（向导场景）。
+    if (next && !unmounted) await applyDefaultTarget();
   }
 
   async function setRestore(next: boolean): Promise<void> {
@@ -261,6 +290,7 @@ export function useImeAutoSwitch(options: UseImeAutoSwitchOptions) {
   async function refreshOnActivate(): Promise<void> {
     if (configLoaded.value) {
       await refreshList("foreground");
+      if (options.defaultTargetToCurrent && shouldDefaultTarget()) await applyDefaultTarget();
     } else {
       await refreshAll();
     }

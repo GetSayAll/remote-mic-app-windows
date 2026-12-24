@@ -3,32 +3,21 @@
  * 向导 · 第 2 页（试一下）：③ 语音快捷键设置 → ④ 语音输入工具设置 → 测试一下。
  *
  * 2026-12-24 改版（对齐「语音输入」设置页 + 评审结论）：
- * - 原第 1 页展开的手动选键收进 ③ 的「自定义」弹窗（与旧版向导同一套手动选择规则）；
+ * - ③ 的「自定义」弹窗与「语音输入」设置页共用（按键录入 + 手动选择）；
  *   常用快捷键芯片直接复用 chooseOtherKeys（沿用暂存 + 落盘链路，不改变按键注入行为）。
  * - 原第 2 页黄色核对卡拆成 ④「一次性设置 / 每次使用」。
  * - 输入框（测试框）与焦点/读回/清空逻辑保持 2026-10-13 起的口径不变：
  *   文字上屏判据、手动输入阴性对照、迟到翻案都依赖这里的 DOM 行为，不要改
  *   onFocus/onBlur/readValue/clearBox/focusBox 的语义。
  */
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref } from "vue";
+import HotkeyEditorDialog from "../../components/HotkeyEditorDialog.vue";
 import {
   voiceHoldHotkeyLabel,
   type KeyCode,
   type VoiceInputTool,
 } from "../../lib/bridge";
-import {
-  MAX_VOICE_HOTKEY_KEYS,
-  VOICE_HOTKEY_ISSUE_TEXT,
-  VOICE_HOTKEY_MODIFIER_KEYS,
-  VOICE_HOTKEY_NORMAL_KEYS,
-  isVoiceHotkeyModifierKey,
-  manualKeysFromChord,
-  selectManualVoiceHotkeyNormalKey,
-  toggleManualVoiceHotkeyModifier,
-  validateVoiceHotkeyKeys,
-} from "../../lib/voice-hotkey-rules";
 import { OTHER_CHORD_OPTIONS } from "../../lib/voice-hotkey-options";
-import VoiceHotkeyHelp from "../../components/VoiceHotkeyHelp.vue";
 import { t } from "../../lib/i18n";
 import type { VoiceAttemptState } from "../voice-attempt";
 
@@ -52,6 +41,8 @@ const props = defineProps<{
   otherKeys: KeyCode[] | null;
   /** 保存快捷键失败等提示（来自页面 toolMessage）。 */
   toolMessage: string;
+  /** 保存「语音输入工具」快捷键（暂存 + 落盘）；返回 false 时弹窗保持打开并显示错误。 */
+  saveOtherKeys: (keys: KeyCode[]) => Promise<boolean>;
 }>();
 
 const emit = defineEmits<{
@@ -123,49 +114,27 @@ function isOtherKeySelected(keys: KeyCode[]): boolean {
 
 function choosePreset(keys: KeyCode[]): void {
   if (sessionLocked.value) return;
+  customNotice.value = "";
   emit("chooseOtherKeys", [...keys]);
 }
 
-// ---- 自定义组合键弹窗（只做手动选择；与旧版向导同一套规则/校验） ----
+// ---- 自定义组合键弹窗（与「语音输入」设置页共用：按键录入 + 手动选择） ----
 const customOpen = ref(false);
-const draftKeys = ref<KeyCode[]>([]);
-const search = ref("");
-const manualNormalKey = computed(
-  () => draftKeys.value.find((key) => !isVoiceHotkeyModifierKey(key)) ?? null,
-);
-const issue = computed(() => validateVoiceHotkeyKeys(draftKeys.value));
-const issueText = computed(() => (issue.value ? t(VOICE_HOTKEY_ISSUE_TEXT[issue.value]) : ""));
-const manualKeyOptions = computed(() =>
-  VOICE_HOTKEY_NORMAL_KEYS.map((code) => ({
-    code,
-    label: voiceHoldHotkeyLabel({ keys: [code] }),
-  })),
-);
-const filteredManualKeys = computed(() => {
-  const query = search.value.trim().toLowerCase();
-  if (!query) return manualKeyOptions.value;
-  return manualKeyOptions.value.filter((option) => option.label.toLowerCase().includes(query));
-});
-
-watch(
-  () => props.otherKeys,
-  (keys) => {
-    draftKeys.value = keys && keys.length > 0 ? manualKeysFromChord(keys) : [];
-  },
-  { immediate: true },
-);
+const customError = ref("");
+const customNotice = ref("");
+const savingCustom = ref(false);
 
 function openCustomEditor(): void {
   if (sessionLocked.value) return;
-  draftKeys.value =
-    props.otherKeys && props.otherKeys.length > 0 ? manualKeysFromChord(props.otherKeys) : [];
-  search.value = "";
+  customNotice.value = "";
+  customError.value = "";
   customOpen.value = true;
 }
 
 function closeCustomEditor(): void {
   if (!customOpen.value) return;
   customOpen.value = false;
+  customError.value = "";
   // 点「自定义」按钮时输入框会失焦；取消/关闭弹窗后把焦点还给测试框，
   // 避免用户按遥控器语音键时落到“输入框没有聚焦”的失败上。
   if (!sessionLocked.value) {
@@ -173,18 +142,27 @@ function closeCustomEditor(): void {
   }
 }
 
-function toggleModifier(modifier: KeyCode): void {
-  draftKeys.value = toggleManualVoiceHotkeyModifier(draftKeys.value, modifier);
+function onCustomCancel(message?: string): void {
+  closeCustomEditor();
+  if (message) customNotice.value = message;
 }
 
-function selectNormalKey(key: KeyCode): void {
-  draftKeys.value = selectManualVoiceHotkeyNormalKey(draftKeys.value, key);
-}
-
-function confirmCustomKeys(): void {
-  if (issue.value !== null || sessionLocked.value) return;
-  customOpen.value = false;
-  emit("chooseOtherKeys", [...draftKeys.value]);
+async function saveCustomKeys(keys: KeyCode[]): Promise<void> {
+  if (sessionLocked.value || savingCustom.value) return;
+  savingCustom.value = true;
+  customError.value = "";
+  try {
+    const ok = await props.saveOtherKeys(keys);
+    await nextTick();
+    if (!ok) {
+      customError.value = props.toolMessage || t("保存语音键失败，请重试。");
+      return;
+    }
+    customNotice.value = "";
+    closeCustomEditor();
+  } finally {
+    savingCustom.value = false;
+  }
 }
 
 // ---- 步骤 ④：语音输入工具设置 ----
@@ -284,7 +262,6 @@ defineExpose({ focusBox, clearBox, readValue });
           <div v-if="tool" class="voice-shortcut-panel">
             <div class="voice-shortcut-panel-head">
               <strong class="voice-shortcut-panel-title">{{ t("常用语音快捷键") }}</strong>
-              <VoiceHotkeyHelp v-if="tool === 'other'" />
             </div>
             <div v-if="tool === 'other'" class="voice-shortcut-chips onboarding-preset-select">
               <span
@@ -323,6 +300,9 @@ defineExpose({ focusBox, clearBox, readValue });
             </div>
             <p v-if="shortcutHint" class="voice-hotkey-message tiny muted">
               {{ shortcutHint }}
+            </p>
+            <p v-if="customNotice" class="tiny muted onboarding-hotkey-notice">
+              {{ customNotice }}
             </p>
           </div>
           <p v-if="toolMessage" class="onboarding-muted onboarding-tool-message">{{ toolMessage }}</p>
@@ -432,93 +412,16 @@ defineExpose({ focusBox, clearBox, readValue });
       </div>
     </div>
 
-    <div
-      v-if="customOpen"
-      class="onboarding-hotkey-modal-overlay"
-      @mousedown.self="closeCustomEditor"
-    >
-      <div
-        class="onboarding-hotkey-modal-card"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="onboardingCustomHotkeyTitle"
-      >
-        <div class="onboarding-hotkey-modal-head">
-          <strong id="onboardingCustomHotkeyTitle">{{ t("自定义组合键") }}</strong>
-          <button
-            class="onboarding-hotkey-modal-close"
-            type="button"
-            :aria-label="t('关闭')"
-            :title="t('关闭')"
-            @click="closeCustomEditor"
-          >
-            ×
-          </button>
-        </div>
-        <p class="onboarding-muted onboarding-hotkey-modal-hint">
-          {{ t("先选 Alt、Ctrl、Win 这类修饰键，再选一个按键；最多 4 个键。") }}
-        </p>
-        <div class="onboarding-chip-select onboarding-modifier-select">
-          <button
-            v-for="modifier in VOICE_HOTKEY_MODIFIER_KEYS"
-            :key="modifier"
-            type="button"
-            :class="{ selected: draftKeys.includes(modifier) }"
-            :disabled="
-              !draftKeys.includes(modifier) && draftKeys.length >= MAX_VOICE_HOTKEY_KEYS
-            "
-            @click="toggleModifier(modifier)"
-          >
-            {{ voiceHoldHotkeyLabel({ keys: [modifier] }) }}
-          </button>
-        </div>
-        <input
-          v-model="search"
-          class="onboarding-hotkey-search"
-          type="search"
-          :aria-label="t('搜索按键')"
-          :placeholder="t('搜索按键')"
-        />
-        <div class="onboarding-chip-select onboarding-normal-select">
-          <button
-            v-for="option in filteredManualKeys"
-            :key="option.code"
-            type="button"
-            :class="{ selected: manualNormalKey === option.code }"
-            :disabled="
-              manualNormalKey !== option.code && draftKeys.length >= MAX_VOICE_HOTKEY_KEYS
-            "
-            @click="selectNormalKey(option.code)"
-          >
-            {{ option.label }}
-          </button>
-        </div>
-        <p class="onboarding-muted onboarding-hotkey-current">
-          {{
-            draftKeys.length
-              ? t("当前组合：{chord}", {
-                  chord: voiceHoldHotkeyLabel({ keys: draftKeys }),
-                })
-              : t("请选择修饰键或一个功能键")
-          }}
-        </p>
-        <p v-if="draftKeys.length > 0 && issueText" class="onboarding-other-error">
-          {{ issueText }}
-        </p>
-        <div class="onboarding-chips onboarding-hotkey-modal-actions">
-          <button class="onboarding-chip" type="button" @click="closeCustomEditor">
-            {{ t("取消") }}
-          </button>
-          <button
-            class="onboarding-chip strong"
-            type="button"
-            :disabled="issue !== null"
-            @click="confirmCustomKeys"
-          >
-            {{ t("使用这个快捷键") }}
-          </button>
-        </div>
-      </div>
-    </div>
+    <HotkeyEditorDialog
+      :open="customOpen"
+      :subtitle="t('设置语音输入工具的快捷键，保存后立即生效。')"
+      :current-keys="otherKeys"
+      :saving="savingCustom"
+      :locked="sessionLocked"
+      :error-message="customError"
+      @save="saveCustomKeys"
+      @cancel="onCustomCancel"
+      @clear-error="customError = ''"
+    />
   </section>
 </template>

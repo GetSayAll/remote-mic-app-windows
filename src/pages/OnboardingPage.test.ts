@@ -86,6 +86,9 @@ const mocks = vi.hoisted(() => ({
   openLogDirectory: vi.fn(),
   beginKeyObservation: vi.fn(),
   endKeyObservation: vi.fn(),
+  startShortcutCapture: vi.fn(),
+  stopShortcutCapture: vi.fn(),
+  subscribeShortcutCaptureEdges: vi.fn(),
   rc003Disabled: {
     installed: false,
     authorizationRequired: true,
@@ -94,6 +97,7 @@ const mocks = vi.hoisted(() => ({
     lastError: null as string | null,
   },
   buttonHandler: null as ((edge: { button: string; isPressed: boolean }) => void) | null,
+  captureEdgeHandler: null as ((edge: { key: string; isPressed: boolean }) => void) | null,
 }));
 
 vi.mock("../lib/frontend-diagnostics", async (importOriginal) => {
@@ -146,6 +150,9 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     openLogDirectory: mocks.openLogDirectory,
     beginKeyObservation: mocks.beginKeyObservation,
     endKeyObservation: mocks.endKeyObservation,
+    startShortcutCapture: mocks.startShortcutCapture,
+    stopShortcutCapture: mocks.stopShortcutCapture,
+    subscribeShortcutCaptureEdges: mocks.subscribeShortcutCaptureEdges,
   };
 });
 
@@ -354,6 +361,10 @@ function resetWizardMocks(): void {
     mocks.openLogDirectory.mockReset();
     mocks.beginKeyObservation.mockReset();
     mocks.endKeyObservation.mockReset();
+    mocks.startShortcutCapture.mockReset();
+    mocks.stopShortcutCapture.mockReset();
+    mocks.subscribeShortcutCaptureEdges.mockReset();
+    mocks.captureEdgeHandler = null;
 
     mocks.getOnboardingState.mockResolvedValue(activeState("welcome"));
     mocks.saveOnboardingStep.mockImplementation(async (step: string) => activeState(step));
@@ -379,7 +390,10 @@ function resetWizardMocks(): void {
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_control", "left_windows"] });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
-    mocks.listVoiceInputMethods.mockResolvedValue({ methods: [], activeId: null });
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [{ id: "ime-1", name: "微软拼音" }],
+      activeId: "ime-1",
+    });
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
       enabled: true,
       targetId: null,
@@ -435,6 +449,16 @@ function resetWizardMocks(): void {
       return observationId;
     });
     mocks.endKeyObservation.mockResolvedValue(0);
+    mocks.startShortcutCapture.mockResolvedValue([]);
+    mocks.stopShortcutCapture.mockResolvedValue(undefined);
+    mocks.subscribeShortcutCaptureEdges.mockImplementation(
+      async (handler: (edge: { key: string; isPressed: boolean }) => void) => {
+        mocks.captureEdgeHandler = handler;
+        return () => {
+          mocks.captureEdgeHandler = null;
+        };
+      },
+    );
     mocks.scanPairedRemotes.mockResolvedValue([]);
     mocks.connectRemote.mockImplementation(async (id: string) => ({
       phase: "connecting",
@@ -455,6 +479,7 @@ function installWizardHooks(): void {
   beforeEach(resetWizardMocks);
   afterEach(() => {
     mocks.buttonHandler = null;
+    mocks.captureEdgeHandler = null;
   });
 }
 
@@ -2090,7 +2115,7 @@ describe("Onboarding input tool step", () => {
     });
     mocks.getAutoSwitchInputMethod.mockResolvedValue({
       enabled: true,
-      targetId: null,
+      targetId: "ime-1",
       restore: true,
     });
     mocks.setAutoSwitchInputMethod.mockRejectedValueOnce(new Error("ipc failed"));
@@ -2105,6 +2130,89 @@ describe("Onboarding input tool step", () => {
     expect(toggle.checked).toBe(true);
     expect(wrapper.find(".voice-ime-auto-card").text()).toContain("操作没有完成，请稍后重试。");
     // 输入法设置保存失败不参与门禁：继续仍然可点。
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+      "true",
+    );
+  });
+
+  it("defaults the target input method to the current one when selecting 语音输入工具", async () => {
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [
+        { id: "ime-1", name: "微软拼音" },
+        { id: "ime-2", name: "豆包输入法" },
+      ],
+      activeId: "ime-2",
+    });
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: true,
+      targetId: null,
+      restore: true,
+    });
+    const wrapper = await mountToolStep();
+
+    await toolCard(wrapper, "语音输入工具").trigger("click");
+    await flushPromises();
+
+    expect(mocks.setAutoSwitchInputMethod).toHaveBeenCalledWith({
+      enabled: true,
+      targetId: "ime-2",
+      restore: true,
+    });
+    expect(sideRow(wrapper, "已选择目标输入法")?.attributes("data-state")).toBe("ok");
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+      "true",
+    );
+  });
+
+  it("blocks continuing until a target input method is chosen", async () => {
+    // 没有当前输入法可默认：目标为空时应阻断继续，选好目标后放行。
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [{ id: "ime-1", name: "微软拼音" }],
+      activeId: null,
+    });
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: true,
+      targetId: null,
+      restore: true,
+    });
+    const wrapper = await mountToolStep();
+
+    await toolCard(wrapper, "语音输入工具").trigger("click");
+    await flushPromises();
+
+    const continueButton = wrapper.find(".onboarding-actions .primary-button");
+    expect(continueButton.attributes("data-gate-ready")).toBe("false");
+    expect(continueButton.attributes("data-gate-code")).toBe("tool.im_target_unset");
+    expect(wrapper.text()).toContain("选择目标输入法，再继续。");
+    expect(sideRow(wrapper, "已选择目标输入法")?.attributes("data-state")).toBe("pending");
+
+    const card = wrapper.find(".voice-ime-auto-card");
+    await card.find(".voice-ime-target-button").trigger("click");
+    await flushPromises();
+    await wrapper.findAll(".voice-ime-option")[0].trigger("click");
+    await flushPromises();
+
+    expect(mocks.setAutoSwitchInputMethod).toHaveBeenLastCalledWith({
+      enabled: true,
+      targetId: "ime-1",
+      restore: true,
+    });
+    expect(continueButton.attributes("data-gate-ready")).toBe("true");
+    expect(sideRow(wrapper, "已选择目标输入法")?.attributes("data-state")).toBe("ok");
+  });
+
+  it("does not require a target input method when automatic switching is off", async () => {
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: false,
+      targetId: null,
+      restore: true,
+    });
+    const wrapper = await mountToolStep();
+
+    await toolCard(wrapper, "语音输入工具").trigger("click");
+    await flushPromises();
+
+    expect(sideRow(wrapper, "已选择目标输入法")).toBeUndefined();
     expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
       "true",
     );
@@ -2288,50 +2396,49 @@ describe("Onboarding input tool step", () => {
     const wrapper = await mountWizard(connectedRuntime(), { attach: true });
     await flushPromises();
 
-    // 旧版「不按键」显示当前组合，不隐瞒。
+    // 旧版「不按键」显示当前组合，不隐瞒；常用语音快捷键后的 i 提示已移除。
     expect(wrapper.text()).toContain("当前快捷键：不按键");
-    expect(wrapper.find(".hotkey-help-button").exists()).toBe(true);
+    expect(wrapper.find(".hotkey-help-button").exists()).toBe(false);
 
     await wrapper
       .findAll("button")
       .find((button) => button.text() === "自定义")!
       .trigger("click");
     await flushPromises();
-    expect(wrapper.find(".onboarding-hotkey-modal-card").exists()).toBe(true);
-    expect(wrapper.findAll(".onboarding-normal-select button")[0].text()).toBe("A");
-    const useButton = () =>
-      wrapper.findAll("button").find((button) => button.text() === "使用这个快捷键")!;
-    expect(useButton().attributes("disabled")).toBeDefined();
+    expect(wrapper.find(".voice-shortcut-modal-card").exists()).toBe(true);
+    // 与「语音输入」页一致：默认按键录入；可切到手动选择。
+    expect(wrapper.find(".voice-hotkey-capture").text()).toContain("按 Esc 取消");
 
     await wrapper
-      .findAll(".onboarding-modifier-select button")
+      .findAll(".hotkey-editor-tabs .chip")
+      .find((button) => button.text() === "手动选择")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll(".hotkey-normal-select button")[0].text()).toBe("A");
+    const saveButton = () =>
+      wrapper
+        .findAll(".voice-hotkey-editor .voice-hotkey-actions button")
+        .find((button) => button.text() === "保存")!;
+    expect(saveButton().attributes("disabled")).toBeDefined();
+
+    await wrapper
+      .findAll(".hotkey-modifier-select .chip")
       .find((button) => button.text() === "左 Ctrl")!
       .trigger("click");
     await flushPromises();
-    await wrapper.findAll(".onboarding-normal-select button")[0].trigger("click");
+    await wrapper.findAll(".hotkey-normal-select button")[0].trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain("当前组合：左 Ctrl + A");
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("当前组合：左 Ctrl + A");
 
-    // 暂存失败：提示错误，不落盘；弹窗关闭后重新打开再确认。
+    // 暂存失败：弹窗内提示错误并保持打开，不落盘；再次保存成功。
     mocks.stageOnboardingVoiceBinding.mockRejectedValueOnce(new Error("保存失败"));
-    await useButton().trigger("click");
+    await saveButton().trigger("click");
     await flushPromises();
     expect(mocks.setOtherVoiceHotkey).not.toHaveBeenCalledWith(["left_control", "a"]);
     expect(wrapper.text()).toContain("保存语音键失败，请重试。");
+    expect(wrapper.find(".voice-shortcut-modal-card").exists()).toBe(true);
 
-    await wrapper
-      .findAll("button")
-      .find((button) => button.text() === "自定义")!
-      .trigger("click");
-    await flushPromises();
-    await wrapper
-      .findAll(".onboarding-modifier-select button")
-      .find((button) => button.text() === "左 Ctrl")!
-      .trigger("click");
-    await flushPromises();
-    await wrapper.findAll(".onboarding-normal-select button")[0].trigger("click");
-    await flushPromises();
-    await useButton().trigger("click");
+    await saveButton().trigger("click");
     await flushPromises();
     await flushPromises();
 
@@ -2339,7 +2446,7 @@ describe("Onboarding input tool step", () => {
     expect(mocks.stageOnboardingVoiceBinding).toHaveBeenCalledWith("other", {
       keys: ["left_control", "a"],
     });
-    expect(wrapper.find(".onboarding-hotkey-modal-card").exists()).toBe(false);
+    expect(wrapper.find(".voice-shortcut-modal-card").exists()).toBe(false);
     // 自定义组合生效后「自定义」芯片高亮并显示当前组合。
     const addChip = wrapper
       .findAll(".voice-shortcut-add")
@@ -2349,6 +2456,41 @@ describe("Onboarding input tool step", () => {
     wrapper.unmount();
   });
 
+  it("records a custom shortcut from key input on the voice test step", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    mocks.getOtherVoiceHotkey.mockResolvedValue([]);
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await flushPromises();
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "自定义")!
+      .trigger("click");
+    await flushPromises();
+
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: true });
+    mocks.captureEdgeHandler!({ key: "d", isPressed: false });
+    mocks.captureEdgeHandler!({ key: "right_alt", isPressed: false });
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    await flushPromises();
+    expect(wrapper.find(".voice-hotkey-result").text()).toContain("录入结果：右 Alt + D");
+
+    const saveButton = wrapper
+      .findAll(".voice-hotkey-editor .voice-hotkey-actions button")
+      .find((button) => button.text() === "保存")!;
+    await saveButton.trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(mocks.stageOnboardingVoiceBinding).toHaveBeenCalledWith("other", {
+      keys: ["right_alt", "d"],
+    });
+    expect(mocks.setOtherVoiceHotkey).toHaveBeenCalledWith(["right_alt", "d"]);
+    expect(wrapper.find(".voice-shortcut-modal-card").exists()).toBe(false);
+    expect(wrapper.text()).toContain("当前快捷键：右 Alt + D");
+    wrapper.unmount();
+  });
 });
 
 describe("Onboarding controls & completion steps", () => {

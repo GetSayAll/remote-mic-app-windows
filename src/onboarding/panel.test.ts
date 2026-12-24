@@ -13,6 +13,8 @@ function context(patch: Partial<SidePanelContext> = {}): SidePanelContext {
     scanningAudio: false,
     tool: null,
     hotkeyReady: false,
+    imeEnabled: true,
+    imeTargetReady: true,
     vokieRunning: false,
     typelessRunning: false,
     voicePhase: "waiting_start",
@@ -117,6 +119,29 @@ describe("onboarding side panel", () => {
       context({ tool: "typeless", hotkeyReady: true, typelessRunning: true }),
     );
     expect(typeless.rows?.[2]).toEqual({ label: "Typeless 已运行", state: "ok" });
+
+    // 「语音输入工具」：自动切换开启时追加目标输入法检查行；关闭时不显示该行。
+    const otherPending = buildSidePanel(
+      "voice_tool",
+      context({ tool: "other", hotkeyReady: true, imeEnabled: true, imeTargetReady: false }),
+    );
+    expect(otherPending.rows?.map((row) => row.label)).toEqual([
+      "已选择输入工具",
+      "语音键已适配",
+      "已选择语音键",
+      "已选择目标输入法",
+    ]);
+    expect(otherPending.rows?.[3].state).toBe("pending");
+    const otherReady = buildSidePanel(
+      "voice_tool",
+      context({ tool: "other", hotkeyReady: true, imeEnabled: true, imeTargetReady: true }),
+    );
+    expect(otherReady.rows?.[3].state).toBe("ok");
+    const otherDisabled = buildSidePanel(
+      "voice_tool",
+      context({ tool: "other", hotkeyReady: true, imeEnabled: false, imeTargetReady: false }),
+    );
+    expect(otherDisabled.rows?.map((row) => row.label)).not.toContain("已选择目标输入法");
   });
 
   it("voice test rows mirror the attempt phases and terminal evidence", () => {
