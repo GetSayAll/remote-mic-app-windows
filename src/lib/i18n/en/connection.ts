@@ -522,5 +522,14 @@ export default {
   "当前": "Current",
   "按哪支遥控器（按键或语音），哪支就会成为「当前」设备；「断开」只断这一支，其他遥控器继续工作。":
     "Press a button or the voice key on a remote to make it the Current device. Disconnect only affects that remote; the others keep working.",
+  "设备未连接": "No device connected",
+  "设备配置会保留。": "Your device settings are kept.",
+  "查找设备": "Find device",
+  "连接过的设备": "Previously connected devices",
+  "这些设备均已连接": "These devices are connected",
+  "还没有连接过的设备。连接后会显示在这里。":
+    "No previously connected devices. New devices will appear here.",
+  "系统名称未知": "System name unknown",
+  "立即重新连接": "Reconnect now",
 
 } as Record<string, string>;

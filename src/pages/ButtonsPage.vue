@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
-import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MembershipRequiredButton from "../components/MembershipRequiredButton.vue";
+import RemoteDeviceCard from "../components/RemoteDeviceCard.vue";
+import {
+  remoteDeviceStatus,
+  remoteDeviceSystemName,
+  remoteDeviceTitle,
+  remoteDeviceTone,
+} from "../lib/remote-device-view";
 import {
   SHORTCUT_PRESET_GROUPS,
   shortcutPresetHint,
@@ -50,7 +56,6 @@ import {
   registerPresetAppNames,
   registerMacroNames,
   latestMacroDefinitions,
-  remoteModelLabel,
   saveButtonMappings,
   setActiveRemoteDevice,
   setMappingSuspension,
@@ -524,19 +529,6 @@ const voicePlacement = computed<Placement>(() =>
   isChromecast.value ? CHROMECAST_VOICE_PLACEMENT : VOICE_PLACEMENT,
 );
 const TRIGGERS: ButtonTrigger[] = ["single", "double", "long"];
-
-/**
- * 头部设备胶囊（2026-10-01）：优先显示已识别的型号（RC001 = 小米蓝牙语音遥控器 2、
- * RC003 = 小米蓝牙语音遥控器 2 Pro）；型号未读回时退回蓝牙广播名，未连接时提示未连接。
- */
-const deviceLabel = computed(() => {
-  if (remoteModel.value !== "unknown") return remoteModelLabel(remoteModel.value);
-  return connectionInfo.value?.remoteName ?? t("未连接遥控器");
-});
-
-/**
- * 设备卡片只显示型号、状态和电量；不再显示蓝牙广播名（MI RC）。
- */
 
 /**
  * 操作失败文案：中文界面保留既有原始错误（既有行为与测试口径）；英文界面只给
@@ -2695,33 +2687,10 @@ watch(editingTarget, async (target) => {
 const rawInput = computed(() => props.runtime?.platform.rawInput);
 const connectionInfo = computed(() => props.runtime?.platform.connection);
 
-/** 多遥控器（2026-12-24）：切换条只在 ≥2 台在线时出现；一支时与现状完全一致。 */
+/** 多遥控器（2026-12-24）：头部遥控器卡片行（对齐 Mac mappingPage 的 remoteDeviceSelector）。 */
 const deviceSnapshots = ref<RemoteDeviceSnapshot[]>([]);
-const deviceOnlinePhases = [
-  "connecting",
-  "discovering",
-  "awaiting_capabilities",
-  "ready",
-  "streaming",
-  "draining",
-  "reconnecting",
-  "suspended",
-];
-const onlineDeviceSnapshots = computed(() =>
-  deviceSnapshots.value.filter((device) =>
-    deviceOnlinePhases.includes(device.connection.phase),
-  ),
-);
-const deviceSwitcherVisible = computed(() => onlineDeviceSnapshots.value.length > 1);
 let devicePollTimer: ReturnType<typeof setInterval> | undefined;
 let knownActiveDeviceId = "";
-
-function shortDeviceName(device: RemoteDeviceSnapshot): string {
-  const model = device.connection.remoteModel;
-  if (model === "rc003") return t("小米遥控器 2 Pro");
-  if (model === "rc001") return t("小米遥控器 2");
-  return device.connection.remoteName ?? t("小米遥控器");
-}
 
 async function reloadMappingsForActiveDevice(): Promise<void> {
   try {
@@ -2769,25 +2738,14 @@ async function switchActiveDevice(device: RemoteDeviceSnapshot): Promise<void> {
   }
 }
 
-/** 头部遥控器信息卡片（2026-10-04）：连接态、电量与「重新连接」按钮。 */
+/** 头部遥控器卡片区（2026-10-04 起）：连接态、电量与空状态「立即重新连接」。 */
 const connectionReady = computed(() => {
   const phase = connectionInfo.value?.phase;
   return phase === "ready" || phase === "streaming";
 });
-/** 圆点配色沿用改造前设备胶囊里的同一套映射（streaming=active / ready=success / 其余 pending）。 */
-const connectionTone = computed(() =>
-  connectionInfo.value?.phase === "streaming"
-    ? "active"
-    : connectionInfo.value?.phase === "ready"
-      ? "success"
-      : "pending",
-);
-const reconnectBusy = ref(false);const reconnectLabel = computed(() =>
-  reconnectBusy.value
-    ? t("连接中…")
-    : connectionReady.value
-      ? t("重新连接")
-      : t("立即连接"),
+const reconnectBusy = ref(false);
+const reconnectLabel = computed(() =>
+  reconnectBusy.value ? t("连接中…") : t("立即重新连接"),
 );
 const reconnectDisabled = computed(
   () => reconnectBusy.value || props.runtime?.platform.bleScanAvailable === false,
@@ -3066,44 +3024,36 @@ onUnmounted(() => {
         <p class="page-subtitle">{{ t("点击按键进行设置") }}</p>
       </div>
       <div class="mapping-header-controls">
-        <!-- 遥控器信息卡片：型号 + 状态/电量 + 重新连接。 -->
-        <div class="remote-info-card" :class="{ connected: connectionReady }">
-          <div class="remote-info-main">
-            <span v-if="deviceSwitcherVisible" class="remote-info-eyebrow">{{ t("当前设备") }}</span>
-            <strong>{{ deviceLabel }}</strong>
-            <span class="remote-info-status">
-              <span class="status-dot" :class="connectionTone"></span>{{ connectionPhaseLabel(connectionInfo?.phase ?? "idle") }}
-              <BatteryIndicator v-if="connectionReady" :connection="connectionInfo" />
-            </span>
+        <div v-if="deviceSnapshots.length" class="remote-card-row">
+          <RemoteDeviceCard
+            v-for="device in deviceSnapshots"
+            :key="device.deviceId"
+            :title="remoteDeviceTitle(device)"
+            :system-name="remoteDeviceSystemName(device)"
+            :status="remoteDeviceStatus(device)"
+            :tone="remoteDeviceTone(device)"
+            :selected="device.active"
+            :connection="device.connection"
+            @select="switchActiveDevice(device)"
+          />
+        </div>
+        <div v-else class="remote-device-card remote-device-empty">
+          <div class="remote-device-empty-head">
+            <svg class="remote-device-empty-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="7" y="2.6" width="10" height="18.8" rx="3" stroke="currentColor" stroke-width="1.4" />
+              <circle cx="12" cy="7" r="1.4" stroke="currentColor" stroke-width="1.2" />
+              <path d="M9.7 12.3h4.6M9.7 15.2h4.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+            </svg>
+            <span class="remote-device-empty-status">{{ connectionPhaseLabel(connectionInfo?.phase ?? "idle") }}</span>
           </div>
           <button
-            class="secondary-button"
+            class="secondary-button remote-device-action remote-device-empty-action"
             type="button"
             :disabled="reconnectDisabled"
             :title="reconnectTitle"
             @click="reconnectRemote"
           >
             {{ reconnectLabel }}
-          </button>
-        </div>
-        <div v-if="deviceSwitcherVisible" class="device-switcher" aria-label="切换当前设备">
-          <button
-            v-for="device in onlineDeviceSnapshots"
-            :key="device.deviceId"
-            type="button"
-            class="device-pill"
-            :class="{ current: device.active }"
-            @click="switchActiveDevice(device)"
-          >
-            <span
-              class="device-pill-dot"
-              :class="{ online: device.connection.phase === 'ready' || device.connection.phase === 'streaming' }"
-            ></span>
-            {{ shortDeviceName(device) }}
-            <span
-              v-if="device.connection.batteryLevel !== null && device.connection.batteryLevel !== undefined"
-              class="device-pill-batt"
-            >{{ device.connection.batteryLevel }}%</span>
           </button>
         </div>
       </div>

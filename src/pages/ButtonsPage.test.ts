@@ -197,9 +197,11 @@ vi.mock("../lib/bridge", async (importOriginal) => {
       shortcutCaptureHandler = handler;
       return () => {};
     }),
-    // 遥控器信息卡片上的「重新连接」：扫描已配对设备 + 连接（默认空列表，用例内按需覆盖）。
+    // 按键页头部空状态卡的「立即重新连接」：扫描已配对设备 + 连接（默认空列表，用例内按需覆盖）。
     scanPairedRemotes: vi.fn(async () => []),
     connectRemote: vi.fn(async () => runtime.platform.connection),
+    getRemoteDevicesSnapshot: vi.fn(async () => []),
+    setActiveRemoteDevice: vi.fn(async () => runtime.platform.connection),
     // 常用语组件可用性：默认不可用（公开构建口径）；可用分支由专门用例覆盖。
     getCommonPhrasePanelSnapshot: vi.fn(async () => ({
       available: false,
@@ -219,11 +221,13 @@ import {
   getButtonMappingSnapshot,
   getCombinedActions,
   getCommonPhrasePanelSnapshot,
+  getRemoteDevicesSnapshot,
   learnFocusPoint,
   learnFocusTarget,
   listPresetApps,
   resolvePresetTarget,
   pickCustomApp,
+  setActiveRemoteDevice,
   setMappingSuspension,
   scanPairedRemotes,
   subscribeButtonEdges,
@@ -234,7 +238,9 @@ import {
 } from "../lib/bridge";
 import type {
   ButtonMappings,
+  ConnectionSnapshot,
   PairedRemote,
+  RemoteDeviceSnapshot,
   RuntimeSnapshot,
 } from "../lib/bridge";
 
@@ -425,6 +431,10 @@ beforeEach(() => {
   vi.mocked(scanPairedRemotes).mockReset();
   vi.mocked(scanPairedRemotes).mockResolvedValue([]);
   vi.mocked(connectRemote).mockClear();
+  vi.mocked(getRemoteDevicesSnapshot).mockReset();
+  vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([]);
+  vi.mocked(setActiveRemoteDevice).mockReset();
+  vi.mocked(setActiveRemoteDevice).mockResolvedValue(runtime.platform.connection);
   // 常用语可用性：mockClear 不清实现，显式复位为公开构建口径（不可用）。
   vi.mocked(getCommonPhrasePanelSnapshot).mockReset();
   vi.mocked(getCommonPhrasePanelSnapshot).mockResolvedValue({
@@ -2915,22 +2925,68 @@ describe("buttons mapping page", () => {
 });
 
 
-describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", () => {
-  // 2026-10-01 Andy 要求：头部显示遥控器型号（而不是蓝牙广播名）；
-  // 2026-10-04 起头部是从「设备胶囊」改成「遥控器信息卡片」（对标 Mac mappingPage）。
+describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector）", () => {
+  function remoteSnapshot(
+    deviceId: string,
+    model: "rc001" | "rc003" | "chromecast" | "unknown",
+    connection: Partial<ConnectionSnapshot>,
+    active = false,
+  ): RemoteDeviceSnapshot {
+    return {
+      deviceId,
+      token: deviceId,
+      active,
+      connection: {
+        phase: "ready",
+        remoteName: "MI RC",
+        remoteModel: model,
+        capabilities: null,
+        voiceState: "idle",
+        decodedSamples: 0,
+        generation: 0,
+        reconnectAttempt: 0,
+        powerNotificationsAvailable: false,
+        lastError: null,
+        ...connection,
+      },
+    };
+  }
+
+  async function waitForCards(page: VueWrapper, count = 1): Promise<void> {
+    await vi.waitFor(() => {
+      if (page.findAll(".mapping-header .remote-device-card").length < count) {
+        throw new Error("遥控器卡片尚未出现");
+      }
+    });
+  }
+
   it.each([
     ["rc001" as const, "小米蓝牙语音遥控器 2"],
     ["rc003" as const, "小米蓝牙语音遥控器 2 Pro"],
-  ])("遥控器信息卡片显示遥控器型号（%s）", async (model, expected) => {
+  ])("遥控器卡片显示遥控器型号（%s）", async (model, expected) => {
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
+      remoteSnapshot("remote-1", model, { remoteName: "MI RC" }, true),
+    ]);
     const page = await mountPage(model);
-    expect(page.find(".remote-info-card").text()).toContain(expected);
+    await waitForCards(page);
+    const card = page.get(".mapping-header .remote-device-card");
+    expect(card.find(".remote-device-title").text()).toContain(expected);
+    expect(card.find(".remote-device-system").text()).toBe("MI RC");
+    expect(card.find(".device-status-text").text()).toBe("已连接");
+    expect(card.classes()).toContain("current");
     page.unmount();
   });
 
-  it("型号未读回时遥控器信息卡片退回蓝牙广播名", async () => {
+  it("型号未读回时卡片标题退回蓝牙广播名", async () => {
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
+      remoteSnapshot("remote-1", "unknown", { remoteName: "小米蓝牙语音遥控器" }, true),
+    ]);
     const page = await mountPage("unknown");
-    expect(page.find(".remote-info-card").text()).toContain("小米蓝牙语音遥控器");
-    expect(page.find(".remote-info-card").text()).not.toContain("连接后显示");
+    await waitForCards(page);
+    const card = page.get(".mapping-header .remote-device-card");
+    expect(card.find(".remote-device-title").text()).toContain("小米蓝牙语音遥控器");
+    expect(card.text()).not.toContain("连接后显示");
+    expect(card.find(".remote-device-system").text()).toBe("系统名称未知");
     page.unmount();
   });
 
@@ -2941,30 +2997,33 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
     page.unmount();
   });
 
-  it("信息卡片显示连接状态；电量已知时显示、未知时不占位", async () => {
-    const withBattery = {
-      ...runtime,
-      platform: {
-        ...runtime.platform,
-        connection: { ...runtime.platform.connection, batteryLevel: 92 },
-      },
-    };
-    const page = mount(ButtonsPage, { props: { runtime: withBattery } });
-    await flushPromises();
-    expect(page.find(".remote-info-card").text()).toContain("已连接");
-    expect(page.find(".remote-info-card").text()).toContain("92%");
-    // 2026-10-04 Andy：卡片左侧的遥控器图标不要（只留文字与按钮）。
-    expect(page.find(".remote-info-card .remote-glyph").exists()).toBe(false);
+  it("卡片显示连接状态；电量已知时显示、未知时不占位", async () => {
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
+      remoteSnapshot("remote-1", "rc003", { remoteName: "MI RC", batteryLevel: 92 }, true),
+    ]);
+    const page = await mountPage();
+    await waitForCards(page);
+    const card = page.get(".mapping-header .remote-device-card");
+    expect(card.text()).toContain("已连接");
+    expect(card.text()).toContain("92%");
+    expect(card.find(".remote-glyph").exists()).toBe(false);
     page.unmount();
 
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
+      remoteSnapshot("remote-1", "rc003", { remoteName: "MI RC", batteryLevel: null }, true),
+    ]);
     const page2 = await mountPage();
-    expect(page2.find(".remote-info-card").text()).not.toContain("%");
+    await waitForCards(page2);
+    expect(page2.get(".mapping-header .remote-device-card").text()).not.toContain("%");
     page2.unmount();
   });
 
-  it("已连接时按钮写「重新连接」，未连接时写「立即连接」", async () => {
+  it("没有设备快照时显示 Mac 同款空状态卡与「立即重新连接」", async () => {
     const page = await mountPage();
-    expect(page.find(".remote-info-card button").text()).toBe("重新连接");
+    await flushPromises();
+    const empty = page.get(".mapping-header .remote-device-empty");
+    expect(empty.text()).toContain("已连接");
+    expect(empty.find(".remote-device-action").text()).toBe("立即重新连接");
     page.unmount();
 
     const offline = {
@@ -2981,17 +3040,69 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
     };
     const page2 = mount(ButtonsPage, { props: { runtime: offline } });
     await flushPromises();
-    expect(page2.find(".remote-info-card button").text()).toBe("立即连接");
+    expect(page2.get(".mapping-header .remote-device-empty").text()).toContain("尚未连接");
+    expect(page2.get(".mapping-header .remote-device-action").text()).toBe("立即重新连接");
     page2.unmount();
   });
 
-  it("点「重新连接」：扫描已配对设备，按型号连回当前遥控器", async () => {
+  it("多设备时并排显示全部卡片，点另一支切为当前设备并重载该设备映射", async () => {
+    const rc003 = remoteSnapshot("remote-rc003", "rc003", { remoteName: "MI RC" }, true);
+    const chromecast = remoteSnapshot(
+      "remote-chromecast",
+      "chromecast",
+      { remoteName: "Chromecast Remote", batteryLevel: 80 },
+      false,
+    );
+    vi.mocked(getRemoteDevicesSnapshot)
+      .mockResolvedValueOnce([rc003, chromecast])
+      .mockResolvedValue([
+        { ...rc003, active: false },
+        { ...chromecast, active: true },
+      ]);
+    const page = await mountPage();
+    await waitForCards(page, 2);
+    const cards = page.findAll(".mapping-header .remote-device-card");
+    expect(cards[0].classes()).toContain("current");
+    expect(cards[1].classes()).not.toContain("current");
+    expect(cards[1].text()).toContain("Chromecast 语音遥控器");
+    expect(cards[1].text()).toContain("Chromecast Remote");
+    expect(cards[1].text()).toContain("80%");
+    const mappingCalls = vi.mocked(getButtonMappings).mock.calls.length;
+    await cards[1].trigger("click");
+    await vi.waitFor(() => {
+      expect(vi.mocked(setActiveRemoteDevice)).toHaveBeenCalledWith("remote-chromecast");
+      expect(vi.mocked(getButtonMappings).mock.calls.length).toBeGreaterThan(mappingCalls);
+    });
+    await flushPromises();
+    const refreshed = page.findAll(".mapping-header .remote-device-card");
+    expect(refreshed[1].classes()).toContain("current");
+    page.unmount();
+  });
+
+  it("离线设备也保留在卡片行，显示未连接且不显示电量", async () => {
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
+      remoteSnapshot(
+        "remote-offline",
+        "rc003",
+        { phase: "disconnected", remoteName: "MI RC", batteryLevel: 50 },
+        false,
+      ),
+    ]);
+    const page = await mountPage();
+    await waitForCards(page);
+    const card = page.get(".mapping-header .remote-device-card");
+    expect(card.find(".device-status-text").text()).toBe("未连接");
+    expect(card.text()).not.toContain("%");
+    page.unmount();
+  });
+
+  it("点空状态卡「立即重新连接」：扫描已配对设备，按型号连回当前遥控器", async () => {
     vi.mocked(scanPairedRemotes).mockResolvedValue([
       { id: "rc001-id", name: "小米蓝牙语音遥控器", model: "rc001", isSupportedCandidate: true },
       { id: "rc003-id", name: "客厅遥控器", model: "rc003", isSupportedCandidate: true },
     ]);
     const page = await mountPage("rc003");
-    await page.find(".remote-info-card button").trigger("click");
+    await page.find(".mapping-header .remote-device-action").trigger("click");
     expect(vi.mocked(scanPairedRemotes)).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => {
       if (vi.mocked(connectRemote).mock.calls.length === 0) throw new Error("尚未发起连接");
@@ -3006,7 +3117,7 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
       { id: "named-id", name: "小米蓝牙语音遥控器", model: "unknown", isSupportedCandidate: true },
     ]);
     const page = await mountPage("unknown");
-    await page.find(".remote-info-card button").trigger("click");
+    await page.find(".mapping-header .remote-device-action").trigger("click");
     await vi.waitFor(() => {
       if (vi.mocked(connectRemote).mock.calls.length === 0) throw new Error("尚未发起连接");
     });
@@ -3020,7 +3131,7 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
       { id: "second-id", name: "遥控器 B", model: "unknown", isSupportedCandidate: true },
     ]);
     const page = await mountPage("rc003");
-    await page.find(".remote-info-card button").trigger("click");
+    await page.find(".mapping-header .remote-device-action").trigger("click");
     await vi.waitFor(() => {
       if (vi.mocked(connectRemote).mock.calls.length === 0) throw new Error("尚未发起连接");
     });
@@ -3037,20 +3148,20 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
         }),
     );
     const page = await mountPage();
-    await page.find(".remote-info-card button").trigger("click");
-    expect(page.find(".remote-info-card button").text()).toBe("连接中…");
-    expect((page.find(".remote-info-card button").element as HTMLButtonElement).disabled).toBe(true);
+    await page.find(".mapping-header .remote-device-action").trigger("click");
+    expect(page.find(".mapping-header .remote-device-action").text()).toBe("连接中…");
+    expect((page.find(".mapping-header .remote-device-action").element as HTMLButtonElement).disabled).toBe(true);
     release([{ id: "rc003-id", name: "客厅遥控器", model: "rc003", isSupportedCandidate: true }]);
     await flushPromises();
-    expect(page.find(".remote-info-card button").text()).toBe("重新连接");
-    expect((page.find(".remote-info-card button").element as HTMLButtonElement).disabled).toBe(false);
+    expect(page.find(".mapping-header .remote-device-action").text()).toBe("立即重新连接");
+    expect((page.find(".mapping-header .remote-device-action").element as HTMLButtonElement).disabled).toBe(false);
     page.unmount();
   });
 
   it("扫描不到已配对遥控器时给出提示且不发起连接", async () => {
     vi.mocked(scanPairedRemotes).mockResolvedValue([]);
     const page = await mountPage();
-    await page.find(".remote-info-card button").trigger("click");
+    await page.find(".mapping-header .remote-device-action").trigger("click");
     await flushPromises();
     expect(vi.mocked(connectRemote)).not.toHaveBeenCalled();
     expect(page.find(".mapping-status").text()).toContain("没有找到已配对的遥控器");
@@ -3060,12 +3171,12 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
   it("扫描失败时把错误显示在页面提示里，按钮恢复可用", async () => {
     vi.mocked(scanPairedRemotes).mockRejectedValue(new Error("扫描失败"));
     const page = await mountPage();
-    await page.find(".remote-info-card button").trigger("click");
+    await page.find(".mapping-header .remote-device-action").trigger("click");
     await vi.waitFor(() => {
       if (!page.find(".mapping-status").text().includes("扫描失败")) throw new Error("提示尚未出现");
     });
     expect(vi.mocked(connectRemote)).not.toHaveBeenCalled();
-    expect((page.find(".remote-info-card button").element as HTMLButtonElement).disabled).toBe(false);
+    expect((page.find(".mapping-header .remote-device-action").element as HTMLButtonElement).disabled).toBe(false);
     page.unmount();
   });
 });
