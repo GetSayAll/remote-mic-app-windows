@@ -1,5 +1,9 @@
 use crate::{
     audio::AudioRuntime,
+    chromecast_voice::{
+        ChromecastOpenWriteOutcome, ChromecastStartOutcome, ChromecastStopOutcome,
+        ChromecastTimerAction, ChromecastVoiceRuntime,
+    },
     disconnect_loop::{DisconnectCause, DisconnectLoopDetector, LoopReport},
     power::PowerNotifications,
     reconnect::ReconnectBackoff,
@@ -1277,12 +1281,18 @@ fn worker_loop(
         };
         // 连接成功后的增益步骤（电量/型号）由这里定时触发，而不是卡在握手里面。
         let enrichment_deadline = session.as_ref().and_then(|session| session.enrich_at);
+        let chromecast_deadline = session
+            .as_ref()
+            .and_then(|active| active.chromecast_voice.next_deadline());
         let deadline = nearest_deadline(
             nearest_deadline(
                 nearest_deadline(capabilities_deadline, reconnect_deadline),
                 nearest_deadline(extend_deadline, voice_stall_deadline),
             ),
-            nearest_deadline(typeless_tap.next_deadline(), enrichment_deadline),
+            nearest_deadline(
+                typeless_tap.next_deadline(),
+                nearest_deadline(enrichment_deadline, chromecast_deadline),
+            ),
         );
         let message = match deadline {
             Some(deadline) => {
@@ -1479,22 +1489,102 @@ fn worker_loop(
                             );
                             extend_deadline = None;
                             last_voice_audio_at = None;
+                        } else if chromecast_deadline.is_some_and(|deadline| deadline <= now) {
+                            let action = session
+                                .as_mut()
+                                .and_then(|active| active.chromecast_voice.poll_due(now));
+                            match action {
+                                Some(ChromecastTimerAction::WriteMicrophoneOpen) => {
+                                    let capabilities = pipeline.capabilities().cloned();
+                                    let result = match (session.as_mut(), capabilities) {
+                                        (Some(active), Some(capabilities)) => active
+                                            .request_chromecast_microphone_open(
+                                                capabilities.version,
+                                                capabilities.selected_codec,
+                                            ),
+                                        _ => Err(PlatformError::Protocol(
+                                            "Chromecast 能力未确认".to_owned(),
+                                        )),
+                                    };
+                                    let success = result.is_ok();
+                                    let outcome = session.as_mut().map(|active| {
+                                        active.chromecast_voice.on_open_write_result(now, success)
+                                    });
+                                    gatt_note(format!(
+                                        "cast_voice action=mic_open result={}",
+                                        if success { "passed" } else { "failed" }
+                                    ));
+                                    if outcome == Some(ChromecastOpenWriteOutcome::Failed) {
+                                        gatt_note(
+                                            "cast_voice action=latch phase=failed reason=mic_open_write_failed"
+                                                .to_owned(),
+                                        );
+                                        let failed_session = pipeline.session_id();
+                                        transcript_capture.cancel_audio();
+                                        abort_voice_session(
+                                            &mut session,
+                                            &mut pipeline,
+                                            &state,
+                                            &audio,
+                                            &send_input,
+                                            &mut typeless_tap,
+                                            &mut held_hotkey,
+                                            &mut held_virtual_hid,
+                                            &mut active_voice_samples,
+                                            failed_session,
+                                            "Chromecast 持续收音请求失败，已结束本次语音"
+                                                .to_owned(),
+                                            "stream_open_failed",
+                                            &usage,
+                                        );
+                                    }
+                                }
+                                Some(ChromecastTimerAction::LatchFailed) => {
+                                    gatt_note(
+                                        "cast_voice action=latch phase=failed reason=no_response"
+                                            .to_owned(),
+                                    );
+                                    let failed_session = pipeline.session_id();
+                                    transcript_capture.cancel_audio();
+                                    abort_voice_session(
+                                        &mut session,
+                                        &mut pipeline,
+                                        &state,
+                                        &audio,
+                                        &send_input,
+                                        &mut typeless_tap,
+                                        &mut held_hotkey,
+                                        &mut held_virtual_hid,
+                                        &mut active_voice_samples,
+                                        failed_session,
+                                        "Chromecast 持续收音未收到响应，已结束本次语音".to_owned(),
+                                        "stream_open_failed",
+                                        &usage,
+                                    );
+                                }
+                                None => {}
+                            }
                         } else if extend_deadline.is_some_and(|deadline| deadline <= now) {
                             extend_deadline = None;
                             // MIC_EXTEND 续期：仅在流式会话进行中发送；编码失败
                             // （协议版本 <0x0100 不支持延长）则不再排期，避免空转。
                             if pipeline.state() == VoiceSessionState::Streaming {
-                                if let (Some(connected), Some(capabilities), Some(session_id)) = (
-                                    session.as_ref(),
-                                    pipeline.capabilities(),
-                                    pipeline.session_id(),
-                                ) {
+                                if let (Some(capabilities), Some(session_id)) =
+                                    (pipeline.capabilities(), pipeline.session_id())
+                                {
+                                    let extend_stream_id =
+                                        session.as_ref().map_or(session_id, |active| {
+                                            active.chromecast_voice.keepalive_stream_id(session_id)
+                                        });
                                     if let Some(command) = (AtvvCommand::MicrophoneExtend {
                                         version: capabilities.version,
-                                        session_id,
+                                        session_id: extend_stream_id,
                                     })
                                     .encode()
                                     {
+                                        let Some(connected) = session.as_ref() else {
+                                            continue;
+                                        };
                                         match connected.write(&command) {
                                             Ok(()) => {
                                                 extend_deadline =
@@ -3856,6 +3946,41 @@ fn abort_typeless_tap(tap: &mut TypelessTap, send_input: &SendInputRuntime, audi
     }
 }
 
+fn stream_id_token(id: Option<u8>) -> String {
+    id.map_or_else(|| "none".to_owned(), |id| format!("0x{id:02X}"))
+}
+
+fn close_chromecast_streams(
+    session: &mut Option<BleSession>,
+    pipeline: &AtvvVoicePipeline,
+    stream_ids: Vec<u8>,
+) {
+    let Some(capabilities) = pipeline.capabilities() else {
+        return;
+    };
+    let version = capabilities.version;
+    let Some(active) = session.as_mut() else {
+        return;
+    };
+    for stream_id in stream_ids {
+        let Some(command) = AtvvCommand::MicrophoneClose {
+            version,
+            session_id: stream_id,
+        }
+        .encode() else {
+            gatt_note(format!(
+                "cast_voice action=mic_close stream={stream_id} result=unsupported"
+            ));
+            continue;
+        };
+        let result = active.write(&command);
+        gatt_note(format!(
+            "cast_voice action=mic_close stream={stream_id} result={}",
+            if result.is_ok() { "passed" } else { "failed" }
+        ));
+    }
+}
+
 fn handle_control(
     session: &mut Option<BleSession>,
     pipeline: &mut AtvvVoicePipeline,
@@ -3886,6 +4011,173 @@ fn handle_control(
     }
     if bytes.first() == Some(&0x00) && pipeline.state() == VoiceSessionState::Idle {
         return;
+    }
+    let chromecast_toggle = session.as_ref().is_some_and(|active| {
+        active.model == RemoteModel::Chromecast && active.chromecast_voice.is_toggle_interaction()
+    });
+    if chromecast_toggle {
+        let now = Instant::now();
+        if is_stream_start(bytes) {
+            let reason = bytes.get(1).copied().unwrap_or(0);
+            let stream_id = bytes.get(3).copied().unwrap_or(0);
+            let outcome = session
+                .as_mut()
+                .map_or(ChromecastStartOutcome::Unsupported, |active| {
+                    if active
+                        .chromecast_voice
+                        .try_consume_host_stream_grant(now, stream_id)
+                    {
+                        ChromecastStartOutcome::HostStreamGranted
+                    } else {
+                        active
+                            .chromecast_voice
+                            .on_stream_start(now, reason, stream_id)
+                    }
+                });
+            match outcome {
+                ChromecastStartOutcome::BeginFirstPress => {
+                    gatt_note(format!(
+                        "cast_voice action=physical_down stream={stream_id} mode=toggle"
+                    ));
+                }
+                ChromecastStartOutcome::SustainedSecondPress => {
+                    if let Err(error) = pipeline.switch_stream(stream_id) {
+                        lock(state).last_error = Some(error.to_string());
+                    } else {
+                        *last_voice_audio_at = Some(now);
+                        *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
+                        gatt_note(format!(
+                            "cast_voice action=second_tap phase=sustain stream={stream_id}"
+                        ));
+                    }
+                    return;
+                }
+                ChromecastStartOutcome::DuplicatePhysical => {
+                    let _ = pipeline.switch_stream(stream_id);
+                    *last_voice_audio_at = Some(now);
+                    *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
+                    gatt_note(format!(
+                        "cast_voice action=physical_down phase=duplicate stream={stream_id}"
+                    ));
+                    return;
+                }
+                ChromecastStartOutcome::HostStreamGranted => {
+                    if let Err(error) = pipeline.switch_stream(stream_id) {
+                        lock(state).last_error = Some(error.to_string());
+                    } else {
+                        *last_voice_audio_at = Some(now);
+                        *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
+                        gatt_note(format!(
+                            "cast_voice action=latch phase=granted stream={stream_id}"
+                        ));
+                    }
+                    return;
+                }
+                ChromecastStartOutcome::Unsupported => {}
+            }
+        } else if bytes.first() == Some(&0x00) {
+            let reason = bytes.get(1).copied().unwrap_or(0);
+            let outcome = session
+                .as_mut()
+                .map(|active| active.chromecast_voice.on_stream_stopped(now, reason))
+                .unwrap_or(ChromecastStopOutcome::Ignore);
+            let duration_ms = session
+                .as_ref()
+                .and_then(|active| active.chromecast_voice.last_gesture_duration())
+                .map(|duration| duration.as_millis())
+                .unwrap_or(0);
+            match outcome {
+                ChromecastStopOutcome::Ignore => return,
+                ChromecastStopOutcome::Latch { close_physical } => {
+                    close_chromecast_streams(
+                        session,
+                        pipeline,
+                        close_physical.into_iter().collect(),
+                    );
+                    *extend_deadline = None;
+                    gatt_note(format!(
+                        "cast_voice action=latch phase=pending reason=first_tap_release duration_ms={duration_ms} close_physical={}",
+                        stream_id_token(close_physical)
+                    ));
+                    return;
+                }
+                ChromecastStopOutcome::Debounced { close_physical } => {
+                    close_chromecast_streams(
+                        session,
+                        pipeline,
+                        close_physical.into_iter().collect(),
+                    );
+                    let host_open = session
+                        .as_ref()
+                        .is_some_and(|active| active.chromecast_voice.host_stream_is_open());
+                    if host_open {
+                        *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
+                    } else {
+                        *extend_deadline = None;
+                    }
+                    gatt_note(format!(
+                        "cast_voice action=debounce reason=rapid_second_tap duration_ms={duration_ms} close_physical={}",
+                        stream_id_token(close_physical)
+                    ));
+                    return;
+                }
+                ChromecastStopOutcome::Stop {
+                    close_physical,
+                    close_host,
+                    end,
+                } => {
+                    close_chromecast_streams(
+                        session,
+                        pipeline,
+                        [close_physical, close_host].into_iter().flatten().collect(),
+                    );
+                    gatt_note(format!(
+                        "cast_voice action=stop reason={} duration_ms={duration_ms} close_physical={} close_host={}",
+                        end.log_token(),
+                        stream_id_token(close_physical),
+                        stream_id_token(close_host)
+                    ));
+                }
+                ChromecastStopOutcome::Unexpected {
+                    close_streams,
+                    reason,
+                } => {
+                    close_chromecast_streams(session, pipeline, close_streams);
+                    gatt_note(format!(
+                        "cast_voice action=stop reason=unexpected_stream_stop stop_reason=0x{reason:02X} duration_ms={duration_ms}"
+                    ));
+                }
+            }
+        } else if bytes.first() == Some(&0x0C) {
+            let close_streams = session
+                .as_mut()
+                .map(|active| active.chromecast_voice.on_microphone_open_error())
+                .unwrap_or_default();
+            close_chromecast_streams(session, pipeline, close_streams);
+            gatt_note("cast_voice action=latch phase=failed reason=mic_open_error".to_owned());
+            let level_session = pipeline
+                .session_id()
+                .map_or_else(|| "unknown".to_owned(), |id| id.to_string());
+            transcript_capture.cancel_audio();
+            voice_level.log_and_reset(&level_session, "aborted_mic_open_error");
+            let failed_session = pipeline.session_id();
+            abort_voice_session(
+                session,
+                pipeline,
+                state,
+                audio,
+                send_input,
+                typeless_tap,
+                held_hotkey,
+                held_virtual_hid,
+                active_voice_samples,
+                failed_session,
+                "Chromecast 持续收音请求被遥控器拒绝".to_owned(),
+                "stream_open_failed",
+                usage,
+            );
+            return;
+        }
     }
     // 上一轮 STOP 丢失后用户又按了一次：先收尾旧会话（释放旧和弦、音频与
     // MIC_CLOSE），再让新会话走正常开始路径。否则 pipeline 会以 AlreadyActive
@@ -3943,6 +4235,13 @@ fn handle_control(
                 // `BluetoothLEDevice` 做一次全服务枚举——实测会产生带 UUID 的
                 // ATT 发现响应，供 RC003 ETW 绑定（best-effort、异步、不阻塞）。
                 spawn_uncached_service_refresh(session.address);
+            }
+            let capability_version = capabilities.version;
+            let capability_interaction = capabilities.interaction;
+            if let Some(active) = session.as_mut() {
+                active
+                    .chromecast_voice
+                    .capabilities_ready(capability_version, capability_interaction);
             }
             let mut snapshot = lock(state);
             snapshot.phase = ConnectionPhase::Ready;
@@ -4004,6 +4303,7 @@ fn handle_control(
         PipelineOutput::StreamStarted {
             session_id,
             generation,
+            ..
         } => {
             // 报告层语音路径可能不经过 MIC_OPEN：这里再发一次取消（幂等）。
             crate::button_mapping::note_voice_session_started();
@@ -4454,6 +4754,9 @@ fn handle_control(
             if let Some(session) = session {
                 session.microphone_opened = false;
                 session.host_microphone_opened = false;
+                if session.model == RemoteModel::Chromecast {
+                    session.chromecast_voice.reset_stream_state();
+                }
             }
             // 会话结束：取消 MIC_EXTEND 续期节拍（中止路径的过期节拍会在触发时
             // 自行检查会话状态并清除，无需逐处清理）。
@@ -4551,6 +4854,7 @@ fn handle_control(
         }
         PipelineOutput::DecoderSynchronized { .. }
         | PipelineOutput::UnknownControl { .. }
+        | PipelineOutput::MicrophoneOpenError { .. }
         | PipelineOutput::Samples { .. } => {}
     }
 }
@@ -4711,6 +5015,11 @@ fn abort_voice_session(
         (session.as_mut(), pipeline.capabilities(), session_id)
     {
         let _ = connected.request_microphone_close(capabilities.version, session_id);
+    }
+    if let Some(connected) = session.as_mut() {
+        if connected.model == RemoteModel::Chromecast {
+            connected.chromecast_voice.reset_stream_state();
+        }
     }
     let _ = audio.interrupt_session();
     pipeline.interrupt();
@@ -4911,6 +5220,8 @@ struct BleSession {
     /// Chromecast HTT 由遥控器自己开流/停流：收到 0x04 后再来的 0x08 不得补发
     /// `MIC_OPEN`，清理时也不得发 `MIC_CLOSE`（远端流只由远端 `AUDIO_STOP` 结束）。
     host_microphone_opened: bool,
+    /// Chromecast 点按开关的语音会话状态与锁存定时器（其它型号保持默认不使用）。
+    chromecast_voice: ChromecastVoiceRuntime,
     cleanup_started: bool,
     service_closed: bool,
     device_closed: bool,
@@ -5042,6 +5353,7 @@ impl PendingBleConnection {
             enrich_at: None,
             microphone_opened: false,
             host_microphone_opened: false,
+            chromecast_voice: ChromecastVoiceRuntime::default(),
             cleanup_started: false,
             service_closed: false,
             device_closed: false,
@@ -5787,11 +6099,52 @@ impl BleSession {
         Ok(())
     }
 
+    fn request_chromecast_microphone_open(
+        &mut self,
+        version: u16,
+        codec: u8,
+    ) -> Result<(), PlatformError> {
+        let command = AtvvCommand::MicrophoneOpenCapture { version, codec }
+            .encode()
+            .ok_or_else(|| PlatformError::Protocol("无法编码 Chromecast MIC_OPEN".to_owned()))?;
+        self.write(&command)?;
+        self.microphone_opened = true;
+        self.host_microphone_opened = true;
+        Ok(())
+    }
+
     fn request_microphone_close(
         &mut self,
         version: u16,
         session_id: u8,
     ) -> Result<(), PlatformError> {
+        if self.model == RemoteModel::Chromecast {
+            let mut ids = self.chromecast_voice.take_streams_for_close();
+            if ids.is_empty() && self.host_microphone_opened {
+                ids.push(session_id);
+            }
+            let mut first_error = None;
+            for id in ids {
+                if let Some(command) = (AtvvCommand::MicrophoneClose {
+                    version,
+                    session_id: id,
+                })
+                .encode()
+                {
+                    if let Err(error) = self.write(&command) {
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                    }
+                }
+            }
+            self.microphone_opened = false;
+            self.host_microphone_opened = false;
+            return match first_error {
+                Some(error) => Err(error),
+                None => Ok(()),
+            };
+        }
         // 远端发起的流（Chromecast HTT）：宿主没开过麦，不由宿主关闭。
         if !self.host_microphone_opened {
             self.microphone_opened = false;
@@ -5826,6 +6179,31 @@ impl BleSession {
             let mut best_effort_failures = 0u32;
             let link_status = self.device.ConnectionStatus().ok();
             let link_connected = should_disable_notifications(link_status);
+            if self.model == RemoteModel::Chromecast {
+                let version = self.chromecast_voice.version().unwrap_or(0x0100);
+                let ids = self.chromecast_voice.take_streams_for_close();
+                if link_connected && !ids.is_empty() {
+                    for id in ids {
+                        if let Some(command) = (AtvvCommand::MicrophoneClose {
+                            version,
+                            session_id: id,
+                        })
+                        .encode()
+                        {
+                            if self.write(&command).is_ok() {
+                                gatt_note(format!(
+                                    "cast_voice action=cleanup_close stream={id} result=passed"
+                                ));
+                            } else {
+                                gatt_note(format!(
+                                    "cast_voice action=cleanup_close stream={id} result=failed"
+                                ));
+                            }
+                        }
+                    }
+                }
+                self.chromecast_voice.reset_stream_state();
+            }
             if !link_connected {
                 gatt_note(format!(
                     "ble_session_cleanup phase=notify_disable_skipped reason=link_disconnected status={link_status:?} connection_generation={}",
