@@ -1090,10 +1090,28 @@ async function onBack(): Promise<void> {
 
 // ---- 控制来源 / 移动端连接（2026-12-24）----
 
+/**
+ * 1 秒运行时快照可能晚于 250ms 快速轮询 / 启动命令返回：若它把当前来源已进入的
+ * 等待或已连接状态打回 idle（且会员态未变），忽略之，避免二维码 / 连接态被旧快照冲掉；
+ * 真正的断开/结束由快速轮询（getPhoneRemoteSnapshot）或停止命令落定。
+ */
+function isStaleIdlePhoneSnapshot(incoming: PhoneRemoteSnapshot): boolean {
+  if (step.value !== "remote" || !isMobileSource.value) return false;
+  const current = phoneSnapshotLocal.value;
+  if (!current) return false;
+  if (incoming.membership !== current.membership) return false;
+  if (controlSource.value === "phone_app") {
+    return current.ios.state !== "idle" && incoming.ios.state === "idle";
+  }
+  return current.web.state !== "idle" && incoming.web.state === "idle";
+}
+
 watch(
   () => props.runtime?.phoneRemote,
   (snapshot) => {
-    if (snapshot) applyPhoneSnapshot(snapshot);
+    if (!snapshot) return;
+    if (isStaleIdlePhoneSnapshot(snapshot)) return;
+    applyPhoneSnapshot(snapshot);
   },
   { immediate: true },
 );
