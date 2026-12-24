@@ -55,7 +55,12 @@ const webFailed = computed(() =>
       </template>
 
       <template v-else-if="!gated && phoneWaiting">
-        <p class="qr-title">{{ t("用无线麦 SayAll App 扫码连接") }}</p>
+        <span class="qr-badge">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M10 14a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7L11.5 6.8M14 10a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7l1.3-1.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <span>{{ t("手机 App 连接二维码") }}</span>
+        </span>
         <div class="qr-frame">
           <img
             v-if="props.snapshot.ios.qrCode"
@@ -64,6 +69,7 @@ const webFailed = computed(() =>
           />
           <span v-else class="qr-placeholder">{{ t("正在生成二维码…") }}</span>
         </div>
+        <p class="qr-title">{{ t("用无线麦 SayAll App 扫码连接") }}</p>
         <p class="qr-note">{{ t("此二维码仅用于连接这台 Windows 电脑；iOS 和 Android 均可扫描") }}</p>
         <p class="qr-note">{{ t("手机 App 连接二维码短时有效，自动更新") }}</p>
         <button class="qr-link" type="button" @click="emit('open-download')">

@@ -568,9 +568,13 @@ export default {
     "Finish the two steps below, then select the field, press and hold the voice button, say a few words, and release.",
   "等待你按一下语音键。": "Waiting for you to tap the voice button.",
   "等待你按住语音键。": "Waiting for you to hold the voice button.",
-  "按 3 个不同的普通按键": "Press 3 different regular buttons",
-  "请按 3 个不同的普通按键（比如方向、确定、返回或音量）。这一步只看按键能不能用，不会执行你以前配置的动作。":
-    "Press 3 different regular buttons (for example a direction, OK, Back, or volume). This step only checks whether buttons work; your existing actions will not run.",
+  "试试常用的控制按键": "Try the common control buttons",
+  "在手机 App 中点按三个不同的普通控制，例如方向、确定、返回或音量":
+    "Tap three different regular controls in the phone app, such as a direction, OK, Back, or volume",
+  "在无线麦 SayAll 中点按三个不同的普通控制，例如方向、确定、返回或音量":
+    "Tap three different regular controls in SayAll, such as a direction, OK, Back, or volume",
+  "无线麦把手机的声音送到播放端（CABLE Input）；语音工具再从录音端（CABLE Output）读取声音。":
+    "SayAll sends the phone audio to the playback device (CABLE Input); the voice tool then reads it from the recording device (CABLE Output).",
   "还没有收到按键；按一下任意普通按键开始。":
     "No button received yet. Press any regular button to begin.",
   "当前版本不支持此控制方式": "This control method is not supported in this version",

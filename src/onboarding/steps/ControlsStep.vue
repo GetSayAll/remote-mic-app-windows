@@ -3,13 +3,30 @@ import { computed } from "vue";
 import { buttonLabel, type RemoteButton } from "../../lib/bridge";
 import { t } from "../../lib/i18n";
 import { ONBOARDING_CONTROL_BUTTONS, isOnboardingControlButton } from "../control-buttons";
+import type { OnboardingControlSource } from "../flow";
 
 const props = defineProps<{
   observed: Array<{ button: RemoteButton; count: number }>;
   voiceKeyMistake: boolean;
-  /** 控制来源为手机 App / 微信小程序：普通按键不在实体遥控器上。 */
-  mobile?: boolean;
+  /** 所选控制来源：手机 App / 微信小程序使用对应文案（对齐 Mac controlsDetailKey）。 */
+  source?: OnboardingControlSource | null;
 }>();
+
+const isMobile = computed(
+  () => props.source === "phone_app" || props.source === "web_remote",
+);
+const title = computed(() =>
+  isMobile.value ? t("试试常用的控制按键") : t("按一下遥控器的普通按键"),
+);
+const lede = computed(() => {
+  if (props.source === "phone_app") {
+    return t("在手机 App 中点按三个不同的普通控制，例如方向、确定、返回或音量");
+  }
+  if (props.source === "web_remote") {
+    return t("在无线麦 SayAll 中点按三个不同的普通控制，例如方向、确定、返回或音量");
+  }
+  return t("请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页、OK 或方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。");
+});
 
 /** 固定展示顺序（见 `control-buttons.ts`）：静音键不参与本步骤。 */
 const BUTTON_ORDER = ONBOARDING_CONTROL_BUTTONS;
@@ -28,14 +45,8 @@ const distinctCount = computed(() => Math.min(3, observedCount.value));
 
 <template>
   <section class="onboarding-step">
-    <h1>{{ props.mobile ? t("按 3 个不同的普通按键") : t("按一下遥控器的普通按键") }}</h1>
-    <p class="onboarding-lede">
-      {{
-        props.mobile
-          ? t("请按 3 个不同的普通按键（比如方向、确定、返回或音量）。这一步只看按键能不能用，不会执行你以前配置的动作。")
-          : t("请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页、OK 或方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。")
-      }}
-    </p>
+    <h1>{{ title }}</h1>
+    <p class="onboarding-lede">{{ lede }}</p>
 
     <div class="onboarding-btnchips">
       <span
@@ -55,7 +66,7 @@ const distinctCount = computed(() => Math.min(3, observedCount.value));
       }}</span>
       <span v-else-if="observedCount >= 3">{{ t("三个按键都收到了，这一项可以继续了。") }}</span>
       <span v-else>{{
-        props.mobile
+        isMobile
           ? t("还没有收到按键；按一下任意普通按键开始。")
           : t("还没有收到按键；按一下遥控器上的任意普通按键开始。")
       }}</span>

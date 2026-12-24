@@ -47,4 +47,21 @@ describe("AudioStep 安装/待重启文案", () => {
     expect(missing.text()).toContain("这次重启也会让遥控器按键生效");
     missing.unmount();
   });
+
+  it("手机 / 微信小程序来源的文案不写「遥控器」，重启提示只提语音设备", () => {
+    const missing = mount(AudioStep, {
+      props: { ...baseProps, rebootPending: true, mobile: true },
+    });
+    expect(missing.text()).toContain("无线麦把手机的声音送到播放端（CABLE Input）");
+    expect(missing.text()).not.toContain("遥控器");
+    expect(missing.text()).toContain("安装完成后重启电脑，再回来点「重新检测」");
+    missing.unmount();
+
+    const installed = mount(AudioStep, {
+      props: { ...baseProps, vbCableInstalled: true, rebootPending: true, mobile: true },
+    });
+    expect(installed.text()).toContain("重启一次电脑后，语音设备就会出现在列表里");
+    expect(installed.text()).not.toContain("遥控器");
+    installed.unmount();
+  });
 });

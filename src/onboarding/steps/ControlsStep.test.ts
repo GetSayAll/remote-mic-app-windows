@@ -52,4 +52,19 @@ describe("ControlsStep 按键芯片格", () => {
     expect(wrapper.text()).toContain("再按 1 个不同的普通按键。");
     wrapper.unmount();
   });
+
+  it("手机 App / 微信小程序来源使用 Mac 对应文案，不写遥控器", () => {
+    for (const [source, detail] of [
+      ["phone_app", "在手机 App 中点按三个不同的普通控制，例如方向、确定、返回或音量"],
+      ["web_remote", "在无线麦 SayAll 中点按三个不同的普通控制，例如方向、确定、返回或音量"],
+    ] as const) {
+      const wrapper = mount(ControlsStep, {
+        props: { observed: [], voiceKeyMistake: false, source },
+      });
+      expect(wrapper.text()).toContain("试试常用的控制按键");
+      expect(wrapper.text()).toContain(detail);
+      expect(wrapper.text()).not.toContain("遥控器");
+      wrapper.unmount();
+    }
+  });
 });

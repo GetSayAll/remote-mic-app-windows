@@ -63,8 +63,28 @@ describe("MobileConnectStep", () => {
     expect(text).not.toContain("点击开通会员功能");
     expect(wrapper.find(".install-confirm.confirmed").exists()).toBe(true);
     expect(text).toContain("已确认，连接成功后会验证按键");
-    expect(text).toContain("重试连接");
+    // 与 Mac 对齐：等待扫码期间不显示重试按钮。
+    expect(text).not.toContain("重试连接");
+    expect(wrapper.find(".onboarding-chip").exists()).toBe(false);
     expect(text).toContain("等待控制按键");
+  });
+
+  it("phone failed state offers retry and emits retry", async () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "phone_app",
+        snapshot: snapshot({
+          membership: "active",
+          ios: { state: "failed", expiresAt: null, deviceName: null, qrCode: null },
+        }),
+        installConfirmed: true,
+        buttonObserved: false,
+        busy: false,
+        message: "",
+      },
+    });
+    expect(wrapper.text()).toContain("无法连接");
+    expect(wrapper.text()).toContain("重试连接");
     await wrapper.find(".onboarding-chip").trigger("click");
     expect(wrapper.emitted("retry")).toHaveLength(1);
   });
@@ -89,7 +109,7 @@ describe("MobileConnectStep", () => {
     expect(wrapper.find(".install-confirm").exists()).toBe(false);
   });
 
-  it("web active waiting shows scan status and regenerate action", async () => {
+  it("web active waiting shows scan status without a regenerate button", () => {
     const wrapper = mount(MobileConnectStep, {
       props: {
         source: "web_remote",
@@ -106,9 +126,73 @@ describe("MobileConnectStep", () => {
     const text = wrapper.text();
     expect(text).toContain("等待手机扫码连接");
     expect(text).toContain("二维码是临时的；连接成功前请保持此页面打开");
-    expect(text).toContain("重新生成二维码");
-    await wrapper.find(".onboarding-chip").trigger("click");
-    expect(wrapper.emitted("regenerate")).toHaveLength(1);
+    // 与 Mac 对齐：等待扫码期间不显示重新生成；状态卡就绪后按钮让位。
+    expect(text).not.toContain("重新生成二维码");
+    expect(wrapper.find(".onboarding-chip").exists()).toBe(false);
+  });
+
+  it("web expired and failed states show unavailable copy and regenerate action", async () => {
+    for (const state of ["expired", "failed", "unavailable", "rejected"] as const) {
+      const wrapper = mount(MobileConnectStep, {
+        props: {
+          source: "web_remote",
+          snapshot: snapshot({
+            membership: "active",
+            web: { state, expiresAt: null, deviceName: null, miniProgramCode: null },
+          }),
+          installConfirmed: false,
+          buttonObserved: false,
+          busy: false,
+          message: "",
+        },
+      });
+      const text = wrapper.text();
+      if (state === "expired") {
+        expect(text).toContain("二维码已过期");
+      } else {
+        expect(text).toContain("小程序暂时不可用");
+      }
+      await wrapper.find(".onboarding-chip").trigger("click");
+      expect(wrapper.emitted("regenerate")).toHaveLength(1);
+      wrapper.unmount();
+    }
+  });
+
+  it("web server plus_required keeps membership gate even when local membership snapshot is active", async () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "web_remote",
+        snapshot: snapshot({
+          membership: "active",
+          web: { state: "plus_required", expiresAt: null, deviceName: null, miniProgramCode: null },
+        }),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        message: "",
+      },
+    });
+    expect(wrapper.text()).toContain("此连接需要 Plus 会员");
+    expect(wrapper.find(".membership-cta").exists()).toBe(true);
+    expect(wrapper.text()).toContain("重新生成二维码");
+  });
+
+  it("web waiting_for_approval keeps the Mac waiting copy", () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "web_remote",
+        snapshot: snapshot({
+          membership: "active",
+          web: { state: "waiting_for_approval", expiresAt: 1, deviceName: "微信", miniProgramCode: null },
+        }),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        message: "",
+      },
+    });
+    expect(wrapper.text()).toContain("等待手机扫码连接");
+    expect(wrapper.text()).toContain("二维码是临时的；连接成功前请保持此页面打开");
   });
 
   it("unavailable runtime hides membership CTA and retry and shows the unsupported message", () => {

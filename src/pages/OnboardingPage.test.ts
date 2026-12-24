@@ -3761,7 +3761,8 @@ describe("Onboarding voice test step", () => {
 
     await wrapper.find(".onboarding-actions .primary-button").trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain("按 3 个不同的普通按键");
+    expect(wrapper.text()).toContain("试试常用的控制按键");
+    expect(wrapper.text()).toContain("在手机 App 中点按三个不同的普通控制");
     expect(wrapper.text()).not.toContain("按一下遥控器的普通按键");
     wrapper.unmount();
   });
@@ -4246,6 +4247,30 @@ describe("Onboarding mobile connect", () => {
     expect(wrapper.findAll(".onboarding-option")).toHaveLength(2);
     expect(wrapper.find(".more-sources").exists()).toBe(false);
     expect(wrapper.find(".primary-button").attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("未显式选择来源时按已连接的小米型号自动预选（对齐 Mac）", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("control_source"));
+    const wrapper = await mountWizard(runtimeWith({ remoteModel: "rc001" }));
+    await flushPromises();
+
+    const selected = wrapper.find(".onboarding-option.selected");
+    expect(selected.text()).toContain("小米蓝牙遥控器 2");
+    expect(selected.text()).not.toContain("Pro");
+    wrapper.unmount();
+  });
+
+  it("显式选择过来源后不再被运行时连接的型号覆盖", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("control_source"),
+      controlSource: "xiaomi_rc003",
+    });
+    const wrapper = await mountWizard(runtimeWith({ remoteModel: "rc001" }));
+    await flushPromises();
+
+    const selected = wrapper.find(".onboarding-option.selected");
+    expect(selected.text()).toContain("2 Pro");
     wrapper.unmount();
   });
 });

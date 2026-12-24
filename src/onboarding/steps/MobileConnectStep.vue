@@ -25,6 +25,11 @@ const isPhone = computed(() => props.source === "phone_app");
 const membershipBlocked = computed(
   () => props.snapshot.availability === "available" && props.snapshot.membership !== "active",
 );
+/** 服务端判定仍需 Plus（即使本地快照已开通）：按 Mac 口径仍显示会员门禁并保留重新生成。 */
+const webServerBlocked = computed(
+  () => !isPhone.value && props.snapshot.web.state === "plus_required",
+);
+const showMembershipCta = computed(() => membershipBlocked.value || webServerBlocked.value);
 
 type Tone = "pending" | "busy" | "ok" | "warn";
 
@@ -36,7 +41,7 @@ const connectionCard = computed<{ tone: Tone; title: string; detail: string }>((
       detail: t("请返回上一步选择实体遥控器"),
     };
   }
-  if (membershipBlocked.value) {
+  if (membershipBlocked.value || webServerBlocked.value) {
     return isPhone.value
       ? {
           tone: "warn",
@@ -88,14 +93,20 @@ const connectionCard = computed<{ tone: Tone; title: string; detail: string }>((
     case "waiting_for_approval":
       return {
         tone: "busy",
-        title: t("等待确认"),
-        detail: t("正在等待允许“{device}”连接", { device: web.deviceName || t("微信小程序") }),
+        title: t("等待手机扫码连接"),
+        detail: t("二维码是临时的；连接成功前请保持此页面打开"),
       };
     case "expired":
-    case "rejected":
       return {
         tone: "warn",
         title: t("二维码已过期"),
+        detail: t("重新生成二维码后再试"),
+      };
+    case "rejected":
+    case "failed":
+      return {
+        tone: "warn",
+        title: t("小程序暂时不可用"),
         detail: t("重新生成二维码后再试"),
       };
     case "unavailable":
@@ -103,12 +114,6 @@ const connectionCard = computed<{ tone: Tone; title: string; detail: string }>((
         tone: "warn",
         title: t("小程序暂时不可用"),
         detail: t("云端手机遥控当前不可用，请稍后重试"),
-      };
-    case "failed":
-      return {
-        tone: "warn",
-        title: t("手机遥控连接失败"),
-        detail: t("重新生成二维码后再试"),
       };
     default:
       return {
@@ -150,14 +155,25 @@ const buttonCard = computed(() => {
   };
 });
 
-const showRetry = computed(
-  () =>
-    props.snapshot.availability === "available" &&
-    !membershipBlocked.value &&
-    (isPhone.value
-      ? props.snapshot.ios.state !== "connected"
-      : props.snapshot.web.state !== "connected"),
-);
+/**
+ * 与 Mac 对齐：等待扫码 / 等待确认 / 已连接期间不显示重试；
+ * 手机仅在未启动或启动失败时给「重试连接」，小程序在会话未启用（含过期/失败）时给「重新生成二维码」。
+ */
+const showRetry = computed(() => {
+  if (props.snapshot.availability !== "available") return false;
+  if (props.snapshot.membership !== "active") return false;
+  if (isPhone.value) {
+    return props.snapshot.ios.state === "idle" || props.snapshot.ios.state === "failed";
+  }
+  return (
+    props.snapshot.web.state === "idle" ||
+    props.snapshot.web.state === "plus_required" ||
+    props.snapshot.web.state === "unavailable" ||
+    props.snapshot.web.state === "failed" ||
+    props.snapshot.web.state === "expired" ||
+    props.snapshot.web.state === "rejected"
+  );
+});
 
 function toggleInstallConfirmed(): void {
   emit("toggle-install");
@@ -200,7 +216,7 @@ function toggleInstallConfirmed(): void {
         <span class="mobile-card-state">{{ t(stateText[connectionCard.tone]) }}</span>
       </div>
 
-      <div v-if="membershipBlocked" class="mobile-inline-actions">
+      <div v-if="showMembershipCta" class="mobile-inline-actions">
         <button
           class="membership-cta"
           type="button"
@@ -256,9 +272,9 @@ function toggleInstallConfirmed(): void {
         <span class="mobile-card-state">{{ t(stateText[buttonCard.tone]) }}</span>
       </div>
 
-      <div v-if="!membershipBlocked" class="mobile-inline-actions">
+      <div v-if="showRetry" class="mobile-inline-actions">
         <button
-          v-if="isPhone && showRetry"
+          v-if="isPhone"
           class="onboarding-chip"
           type="button"
           :disabled="busy"
@@ -267,7 +283,7 @@ function toggleInstallConfirmed(): void {
           {{ t("重试连接") }}
         </button>
         <button
-          v-else-if="!isPhone && showRetry"
+          v-else
           class="onboarding-chip"
           type="button"
           :disabled="busy"

@@ -265,6 +265,8 @@ let buttonEdgeSubscribed = false;
 
 // ---- 控制来源 / 移动端连接（2026-12-24「连接移动端」）----
 const controlSource = ref<OnboardingControlSource>(DEFAULT_CONTROL_SOURCE);
+/** 是否已有显式选择（持久化来源或用户点选）；否则按已连接的小米型号自动预选。 */
+const controlSourceFromPersistedState = ref(false);
 /** 「我已安装手机 App」确认项：未勾选时门禁挡住手机 App 路径的「继续」。 */
 const phoneAppInstalledConfirmed = ref(false);
 const phoneSnapshotLocal = ref<PhoneRemoteSnapshot | null>(null);
@@ -976,6 +978,7 @@ async function restoreStep(): Promise<void> {
     allowSkip.value = state.allowSkip === true;
     if (isOnboardingControlSource(state.controlSource)) {
       controlSource.value = state.controlSource;
+      controlSourceFromPersistedState.value = true;
       // 移动端来源恢复时默认未勾选「我已安装手机 App」，需要用户重新确认。
       if (!isPhysicalControlSource(controlSource.value)) {
         phoneAppInstalledConfirmed.value = false;
@@ -984,6 +987,7 @@ async function restoreStep(): Promise<void> {
     } else {
       // 旧进度文件没有控制来源：按推荐的实体遥控器 2 Pro 继续（不强制回新首步）。
       controlSource.value = DEFAULT_CONTROL_SOURCE;
+      controlSourceFromPersistedState.value = false;
     }
     if (!state.isActive) {
       reportOnboardingEvent({
@@ -1318,8 +1322,20 @@ function resetRemoteObservationForSourceChange(): void {
 }
 
 async function selectControlSource(source: OnboardingControlSource): Promise<void> {
-  if (source === controlSource.value) return;
+  if (source === controlSource.value) {
+    if (controlSourceFromPersistedState.value) return;
+    controlSourceFromPersistedState.value = true;
+    try {
+      await saveOnboardingControlSource(source);
+      saveMessage.value = "";
+    } catch (error) {
+      logRawError("save_control_source", error);
+      saveMessage.value = t("进度保存失败，请重试。");
+    }
+    return;
+  }
   const previous = controlSource.value;
+  controlSourceFromPersistedState.value = true;
   controlSource.value = source;
   resetRemoteObservationForSourceChange();
   if (previous === "phone_app" && startedIosByOnboarding.value) void stopMobileChannel("ios");
@@ -1334,6 +1350,29 @@ async function selectControlSource(source: OnboardingControlSource): Promise<voi
     saveMessage.value = t("进度保存失败，请重试。");
   }
 }
+
+/**
+ * 对齐 Mac：在「选择控制设备」页还没有显式选择过来源、但已连接某款小米遥控器时，
+ * 自动预选对应型号（Mac `routeConnectedPhysicalRemoteIfNeeded` 只作用于来源选择页，
+ * 不在已进入连接页后改写来源）。
+ */
+watch(
+  () =>
+    [
+      step.value,
+      props.runtime?.platform.connection.remoteModel,
+      controlSourceFromPersistedState.value,
+    ] as const,
+  ([current, remoteModel, persisted]) => {
+    if (persisted || current !== "control_source") return;
+    if (remoteModel !== "rc001" && remoteModel !== "rc003") return;
+    const next: OnboardingControlSource =
+      remoteModel === "rc001" ? "xiaomi_rc001" : "xiaomi_rc003";
+    if (controlSource.value === next) return;
+    controlSource.value = next;
+  },
+  { immediate: true },
+);
 
 // 移动端连接状态变化（会员生效 / 进入远端步骤）时自动发起连接。
 watch(
@@ -3719,6 +3758,7 @@ async function retryVoiceTest(): Promise<void> {
             :gate-code="gate.code"
             :vb-cable-installed="vbCableServiceInstalled"
             :reboot-pending="rebootPending"
+            :mobile="isMobileSource"
             @select="chooseEndpoint"
             @refresh="refreshAudioDevices(false)"
             @open-download="openDownloadPage"
@@ -3776,7 +3816,7 @@ async function retryVoiceTest(): Promise<void> {
             v-else-if="step === 'controls'"
             :observed="observedList"
             :voice-key-mistake="voiceKeyMistake"
-            :mobile="isMobileSource"
+            :source="controlSource"
           />
           <CompleteStep
             v-else-if="step === 'complete'"

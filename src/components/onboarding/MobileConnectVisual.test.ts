@@ -45,6 +45,7 @@ describe("MobileConnectVisual", () => {
       },
     });
     const text = wrapper.text();
+    expect(text).toContain("手机 App 连接二维码");
     expect(text).toContain("用无线麦 SayAll App 扫码连接");
     expect(text).toContain("此二维码仅用于连接这台 Windows 电脑；iOS 和 Android 均可扫描");
     expect(wrapper.find(".qr-frame img").attributes("src")).toBe("data:image/png;base64,abc");
