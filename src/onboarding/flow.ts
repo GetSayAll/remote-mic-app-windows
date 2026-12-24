@@ -245,8 +245,7 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
     if (!voiceTool.otherImeTargetReady) return block("tool.im_target_unset");
     return pass();
   }
-  // Typeless：点按触发，不切输入法；两次都用 Right Alt（要求用户先把
-  // Typeless“语音输入”改为 Right Alt）。运行中的 Vokie 会抢占 Right Alt，
+  // Typeless：点按触发，不切输入法；运行中的 Vokie 会抢占右 Alt，
   // 仍必须先退出 Vokie；Typeless 自身未安装 / 未运行也要先处理。
   if (tool === "typeless") {
     if (voiceTool.vokieRunning) {

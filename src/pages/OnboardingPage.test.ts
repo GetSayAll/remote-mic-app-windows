@@ -1,4 +1,4 @@
-import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AudioEndpoint,
@@ -42,6 +42,8 @@ type CaptureSupport = {
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import OnboardingPage from "./OnboardingPage.vue";
+
+enableAutoUnmount(afterEach);
 
 const mocks = vi.hoisted(() => ({
   reportFrontendEvent: vi.fn(),
@@ -2476,6 +2478,28 @@ describe("Onboarding input tool step", () => {
       .findAll(".voice-shortcut-add")
       .find((button) => button.text() === "自定义")!;
     expect(addChip.classes()).not.toContain("selected");
+    wrapper.unmount();
+  });
+
+  it("resets the key observation window when the custom shortcut dialog is cancelled", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await flushPromises();
+    expect(mocks.beginKeyObservation).toHaveBeenCalledTimes(1);
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "自定义")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-shortcut-modal-card").exists()).toBe(true);
+
+    await wrapper.find(".voice-shortcut-modal-close").trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find(".voice-shortcut-modal-card").exists()).toBe(false);
+    expect(mocks.beginKeyObservation).toHaveBeenCalledTimes(2);
     wrapper.unmount();
   });
 

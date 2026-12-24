@@ -1445,9 +1445,18 @@ async function prepareVoiceToolStep(): Promise<void> {
     customShortcuts.value = sanitizeCustomShortcuts(savedCustomShortcuts);
     const activeKeys = hotkey?.keys?.length ? [...hotkey.keys] : null;
     toolHotkeyMemory.value = {
-      vokie: tool === "vokie" && activeKeys ? activeKeys : vokieHotkey?.length ? [...vokieHotkey] : null,
+      vokie:
+        tool === "vokie" && activeKeys
+          ? activeKeys
+          : vokieHotkey?.length
+            ? [...vokieHotkey]
+            : null,
       typeless:
-        tool === "typeless" && activeKeys ? activeKeys : typelessHotkey?.length ? [...typelessHotkey] : null,
+        tool === "typeless" && activeKeys
+          ? activeKeys
+          : typelessHotkey?.length
+            ? [...typelessHotkey]
+            : null,
     };
     vokie.value = vokieState;
     typeless.value = typelessState;
@@ -1685,6 +1694,14 @@ async function saveCustomShortcutKeys(keys: KeyCode[]): Promise<boolean> {
   if (!applied) return false;
   await rememberOnboardingCustomShortcut({ keys: [...keys] });
   return true;
+}
+
+async function resetVoiceObservationAfterDialogCancel(): Promise<void> {
+  const tracker = voiceTracker;
+  if (!tracker || tracker.state() === "terminal") return;
+  await closeVoiceObservation();
+  if (voiceTracker !== tracker || step.value !== "voice_test") return;
+  await beginVoiceObservation();
 }
 
 async function removeOnboardingCustomShortcut(id: string): Promise<void> {
@@ -3218,6 +3235,7 @@ async function retryVoiceTest(): Promise<void> {
             @focus="onVoiceBoxFocus"
             @blur="onVoiceBoxBlur"
             @retry="retryVoiceTest"
+            @shortcut-cancelled="resetVoiceObservationAfterDialogCancel"
           />
           <ControlsStep
             v-else-if="step === 'controls'"

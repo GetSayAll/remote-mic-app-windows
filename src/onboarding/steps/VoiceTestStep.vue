@@ -54,6 +54,7 @@ const emit = defineEmits<{
   focus: [];
   blur: [];
   retry: [];
+  shortcutCancelled: [];
 }>();
 
 const box = ref<HTMLInputElement | null>(null);
@@ -146,6 +147,7 @@ function closeCustomEditor(): void {
 function onCustomCancel(message?: string): void {
   closeCustomEditor();
   if (message) customNotice.value = message;
+  emit("shortcutCancelled");
 }
 
 async function saveCustomKeys(keys: KeyCode[]): Promise<void> {
