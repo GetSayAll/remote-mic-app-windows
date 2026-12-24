@@ -1405,27 +1405,31 @@ impl SettingsStore {
         self.write_remote_button_mappings_file(&file)
     }
 
-    /// 保存当前设备的按键映射：沿用全局保存路径（归一化校验/备份/前向兼容），
-    /// 同时写入该设备自己的条目。
+    /// 保存当前设备的按键映射：只写该设备自己的条目，不动全局 legacy 文件
+    /// （全局文件是零地址/旧语义回退，不能混入 Chromecast 或其它设备的配置）。
     pub fn save_device_button_mappings(
         &self,
         device_id: &str,
         mappings: ButtonMappings,
     ) -> Result<ButtonMappings, String> {
-        let saved = self.save_button_mappings(mappings)?;
-        self.write_device_mapping_entry(device_id, &saved)?;
-        Ok(saved)
+        let normalized = mappings
+            .normalized()
+            .map_err(|error| format!("按键映射无效：{error}"))?;
+        self.write_device_mapping_entry(device_id, &normalized)?;
+        Ok(normalized)
     }
 
-    /// 恢复默认（显式覆盖）：同时写入该设备自己的条目。
+    /// 恢复默认（显式覆盖）：只写入该设备自己的条目。
     pub fn replace_device_button_mappings(
         &self,
         device_id: &str,
         mappings: ButtonMappings,
     ) -> Result<ButtonMappings, String> {
-        let saved = self.replace_button_mappings(mappings)?;
-        self.write_device_mapping_entry(device_id, &saved)?;
-        Ok(saved)
+        let normalized = mappings
+            .normalized()
+            .map_err(|error| format!("按键映射无效：{error}"))?;
+        self.write_device_mapping_entry(device_id, &normalized)?;
+        Ok(normalized)
     }
 
     fn write_device_mapping_entry(
@@ -2672,6 +2676,12 @@ mod tests {
             sayall_windows::remote_address_token(cast_id)
         );
 
+        let mut legacy = ButtonMappings::default();
+        legacy
+            .focus_profiles
+            .insert("legacy-profile".to_owned(), Default::default());
+        store.save_button_mappings(legacy).unwrap();
+
         let mut xiaomi = ButtonMappings::default();
         xiaomi.focus_profiles.insert(
             "xiaomi-profile".to_owned(),
@@ -2695,6 +2705,14 @@ mod tests {
         store
             .save_device_button_mappings(cast_id, chromecast.clone())
             .unwrap();
+
+        // 按设备保存不得改写全局 legacy 文件（否则无地址兜底会串到其它设备）。
+        let legacy_after = store.load_button_mappings().unwrap();
+        assert!(legacy_after.focus_profiles.contains_key("legacy-profile"));
+        assert!(!legacy_after.focus_profiles.contains_key("xiaomi-profile"));
+        assert!(!legacy_after
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
 
         let loaded_xiaomi = store.load_device_button_mappings(xiaomi_id).unwrap();
         assert!(loaded_xiaomi.focus_profiles.contains_key("xiaomi-profile"));

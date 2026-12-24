@@ -2370,12 +2370,17 @@ async fn save_button_mappings(
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
             // 多遥控器（2026-12-24）：有当前活动设备时保存为它的映射（对齐 Mac
             // 每只遥控器独立快捷键）；没有活动设备时回落旧的全局保存。
-            let saved = match active_remote_device_id(platform.as_ref()) {
-                Some(device_id) => settings.save_device_button_mappings(&device_id, mappings)?,
+            let active_device = active_remote_device_id(platform.as_ref());
+            let saved = match active_device.as_deref() {
+                Some(device_id) => settings.save_device_button_mappings(device_id, mappings)?,
                 None => settings.save_button_mappings(mappings)?,
             };
             // 持久化成功后热加载到引擎与门控（保存即生效）。
-            platform.set_button_mappings(saved.clone());
+            // 按设备保存只热更新设备通道；绝不把某支遥控器的映射写进全局
+            // legacy 通道（无设备兜底/旧语义会因此串到另一支遥控器）。
+            if active_device.is_none() {
+                platform.set_button_mappings(saved.clone());
+            }
             if let Ok(device_mappings) = settings.load_remote_button_mappings() {
                 platform.set_device_mappings(device_mappings);
             }
@@ -2415,12 +2420,16 @@ async fn reset_button_mappings(
             // 恢复默认是用户显式覆盖：允许替换读不出的现有文件，
             // 但存储层会先留时间戳备份（2026-11-11 升级丢配置反馈）。
             // 多遥控器（2026-12-24）：有活动设备时只恢复该设备的映射。
-            let saved = match active_remote_device_id(platform.as_ref()) {
-                Some(device_id) => settings
-                    .replace_device_button_mappings(&device_id, ButtonMappings::default())?,
+            let active_device = active_remote_device_id(platform.as_ref());
+            let saved = match active_device.as_deref() {
+                Some(device_id) => {
+                    settings.replace_device_button_mappings(device_id, ButtonMappings::default())?
+                }
                 None => settings.replace_button_mappings(ButtonMappings::default())?,
             };
-            platform.set_button_mappings(saved.clone());
+            if active_device.is_none() {
+                platform.set_button_mappings(saved.clone());
+            }
             if let Ok(device_mappings) = settings.load_remote_button_mappings() {
                 platform.set_device_mappings(device_mappings);
             }
@@ -2608,7 +2617,11 @@ async fn import_personalized_configuration(
         ImportCommandOutcome::Imported(outcome) => {
             let platform = Arc::clone(&state.platform);
             // 文件完整校验并持久化成功后才热加载，失败时运行态保持原值。
-            platform.set_button_mappings(outcome.button_mappings.clone());
+            // 有活动设备时导入的是它的设备条目：只热更新设备通道，不能覆盖
+            // 全局 legacy 通道（否则另一支遥控器的无地址兜底会读到它）。
+            if active_remote_device_id(state.platform.as_ref()).is_none() {
+                platform.set_button_mappings(outcome.button_mappings.clone());
+            }
             if let Ok(device_mappings) = state.settings.load_remote_button_mappings() {
                 platform.set_device_mappings(device_mappings);
             }
@@ -2839,12 +2852,6 @@ async fn delete_macro(
             }
             if device_changed {
                 let device_mappings = settings.load_remote_button_mappings()?;
-                if let Some(saved_active) = active_device_id.as_deref().and_then(|device_id| {
-                    sayall_windows::remote_address_token(device_id)
-                        .and_then(|token| device_mappings.get(&token).cloned())
-                }) {
-                    platform.set_button_mappings(saved_active);
-                }
                 platform.set_device_mappings(device_mappings);
             }
             let report = MacroDeleteResult {

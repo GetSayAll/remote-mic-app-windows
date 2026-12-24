@@ -224,6 +224,14 @@ impl BindingSet {
             None if !expected.is_empty() => expected.first().copied(),
             _ => None,
         };
+        // 连接早于 ETW 会话建立时收不到 ConnectionComplete：把 Discovery 依据的
+        // 预期地址登记为该连接的地址，后续边沿才能带上正确的设备 token，不会
+        // 落入无设备通道（旧全局映射）。
+        if !self.addresses.contains_key(&connection) {
+            if let Some(address) = target {
+                self.addresses.insert(connection, address);
+            }
+        }
         let state = self.states.entry(connection).or_default();
         state.observe_discovery_expected(connection, target, fresh && target.is_some());
     }
@@ -2012,6 +2020,26 @@ mod tests {
         let b_up = set.observe_notification(0x0300, false, &[]).unwrap();
         assert_eq!(b_up.len(), 1);
         assert!(!b_up[0].down);
+    }
+
+    /// 真机缺陷（2026-12-24）：小米连接早于 ETW 会话建立（无 ConnectionComplete），
+    /// Discovery 绑定后必须仍能解析设备 token —— 否则 ETW 边沿落入无设备通道，
+    /// 读到被上次保存覆盖的全局映射（真机：小米 Home 打开微信而非无线麦）。
+    #[test]
+    fn binding_set_discovery_without_connection_complete_keeps_device_token() {
+        let mut set = BindingSet::default();
+        let xiaomi = address_bytes_from_u64(0x00C0_5D39_C2D9_DBu64);
+        set.observe_discovery(0x0200, &[xiaomi], true);
+        assert!(set.is_dispatch_ready());
+        assert_eq!(
+            set.token_for(0x0200).as_deref(),
+            Some("c05d39c2d9db"),
+            "Discovery 绑定的连接必须带预期地址 token"
+        );
+        // 有真实地址后仍按真实地址（覆盖推断值）。
+        let xiaomi_other_form = address_bytes_from_u64(0x00C0_5D39_C2D9_DBu64);
+        set.observe_connection_complete(0x0200, &xiaomi_other_form, &[xiaomi]);
+        assert_eq!(set.token_for(0x0200).as_deref(), Some("c05d39c2d9db"));
     }
 
     /// 多遥控器：已知非目标连接的发现/通知不绑定、不派发（防误绑）。
