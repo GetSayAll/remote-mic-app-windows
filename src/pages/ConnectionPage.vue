@@ -363,15 +363,9 @@ const topBadgeLabel = computed(() =>
   anyDeviceOnline.value ? t("已连接") : connectionPhaseLabel(connection.value.phase),
 );
 
-function photoForModel(model: string): string | null {
-  switch (model) {
-    case "rc001":
-      return "/RC001-remote-photo@2x.webp";
-    case "rc003":
-      return "/RC003-remote-photo@2x.webp";
-    default:
-      return null;
-  }
+function deviceCardSubtitle(device: RemoteDeviceSnapshot): string {
+  const systemName = device.connection.remoteName?.trim() ?? "";
+  return systemName && systemName !== deviceCardTitle(device) ? systemName : "";
 }
 
 function deviceCardTitle(device: RemoteDeviceSnapshot): string {
@@ -393,8 +387,9 @@ function deviceCardStatus(device: RemoteDeviceSnapshot): string {
   }
   if (phase === "suspended") return t("睡眠后自动重连");
   if (phase === "failed") return connectionPhaseLabel(phase);
-  if (snapshot.capabilities) return t("已连接 · 语音已就绪");
-  if (["ready", "streaming", "draining"].includes(phase)) return t("已连接");
+  if (["ready", "streaming", "draining", "awaiting_capabilities"].includes(phase)) {
+    return t("已连接");
+  }
   return connectionPhaseLabel(phase);
 }
 
@@ -719,41 +714,25 @@ onUnmounted(() => {
                 @click="makeActive(device)"
                 @keydown.enter.prevent="makeActive(device)"
               >
-                <div class="remote-device-thumb">
-                  <img v-if="photoForModel(device.connection.remoteModel)" :src="photoForModel(device.connection.remoteModel) ?? undefined" :alt="deviceCardTitle(device)" draggable="false" />
-                  <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <rect x="7" y="2.6" width="10" height="18.8" rx="3" stroke="currentColor" stroke-width="1.4" />
-                    <circle cx="12" cy="7" r="1.4" stroke="currentColor" stroke-width="1.2" />
-                    <path d="M9.7 12.3h4.6M9.7 15.2h4.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
-                  </svg>
+                <div class="remote-device-top">
+                  <strong class="remote-device-title" :title="deviceCardTitle(device)">{{ deviceCardTitle(device) }}</strong>
                 </div>
-                <div class="remote-device-copy">
-                  <div class="name-row">
-                    <strong>{{ deviceCardTitle(device) }}</strong>
-                    <span v-if="device.active" class="current-tag">{{ t("当前") }}</span>
-                  </div>
-                  <div class="remote-device-meta">
-                    <span class="device-status"><span class="status-dot" :class="deviceCardTone(device)"></span><span class="device-status-text">{{ deviceCardStatus(device) }}</span></span>
-                    <BatteryIndicator v-if="device.connection.batteryLevel !== null" :connection="device.connection" />
-                  </div>
+                <div v-if="deviceCardSubtitle(device)" class="remote-device-system">{{ deviceCardSubtitle(device) }}</div>
+                <div class="remote-device-bottom">
+                  <span class="device-status"><span class="status-dot" :class="deviceCardTone(device)"></span><span class="device-status-text">{{ deviceCardStatus(device) }}</span></span>
+                  <BatteryIndicator v-if="device.connection.batteryLevel !== null" :connection="device.connection" />
+                  <span class="remote-device-spacer"></span>
+                  <button
+                    class="secondary-button remote-device-disconnect"
+                    type="button"
+                    :disabled="disconnectingDeviceId === device.deviceId"
+                    @click.stop="disconnectDevice(device)"
+                  >
+                    {{ disconnectingDeviceId === device.deviceId ? t("断开中…") : t("断开") }}
+                  </button>
                 </div>
-                <button
-                  class="secondary-button status-action"
-                  type="button"
-                  :disabled="disconnectingDeviceId === device.deviceId"
-                  @click.stop="disconnectDevice(device)"
-                >
-                  {{ disconnectingDeviceId === device.deviceId ? t("断开中…") : t("断开") }}
-                </button>
               </div>
             </div>
-            <p class="hint-line">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.4" />
-                <path d="M8 7.2v3.4M8 5.2v.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              </svg>
-              <span>{{ t("按哪支遥控器（按键或语音），哪支就会成为「当前」设备；「断开」只断这一支，其他遥控器继续工作。") }}</span>
-            </p>
           </template>
           <template v-else>
             <div class="remote-photo-frame empty">

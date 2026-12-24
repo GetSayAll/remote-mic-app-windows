@@ -1863,3 +1863,18 @@ html[lang="en"] .mapping-cell span {
 .device-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-device-meta .battery-indicator { flex: 0 0 auto; white-space: nowrap; }
 .hint-line span { min-width: 0; }
+
+/* 连接页遥控器卡片改为 Mac 三行紧凑卡（232×~72，无缩略图；状态/电量/操作在底行）。 */
+.remote-device-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.remote-device-card { flex: 1 1 232px; max-width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 9px 10px; border-radius: 10px; background: var(--surface-solid); }
+.remote-device-card.current { border-color: var(--accent-border); background: var(--accent-surface); }
+.remote-device-top { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 16px; }
+.remote-device-title { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-device-system { font-size: 12px; color: var(--text-secondary); line-height: 1.25; min-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-device-bottom { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 22px; margin-top: 2px; font-size: 12px; }
+.remote-device-bottom .device-status { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.remote-device-bottom .device-status .status-dot { flex: 0 0 8px; }
+.remote-device-bottom .device-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-device-bottom .battery-indicator { flex: 0 0 auto; white-space: nowrap; font-size: 12px; }
+.remote-device-spacer { flex: 1 1 0; min-width: 0; }
+.remote-device-disconnect { flex: 0 0 auto; white-space: nowrap; padding: 3px 9px; font-size: 12px; border-radius: 7px; }

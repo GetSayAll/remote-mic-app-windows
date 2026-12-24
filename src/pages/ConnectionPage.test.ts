@@ -441,15 +441,13 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(columns[0].children[0].classList.contains("connection-remote-card")).toBe(true);
     expect(columns[0].children[1].classList.contains("connection-device-card")).toBe(true);
     expect(columns[1].children[0].classList.contains("mobile-remote-card")).toBe(true);
-    expect(rc003.find(".connection-remote-card .remote-device-thumb img").attributes("src"))
-      .toBe("/RC003-remote-photo@2x.webp");
+    expect(rc003.find(".connection-remote-card .remote-device-title").text()).toContain("2 Pro");
     expect(rc003.find(".setup-card").exists()).toBe(false);
     rc003.unmount();
 
     const rc001 = mounted("rc001");
     await flushPromises();
-    expect(rc001.find(".connection-remote-card .remote-device-thumb img").attributes("src"))
-      .toBe("/RC001-remote-photo@2x.webp");
+    expect(rc001.find(".connection-remote-card .remote-device-title").text()).toContain("小米蓝牙语音遥控器 2");
     rc001.unmount();
   });
 
