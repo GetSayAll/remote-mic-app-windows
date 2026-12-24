@@ -747,7 +747,7 @@ async function onOpenMobileDownloadPage(): Promise<void> {
           class="secondary-button mobile-action"
           :class="{ 'crown-action': gated, danger: web.state === 'connected' }"
           type="button"
-          :disabled="busy !== '' || webCreating"
+          :disabled="busy !== '' || startingWeb"
           @click="onWebAction"
         >
           <CrownIcon v-if="gated" class="crown-icon" />

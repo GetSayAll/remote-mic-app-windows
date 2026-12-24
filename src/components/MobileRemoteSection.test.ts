@@ -782,6 +782,35 @@ describe("MobileRemoteSection", () => {
     }
   });
 
+  it("reopens the connecting dialog while the host is preparing without starting a new round", async () => {
+    const preparing = snapshot({
+      web: {
+        state: "idle",
+        expiresAt: null,
+        deviceName: null,
+        miniProgramCode: null,
+        generation: 5,
+        sequence: 1,
+        preparing: true,
+      },
+    });
+    mocks.stopPhoneRemoteWeb.mockResolvedValue(snapshot());
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: preparing } });
+    await wrapper.findAll(".mobile-action")[1].trigger("click");
+    await flushPromises();
+    expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+    expect(wrapper.find(".mini-program-dialog").exists()).toBe(true);
+    expect(wrapper.text()).toContain("正在创建手机遥控会话");
+    const disconnect = wrapper
+      .findAll(".mini-program-dialog button")
+      .find((button) => button.text().includes("断开手机遥控"))!;
+    expect(disconnect.attributes("disabled")).toBeUndefined();
+    await disconnect.trigger("click");
+    await flushPromises();
+    expect(mocks.stopPhoneRemoteWeb).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
   it("shows the rate-limit cooldown and keeps retry disabled until it expires", async () => {
     vi.useFakeTimers();
     try {
