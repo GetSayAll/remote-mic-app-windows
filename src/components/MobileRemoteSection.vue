@@ -510,6 +510,7 @@ async function onManualRetryWeb(): Promise<void> {
 
 function closeWebDialog(): void {
   showWebDialog.value = false;
+  clearStartingTimer();
   resetWebAutoRenewal();
 }
 
