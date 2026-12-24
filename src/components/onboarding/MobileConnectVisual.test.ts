@@ -65,6 +65,19 @@ describe("MobileConnectVisual", () => {
     expect(wrapper.text()).toContain("小米 15");
   });
 
+  it("web preparing shows the connecting spinner instead of the scan placeholder", () => {
+    const wrapper = mount(MobileConnectVisual, {
+      props: {
+        source: "web_remote",
+        snapshot: snapshot({ membership: "active" }),
+        preparing: true,
+      },
+    });
+    expect(wrapper.find(".qr-spinner").exists()).toBe(true);
+    expect(wrapper.text()).toContain("正在准备安全连接");
+    expect(wrapper.text()).not.toContain("下一步生成二维码");
+  });
+
   it("web gated/preparing shows the scan placeholder instead of the membership button", () => {
     const wrapper = mount(MobileConnectVisual, {
       props: { source: "web_remote", snapshot: snapshot() },

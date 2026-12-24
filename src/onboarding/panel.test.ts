@@ -243,6 +243,10 @@ describe("onboarding side panel", () => {
     expect(physical.cardTitle).toBe("控制方式检查");
     expect(physical.rows).toEqual([{ label: "已选择控制设备", state: "ok" }]);
 
+    const rc001 = buildSidePanel("control_source", context({ controlSource: "xiaomi_rc001" }));
+    expect(rc001.visual).toBe("remote-rc001");
+    expect(rc001.caption).toBeUndefined();
+
     const phone = buildSidePanel("control_source", context({ controlSource: "phone_app" }));
     expect(phone.visual).toBe("source-phone");
     expect(phone.caption).toBe("选择现在就能使用的控制方式");
@@ -254,6 +258,24 @@ describe("onboarding side panel", () => {
 
     const unselected = buildSidePanel("control_source", context({ controlSource: null }));
     expect(unselected.rows).toEqual([{ label: "已选择控制设备", state: "pending" }]);
+  });
+
+  it("later steps keep the right-pane illustration aligned with the selected control source", () => {
+    expect(buildSidePanel("audio", context({ controlSource: "xiaomi_rc003" })).visual).toBe(
+      "remote",
+    );
+    expect(buildSidePanel("audio", context({ controlSource: "xiaomi_rc001" })).visual).toBe(
+      "remote-rc001",
+    );
+    expect(buildSidePanel("audio", context({ controlSource: "phone_app" })).visual).toBe(
+      "source-phone",
+    );
+    expect(
+      buildSidePanel("voice_test", context({ controlSource: "web_remote" })).visual,
+    ).toBe("source-web");
+    expect(buildSidePanel("controls", context({ controlSource: "xiaomi_rc001" })).visual).toBe(
+      "remote-rc001",
+    );
   });
 
   it("phone app connection rows follow install confirmation, connection and button observation", () => {

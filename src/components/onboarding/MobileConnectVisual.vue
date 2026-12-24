@@ -12,6 +12,8 @@ import type { OnboardingControlSource } from "../../onboarding/flow";
 const props = defineProps<{
   source: OnboardingControlSource;
   snapshot: PhoneRemoteSnapshot;
+  /** 小程序会话已提交、后台线程正在授权 / 生成小程序码。 */
+  preparing?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -135,6 +137,11 @@ const webFailed = computed(() =>
         </span>
         <p class="qr-title">{{ t("小程序暂时不可用") }}</p>
         <p class="qr-note">{{ t("请点左侧「重新生成二维码」后再试") }}</p>
+      </template>
+
+      <template v-else-if="!gated && props.preparing">
+        <span class="qr-spinner" aria-hidden="true"></span>
+        <p class="qr-title">{{ t("正在准备安全连接") }}</p>
       </template>
 
       <template v-else>
@@ -267,6 +274,21 @@ const webFailed = computed(() =>
   color: var(--text-primary);
   font-size: 15px;
   font-weight: 600;
+}
+
+.qr-spinner {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 5px solid var(--accent-surface);
+  border-top-color: var(--accent);
+  animation: qr-spin 0.9s linear infinite;
+}
+
+@keyframes qr-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .mobile-connected-badge {

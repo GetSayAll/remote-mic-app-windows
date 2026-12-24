@@ -12,6 +12,14 @@ const props = defineProps<{ panel: SidePanel; useVisualSlot?: boolean }>();
 
 /** 没有检查卡的步骤（准备/完成）在单栏折叠时不渲染空侧栏；见页面媒体查询。 */
 const hasCheckCard = computed(() => Boolean(props.panel.cardTitle && props.panel.rows?.length));
+const isRemotePhoto = computed(
+  () => props.panel.visual === "remote" || props.panel.visual === "remote-rc001",
+);
+const remotePhotoSrc = computed(() =>
+  props.panel.visual === "remote-rc001"
+    ? "/RC001-remote-photo@2x.webp"
+    : "/RC003-remote-photo@2x.webp",
+);
 const isMethodVisual = computed(
   () =>
     props.panel.visual === "source-phone" ||
@@ -47,9 +55,9 @@ const WAVE = [14, 30, 46, 30, 54, 22, 34];
       <slot v-if="props.useVisualSlot" name="visual" />
       <template v-else>
         <img
-          v-if="props.panel.visual === 'remote'"
+          v-if="isRemotePhoto"
           class="side-photo"
-          src="/RC003-remote-photo@2x.webp"
+          :src="remotePhotoSrc"
           :alt="t('小米蓝牙语音遥控器示意图')"
           draggable="false"
         />

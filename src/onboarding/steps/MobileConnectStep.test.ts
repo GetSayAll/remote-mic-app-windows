@@ -101,12 +101,64 @@ describe("MobileConnectStep", () => {
       },
     });
     const text = wrapper.text();
-    expect(text).toContain("用微信连接这台 Windows 电脑");
+    expect(text).toContain("用微信小程序连接这台 Windows 电脑");
     expect(text).toContain("此连接需要 Plus 会员");
     expect(text).toContain("点击开通会员功能");
     expect(text).not.toContain("我已安装手机 App");
     expect(wrapper.find(".membership-cta").exists()).toBe(true);
     expect(wrapper.find(".install-confirm").exists()).toBe(false);
+  });
+
+  it("web preparing hides the button-wait card and retry until the session settles", () => {
+    const preparing = mount(MobileConnectStep, {
+      props: {
+        source: "web_remote",
+        snapshot: snapshot({ membership: "active" }),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        webPreparing: true,
+        message: "",
+      },
+    });
+    const text = preparing.text();
+    expect(text).toContain("正在准备安全连接");
+    expect(text).toContain("下一步生成二维码");
+    expect(text).not.toContain("等待控制按键");
+    expect(text).not.toContain("重新生成二维码");
+    expect(preparing.find(".onboarding-chip").exists()).toBe(false);
+    preparing.unmount();
+
+    // 准备超时/未启动（idle 且未在准备）：不再矛盾地等待按键，只给重新生成入口。
+    const idle = mount(MobileConnectStep, {
+      props: {
+        source: "web_remote",
+        snapshot: snapshot({ membership: "active" }),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        webPreparing: false,
+        message: "",
+      },
+    });
+    expect(idle.text()).not.toContain("等待控制按键");
+    expect(idle.text()).toContain("重新生成二维码");
+    idle.unmount();
+  });
+
+  it("web gated state hides the button-wait card until a QR code exists", () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "web_remote",
+        snapshot: snapshot({ membership: "plus_required" }),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        message: "",
+      },
+    });
+    expect(wrapper.text()).not.toContain("等待控制按键");
+    wrapper.unmount();
   });
 
   it("web active waiting shows scan status without a regenerate button", () => {
@@ -126,6 +178,7 @@ describe("MobileConnectStep", () => {
     const text = wrapper.text();
     expect(text).toContain("等待手机扫码连接");
     expect(text).toContain("二维码是临时的；连接成功前请保持此页面打开");
+    expect(text).toContain("等待控制按键");
     // 与 Mac 对齐：等待扫码期间不显示重新生成；状态卡就绪后按钮让位。
     expect(text).not.toContain("重新生成二维码");
     expect(wrapper.find(".onboarding-chip").exists()).toBe(false);
@@ -193,6 +246,7 @@ describe("MobileConnectStep", () => {
     });
     expect(wrapper.text()).toContain("等待手机扫码连接");
     expect(wrapper.text()).toContain("二维码是临时的；连接成功前请保持此页面打开");
+    expect(wrapper.text()).toContain("等待控制按键");
   });
 
   it("unavailable runtime hides membership CTA and retry and shows the unsupported message", () => {

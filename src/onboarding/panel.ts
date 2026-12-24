@@ -32,6 +32,7 @@ export interface SideCheckRow {
 
 export type SideVisual =
   | "remote"
+  | "remote-rc001"
   | "app"
   | "done"
   | "source-phone"
@@ -81,6 +82,14 @@ export interface SidePanelContext {
   mappingSuspended: boolean;
 }
 
+/** 右栏插图跟随所选控制来源：小米 2 / 2 Pro 各用各的真机图，移动端用对应图标。 */
+function sourceVisual(source: OnboardingControlSource | null): SideVisual {
+  if (source === "xiaomi_rc001") return "remote-rc001";
+  if (source === "phone_app") return "source-phone";
+  if (source === "web_remote") return "source-web";
+  return "remote";
+}
+
 export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): SidePanel {
   switch (step) {
     case "welcome":
@@ -90,12 +99,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
       const mobile =
         ctx.controlSource === "phone_app" || ctx.controlSource === "web_remote";
       return {
-        visual:
-          ctx.controlSource === "phone_app"
-            ? "source-phone"
-            : ctx.controlSource === "web_remote"
-              ? "source-web"
-              : "remote",
+        visual: sourceVisual(ctx.controlSource),
         ...(mobile ? { caption: t("选择现在就能使用的控制方式") } : {}),
         cardTitle: t("控制方式检查"),
         rows: [
@@ -173,7 +177,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
         !connected &&
         (ctx.connectionPhase === "connecting" || ctx.connectionPhase === "reconnecting");
       return {
-        visual: "remote",
+        visual: sourceVisual(ctx.controlSource),
         cardTitle: t("连接检查"),
         rows: [
           {
@@ -190,7 +194,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
 
     case "audio":
       return {
-        visual: "remote",
+        visual: sourceVisual(ctx.controlSource),
         cardTitle: t("音频检查"),
         rows: [
           {
@@ -247,7 +251,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
         default:
           rows.push({ label: t("等待选择输入工具"), state: "pending" });
       }
-      return { visual: "remote", cardTitle: t("工具检查"), rows };
+      return { visual: sourceVisual(ctx.controlSource), cardTitle: t("工具检查"), rows };
     }
 
     case "voice_test": {
@@ -287,7 +291,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
             ? "busy"
             : "pending";
       return {
-        visual: "remote",
+        visual: sourceVisual(ctx.controlSource),
         cardTitle: t("实时检查"),
         rows: [
           { label: t("语音键已按下并松开"), state: sessionState },
@@ -301,7 +305,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
     case "controls": {
       const n = ctx.distinctButtons;
       return {
-        visual: "remote",
+        visual: sourceVisual(ctx.controlSource),
         cardTitle: t("按键检查"),
         rows: [
           {

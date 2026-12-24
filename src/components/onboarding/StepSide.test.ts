@@ -44,4 +44,34 @@ describe("StepSide", () => {
     expect(wrapper.get(".onboarding-side").classes()).not.toContain("is-empty");
     expect(wrapper.find(".onboarding-check-card").exists()).toBe(true);
   });
+
+  it("uses the matching Xiaomi photo for each selected model in the right pane", () => {
+    const rc003 = mount(StepSide, {
+      props: {
+        panel: {
+          visual: "remote",
+          cardTitle: "控制方式检查",
+          rows: [{ label: "已选择控制设备", state: "ok" }],
+        },
+      },
+    });
+    expect(rc003.get("img.side-photo").attributes("src")).toBe(
+      "/RC003-remote-photo@2x.webp",
+    );
+    rc003.unmount();
+
+    const rc001 = mount(StepSide, {
+      props: {
+        panel: {
+          visual: "remote-rc001",
+          cardTitle: "控制方式检查",
+          rows: [{ label: "已选择控制设备", state: "ok" }],
+        },
+      },
+    });
+    expect(rc001.get("img.side-photo").attributes("src")).toBe(
+      "/RC001-remote-photo@2x.webp",
+    );
+    rc001.unmount();
+  });
 });

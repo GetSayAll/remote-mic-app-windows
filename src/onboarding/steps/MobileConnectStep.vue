@@ -11,6 +11,8 @@ const props = defineProps<{
   installConfirmed: boolean;
   buttonObserved: boolean;
   busy: boolean;
+  /** 微信小程序会话已提交、后台线程正在授权/生成小程序码。 */
+  webPreparing?: boolean;
   message: string;
 }>();
 
@@ -53,6 +55,13 @@ const connectionCard = computed<{ tone: Tone; title: string; detail: string }>((
           title: t("此连接需要 Plus 会员"),
           detail: t("开通会员后即可连接"),
         };
+  }
+  if (!isPhone.value && props.webPreparing) {
+    return {
+      tone: "busy",
+      title: t("正在准备安全连接"),
+      detail: t("下一步生成二维码"),
+    };
   }
   if (isPhone.value) {
     const ios = props.snapshot.ios;
@@ -155,8 +164,19 @@ const buttonCard = computed(() => {
   };
 });
 
+/** 小程序尚未出码（准备中 / 未开通 / 失败）时不展示「等待控制按键」，避免与「下一步生成二维码」矛盾。 */
+const showButtonCard = computed(() => {
+  if (isPhone.value) return true;
+  const state = props.snapshot.web.state;
+  return (
+    props.snapshot.availability === "available" &&
+    props.snapshot.membership === "active" &&
+    (state === "waiting_for_scan" || state === "waiting_for_approval" || state === "connected")
+  );
+});
+
 /**
- * 与 Mac 对齐：等待扫码 / 等待确认 / 已连接期间不显示重试；
+ * 与 Mac 对齐：等待扫码 / 等待确认 / 已连接 / 正在准备期间不显示重试；
  * 手机仅在未启动或启动失败时给「重试连接」，小程序在会话未启用（含过期/失败）时给「重新生成二维码」。
  */
 const showRetry = computed(() => {
@@ -165,6 +185,7 @@ const showRetry = computed(() => {
   if (isPhone.value) {
     return props.snapshot.ios.state === "idle" || props.snapshot.ios.state === "failed";
   }
+  if (props.webPreparing) return false;
   return (
     props.snapshot.web.state === "idle" ||
     props.snapshot.web.state === "plus_required" ||
@@ -189,7 +210,7 @@ function toggleInstallConfirmed(): void {
       </p>
     </template>
     <template v-else>
-      <h1>{{ t("用微信连接这台 Windows 电脑") }}</h1>
+      <h1>{{ t("用微信小程序连接这台 Windows 电脑") }}</h1>
       <p class="onboarding-lede">
         {{ t("用微信扫描右侧小程序码，打开无线麦 SayAll 后自动连接，无需输入验证码") }}
       </p>
@@ -258,7 +279,7 @@ function toggleInstallConfirmed(): void {
         <span class="install-check" aria-hidden="true">{{ installConfirmed ? "✓" : "" }}</span>
       </button>
 
-      <div class="mobile-status-card" :data-tone="buttonCard.tone">
+      <div v-if="showButtonCard" class="mobile-status-card" :data-tone="buttonCard.tone">
         <span class="mobile-card-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none">
             <rect x="5" y="6" width="14" height="12" rx="3" stroke="currentColor" stroke-width="1.6" />

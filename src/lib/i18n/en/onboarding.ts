@@ -484,7 +484,8 @@ export default {
   "连接手机": "Connect your phone",
   "打开手机 App 连接这台 Windows 电脑。iOS App 和 Android App 均可完成后续语音测试":
     "Open the phone app to connect to this Windows PC. Both the iOS and Android apps can complete the upcoming voice test.",
-  "用微信连接这台 Windows 电脑": "Connect this Windows PC with WeChat",
+  "用微信小程序连接这台 Windows 电脑":
+    "Connect this Windows PC with WeChat Mini Program",
   "用微信扫描右侧小程序码，打开无线麦 SayAll 后自动连接，无需输入验证码":
     "Scan the mini program code on the right with WeChat. SayAll connects automatically without a verification code.",
   "此连接是会员功能": "This connection requires Plus",
@@ -510,6 +511,7 @@ export default {
   "云端手机遥控当前不可用，请稍后重试":
     "Cloud phone remote is currently unavailable. Try again later.",
   "正在准备安全连接": "Preparing a secure connection",
+  "正在准备安全连接…": "Preparing a secure connection…",
   "下一步生成二维码": "QR code will be generated next",
   "已收到控制按键": "Control button received",
   "连接后，在手机 App 中按任意普通按键":

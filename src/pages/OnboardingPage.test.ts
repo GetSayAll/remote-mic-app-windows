@@ -4106,7 +4106,7 @@ describe("Onboarding mobile connect", () => {
     const wrapper = await mountWizard(runtimeWith({ phoneRemote: gated }));
     await flushPromises();
 
-    expect(wrapper.text()).toContain("用微信连接这台 Windows 电脑");
+    expect(wrapper.text()).toContain("用微信小程序连接这台 Windows 电脑");
     expect(wrapper.text()).toContain("此连接需要 Plus 会员");
     // 未开通：右栏是扫码标志（截图 7 同款），不是会员按钮。
     const side = wrapper.find(".onboarding-side");
@@ -4271,6 +4271,68 @@ describe("Onboarding mobile connect", () => {
 
     const selected = wrapper.find(".onboarding-option.selected");
     expect(selected.text()).toContain("2 Pro");
+    wrapper.unmount();
+  });
+
+  it("选择小米蓝牙遥控器 2 时右栏使用 RC001 真机图，2 Pro 使用 RC003", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("control_source"),
+      controlSource: "xiaomi_rc001",
+    });
+    const rc001 = await mountWizard(runtimeWith());
+    await flushPromises();
+    expect(rc001.find(".onboarding-side img.side-photo").attributes("src")).toBe(
+      "/RC001-remote-photo@2x.webp",
+    );
+    rc001.unmount();
+
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("control_source"),
+      controlSource: "xiaomi_rc003",
+    });
+    const rc003 = await mountWizard(runtimeWith());
+    await flushPromises();
+    expect(rc003.find(".onboarding-side img.side-photo").attributes("src")).toBe(
+      "/RC003-remote-photo@2x.webp",
+    );
+    rc003.unmount();
+  });
+
+  it("微信小程序 start_web 立即返回 idle：保持准备态且不显示等待按键/重试，码出来后恢复", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("remote"),
+      controlSource: "web_remote",
+    });
+    const idle = phoneRemoteSnapshot({ membership: "active" });
+    const waiting = phoneRemoteSnapshot({
+      membership: "active",
+      web: {
+        state: "waiting_for_scan",
+        expiresAt: 1,
+        deviceName: null,
+        miniProgramCode: "data:image/png;base64,code",
+      },
+    });
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
+    mocks.startPhoneRemoteWeb.mockResolvedValue(idle);
+    const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
+    await flushPromises();
+    await flushPromises();
+
+    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("正在准备安全连接");
+    expect(wrapper.text()).not.toContain("等待控制按键");
+    expect(wrapper.text()).not.toContain("重新生成二维码");
+    expect(wrapper.text()).toContain("正在准备安全连接…");
+    expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(true);
+
+    // 后台线程发布等待扫码 → 轮询/运行时快照到达后显示二维码与等待按键。
+    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: waiting }) });
+    await flushPromises();
+    expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
+    expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(false);
+    expect(wrapper.text()).toContain("等待控制按键");
+    expect(wrapper.text()).not.toContain("重新生成二维码");
     wrapper.unmount();
   });
 });

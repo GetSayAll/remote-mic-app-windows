@@ -277,6 +277,14 @@ const mobileActionError = ref("");
 const membershipModalOpen = ref(false);
 const startedIosByOnboarding = ref(false);
 const startedWebByOnboarding = ref(false);
+/**
+ * 微信小程序会话正在授权 / 生成二维码：
+ * 运行时 `start_web` 立即返回 idle，由后台线程发布 waiting_for_scan / plus_required / failed。
+ * 这期间保持「正在准备安全连接」并轮询快照，等状态落定或超时后才允许重新生成。
+ */
+const webSessionPreparing = ref(false);
+let webPrepareTimeout: number | undefined;
+const WEB_PREPARE_TIMEOUT_MS = 25_000;
 /** 两条移动通道各自的启动/停止操作代次：迟到的旧结果不得覆盖更新状态。 */
 let iosOperationGeneration = 0;
 let webOperationGeneration = 0;
@@ -678,6 +686,9 @@ const blockMessage = computed(() => {
   if (gate.value.code === "audio.install_required" && vbCableServiceInstalled.value) {
     return t("重启一次电脑后再继续。（用开始菜单里的「重启」，不要选「关机」）");
   }
+  if (gate.value.code === "web.not_connected" && webSessionPreparing.value) {
+    return t("正在准备安全连接…");
+  }
   return gate.value.code ? t(BLOCK_COPY[gate.value.code]) : "";
 });
 /** 较长门禁提示允许换行：按键等待句（2026-10-13）变长（2026-12-17）。 */
@@ -946,7 +957,6 @@ onUnmounted(() => {
   window.removeEventListener("focus", handleVoiceToolWindowFocus);
   window.removeEventListener("focus", handleSetupWindowFocus);
   window.removeEventListener("focus", handleMobileWindowFocus);
-  stopMobilePoll();
   voiceToolFocusCheckGeneration += 1;
   if (layoutReportTimer !== null) {
     window.clearTimeout(layoutReportTimer);
@@ -959,6 +969,8 @@ onUnmounted(() => {
   stopButtonObservation();
   stopVoiceTestSession();
   stopVoiceToolLaunchPoll("cancelled");
+  stopMobilePoll();
+  clearWebPrepareTimeout();
   // 安全网：向导卸载（完成/退出）时恢复映射执行；进程退出后内存态自然复位。
   if (mappingSuspended.value) {
     void setMappingSuspension(false);
@@ -1097,6 +1109,7 @@ async function refreshPhoneSnapshot(): Promise<void> {
 }
 
 async function stopMobileChannel(channel: "ios" | "web"): Promise<void> {
+  if (channel === "web") endWebPreparing();
   const operation =
     channel === "ios" ? ++iosOperationGeneration : ++webOperationGeneration;
   const revision = mobileSnapshotRevision;
@@ -1186,6 +1199,32 @@ async function ensurePhoneChannelStarted(force = false): Promise<void> {
   }
 }
 
+function clearWebPrepareTimeout(): void {
+  if (webPrepareTimeout !== undefined) {
+    window.clearTimeout(webPrepareTimeout);
+    webPrepareTimeout = undefined;
+  }
+}
+
+function endWebPreparing(): void {
+  clearWebPrepareTimeout();
+  webSessionPreparing.value = false;
+}
+
+/** 小程序会话已提交：开始轮询直到后台线程发布二维码 / 会员 / 失败状态。 */
+function beginWebPreparing(): void {
+  webSessionPreparing.value = true;
+  clearWebPrepareTimeout();
+  webPrepareTimeout = window.setTimeout(() => {
+    webPrepareTimeout = undefined;
+    if (!webSessionPreparing.value) return;
+    webSessionPreparing.value = false;
+    if (step.value === "remote" && controlSource.value === "web_remote") {
+      mobileActionError.value = t("操作没有完成，请稍后重试");
+    }
+  }, WEB_PREPARE_TIMEOUT_MS);
+}
+
 /** 进入微信连接页（或会员变为有效）时自动创建小程序会话并获取小程序码。 */
 async function ensureWebChannelStarted(force = false): Promise<void> {
   if (step.value !== "remote" || controlSource.value !== "web_remote") return;
@@ -1213,11 +1252,15 @@ async function ensureWebChannelStarted(force = false): Promise<void> {
         detail: "web_abandoned",
         elapsedMs: actionElapsed(started),
       });
+      endWebPreparing();
       void stopMobileChannel("web");
       return;
     }
     applyPhoneSnapshot(next);
     startedWebByOnboarding.value = true;
+    // start_web 立即返回 idle，二维码由后台线程随后发布：保持「正在准备」并轮询快照。
+    if (next.web.state === "idle") beginWebPreparing();
+    else endWebPreparing();
     reportStepAction("remote", "mobile_connect_start", "passed", {
       detail: "web",
       elapsedMs: actionElapsed(started),
@@ -1225,6 +1268,7 @@ async function ensureWebChannelStarted(force = false): Promise<void> {
   } catch (error) {
     if (operation !== webOperationGeneration) return;
     logRawError("web_remote_start", error);
+    endWebPreparing();
     reportStepAction("remote", "mobile_connect_start", "failed", {
       detail: "web",
       elapsedMs: actionElapsed(started),
@@ -1319,6 +1363,7 @@ function resetRemoteObservationForSourceChange(): void {
   scanMessage.value = "";
   observedButtons.value = new Map();
   mobileActionError.value = "";
+  endWebPreparing();
 }
 
 async function selectControlSource(source: OnboardingControlSource): Promise<void> {
@@ -1340,6 +1385,7 @@ async function selectControlSource(source: OnboardingControlSource): Promise<voi
   resetRemoteObservationForSourceChange();
   if (previous === "phone_app" && startedIosByOnboarding.value) void stopMobileChannel("ios");
   if (previous === "web_remote" && startedWebByOnboarding.value) void stopMobileChannel("web");
+  if (previous === "web_remote") endWebPreparing();
   if (isMobileSource.value) void refreshPhoneSnapshot();
   reportStepAction("control_source", "control_source_selected", "passed", { detail: source });
   try {
@@ -1404,7 +1450,8 @@ function mobileWaitingForSnapshot(): boolean {
     snapshot.ios.state === "waiting" ||
     snapshot.ios.state === "waiting_for_approval" ||
     snapshot.web.state === "waiting_for_scan" ||
-    snapshot.web.state === "waiting_for_approval"
+    snapshot.web.state === "waiting_for_approval" ||
+    (controlSource.value === "web_remote" && webSessionPreparing.value)
   );
 }
 
@@ -1443,8 +1490,18 @@ watch(
       phoneSnapshot.value.membership,
       phoneSnapshot.value.ios.state,
       phoneSnapshot.value.web.state,
+      webSessionPreparing.value,
     ] as const,
   syncMobilePoll,
+  { immediate: true },
+);
+
+// 后台线程发布小程序会话状态（等待扫码 / 需会员 / 失败等）后结束「正在准备」。
+watch(
+  () => phoneSnapshot.value.web.state,
+  (state) => {
+    if (state !== "idle" && webSessionPreparing.value) endWebPreparing();
+  },
   { immediate: true },
 );
 
@@ -3741,6 +3798,7 @@ async function retryVoiceTest(): Promise<void> {
             :install-confirmed="phoneAppInstalledConfirmed"
             :button-observed="remoteButtonObserved"
             :busy="mobileBusy !== '' || mobileStartInFlight > 0"
+            :web-preparing="webSessionPreparing"
             :message="mobileActionError"
             @open-membership="openMembershipModal"
             @retry="onMobileRetry"
@@ -3893,6 +3951,7 @@ async function retryVoiceTest(): Promise<void> {
             v-if="step === 'remote' && isMobileSource"
             :source="controlSource"
             :snapshot="phoneSnapshot"
+            :preparing="webSessionPreparing"
             @open-download="onOpenMobileDownload"
           />
         </template>
