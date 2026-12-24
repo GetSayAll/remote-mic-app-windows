@@ -579,13 +579,17 @@ describe("Onboarding wizard shell", () => {
     expect(wrapper.text()).not.toContain("跳过向导");
   });
 
-  it("向导顶部显示图标 + 当前版本号", async () => {
+  it("向导顶部显示图标 + 当前版本号（左上角）", async () => {
     const wrapper = await mountWizard(runtimeWith());
 
     const version = wrapper.find(".onboarding-version");
     expect(version.text()).toBe("0.6.0");
     expect(version.find(".onboarding-version-logo").exists()).toBe(true);
     expect(version.attributes("aria-label")).toBe("版本 0.6.0");
+    const source = readFileSync(join(process.cwd(), "src/pages/OnboardingPage.vue"), "utf8");
+    const block = source.match(/\.onboarding-version \{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(block).toContain("left: 24px");
+    expect(block).not.toContain("right: 24px");
   });
 
   it("首次安装未重启：顶部联合提示先装 VB-CABLE，再只重启一次", async () => {
@@ -846,28 +850,36 @@ describe("Onboarding wizard shell", () => {
     expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe("true");
   });
 
-  it("已连接但 Windows 没有按键接口时，给重新配对的下一步，而不是一直等监听器启动", async () => {
+  it("已连接但还没按键时先提示按普通按键，不提前判定按键通道缺失", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
     const wrapper = await mountWizard(
       runtimeWith({ connectionPhase: "ready", bleVoiceReady: true, rawInputPhase: "awaiting" }),
     );
     await flushPromises();
 
-    // 现场（2026-11-06）：遥控器语音已就绪，但 Raw Input 停在 awaiting / matched=0。
-    // 这时监听器并没有在启动，按多少次都不会有按键；界面必须说清下一步。
+    // 2026-12-24 用户反馈：还没按键就说没识别到按键通道不合理；先按普通方式提示，
+    // 20 秒仍无按键再由 RemoteStep 显示重置引导。
     const blocked = onboardingEvents("step_blocked").filter(
-      (p) => p.code === "remote.hid_interface_missing",
+      (p) => p.code === "remote.button_not_ready",
     );
     expect(blocked).toHaveLength(1);
-    expect(wrapper.text()).toContain("没有识别到遥控器的按键通道");
-    expect(wrapper.text()).toContain("重新配对");
+    expect(wrapper.text()).not.toContain("没有识别到遥控器的按键通道");
+    expect(wrapper.text()).not.toContain("重新配对");
     expect(wrapper.text()).not.toContain("按键监听正在启动");
-    const fixCard = wrapper
-      .findAll(".onboarding-card.warn")
-      .find((card) => card.text().includes("没有识别到遥控器的按键通道"));
-    expect(fixCard).toBeTruthy();
-    expect(fixCard!.text()).toContain("重启");
-    expect(fixCard!.findAll("button").map((node) => node.text())).toContain("打开蓝牙设置");
+    expect(wrapper.text()).toContain(
+      "连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。",
+    );
+    expect(wrapper.text()).toContain(
+      "按一下遥控器上的普通按键（比如主页键），不要按语音键。",
+    );
+
+    // ETW/桥接路径仍能收到普通按键：按键到达即放行，不要求 Raw Input 为 ready。
+    mocks.buttonHandler?.({ button: "home", isPressed: true });
+    await flushPromises();
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+      "true",
+    );
+    expect(onboardingEvents("step_recovered").some((p) => p.step === "remote")).toBe(true);
     wrapper.unmount();
   });
 
@@ -2351,6 +2363,40 @@ describe("Onboarding input tool step", () => {
 
     expect(wrapper.find(".voice-ime-auto-card").text()).toContain("搜狗输入法");
     expect(wrapper.find(".voice-ime-current").text()).toContain("搜狗输入法");
+    wrapper.unmount();
+  });
+
+  it("blocks again when the selected target input method disappears", async () => {
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [{ id: "ime-1", name: "微软拼音" }],
+      activeId: "ime-1",
+    });
+    mocks.getAutoSwitchInputMethod.mockResolvedValue({
+      enabled: true,
+      targetId: "ime-1",
+      restore: true,
+    });
+    const wrapper = await mountToolStep();
+    await toolCard(wrapper, "语音输入工具").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("data-gate-ready")).toBe(
+      "true",
+    );
+
+    // 目标输入法被卸载：列表刷新后目标不可用，门禁重新阻断，不能继续沿用失效目标。
+    mocks.listVoiceInputMethods.mockResolvedValue({
+      methods: [{ id: "ime-2", name: "搜狗输入法" }],
+      activeId: "ime-2",
+    });
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+    await flushPromises();
+
+    const continueButton = wrapper.find(".onboarding-actions .primary-button");
+    expect(continueButton.attributes("data-gate-ready")).toBe("false");
+    expect(continueButton.attributes("data-gate-code")).toBe("tool.im_target_unset");
+    expect(sideRow(wrapper, "已选择目标输入法")?.attributes("data-state")).toBe("pending");
+    expect(wrapper.find(".voice-ime-target-button").text()).toContain("所选输入法不可用");
     wrapper.unmount();
   });
 

@@ -48,7 +48,6 @@ const PHASES: Record<OnboardingStep, OnboardingPhase> = {
 export type OnboardingBlockCode =
   | "remote.not_connected"
   | "remote.listener_not_ready"
-  | "remote.hid_interface_missing"
   | "remote.button_not_ready"
   | "audio.install_required"
   | "audio.not_selected"
@@ -199,14 +198,11 @@ function evaluateRemote(remote: OnboardingContext["remote"]): StepGate {
   if (remote.remoteButtonObserved) {
     return pass();
   }
-  // 「监听器还在启动」与「监听器在跑、但系统里没有匹配这支遥控器的 HID 接口」
-  // 是两种不同的阻断：前者等一下就好，后者按多少次都不会有按键。2026-11-06 现场
-  // （1.8.0、RC003 已连接、`Raw input: phase=awaiting matched=0 raw_events=0`）
-  // 界面一直写「按键监听正在启动，请稍等一下」，用户没有任何可执行动作。
-  if (remote.rawInputPhase === "awaiting") {
-    return block("remote.hid_interface_missing");
-  }
-  if (remote.rawInputPhase !== "ready") {
+  // awaiting / failed / unsupported = Raw Input 匹配不到这支遥控器的 HID 接口或不可用；
+  // ETW/桥接路径仍可能收到普通按键（上面的 remoteButtonObserved 分支已直接放行）。
+  // 没有按键前先按普通方式提示用户按一下，不提前断言“没有识别到按键通道”或要求重新配对；
+  // 连接后 20 秒仍无按键由 RemoteStep 的重置引导接管（2026-12-24 用户反馈）。
+  if (remote.rawInputPhase === "starting" || remote.rawInputPhase === "stopped") {
     return block("remote.listener_not_ready");
   }
   return block("remote.button_not_ready");

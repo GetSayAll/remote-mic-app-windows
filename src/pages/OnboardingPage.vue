@@ -639,8 +639,6 @@ const sidePanel = computed(() => {
 const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
   "remote.not_connected": "先连接遥控器，再继续。",
   "remote.listener_not_ready": "按键监听正在启动，请稍等一下。",
-  "remote.hid_interface_missing":
-    "Windows 还没有识别到这支遥控器的按键通道。打开蓝牙设置重新配对。",
   "remote.button_not_ready":
     "连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。",
   "audio.install_required": "这台电脑还没有 VB-CABLE 语音设备，先安装再继续。",
@@ -3358,10 +3356,10 @@ async function retryVoiceTest(): Promise<void> {
 .onboarding-phase .sep {
   opacity: 0.55;
 }
-/* 顶部右侧图标 + 版本号（2026-12-17）：故障截图自报家门，不必另找关于页。 */
+/* 顶部左侧图标 + 版本号（2026-12-17 加入；2026-12-24 按用户反馈移到左上角）。 */
 .onboarding-version {
   position: absolute;
-  right: 24px;
+  left: 24px;
   top: 50%;
   transform: translateY(-50%);
   display: inline-flex;

@@ -25,7 +25,6 @@ describe("shouldShowResetGuidance", () => {
     connected: false,
     buttonObserved: false,
     connectedWithoutButtonMs: 0,
-    rawInputPhase: "stopped" as const,
   };
 
   it("never shows after a button was observed", () => {
@@ -34,7 +33,6 @@ describe("shouldShowResetGuidance", () => {
         ...base,
         connected: true,
         buttonObserved: true,
-        rawInputPhase: "awaiting",
       }),
     ).toBe(false);
   });
@@ -52,16 +50,6 @@ describe("shouldShowResetGuidance", () => {
         ...base,
         connected: true,
         connectedWithoutButtonMs: RESET_GUIDANCE_DELAY_MS,
-      }),
-    ).toBe(true);
-  });
-
-  it("shows at once when Raw Input is awaiting the remote's button channel", () => {
-    expect(
-      shouldShowResetGuidance({
-        ...base,
-        connected: true,
-        rawInputPhase: "awaiting",
       }),
     ).toBe(true);
   });

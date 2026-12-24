@@ -116,11 +116,6 @@ describe("onboarding gates", () => {
       { remote: { rawInputPhase: "starting", remoteButtonObserved: false } },
       "remote.listener_not_ready",
     ],
-    [
-      "remote",
-      { remote: { rawInputPhase: "awaiting", remoteButtonObserved: false } },
-      "remote.hid_interface_missing",
-    ],
     ["remote", { remote: { remoteButtonObserved: false } }, "remote.button_not_ready"],
     ["audio", { audio: { recommendedEndpointAvailable: false } }, "audio.install_required"],
     ["audio", { audio: { selectedEndpointRecommended: false } }, "audio.not_selected"],
@@ -170,6 +165,22 @@ describe("onboarding gates", () => {
     const gate = evaluateGate(step, makeContext(patch));
     expect(gate.ok).toBe(false);
     expect(gate.code).toBe(code);
+  });
+
+  it("asks for a normal button press first when raw input is awaiting/failed/unsupported", () => {
+    for (const phase of ["awaiting", "failed", "unsupported"] as const) {
+      const pending = evaluateGate(
+        "remote",
+        makeContext({ remote: { rawInputPhase: phase, remoteButtonObserved: false } }),
+      );
+      expect(pending).toEqual({ ok: false, code: "remote.button_not_ready" });
+
+      const observed = evaluateGate(
+        "remote",
+        makeContext({ remote: { rawInputPhase: phase, remoteButtonObserved: true } }),
+      );
+      expect(observed).toEqual({ ok: true, code: null });
+    }
   });
 
   it("does not treat Typeless itself as a conflict when it is the selected tool", () => {
