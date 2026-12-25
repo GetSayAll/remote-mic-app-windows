@@ -1332,7 +1332,10 @@ describe("Onboarding wizard shell", () => {
   });
 
   it("按所选型号筛选扫描列表：混有另一型号时只保留所选型号并自动连接", async () => {
-    mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("remote"),
+      controlSource: "xiaomi_rc003",
+    });
     mocks.scanPairedRemotes.mockResolvedValue([
       { id: "dev-1", name: "小米蓝牙语音遥控器 2 Pro", model: "rc003", isSupportedCandidate: true },
       { id: "dev-2", name: "小米蓝牙语音遥控器 2", model: "rc001", isSupportedCandidate: true },
@@ -1346,6 +1349,22 @@ describe("Onboarding wizard shell", () => {
     expect(wrapper.text()).toContain("小米蓝牙语音遥控器 2 Pro");
     expect(wrapper.text()).not.toContain("小米蓝牙语音遥控器 2实体语音键");
     expect(mocks.connectRemote).toHaveBeenCalledWith("dev-1");
+    wrapper.unmount();
+  });
+
+  it("旧进度（无 control_source）停在②步时不按型号筛选，RC001 仍能显示并自动连接", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
+    mocks.scanPairedRemotes.mockResolvedValue([
+      { id: "dev-base", name: "小米蓝牙语音遥控器 2", model: "rc001", isSupportedCandidate: true },
+    ]);
+    const wrapper = await mountWizard(runtimeWith({ rawInputPhase: "ready" }));
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.findAll(".onboarding-option")).toHaveLength(1);
+    expect(wrapper.text()).toContain("小米蓝牙语音遥控器 2");
+    expect(wrapper.text()).not.toContain("没有找到已配对的小米蓝牙遥控器");
+    expect(mocks.connectRemote).toHaveBeenCalledWith("dev-base");
     wrapper.unmount();
   });
 
@@ -4334,6 +4353,9 @@ describe("Onboarding mobile connect", () => {
     await primary.trigger("click");
     await flushPromises();
     expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("audio");
+    // 继续下一步只保留已连接通道，未连接的另一通道顺手取消。
+    expect(mocks.stopPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+    expect(mocks.stopPhoneRemoteIos).not.toHaveBeenCalled();
     expect(wrapper.find(".mobile-remote-card").exists()).toBe(false);
     wrapper.unmount();
   });
@@ -4449,6 +4471,28 @@ describe("Onboarding mobile connect", () => {
 
     const selected = wrapper.find(".onboarding-option.selected");
     expect(selected.text()).toContain("小米蓝牙遥控器 2");
+    wrapper.unmount();
+  });
+
+  it("自动预选后直接点继续：把预选型号落盘并按它筛选连接页设备", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("control_source"));
+    mocks.scanPairedRemotes.mockResolvedValue([
+      { id: "dev-pro", name: "小米蓝牙语音遥控器 2 Pro", model: "rc003", isSupportedCandidate: true },
+      { id: "dev-base", name: "小米蓝牙语音遥控器 2", model: "rc001", isSupportedCandidate: true },
+    ]);
+    const wrapper = await mountWizard(runtimeWith({ remoteModel: "rc001" }));
+    await flushPromises();
+
+    await wrapper.find(".onboarding-actions .primary-button").trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    expect(mocks.saveOnboardingControlSource).toHaveBeenCalledWith("xiaomi_rc001");
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("remote");
+    const options = wrapper.findAll(".onboarding-option");
+    expect(options).toHaveLength(1);
+    expect(options[0]!.text()).toContain("小米蓝牙语音遥控器 2");
+    expect(options[0]!.text()).not.toContain("2 Pro");
     wrapper.unmount();
   });
 

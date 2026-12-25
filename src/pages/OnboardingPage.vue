@@ -260,6 +260,12 @@ let buttonEdgeSubscribed = false;
 const controlSource = ref<OnboardingControlSource>(DEFAULT_CONTROL_SOURCE);
 /** 是否已有显式选择（持久化来源或用户点选）；否则按已连接的小米型号自动预选。 */
 const controlSourceFromPersistedState = ref(false);
+/**
+ * 升级前的旧进度文件没有 control_source，且已停在 remote 及之后的步骤：
+ * 保持旧流程行为（不按型号筛选 / 不跨型号自动切换），避免只配了 RC001 的老用户看不到设备。
+ * 用户回到「选择控制设备」并继续后清除。
+ */
+const legacyControlSourceUnscoped = ref(false);
 const phoneSnapshotLocal = ref<PhoneRemoteSnapshot | null>(null);
 const mobileActionError = ref("");
 const membershipModalOpen = ref(false);
@@ -293,9 +299,17 @@ const phoneSnapshot = computed<PhoneRemoteSnapshot>(
   () => phoneSnapshotLocal.value ?? props.runtime?.phoneRemote ?? EMPTY_PHONE_REMOTE,
 );
 const phoneAvailable = computed(() => phoneSnapshot.value.availability === "available");
+/** 运行时快照或手机快照至少读到过：未读到前不能把移动端判成「当前版本不支持」。 */
+const phoneSnapshotReady = computed(
+  () => phoneSnapshotLocal.value !== null || props.runtime !== null,
+);
 const isPhysicalSource = computed(() => isPhysicalControlSource(controlSource.value));
 const isMobileSource = computed(() => controlSource.value === "mobile");
-const selectedRemoteModel = computed(() => selectedRemoteModelForSource(controlSource.value));
+const selectedRemoteModel = computed(() =>
+  legacyControlSourceUnscoped.value
+    ? null
+    : selectedRemoteModelForSource(controlSource.value),
+);
 /** 实体遥控器扫描列表按所选型号筛选（型号未知的记录保留）。 */
 const visibleDevices = computed(() =>
   filterRemoteDevicesForModel(devices.value, selectedRemoteModel.value),
@@ -646,6 +660,10 @@ const gateContext = computed<OnboardingContext>(() => {
 
 const gate = computed(() => evaluateGate(step.value, gateContext.value));
 const blockMessage = computed(() => {
+  if (step.value === "remote" && isMobileSource.value && !phoneSnapshotReady.value) {
+    // 启动最初一帧运行时快照还没到：先不展示「当前版本不支持」这类误判提示。
+    return "";
+  }
   if (gate.value.code === "audio.install_required" && vbCableServiceInstalled.value) {
     return t("重启一次电脑后再继续。（用开始菜单里的「重启」，不要选「关机」）");
   }
@@ -931,16 +949,21 @@ async function restoreStep(): Promise<void> {
   try {
     const state = await getOnboardingState();
     allowSkip.value = state.allowSkip === true;
+    const restored = normalizeStep(state.step);
     if (isOnboardingControlSource(state.controlSource)) {
       controlSource.value = state.controlSource;
       controlSourceFromPersistedState.value = true;
+      legacyControlSourceUnscoped.value = false;
       if (!isPhysicalControlSource(controlSource.value)) {
         void refreshPhoneSnapshot();
       }
     } else {
-      // 旧进度文件没有控制来源：按推荐的实体遥控器 2 Pro 继续（不强制回新首步）。
+      // 旧进度文件没有控制来源：按推荐的实体遥控器 2 Pro 继续（不强制回新首步）；
+      // 若旧进度已停在连接页及之后，保持旧行为不按型号筛选/切换。
       controlSource.value = DEFAULT_CONTROL_SOURCE;
       controlSourceFromPersistedState.value = false;
+      legacyControlSourceUnscoped.value =
+        restored !== "welcome" && restored !== "control_source";
     }
     if (!state.isActive) {
       reportOnboardingEvent({
@@ -952,7 +975,6 @@ async function restoreStep(): Promise<void> {
       emit("completed");
       return;
     }
-    const restored = normalizeStep(state.step);
     reportOnboardingEvent({
       kind: "started",
       result: "passed",
@@ -1011,9 +1033,17 @@ async function onContinue(): Promise<void> {
     step: step.value,
   });
   const target = nextStep(step.value);
-  if (target) {
-    await setStep(target, "continue");
+  if (!target) return;
+  if (step.value === "control_source") {
+    // 自动预选的型号（未点卡片）也要在进入连接页前落盘，否则重启后会回退默认 2 Pro。
+    controlSourceFromPersistedState.value = true;
+    legacyControlSourceUnscoped.value = false;
+    await persistControlSourceSelection();
+  } else if (step.value === "remote" && isMobileSource.value) {
+    // 与返回一致：继续下一步只保留已连接通道，取消仍在等待/在途的另一通道。
+    await stopPendingMobileChannels();
   }
+  await setStep(target, "continue");
 }
 
 async function onBack(): Promise<void> {
@@ -1100,21 +1130,31 @@ function resetRemoteObservationForSourceChange(): void {
   mobileActionError.value = "";
 }
 
+let controlSourceSaveChain: Promise<void> = Promise.resolve();
+/** 串行落盘当前选择的控制来源：以执行时的最新选择为准，连续点选不会乱序写回旧值。 */
+function persistControlSourceSelection(): Promise<void> {
+  controlSourceSaveChain = controlSourceSaveChain.then(async () => {
+    try {
+      await saveOnboardingControlSource(controlSource.value);
+      saveMessage.value = "";
+    } catch (error) {
+      logRawError("save_control_source", error);
+      saveMessage.value = t("进度保存失败，请重试。");
+    }
+  });
+  return controlSourceSaveChain;
+}
+
 async function selectControlSource(source: OnboardingControlSource): Promise<void> {
   controlSourceFromPersistedState.value = true;
+  legacyControlSourceUnscoped.value = false;
   if (source !== controlSource.value) {
     controlSource.value = source;
     resetRemoteObservationForSourceChange();
   }
   if (isMobileSource.value) void refreshPhoneSnapshot();
   reportStepAction("control_source", "control_source_selected", "passed", { detail: source });
-  try {
-    await saveOnboardingControlSource(source);
-    saveMessage.value = "";
-  } catch (error) {
-    logRawError("save_control_source", error);
-    saveMessage.value = t("进度保存失败，请重试。");
-  }
+  await persistControlSourceSelection();
 }
 
 /**
@@ -3443,7 +3483,7 @@ async function retryVoiceTest(): Promise<void> {
             <p class="onboarding-lede">
               {{ t("用无线麦 SayAll App 或微信小程序连接这台电脑；连接成功后继续下一步。") }}
             </p>
-            <div v-if="!phoneAvailable" class="onboarding-card warn">
+            <div v-if="phoneSnapshotReady && !phoneAvailable" class="onboarding-card warn">
               <h4>{{ t("当前版本不支持此控制方式") }}</h4>
               <p>{{ t("请返回上一步选择实体遥控器") }}</p>
             </div>
