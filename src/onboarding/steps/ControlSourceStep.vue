@@ -2,7 +2,7 @@
 import type { OnboardingControlSource } from "../flow";
 import { t } from "../../lib/i18n";
 
-/** 选择控制设备：两款小米实体遥控器与统一的「移动端连接」并列；点卡片直接进入对应连接页。 */
+/** 选择控制设备：两款小米实体遥控器与统一的「移动端连接」并列；选中后点继续进入下一步。 */
 const props = defineProps<{
   selected: OnboardingControlSource;
   phoneAvailable: boolean;
@@ -19,11 +19,6 @@ const emit = defineEmits<{
     <p class="onboarding-lede">
       {{ t("优先选择实体遥控器；只有当前安装包实际支持的设备和备用方式会显示") }}
     </p>
-
-    <div class="source-section-head">
-      <span>{{ t("实体遥控器") }}</span>
-      <span class="recommend-pill">{{ t("推荐") }}</span>
-    </div>
 
     <div class="source-list">
       <button
@@ -75,21 +70,12 @@ const emit = defineEmits<{
         @click="emit('select', 'mobile')"
       >
         <span class="source-icon source-icon--mobile" aria-hidden="true">
-          <svg class="source-phone-glyph" viewBox="0 0 24 24" fill="none">
-            <rect x="4.2" y="2.2" width="13" height="19.6" rx="3.2" stroke="currentColor" stroke-width="1.7" />
-            <path d="M8.4 5h4.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".65" />
-            <path d="M8.4 11v2.4M11.2 9v6.4M14 11v2.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-            <path d="M10.7 19h.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          <svg viewBox="0 0 24 24" fill="none">
+            <rect x="5.6" y="2.4" width="12.8" height="19.2" rx="3" stroke="currentColor" stroke-width="1.7" />
+            <path d="M9.2 5.4h5.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".55" />
+            <path d="M9 10.8v2.4M12 8.8v6.4M15 10.8v2.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            <path d="M10.7 18.6h2.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".55" />
           </svg>
-          <span class="source-qr-badge">
-            <svg viewBox="0 0 14 14" fill="none">
-              <rect x="1" y="1" width="4.4" height="4.4" rx="1" fill="currentColor" />
-              <rect x="8.6" y="1" width="4.4" height="4.4" rx="1" fill="currentColor" />
-              <rect x="1" y="8.6" width="4.4" height="4.4" rx="1" fill="currentColor" />
-              <rect x="8.6" y="8.6" width="2" height="2" rx=".5" fill="currentColor" />
-              <rect x="11" y="11" width="2" height="2" rx=".5" fill="currentColor" />
-            </svg>
-          </span>
         </span>
         <span class="option-body">
           <strong>{{ t("移动端连接") }}</strong>
@@ -102,32 +88,10 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
-.source-section-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 10px;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.recommend-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  border: 1px solid color-mix(in srgb, var(--accent-border) 55%, transparent);
-  border-radius: 999px;
-  background: var(--accent-surface);
-  color: var(--accent-text);
-  font-size: 12px;
-  font-weight: 600;
-}
-
 .source-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .source-list .onboarding-option + .onboarding-option {
@@ -135,69 +99,36 @@ const emit = defineEmits<{
 }
 
 .source-card {
-  min-height: 72px;
-  padding: 12px 14px;
+  min-height: 86px;
+  padding: 14px 16px;
+}
+
+.source-card .option-body {
+  gap: 3px;
 }
 
 .source-thumb {
-  flex: 0 0 42px;
-  width: 42px;
-  height: 56px;
-  padding: 3px;
+  /* 遥控器直接用透明图，不加背景/圆角底托（对齐 Mac）；高度一致避免 2 号被放大。 */
+  flex: 0 0 40px;
+  width: 40px;
+  height: 60px;
   object-fit: contain;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-subtle);
-  box-sizing: border-box;
-}
-
-.source-card.selected .source-thumb {
-  border-color: color-mix(in srgb, var(--accent-border) 65%, var(--border));
-  background: var(--card);
 }
 
 .source-icon--mobile {
-  position: relative;
-  flex: 0 0 46px;
-  width: 46px;
-  height: 46px;
-  border: 1px solid color-mix(in srgb, var(--accent-border) 70%, transparent);
-  border-radius: 13px;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
   display: grid;
   place-items: center;
-  background: linear-gradient(
-    145deg,
-    var(--accent-surface-strong),
-    var(--accent-surface)
-  );
+  background: var(--accent-surface);
   color: var(--accent-text);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent);
 }
 
-.source-phone-glyph {
+.source-icon--mobile svg {
+  display: block;
   width: 25px;
   height: 25px;
-  transform: translate(-4px, -3px);
-}
-
-.source-qr-badge {
-  position: absolute;
-  right: -5px;
-  bottom: -5px;
-  width: 22px;
-  height: 22px;
-  padding: 3px;
-  border: 1px solid color-mix(in srgb, var(--accent-border) 65%, var(--border));
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--accent-text);
-  box-shadow: 0 2px 7px var(--shadow-card);
-  box-sizing: border-box;
-}
-
-.source-qr-badge svg {
-  display: block;
-  width: 100%;
-  height: 100%;
 }
 </style>

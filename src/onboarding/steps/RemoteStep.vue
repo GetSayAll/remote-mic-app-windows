@@ -327,19 +327,7 @@ watch(
       {{ t("无线麦只支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 和 RC003）。") }}
     </p>
 
-    <!-- 「扫描已配对设备」保持常显（2026-10-13 现场）；首次配对步骤放在扫描按钮下方，
-         动作先于长说明，矮窗下也能先看到扫描入口。 -->
-    <div class="onboarding-chips onboarding-chips-scan">
-      <button
-        class="onboarding-chip strong"
-        type="button"
-        :disabled="scanning"
-        @click="$emit('scan')"
-      >
-        {{ scanning ? t("正在扫描…") : t("扫描已配对设备") }}
-      </button>
-    </div>
-
+    <!-- 首次配对步骤放在扫描按钮上方（2026-12-25 现场）；扫描按钮与下方设备/状态区留出间距。 -->
     <div class="onboarding-card accent">
       <h4>{{ t("首次使用：遥控器怎么连电脑") }}</h4>
       <ul class="onboarding-numlist">
@@ -378,6 +366,18 @@ watch(
         </li>
       </ul>
       <p>{{ t("若配对失败，或遥控器以前配对过别的设备：回到第 4 步重置蓝牙后重新配对。") }}</p>
+    </div>
+
+    <!-- 「扫描已配对设备」保持常显（2026-10-13 现场）；放在首次配对步骤下方。 -->
+    <div class="onboarding-chips onboarding-chips-scan">
+      <button
+        class="onboarding-chip strong"
+        type="button"
+        :disabled="scanning"
+        @click="$emit('scan')"
+      >
+        {{ scanning ? t("正在扫描…") : t("扫描已配对设备") }}
+      </button>
     </div>
 
     <div class="onboarding-rows">

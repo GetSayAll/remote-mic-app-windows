@@ -4046,8 +4046,8 @@ describe("Onboarding mobile connect", () => {
     const options = wrapper.findAll(".onboarding-option");
     expect(options).toHaveLength(3);
     expect(wrapper.text()).toContain("优先选择实体遥控器；只有当前安装包实际支持的设备和备用方式会显示");
-    expect(wrapper.text()).toContain("实体遥控器");
-    expect(wrapper.text()).toContain("推荐");
+    expect(wrapper.find(".source-section-head").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("推荐");
     expect(wrapper.text()).toContain("移动端连接");
     expect(wrapper.text()).not.toContain("更多控制方式");
 

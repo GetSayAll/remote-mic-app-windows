@@ -4138,7 +4138,8 @@ async function retryVoiceTest(): Promise<void> {
 }
 /* ② 步的扫描按钮：常显并与下方内容留出间距（2026-10-13 现场）。 */
 .onboarding-chips-scan {
-  margin-bottom: 16px;
+  margin-top: 14px;
+  margin-bottom: 18px;
 }
 /* ① 步配对流程里的动作按钮行（步骤 2 下方，2026-10-13 现场指定位置与间距）：
    缩进到与文字列对齐（18px 编号 + 9px 间距），并与上下两条留出间距。 */

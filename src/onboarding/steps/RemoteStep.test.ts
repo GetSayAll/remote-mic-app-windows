@@ -54,6 +54,11 @@ describe("RemoteStep 首次配对流程", () => {
     });
 
     expect(wrapper.text()).toContain("首次使用：遥控器怎么连电脑");
+    // 首次配对步骤在扫描按钮上方（2026-12-25 现场）。
+    const html = wrapper.html();
+    expect(html.indexOf("首次使用：遥控器怎么连电脑")).toBeLessThan(
+      html.indexOf("扫描已配对设备"),
+    );
     expect(wrapper.findAll(".onboarding-num").map((node) => node.text())).toEqual([
       "1",
       "2",
