@@ -7,7 +7,6 @@ function context(patch: Partial<SidePanelContext> = {}): SidePanelContext {
     connectionPhase: "idle",
     bleVoiceReady: false,
     remoteButtonObserved: false,
-    phoneAvailable: true,
     phoneMembership: "plus_required",
     phoneIosState: "idle",
     phoneWebState: "idle",

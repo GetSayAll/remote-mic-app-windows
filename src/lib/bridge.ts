@@ -1947,7 +1947,7 @@ export async function saveOnboardingStep(step: string): Promise<OnboardingState>
   return invoke<OnboardingState>("save_onboarding_step", { step });
 }
 
-/** 保存所选控制来源（实体遥控器型号 / 手机 App / 微信小程序）。 */
+/** 保存所选控制来源（实体遥控器型号 / 统一移动端入口 mobile）。 */
 export async function saveOnboardingControlSource(source: string): Promise<OnboardingState> {
   if (!isTauriRuntime()) {
     return { ...BROWSER_ONBOARDING_STATE, controlSource: source };

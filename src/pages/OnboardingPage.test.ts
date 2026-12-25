@@ -4346,6 +4346,28 @@ describe("Onboarding mobile connect", () => {
     wrapper.unmount();
   });
 
+  it("连接请求还在途时返回也会取消该通道", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("remote"),
+      controlSource: "mobile",
+    });
+    const activeIdle = phoneRemoteSnapshot({ membership: "active" });
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(activeIdle);
+    mocks.startPhoneRemoteWeb.mockImplementation(() => new Promise(() => {}));
+    const wrapper = await mountWizard(runtimeWith({ phoneRemote: activeIdle }));
+    await flushPromises();
+
+    await wrapper.findAll(".mobile-remote-actions .mobile-action")[1]!.trigger("click");
+    await flushPromises();
+    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+
+    await wrapper.find(".onboarding-back").trigger("click");
+    await flushPromises();
+    expect(mocks.stopPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("control_source");
+    wrapper.unmount();
+  });
+
   it("公开构建没有手机运行时：选择控制设备页只显示两款实体遥控器", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("control_source"));
     const unavailable = phoneRemoteSnapshot({ availability: "unavailable" });

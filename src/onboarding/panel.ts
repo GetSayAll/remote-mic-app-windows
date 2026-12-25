@@ -50,7 +50,6 @@ export interface SidePanelContext {
   connectionPhase: ConnectionPhase;
   bleVoiceReady: boolean;
   remoteButtonObserved: boolean;
-  phoneAvailable: boolean;
   phoneMembership: PhoneRemoteMembershipState;
   phoneIosState: NearbyRemoteState;
   phoneWebState: WebRemoteState;

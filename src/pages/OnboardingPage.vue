@@ -685,7 +685,6 @@ const sidePanel = computed(() => {
     connectionPhase: platform?.connection.phase ?? "idle",
     bleVoiceReady: platform?.bleVoiceReady ?? false,
     remoteButtonObserved: remoteButtonObserved.value,
-    phoneAvailable: phoneAvailable.value,
     phoneMembership: phoneSnapshot.value.membership,
     phoneIosState: phoneSnapshot.value.ios.state,
     phoneWebState: phoneSnapshot.value.web.state,
@@ -1075,19 +1074,16 @@ async function closeMembershipModal(): Promise<void> {
   await refreshPhoneSnapshot();
 }
 
-/** 离开移动端连接页时取消未连接的等待会话；已连接会话保持（后续步骤继续用）。 */
+/** 离开移动端连接页时取消未连接的等待/在途会话；已连接会话保持（后续步骤继续用）。 */
 async function stopPendingMobileChannels(): Promise<void> {
   if (step.value !== "remote" || !isMobileSource.value) return;
   const snapshot = phoneSnapshot.value;
-  const pending: Promise<unknown>[] = [];
-  if (snapshot.ios.state === "waiting" || snapshot.ios.state === "waiting_for_approval") {
-    pending.push(stopPhoneRemoteIos());
-  }
-  if (snapshot.web.state === "waiting_for_scan" || snapshot.web.state === "waiting_for_approval") {
-    pending.push(stopPhoneRemoteWeb());
-  }
-  if (pending.length === 0) return;
-  await Promise.allSettled(pending);
+  // 未连接的通道都发一次停止：即使启动请求还在途（快照仍是 idle）也一并收掉。
+  const tasks: Promise<unknown>[] = [];
+  if (snapshot.ios.state !== "connected") tasks.push(stopPhoneRemoteIos());
+  if (snapshot.web.state !== "connected") tasks.push(stopPhoneRemoteWeb());
+  if (tasks.length === 0) return;
+  await Promise.allSettled(tasks);
   void refreshPhoneSnapshot();
 }
 
@@ -3128,6 +3124,7 @@ async function pollVoiceTest(): Promise<void> {
 }
 
 function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
+  clearVoiceBlurTimer();
   if (terminal.result === "failed" && terminal.code === "voice.input_target_not_ready") {
     // 输入框没聚焦时自动聚焦并重开一轮，不再展示「输入框没有聚焦」失败卡。
     reportOnboardingEvent({
