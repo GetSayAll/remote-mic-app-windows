@@ -65,6 +65,7 @@ fn rust_serialization_matches_the_shared_windows_runtime_contract() {
                 last_error: None,
                 stale_remote_event_count: 0,
                 last_keyboard_report_at: None,
+                last_keyboard_report_at_by_device: Default::default(),
             },
             button_mapping: ButtonMappingSnapshot {
                 enabled: true,

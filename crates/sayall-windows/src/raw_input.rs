@@ -207,6 +207,24 @@ pub struct RawInputSnapshot {
     /// 所以「键盘报文是否仍在到达」才是"原生交付是否真的在发生"的直接证据。
     #[serde(skip)]
     pub last_keyboard_report_at: Option<Instant>,
+    /// 多遥控器（2026-12-25）：按设备 token 记录最近一次遥控器**键盘报文**时刻。
+    ///
+    /// `OrdinaryGate` 必须按本设备判断原生交付活性：另一台正常遥控器的 Raw
+    /// 报文不能让本设备（D2 改绑后仅 ETW）被误判为原生仍活跃而丢键；反向也
+    /// 不能让本设备的旧报文影响另一台。无设备标识的旧路径仍读全局字段。
+    #[serde(skip)]
+    pub last_keyboard_report_at_by_device: BTreeMap<String, Instant>,
+}
+
+impl RawInputSnapshot {
+    /// 记录一次已归因的遥控器键盘报文。`device = None` 只更新旧全局时间戳。
+    pub fn record_keyboard_report(&mut self, device: Option<&str>, at: Instant) {
+        self.last_keyboard_report_at = Some(at);
+        if let Some(token) = device {
+            self.last_keyboard_report_at_by_device
+                .insert(token.to_owned(), at);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1586,5 +1604,41 @@ mod tests {
             );
         }
         assert!(merger.active_button_set().is_empty());
+    }
+
+    /// 多遥控器：键盘报文活性按设备 token 记录，互不覆盖。
+    #[test]
+    fn keyboard_report_liveness_is_tracked_per_device() {
+        let t0 = Instant::now();
+        let mut snapshot = RawInputSnapshot::default();
+        snapshot.record_keyboard_report(Some("c05d39c2d9db"), t0);
+        assert_eq!(snapshot.last_keyboard_report_at, Some(t0));
+        let second_at = t0 + Duration::from_secs(1);
+        snapshot.record_keyboard_report(Some("e85540b1b76b"), second_at);
+        assert_eq!(
+            snapshot
+                .last_keyboard_report_at_by_device
+                .get("c05d39c2d9db")
+                .copied(),
+            Some(t0)
+        );
+        assert_eq!(
+            snapshot
+                .last_keyboard_report_at_by_device
+                .get("e85540b1b76b")
+                .copied(),
+            Some(second_at)
+        );
+        // 无设备标识仍更新全局字段，不污染任何设备条目。
+        let third_at = t0 + Duration::from_secs(2);
+        snapshot.record_keyboard_report(None, third_at);
+        assert_eq!(snapshot.last_keyboard_report_at, Some(third_at));
+        assert_eq!(
+            snapshot
+                .last_keyboard_report_at_by_device
+                .get("c05d39c2d9db")
+                .copied(),
+            Some(t0)
+        );
     }
 }

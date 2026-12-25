@@ -90,19 +90,40 @@ fn etw_button_for_usage(usage: u16, requested: bool) -> Option<RemoteButton> {
 /// 过渡后），ETW 全被跳过，方向/OK/主页/菜单/TV 全死。
 const RAW_KEYBOARD_LIVENESS: Duration = Duration::from_millis(1000);
 
+fn raw_keyboard_liveness_for(
+    snapshot: &RawInputSnapshot,
+    device: Option<&str>,
+    now: Instant,
+) -> (bool, Option<u128>) {
+    let report_at = match device {
+        Some(token) => snapshot
+            .last_keyboard_report_at_by_device
+            .get(token)
+            .copied(),
+        None => snapshot.last_keyboard_report_at,
+    };
+    let raw_age_ms = report_at.map(|at| now.saturating_duration_since(at).as_millis());
+    let raw_live =
+        report_at.is_some_and(|at| now.saturating_duration_since(at) < RAW_KEYBOARD_LIVENESS);
+    (raw_live, raw_age_ms)
+}
+
 fn raw_keyboard_recently_delivered(snapshot: &RawInputSnapshot, now: Instant) -> bool {
-    snapshot
-        .last_keyboard_report_at
-        .is_some_and(|at| now.saturating_duration_since(at) < RAW_KEYBOARD_LIVENESS)
+    raw_keyboard_liveness_for(snapshot, None, now).0
 }
 
 /// 普通键 ETW 派发安全门的逐边沿决策（纯逻辑，便于单元验证）。
 #[derive(Debug, Default)]
 struct OrdinaryGate {
-    /// 已由 ETW 派发 DOWN、尚未派发配对 UP 的键。UP 按配对放行，不能按活性
-    /// 瞬时值再判一次——按住中途原生窗口恢复时若吞掉 ETW 的 UP，引擎会留下
-    /// 永远等不到释放的按下沿（粘键）。
-    etw_held: BTreeSet<RemoteButton>,
+    /// 设备 token → 已由 ETW 派发 DOWN、尚未派发配对 UP 的键。UP 按配对放行，
+    /// 不能按活性瞬时值再判一次——按住中途原生窗口恢复时若吞掉 ETW 的 UP，
+    /// 引擎会留下永远等不到释放的按下沿（粘键）。
+    ///
+    /// 多遥控器（2026-12-25）：配对按设备隔离——两台遥控器交错按同一键时，
+    /// A 的 UP 不得把 B 的配对记录一起清掉（旧全局集合会让 B 的 UP 变成孤立
+    /// 释放被丢弃，引擎按设备通道留下粘键）。无设备 token 的旧路径归入 `None`
+    /// 桶，行为与过去一致。
+    etw_held: BTreeMap<Option<String>, BTreeSet<RemoteButton>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,17 +138,42 @@ enum OrdinaryDecision {
 
 impl OrdinaryGate {
     fn decide(&mut self, button: RemoteButton, down: bool, raw_live: bool) -> OrdinaryDecision {
+        self.decide_for(None, button, down, raw_live)
+    }
+
+    fn decide_for(
+        &mut self,
+        device: Option<&str>,
+        button: RemoteButton,
+        down: bool,
+        raw_live: bool,
+    ) -> OrdinaryDecision {
+        let key = device.map(str::to_owned);
         if down {
             if raw_live {
                 return OrdinaryDecision::SkipRawLive;
             }
-            self.etw_held.insert(button);
-            OrdinaryDecision::Dispatch
-        } else if self.etw_held.remove(&button) {
+            self.etw_held.entry(key).or_default().insert(button);
             OrdinaryDecision::Dispatch
         } else {
-            OrdinaryDecision::SkipUnpaired
+            let removed = self
+                .etw_held
+                .get_mut(&key)
+                .is_some_and(|held| held.remove(&button));
+            if removed {
+                if self.etw_held.get(&key).is_some_and(BTreeSet::is_empty) {
+                    self.etw_held.remove(&key);
+                }
+                OrdinaryDecision::Dispatch
+            } else {
+                OrdinaryDecision::SkipUnpaired
+            }
         }
+    }
+
+    /// 单台设备断开时只清该设备的配对记录，其他设备的按压不受影响。
+    fn clear_device(&mut self, device: Option<&str>) {
+        self.etw_held.remove(&device.map(str::to_owned));
     }
 
     fn clear(&mut self) {
@@ -1109,6 +1155,7 @@ fn run_pipeline(
                 }
                 let was_bound = binding.is_bound(connection);
                 let released = binding.forget_connection(connection);
+                let released_token = released.as_ref().and_then(|(_, token)| token.clone());
                 if let Some((edges, token)) = released {
                     // 多遥控器（2026-12-24）：只释放该连接持有的边沿/来源，其他设备不受影响。
                     let device = token.as_deref();
@@ -1136,7 +1183,19 @@ fn run_pipeline(
                         "three_key_etw notice=hci_disconnect conn={connection} hci_reason={reason_code} cause={}",
                         hci_disconnect_cause_label(reason),
                     ));
-                    ordinary_gate.clear();
+                    // 多遥控器：只清断开设备的门控配对与活性，另一台按住中的键
+                    // 仍保留其 UP 配对，不得被清成孤立释放（粘键）。
+                    let gate_device = released_token.as_deref().or(if released_cast {
+                        cast_device.as_deref()
+                    } else {
+                        None
+                    });
+                    ordinary_gate.clear_device(gate_device);
+                    if let Some(token) = released_token.as_deref() {
+                        if let Ok(mut snapshot) = raw_input_snapshot.lock() {
+                            snapshot.last_keyboard_report_at_by_device.remove(token);
+                        }
+                    }
                     trusted_runs = 0;
                     etw_ready = false;
                 }
@@ -1283,11 +1342,10 @@ fn send_edges(
                 .lock()
                 .map(|snapshot| {
                     let now = Instant::now();
+                    let (raw_live, raw_age_ms) = raw_keyboard_liveness_for(&snapshot, device, now);
                     (
-                        raw_keyboard_recently_delivered(&snapshot, now),
-                        snapshot
-                            .last_keyboard_report_at
-                            .map(|at| now.saturating_duration_since(at).as_millis()),
+                        raw_live,
+                        raw_age_ms,
                         format!("{:?}", snapshot.phase),
                         snapshot.matched_device_count,
                     )
@@ -1295,7 +1353,7 @@ fn send_edges(
                 // 快照锁中毒按"原生未交付"处理：宁可 ETW 派发（fail-open），
                 // 不把按键判死。
                 .unwrap_or((false, None, "unknown".to_owned(), 0));
-            match ordinary_gate.decide(button, edge.down, raw_live) {
+            match ordinary_gate.decide_for(device, button, edge.down, raw_live) {
                 OrdinaryDecision::Dispatch => {
                     crate::ble::gatt_note(format!(
                         "etw_ordinary edge usage=0x{:04X} button={button:?} down={}",
@@ -1618,6 +1676,150 @@ mod tests {
         );
     }
 
+    /// 多遥控器：同键配对按设备隔离，交错按下/松开互不吞掉对方的释放沿。
+    #[test]
+    fn ordinary_gate_pairs_same_button_per_device() {
+        let mut gate = OrdinaryGate::default();
+        let device_a = Some("c05d39c2d9db");
+        let device_b = Some("e85540b1b76b");
+        assert_eq!(
+            gate.decide_for(device_a, RemoteButton::Up, true, false),
+            OrdinaryDecision::Dispatch
+        );
+        assert_eq!(
+            gate.decide_for(device_b, RemoteButton::Up, true, false),
+            OrdinaryDecision::Dispatch
+        );
+        // A 的 UP 只移除 A 的配对；B 的 UP 仍必须派发（旧全局集合会 SkipUnpaired）。
+        assert_eq!(
+            gate.decide_for(device_a, RemoteButton::Up, false, false),
+            OrdinaryDecision::Dispatch
+        );
+        assert_eq!(
+            gate.decide_for(device_b, RemoteButton::Up, false, false),
+            OrdinaryDecision::Dispatch
+        );
+        assert_eq!(
+            gate.decide_for(device_b, RemoteButton::Up, false, false),
+            OrdinaryDecision::SkipUnpaired
+        );
+    }
+
+    /// 单台设备断开只清自己的配对，另一台按住中的键仍保留 UP 配对。
+    #[test]
+    fn ordinary_gate_clear_device_only_drops_that_device() {
+        let mut gate = OrdinaryGate::default();
+        let device_a = Some("c05d39c2d9db");
+        let device_b = Some("e85540b1b76b");
+        assert_eq!(
+            gate.decide_for(device_a, RemoteButton::Down, true, false),
+            OrdinaryDecision::Dispatch
+        );
+        assert_eq!(
+            gate.decide_for(device_b, RemoteButton::Down, true, false),
+            OrdinaryDecision::Dispatch
+        );
+        gate.clear_device(device_b);
+        assert_eq!(
+            gate.decide_for(device_a, RemoteButton::Down, false, false),
+            OrdinaryDecision::Dispatch
+        );
+        assert_eq!(
+            gate.decide_for(device_b, RemoteButton::Down, false, false),
+            OrdinaryDecision::SkipUnpaired
+        );
+    }
+
+    /// 原生活性按设备 token 独立判定：全局时间戳只服务无设备 token 的旧路径。
+    #[test]
+    fn raw_keyboard_liveness_is_scoped_per_device() {
+        let now = Instant::now();
+        let mut snapshot = RawInputSnapshot::default();
+        snapshot.last_keyboard_report_at = Some(now);
+        let (live, age) = raw_keyboard_liveness_for(&snapshot, Some("c05d39c2d9db"), now);
+        assert!(!live, "只更新全局时，已知设备不得被误判为 Raw 活跃");
+        assert_eq!(age, None);
+        assert!(raw_keyboard_liveness_for(&snapshot, None, now).0);
+        snapshot
+            .last_keyboard_report_at_by_device
+            .insert("c05d39c2d9db".to_owned(), now);
+        assert!(raw_keyboard_liveness_for(&snapshot, Some("c05d39c2d9db"), now).0);
+        assert!(!raw_keyboard_liveness_for(&snapshot, Some("e85540b1b76b"), now).0);
+        snapshot
+            .last_keyboard_report_at_by_device
+            .insert("c05d39c2d9db".to_owned(), now - RAW_KEYBOARD_LIVENESS);
+        assert!(!raw_keyboard_liveness_for(&snapshot, Some("c05d39c2d9db"), now).0);
+    }
+
+    /// 门控按本设备活性判断：另一台（或全局）Raw 活跃不得吞掉本设备仅 ETW
+    /// 派发的按键；本设备自己的 Raw 活跃时仍跳过。
+    #[test]
+    fn etw_gate_uses_own_device_liveness_and_isolates_devices() {
+        let now = Instant::now();
+        let snapshot = snapshot_with(crate::raw_input::RawInputPhase::Ready, 2, Some(now));
+        let edges = [
+            KeyEdge {
+                usage: 0x0052,
+                down: true,
+            },
+            KeyEdge {
+                usage: 0x0052,
+                down: false,
+            },
+        ];
+        let mut gate = OrdinaryGate::default();
+        assert_eq!(
+            dispatch_through_send_edges_for(Some("c05d39c2d9db"), &snapshot, &edges, &mut gate),
+            vec![(RemoteButton::Up, true), (RemoteButton::Up, false)]
+        );
+        snapshot
+            .lock()
+            .unwrap()
+            .last_keyboard_report_at_by_device
+            .insert("e85540b1b76b".to_owned(), now);
+        assert!(dispatch_through_send_edges_for(
+            Some("e85540b1b76b"),
+            &snapshot,
+            &edges,
+            &mut gate
+        )
+        .is_empty());
+    }
+
+    /// 两台设备交错按同一受保护键：两边的 Down/Up 都必须成对派发（旧全局
+    /// `etw_held` 会让第二台的 Up 变成孤立释放被丢弃）。
+    #[test]
+    fn etw_gate_interleaved_same_key_two_devices_pairs_both_releases() {
+        let snapshot = snapshot_with(crate::raw_input::RawInputPhase::Ready, 2, None);
+        let down = [KeyEdge {
+            usage: 0x0052,
+            down: true,
+        }];
+        let up = [KeyEdge {
+            usage: 0x0052,
+            down: false,
+        }];
+        let mut gate = OrdinaryGate::default();
+        let device_a = Some("c05d39c2d9db");
+        let device_b = Some("e85540b1b76b");
+        assert_eq!(
+            dispatch_through_send_edges_for(device_a, &snapshot, &down, &mut gate),
+            vec![(RemoteButton::Up, true)]
+        );
+        assert_eq!(
+            dispatch_through_send_edges_for(device_b, &snapshot, &down, &mut gate),
+            vec![(RemoteButton::Up, true)]
+        );
+        assert_eq!(
+            dispatch_through_send_edges_for(device_a, &snapshot, &up, &mut gate),
+            vec![(RemoteButton::Up, false)]
+        );
+        assert_eq!(
+            dispatch_through_send_edges_for(device_b, &snapshot, &up, &mut gate),
+            vec![(RemoteButton::Up, false)]
+        );
+    }
+
     fn snapshot_with(
         phase: crate::raw_input::RawInputPhase,
         matched: u32,
@@ -1637,17 +1839,31 @@ mod tests {
         edges: &[KeyEdge],
         gate: &mut OrdinaryGate,
     ) -> Vec<(RemoteButton, bool)> {
+        dispatch_through_send_edges_for(None, snapshot, edges, gate)
+    }
+
+    fn dispatch_through_send_edges_for(
+        device: Option<&str>,
+        snapshot: &Arc<Mutex<RawInputSnapshot>>,
+        edges: &[KeyEdge],
+        gate: &mut OrdinaryGate,
+    ) -> Vec<(RemoteButton, bool)> {
         let (sender, receiver) = mpsc::channel();
-        send_edges(edges, &sender, true, true, snapshot, gate, None);
+        send_edges(edges, &sender, true, true, snapshot, gate, device);
         let mut dispatched = Vec::new();
         while let Ok(message) = receiver.try_recv() {
-            if let EngineMessage::SourceEdge {
-                source: InputSource::Etw,
-                edge,
-                ..
-            } = message
-            {
-                dispatched.push((edge.button, edge.is_pressed));
+            match message {
+                EngineMessage::SourceEdge {
+                    source: InputSource::Etw,
+                    edge,
+                    ..
+                }
+                | EngineMessage::SourceEdgeFrom {
+                    source: InputSource::Etw,
+                    edge,
+                    ..
+                } => dispatched.push((edge.button, edge.is_pressed)),
+                _ => {}
             }
         }
         dispatched

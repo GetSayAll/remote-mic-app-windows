@@ -1043,7 +1043,7 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             let mut state = context.snapshot.lock().unwrap();
             state.raw_event_count += 1;
             if header.dwType == RIM_TYPEKEYBOARD.0 {
-                state.last_keyboard_report_at = Some(now);
+                state.record_keyboard_report(device.as_deref(), now);
             }
             state.raw_event_count
         };
