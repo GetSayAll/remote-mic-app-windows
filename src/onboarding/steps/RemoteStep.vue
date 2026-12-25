@@ -327,8 +327,48 @@ watch(
       {{ t("无线麦只支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 和 RC003）。") }}
     </p>
 
-    <!-- 「扫描已配对设备」保持常显（2026-10-13 现场），下方留出间距；
-         「打开蓝牙设置」入口已移到第①步的配对流程（失败修复卡里仍保留一份，见文件底部）。 -->
+    <!-- 首次配对步骤放在扫描按钮上方（2026-12-25 现场）；扫描按钮与下方设备/状态区留出间距。 -->
+    <div class="onboarding-card accent">
+      <h4>{{ t("首次使用：遥控器怎么连电脑") }}</h4>
+      <ul class="onboarding-numlist">
+        <li>
+          <span class="onboarding-num">1</span>
+          <span>{{ t("准备好：小米蓝牙语音遥控器 2 或 2 Pro（目前只支持这两种型号），并确保它有电。") }}</span>
+        </li>
+        <li>
+          <span class="onboarding-num">2</span>
+          <span>
+            {{ t("在电脑上打开蓝牙设置（可直接点击下方按钮），打开电脑的蓝牙开关后点击「添加设备」然后选择「蓝牙」选项。") }}
+          </span>
+        </li>
+        <li class="onboarding-numlist-action">
+          <button class="onboarding-chip" type="button" @click="$emit('openBluetoothSettings')">
+            {{ t("打开蓝牙设置") }}
+          </button>
+        </li>
+        <li>
+          <span class="onboarding-num">3</span>
+          <span>
+            {{ t("长按「TV」键约 3 秒，直到指示灯（小米蓝牙语音遥控器 2 Pro 底部）开始闪烁（进入配对模式）。") }}
+          </span>
+        </li>
+        <li>
+          <span class="onboarding-num">4</span>
+          <span>
+            {{ t("同时长按「主页」+「菜单」直到指示灯快速闪烁——重置遥控器的蓝牙并重新进入配对模式。") }}
+          </span>
+        </li>
+        <li>
+          <span class="onboarding-num">5</span>
+          <span>
+            {{ t("选中「小米蓝牙语音遥控器」，等待配对完成，找不到时可以点开「显示所有设备」。部分电脑在蓝牙列表里找不到遥控器时，可以打开高级设置：设置 → 蓝牙和其他设备 → 设备 → 向下滚动 → 蓝牙设备发现 → 高级。") }}
+          </span>
+        </li>
+      </ul>
+      <p>{{ t("若配对失败，或遥控器以前配对过别的设备：回到第 4 步重置蓝牙后重新配对。") }}</p>
+    </div>
+
+    <!-- 「扫描已配对设备」保持常显（2026-10-13 现场）；放在首次配对步骤下方。 -->
     <div class="onboarding-chips onboarding-chips-scan">
       <button
         class="onboarding-chip strong"
@@ -338,21 +378,6 @@ watch(
       >
         {{ scanning ? t("正在扫描…") : t("扫描已配对设备") }}
       </button>
-    </div>
-
-    <!-- 2026-11-21 用户要求：只有找不到已配对遥控器时才显示这张提示卡，
-         并让它与下方设备行/状态行留出间距。 -->
-    <div
-      v-if="devices.length === 0 && !scanning"
-      class="onboarding-card onboarding-advanced-card"
-    >
-      <h4>{{ t("找不到遥控器？部分电脑需要打开「高级」") }}</h4>
-      <p>
-        {{ t("如果在蓝牙列表里找不到遥控器，可以打开高级设置：设置 → 蓝牙和其他设备 → 设备 → 向下滚动 → 蓝牙设备发现 → 高级") }}
-      </p>
-      <p>
-        {{ t("打开后回到这里点「扫描已配对设备」；添加设备时选择「显示所有设备」。") }}
-      </p>
     </div>
 
     <div class="onboarding-rows">

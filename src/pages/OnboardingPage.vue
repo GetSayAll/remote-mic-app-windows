@@ -27,6 +27,7 @@ import {
   openWindowsSettings,
   quitTypeless,
   quitVokie,
+  saveOnboardingControlSource,
   saveOnboardingStep,
   scanPairedRemotes,
   selectAudioEndpoint,
@@ -70,7 +71,9 @@ import { normalizeVoiceAudioHealth } from "../lib/voice-audio-health";
 import type { VoiceToolQuitTarget } from "../onboarding/voice-tool-quit";
 import {
   CONNECTED_PHASES,
+  DEFAULT_CONTROL_SOURCE,
   evaluateGate,
+  evaluateRemoteConnectionReady,
   nextStep,
   normalizeStep,
   phaseOf,
@@ -78,8 +81,15 @@ import {
   stepProgressPercent,
   type OnboardingBlockCode,
   type OnboardingContext,
+  type OnboardingControlSource,
   type OnboardingStep,
 } from "../onboarding/flow";
+import {
+  filterRemoteDevicesForModel,
+  hasFilteredOutOtherModel,
+  isPhysicalControlSource,
+  selectedRemoteModelForSource,
+} from "../onboarding/control-source";
 import { buildSidePanel } from "../onboarding/panel";
 import {
   connectionPhaseCode,
@@ -90,6 +100,12 @@ import {
 import { layoutLogDetail, measureOnboardingLayout } from "../onboarding/layout-snapshot";
 import StepSide from "../components/onboarding/StepSide.vue";
 import HelpQrDialog from "../components/HelpQrDialog.vue";
+import { privateOnboardingExtension } from "../private/onboarding-extension";
+import type {
+  OnboardingExtensionGate,
+  OnboardingExtensionOption,
+  OnboardingExtensionStepCopy,
+} from "../onboarding/extension";
 import {
   createVoiceAttemptTracker,
   isTornVoiceEndFrame,
@@ -100,6 +116,7 @@ import {
 } from "../onboarding/voice-attempt";
 import AudioStep from "../onboarding/steps/AudioStep.vue";
 import CompleteStep from "../onboarding/steps/CompleteStep.vue";
+import ControlSourceStep from "../onboarding/steps/ControlSourceStep.vue";
 import ControlsStep from "../onboarding/steps/ControlsStep.vue";
 import RemoteStep from "../onboarding/steps/RemoteStep.vue";
 import VoiceTestStep from "../onboarding/steps/VoiceTestStep.vue";
@@ -236,6 +253,43 @@ let lastStaleRemoteEventCount = 0;
 const voiceKeyMistake = ref(false);
 let buttonEdgeUnsubscribe: (() => void) | null = null;
 let buttonEdgeSubscribed = false;
+
+// ---- 控制来源（实体遥控器 + 构建期扩展来源）----
+const controlSource = ref<OnboardingControlSource>(DEFAULT_CONTROL_SOURCE);
+/** 是否已有显式选择（持久化来源或用户点选）；否则按已连接的小米型号自动预选。 */
+const controlSourceFromPersistedState = ref(false);
+/**
+ * 升级前的旧进度文件没有 control_source，且已停在 remote 及之后的步骤：
+ * 保持旧流程行为（不按型号筛选 / 不跨型号自动切换），避免只配了 RC001 的老用户看不到设备。
+ * 用户回到「选择控制设备」并继续后清除。
+ */
+const legacyControlSourceUnscoped = ref(false);
+const extension = privateOnboardingExtension;
+const extensionSources = extension?.sources ?? [];
+const extensionSource = computed(
+  () => extensionSources.find((source) => source.id === controlSource.value) ?? null,
+);
+const extensionControlOptions = computed<readonly OnboardingExtensionOption[]>(
+  () => extension?.controlSourceOptions?.({ runtime: props.runtime }) ?? [],
+);
+function isKnownControlSource(value: string | null | undefined): boolean {
+  return isPhysicalControlSource(value) || extensionSources.some((source) => source.id === value);
+}
+const isPhysicalSource = computed(() => isPhysicalControlSource(controlSource.value));
+const selectedRemoteModel = computed(() =>
+  legacyControlSourceUnscoped.value
+    ? null
+    : selectedRemoteModelForSource(controlSource.value),
+);
+/** 实体遥控器扫描列表按所选型号筛选（型号未知的记录保留）。 */
+const visibleDevices = computed(() =>
+  filterRemoteDevicesForModel(devices.value, selectedRemoteModel.value),
+);
+const extensionStepCopy = computed<OnboardingExtensionStepCopy | null>(() => {
+  const source = extensionSource.value;
+  if (!extension || !source) return null;
+  return extension.stepCopy?.({ sourceId: source.id, step: step.value, runtime: props.runtime }) ?? null;
+});
 
 /**
  * 连接/按键步骤的脱敏快照（2026-11-21 用户要求：现场卡住时只靠日志定位）。
@@ -544,6 +598,7 @@ const gateContext = computed<OnboardingContext>(() => {
   const selectedId =
     audioSnapshot.value?.selectedEndpointId ?? platform?.audio.selectedEndpointId ?? null;
   return {
+    controlSource: controlSource.value,
     remote: {
       connectionPhase: platform?.connection.phase ?? "idle",
       bleVoiceReady: platform?.bleVoiceReady ?? false,
@@ -572,15 +627,33 @@ const gateContext = computed<OnboardingContext>(() => {
   };
 });
 
-const gate = computed(() => evaluateGate(step.value, gateContext.value));
+const extensionGate = computed<OnboardingExtensionGate | null>(() => {
+  const source = extensionSource.value;
+  if (!extension || !source) return null;
+  return (
+    extension.evaluateGate?.({
+      step: step.value,
+      sourceId: source.id,
+      runtime: props.runtime,
+      context: gateContext.value,
+    }) ?? null
+  );
+});
+const gate = computed<OnboardingExtensionGate>(
+  () => extensionGate.value ?? evaluateGate(step.value, gateContext.value),
+);
 const blockMessage = computed(() => {
-  if (gate.value.code === "audio.install_required" && vbCableServiceInstalled.value) {
+  if (gate.value.message !== undefined) return gate.value.message;
+  const code = gate.value.code as OnboardingBlockCode | null;
+  if (code === "audio.install_required" && vbCableServiceInstalled.value) {
     return t("重启一次电脑后再继续。（用开始菜单里的「重启」，不要选「关机」）");
   }
-  return gate.value.code ? t(BLOCK_COPY[gate.value.code]) : "";
+  return code && code in BLOCK_COPY ? t(BLOCK_COPY[code]) : "";
 });
 /** 较长门禁提示允许换行：按键等待句（2026-10-13）变长（2026-12-17）。 */
-const blockHintWraps = computed(() => gate.value.code === "remote.button_not_ready");
+const blockHintWraps = computed(
+  () => gate.value.wrap === true || gate.value.code === "remote.button_not_ready",
+);
 /** 第③步已有同内容的步骤卡时，不再重复显示全局提示（只保留一处下载入口）。 */
 const setupNoticeVisible = computed(
   () =>
@@ -606,7 +679,8 @@ const sidePanel = computed(() => {
     audioSnapshot.value?.selectedEndpointId ?? platform?.audio.selectedEndpointId ?? null;
   const recommended = audioEndpoints.value.filter(isRecommendedVoiceEndpoint);
   const tool = stagedTool.value ?? configuredTool.value;
-  return buildSidePanel(step.value, {
+  const base = buildSidePanel(step.value, {
+    controlSource: controlSource.value,
     connectionPhase: platform?.connection.phase ?? "idle",
     bleVoiceReady: platform?.bleVoiceReady ?? false,
     remoteButtonObserved: remoteButtonObserved.value,
@@ -634,9 +708,22 @@ const sidePanel = computed(() => {
     distinctButtons: observedButtons.value.size,
     mappingSuspended: mappingSuspended.value,
   });
+  const source = extensionSource.value;
+  if (source && extension?.sidePanel) {
+    const custom = extension.sidePanel({
+      sourceId: source.id,
+      step: step.value,
+      runtime: props.runtime,
+      base,
+    });
+    if (custom) return custom;
+  }
+  return base;
 });
 
 const BLOCK_COPY: Record<OnboardingBlockCode, string> = {
+  "source.unselected": "先选择一个控制设备，再继续。",
+  "source.unavailable": "当前版本不支持所选控制方式，请返回上一步选择实体遥控器。",
   "remote.not_connected": "先连接遥控器，再继续。",
   "remote.listener_not_ready": "按键监听正在启动，请稍等一下。",
   "remote.button_not_ready":
@@ -768,6 +855,7 @@ watch(
   (voiceState) => {
     if (voiceState === "idle") return;
     if (step.value !== "remote" && step.value !== "controls") return;
+    if (!isPhysicalSource.value) return;
     if (voiceKeyMistake.value) return;
     if (step.value === "remote" && remoteButtonObserved.value) return;
     voiceKeyMistake.value = true;
@@ -845,6 +933,19 @@ async function restoreStep(): Promise<void> {
   try {
     const state = await getOnboardingState();
     allowSkip.value = state.allowSkip === true;
+    const restored = normalizeStep(state.step);
+    if (state.controlSource && isKnownControlSource(state.controlSource)) {
+      controlSource.value = state.controlSource;
+      controlSourceFromPersistedState.value = true;
+      legacyControlSourceUnscoped.value = false;
+    } else {
+      // 旧进度文件没有控制来源：按推荐的实体遥控器 2 Pro 继续（不强制回新首步）；
+      // 若旧进度已停在连接页及之后，保持旧行为不按型号筛选/切换。
+      controlSource.value = DEFAULT_CONTROL_SOURCE;
+      controlSourceFromPersistedState.value = false;
+      legacyControlSourceUnscoped.value =
+        restored !== "welcome" && restored !== "control_source";
+    }
     if (!state.isActive) {
       reportOnboardingEvent({
         kind: "started",
@@ -855,7 +956,6 @@ async function restoreStep(): Promise<void> {
       emit("completed");
       return;
     }
-    const restored = normalizeStep(state.step);
     reportOnboardingEvent({
       kind: "started",
       result: "passed",
@@ -914,14 +1014,32 @@ async function onContinue(): Promise<void> {
     step: step.value,
   });
   const target = nextStep(step.value);
-  if (target) {
-    await setStep(target, "continue");
+  if (!target) return;
+  if (step.value === "control_source") {
+    // 自动预选的型号（未点卡片）也要在进入连接页前落盘，否则重启后会回退默认 2 Pro。
+    controlSourceFromPersistedState.value = true;
+    legacyControlSourceUnscoped.value = false;
+    await persistControlSourceSelection();
+  } else if (step.value === "remote" && extensionSource.value) {
+    await extension?.onLeaveConnection?.({
+      sourceId: extensionSource.value.id,
+      reason: "continue",
+      runtime: props.runtime,
+    });
   }
+  await setStep(target, "continue");
 }
 
 async function onBack(): Promise<void> {
   const target = previousStep(step.value);
   if (!target) return;
+  if (step.value === "remote" && extensionSource.value) {
+    await extension?.onLeaveConnection?.({
+      sourceId: extensionSource.value.id,
+      reason: "back",
+      runtime: props.runtime,
+    });
+  }
   reportOnboardingEvent({
     kind: "navigation",
     result: "passed",
@@ -931,6 +1049,76 @@ async function onBack(): Promise<void> {
   });
   await setStep(target, "back");
 }
+
+// ---- 控制来源 / 构建期扩展 ----
+
+watch(
+  () => props.runtime,
+  (runtime) => {
+    privateOnboardingExtension?.observeRuntime?.(runtime);
+  },
+  { immediate: true },
+);
+
+/** 切换控制来源时清掉上一步观察到的连接/按键状态，避免把旧来源进度带进新来源。 */
+function resetRemoteObservationForSourceChange(): void {
+  remoteButtonObserved.value = false;
+  voiceKeyMistake.value = false;
+  otherRemoteActivity.value = false;
+  operationMessage.value = "";
+  connectedDeviceId.value = "";
+  devices.value = [];
+  scanMessage.value = "";
+  observedButtons.value = new Map();
+}
+
+let controlSourceSaveChain: Promise<void> = Promise.resolve();
+/** 串行落盘当前选择的控制来源：以执行时的最新选择为准，连续点选不会乱序写回旧值。 */
+function persistControlSourceSelection(): Promise<void> {
+  controlSourceSaveChain = controlSourceSaveChain.then(async () => {
+    try {
+      await saveOnboardingControlSource(controlSource.value);
+      saveMessage.value = "";
+    } catch (error) {
+      logRawError("save_control_source", error);
+      saveMessage.value = t("进度保存失败，请重试。");
+    }
+  });
+  return controlSourceSaveChain;
+}
+
+async function selectControlSource(source: OnboardingControlSource): Promise<void> {
+  controlSourceFromPersistedState.value = true;
+  legacyControlSourceUnscoped.value = false;
+  if (source !== controlSource.value) {
+    controlSource.value = source;
+    resetRemoteObservationForSourceChange();
+  }
+  reportStepAction("control_source", "control_source_selected", "passed", { detail: source });
+  await persistControlSourceSelection();
+}
+
+/**
+ * 对齐 Mac：在「选择控制设备」页还没有显式选择过来源、但已连接某款小米遥控器时，
+ * 自动预选对应型号（Mac `routeConnectedPhysicalRemoteIfNeeded` 只作用于来源选择页，
+ * 不在已进入连接页后改写来源）。
+ */
+watch(
+  [
+    () => step.value,
+    () => props.runtime?.platform.connection.remoteModel,
+    () => controlSourceFromPersistedState.value,
+  ],
+  ([current, remoteModel, persisted]) => {
+    if (persisted || current !== "control_source") return;
+    if (remoteModel !== "rc001" && remoteModel !== "rc003") return;
+    const next: OnboardingControlSource =
+      remoteModel === "rc001" ? "xiaomi_rc001" : "xiaomi_rc003";
+    if (controlSource.value === next) return;
+    controlSource.value = next;
+  },
+  { immediate: true },
+);
 
 // ---- 遥控器 / 普通按键步骤：边沿观察 ----
 
@@ -1017,12 +1205,20 @@ async function scanRemotes(mode: "auto" | "manual" | "entry" = "manual"): Promis
   reportStepAction("remote", "scan_requested", "unknown", { detail: mode });
   try {
     devices.value = await scanPairedRemotes();
-    scanMessage.value =
-      devices.value.length === 0
-        ? t("当前没有已配对设备，请先按照上一步完成设备配对。")
-        : devices.value.length === 1
-          ? t("找到 1 个已配对的小米遥控器")
-          : t("找到 {count} 个已配对的小米遥控器", { count: devices.value.length });
+    const visible = filterRemoteDevicesForModel(devices.value, selectedRemoteModel.value);
+    if (hasFilteredOutOtherModel(devices.value, visible)) {
+      scanMessage.value =
+        selectedRemoteModel.value === "rc001"
+          ? t("没有找到已配对的小米蓝牙遥控器 2；请确认型号，或返回上一步切换控制设备。")
+          : t("没有找到已配对的小米蓝牙遥控器 2 Pro；请确认型号，或返回上一步切换控制设备。");
+    } else {
+      scanMessage.value =
+        visible.length === 0
+          ? t("当前没有已配对设备，请先按上方配对步骤完成配对。")
+          : visible.length === 1
+            ? t("找到 1 个已配对的小米遥控器")
+            : t("找到 {count} 个已配对的小米遥控器", { count: visible.length });
+    }
     reportStepAction("remote", "scan_requested", "passed", {
       detail: `${mode}_found_${devices.value.length}`,
       elapsedMs: actionElapsed(started),
@@ -1093,31 +1289,6 @@ async function openBluetoothSettings(): Promise<void> {
   }
 }
 
-/**
- * 第①步配对流程里的「打开蓝牙设置」（2026-10-13 现场）：只唤起系统设置页，
- * **成功不写任何提示**（①步是照做的清单，不需要"已打开…"回执）。
- * 失败原因仍写进 operationMessage 并落结构化日志——第①步没有消息区，
- * 用户走到第②步时能看到原因，日志里也有这一步的 action 记录。
- */
-async function openBluetoothSettingsFromWelcome(): Promise<void> {
-  const started = performance.now();
-  reportStepAction("remote", "open_bluetooth_settings", "unknown", { detail: "welcome" });
-  try {
-    await openWindowsSettings("bluetooth");
-    reportStepAction("remote", "open_bluetooth_settings", "passed", {
-      detail: "welcome",
-      elapsedMs: actionElapsed(started),
-    });
-  } catch (error) {
-    logRawError("open_bluetooth_settings_welcome", error);
-    operationMessage.value = t("无法打开蓝牙设置，请重试。");
-    reportStepAction("remote", "open_bluetooth_settings", "failed", {
-      detail: "welcome",
-      elapsedMs: actionElapsed(started),
-    });
-  }
-}
-
 // ---- 遥控器步骤：自动连接（2026-10-10 现场反馈） ----
 //
 // 系统侧配对完成后，普通按键会先到（按键检查随之变绿），但"继续"还要求应用连上
@@ -1126,10 +1297,18 @@ async function openBluetoothSettingsFromWelcome(): Promise<void> {
 // 一个都没有、连接已就绪/进行中/用户已手动断开时不触发；自动连接与手动点设备卡
 // 走同一条 connectDevice（保存设备 + 连接），日志用 detail=auto|manual 区分。
 const shouldAutoConnectRemote = computed(() => {
-  if (step.value !== "remote") return false;
+  if (step.value !== "remote" || !isPhysicalSource.value) return false;
   const platform = props.runtime?.platform;
-  if ((platform?.connection.phase ?? "idle") !== "idle") return false;
-  // 系统里确实有遥控器（输入通道已在位）才值得扫描；还没配对时保持手动流程。
+  const phase = platform?.connection.phase ?? "idle";
+  if (CONNECTED_PHASES.includes(phase)) {
+    // 已连着别的型号（例如上一支默认遥控器）：进入所选型号后自动切换到唯一匹配设备；
+    // 已连着所选型号或型号未知时不重复连接。
+    const selected = selectedRemoteModel.value;
+    const connectedModel = platform?.connection.remoteModel ?? "unknown";
+    return selected !== null && connectedModel !== "unknown" && connectedModel !== selected;
+  }
+  if (phase !== "idle") return false;
+  // 系统里确实有遥控器（输入通道已在位）才值得自动连接；还没配对时保持手动流程。
   return (platform?.rawInput.phase ?? "stopped") === "ready";
 });
 
@@ -1138,7 +1317,7 @@ let autoConnectRunning = false;
 
 /**
  * ②步的自动动作（2026-10-13 现场扩了一条）：**进入②步先把已配对设备直接列出来**，
- * 再按原条件（未连接 + 输入通道在位 + 候选唯一）自动连接。
+ * 再按原条件（未连接 + 输入通道在位 + 候选唯一，或已连接另一型号且所选型号唯一）自动连接。
  *
  * 背景：原先只有"未连接且输入通道在位"才自动扫描，应用已连接 / 启动时恢复了会话时
  * 进②步看到的是空列表，用户必须自己点「扫描已配对设备」。现在两个触发点
@@ -1147,15 +1326,16 @@ let autoConnectRunning = false;
  */
 async function ensureRemoteListAndMaybeConnect(mode: "entry" | "auto"): Promise<void> {
   if (autoConnectRunning || connectingDeviceId.value) return;
+  if (!isPhysicalSource.value) return;
   autoConnectRunning = true;
   try {
     if (scanning.value) return; // 已有一轮扫描在跑（例如用户刚点了扫描），由它带出列表。
     if (devices.value.length === 0) {
       await scanRemotes(mode);
     }
-    if (step.value !== "remote" || devices.value.length !== 1) return;
+    if (step.value !== "remote" || visibleDevices.value.length !== 1) return;
     if (!shouldAutoConnectRemote.value) return;
-    const device = devices.value[0];
+    const device = visibleDevices.value[0];
     if (!device) return;
     await connectDevice(device, "auto");
   } finally {
@@ -2174,13 +2354,28 @@ async function refreshCompleteState(): Promise<void> {
   });
 }
 
+const extensionConnectionCheck = computed(() => {
+  const source = extensionSource.value;
+  if (!extension || !source) return null;
+  return (
+    extension.connectionCheck?.({
+      sourceId: source.id,
+      runtime: props.runtime,
+      context: gateContext.value,
+    }) ?? null
+  );
+});
+
 const completeChecks = computed(() => {
-  const platform = props.runtime?.platform;
-  const remoteReady =
-    CONNECTED_PHASES.includes(platform?.connection.phase ?? "idle") &&
-    (platform?.bleVoiceReady ?? false);
+  const extensionCheck = extensionConnectionCheck.value;
+  const connectionReady = extensionCheck
+    ? extensionCheck.ok
+    : isPhysicalSource.value
+      ? evaluateRemoteConnectionReady(gateContext.value).ok
+      : false;
+  const connectionLabel = extensionCheck?.label ?? t("遥控器已连接，语音按键可用");
   return [
-    { label: t("遥控器已连接，语音按键可用"), ok: remoteReady },
+    { label: connectionLabel, ok: connectionReady },
     { label: t("语音设备已就绪"), ok: evaluateGate("audio", gateContext.value).ok },
     { label: t("输入工具已就绪"), ok: evaluateGate("voice_tool", gateContext.value).ok },
     { label: t("语音键验证已通过"), ok: voiceVerified.value },
@@ -2189,9 +2384,13 @@ const completeChecks = computed(() => {
 
 const regressedStep = computed<OnboardingStep | null>(() => {
   if (step.value !== "complete") return null;
+  if (gate.value.regressedStep) return gate.value.regressedStep;
   const code = gate.value.code;
   if (!code) return null;
-  if (code.startsWith("remote.")) return "remote";
+  if (code.startsWith("source.")) return "control_source";
+  if (code.startsWith("remote.")) {
+    return "remote";
+  }
   if (code.startsWith("audio.")) return "audio";
   if (code.startsWith("tool.")) return "voice_tool";
   if (code.startsWith("voice_test.")) return "voice_test";
@@ -2247,6 +2446,13 @@ async function onSkipWizard(): Promise<void> {
   try {
     await skipOnboarding();
     allowSkip.value = false;
+    if (step.value === "remote" && extensionSource.value) {
+      await extension?.onLeaveConnection?.({
+        sourceId: extensionSource.value.id,
+        reason: "skip",
+        runtime: props.runtime,
+      });
+    }
     reportOnboardingEvent({
       kind: "navigation",
       result: "passed",
@@ -2352,6 +2558,12 @@ const VOICE_KEY_CODE_VKS: Record<string, number> = {
 };
 
 const VOICE_POLL_MS = 200;
+/**
+ * 失焦宽限（2026-12-25 现场：小程序点按语音说话时，文字已经进入输入框，随后语音工具
+ * 收尾/瞬时抢焦点触发 blur，原实现立即判 voice.focus_lost 并清空输入框）。
+ * blur 后等待短暂时间：焦点恢复、或输入框已有文字则忽略；仍失焦且为空才判失败。
+ */
+const VOICE_FOCUS_LOSS_GRACE_MS = 350;
 
 const voiceTestRef = ref<InstanceType<typeof VoiceTestStep> | null>(null);
 const voicePhase = ref<VoiceAttemptState>("waiting_start");
@@ -2376,6 +2588,7 @@ let voiceTracker: VoiceAttemptTracker | null = null;
 let voicePollTimer: number | null = null;
 let voicePollBusy = false;
 let voiceObservationId = 0;
+let voiceBlurTimer: number | null = null;
 let voiceAttemptSerial = 0;
 let voiceAttemptCount = 0;
 let voiceSnapshotErrorLogged = false;
@@ -2476,7 +2689,7 @@ function chordUsesDeviceAlt(chord: KeyChord | null): boolean {
 function voiceAttemptInput(snapshot: RuntimeSnapshot): VoiceAttemptInput {
   const platform = snapshot.platform;
   const tool = stagedTool.value ?? configuredTool.value;
-  return {
+  const base: VoiceAttemptInput = {
     voiceState: platform.connection.voiceState,
     decodedSamples: platform.connection.decodedSamples,
     audioPhase: platform.audio.phase,
@@ -2491,6 +2704,11 @@ function voiceAttemptInput(snapshot: RuntimeSnapshot): VoiceAttemptInput {
         ? snapshot.phoneVoiceBrokerReady !== false
         : true,
   };
+  const source = extensionSource.value;
+  if (extension && source && extension.voiceInput) {
+    return extension.voiceInput({ sourceId: source.id, base, runtime: snapshot });
+  }
+  return base;
 }
 
 /** 报告层合成会把「按住说话」和弦以非注入形态送进 OS：它不算手动输入，排除。 */
@@ -2550,6 +2768,7 @@ async function closeVoiceObservation(): Promise<void> {
 async function startVoiceTestSession(): Promise<void> {
   stopVoiceTestSession();
   voiceAttemptSerial += 1;
+  clearVoiceBlurTimer();
   voiceResult.value = null;
   voiceLateAccepted.value = false;
   voiceLateRefusedManual = false;
@@ -2602,6 +2821,7 @@ function stopVoiceTestSession(): void {
   // 只把"尚未终结的 attempt"记成中止；已到终态的会话离开步骤不算中止。
   const hadActiveSession = voiceTracker !== null && voiceTracker.state() !== "terminal";
   voiceAttemptSerial += 1;
+  clearVoiceBlurTimer();
   if (voicePollTimer !== null) {
     window.clearInterval(voicePollTimer);
     voicePollTimer = null;
@@ -2815,10 +3035,13 @@ async function pollVoiceTest(): Promise<void> {
       });
     }
     if (stateNow !== "terminal") {
-      if (
-        stateNow !== "waiting_start" &&
-        !CONNECTED_PHASES.includes(snapshot.platform.connection.phase)
-      ) {
+      const extensionSourceNow = extensionSource.value;
+      const voiceConnectionLive = isPhysicalSource.value
+        ? CONNECTED_PHASES.includes(snapshot.platform.connection.phase)
+        : extensionSourceNow && extension?.voiceConnectionLive
+          ? extension.voiceConnectionLive({ sourceId: extensionSourceNow.id, runtime: snapshot })
+          : false;
+      if (stateNow !== "waiting_start" && !voiceConnectionLive) {
         // 会话进行中连接掉线：按已知原因终止，不谎报通过。
         const terminal = tracker.abort("voice.session_not_started", now);
         if (terminal) {
@@ -2889,6 +3112,7 @@ async function pollVoiceTest(): Promise<void> {
 }
 
 function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
+  clearVoiceBlurTimer();
   if (terminal.result === "failed" && terminal.code === "voice.input_target_not_ready") {
     // 输入框没聚焦时自动聚焦并重开一轮，不再展示「输入框没有聚焦」失败卡。
     reportOnboardingEvent({
@@ -3005,7 +3229,7 @@ async function maybeRearmAfterFailure(
       return;
     }
     if (voiceResult.value?.result !== "failed") return;
-    const state = snapshot.platform.connection.voiceState;
+    const state = voiceAttemptInput(snapshot).voiceState;
     if (state === "idle") {
       voiceIdleAfterFailure = true;
       return;
@@ -3043,6 +3267,14 @@ async function onVoiceInput(): Promise<void> {
 
 function onVoiceBoxFocus(): void {
   voiceFocused.value = true;
+  clearVoiceBlurTimer();
+}
+
+function clearVoiceBlurTimer(): void {
+  if (voiceBlurTimer !== null) {
+    window.clearTimeout(voiceBlurTimer);
+    voiceBlurTimer = null;
+  }
 }
 
 function onVoiceBoxBlur(): void {
@@ -3050,13 +3282,28 @@ function onVoiceBoxBlur(): void {
   const tracker = voiceTracker;
   if (!tracker) return;
   const state = tracker.state();
-  if (state === "streaming" || state === "waiting_end" || state === "waiting_transcript") {
+  if (state !== "streaming" && state !== "waiting_end" && state !== "waiting_transcript") {
+    return;
+  }
+  clearVoiceBlurTimer();
+  voiceBlurTimer = window.setTimeout(() => {
+    voiceBlurTimer = null;
+    if (voiceFocused.value || voiceTracker !== tracker) return;
+    const current = tracker.state();
+    if (current !== "streaming" && current !== "waiting_end" && current !== "waiting_transcript") {
+      return;
+    }
+    if ((voiceTestRef.value?.readValue() ?? "").trim() !== "") {
+      // 文字已经进入输入框（工具短暂抢焦点/收尾）：不判失败，补回焦点继续本轮。
+      void focusVoiceBox();
+      return;
+    }
     const terminal = tracker.abort("voice.focus_lost", Date.now());
     if (terminal) {
       onVoiceTerminal(terminal);
       void closeVoiceObservation();
     }
-  }
+  }, VOICE_FOCUS_LOSS_GRACE_MS);
 }
 
 async function retryVoiceTest(): Promise<void> {
@@ -3153,12 +3400,18 @@ async function retryVoiceTest(): Promise<void> {
 
           <WelcomeStep
             v-if="step === 'welcome'"
-            @open-bluetooth-settings="openBluetoothSettingsFromWelcome"
+            :control-feature="extensionStepCopy?.welcome?.controlFeature"
+          />
+          <ControlSourceStep
+            v-else-if="step === 'control_source'"
+            :selected="controlSource"
+            :extra-options="extensionControlOptions"
+            @select="selectControlSource"
           />
           <RemoteStep
-            v-else-if="step === 'remote'"
+            v-else-if="step === 'remote' && isPhysicalSource"
             :runtime="runtime"
-            :devices="devices"
+            :devices="visibleDevices"
             :scanning="scanning"
             :scan-message="scanMessage"
             :connecting-device-id="connectingDeviceId"
@@ -3172,6 +3425,19 @@ async function retryVoiceTest(): Promise<void> {
             @connect="connectDevice"
             @open-bluetooth-settings="openBluetoothSettings"
           />
+          <component
+            v-else-if="step === 'remote' && extensionSource"
+            :is="extensionSource.connection"
+            :key="extensionSource.id"
+            :runtime="runtime"
+          />
+          <section v-else-if="step === 'remote'" class="onboarding-step">
+            <h1>{{ t("连接控制设备") }}</h1>
+            <div class="onboarding-card warn">
+              <h4>{{ t("当前版本不支持所选控制方式") }}</h4>
+              <p>{{ t("请返回上一步重新选择控制设备") }}</p>
+            </div>
+          </section>
           <AudioStep
             v-else-if="step === 'audio'"
             :endpoints="audioEndpoints"
@@ -3183,6 +3449,8 @@ async function retryVoiceTest(): Promise<void> {
             :gate-code="gate.code"
             :vb-cable-installed="vbCableServiceInstalled"
             :reboot-pending="rebootPending"
+            :lede-override="extensionStepCopy?.audio?.lede"
+            :reboot-affects-control-keys="extensionStepCopy?.audio?.rebootAffectsControlKeys ?? true"
             @select="chooseEndpoint"
             @refresh="refreshAudioDevices(false)"
             @open-download="openDownloadPage"
@@ -3222,6 +3490,7 @@ async function retryVoiceTest(): Promise<void> {
             :hotkey-text="hotkeyLabel"
             :audio-text="voiceAudioText"
             :tap-mode="voiceToolTapMode"
+            :copy="extensionStepCopy?.voiceTest"
             :tool="stagedTool"
             :shortcut-options="shortcutOptions"
             :current-keys="activeShortcutKeys"
@@ -3239,6 +3508,7 @@ async function retryVoiceTest(): Promise<void> {
             v-else-if="step === 'controls'"
             :observed="observedList"
             :voice-key-mistake="voiceKeyMistake"
+            :copy="extensionStepCopy?.controls"
           />
           <CompleteStep
             v-else-if="step === 'complete'"
@@ -3529,7 +3799,13 @@ async function retryVoiceTest(): Promise<void> {
   gap: 16px;
   padding: 22px 26px;
   border-left: 1px solid var(--border);
-  background: var(--accent-surface);
+  background:
+    radial-gradient(120% 85% at 100% 0%, var(--accent-surface-strong) 0%, transparent 62%),
+    linear-gradient(
+      180deg,
+      var(--accent-surface) 0%,
+      color-mix(in srgb, var(--accent-surface) 55%, var(--surface-canvas)) 100%
+    );
   min-height: 0;
   overflow: hidden;
 }
@@ -3543,7 +3819,11 @@ async function retryVoiceTest(): Promise<void> {
   min-height: 0;
 }
 .side-photo {
-  width: 138px;
+  /* 两张遥控器素材高度同为 820px、宽度不同（2 Pro 404 / 2 为 227）；按高度统一缩放，
+     避免 2 号因为固定宽度被放大到约 1.8 倍（2026-12-25 现场）。 */
+  width: auto;
+  height: 280px;
+  max-width: 100%;
   max-height: 100%;
   object-fit: contain;
   filter: drop-shadow(0 14px 22px rgba(20, 24, 36, 0.22));
@@ -3594,52 +3874,81 @@ async function retryVoiceTest(): Promise<void> {
   font-size: 14px;
   color: var(--text-secondary);
 }
+.side-caption--pill {
+  padding: 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent-border) 50%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: 0 4px 12px var(--shadow-card);
+}
 .onboarding-check-card {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
-  padding: 16px;
-  box-shadow: 0 10px 24px var(--shadow-card);
+  border: 1px solid color-mix(in srgb, var(--border) 82%, var(--accent-border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  padding: 15px 16px;
+  box-shadow: 0 10px 26px var(--shadow-card);
 }
 .onboarding-check-card h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 10px;
-  font-size: 15px;
+  font-size: 14px;
+  font-weight: 700;
   color: var(--text-subtle-strong);
+}
+.onboarding-check-card h4::before {
+  content: "";
+  width: 3px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 .onboarding-crow {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  background: var(--surface-subtle);
-  font-size: 14.5px;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-subtle) 86%, transparent);
+  font-size: 13.5px;
   color: var(--text-control);
 }
 .onboarding-crow + .onboarding-crow {
   margin-top: 7px;
 }
-.onboarding-crow .crow-state {
-  margin-left: auto;
-  font-weight: 700;
+.crow-icon {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  color: var(--pending-text);
+}
+.crow-icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.crow-icon[data-state="ok"] {
+  color: var(--success-text);
+}
+.crow-icon[data-state="busy"] {
+  color: var(--accent-text);
+}
+.crow-icon[data-state="warn"] {
+  color: var(--warning-text);
+}
+.crow-label {
+  min-width: 0;
 }
 .onboarding-crow .crow-value {
   margin-left: auto;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
-}
-.onboarding-crow[data-state="ok"] .crow-state {
-  color: var(--success-text);
-}
-.onboarding-crow[data-state="busy"] .crow-state {
-  color: var(--accent-text);
-}
-.onboarding-crow[data-state="warn"] .crow-state {
-  color: var(--warning-text);
-}
-.onboarding-crow[data-state="pending"] .crow-state {
-  color: var(--pending-text);
 }
 
 /* ---- 步骤内容 ---- */
@@ -3703,15 +4012,11 @@ async function retryVoiceTest(): Promise<void> {
 .onboarding-quit-notice + .onboarding-ok {
   margin-top: 12px;
 }
-/* ② 步「高级」提示卡：只在找不到已配对设备时出现，并与下方设备行留出间距。 */
-.onboarding-card.onboarding-advanced-card {
-  margin-bottom: 16px;
-}
 .onboarding-card.accent {
   border-color: var(--accent-border);
   background: var(--accent-surface);
-  /* 第①步卡片（只有这一步用 accent）：现场定稿文案排满后，要在 1100×688
-     （最小窗口）下保证「继续」可见——只收紧这张卡内部的间距。 */
+  /* 实体遥控器配对流程卡（accent）：文案排满后，要在 1100×688（最小窗口）
+     下保证「继续」可见——只收紧这张卡内部的间距。 */
   padding: 13px 18px;
 }
 .onboarding-card.accent .onboarding-numlist {
@@ -3796,7 +4101,8 @@ async function retryVoiceTest(): Promise<void> {
 }
 /* ② 步的扫描按钮：常显并与下方内容留出间距（2026-10-13 现场）。 */
 .onboarding-chips-scan {
-  margin-bottom: 16px;
+  margin-top: 14px;
+  margin-bottom: 18px;
 }
 /* ① 步配对流程里的动作按钮行（步骤 2 下方，2026-10-13 现场指定位置与间距）：
    缩进到与文字列对齐（18px 编号 + 9px 间距），并与上下两条留出间距。 */
@@ -3930,41 +4236,65 @@ async function retryVoiceTest(): Promise<void> {
   width: 100%;
   padding: 13px 14px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--card);
   color: var(--text-primary);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.16s ease;
 }
 .onboarding-option + .onboarding-option {
   margin-top: 9px;
 }
+.onboarding-option:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  box-shadow: 0 6px 18px var(--shadow-card);
+}
+.onboarding-option:active:not(:disabled) {
+  transform: translateY(1px);
+}
 .onboarding-option.selected {
   border-color: var(--accent-border);
   background: var(--accent-surface);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .onboarding-option:disabled {
   opacity: 0.6;
   cursor: default;
 }
 .onboarding-option .option-radio {
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
   border: 1.5px solid var(--border-strong);
   border-radius: 50%;
+  background: var(--card);
   position: relative;
+  box-sizing: border-box;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease;
 }
 .onboarding-option.selected .option-radio {
   border-color: var(--accent);
+  background: var(--accent);
 }
 .onboarding-option.selected .option-radio::after {
   content: "";
   position: absolute;
-  inset: 3px;
-  border-radius: 50%;
-  background: var(--accent);
+  left: 3.5px;
+  top: 3px;
+  width: 7px;
+  height: 4px;
+  border-left: 2px solid #fff;
+  border-bottom: 2px solid #fff;
+  border-radius: 1px;
+  transform: rotate(-45deg);
 }
 .onboarding-option .option-body {
   min-width: 0;
@@ -4261,6 +4591,14 @@ async function retryVoiceTest(): Promise<void> {
   }
   .side-visual {
     display: none;
+  }
+  /* 扩展提供的自定义插图在矮窗折叠时仍保留。 */
+  .onboarding-side.keep-visual {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .onboarding-side.keep-visual .side-visual {
+    display: flex;
   }
   /* 准备页/完成页没有检查卡：折叠时右栏只剩内边距和上边框，整栏隐藏。 */
   .onboarding-side.is-empty {
