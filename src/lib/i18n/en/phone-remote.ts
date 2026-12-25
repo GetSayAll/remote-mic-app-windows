@@ -72,6 +72,9 @@ const phoneRemote = {
     "The cloud phone-remote service returned an invalid result. Try again later.",
   "云端手机遥控当前不可用，请稍后重试":
     "Cloud phone remote is currently unavailable. Try again later.",
+  "请求过于频繁，请在 {seconds} 秒后重试":
+    "Too many requests. Try again in {seconds} seconds.",
+  "请求过于频繁，请稍后重试": "Too many requests. Try again later.",
   "当前连接已失效，请重新连接":
     "This connection is no longer valid. Reconnect to continue.",
   "这台电脑已有一台设备在连接，请先在原设备断开":

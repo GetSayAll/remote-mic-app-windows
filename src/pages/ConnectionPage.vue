@@ -270,6 +270,7 @@ const phaseDetail = computed(() => {
   // 建立中（connecting/discovering/awaiting）绝不引用扫描结论——遥控器可能已经
   // 出现、只是在建链，说「没找到」会让人反复按键去唤醒一个正在连接的遥控器。
   const phase = connection.value.phase;
+  if (phase === "suspended") return connectionPhaseLabel(phase);
   if (connection.value.remoteAbsent && phase === "reconnecting") {
     return t("没找到遥控器，按一下遥控器任意键唤醒。");
   }
@@ -621,16 +622,16 @@ onUnmounted(() => {
             <p class="remote-status-line">
               <svg
                 class="remote-status-icon"
-                :class="connectionActive ? 'tone-success' : 'tone-' + phaseTone"
+                :class="atvvReady ? 'tone-success' : 'tone-' + phaseTone"
                 viewBox="0 0 24 24"
                 fill="none"
                 aria-hidden="true"
               >
                 <path d="M12 3.2v17.6M12 3.2l4.8 3.7-9.6 9.8M12 20.8l4.8-3.7-9.6-9.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
-              <span>{{ connectionActive ? t("遥控器已连接") : phaseDetail }}</span>
+              <span>{{ atvvReady ? t("遥控器已连接") : phaseDetail }}</span>
             </p>
-            <p v-if="connectionActive" class="remote-status-line">
+            <p v-if="atvvReady || connection.phase === 'awaiting_capabilities'" class="remote-status-line">
               <svg
                 class="remote-status-icon"
                 :class="atvvReady ? 'tone-active' : 'tone-pending'"
@@ -643,7 +644,7 @@ onUnmounted(() => {
               </svg>
               <span>{{ atvvReady ? t("语音已就绪，按住麦克风键即可说话") : t("正在确认语音功能") }}</span>
             </p>
-            <p v-if="connectionActive && connection.powerNotificationsAvailable" class="remote-status-line muted-line">
+            <p v-if="atvvReady && connection.powerNotificationsAvailable" class="remote-status-line muted-line">
               <svg
                 class="remote-status-icon tone-pending"
                 viewBox="0 0 24 24"

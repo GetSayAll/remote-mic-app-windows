@@ -483,6 +483,7 @@ describe("MobileRemoteSection", () => {
       "network_unavailable",
       "invalid_response",
       "transport_failed",
+      "rate_limited",
       "unauthorized",
       "session_taken",
       "unknown",
@@ -504,7 +505,11 @@ describe("MobileRemoteSection", () => {
     }
     for (const failureCode of failureCodes) {
       const wrapper = mount(MiniProgramDialog, {
-        props: { state: "failed", failureCode },
+        props: {
+          state: "failed",
+          failureCode,
+          retryAfterSeconds: failureCode === "rate_limited" ? 9 : null,
+        },
       });
       rendered.push(wrapper.text());
       wrapper.unmount();
@@ -639,11 +644,10 @@ describe("MobileRemoteSection", () => {
     }
   });
 
-  it("retries a transient mini-program failure without showing an error", async () => {
+  it("shows a transient failure immediately and never starts another round automatically", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-12-20T00:00:00Z"));
-      const nowSeconds = Math.floor(Date.now() / 1000);
       const failed = snapshot({
         web: {
           state: "failed",
@@ -651,40 +655,31 @@ describe("MobileRemoteSection", () => {
           deviceName: null,
           miniProgramCode: null,
           failureCode: "network_unavailable",
+          generation: 4,
+          sequence: 3,
+          preparing: false,
         },
       });
-      const renewed = snapshot({
-        web: {
-          state: "waiting_for_scan",
-          expiresAt: nowSeconds + 300,
-          deviceName: null,
-          miniProgramCode: "data:image/png;base64,RETRY",
-        },
-      });
-      mocks.startPhoneRemoteWeb
-        .mockResolvedValueOnce(failed)
-        .mockResolvedValueOnce(renewed);
+      mocks.startPhoneRemoteWeb.mockResolvedValue(failed);
       const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
       await wrapper.findAll(".mobile-action")[1].trigger("click");
       await flushPromises();
 
       expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
-      expect(wrapper.text()).toContain("正在创建手机遥控会话");
-      expect(wrapper.text()).not.toContain("手机遥控连接失败");
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledWith("manual");
+      expect(wrapper.text()).toContain("手机遥控连接失败");
+      expect(wrapper.text()).toContain("无法连接云端手机遥控服务，请检查网络后重试");
 
-      await vi.advanceTimersByTimeAsync(1600);
+      await vi.advanceTimersByTimeAsync(5000);
       await flushPromises();
-
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
-      expect(wrapper.find(".mini-program-code").attributes("src")).toContain("RETRY");
-      expect(wrapper.text()).not.toContain("手机遥控连接失败");
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
       wrapper.unmount();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("shows a transient mini-program failure only after three automatic retries", async () => {
+  it("starts a new round only when the user explicitly retries", async () => {
     vi.useFakeTimers();
     try {
       const failed = snapshot({
@@ -694,6 +689,9 @@ describe("MobileRemoteSection", () => {
           deviceName: null,
           miniProgramCode: null,
           failureCode: "network_unavailable",
+          generation: 4,
+          sequence: 3,
+          preparing: false,
         },
       });
       mocks.startPhoneRemoteWeb.mockResolvedValue(failed);
@@ -701,22 +699,307 @@ describe("MobileRemoteSection", () => {
       await wrapper.findAll(".mobile-action")[1].trigger("click");
       await flushPromises();
       expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-      expect(wrapper.text()).not.toContain("手机遥控连接失败");
-
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        await vi.advanceTimersByTimeAsync(1600);
-        await flushPromises();
-        expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(attempt + 2);
-        if (attempt < 2) {
-          expect(wrapper.text()).not.toContain("手机遥控连接失败");
-        }
-      }
-
       expect(wrapper.text()).toContain("手机遥控连接失败");
-      expect(wrapper.text()).toContain("无法连接云端手机遥控服务，请检查网络后重试");
+
+      const retry = wrapper
+        .findAll(".mini-program-dialog button")
+        .find((button) => button.text().includes("重新连接"))!;
+      await retry.trigger("click");
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenLastCalledWith("manual");
+
       await vi.advanceTimersByTimeAsync(5000);
       await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(4);
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("accepts legacy updates until a versioned snapshot arrives and rejects stale gates and approvals", async () => {
+    const legacy = snapshot({ availability: "unavailable" });
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: legacy } });
+    try {
+      await wrapper.setProps({ snapshot: snapshot() });
+      expect(wrapper.find(".mobile-remote-card").exists()).toBe(true);
+      const ready = snapshot({
+        web: { ...snapshot().web, state: "connected", deviceName: "New phone", generation: 3, sequence: 5 },
+      });
+      await wrapper.setProps({ snapshot: ready });
+      expect(wrapper.text()).toContain("手机遥控已连接");
+      await wrapper.setProps({ snapshot: snapshot({
+        membership: "sign_in_required",
+        web: { ...ready.web, sequence: 4, state: "waiting_for_approval" },
+        webApproval: { requestId: "stale", pairingCode: "123456", deviceName: "Old phone" },
+      }) });
+      expect(wrapper.text()).toContain("手机遥控已连接");
+      expect(wrapper.text()).not.toContain("Old phone");
+      expect(wrapper.findAll(".mobile-action")[0].text()).not.toContain("点击开通会员功能");
+      await wrapper.setProps({ snapshot: legacy });
+      expect(wrapper.text()).toContain("手机遥控已连接");
+      await wrapper.setProps({ snapshot: snapshot({
+        membership: "sign_in_required",
+        web: { ...legacy.web, generation: 4, sequence: 0 },
+      }) });
+      expect(wrapper.text()).not.toContain("手机遥控已连接");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("keeps showing connecting from the host preparing flag, ignores stale snapshots and only hints after 45 seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-20T00:00:00Z"));
+      const preparing = snapshot({
+        web: {
+          state: "idle",
+          expiresAt: null,
+          deviceName: null,
+          miniProgramCode: null,
+          generation: 5,
+          sequence: 1,
+          preparing: true,
+        },
+      });
+      mocks.startPhoneRemoteWeb.mockResolvedValue(preparing);
+      const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+      await wrapper.findAll(".mobile-action")[1].trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain("正在创建手机遥控会话");
+
+      await vi.advanceTimersByTimeAsync(45_100);
+      await flushPromises();
+      expect(wrapper.text()).toContain("操作没有完成，请稍后重试");
+      expect(wrapper.text()).toContain("正在创建手机遥控会话");
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+
+      const ready = snapshot({
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: Math.floor(Date.now() / 1000) + 180,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,NEW",
+          generation: 5,
+          sequence: 2,
+          preparing: false,
+        },
+      });
+      await wrapper.setProps({ snapshot: ready });
+      await flushPromises();
+      expect(wrapper.find(".mini-program-code").attributes("src")).toContain("NEW");
+
+      const stale = snapshot({
+        web: {
+          state: "failed",
+          expiresAt: null,
+          deviceName: null,
+          miniProgramCode: null,
+          failureCode: "transport_failed",
+          generation: 4,
+          sequence: 9,
+          preparing: false,
+        },
+      });
+      await wrapper.setProps({ snapshot: stale });
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("手机遥控连接失败");
+      expect(wrapper.find(".mini-program-code").attributes("src")).toContain("NEW");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reopens the connecting dialog while the host is preparing without starting a new round", async () => {
+    const preparing = snapshot({
+      web: {
+        state: "idle",
+        expiresAt: null,
+        deviceName: null,
+        miniProgramCode: null,
+        generation: 5,
+        sequence: 1,
+        preparing: true,
+      },
+    });
+    mocks.stopPhoneRemoteWeb.mockResolvedValue(snapshot());
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: preparing } });
+    await wrapper.findAll(".mobile-action")[1].trigger("click");
+    await flushPromises();
+    expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+    expect(wrapper.find(".mini-program-dialog").exists()).toBe(true);
+    expect(wrapper.text()).toContain("正在创建手机遥控会话");
+    const disconnect = wrapper
+      .findAll(".mini-program-dialog button")
+      .find((button) => button.text().includes("断开手机遥控"))!;
+    expect(disconnect.attributes("disabled")).toBeUndefined();
+    await disconnect.trigger("click");
+    await flushPromises();
+    expect(mocks.stopPhoneRemoteWeb).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it("waits out a code-fetch cooldown and retries on the current session", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const waiting = snapshot({
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: now + 300,
+          deviceName: null,
+          miniProgramCode: null,
+          generation: 7,
+          sequence: 2,
+          retryAt: now + 3,
+        },
+      });
+      const ready = snapshot({
+        web: { ...waiting.web, sequence: 3, retryAt: null, miniProgramCode: "data:image/png;base64,OK" },
+      });
+      mocks.startPhoneRemoteWeb.mockResolvedValueOnce(ready);
+      const wrapper = mount(MobileRemoteSection, { props: { snapshot: waiting } });
+      await wrapper.findAll(".mobile-action")[1].trigger("click");
+      const retry = () => wrapper.get(".mini-program-actions button");
+      expect(retry().attributes("disabled")).toBeDefined();
+      expect(wrapper.text()).toContain("请求过于频繁，请在 3 秒后重试");
+      await retry().trigger("click");
+      expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(retry().attributes("disabled")).toBeUndefined();
+      await retry().trigger("click");
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+      expect(wrapper.get(".mini-program-code").attributes("src")).toContain("OK");
+      expect(mocks.stopPhoneRemoteWeb).not.toHaveBeenCalled();
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the rate-limit cooldown and keeps retry disabled until it expires", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-20T00:00:00Z"));
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const limited = snapshot({
+        web: {
+          state: "failed",
+          expiresAt: null,
+          deviceName: null,
+          miniProgramCode: null,
+          failureCode: "rate_limited",
+          generation: 2,
+          sequence: 4,
+          preparing: false,
+          retryAt: nowSeconds + 3,
+        },
+      });
+      const ready = snapshot({
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: nowSeconds + 300,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,OK",
+          generation: 3,
+          sequence: 1,
+          preparing: false,
+        },
+      });
+      mocks.startPhoneRemoteWeb.mockResolvedValueOnce(limited).mockResolvedValueOnce(ready);
+      const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+      await wrapper.findAll(".mobile-action")[1].trigger("click");
+      await flushPromises();
+
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+      expect(wrapper.text()).toContain("请求过于频繁，请在 3 秒后重试");
+      const retryButton = () =>
+        wrapper
+          .findAll(".mini-program-dialog button")
+          .find((button) => button.text().includes("重新连接"));
+      expect(retryButton()!.attributes("disabled")).toBeDefined();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await flushPromises();
+      expect(wrapper.text()).toContain("请求过于频繁，请在 2 秒后重试");
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(2000);
+      await flushPromises();
+      expect(wrapper.text()).toContain("请求过于频繁，请稍后重试");
+      expect(retryButton()!.attributes("disabled")).toBeUndefined();
+
+      await retryButton()!.trigger("click");
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
+      expect(wrapper.find(".mini-program-code").attributes("src")).toContain("OK");
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not consume a renewal if a cooldown arrives before the timer fires", async () => {
+    vi.useFakeTimers();
+    const now = Math.floor(Date.now() / 1000);
+    const near = snapshot({
+      web: { ...snapshot().web, state: "waiting_for_scan", expiresAt: now + 12, generation: 2, sequence: 1 },
+    });
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: near } });
+    try {
+      mocks.startPhoneRemoteWeb.mockResolvedValue(near);
+      await wrapper.findAll(".mobile-action")[1].trigger("click");
+      await wrapper.setProps({ snapshot: snapshot({
+        web: { ...near.web, sequence: 2, retryAt: now + 3 },
+      }) });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2200);
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledWith("auto");
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("claims an automatic renewal once per generation and expiry", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-20T00:00:00Z"));
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const nearExpiry = snapshot({
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: nowSeconds + 5,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,OLD",
+          generation: 9,
+          sequence: 3,
+          preparing: false,
+        },
+      });
+      mocks.startPhoneRemoteWeb.mockReturnValue(new Promise(() => {}));
+      const wrapper = mount(MobileRemoteSection, { props: { snapshot: nearExpiry } });
+      await wrapper.findAll(".mobile-action")[1].trigger("click");
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(1);
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledWith("auto");
+
+      await wrapper.setProps({
+        snapshot: snapshot({
+          web: { ...nearExpiry.web, sequence: 4 },
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(1200);
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
       wrapper.unmount();
     } finally {
       vi.useRealTimers();
@@ -792,46 +1075,6 @@ describe("MobileRemoteSection", () => {
       await flushPromises();
       expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledOnce();
       expect(wrapper.text()).toContain("手机遥控连接失败");
-      wrapper.unmount();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("resets the automatic retry budget on manual retry", async () => {
-    vi.useFakeTimers();
-    try {
-      const failed = snapshot({
-        web: {
-          state: "failed",
-          expiresAt: null,
-          deviceName: null,
-          miniProgramCode: null,
-          failureCode: "network_unavailable",
-        },
-      });
-      mocks.startPhoneRemoteWeb.mockResolvedValue(failed);
-      const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
-      await wrapper.findAll(".mobile-action")[1].trigger("click");
-      await flushPromises();
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        await vi.advanceTimersByTimeAsync(1600);
-        await flushPromises();
-      }
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(4);
-      expect(wrapper.text()).toContain("手机遥控连接失败");
-
-      const retry = wrapper
-        .findAll(".mini-program-dialog button")
-        .find((button) => button.text().includes("重新连接"))!;
-      await retry.trigger("click");
-      await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(5);
-      expect(wrapper.text()).not.toContain("手机遥控连接失败");
-
-      await vi.advanceTimersByTimeAsync(1600);
-      await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(6);
       wrapper.unmount();
     } finally {
       vi.useRealTimers();

@@ -315,6 +315,7 @@ describe("phone remote button titles", () => {
     const fresh = await import("./bridge");
     try {
       await fresh.startPhoneRemoteWeb();
+      expect(invoke).toHaveBeenCalledWith("start_phone_remote_web", { source: "manual" });
       const titlesCall = vi
         .mocked(invoke)
         .mock.calls.find(([command]) => command === "set_phone_remote_button_titles");
