@@ -1103,6 +1103,7 @@ mod simulation {
                 // 丢弃的事件，因此陈旧报文计数从 0 起（2026-09-18 新增字段）。
                 stale_remote_event_count: 0,
                 last_keyboard_report_at: None,
+                last_keyboard_report_at_by_device: Default::default(),
             };
             Ok(state.raw_input.clone())
         }
