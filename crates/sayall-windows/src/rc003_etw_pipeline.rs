@@ -221,12 +221,15 @@ impl BindingSet {
         let target = match self.addresses.get(&connection).copied() {
             Some(address) if !expected.is_empty() && !expected.contains(&address) => return,
             Some(address) if !expected.is_empty() => Some(address),
-            None if !expected.is_empty() => expected.first().copied(),
+            // 只有唯一预期地址时才敢把 Discovery 当作该连接的地址推断；
+            // 多支候选（如型号未识别的 Chromecast 混在集合里）不猜，
+            // 否则会把设备 token 错配到另一支遥控器的映射。
+            None if expected.len() == 1 => Some(expected[0]),
             _ => None,
         };
         // 连接早于 ETW 会话建立时收不到 ConnectionComplete：把 Discovery 依据的
-        // 预期地址登记为该连接的地址，后续边沿才能带上正确的设备 token，不会
-        // 落入无设备通道（旧全局映射）。
+        // 唯一预期地址登记为该连接的地址，后续边沿才能带上正确的设备 token，
+        // 不会落入无设备通道（旧全局映射）。
         if !self.addresses.contains_key(&connection) {
             if let Some(address) = target {
                 self.addresses.insert(connection, address);
@@ -2045,6 +2048,24 @@ mod tests {
         // 有真实地址后仍按真实地址（覆盖推断值）。
         let xiaomi_other_form = address_bytes_from_u64(0x00C0_5D39_C2D9_DBu64);
         set.observe_connection_complete(0x0200, &xiaomi_other_form, &[xiaomi]);
+        assert_eq!(set.token_for(0x0200).as_deref(), Some("c05d39c2d9db"));
+    }
+
+    /// 多支预期候选且连接地址未知时不得把 Discovery 猜成某个地址的 token。
+    #[test]
+    fn binding_set_discovery_with_multiple_expected_does_not_guess_device_token() {
+        let mut set = BindingSet::default();
+        let xiaomi = address_bytes_from_u64(0x00C0_5D39_C2D9_DBu64);
+        let chromecast = address_bytes_from_u64(0x0000_4754_5145_A82Au64);
+        set.observe_discovery(0x0200, &[chromecast, xiaomi], true);
+        assert!(set.is_dispatch_ready());
+        assert_eq!(
+            set.token_for(0x0200),
+            None,
+            "多候选时不得把连接 token 猜成某个预期地址"
+        );
+        // 真地址到达后恢复正常 token。
+        set.observe_connection_complete(0x0200, &xiaomi, &[chromecast, xiaomi]);
         assert_eq!(set.token_for(0x0200).as_deref(), Some("c05d39c2d9db"));
     }
 

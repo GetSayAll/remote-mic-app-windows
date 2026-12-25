@@ -2353,9 +2353,9 @@ fn active_remote_device_id(platform: &dyn PlatformRuntime) -> Option<String> {
 /// 保证降级回旧版仍能看到升级后的映射修改、旧版无设备兜底通道与宏聚焦镜像
 /// 保持最新；Chromecast 映射不得写入全局 legacy 文件（会串到旧版/兜底通道）。
 fn active_remote_syncs_legacy_mapping(platform: &dyn PlatformRuntime) -> bool {
-    let Some(active) = platform
-        .remote_device_snapshots()
-        .into_iter()
+    let snapshots = platform.remote_device_snapshots();
+    let Some(active) = snapshots
+        .iter()
         .find(|device| device.active && !device.device_id.is_empty())
     else {
         return true;
@@ -2366,7 +2366,15 @@ fn active_remote_syncs_legacy_mapping(platform: &dyn PlatformRuntime) -> bool {
         sayall_windows::remote_model_for_device_id(&active.device_id)
             .unwrap_or(sayall_windows::RemoteModel::Unknown)
     };
-    model != sayall_windows::RemoteModel::Chromecast
+    match model {
+        sayall_windows::RemoteModel::Chromecast => false,
+        sayall_windows::RemoteModel::Unknown => {
+            // 型号未知（离线未连接过）：旧版单遥控器用户只有一支设备，仍需回写
+            // legacy 以保降级兼容；多设备场景不猜，避免把 Chromecast 映射写进旧全局。
+            snapshots.len() <= 1
+        }
+        _ => true,
+    }
 }
 
 /// 手机遥控按键标题要用“基础映射 + 当前键位方案”的有效结果。

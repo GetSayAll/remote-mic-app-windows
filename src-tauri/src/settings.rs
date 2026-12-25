@@ -24,6 +24,10 @@ use crate::personalized_configuration::{
 pub struct SettingsStore {
     path: PathBuf,
     access: Arc<Mutex<()>>,
+    /// 按设备映射文件（remote-button-mappings.json）的读改写串行化锁。
+    /// 与 `access` 分开：设备映射方法内部可能读取 legacy 映射（需要 access），
+    /// 固定锁序 remote_access → access，避免并发保存丢失设备条目。
+    remote_access: Arc<Mutex<()>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -70,6 +74,7 @@ impl SettingsStore {
         Self {
             path,
             access: Arc::new(Mutex::new(())),
+            remote_access: Arc::new(Mutex::new(())),
         }
     }
 
@@ -1372,6 +1377,7 @@ impl SettingsStore {
 
     /// 多遥控器（2026-12-24）：按设备的按键映射全集（键 = BLE 地址 token）。
     pub fn load_remote_button_mappings(&self) -> Result<BTreeMap<String, ButtonMappings>, String> {
+        let _guard = lock(&self.remote_access);
         let file = self.load_remote_button_mappings_file()?;
         Ok(file
             .devices
@@ -1391,6 +1397,7 @@ impl SettingsStore {
         let Some(token) = sayall_windows::remote_address_token(device_id) else {
             return Ok(());
         };
+        let _guard = lock(&self.remote_access);
         let mut file = self.load_remote_button_mappings_file()?;
         if file.devices.contains_key(&token) {
             return Ok(());
@@ -1417,6 +1424,7 @@ impl SettingsStore {
         mappings: ButtonMappings,
         sync_legacy: bool,
     ) -> Result<ButtonMappings, String> {
+        let _guard = lock(&self.remote_access);
         if sync_legacy {
             let saved = self.save_button_mappings(mappings)?;
             self.write_device_mapping_entry(device_id, &saved)?;
@@ -1436,6 +1444,7 @@ impl SettingsStore {
         mappings: ButtonMappings,
         sync_legacy: bool,
     ) -> Result<ButtonMappings, String> {
+        let _guard = lock(&self.remote_access);
         if sync_legacy {
             let saved = self.replace_button_mappings(mappings)?;
             self.write_device_mapping_entry(device_id, &saved)?;
@@ -1464,6 +1473,7 @@ impl SettingsStore {
 
     /// 读取某台遥控器的独立映射；没有建档时回落全局映射（与引擎通道口径一致）。
     pub fn load_device_button_mappings(&self, device_id: &str) -> Result<ButtonMappings, String> {
+        let _guard = lock(&self.remote_access);
         if let Some(token) = sayall_windows::remote_address_token(device_id) {
             let file = self.load_remote_button_mappings_file()?;
             if let Some(mappings) = file.devices.get(&token) {
@@ -1496,6 +1506,7 @@ impl SettingsStore {
         token: &str,
         mappings: ButtonMappings,
     ) -> Result<ButtonMappings, String> {
+        let _guard = lock(&self.remote_access);
         let normalized = mappings
             .normalized()
             .map_err(|error| format!("按键映射无效：{error}"))?;

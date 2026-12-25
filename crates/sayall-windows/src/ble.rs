@@ -1577,13 +1577,48 @@ impl BleRuntime {
         };
         let result = link.disconnect();
         if result.is_ok() {
-            let mut active = lock(&self.active_key);
-            if active.as_deref() == Some(key.as_str()) {
-                let links = lock(&self.links);
-                *active = links
-                    .keys()
-                    .find(|other| other.as_str() != key.as_str())
-                    .cloned();
+            let was_active = {
+                let active = lock(&self.active_key);
+                active.as_deref() == Some(key.as_str())
+            };
+            if was_active {
+                let next_active = {
+                    let mut active = lock(&self.active_key);
+                    if active.as_deref() == Some(key.as_str()) {
+                        let candidates: Vec<(String, ConnectionPhase)> = {
+                            let links = lock(&self.links);
+                            links
+                                .iter()
+                                .filter(|(other, _)| other.as_str() != key.as_str())
+                                .map(|(other, link)| (other.clone(), link.snapshot().phase))
+                                .collect()
+                        };
+                        let chosen = candidates
+                            .iter()
+                            .find(|(_, phase)| {
+                                !matches!(
+                                    phase,
+                                    ConnectionPhase::Disconnected
+                                        | ConnectionPhase::Idle
+                                        | ConnectionPhase::Failed
+                                        | ConnectionPhase::Suspended
+                                )
+                            })
+                            .or_else(|| candidates.first())
+                            .map(|(other, _)| other.clone());
+                        *active = chosen;
+                    }
+                    active.clone()
+                };
+                // 断开当前活动设备后把 remote_target 的活动地址切到新的活动设备：
+                // 否则 housekeeping 的 sync_active_from_remote_target 会把 hub 的
+                // active_key 又同步回已断开的旧设备（界面活动卡片/映射来回跳）。
+                let next_address = next_active.as_deref().and_then(|next_key| {
+                    lock(&self.devices)
+                        .get(next_key)
+                        .and_then(|device_id| crate::bluetooth_address_from_device_id(device_id))
+                });
+                crate::remote_target::set_active(next_address);
             }
         }
         result
@@ -2418,7 +2453,13 @@ fn worker_loop(
                 );
                 match result {
                     Ok(()) => {
-                        let snapshot = ConnectionSnapshot::default();
+                        let previous = lock(&state).clone();
+                        let mut snapshot = ConnectionSnapshot::default();
+                        // 主动断开后保留设备身份（型号/名称/令牌），离线设备卡片
+                        // 仍显示正确型号而不是退回「小米遥控器/系统名称未知」。
+                        snapshot.remote_name = previous.remote_name;
+                        snapshot.remote_model = previous.remote_model;
+                        snapshot.remote_token = previous.remote_token;
                         *lock(&state) = snapshot.clone();
                         apply_input_connection_phase(snapshot.phase);
                         let _ = reply.send(Ok(snapshot));
