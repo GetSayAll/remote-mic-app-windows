@@ -848,10 +848,25 @@ describe("Onboarding wizard shell", () => {
     wrapper.unmount();
   });
 
-  it("第①步给完整配对流程（含步骤2下方的打开蓝牙设置），且点击不写提示", async () => {
+  it("第①步只介绍三个功能点，不再放遥控器配对步骤", async () => {
     const wrapper = await mountWizard(runtimeWith());
 
-    // 2026-10-13 现场定稿文案。
+    expect(wrapper.text()).toContain("按住语音键，直接在常用工具里说话输入");
+    expect(wrapper.text()).toContain("用遥控器、手机或微信小程序控制方向、音量和常用操作");
+    expect(wrapper.text()).toContain("每项设置都现场检查，出问题时直接告诉你原因");
+    expect(wrapper.text()).not.toContain("首次使用：遥控器怎么连电脑");
+    expect(wrapper.text()).not.toContain("长按「TV」键约 3 秒");
+    expect(wrapper.findAll(".onboarding-num")).toHaveLength(0);
+    expect(wrapper.text()).not.toContain("打开蓝牙设置");
+    wrapper.unmount();
+  });
+
+  it("实体遥控器连接页给完整配对流程（含步骤2下方的打开蓝牙设置）", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+
+    // 2026-10-13 现场定稿文案，现放在实体遥控器连接页。
     expect(wrapper.text()).toContain("首次使用：遥控器怎么连电脑");
     expect(wrapper.text()).toContain(
       "准备好：小米蓝牙语音遥控器 2 或 2 Pro（目前只支持这两种型号），并确保它有电。",
@@ -887,11 +902,10 @@ describe("Onboarding wizard shell", () => {
     expect(listItems[2]!.findAll("button").map((node) => node.text())).toEqual(["打开蓝牙设置"]);
     expect(listItems[3]!.find(".onboarding-num").text()).toBe("3");
 
-    // 点击只唤起系统设置页，不写"已打开…"提示（2026-10-13 现场要求）。
     await actionRow.find("button").trigger("click");
     await flushPromises();
     expect(mocks.openWindowsSettings).toHaveBeenCalledWith("bluetooth");
-    expect(wrapper.text()).not.toContain("已打开系统蓝牙设置");
+    expect(wrapper.text()).toContain("已打开系统蓝牙设置；配对完成后回来点「扫描已配对设备」。");
     const actions = onboardingEvents("action").filter((p) => p.reason === "open_bluetooth_settings");
     expect(actions.map((p) => p.result)).toEqual(["unknown", "passed"]);
     wrapper.unmount();
@@ -944,7 +958,9 @@ describe("Onboarding wizard shell", () => {
     );
     expect(blocked).toHaveLength(1);
     expect(wrapper.text()).not.toContain("没有识别到遥控器的按键通道");
-    expect(wrapper.text()).not.toContain("重新配对");
+    expect(wrapper.text()).not.toContain("遥控器连不上或者一直收不到按键");
+    expect(wrapper.text()).not.toContain("遥控器已连接，但没有收到按键");
+    expect(wrapper.text()).not.toContain("遥控器一直没有连上");
     expect(wrapper.text()).not.toContain("按键监听正在启动");
     expect(wrapper.text()).toContain(
       "连接已就绪，按一下遥控器上除语音键以外的键（如主页键）。",
@@ -1199,11 +1215,11 @@ describe("Onboarding wizard shell", () => {
     // 进入②步的那次自动扫描（entry）+ 本次手动扫描。
     expect(mocks.scanPairedRemotes).toHaveBeenCalledTimes(2);
     expect(wrapper.text()).toContain("小米蓝牙语音遥控器 2 Pro");
-    // 扫描按钮常显（2026-10-13 现场），② 步不再有「打开蓝牙设置」（已移到第①步）；
+    // 扫描按钮常显（2026-10-13 现场）；配对流程里保留「打开蓝牙设置」；
     // 设备行的「连接」做成按钮观感。
     const buttonTexts = wrapper.findAll("button").map((button) => button.text());
     expect(buttonTexts.some((text) => text.includes("扫描已配对设备"))).toBe(true);
-    expect(buttonTexts.some((text) => text.includes("打开蓝牙设置"))).toBe(false);
+    expect(buttonTexts.some((text) => text.includes("打开蓝牙设置"))).toBe(true);
     expect(wrapper.findAll(".option-action").map((node) => node.text())).toEqual(["连接"]);
 
     await wrapper
@@ -1227,7 +1243,7 @@ describe("Onboarding wizard shell", () => {
     wrapper.unmount();
   });
 
-  it("扫描没有找到已配对遥控器时，给出“按照上一步配对”的提示", async () => {
+  it("扫描没有找到已配对遥控器时，指向配对步骤并保留打开蓝牙设置", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
     mocks.scanPairedRemotes.mockResolvedValue([]);
     const wrapper = await mountWizard(runtimeWith());
@@ -1238,9 +1254,9 @@ describe("Onboarding wizard shell", () => {
       .trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("当前没有已配对设备，请先按照上一步完成设备配对。");
+    expect(wrapper.text()).toContain("当前没有已配对设备，请先按上方配对步骤完成配对。");
     expect(wrapper.text()).toContain("扫描已配对设备");
-    expect(wrapper.text()).not.toContain("打开蓝牙设置");
+    expect(wrapper.text()).toContain("打开蓝牙设置");
     wrapper.unmount();
   });
 

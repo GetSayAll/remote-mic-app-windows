@@ -1,12 +1,6 @@
 <script setup lang="ts">
-/**
- * 第①步：首次配对说明（2026-10-13 现场定稿文案）。
- * 「打开蓝牙设置」入口放在第 2 条下方（Andy 指定位置）：点击只唤起系统设置页，
- * 不写"已打开…"提示（由父级 `openBluetoothSettingsFromWelcome` 保证）。
- */
+/** 第①步：欢迎与功能概览（对齐 Mac 欢迎页；遥控器配对步骤在实体遥控器连接页）。 */
 import { t } from "../../lib/i18n";
-
-defineEmits<{ openBluetoothSettings: [] }>();
 </script>
 
 <template>
@@ -16,44 +10,90 @@ defineEmits<{ openBluetoothSettings: [] }>();
       {{ t("接下来会完成真实的设置和验证，不是走一遍页面教程。每一步都确认可用后才会放行。") }}
     </p>
 
-    <div class="onboarding-card accent">
-      <h4>{{ t("首次使用：遥控器怎么连电脑") }}</h4>
-      <ul class="onboarding-numlist">
-        <li>
-          <span class="onboarding-num">1</span>
-          <span>{{ t("准备好：小米蓝牙语音遥控器 2 或 2 Pro（目前只支持这两种型号），并确保它有电。") }}</span>
-        </li>
-        <li>
-          <span class="onboarding-num">2</span>
-          <span>
-            {{ t("在电脑上打开蓝牙设置（可直接点击下方按钮），打开电脑的蓝牙开关后点击「添加设备」然后选择「蓝牙」选项。") }}
-          </span>
-        </li>
-        <li class="onboarding-numlist-action">
-          <button class="onboarding-chip" type="button" @click="$emit('openBluetoothSettings')">
-            {{ t("打开蓝牙设置") }}
-          </button>
-        </li>
-        <li>
-          <span class="onboarding-num">3</span>
-          <span>
-            {{ t("长按「TV」键约 3 秒，直到指示灯（小米蓝牙语音遥控器 2 Pro 底部）开始闪烁（进入配对模式）。") }}
-          </span>
-        </li>
-        <li>
-          <span class="onboarding-num">4</span>
-          <span>
-            {{ t("同时长按「主页」+「菜单」直到指示灯快速闪烁——重置遥控器的蓝牙并重新进入配对模式。") }}
-          </span>
-        </li>
-        <li>
-          <span class="onboarding-num">5</span>
-          <span>
-            {{ t("选中「小米蓝牙语音遥控器」，等待配对完成，找不到时可以点开「显示所有设备」。部分电脑在蓝牙列表里找不到遥控器时，可以打开高级设置：设置 → 蓝牙和其他设备 → 设备 → 向下滚动 → 蓝牙设备发现 → 高级。") }}
-          </span>
-        </li>
-      </ul>
-      <p>{{ t("若配对失败，或遥控器以前配对过别的设备：回到第 4 步重置蓝牙后重新配对。") }}</p>
-    </div>
+    <ul class="onboarding-feature-list">
+      <li>
+        <span class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path
+              d="M3.5 12h2.3M8 7.5v9M12 4.5v15M16 7.5v9M19.8 12h.7"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            />
+          </svg>
+        </span>
+        <span>{{ t("按住语音键，直接在常用工具里说话输入") }}</span>
+      </li>
+      <li>
+        <span class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <rect x="7.2" y="3.4" width="9.6" height="17.2" rx="2.6" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="12" cy="10" r="2.6" stroke="currentColor" stroke-width="1.5" />
+            <path d="M12 15.2h.01M9.8 16.6h4.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        </span>
+        <span>{{ t("用遥控器、手机或微信小程序控制方向、音量和常用操作") }}</span>
+      </li>
+      <li>
+        <span class="feature-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path
+              d="M12 3.2 19 5.8v5.3c0 4.1-2.8 7.7-7 9.2-4.2-1.5-7-5.1-7-9.2V5.8L12 3.2Z"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linejoin="round"
+            />
+            <path
+              d="m8.8 11.8 2.2 2.2 4.3-4.4"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </span>
+        <span>{{ t("每项设置都现场检查，出问题时直接告诉你原因") }}</span>
+      </li>
+    </ul>
   </section>
 </template>
+
+<style scoped>
+.onboarding-feature-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onboarding-feature-list li {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.feature-icon {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-surface);
+  color: var(--accent-text);
+}
+
+.feature-icon svg {
+  width: 17px;
+  height: 17px;
+}
+</style>

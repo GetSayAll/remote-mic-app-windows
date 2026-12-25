@@ -14,6 +14,12 @@ export default {
   "欢迎使用无线麦 SayAll": "Welcome to SayAll",
   "接下来会完成真实的设置和验证，不是走一遍页面教程。每一步都确认可用后才会放行。":
     "The next steps set up and verify the real voice path, not just a page tour. You can continue only after each step is confirmed working.",
+  "按住语音键，直接在常用工具里说话输入":
+    "Hold the voice button to dictate directly in the tools you already use",
+  "用遥控器、手机或微信小程序控制方向、音量和常用操作":
+    "Use the remote, phone, or WeChat Mini Program to control navigation, volume, and everyday actions",
+  "每项设置都现场检查，出问题时直接告诉你原因":
+    "Every setting is checked live, with the exact reason if something needs attention",
   "首次使用：遥控器怎么连电脑": "First time: connect the remote to your PC",
   "准备好：小米蓝牙语音遥控器 2 或 2 Pro（目前只支持这两种型号），并确保它有电。":
     "Get your Xiaomi Bluetooth Voice Remote 2 or 2 Pro ready (only these two models are supported) and make sure it has battery power.",
@@ -44,11 +50,6 @@ export default {
   "正在寻找小米遥控器…": "Looking for Xiaomi remotes…",
   "找到 1 个已配对的小米遥控器": "Found 1 paired Xiaomi remote",
   "找到 {count} 个已配对的小米遥控器": "Paired Xiaomi remotes found: {count}",
-  "找不到遥控器？部分电脑需要打开「高级」": "Can't find the remote? Some PCs need Advanced turned on",
-  "如果在蓝牙列表里找不到遥控器，可以打开高级设置：设置 → 蓝牙和其他设备 → 设备 → 向下滚动 → 蓝牙设备发现 → 高级":
-    "If the remote is not listed, open Advanced settings: Settings → Bluetooth & devices → Devices → scroll down → Bluetooth devices discovery → Advanced",
-  "打开后回到这里点「扫描已配对设备」；添加设备时选择「显示所有设备」。":
-    "After turning it on, come back and select Scan for Paired Devices. When adding a device, select Show all devices.",
   "按一下遥控器上的普通按键（比如主页键），不要按语音键。":
     "Press a regular button on the remote, such as Home. Do not press the voice button.",
   "先按一下普通按键；仍无反应时，按下面的步骤重新配对。":
@@ -103,8 +104,8 @@ export default {
   "没有识别到遥控器的按键通道": "Remote button channel not detected",
   "应用已经连上遥控器，但 Windows 还没有提供它的按键通道。先按一下普通按键；仍无反应时，同时长按「主页」+「菜单」重置遥控器，再在蓝牙设置里删除这支遥控器，按「TV」键 3 秒重新配对；还是不行就重启这台电脑（用开始菜单里的「重启」，不要选「关机」）。":
     "The app is connected to the remote, but Windows is not providing its button channel yet. Press a regular button first. If nothing happens, press and hold Home + Menu together to reset the remote, then remove this remote in Bluetooth settings and hold the TV button for 3 seconds to pair it again. If that does not help, restart the computer (use Restart in the Start menu; do not choose Shut down).",
-  "当前没有已配对设备，请先按照上一步完成设备配对。":
-    "No paired devices found. Complete the pairing step first.",
+  "当前没有已配对设备，请先按上方配对步骤完成配对。":
+    "No paired devices found. Complete the pairing steps above first.",
   "读取已配对设备失败，请重试。": "Could not read paired devices. Try again.",
   "找到 1 个已配对遥控器，正在自动连接…": "Found a paired remote. Connecting automatically…",
   "连接遥控器失败，请重试。": "Could not connect to the remote. Try again.",

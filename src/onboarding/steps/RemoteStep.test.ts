@@ -47,6 +47,29 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("RemoteStep 首次配对流程", () => {
+  it("实体遥控器连接页展示配对步骤与打开蓝牙设置入口", async () => {
+    const wrapper = mount(RemoteStep, {
+      props: { ...baseProps, runtime: runtime("ready", 0, "ready") },
+    });
+
+    expect(wrapper.text()).toContain("首次使用：遥控器怎么连电脑");
+    expect(wrapper.findAll(".onboarding-num").map((node) => node.text())).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+    ]);
+    const actionRow = wrapper.find(".onboarding-numlist-action");
+    expect(actionRow.exists()).toBe(true);
+    expect(actionRow.findAll("button").map((node) => node.text())).toEqual(["打开蓝牙设置"]);
+    await actionRow.find("button").trigger("click");
+    expect(wrapper.emitted("openBluetoothSettings")).toHaveLength(1);
+    wrapper.unmount();
+  });
+});
+
 describe("RemoteStep 长时间重连指引", () => {
   it("重连满 60 秒且按键通道未出现时显示排查卡", async () => {
     vi.useFakeTimers();
@@ -166,9 +189,13 @@ describe("RemoteStep 重置遥控器指引（2026-11-21）", () => {
     vi.advanceTimersByTime(20_000);
     await nextTick();
     expect(wrapper.text()).toContain("遥控器连不上或者一直收不到按键");
-    const text = wrapper.text();
+    const resetCard = wrapper
+      .findAll(".onboarding-card.warn")
+      .find((node) => node.text().includes("遥控器连不上或者一直收不到按键"));
+    expect(resetCard).toBeTruthy();
+    const text = resetCard!.text();
     const remove = text.indexOf("在 Windows 蓝牙设置里删除这支遥控器。");
-    const reset = text.indexOf("同时长按「主页」+「菜单」");
+    const reset = text.indexOf("同时长按「主页」+「菜单」直到指示灯快速闪烁——重置遥控器的蓝牙。");
     const repair = text.indexOf("配对完成后回到这里点「重新扫描」");
     expect(remove).toBeGreaterThanOrEqual(0);
     expect(remove).toBeLessThan(reset);
@@ -237,36 +264,6 @@ describe("RemoteStep 重置遥控器指引（2026-11-21）", () => {
     expect(wrapper.text()).toContain("应用已经自动重试超过约 60 秒");
     expect(wrapper.text()).toContain("同时长按「主页」+「菜单」");
     expect(wrapper.text()).not.toContain("不需要重新配对");
-    wrapper.unmount();
-  });
-
-  it("只有找不到已配对遥控器时才显示 Windows「高级」提示，并与下方留间距", async () => {
-    const wrapper = mount(RemoteStep, {
-      props: { ...baseProps, runtime: runtime("idle", 0, "stopped") },
-    });
-
-    expect(wrapper.text()).toContain("找不到遥控器？部分电脑需要打开「高级」");
-    expect(wrapper.text()).toContain("如果在蓝牙列表里找不到遥控器，可以打开高级设置");
-    expect(wrapper.text()).toContain(
-      "设置 → 蓝牙和其他设备 → 设备 → 向下滚动 → 蓝牙设备发现 → 高级",
-    );
-    expect(wrapper.text()).toContain("打开后回到这里点「扫描已配对设备」");
-    expect(wrapper.find(".onboarding-advanced-card").exists()).toBe(true);
-
-    await wrapper.setProps({ scanning: true });
-    await nextTick();
-    expect(wrapper.find(".onboarding-advanced-card").exists()).toBe(false);
-
-    await wrapper.setProps({
-      scanning: false,
-      devices: [
-        { id: "dev-1", name: "小米蓝牙语音遥控器 2 Pro", model: "rc003", isSupportedCandidate: true },
-      ],
-      runtime: runtime("ready", 0, "ready"),
-    });
-    await nextTick();
-    expect(wrapper.find(".onboarding-advanced-card").exists()).toBe(false);
-    expect(wrapper.text()).not.toContain("找不到遥控器？部分电脑需要打开「高级」");
     wrapper.unmount();
   });
 

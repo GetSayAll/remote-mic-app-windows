@@ -1803,7 +1803,7 @@ async function scanRemotes(mode: "auto" | "manual" | "entry" = "manual"): Promis
     } else {
       scanMessage.value =
         visible.length === 0
-          ? t("当前没有已配对设备，请先按照上一步完成设备配对。")
+          ? t("当前没有已配对设备，请先按上方配对步骤完成配对。")
           : visible.length === 1
             ? t("找到 1 个已配对的小米遥控器")
             : t("找到 {count} 个已配对的小米遥控器", { count: visible.length });
@@ -1873,31 +1873,6 @@ async function openBluetoothSettings(): Promise<void> {
     logRawError("open_bluetooth_settings", error);
     operationMessage.value = t("无法打开蓝牙设置，请重试。");
     reportStepAction("remote", "open_bluetooth_settings", "failed", {
-      elapsedMs: actionElapsed(started),
-    });
-  }
-}
-
-/**
- * 第①步配对流程里的「打开蓝牙设置」（2026-10-13 现场）：只唤起系统设置页，
- * **成功不写任何提示**（①步是照做的清单，不需要"已打开…"回执）。
- * 失败原因仍写进 operationMessage 并落结构化日志——第①步没有消息区，
- * 用户走到第②步时能看到原因，日志里也有这一步的 action 记录。
- */
-async function openBluetoothSettingsFromWelcome(): Promise<void> {
-  const started = performance.now();
-  reportStepAction("remote", "open_bluetooth_settings", "unknown", { detail: "welcome" });
-  try {
-    await openWindowsSettings("bluetooth");
-    reportStepAction("remote", "open_bluetooth_settings", "passed", {
-      detail: "welcome",
-      elapsedMs: actionElapsed(started),
-    });
-  } catch (error) {
-    logRawError("open_bluetooth_settings_welcome", error);
-    operationMessage.value = t("无法打开蓝牙设置，请重试。");
-    reportStepAction("remote", "open_bluetooth_settings", "failed", {
-      detail: "welcome",
       elapsedMs: actionElapsed(started),
     });
   }
@@ -3961,10 +3936,7 @@ async function retryVoiceTest(): Promise<void> {
             <button class="secondary-button" type="button" @click="restoreStep">{{ t("重试") }}</button>
           </div>
 
-          <WelcomeStep
-            v-if="step === 'welcome'"
-            @open-bluetooth-settings="openBluetoothSettingsFromWelcome"
-          />
+          <WelcomeStep v-if="step === 'welcome'" />
           <ControlSourceStep
             v-else-if="step === 'control_source'"
             :selected="controlSource"
@@ -4588,15 +4560,11 @@ async function retryVoiceTest(): Promise<void> {
 .onboarding-quit-notice + .onboarding-ok {
   margin-top: 12px;
 }
-/* ② 步「高级」提示卡：只在找不到已配对设备时出现，并与下方设备行留出间距。 */
-.onboarding-card.onboarding-advanced-card {
-  margin-bottom: 16px;
-}
 .onboarding-card.accent {
   border-color: var(--accent-border);
   background: var(--accent-surface);
-  /* 第①步卡片（只有这一步用 accent）：现场定稿文案排满后，要在 1100×688
-     （最小窗口）下保证「继续」可见——只收紧这张卡内部的间距。 */
+  /* 实体遥控器配对流程卡（accent）：文案排满后，要在 1100×688（最小窗口）
+     下保证「继续」可见——只收紧这张卡内部的间距。 */
   padding: 13px 18px;
 }
 .onboarding-card.accent .onboarding-numlist {
