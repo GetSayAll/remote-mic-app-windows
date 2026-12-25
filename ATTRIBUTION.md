@@ -620,3 +620,8 @@
 - 行为参考：私有平台仓库 `GetSayAll/sayall-private-platform` `origin/main`（`7b1c3a87`）的 `packages/macos-membership/Sources/SayAllMembershipUI/RecommendationBadgeStore.swift`、`RecommendationBadgeSettingsView.swift` 与 `SayAllMembershipHostAdapter/SupplementalSettingsPages.swift`，以及 `apps/official-sites/sayall-app/src/data/updates.ts` / `UPDATES.md` 的 `badges.recommendations.windows` 输出约定。
 - 复用范围：开关默认开启、locale 维度（`zh-Hans` / `en`）基线/已读/待显示/每日尝试持久化、24 小时刷新限频、30 天普通冷却与 `pending` 提升、`force` 绕过冷却但不绕过开关、推荐页可见即已读、关闭清未读/开启同步基线并立即刷新、双域名回退与旧字段兼容，以及设置行中英文文案（`Picks update dot` 等）。
 - Windows 实现差异：公开宿主只提供通用侧栏红点、页面可见性通知与私有设置行接入点；红点状态与网络拉取位于私有 `sayall-private-platform/packages/windows-membership`（本地 React/Vue 状态存 `localStorage`，更新源经私有 Rust 通道拉取与解析），未复制 Swift/AppKit 代码。自动化覆盖状态机、私有 Rust 失败回退/解析与注入联动；真机界面验收为 `deferred`。
+
+## 2026-12-24 Chromecast 语音遥控器接入
+
+- 参考来源：`vRemoter`（https://github.com/VincentKingHsu/vRemoter ，community edition，MIT）`ChromecastRemoteHIDBridge.swift` 的 legacy report-1 键码表与单键翻转边沿语义（`usage=0` 释放、新键码先补旧键释放），以及 `ATVVProtocol.swift`/`ChromecastAdapter.swift` 的 Chromecast ATVV 行为（HTT 远端发起流、`MIC_EXTEND` 续流）；`vibe-mote`（https://github.com/Tilkmilk/vibe-mote ，MIT）`keys.py` 的消费页 usage 语义表与三字节报告形态。本仓库为本机真机实测后的 Rust 重写（`crates/sayall-windows/src/chromecast.rs`、`bthport_etw*`、`rc003_etw_pipeline.rs`），未复制其源码或注入实现；Windows 普通键传输采用 BthPort ETW 观察，不使用任何注入/清键方案。
+- 真机实证（本机 2026-12-24）：Chromecast Remote（18D1:9450）在测试主机上 Raw Input 0 报文、WinRT `D343BFC5` 订阅 0 通知（发现范围 0x2C–0x37，实际通知句柄 0x0029），ETW Event 402 可收到 8 字节 `[code,0…]` 厂商通知；语音 ATVV 1.0/16 kHz/frame 160。证据摘要见 `Testing/WindowsChromecast.md`。

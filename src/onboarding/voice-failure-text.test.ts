@@ -39,6 +39,12 @@ describe("voiceFailureText（失败解释只看音频完整度）", () => {
     expect(text).not.toContain("支持更多输入工具");
   });
 
+  it("Chromecast 点按但输入工具不是 Typeless 时沿用通用排查句", () => {
+    const text = voiceFailureText("voice.no_transcript", "unknown", true, false);
+    expect(text).toBe(VOICE_FAILURE_COPY["voice.no_transcript"]);
+    expect(text).not.toContain("Typeless 没有写出文字");
+  });
+
   // 2026-10-24 现场：语音条出现、音频只剩约 1/3（蓝牙与另一支 BLE 键盘共存）。
   // 这时说「语音链路正常」是误导，应给蓝牙共存提示；2026-11-22 起不再要求关闭设备。
   it("no_transcript + 音频降级：给蓝牙共存提示，不再说语音链路正常", () => {

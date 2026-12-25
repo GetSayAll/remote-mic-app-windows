@@ -17,6 +17,10 @@ export default {
   "首次使用：遥控器怎么连电脑": "First time: connect the remote to your PC",
   "准备好：小米蓝牙语音遥控器 2 或 2 Pro（目前只支持这两种型号），并确保它有电。":
     "Get your Xiaomi Bluetooth Voice Remote 2 or 2 Pro ready (only these two models are supported) and make sure it has battery power.",
+  "准备好遥控器：小米蓝牙语音遥控器 2 或 2 Pro，或 Chromecast 语音遥控器，并确保它有电。":
+    "Get your remote ready: Xiaomi Bluetooth Voice Remote 2 or 2 Pro, or Chromecast Voice Remote, and make sure it has battery power.",
+  "Chromecast 语音遥控器：同时长按遥控器上的「返回」+「主页」进入配对模式，然后在蓝牙列表里选择「Chromecast Remote」完成配对。":
+    "Chromecast Voice Remote: press and hold Back + Home together to enter pairing mode, then select Chromecast Remote in the Bluetooth list to finish pairing.",
   "在电脑上打开蓝牙设置（可直接点击下方按钮），打开电脑的蓝牙开关后点击「添加设备」然后选择「蓝牙」选项。":
     "Open Bluetooth settings on your PC (use the button below if you like), turn on Bluetooth, select Add device, then choose Bluetooth.",
   "打开蓝牙设置": "Open Bluetooth Settings",
@@ -33,6 +37,14 @@ export default {
   "连接遥控器": "Connect the remote",
   "无线麦只支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 和 RC003）。":
     "SayAll supports only the Xiaomi Bluetooth Voice Remote 2 and 2 Pro (RC001 and RC003).",
+  "无线麦支持小米蓝牙语音遥控器 2、小米蓝牙语音遥控器 2 Pro（RC001、RC003）和 Chromecast 语音遥控器。Chromecast 配对方式：同时长按「返回」+「主页」进入配对模式，在 Windows 蓝牙设置中选择「Chromecast Remote」。":
+    "SayAll supports Xiaomi Bluetooth Voice Remote 2, Xiaomi Bluetooth Voice Remote 2 Pro (RC001, RC003) and Chromecast Voice Remote. To pair Chromecast, press and hold Back + Home together to enter pairing mode, then select Chromecast Remote in Windows Bluetooth settings.",
+  "已配对的小米或 Chromecast 遥控器": "Paired Xiaomi or Chromecast remotes",
+  "正在寻找遥控器…": "Looking for remotes…",
+  "找到 1 个已配对的遥控器": "Found 1 paired remote",
+  "找到 {count} 个已配对的遥控器": "Paired remotes found: {count}",
+  "按一下语音键开始说话": "Tap the voice button to start talking",
+  "说完再按一下结束": "Tap it again when you finish",
   "正在扫描…": "Scanning…",
   "扫描已配对设备": "Scan for paired devices",
   "已配对的小米蓝牙语音遥控器": "Paired Xiaomi Bluetooth Voice Remote",

@@ -217,6 +217,8 @@ mod collector {
         let frames_paused_sink = Arc::clone(&frames_paused);
         let connection_filter = Arc::new(Mutex::new(ConnectionFilter::default()));
         let filter_sink = Arc::clone(&connection_filter);
+        let cast_routing = Arc::new(Mutex::new(CastRouting::default()));
+        let cast_sink = Arc::clone(&cast_routing);
         let sensitive_seen = Arc::new(AtomicBool::new(false));
         let live_logger = Arc::clone(&logger);
         let session = match EtwSession::start(Arc::new(move |frame, event_time: i64| {
@@ -224,6 +226,13 @@ mod collector {
             // 连接完成/断开/发现响应不产生按键动作，继续转发以保持 ETW 绑定。
             if frames_paused_sink.load(Ordering::Relaxed) && paused_drops_frame(&frame) {
                 return;
+            }
+            {
+                let mut routing = cast_sink.lock().unwrap();
+                routing.observe(&frame);
+                if routing.suppresses(&frame) {
+                    return;
+                }
             }
             {
                 let mut filter = filter_sink.lock().unwrap();
@@ -237,6 +246,9 @@ mod collector {
             if matches!(
                 &frame,
                 EtwFrame::KeyReport {
+                    truncated: false,
+                    ..
+                } | EtwFrame::CastNotification {
                     truncated: false,
                     ..
                 }
@@ -498,9 +510,10 @@ mod collector {
                 return false;
             };
             let connection = match frame {
-                EtwFrame::KeyReport { connection, .. } | EtwFrame::Discovery { connection, .. } => {
-                    *connection
-                }
+                EtwFrame::KeyReport { connection, .. }
+                | EtwFrame::Discovery { connection, .. }
+                | EtwFrame::CastDiscovery { connection }
+                | EtwFrame::CastNotification { connection, .. } => *connection,
                 _ => return false,
             };
             // 已知属于其他地址的连接：一律不转发。目标映射缺失（旧链路在采集器
@@ -515,6 +528,64 @@ mod collector {
                 return connection != target_connection;
             }
             false
+        }
+    }
+
+    /// Chromecast 连接路由：只有出现过 Google 键服务（D343BFC0）发现响应的
+    /// 连接才被认定为 Chromecast。该连接上的 AB5E 发现/0x0064 报告不再交给
+    /// RC003 管线（两型号共享 ATVV 服务 UUID）；只转发小尺寸 Chromecast 通知。
+    #[derive(Default)]
+    struct CastRouting {
+        connections: std::collections::BTreeSet<u16>,
+    }
+
+    impl CastRouting {
+        fn observe(&mut self, frame: &EtwFrame) {
+            match frame {
+                EtwFrame::CastDiscovery { connection } => {
+                    self.connections.insert(*connection);
+                }
+                // 句柄会被 HCI 复用；新的连接完成先清掉上次残留，避免把后来连上的
+                // 非 Chromecast 设备（如小米遥控器）误当 Chromecast 而吞掉发现/报告。
+                EtwFrame::ConnectionComplete { connection, .. } => {
+                    self.connections.remove(connection);
+                }
+                EtwFrame::Disconnected { connection, .. } => {
+                    self.connections.remove(connection);
+                }
+                _ => {}
+            }
+        }
+
+        fn suppresses(&self, frame: &EtwFrame) -> bool {
+            match frame {
+                EtwFrame::Discovery { connection, .. } | EtwFrame::KeyReport { connection, .. } => {
+                    self.connections.contains(connection)
+                }
+                EtwFrame::CastDiscovery { .. } => false,
+                EtwFrame::CastNotification {
+                    connection,
+                    truncated,
+                    expected_value_len,
+                    payload,
+                    ..
+                } => {
+                    if !self.connections.contains(connection) {
+                        return true;
+                    }
+                    if !truncated && sayall_windows::chromecast::is_atvv_control_payload(payload) {
+                        // ATVV CONTROL 的已知小通知不是按键报告，丢弃以免应用误记 layout_unrecognized。
+                        return true;
+                    }
+                    let len = if *truncated {
+                        usize::from(*expected_value_len)
+                    } else {
+                        payload.len()
+                    };
+                    !matches!(len, 2 | 3 | 4 | 5 | 8)
+                }
+                _ => false,
+            }
         }
     }
 
@@ -1120,7 +1191,10 @@ mod collector {
     /// 重建，返回/音量± 三键一直失效到应用重启。连接/断开/发现是绑定状态，
     /// 不产生按键动作，暂停期间必须继续转发。
     fn paused_drops_frame(frame: &EtwFrame) -> bool {
-        matches!(frame, EtwFrame::KeyReport { .. })
+        matches!(
+            frame,
+            EtwFrame::KeyReport { .. } | EtwFrame::CastNotification { .. }
+        )
     }
 
     fn record_for_frame(frame: EtwFrame) -> Option<Vec<u8>> {
@@ -1151,6 +1225,22 @@ mod collector {
                 connection,
                 address,
             } => Some(encode::connection(connection, &address).to_vec()),
+            EtwFrame::CastDiscovery { connection } => {
+                Some(encode::cast_discovery(connection).to_vec())
+            }
+            EtwFrame::CastNotification {
+                connection,
+                attribute,
+                truncated,
+                expected_value_len,
+                payload,
+            } => encode::cast_notification(
+                connection,
+                attribute,
+                truncated,
+                expected_value_len,
+                &payload,
+            ),
         }
     }
 
@@ -1285,6 +1375,107 @@ mod collector {
         use super::*;
         use sayall_windows::bthport_etw::PipelineEvent;
         use sayall_windows::bthport_etw_relay::RecordReader;
+
+        #[test]
+        fn cast_routing_forwards_only_known_chromecast_notifications() {
+            let mut routing = CastRouting::default();
+            let cast = EtwFrame::CastNotification {
+                connection: 0x0201,
+                attribute: 0x0029,
+                truncated: false,
+                expected_value_len: 8,
+                payload: vec![0x07, 0, 0, 0, 0, 0, 0, 0],
+            };
+            // 尚未看到 Google 键服务发现：通知必须丢弃（避免其它 BLE 设备数据出境）。
+            assert!(routing.suppresses(&cast));
+            routing.observe(&EtwFrame::CastDiscovery { connection: 0x0201 });
+            assert!(!routing.suppresses(&cast));
+            // 同一连接上的 AB5E 发现/0x0064 报告不再进入 RC003 管线。
+            assert!(routing.suppresses(&EtwFrame::Discovery {
+                connection: 0x0201,
+                mentions_rc003: true,
+            }));
+            assert!(routing.suppresses(&EtwFrame::KeyReport {
+                connection: 0x0201,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x00F1],
+            }));
+            // 其它连接不受影响。
+            assert!(!routing.suppresses(&EtwFrame::Discovery {
+                connection: 0x0200,
+                mentions_rc003: true,
+            }));
+            // 1 字节电池通知 / 7 字节控制帧不转发；3 字节 HID 报告转发。
+            for (len, should_forward) in
+                [(1usize, false), (2, true), (3, true), (7, false), (8, true)]
+            {
+                let frame = EtwFrame::CastNotification {
+                    connection: 0x0201,
+                    attribute: 0x0029,
+                    truncated: false,
+                    expected_value_len: len as u16,
+                    payload: vec![0; len],
+                };
+                assert_eq!(!routing.suppresses(&frame), should_forward, "len={len}");
+            }
+            routing.observe(&EtwFrame::Disconnected {
+                connection: 0x0201,
+                reason: None,
+            });
+            assert!(routing.suppresses(&cast));
+
+            // HCI 句柄复用：未见到断开就收到新的连接完成时必须清掉旧标记，
+            // 否则后来连上的小米遥控器发现/报告会被误吞、三键绑定失败。
+            routing.observe(&EtwFrame::CastDiscovery { connection: 0x0202 });
+            let reused_cast = EtwFrame::CastNotification {
+                connection: 0x0202,
+                attribute: 0x0029,
+                truncated: false,
+                expected_value_len: 8,
+                payload: vec![0x07, 0, 0, 0, 0, 0, 0, 0],
+            };
+            assert!(!routing.suppresses(&reused_cast));
+            routing.observe(&EtwFrame::ConnectionComplete {
+                connection: 0x0202,
+                address: [1, 2, 3, 4, 5, 6],
+            });
+            assert!(!routing.suppresses(&EtwFrame::Discovery {
+                connection: 0x0202,
+                mentions_rc003: true,
+            }));
+            assert!(routing.suppresses(&reused_cast));
+        }
+
+        #[test]
+        fn cast_frames_encode_and_pause_drops_them() {
+            let discovery = record_for_frame(EtwFrame::CastDiscovery { connection: 0x0201 })
+                .expect("cast discovery record");
+            assert_eq!(discovery, encode::cast_discovery(0x0201).to_vec());
+            let key = record_for_frame(EtwFrame::CastNotification {
+                connection: 0x0201,
+                attribute: 0x0029,
+                truncated: false,
+                expected_value_len: 8,
+                payload: vec![0x07, 0, 0, 0, 0, 0, 0, 0],
+            })
+            .expect("cast key record");
+            assert_eq!(
+                key,
+                encode::cast_notification(0x0201, 0x0029, false, 8, &[0x07, 0, 0, 0, 0, 0, 0, 0])
+                    .unwrap()
+            );
+            assert!(paused_drops_frame(&EtwFrame::CastNotification {
+                connection: 0x0201,
+                attribute: 0x0029,
+                truncated: false,
+                expected_value_len: 8,
+                payload: vec![0],
+            }));
+            assert!(!paused_drops_frame(&EtwFrame::CastDiscovery {
+                connection: 0x0201,
+            }));
+        }
 
         #[test]
         fn connection_filter_drops_known_other_discovery_without_target_mapping() {

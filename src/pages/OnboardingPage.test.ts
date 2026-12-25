@@ -58,6 +58,7 @@ const mocks = vi.hoisted(() => ({
   openVbCableDownloadPage: vi.fn(),
   openWindowsSettings: vi.fn(),
   getVoiceInputTool: vi.fn(),
+  getChromecastVoiceMode: vi.fn(),
   getVoiceHoldHotkey: vi.fn(),
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
@@ -126,6 +127,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     openVbCableDownloadPage: mocks.openVbCableDownloadPage,
     openWindowsSettings: mocks.openWindowsSettings,
     getVoiceInputTool: mocks.getVoiceInputTool,
+    getChromecastVoiceMode: mocks.getChromecastVoiceMode,
     getVoiceHoldHotkey: mocks.getVoiceHoldHotkey,
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
@@ -187,7 +189,7 @@ function runtimeWith(
     queuedSamples?: number;
     audioLastError?: string | null;
     connectionGeneration?: number;
-    remoteModel?: "rc001" | "rc003" | "unknown";
+    remoteModel?: "rc001" | "rc003" | "chromecast" | "unknown";
     staleRemoteEventCount?: number;
     voiceAudioHealth?: VoiceAudioHealth;
     phoneVoiceBrokerReady?: boolean;
@@ -336,6 +338,7 @@ function resetWizardMocks(): void {
     mocks.openVbCableDownloadPage.mockReset();
     mocks.openWindowsSettings.mockReset();
     mocks.getVoiceInputTool.mockReset();
+    mocks.getChromecastVoiceMode.mockReset();
     mocks.getVoiceHoldHotkey.mockReset();
     mocks.getOtherVoiceHotkey.mockReset();
     mocks.setOtherVoiceHotkey.mockReset();
@@ -401,6 +404,7 @@ function resetWizardMocks(): void {
       lastError: null,
     } satisfies AudioSnapshot);
     mocks.getVoiceInputTool.mockResolvedValue(null);
+    mocks.getChromecastVoiceMode.mockResolvedValue("toggle");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_control", "left_windows"] });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
@@ -774,7 +778,7 @@ describe("Onboarding wizard shell", () => {
     // 2026-10-13 现场定稿文案。
     expect(wrapper.text()).toContain("首次使用：遥控器怎么连电脑");
     expect(wrapper.text()).toContain(
-      "准备好：小米蓝牙语音遥控器 2 或 2 Pro（目前只支持这两种型号），并确保它有电。",
+      "准备好遥控器：小米蓝牙语音遥控器 2 或 2 Pro，或 Chromecast 语音遥控器，并确保它有电。",
     );
     expect(wrapper.text()).toContain(
       "在电脑上打开蓝牙设置（可直接点击下方按钮），打开电脑的蓝牙开关后点击「添加设备」然后选择「蓝牙」选项。",
@@ -793,9 +797,9 @@ describe("Onboarding wizard shell", () => {
     );
     // 底部那段提示按现场要求删掉。
     expect(wrapper.text()).not.toContain("设置中途可以随时退出");
-    // 编号连续 1–5（第 2 条下方是「打开蓝牙设置」按钮行，不占编号）。
+    // 编号连续 1–6（第 2 条下方是「打开蓝牙设置」按钮行，不占编号；第 6 条为 Chromecast 配对）。
     const nums = wrapper.findAll(".onboarding-num").map((node) => node.text());
-    expect(nums).toEqual(["1", "2", "3", "4", "5"]);
+    expect(nums).toEqual(["1", "2", "3", "4", "5", "6"]);
     const actionRow = wrapper.find(".onboarding-numlist-action");
     expect(actionRow.exists()).toBe(true);
     expect(actionRow.findAll("button").map((node) => node.text())).toEqual(["打开蓝牙设置"]);
@@ -1174,7 +1178,7 @@ describe("Onboarding wizard shell", () => {
     await wrapper.find(".onboarding-chips button").trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("正在寻找小米遥控器…");
+    expect(wrapper.text()).toContain("正在寻找遥控器…");
     expect(wrapper.text()).not.toContain("保持遥控器在旁边");
     wrapper.unmount();
   });
@@ -1190,8 +1194,8 @@ describe("Onboarding wizard shell", () => {
     expect(mocks.scanPairedRemotes).toHaveBeenCalledTimes(1);
     expect(mocks.connectRemote).toHaveBeenCalledWith("dev-1");
     // 自动扫描的结果行与设备卡都要出现（连接过程不再写进度消息，2026-10-13）。
-    expect(wrapper.text()).toContain("找到 1 个已配对的小米遥控器");
-    expect(wrapper.text()).toContain("已配对的小米蓝牙语音遥控器");
+    expect(wrapper.text()).toContain("找到 1 个已配对的遥控器");
+    expect(wrapper.text()).toContain("已配对的小米或 Chromecast 遥控器");
     const scan = onboardingEvents("action").filter((p) => p.reason === "scan_requested");
     // 2026-10-13：进入②步的自动扫描（entry）先带出列表，再由自动连接接手。
     expect(scan.map((p) => p.detail)).toEqual(["entry", "entry_found_1"]);
@@ -1209,7 +1213,7 @@ describe("Onboarding wizard shell", () => {
     const wrapper = await mountWizard(runtimeWith());
     // 2026-10-13 现场：进入②步先扫一次把设备列出来（不再等输入通道在位）。
     expect(mocks.scanPairedRemotes).toHaveBeenCalledTimes(1);
-    expect(wrapper.text()).toContain("找到 1 个已配对的小米遥控器");
+    expect(wrapper.text()).toContain("找到 1 个已配对的遥控器");
     // 未连接但输入通道还没在位：先不自动连接。
     expect(mocks.connectRemote).not.toHaveBeenCalled();
 
@@ -1231,7 +1235,7 @@ describe("Onboarding wizard shell", () => {
     await flushPromises();
 
     expect(mocks.connectRemote).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain("找到 2 个已配对的小米遥控器");
+    expect(wrapper.text()).toContain("找到 2 个已配对的遥控器");
     wrapper.unmount();
   });
 
@@ -1274,7 +1278,7 @@ describe("Onboarding wizard shell", () => {
     await flushPromises();
     await wrapper
       .findAll("button")
-      .find((button) => button.text().includes("已配对的小米蓝牙语音遥控器") && button.text().endsWith("连接"))!
+      .find((button) => button.text().includes("已配对的小米或 Chromecast 遥控器") && button.text().endsWith("连接"))!
       .trigger("click");
     await flushPromises();
 
@@ -2893,8 +2897,37 @@ describe("Onboarding voice test step", () => {
     expect(wrapper.text()).not.toContain("固定使用上面的快捷键");
     expect(
       wrapper.find("input.onboarding-voice-input").attributes("placeholder"),
-    ).toContain("按住语音键说话会自动转成文字");
+    ).toContain("点一下语音键开始");
     wrapper.unmount();
+  });
+
+  it("uses Chromecast tap copy for toggle mode and hold copy for hold mode", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    mocks.getChromecastVoiceMode.mockResolvedValue("toggle");
+    const tapWrapper = await mountWizard(
+      runtimeWith({ connectionPhase: "ready", bleVoiceReady: true, remoteModel: "chromecast" }),
+      { attach: true },
+    );
+    await flushPromises();
+    expect(tapWrapper.text()).toContain("按一下语音键开始，再按一下结束");
+    expect(tapWrapper.text()).toContain("按一下语音键开始说话");
+    expect(
+      tapWrapper.find("input.onboarding-voice-input").attributes("placeholder"),
+    ).toContain("点一下语音键开始");
+    tapWrapper.unmount();
+
+    mocks.getChromecastVoiceMode.mockResolvedValue("hold");
+    const holdWrapper = await mountWizard(
+      runtimeWith({ connectionPhase: "ready", bleVoiceReady: true, remoteModel: "chromecast" }),
+      { attach: true },
+    );
+    await flushPromises();
+    expect(holdWrapper.text()).toContain("按住遥控器语音键，试一句话");
+    expect(
+      holdWrapper.find("input.onboarding-voice-input").attributes("placeholder"),
+    ).toContain("按住语音键说话");
+    holdWrapper.unmount();
   });
 
   it("passes a held session once delivered samples and text are observed", async () => {
@@ -3650,7 +3683,7 @@ describe("Onboarding per-step diagnostics", () => {
     await flushPromises();
     await wrapper
       .findAll("button")
-      .find((button) => button.text().includes("已配对的小米蓝牙语音遥控器") && button.text().endsWith("连接"))!
+      .find((button) => button.text().includes("已配对的小米或 Chromecast 遥控器") && button.text().endsWith("连接"))!
       .trigger("click");
     await flushPromises();
 

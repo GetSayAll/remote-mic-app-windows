@@ -222,6 +222,9 @@ export default {
   "语音功能已就绪，按住遥控器语音键就能说话":
     "Voice is ready. Hold the remote's voice button and speak.",
   "正在寻找小米遥控器…": "Looking for Xiaomi remotes…",
+  "正在寻找遥控器…": "Looking for remotes…",
+  "找到 {count} 个已配对的遥控器": "Paired remotes found: {count}",
+  "没有找到已配对的遥控器": "No paired remote found",
   "找到 {count} 个已配对的小米遥控器":
     "Paired Xiaomi remotes found: {count}",
   "没有找到已配对的小米遥控器": "No paired Xiaomi remote found",
@@ -436,6 +439,16 @@ export default {
   // 语音输入页四步重设计 2026-12-20
   "选择语音输入工具": "Choose voice input tool",
   "选择要用的语音输入工具": "Choose the voice input tool you want to use",
+  "语音键模式": "Voice Button Mode",
+  "按一次说话": "Press Once to Talk",
+  "按一下开始收音，再按一下结束；适合豆包「免按模式」等点按式语音工具。":
+    "Press once to start recording, then again to stop. Fits tap-style voice tools such as Doubao Hands-Free mode.",
+  "按住语音键收音，松开即结束；适合豆包「长按模式」等按住式语音工具。":
+    "Hold the voice button to record and release to stop. Fits hold-style voice tools such as Doubao Hold mode.",
+  "点一下语音键开始，再点一下结束，比如说：按一下语音键说话会自动转成文字":
+    "Tap the voice button to start and tap again to stop, for example: tap the voice button to turn speech into text.",
+  "按一下开始，再按一下结束，让表达更轻松":
+    "Tap once to start, tap once to stop — speak with ease.",
   "设置前的提示": "Before you set up",
   "提前确认，避免快捷键冲突": "Check these first to avoid shortcut conflicts",
   "下载安装后打开语音输入工具": "Download, install, then open your voice input tool",
@@ -512,5 +525,21 @@ export default {
     "**Set the microphone**: select **CABLE Output** as the microphone in your voice tool",
   "**输入法设置**：在输入法设置里打开「全局快捷键」或「全局唤起语音」":
     "**IME settings**: enable “Global hotkey” or “Global voice activation” in the input method settings",
+  "睡眠后自动重连": "Reconnects automatically after sleep",
+  "正在寻找遥控器": "Looking for the remote",
+  "已连接 · 语音已就绪": "Connected · Voice ready",
+  "已连接 {count} 台": "{count} connected",
+  "当前": "Current",
+  "按哪支遥控器（按键或语音），哪支就会成为「当前」设备；「断开」只断这一支，其他遥控器继续工作。":
+    "Press a button or the voice key on a remote to make it the Current device. Disconnect only affects that remote; the others keep working.",
+  "设备未连接": "No device connected",
+  "设备配置会保留。": "Your device settings are kept.",
+  "查找设备": "Find device",
+  "连接过的设备": "Previously connected devices",
+  "这些设备均已连接": "These devices are connected",
+  "还没有连接过的设备。连接后会显示在这里。":
+    "No previously connected devices. New devices will appear here.",
+  "系统名称未知": "System name unknown",
+  "立即重新连接": "Reconnect now",
 
 } as Record<string, string>;

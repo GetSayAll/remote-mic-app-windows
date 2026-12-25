@@ -169,6 +169,11 @@ const mocks = vi.hoisted(() => ({
   endpoints: [] as AudioEndpoint[],
   captureEdgeHandler: null as ShortcutCaptureHandler | null,
   getConnectionSnapshot: vi.fn(),
+  getRemoteDevicesSnapshot: vi.fn(),
+  disconnectRemoteDevice: vi.fn(),
+  setActiveRemoteDevice: vi.fn(),
+  connectRemote: vi.fn(),
+  scanPairedRemotes: vi.fn(),
   getAudioSnapshot: vi.fn(),
   listAudioEndpoints: vi.fn(),
   selectAudioEndpoint: vi.fn(),
@@ -215,6 +220,11 @@ vi.mock("../lib/bridge", async (importOriginal) => {
   return {
     ...original,
     getConnectionSnapshot: mocks.getConnectionSnapshot,
+    getRemoteDevicesSnapshot: mocks.getRemoteDevicesSnapshot,
+    disconnectRemoteDevice: mocks.disconnectRemoteDevice,
+    setActiveRemoteDevice: mocks.setActiveRemoteDevice,
+    connectRemote: mocks.connectRemote,
+    scanPairedRemotes: mocks.scanPairedRemotes,
     getAudioSnapshot: mocks.getAudioSnapshot,
     listAudioEndpoints: mocks.listAudioEndpoints,
     selectAudioEndpoint: mocks.selectAudioEndpoint,
@@ -261,6 +271,13 @@ beforeEach(() => {
   mocks.getVbCableServiceInstalled.mockResolvedValue(false);
   mocks.saveOtherVoiceShortcut.mockImplementation(async (hotkey) => hotkey);
   mocks.getVoiceToolHotkey.mockResolvedValue(null);
+  mocks.getRemoteDevicesSnapshot.mockResolvedValue([]);
+  mocks.disconnectRemoteDevice.mockResolvedValue(emptyConnection);
+  mocks.setActiveRemoteDevice.mockResolvedValue(emptyConnection);
+  mocks.connectRemote.mockReset();
+  mocks.connectRemote.mockResolvedValue(emptyConnection);
+  mocks.scanPairedRemotes.mockReset();
+  mocks.scanPairedRemotes.mockResolvedValue([]);
   mocks.setVoiceToolHotkey.mockImplementation(async (_tool, keys) => keys);
   mocks.getVoiceCustomShortcuts.mockResolvedValue([]);
   mocks.setVoiceCustomShortcuts.mockImplementation(async (shortcuts) => shortcuts);
@@ -407,6 +424,9 @@ describe("VB-CABLE first-launch guidance", () => {
         batteryLevel: 80,
       };
       mocks.getConnectionSnapshot.mockResolvedValue(connected);
+      mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+        { deviceId: "remote-1", token: "token-1", active: true, connection: connected },
+      ]);
       return mount(ConnectionPage, {
         props: {
           runtime: {
@@ -430,15 +450,13 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(columns[0].children[0].classList.contains("connection-remote-card")).toBe(true);
     expect(columns[0].children[1].classList.contains("connection-device-card")).toBe(true);
     expect(columns[1].children[0].classList.contains("mobile-remote-card")).toBe(true);
-    expect(rc003.find(".connection-remote-card .remote-photo-frame img").attributes("src"))
-      .toBe("/RC003-remote-photo@2x.webp");
+    expect(rc003.find(".connection-remote-card .remote-device-title").text()).toContain("2 Pro");
     expect(rc003.find(".setup-card").exists()).toBe(false);
     rc003.unmount();
 
     const rc001 = mounted("rc001");
     await flushPromises();
-    expect(rc001.find(".connection-remote-card .remote-photo-frame img").attributes("src"))
-      .toBe("/RC001-remote-photo@2x.webp");
+    expect(rc001.find(".connection-remote-card .remote-device-title").text()).toContain("小米蓝牙语音遥控器 2");
     rc001.unmount();
   });
 
@@ -450,6 +468,9 @@ describe("VB-CABLE first-launch guidance", () => {
   ] as const)("reports %s accurately in the overview (absent=%s)", async (phase, remoteAbsent, message) => {
     const connection = { ...emptyConnection, phase, remoteAbsent };
     mocks.getConnectionSnapshot.mockResolvedValue(connection);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "remote-1", token: "token-1", active: true, connection },
+    ]);
     const wrapper = mount(ConnectionPage, {
       props: {
         runtime: { ...runtime, platform: { ...runtime.platform, connection } },
@@ -461,7 +482,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(status.text()).toContain(message);
     expect(status.text()).not.toContain("遥控器已连接");
     expect(status.find(".tone-success").exists()).toBe(false);
-    expect(wrapper.find(".remote-summary .status-action").exists()).toBe(true);
+    expect(wrapper.get(".connection-remote-card .remote-device-action").text()).toBe("断开");
     wrapper.unmount();
   });
 
@@ -492,16 +513,23 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("uses one aligned status icon per remote status line", async () => {
+  it("shows a status dot in each connected remote device card", async () => {
+    const connected = {
+      ...emptyConnection,
+      phase: "ready" as const,
+      remoteName: "小米蓝牙语音遥控器 2 Pro",
+      remoteModel: "rc003" as const,
+      batteryLevel: 80,
+    };
+    mocks.getConnectionSnapshot.mockResolvedValue(connected);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "remote-1", token: "token-1", active: true, connection: connected },
+    ]);
     const wrapper = mount(ConnectionPage, { props: { runtime, connectionLayout: "private" } });
     await flushPromises();
 
-    const remoteLines = wrapper.findAll(".remote-status-line");
-    expect(remoteLines.length).toBeGreaterThan(0);
-    for (const line of remoteLines) {
-      expect(line.find("svg.remote-status-icon").exists()).toBe(true);
-      expect(line.find(".status-dot").exists()).toBe(false);
-    }
+    const card = wrapper.get(".remote-device-card");
+    expect(card.find(".device-status .status-dot").exists()).toBe(true);
     const audioHeading = wrapper.get(".status-heading");
     expect(audioHeading.find(".status-dot").exists()).toBe(true);
     expect(audioHeading.find("strong").exists()).toBe(true);
@@ -3292,6 +3320,207 @@ describe("遥控器没有响应时的排查卡", () => {
     const card = wrapper.find(".reconnect-repair-hint");
     expect(card.exists()).toBe(true);
     expect(card.text()).toContain("删除这支遥控器");
+    wrapper.unmount();
+  });
+});
+
+describe("Mac 风格多遥控器连接页（2026-12-24）", () => {
+  beforeEach(stubConnectionPageBridge);
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const rc003Connected: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "ready",
+    remoteName: "MI RC",
+    remoteModel: "rc003",
+    batteryLevel: 25,
+    powerNotificationsAvailable: true,
+  };
+  const chromecastConnected: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "ready",
+    remoteName: "Chromecast Remote",
+    remoteModel: "chromecast",
+    batteryLevel: 100,
+  };
+  const rc003Offline: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "disconnected",
+    remoteName: "MI RC",
+    remoteModel: "rc003",
+  };
+
+  function mountPrivate(): VueWrapper {
+    return mount(ConnectionPage, {
+      props: { runtime, connectionLayout: "private" },
+    });
+  }
+
+  it("在线设备各一张 Mac 三行卡片，底部「连接过的设备」不再重复列出已连接项", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue(rc003Connected);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Connected },
+      { deviceId: "cast-id", token: "cast-token", active: false, connection: chromecastConnected },
+    ]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    const cards = wrapper.findAll(".connection-remote-card .remote-device-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0].find(".remote-device-title").text()).toBe("小米蓝牙语音遥控器 2 Pro");
+    expect(cards[0].find(".remote-device-system").text()).toBe("MI RC");
+    expect(cards[0].find(".device-status-text").text()).toBe("已连接");
+    expect(cards[0].text()).toContain("25%");
+    expect(cards[0].classes()).toContain("current");
+    expect(cards[1].find(".remote-device-title").text()).toBe("Chromecast 语音遥控器");
+    expect(cards[1].find(".remote-device-system").text()).toBe("Chromecast Remote");
+    expect(cards[1].text()).toContain("100%");
+    expect(cards[1].classes()).not.toContain("current");
+
+    expect(wrapper.findAll(".connection-device-card .device-list li")).toHaveLength(0);
+    const history = wrapper.get(".connection-history");
+    expect(history.text()).toContain("连接过的设备");
+    expect(history.text()).toContain("这些设备均已连接");
+    expect(wrapper.findAll(".connection-history .remote-device-card")).toHaveLength(0);
+
+    const photo = wrapper.get(".connection-remote-card .remote-photo-frame img");
+    expect(photo.attributes("src")).toContain("RC003-remote-photo");
+    const statusLines = wrapper.get(".connection-remote-card .remote-status-lines").text();
+    expect(statusLines).toContain("遥控器已连接");
+    expect(statusLines).toContain("睡眠唤醒后自动重连");
+    wrapper.unmount();
+  });
+
+  it("活动设备离线但另一支在线时，仍显示在线设备的真机图与已连接状态（不出现「遥控器未连接。」）", async () => {
+    // 真机 2026-12-24：全局连接快照停在旧活动设备（小米离线），Chromecast 在线。
+    mocks.getConnectionSnapshot.mockResolvedValue(rc003Offline);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Offline },
+      { deviceId: "cast-id", token: "cast-token", active: false, connection: chromecastConnected },
+    ]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    const cards = wrapper.findAll(".connection-remote-card .remote-device-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].find(".remote-device-title").text()).toBe("Chromecast 语音遥控器");
+    expect(cards[0].classes()).toContain("current");
+    const photo = wrapper.get(".connection-remote-card .remote-photo-frame img");
+    expect(photo.attributes("src")).toContain("chromecast-remote-photo");
+    const statusLines = wrapper.get(".connection-remote-card .remote-status-lines").text();
+    expect(statusLines).toContain("遥控器已连接");
+    expect(statusLines).not.toContain("遥控器未连接。");
+
+    const historyCards = wrapper.findAll(".connection-history .remote-device-card");
+    expect(historyCards).toHaveLength(1);
+    expect(historyCards[0].find(".remote-device-title").text()).toBe("小米蓝牙语音遥控器 2 Pro");
+    expect(historyCards[0].find(".remote-device-system").text()).toBe("MI RC");
+    expect(historyCards[0].find(".device-status-text").text()).toBe("未连接");
+    expect(historyCards[0].find(".remote-device-action").text()).toBe("连接");
+    wrapper.unmount();
+  });
+
+  it("点击在线卡片切换当前设备、点「断开」只断该设备，点历史卡片「连接」连回该设备", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue(rc003Offline);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Offline },
+      { deviceId: "cast-id", token: "cast-token", active: false, connection: chromecastConnected },
+    ]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    const castCard = wrapper.get(".connection-remote-card .remote-device-card");
+    await castCard.trigger("click");
+    await vi.waitFor(() => {
+      expect(mocks.setActiveRemoteDevice).toHaveBeenCalledWith("cast-id");
+    });
+
+    await castCard.get(".remote-device-action").trigger("click");
+    await vi.waitFor(() => {
+      expect(mocks.disconnectRemoteDevice).toHaveBeenCalledWith("cast-id");
+    });
+    expect(mocks.setActiveRemoteDevice).toHaveBeenCalledTimes(1);
+
+    await wrapper.get(".connection-history .remote-device-action").trigger("click");
+    await vi.waitFor(() => {
+      expect(mocks.connectRemote).toHaveBeenCalledWith("rc003-id");
+    });
+    wrapper.unmount();
+  });
+
+  it("没有在线设备时显示 Mac 空状态；无历史时提供「查找设备」，有离线历史时列出可连接卡片", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    const empty = wrapper.get(".connection-remote-empty");
+    expect(empty.text()).toContain("设备未连接");
+    expect(empty.text()).toContain("设备配置会保留。");
+    const findButton = empty.findAll("button").find((button) => button.text() === "查找设备");
+    expect(findButton).toBeTruthy();
+    await findButton!.trigger("click");
+    await flushPromises();
+    expect(mocks.scanPairedRemotes).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Offline },
+    ]);
+    const wrapper2 = mountPrivate();
+    await flushPromises();
+    const empty2 = wrapper2.get(".connection-remote-empty");
+    expect(empty2.text()).toContain("设备未连接");
+    expect(empty2.text()).toContain("设备配置会保留。");
+    expect(empty2.findAll("button").find((button) => button.text() === "查找设备")).toBeUndefined();
+    expect(wrapper2.find(".connection-remote-card .remote-photo-frame").exists()).toBe(false);
+    const historyCards = wrapper2.findAll(".connection-history .remote-device-card");
+    expect(historyCards).toHaveLength(1);
+    expect(historyCards[0].text()).toContain("小米蓝牙语音遥控器 2 Pro");
+    wrapper2.unmount();
+  });
+
+  it("「连接过的设备」可折叠/展开；扫描到的新遥控器以历史卡片出现并可连接", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue(rc003Connected);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Connected },
+    ]);
+    mocks.scanPairedRemotes.mockResolvedValue([
+      {
+        id: "cast-id",
+        name: "Chromecast Remote",
+        model: "chromecast",
+        isSupportedCandidate: true,
+        token: "cast-token",
+      },
+    ]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    expect(wrapper.findAll(".connection-remote-card .remote-device-card")).toHaveLength(1);
+    await wrapper.get(".connect-remote-row").trigger("click");
+    await flushPromises();
+    expect(mocks.scanPairedRemotes).toHaveBeenCalledTimes(1);
+
+    const historyCards = wrapper.findAll(".connection-history .remote-device-card");
+    expect(historyCards).toHaveLength(1);
+    expect(historyCards[0].find(".remote-device-title").text()).toBe("Chromecast 语音遥控器");
+    expect(historyCards[0].find(".remote-device-system").text()).toBe("Chromecast Remote");
+    expect(historyCards[0].find(".device-status-text").text()).toBe("未连接");
+
+    const toggle = wrapper.get(".connection-history-toggle");
+    await toggle.trigger("click");
+    expect(wrapper.findAll(".connection-history .remote-device-card")).toHaveLength(0);
+    await toggle.trigger("click");
+    expect(wrapper.findAll(".connection-history .remote-device-card")).toHaveLength(1);
+
+    await wrapper.get(".connection-history .remote-device-action").trigger("click");
+    await vi.waitFor(() => {
+      expect(mocks.connectRemote).toHaveBeenCalledWith("cast-id");
+    });
     wrapper.unmount();
   });
 });

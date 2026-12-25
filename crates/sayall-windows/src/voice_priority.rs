@@ -437,7 +437,9 @@ fn worker_loop(
             let mut policy_skip = false;
             if should_discover && retry_allowed {
                 last_discovery = Instant::now();
-                match connected_hid_devices(crate::remote_target::get()) {
+                // 多遥控器（2026-12-24）：排除全部已连接遥控器地址（不只当前一支），
+                // 让它们在语音期间都能拿到 15 ms 的连接参数。
+                match connected_hid_devices(&crate::remote_target::addresses()) {
                     Ok(devices) => {
                         last_failure = None;
                         let candidates = devices.len();
@@ -624,10 +626,10 @@ fn set_state(
     }
 }
 
-fn connected_hid_devices(exclude: Option<u64>) -> Result<Vec<(u64, BluetoothLEDevice)>, String> {
-    let Some(exclude) = exclude else {
+fn connected_hid_devices(exclude: &[u64]) -> Result<Vec<(u64, BluetoothLEDevice)>, String> {
+    if exclude.is_empty() {
         return Ok(Vec::new());
-    };
+    }
     let selector = BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(
         BluetoothConnectionStatus::Connected,
     )
@@ -655,7 +657,7 @@ fn connected_hid_devices(exclude: Option<u64>) -> Result<Vec<(u64, BluetoothLEDe
         let Some(address) = crate::ble::bluetooth_address_from_device_id(&id.to_string()) else {
             continue;
         };
-        if address == 0 || address == exclude {
+        if address == 0 || exclude.contains(&address) {
             continue;
         }
         let device = match BluetoothLEDevice::FromBluetoothAddressAsync(address)

@@ -22,10 +22,13 @@ pub enum RemoteButton {
     VolumeMute,
     VolumeUp,
     VolumeDown,
+    Youtube,
+    Netflix,
+    Input,
 }
 
 /// 语义按键的稳定顺序：key_gate 的映射位掩码、UI 画布布局都依赖该表。
-pub const ALL_BUTTONS: [RemoteButton; 13] = [
+pub const ALL_BUTTONS: [RemoteButton; 16] = [
     RemoteButton::Back,
     RemoteButton::Ok,
     RemoteButton::Tv,
@@ -39,6 +42,9 @@ pub const ALL_BUTTONS: [RemoteButton; 13] = [
     RemoteButton::VolumeMute,
     RemoteButton::VolumeUp,
     RemoteButton::VolumeDown,
+    RemoteButton::Youtube,
+    RemoteButton::Netflix,
+    RemoteButton::Input,
 ];
 
 /// Report ID 1 中可进入按键映射引擎的全部语义按键。
@@ -101,6 +107,9 @@ impl RemoteButton {
             Self::VolumeMute => "button.volume_mute",
             Self::VolumeUp => "button.volume_up",
             Self::VolumeDown => "button.volume_down",
+            Self::Youtube => "button.youtube",
+            Self::Netflix => "button.netflix",
+            Self::Input => "button.input",
         }
     }
 
@@ -198,6 +207,24 @@ pub struct RawInputSnapshot {
     /// 所以「键盘报文是否仍在到达」才是"原生交付是否真的在发生"的直接证据。
     #[serde(skip)]
     pub last_keyboard_report_at: Option<Instant>,
+    /// 多遥控器（2026-12-25）：按设备 token 记录最近一次遥控器**键盘报文**时刻。
+    ///
+    /// `OrdinaryGate` 必须按本设备判断原生交付活性：另一台正常遥控器的 Raw
+    /// 报文不能让本设备（D2 改绑后仅 ETW）被误判为原生仍活跃而丢键；反向也
+    /// 不能让本设备的旧报文影响另一台。无设备标识的旧路径仍读全局字段。
+    #[serde(skip)]
+    pub last_keyboard_report_at_by_device: BTreeMap<String, Instant>,
+}
+
+impl RawInputSnapshot {
+    /// 记录一次已归因的遥控器键盘报文。`device = None` 只更新旧全局时间戳。
+    pub fn record_keyboard_report(&mut self, device: Option<&str>, at: Instant) {
+        self.last_keyboard_report_at = Some(at);
+        if let Some(token) = device {
+            self.last_keyboard_report_at_by_device
+                .insert(token.to_owned(), at);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,9 +282,24 @@ pub fn normalize_device_path(path: &str) -> String {
 /// - `target = None`（还没连任何一支）：沿用旧行为——只认绑定路径。
 pub fn report_path_accepted(bound_path: &str, target: Option<u64>, report_path: &str) -> bool {
     match target {
-        Some(address) => crate::remote_target::matches_address(report_path, address),
-        None => normalize_device_path(report_path) == normalize_device_path(bound_path),
+        Some(address) => report_path_accepted_for_targets(bound_path, &[address], report_path),
+        None => report_path_accepted_for_targets(bound_path, &[], report_path),
     }
+}
+
+/// 多遥控器（2026-12-24，对齐 Mac 同时连接多只遥控器）：`targets` 为已连接/在用的
+/// 全部遥控器地址，报文属于**任一**一支即接受；集合为空时沿用旧行为（只认绑定路径）。
+pub fn report_path_accepted_for_targets(
+    bound_path: &str,
+    targets: &[u64],
+    report_path: &str,
+) -> bool {
+    if targets.is_empty() {
+        return normalize_device_path(report_path) == normalize_device_path(bound_path);
+    }
+    targets
+        .iter()
+        .any(|address| crate::remote_target::matches_address(report_path, *address))
 }
 
 /// 报告流间隔的日志判据（纯函数，单测覆盖）。
@@ -294,13 +336,29 @@ pub fn select_single_device_path(paths: &[String]) -> Result<String, DevicePathE
 ///   之间绑错设备（用户按 A 支、程序听 B 支），比暂时不绑定更糟。
 pub fn filter_paths_for_target(paths: &[String], target: Option<u64>) -> Vec<String> {
     match target {
-        None => paths.to_vec(),
-        Some(address) => paths
-            .iter()
-            .filter(|path| crate::remote_target::matches_address(path, address))
-            .cloned()
-            .collect(),
+        None => filter_paths_for_targets(paths, &[]),
+        Some(address) => filter_paths_for_targets(paths, &[address]),
     }
+}
+
+/// 多遥控器（2026-12-24）：按**全部已连接遥控器地址**收窄候选。
+///
+/// - `targets` 为空（还没有任何目标地址）⇒ 原样返回，与旧行为一致；
+/// - 非空 ⇒ 只留属于任一目标地址的候选；**一个都不匹配时返回空**，由调用方按
+///   「设备不在位」处理（转等待、等接口恢复）——绝不退回未过滤集合。
+pub fn filter_paths_for_targets(paths: &[String], targets: &[u64]) -> Vec<String> {
+    if targets.is_empty() {
+        return paths.to_vec();
+    }
+    paths
+        .iter()
+        .filter(|path| {
+            targets
+                .iter()
+                .any(|address| crate::remote_target::matches_address(path, *address))
+        })
+        .cloned()
+        .collect()
 }
 
 /// 在多个候选中选出唯一绑定，且**优先保持既有绑定**（2026-09-18）。
@@ -979,6 +1037,59 @@ mod tests {
         assert!(!report_path_accepted(bound, None, other));
     }
 
+    /// 多遥控器（2026-12-24）：两支遥控器都在用时，任一支的报文都接受；
+    /// 不在集合里的第三支仍不算；集合为空时退回"只认绑定路径"。
+    #[test]
+    fn report_path_accepted_for_targets_accepts_every_connected_remote() {
+        let first = 0xc05d_39c2_d9db_u64;
+        let second = 0xe855_40b1_b76b_u64;
+        let first_path = "\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&012717_pid&32b8_rev&00a4_c05d39c2d9db#a&29fe826e&2&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+        let second_path = "\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&012717_pid&32b8_rev&00a4_e85540b1b76b#a&842e54&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+        let third_path = "\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&012717_pid&32b8_rev&00a4_001122334455#a&1&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+
+        assert!(report_path_accepted_for_targets(
+            first_path,
+            &[first, second],
+            first_path
+        ));
+        assert!(report_path_accepted_for_targets(
+            first_path,
+            &[first, second],
+            second_path
+        ));
+        assert!(!report_path_accepted_for_targets(
+            first_path,
+            &[first, second],
+            third_path
+        ));
+        // 集合为空：退回旧行为（只认绑定路径）。
+        assert!(report_path_accepted_for_targets(
+            first_path,
+            &[],
+            first_path
+        ));
+        assert!(!report_path_accepted_for_targets(
+            first_path,
+            &[],
+            second_path
+        ));
+
+        // 候选过滤按集合收窄：两支都保留，第三支被过滤掉。
+        let paths = vec![
+            first_path.to_owned(),
+            second_path.to_owned(),
+            third_path.to_owned(),
+        ];
+        assert_eq!(
+            filter_paths_for_targets(&paths, &[first, second]),
+            vec![first_path.to_owned(), second_path.to_owned()]
+        );
+        // 集合为空：原样返回（旧行为）。
+        assert_eq!(filter_paths_for_targets(&paths, &[]), paths);
+        // 一个都不匹配：返回空（绝不退回未过滤集合）。
+        assert!(filter_paths_for_targets(&paths, &[0x9999_9999_9999]).is_empty());
+    }
+
     #[test]
     fn report_flow_gap_logs_first_and_long_gaps_only() {
         let now = Instant::now();
@@ -1116,16 +1227,35 @@ mod tests {
     }
 
     #[test]
-    fn remote_button_usage_table_is_a_complete_bijection() {
-        assert_eq!(REMOTE_BUTTON_USAGES.len(), ALL_BUTTONS.len());
+    fn xiaomi_button_usage_table_covers_xiaomi_buttons_and_new_buttons_are_cast_only() {
+        let xiaomi: Vec<_> = ALL_BUTTONS
+            .iter()
+            .copied()
+            .filter(|button| {
+                !matches!(
+                    button,
+                    RemoteButton::Youtube | RemoteButton::Netflix | RemoteButton::Input
+                )
+            })
+            .collect();
+        assert_eq!(REMOTE_BUTTON_USAGES.len(), xiaomi.len());
         let usages: BTreeSet<_> = REMOTE_BUTTON_USAGES
             .iter()
             .map(|(_, usage)| *usage)
             .collect();
-        assert_eq!(usages.len(), ALL_BUTTONS.len());
-        for button in ALL_BUTTONS {
+        assert_eq!(usages.len(), xiaomi.len());
+        for button in xiaomi {
             let usage = usage_for_button(button);
             assert_eq!(button_for_usage(usage), Some(button));
+        }
+        for button in [
+            RemoteButton::Youtube,
+            RemoteButton::Netflix,
+            RemoteButton::Input,
+        ] {
+            assert!(REMOTE_BUTTON_USAGES
+                .iter()
+                .all(|(candidate, _)| *candidate != button));
         }
         assert_eq!(button_for_usage(0x003E), None, "voice stays on ATVV");
     }
@@ -1193,6 +1323,7 @@ mod tests {
         assert!(releases.iter().all(|edge| !edge.is_pressed));
         assert!(merger.release_all().is_empty());
     }
+
     fn edge(button: RemoteButton, is_pressed: bool) -> Vec<ButtonEdge> {
         vec![ButtonEdge { button, is_pressed }]
     }
@@ -1473,5 +1604,41 @@ mod tests {
             );
         }
         assert!(merger.active_button_set().is_empty());
+    }
+
+    /// 多遥控器：键盘报文活性按设备 token 记录，互不覆盖。
+    #[test]
+    fn keyboard_report_liveness_is_tracked_per_device() {
+        let t0 = Instant::now();
+        let mut snapshot = RawInputSnapshot::default();
+        snapshot.record_keyboard_report(Some("c05d39c2d9db"), t0);
+        assert_eq!(snapshot.last_keyboard_report_at, Some(t0));
+        let second_at = t0 + Duration::from_secs(1);
+        snapshot.record_keyboard_report(Some("e85540b1b76b"), second_at);
+        assert_eq!(
+            snapshot
+                .last_keyboard_report_at_by_device
+                .get("c05d39c2d9db")
+                .copied(),
+            Some(t0)
+        );
+        assert_eq!(
+            snapshot
+                .last_keyboard_report_at_by_device
+                .get("e85540b1b76b")
+                .copied(),
+            Some(second_at)
+        );
+        // 无设备标识仍更新全局字段，不污染任何设备条目。
+        let third_at = t0 + Duration::from_secs(2);
+        snapshot.record_keyboard_report(None, third_at);
+        assert_eq!(snapshot.last_keyboard_report_at, Some(third_at));
+        assert_eq!(
+            snapshot
+                .last_keyboard_report_at_by_device
+                .get("c05d39c2d9db")
+                .copied(),
+            Some(t0)
+        );
     }
 }

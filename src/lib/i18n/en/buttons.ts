@@ -123,6 +123,9 @@ export default {
   "返回键": "Back button",
   "确定键": "OK button",
   "TV 键": "TV button",
+  "输入源键": "Input button",
+  "Chromecast 语音遥控器": "Chromecast Voice Remote",
+  "Chromecast 语音遥控器示意图": "Chromecast Voice Remote illustration",
   "主页键": "Home button",
   "右键": "Right button",
   "左键": "Left button",
@@ -138,6 +141,8 @@ export default {
   "语音触发键": "Voice trigger",
   "按住说话": "Hold to Talk",
   "按下开始、松开结束；不参与自定义映射，不加双击或长按延迟。": "Press to start, release to stop. Not part of custom mappings and no double-click or long-press delay.",
+  "按一下开始、再按一下结束；不参与自定义映射，不加双击或长按延迟。": "Tap once to start, tap again to stop. Not part of custom mappings and no double-click or long-press delay.",
+  "可在「语音输入」页切换按一次说话或按住说话；不参与自定义映射，不加双击或长按延迟。": "Switch between Press Once to Talk and Hold to Talk on the Voice Input page. Not part of custom mappings and no double-click or long-press delay.",
   "当前：{summary}": "Current: {summary}",
   "停用此动作": "Disable This Action",
   "全部": "All",
@@ -317,4 +322,7 @@ export default {
     "Open Common Phrases requires Plus membership. Subscribe to use it.",
   "有按键没能送达：当前窗口的应用以管理员身份运行时，Windows 会拦截无线麦发送的按键。请取消它的“以管理员身份运行”后再试。":
     "Some button presses could not be delivered: when the app in the current window runs as administrator, Windows blocks the keys SayAll sends. Turn off \u201cRun as administrator\u201d for that app and try again.",
+  "小米遥控器 2 Pro": "Xiaomi Remote 2 Pro",
+  "小米遥控器 2": "Xiaomi Remote 2",
+  "小米遥控器": "Xiaomi Remote",
 } as Record<string, string>;

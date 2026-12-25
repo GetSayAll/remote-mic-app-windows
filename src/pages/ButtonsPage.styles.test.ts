@@ -72,8 +72,20 @@ describe("按键页结构与样式同步", () => {
     const canvasRules = styles.match(/(?:^|\n)\.mapping-canvas\s*\{[^}]*\}/g) ?? [];
     expect(canvasRules.length).toBeGreaterThan(0);
     for (const rule of canvasRules) {
-      expect(rule).toContain("calc(-582px * (1 - var(--map-scale)) + 5px)");
+      // 画布高度按型号由组件内联 --canvas-height 提供（小米与 Chromecast 均为 582）；
+      // scale=1 时默认 582 与旧公式 calc(-582px * (1 - var(--map-scale)) + 5px) 等价。
+      expect(rule).toContain(
+        "calc(var(--canvas-height, 582px) * (var(--map-scale) - 1) + 5px)",
+      );
     }
+  });
+
+  it("遥控器透明图不拦截卡片/动作格点击，按下高亮不叠加双层橙色描边", () => {
+    const photoRule = styles.match(/(?:^|\n)\.remote-photo\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(photoRule).toContain("pointer-events: none");
+    expect(photoRule).not.toContain("z-index: 1");
+    expect(styles).toContain(".mapping-card.active, .mapping-card.flashed");
+    expect(styles).not.toContain("box-shadow: 0 0 0 2px var(--pressed-ring)");
   });
 
   it("键位方案提示文字与上方胶囊行多留 2px 间距", () => {

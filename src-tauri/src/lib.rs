@@ -6,7 +6,7 @@ use sayall_windows::send_input::{
 };
 use sayall_windows::{
     AudioEndpoint, AudioSnapshot, ConnectionSnapshot, PairedRemote, PlatformSnapshot,
-    WindowsPlatform,
+    RemoteDeviceSnapshot, WindowsPlatform,
 };
 use serde::{Deserialize, Serialize};
 use settings::SettingsStore;
@@ -53,7 +53,9 @@ use recommendations::{
     retry_recommendations, set_recommendations_header_offset, show_recommendations,
     update_recommendations_accent,
 };
-use sayall_core::{AppIconIdentifier, AppLanguage, ThemePreference, VoiceInputTool};
+use sayall_core::{
+    AppIconIdentifier, AppLanguage, ChromecastVoiceMode, ThemePreference, VoiceInputTool,
+};
 use updater::{
     check_app_update, get_app_update_preferences, install_app_update, set_app_update_preferences,
 };
@@ -1742,6 +1744,54 @@ async fn get_connection_snapshot(
         .map_err(|error| format!("读取连接状态失败：{error}"))
 }
 
+/// 多遥控器（2026-12-24）：所有已记住/已连接设备的快照（界面多设备卡片）。
+#[tauri::command]
+async fn get_remote_devices_snapshot(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<RemoteDeviceSnapshot>, String> {
+    let platform = Arc::clone(&state.platform);
+    tauri::async_runtime::spawn_blocking(move || platform.remote_device_snapshots())
+        .await
+        .map_err(|error| format!("读取遥控器设备列表失败：{error}"))
+}
+
+/// 多遥控器（2026-12-24）：断开指定设备（其他设备不受影响）。
+#[tauri::command]
+async fn disconnect_remote_device(
+    device_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ConnectionSnapshot, String> {
+    let platform = Arc::clone(&state.platform);
+    tauri::async_runtime::spawn_blocking(move || platform.disconnect_remote_device(device_id))
+        .await
+        .map_err(|error| format!("断开任务失败：{error}"))?
+        .map_err(|error| error.to_string())
+}
+
+/// 多遥控器（2026-12-24）：切换当前活动设备（连接页点卡片 / 按键页设备切换条）。
+#[tauri::command]
+async fn set_active_remote_device(
+    device_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ConnectionSnapshot, String> {
+    let platform = Arc::clone(&state.platform);
+    let settings = state.settings.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = platform
+            .set_active_remote_device(device_id.clone())
+            .map_err(sayall_windows::PlatformError::into_public)
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = settings.save_active_remote_id(device_id) {
+            sayall_windows::gatt_note(format!(
+                "settings feature=application action=save_active_remote phase=completed terminal_result=failed reason={error} retryable=true"
+            ));
+        }
+        Ok::<ConnectionSnapshot, String>(snapshot)
+    })
+    .await
+    .map_err(|error| format!("切换当前设备任务失败：{error}"))?
+}
+
 #[tauri::command]
 async fn connect_remote(
     device_id: String,
@@ -1756,6 +1806,14 @@ async fn connect_remote(
             sayall_windows::gatt_note(
                 "settings feature=application action=save_selected_remote phase=completed terminal_result=failed error_domain=settings error_code=save_failed retryable=true reason=connect_continues".to_owned(),
             );
+        }
+        // 多遥控器（2026-12-24）：连接时确保该设备有按设备映射（首支沿用现有
+        // 配置，新设备默认映射——对齐 Mac），并热更新到引擎。
+        if let Err(error) = settings.ensure_remote_mapping_for_device(&device_id) {
+            eprintln!("准备按设备按键映射失败：{error}");
+        }
+        if let Ok(device_mappings) = settings.load_remote_button_mappings() {
+            platform.set_device_mappings(device_mappings);
         }
         platform
             .connect_remote(device_id)
@@ -2280,6 +2338,45 @@ fn get_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
     state.platform.button_mappings()
 }
 
+/// 多遥控器（2026-12-24）：当前活动设备的 device id（按键页读写映射用）。
+fn active_remote_device_id(platform: &dyn PlatformRuntime) -> Option<String> {
+    platform
+        .remote_device_snapshots()
+        .into_iter()
+        .find(|device| device.active && !device.device_id.is_empty())
+        .map(|device| device.device_id)
+}
+
+/// 当前活动设备是否应同步写旧版全局 `button-mappings.json`。
+///
+/// 旧版单遥控器用户（以及非 Chromecast 设备）升级后继续回写全局文件，
+/// 保证降级回旧版仍能看到升级后的映射修改、旧版无设备兜底通道与宏聚焦镜像
+/// 保持最新；Chromecast 映射不得写入全局 legacy 文件（会串到旧版/兜底通道）。
+fn active_remote_syncs_legacy_mapping(platform: &dyn PlatformRuntime) -> bool {
+    let snapshots = platform.remote_device_snapshots();
+    let Some(active) = snapshots
+        .iter()
+        .find(|device| device.active && !device.device_id.is_empty())
+    else {
+        return true;
+    };
+    let model = if active.connection.remote_model != sayall_windows::RemoteModel::Unknown {
+        active.connection.remote_model
+    } else {
+        sayall_windows::remote_model_for_device_id(&active.device_id)
+            .unwrap_or(sayall_windows::RemoteModel::Unknown)
+    };
+    match model {
+        sayall_windows::RemoteModel::Chromecast => false,
+        sayall_windows::RemoteModel::Unknown => {
+            // 型号未知（离线未连接过）：旧版单遥控器用户只有一支设备，仍需回写
+            // legacy 以保降级兼容；多设备场景不猜，避免把 Chromecast 映射写进旧全局。
+            snapshots.len() <= 1
+        }
+        _ => true,
+    }
+}
+
 /// 手机遥控按键标题要用“基础映射 + 当前键位方案”的有效结果。
 #[tauri::command]
 fn get_effective_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
@@ -2304,9 +2401,25 @@ async fn save_button_mappings(
     let platform = Arc::clone(&state.platform);
     let result =
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
-            let saved = settings.save_button_mappings(mappings)?;
+            // 多遥控器（2026-12-24）：有当前活动设备时保存为它的映射（对齐 Mac
+            // 每只遥控器独立快捷键）；没有活动设备时回落旧的全局保存。
+            // 非 Chromecast 活动设备同时回写旧版全局 legacy 文件（旧单遥控器用户
+            // 升级后可降级、无设备通道与宏镜像保持最新）；Chromecast 只写设备条目。
+            let active_device = active_remote_device_id(platform.as_ref());
+            let sync_legacy = active_remote_syncs_legacy_mapping(platform.as_ref());
+            let saved = match active_device.as_deref() {
+                Some(device_id) => {
+                    settings.save_device_button_mappings(device_id, mappings, sync_legacy)?
+                }
+                None => settings.save_button_mappings(mappings)?,
+            };
             // 持久化成功后热加载到引擎与门控（保存即生效）。
-            platform.set_button_mappings(saved.clone());
+            if active_device.is_none() || sync_legacy {
+                platform.set_button_mappings(saved.clone());
+            }
+            if let Ok(device_mappings) = settings.load_remote_button_mappings() {
+                platform.set_device_mappings(device_mappings);
+            }
             Ok(saved)
         })
         .await
@@ -2342,8 +2455,23 @@ async fn reset_button_mappings(
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
             // 恢复默认是用户显式覆盖：允许替换读不出的现有文件，
             // 但存储层会先留时间戳备份（2026-11-11 升级丢配置反馈）。
-            let saved = settings.replace_button_mappings(ButtonMappings::default())?;
-            platform.set_button_mappings(saved.clone());
+            // 多遥控器（2026-12-24）：有活动设备时只恢复该设备的映射。
+            let active_device = active_remote_device_id(platform.as_ref());
+            let sync_legacy = active_remote_syncs_legacy_mapping(platform.as_ref());
+            let saved = match active_device.as_deref() {
+                Some(device_id) => settings.replace_device_button_mappings(
+                    device_id,
+                    ButtonMappings::default(),
+                    sync_legacy,
+                )?,
+                None => settings.replace_button_mappings(ButtonMappings::default())?,
+            };
+            if active_device.is_none() || sync_legacy {
+                platform.set_button_mappings(saved.clone());
+            }
+            if let Ok(device_mappings) = settings.load_remote_button_mappings() {
+                platform.set_device_mappings(device_mappings);
+            }
             Ok(saved)
         })
         .await
@@ -2406,6 +2534,7 @@ async fn export_personalized_configuration(
             .to_owned(),
     );
     let settings = state.settings.clone();
+    let device_id = active_remote_device_id(state.platform.as_ref());
     let result =
         match tauri::async_runtime::spawn_blocking(move || -> Result<Option<u32>, String> {
             let Some(path) =
@@ -2413,7 +2542,8 @@ async fn export_personalized_configuration(
             else {
                 return Ok(None);
             };
-            let outcome = settings.export_personalized_configuration(&path)?;
+            let outcome = settings
+                .export_personalized_configuration_for_device(&path, device_id.as_deref())?;
             Ok(Some(outcome.unconvertible_actions))
         })
         .await
@@ -2449,6 +2579,9 @@ async fn import_personalized_configuration(
             .to_owned(),
     );
     let settings = state.settings.clone();
+    let device_id = active_remote_device_id(state.platform.as_ref());
+    let sync_legacy = active_remote_syncs_legacy_mapping(state.platform.as_ref());
+    let import_device_id = device_id.clone();
     let result = match tauri::async_runtime::spawn_blocking(
         move || -> Result<ImportCommandOutcome, String> {
             let Some(path) =
@@ -2456,17 +2589,23 @@ async fn import_personalized_configuration(
             else {
                 return Ok(ImportCommandOutcome::Cancelled);
             };
-            Ok(match settings.import_personalized_configuration(&path)? {
-                settings::PersonalizedImportResult::Imported(outcome) => {
-                    ImportCommandOutcome::Imported(outcome)
-                }
-                settings::PersonalizedImportResult::UnsupportedVersion => {
-                    ImportCommandOutcome::UnsupportedVersion
-                }
-                settings::PersonalizedImportResult::InvalidFile => {
-                    ImportCommandOutcome::InvalidFile
-                }
-            })
+            Ok(
+                match settings.import_personalized_configuration_for_device(
+                    &path,
+                    import_device_id.as_deref(),
+                    sync_legacy,
+                )? {
+                    settings::PersonalizedImportResult::Imported(outcome) => {
+                        ImportCommandOutcome::Imported(outcome)
+                    }
+                    settings::PersonalizedImportResult::UnsupportedVersion => {
+                        ImportCommandOutcome::UnsupportedVersion
+                    }
+                    settings::PersonalizedImportResult::InvalidFile => {
+                        ImportCommandOutcome::InvalidFile
+                    }
+                },
+            )
         },
     )
     .await
@@ -2521,7 +2660,14 @@ async fn import_personalized_configuration(
         ImportCommandOutcome::Imported(outcome) => {
             let platform = Arc::clone(&state.platform);
             // 文件完整校验并持久化成功后才热加载，失败时运行态保持原值。
-            platform.set_button_mappings(outcome.button_mappings.clone());
+            // 非 Chromecast 活动设备导入时已同时回写全局 legacy；Chromecast
+            // 只热更新它的设备通道，不能覆盖全局 legacy 通道。
+            if device_id.is_none() || sync_legacy {
+                platform.set_button_mappings(outcome.button_mappings.clone());
+            }
+            if let Ok(device_mappings) = state.settings.load_remote_button_mappings() {
+                platform.set_device_mappings(device_mappings);
+            }
             platform.set_gain_db(outcome.settings.gain_db);
             // 语音输入工具与回眸开关写进设置文件后，运行态也要跟着换，
             // 否则要重启才生效（与各自的保存命令同一应用口径）。
@@ -2664,12 +2810,32 @@ async fn macro_references(
     tauri::async_runtime::spawn_blocking(
         move || -> Result<sayall_windows::send_input::MacroReferenceReport, String> {
             let library = settings.load_combined_actions()?;
-            let mappings = settings.load_button_mappings()?;
-            Ok(sayall_windows::send_input::collect_macro_references(
+            let mut report = sayall_windows::send_input::collect_macro_references(
                 &macro_id,
                 &library.definitions,
-                &mappings,
-            ))
+                &settings.load_button_mappings()?,
+            );
+            // 多遥控器：按设备映射（Chromecast / 其他遥控器）里的引用同样要告知用户。
+            if let Ok(device_mappings) = settings.load_remote_button_mappings() {
+                for mappings in device_mappings.values() {
+                    let device_report = sayall_windows::send_input::collect_macro_references(
+                        &macro_id,
+                        &library.definitions,
+                        mappings,
+                    );
+                    for button in device_report.buttons {
+                        if !report.buttons.contains(&button) {
+                            report.buttons.push(button);
+                        }
+                    }
+                    for nested in device_report.nested_in {
+                        if !report.nested_in.contains(&nested) {
+                            report.nested_in.push(nested);
+                        }
+                    }
+                }
+            }
+            Ok(report)
         },
     )
     .await
@@ -2699,16 +2865,34 @@ async fn delete_macro(
             current = outcome.document;
             let saved = settings.save_combined_actions(current)?;
             platform.set_macro_library(saved.clone());
-            // 按键绑定联动：引用被删动作的槽位一律改成「未设置」（含级联删除的动作）。
-            let mut mappings = settings.load_button_mappings()?;
+            // 按键绑定联动：全局与所有按设备映射都清理引用，
+            // 不能因当前连接的是另一支遥控器而给其他设备留下悬空引用。
             let mut cleared = 0usize;
+            let mut legacy = settings.load_button_mappings()?;
+            let legacy_before = cleared;
             for removed in &outcome.removed_macro_ids {
-                cleared +=
-                    sayall_windows::send_input::clear_macro_references(&mut mappings, removed);
+                cleared += sayall_windows::send_input::clear_macro_references(&mut legacy, removed);
             }
-            if cleared > 0 {
-                let saved_mappings = settings.save_button_mappings(mappings)?;
-                platform.set_button_mappings(saved_mappings);
+            if cleared > legacy_before {
+                let saved_legacy = settings.save_button_mappings(legacy)?;
+                platform.set_button_mappings(saved_legacy);
+            }
+            let devices = settings.load_remote_button_mappings()?;
+            let mut device_changed = false;
+            for (token, mut mappings) in devices {
+                let before = cleared;
+                for removed in &outcome.removed_macro_ids {
+                    cleared +=
+                        sayall_windows::send_input::clear_macro_references(&mut mappings, removed);
+                }
+                if cleared > before {
+                    settings.save_remote_mapping_by_token(&token, mappings)?;
+                    device_changed = true;
+                }
+            }
+            if device_changed {
+                let device_mappings = settings.load_remote_button_mappings()?;
+                platform.set_device_mappings(device_mappings);
             }
             let report = MacroDeleteResult {
                 library: saved,
@@ -3579,6 +3763,44 @@ fn get_voice_hold_hotkey(state: tauri::State<'_, AppState>) -> Option<KeyChord> 
         hotkey.as_ref().map(|chord| chord.keys.len()).unwrap_or(0)
     ));
     hotkey
+}
+
+#[tauri::command]
+fn get_chromecast_voice_mode(
+    state: tauri::State<'_, AppState>,
+) -> Result<ChromecastVoiceMode, String> {
+    state.settings.load_chromecast_voice_mode()
+}
+
+#[tauri::command]
+fn set_chromecast_voice_mode(
+    mode: ChromecastVoiceMode,
+    state: tauri::State<'_, AppState>,
+) -> Result<ChromecastVoiceMode, String> {
+    if let Some(message) =
+        voice_session_edit_rejected(state.platform.as_ref(), "chromecast_voice_mode")
+    {
+        return Err(message);
+    }
+    let started = std::time::Instant::now();
+    match state.settings.save_chromecast_voice_mode(mode) {
+        Ok(saved) => {
+            state.platform.set_chromecast_voice_mode(saved);
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=chromecast_voice_mode action=save phase=completed terminal_result=passed mode={} elapsed_ms={}",
+                saved.log_token(),
+                started.elapsed().as_millis()
+            ));
+            Ok(saved)
+        }
+        Err(error) => {
+            sayall_windows::gatt_note(format!(
+                "shortcut_settings feature=chromecast_voice_mode action=save phase=completed terminal_result=failed error_domain=settings error_code=save_failed reason=settings_save_failed retryable=true elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Err(error)
+        }
+    }
 }
 
 /// 语音会话进行中（含音频排空）拒绝修改语音输入相关设置：模型层兜底，
@@ -6486,6 +6708,17 @@ pub fn run() {
             };
             // 启动即热加载已保存映射（引擎与门控吞键配置同步就绪）。
             platform.set_button_mappings(button_mappings);
+            // 多遥控器（2026-12-24）：按设备的按键映射同步进引擎（设备通道各自取用）。
+            match settings.load_remote_button_mappings() {
+                Ok(device_mappings) => platform.set_device_mappings(device_mappings),
+                Err(error) => {
+                    sayall_windows::gatt_note(
+                        "shortcut_settings feature=button_mapping action=load_device_mappings phase=completed terminal_result=failed reason=defaults_applied"
+                            .to_owned(),
+                    );
+                    eprintln!("{error}");
+                }
+            }
             // 组合动作库：与按键映射同一启动时序同步到执行器（RunMacro 引用
             // 在引擎点火前即可解析；缺失引用按 missing_dependency 处理）。
             let combined_actions = match settings.load_combined_actions() {
@@ -6537,12 +6770,81 @@ pub fn run() {
             }
 
             #[cfg(windows)]
-            if let Some(device_id) = saved_settings.selected_remote_id {
-                if let Err(error) = platform.restore_remote(device_id) {
-                    eprintln!(
-                        "恢复已保存的小米语音遥控器失败：{}",
-                        error.into_public()
-                    );
+            {
+                // 多遥控器（2026-12-24，对齐 Mac）：启动恢复所有记住的遥控器，
+                // 不限一支。活动设备排第一——hub 的 restore 只在还没有活动设备时
+                // 选中它，先恢复它即成为初始活动设备。
+                let mut restore_devices = saved_settings.remote_devices.clone();
+                if let Some(active) = saved_settings.active_remote_id.clone() {
+                    restore_devices.retain(|device| device != &active);
+                    restore_devices.insert(0, active);
+                } else if let Some(selected) = saved_settings.selected_remote_id.clone() {
+                    if !restore_devices.contains(&selected) {
+                        restore_devices.insert(0, selected);
+                    }
+                }
+                let initial_active_device = restore_devices.first().cloned();
+                for device_id in restore_devices {
+                    // 多遥控器（2026-12-24）：确保该设备有按设备映射（首支沿用
+                    // 现有全局配置，新设备默认映射——对齐 Mac）。
+                    if let Err(error) = settings.ensure_remote_mapping_for_device(&device_id) {
+                        eprintln!("准备按设备按键映射失败：{error}");
+                    }
+                    if let Err(error) = platform.restore_remote(device_id) {
+                        eprintln!(
+                            "恢复已保存的小米语音遥控器失败：{}",
+                            error.into_public()
+                        );
+                    }
+                }
+                if let Ok(device_mappings) = settings.load_remote_button_mappings() {
+                    platform.set_device_mappings(device_mappings);
+                }
+                // 多遥控器（2026-12-24）：把启动时的活动设备同步进 remote_target
+                // （Raw Input/ETW/D2 的目标地址），与 hub 的 active 一致。
+                if let Some(active_device) = initial_active_device {
+                    let _ = platform.set_active_remote_device(active_device);
+                }
+            }
+
+            // 多遥控器（2026-12-24）：活动设备变化回写设置——按键/语音自动切到
+            // 另一支后，把当前活动设备记进 settings（1s 低频轮询，变化才写盘），
+            // 下次启动按活动设备优先恢复。
+            #[cfg(windows)]
+            {
+                let active_platform = Arc::clone(&platform);
+                let active_settings = settings.clone();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("sayall-active-remote".to_owned())
+                    .spawn(move || {
+                        let mut last = active_settings
+                            .load()
+                            .map(|loaded| loaded.active_remote_id)
+                            .unwrap_or(None);
+                        loop {
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                            let Some(active) = active_platform
+                                .remote_device_snapshots()
+                                .into_iter()
+                                .find(|device| device.active && !device.device_id.is_empty())
+                            else {
+                                continue;
+                            };
+                            if last.as_deref() == Some(active.device_id.as_str()) {
+                                continue;
+                            }
+                            if active_settings
+                                .save_active_remote_id(active.device_id.clone())
+                                .is_ok()
+                            {
+                                last = Some(active.device_id);
+                            }
+                        }
+                    })
+                {
+                    sayall_windows::gatt_note(format!(
+                        "settings feature=application action=spawn_active_remote_sync phase=completed terminal_result=failed error={error}"
+                    ));
                 }
             }
 
@@ -6573,6 +6875,11 @@ pub fn run() {
                         voice_input_tool_name(loaded.voice_input_tool)
                     ));
                     platform.restore_voice_input_tool(loaded.voice_input_tool);
+                    platform.set_chromecast_voice_mode(loaded.chromecast_voice_mode);
+                    sayall_windows::gatt_note(format!(
+                        "shortcut_settings feature=chromecast_voice_mode action=restore phase=completed terminal_result=passed mode={}",
+                        loaded.chromecast_voice_mode.log_token()
+                    ));
                     platform.set_auto_switch_input_method(
                         loaded.auto_switch_input_method_enabled,
                         loaded.auto_switch_input_method_target.clone(),
@@ -7100,8 +7407,11 @@ pub fn run() {
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
+        get_remote_devices_snapshot,
         connect_remote,
         disconnect_remote,
+        disconnect_remote_device,
+        set_active_remote_device,
         list_audio_endpoints,
         get_audio_snapshot,
         select_audio_endpoint,
@@ -7171,6 +7481,8 @@ pub fn run() {
         get_voice_input_tool,
         set_voice_input_tool,
         restore_voice_input_tool,
+        get_chromecast_voice_mode,
+        set_chromecast_voice_mode,
         get_lock_mapping_selection,
         set_lock_mapping_selection,
         get_gain_db,
@@ -7293,8 +7605,11 @@ pub fn run() {
         go_back_recommendations,
         scan_paired_remotes,
         get_connection_snapshot,
+        get_remote_devices_snapshot,
         connect_remote,
         disconnect_remote,
+        disconnect_remote_device,
+        set_active_remote_device,
         list_audio_endpoints,
         get_audio_snapshot,
         select_audio_endpoint,
@@ -7364,6 +7679,8 @@ pub fn run() {
         get_voice_input_tool,
         set_voice_input_tool,
         restore_voice_input_tool,
+        get_chromecast_voice_mode,
+        set_chromecast_voice_mode,
         get_lock_mapping_selection,
         set_lock_mapping_selection,
         get_gain_db,

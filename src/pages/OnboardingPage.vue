@@ -6,6 +6,7 @@ import {
   connectRemote,
   endKeyObservation,
   getAudioSnapshot,
+  getChromecastVoiceMode,
   getOnboardingState,
   getOtherVoiceHotkey,
   getRuntimeSnapshot,
@@ -41,6 +42,7 @@ import {
   type AudioEndpoint,
   type AudioSnapshot,
   type ButtonEdge,
+  type ChromecastVoiceMode,
   type KeyChord,
   type KeyCode,
   type PairedRemote,
@@ -1011,7 +1013,7 @@ function stopButtonObservation(): void {
 async function scanRemotes(mode: "auto" | "manual" | "entry" = "manual"): Promise<void> {
   if (scanning.value) return;
   scanning.value = true;
-  scanMessage.value = t("正在寻找小米遥控器…");
+  scanMessage.value = t("正在寻找遥控器…");
   const started = performance.now();
   // 脱敏：device.id / 名称不进日志，只记录扫描方式与数量（auto = ②步自动连接触发）。
   reportStepAction("remote", "scan_requested", "unknown", { detail: mode });
@@ -1021,8 +1023,8 @@ async function scanRemotes(mode: "auto" | "manual" | "entry" = "manual"): Promis
       devices.value.length === 0
         ? t("当前没有已配对设备，请先按照上一步完成设备配对。")
         : devices.value.length === 1
-          ? t("找到 1 个已配对的小米遥控器")
-          : t("找到 {count} 个已配对的小米遥控器", { count: devices.value.length });
+          ? t("找到 1 个已配对的遥控器")
+          : t("找到 {count} 个已配对的遥控器", { count: devices.value.length });
     reportStepAction("remote", "scan_requested", "passed", {
       detail: `${mode}_found_${devices.value.length}`,
       elapsedMs: actionElapsed(started),
@@ -2448,8 +2450,34 @@ const voiceFailureCardPending = computed(() => {
   );
 });
 
-/** Typeless 是点按触发：向导第⑥步的测试文案必须换成「按一下开始、再按一下结束」。 */
-const voiceToolTapMode = computed(() => stagedTool.value === "typeless");
+/** 点按模式：Typeless 按键工具本身是点按；Chromecast 取决于语音输入页选择的模式
+ *（默认按一次说话；按住说话模式仍按“按住”引导）。小米遥控器保持原口径。 */
+const isChromecastRemote = computed(
+  () => props.runtime?.platform.connection.remoteModel === "chromecast",
+);
+const chromecastVoiceMode = ref<ChromecastVoiceMode>("toggle");
+const voiceToolTapMode = computed(() =>
+  isChromecastRemote.value
+    ? chromecastVoiceMode.value === "toggle"
+    : stagedTool.value === "typeless",
+);
+
+async function refreshChromecastVoiceModeForOnboarding(): Promise<void> {
+  if (!isChromecastRemote.value) return;
+  try {
+    chromecastVoiceMode.value = await getChromecastVoiceMode();
+  } catch {
+    // 读取失败按默认点按模式展示（与设置页默认值一致）。
+  }
+}
+
+watch(isChromecastRemote, (active) => {
+  if (active && step.value === "voice_test") {
+    void refreshChromecastVoiceModeForOnboarding();
+  }
+});
+
+const voiceToolIsTypeless = computed(() => stagedTool.value === "typeless");
 
 const voiceAudioText = computed(() => {
   const name =
@@ -2564,6 +2592,7 @@ async function startVoiceTestSession(): Promise<void> {
     await prepareVoiceToolStep();
   }
   voiceAttemptCount += 1;
+  await refreshChromecastVoiceModeForOnboarding();
   let snapshot: RuntimeSnapshot;
   try {
     snapshot = await getRuntimeSnapshot();
@@ -2930,6 +2959,7 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
       code,
       voiceAudioHealth,
       voiceToolTapMode.value,
+      voiceToolIsTypeless.value,
     );
     if (code === "voice.no_transcript") {
       // 音频完整度可能比 props 里的旧值更新：失败瞬间现读一次运行时快照。
@@ -2949,6 +2979,7 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
               code,
               audioHealth,
               voiceToolTapMode.value,
+              voiceToolIsTypeless.value,
             );
           }
         })

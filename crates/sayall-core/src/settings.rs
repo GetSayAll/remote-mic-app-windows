@@ -11,6 +11,25 @@ pub enum VoiceTriggerMode {
     Hold,
 }
 
+/// Chromecast 语音键模式：`toggle`（按一次开始，再按一次结束；产品默认）或
+/// `hold`（按住说话，松开结束）。小米遥控器不使用此设置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChromecastVoiceMode {
+    #[default]
+    Toggle,
+    Hold,
+}
+
+impl ChromecastVoiceMode {
+    pub fn log_token(self) -> &'static str {
+        match self {
+            Self::Toggle => "toggle",
+            Self::Hold => "hold",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreference {
@@ -94,10 +113,16 @@ impl AppIconIdentifier {
 /// 7 = 2026-10-25 回眸原始录音开关（默认关闭，只有回眸开启时生效）。
 /// 8 = 2026-12-15 回眸允许列表：既有用户一次性迁移为关闭 + 空允许列表
 ///     （对齐 Mac `localTranscript.policyVersion = 1`；磁盘旧归档保留但不显示）。
-const CURRENT_SCHEMA_VERSION: u32 = 8;
+/// 9 = 2026-12-24 多遥控器：`selected_remote_id` 单值迁移为 `remote_devices`
+///     列表 + `active_remote_id`（对齐 Mac `remoteDeviceProfiles` /
+///     `selectedRemoteProfileID`）。
+const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 /// 回眸允许列表策略生效的最低代次（2026-12-15）。
 pub const TRANSCRIPT_ALLOWLIST_MIN_SCHEMA_VERSION: u32 = 8;
+
+/// 多遥控器列表字段生效的最低代次（2026-12-24）。
+pub const MULTI_REMOTE_MIN_SCHEMA_VERSION: u32 = 9;
 
 /// `app_icon` 被视为"用户真实选择"的最低代次（2026-10-04）。
 ///
@@ -110,13 +135,22 @@ const APP_ICON_CHOICE_MIN_SCHEMA_VERSION: u32 = 4;
 pub struct AppSettings {
     #[serde(default = "missing_schema_version")]
     pub schema_version: u32,
+    /// 旧单设备字段（保留读写以便降级兼容）：始终与 `active_remote_id` 同值。
     pub selected_remote_id: Option<String>,
+    /// 多遥控器：记住（连接过）的实体遥控器设备 id 列表（对齐 Mac
+    /// `remoteDeviceProfiles`）。旧配置只有 `selected_remote_id` 时由
+    /// `normalized()` 迁移进来（schema 9，2026-12-24）。
+    pub remote_devices: Vec<String>,
+    /// 当前活动遥控器设备 id（最近按键/语音操作的设备；`None` = 尚未确定）。
+    pub active_remote_id: Option<String>,
     pub audio_endpoint_id: Option<String>,
     pub audio_endpoint_name: Option<String>,
     pub gain_db: f32,
     pub voice_trigger_mode: VoiceTriggerMode,
     /// 连接页选择的输入工具。
     pub voice_input_tool: Option<VoiceInputTool>,
+    /// Chromecast 语音键模式：点按开关（默认）或按住说话。
+    pub chromecast_voice_mode: ChromecastVoiceMode,
     /// 自动切换输入法（对齐 Mac「语音输入」页）：语音开始前切到目标输入法。
     pub auto_switch_input_method_enabled: bool,
     /// 目标输入法标识（TSF profile `langid:clsid:guid`；未选择为 None）。
@@ -193,11 +227,14 @@ impl Default for AppSettings {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             selected_remote_id: None,
+            remote_devices: Vec::new(),
+            active_remote_id: None,
             audio_endpoint_id: None,
             audio_endpoint_name: None,
             gain_db: 0.0,
             voice_trigger_mode: VoiceTriggerMode::Hold,
             voice_input_tool: None,
+            chromecast_voice_mode: ChromecastVoiceMode::Toggle,
             auto_switch_input_method_enabled: true,
             auto_switch_input_method_target: None,
             auto_switch_input_method_restore: true,
@@ -232,6 +269,44 @@ impl AppSettings {
             self.local_transcript_history_enabled = false;
             self.local_original_audio_recording_enabled = false;
             self.local_transcript_allowed_applications.clear();
+        }
+        // 2026-12-24 多遥控器迁移：旧单设备 `selected_remote_id` 进入设备列表并
+        // 成为活动设备（对齐 Mac 首次单设备档案迁移的语义）。
+        if self.schema_version < MULTI_REMOTE_MIN_SCHEMA_VERSION {
+            if let Some(selected) = self
+                .selected_remote_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+            {
+                if !self.remote_devices.iter().any(|known| known == &selected) {
+                    self.remote_devices.push(selected.clone());
+                }
+                if self.active_remote_id.is_none() {
+                    self.active_remote_id = Some(selected);
+                }
+            }
+        }
+        // 设备列表去空、去重（保持顺序）；活动设备必须是列表中的一台。
+        let mut known = Vec::with_capacity(self.remote_devices.len());
+        for device in std::mem::take(&mut self.remote_devices) {
+            let device = device.trim().to_owned();
+            if device.is_empty() || known.iter().any(|existing| existing == &device) {
+                continue;
+            }
+            known.push(device);
+        }
+        self.remote_devices = known;
+        self.active_remote_id = self
+            .active_remote_id
+            .take()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(active) = self.active_remote_id.clone() {
+            if !self.remote_devices.iter().any(|known| known == &active) {
+                self.remote_devices.push(active);
+            }
         }
         self.local_transcript_allowed_applications = sanitize_allowed_transcript_applications(
             std::mem::take(&mut self.local_transcript_allowed_applications),
@@ -706,5 +781,75 @@ mod tests {
         assert!(!migrated.local_original_audio_recording_enabled);
         assert!(migrated.local_transcript_allowed_applications.is_empty());
         assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+    }
+
+    /// 多遥控器迁移（2026-12-24）：旧单设备 `selected_remote_id` 进入
+    /// `remote_devices` 列表并成为 `active_remote_id`；已是新代次的配置原样保留。
+    #[test]
+    fn legacy_single_remote_id_migrates_into_multi_remote_fields() {
+        let legacy: AppSettings = serde_json::from_str(
+            r#"{"schema_version":8,"selected_remote_id":"remote-a","gain_db":0.0,"voice_trigger_mode":"hold"}"#,
+        )
+        .unwrap();
+        assert!(legacy.remote_devices.is_empty());
+        let migrated = legacy.normalized();
+        assert_eq!(migrated.remote_devices, vec!["remote-a".to_owned()]);
+        assert_eq!(migrated.active_remote_id.as_deref(), Some("remote-a"));
+        assert_eq!(migrated.selected_remote_id.as_deref(), Some("remote-a"));
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+
+        // 没有旧单值：新代次保持空列表。
+        let fresh: AppSettings = serde_json::from_str(
+            r#"{"schema_version":9,"gain_db":0.0,"voice_trigger_mode":"hold"}"#,
+        )
+        .unwrap();
+        let fresh = fresh.normalized();
+        assert!(fresh.remote_devices.is_empty());
+        assert!(fresh.active_remote_id.is_none());
+
+        // 新代次多设备配置往返不丢；活动设备会自动补进列表，空值与重复项被清理。
+        let multi = AppSettings {
+            remote_devices: vec![
+                " remote-a ".to_owned(),
+                "remote-b".to_owned(),
+                "remote-a".to_owned(),
+                "  ".to_owned(),
+            ],
+            active_remote_id: Some("remote-c".to_owned()),
+            ..AppSettings::default()
+        };
+        let encoded = serde_json::to_string(&multi).unwrap();
+        let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
+        let decoded = decoded.normalized();
+        assert_eq!(
+            decoded.remote_devices,
+            vec![
+                "remote-a".to_owned(),
+                "remote-b".to_owned(),
+                "remote-c".to_owned()
+            ]
+        );
+        assert_eq!(decoded.active_remote_id.as_deref(), Some("remote-c"));
+    }
+
+    #[test]
+    fn chromecast_voice_mode_defaults_to_toggle_and_round_trips() {
+        assert_eq!(
+            AppSettings::default().chromecast_voice_mode,
+            ChromecastVoiceMode::Toggle
+        );
+        let older: AppSettings = serde_json::from_str(
+            r#"{"schema_version":8,"gain_db":0.0,"voice_trigger_mode":"hold"}"#,
+        )
+        .unwrap();
+        assert_eq!(older.chromecast_voice_mode, ChromecastVoiceMode::Toggle);
+        let settings = AppSettings {
+            chromecast_voice_mode: ChromecastVoiceMode::Hold,
+            ..AppSettings::default()
+        };
+        let encoded = serde_json::to_string(&settings).unwrap();
+        assert!(encoded.contains("\"chromecast_voice_mode\":\"hold\""));
+        let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.chromecast_voice_mode, ChromecastVoiceMode::Hold);
     }
 }

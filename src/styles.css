@@ -639,22 +639,14 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
 /* 头部对齐 Mac mappingPage：标题、副标题、自定义按键开关纵向排列，遥控器状态最右。 */
 .mapping-title-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .buttons-page .page-header h1 { font-size: 24px; margin: 0; }
-.mapping-header-controls { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
+/* 头部对齐 Mac mappingPage：标题/副标题在左，遥控器卡片行贴右、底边对齐。 */
+.mapping-header { align-items: flex-end; gap: 14px; }
+.mapping-header-controls { flex: 1 1 auto; min-width: 0; display: flex; align-items: flex-end; justify-content: flex-end; }
 /* 按键页副标题（2026-10-04）：一句话说明这页怎么用。 */
 .page-subtitle { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
 /* 副标题这一行兼作「全按键支持」开关的失败原因位（2026-10-10 定稿）：
    平时是页面副标题，失败时改说原因——同一行内切换，不插行、不顶动画布。 */
 .page-subtitle.is-failure { color: var(--warning-text); font-weight: 600; }
-/* 遥控器信息卡片（2026-10-04，对标 Mac mappingPage 右上卡片）：
-   型号 + 状态/电量 + 重新连接；三种连接态高度一致，不插行、不抖动画布。
-   （2026-10-04 Andy：去掉左侧遥控器图标，卡片只留文字与操作。
-   2026-12-09 Andy：顶部模块拉长 10px，上下内边距 9 → 14；阴影下移累计 12px。） */
-.remote-info-card { display: flex; align-items: center; gap: 12px; padding: 14px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: 0 20px 26px var(--shadow-card); }
-.remote-info-main { min-width: 0; display: grid; gap: 3px; }
-.remote-info-main strong { font-size: 13.5px; white-space: nowrap; }
-.remote-info-status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
-/* 按钮文案在「重新连接 / 连接中… / 立即连接」之间切换，锁个最小宽度避免卡片左右抖。 */
-.remote-info-card button { min-width: 84px; }
 /* 键位方案作用域条：固定在页头下，方案多时只滚动胶囊。
    2026-12-21：胶囊只展示一行并横向滚动（不换行、不显示滚动条）；鼠标悬停时
    普通滚轮由 ButtonsPage 映射为横向滚动。 */
@@ -800,8 +792,8 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
   position: relative;
   width: 100%;
   min-width: 800px;
-  height: 570px;
-  margin-bottom: calc(-582px * (1 - var(--map-scale)) + 5px);
+  height: var(--canvas-height, 582px);
+  margin-bottom: calc(var(--canvas-height, 582px) * (var(--map-scale) - 1) + 5px);
   flex: 0 0 auto;
   --map-scale: min(1, (100vw - 152px) / 800px, 100vh / 640px);
   transform: scale(var(--map-scale));
@@ -809,18 +801,18 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
 }
 .mapping-connections { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 .mapping-connections path { stroke: var(--mapping-line); stroke-width: 1; }
-.mapping-connections path.selected { stroke: var(--accent); stroke-width: 1.6; }
+.mapping-connections path.selected { stroke: var(--accent); stroke-width: 1.2; opacity: 0.65; }
 .mapping-connections path.active { stroke: var(--pressed); stroke-width: 1.6; }
 .mapping-connections polygon { fill: var(--mapping-line); }
-.mapping-connections polygon.selected { fill: var(--accent); }
+.mapping-connections polygon.selected { fill: var(--accent); opacity: 0.65; }
 .mapping-connections polygon.active { fill: var(--pressed); }
 /* 遥控器图无底板（图片自带透明背景）；连线画在图之上（z-index 高于照片）。
    资源是 WebP（2026-10-28：同图 PNG 320 KB → WebP 40 KB，切页时不再"锚点先到、照片后到"），
    并在 index.html 里 preload——启动即取，切到按键页时已在缓存。
    尺寸必须与 ButtonsPage.vue 的 REMOTE_WIDTH/REMOTE_HEIGHT 一致（2026-10-07 放大
    到可见约 115×480 ⇒ 容器 250×508）；left/top 由组件按同一组常量内联给出，避免漂移。 */
-.remote-photo { position: absolute; z-index: 1; width: 250px; height: 508px; margin: 0; border-radius: 14px; overflow: hidden; }
-.remote-photo img { width: 100%; height: 100%; object-fit: cover; user-select: none; }
+.remote-photo { position: absolute; z-index: 0; width: 250px; height: 508px; margin: 0; border-radius: 14px; overflow: hidden; pointer-events: none; }
+.remote-photo img { width: 100%; height: 100%; object-fit: cover; user-select: none; pointer-events: none; }
 /* 锚点橙点对齐 Mac：8px 纯圆点（无光环）。 */
 /* 按下高亮必须与连线同帧：连线本来就是瞬变，而卡片曾用 160ms 过渡、锚点 60ms。
    浏览器预览实测（150ms 短按）：连线 4ms 到完整按下色，卡片要到 ~151ms、松手后
@@ -835,9 +827,8 @@ html[data-theme="dark"] .mapping-card { background: var(--card); }
 .mapping-card.left { left: 0; }
 .mapping-card.right { right: 0; }
 .mapping-card:hover { background: var(--surface-hover); border-color: var(--accent-border); box-shadow: 0 3px 12px var(--shadow-control); }
-.mapping-card.selected { background: var(--accent-surface); border-color: var(--accent-border); }
-.mapping-card.active { background: var(--pressed-surface); border-color: var(--pressed-border); }
-.mapping-card.flashed { box-shadow: 0 0 0 2px var(--pressed-ring); }
+.mapping-card.selected { background: var(--card); border-color: var(--accent-border); }
+.mapping-card.active, .mapping-card.flashed { background: var(--pressed-surface); border-color: var(--pressed-border); }
 .mapping-card-title { display: flex; align-items: center; gap: 4px; margin-bottom: 2px; min-width: 0; }
 .mapping-card-title strong { flex: none; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
 .mapping-hold-chip {
@@ -1110,13 +1101,12 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .remote-status-icon.tone-error { color: var(--dot-error); }
 .remote-status-icon.tone-pending { color: var(--dot-pending); }
 .remote-status-line.muted-line { color: var(--muted); }
-.connection-device-card > .card-title-row p { margin: 3px 0 0; font-size: 12.5px; }
 .connect-remote-row {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
-  margin-top: 10px;
+  margin-top: 8px;
   padding: 10px 11px;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -1125,6 +1115,7 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   text-align: left;
   cursor: pointer;
 }
+.connection-device-title { margin: 0; font-size: 16px; }
 .connect-remote-row:hover:not(:disabled) { border-color: var(--accent-border); background: var(--accent-hover); }
 .connect-remote-row:disabled { cursor: default; opacity: 0.6; }
 .connect-remote-plus {
@@ -1686,41 +1677,13 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   margin-inline: -3px;
   padding: 10px 3px 8px;
 }
-.mapping-header-copy {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: 20px;
-  align-items: center;
-}
+.mapping-header-copy { flex: 0 1 auto; min-width: 0; }
 .mapping-page .page-header { margin-bottom: 0; }
-.mapping-header-copy > h1 { grid-column: 1; grid-row: 1; }
-.mapping-header-copy > .page-subtitle { grid-column: 1 / -1; grid-row: 2; }
-.mapping-toggle-row {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
-  grid-column: 2;
-  grid-row: 1;
-  margin-top: 0;
-}
 @media (max-width: 760px) {
-  .mapping-header-copy { display: block; }
-  .mapping-toggle-row { margin-top: 8px; }
+  .mapping-header { flex-wrap: wrap; }
+  .mapping-header-controls { width: 100%; justify-content: flex-start; }
 }
-.remote-info-card.connected { border-color: var(--accent-border); background: var(--accent-surface); }
-.remote-info-subtitle {
-  max-width: 240px;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.15;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mapping-canvas { margin-bottom: calc(-582px * (1 - var(--map-scale)) + 5px); }
+.mapping-canvas { margin-bottom: calc(var(--canvas-height, 582px) * (var(--map-scale) - 1) + 5px); }
 .mapping-card {
   position: absolute;
   display: flex;
@@ -1818,3 +1781,69 @@ html[lang="en"] .mapping-cell span {
 }
 .voice-card { cursor: pointer; justify-content: center; }
 .voice-card:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+
+/* 多遥控器（2026-12-24）：Mac 三行遥控器卡片（RemoteDeviceCard）+ 连接页「连接过的设备」。 */
+.remote-device-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.connection-history-list { margin-top: 8px; }
+.remote-card-row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; max-width: 100%; overflow-x: auto; padding: 2px; }
+.remote-card-row .remote-device-card { flex: 0 0 232px; }
+.remote-device-card {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: 16px 14px 18px;
+  row-gap: 3px;
+  height: 72px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-solid);
+  cursor: default;
+}
+.remote-device-card.selectable { cursor: pointer; }
+.remote-device-card.selectable:hover { border-color: var(--accent-border); }
+.remote-device-card.current { border-color: var(--accent-border); background: var(--accent-surface); }
+.remote-device-card:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+.remote-device-top { display: flex; align-items: center; gap: 6px; min-width: 0; height: 16px; }
+.remote-device-title { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 700; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-device-system { min-width: 0; height: 14px; color: var(--text-secondary); font-size: 12px; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-device-bottom { display: flex; align-items: center; gap: 6px; min-width: 0; height: 18px; font-size: 12px; line-height: 16px; }
+.remote-device-bottom .device-status { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.remote-device-card .status-dot { width: 6px; height: 6px; flex: 0 0 6px; box-shadow: none; }
+.remote-device-bottom .device-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-device-card .battery-indicator { min-width: 0; gap: 4px; flex: 0 0 auto; white-space: nowrap; font-size: 12px; line-height: 16px; }
+.remote-device-card .battery-indicator svg { width: 22px; height: 14px; }
+.remote-device-spacer { flex: 1 1 0; min-width: 0; }
+.remote-device-card .remote-device-action { flex: 0 0 auto; height: 18px; min-height: 18px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; line-height: 16px; white-space: nowrap; }
+/* 按键页无设备（或设备快照未返回）时的空状态卡：与设备卡同宽高，避免首帧跳动。 */
+.remote-device-card.remote-device-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; flex: 0 0 232px; width: 232px; cursor: default; }
+.remote-device-empty-head { display: flex; align-items: flex-start; gap: 6px; min-width: 0; width: 100%; color: var(--text-secondary); font-size: 12px; font-weight: 600; line-height: 1.25; }
+.remote-device-empty-icon { width: 14px; height: 14px; flex: 0 0 14px; margin-top: 1px; }
+.remote-device-empty-status { min-width: 0; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.remote-device-empty-action { margin-top: auto; align-self: flex-start; }
+
+/* 连接页：卡片列表下方显示当前设备真机图与三行状态（对齐 Mac connectionDevicePanel）。 */
+.connection-left > .card { min-width: 0; }
+.connection-remote-card .remote-photo-frame { height: 168px; margin-top: 8px; }
+.connection-remote-card .remote-photo-frame img { height: 156px; }
+.connection-remote-card .remote-status-lines { margin-top: 10px; padding-top: 10px; }
+
+/* 连接页空状态（对齐 Mac：图标 + 设备未连接 + 配置保留 + 查找设备）。 */
+.connection-remote-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 8px 6px; text-align: center; }
+.connection-remote-empty-icon { width: 34px; height: 34px; color: var(--text-secondary); }
+.connection-remote-empty strong { font-size: 14px; font-weight: 700; }
+.connection-remote-empty-note { margin: 0; color: var(--muted); font-size: 12px; }
+.connection-remote-empty-detail { margin: 2px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.connection-remote-empty .secondary-button { margin-top: 4px; }
+
+/* 连接页「设备」卡：连接新的设备 + 分隔线 + 连接过的设备（可折叠，对齐 Mac devicesPanel）。 */
+.connection-device-divider { height: 1px; margin: 10px 0; background: var(--border); }
+.connection-history-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 24px; padding: 0; border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.connection-history-chevron { width: 14px; height: 14px; flex: 0 0 14px; transition: transform 0.15s ease; }
+.connection-history-chevron.expanded { transform: rotate(90deg); }
+.connection-history-title { margin: 0; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.connection-history-note { margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+
+/* 旧版（公开构建）设备列表行：保留标签/操作布局。 */
+.row-action { display: flex; align-items: center; gap: 8px; }
+.row-tag { font-size: 11px; font-weight: 700; color: var(--accent-text); background: var(--accent-surface); border-radius: 999px; padding: 1px 7px; }
