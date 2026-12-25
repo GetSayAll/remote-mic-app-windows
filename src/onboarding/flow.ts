@@ -31,18 +31,13 @@ export type OnboardingStep =
 
 export type OnboardingPhase = "prepare" | "setup" | "try_it";
 
-/** 控制来源：实体遥控器（两款小米型号）或移动端（手机 App / 微信小程序）。 */
-export type OnboardingControlSource =
-  | "xiaomi_rc003"
-  | "xiaomi_rc001"
-  | "phone_app"
-  | "web_remote";
+/** 控制来源：实体遥控器（两款小米型号）或统一的移动端（手机 App / 微信小程序）。 */
+export type OnboardingControlSource = "xiaomi_rc003" | "xiaomi_rc001" | "mobile";
 
 export const ONBOARDING_CONTROL_SOURCES: readonly OnboardingControlSource[] = [
   "xiaomi_rc003",
   "xiaomi_rc001",
-  "phone_app",
-  "web_remote",
+  "mobile",
 ];
 
 /** 默认/旧进度兼容来源：推荐的实体遥控器 2 Pro。 */
@@ -87,15 +82,9 @@ export type OnboardingBlockCode =
   | "remote.not_connected"
   | "remote.listener_not_ready"
   | "remote.button_not_ready"
-  | "phone.unavailable"
-  | "phone.install_not_confirmed"
-  | "phone.membership_required"
-  | "phone.not_connected"
-  | "phone.button_not_ready"
-  | "web.unavailable"
-  | "web.membership_required"
-  | "web.not_connected"
-  | "web.button_not_ready"
+  | "mobile.unavailable"
+  | "mobile.membership_required"
+  | "mobile.not_connected"
   | "audio.install_required"
   | "audio.not_selected"
   | "audio.not_ready"
@@ -165,8 +154,6 @@ export interface OnboardingPhoneContext {
   membership: PhoneRemoteMembershipState;
   iosState: NearbyRemoteState;
   webState: WebRemoteState;
-  installConfirmed: boolean;
-  buttonObserved: boolean;
 }
 
 export interface OnboardingContext {
@@ -249,7 +236,7 @@ export function evaluateGate(step: OnboardingStep, context: OnboardingContext): 
 }
 
 function isMobileSource(source: OnboardingControlSource | null): boolean {
-  return source === "phone_app" || source === "web_remote";
+  return source === "mobile";
 }
 
 function evaluateControlSource(context: OnboardingContext): StepGate {
@@ -263,74 +250,42 @@ function evaluateControlSource(context: OnboardingContext): StepGate {
   return pass();
 }
 
-/** 「连接」步骤按所选控制来源分支：实体遥控器 / 手机 App / 微信小程序。 */
+/** 「连接」步骤按所选控制来源分支：实体遥控器 / 移动端（App 或微信小程序任一连接即可）。 */
 function evaluateRemoteSource(context: OnboardingContext): StepGate {
-  switch (context.controlSource) {
-    case "phone_app":
-      return evaluatePhoneRemote(context.phone);
-    case "web_remote":
-      return evaluateWebRemote(context.phone);
-    default:
-      return evaluateRemote(context.remote);
+  if (isMobileSource(context.controlSource)) {
+    return evaluateMobileRemote(context.phone);
   }
+  return evaluateRemote(context.remote);
 }
 
-function evaluatePhoneRemote(phone: OnboardingPhoneContext): StepGate {
-  if (!phone.available) {
-    return block("phone.unavailable");
-  }
-  if (!phone.installConfirmed) {
-    return block("phone.install_not_confirmed");
-  }
-  if (phone.membership !== "active") {
-    return block("phone.membership_required");
-  }
-  if (phone.iosState !== "connected") {
-    return block("phone.not_connected");
-  }
-  if (!phone.buttonObserved) {
-    return block("phone.button_not_ready");
-  }
-  return pass();
+function phoneMobileConnected(phone: OnboardingPhoneContext): boolean {
+  return phone.iosState === "connected" || phone.webState === "connected";
 }
 
-function evaluateWebRemote(phone: OnboardingPhoneContext): StepGate {
+function evaluateMobileRemote(phone: OnboardingPhoneContext): StepGate {
   if (!phone.available) {
-    return block("web.unavailable");
+    return block("mobile.unavailable");
   }
   if (phone.membership !== "active") {
-    return block("web.membership_required");
+    return block("mobile.membership_required");
   }
-  if (phone.webState !== "connected") {
-    return block("web.not_connected");
-  }
-  if (!phone.buttonObserved) {
-    return block("web.button_not_ready");
+  if (!phoneMobileConnected(phone)) {
+    return block("mobile.not_connected");
   }
   return pass();
 }
 
 /**
  * 「连接是否仍就绪」——完成页重查与门禁共用；不要求重新按过按键。
- * 实体遥控器看 BLE 连接，移动端看会员有效且对应通道处于已连接。
+ * 实体遥控器看 BLE 连接，移动端看会员有效且 App 或微信小程序任一通道已连接。
  */
 export function evaluateRemoteConnectionReady(context: OnboardingContext): StepGate {
-  switch (context.controlSource) {
-    case "phone_app":
-      if (!context.phone.available) return block("phone.unavailable");
-      if (context.phone.membership !== "active") return block("phone.membership_required");
-      return context.phone.iosState === "connected"
-        ? pass()
-        : block("phone.not_connected");
-    case "web_remote":
-      if (!context.phone.available) return block("web.unavailable");
-      if (context.phone.membership !== "active") return block("web.membership_required");
-      return context.phone.webState === "connected"
-        ? pass()
-        : block("web.not_connected");
-    default:
-      return evaluateRemoteReady(context.remote);
+  if (isMobileSource(context.controlSource)) {
+    if (!context.phone.available) return block("mobile.unavailable");
+    if (context.phone.membership !== "active") return block("mobile.membership_required");
+    return phoneMobileConnected(context.phone) ? pass() : block("mobile.not_connected");
   }
+  return evaluateRemoteReady(context.remote);
 }
 
 function evaluateRemote(remote: OnboardingContext["remote"]): StepGate {

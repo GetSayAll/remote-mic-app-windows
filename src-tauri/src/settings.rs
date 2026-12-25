@@ -3075,16 +3075,16 @@ mod tests {
         let store = SettingsStore::new(base.join("settings.json"));
 
         let saved = store
-            .save_onboarding_control_source(onboarding::OnboardingControlSource::WebRemote)
+            .save_onboarding_control_source(onboarding::OnboardingControlSource::Mobile)
             .unwrap();
         assert_eq!(
             saved.control_source,
-            Some(onboarding::OnboardingControlSource::WebRemote)
+            Some(onboarding::OnboardingControlSource::Mobile)
         );
         let reloaded = store.ensure_onboarding_state().unwrap();
         assert_eq!(
             reloaded.control_source,
-            Some(onboarding::OnboardingControlSource::WebRemote)
+            Some(onboarding::OnboardingControlSource::Mobile)
         );
         assert!(reloaded.is_active());
 
@@ -3094,12 +3094,16 @@ mod tests {
             r#"{"flow_version":1,"completed_version":0,"step":"remote","migration_version":1}"#,
         )
         .unwrap();
-        assert_eq!(store.ensure_onboarding_state().unwrap().control_source, None);
+        assert_eq!(
+            store.ensure_onboarding_state().unwrap().control_source,
+            None
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
-    fn onboarding_step_save_restart_and_complete_lifecycle() {        let base = onboarding_test_dir("lifecycle");
+    fn onboarding_step_save_restart_and_complete_lifecycle() {
+        let base = onboarding_test_dir("lifecycle");
         let store = SettingsStore::new(base.join("settings.json"));
 
         store

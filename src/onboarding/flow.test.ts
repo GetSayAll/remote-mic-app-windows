@@ -37,8 +37,6 @@ function makeContext(
       membership: "active",
       iosState: "connected",
       webState: "connected",
-      installConfirmed: true,
-      buttonObserved: true,
       ...patch.phone,
     },
     audio: {
@@ -295,39 +293,35 @@ describe("control source and mobile connection gates", () => {
     });
     expect(evaluateGate("control_source", makeContext())).toEqual({ ok: true, code: null });
     expect(
-      evaluateGate("control_source", makeContext({ controlSource: "web_remote" })),
+      evaluateGate("control_source", makeContext({ controlSource: "mobile" })),
     ).toEqual({ ok: true, code: null });
     expect(
       evaluateGate(
         "control_source",
-        makeContext({ controlSource: "phone_app", phone: { available: false } }),
+        makeContext({ controlSource: "mobile", phone: { available: false } }),
       ).code,
     ).toBe("source.unavailable");
   });
 
-  it("gates the phone app path in order: available → install confirmed → membership → connection → button", () => {
-    const phone = (patch: Partial<OnboardingContext["phone"]>) =>
-      evaluateGate("remote", makeContext({ controlSource: "phone_app", phone: patch }));
-    expect(phone({ available: false }).code).toBe("phone.unavailable");
-    expect(phone({ installConfirmed: false }).code).toBe("phone.install_not_confirmed");
-    expect(phone({ membership: "plus_required" }).code).toBe("phone.membership_required");
-    expect(phone({ membership: "sign_in_required" }).code).toBe("phone.membership_required");
-    expect(phone({ iosState: "waiting" }).code).toBe("phone.not_connected");
-    expect(phone({ buttonObserved: false }).code).toBe("phone.button_not_ready");
-    expect(phone({})).toEqual({ ok: true, code: null });
-  });
-
-  it("gates the WeChat Mini Program path without requiring an app install confirmation", () => {
-    const web = (patch: Partial<OnboardingContext["phone"]>) =>
-      evaluateGate("remote", makeContext({ controlSource: "web_remote", phone: patch }));
-    expect(web({ available: false }).code).toBe("web.unavailable");
-    expect(
-      web({ installConfirmed: false, membership: "plus_required" }).code,
-    ).toBe("web.membership_required");
-    // 小程序免安装：即使未勾选「我已安装手机 App」也不挡门禁。
-    expect(web({ installConfirmed: false })).toEqual({ ok: true, code: null });
-    expect(web({ webState: "waiting_for_scan" }).code).toBe("web.not_connected");
-    expect(web({ buttonObserved: false }).code).toBe("web.button_not_ready");
+  it("gates the unified mobile path: available → membership → either channel connected", () => {
+    const mobile = (patch: Partial<OnboardingContext["phone"]>) =>
+      evaluateGate("remote", makeContext({ controlSource: "mobile", phone: patch }));
+    expect(mobile({ available: false }).code).toBe("mobile.unavailable");
+    expect(mobile({ membership: "plus_required" }).code).toBe("mobile.membership_required");
+    expect(mobile({ membership: "sign_in_required" }).code).toBe("mobile.membership_required");
+    expect(mobile({ iosState: "waiting", webState: "idle" }).code).toBe("mobile.not_connected");
+    expect(mobile({ iosState: "waiting", webState: "waiting_for_scan" }).code).toBe(
+      "mobile.not_connected",
+    );
+    expect(mobile({ iosState: "waiting", webState: "connected" })).toEqual({
+      ok: true,
+      code: null,
+    });
+    expect(mobile({ iosState: "connected", webState: "idle" })).toEqual({
+      ok: true,
+      code: null,
+    });
+    expect(mobile({})).toEqual({ ok: true, code: null });
   });
 
   it("keeps the physical remote gate unchanged for both Xiaomi models", () => {
@@ -350,46 +344,51 @@ describe("control source and mobile connection gates", () => {
       evaluateGate(
         "complete",
         makeContext({
-          controlSource: "phone_app",
+          controlSource: "mobile",
           remote: { connectionPhase: "idle", bleVoiceReady: false },
-          phone: { buttonObserved: false },
+          phone: { iosState: "connected", webState: "idle" },
         }),
       ),
     ).toEqual({ ok: true, code: null });
     expect(
       evaluateGate(
         "complete",
-        makeContext({ controlSource: "phone_app", phone: { membership: "plus_required" } }),
+        makeContext({ controlSource: "mobile", phone: { membership: "plus_required" } }),
       ).code,
-    ).toBe("phone.membership_required");
+    ).toBe("mobile.membership_required");
     expect(
       evaluateGate(
         "complete",
-        makeContext({ controlSource: "phone_app", phone: { iosState: "waiting" } }),
+        makeContext({ controlSource: "mobile", phone: { iosState: "waiting", webState: "idle" } }),
       ).code,
-    ).toBe("phone.not_connected");
+    ).toBe("mobile.not_connected");
     expect(
       evaluateGate(
         "complete",
         makeContext({
-          controlSource: "web_remote",
+          controlSource: "mobile",
           remote: { connectionPhase: "idle", bleVoiceReady: false },
-          phone: { webState: "connected" },
+          phone: { iosState: "idle", webState: "connected" },
         }),
       ),
     ).toEqual({ ok: true, code: null });
     expect(
       evaluateGate(
         "complete",
-        makeContext({ controlSource: "web_remote", phone: { webState: "expired" } }),
+        makeContext({ controlSource: "mobile", phone: { iosState: "idle", webState: "expired" } }),
       ).code,
-    ).toBe("web.not_connected");
+    ).toBe("mobile.not_connected");
   });
 
   it("exports the source-aware connection readiness used by the complete checklist", () => {
     expect(
       evaluateRemoteConnectionReady(
-        makeContext({ controlSource: "phone_app", phone: { iosState: "connected" } }),
+        makeContext({ controlSource: "mobile", phone: { iosState: "connected", webState: "idle" } }),
+      ),
+    ).toEqual({ ok: true, code: null });
+    expect(
+      evaluateRemoteConnectionReady(
+        makeContext({ controlSource: "mobile", phone: { iosState: "idle", webState: "connected" } }),
       ),
     ).toEqual({ ok: true, code: null });
     expect(

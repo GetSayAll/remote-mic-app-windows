@@ -35,6 +35,32 @@ export default {
   "若配对失败，或遥控器以前配对过别的设备：回到第 4 步重置蓝牙后重新配对。":
     "If pairing fails, or the remote was paired with another device before, go back to step 4, reset Bluetooth, and pair again.",
 
+  // ---- Step 1: control source / mobile ----
+  "实体遥控器或移动端都可以控制这台电脑；点击一项进入对应的连接页面。":
+    "Use a physical remote or your phone to control this PC. Select one to open its connection page.",
+  "控制方式": "Control method",
+  "推荐实体遥控器": "Physical remote recommended",
+  "移动端连接": "Connect mobile",
+  "用无线麦 SayAll App（iOS 和 Android）或微信小程序连接这台 Windows 电脑":
+    "Connect this Windows PC with the SayAll App (iOS and Android) or the WeChat Mini Program",
+  "用手机连接这台 Windows 电脑": "Connect this Windows PC with your phone",
+  "用无线麦 SayAll App 或微信小程序连接这台电脑；连接成功后继续下一步。":
+    "Connect this PC with the SayAll App or the WeChat Mini Program. Continue to the next step once connected.",
+  "手机 App 和微信小程序都可以连接": "Connect with the SayAll App or the WeChat Mini Program",
+  "手机 App 或微信小程序连接都算就绪":
+    "Connecting with either the App or the WeChat Mini Program is enough",
+  "已开通会员": "Membership active",
+  "已连接手机或微信小程序": "Phone App or WeChat Mini Program connected",
+  "手机或微信小程序已连接": "Phone App or WeChat Mini Program connected",
+  "当前版本不支持移动端连接，请返回上一步选择实体遥控器。":
+    "This version does not support mobile connections. Go back and choose a physical remote.",
+  "开通会员后即可连接手机或微信小程序。":
+    "Get Plus to connect with the phone App or the WeChat Mini Program.",
+  "连接手机 App 或微信小程序后，再继续。":
+    "Connect the phone App or the WeChat Mini Program to continue.",
+  "在手机 App 或微信小程序中点按三个不同的普通控制，例如方向、确定、返回或音量":
+    "In the phone App or WeChat Mini Program, tap three different regular controls such as navigation, OK, Back, or volume",
+
   // ---- Step 2: remote connection ----
   "连接遥控器": "Connect the remote",
   "无线麦只支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 和 RC003）。":

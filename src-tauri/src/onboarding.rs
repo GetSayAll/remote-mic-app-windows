@@ -65,15 +65,15 @@ impl OnboardingStep {
     }
 }
 
-/// 所选控制来源（2026-12-24 新增「连接移动端」）：两款小米实体遥控器 +
-/// 手机 App + 微信小程序。缺失（旧进度文件）由前端按推荐的 2 Pro 继续。
+/// 所选控制来源（2026-12-25 统一移动端入口）：两款小米实体遥控器与「移动端连接」
+/// （手机 App / 微信小程序在连接页内选择）。旧进度文件里的 phone_app / web_remote
+/// 反序列化时并入 Mobile；缺失（旧进度）由前端按推荐的 2 Pro 继续。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnboardingControlSource {
     XiaomiRc003,
     XiaomiRc001,
-    PhoneApp,
-    WebRemote,
+    Mobile,
 }
 
 impl OnboardingControlSource {
@@ -81,8 +81,7 @@ impl OnboardingControlSource {
         match self {
             Self::XiaomiRc003 => "xiaomi_rc003",
             Self::XiaomiRc001 => "xiaomi_rc001",
-            Self::PhoneApp => "phone_app",
-            Self::WebRemote => "web_remote",
+            Self::Mobile => "mobile",
         }
     }
 }
@@ -91,8 +90,7 @@ pub fn parse_control_source(value: &str) -> Option<OnboardingControlSource> {
     Some(match value {
         "xiaomi_rc003" => OnboardingControlSource::XiaomiRc003,
         "xiaomi_rc001" => OnboardingControlSource::XiaomiRc001,
-        "phone_app" => OnboardingControlSource::PhoneApp,
-        "web_remote" => OnboardingControlSource::WebRemote,
+        "mobile" | "phone_app" | "web_remote" => OnboardingControlSource::Mobile,
         _ => return None,
     })
 }
@@ -310,10 +308,7 @@ mod tests {
             parse_step("control_source"),
             Some(OnboardingStep::ControlSource)
         );
-        assert_eq!(
-            OnboardingStep::ControlSource.as_str(),
-            "control_source"
-        );
+        assert_eq!(OnboardingStep::ControlSource.as_str(), "control_source");
         assert_eq!(parse_step("control_sources"), None);
         assert_eq!(
             parse_control_source("xiaomi_rc003"),
@@ -324,25 +319,41 @@ mod tests {
             Some(OnboardingControlSource::XiaomiRc001)
         );
         assert_eq!(
+            parse_control_source("mobile"),
+            Some(OnboardingControlSource::Mobile)
+        );
+        // 旧版本保存的手机 App / 微信小程序来源并入统一移动端入口。
+        assert_eq!(
             parse_control_source("phone_app"),
-            Some(OnboardingControlSource::PhoneApp)
+            Some(OnboardingControlSource::Mobile)
         );
         assert_eq!(
             parse_control_source("web_remote"),
-            Some(OnboardingControlSource::WebRemote)
+            Some(OnboardingControlSource::Mobile)
         );
         assert_eq!(parse_control_source("weird"), None);
 
         let mut state = OnboardingState::default();
         state.step = OnboardingStep::ControlSource;
-        state.control_source = Some(OnboardingControlSource::WebRemote);
+        state.control_source = Some(OnboardingControlSource::Mobile);
         let encoded = serde_json::to_string(&state).unwrap();
         assert!(encoded.contains("\"step\":\"control_source\""));
-        assert!(encoded.contains("\"control_source\":\"web_remote\""));
+        assert!(encoded.contains("\"control_source\":\"mobile\""));
         let decoded: OnboardingState = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, state);
         assert_eq!(decoded.view().step, "control_source");
-        assert_eq!(decoded.view().control_source, Some("web_remote"));
+        assert_eq!(decoded.view().control_source, Some("mobile"));
+
+        // 旧状态文件保存 phone_app / web_remote：可读并归一化为 mobile。
+        let legacy_mobile: OnboardingState = serde_json::from_str(
+            r#"{"flow_version":1,"completed_version":0,"step":"remote","control_source":"phone_app","migration_version":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy_mobile.control_source,
+            Some(OnboardingControlSource::Mobile)
+        );
+        assert_eq!(legacy_mobile.view().control_source, Some("mobile"));
 
         // 旧状态文件没有 control_source 字段：可读且为 None（前端按实体遥控器继续）。
         let legacy: OnboardingState = serde_json::from_str(
@@ -365,7 +376,8 @@ mod tests {
     }
 
     #[test]
-    fn state_json_round_trips_and_unknown_step_falls_back_to_welcome() {        let mut state = OnboardingState::default();
+    fn state_json_round_trips_and_unknown_step_falls_back_to_welcome() {
+        let mut state = OnboardingState::default();
         state.step = OnboardingStep::VoiceTest;
         state.completed_version = 0;
         let encoded = serde_json::to_string(&state).unwrap();

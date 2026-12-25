@@ -35,10 +35,7 @@ export type SideVisual =
   | "remote-rc001"
   | "app"
   | "done"
-  | "source-phone"
-  | "source-web"
-  | "phone"
-  | "web";
+  | "source-mobile";
 
 export interface SidePanel {
   visual: SideVisual;
@@ -57,7 +54,6 @@ export interface SidePanelContext {
   phoneMembership: PhoneRemoteMembershipState;
   phoneIosState: NearbyRemoteState;
   phoneWebState: WebRemoteState;
-  phoneInstallConfirmed: boolean;
   recommendedEndpointCount: number;
   selectedRecommended: boolean;
   wasapiReady: boolean;
@@ -85,8 +81,7 @@ export interface SidePanelContext {
 /** 右栏插图跟随所选控制来源：小米 2 / 2 Pro 各用各的真机图，移动端用对应图标。 */
 function sourceVisual(source: OnboardingControlSource | null): SideVisual {
   if (source === "xiaomi_rc001") return "remote-rc001";
-  if (source === "phone_app") return "source-phone";
-  if (source === "web_remote") return "source-web";
+  if (source === "mobile") return "source-mobile";
   return "remote";
 }
 
@@ -96,11 +91,10 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
       return { visual: "app", caption: t("无线说话，也能随手控制") };
 
     case "control_source": {
-      const mobile =
-        ctx.controlSource === "phone_app" || ctx.controlSource === "web_remote";
+      const mobile = ctx.controlSource === "mobile";
       return {
         visual: sourceVisual(ctx.controlSource),
-        ...(mobile ? { caption: t("选择现在就能使用的控制方式") } : {}),
+        ...(mobile ? { caption: t("手机 App 和微信小程序都可以连接") } : {}),
         cardTitle: t("控制方式检查"),
         rows: [
           {
@@ -112,61 +106,39 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
     }
 
     case "remote": {
-      if (ctx.controlSource === "phone_app") {
+      if (ctx.controlSource === "mobile") {
         const ios = ctx.phoneIosState;
-        const waiting = ios === "waiting" || ios === "waiting_for_approval";
-        return {
-          visual: "phone",
-          cardTitle: t("连接检查"),
-          rows: [
-            {
-              label: t("已确认安装手机 App"),
-              state: ctx.phoneInstallConfirmed ? "ok" : "pending",
-            },
-            {
-              label: t("手机已连接"),
-              state:
-                ios === "connected"
-                  ? "ok"
-                  : waiting
-                    ? "busy"
-                    : ios === "failed"
-                      ? "warn"
-                      : "pending",
-            },
-            {
-              label: t("控制按键已收到"),
-              state: ctx.remoteButtonObserved ? "ok" : "pending",
-            },
-          ],
-        };
-      }
-      if (ctx.controlSource === "web_remote") {
         const web = ctx.phoneWebState;
-        const waiting = web === "waiting_for_scan" || web === "waiting_for_approval";
+        const connected = ios === "connected" || web === "connected";
+        const waiting =
+          ios === "waiting" ||
+          ios === "waiting_for_approval" ||
+          web === "waiting_for_scan" ||
+          web === "waiting_for_approval";
         const failed =
+          ios === "failed" ||
           web === "failed" ||
           web === "expired" ||
           web === "rejected" ||
           web === "unavailable";
         return {
-          visual: "web",
+          visual: "source-mobile",
+          caption: t("手机 App 或微信小程序连接都算就绪"),
           cardTitle: t("连接检查"),
           rows: [
             {
-              label: t("小程序已连接"),
-              state:
-                web === "connected"
-                  ? "ok"
-                  : waiting
-                    ? "busy"
-                    : failed
-                      ? "warn"
-                      : "pending",
+              label: t("已开通会员"),
+              state: ctx.phoneMembership === "active" ? "ok" : "pending",
             },
             {
-              label: t("控制按键已收到"),
-              state: ctx.remoteButtonObserved ? "ok" : "pending",
+              label: t("已连接手机或微信小程序"),
+              state: connected
+                ? "ok"
+                : waiting
+                  ? "busy"
+                  : failed
+                    ? "warn"
+                    : "pending",
             },
           ],
         };

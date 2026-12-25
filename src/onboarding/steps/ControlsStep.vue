@@ -12,18 +12,13 @@ const props = defineProps<{
   source?: OnboardingControlSource | null;
 }>();
 
-const isMobile = computed(
-  () => props.source === "phone_app" || props.source === "web_remote",
-);
+const isMobile = computed(() => props.source === "mobile");
 const title = computed(() =>
   isMobile.value ? t("试试常用的控制按键") : t("按一下遥控器的普通按键"),
 );
 const lede = computed(() => {
-  if (props.source === "phone_app") {
-    return t("在手机 App 中点按三个不同的普通控制，例如方向、确定、返回或音量");
-  }
-  if (props.source === "web_remote") {
-    return t("在无线麦 SayAll 中点按三个不同的普通控制，例如方向、确定、返回或音量");
+  if (isMobile.value) {
+    return t("在手机 App 或微信小程序中点按三个不同的普通控制，例如方向、确定、返回或音量");
   }
   return t("请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页、OK 或方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。");
 });

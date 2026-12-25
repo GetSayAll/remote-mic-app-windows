@@ -1916,7 +1916,7 @@ export interface OnboardingState {
   isActive: boolean;
   /** 设置页「重新运行向导」进入（此前已走过向导）：允许用户跳过直接返回主界面。 */
   allowSkip: boolean;
-  /** 所选控制来源（xiaomi_rc003 / xiaomi_rc001 / phone_app / web_remote）；旧状态缺失为 null。 */
+  /** 所选控制来源（xiaomi_rc003 / xiaomi_rc001 / mobile）；旧版 phone_app / web_remote 读取时并入 mobile。 */
   controlSource?: string | null;
 }
 

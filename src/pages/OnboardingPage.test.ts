@@ -3749,7 +3749,7 @@ describe("Onboarding voice test step", () => {
   it("mobile source drives the voice attempt from the phone audio session and avoids remote wording", async () => {
     mocks.getOnboardingState.mockResolvedValue({
       ...activeState("voice_test"),
-      controlSource: "phone_app",
+      controlSource: "mobile",
     });
     mocks.getVoiceInputTool.mockResolvedValue("other");
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_control", "left_windows"] });
@@ -3778,7 +3778,7 @@ describe("Onboarding voice test step", () => {
     await wrapper.find(".onboarding-actions .primary-button").trigger("click");
     await flushPromises();
     expect(wrapper.text()).toContain("试试常用的控制按键");
-    expect(wrapper.text()).toContain("在手机 App 中点按三个不同的普通控制");
+    expect(wrapper.text()).toContain("在手机 App 或微信小程序中点按三个不同的普通控制");
     expect(wrapper.text()).not.toContain("按一下遥控器的普通按键");
     wrapper.unmount();
   });
@@ -3966,114 +3966,176 @@ describe("Onboarding per-step diagnostics", () => {
 describe("Onboarding mobile connect", () => {
   installWizardHooks();
 
-  it("手机 App 路径：未开会员显示门禁与下载二维码，会员弹窗可打开并返回", async () => {
+  it("选择控制设备：移动端与两款小米遥控器并列，点卡片直接进入对应连接页", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("control_source"));
+    const idle = phoneRemoteSnapshot({ membership: "active" });
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
+    const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
+    await flushPromises();
+
+    const options = wrapper.findAll(".onboarding-option");
+    expect(options).toHaveLength(3);
+    expect(wrapper.text()).toContain("控制方式");
+    expect(wrapper.text()).toContain("推荐实体遥控器");
+    expect(wrapper.text()).toContain("移动端连接");
+    expect(wrapper.text()).not.toContain("更多控制方式");
+
+    // 点「移动端连接」直接保存来源并进入移动端连接页。
+    await options[2]!.trigger("click");
+    await flushPromises();
+    expect(mocks.saveOnboardingControlSource).toHaveBeenCalledWith("mobile");
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("remote");
+    expect(wrapper.text()).toContain("用手机连接这台 Windows 电脑");
+    expect(wrapper.find(".mobile-remote-card").exists()).toBe(true);
+    const actions = wrapper.findAll(".mobile-remote-actions .mobile-action");
+    expect(actions.map((button) => button.text())).toEqual(["连接", "连接"]);
+    // 不自动启动连接，等待用户点行内「连接」。
+    expect(mocks.startPhoneRemoteIos).not.toHaveBeenCalled();
+    expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("连接手机 App 或微信小程序后，再继续。");
+
+    // 返回后点实体遥控器卡片也直接进入实体遥控器连接页。
+    await wrapper.find(".onboarding-back").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("选择控制设备");
+    const backOptions = wrapper.findAll(".onboarding-option");
+    await backOptions[0]!.trigger("click");
+    await flushPromises();
+    expect(mocks.saveOnboardingControlSource).toHaveBeenLastCalledWith("xiaomi_rc003");
+    expect(mocks.saveOnboardingStep).toHaveBeenLastCalledWith("remote");
+    expect(wrapper.text()).toContain("连接遥控器");
+    wrapper.unmount();
+  });
+
+  it("移动端连接页复用连接页组件：未开通点击开通会员，返回后刷新会员态出现连接按钮", async () => {
     mocks.getOnboardingState.mockResolvedValue({
       ...activeState("remote"),
-      controlSource: "phone_app",
+      controlSource: "mobile",
     });
+    mocks.membershipPageAvailable = true;
     const gated = phoneRemoteSnapshot({ membership: "plus_required" });
+    const activeIdle = phoneRemoteSnapshot({ membership: "active" });
     mocks.getPhoneRemoteSnapshot.mockResolvedValue(gated);
     const wrapper = await mountWizard(runtimeWith({ phoneRemote: gated }));
     await flushPromises();
 
-    const text = wrapper.text();
-    expect(text).toContain("连接手机");
-    expect(text).not.toContain("Apple Watch");
-    expect(text).toContain("此连接是会员功能");
-    expect(text).toContain("点击开通会员功能");
-    expect(text).toContain("我已安装手机 App");
-    // 未勾选安装确认时门禁提示先勾选。
-    expect(text).toContain("请先勾选「我已安装手机 App」并完成连接。");
-    expect(wrapper.find(".primary-button").attributes("disabled")).toBeDefined();
-    // 未开会员不调用 start_phone_remote_ios。
+    expect(wrapper.text()).toContain("用手机连接这台 Windows 电脑");
+    expect(wrapper.find(".mobile-remote-card").exists()).toBe(true);
+    const actions = wrapper.findAll(".mobile-remote-actions .mobile-action");
+    expect(actions).toHaveLength(2);
+    expect(actions.every((button) => button.text().includes("点击开通会员功能"))).toBe(true);
+    expect(wrapper.text()).toContain("开通会员后即可连接手机或微信小程序。");
+    expect(wrapper.find(".onboarding-side").text()).toContain("已开通会员");
+    expect(wrapper.find(".onboarding-side").text()).toContain("已连接手机或微信小程序");
+
+    await actions[0]!.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".onboarding-membership-modal").exists()).toBe(true);
     expect(mocks.startPhoneRemoteIos).not.toHaveBeenCalled();
 
-    // 右栏是下载二维码与下载页入口（不是会员按钮）。
-    const side = wrapper.find(".onboarding-side");
-    expect(side.find('img[src="/mobile-download-qr.png"]').exists()).toBe(true);
-    expect(side.text()).toContain("打开 SayAll iOS 和 Android 下载页");
-    expect(side.text()).not.toContain("点击开通会员功能");
-
-    // 勾选安装确认后，提示改为会员门禁。
-    await wrapper.find(".install-confirm").trigger("click");
+    // 关闭会员页：刷新快照后按钮变为「连接」。
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(activeIdle);
+    await wrapper.find(".onboarding-membership-close").trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain("开通会员后即可连接手机。");
-
-    // 公开构建没有会员页组件：点击给出提示而不崩溃。
-    await wrapper.find(".membership-cta").trigger("click");
     await flushPromises();
     expect(wrapper.find(".onboarding-membership-modal").exists()).toBe(false);
-    expect(wrapper.text()).toContain("当前版本没有可用的会员页面，请更新无线麦 SayAll 后重试。");
+    expect(
+      wrapper.findAll(".mobile-remote-actions .mobile-action").map((button) => button.text()),
+    ).toEqual(["连接", "连接"]);
+    expect(wrapper.text()).not.toContain("开通会员后即可连接手机或微信小程序。");
     wrapper.unmount();
-
-    // 私有构建（挂载前已注册会员页组件）：点击打开向导内会员弹窗；关闭后刷新快照。
-    mocks.membershipPageAvailable = true;
-    mocks.getOnboardingState.mockResolvedValue({
-      ...activeState("remote"),
-      controlSource: "phone_app",
-    });
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(gated);
-    const privateWrapper = await mountWizard(runtimeWith({ phoneRemote: gated }));
-    await flushPromises();
-    await privateWrapper.find(".membership-cta").trigger("click");
-    await flushPromises();
-    expect(privateWrapper.find(".onboarding-membership-modal").exists()).toBe(true);
-    expect(privateWrapper.find(".membership-stub").exists()).toBe(true);
-    const refreshCalls = mocks.getPhoneRemoteSnapshot.mock.calls.length;
-    await privateWrapper.find(".onboarding-membership-close").trigger("click");
-    await flushPromises();
-    expect(privateWrapper.find(".onboarding-membership-modal").exists()).toBe(false);
-    expect(mocks.getPhoneRemoteSnapshot.mock.calls.length).toBeGreaterThan(refreshCalls);
-    privateWrapper.unmount();
   });
 
-  it("手机 App 路径：会员有效时自动发起连接并展示扫码 / 批准弹窗", async () => {
+  it("手机 App 连接成功后停在已连接页，点继续进入下一步（不要求安装确认或按键）", async () => {
     mocks.getOnboardingState.mockResolvedValue({
       ...activeState("remote"),
-      controlSource: "phone_app",
+      controlSource: "mobile",
     });
-    const idle = phoneRemoteSnapshot({ membership: "active" });
+    const activeIdle = phoneRemoteSnapshot({ membership: "active" });
+    const connected = phoneRemoteSnapshot({
+      membership: "active",
+      ios: { state: "connected", expiresAt: null, deviceName: "小米 15", qrCode: null },
+    });
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(activeIdle);
+    mocks.startPhoneRemoteIos.mockResolvedValue(connected);
+    const wrapper = await mountWizard(runtimeWith({ phoneRemote: activeIdle }));
+    await flushPromises();
+
+    await wrapper.findAll(".mobile-remote-actions .mobile-action")[0]!.trigger("click");
+    await flushPromises();
+    expect(mocks.startPhoneRemoteIos).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("已连接");
+
+    // 不自动跳步：仍停在已连接页，由用户点「继续」进入下一步。
+    expect(wrapper.text()).toContain("用手机连接这台 Windows 电脑");
+    expect(mocks.saveOnboardingStep).not.toHaveBeenCalledWith("audio");
+    const primary = wrapper.find(".onboarding-actions .primary-button");
+    expect(primary.attributes("disabled")).toBeUndefined();
+    expect(wrapper.find(".onboarding-side").text()).toContain("已连接手机或微信小程序");
+    expect(wrapper.find(".onboarding-side").text()).toContain("✓");
+
+    await primary.trigger("click");
+    await flushPromises();
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("audio");
+    expect(wrapper.find(".mobile-remote-card").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("任一移动通道已连接（微信小程序）即可继续，不需要按键确认", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("remote"),
+      controlSource: "mobile",
+    });
+    const connected = phoneRemoteSnapshot({
+      membership: "active",
+      web: {
+        state: "connected",
+        expiresAt: null,
+        deviceName: "微信用户",
+        miniProgramCode: null,
+      },
+    });
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(connected);
+    const wrapper = await mountWizard(runtimeWith({ phoneRemote: connected }));
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("用手机连接这台 Windows 电脑");
+    expect(wrapper.find(".onboarding-actions .primary-button").attributes("disabled")).toBeUndefined();
+    expect(wrapper.find(".onboarding-side").text()).toContain("已连接手机或微信小程序");
+    expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("返回时取消未连接的等待会话", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("remote"),
+      controlSource: "mobile",
+    });
     const waiting = phoneRemoteSnapshot({
       membership: "active",
-      ios: {
-        state: "waiting_for_approval",
+      web: {
+        state: "waiting_for_scan",
         expiresAt: Math.floor(Date.now() / 1000) + 300,
         deviceName: null,
-        qrCode: "data:image/png;base64,qr",
+        miniProgramCode: "data:image/png;base64,code",
       },
-      approval: { requestId: "req-1", deviceName: "小米 15", pairingCode: "1234" },
     });
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
-    mocks.startPhoneRemoteIos.mockResolvedValue(waiting);
-    mocks.approvePhoneRemote.mockResolvedValue(
-      phoneRemoteSnapshot({
-        membership: "active",
-        ios: { state: "connected", expiresAt: null, deviceName: "小米 15", qrCode: null },
-      }),
-    );
-    const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
-    await flushPromises();
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(waiting);
+    const wrapper = await mountWizard(runtimeWith({ phoneRemote: waiting }));
     await flushPromises();
 
-    expect(mocks.startPhoneRemoteIos).toHaveBeenCalledTimes(1);
-    // 标题行与右栏说明（等待确认由批准弹窗承接）。
-    expect(wrapper.text()).toContain("连接手机");
-    expect(wrapper.find(".onboarding-side").text()).toContain("此二维码仅用于连接这台 Windows 电脑");
-
-    // 手机加入后的配对码批准弹窗（与连接页同一语义）。
-    expect(wrapper.find(".phone-approval-dialog").exists()).toBe(true);
-    expect(wrapper.text()).toContain("1 2 3 4");
-    await wrapper.find(".phone-approval-dialog .primary-button").trigger("click");
+    await wrapper.find(".onboarding-back").trigger("click");
     await flushPromises();
-    expect(mocks.approvePhoneRemote).toHaveBeenCalledWith("req-1");
-    expect(wrapper.find(".phone-approval-dialog").exists()).toBe(false);
+    expect(mocks.stopPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("control_source");
     wrapper.unmount();
   });
 
-  it("手机 App 路径：勾选安装确认、连接成功并收到按键后才放行继续", async () => {
+  it("返回时保留已连接的会话", async () => {
     mocks.getOnboardingState.mockResolvedValue({
       ...activeState("remote"),
-      controlSource: "phone_app",
+      controlSource: "mobile",
     });
     const connected = phoneRemoteSnapshot({
       membership: "active",
@@ -4083,186 +4145,22 @@ describe("Onboarding mobile connect", () => {
     const wrapper = await mountWizard(runtimeWith({ phoneRemote: connected }));
     await flushPromises();
 
-    expect(wrapper.text()).toContain("手机已连接");
-    expect(wrapper.find(".primary-button").attributes("disabled")).toBeDefined();
-
-    await wrapper.find(".install-confirm").trigger("click");
-    await flushPromises();
-    expect(wrapper.text()).toContain("连接已就绪，在手机 App 中按任意普通按键。");
-
-    mocks.buttonHandler?.({ button: "ok", isPressed: true });
-    await flushPromises();
-    expect(wrapper.text()).toContain("已收到控制按键");
-    expect(wrapper.find(".primary-button").attributes("disabled")).toBeUndefined();
-
-    await wrapper.find(".primary-button").trigger("click");
-    await flushPromises();
-    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("audio");
-    wrapper.unmount();
-  });
-
-  it("微信小程序路径：未开通时右栏是扫码标志、按钮在左栏；开通后自动建会话并显示小程序码", async () => {
-    mocks.getOnboardingState.mockResolvedValue({
-      ...activeState("remote"),
-      controlSource: "web_remote",
-    });
-    const gated = phoneRemoteSnapshot({ membership: "plus_required" });
-    const idle = phoneRemoteSnapshot({ membership: "active" });
-    const waiting = phoneRemoteSnapshot({
-      membership: "active",
-      web: {
-        state: "waiting_for_scan",
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-        deviceName: null,
-        miniProgramCode: "data:image/png;base64,code",
-      },
-    });
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(gated);
-    mocks.startPhoneRemoteWeb.mockResolvedValue(waiting);
-    const wrapper = await mountWizard(runtimeWith({ phoneRemote: gated }));
-    await flushPromises();
-
-    expect(wrapper.text()).toContain("用微信小程序连接这台 Windows 电脑");
-    expect(wrapper.text()).toContain("此连接需要 Plus 会员");
-    // 未开通：右栏是扫码标志（截图 7 同款），不是会员按钮。
-    const side = wrapper.find(".onboarding-side");
-    expect(side.find(".scan-placeholder").exists()).toBe(true);
-    expect(side.text()).toContain("下一步生成二维码");
-    expect(side.text()).not.toContain("点击开通会员功能");
-    // 会员按钮在左栏步骤内容区。
-    expect(wrapper.find(".onboarding-step .membership-cta").exists()).toBe(true);
-    expect(wrapper.text()).not.toContain("我已安装手机 App");
-    expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
-
-    // 会员开通（快照变为 active）→ 自动创建小程序会话并显示小程序码。
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
-    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: idle }) });
-    await flushPromises();
-    await flushPromises();
-    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-    const sideAfter = wrapper.find(".onboarding-side");
-    expect(sideAfter.text()).toContain("用微信扫描小程序码");
-    expect(sideAfter.find('img[src="data:image/png;base64,code"]').exists()).toBe(true);
-    expect(wrapper.text()).toContain("等待手机扫码连接");
-
-    // 连接成功 + 收到普通按键放行，且不要求安装 App 确认。
-    const connected = phoneRemoteSnapshot({
-      membership: "active",
-      web: { state: "connected", expiresAt: null, deviceName: "微信", miniProgramCode: null },
-    });
-    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: connected }) });
-    await flushPromises();
-    expect(wrapper.text()).toContain("连接已就绪，在无线麦 SayAll 中按任意普通按键。");
-    mocks.buttonHandler?.({ button: "home", isPressed: true });
-    await flushPromises();
-    expect(wrapper.find(".primary-button").attributes("disabled")).toBeUndefined();
-
-    await wrapper.find(".primary-button").trigger("click");
-    await flushPromises();
-    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("audio");
-    wrapper.unmount();
-  });
-
-  it("切换控制来源会停止由向导启动的移动端通道并重置观察", async () => {
-    mocks.getOnboardingState.mockResolvedValue({
-      ...activeState("remote"),
-      controlSource: "phone_app",
-    });
-    const idle = phoneRemoteSnapshot({ membership: "active" });
-    const waiting = phoneRemoteSnapshot({
-      membership: "active",
-      ios: { state: "waiting", expiresAt: Math.floor(Date.now() / 1000) + 300, deviceName: null, qrCode: "data:image/png;base64,qr" },
-    });
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
-    mocks.startPhoneRemoteIos.mockResolvedValue(waiting);
-    mocks.stopPhoneRemoteIos.mockResolvedValue(idle);
-    const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
-    await flushPromises();
-    await flushPromises();
-    expect(mocks.startPhoneRemoteIos).toHaveBeenCalledTimes(1);
-
     await wrapper.find(".onboarding-back").trigger("click");
     await flushPromises();
-    // 回到选择控制设备：手机 App 来源自动展开并选中。
-    expect(wrapper.text()).toContain("选择控制设备");
-    expect(wrapper.find(".onboarding-option.selected").text()).toContain("手机 App");
-
-    await wrapper.findAll(".onboarding-option")[0]!.trigger("click");
-    await flushPromises();
-    expect(mocks.stopPhoneRemoteIos).toHaveBeenCalledTimes(1);
-    expect(mocks.saveOnboardingControlSource).toHaveBeenCalledWith("xiaomi_rc003");
+    expect(mocks.stopPhoneRemoteIos).not.toHaveBeenCalled();
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("control_source");
     wrapper.unmount();
   });
 
-  it("手机连接启动期间切到微信：迟到的启动结果被收掉且不覆盖当前小程序码", async () => {
-    mocks.getOnboardingState.mockResolvedValue({
-      ...activeState("remote"),
-      controlSource: "phone_app",
-    });
-    const idle = phoneRemoteSnapshot({ membership: "active" });
-    const phoneWaiting = phoneRemoteSnapshot({
-      membership: "active",
-      ios: { state: "waiting", expiresAt: Math.floor(Date.now() / 1000) + 300, deviceName: null, qrCode: "data:image/png;base64,qr" },
-    });
-    const webWaiting = phoneRemoteSnapshot({
-      membership: "active",
-      web: {
-        state: "waiting_for_scan",
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-        deviceName: null,
-        miniProgramCode: "data:image/png;base64,code",
-      },
-    });
-    let resolvePhoneStart: (snapshot: PhoneRemoteSnapshot) => void = () => {};
-    mocks.startPhoneRemoteIos.mockImplementation(
-      () =>
-        new Promise<PhoneRemoteSnapshot>((resolve) => {
-          resolvePhoneStart = resolve;
-        }),
-    );
-    mocks.startPhoneRemoteWeb.mockResolvedValue(webWaiting);
-    mocks.stopPhoneRemoteIos.mockResolvedValue(webWaiting);
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
-
-    const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
-    await flushPromises();
-    expect(mocks.startPhoneRemoteIos).toHaveBeenCalledTimes(1);
-
-    // 返回并切到微信小程序，继续进入连接页（手机启动仍在途）。
-    await wrapper.find(".onboarding-back").trigger("click");
-    await flushPromises();
-    const options = wrapper.findAll(".onboarding-option");
-    // 手机 App 来源默认展开：2 个实体遥控器 + 手机 App + 微信小程序。
-    expect(options).toHaveLength(4);
-    await options[3]!.trigger("click");
-    await flushPromises();
-    await wrapper.find(".primary-button").trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-    expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
-
-    // 迟到的手机启动结果返回：自动收掉手机通道，右栏仍保持小程序码。
-    resolvePhoneStart(phoneWaiting);
-    await flushPromises();
-    await flushPromises();
-    expect(mocks.stopPhoneRemoteIos).toHaveBeenCalledTimes(1);
-    expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
-    expect(wrapper.find(".onboarding-side").text()).not.toContain(
-      "用无线麦 SayAll App 扫码连接",
-    );
-    wrapper.unmount();
-  });
-
-  it("公开构建没有手机运行时：选择控制设备页不显示更多控制方式", async () => {
+  it("公开构建没有手机运行时：选择控制设备页只显示两款实体遥控器", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("control_source"));
-    const wrapper = await mountWizard(runtimeWith());
+    const unavailable = phoneRemoteSnapshot({ availability: "unavailable" });
+    const wrapper = await mountWizard(runtimeWith({ phoneRemote: unavailable }));
     await flushPromises();
 
     expect(wrapper.text()).toContain("选择控制设备");
     expect(wrapper.findAll(".onboarding-option")).toHaveLength(2);
-    expect(wrapper.find(".more-sources").exists()).toBe(false);
-    expect(wrapper.find(".primary-button").attributes("disabled")).toBeUndefined();
+    expect(wrapper.text()).not.toContain("移动端连接");
     wrapper.unmount();
   });
 
@@ -4273,7 +4171,6 @@ describe("Onboarding mobile connect", () => {
 
     const selected = wrapper.find(".onboarding-option.selected");
     expect(selected.text()).toContain("小米蓝牙遥控器 2");
-    expect(selected.text()).not.toContain("Pro");
     wrapper.unmount();
   });
 
@@ -4285,8 +4182,7 @@ describe("Onboarding mobile connect", () => {
     const wrapper = await mountWizard(runtimeWith({ remoteModel: "rc001" }));
     await flushPromises();
 
-    const selected = wrapper.find(".onboarding-option.selected");
-    expect(selected.text()).toContain("2 Pro");
+    expect(wrapper.find(".onboarding-option.selected").text()).toContain("小米蓝牙遥控器 2 Pro");
     wrapper.unmount();
   });
 
@@ -4296,7 +4192,6 @@ describe("Onboarding mobile connect", () => {
       controlSource: "xiaomi_rc001",
     });
     const rc001 = await mountWizard(runtimeWith());
-    await flushPromises();
     expect(rc001.find(".onboarding-side img.side-photo").attributes("src")).toBe(
       "/RC001-remote-photo@2x.webp",
     );
@@ -4307,456 +4202,9 @@ describe("Onboarding mobile connect", () => {
       controlSource: "xiaomi_rc003",
     });
     const rc003 = await mountWizard(runtimeWith());
-    await flushPromises();
     expect(rc003.find(".onboarding-side img.side-photo").attributes("src")).toBe(
       "/RC003-remote-photo@2x.webp",
     );
     rc003.unmount();
-  });
-
-  it("微信小程序 start_web 立即返回 idle：保持准备态且不显示等待按键/重试，码出来后恢复", async () => {
-    mocks.getOnboardingState.mockResolvedValue({
-      ...activeState("remote"),
-      controlSource: "web_remote",
-    });
-    const idle = phoneRemoteSnapshot({ membership: "active" });
-    const waiting = phoneRemoteSnapshot({
-      membership: "active",
-      web: {
-        state: "waiting_for_scan",
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-        deviceName: null,
-        miniProgramCode: "data:image/png;base64,code",
-      },
-    });
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
-    mocks.startPhoneRemoteWeb.mockResolvedValue(idle);
-    const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
-    await flushPromises();
-    await flushPromises();
-
-    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-    expect(wrapper.text()).toContain("正在准备安全连接");
-    expect(wrapper.text()).not.toContain("等待控制按键");
-    expect(wrapper.text()).not.toContain("重新生成二维码");
-    expect(wrapper.text()).toContain("正在准备安全连接…");
-    expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(true);
-
-    // 后台线程发布等待扫码 → 轮询/运行时快照到达后显示二维码与等待按键。
-    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: waiting }) });
-    await flushPromises();
-    expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
-    expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(false);
-    expect(wrapper.text()).toContain("等待控制按键");
-    expect(wrapper.text()).not.toContain("重新生成二维码");
-    wrapper.unmount();
-  });
-
-  it("连接手机：在会员弹窗开通后当前页立即感知会员态并自动启动连接", async () => {
-    mocks.getOnboardingState.mockResolvedValue({
-      ...activeState("remote"),
-      controlSource: "phone_app",
-    });
-    mocks.membershipPageAvailable = true;
-    const gated = phoneRemoteSnapshot({ membership: "plus_required" });
-    const activeIdle = phoneRemoteSnapshot({ membership: "active" });
-    const waiting = phoneRemoteSnapshot({
-      membership: "active",
-      ios: { state: "waiting", expiresAt: Math.floor(Date.now() / 1000) + 300, deviceName: null, qrCode: "data:image/png;base64,qr" },
-    });
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(gated);
-    const wrapper = await mountWizard(runtimeWith({ phoneRemote: gated }));
-    await flushPromises();
-
-    await wrapper.find(".membership-cta").trigger("click");
-    await flushPromises();
-    expect(wrapper.find(".onboarding-membership-modal").exists()).toBe(true);
-    expect(mocks.startPhoneRemoteIos).not.toHaveBeenCalled();
-
-    // 会员页购买成功后宿主会员态变为 active（弹窗仍打开）：当前页立即感知并启动连接。
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(activeIdle);
-    mocks.startPhoneRemoteIos.mockResolvedValue(waiting);
-    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: activeIdle }) });
-    await flushPromises();
-    await flushPromises();
-
-    expect(mocks.startPhoneRemoteIos).toHaveBeenCalledTimes(1);
-    expect(wrapper.find(".membership-cta").exists()).toBe(false);
-    expect(wrapper.find(".onboarding-membership-modal").exists()).toBe(true);
-
-    // 关闭弹窗：刷新快照后保持同一等待连接，不重复启动、不回退到会员门禁。
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(waiting);
-    await wrapper.find(".onboarding-membership-close").trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(wrapper.find(".onboarding-membership-modal").exists()).toBe(false);
-    expect(wrapper.text()).toContain("等待手机");
-    expect(wrapper.find(".onboarding-side").text()).toContain("用无线麦 SayAll App 扫码连接");
-    expect(mocks.startPhoneRemoteIos).toHaveBeenCalledTimes(1);
-    wrapper.unmount();
-  });
-
-  it("微信小程序：在会员弹窗开通后当前页自动启动会话，且滞后 idle 快照不会冲掉小程序码", async () => {
-    mocks.getOnboardingState.mockResolvedValue({
-      ...activeState("remote"),
-      controlSource: "web_remote",
-    });
-    mocks.membershipPageAvailable = true;
-    const gated = phoneRemoteSnapshot({ membership: "plus_required" });
-    const activeIdle = phoneRemoteSnapshot({ membership: "active" });
-    const waiting = phoneRemoteSnapshot({
-      membership: "active",
-      web: {
-        state: "waiting_for_scan",
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-        deviceName: null,
-        miniProgramCode: "data:image/png;base64,code",
-      },
-    });
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(gated);
-    const wrapper = await mountWizard(runtimeWith({ phoneRemote: gated }));
-    await flushPromises();
-
-    await wrapper.find(".membership-cta").trigger("click");
-    await flushPromises();
-    expect(mocks.startPhoneRemoteWeb).not.toHaveBeenCalled();
-
-    // 会员变为 active：当前页自动发起小程序会话并进入准备态。
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(activeIdle);
-    mocks.startPhoneRemoteWeb.mockResolvedValue(activeIdle);
-    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: activeIdle }) });
-    await flushPromises();
-    await flushPromises();
-    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-    expect(wrapper.find(".membership-cta").exists()).toBe(false);
-    expect(wrapper.text()).toContain("正在准备安全连接");
-    expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(true);
-
-    // 后台线程发布等待扫码 → 显示小程序码与等待按键。
-    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: waiting }) });
-    await flushPromises();
-    expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
-    expect(wrapper.text()).toContain("等待控制按键");
-
-    // 1 秒运行时快照滞后返回 idle：不得把已显示的小程序码打回准备态。
-    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: activeIdle }) });
-    await flushPromises();
-    expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
-    expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(false);
-
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(waiting);
-    await wrapper.find(".onboarding-membership-close").trigger("click");
-    await flushPromises();
-    await flushPromises();
-    expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
-    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-    wrapper.unmount();
-  });
-
-  it("微信小程序：二维码到期前自动续期", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
-    try {
-      mocks.getOnboardingState.mockResolvedValue({
-        ...activeState("remote"),
-        controlSource: "web_remote",
-      });
-      const nowSec = Math.floor(Date.now() / 1000);
-      const idle = phoneRemoteSnapshot({ membership: "active" });
-      const expiring = phoneRemoteSnapshot({
-        membership: "active",
-        web: {
-          state: "waiting_for_scan",
-          expiresAt: nowSec + 10,
-          deviceName: null,
-          miniProgramCode: "data:image/png;base64,old",
-        },
-      });
-      const renewed = phoneRemoteSnapshot({
-        membership: "active",
-        web: {
-          state: "waiting_for_scan",
-          expiresAt: nowSec + 300,
-          deviceName: null,
-          miniProgramCode: "data:image/png;base64,new",
-        },
-      });
-      mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
-      mocks.startPhoneRemoteWeb.mockResolvedValue(idle);
-      const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
-      await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-
-      mocks.getPhoneRemoteSnapshot.mockResolvedValue(expiring);
-      await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: expiring }) });
-      await flushPromises();
-      expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
-        "data:image/png;base64,old",
-      );
-
-      // 250ms 轮询发现剩余 ≤15 秒 → 立即自动续期，重新生成二维码。
-      await vi.advanceTimersByTimeAsync(300);
-      await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenLastCalledWith("auto");
-      await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: renewed }) });
-      await flushPromises();
-      expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
-        "data:image/png;base64,new",
-      );
-      expect(wrapper.find(".onboarding-side").text()).toContain("用微信扫描小程序码");
-      wrapper.unmount();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("微信小程序：宿主 preparing 驱动准备态，并按 generation/sequence 丢弃迟到快照", async () => {
-    mocks.getOnboardingState.mockResolvedValue({
-      ...activeState("remote"),
-      controlSource: "web_remote",
-    });
-    const idle = phoneRemoteSnapshot({ membership: "active" });
-    const preparing = phoneRemoteSnapshot({
-      membership: "active",
-      web: {
-        state: "idle",
-        expiresAt: null,
-        deviceName: null,
-        miniProgramCode: null,
-        generation: 5,
-        sequence: 1,
-        preparing: true,
-      },
-    });
-    const ready = phoneRemoteSnapshot({
-      membership: "active",
-      web: {
-        state: "waiting_for_scan",
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-        deviceName: null,
-        miniProgramCode: "data:image/png;base64,NEW",
-        generation: 5,
-        sequence: 2,
-        preparing: false,
-      },
-    });
-    const stale = phoneRemoteSnapshot({
-      membership: "active",
-      web: {
-        state: "failed",
-        expiresAt: null,
-        deviceName: null,
-        miniProgramCode: null,
-        failureCode: "transport_failed",
-        generation: 4,
-        sequence: 9,
-        preparing: false,
-      },
-    });
-    mocks.getPhoneRemoteSnapshot.mockResolvedValue(preparing);
-    mocks.startPhoneRemoteWeb.mockResolvedValue(preparing);
-    const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
-    await flushPromises();
-    await flushPromises();
-
-    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledWith("manual");
-    expect(wrapper.text()).toContain("正在准备安全连接");
-    expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(true);
-    expect(wrapper.text()).not.toContain("等待控制按键");
-    expect(wrapper.text()).not.toContain("重新生成二维码");
-
-    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: ready }) });
-    await flushPromises();
-    expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
-      "data:image/png;base64,NEW",
-    );
-    expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(false);
-
-    // 迟到的旧 generation 失败快照不得覆盖当前小程序码。
-    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: stale }) });
-    await flushPromises();
-    expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
-      "data:image/png;base64,NEW",
-    );
-    expect(wrapper.text()).not.toContain("小程序暂时不可用");
-    wrapper.unmount();
-  });
-
-  it("微信小程序：过期后延迟 1.5 秒自动续期（auto 来源），期间显示准备中", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
-    try {
-      mocks.getOnboardingState.mockResolvedValue({
-        ...activeState("remote"),
-        controlSource: "web_remote",
-      });
-      const nowSec = Math.floor(Date.now() / 1000);
-      const idle = phoneRemoteSnapshot({ membership: "active" });
-      const waiting = phoneRemoteSnapshot({
-        membership: "active",
-        web: {
-          state: "waiting_for_scan",
-          expiresAt: nowSec + 300,
-          deviceName: null,
-          miniProgramCode: "data:image/png;base64,OLD",
-          generation: 2,
-          sequence: 1,
-          preparing: false,
-        },
-      });
-      const expired = phoneRemoteSnapshot({
-        membership: "active",
-        web: {
-          state: "expired",
-          expiresAt: null,
-          deviceName: null,
-          miniProgramCode: null,
-          generation: 2,
-          sequence: 2,
-          preparing: false,
-        },
-      });
-      const renewed = phoneRemoteSnapshot({
-        membership: "active",
-        web: {
-          state: "waiting_for_scan",
-          expiresAt: nowSec + 600,
-          deviceName: null,
-          miniProgramCode: "data:image/png;base64,NEW",
-          generation: 3,
-          sequence: 1,
-          preparing: false,
-        },
-      });
-      mocks.getPhoneRemoteSnapshot.mockResolvedValue(waiting);
-      mocks.startPhoneRemoteWeb
-        .mockResolvedValueOnce(waiting)
-        .mockResolvedValueOnce(renewed);
-      const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
-      await flushPromises();
-      await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledWith("manual");
-      expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
-        "data:image/png;base64,OLD",
-      );
-
-      await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: expired }) });
-      await flushPromises();
-      expect(wrapper.text()).toContain("正在准备安全连接");
-      expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(true);
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-
-      await vi.advanceTimersByTimeAsync(1_400);
-      await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-
-      await vi.advanceTimersByTimeAsync(200);
-      await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenLastCalledWith("auto");
-      expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
-        "data:image/png;base64,NEW",
-      );
-
-      await vi.advanceTimersByTimeAsync(5_000);
-      await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
-      wrapper.unmount();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("微信小程序：瞬时失败不自动重试；限流冷却期间显示倒计时并禁用重新生成", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
-    try {
-      mocks.getOnboardingState.mockResolvedValue({
-        ...activeState("remote"),
-        controlSource: "web_remote",
-      });
-      const idle = phoneRemoteSnapshot({ membership: "active" });
-      const failed = phoneRemoteSnapshot({
-        membership: "active",
-        web: {
-          state: "failed",
-          expiresAt: null,
-          deviceName: null,
-          miniProgramCode: null,
-          failureCode: "network_unavailable",
-          generation: 4,
-          sequence: 3,
-          preparing: false,
-        },
-      });
-      mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
-      mocks.startPhoneRemoteWeb.mockResolvedValueOnce(failed);
-      const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
-      await flushPromises();
-      await flushPromises();
-
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledWith("manual");
-      expect(wrapper.text()).toContain("小程序暂时不可用");
-      expect(wrapper.find(".onboarding-chip").exists()).toBe(true);
-      await vi.advanceTimersByTimeAsync(5_000);
-      await flushPromises();
-      // 瞬时失败由宿主退避，界面不再自动重试。
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-
-      const limitedAt = Math.floor(Date.now() / 1000);
-      const limited = phoneRemoteSnapshot({
-        membership: "active",
-        web: {
-          state: "failed",
-          expiresAt: null,
-          deviceName: null,
-          miniProgramCode: null,
-          failureCode: "rate_limited",
-          generation: 5,
-          sequence: 2,
-          preparing: false,
-          retryAt: limitedAt + 3,
-        },
-      });
-      const ready = phoneRemoteSnapshot({
-        membership: "active",
-        web: {
-          state: "waiting_for_scan",
-          expiresAt: limitedAt + 300,
-          deviceName: null,
-          miniProgramCode: "data:image/png;base64,READY",
-          generation: 6,
-          sequence: 1,
-          preparing: false,
-        },
-      });
-      await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: limited }) });
-      await flushPromises();
-      expect(wrapper.text()).toContain("请求过于频繁，请在 3 秒后重试");
-      const chip = wrapper.get(".onboarding-chip");
-      expect(chip.attributes("disabled")).toBeDefined();
-
-      await vi.advanceTimersByTimeAsync(1_000);
-      await flushPromises();
-      expect(wrapper.text()).toContain("请求过于频繁，请在 2 秒后重试");
-
-      await vi.advanceTimersByTimeAsync(2_000);
-      await flushPromises();
-      expect(wrapper.get(".onboarding-chip").attributes("disabled")).toBeUndefined();
-      expect(wrapper.text()).not.toContain("请求过于频繁");
-
-      mocks.startPhoneRemoteWeb.mockResolvedValueOnce(ready);
-      await wrapper.get(".onboarding-chip").trigger("click");
-      await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenLastCalledWith("manual");
-      expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
-        "data:image/png;base64,READY",
-      );
-      wrapper.unmount();
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

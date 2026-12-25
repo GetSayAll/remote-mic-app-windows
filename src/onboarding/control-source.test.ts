@@ -20,12 +20,10 @@ describe("control source helpers", () => {
   it("maps control sources to physical models and detect mobile sources", () => {
     expect(selectedRemoteModelForSource("xiaomi_rc003")).toBe("rc003");
     expect(selectedRemoteModelForSource("xiaomi_rc001")).toBe("rc001");
-    expect(selectedRemoteModelForSource("phone_app")).toBeNull();
-    expect(selectedRemoteModelForSource("web_remote")).toBeNull();
+    expect(selectedRemoteModelForSource("mobile")).toBeNull();
     expect(isPhysicalControlSource("xiaomi_rc003")).toBe(true);
     expect(isPhysicalControlSource("xiaomi_rc001")).toBe(true);
-    expect(isPhysicalControlSource("phone_app")).toBe(false);
-    expect(isPhysicalControlSource("web_remote")).toBe(false);
+    expect(isPhysicalControlSource("mobile")).toBe(false);
   });
 
   it("filters scanned devices by the selected model and keeps unknown models", () => {
