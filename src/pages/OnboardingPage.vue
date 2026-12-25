@@ -1325,8 +1325,16 @@ async function openBluetoothSettings(): Promise<void> {
 const shouldAutoConnectRemote = computed(() => {
   if (step.value !== "remote" || !isPhysicalSource.value) return false;
   const platform = props.runtime?.platform;
-  if ((platform?.connection.phase ?? "idle") !== "idle") return false;
-  // 系统里确实有遥控器（输入通道已在位）才值得扫描；还没配对时保持手动流程。
+  const phase = platform?.connection.phase ?? "idle";
+  if (CONNECTED_PHASES.includes(phase)) {
+    // 已连着别的型号（例如上一支默认遥控器）：进入所选型号后自动切换到唯一匹配设备；
+    // 已连着所选型号或型号未知时不重复连接。
+    const selected = selectedRemoteModel.value;
+    const connectedModel = platform?.connection.remoteModel ?? "unknown";
+    return selected !== null && connectedModel !== "unknown" && connectedModel !== selected;
+  }
+  if (phase !== "idle") return false;
+  // 系统里确实有遥控器（输入通道已在位）才值得自动连接；还没配对时保持手动流程。
   return (platform?.rawInput.phase ?? "stopped") === "ready";
 });
 
@@ -1335,7 +1343,7 @@ let autoConnectRunning = false;
 
 /**
  * ②步的自动动作（2026-10-13 现场扩了一条）：**进入②步先把已配对设备直接列出来**，
- * 再按原条件（未连接 + 输入通道在位 + 候选唯一）自动连接。
+ * 再按原条件（未连接 + 输入通道在位 + 候选唯一，或已连接另一型号且所选型号唯一）自动连接。
  *
  * 背景：原先只有"未连接且输入通道在位"才自动扫描，应用已连接 / 启动时恢复了会话时
  * 进②步看到的是空列表，用户必须自己点「扫描已配对设备」。现在两个触发点

@@ -1362,6 +1362,58 @@ describe("Onboarding wizard shell", () => {
     wrapper.unmount();
   });
 
+  it("已连接另一型号时，进入所选型号自动连接唯一匹配遥控器", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("remote"),
+      controlSource: "xiaomi_rc001",
+    });
+    mocks.scanPairedRemotes.mockResolvedValue([
+      { id: "dev-pro", name: "小米蓝牙语音遥控器 2 Pro", model: "rc003", isSupportedCandidate: true },
+      { id: "dev-base", name: "小米蓝牙语音遥控器 2", model: "rc001", isSupportedCandidate: true },
+    ]);
+    const wrapper = await mountWizard(
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        remoteModel: "rc003",
+      }),
+    );
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.findAll(".onboarding-option")).toHaveLength(1);
+    expect(wrapper.text()).toContain("小米蓝牙语音遥控器 2");
+    expect(mocks.connectRemote).toHaveBeenCalledWith("dev-base");
+    const connect = onboardingEvents("action").filter((p) => p.reason === "connect_requested");
+    expect(connect[0].detail).toBe("auto");
+    wrapper.unmount();
+  });
+
+  it("已连接所选型号时不重复自动连接", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("remote"),
+      controlSource: "xiaomi_rc003",
+    });
+    mocks.scanPairedRemotes.mockResolvedValue([
+      { id: "dev-pro", name: "小米蓝牙语音遥控器 2 Pro", model: "rc003", isSupportedCandidate: true },
+    ]);
+    const wrapper = await mountWizard(
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        remoteModel: "rc003",
+      }),
+    );
+    await flushPromises();
+    await flushPromises();
+
+    expect(mocks.scanPairedRemotes).toHaveBeenCalledTimes(1);
+    expect(mocks.connectRemote).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("已连接或用户已手动断开时不自动连接，但列表仍直接带出", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
     mocks.scanPairedRemotes.mockResolvedValue([
