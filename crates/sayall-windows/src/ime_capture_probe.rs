@@ -88,8 +88,8 @@ mod windows_impl {
     use windows::core::Interface;
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Media::Audio::{
-        eCapture, IAudioSessionControl, IAudioSessionControl2, IAudioSessionManager2,
-        IMMDeviceCollection, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+        eCapture, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceCollection,
+        IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
