@@ -211,15 +211,26 @@ fn schedule_open_only_foreground(target: &str) {
 #[derive(Debug)]
 pub enum EngineMessage {
     /// 监听器观察到的遥控器键盘事件（未被吞的；被吞的走 [`Self::GateEdge`]）。
-    Keyboard(RawKeyboardEvent),
-    /// 监听器观察到的一份 HID 报文 usage 集合（绝对状态）。
-    HidUsages(BTreeSet<u16>),
+    /// `at` 为发送端捕获的到达时刻（跨来源短窗去重；引擎线程可能被动作阻塞，
+    /// 不能取处理时刻）。
+    Keyboard {
+        event: RawKeyboardEvent,
+        at: Instant,
+    },
+    /// 监听器观察到的一份 HID 报文 usage 集合（绝对状态）。`at` 同
+    /// [`Self::Keyboard`]。
+    HidUsages {
+        usages: BTreeSet<u16>,
+        at: Instant,
+    },
     /// 门控吞下的键盘边沿（已归因到遥控器；RawInput 来源）。
     GateEdge(ButtonEdge),
     /// 带来源标签的边沿（RC003 三键的 legacy/ETW 来源，§5.8/§5.10）。
+    /// `at` 为发送端捕获的到达时刻（跨来源短窗去重用）。
     SourceEdge {
         source: crate::raw_input::InputSource,
         edge: ButtonEdge,
+        at: Instant,
     },
     /// 来源级释放：只取消该来源持有的按键手势，其他来源继续（§5.8）。
     ReleaseSource(crate::raw_input::InputSource),
@@ -1961,9 +1972,9 @@ fn engine_worker(
         };
 
         match message {
-            EngineMessage::Keyboard(event) => {
+            EngineMessage::Keyboard { event, at } => {
                 let now = Instant::now();
-                let edges = merger.update_keyboard(event);
+                let edges = merger.update_keyboard_at(event, at);
                 // 遥控器键盘事件的按压边沿：原生动作已进 OS，标记待对冲。
                 for edge in &edges {
                     if edge.is_pressed {
@@ -1993,9 +2004,9 @@ fn engine_worker(
                     &mut pointer_motion,
                 );
             }
-            EngineMessage::HidUsages(usages) => {
+            EngineMessage::HidUsages { usages, at } => {
                 let now = Instant::now();
-                let edges = merger.update_hid_usages(usages);
+                let edges = merger.update_hid_usages_at(usages, at);
                 handle_edges(
                     edges,
                     now,
@@ -2021,9 +2032,10 @@ fn engine_worker(
             }
             EngineMessage::GateEdge(edge) => {
                 let now = Instant::now();
-                let edges = merger.apply_keyboard_button_edge(edge.button, edge.is_pressed);
+                let (edges, accepted) =
+                    merger.apply_keyboard_button_edge_at(edge.button, edge.is_pressed, now);
                 // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
-                if edge.is_pressed {
+                if edge.is_pressed && accepted {
                     native_pending.remove(&edge.button);
                 }
                 handle_edges(
@@ -2049,11 +2061,12 @@ fn engine_worker(
                     &mut pointer_motion,
                 );
             }
-            EngineMessage::SourceEdge { source, edge } => {
+            EngineMessage::SourceEdge { source, edge, at } => {
                 let now = Instant::now();
-                let edges = merger.apply_source_edge(edge.button, edge.is_pressed, source);
+                let (edges, accepted) =
+                    merger.apply_source_edge_at(edge.button, edge.is_pressed, source, at);
                 // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
-                if edge.is_pressed {
+                if edge.is_pressed && accepted {
                     native_pending.remove(&edge.button);
                 }
                 handle_edges(
@@ -4128,6 +4141,7 @@ mod tests {
             RemoteButton::Up => 0x0052,
             RemoteButton::Down => 0x0051,
             RemoteButton::Back => 0x00F1,
+            RemoteButton::Home => 0x004A,
             _ => 0x0028,
         };
         BTreeSet::from([usage])
@@ -4272,7 +4286,10 @@ mod tests {
         // 场景 2/3 的相对基线断言也已把污染隔离在基线之前。
         ensure_gate(&mut gate);
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(120));
         assert!(
@@ -4281,7 +4298,10 @@ mod tests {
         );
         // 连发起始（350ms）前释放，避免连发干扰后续断言。
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(50));
 
@@ -4318,7 +4338,10 @@ mod tests {
         ensure_gate(&mut gate);
         let base = taps().len();
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x25, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x25, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         wait_until(|| taps().len() > base, Duration::from_millis(600));
         assert_eq!(
@@ -4329,7 +4352,10 @@ mod tests {
             "泄漏路径的左键不同键映射必须注入"
         );
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x25, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x25, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(50));
 
@@ -4339,11 +4365,17 @@ mod tests {
         ensure_gate(&mut gate);
         let base = taps().len();
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x0D, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x0D, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(80));
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x0D, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x0D, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(650));
         let after_window = &taps()[base..];
@@ -4363,7 +4395,10 @@ mod tests {
         ensure_gate(&mut gate);
         let base = taps().len();
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         let got_four = wait_until(|| taps().len() >= base + 4, Duration::from_millis(2000));
         let count = taps().len() - base;
@@ -4372,7 +4407,10 @@ mod tests {
             "泄漏按住的连发应注入（350/450/550/650ms），实际 {count} 次"
         );
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(50));
 
@@ -4588,11 +4626,17 @@ mod tests {
         // 单击不得回注——注入即双输入。
         ensure_gate(&mut gate);
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(
@@ -4694,6 +4738,7 @@ mod tests {
                         button,
                         is_pressed: true,
                     },
+                    at: Instant::now(),
                 })
                 .unwrap();
             std::thread::sleep(Duration::from_millis(100));
@@ -4704,6 +4749,7 @@ mod tests {
                         button,
                         is_pressed: false,
                     },
+                    at: Instant::now(),
                 })
                 .unwrap();
             std::thread::sleep(Duration::from_millis(150));
@@ -4712,11 +4758,17 @@ mod tests {
         // 对照：普通键盘路径（原生已进 OS）的全 Disabled 键不得回注。
         ensure_gate(&mut gate);
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x24, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x24, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x24, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x24, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -4775,10 +4827,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         // 给引擎线程一点时间处理消息。
         std::thread::sleep(Duration::from_millis(100));
@@ -4831,10 +4889,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -4894,10 +4958,16 @@ mod tests {
         let sender = runtime.sender();
         let press_release = || {
             sender
-                .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+                .send(EngineMessage::HidUsages {
+                    usages: hid_usages_of(RemoteButton::Ok),
+                    at: Instant::now(),
+                })
                 .unwrap();
             sender
-                .send(EngineMessage::HidUsages(BTreeSet::new()))
+                .send(EngineMessage::HidUsages {
+                    usages: BTreeSet::new(),
+                    at: Instant::now(),
+                })
                 .unwrap();
         };
 
@@ -4968,10 +5038,16 @@ mod tests {
         injector.set_fail(true);
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -5046,10 +5122,16 @@ mod tests {
         let sender = runtime.sender();
         let press_release = |sender: &Sender<EngineMessage>, gap: Duration| {
             sender
-                .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+                .send(EngineMessage::HidUsages {
+                    usages: hid_usages_of(RemoteButton::Ok),
+                    at: Instant::now(),
+                })
                 .unwrap();
             sender
-                .send(EngineMessage::HidUsages(BTreeSet::new()))
+                .send(EngineMessage::HidUsages {
+                    usages: BTreeSet::new(),
+                    at: Instant::now(),
+                })
                 .unwrap();
             std::thread::sleep(gap);
         };
@@ -5107,10 +5189,16 @@ mod tests {
 
         runtime.set_suspended(true);
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(
@@ -5122,10 +5210,16 @@ mod tests {
 
         runtime.set_suspended(false);
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(fired.lock().unwrap().len(), 2, "解除暂挂后手势继续被观察");
@@ -5162,10 +5256,16 @@ mod tests {
         runtime.set_suspended(true);
         std::thread::sleep(Duration::from_millis(30));
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(40));
         runtime.set_suspended(false);
@@ -5223,12 +5323,18 @@ mod tests {
         let commands = || injector.app_switcher_commands.lock().unwrap().clone();
         let press = |button| {
             sender
-                .send(EngineMessage::HidUsages(hid_usages_of(button)))
+                .send(EngineMessage::HidUsages {
+                    usages: hid_usages_of(button),
+                    at: Instant::now(),
+                })
                 .unwrap()
         };
         let release = || {
             sender
-                .send(EngineMessage::HidUsages(BTreeSet::new()))
+                .send(EngineMessage::HidUsages {
+                    usages: BTreeSet::new(),
+                    at: Instant::now(),
+                })
                 .unwrap()
         };
 
@@ -5373,10 +5479,16 @@ mod tests {
         );
 
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -5430,10 +5542,16 @@ mod tests {
         let commands = || injector.app_switcher_commands.lock().unwrap().clone();
 
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Tv)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Tv),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -5450,10 +5568,16 @@ mod tests {
         );
 
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -5506,10 +5630,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -5551,10 +5681,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -5611,10 +5747,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -5809,10 +5951,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -5961,10 +6109,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -6010,7 +6164,10 @@ mod tests {
             }))
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         // 双源并集去重：只产出一次按下边沿。
@@ -6031,7 +6188,10 @@ mod tests {
             }))
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(
@@ -6088,10 +6248,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(50));
         sender.send(EngineMessage::ListenerStopped).unwrap();
@@ -6126,7 +6292,10 @@ mod tests {
             }))
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Up)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Up),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(usage.snapshot().button_presses, 1);
@@ -6703,10 +6872,16 @@ mod tests {
 
         // 对照：未认领的按下+释放照常进入手势识别。
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -6720,10 +6895,16 @@ mod tests {
         // 认领：按下沿与释放沿都不进入手势识别。
         host.claim_presses.lock().unwrap().insert(RemoteButton::Ok);
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -6793,10 +6974,16 @@ mod tests {
     /// 一次 OK 的 HID 按下 + 释放（顺序保证引擎按 FIFO 处理）。
     fn send_ok_press_and_release(sender: &std::sync::mpsc::Sender<EngineMessage>) {
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
     }
 
@@ -6818,7 +7005,10 @@ mod tests {
 
         // 按下未被认领（进入长按计时），释放沿被认领（面板在这一刻打开）。
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -6829,7 +7019,10 @@ mod tests {
         );
         host.claim_releases.lock().unwrap().insert(RemoteButton::Ok);
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -6913,7 +7106,10 @@ mod tests {
 
         host.claim_presses.lock().unwrap().insert(RemoteButton::Ok);
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -7506,6 +7702,441 @@ mod tests {
                 keys: vec![KeyCode::Right]
             }]
         );
+        drop(runtime);
+        drop(gate);
+    }
+
+    /// 2.0.17 真机缺陷回归：小米 Home 经 ETW 与 Raw Input 双来源进入引擎，
+    /// ETW 先派发完整 Down/Up，Raw 镜像仅晚 1~2ms 到达 → 只触发一次手势，无粘键；
+    /// 判定使用消息携带的到达时刻（这里先 sleep 250ms 模拟引擎被动作阻塞后
+    /// 才处理排队的 Raw 消息），不能取处理时刻；超窗后的新按压仍正常触发。
+    #[test]
+    fn cross_source_duplicate_press_fires_once_and_uses_arrival_timestamps() {
+        let injector = Arc::new(RecordingInjector::default());
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = ButtonMappingRuntime::new(
+            injector as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::clone(&snapshot),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        runtime.set_mappings(mappings);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let etw = |pressed: bool, at: Instant| {
+            sender
+                .send(EngineMessage::SourceEdge {
+                    source: crate::raw_input::InputSource::Etw,
+                    edge: ButtonEdge {
+                        button: RemoteButton::Home,
+                        is_pressed: pressed,
+                    },
+                    at,
+                })
+                .unwrap();
+        };
+        etw(true, t0);
+        etw(false, t0 + ms(1));
+        // 模拟动作阻塞：ETW 按压早已完成，Raw 镜像消息此刻才被引擎处理，
+        // 但它的到达时刻（t0+2ms）仍在去重短窗内。
+        std::thread::sleep(Duration::from_millis(250));
+        sender
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x24, KEYDOWN),
+                at: t0 + ms(2),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x24, KEYUP),
+                at: t0 + ms(3),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || !fired.lock().unwrap().is_empty(),
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            fired.lock().unwrap().as_slice(),
+            &[ButtonTrigger::Single],
+            "同一次物理按压的 Raw 镜像不得触发第二次手势/动作"
+        );
+        assert!(
+            snapshot.lock().unwrap().active_buttons.is_empty(),
+            "被吞掉的 Raw 镜像 Up 不得留下粘键"
+        );
+
+        // 超窗后的新按压（Raw 先到）正常触发第二次单击。
+        let second = Instant::now();
+        sender
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x24, KEYDOWN),
+                at: second,
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x24, KEYUP),
+                at: second + ms(1),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || fired.lock().unwrap().len() >= 2,
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            fired.lock().unwrap().len(),
+            2,
+            "{:?}",
+            fired.lock().unwrap()
+        );
+        drop(runtime);
+    }
+
+    /// ETW 按压完成后，Raw 侧键盘与 HID 两条通道都送来同一次按压的镜像：
+    /// 只触发一次手势，且两条通道的迟到 Up 都不留下粘键。
+    #[test]
+    fn cross_source_duplicate_press_with_both_raw_channels_fires_once() {
+        let injector = Arc::new(RecordingInjector::default());
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = ButtonMappingRuntime::new(
+            injector as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::clone(&snapshot),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        runtime.set_mappings(mappings);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        for pressed in [true, false] {
+            sender
+                .send(EngineMessage::SourceEdge {
+                    source: crate::raw_input::InputSource::Etw,
+                    edge: ButtonEdge {
+                        button: RemoteButton::Home,
+                        is_pressed: pressed,
+                    },
+                    at: t0 + ms(u64::from(!pressed)),
+                })
+                .unwrap();
+        }
+        for pressed in [true, false] {
+            sender
+                .send(EngineMessage::Keyboard {
+                    event: keyboard_event(0x24, if pressed { KEYDOWN } else { KEYUP }),
+                    at: t0 + ms(2 + u64::from(!pressed)),
+                })
+                .unwrap();
+        }
+        sender
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Home),
+                at: t0 + ms(2),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: t0 + ms(3),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || !fired.lock().unwrap().is_empty(),
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            fired.lock().unwrap().as_slice(),
+            &[ButtonTrigger::Single],
+            "{:?}",
+            fired.lock().unwrap()
+        );
+        assert!(snapshot.lock().unwrap().active_buttons.is_empty());
+        drop(runtime);
+    }
+
+    /// HID 报文镜像同样按短窗整对吞掉：ETW Ok 按压后 1ms 内到达的
+    /// `HidUsages` 按下/松开不产生第二次手势，且不残留按下态。
+    #[test]
+    fn cross_source_duplicate_hid_mirror_fires_once() {
+        let injector = Arc::new(RecordingInjector::default());
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = ButtonMappingRuntime::new(
+            injector as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::clone(&snapshot),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mappings = mappings_with_single(RemoteButton::Ok, KeyCode::B);
+        runtime.set_mappings(mappings);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        for pressed in [true, false] {
+            sender
+                .send(EngineMessage::SourceEdge {
+                    source: crate::raw_input::InputSource::Etw,
+                    edge: ButtonEdge {
+                        button: RemoteButton::Ok,
+                        is_pressed: pressed,
+                    },
+                    at: t0 + ms(u64::from(!pressed)),
+                })
+                .unwrap();
+        }
+        sender
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: t0 + ms(2),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: t0 + ms(3),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || !fired.lock().unwrap().is_empty(),
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            fired.lock().unwrap().as_slice(),
+            &[ButtonTrigger::Single],
+            "{:?}",
+            fired.lock().unwrap()
+        );
+        assert!(snapshot.lock().unwrap().active_buttons.is_empty());
+        drop(runtime);
+    }
+
+    /// 快速双击场景：两次按压各自由 ETW 先到、Raw 键盘镜像在短窗内被吞；
+    /// 第二击仍被识别为双击（去重不得压制真实的新按压）。
+    #[test]
+    fn cross_source_dedup_preserves_fast_double_click() {
+        let injector = Arc::new(RecordingInjector::default());
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = ButtonMappingRuntime::new(
+            injector as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::clone(&snapshot),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Home,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::A],
+                    },
+                },
+                double: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::B],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        runtime.set_mappings(mappings);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let press = |offset_ms: u64| {
+            for pressed in [true, false] {
+                sender
+                    .send(EngineMessage::SourceEdge {
+                        source: crate::raw_input::InputSource::Etw,
+                        edge: ButtonEdge {
+                            button: RemoteButton::Home,
+                            is_pressed: pressed,
+                        },
+                        at: t0 + ms(offset_ms + u64::from(!pressed)),
+                    })
+                    .unwrap();
+            }
+            sender
+                .send(EngineMessage::Keyboard {
+                    event: keyboard_event(0x24, KEYDOWN),
+                    at: t0 + ms(offset_ms + 2),
+                })
+                .unwrap();
+            sender
+                .send(EngineMessage::Keyboard {
+                    event: keyboard_event(0x24, KEYUP),
+                    at: t0 + ms(offset_ms + 3),
+                })
+                .unwrap();
+        };
+        press(0);
+        press(80);
+        assert!(wait_until(
+            || !fired.lock().unwrap().is_empty(),
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            fired.lock().unwrap().as_slice(),
+            &[ButtonTrigger::Double],
+            "快速双击不得被跨来源去重压制"
+        );
+        assert!(snapshot.lock().unwrap().active_buttons.is_empty());
+        drop(runtime);
+    }
+
+    /// D2 改绑后 Raw Input 静默、仅 ETW 派发的路径不受去重影响：连续两次
+    /// 快速按压都必须各自触发。
+    #[test]
+    fn etw_only_path_still_fires_every_press() {
+        let injector = Arc::new(RecordingInjector::default());
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = ButtonMappingRuntime::new(
+            injector as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::clone(&snapshot),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        runtime.set_mappings(mappings);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        for index in 0..2u64 {
+            let at = t0 + ms(index * 40);
+            for pressed in [true, false] {
+                sender
+                    .send(EngineMessage::SourceEdge {
+                        source: crate::raw_input::InputSource::Etw,
+                        edge: ButtonEdge {
+                            button: RemoteButton::Home,
+                            is_pressed: pressed,
+                        },
+                        at: at + ms(u64::from(!pressed)),
+                    })
+                    .unwrap();
+            }
+        }
+        assert!(wait_until(
+            || fired.lock().unwrap().len() >= 2,
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(120));
+        let triggers = fired.lock().unwrap().clone();
+        assert_eq!(triggers.len(), 2, "{triggers:?}");
+        assert!(triggers
+            .iter()
+            .all(|trigger| *trigger == ButtonTrigger::Single));
+        assert!(snapshot.lock().unwrap().active_buttons.is_empty());
+        drop(runtime);
+    }
+
+    /// 端到端动作注入：ETW 按压 + 短窗内 Raw 键盘镜像只注入一次快捷键。
+    #[test]
+    fn cross_source_duplicate_press_injects_action_once() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let gate = crate::key_gate::KeyGate::start();
+        std::thread::sleep(Duration::from_millis(50));
+        let injector = Arc::new(RecordingInjector::default());
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::clone(&snapshot),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        runtime.set_mappings(mappings);
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        for pressed in [true, false] {
+            sender
+                .send(EngineMessage::SourceEdge {
+                    source: crate::raw_input::InputSource::Etw,
+                    edge: ButtonEdge {
+                        button: RemoteButton::Home,
+                        is_pressed: pressed,
+                    },
+                    at: t0 + ms(u64::from(!pressed)),
+                })
+                .unwrap();
+        }
+        sender
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x24, KEYDOWN),
+                at: t0 + ms(2),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x24, KEYUP),
+                at: t0 + ms(3),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || injector.taps.lock().unwrap().len() >= 1,
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            injector.taps.lock().unwrap().as_slice(),
+            &[KeyChord {
+                keys: vec![KeyCode::A]
+            }],
+            "同一次物理按压只应注入一次动作"
+        );
+        assert!(snapshot.lock().unwrap().active_buttons.is_empty());
         drop(runtime);
         drop(gate);
     }
