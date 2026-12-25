@@ -1,5 +1,12 @@
 # TODO
 
+## 微信输入法冷态长按语音键被拆成两次按下/释放（issue #634，2026-12-25）
+
+- [x] 根因（issue #634 键盘事件 + 录音会话采样）：v2.0.5 新增的输入法响应探测预算 150ms 按暖态实测（约 2ms 打开录音）设定；微信输入法闲置数秒后的冷态首按约 700ms 才出现活跃录音会话，被误判 `unresponsive` 后立即释放 SendInput 和弦并以服务虚拟 HID 重按（375–406ms，注入标志 0x10→0x00），一次长按被拆成两段。探测只比较 PID，输入法复用常驻进程另开录音会话时也会漏判。详见 `Bugs/2026-12-25-voice-ime-probe-cold-start-split.md`。
+- [x] 修复：`IME_CAPTURE_PROBE_TIMEOUT` 150ms→1200ms（响应出现即返回，暖态不增加等待）；会话标识改为 PID + `IAudioSessionControl2::GetSessionInstanceIdentifier()`；探测超时后按组合键记忆“忽略 SendInput”（进程内内存 TTL 300s，期间同一组合键直接走服务虚拟键盘并记 `outcome=remembered_unresponsive`，到期重新探测，探测到响应则清除）。BLE 与手机语音路径同步。
+- [x] 自动化 `passed`：`cargo fmt --all -- --check`；`cargo test --workspace`（全 workspace 0 failed，sayall-windows 841 passed / 24 ignored，`ime_capture_probe` 3 例）；`cargo check -p sayall-windows-app --features runtime-simulation`。本机合成探针（独立进程延迟 600ms 打开录音会话）：旧 150ms 预算 `Some(false)`（151ms），新 1200ms 预算 `Some(true)`（797ms，实例标识可读）。
+- [ ] `deferred`：发布新包后真实 RC003 + 微信输入法冷态复测（闲置 >5s 首次长按只有一组按下/最终释放，无 375–406ms 重按）；忽略注入输入法的服务回退与记忆路径复测。
+
 ## 向导语音两页改版与快捷键对齐（2026-12-24）
 
 - [x] 第 1 页（设置）：Mac 标题文案；工具卡选择；选中「语音输入工具」展开自动切换输入法（共享状态机/卡片，紧凑版补「切换到正确的输入法能加快语音响应。」提示）；目标输入法默认取当前输入法并落盘，为空/不可用时阻断继续（自动切换关闭、读取失败、无可选输入法不阻断）；右栏只保留工具/运行状态/目标输入法，不再把语音键作为本页阻断项。

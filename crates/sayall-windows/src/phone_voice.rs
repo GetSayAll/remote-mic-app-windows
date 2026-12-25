@@ -247,7 +247,7 @@ pub fn press(
                 let service_ready = crate::service_inject::available();
                 let service_planned =
                     crate::ble::voice_hold_via_service(Some(&chord), target.integrity, gate_alive);
-                let probe_needed = !service_planned
+                let probe_candidate = !service_planned
                     && crate::ble::voice_capture_probe_needed(
                         tool,
                         Some(&chord),
@@ -255,6 +255,17 @@ pub fn press(
                         gate_alive,
                         service_ready,
                     );
+                let remembered_unresponsive = probe_candidate
+                    && crate::ime_capture_probe::is_remembered_unresponsive(
+                        &crate::ble::chord_token(&chord),
+                    );
+                let service_planned = service_planned || remembered_unresponsive;
+                let probe_needed = probe_candidate && !remembered_unresponsive;
+                if remembered_unresponsive {
+                    gatt_note(format!(
+                        "voice_ime_probe source=phone session={session_id} outcome=remembered_unresponsive action=service_hold"
+                    ));
+                }
                 let mut held = None;
                 let mut send_input_error = None;
                 if service_planned {
@@ -275,7 +286,7 @@ pub fn press(
                 }
                 if held.is_none() {
                     let probe_baseline = if probe_needed {
-                        crate::ime_capture_probe::active_external_capture_pids()
+                        crate::ime_capture_probe::active_external_capture_sessions()
                     } else {
                         None
                     };
@@ -312,6 +323,9 @@ pub fn press(
                                     gatt_note(format!(
                                         "voice_ime_probe source=phone session={session_id} outcome=accepted elapsed_ms={probe_elapsed_ms}"
                                     ));
+                                    crate::ime_capture_probe::remember_responsive(
+                                        &crate::ble::chord_token(&chord),
+                                    );
                                 }
                                 let cancel_key = crate::ble::voice_hold_cancel_key(tool, &chord);
                                 held = Some(HeldTrigger::Chord { chord, cancel_key });
@@ -319,6 +333,9 @@ pub fn press(
                                 gatt_note(format!(
                                     "voice_ime_probe source=phone session={session_id} outcome=unresponsive elapsed_ms={probe_elapsed_ms} action=service_fallback"
                                 ));
+                                crate::ime_capture_probe::remember_unresponsive(
+                                    &crate::ble::chord_token(&chord),
+                                );
                                 match send_input.release(&chord) {
                                     Ok(_) => gatt_note(format!(
                                         "chord_release result=ok source=phone session={session_id} reason=ime_probe_fallback"
