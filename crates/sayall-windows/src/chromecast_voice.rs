@@ -156,7 +156,8 @@ impl ChromecastVoiceArbiter {
         self.last_gesture_duration = None;
         self.last_gesture_was_debounced = false;
         let gesture = self.gesture.take()?;
-        self.last_gesture_duration = Some(now.saturating_duration_since(gesture.began_at));
+        let duration = now.saturating_duration_since(gesture.began_at);
+        self.last_gesture_duration = Some(duration);
 
         if gesture.recognition_was_open_at_down {
             if !self.recognition_open {

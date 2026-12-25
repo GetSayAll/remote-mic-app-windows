@@ -957,6 +957,11 @@ const setupSteps = computed<string[]>(() => {
 });
 
 const useSteps = computed<string[]>(() => {
+  if (isChromecastRemote.value) {
+    return chromecastVoiceMode.value === "toggle"
+      ? [t("按一下语音键开始说话"), t("说一句话"), t("说完再按一下结束")]
+      : [t("按住语音键"), t("说一句话"), t("说完松开即可")];
+  }
   if (voiceInputTool.value === "typeless") {
     return [
       t("遥控器：按住语音键说话，松开结束"),
