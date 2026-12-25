@@ -11,6 +11,10 @@ export default {
   "重试": "Retry",
 
   // ---- Step 1: welcome / pairing ----
+  "让手边的设备成为随手可用的无线麦 SayAll":
+    "Turn the devices at hand into an always-ready SayAll voice remote",
+  "我们会一起选择控制方式，完成设备连接、语音输出设备和真实语音检查，让你第一次使用时就知道每一部分都在正常工作":
+    "We will choose a control method together, set up the connection, voice output device, and live voice check, so you know everything works the first time you use it.",
   "欢迎使用无线麦 SayAll": "Welcome to SayAll",
   "接下来会完成真实的设置和验证，不是走一遍页面教程。每一步都确认可用后才会放行。":
     "The next steps set up and verify the real voice path, not just a page tour. You can continue only after each step is confirmed working.",

@@ -796,7 +796,7 @@ describe("Onboarding wizard shell", () => {
 
   it("advances from welcome to control source, then to remote and persists the new step", async () => {
     const wrapper = await mountWizard(runtimeWith());
-    expect(wrapper.text()).toContain("欢迎使用无线麦 SayAll");    // 标题位置稳定（2026-10-05 要求）：第①步没有上一步，但保留同高占位，
+    expect(wrapper.text()).toContain("让手边的设备成为随手可用的无线麦 SayAll");    // 标题位置稳定（2026-10-05 要求）：第①步没有上一步，但保留同高占位，
     // 各步标题固定在同一位置、切换时不抖动。
     expect(wrapper.find(".onboarding-back--placeholder").exists()).toBe(true);
 
@@ -1475,7 +1475,7 @@ describe("Onboarding wizard shell", () => {
 
     await wrapper.find(".onboarding-back").trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain("欢迎使用无线麦 SayAll");
+    expect(wrapper.text()).toContain("让手边的设备成为随手可用的无线麦 SayAll");
     expect(
       onboardingEvents("navigation").some(
         (p) => p.reason === "user_back" && p.step === "control_source" && p.detail === "welcome",
@@ -1795,7 +1795,7 @@ describe("Onboarding wizard shell", () => {
       .find((button) => button.text() === "重试")!
       .trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain("欢迎使用无线麦 SayAll");
+    expect(wrapper.text()).toContain("让手边的设备成为随手可用的无线麦 SayAll");
   });
 });
 
@@ -4036,7 +4036,7 @@ describe("Onboarding per-step diagnostics", () => {
 describe("Onboarding mobile connect", () => {
   installWizardHooks();
 
-  it("选择控制设备：移动端与两款小米遥控器并列，点卡片直接进入对应连接页", async () => {
+  it("选择控制设备：三张卡片并列，点卡片只选中，点「继续」进入对应连接页", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("control_source"));
     const idle = phoneRemoteSnapshot({ membership: "active" });
     mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
@@ -4045,15 +4045,22 @@ describe("Onboarding mobile connect", () => {
 
     const options = wrapper.findAll(".onboarding-option");
     expect(options).toHaveLength(3);
-    expect(wrapper.text()).toContain("控制方式");
-    expect(wrapper.text()).toContain("推荐实体遥控器");
+    expect(wrapper.text()).toContain("优先选择实体遥控器；只有当前安装包实际支持的设备和备用方式会显示");
+    expect(wrapper.text()).toContain("实体遥控器");
+    expect(wrapper.text()).toContain("推荐");
     expect(wrapper.text()).toContain("移动端连接");
     expect(wrapper.text()).not.toContain("更多控制方式");
 
-    // 点「移动端连接」直接保存来源并进入移动端连接页。
+    // 点「移动端连接」只选中并保存来源，停留在选择页；必须再点「继续」才进入下一步。
     await options[2]!.trigger("click");
     await flushPromises();
     expect(mocks.saveOnboardingControlSource).toHaveBeenCalledWith("mobile");
+    expect(wrapper.find(".onboarding-option.selected").text()).toContain("移动端连接");
+    expect(wrapper.text()).toContain("选择控制设备");
+    expect(mocks.saveOnboardingStep).not.toHaveBeenCalledWith("remote");
+
+    await wrapper.find(".onboarding-actions .primary-button").trigger("click");
+    await flushPromises();
     expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("remote");
     expect(wrapper.text()).toContain("用手机连接这台 Windows 电脑");
     expect(wrapper.find(".mobile-remote-card").exists()).toBe(true);
@@ -4065,7 +4072,7 @@ describe("Onboarding mobile connect", () => {
     expect(wrapper.find(".onboarding-actions .primary-button").attributes("disabled")).toBeDefined();
     expect(wrapper.text()).toContain("连接手机 App 或微信小程序后，再继续。");
 
-    // 返回后点实体遥控器卡片也直接进入实体遥控器连接页。
+    // 返回后点实体遥控器卡片同样只选中，点「继续」进入实体遥控器连接页。
     await wrapper.find(".onboarding-back").trigger("click");
     await flushPromises();
     expect(wrapper.text()).toContain("选择控制设备");
@@ -4073,6 +4080,9 @@ describe("Onboarding mobile connect", () => {
     await backOptions[0]!.trigger("click");
     await flushPromises();
     expect(mocks.saveOnboardingControlSource).toHaveBeenLastCalledWith("xiaomi_rc003");
+    expect(wrapper.text()).toContain("选择控制设备");
+    await wrapper.find(".onboarding-actions .primary-button").trigger("click");
+    await flushPromises();
     expect(mocks.saveOnboardingStep).toHaveBeenLastCalledWith("remote");
     expect(wrapper.text()).toContain("连接遥控器");
     wrapper.unmount();
@@ -4422,6 +4432,15 @@ describe("Onboarding mobile connect", () => {
       "/RC003-remote-photo@2x.webp",
     );
     rc003.unmount();
+  });
+
+  it("右栏遥控器照片按统一高度缩放，小米遥控器 2 不再比 2 Pro 大一号", () => {
+    const source = readFileSync(join(process.cwd(), "src/pages/OnboardingPage.vue"), "utf8")
+      .replace(/\r\n/g, "\n");
+    const block = source.match(/\.side-photo \{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(block).toContain("height: 280px");
+    expect(block).toContain("width: auto");
+    expect(block).not.toContain("width: 138px");
   });
 
   it("向导会员弹层留足高度，会员页页脚（含兑换码入口）不被裁到折叠线下", () => {

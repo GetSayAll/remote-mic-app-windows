@@ -9,8 +9,9 @@ describe("ControlSourceStep", () => {
     });
     const text = wrapper.text();
     expect(text).toContain("选择控制设备");
-    expect(text).toContain("控制方式");
-    expect(text).toContain("推荐实体遥控器");
+    expect(text).toContain("优先选择实体遥控器；只有当前安装包实际支持的设备和备用方式会显示");
+    expect(text).toContain("实体遥控器");
+    expect(text).toContain("推荐");
     expect(text).toContain("小米蓝牙遥控器 2 Pro");
     expect(text).toContain("小米蓝牙遥控器 2");
     expect(text).toContain("移动端连接");

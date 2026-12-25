@@ -17,12 +17,12 @@ const emit = defineEmits<{
   <section class="onboarding-step">
     <h1>{{ t("选择控制设备") }}</h1>
     <p class="onboarding-lede">
-      {{ t("实体遥控器或移动端都可以控制这台电脑；点击一项进入对应的连接页面。") }}
+      {{ t("优先选择实体遥控器；只有当前安装包实际支持的设备和备用方式会显示") }}
     </p>
 
     <div class="source-section-head">
-      <span>{{ t("控制方式") }}</span>
-      <span class="recommend-pill">{{ t("推荐实体遥控器") }}</span>
+      <span>{{ t("实体遥控器") }}</span>
+      <span class="recommend-pill">{{ t("推荐") }}</span>
     </div>
 
     <div class="source-list">

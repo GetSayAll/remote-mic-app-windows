@@ -1117,13 +1117,6 @@ async function selectControlSource(source: OnboardingControlSource): Promise<voi
   }
 }
 
-/** 选择控制设备：点选卡片保存来源后直接进入对应连接页。 */
-async function onControlSourceChosen(source: OnboardingControlSource): Promise<void> {
-  await selectControlSource(source);
-  if (step.value !== "control_source") return;
-  await onContinue();
-}
-
 /**
  * 对齐 Mac：在「选择控制设备」页还没有显式选择过来源、但已连接某款小米遥控器时，
  * 自动预选对应型号（Mac `routeConnectedPhysicalRemoteIfNeeded` 只作用于来源选择页，
@@ -3415,7 +3408,7 @@ async function retryVoiceTest(): Promise<void> {
             v-else-if="step === 'control_source'"
             :selected="controlSource"
             :phone-available="phoneAvailable"
-            @select="onControlSourceChosen"
+            @select="selectControlSource"
           />
           <RemoteStep
             v-else-if="step === 'remote' && isPhysicalSource"
@@ -3863,7 +3856,11 @@ async function retryVoiceTest(): Promise<void> {
   min-height: 0;
 }
 .side-photo {
-  width: 138px;
+  /* 两张遥控器素材高度同为 820px、宽度不同（2 Pro 404 / 2 为 227）；按高度统一缩放，
+     避免 2 号因为固定宽度被放大到约 1.8 倍（2026-12-25 现场）。 */
+  width: auto;
+  height: 280px;
+  max-width: 100%;
   max-height: 100%;
   object-fit: contain;
   filter: drop-shadow(0 14px 22px rgba(20, 24, 36, 0.22));
