@@ -3708,6 +3708,76 @@ describe("Onboarding voice test step", () => {
     wrapper.unmount();
   });
 
+  it("语音文字已进输入框后短暂失焦不判失败，并补回焦点完成本轮", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    queueSnapshots(
+      runtimeWith(),
+      streamingFrame({ decodedSamples: 80, submittedSamples: 100 }),
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        audioPhase: "ready",
+        submittedSamples: 320,
+        queuedSamples: 0,
+        decodedSamples: 240,
+      }),
+    );
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200); // streaming
+    const box = wrapper.find("input.onboarding-voice-input");
+    await box.trigger("focus");
+    await box.setValue("你好");
+    await flushPromises();
+
+    const input = box.element as HTMLInputElement;
+    input.blur();
+    await flushPromises();
+    // 宽限期内文本已在输入框：不判失败并补回焦点。
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain("失去了焦点");
+    expect(document.activeElement).toBe(input);
+    expect(
+      onboardingEvents("voice_attempt").some((p) => p.reason === "voice.focus_lost"),
+    ).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(200); // 回到 idle → 凭已有文字通过
+    await flushPromises();
+    expect(wrapper.text()).toContain("成功：文字已经出现在输入框里");
+    wrapper.unmount();
+  });
+
+  it("语音过程中真正失焦且输入框为空时才判失败", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    queueSnapshots(runtimeWith(), streamingFrame({ decodedSamples: 80, submittedSamples: 100 }));
+
+    const wrapper = await mountWizard(connectedRuntime(), { attach: true });
+    await vi.advanceTimersByTimeAsync(200); // streaming
+    const box = wrapper.find("input.onboarding-voice-input");
+    await box.trigger("focus");
+    await flushPromises();
+    (box.element as HTMLInputElement).blur();
+    await flushPromises();
+
+    // 宽限期内不立即判失败。
+    expect(
+      onboardingEvents("voice_attempt").some((p) => p.reason === "voice.focus_lost"),
+    ).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    await flushPromises();
+    expect(wrapper.text()).toContain("测试过程中输入框失去了焦点");
+    expect(
+      onboardingEvents("voice_attempt").some((p) => p.reason === "voice.focus_lost"),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
   it("auto-focuses and re-arms when a session starts unfocused without showing a failure card", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
     mocks.getVoiceInputTool.mockResolvedValue("other");
@@ -4330,5 +4400,14 @@ describe("Onboarding mobile connect", () => {
       "/RC003-remote-photo@2x.webp",
     );
     rc003.unmount();
+  });
+
+  it("向导会员弹层留足高度，会员页页脚（含兑换码入口）不被裁到折叠线下", () => {
+    const source = readFileSync(join(process.cwd(), "src/pages/OnboardingPage.vue"), "utf8")
+      .replace(/\r\n/g, "\n");
+    const modal = source.match(/\.onboarding-membership-modal \{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(modal).toContain("height: min(780px, 100%)");
+    expect(source).toContain(".onboarding-membership-content > section.membership-page");
+    expect(source).toContain("min-height: 100%");
   });
 });

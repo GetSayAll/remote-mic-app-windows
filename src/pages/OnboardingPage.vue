@@ -2565,6 +2565,12 @@ const VOICE_KEY_CODE_VKS: Record<string, number> = {
 };
 
 const VOICE_POLL_MS = 200;
+/**
+ * 失焦宽限（2026-12-25 现场：小程序点按语音说话时，文字已经进入输入框，随后语音工具
+ * 收尾/瞬时抢焦点触发 blur，原实现立即判 voice.focus_lost 并清空输入框）。
+ * blur 后等待短暂时间：焦点恢复、或输入框已有文字则忽略；仍失焦且为空才判失败。
+ */
+const VOICE_FOCUS_LOSS_GRACE_MS = 350;
 
 const voiceTestRef = ref<InstanceType<typeof VoiceTestStep> | null>(null);
 const voicePhase = ref<VoiceAttemptState>("waiting_start");
@@ -2589,6 +2595,7 @@ let voiceTracker: VoiceAttemptTracker | null = null;
 let voicePollTimer: number | null = null;
 let voicePollBusy = false;
 let voiceObservationId = 0;
+let voiceBlurTimer: number | null = null;
 let voiceAttemptSerial = 0;
 let voiceAttemptCount = 0;
 let voiceSnapshotErrorLogged = false;
@@ -2779,6 +2786,7 @@ async function closeVoiceObservation(): Promise<void> {
 async function startVoiceTestSession(): Promise<void> {
   stopVoiceTestSession();
   voiceAttemptSerial += 1;
+  clearVoiceBlurTimer();
   voiceResult.value = null;
   voiceLateAccepted.value = false;
   voiceLateRefusedManual = false;
@@ -2831,6 +2839,7 @@ function stopVoiceTestSession(): void {
   // 只把"尚未终结的 attempt"记成中止；已到终态的会话离开步骤不算中止。
   const hadActiveSession = voiceTracker !== null && voiceTracker.state() !== "terminal";
   voiceAttemptSerial += 1;
+  clearVoiceBlurTimer();
   if (voicePollTimer !== null) {
     window.clearInterval(voicePollTimer);
     voicePollTimer = null;
@@ -3273,6 +3282,14 @@ async function onVoiceInput(): Promise<void> {
 
 function onVoiceBoxFocus(): void {
   voiceFocused.value = true;
+  clearVoiceBlurTimer();
+}
+
+function clearVoiceBlurTimer(): void {
+  if (voiceBlurTimer !== null) {
+    window.clearTimeout(voiceBlurTimer);
+    voiceBlurTimer = null;
+  }
 }
 
 function onVoiceBoxBlur(): void {
@@ -3280,13 +3297,28 @@ function onVoiceBoxBlur(): void {
   const tracker = voiceTracker;
   if (!tracker) return;
   const state = tracker.state();
-  if (state === "streaming" || state === "waiting_end" || state === "waiting_transcript") {
+  if (state !== "streaming" && state !== "waiting_end" && state !== "waiting_transcript") {
+    return;
+  }
+  clearVoiceBlurTimer();
+  voiceBlurTimer = window.setTimeout(() => {
+    voiceBlurTimer = null;
+    if (voiceFocused.value || voiceTracker !== tracker) return;
+    const current = tracker.state();
+    if (current !== "streaming" && current !== "waiting_end" && current !== "waiting_transcript") {
+      return;
+    }
+    if ((voiceTestRef.value?.readValue() ?? "").trim() !== "") {
+      // 文字已经进入输入框（工具短暂抢焦点/收尾）：不判失败，补回焦点继续本轮。
+      void focusVoiceBox();
+      return;
+    }
     const terminal = tracker.abort("voice.focus_lost", Date.now());
     if (terminal) {
       onVoiceTerminal(terminal);
       void closeVoiceObservation();
     }
-  }
+  }, VOICE_FOCUS_LOSS_GRACE_MS);
 }
 
 async function retryVoiceTest(): Promise<void> {
@@ -4666,7 +4698,9 @@ async function retryVoiceTest(): Promise<void> {
 .onboarding-membership-modal {
   position: relative;
   width: min(940px, 100%);
-  height: min(660px, 100%);
+  /* 与主界面会员页可用高度对齐：原 660px 会把右下角「协议/退款说明/兑换码」
+     页脚裁到折叠线以下（2026-12-25 现场：用户找不到兑换码入口）。 */
+  height: min(780px, 100%);
   overflow: hidden;
   border-radius: 16px;
   background: var(--surface-canvas);
@@ -4696,6 +4730,12 @@ async function retryVoiceTest(): Promise<void> {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+}
+/* 会员页在主界面按 100vh 撑满；弹层里改为撑满弹层自身，避免把页脚推出版面。 */
+.onboarding-membership-content > section.membership-page {
+  min-height: 100%;
+  padding-bottom: 8px;
+  box-sizing: border-box;
 }
 /* ---- 2026-12-24 向导语音两页改版（第 1 页 ① ② + 第 2 页 ③ ④ 测试一下） ----
    复用「语音输入」设置页的步骤面板样式；全部限定在 .onboarding-step 内，
