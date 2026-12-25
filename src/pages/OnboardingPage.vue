@@ -3405,7 +3405,10 @@ async function retryVoiceTest(): Promise<void> {
             @connect="connectDevice"
             @open-bluetooth-settings="openBluetoothSettings"
           />
-          <section v-else-if="step === 'remote'" class="onboarding-step">
+          <section
+            v-else-if="step === 'remote'"
+            class="onboarding-step onboarding-mobile-step"
+          >
             <h1>{{ t("用手机连接这台 Windows 电脑") }}</h1>
             <p class="onboarding-lede">
               {{ t("用无线麦 SayAll App 或微信小程序连接这台电脑；连接成功后继续下一步。") }}
@@ -3811,7 +3814,13 @@ async function retryVoiceTest(): Promise<void> {
   gap: 16px;
   padding: 22px 26px;
   border-left: 1px solid var(--border);
-  background: var(--accent-surface);
+  background:
+    radial-gradient(120% 85% at 100% 0%, var(--accent-surface-strong) 0%, transparent 62%),
+    linear-gradient(
+      180deg,
+      var(--accent-surface) 0%,
+      color-mix(in srgb, var(--accent-surface) 55%, var(--surface-canvas)) 100%
+    );
   min-height: 0;
   overflow: hidden;
 }
@@ -3876,52 +3885,81 @@ async function retryVoiceTest(): Promise<void> {
   font-size: 14px;
   color: var(--text-secondary);
 }
+.side-caption--pill {
+  padding: 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent-border) 50%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: 0 4px 12px var(--shadow-card);
+}
 .onboarding-check-card {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
-  padding: 16px;
-  box-shadow: 0 10px 24px var(--shadow-card);
+  border: 1px solid color-mix(in srgb, var(--border) 82%, var(--accent-border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  padding: 15px 16px;
+  box-shadow: 0 10px 26px var(--shadow-card);
 }
 .onboarding-check-card h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 10px;
-  font-size: 15px;
+  font-size: 14px;
+  font-weight: 700;
   color: var(--text-subtle-strong);
+}
+.onboarding-check-card h4::before {
+  content: "";
+  width: 3px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 .onboarding-crow {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  background: var(--surface-subtle);
-  font-size: 14.5px;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-subtle) 86%, transparent);
+  font-size: 13.5px;
   color: var(--text-control);
 }
 .onboarding-crow + .onboarding-crow {
   margin-top: 7px;
 }
-.onboarding-crow .crow-state {
-  margin-left: auto;
-  font-weight: 700;
+.crow-icon {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  color: var(--pending-text);
+}
+.crow-icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.crow-icon[data-state="ok"] {
+  color: var(--success-text);
+}
+.crow-icon[data-state="busy"] {
+  color: var(--accent-text);
+}
+.crow-icon[data-state="warn"] {
+  color: var(--warning-text);
+}
+.crow-label {
+  min-width: 0;
 }
 .onboarding-crow .crow-value {
   margin-left: auto;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
-}
-.onboarding-crow[data-state="ok"] .crow-state {
-  color: var(--success-text);
-}
-.onboarding-crow[data-state="busy"] .crow-state {
-  color: var(--accent-text);
-}
-.onboarding-crow[data-state="warn"] .crow-state {
-  color: var(--warning-text);
-}
-.onboarding-crow[data-state="pending"] .crow-state {
-  color: var(--pending-text);
 }
 
 /* ---- 步骤内容 ---- */
@@ -4208,41 +4246,65 @@ async function retryVoiceTest(): Promise<void> {
   width: 100%;
   padding: 13px 14px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--card);
   color: var(--text-primary);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.16s ease;
 }
 .onboarding-option + .onboarding-option {
   margin-top: 9px;
 }
+.onboarding-option:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  box-shadow: 0 6px 18px var(--shadow-card);
+}
+.onboarding-option:active:not(:disabled) {
+  transform: translateY(1px);
+}
 .onboarding-option.selected {
   border-color: var(--accent-border);
   background: var(--accent-surface);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .onboarding-option:disabled {
   opacity: 0.6;
   cursor: default;
 }
 .onboarding-option .option-radio {
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
   border: 1.5px solid var(--border-strong);
   border-radius: 50%;
+  background: var(--card);
   position: relative;
+  box-sizing: border-box;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease;
 }
 .onboarding-option.selected .option-radio {
   border-color: var(--accent);
+  background: var(--accent);
 }
 .onboarding-option.selected .option-radio::after {
   content: "";
   position: absolute;
-  inset: 3px;
-  border-radius: 50%;
-  background: var(--accent);
+  left: 3.5px;
+  top: 3px;
+  width: 7px;
+  height: 4px;
+  border-left: 2px solid #fff;
+  border-bottom: 2px solid #fff;
+  border-radius: 1px;
+  transform: rotate(-45deg);
 }
 .onboarding-option .option-body {
   min-width: 0;
@@ -4303,6 +4365,34 @@ async function retryVoiceTest(): Promise<void> {
 }
 .onboarding-option .option-state.ok {
   color: var(--success-text);
+}
+
+/* ---- 移动端连接页：复用连接页卡片在向导内的排版与质感（对齐 Mac 卡片圆角/留白） ---- */
+.onboarding-step.onboarding-mobile-step .mobile-remote-card {
+  padding: 17px 18px 0;
+  border-radius: 14px;
+  box-shadow: 0 10px 26px var(--shadow-card);
+}
+.onboarding-step.onboarding-mobile-step .mobile-remote-heading h2 {
+  font-size: 16px;
+  letter-spacing: -0.1px;
+}
+.onboarding-step.onboarding-mobile-step .mobile-remote-row {
+  gap: 14px;
+  padding: 15px 0;
+}
+.onboarding-step.onboarding-mobile-step .mobile-download-pill {
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.onboarding-step.onboarding-mobile-step .mobile-download-pill:hover {
+  background: var(--accent-surface-strong);
+  color: var(--accent-text);
+}
+.onboarding-step.onboarding-mobile-step .mobile-action {
+  border-radius: 9px;
+  font-weight: 600;
 }
 
 /* ---- 按键 chip 网格 / 进度点 ---- */

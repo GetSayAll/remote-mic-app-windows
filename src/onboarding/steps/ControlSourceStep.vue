@@ -74,14 +74,22 @@ const emit = defineEmits<{
         :aria-pressed="props.selected === 'mobile'"
         @click="emit('select', 'mobile')"
       >
-        <span class="source-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none">
-            <rect x="3.2" y="4" width="9.6" height="16" rx="2.2" stroke="currentColor" stroke-width="1.6" />
-            <path d="M6.6 6.4h2.8M8 17.2h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-            <rect x="15.2" y="4" width="5.6" height="5.6" rx="1" stroke="currentColor" stroke-width="1.5" />
-            <rect x="15.2" y="12.2" width="5.6" height="5.6" rx="1" stroke="currentColor" stroke-width="1.5" />
-            <path d="M17.2 6.8h1.6v1.6h-1.6zM17.2 14.8h1.6v1.6h-1.6z" fill="currentColor" />
+        <span class="source-icon source-icon--mobile" aria-hidden="true">
+          <svg class="source-phone-glyph" viewBox="0 0 24 24" fill="none">
+            <rect x="4.2" y="2.2" width="13" height="19.6" rx="3.2" stroke="currentColor" stroke-width="1.7" />
+            <path d="M8.4 5h4.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".65" />
+            <path d="M8.4 11v2.4M11.2 9v6.4M14 11v2.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            <path d="M10.7 19h.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
           </svg>
+          <span class="source-qr-badge">
+            <svg viewBox="0 0 14 14" fill="none">
+              <rect x="1" y="1" width="4.4" height="4.4" rx="1" fill="currentColor" />
+              <rect x="8.6" y="1" width="4.4" height="4.4" rx="1" fill="currentColor" />
+              <rect x="1" y="8.6" width="4.4" height="4.4" rx="1" fill="currentColor" />
+              <rect x="8.6" y="8.6" width="2" height="2" rx=".5" fill="currentColor" />
+              <rect x="11" y="11" width="2" height="2" rx=".5" fill="currentColor" />
+            </svg>
+          </span>
         </span>
         <span class="option-body">
           <strong>{{ t("移动端连接") }}</strong>
@@ -98,16 +106,17 @@ const emit = defineEmits<{
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 0 9px;
-  font-size: 13.5px;
-  font-weight: 600;
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
   color: var(--text-primary);
 }
 
 .recommend-pill {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent-border) 55%, transparent);
   border-radius: 999px;
   background: var(--accent-surface);
   color: var(--accent-text);
@@ -118,34 +127,77 @@ const emit = defineEmits<{
 .source-list {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+
+.source-list .onboarding-option + .onboarding-option {
+  margin-top: 0;
 }
 
 .source-card {
-  min-height: 66px;
+  min-height: 72px;
+  padding: 12px 14px;
 }
 
 .source-thumb {
-  flex: 0 0 34px;
-  width: 34px;
-  height: 52px;
+  flex: 0 0 42px;
+  width: 42px;
+  height: 56px;
+  padding: 3px;
   object-fit: contain;
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
   background: var(--surface-subtle);
+  box-sizing: border-box;
 }
 
-.source-icon {
-  flex: 0 0 38px;
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
+.source-card.selected .source-thumb {
+  border-color: color-mix(in srgb, var(--accent-border) 65%, var(--border));
+  background: var(--card);
+}
+
+.source-icon--mobile {
+  position: relative;
+  flex: 0 0 46px;
+  width: 46px;
+  height: 46px;
+  border: 1px solid color-mix(in srgb, var(--accent-border) 70%, transparent);
+  border-radius: 13px;
   display: grid;
   place-items: center;
-  background: var(--accent-surface);
+  background: linear-gradient(
+    145deg,
+    var(--accent-surface-strong),
+    var(--accent-surface)
+  );
   color: var(--accent-text);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent);
 }
 
-.source-icon svg {
+.source-phone-glyph {
+  width: 25px;
+  height: 25px;
+  transform: translate(-4px, -3px);
+}
+
+.source-qr-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
   width: 22px;
   height: 22px;
+  padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--accent-border) 65%, var(--border));
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--accent-text);
+  box-shadow: 0 2px 7px var(--shadow-card);
+  box-sizing: border-box;
+}
+
+.source-qr-badge svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 </style>
