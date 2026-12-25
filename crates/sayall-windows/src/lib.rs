@@ -261,6 +261,21 @@ pub fn remote_address_token(device_id: &str) -> Option<String> {
     }
 }
 
+/// 按设备 id 查询已知型号（连接早期登记，断开后仍保留在进程内型号表）。
+/// 多遥控器：保存映射时用于判断是否需要同步旧版全局 legacy 映射文件。
+pub fn remote_model_for_device_id(device_id: &str) -> Option<RemoteModel> {
+    #[cfg(windows)]
+    {
+        let address = crate::bluetooth_address_from_device_id(device_id)?;
+        crate::ble::remote_model_for_address(address)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_id;
+        None
+    }
+}
+
 pub fn device_token(raw: &str) -> String {
     let normalized = raw.trim().to_ascii_lowercase();
     // 2026-10-13 现场加固：能解析出蓝牙地址就以**地址**为基准。Windows 对同一支遥控器

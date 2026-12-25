@@ -2347,6 +2347,28 @@ fn active_remote_device_id(platform: &dyn PlatformRuntime) -> Option<String> {
         .map(|device| device.device_id)
 }
 
+/// 当前活动设备是否应同步写旧版全局 `button-mappings.json`。
+///
+/// 旧版单遥控器用户（以及非 Chromecast 设备）升级后继续回写全局文件，
+/// 保证降级回旧版仍能看到升级后的映射修改、旧版无设备兜底通道与宏聚焦镜像
+/// 保持最新；Chromecast 映射不得写入全局 legacy 文件（会串到旧版/兜底通道）。
+fn active_remote_syncs_legacy_mapping(platform: &dyn PlatformRuntime) -> bool {
+    let Some(active) = platform
+        .remote_device_snapshots()
+        .into_iter()
+        .find(|device| device.active && !device.device_id.is_empty())
+    else {
+        return true;
+    };
+    let model = if active.connection.remote_model != sayall_windows::RemoteModel::Unknown {
+        active.connection.remote_model
+    } else {
+        sayall_windows::remote_model_for_device_id(&active.device_id)
+            .unwrap_or(sayall_windows::RemoteModel::Unknown)
+    };
+    model != sayall_windows::RemoteModel::Chromecast
+}
+
 /// 手机遥控按键标题要用“基础映射 + 当前键位方案”的有效结果。
 #[tauri::command]
 fn get_effective_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
@@ -2373,15 +2395,18 @@ async fn save_button_mappings(
         match tauri::async_runtime::spawn_blocking(move || -> Result<ButtonMappings, String> {
             // 多遥控器（2026-12-24）：有当前活动设备时保存为它的映射（对齐 Mac
             // 每只遥控器独立快捷键）；没有活动设备时回落旧的全局保存。
+            // 非 Chromecast 活动设备同时回写旧版全局 legacy 文件（旧单遥控器用户
+            // 升级后可降级、无设备通道与宏镜像保持最新）；Chromecast 只写设备条目。
             let active_device = active_remote_device_id(platform.as_ref());
+            let sync_legacy = active_remote_syncs_legacy_mapping(platform.as_ref());
             let saved = match active_device.as_deref() {
-                Some(device_id) => settings.save_device_button_mappings(device_id, mappings)?,
+                Some(device_id) => {
+                    settings.save_device_button_mappings(device_id, mappings, sync_legacy)?
+                }
                 None => settings.save_button_mappings(mappings)?,
             };
             // 持久化成功后热加载到引擎与门控（保存即生效）。
-            // 按设备保存只热更新设备通道；绝不把某支遥控器的映射写进全局
-            // legacy 通道（无设备兜底/旧语义会因此串到另一支遥控器）。
-            if active_device.is_none() {
+            if active_device.is_none() || sync_legacy {
                 platform.set_button_mappings(saved.clone());
             }
             if let Ok(device_mappings) = settings.load_remote_button_mappings() {
@@ -2424,13 +2449,16 @@ async fn reset_button_mappings(
             // 但存储层会先留时间戳备份（2026-11-11 升级丢配置反馈）。
             // 多遥控器（2026-12-24）：有活动设备时只恢复该设备的映射。
             let active_device = active_remote_device_id(platform.as_ref());
+            let sync_legacy = active_remote_syncs_legacy_mapping(platform.as_ref());
             let saved = match active_device.as_deref() {
-                Some(device_id) => {
-                    settings.replace_device_button_mappings(device_id, ButtonMappings::default())?
-                }
+                Some(device_id) => settings.replace_device_button_mappings(
+                    device_id,
+                    ButtonMappings::default(),
+                    sync_legacy,
+                )?,
                 None => settings.replace_button_mappings(ButtonMappings::default())?,
             };
-            if active_device.is_none() {
+            if active_device.is_none() || sync_legacy {
                 platform.set_button_mappings(saved.clone());
             }
             if let Ok(device_mappings) = settings.load_remote_button_mappings() {
@@ -2544,6 +2572,8 @@ async fn import_personalized_configuration(
     );
     let settings = state.settings.clone();
     let device_id = active_remote_device_id(state.platform.as_ref());
+    let sync_legacy = active_remote_syncs_legacy_mapping(state.platform.as_ref());
+    let import_device_id = device_id.clone();
     let result = match tauri::async_runtime::spawn_blocking(
         move || -> Result<ImportCommandOutcome, String> {
             let Some(path) =
@@ -2552,9 +2582,11 @@ async fn import_personalized_configuration(
                 return Ok(ImportCommandOutcome::Cancelled);
             };
             Ok(
-                match settings
-                    .import_personalized_configuration_for_device(&path, device_id.as_deref())?
-                {
+                match settings.import_personalized_configuration_for_device(
+                    &path,
+                    import_device_id.as_deref(),
+                    sync_legacy,
+                )? {
                     settings::PersonalizedImportResult::Imported(outcome) => {
                         ImportCommandOutcome::Imported(outcome)
                     }
@@ -2620,9 +2652,9 @@ async fn import_personalized_configuration(
         ImportCommandOutcome::Imported(outcome) => {
             let platform = Arc::clone(&state.platform);
             // 文件完整校验并持久化成功后才热加载，失败时运行态保持原值。
-            // 有活动设备时导入的是它的设备条目：只热更新设备通道，不能覆盖
-            // 全局 legacy 通道（否则另一支遥控器的无地址兜底会读到它）。
-            if active_remote_device_id(state.platform.as_ref()).is_none() {
+            // 非 Chromecast 活动设备导入时已同时回写全局 legacy；Chromecast
+            // 只热更新它的设备通道，不能覆盖全局 legacy 通道。
+            if device_id.is_none() || sync_legacy {
                 platform.set_button_mappings(outcome.button_mappings.clone());
             }
             if let Ok(device_mappings) = state.settings.load_remote_button_mappings() {
@@ -2817,7 +2849,6 @@ async fn delete_macro(
     ));
     let settings = state.settings.clone();
     let platform = Arc::clone(&state.platform);
-    let active_device_id = active_remote_device_id(state.platform.as_ref());
     let log_macro_id = macro_id.clone();
     let result = match tauri::async_runtime::spawn_blocking(
         move || -> Result<(MacroDeleteResult, usize), String> {
@@ -2836,9 +2867,7 @@ async fn delete_macro(
             }
             if cleared > legacy_before {
                 let saved_legacy = settings.save_button_mappings(legacy)?;
-                if active_device_id.is_none() {
-                    platform.set_button_mappings(saved_legacy);
-                }
+                platform.set_button_mappings(saved_legacy);
             }
             let devices = settings.load_remote_button_mappings()?;
             let mut device_changed = false;

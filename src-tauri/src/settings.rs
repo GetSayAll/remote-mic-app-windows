@@ -731,7 +731,6 @@ impl SettingsStore {
     ) -> Result<crate::personalized_configuration::ExportOutcome, String> {
         self.export_personalized_configuration_for_device(path, None)
     }
-
     pub fn export_personalized_configuration_for_device(
         &self,
         path: &Path,
@@ -753,13 +752,14 @@ impl SettingsStore {
         &self,
         path: &Path,
     ) -> Result<PersonalizedImportResult, String> {
-        self.import_personalized_configuration_for_device(path, None)
+        self.import_personalized_configuration_for_device(path, None, true)
     }
 
     pub fn import_personalized_configuration_for_device(
         &self,
         path: &Path,
         device_id: Option<&str>,
+        sync_legacy: bool,
     ) -> Result<PersonalizedImportResult, String> {
         let metadata =
             fs::metadata(path).map_err(|error| format!("读取个性化配置失败：{error}"))?;
@@ -822,7 +822,7 @@ impl SettingsStore {
                 .unwrap_or_default(),
             None => self.load_button_mappings().unwrap_or_default(),
         };
-        self.replace_mapping_for_device(device_id, mappings.clone())?;
+        self.replace_mapping_for_device(device_id, mappings.clone(), sync_legacy)?;
 
         let adoption_for_update = adoption.clone();
         let update_result = self.update("导入个性化配置", move |settings| {
@@ -881,7 +881,7 @@ impl SettingsStore {
         });
         if let Err(error) = update_result {
             // 失败不改变现状：映射回滚到导入前。
-            let _ = self.replace_mapping_for_device(device_id, previous_mappings);
+            let _ = self.replace_mapping_for_device(device_id, previous_mappings, sync_legacy);
             return Err(error);
         }
 
@@ -1405,13 +1405,23 @@ impl SettingsStore {
         self.write_remote_button_mappings_file(&file)
     }
 
-    /// 保存当前设备的按键映射：只写该设备自己的条目，不动全局 legacy 文件
-    /// （全局文件是零地址/旧语义回退，不能混入 Chromecast 或其它设备的配置）。
+    /// 保存当前设备的按键映射。
+    ///
+    /// `sync_legacy=true`（旧版单遥控器/非 Chromecast 设备）同时写入全局
+    /// legacy 文件：保持升级后可降级回旧版、旧版读取路径与引擎无设备通道
+    /// 都拿到最新配置；`sync_legacy=false`（Chromecast 等）只写自己的条目，
+    /// 不污染全局 legacy 文件。
     pub fn save_device_button_mappings(
         &self,
         device_id: &str,
         mappings: ButtonMappings,
+        sync_legacy: bool,
     ) -> Result<ButtonMappings, String> {
+        if sync_legacy {
+            let saved = self.save_button_mappings(mappings)?;
+            self.write_device_mapping_entry(device_id, &saved)?;
+            return Ok(saved);
+        }
         let normalized = mappings
             .normalized()
             .map_err(|error| format!("按键映射无效：{error}"))?;
@@ -1419,12 +1429,18 @@ impl SettingsStore {
         Ok(normalized)
     }
 
-    /// 恢复默认（显式覆盖）：只写入该设备自己的条目。
+    /// 恢复默认（显式覆盖）：`sync_legacy` 语义同上。
     pub fn replace_device_button_mappings(
         &self,
         device_id: &str,
         mappings: ButtonMappings,
+        sync_legacy: bool,
     ) -> Result<ButtonMappings, String> {
+        if sync_legacy {
+            let saved = self.replace_button_mappings(mappings)?;
+            self.write_device_mapping_entry(device_id, &saved)?;
+            return Ok(saved);
+        }
         let normalized = mappings
             .normalized()
             .map_err(|error| format!("按键映射无效：{error}"))?;
@@ -1464,14 +1480,11 @@ impl SettingsStore {
         &self,
         device_id: Option<&str>,
         mappings: ButtonMappings,
+        sync_legacy: bool,
     ) -> Result<ButtonMappings, String> {
         match device_id {
             Some(device_id) => {
-                let normalized = mappings
-                    .normalized()
-                    .map_err(|error| format!("按键映射无效：{error}"))?;
-                self.write_device_mapping_entry(device_id, &normalized)?;
-                Ok(normalized)
+                self.replace_device_button_mappings(device_id, mappings, sync_legacy)
             }
             None => self.replace_button_mappings(mappings),
         }
@@ -2700,13 +2713,14 @@ mod tests {
             },
         );
         store
-            .save_device_button_mappings(xiaomi_id, xiaomi)
+            .save_device_button_mappings(xiaomi_id, xiaomi, false)
             .unwrap();
         store
-            .save_device_button_mappings(cast_id, chromecast.clone())
+            .save_device_button_mappings(cast_id, chromecast.clone(), false)
             .unwrap();
 
-        // 按设备保存不得改写全局 legacy 文件（否则无地址兜底会串到其它设备）。
+        // Chromecast 保存（sync_legacy=false）不得改写全局 legacy 文件
+        // （否则无地址兜底/降级旧版会串到其它设备）。
         let legacy_after = store.load_button_mappings().unwrap();
         assert!(legacy_after.focus_profiles.contains_key("legacy-profile"));
         assert!(!legacy_after.focus_profiles.contains_key("xiaomi-profile"));
@@ -2733,6 +2747,157 @@ mod tests {
                 .unwrap()
                 .single
         );
+
+        // 非 Chromecast 保存（sync_legacy=true）同步回写全局 legacy 文件，
+        // 保证旧版单遥控器降级读取最新映射；随后 Chromecast 保存仍不覆盖它。
+        let mut xiaomi_synced = loaded_xiaomi.clone();
+        xiaomi_synced.focus_profiles.insert(
+            "xiaomi-synced".to_owned(),
+            sayall_windows::focus::AppFocusProfile::default(),
+        );
+        store
+            .save_device_button_mappings(xiaomi_id, xiaomi_synced, true)
+            .unwrap();
+        let synced_legacy = store.load_button_mappings().unwrap();
+        assert!(synced_legacy.focus_profiles.contains_key("xiaomi-synced"));
+        assert!(!synced_legacy
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
+        store
+            .save_device_button_mappings(cast_id, chromecast, false)
+            .unwrap();
+        let legacy_after_cast = store.load_button_mappings().unwrap();
+        assert!(legacy_after_cast
+            .focus_profiles
+            .contains_key("xiaomi-synced"));
+        assert!(!legacy_after_cast
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 旧版单遥控器用户升级：schema 8 的 selected_remote_id 迁移成设备列表与
+    /// 活动设备；旧的全局 button-mappings.json 自动继承为第一支设备的映射；
+    /// 升级后保存继续回写全局 legacy 文件，降级回旧版不丢配置。
+    #[cfg(windows)]
+    #[test]
+    fn legacy_single_remote_upgrade_inherits_mapping_and_syncs_legacy() {
+        use sayall_windows::send_input::{ButtonAction, ButtonActions};
+
+        let base = std::env::temp_dir().join(format!(
+            "sayall-test-legacy-upgrade-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let settings_path = base.join("settings.json");
+        let store = SettingsStore::new(settings_path.clone());
+        let xiaomi_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-c0:5d:39:c2:d9:db";
+        let cast_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-47:54:51:45:a8:2a";
+
+        // 旧版配置：只有 selected_remote_id（schema 8）；旧全局映射带自定义动作。
+        std::fs::write(
+            &settings_path,
+            format!(
+                r#"{{"schema_version":8,"selected_remote_id":"{xiaomi_id}","gain_db":0.0,"voice_trigger_mode":"hold"}}"#
+            ),
+        )
+        .unwrap();
+        let escape_shortcut = |key: KeyCode| ButtonAction::Shortcut {
+            chord: KeyChord { keys: vec![key] },
+        };
+        let mut legacy = ButtonMappings::default();
+        legacy.actions.insert(
+            sayall_windows::raw_input::RemoteButton::Home,
+            ButtonActions {
+                single: escape_shortcut(KeyCode::Escape),
+                ..ButtonActions::default()
+            },
+        );
+        legacy
+            .focus_profiles
+            .insert("old-profile".to_owned(), Default::default());
+        store.save_button_mappings(legacy.clone()).unwrap();
+
+        let migrated = store.load().unwrap();
+        assert_eq!(migrated.selected_remote_id.as_deref(), Some(xiaomi_id));
+        assert_eq!(migrated.remote_devices, vec![xiaomi_id.to_owned()]);
+        assert_eq!(migrated.active_remote_id.as_deref(), Some(xiaomi_id));
+        assert_eq!(
+            migrated.schema_version,
+            AppSettings::default().schema_version
+        );
+
+        store.ensure_remote_mapping_for_device(xiaomi_id).unwrap();
+        let inherited = store.load_device_button_mappings(xiaomi_id).unwrap();
+        assert_eq!(
+            inherited
+                .actions
+                .get(&sayall_windows::raw_input::RemoteButton::Home)
+                .unwrap()
+                .single,
+            ButtonAction::Shortcut {
+                chord: KeyChord {
+                    keys: vec![KeyCode::Escape]
+                }
+            }
+        );
+        assert!(inherited.focus_profiles.contains_key("old-profile"));
+
+        // 升级后修改并保存（非 Chromecast）：设备条目与旧全局文件一起更新。
+        let mut updated = inherited;
+        updated.actions.insert(
+            sayall_windows::raw_input::RemoteButton::Menu,
+            ButtonActions {
+                single: escape_shortcut(KeyCode::Tab),
+                ..ButtonActions::default()
+            },
+        );
+        store
+            .save_device_button_mappings(xiaomi_id, updated.clone(), true)
+            .unwrap();
+        let legacy_after = store.load_button_mappings().unwrap();
+        assert!(legacy_after
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Menu));
+        assert_eq!(
+            legacy_after
+                .actions
+                .get(&sayall_windows::raw_input::RemoteButton::Menu)
+                .unwrap()
+                .single,
+            ButtonAction::Shortcut {
+                chord: KeyChord {
+                    keys: vec![KeyCode::Tab]
+                }
+            }
+        );
+        let device_after = store.load_device_button_mappings(xiaomi_id).unwrap();
+        assert!(device_after
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Menu));
+
+        // Chromecast 保存不回写旧版全局文件，旧版降级仍读到小米最新映射。
+        let mut chromecast = ButtonMappings::default();
+        chromecast.actions.insert(
+            sayall_windows::raw_input::RemoteButton::Youtube,
+            ButtonActions {
+                single: escape_shortcut(KeyCode::Escape),
+                ..ButtonActions::default()
+            },
+        );
+        store
+            .save_device_button_mappings(cast_id, chromecast, false)
+            .unwrap();
+        let legacy_after_cast = store.load_button_mappings().unwrap();
+        assert!(legacy_after_cast
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Menu));
+        assert!(!legacy_after_cast
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
 
         let _ = std::fs::remove_dir_all(base);
     }
@@ -2766,10 +2931,10 @@ mod tests {
             },
         );
         store
-            .save_device_button_mappings(xiaomi_id, xiaomi)
+            .save_device_button_mappings(xiaomi_id, xiaomi, true)
             .unwrap();
         store
-            .save_device_button_mappings(cast_id, chromecast.clone())
+            .save_device_button_mappings(cast_id, chromecast.clone(), false)
             .unwrap();
 
         store
@@ -2784,11 +2949,11 @@ mod tests {
         assert!(exported["buttonMappings"]["actions"].get("back").is_none());
 
         store
-            .replace_device_button_mappings(cast_id, ButtonMappings::default())
+            .replace_device_button_mappings(cast_id, ButtonMappings::default(), false)
             .unwrap();
         assert!(matches!(
             store
-                .import_personalized_configuration_for_device(&export_path, Some(cast_id))
+                .import_personalized_configuration_for_device(&export_path, Some(cast_id), false)
                 .unwrap(),
             PersonalizedImportResult::Imported(_)
         ));
@@ -2815,6 +2980,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    #[test]
     fn theme_preference_defaults_to_system_and_persists() {
         let path = std::env::temp_dir().join(format!(
             "sayall-test-theme-preference-{}.json",
