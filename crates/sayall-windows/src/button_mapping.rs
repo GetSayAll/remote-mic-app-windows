@@ -4367,6 +4367,7 @@ mod tests {
             RemoteButton::Up => 0x0052,
             RemoteButton::Down => 0x0051,
             RemoteButton::Back => 0x00F1,
+            RemoteButton::Home => 0x004A,
             _ => 0x0028,
         };
         BTreeSet::from([usage])
@@ -8206,7 +8207,7 @@ mod tests {
     #[test]
     fn cross_source_dedup_preserves_fast_double_click() {
         let device_a = "c05d39c2d9db";
-        let mut mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        let mut mappings = ButtonMappings::default();
         mappings.actions.insert(
             RemoteButton::Home,
             ButtonActions {
@@ -8320,6 +8321,74 @@ mod tests {
                 device: device_a.to_owned(),
                 usages: BTreeSet::new(),
                 at: t0 + Duration::from_millis(3),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || !fired.lock().unwrap().is_empty(),
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            fired.lock().unwrap().as_slice(),
+            &[ButtonTrigger::Single],
+            "{:?}",
+            fired.lock().unwrap()
+        );
+        assert!(snapshot.lock().unwrap().active_buttons.is_empty());
+        drop(runtime);
+    }
+
+    /// ETW 按压完成后，Raw 侧键盘与 HID 两条通道都送来同一次按压的镜像：
+    /// 只触发一次手势，且两条通道的迟到 Up 都不留下粘键。
+    #[test]
+    fn cross_source_duplicate_press_with_both_raw_channels_fires_once() {
+        let device_a = "c05d39c2d9db";
+        let mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = device_mapping_runtime(device_a, &mappings, &snapshot);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        for pressed in [true, false] {
+            sender
+                .send(EngineMessage::SourceEdgeFrom {
+                    source: crate::raw_input::InputSource::Etw,
+                    device: device_a.to_owned(),
+                    edge: ButtonEdge {
+                        button: RemoteButton::Home,
+                        is_pressed: pressed,
+                    },
+                    at: t0 + ms(u64::from(!pressed)),
+                })
+                .unwrap();
+        }
+        for pressed in [true, false] {
+            sender
+                .send(EngineMessage::KeyboardFrom {
+                    device: device_a.to_owned(),
+                    event: keyboard_event(0x24, if pressed { KEYDOWN } else { KEYUP }),
+                    at: t0 + ms(2 + u64::from(!pressed)),
+                })
+                .unwrap();
+        }
+        sender
+            .send(EngineMessage::HidUsagesFrom {
+                device: device_a.to_owned(),
+                usages: hid_usages_of(RemoteButton::Home),
+                at: t0 + ms(2),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::HidUsagesFrom {
+                device: device_a.to_owned(),
+                usages: BTreeSet::new(),
+                at: t0 + ms(3),
             })
             .unwrap();
         assert!(wait_until(
