@@ -1097,7 +1097,9 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                     });
                 }
                 None => {
-                    let _ = context.engine.send(EngineMessage::Keyboard(event));
+                    let _ = context
+                        .engine
+                        .send(EngineMessage::Keyboard { event, at: now });
                 }
             }
         } else if header.dwType == RIM_TYPEHID.0 {
@@ -1112,7 +1114,9 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                         });
                     }
                     None => {
-                        let _ = context.engine.send(EngineMessage::HidUsages(usages));
+                        let _ = context
+                            .engine
+                            .send(EngineMessage::HidUsages { usages, at: now });
                     }
                 }
             }

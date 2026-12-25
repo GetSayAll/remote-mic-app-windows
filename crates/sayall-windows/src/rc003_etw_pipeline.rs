@@ -1340,6 +1340,7 @@ fn send_edges(
             None => EngineMessage::SourceEdge {
                 source: InputSource::Etw,
                 edge,
+                at,
             },
         };
         let _ = engine.send(message);
@@ -1459,6 +1460,7 @@ fn send_release_edges(
             None => EngineMessage::SourceEdge {
                 source: InputSource::Etw,
                 edge,
+                at,
             },
         };
         let _ = engine.send(message);
@@ -1642,6 +1644,7 @@ mod tests {
             if let EngineMessage::SourceEdge {
                 source: InputSource::Etw,
                 edge,
+                ..
             } = message
             {
                 dispatched.push((edge.button, edge.is_pressed));

@@ -211,7 +211,12 @@ fn schedule_open_only_foreground(target: &str) {
 #[derive(Debug)]
 pub enum EngineMessage {
     /// 监听器观察到的遥控器键盘事件（未被吞的；被吞的走 [`Self::GateEdge`]）。
-    Keyboard(RawKeyboardEvent),
+    /// `at` 为发送端捕获的到达时刻（跨来源短窗去重；引擎线程可能被动作阻塞，
+    /// 不能取处理时刻）。
+    Keyboard {
+        event: RawKeyboardEvent,
+        at: Instant,
+    },
     /// 多遥控器（2026-12-24）：带设备标识的键盘事件（Raw Input 按设备路径归因）。
     /// 每台遥控器一条手势通道：设备标识 = BLE 地址 token（12 位十六进制）。
     /// `at` 为发送端捕获的到达时刻（跨来源短窗去重；引擎线程可能被动作阻塞，
@@ -221,8 +226,12 @@ pub enum EngineMessage {
         event: RawKeyboardEvent,
         at: Instant,
     },
-    /// 监听器观察到的一份 HID 报文 usage 集合（绝对状态）。
-    HidUsages(BTreeSet<u16>),
+    /// 监听器观察到的一份 HID 报文 usage 集合（绝对状态）。`at` 同
+    /// [`Self::Keyboard`]。
+    HidUsages {
+        usages: BTreeSet<u16>,
+        at: Instant,
+    },
     /// 多遥控器：带设备标识的 HID 报文 usage 集合。`at` 同 [`Self::KeyboardFrom`]。
     HidUsagesFrom {
         device: String,
@@ -232,9 +241,11 @@ pub enum EngineMessage {
     /// 门控吞下的键盘边沿（已归因到遥控器；RawInput 来源）。
     GateEdge(ButtonEdge),
     /// 带来源标签的边沿（RC003 三键的 legacy/ETW 来源，§5.8/§5.10）。
+    /// `at` 为发送端捕获的到达时刻（跨来源短窗去重用）。
     SourceEdge {
         source: crate::raw_input::InputSource,
         edge: ButtonEdge,
+        at: Instant,
     },
     /// 多遥控器：带设备标识的来源边沿（ETW 按绑定连接归因到设备）。
     /// `at` 为发送端捕获的到达时刻（跨来源短窗去重用）。
@@ -2208,10 +2219,10 @@ fn engine_worker(
         match message {
             // 上面已归一为 ActiveModelChanged；此臂仅为类型穷尽。
             EngineMessage::DeviceModel { .. } => {}
-            EngineMessage::Keyboard(event) => {
+            EngineMessage::Keyboard { event, at } => {
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
-                    let edges = lane.merger.update_keyboard_at(event, now);
+                    let edges = lane.merger.update_keyboard_at(event, at);
                     // 遥控器键盘事件的按压边沿：原生动作已进 OS，标记待对冲。
                     for edge in &edges {
                         if edge.is_pressed {
@@ -2232,10 +2243,10 @@ fn engine_worker(
                 }
                 handle_lane_edges!(lane, edges, now);
             }
-            EngineMessage::HidUsages(usages) => {
+            EngineMessage::HidUsages { usages, at } => {
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
-                    let edges = lane.merger.update_hid_usages_at(usages, now);
+                    let edges = lane.merger.update_hid_usages_at(usages, at);
                     handle_lane_edges!(lane, edges, now);
                 }
             }
@@ -2260,12 +2271,12 @@ fn engine_worker(
                     handle_lane_edges!(lane, edges, now);
                 }
             }
-            EngineMessage::SourceEdge { source, edge } => {
+            EngineMessage::SourceEdge { source, edge, at } => {
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
                     let (edges, accepted) =
                         lane.merger
-                            .apply_source_edge_at(edge.button, edge.is_pressed, source, now);
+                            .apply_source_edge_at(edge.button, edge.is_pressed, source, at);
                     // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
                     if edge.is_pressed && accepted {
                         lane.native_pending.remove(&edge.button);
@@ -4512,7 +4523,10 @@ mod tests {
         // 场景 2/3 的相对基线断言也已把污染隔离在基线之前。
         ensure_gate(&mut gate);
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(120));
         assert!(
@@ -4521,7 +4535,10 @@ mod tests {
         );
         // 连发起始（350ms）前释放，避免连发干扰后续断言。
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(50));
 
@@ -4558,7 +4575,10 @@ mod tests {
         ensure_gate(&mut gate);
         let base = taps().len();
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x25, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x25, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         wait_until(|| taps().len() > base, Duration::from_millis(600));
         assert_eq!(
@@ -4569,7 +4589,10 @@ mod tests {
             "泄漏路径的左键不同键映射必须注入"
         );
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x25, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x25, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(50));
 
@@ -4579,11 +4602,17 @@ mod tests {
         ensure_gate(&mut gate);
         let base = taps().len();
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x0D, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x0D, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(80));
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x0D, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x0D, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(650));
         let after_window = &taps()[base..];
@@ -4603,7 +4632,10 @@ mod tests {
         ensure_gate(&mut gate);
         let base = taps().len();
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         let got_four = wait_until(|| taps().len() >= base + 4, Duration::from_millis(2000));
         let count = taps().len() - base;
@@ -4612,7 +4644,10 @@ mod tests {
             "泄漏按住的连发应注入（350/450/550/650ms），实际 {count} 次"
         );
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(50));
 
@@ -4828,11 +4863,17 @@ mod tests {
         // 单击不得回注——注入即双输入。
         ensure_gate(&mut gate);
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x26, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x26, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(
@@ -4934,6 +4975,7 @@ mod tests {
                         button,
                         is_pressed: true,
                     },
+                    at: Instant::now(),
                 })
                 .unwrap();
             std::thread::sleep(Duration::from_millis(100));
@@ -4944,6 +4986,7 @@ mod tests {
                         button,
                         is_pressed: false,
                     },
+                    at: Instant::now(),
                 })
                 .unwrap();
             std::thread::sleep(Duration::from_millis(150));
@@ -4952,11 +4995,17 @@ mod tests {
         // 对照：普通键盘路径（原生已进 OS）的全 Disabled 键不得回注。
         ensure_gate(&mut gate);
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x24, KEYDOWN)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x24, KEYDOWN),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         sender
-            .send(EngineMessage::Keyboard(keyboard_event(0x24, KEYUP)))
+            .send(EngineMessage::Keyboard {
+                event: keyboard_event(0x24, KEYUP),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -5015,10 +5064,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         // 给引擎线程一点时间处理消息。
         std::thread::sleep(Duration::from_millis(100));
@@ -5071,10 +5126,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -5134,10 +5195,16 @@ mod tests {
         let sender = runtime.sender();
         let press_release = || {
             sender
-                .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+                .send(EngineMessage::HidUsages {
+                    usages: hid_usages_of(RemoteButton::Ok),
+                    at: Instant::now(),
+                })
                 .unwrap();
             sender
-                .send(EngineMessage::HidUsages(BTreeSet::new()))
+                .send(EngineMessage::HidUsages {
+                    usages: BTreeSet::new(),
+                    at: Instant::now(),
+                })
                 .unwrap();
         };
 
@@ -5208,10 +5275,16 @@ mod tests {
         injector.set_fail(true);
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -5286,10 +5359,16 @@ mod tests {
         let sender = runtime.sender();
         let press_release = |sender: &Sender<EngineMessage>, gap: Duration| {
             sender
-                .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+                .send(EngineMessage::HidUsages {
+                    usages: hid_usages_of(RemoteButton::Ok),
+                    at: Instant::now(),
+                })
                 .unwrap();
             sender
-                .send(EngineMessage::HidUsages(BTreeSet::new()))
+                .send(EngineMessage::HidUsages {
+                    usages: BTreeSet::new(),
+                    at: Instant::now(),
+                })
                 .unwrap();
             std::thread::sleep(gap);
         };
@@ -5347,10 +5426,16 @@ mod tests {
 
         runtime.set_suspended(true);
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(
@@ -5362,10 +5447,16 @@ mod tests {
 
         runtime.set_suspended(false);
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(fired.lock().unwrap().len(), 2, "解除暂挂后手势继续被观察");
@@ -5402,10 +5493,16 @@ mod tests {
         runtime.set_suspended(true);
         std::thread::sleep(Duration::from_millis(30));
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(40));
         runtime.set_suspended(false);
@@ -5463,12 +5560,18 @@ mod tests {
         let commands = || injector.app_switcher_commands.lock().unwrap().clone();
         let press = |button| {
             sender
-                .send(EngineMessage::HidUsages(hid_usages_of(button)))
+                .send(EngineMessage::HidUsages {
+                    usages: hid_usages_of(button),
+                    at: Instant::now(),
+                })
                 .unwrap()
         };
         let release = || {
             sender
-                .send(EngineMessage::HidUsages(BTreeSet::new()))
+                .send(EngineMessage::HidUsages {
+                    usages: BTreeSet::new(),
+                    at: Instant::now(),
+                })
                 .unwrap()
         };
 
@@ -5613,10 +5716,16 @@ mod tests {
         );
 
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -5670,10 +5779,16 @@ mod tests {
         let commands = || injector.app_switcher_commands.lock().unwrap().clone();
 
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Tv)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Tv),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -5690,10 +5805,16 @@ mod tests {
         );
 
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -5746,10 +5867,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -5791,10 +5918,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -5851,10 +5984,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -6049,10 +6188,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -6201,10 +6346,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(150));
 
@@ -6250,7 +6401,10 @@ mod tests {
             }))
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         // 双源并集去重：只产出一次按下边沿。
@@ -6271,7 +6425,10 @@ mod tests {
             }))
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(
@@ -6328,10 +6485,16 @@ mod tests {
 
         let sender = runtime.sender();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(50));
         sender.send(EngineMessage::ListenerStopped).unwrap();
@@ -6366,7 +6529,10 @@ mod tests {
             }))
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Up)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Up),
+                at: Instant::now(),
+            })
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(usage.snapshot().button_presses, 1);
@@ -6943,10 +7109,16 @@ mod tests {
 
         // 对照：未认领的按下+释放照常进入手势识别。
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -6960,10 +7132,16 @@ mod tests {
         // 认领：按下沿与释放沿都不进入手势识别。
         host.claim_presses.lock().unwrap().insert(RemoteButton::Ok);
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -7033,10 +7211,16 @@ mod tests {
     /// 一次 OK 的 HID 按下 + 释放（顺序保证引擎按 FIFO 处理）。
     fn send_ok_press_and_release(sender: &std::sync::mpsc::Sender<EngineMessage>) {
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
     }
 
@@ -7058,7 +7242,10 @@ mod tests {
 
         // 按下未被认领（进入长按计时），释放沿被认领（面板在这一刻打开）。
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -7069,7 +7256,10 @@ mod tests {
         );
         host.claim_releases.lock().unwrap().insert(RemoteButton::Ok);
         sender
-            .send(EngineMessage::HidUsages(BTreeSet::new()))
+            .send(EngineMessage::HidUsages {
+                usages: BTreeSet::new(),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
@@ -7153,7 +7343,10 @@ mod tests {
 
         host.claim_presses.lock().unwrap().insert(RemoteButton::Ok);
         sender
-            .send(EngineMessage::HidUsages(hid_usages_of(RemoteButton::Ok)))
+            .send(EngineMessage::HidUsages {
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
+            })
             .unwrap();
         assert!(
             wait_until(
