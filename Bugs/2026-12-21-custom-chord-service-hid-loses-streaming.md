@@ -25,3 +25,4 @@
   - 生产探测模块对照：输入法 active 时 `wait_for_new_active_capture` 在 4ms 返回 `Some(true)`；无响应路径超时返回 `Some(false)`。
   - 真实遥控器 + RC001/RC003 上分别复测 `Ctrl+Shift+K` 与忽略注入输入法回退：deferred（需重新出包后真机确认）。
 - 隐私检查：仅使用会话号、相对时间、状态与布尔结果；未包含个人路径、设备身份、语音内容或凭据。
+- 2026-12-25 追加：150ms 预算按暖态实测设定，闲置数秒后的冷态会误判为不响应并把一次长按拆成两次按下/释放（issue #634）；预算已改为 1200ms 并按组合键记忆“忽略 SendInput”结论，详见 `Bugs/2026-12-25-voice-ime-probe-cold-start-split.md`。

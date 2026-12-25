@@ -17,7 +17,7 @@
   - `has_new_active_pid` 只比较 PID：输入法复用已有活跃录音进程、另开录音会话时也会漏判。
   - 同一探测逻辑也用于手机语音路径。
 - 修复：
-  - `ime_capture_probe.rs`：会话标识改为 PID + `IAudioSessionControl2::GetSessionInstanceIdentifier()`（读取失败退化为空串按 PID 比较），覆盖同进程另开会话；新增按组合键记忆“忽略 SendInput”结论（进程内内存，TTL 300s，到期重新探测；探测到响应清除）。
+  - `ime_capture_probe.rs`：会话标识改为 PID + `IAudioSessionControl2::GetSessionInstanceIdentifier()`——同一 PID 下另开且实例标识不同的活跃会话可判为新响应；已有非活跃会话转为活跃仍由“基线只记活跃会话”判出；任一侧实例标识读取失败时同 PID 保守视为同一会话（避免误报响应），退化回按 PID 比较。新增按组合键记忆“忽略 SendInput”结论（进程内内存，TTL 300s，到期重新探测；探测到响应清除）。
   - `ble.rs` / `phone_voice.rs`：`IME_CAPTURE_PROBE_TIMEOUT` 150ms→1200ms（响应出现即提前返回，暖态不增加等待）；探测超时后记住组合键，后续同一组合键直接走服务虚拟键盘，不再每次等满预算；日志新增 `voice_ime_probe ... outcome=remembered_unresponsive action=service_hold`。
 - 验证：
   - `cargo fmt --all -- --check`：passed。

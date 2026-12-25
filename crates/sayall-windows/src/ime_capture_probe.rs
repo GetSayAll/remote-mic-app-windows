@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 
 /// 一个活跃的外部录音会话标识：PID + 会话实例标识。
 ///
-/// 只比较 PID 会在输入法复用常驻进程、另开录音会话时漏判（2026-12-25 issue #634）；
-/// 会话实例标识随会话创建变化，能覆盖这种情况；读取失败时退化为空串（等价于按 PID 比较）。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// 只比较 PID 会在输入法复用已有活跃录音进程、另开录音会话时漏判（2026-12-25
+/// issue #634）；实例标识（`GetSessionInstanceIdentifier`）在会话另开且被系统分配
+/// 不同实例时能判为新响应。实例标识读取失败时按同一 PID 保守视为同一会话，避免
+/// 瞬时读取失败被误判成“输入法已响应”。不实现 `Debug`：实例标识含可执行路径。
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CaptureSessionKey {
     pid: u32,
     instance: String,
@@ -21,7 +23,14 @@ fn has_new_active_capture_session(
     baseline: &[CaptureSessionKey],
     current: &[CaptureSessionKey],
 ) -> bool {
-    current.iter().any(|session| !baseline.contains(session))
+    current.iter().any(|session| {
+        !baseline.iter().any(|existing| {
+            existing.pid == session.pid
+                && (existing.instance == session.instance
+                    || existing.instance.is_empty()
+                    || session.instance.is_empty())
+        })
+    })
 }
 
 /// 组合键的“输入法忽略 SendInput”结论记忆时长（进程内内存，不落盘）。
@@ -240,7 +249,7 @@ mod tests {
         // 顺序无关、同集合不算新响应。
         assert!(!has_new_active_capture_session(
             &[key(1, "a"), key(2, "b")],
-            &[key(1, "a"), key(2, "b")]
+            &[key(2, "b"), key(1, "a")]
         ));
         // 新进程打开录音会话。
         assert!(has_new_active_capture_session(
@@ -256,7 +265,16 @@ mod tests {
             &[key(1, "a")],
             &[key(1, "a")]
         ));
-        // 实例标识读取失败时的退化键仍按 PID 比较。
+        // 任一侧实例标识读取失败（空串）：同一 PID 保守按同一会话处理，避免误报新响应。
+        assert!(!has_new_active_capture_session(
+            &[key(1, "a")],
+            &[key(1, "")]
+        ));
+        assert!(!has_new_active_capture_session(
+            &[key(1, "")],
+            &[key(1, "a")]
+        ));
+        // 两侧都读不到实例标识时仍可按 PID 发现新进程。
         assert!(has_new_active_capture_session(
             &[key(1, "")],
             &[key(1, ""), key(2, "")]
