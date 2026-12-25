@@ -77,7 +77,7 @@ const savingChromecastVoiceMode = ref(false);
 const chromecastVoiceModeMessage = ref("");
 const chromecastVoiceModeDetail = computed(() =>
   chromecastVoiceMode.value === "toggle"
-    ? t("按一下开始收音，再按一下结束；按住说话松开也会结束。适合豆包「免按模式」等点按式语音工具。")
+    ? t("按一下开始收音，再按一下结束；适合豆包「免按模式」等点按式语音工具。")
     : t("按住语音键收音，松开即结束；适合豆包「长按模式」等按住式语音工具。"),
 );
 const voiceTestPlaceholder = computed(() =>

@@ -443,8 +443,6 @@ export default {
   "按一次说话": "Press Once to Talk",
   "按一下开始收音，再按一下结束；适合豆包「免按模式」等点按式语音工具。":
     "Press once to start recording, then again to stop. Fits tap-style voice tools such as Doubao Hands-Free mode.",
-  "按一下开始收音，再按一下结束；按住说话松开也会结束。适合豆包「免按模式」等点按式语音工具。":
-    "Press once to start recording, then again to stop. Holding to talk also ends on release. Fits tap-style voice tools such as Doubao Hands-Free mode.",
   "按住语音键收音，松开即结束；适合豆包「长按模式」等按住式语音工具。":
     "Hold the voice button to record and release to stop. Fits hold-style voice tools such as Doubao Hold mode.",
   "点一下语音键开始，再点一下结束，比如说：按一下语音键说话会自动转成文字":
