@@ -214,16 +214,20 @@ pub enum EngineMessage {
     Keyboard(RawKeyboardEvent),
     /// 多遥控器（2026-12-24）：带设备标识的键盘事件（Raw Input 按设备路径归因）。
     /// 每台遥控器一条手势通道：设备标识 = BLE 地址 token（12 位十六进制）。
+    /// `at` 为发送端捕获的到达时刻（跨来源短窗去重；引擎线程可能被动作阻塞，
+    /// 不能取处理时刻）。
     KeyboardFrom {
         device: String,
         event: RawKeyboardEvent,
+        at: Instant,
     },
     /// 监听器观察到的一份 HID 报文 usage 集合（绝对状态）。
     HidUsages(BTreeSet<u16>),
-    /// 多遥控器：带设备标识的 HID 报文 usage 集合。
+    /// 多遥控器：带设备标识的 HID 报文 usage 集合。`at` 同 [`Self::KeyboardFrom`]。
     HidUsagesFrom {
         device: String,
         usages: BTreeSet<u16>,
+        at: Instant,
     },
     /// 门控吞下的键盘边沿（已归因到遥控器；RawInput 来源）。
     GateEdge(ButtonEdge),
@@ -233,10 +237,12 @@ pub enum EngineMessage {
         edge: ButtonEdge,
     },
     /// 多遥控器：带设备标识的来源边沿（ETW 按绑定连接归因到设备）。
+    /// `at` 为发送端捕获的到达时刻（跨来源短窗去重用）。
     SourceEdgeFrom {
         source: crate::raw_input::InputSource,
         device: String,
         edge: ButtonEdge,
+        at: Instant,
     },
     /// 来源级释放：只取消该来源持有的按键手势，其他来源继续（§5.8）。
     ReleaseSource(crate::raw_input::InputSource),
@@ -2205,7 +2211,7 @@ fn engine_worker(
             EngineMessage::Keyboard(event) => {
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
-                    let edges = lane.merger.update_keyboard(event);
+                    let edges = lane.merger.update_keyboard_at(event, now);
                     // 遥控器键盘事件的按压边沿：原生动作已进 OS，标记待对冲。
                     for edge in &edges {
                         if edge.is_pressed {
@@ -2215,10 +2221,10 @@ fn engine_worker(
                     handle_lane_edges!(lane, edges, now);
                 }
             }
-            EngineMessage::KeyboardFrom { device, event } => {
+            EngineMessage::KeyboardFrom { device, event, at } => {
                 let lane = lane_for!(Some(device));
                 let now = Instant::now();
-                let edges = lane.merger.update_keyboard(event);
+                let edges = lane.merger.update_keyboard_at(event, at);
                 for edge in &edges {
                     if edge.is_pressed {
                         lane.native_pending.insert(edge.button);
@@ -2229,24 +2235,26 @@ fn engine_worker(
             EngineMessage::HidUsages(usages) => {
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
-                    let edges = lane.merger.update_hid_usages(usages);
+                    let edges = lane.merger.update_hid_usages_at(usages, now);
                     handle_lane_edges!(lane, edges, now);
                 }
             }
-            EngineMessage::HidUsagesFrom { device, usages } => {
+            EngineMessage::HidUsagesFrom { device, usages, at } => {
                 let lane = lane_for!(Some(device));
                 let now = Instant::now();
-                let edges = lane.merger.update_hid_usages(usages);
+                let edges = lane.merger.update_hid_usages_at(usages, at);
                 handle_lane_edges!(lane, edges, now);
             }
             EngineMessage::GateEdge(edge) => {
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
-                    let edges = lane
-                        .merger
-                        .apply_keyboard_button_edge(edge.button, edge.is_pressed);
+                    let (edges, accepted) = lane.merger.apply_keyboard_button_edge_at(
+                        edge.button,
+                        edge.is_pressed,
+                        now,
+                    );
                     // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
-                    if edge.is_pressed {
+                    if edge.is_pressed && accepted {
                         lane.native_pending.remove(&edge.button);
                     }
                     handle_lane_edges!(lane, edges, now);
@@ -2255,11 +2263,11 @@ fn engine_worker(
             EngineMessage::SourceEdge { source, edge } => {
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
-                    let edges = lane
-                        .merger
-                        .apply_source_edge(edge.button, edge.is_pressed, source);
+                    let (edges, accepted) =
+                        lane.merger
+                            .apply_source_edge_at(edge.button, edge.is_pressed, source, now);
                     // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
-                    if edge.is_pressed {
+                    if edge.is_pressed && accepted {
                         lane.native_pending.remove(&edge.button);
                     }
                     handle_lane_edges!(lane, edges, now);
@@ -2269,14 +2277,15 @@ fn engine_worker(
                 source,
                 device,
                 edge,
+                at,
             } => {
                 let lane = lane_for!(Some(device));
                 let now = Instant::now();
-                let edges = lane
-                    .merger
-                    .apply_source_edge(edge.button, edge.is_pressed, source);
+                let (edges, accepted) =
+                    lane.merger
+                        .apply_source_edge_at(edge.button, edge.is_pressed, source, at);
                 // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
-                if edge.is_pressed {
+                if edge.is_pressed && accepted {
                     lane.native_pending.remove(&edge.button);
                 }
                 handle_lane_edges!(lane, edges, now);
@@ -7782,12 +7791,14 @@ mod tests {
                 .send(EngineMessage::HidUsagesFrom {
                     device: device.to_owned(),
                     usages: hid_usages_of(RemoteButton::Ok),
+                    at: Instant::now(),
                 })
                 .unwrap();
             sender
                 .send(EngineMessage::HidUsagesFrom {
                     device: device.to_owned(),
                     usages: BTreeSet::new(),
+                    at: Instant::now(),
                 })
                 .unwrap();
         };
@@ -7890,12 +7901,14 @@ mod tests {
             .send(EngineMessage::HidUsagesFrom {
                 device: device_b.to_owned(),
                 usages: hid_usages_of(RemoteButton::Ok),
+                at: Instant::now(),
             })
             .unwrap();
         sender
             .send(EngineMessage::HidUsagesFrom {
                 device: device_b.to_owned(),
                 usages: BTreeSet::new(),
+                at: Instant::now(),
             })
             .unwrap();
         // A 的接口移除：只重置 A 的通道，不得取消 B 的挂起单击。
@@ -7987,12 +8000,14 @@ mod tests {
                 .send(EngineMessage::HidUsagesFrom {
                     device: device.to_owned(),
                     usages: hid_usages_of(RemoteButton::Ok),
+                    at: Instant::now(),
                 })
                 .unwrap();
             sender
                 .send(EngineMessage::HidUsagesFrom {
                     device: device.to_owned(),
                     usages: BTreeSet::new(),
+                    at: Instant::now(),
                 })
                 .unwrap();
         };
@@ -8068,5 +8083,453 @@ mod tests {
             ButtonAction::Disabled,
             "Chromecast 未建档通道不得回落到旧全局小米映射"
         );
+    }
+
+    fn device_mapping_runtime(
+        device_a: &str,
+        mappings: &ButtonMappings,
+        snapshot: &Arc<StdMutex<RawInputSnapshot>>,
+    ) -> ButtonMappingRuntime {
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            injector as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::clone(snapshot),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut device_mappings = BTreeMap::new();
+        device_mappings.insert(device_a.to_owned(), mappings.clone());
+        runtime.set_mappings(mappings.clone());
+        runtime.set_device_mappings(device_mappings);
+        runtime
+    }
+
+    /// 2.0.17 真机缺陷回归：小米 Home 经 ETW 与 Raw Input 双来源进入同一设备通道，
+    /// ETW 先派发完整 Down/Up，Raw 镜像仅晚 1~2ms 到达 → 只触发一次手势，无粘键；
+    /// 判定使用消息携带的到达时刻（这里先 sleep 250ms 模拟引擎被动作阻塞后
+    /// 才处理排队的 Raw 消息），不能取处理时刻；超窗后的新按压仍正常触发。
+    #[test]
+    fn cross_source_duplicate_press_fires_once_and_uses_arrival_timestamps() {
+        let device_a = "c05d39c2d9db";
+        let mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = device_mapping_runtime(device_a, &mappings, &snapshot);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        let etw = |pressed: bool, at: Instant| {
+            sender
+                .send(EngineMessage::SourceEdgeFrom {
+                    source: crate::raw_input::InputSource::Etw,
+                    device: device_a.to_owned(),
+                    edge: ButtonEdge {
+                        button: RemoteButton::Home,
+                        is_pressed: pressed,
+                    },
+                    at,
+                })
+                .unwrap();
+        };
+        etw(true, t0);
+        etw(false, t0 + Duration::from_millis(1));
+        // 模拟动作阻塞：ETW 按压早已完成，Raw 镜像消息此刻才被引擎处理，
+        // 但它的到达时刻（t0+2ms）仍在去重短窗内。
+        std::thread::sleep(Duration::from_millis(250));
+        sender
+            .send(EngineMessage::KeyboardFrom {
+                device: device_a.to_owned(),
+                event: keyboard_event(0x24, KEYDOWN),
+                at: t0 + Duration::from_millis(2),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::KeyboardFrom {
+                device: device_a.to_owned(),
+                event: keyboard_event(0x24, KEYUP),
+                at: t0 + Duration::from_millis(3),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || !fired.lock().unwrap().is_empty(),
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            fired.lock().unwrap().as_slice(),
+            &[ButtonTrigger::Single],
+            "同一次物理按压的 Raw 镜像不得触发第二次手势/动作"
+        );
+        assert!(
+            snapshot.lock().unwrap().active_buttons.is_empty(),
+            "被吞掉的 Raw 镜像 Up 不得留下粘键"
+        );
+
+        // 超窗后的新按压（Raw 先到）正常触发第二次单击。
+        let second = Instant::now();
+        sender
+            .send(EngineMessage::KeyboardFrom {
+                device: device_a.to_owned(),
+                event: keyboard_event(0x24, KEYDOWN),
+                at: second,
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::KeyboardFrom {
+                device: device_a.to_owned(),
+                event: keyboard_event(0x24, KEYUP),
+                at: second + Duration::from_millis(1),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || fired.lock().unwrap().len() >= 2,
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            fired.lock().unwrap().len(),
+            2,
+            "{:?}",
+            fired.lock().unwrap()
+        );
+        drop(runtime);
+    }
+
+    /// 快速双击场景：两次按压各自由 ETW 先到、Raw 键盘镜像在短窗内被吞；
+    /// 第二击仍被识别为双击（去重不得压制真实的新按压）。
+    #[test]
+    fn cross_source_dedup_preserves_fast_double_click() {
+        let device_a = "c05d39c2d9db";
+        let mut mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        mappings.actions.insert(
+            RemoteButton::Home,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::A],
+                    },
+                },
+                double: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::B],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = device_mapping_runtime(device_a, &mappings, &snapshot);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let press = |offset_ms: u64| {
+            for pressed in [true, false] {
+                sender
+                    .send(EngineMessage::SourceEdgeFrom {
+                        source: crate::raw_input::InputSource::Etw,
+                        device: device_a.to_owned(),
+                        edge: ButtonEdge {
+                            button: RemoteButton::Home,
+                            is_pressed: pressed,
+                        },
+                        at: t0 + ms(offset_ms + u64::from(!pressed)),
+                    })
+                    .unwrap();
+            }
+            sender
+                .send(EngineMessage::KeyboardFrom {
+                    device: device_a.to_owned(),
+                    event: keyboard_event(0x24, KEYDOWN),
+                    at: t0 + ms(offset_ms + 2),
+                })
+                .unwrap();
+            sender
+                .send(EngineMessage::KeyboardFrom {
+                    device: device_a.to_owned(),
+                    event: keyboard_event(0x24, KEYUP),
+                    at: t0 + ms(offset_ms + 3),
+                })
+                .unwrap();
+        };
+        press(0);
+        press(80);
+        assert!(wait_until(
+            || !fired.lock().unwrap().is_empty(),
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            fired.lock().unwrap().as_slice(),
+            &[ButtonTrigger::Double],
+            "快速双击不得被跨来源去重压制"
+        );
+        assert!(snapshot.lock().unwrap().active_buttons.is_empty());
+        drop(runtime);
+    }
+
+    /// HID 报文镜像同样按短窗整对吞掉：ETW Ok 按压后 1ms 内到达的
+    /// `HidUsagesFrom` 按下/松开不产生第二次手势，且不残留按下态。
+    #[test]
+    fn cross_source_duplicate_hid_mirror_fires_once() {
+        let device_a = "c05d39c2d9db";
+        let mappings = mappings_with_single(RemoteButton::Ok, KeyCode::B);
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = device_mapping_runtime(device_a, &mappings, &snapshot);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        for pressed in [true, false] {
+            sender
+                .send(EngineMessage::SourceEdgeFrom {
+                    source: crate::raw_input::InputSource::Etw,
+                    device: device_a.to_owned(),
+                    edge: ButtonEdge {
+                        button: RemoteButton::Ok,
+                        is_pressed: pressed,
+                    },
+                    at: t0 + Duration::from_millis(u64::from(!pressed)),
+                })
+                .unwrap();
+        }
+        sender
+            .send(EngineMessage::HidUsagesFrom {
+                device: device_a.to_owned(),
+                usages: hid_usages_of(RemoteButton::Ok),
+                at: t0 + Duration::from_millis(2),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::HidUsagesFrom {
+                device: device_a.to_owned(),
+                usages: BTreeSet::new(),
+                at: t0 + Duration::from_millis(3),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || !fired.lock().unwrap().is_empty(),
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            fired.lock().unwrap().as_slice(),
+            &[ButtonTrigger::Single],
+            "{:?}",
+            fired.lock().unwrap()
+        );
+        assert!(snapshot.lock().unwrap().active_buttons.is_empty());
+        drop(runtime);
+    }
+
+    /// 跨来源去重按设备通道隔离：设备 A 的 ETW 按压不得吞掉设备 B 同按键的
+    /// Raw Input 按压。
+    #[test]
+    fn cross_source_dedup_is_per_device_lane() {
+        let device_a = "c05d39c2d9db";
+        let device_b = "e85540b1b76b";
+        let mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            injector as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::clone(&snapshot),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut device_mappings = BTreeMap::new();
+        device_mappings.insert(device_a.to_owned(), mappings.clone());
+        device_mappings.insert(device_b.to_owned(), mappings.clone());
+        runtime.set_mappings(mappings);
+        runtime.set_device_mappings(device_mappings);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        for pressed in [true, false] {
+            sender
+                .send(EngineMessage::SourceEdgeFrom {
+                    source: crate::raw_input::InputSource::Etw,
+                    device: device_a.to_owned(),
+                    edge: ButtonEdge {
+                        button: RemoteButton::Home,
+                        is_pressed: pressed,
+                    },
+                    at: t0 + Duration::from_millis(u64::from(!pressed)),
+                })
+                .unwrap();
+        }
+        sender
+            .send(EngineMessage::KeyboardFrom {
+                device: device_b.to_owned(),
+                event: keyboard_event(0x24, KEYDOWN),
+                at: t0 + Duration::from_millis(2),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::KeyboardFrom {
+                device: device_b.to_owned(),
+                event: keyboard_event(0x24, KEYUP),
+                at: t0 + Duration::from_millis(3),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || fired.lock().unwrap().len() >= 2,
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(120));
+        {
+            let triggers = fired.lock().unwrap();
+            assert_eq!(triggers.len(), 2, "{triggers:?}");
+            assert!(triggers
+                .iter()
+                .all(|trigger| *trigger == ButtonTrigger::Single));
+        }
+        drop(runtime);
+    }
+
+    /// D2 改绑后 Raw Input 静默、仅 ETW 派发的路径不受去重影响：连续两次
+    /// 快速按压都必须各自触发。
+    #[test]
+    fn etw_only_path_still_fires_every_press() {
+        let device_a = "c05d39c2d9db";
+        let mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let runtime = device_mapping_runtime(device_a, &mappings, &snapshot);
+        let fired = Arc::new(StdMutex::new(Vec::new()));
+        let fired_sink = Arc::clone(&fired);
+        runtime.subscribe_button_gestures(Arc::new(move |gesture| {
+            fired_sink.lock().unwrap().push(gesture.trigger);
+        }));
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        for index in 0..2u64 {
+            let at = t0 + Duration::from_millis(index * 40);
+            for pressed in [true, false] {
+                sender
+                    .send(EngineMessage::SourceEdgeFrom {
+                        source: crate::raw_input::InputSource::Etw,
+                        device: device_a.to_owned(),
+                        edge: ButtonEdge {
+                            button: RemoteButton::Home,
+                            is_pressed: pressed,
+                        },
+                        at: at + Duration::from_millis(u64::from(!pressed)),
+                    })
+                    .unwrap();
+            }
+        }
+        assert!(wait_until(
+            || fired.lock().unwrap().len() >= 2,
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(120));
+        let triggers = fired.lock().unwrap().clone();
+        assert_eq!(triggers.len(), 2, "{triggers:?}");
+        assert!(triggers
+            .iter()
+            .all(|trigger| *trigger == ButtonTrigger::Single));
+        assert!(snapshot.lock().unwrap().active_buttons.is_empty());
+        drop(runtime);
+    }
+
+    /// 端到端动作注入：ETW 按压 + 短窗内 Raw 键盘镜像只注入一次快捷键。
+    #[test]
+    fn cross_source_duplicate_press_injects_action_once() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let gate = crate::key_gate::KeyGate::start();
+        std::thread::sleep(Duration::from_millis(50));
+        let device_a = "c05d39c2d9db";
+        let mappings = mappings_with_single(RemoteButton::Home, KeyCode::A);
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::clone(&snapshot),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut device_mappings = BTreeMap::new();
+        device_mappings.insert(device_a.to_owned(), mappings.clone());
+        runtime.set_mappings(mappings);
+        runtime.set_device_mappings(device_mappings);
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        sender
+            .send(EngineMessage::SourceEdgeFrom {
+                source: crate::raw_input::InputSource::Etw,
+                device: device_a.to_owned(),
+                edge: ButtonEdge {
+                    button: RemoteButton::Home,
+                    is_pressed: true,
+                },
+                at: t0,
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::SourceEdgeFrom {
+                source: crate::raw_input::InputSource::Etw,
+                device: device_a.to_owned(),
+                edge: ButtonEdge {
+                    button: RemoteButton::Home,
+                    is_pressed: false,
+                },
+                at: t0 + Duration::from_millis(1),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::KeyboardFrom {
+                device: device_a.to_owned(),
+                event: keyboard_event(0x24, KEYDOWN),
+                at: t0 + Duration::from_millis(2),
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::KeyboardFrom {
+                device: device_a.to_owned(),
+                event: keyboard_event(0x24, KEYUP),
+                at: t0 + Duration::from_millis(3),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || injector.taps.lock().unwrap().len() >= 1,
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            injector.taps.lock().unwrap().as_slice(),
+            &[KeyChord {
+                keys: vec![KeyCode::A]
+            }],
+            "同一次物理按压只应注入一次动作"
+        );
+        assert!(snapshot.lock().unwrap().active_buttons.is_empty());
+        drop(runtime);
+        drop(gate);
     }
 }

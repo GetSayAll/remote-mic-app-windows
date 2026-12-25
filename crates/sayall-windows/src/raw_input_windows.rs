@@ -1090,9 +1090,11 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             // 只走本通道，钩子不再按 VK 吞键）。
             match device {
                 Some(device) => {
-                    let _ = context
-                        .engine
-                        .send(EngineMessage::KeyboardFrom { device, event });
+                    let _ = context.engine.send(EngineMessage::KeyboardFrom {
+                        device,
+                        event,
+                        at: now,
+                    });
                 }
                 None => {
                     let _ = context.engine.send(EngineMessage::Keyboard(event));
@@ -1106,6 +1108,7 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                         let _ = context.engine.send(EngineMessage::HidUsagesFrom {
                             device: device.clone(),
                             usages,
+                            at: now,
                         });
                     }
                     None => {

@@ -364,6 +364,7 @@ fn send_cast_edges(
         }
         return;
     };
+    let at = Instant::now();
     for edge in edges {
         crate::ble::gatt_note(format!(
             "cast_key edge button={:?} down={}",
@@ -377,6 +378,7 @@ fn send_cast_edges(
             source: InputSource::Etw,
             device: device.to_owned(),
             edge: *edge,
+            at,
         });
     }
 }
@@ -1260,6 +1262,7 @@ fn send_edges(
     if !source_ready {
         return;
     }
+    let at = Instant::now();
     for edge in edges {
         if edge.usage == USAGE_VOICE_F5 {
             // 语音键：Phase 2 只留痕，由语音会话链路处理。
@@ -1329,6 +1332,7 @@ fn send_edges(
                 source: InputSource::Etw,
                 device: device.to_owned(),
                 edge,
+                at,
             },
             None => EngineMessage::SourceEdge {
                 source: InputSource::Etw,
@@ -1430,6 +1434,7 @@ fn send_release_edges(
     ordinary_requested: bool,
     device: Option<&str>,
 ) {
+    let at = Instant::now();
     for edge in edges {
         if edge.down {
             continue;
@@ -1446,6 +1451,7 @@ fn send_release_edges(
                 source: InputSource::Etw,
                 device: device.to_owned(),
                 edge,
+                at,
             },
             None => EngineMessage::SourceEdge {
                 source: InputSource::Etw,
