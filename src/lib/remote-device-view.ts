@@ -68,6 +68,7 @@ export function phaseDetailText(
   voiceInputTool: string | null,
 ): string {
   const phase = snapshot.phase;
+  if (phase === "suspended") return connectionPhaseLabel(phase);
   if (snapshot.remoteAbsent && phase === "reconnecting") {
     return t("没找到遥控器，按一下遥控器任意键唤醒。");
   }
@@ -80,12 +81,6 @@ export function phaseDetailText(
       : t("语音功能已就绪，按住遥控器语音键就能说话");
   }
   return t("遥控器未连接。");
-}
-
-export function voiceReadyText(voiceInputTool: string | null): string {
-  return voiceInputTool === "typeless"
-    ? t("语音功能已就绪，按一下遥控器语音键就能说话")
-    : t("语音功能已就绪，按住遥控器语音键就能说话");
 }
 
 export function remoteDeviceTitle(device: RemoteDeviceSnapshot): string {

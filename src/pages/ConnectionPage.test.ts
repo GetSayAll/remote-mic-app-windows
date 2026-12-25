@@ -441,6 +441,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
     const rc003 = mounted("rc003");
     await flushPromises();
+    expect(rc003.get(".remote-status-lines").text()).toContain("遥控器已连接");
     const overview = rc003.get(".connection-overview");
     const columns = Array.from(overview.element.children);
     expect(columns).toHaveLength(2);
@@ -457,6 +458,32 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
     expect(rc001.find(".connection-remote-card .remote-device-title").text()).toContain("小米蓝牙语音遥控器 2");
     rc001.unmount();
+  });
+
+  it.each([
+    ["connecting", true, "正在连接遥控器…"],
+    ["reconnecting", false, "正在连接遥控器…"],
+    ["reconnecting", true, "没找到遥控器，按一下遥控器任意键唤醒。"],
+    ["suspended", false, "电脑已进入睡眠"],
+  ] as const)("reports %s accurately in the overview (absent=%s)", async (phase, remoteAbsent, message) => {
+    const connection = { ...emptyConnection, phase, remoteAbsent };
+    mocks.getConnectionSnapshot.mockResolvedValue(connection);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "remote-1", token: "token-1", active: true, connection },
+    ]);
+    const wrapper = mount(ConnectionPage, {
+      props: {
+        runtime: { ...runtime, platform: { ...runtime.platform, connection } },
+        connectionLayout: "private",
+      },
+    });
+    await flushPromises();
+    const status = wrapper.get(".remote-status-lines");
+    expect(status.text()).toContain(message);
+    expect(status.text()).not.toContain("遥控器已连接");
+    expect(status.find(".tone-success").exists()).toBe(false);
+    expect(wrapper.get(".connection-remote-card .remote-device-action").text()).toBe("断开");
+    wrapper.unmount();
   });
 
   it("keeps the original page in public-only builds and mounts mobile after setup", async () => {

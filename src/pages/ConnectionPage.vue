@@ -17,7 +17,6 @@ import {
   remoteDeviceSystemName,
   remoteDeviceTitle,
   remoteDeviceTone,
-  voiceReadyText,
 } from "../lib/remote-device-view";
 import { USB_PORT_HINT_TEXT } from "../lib/usb-port-hint";
 import {
@@ -276,6 +275,7 @@ let loggedAudioError: string | null = null;
 const phaseDetail = computed(() => {
   const snapshot = connection.value;
   const phase = snapshot.phase;
+  if (phase === "suspended") return connectionPhaseLabel(phase);
   if (
     snapshot.remoteAbsent && phase === "reconnecting"
   ) {
@@ -340,7 +340,6 @@ const focusedDevice = computed<RemoteDeviceSnapshot | null>(() => {
 const focusedConnection = computed<ConnectionSnapshot>(
   () => focusedDevice.value?.connection ?? connection.value,
 );
-const focusedActive = computed(() => isOnlineConnectionPhase(focusedConnection.value.phase));
 const focusedReady = computed(() =>
   ["ready", "streaming", "draining"].includes(focusedConnection.value.phase),
 );
@@ -781,14 +780,14 @@ onUnmounted(() => {
                 </svg>
                 <span>{{ focusedReady ? t("遥控器已连接") : focusedDetail }}</span>
               </p>
-              <p v-if="focusedActive" class="remote-status-line">
+              <p v-if="focusedReady || focusedConnection.phase === 'awaiting_capabilities'" class="remote-status-line">
                 <svg class="remote-status-icon" :class="focusedAtvvReady ? 'tone-active' : 'tone-pending'" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                   <rect x="9" y="2.8" width="6" height="10.4" rx="3" stroke="currentColor" stroke-width="1.7" />
                   <path d="M5.8 10.8a6.2 6.2 0 0 0 12.4 0M12 17.2v3M9.2 20.2h5.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
                 </svg>
-                <span>{{ focusedAtvvReady ? voiceReadyText(voiceInputTool) : t("正在确认语音功能") }}</span>
+                <span>{{ focusedAtvvReady ? t("语音已就绪，按住麦克风键即可说话") : t("正在确认语音功能") }}</span>
               </p>
-              <p v-if="focusedActive && focusedConnection.powerNotificationsAvailable" class="remote-status-line muted-line">
+              <p v-if="focusedReady && focusedConnection.powerNotificationsAvailable" class="remote-status-line muted-line">
                 <svg class="remote-status-icon tone-pending" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                   <path d="M20.2 14.6A8.2 8.2 0 0 1 9.4 3.8a8.2 8.2 0 1 0 10.8 10.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
                 </svg>
