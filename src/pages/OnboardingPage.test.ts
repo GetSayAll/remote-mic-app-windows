@@ -4481,6 +4481,7 @@ describe("Onboarding mobile connect", () => {
       await vi.advanceTimersByTimeAsync(300);
       await flushPromises();
       expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenLastCalledWith("auto");
       await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: renewed }) });
       await flushPromises();
       expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
@@ -4493,7 +4494,165 @@ describe("Onboarding mobile connect", () => {
     }
   });
 
-  it("微信小程序：瞬时失败自动重试最多 3 次，耗尽后交回手动重新生成", async () => {
+  it("微信小程序：宿主 preparing 驱动准备态，并按 generation/sequence 丢弃迟到快照", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("remote"),
+      controlSource: "web_remote",
+    });
+    const idle = phoneRemoteSnapshot({ membership: "active" });
+    const preparing = phoneRemoteSnapshot({
+      membership: "active",
+      web: {
+        state: "idle",
+        expiresAt: null,
+        deviceName: null,
+        miniProgramCode: null,
+        generation: 5,
+        sequence: 1,
+        preparing: true,
+      },
+    });
+    const ready = phoneRemoteSnapshot({
+      membership: "active",
+      web: {
+        state: "waiting_for_scan",
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+        deviceName: null,
+        miniProgramCode: "data:image/png;base64,NEW",
+        generation: 5,
+        sequence: 2,
+        preparing: false,
+      },
+    });
+    const stale = phoneRemoteSnapshot({
+      membership: "active",
+      web: {
+        state: "failed",
+        expiresAt: null,
+        deviceName: null,
+        miniProgramCode: null,
+        failureCode: "transport_failed",
+        generation: 4,
+        sequence: 9,
+        preparing: false,
+      },
+    });
+    mocks.getPhoneRemoteSnapshot.mockResolvedValue(preparing);
+    mocks.startPhoneRemoteWeb.mockResolvedValue(preparing);
+    const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
+    await flushPromises();
+    await flushPromises();
+
+    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+    expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledWith("manual");
+    expect(wrapper.text()).toContain("正在准备安全连接");
+    expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("等待控制按键");
+    expect(wrapper.text()).not.toContain("重新生成二维码");
+
+    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: ready }) });
+    await flushPromises();
+    expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
+      "data:image/png;base64,NEW",
+    );
+    expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(false);
+
+    // 迟到的旧 generation 失败快照不得覆盖当前小程序码。
+    await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: stale }) });
+    await flushPromises();
+    expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
+      "data:image/png;base64,NEW",
+    );
+    expect(wrapper.text()).not.toContain("小程序暂时不可用");
+    wrapper.unmount();
+  });
+
+  it("微信小程序：过期后延迟 1.5 秒自动续期（auto 来源），期间显示准备中", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    try {
+      mocks.getOnboardingState.mockResolvedValue({
+        ...activeState("remote"),
+        controlSource: "web_remote",
+      });
+      const nowSec = Math.floor(Date.now() / 1000);
+      const idle = phoneRemoteSnapshot({ membership: "active" });
+      const waiting = phoneRemoteSnapshot({
+        membership: "active",
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: nowSec + 300,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,OLD",
+          generation: 2,
+          sequence: 1,
+          preparing: false,
+        },
+      });
+      const expired = phoneRemoteSnapshot({
+        membership: "active",
+        web: {
+          state: "expired",
+          expiresAt: null,
+          deviceName: null,
+          miniProgramCode: null,
+          generation: 2,
+          sequence: 2,
+          preparing: false,
+        },
+      });
+      const renewed = phoneRemoteSnapshot({
+        membership: "active",
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: nowSec + 600,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,NEW",
+          generation: 3,
+          sequence: 1,
+          preparing: false,
+        },
+      });
+      mocks.getPhoneRemoteSnapshot.mockResolvedValue(waiting);
+      mocks.startPhoneRemoteWeb
+        .mockResolvedValueOnce(waiting)
+        .mockResolvedValueOnce(renewed);
+      const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
+      await flushPromises();
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledWith("manual");
+      expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
+        "data:image/png;base64,OLD",
+      );
+
+      await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: expired }) });
+      await flushPromises();
+      expect(wrapper.text()).toContain("正在准备安全连接");
+      expect(wrapper.find(".onboarding-side .qr-spinner").exists()).toBe(true);
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_400);
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(200);
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenLastCalledWith("auto");
+      expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
+        "data:image/png;base64,NEW",
+      );
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("微信小程序：瞬时失败不自动重试；限流冷却期间显示倒计时并禁用重新生成", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
     try {
       mocks.getOnboardingState.mockResolvedValue({
@@ -4501,39 +4660,84 @@ describe("Onboarding mobile connect", () => {
         controlSource: "web_remote",
       });
       const idle = phoneRemoteSnapshot({ membership: "active" });
-      const failedTransient = () =>
-        phoneRemoteSnapshot({
-          membership: "active",
-          web: {
-            state: "failed",
-            expiresAt: null,
-            deviceName: null,
-            miniProgramCode: null,
-            failureCode: "network_unavailable",
-          },
-        });
+      const failed = phoneRemoteSnapshot({
+        membership: "active",
+        web: {
+          state: "failed",
+          expiresAt: null,
+          deviceName: null,
+          miniProgramCode: null,
+          failureCode: "network_unavailable",
+          generation: 4,
+          sequence: 3,
+          preparing: false,
+        },
+      });
       mocks.getPhoneRemoteSnapshot.mockResolvedValue(idle);
-      mocks.startPhoneRemoteWeb.mockResolvedValue(idle);
+      mocks.startPhoneRemoteWeb.mockResolvedValueOnce(failed);
       const wrapper = await mountWizard(runtimeWith({ phoneRemote: idle }));
       await flushPromises();
+      await flushPromises();
+
       expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
-
-      for (let attempt = 1; attempt <= 3; attempt += 1) {
-        await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: failedTransient() }) });
-        await flushPromises();
-        await vi.advanceTimersByTimeAsync(1600);
-        await flushPromises();
-        expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1 + attempt);
-      }
-
-      // 第 4 次失败：不再自动重试，显示失败状态与手动「重新生成二维码」。
-      await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: failedTransient() }) });
-      await flushPromises();
-      await vi.advanceTimersByTimeAsync(5000);
-      await flushPromises();
-      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(4);
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledWith("manual");
       expect(wrapper.text()).toContain("小程序暂时不可用");
       expect(wrapper.find(".onboarding-chip").exists()).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flushPromises();
+      // 瞬时失败由宿主退避，界面不再自动重试。
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(1);
+
+      const limitedAt = Math.floor(Date.now() / 1000);
+      const limited = phoneRemoteSnapshot({
+        membership: "active",
+        web: {
+          state: "failed",
+          expiresAt: null,
+          deviceName: null,
+          miniProgramCode: null,
+          failureCode: "rate_limited",
+          generation: 5,
+          sequence: 2,
+          preparing: false,
+          retryAt: limitedAt + 3,
+        },
+      });
+      const ready = phoneRemoteSnapshot({
+        membership: "active",
+        web: {
+          state: "waiting_for_scan",
+          expiresAt: limitedAt + 300,
+          deviceName: null,
+          miniProgramCode: "data:image/png;base64,READY",
+          generation: 6,
+          sequence: 1,
+          preparing: false,
+        },
+      });
+      await wrapper.setProps({ runtime: runtimeWith({ phoneRemote: limited }) });
+      await flushPromises();
+      expect(wrapper.text()).toContain("请求过于频繁，请在 3 秒后重试");
+      const chip = wrapper.get(".onboarding-chip");
+      expect(chip.attributes("disabled")).toBeDefined();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushPromises();
+      expect(wrapper.text()).toContain("请求过于频繁，请在 2 秒后重试");
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flushPromises();
+      expect(wrapper.get(".onboarding-chip").attributes("disabled")).toBeUndefined();
+      expect(wrapper.text()).not.toContain("请求过于频繁");
+
+      mocks.startPhoneRemoteWeb.mockResolvedValueOnce(ready);
+      await wrapper.get(".onboarding-chip").trigger("click");
+      await flushPromises();
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenCalledTimes(2);
+      expect(mocks.startPhoneRemoteWeb).toHaveBeenLastCalledWith("manual");
+      expect(wrapper.find(".onboarding-side .qr-frame img").attributes("src")).toBe(
+        "data:image/png;base64,READY",
+      );
       wrapper.unmount();
     } finally {
       vi.useRealTimers();

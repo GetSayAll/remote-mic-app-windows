@@ -13,6 +13,8 @@ const props = defineProps<{
   busy: boolean;
   /** 微信小程序会话已提交、后台线程正在授权/生成小程序码。 */
   webPreparing?: boolean;
+  /** 小程序取码被限流时的剩余冷却秒数；大于 0 时禁用重新生成并显示倒计时。 */
+  webRetrySeconds?: number | null;
   message: string;
 }>();
 
@@ -93,12 +95,17 @@ const connectionCard = computed<{ tone: Tone; title: string; detail: string }>((
         title: t("小程序已连接"),
         detail: web.deviceName ?? t("微信小程序已连接"),
       };
-    case "waiting_for_scan":
+    case "waiting_for_scan": {
+      const cooldown = (props.webRetrySeconds ?? 0) > 0;
       return {
         tone: "busy",
         title: t("等待手机扫码连接"),
-        detail: t("二维码是临时的；连接成功前请保持此页面打开"),
+        detail:
+          !web.miniProgramCode && cooldown
+            ? t("请求过于频繁，请在 {seconds} 秒后重试", { seconds: props.webRetrySeconds ?? 0 })
+            : t("二维码是临时的；连接成功前请保持此页面打开"),
       };
+    }
     case "waiting_for_approval":
       return {
         tone: "busy",
@@ -112,12 +119,16 @@ const connectionCard = computed<{ tone: Tone; title: string; detail: string }>((
         detail: t("重新生成二维码后再试"),
       };
     case "rejected":
-    case "failed":
+    case "failed": {
+      const limited = web.failureCode === "rate_limited" && (props.webRetrySeconds ?? 0) > 0;
       return {
         tone: "warn",
         title: t("小程序暂时不可用"),
-        detail: t("重新生成二维码后再试"),
+        detail: limited
+          ? t("请求过于频繁，请在 {seconds} 秒后重试", { seconds: props.webRetrySeconds ?? 0 })
+          : t("重新生成二维码后再试"),
       };
+    }
     case "unavailable":
       return {
         tone: "warn",
@@ -171,7 +182,9 @@ const showButtonCard = computed(() => {
   return (
     props.snapshot.availability === "available" &&
     props.snapshot.membership === "active" &&
-    (state === "waiting_for_scan" || state === "waiting_for_approval" || state === "connected")
+    ((state === "waiting_for_scan" && Boolean(props.snapshot.web.miniProgramCode)) ||
+      state === "waiting_for_approval" ||
+      state === "connected")
   );
 });
 
@@ -192,7 +205,8 @@ const showRetry = computed(() => {
     props.snapshot.web.state === "unavailable" ||
     props.snapshot.web.state === "failed" ||
     props.snapshot.web.state === "expired" ||
-    props.snapshot.web.state === "rejected"
+    props.snapshot.web.state === "rejected" ||
+    (props.snapshot.web.state === "waiting_for_scan" && !props.snapshot.web.miniProgramCode)
   );
 });
 
@@ -307,7 +321,7 @@ function toggleInstallConfirmed(): void {
           v-else
           class="onboarding-chip"
           type="button"
-          :disabled="busy"
+          :disabled="busy || (webRetrySeconds ?? 0) > 0"
           @click="emit('regenerate')"
         >
           {{ t("重新生成二维码") }}

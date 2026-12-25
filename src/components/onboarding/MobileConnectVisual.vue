@@ -114,6 +114,11 @@ const webFailed = computed(() =>
         <p v-if="props.snapshot.web.deviceName" class="qr-note">{{ props.snapshot.web.deviceName }}</p>
       </template>
 
+      <template v-else-if="!gated && props.preparing">
+        <span class="qr-spinner" aria-hidden="true"></span>
+        <p class="qr-title">{{ t("正在准备安全连接") }}</p>
+      </template>
+
       <template v-else-if="!gated && webWaiting">
         <p class="qr-title">{{ t("用微信扫描小程序码") }}</p>
         <div class="qr-frame">
@@ -137,11 +142,6 @@ const webFailed = computed(() =>
         </span>
         <p class="qr-title">{{ t("小程序暂时不可用") }}</p>
         <p class="qr-note">{{ t("请点左侧「重新生成二维码」后再试") }}</p>
-      </template>
-
-      <template v-else-if="!gated && props.preparing">
-        <span class="qr-spinner" aria-hidden="true"></span>
-        <p class="qr-title">{{ t("正在准备安全连接") }}</p>
       </template>
 
       <template v-else>

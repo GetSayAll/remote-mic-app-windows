@@ -284,4 +284,71 @@ describe("MobileConnectStep", () => {
     expect(wrapper.text()).toContain("操作没有完成，请稍后重试");
     expect(wrapper.find(".onboarding-chip").exists()).toBe(false);
   });
+
+  it("web rate_limited cooldown shows countdown and disables regenerate until it expires", async () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "web_remote",
+        snapshot: snapshot({
+          membership: "active",
+          web: {
+            state: "failed",
+            expiresAt: null,
+            deviceName: null,
+            miniProgramCode: null,
+            failureCode: "rate_limited",
+            retryAt: Math.floor(Date.now() / 1000) + 3,
+          },
+        }),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        webRetrySeconds: 3,
+        message: "",
+      },
+    });
+    expect(wrapper.text()).toContain("请求过于频繁，请在 3 秒后重试");
+    const chip = wrapper.get(".onboarding-chip");
+    expect(chip.attributes("disabled")).toBeDefined();
+
+    await wrapper.setProps({ webRetrySeconds: 0 });
+    expect(wrapper.text()).toContain("重新生成二维码后再试");
+    expect(wrapper.text()).not.toContain("请求过于频繁");
+    expect(wrapper.get(".onboarding-chip").attributes("disabled")).toBeUndefined();
+    await wrapper.get(".onboarding-chip").trigger("click");
+    expect(wrapper.emitted("regenerate")).toHaveLength(1);
+  });
+
+  it("web waiting_for_scan without a code offers regenerate and respects cooldown", async () => {
+    const wrapper = mount(MobileConnectStep, {
+      props: {
+        source: "web_remote",
+        snapshot: snapshot({
+          membership: "active",
+          web: {
+            state: "waiting_for_scan",
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+            deviceName: null,
+            miniProgramCode: null,
+            retryAt: Math.floor(Date.now() / 1000) + 2,
+          },
+        }),
+        installConfirmed: false,
+        buttonObserved: false,
+        busy: false,
+        webRetrySeconds: 2,
+        message: "",
+      },
+    });
+    expect(wrapper.text()).toContain("请求过于频繁，请在 2 秒后重试");
+    const chip = wrapper.get(".onboarding-chip");
+    expect(chip.attributes("disabled")).toBeDefined();
+    // 尚未出码时不显示「等待控制按键」。
+    expect(wrapper.text()).not.toContain("等待控制按键");
+
+    await wrapper.setProps({ webRetrySeconds: 0 });
+    expect(wrapper.get(".onboarding-chip").attributes("disabled")).toBeUndefined();
+    await wrapper.get(".onboarding-chip").trigger("click");
+    expect(wrapper.emitted("regenerate")).toHaveLength(1);
+  });
 });
