@@ -3581,6 +3581,19 @@ pub(crate) fn activate_existing_window(_target: &str) -> bool {
     false
 }
 
+/// 目标应用的可见窗口当前是否处于前台（只读，不等待、不记日志）。
+#[cfg(windows)]
+pub(crate) fn target_is_foreground(target: &str) -> bool {
+    target_window_visibility(target)
+        .and_then(|visibility| visibility.largest_visible)
+        .is_some_and(win_impl::window_is_foreground)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn target_is_foreground(_target: &str) -> bool {
+    false
+}
+
 /// 等待目标应用成为前台窗口（有界）。
 ///
 /// 聚焦服务按「当前前台进程」执行；`activate_or_launch` 的激活是异步完成的，
@@ -3592,10 +3605,7 @@ pub(crate) fn wait_for_target_foreground(target: &str, timeout: std::time::Durat
     let deadline = started + timeout;
     let mut observed = false;
     loop {
-        let foreground = target_window_visibility(target)
-            .and_then(|visibility| visibility.largest_visible)
-            .is_some_and(win_impl::window_is_foreground);
-        if foreground {
+        if target_is_foreground(target) {
             observed = true;
             break;
         }
