@@ -19,6 +19,7 @@ import type {
   AudioSnapshot,
   ConnectionSnapshot,
   PairedRemote,
+  PhoneRemoteSnapshot,
   RuntimeSnapshot,
   VoiceInputTool,
 } from "../lib/bridge";
@@ -94,6 +95,8 @@ function actionErrorText(scope: string, error: unknown): string {
 
 const connection = ref<ConnectionSnapshot>(emptyConnection());
 const audio = ref<AudioSnapshot>(emptyAudio());
+/** 移动端快照：跟随 runtime 轮询，同时接收移动端卡片操作后的即时结果。 */
+const livePhoneRemote = ref<PhoneRemoteSnapshot | null>(props.runtime?.phoneRemote ?? null);
 const scanning = ref(false);
 const connectingDeviceId = ref("");
 const disconnecting = ref(false);
@@ -149,6 +152,20 @@ watch(
   { immediate: true },
 );
 
+watch(
+  () => props.runtime?.phoneRemote,
+  (snapshot) => {
+    livePhoneRemote.value = snapshot ?? null;
+  },
+  { immediate: true },
+);
+
+function onPhoneRemoteSnapshotChange(snapshot: PhoneRemoteSnapshot): void {
+  livePhoneRemote.value = snapshot;
+}
+
+const phoneRemote = computed(() => livePhoneRemote.value ?? props.runtime?.phoneRemote ?? null);
+
 const connectionActive = computed(() =>
   [
     "connecting",
@@ -168,12 +185,12 @@ const atvvReady = computed(() =>
 
 /** 仅移动端已连接且实体遥控器未处于连接流程：连接页按移动端为主、实体遥控器可选展示。 */
 const mobileOnlyControl = computed(() => {
-  const phone = props.runtime?.phoneRemote;
+  const phone = phoneRemote.value;
   if (!phone || phone.availability !== "available" || phone.membership !== "active") {
     return false;
   }
   if (connectionActive.value) return false;
-  return phone.ios.state === "connected" || phone.web.state === "connected";
+  return phone.ios?.state === "connected" || phone.web?.state === "connected";
 });
 
 const headerBadgeTone = computed(() =>
@@ -855,9 +872,10 @@ onUnmounted(() => {
       <div class="connection-right">
         <MobileRemoteSection
           v-if="usePrivateConnectionLayout"
-          :snapshot="runtime?.phoneRemote ?? null"
+          :snapshot="phoneRemote"
           mac-style
           @navigate="emit('navigate', $event)"
+          @snapshot-change="onPhoneRemoteSnapshotChange"
         />
 
         <article class="card audio-card">
@@ -990,8 +1008,9 @@ onUnmounted(() => {
 
     <MobileRemoteSection
       v-if="!usePrivateConnectionLayout"
-      :snapshot="runtime?.phoneRemote ?? null"
+      :snapshot="phoneRemote"
       @navigate="emit('navigate', $event)"
+      @snapshot-change="onPhoneRemoteSnapshotChange"
     />
 
   </section>

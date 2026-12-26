@@ -9,6 +9,7 @@ import type {
 } from "../lib/bridge";
 import { effectiveLanguage } from "../lib/language-state";
 import ConnectionPage from "./ConnectionPage.vue";
+import MobileRemoteSection from "../components/MobileRemoteSection.vue";
 import VoiceInputPage from "./VoiceInputPage.vue";
 
 type ShortcutCaptureHandler = (edge: {
@@ -2985,6 +2986,28 @@ describe("connection page mobile-only state", () => {
     expect(wrapper.find(".remote-summary.optional").exists()).toBe(false);
     expect(wrapper.get(".remote-status-lines").text()).toContain("遥控器未连接。");
     expect(wrapper.get(".connection-device-card h2").text()).toBe("设备");
+    wrapper.unmount();
+  });
+
+  it("移动端卡片的即时快照同步到顶部状态与左侧可选卡片", async () => {
+    const wrapper = mountWithPhone(phoneRemoteSnapshot());
+    await flushPromises();
+    expect(wrapper.get(".page-header .badge").text()).toBe("尚未连接");
+
+    wrapper.findComponent(MobileRemoteSection).vm.$emit(
+      "snapshot-change",
+      phoneRemoteSnapshot({
+        ios: { state: "connected", expiresAt: null, deviceName: "iPhone", qrCode: null },
+      }),
+    );
+    await flushPromises();
+    expect(wrapper.get(".page-header .badge").text()).toBe("已连接");
+    expect(wrapper.find(".remote-summary.optional").exists()).toBe(true);
+
+    wrapper.findComponent(MobileRemoteSection).vm.$emit("snapshot-change", phoneRemoteSnapshot());
+    await flushPromises();
+    expect(wrapper.get(".page-header .badge").text()).toBe("尚未连接");
+    expect(wrapper.find(".remote-summary.optional").exists()).toBe(false);
     wrapper.unmount();
   });
 });
