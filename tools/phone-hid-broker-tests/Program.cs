@@ -414,6 +414,52 @@ Console.WriteLine("Relay protocol tests passed");
         throw new Exception("broker stage line mismatch: " + BrokerStartupLog.StageLine("controller"));
     Console.WriteLine("Broker startup logging tests passed");
 }
+
+// ETW collector token fallback policy (issue #603): two rapid exits on SYSTEM token flip
+// supervision to the user token, two rapid user-token exits flip back, long-lived runs
+// reset the streaks, and repeated rapid exits back off up to 60s.
+{
+    var policy = new EtwTokenPolicy();
+    if (!policy.UseSystemToken || policy.ConsecutiveRapidExits != 0 || policy.RetryDelay() != TimeSpan.Zero)
+        throw new Exception("etw policy initial state");
+    if (policy.ObserveExit(true, 5000) is not null || !policy.UseSystemToken)
+        throw new Exception("first rapid system exit must not flip");
+    if (policy.RetryDelay() != TimeSpan.FromSeconds(5))
+        throw new Exception("etw policy first backoff: " + policy.RetryDelay());
+    policy.ObserveAlive(5000);
+    if (policy.ConsecutiveRapidExits != 1)
+        throw new Exception("alive below observation window reset the streak");
+    if (policy.ObserveExit(true, 200) != "system_token_rapid_exit" || policy.UseSystemToken)
+        throw new Exception("second rapid system exit must flip to user token");
+    if (policy.RetryDelay() != TimeSpan.FromSeconds(10))
+        throw new Exception("etw policy second backoff: " + policy.RetryDelay());
+    if (policy.ObserveExit(false, 300) is not null || policy.UseSystemToken)
+        throw new Exception("single rapid user exit must not flip");
+    if (policy.ObserveExit(false, 300) != "user_token_rapid_exit" || !policy.UseSystemToken)
+        throw new Exception("second rapid user exit must flip back to system token");
+    if (policy.RetryDelay() != TimeSpan.FromSeconds(40))
+        throw new Exception("etw policy fourth backoff: " + policy.RetryDelay());
+    if (policy.ObserveExit(true, 100) is not null || policy.RetryDelay() != TimeSpan.FromSeconds(60))
+        throw new Exception("etw policy backoff cap");
+    if (policy.ObserveExit(true, 100) != "system_token_rapid_exit" || policy.UseSystemToken)
+        throw new Exception("etw policy must flip again at the cap");
+    if (policy.RetryDelay() != TimeSpan.FromSeconds(60))
+        throw new Exception("etw policy capped backoff changed: " + policy.RetryDelay());
+
+    var settled = new EtwTokenPolicy();
+    settled.ObserveExit(true, 100);
+    settled.ObserveExit(true, 100);
+    settled.ObserveAlive(EtwTokenPolicy.RapidExitMs);
+    if (settled.UseSystemToken || settled.ConsecutiveRapidExits != 0 || settled.RetryDelay() != TimeSpan.Zero)
+        throw new Exception("alive past observation window must clear streaks and keep user token");
+    if (settled.ObserveExit(false, 60_000) is not null || settled.UseSystemToken)
+        throw new Exception("long-lived user-token exit must reset without flipping back");
+    if (settled.ObserveExit(false, 100) is not null)
+        throw new Exception("user-token streak must restart after a long-lived run");
+    if (settled.ObserveExit(false, 100) != "user_token_rapid_exit" || !settled.UseSystemToken)
+        throw new Exception("two rapid user-token exits must flip back after reset");
+    Console.WriteLine("Etw token policy tests passed");
+}
 return 0;
 
 sealed class ScriptedStream(string commands) : MemoryStream(Encoding.ASCII.GetBytes(commands)) {

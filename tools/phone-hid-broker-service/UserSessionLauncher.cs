@@ -94,10 +94,16 @@ internal static class UserSessionLauncher
         IntPtr environment, string currentDirectory, ref STARTUPINFO startupInfo,
         out PROCESS_INFORMATION processInformation);
 
-    static void Note(string line)
+    internal static void Note(string line)
     {
         try
         {
+            const long MaxLogBytes = 512 * 1024;
+            var info = new FileInfo(LauncherLog);
+            if (info.Exists && info.Length > MaxLogBytes)
+            {
+                File.Move(LauncherLog, LauncherLog + ".1", overwrite: true);
+            }
             File.AppendAllText(LauncherLog, DateTime.Now.ToString("o") + " " + line + "\n");
         }
         catch
@@ -167,9 +173,10 @@ internal static class UserSessionLauncher
     /// `useSystemToken` = 用服务自身的 SYSTEM 令牌（改成本会话）启动：标准用户
     /// 拿不到提权令牌，但 ETW 会话由 SYSTEM 启动就不依赖用户权限。</summary>
     public static int TryStart(string exe, List<string> arguments, string workingDirectory,
-        out int launchedSession, bool useSystemToken = true)
+        out int launchedSession, out bool usedSystemToken, bool useSystemToken = true)
     {
         launchedSession = 0;
+        usedSystemToken = false;
         var sessionId = WTSGetActiveConsoleSessionId();
         if (sessionId == 0xFFFFFFFF)
         {
@@ -180,7 +187,11 @@ internal static class UserSessionLauncher
         if (useSystemToken)
         {
             var pid = TryStartSystemToken(exe, arguments, workingDirectory, sessionId);
-            if (pid != 0) return pid;
+            if (pid != 0)
+            {
+                usedSystemToken = true;
+                return pid;
+            }
             Note("fallback reason=system_token_failed token=user");
         }
         if (!WTSQueryUserToken(sessionId, out var userToken))
@@ -226,7 +237,7 @@ internal static class UserSessionLauncher
                     }
                     CloseHandle(info.hThread);
                     CloseHandle(info.hProcess);
-                    Note($"started pid={info.dwProcessId} session={sessionId}");
+                    Note($"started pid={info.dwProcessId} session={sessionId} token=user");
                     return (int)info.dwProcessId;
                 }
                 finally
