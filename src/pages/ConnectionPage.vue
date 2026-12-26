@@ -224,8 +224,8 @@ function dismissReconnectRepairHint(): void {
  * 持续「Windows 拒绝访问语音服务」时的排查卡（issue #621，2026-12-26）。
  *
  * 现场按键通道正常（普通按键有反应），通用重连排查卡因此不会出现；
- * 这里按失败类别单独给出删除配对重配的步骤。两者同时满足时让通用卡优先，
- * 不并排渲染两张竞争提示。
+ * 这里在按键通道就绪、且每次失败都是访问被拒时给出删除配对重配的步骤。
+ * 两者同时满足时让通用卡优先，不并排渲染两张竞争提示。
  */
 const accessDeniedRepairDismissed = ref(false);
 const accessDeniedRepairVisible = computed(
@@ -235,6 +235,8 @@ const accessDeniedRepairVisible = computed(
       reconnecting: connection.value.phase === "reconnecting",
       reconnectAttempt: connection.value.reconnectAttempt,
       gattAccessDenied: connection.value.gattAccessDenied === true,
+      rawInputPhase: props.runtime?.platform.rawInput.phase ?? "stopped",
+      matchedDeviceCount: props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
     }),
 );
 const showAccessDeniedRepairHint = computed(

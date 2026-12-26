@@ -3379,6 +3379,15 @@ describe("语音服务被 Windows 拒绝时的排查卡（issue #621）", () => 
     wrapper.unmount();
   });
 
+  it("睡眠恢复后按键通道还缺席时，不抢跑通用卡的 20 次门槛", async () => {
+    const wrapper = mountDenied("awaiting", 0, { resumedFromSleep: true });
+    await flushPromises();
+
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    expect(wrapper.find(".access-denied-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("用户忽略后不再显示", async () => {
     const wrapper = mountDenied("ready", 1);
     await flushPromises();

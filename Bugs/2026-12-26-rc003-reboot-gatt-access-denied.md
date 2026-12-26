@@ -28,9 +28,10 @@
 - 修复（应用侧低风险部分，2026-12-26）：
   - `ConnectionSnapshot` 新增 `gatt_access_denied`（前端 `gattAccessDenied`）；失败归类
     写回并在 `observed` / `cleared` 翻转时落 `ble_access_denied` 取证行；
-  - 连接页在第 5 次重连后显示「语音键无法使用」排查卡（说明原因、打开蓝牙设置、
-    删除配对重配步骤、忽略），与通用重连排查卡互斥，曝光/忽略落
-    `frontend event=access_denied_hint`（带 `hid_<phase>_matched_<count>`）。
+  - 连接页在第 5 次重连后、按键通道就绪（Raw Input `ready` 且匹配到设备）且最近失败为
+    访问被拒时显示「语音键无法使用」排查卡（说明原因、打开蓝牙设置、删除配对重配步骤、
+    忽略），与通用重连排查卡互斥，曝光/忽略落 `frontend event=access_denied_hint`
+    （带 `hid_<phase>_matched_<count>`）。
 - 验证：自动化 `passed`（明细见 TODO.md 2026-12-26 条目）；用户侧真机复验 `deferred`
   （等作者实验与完整日志；应用内恢复手段取决于根因结论）。
 - 隐私检查：无设备地址、个人路径、语音内容或凭据。

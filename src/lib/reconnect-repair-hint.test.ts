@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ENGLISH_TRANSLATIONS } from "./i18n";
+vi.mock("./frontend-diagnostics", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./frontend-diagnostics")>();
+  return { ...actual, reportFrontendEvent: vi.fn() };
+});
+import { reportFrontendEvent } from "./frontend-diagnostics";
 import {
   ACCESS_DENIED_REPAIR_ATTEMPT,
   ACCESS_DENIED_REPAIR_LEAD,
@@ -10,6 +15,8 @@ import {
   RECONNECT_REPAIR_LEAD,
   RECONNECT_REPAIR_STEPS,
   RECONNECT_REPAIR_TITLE,
+  reportAccessDeniedRepairHintDismissed,
+  reportAccessDeniedRepairHintShown,
   shouldShowAccessDeniedRepairHint,
   shouldShowReconnectRepairHint,
 } from "./reconnect-repair-hint";
@@ -105,9 +112,11 @@ describe("shouldShowAccessDeniedRepairHint（issue #621）", () => {
     reconnecting: true,
     reconnectAttempt: ACCESS_DENIED_REPAIR_ATTEMPT,
     gattAccessDenied: true,
+    rawInputPhase: "ready" as const,
+    matchedDeviceCount: 1,
   };
 
-  it("持续重连且最近失败为 Windows 拒绝访问时显示", () => {
+  it("持续重连、访问被拒且按键通道就绪时显示", () => {
     expect(shouldShowAccessDeniedRepairHint(denied)).toBe(true);
   });
 
@@ -122,6 +131,16 @@ describe("shouldShowAccessDeniedRepairHint（issue #621）", () => {
     expect(shouldShowAccessDeniedRepairHint({ ...denied, gattAccessDenied: undefined })).toBe(
       false,
     );
+  });
+
+  it("按键通道未就绪时不显示（交给通用重连排查卡，且文案不成立）", () => {
+    expect(
+      shouldShowAccessDeniedRepairHint({ ...denied, rawInputPhase: "awaiting" }),
+    ).toBe(false);
+    expect(
+      shouldShowAccessDeniedRepairHint({ ...denied, rawInputPhase: "failed" }),
+    ).toBe(false);
+    expect(shouldShowAccessDeniedRepairHint({ ...denied, matchedDeviceCount: 0 })).toBe(false);
   });
 
   it("不在重连相位时不显示", () => {
@@ -145,5 +164,26 @@ describe("shouldShowAccessDeniedRepairHint（issue #621）", () => {
     for (const step of ACCESS_DENIED_REPAIR_STEPS) {
       expect(ENGLISH_TRANSLATIONS[step]).toBeTruthy();
     }
+  });
+
+  it("曝光/忽略事件带按键通道状态，reason 为稳定 token", () => {
+    const report = vi.mocked(reportFrontendEvent);
+    report.mockClear();
+
+    reportAccessDeniedRepairHintShown(6, "ready", 1);
+    expect(report).toHaveBeenLastCalledWith({
+      event: "access_denied_hint",
+      phase: "shown",
+      result: "unknown",
+      reason: "scope_connection_attempt_6_hid_ready_matched_1",
+    });
+
+    reportAccessDeniedRepairHintDismissed(6, "ready", 1);
+    expect(report).toHaveBeenLastCalledWith({
+      event: "access_denied_hint",
+      phase: "dismissed",
+      result: "unknown",
+      reason: "scope_connection_attempt_6_hid_ready_matched_1",
+    });
   });
 });

@@ -525,7 +525,9 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
   （下一次失败不是访问被拒）时落一行，`next_error_code` 为打断它的错误分类。
 - `frontend event=access_denied_hint phase=shown result=unknown reason=scope_connection_attempt_<n>_hid_<phase>_matched_<count>`：
   连接页「语音键无法使用」排查卡首次出现；判据为「仍在 `reconnecting` + 最近失败为
-  访问被拒 + `reconnectAttempt ≥ 5`」，且通用重连排查卡未显示（两者互斥）。
+  访问被拒 + `reconnectAttempt ≥ 5` + 按键通道就绪（Raw Input `ready` 且
+  `matchedDeviceCount > 0`）」，调用方同时避开通用重连排查卡（按键缺席时交给通用卡，
+  也避免刚睡眠恢复、按键通道暂时缺席时把删配对抢跑到 20 次门槛之前）。
   `hid_<phase>` / `matched_<count>` 记录当时按键通道状态，用于确认“按键正常但语音被拒”。
 - `frontend event=access_denied_hint phase=dismissed result=unknown reason=...`：用户点
   「忽略此提醒」；只用于判断提示是否打扰，不代表问题已解决。

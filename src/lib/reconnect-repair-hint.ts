@@ -115,11 +115,17 @@ export interface AccessDeniedRepairHintInput {
   reconnectAttempt: number;
   /** Rust `ConnectionSnapshot.gatt_access_denied`；老快照没有此字段按 `false` 处理。 */
   gattAccessDenied?: boolean;
+  rawInputPhase: RawInputPhase;
+  matchedDeviceCount: number;
 }
 
 /**
- * 只在「持续重连 + 最近失败为 Windows 拒绝访问语音服务」时显示。
- * 与通用重连排查卡共用第 5 次尝试门槛（≈ 60 秒）；调用方还需避开与通用卡同时出现。
+ * 只在「持续重连 + 最近失败为 Windows 拒绝访问语音服务 + 按键通道就绪」时显示。
+ *
+ * 两个理由：① 文案写明「普通按键不受影响」，按键通道不在场时这句话不成立，
+ * 那属于通用重连排查卡（遥控器休眠/配对失效）的场景；② 刚睡眠恢复时按键通道
+ * 往往短暂缺席，不能借这个错误类别抢跑，把删除配对提前到通用卡的 20 次门槛之前。
+ * 与通用重连排查卡共用第 5 次尝试门槛（≈ 60 秒）。
  */
 export function shouldShowAccessDeniedRepairHint(
   input: AccessDeniedRepairHintInput,
@@ -127,7 +133,9 @@ export function shouldShowAccessDeniedRepairHint(
   return (
     input.reconnecting &&
     input.gattAccessDenied === true &&
-    input.reconnectAttempt >= ACCESS_DENIED_REPAIR_ATTEMPT
+    input.reconnectAttempt >= ACCESS_DENIED_REPAIR_ATTEMPT &&
+    input.rawInputPhase === "ready" &&
+    input.matchedDeviceCount > 0
   );
 }
 
