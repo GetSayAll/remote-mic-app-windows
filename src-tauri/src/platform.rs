@@ -95,6 +95,7 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn set_voice_hold_hotkey(&self, hotkey: Option<KeyChord>);
     fn set_voice_input_tool(&self, _tool: Option<VoiceInputTool>) {}
     fn restore_voice_input_tool(&self, _tool: Option<VoiceInputTool>) {}
+    fn set_chromecast_voice_mode(&self, _mode: sayall_core::settings::ChromecastVoiceMode) {}
     fn set_auto_switch_input_method(
         &self,
         _enabled: bool,
@@ -403,6 +404,10 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn restore_voice_input_tool(&self, tool: Option<VoiceInputTool>) {
         WindowsPlatform::restore_voice_input_tool(self, tool)
+    }
+
+    fn set_chromecast_voice_mode(&self, mode: sayall_core::settings::ChromecastVoiceMode) {
+        WindowsPlatform::set_chromecast_voice_mode(self, mode)
     }
 
     fn set_auto_switch_input_method(
@@ -814,6 +819,7 @@ mod simulation {
                         PipelineOutput::MicrophoneOpenRequested => {
                             // 脚本不经主机麦克风通道；记录即可（ATVV 直传路径不要求它）。
                         }
+                        PipelineOutput::MicrophoneOpenError { .. } => {}
                     }
                     Ok(format!("voice={:?}", state.connection.voice_state))
                 }

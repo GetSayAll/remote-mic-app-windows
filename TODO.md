@@ -1,5 +1,19 @@
 # TODO
 
+## Chromecast 语音遥控器接入（2026-12-24）
+
+- [x] 型号识别与连接：`RemoteModel::Chromecast`、配对扫描白名单 `Chromecast Remote`、型号标签与图标/示意图；语音沿用现有 ATVV 管线，按型号隔离小米 F5 抑制（Chromecast 默认点按开关：第一次点按锁存持续流、第二次点按结束；`04` 先于 `08` 到达，关闭确认 `AUDIO_STOP 0x00` 不结束会话）。
+- [x] 普通键：BthPort ETW 小尺寸通知通道（真机实测本机 HID Raw Input 0 报文、WinRT BFFC5 0 通知，按键只出现在 handle 0x0029 的 8 字节 `[code,0…]` 厂商通知）；解码兼容 8 字节厂商码、padded HID report 1、消费页 report 2，未知布局留证；ATVV CONTROL 小通知单独剔除。
+- [x] 采集/中继/管线：collector 通过 Google 键服务 `D343BFC0` 发现识别 Chromecast 连接并只转发其按键通知（不进入 RC003 绑定/D2）；relay 新增 `G`/`N` 记录；管线在型号切到 Chromecast 时释放 RC003 来源并派发 Chromecast 边沿到映射引擎。
+- [x] 按键配置隔离：Chromecast 使用独立 `button-mappings-chromecast.json`（小米仍用原文件），型号切换时自动加载对应配置；新增 YouTube/Netflix/输入源三个按键；按键页 Chromecast 布局（14 键，含遥控器侧面的音量±实体键）。
+- [x] 自动化 `passed`：Rust `sayall-windows` lib 856 passed / 24 ignored（含 Chromecast 解码/状态机/ETW 发现/relay 往返/collector 路由与点按锁存定时/防抖/重试单测）；`sayall-core` 116 passed；collector 10 passed；Tauri Chromecast 配置隔离测试 passed；前端定向 vitest（bridge/ipc/Buttons/Onboarding/Connection/styles/i18n）passed、`vue-tsc --noEmit` 与 `vite build` passed。
+- [x] 真机验证 `passed`（debug 便携版 + 进程内 ETW，隔离配置目录）：自动恢复连接 Chromecast；14 个普通键（含侧面音量±）逐键 `cast_key edge` → `map_fire` → `map_inject queued`，松开成对；语音会话 `voice_attempt` → `chord_press ok` → `audio_pump` → `chord_release ok`，无 F5 抑制武装。
+- [x] 生产采集器/中继路径真机 `passed`（临时替换 service 采集器 + relay.allow 指向隔离 debug 版，测后还原）：`relay_accept ok`、`attached`、`bind source=discovery`，14 键 + 语音（`broker_alt`）全部通过；修复 RC003 attach 看门狗对 Chromecast 误软刷新/重连、ATVV 过滤误杀 Home/Back。
+- [x] Chromecast 点按语音键真机复验 `passed`（debug 构建 `be0bfd68` + 服务虚拟 HID `broker_alt`，用户确认语音条出现并输入成功）：第一次点按锁存持续流、第二次点按结束；修复“无点按锁存”与“`AUDIO_STOP 0x00` 关闭确认被误判为停流”两处根因；快速会话 ~10.4s，长时会话 **108.66s**（覆盖 15s/60s 上限，`MIC_EXTEND 0E 00` 每 2.5s 续期 43 次、音频连续、`voice_level` 样本 1,738,560 一致），无 15s/60s 时长限制。
+- [x] 双语音键模式与按键页交互修复：语音输入页新增「语音键模式」（按一次说话默认 / 按住说话，设置持久化、录音中锁定）；向导第⑥步按 Chromecast 模式切换点按/按住文案；按键页透明遥控器图不拦截点击、清理双层橙色描边、型号切换加载序列防串档；评审修复小米 RC003 清理语义、映射 profile 导入导出/宏引用隔离、collector 句柄复用防护与中继截断长度。
+- [x] 向导连接入口对齐 Mac（2026-12-26，合并 main `509ac26e` 后）：控制设备选择页新增「Chromecast 语音遥控器」卡片、右栏真机图与运行中已连接型号自动预选；选中后在「连接遥控器」页展示 Chromecast 专属配对步骤（Windows 蓝牙设置 → 同时长按「返回」+「主页」→ 选择 `Chromecast Remote` → 扫描/连接）与返回+主页重置指引；扫描按型号只列 Chromecast，唯一候选自动连接（不依赖 Raw Input HID 在位）；小米两张卡片的配对步骤与文案保持独立。自动化 `passed`：前端全量 `pnpm test` 68 文件 1090 passed、`vue-tsc --noEmit`、`vite build`；`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；浏览器预览走查控制设备卡片与 Chromecast 连接页 `passed`。
+- [ ] `deferred`：含点按修复的 2.0.10 包（SHA `02f5d6c2…`）在安装版上的端到端复验（本机并行 2.0.11 降级守卫未覆盖安装）；Chromecast 按住说话模式、按键页点击/高亮与 onboarding 点按文案的安装版真机复验；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归；安装版向导选择 Chromecast → 蓝牙配对 → 自动连接全流程真机复验。
+
 ## 重启后语音服务被 Windows 拒绝（issue #621）：连接页排查卡与取证日志（2026-12-26）
 
 - [x] 背景与边界（issue #621，1.9.95，Win11 22H2，通用 USB 蓝牙适配器）：完整重启后链路 connected、普通按键正常、语音服务发现（Uncached）成功（`gatt_status=0`），但特征枚举持续返回 `gatt_access_denied`（`gatt_status=3`），5 条访问路径全部失败；删配对重配后立刻恢复、重启后复现。根因未最终确认（Windows 重启后的配对/GATT 状态 vs 开机自启抢跑）；已在 issue 回复请作者做实验 A（关「登录时自动启动」、重启后延迟手动启动）/ B（坏态下关开一次蓝牙开关）并提供完整诊断日志，详见 `Bugs/2026-12-26-rc003-reboot-gatt-access-denied.md`。

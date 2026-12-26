@@ -507,6 +507,9 @@ fn mac_button_name(button: RemoteButton) -> Option<&'static str> {
         RemoteButton::VolumeMute => "mute",
         RemoteButton::VolumeUp => "volume_up",
         RemoteButton::VolumeDown => "volume_down",
+        RemoteButton::Youtube => "youtube",
+        RemoteButton::Netflix => "netflix",
+        RemoteButton::Input => "input",
     })
 }
 
@@ -794,9 +797,12 @@ fn windows_button_for_mac_name(name: &str) -> Option<RemoteButton> {
         "volume_down" => RemoteButton::VolumeDown,
         "menu" => RemoteButton::Menu,
         "tv" => RemoteButton::Tv,
+        "youtube" => RemoteButton::Youtube,
+        "netflix" => RemoteButton::Netflix,
+        "input" => RemoteButton::Input,
         // Mac 把静音键命名为 `mute`，Windows 叫 `volume_mute`。
         "mute" => RemoteButton::VolumeMute,
-        "play_pause" | "youtube" | "netflix" | "input" => return None,
+        "play_pause" => return None,
         _ => return None,
     })
 }

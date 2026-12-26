@@ -63,6 +63,26 @@ const emit = defineEmits<{
       </button>
 
       <button
+        class="onboarding-option source-card"
+        :class="{ selected: props.selected === 'chromecast' }"
+        type="button"
+        :aria-pressed="props.selected === 'chromecast'"
+        @click="emit('select', 'chromecast')"
+      >
+        <img
+          class="source-thumb"
+          src="/chromecast-remote-photo@2x.png"
+          :alt="t('Chromecast 语音遥控器示意图')"
+          draggable="false"
+        />
+        <span class="option-body">
+          <strong>{{ t("Chromecast 语音遥控器") }}</strong>
+          <small>{{ t("支持按住说话或按一次说话") }}</small>
+        </span>
+        <span class="option-radio" aria-hidden="true"></span>
+      </button>
+
+      <button
         v-for="option in props.extraOptions ?? []"
         :key="option.id"
         class="onboarding-option source-card"

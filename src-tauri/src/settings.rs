@@ -1,8 +1,9 @@
 use sayall_core::{
     export_portable_library, import_portable_library, merge_library, normalize_gain_db,
     sanitize_allowed_transcript_applications, validate_library, AllowedTranscriptApplication,
-    AppIconIdentifier, AppLanguage, AppSettings, MacroLibraryDocument, ThemePreference,
-    UsageStatistics, VoiceInputTool, MACRO_LIBRARY_FORMAT_VERSION, PORTABLE_MAX_BYTES,
+    AppIconIdentifier, AppLanguage, AppSettings, ChromecastVoiceMode, MacroLibraryDocument,
+    ThemePreference, UsageStatistics, VoiceInputTool, MACRO_LIBRARY_FORMAT_VERSION,
+    PORTABLE_MAX_BYTES,
 };
 use sayall_windows::send_input::{
     ButtonMappings, ButtonTrigger, KeyChord, KeyCode, BUTTON_MAPPINGS_SCHEMA_VERSION,
@@ -217,6 +218,20 @@ impl SettingsStore {
         self.update("保存输入工具设置", move |settings| {
             settings.voice_input_tool = tool;
         })
+    }
+
+    pub fn load_chromecast_voice_mode(&self) -> Result<ChromecastVoiceMode, String> {
+        self.load().map(|settings| settings.chromecast_voice_mode)
+    }
+
+    pub fn save_chromecast_voice_mode(
+        &self,
+        mode: ChromecastVoiceMode,
+    ) -> Result<ChromecastVoiceMode, String> {
+        self.update("保存 Chromecast 语音键模式设置", move |settings| {
+            settings.chromecast_voice_mode = mode;
+        })?;
+        Ok(mode)
     }
 
     pub fn save_auto_switch_input_method(
@@ -524,8 +539,19 @@ impl SettingsStore {
     }
 
     pub fn load_button_mappings(&self) -> Result<ButtonMappings, String> {
+        self.load_button_mappings_from_path(self.button_mappings_path())
+    }
+
+    /// Chromecast 使用独立按键配置文件（不覆盖小米映射）。
+    pub fn load_button_mappings_for_model(
+        &self,
+        model: sayall_windows::RemoteModel,
+    ) -> Result<ButtonMappings, String> {
+        self.load_button_mappings_from_path(self.button_mappings_path_for_model(model))
+    }
+
+    fn load_button_mappings_from_path(&self, path: PathBuf) -> Result<ButtonMappings, String> {
         let _guard = lock(&self.access);
-        let path = self.button_mappings_path();
         let contents = match fs::read_to_string(&path) {
             Ok(contents) => contents,
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -579,7 +605,15 @@ impl SettingsStore {
     /// 此列——它走前向兼容读取，保存时保留未知内容与版本号
     /// （2026-11-11 用户反馈）。
     pub fn save_button_mappings(&self, mappings: ButtonMappings) -> Result<ButtonMappings, String> {
-        self.save_button_mappings_inner(mappings, false)
+        self.save_button_mappings_at(self.button_mappings_path(), mappings, false)
+    }
+
+    pub fn save_button_mappings_for_model(
+        &self,
+        model: sayall_windows::RemoteModel,
+        mappings: ButtonMappings,
+    ) -> Result<ButtonMappings, String> {
+        self.save_button_mappings_at(self.button_mappings_path_for_model(model), mappings, false)
     }
 
     /// 显式「恢复默认 / 导入配置」保存：允许替换读不出的现有文件，
@@ -588,11 +622,20 @@ impl SettingsStore {
         &self,
         mappings: ButtonMappings,
     ) -> Result<ButtonMappings, String> {
-        self.save_button_mappings_inner(mappings, true)
+        self.save_button_mappings_at(self.button_mappings_path(), mappings, true)
     }
 
-    fn save_button_mappings_inner(
+    pub fn replace_button_mappings_for_model(
         &self,
+        model: sayall_windows::RemoteModel,
+        mappings: ButtonMappings,
+    ) -> Result<ButtonMappings, String> {
+        self.save_button_mappings_at(self.button_mappings_path_for_model(model), mappings, true)
+    }
+
+    fn save_button_mappings_at(
+        &self,
+        path: PathBuf,
         mappings: ButtonMappings,
         allow_replace_unreadable: bool,
     ) -> Result<ButtonMappings, String> {
@@ -600,7 +643,6 @@ impl SettingsStore {
         let mut mappings = mappings
             .normalized()
             .map_err(|error| format!("按键映射无效：{error}"))?;
-        let path = self.button_mappings_path();
         let mut existing_version = None;
         let mut existing_mappings = None;
         // 更高结构版本必须在写入前确认版本旁证存在。加载时的备份一次
@@ -684,8 +726,16 @@ impl SettingsStore {
         &self,
         path: &Path,
     ) -> Result<crate::personalized_configuration::ExportOutcome, String> {
+        self.export_personalized_configuration_for_model(path, sayall_windows::RemoteModel::Unknown)
+    }
+
+    pub fn export_personalized_configuration_for_model(
+        &self,
+        path: &Path,
+        model: sayall_windows::RemoteModel,
+    ) -> Result<crate::personalized_configuration::ExportOutcome, String> {
         let settings = self.load()?;
-        let mappings = self.load_button_mappings()?;
+        let mappings = self.load_button_mappings_for_model(model)?;
         let outcome = crate::personalized_configuration::build_export(&settings, &mappings);
         let contents = serde_json::to_vec_pretty(&outcome.file)
             .map_err(|error| format!("序列化个性化配置失败：{error}"))?;
@@ -696,6 +746,14 @@ impl SettingsStore {
     pub fn import_personalized_configuration(
         &self,
         path: &Path,
+    ) -> Result<PersonalizedImportResult, String> {
+        self.import_personalized_configuration_for_model(path, sayall_windows::RemoteModel::Unknown)
+    }
+
+    pub fn import_personalized_configuration_for_model(
+        &self,
+        path: &Path,
+        model: sayall_windows::RemoteModel,
     ) -> Result<PersonalizedImportResult, String> {
         let metadata =
             fs::metadata(path).map_err(|error| format!("读取个性化配置失败：{error}"))?;
@@ -752,8 +810,10 @@ impl SettingsStore {
             Err(_) => return Ok(PersonalizedImportResult::InvalidFile),
         };
 
-        let previous_mappings = self.load_button_mappings().unwrap_or_default();
-        self.replace_button_mappings(mappings.clone())?;
+        let previous_mappings = self
+            .load_button_mappings_for_model(model)
+            .unwrap_or_default();
+        self.replace_button_mappings_for_model(model, mappings.clone())?;
 
         let adoption_for_update = adoption.clone();
         let update_result = self.update("导入个性化配置", move |settings| {
@@ -812,7 +872,7 @@ impl SettingsStore {
         });
         if let Err(error) = update_result {
             // 失败不改变现状：映射回滚到导入前。
-            let _ = self.replace_button_mappings(previous_mappings);
+            let _ = self.replace_button_mappings_for_model(model, previous_mappings);
             return Err(error);
         }
 
@@ -1267,6 +1327,18 @@ impl SettingsStore {
 
     fn button_mappings_path(&self) -> PathBuf {
         self.path.with_file_name("button-mappings.json")
+    }
+
+    fn chromecast_button_mappings_path(&self) -> PathBuf {
+        self.path.with_file_name("button-mappings-chromecast.json")
+    }
+
+    fn button_mappings_path_for_model(&self, model: sayall_windows::RemoteModel) -> PathBuf {
+        if model == sayall_windows::RemoteModel::Chromecast {
+            self.chromecast_button_mappings_path()
+        } else {
+            self.button_mappings_path()
+        }
     }
 
     fn combined_actions_path(&self) -> PathBuf {
@@ -2340,12 +2412,14 @@ mod tests {
     fn focus_strategy_survives_save_and_reload_without_payload() {
         // 2026-10-16 现场：选了聚焦方式但还没录数据时，保存回读必须仍然保留该策略
         // （否则 UI 选中态被覆盖回「只打开应用」，用户看到的是"按钮点不动"）。
-        let path = std::env::temp_dir().join(format!(
-            "sayall-test-focus-strategy-persist-{}.json",
-            std::process::id()
+        let base = std::env::temp_dir().join(format!(
+            "sayall-test-focus-strategy-persist-{}-{}",
+            std::process::id(),
+            line!()
         ));
-        let _ = std::fs::remove_file(&path);
-        let store = SettingsStore::new(path.clone());
+        let _ = std::fs::remove_dir_all(&base);
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path);
 
         let mut mappings = sayall_windows::send_input::ButtonMappings::default();
         mappings.focus_profiles.insert(
@@ -2369,7 +2443,141 @@ mod tests {
         );
         assert!(reloaded.focus_profiles["notepad"].point.is_none());
 
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn chromecast_button_mappings_are_isolated_from_xiaomi_profile() {
+        let base = std::env::temp_dir().join(format!(
+            "sayall-test-chromecast-mappings-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path);
+        let chromecast_path = store.chromecast_button_mappings_path();
+        let _ = std::fs::remove_file(&chromecast_path);
+
+        let mut xiaomi = ButtonMappings::default();
+        xiaomi.focus_profiles.insert(
+            "xiaomi-profile".to_owned(),
+            sayall_windows::focus::AppFocusProfile::default(),
+        );
+        let mut chromecast = ButtonMappings::default();
+        chromecast.focus_profiles.insert(
+            "chromecast-profile".to_owned(),
+            sayall_windows::focus::AppFocusProfile::default(),
+        );
+        store.save_button_mappings(xiaomi).unwrap();
+        store
+            .save_button_mappings_for_model(sayall_windows::RemoteModel::Chromecast, chromecast)
+            .unwrap();
+
+        let legacy = store.load_button_mappings().unwrap();
+        assert!(legacy.focus_profiles.contains_key("xiaomi-profile"));
+        assert!(!legacy.focus_profiles.contains_key("chromecast-profile"));
+        let cast = store
+            .load_button_mappings_for_model(sayall_windows::RemoteModel::Chromecast)
+            .unwrap();
+        assert!(cast.focus_profiles.contains_key("chromecast-profile"));
+        assert!(!cast.focus_profiles.contains_key("xiaomi-profile"));
+        assert_ne!(
+            store.button_mappings_path(),
+            store.chromecast_button_mappings_path()
+        );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn chromecast_personalized_export_uses_active_profile_and_import_keeps_xiaomi() {
+        let suffix = format!("{}-{}", std::process::id(), line!());
+        let base = std::env::temp_dir().join(format!("sayall-test-cast-config-{suffix}"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("settings.json");
+        let export_path = base.join("export.json");
+        let store = SettingsStore::new(path.clone());
+        let chromecast_path = store.chromecast_button_mappings_path();
+        let xiaomi_path = store.button_mappings_path();
+        let _ = std::fs::remove_file(&chromecast_path);
+        let _ = std::fs::remove_file(&xiaomi_path);
+
+        let mut xiaomi = ButtonMappings::default();
+        xiaomi
+            .focus_profiles
+            .insert("xiaomi-profile".to_owned(), Default::default());
+        let mut chromecast = ButtonMappings::default();
+        chromecast.actions.insert(
+            sayall_windows::raw_input::RemoteButton::Youtube,
+            sayall_windows::send_input::ButtonActions {
+                single: sayall_windows::send_input::ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Escape],
+                    },
+                },
+                ..Default::default()
+            },
+        );
+        store.save_button_mappings(xiaomi).unwrap();
+        store
+            .save_button_mappings_for_model(
+                sayall_windows::RemoteModel::Chromecast,
+                chromecast.clone(),
+            )
+            .unwrap();
+
+        store
+            .export_personalized_configuration_for_model(
+                &export_path,
+                sayall_windows::RemoteModel::Chromecast,
+            )
+            .unwrap();
+        let exported: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&export_path).unwrap()).unwrap();
+        assert!(exported["buttonBindings"].get("youtube").is_some());
+        assert!(exported["buttonMappings"]["actions"]
+            .get("youtube")
+            .is_some());
+        assert!(exported["buttonMappings"]["actions"].get("back").is_none());
+
+        store
+            .save_button_mappings_for_model(
+                sayall_windows::RemoteModel::Chromecast,
+                ButtonMappings::default(),
+            )
+            .unwrap();
+        assert!(matches!(
+            store
+                .import_personalized_configuration_for_model(
+                    &export_path,
+                    sayall_windows::RemoteModel::Chromecast,
+                )
+                .unwrap(),
+            PersonalizedImportResult::Imported(_)
+        ));
+        assert_eq!(
+            store
+                .load_button_mappings_for_model(sayall_windows::RemoteModel::Chromecast)
+                .unwrap()
+                .actions
+                .get(&sayall_windows::raw_input::RemoteButton::Youtube)
+                .unwrap()
+                .single,
+            chromecast
+                .actions
+                .get(&sayall_windows::raw_input::RemoteButton::Youtube)
+                .unwrap()
+                .single
+        );
+        let xiaomi_after = store.load_button_mappings().unwrap();
+        assert!(xiaomi_after.focus_profiles.contains_key("xiaomi-profile"));
+        assert!(!xiaomi_after
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
+
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
@@ -2458,6 +2666,43 @@ mod tests {
         assert_eq!(
             store.load().unwrap().voice_input_tool,
             Some(VoiceInputTool::Other)
+        );
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn chromecast_voice_mode_defaults_to_toggle_and_persists() {
+        let path = std::env::temp_dir().join(format!(
+            "sayall-test-chromecast-voice-mode-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let store = SettingsStore::new(path.clone());
+
+        assert_eq!(
+            store.load_chromecast_voice_mode().unwrap(),
+            ChromecastVoiceMode::Toggle
+        );
+        assert_eq!(
+            store
+                .save_chromecast_voice_mode(ChromecastVoiceMode::Hold)
+                .unwrap(),
+            ChromecastVoiceMode::Hold
+        );
+        assert_eq!(
+            store.load_chromecast_voice_mode().unwrap(),
+            ChromecastVoiceMode::Hold
+        );
+        assert_eq!(
+            store
+                .save_chromecast_voice_mode(ChromecastVoiceMode::Toggle)
+                .unwrap(),
+            ChromecastVoiceMode::Toggle
+        );
+        assert_eq!(
+            store.load_chromecast_voice_mode().unwrap(),
+            ChromecastVoiceMode::Toggle
         );
 
         let _ = std::fs::remove_file(path);

@@ -38,6 +38,12 @@ pub const BTHPORT_PROVIDER_GUID: GUID = GUID::from_u128(0x8a1f9517_3a8c_4a9e_a01
 pub const KEY_REPORT_ATTRIBUTE: u16 = 0x0064;
 /// 语音键的 usage（F5）；spike 实测同样经 0x0064 流入。
 pub const USAGE_VOICE_F5: u16 = 0x003E;
+/// Chromecast 普通键 / 小尺寸 ATT 通知的最大转发长度（音频 160/240 字节不经过本通道）。
+pub const CAST_NOTIFICATION_MAX_VALUE_LEN: usize = 16;
+/// Google 键服务 `D343BFC0-5A21-4F05-BC7D-AF01F617B664` 的线上字节序（小端）。
+pub const GOOGLE_KEY_SERVICE_UUID_WIRE: [u8; 16] = [
+    0x64, 0xb6, 0x17, 0xf6, 0x01, 0xaf, 0x7d, 0xbc, 0x05, 0x4f, 0x21, 0x5a, 0xc0, 0xbf, 0x43, 0xd3,
+];
 /// 采集会话名（唯一；清理残留会话时只动自己的名字）。
 pub const SESSION_NAME: &str = "SayAllBthPortEtw";
 const EVENT_ID_PACKET: u16 = 402;
@@ -492,6 +498,50 @@ pub fn discovery_mentions_rc003(frame: &AttFrame<'_>) -> bool {
     }
 }
 
+/// 服务发现响应里是否出现 Google 键服务 UUID（Chromecast 绑定正向证据）。
+/// 与 [`discovery_mentions_rc003`] 同样的解析规则，但只匹配 16 字节 UUID。
+pub fn discovery_mentions_chromecast(frame: &AttFrame<'_>) -> bool {
+    let matches_uuid = |uuid: &[u8]| uuid.len() == 16 && uuid == GOOGLE_KEY_SERVICE_UUID_WIRE;
+    match frame.opcode {
+        0x11 => {
+            let data = frame.payload;
+            let mut offset = 0usize;
+            while offset < data.len() {
+                let entry_len = data[offset] as usize;
+                if entry_len < 6 || offset + 1 + entry_len > data.len() {
+                    return false;
+                }
+                let entry = &data[offset + 1..offset + 1 + entry_len];
+                if (entry_len == 6 || entry_len == 20) && matches_uuid(&entry[4..]) {
+                    return true;
+                }
+                offset += 1 + entry_len;
+            }
+            false
+        }
+        0x09 => {
+            let data = frame.payload;
+            if data.is_empty() {
+                return false;
+            }
+            let entry_len = data[0] as usize;
+            let mut offset = 1usize;
+            while offset < data.len() {
+                if entry_len < 2 || offset + entry_len > data.len() {
+                    return false;
+                }
+                let value = &data[offset + 2..offset + entry_len];
+                if value.len() >= 3 && matches_uuid(&value[3..]) {
+                    return true;
+                }
+                offset += entry_len;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 绑定与来源失效状态（§5.4/§5.8 的纯状态机）
 // ---------------------------------------------------------------------------
@@ -809,6 +859,17 @@ pub enum EtwFrame {
     Disconnected { connection: u16, reason: Option<u8> },
     /// LE 连接完成：地址↔ACL 句柄（§5.4 身份绑定；重连不做 GATT 发现时的正路）。
     ConnectionComplete { connection: u16, address: [u8; 6] },
+    /// 服务发现响应里出现 Google 键服务 UUID（Chromecast 连接识别）。
+    CastDiscovery { connection: u16 },
+    /// Chromecast 连接上的小尺寸 ATT 通知（≤16 字节）：普通键 8 字节
+    /// `[code, 0*7]`（2026-12-24 实测）或其它固件的 HID 报告形态。
+    CastNotification {
+        connection: u16,
+        attribute: u16,
+        truncated: bool,
+        expected_value_len: u16,
+        payload: Vec<u8>,
+    },
 }
 
 /// 管线输入（两种承载共用：进程内会话适配器 / 机器级服务中继）。
@@ -931,8 +992,16 @@ unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
             );
         }
         0x09 | 0x11 => {
+            let ts = record.EventHeader.TimeStamp;
+            if discovery_mentions_chromecast(&frame) {
+                (context.sink)(
+                    EtwFrame::CastDiscovery {
+                        connection: frame.connection,
+                    },
+                    ts,
+                );
+            }
             if discovery_mentions_rc003(&frame) {
-                let ts = record.EventHeader.TimeStamp;
                 (context.sink)(
                     EtwFrame::Discovery {
                         connection: frame.connection,
@@ -941,6 +1010,32 @@ unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
                     ts,
                 );
             }
+        }
+        0x1B | 0x1D => {
+            let small = if frame.truncated {
+                frame.expected_value_len > 0
+                    && usize::from(frame.expected_value_len) <= CAST_NOTIFICATION_MAX_VALUE_LEN
+            } else {
+                !frame.payload.is_empty() && frame.payload.len() <= CAST_NOTIFICATION_MAX_VALUE_LEN
+            };
+            if !small {
+                return;
+            }
+            let ts = record.EventHeader.TimeStamp;
+            (context.sink)(
+                EtwFrame::CastNotification {
+                    connection: frame.connection,
+                    attribute: frame.attribute,
+                    truncated: frame.truncated,
+                    expected_value_len: frame.expected_value_len,
+                    payload: if frame.truncated {
+                        Vec::new()
+                    } else {
+                        frame.payload.to_vec()
+                    },
+                },
+                ts,
+            );
         }
         _ => {}
     }
@@ -1358,6 +1453,22 @@ mod tests {
         let packet = full_packet(0x0200, &att);
         let frame = parse_att_frame(&packet).expect("frame");
         assert!(discovery_mentions_rc003(&frame));
+    }
+
+    #[test]
+    fn discovery_response_with_google_key_service_uuid_is_detected_as_chromecast() {
+        // 2026-12-24 真机 ETW 实测：Read By Group Type Response 内 D343BFC0 服务。
+        let att = hex_bytes("11142c00370064b617f601af7dbc054f215ac0bf43d3");
+        let packet = full_packet(0x0201, &att);
+        let frame = parse_att_frame(&packet).expect("frame");
+        assert_eq!(frame.opcode, 0x11);
+        assert!(discovery_mentions_chromecast(&frame));
+        assert!(!discovery_mentions_rc003(&frame));
+        // ATVV 服务的响应不应被当成 Google 键服务。
+        let att = hex_bytes("11143800400064b617f601af7dbc054f215a01005eab");
+        let packet = full_packet(0x0201, &att);
+        let frame = parse_att_frame(&packet).expect("frame");
+        assert!(!discovery_mentions_chromecast(&frame));
     }
 
     #[test]

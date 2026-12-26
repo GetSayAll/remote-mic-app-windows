@@ -36,6 +36,7 @@ export function voiceFailureText(
   code: VoiceAttemptFailureCode | null,
   voiceAudioHealth: VoiceAudioHealth = "unknown",
   tapMode = false,
+  typelessTap = tapMode,
 ): string {
   if (tapMode) {
     if (code === "voice.session_not_started") {
@@ -51,10 +52,12 @@ export function voiceFailureText(
       if (voiceAudioHealth === "degraded") {
         return voiceAudioDegradedText();
       }
-      // Typeless 走 SendInput 双点按，与报告层 / 捕获开关无关。
-      return t(
-        "Typeless 没有写出文字。确认 Typeless 正在运行、麦克风选 CABLE Output，并把“语音输入”快捷键改为右 Alt。",
-      );
+      if (typelessTap) {
+        // Typeless 走 SendInput 双点按，与报告层 / 捕获开关无关。
+        return t(
+          "Typeless 没有写出文字。确认 Typeless 正在运行、麦克风选 CABLE Output，并把“语音输入”快捷键改为右 Alt。",
+        );
+      }
     }
   }
   if (code === "voice.no_transcript") {

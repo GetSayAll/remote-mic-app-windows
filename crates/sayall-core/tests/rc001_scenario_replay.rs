@@ -98,6 +98,7 @@ fn replays_rc001_short_voice_fixture_without_microphone_open() {
                 PipelineOutput::StreamStarted {
                     session_id,
                     generation,
+                    ..
                 } => {
                     assert_eq!(session_id, scenario.expected.session_id);
                     assert_eq!(generation, 1);
@@ -106,6 +107,7 @@ fn replays_rc001_short_voice_fixture_without_microphone_open() {
                     session_id,
                     generation,
                     discarded_partial_bytes,
+                    ..
                 } => {
                     assert_eq!(session_id, scenario.expected.session_id);
                     assert_eq!(generation, 1);

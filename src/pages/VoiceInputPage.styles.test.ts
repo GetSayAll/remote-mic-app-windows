@@ -65,4 +65,14 @@ describe("语音输入页样式的图标与文字对齐", () => {
     expect(stylesSource).not.toMatch(/\.hotkey-help-panel \{[^}]*position: absolute;/);
     expect(pageSource).not.toContain(":deep(.hotkey-help-panel)");
   });
+
+  it("Chromecast 语音键支持按一次说话与按住说话两种模式切换", () => {
+    expect(pageSource).toContain('class="chromecast-voice-mode-card"');
+    expect(pageSource).toContain("selectChromecastVoiceMode('toggle')");
+    expect(pageSource).toContain("selectChromecastVoiceMode('hold')");
+    expect(pageSource).toContain('t("语音键模式")');
+    expect(pageSource).toContain('t("按一次说话")');
+    expect(pageSource).toContain('t("按住说话")');
+    expect(pageSource).toContain("isChromecastRemote");
+  });
 });

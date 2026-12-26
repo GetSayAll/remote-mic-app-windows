@@ -399,6 +399,8 @@ const remotePhoto = computed(() => {
       return "/RC001-remote-photo@2x.webp";
     case "rc003":
       return "/RC003-remote-photo@2x.webp";
+    case "chromecast":
+      return "/chromecast-remote-photo@2x.png";
     default:
       return null;
   }
@@ -457,12 +459,12 @@ async function refreshAudio() {
 async function scan() {
   scanning.value = true;
   operationMessage.value = "";
-  scanMessage.value = t("正在寻找小米遥控器…");
+  scanMessage.value = t("正在寻找遥控器…");
   try {
     devices.value = await scanPairedRemotes();
     scanMessage.value = devices.value.length
-      ? t("找到 {count} 个已配对的小米遥控器", { count: devices.value.length })
-      : t("没有找到已配对的小米遥控器");
+      ? t("找到 {count} 个已配对的遥控器", { count: devices.value.length })
+      : t("没有找到已配对的遥控器");
   } catch (error) {
     devices.value = [];
     scanMessage.value = actionErrorText("scan_paired_remotes", error);

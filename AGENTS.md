@@ -33,8 +33,9 @@
 ## 产品范围
 
 - 正式产品名称为“无线麦 SayAll Windows 版”，简称“无线麦”或“SayAll”。
-- 当前支持目标为小米蓝牙语音遥控器 2（RC001）和小米蓝牙语音遥控器 2 Pro（RC003）。
-  两种型号均须分别完成 Windows 真机验收后才能宣称通过；用户可见名称与文案要求
+- 当前支持目标为小米蓝牙语音遥控器 2（RC001）、小米蓝牙语音遥控器 2 Pro（RC003）和
+  Chromecast 语音遥控器（Google，ATVV 语音 + BthPort ETW 普通键）。
+  三种型号均须分别完成 Windows 真机验收后才能宣称通过；用户可见名称与文案要求
   见 [docs/product-copy.md](docs/product-copy.md)。
 - macOS 代码不进入本仓库；Windows 代码不回填 macOS 仓库。
 

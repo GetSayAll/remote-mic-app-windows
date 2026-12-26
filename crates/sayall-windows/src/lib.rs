@@ -1,6 +1,6 @@
 use button_mapping::{ButtonMappingRuntime, ButtonMappingSnapshot, MappingInjector};
 use raw_input::{RawInputPhase, RawInputSnapshot, RemoteButton};
-use sayall_core::settings::VoiceInputTool;
+use sayall_core::settings::{ChromecastVoiceMode, VoiceInputTool};
 use sayall_core::{AtvvCapabilities, VoiceSessionState};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -36,6 +36,7 @@ pub mod button_mapping;
 pub mod button_profile_open;
 /// 键位方案可选组件的公开接缝（私有实现由构建期注入）。
 pub mod button_profiles;
+mod chromecast_voice;
 /// 常用语（内置内容、用户副本、五键分配、面板期认领与插入事务；纯逻辑，跨平台可单测）：
 /// 平台实现见 `clipboard_windows` 与 `phrase_insert_windows`。
 pub mod common_phrases;
@@ -136,6 +137,7 @@ pub fn repair_transcript_allowed_applications(
 /// 本次开机的引导类型与「快速启动」开关状态（只读取证，2026-10-20）。
 /// 现场背景：hiberboot 开机后部分蓝牙适配器带旧固件状态，链路反复断开。
 pub mod boot_type;
+pub mod chromecast;
 /// 断连循环检测（纯逻辑）：识别"短时间内连续多次短会话"，只报告不恢复。
 #[cfg_attr(not(windows), allow(dead_code))]
 mod disconnect_loop;
@@ -270,6 +272,8 @@ pub fn device_token(raw: &str) -> String {
 pub enum RemoteModel {
     Rc001,
     Rc003,
+    /// Google Chromecast Remote (ATVV v1.0 voice + ETW vendor-key buttons).
+    Chromecast,
     #[default]
     Unknown,
 }
@@ -282,6 +286,7 @@ impl RemoteModel {
         match self {
             Self::Rc001 => "rc001",
             Self::Rc003 => "rc003",
+            Self::Chromecast => "chromecast",
             Self::Unknown => "unknown",
         }
     }
@@ -661,6 +666,7 @@ pub struct WindowsPlatform {
     usage: Arc<UsageCounters>,
     voice_hold_hotkey: Arc<Mutex<Option<send_input::KeyChord>>>,
     voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
+    chromecast_voice_mode: Arc<Mutex<ChromecastVoiceMode>>,
     /// 语音增益（dB，0–24）：BLE 工作线程每批音频前读取，改动下一批即生效
     /// （对齐 Mac 逐帧读 `settings.gainDB` 的语义）。持久化由设置层负责。
     gain_db: Arc<Mutex<f32>>,
@@ -786,6 +792,7 @@ impl Default for WindowsPlatform {
         let usage = Arc::new(UsageCounters::default());
         let voice_hold_hotkey = Arc::new(Mutex::new(None));
         let voice_input_tool = Arc::new(Mutex::new(None));
+        let chromecast_voice_mode = Arc::new(Mutex::new(ChromecastVoiceMode::default()));
         let gain_db = Arc::new(Mutex::new(0.0));
         #[cfg(windows)]
         let raw_input_snapshot = Arc::new(Mutex::new(RawInputSnapshot::default()));
@@ -856,6 +863,7 @@ impl Default for WindowsPlatform {
                 Arc::clone(&send_input),
                 Arc::clone(&voice_hold_hotkey),
                 Arc::clone(&voice_input_tool),
+                Arc::clone(&chromecast_voice_mode),
                 Arc::clone(&gain_db),
                 Arc::clone(&transcript_capture),
                 virtual_hid,
@@ -948,6 +956,7 @@ impl Default for WindowsPlatform {
                 usage,
                 voice_hold_hotkey,
                 voice_input_tool,
+                chromecast_voice_mode,
                 gain_db,
                 button_mapping,
                 macro_runtime,
@@ -992,6 +1001,7 @@ impl Default for WindowsPlatform {
                 usage,
                 voice_hold_hotkey,
                 voice_input_tool,
+                chromecast_voice_mode,
                 gain_db,
                 button_mapping,
                 macro_runtime,
@@ -1176,6 +1186,14 @@ impl WindowsPlatform {
 
     pub fn voice_input_tool(&self) -> Option<VoiceInputTool> {
         *lock(&self.voice_input_tool)
+    }
+
+    pub fn set_chromecast_voice_mode(&self, mode: ChromecastVoiceMode) {
+        *lock(&self.chromecast_voice_mode) = mode;
+    }
+
+    pub fn chromecast_voice_mode(&self) -> ChromecastVoiceMode {
+        *lock(&self.chromecast_voice_mode)
     }
 
     /// 语音增益（dB，0–24）：写入共享值供 BLE 工作线程逐批读取。
@@ -1802,6 +1820,7 @@ pub fn is_supported_remote_name(raw_name: &str) -> bool {
             | "小米蓝牙遥控器2"
             | "小米蓝牙遥控器2 pro"
             | "arn9"
+            | "chromecast remote"
     )
 }
 
@@ -1824,6 +1843,7 @@ pub fn remote_model_from_name(raw_name: &str) -> RemoteModel {
         "xiaomibluetoothremote2pro" | "小米蓝牙遥控器2pro" | "小米蓝牙语音遥控器2pro" | "arn9" => {
             RemoteModel::Rc003
         }
+        "chromecastremote" => RemoteModel::Chromecast,
         _ => RemoteModel::Unknown,
     }
 }
@@ -2107,19 +2127,32 @@ fn etw_rebind_watchdog(
     let mut cooldown_until: Option<Instant> = None;
 
     // 首轮（attach 补偿）：等链路 Ready 最多 20 秒，再走宽限 → 软刷新 → 兜底拆链。
+    // 仅 RC003 需要该补偿：Chromecast/RC001 普通键不依赖这里，跳过首轮避免误
+    // 软刷新/拆链（Chromecast 下曾导致连接刚成立就被 rediscover 断开重连）；
+    // 之后仍进入常驻监视，用户切换到 RC003 时按 eligibility 正常接管。
     let attach = Instant::now();
     let mut ready_seen = None;
+    let mut skip_attach_compensation = false;
     while attach.elapsed() < ETW_ANCHOR_WAIT {
         if bound.load(Ordering::Relaxed) {
             break;
         }
-        if link_reached_ready(lock(state).phase) {
-            ready_seen = Some(Instant::now());
+        let snapshot = lock(state);
+        if link_reached_ready(snapshot.phase) {
+            if matches!(
+                snapshot.remote_model,
+                RemoteModel::Rc001 | RemoteModel::Chromecast
+            ) {
+                skip_attach_compensation = true;
+            } else {
+                ready_seen = Some(Instant::now());
+            }
             break;
         }
+        drop(snapshot);
         std::thread::sleep(ETW_WATCHDOG_TICK);
     }
-    if !bound.load(Ordering::Relaxed) {
+    if !skip_attach_compensation && !bound.load(Ordering::Relaxed) {
         let anchor = etw_rebind_anchor(attach, ready_seen);
         let mut soft_started: Option<Instant> = None;
         loop {
@@ -2237,6 +2270,8 @@ mod tests {
             "小米蓝牙语音遥控器",
             "小米蓝牙遥控器2",
             "ARN9",
+            "Chromecast Remote",
+            "  chromecast remote  ",
         ] {
             assert!(is_supported_remote_name(name), "expected match: {name}");
         }
@@ -2307,6 +2342,14 @@ mod tests {
             remote_model_from_name("小米蓝牙遥控器 2 pro"),
             RemoteModel::Rc003
         );
+        assert_eq!(
+            remote_model_from_name("Chromecast Remote"),
+            RemoteModel::Chromecast
+        );
+        assert_eq!(
+            remote_model_from_name("  chromecast  remote "),
+            RemoteModel::Chromecast
+        );
         // 没有型号后缀的名称不猜（两种型号都可能是它）。
         assert_eq!(
             remote_model_from_name("小米蓝牙语音遥控器"),
@@ -2327,7 +2370,12 @@ mod tests {
 
     #[test]
     fn remote_model_token_matches_serde_snake_case() {
-        for model in [RemoteModel::Rc001, RemoteModel::Rc003, RemoteModel::Unknown] {
+        for model in [
+            RemoteModel::Rc001,
+            RemoteModel::Rc003,
+            RemoteModel::Chromecast,
+            RemoteModel::Unknown,
+        ] {
             assert_eq!(
                 serde_json::to_value(model).unwrap(),
                 serde_json::Value::String(model.token().to_owned())
@@ -2335,6 +2383,7 @@ mod tests {
         }
         assert_eq!(RemoteModel::Rc001.token(), "rc001");
         assert_eq!(RemoteModel::Rc003.token(), "rc003");
+        assert_eq!(RemoteModel::Chromecast.token(), "chromecast");
     }
 
     #[test]

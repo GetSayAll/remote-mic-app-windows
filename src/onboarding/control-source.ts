@@ -5,17 +5,18 @@ export type SelectedRemoteModel = Exclude<RemoteModel, "unknown">;
 /** 控制来源标识：物理型号固定 token，或构建期扩展来源提供的稳定 token。 */
 export type OnboardingControlSource = string;
 
-export type PhysicalControlSource = "xiaomi_rc003" | "xiaomi_rc001";
+export type PhysicalControlSource = "xiaomi_rc003" | "xiaomi_rc001" | "chromecast";
 
 export const PHYSICAL_CONTROL_SOURCES: readonly PhysicalControlSource[] = [
   "xiaomi_rc003",
   "xiaomi_rc001",
+  "chromecast",
 ];
 
 export function isPhysicalControlSource(
   source: OnboardingControlSource | null | undefined,
 ): source is PhysicalControlSource {
-  return source === "xiaomi_rc003" || source === "xiaomi_rc001";
+  return source === "xiaomi_rc003" || source === "xiaomi_rc001" || source === "chromecast";
 }
 
 export function selectedRemoteModelForSource(
@@ -23,6 +24,7 @@ export function selectedRemoteModelForSource(
 ): SelectedRemoteModel | null {
   if (source === "xiaomi_rc003") return "rc003";
   if (source === "xiaomi_rc001") return "rc001";
+  if (source === "chromecast") return "chromecast";
   return null;
 }
 

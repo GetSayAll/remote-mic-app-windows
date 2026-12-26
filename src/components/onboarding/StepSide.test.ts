@@ -74,6 +74,23 @@ describe("StepSide", () => {
       "/RC001-remote-photo@2x.webp",
     );
     rc001.unmount();
+
+    const chromecast = mount(StepSide, {
+      props: {
+        panel: {
+          visual: "remote-chromecast",
+          cardTitle: "控制方式检查",
+          rows: [{ label: "已选择控制设备", state: "ok" }],
+        },
+      },
+    });
+    expect(chromecast.get("img.side-photo").attributes("src")).toBe(
+      "/chromecast-remote-photo@2x.png",
+    );
+    expect(chromecast.get("img.side-photo").attributes("alt")).toBe(
+      "Chromecast 语音遥控器示意图",
+    );
+    chromecast.unmount();
   });
 
   it("renders a build-time custom visual and keeps it visible when requested", () => {

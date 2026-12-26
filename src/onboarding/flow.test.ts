@@ -288,14 +288,17 @@ describe("control source gates", () => {
     expect(
       evaluateGate("control_source", makeContext({ controlSource: "xiaomi_rc001" })),
     ).toEqual({ ok: true, code: null });
-    // 扩展来源由构建期扩展门禁接管；宿主内置门禁只认实体来源。
+    expect(
+      evaluateGate("control_source", makeContext({ controlSource: "chromecast" })),
+    ).toEqual({ ok: true, code: null });
+    // 扩展来源由构建期扩展门禁接管；宿主内置门禁只认内置实体来源。
     expect(
       evaluateGate("control_source", makeContext({ controlSource: "extended_source" })).code,
     ).toBe("source.unavailable");
   });
 
-  it("keeps the physical remote gate unchanged for both Xiaomi models", () => {
-    for (const source of ["xiaomi_rc003", "xiaomi_rc001"] as const) {
+  it("keeps the physical remote gate unchanged for Xiaomi and Chromecast", () => {
+    for (const source of ["xiaomi_rc003", "xiaomi_rc001", "chromecast"] as const) {
       expect(
         evaluateGate(
           "remote",

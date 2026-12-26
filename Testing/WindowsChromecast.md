@@ -1,0 +1,49 @@
+# Chromecast 语音遥控器（Windows）接入与验证
+
+日期：2026-12-24。设备：Chromecast 语音遥控器（Google，BLE 18D1:9450，名称 `Chromecast Remote`；2A24 型号 `A3` 不参与识别）。
+
+## 协议与传输实测
+
+- **语音**：ATVV v1.0、codec 0x02、interaction 0x03（HTT）、16 kHz、帧长 **160**（现有管道按 GET_CAPS 动态读取）；按下顺序 `04 03 02 <id>` → `08` → `0A…` → 松开 `00 02` → 宿主补 `MIC_CLOSE(精确 id)` 后远端回 `00 00` 关闭确认。**点按开关（对齐 macOS 默认 toggle）**：第一次点按按下即开始识别，松键后宿主立即用精确 stream id 发 `MIC_CLOSE`，等待约 250ms 后发 `MIC_OPEN(0C 01)` 锁存持续流（重试 3 次、每次 0.4s）；远端换流（固件可能仍报 `04 03 02 <新 id>`）后持续推送音频，宿主每 2.5s 用 `MIC_EXTEND(0E 00)` 续期；第二次点按（超过 0.6s 连按防抖）松键结束识别，并分别用精确 id 关闭物理流与宿主持续流。`AUDIO_STOP reason=0x00`（关闭确认）/`0x04`（换流）等非物理松键停流不得结束识别。静默按住 11.6 秒期间音频帧仍连续到达（~50 帧/秒），不会误触 8s 静默看门狗。
+- **普通键**：测试主机上 HID Raw Input 收到 0 报文，WinRT 订阅 Google 键服务 `D343BFC5` 收到 0 通知（服务发现范围 0x2C–0x37，但实际按键通知在 handle 0x0029）；BthPort ETW 可完整收到每个按键的 8 字节通知（首字节键码，`0` = 释放），与按键同时出现 ATVV CONTROL 的 `[00 02]`。
+- **键码表**（legacy index，与厂商通知首字节同表）：`01 Power / 03 Up / 04 Down / 05 Left / 06 Right / 07 OK / 08 Mute / 0A Home / 0B Back / 0C Volume+ / 0D Volume- / 0E YouTube / 0F Netflix / 11 Input`。音量 +/- 位于遥控器侧面（正面产品照不可见），按键页显示音量卡；2026-12-24 真机补按实测通过：`VolumeUp → F11`、`VolumeDown → F12`（松开成对）。
+- **解形态**：8 字节 `[code,0…]`、padded report 1（`01 code 00` / `code 00` / `01 code 00 00 00` / `code 00 00 00`，高位必须为 0）、消费页 `02 u16le`；未知布局计数并节流记 `cast_keys notice=layout_unrecognized`，不猜映射。
+
+## 实现结构
+
+- `crates/sayall-windows/src/chromecast.rs`：纯解码/单键翻转状态机/`is_atvv_control_payload`。
+- `bthport_etw.rs`：新增 `CastDiscovery`（Google 键服务 `D343BFC0` 发现）与 `CastNotification`（≤16 字节小通知）；`bthport_etw_relay.rs` 新增 `G`/`N` 记录。
+- `sayall-bth-etw-collector`：只对发现过 Google 键服务的连接转发 Chromecast 通知；该连接上的 AB5E 发现/0x0064 报告不再交给 RC003 绑定/D2；剔除 ATVV CONTROL 小通知与 1/7 字节噪声。
+- `rc003_etw_pipeline.rs`：按 `ble::active_remote_model()` 在 Chromecast / 小米间切换来源；Chromecast 边沿以 `InputSource::Etw` 进入映射引擎，断连/型号切换补抬起并 `ReleaseSource(Etw)`；Chromecast 激活时 RC003 owner 置 disabled、D2 回退 fail-open。
+- `ble.rs` / `chromecast_voice.rs`：Chromecast 语音键默认点按开关（第一次点按锁存持续流、第二次点按结束）；不武装 F5 抑制器；`MIC_OPEN`/`MIC_CLOSE`/`MIC_EXTEND` 只按跟踪到的精确 stream id 或宿主流 0x00 发送，断连/退出/中止成对关闭；普通小米遥控器保持原有按住说话路径。
+- 配置/UI：`RemoteModel::Chromecast` 贯通 Rust/IPC/前端；Chromecast 按键使用独立 `button-mappings-chromecast.json`，型号切换自动切换 profile；新增 YouTube/Netflix/输入源按键与 Chromecast 布局/示意图。
+- 双模式与交互：语音输入页「语音键模式」支持 `toggle`（默认：第一次点按锁存、第二次点按结束）与 `hold`（按住说话、松开结束）；设置持久化，语音会话中拒绝切换；向导第⑥步按 Chromecast 当前模式切换点按/按住文案。按键页透明遥控器图不再拦截卡片点击，按下高亮合并为单层橙色边框/浅橙底；型号切换加载映射带序列号避免异步串档。
+
+## 代码评审修复（2026-12-24）
+
+- 小米 RC001/RC003：`request_microphone_close` 恢复原有总是发送 `MIC_CLOSE` 的语义（此前 Chromecast 的 `host_microphone_opened` 条件误伤了报告层直接 `0x04` 的 RC003 路径）；collector Chromecast 路由改为先于目标过滤观察并在新 `ConnectionComplete` 清除句柄复用残留，避免误吞后来连上的小米发现/报告；ETW 管线在 Chromecast 未激活时不再因其它 BLE 小通知跳过 owner/D2 状态更新，退出时仅在 Chromecast 激活过才释放 ETW 来源。
+- 映射配置隔离：profile 切换读盘失败回落空映射而不是保留旧型号映射；保存/重置/个性化配置导入导出/组合动作删除与引用检查按当前激活 profile 处理（删除组合动作同时清理两份 profile，未激活 Chromecast 配置损坏不阻断小米）；Mac 个性化配置导入补齐 YouTube/Netflix/输入源按键；Android/iOS 手机/小程序共用按键标题读取路径未改接口与协议。
+- 语音行为：Chromecast `MIC_OPEN` 成功写下即记录宿主流 0x00，断连/超时/中止在远端回 `AUDIO_START` 前也能按精确 id 关闭；中继截断通知保留 `expected_value_len` 供诊断。
+- 自动化 `passed`：`cargo fmt --all -- --check`；`sayall-windows` lib 859 passed / 24 ignored；`sayall-core` 117 passed；`sayall-bth-etw-collector` 10 passed；`sayall-windows-app` lib 255 passed / 2 ignored；前端 `pnpm test` 1019 passed、`pnpm build` passed；`cargo check --workspace` 与 `cargo check -p sayall-windows-app --features runtime-simulation` passed。真机复验（按住模式、点击/高亮、onboarding 文案、小米回归）`deferred`。
+
+## 自动化与真机证据（2026-12-24）
+
+- 自动化 `passed`：`sayall-windows` lib 856 passed / 24 ignored（含 Chromecast 点按锁存状态机与定时/防抖/重试单测）；`sayall-core` 116 passed；collector 10 passed；Tauri 设置隔离测试 passed；前端定向 vitest（ButtonsPage/OnboardingPage/ConnectionPage/bridge/ipc-contract/styles/i18n）passed；`vue-tsc --noEmit`、`vite build` passed。完整前端 `pnpm test` 仅 `ReflectionsPage` 单测在并行负载下超时（单独运行 36/36 passed，与本改动无关）。
+- 真机 `passed`（隔离 identifier 的 debug 便携版，`SAYALL_RC003_ETW=1` 进程内 ETW，服务暂停）：预置选中 Chromecast 后自动恢复连接（`cast_keys action=activate`、`bind conn=513`）；12 个普通键逐键 `cast_key edge` → `map_edges` → `map_fire`（Enter/Tab/Up/Down/Left/Right/Home/M/Y/N/I/P）→ `map_inject result=queued`，松开成对；语音 `voice_attempt session=9` → `chord_press result=ok` → `audio_pump` → `chord_release result=ok`，无 `suppressor_stats`、无 `0C`/`0D` GATT 写入；`0E 09`（MIC_EXTEND）正常。
+- 真机验证（隔离 debug 便携版，进程内 ETW）：14 个普通键全部逐键 `cast_key edge` → `map_fire`（含音量±）+ 语音会话通过。
+- 生产采集器/中继路径真机验证 `passed`：临时替换 SayAllService 目录的 `sayall-bth-etw-collector.exe` 为本次构建并把 `relay.allow` 指向隔离 debug 版（测后完整还原），同一 debug 版以普通权限运行，日志确认 `relay_accept ok`、`bthport_etw_relay result=attached`、`cast_keys notice=discovery` + `bind source=discovery`；14 个普通键（含音量±）与语音（broker_alt）全部通过。期间修复两处问题：RC003 attach 看门狗对 Chromecast 误触发软刷新/重连（现跳过非 RC003 型号）；ATVV 小通知过滤误杀 8 字节 Home/Back（0x0A/0x0B）厂商通知（已按长度区分并补测试）。
+- **点按开关与语音时长真机验证 `passed`（2026-12-24，隔离 debug 版构建 `be0bfd68` + 服务虚拟 HID 中继 `broker_alt`，用户确认语音条出现并输入成功）**：
+  - 根因修复：① 旧实现没有点按锁存（松键即结束），新增 `chromecast_voice.rs` 实现第一次点按锁存持续流、第二次点按结束；② `MIC_CLOSE` 后遥控器的 `AUDIO_STOP reason=0x00` 关闭确认曾被误判为异常停流（30ms 收尾），现仅物理松键 `reason=0x02` 改变点按状态，`0x00/0x04/0x08` 等非物理停流一律忽略。
+  - 第一次点按：`cast_voice action=latch phase=pending` → `mic_open result=passed`（`0C 01`）→ `latch phase=granted stream=0`，随后 `audio_pump` 持续；第二次点按：`second_tap phase=sustain` → `stop reason=toggle_second_tap`，物理流与宿主流按精确 id 成对 `MIC_CLOSE`，`chord_press/chord_release` 走 `broker_alt` 成对。
+  - **快速会话**：`11:10:06.3 → 11:10:17.2`，`voice_level samples=166720`（约 10.4s），正常收尾。
+  - **长时会话（覆盖 15s / 60s 上限）**：`11:10:22.334 → 11:12:11.132`，`voice_level samples=1,738,560`（约 **108.66s@16k**，从首次点按到第二次点按约 110s）；期间 `MIC_EXTEND 0E 00` 每 2.5s 成功续期共 **43 次**，音频连续、无中途断开、无 15s/60s 截断；结束关流与快捷键释放成对。
+  - 结论：应用侧无 15s/60s 语音时长上限；唯一自动收尾为 8s 无音频帧静默看门狗，实测长时间持续推帧不触发。
+- **NSIS 安装包/正式安装流程**：修复前 2.0.10 包已安装并验证 14 键与基础连接；含点按修复的 2.0.10 本地包已构建（SHA-256 `02f5d6c2…`），本机因并行会话安装 2.0.11 触发降级守卫未覆盖安装，修复后在安装版上的端到端复验 `deferred`；HID 流主机上的 D2 抑制/原生回注、RC001/RC003 真机回归仍 `deferred`。
+
+## 向导连接入口（2026-12-26，对齐 Mac）
+
+- 参考 Mac 远端 `HD838A/remote-mic-app` `origin/main` `64924ffc`：`OnboardingFlow.swift`（控制来源列表含 `.chromecastRemote`）、`OnboardingView.swift`（`physicalRemotePairingGuide` 的 Chromecast 首次配对指引）、`BridgeAppModel.swift`（连接后对应 control source 与自动连接）。仅参考行为与文案结构，未复制 Swift 代码。
+- Windows 入口：设置页「重新运行向导」或首次启动向导 →「选择控制设备」→ 第三张卡「Chromecast 语音遥控器」（副标题：支持按住说话或按一次说话）→ 继续进入「连接遥控器」。
+- 连接页行为：显示「首次连接 Chromecast 语音遥控器」专属 4 步（准备遥控器 → 打开 Windows 蓝牙设置 → 同时长按「返回」+「主页」选择 `Chromecast Remote` → 返回扫描/连接）与独立重置指引；扫描按所选型号只列 Chromecast（型号未知记录保留），无配对或全部被过滤时给 Chromecast 专属提示；未连接且只有一个 Chromecast 候选时自动连接（不要求 Raw Input HID 在位）。运行中已连接 Chromecast、尚未显式选择来源时，控制设备页自动预选 Chromecast。
+- 小米隔离：选择小米 2 / 2 Pro 时仍显示原 5 步小米配对流程与小米文案，不出现 Chromecast 步骤；私有扩展移动端入口仍排在三个内置遥控器之后。
+- 验证：前端全量 `pnpm test` 68 文件 1090 passed；`vue-tsc --noEmit`、`vite build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 均通过；浏览器预览（Vite + Chrome 无头 1066×800）走查控制设备页 Chromecast 卡片与 Chromecast 连接页，截图确认文字/配对步骤/设备行/右栏真机图显示正常。安装版真机全流程（真实蓝牙配对 → 自动连接 → 语音）`deferred`。

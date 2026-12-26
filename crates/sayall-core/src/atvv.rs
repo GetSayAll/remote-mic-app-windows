@@ -19,7 +19,12 @@ pub enum AtvvControlEvent {
         codec: Option<u8>,
         session_id: u8,
     },
-    StreamStopped,
+    StreamStopped {
+        reason: u8,
+    },
+    MicrophoneOpenError {
+        code: u16,
+    },
     DecoderSync {
         predictor: i16,
         step_index: u8,
@@ -40,7 +45,16 @@ impl AtvvControlEvent {
                 codec: bytes.get(2).copied(),
                 session_id: bytes.get(3).copied().unwrap_or(0),
             }),
-            0x00 => Ok(Self::StreamStopped),
+            0x00 => Ok(Self::StreamStopped {
+                reason: bytes.get(1).copied().unwrap_or(0),
+            }),
+            0x0C => Ok(Self::MicrophoneOpenError {
+                code: if bytes.len() >= 3 {
+                    u16::from_be_bytes([bytes[1], bytes[2]])
+                } else {
+                    0xFFFF
+                },
+            }),
             0x0A => {
                 if bytes.len() < 7 {
                     return Err(AtvvError::PacketTooShort);
@@ -58,9 +72,23 @@ impl AtvvControlEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AtvvCommand {
     GetCapabilitiesV10,
-    MicrophoneOpen { version: u16, codec: u8 },
-    MicrophoneClose { version: u16, session_id: u8 },
-    MicrophoneExtend { version: u16, session_id: u8 },
+    MicrophoneOpen {
+        version: u16,
+        codec: u8,
+    },
+    /// Chromecast 锁存持续流使用采集模式（mic mode 0x01），与 macOS 验证路径一致。
+    MicrophoneOpenCapture {
+        version: u16,
+        codec: u8,
+    },
+    MicrophoneClose {
+        version: u16,
+        session_id: u8,
+    },
+    MicrophoneExtend {
+        version: u16,
+        session_id: u8,
+    },
 }
 
 impl AtvvCommand {
@@ -71,6 +99,10 @@ impl AtvvCommand {
                 Some(vec![0x0C, 0x00])
             }
             Self::MicrophoneOpen { codec, .. } => Some(vec![0x0C, 0x00, codec]),
+            Self::MicrophoneOpenCapture { version, codec: _ } if version >= 0x0100 => {
+                Some(vec![0x0C, 0x01])
+            }
+            Self::MicrophoneOpenCapture { codec, .. } => Some(vec![0x0C, 0x01, codec]),
             Self::MicrophoneClose {
                 version,
                 session_id,
@@ -198,6 +230,22 @@ mod tests {
             Some(vec![0x0C, 0])
         );
         assert_eq!(
+            AtvvCommand::MicrophoneOpenCapture {
+                version: 0x0100,
+                codec: 2
+            }
+            .encode(),
+            Some(vec![0x0C, 0x01])
+        );
+        assert_eq!(
+            AtvvCommand::MicrophoneOpenCapture {
+                version: 4,
+                codec: 2
+            }
+            .encode(),
+            Some(vec![0x0C, 0x01, 2])
+        );
+        assert_eq!(
             AtvvCommand::MicrophoneOpen {
                 version: 1,
                 codec: 2
@@ -247,6 +295,14 @@ mod tests {
                 predictor: -100,
                 step_index: 12,
             }
+        );
+        assert_eq!(
+            AtvvControlEvent::parse(&[0x00, 0x02]).unwrap(),
+            AtvvControlEvent::StreamStopped { reason: 0x02 }
+        );
+        assert_eq!(
+            AtvvControlEvent::parse(&[0x0C, 0x0F, 0x80]).unwrap(),
+            AtvvControlEvent::MicrophoneOpenError { code: 0x0F80 }
         );
         assert_eq!(
             AtvvControlEvent::parse(&[0x55]).unwrap(),
