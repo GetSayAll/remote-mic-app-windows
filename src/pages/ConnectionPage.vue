@@ -5,6 +5,10 @@ import MobileRemoteSection from "../components/MobileRemoteSection.vue";
 import { privateFeaturePages } from "../private/feature-pages";
 import { reasonToken, reportFrontendEvent } from "../lib/frontend-diagnostics";
 import { t, tPage } from "../lib/i18n";
+import {
+  isMobileOnlyControl,
+  isPhysicalConnectionActive,
+} from "../lib/mobile-control";
 import { USB_PORT_HINT_TEXT } from "../lib/usb-port-hint";
 import {
   RECONNECT_REPAIR_LEAD,
@@ -167,16 +171,7 @@ function onPhoneRemoteSnapshotChange(snapshot: PhoneRemoteSnapshot): void {
 const phoneRemote = computed(() => livePhoneRemote.value ?? props.runtime?.phoneRemote ?? null);
 
 const connectionActive = computed(() =>
-  [
-    "connecting",
-    "discovering",
-    "awaiting_capabilities",
-    "ready",
-    "streaming",
-    "draining",
-    "reconnecting",
-    "suspended",
-  ].includes(connection.value.phase),
+  isPhysicalConnectionActive(connection.value.phase),
 );
 
 const atvvReady = computed(() =>
@@ -184,14 +179,9 @@ const atvvReady = computed(() =>
 );
 
 /** 仅移动端已连接且实体遥控器未处于连接流程：连接页按移动端为主、实体遥控器可选展示。 */
-const mobileOnlyControl = computed(() => {
-  const phone = phoneRemote.value;
-  if (!phone || phone.availability !== "available" || phone.membership !== "active") {
-    return false;
-  }
-  if (connectionActive.value) return false;
-  return phone.ios?.state === "connected" || phone.web?.state === "connected";
-});
+const mobileOnlyControl = computed(() =>
+  isMobileOnlyControl(phoneRemote.value, connection.value.phase),
+);
 
 const headerBadgeTone = computed(() =>
   mobileOnlyControl.value ? "success" : phaseTone.value,
