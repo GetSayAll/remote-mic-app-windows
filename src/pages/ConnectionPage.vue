@@ -11,11 +11,17 @@ import {
 } from "../lib/mobile-control";
 import { USB_PORT_HINT_TEXT } from "../lib/usb-port-hint";
 import {
+  ACCESS_DENIED_REPAIR_LEAD,
+  ACCESS_DENIED_REPAIR_STEPS,
+  ACCESS_DENIED_REPAIR_TITLE,
   RECONNECT_REPAIR_LEAD,
   RECONNECT_REPAIR_STEPS,
   RECONNECT_REPAIR_TITLE,
+  reportAccessDeniedRepairHintDismissed,
+  reportAccessDeniedRepairHintShown,
   reportReconnectRepairHintDismissed,
   reportReconnectRepairHintShown,
+  shouldShowAccessDeniedRepairHint,
   shouldShowReconnectRepairHint,
 } from "../lib/reconnect-repair-hint";
 import type {
@@ -238,6 +244,45 @@ function dismissReconnectRepairHint(): void {
   reconnectRepairDismissed.value = true;
   reportReconnectRepairHintDismissed(connection.value.reconnectAttempt);
 }
+
+/**
+ * 持续「Windows 拒绝访问语音服务」时的排查卡（issue #621，2026-12-26）。
+ *
+ * 现场按键通道正常（普通按键有反应），通用重连排查卡因此不会出现；
+ * 这里在按键通道就绪、且每次失败都是访问被拒时给出删除配对重配的步骤。
+ * 两者同时满足时让通用卡优先，不并排渲染两张竞争提示。
+ */
+const accessDeniedRepairDismissed = ref(false);
+const accessDeniedRepairVisible = computed(
+  () =>
+    !reconnectRepairVisible.value &&
+    shouldShowAccessDeniedRepairHint({
+      reconnecting: connection.value.phase === "reconnecting",
+      reconnectAttempt: connection.value.reconnectAttempt,
+      gattAccessDenied: connection.value.gattAccessDenied === true,
+      rawInputPhase: props.runtime?.platform.rawInput.phase ?? "stopped",
+      matchedDeviceCount: props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+    }),
+);
+const showAccessDeniedRepairHint = computed(
+  () => accessDeniedRepairVisible.value && !accessDeniedRepairDismissed.value,
+);
+watch(showAccessDeniedRepairHint, (shown, previous) => {
+  if (!shown || previous === true) return;
+  reportAccessDeniedRepairHintShown(
+    connection.value.reconnectAttempt,
+    props.runtime?.platform.rawInput.phase ?? "stopped",
+    props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+  );
+});
+function dismissAccessDeniedRepairHint(): void {
+  accessDeniedRepairDismissed.value = true;
+  reportAccessDeniedRepairHintDismissed(
+    connection.value.reconnectAttempt,
+    props.runtime?.platform.rawInput.phase ?? "stopped",
+    props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+  );
+}
 async function openBluetoothSettings(): Promise<void> {
   try {
     await openWindowsSettings("bluetooth");
@@ -256,6 +301,7 @@ watch(
   (phase) => {
     if (phase !== "reconnecting") {
       reconnectRepairDismissed.value = false;
+      accessDeniedRepairDismissed.value = false;
     }
   },
 );
@@ -716,6 +762,30 @@ onUnmounted(() => {
               {{ t("忽略此提醒") }}
             </button>
           </div>
+
+          <div
+            v-if="showAccessDeniedRepairHint"
+            class="info-callout warning callout-small reconnect-repair-hint access-denied-repair-hint"
+            role="status"
+          >
+            <strong>{{ t(ACCESS_DENIED_REPAIR_TITLE) }}</strong>
+            <p>{{ t(ACCESS_DENIED_REPAIR_LEAD) }}</p>
+            <div class="reconnect-repair-actions">
+              <button class="primary-button" type="button" @click="openBluetoothSettings">
+                {{ t("打开蓝牙设置") }}
+              </button>
+            </div>
+            <ol>
+              <li v-for="step in ACCESS_DENIED_REPAIR_STEPS" :key="step">{{ t(step) }}</li>
+            </ol>
+            <button
+              class="usb-port-hint-dismiss"
+              type="button"
+              @click="dismissAccessDeniedRepairHint"
+            >
+              {{ t("忽略此提醒") }}
+            </button>
+          </div>
         </article>
 
         <article v-else class="card legacy-remote-card">
@@ -789,6 +859,30 @@ onUnmounted(() => {
               class="usb-port-hint-dismiss"
               type="button"
               @click="dismissReconnectRepairHint"
+            >
+              {{ t("忽略此提醒") }}
+            </button>
+          </div>
+
+          <div
+            v-if="showAccessDeniedRepairHint"
+            class="info-callout warning callout-small reconnect-repair-hint access-denied-repair-hint"
+            role="status"
+          >
+            <strong>{{ t(ACCESS_DENIED_REPAIR_TITLE) }}</strong>
+            <p>{{ t(ACCESS_DENIED_REPAIR_LEAD) }}</p>
+            <div class="reconnect-repair-actions">
+              <button class="primary-button" type="button" @click="openBluetoothSettings">
+                {{ t("打开蓝牙设置") }}
+              </button>
+            </div>
+            <ol>
+              <li v-for="step in ACCESS_DENIED_REPAIR_STEPS" :key="step">{{ t(step) }}</li>
+            </ol>
+            <button
+              class="usb-port-hint-dismiss"
+              type="button"
+              @click="dismissAccessDeniedRepairHint"
             >
               {{ t("忽略此提醒") }}
             </button>

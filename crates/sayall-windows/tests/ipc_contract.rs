@@ -44,6 +44,7 @@ fn rust_serialization_matches_the_shared_windows_runtime_contract() {
                 last_error: None,
                 remote_absent: false,
                 resumed_from_sleep: false,
+                gatt_access_denied: false,
             },
             audio: AudioSnapshot {
                 phase: AudioPhase::Ready,

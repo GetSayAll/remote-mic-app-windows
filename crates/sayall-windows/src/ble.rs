@@ -1465,6 +1465,11 @@ fn worker_loop(
                                             }
                                         }
                                     }
+                                    record_connection_failure_kind(
+                                        &state,
+                                        &error,
+                                        connection_generation,
+                                    );
                                 }
                             }
                         } else if voice_stream_stalled(
@@ -1644,6 +1649,7 @@ fn worker_loop(
                             &user_facing_connection_error(error, false),
                         );
                     }
+                    record_connection_failure_kind(&state, error, connection_generation);
                 }
                 let _ = reply.send(result);
             }
@@ -2270,6 +2276,44 @@ fn next_remote_absent(probe: Option<bool>, previous: Option<&ConnectionSnapshot>
     probe.unwrap_or_else(|| previous.is_some_and(|snapshot| snapshot.remote_absent))
 }
 
+/// 重连尝试开始时是否沿用上一轮的「Windows 拒绝访问」标记（纯判定，单测覆盖）。
+///
+/// 每次尝试都会按默认值重建快照；若这里不沿用，排查卡会在每次重试（数秒）
+/// 期间反复消失又出现。连接成功后快照正常重建（`false`），本轮失败的具体
+/// 错误再经 [`record_connection_failure_kind`] 改写它。
+fn next_gatt_access_denied(previous: Option<&ConnectionSnapshot>, reconnecting: bool) -> bool {
+    reconnecting && previous.is_some_and(|snapshot| snapshot.gatt_access_denied)
+}
+
+/// 把本轮失败的类别写回快照，并在「Windows 拒绝访问」状态翻转时落取证行。
+///
+/// 现场（issue #621）：完整重启后链路 connected、普通按键正常、ATVV 服务发现
+/// 成功，但特征枚举持续返回 `gatt_access_denied`（status 3），5 条访问路径
+/// 全部失败，删配对重配才恢复。`observed` / `cleared` 两行用于日志里直接
+/// 定位这段状态从何时开始、被什么错误打断。
+fn record_connection_failure_kind(
+    state: &Arc<Mutex<ConnectionSnapshot>>,
+    error: &PlatformError,
+    connection_generation: u64,
+) {
+    let denied = matches!(error, PlatformError::GattAccessDenied(_));
+    let mut snapshot = lock(state);
+    let previous = snapshot.gatt_access_denied;
+    snapshot.gatt_access_denied = denied;
+    let attempt = snapshot.reconnect_attempt;
+    drop(snapshot);
+    if denied && !previous {
+        gatt_note(format!(
+            "ble_access_denied phase=observed connection_generation={connection_generation} attempt={attempt} error_domain=bluetooth error_code=gatt_access_denied retryable=true"
+        ));
+    } else if !denied && previous {
+        gatt_note(format!(
+            "ble_access_denied phase=cleared connection_generation={connection_generation} attempt={attempt} next_error_code={}",
+            ble_error_code(error)
+        ));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn attempt_connection(
     device_id: &str,
@@ -2450,6 +2494,7 @@ fn attempt_connection(
         reconnect_attempt,
         remote_absent: next_remote_absent(probed_remote_absent, previous.as_ref()),
         resumed_from_sleep,
+        gatt_access_denied: next_gatt_access_denied(previous.as_ref(), reconnecting),
         ..ConnectionSnapshot::default()
     };
     apply_input_connection_phase(if reconnecting {
@@ -8047,6 +8092,35 @@ mod tests {
         let mut deadline = None;
         schedule_reconnect(&state, &mut backoff, &mut deadline, "模拟断连");
         assert!(lock(&state).remote_absent);
+    }
+
+    #[test]
+    fn gatt_access_denied_flag_survives_retry_gap_only_while_reconnecting() {
+        let mut denied = ConnectionSnapshot::default();
+        denied.gatt_access_denied = true;
+        // 重连尝试开始：沿用上一轮结论，排查卡不在每次重试期间闪断。
+        assert!(next_gatt_access_denied(Some(&denied), true));
+        // 非重连（用户手动发起连接）不沿用；首次连接没有历史快照。
+        assert!(!next_gatt_access_denied(Some(&denied), false));
+        assert!(!next_gatt_access_denied(None, true));
+    }
+
+    #[test]
+    fn failure_kind_records_gatt_access_denied_and_clears_on_other_errors() {
+        let state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
+        let denied = PlatformError::GattAccessDenied("发现 ATVV 特征返回状态 3".to_owned());
+        record_connection_failure_kind(&state, &denied, 7);
+        let snapshot = lock(&state).clone();
+        assert!(snapshot.gatt_access_denied);
+        // 前端按 `gattAccessDenied` 读取；字段改名必须在这里被拦住。
+        assert_eq!(
+            serde_json::to_value(&snapshot).unwrap()["gattAccessDenied"],
+            true
+        );
+
+        let unreachable = gatt_status_error(GattCommunicationStatus(1), "发现 ATVV 特征");
+        record_connection_failure_kind(&state, &unreachable, 7);
+        assert!(!lock(&state).gatt_access_denied);
     }
 
     #[test]

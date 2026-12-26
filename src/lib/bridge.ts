@@ -631,6 +631,12 @@ export interface ConnectionSnapshot {
    * 老快照没有此字段按 `false` 处理。
    */
   resumedFromSleep?: boolean;
+  /**
+   * 最近一次连接失败是否为 Windows 拒绝访问语音服务（Rust `gatt_access_denied`，issue #621）。
+   * 现场：链路已连上、普通按键正常，但语音特征枚举持续被拒；连接页据此给出
+   * 「删除配对重配」的排查卡。老快照没有此字段按 `false` 处理。
+   */
+  gattAccessDenied?: boolean;
 }
 
 /** 与 Rust `VoiceAudioHealth` 逐字对应。 */
