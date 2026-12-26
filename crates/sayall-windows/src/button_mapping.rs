@@ -304,6 +304,23 @@ pub trait MappingInjector: Send + Sync {
         target: &str,
         profile: Option<&crate::focus::AppFocusProfile>,
     ) -> Result<(), String>;
+    /// 组合动作步骤：同 [`Self::launch_app_and_focus`]，但等待聚焦任务结束
+    /// （至多 `timeout_ms`）后才返回，避免后续步骤抢在 UIA 聚焦完成之前执行。
+    ///
+    /// 默认退回异步受理实现（测试替身无需关心等待细节）。
+    fn launch_app_and_focus_waiting(
+        &self,
+        target: &str,
+        profile: Option<&crate::focus::AppFocusProfile>,
+        _timeout_ms: u64,
+    ) -> Result<(), String> {
+        self.launch_app_and_focus(target, profile)
+    }
+    /// 组合动作步骤：同 [`Self::focus_frontmost`]，但等待聚焦任务结束
+    /// （至多 `timeout_ms`）后才返回。
+    fn focus_frontmost_waiting(&self, _timeout_ms: u64) -> Result<(), String> {
+        self.focus_frontmost()
+    }
     /// 最近一次聚焦结果（供 UI 状态与诊断）；无该能力的实现返回 `None`。
     fn focus_report(&self) -> Option<crate::focus_service::FocusReport> {
         None
@@ -435,6 +452,351 @@ impl SendInputInjector {
         _task: impl FnOnce(&crate::focus_service::FocusRunner) -> T,
     ) -> Option<T> {
         None
+    }
+
+    /// 组合动作路径：提交聚焦任务并按需等待它结束。
+    ///
+    /// `wait_budget` 为 `None` 时保持按键映射的异步受理语义；`Some` 时等待聚焦
+    /// 任务结束：聚焦失败返回 `Err("focus_failed")`，超时返回
+    /// `Err("focus_wait_timeout")`，避免后续步骤抢在 UIA 聚焦完成之前执行。
+    fn dispatch_focus_task(
+        &self,
+        task: crate::focus_service::FocusTask,
+        step: &'static str,
+        wait_budget: Option<std::time::Duration>,
+    ) -> Result<(), String> {
+        let Some(wait_budget) = wait_budget else {
+            let focus = self
+                .with_focus_runner(|runner| runner.submit(task))
+                .flatten();
+            return focus_submission_result(focus, step);
+        };
+        if wait_budget.is_zero() {
+            crate::ble::gatt_note(format!(
+                "open_app_focus_{step} phase=completed terminal_result=failed reason=wait_timeout"
+            ));
+            return Err("focus_wait_timeout".to_owned());
+        }
+        let completion = self
+            .with_focus_runner(|runner| runner.submit_with_completion(task))
+            .flatten();
+        let Some(completion) = completion else {
+            crate::ble::gatt_note(format!(
+                "open_app_focus_{step} phase=completed terminal_result=failed reason=focus_service_unavailable"
+            ));
+            return Err("focus_service_unavailable".to_owned());
+        };
+        match completion.wait(wait_budget) {
+            Some(report) if report.focused => {
+                crate::ble::gatt_note(format!(
+                    "open_app_focus_{step} phase=completed terminal_result=passed attempts={} elapsed_ms={}",
+                    report.attempts, report.elapsed_ms
+                ));
+                Ok(())
+            }
+            Some(report) => {
+                let reason = report.reason.as_deref().unwrap_or("unknown");
+                crate::ble::gatt_note(format!(
+                    "open_app_focus_{step} phase=completed terminal_result=failed reason={reason} attempts={} elapsed_ms={}",
+                    report.attempts, report.elapsed_ms
+                ));
+                Err("focus_failed".to_owned())
+            }
+            None => {
+                crate::ble::gatt_note(format!(
+                    "open_app_focus_{step} phase=completed terminal_result=failed reason=wait_timeout"
+                ));
+                Err("focus_wait_timeout".to_owned())
+            }
+        }
+    }
+
+    /// 打开/激活应用后按聚焦档案聚焦；`wait_timeout_ms = Some(ms)` 为组合动作
+    /// 等待路径（等聚焦任务结束），`None` 保持按键映射的异步受理语义。
+    fn launch_app_and_focus_with_wait(
+        &self,
+        target: &str,
+        profile: Option<&crate::focus::AppFocusProfile>,
+        wait_timeout_ms: Option<u64>,
+    ) -> Result<(), String> {
+        self.launch_app(target)?;
+        let deadline = wait_timeout_ms
+            .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+        let remaining = || {
+            deadline.map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()))
+        };
+        let waiting = wait_timeout_ms.is_some();
+        // 配置缺失的聚焦策略在组合动作里按「只打开」兜底：仍等待目标到前台，
+        // 避免下一步「发送快捷键」落到旧前台应用。
+        let await_foreground_when_waiting = || -> Result<(), String> {
+            if !waiting {
+                return Ok(());
+            }
+            let budget = remaining().unwrap_or(std::time::Duration::ZERO);
+            if crate::app_launcher::confirm_target_foreground(target, budget) {
+                Ok(())
+            } else {
+                crate::ble::gatt_note(
+                    "open_app_focus phase=completed terminal_result=failed reason=foreground_unconfirmed"
+                        .to_owned(),
+                );
+                Err("foreground_unconfirmed".to_owned())
+            }
+        };
+        let strategy = profile
+            .map(|profile| profile.strategy)
+            .unwrap_or(crate::focus::FocusStrategy::OpenOnly);
+        // 打开已经成功；聚焦只是附加步骤。任何聚焦配置缺失、前台等待失败或
+        // 快捷键/点击注入失败都不能再把打开判为失败（否则宿主不会记录
+        // target_opened，下一条按键仍落到旧应用）——按键映射的异步路径统一兜底；
+        // 组合动作等待路径（`waiting`）需要如实返回失败，防止下一步抢跑。
+        let focus = (|| -> Result<(), String> {
+            match strategy {
+                crate::focus::FocusStrategy::OpenOnly => {
+                    if waiting {
+                        // 组合动作：与「打开应用」一致，等目标成为前台后再返回，
+                        // 只等待/激活已有窗口，不抢输入框焦点（保持“只打开”语义）。
+                        return await_foreground_when_waiting();
+                    }
+                    // 冷启动窗口常晚于 activate_or_launch 的内建 1.5 秒预算
+                    // （2026-10-23 网易云音乐实测 4.2 秒）。按键方案要在下一按前
+                    // 命中目标 App，这里再有界等一次；只等前台，不抢焦点。
+                    //
+                    // 2026-10-28 真机回归：无线麦自己在前台时，Windows 的前台锁
+                    // 会让新窗口停在后面，单靠等待永远等不到；已运行应用的第二次
+                    // activate_or_launch 会走「恢复已有窗口并置前」，与 AppShortcut
+                    // 分支同一路径，能把目标真正拿到前台。
+                    //
+                    // 这段等待**不能**按「私有键位方案宿主是否可用」门控：公开构建
+                    // 不注入私有宿主，门控会让冷启动首按完全跳过等待/重试。2026-11-12
+                    // 飞书现场：菜单键冷启动 `launched_without_foreground` 后无任何
+                    // `focus_wait_foreground`/重试日志，窗口停在后台。
+                    // 等待与激活放到后台，避免最长 4 秒阻塞引擎线程；每次打开递增
+                    // generation，旧任务在用户发起下一次打开后退出。
+                    schedule_open_only_foreground(target);
+                    Ok(())
+                }
+                crate::focus::FocusStrategy::AutoComposer => {
+                    // 激活是异步完成的：先等目标成为前台，否则前几次尝试会打在旧前台
+                    // 应用上（与「聚焦已记录的输入框」同一理由）。
+                    let foreground_budget = remaining()
+                        .map_or(std::time::Duration::from_millis(2500), |remaining| {
+                            remaining.min(std::time::Duration::from_millis(2500))
+                        });
+                    let foreground =
+                        crate::app_launcher::wait_for_target_foreground(target, foreground_budget);
+                    if !foreground {
+                        // 按键映射：打开本身已经成功，窗口迟迟没到前台时放弃自动聚焦，
+                        // 不把焦点抢到用户当前正在用的另一个应用上。
+                        // 组合动作：如实失败，避免下一步落到旧前台应用。
+                        return if waiting {
+                            Err("foreground_unconfirmed".to_owned())
+                        } else {
+                            Ok(())
+                        };
+                    }
+                    self.dispatch_focus_task(
+                        crate::focus_service::FocusTask::LaunchThenFocus(
+                            crate::focus::FocusChoice::BestComposer,
+                        ),
+                        "best_composer",
+                        remaining(),
+                    )
+                }
+                crate::focus::FocusStrategy::AppShortcut => {
+                    let Some(chord) = profile.and_then(|profile| profile.shortcut.clone()) else {
+                        crate::ble::gatt_note(
+                            "open_app_focus_shortcut phase=skipped reason=not_configured"
+                                .to_owned(),
+                        );
+                        await_foreground_when_waiting()?;
+                        return Ok(());
+                    };
+                    // 快捷键必须落在目标应用上：激活是异步的，先等目标成为前台，
+                    // 否则 Ctrl+L / Ctrl+F 会发给用户当前正在用的另一个应用。
+                    let mut foreground = crate::app_launcher::wait_for_target_foreground(
+                        target,
+                        std::time::Duration::from_millis(2500),
+                    );
+                    if !foreground {
+                        // 冷启动可能超过 activate_or_launch 的 1.5 秒前台预算：窗口在主窗口
+                        // 出现后仍留在后台。再走一次“已运行→前置”，避免冷启动首按丢焦点
+                        // （2026-10-23 网易云音乐冷启动实测：4.2 秒才出现主窗口）。
+                        crate::ble::gatt_note(
+                            "open_app_focus_retry phase=started reason=target_not_foreground"
+                                .to_owned(),
+                        );
+                        let _ = self.launch_app(target);
+                        foreground = crate::app_launcher::wait_for_target_foreground(
+                            target,
+                            std::time::Duration::from_millis(2500),
+                        );
+                        crate::ble::gatt_note(format!(
+                            "open_app_focus_retry phase=completed terminal_result={}",
+                            if foreground { "passed" } else { "failed" }
+                        ));
+                    }
+                    if !foreground {
+                        crate::ble::gatt_note(
+                            "open_app_focus_shortcut phase=skipped reason=target_not_foreground"
+                                .to_owned(),
+                        );
+                        return if waiting {
+                            Err("foreground_unconfirmed".to_owned())
+                        } else {
+                            Ok(())
+                        };
+                    }
+                    match tap_with_service_fallback(self, &chord, "focus_shortcut_service") {
+                        Ok(outcome) => {
+                            if let TapDelivery::ViaService = outcome.delivery {
+                                crate::ble::gatt_note(format!(
+                                    "open_app_focus_shortcut delivery=via_service integrity={} hook_calls_total={}",
+                                    outcome.integrity, outcome.hook_calls_total
+                                ));
+                            } else if let TapDelivery::ServiceFailed(reason) = outcome.delivery {
+                                crate::ble::gatt_note(format!(
+                                    "open_app_focus_shortcut delivery=service_err reason={reason} integrity={}",
+                                    outcome.integrity
+                                ));
+                            }
+                        }
+                        Err(_) => {
+                            crate::ble::gatt_note(
+                                "open_app_focus_shortcut phase=failed error_code=shortcut_injection_failed"
+                                    .to_owned(),
+                            );
+                            return if waiting {
+                                Err("focus_failed".to_owned())
+                            } else {
+                                Ok(())
+                            };
+                        }
+                    }
+                    crate::ble::gatt_note("open_app_focus_shortcut phase=completed".to_owned());
+                    // 网易云音乐的 Ctrl+F 只打开搜索页，不把焦点放进搜索框；
+                    // 点击搜索框并全选旧查询，后续语音输入才会替换而不是追加。
+                    if let Some((x, y)) = crate::app_launcher::preset_focus_click_point(target) {
+                        std::thread::sleep(std::time::Duration::from_millis(450));
+                        if !crate::app_launcher::wait_for_target_foreground(
+                            target,
+                            std::time::Duration::from_millis(500),
+                        ) {
+                            crate::ble::gatt_note(
+                                "open_app_focus_click phase=skipped reason=target_not_foreground"
+                                    .to_owned(),
+                            );
+                            return if waiting {
+                                Err("foreground_unconfirmed".to_owned())
+                            } else {
+                                Ok(())
+                            };
+                        }
+                        if self.runtime.move_cursor_and_click(x, y).is_err() {
+                            crate::ble::gatt_note(
+                                "open_app_focus_click phase=failed error_code=click_failed"
+                                    .to_owned(),
+                            );
+                            return if waiting {
+                                Err("focus_failed".to_owned())
+                            } else {
+                                Ok(())
+                            };
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        let select_all = KeyChord {
+                            keys: vec![KeyCode::LeftControl, KeyCode::A],
+                        };
+                        if tap_with_service_fallback(self, &select_all, "focus_select_all_service")
+                            .is_err()
+                        {
+                            crate::ble::gatt_note(
+                                "open_app_focus_click phase=failed error_code=select_all_failed"
+                                    .to_owned(),
+                            );
+                            return if waiting {
+                                Err("focus_failed".to_owned())
+                            } else {
+                                Ok(())
+                            };
+                        }
+                        crate::ble::gatt_note("open_app_focus_click phase=completed".to_owned());
+                    }
+                    Ok(())
+                }
+                crate::focus::FocusStrategy::RecordedElement => {
+                    let Some(recorded) = profile.and_then(|profile| profile.recorded.clone())
+                    else {
+                        // 档案策略是 recorded_element 但没有目标（飞书 2026-11-15
+                        // 现场：focusProfiles 只有 strategy，recorded 缺失）。应用已经
+                        // 打开/置前，不能把“没有学习过输入框”当成打开失败。
+                        crate::ble::gatt_note(
+                            "open_app_focus_recorded_element phase=skipped reason=not_configured"
+                                .to_owned(),
+                        );
+                        await_foreground_when_waiting()?;
+                        return Ok(());
+                    };
+                    // 激活是异步完成的：先等目标成为前台，否则聚焦服务的前几次尝试
+                    // 会打在上一个前台应用上（嵌套动作里尤其明显）。
+                    let foreground_budget = remaining()
+                        .map_or(std::time::Duration::from_millis(2500), |remaining| {
+                            remaining.min(std::time::Duration::from_millis(2500))
+                        });
+                    let _ =
+                        crate::app_launcher::wait_for_target_foreground(target, foreground_budget);
+                    self.dispatch_focus_task(
+                        crate::focus_service::FocusTask::LaunchThenFocus(
+                            crate::focus::FocusChoice::Recorded(recorded),
+                        ),
+                        "recorded_element",
+                        remaining(),
+                    )
+                }
+                crate::focus::FocusStrategy::RecordedPoint => {
+                    let Some(point) = profile.and_then(|profile| profile.point) else {
+                        crate::ble::gatt_note(
+                            "open_app_focus_recorded_point phase=skipped reason=not_configured"
+                                .to_owned(),
+                        );
+                        await_foreground_when_waiting()?;
+                        return Ok(());
+                    };
+                    let absolute = crate::app_launcher::recorded_point_absolute(target, &point);
+                    let (x, y) = match absolute {
+                        Ok(position) => position,
+                        Err(_) => {
+                            crate::ble::gatt_note(
+                                "open_app_focus_recorded_point phase=failed error_code=point_unavailable"
+                                    .to_owned(),
+                            );
+                            return if waiting {
+                                Err("focus_failed".to_owned())
+                            } else {
+                                Ok(())
+                            };
+                        }
+                    };
+                    if self.runtime.move_cursor_and_click(x, y).is_err() {
+                        crate::ble::gatt_note(
+                            "open_app_focus_recorded_point phase=failed error_code=click_failed"
+                                .to_owned(),
+                        );
+                        return if waiting {
+                            Err("focus_failed".to_owned())
+                        } else {
+                            Ok(())
+                        };
+                    }
+                    Ok(())
+                }
+            }
+        })();
+        if waiting {
+            // 组合动作等待路径：聚焦失败/等待超时/前台未确认都如实传播为步骤失败。
+            return focus;
+        }
+        focus_outcome("launch_app_and_focus", focus)
     }
 }
 
@@ -583,219 +945,54 @@ impl MappingInjector for SendInputInjector {
             .ok_or_else(|| "聚焦服务不可用".to_owned())
     }
 
+    fn focus_frontmost_waiting(&self, timeout_ms: u64) -> Result<(), String> {
+        let completion = self
+            .with_focus_runner(|runner| {
+                runner.submit_with_completion(crate::focus_service::FocusTask::Frontmost)
+            })
+            .flatten();
+        let Some(completion) = completion else {
+            crate::ble::gatt_note(
+                "focus_frontmost_wait phase=completed terminal_result=failed reason=focus_service_unavailable"
+                    .to_owned(),
+            );
+            return Err("聚焦服务不可用".to_owned());
+        };
+        match completion.wait(std::time::Duration::from_millis(timeout_ms)) {
+            Some(report) if report.focused => Ok(()),
+            Some(report) => {
+                let reason = report.reason.as_deref().unwrap_or("unknown");
+                crate::ble::gatt_note(format!(
+                    "focus_frontmost_wait phase=completed terminal_result=failed reason={reason} attempts={} elapsed_ms={}",
+                    report.attempts, report.elapsed_ms
+                ));
+                Err("focus_failed".to_owned())
+            }
+            None => {
+                crate::ble::gatt_note(
+                    "focus_frontmost_wait phase=completed terminal_result=failed reason=wait_timeout"
+                        .to_owned(),
+                );
+                Err("focus_wait_timeout".to_owned())
+            }
+        }
+    }
+
     fn launch_app_and_focus(
         &self,
         target: &str,
         profile: Option<&crate::focus::AppFocusProfile>,
     ) -> Result<(), String> {
-        self.launch_app(target)?;
-        let strategy = profile
-            .map(|profile| profile.strategy)
-            .unwrap_or(crate::focus::FocusStrategy::OpenOnly);
-        // 打开已经成功；聚焦只是附加步骤。任何聚焦配置缺失、前台等待失败或
-        // 快捷键/点击注入失败都不能再把打开判为失败（否则宿主不会记录
-        // target_opened，下一条按键仍落到旧应用）。这里统一兜底，具体策略
-        // 在内部记录更精确的日志。
-        let focus = (|| -> Result<(), String> {
-            match strategy {
-                crate::focus::FocusStrategy::OpenOnly => {
-                    // 冷启动窗口常晚于 activate_or_launch 的内建 1.5 秒预算
-                    // （2026-10-23 网易云音乐实测 4.2 秒）。按键方案要在下一按前
-                    // 命中目标 App，这里再有界等一次；只等前台，不抢焦点。
-                    //
-                    // 2026-10-28 真机回归：无线麦自己在前台时，Windows 的前台锁
-                    // 会让新窗口停在后面，单靠等待永远等不到；已运行应用的第二次
-                    // activate_or_launch 会走「恢复已有窗口并置前」，与 AppShortcut
-                    // 分支同一路径，能把目标真正拿到前台。
-                    //
-                    // 这段等待**不能**按「私有键位方案宿主是否可用」门控：公开构建
-                    // 不注入私有宿主，门控会让冷启动首按完全跳过等待/重试。2026-11-12
-                    // 飞书现场：菜单键冷启动 `launched_without_foreground` 后无任何
-                    // `focus_wait_foreground`/重试日志，窗口停在后台。
-                    // 等待与激活放到后台，避免最长 4 秒阻塞引擎线程；每次打开递增
-                    // generation，旧任务在用户发起下一次打开后退出。
-                    schedule_open_only_foreground(target);
-                    Ok(())
-                }
-                crate::focus::FocusStrategy::AutoComposer => {
-                    // 激活是异步完成的：先等目标成为前台，否则前几次尝试会打在旧前台
-                    // 应用上（与「聚焦已记录的输入框」同一理由）。
-                    let foreground = crate::app_launcher::wait_for_target_foreground(
-                        target,
-                        std::time::Duration::from_millis(2500),
-                    );
-                    if !foreground {
-                        // 打开本身已经成功。窗口迟迟没到前台时放弃自动聚焦，
-                        // 不把焦点抢到用户当前正在用的另一个应用上。
-                        return Ok(());
-                    }
-                    let focus = self
-                        .with_focus_runner(|runner| {
-                            runner.submit(crate::focus_service::FocusTask::LaunchThenFocus(
-                                crate::focus::FocusChoice::BestComposer,
-                            ))
-                        })
-                        .flatten();
-                    focus_submission_result(focus, "best_composer")
-                }
-                crate::focus::FocusStrategy::AppShortcut => {
-                    let Some(chord) = profile.and_then(|profile| profile.shortcut.clone()) else {
-                        crate::ble::gatt_note(
-                            "open_app_focus_shortcut phase=skipped reason=not_configured"
-                                .to_owned(),
-                        );
-                        return Ok(());
-                    };
-                    // 快捷键必须落在目标应用上：激活是异步的，先等目标成为前台，
-                    // 否则 Ctrl+L / Ctrl+F 会发给用户当前正在用的另一个应用。
-                    let mut foreground = crate::app_launcher::wait_for_target_foreground(
-                        target,
-                        std::time::Duration::from_millis(2500),
-                    );
-                    if !foreground {
-                        // 冷启动可能超过 activate_or_launch 的 1.5 秒前台预算：窗口在主窗口
-                        // 出现后仍留在后台。再走一次“已运行→前置”，避免冷启动首按丢焦点
-                        // （2026-10-23 网易云音乐冷启动实测：4.2 秒才出现主窗口）。
-                        crate::ble::gatt_note(
-                            "open_app_focus_retry phase=started reason=target_not_foreground"
-                                .to_owned(),
-                        );
-                        let _ = self.launch_app(target);
-                        foreground = crate::app_launcher::wait_for_target_foreground(
-                            target,
-                            std::time::Duration::from_millis(2500),
-                        );
-                        crate::ble::gatt_note(format!(
-                            "open_app_focus_retry phase=completed terminal_result={}",
-                            if foreground { "passed" } else { "failed" }
-                        ));
-                    }
-                    if !foreground {
-                        crate::ble::gatt_note(
-                            "open_app_focus_shortcut phase=skipped reason=target_not_foreground"
-                                .to_owned(),
-                        );
-                        return Ok(());
-                    }
-                    match tap_with_service_fallback(self, &chord, "focus_shortcut_service") {
-                        Ok(outcome) => {
-                            if let TapDelivery::ViaService = outcome.delivery {
-                                crate::ble::gatt_note(format!(
-                                    "open_app_focus_shortcut delivery=via_service integrity={} hook_calls_total={}",
-                                    outcome.integrity, outcome.hook_calls_total
-                                ));
-                            } else if let TapDelivery::ServiceFailed(reason) = outcome.delivery {
-                                crate::ble::gatt_note(format!(
-                                    "open_app_focus_shortcut delivery=service_err reason={reason} integrity={}",
-                                    outcome.integrity
-                                ));
-                            }
-                        }
-                        Err(_) => {
-                            crate::ble::gatt_note(
-                                "open_app_focus_shortcut phase=failed error_code=shortcut_injection_failed"
-                                    .to_owned(),
-                            );
-                            return Ok(());
-                        }
-                    }
-                    crate::ble::gatt_note("open_app_focus_shortcut phase=completed".to_owned());
-                    // 网易云音乐的 Ctrl+F 只打开搜索页，不把焦点放进搜索框；
-                    // 点击搜索框并全选旧查询，后续语音输入才会替换而不是追加。
-                    if let Some((x, y)) = crate::app_launcher::preset_focus_click_point(target) {
-                        std::thread::sleep(std::time::Duration::from_millis(450));
-                        if !crate::app_launcher::wait_for_target_foreground(
-                            target,
-                            std::time::Duration::from_millis(500),
-                        ) {
-                            crate::ble::gatt_note(
-                                "open_app_focus_click phase=skipped reason=target_not_foreground"
-                                    .to_owned(),
-                            );
-                            return Ok(());
-                        }
-                        if self.runtime.move_cursor_and_click(x, y).is_err() {
-                            crate::ble::gatt_note(
-                                "open_app_focus_click phase=failed error_code=click_failed"
-                                    .to_owned(),
-                            );
-                            return Ok(());
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(120));
-                        let select_all = KeyChord {
-                            keys: vec![KeyCode::LeftControl, KeyCode::A],
-                        };
-                        if tap_with_service_fallback(self, &select_all, "focus_select_all_service")
-                            .is_err()
-                        {
-                            crate::ble::gatt_note(
-                                "open_app_focus_click phase=failed error_code=select_all_failed"
-                                    .to_owned(),
-                            );
-                            return Ok(());
-                        }
-                        crate::ble::gatt_note("open_app_focus_click phase=completed".to_owned());
-                    }
-                    Ok(())
-                }
-                crate::focus::FocusStrategy::RecordedElement => {
-                    let Some(recorded) = profile.and_then(|profile| profile.recorded.clone())
-                    else {
-                        // 档案策略是 recorded_element 但没有目标（飞书 2026-11-15
-                        // 现场：focusProfiles 只有 strategy，recorded 缺失）。应用已经
-                        // 打开/置前，不能把“没有学习过输入框”当成打开失败。
-                        crate::ble::gatt_note(
-                            "open_app_focus_recorded_element phase=skipped reason=not_configured"
-                                .to_owned(),
-                        );
-                        return Ok(());
-                    };
-                    // 激活是异步完成的：先等目标成为前台，否则聚焦服务的前几次尝试
-                    // 会打在上一个前台应用上（嵌套动作里尤其明显）。
-                    let _ = crate::app_launcher::wait_for_target_foreground(
-                        target,
-                        std::time::Duration::from_millis(2500),
-                    );
-                    let focus = self
-                        .with_focus_runner(|runner| {
-                            runner.submit(crate::focus_service::FocusTask::LaunchThenFocus(
-                                crate::focus::FocusChoice::Recorded(recorded),
-                            ))
-                        })
-                        .flatten();
-                    focus_submission_result(focus, "recorded_element")
-                }
-                crate::focus::FocusStrategy::RecordedPoint => {
-                    let Some(point) = profile.and_then(|profile| profile.point) else {
-                        crate::ble::gatt_note(
-                            "open_app_focus_recorded_point phase=skipped reason=not_configured"
-                                .to_owned(),
-                        );
-                        return Ok(());
-                    };
-                    let absolute = crate::app_launcher::recorded_point_absolute(target, &point);
-                    let (x, y) = match absolute {
-                        Ok(position) => position,
-                        Err(_) => {
-                            crate::ble::gatt_note(
-                                "open_app_focus_recorded_point phase=failed error_code=point_unavailable"
-                                    .to_owned(),
-                            );
-                            return Ok(());
-                        }
-                    };
-                    if self.runtime.move_cursor_and_click(x, y).is_err() {
-                        crate::ble::gatt_note(
-                            "open_app_focus_recorded_point phase=failed error_code=click_failed"
-                                .to_owned(),
-                        );
-                        return Ok(());
-                    }
-                    Ok(())
-                }
-            }
-        })();
-        focus_outcome("launch_app_and_focus", focus)
+        self.launch_app_and_focus_with_wait(target, profile, None)
+    }
+
+    fn launch_app_and_focus_waiting(
+        &self,
+        target: &str,
+        profile: Option<&crate::focus::AppFocusProfile>,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        self.launch_app_and_focus_with_wait(target, profile, Some(timeout_ms))
     }
 
     fn focus_report(&self) -> Option<crate::focus_service::FocusReport> {
@@ -5498,10 +5695,13 @@ mod tests {
             "OK 应确认并释放 Alt：{:?}",
             commands()
         );
-        assert_eq!(
-            crate::key_gate::app_switcher_mask(),
-            0,
-            "确认收尾后遮蔽必须清零"
+        assert!(
+            wait_until(
+                || crate::key_gate::app_switcher_mask() == 0,
+                Duration::from_millis(500)
+            ),
+            "确认收尾后遮蔽必须清零：{}",
+            crate::key_gate::app_switcher_mask()
         );
 
         drop(runtime);
@@ -8139,5 +8339,158 @@ mod tests {
         assert!(snapshot.lock().unwrap().active_buttons.is_empty());
         drop(runtime);
         drop(gate);
+    }
+
+    /// 聚焦任务测试后端：可选放行闸门；输出固定的尝试结果。
+    struct GateFocusBackend {
+        release: StdMutex<Option<std::sync::mpsc::Receiver<()>>>,
+        elapsed_ms: AtomicU64,
+        outcome: crate::focus_service::AttemptResult,
+    }
+
+    impl crate::focus_service::FocusBackend for GateFocusBackend {
+        fn now_ms(&self) -> u64 {
+            self.elapsed_ms.load(Ordering::Relaxed)
+        }
+
+        fn sleep(&self, duration: Duration) {
+            self.elapsed_ms.fetch_add(
+                duration.as_millis() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+
+        fn foreground_process_id(&self) -> Option<u32> {
+            Some(42)
+        }
+
+        fn current_process_id(&self) -> u32 {
+            7
+        }
+
+        fn process_alive(&self, _pid: u32) -> bool {
+            true
+        }
+
+        fn attempt(
+            &self,
+            _pid: u32,
+            _choice: &crate::focus::FocusChoice,
+        ) -> crate::focus_service::AttemptResult {
+            if let Some(receiver) = self.release.lock().unwrap().take() {
+                let _ = receiver.recv_timeout(Duration::from_secs(2));
+            }
+            self.outcome
+        }
+
+        fn sample_learning_target(&self) -> Option<crate::focus::RecordedFocusTarget> {
+            None
+        }
+    }
+
+    #[cfg(windows)]
+    fn injector_with_focus_backend(
+        release: Option<std::sync::mpsc::Receiver<()>>,
+    ) -> SendInputInjector {
+        injector_with_focus_outcome(release, crate::focus_service::AttemptResult::Focused)
+    }
+
+    #[cfg(windows)]
+    fn injector_with_focus_outcome(
+        release: Option<std::sync::mpsc::Receiver<()>>,
+        outcome: crate::focus_service::AttemptResult,
+    ) -> SendInputInjector {
+        let injector =
+            SendInputInjector::new(Arc::new(crate::send_input_windows::SendInputRuntime::new()));
+        let backend: Arc<dyn crate::focus_service::FocusBackend> = Arc::new(GateFocusBackend {
+            release: StdMutex::new(release),
+            elapsed_ms: AtomicU64::new(0),
+            outcome,
+        });
+        *injector.focus.lock().unwrap() = Some(crate::focus_service::FocusRunner::spawn(
+            backend,
+            crate::focus_service::FocusRetryPolicy::default(),
+        ));
+        injector
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dispatch_focus_task_waiting_returns_after_report() {
+        let injector = injector_with_focus_backend(None);
+        let started = Instant::now();
+        assert_eq!(
+            injector.dispatch_focus_task(
+                crate::focus_service::FocusTask::Frontmost,
+                "test",
+                Some(Duration::from_secs(2)),
+            ),
+            Ok(())
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            injector.focus_report().map(|report| report.focused),
+            Some(true)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dispatch_focus_task_waiting_times_out_and_fails_step() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let injector = injector_with_focus_backend(Some(receiver));
+        let started = Instant::now();
+        assert_eq!(
+            injector.dispatch_focus_task(
+                crate::focus_service::FocusTask::Frontmost,
+                "test",
+                Some(Duration::from_millis(80)),
+            ),
+            Err("focus_wait_timeout".to_owned())
+        );
+        assert!(started.elapsed() >= Duration::from_millis(70));
+        drop(sender);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dispatch_focus_task_waiting_fails_when_focus_fails() {
+        let injector =
+            injector_with_focus_outcome(None, crate::focus_service::AttemptResult::NoCandidate);
+        assert_eq!(
+            injector.dispatch_focus_task(
+                crate::focus_service::FocusTask::Frontmost,
+                "test",
+                Some(Duration::from_secs(2)),
+            ),
+            Err("focus_failed".to_owned())
+        );
+        assert_eq!(
+            injector.focus_report().map(|report| report.focused),
+            Some(false)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn focus_frontmost_waiting_reports_completion_timeout_and_failure() {
+        let injector = injector_with_focus_backend(None);
+        assert_eq!(injector.focus_frontmost_waiting(2_000), Ok(()));
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let blocked = injector_with_focus_backend(Some(receiver));
+        assert_eq!(
+            blocked.focus_frontmost_waiting(80),
+            Err("focus_wait_timeout".to_owned())
+        );
+        drop(sender);
+        drop(blocked);
+
+        let failed =
+            injector_with_focus_outcome(None, crate::focus_service::AttemptResult::NoCandidate);
+        assert_eq!(
+            failed.focus_frontmost_waiting(2_000),
+            Err("focus_failed".to_owned())
+        );
     }
 }

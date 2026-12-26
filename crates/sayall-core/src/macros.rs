@@ -93,11 +93,13 @@ impl MacroAction {
             Self::OpenApplication => 8_000,
             Self::WaitForApplication => 5_000,
             Self::SendShortcut => 2_000,
-            // 聚焦要等目标应用完成激活 + 聚焦服务的重试预算（默认 3 秒）；
+            // 聚焦要等目标应用完成激活 + 聚焦服务的重试预算（默认 6 秒）；
             // 早期默认 2 秒会在服务出结果前把请求打断（2026-10-19 现场：
             // DimAgent 反复 `attempts=3 reason=cancelled`，步骤报失败）。
             Self::FocusInput => 10_000,
-            Self::FocusFrontmost => 3_000,
+            // 「聚焦当前前台」同样要等聚焦服务重试预算（默认 6 秒），
+            // 不再只算提交耗时（2026-12-26）。
+            Self::FocusFrontmost => 10_000,
             Self::SystemAction => 2_000,
             Self::OpenUrl => 5_000,
             Self::RunMacro | Self::RunPowerShellScript | Self::RunBatchScript => 60_000,
@@ -1339,6 +1341,12 @@ mod tests {
     fn focus_input_timeout_covers_foreground_wait_and_retry_budget() {
         // 等目标成为前台（2.5s）+ 聚焦服务预算（6s）+ UIA 扫描开销。
         assert_eq!(MacroAction::FocusInput.default_timeout_ms(), 10_000);
+    }
+
+    #[test]
+    fn focus_frontmost_timeout_covers_retry_budget() {
+        // 等待聚焦任务结束：聚焦服务预算（6s）+ UIA 扫描开销（2026-12-26）。
+        assert_eq!(MacroAction::FocusFrontmost.default_timeout_ms(), 10_000);
     }
 
     #[test]

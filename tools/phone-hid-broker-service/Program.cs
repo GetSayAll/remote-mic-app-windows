@@ -278,6 +278,10 @@ internal sealed class BrokerService : ServiceBase
     {
         string? lastFailure = null;
         var failures = 0;
+        var tokenPolicy = new EtwTokenPolicy();
+        var clock = Stopwatch.StartNew();
+        var childSystemToken = tokenPolicy.UseSystemToken;
+        long childStartMs = 0;
         while (!token.IsCancellationRequested)
         {
             var pid = 0;
@@ -290,15 +294,36 @@ internal sealed class BrokerService : ServiceBase
             if (pid != 0)
             {
                 var alive = false;
-                try { alive = !Process.GetProcessById(pid).HasExited; }
+                int? exitCode = null;
+                try
+                {
+                    using var process = Process.GetProcessById(pid);
+                    alive = !process.HasExited;
+                    if (!alive)
+                    {
+                        try { exitCode = process.ExitCode; }
+                        catch (Exception) { }
+                    }
+                }
                 catch (Exception) { }
                 if (alive)
                 {
+                    tokenPolicy.ObserveAlive(clock.ElapsedMilliseconds - childStartMs);
                     token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
                     continue;
                 }
                 lock (etwLock) { etwChildPid = 0; etwChildSession = 0; }
                 Console.WriteLine("etw-child=exited (will retry)");
+                var livedMs = Math.Max(0, clock.ElapsedMilliseconds - childStartMs);
+                UserSessionLauncher.Note(
+                    $"child-exit pid={pid} session={session} token={(childSystemToken ? "system" : "user")} " +
+                    $"code={(exitCode.HasValue ? exitCode.Value.ToString() : "unknown")} lived_ms={livedMs}");
+                var switched = tokenPolicy.ObserveExit(childSystemToken, livedMs);
+                if (switched is not null)
+                {
+                    UserSessionLauncher.Note(
+                        $"switch reason={switched} token={(tokenPolicy.UseSystemToken ? "system" : "user")}");
+                }
                 // 会话里已没有登录用户 = 注销/会话终止（采集器被会话一起杀掉，
                 // 来不及自行恢复键盘）：按标记 fail-open 恢复，登录屏也能按键。
                 // 普通崩溃（用户仍在）只重启采集器，D2 状态与中继自动续上。
@@ -311,9 +336,17 @@ internal sealed class BrokerService : ServiceBase
                         Console.WriteLine($"d2=fail_open error={error.Message}");
                     }
                 }
+                // 连续秒退的退避（issue #603）：避免每 5s 无限重试写爆 launcher 日志。
+                var backoff = tokenPolicy.RetryDelay();
+                if (backoff > TimeSpan.Zero)
+                {
+                    token.WaitHandle.WaitOne(backoff);
+                    if (token.IsCancellationRequested) break;
+                }
             }
+            var useSystemToken = tokenPolicy.UseSystemToken;
             pid = UserSessionLauncher.TryStart(collectorExe, arguments, AppContext.BaseDirectory,
-                out var launchedSession, useSystemToken: true);
+                out var launchedSession, out var startedWithSystemToken, useSystemToken);
             if (pid == 0)
             {
                 failures += 1;
@@ -337,6 +370,8 @@ internal sealed class BrokerService : ServiceBase
                 continue;
             }
             lock (etwLock) { etwChildPid = pid; etwChildSession = launchedSession; }
+            childSystemToken = startedWithSystemToken;
+            childStartMs = clock.ElapsedMilliseconds;
             failures = 0;
             lastFailure = null;
             Console.WriteLine($"etw-child=started pid={pid} session={launchedSession}");
