@@ -776,6 +776,7 @@ fn send_edges(
     if !source_ready {
         return;
     }
+    let at = Instant::now();
     for edge in edges {
         if edge.usage == USAGE_VOICE_F5 {
             // 语音键：Phase 2 只留痕，由语音会话链路处理。
@@ -835,6 +836,7 @@ fn send_edges(
                 button,
                 is_pressed: edge.down,
             },
+            at,
         });
     }
 }
@@ -902,6 +904,7 @@ fn send_release_edges(
     engine: &mpsc::Sender<EngineMessage>,
     ordinary_requested: bool,
 ) {
+    let at = Instant::now();
     for edge in edges {
         if edge.down {
             continue;
@@ -915,6 +918,7 @@ fn send_release_edges(
                 button,
                 is_pressed: false,
             },
+            at,
         });
     }
 }
@@ -1096,6 +1100,7 @@ mod tests {
             if let EngineMessage::SourceEdge {
                 source: InputSource::Etw,
                 edge,
+                ..
             } = message
             {
                 dispatched.push((edge.button, edge.is_pressed));

@@ -165,9 +165,14 @@ fn press_path(has_hotkey: bool) -> &'static str {
     }
 }
 
-/// 等待输入法打开录音会话的响应预算；实测实时转写输入法约 2ms 打开录音。
+/// 等待输入法打开录音会话的响应预算。
+///
+/// 2026-12-25 issue #634：微信输入法暖态约 15–20ms 打开录音，但闲置数秒后的
+/// 冷态首按实测约 700ms 才出现活跃录音会话。原先 150ms 按暖态实测 2ms 设定，
+/// 会把冷态误判为“不响应”，在一次长按中途释放 SendInput 和弦并用服务虚拟键盘
+/// 重按。放宽到覆盖冷态启动；响应出现即提前返回，不拖慢暖态。
 pub(crate) const IME_CAPTURE_PROBE_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(150);
+    std::time::Duration::from_millis(1200);
 
 /// 按住说话和弦由 SYSTEM 服务虚拟键盘承担的判定（纯函数，单测覆盖）：
 /// - 管理员窗口前台：medium 的 SendInput 会被 UIPI 静默丢弃，必须升级；
@@ -4064,27 +4069,29 @@ fn handle_control(
             let target = crate::input_target::probe_captured(crate::input_target::capture_target());
             let gate_alive = crate::key_gate::is_gate_thread_alive();
             let service_ready = crate::service_inject::available();
-            let service_hold_planned =
+            let probe_candidate =
                 if typeless_tool || physical_path.is_some() || attempt_hotkey.is_none() {
+                    false
+                } else {
+                    voice_capture_probe_needed(
+                        attempt_tool,
+                        attempt_hotkey.as_ref(),
+                        target.integrity,
+                        gate_alive,
+                        service_ready,
+                    )
+                };
+            let remembered_unresponsive = probe_candidate
+                && attempt_hotkey.as_ref().is_some_and(|chord| {
+                    crate::ime_capture_probe::is_remembered_unresponsive(&chord_token(chord))
+                });
+            let service_hold_planned = remembered_unresponsive
+                || if typeless_tool || physical_path.is_some() || attempt_hotkey.is_none() {
                     false
                 } else {
                     voice_hold_via_service(attempt_hotkey.as_ref(), target.integrity, gate_alive)
                 };
-            let ime_response_probe = if typeless_tool
-                || physical_path.is_some()
-                || attempt_hotkey.is_none()
-                || service_hold_planned
-            {
-                false
-            } else {
-                voice_capture_probe_needed(
-                    attempt_tool,
-                    attempt_hotkey.as_ref(),
-                    target.integrity,
-                    gate_alive,
-                    service_ready,
-                )
-            };
+            let ime_response_probe = probe_candidate && !remembered_unresponsive;
             let fg_probe = crate::ime::foreground_probe();
             // `path=` 必须反映本轮真实派发路由（实体语音走 broker 时不能报成
             // send_input）；`voice_owner=` 再给出 §5.11 的来源归属。
@@ -4116,6 +4123,11 @@ fn handle_control(
                 crate::ime::age_label(crate::ime::tool_select_age_ms()),
                 crate::ime::age_label(crate::ime::hotkey_change_age_ms()),
             ));
+            if remembered_unresponsive {
+                gatt_note(format!(
+                    "voice_ime_probe session={session_id} outcome=remembered_unresponsive action=service_hold"
+                ));
+            }
             // 输入法的「自动检测」跟的是**系统默认录音设备**；它若不是 CABLE Output，
             // 识别就会落到内置麦克风阵列或「立体声混音」上——按键链路、语音会话、
             // 录音时长全都正常，只有识别结果对不上（2026-10-27 现场，用户改设备后
@@ -4268,7 +4280,7 @@ fn handle_control(
                 }
                 if !held_via_service {
                     let probe_baseline = if ime_response_probe {
-                        crate::ime_capture_probe::active_external_capture_pids()
+                        crate::ime_capture_probe::active_external_capture_sessions()
                     } else {
                         None
                     };
@@ -4306,12 +4318,18 @@ fn handle_control(
                                     gatt_note(format!(
                                         "voice_ime_probe session={session_id} outcome=accepted elapsed_ms={probe_elapsed_ms}"
                                     ));
+                                    crate::ime_capture_probe::remember_responsive(&chord_token(
+                                        &chord,
+                                    ));
                                 }
                                 let cancel_key = voice_hold_cancel_key(attempt_tool, &chord);
                                 *held_hotkey = Some(HeldVoiceHotkey { chord, cancel_key });
                             } else {
                                 gatt_note(format!(
                                     "voice_ime_probe session={session_id} outcome=unresponsive elapsed_ms={probe_elapsed_ms} action=service_fallback"
+                                ));
+                                crate::ime_capture_probe::remember_unresponsive(&chord_token(
+                                    &chord,
                                 ));
                                 *held_hotkey = Some(HeldVoiceHotkey {
                                     chord: chord.clone(),

@@ -1008,11 +1008,15 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             }
             // 设备已归因的键盘事件交给引擎（additive：普通键的映射投递
             // 只走本通道，钩子不再按 VK 吞键）。
-            let _ = context.engine.send(EngineMessage::Keyboard(event));
+            let _ = context
+                .engine
+                .send(EngineMessage::Keyboard { event, at: now });
         } else if header.dwType == RIM_TYPEHID.0 {
             for report in parse_raw_hid_body(body).map_err(|error| error.to_string())? {
                 let usages = decode_report_usages(report).map_err(|error| error.to_string())?;
-                let _ = context.engine.send(EngineMessage::HidUsages(usages));
+                let _ = context
+                    .engine
+                    .send(EngineMessage::HidUsages { usages, at: now });
             }
         }
         Ok(())

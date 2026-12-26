@@ -1,0 +1,27 @@
+# 微信输入法冷态长按语音键被拆成两次按下/释放（输入法响应探测 150ms 预算不足）
+
+- 发现日期：2026-12-25
+- 状态：已修复（单元测试与本机合成探针 passed；真实遥控器 + 微信输入法冷态复测 deferred）
+- 影响范围：2.0.5 预览版；Windows；RC003；微信输入法 3.0.4.27；语音输入工具「其他」+ 自定义按住说话组合键（普通前台、服务可用）
+- 功能点：其他工具自定义组合键的输入法响应探测与回退（`ime_capture_probe` / `ble.rs` / `phone_voice.rs`）
+- 现象：闲置数秒后按住语音键，左 Ctrl 在 375–406ms 先释放并立即被重新按下，一次物理长按被拆成两段。
+- 复现条件：见 GitHub issue #634——SayAll 2.0.5、RC003、微信输入法「按住说话」、左 Ctrl + 左 Win、同一输入框等 6–10 秒后按住语音键约 4 秒，松开后 1–2 秒再按作对照；第 1 轮及间隔 5.2/6.5 秒的轮次复现，间隔 0.8–3.0 秒的轮次正常。
+- 正常预期：一次物理长按只产生一组和弦按下与最终释放；松开后才释放。
+- 证据（issue #634 系统低级键盘事件与录音会话采样）：
+  - 异常轮次：左 Ctrl down（注入标志 0x10）→ 375–406ms 左 Ctrl up（0x90）→ 同毫秒附近再次 down（无注入标志 0x00）→ 最终 up（0x80）；正常轮次全程 SendInput，最终 up 为 0x90。
+  - 录音会话首次出现：异常轮次 706–734ms，正常轮次 95–101ms（相对首次 Ctrl down）；异常轮次均发生在距上轮释放 5 秒以上。
+  - 时间账：SendInput 两键间隔 80ms（`HOLD_CHORD_EVENT_GAP`）+ 探测 150ms + 反序释放间隔 80ms ≈ 310ms，加会话枚举与日志开销约 375–406ms，与观测一致；重按后的事件无注入标志，与服务虚拟 HID 键盘路径一致。
+  - v1.9.95 无该探测逻辑（`df19ccc0` 引入，首见于 v2.0.5）；v1.9.95 日志 104 次 `voice_attempt ... other + send_input` 全部成对成功，含 45 次超过 3 秒。
+- 根因：
+  - 探测预算 150ms 按暖态实测（约 2ms 打开录音）设定；微信输入法闲置数秒后的冷态首按需要约 700ms 才出现活跃录音会话，被误判为 `unresponsive`。超时后代码立即释放 SendInput 和弦并用服务虚拟 HID 重按，把一次长按拆成两段（注入标志从 0x10 变 0x00 与此一致）。
+  - `has_new_active_pid` 只比较 PID：输入法复用已有活跃录音进程、另开录音会话时也会漏判。
+  - 同一探测逻辑也用于手机语音路径。
+- 修复：
+  - `ime_capture_probe.rs`：会话标识改为 PID + `IAudioSessionControl2::GetSessionInstanceIdentifier()`——同一 PID 下另开且实例标识不同的活跃会话可判为新响应；已有非活跃会话转为活跃仍由“基线只记活跃会话”判出；任一侧实例标识读取失败时同 PID 保守视为同一会话（避免误报响应），退化回按 PID 比较。新增按组合键记忆“忽略 SendInput”结论（进程内内存，TTL 300s，到期重新探测；探测到响应清除）。
+  - `ble.rs` / `phone_voice.rs`：`IME_CAPTURE_PROBE_TIMEOUT` 150ms→1200ms（响应出现即提前返回，暖态不增加等待）；探测超时后记住组合键，后续同一组合键直接走服务虚拟键盘，不再每次等满预算；日志新增 `voice_ime_probe ... outcome=remembered_unresponsive action=service_hold`。
+- 验证：
+  - `cargo fmt --all -- --check`：passed。
+  - `cargo test --workspace`：全 workspace 0 failed（sayall-windows 841 passed / 24 ignored，sayall-windows-app 252 passed / 2 ignored，sayall-core 114 passed 等；`ime_capture_probe` 3 例覆盖新 PID/新会话实例检测、记忆 TTL/清除、全局记忆读写）；`cargo check -p sayall-windows-app --features runtime-simulation`：passed。
+  - 本机合成探针（独立进程 waveIn 延迟 600ms 打开录音会话，证据未入库）：旧 150ms 预算 `wait_for_new_active_capture` 返回 `Some(false)`（151ms，误判）；新 1200ms 预算返回 `Some(true)`（797ms，会话实例标识可读）。
+  - `deferred`：安装新包后真实 RC003 + 微信输入法冷态复测（闲置 >5s 首次长按只有一组按下/最终释放，无 375–406ms 重按）；忽略注入输入法（服务虚拟键盘回退 + 记忆路径）复测。
+- 隐私检查：仅含会话号、组合键名、相对耗时与布尔结果；未包含个人路径、设备身份、语音内容或凭据。
