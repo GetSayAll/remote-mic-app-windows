@@ -198,6 +198,14 @@ export default {
   "如果遥控器是通过外接 USB 蓝牙适配器连接的，换一个 USB 2.0 接口再试（通常是黑色接口）；部分 USB 3.0 接口会干扰蓝牙。换好后重新插拔适配器，应用会继续自动重试。":
     "If the remote uses an external USB Bluetooth adapter, try a USB 2.0 port (usually black). Some USB 3.0 ports can interfere with Bluetooth. Reconnect the adapter and SayAll will keep retrying.",
   "连接": "Connect",
+  "已连接": "Connected",
+  "未连接": "Not connected",
+  "实体遥控器": "Physical remote",
+  "可选": "Optional",
+  "当前由移动端控制": "Controlled from mobile",
+  "需要时再配对，不影响当前移动端使用":
+    "Pair it when needed; mobile control keeps working",
+  "连接实体遥控器": "Connect physical remote",
   "遥控器连接": "Remote connection",
   "设备": "Devices",
   "连接新的设备": "Connect a new device",

@@ -22,8 +22,12 @@ const props = withDefaults(
     vbCableInstalled?: boolean;
     /** 安装器刚写了按键配置：这次重启也会让遥控器按键生效。 */
     rebootPending?: boolean;
+    /** 构建期扩展来源可覆盖步骤说明文案。 */
+    ledeOverride?: string;
+    /** 本次重启是否同时让已配置的控制按键生效。 */
+    rebootAffectsControlKeys?: boolean;
   }>(),
-  { vbCableInstalled: false, rebootPending: false },
+  { vbCableInstalled: false, rebootPending: false, rebootAffectsControlKeys: true },
 );
 
 defineEmits<{
@@ -51,19 +55,22 @@ const fixTitle = computed(() => {
   <section class="onboarding-step">
     <h1>{{ t("选择语音设备") }}</h1>
     <p class="onboarding-lede">
-      {{ t("无线麦把遥控器的声音送到播放端（CABLE Input）；语音工具再从录音端（CABLE Output）读取声音。") }}
+      {{
+        props.ledeOverride ??
+        t("无线麦把遥控器的声音送到播放端（CABLE Input）；语音工具再从录音端（CABLE Output）读取声音。")
+      }}
     </p>
 
     <div v-if="recommended.length === 0" class="onboarding-card warn">
       <template v-if="vbCableInstalled">
         <h4>{{ t("VB-CABLE 已经装好") }}</h4>
-        <p>
-          {{
-            rebootPending
-              ? t("重启一次电脑后，语音设备和遥控器按键都会生效；重启后再点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）")
-              : t("重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）")
-          }}
-        </p>
+          <p>
+            {{
+              rebootPending && props.rebootAffectsControlKeys
+                ? t("重启一次电脑后，语音设备和遥控器按键都会生效；重启后再点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）")
+                : t("重启一次电脑后，语音设备就会出现在列表里；重启后再点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）")
+            }}
+          </p>
         <div class="onboarding-chips">
           <button class="onboarding-chip strong" type="button" :disabled="scanning" @click="$emit('refresh')">
             {{ scanning ? t("正在检测…") : t("重新检测") }}
@@ -82,7 +89,7 @@ const fixTitle = computed(() => {
             <span class="onboarding-num">2</span>
             <span>
               {{
-                rebootPending
+                rebootPending && props.rebootAffectsControlKeys
                   ? t("安装完成后重启电脑；这次重启也会让遥控器按键生效，再回来点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）")
                   : t("安装完成后重启电脑，再回来点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）")
               }}

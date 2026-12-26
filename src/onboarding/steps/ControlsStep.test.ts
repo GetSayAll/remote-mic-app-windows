@@ -52,4 +52,22 @@ describe("ControlsStep 按键芯片格", () => {
     expect(wrapper.text()).toContain("再按 1 个不同的普通按键。");
     wrapper.unmount();
   });
+
+  it("构建期扩展可覆盖标题、说明与空状态提示", () => {
+    const wrapper = mount(ControlsStep, {
+      props: {
+        observed: [],
+        voiceKeyMistake: false,
+        copy: {
+          title: "扩展来源按键",
+          lede: "在扩展来源里按三个不同的按键",
+          emptyHint: "还没有收到扩展来源的按键。",
+        },
+      },
+    });
+    expect(wrapper.text()).toContain("扩展来源按键");
+    expect(wrapper.text()).toContain("在扩展来源里按三个不同的按键");
+    expect(wrapper.text()).toContain("还没有收到扩展来源的按键。");
+    wrapper.unmount();
+  });
 });

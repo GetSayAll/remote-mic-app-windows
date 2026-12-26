@@ -41,6 +41,7 @@ pub const INSTALL_EVIDENCE_FILES: [&str; 4] = [
 #[serde(rename_all = "snake_case")]
 pub enum OnboardingStep {
     Welcome,
+    ControlSource,
     Remote,
     Audio,
     VoiceTool,
@@ -53,6 +54,7 @@ impl OnboardingStep {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Welcome => "welcome",
+            Self::ControlSource => "control_source",
             Self::Remote => "remote",
             Self::Audio => "audio",
             Self::VoiceTool => "voice_tool",
@@ -61,6 +63,20 @@ impl OnboardingStep {
             Self::Complete => "complete",
         }
     }
+}
+
+/// 归一化所选控制来源标识：实体遥控器型号或构建期扩展来源的稳定 token。
+/// 旧状态文件缺失时为 `None`（前端按默认来源继续）；空值/非法字符拒绝。
+pub fn normalize_control_source(value: &str) -> Option<String> {
+    if value.is_empty() || value.len() > 64 {
+        return None;
+    }
+    if !value.bytes().all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+    }) {
+        return None;
+    }
+    Some(value.to_owned())
 }
 
 impl<'de> Deserialize<'de> for OnboardingStep {
@@ -75,6 +91,7 @@ impl<'de> Deserialize<'de> for OnboardingStep {
         let value = String::deserialize(deserializer)?;
         Ok(match value.as_str() {
             "welcome" => Self::Welcome,
+            "control_source" => Self::ControlSource,
             "remote" => Self::Remote,
             // 已删除步骤的续接迁移（2026-12-07）：停在旧第④步的进度直接前进一步。
             "full_key" => Self::VoiceTool,
@@ -92,6 +109,7 @@ impl<'de> Deserialize<'de> for OnboardingStep {
 pub fn parse_step(value: &str) -> Option<OnboardingStep> {
     Some(match value {
         "welcome" => OnboardingStep::Welcome,
+        "control_source" => OnboardingStep::ControlSource,
         "remote" => OnboardingStep::Remote,
         "audio" => OnboardingStep::Audio,
         "voice_tool" => OnboardingStep::VoiceTool,
@@ -129,6 +147,8 @@ pub struct OnboardingState {
     pub flow_version: u32,
     pub completed_version: u32,
     pub step: OnboardingStep,
+    /// 所选控制来源标识；旧状态文件缺失时为 None（前端按默认来源继续）。
+    pub control_source: Option<String>,
     pub migration_version: u32,
     /// 设置页「重新运行向导」进入的向导（此前已走过当前流程版本）：允许用户跳过。
     pub allow_skip: bool,
@@ -142,6 +162,7 @@ impl Default for OnboardingState {
             flow_version: CURRENT_FLOW_VERSION,
             completed_version: 0,
             step: OnboardingStep::Welcome,
+            control_source: None,
             migration_version: CURRENT_MIGRATION_VERSION,
             allow_skip: false,
             staged: None,
@@ -176,6 +197,7 @@ impl OnboardingState {
             step: self.step.as_str(),
             is_active: self.is_active(),
             allow_skip: self.allow_skip,
+            control_source: self.control_source.clone(),
         }
     }
 }
@@ -189,6 +211,7 @@ pub struct OnboardingStateView {
     pub step: &'static str,
     pub is_active: bool,
     pub allow_skip: bool,
+    pub control_source: Option<String>,
 }
 
 /// 无状态文件时的初次判定：有任何旧安装证据即为老用户，直接标记完成。
@@ -251,6 +274,65 @@ mod tests {
         assert!(!state.is_active());
         assert_eq!(state.completed_version, CURRENT_FLOW_VERSION);
         assert_eq!(state.step, OnboardingStep::Welcome);
+    }
+
+    #[test]
+    fn control_source_step_and_selection_round_trip_with_legacy_files_readable() {
+        assert_eq!(
+            parse_step("control_source"),
+            Some(OnboardingStep::ControlSource)
+        );
+        assert_eq!(OnboardingStep::ControlSource.as_str(), "control_source");
+        assert_eq!(parse_step("control_sources"), None);
+        assert_eq!(
+            normalize_control_source("xiaomi_rc003").as_deref(),
+            Some("xiaomi_rc003")
+        );
+        assert_eq!(
+            normalize_control_source("xiaomi_rc001").as_deref(),
+            Some("xiaomi_rc001")
+        );
+        // 构建期扩展来源的稳定 token 也按同一规则接受。
+        assert_eq!(
+            normalize_control_source("extended_source").as_deref(),
+            Some("extended_source")
+        );
+        assert_eq!(normalize_control_source(""), None);
+        assert_eq!(normalize_control_source("bad source!"), None);
+
+        let mut state = OnboardingState::default();
+        state.step = OnboardingStep::ControlSource;
+        state.control_source = Some("xiaomi_rc001".to_owned());
+        let encoded = serde_json::to_string(&state).unwrap();
+        assert!(encoded.contains("\"step\":\"control_source\""));
+        assert!(encoded.contains("\"control_source\":\"xiaomi_rc001\""));
+        let decoded: OnboardingState = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, state);
+        assert_eq!(decoded.view().step, "control_source");
+        assert_eq!(
+            decoded.view().control_source.as_deref(),
+            Some("xiaomi_rc001")
+        );
+
+        // 旧状态文件没有 control_source 字段：可读且为 None（前端按默认实体遥控器继续）。
+        let legacy: OnboardingState = serde_json::from_str(
+            r#"{"flow_version":1,"completed_version":0,"step":"remote","migration_version":1}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.step, OnboardingStep::Remote);
+        assert_eq!(legacy.control_source, None);
+        assert_eq!(legacy.view().control_source, None);
+
+        // 已写入的其它来源 token 不破坏状态反序列化，由前端按自身能力决定是否可用。
+        let other: OnboardingState = serde_json::from_str(
+            r#"{"flow_version":1,"completed_version":0,"step":"remote","control_source":"extended_source","migration_version":1}"#,
+        )
+        .unwrap();
+        assert_eq!(other.control_source.as_deref(), Some("extended_source"));
+        assert_eq!(
+            other.view().control_source.as_deref(),
+            Some("extended_source")
+        );
     }
 
     #[test]
