@@ -1146,58 +1146,6 @@ impl WindowsMacroStepper {
             std::thread::sleep(std::time::Duration::from_millis(READINESS_POLL_INTERVAL_MS));
         }
     }
-
-    /// 组合动作的「打开应用」收尾：确认目标处于前台，必要时补置前并在预算内等待。
-    ///
-    /// 慢冷启动的窗口可能晚于 `activate_or_launch` 的 3 秒置前预算（注释记录的
-    /// 网易云音乐冷启动实测 4.2 秒）：`launch_app` 已按“预算内没看到窗口”返回，
-    /// 之后这里等到可见窗口就结束；若不补置前，下一步「发送快捷键」会发给旧前台。
-    /// 对齐 Mac：`openApplication` 等的是目标成为前台可见窗口。
-    fn confirm_foreground(target: &str, budget: std::time::Duration) -> bool {
-        let deadline = std::time::Instant::now() + budget;
-        await_target_foreground(
-            target,
-            deadline,
-            std::time::Instant::now,
-            crate::app_launcher::target_is_foreground,
-            |target| {
-                let _ = crate::app_launcher::activate_existing_window(target);
-            },
-            std::thread::sleep,
-        )
-    }
-}
-
-/// 前台确认循环（纯逻辑，便于单测）：已在前台立即返回；否则激活已存在窗口并在
-/// 预算内按 80ms 步长复查。绝不重新启动应用。
-#[cfg(windows)]
-fn await_target_foreground(
-    target: &str,
-    deadline: std::time::Instant,
-    mut now: impl FnMut() -> std::time::Instant,
-    mut is_foreground: impl FnMut(&str) -> bool,
-    mut activate: impl FnMut(&str),
-    mut sleep: impl FnMut(std::time::Duration),
-) -> bool {
-    let mut attempted = false;
-    loop {
-        if is_foreground(target) {
-            return true;
-        }
-        if attempted && now() >= deadline {
-            return false;
-        }
-        activate(target);
-        attempted = true;
-        if is_foreground(target) {
-            return true;
-        }
-        if now() >= deadline {
-            return false;
-        }
-        let remaining = deadline.saturating_duration_since(now());
-        sleep(remaining.min(std::time::Duration::from_millis(80)));
-    }
 }
 
 #[cfg(windows)]
@@ -1229,7 +1177,10 @@ impl MacroStepper for WindowsMacroStepper {
             if crate::app_launcher::target_is_foreground(target) {
                 return StepOutcome::Done;
             }
-            let confirmed = Self::confirm_foreground(
+            // 慢冷启动窗口可能晚于 activate_or_launch 的 3 秒置前预算（网易云
+            // 音乐冷启动实测 4.2 秒）：可见窗口出现后补一次置前并等前台，
+            // 避免下一步「发送快捷键」发给旧前台（对齐 Mac frontmostWindow）。
+            let confirmed = crate::app_launcher::confirm_target_foreground(
                 target,
                 std::time::Duration::from_millis(timeout_ms).saturating_sub(wait_started.elapsed()),
             );
@@ -2762,71 +2713,6 @@ mod tests {
     fn open_application_timeout_reports_unknown_when_process_is_running() {
         assert_eq!(open_application_timeout_outcome(true), StepOutcome::Unknown);
         assert_eq!(open_application_timeout_outcome(false), StepOutcome::Failed);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn await_target_foreground_activates_then_confirms() {
-        let base = std::time::Instant::now();
-        let elapsed = std::cell::Cell::new(0_u64);
-        let checks = std::cell::Cell::new(0_u32);
-        let activations = std::cell::Cell::new(0_u32);
-        let sleeps = std::cell::Cell::new(0_u32);
-        let confirmed = await_target_foreground(
-            "app",
-            base + std::time::Duration::from_millis(500),
-            || base + std::time::Duration::from_millis(elapsed.get()),
-            |_| {
-                let count = checks.get() + 1;
-                checks.set(count);
-                count >= 3
-            },
-            |_| activations.set(activations.get() + 1),
-            |duration| {
-                sleeps.set(sleeps.get() + 1);
-                elapsed.set(elapsed.get() + duration.as_millis() as u64);
-            },
-        );
-        assert!(confirmed);
-        assert_eq!(activations.get(), 1);
-        assert_eq!(sleeps.get(), 1);
-        assert_eq!(elapsed.get(), 80);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn await_target_foreground_stops_at_deadline() {
-        let base = std::time::Instant::now();
-        let elapsed = std::cell::Cell::new(0_u64);
-        let activations = std::cell::Cell::new(0_u32);
-        let confirmed = await_target_foreground(
-            "app",
-            base + std::time::Duration::from_millis(160),
-            || base + std::time::Duration::from_millis(elapsed.get()),
-            |_| false,
-            |_| activations.set(activations.get() + 1),
-            |duration| elapsed.set(elapsed.get() + duration.as_millis() as u64),
-        );
-        assert!(!confirmed);
-        assert_eq!(activations.get(), 2);
-        assert_eq!(elapsed.get(), 160);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn await_target_foreground_uses_one_attempt_when_budget_is_exhausted() {
-        let base = std::time::Instant::now();
-        let activations = std::cell::Cell::new(0_u32);
-        let confirmed = await_target_foreground(
-            "app",
-            base,
-            || base,
-            |_| false,
-            |_| activations.set(activations.get() + 1),
-            |_| panic!("预算为 0 不得等待"),
-        );
-        assert!(!confirmed);
-        assert_eq!(activations.get(), 1);
     }
 
     #[cfg(windows)]

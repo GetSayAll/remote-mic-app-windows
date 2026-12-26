@@ -457,9 +457,8 @@ impl SendInputInjector {
     /// 组合动作路径：提交聚焦任务并按需等待它结束。
     ///
     /// `wait_budget` 为 `None` 时保持按键映射的异步受理语义；`Some` 时等待聚焦
-    /// 任务结束，超时返回 `Err("focus_wait_timeout")`，避免后续步骤抢在 UIA
-    /// 聚焦完成之前执行。聚焦任务本身失败仍沿用「打开已成功」语义：完成后
-    /// 返回 `Ok`，结果由日志与 `focus_report` 如实汇报。
+    /// 任务结束：聚焦失败返回 `Err("focus_failed")`，超时返回
+    /// `Err("focus_wait_timeout")`，避免后续步骤抢在 UIA 聚焦完成之前执行。
     fn dispatch_focus_task(
         &self,
         task: crate::focus_service::FocusTask,
@@ -483,19 +482,25 @@ impl SendInputInjector {
             .flatten();
         let Some(completion) = completion else {
             crate::ble::gatt_note(format!(
-                "open_app_focus_{step} phase=deferred reason=focus_service_unavailable"
+                "open_app_focus_{step} phase=completed terminal_result=failed reason=focus_service_unavailable"
             ));
-            return Ok(());
+            return Err("focus_service_unavailable".to_owned());
         };
         match completion.wait(wait_budget) {
-            Some(report) => {
+            Some(report) if report.focused => {
                 crate::ble::gatt_note(format!(
-                    "open_app_focus_{step} phase=completed terminal_result={} attempts={} elapsed_ms={}",
-                    if report.focused { "passed" } else { "failed" },
-                    report.attempts,
-                    report.elapsed_ms
+                    "open_app_focus_{step} phase=completed terminal_result=passed attempts={} elapsed_ms={}",
+                    report.attempts, report.elapsed_ms
                 ));
                 Ok(())
+            }
+            Some(report) => {
+                let reason = report.reason.as_deref().unwrap_or("unknown");
+                crate::ble::gatt_note(format!(
+                    "open_app_focus_{step} phase=completed terminal_result=failed reason={reason} attempts={} elapsed_ms={}",
+                    report.attempts, report.elapsed_ms
+                ));
+                Err("focus_failed".to_owned())
             }
             None => {
                 crate::ble::gatt_note(format!(
@@ -520,16 +525,39 @@ impl SendInputInjector {
         let remaining = || {
             deadline.map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()))
         };
+        let waiting = wait_timeout_ms.is_some();
+        // 配置缺失的聚焦策略在组合动作里按「只打开」兜底：仍等待目标到前台，
+        // 避免下一步「发送快捷键」落到旧前台应用。
+        let await_foreground_when_waiting = || -> Result<(), String> {
+            if !waiting {
+                return Ok(());
+            }
+            let budget = remaining().unwrap_or(std::time::Duration::ZERO);
+            if crate::app_launcher::confirm_target_foreground(target, budget) {
+                Ok(())
+            } else {
+                crate::ble::gatt_note(
+                    "open_app_focus phase=completed terminal_result=failed reason=foreground_unconfirmed"
+                        .to_owned(),
+                );
+                Err("foreground_unconfirmed".to_owned())
+            }
+        };
         let strategy = profile
             .map(|profile| profile.strategy)
             .unwrap_or(crate::focus::FocusStrategy::OpenOnly);
         // 打开已经成功；聚焦只是附加步骤。任何聚焦配置缺失、前台等待失败或
         // 快捷键/点击注入失败都不能再把打开判为失败（否则宿主不会记录
-        // target_opened，下一条按键仍落到旧应用）。这里统一兜底，具体策略
-        // 在内部记录更精确的日志。
+        // target_opened，下一条按键仍落到旧应用）——按键映射的异步路径统一兜底；
+        // 组合动作等待路径（`waiting`）需要如实返回失败，防止下一步抢跑。
         let focus = (|| -> Result<(), String> {
             match strategy {
                 crate::focus::FocusStrategy::OpenOnly => {
+                    if waiting {
+                        // 组合动作：与「打开应用」一致，等目标成为前台后再返回，
+                        // 只等待/激活已有窗口，不抢输入框焦点（保持“只打开”语义）。
+                        return await_foreground_when_waiting();
+                    }
                     // 冷启动窗口常晚于 activate_or_launch 的内建 1.5 秒预算
                     // （2026-10-23 网易云音乐实测 4.2 秒）。按键方案要在下一按前
                     // 命中目标 App，这里再有界等一次；只等前台，不抢焦点。
@@ -558,9 +586,14 @@ impl SendInputInjector {
                     let foreground =
                         crate::app_launcher::wait_for_target_foreground(target, foreground_budget);
                     if !foreground {
-                        // 打开本身已经成功。窗口迟迟没到前台时放弃自动聚焦，
+                        // 按键映射：打开本身已经成功，窗口迟迟没到前台时放弃自动聚焦，
                         // 不把焦点抢到用户当前正在用的另一个应用上。
-                        return Ok(());
+                        // 组合动作：如实失败，避免下一步落到旧前台应用。
+                        return if waiting {
+                            Err("foreground_unconfirmed".to_owned())
+                        } else {
+                            Ok(())
+                        };
                     }
                     self.dispatch_focus_task(
                         crate::focus_service::FocusTask::LaunchThenFocus(
@@ -576,6 +609,7 @@ impl SendInputInjector {
                             "open_app_focus_shortcut phase=skipped reason=not_configured"
                                 .to_owned(),
                         );
+                        await_foreground_when_waiting()?;
                         return Ok(());
                     };
                     // 快捷键必须落在目标应用上：激活是异步的，先等目标成为前台，
@@ -607,7 +641,11 @@ impl SendInputInjector {
                             "open_app_focus_shortcut phase=skipped reason=target_not_foreground"
                                 .to_owned(),
                         );
-                        return Ok(());
+                        return if waiting {
+                            Err("foreground_unconfirmed".to_owned())
+                        } else {
+                            Ok(())
+                        };
                     }
                     match tap_with_service_fallback(self, &chord, "focus_shortcut_service") {
                         Ok(outcome) => {
@@ -628,7 +666,11 @@ impl SendInputInjector {
                                 "open_app_focus_shortcut phase=failed error_code=shortcut_injection_failed"
                                     .to_owned(),
                             );
-                            return Ok(());
+                            return if waiting {
+                                Err("focus_failed".to_owned())
+                            } else {
+                                Ok(())
+                            };
                         }
                     }
                     crate::ble::gatt_note("open_app_focus_shortcut phase=completed".to_owned());
@@ -644,14 +686,22 @@ impl SendInputInjector {
                                 "open_app_focus_click phase=skipped reason=target_not_foreground"
                                     .to_owned(),
                             );
-                            return Ok(());
+                            return if waiting {
+                                Err("foreground_unconfirmed".to_owned())
+                            } else {
+                                Ok(())
+                            };
                         }
                         if self.runtime.move_cursor_and_click(x, y).is_err() {
                             crate::ble::gatt_note(
                                 "open_app_focus_click phase=failed error_code=click_failed"
                                     .to_owned(),
                             );
-                            return Ok(());
+                            return if waiting {
+                                Err("focus_failed".to_owned())
+                            } else {
+                                Ok(())
+                            };
                         }
                         std::thread::sleep(std::time::Duration::from_millis(120));
                         let select_all = KeyChord {
@@ -664,7 +714,11 @@ impl SendInputInjector {
                                 "open_app_focus_click phase=failed error_code=select_all_failed"
                                     .to_owned(),
                             );
-                            return Ok(());
+                            return if waiting {
+                                Err("focus_failed".to_owned())
+                            } else {
+                                Ok(())
+                            };
                         }
                         crate::ble::gatt_note("open_app_focus_click phase=completed".to_owned());
                     }
@@ -680,6 +734,7 @@ impl SendInputInjector {
                             "open_app_focus_recorded_element phase=skipped reason=not_configured"
                                 .to_owned(),
                         );
+                        await_foreground_when_waiting()?;
                         return Ok(());
                     };
                     // 激活是异步完成的：先等目标成为前台，否则聚焦服务的前几次尝试
@@ -704,6 +759,7 @@ impl SendInputInjector {
                             "open_app_focus_recorded_point phase=skipped reason=not_configured"
                                 .to_owned(),
                         );
+                        await_foreground_when_waiting()?;
                         return Ok(());
                     };
                     let absolute = crate::app_launcher::recorded_point_absolute(target, &point);
@@ -714,7 +770,11 @@ impl SendInputInjector {
                                 "open_app_focus_recorded_point phase=failed error_code=point_unavailable"
                                     .to_owned(),
                             );
-                            return Ok(());
+                            return if waiting {
+                                Err("focus_failed".to_owned())
+                            } else {
+                                Ok(())
+                            };
                         }
                     };
                     if self.runtime.move_cursor_and_click(x, y).is_err() {
@@ -722,15 +782,18 @@ impl SendInputInjector {
                             "open_app_focus_recorded_point phase=failed error_code=click_failed"
                                 .to_owned(),
                         );
-                        return Ok(());
+                        return if waiting {
+                            Err("focus_failed".to_owned())
+                        } else {
+                            Ok(())
+                        };
                     }
                     Ok(())
                 }
             }
         })();
-        if wait_timeout_ms.is_some() {
-            // 组合动作等待路径：只把「等待聚焦超时」传播为步骤失败；
-            // 其余聚焦问题保持「打开已成功」语义（由日志与 focus_report 汇报）。
+        if waiting {
+            // 组合动作等待路径：聚焦失败/等待超时/前台未确认都如实传播为步骤失败。
             return focus;
         }
         focus_outcome("launch_app_and_focus", focus)
@@ -896,7 +959,15 @@ impl MappingInjector for SendInputInjector {
             return Err("聚焦服务不可用".to_owned());
         };
         match completion.wait(std::time::Duration::from_millis(timeout_ms)) {
-            Some(_report) => Ok(()),
+            Some(report) if report.focused => Ok(()),
+            Some(report) => {
+                let reason = report.reason.as_deref().unwrap_or("unknown");
+                crate::ble::gatt_note(format!(
+                    "focus_frontmost_wait phase=completed terminal_result=failed reason={reason} attempts={} elapsed_ms={}",
+                    report.attempts, report.elapsed_ms
+                ));
+                Err("focus_failed".to_owned())
+            }
             None => {
                 crate::ble::gatt_note(
                     "focus_frontmost_wait phase=completed terminal_result=failed reason=wait_timeout"
@@ -8270,10 +8341,11 @@ mod tests {
         drop(gate);
     }
 
-    /// 聚焦任务测试后端：可选放行闸门；默认立即聚焦成功。
+    /// 聚焦任务测试后端：可选放行闸门；输出固定的尝试结果。
     struct GateFocusBackend {
         release: StdMutex<Option<std::sync::mpsc::Receiver<()>>>,
         elapsed_ms: AtomicU64,
+        outcome: crate::focus_service::AttemptResult,
     }
 
     impl crate::focus_service::FocusBackend for GateFocusBackend {
@@ -8308,7 +8380,7 @@ mod tests {
             if let Some(receiver) = self.release.lock().unwrap().take() {
                 let _ = receiver.recv_timeout(Duration::from_secs(2));
             }
-            crate::focus_service::AttemptResult::Focused
+            self.outcome
         }
 
         fn sample_learning_target(&self) -> Option<crate::focus::RecordedFocusTarget> {
@@ -8320,11 +8392,20 @@ mod tests {
     fn injector_with_focus_backend(
         release: Option<std::sync::mpsc::Receiver<()>>,
     ) -> SendInputInjector {
+        injector_with_focus_outcome(release, crate::focus_service::AttemptResult::Focused)
+    }
+
+    #[cfg(windows)]
+    fn injector_with_focus_outcome(
+        release: Option<std::sync::mpsc::Receiver<()>>,
+        outcome: crate::focus_service::AttemptResult,
+    ) -> SendInputInjector {
         let injector =
             SendInputInjector::new(Arc::new(crate::send_input_windows::SendInputRuntime::new()));
         let backend: Arc<dyn crate::focus_service::FocusBackend> = Arc::new(GateFocusBackend {
             release: StdMutex::new(release),
             elapsed_ms: AtomicU64::new(0),
+            outcome,
         });
         *injector.focus.lock().unwrap() = Some(crate::focus_service::FocusRunner::spawn(
             backend,
@@ -8373,7 +8454,26 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn focus_frontmost_waiting_reports_completion_and_timeout() {
+    fn dispatch_focus_task_waiting_fails_when_focus_fails() {
+        let injector =
+            injector_with_focus_outcome(None, crate::focus_service::AttemptResult::NoCandidate);
+        assert_eq!(
+            injector.dispatch_focus_task(
+                crate::focus_service::FocusTask::Frontmost,
+                "test",
+                Some(Duration::from_secs(2)),
+            ),
+            Err("focus_failed".to_owned())
+        );
+        assert_eq!(
+            injector.focus_report().map(|report| report.focused),
+            Some(false)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn focus_frontmost_waiting_reports_completion_timeout_and_failure() {
         let injector = injector_with_focus_backend(None);
         assert_eq!(injector.focus_frontmost_waiting(2_000), Ok(()));
 
@@ -8385,5 +8485,12 @@ mod tests {
         );
         drop(sender);
         drop(blocked);
+
+        let failed =
+            injector_with_focus_outcome(None, crate::focus_service::AttemptResult::NoCandidate);
+        assert_eq!(
+            failed.focus_frontmost_waiting(2_000),
+            Err("focus_failed".to_owned())
+        );
     }
 }
