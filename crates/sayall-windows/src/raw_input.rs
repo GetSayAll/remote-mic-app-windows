@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -147,6 +147,8 @@ pub enum InputSource {
     Legacy,
     /// BthPort ETW（§5.8，Phase 2）。
     Etw,
+    /// 移动端（App / 小程序）转发的映射按键；没有原生键需要吞噬或回声校验。
+    Phone,
 }
 
 impl InputSource {
@@ -155,6 +157,7 @@ impl InputSource {
             Self::RawInput => "raw_input",
             Self::Legacy => "legacy",
             Self::Etw => "etw",
+            Self::Phone => "phone",
         }
     }
 }
@@ -441,19 +444,291 @@ pub fn button_for_keyboard(virtual_key: u16, make_code: u16) -> Option<RemoteBut
     })
 }
 
+/// 跨来源短窗去重窗口（2026-12-25，2.0.17 小米普通键一次按压执行两次动作）。
+///
+/// 同一次物理按压可能经 ETW 与 Raw Input 两个来源到达映射引擎：`OrdinaryGate`
+/// 只在 Raw Input 键盘报文「已到达」时才跳过 ETW；若 ETW 早到几毫秒（启动后
+/// 首个 Raw 报文或空闲后重开），两边都会派发，按来源分桶的并集去重无法配对两个
+/// 已经各自闭合的按下/松开周期，同一次物理按压因此执行两遍动作。这里按来源侧
+/// 记录已完成、且没有另一侧参与的按压作为「吸收令牌」：另一侧在短窗内到达的
+/// 镜像按压被整对吞掉，不进入状态并集。令牌按先后一对一消费，快速连按/双击时
+/// 一击对一击，不会整段压制；判定使用消息到达时刻（发送端捕获），引擎线程被
+/// open_app/宏动作阻塞时排队消息仍按真实到达间隔判定。
+const CROSS_SOURCE_DEDUP_WINDOW: Duration = Duration::from_millis(150);
+
+/// 被吞掉的镜像按压在未收到配对松开时，最多按「同一次按压」继续吞多久；
+/// 超过后视为释放报告丢失，允许该来源重新开始新按压。
+const CROSS_SOURCE_SUPPRESS_TIMEOUT: Duration = Duration::from_millis(150);
+
+/// 同一物理按压经 ETW 完成之后，Raw 侧的键盘与 HID 两条通道可能都送来镜像
+/// （两条通道共用 Raw 侧）；两条通道的按下沿在极短时间差内成对出现。该窗口
+/// 只用于让已吸收的按压连带吞掉同侧另一通道，不消耗第二枚令牌；远小于去重窗，
+/// 也不影响同通道快速连按/双击。
+const CROSS_SOURCE_SIBLING_SKEW: Duration = Duration::from_millis(40);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DedupChannel {
+    RawKeyboard,
+    RawHid,
+    Etw,
+    Legacy,
+}
+
+impl DedupChannel {
+    fn index(self) -> usize {
+        match self {
+            Self::RawKeyboard => 0,
+            Self::RawHid => 1,
+            Self::Etw => 2,
+            Self::Legacy => 3,
+        }
+    }
+
+    fn side(self) -> DedupSide {
+        match self {
+            Self::RawKeyboard | Self::RawHid => DedupSide::Raw,
+            Self::Etw => DedupSide::Etw,
+            Self::Legacy => DedupSide::Legacy,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DedupSide {
+    Raw,
+    Etw,
+    Legacy,
+}
+
+impl DedupSide {
+    const ALL: [Self; 3] = [Self::Raw, Self::Etw, Self::Legacy];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Raw => 0,
+            Self::Etw => 1,
+            Self::Legacy => 2,
+        }
+    }
+
+    fn bit(self) -> u8 {
+        1 << self.index()
+    }
+}
+
+/// 单按键的跨来源去重状态。
+///
+/// `held` / `suppressed` 按通道区分（Raw 的键盘与 HID 报文共用 Raw 侧，但释放
+/// 报告互相独立）；「吸收令牌」按来源侧记账。
+#[derive(Debug, Default)]
+struct ButtonDedup {
+    held: [Option<Instant>; 4],
+    suppressed: [Option<Instant>; 4],
+    /// 当前这次物理按压（放行按下的并集周期）参与过的来源侧位掩码。
+    participants: u8,
+    /// 每个来源侧最近完成的「单侧独占按压」完成时刻；按先后一对一吸收另一侧
+    /// 在短窗内迟到的镜像按压。
+    tokens: [Vec<Instant>; 3],
+    /// 最近一次为另一侧吸收的按压（先到通道 + 到达时刻）：同侧另一条 Raw 通道
+    /// 在 [`CROSS_SOURCE_SIBLING_SKEW`] 内送来同一物理按压时一并吞掉。
+    absorbed_press: Option<(DedupChannel, Instant)>,
+}
+
+impl ButtonDedup {
+    fn is_idle(&self) -> bool {
+        self.held.iter().all(Option::is_none)
+            && self.suppressed.iter().all(Option::is_none)
+            && self.participants == 0
+            && self.tokens.iter().all(Vec::is_empty)
+            && self.absorbed_press.is_none()
+    }
+
+    fn expire_absorbed(&mut self, at: Instant) {
+        if self.absorbed_press.is_some_and(|(_, since)| {
+            at.saturating_duration_since(since) > CROSS_SOURCE_SIBLING_SKEW
+        }) {
+            self.absorbed_press = None;
+        }
+    }
+
+    fn prune_tokens(&mut self, at: Instant) {
+        for tokens in &mut self.tokens {
+            tokens
+                .retain(|token| at.saturating_duration_since(*token) <= CROSS_SOURCE_DEDUP_WINDOW);
+        }
+    }
+
+    fn accepts_down(&mut self, channel: DedupChannel, at: Instant) -> bool {
+        let index = channel.index();
+        if let Some(since) = self.suppressed[index] {
+            if at.saturating_duration_since(since) <= CROSS_SOURCE_SUPPRESS_TIMEOUT {
+                // 同一次被吞按压的重复按下（如键盘自动重复）：继续吞掉。
+                return false;
+            }
+            self.suppressed[index] = None;
+        }
+        if self.held[index].is_some() {
+            // 同通道重复按下（自动重复）：交给并集层幂等合并。
+            return true;
+        }
+        self.expire_absorbed(at);
+        let side = channel.side();
+        if let Some((burst_channel, burst_at)) = self.absorbed_press {
+            if burst_channel != channel
+                && burst_channel.side() == side
+                && at.saturating_duration_since(burst_at) <= CROSS_SOURCE_SIBLING_SKEW
+            {
+                // 同侧另一通道（键盘/HID）送来的同一按压镜像：一并吞掉。
+                self.suppressed[index] = Some(at);
+                return false;
+            }
+        }
+        self.prune_tokens(at);
+        for other in DedupSide::ALL {
+            if other == side {
+                continue;
+            }
+            let tokens = &mut self.tokens[other.index()];
+            if let Some(position) = tokens
+                .iter()
+                .position(|token| at.saturating_duration_since(*token) <= CROSS_SOURCE_DEDUP_WINDOW)
+            {
+                tokens.remove(position);
+                self.suppressed[index] = Some(at);
+                self.absorbed_press = Some((channel, at));
+                return false;
+            }
+        }
+        self.held[index] = Some(at);
+        self.participants |= side.bit();
+        true
+    }
+
+    fn accepts_up(&mut self, channel: DedupChannel, at: Instant) -> bool {
+        let index = channel.index();
+        self.expire_absorbed(at);
+        if self.suppressed[index].take().is_some() {
+            return false;
+        }
+        if self.held[index].take().is_none() {
+            return true;
+        }
+        if self.held.iter().all(Option::is_none) {
+            let side = channel.side();
+            if self.participants == side.bit() {
+                self.tokens[side.index()].push(at);
+            }
+            self.participants = 0;
+            self.prune_tokens(at);
+        }
+        true
+    }
+
+    fn observe_release(&mut self, channel: DedupChannel) {
+        self.suppressed[channel.index()] = None;
+    }
+
+    fn clear_channel(&mut self, channel: DedupChannel) {
+        let index = channel.index();
+        self.held[index] = None;
+        self.suppressed[index] = None;
+        if self
+            .absorbed_press
+            .is_some_and(|(burst, _)| burst == channel)
+        {
+            self.absorbed_press = None;
+        }
+        if self.held.iter().all(Option::is_none) {
+            self.participants = 0;
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct CrossSourceDedup {
+    buttons: BTreeMap<RemoteButton, ButtonDedup>,
+}
+
+impl CrossSourceDedup {
+    fn accept_down(&mut self, button: RemoteButton, channel: DedupChannel, at: Instant) -> bool {
+        self.buttons
+            .entry(button)
+            .or_default()
+            .accepts_down(channel, at)
+    }
+
+    fn accept_up(&mut self, button: RemoteButton, channel: DedupChannel, at: Instant) -> bool {
+        let Some(state) = self.buttons.get_mut(&button) else {
+            return true;
+        };
+        let accepted = state.accepts_up(channel, at);
+        if state.is_idle() {
+            self.buttons.remove(&button);
+        }
+        accepted
+    }
+
+    fn observe_release(&mut self, button: RemoteButton, channel: DedupChannel) {
+        let Some(state) = self.buttons.get_mut(&button) else {
+            return;
+        };
+        state.observe_release(channel);
+        if state.is_idle() {
+            self.buttons.remove(&button);
+        }
+    }
+
+    fn clear_channel(&mut self, channel: DedupChannel) {
+        self.buttons.retain(|_, state| {
+            state.clear_channel(channel);
+            !state.is_idle()
+        });
+    }
+
+    fn clear(&mut self) {
+        self.buttons.clear();
+    }
+}
+
+fn dedup_channel_for_source(source: InputSource) -> Option<DedupChannel> {
+    match source {
+        InputSource::RawInput => Some(DedupChannel::RawKeyboard),
+        InputSource::Etw => Some(DedupChannel::Etw),
+        InputSource::Legacy => Some(DedupChannel::Legacy),
+        // 手机是独立设备，不与实体遥控器的 ETW/Raw 镜像共用跨来源去重。
+        InputSource::Phone => None,
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ButtonStateMerger {
     keyboard: BTreeSet<RemoteButton>,
     legacy: BTreeSet<RemoteButton>,
     etw: BTreeSet<RemoteButton>,
+    phone: BTreeSet<RemoteButton>,
     hid: BTreeSet<RemoteButton>,
+    dedup: CrossSourceDedup,
 }
 
 impl ButtonStateMerger {
     pub fn update_keyboard(&mut self, event: RawKeyboardEvent) -> Vec<ButtonEdge> {
+        self.update_keyboard_at(event, Instant::now())
+    }
+
+    /// 带到达时刻的键盘事件入口（跨来源去重按 `at` 判定，不取处理时刻）。
+    pub fn update_keyboard_at(&mut self, event: RawKeyboardEvent, at: Instant) -> Vec<ButtonEdge> {
         let Some(button) = event.button() else {
             return Vec::new();
         };
+        let accepted = if event.is_pressed() {
+            self.dedup
+                .accept_down(button, DedupChannel::RawKeyboard, at)
+        } else {
+            self.dedup.accept_up(button, DedupChannel::RawKeyboard, at)
+        };
+        if !accepted {
+            return Vec::new();
+        }
         let before = self.active_buttons();
         if event.is_pressed() {
             self.keyboard.insert(button);
@@ -470,13 +745,33 @@ impl ButtonStateMerger {
         button: RemoteButton,
         is_pressed: bool,
     ) -> Vec<ButtonEdge> {
+        self.apply_keyboard_button_edge_at(button, is_pressed, Instant::now())
+            .0
+    }
+
+    /// 带到达时刻的键盘边沿入口；第二返回值 `false` 表示被跨来源去重吞掉。
+    pub fn apply_keyboard_button_edge_at(
+        &mut self,
+        button: RemoteButton,
+        is_pressed: bool,
+        at: Instant,
+    ) -> (Vec<ButtonEdge>, bool) {
+        let accepted = if is_pressed {
+            self.dedup
+                .accept_down(button, DedupChannel::RawKeyboard, at)
+        } else {
+            self.dedup.accept_up(button, DedupChannel::RawKeyboard, at)
+        };
+        if !accepted {
+            return (Vec::new(), false);
+        }
         let before = self.active_buttons();
         if is_pressed {
             self.keyboard.insert(button);
         } else {
             self.keyboard.remove(&button);
         }
-        edges_between(&before, &self.active_buttons())
+        (edges_between(&before, &self.active_buttons()), true)
     }
 
     /// 应用带来源标签的边沿（RC003 三键的 legacy/ETW 来源；§5.8/§5.10）。
@@ -487,8 +782,30 @@ impl ButtonStateMerger {
         is_pressed: bool,
         source: InputSource,
     ) -> Vec<ButtonEdge> {
+        self.apply_source_edge_at(button, is_pressed, source, Instant::now())
+            .0
+    }
+
+    /// 带到达时刻的来源边沿入口；第二返回值 `false` 表示被跨来源去重吞掉。
+    pub fn apply_source_edge_at(
+        &mut self,
+        button: RemoteButton,
+        is_pressed: bool,
+        source: InputSource,
+        at: Instant,
+    ) -> (Vec<ButtonEdge>, bool) {
         if source == InputSource::RawInput {
-            return self.apply_keyboard_button_edge(button, is_pressed);
+            return self.apply_keyboard_button_edge_at(button, is_pressed, at);
+        }
+        if let Some(channel) = dedup_channel_for_source(source) {
+            let accepted = if is_pressed {
+                self.dedup.accept_down(button, channel, at)
+            } else {
+                self.dedup.accept_up(button, channel, at)
+            };
+            if !accepted {
+                return (Vec::new(), false);
+            }
         }
         let before = self.active_buttons();
         let bucket = self.source_bucket(source);
@@ -497,12 +814,15 @@ impl ButtonStateMerger {
         } else {
             bucket.remove(&button);
         }
-        edges_between(&before, &self.active_buttons())
+        (edges_between(&before, &self.active_buttons()), true)
     }
 
     /// 来源级释放：只取消该来源持有的按键，其他来源的手势不受影响
     /// （§5.8：不得用全局 `release_all` 收尾 ETW 手势）。
     pub fn release_source(&mut self, source: InputSource) -> Vec<ButtonEdge> {
+        if let Some(channel) = dedup_channel_for_source(source) {
+            self.dedup.clear_channel(channel);
+        }
         if source == InputSource::RawInput {
             let before = self.active_buttons();
             self.keyboard.clear();
@@ -528,8 +848,32 @@ impl ButtonStateMerger {
 
     /// 应用一份 HID 报文的 usage 集合（绝对状态），返回语义边沿。
     pub fn update_hid_usages(&mut self, usages: BTreeSet<u16>) -> Vec<ButtonEdge> {
+        self.update_hid_usages_at(usages, Instant::now())
+    }
+
+    /// 带到达时刻的 HID 报文入口（跨来源去重按 `at` 判定）。
+    pub fn update_hid_usages_at(&mut self, usages: BTreeSet<u16>, at: Instant) -> Vec<ButtonEdge> {
+        let mut filtered = usages.clone();
+        for (button, usage) in REMOTE_BUTTON_USAGES {
+            let incoming = usages.contains(&usage);
+            let current = self.hid.contains(&button);
+            match (incoming, current) {
+                (true, false) => {
+                    if !self.dedup.accept_down(button, DedupChannel::RawHid, at) {
+                        filtered.remove(&usage);
+                    }
+                }
+                (false, true) => {
+                    self.dedup.accept_up(button, DedupChannel::RawHid, at);
+                }
+                (false, false) => {
+                    self.dedup.observe_release(button, DedupChannel::RawHid);
+                }
+                (true, true) => {}
+            }
+        }
         let before = self.active_buttons();
-        self.hid = usages.into_iter().filter_map(button_for_usage).collect();
+        self.hid = filtered.into_iter().filter_map(button_for_usage).collect();
         edges_between(&before, &self.active_buttons())
     }
 
@@ -538,7 +882,9 @@ impl ButtonStateMerger {
         self.keyboard.clear();
         self.legacy.clear();
         self.etw.clear();
+        self.phone.clear();
         self.hid.clear();
+        self.dedup.clear();
         active
             .into_iter()
             .map(|button| ButtonEdge {
@@ -553,6 +899,7 @@ impl ButtonStateMerger {
             InputSource::RawInput => &mut self.keyboard,
             InputSource::Legacy => &mut self.legacy,
             InputSource::Etw => &mut self.etw,
+            InputSource::Phone => &mut self.phone,
         }
     }
 
@@ -560,6 +907,7 @@ impl ButtonStateMerger {
         self.keyboard
             .union(&self.legacy)
             .chain(self.etw.iter())
+            .chain(self.phone.iter())
             .chain(self.hid.iter())
             .copied()
             .collect()
@@ -627,6 +975,31 @@ mod tests {
                 is_pressed: false
             }]
         );
+    }
+
+    #[test]
+    fn phone_source_is_independent_from_physical_buckets() {
+        let mut merger = ButtonStateMerger::default();
+        merger.apply_source_edge(RemoteButton::Back, true, InputSource::Phone);
+        merger.apply_keyboard_button_edge(RemoteButton::Left, true);
+        // 物理会话释放另一个键，不影响手机按住的键。
+        assert_eq!(
+            merger.release_source(InputSource::RawInput),
+            vec![ButtonEdge {
+                button: RemoteButton::Left,
+                is_pressed: false
+            }]
+        );
+        assert!(merger.active_button_set().contains(&RemoteButton::Back));
+        // 手机通道释放只抬起自己的键。
+        assert_eq!(
+            merger.release_source(InputSource::Phone),
+            vec![ButtonEdge {
+                button: RemoteButton::Back,
+                is_pressed: false
+            }]
+        );
+        assert!(merger.active_button_set().is_empty());
     }
 
     #[test]
@@ -884,5 +1257,286 @@ mod tests {
         assert_eq!(releases.len(), 2);
         assert!(releases.iter().all(|edge| !edge.is_pressed));
         assert!(merger.release_all().is_empty());
+    }
+    fn edge(button: RemoteButton, is_pressed: bool) -> Vec<ButtonEdge> {
+        vec![ButtonEdge { button, is_pressed }]
+    }
+
+    /// 设备移除/监听器停止触发的 `release_all` 必须同时清掉跨来源去重状态：
+    /// 之后短窗内的新边沿不得被旧的吸收令牌误吞。
+    #[test]
+    fn release_all_clears_cross_source_dedup_state() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let home = RemoteButton::Home;
+        let mut merger = ButtonStateMerger::default();
+        assert_eq!(
+            merger.apply_source_edge_at(home, true, InputSource::Etw, t0),
+            (edge(home, true), true)
+        );
+        assert_eq!(
+            merger.apply_source_edge_at(home, false, InputSource::Etw, t0 + ms(1)),
+            (edge(home, false), true)
+        );
+        assert!(merger.release_all().is_empty());
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0100), t0 + ms(2)),
+            edge(home, true)
+        );
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0101), t0 + ms(3)),
+            edge(home, false)
+        );
+    }
+
+    /// 2.0.17 现场：ETW 先派发完整 Down/Up，1ms 后 Raw Input 的镜像边沿到达。
+    /// 镜像按下/松开必须整对被吞掉，只产生一轮并集边沿，且不残留按下状态。
+    #[test]
+    fn etw_completed_press_absorbs_late_raw_keyboard_and_hid_mirrors() {
+        let t0 = Instant::now();
+        let home = RemoteButton::Home;
+        let ms = Duration::from_millis;
+
+        let mut merger = ButtonStateMerger::default();
+        assert_eq!(
+            merger.apply_source_edge_at(home, true, InputSource::Etw, t0),
+            (edge(home, true), true)
+        );
+        assert_eq!(
+            merger.apply_source_edge_at(home, false, InputSource::Etw, t0 + ms(1)),
+            (edge(home, false), true)
+        );
+        // Raw Input 键盘镜像（VK 0x24 = Home），在短窗内迟到。
+        assert!(merger
+            .update_keyboard_at(keyboard(0x24, 0x0100), t0 + ms(2))
+            .is_empty());
+        assert!(merger
+            .update_keyboard_at(keyboard(0x24, 0x0101), t0 + ms(3))
+            .is_empty());
+        assert!(merger.active_button_set().is_empty());
+        // 吞掉的镜像 Up 不得变成错误释放：下一次真实按压照常产生边沿。
+        let late = t0 + ms(200);
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0100), late),
+            edge(home, true)
+        );
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0101), late + ms(1)),
+            edge(home, false)
+        );
+
+        // HID 报文镜像同样被吞掉（usage 0x004A = Home）。
+        let t1 = t0 + Duration::from_secs(1);
+        assert_eq!(
+            merger.apply_source_edge_at(home, true, InputSource::Etw, t1),
+            (edge(home, true), true)
+        );
+        assert_eq!(
+            merger.apply_source_edge_at(home, false, InputSource::Etw, t1 + ms(1)),
+            (edge(home, false), true)
+        );
+        assert!(merger
+            .update_hid_usages_at(BTreeSet::from([0x004A]), t1 + ms(2))
+            .is_empty());
+        assert!(merger
+            .update_hid_usages_at(BTreeSet::new(), t1 + ms(3))
+            .is_empty());
+        assert!(merger.active_button_set().is_empty());
+        let after = t1 + ms(200);
+        assert_eq!(
+            merger.update_hid_usages_at(BTreeSet::from([0x004A]), after),
+            edge(home, true)
+        );
+        assert_eq!(
+            merger.update_hid_usages_at(BTreeSet::new(), after + ms(1)),
+            edge(home, false)
+        );
+    }
+
+    /// 同一物理按压的镜像若经 Raw 侧两条通道（键盘 + HID）先后到达，只消耗
+    /// 一枚吸收令牌，另一通道在极短时间差内一并吞掉，不得触发第二次边沿。
+    #[test]
+    fn etw_completed_press_absorbs_concurrent_keyboard_and_hid_mirrors() {
+        let t0 = Instant::now();
+        let home = RemoteButton::Home;
+        let ms = Duration::from_millis;
+        let mut merger = ButtonStateMerger::default();
+        assert_eq!(
+            merger.apply_source_edge_at(home, true, InputSource::Etw, t0),
+            (edge(home, true), true)
+        );
+        assert_eq!(
+            merger.apply_source_edge_at(home, false, InputSource::Etw, t0 + ms(1)),
+            (edge(home, false), true)
+        );
+        // 两条 Raw 通道的镜像按下沿相差 1ms：键盘先到消耗令牌，HID 走同按压连带吸收。
+        assert!(merger
+            .update_keyboard_at(keyboard(0x24, 0x0100), t0 + ms(2))
+            .is_empty());
+        assert!(merger
+            .update_hid_usages_at(BTreeSet::from([0x004A]), t0 + ms(3))
+            .is_empty());
+        assert!(merger
+            .update_keyboard_at(keyboard(0x24, 0x0101), t0 + ms(4))
+            .is_empty());
+        assert!(merger
+            .update_hid_usages_at(BTreeSet::new(), t0 + ms(5))
+            .is_empty());
+        assert!(merger.active_button_set().is_empty());
+        // 连带吸收不产生额外令牌：超窗后的新 Raw 按压照常成击。
+        let after = t0 + ms(300);
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0100), after),
+            edge(home, true)
+        );
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0101), after + ms(1)),
+            edge(home, false)
+        );
+    }
+
+    /// 反方向：Raw Input 先完成一次按压，短窗内迟到的 ETW 镜像同样被吞掉
+    /// （`OrdinaryGate` 之外的第二道兜底）。
+    #[test]
+    fn raw_completed_press_absorbs_late_etw_mirror() {
+        let t0 = Instant::now();
+        let home = RemoteButton::Home;
+        let ms = Duration::from_millis;
+        let mut merger = ButtonStateMerger::default();
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0100), t0),
+            edge(home, true)
+        );
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0101), t0 + ms(1)),
+            edge(home, false)
+        );
+        assert_eq!(
+            merger.apply_source_edge_at(home, true, InputSource::Etw, t0 + ms(2)),
+            (Vec::new(), false)
+        );
+        assert_eq!(
+            merger.apply_source_edge_at(home, false, InputSource::Etw, t0 + ms(3)),
+            (Vec::new(), false)
+        );
+        assert!(merger.active_button_set().is_empty());
+        // 吞掉的镜像不产生吸收令牌：后续新的 ETW 按压仍正常。
+        let t1 = t0 + ms(200);
+        assert_eq!(
+            merger.apply_source_edge_at(home, true, InputSource::Etw, t1),
+            (edge(home, true), true)
+        );
+        assert_eq!(
+            merger.apply_source_edge_at(home, false, InputSource::Etw, t1 + ms(1)),
+            (edge(home, false), true)
+        );
+    }
+
+    /// 去重不能压制快速连按/双击：吸收令牌按先后一次按压消费一次，第二击
+    /// 即使在短窗内也照常产生边沿；超窗后的新按压更不受影响。
+    #[test]
+    fn cross_source_dedup_keeps_fast_repeat_and_after_window_presses() {
+        let t0 = Instant::now();
+        let home = RemoteButton::Home;
+        let ms = Duration::from_millis;
+        let mut merger = ButtonStateMerger::default();
+        assert_eq!(
+            merger.apply_source_edge_at(home, true, InputSource::Etw, t0),
+            (edge(home, true), true)
+        );
+        assert_eq!(
+            merger.apply_source_edge_at(home, false, InputSource::Etw, t0 + ms(1)),
+            (edge(home, false), true)
+        );
+        // 第一击的 Raw 镜像：被吞。
+        assert!(merger
+            .update_keyboard_at(keyboard(0x24, 0x0100), t0 + ms(2))
+            .is_empty());
+        assert!(merger
+            .update_keyboard_at(keyboard(0x24, 0x0101), t0 + ms(3))
+            .is_empty());
+        // 第二击（间隔 80ms，仍在 150ms 去重窗内）从 Raw 先到：必须正常成击。
+        let second = t0 + ms(80);
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0100), second),
+            edge(home, true)
+        );
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0101), second + ms(1)),
+            edge(home, false)
+        );
+        // 同一物理第二击的 ETW 迟到镜像：被第二击吸收，不产生第三轮。
+        assert_eq!(
+            merger.apply_source_edge_at(home, true, InputSource::Etw, second + ms(2)),
+            (Vec::new(), false)
+        );
+        assert_eq!(
+            merger.apply_source_edge_at(home, false, InputSource::Etw, second + ms(3)),
+            (Vec::new(), false)
+        );
+        // 超过去重窗的新按压仍正常。
+        let after = t0 + ms(400);
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0100), after),
+            edge(home, true)
+        );
+        assert_eq!(
+            merger.update_keyboard_at(keyboard(0x24, 0x0101), after + ms(1)),
+            edge(home, false)
+        );
+    }
+
+    /// 双来源时间重叠时仍由并集去重完成，只产生一轮边沿；该按压由两侧共同
+    /// 参与时不产生吸收令牌，紧接着的同源新按压不得被吞。
+    #[test]
+    fn cross_source_overlap_union_stays_single_and_leaves_no_token() {
+        let t0 = Instant::now();
+        let home = RemoteButton::Home;
+        let ms = Duration::from_millis;
+        let mut merger = ButtonStateMerger::default();
+        assert_eq!(
+            merger.apply_source_edge_at(home, true, InputSource::Etw, t0),
+            (edge(home, true), true)
+        );
+        assert!(merger
+            .update_keyboard_at(keyboard(0x24, 0x0100), t0 + ms(1))
+            .is_empty());
+        assert!(merger
+            .update_keyboard_at(keyboard(0x24, 0x0101), t0 + ms(2))
+            .is_empty());
+        assert_eq!(
+            merger.apply_source_edge_at(home, false, InputSource::Etw, t0 + ms(3)),
+            (edge(home, false), true)
+        );
+        assert!(merger.active_button_set().is_empty());
+        assert_eq!(
+            merger.apply_source_edge_at(home, true, InputSource::Etw, t0 + ms(20)),
+            (edge(home, true), true)
+        );
+        assert_eq!(
+            merger.apply_source_edge_at(home, false, InputSource::Etw, t0 + ms(21)),
+            (edge(home, false), true)
+        );
+    }
+
+    /// D2 改绑后 Raw Input 静默、ETW 是唯一来源：连续快速按压全部放行。
+    #[test]
+    fn etw_only_presses_are_never_deduplicated() {
+        let t0 = Instant::now();
+        let home = RemoteButton::Home;
+        let ms = Duration::from_millis;
+        let mut merger = ButtonStateMerger::default();
+        for index in 0..3u64 {
+            let at = t0 + ms(index * 30);
+            assert_eq!(
+                merger.apply_source_edge_at(home, true, InputSource::Etw, at),
+                (edge(home, true), true)
+            );
+            assert_eq!(
+                merger.apply_source_edge_at(home, false, InputSource::Etw, at + ms(1)),
+                (edge(home, false), true)
+            );
+        }
+        assert!(merger.active_button_set().is_empty());
     }
 }

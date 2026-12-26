@@ -47,4 +47,31 @@ describe("AudioStep 安装/待重启文案", () => {
     expect(missing.text()).toContain("这次重启也会让遥控器按键生效");
     missing.unmount();
   });
+
+  it("构建期扩展可覆盖说明文案并关闭重启关联控制按键的说明", () => {
+    const missing = mount(AudioStep, {
+      props: {
+        ...baseProps,
+        rebootPending: true,
+        ledeOverride: "扩展来源的声音送到播放端（CABLE Input）。",
+        rebootAffectsControlKeys: false,
+      },
+    });
+    expect(missing.text()).toContain("扩展来源的声音送到播放端（CABLE Input）。");
+    expect(missing.text()).toContain("安装完成后重启电脑，再回来点「重新检测」");
+    expect(missing.text()).not.toContain("遥控器按键生效");
+    missing.unmount();
+
+    const installed = mount(AudioStep, {
+      props: {
+        ...baseProps,
+        vbCableInstalled: true,
+        rebootPending: true,
+        rebootAffectsControlKeys: false,
+      },
+    });
+    expect(installed.text()).toContain("重启一次电脑后，语音设备就会出现在列表里");
+    expect(installed.text()).not.toContain("遥控器按键都会生效");
+    installed.unmount();
+  });
 });

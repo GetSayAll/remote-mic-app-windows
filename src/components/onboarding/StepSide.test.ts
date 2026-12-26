@@ -1,4 +1,5 @@
 import { mount } from "@vue/test-utils";
+import { defineComponent } from "vue";
 import { describe, expect, it } from "vitest";
 import type { SidePanel } from "../../onboarding/panel";
 import StepSide from "./StepSide.vue";
@@ -43,5 +44,58 @@ describe("StepSide", () => {
 
     expect(wrapper.get(".onboarding-side").classes()).not.toContain("is-empty");
     expect(wrapper.find(".onboarding-check-card").exists()).toBe(true);
+  });
+
+  it("uses the matching Xiaomi photo for each selected model in the right pane", () => {
+    const rc003 = mount(StepSide, {
+      props: {
+        panel: {
+          visual: "remote",
+          cardTitle: "控制方式检查",
+          rows: [{ label: "已选择控制设备", state: "ok" }],
+        },
+      },
+    });
+    expect(rc003.get("img.side-photo").attributes("src")).toBe(
+      "/RC003-remote-photo@2x.webp",
+    );
+    rc003.unmount();
+
+    const rc001 = mount(StepSide, {
+      props: {
+        panel: {
+          visual: "remote-rc001",
+          cardTitle: "控制方式检查",
+          rows: [{ label: "已选择控制设备", state: "ok" }],
+        },
+      },
+    });
+    expect(rc001.get("img.side-photo").attributes("src")).toBe(
+      "/RC001-remote-photo@2x.webp",
+    );
+    rc001.unmount();
+  });
+
+  it("renders a build-time custom visual and keeps it visible when requested", () => {
+    const CustomVisual = defineComponent({
+      template: '<div class="custom-visual">custom</div>',
+    });
+    const wrapper = mount(StepSide, {
+      props: {
+        panel: {
+          visual: "remote",
+          customVisual: CustomVisual,
+          keepVisual: true,
+          captionPill: true,
+          caption: "扩展说明",
+          cardTitle: "连接检查",
+          rows: [{ label: "已连接", state: "ok" }],
+        },
+      },
+    });
+    expect(wrapper.find(".custom-visual").exists()).toBe(true);
+    expect(wrapper.find("img.side-photo").exists()).toBe(false);
+    expect(wrapper.get(".onboarding-side").classes()).toContain("keep-visual");
+    expect(wrapper.get(".side-caption").classes()).toContain("side-caption--pill");
   });
 });

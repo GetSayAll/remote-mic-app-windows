@@ -1407,8 +1407,11 @@ fn clear_phone_remote_trusted_devices(
 #[tauri::command]
 fn start_phone_remote_web(
     state: tauri::State<'_, AppState>,
+    source: Option<String>,
 ) -> Result<remote::PhoneRemoteSnapshot, String> {
-    state.phone_remote.start_web()
+    state
+        .phone_remote
+        .start_web_with_source(source.as_deref().unwrap_or("manual"))
 }
 
 #[tauri::command]
@@ -4016,6 +4019,29 @@ async fn save_onboarding_step(
     }
 }
 
+#[tauri::command]
+async fn save_onboarding_control_source(
+    source: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<onboarding::OnboardingStateView, String> {
+    let Some(source) = onboarding::normalize_control_source(&source) else {
+        sayall_windows::gatt_note(
+            "onboarding event=control_source_save phase=completed terminal_result=failed error_domain=validation error_code=unknown_control_source retryable=true".to_owned(),
+        );
+        return Err("未知的控制方式".to_owned());
+    };
+    let settings = state.settings.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        settings.save_onboarding_control_source(source)
+    })
+    .await
+    {
+        Ok(Ok(value)) => Ok(value.view()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(onboarding_blocking_failure("control_source_save")),
+    }
+}
+
 /// 设置页「重新运行设置向导」：只重置向导进度，不清除设备/映射/音频/其他设置。
 #[tauri::command]
 async fn restart_onboarding(
@@ -6487,6 +6513,14 @@ pub fn run() {
                     let show_result = window.show();
                     let _ = window.set_focus();
                     let visible_after = window.is_visible().unwrap_or(true);
+                    // 页面可能早于窗口显示就完成加载并触发 `loaded_hidden` 挂起；
+                    // 启动显示路径必须同步恢复主 WebView，否则窗口可见但页面停在
+                    // 挂起态，表现为启动即白屏（2026-12-24 现场）。
+                    #[cfg(windows)]
+                    if visible_after && !main_window_hidden(app.handle()) {
+                        MINIMIZE_TRANSITION.clear();
+                        resume_webviews_after_show(app.handle(), "startup_show");
+                    }
                     sayall_windows::gatt_note(format!(
                         "startup feature=main_window_visibility action=decide terminal_result={} visible={} reason={} onboarding_active={onboarding_active} completed_update={completed_update} open_window_at_launch={} show_result={show_result:?} visible_before={visible_before} visible_after={visible_after}",
                         if visible_after { "passed" } else { "failed" },
@@ -7345,6 +7379,7 @@ pub fn run() {
         set_auto_switch_input_method,
         get_onboarding_state,
         save_onboarding_step,
+        save_onboarding_control_source,
         restart_onboarding,
         complete_onboarding,
         skip_onboarding,
@@ -7540,6 +7575,7 @@ pub fn run() {
         set_auto_switch_input_method,
         get_onboarding_state,
         save_onboarding_step,
+        save_onboarding_control_source,
         restart_onboarding,
         complete_onboarding,
         skip_onboarding,
@@ -8719,6 +8755,27 @@ mod ui_hint_tests {
             source[start..end].contains("resume_webviews_after_show"),
             "自身窗口经 app_launcher ShowWindow 显示后必须恢复挂起的 WebView，\
              否则托盘隐藏再经按键打开会白屏"
+        );
+    }
+
+    /// 启动时页面可能在窗口显示前加载完成，`on_page_load(Finished)` 会按
+    /// `loaded_hidden` 挂起主 WebView；启动显示路径随后只调用了 `window.show()`，
+    /// 漏掉恢复会偶发启动即白屏（2026-12-24 现场：页面 30.674 完成，suspend
+    /// 30.740 提交、窗口 30.887 显示，挂起 31.103 完成且全程没有 resume）。
+    #[test]
+    fn startup_show_resumes_webview_suspended_before_window_visible() {
+        let source = include_str!("lib.rs");
+        let start = source
+            .find("let show_result = window.show();")
+            .expect("启动显示分支必须调用 window.show()");
+        let end = source[start..]
+            .find("let hide_result = window.hide();")
+            .map(|offset| start + offset)
+            .expect("启动显示分支后必须有隐藏分支");
+        let branch = &source[start..end];
+        assert!(
+            branch.contains("resume_webviews_after_show") && branch.contains("startup_show"),
+            "启动显示窗口后必须恢复可能已按 loaded_hidden 挂起的主 WebView，否则启动会白屏"
         );
     }
 

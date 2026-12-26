@@ -634,6 +634,12 @@ export interface ConnectionSnapshot {
    * 老快照没有此字段按 `false` 处理。
    */
   resumedFromSleep?: boolean;
+  /**
+   * 最近一次连接失败是否为 Windows 拒绝访问语音服务（Rust `gatt_access_denied`，issue #621）。
+   * 现场：链路已连上、普通按键正常，但语音特征枚举持续被拒；连接页据此给出
+   * 「删除配对重配」的排查卡。老快照没有此字段按 `false` 处理。
+   */
+  gattAccessDenied?: boolean;
 }
 
 /** 与 Rust `VoiceAudioHealth` 逐字对应。 */
@@ -697,6 +703,36 @@ export interface WebRemoteSnapshot {
   deviceName: string | null;
   miniProgramCode: string | null;
   failureCode?: string | null;
+  /** 快照代次；旧宿主或公开构建可能没有该字段。 */
+  generation?: number;
+  /** 代内递增序号；与 generation 一起判定快照新旧。 */
+  sequence?: number;
+  /** 宿主正在准备（授权、退避、取码或等待旧任务释放）。 */
+  preparing?: boolean;
+  /** 被限流时的冷却结束时刻（Unix 秒）。 */
+  retryAt?: number | null;
+}
+
+export type PhoneRemoteStartSource = "manual" | "auto" | "retry";
+
+/**
+ * 先比代次，再比代内序号。旧宿主仍可连续更新，收到完整序号后不再回退。
+ */
+export function isNewerWebRemoteSnapshot(
+  incoming: WebRemoteSnapshot,
+  current: WebRemoteSnapshot | null | undefined,
+): boolean {
+  if (!current) return true;
+  const incomingGeneration = incoming.generation;
+  const incomingSequence = incoming.sequence;
+  const currentGeneration = current.generation;
+  const currentSequence = current.sequence;
+  if (currentGeneration === undefined || currentSequence === undefined) return true;
+  if (incomingGeneration === undefined || incomingSequence === undefined) return false;
+  if (incomingGeneration !== currentGeneration) {
+    return incomingGeneration > currentGeneration;
+  }
+  return incomingSequence >= currentSequence;
 }
 
 export interface PhoneRemoteApproval {
@@ -1134,10 +1170,12 @@ export async function clearPhoneRemoteTrustedDevices(): Promise<PhoneRemoteSnaps
   return invoke<PhoneRemoteSnapshot>("clear_phone_remote_trusted_devices");
 }
 
-export async function startPhoneRemoteWeb(): Promise<PhoneRemoteSnapshot> {
+export async function startPhoneRemoteWeb(
+  source: PhoneRemoteStartSource = "manual",
+): Promise<PhoneRemoteSnapshot> {
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
-    snapshot.web = { ...snapshot.web, state: "waiting_for_scan" };
+    snapshot.web = { ...snapshot.web, state: "waiting_for_scan", preparing: false };
     browserSnapshot.phoneRemote = snapshot;
     return browserPhoneRemoteSnapshot();
   }
@@ -1146,7 +1184,9 @@ export async function startPhoneRemoteWeb(): Promise<PhoneRemoteSnapshot> {
   } catch (error) {
     console.error("[phone-remote] button titles", error);
   }
-  const snapshot = await invoke<PhoneRemoteSnapshot>("start_phone_remote_web");
+  const snapshot = await invoke<PhoneRemoteSnapshot>("start_phone_remote_web", {
+    source,
+  });
   startPhoneRemoteTitleSync();
   return snapshot;
 }
@@ -1885,6 +1925,8 @@ export interface OnboardingState {
   isActive: boolean;
   /** 设置页「重新运行向导」进入（此前已走过向导）：允许用户跳过直接返回主界面。 */
   allowSkip: boolean;
+  /** 所选控制来源标识（实体型号或构建期扩展来源 token）；旧进度缺失时为 null。 */
+  controlSource?: string | null;
 }
 
 /**
@@ -1897,6 +1939,7 @@ const BROWSER_ONBOARDING_STATE: OnboardingState = {
   step: "complete",
   isActive: false,
   allowSkip: false,
+  controlSource: null,
 };
 
 export async function getOnboardingState(): Promise<OnboardingState> {
@@ -1911,6 +1954,14 @@ export async function saveOnboardingStep(step: string): Promise<OnboardingState>
     return { ...BROWSER_ONBOARDING_STATE };
   }
   return invoke<OnboardingState>("save_onboarding_step", { step });
+}
+
+/** 保存所选控制来源标识（实体型号或构建期扩展来源 token）。 */
+export async function saveOnboardingControlSource(source: string): Promise<OnboardingState> {
+  if (!isTauriRuntime()) {
+    return { ...BROWSER_ONBOARDING_STATE, controlSource: source };
+  }
+  return invoke<OnboardingState>("save_onboarding_control_source", { source });
 }
 
 /** 设置页「重新运行设置向导」：只重置向导进度，不清除设备/映射/音频/其他设置。 */

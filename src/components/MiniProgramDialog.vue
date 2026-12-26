@@ -31,6 +31,8 @@ const props = defineProps<{
   busy?: "start" | "disconnect" | "";
   message?: string;
   failureCode?: string | null;
+  /** 被限流时的剩余冷却秒数；大于 0 时禁用重新连接。 */
+  retryAfterSeconds?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -70,6 +72,12 @@ const failureText = computed(() => {
       return t("小程序遥控需要 Plus 会员，请先开通 Plus");
     case "upgrade_required":
       return t("当前版本不支持新的云端会话，请更新无线麦 SayAll 后重试");
+    case "rate_limited": {
+      const seconds = props.retryAfterSeconds ?? 0;
+      return seconds > 0
+        ? t("请求过于频繁，请在 {seconds} 秒后重试", { seconds })
+        : t("请求过于频繁，请稍后重试");
+    }
     case "network_unavailable":
       return t("无法连接云端手机遥控服务，请检查网络后重试");
     case "invalid_response":
@@ -179,6 +187,9 @@ const failureText = computed(() => {
             />
             <div v-else class="mini-program-code-placeholder">
               <span v-if="busy === 'start'">{{ t("正在生成小程序码…") }}</span>
+              <span v-else-if="(retryAfterSeconds ?? 0) > 0">
+                {{ t("请求过于频繁，请在 {seconds} 秒后重试", { seconds: retryAfterSeconds ?? 0 }) }}
+              </span>
               <span v-else>{{ t("小程序码暂时无法加载") }}</span>
             </div>
             <p class="mini-program-caption">{{ t("微信扫码，自动连接") }}</p>
@@ -194,7 +205,7 @@ const failureText = computed(() => {
             <button
               type="button"
               class="secondary-button"
-              :disabled="busy !== ''"
+              :disabled="busy !== '' || (retryAfterSeconds ?? 0) > 0"
               @click="emit('start')"
             >
               {{ t("重试") }}
@@ -319,7 +330,7 @@ const failureText = computed(() => {
           v-else-if="canStart"
           type="button"
           class="primary-button"
-          :disabled="busy !== ''"
+          :disabled="busy !== '' || (retryAfterSeconds ?? 0) > 0"
           @click="emit('start')"
         >
           {{ busy === "start" ? t("正在连接…") : t("重新连接") }}

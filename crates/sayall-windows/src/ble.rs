@@ -20,7 +20,7 @@ use sayall_core::settings::{ChromecastVoiceMode, VoiceInputTool};
 use sayall_core::{AtvvCommand, AtvvVoicePipeline, PipelineOutput, VoiceSessionState};
 use std::collections::VecDeque;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
     mpsc::{self, Receiver, Sender},
     Arc, Mutex, MutexGuard, OnceLock,
 };
@@ -93,6 +93,12 @@ const GATT_ASYNC_TIMEOUT: Duration = Duration::from_secs(5);
 /// `gatt_unreachable`。10 秒覆盖系统自身的失败窗口，同时仍能兜住
 /// 2026-10-21 那种永不返回的调用。
 const GATT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+/// 包在可放弃线程之外的 GATT 调用安全余量（issue #618）。
+///
+/// `wait_async` 的上限只兜住「异步操作一直不完成」，兜不住同步启动调用或
+/// 超时后的 `Cancel()` 自己长时间阻塞；外层等待比内部超时多留这段余量，
+/// 让正常超时先按既有语义返回，只有真的卡死才由外层放弃线程。
+const GATT_CALL_GUARD_GRACE: Duration = Duration::from_secs(3);
 /// 连接成功后就绪，电量订阅与型号枚举延后这么久再执行（2026-12-13）。
 ///
 /// 这两项各带一次「新特征/新服务的首次 ATT 交互」，冷链路实测约 0.6 s + 0.1 s；
@@ -122,6 +128,14 @@ const PROMOTION_QUIET_WINDOW: Duration = RECONNECT_BASE_DELAY;
 const KEY_ACTIVITY_RETRY_WINDOW: Duration = Duration::from_secs(15);
 /// 命中按键活动时的重试延迟：只把下一轮提前，不推进退避、不计一次失败。
 const PROMPT_RETRY_DELAY: Duration = Duration::from_millis(300);
+/// 「遥控器此刻确实在工作」的按键活动窗口（2026-12-13 起任意按键都算）。
+const REMOTE_ACTIVITY_WINDOW: Duration = Duration::from_secs(3);
+
+/// 最近 `window` 内是否见过遥控器真实按键（任意键，含语音键）。
+fn remote_activity_within(window: Duration) -> bool {
+    crate::key_suppressor::remote_voice_activity_within(window)
+        || crate::key_suppressor::remote_key_activity_within(window)
+}
 
 /// 一次失败之后走哪条后续路径（纯判定，单测覆盖）。
 ///
@@ -169,9 +183,14 @@ fn press_path(has_hotkey: bool) -> &'static str {
     }
 }
 
-/// 等待输入法打开录音会话的响应预算；实测实时转写输入法约 2ms 打开录音。
+/// 等待输入法打开录音会话的响应预算。
+///
+/// 2026-12-25 issue #634：微信输入法暖态约 15–20ms 打开录音，但闲置数秒后的
+/// 冷态首按实测约 700ms 才出现活跃录音会话。原先 150ms 按暖态实测 2ms 设定，
+/// 会把冷态误判为“不响应”，在一次长按中途释放 SendInput 和弦并用服务虚拟键盘
+/// 重按。放宽到覆盖冷态启动；响应出现即提前返回，不拖慢暖态。
 pub(crate) const IME_CAPTURE_PROBE_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(150);
+    std::time::Duration::from_millis(1200);
 
 /// 按住说话和弦由 SYSTEM 服务虚拟键盘承担的判定（纯函数，单测覆盖）：
 /// - 管理员窗口前台：medium 的 SendInput 会被 UIPI 静默丢弃，必须升级；
@@ -1151,6 +1170,10 @@ pub(crate) enum WorkerMessage {
     ///
     /// 只提前、不门控：本信号缺失时重连行为与改造前完全一致。
     RemoteDeviceArrived,
+    /// 设备对象创建后注册的链路观察器看到 `ConnectionStatus` 变为 connected
+    /// （issue #618：自启首连请求挂起或失败后，链路恢复应自动重做一次完整
+    /// 连接，而不是等重启进程）。与 `RemoteDeviceArrived` 同一套提前重连判定。
+    LinkConnectedObserved,
     /// 强制重建 BLE 链路（§5.4 绑定前提）：采集器/中继晚于首连就位时，
     /// 断开重连让 Uncached 服务发现重新上线，绑定状态机才能拿到证据。
     /// 仅在语音空闲时执行（按住会话不被打断）。
@@ -1455,6 +1478,11 @@ fn worker_loop(
                                             }
                                         }
                                     }
+                                    record_connection_failure_kind(
+                                        &state,
+                                        &error,
+                                        connection_generation,
+                                    );
                                 }
                             }
                         } else if voice_stream_stalled(
@@ -1721,6 +1749,7 @@ fn worker_loop(
                             &user_facing_connection_error(error, false),
                         );
                     }
+                    record_connection_failure_kind(&state, error, connection_generation);
                 }
                 let _ = reply.send(result);
             }
@@ -1847,6 +1876,21 @@ fn worker_loop(
                     last_attempt_finished,
                     &mut suppressed_promotions,
                     "device_arrived",
+                );
+            }
+            WorkerMessage::LinkConnectedObserved => {
+                // 链路从 disconnected 变为 connected（尝试期外的恢复信号）：
+                // 与设备到达同一判定——只提前，不门控、不新增等待。
+                advance_reconnect(
+                    &session,
+                    &preferred_device_id,
+                    system_suspended,
+                    &mut backoff,
+                    &mut reconnect_deadline,
+                    &state,
+                    last_attempt_finished,
+                    &mut suppressed_promotions,
+                    "link_connected",
                 );
             }
             WorkerMessage::Control {
@@ -2339,6 +2383,44 @@ fn next_remote_absent(probe: Option<bool>, previous: Option<&ConnectionSnapshot>
     probe.unwrap_or_else(|| previous.is_some_and(|snapshot| snapshot.remote_absent))
 }
 
+/// 重连尝试开始时是否沿用上一轮的「Windows 拒绝访问」标记（纯判定，单测覆盖）。
+///
+/// 每次尝试都会按默认值重建快照；若这里不沿用，排查卡会在每次重试（数秒）
+/// 期间反复消失又出现。连接成功后快照正常重建（`false`），本轮失败的具体
+/// 错误再经 [`record_connection_failure_kind`] 改写它。
+fn next_gatt_access_denied(previous: Option<&ConnectionSnapshot>, reconnecting: bool) -> bool {
+    reconnecting && previous.is_some_and(|snapshot| snapshot.gatt_access_denied)
+}
+
+/// 把本轮失败的类别写回快照，并在「Windows 拒绝访问」状态翻转时落取证行。
+///
+/// 现场（issue #621）：完整重启后链路 connected、普通按键正常、ATVV 服务发现
+/// 成功，但特征枚举持续返回 `gatt_access_denied`（status 3），5 条访问路径
+/// 全部失败，删配对重配才恢复。`observed` / `cleared` 两行用于日志里直接
+/// 定位这段状态从何时开始、被什么错误打断。
+fn record_connection_failure_kind(
+    state: &Arc<Mutex<ConnectionSnapshot>>,
+    error: &PlatformError,
+    connection_generation: u64,
+) {
+    let denied = matches!(error, PlatformError::GattAccessDenied(_));
+    let mut snapshot = lock(state);
+    let previous = snapshot.gatt_access_denied;
+    snapshot.gatt_access_denied = denied;
+    let attempt = snapshot.reconnect_attempt;
+    drop(snapshot);
+    if denied && !previous {
+        gatt_note(format!(
+            "ble_access_denied phase=observed connection_generation={connection_generation} attempt={attempt} error_domain=bluetooth error_code=gatt_access_denied retryable=true"
+        ));
+    } else if !denied && previous {
+        gatt_note(format!(
+            "ble_access_denied phase=cleared connection_generation={connection_generation} attempt={attempt} next_error_code={}",
+            ble_error_code(error)
+        ));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn attempt_connection(
     device_id: &str,
@@ -2385,9 +2467,7 @@ fn attempt_connection(
     // 2026-12-13 起**任意按键**都算（原先只认语音键）：用户按的是 OK 键，而界面
     // 提示写的是「按一下遥控器任意键唤醒」，两者必须一致，否则这句话在非恢复链上
     // 失效——广播缺席时按 OK 键仍被缺席门跳过。
-    let remote_active_recently =
-        crate::key_suppressor::remote_voice_activity_within(Duration::from_secs(3))
-            || crate::key_suppressor::remote_key_activity_within(Duration::from_secs(3));
+    let remote_active_recently = remote_activity_within(REMOTE_ACTIVITY_WINDOW);
     if !remote_active_recently
         && probe_due_now(
             reconnecting,
@@ -2411,6 +2491,7 @@ fn attempt_connection(
                 address,
                 stop_probe_on_target || absent_known,
                 probe_window,
+                "failure_streak",
             ) {
                 Ok(observation) => {
                     probed_remote_absent = Some(observation.target_absent());
@@ -2520,6 +2601,7 @@ fn attempt_connection(
         reconnect_attempt,
         remote_absent: next_remote_absent(probed_remote_absent, previous.as_ref()),
         resumed_from_sleep,
+        gatt_access_denied: next_gatt_access_denied(previous.as_ref(), reconnecting),
         ..ConnectionSnapshot::default()
     };
     apply_input_connection_phase(if reconnecting {
@@ -2535,6 +2617,7 @@ fn attempt_connection(
         *connection_generation,
         reconnecting,
         reconnect_attempt,
+        probed_remote_absent,
     ) {
         Ok(connected) => connected,
         Err(error) => {
@@ -3088,28 +3171,36 @@ fn log_device_access(device: &BluetoothLEDevice, connection_generation: u64, att
     ));
 }
 
-/// 注册只读的早期链路观察器。
+/// 注册早期链路观察器。
 ///
 /// `ConnectionStatusChanged` 的功能性订阅目前要等 `service_discovery` 和特征
 /// 订阅成功后才建立；失败的尝试因此看不到 Windows 是否短暂连上。这里在
-/// 设备对象创建后立刻注册一个只调用 `gatt_note` 的观察器，不发送 worker
-/// 消息、不改变重连状态机。成功路径在 `finish` 前释放，失败路径由
+/// 设备对象创建后立刻注册：每次状态变化落一条 `gatt_note`，并在链路变为
+/// connected 时向 worker 发 `LinkConnectedObserved` 提前重连（issue #618：
+/// 首连请求挂起/失败后链路恢复，应自动重做一次完整连接，而不是等重启进程）。
+/// 它不改状态机、不新增等待：`LinkConnectedObserved` 只走 `advance_reconnect`
+/// 的“提前重连”路径。成功路径在 `finish` 前释放，失败路径由
 /// `PendingBleConnection::cleanup` 释放，保持注册/释放配对。
-fn register_diagnostic_link_observer(
+fn register_link_observer(
     pending: &mut PendingBleConnection,
     connection_generation: u64,
     attempt: u32,
+    sender: Sender<WorkerMessage>,
 ) {
     let started = Instant::now();
     let handler = TypedEventHandler::<BluetoothLEDevice, windows::core::IInspectable>::new(
         move |device, _| {
             if let Some(device) = device.as_ref() {
+                let status = device.ConnectionStatus().ok();
                 gatt_note(link_observed_note(
                     connection_generation,
                     attempt,
-                    device.ConnectionStatus().ok(),
+                    status,
                     started.elapsed().as_millis(),
                 ));
+                if status == Some(BluetoothConnectionStatus::Connected) {
+                    let _ = sender.send(WorkerMessage::LinkConnectedObserved);
+                }
             }
             Ok(())
         },
@@ -3405,6 +3496,41 @@ fn should_skip_absent_connect(
         && !remote_hid_present
         && !(resumed_from_sleep && reconnect_attempt == 0)
         && reconnect_attempt < GATE_MAX_SKIPS_BEFORE_DOOR
+}
+
+/// 断链上的连接尝试是否要先做一次被动扫描（纯判定，单测覆盖）。
+///
+/// issue #618（2026-12-22 现场）：登录自启时遥控器还在休眠、Windows 侧链路
+/// 还没连上。启动首轮此前不做任何校验，链路 `disconnected` 也直接盲发
+/// Uncached 服务发现——Windows 对不可达设备白等约 7.7 秒才返回状态 1，
+/// 严重时 WinRT 调用本身长时间不返回，把单线程的 BLE worker 永久卡住
+/// （现场 19.4 秒 / 2.7 小时 / 10.8 小时，只有重启进程才恢复）。
+///
+/// 现在只要满足「重连链 × 链路未连接 × 本轮此前没有探测结论 × 缺席门在
+/// 假设缺席时会跳过」，就由调用方先做一次被动扫描：见到目标照旧开门，
+/// 探测无结论按原行为开门兜底，只有确证目标缺席才跳过本轮（走缺席态短
+/// 扫描重试，等广播/按键/HID 到达再开门）。睡眠恢复首轮（attempt 0）与
+/// 第 `GATE_MAX_SKIPS_BEFORE_DOOR` 轮起的兜底开门语义保持不变。
+fn disconnected_link_requires_probe(
+    reconnecting: bool,
+    link_status: Option<BluetoothConnectionStatus>,
+    probed_absent: Option<bool>,
+    remote_active_recently: bool,
+    remote_hid_present: bool,
+    resumed_from_sleep: bool,
+    reconnect_attempt: u32,
+) -> bool {
+    reconnecting
+        && link_status == Some(BluetoothConnectionStatus::Disconnected)
+        && probed_absent.is_none()
+        && should_skip_absent_connect(
+            reconnecting,
+            Some(true),
+            remote_active_recently,
+            remote_hid_present,
+            resumed_from_sleep,
+            reconnect_attempt,
+        )
 }
 
 /// 缺席态的下一轮：短间隔连续扫描，不计一次「真正的失败」。
@@ -4389,27 +4515,29 @@ fn handle_control(
             let target = crate::input_target::probe_captured(crate::input_target::capture_target());
             let gate_alive = crate::key_gate::is_gate_thread_alive();
             let service_ready = crate::service_inject::available();
-            let service_hold_planned =
+            let probe_candidate =
                 if typeless_tool || physical_path.is_some() || attempt_hotkey.is_none() {
+                    false
+                } else {
+                    voice_capture_probe_needed(
+                        attempt_tool,
+                        attempt_hotkey.as_ref(),
+                        target.integrity,
+                        gate_alive,
+                        service_ready,
+                    )
+                };
+            let remembered_unresponsive = probe_candidate
+                && attempt_hotkey.as_ref().is_some_and(|chord| {
+                    crate::ime_capture_probe::is_remembered_unresponsive(&chord_token(chord))
+                });
+            let service_hold_planned = remembered_unresponsive
+                || if typeless_tool || physical_path.is_some() || attempt_hotkey.is_none() {
                     false
                 } else {
                     voice_hold_via_service(attempt_hotkey.as_ref(), target.integrity, gate_alive)
                 };
-            let ime_response_probe = if typeless_tool
-                || physical_path.is_some()
-                || attempt_hotkey.is_none()
-                || service_hold_planned
-            {
-                false
-            } else {
-                voice_capture_probe_needed(
-                    attempt_tool,
-                    attempt_hotkey.as_ref(),
-                    target.integrity,
-                    gate_alive,
-                    service_ready,
-                )
-            };
+            let ime_response_probe = probe_candidate && !remembered_unresponsive;
             let fg_probe = crate::ime::foreground_probe();
             // `path=` 必须反映本轮真实派发路由（实体语音走 broker 时不能报成
             // send_input）；`voice_owner=` 再给出 §5.11 的来源归属。
@@ -4441,6 +4569,11 @@ fn handle_control(
                 crate::ime::age_label(crate::ime::tool_select_age_ms()),
                 crate::ime::age_label(crate::ime::hotkey_change_age_ms()),
             ));
+            if remembered_unresponsive {
+                gatt_note(format!(
+                    "voice_ime_probe session={session_id} outcome=remembered_unresponsive action=service_hold"
+                ));
+            }
             // 输入法的「自动检测」跟的是**系统默认录音设备**；它若不是 CABLE Output，
             // 识别就会落到内置麦克风阵列或「立体声混音」上——按键链路、语音会话、
             // 录音时长全都正常，只有识别结果对不上（2026-10-27 现场，用户改设备后
@@ -4593,7 +4726,7 @@ fn handle_control(
                 }
                 if !held_via_service {
                     let probe_baseline = if ime_response_probe {
-                        crate::ime_capture_probe::active_external_capture_pids()
+                        crate::ime_capture_probe::active_external_capture_sessions()
                     } else {
                         None
                     };
@@ -4631,12 +4764,18 @@ fn handle_control(
                                     gatt_note(format!(
                                         "voice_ime_probe session={session_id} outcome=accepted elapsed_ms={probe_elapsed_ms}"
                                     ));
+                                    crate::ime_capture_probe::remember_responsive(&chord_token(
+                                        &chord,
+                                    ));
                                 }
                                 let cancel_key = voice_hold_cancel_key(attempt_tool, &chord);
                                 *held_hotkey = Some(HeldVoiceHotkey { chord, cancel_key });
                             } else {
                                 gatt_note(format!(
                                     "voice_ime_probe session={session_id} outcome=unresponsive elapsed_ms={probe_elapsed_ms} action=service_fallback"
+                                ));
+                                crate::ime_capture_probe::remember_unresponsive(&chord_token(
+                                    &chord,
                                 ));
                                 *held_hotkey = Some(HeldVoiceHotkey {
                                     chord: chord.clone(),
@@ -5648,6 +5787,7 @@ impl BleSession {
         connection_generation: u64,
         reconnecting: bool,
         reconnect_attempt: u32,
+        probed_remote_absent: Option<bool>,
     ) -> Result<Self, PlatformError> {
         // FromIdAsync 官方要求从 UI 线程调用，因为它可能触发访问授权；本工作
         // 线程是 MTA，现场偶发 ERROR_NOT_ENOUGH_MEMORY，随后 WinRT 请求卡住，
@@ -5673,12 +5813,64 @@ impl BleSession {
             },
         )?;
         let mut pending = PendingBleConnection::new(device, address, connection_generation);
+        let link_status_at_create = pending.device().ConnectionStatus().ok();
         gatt_note(format!(
             "ble_device phase=created connection_generation={connection_generation} attempt={reconnect_attempt} link_status={}",
-            link_status_token(pending.device().ConnectionStatus().ok())
+            link_status_token(link_status_at_create)
         ));
+        // issue #618：断链上不盲发 GATT 发现。登录自启时遥控器还在休眠，
+        // 链路 disconnected 时直接做 Uncached 服务发现要么白等系统约 7.7 秒
+        // 失败，要么 WinRT 调用同步阻塞把单线程 worker 永久卡住。这里按真实
+        // 状态补一次缺席门：HID 在位 / 刚有按键 / 恢复首轮 / 到兜底上限时
+        // 直接开门；否则先被动扫描，确证目标缺席才跳过本轮（走缺席态短扫描
+        // 重试，等广播/按键/HID 到达再开门），见到目标或探测无结论照旧开门。
+        if disconnected_link_requires_probe(
+            reconnecting,
+            link_status_at_create,
+            probed_remote_absent,
+            remote_activity_within(REMOTE_ACTIVITY_WINDOW),
+            crate::key_gate::listener_active(),
+            lock(state).resumed_from_sleep,
+            reconnect_attempt,
+        ) {
+            match advertisement_probe::probe_with_timeout(
+                reconnect_attempt,
+                address,
+                true,
+                advertisement_probe::PROBE_WINDOW,
+                "link_disconnected",
+            ) {
+                Ok(observation) if observation.target_absent() => {
+                    gatt_note(advertisement_probe::probe_note(&observation));
+                    gatt_note(format!(
+                        "ble_connect phase=skipped reason=link_disconnected_target_absent attempt={reconnect_attempt}"
+                    ));
+                    GATE_SKIPPED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return Err(PlatformError::GattUnreachable(
+                        "链路尚未连接且遥控器不在空口广播，本轮跳过开连接门".to_owned(),
+                    ));
+                }
+                Ok(observation) => {
+                    gatt_note(advertisement_probe::probe_note(&observation));
+                    gatt_note(format!(
+                        "ble_connect evidence=link_disconnected_target_seen attempt={reconnect_attempt} gate_open=true"
+                    ));
+                }
+                Err(failure) => {
+                    gatt_note(advertisement_probe::probe_failure_note(
+                        reconnect_attempt,
+                        failure,
+                    ));
+                }
+            }
+        }
         log_device_access(pending.device(), connection_generation, reconnect_attempt);
-        register_diagnostic_link_observer(&mut pending, connection_generation, reconnect_attempt);
+        register_link_observer(
+            &mut pending,
+            connection_generation,
+            reconnect_attempt,
+            sender.clone(),
+        );
         pending.maintain_session =
             establish_maintain_session(pending.device(), connection_generation);
         let parameters_sender = sender.clone();
@@ -7106,6 +7298,169 @@ pub(crate) fn spawn_uncached_service_refresh(address: u64) {
         });
 }
 
+/// 仍挂在辅助后台线程里、还没返回的 WinRT 调用数（issue #618）：包括「超时被
+/// 放弃的有界调用」和「迟迟不返回的异步取消线程」。
+///
+/// 这些线程会继续持有设备/服务/操作对象引用；重试若无上限累积，重复失败会把
+/// Windows BLE 资源耗尽（2026-09-16 的 `0x80070008` 教训）。达到上限后新的
+/// 有界调用快速失败、新的异步取消直接跳过，等挂起调用真正返回后计数回落再恢复。
+static STUCK_WINRT_CALLS: AtomicUsize = AtomicUsize::new(0);
+/// 同时挂起的 WinRT 辅助调用上限。
+const MAX_STUCK_WINRT_CALLS: usize = 3;
+
+/// 超时后的 `IAsyncOperation::Cancel()` 交给独立线程发出。
+///
+/// issue #618（2026-12-22 现场）：Bluetooth GATT 栈半死状态下 `Cancel()` 自己
+/// 可能长时间不返回；旧实现把它同步放在超时分支里、且排在超时日志之前，结果
+/// 连 `async_wait` 超时行都没有出现，单线程 BLE worker 永久卡在超时分支。
+/// 放到独立线程后超时分支立即返回 `OperationTimedOut`，取消迟到与否都不影响
+/// worker 继续清理、退避和响应链路/设备到达事件。取消线程运行期间计入
+/// [`STUCK_WINRT_CALLS`]，到上限后不再创建新线程（直接丢弃 operation 引用）。
+fn cancel_winrt_operation_async<T>(operation: IAsyncOperation<T>)
+where
+    T: windows::core::RuntimeType + 'static,
+{
+    let pending_stuck = STUCK_WINRT_CALLS.load(Ordering::Acquire);
+    if pending_stuck >= MAX_STUCK_WINRT_CALLS {
+        gatt_note(format!(
+            "async_wait_cancel action=skipped reason=stuck_calls_cap pending_stuck={pending_stuck} cap={MAX_STUCK_WINRT_CALLS}"
+        ));
+        return;
+    }
+    STUCK_WINRT_CALLS.fetch_add(1, Ordering::AcqRel);
+    let spawned = thread::Builder::new()
+        .name("sayall-winrt-cancel".to_owned())
+        .spawn(move || {
+            struct StuckCallGuard;
+            impl Drop for StuckCallGuard {
+                fn drop(&mut self) {
+                    STUCK_WINRT_CALLS.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _guard = StuckCallGuard;
+            let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+            let _ = operation.Cancel();
+            if initialized {
+                unsafe { RoUninitialize() };
+            }
+        });
+    if spawned.is_err() {
+        STUCK_WINRT_CALLS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// 一次有界调用的生命周期：`done` 由辅助线程收尾（含 panic 展开）置位，
+/// `abandoned` 由外层超时置位；只有「超时放弃且调用仍在跑」才计入挂起数，
+/// 两者在同一把锁下更新，避免计数与状态竞态。
+struct BoundedCallSlot {
+    done: bool,
+    abandoned: bool,
+}
+
+struct BoundedCallFinishGuard {
+    slot: Arc<Mutex<BoundedCallSlot>>,
+}
+
+impl Drop for BoundedCallFinishGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.done = true;
+            if slot.abandoned {
+                slot.abandoned = false;
+                STUCK_WINRT_CALLS.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+}
+
+/// 在可放弃的短生命周期 MTA 线程里执行一段可能同步阻塞的 WinRT 调用，
+/// 并对结果做有界等待（与 `advertisement_probe::probe_with_timeout` 同一模式）。
+///
+/// issue #618：登录自启首连时链路还未建立，断链上的 GATT 服务发现启动调用与
+/// 超时后的取消都可能长时间不返回（现场 19.4 秒 / 2.7 小时 / 10.8 小时），
+/// 单线程的 BLE worker 一旦卡在里面就再也不会重试、处理设备到达或继续初始化，
+/// 只有重启进程才恢复。调用方的等待有硬上限：超时返回 `OperationTimedOut`
+/// （上层按既有超时语义停止叠加路径、进入退避重试），被放弃线程的迟到结果丢弃。
+/// 仍挂起的调用数封顶见 [`MAX_STUCK_WINRT_CALLS`]。
+fn run_winrt_call_bounded<T>(
+    label: &'static str,
+    timeout: Duration,
+    call: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, PlatformError>
+where
+    T: Send + 'static,
+{
+    let pending_stuck = STUCK_WINRT_CALLS.load(Ordering::Acquire);
+    if pending_stuck >= MAX_STUCK_WINRT_CALLS {
+        gatt_note(format!(
+            "winrt_call_guard label={label} phase=completed terminal_result=failed reason=pending_stuck_cap pending_stuck={pending_stuck} cap={MAX_STUCK_WINRT_CALLS}"
+        ));
+        return Err(PlatformError::OperationTimedOut);
+    }
+    let started = Instant::now();
+    let (sender, receiver) = mpsc::channel();
+    let slot = Arc::new(Mutex::new(BoundedCallSlot {
+        done: false,
+        abandoned: false,
+    }));
+    let slot_for_call = Arc::clone(&slot);
+    let spawned = thread::Builder::new()
+        .name("sayall-ble-call".to_owned())
+        .spawn(move || {
+            let _finish = BoundedCallFinishGuard {
+                slot: slot_for_call,
+            };
+            let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+            let result = if initialized {
+                let result = call();
+                unsafe { RoUninitialize() };
+                Some(result)
+            } else {
+                None
+            };
+            if let Some(result) = result {
+                let _ = sender.send(result);
+            }
+        });
+    if spawned.is_err() {
+        // 线程没起来：slot 随本函数返回直接释放，不计入挂起数。
+        gatt_note(format!(
+            "winrt_call_guard label={label} phase=completed terminal_result=failed reason=thread_spawn_failed"
+        ));
+        return Err(PlatformError::WindowsApi(
+            "WinRT 调用辅助线程创建失败".to_owned(),
+        ));
+    }
+    match receiver.recv_timeout(timeout) {
+        Ok(result) => Ok(result),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            if let Ok(mut guard) = slot.lock() {
+                if !guard.done && !guard.abandoned {
+                    guard.abandoned = true;
+                    // 在锁内计数：辅助线程收尾也先拿同一把锁，避免先减后加下溢。
+                    STUCK_WINRT_CALLS.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+            gatt_note(format!(
+                "winrt_call_guard label={label} phase=completed terminal_result=failed reason=call_blocked_abandoned timeout_ms={} elapsed_ms={} pending_stuck={}",
+                timeout.as_millis(),
+                started.elapsed().as_millis(),
+                STUCK_WINRT_CALLS.load(Ordering::Acquire)
+            ));
+            Err(PlatformError::OperationTimedOut)
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            gatt_note(format!(
+                "winrt_call_guard label={label} phase=completed terminal_result=failed reason=call_thread_exited elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Err(PlatformError::WindowsApi(
+                "WinRT 调用辅助线程未返回结果".to_owned(),
+            ))
+        }
+    }
+}
+
 /// 有界等待 WinRT `IAsyncOperation`。
 ///
 /// 连接关键路径统一走本函数。超时后调用 `Cancel`，并把
@@ -7133,11 +7488,13 @@ where
             ))),
         },
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            let _ = operation.Cancel();
+            // 先落日志再异步取消（issue #618）：`Cancel()` 自己可能阻塞，
+            // 放在日志前会让超时行都写不出来。
             gatt_note(format!(
-                "async_wait label={label} phase=completed terminal_result=failed reason=timeout timeout_ms={} action=cancel",
+                "async_wait label={label} phase=completed terminal_result=failed reason=timeout timeout_ms={} action=cancel_async",
                 timeout.as_millis()
             ));
+            cancel_winrt_operation_async(operation);
             Err(PlatformError::OperationTimedOut)
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(PlatformError::WindowsApi(format!(
@@ -7658,6 +8015,167 @@ mod tests {
     }
 
     #[test]
+    fn disconnected_link_probes_before_blind_gatt_discovery() {
+        // issue #618：登录自启首轮（attempt 0，此前没探测）链路 disconnected、
+        // 无任何在场证据 → 必须先探测再决定开不开门（不盲发 GATT 发现）。
+        assert!(disconnected_link_requires_probe(
+            true,
+            Some(BluetoothConnectionStatus::Disconnected),
+            None,
+            false,
+            false,
+            false,
+            0
+        ));
+        // 链路已 connected → 直接走发现（不引入 2.5 秒扫描延迟）。
+        assert!(!disconnected_link_requires_probe(
+            true,
+            Some(BluetoothConnectionStatus::Connected),
+            None,
+            false,
+            false,
+            false,
+            0
+        ));
+        // 本轮此前已有探测结论（见到或缺席）→ 交给上层缺席门，不重复扫。
+        assert!(!disconnected_link_requires_probe(
+            true,
+            Some(BluetoothConnectionStatus::Disconnected),
+            Some(true),
+            false,
+            false,
+            false,
+            0
+        ));
+        assert!(!disconnected_link_requires_probe(
+            true,
+            Some(BluetoothConnectionStatus::Disconnected),
+            Some(false),
+            false,
+            false,
+            false,
+            0
+        ));
+        // 已有在场证据（刚按键 / HID 在位）→ 直接开门。
+        assert!(!disconnected_link_requires_probe(
+            true,
+            Some(BluetoothConnectionStatus::Disconnected),
+            None,
+            true,
+            false,
+            false,
+            0
+        ));
+        assert!(!disconnected_link_requires_probe(
+            true,
+            Some(BluetoothConnectionStatus::Disconnected),
+            None,
+            false,
+            true,
+            false,
+            0
+        ));
+        // 睡眠恢复首轮 / 到兜底上限 / 主动连接 / 链路状态未知 → 不额外探测。
+        assert!(!disconnected_link_requires_probe(
+            true,
+            Some(BluetoothConnectionStatus::Disconnected),
+            None,
+            false,
+            false,
+            true,
+            0
+        ));
+        assert!(!disconnected_link_requires_probe(
+            true,
+            Some(BluetoothConnectionStatus::Disconnected),
+            None,
+            false,
+            false,
+            false,
+            GATE_MAX_SKIPS_BEFORE_DOOR
+        ));
+        assert!(!disconnected_link_requires_probe(
+            false,
+            Some(BluetoothConnectionStatus::Disconnected),
+            None,
+            false,
+            false,
+            false,
+            0
+        ));
+        assert!(!disconnected_link_requires_probe(
+            true, None, None, false, false, false, 0
+        ));
+    }
+
+    #[test]
+    fn bounded_winrt_call_returns_result_and_gives_up_on_blocked_call() {
+        let wait_for_pending_to_drain = || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline && STUCK_WINRT_CALLS.load(Ordering::Acquire) > 0 {
+                thread::sleep(Duration::from_millis(10));
+            }
+            STUCK_WINRT_CALLS.load(Ordering::Acquire)
+        };
+
+        // 快速调用原样返回结果。
+        let fast: Result<u32, PlatformError> =
+            run_winrt_call_bounded("test_fast", Duration::from_millis(500), || 7);
+        assert_eq!(fast.ok(), Some(7));
+
+        // 同步阻塞超过上限：按 OperationTimedOut 返回，不跟调用方一起卡死
+        // （issue #618：断链 GATT 调用的启动/取消失去响应时 worker 必须能脱身）。
+        let started = Instant::now();
+        let blocked: Result<u32, PlatformError> =
+            run_winrt_call_bounded("test_blocked", Duration::from_millis(30), || {
+                thread::sleep(Duration::from_millis(400));
+                7
+            });
+        assert!(matches!(blocked, Err(PlatformError::OperationTimedOut)));
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "外层等待必须按上限返回，不能等阻塞调用自己结束"
+        );
+        // 被放弃的真实调用返回后，挂起计数回落。
+        assert_eq!(wait_for_pending_to_drain(), 0);
+
+        // 调用线程异常退出（如 panic）→ 返回错误而不是 panic 传染 worker。
+        let panicked: Result<u32, PlatformError> =
+            run_winrt_call_bounded("test_panic", Duration::from_millis(500), || {
+                panic!("simulated blocked winrt call failure")
+            });
+        assert!(matches!(panicked, Err(PlatformError::WindowsApi(_))));
+        assert_eq!(wait_for_pending_to_drain(), 0);
+
+        // 被放弃调用数封顶：挂起达到上限后，新的有界调用快速失败，不再累积
+        // 线程与设备对象引用（2026-09-16 资源耗尽教训）；挂起调用返回后恢复。
+        for _ in 0..MAX_STUCK_WINRT_CALLS {
+            let blocked: Result<u32, PlatformError> =
+                run_winrt_call_bounded("test_cap_blocked", Duration::from_millis(20), || {
+                    thread::sleep(Duration::from_millis(1200));
+                    7
+                });
+            assert!(matches!(blocked, Err(PlatformError::OperationTimedOut)));
+        }
+        assert_eq!(
+            STUCK_WINRT_CALLS.load(Ordering::Acquire),
+            MAX_STUCK_WINRT_CALLS
+        );
+        let fail_fast_started = Instant::now();
+        let at_cap: Result<u32, PlatformError> =
+            run_winrt_call_bounded("test_cap_fail_fast", Duration::from_millis(500), || 7);
+        assert!(matches!(at_cap, Err(PlatformError::OperationTimedOut)));
+        assert!(
+            fail_fast_started.elapsed() < Duration::from_millis(300),
+            "达到挂起上限后必须立即失败，不再创建新线程"
+        );
+        assert_eq!(wait_for_pending_to_drain(), 0);
+        let recovered: Result<u32, PlatformError> =
+            run_winrt_call_bounded("test_recovered", Duration::from_millis(500), || 7);
+        assert_eq!(recovered.ok(), Some(7));
+    }
+
+    #[test]
     fn resume_probes_before_the_first_blind_connect() {
         // 2026-12-11 20:15 现场：唤醒后第 1 轮不探测，13.4 秒盲连 + 2 秒等待 +
         // 第 2 轮扫描，提示拖到 18 秒才出现。睡眠恢复的第 1 轮必须先扫描。
@@ -8013,6 +8531,35 @@ mod tests {
         let mut deadline = None;
         schedule_reconnect(&state, &mut backoff, &mut deadline, "模拟断连");
         assert!(lock(&state).remote_absent);
+    }
+
+    #[test]
+    fn gatt_access_denied_flag_survives_retry_gap_only_while_reconnecting() {
+        let mut denied = ConnectionSnapshot::default();
+        denied.gatt_access_denied = true;
+        // 重连尝试开始：沿用上一轮结论，排查卡不在每次重试期间闪断。
+        assert!(next_gatt_access_denied(Some(&denied), true));
+        // 非重连（用户手动发起连接）不沿用；首次连接没有历史快照。
+        assert!(!next_gatt_access_denied(Some(&denied), false));
+        assert!(!next_gatt_access_denied(None, true));
+    }
+
+    #[test]
+    fn failure_kind_records_gatt_access_denied_and_clears_on_other_errors() {
+        let state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
+        let denied = PlatformError::GattAccessDenied("发现 ATVV 特征返回状态 3".to_owned());
+        record_connection_failure_kind(&state, &denied, 7);
+        let snapshot = lock(&state).clone();
+        assert!(snapshot.gatt_access_denied);
+        // 前端按 `gattAccessDenied` 读取；字段改名必须在这里被拦住。
+        assert_eq!(
+            serde_json::to_value(&snapshot).unwrap()["gattAccessDenied"],
+            true
+        );
+
+        let unreachable = gatt_status_error(GattCommunicationStatus(1), "发现 ATVV 特征");
+        record_connection_failure_kind(&state, &unreachable, 7);
+        assert!(!lock(&state).gatt_access_denied);
     }
 
     #[test]

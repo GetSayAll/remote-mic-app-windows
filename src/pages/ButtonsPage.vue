@@ -25,6 +25,7 @@ import {
   scrollRegionForTarget,
 } from "../lib/app-adaptation";
 import { mappingActionErrorText } from "../lib/mapping-error";
+import { isMobileOnlyControl } from "../lib/mobile-control";
 import {
   actionSummary,
   buttonFullLabels,
@@ -2694,6 +2695,17 @@ watch(editingTarget, async (target) => {
 
 const rawInput = computed(() => props.runtime?.platform.rawInput);
 const connectionInfo = computed(() => props.runtime?.platform.connection);
+const mobileOnlyControl = computed(() =>
+  isMobileOnlyControl(props.runtime?.phoneRemote, connectionInfo.value?.phase),
+);
+const remoteInfoTitle = computed(() =>
+  mobileOnlyControl.value ? t("无线麦 SayAll 移动端") : deviceLabel.value,
+);
+const remoteInfoStatus = computed(() =>
+  mobileOnlyControl.value
+    ? t("已连接")
+    : connectionPhaseLabel(connectionInfo.value?.phase ?? "idle"),
+);
 
 /** 头部遥控器信息卡片（2026-10-04）：连接态、电量与「重新连接」按钮。 */
 const connectionReady = computed(() => {
@@ -2711,9 +2723,11 @@ const connectionTone = computed(() =>
 const reconnectBusy = ref(false);const reconnectLabel = computed(() =>
   reconnectBusy.value
     ? t("连接中…")
-    : connectionReady.value
-      ? t("重新连接")
-      : t("立即连接"),
+    : mobileOnlyControl.value
+      ? t("连接实体遥控器")
+      : connectionReady.value
+        ? t("重新连接")
+        : t("立即连接"),
 );
 const reconnectDisabled = computed(
   () => reconnectBusy.value || props.runtime?.platform.bleScanAvailable === false,
@@ -2982,11 +2996,11 @@ onUnmounted(() => {
       </div>
       <div class="mapping-header-controls">
         <!-- 遥控器信息卡片：型号 + 状态/电量 + 重新连接。 -->
-        <div class="remote-info-card" :class="{ connected: connectionReady }">
+        <div class="remote-info-card" :class="{ connected: connectionReady || mobileOnlyControl }">
           <div class="remote-info-main">
-            <strong>{{ deviceLabel }}</strong>
+            <strong>{{ remoteInfoTitle }}</strong>
             <span class="remote-info-status">
-              <span class="status-dot" :class="connectionTone"></span>{{ connectionPhaseLabel(connectionInfo?.phase ?? "idle") }}
+              <span class="status-dot" :class="mobileOnlyControl ? 'success' : connectionTone"></span>{{ remoteInfoStatus }}
               <BatteryIndicator v-if="connectionReady" :connection="connectionInfo" />
             </span>
           </div>

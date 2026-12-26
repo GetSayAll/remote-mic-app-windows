@@ -13,6 +13,27 @@
 - [x] 双语音键模式与按键页交互修复：语音输入页新增「语音键模式」（按一次说话默认 / 按住说话，设置持久化、录音中锁定）；向导第⑥步按 Chromecast 模式切换点按/按住文案；按键页透明遥控器图不拦截点击、清理双层橙色描边、型号切换加载序列防串档；评审修复小米 RC003 清理语义、映射 profile 导入导出/宏引用隔离、collector 句柄复用防护与中继截断长度。
 - [ ] `deferred`：含点按修复的 2.0.10 包（SHA `02f5d6c2…`）在安装版上的端到端复验（本机并行 2.0.11 降级守卫未覆盖安装）；Chromecast 按住说话模式、按键页点击/高亮与 onboarding 点按文案的安装版真机复验；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归。
 
+## 重启后语音服务被 Windows 拒绝（issue #621）：连接页排查卡与取证日志（2026-12-26）
+
+- [x] 背景与边界（issue #621，1.9.95，Win11 22H2，通用 USB 蓝牙适配器）：完整重启后链路 connected、普通按键正常、语音服务发现（Uncached）成功（`gatt_status=0`），但特征枚举持续返回 `gatt_access_denied`（`gatt_status=3`），5 条访问路径全部失败；删配对重配后立刻恢复、重启后复现。根因未最终确认（Windows 重启后的配对/GATT 状态 vs 开机自启抢跑）；已在 issue 回复请作者做实验 A（关「登录时自动启动」、重启后延迟手动启动）/ B（坏态下关开一次蓝牙开关）并提供完整诊断日志，详见 `Bugs/2026-12-26-rc003-reboot-gatt-access-denied.md`。
+- [x] 应用侧低风险改动：`ConnectionSnapshot` 新增 `gatt_access_denied`（重连尝试沿用上一轮结论防闪断；连接成功/主动断开/其他失败清零；IPC `gattAccessDenied` 同步契约夹具）；`record_connection_failure_kind` 写回并在 observed/cleared 翻转时落 `ble_access_denied` 取证行；连接页在最近失败为访问被拒、第 5 次重连后且按键通道就绪（Raw Input `ready` 且匹配到设备，避免睡眠恢复缺键时抢跑删配对）时显示「语音键无法使用」排查卡（原因说明 + 打开蓝牙设置 + 删除配对重配两步 + 忽略，与通用重连排查卡互斥）；曝光/忽略落 `frontend event=access_denied_hint`（`reason` 带 `hid_<phase>_matched_<count>`）；`LOGGING.md` 同步。
+- [x] 自动化 `passed`：`cargo test --workspace` 19 个测试目标合计 1255 passed / 0 failed / 26 ignored（sayall-windows 856 passed / 24 ignored，含新增 2 用例；sayall-windows-app 252 passed / 2 ignored；ipc_contract 1 passed）；`cargo fmt --all -- --check`、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 通过；前端 `vitest run` 65 文件 1036 passed（内存紧张时用 `--maxWorkers=2`；含 `ipc-contract.test.ts` 同步新增键、排查卡条件与 `access_denied_hint` 事件单测；首轮 ReflectionsPage 单条偶发失败，单跑与全量重跑均通过）、`vue-tsc --noEmit`、`vite build` 通过。
+- [ ] `deferred`：用户侧实验结果与完整诊断日志（根因定论及是否追加自动恢复手段）；新排查卡在真实安装包连接页的视觉/交互复核（本次为低风险改动，未出包）。
+
+## 登录自启后首次连接失败或长时间挂起（issue #618，2026-12-26）
+
+- [x] 根因（issue #618 三段脱敏日志 + 代码定位；详见 `Bugs/2026-12-26-issue-618-autostart-first-connect-hang.md`）：① 启动首轮（attempt 0、非睡眠恢复）不校验在场状态，链路 `disconnected` 也盲发 Uncached 服务发现——正常时白等约 7.7 秒返回 `gatt_unreachable`，异常时 WinRT 调用长时间不返回（现场 19.4 秒 / 2.7 小时 / 10.8 小时）；② `wait_async` 超时只在 `recv_timeout` 生效，超时分支里 `operation.Cancel()` 同步且排在超时日志之前——`Cancel()` 自己阻塞时连超时行都没有，单线程 BLE worker 永久卡死（同步启动调用也不受超时约束）；③ 链路观察器只落日志不发 worker 消息，链路恢复 `connected` 后不会自动重做完整连接，只能重启进程。
+- [x] 修复：`run_winrt_call_bounded` 把服务发现每条路径调用与 ATVV 特征探测放进可放弃的 MTA 线程（`path_call_guard_timeout` = 内部 10s × 串行等待数 + 3s 余量），超时按 `OperationTimedOut` 走既有「停止叠加路径 → 退避重试」；仍挂起的辅助调用（被放弃的有界调用 + 迟到的取消线程）计入 `STUCK_WINRT_CALLS` 并封顶 3（到上限新调用快速失败 `reason=pending_stuck_cap`、取消跳过 `async_wait_cancel action=skipped reason=stuck_calls_cap`，返回后回落恢复）；`wait_async` 超时分支先落日志再用独立线程发 `Cancel()`（`cancel_winrt_operation_async`）；`BleSession::connect` 对断链首轮补缺席门（`disconnected_link_requires_probe` → 2.5s 被动扫描 `trigger=link_disconnected`，确证缺席则 `ble_connect phase=skipped reason=link_disconnected_target_absent` 走缺席态 900ms 短扫描，见到目标/探测无结论照旧开门；HID 在位/刚按键/恢复首轮/兜底上限语义不变，链路已 connected 零额外延迟）；早期链路观察器见 connected 发 `LinkConnectedObserved` → `advance_reconnect("link_connected")`。2.0.3+ 已有的 HID 在位开门（PR #608）继续覆盖「HID 在位但扫描缺席」的跳过循环。
+- [x] 自动化 `passed`：新增单测 `disconnected_link_probes_before_blind_gatt_discovery`、`bounded_winrt_call_returns_result_and_gives_up_on_blocked_call`、`path_guard_timeout_covers_every_serial_wait`；`cargo fmt --all -- --check` passed；`cargo test -p sayall-windows --lib` 857 passed / 24 ignored / 0 failed；`cargo test -p sayall-windows-app --lib` 252 passed / 2 ignored（既有 `%TEMP%/button-mappings.json` 并行共享路径偶发 1 例，复跑 passed，与本改动无关）；`sayall-core` 114 passed；`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` passed（并行构建内存紧张，完整 `cargo test --workspace` 的 app 库变体重编曾 LLVM OOM）。
+- [x] 真机登录自启复验 `passed`（2026-12-26，2.0.29 本地五组件注入测试包，本 PR 修复 + 最新 `main`）：遥控器移出范围后注销→登录自启命中前提（`raw_input … remote_paths=0`、`ble_device phase=created link_status=disconnected`）→ `ble_adv attempt=0 window_ms=2500 trigger=link_disconnected` → `target_absent` → `ble_connect phase=skipped reason=link_disconnected_target_absent`（2606ms 收尾，未对断链盲发服务发现）；随后 900ms 缺席短扫描循环等待（attempt 6 起按原兜底上限在断链上尝试发现，每次 ~7.75s `gatt_unreachable` 干净失败）；全程 `winrt_call_guard` 0 次、无挂起；遥控器按任意键后 `raw_input matched`，进行中的 attempt 10 直接 `ble_service_path completed passed` → `ble_connect completed passed`（3027ms）→ `awaiting_capabilities` → `connection connected`，同一自启进程未重启。正常对照（登录时链路已 connected）两轮 1.035s / 0.620s 快速连接无回归。
+
+## 微信输入法冷态长按语音键被拆成两次按下/释放（issue #634，2026-12-25）
+
+- [x] 根因（issue #634 键盘事件 + 录音会话采样）：v2.0.5 新增的输入法响应探测预算 150ms 按暖态实测（约 2ms 打开录音）设定；微信输入法闲置数秒后的冷态首按约 700ms 才出现活跃录音会话，被误判 `unresponsive` 后立即释放 SendInput 和弦并以服务虚拟 HID 重按（375–406ms，注入标志 0x10→0x00），一次长按被拆成两段。探测只比较 PID，输入法复用常驻进程另开录音会话时也会漏判。详见 `Bugs/2026-12-25-voice-ime-probe-cold-start-split.md`。
+- [x] 修复：`IME_CAPTURE_PROBE_TIMEOUT` 150ms→1200ms（响应出现即返回，暖态不增加等待）；会话标识改为 PID + `IAudioSessionControl2::GetSessionInstanceIdentifier()`；探测超时后按组合键记忆“忽略 SendInput”（进程内内存 TTL 300s，期间同一组合键直接走服务虚拟键盘并记 `outcome=remembered_unresponsive`，到期重新探测，探测到响应则清除）。BLE 与手机语音路径同步。
+- [x] 自动化 `passed`：`cargo fmt --all -- --check`；`cargo test --workspace`（全 workspace 0 failed，sayall-windows 841 passed / 24 ignored，`ime_capture_probe` 3 例）；`cargo check -p sayall-windows-app --features runtime-simulation`。本机合成探针（独立进程延迟 600ms 打开录音会话）：旧 150ms 预算 `Some(false)`（151ms），新 1200ms 预算 `Some(true)`（797ms，实例标识可读）。
+- [ ] `deferred`：发布新包后真实 RC003 + 微信输入法冷态复测（闲置 >5s 首次长按只有一组按下/最终释放，无 375–406ms 重按）；忽略注入输入法的服务回退与记忆路径复测。
+
 ## 向导语音两页改版与快捷键对齐（2026-12-24）
 
 - [x] 第 1 页（设置）：Mac 标题文案；工具卡选择；选中「语音输入工具」展开自动切换输入法（共享状态机/卡片，紧凑版补「切换到正确的输入法能加快语音响应。」提示）；目标输入法默认取当前输入法并落盘，为空/不可用时阻断继续（自动切换关闭、读取失败、无可选输入法不阻断）；右栏只保留工具/运行状态/目标输入法，不再把语音键作为本页阻断项。
@@ -325,9 +346,9 @@
   是剩余两块；要更快只能动它们。
 - [ ] 待查：`device_from_address` 在启动首连时 1.0–1.9 s（历史 136 ms），波动大，
   可能是蓝牙栈刚启动时的设备对象重建成本；若它占大头，3 秒目标要靠这一项。
-- [ ] 未覆盖：启动首轮在 `link_status=disconnected` 上盲做 Uncached 服务发现，
-  白等 7.7 s 才失败（本轮不改——先扫描会在「已被 Windows 连上因此不广播」的
-  场景被缺席门误判，最长 40 秒不建链）。
+- [x] 未覆盖 → 2026-12-26 issue #618 已覆盖：启动首轮在 `link_status=disconnected` 上
+  盲做 Uncached 服务发现的问题改为断链缺席门（先被动扫描，确证目标缺席则跳过本轮）+
+  有界 GATT 调用，见 `Bugs/2026-12-26-issue-618-autostart-first-connect-hang.md`。
 
 ## 唤醒后第一次按语音键没反应（2026-12-12/13 用户现场，已收敛）
 
@@ -783,6 +804,7 @@
   - 2026-11-14 用户反馈修复：移除按键页「筛选已添加应用」；组合动作库保留并恢复「搜索组合动作」及清除按钮；「添加 App」左栏占满可用高度，列表区在剩余空间滚动，底栏固定在窗口内，页面底 padding 8px、底栏 padding 8px（1066×800 实测按钮底 775px、窗口底 800px）；组合动作「目标 APP」组内选中预设或自定义目标后保持展开，切换步骤才重置；聚焦摘要始终显示「去配置」。AppsFolder 目标经 `resolve_preset_target` 解析预设 id 后，按键页与组合动作页都能读取同一份聚焦方式与翻页学习记录（目标键优先、预设 id 兜底）。自动化 passed：`pnpm test` 695 passed / 10 skipped、`pnpm build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；真实 RC001/RC003 滚动与微信目视聚焦仍 deferred。2026-11-14 追加：自定义路径微信在托盘恢复时复用预设策略（托盘名补「微信/WeChat」、跳过 relaunch、直接恢复隐藏主窗口），真实微信 4.x 连续两次 `test_app_focus` 复测 passed，未再新开登录小窗。
   - ⏳ 2026-12-20 组合动作循环执行与测试反馈（对齐 Mac #848/#852）：`MacroDefinition` 新增 `repeatCount`（1–99，默认 1；关闭循环序列化不写该字段，旧数据按 1 遍读取），校验新增 `repeat_count_out_of_range`；整组默认超时随遍数放宽（60s×遍数，封顶 300s）；运行器按遍顺序执行全部步骤（步骤报告带 `iteration`，失败/取消/超时即停、`Unknown` 继续），单步测试固定执行 1 遍；`.sayall` 便携传输新增 `macroRepeat` 能力（含重复配置的导出声明、导入缺能力拒绝、越界遍数拒绝）；前端向导第 3 步「循环执行」（开关 + 重复次数 2–99 步进器，「测试与保存」顺延第 4 步）、测试与保存页与动作详情「使用位置」上方显示只读循环摘要、复制保留循环设置。测试反馈：三处「测试动作」运行中显示进度指示与「测试中…」并出现「取消」按钮（动作详情与步骤编辑区新增），重测保留上一次结果不闪烁并显示「更新中…」，完成后原地更新并显示「最近测试 HH:mm:ss」，草稿修改/版本变化后隐藏旧结果，循环多遍取最后一遍步骤记录（脚本授权指引与输出折叠见下一条本机脚本记录）。自动化 passed：`cargo test --workspace`、`cargo fmt --all -- --check`、`cargo check -p sayall-windows-app --features runtime-simulation`、`pnpm test` 878 passed / 9 skipped、`pnpm build`；浏览器预览 1066×800 走查 passed（截图 `D:\SayAll\build\macros-loop-feedback-20261220\`）；真机 RC001/RC003 验收 deferred。
   - ⏳ 2026-12-20 组合动作新增本机脚本步骤（对齐 Mac runShellScript/runAppleScript 的授权与输出折叠）：新增 `run_powershell_script`（解释器 `powershell`/`pwsh`）与 `run_batch_script`（解释器 `cmd`）两个步骤类型，参数 `scriptSource`/`scriptInterpreter`，源码非空白、≤64 KiB 且不含 NUL，校验新增 `invalid_script_source`/`invalid_script_interpreter`；`.sayall` 共享格式拒绝本机脚本（对齐 Mac）。本机授权 `ScriptAuthorization`：独立保存 `script-authorization.json`（与设置/组合动作库同目录），默认关闭「启用本机脚本」；授权指纹绑定步骤 ID/动作/解释器/精确源码，改源码或解释器需重新授权，导入组合动作前撤销全部授权，授权不进宏定义、导出或日志。执行器 `sayall-windows::script_runner`：当前用户权限、隐藏控制台窗口、用户主目录运行 PowerShell（UTF-8 BOM 临时脚本）与批处理（OEM 编码 CRLF），stdout+stderr 合并截断 64 KiB，超时/取消用 Job Object 终止进程树；失败经报告 `detail` 映射「脚本未授权/脚本退出码非 0/脚本执行超时/脚本无法启动/脚本已取消」，步骤报告带 `scriptResult`（仅内存）。前端：步骤区「启用本机脚本」开关 + PowerShell/批处理动作卡（关闭时禁用）、解释器切换、等宽源码编辑、「读取脚本文件」、授权此脚本/已授权当前内容、三处授权指引（详情/测试与保存/步骤编辑区，按钮名按 Windows 实际按钮）、脚本结果折叠行（摘要/退出码/输出行数/逐遍/展开输出/截断提示，重测保持展开并原地更新）。自动化 passed：`cargo test --workspace`、`cargo fmt --all -- --check`、`cargo check -p sayall-windows-app --features runtime-simulation`、`pnpm test` 897 passed / 9 skipped、`pnpm build`；真实 cmd/PowerShell 执行器单测（退出码/输出/超时/截断/未授权）passed；浏览器预览 1066×800 走查 passed（截图 `D:\SayAll\build\macros-script-20261220\`）；真机 RC001/RC003 与安装版脚本执行验收 deferred。
+  - 2026-12-26 组合动作步骤时序修复（Windows 补齐 Mac 就绪/等待语义）：①「打开应用」等到可见窗口但目标未在前台时（慢冷启动超出 launch 3 秒置前预算）补一次「激活已存在窗口 + 预算内等前台」，确认失败报步骤失败，不再让下一步「发送快捷键」打到旧前台；②「聚焦输入」「聚焦当前前台」在组合动作里等待聚焦任务真正结束（FocusRunner::submit_with_completion + 完成通知，不占注入器锁；聚焦失败/等待超时/前台未确认均步骤失败），「只打开 APP」策略同步等前台，focus_frontmost 默认超时 3s→10s 覆盖聚焦服务 6s 重试预算；按键映射的异步受理语义不变；前台判断改为“该应用任一可见窗口在前台”，避免多窗口误判。顺带消除 app_switcher_macro_start_opens_the_session 遮蔽断言的并行竞态（等待遮蔽清零）。自动化 passed：cargo test -p sayall-windows --lib 864 passed / 24 ignored（新增 10 项：前台确认循环、聚焦完成/被取代/失败/超时、步骤接线与交付）、cargo test -p sayall-core 119 passed、cargo fmt --all -- --check；真机 RC001/RC003 与慢冷启动真实应用验收 deferred。
 - [ ] 增强捕获：换遥控器后**自动重选宿主**（2026-10-13 现场提出，助手侧已实现）：助手新增目标
   watchdog（每 2 秒复查 `rc003-target.ini`），目标地址变为另一支且宿主不同 ⇒ 记
   `[RETARGET] event=restart` 并重启自己（复用启动路径重新定位/注入）；应用侧在"报告层没生效 + 输入法 A"

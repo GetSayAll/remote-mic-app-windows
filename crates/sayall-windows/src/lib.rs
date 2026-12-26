@@ -441,6 +441,12 @@ pub struct ConnectionSnapshot {
     /// 该标记只在重连链上存在：连接成功、主动连接或新进程启动都回到 `false`。
     #[serde(default)]
     pub resumed_from_sleep: bool,
+    /// 最近一次连接失败是否为 Windows 拒绝访问 GATT（`gatt_access_denied`，issue #621）。
+    /// 现场：链路 connected、普通按键正常，但特征枚举持续被拒；界面据此在
+    /// 按键通道就绪的情况下也给出删除配对重配的排查卡。连接成功、主动断开
+    /// 或非该错误的失败都会清零。
+    #[serde(default)]
+    pub gatt_access_denied: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -650,6 +656,7 @@ impl Default for ConnectionSnapshot {
             last_error: None,
             remote_absent: false,
             resumed_from_sleep: false,
+            gatt_access_denied: false,
         }
     }
 }

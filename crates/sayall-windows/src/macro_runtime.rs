@@ -152,8 +152,8 @@ pub trait MacroStepper: Send {
         StepOutcome::Unknown
     }
     fn focus_input(&mut self, target: &str, timeout_ms: u64) -> StepOutcome;
-    /// 聚焦当前前台应用的输入框（不切换应用）。
-    fn focus_frontmost(&mut self) -> StepOutcome;
+    /// 聚焦当前前台应用的输入框（不切换应用）；`timeout_ms` 为等待聚焦完成的预算。
+    fn focus_frontmost(&mut self, timeout_ms: u64) -> StepOutcome;
     fn open_url(&mut self, url: &str) -> StepOutcome;
     /// 运行本机脚本步骤（需已授权；`timeout_ms` 为运行循环算好的有效超时）。
     ///
@@ -401,7 +401,7 @@ fn run_step(
             parameters.target.as_deref().unwrap_or_default(),
             step_timeout_ms,
         )),
-        MacroAction::FocusFrontmost => StepRun::outcome(stepper.focus_frontmost()),
+        MacroAction::FocusFrontmost => StepRun::outcome(stepper.focus_frontmost(step_timeout_ms)),
         MacroAction::SystemAction => StepRun::outcome(match &parameters.chord {
             Some(chord) if is_app_switcher_chord(chord) => stepper.start_app_switcher(),
             Some(chord) => stepper.send_shortcut(chord),
@@ -1156,6 +1156,7 @@ impl MacroStepper for WindowsMacroStepper {
         }
         // 启动已受理；等窗口出现（对齐 Mac openApplication 内部等 frontmostWindow）。
         // 判据不可用（未知目标）时按不可判定处理：不谎报就绪，也不误报失败。
+        let wait_started = std::time::Instant::now();
         let mut known = true;
         let ready = Self::wait_until(timeout_ms, || {
             let readiness = crate::app_launcher::application_readiness(target);
@@ -1173,7 +1174,30 @@ impl MacroStepper for WindowsMacroStepper {
             return StepOutcome::Done;
         }
         if ready {
-            return StepOutcome::Done;
+            if crate::app_launcher::target_is_foreground(target) {
+                return StepOutcome::Done;
+            }
+            // 慢冷启动窗口可能晚于 activate_or_launch 的 3 秒置前预算（网易云
+            // 音乐冷启动实测 4.2 秒）：可见窗口出现后补一次置前并等前台，
+            // 避免下一步「发送快捷键」发给旧前台（对齐 Mac frontmostWindow）。
+            let confirmed = crate::app_launcher::confirm_target_foreground(
+                target,
+                std::time::Duration::from_millis(timeout_ms).saturating_sub(wait_started.elapsed()),
+            );
+            crate::ble::gatt_note(format!(
+                "map_macro_step_detail action=open_application foreground={} elapsed_ms={}",
+                if confirmed {
+                    "confirmed"
+                } else {
+                    "unconfirmed"
+                },
+                wait_started.elapsed().as_millis()
+            ));
+            return if confirmed {
+                StepOutcome::Done
+            } else {
+                StepOutcome::Failed
+            };
         }
         // 窗口没等到 ≠ 没打开：UWP / 打包应用（计算器、设置…）的窗口属于
         // ApplicationFrameHost.exe，按进程匹配窗口永远看不到（2026-10-15 现场：
@@ -1268,21 +1292,26 @@ impl MacroStepper for WindowsMacroStepper {
         }
     }
 
-    fn focus_frontmost(&mut self) -> StepOutcome {
-        // 与按键页「聚焦输入框」同一实现：提交聚焦请求即算完成。
-        match self.injector.focus_frontmost() {
+    fn focus_frontmost(&mut self, timeout_ms: u64) -> StepOutcome {
+        // 组合动作步骤：等聚焦任务结束再走下一步（对齐「聚焦输入」），
+        // 避免后续「发送快捷键 / 运行脚本」抢在 UIA 聚焦完成之前执行。
+        match self.injector.focus_frontmost_waiting(timeout_ms) {
             Ok(()) => StepOutcome::Done,
             Err(_error) => StepOutcome::Failed,
         }
     }
 
-    fn focus_input(&mut self, target: &str, _timeout_ms: u64) -> StepOutcome {
+    fn focus_input(&mut self, target: &str, timeout_ms: u64) -> StepOutcome {
         let profile = (self.focus_profiles)(target);
         // 与按键页「打开应用 + 聚焦方式」走同一条生产实现：
         // 预设默认（Chrome/网易云快捷键、其余自动选择）和自定义档案都在这里生效。
         // None / OpenOnly 只打开或激活目标 App，不再视为缺少依赖。
-        // 注入/聚焦是否真的落在目标控件只能由目标 App 确认，故终态为 Unknown。
-        match self.injector.launch_app_and_focus(target, profile.as_ref()) {
+        // 组合动作语义：等待聚焦任务结束（预算见 timeout_ms）再返回，避免下一步抢跑；
+        // 注入/聚焦是否真的落在目标控件只能由目标 App 确认，故完成后的终态仍为 Unknown。
+        match self
+            .injector
+            .launch_app_and_focus_waiting(target, profile.as_ref(), timeout_ms)
+        {
             Ok(()) => StepOutcome::Unknown,
             Err(_) => StepOutcome::Failed,
         }
@@ -1349,7 +1378,7 @@ impl MacroStepper for UnsupportedStepper {
     fn focus_input(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
         StepOutcome::Unknown
     }
-    fn focus_frontmost(&mut self) -> StepOutcome {
+    fn focus_frontmost(&mut self, _timeout_ms: u64) -> StepOutcome {
         StepOutcome::Unknown
     }
     fn open_url(&mut self, _url: &str) -> StepOutcome {
@@ -1397,8 +1426,8 @@ mod tests {
         fn focus_input(&mut self, target: &str, timeout_ms: u64) -> StepOutcome {
             self.record("focus_input", target, timeout_ms)
         }
-        fn focus_frontmost(&mut self) -> StepOutcome {
-            self.record("focus_frontmost", "", 0)
+        fn focus_frontmost(&mut self, timeout_ms: u64) -> StepOutcome {
+            self.record("focus_frontmost", "", timeout_ms)
         }
         fn open_url(&mut self, url: &str) -> StepOutcome {
             self.record("open_url", url, 0)
@@ -1603,6 +1632,10 @@ mod tests {
         );
         assert_eq!(report.result, MacroTerminalResult::Completed);
         assert_eq!(calls[0].action, "focus_frontmost");
+        assert_eq!(
+            calls[0].timeout_ms, 10_000,
+            "聚焦当前前台默认超时应覆盖聚焦服务重试预算"
+        );
         assert_eq!(calls[1].action, "send_shortcut");
         assert_eq!(calls[1].arg, "c");
     }
@@ -2020,7 +2053,7 @@ mod tests {
         fn focus_input(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
             StepOutcome::Done
         }
-        fn focus_frontmost(&mut self) -> StepOutcome {
+        fn focus_frontmost(&mut self, _timeout_ms: u64) -> StepOutcome {
             StepOutcome::Done
         }
         fn open_url(&mut self, _url: &str) -> StepOutcome {
@@ -2084,7 +2117,7 @@ mod tests {
         fn focus_input(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
             StepOutcome::Done
         }
-        fn focus_frontmost(&mut self) -> StepOutcome {
+        fn focus_frontmost(&mut self, _timeout_ms: u64) -> StepOutcome {
             StepOutcome::Done
         }
         fn open_url(&mut self, _url: &str) -> StepOutcome {
@@ -2156,7 +2189,7 @@ mod tests {
         fn focus_input(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
             StepOutcome::Done
         }
-        fn focus_frontmost(&mut self) -> StepOutcome {
+        fn focus_frontmost(&mut self, _timeout_ms: u64) -> StepOutcome {
             StepOutcome::Done
         }
         fn open_url(&mut self, _url: &str) -> StepOutcome {
@@ -2553,7 +2586,7 @@ mod tests {
         fn focus_input(&mut self, _target: &str, _timeout_ms: u64) -> StepOutcome {
             StepOutcome::Done
         }
-        fn focus_frontmost(&mut self) -> StepOutcome {
+        fn focus_frontmost(&mut self, _timeout_ms: u64) -> StepOutcome {
             StepOutcome::Done
         }
         fn open_url(&mut self, _url: &str) -> StepOutcome {
@@ -2680,5 +2713,104 @@ mod tests {
     fn open_application_timeout_reports_unknown_when_process_is_running() {
         assert_eq!(open_application_timeout_outcome(true), StepOutcome::Unknown);
         assert_eq!(open_application_timeout_outcome(false), StepOutcome::Failed);
+    }
+
+    #[cfg(windows)]
+    #[derive(Default)]
+    struct FocusWaitRecorder {
+        calls: StdMutex<Vec<(&'static str, String, u64)>>,
+        fail_wait: AtomicBool,
+    }
+
+    #[cfg(windows)]
+    impl crate::button_mapping::MappingInjector for FocusWaitRecorder {
+        fn tap(&self, _chord: &crate::send_input::KeyChord) -> Result<(), String> {
+            Err("unused".to_owned())
+        }
+        fn scroll(
+            &self,
+            _direction: crate::send_input::ScrollDirection,
+            _steps: u16,
+        ) -> Result<(), String> {
+            Err("unused".to_owned())
+        }
+        fn mouse_click(&self, _kind: crate::send_input::MouseClickKind) -> Result<(), String> {
+            Err("unused".to_owned())
+        }
+        fn mouse_move(
+            &self,
+            _direction: crate::send_input::MoveDirection,
+            _distance: u16,
+        ) -> Result<(), String> {
+            Err("unused".to_owned())
+        }
+        fn launch_app(&self, _target: &str) -> Result<(), String> {
+            Err("unused async path".to_owned())
+        }
+        fn focus_frontmost(&self) -> Result<(), String> {
+            Err("unused async path".to_owned())
+        }
+        fn launch_app_and_focus(
+            &self,
+            _target: &str,
+            _profile: Option<&crate::focus::AppFocusProfile>,
+        ) -> Result<(), String> {
+            Err("unused async path".to_owned())
+        }
+        fn launch_app_and_focus_waiting(
+            &self,
+            target: &str,
+            _profile: Option<&crate::focus::AppFocusProfile>,
+            timeout_ms: u64,
+        ) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(("focus_input", target.to_owned(), timeout_ms));
+            if self.fail_wait.load(Ordering::Relaxed) {
+                Err("focus_wait_timeout".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+        fn focus_frontmost_waiting(&self, timeout_ms: u64) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(("focus_frontmost", String::new(), timeout_ms));
+            if self.fail_wait.load(Ordering::Relaxed) {
+                Err("focus_wait_timeout".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+        fn learn_focus_target(&self) -> Result<crate::focus::RecordedFocusTarget, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn focus_steps_use_waiting_injector_with_effective_timeout() {
+        let recorder = Arc::new(FocusWaitRecorder::default());
+        let mut stepper = WindowsMacroStepper {
+            injector: Arc::clone(&recorder) as Arc<dyn crate::button_mapping::MappingInjector>,
+            focus_profiles: Arc::new(|_target: &str| None::<crate::focus::AppFocusProfile>),
+            script_authorization: Arc::new(ScriptAuthorization::in_memory()),
+        };
+        assert_eq!(stepper.focus_input("chrome", 7_000), StepOutcome::Unknown);
+        assert_eq!(stepper.focus_frontmost(9_000), StepOutcome::Done);
+        {
+            let calls = recorder.calls.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].0, "focus_input");
+            assert_eq!(calls[0].1, "chrome");
+            assert_eq!(calls[0].2, 7_000);
+            assert_eq!(calls[1].0, "focus_frontmost");
+            assert_eq!(calls[1].2, 9_000);
+        }
+        recorder.fail_wait.store(true, Ordering::Relaxed);
+        assert_eq!(stepper.focus_input("chrome", 7_000), StepOutcome::Failed);
+        assert_eq!(stepper.focus_frontmost(9_000), StepOutcome::Failed);
     }
 }

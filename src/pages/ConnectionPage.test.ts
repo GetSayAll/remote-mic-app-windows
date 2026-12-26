@@ -9,6 +9,7 @@ import type {
 } from "../lib/bridge";
 import { effectiveLanguage } from "../lib/language-state";
 import ConnectionPage from "./ConnectionPage.vue";
+import MobileRemoteSection from "../components/MobileRemoteSection.vue";
 import VoiceInputPage from "./VoiceInputPage.vue";
 
 type ShortcutCaptureHandler = (edge: {
@@ -142,6 +143,21 @@ const connectedRuntime: RuntimeSnapshot = {
     connection: { ...emptyConnection, phase: "ready" },
   },
 };
+
+function phoneRemoteSnapshot(
+  overrides: Partial<PhoneRemoteSnapshot> = {},
+): PhoneRemoteSnapshot {
+  return {
+    availability: "available",
+    membership: "active",
+    ios: { state: "idle", expiresAt: null, deviceName: null, qrCode: null },
+    web: { state: "idle", expiresAt: null, deviceName: null, miniProgramCode: null },
+    trustedDeviceCount: 0,
+    approval: null,
+    webApproval: null,
+    ...overrides,
+  };
+}
 
 const cableEndpoint: AudioEndpoint = {
   id: "cable-input",
@@ -421,6 +437,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
     const rc003 = mounted("rc003");
     await flushPromises();
+    expect(rc003.get(".remote-status-lines").text()).toContain("遥控器已连接");
     const overview = rc003.get(".connection-overview");
     const columns = Array.from(overview.element.children);
     expect(columns).toHaveLength(2);
@@ -439,6 +456,29 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(rc001.find(".connection-remote-card .remote-photo-frame img").attributes("src"))
       .toBe("/RC001-remote-photo@2x.webp");
     rc001.unmount();
+  });
+
+  it.each([
+    ["connecting", true, "正在连接遥控器…"],
+    ["reconnecting", false, "正在连接遥控器…"],
+    ["reconnecting", true, "没找到遥控器，按一下遥控器任意键唤醒。"],
+    ["suspended", false, "电脑已进入睡眠"],
+  ] as const)("reports %s accurately in the overview (absent=%s)", async (phase, remoteAbsent, message) => {
+    const connection = { ...emptyConnection, phase, remoteAbsent };
+    mocks.getConnectionSnapshot.mockResolvedValue(connection);
+    const wrapper = mount(ConnectionPage, {
+      props: {
+        runtime: { ...runtime, platform: { ...runtime.platform, connection } },
+        connectionLayout: "private",
+      },
+    });
+    await flushPromises();
+    const status = wrapper.get(".remote-status-lines");
+    expect(status.text()).toContain(message);
+    expect(status.text()).not.toContain("遥控器已连接");
+    expect(status.find(".tone-success").exists()).toBe(false);
+    expect(wrapper.find(".remote-summary .status-action").exists()).toBe(true);
+    wrapper.unmount();
   });
 
   it("keeps the original page in public-only builds and mounts mobile after setup", async () => {
@@ -2794,6 +2834,185 @@ describe("VB-CABLE first-launch guidance", () => {
 });
 
 /**
+ * 仅移动端连接、没有实体遥控器时的连接页呈现（2026-12-26 方案 A）：
+ * 顶部状态统一为「已连接」，实体遥控器卡片降为中性可选项；
+ * 其余状态（未连接移动端、实体遥控器连接中或已连接、会员失效）保持原样。
+ */
+describe("connection page mobile-only state", () => {
+  beforeEach(stubConnectionPageBridge);
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mountWithPhone(phoneRemote: PhoneRemoteSnapshot): VueWrapper {
+    return mount(ConnectionPage, {
+      props: {
+        runtime: { ...runtime, phoneRemote },
+        connectionLayout: "private",
+      },
+    });
+  }
+
+  it("仅 App 已连接且无实体遥控器：顶部显示已连接，实体遥控器降为可选项", async () => {
+    const wrapper = mountWithPhone(
+      phoneRemoteSnapshot({
+        ios: { state: "connected", expiresAt: null, deviceName: "iPhone", qrCode: null },
+        trustedDeviceCount: 1,
+      }),
+    );
+    await flushPromises();
+
+    const badge = wrapper.get(".page-header .badge");
+    expect(badge.text()).toBe("已连接");
+    expect(badge.classes()).toContain("success");
+
+    const summary = wrapper.get(".connection-remote-card .remote-summary");
+    expect(summary.classes()).toContain("optional");
+    expect(summary.text()).toContain("实体遥控器");
+    expect(summary.text()).toContain("未连接");
+    expect(summary.get(".optional-pill").text()).toBe("可选");
+    expect(summary.find(".status-action").exists()).toBe(false);
+
+    const frame = wrapper.get(".remote-photo-frame");
+    expect(frame.classes()).toContain("compact");
+    expect(frame.classes()).toContain("empty");
+    expect(frame.find("img").exists()).toBe(false);
+    expect(frame.text()).toContain("当前由移动端控制");
+    expect(wrapper.find(".remote-status-lines").exists()).toBe(false);
+
+    const deviceCard = wrapper.get(".connection-device-card");
+    expect(deviceCard.get("h2").text()).toBe("实体遥控器");
+    expect(deviceCard.text()).toContain("需要时再配对，不影响当前移动端使用");
+    expect(deviceCard.get(".connect-remote-copy strong").text()).toBe("连接实体遥控器");
+    expect(deviceCard.text()).toContain("重新扫描已配对的蓝牙遥控器");
+
+    expect(wrapper.find(".mobile-remote-card .mobile-status.success").text()).toBe("已连接");
+    wrapper.unmount();
+  });
+
+  it("微信小程序已连接同样按仅移动端状态展示", async () => {
+    const wrapper = mountWithPhone(
+      phoneRemoteSnapshot({
+        web: {
+          state: "connected",
+          expiresAt: null,
+          deviceName: "手机",
+          miniProgramCode: null,
+        },
+      }),
+    );
+    await flushPromises();
+
+    expect(wrapper.get(".page-header .badge").text()).toBe("已连接");
+    expect(wrapper.get(".connection-remote-card .remote-summary").classes()).toContain("optional");
+    expect(wrapper.get(".remote-photo-frame").text()).toContain("当前由移动端控制");
+    expect(wrapper.get(".connection-device-card h2").text()).toBe("实体遥控器");
+    expect(wrapper.find(".mobile-remote-card .mobile-status.success").text()).toBe(
+      "手机遥控已连接",
+    );
+    wrapper.unmount();
+  });
+
+  it("移动端未连接时保持原有顶部状态、完整占位与设备入口", async () => {
+    const wrapper = mountWithPhone(phoneRemoteSnapshot());
+    await flushPromises();
+
+    const badge = wrapper.get(".page-header .badge");
+    expect(badge.text()).toBe("尚未连接");
+    expect(badge.classes()).toContain("pending");
+    expect(wrapper.find(".remote-summary.optional").exists()).toBe(false);
+    const frame = wrapper.get(".remote-photo-frame");
+    expect(frame.classes()).toContain("empty");
+    expect(frame.classes()).not.toContain("compact");
+    expect(frame.text()).toContain("连接后显示对应型号的遥控器");
+    expect(wrapper.get(".remote-status-lines").text()).toContain("遥控器未连接。");
+    expect(wrapper.get(".connection-device-card h2").text()).toBe("设备");
+    expect(wrapper.get(".connection-device-card .connect-remote-copy strong").text()).toBe(
+      "连接新的设备",
+    );
+    wrapper.unmount();
+  });
+
+  it("实体遥控器连接中或已连接时保持原有概览，不被移动端已连接改写", async () => {
+    const connecting = { ...emptyConnection, phase: "connecting" as const };
+    mocks.getConnectionSnapshot.mockResolvedValue(connecting);
+    const connectingWrapper = mountWithPhone(
+      phoneRemoteSnapshot({
+        ios: { state: "connected", expiresAt: null, deviceName: "iPhone", qrCode: null },
+      }),
+    );
+    await flushPromises();
+    expect(connectingWrapper.get(".page-header .badge").text()).toBe("正在连接遥控器");
+    expect(connectingWrapper.find(".remote-summary.optional").exists()).toBe(false);
+    expect(connectingWrapper.find(".remote-photo-frame.compact").exists()).toBe(false);
+    expect(connectingWrapper.get(".remote-status-lines").text()).toContain("正在连接遥控器…");
+    expect(connectingWrapper.get(".connection-device-card h2").text()).toBe("设备");
+    connectingWrapper.unmount();
+
+    const ready = {
+      ...emptyConnection,
+      phase: "ready" as const,
+      remoteName: "小米蓝牙语音遥控器",
+      remoteModel: "rc003" as const,
+    };
+    mocks.getConnectionSnapshot.mockResolvedValue(ready);
+    const readyWrapper = mountWithPhone(
+      phoneRemoteSnapshot({
+        ios: { state: "connected", expiresAt: null, deviceName: "iPhone", qrCode: null },
+      }),
+    );
+    await flushPromises();
+    expect(readyWrapper.get(".page-header .badge").text()).toBe("已连接");
+    expect(readyWrapper.find(".remote-summary.optional").exists()).toBe(false);
+    expect(readyWrapper.find(".remote-photo-frame.compact").exists()).toBe(false);
+    expect(readyWrapper.find(".connection-remote-card .remote-photo-frame img").exists()).toBe(true);
+    expect(readyWrapper.get(".remote-status-lines").text()).toContain("遥控器已连接");
+    expect(readyWrapper.find(".remote-summary .status-action").exists()).toBe(true);
+    expect(readyWrapper.get(".connection-device-card h2").text()).toBe("设备");
+    readyWrapper.unmount();
+  });
+
+  it("会员失效时即使快照仍报已连接也不把页面标为已连接", async () => {
+    const wrapper = mountWithPhone(
+      phoneRemoteSnapshot({
+        membership: "plus_required",
+        ios: { state: "connected", expiresAt: null, deviceName: "iPhone", qrCode: null },
+      }),
+    );
+    await flushPromises();
+
+    expect(wrapper.get(".page-header .badge").text()).toBe("尚未连接");
+    expect(wrapper.find(".remote-summary.optional").exists()).toBe(false);
+    expect(wrapper.get(".remote-status-lines").text()).toContain("遥控器未连接。");
+    expect(wrapper.get(".connection-device-card h2").text()).toBe("设备");
+    wrapper.unmount();
+  });
+
+  it("移动端卡片的即时快照同步到顶部状态与左侧可选卡片", async () => {
+    const wrapper = mountWithPhone(phoneRemoteSnapshot());
+    await flushPromises();
+    expect(wrapper.get(".page-header .badge").text()).toBe("尚未连接");
+
+    wrapper.findComponent(MobileRemoteSection).vm.$emit(
+      "snapshot-change",
+      phoneRemoteSnapshot({
+        ios: { state: "connected", expiresAt: null, deviceName: "iPhone", qrCode: null },
+      }),
+    );
+    await flushPromises();
+    expect(wrapper.get(".page-header .badge").text()).toBe("已连接");
+    expect(wrapper.find(".remote-summary.optional").exists()).toBe(true);
+
+    wrapper.findComponent(MobileRemoteSection).vm.$emit("snapshot-change", phoneRemoteSnapshot());
+    await flushPromises();
+    expect(wrapper.get(".page-header .badge").text()).toBe("尚未连接");
+    expect(wrapper.find(".remote-summary.optional").exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+/**
  * 遥控器型号显示（2026-10-01 Andy 要求）：已识别型号时状态条标题直接显示型号，
  * 未识别（GATT 2A24 未读回）或未连接时退回蓝牙广播名 / 阶段文案。
  */
@@ -3268,6 +3487,109 @@ describe("遥控器没有响应时的排查卡", () => {
     const card = wrapper.find(".reconnect-repair-hint");
     expect(card.exists()).toBe(true);
     expect(card.text()).toContain("删除这支遥控器");
+    wrapper.unmount();
+  });
+});
+
+/**
+ * issue #621（2026-12-22 用户现场）：完整重启后链路已连上、普通按键正常，
+ * 但语音特征枚举持续被 Windows 拒绝（gatt_status=3）；通用重连排查卡要求
+ * 按键通道缺席，不会出现。这里按失败类别给出删除配对重配的排查卡。
+ */
+describe("语音服务被 Windows 拒绝时的排查卡（issue #621）", () => {
+  const deniedConnection: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "reconnecting",
+    reconnectAttempt: 6,
+    gattAccessDenied: true,
+    lastError: "无法访问小米语音遥控器的蓝牙服务（系统拒绝了访问）",
+  };
+
+  beforeEach(() => {
+    stubConnectionPageBridge();
+    effectiveLanguage.value = "zh-Hans";
+    mocks.getConnectionSnapshot.mockResolvedValue(deniedConnection);
+    mocks.getAudioSnapshot.mockResolvedValue(emptyAudio);
+    mocks.listAudioEndpoints.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mountDenied(
+    rawInputPhase: RuntimeSnapshot["platform"]["rawInput"]["phase"],
+    matchedDeviceCount: number,
+    connectionOverrides: Partial<ConnectionSnapshot> = {},
+  ) {
+    const connection = { ...deniedConnection, ...connectionOverrides };
+    mocks.getConnectionSnapshot.mockResolvedValue(connection);
+    return mount(ConnectionPage, {
+      props: {
+        runtime: {
+          ...runtime,
+          platform: {
+            ...runtime.platform,
+            connection,
+            rawInput: {
+              ...runtime.platform.rawInput,
+              phase: rawInputPhase,
+              matchedDeviceCount,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  it("按键通道就绪但访问被拒持续重连时给出删除配对重配的步骤", async () => {
+    const wrapper = mountDenied("ready", 1);
+    await flushPromises();
+
+    const card = wrapper.find(".access-denied-repair-hint");
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain("语音键无法使用");
+    expect(card.text()).toContain("普通按键不受影响");
+    expect(card.text()).toContain("删除这支遥控器");
+    expect(card.text()).toContain("打开蓝牙设置");
+    expect(wrapper.text()).not.toContain("遥控器没有响应这台电脑");
+    wrapper.unmount();
+  });
+
+  it("重连次数不足时不显示", async () => {
+    const wrapper = mountDenied("ready", 1, { reconnectAttempt: 4 });
+    await flushPromises();
+
+    expect(wrapper.find(".access-denied-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("按键通道缺席时仍只显示通用重连排查卡，不并排两张", async () => {
+    const wrapper = mountDenied("awaiting", 0);
+    await flushPromises();
+
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(true);
+    expect(wrapper.find(".access-denied-repair-hint").exists()).toBe(false);
+    expect(wrapper.text()).toContain("遥控器没有响应这台电脑");
+    wrapper.unmount();
+  });
+
+  it("睡眠恢复后按键通道还缺席时，不抢跑通用卡的 20 次门槛", async () => {
+    const wrapper = mountDenied("awaiting", 0, { resumedFromSleep: true });
+    await flushPromises();
+
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(false);
+    expect(wrapper.find(".access-denied-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("用户忽略后不再显示", async () => {
+    const wrapper = mountDenied("ready", 1);
+    await flushPromises();
+
+    await wrapper.find(".access-denied-repair-hint .usb-port-hint-dismiss").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".access-denied-repair-hint").exists()).toBe(false);
     wrapper.unmount();
   });
 });
