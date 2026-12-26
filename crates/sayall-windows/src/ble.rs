@@ -16,7 +16,7 @@ use sayall_core::settings::VoiceInputTool;
 use sayall_core::{AtvvCommand, AtvvVoicePipeline, PipelineOutput, VoiceSessionState};
 use std::collections::VecDeque;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     mpsc::{self, Receiver, Sender},
     Arc, Mutex, MutexGuard, OnceLock,
 };
@@ -6814,26 +6814,79 @@ pub(crate) fn spawn_uncached_service_refresh(address: u64) {
         });
 }
 
+/// 仍挂在辅助后台线程里、还没返回的 WinRT 调用数（issue #618）：包括「超时被
+/// 放弃的有界调用」和「迟迟不返回的异步取消线程」。
+///
+/// 这些线程会继续持有设备/服务/操作对象引用；重试若无上限累积，重复失败会把
+/// Windows BLE 资源耗尽（2026-09-16 的 `0x80070008` 教训）。达到上限后新的
+/// 有界调用快速失败、新的异步取消直接跳过，等挂起调用真正返回后计数回落再恢复。
+static STUCK_WINRT_CALLS: AtomicUsize = AtomicUsize::new(0);
+/// 同时挂起的 WinRT 辅助调用上限。
+const MAX_STUCK_WINRT_CALLS: usize = 3;
+
 /// 超时后的 `IAsyncOperation::Cancel()` 交给独立线程发出。
 ///
 /// issue #618（2026-12-22 现场）：Bluetooth GATT 栈半死状态下 `Cancel()` 自己
 /// 可能长时间不返回；旧实现把它同步放在超时分支里、且排在超时日志之前，结果
 /// 连 `async_wait` 超时行都没有出现，单线程 BLE worker 永久卡在超时分支。
 /// 放到独立线程后超时分支立即返回 `OperationTimedOut`，取消迟到与否都不影响
-/// worker 继续清理、退避和响应链路/设备到达事件。
+/// worker 继续清理、退避和响应链路/设备到达事件。取消线程运行期间计入
+/// [`STUCK_WINRT_CALLS`]，到上限后不再创建新线程（直接丢弃 operation 引用）。
 fn cancel_winrt_operation_async<T>(operation: IAsyncOperation<T>)
 where
     T: windows::core::RuntimeType + 'static,
 {
-    let _ = thread::Builder::new()
+    let pending_stuck = STUCK_WINRT_CALLS.load(Ordering::Acquire);
+    if pending_stuck >= MAX_STUCK_WINRT_CALLS {
+        gatt_note(format!(
+            "async_wait_cancel action=skipped reason=stuck_calls_cap pending_stuck={pending_stuck} cap={MAX_STUCK_WINRT_CALLS}"
+        ));
+        return;
+    }
+    STUCK_WINRT_CALLS.fetch_add(1, Ordering::AcqRel);
+    let spawned = thread::Builder::new()
         .name("sayall-winrt-cancel".to_owned())
         .spawn(move || {
+            struct StuckCallGuard;
+            impl Drop for StuckCallGuard {
+                fn drop(&mut self) {
+                    STUCK_WINRT_CALLS.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _guard = StuckCallGuard;
             let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
             let _ = operation.Cancel();
             if initialized {
                 unsafe { RoUninitialize() };
             }
         });
+    if spawned.is_err() {
+        STUCK_WINRT_CALLS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// 一次有界调用的生命周期：`done` 由辅助线程收尾（含 panic 展开）置位，
+/// `abandoned` 由外层超时置位；只有「超时放弃且调用仍在跑」才计入挂起数，
+/// 两者在同一把锁下更新，避免计数与状态竞态。
+struct BoundedCallSlot {
+    done: bool,
+    abandoned: bool,
+}
+
+struct BoundedCallFinishGuard {
+    slot: Arc<Mutex<BoundedCallSlot>>,
+}
+
+impl Drop for BoundedCallFinishGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.done = true;
+            if slot.abandoned {
+                slot.abandoned = false;
+                STUCK_WINRT_CALLS.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
 }
 
 /// 在可放弃的短生命周期 MTA 线程里执行一段可能同步阻塞的 WinRT 调用，
@@ -6844,6 +6897,7 @@ where
 /// 单线程的 BLE worker 一旦卡在里面就再也不会重试、处理设备到达或继续初始化，
 /// 只有重启进程才恢复。调用方的等待有硬上限：超时返回 `OperationTimedOut`
 /// （上层按既有超时语义停止叠加路径、进入退避重试），被放弃线程的迟到结果丢弃。
+/// 仍挂起的调用数封顶见 [`MAX_STUCK_WINRT_CALLS`]。
 fn run_winrt_call_bounded<T>(
     label: &'static str,
     timeout: Duration,
@@ -6852,11 +6906,26 @@ fn run_winrt_call_bounded<T>(
 where
     T: Send + 'static,
 {
+    let pending_stuck = STUCK_WINRT_CALLS.load(Ordering::Acquire);
+    if pending_stuck >= MAX_STUCK_WINRT_CALLS {
+        gatt_note(format!(
+            "winrt_call_guard label={label} phase=completed terminal_result=failed reason=pending_stuck_cap pending_stuck={pending_stuck} cap={MAX_STUCK_WINRT_CALLS}"
+        ));
+        return Err(PlatformError::OperationTimedOut);
+    }
     let started = Instant::now();
     let (sender, receiver) = mpsc::channel();
+    let slot = Arc::new(Mutex::new(BoundedCallSlot {
+        done: false,
+        abandoned: false,
+    }));
+    let slot_for_call = Arc::clone(&slot);
     let spawned = thread::Builder::new()
         .name("sayall-ble-call".to_owned())
         .spawn(move || {
+            let _finish = BoundedCallFinishGuard {
+                slot: slot_for_call,
+            };
             let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
             let result = if initialized {
                 let result = call();
@@ -6870,6 +6939,7 @@ where
             }
         });
     if spawned.is_err() {
+        // 线程没起来：slot 随本函数返回直接释放，不计入挂起数。
         gatt_note(format!(
             "winrt_call_guard label={label} phase=completed terminal_result=failed reason=thread_spawn_failed"
         ));
@@ -6880,10 +6950,18 @@ where
     match receiver.recv_timeout(timeout) {
         Ok(result) => Ok(result),
         Err(mpsc::RecvTimeoutError::Timeout) => {
+            if let Ok(mut guard) = slot.lock() {
+                if !guard.done && !guard.abandoned {
+                    guard.abandoned = true;
+                    // 在锁内计数：辅助线程收尾也先拿同一把锁，避免先减后加下溢。
+                    STUCK_WINRT_CALLS.fetch_add(1, Ordering::AcqRel);
+                }
+            }
             gatt_note(format!(
-                "winrt_call_guard label={label} phase=completed terminal_result=failed reason=call_blocked_abandoned timeout_ms={} elapsed_ms={}",
+                "winrt_call_guard label={label} phase=completed terminal_result=failed reason=call_blocked_abandoned timeout_ms={} elapsed_ms={} pending_stuck={}",
                 timeout.as_millis(),
-                started.elapsed().as_millis()
+                started.elapsed().as_millis(),
+                STUCK_WINRT_CALLS.load(Ordering::Acquire)
             ));
             Err(PlatformError::OperationTimedOut)
         }
@@ -7548,6 +7626,14 @@ mod tests {
 
     #[test]
     fn bounded_winrt_call_returns_result_and_gives_up_on_blocked_call() {
+        let wait_for_pending_to_drain = || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline && STUCK_WINRT_CALLS.load(Ordering::Acquire) > 0 {
+                thread::sleep(Duration::from_millis(10));
+            }
+            STUCK_WINRT_CALLS.load(Ordering::Acquire)
+        };
+
         // 快速调用原样返回结果。
         let fast: Result<u32, PlatformError> =
             run_winrt_call_bounded("test_fast", Duration::from_millis(500), || 7);
@@ -7566,6 +7652,8 @@ mod tests {
             started.elapsed() < Duration::from_millis(300),
             "外层等待必须按上限返回，不能等阻塞调用自己结束"
         );
+        // 被放弃的真实调用返回后，挂起计数回落。
+        assert_eq!(wait_for_pending_to_drain(), 0);
 
         // 调用线程异常退出（如 panic）→ 返回错误而不是 panic 传染 worker。
         let panicked: Result<u32, PlatformError> =
@@ -7573,6 +7661,34 @@ mod tests {
                 panic!("simulated blocked winrt call failure")
             });
         assert!(matches!(panicked, Err(PlatformError::WindowsApi(_))));
+        assert_eq!(wait_for_pending_to_drain(), 0);
+
+        // 被放弃调用数封顶：挂起达到上限后，新的有界调用快速失败，不再累积
+        // 线程与设备对象引用（2026-09-16 资源耗尽教训）；挂起调用返回后恢复。
+        for _ in 0..MAX_STUCK_WINRT_CALLS {
+            let blocked: Result<u32, PlatformError> =
+                run_winrt_call_bounded("test_cap_blocked", Duration::from_millis(20), || {
+                    thread::sleep(Duration::from_millis(1200));
+                    7
+                });
+            assert!(matches!(blocked, Err(PlatformError::OperationTimedOut)));
+        }
+        assert_eq!(
+            STUCK_WINRT_CALLS.load(Ordering::Acquire),
+            MAX_STUCK_WINRT_CALLS
+        );
+        let fail_fast_started = Instant::now();
+        let at_cap: Result<u32, PlatformError> =
+            run_winrt_call_bounded("test_cap_fail_fast", Duration::from_millis(500), || 7);
+        assert!(matches!(at_cap, Err(PlatformError::OperationTimedOut)));
+        assert!(
+            fail_fast_started.elapsed() < Duration::from_millis(300),
+            "达到挂起上限后必须立即失败，不再创建新线程"
+        );
+        assert_eq!(wait_for_pending_to_drain(), 0);
+        let recovered: Result<u32, PlatformError> =
+            run_winrt_call_bounded("test_recovered", Duration::from_millis(500), || 7);
+        assert_eq!(recovered.ok(), Some(7));
     }
 
     #[test]

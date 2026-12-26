@@ -43,9 +43,15 @@
      （`validate_service`）放进可放弃的短生命周期 MTA 线程执行，worker 等待有硬上限
      （`path_call_guard_timeout` = 内部 10s × 串行等待数 + 3s 余量）；超时返回
      `OperationTimedOut`，按既有「超时即停止叠加路径」语义进入退避重试，被放弃线程
-     的迟到结果丢弃。上层会以新的设备对象/代次重建会话。
+     的迟到结果丢弃。上层会以新的设备对象/代次重建会话。仍挂在后台线程里的调用
+     （被放弃的有界调用 + 迟迟不返回的取消线程）统一计入 `STUCK_WINRT_CALLS` 并封顶
+     `MAX_STUCK_WINRT_CALLS=3`：到上限后新的有界调用快速失败（`reason=pending_stuck_cap`）、
+     新的异步取消跳过（`async_wait_cancel action=skipped reason=stuck_calls_cap`），
+     避免重复重试累积线程与设备对象引用（2026-09-16 资源耗尽教训）；挂起调用真正
+     返回后计数回落、自动恢复。
   2. `wait_async` 超时分支先落日志（`action=cancel_async`）再用独立线程发出
-     `Cancel()`（`cancel_winrt_operation_async`），不再同步卡住调用线程。
+     `Cancel()`（`cancel_winrt_operation_async`，运行期间计入上述挂起上限），不再
+     同步卡住调用线程。
   3. 断链缺席门 `disconnected_link_requires_probe`：`BleSession::connect` 创建
      `BluetoothLEDevice` 后若链路仍 `disconnected`、本轮此前没有探测结论、且缺席门
      在假设缺席时会跳过，则先做 2.5 秒被动扫描（`trigger=link_disconnected`）：
@@ -60,7 +66,7 @@
 - 验证：
   - 新增单测 `ble::tests::disconnected_link_probes_before_blind_gatt_discovery`（断链
     探测门全分支）、`ble::tests::bounded_winrt_call_returns_result_and_gives_up_on_blocked_call`
-    （快速返回 / 阻塞超时放弃 / 调用线程异常退出）、
+    （快速返回 / 阻塞超时放弃 / 调用线程异常退出 / 挂起封顶快速失败与计数回落恢复）、
     `ble::gatt_discovery::tests::path_guard_timeout_covers_every_serial_wait`（选择器
     路径两次串行等待不被误杀）均 passed；既有缺席门/发现契约测试仍 passed。
   - `cargo fmt --all -- --check` passed；`cargo test -p sayall-windows --lib`
