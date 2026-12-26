@@ -43,8 +43,8 @@ logman stop SayAllBthPortEtw -ets → exit=-2144337918 (0x80300002，会话从�
 
 ## 验证
 
-- `D:/Apps/dotnet10/dotnet.exe build tools/phone-hid-broker-service -c Release` → passed（0 warnings / 0 errors）
-- `D:/Apps/dotnet10/dotnet.exe run --project tools/phone-hid-broker-tests` → passed（含新增 `Etw token policy tests passed`）
+- `dotnet build tools/phone-hid-broker-service -c Release` → passed（0 warnings / 0 errors）
+- `dotnet run --project tools/phone-hid-broker-tests` → passed（含新增 `Etw token policy tests passed`）
 - 受影响机器（火绒 + Realtek + Build 26300）升级新包后三键恢复 → **deferred**（需含本修复的构建）
 
 ## 隐私检查

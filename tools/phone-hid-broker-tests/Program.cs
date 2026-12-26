@@ -435,6 +435,8 @@ Console.WriteLine("Relay protocol tests passed");
         throw new Exception("etw policy second backoff: " + policy.RetryDelay());
     if (policy.ObserveExit(false, 300) is not null || policy.UseSystemToken)
         throw new Exception("single rapid user exit must not flip");
+    if (policy.RetryDelay() != TimeSpan.FromSeconds(20))
+        throw new Exception("etw policy third backoff: " + policy.RetryDelay());
     if (policy.ObserveExit(false, 300) != "user_token_rapid_exit" || !policy.UseSystemToken)
         throw new Exception("second rapid user exit must flip back to system token");
     if (policy.RetryDelay() != TimeSpan.FromSeconds(40))

@@ -104,6 +104,13 @@ internal static class UserSessionLauncher
             {
                 File.Move(LauncherLog, LauncherLog + ".1", overwrite: true);
             }
+        }
+        catch
+        {
+            /* 轮转失败不影响追加 */
+        }
+        try
+        {
             File.AppendAllText(LauncherLog, DateTime.Now.ToString("o") + " " + line + "\n");
         }
         catch
@@ -171,7 +178,8 @@ internal static class UserSessionLauncher
 
     /// <summary>启动到活动控制台会话；成功返回 pid，失败返回 0（原因写公共日志）。
     /// `useSystemToken` = 用服务自身的 SYSTEM 令牌（改成本会话）启动：标准用户
-    /// 拿不到提权令牌，但 ETW 会话由 SYSTEM 启动就不依赖用户权限。</summary>
+    /// 拿不到提权令牌，但 ETW 会话由 SYSTEM 启动就不依赖用户权限。
+    /// `usedSystemToken` 回报实际使用的令牌（SYSTEM 创建失败时内部回落为 false）。</summary>
     public static int TryStart(string exe, List<string> arguments, string workingDirectory,
         out int launchedSession, out bool usedSystemToken, bool useSystemToken = true)
     {
