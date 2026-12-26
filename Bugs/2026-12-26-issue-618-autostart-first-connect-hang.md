@@ -1,7 +1,7 @@
 # 登录自启后首次连接失败或长时间挂起，重启应用才恢复（issue #618）
 
 - 发现日期：2026-12-22（GitHub issue #618 报告）
-- 状态：已修复（自动化 passed；真机登录自启复验 deferred）
+- 状态：已修复（自动化 passed；真机登录自启复验 passed，2026-12-26，2.0.29 本地五组件注入测试包）
 - 影响范围：issue 报告的 v1.9.95（build `042a863019ba`），Windows 11 build 22000，
   RC003（小米蓝牙语音遥控器 2 Pro），开启「登录时自动启动」；根因在 v2.0.5 及之前
   的 `main` 仍存在（2.0.3 起已有 HID 在位开门修复，只覆盖「重试被缺席门跳过」一段）
@@ -78,14 +78,29 @@
     sayall-windows-app --features runtime-simulation` passed。本机并行会话同时
     构建导致内存紧张，完整 `cargo test --workspace` 的 app 库变体重编曾两次 LLVM OOM；
     已跑到全部测试二进制（除上述偶发项外全 passed）。
-  - 真机登录自启复验：**deferred**。需要开启登录自启后注销/重启，等遥控器休眠时
-    登录观察：首轮应出现 `ble_adv … trigger=link_disconnected reason=target_absent`
-    与 `ble_connect phase=skipped reason=link_disconnected_target_absent`（不再对
-    `disconnected` 链路发 `ble_service_path phase=requested`）；Windows 连回遥控器
-    HID 后应自动出现 `ble_connect phase=completed terminal_result=passed` 并进入
-    `awaiting_capabilities`，全程不重启应用；若发生 WinRT 调用阻塞，应在
-    `winrt_call_guard … reason=call_blocked_abandoned` 后自动退避重试而非永久停住。
+  - 真机登录自启复验 **passed**（2026-12-26，2.0.29 本地五组件注入测试包，含本 PR 修复
+    与最新 `main`；本机 Windows 11 build 26300，RC003）：把遥控器移出范围后注销→重新
+    登录，登录自启新会话（16:19:10 本地）命中失败前提：`raw_input … remote_paths=0
+    reason=no_remote_hid`、`ble_device phase=created link_status=disconnected`。随后
+    `ble_adv phase=requested attempt=0 window_ms=2500 scan_mode=passive
+    trigger=link_disconnected stop_on_seen=true` → `reason=target_absent` →
+    `ble_connect phase=skipped reason=link_disconnected_target_absent attempt=0` →
+    `ble_connect phase=completed failed error_code=gatt_unreachable elapsed_ms=2606`；
+    全程未对 `disconnected` 链路发 `ble_service_path phase=requested`。之后进入 900ms
+    缺席短扫描循环（attempt 0–5 被 `target_absent_gate` 跳过）；attempt 6 起按原有兜底
+    上限开门，断链上每次约 7.75 秒返回 `gatt_unreachable` 干净失败；全程
+    `winrt_call_guard` 0 次、无挂起；期间三键 ETW 触发的 `gatt_refresh_services` 5 秒
+    超时走 `async_wait … action=cancel_async` 并继续循环。遥控器放回按任意键后
+    `raw_input … reason=matched`（`device_arrived`），进行中的 attempt 10 立即
+    `ble_service_path phase=completed passed … link_status_before=disconnected
+    link_status_after=connected`（2025ms）→ `ble_connect phase=completed
+    terminal_result=passed attempt=10 elapsed_ms=3027 next_phase=awaiting_capabilities`
+    → `PUBLIC_EVENT connection completed result=connected`；同一自启进程未重启。
+    正常对照：同日两轮登录时 Windows 已自动连回遥控器（`link_status=connected`），
+    走快速路径 1.035 秒 / 0.620 秒连上，无回归。
 - 未覆盖边界：启动首轮若链路已 connected 但 GATT 栈半死，单次路径调用仍由外层守卫
   兜底（最多等 13 秒/路径）而不是零等待；清理阶段（`PendingBleConnection::cleanup`
-  的 `Close` 等同步调用）未额外加壳。
+  的 `Close` 等同步调用）未额外加壳；连续缺席到 `GATE_MAX_SKIPS_BEFORE_DOOR`（6 轮）
+  后仍按原兜底语义在断链上尝试发现（每次约 7.75 秒 `gatt_unreachable` 或外层守卫
+  超时，不再无限挂起）。
 - 隐私检查：本文与新增日志均不含蓝牙地址、设备名、HID 路径、语音内容、个人目录或凭据。
