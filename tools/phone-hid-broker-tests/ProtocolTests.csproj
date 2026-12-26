@@ -17,5 +17,6 @@
     <Compile Include="../phone-hid-broker/RelaySession.cs" Link="RelaySession.cs" />
     <Compile Include="../phone-hid-broker/SessionGate.cs" Link="SessionGate.cs" />
     <Compile Include="../phone-hid-broker/SubmitGate.cs" Link="SubmitGate.cs" />
+    <Compile Include="../phone-hid-broker-service/EtwTokenPolicy.cs" Link="EtwTokenPolicy.cs" />
   </ItemGroup>
 </Project>
