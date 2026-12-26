@@ -808,7 +808,10 @@ describe("Onboarding wizard shell", () => {
     // 2026-10-13 现场定稿文案，现放在实体遥控器连接页。
     expect(wrapper.text()).toContain("首次使用：遥控器怎么连电脑");
     expect(wrapper.text()).toContain(
-      "准备好遥控器：小米蓝牙语音遥控器 2 或 2 Pro，或 Chromecast 语音遥控器，并确保它有电。",
+      "无线麦支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 和 RC003）。",
+    );
+    expect(wrapper.text()).toContain(
+      "准备好：小米蓝牙语音遥控器 2 或 2 Pro（目前只支持这两种型号），并确保它有电。",
     );
     expect(wrapper.text()).toContain(
       "在电脑上打开蓝牙设置（可直接点击下方按钮），打开电脑的蓝牙开关后点击「添加设备」然后选择「蓝牙」选项。",
@@ -827,9 +830,10 @@ describe("Onboarding wizard shell", () => {
     );
     // 底部那段提示按现场要求删掉。
     expect(wrapper.text()).not.toContain("设置中途可以随时退出");
-    // 编号连续 1–6（第 2 条下方是「打开蓝牙设置」按钮行，不占编号；第 6 条为 Chromecast 配对）。
+    // 小米流程不展示 Chromecast 专属文案。
+    expect(wrapper.text()).not.toContain("Chromecast Remote");
     const nums = wrapper.findAll(".onboarding-num").map((node) => node.text());
-    expect(nums).toEqual(["1", "2", "3", "4", "5", "6"]);
+    expect(nums).toEqual(["1", "2", "3", "4", "5"]);
     const actionRow = wrapper.find(".onboarding-numlist-action");
     expect(actionRow.exists()).toBe(true);
     expect(actionRow.findAll("button").map((node) => node.text())).toEqual(["打开蓝牙设置"]);
@@ -1209,7 +1213,7 @@ describe("Onboarding wizard shell", () => {
     await wrapper.find(".onboarding-chips button").trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("正在寻找遥控器…");
+    expect(wrapper.text()).toContain("正在寻找小米遥控器…");
     expect(wrapper.text()).not.toContain("保持遥控器在旁边");
     wrapper.unmount();
   });
@@ -1225,8 +1229,8 @@ describe("Onboarding wizard shell", () => {
     expect(mocks.scanPairedRemotes).toHaveBeenCalledTimes(1);
     expect(mocks.connectRemote).toHaveBeenCalledWith("dev-1");
     // 自动扫描的结果行与设备卡都要出现（连接过程不再写进度消息，2026-10-13）。
-    expect(wrapper.text()).toContain("找到 1 个已配对的遥控器");
-    expect(wrapper.text()).toContain("已配对的小米或 Chromecast 遥控器");
+    expect(wrapper.text()).toContain("找到 1 个已配对的小米遥控器");
+    expect(wrapper.text()).toContain("已配对的小米蓝牙语音遥控器");
     const scan = onboardingEvents("action").filter((p) => p.reason === "scan_requested");
     // 2026-10-13：进入②步的自动扫描（entry）先带出列表，再由自动连接接手。
     expect(scan.map((p) => p.detail)).toEqual(["entry", "entry_found_1"]);
@@ -1244,7 +1248,7 @@ describe("Onboarding wizard shell", () => {
     const wrapper = await mountWizard(runtimeWith());
     // 2026-10-13 现场：进入②步先扫一次把设备列出来（不再等输入通道在位）。
     expect(mocks.scanPairedRemotes).toHaveBeenCalledTimes(1);
-    expect(wrapper.text()).toContain("找到 1 个已配对的遥控器");
+    expect(wrapper.text()).toContain("找到 1 个已配对的小米遥控器");
     // 未连接但输入通道还没在位：先不自动连接。
     expect(mocks.connectRemote).not.toHaveBeenCalled();
 
@@ -1266,7 +1270,7 @@ describe("Onboarding wizard shell", () => {
     await flushPromises();
 
     expect(mocks.connectRemote).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain("找到 2 个已配对的遥控器");
+    expect(wrapper.text()).toContain("找到 2 个已配对的小米遥控器");
     wrapper.unmount();
   });
 
@@ -1411,7 +1415,7 @@ describe("Onboarding wizard shell", () => {
     await flushPromises();
     await wrapper
       .findAll("button")
-      .find((button) => button.text().includes("已配对的小米或 Chromecast 遥控器") && button.text().endsWith("连接"))!
+      .find((button) => button.text().includes("已配对的小米蓝牙语音遥控器") && button.text().endsWith("连接"))!
       .trigger("click");
     await flushPromises();
 
@@ -3898,7 +3902,7 @@ describe("Onboarding per-step diagnostics", () => {
     await flushPromises();
     await wrapper
       .findAll("button")
-      .find((button) => button.text().includes("已配对的小米或 Chromecast 遥控器") && button.text().endsWith("连接"))!
+      .find((button) => button.text().includes("已配对的小米蓝牙语音遥控器") && button.text().endsWith("连接"))!
       .trigger("click");
     await flushPromises();
 
@@ -4039,18 +4043,19 @@ describe("Onboarding per-step diagnostics", () => {
 describe("Onboarding control source", () => {
   installWizardHooks();
 
-  it("选择控制设备：两张实体卡并列，点卡片只选中，点「继续」进入连接页", async () => {
+  it("选择控制设备：三张内置遥控器卡并列，点卡片只选中，点「继续」进入连接页", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("control_source"));
     const wrapper = await mountWizard(runtimeWith());
     await flushPromises();
 
     const options = wrapper.findAll(".onboarding-option");
-    expect(options).toHaveLength(2);
+    expect(options).toHaveLength(3);
     expect(wrapper.text()).toContain("优先选择实体遥控器；只有当前安装包实际支持的设备和备用方式会显示");
     expect(wrapper.find(".source-section-head").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("推荐");
     expect(wrapper.text()).toContain("小米蓝牙遥控器 2 Pro");
     expect(wrapper.text()).toContain("小米蓝牙遥控器 2");
+    expect(wrapper.text()).toContain("Chromecast 语音遥控器");
     expect(wrapper.text()).not.toContain("更多控制方式");
 
     await options[1]!.trigger("click");
@@ -4124,7 +4129,7 @@ describe("Onboarding control source", () => {
     wrapper.unmount();
   });
 
-  it("选择小米蓝牙遥控器 2 时右栏使用 RC001 真机图，2 Pro 使用 RC003", async () => {
+  it("选择小米蓝牙遥控器 2 时右栏使用 RC001 真机图，2 Pro 使用 RC003，Chromecast 使用 Chromecast 图", async () => {
     mocks.getOnboardingState.mockResolvedValue({
       ...activeState("control_source"),
       controlSource: "xiaomi_rc001",
@@ -4144,6 +4149,102 @@ describe("Onboarding control source", () => {
       "/RC003-remote-photo@2x.webp",
     );
     rc003.unmount();
+
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("control_source"),
+      controlSource: "chromecast",
+    });
+    const chromecast = await mountWizard(runtimeWith());
+    expect(chromecast.find(".onboarding-side img.side-photo").attributes("src")).toBe(
+      "/chromecast-remote-photo@2x.png",
+    );
+    chromecast.unmount();
+  });
+
+  it("选择 Chromecast 语音遥控器后进入专属配对页", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("control_source"));
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+
+    const options = wrapper.findAll(".onboarding-option");
+    await options[2]!.trigger("click");
+    await flushPromises();
+    expect(mocks.saveOnboardingControlSource).toHaveBeenCalledWith("chromecast");
+    expect(wrapper.find(".onboarding-option.selected").text()).toContain("Chromecast 语音遥控器");
+    expect(wrapper.find(".onboarding-side img.side-photo").attributes("src")).toBe(
+      "/chromecast-remote-photo@2x.png",
+    );
+
+    await wrapper.find(".onboarding-actions .primary-button").trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("remote");
+    expect(wrapper.text()).toContain("首次连接 Chromecast 语音遥控器");
+    expect(wrapper.text()).toContain("同时长按遥控器上的「返回」+「主页」");
+    expect(wrapper.text()).toContain("Chromecast Remote");
+    expect(wrapper.text()).not.toContain("长按「TV」键约 3 秒");
+    expect(wrapper.findAll(".onboarding-num").map((node) => node.text())).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+    ]);
+    wrapper.unmount();
+  });
+
+  it("未显式选择来源时按已连接的 Chromecast 自动预选（对齐 Mac）", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("control_source"));
+    const wrapper = await mountWizard(runtimeWith({ remoteModel: "chromecast" }));
+    await flushPromises();
+
+    expect(wrapper.find(".onboarding-option.selected").text()).toContain("Chromecast 语音遥控器");
+    wrapper.unmount();
+  });
+
+  it("Chromecast 来源只列出 Chromecast，并在未连接时自动连接唯一候选", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("control_source"),
+      controlSource: "chromecast",
+    });
+    mocks.scanPairedRemotes.mockResolvedValue([
+      { id: "dev-pro", name: "小米蓝牙语音遥控器 2 Pro", model: "rc003", isSupportedCandidate: true },
+      { id: "dev-cast", name: "Chromecast Remote", model: "chromecast", isSupportedCandidate: true },
+    ]);
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+
+    await wrapper.find(".onboarding-actions .primary-button").trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    expect(mocks.saveOnboardingControlSource).toHaveBeenCalledWith("chromecast");
+    expect(mocks.saveOnboardingStep).toHaveBeenCalledWith("remote");
+    const options = wrapper.findAll(".onboarding-option");
+    expect(options).toHaveLength(1);
+    expect(options[0]!.text()).toContain("Chromecast Remote");
+    expect(wrapper.text()).toContain("找到 1 个已配对的 Chromecast 语音遥控器");
+    expect(wrapper.text()).toContain("已配对的 Chromecast 语音遥控器");
+    expect(mocks.connectRemote).toHaveBeenCalledWith("dev-cast");
+    const connect = onboardingEvents("action").filter((p) => p.reason === "connect_requested");
+    expect(connect[0]?.detail).toBe("auto");
+    wrapper.unmount();
+  });
+
+  it("Chromecast 来源缺少已配对设备时给出专属提示", async () => {
+    mocks.getOnboardingState.mockResolvedValue({
+      ...activeState("remote"),
+      controlSource: "chromecast",
+    });
+    mocks.scanPairedRemotes.mockResolvedValue([
+      { id: "dev-pro", name: "小米蓝牙语音遥控器 2 Pro", model: "rc003", isSupportedCandidate: true },
+    ]);
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+
+    expect(wrapper.findAll(".onboarding-option")).toHaveLength(0);
+    expect(wrapper.text()).toContain("没有找到已配对的 Chromecast 语音遥控器；");
+    expect(mocks.connectRemote).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it("右栏遥控器照片按统一高度缩放，小米遥控器 2 不再比 2 Pro 大一号", () => {

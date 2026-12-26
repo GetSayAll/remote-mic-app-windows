@@ -39,3 +39,11 @@
   - **长时会话（覆盖 15s / 60s 上限）**：`11:10:22.334 → 11:12:11.132`，`voice_level samples=1,738,560`（约 **108.66s@16k**，从首次点按到第二次点按约 110s）；期间 `MIC_EXTEND 0E 00` 每 2.5s 成功续期共 **43 次**，音频连续、无中途断开、无 15s/60s 截断；结束关流与快捷键释放成对。
   - 结论：应用侧无 15s/60s 语音时长上限；唯一自动收尾为 8s 无音频帧静默看门狗，实测长时间持续推帧不触发。
 - **NSIS 安装包/正式安装流程**：修复前 2.0.10 包已安装并验证 14 键与基础连接；含点按修复的 2.0.10 本地包已构建（SHA-256 `02f5d6c2…`），本机因并行会话安装 2.0.11 触发降级守卫未覆盖安装，修复后在安装版上的端到端复验 `deferred`；HID 流主机上的 D2 抑制/原生回注、RC001/RC003 真机回归仍 `deferred`。
+
+## 向导连接入口（2026-12-26，对齐 Mac）
+
+- 参考 Mac 远端 `HD838A/remote-mic-app` `origin/main` `64924ffc`：`OnboardingFlow.swift`（控制来源列表含 `.chromecastRemote`）、`OnboardingView.swift`（`physicalRemotePairingGuide` 的 Chromecast 首次配对指引）、`BridgeAppModel.swift`（连接后对应 control source 与自动连接）。仅参考行为与文案结构，未复制 Swift 代码。
+- Windows 入口：设置页「重新运行向导」或首次启动向导 →「选择控制设备」→ 第三张卡「Chromecast 语音遥控器」（副标题：支持按住说话或按一次说话）→ 继续进入「连接遥控器」。
+- 连接页行为：显示「首次连接 Chromecast 语音遥控器」专属 4 步（准备遥控器 → 打开 Windows 蓝牙设置 → 同时长按「返回」+「主页」选择 `Chromecast Remote` → 返回扫描/连接）与独立重置指引；扫描按所选型号只列 Chromecast（型号未知记录保留），无配对或全部被过滤时给 Chromecast 专属提示；未连接且只有一个 Chromecast 候选时自动连接（不要求 Raw Input HID 在位）。运行中已连接 Chromecast、尚未显式选择来源时，控制设备页自动预选 Chromecast。
+- 小米隔离：选择小米 2 / 2 Pro 时仍显示原 5 步小米配对流程与小米文案，不出现 Chromecast 步骤；私有扩展移动端入口仍排在三个内置遥控器之后。
+- 验证：前端全量 `pnpm test` 68 文件 1090 passed；`vue-tsc --noEmit`、`vite build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 均通过；浏览器预览（Vite + Chrome 无头 1066×800）走查控制设备页 Chromecast 卡片与 Chromecast 连接页，截图确认文字/配对步骤/设备行/右栏真机图显示正常。安装版真机全流程（真实蓝牙配对 → 自动连接 → 语音）`deferred`。

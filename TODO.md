@@ -11,7 +11,8 @@
 - [x] 生产采集器/中继路径真机 `passed`（临时替换 service 采集器 + relay.allow 指向隔离 debug 版，测后还原）：`relay_accept ok`、`attached`、`bind source=discovery`，14 键 + 语音（`broker_alt`）全部通过；修复 RC003 attach 看门狗对 Chromecast 误软刷新/重连、ATVV 过滤误杀 Home/Back。
 - [x] Chromecast 点按语音键真机复验 `passed`（debug 构建 `be0bfd68` + 服务虚拟 HID `broker_alt`，用户确认语音条出现并输入成功）：第一次点按锁存持续流、第二次点按结束；修复“无点按锁存”与“`AUDIO_STOP 0x00` 关闭确认被误判为停流”两处根因；快速会话 ~10.4s，长时会话 **108.66s**（覆盖 15s/60s 上限，`MIC_EXTEND 0E 00` 每 2.5s 续期 43 次、音频连续、`voice_level` 样本 1,738,560 一致），无 15s/60s 时长限制。
 - [x] 双语音键模式与按键页交互修复：语音输入页新增「语音键模式」（按一次说话默认 / 按住说话，设置持久化、录音中锁定）；向导第⑥步按 Chromecast 模式切换点按/按住文案；按键页透明遥控器图不拦截点击、清理双层橙色描边、型号切换加载序列防串档；评审修复小米 RC003 清理语义、映射 profile 导入导出/宏引用隔离、collector 句柄复用防护与中继截断长度。
-- [ ] `deferred`：含点按修复的 2.0.10 包（SHA `02f5d6c2…`）在安装版上的端到端复验（本机并行 2.0.11 降级守卫未覆盖安装）；Chromecast 按住说话模式、按键页点击/高亮与 onboarding 点按文案的安装版真机复验；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归。
+- [x] 向导连接入口对齐 Mac（2026-12-26，合并 main `509ac26e` 后）：控制设备选择页新增「Chromecast 语音遥控器」卡片、右栏真机图与运行中已连接型号自动预选；选中后在「连接遥控器」页展示 Chromecast 专属配对步骤（Windows 蓝牙设置 → 同时长按「返回」+「主页」→ 选择 `Chromecast Remote` → 扫描/连接）与返回+主页重置指引；扫描按型号只列 Chromecast，唯一候选自动连接（不依赖 Raw Input HID 在位）；小米两张卡片的配对步骤与文案保持独立。自动化 `passed`：前端全量 `pnpm test` 68 文件 1090 passed、`vue-tsc --noEmit`、`vite build`；`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；浏览器预览走查控制设备卡片与 Chromecast 连接页 `passed`。
+- [ ] `deferred`：含点按修复的 2.0.10 包（SHA `02f5d6c2…`）在安装版上的端到端复验（本机并行 2.0.11 降级守卫未覆盖安装）；Chromecast 按住说话模式、按键页点击/高亮与 onboarding 点按文案的安装版真机复验；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归；安装版向导选择 Chromecast → 蓝牙配对 → 自动连接全流程真机复验。
 
 ## 重启后语音服务被 Windows 拒绝（issue #621）：连接页排查卡与取证日志（2026-12-26）
 

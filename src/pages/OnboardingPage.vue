@@ -91,6 +91,7 @@ import {
   hasFilteredOutOtherModel,
   isPhysicalControlSource,
   selectedRemoteModelForSource,
+  type PhysicalControlSource,
 } from "../onboarding/control-source";
 import { buildSidePanel } from "../onboarding/panel";
 import {
@@ -278,6 +279,9 @@ function isKnownControlSource(value: string | null | undefined): boolean {
   return isPhysicalControlSource(value) || extensionSources.some((source) => source.id === value);
 }
 const isPhysicalSource = computed(() => isPhysicalControlSource(controlSource.value));
+const physicalControlSource = computed<PhysicalControlSource>(() =>
+  isPhysicalControlSource(controlSource.value) ? controlSource.value : "xiaomi_rc003",
+);
 const selectedRemoteModel = computed(() =>
   legacyControlSourceUnscoped.value
     ? null
@@ -1336,6 +1340,9 @@ const shouldAutoConnectRemote = computed(() => {
     return selected !== null && connectedModel !== "unknown" && connectedModel !== selected;
   }
   if (phase !== "idle") return false;
+  // Chromecast 普通键走 BthPort ETW，不依赖 Raw Input 的 HID 接口在位；
+  // 选中 Chromecast 并扫描到唯一候选即可自动连接。小米仍需输入通道在位。
+  if (selectedRemoteModel.value === "chromecast") return true;
   // 系统里确实有遥控器（输入通道已在位）才值得自动连接；还没配对时保持手动流程。
   return (platform?.rawInput.phase ?? "stopped") === "ready";
 });
@@ -3468,6 +3475,7 @@ async function retryVoiceTest(): Promise<void> {
           <RemoteStep
             v-else-if="step === 'remote' && isPhysicalSource"
             :runtime="runtime"
+            :control-source="physicalControlSource"
             :devices="visibleDevices"
             :scanning="scanning"
             :scan-message="scanMessage"

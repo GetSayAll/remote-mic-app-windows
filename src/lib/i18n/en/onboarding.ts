@@ -51,6 +51,8 @@ export default {
   "小米蓝牙遥控器 2": "Xiaomi Bluetooth Remote 2",
   "实体语音键，按住说话、松开结束":
     "Physical voice button. Hold to talk, release to finish.",
+  "支持按住说话或按一次说话": "Supports hold-to-talk or tap-to-talk",
+  "Chromecast 语音遥控器示意图": "Chromecast Voice Remote illustration",
   "控制方式检查": "Control method check",
   "已选择控制设备": "Control device selected",
   "先选择一个控制设备，再继续。": "Choose a control device to continue.",
@@ -62,11 +64,29 @@ export default {
 
   // ---- Step 2: remote connection ----
   "连接遥控器": "Connect the remote",
-  "无线麦只支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 和 RC003）。":
-    "SayAll supports only the Xiaomi Bluetooth Voice Remote 2 and 2 Pro (RC001 and RC003).",
+  "无线麦支持小米蓝牙语音遥控器 2 和小米蓝牙语音遥控器 2 Pro（RC001 和 RC003）。":
+    "SayAll supports the Xiaomi Bluetooth Voice Remote 2 and Xiaomi Bluetooth Voice Remote 2 Pro (RC001 and RC003).",
+  "连接 Chromecast 语音遥控器：同时长按「返回」+「主页」进入配对模式，在 Windows 蓝牙设置中选择「Chromecast Remote」。":
+    "Connect a Chromecast Voice Remote: press and hold Back + Home together to enter pairing mode, then select Chromecast Remote in Windows Bluetooth settings.",
+  "首次连接 Chromecast 语音遥控器": "Connect your Chromecast Voice Remote for the first time",
+  "准备好 Chromecast 语音遥控器，并确保它有电。":
+    "Get your Chromecast Voice Remote ready and make sure it has battery power.",
+  "同时长按遥控器上的「返回」+「主页」进入配对模式，然后在蓝牙列表里选择「Chromecast Remote」完成配对。":
+    "Press and hold Back + Home together on the remote to enter pairing mode, then select Chromecast Remote in the Bluetooth list to finish pairing.",
+  "配对完成后回到这里；如果没有自动连接，点「扫描已配对设备」，再点设备行右侧的「连接」。":
+    "After pairing, come back here. If it does not connect automatically, select Scan for Paired Devices, then select Connect on the right side of the remote row.",
+  "已配对的 Chromecast 语音遥控器": "Paired Chromecast Voice Remote",
+  "正在寻找 Chromecast 语音遥控器…": "Looking for Chromecast Voice Remote…",
+  "找到 1 个已配对的 Chromecast 语音遥控器": "Found 1 paired Chromecast Voice Remote",
+  "找到 {count} 个已配对的 Chromecast 语音遥控器":
+    "Paired Chromecast Voice Remotes found: {count}",
   "无线麦支持小米蓝牙语音遥控器 2、小米蓝牙语音遥控器 2 Pro（RC001、RC003）和 Chromecast 语音遥控器。Chromecast 配对方式：同时长按「返回」+「主页」进入配对模式，在 Windows 蓝牙设置中选择「Chromecast Remote」。":
     "SayAll supports Xiaomi Bluetooth Voice Remote 2, Xiaomi Bluetooth Voice Remote 2 Pro (RC001, RC003) and Chromecast Voice Remote. To pair Chromecast, press and hold Back + Home together to enter pairing mode, then select Chromecast Remote in Windows Bluetooth settings.",
   "已配对的小米或 Chromecast 遥控器": "Paired Xiaomi or Chromecast remotes",
+  "仍无反应：同时长按遥控器上的「返回」+「主页」进入配对模式，在 Windows 蓝牙设置里删除这支遥控器后重新配对；回来后点「重新扫描」。":
+    "If nothing happens, press and hold Back + Home together on the remote to enter pairing mode, remove this remote in Windows Bluetooth settings, then pair it again. Come back and select Scan Again.",
+  "同时长按遥控器上的「返回」+「主页」进入配对模式——重新配对遥控器。":
+    "Press and hold Back + Home together on the remote to enter pairing mode and pair it again.",
   "正在寻找遥控器…": "Looking for remotes…",
   "找到 1 个已配对的遥控器": "Found 1 paired remote",
   "找到 {count} 个已配对的遥控器": "Paired remotes found: {count}",
@@ -504,6 +524,8 @@ export default {
     "No paired Xiaomi Bluetooth Voice Remote 2 was found. Confirm the model or go back to change the control device.",
   "没有找到已配对的小米蓝牙遥控器 2 Pro；请确认型号，或返回上一步切换控制设备。":
     "No paired Xiaomi Bluetooth Voice Remote 2 Pro was found. Confirm the model or go back to change the control device.",
+  "没有找到已配对的 Chromecast 语音遥控器；请完成配对，或返回上一步切换控制设备。":
+    "No paired Chromecast Voice Remote was found. Finish pairing or go back to change the control device.",
   // ---- 2026-12-24 语音两页改版（对齐「语音输入」设置页 + Mac 文案） ----
   "你准备在哪个工具里说话？": "Which app do you use for voice typing?",
   "选择常用工具，无线麦 SayAll 会适配语音键；之后仍可在设置中修改。":
