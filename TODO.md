@@ -1,5 +1,12 @@
 # TODO
 
+## 登录自启后首次连接失败或长时间挂起（issue #618，2026-12-26）
+
+- [x] 根因（issue #618 三段脱敏日志 + 代码定位；详见 `Bugs/2026-12-26-issue-618-autostart-first-connect-hang.md`）：① 启动首轮（attempt 0、非睡眠恢复）不校验在场状态，链路 `disconnected` 也盲发 Uncached 服务发现——正常时白等约 7.7 秒返回 `gatt_unreachable`，异常时 WinRT 调用长时间不返回（现场 19.4 秒 / 2.7 小时 / 10.8 小时）；② `wait_async` 超时只在 `recv_timeout` 生效，超时分支里 `operation.Cancel()` 同步且排在超时日志之前——`Cancel()` 自己阻塞时连超时行都没有，单线程 BLE worker 永久卡死（同步启动调用也不受超时约束）；③ 链路观察器只落日志不发 worker 消息，链路恢复 `connected` 后不会自动重做完整连接，只能重启进程。
+- [x] 修复：`run_winrt_call_bounded` 把服务发现每条路径调用与 ATVV 特征探测放进可放弃的 MTA 线程（`path_call_guard_timeout` = 内部 10s × 串行等待数 + 3s 余量），超时按 `OperationTimedOut` 走既有「停止叠加路径 → 退避重试」；`wait_async` 超时分支先落日志再用独立线程发 `Cancel()`（`cancel_winrt_operation_async`）；`BleSession::connect` 对断链首轮补缺席门（`disconnected_link_requires_probe` → 2.5s 被动扫描 `trigger=link_disconnected`，确证缺席则 `ble_connect phase=skipped reason=link_disconnected_target_absent` 走缺席态 900ms 短扫描，见到目标/探测无结论照旧开门；HID 在位/刚按键/恢复首轮/兜底上限语义不变，链路已 connected 零额外延迟）；早期链路观察器见 connected 发 `LinkConnectedObserved` → `advance_reconnect("link_connected")`。2.0.3+ 已有的 HID 在位开门（PR #608）继续覆盖「HID 在位但扫描缺席」的跳过循环。
+- [x] 自动化 `passed`：新增单测 `disconnected_link_probes_before_blind_gatt_discovery`、`bounded_winrt_call_returns_result_and_gives_up_on_blocked_call`、`path_guard_timeout_covers_every_serial_wait`；`cargo fmt --all -- --check` passed；`cargo test -p sayall-windows --lib` 857 passed / 24 ignored / 0 failed；`cargo test -p sayall-windows-app --lib` 252 passed / 2 ignored（既有 `%TEMP%/button-mappings.json` 并行共享路径偶发 1 例，复跑 passed，与本改动无关）；`sayall-core` 114 passed；`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` passed（并行构建内存紧张，完整 `cargo test --workspace` 的 app 库变体重编曾 LLVM OOM）。
+- [ ] `deferred`：真机登录自启复验（开启登录自启后注销/重启，遥控器休眠时登录：首轮出现 `ble_adv … trigger=link_disconnected reason=target_absent` + `skipped reason=link_disconnected_target_absent`，不再对 disconnected 链路发 `ble_service_path requested`；Windows 连回遥控器 HID 后自动 `ble_connect phase=completed terminal_result=passed` → `awaiting_capabilities`，不重启；如发生 WinRT 调用阻塞，应见 `winrt_call_guard … reason=call_blocked_abandoned` 后自动重试）。
+
 ## 微信输入法冷态长按语音键被拆成两次按下/释放（issue #634，2026-12-25）
 
 - [x] 根因（issue #634 键盘事件 + 录音会话采样）：v2.0.5 新增的输入法响应探测预算 150ms 按暖态实测（约 2ms 打开录音）设定；微信输入法闲置数秒后的冷态首按约 700ms 才出现活跃录音会话，被误判 `unresponsive` 后立即释放 SendInput 和弦并以服务虚拟 HID 重按（375–406ms，注入标志 0x10→0x00），一次长按被拆成两段。探测只比较 PID，输入法复用常驻进程另开录音会话时也会漏判。详见 `Bugs/2026-12-25-voice-ime-probe-cold-start-split.md`。
@@ -319,9 +326,9 @@
   是剩余两块；要更快只能动它们。
 - [ ] 待查：`device_from_address` 在启动首连时 1.0–1.9 s（历史 136 ms），波动大，
   可能是蓝牙栈刚启动时的设备对象重建成本；若它占大头，3 秒目标要靠这一项。
-- [ ] 未覆盖：启动首轮在 `link_status=disconnected` 上盲做 Uncached 服务发现，
-  白等 7.7 s 才失败（本轮不改——先扫描会在「已被 Windows 连上因此不广播」的
-  场景被缺席门误判，最长 40 秒不建链）。
+- [x] 未覆盖 → 2026-12-26 issue #618 已覆盖：启动首轮在 `link_status=disconnected` 上
+  盲做 Uncached 服务发现的问题改为断链缺席门（先被动扫描，确证目标缺席则跳过本轮）+
+  有界 GATT 调用，见 `Bugs/2026-12-26-issue-618-autostart-first-connect-hang.md`。
 
 ## 唤醒后第一次按语音键没反应（2026-12-12/13 用户现场，已收敛）
 
