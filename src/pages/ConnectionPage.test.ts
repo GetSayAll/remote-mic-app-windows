@@ -3295,3 +3295,97 @@ describe("遥控器没有响应时的排查卡", () => {
     wrapper.unmount();
   });
 });
+
+/**
+ * issue #621（2026-12-22 用户现场）：完整重启后链路已连上、普通按键正常，
+ * 但语音特征枚举持续被 Windows 拒绝（gatt_status=3）；通用重连排查卡要求
+ * 按键通道缺席，不会出现。这里按失败类别给出删除配对重配的排查卡。
+ */
+describe("语音服务被 Windows 拒绝时的排查卡（issue #621）", () => {
+  const deniedConnection: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "reconnecting",
+    reconnectAttempt: 6,
+    gattAccessDenied: true,
+    lastError: "无法访问小米语音遥控器的蓝牙服务（系统拒绝了访问）",
+  };
+
+  beforeEach(() => {
+    stubConnectionPageBridge();
+    effectiveLanguage.value = "zh-Hans";
+    mocks.getConnectionSnapshot.mockResolvedValue(deniedConnection);
+    mocks.getAudioSnapshot.mockResolvedValue(emptyAudio);
+    mocks.listAudioEndpoints.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mountDenied(
+    rawInputPhase: RuntimeSnapshot["platform"]["rawInput"]["phase"],
+    matchedDeviceCount: number,
+    connectionOverrides: Partial<ConnectionSnapshot> = {},
+  ) {
+    const connection = { ...deniedConnection, ...connectionOverrides };
+    mocks.getConnectionSnapshot.mockResolvedValue(connection);
+    return mount(ConnectionPage, {
+      props: {
+        runtime: {
+          ...runtime,
+          platform: {
+            ...runtime.platform,
+            connection,
+            rawInput: {
+              ...runtime.platform.rawInput,
+              phase: rawInputPhase,
+              matchedDeviceCount,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  it("按键通道就绪但访问被拒持续重连时给出删除配对重配的步骤", async () => {
+    const wrapper = mountDenied("ready", 1);
+    await flushPromises();
+
+    const card = wrapper.find(".access-denied-repair-hint");
+    expect(card.exists()).toBe(true);
+    expect(card.text()).toContain("语音键无法使用");
+    expect(card.text()).toContain("普通按键不受影响");
+    expect(card.text()).toContain("删除这支遥控器");
+    expect(card.text()).toContain("打开蓝牙设置");
+    expect(wrapper.text()).not.toContain("遥控器没有响应这台电脑");
+    wrapper.unmount();
+  });
+
+  it("重连次数不足时不显示", async () => {
+    const wrapper = mountDenied("ready", 1, { reconnectAttempt: 4 });
+    await flushPromises();
+
+    expect(wrapper.find(".access-denied-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("按键通道缺席时仍只显示通用重连排查卡，不并排两张", async () => {
+    const wrapper = mountDenied("awaiting", 0);
+    await flushPromises();
+
+    expect(wrapper.find(".reconnect-repair-hint").exists()).toBe(true);
+    expect(wrapper.find(".access-denied-repair-hint").exists()).toBe(false);
+    expect(wrapper.text()).toContain("遥控器没有响应这台电脑");
+    wrapper.unmount();
+  });
+
+  it("用户忽略后不再显示", async () => {
+    const wrapper = mountDenied("ready", 1);
+    await flushPromises();
+
+    await wrapper.find(".access-denied-repair-hint .usb-port-hint-dismiss").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".access-denied-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+});

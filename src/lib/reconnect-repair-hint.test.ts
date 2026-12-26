@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { ENGLISH_TRANSLATIONS } from "./i18n";
 import {
+  ACCESS_DENIED_REPAIR_ATTEMPT,
+  ACCESS_DENIED_REPAIR_LEAD,
+  ACCESS_DENIED_REPAIR_STEPS,
+  ACCESS_DENIED_REPAIR_TITLE,
   RECONNECT_REPAIR_ATTEMPT,
   RECONNECT_REPAIR_ATTEMPT_AFTER_RESUME,
   RECONNECT_REPAIR_LEAD,
   RECONNECT_REPAIR_STEPS,
   RECONNECT_REPAIR_TITLE,
+  shouldShowAccessDeniedRepairHint,
   shouldShowReconnectRepairHint,
 } from "./reconnect-repair-hint";
 
@@ -90,6 +95,54 @@ describe("排查卡文案", () => {
     expect(ENGLISH_TRANSLATIONS[RECONNECT_REPAIR_TITLE]).toBeTruthy();
     expect(ENGLISH_TRANSLATIONS[RECONNECT_REPAIR_LEAD]).toContain("pair");
     for (const step of RECONNECT_REPAIR_STEPS) {
+      expect(ENGLISH_TRANSLATIONS[step]).toBeTruthy();
+    }
+  });
+});
+
+describe("shouldShowAccessDeniedRepairHint（issue #621）", () => {
+  const denied = {
+    reconnecting: true,
+    reconnectAttempt: ACCESS_DENIED_REPAIR_ATTEMPT,
+    gattAccessDenied: true,
+  };
+
+  it("持续重连且最近失败为 Windows 拒绝访问时显示", () => {
+    expect(shouldShowAccessDeniedRepairHint(denied)).toBe(true);
+  });
+
+  it("重连次数不足、或不是访问被拒时不显示", () => {
+    expect(
+      shouldShowAccessDeniedRepairHint({
+        ...denied,
+        reconnectAttempt: ACCESS_DENIED_REPAIR_ATTEMPT - 1,
+      }),
+    ).toBe(false);
+    expect(shouldShowAccessDeniedRepairHint({ ...denied, gattAccessDenied: false })).toBe(false);
+    expect(shouldShowAccessDeniedRepairHint({ ...denied, gattAccessDenied: undefined })).toBe(
+      false,
+    );
+  });
+
+  it("不在重连相位时不显示", () => {
+    expect(shouldShowAccessDeniedRepairHint({ ...denied, reconnecting: false })).toBe(false);
+  });
+
+  it("文案说明原因、给出删除配对重配步骤，并提醒重启后可能复发", () => {
+    expect(ACCESS_DENIED_REPAIR_TITLE).toContain("语音键");
+    expect(ACCESS_DENIED_REPAIR_LEAD).toContain("Windows 拒绝");
+    expect(ACCESS_DENIED_REPAIR_LEAD).toContain("普通按键不受影响");
+    expect(ACCESS_DENIED_REPAIR_LEAD).toContain("重启");
+    const [removeStep, pairStep] = ACCESS_DENIED_REPAIR_STEPS;
+    expect(removeStep).toContain("删除");
+    expect(pairStep).toContain("重新配对");
+    expect(pairStep).toContain("「主页」+「菜单」");
+  });
+
+  it("英文界面有对应翻译", () => {
+    expect(ENGLISH_TRANSLATIONS[ACCESS_DENIED_REPAIR_TITLE]).toBeTruthy();
+    expect(ENGLISH_TRANSLATIONS[ACCESS_DENIED_REPAIR_LEAD]).toContain("pair");
+    for (const step of ACCESS_DENIED_REPAIR_STEPS) {
       expect(ENGLISH_TRANSLATIONS[step]).toBeTruthy();
     }
   });

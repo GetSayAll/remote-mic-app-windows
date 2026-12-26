@@ -87,3 +87,91 @@ export function reportReconnectRepairHintDismissed(attempt: number): void {
     reason: reasonToken("scope", "connection", "attempt", attempt, "user_dismissed"),
   });
 }
+
+/**
+ * 「语音键无法使用」排查卡（issue #621，2026-12-26）。
+ *
+ * 现场：完整重启 Windows 后链路 connected、普通按键正常、语音服务发现成功，
+ * 但语音特征枚举持续返回 Windows 拒绝访问（`gatt_status=3`），全部访问路径
+ * 失败；自动重试无法恢复，在 Windows 蓝牙设置里删除配对并重新配对后立刻恢复。
+ * 因为按键通道就绪，上面那张通用重连排查卡（要求按键通道缺席）不会出现，
+ * 用户只能一直看到「正在等待遥控器重连」，所以这里单独按失败类别出示排查卡。
+ *
+ * 删除配对需要用户亲自操作且遥控器要进入配对模式，应用无法静默完成；
+ * 文案必须说明原因与预期效果（重启后可能再次出现）。
+ */
+export const ACCESS_DENIED_REPAIR_ATTEMPT = 5;
+
+export const ACCESS_DENIED_REPAIR_TITLE = "语音键无法使用";
+export const ACCESS_DENIED_REPAIR_LEAD =
+  "Windows 拒绝了这台电脑访问遥控器的语音服务（普通按键不受影响）。删除配对并重新配对可以恢复；如果之后重启电脑又出现，需要再次重新配对。";
+export const ACCESS_DENIED_REPAIR_STEPS = [
+  "在 Windows 蓝牙设置里先删除这支遥控器。",
+  "同时长按「主页」+「菜单」重置蓝牙，重新配对连接",
+] as const;
+
+export interface AccessDeniedRepairHintInput {
+  reconnecting: boolean;
+  reconnectAttempt: number;
+  /** Rust `ConnectionSnapshot.gatt_access_denied`；老快照没有此字段按 `false` 处理。 */
+  gattAccessDenied?: boolean;
+}
+
+/**
+ * 只在「持续重连 + 最近失败为 Windows 拒绝访问语音服务」时显示。
+ * 与通用重连排查卡共用第 5 次尝试门槛（≈ 60 秒）；调用方还需避开与通用卡同时出现。
+ */
+export function shouldShowAccessDeniedRepairHint(
+  input: AccessDeniedRepairHintInput,
+): boolean {
+  return (
+    input.reconnecting &&
+    input.gattAccessDenied === true &&
+    input.reconnectAttempt >= ACCESS_DENIED_REPAIR_ATTEMPT
+  );
+}
+
+/** 排查卡曝光/忽略事件；只记稳定 token，不含设备身份或用户内容。 */
+export function reportAccessDeniedRepairHintShown(
+  attempt: number,
+  rawInputPhase: RawInputPhase,
+  matchedDeviceCount: number,
+): void {
+  reportFrontendEvent({
+    event: "access_denied_hint",
+    phase: "shown",
+    result: "unknown",
+    reason: reasonToken(
+      "scope",
+      "connection",
+      "attempt",
+      attempt,
+      "hid",
+      rawInputPhase,
+      "matched",
+      matchedDeviceCount,
+    ),
+  });
+}
+
+export function reportAccessDeniedRepairHintDismissed(
+  attempt: number,
+  rawInputPhase: RawInputPhase,
+  matchedDeviceCount: number,
+): void {
+  reportFrontendEvent({
+    event: "access_denied_hint",
+    phase: "dismissed",
+    result: "unknown",
+    reason: reasonToken(
+      "scope",
+      "connection",
+      "attempt",
+      attempt,
+      "hid",
+      rawInputPhase,
+      "matched",
+      matchedDeviceCount,
+    ),
+  });
+}

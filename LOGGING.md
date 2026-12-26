@@ -507,6 +507,30 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
   `raw_input reason=no_remote_hid` 复核目标是否在向本机广播、按键通道是否在场。
 - 隐私：同上一节，只落尝试次数与稳定 token。
 
+### 持续「Windows 拒绝访问语音服务」排查卡与取证（issue #621，2026-12-26）
+
+现场：完整重启 Windows 后链路 `connected`、普通按键正常、语音服务发现（Uncached）
+成功，但特征枚举持续返回 `gatt_access_denied`（`gatt_status=3`），5 条路径全部失败；
+删除配对重配后立刻恢复，重启后复现。根因未最终确认（Windows 侧配对/GATT 状态 vs
+开机自启时序，见 `Bugs/2026-12-26-rc003-reboot-gatt-access-denied.md`）；按键通道就绪时
+原通用重连排查卡不会出现。追加取证与提示互不改变重连节奏：
+
+- `ConnectionSnapshot.gatt_access_denied`（前端 `gattAccessDenied`）：最近一次连接失败
+  是否为 `PlatformError::GattAccessDenied`。重连尝试开始沿用上一轮结论（避免排查卡在
+  每次重试期间闪断）；连接成功、主动断开或非该错误的失败清零。老快照缺失按 `false`。
+- `ble_access_denied phase=observed ...`：该标记 false→true 时落一行（同一段持续故障
+  不重复），带 `connection_generation`、`attempt` 与 `error_code=gatt_access_denied`，
+  用来定位这段状态从何时开始。
+- `ble_access_denied phase=cleared ... next_error_code=<code>`：该标记由 true→false
+  （下一次失败不是访问被拒）时落一行，`next_error_code` 为打断它的错误分类。
+- `frontend event=access_denied_hint phase=shown result=unknown reason=scope_connection_attempt_<n>_hid_<phase>_matched_<count>`：
+  连接页「语音键无法使用」排查卡首次出现；判据为「仍在 `reconnecting` + 最近失败为
+  访问被拒 + `reconnectAttempt ≥ 5`」，且通用重连排查卡未显示（两者互斥）。
+  `hid_<phase>` / `matched_<count>` 记录当时按键通道状态，用于确认“按键正常但语音被拒”。
+- `frontend event=access_denied_hint phase=dismissed result=unknown reason=...`：用户点
+  「忽略此提醒」；只用于判断提示是否打扰，不代表问题已解决。
+- 隐私：同上一节，只落尝试次数、计数与稳定 token。
+
 ### BLE 连接参数 A/B 诊断开关（2026-11-30）
 
 用于区分“15 ms / 2 s 超时导致掉链”与“Windows 空闲断开链路”。两个开关默认都不改变
