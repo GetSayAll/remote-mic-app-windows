@@ -84,6 +84,7 @@ pub(crate) fn probe_with_timeout(
     target_address: u64,
     stop_on_target_seen: bool,
     window: Duration,
+    trigger: &'static str,
 ) -> Result<AdvertisementProbe, ProbeStartFailure> {
     let started = Instant::now();
     let (sender, receiver) = mpsc::channel();
@@ -92,7 +93,13 @@ pub(crate) fn probe_with_timeout(
         .spawn(move || {
             let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
             let result = if initialized {
-                let result = probe(attempt, target_address, stop_on_target_seen, window);
+                let result = probe(
+                    attempt,
+                    target_address,
+                    stop_on_target_seen,
+                    window,
+                    trigger,
+                );
                 unsafe { RoUninitialize() };
                 result
             } else {
@@ -132,10 +139,11 @@ pub(crate) fn probe(
     target_address: u64,
     stop_on_target_seen: bool,
     window: Duration,
+    trigger: &'static str,
 ) -> Result<AdvertisementProbe, ProbeStartFailure> {
     super::gatt_note(format!(
         "ble_adv phase=requested attempt={attempt} window_ms={} scan_mode=passive \
-         trigger=failure_streak stop_on_seen={stop_on_target_seen}",
+         trigger={trigger} stop_on_seen={stop_on_target_seen}",
         window.as_millis()
     ));
     let started = Instant::now();
