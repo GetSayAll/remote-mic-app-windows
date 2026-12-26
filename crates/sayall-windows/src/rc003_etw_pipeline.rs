@@ -181,6 +181,7 @@ fn send_cast_edges(edges: &[ButtonEdge], engine: &mpsc::Sender<EngineMessage>) {
         let _ = engine.send(EngineMessage::SourceEdge {
             source: InputSource::Etw,
             edge: *edge,
+            at: Instant::now(),
         });
     }
 }
