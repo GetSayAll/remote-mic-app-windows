@@ -138,6 +138,8 @@ pub enum InputSource {
     Legacy,
     /// BthPort ETW（§5.8，Phase 2）。
     Etw,
+    /// 移动端（App / 小程序）转发的映射按键；没有原生键需要吞噬或回声校验。
+    Phone,
 }
 
 impl InputSource {
@@ -146,6 +148,7 @@ impl InputSource {
             Self::RawInput => "raw_input",
             Self::Legacy => "legacy",
             Self::Etw => "etw",
+            Self::Phone => "phone",
         }
     }
 }
@@ -678,11 +681,13 @@ impl CrossSourceDedup {
     }
 }
 
-fn dedup_channel_for_source(source: InputSource) -> DedupChannel {
+fn dedup_channel_for_source(source: InputSource) -> Option<DedupChannel> {
     match source {
-        InputSource::RawInput => DedupChannel::RawKeyboard,
-        InputSource::Etw => DedupChannel::Etw,
-        InputSource::Legacy => DedupChannel::Legacy,
+        InputSource::RawInput => Some(DedupChannel::RawKeyboard),
+        InputSource::Etw => Some(DedupChannel::Etw),
+        InputSource::Legacy => Some(DedupChannel::Legacy),
+        // 手机是独立设备，不与实体遥控器的 ETW/Raw 镜像共用跨来源去重。
+        InputSource::Phone => None,
     }
 }
 
@@ -691,6 +696,7 @@ pub struct ButtonStateMerger {
     keyboard: BTreeSet<RemoteButton>,
     legacy: BTreeSet<RemoteButton>,
     etw: BTreeSet<RemoteButton>,
+    phone: BTreeSet<RemoteButton>,
     hid: BTreeSet<RemoteButton>,
     dedup: CrossSourceDedup,
 }
@@ -782,14 +788,15 @@ impl ButtonStateMerger {
         if source == InputSource::RawInput {
             return self.apply_keyboard_button_edge_at(button, is_pressed, at);
         }
-        let channel = dedup_channel_for_source(source);
-        let accepted = if is_pressed {
-            self.dedup.accept_down(button, channel, at)
-        } else {
-            self.dedup.accept_up(button, channel, at)
-        };
-        if !accepted {
-            return (Vec::new(), false);
+        if let Some(channel) = dedup_channel_for_source(source) {
+            let accepted = if is_pressed {
+                self.dedup.accept_down(button, channel, at)
+            } else {
+                self.dedup.accept_up(button, channel, at)
+            };
+            if !accepted {
+                return (Vec::new(), false);
+            }
         }
         let before = self.active_buttons();
         let bucket = self.source_bucket(source);
@@ -804,7 +811,9 @@ impl ButtonStateMerger {
     /// 来源级释放：只取消该来源持有的按键，其他来源的手势不受影响
     /// （§5.8：不得用全局 `release_all` 收尾 ETW 手势）。
     pub fn release_source(&mut self, source: InputSource) -> Vec<ButtonEdge> {
-        self.dedup.clear_channel(dedup_channel_for_source(source));
+        if let Some(channel) = dedup_channel_for_source(source) {
+            self.dedup.clear_channel(channel);
+        }
         if source == InputSource::RawInput {
             let before = self.active_buttons();
             self.keyboard.clear();
@@ -864,6 +873,7 @@ impl ButtonStateMerger {
         self.keyboard.clear();
         self.legacy.clear();
         self.etw.clear();
+        self.phone.clear();
         self.hid.clear();
         self.dedup.clear();
         active
@@ -880,6 +890,7 @@ impl ButtonStateMerger {
             InputSource::RawInput => &mut self.keyboard,
             InputSource::Legacy => &mut self.legacy,
             InputSource::Etw => &mut self.etw,
+            InputSource::Phone => &mut self.phone,
         }
     }
 
@@ -887,6 +898,7 @@ impl ButtonStateMerger {
         self.keyboard
             .union(&self.legacy)
             .chain(self.etw.iter())
+            .chain(self.phone.iter())
             .chain(self.hid.iter())
             .copied()
             .collect()
@@ -954,6 +966,31 @@ mod tests {
                 is_pressed: false
             }]
         );
+    }
+
+    #[test]
+    fn phone_source_is_independent_from_physical_buckets() {
+        let mut merger = ButtonStateMerger::default();
+        merger.apply_source_edge(RemoteButton::Back, true, InputSource::Phone);
+        merger.apply_keyboard_button_edge(RemoteButton::Left, true);
+        // 物理会话释放另一个键，不影响手机按住的键。
+        assert_eq!(
+            merger.release_source(InputSource::RawInput),
+            vec![ButtonEdge {
+                button: RemoteButton::Left,
+                is_pressed: false
+            }]
+        );
+        assert!(merger.active_button_set().contains(&RemoteButton::Back));
+        // 手机通道释放只抬起自己的键。
+        assert_eq!(
+            merger.release_source(InputSource::Phone),
+            vec![ButtonEdge {
+                button: RemoteButton::Back,
+                is_pressed: false
+            }]
+        );
+        assert!(merger.active_button_set().is_empty());
     }
 
     #[test]

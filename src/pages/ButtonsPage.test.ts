@@ -2953,6 +2953,58 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
     page2.unmount();
   });
 
+  it("仅移动端已连接时顶部卡片显示移动端已连接，按钮改为连接实体遥控器", async () => {
+    const offline = {
+      ...runtime,
+      platform: {
+        ...runtime.platform,
+        connection: {
+          ...runtime.platform.connection,
+          phase: "idle" as const,
+          remoteModel: "unknown" as const,
+          remoteName: null,
+        },
+      },
+    };
+    const phoneRemote = {
+      availability: "available" as const,
+      membership: "active" as const,
+      ios: { state: "connected" as const, expiresAt: null, deviceName: "iPhone", qrCode: null },
+      web: { state: "idle" as const, expiresAt: null, deviceName: null, miniProgramCode: null },
+      trustedDeviceCount: 1,
+      approval: null,
+      webApproval: null,
+    };
+    const page = mount(ButtonsPage, {
+      props: { runtime: { ...offline, phoneRemote } },
+    });
+    await flushPromises();
+    const card = page.find(".remote-info-card");
+    expect(card.classes()).toContain("connected");
+    expect(card.text()).toContain("无线麦 SayAll 移动端");
+    expect(card.text()).toContain("已连接");
+    expect(card.text()).not.toContain("未连接遥控器");
+    expect(card.text()).not.toContain("尚未连接");
+    expect(card.find("button").text()).toBe("连接实体遥控器");
+    page.unmount();
+
+    const connecting = {
+      ...offline,
+      platform: {
+        ...offline.platform,
+        connection: { ...offline.platform.connection, phase: "connecting" as const },
+      },
+      phoneRemote,
+    };
+    const physicalPage = mount(ButtonsPage, { props: { runtime: connecting } });
+    await flushPromises();
+    const physicalCard = physicalPage.find(".remote-info-card");
+    expect(physicalCard.text()).not.toContain("无线麦 SayAll 移动端");
+    expect(physicalCard.text()).toContain("正在连接遥控器");
+    expect(physicalCard.find("button").text()).toBe("立即连接");
+    physicalPage.unmount();
+  });
+
   it("点「重新连接」：扫描已配对设备，按型号连回当前遥控器", async () => {
     vi.mocked(scanPairedRemotes).mockResolvedValue([
       { id: "rc001-id", name: "小米蓝牙语音遥控器", model: "rc001", isSupportedCandidate: true },

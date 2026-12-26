@@ -1241,6 +1241,9 @@ struct EngineState {
     suspended: bool,
     /// 遥控器会话是否已结束（断开/切换中）：true 时观察照旧但不执行动作。
     session_inactive: bool,
+    /// 最近一次按下来自手机移动端的按键：没有原生事件、也不受物理遥控器
+    /// 会话状态约束；计时器补发的单击/双击/长按仍按该来源处理。
+    phone_buttons: BTreeSet<RemoteButton>,
     /// 常用语面板最近一次切换（按钮 + 时刻）。同一物理按键会被 RC003（ETW）
     /// 与 HID 两条通道各送达一次（2026-12-08 实测间隔约 150–200ms）；短窗口
     /// 内的第二次切换按重复事件忽略，否则面板刚打开就被同一次按键收起。
@@ -1663,6 +1666,7 @@ fn ok_context_click_applies(
     profile_overlay: &Arc<RwLock<Option<ButtonMappings>>>,
     last_remote_move_at: Option<Instant>,
     now: Instant,
+    phone_origin: bool,
     injector: &Arc<dyn MappingInjector>,
 ) -> bool {
     if !edge.is_pressed || edge.button != RemoteButton::Ok {
@@ -1698,7 +1702,7 @@ fn ok_context_click_applies(
         return false;
     }
     // 门控未运行时不注入：原始键可能未被吞（同 map_skip_inject 的理由）。
-    if !key_gate::is_gate_thread_alive() {
+    if !phone_origin && !key_gate::is_gate_thread_alive() {
         crate::ble::gatt_note("map_ok_click action=skip reason=gate_not_alive".to_owned());
         return false;
     }
@@ -2172,6 +2176,7 @@ fn engine_worker(
             EngineMessage::Keyboard { event, at } => {
                 let now = Instant::now();
                 let edges = merger.update_keyboard_at(event, at);
+                note_phone_origins(&state, &edges, false);
                 // 遥控器键盘事件的按压边沿：原生动作已进 OS，标记待对冲。
                 for edge in &edges {
                     if edge.is_pressed {
@@ -2204,6 +2209,7 @@ fn engine_worker(
             EngineMessage::HidUsages { usages, at } => {
                 let now = Instant::now();
                 let edges = merger.update_hid_usages_at(usages, at);
+                note_phone_origins(&state, &edges, false);
                 handle_edges(
                     edges,
                     now,
@@ -2231,6 +2237,7 @@ fn engine_worker(
                 let now = Instant::now();
                 let (edges, accepted) =
                     merger.apply_keyboard_button_edge_at(edge.button, edge.is_pressed, now);
+                note_phone_origins(&state, &edges, false);
                 // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
                 if edge.is_pressed && accepted {
                     native_pending.remove(&edge.button);
@@ -2260,10 +2267,12 @@ fn engine_worker(
             }
             EngineMessage::SourceEdge { source, edge, at } => {
                 let now = Instant::now();
+                let phone_origin = source == crate::raw_input::InputSource::Phone;
                 let (edges, accepted) =
                     merger.apply_source_edge_at(edge.button, edge.is_pressed, source, at);
+                note_phone_origins(&state, &edges, phone_origin);
                 // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
-                if edge.is_pressed && accepted {
+                if edge.is_pressed && accepted && !phone_origin {
                     native_pending.remove(&edge.button);
                 }
                 handle_edges(
@@ -2321,6 +2330,9 @@ fn engine_worker(
                         &mut directional_holds,
                         &mut pointer_motion,
                     );
+                }
+                if source == crate::raw_input::InputSource::Phone {
+                    lock_state(&state).phone_buttons.clear();
                 }
             }
             EngineMessage::ListenerStopped | EngineMessage::DeviceRemoved => {
@@ -2381,6 +2393,7 @@ fn engine_worker(
                 );
                 // 认领集合无需在此显式清理：被认领的按住都在上面 release_all
                 // 产生的释放边沿里配对消费并移出（见 handle_edges 释放分支）。
+                lock_state(&state).phone_buttons.clear();
             }
             message @ (EngineMessage::MappingsChanged
             | EngineMessage::ProfileOverlayChanged
@@ -3001,6 +3014,13 @@ fn handle_edges(
                 // 未认领的按下会进入手势识别：清掉该键可能残留的旧认领记录，
                 // 让其释放沿回到手势识别（与上面的配对消费互补）。
                 phrase_claimed.remove(&edge.button);
+                let (suspended, phone_origin) = {
+                    let engine = lock_state(state);
+                    (
+                        engine.suspended,
+                        engine.phone_buttons.contains(&edge.button),
+                    )
+                };
                 // OK 上下文点击：命中窗口时立即点击光标位置，并吞掉本次按压
                 //（单击/双击/长按都不执行）；注入失败则回落到正常路径。
                 if ok_context_click_applies(
@@ -3009,6 +3029,7 @@ fn handle_edges(
                     &profile_overlay,
                     *last_remote_move_at,
                     now,
+                    phone_origin,
                     injector,
                 ) {
                     recognizer.swallow_press(edge.button);
@@ -3018,9 +3039,15 @@ fn handle_edges(
                     let overlay = read_lock(profile_overlay).clone();
                     let actions = effective_actions(&base, overlay.as_ref(), edge.button);
                     if let Some(mode) = actions.directional_hold {
-                        if base.enabled && key_gate::is_gate_thread_alive() {
+                        let may_run = if phone_origin {
+                            !suspended
+                        } else {
+                            key_gate::is_gate_thread_alive()
+                        };
+                        if base.enabled && may_run {
                             if let Some((single, long)) = directional_hold_chords(&actions, mode) {
-                                let native_leaked = native_pending.contains(&edge.button);
+                                let native_leaked =
+                                    !phone_origin && native_pending.contains(&edge.button);
                                 if native_leaked
                                     && directional_hold_native_covered(
                                         edge.button,
@@ -3037,7 +3064,9 @@ fn handle_edges(
                                     recognizer.cancel_press(edge.button);
                                     continue;
                                 }
-                                native_pending.remove(&edge.button);
+                                if !phone_origin {
+                                    native_pending.remove(&edge.button);
+                                }
                                 let steps =
                                     directional_holds.press(edge.button, mode, single, long, now);
                                 for step in steps {
@@ -3238,24 +3267,30 @@ fn fire_gesture(
     app_switcher: &mut AppSwitcherSession,
 ) -> bool {
     let fired = FiredGesture { button, trigger };
-    let (suspended, session_inactive) = {
+    let (suspended, session_inactive, phone_origin) = {
         let mut state = lock_state(state);
         state.fired_gestures = state.fired_gestures.saturating_add(1);
         state.last_fired = Some(fired);
-        (state.suspended, state.session_inactive)
+        (
+            state.suspended,
+            state.session_inactive,
+            state.phone_buttons.contains(&button),
+        )
     };
     for callback in read_callbacks(gesture_callbacks).iter() {
         callback(fired);
     }
     // 暂挂（向导第⑥步）或遥控器会话已结束：手势仍被观察与广播，
     // 但不执行任何注入/动作（旧遥控器的迟到按键不得触发 OpenApp 等动作）。
-    if suspended || session_inactive {
+    // 手机移动端按键有自己的会话门控，不受物理遥控器会话结束影响。
+    if suspended || (session_inactive && !phone_origin) {
         return false;
     }
 
     let mappings = read_lock(mappings).clone();
     // 门控未运行时不注入：原始键未被吞（或无法归因），注入会造成双输入。
-    if !mappings.enabled || !key_gate::is_gate_thread_alive() {
+    // 手机按键没有原生事件，不需要门控存活即可安全注入。
+    if !mappings.enabled || (!phone_origin && !key_gate::is_gate_thread_alive()) {
         if mappings.enabled {
             crate::ble::gatt_note(format!(
                 "map_skip_inject reason=gate_not_alive enabled={} gate_alive=false button={:?} trigger={:?}",
@@ -3300,6 +3335,13 @@ fn fire_gesture(
         return false;
     }
     if action == ButtonAction::Disabled {
+        if phone_origin {
+            // 手机按键没有原生事件可回注；未配置的动作直接不执行。
+            crate::ble::gatt_note(format!(
+                "map_skip_inject reason=action_disabled button={button:?} trigger={trigger:?} note=phone_origin"
+            ));
+            return false;
+        }
         // 吞键缝隙（2026-09-27 真机，见 Bugs/2026-09-27-fullkey-swallowed-keys.md）：
         // 整键因任一触发列有动作而进 mapped_mask，门控/报告层按整键吞原始键；
         // 当前触发列却是 Disabled 时，不回注则按键凭空消失（真机：Tv 配置长按
@@ -3389,7 +3431,7 @@ fn fire_gesture(
     //（原生已交付，注入即双响应）；其余触发（Long/Double/连发/不同动作）
     // 始终注入——原生无法交付组合语义与连发。标记在此消费，对冲只作用于
     // 本次按住的首个 Single。
-    if native_pending.remove(&button) {
+    if !phone_origin && native_pending.remove(&button) {
         if trigger == ButtonTrigger::Single {
             let native_covers = matches!(&action, ButtonAction::Shortcut { chord }
                 if chord.keys.len() == 1
@@ -3950,6 +3992,19 @@ fn lock_state(state: &Mutex<EngineState>) -> std::sync::MutexGuard<'_, EngineSta
     state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 记录一次按压边沿的来源：手机按键没有原生事件，需要与物理按键区分，
+/// 避免被物理会话失活/门控缺席误拦；物理按键按下时清掉旧的手机来源标记。
+fn note_phone_origins(state: &Arc<Mutex<EngineState>>, edges: &[ButtonEdge], phone_origin: bool) {
+    let mut engine = lock_state(state);
+    for edge in edges.iter().filter(|edge| edge.is_pressed) {
+        if phone_origin {
+            engine.phone_buttons.insert(edge.button);
+        } else {
+            engine.phone_buttons.remove(&edge.button);
+        }
+    }
 }
 
 /// `OpenCommonPhrases` 的重复切换判定：RC003 与 HID 双通道会把同一次物理
@@ -8492,5 +8547,268 @@ mod tests {
             failed.focus_frontmost_waiting(2_000),
             Err("focus_failed".to_owned())
         );
+    }
+
+    #[test]
+    fn phone_source_executes_mapping_after_physical_session_ends() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let gate = crate::key_gate::KeyGate::start();
+        assert!(crate::key_gate::is_gate_thread_alive());
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        runtime.set_mappings(mappings_with_single(RemoteButton::Back, KeyCode::Backspace));
+        let sender = runtime.sender();
+        sender.send(EngineMessage::SessionActive(false)).unwrap();
+        // 物理门控边沿在物理会话结束后仍被丢弃（原有迟到按键保护）。
+        sender
+            .send(EngineMessage::GateEdge(ButtonEdge {
+                button: RemoteButton::Back,
+                is_pressed: true,
+            }))
+            .unwrap();
+        sender
+            .send(EngineMessage::GateEdge(ButtonEdge {
+                button: RemoteButton::Back,
+                is_pressed: false,
+            }))
+            .unwrap();
+        // 手机边沿以独立来源进入，仍应执行映射。
+        sender
+            .send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Phone,
+                at: Instant::now(),
+                edge: ButtonEdge {
+                    button: RemoteButton::Back,
+                    is_pressed: true,
+                },
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Phone,
+                at: Instant::now(),
+                edge: ButtonEdge {
+                    button: RemoteButton::Back,
+                    is_pressed: false,
+                },
+            })
+            .unwrap();
+        assert!(
+            wait_until(
+                || !injector.taps.lock().unwrap().is_empty(),
+                Duration::from_millis(2000)
+            ),
+            "手机按键在物理会话结束后仍应触发映射"
+        );
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            injector.taps.lock().unwrap().clone(),
+            vec![KeyChord {
+                keys: vec![KeyCode::Backspace]
+            }],
+            "只允许手机边沿触发一次，物理迟到边沿不得执行"
+        );
+        drop(runtime);
+        drop(gate);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn phone_source_executes_mapping_without_key_gate() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        assert!(
+            !crate::key_gate::is_gate_thread_alive(),
+            "本用例前提是门控未运行"
+        );
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        runtime.set_mappings(mappings_with_single(RemoteButton::Ok, KeyCode::Enter));
+        let sender = runtime.sender();
+        sender
+            .send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Phone,
+                at: Instant::now(),
+                edge: ButtonEdge {
+                    button: RemoteButton::Ok,
+                    is_pressed: true,
+                },
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Phone,
+                at: Instant::now(),
+                edge: ButtonEdge {
+                    button: RemoteButton::Ok,
+                    is_pressed: false,
+                },
+            })
+            .unwrap();
+        assert!(
+            wait_until(
+                || !injector.taps.lock().unwrap().is_empty(),
+                Duration::from_millis(2000)
+            ),
+            "门控未运行时手机按键仍应触发映射"
+        );
+        assert_eq!(
+            injector.taps.lock().unwrap().clone(),
+            vec![KeyChord {
+                keys: vec![KeyCode::Enter]
+            }]
+        );
+        assert!(
+            runtime.snapshot().last_error.is_none(),
+            "手机按键不应写入 gate_not_alive 错误"
+        );
+        drop(runtime);
+    }
+
+    #[test]
+    fn phone_disabled_action_does_not_replay_native_key() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let gate = crate::key_gate::KeyGate::start();
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Ok,
+            ButtonActions {
+                single: ButtonAction::Disabled,
+                long: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Enter],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        runtime.set_mappings(mappings.normalized().unwrap());
+        let sender = runtime.sender();
+        sender
+            .send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Phone,
+                at: Instant::now(),
+                edge: ButtonEdge {
+                    button: RemoteButton::Ok,
+                    is_pressed: true,
+                },
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Phone,
+                at: Instant::now(),
+                edge: ButtonEdge {
+                    button: RemoteButton::Ok,
+                    is_pressed: false,
+                },
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(
+            injector.taps.lock().unwrap().is_empty(),
+            "手机按下已禁用动作不得回注原生键，实际 {:?}",
+            injector.taps.lock().unwrap()
+        );
+        drop(runtime);
+        drop(gate);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn phone_directional_hold_works_without_key_gate_or_physical_session() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        assert!(
+            !crate::key_gate::is_gate_thread_alive(),
+            "本用例前提是门控未运行"
+        );
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Left,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Left],
+                    },
+                },
+                directional_hold: Some(DirectionalHold::Single),
+                ..ButtonActions::default()
+            },
+        );
+        runtime.set_mappings(mappings.normalized().unwrap());
+        let sender = runtime.sender();
+        sender.send(EngineMessage::SessionActive(false)).unwrap();
+        sender
+            .send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Phone,
+                at: Instant::now(),
+                edge: ButtonEdge {
+                    button: RemoteButton::Left,
+                    is_pressed: true,
+                },
+            })
+            .unwrap();
+        assert!(
+            wait_until(
+                || injector.key_downs.lock().unwrap().len() == 1,
+                Duration::from_millis(2000)
+            ),
+            "手机按住方向键必须提交一次方向键按下沿"
+        );
+        assert_eq!(
+            injector.key_downs.lock().unwrap().clone(),
+            vec![KeyChord {
+                keys: vec![KeyCode::Left]
+            }]
+        );
+        sender
+            .send(EngineMessage::SourceEdge {
+                source: crate::raw_input::InputSource::Phone,
+                at: Instant::now(),
+                edge: ButtonEdge {
+                    button: RemoteButton::Left,
+                    is_pressed: false,
+                },
+            })
+            .unwrap();
+        assert!(
+            wait_until(
+                || injector.key_ups.lock().unwrap().len() == 1,
+                Duration::from_millis(2000)
+            ),
+            "手机松开方向键必须提交配对的释放沿"
+        );
+        drop(runtime);
     }
 }

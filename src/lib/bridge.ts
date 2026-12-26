@@ -1922,6 +1922,8 @@ export interface OnboardingState {
   isActive: boolean;
   /** 设置页「重新运行向导」进入（此前已走过向导）：允许用户跳过直接返回主界面。 */
   allowSkip: boolean;
+  /** 所选控制来源标识（实体型号或构建期扩展来源 token）；旧进度缺失时为 null。 */
+  controlSource?: string | null;
 }
 
 /**
@@ -1934,6 +1936,7 @@ const BROWSER_ONBOARDING_STATE: OnboardingState = {
   step: "complete",
   isActive: false,
   allowSkip: false,
+  controlSource: null,
 };
 
 export async function getOnboardingState(): Promise<OnboardingState> {
@@ -1948,6 +1951,14 @@ export async function saveOnboardingStep(step: string): Promise<OnboardingState>
     return { ...BROWSER_ONBOARDING_STATE };
   }
   return invoke<OnboardingState>("save_onboarding_step", { step });
+}
+
+/** 保存所选控制来源标识（实体型号或构建期扩展来源 token）。 */
+export async function saveOnboardingControlSource(source: string): Promise<OnboardingState> {
+  if (!isTauriRuntime()) {
+    return { ...BROWSER_ONBOARDING_STATE, controlSource: source };
+  }
+  return invoke<OnboardingState>("save_onboarding_control_source", { source });
 }
 
 /** 设置页「重新运行设置向导」：只重置向导进度，不清除设备/映射/音频/其他设置。 */

@@ -10,10 +10,19 @@
  * - 每一步「能否继续」都由实时能力状态决定（页面访问与点击不是通过条件）；
  * - 阻断一律返回稳定失败码（小写 token），供页面显示与结构化日志使用。
  */
-import type { ConnectionPhase, RawInputPhase, VoiceInputTool } from "../lib/bridge";
+import type {
+  ConnectionPhase,
+  RawInputPhase,
+  VoiceInputTool,
+} from "../lib/bridge";
+import {
+  isPhysicalControlSource,
+  type OnboardingControlSource,
+} from "./control-source";
 
 export type OnboardingStep =
   | "welcome"
+  | "control_source"
   | "remote"
   | "audio"
   | "voice_tool"
@@ -23,9 +32,15 @@ export type OnboardingStep =
 
 export type OnboardingPhase = "prepare" | "setup" | "try_it";
 
+export type { OnboardingControlSource } from "./control-source";
+
+/** 默认/旧进度兼容来源：推荐的实体遥控器 2 Pro。 */
+export const DEFAULT_CONTROL_SOURCE: OnboardingControlSource = "xiaomi_rc003";
+
 /** 顺序即导航顺序；不提供「跳过」，完成前没有进入主界面的旁路。 */
 export const ONBOARDING_STEPS: readonly OnboardingStep[] = [
   "welcome",
+  "control_source",
   "remote",
   "audio",
   "voice_tool",
@@ -36,6 +51,7 @@ export const ONBOARDING_STEPS: readonly OnboardingStep[] = [
 
 const PHASES: Record<OnboardingStep, OnboardingPhase> = {
   welcome: "prepare",
+  control_source: "prepare",
   remote: "setup",
   audio: "setup",
   voice_tool: "setup",
@@ -46,6 +62,8 @@ const PHASES: Record<OnboardingStep, OnboardingPhase> = {
 
 /** 稳定失败码（小写 token，日志安全；设计稿 §7）。 */
 export type OnboardingBlockCode =
+  | "source.unselected"
+  | "source.unavailable"
   | "remote.not_connected"
   | "remote.listener_not_ready"
   | "remote.button_not_ready"
@@ -114,6 +132,8 @@ export function stepProgressPercent(step: OnboardingStep): number {
 
 /** 门禁上下文：由页面从运行快照/设备探测组装，本模块不发起任何调用。 */
 export interface OnboardingContext {
+  /** 所选控制来源标识；null 表示尚未选择（旧进度在页面层归一化为实体遥控器）。 */
+  controlSource: OnboardingControlSource | null;
   remote: {
     connectionPhase: ConnectionPhase;
     bleVoiceReady: boolean;
@@ -170,8 +190,10 @@ export function evaluateGate(step: OnboardingStep, context: OnboardingContext): 
   switch (step) {
     case "welcome":
       return pass();
+    case "control_source":
+      return evaluateControlSource(context);
     case "remote":
-      return evaluateRemote(context.remote);
+      return evaluateRemoteSource(context);
     case "audio":
       return evaluateAudio(context.audio);
     case "voice_tool":
@@ -185,6 +207,37 @@ export function evaluateGate(step: OnboardingStep, context: OnboardingContext): 
   }
   // 未知步骤不应出现（normalizeStep 已兜底）；防御性阻断，并给出可诊断的失败码。
   return block("complete.runtime_regressed");
+}
+
+function evaluateControlSource(context: OnboardingContext): StepGate {
+  if (!context.controlSource) {
+    return block("source.unselected");
+  }
+  if (!isPhysicalControlSource(context.controlSource)) {
+    return block("source.unavailable");
+  }
+  return pass();
+}
+
+/** 「连接」步骤：实体遥控器来源使用内置连接检查；扩展来源由扩展门禁接管。 */
+function evaluateRemoteSource(context: OnboardingContext): StepGate {
+  if (!context.controlSource) {
+    return block("source.unselected");
+  }
+  if (!isPhysicalControlSource(context.controlSource)) {
+    return block("source.unavailable");
+  }
+  return evaluateRemote(context.remote);
+}
+
+/**
+ * 「连接是否仍就绪」——完成页重查与门禁共用；不要求重新按过按键。
+ * 实体遥控器看 BLE 连接；扩展来源使用扩展提供的连接检查。
+ */
+export function evaluateRemoteConnectionReady(context: OnboardingContext): StepGate {
+  if (!context.controlSource) return block("source.unselected");
+  if (!isPhysicalControlSource(context.controlSource)) return block("source.unavailable");
+  return evaluateRemoteReady(context.remote);
 }
 
 function evaluateRemote(remote: OnboardingContext["remote"]): StepGate {
@@ -261,16 +314,27 @@ function evaluateVoiceTool(voiceTool: OnboardingContext["voiceTool"]): StepGate 
   return pass();
 }
 
-function evaluateComplete(context: OnboardingContext): StepGate {
-  // 完成页只重查"关键运行条件是否仍然成立"（连接/音频/工具前置），
-  // 不重验本会话的按键观察等过程证据——那些是各步当时的门禁，不是完成条件。
+/**
+ * 完成页的公共检查（连接由调用方传入）：音频、工具前置与语音验证。
+ * 扩展来源传入自己的连接门禁结果，实体遥控器使用内置连接检查。
+ */
+export function evaluateCompletionGate(
+  context: OnboardingContext,
+  connectionGate: StepGate,
+): StepGate {
   const gates = [
-    evaluateRemoteReady(context.remote),
+    connectionGate,
     evaluateAudio(context.audio),
     evaluateVoiceTool(context.voiceTool),
     context.voiceTest.verified ? pass() : block("voice_test.not_verified"),
   ];
   return gates.find((gate) => !gate.ok) ?? pass();
+}
+
+function evaluateComplete(context: OnboardingContext): StepGate {
+  // 完成页只重查"关键运行条件是否仍然成立"（连接/音频/工具前置），
+  // 不重验本会话的按键观察等过程证据——那些是各步当时的门禁，不是完成条件。
+  return evaluateCompletionGate(context, evaluateRemoteConnectionReady(context));
 }
 
 /** 完成页的连接重查：只看连接是否仍就绪，不要求重新按过按键。 */

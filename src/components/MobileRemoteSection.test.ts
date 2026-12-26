@@ -162,6 +162,26 @@ describe("MobileRemoteSection", () => {
     expect(wrapper.text()).toContain("尚未开启");
   });
 
+  it("操作后同步发出最新快照，供连接页即时更新状态", async () => {
+    const waiting = snapshot({
+      ios: {
+        state: "waiting",
+        expiresAt: 1_900_000_000,
+        deviceName: null,
+        qrCode: "data:image/png;base64,AAAA",
+      },
+    });
+    mocks.startPhoneRemoteIos.mockResolvedValue(waiting);
+    const wrapper = mount(MobileRemoteSection, { props: { snapshot: snapshot() } });
+
+    await wrapper.findAll(".mobile-action")[0].trigger("click");
+    await flushPromises();
+
+    const events = wrapper.emitted("snapshot-change") as [PhoneRemoteSnapshot][] | undefined;
+    expect(events?.at(-1)?.[0].ios.state).toBe("waiting");
+    wrapper.unmount();
+  });
+
   it("refreshes the waiting status without waiting for the one-second runtime poll", async () => {
     vi.useFakeTimers();
     try {

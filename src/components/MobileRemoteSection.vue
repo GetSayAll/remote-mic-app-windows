@@ -27,7 +27,10 @@ const props = defineProps<{
   snapshot?: PhoneRemoteSnapshot | null;
   macStyle?: boolean;
 }>();
-const emit = defineEmits<{ navigate: [page: string] }>();
+const emit = defineEmits<{
+  navigate: [page: string];
+  "snapshot-change": [snapshot: PhoneRemoteSnapshot];
+}>();
 
 const useMacStyle = computed(() => props.macStyle === true);
 
@@ -87,16 +90,19 @@ function acceptSnapshot(snapshot: PhoneRemoteSnapshot): void {
   if (current && !isNewerWebRemoteSnapshot(snapshot.web, current.web)) {
     // 迟到的 web 快照不得覆盖较新状态；其他通道（附近连接等）照常更新。
     snapshotRevision += 1;
-    local.value = {
+    const merged: PhoneRemoteSnapshot = {
       ...current,
       ios: snapshot.ios,
       approval: snapshot.approval,
       trustedDeviceCount: snapshot.trustedDeviceCount,
     };
+    local.value = merged;
+    emit("snapshot-change", merged);
     return;
   }
   snapshotRevision += 1;
   local.value = snapshot;
+  emit("snapshot-change", snapshot);
 }
 
 watch(

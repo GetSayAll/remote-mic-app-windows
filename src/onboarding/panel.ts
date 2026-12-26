@@ -5,10 +5,14 @@
  * attempt 终态），输出可直接渲染的行；不改任何判据——`flow.evaluateGate` 仍是
  * 「继续」的唯一裁决者，这里只是把同一批事实画出来。
  */
-import type { VoiceInputTool } from "../lib/bridge";
+import type { Component } from "vue";
+import type { ConnectionPhase, VoiceInputTool } from "../lib/bridge";
 import { t } from "../lib/i18n";
-import { CONNECTED_PHASES, type OnboardingStep } from "./flow";
-import type { ConnectionPhase } from "../lib/bridge";
+import {
+  CONNECTED_PHASES,
+  type OnboardingControlSource,
+  type OnboardingStep,
+} from "./flow";
 import type { VoiceAttemptState } from "./voice-attempt";
 
 /** 状态四态：待满足 / 进行中 / 已通过 / 需处理（与状态行组件一致）。 */
@@ -21,8 +25,16 @@ export interface SideCheckRow {
   value?: string;
 }
 
+export type SideVisual = "remote" | "remote-rc001" | "app" | "done";
+
 export interface SidePanel {
-  visual: "remote" | "app" | "done";
+  visual: SideVisual;
+  /** 构建期扩展提供的自定义插图组件；缺省时按 visual 渲染内置插图。 */
+  customVisual?: Component;
+  /** 矮窗折叠时仍保留右栏插图。 */
+  keepVisual?: boolean;
+  /** 说明文字使用胶囊样式。 */
+  captionPill?: boolean;
   caption?: string;
   cardTitle?: string;
   rows?: SideCheckRow[];
@@ -30,6 +42,7 @@ export interface SidePanel {
 
 /** 右栏推导的全部输入（页面统一收集后调用；全部为只读事实）。 */
 export interface SidePanelContext {
+  controlSource: OnboardingControlSource | null;
   connectionPhase: ConnectionPhase;
   bleVoiceReady: boolean;
   remoteButtonObserved: boolean;
@@ -57,10 +70,28 @@ export interface SidePanelContext {
   mappingSuspended: boolean;
 }
 
+/** 右栏插图跟随所选实体控制来源：小米 2 / 2 Pro 各用各的真机图。 */
+function sourceVisual(source: OnboardingControlSource | null): SideVisual {
+  if (source === "xiaomi_rc001") return "remote-rc001";
+  return "remote";
+}
+
 export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): SidePanel {
   switch (step) {
     case "welcome":
       return { visual: "app", caption: t("无线说话，也能随手控制") };
+
+    case "control_source":
+      return {
+        visual: sourceVisual(ctx.controlSource),
+        cardTitle: t("控制方式检查"),
+        rows: [
+          {
+            label: t("已选择控制设备"),
+            state: ctx.controlSource ? "ok" : "pending",
+          },
+        ],
+      };
 
     case "remote": {
       const connected =
@@ -69,7 +100,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
         !connected &&
         (ctx.connectionPhase === "connecting" || ctx.connectionPhase === "reconnecting");
       return {
-        visual: "remote",
+        visual: sourceVisual(ctx.controlSource),
         cardTitle: t("连接检查"),
         rows: [
           {
@@ -86,7 +117,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
 
     case "audio":
       return {
-        visual: "remote",
+        visual: sourceVisual(ctx.controlSource),
         cardTitle: t("音频检查"),
         rows: [
           {
@@ -143,7 +174,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
         default:
           rows.push({ label: t("等待选择输入工具"), state: "pending" });
       }
-      return { visual: "remote", cardTitle: t("工具检查"), rows };
+      return { visual: sourceVisual(ctx.controlSource), cardTitle: t("工具检查"), rows };
     }
 
     case "voice_test": {
@@ -160,7 +191,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
             ? "ok"
             : "pending";
       const samplesState: StatusRowState =
-        evidence && evidence.decodedSamples > 0
+        evidence && (evidence.decodedSamples > 0 || evidence.submittedSamples > 0)
           ? "ok"
           : terminal === "voice.no_samples"
             ? "warn"
@@ -183,7 +214,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
             ? "busy"
             : "pending";
       return {
-        visual: "remote",
+        visual: sourceVisual(ctx.controlSource),
         cardTitle: t("实时检查"),
         rows: [
           { label: t("语音键已按下并松开"), state: sessionState },
@@ -197,7 +228,7 @@ export function buildSidePanel(step: OnboardingStep, ctx: SidePanelContext): Sid
     case "controls": {
       const n = ctx.distinctButtons;
       return {
-        visual: "remote",
+        visual: sourceVisual(ctx.controlSource),
         cardTitle: t("按键检查"),
         rows: [
           {

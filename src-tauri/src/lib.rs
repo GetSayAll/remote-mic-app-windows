@@ -3875,6 +3875,29 @@ async fn save_onboarding_step(
     }
 }
 
+#[tauri::command]
+async fn save_onboarding_control_source(
+    source: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<onboarding::OnboardingStateView, String> {
+    let Some(source) = onboarding::normalize_control_source(&source) else {
+        sayall_windows::gatt_note(
+            "onboarding event=control_source_save phase=completed terminal_result=failed error_domain=validation error_code=unknown_control_source retryable=true".to_owned(),
+        );
+        return Err("未知的控制方式".to_owned());
+    };
+    let settings = state.settings.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        settings.save_onboarding_control_source(source)
+    })
+    .await
+    {
+        Ok(Ok(value)) => Ok(value.view()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(onboarding_blocking_failure("control_source_save")),
+    }
+}
+
 /// 设置页「重新运行设置向导」：只重置向导进度，不清除设备/映射/音频/其他设置。
 #[tauri::command]
 async fn restart_onboarding(
@@ -7204,6 +7227,7 @@ pub fn run() {
         set_auto_switch_input_method,
         get_onboarding_state,
         save_onboarding_step,
+        save_onboarding_control_source,
         restart_onboarding,
         complete_onboarding,
         skip_onboarding,
@@ -7397,6 +7421,7 @@ pub fn run() {
         set_auto_switch_input_method,
         get_onboarding_state,
         save_onboarding_step,
+        save_onboarding_control_source,
         restart_onboarding,
         complete_onboarding,
         skip_onboarding,
