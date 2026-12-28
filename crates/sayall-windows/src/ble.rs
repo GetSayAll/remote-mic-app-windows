@@ -68,7 +68,6 @@ const MODEL_NUMBER_UUID: GUID = GUID::from_u128(0x00002a2400001000800000805f9b34
 /// （hardware/RC003/evidence/gatt-probe-listen1.log）。
 const BATTERY_SERVICE_UUID: GUID = GUID::from_u128(0x0000180f00001000800000805f9b34fb);
 const BATTERY_LEVEL_UUID: GUID = GUID::from_u128(0x00002a1900001000800000805f9b34fb);
-
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CAPABILITIES_TIMEOUT: Duration = Duration::from_secs(10);
 const ADAPTER_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1192,7 +1191,6 @@ pub(crate) enum WorkerMessage {
         epoch: u64,
         bytes: Vec<u8>,
     },
-
     ConnectionChanged {
         connection_generation: u64,
         status: BluetoothConnectionStatus,
@@ -2016,7 +2014,6 @@ fn worker_loop(
                     );
                 }
             }
-
             WorkerMessage::ConnectionChanged {
                 connection_generation: message_generation,
                 status,
@@ -5201,6 +5198,7 @@ fn abort_voice_session(
         let _ = connected.request_microphone_close(capabilities.version, session_id);
     }
     if let Some(connected) = session.as_mut() {
+        connected.audio_epoch.fetch_add(1, Ordering::AcqRel);
         if connected.model == RemoteModel::Chromecast {
             connected.chromecast_voice.reset_stream_state();
         }
@@ -5383,7 +5381,6 @@ struct BleSession {
     battery_characteristic: Option<GattCharacteristic>,
     battery_token: Option<i64>,
     battery_service_closed: bool,
-
     /// 音频通知流代号：切流/停流后递增，工作线程丢弃旧代次迟到音频包，
     /// 避免旧流尾部帧破坏新流的 ADPCM 解码状态。
     audio_epoch: Arc<AtomicU64>,
@@ -5512,7 +5509,6 @@ impl PendingBleConnection {
             battery_characteristic: None,
             battery_token: None,
             battery_service_closed: false,
-
             audio_epoch: Arc::clone(&self.audio_epoch),
             transmit: self
                 .transmit

@@ -648,7 +648,7 @@ fn run_pipeline(
             })) => {
                 cast_connections.insert(connection, address);
                 if cast_active_now {
-                    if cast_bound.is_none() && cast_discoveries.contains(&connection) {
+                    if cast_bound.is_none() {
                         let matches_target = crate::remote_target::get()
                             .map(address_bytes_from_u64)
                             .is_some_and(|expected| expected == address);
@@ -898,7 +898,7 @@ fn run_pipeline(
                         if let Some(expected) = expected {
                             if let Some((connection, _)) = cast_connections
                                 .iter()
-                                .find(|(c, a)| **a == expected && cast_discoveries.contains(c))
+                                .find(|(_, address)| **address == expected)
                             {
                                 cast_bound = Some(*connection);
                                 crate::ble::gatt_note(format!(

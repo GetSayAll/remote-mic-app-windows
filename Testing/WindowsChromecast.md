@@ -40,6 +40,13 @@
   - 结论：应用侧无 15s/60s 语音时长上限；唯一自动收尾为 8s 无音频帧静默看门狗，实测长时间持续推帧不触发。
 - **NSIS 安装包/正式安装流程**：修复前 2.0.10 包已安装并验证 14 键与基础连接；含点按修复的 2.0.10 本地包已构建（SHA-256 `02f5d6c2…`），本机因并行会话安装 2.0.11 触发降级守卫未覆盖安装，修复后在安装版上的端到端复验 `deferred`；HID 流主机上的 D2 抑制/原生回注、RC001/RC003 真机回归仍 `deferred`。
 
+## 新款 A3 / FW 26.5 补充（2026-12-28）
+
+- **身份/协议差异**：本机新款为 `Chromecast Remote`，A3 / FW 26.5 / SW 26.5-GLOBAL / HW CR PVT/MP、HID 0x0110；GATT 11 个服务（多出 HOGP HID 0x1812）。`CAPS_RESP` 为 10 字节 `0B 01 00 02 03 00 F0 01 00 1A`（frame=240，高半字节优先 ADPCM 16 kHz）；`D343BFC5` 等 Google vendor 特征为 WriteWithoutResponse，不能作为按键通知来源；按住说话固件约 15s 硬上限（`00 02` 收流，`MIC_EXTEND` 无效），点按/主机 `MIC_OPEN(0C 01)` 捕获模式可长流（回复 `04 03 02 <id>`）。
+- **普通键统一 ETW**：新款不再使用 Raw Input 解码（已移除 `raw_input_windows` 的 Chromecast 分支）。意图管道握手升级为 v3：`d2=<D2 改绑目标/空>` 与 `cast=<Chromecast 连接过滤目标/空>`；采集器按 `cast=` 地址用 `ConnectionComplete` 标记目标 Chromecast 连接，并转发该连接上 ≤16 字节的 ATT 通知（A3 HOGP HID 消费页 3 字节报告 `01 <code> 00`）；`CastDiscovery`/旧 A0 8 字节厂商通知路径保留；应用管线按目标地址 `ConnectionComplete` 或首个通知绑定，`CastKeyTracker` 统一解码派发 `InputSource::Etw`。A3 主页键实测会在 ~16ms 内发两组按下/松开，`CastKeyTracker` 增加 60ms 同键防抖合并为单次动作。
+- **语音流**：`audio_epoch` 在切流（`SustainedSecondPress`/`DuplicatePhysical`/`HostStreamGranted`）、正常停流和中止时递增，工作线程丢弃旧代次迟到音频包，避免旧流破坏新流 ADPCM 状态；`atvv_audio_notify` 记录回调通知数/字节数/末帧年龄用于区分“回调未收到/被限流”与“处理丢弃”。A3 音频通知为 240 字节（>16），不进入 ETW 转发通道；`is_atvv_control_payload` 把 10 字节 `0x0B` CAPS 识别为控制通知。
+- **验证边界**：自动化 `passed`（`sayall-windows` 900 passed / 24 ignored，collector 11 passed；含意图 v3 解析、cast 目标路由与 60ms 防抖单测）；真机安装版 ETW 绑定/14 键（含音量−）/旧 A0 回归与 A3 长语音/点按 `deferred`。外部协议参考见 `ATTRIBUTION.md`。
+
 ## 向导连接入口（2026-12-26，对齐 Mac）
 
 - 参考 Mac 远端 `HD838A/remote-mic-app` `origin/main` `64924ffc`：`OnboardingFlow.swift`（控制来源列表含 `.chromecastRemote`）、`OnboardingView.swift`（`physicalRemotePairingGuide` 的 Chromecast 首次配对指引）、`BridgeAppModel.swift`（连接后对应 control source 与自动连接）。仅参考行为与文案结构，未复制 Swift 代码。
