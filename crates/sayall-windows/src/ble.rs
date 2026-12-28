@@ -4443,6 +4443,8 @@ fn handle_control(
             generation,
             ..
         } => {
+            AUDIO_NOTIFY_COUNT.store(0, Ordering::Relaxed);
+            AUDIO_NOTIFY_BYTES.store(0, Ordering::Relaxed);
             // 报告层语音路径可能不经过 MIC_OPEN：这里再发一次取消（幂等）。
             crate::button_mapping::note_voice_session_started();
             // RC003 的报告层语音路径实测直接发 0x04 STREAM_START，不经过
@@ -4895,7 +4897,16 @@ fn handle_control(
             snapshot.generation = generation;
             snapshot.last_error = None;
         }
-        PipelineOutput::StreamStopped { generation, .. } => {
+        PipelineOutput::StreamStopped {
+            generation,
+            session_id,
+            ..
+        } => {
+            gatt_note(format!(
+                "atvv_audio_notify session={session_id} callback_count={} callback_bytes={} generation={generation}",
+                AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed),
+                AUDIO_NOTIFY_BYTES.load(Ordering::Relaxed)
+            ));
             *last_voice_audio_at = None;
             // 回眸：先记结束时刻，文字稳定等待与音频排空互不影响。
             let transcript_ended_at = voice_timestamp_ms();
@@ -6614,6 +6625,10 @@ static ACTIVE_REMOTE_ADDRESS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_REMOTE_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// 当前连接遥控器型号（0=无，1=Rc001，2=Rc003，3=Chromecast，4=Unknown）。
 static ACTIVE_REMOTE_MODEL: AtomicU8 = AtomicU8::new(0);
+/// 诊断：GATT 回调线程收到的音频通知数/字节数（与工作线程解码计数对照，
+/// 区分“回调没收到/被限流”与“工作线程积压或丢弃”）。不含音频内容。
+static AUDIO_NOTIFY_COUNT: AtomicU64 = AtomicU64::new(0);
+static AUDIO_NOTIFY_BYTES: AtomicU64 = AtomicU64::new(0);
 
 pub fn active_remote_address() -> Option<u64> {
     if ACTIVE_REMOTE_GENERATION.load(Ordering::Acquire) == 0 {
@@ -6909,6 +6924,10 @@ fn subscribe(
                             },
                             &bytes,
                         );
+                    }
+                    if matches!(channel, WorkerChannel::Audio) {
+                        AUDIO_NOTIFY_COUNT.fetch_add(1, Ordering::Relaxed);
+                        AUDIO_NOTIFY_BYTES.fetch_add(bytes.len() as u64, Ordering::Relaxed);
                     }
                     // 控制通知（遥控器按键活动，含语音会话 0x04）：在此刻
                     // ——GATT 回调线程，刚被事件唤醒、不经工作线程队列——
