@@ -1,5 +1,13 @@
 # TODO
 
+## 渲染输出默认左右同声（issue #643，2026-12-28）
+
+- [x] 根因（issue #643 实测 + 本机回环探针复现）：BLE 语音是 16 kHz 单声道，旧实现以 `WaveFormat::new(16, 16, Int, 16000, 1, None)` 请求渲染客户端；wasapi 0.24 在未给通道掩码时按 `(1 << 声道数) - 1` 生成掩码，1 声道即 `0x1`（SPEAKER_FRONT_LEFT）。共享模式引擎据此只把语音映射到立体声端点左声道，`CABLE Output` 右声道恒为 0（本机回环 `CABLE In 16ch`→`CABLE Output` 旧格式 L rms 13733.5 / R rms 0.5，右声道 −89.14 dB），只取右声道或做 (L+R)/2 的下游会收不到或掉 6 dB。
+- [x] 修复（2026-12-28 用户决定：默认左右同声，不加设置开关）：渲染客户端改为 16 kHz / 16-bit / 2 声道、掩码 `0x3`（FL|FR）；`pump` 把每个单声道样本复制为 L=R 交织写出（`interleave_dual_mono`）；`position_samples` 改按双声道 block align 换算；`audio_worker started` / `audio_endpoint select` / `open client_initialized` 三条日志的声道数同步为 `channels={RENDER_CHANNELS}`（`requested_channels=2`），LOGGING.md 字节率说明同步；新增回环取证探针 `examples/dual_mono_probe.rs`。issue 中的「自动/自定义多通道映射」未实现（默认左右同声覆盖双声道场景）。
+- [x] 自动化 `passed`：`cargo fmt --all -- --check`；`cargo test --workspace` 19 个测试目标 1279 passed / 0 failed / 26 ignored（含新增 `render_format_requests_front_left_and_right_stereo`、`dual_mono_interleaves_every_sample_into_both_channels`）；`cargo check --workspace`；`cargo check -p sayall-windows-app --features runtime-simulation`；`scripts/ci-preflight.ps1` 8 步全部 PASS。
+- [x] 本机 WASAPI 回环实测 `passed`（`examples/dual_mono_probe.rs`，`CABLE In 16ch` → `CABLE Output` 48 kHz / 16-bit / 双声道抓取）：新格式 dual-mono L/R peak 22967/22966、rms 13675.7/13675.7（右−左 0.00 dB 一致）；生产 `AudioSink` 真端点忽略测试 `cable_endpoint_unmutes_on_open_and_each_session`（16ch 端点）passed。`CABLE Input` 端点因本机安装版 SayAll 正在持有（0x8889000A）本轮未测。
+- [ ] `deferred`：出测试包后在安装版按住语音键走完整 BLE→WASAPI→输入法链路复核左右声道电平与上屏（RC001/RC003 真机）。
+
 ## 向导：VB-CABLE 已重启仍无端点时给重装指引（2026-12-28）
 
 - [x] 背景（12-28 客户现场，2.0.6 日志 + 设备管理器截图）：VB-CABLE 装好后完整重启两次（boot_type=full）仍无端点（active_virtual_cable_count=0，端点枚举与安装前一致），服务键 `VBAudioVACMME` 存在但设备管理器里没有 VB-Audio 设备（驱动未装成）；向导此前只看「服务键在 + 无端点」就反复提示「重启一次电脑后…」，客户反复重启。
