@@ -3074,9 +3074,10 @@ describe("Onboarding voice test step", () => {
     expect(card.find(".chromecast-voice-mode-option.selected").text()).toBe("按一次说话");
     expect(wrapper.text()).toContain("按一下语音键开始，再按一下结束");
     expect(wrapper.text()).toContain("按一下语音键开始说话");
-    expect(
-      wrapper.find("input.onboarding-voice-input").attributes("placeholder"),
-    ).toContain("点一下语音键开始");
+    const input = wrapper.find("input.onboarding-voice-input");
+    expect(input.attributes("placeholder")).toContain("点一下语音键开始");
+    (input.element as HTMLInputElement).blur();
+    expect(document.activeElement).not.toBe(input.element);
 
     const holdButton = card
       .findAll(".chromecast-voice-mode-option")
@@ -3091,6 +3092,7 @@ describe("Onboarding voice test step", () => {
     expect(
       wrapper.find("input.onboarding-voice-input").attributes("placeholder"),
     ).toContain("按住语音键说话");
+    expect(document.activeElement).toBe(wrapper.find("input.onboarding-voice-input").element);
     wrapper.unmount();
   });
 

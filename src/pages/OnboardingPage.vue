@@ -2721,24 +2721,26 @@ async function refreshChromecastVoiceModeForOnboarding(): Promise<void> {
 }
 
 async function selectChromecastVoiceModeForOnboarding(mode: ChromecastVoiceMode): Promise<void> {
-  if (
-    !isChromecastRemote.value ||
-    savingChromecastVoiceMode.value ||
-    chromecastVoiceMode.value === mode ||
+  if (!isChromecastRemote.value || savingChromecastVoiceMode.value) return;
+  const sessionActive =
     voicePhase.value === "streaming" ||
     voicePhase.value === "waiting_end" ||
-    voicePhase.value === "waiting_transcript"
-  ) {
-    return;
+    voicePhase.value === "waiting_transcript";
+  if (!sessionActive && chromecastVoiceMode.value !== mode) {
+    savingChromecastVoiceMode.value = true;
+    chromecastVoiceModeMessage.value = "";
+    try {
+      chromecastVoiceMode.value = await setChromecastVoiceMode(mode);
+    } catch {
+      chromecastVoiceModeMessage.value = t("操作没有完成，请稍后重试");
+    } finally {
+      savingChromecastVoiceMode.value = false;
+    }
   }
-  savingChromecastVoiceMode.value = true;
-  chromecastVoiceModeMessage.value = "";
-  try {
-    chromecastVoiceMode.value = await setChromecastVoiceMode(mode);
-  } catch {
-    chromecastVoiceModeMessage.value = t("操作没有完成，请稍后重试");
-  } finally {
-    savingChromecastVoiceMode.value = false;
+  // 点击切换按钮会把焦点从测试框移走；不补回焦点时下一次按语音键会先被判
+  // 「输入框没有聚焦」再重开一轮。
+  if (!sessionActive) {
+    await focusVoiceBox();
   }
 }
 
