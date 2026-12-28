@@ -629,6 +629,23 @@ describe("Onboarding wizard shell", () => {
     expect(mocks.openVbCableDownloadPage).toHaveBeenCalledTimes(1);
   });
 
+  it("VB-CABLE 已重启过仍无端点：向导顶部提示按步骤重装，不再叫用户重启一次", async () => {
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: false,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: false,
+      vbCableInstallBeforeBoot: true,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+    const notice = wrapper.find(".setup-notice");
+    expect(notice.exists()).toBe(true);
+    expect(notice.text()).toContain("VB-CABLE 没有装好");
+    expect(notice.text()).toContain("按步骤重新安装");
+    expect(notice.text()).not.toContain("重启一次电脑后语音设备就会出现在列表里");
+    expect(notice.find(".setup-notice-action").text()).toContain("打开 VB-CABLE 下载页");
+  });
+
   it("按键和语音后台部署失败：顶部提示修复，点修复调用提权脚本并刷新状态", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("remote"));
     mocks.getSetupRequirements.mockResolvedValueOnce({
