@@ -1,12 +1,13 @@
 # TODO
 
-## 组合动作：切换深色模式（2026-12-28）
+## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 
-- [x] 新增组合动作步骤 `toggle_dark_mode`（界面「切换深色模式」，英文 `Toggle Dark Mode`；摘要「Windows 系统外观」）：一次在 Windows 浅色与深色模式之间切换，无需参数；对齐 Mac 的「切换深色模式」能力，Windows 落在免费组合动作里（创建单步组合动作后绑到遥控器按键即可一键触发）。
-- [x] 执行：`sayall-windows::system_appearance` 只读写当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` 的 `AppsUseLightTheme` / `SystemUsesLightTheme`（0 深色、1 浅色，缺失按浅色），以 `AppsUseLightTheme` 判定当前模式并把两项一起切到相反值；写入后读回确认，再 `SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, "ImmersiveColorSet")` 通知资源管理器/任务栏/已打开应用刷新；无需管理员权限；失败路径（读取/写入/读回不一致/广播失败）不谎报成功，步骤日志记录 `map_macro_step_detail action=toggle_dark_mode mode=… broadcast=…`。`.sayall` 共享格式（macOS）没有该步骤，导出含此步骤的组合动作仍按既有规则整体拒绝并点名原因。
-- [x] 自动化 `passed`：定向测试 `sayall-core`（无参数校验/序列化/5 秒默认超时/共享格式拒绝导出）2 passed、`sayall-windows`（步骤分发、失败传播、外观切换/失败注入/广播失败）4 passed；`scripts/ci-preflight.ps1` 全 8 步通过：前端 68 文件 1088 passed、`pnpm build`（vue-tsc + vite）；`cargo test --workspace`（sayall-windows 882 passed / 25 ignored，sayall-windows-app 255 passed / 2 ignored）；`cargo check --workspace`；`cargo check -p sayall-windows-app --features runtime-simulation`。
-- [x] 本机实测 `passed`：`system_appearance::tests::toggles_real_registry_and_restores`（`--ignored`，真实注册表）`before=(1,1) → after_first=(0,0) mode=Dark broadcast=true → after_second=(1,1) mode=Light broadcast=true`；浏览器预览（vite + Chrome CDP，1066×800）中文浅色/深色均可见「切换深色模式」动作卡、添加后步骤摘要「Windows 系统外观」与说明「在 Windows 的浅色与深色模式之间切换。」，无水平溢出。
-- [ ] `deferred`：出测试包后在安装版用遥控器按键绑定该组合动作做真机验收（浅色→深色→浅色、已打开应用/资源管理器实际刷新）。
+- [x] 按键页「系统与媒体」新增系统动作「切换深色模式」（`ButtonAction::ToggleDarkMode` / `toggle_dark_mode`，英文 `Toggle Dark Mode`，对齐 Mac `toggleDarkMode`）：动作选择芯片无固定快捷键提示，点击写入按键动作，动作格摘要显示「切换深色模式」，不可按住连发；经后台串行队列异步执行、不阻塞按键引擎线程，异步失败/受理失败写 `last_error`「切换深色模式失败：…」；「试一下」直接执行一次切换；`BUTTON_MAPPINGS_SCHEMA_VERSION` 8→9；个性化配置导出/导入与 Mac `toggleDarkMode` 互相转换。
+- [x] 组合动作步骤 `toggle_dark_mode`（界面「切换深色模式」；摘要「Windows 系统外观」）：一次在 Windows 浅色与深色模式之间切换，无需参数（默认 5 秒超时）；`.sayall` 共享格式（macOS）没有该步骤，导出含此步骤的组合动作仍按既有规则整体拒绝并点名原因。
+- [x] 执行：`sayall-windows::system_appearance` 只读写当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` 的 `AppsUseLightTheme` / `SystemUsesLightTheme`（0 深色、1 浅色，缺失按浅色），以 `AppsUseLightTheme` 判定当前模式并把两项一起切到相反值；写入后读回确认，再 `SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, "ImmersiveColorSet")` 通知资源管理器/任务栏/已打开应用刷新；无需管理员权限；按键动作与组合动作步骤全局串行；失败路径（读取/写入/读回不一致/广播失败）不谎报成功；日志记录 `system_appearance action=toggle_dark_mode …` 与 `map_macro_step_detail action=toggle_dark_mode mode=… broadcast=…`。
+- [x] 自动化 `passed`：`scripts/ci-preflight.ps1` 全 8 步通过：前端 68 文件 1091 passed（新增深色模式芯片/摘要/预设提示/组合动作步骤用例）、`pnpm build`（vue-tsc + vite）；`cargo test --workspace`（sayall-windows 884 passed / 26 ignored，sayall-windows-app 256 passed / 2 ignored；含按键动作往返/不可连发/异步调度与失败上报、个性化配置双向转换、组合动作步骤校验/分发/导出拒绝）；`cargo check --workspace`；`cargo check -p sayall-windows-app --features runtime-simulation`。
+- [x] 本机实测 `passed`：`system_appearance::tests::toggles_real_registry_and_restores` 与 `queued_requests_toggle_in_order_and_restore`（`--ignored`，真实注册表）连续切换两次并恢复原值、广播成功（`before=(1,1) → after_first=(0,0) mode=Dark broadcast=true → after_second=(1,1) mode=Light`）；浏览器预览（vite + Chrome CDP，1066×800）按键页「系统与媒体」中英文均可见「切换深色模式 / Toggle Dark Mode」芯片、无快捷键提示、点击后摘要与选中态正确、无水平溢出；组合动作页动作卡/步骤详情检查通过。
+- [ ] `deferred`：出测试包后在安装版用遥控器按键分别验证按键动作与组合动作步骤（浅色→深色→浅色、已打开应用/资源管理器实际刷新）。
 
 ## 渲染输出默认左右同声（issue #643，2026-12-28）
 

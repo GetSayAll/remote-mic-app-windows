@@ -29,6 +29,10 @@ pub struct ToggleDarkModeOutcome {
     pub broadcast: bool,
 }
 
+/// 按键动作异步切换的完成回调。
+pub type ToggleDarkModeCallback =
+    Box<dyn FnOnce(Result<ToggleDarkModeOutcome, String>) + Send + 'static>;
+
 trait ThemeStore {
     /// `AppsUseLightTheme`；值缺失按浅色（Windows 默认）处理。
     fn apps_use_light(&self) -> Result<bool, String>;
@@ -62,15 +66,105 @@ fn toggle_dark_mode_with(
 }
 
 /// 在浅色与深色之间切换 Windows 系统外观；读回生效才算成功。
+///
+/// 全局串行：按键动作与组合动作步骤连续触发时按到达顺序逐个切换，不并发
+/// 读改写同一组注册表值。
 pub fn toggle_dark_mode() -> Result<ToggleDarkModeOutcome, String> {
     #[cfg(windows)]
     {
+        static TOGGLE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = TOGGLE_SERIAL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         toggle_dark_mode_with(&RegistryThemeStore, broadcast_immersive_color_set)
     }
     #[cfg(not(windows))]
     {
         Err("system_appearance_unavailable".to_owned())
     }
+}
+
+/// 按键动作入口：把一次切换交给后台串行队列，立即返回、不阻塞按键引擎线程
+/// （对齐 Mac 在串行后台队列执行，不阻塞主线程；连续按键按顺序逐个切换）。
+pub fn request_toggle_dark_mode(on_result: ToggleDarkModeCallback) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        enqueue_toggle(on_result)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = on_result;
+        Err("system_appearance_unavailable".to_owned())
+    }
+}
+
+#[cfg(windows)]
+type AppearanceQueue = std::sync::Mutex<Option<std::sync::mpsc::Sender<ToggleDarkModeCallback>>>;
+
+#[cfg(windows)]
+static APPEARANCE_QUEUE: std::sync::OnceLock<AppearanceQueue> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+fn appearance_sender() -> Result<std::sync::mpsc::Sender<ToggleDarkModeCallback>, String> {
+    let queue = APPEARANCE_QUEUE.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = queue
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(sender) = guard.as_ref() {
+        return Ok(sender.clone());
+    }
+    let (sender, receiver) = std::sync::mpsc::channel::<ToggleDarkModeCallback>();
+    std::thread::Builder::new()
+        .name("sayall-appearance".to_owned())
+        .spawn(move || {
+            for callback in receiver {
+                let started = std::time::Instant::now();
+                crate::ble::gatt_note(
+                    "system_appearance action=toggle_dark_mode phase=requested source=button_action"
+                        .to_owned(),
+                );
+                let result = toggle_dark_mode();
+                match &result {
+                    Ok(outcome) => crate::ble::gatt_note(format!(
+                        "system_appearance action=toggle_dark_mode phase=completed result=toggled mode={} broadcast={} elapsed_ms={}",
+                        outcome.mode.as_str(),
+                        outcome.broadcast,
+                        started.elapsed().as_millis()
+                    )),
+                    Err(reason) => crate::ble::gatt_note(format!(
+                        "system_appearance action=toggle_dark_mode phase=completed result=failed reason={reason} elapsed_ms={}",
+                        started.elapsed().as_millis()
+                    )),
+                }
+                callback(result);
+            }
+        })
+        .map_err(|_| "appearance_worker_unavailable".to_owned())?;
+    *guard = Some(sender.clone());
+    Ok(sender)
+}
+
+#[cfg(windows)]
+fn enqueue_toggle(mut callback: ToggleDarkModeCallback) -> Result<(), String> {
+    for attempt in 0..2 {
+        let sender = appearance_sender()?;
+        match sender.send(callback) {
+            Ok(()) => return Ok(()),
+            Err(std::sync::mpsc::SendError(returned)) => {
+                callback = returned;
+                // 工作线程异常退出：清掉旧 sender 后重试一次。
+                if let Some(queue) = APPEARANCE_QUEUE.get() {
+                    *queue
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                }
+                if attempt == 1 {
+                    return Err("appearance_worker_unavailable".to_owned());
+                }
+            }
+        }
+    }
+    Err("appearance_worker_unavailable".to_owned())
 }
 
 #[cfg(windows)]
@@ -351,5 +445,39 @@ mod tests {
             after_first.1.map(|value| value != 0),
             "切换后应用与 Windows 模式应一致"
         );
+    }
+
+    /// 真实注册表 + 后台串行队列往返：连续两次请求按顺序切换并恢复原值。
+    #[test]
+    #[ignore = "toggles the current user's real Windows theme and restores it"]
+    #[cfg(windows)]
+    fn queued_requests_toggle_in_order_and_restore() {
+        let before = read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap();
+        let before_dark = before.map(|value| value == 0).unwrap_or(false);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        request_toggle_dark_mode(Box::new({
+            let sender = sender.clone();
+            move |result| {
+                let _ = sender.send(result);
+            }
+        }))
+        .expect("first request accepted");
+        request_toggle_dark_mode(Box::new(move |result| {
+            let _ = sender.send(result);
+        }))
+        .expect("second request accepted");
+        let first = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("first callback");
+        let second = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("second callback");
+        let after = read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap();
+        assert_eq!(after, before, "连续两次排队切换应恢复原值");
+        let first = first.expect("first toggle should succeed");
+        let second = second.expect("second toggle should succeed");
+        assert!(first.broadcast && second.broadcast);
+        assert_eq!(first.mode == AppearanceMode::Dark, !before_dark);
+        assert_eq!(second.mode == AppearanceMode::Dark, before_dark);
     }
 }

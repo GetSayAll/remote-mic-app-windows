@@ -30,7 +30,8 @@ const KEY_NAME_PRESET_KEYS = new Set<KeyCode>([
 export function shortcutPresetShortcutHint(
   item: Pick<ShortcutPresetItem, "label" | "keys" | "display" | "action">,
 ): string | null {
-  if (item.action === "app_switcher") return null;
+  if (item.action) return null;
+  if (item.keys.length === 0) return null;
   // 回车及其组合：Enter、发送 Ctrl + Enter、换行 Shift + Enter 只显示标题。
   if (item.keys.includes("enter")) return null;
   if (item.keys.length === 1 && KEY_NAME_PRESET_KEYS.has(item.keys[0])) return null;
