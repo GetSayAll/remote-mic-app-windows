@@ -25,6 +25,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 /// 本次开机的引导类型（`Microsoft-Windows-Kernel-Boot` 事件 27 的口径）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +122,19 @@ pub fn fast_startup_enabled() -> Option<bool> {
         let _ = FAST_STARTUP.set(fresh);
     }
     fresh
+}
+
+/// 本次开机的墙上时钟时间（`now - 开机时长`），用于和文件/注册表写入时间比较。
+/// 只给「这次写入早于本次开机吗」这类判据用；读不到时返回 `None`。
+#[cfg(windows)]
+pub fn boot_time() -> Option<SystemTime> {
+    let uptime_ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    SystemTime::now().checked_sub(std::time::Duration::from_millis(uptime_ms))
+}
+
+#[cfg(not(windows))]
+pub fn boot_time() -> Option<SystemTime> {
+    None
 }
 
 /// 一次性取齐两项，拼成诊断日志的键值片段（`boot_type=… fast_startup_enabled=…`）。

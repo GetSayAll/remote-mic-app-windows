@@ -2086,6 +2086,8 @@ export interface SetupRequirements {
   vbCableServiceInstalled: boolean;
   /** 系统已有带「推荐」条件的 CABLE 渲染端点（语音当下可用）。 */
   vbCableEndpointPresent: boolean;
+  /** 服务键在本次开机前就已写好（完整启动）：装好后已经重启过仍无端点时给重装指引。 */
+  vbCableInstallBeforeBoot?: boolean;
   /** 安装器状态显示按键/语音后台部署失败或未运行，需要应用内修复（2026-12-19）。 */
   phoneServiceRepairRequired?: boolean;
 }
@@ -2096,6 +2098,7 @@ export async function getSetupRequirements(): Promise<SetupRequirements> {
       rebootRequired: false,
       vbCableServiceInstalled: false,
       vbCableEndpointPresent: false,
+      vbCableInstallBeforeBoot: false,
       phoneServiceRepairRequired: false,
     };
   }

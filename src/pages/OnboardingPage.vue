@@ -137,6 +137,9 @@ const rebootPending = computed(() => setupRequirements.value?.rebootRequired ===
 const vbCableServiceInstalled = computed(
   () => setupRequirements.value?.vbCableServiceInstalled === true,
 );
+const vbCableInstallBeforeBoot = computed(
+  () => setupRequirements.value?.vbCableInstallBeforeBoot === true,
+);
 const repairRestartNotice = ref<ReturnType<typeof buildRepairRestartNotice> | null>(null);
 const setupNotice = computed(
   () => repairRestartNotice.value ?? buildSetupNotice(setupRequirements.value, "onboarding"),
@@ -646,7 +649,9 @@ const blockMessage = computed(() => {
   if (gate.value.message !== undefined) return gate.value.message;
   const code = gate.value.code as OnboardingBlockCode | null;
   if (code === "audio.install_required" && vbCableServiceInstalled.value) {
-    return t("重启一次电脑后再继续。（用开始菜单里的「重启」，不要选「关机」）");
+    return vbCableInstallBeforeBoot.value
+      ? t("VB-CABLE 没有装好，请重新安装后再继续。")
+      : t("重启一次电脑后再继续。（用开始菜单里的「重启」，不要选「关机」）");
   }
   return code && code in BLOCK_COPY ? t(BLOCK_COPY[code]) : "";
 });
@@ -3448,6 +3453,7 @@ async function retryVoiceTest(): Promise<void> {
             :opening-vb-cable-page="openingVbCablePage"
             :gate-code="gate.code"
             :vb-cable-installed="vbCableServiceInstalled"
+            :vb-cable-install-before-boot="vbCableInstallBeforeBoot"
             :reboot-pending="rebootPending"
             :lede-override="extensionStepCopy?.audio?.lede"
             :reboot-affects-control-keys="extensionStepCopy?.audio?.rebootAffectsControlKeys ?? true"

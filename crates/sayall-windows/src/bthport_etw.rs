@@ -17,6 +17,7 @@
 //! 脱敏通知（配置未生效）: value 被剥离，只剩 3 字节 ATT 头，l2capLen ∈ {4,5,6,11}
 //! ```
 
+use crate::boot_type::boot_time;
 use crate::raw_input::RemoteButton;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -60,11 +61,6 @@ pub const ETW_REBOOT_MARKER: &str = r"C:\ProgramData\SayAllService\etw-reboot-pe
 /// 晚于开机时间 = 敏感日志配置已被蓝牙栈采用，安装器的待重启标记已过时
 ///（2026-12-14 误报修复：升级重写相同配置值并不需要重启）。
 pub const ETW_LIVE_MARKER: &str = r"C:\ProgramData\SayAllService\etw-live.state";
-
-fn boot_time() -> Option<std::time::SystemTime> {
-    let uptime_ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
-    std::time::SystemTime::now().checked_sub(std::time::Duration::from_millis(uptime_ms))
-}
 
 /// 纯判据：标记晚于本次开机时间 → 还没重启过（蓝牙栈尚未读到配置）。
 pub fn reboot_pending_from_times(

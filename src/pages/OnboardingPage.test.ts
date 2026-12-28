@@ -1539,6 +1539,56 @@ describe("Onboarding wizard shell", () => {
     expect(wrapper.text()).toContain("用开始菜单里的「重启」，不要选「关机」");
   });
 
+  it("VB-CABLE 已重启过仍无端点（服务键早于本次开机）：第③步改给重装步骤，继续仍禁用", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+    mocks.getSetupRequirements.mockResolvedValueOnce({
+      rebootRequired: false,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: false,
+      vbCableInstallBeforeBoot: true,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("VB-CABLE 没有装好");
+    expect(wrapper.text()).toContain("电脑已经重启过，但语音设备还是没有出现");
+    expect(wrapper.text()).toContain("以管理员身份运行");
+    expect(wrapper.text()).toContain("Install Driver");
+    expect(wrapper.text()).toContain("VB-CABLE 没有装好，请重新安装后再继续。");
+    expect(wrapper.text()).not.toContain("重启一次电脑后再继续。");
+    const continueButton = wrapper.find(".onboarding-actions .primary-button");
+    expect(continueButton.attributes("data-gate-ready")).toBe("false");
+    expect(continueButton.attributes("disabled")).toBeDefined();
+  });
+
+  it("VB-CABLE 已重启且端点出现：旧安装标记不影响门禁，仍可继续", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
+    mocks.listAudioEndpoints.mockResolvedValue([cableEndpoint]);
+    mocks.selectAudioEndpoint.mockResolvedValue({
+      phase: "ready",
+      selectedEndpointId: cableEndpoint.id,
+      selectedEndpointName: cableEndpoint.name,
+      queuedSamples: 0,
+      submittedSamples: 0,
+      generation: 1,
+      lastError: null,
+    } satisfies AudioSnapshot);
+    mocks.getSetupRequirements.mockResolvedValue({
+      rebootRequired: false,
+      vbCableServiceInstalled: true,
+      vbCableEndpointPresent: true,
+      vbCableInstallBeforeBoot: true,
+    });
+    const wrapper = await mountWizard(runtimeWith());
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain("VB-CABLE 没有装好");
+    expect(wrapper.text()).toContain("CABLE Input (VB-Audio Virtual Cable)");
+    const continueButton = wrapper.find(".onboarding-actions .primary-button");
+    expect(continueButton.attributes("data-gate-ready")).toBe("true");
+    expect(continueButton.attributes("disabled")).toBeUndefined();
+  });
+
   it("auto-selects the only recommended endpoint and unlocks the audio gate when ready", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("audio"));
     mocks.listAudioEndpoints.mockResolvedValue([cableEndpoint]);
