@@ -601,7 +601,22 @@ mod collector {
                     ..
                 } => {
                     if !self.connections.contains(connection) {
-                        return true;
+                        // 升级/服务重启时 A3 的 HOGP 链路通常已经存在，采集器看不到它的
+                        // ConnectionComplete，连接表为空。此时按已知 A3 HID 报告形态
+                        // （[0x01, code, 0x00]，松开 code=0）放行给应用的首通知绑定，
+                        // 仍拒绝其它连接上已知地址不匹配或非报告形态的通知。
+                        let unmapped_target_fallback = self.cast_target.is_some()
+                            && !self.by_connection.contains_key(connection)
+                            && !truncated
+                            && matches!(payload.as_slice(), [0x01, _, 0x00])
+                            && matches!(
+                                sayall_windows::chromecast::decode_cast_key_payload(payload),
+                                sayall_windows::chromecast::CastKeyNotification::Press(_)
+                                    | sayall_windows::chromecast::CastKeyNotification::Release
+                            );
+                        if !unmapped_target_fallback {
+                            return true;
+                        }
                     }
                     if !truncated && sayall_windows::chromecast::is_atvv_control_payload(payload) {
                         // ATVV CONTROL 的已知小通知不是按键报告，丢弃以免应用误记 layout_unrecognized。
@@ -1539,6 +1554,41 @@ mod collector {
             assert!(!late.suppresses(&hid_report(9)));
             late.set_cast_target(None);
             assert!(late.suppresses(&hid_report(9)));
+        }
+
+        #[test]
+        fn cast_routing_falls_back_for_unmapped_a3_hid_reports() {
+            let cast_address = 0x0123_4567_89AB;
+            let mut routing = CastRouting::default();
+            routing.set_cast_target(Some(cast_address));
+            let report = |payload: &[u8]| EtwFrame::CastNotification {
+                connection: 11,
+                attribute: 0x003A,
+                truncated: false,
+                expected_value_len: payload.len() as u16,
+                payload: payload.to_vec(),
+            };
+            // 没有看到目标的 ConnectionComplete：A3 三字节 HID 按下/松开报告仍放行。
+            assert!(!routing.suppresses(&report(&[0x01, 0x0D, 0x00])));
+            assert!(!routing.suppresses(&report(&[0x01, 0x00, 0x00])));
+            // 非 A3 报告形态与其它连接上已知地址仍丢弃。
+            assert!(routing.suppresses(&report(&[0x01, 0x0D, 0x55])));
+            assert!(routing.suppresses(&report(&[0x07, 0, 0])));
+            assert!(routing.suppresses(&EtwFrame::CastNotification {
+                connection: 11,
+                attribute: 0x003A,
+                truncated: true,
+                expected_value_len: 3,
+                payload: Vec::new(),
+            }));
+            routing.observe(&EtwFrame::ConnectionComplete {
+                connection: 11,
+                address: [1, 2, 3, 4, 5, 6],
+            });
+            assert!(routing.suppresses(&report(&[0x01, 0x0D, 0x00])));
+            // 声明目标前不允许兜底放行。
+            let idle = CastRouting::default();
+            assert!(idle.suppresses(&report(&[0x01, 0x0D, 0x00])));
         }
 
         #[test]

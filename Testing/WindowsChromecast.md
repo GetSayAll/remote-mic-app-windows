@@ -46,6 +46,10 @@
 - **普通键统一 ETW**：新款不再使用 Raw Input 解码（已移除 `raw_input_windows` 的 Chromecast 分支）。意图管道握手升级为 v3：`d2=<D2 改绑目标/空>` 与 `cast=<Chromecast 连接过滤目标/空>`；采集器按 `cast=` 地址用 `ConnectionComplete` 标记目标 Chromecast 连接，并转发该连接上 ≤16 字节的 ATT 通知（A3 HOGP HID 消费页 3 字节报告 `01 <code> 00`）；`CastDiscovery`/旧 A0 8 字节厂商通知路径保留；应用管线按目标地址 `ConnectionComplete` 或首个通知绑定，`CastKeyTracker` 统一解码派发 `InputSource::Etw`。A3 主页键实测会在 ~16ms 内发两组按下/松开，`CastKeyTracker` 增加 60ms 同键防抖合并为单次动作。
 - **语音流**：`audio_epoch` 在切流（`SustainedSecondPress`/`DuplicatePhysical`/`HostStreamGranted`）、正常停流和中止时递增，工作线程丢弃旧代次迟到音频包，避免旧流破坏新流 ADPCM 状态；`atvv_audio_notify` 记录回调通知数/字节数/末帧年龄用于区分“回调未收到/被限流”与“处理丢弃”。A3 音频通知为 240 字节（>16），不进入 ETW 转发通道；`is_atvv_control_payload` 把 10 字节 `0x0B` CAPS 识别为控制通知。
 - **验证边界**：自动化 `passed`（`sayall-windows` 900 passed / 24 ignored，collector 11 passed；含意图 v3 解析、cast 目标路由与 60ms 防抖单测）；真机安装版 ETW 绑定/14 键（含音量−）/旧 A0 回归与 A3 长语音/点按 `deferred`。外部协议参考见 `ATTRIBUTION.md`。
+- **2.0.16 安装版真机日志定位（2026-12-29）**：
+  - 普通键无响应根因：Windows HOGP 让 A3 的 LE 链路常驻，升级/重启服务或应用后采集器没有看到该连接的 `ConnectionComplete`，`by_connection` 为空导致所有 `CastNotification` 被丢弃（应用日志只有 `cast_keys action=activate`，无 `bind`）。修复：`cast_target` 已声明且连接没有地址映射时，采集器仅兜底放行 A3 报告形态 `[0x01, code, 0x00]`（按下/松开）的小通知，应用走既有 `cast_keys action=bind source=first_notification`；已知地址不匹配的连接与其它形态/截断通知仍丢弃。自动化覆盖 `cast_routing_falls_back_for_unmapped_a3_hid_reports`。
+  - 语音无输出根因：A3 物理松键时遥控器已上报 `AUDIO_STOP 00 02`，应用随后又对物理流补发 `MIC_CLOSE`，并且第二次物理按下（HTT 流进行中）时锁存定时器补发 `MIC_OPEN`，导致后续捕获流无音频（`atvv_audio_notify callback_count` 只有 67/25 帧）。修复（仅 frame_size=240 的 A3 固件）：物理流已由遥控器结束时不补发 `MIC_CLOSE`；物理手势进行中延后 `MIC_OPEN` 锁存写入；宿主捕获流结束时仍按精确 id 关闭。探针对照：A3 `MIC_OPEN 0C 01` 捕获流约 33fps/240B（GET_CAPS、throughput 连接参数、`MIC_EXTEND 0E` 均不影响）；物理 HTT 流按人声门控只推人声帧，静默期为 0 帧属固件正常行为。
+  - 2.0.17 安装版上的 A3 普通键/语音与旧 A0 回归真机复验 `deferred`。
 
 ## 向导连接入口（2026-12-26，对齐 Mac）
 

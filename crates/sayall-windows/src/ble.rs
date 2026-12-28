@@ -4099,6 +4099,15 @@ fn stream_id_token(id: Option<u8>) -> String {
     id.map_or_else(|| "none".to_owned(), |id| format!("0x{id:02X}"))
 }
 
+/// 新款 A3（CAPS frame_size=240）在物理松键时遥控器已用 `AUDIO_STOP` 结束
+/// 物理流，再补 `MIC_CLOSE` 会让后续 `MIC_OPEN` 锁存的持续流没有音频；旧款
+/// A0（160 字节帧）保持原关闭序列。
+fn chromecast_physical_close_needed(pipeline: &AtvvVoicePipeline) -> bool {
+    pipeline
+        .capabilities()
+        .map_or(true, |capabilities| capabilities.frame_size < 240)
+}
+
 fn close_chromecast_streams(
     session: &mut Option<BleSession>,
     pipeline: &AtvvVoicePipeline,
@@ -4230,7 +4239,8 @@ fn handle_control(
                         *last_voice_audio_at = Some(now);
                         *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
                         gatt_note(format!(
-                            "cast_voice action=latch phase=granted stream={stream_id}"
+                            "cast_voice action=latch phase=granted stream={stream_id} callbacks={}",
+                            AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed)
                         ));
                     }
                     return;
@@ -4251,6 +4261,8 @@ fn handle_control(
             match outcome {
                 ChromecastStopOutcome::Ignore => return,
                 ChromecastStopOutcome::Latch { close_physical } => {
+                    let close_physical =
+                        close_physical.filter(|_| chromecast_physical_close_needed(pipeline));
                     close_chromecast_streams(
                         session,
                         pipeline,
@@ -4258,12 +4270,15 @@ fn handle_control(
                     );
                     *extend_deadline = None;
                     gatt_note(format!(
-                        "cast_voice action=latch phase=pending reason=first_tap_release duration_ms={duration_ms} close_physical={}",
-                        stream_id_token(close_physical)
+                        "cast_voice action=latch phase=pending reason=first_tap_release duration_ms={duration_ms} close_physical={} callbacks={}",
+                        stream_id_token(close_physical),
+                        AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed)
                     ));
                     return;
                 }
                 ChromecastStopOutcome::Debounced { close_physical } => {
+                    let close_physical =
+                        close_physical.filter(|_| chromecast_physical_close_needed(pipeline));
                     close_chromecast_streams(
                         session,
                         pipeline,
@@ -4288,6 +4303,8 @@ fn handle_control(
                     close_host,
                     end,
                 } => {
+                    let close_physical =
+                        close_physical.filter(|_| chromecast_physical_close_needed(pipeline));
                     close_chromecast_streams(
                         session,
                         pipeline,
@@ -7693,6 +7710,20 @@ impl Drop for WinRtApartment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chromecast_physical_close_only_applies_to_frame_160_firmware() {
+        let mut legacy = AtvvVoicePipeline::default();
+        legacy
+            .handle_control(&[0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xA0, 0x00, 0x00])
+            .expect("legacy A0 capabilities");
+        assert!(chromecast_physical_close_needed(&legacy));
+
+        let mut a3 = AtvvVoicePipeline::default();
+        a3.handle_control(&[0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xF0, 0x01, 0x00, 0x1A])
+            .expect("A3 capabilities");
+        assert!(!chromecast_physical_close_needed(&a3));
+    }
 
     #[test]
     fn voice_gain_logs_once_per_session_and_on_value_changes() {
