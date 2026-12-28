@@ -1894,6 +1894,19 @@ pub(crate) fn note_session_active(active: bool) {
     }
 }
 
+/// GATT vendor TV 控制特征等非 Raw Input 监听器来源向映射引擎投递按键边沿。
+pub(crate) fn submit_source_edge(source: crate::raw_input::InputSource, edge: ButtonEdge) {
+    if let Ok(slot) = session_sender_slot().lock() {
+        if let Some(sender) = slot.as_ref() {
+            let _ = sender.send(EngineMessage::SourceEdge {
+                source,
+                edge,
+                at: Instant::now(),
+            });
+        }
+    }
+}
+
 static SESSION_SENDER: std::sync::OnceLock<Mutex<Option<Sender<EngineMessage>>>> =
     std::sync::OnceLock::new();
 

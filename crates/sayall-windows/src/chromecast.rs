@@ -10,6 +10,12 @@
 //!   bytes are reported as unsupported instead of being guessed.
 
 use crate::raw_input::{ButtonEdge, RemoteButton};
+use std::time::{Duration, Instant};
+
+/// 同一按键松开后短窗内的再次按下视为遥控器触点抖动/重复报告。
+/// 实测新款 A3 主页键会在 15–30ms 内发出两组按下/松开，若不合并会执行两次动作；
+/// 人类双击远大于该窗口，不影响正常连击。
+const CAST_KEY_BOUNCE_WINDOW: Duration = Duration::from_millis(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CastKeyNotification {
@@ -58,6 +64,31 @@ pub fn cast_button_for_legacy_index(index: u8) -> Option<RemoteButton> {
         0x11 => RemoteButton::Input,
         _ => return None,
     })
+}
+
+/// 解析 Google vendor TV 控制特征 `D343BFC5` 的 3 字节通知：
+/// `[state, 0x00, androidKeyCode]`，`state=0` 按下、`1` 松开。
+///
+/// 新款 A3 上音量等 TV 控制键可能不进入 HID 消费页报告，而由该特征单独上报；
+/// 返回 `None` 表示不是已知矩阵，调用方只记录不猜映射。
+pub fn decode_vendor_cast_key(payload: &[u8]) -> Option<(RemoteButton, bool)> {
+    if payload.len() != 3 || payload[1] != 0x00 {
+        return None;
+    }
+    let is_pressed = match payload[0] {
+        0x00 => true,
+        0x01 => false,
+        _ => return None,
+    };
+    let button = match payload[2] {
+        0x18 => RemoteButton::VolumeUp,
+        0x19 => RemoteButton::VolumeDown,
+        0x1A => RemoteButton::Power,
+        0xA4 => RemoteButton::VolumeMute,
+        0xB2 => RemoteButton::Input,
+        _ => return None,
+    };
+    Some((button, is_pressed))
 }
 
 /// Consumer-page usage (`[0x02, usage_lo, usage_hi]`) → semantic button.
@@ -130,6 +161,7 @@ pub fn decode_cast_key_payload(payload: &[u8]) -> CastKeyNotification {
 #[derive(Debug, Default)]
 pub struct CastKeyTracker {
     pressed: Option<RemoteButton>,
+    last_release: Option<(RemoteButton, Instant)>,
 }
 
 impl CastKeyTracker {
@@ -157,11 +189,28 @@ impl CastKeyTracker {
     /// Apply one payload and return semantic edges (previous key released
     /// before a different new key is pressed; duplicate presses are ignored).
     pub fn edges_for(&mut self, payload: &[u8]) -> (CastKeyNotification, Vec<ButtonEdge>) {
+        self.edges_for_at(payload, Instant::now())
+    }
+
+    /// 带到达时刻的边沿版本：同一按键在松开后 60ms 内再次按下视为抖动。
+    pub fn edges_for_at(
+        &mut self,
+        payload: &[u8],
+        now: Instant,
+    ) -> (CastKeyNotification, Vec<ButtonEdge>) {
         let notification = decode_cast_key_payload(payload);
         let mut edges = Vec::new();
         match notification {
             CastKeyNotification::Press(button) => {
                 if self.pressed != Some(button) {
+                    if self.last_release.is_some_and(|(last, released_at)| {
+                        last == button
+                            && now >= released_at
+                            && now.saturating_duration_since(released_at) <= CAST_KEY_BOUNCE_WINDOW
+                    }) {
+                        return (notification, edges);
+                    }
+                    self.last_release = None;
                     if let Some(previous) = self.pressed.replace(button) {
                         edges.push(ButtonEdge {
                             button: previous,
@@ -176,6 +225,7 @@ impl CastKeyTracker {
             }
             CastKeyNotification::Release => {
                 if let Some(previous) = self.pressed.take() {
+                    self.last_release = Some((previous, now));
                     edges.push(ButtonEdge {
                         button: previous,
                         is_pressed: false,
@@ -203,6 +253,7 @@ impl CastKeyTracker {
 
     pub fn reset(&mut self) {
         self.pressed = None;
+        self.last_release = None;
     }
 }
 
@@ -370,6 +421,62 @@ mod tests {
             }]
         );
         assert!(tracker.release_all().is_empty());
+    }
+
+    #[test]
+    fn suppresses_short_home_bounce_but_keeps_later_repress() {
+        let mut tracker = CastKeyTracker::default();
+        let t0 = Instant::now();
+        let home = [0x01, 0x0A, 0x00];
+        let release = [0x01, 0x00, 0x00];
+        assert_eq!(tracker.edges_for_at(&home, t0).1.len(), 1);
+        assert_eq!(
+            tracker
+                .edges_for_at(&release, t0 + Duration::from_millis(27))
+                .1
+                .len(),
+            1
+        );
+        // 16ms 后的第二组按下/松开是触点抖动/重复报告：合并掉。
+        let bounce = t0 + Duration::from_millis(43);
+        assert!(tracker.edges_for_at(&home, bounce).1.is_empty());
+        assert!(tracker
+            .edges_for_at(&release, bounce + Duration::from_millis(15))
+            .1
+            .is_empty());
+        // 超过抖动窗口后的真实再次按下正常触发。
+        assert_eq!(
+            tracker
+                .edges_for_at(&home, t0 + Duration::from_millis(150))
+                .1,
+            vec![ButtonEdge {
+                button: RemoteButton::Home,
+                is_pressed: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn decodes_vendor_tv_control_notifications() {
+        assert_eq!(
+            decode_vendor_cast_key(&[0x00, 0x00, 0x19]),
+            Some((RemoteButton::VolumeDown, true))
+        );
+        assert_eq!(
+            decode_vendor_cast_key(&[0x01, 0x00, 0x19]),
+            Some((RemoteButton::VolumeDown, false))
+        );
+        assert_eq!(
+            decode_vendor_cast_key(&[0x00, 0x00, 0x18]),
+            Some((RemoteButton::VolumeUp, true))
+        );
+        assert_eq!(
+            decode_vendor_cast_key(&[0x00, 0x00, 0xA4]),
+            Some((RemoteButton::VolumeMute, true))
+        );
+        assert_eq!(decode_vendor_cast_key(&[0x02, 0x00, 0x19]), None);
+        assert_eq!(decode_vendor_cast_key(&[0x00, 0x01, 0x19]), None);
+        assert_eq!(decode_vendor_cast_key(&[0x00, 0x00, 0xFF]), None);
     }
 
     #[test]

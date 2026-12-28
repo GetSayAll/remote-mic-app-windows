@@ -1062,7 +1062,7 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             let is_chromecast = crate::raw_input::device_path_matches_chromecast_remote(&normalized);
             for report in parse_raw_hid_body(body).map_err(|error| error.to_string())? {
                 if is_chromecast {
-                    let (notification, edges) = context.cast_keys.edges_for(report);
+                    let (notification, edges) = context.cast_keys.edges_for_at(report, now);
                     match notification {
                         CastKeyNotification::UnsupportedLayout { len } => {
                             context.cast_unknown_layout_logged =
