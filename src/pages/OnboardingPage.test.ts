@@ -60,6 +60,7 @@ const mocks = vi.hoisted(() => ({
   openWindowsSettings: vi.fn(),
   getVoiceInputTool: vi.fn(),
   getChromecastVoiceMode: vi.fn(),
+  setChromecastVoiceMode: vi.fn(),
   getVoiceHoldHotkey: vi.fn(),
   getOtherVoiceHotkey: vi.fn(),
   setOtherVoiceHotkey: vi.fn(),
@@ -130,6 +131,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     openWindowsSettings: mocks.openWindowsSettings,
     getVoiceInputTool: mocks.getVoiceInputTool,
     getChromecastVoiceMode: mocks.getChromecastVoiceMode,
+    setChromecastVoiceMode: mocks.setChromecastVoiceMode,
     getVoiceHoldHotkey: mocks.getVoiceHoldHotkey,
     getOtherVoiceHotkey: mocks.getOtherVoiceHotkey,
     setOtherVoiceHotkey: mocks.setOtherVoiceHotkey,
@@ -341,6 +343,7 @@ function resetWizardMocks(): void {
     mocks.openWindowsSettings.mockReset();
     mocks.getVoiceInputTool.mockReset();
     mocks.getChromecastVoiceMode.mockReset();
+    mocks.setChromecastVoiceMode.mockReset();
     mocks.getVoiceHoldHotkey.mockReset();
     mocks.getOtherVoiceHotkey.mockReset();
     mocks.setOtherVoiceHotkey.mockReset();
@@ -412,6 +415,7 @@ function resetWizardMocks(): void {
     } satisfies AudioSnapshot);
     mocks.getVoiceInputTool.mockResolvedValue(null);
     mocks.getChromecastVoiceMode.mockResolvedValue("toggle");
+    mocks.setChromecastVoiceMode.mockImplementation(async (mode: string) => mode);
     mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["left_control", "left_windows"] });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
@@ -3043,9 +3047,73 @@ describe("Onboarding voice test step", () => {
     expect(wrapper.find(".onboarding-preset-select").exists()).toBe(true);
     expect(wrapper.find(".voice-shortcut-chip.selected").text()).toContain("右 Alt");
     expect(wrapper.text()).not.toContain("固定使用上面的快捷键");
+    expect(wrapper.find(".chromecast-voice-mode-card").exists()).toBe(false);
     expect(
       wrapper.find("input.onboarding-voice-input").attributes("placeholder"),
     ).toContain("点一下语音键开始");
+    wrapper.unmount();
+  });
+
+  it("Chromecast：语音键模式切换位于「测试一下」上方，切换后文案随之更新", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    mocks.getChromecastVoiceMode.mockResolvedValue("toggle");
+    mocks.setChromecastVoiceMode.mockImplementation(async (mode: string) => mode);
+    const wrapper = await mountWizard(
+      runtimeWith({ connectionPhase: "ready", bleVoiceReady: true, remoteModel: "chromecast" }),
+      { attach: true },
+    );
+    await flushPromises();
+
+    const card = wrapper.find(".chromecast-voice-mode-card");
+    expect(card.exists()).toBe(true);
+    const html = wrapper.html();
+    expect(html.indexOf("语音键模式")).toBeLessThan(html.indexOf("测试一下"));
+    expect(card.text()).toContain("语音键模式");
+    expect(card.text()).not.toContain("按一下开始收音");
+    expect(card.find(".chromecast-voice-mode-option.selected").text()).toBe("按一次说话");
+    expect(wrapper.text()).toContain("按一下语音键开始，再按一下结束");
+    expect(wrapper.text()).toContain("按一下语音键开始说话");
+    expect(
+      wrapper.find("input.onboarding-voice-input").attributes("placeholder"),
+    ).toContain("点一下语音键开始");
+
+    const holdButton = card
+      .findAll(".chromecast-voice-mode-option")
+      .find((button) => button.text() === "按住说话")!;
+    await holdButton.trigger("click");
+    await flushPromises();
+    expect(mocks.setChromecastVoiceMode).toHaveBeenCalledWith("hold");
+    expect(wrapper.find(".chromecast-voice-mode-card .chromecast-voice-mode-option.selected").text()).toBe(
+      "按住说话",
+    );
+    expect(wrapper.text()).toContain("按住遥控器语音键，试一句话");
+    expect(
+      wrapper.find("input.onboarding-voice-input").attributes("placeholder"),
+    ).toContain("按住语音键说话");
+    wrapper.unmount();
+  });
+
+  it("Chromecast：语音键模式保存失败时保留原模式并显示错误", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("voice_test"));
+    mocks.getVoiceInputTool.mockResolvedValue("other");
+    mocks.getChromecastVoiceMode.mockResolvedValue("toggle");
+    mocks.setChromecastVoiceMode.mockRejectedValueOnce(new Error("save failed"));
+    const wrapper = await mountWizard(
+      runtimeWith({ connectionPhase: "ready", bleVoiceReady: true, remoteModel: "chromecast" }),
+      { attach: true },
+    );
+    await flushPromises();
+
+    const holdButton = wrapper
+      .findAll(".chromecast-voice-mode-option")
+      .find((button) => button.text() === "按住说话")!;
+    await holdButton.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".chromecast-voice-mode-option.selected").text()).toBe("按一次说话");
+    expect(wrapper.find(".chromecast-voice-mode-error").text()).toContain(
+      "操作没有完成，请稍后重试",
+    );
     wrapper.unmount();
   });
 
@@ -3063,6 +3131,7 @@ describe("Onboarding voice test step", () => {
     expect(
       tapWrapper.find("input.onboarding-voice-input").attributes("placeholder"),
     ).toContain("点一下语音键开始");
+    expect(tapWrapper.find(".chromecast-voice-mode-card").exists()).toBe(true);
     tapWrapper.unmount();
 
     mocks.getChromecastVoiceMode.mockResolvedValue("hold");
@@ -3075,6 +3144,10 @@ describe("Onboarding voice test step", () => {
     expect(
       holdWrapper.find("input.onboarding-voice-input").attributes("placeholder"),
     ).toContain("按住语音键说话");
+    expect(holdWrapper.find(".chromecast-voice-mode-card").exists()).toBe(true);
+    expect(
+      holdWrapper.find(".chromecast-voice-mode-option.selected").text(),
+    ).toBe("按住说话");
     holdWrapper.unmount();
   });
 

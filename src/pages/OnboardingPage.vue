@@ -32,6 +32,7 @@ import {
   saveOnboardingStep,
   scanPairedRemotes,
   selectAudioEndpoint,
+  setChromecastVoiceMode,
   setMappingSuspension,
   setOtherVoiceHotkey,
   setVoiceCustomShortcuts,
@@ -2702,6 +2703,8 @@ const isChromecastRemote = computed(
   () => props.runtime?.platform.connection.remoteModel === "chromecast",
 );
 const chromecastVoiceMode = ref<ChromecastVoiceMode>("toggle");
+const savingChromecastVoiceMode = ref(false);
+const chromecastVoiceModeMessage = ref("");
 const voiceToolTapMode = computed(() =>
   isChromecastRemote.value
     ? chromecastVoiceMode.value === "toggle"
@@ -2717,7 +2720,30 @@ async function refreshChromecastVoiceModeForOnboarding(): Promise<void> {
   }
 }
 
+async function selectChromecastVoiceModeForOnboarding(mode: ChromecastVoiceMode): Promise<void> {
+  if (
+    !isChromecastRemote.value ||
+    savingChromecastVoiceMode.value ||
+    chromecastVoiceMode.value === mode ||
+    voicePhase.value === "streaming" ||
+    voicePhase.value === "waiting_end" ||
+    voicePhase.value === "waiting_transcript"
+  ) {
+    return;
+  }
+  savingChromecastVoiceMode.value = true;
+  chromecastVoiceModeMessage.value = "";
+  try {
+    chromecastVoiceMode.value = await setChromecastVoiceMode(mode);
+  } catch {
+    chromecastVoiceModeMessage.value = t("操作没有完成，请稍后重试");
+  } finally {
+    savingChromecastVoiceMode.value = false;
+  }
+}
+
 watch(isChromecastRemote, (active) => {
+  chromecastVoiceModeMessage.value = "";
   if (active && step.value === "voice_test") {
     void refreshChromecastVoiceModeForOnboarding();
   }
@@ -3555,6 +3581,9 @@ async function retryVoiceTest(): Promise<void> {
             :hotkey-text="hotkeyLabel"
             :audio-text="voiceAudioText"
             :tap-mode="voiceToolTapMode"
+            :chromecast-voice-mode="isChromecastRemote ? chromecastVoiceMode : null"
+            :chromecast-voice-mode-saving="savingChromecastVoiceMode"
+            :chromecast-voice-mode-message="chromecastVoiceModeMessage"
             :copy="extensionStepCopy?.voiceTest"
             :tool="stagedTool"
             :shortcut-options="shortcutOptions"
@@ -3568,6 +3597,7 @@ async function retryVoiceTest(): Promise<void> {
             @blur="onVoiceBoxBlur"
             @retry="retryVoiceTest"
             @shortcut-cancelled="resetVoiceObservationAfterDialogCancel"
+            @select-chromecast-voice-mode="selectChromecastVoiceModeForOnboarding"
           />
           <ControlsStep
             v-else-if="step === 'controls'"
@@ -5132,6 +5162,9 @@ async function retryVoiceTest(): Promise<void> {
 }
 
 /* 测试一下（第 2 页底部，与「语音输入」页顶部同款） */
+.onboarding-step .onboarding-voice-mode-card {
+  margin-top: 12px;
+}
 .onboarding-step .voice-test-card {
   display: flex;
   align-items: flex-start;
