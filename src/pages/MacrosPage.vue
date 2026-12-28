@@ -212,6 +212,7 @@ function reloadPresetApps(): void {
 const ACTION_ORDER: MacroAction[] = [
   "open_application",
   "send_shortcut",
+  "toggle_dark_mode",
   "focus_frontmost",
   "focus_input",
   "wait_for_application",
@@ -592,6 +593,8 @@ function defaultParameters(action: MacroAction): MacroStep["parameters"] {
     case "focus_frontmost":
       return {};
     case "system_action":
+      return {};
+    case "toggle_dark_mode":
       return {};
     case "open_url":
       return { url: "https://" };
@@ -1026,6 +1029,8 @@ function stepConfigurationIssue(step: MacroStep): string | null {
       // 选择目标 App 即视为这一步可用；没有聚焦档案时执行只打开/激活该 App。
       return parameters.target?.trim() ? null : t("还没有选择目标 App");
     case "focus_frontmost":
+      return null;
+    case "toggle_dark_mode":
       return null;
     case "open_url":
       return /^https?:\/\/\S+/i.test(parameters.url ?? "")
@@ -2489,6 +2494,16 @@ watch(
                 >
                   <p class="field-hint">
                     {{ t("把键盘焦点放到") }}<strong>{{ t("当前前台应用") }}</strong>{{ t("的输入框；不切换应用、不输入文字。需要指定某个 App 时请改用「聚焦学习过的输入框」。") }}
+                  </p>
+                </div>
+
+                <!-- 切换深色模式 -->
+                <div
+                  v-else-if="draft.steps[selectedStepIndex].action === 'toggle_dark_mode'"
+                  class="step-card-body"
+                >
+                  <p class="field-hint">
+                    {{ t("在 Windows 的浅色与深色模式之间切换。") }}
                   </p>
                 </div>
 

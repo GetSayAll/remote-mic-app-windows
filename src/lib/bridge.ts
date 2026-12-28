@@ -308,6 +308,7 @@ export type MacroAction =
   | "focus_input"
   | "focus_frontmost"
   | "system_action"
+  | "toggle_dark_mode"
   | "open_url"
   | "run_macro"
   | "run_powershell_script"
@@ -3608,6 +3609,9 @@ export const macroActionLabels: Record<MacroAction, string> = {
   get system_action() {
     return t("系统与媒体动作");
   },
+  get toggle_dark_mode() {
+    return t("切换深色模式");
+  },
   get open_url() {
     return t("打开网址");
   },
@@ -3670,6 +3674,8 @@ export function macroStepSummary(step: MacroStep): string {
       return t("当前前台应用 · 聚焦输入框");
     case "system_action":
       return parameters.chord ? macroChordLabel(parameters.chord) : t("尚未选择系统动作");
+    case "toggle_dark_mode":
+      return t("Windows 系统外观");
     case "open_url":
       return parameters.url ?? t("尚未填写网址");
     case "run_macro":

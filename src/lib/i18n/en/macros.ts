@@ -166,6 +166,10 @@ export default {
   "的输入框；不切换应用、不输入文字。需要指定某个 App 时请改用「聚焦学习过的输入框」。":
     "'s input field; it does not switch apps or type text. To target a specific app, use \"Focus Learned Input\" instead.",
   "系统与媒体动作": "System and Media Action",
+  "切换深色模式": "Toggle Dark Mode",
+  "Windows 系统外观": "Windows appearance",
+  "在 Windows 的浅色与深色模式之间切换。":
+    "Switch between light and dark mode in Windows.",
   "尚未选择系统动作": "No system action selected",
   "该步骤来自旧版本，仍可执行或删除；新步骤请使用「单键或快捷键」。":
     'This step comes from an older version. It can still run or be deleted; use "Key or Shortcut" for new steps.',
