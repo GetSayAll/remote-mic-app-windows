@@ -10,7 +10,7 @@
   （ReadData | ReadExtendedAttributes | WriteExtendedAttributes | ReadPermissions），然后执行服务部署。
 - 正常预期：这条 ACE 不含任何可创建、替换或删除载荷文件的权限位，部署应通过；服务注册并运行，三键由 BthPort ETW 提供。
 - 证据（客户诊断包，UTC）：
-  - `install-service.log`：24 次部署（07:14:19 → 14:26:34）全部
+  - `install-service.log`：23 次部署（07:14:19 → 14:26:34）全部
     `result=failed step=activate error=Application directory is writable by non-administrators:
     C:\Program Files\SayAllService (APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES
     ReadData, ReadExtendedAttributes, WriteExtendedAttributes, ReadPermissions)`；
@@ -31,13 +31,16 @@
      stage 步骤已用 `Protect-ServiceDirectory` 收紧为新 DACL，本机（Win11 PS 5.1）同流程无法复现；
      推断为机器上的安全/管理类软件对 Program Files 新目录打标或 1809 环境差异，属仍未知边界。
   3. 影响放大：Frida 助手退役后 `legacy` 只是空来源（`rc003_etw_pipeline.rs`），服务不可用时三键没有任何回退采集。
-  4. 次生缺陷：每次失败回滚把新载荷改名为 `SayAllService.failed-<guid>` 且从不清理（约 140 MB/次，
-     客户机 24 次尝试 ≈ 数 GB 残留）。
+  4. 次生缺陷：每次失败回滚把新载荷改名为 `SayAllService.failed-<guid>` 且从不清理（载荷 284 个文件、约
+     150 MB/次，客户机 23 次尝试 ≈ 3.4 GB 残留）；stage 改名前的早失败也会把 `*.stage-*` 原样留在
+     Program Files。
 - 修复（最小改动）：
-  - 写族掩码移除 0x10 / 0x100（保留 WriteData|AppendData|DeleteSubdirectoriesAndFiles|Delete|ChangePermissions|TakeOwnership）。
+  - 写族掩码移除 0x10 / 0x100（保留 WriteData|AppendData|DeleteSubdirectoriesAndFiles|Delete|ChangePermissions|TakeOwnership）；
+    错误信息追加 `mask=0x%08x`，下次凭日志直接读出裸掩码。
   - activate 改名后先重施 `Protect-ServiceDirectory $installDir`（此处目录必为本脚本刚暂存的载荷）再做
     `Assert-DirectoryProtected`，自愈暂存与激活之间被打上的杂散 ACE。
-  - 失败回滚末尾尽力删除 `$failed` 目录（失败只警告，不影响恢复结果）。
+  - 失败回滚末尾尽力删除 `$failed` 目录（失败只警告，不影响恢复结果）；顶层 catch 清理未激活的暂存目录
+    （`$script:StagedLeftover`，失败写 `staged_cleanup_failed` 步骤日志）。
   - `test-install-dir-acl.ps1` 新增正例 `all-app-packages-meta-read`（S-1-15-2-1 + 0x20019，旧脚本必红）与反例 `all-app-packages-write`。
 - 验证：
   - `test-install-dir-acl.ps1`：修改后 6/6 PASS；阳性对照——用 origin/main 旧脚本跑同一夹具，`all-app-packages-meta-read` FAIL。
