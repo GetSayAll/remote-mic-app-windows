@@ -16,6 +16,7 @@
 
 use crate::AppState;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
@@ -324,9 +325,25 @@ fn build_updater(
     })
 }
 
-fn up_to_date_info(app: &AppHandle, state: &AppState) -> Result<AppUpdateInfo, String> {
-    if let Ok(mut pending) = state.pending_update.lock() {
-        *pending = None;
+/// 每次 check_app_update 开始都在代次计数器上取新号：切换预览开关会在检查进行中
+/// 立即按新通道重查，旧检查的迟到结果据此作废（不得写回或清空待安装更新）。
+fn next_check_generation(counter: &AtomicU64) -> u64 {
+    counter.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn check_result_is_current(counter: &AtomicU64, generation: u64) -> bool {
+    counter.load(Ordering::SeqCst) == generation
+}
+
+fn up_to_date_info(
+    app: &AppHandle,
+    state: &AppState,
+    generation: u64,
+) -> Result<AppUpdateInfo, String> {
+    if check_result_is_current(&state.update_check_generation, generation) {
+        if let Ok(mut pending) = state.pending_update.lock() {
+            *pending = None;
+        }
     }
     Ok(AppUpdateInfo {
         current_version: app.package_info().version.to_string(),
@@ -351,6 +368,7 @@ fn finish_check(
     state: &AppState,
     started: Instant,
     source: &str,
+    generation: u64,
     result: Result<Option<tauri_plugin_updater::Update>, UpdaterError>,
 ) -> Result<AppUpdateInfo, String> {
     match result {
@@ -362,16 +380,25 @@ fn finish_check(
                 notes: update.body.clone(),
                 date: update.date.map(|date| date.to_string()),
             };
-            note(format!(
-                "check.ok source={source} available=true current={} latest={} took_ms={}",
-                update.current_version,
-                update.version,
-                elapsed_ms(started)
-            ));
-            *state
-                .pending_update
-                .lock()
-                .map_err(|_error| "更新状态异常，请重启应用后重试".to_owned())? = Some(update);
+            if check_result_is_current(&state.update_check_generation, generation) {
+                note(format!(
+                    "check.ok source={source} available=true current={} latest={} took_ms={}",
+                    update.current_version,
+                    update.version,
+                    elapsed_ms(started)
+                ));
+                *state
+                    .pending_update
+                    .lock()
+                    .map_err(|_error| "更新状态异常，请重启应用后重试".to_owned())? = Some(update);
+            } else {
+                note(format!(
+                    "check.ignored source={source} reason=superseded current={} latest={} took_ms={}",
+                    update.current_version,
+                    update.version,
+                    elapsed_ms(started)
+                ));
+            }
             Ok(info)
         }
         Ok(None) => {
@@ -379,7 +406,7 @@ fn finish_check(
                 "check.ok source={source} available=false took_ms={}",
                 elapsed_ms(started)
             ));
-            up_to_date_info(app, state)
+            up_to_date_info(app, state, generation)
         }
         Err(error) => {
             note(format!(
@@ -392,7 +419,7 @@ fn finish_check(
                 note(format!(
                     "check.presented_as_up_to_date source={source} reason=release_not_found"
                 ));
-                return up_to_date_info(app, state);
+                return up_to_date_info(app, state, generation);
             }
             Err(check_error_detail(&error))
         }
@@ -405,6 +432,7 @@ pub async fn check_app_update(
     state: State<'_, AppState>,
 ) -> Result<AppUpdateInfo, String> {
     let started = Instant::now();
+    let generation = next_check_generation(&state.update_check_generation);
     let include_prereleases = state
         .settings
         .load()
@@ -423,7 +451,14 @@ pub async fn check_app_update(
     if let Some(endpoint) = resolve_endpoint_override()? {
         note(format!("check.start source=override channel={channel}"));
         let updater = build_updater(&app, platform, Some(endpoint))?;
-        return finish_check(&app, &state, started, "override", updater.check().await);
+        return finish_check(
+            &app,
+            &state,
+            started,
+            "override",
+            generation,
+            updater.check().await,
+        );
     }
 
     note(format!(
@@ -432,7 +467,9 @@ pub async fn check_app_update(
     if include_prereleases {
         let updater = build_updater(&app, Arc::clone(&platform), Some(preview_cdn_url()))?;
         match updater.check().await {
-            Ok(update) => finish_check(&app, &state, started, "preview-cdn", Ok(update)),
+            Ok(update) => {
+                finish_check(&app, &state, started, "preview-cdn", generation, Ok(update))
+            }
             Err(error) => {
                 note(format!(
                     "check.fallback channel=preview from=cdn to=github reason={} took_ms={}",
@@ -447,12 +484,13 @@ pub async fn check_app_update(
                             &state,
                             started,
                             "preview-github",
+                            generation,
                             updater.check().await,
                         )
                     }
                     UpdateEndpoint::NoPublishedPreview => {
                         note("check.presented_as_up_to_date source=preview-github reason=no_published_preview".to_owned());
-                        up_to_date_info(&app, &state)
+                        up_to_date_info(&app, &state, generation)
                     }
                 }
             }
@@ -460,7 +498,7 @@ pub async fn check_app_update(
     } else {
         let updater = build_updater(&app, Arc::clone(&platform), Some(stable_cdn_url()))?;
         match updater.check().await {
-            Ok(update) => finish_check(&app, &state, started, "stable-cdn", Ok(update)),
+            Ok(update) => finish_check(&app, &state, started, "stable-cdn", generation, Ok(update)),
             Err(error) => {
                 note(format!(
                     "check.fallback channel=stable from=cdn to=github reason={} took_ms={}",
@@ -473,6 +511,7 @@ pub async fn check_app_update(
                     &state,
                     started,
                     "stable-github",
+                    generation,
                     updater.check().await,
                 )
             }
@@ -670,6 +709,20 @@ mod tests {
     fn preview_channel_reports_no_published_release() {
         let releases = feed(&[]);
         assert!(preview_manifest_endpoint(&releases).unwrap().is_none());
+    }
+
+    /// 检查进行中切换预览通道会立刻发起新检查：旧通道的迟到结果不得再被视为当前结果。
+    #[test]
+    fn superseded_check_generation_is_not_current() {
+        let counter = AtomicU64::new(0);
+        let first = next_check_generation(&counter);
+        assert_eq!(first, 1);
+        assert!(check_result_is_current(&counter, first));
+
+        let second = next_check_generation(&counter);
+        assert_eq!(second, 2);
+        assert!(!check_result_is_current(&counter, first));
+        assert!(check_result_is_current(&counter, second));
     }
 
     #[test]

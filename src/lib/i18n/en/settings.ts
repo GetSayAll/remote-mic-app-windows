@@ -16,6 +16,7 @@ export default {
   "（当前 {current}）": " (current {current})",
   "正在安装更新，应用将自动重启…": "Installing the update. The app will restart automatically…",
   "正在下载更新… {progress}": "Downloading update… {progress}",
+  "正在检查…": "Checking…",
   "正在检查更新…": "Checking for updates…",
   "已经是最新版本。": "You're up to date.",
   "检查更新失败，请稍后重试。": "Couldn't check for updates. Please try again later.",

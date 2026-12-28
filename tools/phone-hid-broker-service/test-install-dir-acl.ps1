@@ -44,7 +44,19 @@ $cases = @(
             $rule = [Security.AccessControl.FileSystemAccessRule]::new(
                 $me, "Write", "ContainerInherit,ObjectInherit", "None", "Allow")
             Set-ProtectedBase $dir @($rule)
-        } }
+        } },
+    # 2026-12-26 customer: a Program Files service folder carried ALL APPLICATION
+    # PACKAGES with mask 0x20019 (ReadData|ReadExtendedAttributes|
+    # WriteExtendedAttributes|ReadPermissions). Metadata-only bits cannot replace
+    # binaries and must not fail the guard (positive control: this failed before
+    # the 2026-12-28 write-mask fix).
+    @{ Name = "all-app-packages-meta-read"; ExpectPass = $true; Arrange = { param($dir)
+            $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                [Security.Principal.SecurityIdentifier]::new("S-1-15-2-1"),
+                [Security.AccessControl.FileSystemRights]0x20019, "ContainerInherit,ObjectInherit", "None", "Allow")
+            Set-ProtectedBase $dir @($rule)
+        } },
+    @{ Name = "all-app-packages-write"; ExpectPass = $false; Arrange = { param($dir) Set-ProtectedBase $dir @((New-Rule "S-1-15-2-1" "Write")) } }
 )
 
 foreach ($case in $cases) {

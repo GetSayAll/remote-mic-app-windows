@@ -1,5 +1,6 @@
 # TODO
 
+<<<<<<< HEAD
 ## Chromecast 语音遥控器接入（2026-12-24）
 
 - [x] 型号识别与连接：`RemoteModel::Chromecast`、配对扫描白名单 `Chromecast Remote`、型号标签与图标/示意图；语音沿用现有 ATVV 管线，按型号隔离小米 F5 抑制（Chromecast 默认点按开关：第一次点按锁存持续流、第二次点按结束；`04` 先于 `08` 到达，关闭确认 `AUDIO_STOP 0x00` 不结束会话）。
@@ -13,6 +14,14 @@
 - [x] 双语音键模式与按键页交互修复：语音输入页新增「语音键模式」（按一次说话默认 / 按住说话，设置持久化、录音中锁定）；向导第⑥步按 Chromecast 模式切换点按/按住文案；按键页透明遥控器图不拦截点击、清理双层橙色描边、型号切换加载序列防串档；评审修复小米 RC003 清理语义、映射 profile 导入导出/宏引用隔离、collector 句柄复用防护与中继截断长度。
 - [x] 向导连接入口对齐 Mac（2026-12-26，合并 main `509ac26e` 后）：控制设备选择页新增「Chromecast 语音遥控器」卡片、右栏真机图与运行中已连接型号自动预选；选中后在「连接遥控器」页展示 Chromecast 专属配对步骤（Windows 蓝牙设置 → 同时长按「返回」+「主页」→ 选择 `Chromecast Remote` → 扫描/连接）与返回+主页重置指引；扫描按型号只列 Chromecast，唯一候选自动连接（不依赖 Raw Input HID 在位）；小米两张卡片的配对步骤与文案保持独立。自动化 `passed`：前端全量 `pnpm test` 68 文件 1090 passed、`vue-tsc --noEmit`、`vite build`；`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；浏览器预览走查控制设备卡片与 Chromecast 连接页 `passed`。
 - [ ] `deferred`：含点按修复的 2.0.10 包（SHA `02f5d6c2…`）在安装版上的端到端复验（本机并行 2.0.11 降级守卫未覆盖安装）；Chromecast 按住说话模式、按键页点击/高亮与 onboarding 点按文案的安装版真机复验；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归；安装版向导选择 Chromecast → 蓝牙配对 → 自动连接全流程真机复验。
+
+## 设置页检查更新阻塞预览开关与重复检查（2026-12-28）
+
+- [x] 根因：①「检查预览版更新」开关在检查进行中整段禁用，而「正在检查更新…」只是分隔线下方的弱化小字，用户只看到开关点不动、看不到原因；② 启动/每日自动检查成功后不刷新设置页 6 小时信息缓存，每次启动后首次进入设置页都会再发起一次完整网络检查并等待结果。
+- [x] 修复：检查进行中开关保持可操作（仅保存偏好或下载/安装期间禁用），切换即重置状态并按新通道立即重查；`check_app_update` 增加调用代次（`AppState.update_check_generation`），旧通道迟到结果不再改写或清空 `pending_update`（前端仍按既有 generation 丢弃）；检查中按钮就地显示「正在检查…」并转动图标，状态行同步显示转圈提示（对齐 Mac ProgressView）；任意成功检查（含启动/每日自动检查）结果都刷新 6 小时复用时间，失败清空缓存。
+- [x] 自动化 `passed`：前端 `pnpm test` 68 文件 1081 passed、`pnpm build`（vue-tsc + vite build）通过；Rust `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace` 19 个测试目标 1277 passed / 0 failed / 26 ignored（`sayall-windows-app --lib` 255 passed / 2 ignored，含新增 `superseded_check_generation_is_not_current`）、`cargo check -p sayall-windows-app --features runtime-simulation` 通过。浏览器 E2E（vite + Chrome CDP + 最小 IPC 桩）5 场景通过：检查中开关可操作且按钮/状态行明确显示检查中、真实鼠标在检查中切换开关立即保存并按新通道重查、新通道完成回到「已经是最新版本。」、同进程再次进入设置页复用缓存不重复请求、启动自动检查成功后首次进入设置页直接复用结果。
+- [ ] `deferred`：出测试包后在安装版/真实网络（含慢网络回退）复验开关切换、检查中提示与自动检查复用。
+
 
 ## 重启后语音服务被 Windows 拒绝（issue #621）：连接页排查卡与取证日志（2026-12-26）
 
