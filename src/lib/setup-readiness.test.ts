@@ -64,6 +64,19 @@ describe("setup readiness notices", () => {
     expect(pending?.actionLabel).toBeNull();
   });
 
+  it("VB-CABLE 已重启过仍无端点：向导顶部改给重装指引，不再提示重启一次", () => {
+    const notice = buildSetupNotice(
+      { ...base, vbCableServiceInstalled: true, vbCableInstallBeforeBoot: true },
+      "onboarding",
+    );
+    expect(notice?.kind).toBe("vb-stale");
+    expect(notice?.title).toBe("VB-CABLE 没有装好");
+    expect(notice?.body).toContain("重启电脑后语音设备还是没有出现");
+    expect(notice?.body).toContain("按步骤重新安装");
+    expect(notice?.body).not.toContain("重启一次电脑后语音设备就会出现在列表里");
+    expect(notice?.actionLabel).toBe("打开 VB-CABLE 下载页");
+  });
+
   it("完全没有缺口时向导也不显示提示", () => {
     expect(
       buildSetupNotice(
@@ -136,6 +149,10 @@ describe("setup readiness notices", () => {
       ),
       buildSetupNotice(base, "onboarding"),
       buildSetupNotice({ ...base, vbCableServiceInstalled: true }, "onboarding"),
+      buildSetupNotice(
+        { ...base, vbCableServiceInstalled: true, vbCableInstallBeforeBoot: true },
+        "onboarding",
+      ),
     ];
     for (const notice of notices) {
       expect(notice?.body).toContain("（用开始菜单里的「重启」，不要选「关机」）");
@@ -156,6 +173,10 @@ describe("setup readiness notices", () => {
       ),
       buildSetupNotice(base, "onboarding"),
       buildSetupNotice({ ...base, vbCableServiceInstalled: true }, "onboarding"),
+      buildSetupNotice(
+        { ...base, vbCableServiceInstalled: true, vbCableInstallBeforeBoot: true },
+        "onboarding",
+      ),
       buildSetupNotice({ ...base, phoneServiceRepairRequired: true }, "main"),
       buildSetupNotice({ ...base, phoneServiceRepairRequired: true }, "onboarding"),
       buildRepairRestartNotice(),

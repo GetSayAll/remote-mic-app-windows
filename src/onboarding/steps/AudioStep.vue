@@ -20,6 +20,8 @@ const props = withDefaults(
     gateCode: string | null;
     /** VB-CABLE 服务键已存在：端点可能只是还没重启出现，别再说“没有安装”。 */
     vbCableInstalled?: boolean;
+    /** 服务键在本次开机前就写好（完整启动）：已经重启过，端点仍没有 → 给重装指引。 */
+    vbCableInstallBeforeBoot?: boolean;
     /** 安装器刚写了按键配置：这次重启也会让遥控器按键生效。 */
     rebootPending?: boolean;
     /** 构建期扩展来源可覆盖步骤说明文案。 */
@@ -27,7 +29,12 @@ const props = withDefaults(
     /** 本次重启是否同时让已配置的控制按键生效。 */
     rebootAffectsControlKeys?: boolean;
   }>(),
-  { vbCableInstalled: false, rebootPending: false, rebootAffectsControlKeys: true },
+  {
+    vbCableInstalled: false,
+    vbCableInstallBeforeBoot: false,
+    rebootPending: false,
+    rebootAffectsControlKeys: true,
+  },
 );
 
 defineEmits<{
@@ -62,7 +69,38 @@ const fixTitle = computed(() => {
     </p>
 
     <div v-if="recommended.length === 0" class="onboarding-card warn">
-      <template v-if="vbCableInstalled">
+      <template v-if="vbCableInstalled && vbCableInstallBeforeBoot">
+        <h4>{{ t("VB-CABLE 没有装好") }}</h4>
+        <p>{{ t("电脑已经重启过，但语音设备还是没有出现。请重新安装一次：") }}</p>
+        <ul class="onboarding-numlist">
+          <li>
+            <span class="onboarding-num">1</span>
+            <span>{{ t("找到下载的压缩包，完整解压后，在 VBCABLE_Setup_x64.exe 上右键，选择「以管理员身份运行」（普通双击装不进去）。") }}</span>
+          </li>
+          <li>
+            <span class="onboarding-num">2</span>
+            <span>{{ t("在弹出的小窗口里点「Install Driver」（不是直接点右上角 X）。") }}</span>
+          </li>
+          <li>
+            <span class="onboarding-num">3</span>
+            <span>{{ t("等它弹出「安装完成，需要重启」的提示，再重启电脑（用开始菜单里的「重启」，不要选「关机」）；重启回来后点「重新检测」。") }}</span>
+          </li>
+        </ul>
+        <div class="onboarding-chips">
+          <button class="onboarding-chip strong" type="button" :disabled="scanning" @click="$emit('refresh')">
+            {{ scanning ? t("正在检测…") : t("重新检测") }}
+          </button>
+          <button
+            class="onboarding-chip"
+            type="button"
+            :disabled="openingVbCablePage"
+            @click="$emit('openDownload')"
+          >
+            {{ openingVbCablePage ? t("正在打开…") : t("打开官方下载页") }}
+          </button>
+        </div>
+      </template>
+      <template v-else-if="vbCableInstalled">
         <h4>{{ t("VB-CABLE 已经装好") }}</h4>
           <p>
             {{

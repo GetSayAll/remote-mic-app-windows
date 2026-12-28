@@ -473,6 +473,19 @@ export default {
     "After one computer restart, the voice device will appear in the list. Then select Rescan. (Use Restart in the Start menu; do not choose Shut down.)",
   "重启一次电脑后，语音设备和遥控器按键都会生效；重启后再点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）":
     "After one computer restart, both the voice device and the remote buttons will work. Then select Rescan. (Use Restart in the Start menu; do not choose Shut down.)",
+  "VB-CABLE 没有装好": "VB-CABLE did not install correctly",
+  "VB-CABLE 已经装好，但重启电脑后语音设备还是没有出现；请回到「选择语音设备」这一步按步骤重新安装。（用开始菜单里的「重启」，不要选「关机」）":
+    "VB-CABLE is installed, but the voice device still does not appear after restarting the computer. Go back to the Choose an audio device step and reinstall it following the steps. (Use Restart in the Start menu; do not choose Shut down.)",
+  "电脑已经重启过，但语音设备还是没有出现。请重新安装一次：":
+    "The computer has restarted, but the voice device still does not appear. Reinstall it once:",
+  "找到下载的压缩包，完整解压后，在 VBCABLE_Setup_x64.exe 上右键，选择「以管理员身份运行」（普通双击装不进去）。":
+    "Find the downloaded archive, extract it completely, right-click VBCABLE_Setup_x64.exe, and select Run as administrator (a normal double-click cannot install it).",
+  "在弹出的小窗口里点「Install Driver」（不是直接点右上角 X）。":
+    "In the small window that opens, select Install Driver (do not just close it with the X in the top-right corner).",
+  "等它弹出「安装完成，需要重启」的提示，再重启电脑（用开始菜单里的「重启」，不要选「关机」）；重启回来后点「重新检测」。":
+    "Wait for the Installation complete, restart required prompt, then restart the computer (use Restart in the Start menu; do not choose Shut down). After the restart, select Check again.",
+  "VB-CABLE 没有装好，请重新安装后再继续。":
+    "VB-CABLE did not install correctly. Reinstall it following the steps to continue.",
   "安装完成后重启电脑；这次重启也会让遥控器按键生效，再回来点「重新检测」。（用开始菜单里的「重启」，不要选「关机」）":
     "After installation, restart the computer; that same restart will also make the remote buttons work. Then come back and select Rescan. (Use Restart in the Start menu; do not choose Shut down.)",
 
