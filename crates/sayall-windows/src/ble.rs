@@ -68,9 +68,7 @@ const MODEL_NUMBER_UUID: GUID = GUID::from_u128(0x00002a2400001000800000805f9b34
 /// （hardware/RC003/evidence/gatt-probe-listen1.log）。
 const BATTERY_SERVICE_UUID: GUID = GUID::from_u128(0x0000180f00001000800000805f9b34fb);
 const BATTERY_LEVEL_UUID: GUID = GUID::from_u128(0x00002a1900001000800000805f9b34fb);
-/// Google vendor TV 控制服务（G9N9N 配置为 TV CEC/IR 时，音量等键可走此特征而非 HID 消费页）。
-const VENDOR_TV_SERVICE_UUID: GUID = GUID::from_u128(0xd343bfc05a214f05bc7daf01f617b664);
-const VENDOR_TV_NOTIFY_UUID: GUID = GUID::from_u128(0xd343bfc55a214f05bc7daf01f617b664);
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CAPABILITIES_TIMEOUT: Duration = Duration::from_secs(10);
 const ADAPTER_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1194,11 +1192,7 @@ pub(crate) enum WorkerMessage {
         epoch: u64,
         bytes: Vec<u8>,
     },
-    /// Google vendor TV 控制特征（D343BFC5）通知：[state, 0, androidKeyCode]。
-    VendorCastKey {
-        connection_generation: u64,
-        bytes: Vec<u8>,
-    },
+
     ConnectionChanged {
         connection_generation: u64,
         status: BluetoothConnectionStatus,
@@ -1307,7 +1301,6 @@ fn worker_loop(
     // 现场（Win10 + 快速启动 + Realtek 8852）的循环根因在 OS/驱动层，
     // 应用侧重连改不了它，但需要能一次日志拉取就认出这个形状。
     let mut disconnect_loop = DisconnectLoopDetector::new();
-    let mut vendor_cast_unknown_logged: u64 = 0;
 
     loop {
         let voice_stall_deadline = if pipeline.state() == VoiceSessionState::Streaming {
@@ -2023,43 +2016,7 @@ fn worker_loop(
                     );
                 }
             }
-            WorkerMessage::VendorCastKey {
-                connection_generation: message_generation,
-                bytes,
-            } => {
-                if message_generation == connection_generation
-                    && session
-                        .as_ref()
-                        .is_some_and(|active| active.model == RemoteModel::Chromecast)
-                {
-                    match crate::chromecast::decode_vendor_cast_key(&bytes) {
-                        Some((button, is_pressed)) => {
-                            crate::ble::gatt_note(format!(
-                                "cast_key edge button={:?} down={} source=vendor_tv",
-                                button, is_pressed
-                            ));
-                            crate::button_mapping::submit_source_edge(
-                                crate::raw_input::InputSource::Etw,
-                                crate::raw_input::ButtonEdge { button, is_pressed },
-                            );
-                        }
-                        None => {
-                            vendor_cast_unknown_logged =
-                                vendor_cast_unknown_logged.saturating_add(1);
-                            if vendor_cast_unknown_logged == 1
-                                || vendor_cast_unknown_logged % 50 == 0
-                            {
-                                crate::ble::gatt_note(format!(
-                                    "cast_keys notice=vendor_unrecognized source=vendor_tv n={} len={} bytes={:02X?}",
-                                    vendor_cast_unknown_logged,
-                                    bytes.len(),
-                                    bytes.iter().take(8).copied().collect::<Vec<_>>()
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
+
             WorkerMessage::ConnectionChanged {
                 connection_generation: message_generation,
                 status,
@@ -5426,10 +5383,7 @@ struct BleSession {
     battery_characteristic: Option<GattCharacteristic>,
     battery_token: Option<i64>,
     battery_service_closed: bool,
-    /// Google vendor TV 控制特征（D343BFC5）订阅；新款 A3 的音量等键可能由此上报。
-    vendor_tv_service: Option<GattDeviceService>,
-    vendor_tv_characteristic: Option<GattCharacteristic>,
-    vendor_tv_token: Option<i64>,
+
     /// 音频通知流代号：切流/停流后递增，工作线程丢弃旧代次迟到音频包，
     /// 避免旧流尾部帧破坏新流的 ADPCM 解码状态。
     audio_epoch: Arc<AtomicU64>,
@@ -5558,9 +5512,7 @@ impl PendingBleConnection {
             battery_characteristic: None,
             battery_token: None,
             battery_service_closed: false,
-            vendor_tv_service: None,
-            vendor_tv_characteristic: None,
-            vendor_tv_token: None,
+
             audio_epoch: Arc::clone(&self.audio_epoch),
             transmit: self
                 .transmit
@@ -6280,95 +6232,10 @@ impl BleSession {
                 "ble_model phase=skipped reason=link_not_connected status={link_status:?} retryable=false connection_generation={generation}"
             ));
         }
-        let vendor_tv_notify_ready = if self.model == RemoteModel::Chromecast {
-            self.setup_vendor_tv_notify(sender.clone(), generation)
-        } else {
-            false
-        };
         gatt_note(format!(
-            "connection_enrichment phase=completed terminal_result=passed connection_generation={generation} battery_notify={battery_notify_ready} vendor_tv_notify={vendor_tv_notify_ready} elapsed_ms={}",
+            "connection_enrichment phase=completed terminal_result=passed connection_generation={generation} battery_notify={battery_notify_ready} elapsed_ms={}",
             started.elapsed().as_millis()
         ));
-    }
-
-    /// 订阅 Google vendor TV 控制特征（D343BFC0/D343BFC5）。best-effort：
-    /// 新款 A3 上不经过 HID 的音量等 TV 控制键由这里补上；失败只记日志，
-    /// 不影响 HID 普通键与语音。
-    fn setup_vendor_tv_notify(
-        &mut self,
-        sender: Sender<WorkerMessage>,
-        connection_generation: u64,
-    ) -> bool {
-        gatt_note("cast_media_keys phase=gatt_subscribe_start".to_owned());
-        let mut service = None;
-        for cache in [BluetoothCacheMode::Cached, BluetoothCacheMode::Uncached] {
-            let Ok(operation) = self
-                .device
-                .GetGattServicesForUuidWithCacheModeAsync(VENDOR_TV_SERVICE_UUID, cache)
-            else {
-                continue;
-            };
-            let Ok(result) =
-                wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_find_vendor_tv_service")
-            else {
-                continue;
-            };
-            if result.Status().ok() != Some(GattCommunicationStatus::Success) {
-                continue;
-            }
-            let Ok(services) = result.Services() else {
-                continue;
-            };
-            if services.Size().ok() == Some(1) {
-                if let Ok(found) = services.GetAt(0) {
-                    service = Some(found);
-                    break;
-                }
-            }
-        }
-        let Some(service) = service else {
-            gatt_note(
-                "cast_media_keys phase=gatt_subscribe result=skipped reason=service_missing"
-                    .to_owned(),
-            );
-            return false;
-        };
-        let characteristic = match find_characteristic(
-            &service,
-            VENDOR_TV_NOTIFY_UUID,
-            "vendor_tv_notify",
-            BluetoothCacheMode::Cached,
-        ) {
-            Ok(characteristic) => characteristic,
-            Err(error) => {
-                let _ = service.Close();
-                gatt_note(format!(
-                    "cast_media_keys phase=gatt_subscribe result=skipped reason=characteristic_missing error={error}"
-                ));
-                return false;
-            }
-        };
-        let token = match subscribe(
-            &characteristic,
-            sender,
-            WorkerChannel::VendorCastKey,
-            connection_generation,
-            None,
-        ) {
-            Ok(token) => token,
-            Err(error) => {
-                let _ = service.Close();
-                gatt_note(format!(
-                    "cast_media_keys phase=gatt_subscribe result=skipped reason=subscribe_failed error={error}"
-                ));
-                return false;
-            }
-        };
-        self.vendor_tv_service = Some(service);
-        self.vendor_tv_characteristic = Some(characteristic);
-        self.vendor_tv_token = Some(token);
-        gatt_note("cast_media_keys phase=gatt_subscribe result=passed".to_owned());
-        true
     }
 
     fn write(&self, bytes: &[u8]) -> Result<(), PlatformError> {
@@ -6608,25 +6475,6 @@ impl BleSession {
                     Err(_) => best_effort_failures += 1,
                 }
             }
-            if let Some(token) = self.vendor_tv_token.take() {
-                if let Some(characteristic) = &self.vendor_tv_characteristic {
-                    if characteristic.RemoveValueChanged(token).is_err() {
-                        best_effort_failures += 1;
-                    }
-                }
-            }
-            if link_connected {
-                if let Some(characteristic) = &self.vendor_tv_characteristic {
-                    if disable_notifications(characteristic).is_err() {
-                        best_effort_failures += 1;
-                    }
-                }
-            }
-            if let Some(service) = self.vendor_tv_service.take() {
-                if service.Close().is_err() {
-                    best_effort_failures += 1;
-                }
-            }
             if self.audio.RemoveValueChanged(self.audio_token).is_err() {
                 best_effort_failures += 1;
             }
@@ -6785,8 +6633,6 @@ impl Drop for BleSession {
 enum WorkerChannel {
     Audio,
     Control,
-    /// Google vendor TV 控制通知（D343BFC5）。
-    VendorCastKey,
     /// GATT Battery Service 0x2A19 电量通知：回调内解析为百分比后复用
     /// BatteryRead 消息（纪元 + phase 校验与缓存轮询路径完全一致）。
     Battery,
@@ -7109,7 +6955,6 @@ fn subscribe(
                             match channel {
                                 WorkerChannel::Audio => "A",
                                 WorkerChannel::Control => "C",
-                                WorkerChannel::VendorCastKey => "V",
                                 WorkerChannel::Battery => unreachable!(),
                             },
                             &bytes,
@@ -7140,10 +6985,6 @@ fn subscribe(
                             bytes,
                         },
                         WorkerChannel::Control => WorkerMessage::Control {
-                            connection_generation,
-                            bytes,
-                        },
-                        WorkerChannel::VendorCastKey => WorkerMessage::VendorCastKey {
                             connection_generation,
                             bytes,
                         },

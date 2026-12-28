@@ -42,7 +42,7 @@ pub fn is_atvv_control_payload(payload: &[u8]) -> bool {
         }
     }
     (payload.len() == 7 && payload.first() == Some(&0x0A))
-        || (matches!(payload.len(), 7 | 9) && payload.first() == Some(&0x0B))
+        || (matches!(payload.len(), 7 | 9 | 10) && payload.first() == Some(&0x0B))
 }
 
 /// Legacy report-1 index / vendor notification code → semantic button.
@@ -64,31 +64,6 @@ pub fn cast_button_for_legacy_index(index: u8) -> Option<RemoteButton> {
         0x11 => RemoteButton::Input,
         _ => return None,
     })
-}
-
-/// 解析 Google vendor TV 控制特征 `D343BFC5` 的 3 字节通知：
-/// `[state, 0x00, androidKeyCode]`，`state=0` 按下、`1` 松开。
-///
-/// 新款 A3 上音量等 TV 控制键可能不进入 HID 消费页报告，而由该特征单独上报；
-/// 返回 `None` 表示不是已知矩阵，调用方只记录不猜映射。
-pub fn decode_vendor_cast_key(payload: &[u8]) -> Option<(RemoteButton, bool)> {
-    if payload.len() != 3 || payload[1] != 0x00 {
-        return None;
-    }
-    let is_pressed = match payload[0] {
-        0x00 => true,
-        0x01 => false,
-        _ => return None,
-    };
-    let button = match payload[2] {
-        0x18 => RemoteButton::VolumeUp,
-        0x19 => RemoteButton::VolumeDown,
-        0x1A => RemoteButton::Power,
-        0xA4 => RemoteButton::VolumeMute,
-        0xB2 => RemoteButton::Input,
-        _ => return None,
-    };
-    Some((button, is_pressed))
 }
 
 /// Consumer-page usage (`[0x02, usage_lo, usage_hi]`) → semantic button.
@@ -278,6 +253,10 @@ mod tests {
         assert!(!is_atvv_control_payload(&[0x04, 0, 0, 0, 0, 0, 0, 0]));
         assert!(!is_atvv_control_payload(&[0x04, 0x00, 0x00, 0x00]));
         assert!(!is_atvv_control_payload(&[0x01, 0x0D, 0x00]));
+        // 新款 A3 的 10 字节 CAPS_RESP 也必须归为 ATVV 控制通知，不能当按键报告。
+        assert!(is_atvv_control_payload(&[
+            0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xF0, 0x01, 0x00, 0x1A
+        ]));
     }
 
     #[test]
@@ -454,29 +433,6 @@ mod tests {
                 is_pressed: true,
             }]
         );
-    }
-
-    #[test]
-    fn decodes_vendor_tv_control_notifications() {
-        assert_eq!(
-            decode_vendor_cast_key(&[0x00, 0x00, 0x19]),
-            Some((RemoteButton::VolumeDown, true))
-        );
-        assert_eq!(
-            decode_vendor_cast_key(&[0x01, 0x00, 0x19]),
-            Some((RemoteButton::VolumeDown, false))
-        );
-        assert_eq!(
-            decode_vendor_cast_key(&[0x00, 0x00, 0x18]),
-            Some((RemoteButton::VolumeUp, true))
-        );
-        assert_eq!(
-            decode_vendor_cast_key(&[0x00, 0x00, 0xA4]),
-            Some((RemoteButton::VolumeMute, true))
-        );
-        assert_eq!(decode_vendor_cast_key(&[0x02, 0x00, 0x19]), None);
-        assert_eq!(decode_vendor_cast_key(&[0x00, 0x01, 0x19]), None);
-        assert_eq!(decode_vendor_cast_key(&[0x00, 0x00, 0xFF]), None);
     }
 
     #[test]

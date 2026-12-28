@@ -937,9 +937,6 @@ fn run_pipeline(
                     "model_switched_to_chromecast",
                     ordinary_requested,
                 );
-                // 新款 A3 Chromecast 的普通键走 HOGP Raw Input（InputSource::RawInput），
-                // 与旧款 ETW 分开；切换时一并释放，避免跨型号残留按下态。
-                let _ = engine.send(EngineMessage::ReleaseSource(InputSource::RawInput));
                 ordinary_gate.clear();
                 trusted_runs = 0;
                 etw_ready = false;
@@ -955,7 +952,6 @@ fn run_pipeline(
                     &engine,
                     "model_switched_away",
                 );
-                let _ = engine.send(EngineMessage::ReleaseSource(InputSource::RawInput));
                 cast_discoveries.clear();
                 crate::ble::gatt_note("cast_keys action=deactivate model=chromecast".to_owned());
             }

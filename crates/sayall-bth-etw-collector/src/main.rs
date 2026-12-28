@@ -34,7 +34,7 @@ mod collector {
     };
     use sayall_windows::relay_common::{parse_token, TOKEN_HELLO, TOKEN_LEN};
     use sha2::{Digest, Sha256};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
     use std::path::Path;
@@ -341,6 +341,7 @@ mod collector {
                 &frames_paused,
                 &mut last_target,
                 &connection_filter,
+                &cast_routing,
                 &logger,
             );
             let Some(pid) = discover_pipe_pid(PIPE_PREFIX) else {
@@ -395,6 +396,7 @@ mod collector {
                                 &frames_paused,
                                 &mut last_target,
                                 &connection_filter,
+                                &cast_routing,
                                 &logger,
                             );
                             last_guard_tick = Instant::now();
@@ -415,6 +417,7 @@ mod collector {
                             &frames_paused,
                             &mut last_target,
                             &connection_filter,
+                            &cast_routing,
                             &logger,
                         );
                         last_guard_tick = Instant::now();
@@ -437,6 +440,7 @@ mod collector {
                 &frames_paused,
                 &mut last_target,
                 &connection_filter,
+                &cast_routing,
                 &logger,
             );
             std::thread::sleep(POLL);
@@ -531,15 +535,32 @@ mod collector {
         }
     }
 
-    /// Chromecast 连接路由：只有出现过 Google 键服务（D343BFC0）发现响应的
-    /// 连接才被认定为 Chromecast。该连接上的 AB5E 发现/0x0064 报告不再交给
-    /// RC003 管线（两型号共享 ATVV 服务 UUID）；只转发小尺寸 Chromecast 通知。
+    /// Chromecast 连接路由：Google 键服务发现响应，或应用声明的 Chromecast
+    /// 目标地址（新款 A3 的 HID 报告不经 D343 特征、也没有发现帧时仍能识别）。
+    /// 该连接上的 AB5E 发现/0x0064 报告不再交给 RC003 管线；只转发小尺寸通知。
     #[derive(Default)]
     struct CastRouting {
-        connections: std::collections::BTreeSet<u16>,
+        connections: BTreeSet<u16>,
+        by_connection: BTreeMap<u16, u64>,
+        cast_target: Option<u64>,
     }
 
     impl CastRouting {
+        fn set_cast_target(&mut self, target: Option<u64>) {
+            if self.cast_target == target {
+                return;
+            }
+            self.cast_target = target;
+            self.connections.clear();
+            if let Some(target) = target {
+                for (connection, address) in &self.by_connection {
+                    if *address == target {
+                        self.connections.insert(*connection);
+                    }
+                }
+            }
+        }
+
         fn observe(&mut self, frame: &EtwFrame) {
             match frame {
                 EtwFrame::CastDiscovery { connection } => {
@@ -547,11 +568,20 @@ mod collector {
                 }
                 // 句柄会被 HCI 复用；新的连接完成先清掉上次残留，避免把后来连上的
                 // 非 Chromecast 设备（如小米遥控器）误当 Chromecast 而吞掉发现/报告。
-                EtwFrame::ConnectionComplete { connection, .. } => {
+                EtwFrame::ConnectionComplete {
+                    connection,
+                    address,
+                } => {
+                    let value = address_u64(address);
+                    self.by_connection.insert(*connection, value);
                     self.connections.remove(connection);
+                    if self.cast_target == Some(value) {
+                        self.connections.insert(*connection);
+                    }
                 }
                 EtwFrame::Disconnected { connection, .. } => {
                     self.connections.remove(connection);
+                    self.by_connection.remove(connection);
                 }
                 _ => {}
             }
@@ -597,10 +627,14 @@ mod collector {
     }
 
     impl IntentWatch {
-        fn state(&mut self, allow: &AllowList, logger: &Logger) -> (bool, IntentTarget) {
+        fn state(
+            &mut self,
+            allow: &AllowList,
+            logger: &Logger,
+        ) -> (bool, IntentTarget, Option<u64>) {
             if let Some(link) = &self.link {
                 if link.alive() {
-                    return (true, link.target());
+                    return (true, link.target(), link.cast_target());
                 }
                 self.link = None;
             }
@@ -609,20 +643,26 @@ mod collector {
                     match IntentLink::open(pid) {
                         Ok(link) => {
                             let target = link.target();
+                            let cast_target = link.cast_target();
                             logger.log(&format!(
-                                "d2_intent state=on pid={pid} target={}",
-                                intent_target_label(target)
+                                "d2_intent state=on pid={pid} target={} cast_target={}",
+                                intent_target_label(target),
+                                if cast_target.is_some() {
+                                    "address"
+                                } else {
+                                    "none"
+                                }
                             ));
                             self.logged = Some(true);
                             self.link = Some(link);
-                            return (true, target);
+                            return (true, target, cast_target);
                         }
                         Err(reason) => {
                             if self.logged != Some(false) {
                                 logger.log(&format!("d2_intent state=off reason=open:{reason}"));
                                 self.logged = Some(false);
                             }
-                            return (false, IntentTarget::None);
+                            return (false, IntentTarget::None, None);
                         }
                     }
                 }
@@ -631,7 +671,7 @@ mod collector {
                 logger.log("d2_intent state=off");
                 self.logged = Some(false);
             }
-            (false, IntentTarget::None)
+            (false, IntentTarget::None, None)
         }
     }
 
@@ -650,20 +690,26 @@ mod collector {
         attached: bool,
         last_target: &mut Option<IntentTarget>,
         connection_filter: &Arc<Mutex<ConnectionFilter>>,
+        cast_routing: &Arc<Mutex<CastRouting>>,
         logger: &Logger,
     ) {
-        let Some(guard) = guard.as_mut() else {
-            return;
-        };
-        let (intent_on, target) = intent.state(allow, logger);
+        let (intent_on, target, cast_target) = intent.state(allow, logger);
         let target_present = !matches!(target, IntentTarget::None);
         let target_address = match target {
             IntentTarget::Address(address) => Some(address),
             _ => None,
         };
+        // D2 未接管（如 Chromecast）时仍按 cast 地址过滤目标连接，
+        // 避免把其它 BLE 设备的小通知转发给应用。
         if let Ok(mut filter) = connection_filter.lock() {
-            filter.set_target(target_address);
+            filter.set_target(target_address.or(cast_target));
         }
+        if let Ok(mut routing) = cast_routing.lock() {
+            routing.set_cast_target(cast_target);
+        }
+        let Some(guard) = guard.as_mut() else {
+            return;
+        };
         // 首次按 Legacy 比较；目标切换/应用断开时先恢复旧目标，再按新目标重绑。
         let changed = last_target.map_or(target != IntentTarget::Legacy, |previous| {
             previous != target
@@ -703,6 +749,7 @@ mod collector {
         frames_paused: &AtomicBool,
         last_target: &mut Option<IntentTarget>,
         connection_filter: &Arc<Mutex<ConnectionFilter>>,
+        cast_routing: &Arc<Mutex<CastRouting>>,
         logger: &Logger,
     ) {
         let locked =
@@ -738,6 +785,7 @@ mod collector {
                 attached,
                 last_target,
                 connection_filter,
+                cast_routing,
                 logger,
             );
             frames_paused.store(false, Ordering::SeqCst);
@@ -751,6 +799,7 @@ mod collector {
             attached,
             last_target,
             connection_filter,
+            cast_routing,
             logger,
         );
     }
@@ -1445,6 +1494,51 @@ mod collector {
                 mentions_rc003: true,
             }));
             assert!(routing.suppresses(&reused_cast));
+        }
+
+        #[test]
+        fn cast_routing_uses_declared_target_address_without_discovery() {
+            use sayall_windows::bthport_etw::address_bytes;
+            let cast_address = 0x0123_4567_89AB;
+            let other_address = 0x00AA_BBCC_DDEE;
+            let mut routing = CastRouting::default();
+            routing.set_cast_target(Some(cast_address));
+            routing.observe(&EtwFrame::ConnectionComplete {
+                connection: 7,
+                address: address_bytes(cast_address),
+            });
+            routing.observe(&EtwFrame::ConnectionComplete {
+                connection: 8,
+                address: address_bytes(other_address),
+            });
+            let hid_report = |connection| EtwFrame::CastNotification {
+                connection,
+                attribute: 0x003A,
+                truncated: false,
+                expected_value_len: 3,
+                payload: vec![0x01, 0x0D, 0x00],
+            };
+            assert!(!routing.suppresses(&hid_report(7)));
+            assert!(routing.suppresses(&hid_report(8)));
+            // A3 的 10 字节 CAPS_RESP 即使出现在目标连接上也不转发。
+            assert!(routing.suppresses(&EtwFrame::CastNotification {
+                connection: 7,
+                attribute: 0x005E,
+                truncated: false,
+                expected_value_len: 10,
+                payload: vec![0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xF0, 0x01, 0x00, 0x1A],
+            }));
+            // 应用后声明目标：按已观察的连接表补齐目标连接。
+            let mut late = CastRouting::default();
+            late.observe(&EtwFrame::ConnectionComplete {
+                connection: 9,
+                address: address_bytes(cast_address),
+            });
+            assert!(late.suppresses(&hid_report(9)));
+            late.set_cast_target(Some(cast_address));
+            assert!(!late.suppresses(&hid_report(9)));
+            late.set_cast_target(None);
+            assert!(late.suppresses(&hid_report(9)));
         }
 
         #[test]
