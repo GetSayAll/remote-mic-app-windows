@@ -128,13 +128,16 @@
     （`sayall.updateInformation.lastSeenUpdateIdentifier`）；Windows 更新清单没有独立 build 号，
     候选标识只用版本号。② 自动检查始终开启：启动 3 秒后静默检查并每 24 小时自动检查；因 WebView2
     隐藏到托盘会被挂起，窗口恢复可见时对到期的每日检查补检；打开设置页自动做无弹窗信息检查
-    （成功结果进程内复用 6 小时、手动检查绕过、检查中不叠加、开关切换使在途响应失效）。
-    「检查预览版更新」只切换检查通道：关闭只查正式版；打开查正式版+预览版（官网约定 preview
+    （任意成功检查含启动/每日自动检查的结果进程内复用 6 小时、失败不作有效缓存、手动检查绕过、
+    检查中不叠加、开关切换使在途响应失效——前端代次作废旧通道结果，Rust 侧检查代次阻止旧结果
+    改写待安装更新）。「检查预览版更新」只切换检查通道：关闭只查正式版；打开查正式版+预览版（官网约定 preview
     清单是全部已发布版本的最高语义版本、含正式版；CDN 失败回退 GitHub Atom 全版本源），任一通道
-    出现更高版本都会点亮同一更新红点；切换开关立即重置状态并按新通道重检。这是 Windows 按产品
+    出现更高版本都会点亮同一更新红点；切换开关立即重置状态并按新通道重检（检查进行中也可切换，
+    开关只在保存偏好或下载/安装期间禁用）。这是 Windows 按产品
     口径对 Mac `UpdateCheckPolicy`（Mac 开启预览检查时停用后台自动检查）的有意差异。③ 手动检查
     与后台检查共用原「发现新版本」顶部横幅；手动检查仍由设置页按钮进入，不移植 Mac Sparkle 的
-    弹窗界面与在途手动请求回放队列（Windows 检查中按钮禁用）。④ 结构化日志走 `reportFrontendEvent`：`update_badge`
+    弹窗界面与在途手动请求回放队列（Windows 检查中按钮禁用，按钮就地显示「正在检查…」并转圈，
+    状态行同步显示转圈提示）。④ 结构化日志走 `reportFrontendEvent`：`update_badge`
     （`new_update_detected` / `already_seen` / `cleared_settings_opened` / `cleared_up_to_date` /
     `cleared_update_information_unavailable` / `cleared_update_state_reset`）与 `update_check`
     （`reused_fresh_information` / `reused_check_in_progress`）。
