@@ -1,5 +1,12 @@
 # TODO
 
+## 向导：VB-CABLE 已重启仍无端点时给重装指引（2026-12-28）
+
+- [x] 背景（12-28 客户现场，2.0.6 日志 + 设备管理器截图）：VB-CABLE 装好后完整重启两次（boot_type=full）仍无端点（active_virtual_cable_count=0，端点枚举与安装前一致），服务键 `VBAudioVACMME` 存在但设备管理器里没有 VB-Audio 设备（驱动未装成）；向导此前只看「服务键在 + 无端点」就反复提示「重启一次电脑后…」，客户反复重启。
+- [x] 新状态：`get_setup_requirements` 增加只读字段 `vb_cable_install_before_boot`（`vb_cable::installed_before_current_boot`：服务键 `LastWriteTime` 早于本次开机时间且本次开机为完整启动；快速启动/休眠恢复/读不到时间时保守为 false）。服务键存在且该字段为 true 时，`audio.install_required` 卡片改为「VB-CABLE 没有装好」+ 重装 3 步（完整解压后右键 VBCABLE_Setup_x64.exe 以管理员身份运行 → 点「Install Driver」→ 等「安装完成，需要重启」提示再重启，回来点「重新检测」），按钮「重新检测」「打开官方下载页」，底部阻断句「VB-CABLE 没有装好，请重新安装后再继续。」；评审补充：向导顶部联合提示（非「选择语音设备」步骤可见）同状态改给「VB-CABLE 没有装好」重装指引（不再说「语音设备需要重启一次」）；`evaluateGate` 与门禁码不变，本次开机内刚装（旧「VB-CABLE 已经装好」提示）和端点出现后的正常选择/继续均不受影响；`setup action=requirements` 日志新增 `vb_cable_install_before_boot=`。`boot_time()` 从 `bthport_etw` 提到 `boot_type` 共用。
+- [x] 自动化 `passed`：`cargo test --workspace`（sayall-windows 876 passed / 24 ignored，含 vb_cable 3 个单测；sayall-windows-app 255 passed / 2 ignored）、`cargo fmt --all -- --check`、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；前端 `pnpm test` 68 files / 1087 passed（AudioStep / OnboardingPage / setup-readiness 新用例覆盖重装卡文案、顶部联合提示与端点出现后仍可继续）、`pnpm build`（vue-tsc + vite build）；浏览器预览实测 `OnboardingPage` 两种状态（现有「VB-CABLE 已经装好」与新增「VB-CABLE 没有装好」）。设计稿 `artifacts/design/2026-12-28-onboarding-vbcable-repair-prompt.html`。
+- [ ] `deferred`：安装版真机复验（客户按步骤重装 VB-CABLE 后端点出现可继续；已装未重启仍显示旧提示；重装后仍无端点的真实现场）。
+
 ## 设置页检查更新阻塞预览开关与重复检查（2026-12-28）
 
 - [x] 根因：①「检查预览版更新」开关在检查进行中整段禁用，而「正在检查更新…」只是分隔线下方的弱化小字，用户只看到开关点不动、看不到原因；② 启动/每日自动检查成功后不刷新设置页 6 小时信息缓存，每次启动后首次进入设置页都会再发起一次完整网络检查并等待结果。
