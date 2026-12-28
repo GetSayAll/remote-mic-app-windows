@@ -838,6 +838,9 @@ struct AppState {
     /// check_app_update 暂存的待安装更新（install_app_update 取走）。
     /// tauri_plugin_updater::Update 未实现 Debug，用手写 impl 只呈现存在性。
     pending_update: std::sync::Mutex<Option<tauri_plugin_updater::Update>>,
+    /// check_app_update 的调用代次：切换预览开关会在检查进行中立即重查，
+    /// 旧通道的迟到结果据此作废，不得覆盖待安装更新。
+    update_check_generation: std::sync::atomic::AtomicU64,
     /// 本次启动前刚完成更新时的版本号；前端取走一次后清空（对齐 Mac
     /// `showUpdateCompletedAlert`：只在更新后的第一次启动提示）。
     update_completed_version: std::sync::Mutex<Option<String>>,
@@ -6862,6 +6865,7 @@ pub fn run() {
                 membership: membership_runtime,
                 phone_remote: phone_remote_runtime,
                 pending_update: std::sync::Mutex::new(None),
+                update_check_generation: std::sync::atomic::AtomicU64::new(0),
                 update_completed_version: std::sync::Mutex::new(
                     completed_update.then(|| app.package_info().version.to_string()),
                 ),

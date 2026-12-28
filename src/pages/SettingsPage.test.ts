@@ -298,6 +298,26 @@ describe("settings page", () => {
     expect(setIncludePrereleases).toHaveBeenCalledWith(true);
   });
 
+  it("检查更新进行中仍可切换预览版开关，并明确显示检查中状态", async () => {
+    phase.value = "checking";
+    const wrapper = mount(SettingsPage, { props: { runtime } });
+    await flushPromises();
+
+    // 开关不再因检查中禁用：切换通道会立即按新通道重查。
+    const toggle = wrapper.find<HTMLInputElement>('label[title*="预览版本"] input');
+    expect(toggle.element.disabled).toBe(false);
+    await toggle.setValue(true);
+    expect(setIncludePrereleases).toHaveBeenCalledWith(true);
+
+    // 按钮就地显示「正在检查…」并禁用；状态行同步出现转圈提示。
+    const checkButton = wrapper.get("button.check-button");
+    expect((checkButton.element as HTMLButtonElement).disabled).toBe(true);
+    expect(checkButton.text()).toContain("正在检查…");
+    expect(checkButton.find("svg.spinning").exists()).toBe(true);
+    expect(wrapper.get(".update-status").text()).toContain("正在检查更新…");
+    expect(wrapper.find(".update-status-spinner").exists()).toBe(true);
+  });
+
   it("正式通道打开设置页自动刷新更新信息", async () => {
     const wrapper = mount(SettingsPage, { props: { runtime } });
     await flushPromises();
@@ -782,6 +802,10 @@ describe("settings page", () => {
     const bar = wrapper.find(".update-progress-bar");
     expect(bar.exists()).toBe(true);
     expect(bar.attributes("style")).toContain("width: 25%");
+    // 下载/安装期间仍禁用预览开关，避免中途切换通道。
+    expect(
+      wrapper.find<HTMLInputElement>('label[title*="预览版本"] input').element.disabled,
+    ).toBe(true);
   });
 
   it("安装中提示自动重启且不提供可点击操作", async () => {

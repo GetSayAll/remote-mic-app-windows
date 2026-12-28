@@ -14,7 +14,7 @@ import { reasonToken, reportFrontendEvent } from "./frontend-diagnostics";
 /** 对齐 Mac `UpdateInformationStore.lastSeenUpdateIdentifierKey`：按候选版本记录已读。 */
 export const UPDATE_SEEN_STORAGE_KEY =
   "sayall.updateInformation.lastSeenUpdateIdentifier";
-/** 对齐 Mac `UpdateCheckCoordinator.informationLifetime`：关于页成功查询结果复用 6 小时。 */
+/** 对齐 Mac `UpdateCheckCoordinator.informationLifetime`：任意成功检查结果复用 6 小时。 */
 export const UPDATE_INFORMATION_CACHE_MS = 6 * 60 * 60 * 1000;
 /** 对齐 Mac `SUScheduledCheckInterval=86400`：每日自动检查一次。 */
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -156,7 +156,9 @@ async function performCheck(purpose: UpdateCheckPurpose): Promise<void> {
     // 频道切换后旧通道的迟到响应不得覆盖新状态或刷新缓存。
     if (generation !== checkGeneration) return;
     info.value = result;
-    if (purpose !== "automatic") informationCheckedAt = Date.now();
+    // 任意来源（设置页信息检查、手动检查、启动/每日自动检查）的成功结果都刷新
+    // 复用时间：刚自动检查过再打开设置页直接展示结果，不再重复等一次网络检查。
+    informationCheckedAt = Date.now();
     if (result.available) {
       phase.value = "available";
       bannerDismissed.value = false;
@@ -168,7 +170,7 @@ async function performCheck(purpose: UpdateCheckPurpose): Promise<void> {
     }
   } catch (error) {
     if (generation !== checkGeneration) return;
-    if (purpose !== "automatic") informationCheckedAt = null;
+    informationCheckedAt = null;
     info.value = null;
     clearUnseenUpdate("cleared_update_information_unavailable");
     pendingUpdateIdentifier = null;
@@ -188,7 +190,8 @@ async function check(manual: boolean): Promise<void> {
 
 /**
  * 打开设置页时的无弹窗信息检查（对齐 Mac `refreshUpdateInformation`）：
- * 成功结果在当前进程内复用 6 小时；手动检查绕过缓存；检查进行中不叠加请求。
+ * 任意成功检查（含启动/每日自动检查）的结果在当前进程内复用 6 小时；
+ * 手动检查绕过缓存；检查进行中不叠加请求。
  */
 async function refreshUpdateInformation(): Promise<void> {
   if (phase.value === "downloading" || phase.value === "installing") return;

@@ -1,5 +1,12 @@
 # TODO
 
+## 设置页检查更新阻塞预览开关与重复检查（2026-12-28）
+
+- [x] 根因：①「检查预览版更新」开关在检查进行中整段禁用，而「正在检查更新…」只是分隔线下方的弱化小字，用户只看到开关点不动、看不到原因；② 启动/每日自动检查成功后不刷新设置页 6 小时信息缓存，每次启动后首次进入设置页都会再发起一次完整网络检查并等待结果。
+- [x] 修复：检查进行中开关保持可操作（仅保存偏好或下载/安装期间禁用），切换即重置状态并按新通道立即重查；`check_app_update` 增加调用代次（`AppState.update_check_generation`），旧通道迟到结果不再改写或清空 `pending_update`（前端仍按既有 generation 丢弃）；检查中按钮就地显示「正在检查…」并转动图标，状态行同步显示转圈提示（对齐 Mac ProgressView）；任意成功检查（含启动/每日自动检查）结果都刷新 6 小时复用时间，失败清空缓存。
+- [x] 自动化 `passed`：前端 `pnpm test` 68 文件 1081 passed、`pnpm build`（vue-tsc + vite build）通过；Rust `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace` 19 个测试目标 1277 passed / 0 failed / 26 ignored（`sayall-windows-app --lib` 255 passed / 2 ignored，含新增 `superseded_check_generation_is_not_current`）、`cargo check -p sayall-windows-app --features runtime-simulation` 通过。浏览器 E2E（vite + Chrome CDP + 最小 IPC 桩）5 场景通过：检查中开关可操作且按钮/状态行明确显示检查中、真实鼠标在检查中切换开关立即保存并按新通道重查、新通道完成回到「已经是最新版本。」、同进程再次进入设置页复用缓存不重复请求、启动自动检查成功后首次进入设置页直接复用结果。
+- [ ] `deferred`：出测试包后在安装版/真实网络（含慢网络回退）复验开关切换、检查中提示与自动检查复用。
+
 ## 重启后语音服务被 Windows 拒绝（issue #621）：连接页排查卡与取证日志（2026-12-26）
 
 - [x] 背景与边界（issue #621，1.9.95，Win11 22H2，通用 USB 蓝牙适配器）：完整重启后链路 connected、普通按键正常、语音服务发现（Uncached）成功（`gatt_status=0`），但特征枚举持续返回 `gatt_access_denied`（`gatt_status=3`），5 条访问路径全部失败；删配对重配后立刻恢复、重启后复现。根因未最终确认（Windows 重启后的配对/GATT 状态 vs 开机自启抢跑）；已在 issue 回复请作者做实验 A（关「登录时自动启动」、重启后延迟手动启动）/ B（坏态下关开一次蓝牙开关）并提供完整诊断日志，详见 `Bugs/2026-12-26-rc003-reboot-gatt-access-denied.md`。
