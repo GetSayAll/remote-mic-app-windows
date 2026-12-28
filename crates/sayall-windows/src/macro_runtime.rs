@@ -155,6 +155,10 @@ pub trait MacroStepper: Send {
     /// 聚焦当前前台应用的输入框（不切换应用）；`timeout_ms` 为等待聚焦完成的预算。
     fn focus_frontmost(&mut self, timeout_ms: u64) -> StepOutcome;
     fn open_url(&mut self, url: &str) -> StepOutcome;
+    /// 切换 Windows 系统浅色/深色模式；平台/替身不支持时按失败处理。
+    fn toggle_dark_mode(&mut self) -> StepOutcome {
+        StepOutcome::Failed
+    }
     /// 运行本机脚本步骤（需已授权；`timeout_ms` 为运行循环算好的有效超时）。
     ///
     /// 默认实现不支持脚本（非 Windows / 测试替身）：返回启动失败，不谎报成功。
@@ -411,6 +415,7 @@ fn run_step(
             Some(url) => stepper.open_url(url),
             None => StepOutcome::Failed,
         }),
+        MacroAction::ToggleDarkMode => StepRun::outcome(stepper.toggle_dark_mode()),
         MacroAction::RunMacro => run_nested(
             parameters.nested_macro_id.as_deref().unwrap_or_default(),
             library,
@@ -1324,6 +1329,25 @@ impl MacroStepper for WindowsMacroStepper {
         }
     }
 
+    fn toggle_dark_mode(&mut self) -> StepOutcome {
+        match crate::system_appearance::toggle_dark_mode_logged("macro_step") {
+            Ok(outcome) => {
+                crate::ble::gatt_note(format!(
+                    "map_macro_step_detail action=toggle_dark_mode mode={} broadcast={}",
+                    outcome.mode.as_str(),
+                    outcome.broadcast
+                ));
+                StepOutcome::Done
+            }
+            Err(reason) => {
+                crate::ble::gatt_note(format!(
+                    "map_macro_step_detail action=toggle_dark_mode result=failed reason={reason}"
+                ));
+                StepOutcome::Failed
+            }
+        }
+    }
+
     fn run_script(
         &mut self,
         step: &MacroStep,
@@ -1384,6 +1408,9 @@ impl MacroStepper for UnsupportedStepper {
     fn open_url(&mut self, _url: &str) -> StepOutcome {
         StepOutcome::Unknown
     }
+    fn toggle_dark_mode(&mut self) -> StepOutcome {
+        StepOutcome::Unknown
+    }
 }
 
 #[cfg(test)]
@@ -1431,6 +1458,9 @@ mod tests {
         }
         fn open_url(&mut self, url: &str) -> StepOutcome {
             self.record("open_url", url, 0)
+        }
+        fn toggle_dark_mode(&mut self) -> StepOutcome {
+            self.record("toggle_dark_mode", "", 0)
         }
     }
 
@@ -1638,6 +1668,39 @@ mod tests {
         );
         assert_eq!(calls[1].action, "send_shortcut");
         assert_eq!(calls[1].arg, "c");
+    }
+
+    #[test]
+    fn toggle_dark_mode_dispatches_to_stepper_and_propagates_failure() {
+        let definition = make_definition(
+            "macro.aaaaaaa",
+            vec![make_step(
+                MacroAction::ToggleDarkMode,
+                MacroParameters::default(),
+            )],
+        );
+        let (report, calls) = run(
+            &definition,
+            std::slice::from_ref(&definition),
+            vec![],
+            60_000,
+        );
+        assert_eq!(report.result, MacroTerminalResult::Completed);
+        assert_eq!(report.steps.len(), 1);
+        assert_eq!(report.steps[0].action, "toggle_dark_mode");
+        assert_eq!(report.steps[0].outcome, StepOutcome::Done);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].action, "toggle_dark_mode");
+
+        let (failed, _) = run(
+            &definition,
+            std::slice::from_ref(&definition),
+            vec![StepOutcome::Failed],
+            60_000,
+        );
+        assert_eq!(failed.result, MacroTerminalResult::StepFailed);
+        assert_eq!(failed.steps[0].action, "toggle_dark_mode");
+        assert_eq!(failed.steps[0].outcome, StepOutcome::Failed);
     }
 
     #[test]

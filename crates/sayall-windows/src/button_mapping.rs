@@ -364,6 +364,16 @@ pub trait MappingInjector: Send + Sync {
     fn start_app_switcher(&self) -> Result<(), String> {
         Err("当前平台不支持组合动作里的应用切换".to_owned())
     }
+
+    /// 按键动作「切换深色模式」：交给后台串行队列执行，立即返回、不阻塞
+    /// 按键引擎线程（对齐 Mac 在串行后台队列执行）；结果经回调返回，失败由
+    /// 调用方写入 `last_error`。默认实现不支持（非 Windows / 测试替身）。
+    fn request_toggle_dark_mode(
+        &self,
+        _on_result: crate::system_appearance::ToggleDarkModeCallback,
+    ) -> Result<(), String> {
+        Err("当前平台不支持切换深色模式".to_owned())
+    }
 }
 
 /// 把注入器接缝适配成 [`AppSwitcherIo`]，避免状态机依赖整个映射引擎。
@@ -936,6 +946,13 @@ impl MappingInjector for SendInputInjector {
 
     fn launch_app(&self, target: &str) -> Result<(), String> {
         crate::app_launcher::activate_or_launch(target)
+    }
+
+    fn request_toggle_dark_mode(
+        &self,
+        on_result: crate::system_appearance::ToggleDarkModeCallback,
+    ) -> Result<(), String> {
+        crate::system_appearance::request_toggle_dark_mode(on_result)
     }
 
     fn focus_frontmost(&self) -> Result<(), String> {
@@ -3754,6 +3771,25 @@ fn fire_gesture(
                 }
             }
         }
+        ButtonAction::ToggleDarkMode => {
+            crate::ble::gatt_note(format!(
+                "map_fire button={button:?} trigger={trigger:?} action=toggle_dark_mode"
+            ));
+            // 异步受理：注册表写入与广播最多数秒，不得阻塞按键引擎线程；
+            // 结果由后台串行队列回调，失败写入 last_error（对齐 Mac 失败反馈）。
+            let state_for_result = Arc::clone(state);
+            let request = injector.request_toggle_dark_mode(Box::new(move |result| {
+                if let Err(reason) = result {
+                    note_map_error(&state_for_result, format!("切换深色模式失败：{reason}"));
+                }
+            }));
+            if let Err(error) = request {
+                crate::ble::gatt_note(format!(
+                    "map_fire button={button:?} trigger={trigger:?} action=toggle_dark_mode result=failed reason={error}"
+                ));
+                note_map_error(state, format!("切换深色模式失败：{error}"));
+            }
+        }
         ButtonAction::AppSwitcher => {
             let io = InjectorAppSwitcherIo(injector.as_ref());
             let was_active = app_switcher.is_active();
@@ -4183,6 +4219,9 @@ mod tests {
         app_switcher_commands: StdMutex<Vec<AppSwitcherCommand>>,
         app_switcher_present: std::sync::atomic::AtomicBool,
         app_switcher_alt_down: std::sync::atomic::AtomicBool,
+        toggle_dark_mode_requests: StdMutex<usize>,
+        toggle_dark_mode_result:
+            StdMutex<Option<Result<crate::system_appearance::ToggleDarkModeOutcome, String>>>,
         fail: std::sync::atomic::AtomicBool,
     }
 
@@ -4367,6 +4406,27 @@ mod tests {
         fn app_switcher_alt_down(&self) -> bool {
             self.app_switcher_alt_down
                 .load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn request_toggle_dark_mode(
+            &self,
+            on_result: crate::system_appearance::ToggleDarkModeCallback,
+        ) -> Result<(), String> {
+            if self.failing() {
+                return Err("appearance unavailable (test)".to_owned());
+            }
+            *self.toggle_dark_mode_requests.lock().unwrap() += 1;
+            let result = self
+                .toggle_dark_mode_result
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or(Ok(crate::system_appearance::ToggleDarkModeOutcome {
+                    mode: crate::system_appearance::AppearanceMode::Dark,
+                    broadcast: true,
+                }));
+            on_result(result);
+            Ok(())
         }
     }
 
@@ -5171,6 +5231,86 @@ mod tests {
             snapshot.last_error.is_none(),
             "门控恢复后旧错误必须清除，实际 {:?}",
             snapshot.last_error
+        );
+        drop(gate);
+    }
+
+    /// 切换深色模式按键动作：异步入队（不阻塞引擎），异步失败与受理失败
+    /// 都写入 `last_error`，不静默吞掉。
+    #[cfg(windows)]
+    #[test]
+    fn toggle_dark_mode_action_requests_async_toggle_and_reports_failures() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let gate = crate::key_gate::KeyGate::start();
+        assert!(crate::key_gate::is_gate_thread_alive());
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Tv,
+            ButtonActions {
+                single: ButtonAction::ToggleDarkMode,
+                ..ButtonActions::default()
+            },
+        );
+        runtime.set_mappings(mappings);
+        let sender = runtime.sender();
+        let press_release = || {
+            sender
+                .send(EngineMessage::HidUsages {
+                    usages: hid_usages_of(RemoteButton::Tv),
+                    at: Instant::now(),
+                })
+                .unwrap();
+            sender
+                .send(EngineMessage::HidUsages {
+                    usages: BTreeSet::new(),
+                    at: Instant::now(),
+                })
+                .unwrap();
+        };
+
+        press_release();
+        assert!(
+            wait_until(
+                || *injector.toggle_dark_mode_requests.lock().unwrap() == 1,
+                Duration::from_millis(600)
+            ),
+            "切换深色模式按键应请求后台切换"
+        );
+        assert!(runtime.snapshot().last_error.is_none());
+
+        *injector.toggle_dark_mode_result.lock().unwrap() =
+            Some(Err("theme_write_failed:5".to_owned()));
+        press_release();
+        assert!(
+            wait_until(
+                || runtime.snapshot().last_error.as_deref()
+                    == Some("切换深色模式失败：theme_write_failed:5"),
+                Duration::from_millis(600)
+            ),
+            "异步切换失败必须写入 last_error：{:?}",
+            runtime.snapshot().last_error
+        );
+
+        *injector.toggle_dark_mode_result.lock().unwrap() = None;
+        injector.set_fail(true);
+        press_release();
+        assert!(
+            wait_until(
+                || runtime.snapshot().last_error.as_deref()
+                    == Some("切换深色模式失败：appearance unavailable (test)"),
+                Duration::from_millis(600)
+            ),
+            "后台队列不可用也必须写入 last_error：{:?}",
+            runtime.snapshot().last_error
         );
         drop(gate);
     }

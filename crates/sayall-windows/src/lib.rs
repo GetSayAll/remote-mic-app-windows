@@ -83,6 +83,8 @@ pub mod relay_common;
 /// 动作注入的 SYSTEM 服务通道（D2 × UIPI：管理员窗口由服务经虚拟 HID 提交）。
 #[cfg(windows)]
 pub mod service_inject;
+/// Windows 系统浅色/深色模式切换（组合动作「切换深色模式」步骤）。
+pub mod system_appearance;
 /// VB-CABLE 安装检测（服务键；端点是否出现由调用方另行判断）。
 pub mod vb_cable;
 /// 外部应用语音输入后的剪贴板兜底（输入法长尾音复制收尾时自动粘贴）。

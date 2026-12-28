@@ -3141,6 +3141,7 @@ fn button_mapping_log_summary(mappings: &ButtonMappings) -> String {
     let mut focus_input_count = 0_usize;
     let mut common_phrases_count = 0_usize;
     let mut app_switcher_count = 0_usize;
+    let mut toggle_dark_mode_count = 0_usize;
     let mut scroll_count = 0_usize;
     let mut page_scroll_count = 0_usize;
     let mut mouse_count = 0_usize;
@@ -3155,6 +3156,7 @@ fn button_mapping_log_summary(mappings: &ButtonMappings) -> String {
                 ButtonAction::FocusInput => focus_input_count += 1,
                 ButtonAction::OpenCommonPhrases => common_phrases_count += 1,
                 ButtonAction::AppSwitcher => app_switcher_count += 1,
+                ButtonAction::ToggleDarkMode => toggle_dark_mode_count += 1,
                 ButtonAction::Scroll { .. } => scroll_count += 1,
                 ButtonAction::PageUp
                 | ButtonAction::PageDown
@@ -3170,7 +3172,7 @@ fn button_mapping_log_summary(mappings: &ButtonMappings) -> String {
         }
     }
     format!(
-        "enabled={} schema_version={} button_count={} unparsed_button_count={} shortcut_count={shortcut_count} open_app_count={open_app_count} focus_input_count={focus_input_count} common_phrases_count={common_phrases_count} app_switcher_count={app_switcher_count} scroll_count={scroll_count} page_scroll_count={page_scroll_count} mouse_count={mouse_count} macro_count={macro_count} disabled_cell_count={disabled_count} unsupported_count={unsupported_count}",
+        "enabled={} schema_version={} button_count={} unparsed_button_count={} shortcut_count={shortcut_count} open_app_count={open_app_count} focus_input_count={focus_input_count} common_phrases_count={common_phrases_count} app_switcher_count={app_switcher_count} toggle_dark_mode_count={toggle_dark_mode_count} scroll_count={scroll_count} page_scroll_count={page_scroll_count} mouse_count={mouse_count} macro_count={macro_count} disabled_cell_count={disabled_count} unsupported_count={unsupported_count}",
         mappings.enabled,
         mappings.schema_version,
         mappings.actions.len(),
@@ -3243,6 +3245,13 @@ async fn test_button_mapping(
             "「切换应用」需要真实按下绑定的遥控器按键：打开切换器后用方向键选择、按“确定”确认、返回取消"
                 .to_owned(),
         ),
+        ButtonAction::ToggleDarkMode => tauri::async_runtime::spawn_blocking(move || {
+            sayall_windows::system_appearance::toggle_dark_mode_logged("button_test")
+                .map(|_| platform.send_input_snapshot())
+        })
+        .await
+        .map_err(|error| format!("测试切换深色模式任务失败：{error}"))?
+        .map_err(|reason| format!("切换深色模式失败：{reason}")),
         ButtonAction::Unsupported(_) => {
             Err("这个动作来自更新版本，当前版本不支持；请升级无线麦后重试".to_owned())
         }

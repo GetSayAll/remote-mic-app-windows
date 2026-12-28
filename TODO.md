@@ -1,5 +1,14 @@
 # TODO
 
+## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
+
+- [x] 按键页「系统与媒体」新增系统动作「切换深色模式」（`ButtonAction::ToggleDarkMode` / `toggle_dark_mode`，英文 `Toggle Dark Mode`，对齐 Mac `toggleDarkMode`）：动作选择芯片无固定快捷键提示，点击写入按键动作，动作格摘要显示「切换深色模式」，不可按住连发；经后台串行队列异步执行、不阻塞按键引擎线程，异步失败/受理失败写 `last_error`「切换深色模式失败：…」；`test_button_mapping` 命令（仿真/测试入口）同步执行一次切换并返回快照；`BUTTON_MAPPINGS_SCHEMA_VERSION` 8→9；个性化配置导出/导入与 Mac `toggleDarkMode` 互相转换。
+- [x] 组合动作步骤 `toggle_dark_mode`（界面「切换深色模式」；摘要「Windows 系统外观」）：一次在 Windows 浅色与深色模式之间切换，无需参数（默认 5 秒超时）；`.sayall` 共享格式（macOS）没有该步骤，导出含此步骤的组合动作仍按既有规则整体拒绝并点名原因。
+- [x] 执行：`sayall-windows::system_appearance` 只读写当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` 的 `AppsUseLightTheme` / `SystemUsesLightTheme`（0 深色、1 浅色，缺失按浅色），以 `AppsUseLightTheme` 判定当前模式并把两项一起切到相反值；写入后读回确认，再 `SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, "ImmersiveColorSet")` 通知资源管理器/任务栏/已打开应用刷新；无需管理员权限；按键动作与组合动作步骤全局串行；失败路径（读取/写入/读回不一致/广播失败）不谎报成功；日志记录 `system_appearance action=toggle_dark_mode …` 与 `map_macro_step_detail action=toggle_dark_mode mode=… broadcast=…`。
+- [x] 自动化 `passed`：`scripts/ci-preflight.ps1` 全 8 步通过：前端 68 文件 1091 passed（新增深色模式芯片/摘要/预设提示/组合动作步骤用例）、`pnpm build`（vue-tsc + vite）；`cargo test --workspace`（sayall-windows 884 passed / 26 ignored，sayall-windows-app 256 passed / 2 ignored；含按键动作往返/不可连发/异步调度与失败上报、个性化配置双向转换、组合动作步骤校验/分发/导出拒绝）；`cargo check --workspace`；`cargo check -p sayall-windows-app --features runtime-simulation`。
+- [x] 本机实测 `passed`：`system_appearance::tests::toggles_real_registry_and_restores` 与 `queued_requests_toggle_in_order_and_restore`（`--ignored`，真实注册表）连续切换两次并恢复原值、广播成功（`before=(1,1) → after_first=(0,0) mode=Dark broadcast=true → after_second=(1,1) mode=Light`）；浏览器预览（vite + Chrome CDP，1066×800）按键页「系统与媒体」中英文均可见「切换深色模式 / Toggle Dark Mode」芯片、无快捷键提示、点击后摘要与选中态正确、无水平溢出；组合动作页动作卡/步骤详情检查通过。
+- [ ] `deferred`：出测试包后在安装版用遥控器按键分别验证按键动作与组合动作步骤（浅色→深色→浅色、已打开应用/资源管理器实际刷新）。
+
 ## 渲染输出默认左右同声（issue #643，2026-12-28）
 
 - [x] 根因（issue #643 实测 + 本机回环探针复现）：BLE 语音是 16 kHz 单声道，旧实现以 `WaveFormat::new(16, 16, Int, 16000, 1, None)` 请求渲染客户端；wasapi 0.24 在未给通道掩码时按 `(1 << 声道数) - 1` 生成掩码，1 声道即 `0x1`（SPEAKER_FRONT_LEFT）。共享模式引擎据此只把语音映射到立体声端点左声道，`CABLE Output` 右声道恒为 0（本机回环 `CABLE In 16ch`→`CABLE Output` 旧格式 L rms 13733.5 / R rms 0.5，右声道 −89.14 dB），只取右声道或做 (L+R)/2 的下游会收不到或掉 6 dB。
