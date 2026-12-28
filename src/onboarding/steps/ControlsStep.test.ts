@@ -1,6 +1,6 @@
 /**
- * 普通按键步骤（2026-11-24 用户要求）：静音键不再出现在芯片格，也不参与
- * 3 个不同按键的进度与门禁计数。
+ * 普通按键步骤：小米遥控器（2026-11-24 用户要求）不展示静音键，也不计入
+ * 3 个不同按键；Chromecast 展示并计数其 14 个实际按键（含静音）。
  */
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
