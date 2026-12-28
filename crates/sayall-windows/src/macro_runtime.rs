@@ -1330,7 +1330,7 @@ impl MacroStepper for WindowsMacroStepper {
     }
 
     fn toggle_dark_mode(&mut self) -> StepOutcome {
-        match crate::system_appearance::toggle_dark_mode() {
+        match crate::system_appearance::toggle_dark_mode_logged("macro_step") {
             Ok(outcome) => {
                 crate::ble::gatt_note(format!(
                     "map_macro_step_detail action=toggle_dark_mode mode={} broadcast={}",

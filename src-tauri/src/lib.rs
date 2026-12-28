@@ -3246,7 +3246,7 @@ async fn test_button_mapping(
                 .to_owned(),
         ),
         ButtonAction::ToggleDarkMode => tauri::async_runtime::spawn_blocking(move || {
-            sayall_windows::system_appearance::toggle_dark_mode()
+            sayall_windows::system_appearance::toggle_dark_mode_logged("button_test")
                 .map(|_| platform.send_input_snapshot())
         })
         .await

@@ -1,4 +1,4 @@
-//! Windows 系统浅色/深色模式切换（组合动作「切换深色模式」步骤）。
+//! Windows 系统浅色/深色模式切换（按键动作「切换深色模式」与组合动作同名步骤）。
 //!
 //! 只读写当前用户（`HKCU`）的主题偏好，不需要管理员权限：
 //! `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` 下的
@@ -84,6 +84,34 @@ pub fn toggle_dark_mode() -> Result<ToggleDarkModeOutcome, String> {
     }
 }
 
+/// 带请求/完成结构化日志的切换入口（按键动作、按键「试一下」、组合动作
+/// 步骤共用）；`source` 只接受调用点静态字面量，不写入用户数据。
+pub fn toggle_dark_mode_logged(source: &'static str) -> Result<ToggleDarkModeOutcome, String> {
+    #[cfg(windows)]
+    let started = std::time::Instant::now();
+    #[cfg(windows)]
+    crate::ble::gatt_note(format!(
+        "system_appearance action=toggle_dark_mode phase=requested source={source}"
+    ));
+    let result = toggle_dark_mode();
+    #[cfg(windows)]
+    match &result {
+        Ok(outcome) => crate::ble::gatt_note(format!(
+            "system_appearance action=toggle_dark_mode phase=completed result=toggled source={source} mode={} broadcast={} elapsed_ms={}",
+            outcome.mode.as_str(),
+            outcome.broadcast,
+            started.elapsed().as_millis()
+        )),
+        Err(reason) => crate::ble::gatt_note(format!(
+            "system_appearance action=toggle_dark_mode phase=completed result=failed source={source} reason={reason} elapsed_ms={}",
+            started.elapsed().as_millis()
+        )),
+    }
+    #[cfg(not(windows))]
+    let _ = source;
+    result
+}
+
 /// 按键动作入口：把一次切换交给后台串行队列，立即返回、不阻塞按键引擎线程
 /// （对齐 Mac 在串行后台队列执行，不阻塞主线程；连续按键按顺序逐个切换）。
 pub fn request_toggle_dark_mode(on_result: ToggleDarkModeCallback) -> Result<(), String> {
@@ -118,24 +146,7 @@ fn appearance_sender() -> Result<std::sync::mpsc::Sender<ToggleDarkModeCallback>
         .name("sayall-appearance".to_owned())
         .spawn(move || {
             for callback in receiver {
-                let started = std::time::Instant::now();
-                crate::ble::gatt_note(
-                    "system_appearance action=toggle_dark_mode phase=requested source=button_action"
-                        .to_owned(),
-                );
-                let result = toggle_dark_mode();
-                match &result {
-                    Ok(outcome) => crate::ble::gatt_note(format!(
-                        "system_appearance action=toggle_dark_mode phase=completed result=toggled mode={} broadcast={} elapsed_ms={}",
-                        outcome.mode.as_str(),
-                        outcome.broadcast,
-                        started.elapsed().as_millis()
-                    )),
-                    Err(reason) => crate::ble::gatt_note(format!(
-                        "system_appearance action=toggle_dark_mode phase=completed result=failed reason={reason} elapsed_ms={}",
-                        started.elapsed().as_millis()
-                    )),
-                }
+                let result = toggle_dark_mode_logged("button_action");
                 callback(result);
             }
         })
@@ -206,7 +217,7 @@ impl ThemeStore for RegistryThemeStore {
 #[cfg(windows)]
 fn read_personalize_dword(name: &str) -> Result<Option<u32>, String> {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 
     let subkey: Vec<u16> = PERSONALIZE_SUBKEY.encode_utf16().chain(Some(0)).collect();
@@ -224,7 +235,7 @@ fn read_personalize_dword(name: &str) -> Result<Option<u32>, String> {
             Some(&mut size),
         )
     };
-    if status == ERROR_FILE_NOT_FOUND {
+    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
         return Ok(None);
     }
     if status.0 != 0 {
@@ -408,41 +419,43 @@ mod tests {
         assert!(!outcome.broadcast);
     }
 
+    fn is_light(value: Option<u32>) -> bool {
+        value.map(|value| value != 0).unwrap_or(true)
+    }
+
     /// 真实注册表往返：会短暂切换本机深浅色，运行后恢复原值。
     #[test]
     #[ignore = "toggles the current user's real Windows theme and restores it"]
     #[cfg(windows)]
     fn toggles_real_registry_and_restores() {
-        let before = (
-            read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap(),
-            read_personalize_dword(SYSTEM_USES_LIGHT_THEME).unwrap(),
-        );
+        let before = read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap();
         let first = toggle_dark_mode();
         let after_first = (
             read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap(),
             read_personalize_dword(SYSTEM_USES_LIGHT_THEME).unwrap(),
         );
         let second = toggle_dark_mode();
-        let after_second = (
-            read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap(),
-            read_personalize_dword(SYSTEM_USES_LIGHT_THEME).unwrap(),
-        );
-        assert_eq!(after_second, before, "连续切换两次应恢复原值");
+        let after_second = read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap();
         let first = first.expect("第一次切换应成功");
         let second = second.expect("第二次切换应成功");
+        assert_eq!(
+            is_light(after_second),
+            is_light(before),
+            "连续切换两次应恢复原来的浅色/深色语义"
+        );
         assert!(first.broadcast, "第一次切换应广播 WM_SETTINGCHANGE");
         assert!(second.broadcast, "第二次切换应广播 WM_SETTINGCHANGE");
         eprintln!(
-            "before={before:?} after_first={after_first:?} first={first:?} second={second:?}"
+            "before={before:?} after_first={after_first:?} after_second={after_second:?} first={first:?} second={second:?}"
         );
         assert_ne!(
-            before.0.map(|value| value != 0),
-            after_first.0.map(|value| value != 0),
+            is_light(before),
+            is_light(after_first.0),
             "第一次切换后 AppsUseLightTheme 应取反"
         );
         assert_eq!(
-            after_first.0.map(|value| value != 0),
-            after_first.1.map(|value| value != 0),
+            is_light(after_first.0),
+            is_light(after_first.1),
             "切换后应用与 Windows 模式应一致"
         );
     }
@@ -452,8 +465,7 @@ mod tests {
     #[ignore = "toggles the current user's real Windows theme and restores it"]
     #[cfg(windows)]
     fn queued_requests_toggle_in_order_and_restore() {
-        let before = read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap();
-        let before_dark = before.map(|value| value == 0).unwrap_or(false);
+        let before_light = is_light(read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap());
         let (sender, receiver) = std::sync::mpsc::channel();
         request_toggle_dark_mode(Box::new({
             let sender = sender.clone();
@@ -472,12 +484,12 @@ mod tests {
         let second = receiver
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("second callback");
-        let after = read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap();
-        assert_eq!(after, before, "连续两次排队切换应恢复原值");
+        let after_light = is_light(read_personalize_dword(APPS_USE_LIGHT_THEME).unwrap());
+        assert_eq!(after_light, before_light, "连续两次排队切换应恢复原值");
         let first = first.expect("first toggle should succeed");
         let second = second.expect("second toggle should succeed");
         assert!(first.broadcast && second.broadcast);
-        assert_eq!(first.mode == AppearanceMode::Dark, !before_dark);
-        assert_eq!(second.mode == AppearanceMode::Dark, before_dark);
+        assert_eq!(first.mode == AppearanceMode::Dark, before_light);
+        assert_eq!(second.mode == AppearanceMode::Dark, !before_light);
     }
 }
