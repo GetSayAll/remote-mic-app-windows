@@ -447,6 +447,22 @@ describe("app update shared state", () => {
     );
   });
 
+  it("后台自动检查失败后清空信息缓存，再次进入设置页会重新检查", async () => {
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    const { refreshUpdateInformation, runAutomaticUpdateCheck, phase } = useAppUpdate();
+
+    await refreshUpdateInformation();
+    expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+    checkAppUpdate.mockRejectedValue(new Error("网络连接失败，请稍后重试"));
+    await runAutomaticUpdateCheck();
+    expect(phase.value).toBe("idle");
+
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    await refreshUpdateInformation();
+    expect(checkAppUpdate).toHaveBeenCalledTimes(3);
+    expect(phase.value).toBe("available");
+  });
+
   it("打开预览开关时仍做后台自动检查，缓存过期后设置页信息检查照常重检", async () => {
     const base = Date.parse("2026-12-15T00:00:00Z");
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(base);
