@@ -13,7 +13,15 @@ use wasapi::{
 };
 
 const SOURCE_SAMPLE_RATE: usize = 16_000;
-const SOURCE_CHANNELS: usize = 1;
+/// 渲染输出声道数：BLE 语音是单声道，写到端点时左右同声复制为双声道。
+///
+/// issue #643：旧实现请求 1 声道且不给通道掩码，wasapi 0.24 默认生成
+/// `(1 << 1) - 1 = 0x1`（前左），共享模式引擎因此只把语音映射到立体声端点的
+/// 左声道，`CABLE Output` 右声道恒为 0；只取右声道或做 (L+R)/2 的下游会收不到
+/// 或掉 6 dB。
+const RENDER_CHANNELS: usize = 2;
+/// WAVEFORMATEXTENSIBLE 通道掩码：SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT。
+const RENDER_CHANNEL_MASK: u32 = 0x3;
 const PREBUFFER_SAMPLES: usize = 480;
 const MAX_QUEUE_SAMPLES: usize = SOURCE_SAMPLE_RATE * 2;
 const MESSAGE_QUEUE_CAPACITY: usize = 256;
@@ -325,9 +333,9 @@ enum AudioMessage {
 }
 
 fn worker_loop(receiver: Receiver<AudioMessage>, state: Arc<Mutex<AudioSnapshot>>) {
-    crate::ble::gatt_note(
-        "audio_worker phase=started backend=wasapi direction=render sample_rate=16000 channels=1 sample_format=s16".to_owned(),
-    );
+    crate::ble::gatt_note(format!(
+        "audio_worker phase=started backend=wasapi direction=render sample_rate=16000 channels={RENDER_CHANNELS} sample_format=s16"
+    ));
     if let Err(error) = wasapi::initialize_mta().ok() {
         *lock(&state) = failed_snapshot(format!("WASAPI COM 初始化失败：{error}"));
         crate::ble::gatt_note(
@@ -427,7 +435,7 @@ fn worker_loop(receiver: Receiver<AudioMessage>, state: Arc<Mutex<AudioSnapshot>
                                 ));
                             }
                             crate::ble::gatt_note(format!(
-                                "audio_endpoint attempt_id={attempt_id} action=select phase=completed terminal_result=passed endpoint_kind={kind} format_autoconvert=true sample_rate=16000 channels=1 elapsed_ms={}",
+                                "audio_endpoint attempt_id={attempt_id} action=select phase=completed terminal_result=passed endpoint_kind={kind} format_autoconvert=true sample_rate=16000 channels={RENDER_CHANNELS} elapsed_ms={}",
                                 started.elapsed().as_millis()
                             ));
                             let _ = reply.send(Ok(snapshot));
@@ -1313,7 +1321,7 @@ struct AudioSink {
     last_pump_progress: Instant,
     /// `OnSessionDisconnected` 写入的原因码；0 = 未断开。
     disconnected_reason: Arc<AtomicU8>,
-    /// 端点播放游标。`GetPosition` 的单位对 PCM 是**字节率**（16 kHz 单声道 = 32000/s），
+    /// 端点播放游标。`GetPosition` 的单位对 PCM 是**字节率**（16 kHz 双声道 s16 = 64000/s），
     /// 换算成样本要除以 block align。2026-12-10 现场用它证明「端点时钟掉速」而非我们写不进去。
     ///
     /// **只作诊断**：拿不到 `IAudioClock`（个别驱动/端点不支持）时保持 `None`，
@@ -1355,6 +1363,33 @@ fn register_session_events(
     }
 }
 
+/// 渲染格式：16 kHz / 16-bit 单声道 PCM 的左右同声双声道版本（掩码 FL|FR）。
+///
+/// 共享模式 + autoconvert 下引擎只做 16 kHz → 端点混音采样率的重采样；声道数与
+/// 掩码按立体声声明，不再依赖引擎对单声道（前左）声道的映射。
+fn render_format() -> WaveFormat {
+    WaveFormat::new(
+        16,
+        16,
+        &SampleType::Int,
+        SOURCE_SAMPLE_RATE,
+        RENDER_CHANNELS,
+        Some(RENDER_CHANNEL_MASK),
+    )
+}
+
+/// 把单声道 16-bit 小端 PCM 展开成左右同声的双声道交织字节（每帧 L、R 相同）。
+fn interleave_dual_mono(samples: &[i16]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(samples.len() * RENDER_CHANNELS * 2);
+    for sample in samples {
+        let le = sample.to_le_bytes();
+        for _ in 0..RENDER_CHANNELS {
+            bytes.extend_from_slice(&le);
+        }
+    }
+    bytes
+}
+
 impl AudioSink {
     fn open(
         endpoint_id: &str,
@@ -1389,14 +1424,7 @@ impl AudioSink {
             let (default_period, _) = candidate
                 .get_device_period()
                 .map_err(|error| wasapi_audio_error("读取 WASAPI 设备周期", error))?;
-            let format = WaveFormat::new(
-                16,
-                16,
-                &SampleType::Int,
-                SOURCE_SAMPLE_RATE,
-                SOURCE_CHANNELS,
-                None,
-            );
+            let format = render_format();
             match candidate.initialize_client(
                 &format,
                 &Direction::Render,
@@ -1407,7 +1435,7 @@ impl AudioSink {
             ) {
                 Ok(()) => {
                     crate::ble::gatt_note(format!(
-                        "audio_endpoint attempt_id={attempt_id} action=open phase=client_initialized result=passed share_mode=shared autoconvert=true requested_sample_rate=16000 requested_channels=1 buffer_period_hns={default_period} open_attempt={}",
+                        "audio_endpoint attempt_id={attempt_id} action=open phase=client_initialized result=passed share_mode=shared autoconvert=true requested_sample_rate=16000 requested_channels={RENDER_CHANNELS} buffer_period_hns={default_period} open_attempt={}",
                         index + 1
                     ));
                     opened = Some((candidate, default_period));
@@ -1527,7 +1555,7 @@ impl AudioSink {
             .as_ref()?
             .get_position()
             .ok()
-            .map(|pair| pair.0 / (SOURCE_CHANNELS as u64 * 2))
+            .map(|pair| pair.0 / (RENDER_CHANNELS as u64 * 2))
     }
 
     fn ensure_unmuted(&mut self, checkpoint: &'static str) -> Result<(), PlatformError> {
@@ -1765,10 +1793,8 @@ impl AudioSink {
         if frames == 0 {
             return Ok(0);
         }
-        let mut bytes = Vec::with_capacity(frames * 2);
-        for sample in queue.drain(..frames) {
-            bytes.extend_from_slice(&sample.to_le_bytes());
-        }
+        let drained: Vec<i16> = queue.drain(..frames).collect();
+        let bytes = interleave_dual_mono(&drained);
         self.render_client
             .write_to_device(frames, &bytes, None)
             .map_err(|error| wasapi_audio_error("写入 WASAPI 音频", error))?;
@@ -2042,6 +2068,33 @@ impl Drop for WasapiApartment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// issue #643：BLE 语音是单声道，渲染客户端必须请求带左右声道掩码的立体声格式；
+    /// 旧实现请求 1 声道，wasapi 0.24 默认生成前左掩码 0x1，右声道恒为无声。
+    #[test]
+    fn render_format_requests_front_left_and_right_stereo() {
+        let format = render_format();
+        assert_eq!(format.get_nchannels(), 2);
+        assert_eq!(format.get_dwchannelmask(), 0x3);
+        assert_eq!(format.get_samplespersec(), 16_000);
+        assert_eq!(format.get_bitspersample(), 16);
+        assert_eq!(format.get_blockalign(), 4);
+    }
+
+    /// 左右同声：每个单声道样本按小端 16-bit 原样写入 L、R 两个声道。
+    #[test]
+    fn dual_mono_interleaves_every_sample_into_both_channels() {
+        let bytes = interleave_dual_mono(&[0x0102, -2, i16::MAX, i16::MIN]);
+        assert_eq!(bytes.len(), 16);
+        assert_eq!(
+            bytes,
+            vec![
+                0x02, 0x01, 0x02, 0x01, 0xFE, 0xFF, 0xFE, 0xFF, 0xFF, 0x7F, 0xFF, 0x7F, 0x00, 0x80,
+                0x00, 0x80,
+            ]
+        );
+        assert!(interleave_dual_mono(&[]).is_empty());
+    }
 
     /// 录音端点名的判定（2026-10-27）：`voice_capture_input` 靠它区分"默认设备是不是
     /// 虚拟线的输出端"。判错方向都会误导——把内置麦克风当成 CABLE Output 就永远不会

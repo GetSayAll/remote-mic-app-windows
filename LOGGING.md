@@ -586,7 +586,7 @@ Windows 链路/ATT/配对层」。连接失败段补三类只读日志；都不�
 - `audio_pump phase=progress` 追加两项，回答"是端点慢还是我们喂不进"：
   `position_hz=<端点每秒推进的样本数>`、`position_ms=<端点累计播放毫秒>`。
   读不到播放时钟时都写 `unknown`，不得据此判负。PCM 的 `IAudioClock` 位置单位是**字节率**
-  （16 kHz 单声道 = 32000/s），换算样本要除 block align。
+  （16 kHz 双声道 s16 = 64000/s；issue #643 起渲染为左右同声双声道），换算样本要除 block align。
 - 入队失败按 error 拆分（原来共用 `aborted_enqueue_rejected`，现场分不出来）：
   `aborted_enqueue_overflow`（容量）、`aborted_enqueue_mismatch`（相位/代次不匹配），
   其余仍为 `aborted_enqueue_rejected`。注意：上面两条已让队列满不再中止会话，当前版本
