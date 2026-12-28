@@ -51,6 +51,9 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 # Set while a deployment moves the service to a new directory; the old payload
 # keeps serving until the new service is confirmed running (2026-12-14).
 $script:PreviousServiceDir = $null
+# Set while a staged payload directory exists and is not yet moved into place;
+# the top-level catch removes it so a failed run never leaves ~150 MB behind.
+$script:StagedLeftover = $null
 # 2026-12-13: the installer's nsExec capture keeps only the first ~1 KB, so a
 # crashed child lost its stack. This script keeps its own step log on disk.
 $scriptLogPath = Join-Path $dataDir "install-service.log"
@@ -293,12 +296,18 @@ function Assert-DirectoryProtected([string]$Path) {
         try { $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $sid = $null }
         if ($sid -and ($exempt -contains $sid)) { continue }
         $rights = $rule.FileSystemRights
-        # Exact write-family mask: WriteData|AppendData|WriteExtendedAttributes|WriteAttributes|
+        # Exact write-family mask: WriteData|AppendData|
         # DeleteSubdirectoriesAndFiles|Delete|ChangePermissions|TakeOwnership. Matching whole
         # composite rights like Modify with -band would wrongly hit shared READ bits.
-        $writeMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x100 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000
-        if (([int]$rights -band $writeMask) -ne 0) {
-            throw ("Application directory is writable by non-administrators: {0} ({1} {2})" -f $Path, $rule.IdentityReference, $rights)
+        # Metadata-only bits are NOT part of the mask: WriteAttributes (0x100) and
+        # WriteExtendedAttributes (0x10) cannot create, replace or delete payload files.
+        # A 2026-12-26 customer folder carried ALL APPLICATION PACKAGES with mask 0x20019
+        # (ReadData|ReadExtendedAttributes|WriteExtendedAttributes|ReadPermissions) and
+        # that harmless ACE blocked every service deployment.
+        $writeMask = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000
+        $maskValue = [int]$rights
+        if (($maskValue -band $writeMask) -ne 0) {
+            throw ("Application directory is writable by non-administrators: {0} ({1} {2} mask=0x{3:x8})" -f $Path, $rule.IdentityReference, $rights, $maskValue)
         }
     }
 }
@@ -554,6 +563,7 @@ function Install-Service {
     $backup = "$installDir.previous-$suffix"
     $failed = "$installDir.failed-$suffix"
     New-Item -ItemType Directory -Path $stage | Out-Null
+    $script:StagedLeftover = $stage
     # The staged payload becomes the live directory by rename; apply the final
     # ACL up front so a user-writable parent cannot alter it in between.
     Protect-ServiceDirectory $stage
@@ -612,7 +622,13 @@ function Install-Service {
         }
         if ($hadDirectory) { Move-Item -LiteralPath $installDir -Destination $backup; $movedOld = $true }
         Move-Item -LiteralPath $stage -Destination $installDir
+        $script:StagedLeftover = $null
         $activated = $true
+        # The directory is always our own freshly staged payload here, so re-applying
+        # the canonical ACL is safe and recovers any ACE stamped onto the folder between
+        # staging and activation (2026-12-26 customer: ALL APPLICATION PACKAGES
+        # WriteExtendedAttributes broke every deployment before this self-heal).
+        Protect-ServiceDirectory $installDir
         Assert-DirectoryProtected $installDir
         $forceFailure = $false
         if (Test-Path -Path variable:TestForceActivationFailure) { $forceFailure = [bool]$TestForceActivationFailure }
@@ -657,6 +673,13 @@ function Install-Service {
                 }
             } elseif ($wasRunning) {
                 Start-SayAllServiceWithRetry
+            }
+            if ($activated -and (Test-Path -LiteralPath $failed)) {
+                # Best effort: the rolled-back directory is our new payload only. Leaving
+                # it piles up hundreds of MB per retry in Program Files (2026-12-26
+                # customer: 24 failed attempts).
+                try { Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction Stop }
+                catch { Write-Warning ("[deploy] failed payload cleanup incomplete: " + $_.Exception.Message) }
             }
             Write-Host "[deploy] failed previous_state_restored=true"
         } catch {
@@ -731,5 +754,17 @@ try {
     Write-StepLog "result=ok step=done"
 } catch {
     Write-StepLog ("result=failed step=" + $script:Step + " error=" + $_.Exception.Message)
+    # A failure before the stage rename leaves the staged payload behind (~150 MB).
+    # Tests dot-source functions only, so guard the script-scope variable.
+    $leftover = $null
+    if (Test-Path -Path variable:script:StagedLeftover) { $leftover = $script:StagedLeftover }
+    if ($leftover -and (Test-Path -LiteralPath $leftover)) {
+        try {
+            Remove-Item -LiteralPath $leftover -Recurse -Force -ErrorAction Stop
+            $script:StagedLeftover = $null
+        } catch {
+            Write-StepLog ("staged_cleanup_failed error=" + $_.Exception.Message)
+        }
+    }
     throw
 }
