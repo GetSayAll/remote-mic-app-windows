@@ -293,10 +293,15 @@ function Assert-DirectoryProtected([string]$Path) {
         try { $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $sid = $null }
         if ($sid -and ($exempt -contains $sid)) { continue }
         $rights = $rule.FileSystemRights
-        # Exact write-family mask: WriteData|AppendData|WriteExtendedAttributes|WriteAttributes|
+        # Exact write-family mask: WriteData|AppendData|
         # DeleteSubdirectoriesAndFiles|Delete|ChangePermissions|TakeOwnership. Matching whole
         # composite rights like Modify with -band would wrongly hit shared READ bits.
-        $writeMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x100 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000
+        # Metadata-only bits are NOT part of the mask: WriteAttributes (0x100) and
+        # WriteExtendedAttributes (0x10) cannot create, replace or delete payload files.
+        # A 2026-12-26 customer folder carried ALL APPLICATION PACKAGES with mask 0x20019
+        # (ReadData|ReadExtendedAttributes|WriteExtendedAttributes|ReadPermissions) and
+        # that harmless ACE blocked every service deployment.
+        $writeMask = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000
         if (([int]$rights -band $writeMask) -ne 0) {
             throw ("Application directory is writable by non-administrators: {0} ({1} {2})" -f $Path, $rule.IdentityReference, $rights)
         }
@@ -613,6 +618,11 @@ function Install-Service {
         if ($hadDirectory) { Move-Item -LiteralPath $installDir -Destination $backup; $movedOld = $true }
         Move-Item -LiteralPath $stage -Destination $installDir
         $activated = $true
+        # The directory is always our own freshly staged payload here, so re-applying
+        # the canonical ACL is safe and recovers any ACE stamped onto the folder between
+        # staging and activation (2026-12-26 customer: ALL APPLICATION PACKAGES
+        # WriteExtendedAttributes broke every deployment before this self-heal).
+        Protect-ServiceDirectory $installDir
         Assert-DirectoryProtected $installDir
         $forceFailure = $false
         if (Test-Path -Path variable:TestForceActivationFailure) { $forceFailure = [bool]$TestForceActivationFailure }
@@ -657,6 +667,13 @@ function Install-Service {
                 }
             } elseif ($wasRunning) {
                 Start-SayAllServiceWithRetry
+            }
+            if ($activated -and (Test-Path -LiteralPath $failed)) {
+                # Best effort: the rolled-back directory is our new payload only. Leaving
+                # it piles up hundreds of MB per retry in Program Files (2026-12-26
+                # customer: 24 failed attempts).
+                try { Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction Stop }
+                catch { Write-Warning ("[deploy] failed payload cleanup incomplete: " + $_.Exception.Message) }
             }
             Write-Host "[deploy] failed previous_state_restored=true"
         } catch {
