@@ -254,6 +254,21 @@ pub fn device_path_matches_xiaomi_remote(path: &str) -> bool {
     classic || ble
 }
 
+/// 新款 Chromecast Remote（A3/26.5 等 HOGP 批次）的 HID 接口路径。
+///
+/// 旧款 A0 批次在这台机器上 Raw Input 收不到按键，只走 BthPort ETW；新款
+/// A3 通过 HOGP 暴露消费页 HID 集合，普通键以 3 字节 Report ID 1 索引报告
+/// 到达 Raw Input。两者共用 18D1:9450，必须与小米 2717:32B8 区分。
+pub fn device_path_matches_chromecast_remote(path: &str) -> bool {
+    let normalized = normalize_device_path(path);
+    let vendor = normalized.contains("vid_0118d1")
+        || normalized.contains("dev_vid&0118d1")
+        || normalized.contains("vid_18d1")
+        || normalized.contains("dev_vid&18d1");
+    let product = normalized.contains("pid_9450") || normalized.contains("pid&9450");
+    vendor && product
+}
+
 pub fn normalize_device_path(path: &str) -> String {
     path.trim().to_ascii_lowercase()
 }
@@ -1079,6 +1094,22 @@ mod tests {
         ));
         assert!(!device_path_matches_xiaomi_remote(
             r"\\?\HID#VID_2717&PID_0001#instance"
+        ));
+    }
+
+    #[test]
+    fn matches_chromecast_hid_device_paths() {
+        assert!(device_path_matches_chromecast_remote(
+            r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&0118d1_PID&9450_REV&0110_instance&Col01#a"
+        ));
+        assert!(device_path_matches_chromecast_remote(
+            r"\\?\HID#VID_18D1&PID_9450#instance"
+        ));
+        assert!(!device_path_matches_chromecast_remote(
+            r"\\?\HID#VID_2717&PID_32B8#instance"
+        ));
+        assert!(!device_path_matches_chromecast_remote(
+            r"\\?\HID#VID_18D1&PID_0001#instance"
         ));
     }
 

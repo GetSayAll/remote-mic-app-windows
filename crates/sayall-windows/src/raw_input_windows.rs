@@ -1,8 +1,9 @@
 use crate::button_mapping::EngineMessage;
+use crate::chromecast::{CastKeyNotification, CastKeyTracker};
 use crate::key_gate;
 use crate::raw_input::{
     decode_report_usages, normalize_device_path, parse_raw_hid_body, select_single_device_path,
-    DevicePathError, RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
+    ButtonEdge, DevicePathError, InputSource, RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
 };
 use crate::PlatformError;
 use std::cell::RefCell;
@@ -270,6 +271,10 @@ struct ListenerContext {
     /// 还没收到过报告；间隔 ≥ `REPORT_FLOW_LOG_GAP` 时落一行。
     last_report_at: Option<Instant>,
     last_scan: Option<RawInputScanSignature>,
+    /// 新款 Chromecast HID Raw Input 报告的单键翻转/边沿状态。
+    cast_keys: CastKeyTracker,
+    cast_unknown_layout_logged: u64,
+    cast_unknown_code_logged: u64,
 }
 
 fn voice_f5_wake_edge(was_pressed: bool, is_pressed: bool) -> bool {
@@ -432,6 +437,9 @@ fn run_listener(
             binding_present: !selected_path.is_empty(),
             last_report_at: None,
             last_scan: Some(scan.signature()),
+            cast_keys: CastKeyTracker::default(),
+            cast_unknown_layout_logged: 0,
+            cast_unknown_code_logged: 0,
         });
     });
     // 每次监听器启动重置"目标兜底路径"的日志标记（2026-10-13）。
@@ -621,12 +629,43 @@ fn notify_device_arrived() {
     }
 }
 
+fn send_cast_hid_edges(context: &mut ListenerContext, edges: &[ButtonEdge], at: Instant) {
+    for edge in edges {
+        crate::ble::gatt_note(format!(
+            "cast_key edge button={:?} down={} source=hid",
+            edge.button, edge.is_pressed
+        ));
+        let _ = context.engine.send(EngineMessage::SourceEdge {
+            source: InputSource::RawInput,
+            edge: *edge,
+            at,
+        });
+    }
+}
+
+fn release_cast_hid_source(context: &mut ListenerContext, reason: &'static str) {
+    let edges = context.cast_keys.release_all();
+    context.cast_keys.reset();
+    if edges.is_empty() {
+        return;
+    }
+    send_cast_hid_edges(context, &edges, Instant::now());
+    let _ = context
+        .engine
+        .send(EngineMessage::ReleaseSource(InputSource::RawInput));
+    crate::ble::gatt_note(format!(
+        "cast_keys action=release source=hid reason={reason}"
+    ));
+}
+
 fn handle_device_change(handle: HRAWINPUT, event: u32) {
     let device_path = match get_device_name(windows::Win32::Foundation::HANDLE(handle.0)) {
         Ok(path) => normalize_device_path(&path),
         Err(_) => return,
     };
-    let is_remote = crate::raw_input::device_path_matches_xiaomi_remote(&device_path);
+    let is_xiaomi = crate::raw_input::device_path_matches_xiaomi_remote(&device_path);
+    let is_chromecast = crate::raw_input::device_path_matches_chromecast_remote(&device_path);
+    let is_remote = is_xiaomi || is_chromecast;
     THREAD_CONTEXT.with(|slot| {
         let mut borrowed = slot.borrow_mut();
         let context = match borrowed.as_mut() {
@@ -683,6 +722,9 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
                 // 已绑定且本次选择变歧义：保留既有绑定，不回退。
             }
         } else if event == GIDC_REMOVAL {
+            if is_chromecast {
+                release_cast_hid_source(context, "device_removed");
+            }
             if device_path == context.selected_path {
                 context.selected_path.clear();
                 context.binding_present = false;
@@ -721,6 +763,11 @@ fn audit_binding() {
             Some(context) => context,
             None => return,
         };
+        if context.cast_keys.pressed().is_some()
+            && crate::ble::active_remote_model() != Some(crate::RemoteModel::Chromecast)
+        {
+            release_cast_hid_source(context, "model_switched_away");
+        }
         let scan = match scan_raw_input_devices() {
             Ok(scan) => scan,
             Err(error) => {
@@ -1012,7 +1059,37 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 .engine
                 .send(EngineMessage::Keyboard { event, at: now });
         } else if header.dwType == RIM_TYPEHID.0 {
+            let is_chromecast = crate::raw_input::device_path_matches_chromecast_remote(&normalized);
             for report in parse_raw_hid_body(body).map_err(|error| error.to_string())? {
+                if is_chromecast {
+                    let (notification, edges) = context.cast_keys.edges_for(report);
+                    match notification {
+                        CastKeyNotification::UnsupportedLayout { len } => {
+                            context.cast_unknown_layout_logged =
+                                context.cast_unknown_layout_logged.saturating_add(1);
+                            let count = context.cast_unknown_layout_logged;
+                            if count == 1 || count % 50 == 0 {
+                                crate::ble::gatt_note(format!(
+                                    "cast_keys notice=layout_unrecognized source=hid n={count} len={len} head={:02X?}",
+                                    report.iter().take(4).copied().collect::<Vec<_>>()
+                                ));
+                            }
+                        }
+                        CastKeyNotification::UnknownCode(code) => {
+                            context.cast_unknown_code_logged =
+                                context.cast_unknown_code_logged.saturating_add(1);
+                            let count = context.cast_unknown_code_logged;
+                            if count == 1 || count % 50 == 0 {
+                                crate::ble::gatt_note(format!(
+                                    "cast_keys notice=unknown_code source=hid n={count} code=0x{code:02X}"
+                                ));
+                            }
+                        }
+                        CastKeyNotification::Press(_) | CastKeyNotification::Release => {}
+                    }
+                    send_cast_hid_edges(context, &edges, now);
+                    continue;
+                }
                 let usages = decode_report_usages(report).map_err(|error| error.to_string())?;
                 let _ = context
                     .engine
