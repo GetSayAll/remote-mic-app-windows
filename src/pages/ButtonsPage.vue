@@ -1889,6 +1889,7 @@ function filterForAction(action: ButtonAction | null): ActionFilter {
     case "shortcut":
       return shortcutCategory(action.chord.keys);
     case "app_switcher":
+    case "toggle_dark_mode":
       return "basic";
     case "mouse_click":
     case "mouse_move":
@@ -2049,18 +2050,25 @@ function isActivePreset(keys: KeyCode[]): boolean {
   return action.chord.keys.join("+") === keys.join("+");
 }
 
-/** 预设 chip 是否是当前格子的动作（快捷键按组合键，切换应用按动作类型）。 */
+/** 预设 chip 是否是当前格子的动作（快捷键按组合键，切换应用/切换深色模式按动作类型）。 */
 function isActivePresetItem(preset: ShortcutPresetItem): boolean {
   if (preset.action === "app_switcher") {
     return selectedAction.value?.type === "app_switcher";
   }
+  if (preset.action === "toggle_dark_mode") {
+    return selectedAction.value?.type === "toggle_dark_mode";
+  }
   return isActivePreset(preset.keys);
 }
 
-/** 点击预设 chip：切换应用写入会话动作，其余写入普通快捷键组合。 */
+/** 点击预设 chip：切换应用/切换深色模式写入会话动作，其余写入普通快捷键组合。 */
 function applyPresetItem(preset: ShortcutPresetItem): void {
   if (preset.action === "app_switcher") {
     applyAction({ type: "app_switcher" });
+    return;
+  }
+  if (preset.action === "toggle_dark_mode") {
+    applyAction({ type: "toggle_dark_mode" });
     return;
   }
   applyAction({ type: "shortcut", chord: { keys: [...preset.keys] } });

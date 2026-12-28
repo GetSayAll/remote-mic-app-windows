@@ -642,6 +642,9 @@ pub enum ButtonAction {
     /// 触发后保持 Alt 并打开系统切换器；方向键 / OK / 返回由
     /// [`crate::app_switcher::AppSwitcherSession`] 在按下沿即时认领。
     AppSwitcher,
+    /// 切换 Windows 系统浅色/深色模式（对标 macOS `toggleDarkMode`）。
+    /// 经后台串行队列执行，不阻塞按键引擎线程；一次性动作，不允许连发。
+    ToggleDarkMode,
     /// 向上翻一页：优先滚当前 APP 学习过的滚动区域，没有档案时用 UIA 兜底。
     PageUp,
     /// 向下翻一页。
@@ -678,6 +681,7 @@ impl Serialize for ButtonAction {
             Self::RunMacro { .. } => "run_macro",
             Self::OpenCommonPhrases => "open_common_phrases",
             Self::AppSwitcher => "app_switcher",
+            Self::ToggleDarkMode => "toggle_dark_mode",
             Self::PageUp => "page_up",
             Self::PageDown => "page_down",
             Self::ScrollToTop => "scroll_to_top",
@@ -732,6 +736,7 @@ impl Serialize for ButtonAction {
             | Self::FocusInput
             | Self::OpenCommonPhrases
             | Self::AppSwitcher
+            | Self::ToggleDarkMode
             | Self::PageUp
             | Self::PageDown
             | Self::ScrollToTop
@@ -824,6 +829,7 @@ impl<'de> Deserialize<'de> for ButtonAction {
             }
             "open_common_phrases" => Ok(Self::OpenCommonPhrases),
             "app_switcher" => Ok(Self::AppSwitcher),
+            "toggle_dark_mode" => Ok(Self::ToggleDarkMode),
             "page_up" => Ok(Self::PageUp),
             "page_down" => Ok(Self::PageDown),
             "scroll_to_top" => Ok(Self::ScrollToTop),
@@ -863,9 +869,10 @@ impl ButtonAction {
             | Self::OpenApp { .. }
             | Self::FocusInput
             | Self::MouseClick { .. }
-            // 组合动作与常用语面板都不可连发。
+            // 组合动作、常用语面板与外观切换都不可连发（连发只会让系统外观来回闪烁）。
             | Self::RunMacro { .. }
             | Self::OpenCommonPhrases
+            | Self::ToggleDarkMode
             | Self::ScrollToTop
             | Self::ScrollToBottom
             | Self::Unsupported(_) => false,
@@ -1081,6 +1088,7 @@ fn action_known_fields(action: &ButtonAction) -> &'static [&'static str] {
         | ButtonAction::FocusInput
         | ButtonAction::OpenCommonPhrases
         | ButtonAction::AppSwitcher
+        | ButtonAction::ToggleDarkMode
         | ButtonAction::PageUp
         | ButtonAction::PageDown
         | ButtonAction::ScrollToTop
@@ -1440,13 +1448,15 @@ fn normalize_timing_ms(value: u32, min: u32, max: u32) -> u32 {
 ///     `gestureTimingsByModel`。旧版本会忽略这两个字段并在保存时丢掉。
 /// 8 = 新增逐按键「自定义按键」集合（`replace`）；同时取消界面上的映射总开关
 ///     （`enabled` 恒 true）。旧版本读到该字段会忽略并在保存时丢掉。
+/// 9 = 新增系统动作「切换深色模式」（`toggle_dark_mode`）。尚未包含该动作的
+///     旧版本读到它会整体拒载，靠版本护栏备份原文件（同 2 的约定）。
 ///
 /// **任何新增持久化字段都必须递增本版本号**：更旧的构建读取同版本文件时会忽略
 /// 未知字段，并在下次保存时把它们丢掉（与 2026-10-25 统计字段丢失同类；
 /// 2026-11-11 评审）。自 2026-11-11 起，包含前向兼容读取的构建会把未知动作
 /// 保留为 `Unsupported`（不执行、不丢弃），并对未知顶层/每格字段做 round-trip；
 /// 但已发布的旧构建无法追溯获得该能力，所以仍不能只在需要迁移行为时才升版本。
-pub const BUTTON_MAPPINGS_SCHEMA_VERSION: u32 = 8;
+pub const BUTTON_MAPPINGS_SCHEMA_VERSION: u32 = 9;
 
 /// 有原生按键效果、界面上会出现逐键「自定义按键」开关的按键（2026-12-07）。
 ///
@@ -4267,7 +4277,29 @@ mod tests {
             normalized.action_for(RemoteButton::Tv, ButtonTrigger::Single),
             ButtonAction::AppSwitcher
         );
-        assert_eq!(BUTTON_MAPPINGS_SCHEMA_VERSION, 8);
+        assert_eq!(BUTTON_MAPPINGS_SCHEMA_VERSION, 9);
+    }
+
+    #[test]
+    fn toggle_dark_mode_action_round_trips_and_disallows_repeat() {
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Tv,
+            actions_with(ButtonAction::ToggleDarkMode, None),
+        );
+        let json = serde_json::to_string(&mappings).unwrap();
+        assert!(json.contains("\"type\":\"toggle_dark_mode\""), "{json}");
+        let decoded: ButtonMappings = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            decoded.action_for(RemoteButton::Tv, ButtonTrigger::Single),
+            ButtonAction::ToggleDarkMode
+        );
+        let normalized = decoded.normalized().unwrap();
+        assert_eq!(
+            normalized.action_for(RemoteButton::Tv, ButtonTrigger::Single),
+            ButtonAction::ToggleDarkMode
+        );
+        assert!(!ButtonAction::ToggleDarkMode.allows_repeat());
     }
 
     #[test]
@@ -4299,7 +4331,7 @@ mod tests {
             "ScrollViewer"
         );
         let normalized = decoded.normalized().unwrap();
-        assert_eq!(normalized.schema_version, 8);
+        assert_eq!(normalized.schema_version, BUTTON_MAPPINGS_SCHEMA_VERSION);
         assert_eq!(normalized.scroll_regions.len(), 1);
     }
 

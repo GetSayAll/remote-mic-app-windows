@@ -3711,13 +3711,13 @@ mod tests {
         let base = mapping_test_dir("newer-schema-forward");
         let store = SettingsStore::new(base.join("app-settings.json"));
         let path = store.button_mappings_path();
-        let newer = r#"{"schemaVersion":9,"enabled":true,"actions":{"up":{"single":{"type":"future_action","foo":1},"double":{"type":"disabled"},"long":{"type":"disabled"}},"down":{"single":{"type":"shortcut","chord":{"keys":["delete"]},"futureActionField":{"nested":true}},"double":{"type":"disabled"},"long":{"type":"disabled"}}},"futureTopLevel":{"nested":true}}"#;
+        let newer = r#"{"schemaVersion":10,"enabled":true,"actions":{"up":{"single":{"type":"future_action","foo":1},"double":{"type":"disabled"},"long":{"type":"disabled"}},"down":{"single":{"type":"shortcut","chord":{"keys":["delete"]},"futureActionField":{"nested":true}},"double":{"type":"disabled"},"long":{"type":"disabled"}}},"futureTopLevel":{"nested":true}}"#;
         std::fs::write(&path, newer).unwrap();
 
         let loaded = store
             .load_button_mappings()
             .expect("更高版本必须前向兼容读取");
-        assert_eq!(loaded.schema_version, 9);
+        assert_eq!(loaded.schema_version, 10);
         assert!(matches!(
             loaded.actions(RemoteButton::Up).single,
             ButtonAction::Unsupported(_)
@@ -3731,14 +3731,14 @@ mod tests {
             }
         );
         // 原始内容仍留一份版本旁证。
-        let backup = path.with_extension("json.v9.bak");
+        let backup = path.with_extension("json.v10.bak");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), newer);
 
         // 正常保存（相当于界面把读到的映射写回）不得丢掉未知动作/字段。
         store.save_button_mappings(loaded).unwrap();
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved["schemaVersion"].as_u64(), Some(9));
+        assert_eq!(saved["schemaVersion"].as_u64(), Some(10));
         assert_eq!(
             saved["actions"]["up"]["single"]["type"].as_str(),
             Some("future_action")
@@ -3961,9 +3961,9 @@ mod tests {
         let base = mapping_test_dir("save-version-backup");
         let store = SettingsStore::new(base.join("settings.json"));
         let path = store.button_mappings_path();
-        let newer = r#"{"schemaVersion":9,"enabled":true,"actions":{"up":{"single":{"type":"future_action"},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#;
+        let newer = r#"{"schemaVersion":10,"enabled":true,"actions":{"up":{"single":{"type":"future_action"},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#;
         std::fs::write(&path, newer).unwrap();
-        let backup = path.with_extension("json.v9.bak");
+        let backup = path.with_extension("json.v10.bak");
         let _ = std::fs::remove_file(&backup);
 
         store
@@ -3973,7 +3973,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), newer);
         let saved: ButtonMappings =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved.schema_version, 9, "普通保存不得把版本降级");
+        assert_eq!(saved.schema_version, 10, "普通保存不得把版本降级");
 
         let _ = std::fs::remove_dir_all(base);
     }

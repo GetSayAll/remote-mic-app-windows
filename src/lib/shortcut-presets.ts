@@ -14,11 +14,12 @@ export interface ShortcutPresetItem {
   keys: KeyCode[];
   display?: string;
   /**
-   * 非快捷键动作（目前只有应用切换器）。按键页点击该 chip 写入
-   * `app_switcher` 动作；组合动作与键位方案按 `Alt + Tab` 组合识别为
-   * 同一会话，不再退化成一次性快捷键。
+   * 非快捷键动作：按键页点击该 chip 写入对应 ButtonAction
+   * （`app_switcher` 应用切换器 / `toggle_dark_mode` 切换系统深浅色）。
+   * 组合动作与键位方案按 `Alt + Tab` 组合识别为切换器会话，不再退化成
+   * 一次性快捷键。
    */
-  action?: "app_switcher";
+  action?: "app_switcher" | "toggle_dark_mode";
 }
 
 export interface ShortcutPresetGroup {
@@ -46,6 +47,7 @@ export function shortcutPresetForKeys(
     for (const item of group.items) {
       if (
         item.keys.length === keys.length &&
+        item.keys.length > 0 &&
         item.keys.every((key, index) => key === keys[index])
       ) {
         return item;
@@ -64,7 +66,7 @@ export function shortcutPresetActionLabel(
   keys: readonly KeyCode[],
 ): string | null {
   const preset = shortcutPresetForKeys(keys);
-  if (!preset || preset.action === "app_switcher") return null;
+  if (!preset || preset.action) return null;
   return preset.label;
 }
 
@@ -137,6 +139,9 @@ export const SHORTCUT_PRESET_GROUPS: ShortcutPresetGroup[] = [
     preset("锁定", ["left_windows", "l"], "Win + L"),
     preset("搜索", ["left_windows", "s"], "Win + S"),
     preset("截图", ["left_windows", "shift", "s"], "Win + Shift + S"),
+    // 对齐 Mac「系统与媒体」的 toggleDarkMode：无固定快捷键，点击写入
+    // `toggle_dark_mode` 动作（应用与 Windows 模式一起切换）。
+    preset("切换深色模式", [], undefined, "toggle_dark_mode"),
     preset("静音", ["volume_mute"]),
     preset("音量+", ["volume_up"]),
     preset("音量−", ["volume_down"]),

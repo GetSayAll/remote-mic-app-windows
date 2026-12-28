@@ -297,6 +297,7 @@ export type ButtonAction =
   | { type: "run_macro"; macroId: string; macroVersion: string }
   | { type: "open_common_phrases" }
   | { type: "app_switcher" }
+  | { type: "toggle_dark_mode" }
   | { type: "page_up" }
   | { type: "page_down" }
   | { type: "scroll_to_top" }
@@ -311,6 +312,7 @@ export type MacroAction =
   | "focus_input"
   | "focus_frontmost"
   | "system_action"
+  | "toggle_dark_mode"
   | "open_url"
   | "run_macro"
   | "run_powershell_script"
@@ -3350,6 +3352,7 @@ const KNOWN_ACTION_TYPES: Record<ButtonAction["type"], true> = {
   run_macro: true,
   open_common_phrases: true,
   app_switcher: true,
+  toggle_dark_mode: true,
   page_up: true,
   page_down: true,
   scroll_to_top: true,
@@ -3372,6 +3375,7 @@ export function actionSummary(action: ButtonAction | undefined): string {
   // 对齐 Mac `actionSummary`：会话动作显示动作名（旧的一次性 Alt + Tab
   // 快捷键走下面的组合键分支，仍显示「Alt + Tab」）。
   if (action.type === "app_switcher") return t("切换应用");
+  if (action.type === "toggle_dark_mode") return t("切换深色模式");
   if (action.type === "open_common_phrases") {
     // 缺私有组件（公开构建）时如实标注，不静默替换成含义不同的动作。
     return commonPhrasesAvailable ? t("打开常用语") : t("打开常用语（当前不可用）");
@@ -3650,6 +3654,9 @@ export const macroActionLabels: Record<MacroAction, string> = {
   get system_action() {
     return t("系统与媒体动作");
   },
+  get toggle_dark_mode() {
+    return t("切换深色模式");
+  },
   get open_url() {
     return t("打开网址");
   },
@@ -3712,6 +3719,8 @@ export function macroStepSummary(step: MacroStep): string {
       return t("当前前台应用 · 聚焦输入框");
     case "system_action":
       return parameters.chord ? macroChordLabel(parameters.chord) : t("尚未选择系统动作");
+    case "toggle_dark_mode":
+      return t("Windows 系统外观");
     case "open_url":
       return parameters.url ?? t("尚未填写网址");
     case "run_macro":

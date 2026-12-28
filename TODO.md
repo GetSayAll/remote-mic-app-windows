@@ -1,5 +1,6 @@
 # TODO
 
+<<<<<<< HEAD
 ## Chromecast 语音遥控器接入（2026-12-24）
 
 - [x] 型号识别与连接：`RemoteModel::Chromecast`、配对扫描白名单 `Chromecast Remote`、型号标签与图标/示意图；语音沿用现有 ATVV 管线，按型号隔离小米 F5 抑制（Chromecast 默认点按开关：第一次点按锁存持续流、第二次点按结束；`04` 先于 `08` 到达，关闭确认 `AUDIO_STOP 0x00` 不结束会话）。
@@ -15,6 +16,16 @@
 - [ ] `deferred`：含点按修复的 2.0.10 包（SHA `02f5d6c2…`）在安装版上的端到端复验（本机并行 2.0.11 降级守卫未覆盖安装）；Chromecast 按住说话模式、按键页点击/高亮与 onboarding 点按文案的安装版真机复验；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归；安装版向导选择 Chromecast → 蓝牙配对 → 自动连接全流程真机复验。
 - [x] 新款 A3 / FW 26.5 补充（2026-12-28）：识别 A3 服务（11 个，含 HOGP HID 0x1812）与 10 字节 `CAPS_RESP`（帧长 240）；普通键最终统一走 BthPort ETW 单一路线（移除 Chromecast Raw Input 解码）：意图管道 v3 增加 `cast=` 地址，采集器按目标地址标记 Chromecast 连接并转发 ≤16 字节 ATT 通知，管线按目标地址/首通知绑定，`CastKeyTracker` 60ms 同键防抖合并 A3 主页重复按压，旧 A0 发现绑定与 RC003 路径保持；语音音频按 `audio_epoch` 丢弃切流旧包，回调通知计数/末帧年龄写入 `atvv_audio_notify` 诊断，`is_atvv_control_payload` 兼容 10 字节 CAPS。自动化 `passed`：`sayall-windows` 900 passed / 24 ignored、`sayall-bth-etw-collector` 11 passed。
 - [ ] `deferred`：2.0.14 安装版上验证新款 A3 的 ETW 目标连接绑定（`cast_keys action=bind ... source=address/first_notification`）、主页单次动作、音量−/14 键与旧款 A0 ETW 回归；语音 240 帧、capture 模式点按、按住 15s 固件上限与 `atvv_audio_notify` 回调计数复核。
+
+## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
+
+- [x] 按键页「系统与媒体」新增系统动作「切换深色模式」（`ButtonAction::ToggleDarkMode` / `toggle_dark_mode`，英文 `Toggle Dark Mode`，对齐 Mac `toggleDarkMode`）：动作选择芯片无固定快捷键提示，点击写入按键动作，动作格摘要显示「切换深色模式」，不可按住连发；经后台串行队列异步执行、不阻塞按键引擎线程，异步失败/受理失败写 `last_error`「切换深色模式失败：…」；`test_button_mapping` 命令（仿真/测试入口）同步执行一次切换并返回快照；`BUTTON_MAPPINGS_SCHEMA_VERSION` 8→9；个性化配置导出/导入与 Mac `toggleDarkMode` 互相转换。
+- [x] 组合动作步骤 `toggle_dark_mode`（界面「切换深色模式」；摘要「Windows 系统外观」）：一次在 Windows 浅色与深色模式之间切换，无需参数（默认 5 秒超时）；`.sayall` 共享格式（macOS）没有该步骤，导出含此步骤的组合动作仍按既有规则整体拒绝并点名原因。
+- [x] 执行：`sayall-windows::system_appearance` 只读写当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` 的 `AppsUseLightTheme` / `SystemUsesLightTheme`（0 深色、1 浅色，缺失按浅色），以 `AppsUseLightTheme` 判定当前模式并把两项一起切到相反值；写入后读回确认，再 `SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, "ImmersiveColorSet")` 通知资源管理器/任务栏/已打开应用刷新；无需管理员权限；按键动作与组合动作步骤全局串行；失败路径（读取/写入/读回不一致/广播失败）不谎报成功；日志记录 `system_appearance action=toggle_dark_mode …` 与 `map_macro_step_detail action=toggle_dark_mode mode=… broadcast=…`。
+- [x] 自动化 `passed`：`scripts/ci-preflight.ps1` 全 8 步通过：前端 68 文件 1091 passed（新增深色模式芯片/摘要/预设提示/组合动作步骤用例）、`pnpm build`（vue-tsc + vite）；`cargo test --workspace`（sayall-windows 884 passed / 26 ignored，sayall-windows-app 256 passed / 2 ignored；含按键动作往返/不可连发/异步调度与失败上报、个性化配置双向转换、组合动作步骤校验/分发/导出拒绝）；`cargo check --workspace`；`cargo check -p sayall-windows-app --features runtime-simulation`。
+- [x] 本机实测 `passed`：`system_appearance::tests::toggles_real_registry_and_restores` 与 `queued_requests_toggle_in_order_and_restore`（`--ignored`，真实注册表）连续切换两次并恢复原值、广播成功（`before=(1,1) → after_first=(0,0) mode=Dark broadcast=true → after_second=(1,1) mode=Light`）；浏览器预览（vite + Chrome CDP，1066×800）按键页「系统与媒体」中英文均可见「切换深色模式 / Toggle Dark Mode」芯片、无快捷键提示、点击后摘要与选中态正确、无水平溢出；组合动作页动作卡/步骤详情检查通过。
+- [ ] `deferred`：出测试包后在安装版用遥控器按键分别验证按键动作与组合动作步骤（浅色→深色→浅色、已打开应用/资源管理器实际刷新）。
+>>>>>>> origin/main
 
 ## 渲染输出默认左右同声（issue #643，2026-12-28）
 

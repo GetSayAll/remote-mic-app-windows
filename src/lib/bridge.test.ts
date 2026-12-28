@@ -128,6 +128,11 @@ describe("mouse actions", () => {
     );
   });
 
+  it("summarizes the toggle dark mode system action like Mac actionSummary", () => {
+    expect(isKnownButtonAction({ type: "toggle_dark_mode" })).toBe(true);
+    expect(actionSummary({ type: "toggle_dark_mode" })).toBe("切换深色模式");
+  });
+
   it("shows preset action names on mapping cells like Mac actionSummary", () => {
     expect(actionSummary({ type: "shortcut", chord: { keys: ["left_windows", "d"] } })).toBe(
       "显示桌面",

@@ -2677,6 +2677,7 @@ describe("buttons mapping page", () => {
       "删除",
       "显示桌面",
       "切换应用",
+      "切换深色模式",
       "静音",
     ]) {
       expect(chipByLabel(label).find(".preset-chip-hint").exists(), label).toBe(false);
@@ -2842,6 +2843,23 @@ describe("buttons mapping page", () => {
     expect(powerCard.text()).toContain("Win + K");
     expect(powerCard.text()).not.toContain("左 Win");
     expect(powerCard.text()).not.toContain("右 Win");
+  });
+
+  it("切换深色模式芯片写入 toggle_dark_mode 系统动作并显示动作名", async () => {
+    const wrapper = await mountPage();
+    await openCell(wrapper, "电源", 0);
+    const chip = wrapper
+      .findAll(".mapping-editor .chip")
+      .find((element) => element.text() === "切换深色模式");
+    expect(chip).toBeDefined();
+    await chip!.trigger("click");
+    await vi.waitFor(() => expect(saveButtonMappings).toHaveBeenCalled());
+    const saved = vi.mocked(saveButtonMappings).mock.lastCall![0] as {
+      actions: Record<string, { single: unknown }>;
+    };
+    expect(saved.actions.power!.single).toEqual({ type: "toggle_dark_mode" });
+    const summary = wrapper.find(".mapping-editor .card-title-row p").text();
+    expect(summary).toContain("切换深色模式");
   });
 
   it("切换应用芯片写入 app_switcher 会话动作而不是一次性快捷键", async () => {
