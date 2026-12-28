@@ -1181,9 +1181,9 @@ function handleButtonEdge(edge: ButtonEdge): void {
     return;
   }
   if (step.value === "controls") {
-    // 静音键不参与本步骤（2026-11-24 用户要求）：不计数、不改变纠偏状态，
-    // 与 ControlsStep 的展示清单共用同一份来源。
-    if (!isOnboardingControlButton(edge.button)) return;
+    // 展示与计数共用按型号清单：小米不计数静音；Chromecast 计数其 14 个实际按键。
+    const model = props.runtime?.platform.connection.remoteModel ?? "unknown";
+    if (!isOnboardingControlButton(edge.button, model)) return;
     const counts = observedButtons.value;
     const next = (counts.get(edge.button) ?? 0) + 1;
     counts.set(edge.button, next);
@@ -3605,6 +3605,7 @@ async function retryVoiceTest(): Promise<void> {
             v-else-if="step === 'controls'"
             :observed="observedList"
             :voice-key-mistake="voiceKeyMistake"
+            :remote-model="runtime?.platform.connection.remoteModel ?? null"
             :copy="extensionStepCopy?.controls"
           />
           <CompleteStep

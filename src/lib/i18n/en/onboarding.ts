@@ -384,6 +384,8 @@ export default {
   "按一下遥控器的普通按键": "Press a regular button on the remote",
   "请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页、OK 或方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。":
     "Press three different buttons other than the voice button, such as Home, OK, or an arrow key. This step only checks that the buttons work; it does not run your configured actions.",
+  "请用 Chromecast 语音遥控器上除语音键以外的按键，按 3 个不同的键（比如方向、确定、返回或主页）。这一步只看按键能不能用，不会执行你以前配置的动作。":
+    "Press three different buttons on the Chromecast Voice Remote other than the voice button, such as an arrow key, OK, Back, or Home. This step only checks that the buttons work; it does not run your configured actions.",
   "再按 {count} 个不同的普通按键。": "More different regular buttons needed: {count}.",
   "三个按键都收到了，这一项可以继续了。": "All three buttons received. You can continue.",
   "还没有收到按键；按一下遥控器上的任意普通按键开始。":

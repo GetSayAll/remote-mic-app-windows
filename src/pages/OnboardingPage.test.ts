@@ -2917,6 +2917,52 @@ describe("Onboarding controls & completion steps", () => {
     wrapper.unmount();
   });
 
+  it("Chromecast controls step 展示其实际按键并计入静音与 YouTube", async () => {
+    mocks.getOnboardingState.mockResolvedValue(activeState("controls"));
+    const wrapper = await mountWizard(
+      runtimeWith({
+        connectionPhase: "ready",
+        bleVoiceReady: true,
+        rawInputPhase: "ready",
+        remoteModel: "chromecast",
+      }),
+    );
+    const continueButton = wrapper.find(".onboarding-actions .primary-button");
+    const labels = wrapper.findAll(".onboarding-bchip").map((node) => node.text());
+
+    expect(labels).toEqual([
+      "电源",
+      "主页",
+      "返回",
+      "确定",
+      "上",
+      "下",
+      "左",
+      "右",
+      "音量+",
+      "音量−",
+      "静音",
+      "YouTube",
+      "Netflix",
+      "输入源",
+    ]);
+    expect(labels).not.toContain("菜单");
+    expect(labels).not.toContain("TV");
+    expect(wrapper.text()).toContain("Chromecast 语音遥控器");
+
+    mocks.buttonHandler?.({ button: "volume_mute", isPressed: true });
+    mocks.buttonHandler?.({ button: "youtube", isPressed: true });
+    await flushPromises();
+    expect(wrapper.findAll(".onboarding-dots .dot.on")).toHaveLength(2);
+    expect(wrapper.text()).toContain("再按 1 个不同的普通按键。");
+    expect(continueButton.attributes("data-gate-ready")).toBe("false");
+
+    mocks.buttonHandler?.({ button: "back", isPressed: true });
+    await flushPromises();
+    expect(continueButton.attributes("data-gate-ready")).toBe("true");
+    wrapper.unmount();
+  });
+
   it("corrects a mistaken voice-key press during the controls step", async () => {
     mocks.getOnboardingState.mockResolvedValue(activeState("controls"));
     const wrapper = await mountWizard(connectedRuntime());
