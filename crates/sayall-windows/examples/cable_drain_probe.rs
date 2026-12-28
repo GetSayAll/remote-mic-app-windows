@@ -7,7 +7,7 @@
 //   A. VB-CABLE 驱动 / audio engine 自身按低于实时速率推进；
 //   B. CABLE Output 的下游捕获端（输入法录音）读得慢，把虚拟线的 FIFO 堵住。
 //
-// 本探针用与 App 完全相同的客户端参数（16 kHz/单声道/Int16、PollingShared +
+// 本探针用与 App 相同的渲染客户端参数（16 kHz/左右同声双声道 Int16、PollingShared +
 // autoconvert、buffer_duration = 设备默认周期）向 CABLE 渲染端推 16 kHz 音频，
 // 并以 `--capture` 控制录音端的读取速率，比较三臂：
 //   --capture 0     只渲染（没有捕获客户端）
@@ -34,7 +34,11 @@ use wasapi::{
 };
 
 const SAMPLE_RATE: usize = 16_000;
-const CHANNELS: usize = 1;
+/// 与产品一致：issue #643 起渲染为左右同声双声道（FL|FR 掩码）。
+const RENDER_CHANNELS: usize = 2;
+const RENDER_CHANNEL_MASK: u32 = 0x3;
+/// 模拟下游读取 CABLE Output 的录音端，只统计帧数，单声道即可。
+const CAPTURE_CHANNELS: usize = 1;
 const PREBUFFER_SAMPLES: usize = 480;
 /// 与 `crates/sayall-windows/src/audio.rs` 的 `MAX_QUEUE_SAMPLES` 同口径（2 s）。
 const MAX_BACKLOG: usize = SAMPLE_RATE * 2;
@@ -81,7 +85,14 @@ fn open_render(enumerator: &DeviceEnumerator, id: &str) -> Result<OpenRender, wa
     // 与 App 一致：先读一次混音格式把冷引擎拉起来，再取默认周期。
     let _ = client.get_mixformat();
     let (period, _) = client.get_device_period()?;
-    let format = WaveFormat::new(16, 16, &SampleType::Int, SAMPLE_RATE, CHANNELS, None);
+    let format = WaveFormat::new(
+        16,
+        16,
+        &SampleType::Int,
+        SAMPLE_RATE,
+        RENDER_CHANNELS,
+        Some(RENDER_CHANNEL_MASK),
+    );
     client.initialize_client(
         &format,
         &Direction::Render,
@@ -115,7 +126,14 @@ fn open_capture(
     let mut client = device.get_iaudioclient()?;
     let _ = client.get_mixformat();
     let (period, _) = client.get_device_period()?;
-    let format = WaveFormat::new(16, 16, &SampleType::Int, SAMPLE_RATE, CHANNELS, None);
+    let format = WaveFormat::new(
+        16,
+        16,
+        &SampleType::Int,
+        SAMPLE_RATE,
+        CAPTURE_CHANNELS,
+        None,
+    );
     client.initialize_client(
         &format,
         &Direction::Capture,
@@ -135,14 +153,17 @@ fn open_capture(
 
 fn tone_bytes(samples: usize, phase: &mut f64) -> Vec<u8> {
     let step = 2.0 * std::f64::consts::PI * TONE_HZ as f64 / SAMPLE_RATE as f64;
-    let mut bytes = Vec::with_capacity(samples * 2);
+    let mut bytes = Vec::with_capacity(samples * RENDER_CHANNELS * 2);
     for _ in 0..samples {
         let value = phase.sin() * 0.5 * i16::MAX as f64;
         *phase += step;
         if *phase > std::f64::consts::TAU {
             *phase -= std::f64::consts::TAU;
         }
-        bytes.extend_from_slice(&(value as i16).to_le_bytes());
+        let sample = (value as i16).to_le_bytes();
+        for _ in 0..RENDER_CHANNELS {
+            bytes.extend_from_slice(&sample);
+        }
     }
     bytes
 }

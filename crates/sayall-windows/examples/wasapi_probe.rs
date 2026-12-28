@@ -5,7 +5,7 @@
 // HRESULT 0x8889000A = AUDCLNT_E_DEVICE_IN_USE；而同一台虚拟设备的另一个端点
 // 「扬声器 (2- VB-Audio Virtual Cable)」能正常打开并推流。
 //
-// 本探针用与产品完全相同的参数（16 kHz 单声道 s16、共享模式、autoconvert、
+// 本探针用与产品相同的渲染参数（16 kHz 双声道左右同声 s16、共享模式、autoconvert、
 // 设备默认周期）测三件事：
 //   1. 基线：无任何流时逐个端点打开，立即释放——判定端点本身是否可用；
 //   2. 持有对照：先打开并持有端点 A，再打开 B——判定 0x8889000A 是否来自
@@ -19,7 +19,11 @@
 use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
 const SOURCE_SAMPLE_RATE: usize = 16_000;
+/// 变体实验里的单声道参数（`16k/mono/...` 实验臂）。
 const SOURCE_CHANNELS: usize = 1;
+/// 与产品一致：issue #643 起渲染为左右同声双声道（FL|FR 掩码）。
+const RENDER_CHANNELS: usize = 2;
+const RENDER_CHANNEL_MASK: u32 = 0x3;
 
 fn describe(error: &wasapi::WasapiError) -> String {
     match error {
@@ -38,8 +42,8 @@ fn open_client(device: &wasapi::Device) -> Result<(AudioClient, i64), wasapi::Wa
         16,
         &SampleType::Int,
         SOURCE_SAMPLE_RATE,
-        SOURCE_CHANNELS,
-        None,
+        RENDER_CHANNELS,
+        Some(RENDER_CHANNEL_MASK),
     );
     client.initialize_client(
         &format,
