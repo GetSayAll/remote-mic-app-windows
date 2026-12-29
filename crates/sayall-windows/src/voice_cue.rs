@@ -15,6 +15,9 @@
 //!   是虚拟声卡（CABLE Input 等），跳过播放——否则提示音会进 `CABLE Output` 被
 //!   输入法转写进去。
 //! - 每次提示音"开流 → 播放 → 关流"，播完即释放，不长期占用输出流。
+//! - 蓝牙端点（枚举器 `BTHENUM`/`BTHHFENUM`）空闲时 A2DP 唤醒慢：播放前加 350ms
+//!   静音预热 + 150ms 静音尾（2026-12-29 AirPods Pro 实测：无预热/仅 150ms 预热
+//!   会被蓝牙唤醒吞掉流开头，250ms 起完整听到）；扬声器/有线耳机零预热零延迟。
 
 use sayall_core::{normalize_voice_cue_volume, DEFAULT_VOICE_CUE_VOLUME};
 use std::sync::Mutex;
@@ -45,6 +48,12 @@ const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// （Handy #703 同类现场），给足余量但不无限等待，到点停流并记失败。
 #[cfg(windows)]
 const PLAYBACK_BUDGET: Duration = Duration::from_millis(3_000);
+/// 蓝牙耳机（A2DP/HFP）空闲时链路休眠/唤醒慢：2026-12-29 AirPods Pro 实测
+/// （播报时间线探针）：无预热或仅 150ms 预热时流开头被吞（听不到或只听到后面的音），
+/// 250ms 起两轮都完整听到；取 350ms 预热 + 150ms 静音尾，确保提示音落在链路活跃后、
+/// 且不会在音刚写完就被关流截断。普通扬声器/有线耳机不加预热（保持即时）。
+const BLUETOOTH_PREROLL_MS: u32 = 350;
+const BLUETOOTH_TAIL_MS: u32 = 150;
 
 fn gatt_note(message: String) {
     #[cfg(windows)]
@@ -121,22 +130,62 @@ pub fn cue_output_is_virtual_cable(raw_name: &str) -> bool {
         || normalized.contains("cable in")
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-fn output_kind(id: &str, name: &str) -> &'static str {
-    if cue_output_is_virtual_cable(name) {
-        return "virtual_cable";
+fn is_bluetooth_enumerator(enumerator_name: &str) -> bool {
+    enumerator_name
+        .trim()
+        .to_ascii_uppercase()
+        .starts_with("BTH")
+}
+
+/// 是否蓝牙音频端点：优先看 `PKEY_Device_EnumeratorName`（`BTHENUM` / `BTHHFENUM`），
+/// 属性读不到（空）时回退到旧启发式（名称/ID 含 bluetooth / 蓝牙 / bthenum）。
+fn is_bluetooth_endpoint(enumerator_name: &str, id: &str, name: &str) -> bool {
+    if is_bluetooth_enumerator(enumerator_name) {
+        return true;
+    }
+    if !enumerator_name.trim().is_empty() {
+        return false;
     }
     let normalized_name = name.to_ascii_lowercase();
     let normalized_id = id.to_ascii_lowercase();
-    if normalized_id.contains("bthenum")
+    normalized_id.contains("bthenum")
         || normalized_id.contains("bluetooth")
         || normalized_name.contains("bluetooth")
         || normalized_name.contains("蓝牙")
-    {
+}
+
+/// 蓝牙端点需要静音预热/尾部（毫秒）；其余端点返回 `(0, 0)`。
+fn wakeup_padding_ms(enumerator_name: &str, id: &str, name: &str) -> (u32, u32) {
+    if is_bluetooth_endpoint(enumerator_name, id, name) {
+        (BLUETOOTH_PREROLL_MS, BLUETOOTH_TAIL_MS)
+    } else {
+        (0, 0)
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn output_kind(enumerator_name: &str, id: &str, name: &str) -> &'static str {
+    if cue_output_is_virtual_cable(name) {
+        return "virtual_cable";
+    }
+    if is_bluetooth_endpoint(enumerator_name, id, name) {
         "bluetooth"
     } else {
         "speakers"
     }
+}
+
+/// 按预热/尾部静音包裹提示音采样（单声道 16-bit）：蓝牙端点用静音预热唤醒 A2DP
+/// 链路、尾部静音防止提示音刚写完就被关流截断；其余端点预热/尾部均为 0。
+fn with_wakeup_padding(kind: CueKind, volume: f32, pre_roll_ms: u32, tail_ms: u32) -> Vec<i16> {
+    let samples_for = |ms: u32| SAMPLE_RATE as usize * ms as usize / 1000;
+    let tone = synthesize(kind, volume);
+    let mut samples =
+        Vec::with_capacity(samples_for(pre_roll_ms) + tone.len() + samples_for(tail_ms));
+    samples.extend(std::iter::repeat(0i16).take(samples_for(pre_roll_ms)));
+    samples.extend_from_slice(&tone);
+    samples.extend(std::iter::repeat(0i16).take(samples_for(tail_ms)));
+    samples
 }
 
 /// 合成单声道 16-bit 提示音采样；音量按平方曲线缩放到 `PEAK_AMPLITUDE`。
@@ -317,6 +366,43 @@ mod playback {
         }
     }
 
+    /// 读取端点枚举器名（`PKEY_Device_EnumeratorName` = `{a45c254e-df1c-4efd-8020-67d146a850e0},24`）：
+    /// 蓝牙 A2DP 端点为 `BTHENUM`、Hands-Free 为 `BTHHFENUM`；扬声器为 `HDAUDIO`/`INTELAUDIO` 等。
+    /// 读不到返回 `None`（调用方回退旧名称启发式）。只读公开属性，不记录设备名。
+    fn device_enumerator_name(device_id: &str) -> Option<String> {
+        use windows::core::{GUID, HSTRING};
+        use windows::Win32::Foundation::PROPERTYKEY;
+        use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator};
+        use windows::Win32::System::Com::StructuredStorage::{
+            PropVariantClear, PropVariantToString, PROPVARIANT,
+        };
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STGM_READ};
+        use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+        if device_id.trim().is_empty() {
+            return None;
+        }
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = enumerator.GetDevice(&HSTRING::from(device_id)).ok()?;
+            let store: IPropertyStore = device.OpenPropertyStore(STGM_READ).ok()?;
+            let key = PROPERTYKEY {
+                fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+                pid: 24,
+            };
+            let mut value: PROPVARIANT = store.GetValue(&key).ok()?;
+            let mut buffer = [0u16; 128];
+            let converted = PropVariantToString(&value, &mut buffer);
+            let _ = PropVariantClear(&mut value);
+            converted.ok()?;
+            let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+            if len == 0 {
+                return None;
+            }
+            Some(String::from_utf16_lossy(&buffer[..len]))
+        }
+    }
+
     fn worker_loop(receiver: Receiver<CueCommand>) {
         if wasapi::initialize_mta().is_err() {
             gatt_note(
@@ -374,7 +460,8 @@ mod playback {
         };
         let name = device.get_friendlyname().unwrap_or_default();
         let id = device.get_id().unwrap_or_default();
-        let output = output_kind(&id, &name);
+        let enumerator_name = device_enumerator_name(&id).unwrap_or_default();
+        let output = output_kind(&enumerator_name, &id, &name);
         if cue_output_is_virtual_cable(&name) {
             gatt_note(format!(
                 "voice_cue action=play kind={kind} result=skipped reason=default_output_virtual_cable output_kind={output} volume={volume:.2} elapsed_ms={}",
@@ -382,7 +469,8 @@ mod playback {
             ));
             return PlayOutcome::Finished;
         }
-        let samples = synthesize(command.kind, volume);
+        let (pre_roll_ms, tail_ms) = wakeup_padding_ms(&enumerator_name, &id, &name);
+        let samples = with_wakeup_padding(command.kind, volume, pre_roll_ms, tail_ms);
         if samples.iter().all(|sample| *sample == 0) {
             gatt_note(format!(
                 "voice_cue action=play kind={kind} result=skipped reason=volume_too_low volume={volume:.2} elapsed_ms={}",
@@ -521,7 +609,7 @@ mod playback {
             None => {
                 if matches!(outcome, PlayOutcome::Finished) {
                     gatt_note(format!(
-                        "voice_cue action=play kind={kind} result=passed output_kind={output} volume={volume:.2} tone_ms={TONE_MS} elapsed_ms={}",
+                        "voice_cue action=play kind={kind} result=passed output_kind={output} volume={volume:.2} tone_ms={TONE_MS} preroll_ms={pre_roll_ms} tail_ms={tail_ms} elapsed_ms={}",
                         started.elapsed().as_millis()
                     ));
                 }
@@ -631,16 +719,80 @@ mod tests {
             assert!(!cue_output_is_virtual_cable(name), "{name}");
         }
         assert_eq!(
-            output_kind("{0.0.0.00000000}.{x}", "Headphones (WH-1000XM5)"),
+            output_kind("HDAUDIO", "{0.0.0.00000000}.{x}", "Headphones (WH-1000XM5)"),
             "speakers"
         );
         assert_eq!(
             output_kind(
+                "ROOT",
                 "{0.0.0.00000000}.{x}",
                 "CABLE Input (VB-Audio Virtual Cable)"
             ),
             "virtual_cable"
         );
+    }
+
+    #[test]
+    fn bluetooth_endpoints_get_wakeup_padding_and_kind() {
+        // AirPods Pro 实测（2026-12-29）：A2DP 枚举器 BTHENUM；Hands-Free 为 BTHHFENUM。
+        assert!(is_bluetooth_enumerator("BTHENUM"));
+        assert!(is_bluetooth_enumerator("BTHHFENUM"));
+        assert!(is_bluetooth_enumerator("bthenum"));
+        assert!(!is_bluetooth_enumerator("HDAUDIO"));
+        assert!(!is_bluetooth_enumerator("INTELAUDIO"));
+
+        assert_eq!(
+            wakeup_padding_ms("BTHENUM", "{id}", "耳机 (AirPods Pro)"),
+            (BLUETOOTH_PREROLL_MS, BLUETOOTH_TAIL_MS)
+        );
+        assert_eq!(
+            wakeup_padding_ms("BTHHFENUM", "{id}", "Headset (AirPods)"),
+            (BLUETOOTH_PREROLL_MS, BLUETOOTH_TAIL_MS)
+        );
+        // 普通扬声器/有线耳机（HDAUDIO/INTELAUDIO）保持零预热。
+        assert_eq!(
+            wakeup_padding_ms("HDAUDIO", "{id}", "Speakers (Realtek Audio)"),
+            (0, 0)
+        );
+        assert_eq!(
+            wakeup_padding_ms("INTELAUDIO", "{id}", "Headphones (WH-1000XM5)"),
+            (0, 0)
+        );
+        // 枚举器属性读不到（空）时才回退到名称/ID 启发式。
+        assert_eq!(
+            wakeup_padding_ms("", "{id}", "Bluetooth Headset"),
+            (BLUETOOTH_PREROLL_MS, BLUETOOTH_TAIL_MS)
+        );
+        assert_eq!(wakeup_padding_ms("", "{id}", "Speakers"), (0, 0));
+
+        // 日志分类：AirPods 这类名字里不含 Bluetooth 的端点也算 bluetooth。
+        assert_eq!(
+            output_kind("BTHENUM", "{id}", "耳机 (AirPods Pro)"),
+            "bluetooth"
+        );
+        assert_eq!(output_kind("BTHHFENUM", "{id}", "Headset"), "bluetooth");
+        assert_eq!(
+            output_kind("HDAUDIO", "{id}", "Headphones (WH-1000XM5)"),
+            "speakers"
+        );
+    }
+
+    #[test]
+    fn wakeup_padding_wraps_tone_with_silence() {
+        let silence = |ms: u32| SAMPLE_RATE as usize * ms as usize / 1000;
+        let tone = synthesize(CueKind::Start, 1.0);
+        let padded = with_wakeup_padding(CueKind::Start, 1.0, 350, 150);
+        assert_eq!(padded.len(), silence(350) + tone.len() + silence(150));
+        assert!(padded[..silence(350)].iter().all(|sample| *sample == 0));
+        assert_eq!(
+            &padded[silence(350)..silence(350) + tone.len()],
+            tone.as_slice()
+        );
+        assert!(padded[silence(350) + tone.len()..]
+            .iter()
+            .all(|sample| *sample == 0));
+        // 普通端点无预热/尾部时与裸提示音完全一致。
+        assert_eq!(with_wakeup_padding(CueKind::Start, 1.0, 0, 0), tone);
     }
 
     #[cfg(windows)]
