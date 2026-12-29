@@ -9,6 +9,15 @@
 - [x] 自动化 `passed`：`cargo fmt --all -- --check`；`cargo test --workspace`（19 个测试目标全绿；sayall-windows 891 passed / 26 ignored，含 `voice_cue` 7 例；sayall-windows-app 257 passed / 2 ignored，含 `voice_cue_settings_default_on_and_persist_clamped_volume`；sayall-core 118 passed，含 `voice_cue_defaults_to_enabled_with_clamped_volume`）；`cargo check --workspace`；`cargo check -p sayall-windows-app --features runtime-simulation`；前端 `pnpm test` 68 文件 1096 passed（ConnectionPage 新增 5 例语音提示音用例）；`pnpm build`（vue-tsc + vite build）。`runtime-simulation.ts` 新增提示音开关/音量经真实 IPC 落盘与重进页面恢复断言（随 CI verify 执行）。
 - [ ] `deferred`：出测试包后在安装版 RC001/RC003 真机听感验收（开始/结束方向、快速短按成对、开关/音量、重启后保持）、蓝牙耳机首次提示音延迟测量、默认输出=CABLE 时跳过验证、`CABLE Output` 回录确认提示音不进转写、断连/合盖中止结束音（步骤见 `Testing/WindowsVoiceCue.md`）。
 
+## issue #621 复核：按键页「语音键无法使用」入口与排查卡曝光补记（2026-12-29）
+
+- [x] 背景：2.0.6 实验 C 日志（`experiment-c-after-20261229.rmlog`，受控解密）确认移除并重新扫描 CM591 适配器后仍 54/54 次完整发现为 4 条 GATT 路径 `gatt_status=3` + 第 5 条 selector `FromIdAsync` 无服务对象 → 根因定位为本次开机 Windows 配对/GATT 记录失效（非应用、非适配器设备节点、非遥控器）；详见 `Bugs/2026-12-26-rc003-reboot-gatt-access-denied.md`。
+- [x] 日志缺口 1：用户故障期间一直在按键页，排查卡只在连接页 → `ButtonsPage.vue` 遥控器信息卡片的状态行在同条件（`shouldShowAccessDeniedRepairHint`）下换成可点击入口「语音键无法使用，查看解决方法」（跳转连接页，不插行、不改变卡片高度），曝光记 `frontend event=access_denied_hint … detail=buttons_page`；样式 `.remote-info-card .remote-info-repair-link`、英文翻译同步。
+- [x] 日志缺口 2：打开连接页时卡片条件已满足（无 false→true 翻转）不补记曝光 → 连接页 `repair_hint` / `access_denied_hint` 曝光 `watch` 加 `immediate: true`；`LOGGING.md` 同步。
+- [x] GATT 服务对象生命周期加固（同 PR，非 #621 根因）：`gatt_discovery::service_from_all_services` 不匹配的服务、`voice_priority::connected_hid_devices` 判断 HID UUID 后的服务、`spawn_uncached_service_refresh` 的辅助 `BluetoothLEDevice` 补显式 `Close()`（Windows 会把未 Close 的 128-bit 服务记为 in use 导致后续 AccessDenied，公开同类：MS Q&A #909251 / bleak #1291 / universal_ble #400）；#621 首次失败发生在新进程 path1、早于这些路径，故非根因。正常路径返回值/逻辑不变，只释放原本被丢弃的对象。
+- [x] 自动化 `passed`：前端 `vitest run`（`--maxWorkers=2`）68 文件 **1095 passed**（`reconnect-repair-hint.test.ts` buttons 来源 detail；`ConnectionPage.test.ts` 首帧补记曝光；`ButtonsPage.test.ts` 入口展示/点击跳转/曝光事件与正常连接/普通重连不出现入口守卫；`ButtonsPage.styles.test.ts` 入口样式回归）；`vue-tsc --noEmit`、`vite build` 通过；Rust `cargo fmt --all -- --check`、`cargo test --workspace` **1290 passed / 0 failed / 28 ignored**（sayall-windows 884 passed / 26 ignored）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 通过。
+- [ ] `deferred`：真实安装包里按键页入口与连接页排查卡的视觉/点击复核（低风险改动，未出包）。
+
 ## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 
 - [x] 按键页「系统与媒体」新增系统动作「切换深色模式」（`ButtonAction::ToggleDarkMode` / `toggle_dark_mode`，英文 `Toggle Dark Mode`，对齐 Mac `toggleDarkMode`）：动作选择芯片无固定快捷键提示，点击写入按键动作，动作格摘要显示「切换深色模式」，不可按住连发；经后台串行队列异步执行、不阻塞按键引擎线程，异步失败/受理失败写 `last_error`「切换深色模式失败：…」；`test_button_mapping` 命令（仿真/测试入口）同步执行一次切换并返回快照；`BUTTON_MAPPINGS_SCHEMA_VERSION` 8→9；个性化配置导出/导入与 Mac `toggleDarkMode` 互相转换。

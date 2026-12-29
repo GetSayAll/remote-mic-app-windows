@@ -25,6 +25,10 @@ import {
   scrollRegionForTarget,
 } from "../lib/app-adaptation";
 import { mappingActionErrorText } from "../lib/mapping-error";
+import {
+  reportAccessDeniedRepairHintShown,
+  shouldShowAccessDeniedRepairHint,
+} from "../lib/reconnect-repair-hint";
 import { isMobileOnlyControl } from "../lib/mobile-control";
 import {
   actionSummary,
@@ -2582,6 +2586,36 @@ const remoteInfoStatus = computed(() =>
     : connectionPhaseLabel(connectionInfo.value?.phase ?? "idle"),
 );
 
+/**
+ * 按键页头部的「语音键无法使用」入口（issue #621，2026-12-29）。
+ *
+ * 现场：用户在按键页测试按键，Windows 持续拒绝语音服务（gatt_access_denied），
+ * 排查卡只在连接页，用户一直没看到。这里用同一判据把状态行换成可点击入口，
+ * 点击跳到连接页查看删除配对重配步骤；不新增行，保持卡片高度与布局不变。
+ */
+const showAccessDeniedHint = computed(() =>
+  shouldShowAccessDeniedRepairHint({
+    reconnecting: connectionInfo.value?.phase === "reconnecting",
+    reconnectAttempt: connectionInfo.value?.reconnectAttempt ?? 0,
+    gattAccessDenied: connectionInfo.value?.gattAccessDenied === true,
+    rawInputPhase: rawInput.value?.phase ?? "stopped",
+    matchedDeviceCount: rawInput.value?.matchedDeviceCount ?? 0,
+  }),
+);
+watch(
+  showAccessDeniedHint,
+  (shown, previous) => {
+    if (!shown || previous === true) return;
+    reportAccessDeniedRepairHintShown(
+      connectionInfo.value?.reconnectAttempt ?? 0,
+      rawInput.value?.phase ?? "stopped",
+      rawInput.value?.matchedDeviceCount ?? 0,
+      "buttons",
+    );
+  },
+  { immediate: true },
+);
+
 /** 头部遥控器信息卡片（2026-10-04）：连接态、电量与「重新连接」按钮。 */
 const connectionReady = computed(() => {
   const phase = connectionInfo.value?.phase;
@@ -2874,10 +2908,18 @@ onUnmounted(() => {
         <div class="remote-info-card" :class="{ connected: connectionReady || mobileOnlyControl }">
           <div class="remote-info-main">
             <strong>{{ remoteInfoTitle }}</strong>
-            <span class="remote-info-status">
+            <span v-if="!showAccessDeniedHint" class="remote-info-status">
               <span class="status-dot" :class="mobileOnlyControl ? 'success' : connectionTone"></span>{{ remoteInfoStatus }}
               <BatteryIndicator v-if="connectionReady" :connection="connectionInfo" />
             </span>
+            <button
+              v-else
+              class="remote-info-repair-link"
+              type="button"
+              @click="emit('navigate', 'connection')"
+            >
+              {{ t("语音键无法使用，查看解决方法") }}
+            </button>
           </div>
           <button
             class="secondary-button"

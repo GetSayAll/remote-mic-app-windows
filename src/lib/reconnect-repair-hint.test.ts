@@ -178,6 +178,16 @@ describe("shouldShowAccessDeniedRepairHint（issue #621）", () => {
       reason: "scope_connection_attempt_6_hid_ready_matched_1",
     });
 
+    // 按键页头部的入口单独标 detail，避免与连接页完整排查卡混在一起统计。
+    reportAccessDeniedRepairHintShown(6, "ready", 1, "buttons");
+    expect(report).toHaveBeenLastCalledWith({
+      event: "access_denied_hint",
+      phase: "shown",
+      result: "unknown",
+      reason: "scope_connection_attempt_6_hid_ready_matched_1",
+      detail: "buttons_page",
+    });
+
     reportAccessDeniedRepairHintDismissed(6, "ready", 1);
     expect(report).toHaveBeenLastCalledWith({
       event: "access_denied_hint",
