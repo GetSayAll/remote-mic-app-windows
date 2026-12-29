@@ -197,7 +197,7 @@ struct CueCommand {
 }
 
 static CONFIG: Mutex<CueConfig> = Mutex::new(CueConfig {
-    enabled: true,
+    enabled: false,
     volume: DEFAULT_VOICE_CUE_VOLUME,
 });
 static MACHINE: Mutex<CueMachine> = Mutex::new(CueMachine::new());
@@ -327,18 +327,26 @@ mod playback {
         let _apartment = WasapiApartment;
         let mut pending: Option<CueCommand> = None;
         loop {
-            let Some(first) = pending.take().or_else(|| receiver.recv().ok()) else {
+            let Some(command) = next_command(&mut pending, &receiver) else {
                 break;
             };
-            // 瞬时堆积（例如极短按下的开始+结束）：只保留最新一条。
-            let mut latest = first;
-            while let Ok(next) = receiver.try_recv() {
-                latest = next;
-            }
-            if let PlayOutcome::Interrupted(next) = play_command(latest, &receiver) {
+            if let PlayOutcome::Interrupted(next) = play_command(command, &receiver) {
                 pending = Some(next);
             }
         }
+    }
+
+    /// 取下一条待播提示音：被打断交回的命令优先，其次取队列里的下一条。
+    ///
+    /// 2026-12-29 现场（issue #652 验收）：旧实现在这里把积压队列「只留最新」，
+    /// 当一次 `STREAM_START` 紧随 `session_interrupted` 且 65ms 内又 `STREAM_STOP`
+    /// 时，中间的开始音命令被吞掉（日志有 dispatch queued 却无对应 play）。
+    /// 现在每条命令都会被执行——新音只打断「正在播放」的那一条，队列里的不会被丢弃。
+    pub(super) fn next_command(
+        pending: &mut Option<CueCommand>,
+        receiver: &Receiver<CueCommand>,
+    ) -> Option<CueCommand> {
+        pending.take().or_else(|| receiver.recv().ok())
     }
 
     enum PlayOutcome {
@@ -643,5 +651,34 @@ mod tests {
         assert_eq!(&bytes[0..4], &[0x01, 0x00, 0x01, 0x00]);
         assert_eq!(&bytes[4..8], &[0xFF, 0xFF, 0xFF, 0xFF]);
         assert_eq!(&bytes[8..12], &[0x34, 0x12, 0x34, 0x12]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn queued_cue_commands_are_never_dropped() {
+        use playback::next_command;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let start = CueCommand {
+            kind: CueKind::Start,
+            volume: 1.0,
+        };
+        let stop = CueCommand {
+            kind: CueKind::Stop,
+            volume: 1.0,
+        };
+        for command in [start, stop, start] {
+            sender.send(command).unwrap();
+        }
+        drop(sender);
+        // 被打断交回的命令优先，随后按到达顺序逐条处理，三连发不丢任何一条。
+        let mut pending = Some(stop);
+        let mut kinds = Vec::new();
+        while let Some(command) = next_command(&mut pending, &receiver) {
+            kinds.push(command.kind);
+        }
+        assert_eq!(
+            kinds,
+            vec![CueKind::Stop, CueKind::Start, CueKind::Stop, CueKind::Start]
+        );
     }
 }

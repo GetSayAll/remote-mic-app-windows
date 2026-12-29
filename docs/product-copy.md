@@ -52,7 +52,7 @@
 | 侧栏末位页（原「关于」） | 设置 | `src/navigation.ts`、`SettingsPage.vue` |
 | 应用图标（设置页可切换） | 应用图标；两个选项写“默认”“几何鸭”（对齐 Mac `about.preferences.app_icon*`）；新装默认选中「几何鸭」（2026-10-04 用户定稿） | `SettingsPage.vue`、`AppSettings.app_icon` |
 | 语音音量（连接页「语音设备」卡） | 增益；读数写“12 dB”；说明“0 dB 保持原始音量；数值越大声音越响，也会放大环境噪声。建议先从 6–12 dB 开始。”（对齐 Mac `audio.gain.*`） | `ConnectionPage.vue`、`AppSettings.gain_db` |
-| 语音提示音（连接页「语音设备」卡，2026-12-29 issue #652） | 开关「语音提示音」（英文 Voice cues）；音量读数为百分比（如“70%”，中英文同）；说明“开始和结束收音时播放提示音，音量可调；使用系统默认播放设备发声。”；保存失败提示“提示音设置没有保存，已恢复到上一次的值。”；默认开启、音量 70% | `ConnectionPage.vue`、`AppSettings.voice_cue_enabled` / `voice_cue_volume`、`sayall-windows::voice_cue` |
+| 语音提示音（连接页「语音设备」卡，2026-12-29 issue #652） | 开关「语音提示音」（英文 Voice cues）；音量读数为百分比（如“70%”，中英文同）；说明“开始和结束收音时播放提示音，音量可调；使用系统默认播放设备发声。”；保存失败提示“提示音设置没有保存，已恢复到上一次的值。”；默认**关闭（不勾选）**、音量 70% | `ConnectionPage.vue`、`AppSettings.voice_cue_enabled` / `voice_cue_volume`、`sayall-windows::voice_cue` |
 | 常用语（会员能力：按键动作 + 浮层面板） | 常用语；动作名「打开常用语」；缺私有组件时已保存的绑定显示「打开常用语（当前不可用）」；失败提示按原因分叉（见 §7 2026-10-15 条） | `src/lib/bridge.ts`（`actionSummary`）、`ButtonsPage.vue`、`SettingsPage.vue`；面板内文案在私有组件 |
 | 启动行为第二项（设置页「通用」） | 启动时自动打开主面板（对齐 Mac `about.preferences.open_main_window_at_launch`）；悬停提示“关闭后普通启动仅保留托盘入口；更新完成后仍会显示主面板。”；新装与老配置默认开启（2026-10-19 用户定稿「照 Mac 原样」）；通用模块不显示行副标题 | `SettingsPage.vue`、`AppSettings.open_window_at_launch` |
 | 应用语言（设置页「通用」，2026-10-24） | 应用语言；三档「跟随系统」「简体中文」「English」；通用模块不显示行副标题；持久化 `application_language`（`system` / `zh-Hans` / `en`，对齐 Mac `AppLanguage`）；**全界面**跟随语言即时切换：侧栏、六个页面、向导 ①–⑧、弹窗、错误文案、托盘菜单与窗口标题；英文术语对齐 Mac（Routines / Full-key support / App Language / System Default） | `SettingsPage.vue`、`AppSettings.application_language`、`src/lib/language.ts`、`src/lib/i18n.ts`、`src-tauri/src/lib.rs`（`apply_native_language`） |

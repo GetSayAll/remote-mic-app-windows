@@ -1023,7 +1023,7 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 /* 语音增益（对齐 Mac 音频面板：左标签、中滑块、右 dB 读数）。 */
 .gain-row {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 56px;
+  grid-template-columns: 100px minmax(0, 1fr) 56px;
   align-items: center;
   gap: 12px;
   margin-top: 12px;
@@ -1032,12 +1032,12 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .gain-slider { width: 100%; accent-color: var(--accent); }
 .gain-slider:disabled { cursor: wait; opacity: 0.6; }
 .gain-value { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); }
-.gain-help { margin: 4px 0 0 56px; font-size: 12.5px; line-height: 1.5; }
 
-/* 语音提示音（issue #652）：左开关、右音量滑块 + 百分比读数。 */
+/* 语音提示音（issue #652）：与增益同一三列网格（左标签 100px / 中滑块 / 右读数 56px），
+   两条滑块左右边界严格对齐。 */
 .cue-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: 100px minmax(0, 1fr) 56px;
   align-items: center;
   gap: 12px;
   margin-top: 12px;
@@ -1046,21 +1046,17 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   font-size: 13.5px;
   white-space: nowrap;
   cursor: pointer;
 }
 .cue-toggle input { accent-color: var(--accent); }
-.cue-volume {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 44px;
-  align-items: center;
-  gap: 8px;
-}
 .cue-slider { width: 100%; accent-color: var(--accent); }
 .cue-slider:disabled { cursor: wait; opacity: 0.6; }
 .cue-value { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); }
-.cue-help { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; }
+.gain-help,
+.cue-help { margin: 4px 0 0 112px; font-size: 12.5px; line-height: 1.5; }
 
 /* ---- 连接页 Mac 风格概览（2026-11-29）----
    左：遥控器状态与真机图 + 设备选择；右：移动端 + 语音设备；

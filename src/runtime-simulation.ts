@@ -244,7 +244,7 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
     document.body.textContent?.includes("开始和结束收音时播放提示音"),
     "提示音说明文案缺失",
   );
-  assert(cueToggle.checked, "提示音默认应为开启");
+  assert(!cueToggle.checked, "提示音默认应为不勾选");
   cueSlider.value = "30";
   cueSlider.dispatchEvent(new Event("input", { bubbles: true }));
   cueSlider.dispatchEvent(new Event("change", { bubbles: true }));
@@ -256,16 +256,16 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
     await new Promise((resolve) => window.setTimeout(resolve, 50));
   }
   assert(Math.abs(savedCueVolume - 0.3) < 0.001, `仿真提示音音量没有经 IPC 落盘：${savedCueVolume}`);
-  cueToggle.checked = false;
+  cueToggle.checked = true;
   cueToggle.dispatchEvent(new Event("change", { bubbles: true }));
-  let savedCueEnabled = true;
+  let savedCueEnabled = false;
   const cueEnabledDeadline = Date.now() + 10_000;
   while (Date.now() < cueEnabledDeadline) {
     savedCueEnabled = (await getVoiceCueSettings()).enabled;
-    if (!savedCueEnabled) break;
+    if (savedCueEnabled) break;
     await new Promise((resolve) => window.setTimeout(resolve, 50));
   }
-  assert(!savedCueEnabled, "仿真提示音开关没有经 IPC 落盘");
+  assert(savedCueEnabled, "仿真提示音开关没有经 IPC 落盘");
   steps.push("连接页提示音开关与音量经真实 IPC 落盘并读回");
 
   mark("buttons_page");
@@ -703,7 +703,7 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
   );
   assert(restoredGainSlider.value === "12", "增益没有从持久化设置恢复");
   steps.push("重新进入连接页后增益从持久化设置恢复为 12 dB");
-  // 提示音设置同样必须从持久化恢复：上一步已写入音量 30%、开关关闭。
+  // 提示音设置同样必须从持久化恢复：上一步已写入音量 30%、开关打开。
   const restoredCueSlider = await waitFor(
     () => {
       const slider = document.querySelector<HTMLInputElement>('input[name="voice-cue-volume"]');
@@ -715,7 +715,7 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
   const restoredCueToggle = document.querySelector<HTMLInputElement>(
     'input[name="voice-cue-enabled"]',
   );
-  assert(restoredCueToggle?.checked === false, "提示音开关没有从持久化设置恢复为关闭");
+  assert(restoredCueToggle?.checked === true, "提示音开关没有从持久化设置恢复为开启");
   steps.push("重新进入连接页后提示音开关与音量从持久化设置恢复");
   steps.push("五个侧栏页面均在 Windows WebView 中完成导航和渲染");
 

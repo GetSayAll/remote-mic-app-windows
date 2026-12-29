@@ -139,11 +139,12 @@ const savingGain = ref(false);
 const gainError = ref("");
 /**
  * 语音开始/结束提示音（issue #652）：开关 + 音量（界面 0–100%，后端存 0–1）。
- * 与增益同一落盘语义：滑块 input 只改显示、change 才保存；保存失败回退。
+ * 默认关闭（2026-12-29 用户定稿）；与增益同一落盘语义：滑块 input 只改显示、
+ * change 才保存；保存失败回退。
  */
-const voiceCueEnabled = ref(true);
+const voiceCueEnabled = ref(false);
 const voiceCueVolume = ref(70);
-const savedVoiceCueEnabled = ref(true);
+const savedVoiceCueEnabled = ref(false);
 const savedVoiceCueVolume = ref(70);
 const savingVoiceCue = ref(false);
 const voiceCueError = ref("");
@@ -1135,23 +1136,21 @@ onUnmounted(() => {
             />
             <span>{{ t("语音提示音") }}</span>
           </label>
-          <div class="cue-volume">
-            <input
-              id="voice-cue-volume"
-              name="voice-cue-volume"
-              class="cue-slider"
-              type="range"
-              min="0"
-              max="100"
-              step="1"
-              :aria-label="t('提示音音量')"
-              :value="voiceCueVolume"
-              :disabled="savingVoiceCue"
-              @input="onVoiceCueVolumeInput"
-              @change="onVoiceCueVolumeCommit"
-            />
-            <span class="cue-value">{{ voiceCueVolume }}%</span>
-          </div>
+          <input
+            id="voice-cue-volume"
+            name="voice-cue-volume"
+            class="cue-slider"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            :aria-label="t('提示音音量')"
+            :value="voiceCueVolume"
+            :disabled="savingVoiceCue"
+            @input="onVoiceCueVolumeInput"
+            @change="onVoiceCueVolumeCommit"
+          />
+          <span class="cue-value">{{ voiceCueVolume }}%</span>
         </div>
         <p class="muted cue-help">
           {{ t("开始和结束收音时播放提示音，音量可调；使用系统默认播放设备发声。") }}

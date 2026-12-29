@@ -1824,7 +1824,7 @@ mod tests {
         assert_eq!(loaded[0].name, "记事本");
         let rewritten: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(rewritten["schema_version"], 8);
+        assert_eq!(rewritten["schema_version"], 9);
         assert_eq!(rewritten["local_transcript_history_enabled"], false);
 
         // 关闭总开关强制关闭录音；关闭状态下不能单独打开录音。
@@ -2516,36 +2516,53 @@ mod tests {
     }
 
     #[test]
-    fn voice_cue_settings_default_on_and_persist_clamped_volume() {
+    fn voice_cue_settings_default_off_and_persist_clamped_volume() {
         let path =
             std::env::temp_dir().join(format!("sayall-test-voice-cue-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let store = SettingsStore::new(path.clone());
 
-        // 新装 / 老配置：默认开启 + 0.7 音量（issue #652）。
+        // 新装 / 老配置：默认关闭 + 0.7 音量（issue #652，2026-12-29 定稿）。
         let (enabled, volume) = store.voice_cue_settings().unwrap();
-        assert!(enabled);
+        assert!(!enabled);
         assert!((volume - sayall_core::DEFAULT_VOICE_CUE_VOLUME).abs() < f32::EPSILON);
 
-        // 关闭开关只改开关，音量保持；音量越界钳制后落盘并返回实际保存值。
-        let (enabled, volume) = store.save_voice_cue_enabled(false).unwrap();
-        assert!(!enabled);
-        assert!((volume - 0.7).abs() < f32::EPSILON);
-        let (enabled, volume) = store.save_voice_cue_volume(5.0).unwrap();
-        assert!(!enabled);
-        assert_eq!(volume, 1.0);
-        let (enabled, volume) = store.save_voice_cue_volume(-1.0).unwrap();
-        assert!(!enabled);
-        assert_eq!(volume, 0.0);
-        let (enabled, volume) = store.save_voice_cue_volume(f32::NAN).unwrap();
-        assert!(!enabled);
-        assert_eq!(volume, sayall_core::DEFAULT_VOICE_CUE_VOLUME);
-        let (enabled, volume) = store.save_voice_cue_volume(0.35).unwrap();
-        assert!(!enabled);
-        assert!((volume - 0.35).abs() < 1e-6);
+        // 打开开关只改开关，音量保持；音量越界钳制后落盘并返回实际保存值。
         let (enabled, volume) = store.save_voice_cue_enabled(true).unwrap();
         assert!(enabled);
+        assert!((volume - 0.7).abs() < f32::EPSILON);
+        let (enabled, volume) = store.save_voice_cue_volume(5.0).unwrap();
+        assert!(enabled);
+        assert_eq!(volume, 1.0);
+        let (enabled, volume) = store.save_voice_cue_volume(-1.0).unwrap();
+        assert!(enabled);
+        assert_eq!(volume, 0.0);
+        let (enabled, volume) = store.save_voice_cue_volume(f32::NAN).unwrap();
+        assert!(enabled);
+        assert_eq!(volume, sayall_core::DEFAULT_VOICE_CUE_VOLUME);
+        let (enabled, volume) = store.save_voice_cue_volume(0.35).unwrap();
+        assert!(enabled);
         assert!((volume - 0.35).abs() < 1e-6);
+        let (enabled, volume) = store.save_voice_cue_enabled(false).unwrap();
+        assert!(!enabled);
+        assert!((volume - 0.35).abs() < 1e-6);
+
+        // 老 schema（8）测试包写下的开启值会一次性迁移为关闭 + 默认音量。
+        let legacy_path = std::env::temp_dir().join(format!(
+            "sayall-test-voice-cue-legacy-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&legacy_path);
+        std::fs::write(
+            &legacy_path,
+            r#"{"schema_version":8,"voice_cue_enabled":true,"voice_cue_volume":1.0}"#,
+        )
+        .unwrap();
+        let legacy = SettingsStore::new(legacy_path.clone());
+        let (enabled, volume) = legacy.voice_cue_settings().unwrap();
+        assert!(!enabled);
+        assert_eq!(volume, sayall_core::DEFAULT_VOICE_CUE_VOLUME);
+        let _ = std::fs::remove_file(legacy_path);
 
         let _ = std::fs::remove_file(path);
     }

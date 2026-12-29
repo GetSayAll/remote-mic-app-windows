@@ -288,14 +288,14 @@ vi.mock("../lib/bridge", async (importOriginal) => {
 });
 
 beforeEach(() => {
-  // 语音提示音默认桩（issue #652）：每个用例都从"开启 + 70%"起步，独立可跑。
-  mocks.getVoiceCueSettings.mockResolvedValue({ enabled: true, volume: 0.7 });
+  // 语音提示音默认桩（issue #652）：每个用例都从"默认关闭 + 70%"起步，独立可跑。
+  mocks.getVoiceCueSettings.mockResolvedValue({ enabled: false, volume: 0.7 });
   mocks.setVoiceCueEnabled.mockImplementation(async (enabled: boolean) => ({
     enabled,
     volume: 0.7,
   }));
   mocks.setVoiceCueVolume.mockImplementation(async (volume: number) => ({
-    enabled: true,
+    enabled: false,
     volume,
   }));
   mocks.getVbCableServiceInstalled.mockResolvedValue(false);
@@ -341,13 +341,13 @@ function stubConnectionPageBridge(): void {
     }));
     mocks.getGainDb.mockResolvedValue(0);
     mocks.setGainDb.mockImplementation(async (gainDb: number) => gainDb);
-    mocks.getVoiceCueSettings.mockResolvedValue({ enabled: true, volume: 0.7 });
+    mocks.getVoiceCueSettings.mockResolvedValue({ enabled: false, volume: 0.7 });
     mocks.setVoiceCueEnabled.mockImplementation(async (enabled: boolean) => ({
       enabled,
       volume: 0.7,
     }));
     mocks.setVoiceCueVolume.mockImplementation(async (volume: number) => ({
-      enabled: true,
+      enabled: false,
       volume,
     }));
     mocks.openVbCableDownloadPage.mockResolvedValue(undefined);
@@ -3289,6 +3289,19 @@ describe("connection page voice cue", () => {
     vi.clearAllMocks();
   });
 
+  it("新配置默认不勾选、音量 70%", async () => {
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+
+    const toggle = wrapper.find<HTMLInputElement>('input[name="voice-cue-enabled"]');
+    const slider = wrapper.find<HTMLInputElement>('input[name="voice-cue-volume"]');
+    expect(toggle.element.checked).toBe(false);
+    expect(slider.element.value).toBe("70");
+    expect(wrapper.text()).toContain("70%");
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("读取已保存的提示音设置并渲染开关、音量与说明", async () => {
     mocks.getVoiceCueSettings.mockResolvedValue({ enabled: true, volume: 0.4 });
     const wrapper = mount(ConnectionPage, { props: { runtime } });
@@ -3306,18 +3319,19 @@ describe("connection page voice cue", () => {
     wrapper.unmount();
   });
 
-  it("关闭开关才保存，并以保存返回值回显", async () => {
-    mocks.setVoiceCueEnabled.mockResolvedValueOnce({ enabled: false, volume: 0.7 });
+  it("打开开关才保存，并以保存返回值回显", async () => {
+    mocks.setVoiceCueEnabled.mockResolvedValueOnce({ enabled: true, volume: 0.7 });
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
     const toggle = wrapper.find<HTMLInputElement>('input[name="voice-cue-enabled"]');
+    expect(toggle.element.checked).toBe(false);
 
-    await toggle.setValue(false);
+    await toggle.setValue(true);
     await flushPromises();
 
     expect(mocks.setVoiceCueEnabled).toHaveBeenCalledTimes(1);
-    expect(mocks.setVoiceCueEnabled).toHaveBeenCalledWith(false);
-    expect(toggle.element.checked).toBe(false);
+    expect(mocks.setVoiceCueEnabled).toHaveBeenCalledWith(true);
+    expect(toggle.element.checked).toBe(true);
     wrapper.unmount();
   });
 
@@ -3362,6 +3376,7 @@ describe("connection page voice cue", () => {
   });
 
   it("开关保存失败：恢复原状态并就地给出原因", async () => {
+    mocks.getVoiceCueSettings.mockResolvedValue({ enabled: true, volume: 0.7 });
     const wrapper = mount(ConnectionPage, { props: { runtime } });
     await flushPromises();
     const toggle = wrapper.find<HTMLInputElement>('input[name="voice-cue-enabled"]');
