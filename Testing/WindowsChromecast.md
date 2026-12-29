@@ -51,6 +51,7 @@
   - 语音无输出根因：A3 物理松键时遥控器已上报 `AUDIO_STOP 00 02`，应用随后又对物理流补发 `MIC_CLOSE`，并且第二次物理按下（HTT 流进行中）时锁存定时器补发 `MIC_OPEN`，导致后续捕获流无音频（`atvv_audio_notify callback_count` 只有 67/25 帧）。修复（仅 frame_size=240 的 A3 固件）：物理流已由遥控器结束时不补发 `MIC_CLOSE`；物理手势进行中延后 `MIC_OPEN` 锁存写入；宿主捕获流结束时仍按精确 id 关闭。探针对照：A3 `MIC_OPEN 0C 01` 捕获流约 33fps/240B（GET_CAPS、throughput 连接参数、`MIC_EXTEND 0E` 均不影响）；物理 HTT 流按人声门控只推人声帧，静默期为 0 帧属固件正常行为。
   - 2.0.17 安装版上的 A3 普通键/语音与旧 A0 回归真机复验 `deferred`。
   - **2.0.18 真机按键与原生抑制（2026-12-29）**：A3 HOGP 通知值实测为不带 Report ID 的 2 字节 `[code, 00]`（Windows Raw Input 才补成 `[01, code, 00]`），采集器兜底已兼容 2–5 字节解码器认可布局，按键恢复（方向/返回/音量+/静音/OK/YouTube/Netflix/Power 均 `cast_key edge → map_edges`）。A3 的 HID 消费页同时会让 Windows 生成原生 VK（Home→`0xAC` Browser Home、Back→`0xA6`、方向→`0x25-0x28`、静音/音量→`0xAD-0xAF`），造成“映射 + 原生”双发（主页会同时触发原生 Browser Home）。修复：Raw Input 收到 A3 `[01 code 00]` 报告时按映射短暂武装对应原生 VK，key_host 门控钩子只吞掉命中武装的原生边沿（配对防粘键；物理键盘同名键仍透传；`active_remote_model` 非 Chromecast 不启用）。真机复验页面交互与 `VolumeDown` 是否上报 `deferred`。
+  - **2.0.21 收尾（2026-12-29）**：Windows 把 A3 HID 消费键转出的原生 VK 标为 `LLKHF_INJECTED`，旧门控对注入事件一律放行导致主页仍双发；2.0.21 为本应用 SendInput 注入加 `dwExtraInfo` 标记并扩展 key_host `kind=gate ... extra=` 协议，门控放行自家注入、对 A3 注入型原生键执行吞键。用户确认主页恢复单响应。音量−：受控测试 Raw HID 17 次、映射 17 次、系统音量实际变化 17 次（1:1）；用户退出无线麦后仍“重按才行、轻按/快按无反应”，判定为遥控器音量− 侧键硬件/固件接触问题，非软件吞键。全新机器未重启时 BthPort ETW 脱敏对 Chromecast onboarding 的影响仍为已知 `deferred` 重启边界（ETW 单源下不因原生吞键引入）。
 
 ## 向导连接入口（2026-12-26，对齐 Mac）
 

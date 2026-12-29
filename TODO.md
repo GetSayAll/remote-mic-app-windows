@@ -17,7 +17,8 @@
 - [x] 新款 A3 / FW 26.5 补充（2026-12-28）：识别 A3 服务（11 个，含 HOGP HID 0x1812）与 10 字节 `CAPS_RESP`（帧长 240）；普通键最终统一走 BthPort ETW 单一路线（移除 Chromecast Raw Input 解码）：意图管道 v3 增加 `cast=` 地址，采集器按目标地址标记 Chromecast 连接并转发 ≤16 字节 ATT 通知，管线按目标地址/首通知绑定，`CastKeyTracker` 60ms 同键防抖合并 A3 主页重复按压，旧 A0 发现绑定与 RC003 路径保持；语音音频按 `audio_epoch` 丢弃切流旧包，回调通知计数/末帧年龄写入 `atvv_audio_notify` 诊断，`is_atvv_control_payload` 兼容 10 字节 CAPS。自动化 `passed`：`sayall-windows` 900 passed / 24 ignored、`sayall-bth-etw-collector` 11 passed。
 - [x] 2.0.16 安装版 A3 真机定位与修复（2026-12-29）：HOGP 常驻链路缺少 `ConnectionComplete` 导致采集器丢弃通知——在 `cast_target` 已声明且连接无映射时兜底放行 A3 `[01 code 00]` 报告给首通知绑定（其它连接/形态仍丢弃）；A3（frame_size=240）物理流已由遥控器 `AUDIO_STOP` 结束后不再补发 `MIC_CLOSE`，物理手势进行中延后 `MIC_OPEN` 锁存，避免 HTT 拆流零音频；锁存日志补音频回调计数。自动化 `passed`：collector 12 passed、`sayall-windows` 定向 23 passed（含兜底路由、延后锁存、A3/A0 物理关流分支单测）。
 - [x] 2.0.18 按键恢复与原生键抑制（2026-12-29）：采集器兜底兼容 A3 HOGP 2 字节 `[code,00]` 通知（2–5 字节解码器认可布局），普通键恢复映射；Raw Input 收到 A3 HID 报告时武装对应原生 VK，key_host 门控只吞武装命中的原生边沿（Home `0xAC`/Back `0xA6`/方向 `0x25-0x28`/音量 `0xAD-0xAF`），保留 DOWN/UP 配对防粘键且物理键盘同名键透传。自动化 `passed`：collector 12 passed、`sayall-windows` chromecast 定向 24 passed。
-- [ ] `deferred`：2.0.19 安装版验证主页单响应（无原生 Browser Home 双发）、音量−上报与映射、旧款 A0 与 RC001/RC003 回归。
+- [x] 2.0.21 真机复验（2026-12-29）：Home 单响应已由用户确认（`chromecast_native decide vk=0xAC swallow=true always=true`；Windows 把 A3 原生 HID 消费键标成 `LLKHF_INJECTED`，已用 `dwExtraInfo` 标记本应用注入并扩展 gate ASK 放行自家注入、吞掉原生键）。VolumeDown 在受控测试中 Raw HID 17 次 → 映射 17 次 → 系统音量变化 17 次（1:1）；用户退出无线麦后仍“轻按/快按无反应、重按才行”，判定为遥控器音量− 侧键硬件/固件接触问题（非软件吞键）；软件侧无法对未发出的报文做映射。
+- [ ] `deferred`：旧款 A0 与 RC001/RC003 回归；全新机器首次安装未重启时 BthPort ETW 脱敏（`cast_keys notice=truncated`）下 Chromecast onboarding 按键观察需临时通道（尚未实现，单源 ETW 下该重启边界与原生吞键无关）。
 
 ## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 
