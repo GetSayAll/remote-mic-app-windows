@@ -984,6 +984,45 @@ mod tests {
         ));
     }
 
+    // 使用发布流程的 pwsh 和真实清单生成器，避免手写 JSON 掩盖类型转换错误。
+    #[test]
+    fn generated_manifest_preserves_rollout_for_tauri() {
+        let root = std::env::temp_dir().join(format!(
+            "sayall-manifest-{}-{}",
+            std::process::id(),
+            generate_rollout_client_id()
+        ));
+        let bundle = root.join("target/release/bundle/nsis");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(root.join("src-tauri")).unwrap();
+        std::fs::write(
+            root.join("src-tauri/tauri.conf.json"),
+            r#"{"version":"1.2.3"}"#,
+        )
+        .unwrap();
+        std::fs::write(bundle.join("SayAll_1.2.3_x64-setup.exe"), "test").unwrap();
+        std::fs::write(bundle.join("SayAll_1.2.3_x64-setup.exe.sig"), "sig").unwrap();
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/generate-updater-manifest.ps1");
+        let output = std::process::Command::new("pwsh")
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(script)
+            .args(["-Tag", "v1.2.3", "-RepositoryRoot"])
+            .arg(&root)
+            .output()
+            .expect("需要发布流程所用的 PowerShell 7 (pwsh)");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = std::fs::read(root.join("artifacts/windows-release/latest.json")).unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let release: tauri_plugin_updater::RemoteRelease = serde_json::from_slice(&bytes).unwrap();
+        assert!(release.pub_date.is_some());
+        assert_eq!(phased_rollout_interval(&raw), Some(86_400));
+    }
+
     #[test]
     fn phased_rollout_interval_accepts_only_positive_safe_integers() {
         assert_eq!(phased_rollout_interval(&serde_json::json!({})), None);

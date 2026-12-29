@@ -22,9 +22,9 @@ Set-StrictMode -Version Latest
 
 $rolloutIntervalText = $PhasedRolloutInterval.Trim()
 if ($rolloutIntervalText -eq "0") {
-    $phasedRolloutInterval = 0
+    $rolloutSeconds = 0L
 } elseif ($rolloutIntervalText -match '^[1-9][0-9]{0,15}$' -and [long]$rolloutIntervalText -le 9007199254740991) {
-    $phasedRolloutInterval = [long]$rolloutIntervalText
+    $rolloutSeconds = [long]$rolloutIntervalText
 } else {
     throw "PhasedRolloutInterval 必须是 0 或 1-9007199254740991 之间的正整数（秒）：$PhasedRolloutInterval"
 }
@@ -77,8 +77,8 @@ $manifest = [ordered]@{
     notes = "无线麦 SayAll Windows 版 $Tag"
     pub_date = $pubDate
 }
-if ($phasedRolloutInterval -gt 0) {
-    $manifest.phased_rollout_interval = $phasedRolloutInterval
+if ($rolloutSeconds -gt 0) {
+    $manifest.phased_rollout_interval = $rolloutSeconds
 }
 $manifest.platforms = [ordered]@{
     "windows-x86_64" = [ordered]@{
@@ -109,8 +109,10 @@ if ($parsed.version -ne $version -or $parsed.platforms.'windows-x86_64'.url -ne 
     throw "latest.json round-trip self-check failed: $manifestPath"
 }
 $parsedInterval = $parsed.PSObject.Properties["phased_rollout_interval"]
-if ($phasedRolloutInterval -gt 0) {
-    if ($null -eq $parsedInterval -or [long]$parsedInterval.Value -ne $phasedRolloutInterval) {
+if ($rolloutSeconds -gt 0) {
+    if ($null -eq $parsedInterval -or
+        ($parsedInterval.Value -isnot [long] -and $parsedInterval.Value -isnot [int]) -or
+        $parsedInterval.Value -ne $rolloutSeconds) {
         throw "latest.json round-trip self-check failed: phased_rollout_interval"
     }
 } elseif ($null -ne $parsedInterval) {
@@ -120,7 +122,7 @@ if ($phasedRolloutInterval -gt 0) {
 Write-Host "Updater manifest generated: $manifestPath"
 Write-Host "Version: $version (tag $Tag)"
 Write-Host "Download URL: $downloadUrl"
-Write-Host "Phased rollout interval: $phasedRolloutInterval seconds (0 = immediate full rollout)"
+Write-Host "Phased rollout interval: $rolloutSeconds seconds (0 = immediate full rollout)"
 Write-Host "Signature length: $($signature.Length) chars"
 Write-Host "Staged release assets:"
 foreach ($name in @("latest.json", $assetName, $signatureAssetName, "SHA256SUMS.txt")) {

@@ -22,6 +22,12 @@
   `updater.check.ok source=… available=false reason=phased_rollout`、写状态失败
   `updater.check.rollout.state_write result=failed`。
 
+## 发布清单回归
+
+`cargo test -p sayall-windows-app generated_manifest_preserves_rollout_for_tauri` 使用与发布相同的
+PowerShell 7（`pwsh`）生成默认清单。测试使用合成安装器和签名，要求 Tauri 能读到发布时间，
+且客户端从原始 JSON 读到整数 `86400`。旧夹具只比较转换后的数值，不能证明 JSON 类型正确。
+
 ## 自动化验证（已执行，2026-12-29）
 
 - `cargo test -p sayall-windows-app updater::tests`：17 passed / 1 ignored（新增
