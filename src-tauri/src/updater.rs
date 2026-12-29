@@ -425,6 +425,17 @@ fn phased_rollout_deferral(
     })
 }
 
+/// 灰度绕过原因（对齐 Mac）：手动“检查更新”优先；预览通道不参与灰度。
+fn rollout_bypass_reason(user_initiated: bool, include_prereleases: bool) -> Option<&'static str> {
+    if user_initiated {
+        Some("user_initiated")
+    } else if include_prereleases {
+        Some("preview_channel")
+    } else {
+        None
+    }
+}
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -508,10 +519,19 @@ fn finish_check(
                         "check.rollout.deferred source={source} version={} group={} interval_s={interval_secs} eligible_in_s={}",
                         update.version, deferral.group, deferral.remaining_secs
                     ));
-                    note(format!(
-                        "check.ok source={source} available=false reason=phased_rollout took_ms={}",
-                        elapsed_ms(started)
-                    ));
+                    if check_result_is_current(&state.update_check_generation, generation) {
+                        note(format!(
+                            "check.ok source={source} available=false reason=phased_rollout took_ms={}",
+                            elapsed_ms(started)
+                        ));
+                    } else {
+                        note(format!(
+                            "check.ignored source={source} reason=superseded current={} latest={} took_ms={}",
+                            update.current_version,
+                            update.version,
+                            elapsed_ms(started)
+                        ));
+                    }
                     return up_to_date_info(app, state, generation);
                 }
             }
@@ -591,13 +611,7 @@ pub async fn check_app_update(
     };
     // 灰度放量只约束后台检查（启动/每日自动检查、设置页信息查询）：手动"检查更新"
     // 绕过；预览通道不参与（Windows 预览用户同样自动检查，需立即看到预览版）。
-    let rollout_bypass = if user_initiated {
-        Some("user_initiated")
-    } else if include_prereleases {
-        Some("preview_channel")
-    } else {
-        None
-    };
+    let rollout_bypass = rollout_bypass_reason(user_initiated, include_prereleases);
     let platform = Arc::clone(&state.platform);
 
     if let Some(endpoint) = resolve_endpoint_override()? {
@@ -1075,6 +1089,14 @@ mod tests {
             phased_rollout_deferral(&raw, version, None, pub_date_unix, client_id),
             None
         );
+    }
+
+    #[test]
+    fn rollout_bypass_applies_only_to_manual_checks_and_preview_channel() {
+        assert_eq!(rollout_bypass_reason(true, false), Some("user_initiated"));
+        assert_eq!(rollout_bypass_reason(true, true), Some("user_initiated"));
+        assert_eq!(rollout_bypass_reason(false, true), Some("preview_channel"));
+        assert_eq!(rollout_bypass_reason(false, false), None);
     }
 
     #[test]
