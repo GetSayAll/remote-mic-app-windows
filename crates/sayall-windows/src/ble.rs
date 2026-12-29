@@ -8191,18 +8191,24 @@ pub(crate) fn spawn_uncached_service_refresh(address: u64) {
                 let operation =
                     BluetoothLEDevice::FromBluetoothAddressAsync(address).map_err(windows_error)?;
                 let device = wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_refresh_device")?;
-                let operation = device
-                    .GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)
-                    .map_err(windows_error)?;
-                let result = wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_refresh_services")?;
-                let status = result.Status().map_err(windows_error)?;
-                require_success(status, "刷新 GATT 服务列表")?;
-                let count = result
-                    .Services()
-                    .ok()
-                    .and_then(|list| list.Size().ok())
-                    .unwrap_or(0);
-                Ok(count as usize)
+                let count = (|| -> Result<usize, PlatformError> {
+                    let operation = device
+                        .GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)
+                        .map_err(windows_error)?;
+                    let result =
+                        wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_refresh_services")?;
+                    let status = result.Status().map_err(windows_error)?;
+                    require_success(status, "刷新 GATT 服务列表")?;
+                    let count = result
+                        .Services()
+                        .ok()
+                        .and_then(|list| list.Size().ok())
+                        .unwrap_or(0);
+                    Ok(count as usize)
+                })();
+                // 辅助设备对象用完即关，避免长期占用同一对端设备的服务句柄。
+                let _ = device.Close();
+                count
             })();
             match outcome {
                 Ok(count) => gatt_note(format!("gatt_refresh result=passed services={count}")),

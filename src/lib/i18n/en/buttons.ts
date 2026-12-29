@@ -1,6 +1,7 @@
 // English strings for buttons. Key = exact Chinese source passed to t().
 export default {
   "未连接遥控器": "No remote connected",
+  "语音键无法使用，查看解决方法": "Voice button unavailable. View fix",
   "保存锁定当前按键设置失败，请重试。": "Could not save the Lock Current Button setting. Try again.",
   "总开关已更新": "Master switch updated",
   "{button} · {trigger}：{summary}": "{button} · {trigger}: {summary}",

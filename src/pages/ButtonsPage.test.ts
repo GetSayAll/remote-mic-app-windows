@@ -3196,6 +3196,91 @@ describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector
     physicalPage.unmount();
   });
 
+  it("Windows 持续拒绝语音服务时，头部状态行换成可点击的解决方法入口并记录曝光", async () => {
+    // 2026-12-28 用户日志：故障期间一直在按键页，排查卡只在连接页，用户看不到。
+    const denied: RuntimeSnapshot = {
+      ...runtime,
+      platform: {
+        ...runtime.platform,
+        connection: {
+          ...runtime.platform.connection,
+          phase: "reconnecting",
+          reconnectAttempt: 6,
+          gattAccessDenied: true,
+        },
+        rawInput: { ...runtime.platform.rawInput, phase: "ready", matchedDeviceCount: 1 },
+      },
+    };
+    const page = mount(ButtonsPage, { props: { runtime: denied } });
+    await flushPromises();
+
+    const link = page.find(".remote-info-repair-link");
+    expect(link.exists()).toBe(true);
+    expect(link.text()).toBe("语音键无法使用，查看解决方法");
+    // 不新增行：状态行让位给入口，卡片高度与布局不变。
+    expect(page.find(".remote-info-status").exists()).toBe(false);
+    expect(reportFrontendEventSpy).toHaveBeenCalledWith({
+      event: "access_denied_hint",
+      phase: "shown",
+      result: "unknown",
+      reason: "scope_connection_attempt_6_hid_ready_matched_1",
+      detail: "buttons_page",
+    });
+
+    await link.trigger("click");
+    expect(page.emitted("navigate")).toEqual([["connection"]]);
+    page.unmount();
+  });
+
+  it("正常连接与普通重连不改变头部卡片：不出现被拒入口、状态行照常显示", async () => {
+    const page = mount(ButtonsPage, { props: { runtime } });
+    await flushPromises();
+    expect(page.find(".remote-info-status").exists()).toBe(true);
+    expect(page.find(".remote-info-repair-link").exists()).toBe(false);
+    page.unmount();
+
+    // 重连未满 5 次：即使最近一次是访问被拒，也不提前打扰。
+    const transient: RuntimeSnapshot = {
+      ...runtime,
+      platform: {
+        ...runtime.platform,
+        connection: {
+          ...runtime.platform.connection,
+          phase: "reconnecting",
+          reconnectAttempt: 2,
+          gattAccessDenied: true,
+        },
+      },
+    };
+    const transientPage = mount(ButtonsPage, { props: { runtime: transient } });
+    await flushPromises();
+    expect(transientPage.find(".remote-info-status").exists()).toBe(true);
+    expect(transientPage.find(".remote-info-repair-link").exists()).toBe(false);
+    transientPage.unmount();
+
+    // 普通重连（非访问被拒）：状态行照常显示。
+    const ordinary: RuntimeSnapshot = {
+      ...runtime,
+      platform: {
+        ...runtime.platform,
+        connection: {
+          ...runtime.platform.connection,
+          phase: "reconnecting",
+          reconnectAttempt: 6,
+          gattAccessDenied: false,
+        },
+      },
+    };
+    const ordinaryPage = mount(ButtonsPage, { props: { runtime: ordinary } });
+    await flushPromises();
+    expect(ordinaryPage.find(".remote-info-status").exists()).toBe(true);
+    expect(ordinaryPage.find(".remote-info-repair-link").exists()).toBe(false);
+    expect(reportFrontendEventSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ event: "access_denied_hint" }),
+    );
+    ordinaryPage.unmount();
+  });
+
   it("点空状态卡「立即重新连接」：扫描已配对设备，按型号连回当前遥控器", async () => {
     vi.mocked(scanPairedRemotes).mockResolvedValue([
       { id: "rc001-id", name: "小米蓝牙语音遥控器", model: "rc001", isSupportedCandidate: true },

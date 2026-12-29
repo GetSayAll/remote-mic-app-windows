@@ -318,6 +318,10 @@ fn service_from_all_services(
         if service.Uuid().ok() == Some(uuid) {
             return ServicePathAttempt::passed(service, status_code, Some(count));
         }
+        // Windows 会把未 Close 的 128-bit GattDeviceService 记为 in use，
+        // 后续特征枚举可能返回 AccessDenied（MS Q&A #909251）；不匹配的
+        // 服务对象立即释放。匹配到的 ATVV 服务由调用方在探测失败时 Close。
+        let _ = service.Close();
     }
     ServicePathAttempt::failed(
         PlatformError::VoiceServiceMissing,

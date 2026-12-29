@@ -16,6 +16,7 @@ const props = withDefaults(
     actionDisabled?: boolean;
     actionTitle?: string;
     selectable?: boolean;
+    repairLinkLabel?: string | null;
   }>(),
   {
     tone: "pending",
@@ -25,10 +26,11 @@ const props = withDefaults(
     actionDisabled: false,
     actionTitle: undefined,
     selectable: true,
+    repairLinkLabel: null,
   },
 );
 
-const emit = defineEmits<{ select: []; action: [] }>();
+const emit = defineEmits<{ select: []; action: []; repair: [] }>();
 
 const showBattery = computed(() => {
   const snapshot = props.connection;
@@ -63,7 +65,16 @@ function onKeydown(event: KeyboardEvent): void {
     </div>
     <div class="remote-device-system" :title="systemName">{{ systemName }}</div>
     <div class="remote-device-bottom">
-      <span class="device-status">
+      <button
+        v-if="repairLinkLabel"
+        class="remote-info-repair-link"
+        type="button"
+        @click.stop="emit('repair')"
+        @keydown.stop
+      >
+        {{ repairLinkLabel }}
+      </button>
+      <span v-else class="device-status">
         <span class="status-dot" :class="tone"></span>
         <span class="device-status-text" :title="status">{{ status }}</span>
       </span>

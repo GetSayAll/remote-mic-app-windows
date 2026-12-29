@@ -697,7 +697,11 @@ fn connected_hid_devices(exclude: &[u64]) -> Result<Vec<(u64, BluetoothLEDevice)
         let mut is_hid = false;
         for index in 0..count {
             if let Ok(service) = list.GetAt(index) {
-                if service.Uuid().ok() == Some(HID_SERVICE_UUID) {
+                let matched = service.Uuid().ok() == Some(HID_SERVICE_UUID);
+                // 只判断服务 UUID，拿到答案后立即释放，避免未 Close 的
+                // GattDeviceService 被 Windows 记为 in use（MS Q&A #909251）。
+                let _ = service.Close();
+                if matched {
                     is_hid = true;
                     break;
                 }

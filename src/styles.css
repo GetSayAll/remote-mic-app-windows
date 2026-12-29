@@ -647,6 +647,39 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
 /* 副标题这一行兼作「全按键支持」开关的失败原因位（2026-10-10 定稿）：
    平时是页面副标题，失败时改说原因——同一行内切换，不插行、不顶动画布。 */
 .page-subtitle.is-failure { color: var(--warning-text); font-weight: 600; }
+/* 语音服务被 Windows 持续拒绝时替换状态行的可点击入口（issue #621）：等行高、不插行。 */
+.remote-info-card .remote-info-repair-link {
+  min-width: 0;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--warning-text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.remote-info-card .remote-info-repair-link:hover { text-decoration: underline; }
+.remote-device-card .remote-info-repair-link {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--warning-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.remote-device-card .remote-info-repair-link:hover { text-decoration: underline; }
+
 /* 键位方案作用域条：固定在页头下，方案多时只滚动胶囊。
    2026-12-21：胶囊只展示一行并横向滚动（不换行、不显示滚动条）；鼠标悬停时
    普通滚轮由 ButtonsPage 映射为横向滚动。 */
