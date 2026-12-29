@@ -1043,6 +1043,7 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .cue-slider { width: 100%; accent-color: var(--accent); }
 .cue-slider:disabled { cursor: wait; opacity: 0.6; }
 .cue-value { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); }
+.cue-help { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; }
 
 /* ---- 连接页 Mac 风格概览（2026-11-29）----
    左：遥控器状态与真机图 + 设备选择；右：移动端 + 语音设备；

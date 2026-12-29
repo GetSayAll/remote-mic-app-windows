@@ -430,21 +430,23 @@ impl SettingsStore {
 
     /// 保存语音提示音开关；返回落盘后的 `(enabled, volume)` 供界面回显。
     pub fn save_voice_cue_enabled(&self, enabled: bool) -> Result<(bool, f32), String> {
-        self.update("保存语音提示音设置", move |settings| {
+        let mut saved = (enabled, sayall_core::DEFAULT_VOICE_CUE_VOLUME);
+        self.update("保存语音提示音设置", |settings| {
             settings.voice_cue_enabled = enabled;
+            saved = (settings.voice_cue_enabled, settings.voice_cue_volume);
         })?;
-        let settings = self.load()?;
-        Ok((settings.voice_cue_enabled, settings.voice_cue_volume))
+        Ok(saved)
     }
 
     /// 保存语音提示音音量（0–1，越界钳制）；返回落盘后的 `(enabled, volume)`。
     pub fn save_voice_cue_volume(&self, volume: f32) -> Result<(bool, f32), String> {
         let normalized = normalize_voice_cue_volume(volume);
-        self.update("保存语音提示音设置", move |settings| {
+        let mut saved = (true, normalized);
+        self.update("保存语音提示音设置", |settings| {
             settings.voice_cue_volume = normalized;
+            saved = (settings.voice_cue_enabled, settings.voice_cue_volume);
         })?;
-        let settings = self.load()?;
-        Ok((settings.voice_cue_enabled, settings.voice_cue_volume))
+        Ok(saved)
     }
 
     /// 读取语音提示音设置 `(enabled, volume)`。

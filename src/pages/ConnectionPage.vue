@@ -1143,7 +1143,7 @@ onUnmounted(() => {
             <span class="cue-value">{{ voiceCueVolume }}%</span>
           </div>
         </div>
-        <p class="muted gain-help">
+        <p class="muted cue-help">
           {{ t("开始和结束收音时播放提示音，音量可调；使用系统默认播放设备发声。") }}
         </p>
         <p v-if="voiceCueError" class="error-text" role="alert">{{ voiceCueError }}</p>

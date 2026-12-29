@@ -3352,6 +3352,21 @@ describe("connection page voice cue", () => {
     expect(wrapper.text()).toContain("30%");
     wrapper.unmount();
   });
+
+  it("开关保存失败：恢复原状态并就地给出原因", async () => {
+    const wrapper = mount(ConnectionPage, { props: { runtime } });
+    await flushPromises();
+    const toggle = wrapper.find<HTMLInputElement>('input[name="voice-cue-enabled"]');
+    expect(toggle.element.checked).toBe(true);
+
+    mocks.setVoiceCueEnabled.mockRejectedValueOnce(new Error("保存设置失败：磁盘只读"));
+    await toggle.setValue(false);
+    await flushPromises();
+
+    expect(wrapper.find('[role="alert"]').text()).toContain("提示音设置没有保存");
+    expect(toggle.element.checked).toBe(true);
+    wrapper.unmount();
+  });
 });
 
 describe("connection page interface language", () => {
@@ -3440,6 +3455,9 @@ describe("connection page interface language", () => {
     }
     expect(wrapper.find(".gain-label").text()).not.toMatch(han);
     expect(wrapper.find(".gain-help").text()).not.toMatch(han);
+    expect(wrapper.find(".cue-toggle").text()).not.toMatch(han);
+    expect(wrapper.find(".cue-toggle").text()).toBe("Voice cues");
+    expect(wrapper.find(".cue-help").text()).not.toMatch(han);
     for (const card of voicePage.findAll(".tool-card")) {
       expect(card.text()).not.toMatch(han);
     }
@@ -3453,6 +3471,7 @@ describe("connection page interface language", () => {
     expect(voicePage.find(".voice-input-header h1").text()).toBe("语音输入");
     expect(voicePage.find(".col-subtitle").text()).toBe("下载安装后切换语音输入法");
     expect(wrapper.find(".gain-label").text()).toBe("增益");
+    expect(wrapper.find(".cue-toggle").text()).toBe("语音提示音");
     wrapper.unmount();
     voicePage.unmount();
   });

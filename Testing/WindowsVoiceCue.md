@@ -13,8 +13,8 @@
 
 ## 自动化
 
-- Rust：`cargo test -p sayall-windows --lib voice_cue`（6 例：上行/下行方向、首尾静音与幅度上限、平方音量曲线与钳制、配对状态机去重/中止、虚拟声卡判定与日志分类）；`cargo test -p sayall-core settings`（默认开启 + 0.7、越界/NaN 钳制、旧配置兼容、往返）；`cargo test -p sayall-windows-app voice_cue_settings`（设置落盘、只改单字段、钳制与读回）。
-- 前端：`vitest run src/pages/ConnectionPage.test.ts`（新增 `connection page voice cue` 4 例：读取渲染、开关保存回显、滑块只在 change 保存、失败回退；英文界面无中文残留）；`src/lib/i18n.test.ts`。
+- Rust：`cargo test -p sayall-windows --lib voice_cue`（7 例：上行/下行方向、首尾静音与幅度上限、平方音量曲线与钳制、配对状态机去重/中止、虚拟声卡判定与日志分类、双声道交织字节布局）；`cargo test -p sayall-core settings`（默认开启 + 0.7、越界/NaN 钳制、旧配置兼容、往返）；`cargo test -p sayall-windows-app voice_cue_settings`（设置落盘、只改单字段、钳制与读回）。
+- 前端：`vitest run src/pages/ConnectionPage.test.ts`（新增 `connection page voice cue` 5 例：读取渲染、开关保存回显、滑块只在 change 保存、滑块失败回退、开关失败回退；英文界面文案无中文残留）；`src/lib/i18n.test.ts`。
 - 仿真：`src/runtime-simulation.ts` 新增提示音开关/音量经真实 IPC 落盘与重新进入连接页后的恢复断言。
 
 ## 真机验收（deferred）

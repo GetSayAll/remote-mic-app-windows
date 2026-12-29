@@ -18,6 +18,7 @@
 
 use sayall_core::{normalize_voice_cue_volume, DEFAULT_VOICE_CUE_VOLUME};
 use std::sync::Mutex;
+#[cfg(windows)]
 use std::time::Duration;
 
 /// 提示音采样率：与语音渲染管线一致（16 kHz）。
@@ -188,15 +189,7 @@ struct CueConfig {
     volume: f32,
 }
 
-impl Default for CueConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            volume: DEFAULT_VOICE_CUE_VOLUME,
-        }
-    }
-}
-
+#[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CueCommand {
     kind: CueKind,
@@ -530,11 +523,6 @@ mod playback {
     }
 }
 
-#[cfg(not(windows))]
-fn enqueue(_command: CueCommand) -> bool {
-    false
-}
-
 #[cfg(windows)]
 fn enqueue(command: CueCommand) -> bool {
     playback::enqueue(command)
@@ -645,5 +633,15 @@ mod tests {
             ),
             "virtual_cable"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dual_mono_interleaves_each_sample_into_both_channels() {
+        let bytes = interleave_dual_mono(&[1, -1, 0x1234]);
+        assert_eq!(bytes.len(), 3 * 4);
+        assert_eq!(&bytes[0..4], &[0x01, 0x00, 0x01, 0x00]);
+        assert_eq!(&bytes[4..8], &[0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(&bytes[8..12], &[0x34, 0x12, 0x34, 0x12]);
     }
 }
