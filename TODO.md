@@ -7,8 +7,8 @@
 - [x] 官网私有仓 `prepare-windows-update-feeds.mjs`：校验 `phased_rollout_interval` 为正整数 JS 安全整数，否则拒绝发布；合法值原样透传到 stable/preview 清单。
 - [x] 自动化 `passed`：`cargo test -p sayall-windows-app updater::tests` 17 passed / 1 ignored（新增 5 个灰度分组/延迟/绕过/持久化用例）；`cargo fmt --all -- --check`；`pnpm test` 68 文件 1092 passed；`pnpm exec vue-tsc --noEmit`；PS 5.1 夹具实测 `generate-updater-manifest.ps1` 默认 86400 / 43200 / 0 省略 / 6 类非法值拒绝、tag 注释解析 7/7；私有仓 `node --test scripts/prepare-windows-update-feeds.test.mjs` 12/12 passed。
 - [x] 本地更新测试实例 E2E `passed`（2026-12-29）：public-only release 测试实例（宿主 `edf5142a`，临时 config：http 端点 + CDP 9222，version 2.0.6，热缓存构建 2m56s）+ 本地 feed `127.0.0.1:8787` + CDP invoke：首启无状态文件建 `update-rollout.json`（随机 group 0 立即可见）、受控 group 6 后台 `rollout.deferred eligible_in_s=518399`、手动 `bypass reason=user_initiated`、预览 `bypass reason=preview_channel`、关预览恢复 deferred、过去 2 天 `eligible_in_s=345600`、满 6 天 available、字段缺失/字面 0 fail-open、重启后 group 6 持久 deferred；测试后 appdata 按备份还原（哈希一致）、已装 2.0.22 未动并重启。详见 [Testing/WindowsPhasedUpdateRollout.md](Testing/WindowsPhasedUpdateRollout.md)。
-- [ ] `deferred`：五组件注入安装包与真实 CDN/GitHub 端点发布验收（含安装版设置页手动按钮真实点击、真实 7 天逐组放量、状态文件损坏自愈真机）。
-## issue #621 复核：按键页「语音键无法使用」入口与排查卡曝光补记（2026-12-29）
+- [ ] `deferred`：五组件注入安装包与真实 CDN/GitHub 端点发布验收（含安装版设置页手动按钮真实点击、真实 7 天逐组放量、状态文件损坏自愈
+：按键页「语音键无法使用」入口与排查卡曝光补记（2026-12-29）
 
 - [x] 背景：2.0.6 实验 C 日志（`experiment-c-after-20261229.rmlog`，受控解密）确认移除并重新扫描 CM591 适配器后仍 54/54 次完整发现为 4 条 GATT 路径 `gatt_status=3` + 第 5 条 selector `FromIdAsync` 无服务对象 → 根因定位为本次开机 Windows 配对/GATT 记录失效（非应用、非适配器设备节点、非遥控器）；详见 `Bugs/2026-12-26-rc003-reboot-gatt-access-denied.md`。
 - [x] 日志缺口 1：用户故障期间一直在按键页，排查卡只在连接页 → `ButtonsPage.vue` 遥控器信息卡片的状态行在同条件（`shouldShowAccessDeniedRepairHint`）下换成可点击入口「语音键无法使用，查看解决方法」（跳转连接页，不插行、不改变卡片高度），曝光记 `frontend event=access_denied_hint … detail=buttons_page`；样式 `.remote-info-card .remote-info-repair-link`、英文翻译同步。
