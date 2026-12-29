@@ -2718,7 +2718,9 @@ const mobileOnlyControl = computed(() =>
   isMobileOnlyControl(props.runtime?.phoneRemote, connectionInfo.value?.phase),
 );
 const remoteInfoTitle = computed(() =>
-  mobileOnlyControl.value ? t("无线麦 SayAll 移动端") : deviceLabel.value,
+  mobileOnlyControl.value
+    ? t("无线麦 SayAll 移动端")
+    : connectionPhaseLabel(connectionInfo.value?.phase ?? "idle"),
 );
 const remoteInfoStatus = computed(() =>
   mobileOnlyControl.value
