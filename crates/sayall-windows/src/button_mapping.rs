@@ -2441,6 +2441,7 @@ fn engine_worker(
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
                     let edges = lane.merger.update_keyboard_at(event, at);
+                    note_phone_origins(&state, &edges, false);
                     // 遥控器键盘事件的按压边沿：原生动作已进 OS，标记待对冲。
                     for edge in &edges {
                         if edge.is_pressed {
@@ -2467,6 +2468,7 @@ fn engine_worker(
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
                     let edges = lane.merger.update_hid_usages_at(usages, at);
+                    note_phone_origins(&state, &edges, false);
                     handle_lane_edges!(lane, edges, now);
                 }
             }
@@ -2496,11 +2498,13 @@ fn engine_worker(
             EngineMessage::SourceEdge { source, edge, at } => {
                 if let Some(lane) = lanes.get_mut(&None) {
                     let now = Instant::now();
+                    let phone_origin = source == crate::raw_input::InputSource::Phone;
                     let (edges, accepted) =
                         lane.merger
                             .apply_source_edge_at(edge.button, edge.is_pressed, source, at);
+                    note_phone_origins(&state, &edges, phone_origin);
                     // 门控吞下的按压：原生动作未进 OS，清除待对冲标记。
-                    if edge.is_pressed && accepted {
+                    if edge.is_pressed && accepted && !phone_origin {
                         lane.native_pending.remove(&edge.button);
                     }
                     handle_lane_edges!(lane, edges, now);
