@@ -50,6 +50,7 @@
   - 普通键无响应根因：Windows HOGP 让 A3 的 LE 链路常驻，升级/重启服务或应用后采集器没有看到该连接的 `ConnectionComplete`，`by_connection` 为空导致所有 `CastNotification` 被丢弃（应用日志只有 `cast_keys action=activate`，无 `bind`）。修复：`cast_target` 已声明且连接没有地址映射时，采集器仅兜底放行 A3 报告形态 `[0x01, code, 0x00]`（按下/松开）的小通知，应用走既有 `cast_keys action=bind source=first_notification`；已知地址不匹配的连接与其它形态/截断通知仍丢弃。自动化覆盖 `cast_routing_falls_back_for_unmapped_a3_hid_reports`。
   - 语音无输出根因：A3 物理松键时遥控器已上报 `AUDIO_STOP 00 02`，应用随后又对物理流补发 `MIC_CLOSE`，并且第二次物理按下（HTT 流进行中）时锁存定时器补发 `MIC_OPEN`，导致后续捕获流无音频（`atvv_audio_notify callback_count` 只有 67/25 帧）。修复（仅 frame_size=240 的 A3 固件）：物理流已由遥控器结束时不补发 `MIC_CLOSE`；物理手势进行中延后 `MIC_OPEN` 锁存写入；宿主捕获流结束时仍按精确 id 关闭。探针对照：A3 `MIC_OPEN 0C 01` 捕获流约 33fps/240B（GET_CAPS、throughput 连接参数、`MIC_EXTEND 0E` 均不影响）；物理 HTT 流按人声门控只推人声帧，静默期为 0 帧属固件正常行为。
   - 2.0.17 安装版上的 A3 普通键/语音与旧 A0 回归真机复验 `deferred`。
+  - **2.0.18 真机按键与原生抑制（2026-12-29）**：A3 HOGP 通知值实测为不带 Report ID 的 2 字节 `[code, 00]`（Windows Raw Input 才补成 `[01, code, 00]`），采集器兜底已兼容 2–5 字节解码器认可布局，按键恢复（方向/返回/音量+/静音/OK/YouTube/Netflix/Power 均 `cast_key edge → map_edges`）。A3 的 HID 消费页同时会让 Windows 生成原生 VK（Home→`0xAC` Browser Home、Back→`0xA6`、方向→`0x25-0x28`、静音/音量→`0xAD-0xAF`），造成“映射 + 原生”双发（主页会同时触发原生 Browser Home）。修复：Raw Input 收到 A3 `[01 code 00]` 报告时按映射短暂武装对应原生 VK，key_host 门控钩子只吞掉命中武装的原生边沿（配对防粘键；物理键盘同名键仍透传；`active_remote_model` 非 Chromecast 不启用）。真机复验页面交互与 `VolumeDown` 是否上报 `deferred`。
 
 ## 向导连接入口（2026-12-26，对齐 Mac）
 

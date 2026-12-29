@@ -45,6 +45,28 @@ pub fn is_atvv_control_payload(payload: &[u8]) -> bool {
         || (matches!(payload.len(), 7 | 9 | 10) && payload.first() == Some(&0x0B))
 }
 
+/// Raw Input 里 A3 的 3 字节 HID 报告（含 Report ID）→ Windows 会给同一
+/// 按键生成的原生虚拟键码。用于在映射动作之外压掉系统原生副作用
+/// （如 Home 的 `VK_BROWSER_HOME` 打开浏览器）。
+pub fn native_vk_for_hid_report(report: &[u8]) -> Option<u32> {
+    let code = match report {
+        [0x01, code, 0x00] | [code, 0x00] => *code,
+        _ => return None,
+    };
+    Some(match code {
+        0x03 => 0x26, // Up
+        0x04 => 0x28, // Down
+        0x05 => 0x25, // Left
+        0x06 => 0x27, // Right
+        0x08 => 0xAD, // Mute
+        0x0A => 0xAC, // Browser Home
+        0x0B => 0xA6, // Browser Back
+        0x0C => 0xAF, // Volume Up
+        0x0D => 0xAE, // Volume Down
+        _ => return None,
+    })
+}
+
 /// Legacy report-1 index / vendor notification code → semantic button.
 pub fn cast_button_for_legacy_index(index: u8) -> Option<RemoteButton> {
     Some(match index {
@@ -235,6 +257,22 @@ impl CastKeyTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_a3_hid_reports_to_native_virtual_keys() {
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x0A, 0x00]), Some(0xAC));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x0B, 0x00]), Some(0xA6));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x03, 0x00]), Some(0x26));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x04, 0x00]), Some(0x28));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x05, 0x00]), Some(0x25));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x06, 0x00]), Some(0x27));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x08, 0x00]), Some(0xAD));
+        assert_eq!(native_vk_for_hid_report(&[0x0C, 0x00]), Some(0xAF));
+        assert_eq!(native_vk_for_hid_report(&[0x0D, 0x00]), Some(0xAE));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x00, 0x00]), None);
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x07, 0x00]), None);
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x0A]), None);
+    }
 
     #[test]
     fn recognizes_atvv_control_payloads_separately_from_keys() {

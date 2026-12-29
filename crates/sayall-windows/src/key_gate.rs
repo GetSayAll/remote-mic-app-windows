@@ -321,6 +321,14 @@ mod windows_impl {
     static REMOTE_CONNECTED: AtomicBool = AtomicBool::new(false);
     static LISTENER_ACTIVE: AtomicBool = AtomicBool::new(false);
     static SWALLOWED_EDGES: AtomicU64 = AtomicU64::new(0);
+    static CHROMECAST_NATIVE_ARMED: [AtomicU64; 256] = {
+        #[allow(clippy::declare_interior_mutable_const)]
+        const ZERO: AtomicU64 = AtomicU64::new(0);
+        [ZERO; 256]
+    };
+    static CHROMECAST_CLOCK: OnceLock<std::time::Instant> = OnceLock::new();
+    const CHROMECAST_NATIVE_ARM_WINDOW_MS: u64 = 250;
+    const CHROMECAST_NATIVE_WAIT_MS: u64 = 30;
     /// 有界武装等待超时的泄漏计数（历史口径）。
     ///
     /// 2026-12-05 additive 变更移除了按下沿的武装等待，此计数恒为 0；
@@ -655,6 +663,74 @@ mod windows_impl {
         }
     }
 
+    fn is_chromecast_native_vk(vk_code: u32) -> bool {
+        matches!(
+            vk_code,
+            0xAC | 0xA6 | 0x25 | 0x26 | 0x27 | 0x28 | 0xAD | 0xAE | 0xAF
+        )
+    }
+
+    fn chromecast_now_ms() -> u64 {
+        CHROMECAST_CLOCK
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64
+    }
+
+    /// Raw Input 收到 A3 的 HID 按键报告时武装对应原生 VK（短窗）。
+    pub(crate) fn arm_chromecast_native(vk_code: u32) {
+        if let Some(slot) = CHROMECAST_NATIVE_ARMED.get(vk_code as usize) {
+            let until = chromecast_now_ms()
+                .saturating_add(CHROMECAST_NATIVE_ARM_WINDOW_MS)
+                .max(1);
+            slot.store(until, Ordering::Relaxed);
+        }
+    }
+
+    fn chromecast_native_armed(vk_code: u32) -> bool {
+        CHROMECAST_NATIVE_ARMED
+            .get(vk_code as usize)
+            .is_some_and(|slot| {
+                let until = slot.load(Ordering::Relaxed);
+                until != 0 && chromecast_now_ms() <= until
+            })
+    }
+
+    fn handle_chromecast_native(vk_code: u32, make_code: u16, is_key_up: bool) -> bool {
+        let key_id = (vk_code as u16, make_code);
+        if is_key_up {
+            let swallow =
+                HOLD_PAIRING.with(|pairing| take_up_pairing(&mut pairing.borrow_mut(), key_id));
+            if swallow {
+                SWALLOWED_EDGES.fetch_add(1, Ordering::Relaxed);
+            }
+            return swallow;
+        }
+        let existing = HOLD_PAIRING.with(|pairing| pairing.borrow().get(&key_id).copied());
+        if existing == Some(true) {
+            return true;
+        }
+        let mut swallow = chromecast_native_armed(vk_code);
+        if !swallow && existing != Some(false) {
+            let deadline = std::time::Instant::now()
+                + std::time::Duration::from_millis(CHROMECAST_NATIVE_WAIT_MS);
+            while std::time::Instant::now() < deadline {
+                if chromecast_native_armed(vk_code) {
+                    swallow = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        HOLD_PAIRING.with(|pairing| {
+            pairing.borrow_mut().insert(key_id, swallow);
+        });
+        if swallow {
+            SWALLOWED_EDGES.fetch_add(1, Ordering::Relaxed);
+        }
+        swallow
+    }
+
     /// 处理一条键盘事件；返回是否吞键。只在钩子线程执行。
     fn handle_keyboard(
         vk_code: u32,
@@ -671,6 +747,11 @@ mod windows_impl {
         // `HELD_HOTKEY_MODS`）。必须放在吞键/透传分支之前——修饰键本身不吞，
         // 但它决定了随后按键算不算"打字"。
         track_hotkey_mods(vk_code, is_key_up);
+        if is_chromecast_native_vk(vk_code)
+            && crate::ble::active_remote_model() == Some(crate::RemoteModel::Chromecast)
+        {
+            return handle_chromecast_native(vk_code, make_code, is_key_up);
+        }
         let Some(button) = button_for_keyboard(vk_code as u16, make_code) else {
             // 普通键盘键（字母/数字等）：透传。观察窗口记录按下沿。
             if !is_key_up {
@@ -1092,15 +1173,19 @@ pub use windows_impl::{
 /// 宿主消息路径（key_host 读线程调用；仅 crate 内可见）。
 #[cfg(windows)]
 pub(crate) use windows_impl::{
-    handle_host_event, report_host_disconnected, report_host_hook_state,
+    arm_chromecast_native, handle_host_event, report_host_disconnected, report_host_hook_state,
 };
 
 #[cfg(not(windows))]
-pub(crate) use fallback::{handle_host_event, report_host_disconnected, report_host_hook_state};
+pub(crate) use fallback::{
+    arm_chromecast_native, handle_host_event, report_host_disconnected, report_host_hook_state,
+};
 
 #[cfg(not(windows))]
 mod fallback {
     use crate::raw_input::ButtonEdge;
+
+    pub(crate) fn arm_chromecast_native(_vk_code: u32) {}
 
     #[derive(Debug, Default)]
     pub struct KeyGate;
