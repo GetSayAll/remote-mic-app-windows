@@ -710,6 +710,21 @@ mod windows_impl {
         matches!(vk_code, 0xAC | 0xA6)
     }
 
+    /// 是否进入 Chromecast 原生键抑制。只处理 Windows 从 A3 HID 消费键转出的
+    /// **注入**事件（`LLKHF_INJECTED`、非本应用 `dwExtraInfo`）：物理键盘事件
+    /// 永不进入抑制（保持零影响与零等待），本应用自己的映射注入照常放行。
+    pub(super) fn chromecast_native_suppression_applies(
+        injected: bool,
+        own_injected: bool,
+        vk_code: u32,
+        active_model: Option<crate::RemoteModel>,
+    ) -> bool {
+        injected
+            && !own_injected
+            && is_chromecast_native_vk(vk_code)
+            && active_model == Some(crate::RemoteModel::Chromecast)
+    }
+
     fn handle_chromecast_native(vk_code: u32, make_code: u16, is_key_up: bool) -> bool {
         let key_id = (vk_code as u16, make_code);
         if is_key_up {
@@ -769,22 +784,23 @@ mod windows_impl {
         let injected = flags.contains(LLKHF_INJECTED);
         let own_injected =
             injected && extra_info == crate::send_input::SAYALL_INJECTED_EXTRA_INFO as u64;
-        // 维护"非 Shift 修饰键按住"状态：观察窗口计数判据之一（见
-        // `HELD_HOTKEY_MODS`）。必须放在吞键/透传分支之前——修饰键本身不吞，
-        // 但它决定了随后按键算不算"打字"。
-        track_hotkey_mods(vk_code, is_key_up);
         // Windows 把 A3 HID 消费页转出的原生 VK 标成 INJECTED；不能用通用的
         // "注入一律放行"把它放过去，否则主页原生 Browser Home 会与映射双发。
-        // 本应用自己的映射注入带专属 dwExtraInfo 标记，照常放行。
-        if is_chromecast_native_vk(vk_code)
-            && !own_injected
-            && crate::ble::active_remote_model() == Some(crate::RemoteModel::Chromecast)
-        {
+        if chromecast_native_suppression_applies(
+            injected,
+            own_injected,
+            vk_code,
+            crate::ble::active_remote_model(),
+        ) {
             return handle_chromecast_native(vk_code, make_code, is_key_up);
         }
         if injected {
             return false;
         }
+        // 维护"非 Shift 修饰键按住"状态：观察窗口计数判据之一（见
+        // `HELD_HOTKEY_MODS`）。必须放在吞键/透传分支之前——修饰键本身不吞，
+        // 但它决定了随后按键算不算"打字"。
+        track_hotkey_mods(vk_code, is_key_up);
         let Some(button) = button_for_keyboard(vk_code as u16, make_code) else {
             // 普通键盘键（字母/数字等）：透传。观察窗口记录按下沿。
             if !is_key_up {
@@ -1425,6 +1441,61 @@ mod tests {
         assert!(pairing.is_empty(), "全吞条目同样在 UP 沿清除");
         // 配对未知（钩子中途启动）→ 放行。
         assert!(!windows_impl::take_up_pairing(&mut pairing, (0x5D, 0x5D)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chromecast_native_suppression_only_targets_foreign_injected_remote_keys() {
+        use crate::RemoteModel;
+        // 物理键盘（非注入）即使 Chromecast 正在使用也绝不进入原生键抑制：
+        // 不吞键、不做 30ms 等待。
+        for vk in [0xAC, 0xA6, 0x25, 0x26, 0x27, 0x28, 0xAD, 0xAE, 0xAF] {
+            assert!(
+                !windows_impl::chromecast_native_suppression_applies(
+                    false,
+                    false,
+                    vk,
+                    Some(RemoteModel::Chromecast)
+                ),
+                "vk=0x{vk:02X}"
+            );
+        }
+        // Windows 从 A3 HID 消费键转出的原生 VK（INJECTED、无本应用 dwExtraInfo）：命中。
+        assert!(windows_impl::chromecast_native_suppression_applies(
+            true,
+            false,
+            0xAC,
+            Some(RemoteModel::Chromecast)
+        ));
+        assert!(windows_impl::chromecast_native_suppression_applies(
+            true,
+            false,
+            0xAE,
+            Some(RemoteModel::Chromecast)
+        ));
+        // 本应用自己的映射注入（带专属 dwExtraInfo）：放行。
+        assert!(!windows_impl::chromecast_native_suppression_applies(
+            true,
+            true,
+            0xAE,
+            Some(RemoteModel::Chromecast)
+        ));
+        // 非 Chromecast 型号、非原生键、未连接：不介入。
+        assert!(!windows_impl::chromecast_native_suppression_applies(
+            true,
+            false,
+            0xAC,
+            Some(RemoteModel::Rc003)
+        ));
+        assert!(!windows_impl::chromecast_native_suppression_applies(
+            true,
+            false,
+            0x41,
+            Some(RemoteModel::Chromecast)
+        ));
+        assert!(!windows_impl::chromecast_native_suppression_applies(
+            true, false, 0xAC, None
+        ));
     }
 
     #[cfg(windows)]

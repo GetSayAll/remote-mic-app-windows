@@ -883,6 +883,17 @@ describe("buttons mapping page", () => {
     expect(topOf("音量 −")).toBeCloseTo(237.6, 1);
     expect(voiceCard.attributes("style")).toContain("313.6px");
     expect(topOf("静音键")).toBeCloseTo(389.6, 1);
+    // 对齐 Mac laneOffset：只有确定键（第 8 条连线）右列走线上抬 14px，语音卡连线不上抬。
+    const paths = wrapper.findAll(".mapping-connections path");
+    expect(paths).toHaveLength(15);
+    const curveY = (index: number): { startY: number; control1Y: number } => {
+      const numbers = (paths[index]!.attributes("d") ?? "").match(/-?[\d.]+/g)?.map(Number) ?? [];
+      return { startY: numbers[1]!, control1Y: numbers[3]! };
+    };
+    const okCurve = curveY(7);
+    expect(okCurve.control1Y).toBeCloseTo(okCurve.startY - 14, 1);
+    const voiceCurve = curveY(14);
+    expect(voiceCurve.control1Y).toBeCloseTo(voiceCurve.startY, 1);
   });
 
   it("clicking the voice card opens the voice input page", async () => {

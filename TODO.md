@@ -1,6 +1,5 @@
 # TODO
 
-<<<<<<< HEAD
 ## Chromecast 语音遥控器接入（2026-12-24）
 
 - [x] 型号识别与连接：`RemoteModel::Chromecast`、配对扫描白名单 `Chromecast Remote`、型号标签与图标/示意图；语音沿用现有 ATVV 管线，按型号隔离小米 F5 抑制（Chromecast 默认点按开关：第一次点按锁存持续流、第二次点按结束；`04` 先于 `08` 到达，关闭确认 `AUDIO_STOP 0x00` 不结束会话）。
@@ -20,6 +19,7 @@
 - [x] 2.0.21 真机复验（2026-12-29）：Home 单响应已由用户确认（`chromecast_native decide vk=0xAC swallow=true always=true`；Windows 把 A3 原生 HID 消费键标成 `LLKHF_INJECTED`，已用 `dwExtraInfo` 标记本应用注入并扩展 gate ASK 放行自家注入、吞掉原生键）。VolumeDown 在受控测试中 Raw HID 17 次 → 映射 17 次 → 系统音量变化 17 次（1:1）；用户退出无线麦后仍“轻按/快按无反应、重按才行”，判定为遥控器音量− 侧键硬件/固件接触问题（非软件吞键）；软件侧无法对未发出的报文做映射。
 - [ ] `deferred`：旧款 A0 与 RC001/RC003 回归；全新机器首次安装未重启时 BthPort ETW 脱敏（`cast_keys notice=truncated`）下 Chromecast onboarding 按键观察需临时通道（尚未实现，单源 ETW 下该重启边界与原生吞键无关）。
 - [x] Chromecast 按键页布局与真机图对齐 Mac（2026-12-29）：按 `ChromecastMappingCanvas` 移植 650px 画布、72px 卡片、76px 行距、左列 7 键 / 右列 7 键+固定语音卡（第 5 行）、确认键右列连线 laneOffset -14；真机图替换为 411×1353 竖版素材并按 155×510 等比显示；同步「信源键」、语音卡「固定语音输入」文案与英文翻译。自动化 `passed`：前端全量 `pnpm test` 68 文件 1107 passed、`vue-tsc --noEmit`、`pnpm build`；浏览器预览截图（1067×772@2x）核对布局与图片 `passed`；安装版桌面进程内视觉复验 `deferred`。
+- [x] 二轮代码评审修复（2026-12-29）：原生键抑制只处理 Windows 从 A3 HID 转出的注入事件（非本应用 `dwExtraInfo`）且型号为 Chromecast，物理键盘方向/音量/主页键不再被吞、不再产生 30ms 门控等待，注入修饰键也不再写入 `HELD_HOTKEY_MODS`；按键页 `laneOffsetY` 只挂在确定键上，语音卡连线不再误用 -14px 上抬（对齐 Mac `laneOffset`）；清理 `TODO.md` 残留合并冲突标记。自动化 `passed`：`cargo fmt --all -- --check`、`cargo test --workspace`（`sayall-windows` 910 passed / 26 ignored、`sayall-windows-app` 260 passed / 2 ignored、collector 12 passed）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`、前端全量 `pnpm test` 68 文件 1107 passed、`pnpm build`；真机复验 `deferred`。
 
 ## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 
@@ -29,7 +29,6 @@
 - [x] 自动化 `passed`：`scripts/ci-preflight.ps1` 全 8 步通过：前端 68 文件 1091 passed（新增深色模式芯片/摘要/预设提示/组合动作步骤用例）、`pnpm build`（vue-tsc + vite）；`cargo test --workspace`（sayall-windows 884 passed / 26 ignored，sayall-windows-app 256 passed / 2 ignored；含按键动作往返/不可连发/异步调度与失败上报、个性化配置双向转换、组合动作步骤校验/分发/导出拒绝）；`cargo check --workspace`；`cargo check -p sayall-windows-app --features runtime-simulation`。
 - [x] 本机实测 `passed`：`system_appearance::tests::toggles_real_registry_and_restores` 与 `queued_requests_toggle_in_order_and_restore`（`--ignored`，真实注册表）连续切换两次并恢复原值、广播成功（`before=(1,1) → after_first=(0,0) mode=Dark broadcast=true → after_second=(1,1) mode=Light`）；浏览器预览（vite + Chrome CDP，1066×800）按键页「系统与媒体」中英文均可见「切换深色模式 / Toggle Dark Mode」芯片、无快捷键提示、点击后摘要与选中态正确、无水平溢出；组合动作页动作卡/步骤详情检查通过。
 - [ ] `deferred`：出测试包后在安装版用遥控器按键分别验证按键动作与组合动作步骤（浅色→深色→浅色、已打开应用/资源管理器实际刷新）。
->>>>>>> origin/main
 
 ## 渲染输出默认左右同声（issue #643，2026-12-28）
 

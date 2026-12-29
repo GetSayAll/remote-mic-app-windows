@@ -465,6 +465,8 @@ interface Placement {
   targetY: number;
   /** 所在列的卡片序号（0 起）；相邻卡片额外增加 CARD_GAP_EXTRA 的纵向间距。 */
   gapIndex?: number;
+  /** Chromecast 确定键右列连线额外上抬（px），对齐 Mac `laneOffset`；其它卡片不设。 */
+  laneOffsetY?: number;
 }
 
 /** 按键卡片布局表：对齐 Mac RemoteMappingLayout.buttonPlacements。 */
@@ -505,7 +507,7 @@ const CHROMECAST_PLACEMENTS: Placement[] = [
   { button: "youtube", side: "left", anchor: [0.2263, 0.5772], targetY: chromecastRow(5) },
   { button: "power", side: "left", anchor: [0.2238, 0.6899], targetY: chromecastRow(6) },
   // 右列（7 个可配置键；语音卡固定在第 5 行，此处跳过 row(4)）
-  { button: "ok", side: "right", anchor: [0.4647, 0.1449], targetY: chromecastRow(0) },
+  { button: "ok", side: "right", anchor: [0.4647, 0.1449], targetY: chromecastRow(0), laneOffsetY: -14 },
   { button: "right", side: "right", anchor: [0.7494, 0.1449], targetY: chromecastRow(1) },
   { button: "volume_up", side: "right", anchor: [0.945, 0.2268], targetY: chromecastRow(2) },
   { button: "volume_down", side: "right", anchor: [0.945, 0.303], targetY: chromecastRow(3) },
@@ -634,10 +636,9 @@ function connectionPath(placement: Placement): string {
   const direction = placement.side === "left" ? -1 : 1;
   const distance = Math.min(70, Math.max(34, Math.abs(end.x - start.x) * 0.58));
   const endpointDistance = Math.min(42, Math.max(24, distance * 0.6));
-  // 对齐 Mac ChromecastMappingCanvas：确定键锚点在方向环中心，右列走线上抬 14px，
-  // 避免与右方向键的曲线在窄宽度下交叉。
-  const laneOffset =
-    isChromecast.value && placement.button === "ok" && placement.side === "right" ? -14 : 0;
+  // 对齐 Mac ChromecastMappingCanvas：只有确定键（select）右列连线走 laneOffset
+  // 上抬 14px，避免与右方向键的曲线在窄宽度下交叉；语音卡连线不套用。
+  const laneOffset = placement.laneOffsetY ?? 0;
   const control1 = { x: start.x + direction * distance, y: start.y + laneOffset };
   const control2 = {
     x: end.x - direction * endpointDistance,
