@@ -41,19 +41,41 @@
 - 官网私有仓 `node --test apps/official-sites/sayall-app/scripts/prepare-windows-update-feeds.test.mjs`：
   12/12 passed（字段原样透传到 stable/preview 清单，非法值拒绝发布）。
 
+## 本地更新测试实例 E2E（passed，2026-12-29）
+
+测试对象：本分支（宿主 `edf5142a`）public-only release 测试实例
+（`pnpm tauri build --no-bundle --ci --config src-tauri/tauri.updater-test.conf.json`；
+临时 config 仅本机使用：允许 http 更新端点 + `additionalBrowserArgs=--remote-debugging-port=9222`，
+version 2.0.6；复用主检出 release 热缓存，构建 2m56s；二进制含 `phased_rollout_interval` 标记）。
+本地 feed：`127.0.0.1:8787` 静态 `latest.json`（version 2.0.7，`SAYALL_UPDATER_ENDPOINT` 覆盖端点），
+`SAYALL_GATT_LOG` 指向独立证据文件；CDP 直连主 WebView 调 `window.__TAURI_INTERNALS__.invoke`。
+测试后优雅退出测试实例，`%APPDATA%\app.getsayall.remote-mic.windows` 按备份还原
+（`settings.json`/`launch-state.json` 哈希一致、删除测试新建 `update-rollout.json`），
+重新启动已装 2.0.22 应用；已装目录未改动。脚本与证据：私有仓 `.build/rollout-e2e-20261229/`。
+
+| 场景 | 操作 | 结果 |
+| --- | --- | --- |
+| 首次无状态文件启动 | 清单 `phased_rollout_interval=86400`、`pub_date=now` | 新建 `update-rollout.json`（随机 clientId，哈希算得 group=0），`check.ok available=true`（组 0 发布即见） |
+| 受控 group 6 后台检查 | 写入 `clientId=e167febb…`，CDP `check_app_update {userInitiated:false}` | `available=false`；`rollout.deferred version=2.0.7 group=6 interval_s=86400 eligible_in_s=518399`（≈6×86400） |
+| 手动检查绕过 | CDP `{userInitiated:true}` | `available=true version=2.0.7`；`rollout.bypass reason=user_initiated` |
+| 预览通道绕过 | 开启预览偏好后 `{userInitiated:false}` | `available=true`；`rollout.bypass reason=preview_channel` |
+| 关闭预览恢复约束 | 关闭预览偏好后 `{userInitiated:false}` | 重新 deferred（`eligible_in_s=518374`） |
+| `pub_date` 已过 2 天 | 清单 `now-172800` | deferred，`eligible_in_s=345600`（=4×86400，已扣已过时间） |
+| 已达本组放量时间 | 清单 `now-518520`（过 6 天+120s） | `available=true`，无 bypass/deferred 日志 |
+| 字段缺失 / 字面 `0` | 清单省略字段 / `phased_rollout_interval: 0` | 均 `available=true`、无灰度日志（fail-open） |
+| 重启持久化 | 优雅退出后重新启动（同状态文件、新清单 `pub_date=now`） | 新 pid 启动自动检查 `rollout.deferred group=6 eligible_in_s=518392`，状态文件未重写 |
+
+已覆盖路径：真实前端启动自动检查（`checkAppUpdate(false)` → IPC 参数契约）、真实 Rust 更新器
+请求本地清单、日志落盘、状态文件创建与持久化。边界：public-only 测试实例（非五组件安装包）、
+本地端点（非真实 CDN/GitHub）、未真实点击设置页手动按钮（前端 purpose→`userInitiated` 由 vitest
+覆盖；本 E2E 直接以 CDP invoke 同一 command）。
+
 ## 真机验收（deferred）
 
-需在安装版配合本地/测试 feed 或测试 Release（manifest 含 `phased_rollout_interval`）执行；
-单元测试或构建不能代替：
-
-1. 本地 feed（`SAYALL_UPDATER_ENDPOINT` 指向 dev 构建可用的 http 清单，
-   `phased_rollout_interval: 86400`、`pub_date` 为当前时间）：启动静默检查后，未到本组
-   时间的机器显示“已是最新”，日志出现 `updater.check.rollout.deferred`（含 group 与
-   eligible_in_s）；把 `pub_date` 调旧或调小 interval 后同机发现更新。
-2. 同机点击“检查更新”（手动）：立即发现更新，日志
-   `updater.check.rollout.bypass … reason=user_initiated`；重开应用后自动检查重新受约束。
-3. 打开预览开关：预览清单带该字段也立即看到，日志 `reason=preview_channel`。
-4. 清单去掉字段或写 `0`（重新生成）：所有组立即发现更新。
-5. `<app_config>/update-rollout.json` 损坏后自动重建；`settings.json` 不受影响。
-6. 真实正式版发布后核对：新 Release `latest.json` 含 `phased_rollout_interval: 86400`
-   （`workflow_dispatch` 传 `0` 时不含）、官网 stable/preview feed 原样保留该字段。
+1. 五组件注入安装包（本分支合入并出包后）安装后复跑本手册场景 1–5，并真实点击设置页
+   “检查更新”按钮验证手动绕过。
+2. 真实正式版发布后核对：新 Release `latest.json` 含 `phased_rollout_interval: 86400`
+   （`workflow_dispatch` 传 `0` 或 tag 注释 `Phased-Rollout-Interval: 0` 时不含）、
+   官网 stable/preview feed 原样保留该字段，并观察真实 7 天逐组放量。
+3. 真机状态文件损坏自愈（损坏/删除 `update-rollout.json` 后后台检查自动重建）与
+   `settings.json` 不受影响。

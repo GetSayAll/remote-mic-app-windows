@@ -6,7 +6,8 @@
 - [x] 客户端：`check_app_update` 新增 `userInitiated` 参数（前端手动检查传 `true`）；正式版后台检查（启动/每日自动、设置页信息查询）按本地随机标识（`<app_config>/update-rollout.json`，不上传）+ 候选版本哈希分 7 组，`可见时间 = pub_date + 组号 × 间隔`，未到时间返回“已是最新”并写 `updater.check.rollout.deferred`；手动检查绕过（`rollout.bypass reason=user_initiated`）；预览通道不参与（`reason=preview_channel`）；字段缺失/0/非法值 fail-open 立即放行。
 - [x] 官网私有仓 `prepare-windows-update-feeds.mjs`：校验 `phased_rollout_interval` 为正整数 JS 安全整数，否则拒绝发布；合法值原样透传到 stable/preview 清单。
 - [x] 自动化 `passed`：`cargo test -p sayall-windows-app updater::tests` 17 passed / 1 ignored（新增 5 个灰度分组/延迟/绕过/持久化用例）；`cargo fmt --all -- --check`；`pnpm test` 68 文件 1092 passed；`pnpm exec vue-tsc --noEmit`；PS 5.1 夹具实测 `generate-updater-manifest.ps1` 默认 86400 / 43200 / 0 省略 / 6 类非法值拒绝、tag 注释解析 7/7；私有仓 `node --test scripts/prepare-windows-update-feeds.test.mjs` 12/12 passed。
-- [ ] `deferred`：出测试包后在安装版联调真实/本地清单验收（后台按组延迟、手动绕过、预览不参与、0 全量、状态文件损坏自愈），见 [Testing/WindowsPhasedUpdateRollout.md](Testing/WindowsPhasedUpdateRollout.md)。
+- [x] 本地更新测试实例 E2E `passed`（2026-12-29）：public-only release 测试实例（宿主 `edf5142a`，临时 config：http 端点 + CDP 9222，version 2.0.6，热缓存构建 2m56s）+ 本地 feed `127.0.0.1:8787` + CDP invoke：首启无状态文件建 `update-rollout.json`（随机 group 0 立即可见）、受控 group 6 后台 `rollout.deferred eligible_in_s=518399`、手动 `bypass reason=user_initiated`、预览 `bypass reason=preview_channel`、关预览恢复 deferred、过去 2 天 `eligible_in_s=345600`、满 6 天 available、字段缺失/字面 0 fail-open、重启后 group 6 持久 deferred；测试后 appdata 按备份还原（哈希一致）、已装 2.0.22 未动并重启。详见 [Testing/WindowsPhasedUpdateRollout.md](Testing/WindowsPhasedUpdateRollout.md)。
+- [ ] `deferred`：五组件注入安装包与真实 CDN/GitHub 端点发布验收（含安装版设置页手动按钮真实点击、真实 7 天逐组放量、状态文件损坏自愈真机）。
 
 ## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 
