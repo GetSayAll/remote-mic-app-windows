@@ -47,6 +47,14 @@
     不改变卡片高度），曝光记 `frontend event=access_denied_hint … detail=buttons_page`；
   - 打开连接页时卡片条件已满足不会补记曝光（`watch` 缺 `immediate`）→ 连接页通用排查卡
     与访问被拒排查卡的曝光监听都改为 `immediate: true`。
+- GATT 服务对象生命周期加固（2026-12-29，非本 issue 起因）：公开同类样本
+  （Microsoft Q&A #909251：未 `Close()` 的 128-bit `GattDeviceService` 被 Windows 记为
+  in use，后续特征查询返回 AccessDenied；bleak #1291 / universal_ble #400：OS 独占服务
+  AccessDenied）提示服务对象未释放可能诱发同类现象；审计发现三处只 drop 未 Close：
+  `gatt_discovery::service_from_all_services` 不匹配的服务、`voice_priority::connected_hid_devices`
+  判断 HID UUID 后的服务、`spawn_uncached_service_refresh` 的辅助 `BluetoothLEDevice`。
+  三处均补显式 `Close()`。本 issue 首次失败发生在新进程的 path1、早于这些路径执行，
+  因此不是 #621 的根因，仅作加固。
 - 验证：自动化 `passed`（明细见 TODO.md 2026-12-26 与 2026-12-29 条目）；用户侧
   已按 2.0.6 预览完成实验 A/B/C；应用内排查卡在真实安装包/按键页的视觉复核 `deferred`。
 - 隐私检查：无设备地址、个人路径、语音内容或凭据。
