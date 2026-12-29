@@ -837,7 +837,7 @@ struct AppState {
     phone_remote: Arc<dyn remote::PhoneRemoteRuntime>,
     /// check_app_update 暂存的待安装更新（install_app_update 取走）。
     /// tauri_plugin_updater::Update 未实现 Debug，用手写 impl 只呈现存在性。
-    pending_update: std::sync::Mutex<Option<tauri_plugin_updater::Update>>,
+    pending_update: std::sync::Mutex<Option<updater::PendingUpdate>>,
     /// check_app_update 的调用代次：切换预览开关会在检查进行中立即重查，
     /// 旧通道的迟到结果据此作废，不得覆盖待安装更新。
     update_check_generation: std::sync::atomic::AtomicU64,

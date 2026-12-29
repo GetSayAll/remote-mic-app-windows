@@ -347,15 +347,23 @@ fn check_result_is_current(counter: &AtomicU64, generation: u64) -> bool {
     counter.load(Ordering::SeqCst) == generation
 }
 
+fn lock_pending_update(
+    state: &AppState,
+) -> Result<std::sync::MutexGuard<'_, Option<PendingUpdate>>, String> {
+    state
+        .pending_update
+        .lock()
+        .map_err(|_| "更新状态异常，请重启应用后重试".to_owned())
+}
+
 fn up_to_date_info(
     app: &AppHandle,
     state: &AppState,
     generation: u64,
 ) -> Result<AppUpdateInfo, String> {
+    let mut pending = lock_pending_update(state)?;
     if check_result_is_current(&state.update_check_generation, generation) {
-        if let Ok(mut pending) = state.pending_update.lock() {
-            *pending = None;
-        }
+        *pending = None;
     }
     Ok(AppUpdateInfo {
         current_version: app.package_info().version.to_string(),
@@ -425,12 +433,30 @@ fn phased_rollout_deferral(
     })
 }
 
-/// 灰度绕过原因（对齐 Mac）：手动“检查更新”优先；预览通道不参与灰度。
-fn rollout_bypass_reason(user_initiated: bool, include_prereleases: bool) -> Option<&'static str> {
+/// 手动放行状态和安装候选一起替换、清除或取走，不跨进程保存。
+pub(super) struct PendingUpdate {
+    update: tauri_plugin_updater::Update,
+    manually_offered: bool,
+}
+
+struct RolloutCheck {
+    user_initiated: bool,
+    include_prereleases: bool,
+}
+
+/// 后台复查仍须从当前清单重新取得同一版本，不能复用已撤回的安装包。
+fn rollout_bypass_reason(
+    user_initiated: bool,
+    include_prereleases: bool,
+    previous_manual: Option<&str>,
+    version: &str,
+) -> Option<&'static str> {
     if user_initiated {
         Some("user_initiated")
     } else if include_prereleases {
         Some("preview_channel")
+    } else if previous_manual == Some(version) {
+        Some("previous_manual")
     } else {
         None
     }
@@ -497,11 +523,24 @@ fn finish_check(
     started: Instant,
     source: &str,
     generation: u64,
-    rollout_bypass: Option<&'static str>,
+    check: RolloutCheck,
     result: Result<Option<tauri_plugin_updater::Update>, UpdaterError>,
 ) -> Result<AppUpdateInfo, String> {
     match result {
         Ok(Some(update)) => {
+            let rollout_bypass = {
+                let pending = lock_pending_update(state)?;
+                let previous_manual = pending
+                    .as_ref()
+                    .filter(|candidate| candidate.manually_offered)
+                    .map(|candidate| candidate.update.version.as_str());
+                rollout_bypass_reason(
+                    check.user_initiated,
+                    check.include_prereleases,
+                    previous_manual,
+                    &update.version,
+                )
+            };
             if let Some(interval_secs) = phased_rollout_interval(&update.raw_json) {
                 if let Some(reason) = rollout_bypass {
                     note(format!(
@@ -542,6 +581,7 @@ fn finish_check(
                 notes: update.body.clone(),
                 date: update.date.map(|date| date.to_string()),
             };
+            let mut pending = lock_pending_update(state)?;
             if check_result_is_current(&state.update_check_generation, generation) {
                 note(format!(
                     "check.ok source={source} available=true current={} latest={} took_ms={}",
@@ -549,10 +589,10 @@ fn finish_check(
                     update.version,
                     elapsed_ms(started)
                 ));
-                *state
-                    .pending_update
-                    .lock()
-                    .map_err(|_error| "更新状态异常，请重启应用后重试".to_owned())? = Some(update);
+                *pending = Some(PendingUpdate {
+                    update,
+                    manually_offered: !check.include_prereleases && rollout_bypass.is_some(),
+                });
             } else {
                 note(format!(
                     "check.ignored source={source} reason=superseded current={} latest={} took_ms={}",
@@ -611,7 +651,10 @@ pub async fn check_app_update(
     };
     // 灰度放量只约束后台检查（启动/每日自动检查、设置页信息查询）：手动"检查更新"
     // 绕过；预览通道不参与（Windows 预览用户同样自动检查，需立即看到预览版）。
-    let rollout_bypass = rollout_bypass_reason(user_initiated, include_prereleases);
+    let check = RolloutCheck {
+        user_initiated,
+        include_prereleases,
+    };
     let platform = Arc::clone(&state.platform);
 
     if let Some(endpoint) = resolve_endpoint_override()? {
@@ -623,7 +666,7 @@ pub async fn check_app_update(
             started,
             "override",
             generation,
-            rollout_bypass,
+            check,
             updater.check().await,
         );
     }
@@ -640,7 +683,7 @@ pub async fn check_app_update(
                 started,
                 "preview-cdn",
                 generation,
-                rollout_bypass,
+                check,
                 Ok(update),
             ),
             Err(error) => {
@@ -658,7 +701,7 @@ pub async fn check_app_update(
                             started,
                             "preview-github",
                             generation,
-                            rollout_bypass,
+                            check,
                             updater.check().await,
                         )
                     }
@@ -678,7 +721,7 @@ pub async fn check_app_update(
                 started,
                 "stable-cdn",
                 generation,
-                rollout_bypass,
+                check,
                 Ok(update),
             ),
             Err(error) => {
@@ -694,7 +737,7 @@ pub async fn check_app_update(
                     started,
                     "stable-github",
                     generation,
-                    rollout_bypass,
+                    check,
                     updater.check().await,
                 )
             }
@@ -744,6 +787,12 @@ pub async fn set_app_update_preferences(
         ));
         "保存预览版更新设置失败，请稍后重试".to_owned()
     })?;
+    // 与前端通道切换同步，在新检查开始前作废旧请求和手动放行记录。
+    {
+        let mut pending = lock_pending_update(&state)?;
+        next_check_generation(&state.update_check_generation);
+        *pending = None;
+    }
     note(format!(
         "preference.save result=ok include_prereleases={include_prereleases}"
     ));
@@ -755,18 +804,18 @@ pub async fn set_app_update_preferences(
 #[tauri::command]
 pub async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let started = Instant::now();
-    let mut update = state
-        .pending_update
-        .lock()
-        .map_err(|_error| {
+    let mut update = {
+        let mut pending = lock_pending_update(&state).inspect_err(|_| {
             note("install.fail stage=state_lock error_domain=state error_code=lock_failed reason=pending_update_unavailable retryable=true".to_owned());
-            "更新状态异常，请重启应用后重试".to_owned()
-        })?
-        .take()
-        .ok_or_else(|| {
+        })?;
+        let candidate = pending.take().ok_or_else(|| {
             note("install.fail stage=no_pending_update".to_owned());
             "请先检查更新，再下载安装".to_owned()
         })?;
+        // 取走后不允许在途复查重新写入该候选。
+        next_check_generation(&state.update_check_generation);
+        candidate.update
+    };
     note(format!("install.start version={}", update.version));
     // 下载整体超时（check 的超时不作用于下载请求）。
     update.timeout = Some(DOWNLOAD_TIMEOUT);
@@ -1131,11 +1180,32 @@ mod tests {
     }
 
     #[test]
-    fn rollout_bypass_applies_only_to_manual_checks_and_preview_channel() {
-        assert_eq!(rollout_bypass_reason(true, false), Some("user_initiated"));
-        assert_eq!(rollout_bypass_reason(true, true), Some("user_initiated"));
-        assert_eq!(rollout_bypass_reason(false, true), Some("preview_channel"));
-        assert_eq!(rollout_bypass_reason(false, false), None);
+    fn rollout_bypass_applies_to_manual_checks_and_preview_channel() {
+        assert_eq!(
+            rollout_bypass_reason(true, false, None, "2.0.7"),
+            Some("user_initiated")
+        );
+        assert_eq!(
+            rollout_bypass_reason(true, true, None, "2.0.7"),
+            Some("user_initiated")
+        );
+        assert_eq!(
+            rollout_bypass_reason(false, true, None, "2.0.7"),
+            Some("preview_channel")
+        );
+        assert_eq!(rollout_bypass_reason(false, false, None, "2.0.7"), None);
+    }
+
+    #[test]
+    fn background_checks_keep_only_the_same_manual_candidate() {
+        let previous = Some("2.0.7");
+        assert_eq!(
+            rollout_bypass_reason(false, false, previous, "2.0.7"),
+            Some("previous_manual")
+        );
+        assert_eq!(rollout_bypass_reason(false, false, previous, "2.0.8"), None);
+        // 切换通道、撤回或取走安装候选后没有可沿用的手动记录。
+        assert_eq!(rollout_bypass_reason(false, false, None, "2.0.7"), None);
     }
 
     #[test]

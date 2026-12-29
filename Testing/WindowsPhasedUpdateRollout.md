@@ -10,6 +10,9 @@
   组 0 在 `pub_date` 即可见，之后每组晚一个间隔，约 6 倍间隔全量；缺失或 `0` = 立即全量。
 - 仅正式版**后台检查**（启动静默、每 24 小时自动、设置页信息查询）受灰度约束；手动
   “检查更新”传 `userInitiated=true` 绕过；预览通道不参与（Windows 预览用户同样会自动检查）。
+- 正式版手动发现更新后，在同一进程内复查同一版本，设置页信息查询及每日自动检查均应
+  返回可安装，并记录 `reason=previous_manual`。换版本时重新判定灰度。确认无更新、切换
+  通道或取走安装候选后再次检查，不能沿用上一次手动放行。
 - 发布入口：`generate-updater-manifest.ps1` 默认 `86400`，`-PhasedRolloutInterval 0`
   省略字段；`windows-release.yml` 按「workflow_dispatch 输入 > annotated tag 注释
   `Phased-Rollout-Interval: <秒>` > 默认 `86400`」解析组间隔。
@@ -34,7 +37,7 @@ PowerShell 7（`pwsh`）生成默认清单。测试使用合成安装器和签�
   `phased_rollout_interval_accepts_only_positive_safe_integers`、
   `phased_rollout_group_is_stable_and_reassigns_per_version`、
   `phased_rollout_defers_until_group_window_opens`、
-  `rollout_bypass_applies_only_to_manual_checks_and_preview_channel`、
+  `rollout_bypass_applies_to_manual_checks_and_preview_channel`、
   `rollout_client_id_persists_and_recovers_from_invalid_state`）。
 - `pnpm exec vitest run src/lib/app-update.test.ts`：30 passed（新增“仅手动检查传
   `userInitiated=true` 绕过灰度，后台与信息检查不绕过”）。
