@@ -1,8 +1,9 @@
 use sayall_core::{
     export_portable_library, import_portable_library, merge_library, normalize_gain_db,
-    sanitize_allowed_transcript_applications, validate_library, AllowedTranscriptApplication,
-    AppIconIdentifier, AppLanguage, AppSettings, MacroLibraryDocument, ThemePreference,
-    UsageStatistics, VoiceInputTool, MACRO_LIBRARY_FORMAT_VERSION, PORTABLE_MAX_BYTES,
+    normalize_voice_cue_volume, sanitize_allowed_transcript_applications, validate_library,
+    AllowedTranscriptApplication, AppIconIdentifier, AppLanguage, AppSettings,
+    MacroLibraryDocument, ThemePreference, UsageStatistics, VoiceInputTool,
+    MACRO_LIBRARY_FORMAT_VERSION, PORTABLE_MAX_BYTES,
 };
 use sayall_windows::send_input::{
     ButtonMappings, ButtonTrigger, KeyChord, KeyCode, BUTTON_MAPPINGS_SCHEMA_VERSION,
@@ -425,6 +426,31 @@ impl SettingsStore {
             settings.gain_db = normalized;
         })?;
         Ok(normalized)
+    }
+
+    /// 保存语音提示音开关；返回落盘后的 `(enabled, volume)` 供界面回显。
+    pub fn save_voice_cue_enabled(&self, enabled: bool) -> Result<(bool, f32), String> {
+        self.update("保存语音提示音设置", move |settings| {
+            settings.voice_cue_enabled = enabled;
+        })?;
+        let settings = self.load()?;
+        Ok((settings.voice_cue_enabled, settings.voice_cue_volume))
+    }
+
+    /// 保存语音提示音音量（0–1，越界钳制）；返回落盘后的 `(enabled, volume)`。
+    pub fn save_voice_cue_volume(&self, volume: f32) -> Result<(bool, f32), String> {
+        let normalized = normalize_voice_cue_volume(volume);
+        self.update("保存语音提示音设置", move |settings| {
+            settings.voice_cue_volume = normalized;
+        })?;
+        let settings = self.load()?;
+        Ok((settings.voice_cue_enabled, settings.voice_cue_volume))
+    }
+
+    /// 读取语音提示音设置 `(enabled, volume)`。
+    pub fn voice_cue_settings(&self) -> Result<(bool, f32), String> {
+        self.load()
+            .map(|settings| (settings.voice_cue_enabled, settings.voice_cue_volume))
     }
 
     pub fn usage_statistics(&self) -> Result<UsageStatistics, String> {
@@ -2483,6 +2509,41 @@ mod tests {
         assert_eq!(store.load().unwrap().gain_db, 24.0);
         assert_eq!(store.save_gain_db(f32::NAN).unwrap(), 0.0);
         assert_eq!(store.load().unwrap().gain_db, 0.0);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn voice_cue_settings_default_on_and_persist_clamped_volume() {
+        let path =
+            std::env::temp_dir().join(format!("sayall-test-voice-cue-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = SettingsStore::new(path.clone());
+
+        // 新装 / 老配置：默认开启 + 0.7 音量（issue #652）。
+        let (enabled, volume) = store.voice_cue_settings().unwrap();
+        assert!(enabled);
+        assert!((volume - sayall_core::DEFAULT_VOICE_CUE_VOLUME).abs() < f32::EPSILON);
+
+        // 关闭开关只改开关，音量保持；音量越界钳制后落盘并返回实际保存值。
+        let (enabled, volume) = store.save_voice_cue_enabled(false).unwrap();
+        assert!(!enabled);
+        assert!((volume - 0.7).abs() < f32::EPSILON);
+        let (enabled, volume) = store.save_voice_cue_volume(5.0).unwrap();
+        assert!(!enabled);
+        assert_eq!(volume, 1.0);
+        let (enabled, volume) = store.save_voice_cue_volume(-1.0).unwrap();
+        assert!(!enabled);
+        assert_eq!(volume, 0.0);
+        let (enabled, volume) = store.save_voice_cue_volume(f32::NAN).unwrap();
+        assert!(!enabled);
+        assert_eq!(volume, sayall_core::DEFAULT_VOICE_CUE_VOLUME);
+        let (enabled, volume) = store.save_voice_cue_volume(0.35).unwrap();
+        assert!(!enabled);
+        assert!((volume - 0.35).abs() < 1e-6);
+        let (enabled, volume) = store.save_voice_cue_enabled(true).unwrap();
+        assert!(enabled);
+        assert!((volume - 0.35).abs() < 1e-6);
 
         let _ = std::fs::remove_file(path);
     }

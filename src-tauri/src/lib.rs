@@ -4422,6 +4422,107 @@ async fn set_gain_db(gain_db: f32, state: tauri::State<'_, AppState>) -> Result<
     result
 }
 
+/// 语音开始/结束提示音设置（issue #652）：开关 + 音量（0–1）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceCueSettings {
+    enabled: bool,
+    volume: f32,
+}
+
+impl VoiceCueSettings {
+    fn from_saved((enabled, volume): (bool, f32)) -> Self {
+        Self { enabled, volume }
+    }
+}
+
+#[tauri::command]
+async fn get_voice_cue_settings(
+    state: tauri::State<'_, AppState>,
+) -> Result<VoiceCueSettings, String> {
+    let settings = state.settings.clone();
+    let result =
+        match tauri::async_runtime::spawn_blocking(move || settings.voice_cue_settings()).await {
+            Ok(result) => result,
+            Err(error) => Err(format!("读取语音提示音设置任务失败：{error}")),
+        };
+    sayall_windows::gatt_note(match &result {
+        Ok((enabled, volume)) => format!(
+            "audio_settings feature=voice_cue action=load phase=completed terminal_result=passed enabled={enabled} volume={volume:.2}"
+        ),
+        Err(_) => "audio_settings feature=voice_cue action=load phase=completed terminal_result=failed error_domain=settings error_code=load_failed reason=settings_load_failed retryable=true".to_owned(),
+    });
+    result.map(VoiceCueSettings::from_saved)
+}
+
+#[tauri::command]
+async fn set_voice_cue_enabled(
+    enabled: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<VoiceCueSettings, String> {
+    let started = std::time::Instant::now();
+    let settings = state.settings.clone();
+    let platform = state.platform.clone();
+    sayall_windows::gatt_note(format!(
+        "audio_settings feature=voice_cue action=save phase=requested field=enabled enabled={enabled}"
+    ));
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        let saved = settings.save_voice_cue_enabled(enabled)?;
+        platform.set_voice_cue(saved.0, saved.1);
+        Ok::<_, String>(saved)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("保存语音提示音设置任务失败：{error}")),
+    };
+    sayall_windows::gatt_note(match &result {
+        Ok((saved_enabled, volume)) => format!(
+            "audio_settings feature=voice_cue action=save phase=completed terminal_result=passed field=enabled enabled={saved_enabled} volume={volume:.2} elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "audio_settings feature=voice_cue action=save phase=completed terminal_result=failed field=enabled enabled={enabled} error_domain=settings error_code=save_failed reason=settings_save_failed retryable=true elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+    });
+    result.map(VoiceCueSettings::from_saved)
+}
+
+#[tauri::command]
+async fn set_voice_cue_volume(
+    volume: f32,
+    state: tauri::State<'_, AppState>,
+) -> Result<VoiceCueSettings, String> {
+    let started = std::time::Instant::now();
+    let settings = state.settings.clone();
+    let platform = state.platform.clone();
+    sayall_windows::gatt_note(format!(
+        "audio_settings feature=voice_cue action=save phase=requested field=volume volume={volume}"
+    ));
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        let saved = settings.save_voice_cue_volume(volume)?;
+        platform.set_voice_cue(saved.0, saved.1);
+        Ok::<_, String>(saved)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("保存语音提示音设置任务失败：{error}")),
+    };
+    sayall_windows::gatt_note(match &result {
+        Ok((enabled, saved_volume)) => format!(
+            "audio_settings feature=voice_cue action=save phase=completed terminal_result=passed field=volume enabled={enabled} volume={saved_volume:.2} elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+        Err(_) => format!(
+            "audio_settings feature=voice_cue action=save phase=completed terminal_result=failed field=volume volume={volume} error_domain=settings error_code=save_failed reason=settings_save_failed retryable=true elapsed_ms={}",
+            started.elapsed().as_millis()
+        ),
+    });
+    result.map(VoiceCueSettings::from_saved)
+}
+
 /// Vokie 安装检测的返回体（连接页用它决定显示官网入口还是“没有运行”提示）。
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -6645,6 +6746,16 @@ pub fn run() {
                 saved_settings.gain_db
             ));
 
+            // 语音提示音（开关 + 音量）：启动即推给平台，否则重启后又会按默认值响。
+            platform.set_voice_cue(
+                saved_settings.voice_cue_enabled,
+                saved_settings.voice_cue_volume,
+            );
+            sayall_windows::gatt_note(format!(
+                "audio_settings feature=voice_cue action=restore phase=completed terminal_result=passed enabled={} volume={:.2}",
+                saved_settings.voice_cue_enabled, saved_settings.voice_cue_volume
+            ));
+
             #[cfg(not(windows))]
             let _ = saved_settings;
 
@@ -7220,6 +7331,9 @@ pub fn run() {
         set_lock_mapping_selection,
         get_gain_db,
         set_gain_db,
+        get_voice_cue_settings,
+        set_voice_cue_enabled,
+        set_voice_cue_volume,
         get_transcript_history,
         set_transcript_history_enabled,
         set_transcript_audio_recording_enabled,
@@ -7414,6 +7528,9 @@ pub fn run() {
         set_lock_mapping_selection,
         get_gain_db,
         set_gain_db,
+        get_voice_cue_settings,
+        set_voice_cue_enabled,
+        set_voice_cue_volume,
         get_transcript_history,
         set_transcript_history_enabled,
         set_transcript_audio_recording_enabled,

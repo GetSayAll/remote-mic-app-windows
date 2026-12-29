@@ -29,8 +29,8 @@ pub use portable_macros::{
 };
 pub use script_auth::ScriptAuthorization;
 pub use settings::{
-    AllowedTranscriptApplication, AppIconIdentifier, AppLanguage, AppSettings, ThemePreference,
-    VoiceInputTool, VoiceTriggerMode,
+    normalize_voice_cue_volume, AllowedTranscriptApplication, AppIconIdentifier, AppLanguage,
+    AppSettings, ThemePreference, VoiceInputTool, VoiceTriggerMode, DEFAULT_VOICE_CUE_VOLUME,
 };
 pub use statistics::{
     DailyUsage, UsageStatistics, VoiceSessionUsageRecord, MAX_APPLICATION_NAME_CHARS,

@@ -1,5 +1,14 @@
 # TODO
 
+## 语音开始/结束提示音（issue #652，2026-12-29）
+
+- [x] 需求（issue #652）：开始/结束语音时各播放提示音，支持开关与音量；先调研 GitHub 同类实现（Handy / VoiceInk / Whispering，见 `ATTRIBUTION.md`）后定案。
+- [x] 声音与播放（`crates/sayall-windows/src/voice_cue.rs`）：代码合成两段 150 ms 正弦滑音（开始 D5 587 Hz → A5 880 Hz 上行、结束 A5 → D5 下行，峰值 0.25 × volume² 平方曲线，首尾淡出）；配对状态机 `CueMachine` 保证一次会话只响一对、重复收尾不重复响。独立工作线程 `sayall-voice-cue` + 最新一条优先（新提示音截断正在播的），每次经既有 `wasapi` 开流 → 16 kHz/16-bit/立体声 FL|FR（掩码 0x3）autoconvert 播放 → 播完停流关闭，单条硬预算 3 s；默认播放端点为虚拟声卡（CABLE 等）时跳过，避免提示音进入 `CABLE Output`；失败只记 `voice_cue` 日志、不影响语音。
+- [x] 触发（`crates/sayall-windows/src/ble.rs`）：`StreamStarted` 且 `audio.begin_session(generation)` 成功后响开始音；`StreamStopped` 立即响结束音；`abort_voice_session`、`invalidate_connection` 与退出清理在语音仍进行中时补结束音。`DrainCompleted` 不重复响。
+- [x] 设置与界面：`AppSettings` 新增 `voice_cue_enabled`（默认开启）/ `voice_cue_volume`（0–1，默认 0.7，`normalized()` 钳制；旧配置 `#[serde(default)]` 回落默认）；`SettingsStore::save_voice_cue_enabled/save_voice_cue_volume/voice_cue_settings`；IPC `get_voice_cue_settings` / `set_voice_cue_enabled` / `set_voice_cue_volume`（启动装载与保存均经 `platform.set_voice_cue` 同步到运行态）；连接页「语音设备」卡增益下方新增「语音提示音」开关 + 音量滑块（0–100%，松手保存、失败回退），中英文词条、`docs/product-copy.md` 名称表与用户手册同步；新增 `Testing/WindowsVoiceCue.md`。
+- [x] 自动化 `passed`：`cargo fmt --all -- --check`；`cargo test --workspace`（19 个测试目标全绿；sayall-windows 890 passed / 26 ignored，含 `voice_cue` 6 例；sayall-windows-app 257 passed / 2 ignored，含 `voice_cue_settings_default_on_and_persist_clamped_volume`；sayall-core 118 passed，含 `voice_cue_defaults_to_enabled_with_clamped_volume`）；`cargo check --workspace`；`cargo check -p sayall-windows-app --features runtime-simulation`；前端 `pnpm test` 68 文件 1095 passed（ConnectionPage 新增 4 例语音提示音用例）；`pnpm build`（vue-tsc + vite build）。`runtime-simulation.ts` 新增提示音开关/音量经真实 IPC 落盘与重进页面恢复断言（随 CI verify 执行）。
+- [ ] `deferred`：出测试包后在安装版 RC001/RC003 真机听感验收（开始/结束方向、快速短按成对、开关/音量、重启后保持）、蓝牙耳机首次提示音延迟测量、默认输出=CABLE 时跳过验证、`CABLE Output` 回录确认提示音不进转写、断连/合盖中止结束音（步骤见 `Testing/WindowsVoiceCue.md`）。
+
 ## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 
 - [x] 按键页「系统与媒体」新增系统动作「切换深色模式」（`ButtonAction::ToggleDarkMode` / `toggle_dark_mode`，英文 `Toggle Dark Mode`，对齐 Mac `toggleDarkMode`）：动作选择芯片无固定快捷键提示，点击写入按键动作，动作格摘要显示「切换深色模式」，不可按住连发；经后台串行队列异步执行、不阻塞按键引擎线程，异步失败/受理失败写 `last_error`「切换深色模式失败：…」；`test_button_mapping` 命令（仿真/测试入口）同步执行一次切换并返回快照；`BUTTON_MAPPINGS_SCHEMA_VERSION` 8→9；个性化配置导出/导入与 Mac `toggleDarkMode` 互相转换。

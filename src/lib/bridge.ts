@@ -1607,6 +1607,38 @@ export async function setGainDb(gainDb: number): Promise<number> {
   return invoke<number>("set_gain_db", { gainDb });
 }
 
+/**
+ * 语音开始/结束提示音设置（issue #652）：开关 + 音量（0–1，播放时按平方曲线缩放）。
+ * 写入返回落盘后的完整设置（越界会被后端钳制），界面用它回显。
+ */
+export interface VoiceCueSettings {
+  enabled: boolean;
+  volume: number;
+}
+
+const DEFAULT_VOICE_CUE_SETTINGS: VoiceCueSettings = { enabled: true, volume: 0.7 };
+
+export async function getVoiceCueSettings(): Promise<VoiceCueSettings> {
+  if (!isTauriRuntime()) {
+    return { ...DEFAULT_VOICE_CUE_SETTINGS };
+  }
+  return invoke<VoiceCueSettings>("get_voice_cue_settings");
+}
+
+export async function setVoiceCueEnabled(enabled: boolean): Promise<VoiceCueSettings> {
+  if (!isTauriRuntime()) {
+    return { ...DEFAULT_VOICE_CUE_SETTINGS, enabled };
+  }
+  return invoke<VoiceCueSettings>("set_voice_cue_enabled", { enabled });
+}
+
+export async function setVoiceCueVolume(volume: number): Promise<VoiceCueSettings> {
+  if (!isTauriRuntime()) {
+    return { ...DEFAULT_VOICE_CUE_SETTINGS, volume };
+  }
+  return invoke<VoiceCueSettings>("set_voice_cue_volume", { volume });
+}
+
 export async function openVbCableDownloadPage(): Promise<void> {
   if (!isTauriRuntime()) {
     window.open(VB_CABLE_DOWNLOAD_URL, "_blank", "noopener,noreferrer");

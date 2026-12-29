@@ -9,6 +9,7 @@ import {
   getOpenWindowAtLaunch,
   getRawInputSnapshot,
   getRuntimeSnapshot,
+  getVoiceCueSettings,
   listAudioEndpoints,
   learnFocusTarget,
   saveButtonMappings,
@@ -229,6 +230,43 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
   }
   assert(savedGain === 12, `仿真增益没有经 IPC 落盘：${savedGain}`);
   steps.push("连接页增益滑块经真实 IPC 落盘并读回 12 dB");
+
+  // 语音提示音（issue #652）：开关与音量滑块同样经真实 IPC 落盘并读回。
+  const cueSlider = await waitFor(
+    () => document.querySelector<HTMLInputElement>('input[name="voice-cue-volume"]'),
+    "语音设备卡提示音音量滑块",
+  );
+  const cueToggle = await waitFor(
+    () => document.querySelector<HTMLInputElement>('input[name="voice-cue-enabled"]'),
+    "语音设备卡提示音开关",
+  );
+  assert(
+    document.body.textContent?.includes("开始和结束收音时播放提示音"),
+    "提示音说明文案缺失",
+  );
+  assert(cueToggle.checked, "提示音默认应为开启");
+  cueSlider.value = "30";
+  cueSlider.dispatchEvent(new Event("input", { bubbles: true }));
+  cueSlider.dispatchEvent(new Event("change", { bubbles: true }));
+  let savedCueVolume = 1;
+  const cueVolumeDeadline = Date.now() + 10_000;
+  while (Date.now() < cueVolumeDeadline) {
+    savedCueVolume = (await getVoiceCueSettings()).volume;
+    if (Math.abs(savedCueVolume - 0.3) < 0.001) break;
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
+  }
+  assert(Math.abs(savedCueVolume - 0.3) < 0.001, `仿真提示音音量没有经 IPC 落盘：${savedCueVolume}`);
+  cueToggle.checked = false;
+  cueToggle.dispatchEvent(new Event("change", { bubbles: true }));
+  let savedCueEnabled = true;
+  const cueEnabledDeadline = Date.now() + 10_000;
+  while (Date.now() < cueEnabledDeadline) {
+    savedCueEnabled = (await getVoiceCueSettings()).enabled;
+    if (!savedCueEnabled) break;
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
+  }
+  assert(!savedCueEnabled, "仿真提示音开关没有经 IPC 落盘");
+  steps.push("连接页提示音开关与音量经真实 IPC 落盘并读回");
 
   mark("buttons_page");
   await openPage("按键", "按键映射");
@@ -665,6 +703,20 @@ async function runJourney(steps: string[]): Promise<PlatformSnapshot> {
   );
   assert(restoredGainSlider.value === "12", "增益没有从持久化设置恢复");
   steps.push("重新进入连接页后增益从持久化设置恢复为 12 dB");
+  // 提示音设置同样必须从持久化恢复：上一步已写入音量 30%、开关关闭。
+  const restoredCueSlider = await waitFor(
+    () => {
+      const slider = document.querySelector<HTMLInputElement>('input[name="voice-cue-volume"]');
+      return slider && slider.value === "30" ? slider : null;
+    },
+    "提示音音量从持久化设置恢复为 30%",
+  );
+  assert(restoredCueSlider.value === "30", "提示音音量没有从持久化设置恢复");
+  const restoredCueToggle = document.querySelector<HTMLInputElement>(
+    'input[name="voice-cue-enabled"]',
+  );
+  assert(restoredCueToggle?.checked === false, "提示音开关没有从持久化设置恢复为关闭");
+  steps.push("重新进入连接页后提示音开关与音量从持久化设置恢复");
   steps.push("五个侧栏页面均在 Windows WebView 中完成导航和渲染");
 
   mark("voice_session");

@@ -105,6 +105,9 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     /// 语音增益（dB，0–24）：推给平台侧解码管道。默认实现为空——
     /// 仿真与不支持增益的平台保持 0 dB（原始音量）。
     fn set_gain_db(&self, _gain_db: f32) {}
+    /// 语音开始/结束提示音开关与音量（0–1）：推给平台侧提示音模块。
+    /// 默认实现为空——仿真平台不放真实提示音。
+    fn set_voice_cue(&self, _enabled: bool, _volume: f32) {}
     fn voice_priority_snapshot(&self) -> VoicePrioritySnapshot {
         VoicePrioritySnapshot::default()
     }
@@ -416,6 +419,10 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn set_gain_db(&self, gain_db: f32) {
         WindowsPlatform::set_gain_db(self, gain_db)
+    }
+
+    fn set_voice_cue(&self, enabled: bool, volume: f32) {
+        WindowsPlatform::set_voice_cue(self, enabled, volume)
     }
 
     fn voice_priority_snapshot(&self) -> VoicePrioritySnapshot {

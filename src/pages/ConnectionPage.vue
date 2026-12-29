@@ -31,6 +31,7 @@ import type {
   PairedRemote,
   PhoneRemoteSnapshot,
   RuntimeSnapshot,
+  VoiceCueSettings,
   VoiceInputTool,
 } from "../lib/bridge";
 import {
@@ -42,6 +43,7 @@ import {
   getConnectionSnapshot,
   getGainDb,
   getVbCableServiceInstalled,
+  getVoiceCueSettings,
   getVoiceInputTool,
   isRecommendedVoiceEndpoint,
   listAudioEndpoints,
@@ -51,6 +53,8 @@ import {
   scanPairedRemotes,
   selectAudioEndpoint,
   setGainDb,
+  setVoiceCueEnabled,
+  setVoiceCueVolume,
 } from "../lib/bridge";
 
 const props = defineProps<{
@@ -133,6 +137,16 @@ const gainDb = ref(0);
 const savedGainDb = ref(0);
 const savingGain = ref(false);
 const gainError = ref("");
+/**
+ * 语音开始/结束提示音（issue #652）：开关 + 音量（界面 0–100%，后端存 0–1）。
+ * 与增益同一落盘语义：滑块 input 只改显示、change 才保存；保存失败回退。
+ */
+const voiceCueEnabled = ref(true);
+const voiceCueVolume = ref(70);
+const savedVoiceCueEnabled = ref(true);
+const savedVoiceCueVolume = ref(70);
+const savingVoiceCue = ref(false);
+const voiceCueError = ref("");
 /** 只用于连接页就绪文案区分 Typeless（点按）与按住说话；完整设置在「语音输入」页。 */
 const voiceInputTool = ref<VoiceInputTool | null>(null);
 let pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -612,6 +626,48 @@ async function onGainCommit(event: Event): Promise<void> {
   }
 }
 
+function applySavedVoiceCue(settings: VoiceCueSettings): void {
+  voiceCueEnabled.value = settings.enabled;
+  voiceCueVolume.value = Math.round(settings.volume * 100);
+  savedVoiceCueEnabled.value = voiceCueEnabled.value;
+  savedVoiceCueVolume.value = voiceCueVolume.value;
+}
+
+async function onVoiceCueToggle(event: Event): Promise<void> {
+  const desired = (event.target as HTMLInputElement).checked;
+  voiceCueEnabled.value = desired;
+  savingVoiceCue.value = true;
+  voiceCueError.value = "";
+  try {
+    applySavedVoiceCue(await setVoiceCueEnabled(desired));
+  } catch (error) {
+    console.error("[connection] set_voice_cue_enabled", error);
+    voiceCueError.value = t("提示音设置没有保存，已恢复到上一次的值。");
+    voiceCueEnabled.value = savedVoiceCueEnabled.value;
+  } finally {
+    savingVoiceCue.value = false;
+  }
+}
+
+function onVoiceCueVolumeInput(event: Event): void {
+  voiceCueVolume.value = Number((event.target as HTMLInputElement).value);
+}
+
+async function onVoiceCueVolumeCommit(event: Event): Promise<void> {
+  const desiredPercent = Number((event.target as HTMLInputElement).value);
+  savingVoiceCue.value = true;
+  voiceCueError.value = "";
+  try {
+    applySavedVoiceCue(await setVoiceCueVolume(desiredPercent / 100));
+  } catch (error) {
+    console.error("[connection] set_voice_cue_volume", error);
+    voiceCueError.value = t("提示音设置没有保存，已恢复到上一次的值。");
+    voiceCueVolume.value = savedVoiceCueVolume.value;
+  } finally {
+    savingVoiceCue.value = false;
+  }
+}
+
 onMounted(async () => {
   void refreshConnection();
   void refreshVoiceInputToolForStatus();
@@ -624,6 +680,13 @@ onMounted(async () => {
     })
     .catch((error) => {
       gainError.value = actionErrorText("get_gain_db", error);
+    });
+  void getVoiceCueSettings()
+    .then((settings) => {
+      applySavedVoiceCue(settings);
+    })
+    .catch((error) => {
+      voiceCueError.value = actionErrorText("get_voice_cue_settings", error);
     });
   // 连接状态 250ms 一次：建立期被吞的按键要立刻有回应，1 秒太慢。
   pollTimer = setInterval(() => {
@@ -1049,6 +1112,41 @@ onUnmounted(() => {
           {{ t("0 dB 保持原始音量；数值越大声音越响，也会放大环境噪声。建议先从 6–12 dB 开始。") }}
         </p>
         <p v-if="gainError" class="error-text" role="alert">{{ gainError }}</p>
+
+        <div class="cue-row">
+          <label class="cue-toggle" for="voice-cue-enabled">
+            <input
+              id="voice-cue-enabled"
+              name="voice-cue-enabled"
+              type="checkbox"
+              :checked="voiceCueEnabled"
+              :disabled="savingVoiceCue"
+              @change="onVoiceCueToggle"
+            />
+            <span>{{ t("语音提示音") }}</span>
+          </label>
+          <div class="cue-volume">
+            <input
+              id="voice-cue-volume"
+              name="voice-cue-volume"
+              class="cue-slider"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              :aria-label="t('提示音音量')"
+              :value="voiceCueVolume"
+              :disabled="savingVoiceCue"
+              @input="onVoiceCueVolumeInput"
+              @change="onVoiceCueVolumeCommit"
+            />
+            <span class="cue-value">{{ voiceCueVolume }}%</span>
+          </div>
+        </div>
+        <p class="muted gain-help">
+          {{ t("开始和结束收音时播放提示音，音量可调；使用系统默认播放设备发声。") }}
+        </p>
+        <p v-if="voiceCueError" class="error-text" role="alert">{{ voiceCueError }}</p>
 
         <div v-if="audioScanComplete && !virtualCableInstalled" class="info-callout warning vb-cable-callout">
           <div>

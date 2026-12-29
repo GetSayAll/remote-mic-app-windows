@@ -2139,6 +2139,9 @@ fn worker_loop(
                 usage.finish_voice_session();
                 let _ = audio.interrupt_session();
                 let _ = close_session(&mut session);
+                if pipeline.state() != VoiceSessionState::Idle {
+                    crate::voice_cue::on_voice_session_interrupted();
+                }
                 pipeline.interrupt();
                 // 回执放在清理之后：退出路径据此确认 `ble_session_cleanup` 已落盘。
                 if let Some(ack) = ack {
@@ -3212,6 +3215,9 @@ fn invalidate_connection(
     }
     if let Err(error) = close_session(session) {
         cleanup_errors.push(error.to_string());
+    }
+    if pipeline.state() != VoiceSessionState::Idle {
+        crate::voice_cue::on_voice_session_interrupted();
     }
     pipeline.interrupt();
     *pipeline = AtvvVoicePipeline::default();
@@ -4563,6 +4569,8 @@ fn handle_control(
                 );
                 return;
             }
+            // 语音真正开始（音频通路就绪）：开始提示音。
+            crate::voice_cue::on_voice_stream_started();
             let mut snapshot = lock(state);
             snapshot.phase = ConnectionPhase::Streaming;
             apply_input_connection_phase(ConnectionPhase::Streaming);
@@ -4572,6 +4580,8 @@ fn handle_control(
         }
         PipelineOutput::StreamStopped { generation, .. } => {
             *last_voice_audio_at = None;
+            // 松手即结束提示音；随后是音频排空与收尾。
+            crate::voice_cue::on_voice_stream_stopped();
             // 回眸：先记结束时刻，文字稳定等待与音频排空互不影响。
             let transcript_ended_at = voice_timestamp_ms();
             transcript_capture.finish_session(transcript_ended_at);
@@ -4838,6 +4848,9 @@ fn abort_voice_session(
         let _ = connected.request_microphone_close(capabilities.version, session_id);
     }
     let _ = audio.interrupt_session();
+    if pipeline.state() != VoiceSessionState::Idle {
+        crate::voice_cue::on_voice_session_interrupted();
+    }
     pipeline.interrupt();
     *active_voice_samples = 0;
     let mut snapshot = lock(state);

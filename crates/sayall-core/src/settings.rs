@@ -99,6 +99,18 @@ const CURRENT_SCHEMA_VERSION: u32 = 8;
 /// 回眸允许列表策略生效的最低代次（2026-12-15）。
 pub const TRANSCRIPT_ALLOWLIST_MIN_SCHEMA_VERSION: u32 = 8;
 
+/// 语音提示音默认音量（0–1；播放时按平方曲线缩放，见 `voice_cue`）。
+pub const DEFAULT_VOICE_CUE_VOLUME: f32 = 0.7;
+
+/// 语音提示音音量归一化（0–1）：非有限值回落默认音量，越界钳制。
+pub fn normalize_voice_cue_volume(volume: f32) -> f32 {
+    if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_VOICE_CUE_VOLUME
+    }
+}
+
 /// `app_icon` 被视为"用户真实选择"的最低代次（2026-10-04）。
 ///
 /// 更早的配置里 `app_icon` 只是旧版本任意一次保存时写下的默认值（`standard`），
@@ -114,6 +126,10 @@ pub struct AppSettings {
     pub audio_endpoint_id: Option<String>,
     pub audio_endpoint_name: Option<String>,
     pub gain_db: f32,
+    /// 语音开始/结束提示音开关（默认 **开启**，2026-12-29 issue #652）。
+    pub voice_cue_enabled: bool,
+    /// 语音提示音音量（0–1，默认 0.7；播放时按平方曲线缩放）。
+    pub voice_cue_volume: f32,
     pub voice_trigger_mode: VoiceTriggerMode,
     /// 连接页选择的输入工具。
     pub voice_input_tool: Option<VoiceInputTool>,
@@ -196,6 +212,8 @@ impl Default for AppSettings {
             audio_endpoint_id: None,
             audio_endpoint_name: None,
             gain_db: 0.0,
+            voice_cue_enabled: true,
+            voice_cue_volume: DEFAULT_VOICE_CUE_VOLUME,
             voice_trigger_mode: VoiceTriggerMode::Hold,
             voice_input_tool: None,
             auto_switch_input_method_enabled: true,
@@ -242,6 +260,7 @@ impl AppSettings {
         }
         self.schema_version = CURRENT_SCHEMA_VERSION;
         self.gain_db = crate::normalize_gain_db(self.gain_db);
+        self.voice_cue_volume = normalize_voice_cue_volume(self.voice_cue_volume);
         self.usage_statistics = self.usage_statistics.normalized();
         self
     }
@@ -272,6 +291,55 @@ mod tests {
         .normalized();
         assert_eq!(settings.gain_db, 24.0);
         assert_eq!(settings.voice_trigger_mode, VoiceTriggerMode::Hold);
+    }
+
+    #[test]
+    fn voice_cue_defaults_to_enabled_with_clamped_volume() {
+        let defaults = AppSettings::default();
+        assert!(defaults.voice_cue_enabled);
+        assert_eq!(defaults.voice_cue_volume, DEFAULT_VOICE_CUE_VOLUME);
+
+        // 旧配置没有这两个字段：回落默认（开启 + 默认音量）。
+        let old: AppSettings = serde_json::from_str(r#"{"schema_version":8}"#).unwrap();
+        let old = old.normalized();
+        assert!(old.voice_cue_enabled);
+        assert_eq!(old.voice_cue_volume, DEFAULT_VOICE_CUE_VOLUME);
+
+        // 越界与非有限值都被钳制/回落。
+        let low = AppSettings {
+            voice_cue_volume: -3.0,
+            ..AppSettings::default()
+        }
+        .normalized();
+        assert_eq!(low.voice_cue_volume, 0.0);
+        let high = AppSettings {
+            voice_cue_volume: 9.0,
+            ..AppSettings::default()
+        }
+        .normalized();
+        assert_eq!(high.voice_cue_volume, 1.0);
+        let nan = AppSettings {
+            voice_cue_volume: f32::NAN,
+            ..AppSettings::default()
+        }
+        .normalized();
+        assert_eq!(nan.voice_cue_volume, DEFAULT_VOICE_CUE_VOLUME);
+        assert_eq!(
+            normalize_voice_cue_volume(f32::INFINITY),
+            DEFAULT_VOICE_CUE_VOLUME
+        );
+
+        // 关闭状态可往返。
+        let disabled = AppSettings {
+            voice_cue_enabled: false,
+            voice_cue_volume: 0.35,
+            ..AppSettings::default()
+        };
+        let encoded = serde_json::to_string(&disabled).unwrap();
+        assert!(encoded.contains("\"voice_cue_enabled\":false"));
+        let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
+        assert!(!decoded.voice_cue_enabled);
+        assert!((decoded.voice_cue_volume - 0.35).abs() < f32::EPSILON);
     }
 
     #[test]

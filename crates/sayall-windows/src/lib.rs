@@ -89,6 +89,8 @@ pub mod system_appearance;
 pub mod vb_cable;
 /// 外部应用语音输入后的剪贴板兜底（输入法长尾音复制收尾时自动粘贴）。
 pub mod voice_clipboard_paste;
+/// 语音开始/结束提示音（issue #652）：合成滑音状态机跨平台可单测，播放只在 Windows。
+pub mod voice_cue;
 /// 回眸原始录音：WAV 写入、终态清理与 manifest。跨平台可单测，写入只在启用时发生。
 pub mod voice_recording;
 // 硬件信号脚本（仿真回放用；见模块注释）：解析模拟器导出的信号脚本。
@@ -1186,6 +1188,12 @@ impl WindowsPlatform {
     /// 这里再钳一次是为了让"从任何入口进来"的平台状态都落在同一区间。
     pub fn set_gain_db(&self, gain_db: f32) {
         *lock(&self.gain_db) = sayall_core::normalize_gain_db(gain_db);
+    }
+
+    /// 语音开始/结束提示音开关与音量（0–1）：写进提示音模块的共享配置，
+    /// 下一次语音会话事件即按新值播放（持久化由设置层负责）。
+    pub fn set_voice_cue(&self, enabled: bool, volume: f32) {
+        voice_cue::configure(enabled, volume);
     }
 
     /// 「回眸」开关：关闭时取消正在进行的捕获，不删除已有记录。

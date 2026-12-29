@@ -1017,6 +1017,33 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .gain-value { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); }
 .gain-help { margin: 4px 0 0 56px; font-size: 12.5px; line-height: 1.5; }
 
+/* 语音提示音（issue #652）：左开关、右音量滑块 + 百分比读数。 */
+.cue-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.cue-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cue-toggle input { accent-color: var(--accent); }
+.cue-volume {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+}
+.cue-slider { width: 100%; accent-color: var(--accent); }
+.cue-slider:disabled { cursor: wait; opacity: 0.6; }
+.cue-value { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); }
+
 /* ---- 连接页 Mac 风格概览（2026-11-29）----
    左：遥控器状态与真机图 + 设备选择；右：移动端 + 语音设备；
    语音输入设置保持原来的通栏横向三列。 */

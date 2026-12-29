@@ -292,6 +292,14 @@ export default {
   "增益没有保存，已恢复到上一次的值。":
     "Gain was not saved. Restored the previous value.",
 
+  // 语音提示音
+  "语音提示音": "Voice cues",
+  "提示音音量": "Cue volume",
+  "开始和结束收音时播放提示音，音量可调；使用系统默认播放设备发声。":
+    "Play a short tone when voice recording starts and stops. Adjustable volume; played through the system default playback device.",
+  "提示音设置没有保存，已恢复到上一次的值。":
+    "Cue settings were not saved. Restored the previous value.",
+
   // 语音输入设置
   "语音输入设置": "Voice input setup",
   "设置一次，之后按住遥控器语音键说话，松开就出字。":

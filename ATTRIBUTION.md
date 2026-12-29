@@ -623,3 +623,11 @@
 - 行为参考：私有平台仓库 `GetSayAll/sayall-private-platform` `origin/main`（`7b1c3a87`）的 `packages/macos-membership/Sources/SayAllMembershipUI/RecommendationBadgeStore.swift`、`RecommendationBadgeSettingsView.swift` 与 `SayAllMembershipHostAdapter/SupplementalSettingsPages.swift`，以及 `apps/official-sites/sayall-app/src/data/updates.ts` / `UPDATES.md` 的 `badges.recommendations.windows` 输出约定。
 - 复用范围：开关默认开启、locale 维度（`zh-Hans` / `en`）基线/已读/待显示/每日尝试持久化、24 小时刷新限频、30 天普通冷却与 `pending` 提升、`force` 绕过冷却但不绕过开关、推荐页可见即已读、关闭清未读/开启同步基线并立即刷新、双域名回退与旧字段兼容，以及设置行中英文文案（`Picks update dot` 等）。
 - Windows 实现差异：公开宿主只提供通用侧栏红点、页面可见性通知与私有设置行接入点；红点状态与网络拉取位于私有 `sayall-private-platform/packages/windows-membership`（本地 React/Vue 状态存 `localStorage`，更新源经私有 Rust 通道拉取与解析），未复制 Swift/AppKit 代码。自动化覆盖状态机、私有 Rust 失败回退/解析与注入联动；真机界面验收为 `deferred`。
+
+## 语音开始/结束提示音（2026-12-29，issue #652）
+
+- 调研与设计参考（只参考行为与设计，未复制代码、无运行时依赖、未新增音频资产）：
+  - `epicenter-so/epicenter` 提交 `1960312c`（Whispering）：`apps/whispering/src-tauri/src/sounds.rs`、`apps/whispering/src-tauri/src/microphone.rs`、`apps/whispering/src/routes/(app)/settings/Output.svelte`。参考其「代码合成正弦滑音（开始 587→880 Hz 上行、结束 880→587 Hz 下行，150 ms、首尾淡出、振幅受限）」「提示音在录音真正打开/结束时触发」「每次提示音独立打开默认输出、播完即关（不让系统把应用当成正在放媒体）」「单测锁住首尾静音、幅度上限与上/下行方向」的设计。
+  - `Beingpax/VoiceInk` 提交 `83c3e45c`：`VoiceInk/Infrastructure/Audio/SoundPlaybackEngine.swift`、`CustomSoundManager.swift`。参考其音量滑块按平方曲线缩放（听感均匀）、0–100% 音量范围与每类提示音独立音量/关闭的交互语义。
+  - `cjpais/Handy` 提交 `cbde284e`：`src-tauri/src/audio_feedback.rs`、`src-tauri/src/actions.rs`、`src-tauri/src/settings.rs`，以及 issue/PR #703、#2023、#2424、#2524/#2525、#2460、#2409 的问题记录。参考其「开始音在录音就绪后触发、不靠固定延时」的边界，并规避其踩坑：不整表枚举输出设备、不为每条提示音长期占用流、复用既有 WASAPI 的 16 kHz/16-bit/立体声配方避免蓝牙缓冲问题、防止迟到事件在停止后仍放开始音。
+- Windows 实现（`crates/sayall-windows/src/voice_cue.rs`）：自写合成滑音（D5 587 Hz ↔ A5 880 Hz，150 ms，峰值 0.25 × volume²，首尾淡出）与配对状态机；触发挂到 ATVV 语音事件（`StreamStarted` 且音频会话开始成功后响开始音；`StreamStopped` 与中止/断连/退出收尾路径响结束音，重复收尾不重复响）。输出只走系统默认播放端点，默认端点为虚拟声卡（CABLE 等）时跳过并记日志，避免提示音进入 `CABLE Output`；每次提示音「开流 → 播放 → 关流」且有 1.5 s 硬预算，失败只记日志、不影响语音。设置 `voice_cue_enabled`（默认开）/ `voice_cue_volume`（0–1，默认 0.7）。
