@@ -1,6 +1,5 @@
 # TODO
 
-<<<<<<< HEAD
 ## 正式版更新灰度放量（对齐 Mac Sparkle phased rollout，2026-12-29）
 
 - [x] 发布清单：`generate-updater-manifest.ps1` 新增 `-PhasedRolloutInterval`（默认 `86400` 秒，取值 `0` 或 1–9007199254740991；`0` 不写入字段 = 立即全量），`latest.json` 写入可选字段 `phased_rollout_interval` 并做 round-trip 自检；`windows-release.yml` 强制版本 Tag ref，按「dispatch 输入 > annotated tag 注释 `Phased-Rollout-Interval: <秒>` > 默认 `86400`」解析组间隔（打 tag 自动触发，紧急全量在 tag 注释里写 `Phased-Rollout-Interval: 0`）。
