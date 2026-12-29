@@ -1,5 +1,6 @@
 # TODO
 
+<<<<<<< HEAD
 ## 正式版更新灰度放量（对齐 Mac Sparkle phased rollout，2026-12-29）
 
 - [x] 发布清单：`generate-updater-manifest.ps1` 新增 `-PhasedRolloutInterval`（默认 `86400` 秒，取值 `0` 或 1–9007199254740991；`0` 不写入字段 = 立即全量），`latest.json` 写入可选字段 `phased_rollout_interval` 并做 round-trip 自检；`windows-release.yml` 强制版本 Tag ref，按「dispatch 输入 > annotated tag 注释 `Phased-Rollout-Interval: <秒>` > 默认 `86400`」解析组间隔（打 tag 自动触发，紧急全量在 tag 注释里写 `Phased-Rollout-Interval: 0`）。
@@ -8,6 +9,14 @@
 - [x] 自动化 `passed`：`cargo test -p sayall-windows-app updater::tests` 17 passed / 1 ignored（新增 5 个灰度分组/延迟/绕过/持久化用例）；`cargo fmt --all -- --check`；`pnpm test` 68 文件 1092 passed；`pnpm exec vue-tsc --noEmit`；PS 5.1 夹具实测 `generate-updater-manifest.ps1` 默认 86400 / 43200 / 0 省略 / 6 类非法值拒绝、tag 注释解析 7/7；私有仓 `node --test scripts/prepare-windows-update-feeds.test.mjs` 12/12 passed。
 - [x] 本地更新测试实例 E2E `passed`（2026-12-29）：public-only release 测试实例（宿主 `edf5142a`，临时 config：http 端点 + CDP 9222，version 2.0.6，热缓存构建 2m56s）+ 本地 feed `127.0.0.1:8787` + CDP invoke：首启无状态文件建 `update-rollout.json`（随机 group 0 立即可见）、受控 group 6 后台 `rollout.deferred eligible_in_s=518399`、手动 `bypass reason=user_initiated`、预览 `bypass reason=preview_channel`、关预览恢复 deferred、过去 2 天 `eligible_in_s=345600`、满 6 天 available、字段缺失/字面 0 fail-open、重启后 group 6 持久 deferred；测试后 appdata 按备份还原（哈希一致）、已装 2.0.22 未动并重启。详见 [Testing/WindowsPhasedUpdateRollout.md](Testing/WindowsPhasedUpdateRollout.md)。
 - [ ] `deferred`：五组件注入安装包与真实 CDN/GitHub 端点发布验收（含安装版设置页手动按钮真实点击、真实 7 天逐组放量、状态文件损坏自愈真机）。
+## issue #621 复核：按键页「语音键无法使用」入口与排查卡曝光补记（2026-12-29）
+
+- [x] 背景：2.0.6 实验 C 日志（`experiment-c-after-20261229.rmlog`，受控解密）确认移除并重新扫描 CM591 适配器后仍 54/54 次完整发现为 4 条 GATT 路径 `gatt_status=3` + 第 5 条 selector `FromIdAsync` 无服务对象 → 根因定位为本次开机 Windows 配对/GATT 记录失效（非应用、非适配器设备节点、非遥控器）；详见 `Bugs/2026-12-26-rc003-reboot-gatt-access-denied.md`。
+- [x] 日志缺口 1：用户故障期间一直在按键页，排查卡只在连接页 → `ButtonsPage.vue` 遥控器信息卡片的状态行在同条件（`shouldShowAccessDeniedRepairHint`）下换成可点击入口「语音键无法使用，查看解决方法」（跳转连接页，不插行、不改变卡片高度），曝光记 `frontend event=access_denied_hint … detail=buttons_page`；样式 `.remote-info-card .remote-info-repair-link`、英文翻译同步。
+- [x] 日志缺口 2：打开连接页时卡片条件已满足（无 false→true 翻转）不补记曝光 → 连接页 `repair_hint` / `access_denied_hint` 曝光 `watch` 加 `immediate: true`；`LOGGING.md` 同步。
+- [x] GATT 服务对象生命周期加固（同 PR，非 #621 根因）：`gatt_discovery::service_from_all_services` 不匹配的服务、`voice_priority::connected_hid_devices` 判断 HID UUID 后的服务、`spawn_uncached_service_refresh` 的辅助 `BluetoothLEDevice` 补显式 `Close()`（Windows 会把未 Close 的 128-bit 服务记为 in use 导致后续 AccessDenied，公开同类：MS Q&A #909251 / bleak #1291 / universal_ble #400）；#621 首次失败发生在新进程 path1、早于这些路径，故非根因。正常路径返回值/逻辑不变，只释放原本被丢弃的对象。
+- [x] 自动化 `passed`：前端 `vitest run`（`--maxWorkers=2`）68 文件 **1095 passed**（`reconnect-repair-hint.test.ts` buttons 来源 detail；`ConnectionPage.test.ts` 首帧补记曝光；`ButtonsPage.test.ts` 入口展示/点击跳转/曝光事件与正常连接/普通重连不出现入口守卫；`ButtonsPage.styles.test.ts` 入口样式回归）；`vue-tsc --noEmit`、`vite build` 通过；Rust `cargo fmt --all -- --check`、`cargo test --workspace` **1290 passed / 0 failed / 28 ignored**（sayall-windows 884 passed / 26 ignored）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 通过。
+- [ ] `deferred`：真实安装包里按键页入口与连接页排查卡的视觉/点击复核（低风险改动，未出包）。
 
 ## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 
