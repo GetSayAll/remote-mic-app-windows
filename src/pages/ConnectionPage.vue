@@ -233,13 +233,19 @@ const reconnectRepairVisible = computed(() =>
 const showReconnectRepairHint = computed(
   () => reconnectRepairVisible.value && !reconnectRepairDismissed.value,
 );
-watch(showReconnectRepairHint, (shown, previous) => {
-  if (!shown || previous === true) return;
-  reportReconnectRepairHintShown(
-    connection.value.reconnectAttempt,
-    props.runtime?.platform.rawInput.phase ?? "stopped",
-  );
-});
+// immediate：故障已持续一段时间后才打开连接页时，卡片首帧即显示；
+// 普通 watch 只在 true 翻转时回调，这种迟到打开不会补记曝光事件（issue #621）。
+watch(
+  showReconnectRepairHint,
+  (shown, previous) => {
+    if (!shown || previous === true) return;
+    reportReconnectRepairHintShown(
+      connection.value.reconnectAttempt,
+      props.runtime?.platform.rawInput.phase ?? "stopped",
+    );
+  },
+  { immediate: true },
+);
 function dismissReconnectRepairHint(): void {
   reconnectRepairDismissed.value = true;
   reportReconnectRepairHintDismissed(connection.value.reconnectAttempt);
@@ -267,14 +273,18 @@ const accessDeniedRepairVisible = computed(
 const showAccessDeniedRepairHint = computed(
   () => accessDeniedRepairVisible.value && !accessDeniedRepairDismissed.value,
 );
-watch(showAccessDeniedRepairHint, (shown, previous) => {
-  if (!shown || previous === true) return;
-  reportAccessDeniedRepairHintShown(
-    connection.value.reconnectAttempt,
-    props.runtime?.platform.rawInput.phase ?? "stopped",
-    props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
-  );
-});
+watch(
+  showAccessDeniedRepairHint,
+  (shown, previous) => {
+    if (!shown || previous === true) return;
+    reportAccessDeniedRepairHintShown(
+      connection.value.reconnectAttempt,
+      props.runtime?.platform.rawInput.phase ?? "stopped",
+      props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+    );
+  },
+  { immediate: true },
+);
 function dismissAccessDeniedRepairHint(): void {
   accessDeniedRepairDismissed.value = true;
   reportAccessDeniedRepairHintDismissed(

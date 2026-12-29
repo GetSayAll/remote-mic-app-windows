@@ -140,10 +140,13 @@ export function shouldShowAccessDeniedRepairHint(
 }
 
 /** 排查卡曝光/忽略事件；只记稳定 token，不含设备身份或用户内容。 */
+export type AccessDeniedHintSurface = "connection" | "buttons";
+
 export function reportAccessDeniedRepairHintShown(
   attempt: number,
   rawInputPhase: RawInputPhase,
   matchedDeviceCount: number,
+  surface: AccessDeniedHintSurface = "connection",
 ): void {
   reportFrontendEvent({
     event: "access_denied_hint",
@@ -159,6 +162,8 @@ export function reportAccessDeniedRepairHintShown(
       "matched",
       matchedDeviceCount,
     ),
+    // 按键页头部的入口（issue #621 现场：用户一直停在按键页没去连接页）单独标明来源。
+    ...(surface === "buttons" ? { detail: "buttons_page" } : {}),
   });
 }
 

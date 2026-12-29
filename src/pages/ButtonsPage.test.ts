@@ -3023,6 +3023,42 @@ describe("按键页头部：副标题与遥控器信息卡片（2026-10-04）", 
     physicalPage.unmount();
   });
 
+  it("Windows 持续拒绝语音服务时，头部状态行换成可点击的解决方法入口并记录曝光", async () => {
+    // 2026-12-28 用户日志：故障期间一直在按键页，排查卡只在连接页，用户看不到。
+    const denied: RuntimeSnapshot = {
+      ...runtime,
+      platform: {
+        ...runtime.platform,
+        connection: {
+          ...runtime.platform.connection,
+          phase: "reconnecting",
+          reconnectAttempt: 6,
+          gattAccessDenied: true,
+        },
+        rawInput: { ...runtime.platform.rawInput, phase: "ready", matchedDeviceCount: 1 },
+      },
+    };
+    const page = mount(ButtonsPage, { props: { runtime: denied } });
+    await flushPromises();
+
+    const link = page.find(".remote-info-repair-link");
+    expect(link.exists()).toBe(true);
+    expect(link.text()).toBe("语音键无法使用，查看解决方法");
+    // 不新增行：状态行让位给入口，卡片高度与布局不变。
+    expect(page.find(".remote-info-status").exists()).toBe(false);
+    expect(reportFrontendEventSpy).toHaveBeenCalledWith({
+      event: "access_denied_hint",
+      phase: "shown",
+      result: "unknown",
+      reason: "scope_connection_attempt_6_hid_ready_matched_1",
+      detail: "buttons_page",
+    });
+
+    await link.trigger("click");
+    expect(page.emitted("navigate")).toEqual([["connection"]]);
+    page.unmount();
+  });
+
   it("点「重新连接」：扫描已配对设备，按型号连回当前遥控器", async () => {
     vi.mocked(scanPairedRemotes).mockResolvedValue([
       { id: "rc001-id", name: "小米蓝牙语音遥控器", model: "rc001", isSupportedCandidate: true },

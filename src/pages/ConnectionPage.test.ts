@@ -12,6 +12,14 @@ import ConnectionPage from "./ConnectionPage.vue";
 import MobileRemoteSection from "../components/MobileRemoteSection.vue";
 import VoiceInputPage from "./VoiceInputPage.vue";
 
+const { reportFrontendEventSpy } = vi.hoisted(() => ({
+  reportFrontendEventSpy: vi.fn<(event: unknown) => void>(),
+}));
+vi.mock("../lib/frontend-diagnostics", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/frontend-diagnostics")>();
+  return { ...actual, reportFrontendEvent: (event: unknown) => reportFrontendEventSpy(event) };
+});
+
 type ShortcutCaptureHandler = (edge: {
   key: string;
   isPressed: boolean;
@@ -3590,6 +3598,23 @@ describe("语音服务被 Windows 拒绝时的排查卡（issue #621）", () => 
     await wrapper.find(".access-denied-repair-hint .usb-port-hint-dismiss").trigger("click");
     await flushPromises();
     expect(wrapper.find(".access-denied-repair-hint").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("故障持续后才打开连接页（首帧即满足条件）也会补记曝光事件", async () => {
+    // 2026-12-28 用户日志：故障已持续很久后才打开连接页时，条件没有发生 false→true
+    // 翻转，非 immediate 的 watch 不回调，日志里 access_denied_hint 为 0 条。
+    reportFrontendEventSpy.mockClear();
+    const wrapper = mountDenied("ready", 1);
+    await flushPromises();
+
+    expect(wrapper.find(".access-denied-repair-hint").exists()).toBe(true);
+    expect(reportFrontendEventSpy).toHaveBeenCalledWith({
+      event: "access_denied_hint",
+      phase: "shown",
+      result: "unknown",
+      reason: "scope_connection_attempt_6_hid_ready_matched_1",
+    });
     wrapper.unmount();
   });
 });
