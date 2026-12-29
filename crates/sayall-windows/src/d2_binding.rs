@@ -233,6 +233,8 @@ pub const INTENT_GREETING: &[u8] = b"SayAllD2Intent/1\n";
 
 /// v2 握手：第一行同上版本号，第二行 `addr=<12 位 HEX>` 或 `addr=`（应用未连接）。
 pub const INTENT_GREETING_V2: &[u8] = b"SayAllD2Intent/2\n";
+/// v3 握手：`d2=<改绑目标/空>` 与 `cast=<Chromecast 连接过滤目标/空>` 两行。
+pub const INTENT_GREETING_V3: &[u8] = b"SayAllD2Intent/3\n";
 
 /// 意图通道声明的改绑目标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,6 +350,21 @@ fn intent_server_loop(name: String, raw: usize, d2_rebind_allowed: Arc<AtomicBoo
 }
 
 #[cfg(windows)]
+fn parse_intent_address(line: &[u8], prefix: &str) -> Result<IntentTarget, String> {
+    let text = std::str::from_utf8(line).map_err(|_| "greeting_mismatch".to_owned())?;
+    let value = text
+        .trim_end()
+        .strip_prefix(prefix)
+        .ok_or_else(|| "greeting_mismatch".to_owned())?;
+    if value.is_empty() {
+        Ok(IntentTarget::None)
+    } else {
+        let address = u64::from_str_radix(value, 16).map_err(|_| "greeting_mismatch".to_owned())?;
+        Ok(IntentTarget::Address(address & 0xFFFF_FFFF_FFFF))
+    }
+}
+
+#[cfg(windows)]
 fn wait_pipe(name: &str) -> windows::Win32::Foundation::HANDLE {
     loop {
         match create_intent_pipe(name) {
@@ -357,24 +374,45 @@ fn wait_pipe(name: &str) -> windows::Win32::Foundation::HANDLE {
     }
 }
 
-/// 应用侧握手：v2 + 当前连接遥控器地址（无连接或 ETW 未接管时 `addr=` 空值）。
+/// 应用侧握手：v3 同时携带 D2 改绑目标与 ETW 连接过滤目标。
+/// `d2=` 只在 ETW 接管派发时非空；`cast=` 在 Chromecast 激活时填当前地址，
+/// 让采集器把目标连接的小尺寸 HID 通知转发进来（不触发 D2 改绑）。
 #[cfg(windows)]
 fn intent_greeting(d2_rebind_allowed: &AtomicBool) -> Vec<u8> {
+    let active_address = crate::ble::active_remote_address();
+    let cast_address = if crate::ble::active_remote_model() == Some(crate::RemoteModel::Chromecast)
+    {
+        active_address
+    } else {
+        None
+    };
     intent_greeting_for(
         d2_rebind_allowed.load(Ordering::Relaxed),
-        crate::ble::active_remote_address(),
+        active_address,
+        cast_address,
     )
 }
 
 #[cfg(windows)]
-fn intent_greeting_for(d2_rebind_allowed: bool, address: Option<u64>) -> Vec<u8> {
-    let mut greeting = Vec::from(INTENT_GREETING_V2);
-    match (d2_rebind_allowed, address) {
-        (true, Some(address)) => {
-            greeting.extend_from_slice(format!("addr={address:012X}\n").as_bytes())
-        }
-        _ => greeting.extend_from_slice(b"addr=\n"),
-    }
+fn intent_greeting_for(
+    d2_rebind_allowed: bool,
+    active_address: Option<u64>,
+    cast_address: Option<u64>,
+) -> Vec<u8> {
+    let d2_address = d2_rebind_allowed.then_some(active_address).flatten();
+    let format_address = |address: Option<u64>| match address {
+        Some(address) => format!("{address:012X}"),
+        None => String::new(),
+    };
+    let mut greeting = Vec::from(INTENT_GREETING_V3);
+    greeting.extend_from_slice(
+        format!(
+            "d2={}\ncast={}\n",
+            format_address(d2_address),
+            format_address(cast_address)
+        )
+        .as_bytes(),
+    );
     greeting
 }
 
@@ -384,6 +422,7 @@ pub struct IntentLink {
     file: std::fs::File,
     pid: u32,
     target: IntentTarget,
+    cast_target: Option<u64>,
 }
 
 #[cfg(windows)]
@@ -396,26 +435,40 @@ impl IntentLink {
             .open(&name)
             .map_err(|error| format!("open: {error}"))?;
         let first = read_greeting_line(&mut file)?;
-        let target = if first == INTENT_GREETING {
-            IntentTarget::Legacy
+        let (target, cast_target) = if first == INTENT_GREETING {
+            (IntentTarget::Legacy, None)
         } else if first == INTENT_GREETING_V2 {
             let second = read_greeting_line(&mut file)?;
-            let text = std::str::from_utf8(&second).map_err(|_| "greeting_mismatch".to_owned())?;
-            let value = text
+            (parse_intent_address(&second, "addr=")?, None)
+        } else if first == INTENT_GREETING_V3 {
+            let second = read_greeting_line(&mut file)?;
+            let third = read_greeting_line(&mut file)?;
+            let target = parse_intent_address(&second, "d2=")?;
+            let cast_text =
+                std::str::from_utf8(&third).map_err(|_| "greeting_mismatch".to_owned())?;
+            let cast_value = cast_text
                 .trim_end()
-                .strip_prefix("addr=")
+                .strip_prefix("cast=")
                 .ok_or_else(|| "greeting_mismatch".to_owned())?;
-            if value.is_empty() {
-                IntentTarget::None
+            let cast_target = if cast_value.is_empty() {
+                None
             } else {
-                let address =
-                    u64::from_str_radix(value, 16).map_err(|_| "greeting_mismatch".to_owned())?;
-                IntentTarget::Address(address & 0xFFFF_FFFF_FFFF)
-            }
+                Some(
+                    u64::from_str_radix(cast_value, 16)
+                        .map_err(|_| "greeting_mismatch".to_owned())?
+                        & 0xFFFF_FFFF_FFFF,
+                )
+            };
+            (target, cast_target)
         } else {
             return Err("greeting_mismatch".to_owned());
         };
-        Ok(Self { file, pid, target })
+        Ok(Self {
+            file,
+            pid,
+            target,
+            cast_target,
+        })
     }
 
     pub fn pid(&self) -> u32 {
@@ -424,6 +477,11 @@ impl IntentLink {
 
     pub fn target(&self) -> IntentTarget {
         self.target
+    }
+
+    /// Chromecast 激活时的连接过滤地址（仅用于 ETW 目标连接过滤，不触发 D2 改绑）。
+    pub fn cast_target(&self) -> Option<u64> {
+        self.cast_target
     }
 
     /// 服务器进程退出/管道断开时返回 false。
@@ -865,22 +923,53 @@ addr=E85540B1B76B
     #[cfg(windows)]
     #[test]
     fn intent_greeting_hides_address_until_etw_dispatch_owns_keys() {
-        // ETW 未接管派发（启动前/统计丢失/未绑定）：握手必须为空目标，
+        // ETW 未接管派发（启动前/统计丢失/未绑定）：D2 目标必须为空，
         // 采集器据此恢复原生键盘，不能保持改绑态断键。
         assert_eq!(
-            intent_greeting_for(false, Some(0x0123_4567_89AB)),
-            b"SayAllD2Intent/2\naddr=\n".as_slice()
+            intent_greeting_for(false, Some(0x0123_4567_89AB), None),
+            b"SayAllD2Intent/3\nd2=\ncast=\n".as_slice()
         );
-        // ETW 已接管派发且遥控器已连接：上报地址，按目标定向改绑。
+        // ETW 已接管派发且遥控器已连接：上报 D2 地址，按目标定向改绑。
         assert_eq!(
-            intent_greeting_for(true, Some(0x0123_4567_89AB)),
-            b"SayAllD2Intent/2\naddr=0123456789AB\n".as_slice()
+            intent_greeting_for(true, Some(0x0123_4567_89AB), None),
+            b"SayAllD2Intent/3\nd2=0123456789AB\ncast=\n".as_slice()
+        );
+        // Chromecast 激活：D2 为空（不改绑），cast 地址用于 ETW 连接过滤。
+        assert_eq!(
+            intent_greeting_for(false, Some(0x0123_4567_89AB), Some(0x0123_4567_89AB)),
+            b"SayAllD2Intent/3\nd2=\ncast=0123456789AB\n".as_slice()
         );
         // 无连接遥控器：无论 ETW 状态都保持空目标。
         assert_eq!(
-            intent_greeting_for(true, None),
-            b"SayAllD2Intent/2\naddr=\n".as_slice()
+            intent_greeting_for(true, None, None),
+            b"SayAllD2Intent/3\nd2=\ncast=\n".as_slice()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn intent_pipe_v3_carries_d2_and_cast_targets() {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Storage::FileSystem::WriteFile;
+        use windows::Win32::System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe};
+        let pid = std::process::id() ^ 0xA5A5;
+        let name = format!("{INTENT_PIPE_NAME_PREFIX}{pid}");
+        let handle = create_intent_pipe(&name).expect("create test pipe");
+        let raw = handle.0 as usize;
+        let server = std::thread::spawn(move || {
+            let handle = HANDLE(raw as *mut std::ffi::c_void);
+            let _ = unsafe { ConnectNamedPipe(handle, None) };
+            let greeting = b"SayAllD2Intent/3\nd2=\ncast=0123456789AB\n";
+            let _ = unsafe { WriteFile(handle, Some(greeting), None, None) };
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = unsafe { DisconnectNamedPipe(handle) };
+            let _ = unsafe { CloseHandle(handle) };
+        });
+        let link = IntentLink::open(pid).expect("open v3 intent pipe");
+        assert_eq!(link.target(), IntentTarget::None);
+        assert_eq!(link.cast_target(), Some(0x0123_4567_89AB));
+        drop(link);
+        let _ = server.join();
     }
 
     struct FakeBackend {

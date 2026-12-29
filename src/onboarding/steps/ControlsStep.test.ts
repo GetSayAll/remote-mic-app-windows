@@ -1,6 +1,6 @@
 /**
- * 普通按键步骤（2026-11-24 用户要求）：静音键不再出现在芯片格，也不参与
- * 3 个不同按键的进度与门禁计数。
+ * 普通按键步骤：小米遥控器（2026-11-24 用户要求）不展示静音键，也不计入
+ * 3 个不同按键；Chromecast 展示并计数其 14 个实际按键（含静音）。
  */
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
@@ -68,6 +68,44 @@ describe("ControlsStep 按键芯片格", () => {
     expect(wrapper.text()).toContain("扩展来源按键");
     expect(wrapper.text()).toContain("在扩展来源里按三个不同的按键");
     expect(wrapper.text()).toContain("还没有收到扩展来源的按键。");
+    wrapper.unmount();
+  });
+
+  it("Chromecast 展示其 14 个实际按键，并计入静音/YouTube/Netflix/输入源", () => {
+    const wrapper = mount(ControlsStep, {
+      props: {
+        remoteModel: "chromecast",
+        observed: [
+          { button: "home", count: 1 },
+          { button: "ok", count: 1 },
+          { button: "volume_mute", count: 1 },
+          { button: "menu", count: 1 },
+        ],
+        voiceKeyMistake: false,
+      },
+    });
+
+    expect(chipLabels(wrapper)).toEqual([
+      "电源",
+      "主页",
+      "返回",
+      "确定",
+      "上",
+      "下",
+      "左",
+      "右",
+      "音量+",
+      "音量−",
+      "静音",
+      "YouTube",
+      "Netflix",
+      "输入源",
+    ]);
+    expect(chipLabels(wrapper)).not.toContain("菜单");
+    expect(chipLabels(wrapper)).not.toContain("TV");
+    expect(wrapper.text()).toContain("Chromecast 语音遥控器");
+    expect(wrapper.findAll(".onboarding-dots .dot.on")).toHaveLength(3);
+    expect(wrapper.text()).toContain("三个按键都收到了");
     wrapper.unmount();
   });
 });

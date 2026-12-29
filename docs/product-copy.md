@@ -26,7 +26,7 @@
 | 「打开应用」里的无线麦预设 | 无线麦 SayAll；卡片文字写“打开无线麦 SayAll” | `PRESET_APPS`（`app_launcher.rs`）、`listPresetApps` 的浏览器回退 |
 | 遥控器 RC001 | 小米蓝牙语音遥控器 2 | `remoteModelLabel`（`src/lib/bridge.ts`） |
 | 遥控器 RC003 | 小米蓝牙语音遥控器 2 Pro | 同上 |
-| 遥控器 Chromecast | Chromecast 语音遥控器（英文 Chromecast Voice Remote）；配对：同时长按「返回」+「主页」，在蓝牙列表选择「Chromecast Remote」 | `remoteModelLabel`（`src/lib/bridge.ts`）；向导第①步/连接页 |
+| 遥控器 Chromecast | Chromecast 语音遥控器（英文 Chromecast Voice Remote）；配对：同时长按「返回」+「主页」，在蓝牙列表选择「Chromecast Remote」 | `remoteModelLabel`（`src/lib/bridge.ts`）；向导「选择控制设备」/「连接遥控器」/连接页 |
 | 型号未读回 | 退回蓝牙广播名；未连接时用阶段文案（不显示「连接后显示」这类占位） | 同上 |
 | 语音功能 | 按住说话 / 遥控器语音键 | 连接页 |
 | 按键单响应（2026-12-09 v1） | 不再有逐键「自定义按键」开关或授权弹窗；SayAll 运行时按键只生效一次（无动作键回注原生），未运行时保持原生 | `ButtonsPage.vue` |

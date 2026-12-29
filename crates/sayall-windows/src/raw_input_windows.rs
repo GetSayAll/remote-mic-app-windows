@@ -1104,6 +1104,10 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             }
         } else if header.dwType == RIM_TYPEHID.0 {
             for report in parse_raw_hid_body(body).map_err(|error| error.to_string())? {
+                if let Some(vk) = crate::chromecast::native_vk_for_hid_report(report) {
+                    crate::key_gate::arm_chromecast_native(vk);
+                    continue;
+                }
                 let usages = decode_report_usages(report).map_err(|error| error.to_string())?;
                 match &device {
                     Some(device) => {

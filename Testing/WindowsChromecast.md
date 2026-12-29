@@ -39,3 +39,24 @@
   - **长时会话（覆盖 15s / 60s 上限）**：`11:10:22.334 → 11:12:11.132`，`voice_level samples=1,738,560`（约 **108.66s@16k**，从首次点按到第二次点按约 110s）；期间 `MIC_EXTEND 0E 00` 每 2.5s 成功续期共 **43 次**，音频连续、无中途断开、无 15s/60s 截断；结束关流与快捷键释放成对。
   - 结论：应用侧无 15s/60s 语音时长上限；唯一自动收尾为 8s 无音频帧静默看门狗，实测长时间持续推帧不触发。
 - **NSIS 安装包/正式安装流程**：修复前 2.0.10 包已安装并验证 14 键与基础连接；含点按修复的 2.0.10 本地包已构建（SHA-256 `02f5d6c2…`），本机因并行会话安装 2.0.11 触发降级守卫未覆盖安装，修复后在安装版上的端到端复验 `deferred`；HID 流主机上的 D2 抑制/原生回注、RC001/RC003 真机回归仍 `deferred`。
+
+## 新款 A3 / FW 26.5 补充（2026-12-28）
+
+- **身份/协议差异**：本机新款为 `Chromecast Remote`，A3 / FW 26.5 / SW 26.5-GLOBAL / HW CR PVT/MP、HID 0x0110；GATT 11 个服务（多出 HOGP HID 0x1812）。`CAPS_RESP` 为 10 字节 `0B 01 00 02 03 00 F0 01 00 1A`（frame=240，高半字节优先 ADPCM 16 kHz）；`D343BFC5` 等 Google vendor 特征为 WriteWithoutResponse，不能作为按键通知来源；按住说话固件约 15s 硬上限（`00 02` 收流，`MIC_EXTEND` 无效），点按/主机 `MIC_OPEN(0C 01)` 捕获模式可长流（回复 `04 03 02 <id>`）。
+- **普通键统一 ETW**：新款不再使用 Raw Input 解码（已移除 `raw_input_windows` 的 Chromecast 分支）。意图管道握手升级为 v3：`d2=<D2 改绑目标/空>` 与 `cast=<Chromecast 连接过滤目标/空>`；采集器按 `cast=` 地址用 `ConnectionComplete` 标记目标 Chromecast 连接，并转发该连接上 ≤16 字节的 ATT 通知（A3 HOGP HID 消费页 3 字节报告 `01 <code> 00`）；`CastDiscovery`/旧 A0 8 字节厂商通知路径保留；应用管线按目标地址 `ConnectionComplete` 或首个通知绑定，`CastKeyTracker` 统一解码派发 `InputSource::Etw`。A3 主页键实测会在 ~16ms 内发两组按下/松开，`CastKeyTracker` 增加 60ms 同键防抖合并为单次动作。
+- **语音流**：`audio_epoch` 在切流（`SustainedSecondPress`/`DuplicatePhysical`/`HostStreamGranted`）、正常停流和中止时递增，工作线程丢弃旧代次迟到音频包，避免旧流破坏新流 ADPCM 状态；`atvv_audio_notify` 记录回调通知数/字节数/末帧年龄用于区分“回调未收到/被限流”与“处理丢弃”。A3 音频通知为 240 字节（>16），不进入 ETW 转发通道；`is_atvv_control_payload` 把 10 字节 `0x0B` CAPS 识别为控制通知。
+- **验证边界**：自动化 `passed`（`sayall-windows` 900 passed / 24 ignored，collector 11 passed；含意图 v3 解析、cast 目标路由与 60ms 防抖单测）；真机安装版 ETW 绑定/14 键（含音量−）/旧 A0 回归与 A3 长语音/点按 `deferred`。外部协议参考见 `ATTRIBUTION.md`。
+- **2.0.16 安装版真机日志定位（2026-12-29）**：
+  - 普通键无响应根因：Windows HOGP 让 A3 的 LE 链路常驻，升级/重启服务或应用后采集器没有看到该连接的 `ConnectionComplete`，`by_connection` 为空导致所有 `CastNotification` 被丢弃（应用日志只有 `cast_keys action=activate`，无 `bind`）。修复：`cast_target` 已声明且连接没有地址映射时，采集器仅兜底放行 A3 报告形态 `[0x01, code, 0x00]`（按下/松开）的小通知，应用走既有 `cast_keys action=bind source=first_notification`；已知地址不匹配的连接与其它形态/截断通知仍丢弃。自动化覆盖 `cast_routing_falls_back_for_unmapped_a3_hid_reports`。
+  - 语音无输出根因：A3 物理松键时遥控器已上报 `AUDIO_STOP 00 02`，应用随后又对物理流补发 `MIC_CLOSE`，并且第二次物理按下（HTT 流进行中）时锁存定时器补发 `MIC_OPEN`，导致后续捕获流无音频（`atvv_audio_notify callback_count` 只有 67/25 帧）。修复（仅 frame_size=240 的 A3 固件）：物理流已由遥控器结束时不补发 `MIC_CLOSE`；物理手势进行中延后 `MIC_OPEN` 锁存写入；宿主捕获流结束时仍按精确 id 关闭。探针对照：A3 `MIC_OPEN 0C 01` 捕获流约 33fps/240B（GET_CAPS、throughput 连接参数、`MIC_EXTEND 0E` 均不影响）；物理 HTT 流按人声门控只推人声帧，静默期为 0 帧属固件正常行为。
+  - 2.0.17 安装版上的 A3 普通键/语音与旧 A0 回归真机复验 `deferred`。
+  - **2.0.18 真机按键与原生抑制（2026-12-29）**：A3 HOGP 通知值实测为不带 Report ID 的 2 字节 `[code, 00]`（Windows Raw Input 才补成 `[01, code, 00]`），采集器兜底已兼容 2–5 字节解码器认可布局，按键恢复（方向/返回/音量+/静音/OK/YouTube/Netflix/Power 均 `cast_key edge → map_edges`）。A3 的 HID 消费页同时会让 Windows 生成原生 VK（Home→`0xAC` Browser Home、Back→`0xA6`、方向→`0x25-0x28`、静音/音量→`0xAD-0xAF`），造成“映射 + 原生”双发（主页会同时触发原生 Browser Home）。修复：Raw Input 收到 A3 `[01 code 00]` 报告时按映射短暂武装对应原生 VK，key_host 门控钩子只吞掉命中武装的原生边沿（配对防粘键；物理键盘同名键仍透传；`active_remote_model` 非 Chromecast 不启用）。真机复验页面交互与 `VolumeDown` 是否上报 `deferred`。
+  - **2.0.21 收尾（2026-12-29）**：Windows 把 A3 HID 消费键转出的原生 VK 标为 `LLKHF_INJECTED`，旧门控对注入事件一律放行导致主页仍双发；2.0.21 为本应用 SendInput 注入加 `dwExtraInfo` 标记并扩展 key_host `kind=gate ... extra=` 协议，门控放行自家注入、对 A3 注入型原生键执行吞键。用户确认主页恢复单响应。音量−：受控测试 Raw HID 17 次、映射 17 次、系统音量实际变化 17 次（1:1）；用户退出无线麦后仍“重按才行、轻按/快按无反应”，判定为遥控器音量− 侧键硬件/固件接触问题，非软件吞键。全新机器未重启时 BthPort ETW 脱敏对 Chromecast onboarding 的影响仍为已知 `deferred` 重启边界（ETW 单源下不因原生吞键引入）。
+
+## 向导连接入口（2026-12-26，对齐 Mac）
+
+- 参考 Mac 远端 `HD838A/remote-mic-app` `origin/main` `64924ffc`：`OnboardingFlow.swift`（控制来源列表含 `.chromecastRemote`）、`OnboardingView.swift`（`physicalRemotePairingGuide` 的 Chromecast 首次配对指引）、`BridgeAppModel.swift`（连接后对应 control source 与自动连接）。仅参考行为与文案结构，未复制 Swift 代码。
+- Windows 入口：设置页「重新运行向导」或首次启动向导 →「选择控制设备」→ 第三张卡「Chromecast 语音遥控器」（副标题：支持按住说话或按一次说话）→ 继续进入「连接遥控器」。
+- 连接页行为：显示「首次连接 Chromecast 语音遥控器」专属 4 步（准备遥控器 → 打开 Windows 蓝牙设置 → 同时长按「返回」+「主页」选择 `Chromecast Remote` → 返回扫描/连接）与独立重置指引；扫描按所选型号只列 Chromecast（型号未知记录保留），无配对或全部被过滤时给 Chromecast 专属提示；未连接且只有一个 Chromecast 候选时自动连接（不要求 Raw Input HID 在位）。运行中已连接 Chromecast、尚未显式选择来源时，控制设备页自动预选 Chromecast。
+- 小米隔离：选择小米 2 / 2 Pro 时仍显示原 5 步小米配对流程与小米文案，不出现 Chromecast 步骤；私有扩展移动端入口仍排在三个内置遥控器之后。
+- 验证：前端全量 `pnpm test` 68 文件 1090 passed；`vue-tsc --noEmit`、`vite build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 均通过；浏览器预览（Vite + Chrome 无头 1066×800）走查控制设备页 Chromecast 卡片与 Chromecast 连接页，截图确认文字/配对步骤/设备行/右栏真机图显示正常。安装版真机全流程（真实蓝牙配对 → 自动连接 → 语音）`deferred`。

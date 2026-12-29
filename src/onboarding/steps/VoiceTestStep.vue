@@ -11,8 +11,9 @@
  *   onFocus/onBlur/readValue/clearBox/focusBox 的语义。
  */
 import { computed, nextTick, ref } from "vue";
+import ChromecastVoiceModeCard from "../../components/ChromecastVoiceModeCard.vue";
 import HotkeyEditorDialog from "../../components/HotkeyEditorDialog.vue";
-import { type KeyCode, type VoiceInputTool } from "../../lib/bridge";
+import { type ChromecastVoiceMode, type KeyCode, type VoiceInputTool } from "../../lib/bridge";
 import {
   shortcutIdentity,
   type VoiceShortcutOption,
@@ -33,6 +34,10 @@ const props = defineProps<{
   audioText: string;
   /** Typeless：语音键是「按一下开始、再按一下结束」，文案与等待状态随之切换。 */
   tapMode: boolean;
+  /** Chromecast 已连接时显示语音键模式切换；其他型号为 null。 */
+  chromecastVoiceMode?: ChromecastVoiceMode | null;
+  chromecastVoiceModeSaving?: boolean;
+  chromecastVoiceModeMessage?: string;
   /** 构建期扩展来源覆盖等待/引导文案。 */
   copy?: {
     waitingTap?: string;
@@ -62,6 +67,7 @@ const emit = defineEmits<{
   blur: [];
   retry: [];
   shortcutCancelled: [];
+  selectChromecastVoiceMode: [mode: ChromecastVoiceMode];
 }>();
 
 const box = ref<HTMLInputElement | null>(null);
@@ -370,6 +376,15 @@ defineExpose({ focusBox, clearBox, readValue });
         </div>
       </section>
     </article>
+
+    <ChromecastVoiceModeCard
+      v-if="props.chromecastVoiceMode"
+      class="onboarding-voice-mode-card"
+      :mode="props.chromecastVoiceMode"
+      :disabled="sessionLocked || props.chromecastVoiceModeSaving === true"
+      :error-message="props.chromecastVoiceModeMessage"
+      @select="emit('selectChromecastVoiceMode', $event)"
+    />
 
     <section class="voice-test-card onboarding-test-card">
       <div class="voice-test-icon" aria-hidden="true">

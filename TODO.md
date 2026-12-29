@@ -1,5 +1,26 @@
 # TODO
 
+## Chromecast 语音遥控器接入（2026-12-24）
+
+- [x] 型号识别与连接：`RemoteModel::Chromecast`、配对扫描白名单 `Chromecast Remote`、型号标签与图标/示意图；语音沿用现有 ATVV 管线，按型号隔离小米 F5 抑制（Chromecast 默认点按开关：第一次点按锁存持续流、第二次点按结束；`04` 先于 `08` 到达，关闭确认 `AUDIO_STOP 0x00` 不结束会话）。
+- [x] 普通键：BthPort ETW 小尺寸通知通道（真机实测本机 HID Raw Input 0 报文、WinRT BFFC5 0 通知，按键只出现在 handle 0x0029 的 8 字节 `[code,0…]` 厂商通知）；解码兼容 8 字节厂商码、padded HID report 1、消费页 report 2，未知布局留证；ATVV CONTROL 小通知单独剔除。
+- [x] 采集/中继/管线：collector 通过 Google 键服务 `D343BFC0` 发现识别 Chromecast 连接并只转发其按键通知（不进入 RC003 绑定/D2）；relay 新增 `G`/`N` 记录；管线在型号切到 Chromecast 时释放 RC003 来源并派发 Chromecast 边沿到映射引擎。
+- [x] 按键配置隔离：Chromecast 使用独立 `button-mappings-chromecast.json`（小米仍用原文件），型号切换时自动加载对应配置；新增 YouTube/Netflix/输入源三个按键；按键页 Chromecast 布局（14 键，含遥控器侧面的音量±实体键）。
+- [x] 自动化 `passed`：Rust `sayall-windows` lib 856 passed / 24 ignored（含 Chromecast 解码/状态机/ETW 发现/relay 往返/collector 路由与点按锁存定时/防抖/重试单测）；`sayall-core` 116 passed；collector 10 passed；Tauri Chromecast 配置隔离测试 passed；前端定向 vitest（bridge/ipc/Buttons/Onboarding/Connection/styles/i18n）passed、`vue-tsc --noEmit` 与 `vite build` passed。
+- [x] 真机验证 `passed`（debug 便携版 + 进程内 ETW，隔离配置目录）：自动恢复连接 Chromecast；14 个普通键（含侧面音量±）逐键 `cast_key edge` → `map_fire` → `map_inject queued`，松开成对；语音会话 `voice_attempt` → `chord_press ok` → `audio_pump` → `chord_release ok`，无 F5 抑制武装。
+- [x] 生产采集器/中继路径真机 `passed`（临时替换 service 采集器 + relay.allow 指向隔离 debug 版，测后还原）：`relay_accept ok`、`attached`、`bind source=discovery`，14 键 + 语音（`broker_alt`）全部通过；修复 RC003 attach 看门狗对 Chromecast 误软刷新/重连、ATVV 过滤误杀 Home/Back。
+- [x] Chromecast 点按语音键真机复验 `passed`（debug 构建 `be0bfd68` + 服务虚拟 HID `broker_alt`，用户确认语音条出现并输入成功）：第一次点按锁存持续流、第二次点按结束；修复“无点按锁存”与“`AUDIO_STOP 0x00` 关闭确认被误判为停流”两处根因；快速会话 ~10.4s，长时会话 **108.66s**（覆盖 15s/60s 上限，`MIC_EXTEND 0E 00` 每 2.5s 续期 43 次、音频连续、`voice_level` 样本 1,738,560 一致），无 15s/60s 时长限制。
+- [x] 双语音键模式与按键页交互修复：语音输入页新增「语音键模式」（按一次说话默认 / 按住说话，设置持久化、录音中锁定）；向导第⑥步按 Chromecast 模式切换点按/按住文案；按键页透明遥控器图不拦截点击、清理双层橙色描边、型号切换加载序列防串档；评审修复小米 RC003 清理语义、映射 profile 导入导出/宏引用隔离、collector 句柄复用防护与中继截断长度。
+- [x] 向导连接入口对齐 Mac（2026-12-26，合并 main `509ac26e` 后）：控制设备选择页新增「Chromecast 语音遥控器」卡片、右栏真机图与运行中已连接型号自动预选；选中后在「连接遥控器」页展示 Chromecast 专属配对步骤（Windows 蓝牙设置 → 同时长按「返回」+「主页」→ 选择 `Chromecast Remote` → 扫描/连接）与返回+主页重置指引；扫描按型号只列 Chromecast，唯一候选自动连接（不依赖 Raw Input HID 在位）；小米两张卡片的配对步骤与文案保持独立。自动化 `passed`：前端全量 `pnpm test` 68 文件 1090 passed、`vue-tsc --noEmit`、`vite build`；`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；浏览器预览走查控制设备卡片与 Chromecast 连接页 `passed`。2026-12-28 追加：向导测试页在「测试一下」上方提供同一语音键模式切换（按一次说话 / 按住说话），切换后标题、引导文、每次使用步骤与测试框占位提示同步更新；「语音输入」页模式卡删除模式说明文字并抽为共享组件 `ChromecastVoiceModeCard`；前端全量 `pnpm test` 68 文件 1094 passed、`vue-tsc --noEmit`、`vite build` 与浏览器预览点按/按住双态走查 `passed`；向导普通按键步骤按型号展示与计数：小米保持 12 键（静音不计入），Chromecast 展示并计数 14 个实际按键（含静音、YouTube、Netflix、输入源，无 TV/菜单），前端全量 `pnpm test` 68 文件 1096 passed。
+- [ ] `deferred`：含点按修复的 2.0.10 包（SHA `02f5d6c2…`）在安装版上的端到端复验（本机并行 2.0.11 降级守卫未覆盖安装）；Chromecast 按住说话模式、按键页点击/高亮与 onboarding 点按文案的安装版真机复验；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归；安装版向导选择 Chromecast → 蓝牙配对 → 自动连接全流程真机复验。
+- [x] 新款 A3 / FW 26.5 补充（2026-12-28）：识别 A3 服务（11 个，含 HOGP HID 0x1812）与 10 字节 `CAPS_RESP`（帧长 240）；普通键最终统一走 BthPort ETW 单一路线（移除 Chromecast Raw Input 解码）：意图管道 v3 增加 `cast=` 地址，采集器按目标地址标记 Chromecast 连接并转发 ≤16 字节 ATT 通知，管线按目标地址/首通知绑定，`CastKeyTracker` 60ms 同键防抖合并 A3 主页重复按压，旧 A0 发现绑定与 RC003 路径保持；语音音频按 `audio_epoch` 丢弃切流旧包，回调通知计数/末帧年龄写入 `atvv_audio_notify` 诊断，`is_atvv_control_payload` 兼容 10 字节 CAPS。自动化 `passed`：`sayall-windows` 900 passed / 24 ignored、`sayall-bth-etw-collector` 11 passed。
+- [x] 2.0.16 安装版 A3 真机定位与修复（2026-12-29）：HOGP 常驻链路缺少 `ConnectionComplete` 导致采集器丢弃通知——在 `cast_target` 已声明且连接无映射时兜底放行 A3 `[01 code 00]` 报告给首通知绑定（其它连接/形态仍丢弃）；A3（frame_size=240）物理流已由遥控器 `AUDIO_STOP` 结束后不再补发 `MIC_CLOSE`，物理手势进行中延后 `MIC_OPEN` 锁存，避免 HTT 拆流零音频；锁存日志补音频回调计数。自动化 `passed`：collector 12 passed、`sayall-windows` 定向 23 passed（含兜底路由、延后锁存、A3/A0 物理关流分支单测）。
+- [x] 2.0.18 按键恢复与原生键抑制（2026-12-29）：采集器兜底兼容 A3 HOGP 2 字节 `[code,00]` 通知（2–5 字节解码器认可布局），普通键恢复映射；Raw Input 收到 A3 HID 报告时武装对应原生 VK，key_host 门控只吞武装命中的原生边沿（Home `0xAC`/Back `0xA6`/方向 `0x25-0x28`/音量 `0xAD-0xAF`），保留 DOWN/UP 配对防粘键且物理键盘同名键透传。自动化 `passed`：collector 12 passed、`sayall-windows` chromecast 定向 24 passed。
+- [x] 2.0.21 真机复验（2026-12-29）：Home 单响应已由用户确认（`chromecast_native decide vk=0xAC swallow=true always=true`；Windows 把 A3 原生 HID 消费键标成 `LLKHF_INJECTED`，已用 `dwExtraInfo` 标记本应用注入并扩展 gate ASK 放行自家注入、吞掉原生键）。VolumeDown 在受控测试中 Raw HID 17 次 → 映射 17 次 → 系统音量变化 17 次（1:1）；用户退出无线麦后仍“轻按/快按无反应、重按才行”，判定为遥控器音量− 侧键硬件/固件接触问题（非软件吞键）；软件侧无法对未发出的报文做映射。
+- [ ] `deferred`：旧款 A0 与 RC001/RC003 回归；全新机器首次安装未重启时 BthPort ETW 脱敏（`cast_keys notice=truncated`）下 Chromecast onboarding 按键观察需临时通道（尚未实现，单源 ETW 下该重启边界与原生吞键无关）。
+- [x] Chromecast 按键页布局与真机图对齐 Mac（2026-12-29）：按 `ChromecastMappingCanvas` 移植 650px 画布、72px 卡片、76px 行距、左列 7 键 / 右列 7 键+固定语音卡（第 5 行）、确认键右列连线 laneOffset -14；真机图替换为 411×1353 竖版素材并按 155×510 等比显示；同步「信源键」、语音卡「固定语音输入」文案与英文翻译。自动化 `passed`：前端全量 `pnpm test` 68 文件 1107 passed、`vue-tsc --noEmit`、`pnpm build`；浏览器预览截图（1067×772@2x）核对布局与图片 `passed`；安装版桌面进程内视觉复验 `deferred`。
+- [x] 二轮代码评审修复（2026-12-29）：原生键抑制只处理 Windows 从 A3 HID 转出的注入事件（非本应用 `dwExtraInfo`）且型号为 Chromecast，物理键盘方向/音量/主页键不再被吞、不再产生 30ms 门控等待，注入修饰键也不再写入 `HELD_HOTKEY_MODS`；按键页 `laneOffsetY` 只挂在确定键上，语音卡连线不再误用 -14px 上抬（对齐 Mac `laneOffset`）；清理 `TODO.md` 残留合并冲突标记。自动化 `passed`：`cargo fmt --all -- --check`、`cargo test --workspace`（`sayall-windows` 910 passed / 26 ignored、`sayall-windows-app` 260 passed / 2 ignored、collector 12 passed）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`、前端全量 `pnpm test` 68 文件 1107 passed、`pnpm build`；真机复验 `deferred`。
+
 ## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 
 - [x] 按键页「系统与媒体」新增系统动作「切换深色模式」（`ButtonAction::ToggleDarkMode` / `toggle_dark_mode`，英文 `Toggle Dark Mode`，对齐 Mac `toggleDarkMode`）：动作选择芯片无固定快捷键提示，点击写入按键动作，动作格摘要显示「切换深色模式」，不可按住连发；经后台串行队列异步执行、不阻塞按键引擎线程，异步失败/受理失败写 `last_error`「切换深色模式失败：…」；`test_button_mapping` 命令（仿真/测试入口）同步执行一次切换并返回快照；`BUTTON_MAPPINGS_SCHEMA_VERSION` 8→9；个性化配置导出/导入与 Mac `toggleDarkMode` 互相转换。
@@ -31,6 +52,7 @@
 - [x] 自动化 `passed`：前端 `pnpm test` 68 文件 1081 passed、`pnpm build`（vue-tsc + vite build）通过；Rust `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace` 19 个测试目标 1277 passed / 0 failed / 26 ignored（`sayall-windows-app --lib` 255 passed / 2 ignored，含新增 `superseded_check_generation_is_not_current`）、`cargo check -p sayall-windows-app --features runtime-simulation` 通过。浏览器 E2E（vite + Chrome CDP + 最小 IPC 桩）5 场景通过：检查中开关可操作且按钮/状态行明确显示检查中、真实鼠标在检查中切换开关立即保存并按新通道重查、新通道完成回到「已经是最新版本。」、同进程再次进入设置页复用缓存不重复请求、启动自动检查成功后首次进入设置页直接复用结果。
 - [ ] `deferred`：出测试包后在安装版/真实网络（含慢网络回退）复验开关切换、检查中提示与自动检查复用。
 
+
 ## 重启后语音服务被 Windows 拒绝（issue #621）：连接页排查卡与取证日志（2026-12-26）
 
 - [x] 背景与边界（issue #621，1.9.95，Win11 22H2，通用 USB 蓝牙适配器）：完整重启后链路 connected、普通按键正常、语音服务发现（Uncached）成功（`gatt_status=0`），但特征枚举持续返回 `gatt_access_denied`（`gatt_status=3`），5 条访问路径全部失败；删配对重配后立刻恢复、重启后复现。根因未最终确认（Windows 重启后的配对/GATT 状态 vs 开机自启抢跑）；已在 issue 回复请作者做实验 A（关「登录时自动启动」、重启后延迟手动启动）/ B（坏态下关开一次蓝牙开关）并提供完整诊断日志，详见 `Bugs/2026-12-26-rc003-reboot-gatt-access-denied.md`。
@@ -51,19 +73,6 @@
 - [x] 修复：`IME_CAPTURE_PROBE_TIMEOUT` 150ms→1200ms（响应出现即返回，暖态不增加等待）；会话标识改为 PID + `IAudioSessionControl2::GetSessionInstanceIdentifier()`；探测超时后按组合键记忆“忽略 SendInput”（进程内内存 TTL 300s，期间同一组合键直接走服务虚拟键盘并记 `outcome=remembered_unresponsive`，到期重新探测，探测到响应则清除）。BLE 与手机语音路径同步。
 - [x] 自动化 `passed`：`cargo fmt --all -- --check`；`cargo test --workspace`（全 workspace 0 failed，sayall-windows 841 passed / 24 ignored，`ime_capture_probe` 3 例）；`cargo check -p sayall-windows-app --features runtime-simulation`。本机合成探针（独立进程延迟 600ms 打开录音会话）：旧 150ms 预算 `Some(false)`（151ms），新 1200ms 预算 `Some(true)`（797ms，实例标识可读）。
 - [ ] `deferred`：发布新包后真实 RC003 + 微信输入法冷态复测（闲置 >5s 首次长按只有一组按下/最终释放，无 375–406ms 重按）；忽略注入输入法的服务回退与记忆路径复测。
-
-## Chromecast 语音遥控器接入（2026-12-24）
-
-- [x] 型号识别与连接：`RemoteModel::Chromecast`、配对扫描白名单 `Chromecast Remote`、型号标签与图标/示意图；语音沿用现有 ATVV 管线，按型号隔离小米 F5 抑制（Chromecast 默认点按开关：第一次点按锁存持续流、第二次点按结束；`04` 先于 `08` 到达，关闭确认 `AUDIO_STOP 0x00` 不结束会话）。
-- [x] 普通键：BthPort ETW 小尺寸通知通道（真机实测本机 HID Raw Input 0 报文、WinRT BFFC5 0 通知，按键只出现在 handle 0x0029 的 8 字节 `[code,0…]` 厂商通知）；解码兼容 8 字节厂商码、padded HID report 1、消费页 report 2，未知布局留证；ATVV CONTROL 小通知单独剔除。
-- [x] 采集/中继/管线：collector 通过 Google 键服务 `D343BFC0` 发现识别 Chromecast 连接并只转发其按键通知（不进入 RC003 绑定/D2）；relay 新增 `G`/`N` 记录；管线在型号切到 Chromecast 时释放 RC003 来源并派发 Chromecast 边沿到映射引擎。
-- [x] 按键配置隔离：Chromecast 使用独立 `button-mappings-chromecast.json`（小米仍用原文件），型号切换时自动加载对应配置；新增 YouTube/Netflix/输入源三个按键；按键页 Chromecast 布局（14 键，含遥控器侧面的音量±实体键）。
-- [x] 自动化 `passed`：Rust `sayall-windows` lib 856 passed / 24 ignored（含 Chromecast 解码/状态机/ETW 发现/relay 往返/collector 路由与点按锁存定时/防抖/重试单测）；`sayall-core` 116 passed；collector 10 passed；Tauri Chromecast 配置隔离测试 passed；前端定向 vitest（bridge/ipc/Buttons/Onboarding/Connection/styles/i18n）passed、`vue-tsc --noEmit` 与 `vite build` passed。
-- [x] 真机验证 `passed`（debug 便携版 + 进程内 ETW，隔离配置目录）：自动恢复连接 Chromecast；14 个普通键（含侧面音量±）逐键 `cast_key edge` → `map_fire` → `map_inject queued`，松开成对；语音会话 `voice_attempt` → `chord_press ok` → `audio_pump` → `chord_release ok`，无 F5 抑制武装。
-- [x] 生产采集器/中继路径真机 `passed`（临时替换 service 采集器 + relay.allow 指向隔离 debug 版，测后还原）：`relay_accept ok`、`attached`、`bind source=discovery`，14 键 + 语音（`broker_alt`）全部通过；修复 RC003 attach 看门狗对 Chromecast 误软刷新/重连、ATVV 过滤误杀 Home/Back。
-- [x] Chromecast 点按语音键真机复验 `passed`（debug 构建 `be0bfd68` + 服务虚拟 HID `broker_alt`，用户确认语音条出现并输入成功）：第一次点按锁存持续流、第二次点按结束；修复“无点按锁存”与“`AUDIO_STOP 0x00` 关闭确认被误判为停流”两处根因；快速会话 ~10.4s，长时会话 **108.66s**（覆盖 15s/60s 上限，`MIC_EXTEND 0E 00` 每 2.5s 续期 43 次、音频连续、`voice_level` 样本 1,738,560 一致），无 15s/60s 时长限制。
-- [x] 双语音键模式与按键页交互修复：语音输入页新增「语音键模式」（按一次说话默认 / 按住说话，设置持久化、录音中锁定）；向导第⑥步按 Chromecast 模式切换点按/按住文案；按键页透明遥控器图不拦截点击、清理双层橙色描边、型号切换加载序列防串档；评审修复小米 RC003 清理语义、映射 profile 导入导出/宏引用隔离、collector 句柄复用防护与中继截断长度。
-- [ ] `deferred`：含点按修复的 2.0.10 包（SHA `02f5d6c2…`）在安装版上的端到端复验（本机并行 2.0.11 降级守卫未覆盖安装）；Chromecast 按住说话模式、按键页点击/高亮与 onboarding 点按文案的安装版真机复验；HID 流主机上的 D2 抑制/原生回注验证；RC001/RC003 真机回归。
 
 ## 向导语音两页改版与快捷键对齐（2026-12-24）
 

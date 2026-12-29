@@ -10,6 +10,12 @@
 //!   bytes are reported as unsupported instead of being guessed.
 
 use crate::raw_input::{ButtonEdge, RemoteButton};
+use std::time::{Duration, Instant};
+
+/// 同一按键松开后短窗内的再次按下视为遥控器触点抖动/重复报告。
+/// 实测新款 A3 主页键会在 15–30ms 内发出两组按下/松开，若不合并会执行两次动作；
+/// 人类双击远大于该窗口，不影响正常连击。
+const CAST_KEY_BOUNCE_WINDOW: Duration = Duration::from_millis(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CastKeyNotification {
@@ -36,7 +42,29 @@ pub fn is_atvv_control_payload(payload: &[u8]) -> bool {
         }
     }
     (payload.len() == 7 && payload.first() == Some(&0x0A))
-        || (matches!(payload.len(), 7 | 9) && payload.first() == Some(&0x0B))
+        || (matches!(payload.len(), 7 | 9 | 10) && payload.first() == Some(&0x0B))
+}
+
+/// Raw Input 里 A3 的 3 字节 HID 报告（含 Report ID）→ Windows 会给同一
+/// 按键生成的原生虚拟键码。用于在映射动作之外压掉系统原生副作用
+/// （如 Home 的 `VK_BROWSER_HOME` 打开浏览器）。
+pub fn native_vk_for_hid_report(report: &[u8]) -> Option<u32> {
+    let code = match report {
+        [0x01, code, 0x00] | [code, 0x00] => *code,
+        _ => return None,
+    };
+    Some(match code {
+        0x03 => 0x26, // Up
+        0x04 => 0x28, // Down
+        0x05 => 0x25, // Left
+        0x06 => 0x27, // Right
+        0x08 => 0xAD, // Mute
+        0x0A => 0xAC, // Browser Home
+        0x0B => 0xA6, // Browser Back
+        0x0C => 0xAF, // Volume Up
+        0x0D => 0xAE, // Volume Down
+        _ => return None,
+    })
 }
 
 /// Legacy report-1 index / vendor notification code → semantic button.
@@ -130,6 +158,7 @@ pub fn decode_cast_key_payload(payload: &[u8]) -> CastKeyNotification {
 #[derive(Debug, Default)]
 pub struct CastKeyTracker {
     pressed: Option<RemoteButton>,
+    last_release: Option<(RemoteButton, Instant)>,
 }
 
 impl CastKeyTracker {
@@ -157,11 +186,28 @@ impl CastKeyTracker {
     /// Apply one payload and return semantic edges (previous key released
     /// before a different new key is pressed; duplicate presses are ignored).
     pub fn edges_for(&mut self, payload: &[u8]) -> (CastKeyNotification, Vec<ButtonEdge>) {
+        self.edges_for_at(payload, Instant::now())
+    }
+
+    /// 带到达时刻的边沿版本：同一按键在松开后 60ms 内再次按下视为抖动。
+    pub fn edges_for_at(
+        &mut self,
+        payload: &[u8],
+        now: Instant,
+    ) -> (CastKeyNotification, Vec<ButtonEdge>) {
         let notification = decode_cast_key_payload(payload);
         let mut edges = Vec::new();
         match notification {
             CastKeyNotification::Press(button) => {
                 if self.pressed != Some(button) {
+                    if self.last_release.is_some_and(|(last, released_at)| {
+                        last == button
+                            && now >= released_at
+                            && now.saturating_duration_since(released_at) <= CAST_KEY_BOUNCE_WINDOW
+                    }) {
+                        return (notification, edges);
+                    }
+                    self.last_release = None;
                     if let Some(previous) = self.pressed.replace(button) {
                         edges.push(ButtonEdge {
                             button: previous,
@@ -176,6 +222,7 @@ impl CastKeyTracker {
             }
             CastKeyNotification::Release => {
                 if let Some(previous) = self.pressed.take() {
+                    self.last_release = Some((previous, now));
                     edges.push(ButtonEdge {
                         button: previous,
                         is_pressed: false,
@@ -203,12 +250,29 @@ impl CastKeyTracker {
 
     pub fn reset(&mut self) {
         self.pressed = None;
+        self.last_release = None;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_a3_hid_reports_to_native_virtual_keys() {
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x0A, 0x00]), Some(0xAC));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x0B, 0x00]), Some(0xA6));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x03, 0x00]), Some(0x26));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x04, 0x00]), Some(0x28));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x05, 0x00]), Some(0x25));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x06, 0x00]), Some(0x27));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x08, 0x00]), Some(0xAD));
+        assert_eq!(native_vk_for_hid_report(&[0x0C, 0x00]), Some(0xAF));
+        assert_eq!(native_vk_for_hid_report(&[0x0D, 0x00]), Some(0xAE));
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x00, 0x00]), None);
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x07, 0x00]), None);
+        assert_eq!(native_vk_for_hid_report(&[0x01, 0x0A]), None);
+    }
 
     #[test]
     fn recognizes_atvv_control_payloads_separately_from_keys() {
@@ -227,6 +291,10 @@ mod tests {
         assert!(!is_atvv_control_payload(&[0x04, 0, 0, 0, 0, 0, 0, 0]));
         assert!(!is_atvv_control_payload(&[0x04, 0x00, 0x00, 0x00]));
         assert!(!is_atvv_control_payload(&[0x01, 0x0D, 0x00]));
+        // 新款 A3 的 10 字节 CAPS_RESP 也必须归为 ATVV 控制通知，不能当按键报告。
+        assert!(is_atvv_control_payload(&[
+            0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xF0, 0x01, 0x00, 0x1A
+        ]));
     }
 
     #[test]
@@ -370,6 +438,39 @@ mod tests {
             }]
         );
         assert!(tracker.release_all().is_empty());
+    }
+
+    #[test]
+    fn suppresses_short_home_bounce_but_keeps_later_repress() {
+        let mut tracker = CastKeyTracker::default();
+        let t0 = Instant::now();
+        let home = [0x01, 0x0A, 0x00];
+        let release = [0x01, 0x00, 0x00];
+        assert_eq!(tracker.edges_for_at(&home, t0).1.len(), 1);
+        assert_eq!(
+            tracker
+                .edges_for_at(&release, t0 + Duration::from_millis(27))
+                .1
+                .len(),
+            1
+        );
+        // 16ms 后的第二组按下/松开是触点抖动/重复报告：合并掉。
+        let bounce = t0 + Duration::from_millis(43);
+        assert!(tracker.edges_for_at(&home, bounce).1.is_empty());
+        assert!(tracker
+            .edges_for_at(&release, bounce + Duration::from_millis(15))
+            .1
+            .is_empty());
+        // 超过抖动窗口后的真实再次按下正常触发。
+        assert_eq!(
+            tracker
+                .edges_for_at(&home, t0 + Duration::from_millis(150))
+                .1,
+            vec![ButtonEdge {
+                button: RemoteButton::Home,
+                is_pressed: true,
+            }]
+        );
     }
 
     #[test]

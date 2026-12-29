@@ -73,6 +73,32 @@ describe("RemoteStep 首次配对流程", () => {
     expect(wrapper.emitted("openBluetoothSettings")).toHaveLength(1);
     wrapper.unmount();
   });
+
+  it("Chromecast 来源展示专属配对步骤与打开蓝牙设置入口", async () => {
+    const wrapper = mount(RemoteStep, {
+      props: {
+        ...baseProps,
+        controlSource: "chromecast",
+        runtime: runtime("ready", 0, "ready"),
+      },
+    });
+
+    expect(wrapper.text()).toContain("首次连接 Chromecast 语音遥控器");
+    expect(wrapper.text()).toContain("Chromecast Remote");
+    expect(wrapper.text()).toContain("同时长按遥控器上的「返回」+「主页」");
+    expect(wrapper.text()).not.toContain("长按「TV」键");
+    expect(wrapper.findAll(".onboarding-num").map((node) => node.text())).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+    ]);
+    const actionRow = wrapper.find(".onboarding-numlist-action");
+    expect(actionRow.findAll("button").map((node) => node.text())).toEqual(["打开蓝牙设置"]);
+    await actionRow.find("button").trigger("click");
+    expect(wrapper.emitted("openBluetoothSettings")).toHaveLength(1);
+    wrapper.unmount();
+  });
 });
 
 describe("RemoteStep 长时间重连指引", () => {
@@ -309,6 +335,25 @@ describe("RemoteStep 重置遥控器指引（2026-11-21）", () => {
     expect(wrapper.text()).toContain("遥控器已连接，但没有收到按键");
     expect(wrapper.text()).toContain("同时长按「主页」+「菜单」");
     expect(wrapper.text()).toContain("在 Windows 蓝牙设置里删除这支遥控器。");
+    wrapper.unmount();
+  });
+
+  it("Chromecast 来源的重置引导使用返回 + 主页，不提示小米复位组合键", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(RemoteStep, {
+      props: {
+        ...baseProps,
+        controlSource: "chromecast",
+        runtime: runtime("ready", 0, "awaiting"),
+        gateCode: "remote.button_not_ready",
+      },
+    });
+
+    vi.advanceTimersByTime(20_000);
+    await nextTick();
+    expect(wrapper.text()).toContain("遥控器已连接，但没有收到按键");
+    expect(wrapper.text()).toContain("同时长按遥控器上的「返回」+「主页」进入配对模式");
+    expect(wrapper.text()).not.toContain("主页」+「菜单");
     wrapper.unmount();
   });
 

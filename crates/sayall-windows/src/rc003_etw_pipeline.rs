@@ -906,13 +906,16 @@ fn run_pipeline(
                 address,
             })) => {
                 cast_connections.insert(connection, address);
+                let matches_target = crate::remote_target::get()
+                    .map(address_bytes_from_u64)
+                    .is_some_and(|expected| expected == address);
                 let is_cast =
                     crate::ble::remote_model_for_address(crate::bthport_etw::address_u64(&address))
-                        == Some(crate::RemoteModel::Chromecast);
+                        == Some(crate::RemoteModel::Chromecast)
+                        || (matches_target
+                            && crate::ble::active_remote_model()
+                                == Some(crate::RemoteModel::Chromecast));
                 if is_cast {
-                    let matches_target = crate::remote_target::get()
-                        .map(address_bytes_from_u64)
-                        .is_some_and(|expected| expected == address);
                     if cast_bound.is_none() || matches_target {
                         cast_bound = Some(connection);
                         cast_bound_token = Some(crate::remote_target::address_token(
@@ -1205,10 +1208,11 @@ fn run_pipeline(
                 if cast_bound.is_none() {
                     let expected = crate::remote_target::get().map(address_bytes_from_u64);
                     if let Some(expected) = expected {
-                        if let Some((connection, _)) = cast_connections
-                            .iter()
-                            .find(|(c, a)| **a == expected && cast_discoveries.contains(c))
-                        {
+                        if let Some((connection, _)) = cast_connections.iter().find(|(c, a)| {
+                            **a == expected
+                                && (cast_discoveries.contains(c)
+                                    || connection_is_cast(&cast_connections, **c))
+                        }) {
                             cast_bound = Some(*connection);
                             cast_bound_token =
                                 cast_device_for_connection(&cast_connections, *connection);

@@ -9,6 +9,11 @@ use crate::RemoteModel;
 
 const MAX_CHORD_KEYS: usize = 4;
 
+/// 本应用 SendInput 注入事件的 `dwExtraInfo` 标记。键盘钩子用它与 Windows
+/// 把 A3 HID 消费键转出的原生“注入”事件区分开：自家映射动作必须放行，
+/// 遥控器原生副作用要吞掉。
+pub const SAYALL_INJECTED_EXTRA_INFO: usize = 0x5341_5941_4C4C;
+
 /// Gap between consecutive edges of a held-chord submission (voice hold hotkey).
 ///
 /// voice 2.1.3.18 does not recognize Ctrl+Win injected as one zero-gap

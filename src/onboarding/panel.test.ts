@@ -240,6 +240,9 @@ describe("onboarding side panel", () => {
 
     const rc001 = buildSidePanel("control_source", context({ controlSource: "xiaomi_rc001" }));
     expect(rc001.visual).toBe("remote-rc001");
+
+    const chromecast = buildSidePanel("control_source", context({ controlSource: "chromecast" }));
+    expect(chromecast.visual).toBe("remote-chromecast");
     expect(rc001.caption).toBeUndefined();
 
     const unselected = buildSidePanel("control_source", context({ controlSource: null }));

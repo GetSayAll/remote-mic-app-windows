@@ -10,7 +10,7 @@ const ExtraIcon = defineComponent({
 });
 
 describe("ControlSourceStep", () => {
-  it("shows two Xiaomi remotes initially with no extra entry", () => {
+  it("shows Xiaomi remotes and Chromecast initially with no extra entry", () => {
     const wrapper = mount(ControlSourceStep, {
       props: { selected: "xiaomi_rc003" },
     });
@@ -21,12 +21,18 @@ describe("ControlSourceStep", () => {
     expect(wrapper.find(".source-section-head").exists()).toBe(false);
     expect(text).toContain("小米蓝牙遥控器 2 Pro");
     expect(text).toContain("小米蓝牙遥控器 2");
+    expect(text).toContain("Chromecast 语音遥控器");
+    expect(text).toContain("支持按住说话或按一次说话");
     expect(text).not.toContain("苹果遥控器");
-    expect(wrapper.findAll(".onboarding-option")).toHaveLength(2);
+    const options = wrapper.findAll(".onboarding-option");
+    expect(options).toHaveLength(3);
+    expect(options[2]!.find("img.source-thumb").attributes("src")).toBe(
+      "/chromecast-remote-photo@2x.png",
+    );
     expect(wrapper.find(".onboarding-option.selected").text()).toContain("小米蓝牙遥控器 2 Pro");
   });
 
-  it("renders injected extra control sources after the physical remotes", async () => {
+  it("renders injected extra control sources after the built-in remotes", async () => {
     const wrapper = mount(ControlSourceStep, {
       props: {
         selected: "xiaomi_rc003",
@@ -41,19 +47,21 @@ describe("ControlSourceStep", () => {
       },
     });
     const options = wrapper.findAll(".onboarding-option");
-    expect(options).toHaveLength(3);
-    expect(options[2]!.text()).toContain("扩展控制方式");
-    await options[2]!.trigger("click");
+    expect(options).toHaveLength(4);
+    expect(options[3]!.text()).toContain("扩展控制方式");
+    await options[3]!.trigger("click");
     expect(wrapper.emitted("select")?.at(-1)).toEqual(["extended_source"]);
   });
 
-  it("emits select for physical cards and reflects the selected extra source", async () => {
+  it("emits select for built-in cards and reflects the selected extra source", async () => {
     const wrapper = mount(ControlSourceStep, {
       props: { selected: "xiaomi_rc003" },
     });
     const options = wrapper.findAll(".onboarding-option");
     await options[1]!.trigger("click");
     expect(wrapper.emitted("select")?.at(-1)).toEqual(["xiaomi_rc001"]);
+    await options[2]!.trigger("click");
+    expect(wrapper.emitted("select")?.at(-1)).toEqual(["chromecast"]);
 
     await wrapper.setProps({
       selected: "extended_source",

@@ -456,6 +456,21 @@ impl ChromecastVoiceRuntime {
         if now < pending.stage.due() {
             return None;
         }
+        // HTT 流进行中补发 MIC_OPEN 会被遥控器拆流并进入零音频状态。第二次
+        // 物理按下仍在持续时先延后锁存写入，等手势结束再决定是否锁存。
+        if self.arbiter.is_tracking_gesture()
+            && matches!(
+                pending.stage,
+                PendingStage::Settle { .. } | PendingStage::RetryDelay { .. }
+            )
+        {
+            if let Some(pending) = self.pending_latch.as_mut() {
+                pending.stage = PendingStage::Settle {
+                    due: now + Duration::from_millis(50),
+                };
+            }
+            return None;
+        }
         match pending.stage {
             PendingStage::Settle { .. } | PendingStage::RetryDelay { .. } => {
                 Some(ChromecastTimerAction::WriteMicrophoneOpen)
@@ -627,6 +642,36 @@ mod tests {
         );
         assert!(!runtime.recognition_open());
         assert_eq!(runtime.next_deadline(), None);
+    }
+
+    #[test]
+    fn latch_microphone_open_waits_while_second_gesture_is_down() {
+        let (mut runtime, now) = ready_runtime();
+        runtime.on_stream_start(now, 0x03, 0x0C);
+        let release = now + Duration::from_millis(120);
+        assert!(matches!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Latch { .. }
+        ));
+        let settle = runtime.next_deadline().unwrap();
+        let second_down = settle - Duration::from_millis(50);
+        assert_eq!(
+            runtime.on_stream_start(second_down, 0x03, 0x0E),
+            ChromecastStartOutcome::SustainedSecondPress
+        );
+        assert_eq!(runtime.poll_due(settle), None);
+        let deferred = runtime.next_deadline().expect("deferred deadline");
+        assert!(deferred > settle);
+        assert!(!runtime.host_stream_is_open());
+        let second_up = settle + Duration::from_millis(30);
+        assert!(matches!(
+            runtime.on_stream_stopped(second_up, 0x02),
+            ChromecastStopOutcome::Debounced { .. } | ChromecastStopOutcome::Stop { .. }
+        ));
+        assert_eq!(
+            runtime.poll_due(deferred + Duration::from_millis(20)),
+            Some(ChromecastTimerAction::WriteMicrophoneOpen)
+        );
     }
 
     #[test]

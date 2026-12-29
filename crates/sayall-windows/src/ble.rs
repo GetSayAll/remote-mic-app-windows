@@ -1874,6 +1874,7 @@ pub(crate) enum WorkerMessage {
     },
     Audio {
         connection_generation: u64,
+        epoch: u64,
         bytes: Vec<u8>,
     },
     ConnectionChanged {
@@ -2698,9 +2699,14 @@ fn worker_loop(
             }
             WorkerMessage::Audio {
                 connection_generation: message_generation,
+                epoch,
                 bytes,
             } => {
-                if message_generation == connection_generation {
+                if message_generation == connection_generation
+                    && session
+                        .as_ref()
+                        .is_some_and(|active| active.audio_epoch.load(Ordering::Acquire) == epoch)
+                {
                     handle_audio(
                         &mut session,
                         &mut pipeline,
@@ -4815,6 +4821,15 @@ fn stream_id_token(id: Option<u8>) -> String {
     id.map_or_else(|| "none".to_owned(), |id| format!("0x{id:02X}"))
 }
 
+/// 新款 A3（CAPS frame_size=240）在物理松键时遥控器已用 `AUDIO_STOP` 结束
+/// 物理流，再补 `MIC_CLOSE` 会让后续 `MIC_OPEN` 锁存的持续流没有音频；旧款
+/// A0（160 字节帧）保持原关闭序列。
+fn chromecast_physical_close_needed(pipeline: &AtvvVoicePipeline) -> bool {
+    pipeline
+        .capabilities()
+        .map_or(true, |capabilities| capabilities.frame_size < 240)
+}
+
 fn close_chromecast_streams(
     session: &mut Option<BleSession>,
     pipeline: &AtvvVoicePipeline,
@@ -4913,6 +4928,9 @@ fn handle_control(
                     if let Err(error) = pipeline.switch_stream(stream_id) {
                         lock(state).last_error = Some(error.to_string());
                     } else {
+                        if let Some(active) = session.as_mut() {
+                            active.audio_epoch.fetch_add(1, Ordering::AcqRel);
+                        }
                         *last_voice_audio_at = Some(now);
                         *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
                         gatt_note(format!(
@@ -4923,6 +4941,9 @@ fn handle_control(
                 }
                 ChromecastStartOutcome::DuplicatePhysical => {
                     let _ = pipeline.switch_stream(stream_id);
+                    if let Some(active) = session.as_mut() {
+                        active.audio_epoch.fetch_add(1, Ordering::AcqRel);
+                    }
                     *last_voice_audio_at = Some(now);
                     *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
                     gatt_note(format!(
@@ -4934,10 +4955,14 @@ fn handle_control(
                     if let Err(error) = pipeline.switch_stream(stream_id) {
                         lock(state).last_error = Some(error.to_string());
                     } else {
+                        if let Some(active) = session.as_mut() {
+                            active.audio_epoch.fetch_add(1, Ordering::AcqRel);
+                        }
                         *last_voice_audio_at = Some(now);
                         *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
                         gatt_note(format!(
-                            "cast_voice action=latch phase=granted stream={stream_id}"
+                            "cast_voice action=latch phase=granted stream={stream_id} callbacks={}",
+                            AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed)
                         ));
                     }
                     return;
@@ -4958,6 +4983,8 @@ fn handle_control(
             match outcome {
                 ChromecastStopOutcome::Ignore => return,
                 ChromecastStopOutcome::Latch { close_physical } => {
+                    let close_physical =
+                        close_physical.filter(|_| chromecast_physical_close_needed(pipeline));
                     close_chromecast_streams(
                         session,
                         pipeline,
@@ -4965,12 +4992,15 @@ fn handle_control(
                     );
                     *extend_deadline = None;
                     gatt_note(format!(
-                        "cast_voice action=latch phase=pending reason=first_tap_release duration_ms={duration_ms} close_physical={}",
-                        stream_id_token(close_physical)
+                        "cast_voice action=latch phase=pending reason=first_tap_release duration_ms={duration_ms} close_physical={} callbacks={}",
+                        stream_id_token(close_physical),
+                        AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed)
                     ));
                     return;
                 }
                 ChromecastStopOutcome::Debounced { close_physical } => {
+                    let close_physical =
+                        close_physical.filter(|_| chromecast_physical_close_needed(pipeline));
                     close_chromecast_streams(
                         session,
                         pipeline,
@@ -4995,6 +5025,8 @@ fn handle_control(
                     close_host,
                     end,
                 } => {
+                    let close_physical =
+                        close_physical.filter(|_| chromecast_physical_close_needed(pipeline));
                     close_chromecast_streams(
                         session,
                         pipeline,
@@ -5207,6 +5239,8 @@ fn handle_control(
             if let Some(active_session) = session.as_ref() {
                 crate::remote_target::set_active(Some(active_session.address));
             }
+            AUDIO_NOTIFY_COUNT.store(0, Ordering::Relaxed);
+            AUDIO_NOTIFY_BYTES.store(0, Ordering::Relaxed);
             // 报告层语音路径可能不经过 MIC_OPEN：这里再发一次取消（幂等）。
             crate::button_mapping::note_voice_session_started();
             // RC003 的报告层语音路径实测直接发 0x04 STREAM_START，不经过
@@ -5659,7 +5693,19 @@ fn handle_control(
             snapshot.generation = generation;
             snapshot.last_error = None;
         }
-        PipelineOutput::StreamStopped { generation, .. } => {
+        PipelineOutput::StreamStopped {
+            generation,
+            session_id,
+            ..
+        } => {
+            let last_audio_age_ms = last_voice_audio_at
+                .map(|at| at.elapsed().as_millis() as u64)
+                .unwrap_or(u64::MAX);
+            gatt_note(format!(
+                "atvv_audio_notify session={session_id} callback_count={} callback_bytes={} last_audio_age_ms={last_audio_age_ms} generation={generation}",
+                AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed),
+                AUDIO_NOTIFY_BYTES.load(Ordering::Relaxed)
+            ));
             *last_voice_audio_at = None;
             // 回眸：先记结束时刻，文字稳定等待与音频排空互不影响。
             let transcript_ended_at = voice_timestamp_ms();
@@ -5669,6 +5715,7 @@ fn handle_control(
             if let Some(session) = session {
                 session.microphone_opened = false;
                 session.host_microphone_opened = false;
+                session.audio_epoch.fetch_add(1, Ordering::AcqRel);
                 if session.model == RemoteModel::Chromecast {
                     session.chromecast_voice.reset_stream_state();
                 }
@@ -5934,6 +5981,7 @@ fn abort_voice_session(
         let _ = connected.request_microphone_close(capabilities.version, session_id);
     }
     if let Some(connected) = session.as_mut() {
+        connected.audio_epoch.fetch_add(1, Ordering::AcqRel);
         if connected.model == RemoteModel::Chromecast {
             connected.chromecast_voice.reset_stream_state();
         }
@@ -6119,6 +6167,9 @@ struct BleSession {
     battery_characteristic: Option<GattCharacteristic>,
     battery_token: Option<i64>,
     battery_service_closed: bool,
+    /// 音频通知流代号：切流/停流后递增，工作线程丢弃旧代次迟到音频包，
+    /// 避免旧流尾部帧破坏新流的 ADPCM 解码状态。
+    audio_epoch: Arc<AtomicU64>,
     /// ThroughputOptimized 连接参数请求（2026-09-07 新增）：持有以维持偏好
     /// 生效；Windows 11 前的宿主上请求失败时为 None（降级默认参数）。
     params_request: Option<BluetoothLEPreferredConnectionParametersRequest>,
@@ -6170,12 +6221,14 @@ struct PendingBleConnection {
     params_token: Option<i64>,
     params_request: Option<BluetoothLEPreferredConnectionParametersRequest>,
     maintain_session: Option<GattSession>,
+    audio_epoch: Arc<AtomicU64>,
 }
 
 impl PendingBleConnection {
     fn new(device: BluetoothLEDevice, address: u64, connection_generation: u64) -> Self {
         Self {
             address,
+            audio_epoch: Arc::new(AtomicU64::new(0)),
             connection_generation,
             device: Some(device),
             service: None,
@@ -6242,6 +6295,7 @@ impl PendingBleConnection {
             battery_characteristic: None,
             battery_token: None,
             battery_service_closed: false,
+            audio_epoch: Arc::clone(&self.audio_epoch),
             transmit: self
                 .transmit
                 .take()
@@ -6832,6 +6886,7 @@ impl BleSession {
                     sender.clone(),
                     WorkerChannel::Audio,
                     connection_generation,
+                    Some(Arc::clone(&pending.audio_epoch)),
                 )
             },
         )?);
@@ -6845,6 +6900,7 @@ impl BleSession {
                     sender.clone(),
                     WorkerChannel::Control,
                     connection_generation,
+                    None,
                 )
             },
         )?);
@@ -6938,7 +6994,7 @@ impl BleSession {
         let battery_notify_ready = self.setup_battery_notify(sender.clone(), generation);
         if crate::battery::use_cache_monitor(battery_notify_ready) {
             self.battery_monitor =
-                crate::battery::BatteryMonitor::start(self.address, sender, generation);
+                crate::battery::BatteryMonitor::start(self.address, sender.clone(), generation);
         }
         // 型号只在 ATVV 会话完整建立后读取（2026-11-01）：纯展示信息。断链时跳过；
         // 失败保持 Unknown，不影响语音与后续重连。日志只记录型号枚举。
@@ -7033,6 +7089,7 @@ impl BleSession {
             sender.clone(),
             WorkerChannel::Battery,
             connection_generation,
+            None,
         ) {
             Ok(token) => token,
             Err(error) => {
@@ -7396,6 +7453,11 @@ struct LiveRemoteSession {
     model: RemoteModel,
 }
 
+/// 诊断：GATT 回调线程收到的音频通知数/字节数（与工作线程解码计数对照，
+/// 区分“回调没收到/被限流”与“工作线程积压或丢弃”）。不含音频内容。
+static AUDIO_NOTIFY_COUNT: AtomicU64 = AtomicU64::new(0);
+static AUDIO_NOTIFY_BYTES: AtomicU64 = AtomicU64::new(0);
+
 static LIVE_REMOTE_ADDRESSES: Mutex<Vec<LiveRemoteSession>> = Mutex::new(Vec::new());
 
 /// 设备地址 → 型号（连接建立早期写入；供 ETW 管线按连接区分 Chromecast/RC003）。
@@ -7730,8 +7792,10 @@ fn subscribe(
     sender: Sender<WorkerMessage>,
     channel: WorkerChannel,
     connection_generation: u64,
+    audio_epoch: Option<Arc<AtomicU64>>,
 ) -> Result<i64, PlatformError> {
     let callback_sender = sender.clone();
+    let handler_audio_epoch = audio_epoch;
     let handler = TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
         move |_, args| {
             let result = args
@@ -7751,6 +7815,10 @@ fn subscribe(
                             &bytes,
                         );
                     }
+                    if matches!(channel, WorkerChannel::Audio) {
+                        AUDIO_NOTIFY_COUNT.fetch_add(1, Ordering::Relaxed);
+                        AUDIO_NOTIFY_BYTES.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                    }
                     // 控制通知（遥控器按键活动，含语音会话 0x04）：在此刻
                     // ——GATT 回调线程，刚被事件唤醒、不经工作线程队列——
                     // 直接武装 F5 抑制宽限。遥控器闲置后首按时应用自身被
@@ -7762,9 +7830,13 @@ fn subscribe(
                     if matches!(channel, WorkerChannel::Control) {
                         crate::key_suppressor::arm_grace();
                     }
+                    let epoch = handler_audio_epoch
+                        .as_ref()
+                        .map_or(0, |value| value.load(Ordering::Relaxed));
                     let message = match channel {
                         WorkerChannel::Audio => WorkerMessage::Audio {
                             connection_generation,
+                            epoch,
                             bytes,
                         },
                         WorkerChannel::Control => WorkerMessage::Control {
@@ -8480,6 +8552,20 @@ impl Drop for WinRtApartment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chromecast_physical_close_only_applies_to_frame_160_firmware() {
+        let mut legacy = AtvvVoicePipeline::default();
+        legacy
+            .handle_control(&[0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xA0, 0x00, 0x00])
+            .expect("legacy A0 capabilities");
+        assert!(chromecast_physical_close_needed(&legacy));
+
+        let mut a3 = AtvvVoicePipeline::default();
+        a3.handle_control(&[0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xF0, 0x01, 0x00, 0x1A])
+            .expect("A3 capabilities");
+        assert!(!chromecast_physical_close_needed(&a3));
+    }
 
     #[test]
     fn voice_gain_logs_once_per_session_and_on_value_changes() {

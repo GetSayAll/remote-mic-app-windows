@@ -3072,7 +3072,7 @@ export const buttonFullLabels: Record<RemoteButton, string> = {
     return "Netflix 键";
   },
   get input() {
-    return t("输入源键");
+    return t("信源键");
   },
 };
 
