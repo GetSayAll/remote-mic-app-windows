@@ -80,6 +80,21 @@ describe("按键页结构与样式同步", () => {
     }
   });
 
+  it("Chromecast 画布使用 72px 卡片与等比完整真机图（对齐 Mac）", () => {
+    const rule =
+      styles.match(/(?:^|\n)\.mapping-canvas\.chromecast\s+\.mapping-card\s*\{[^}]*\}/)?.[0] ??
+      "";
+    expect(rule).toContain("height: 72px");
+    const photoRule =
+      styles.match(/(?:^|\n)\.mapping-canvas\.chromecast\s+\.remote-photo\s+img\s*\{[^}]*\}/)?.[0] ??
+      "";
+    expect(photoRule).toContain("object-fit: contain");
+    expect(pageSource).toContain("const CHROMECAST_CANVAS_HEIGHT = 650;");
+    expect(pageSource).toContain("const CHROMECAST_CARD_HEIGHT = 72;");
+    expect(pageSource).toContain("width: 155,");
+    expect(pageSource).toContain("height: 510,");
+  });
+
   it("遥控器透明图不拦截卡片/动作格点击，按下高亮不叠加双层橙色描边", () => {
     const photoRule = styles.match(/(?:^|\n)\.remote-photo\s*\{[^}]*\}/)?.[0] ?? "";
     expect(photoRule).toContain("pointer-events: none");

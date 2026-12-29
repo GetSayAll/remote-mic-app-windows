@@ -19,6 +19,7 @@
 - [x] 2.0.18 按键恢复与原生键抑制（2026-12-29）：采集器兜底兼容 A3 HOGP 2 字节 `[code,00]` 通知（2–5 字节解码器认可布局），普通键恢复映射；Raw Input 收到 A3 HID 报告时武装对应原生 VK，key_host 门控只吞武装命中的原生边沿（Home `0xAC`/Back `0xA6`/方向 `0x25-0x28`/音量 `0xAD-0xAF`），保留 DOWN/UP 配对防粘键且物理键盘同名键透传。自动化 `passed`：collector 12 passed、`sayall-windows` chromecast 定向 24 passed。
 - [x] 2.0.21 真机复验（2026-12-29）：Home 单响应已由用户确认（`chromecast_native decide vk=0xAC swallow=true always=true`；Windows 把 A3 原生 HID 消费键标成 `LLKHF_INJECTED`，已用 `dwExtraInfo` 标记本应用注入并扩展 gate ASK 放行自家注入、吞掉原生键）。VolumeDown 在受控测试中 Raw HID 17 次 → 映射 17 次 → 系统音量变化 17 次（1:1）；用户退出无线麦后仍“轻按/快按无反应、重按才行”，判定为遥控器音量− 侧键硬件/固件接触问题（非软件吞键）；软件侧无法对未发出的报文做映射。
 - [ ] `deferred`：旧款 A0 与 RC001/RC003 回归；全新机器首次安装未重启时 BthPort ETW 脱敏（`cast_keys notice=truncated`）下 Chromecast onboarding 按键观察需临时通道（尚未实现，单源 ETW 下该重启边界与原生吞键无关）。
+- [x] Chromecast 按键页布局与真机图对齐 Mac（2026-12-29）：按 `ChromecastMappingCanvas` 移植 650px 画布、72px 卡片、76px 行距、左列 7 键 / 右列 7 键+固定语音卡（第 5 行）、确认键右列连线 laneOffset -14；真机图替换为 411×1353 竖版素材并按 155×510 等比显示；同步「信源键」、语音卡「固定语音输入」文案与英文翻译。自动化 `passed`：前端全量 `pnpm test` 68 文件 1107 passed、`vue-tsc --noEmit`、`pnpm build`；浏览器预览截图（1067×772@2x）核对布局与图片 `passed`；安装版桌面进程内视觉复验 `deferred`。
 
 ## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 

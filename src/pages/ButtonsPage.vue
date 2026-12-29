@@ -388,9 +388,18 @@ const CANVAS_MIN_WIDTH = 800;
 const CANVAS_BASE_HEIGHT = 570;
 const CARD_GAP_EXTRA = 2;
 const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
-/** Chromecast 画布与小米一致（582px）：14 个普通键分两列各 7 张，语音卡移到顶部中央，
- * 整页一屏可见，卡片尺寸与小米布局保持一致。 */
-const CHROMECAST_CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
+/** Chromecast 画布对齐 Mac ChromecastMappingCanvas：650px 画布、72px 卡片、
+ * 76px 行距；左列 7 张，右列 8 张（语音卡固定在第 5 行），真机图为 155×510 竖版。 */
+const CHROMECAST_CANVAS_HEIGHT = 650;
+const CHROMECAST_CARD_HEIGHT = 72;
+const CHROMECAST_FIRST_CARD_CENTER_Y = 45.6;
+const CHROMECAST_CARD_ROW_SPACING = 76;
+function chromecastRow(index: number): number {
+  return (
+    (CHROMECAST_FIRST_CARD_CENTER_Y + CHROMECAST_CARD_ROW_SPACING * index) /
+    CHROMECAST_CANVAS_HEIGHT
+  );
+}
 // 遥控器实物图尺寸（2026-10-07 放大到可见约 115×480）：PNG 为 404×820，含透明边
 // ——可见遥控器只占图内 187×768（46.3%×93.7%），所以容器比可见尺寸大：
 // 250×508 ⇒ 可见 ≈ 115.9×475.8（缩放约 1.24×，图与容器同比例，object-fit: cover
@@ -414,8 +423,8 @@ const RC003_VISUAL: RemoteVisual = {
   alt: "小米蓝牙语音遥控器 2 Pro 示意图",
 };
 const CHROMECAST_VISUAL: RemoteVisual = {
-  width: 450,
-  height: 450,
+  width: 155,
+  height: 510,
   image: "/chromecast-remote-photo@2x.png",
   alt: "Chromecast 语音遥控器示意图",
 };
@@ -434,6 +443,7 @@ const remoteVisual = computed<RemoteVisual>(() =>
 const remoteWidth = computed(() => remoteVisual.value.width);
 const remoteHeight = computed(() => remoteVisual.value.height);
 const remoteTop = computed(() => (canvasHeight.value - remoteHeight.value) / 2);
+const cardHeight = computed(() => (isChromecast.value ? CHROMECAST_CARD_HEIGHT : CARD_HEIGHT));
 
 const canvasEl = ref<HTMLElement | null>(null);
 const canvasWidth = ref(CANVAS_MIN_WIDTH);
@@ -441,15 +451,11 @@ const remoteLeft = computed(() => (canvasWidth.value - remoteWidth.value) / 2);
 const cardWidth = computed(() =>
   Math.min(300, Math.max(270, (canvasWidth.value - 260) / 2)),
 );
-/** Chromecast 顶部中央语音卡夹在左右两列之间，宽度自适应中央空隙（左右各留 12px）。 */
-const voiceCardWidth = computed(() => {
-  if (!isChromecast.value) return cardWidth.value;
-  const fit = canvasWidth.value - 2 * cardWidth.value - 24;
-  return Math.max(180, Math.min(cardWidth.value, fit));
-});
+/** Chromecast 右列 8 张卡与左列 7 张卡同宽；语音卡不再占顶部中央。 */
+const voiceCardWidth = computed(() => cardWidth.value);
 
-function placementCardWidth(placement: Placement): number {
-  return placement.side === "center" ? voiceCardWidth.value : cardWidth.value;
+function placementCardWidth(_placement: Placement): number {
+  return cardWidth.value;
 }
 
 interface Placement {
@@ -485,35 +491,33 @@ const VOICE_PLACEMENT: Placement = {
 };
 
 /**
- * Chromecast Remote 布局（1600×1600 正方形产品图内相对坐标）：方向环在上，
- * 返回与语音键（Google Assistant）同行，Home/静音、YouTube/Netflix、
- * 电源/输入源依次向下；右侧边缘有音量±实体键（正面产品照看不到，锚点取机身
- * 右边缘 y≈0.29/0.35）。该遥控器没有 TV/菜单键。
- *
- * 一屏布局对齐小米：左右两列各 7 张卡（与小米同为 80px 卡高 + 582px 画布），
- * 第 15 张语音卡放在顶部中央（遥控器图上方），避免右列 8 张卡把画布拉高。
+ * Chromecast Remote 布局（对齐 Mac ChromecastMappingCanvas，411×1353 竖版产品图）：
+ * 左列 7 键：上/左/下/返回/主页/YouTube/电源；右列 8 行：确定/右/音量+/音量−/语音/静音/
+ * Netflix/信源。锚点坐标全部相对这张图归一化；换素材时必须与 placements 一起重新标定。
  */
 const CHROMECAST_PLACEMENTS: Placement[] = [
-  { button: "up", side: "left", anchor: [0.509, 0.125], targetY: 0.07 },
-  { button: "left", side: "left", anchor: [0.423, 0.211], targetY: 0.2133 },
-  { button: "ok", side: "left", anchor: [0.509, 0.211], targetY: 0.3567 },
-  { button: "back", side: "left", anchor: [0.44, 0.378], targetY: 0.5 },
-  { button: "home", side: "left", anchor: [0.44, 0.516], targetY: 0.6433 },
-  { button: "youtube", side: "left", anchor: [0.44, 0.629], targetY: 0.7867 },
-  { button: "power", side: "left", anchor: [0.435, 0.716], targetY: 0.93 },
-  { button: "right", side: "right", anchor: [0.595, 0.211], targetY: 0.07 },
-  { button: "down", side: "right", anchor: [0.509, 0.297], targetY: 0.2133 },
-  { button: "volume_up", side: "right", anchor: [0.649, 0.29], targetY: 0.3567 },
-  { button: "volume_down", side: "right", anchor: [0.649, 0.35], targetY: 0.5 },
-  { button: "volume_mute", side: "right", anchor: [0.578, 0.516], targetY: 0.6433 },
-  { button: "netflix", side: "right", anchor: [0.578, 0.629], targetY: 0.7867 },
-  { button: "input", side: "right", anchor: [0.565, 0.716], targetY: 0.93 },
+  // 左列（7）
+  { button: "up", side: "left", anchor: [0.4647, 0.0584], targetY: chromecastRow(0) },
+  { button: "left", side: "left", anchor: [0.18, 0.1449], targetY: chromecastRow(1) },
+  { button: "down", side: "left", anchor: [0.4647, 0.2314], targetY: chromecastRow(2) },
+  { button: "back", side: "left", anchor: [0.2263, 0.3348], targetY: chromecastRow(3) },
+  { button: "home", side: "left", anchor: [0.2263, 0.4549], targetY: chromecastRow(4) },
+  { button: "youtube", side: "left", anchor: [0.2263, 0.5772], targetY: chromecastRow(5) },
+  { button: "power", side: "left", anchor: [0.2238, 0.6899], targetY: chromecastRow(6) },
+  // 右列（7 个可配置键；语音卡固定在第 5 行，此处跳过 row(4)）
+  { button: "ok", side: "right", anchor: [0.4647, 0.1449], targetY: chromecastRow(0) },
+  { button: "right", side: "right", anchor: [0.7494, 0.1449], targetY: chromecastRow(1) },
+  { button: "volume_up", side: "right", anchor: [0.945, 0.2268], targetY: chromecastRow(2) },
+  { button: "volume_down", side: "right", anchor: [0.945, 0.303], targetY: chromecastRow(3) },
+  { button: "volume_mute", side: "right", anchor: [0.6788, 0.4557], targetY: chromecastRow(5) },
+  { button: "netflix", side: "right", anchor: [0.6728, 0.5783], targetY: chromecastRow(6) },
+  { button: "input", side: "right", anchor: [0.6886, 0.6907], targetY: chromecastRow(7) },
 ];
 const CHROMECAST_VOICE_PLACEMENT: Placement = {
-  button: "ok",
-  side: "center",
-  anchor: [0.578, 0.378],
-  targetY: 0.07,
+  button: "ok", // 语音卡不对应 RemoteButton；占位仅用于定位。
+  side: "right",
+  anchor: [0.6739, 0.3348],
+  targetY: chromecastRow(4),
 };
 const placements = computed<Placement[]>(() =>
   isChromecast.value ? CHROMECAST_PLACEMENTS : PLACEMENTS,
@@ -582,7 +586,7 @@ function placementCenterY(placement: Placement): number {
 }
 
 function cardTop(placement: Placement): number {
-  return placementCenterY(placement) - CARD_HEIGHT / 2;
+  return placementCenterY(placement) - cardHeight.value / 2;
 }
 
 function cardLeft(placement: Placement): number {
@@ -597,7 +601,7 @@ function cardEdgePoint(placement: Placement): { x: number; y: number } {
   if (placement.side === "center") {
     return {
       x: cardLeft(placement) + placementCardWidth(placement) / 2,
-      y: cardTop(placement) + CARD_HEIGHT,
+      y: cardTop(placement) + cardHeight.value,
     };
   }
   const left = cardLeft(placement);
@@ -630,8 +634,15 @@ function connectionPath(placement: Placement): string {
   const direction = placement.side === "left" ? -1 : 1;
   const distance = Math.min(70, Math.max(34, Math.abs(end.x - start.x) * 0.58));
   const endpointDistance = Math.min(42, Math.max(24, distance * 0.6));
-  const control1 = { x: start.x + direction * distance, y: start.y };
-  const control2 = { x: end.x - direction * endpointDistance, y: end.y };
+  // 对齐 Mac ChromecastMappingCanvas：确定键锚点在方向环中心，右列走线上抬 14px，
+  // 避免与右方向键的曲线在窄宽度下交叉。
+  const laneOffset =
+    isChromecast.value && placement.button === "ok" && placement.side === "right" ? -14 : 0;
+  const control1 = { x: start.x + direction * distance, y: start.y + laneOffset };
+  const control2 = {
+    x: end.x - direction * endpointDistance,
+    y: end.y + laneOffset * 0.35,
+  };
   return `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} C ${control1.x.toFixed(1)} ${control1.y.toFixed(1)}, ${control2.x.toFixed(1)} ${control2.y.toFixed(1)}, ${end.x.toFixed(1)} ${end.y.toFixed(1)}`;
 }
 
@@ -3104,6 +3115,7 @@ onUnmounted(() => {
     <div
       ref="canvasEl"
       class="mapping-canvas"
+      :class="{ chromecast: isChromecast }"
       :style="{ height: `${canvasHeight}px`, '--canvas-height': `${canvasHeight}px` }"
     >
       <svg
@@ -3280,13 +3292,15 @@ onUnmounted(() => {
             />
           </svg>
           <strong>{{ t("语音键") }}</strong>
-          <span class="badge pending voice-badge" :class="{ active: voiceActive }">{{ t("语音触发键") }}</span>
+          <span class="badge pending voice-badge" :class="{ active: voiceActive }">{{
+            t(isChromecast ? "固定语音输入" : "语音触发键")
+          }}</span>
         </div>
         <p class="voice-note">
           {{
             t(
               isChromecast
-                ? "可在「语音输入」页切换按一次说话或按住说话；不参与自定义映射，不加双击或长按延迟。"
+                ? "用语音键直接使用遥控器麦克风传输语音；该键不能作为普通按键重新配置。"
                 : "按下开始、松开结束；不参与自定义映射，不加双击或长按延迟。",
             )
           }}

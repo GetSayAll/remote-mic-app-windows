@@ -847,7 +847,7 @@ describe("buttons mapping page", () => {
     for (const label of [
       "YouTube 键",
       "Netflix 键",
-      "输入源键",
+      "信源键",
       "音量 +",
       "音量 −",
     ]) {
@@ -857,12 +857,32 @@ describe("buttons mapping page", () => {
     expect(labels).not.toContain("菜单键");
     const voiceCard = wrapper.find(".voice-card");
     expect(voiceCard.text()).toContain("语音键");
-    expect(voiceCard.classes()).toContain("center");
-    expect(voiceCard.text()).toContain("可在「语音输入」页切换按一次说话或按住说话");
-    // 一屏布局对齐小米：582px 画布、左右各 7 卡、语音卡在顶部中央。
-    expect(wrapper.find(".mapping-canvas").attributes("style")).toContain("height: 582px");
+    expect(voiceCard.classes()).toContain("right");
+    expect(voiceCard.classes()).not.toContain("center");
+    expect(voiceCard.text()).toContain("固定语音输入");
+    expect(voiceCard.text()).toContain(
+      "用语音键直接使用遥控器麦克风传输语音；该键不能作为普通按键重新配置。",
+    );
+    // 对齐 Mac ChromecastMappingCanvas：650px 画布、左右 7+8 张卡、语音卡固定右列第 5 行。
+    expect(wrapper.find(".mapping-canvas").classes()).toContain("chromecast");
+    expect(wrapper.find(".mapping-canvas").attributes("style")).toContain("height: 650px");
+    expect(wrapper.find(".remote-photo").attributes("style")).toContain("width: 155px");
+    expect(wrapper.find(".remote-photo").attributes("style")).toContain("height: 510px");
     expect(cards.filter((card) => card.classes().includes("left"))).toHaveLength(7);
-    expect(cards.filter((card) => card.classes().includes("right"))).toHaveLength(7);
+    const rightCards = cards.filter((card) => card.classes().includes("right"));
+    expect(rightCards).toHaveLength(8);
+    expect(rightCards.filter((card) => !card.classes().includes("voice-card"))).toHaveLength(7);
+    const topOf = (label: string): number => {
+      const card = cards.find((item) => item.text().includes(label))!;
+      const match = card.attributes("style")?.match(/top:\s*([\d.]+)px/);
+      return Number(match?.[1]);
+    };
+    // 首行中心 45.6 − 卡高 72/2 = 9.6；语音卡在右列第 5 行（45.6 + 76×4 − 36 = 313.6）。
+    expect(topOf("上键")).toBeCloseTo(9.6, 1);
+    expect(topOf("确定键")).toBeCloseTo(9.6, 1);
+    expect(topOf("音量 −")).toBeCloseTo(237.6, 1);
+    expect(voiceCard.attributes("style")).toContain("313.6px");
+    expect(topOf("静音键")).toBeCloseTo(389.6, 1);
   });
 
   it("clicking the voice card opens the voice input page", async () => {
