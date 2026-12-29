@@ -468,6 +468,10 @@ impl MacConverter {
                 action: "appSwitcher".to_owned(),
                 shortcut: None,
             }),
+            ButtonAction::ToggleDarkMode => Some(ConvertedAction {
+                action: "toggleDarkMode".to_owned(),
+                shortcut: None,
+            }),
             ButtonAction::PageUp => Some(ConvertedAction {
                 action: "scrollUp".to_owned(),
                 shortcut: None,
@@ -836,6 +840,7 @@ fn is_known_mac_action(name: &str) -> bool {
             | "showDesktop"
             | "contextMenu"
             | "appSwitcher"
+            | "toggleDarkMode"
             | "volumeUp"
             | "volumeDown"
             | "volumeMute"
@@ -906,6 +911,7 @@ fn mac_action_to_windows(
         "showDesktop" => chord(&[KeyCode::LeftWindows, KeyCode::D]),
         "contextMenu" => chord(&[KeyCode::Apps]),
         "appSwitcher" => ButtonAction::AppSwitcher,
+        "toggleDarkMode" => ButtonAction::ToggleDarkMode,
         "volumeUp" => chord(&[KeyCode::VolumeUp]),
         "volumeDown" => chord(&[KeyCode::VolumeDown]),
         "volumeMute" => chord(&[KeyCode::VolumeMute]),

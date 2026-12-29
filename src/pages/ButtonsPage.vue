@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
+import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MembershipRequiredButton from "../components/MembershipRequiredButton.vue";
 import RemoteDeviceCard from "../components/RemoteDeviceCard.vue";
 import {
@@ -31,6 +32,7 @@ import {
   scrollRegionForTarget,
 } from "../lib/app-adaptation";
 import { mappingActionErrorText } from "../lib/mapping-error";
+import { isMobileOnlyControl } from "../lib/mobile-control";
 import {
   actionSummary,
   buttonFullLabels,
@@ -1886,6 +1888,7 @@ function filterForAction(action: ButtonAction | null): ActionFilter {
     case "shortcut":
       return shortcutCategory(action.chord.keys);
     case "app_switcher":
+    case "toggle_dark_mode":
       return "basic";
     case "mouse_click":
     case "mouse_move":
@@ -2046,18 +2049,25 @@ function isActivePreset(keys: KeyCode[]): boolean {
   return action.chord.keys.join("+") === keys.join("+");
 }
 
-/** 预设 chip 是否是当前格子的动作（快捷键按组合键，切换应用按动作类型）。 */
+/** 预设 chip 是否是当前格子的动作（快捷键按组合键，切换应用/切换深色模式按动作类型）。 */
 function isActivePresetItem(preset: ShortcutPresetItem): boolean {
   if (preset.action === "app_switcher") {
     return selectedAction.value?.type === "app_switcher";
   }
+  if (preset.action === "toggle_dark_mode") {
+    return selectedAction.value?.type === "toggle_dark_mode";
+  }
   return isActivePreset(preset.keys);
 }
 
-/** 点击预设 chip：切换应用写入会话动作，其余写入普通快捷键组合。 */
+/** 点击预设 chip：切换应用/切换深色模式写入会话动作，其余写入普通快捷键组合。 */
 function applyPresetItem(preset: ShortcutPresetItem): void {
   if (preset.action === "app_switcher") {
     applyAction({ type: "app_switcher" });
+    return;
+  }
+  if (preset.action === "toggle_dark_mode") {
+    applyAction({ type: "toggle_dark_mode" });
     return;
   }
   applyAction({ type: "shortcut", chord: { keys: [...preset.keys] } });
@@ -2692,6 +2702,17 @@ watch(editingTarget, async (target) => {
 
 const rawInput = computed(() => props.runtime?.platform.rawInput);
 const connectionInfo = computed(() => props.runtime?.platform.connection);
+const mobileOnlyControl = computed(() =>
+  isMobileOnlyControl(props.runtime?.phoneRemote, connectionInfo.value?.phase),
+);
+const remoteInfoTitle = computed(() =>
+  mobileOnlyControl.value ? t("无线麦 SayAll 移动端") : deviceLabel.value,
+);
+const remoteInfoStatus = computed(() =>
+  mobileOnlyControl.value
+    ? t("已连接")
+    : connectionPhaseLabel(connectionInfo.value?.phase ?? "idle"),
+);
 
 /** 多遥控器（2026-12-24）：头部遥控器卡片行（对齐 Mac mappingPage 的 remoteDeviceSelector）。 */
 const deviceSnapshots = ref<RemoteDeviceSnapshot[]>([]);
@@ -2742,9 +2763,21 @@ const connectionReady = computed(() => {
   const phase = connectionInfo.value?.phase;
   return phase === "ready" || phase === "streaming";
 });
+/** 圆点配色沿用改造前设备胶囊里的同一套映射（streaming=active / ready=success / 其余 pending）。 */
+const connectionTone = computed(() =>
+  connectionInfo.value?.phase === "streaming"
+    ? "active"
+    : connectionInfo.value?.phase === "ready"
+      ? "success"
+      : "pending",
+);
 const reconnectBusy = ref(false);
 const reconnectLabel = computed(() =>
-  reconnectBusy.value ? t("连接中…") : t("立即重新连接"),
+  reconnectBusy.value
+    ? t("连接中…")
+    : mobileOnlyControl.value
+      ? t("连接实体遥控器")
+      : t("立即重新连接"),
 );
 const reconnectDisabled = computed(
   () => reconnectBusy.value || props.runtime?.platform.bleScanAvailable === false,
@@ -3036,14 +3069,27 @@ onUnmounted(() => {
             @select="switchActiveDevice(device)"
           />
         </div>
-        <div v-else class="remote-device-card remote-device-empty">
+        <div
+          v-else
+          class="remote-device-card remote-device-empty remote-info-card"
+          :class="{ connected: connectionReady || mobileOnlyControl }"
+        >
           <div class="remote-device-empty-head">
             <svg class="remote-device-empty-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <rect x="7" y="2.6" width="10" height="18.8" rx="3" stroke="currentColor" stroke-width="1.4" />
               <circle cx="12" cy="7" r="1.4" stroke="currentColor" stroke-width="1.2" />
               <path d="M9.7 12.3h4.6M9.7 15.2h4.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
             </svg>
-            <span class="remote-device-empty-status">{{ connectionPhaseLabel(connectionInfo?.phase ?? "idle") }}</span>
+            <span class="remote-device-empty-status">
+              <span
+                v-if="mobileOnlyControl"
+                class="status-dot success"
+              ></span>{{ mobileOnlyControl ? `${remoteInfoTitle} ${remoteInfoStatus}` : connectionPhaseLabel(connectionInfo?.phase ?? "idle") }}
+              <BatteryIndicator
+                v-if="connectionReady && !mobileOnlyControl"
+                :connection="connectionInfo"
+              />
+            </span>
           </div>
           <button
             class="secondary-button remote-device-action remote-device-empty-action"

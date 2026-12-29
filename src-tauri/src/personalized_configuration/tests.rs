@@ -183,6 +183,54 @@ fn windows_export_keeps_the_mac_contract() {
 }
 
 #[test]
+fn toggle_dark_mode_action_round_trips_between_platforms() {
+    let mac = json!({
+        "formatVersion": 1,
+        "gainDB": 6.0,
+        "selectedAudioDeviceUID": "",
+        "customMappingEnabled": true,
+        "buttonBindings": {
+            "power": "toggleDarkMode"
+        },
+        "buttonShortcuts": {},
+        "secondaryButtonBindings": {},
+        "applicationLanguage": "zh-Hans",
+        "showDockIcon": true
+    });
+    let parsed = parse_import(mac.to_string().as_bytes()).expect("valid mac file");
+    assert!(parsed
+        .notices
+        .iter()
+        .all(|notice| notice.code != NOTICE_UNSUPPORTED_ACTIONS));
+    let ImportedMappings::Converted(mappings) = parsed.mappings else {
+        panic!("mac file must convert");
+    };
+    assert_eq!(
+        mappings.actions[&RemoteButton::Power].single,
+        ButtonAction::ToggleDarkMode
+    );
+
+    let mut windows_mappings = ButtonMappings::default();
+    windows_mappings.actions.insert(
+        RemoteButton::Power,
+        ButtonActions {
+            single: ButtonAction::ToggleDarkMode,
+            ..ButtonActions::default()
+        },
+    );
+    let outcome = build_export(&sample_settings(), &windows_mappings);
+    assert_eq!(outcome.unconvertible_actions, 0);
+    assert_eq!(
+        outcome
+            .file
+            .button_bindings
+            .get("power")
+            .map(String::as_str),
+        Some("toggleDarkMode")
+    );
+}
+
+#[test]
 fn mac_export_converts_into_windows_mappings() {
     let parsed = parse_import(mac_file_json().to_string().as_bytes()).expect("valid mac file");
     assert_eq!(parsed.adoption.gain_db, Some(12.0));

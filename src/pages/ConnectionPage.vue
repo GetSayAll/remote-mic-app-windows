@@ -7,6 +7,10 @@ import { privateFeaturePages } from "../private/feature-pages";
 import { reasonToken, reportFrontendEvent } from "../lib/frontend-diagnostics";
 import { t, tPage } from "../lib/i18n";
 import {
+  isMobileOnlyControl,
+  isPhysicalConnectionActive,
+} from "../lib/mobile-control";
+import {
   connectionPhoto,
   connectionStatusTone,
   isAtvvReadyPhase,
@@ -20,11 +24,17 @@ import {
 } from "../lib/remote-device-view";
 import { USB_PORT_HINT_TEXT } from "../lib/usb-port-hint";
 import {
+  ACCESS_DENIED_REPAIR_LEAD,
+  ACCESS_DENIED_REPAIR_STEPS,
+  ACCESS_DENIED_REPAIR_TITLE,
   RECONNECT_REPAIR_LEAD,
   RECONNECT_REPAIR_STEPS,
   RECONNECT_REPAIR_TITLE,
+  reportAccessDeniedRepairHintDismissed,
+  reportAccessDeniedRepairHintShown,
   reportReconnectRepairHintDismissed,
   reportReconnectRepairHintShown,
+  shouldShowAccessDeniedRepairHint,
   shouldShowReconnectRepairHint,
 } from "../lib/reconnect-repair-hint";
 import type {
@@ -32,6 +42,7 @@ import type {
   AudioSnapshot,
   ConnectionSnapshot,
   PairedRemote,
+  PhoneRemoteSnapshot,
   RemoteDeviceSnapshot,
   RuntimeSnapshot,
   VoiceInputTool,
@@ -114,6 +125,8 @@ const connection = ref<ConnectionSnapshot>(emptyConnection());
 const deviceSnapshots = ref<RemoteDeviceSnapshot[]>([]);
 const disconnectingDeviceId = ref("");
 const audio = ref<AudioSnapshot>(emptyAudio());
+/** 移动端快照：跟随 runtime 轮询，同时接收移动端卡片操作后的即时结果。 */
+const livePhoneRemote = ref<PhoneRemoteSnapshot | null>(props.runtime?.phoneRemote ?? null);
 const scanning = ref(false);
 const connectingDeviceId = ref("");
 const disconnecting = ref(false);
@@ -169,9 +182,44 @@ watch(
   { immediate: true },
 );
 
-const connectionActive = computed(() => isOnlineConnectionPhase(connection.value.phase));
+watch(
+  () => props.runtime?.phoneRemote,
+  (snapshot) => {
+    livePhoneRemote.value = snapshot ?? null;
+  },
+  { immediate: true },
+);
+
+function onPhoneRemoteSnapshotChange(snapshot: PhoneRemoteSnapshot): void {
+  livePhoneRemote.value = snapshot;
+}
+
+const phoneRemote = computed(() => livePhoneRemote.value ?? props.runtime?.phoneRemote ?? null);
+
+const connectionActive = computed(() =>
+  isPhysicalConnectionActive(connection.value.phase),
+);
 
 const atvvReady = computed(() => isAtvvReadyPhase(connection.value.phase));
+
+/** 仅移动端已连接且实体遥控器未处于连接流程：连接页按移动端为主、实体遥控器可选展示。 */
+const mobileOnlyControl = computed(() =>
+  isMobileOnlyControl(phoneRemote.value, connection.value.phase),
+);
+
+const headerBadgeTone = computed(() => {
+  if (mobileOnlyControl.value) return "success";
+  const focused = onlineDevices.value.find((device) => device.active) ?? onlineDevices.value[0];
+  return focused ? connectionStatusTone(focused.connection) : phaseTone.value;
+});
+
+const headerBadgeLabel = computed(() => {
+  if (mobileOnlyControl.value) return t("已连接");
+  const focused = onlineDevices.value.find((device) => device.active) ?? onlineDevices.value[0];
+  return focused
+    ? connectionPhaseLabel(focused.connection.phase)
+    : connectionPhaseLabel(connection.value.phase);
+});
 
 const audioBusy = computed(() => ["streaming", "draining"].includes(audio.value.phase));
 
@@ -220,6 +268,45 @@ function dismissReconnectRepairHint(): void {
   reconnectRepairDismissed.value = true;
   reportReconnectRepairHintDismissed(connection.value.reconnectAttempt);
 }
+
+/**
+ * 持续「Windows 拒绝访问语音服务」时的排查卡（issue #621，2026-12-26）。
+ *
+ * 现场按键通道正常（普通按键有反应），通用重连排查卡因此不会出现；
+ * 这里在按键通道就绪、且每次失败都是访问被拒时给出删除配对重配的步骤。
+ * 两者同时满足时让通用卡优先，不并排渲染两张竞争提示。
+ */
+const accessDeniedRepairDismissed = ref(false);
+const accessDeniedRepairVisible = computed(
+  () =>
+    !reconnectRepairVisible.value &&
+    shouldShowAccessDeniedRepairHint({
+      reconnecting: connection.value.phase === "reconnecting",
+      reconnectAttempt: connection.value.reconnectAttempt,
+      gattAccessDenied: connection.value.gattAccessDenied === true,
+      rawInputPhase: props.runtime?.platform.rawInput.phase ?? "stopped",
+      matchedDeviceCount: props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+    }),
+);
+const showAccessDeniedRepairHint = computed(
+  () => accessDeniedRepairVisible.value && !accessDeniedRepairDismissed.value,
+);
+watch(showAccessDeniedRepairHint, (shown, previous) => {
+  if (!shown || previous === true) return;
+  reportAccessDeniedRepairHintShown(
+    connection.value.reconnectAttempt,
+    props.runtime?.platform.rawInput.phase ?? "stopped",
+    props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+  );
+});
+function dismissAccessDeniedRepairHint(): void {
+  accessDeniedRepairDismissed.value = true;
+  reportAccessDeniedRepairHintDismissed(
+    connection.value.reconnectAttempt,
+    props.runtime?.platform.rawInput.phase ?? "stopped",
+    props.runtime?.platform.rawInput.matchedDeviceCount ?? 0,
+  );
+}
 async function openBluetoothSettings(): Promise<void> {
   try {
     await openWindowsSettings("bluetooth");
@@ -238,6 +325,7 @@ watch(
   (phase) => {
     if (phase !== "reconnecting") {
       reconnectRepairDismissed.value = false;
+      accessDeniedRepairDismissed.value = false;
     }
   },
 );
@@ -320,11 +408,6 @@ const connectionTitle = computed(() => {
 /** 多遥控器（2026-12-24）：在线遥控器卡片 / 聚焦设备 / 连接过的设备（对齐 Mac 连接页）。 */
 const onlineDevices = computed(() =>
   deviceSnapshots.value.filter((device) => isOnlineConnectionPhase(device.connection.phase)),
-);
-const anyDeviceOnline = computed(() => onlineDevices.value.length > 0);
-const topBadgeTone = computed(() => (anyDeviceOnline.value ? "success" : phaseTone.value));
-const topBadgeLabel = computed(() =>
-  anyDeviceOnline.value ? t("已连接") : connectionPhaseLabel(connection.value.phase),
 );
 
 /**
@@ -735,7 +818,7 @@ onUnmounted(() => {
       <div>
         <h1>{{ tPage("连接") }}</h1>
       </div>
-      <span class="badge" :class="topBadgeTone">{{ topBadgeLabel }}</span>
+      <span class="badge" :class="headerBadgeTone">{{ headerBadgeLabel }}</span>
     </header>
 
     <!-- ============ Mac 风格概览：左遥控器/设备；右移动端/语音设备 ============ -->
@@ -745,7 +828,30 @@ onUnmounted(() => {
     >
       <div class="connection-left">
         <article v-if="usePrivateConnectionLayout" class="card connection-remote-card">
-          <template v-if="onlineDevices.length">
+          <template v-if="mobileOnlyControl">
+            <div class="remote-summary optional" aria-live="polite">
+              <div class="remote-summary-copy">
+                <strong class="remote-name connection-title">{{ t("实体遥控器") }}</strong>
+                <div class="remote-summary-status">
+                  <span class="status-dot pending"></span>
+                  <span>{{ t("未连接") }}</span>
+                  <span class="optional-pill">{{ t("可选") }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="remote-photo-frame empty compact">
+              <div class="remote-photo-empty">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <rect x="7" y="2.6" width="10" height="18.8" rx="3" stroke="currentColor" stroke-width="1.4" />
+                  <circle cx="12" cy="7" r="1.4" stroke="currentColor" stroke-width="1.2" />
+                  <path d="M9.7 12.3h4.6M9.7 15.2h4.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+                </svg>
+                <span>{{ t("当前由移动端控制") }}</span>
+              </div>
+            </div>
+          </template>
+          <template v-else-if="onlineDevices.length">
             <div class="remote-device-list">
               <RemoteDeviceCard
                 v-for="device in onlineDevices"
@@ -817,7 +923,6 @@ onUnmounted(() => {
               </template>
             </div>
           </template>
-
           <div
             v-if="showReconnectRepairHint"
             class="info-callout warning callout-small reconnect-repair-hint"
@@ -838,6 +943,30 @@ onUnmounted(() => {
               class="usb-port-hint-dismiss"
               type="button"
               @click="dismissReconnectRepairHint"
+            >
+              {{ t("忽略此提醒") }}
+            </button>
+          </div>
+
+          <div
+            v-if="showAccessDeniedRepairHint"
+            class="info-callout warning callout-small reconnect-repair-hint access-denied-repair-hint"
+            role="status"
+          >
+            <strong>{{ t(ACCESS_DENIED_REPAIR_TITLE) }}</strong>
+            <p>{{ t(ACCESS_DENIED_REPAIR_LEAD) }}</p>
+            <div class="reconnect-repair-actions">
+              <button class="primary-button" type="button" @click="openBluetoothSettings">
+                {{ t("打开蓝牙设置") }}
+              </button>
+            </div>
+            <ol>
+              <li v-for="step in ACCESS_DENIED_REPAIR_STEPS" :key="step">{{ t(step) }}</li>
+            </ol>
+            <button
+              class="usb-port-hint-dismiss"
+              type="button"
+              @click="dismissAccessDeniedRepairHint"
             >
               {{ t("忽略此提醒") }}
             </button>
@@ -920,6 +1049,30 @@ onUnmounted(() => {
             </button>
           </div>
 
+          <div
+            v-if="showAccessDeniedRepairHint"
+            class="info-callout warning callout-small reconnect-repair-hint access-denied-repair-hint"
+            role="status"
+          >
+            <strong>{{ t(ACCESS_DENIED_REPAIR_TITLE) }}</strong>
+            <p>{{ t(ACCESS_DENIED_REPAIR_LEAD) }}</p>
+            <div class="reconnect-repair-actions">
+              <button class="primary-button" type="button" @click="openBluetoothSettings">
+                {{ t("打开蓝牙设置") }}
+              </button>
+            </div>
+            <ol>
+              <li v-for="step in ACCESS_DENIED_REPAIR_STEPS" :key="step">{{ t(step) }}</li>
+            </ol>
+            <button
+              class="usb-port-hint-dismiss"
+              type="button"
+              @click="dismissAccessDeniedRepairHint"
+            >
+              {{ t("忽略此提醒") }}
+            </button>
+          </div>
+
           <ul v-if="devices.length" class="device-list">
             <li v-for="device in devices" :key="device.id">
               <div><strong>{{ device.name }}</strong><small>{{ remoteModelLabel(device.model) }}</small></div>
@@ -947,7 +1100,18 @@ onUnmounted(() => {
         </article>
 
         <article v-if="usePrivateConnectionLayout" class="card connection-device-card">
-          <h2 class="connection-device-title">{{ t("设备") }}</h2>
+          <div class="card-title-row">
+            <div>
+              <h2>{{ mobileOnlyControl ? t("实体遥控器") : t("设备") }}</h2>
+              <p class="muted">
+                {{
+                  mobileOnlyControl
+                    ? t("需要时再配对，不影响当前移动端使用")
+                    : t("连接新的设备，或切换已配对的遥控器")
+                }}
+              </p>
+            </div>
+          </div>
           <button
             class="connect-remote-row"
             type="button"
@@ -956,7 +1120,15 @@ onUnmounted(() => {
           >
             <span class="connect-remote-plus" aria-hidden="true">+</span>
             <span class="connect-remote-copy">
-              <strong>{{ scanning ? t("扫描中…") : t("连接新的设备") }}</strong>
+              <strong>
+                {{
+                  scanning
+                    ? t("扫描中…")
+                    : mobileOnlyControl
+                      ? t("连接实体遥控器")
+                      : t("连接新的设备")
+                }}
+              </strong>
               <small>{{ t("重新扫描已配对的蓝牙遥控器") }}</small>
             </span>
             <span class="connect-remote-chevron" aria-hidden="true">›</span>
@@ -1009,9 +1181,10 @@ onUnmounted(() => {
       <div class="connection-right">
         <MobileRemoteSection
           v-if="usePrivateConnectionLayout"
-          :snapshot="runtime?.phoneRemote ?? null"
+          :snapshot="phoneRemote"
           mac-style
           @navigate="emit('navigate', $event)"
+          @snapshot-change="onPhoneRemoteSnapshotChange"
         />
 
         <article class="card audio-card">
@@ -1144,8 +1317,9 @@ onUnmounted(() => {
 
     <MobileRemoteSection
       v-if="!usePrivateConnectionLayout"
-      :snapshot="runtime?.phoneRemote ?? null"
+      :snapshot="phoneRemote"
       @navigate="emit('navigate', $event)"
+      @snapshot-change="onPhoneRemoteSnapshotChange"
     />
 
   </section>

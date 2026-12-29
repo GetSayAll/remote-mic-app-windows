@@ -2687,6 +2687,7 @@ describe("buttons mapping page", () => {
       "删除",
       "显示桌面",
       "切换应用",
+      "切换深色模式",
       "静音",
     ]) {
       expect(chipByLabel(label).find(".preset-chip-hint").exists(), label).toBe(false);
@@ -2852,6 +2853,23 @@ describe("buttons mapping page", () => {
     expect(powerCard.text()).toContain("Win + K");
     expect(powerCard.text()).not.toContain("左 Win");
     expect(powerCard.text()).not.toContain("右 Win");
+  });
+
+  it("切换深色模式芯片写入 toggle_dark_mode 系统动作并显示动作名", async () => {
+    const wrapper = await mountPage();
+    await openCell(wrapper, "电源", 0);
+    const chip = wrapper
+      .findAll(".mapping-editor .chip")
+      .find((element) => element.text() === "切换深色模式");
+    expect(chip).toBeDefined();
+    await chip!.trigger("click");
+    await vi.waitFor(() => expect(saveButtonMappings).toHaveBeenCalled());
+    const saved = vi.mocked(saveButtonMappings).mock.lastCall![0] as {
+      actions: Record<string, { single: unknown }>;
+    };
+    expect(saved.actions.power!.single).toEqual({ type: "toggle_dark_mode" });
+    const summary = wrapper.find(".mapping-editor .card-title-row p").text();
+    expect(summary).toContain("切换深色模式");
   });
 
   it("切换应用芯片写入 app_switcher 会话动作而不是一次性快捷键", async () => {
@@ -3094,6 +3112,57 @@ describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector
     expect(card.find(".device-status-text").text()).toBe("未连接");
     expect(card.text()).not.toContain("%");
     page.unmount();
+  });
+
+  it("仅移动端已连接时空状态卡显示移动端已连接，按钮改为连接实体遥控器", async () => {
+    const offline = {
+      ...runtime,
+      platform: {
+        ...runtime.platform,
+        connection: {
+          ...runtime.platform.connection,
+          phase: "idle" as const,
+          remoteModel: "unknown" as const,
+          remoteName: null,
+        },
+      },
+    };
+    const phoneRemote = {
+      availability: "available" as const,
+      membership: "active" as const,
+      ios: { state: "connected" as const, expiresAt: null, deviceName: "iPhone", qrCode: null },
+      web: { state: "idle" as const, expiresAt: null, deviceName: null, miniProgramCode: null },
+      trustedDeviceCount: 1,
+      approval: null,
+      webApproval: null,
+    };
+    const page = mount(ButtonsPage, {
+      props: { runtime: { ...offline, phoneRemote } },
+    });
+    await flushPromises();
+    const card = page.find(".remote-info-card");
+    expect(card.classes()).toContain("connected");
+    expect(card.text()).toContain("无线麦 SayAll 移动端");
+    expect(card.text()).toContain("已连接");
+    expect(card.text()).not.toContain("尚未连接");
+    expect(card.find(".remote-device-action").text()).toBe("连接实体遥控器");
+    page.unmount();
+
+    const connecting = {
+      ...offline,
+      platform: {
+        ...offline.platform,
+        connection: { ...offline.platform.connection, phase: "connecting" as const },
+      },
+      phoneRemote,
+    };
+    const physicalPage = mount(ButtonsPage, { props: { runtime: connecting } });
+    await flushPromises();
+    const physicalCard = physicalPage.find(".remote-info-card");
+    expect(physicalCard.text()).not.toContain("无线麦 SayAll 移动端");
+    expect(physicalCard.text()).toContain("正在连接遥控器");
+    expect(physicalCard.find(".remote-device-action").text()).toBe("立即重新连接");
+    physicalPage.unmount();
   });
 
   it("点空状态卡「立即重新连接」：扫描已配对设备，按型号连回当前遥控器", async () => {

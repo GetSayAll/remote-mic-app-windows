@@ -659,6 +659,13 @@ fn to_portable_step(macro_id: &str, step: &MacroStep) -> Result<PortableStep, Po
                 "macOS 共享格式不支持聚焦输入框步骤",
             ))
         }
+        MacroAction::ToggleDarkMode => {
+            return Err(unsupported(
+                macro_id,
+                &step.step_id,
+                "macOS 共享格式不支持切换深色模式",
+            ))
+        }
         MacroAction::RunPowerShellScript | MacroAction::RunBatchScript => {
             return Err(unsupported(
                 macro_id,
@@ -1470,6 +1477,24 @@ mod tests {
         assert_eq!(
             import_portable_library(json.as_bytes()).unwrap_err().code(),
             "invalid_package"
+        );
+    }
+
+    #[test]
+    fn toggle_dark_mode_step_is_rejected_by_shared_format() {
+        let document = library(vec![definition(
+            "macro.dark",
+            vec![step(
+                MacroAction::ToggleDarkMode,
+                MacroParameters::default(),
+            )],
+        )]);
+        let error = export_portable_library(&document).unwrap_err();
+        assert_eq!(error.code(), "unsupported_action");
+        assert!(
+            error.detail().contains("切换深色模式"),
+            "detail={}",
+            error.detail()
         );
     }
 

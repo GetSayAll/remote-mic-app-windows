@@ -2484,6 +2484,11 @@ pub(crate) struct WindowVisibility {
     /// 面积最大的**可见**窗口（按 AUMID/进程匹配到的"主窗口"；用于"已运行就前置"
     /// 而不是重新启动——打包应用重新启动会新开实例，2026-10-15 现场）。
     pub largest_visible: Option<isize>,
+    /// 当前前台窗口是否属于该应用的可见窗口集合。
+    ///
+    /// 不能只看 `largest_visible`：同一应用多个窗口时，前台可能是较小的那个
+    /// （Chrome 双窗口），按面积最大窗口判断会误报「未在前台」并切走当前窗口。
+    pub foreground_visible: bool,
     pub visible_max_area: i64,
     pub hidden_max_area: i64,
 }
@@ -2495,6 +2500,7 @@ impl WindowVisibility {
         hidden: 0,
         largest_hidden: None,
         largest_visible: None,
+        foreground_visible: false,
         visible_max_area: 0,
         hidden_max_area: 0,
     };
@@ -2524,6 +2530,7 @@ impl WindowVisibility {
                 }
                 (left, right) => left.or(right),
             },
+            foreground_visible: self.foreground_visible || other.foreground_visible,
             visible_max_area: self.visible_max_area.max(other.visible_max_area),
             hidden_max_area: self.hidden_max_area.max(other.hidden_max_area),
         }
@@ -2654,6 +2661,7 @@ pub(crate) fn window_visibility(selector: WindowSelector<'_>) -> WindowVisibilit
         largest_hidden_area: 0,
         largest_visible: None,
         visible_max_area: 0,
+        foreground_visible: false,
     };
     unsafe {
         let _ = EnumWindows(
@@ -2666,6 +2674,7 @@ pub(crate) fn window_visibility(selector: WindowSelector<'_>) -> WindowVisibilit
         hidden: context.hidden,
         largest_hidden: context.largest_hidden,
         largest_visible: context.largest_visible,
+        foreground_visible: context.foreground_visible,
         visible_max_area: context.visible_max_area,
         hidden_max_area: context.largest_hidden_area,
     }
@@ -2873,6 +2882,7 @@ mod win_impl {
         pub largest_hidden_area: i64,
         pub largest_visible: Option<isize>,
         pub visible_max_area: i64,
+        pub foreground_visible: bool,
     }
 
     pub(super) unsafe extern "system" fn enum_visibility_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -2894,6 +2904,9 @@ mod win_impl {
             .unwrap_or(0);
         if IsWindowVisible(hwnd).as_bool() {
             context.visible += 1;
+            if window_is_foreground(hwnd.0 as isize) {
+                context.foreground_visible = true;
+            }
             if area >= context.visible_max_area {
                 context.visible_max_area = area;
                 context.largest_visible = Some(hwnd.0 as isize);
@@ -3581,6 +3594,70 @@ pub(crate) fn activate_existing_window(_target: &str) -> bool {
     false
 }
 
+/// 目标应用的可见窗口当前是否处于前台（只读，不等待、不记日志）。
+#[cfg(windows)]
+pub(crate) fn target_is_foreground(target: &str) -> bool {
+    target_window_visibility(target).is_some_and(|visibility| visibility.foreground_visible)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn target_is_foreground(_target: &str) -> bool {
+    false
+}
+
+/// 前台确认循环（纯逻辑，便于单测）：已在前台立即返回；否则激活已存在窗口并在
+/// 预算内按 80ms 步长复查。绝不重新启动应用。
+pub(crate) fn await_target_foreground(
+    target: &str,
+    deadline: std::time::Instant,
+    mut now: impl FnMut() -> std::time::Instant,
+    mut is_foreground: impl FnMut(&str) -> bool,
+    mut activate: impl FnMut(&str),
+    mut sleep: impl FnMut(std::time::Duration),
+) -> bool {
+    let mut attempted = false;
+    loop {
+        if is_foreground(target) {
+            return true;
+        }
+        if attempted && now() >= deadline {
+            return false;
+        }
+        activate(target);
+        attempted = true;
+        if is_foreground(target) {
+            return true;
+        }
+        if now() >= deadline {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(now());
+        sleep(remaining.min(std::time::Duration::from_millis(80)));
+    }
+}
+
+/// 有界确认目标处于前台：已在前台立即返回 true；否则激活已存在的可见窗口并在
+/// 预算内复查（只激活、不重启应用）。
+#[cfg(windows)]
+pub(crate) fn confirm_target_foreground(target: &str, budget: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    await_target_foreground(
+        target,
+        deadline,
+        std::time::Instant::now,
+        target_is_foreground,
+        |target| {
+            let _ = activate_existing_window(target);
+        },
+        std::thread::sleep,
+    )
+}
+
+#[cfg(not(windows))]
+pub(crate) fn confirm_target_foreground(_target: &str, _budget: std::time::Duration) -> bool {
+    false
+}
+
 /// 等待目标应用成为前台窗口（有界）。
 ///
 /// 聚焦服务按「当前前台进程」执行；`activate_or_launch` 的激活是异步完成的，
@@ -3592,10 +3669,7 @@ pub(crate) fn wait_for_target_foreground(target: &str, timeout: std::time::Durat
     let deadline = started + timeout;
     let mut observed = false;
     loop {
-        let foreground = target_window_visibility(target)
-            .and_then(|visibility| visibility.largest_visible)
-            .is_some_and(win_impl::window_is_foreground);
-        if foreground {
+        if target_is_foreground(target) {
             observed = true;
             break;
         }
@@ -4433,6 +4507,7 @@ pub(crate) mod tests {
                 hidden: 0,
                 largest_hidden: None,
                 largest_visible: Some(1),
+                foreground_visible: false,
                 visible_max_area: 900_000,
                 hidden_max_area: 0,
             }),
@@ -4444,6 +4519,7 @@ pub(crate) mod tests {
                 hidden: 1,
                 largest_hidden: Some(2),
                 largest_visible: None,
+                foreground_visible: false,
                 visible_max_area: 0,
                 hidden_max_area: 900_000,
             }),
@@ -4456,6 +4532,7 @@ pub(crate) mod tests {
                 hidden: 1,
                 largest_hidden: Some(2),
                 largest_visible: Some(3),
+                foreground_visible: false,
                 visible_max_area: 114_000,
                 hidden_max_area: 942_000,
             }),
@@ -5510,5 +5587,71 @@ pub(crate) mod tests {
             ),
             None
         );
+    }
+}
+#[cfg(test)]
+mod foreground_confirm_tests {
+    use super::*;
+
+    #[test]
+    fn await_target_foreground_activates_then_confirms() {
+        let base = std::time::Instant::now();
+        let elapsed = std::cell::Cell::new(0_u64);
+        let checks = std::cell::Cell::new(0_u32);
+        let activations = std::cell::Cell::new(0_u32);
+        let sleeps = std::cell::Cell::new(0_u32);
+        let confirmed = await_target_foreground(
+            "app",
+            base + std::time::Duration::from_millis(500),
+            || base + std::time::Duration::from_millis(elapsed.get()),
+            |_| {
+                let count = checks.get() + 1;
+                checks.set(count);
+                count >= 3
+            },
+            |_| activations.set(activations.get() + 1),
+            |duration| {
+                sleeps.set(sleeps.get() + 1);
+                elapsed.set(elapsed.get() + duration.as_millis() as u64);
+            },
+        );
+        assert!(confirmed);
+        assert_eq!(activations.get(), 1);
+        assert_eq!(sleeps.get(), 1);
+        assert_eq!(elapsed.get(), 80);
+    }
+
+    #[test]
+    fn await_target_foreground_stops_at_deadline() {
+        let base = std::time::Instant::now();
+        let elapsed = std::cell::Cell::new(0_u64);
+        let activations = std::cell::Cell::new(0_u32);
+        let confirmed = await_target_foreground(
+            "app",
+            base + std::time::Duration::from_millis(160),
+            || base + std::time::Duration::from_millis(elapsed.get()),
+            |_| false,
+            |_| activations.set(activations.get() + 1),
+            |duration| elapsed.set(elapsed.get() + duration.as_millis() as u64),
+        );
+        assert!(!confirmed);
+        assert_eq!(activations.get(), 2);
+        assert_eq!(elapsed.get(), 160);
+    }
+
+    #[test]
+    fn await_target_foreground_uses_one_attempt_when_budget_is_exhausted() {
+        let base = std::time::Instant::now();
+        let activations = std::cell::Cell::new(0_u32);
+        let confirmed = await_target_foreground(
+            "app",
+            base,
+            || base,
+            |_| false,
+            |_| activations.set(activations.get() + 1),
+            |_| panic!("预算为 0 不得等待"),
+        );
+        assert!(!confirmed);
+        assert_eq!(activations.get(), 1);
     }
 }

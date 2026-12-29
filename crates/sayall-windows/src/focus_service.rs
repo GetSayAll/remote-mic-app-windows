@@ -298,12 +298,31 @@ impl FocusShared {
 
 /// 工作线程队列里的一项作业。
 enum FocusJob {
-    /// 聚焦任务（提交即忘，结果落 `FocusReport`）。
-    Task { request_id: u64, task: FocusTask },
+    /// 聚焦任务（结果落 `FocusReport`；`reply` 可选，用于组合动作步骤等待完成）。
+    Task {
+        request_id: u64,
+        task: FocusTask,
+        reply: Option<Sender<FocusReport>>,
+    },
     /// 学习采样（同步等待结果：最多 `LEARN_WINDOW`，不受聚焦重试预算影响）。
     Learn {
         reply: Sender<Result<crate::focus::RecordedFocusTarget, FocusFailure>>,
     },
+}
+
+/// 一次聚焦任务的完成通知。
+///
+/// 组合动作需要在后续步骤前确认上一步聚焦任务已结束；等待只阻塞调用方，
+/// 不占用注入器锁，也不阻止新请求按既有规则作废未执行的旧请求。
+pub struct FocusCompletion {
+    receiver: Receiver<FocusReport>,
+}
+
+impl FocusCompletion {
+    /// 等待任务完成；超时或任务被更新请求取代时返回 `None`。
+    pub fn wait(self, timeout: Duration) -> Option<FocusReport> {
+        self.receiver.recv_timeout(timeout).ok()
+    }
 }
 
 /// 串行聚焦服务：单一工作线程按提交顺序执行任务，不阻塞按键/手势线程。
@@ -332,13 +351,21 @@ impl FocusRunner {
             .spawn(move || {
                 while let Ok(job) = receiver.recv() {
                     match job {
-                        FocusJob::Task { request_id, task } => {
+                        FocusJob::Task {
+                            request_id,
+                            task,
+                            reply,
+                        } => {
                             // 排队期间被更新请求取代：直接跳过，不做任何 UIA 调用。
+                            // `reply` 随作业丢弃 ⇒ 等待方立即收到“未完成”。
                             if worker_shared.superseded(request_id) {
                                 continue;
                             }
                             let report = run_task(&worker_shared, request_id, &task);
-                            worker_shared.record(report);
+                            worker_shared.record(report.clone());
+                            if let Some(reply) = reply {
+                                let _ = reply.send(report);
+                            }
                         }
                         FocusJob::Learn { reply } => {
                             let result = run_learn(&worker_shared);
@@ -358,15 +385,33 @@ impl FocusRunner {
         }
     }
 
-    /// 提交任务并返回请求 id；服务已退出时返回 `None`。
-    pub fn submit(&self, task: FocusTask) -> Option<u64> {
+    fn enqueue(&self, task: FocusTask, reply: Option<Sender<FocusReport>>) -> Option<u64> {
         if self.shared.shutdown.load(Ordering::Relaxed) {
             return None;
         }
         let request_id = self.shared.gate.begin();
         let sender = self.sender.as_ref()?;
-        sender.send(FocusJob::Task { request_id, task }).ok()?;
+        sender
+            .send(FocusJob::Task {
+                request_id,
+                task,
+                reply,
+            })
+            .ok()?;
         Some(request_id)
+    }
+
+    /// 提交任务并返回请求 id；服务已退出时返回 `None`。
+    pub fn submit(&self, task: FocusTask) -> Option<u64> {
+        self.enqueue(task, None)
+    }
+
+    /// 提交任务并取得完成通知（供组合动作等待聚焦结束后再走下一步）。
+    /// 服务已退出时返回 `None`。
+    pub fn submit_with_completion(&self, task: FocusTask) -> Option<FocusCompletion> {
+        let (reply, receiver) = channel();
+        self.enqueue(task, Some(reply))?;
+        Some(FocusCompletion { receiver })
     }
 
     /// 「学习输入框」：在 [`crate::focus::LEARN_WINDOW`] 内轮询采样，返回稳定命中的
@@ -784,6 +829,50 @@ mod tests {
         assert_eq!(report.request_id, request_id);
         assert_eq!(report.reason, None);
         assert_eq!(backend.attempts().len(), 1);
+    }
+
+    #[test]
+    fn submit_with_completion_returns_report_after_task_finishes() {
+        let backend = FakeBackend::new(7, 42, vec![AttemptResult::Focused]);
+        let runner = FocusRunner::spawn(
+            Arc::clone(&backend) as Arc<dyn FocusBackend>,
+            FocusRetryPolicy::default(),
+        );
+        let completion = runner
+            .submit_with_completion(FocusTask::Frontmost)
+            .expect("提交任务");
+        let report = completion.wait(Duration::from_secs(2)).expect("聚焦报告");
+        assert_eq!(report.kind, "frontmost");
+        assert!(report.focused);
+        assert_eq!(report.reason, None);
+        assert_eq!(backend.attempts().len(), 1);
+    }
+
+    #[test]
+    fn superseded_queued_completion_resolves_to_none() {
+        let backend = FakeBackend::new(7, 42, vec![AttemptResult::Focused]);
+        let (started_sender, started_receiver) = channel::<()>();
+        let (gate_sender, gate_receiver) = channel::<()>();
+        *backend.started.lock().unwrap() = Some(started_sender);
+        *backend.gate.lock().unwrap() = Some(gate_receiver);
+        let runner = FocusRunner::spawn(
+            Arc::clone(&backend) as Arc<dyn FocusBackend>,
+            FocusRetryPolicy::default(),
+        );
+        runner
+            .submit(FocusTask::LaunchThenFocus(FocusChoice::Index(0)))
+            .expect("提交任务 0");
+        wait_for(&started_receiver);
+        let queued = runner
+            .submit_with_completion(FocusTask::LaunchThenFocus(FocusChoice::Index(1)))
+            .expect("提交任务 1");
+        runner.submit(FocusTask::Frontmost).expect("提交任务 2");
+        *backend.gate.lock().unwrap() = None;
+        let _ = gate_sender.send(());
+        assert!(
+            queued.wait(Duration::from_secs(2)).is_none(),
+            "排队中被取代的任务不得回报完成"
+        );
     }
 
     #[test]

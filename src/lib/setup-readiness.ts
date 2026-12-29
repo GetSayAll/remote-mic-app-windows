@@ -13,6 +13,7 @@ export type SetupNoticeKind =
   | "reboot-vb-pending"
   | "reboot-only"
   | "vb-missing"
+  | "vb-stale"
   | "vb-pending"
   | "service-repair"
   | "repair-restart";
@@ -103,6 +104,17 @@ export function buildSetupNotice(
     };
   }
   if (!requirements.vbCableEndpointPresent) {
+    // 2026-12-28：服务键在本次开机前就写好、完整重启过仍没有端点——重装指引
+    // 同步到向导顶部提示，别在其它步骤又叫人「重启一次」。
+    if (requirements.vbCableInstallBeforeBoot) {
+      return {
+        kind: "vb-stale",
+        title: "VB-CABLE 没有装好",
+        body:
+          "VB-CABLE 已经装好，但重启电脑后语音设备还是没有出现；请回到「选择语音设备」这一步按步骤重新安装。（用开始菜单里的「重启」，不要选「关机」）",
+        actionLabel: DOWNLOAD_LABEL.onboarding,
+      };
+    }
     return {
       kind: "vb-pending",
       title: "语音设备需要重启一次",

@@ -14,7 +14,8 @@
 
 use super::{
     ble_error_code, gatt_note, gatt_status_code, gatt_status_error, link_status_token,
-    raw_error_text, wait_async, windows_error, GATT_DISCOVERY_TIMEOUT,
+    raw_error_text, run_winrt_call_bounded, wait_async, windows_error, GATT_CALL_GUARD_GRACE,
+    GATT_DISCOVERY_TIMEOUT,
 };
 use crate::PlatformError;
 use std::sync::mpsc;
@@ -522,6 +523,17 @@ fn service_from_selector(
     }
 }
 
+/// 一条路径的外层守卫上限：覆盖该路径内部所有串行 `wait_async`（超时各 10 秒）
+/// 再加一段余量。只有 `service_selector_from_id` 有两次串行等待（接口查询 +
+/// `FromIdAsync`），其余路径只有一次。
+fn path_call_guard_timeout(path: ServiceDiscoveryPath) -> Duration {
+    let waits = match path {
+        ServiceDiscoveryPath::ServiceSelectorFromId => 2,
+        _ => 1,
+    };
+    GATT_DISCOVERY_TIMEOUT * waits + GATT_CALL_GUARD_GRACE
+}
+
 fn try_service_path(
     path: ServiceDiscoveryPath,
     device: &BluetoothLEDevice,
@@ -613,8 +625,11 @@ fn current_link_status(device: &BluetoothLEDevice) -> &'static str {
 
 /// 对一条已返回服务对象的路径做 transmit 特征探测，并记录服务/特征两段结果。
 /// 服务对象成功但特征失败时，调用方会继续下一条服务路径。
+///
+/// issue #618：WinRT 同步调用（查询启动 / 超时取消）可能长时间阻塞，必须把
+/// 特征探测放进可放弃的有界线程里跑，不能让单线程 BLE worker 被卡死。
 #[allow(clippy::too_many_arguments)]
-fn probe_service_path<T>(
+fn probe_service_path<T, F>(
     path: ServiceDiscoveryPath,
     order: usize,
     service: &GattDeviceService,
@@ -627,8 +642,12 @@ fn probe_service_path<T>(
     connection_generation: u64,
     attempt: u32,
     path_elapsed: u128,
-    validate_service: &mut impl FnMut(&GattDeviceService) -> Result<T, PlatformError>,
-) -> Result<T, PlatformError> {
+    validate_service: &mut F,
+) -> Result<T, PlatformError>
+where
+    T: Send + 'static,
+    F: FnMut(&GattDeviceService) -> Result<T, PlatformError> + Clone + Send + 'static,
+{
     gatt_note(format!(
         "ble_service_path phase=service_ready path={} order={} connection_generation={connection_generation} attempt={attempt} gatt_status={} service_count={} interface_count={} match_reason={} hresult={} elapsed_ms={path_elapsed} link_status_after={}",
         path.label(),
@@ -641,7 +660,16 @@ fn probe_service_path<T>(
         current_link_status(device)
     ));
     let probe_started = Instant::now();
-    let probe_result = validate_service(service);
+    let mut validate_call = validate_service.clone();
+    let service_for_call = service.clone();
+    let probe_result = match run_winrt_call_bounded(
+        "atvv_characteristics",
+        GATT_DISCOVERY_TIMEOUT + GATT_CALL_GUARD_GRACE,
+        move || validate_call(&service_for_call),
+    ) {
+        Ok(result) => result,
+        Err(error) => Err(error),
+    };
     let probe_elapsed = probe_started.elapsed().as_millis();
     let link_after = current_link_status(device);
     let outcome = probe_outcome(&probe_result);
@@ -694,14 +722,23 @@ fn probe_service_path<T>(
 
 /// 服务发现总入口：逐条尝试所有路径；只有服务对象和 transmit 特征都能解析
 /// 才算成功，失败也保留每条路径证据。
-pub(super) fn discover_atvv_service<T>(
+///
+/// issue #618：每条路径的 WinRT 调用都放进可放弃的有界线程（`run_winrt_call_bounded`）
+/// 执行，外层等待上限见 `path_call_guard_timeout`——同步启动调用或超时取消
+/// 阻塞时，worker 最多等满这个上限就按 `OperationTimedOut` 收尾（现有语义：
+/// 超时即停止叠加后续路径），不会被永久卡住。
+pub(super) fn discover_atvv_service<T, F>(
     device: &BluetoothLEDevice,
     address: u64,
     uuid: GUID,
     connection_generation: u64,
     reconnect_attempt: u32,
-    mut validate_service: impl FnMut(&GattDeviceService) -> Result<T, PlatformError>,
-) -> Result<(GattDeviceService, T), PlatformError> {
+    mut validate_service: F,
+) -> Result<(GattDeviceService, T), PlatformError>
+where
+    T: Send + 'static,
+    F: FnMut(&GattDeviceService) -> Result<T, PlatformError> + Clone + Send + 'static,
+{
     let started = Instant::now();
     let link_before = current_link_status(device);
     gatt_note(format!(
@@ -740,7 +777,15 @@ pub(super) fn discover_atvv_service<T>(
             interface_count,
             match_reason,
             hresult,
-        } = try_service_path(path, device, address, uuid);
+        } = match run_winrt_call_bounded(path.label(), path_call_guard_timeout(path), {
+            let device_for_path = device.clone();
+            move || try_service_path(path, &device_for_path, address, uuid)
+        }) {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                ServicePathAttempt::failed(error, None, None, None, Some("path_call_guard"))
+            }
+        };
         let path_elapsed = path_started.elapsed().as_millis();
         let link_after = current_link_status(device);
         match result {
@@ -929,6 +974,21 @@ mod tests {
         assert!(!link_allows_fallback("disconnected"));
         assert!(link_allows_fallback("connected"));
         assert!(link_allows_fallback("unknown"));
+    }
+
+    #[test]
+    fn path_guard_timeout_covers_every_serial_wait() {
+        // issue #618：单次等待路径 = 内部 10s 超时 + 3s 余量；选择器路径有两次
+        // 串行等待（接口查询 + FromIdAsync），必须给到 2×10s + 3s，不能被外层
+        // 守卫误杀。
+        assert_eq!(
+            path_call_guard_timeout(ServiceDiscoveryPath::DeviceUuidUncached),
+            GATT_DISCOVERY_TIMEOUT + GATT_CALL_GUARD_GRACE
+        );
+        assert_eq!(
+            path_call_guard_timeout(ServiceDiscoveryPath::ServiceSelectorFromId),
+            GATT_DISCOVERY_TIMEOUT * 2 + GATT_CALL_GUARD_GRACE
+        );
     }
 
     #[test]

@@ -84,6 +84,8 @@ pub mod relay_common;
 /// 动作注入的 SYSTEM 服务通道（D2 × UIPI：管理员窗口由服务经虚拟 HID 提交）。
 #[cfg(windows)]
 pub mod service_inject;
+/// Windows 系统浅色/深色模式切换（组合动作「切换深色模式」步骤）。
+pub mod system_appearance;
 /// VB-CABLE 安装检测（服务键；端点是否出现由调用方另行判断）。
 pub mod vb_cable;
 /// 外部应用语音输入后的剪贴板兜底（输入法长尾音复制收尾时自动粘贴）。
@@ -470,6 +472,12 @@ pub struct ConnectionSnapshot {
     /// 该标记只在重连链上存在：连接成功、主动连接或新进程启动都回到 `false`。
     #[serde(default)]
     pub resumed_from_sleep: bool,
+    /// 最近一次连接失败是否为 Windows 拒绝访问 GATT（`gatt_access_denied`，issue #621）。
+    /// 现场：链路 connected、普通按键正常，但特征枚举持续被拒；界面据此在
+    /// 按键通道就绪的情况下也给出删除配对重配的排查卡。连接成功、主动断开
+    /// 或非该错误的失败都会清零。
+    #[serde(default)]
+    pub gatt_access_denied: bool,
 }
 
 /// 多遥控器（2026-12-24）：界面多设备卡片用的每设备快照。
@@ -691,6 +699,7 @@ impl Default for ConnectionSnapshot {
             last_error: None,
             remote_absent: false,
             resumed_from_sleep: false,
+            gatt_access_denied: false,
         }
     }
 }

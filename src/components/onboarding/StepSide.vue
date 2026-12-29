@@ -5,32 +5,39 @@
  * 窄栏/矮窗时由页面样式把本组件收进内容列（见 OnboardingPage.vue 的媒体查询）。
  */
 import { computed } from "vue";
-import type { SidePanel, StatusRowState } from "../../onboarding/panel";
+import type { SidePanel } from "../../onboarding/panel";
 import { t } from "../../lib/i18n";
 
 const props = defineProps<{ panel: SidePanel }>();
 
 /** 没有检查卡的步骤（准备/完成）在单栏折叠时不渲染空侧栏；见页面媒体查询。 */
 const hasCheckCard = computed(() => Boolean(props.panel.cardTitle && props.panel.rows?.length));
-
-const GLYPH: Record<StatusRowState, string> = {
-  pending: "○",
-  busy: "◐",
-  ok: "✓",
-  warn: "!",
-};
+const isRemotePhoto = computed(
+  () => props.panel.visual === "remote" || props.panel.visual === "remote-rc001",
+);
+const remotePhotoSrc = computed(() =>
+  props.panel.visual === "remote-rc001"
+    ? "/RC001-remote-photo@2x.webp"
+    : "/RC003-remote-photo@2x.webp",
+);
+/** 扩展自定义插图在矮窗折叠时仍保留。 */
+const keepVisual = computed(() => props.panel.keepVisual === true);
 
 /** 声波条的示意高度（装饰元素，不随状态变化）。 */
 const WAVE = [14, 30, 46, 30, 54, 22, 34];
 </script>
 
 <template>
-  <aside class="onboarding-side" :class="{ 'is-empty': !hasCheckCard }">
+  <aside
+    class="onboarding-side"
+    :class="{ 'is-empty': !hasCheckCard, 'keep-visual': keepVisual }"
+  >
     <div class="side-visual">
+      <component v-if="props.panel.customVisual" :is="props.panel.customVisual" />
       <img
-        v-if="props.panel.visual === 'remote'"
+        v-else-if="isRemotePhoto"
         class="side-photo"
-        src="/RC003-remote-photo@2x.webp"
+        :src="remotePhotoSrc"
         :alt="t('小米蓝牙语音遥控器示意图')"
         draggable="false"
       />
@@ -45,7 +52,13 @@ const WAVE = [14, 30, 46, 30, 54, 22, 34];
         <img class="side-appicon" src="/app-icon-faceted-duck.webp" alt="" />
         <span class="side-done-badge" aria-hidden="true">✓</span>
       </span>
-      <span v-if="props.panel.caption" class="side-caption">{{ props.panel.caption }}</span>
+      <span
+        v-if="props.panel.caption"
+        class="side-caption"
+        :class="{ 'side-caption--pill': props.panel.captionPill === true }"
+      >
+        {{ props.panel.caption }}
+      </span>
     </div>
 
     <section
@@ -60,9 +73,26 @@ const WAVE = [14, 30, 46, 30, 54, 22, 34];
         class="onboarding-crow"
         :data-state="row.state"
       >
+        <span class="crow-icon" :data-state="row.state" aria-hidden="true">
+          <svg v-if="row.state === 'ok'" viewBox="0 0 20 20" fill="none">
+            <circle cx="10" cy="10" r="8.4" fill="currentColor" />
+            <path d="m6.2 10.3 2.4 2.4 4.9-5.1" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <svg v-else-if="row.state === 'busy'" viewBox="0 0 20 20" fill="none">
+            <circle cx="10" cy="10" r="7.6" stroke="currentColor" stroke-width="1.6" opacity=".28" />
+            <path d="M10 2.4a7.6 7.6 0 0 1 7.6 7.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            <circle cx="10" cy="10" r="2.2" fill="currentColor" />
+          </svg>
+          <svg v-else-if="row.state === 'warn'" viewBox="0 0 20 20" fill="none">
+            <path d="M10 2.4 18.2 17H1.8L10 2.4Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+            <path d="M10 7.4v4M10 14.1h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+          <svg v-else viewBox="0 0 20 20" fill="none">
+            <circle cx="10" cy="10" r="7.6" stroke="currentColor" stroke-width="1.6" />
+          </svg>
+        </span>
         <span class="crow-label">{{ row.label }}</span>
         <span v-if="row.value" class="crow-value">{{ row.value }}</span>
-        <span v-else class="crow-state" aria-hidden="true">{{ GLYPH[row.state] }}</span>
       </div>
     </section>
   </aside>

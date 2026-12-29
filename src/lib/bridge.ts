@@ -297,6 +297,7 @@ export type ButtonAction =
   | { type: "run_macro"; macroId: string; macroVersion: string }
   | { type: "open_common_phrases" }
   | { type: "app_switcher" }
+  | { type: "toggle_dark_mode" }
   | { type: "page_up" }
   | { type: "page_down" }
   | { type: "scroll_to_top" }
@@ -311,6 +312,7 @@ export type MacroAction =
   | "focus_input"
   | "focus_frontmost"
   | "system_action"
+  | "toggle_dark_mode"
   | "open_url"
   | "run_macro"
   | "run_powershell_script"
@@ -634,6 +636,12 @@ export interface ConnectionSnapshot {
    * 老快照没有此字段按 `false` 处理。
    */
   resumedFromSleep?: boolean;
+  /**
+   * 最近一次连接失败是否为 Windows 拒绝访问语音服务（Rust `gatt_access_denied`，issue #621）。
+   * 现场：链路已连上、普通按键正常，但语音特征枚举持续被拒；连接页据此给出
+   * 「删除配对重配」的排查卡。老快照没有此字段按 `false` 处理。
+   */
+  gattAccessDenied?: boolean;
 }
 
 /** 与 Rust `VoiceAudioHealth` 逐字对应。 */
@@ -1958,6 +1966,8 @@ export interface OnboardingState {
   isActive: boolean;
   /** 设置页「重新运行向导」进入（此前已走过向导）：允许用户跳过直接返回主界面。 */
   allowSkip: boolean;
+  /** 所选控制来源标识（实体型号或构建期扩展来源 token）；旧进度缺失时为 null。 */
+  controlSource?: string | null;
 }
 
 /**
@@ -1970,6 +1980,7 @@ const BROWSER_ONBOARDING_STATE: OnboardingState = {
   step: "complete",
   isActive: false,
   allowSkip: false,
+  controlSource: null,
 };
 
 export async function getOnboardingState(): Promise<OnboardingState> {
@@ -1984,6 +1995,14 @@ export async function saveOnboardingStep(step: string): Promise<OnboardingState>
     return { ...BROWSER_ONBOARDING_STATE };
   }
   return invoke<OnboardingState>("save_onboarding_step", { step });
+}
+
+/** 保存所选控制来源标识（实体型号或构建期扩展来源 token）。 */
+export async function saveOnboardingControlSource(source: string): Promise<OnboardingState> {
+  if (!isTauriRuntime()) {
+    return { ...BROWSER_ONBOARDING_STATE, controlSource: source };
+  }
+  return invoke<OnboardingState>("save_onboarding_control_source", { source });
 }
 
 /** 设置页「重新运行设置向导」：只重置向导进度，不清除设备/映射/音频/其他设置。 */
@@ -2111,6 +2130,8 @@ export interface SetupRequirements {
   vbCableServiceInstalled: boolean;
   /** 系统已有带「推荐」条件的 CABLE 渲染端点（语音当下可用）。 */
   vbCableEndpointPresent: boolean;
+  /** 服务键在本次开机前就已写好（完整启动）：装好后已经重启过仍无端点时给重装指引。 */
+  vbCableInstallBeforeBoot?: boolean;
   /** 安装器状态显示按键/语音后台部署失败或未运行，需要应用内修复（2026-12-19）。 */
   phoneServiceRepairRequired?: boolean;
 }
@@ -2121,6 +2142,7 @@ export async function getSetupRequirements(): Promise<SetupRequirements> {
       rebootRequired: false,
       vbCableServiceInstalled: false,
       vbCableEndpointPresent: false,
+      vbCableInstallBeforeBoot: false,
       phoneServiceRepairRequired: false,
     };
   }
@@ -3369,6 +3391,7 @@ const KNOWN_ACTION_TYPES: Record<ButtonAction["type"], true> = {
   run_macro: true,
   open_common_phrases: true,
   app_switcher: true,
+  toggle_dark_mode: true,
   page_up: true,
   page_down: true,
   scroll_to_top: true,
@@ -3391,6 +3414,7 @@ export function actionSummary(action: ButtonAction | undefined): string {
   // 对齐 Mac `actionSummary`：会话动作显示动作名（旧的一次性 Alt + Tab
   // 快捷键走下面的组合键分支，仍显示「Alt + Tab」）。
   if (action.type === "app_switcher") return t("切换应用");
+  if (action.type === "toggle_dark_mode") return t("切换深色模式");
   if (action.type === "open_common_phrases") {
     // 缺私有组件（公开构建）时如实标注，不静默替换成含义不同的动作。
     return commonPhrasesAvailable ? t("打开常用语") : t("打开常用语（当前不可用）");
@@ -3669,6 +3693,9 @@ export const macroActionLabels: Record<MacroAction, string> = {
   get system_action() {
     return t("系统与媒体动作");
   },
+  get toggle_dark_mode() {
+    return t("切换深色模式");
+  },
   get open_url() {
     return t("打开网址");
   },
@@ -3731,6 +3758,8 @@ export function macroStepSummary(step: MacroStep): string {
       return t("当前前台应用 · 聚焦输入框");
     case "system_action":
       return parameters.chord ? macroChordLabel(parameters.chord) : t("尚未选择系统动作");
+    case "toggle_dark_mode":
+      return t("Windows 系统外观");
     case "open_url":
       return parameters.url ?? t("尚未填写网址");
     case "run_macro":

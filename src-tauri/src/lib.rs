@@ -840,6 +840,9 @@ struct AppState {
     /// check_app_update 暂存的待安装更新（install_app_update 取走）。
     /// tauri_plugin_updater::Update 未实现 Debug，用手写 impl 只呈现存在性。
     pending_update: std::sync::Mutex<Option<tauri_plugin_updater::Update>>,
+    /// check_app_update 的调用代次：切换预览开关会在检查进行中立即重查，
+    /// 旧通道的迟到结果据此作废，不得覆盖待安装更新。
+    update_check_generation: std::sync::atomic::AtomicU64,
     /// 本次启动前刚完成更新时的版本号；前端取走一次后清空（对齐 Mac
     /// `showUpdateCompletedAlert`：只在更新后的第一次启动提示）。
     update_completed_version: std::sync::Mutex<Option<String>>,
@@ -1950,13 +1953,17 @@ async fn get_rc003_etw_status(state: tauri::State<'_, AppState>) -> Result<Rc003
 /// - `vb_cable_service_installed`：VB-CABLE 驱动已装（服务键存在），端点可能
 ///   还要等重启才出现；
 /// - `vb_cable_endpoint_present`：系统里已经有带「推荐」条件的 CABLE 渲染端，
-///   语音链路当下可用（音频枚举失败按 false 处理，不影响重启提示）。
+///   语音链路当下可用（音频枚举失败按 false 处理，不影响重启提示）；
+/// - `vb_cable_install_before_boot`：VB-CABLE 服务键在本次开机前就已写好，且本次
+///   开机是完整启动——装好后已经重启过。端点仍没有时说明驱动没起来，向导给重装
+///   指引而不是再叫用户重启（2026-12-28）。
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetupRequirements {
     reboot_required: bool,
     vb_cable_service_installed: bool,
     vb_cable_endpoint_present: bool,
+    vb_cable_install_before_boot: bool,
     /// 2026-12-19：安装器状态显示按键/语音后台部署失败或未运行，需要应用内修复。
     phone_service_repair_required: bool,
 }
@@ -1989,21 +1996,26 @@ async fn get_setup_requirements(
     let phone_service_broker_ready = false;
     let phone_service_repair_required =
         phone_service_status.repair_required() && !phone_service_broker_ready;
+    let vb_cable_service_installed = sayall_windows::vb_cable::service_installed();
+    let vb_cable_install_before_boot =
+        vb_cable_service_installed && sayall_windows::vb_cable::installed_before_current_boot();
     let requirements = SetupRequirements {
         // 安装器标记 + 活性证据：本开机内已收到完整键盘报告时，重写相同配置
         // 值并无需重启，不再提示（2026-12-14 误报修复）。
         reboot_required: sayall_windows::bthport_etw::etw_reboot_pending_with_evidence(
             key_reports_observed,
         ),
-        vb_cable_service_installed: sayall_windows::vb_cable::service_installed(),
+        vb_cable_service_installed,
         vb_cable_endpoint_present,
+        vb_cable_install_before_boot,
         phone_service_repair_required,
     };
     sayall_windows::gatt_note(format!(
-        "setup action=requirements phase=completed reboot_required={} vb_cable_service={} vb_cable_endpoint={} key_reports_observed={} phone_service_setup={} phone_service_state={} phone_service_repair={}",
+        "setup action=requirements phase=completed reboot_required={} vb_cable_service={} vb_cable_endpoint={} vb_cable_install_before_boot={} key_reports_observed={} phone_service_setup={} phone_service_state={} phone_service_repair={}",
         requirements.reboot_required,
         requirements.vb_cable_service_installed,
         requirements.vb_cable_endpoint_present,
+        requirements.vb_cable_install_before_boot,
         key_reports_observed,
         phone_service_status.setup.label(),
         phone_service_status.service.label(),
@@ -3313,6 +3325,7 @@ fn button_mapping_log_summary(mappings: &ButtonMappings) -> String {
     let mut focus_input_count = 0_usize;
     let mut common_phrases_count = 0_usize;
     let mut app_switcher_count = 0_usize;
+    let mut toggle_dark_mode_count = 0_usize;
     let mut scroll_count = 0_usize;
     let mut page_scroll_count = 0_usize;
     let mut mouse_count = 0_usize;
@@ -3327,6 +3340,7 @@ fn button_mapping_log_summary(mappings: &ButtonMappings) -> String {
                 ButtonAction::FocusInput => focus_input_count += 1,
                 ButtonAction::OpenCommonPhrases => common_phrases_count += 1,
                 ButtonAction::AppSwitcher => app_switcher_count += 1,
+                ButtonAction::ToggleDarkMode => toggle_dark_mode_count += 1,
                 ButtonAction::Scroll { .. } => scroll_count += 1,
                 ButtonAction::PageUp
                 | ButtonAction::PageDown
@@ -3342,7 +3356,7 @@ fn button_mapping_log_summary(mappings: &ButtonMappings) -> String {
         }
     }
     format!(
-        "enabled={} schema_version={} button_count={} unparsed_button_count={} shortcut_count={shortcut_count} open_app_count={open_app_count} focus_input_count={focus_input_count} common_phrases_count={common_phrases_count} app_switcher_count={app_switcher_count} scroll_count={scroll_count} page_scroll_count={page_scroll_count} mouse_count={mouse_count} macro_count={macro_count} disabled_cell_count={disabled_count} unsupported_count={unsupported_count}",
+        "enabled={} schema_version={} button_count={} unparsed_button_count={} shortcut_count={shortcut_count} open_app_count={open_app_count} focus_input_count={focus_input_count} common_phrases_count={common_phrases_count} app_switcher_count={app_switcher_count} toggle_dark_mode_count={toggle_dark_mode_count} scroll_count={scroll_count} page_scroll_count={page_scroll_count} mouse_count={mouse_count} macro_count={macro_count} disabled_cell_count={disabled_count} unsupported_count={unsupported_count}",
         mappings.enabled,
         mappings.schema_version,
         mappings.actions.len(),
@@ -3415,6 +3429,13 @@ async fn test_button_mapping(
             "「切换应用」需要真实按下绑定的遥控器按键：打开切换器后用方向键选择、按“确定”确认、返回取消"
                 .to_owned(),
         ),
+        ButtonAction::ToggleDarkMode => tauri::async_runtime::spawn_blocking(move || {
+            sayall_windows::system_appearance::toggle_dark_mode_logged("button_test")
+                .map(|_| platform.send_input_snapshot())
+        })
+        .await
+        .map_err(|error| format!("测试切换深色模式任务失败：{error}"))?
+        .map_err(|reason| format!("切换深色模式失败：{reason}")),
         ButtonAction::Unsupported(_) => {
             Err("这个动作来自更新版本，当前版本不支持；请升级无线麦后重试".to_owned())
         }
@@ -4094,6 +4115,29 @@ async fn save_onboarding_step(
         Ok(Ok(value)) => Ok(value.view()),
         Ok(Err(error)) => Err(error),
         Err(_) => Err(onboarding_blocking_failure("step_save")),
+    }
+}
+
+#[tauri::command]
+async fn save_onboarding_control_source(
+    source: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<onboarding::OnboardingStateView, String> {
+    let Some(source) = onboarding::normalize_control_source(&source) else {
+        sayall_windows::gatt_note(
+            "onboarding event=control_source_save phase=completed terminal_result=failed error_domain=validation error_code=unknown_control_source retryable=true".to_owned(),
+        );
+        return Err("未知的控制方式".to_owned());
+    };
+    let settings = state.settings.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        settings.save_onboarding_control_source(source)
+    })
+    .await
+    {
+        Ok(Ok(value)) => Ok(value.view()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(onboarding_blocking_failure("control_source_save")),
     }
 }
 
@@ -7146,6 +7190,7 @@ pub fn run() {
                 membership: membership_runtime,
                 phone_remote: phone_remote_runtime,
                 pending_update: std::sync::Mutex::new(None),
+                update_check_generation: std::sync::atomic::AtomicU64::new(0),
                 update_completed_version: std::sync::Mutex::new(
                     completed_update.then(|| app.package_info().version.to_string()),
                 ),
@@ -7516,6 +7561,7 @@ pub fn run() {
         set_auto_switch_input_method,
         get_onboarding_state,
         save_onboarding_step,
+        save_onboarding_control_source,
         restart_onboarding,
         complete_onboarding,
         skip_onboarding,
@@ -7714,6 +7760,7 @@ pub fn run() {
         set_auto_switch_input_method,
         get_onboarding_state,
         save_onboarding_step,
+        save_onboarding_control_source,
         restart_onboarding,
         complete_onboarding,
         skip_onboarding,

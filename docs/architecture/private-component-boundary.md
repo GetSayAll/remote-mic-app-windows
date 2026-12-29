@@ -84,6 +84,7 @@
 | 位置 | 作用 |
 | --- | --- |
 | `src/private/feature-pages.ts` | **注入点**。公开版本导出空数组；私有构建用同名文件替换其内容 |
+| `src/private/onboarding-extension.ts` | **注入点**。公开版本空实现（无额外向导来源）；私有构建用同名文件替换，提供额外控制来源、连接步骤、门禁/侧栏/文案覆盖与语音验证适配 |
 | `src/private/supplemental-pages.ts` | **注入点**。公开版本空壳：`pageBadges()` 恒 `{}`、`syncSupplementalHostState()` 空操作、`generalSettingsRows()` 恒 `[]`；私有构建用同名文件替换为推荐红点状态、侧栏红点与设置页开关行 |
 | `src/private/build-flavor.ts` | **注入点**。公开版本 `anonymousUsageUploadEnabled=false`；注入匿名用量上传的私有构建用同名文件覆盖为 `true`，个人中心据此隐藏「数据仅存本机」 |
 | `src/navigation.ts` | `mergeNavigationItems()` 把私有页面追加到公开页面之后 |

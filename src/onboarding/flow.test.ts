@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   ONBOARDING_STEPS,
+  evaluateCompletionGate,
   evaluateGate,
+  evaluateRemoteConnectionReady,
   nextStep,
   normalizeStep,
   phaseOf,
@@ -13,6 +15,7 @@ import {
 
 function makeContext(
   patch: {
+    controlSource?: OnboardingContext["controlSource"];
     remote?: Partial<OnboardingContext["remote"]>;
     audio?: Partial<OnboardingContext["audio"]>;
     voiceTool?: Partial<OnboardingContext["voiceTool"]>;
@@ -21,6 +24,7 @@ function makeContext(
   } = {},
 ): OnboardingContext {
   return {
+    controlSource: patch.controlSource !== undefined ? patch.controlSource : "xiaomi_rc003",
     remote: {
       connectionPhase: "ready",
       bleVoiceReady: true,
@@ -50,9 +54,10 @@ function makeContext(
 }
 
 describe("onboarding step order", () => {
-  it("runs welcome → remote → audio → voice tool → voice test → controls → complete (2026-12-07 删除全按键支持步骤)", () => {
+  it("runs welcome → control source → remote → audio → voice tool → voice test → controls → complete", () => {
     expect(ONBOARDING_STEPS).toEqual([
       "welcome",
+      "control_source",
       "remote",
       "audio",
       "voice_tool",
@@ -62,8 +67,9 @@ describe("onboarding step order", () => {
     ]);
   });
 
-  it("maps phases: prepare for welcome, setup for the config steps, try_it for the rest", () => {
+  it("maps phases: prepare for welcome/control source, setup for the config steps, try_it for the rest", () => {
     expect(phaseOf("welcome")).toBe("prepare");
+    expect(phaseOf("control_source")).toBe("prepare");
     expect(phaseOf("remote")).toBe("setup");
     expect(phaseOf("audio")).toBe("setup");
     expect(phaseOf("voice_tool")).toBe("setup");
@@ -74,14 +80,16 @@ describe("onboarding step order", () => {
 
   it("navigates forward and backward without auto-skipping", () => {
     expect(previousStep("welcome")).toBeNull();
-    expect(nextStep("welcome")).toBe("remote");
+    expect(nextStep("welcome")).toBe("control_source");
+    expect(nextStep("control_source")).toBe("remote");
     expect(nextStep("remote")).toBe("audio");
     expect(nextStep("audio")).toBe("voice_tool");
     expect(previousStep("voice_tool")).toBe("audio");
     expect(previousStep("audio")).toBe("remote");
     expect(nextStep("controls")).toBe("complete");
     expect(nextStep("complete")).toBeNull();
-    expect(previousStep("remote")).toBe("welcome");
+    expect(previousStep("remote")).toBe("control_source");
+    expect(previousStep("control_source")).toBe("welcome");
   });
 
   it("derives a strictly increasing progress percent from the step order", () => {
@@ -93,12 +101,14 @@ describe("onboarding step order", () => {
     expect(percentages[0]).toBeGreaterThan(0);
     expect(percentages.at(-1)).toBe(100);
     expect(stepProgressPercent("welcome")).toBe(4);
-    expect(stepProgressPercent("remote")).toBe(20);
+    expect(stepProgressPercent("control_source")).toBe(18);
+    expect(stepProgressPercent("remote")).toBe(31);
     expect(stepProgressPercent("complete")).toBe(100);
   });
 
   it("normalizes unknown persisted steps to welcome, and migrates the removed full-key step forward", () => {
     expect(normalizeStep("voice_test")).toBe("voice_test");
+    expect(normalizeStep("control_source")).toBe("control_source");
     // 2026-12-07：删除的第④步进度直接前进一步，不把升级用户送回欢迎页。
     expect(normalizeStep("full_key")).toBe("voice_tool");
     expect(normalizeStep("legacy_step")).toBe("welcome");
@@ -265,5 +275,91 @@ describe("onboarding gates", () => {
   it("requires three distinct control buttons and does not treat voice sessions as control input", () => {
     expect(evaluateGate("controls", makeContext({ controls: { distinctButtons: 3 } })).ok).toBe(true);
     expect(evaluateGate("controls", makeContext({ controls: { distinctButtons: 0 } })).ok).toBe(false);
+  });
+});
+
+describe("control source gates", () => {
+  it("requires a physical control source selected by the host", () => {
+    expect(evaluateGate("control_source", makeContext({ controlSource: null }))).toEqual({
+      ok: false,
+      code: "source.unselected",
+    });
+    expect(evaluateGate("control_source", makeContext())).toEqual({ ok: true, code: null });
+    expect(
+      evaluateGate("control_source", makeContext({ controlSource: "xiaomi_rc001" })),
+    ).toEqual({ ok: true, code: null });
+    // 扩展来源由构建期扩展门禁接管；宿主内置门禁只认实体来源。
+    expect(
+      evaluateGate("control_source", makeContext({ controlSource: "extended_source" })).code,
+    ).toBe("source.unavailable");
+  });
+
+  it("keeps the physical remote gate unchanged for both Xiaomi models", () => {
+    for (const source of ["xiaomi_rc003", "xiaomi_rc001"] as const) {
+      expect(
+        evaluateGate(
+          "remote",
+          makeContext({ controlSource: source, remote: { connectionPhase: "connecting" } }),
+        ).code,
+      ).toBe("remote.not_connected");
+      expect(evaluateGate("remote", makeContext({ controlSource: source }))).toEqual({
+        ok: true,
+        code: null,
+      });
+    }
+    expect(
+      evaluateGate("remote", makeContext({ controlSource: "extended_source" })).code,
+    ).toBe("source.unavailable");
+  });
+
+  it("combines a caller-provided connection gate with shared completion checks", () => {
+    expect(
+      evaluateCompletionGate(makeContext(), { ok: true, code: null }),
+    ).toEqual({ ok: true, code: null });
+    const failedConnection = evaluateCompletionGate(makeContext(), {
+      ok: false,
+      code: "remote.not_connected",
+    });
+    expect(failedConnection.code).toBe("remote.not_connected");
+    expect(
+      evaluateCompletionGate(makeContext({ audio: { wasapiReady: false } }), {
+        ok: true,
+        code: null,
+      }).code,
+    ).toBe("audio.not_ready");
+    expect(
+      evaluateCompletionGate(
+        makeContext({ remote: { connectionPhase: "reconnecting" } }),
+        evaluateRemoteConnectionReady(
+          makeContext({ controlSource: "xiaomi_rc003", remote: { connectionPhase: "reconnecting" } }),
+        ),
+      ).code,
+    ).toBe("remote.not_connected");
+  });
+
+  it("rechecks physical connection on complete without requiring a new button press", () => {
+    expect(
+      evaluateGate(
+        "complete",
+        makeContext({
+          remote: {
+            connectionPhase: "ready",
+            bleVoiceReady: true,
+            remoteButtonObserved: false,
+          },
+        }),
+      ),
+    ).toEqual({ ok: true, code: null });
+    expect(
+      evaluateGate(
+        "complete",
+        makeContext({ remote: { connectionPhase: "reconnecting" } }),
+      ).code,
+    ).toBe("remote.not_connected");
+    expect(
+      evaluateRemoteConnectionReady(
+        makeContext({ remote: { connectionPhase: "reconnecting" } }),
+      ).code,
+    ).toBe("remote.not_connected");
   });
 });

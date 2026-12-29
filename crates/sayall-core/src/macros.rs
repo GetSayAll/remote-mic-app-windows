@@ -76,6 +76,8 @@ pub enum MacroAction {
     FocusFrontmost,
     /// 系统与媒体动作（音量、媒体键、窗口快捷键等；组合键存在 `chord`）。
     SystemAction,
+    /// 在 Windows 的浅色与深色模式之间切换（写当前用户主题偏好并广播刷新）。
+    ToggleDarkMode,
     /// 系统默认浏览器打开 http/https 网址（默认 5 秒）。
     OpenUrl,
     /// 执行已有组合动作（嵌套，默认 60 秒）。
@@ -93,12 +95,16 @@ impl MacroAction {
             Self::OpenApplication => 8_000,
             Self::WaitForApplication => 5_000,
             Self::SendShortcut => 2_000,
-            // 聚焦要等目标应用完成激活 + 聚焦服务的重试预算（默认 3 秒）；
+            // 聚焦要等目标应用完成激活 + 聚焦服务的重试预算（默认 6 秒）；
             // 早期默认 2 秒会在服务出结果前把请求打断（2026-10-19 现场：
             // DimAgent 反复 `attempts=3 reason=cancelled`，步骤报失败）。
             Self::FocusInput => 10_000,
-            Self::FocusFrontmost => 3_000,
+            // 「聚焦当前前台」同样要等聚焦服务重试预算（默认 6 秒），
+            // 不再只算提交耗时（2026-12-26）。
+            Self::FocusFrontmost => 10_000,
             Self::SystemAction => 2_000,
+            // 注册表写入/读回 + WM_SETTINGCHANGE 广播（有界等待 3 秒）。
+            Self::ToggleDarkMode => 5_000,
             Self::OpenUrl => 5_000,
             Self::RunMacro | Self::RunPowerShellScript | Self::RunBatchScript => 60_000,
         }
@@ -122,6 +128,7 @@ impl MacroAction {
             Self::FocusInput => "focus_input",
             Self::FocusFrontmost => "focus_frontmost",
             Self::SystemAction => "system_action",
+            Self::ToggleDarkMode => "toggle_dark_mode",
             Self::OpenUrl => "open_url",
             Self::RunMacro => "run_macro",
             Self::RunPowerShellScript => "run_powershell_script",
@@ -489,6 +496,7 @@ fn allowed_parameters(action: MacroAction) -> &'static [&'static str] {
         MacroAction::FocusInput => &["target"],
         MacroAction::FocusFrontmost => &[],
         MacroAction::SystemAction => &["chord"],
+        MacroAction::ToggleDarkMode => &[],
         MacroAction::OpenUrl => &["url"],
         MacroAction::RunMacro => &["nested_macro_id", "nested_macro_name"],
         MacroAction::RunPowerShellScript | MacroAction::RunBatchScript => {
@@ -545,7 +553,7 @@ fn validate_step(step: &MacroStep) -> Vec<MacroIssue> {
                 }
             }
         },
-        MacroAction::FocusFrontmost => {}
+        MacroAction::FocusFrontmost | MacroAction::ToggleDarkMode => {}
         MacroAction::OpenUrl => match &p.url {
             None => issues.push(MacroIssue::MissingParameter("url")),
             Some(url) => {
@@ -1083,6 +1091,27 @@ mod tests {
     }
 
     #[test]
+    fn toggle_dark_mode_requires_no_parameters_and_covers_registry_broadcast_budget() {
+        let def = definition(vec![step(
+            MacroAction::ToggleDarkMode,
+            MacroParameters::default(),
+        )]);
+        assert!(validate_definition(&def).is_ok());
+        assert_eq!(MacroAction::ToggleDarkMode.as_str(), "toggle_dark_mode");
+        assert_eq!(MacroAction::ToggleDarkMode.default_timeout_ms(), 5_000);
+        let json = serde_json::to_value(&def).unwrap();
+        assert_eq!(json["steps"][0]["action"], "toggle_dark_mode");
+        let parsed: MacroDefinition = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, def);
+
+        let mut with_url = def.clone();
+        with_url.steps[0].parameters.url = Some("https://example.com".to_owned());
+        assert!(validate_definition(&with_url)
+            .unwrap_err()
+            .contains(&MacroIssue::UnexpectedParameter("url")));
+    }
+
+    #[test]
     fn system_action_requires_chord() {
         let mut def = definition(vec![step(
             MacroAction::SystemAction,
@@ -1339,6 +1368,12 @@ mod tests {
     fn focus_input_timeout_covers_foreground_wait_and_retry_budget() {
         // 等目标成为前台（2.5s）+ 聚焦服务预算（6s）+ UIA 扫描开销。
         assert_eq!(MacroAction::FocusInput.default_timeout_ms(), 10_000);
+    }
+
+    #[test]
+    fn focus_frontmost_timeout_covers_retry_budget() {
+        // 等待聚焦任务结束：聚焦服务预算（6s）+ UIA 扫描开销（2026-12-26）。
+        assert_eq!(MacroAction::FocusFrontmost.default_timeout_ms(), 10_000);
     }
 
     #[test]

@@ -33,6 +33,13 @@ const props = defineProps<{
   audioText: string;
   /** Typeless：语音键是「按一下开始、再按一下结束」，文案与等待状态随之切换。 */
   tapMode: boolean;
+  /** 构建期扩展来源覆盖等待/引导文案。 */
+  copy?: {
+    waitingTap?: string;
+    waitingHold?: string;
+    holdTitle?: string;
+    holdLede?: string;
+  };
   /** 当前输入工具（决定 ③ 的快捷键交互与 ④ 的设置清单）。 */
   tool: VoiceInputTool | null;
   /** 常用语音快捷键选项（预设 + 已保存/当前自定义，与「语音输入」页同源）。 */
@@ -74,8 +81,8 @@ const statusText = computed(() => {
       return "";
     default:
       return props.tapMode
-        ? t("等待你按一下遥控器语音键。")
-        : t("等待你按住遥控器语音键。");
+        ? (props.copy?.waitingTap ?? t("等待你按一下遥控器语音键。"))
+        : (props.copy?.waitingHold ?? t("等待你按住遥控器语音键。"));
   }
 });
 
@@ -249,12 +256,19 @@ defineExpose({ focusBox, clearBox, readValue });
 
 <template>
   <section class="onboarding-step">
-    <h1>{{ tapMode ? t("按一下语音键开始，再按一下结束") : t("按住遥控器语音键，试一句话") }}</h1>
+    <h1>
+      {{
+        tapMode
+          ? t("按一下语音键开始，再按一下结束")
+          : (props.copy?.holdTitle ?? t("按住遥控器语音键，试一句话"))
+      }}
+    </h1>
     <p class="onboarding-lede">
       {{
         tapMode
           ? t("按下面两步设置好，再点输入框，按一下语音键开始说话，说完再按一下。")
-          : t("按下面两步设置好，再点输入框，按住遥控器语音键说一句话，然后松开。")
+          : (props.copy?.holdLede ??
+            t("按下面两步设置好，再点输入框，按住遥控器语音键说一句话，然后松开。"))
       }}
     </p>
 

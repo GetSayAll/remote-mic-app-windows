@@ -486,6 +486,35 @@ describe("组合动作页 · 编辑向导", () => {
     expect(wrapper.text()).toContain("快捷键录入成功");
   });
 
+  it("可添加「切换深色模式」步骤并按原样保存", async () => {
+    const wrapper = await mountPage();
+    await findButton(wrapper, "编辑").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "编排步骤").trigger("click");
+    await flushPromises();
+    const darkModeCard = wrapper
+      .findAll(".action-card")
+      .find((item) => item.text() === "切换深色模式")!;
+    expect(darkModeCard).toBeDefined();
+    await darkModeCard.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("在 Windows 的浅色与深色模式之间切换。");
+    const added = wrapper.findAll(".step-edit-item").at(-1)!;
+    expect(added.text()).toContain("切换深色模式");
+    expect(added.text()).toContain("Windows 系统外观");
+
+    await findButton(wrapper, "下一步").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "下一步").trigger("click");
+    await flushPromises();
+    await findButton(wrapper, "保存修改").trigger("click");
+    await flushPromises();
+    const saved = saveMacroSpy.mock.calls[0][0] as MacroDefinition;
+    const step = saved.steps.at(-1)!;
+    expect(step.action).toBe("toggle_dark_mode");
+    expect(step.parameters).toEqual({});
+  });
+
   it("Esc 取消录入且不写入", async () => {
     const wrapper = await mountPage();
     await findButton(wrapper, "编辑").trigger("click");

@@ -3,6 +3,7 @@ import { buildSidePanel, type SidePanelContext } from "./panel";
 
 function context(patch: Partial<SidePanelContext> = {}): SidePanelContext {
   return {
+    controlSource: "xiaomi_rc003",
     connectionPhase: "idle",
     bleVoiceReady: false,
     remoteButtonObserved: false,
@@ -229,5 +230,31 @@ describe("onboarding side panel", () => {
     const three = buildSidePanel("controls", context({ distinctButtons: 3 }));
     expect(three.rows?.[0]?.state).toBe("ok");
     expect(three.rows?.[1]?.state).toBe("pending");
+  });
+
+  it("control source panel reflects the selected physical model", () => {
+    const physical = buildSidePanel("control_source", context({ controlSource: "xiaomi_rc003" }));
+    expect(physical.visual).toBe("remote");
+    expect(physical.cardTitle).toBe("控制方式检查");
+    expect(physical.rows).toEqual([{ label: "已选择控制设备", state: "ok" }]);
+
+    const rc001 = buildSidePanel("control_source", context({ controlSource: "xiaomi_rc001" }));
+    expect(rc001.visual).toBe("remote-rc001");
+    expect(rc001.caption).toBeUndefined();
+
+    const unselected = buildSidePanel("control_source", context({ controlSource: null }));
+    expect(unselected.rows).toEqual([{ label: "已选择控制设备", state: "pending" }]);
+  });
+
+  it("later steps keep the right-pane illustration aligned with the selected physical source", () => {
+    expect(buildSidePanel("audio", context({ controlSource: "xiaomi_rc003" })).visual).toBe(
+      "remote",
+    );
+    expect(buildSidePanel("audio", context({ controlSource: "xiaomi_rc001" })).visual).toBe(
+      "remote-rc001",
+    );
+    expect(buildSidePanel("controls", context({ controlSource: "xiaomi_rc001" })).visual).toBe(
+      "remote-rc001",
+    );
   });
 });

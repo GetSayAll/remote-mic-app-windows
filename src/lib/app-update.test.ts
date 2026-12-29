@@ -433,37 +433,69 @@ describe("app update shared state", () => {
     expect(checkAppUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it("后台自动检查不写入设置页信息缓存", async () => {
+  it("后台自动检查成功后设置页信息检查复用结果，不重复请求", async () => {
     checkAppUpdate.mockResolvedValue(availableInfo);
-    const { runStartupSilentCheck, refreshUpdateInformation } = useAppUpdate();
+    const { runStartupSilentCheck, refreshUpdateInformation, phase } = useAppUpdate();
 
     await runStartupSilentCheck();
     expect(checkAppUpdate).toHaveBeenCalledTimes(1);
     await refreshUpdateInformation();
-    expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+    expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+    expect(phase.value).toBe("available");
+    expect(reportFrontendEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "update_check", reason: "reused_fresh_information" }),
+    );
   });
 
-  it("打开预览开关时仍做后台自动检查与设置页自动刷新", async () => {
-    getAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
-    checkAppUpdate.mockResolvedValue(noUpdateInfo);
-    const {
-      includePrereleases,
-      loadUpdatePreferences,
-      runStartupSilentCheck,
-      runAutomaticUpdateCheck,
-      refreshUpdateInformation,
-      phase,
-    } = useAppUpdate();
+  it("后台自动检查失败后清空信息缓存，再次进入设置页会重新检查", async () => {
+    checkAppUpdate.mockResolvedValue(availableInfo);
+    const { refreshUpdateInformation, runAutomaticUpdateCheck, phase } = useAppUpdate();
 
-    await loadUpdatePreferences();
-    expect(includePrereleases.value).toBe(true);
-    await runStartupSilentCheck();
+    await refreshUpdateInformation();
     expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+    checkAppUpdate.mockRejectedValue(new Error("网络连接失败，请稍后重试"));
     await runAutomaticUpdateCheck();
-    expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+    expect(phase.value).toBe("idle");
+
+    checkAppUpdate.mockResolvedValue(availableInfo);
     await refreshUpdateInformation();
     expect(checkAppUpdate).toHaveBeenCalledTimes(3);
-    expect(phase.value).toBe("up-to-date");
+    expect(phase.value).toBe("available");
+  });
+
+  it("打开预览开关时仍做后台自动检查，缓存过期后设置页信息检查照常重检", async () => {
+    const base = Date.parse("2026-12-15T00:00:00Z");
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(base);
+    try {
+      getAppUpdatePreferences.mockResolvedValue({ includePrereleases: true });
+      checkAppUpdate.mockResolvedValue(noUpdateInfo);
+      const {
+        includePrereleases,
+        loadUpdatePreferences,
+        runStartupSilentCheck,
+        runAutomaticUpdateCheck,
+        refreshUpdateInformation,
+        phase,
+      } = useAppUpdate();
+
+      await loadUpdatePreferences();
+      expect(includePrereleases.value).toBe(true);
+      await runStartupSilentCheck();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+      await runAutomaticUpdateCheck();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+      // 自动检查刚成功：6 小时内进入设置页复用结果，不重复等一次网络检查。
+      await refreshUpdateInformation();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+      expect(phase.value).toBe("up-to-date");
+      // 缓存过期后设置页信息检查照常重新发起。
+      nowSpy.mockReturnValue(base + UPDATE_INFORMATION_CACHE_MS + 1_000);
+      await refreshUpdateInformation();
+      expect(checkAppUpdate).toHaveBeenCalledTimes(3);
+      expect(phase.value).toBe("up-to-date");
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it("设置页已读判定与自动检查间隔", () => {

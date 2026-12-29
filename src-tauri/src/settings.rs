@@ -374,6 +374,26 @@ impl SettingsStore {
         Ok(state)
     }
 
+    /// 持久化所选控制来源标识。未变化时不重写。
+    /// 读写失败只由调用方提示，不阻断向导门禁（门禁使用前端当前选择）。
+    pub fn save_onboarding_control_source(
+        &self,
+        source: String,
+    ) -> Result<OnboardingState, String> {
+        let source = onboarding::normalize_control_source(&source)
+            .ok_or_else(|| "未知的控制方式".to_owned())?;
+        let _guard = lock(&self.access);
+        let mut state = self.ensure_onboarding_state_unlocked()?;
+        if state.control_source.as_deref() != Some(source.as_str()) {
+            state.control_source = Some(source.clone());
+            self.write_onboarding_state(&state)?;
+            sayall_windows::gatt_note(format!(
+                "onboarding event=control_source_persisted source={source}"
+            ));
+        }
+        Ok(state)
+    }
+
     /// 设置页「重新运行设置向导」：先回滚未提交的 staged 绑定，再重置向导进度；
     /// 不清除设备/映射/音频/其他设置。此前已完成过向导的用户允许中途跳过。
     pub fn restart_onboarding(&self) -> Result<OnboardingState, String> {
@@ -3727,6 +3747,41 @@ mod tests {
     }
 
     #[test]
+    fn onboarding_control_source_save_persists_and_round_trips() {
+        let base = onboarding_test_dir("control-source");
+        let store = SettingsStore::new(base.join("settings.json"));
+
+        let saved = store
+            .save_onboarding_control_source("xiaomi_rc001".to_owned())
+            .unwrap();
+        assert_eq!(saved.control_source.as_deref(), Some("xiaomi_rc001"));
+        let reloaded = store.ensure_onboarding_state().unwrap();
+        assert_eq!(reloaded.control_source.as_deref(), Some("xiaomi_rc001"));
+        assert!(reloaded.is_active());
+
+        // 扩展来源的稳定 token 也可持久化；非法 token 被拒绝。
+        let extended = store
+            .save_onboarding_control_source("extended_source".to_owned())
+            .unwrap();
+        assert_eq!(extended.control_source.as_deref(), Some("extended_source"));
+        assert!(store
+            .save_onboarding_control_source("bad source!".to_owned())
+            .is_err());
+
+        // 旧状态文件没有 control_source：仍可读，来源为空由前端按默认实体遥控器继续。
+        std::fs::write(
+            onboarding::state_path(&store.path),
+            r#"{"flow_version":1,"completed_version":0,"step":"remote","migration_version":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            store.ensure_onboarding_state().unwrap().control_source,
+            None
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn onboarding_step_save_restart_and_complete_lifecycle() {
         let base = onboarding_test_dir("lifecycle");
         let store = SettingsStore::new(base.join("settings.json"));
@@ -4087,13 +4142,13 @@ mod tests {
         let base = mapping_test_dir("newer-schema-forward");
         let store = SettingsStore::new(base.join("app-settings.json"));
         let path = store.button_mappings_path();
-        let newer = r#"{"schemaVersion":9,"enabled":true,"actions":{"up":{"single":{"type":"future_action","foo":1},"double":{"type":"disabled"},"long":{"type":"disabled"}},"down":{"single":{"type":"shortcut","chord":{"keys":["delete"]},"futureActionField":{"nested":true}},"double":{"type":"disabled"},"long":{"type":"disabled"}}},"futureTopLevel":{"nested":true}}"#;
+        let newer = r#"{"schemaVersion":10,"enabled":true,"actions":{"up":{"single":{"type":"future_action","foo":1},"double":{"type":"disabled"},"long":{"type":"disabled"}},"down":{"single":{"type":"shortcut","chord":{"keys":["delete"]},"futureActionField":{"nested":true}},"double":{"type":"disabled"},"long":{"type":"disabled"}}},"futureTopLevel":{"nested":true}}"#;
         std::fs::write(&path, newer).unwrap();
 
         let loaded = store
             .load_button_mappings()
             .expect("更高版本必须前向兼容读取");
-        assert_eq!(loaded.schema_version, 9);
+        assert_eq!(loaded.schema_version, 10);
         assert!(matches!(
             loaded.actions(RemoteButton::Up).single,
             ButtonAction::Unsupported(_)
@@ -4107,14 +4162,14 @@ mod tests {
             }
         );
         // 原始内容仍留一份版本旁证。
-        let backup = path.with_extension("json.v9.bak");
+        let backup = path.with_extension("json.v10.bak");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), newer);
 
         // 正常保存（相当于界面把读到的映射写回）不得丢掉未知动作/字段。
         store.save_button_mappings(loaded).unwrap();
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved["schemaVersion"].as_u64(), Some(9));
+        assert_eq!(saved["schemaVersion"].as_u64(), Some(10));
         assert_eq!(
             saved["actions"]["up"]["single"]["type"].as_str(),
             Some("future_action")
@@ -4337,9 +4392,9 @@ mod tests {
         let base = mapping_test_dir("save-version-backup");
         let store = SettingsStore::new(base.join("settings.json"));
         let path = store.button_mappings_path();
-        let newer = r#"{"schemaVersion":9,"enabled":true,"actions":{"up":{"single":{"type":"future_action"},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#;
+        let newer = r#"{"schemaVersion":10,"enabled":true,"actions":{"up":{"single":{"type":"future_action"},"double":{"type":"disabled"},"long":{"type":"disabled"}}}}"#;
         std::fs::write(&path, newer).unwrap();
-        let backup = path.with_extension("json.v9.bak");
+        let backup = path.with_extension("json.v10.bak");
         let _ = std::fs::remove_file(&backup);
 
         store
@@ -4349,7 +4404,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), newer);
         let saved: ButtonMappings =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved.schema_version, 9, "普通保存不得把版本降级");
+        assert_eq!(saved.schema_version, 10, "普通保存不得把版本降级");
 
         let _ = std::fs::remove_dir_all(base);
     }

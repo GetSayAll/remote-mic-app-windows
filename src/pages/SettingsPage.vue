@@ -491,7 +491,7 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
               type="checkbox"
               class="toggle-input"
               :checked="includePrereleases"
-              :disabled="preferenceBusy || checking || installing"
+              :disabled="preferenceBusy || installing"
               @change="onPreviewToggle"
             />
           </label>
@@ -504,7 +504,7 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
             :disabled="!canCheck"
             @click="onCheck"
           >
-            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" :class="{ spinning: checking }">
               <path
                 d="M20 12a8 8 0 1 1-2.3-5.6"
                 stroke="currentColor"
@@ -520,7 +520,7 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
                 stroke-linejoin="round"
               />
             </svg>
-            {{ failed ? t("重试检查") : t("检查更新…") }}
+            {{ checking ? t("正在检查…") : failed ? t("重试检查") : t("检查更新…") }}
           </button>
         </div>
         <p v-if="preferenceError" class="update-error">
@@ -541,7 +541,10 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
               </button>
             </div>
           </template>
-          <p v-else class="update-status" :class="updateStatus.tone">{{ updateStatus.text }}</p>
+          <p v-else class="update-status" :class="updateStatus.tone">
+            <span v-if="checking" class="update-status-spinner" aria-hidden="true"></span>
+            <span>{{ updateStatus.text }}</span>
+          </p>
 
           <div
             v-if="phase === 'downloading' && progress.contentLength"
@@ -899,12 +902,26 @@ const ROW_ICONS: Record<string, { strokes: string[]; fills?: string[] }> = {
 .check-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .check-button { display: inline-flex; align-items: center; gap: 7px; }
 .check-button svg { width: 15px; height: 15px; }
+.check-button svg.spinning { animation: update-check-spin 0.8s linear infinite; }
+@keyframes update-check-spin {
+  to { transform: rotate(360deg); }
+}
 .settings-divider { width: 100%; height: 1px; margin: 2px 0; border: 0; background: var(--border); }
 .update-status { margin: 0; font-size: 13.5px; line-height: 1.5; }
 .update-status.success { color: var(--success-text); font-weight: 600; }
 .update-status.error { color: var(--error-text); }
-.update-status.pending { color: var(--muted); }
+.update-status.pending { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .update-status.idle { color: var(--muted); }
+.update-status-spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  box-sizing: border-box;
+  animation: update-check-spin 0.8s linear infinite;
+}
 
 /* 分组：标题在卡外（Mac settings.general.title），卡内每行左侧图标、右侧操作。
    `.settings-section` / `.section-title` 放在全局 styles.css：子组件也会输出

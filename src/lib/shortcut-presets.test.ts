@@ -33,6 +33,16 @@ describe("系统与媒体预设", () => {
     expect(item!.keys).toEqual(["alt", "f4"]);
     expect(shortcutPresetHint(item!)).toBe("关闭当前窗口");
   });
+
+  it("切换深色模式是「系统与媒体」里的非快捷键动作，无快捷键提示", () => {
+    const item = systemGroup!.items.find((entry) => entry.label === "切换深色模式");
+    expect(item).toBeDefined();
+    expect(item!.action).toBe("toggle_dark_mode");
+    expect(item!.keys).toEqual([]);
+    expect(shortcutPresetHint(item!)).toBe("切换深色模式");
+    expect(shortcutPresetShortcutHint(item!)).toBeNull();
+    expect(shortcutPresetActionLabel([])).toBeNull();
+  });
 });
 
 /**
@@ -86,6 +96,7 @@ describe("动作选择按钮的固定快捷键提示", () => {
       "换行",
       "右键菜单",
       "切换应用",
+      "切换深色模式",
       "显示桌面",
       "静音",
       "音量+",
