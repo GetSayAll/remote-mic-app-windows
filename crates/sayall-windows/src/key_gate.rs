@@ -684,6 +684,7 @@ mod windows_impl {
                 .saturating_add(CHROMECAST_NATIVE_ARM_WINDOW_MS)
                 .max(1);
             slot.store(until, Ordering::Relaxed);
+            crate::ble::gatt_note(format!("chromecast_native action=arm vk=0x{vk_code:02X}"));
         }
     }
 
@@ -694,6 +695,12 @@ mod windows_impl {
                 let until = slot.load(Ordering::Relaxed);
                 until != 0 && chromecast_now_ms() <= until
             })
+    }
+
+    /// 浏览器主页/返回专键在物理键盘上几乎不存在；Chromecast 激活时直接
+    /// 成对吞，不依赖 Raw Input/钩子的毫秒级竞争，保证主页不触发原生浏览器。
+    fn chromecast_always_swallow_vk(vk_code: u32) -> bool {
+        matches!(vk_code, 0xAC | 0xA6)
     }
 
     fn handle_chromecast_native(vk_code: u32, make_code: u16, is_key_up: bool) -> bool {
@@ -710,10 +717,12 @@ mod windows_impl {
         if existing == Some(true) {
             return true;
         }
-        let mut swallow = chromecast_native_armed(vk_code);
+        let armed_at_entry = chromecast_native_armed(vk_code);
+        let always = chromecast_always_swallow_vk(vk_code);
+        let started = std::time::Instant::now();
+        let mut swallow = always || armed_at_entry;
         if !swallow && existing != Some(false) {
-            let deadline = std::time::Instant::now()
-                + std::time::Duration::from_millis(CHROMECAST_NATIVE_WAIT_MS);
+            let deadline = started + std::time::Duration::from_millis(CHROMECAST_NATIVE_WAIT_MS);
             while std::time::Instant::now() < deadline {
                 if chromecast_native_armed(vk_code) {
                     swallow = true;
@@ -725,6 +734,15 @@ mod windows_impl {
         HOLD_PAIRING.with(|pairing| {
             pairing.borrow_mut().insert(key_id, swallow);
         });
+        if existing != Some(true) {
+            crate::ble::gatt_note(format!(
+                "chromecast_native action=decide vk=0x{vk_code:02X} swallow={} always={} armed_at_entry={} wait_ms={}",
+                swallow,
+                always,
+                armed_at_entry,
+                started.elapsed().as_millis()
+            ));
+        }
         if swallow {
             SWALLOWED_EDGES.fetch_add(1, Ordering::Relaxed);
         }
