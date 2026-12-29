@@ -152,7 +152,8 @@ async function performCheck(purpose: UpdateCheckPurpose): Promise<void> {
   phase.value = "checking";
   errorMessage.value = "";
   try {
-    const result = await checkAppUpdate();
+    // 手动「检查更新」绕过正式版灰度放量；后台与信息检查由 Rust 侧按分组判定。
+    const result = await checkAppUpdate(purpose === "userInitiated");
     // 频道切换后旧通道的迟到响应不得覆盖新状态或刷新缓存。
     if (generation !== checkGeneration) return;
     info.value = result;
