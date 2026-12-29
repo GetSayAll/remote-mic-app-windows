@@ -2640,8 +2640,8 @@ export async function saveLockMappingSelection(locked: boolean): Promise<boolean
   return invoke<boolean>("set_lock_mapping_selection", { locked });
 }
 
-/** 检查应用更新；浏览器预览下返回"无更新"占位（不发起网络请求）。 */
-export async function checkAppUpdate(): Promise<AppUpdateInfo> {
+/** 检查应用更新；`userInitiated` 为手动「检查更新」，会绕过正式版灰度放量。 */
+export async function checkAppUpdate(userInitiated = false): Promise<AppUpdateInfo> {
   if (!isTauriRuntime()) {
     return {
       currentVersion: browserSnapshot.appVersion,
@@ -2651,7 +2651,7 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo> {
       date: null,
     };
   }
-  return invoke<AppUpdateInfo>("check_app_update");
+  return invoke<AppUpdateInfo>("check_app_update", { userInitiated });
 }
 
 export async function getAppUpdatePreferences(): Promise<AppUpdatePreferences> {

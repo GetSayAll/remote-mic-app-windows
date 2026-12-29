@@ -66,6 +66,7 @@ BLE 连接、特征订阅、能力确认、流式接收、PCM 解码、WASAPI �
 - 稳定通道固定为 `https://download.sayall.app/windows/channels/stable/latest.json`，配置中保留 GitHub `releases/latest` 作为第二端点；预览开关表示“包含预览版”，固定读取 `https://download.sayall.app/windows/channels/preview/latest.json`，失败时才回退 GitHub Atom feed + 固定 tag 清单。
 - 两份清单由官网私有仓库的 `sayall-download` Worker 在构建时从公开 GitHub Releases 生成，安装包 URL 改写为 `https://download.sayall.app/windows/releases/<tag>/SayAll-Windows-<version>-x64-setup.exe`；清单生成校验版本、`.sig` 内容与 GitHub 资产摘要，客户端仍由 Tauri minisign 强制验签。
 - 客户端不直接请求未认证 GitHub API；CDN 清单不可用或预览 CDN 检查失败时按上述回退路径继续检查，原始错误只写诊断日志。发布后必须同步 CDN 频道，否则清单会停留在上一版。
+- **正式版灰度放量**：清单可选字段 `phased_rollout_interval`（秒，固定 7 组）只约束正式版后台检查。客户端用本机随机标识（`update-rollout.json`，不上传）与候选版本哈希分到 0–6 组，`可见时间 = pub_date + 组号 × 间隔`；未到时间的后台检查按“已是最新”返回并写 `updater.check.rollout.deferred` 日志。手动“检查更新”传 `userInitiated=true` 绕过（`updater.check.rollout.bypass reason=user_initiated`），预览通道自动绕过（`reason=preview_channel`），字段缺失/0/非法值 fail-open 立即放行。
 
 ## 验证边界
 
