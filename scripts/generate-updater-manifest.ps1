@@ -1,6 +1,6 @@
 # 生成应用内更新清单 latest.json 并把 Release 资产复制为纯 ASCII 文件名。
 # 用法（Windows Release workflow，tag push 触发）：
-#   ./scripts/generate-updater-manifest.ps1 -Tag v0.2.0 [-Repository owner/repo]
+#   ./scripts/generate-updater-manifest.ps1 -Tag v0.2.0 [-Repository owner/repo] [-PhasedRolloutInterval 86400]
 # 输出目录 artifacts/windows-release/：
 #   latest.json                                # updater 静态清单（tauri.conf.json 版本 + .sig 内容 + 资产直链）
 #   SayAll-Windows-<version>-x64-setup.exe     # NSIS 安装器（ASCII 重命名，消除 URL 编码风险）
@@ -10,12 +10,24 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Tag,
     [string]$Repository = "GetSayAll/remote-mic-app-windows",
+    # 正式版灰度放量的组间隔（秒）：固定 7 组、组 0 在 pub_date 立即可见，每组晚该秒数，
+    # 约 6 倍间隔全量；"0" 不写入字段（紧急版本立即全量放行）。
+    [string]$PhasedRolloutInterval = "86400",
     # 测试/本地运行可显式指定仓库根；CI 默认取脚本所在目录的父目录。
     [string]$RepositoryRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+$rolloutIntervalText = $PhasedRolloutInterval.Trim()
+if ($rolloutIntervalText -eq "0") {
+    $phasedRolloutInterval = 0
+} elseif ($rolloutIntervalText -match '^[1-9][0-9]{0,15}$' -and [long]$rolloutIntervalText -le 9007199254740991) {
+    $phasedRolloutInterval = [long]$rolloutIntervalText
+} else {
+    throw "PhasedRolloutInterval 必须是 0 或 1-9007199254740991 之间的正整数（秒）：$PhasedRolloutInterval"
+}
 
 if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
     $RepositoryRoot = Split-Path -Parent $PSScriptRoot
@@ -64,11 +76,14 @@ $manifest = [ordered]@{
     version = $version
     notes = "无线麦 SayAll Windows 版 $Tag"
     pub_date = $pubDate
-    platforms = [ordered]@{
-        "windows-x86_64" = [ordered]@{
-            url = $downloadUrl
-            signature = $signature
-        }
+}
+if ($phasedRolloutInterval -gt 0) {
+    $manifest.phased_rollout_interval = $phasedRolloutInterval
+}
+$manifest.platforms = [ordered]@{
+    "windows-x86_64" = [ordered]@{
+        url = $downloadUrl
+        signature = $signature
     }
 }
 
@@ -88,15 +103,24 @@ $checksumLines = @(
 )
 [System.IO.File]::WriteAllText((Join-Path $stagingDirectory "SHA256SUMS.txt"), ($checksumLines -join "`n") + "`n", $utf8WithoutBom)
 
-# 自检：清单内容必须能被 updater 按静态 JSON 契约解析回来（version/url/signature）。
+# 自检：清单内容必须能被 updater 按静态 JSON 契约解析回来（version/url/signature + 可选灰度字段）。
 $parsed = Get-Content -Raw -Encoding UTF8 $manifestPath | ConvertFrom-Json
 if ($parsed.version -ne $version -or $parsed.platforms.'windows-x86_64'.url -ne $downloadUrl -or $parsed.platforms.'windows-x86_64'.signature -ne $signature) {
     throw "latest.json round-trip self-check failed: $manifestPath"
+}
+$parsedInterval = $parsed.PSObject.Properties["phased_rollout_interval"]
+if ($phasedRolloutInterval -gt 0) {
+    if ($null -eq $parsedInterval -or [long]$parsedInterval.Value -ne $phasedRolloutInterval) {
+        throw "latest.json round-trip self-check failed: phased_rollout_interval"
+    }
+} elseif ($null -ne $parsedInterval) {
+    throw "latest.json round-trip self-check failed: phased_rollout_interval must be absent when 0"
 }
 
 Write-Host "Updater manifest generated: $manifestPath"
 Write-Host "Version: $version (tag $Tag)"
 Write-Host "Download URL: $downloadUrl"
+Write-Host "Phased rollout interval: $phasedRolloutInterval seconds (0 = immediate full rollout)"
 Write-Host "Signature length: $($signature.Length) chars"
 Write-Host "Staged release assets:"
 foreach ($name in @("latest.json", $assetName, $signatureAssetName, "SHA256SUMS.txt")) {
