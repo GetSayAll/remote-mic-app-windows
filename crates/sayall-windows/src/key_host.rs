@@ -193,10 +193,20 @@ impl Wire {
 
     /// 同步询问门控吞/放（按键映射；主进程侧可能含 60ms 有界武装等待，
     /// 由共用 ASK_TIMEOUT 预算覆盖）。
-    fn ask_gate(&self, vk: u32, make: u16, flags: u32, is_down: bool, timeout: Duration) -> bool {
+    fn ask_gate(
+        &self,
+        vk: u32,
+        make: u16,
+        flags: u32,
+        extra: u64,
+        is_down: bool,
+        timeout: Duration,
+    ) -> bool {
         let direction = if is_down { "down" } else { "up" };
         self.ask(
-            format!("kind=gate vk={vk} make={make} flags={flags:x} dir={direction}"),
+            format!(
+                "kind=gate vk={vk} make={make} flags={flags:x} extra={extra:x} dir={direction}"
+            ),
             timeout,
         )
     }
@@ -375,6 +385,7 @@ unsafe extern "system" fn gate_hook_proc(code: i32, wparam: WPARAM, lparam: LPAR
                     kb.vkCode,
                     kb.scanCode as u16,
                     kb.flags.0,
+                    kb.dwExtraInfo as u64,
                     is_down,
                     ASK_TIMEOUT,
                 ) {
@@ -922,8 +933,9 @@ impl KeyHostHandle {
                 vk,
                 make,
                 flags,
+                extra,
                 down,
-            } => crate::key_gate::handle_host_event(vk, make, flags, down),
+            } => crate::key_gate::handle_host_event(vk, make, flags, extra, down),
         };
         Some((id, swallow))
     }
@@ -1009,6 +1021,7 @@ enum AskCommand {
         vk: u32,
         make: u16,
         flags: u32,
+        extra: u64,
         down: bool,
     },
 }
@@ -1022,6 +1035,7 @@ fn parse_ask(rest: &str) -> Option<(u64, AskCommand)> {
     let mut vk: Option<u32> = None;
     let mut make: Option<u16> = None;
     let mut flags: Option<u32> = None;
+    let mut extra: Option<u64> = None;
     for part in rest.split_whitespace() {
         if let Some(value) = part.strip_prefix("id=") {
             id = value.parse().ok();
@@ -1035,6 +1049,8 @@ fn parse_ask(rest: &str) -> Option<(u64, AskCommand)> {
             make = value.parse().ok();
         } else if let Some(value) = part.strip_prefix("flags=") {
             flags = u32::from_str_radix(value, 16).ok();
+        } else if let Some(value) = part.strip_prefix("extra=") {
+            extra = u64::from_str_radix(value, 16).ok();
         }
     }
     let id = id?;
@@ -1051,6 +1067,7 @@ fn parse_ask(rest: &str) -> Option<(u64, AskCommand)> {
                 vk: vk?,
                 make: make?,
                 flags: flags?,
+                extra: extra.unwrap_or(0),
                 down,
             },
         )),
@@ -1477,10 +1494,24 @@ mod tests {
                     vk: 0xFF,
                     make: 94,
                     flags: 0x10,
+                    extra: 0,
                     down: true
                 }
             )),
             parse_ask("id=4 kind=gate vk=255 make=94 flags=10 dir=down")
+        );
+        assert_eq!(
+            Some((
+                5,
+                AskCommand::Gate {
+                    vk: 0xFF,
+                    make: 94,
+                    flags: 0x10,
+                    extra: 0x5341_5941_4C4C,
+                    down: true
+                }
+            )),
+            parse_ask("id=5 kind=gate vk=255 make=94 flags=10 extra=534159414c4c dir=down")
         );
         // 门控帧缺字段 → None（fail-open：不回 VERDICT，宿主超时放行）。
         assert_eq!(None, parse_ask("id=5 kind=gate dir=down"));

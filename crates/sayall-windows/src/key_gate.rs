@@ -510,6 +510,7 @@ mod windows_impl {
         vk_code: u32,
         make_code: u16,
         flags_raw: u32,
+        extra_info: u64,
         is_key_down: bool,
     ) -> bool {
         HOOK_CALLS_TOTAL.fetch_add(1, Ordering::Relaxed);
@@ -529,7 +530,7 @@ mod windows_impl {
         if handle_shortcut_capture(vk_code, make_code, message, flags) {
             return true;
         }
-        if handle_keyboard(vk_code, make_code, message, flags) {
+        if handle_keyboard(vk_code, make_code, message, flags, extra_info) {
             return true;
         }
         false
@@ -697,6 +698,12 @@ mod windows_impl {
             })
     }
 
+    fn disarm_chromecast_native(vk_code: u32) {
+        if let Some(slot) = CHROMECAST_NATIVE_ARMED.get(vk_code as usize) {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+
     /// 浏览器主页/返回专键在物理键盘上几乎不存在；Chromecast 激活时直接
     /// 成对吞，不依赖 Raw Input/钩子的毫秒级竞争，保证主页不触发原生浏览器。
     fn chromecast_always_swallow_vk(vk_code: u32) -> bool {
@@ -744,6 +751,7 @@ mod windows_impl {
             ));
         }
         if swallow {
+            disarm_chromecast_native(vk_code);
             SWALLOWED_EDGES.fetch_add(1, Ordering::Relaxed);
         }
         swallow
@@ -755,20 +763,27 @@ mod windows_impl {
         make_code: u16,
         message: u32,
         flags: windows::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT_FLAGS,
+        extra_info: u64,
     ) -> bool {
         let is_key_up = matches!(message, 0x0101 | 0x0105);
         let injected = flags.contains(LLKHF_INJECTED);
-        if injected {
-            return false;
-        }
+        let own_injected =
+            injected && extra_info == crate::send_input::SAYALL_INJECTED_EXTRA_INFO as u64;
         // 维护"非 Shift 修饰键按住"状态：观察窗口计数判据之一（见
         // `HELD_HOTKEY_MODS`）。必须放在吞键/透传分支之前——修饰键本身不吞，
         // 但它决定了随后按键算不算"打字"。
         track_hotkey_mods(vk_code, is_key_up);
+        // Windows 把 A3 HID 消费页转出的原生 VK 标成 INJECTED；不能用通用的
+        // "注入一律放行"把它放过去，否则主页原生 Browser Home 会与映射双发。
+        // 本应用自己的映射注入带专属 dwExtraInfo 标记，照常放行。
         if is_chromecast_native_vk(vk_code)
+            && !own_injected
             && crate::ble::active_remote_model() == Some(crate::RemoteModel::Chromecast)
         {
             return handle_chromecast_native(vk_code, make_code, is_key_up);
+        }
+        if injected {
+            return false;
         }
         let Some(button) = button_for_keyboard(vk_code as u16, make_code) else {
             // 普通键盘键（字母/数字等）：透传。观察窗口记录按下沿。
@@ -1240,6 +1255,7 @@ mod fallback {
         _vk_code: u32,
         _make_code: u16,
         _flags_raw: u32,
+        _extra_info: u64,
         _is_key_down: bool,
     ) -> bool {
         false
