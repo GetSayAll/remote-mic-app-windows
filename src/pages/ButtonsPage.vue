@@ -5,6 +5,7 @@ import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MembershipRequiredButton from "../components/MembershipRequiredButton.vue";
 import RemoteDeviceCard from "../components/RemoteDeviceCard.vue";
 import {
+  isConnectedConnectionPhase,
   remoteDeviceStatus,
   remoteDeviceSystemName,
   remoteDeviceTitle,
@@ -2730,6 +2731,9 @@ watch(
 
 /** 多遥控器（2026-12-24）：头部遥控器卡片行（对齐 Mac mappingPage 的 remoteDeviceSelector）。 */
 const deviceSnapshots = ref<RemoteDeviceSnapshot[]>([]);
+const visibleDeviceSnapshots = computed(() =>
+  deviceSnapshots.value.filter((device) => isConnectedConnectionPhase(device.connection.phase)),
+);
 let devicePollTimer: ReturnType<typeof setInterval> | undefined;
 let knownActiveDeviceId = "";
 
@@ -3071,7 +3075,7 @@ onUnmounted(() => {
       </div>
       <div class="mapping-header-controls">
         <div
-          v-if="deviceSnapshots.length"
+          v-if="visibleDeviceSnapshots.length"
           class="remote-card-row"
           @wheel="handleRemoteCardsWheel"
           @keydown="handleRemoteCardsKeydown"
@@ -3082,7 +3086,7 @@ onUnmounted(() => {
           @click.capture="handleRemoteCardsClickCapture"
         >
           <RemoteDeviceCard
-            v-for="device in deviceSnapshots"
+            v-for="device in visibleDeviceSnapshots"
             :key="device.deviceId"
             :title="remoteDeviceTitle(device)"
             :system-name="remoteDeviceSystemName(device)"

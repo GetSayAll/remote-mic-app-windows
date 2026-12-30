@@ -1195,6 +1195,12 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
 .connect-remote-copy small { display: block; margin-top: 2px; color: var(--muted); font-size: 11.5px; line-height: 1.35; }
 .connect-remote-chevron { color: var(--muted); font-size: 20px; line-height: 1; }
 .connection-device-card .device-list { margin-top: 8px; }
+.connection-device-card .card-title-row p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
 .chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .setup-card { margin-top: 14px; }
 .setup-card > .card-title-row p { margin: 3px 0 0; font-size: 13px; }
@@ -1855,8 +1861,8 @@ html[lang="en"] .mapping-cell span {
   max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 5px;
-  margin: -3px;
+  padding: 8px;
+  margin: -6px;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
   touch-action: pan-y;
@@ -1881,6 +1887,7 @@ html[lang="en"] .mapping-cell span {
 .remote-device-card.selectable:hover { border-color: var(--accent-border); }
 .remote-device-card.current { border-color: var(--accent-border); background: var(--accent-surface); }
 .remote-device-card:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+body.pointer-nav .remote-device-card:focus-visible { outline: none; }
 .remote-device-top { display: flex; align-items: center; gap: 6px; min-width: 0; height: 16px; }
 .remote-device-title { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 700; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .remote-device-system { min-width: 0; height: 14px; color: var(--text-secondary); font-size: 12px; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

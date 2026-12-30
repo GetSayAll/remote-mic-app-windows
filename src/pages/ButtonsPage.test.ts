@@ -3196,7 +3196,7 @@ describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector
     page.unmount();
   });
 
-  it("离线设备也保留在卡片行，显示未连接且不显示电量", async () => {
+  it("未连接的设备不放到按键页卡片行，只显示已连接设备", async () => {
     vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
       remoteSnapshot(
         "remote-offline",
@@ -3204,12 +3204,14 @@ describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector
         { phase: "disconnected", remoteName: "MI RC", batteryLevel: 50 },
         false,
       ),
+      remoteSnapshot("remote-online", "rc001", { remoteName: "小米蓝牙语音遥控器" }, true),
     ]);
     const page = await mountPage();
-    await waitForCards(page);
-    const card = page.get(".mapping-header .remote-device-card");
-    expect(card.find(".device-status-text").text()).toBe("未连接");
-    expect(card.text()).not.toContain("%");
+    await waitForCards(page, 1);
+    const cards = page.findAll(".mapping-header .remote-device-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].text()).toContain("小米蓝牙语音遥控器 2");
+    expect(cards[0].text()).not.toContain("未连接");
     page.unmount();
   });
 
