@@ -1771,6 +1771,31 @@ async fn disconnect_remote_device(
         .map_err(|error| error.to_string())
 }
 
+/// 多遥控器：移除设备（停 worker、清本地映射与身份缓存）。
+#[tauri::command]
+async fn remove_remote_device(
+    device_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ConnectionSnapshot, String> {
+    let platform = Arc::clone(&state.platform);
+    let settings = state.settings.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = platform
+            .forget_remote_device(device_id.clone())
+            .map_err(sayall_windows::PlatformError::into_public)
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = settings.forget_remote_device(&device_id) {
+            sayall_windows::gatt_note(format!(
+                "settings feature=application action=forget_remote phase=completed terminal_result=failed reason={error} retryable=true"
+            ));
+        }
+        sayall_windows::button_profiles::refresh_button_profile_overlay();
+        Ok::<ConnectionSnapshot, String>(snapshot)
+    })
+    .await
+    .map_err(|error| format!("移除遥控器任务失败：{error}"))?
+}
+
 /// 多遥控器（2026-12-24）：切换当前活动设备（连接页点卡片 / 按键页设备切换条）。
 #[tauri::command]
 async fn set_active_remote_device(
@@ -1785,7 +1810,7 @@ async fn set_active_remote_device(
             .map_err(sayall_windows::PlatformError::into_public)
             .map_err(|error| error.to_string())?;
         sayall_windows::button_profiles::refresh_button_profile_overlay();
-        if let Err(error) = settings.save_active_remote_id(device_id) {
+        if let Err(error) = settings.save_active_remote_id_if_remembered(device_id) {
             sayall_windows::gatt_note(format!(
                 "settings feature=application action=save_active_remote phase=completed terminal_result=failed reason={error} retryable=true"
             ));
@@ -1804,13 +1829,8 @@ async fn connect_remote(
     let platform = Arc::clone(&state.platform);
     let settings = state.settings.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // 记住所选设备是次要动作：持久化失败只落日志，不得阻断本次连接
-        // （2026-12-21 现场：settings.json 读不出导致连接在保存选择时 2ms 内失败）。
-        if let Err(_error) = settings.save_selected_remote_id(device_id.clone()) {
-            sayall_windows::gatt_note(
-                "settings feature=application action=save_selected_remote phase=completed terminal_result=failed error_domain=settings error_code=save_failed retryable=true reason=connect_continues".to_owned(),
-            );
-        }
+        // 记住设备只在连接验证通过（ATVV Ready）后由活动同步线程落盘；
+        // 连接失败/未就绪不得留下幽灵设备进入自动重连。
         // 多遥控器（2026-12-24）：连接时确保该设备有按设备映射（首支沿用现有
         // 配置，新设备默认映射——对齐 Mac），并热更新到引擎。
         if let Err(error) = settings.ensure_remote_mapping_for_device(&device_id) {
@@ -6941,7 +6961,7 @@ pub fn run() {
                 // 多遥控器（2026-12-24）：把启动时的活动设备同步进 remote_target
                 // （Raw Input/ETW/D2 的目标地址），与 hub 的 active 一致。
                 if let Some(active_device) = initial_active_device {
-                    let _ = platform.set_active_remote_device(active_device);
+                    let _ = platform.restore_active_remote_device(active_device);
                 }
             }
 
@@ -6955,31 +6975,73 @@ pub fn run() {
                 if let Err(error) = std::thread::Builder::new()
                     .name("sayall-active-remote".to_owned())
                     .spawn(move || {
-                        let mut last = active_settings
-                            .load()
-                            .map(|loaded| loaded.active_remote_id)
-                            .unwrap_or(None);
-                        let mut known_identities = active_settings.load_remote_device_identities();
+                        let initial = active_settings.load().ok();
+                        let mut last_active = initial
+                            .as_ref()
+                            .and_then(|loaded| loaded.active_remote_id.clone());
+                        let mut known_device_ids: std::collections::BTreeMap<String, String> =
+                            initial
+                                .as_ref()
+                                .map(|loaded| {
+                                    loaded
+                                        .remote_devices
+                                        .iter()
+                                        .map(|device_id| {
+                                            (sayall_windows::device_token(device_id), device_id.clone())
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                        let mut known_identities =
+                            active_settings.load_remote_device_identities();
                         loop {
                             std::thread::sleep(std::time::Duration::from_secs(1));
                             let snapshots = active_platform.remote_device_snapshots();
-                            if let Some(active) = snapshots
+                            let present_device_tokens: std::collections::BTreeSet<String> = snapshots
                                 .iter()
-                                .find(|device| device.active && !device.device_id.is_empty())
-                            {
-                                if last.as_deref() != Some(active.device_id.as_str())
-                                    && active_settings
-                                        .save_active_remote_id(active.device_id.clone())
-                                        .is_ok()
-                                {
-                                    last = Some(active.device_id.clone());
-                                }
-                            }
+                                .filter(|snapshot| !snapshot.device_id.is_empty())
+                                .map(|snapshot| sayall_windows::device_token(&snapshot.device_id))
+                                .collect();
+                            let present_address_tokens: std::collections::BTreeSet<String> = snapshots
+                                .iter()
+                                .filter_map(|snapshot| {
+                                    sayall_windows::remote_address_token(&snapshot.device_id)
+                                })
+                                .collect();
+                            // 设备移除后清掉线程内缓存，允许同一地址重新配对后再被验证落盘。
+                            known_device_ids.retain(|token, _| present_device_tokens.contains(token));
+                            known_identities
+                                .retain(|token, _| present_address_tokens.contains(token));
                             for snapshot in &snapshots {
                                 if snapshot.device_id.is_empty() {
                                     continue;
                                 }
-                                let Some(token) =
+                                let verified = matches!(
+                                    snapshot.connection.phase,
+                                    sayall_windows::ConnectionPhase::Ready
+                                        | sayall_windows::ConnectionPhase::Streaming
+                                        | sayall_windows::ConnectionPhase::Draining
+                                );
+                                if !verified {
+                                    continue;
+                                }
+                                let device_token =
+                                    sayall_windows::device_token(&snapshot.device_id);
+                                if known_device_ids.get(&device_token).map(String::as_str)
+                                    != Some(snapshot.device_id.as_str())
+                                {
+                                    if let Err(error) = active_settings
+                                        .remember_verified_remote_device(snapshot.device_id.clone())
+                                    {
+                                        sayall_windows::gatt_note(format!(
+                                            "settings feature=application action=remember_verified_remote phase=completed terminal_result=failed reason={error} retryable=true"
+                                        ));
+                                        continue;
+                                    }
+                                    known_device_ids
+                                        .insert(device_token, snapshot.device_id.clone());
+                                }
+                                let Some(address_token) =
                                     sayall_windows::remote_address_token(&snapshot.device_id)
                                 else {
                                     continue;
@@ -6990,7 +7052,7 @@ pub fn run() {
                                         .then_some(snapshot.connection.remote_model),
                                     name: snapshot.connection.remote_name.clone(),
                                 };
-                                if known_identities.get(&token) == Some(&identity) {
+                                if known_identities.get(&address_token) == Some(&identity) {
                                     continue;
                                 }
                                 if active_settings
@@ -7000,8 +7062,29 @@ pub fn run() {
                                     )
                                     .is_ok()
                                 {
-                                    known_identities.insert(token, identity);
+                                    known_identities.insert(address_token, identity);
                                 }
+                            }
+                            if let Some(active) = snapshots
+                                .iter()
+                                .find(|device| device.active && !device.device_id.is_empty())
+                            {
+                                let active_token = sayall_windows::device_token(&active.device_id);
+                                // 未验证的新设备不落盘活动选择；已验证/已记住的设备
+                                // （含手动选中的离线卡片）才持久化。
+                                if known_device_ids.contains_key(&active_token)
+                                    && last_active.as_deref()
+                                        != Some(active.device_id.as_str())
+                                    && active_settings
+                                        .save_active_remote_id_if_remembered(
+                                            active.device_id.clone(),
+                                        )
+                                        .is_ok()
+                                {
+                                    last_active = Some(active.device_id.clone());
+                                }
+                            } else {
+                                last_active = None;
                             }
                         }
                     })
@@ -7598,6 +7681,7 @@ pub fn run() {
         connect_remote,
         disconnect_remote,
         disconnect_remote_device,
+        remove_remote_device,
         set_active_remote_device,
         list_audio_endpoints,
         get_audio_snapshot,
@@ -7797,6 +7881,7 @@ pub fn run() {
         connect_remote,
         disconnect_remote,
         disconnect_remote_device,
+        remove_remote_device,
         set_active_remote_device,
         list_audio_endpoints,
         get_audio_snapshot,

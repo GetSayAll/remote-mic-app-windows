@@ -1,5 +1,17 @@
 export const HORIZONTAL_SCROLL_KEY_STEP = 160;
 
+/** 让横向容器内的某一项尽量居中（选中卡片可见，对齐 Mac revealSelectedRemoteCard）。 */
+export function centeredScrollLeft(
+  containerWidth: number,
+  scrollWidth: number,
+  itemLeft: number,
+  itemWidth: number,
+): number {
+  if (containerWidth <= 0) return 0;
+  const max = Math.max(0, scrollWidth - containerWidth);
+  return Math.min(max, Math.max(0, itemLeft - (containerWidth - itemWidth) / 2));
+}
+
 export function scrollHorizontallyByWheel(el: HTMLElement | null, event: WheelEvent): boolean {
   if (!el || el.scrollWidth <= el.clientWidth) return false;
   const delta =

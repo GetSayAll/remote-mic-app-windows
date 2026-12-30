@@ -3129,6 +3129,80 @@ describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector
     page.unmount();
   });
 
+  it("切换当前设备时清理旧编辑区、动作筛选并回到顶部", async () => {
+    const rc003 = remoteSnapshot("remote-rc003", "rc003", { remoteName: "MI RC" }, true);
+    const chromecast = remoteSnapshot(
+      "remote-chromecast",
+      "chromecast",
+      { remoteName: "Chromecast Remote" },
+      false,
+    );
+    vi.mocked(getRemoteDevicesSnapshot)
+      .mockResolvedValueOnce([rc003, chromecast])
+      .mockResolvedValue([
+        { ...rc003, active: false },
+        { ...chromecast, active: true },
+      ]);
+    const page = await mountPage();
+    await waitForCards(page, 2);
+
+    const homeCard = page
+      .findAll(".mapping-card")
+      .find((card) => card.find(".mapping-card-title strong").text() === "主页键")!;
+    await homeCard.findAll(".mapping-cell")[0]!.trigger("click");
+    await flushPromises();
+    expect(page.find(".mapping-editor-host").exists()).toBe(true);
+    const mouseChip = page
+      .findAll(".action-filter-chip")
+      .find((chip) => chip.text() === "鼠标动作");
+    if (mouseChip) {
+      await mouseChip.trigger("click");
+      await flushPromises();
+    }
+    const scrollArea = page.get(".mapping-scroll-area").element as HTMLElement;
+    scrollArea.scrollTop = 160;
+
+    const cards = page.findAll(".mapping-header .remote-device-card");
+    await cards[1].trigger("click");
+    await vi.waitFor(() => {
+      expect(vi.mocked(setActiveRemoteDevice)).toHaveBeenCalledWith("remote-chromecast");
+      expect(page.find(".mapping-editor-host").exists()).toBe(false);
+    });
+    expect(page.find(".mapping-card.selected").exists()).toBe(false);
+    expect(page.find(".mapping-editor-host").exists()).toBe(false);
+    expect(scrollArea.scrollTop).toBe(0);
+    page.unmount();
+  });
+
+  it("当前设备切换后把选中卡片滚到可见区域", async () => {
+    const first = remoteSnapshot("remote-a", "rc001", { remoteName: "MI RC 1" }, true);
+    const second = remoteSnapshot("remote-b", "rc003", { remoteName: "MI RC 2" }, false);
+    vi.mocked(getRemoteDevicesSnapshot)
+      .mockResolvedValueOnce([first, second])
+      .mockResolvedValue([
+        { ...first, active: false },
+        { ...second, active: true },
+      ]);
+    const page = await mountPage();
+    await waitForCards(page, 2);
+    const row = page.get(".remote-card-row").element as HTMLElement;
+    Object.defineProperty(row, "clientWidth", { configurable: true, value: 300 });
+    Object.defineProperty(row, "scrollWidth", { configurable: true, value: 900 });
+    const scrollTo = vi.fn();
+    Object.defineProperty(row, "scrollTo", { configurable: true, value: scrollTo });
+    row.getBoundingClientRect = () =>
+      ({ left: 0, right: 300, top: 0, bottom: 60, width: 300, height: 60 } as DOMRect);
+    const cards = page.findAll(".mapping-header .remote-device-card");
+    cards[1].element.getBoundingClientRect = () =>
+      ({ left: 520, right: 720, top: 0, bottom: 60, width: 200, height: 60 } as DOMRect);
+
+    await cards[1].trigger("click");
+    await vi.waitFor(() => {
+      expect(scrollTo).toHaveBeenCalledWith({ left: 470, behavior: "smooth" });
+    });
+    page.unmount();
+  });
+
   it("设备卡片行：滚轮与左右方向键横向滚动，拖动后不误切设备", async () => {
     vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
       remoteSnapshot("remote-1", "rc001", { remoteName: "MI RC 1" }, true),

@@ -6,7 +6,7 @@ use crate::{
     },
     disconnect_loop::{DisconnectCause, DisconnectLoopDetector, LoopReport},
     power::PowerNotifications,
-    reconnect::ReconnectBackoff,
+    reconnect::{ReconnectBackoff, RecoveryBudget},
     remote_model_from_model_number, remote_model_from_name,
     send_input::{KeyChord, KeyCode},
     send_input_windows::SendInputRuntime,
@@ -109,6 +109,13 @@ const GATT_CALL_GUARD_GRACE: Duration = Duration::from_secs(3);
 const ENRICHMENT_DELAY: Duration = Duration::from_millis(500);
 const RECONNECT_BASE_DELAY: Duration = Duration::from_secs(2);
 const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(30);
+/// 自动恢复预算（对齐 Mac）：每设备每个 60 秒窗口最多 3 次握手，耗尽后暂停；
+/// 真实按键/HID 出现/手动连接可重新开启一个有限窗口。
+const AUTO_RECOVERY_WINDOW: Duration = Duration::from_secs(60);
+const AUTO_RECOVERY_MAX_ATTEMPTS: u32 = 3;
+const AUTO_RECOVERY_ASSIST_COOLDOWN: Duration = Duration::from_secs(5);
+/// 当前活动设备离线后等待重连的宽限期；到期仍离线则回退到在线设备。
+const ACTIVE_OFFLINE_FALLBACK_GRACE: Duration = Duration::from_secs(5);
 /// 已确认「无线电正常、遥控器不在广播」时的退避上限（2026-12-11 现场）。
 ///
 /// 遥控器睡了一夜、只在按键瞬间醒一下时，失败与链路/驱动无关，唯一变量是
@@ -1487,6 +1494,8 @@ pub struct BleRuntime {
     /// link key → 最近一次使用的 device id（界面/断连/活动同步需要；key 是 device_token）。
     devices: Arc<Mutex<BTreeMap<String, String>>>,
     active_key: Arc<Mutex<Option<String>>>,
+    /// 用户手动选中的离线设备（例如浏览离线 Chromecast 画布）：不参与 5 秒回退。
+    manual_offline_key: Arc<Mutex<Option<String>>>,
     aggregate_state: Arc<Mutex<ConnectionSnapshot>>,
     aggregate: Arc<ConnectionAggregate>,
     voice_arbiter: Arc<VoiceArbiter>,
@@ -1520,14 +1529,17 @@ impl BleRuntime {
         let stopping = Arc::new(AtomicBool::new(false));
 
         let devices: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(BTreeMap::new()));
+        let manual_offline_key: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let housekeeping_links = Arc::clone(&links);
         let housekeeping_active = Arc::clone(&active_key);
         let housekeeping_devices = Arc::clone(&devices);
+        let housekeeping_manual_offline = Arc::clone(&manual_offline_key);
         let housekeeping_state = Arc::clone(&aggregate_state);
         let housekeeping_stopping = Arc::clone(&stopping);
         let housekeeping = thread::Builder::new()
             .name("sayall-ble-hub".to_owned())
             .spawn(move || {
+                let mut active_offline_since: Option<(String, Instant)> = None;
                 while !housekeeping_stopping.load(Ordering::Relaxed) {
                     thread::sleep(Duration::from_millis(120));
                     // 多遥控器（2026-12-24，对齐 Mac「操作实体遥控器时页面自动切到对应设备」）：
@@ -1538,7 +1550,58 @@ impl BleRuntime {
                         &housekeeping_links,
                         &housekeeping_devices,
                         &housekeeping_active,
+                        &housekeeping_manual_offline,
                     );
+                    // 活动设备离线后留 5 秒重连窗；仍未回来且有在线设备时自动回退，
+                    // 避免画布/映射继续绑定离线设备。用户手动选中的离线卡片不自动跳走。
+                    let active = lock(&housekeeping_active).clone();
+                    if let Some(active_key) = active {
+                        let manual_offline = lock(&housekeeping_manual_offline).as_deref()
+                            == Some(active_key.as_str());
+                        let (active_online, candidate) = {
+                            let links = lock(&housekeeping_links);
+                            let devices = lock(&housekeeping_devices);
+                            let active_online = links
+                                .get(&active_key)
+                                .map(|link| phase_is_online_for_active(link.snapshot().phase))
+                                .unwrap_or(false);
+                            let candidate = if active_online || manual_offline {
+                                None
+                            } else {
+                                choose_online_fallback(&links, &devices, &active_key)
+                            };
+                            (active_online, candidate)
+                        };
+                        if active_online || manual_offline {
+                            active_offline_since = None;
+                            if active_online && manual_offline {
+                                *lock(&housekeeping_manual_offline) = None;
+                            }
+                        } else if active_offline_since
+                            .as_ref()
+                            .is_some_and(|(key, _)| key == &active_key)
+                        {
+                            let expired = active_offline_since.as_ref().is_some_and(|(_, since)| {
+                                since.elapsed() >= ACTIVE_OFFLINE_FALLBACK_GRACE
+                            });
+                            if expired {
+                                if let Some((next_key, next_address)) = candidate {
+                                    *lock(&housekeeping_active) = Some(next_key);
+                                    crate::remote_target::set_active(next_address);
+                                    *lock(&housekeeping_manual_offline) = None;
+                                    active_offline_since = None;
+                                    gatt_note(
+                                        "ble_active_fallback phase=completed trigger=offline_grace_expired result=switched"
+                                            .to_owned(),
+                                    );
+                                }
+                            }
+                        } else {
+                            active_offline_since = Some((active_key, Instant::now()));
+                        }
+                    } else {
+                        active_offline_since = None;
+                    }
                     let snapshot =
                         aggregate_link_snapshots(&housekeeping_links, &housekeeping_active);
                     let mut current = lock(&housekeeping_state);
@@ -1553,6 +1616,7 @@ impl BleRuntime {
             links,
             devices,
             active_key,
+            manual_offline_key,
             aggregate_state,
             aggregate,
             voice_arbiter,
@@ -1611,6 +1675,7 @@ impl BleRuntime {
         let key = crate::device_token(&device_id);
         let link = self.ensure_link(&key, &device_id);
         *lock(&self.active_key) = Some(key);
+        *lock(&self.manual_offline_key) = None;
         link.connect(device_id)
     }
 
@@ -1632,6 +1697,9 @@ impl BleRuntime {
         };
         let result = link.disconnect();
         if result.is_ok() {
+            if lock(&self.manual_offline_key).as_deref() == Some(key.as_str()) {
+                *lock(&self.manual_offline_key) = None;
+            }
             // 显式断开即使当前没有活跃 BleSession（连接中/失败态残留）也要从
             // 已连接地址集合移除，Raw Input 与 ETW 都不再接受这台设备。
             let disconnected_address = lock(&self.devices)
@@ -1680,6 +1748,7 @@ impl BleRuntime {
                         .get(next_key)
                         .and_then(|device_id| crate::bluetooth_address_from_device_id(device_id))
                 });
+                *lock(&self.manual_offline_key) = None;
                 crate::remote_target::set_active(next_address);
             }
         }
@@ -1702,13 +1771,81 @@ impl BleRuntime {
         &self,
         device_id: String,
     ) -> Result<ConnectionSnapshot, PlatformError> {
+        self.set_active_device_inner(device_id, true)
+    }
+
+    /// 启动恢复初始活动设备：不改写“用户手动选中离线设备”的免回退标记，
+    /// 让上次选中在 5 秒重连窗口后仍可回退到在线设备。
+    pub fn set_active_device_initial(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        self.set_active_device_inner(device_id, false)
+    }
+
+    fn set_active_device_inner(
+        &self,
+        device_id: String,
+        manual: bool,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
         let key = crate::device_token(&device_id);
         let link = lock(&self.links).get(&key).cloned();
         let Some(link) = link else {
             return Err(PlatformError::Gatt("未知的遥控器设备".to_owned()));
         };
-        *lock(&self.active_key) = Some(key);
-        Ok(link.snapshot())
+        let snapshot = link.snapshot();
+        *lock(&self.active_key) = Some(key.clone());
+        if manual {
+            *lock(&self.manual_offline_key) = if phase_is_online_for_active(snapshot.phase) {
+                None
+            } else {
+                Some(key)
+            };
+        }
+        Ok(snapshot)
+    }
+
+    /// 多遥控器：移除设备（停止 worker、清缓存、必要时切换活动设备）。
+    pub fn forget_device(&self, device_id: &str) -> Result<ConnectionSnapshot, PlatformError> {
+        let key = crate::device_token(device_id);
+        let address = lock(&self.devices)
+            .get(&key)
+            .cloned()
+            .and_then(|stored| bluetooth_address_from_device_id(&stored))
+            .or_else(|| bluetooth_address_from_device_id(device_id));
+        let removed = {
+            let mut links = lock(&self.links);
+            let removed = links.remove(&key);
+            lock(&self.devices).remove(&key);
+            removed
+        };
+        if lock(&self.manual_offline_key).as_deref() == Some(key.as_str()) {
+            *lock(&self.manual_offline_key) = None;
+        }
+        drop(removed);
+        if let Some(address) = address {
+            crate::remote_target::remove_connected(address);
+            forget_remote_identity(address);
+        }
+        let mut active = lock(&self.active_key);
+        let removed_was_active = active.as_deref() == Some(key.as_str());
+        let mut next_address = None;
+        if removed_was_active {
+            let (candidate, next_addr) = {
+                let links = lock(&self.links);
+                let devices = lock(&self.devices);
+                let candidate = choose_online_fallback(&links, &devices, &key);
+                let next_addr = candidate.as_ref().and_then(|(_, address)| *address);
+                (candidate, next_addr)
+            };
+            *active = candidate.map(|(key, _)| key);
+            next_address = next_addr;
+        }
+        drop(active);
+        if removed_was_active {
+            crate::remote_target::set_active(next_address);
+        }
+        Ok(self.snapshot())
     }
 
     /// 多遥控器（2026-12-24）：当前所有已记住/已连接的设备快照（界面多设备卡片）。
@@ -1747,10 +1884,36 @@ impl BleRuntime {
         snapshots
     }
 
-    pub fn wake_reconnect(&self) {
-        for link in lock(&self.links).values() {
+    fn link_key_for_address(&self, address: Option<u64>) -> Option<String> {
+        if let Some(address) = address {
+            let links = lock(&self.links);
+            let devices = lock(&self.devices);
+            if let Some((key, _)) = links.iter().find(|(key, _)| {
+                devices
+                    .get(*key)
+                    .and_then(|device_id| crate::bluetooth_address_from_device_id(device_id))
+                    .is_some_and(|candidate| candidate == address)
+            }) {
+                return Some(key.clone());
+            }
+            return None;
+        }
+        lock(&self.active_key).clone()
+    }
+
+    /// 按归因地址唤醒对应设备；地址未知时退回当前活动设备，避免旧设备按错唤醒。
+    pub fn wake_reconnect_for(&self, address: Option<u64>) {
+        let Some(key) = self.link_key_for_address(address) else {
+            return;
+        };
+        let link = lock(&self.links).get(&key).cloned();
+        if let Some(link) = link {
             link.wake_reconnect();
         }
+    }
+
+    pub fn wake_reconnect(&self) {
+        self.wake_reconnect_for(None);
     }
 
     pub fn rediscover_now(&self) {
@@ -1759,10 +1922,19 @@ impl BleRuntime {
         }
     }
 
-    pub fn notify_remote_device_arrived(&self) {
-        for link in lock(&self.links).values() {
+    /// 按归因地址通知 HID 接口出现；地址未知时退回当前活动设备。
+    pub fn notify_remote_device_arrived_for(&self, address: Option<u64>) {
+        let Some(key) = self.link_key_for_address(address) else {
+            return;
+        };
+        let link = lock(&self.links).get(&key).cloned();
+        if let Some(link) = link {
             link.notify_remote_device_arrived();
         }
+    }
+
+    pub fn notify_remote_device_arrived(&self) {
+        self.notify_remote_device_arrived_for(None);
     }
 
     pub fn shutdown_blocking(&self, timeout: Duration) -> Result<(), PlatformError> {
@@ -1812,12 +1984,92 @@ impl Drop for BleRuntime {
     }
 }
 
+/// 当前活动设备是否仍算「在线/建链中」而不触发离线回退。
+fn phase_is_online_for_active(phase: ConnectionPhase) -> bool {
+    matches!(
+        phase,
+        ConnectionPhase::Connecting
+            | ConnectionPhase::Discovering
+            | ConnectionPhase::AwaitingCapabilities
+            | ConnectionPhase::Ready
+            | ConnectionPhase::Streaming
+            | ConnectionPhase::Draining
+    )
+}
+
+fn phase_is_connected_for_fallback(phase: ConnectionPhase) -> bool {
+    matches!(
+        phase,
+        ConnectionPhase::AwaitingCapabilities
+            | ConnectionPhase::Ready
+            | ConnectionPhase::Streaming
+            | ConnectionPhase::Draining
+    )
+}
+
+fn active_fallback_family_order(model: RemoteModel) -> u8 {
+    match model {
+        RemoteModel::Rc001 | RemoteModel::Rc003 => 0,
+        RemoteModel::Chromecast => 2,
+        RemoteModel::Unknown => 3,
+    }
+}
+
+/// 活动设备离线宽限到期后选一台在线设备（小米优先，其次 Chromecast/未知；
+/// 同组按连接相位与稳定 key 排序，对齐 Mac fallbackSelection）。
+fn choose_online_fallback_from(
+    mut candidates: Vec<(RemoteModel, ConnectionPhase, String, Option<u64>)>,
+) -> Option<(String, Option<u64>)> {
+    candidates.retain(|(_, phase, _, _)| phase_is_connected_for_fallback(*phase));
+    candidates.sort_by(|left, right| {
+        (
+            active_fallback_family_order(left.0),
+            connection_phase_priority(left.1),
+            &left.2,
+        )
+            .cmp(&(
+                active_fallback_family_order(right.0),
+                connection_phase_priority(right.1),
+                &right.2,
+            ))
+    });
+    candidates
+        .into_iter()
+        .next()
+        .map(|(_, _, key, address)| (key, address))
+}
+
+/// 活动设备离线宽限到期后选一台在线设备（小米优先，其次 Chromecast/未知；
+/// 同组按连接相位与稳定 key 排序，对齐 Mac fallbackSelection）。
+fn choose_online_fallback(
+    links: &BTreeMap<String, Arc<DeviceLink>>,
+    devices: &BTreeMap<String, String>,
+    active_key: &str,
+) -> Option<(String, Option<u64>)> {
+    let candidates = links
+        .iter()
+        .filter(|(key, _)| key.as_str() != active_key)
+        .filter_map(|(key, link)| {
+            let snapshot = link.snapshot();
+            if !phase_is_connected_for_fallback(snapshot.phase) {
+                return None;
+            }
+            let address = devices
+                .get(key)
+                .and_then(|device_id| crate::bluetooth_address_from_device_id(device_id));
+            Some((snapshot.remote_model, snapshot.phase, key.clone(), address))
+        })
+        .collect();
+    choose_online_fallback_from(candidates)
+}
+
 /// 多遥控器（2026-12-24）：把 `remote_target` 的活动地址（物理操作切换）同步到
 /// hub 的 active_key——按 device_id 解析出的蓝牙地址匹配对应 link。
 fn sync_active_from_remote_target(
     links: &Arc<Mutex<BTreeMap<String, Arc<DeviceLink>>>>,
     devices: &Arc<Mutex<BTreeMap<String, String>>>,
     active_key: &Arc<Mutex<Option<String>>>,
+    manual_offline_key: &Arc<Mutex<Option<String>>>,
 ) {
     let Some(address) = crate::remote_target::get() else {
         return;
@@ -1840,7 +2092,10 @@ fn sync_active_from_remote_target(
     };
     let mut active = lock(active_key);
     if active.as_deref() != Some(key.as_str()) {
-        *active = Some(key);
+        *active = Some(key.clone());
+        if lock(manual_offline_key).as_deref() != Some(key.as_str()) {
+            *lock(manual_offline_key) = None;
+        }
     }
 }
 
@@ -2035,7 +2290,14 @@ fn worker_loop(
     let mut reconnect_deadline: Option<Instant> = None;
     let mut preferred_device_id: Option<String> = None;
     let mut system_suspended = false;
+    // 睡眠前是否处于已连接/建链会话：决定唤醒是否开启新的有限恢复窗口。
+    let mut suspended_was_connected = false;
     let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+    let mut recovery = RecoveryBudget::new(
+        AUTO_RECOVERY_WINDOW,
+        AUTO_RECOVERY_MAX_ATTEMPTS,
+        AUTO_RECOVERY_ASSIST_COOLDOWN,
+    );
     // 缺席态连续短扫描的计数（每 N 次折算一次「重连次数」，见 `schedule_absent_scan`）。
     let mut gate_scans: u32 = 0;
     let mut held_hotkey: Option<HeldVoiceHotkey> = None;
@@ -2137,6 +2399,7 @@ fn worker_loop(
                                     &state,
                                     &mut preferred_device_id,
                                     &mut backoff,
+                                    &mut recovery,
                                     &mut reconnect_deadline,
                                     &error,
                                 );
@@ -2146,6 +2409,7 @@ fn worker_loop(
                                 schedule_reconnect(
                                     &state,
                                     &mut backoff,
+                                    &mut recovery,
                                     &mut reconnect_deadline,
                                     "等待小米语音遥控器返回 ATVV 能力超时",
                                 );
@@ -2176,6 +2440,10 @@ fn worker_loop(
                                     &usage,
                                 );
                                 last_attempt_finished = Some(Instant::now());
+                                let gate_skipped = take_gate_skipped();
+                                if !gate_skipped {
+                                    recovery.record_attempt(Instant::now());
+                                }
                                 if result.is_ok() {
                                     // 连上了：抑制计数按 episode 收口（自审 2026-10-13）。
                                     suppressed_promotions = 0;
@@ -2193,6 +2461,7 @@ fn worker_loop(
                                             &state,
                                             &mut preferred_device_id,
                                             &mut backoff,
+                                            &mut recovery,
                                             &mut reconnect_deadline,
                                             &error,
                                         );
@@ -2205,9 +2474,10 @@ fn worker_loop(
                                             crate::key_suppressor::remote_key_activity_within(
                                                 KEY_ACTIVITY_RETRY_WINDOW,
                                             );
-                                        match failure_follow_up(key_activity, take_gate_skipped()) {
+                                        match failure_follow_up(key_activity, gate_skipped) {
                                             FailureFollowUp::PromptRetry => schedule_prompt_retry(
                                                 &state,
+                                                &mut recovery,
                                                 &mut reconnect_deadline,
                                             ),
                                             FailureFollowUp::AbsentScan => {
@@ -2215,6 +2485,7 @@ fn worker_loop(
                                                 schedule_absent_scan(
                                                     &state,
                                                     &mut backoff,
+                                                    &mut recovery,
                                                     &mut reconnect_deadline,
                                                     &mut gate_scans,
                                                 );
@@ -2223,6 +2494,7 @@ fn worker_loop(
                                                 schedule_reconnect(
                                                     &state,
                                                     &mut backoff,
+                                                    &mut recovery,
                                                     &mut reconnect_deadline,
                                                     &user_facing_connection_error(&error, true),
                                                 );
@@ -2474,6 +2746,7 @@ fn worker_loop(
                 reconnect_deadline = None;
                 capabilities_deadline = None;
                 backoff.reset();
+                recovery.start_episode(Instant::now());
                 let result = attempt_connection(
                     &device_id,
                     false,
@@ -2492,6 +2765,10 @@ fn worker_loop(
                     &usage,
                 );
                 last_attempt_finished = Some(Instant::now());
+                let connect_gate_skipped = take_gate_skipped();
+                if !connect_gate_skipped {
+                    recovery.record_attempt(Instant::now());
+                }
                 if result.is_ok() {
                     // 连上了：抑制计数按 episode 收口（自审 2026-10-13）。
                     suppressed_promotions = 0;
@@ -2507,6 +2784,7 @@ fn worker_loop(
                             &state,
                             &mut preferred_device_id,
                             &mut backoff,
+                            &mut recovery,
                             &mut reconnect_deadline,
                             error,
                         );
@@ -2514,6 +2792,7 @@ fn worker_loop(
                         schedule_reconnect(
                             &state,
                             &mut backoff,
+                            &mut recovery,
                             &mut reconnect_deadline,
                             &user_facing_connection_error(error, false),
                         );
@@ -2529,6 +2808,7 @@ fn worker_loop(
                 reconnect_deadline = None;
                 capabilities_deadline = None;
                 backoff.reset();
+                recovery.reset();
                 transcript_capture.cancel("disconnected");
                 transcript_pending_started = false;
                 let result = invalidate_connection(
@@ -2560,6 +2840,7 @@ fn worker_loop(
                             &state,
                             &mut preferred_device_id,
                             &mut backoff,
+                            &mut recovery,
                             &mut reconnect_deadline,
                             &error,
                         );
@@ -2574,6 +2855,11 @@ fn worker_loop(
                 preferred_device_id = Some(device_id);
                 backoff.reset();
                 reconnect_deadline = None;
+                if system_suspended {
+                    recovery.reset();
+                } else {
+                    recovery.start_episode(Instant::now());
+                }
                 let snapshot = if system_suspended {
                     ConnectionSnapshot {
                         phase: ConnectionPhase::Suspended,
@@ -2598,7 +2884,11 @@ fn worker_loop(
             }
             WorkerMessage::RediscoverNow => {
                 // 语音空闲才重建链路：采集器晚就位时补做一次 Uncached 发现（§5.4）。
-                if pipeline.state() == VoiceSessionState::Idle && preferred_device_id.is_some() {
+                if recovery.is_paused() {
+                    gatt_note("ble_rediscover action=skipped reason=budget_paused".to_owned());
+                } else if pipeline.state() == VoiceSessionState::Idle
+                    && preferred_device_id.is_some()
+                {
                     if let Err(error) = invalidate_connection(
                         &mut session,
                         &mut pipeline,
@@ -2626,47 +2916,83 @@ fn worker_loop(
             WorkerMessage::WakeReconnect => {
                 // 遥控器 HID 活动（正在按键）：仅当无活动会话、有首选设备、
                 // 未挂起、且已过安静窗时立即重试连接；清零退避让下一次尝试马上发生。
-                advance_reconnect(
+                if !assist_paused_reconnect(
                     &session,
                     &preferred_device_id,
                     system_suspended,
+                    &mut recovery,
                     &mut backoff,
                     &mut reconnect_deadline,
                     &state,
                     last_attempt_finished,
-                    &mut suppressed_promotions,
                     "hidi",
-                );
+                ) {
+                    advance_reconnect(
+                        &session,
+                        &preferred_device_id,
+                        system_suspended,
+                        &mut backoff,
+                        &mut reconnect_deadline,
+                        &state,
+                        last_attempt_finished,
+                        &mut suppressed_promotions,
+                        "hidi",
+                    );
+                }
             }
             WorkerMessage::RemoteDeviceArrived => {
                 // 遥控器 HID 接口重新出现：判定与 `WakeReconnect` 完全一致——
                 // 两者都是"HID 侧先于 GATT 可达"的上线前兆，区别只在日志来源。
-                advance_reconnect(
+                if !assist_paused_reconnect(
                     &session,
                     &preferred_device_id,
                     system_suspended,
+                    &mut recovery,
                     &mut backoff,
                     &mut reconnect_deadline,
                     &state,
                     last_attempt_finished,
-                    &mut suppressed_promotions,
                     "device_arrived",
-                );
+                ) {
+                    advance_reconnect(
+                        &session,
+                        &preferred_device_id,
+                        system_suspended,
+                        &mut backoff,
+                        &mut reconnect_deadline,
+                        &state,
+                        last_attempt_finished,
+                        &mut suppressed_promotions,
+                        "device_arrived",
+                    );
+                }
             }
             WorkerMessage::LinkConnectedObserved => {
                 // 链路从 disconnected 变为 connected（尝试期外的恢复信号）：
                 // 与设备到达同一判定——只提前，不门控、不新增等待。
-                advance_reconnect(
+                if !assist_paused_reconnect(
                     &session,
                     &preferred_device_id,
                     system_suspended,
+                    &mut recovery,
                     &mut backoff,
                     &mut reconnect_deadline,
                     &state,
                     last_attempt_finished,
-                    &mut suppressed_promotions,
                     "link_connected",
-                );
+                ) {
+                    advance_reconnect(
+                        &session,
+                        &preferred_device_id,
+                        system_suspended,
+                        &mut backoff,
+                        &mut reconnect_deadline,
+                        &state,
+                        last_attempt_finished,
+                        &mut suppressed_promotions,
+                        "link_connected",
+                    );
+                }
             }
             WorkerMessage::Control {
                 connection_generation: message_generation,
@@ -2723,6 +3049,7 @@ fn worker_loop(
                     if phase == ConnectionPhase::Ready {
                         backoff.reset();
                         lock(&state).reconnect_attempt = 0;
+                        recovery.note_connected(Instant::now());
                     }
                     if phase == ConnectionPhase::Failed {
                         let error = lock(&state)
@@ -2744,15 +3071,18 @@ fn worker_loop(
                                 &state,
                                 &mut preferred_device_id,
                                 &mut backoff,
+                                &mut recovery,
                                 &mut reconnect_deadline,
                                 &cleanup_error,
                             );
                             continue;
                         }
+                        recovery.note_disconnected(Instant::now());
                         if preferred_device_id.is_some() && !system_suspended {
                             schedule_reconnect(
                                 &state,
                                 &mut backoff,
+                                &mut recovery,
                                 &mut reconnect_deadline,
                                 &error,
                             );
@@ -2839,15 +3169,18 @@ fn worker_loop(
                             &state,
                             &mut preferred_device_id,
                             &mut backoff,
+                            &mut recovery,
                             &mut reconnect_deadline,
                             &error,
                         );
                         continue;
                     }
+                    recovery.note_disconnected(now);
                     if preferred_device_id.is_some() && !system_suspended {
                         schedule_reconnect(
                             &state,
                             &mut backoff,
+                            &mut recovery,
                             &mut reconnect_deadline,
                             "小米语音遥控器蓝牙连接已断开",
                         );
@@ -2901,17 +3234,20 @@ fn worker_loop(
                             &state,
                             &mut preferred_device_id,
                             &mut backoff,
+                            &mut recovery,
                             &mut reconnect_deadline,
                             &cleanup_error,
                         );
                         continue;
                     }
+                    recovery.note_disconnected(Instant::now());
                     if preferred_device_id.is_some() && !system_suspended {
                         // `error` 是回调链里的字符串（GATT 通知读取失败），
                         // 属于链路异常而非用户可操作事项，统一附"正在自动重试"。
                         schedule_reconnect(
                             &state,
                             &mut backoff,
+                            &mut recovery,
                             &mut reconnect_deadline,
                             &format!("{error}；正在自动重试…"),
                         );
@@ -2947,6 +3283,14 @@ fn worker_loop(
                     "action=entering_sleep",
                 ));
                 system_suspended = true;
+                suspended_was_connected = session.is_some()
+                    || matches!(
+                        lock(&state).phase,
+                        ConnectionPhase::AwaitingCapabilities
+                            | ConnectionPhase::Ready
+                            | ConnectionPhase::Streaming
+                            | ConnectionPhase::Draining
+                    );
                 // 睡眠是预期断开：清零循环计数（不能让"睡一晚"污染判据）。
                 let _ = disconnect_loop.on_disconnected(Instant::now(), DisconnectCause::Suspended);
                 capabilities_deadline = None;
@@ -2968,6 +3312,7 @@ fn worker_loop(
                         &state,
                         &mut preferred_device_id,
                         &mut backoff,
+                        &mut recovery,
                         &mut reconnect_deadline,
                         &error,
                     );
@@ -2997,8 +3342,33 @@ fn worker_loop(
                 }
                 system_suspended = false;
                 backoff.reset();
+                let was_connected = std::mem::take(&mut suspended_was_connected);
                 if preferred_device_id.is_some() {
-                    reconnect_deadline = Some(Instant::now());
+                    let now = Instant::now();
+                    let resume_allowed = if was_connected {
+                        recovery.start_episode(now);
+                        true
+                    } else {
+                        recovery.resume_after_suspend(now)
+                    };
+                    if !resume_allowed {
+                        let previous = lock(&state).clone();
+                        *lock(&state) = ConnectionSnapshot {
+                            phase: ConnectionPhase::Disconnected,
+                            remote_name: previous.remote_name,
+                            remote_model: previous.remote_model,
+                            remote_token: previous.remote_token,
+                            last_error: Some("自动连接已暂停，点击「连接」可重试".to_owned()),
+                            ..ConnectionSnapshot::default()
+                        };
+                        apply_input_connection_phase(ConnectionPhase::Disconnected);
+                        gatt_note(
+                            "ble_recovery phase=skipped reason=budget_paused trigger=system_wake"
+                                .to_owned(),
+                        );
+                        continue;
+                    }
+                    reconnect_deadline = Some(now);
                     let previous = lock(&state).clone();
                     *lock(&state) = ConnectionSnapshot {
                         phase: ConnectionPhase::Reconnecting,
@@ -4195,10 +4565,34 @@ fn invalidate_connection(
 /// 才恢复）。新行为：记录清理错误并照常排定重连——下次重连的
 /// invalidate_connection 会再次尝试清理（幂等），叠加清理的风险远小于
 /// "停止重连=确定性人工介入"的损失。
+fn pause_auto_recovery(
+    state: &Arc<Mutex<ConnectionSnapshot>>,
+    reconnect_deadline: &mut Option<Instant>,
+    recovery: &mut RecoveryBudget,
+    reason: &str,
+) {
+    let attempts = recovery.attempts_in_window(Instant::now());
+    *reconnect_deadline = None;
+    recovery.pause();
+    let mut snapshot = lock(state);
+    snapshot.phase = ConnectionPhase::Disconnected;
+    apply_input_connection_phase(snapshot.phase);
+    snapshot.capabilities = None;
+    snapshot.voice_state = VoiceSessionState::Idle;
+    snapshot.generation = 0;
+    snapshot.remote_absent = false;
+    snapshot.last_error = Some(format!("{reason}；自动连接已暂停，点击「连接」可重试"));
+    gatt_note(format!(
+        "ble_recovery phase=paused attempts={attempts} window_ms={} reason_code=budget_exhausted",
+        AUTO_RECOVERY_WINDOW.as_millis()
+    ));
+}
+
 fn keep_reconnecting_after_cleanup_failure(
     state: &Arc<Mutex<ConnectionSnapshot>>,
     preferred_device_id: &mut Option<String>,
     backoff: &mut ReconnectBackoff,
+    recovery: &mut RecoveryBudget,
     reconnect_deadline: &mut Option<Instant>,
     error: &PlatformError,
 ) {
@@ -4206,6 +4600,7 @@ fn keep_reconnecting_after_cleanup_failure(
         schedule_reconnect(
             state,
             backoff,
+            recovery,
             reconnect_deadline,
             // 清理失败必须保留"旧连接没清干净、下次会再清一次"这条诊断——
             // 它是排查链路残留唯一的一手信息（2026-09-05 修正的初衷）。
@@ -4396,9 +4791,19 @@ fn disconnected_link_requires_probe(
 fn schedule_absent_scan(
     state: &Arc<Mutex<ConnectionSnapshot>>,
     backoff: &mut ReconnectBackoff,
+    recovery: &mut RecoveryBudget,
     reconnect_deadline: &mut Option<Instant>,
     gate_scans: &mut u32,
 ) {
+    if !recovery.can_schedule(Instant::now(), GATE_RETRY_DELAY) {
+        pause_auto_recovery(
+            state,
+            reconnect_deadline,
+            recovery,
+            "暂时没找到小米语音遥控器",
+        );
+        return;
+    }
     *gate_scans = gate_scans.saturating_add(1);
     let attempt = if *gate_scans >= GATE_SCANS_PER_ATTEMPT {
         *gate_scans = 0;
@@ -4423,8 +4828,18 @@ fn schedule_absent_scan(
 /// 因此不会把「删除配对」排查卡提前触发；只是把这一轮从 2–3 秒拉到 0.3 秒。
 fn schedule_prompt_retry(
     state: &Arc<Mutex<ConnectionSnapshot>>,
+    recovery: &mut RecoveryBudget,
     reconnect_deadline: &mut Option<Instant>,
 ) {
+    if !recovery.can_schedule(Instant::now(), PROMPT_RETRY_DELAY) {
+        pause_auto_recovery(
+            state,
+            reconnect_deadline,
+            recovery,
+            "小米语音遥控器连接失败",
+        );
+        return;
+    }
     *reconnect_deadline = Some(Instant::now() + PROMPT_RETRY_DELAY);
     let mut snapshot = lock(state);
     snapshot.phase = ConnectionPhase::Reconnecting;
@@ -4443,6 +4858,7 @@ fn schedule_prompt_retry(
 fn schedule_reconnect(
     state: &Arc<Mutex<ConnectionSnapshot>>,
     backoff: &mut ReconnectBackoff,
+    recovery: &mut RecoveryBudget,
     reconnect_deadline: &mut Option<Instant>,
     reason: &str,
 ) {
@@ -4462,6 +4878,10 @@ fn schedule_reconnect(
         }
     };
     let (attempt, delay) = backoff.schedule_next_capped(cap);
+    if !recovery.can_schedule(Instant::now(), delay) {
+        pause_auto_recovery(state, reconnect_deadline, recovery, reason);
+        return;
+    }
     gatt_note(format!(
         "ble_reconnect phase=scheduled attempt={attempt} delay_ms={} cap_ms={} reason_code=connection_failed",
         delay.as_millis(),
@@ -4577,6 +4997,63 @@ fn advance_reconnect(
     // 2026-09-05 晚证伪：首按失败实为 20ms 和弦间隔回归（cef24d3），
     // 已回退 80ms；且唤醒瞬间 cycle 存在和弦撞上配置切换重绑窗口的
     // 自伤风险，已移除）。
+    true
+}
+
+/// 暂停状态收到真实按键/HID 出现/链路恢复观察：给一次有冷却的有限恢复窗口，
+/// 避免历史离线设备永远无法被用户唤醒，同时防住 arrival 风暴。
+#[allow(clippy::too_many_arguments)]
+fn assist_paused_reconnect(
+    session: &Option<BleSession>,
+    preferred_device_id: &Option<String>,
+    system_suspended: bool,
+    recovery: &mut RecoveryBudget,
+    backoff: &mut ReconnectBackoff,
+    reconnect_deadline: &mut Option<Instant>,
+    state: &Arc<Mutex<ConnectionSnapshot>>,
+    last_attempt_finished: Option<Instant>,
+    trigger: &str,
+) -> bool {
+    if !recovery.is_paused()
+        || session.is_some()
+        || preferred_device_id.is_none()
+        || system_suspended
+    {
+        return false;
+    }
+    let now = Instant::now();
+    // 失败尝试本身会诱发 HID arrival（issue #206）：刚结束的尝试后立即到达
+    // 不能当作真实唤醒，否则暂停后会被自己的 arrival 无限复活。
+    if last_attempt_finished.is_some_and(|finished| {
+        now.saturating_duration_since(finished) < AUTO_RECOVERY_ASSIST_COOLDOWN
+    }) {
+        gatt_note(format!(
+            "ble_recovery phase=skipped reason=post_attempt_quiet_window trigger={trigger}"
+        ));
+        return true;
+    }
+    if !recovery.start_assisted(now) {
+        gatt_note(format!(
+            "ble_recovery phase=skipped reason=assist_cooldown trigger={trigger}"
+        ));
+        return true;
+    }
+    backoff.reset();
+    *reconnect_deadline = Some(now);
+    let mut snapshot = lock(state);
+    snapshot.phase = ConnectionPhase::Reconnecting;
+    apply_input_connection_phase(snapshot.phase);
+    snapshot.capabilities = None;
+    snapshot.voice_state = VoiceSessionState::Idle;
+    snapshot.generation = 0;
+    snapshot.remote_absent = false;
+    snapshot.reconnect_attempt = 0;
+    snapshot.last_error = Some("检测到遥控器活动，正在重新连接…".to_owned());
+    gatt_note(format!(
+        "ble_recovery phase=started trigger={trigger} window_ms={} max_attempts={}",
+        AUTO_RECOVERY_WINDOW.as_millis(),
+        AUTO_RECOVERY_MAX_ATTEMPTS
+    ));
     true
 }
 
@@ -7610,6 +8087,22 @@ static LIVE_REMOTE_ADDRESSES: Mutex<Vec<LiveRemoteSession>> = Mutex::new(Vec::ne
 static KNOWN_REMOTE_MODELS: Mutex<Vec<(u64, RemoteModel)>> = Mutex::new(Vec::new());
 /// 设备地址 → 最近一次读到的蓝牙名（离线卡片/重启恢复时仍能显示系统名）。
 static KNOWN_REMOTE_NAMES: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+/// 移除设备时一并清掉进程内型号/名称缓存，避免重新配对后沿用旧身份。
+fn forget_remote_identity(address: u64) {
+    let address = address & 0xFFFF_FFFF_FFFF;
+    KNOWN_REMOTE_MODELS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .retain(|(known, _)| *known != address);
+    KNOWN_REMOTE_NAMES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .retain(|(known, _)| *known != address);
+    KNOWN_HARDWARE_MODELS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .retain(|(known, _)| *known != address);
+}
 /// 设备地址 → DIS 2A24 硬件型号（如 A3 / A0 / RC003）。用于多 Chromecast 时区分
 /// 固件代际（A3 HOGP 走 Raw Input 的精确设备 token，A0 走 ETW 8 字节通知）。
 static KNOWN_HARDWARE_MODELS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
@@ -9759,23 +10252,141 @@ mod tests {
         );
     }
 
+    fn unbounded_test_budget() -> RecoveryBudget {
+        RecoveryBudget::new(
+            Duration::from_secs(24 * 60 * 60),
+            1000,
+            Duration::from_secs(5),
+        )
+    }
+
     #[test]
     fn reconnect_schedule_reports_attempt_and_exponential_delay() {
         let state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
         let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut recovery = unbounded_test_budget();
+        recovery.start_episode(Instant::now());
         let mut deadline = None;
 
-        schedule_reconnect(&state, &mut backoff, &mut deadline, "模拟断连");
+        schedule_reconnect(
+            &state,
+            &mut backoff,
+            &mut recovery,
+            &mut deadline,
+            "模拟断连",
+        );
         let first = lock(&state).clone();
         assert_eq!(first.phase, ConnectionPhase::Reconnecting);
         assert_eq!(first.reconnect_attempt, 1);
         assert!(first.last_error.unwrap().contains("2 秒后"));
         assert!(deadline.is_some());
 
-        schedule_reconnect(&state, &mut backoff, &mut deadline, "再次失败");
+        schedule_reconnect(
+            &state,
+            &mut backoff,
+            &mut recovery,
+            &mut deadline,
+            "再次失败",
+        );
         let second = lock(&state).clone();
         assert_eq!(second.reconnect_attempt, 2);
         assert!(second.last_error.unwrap().contains("4 秒后"));
+    }
+
+    #[test]
+    fn reconnect_schedule_pauses_after_automatic_budget_is_exhausted() {
+        let base = Instant::now();
+        let state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut recovery = RecoveryBudget::new(
+            AUTO_RECOVERY_WINDOW,
+            AUTO_RECOVERY_MAX_ATTEMPTS,
+            AUTO_RECOVERY_ASSIST_COOLDOWN,
+        );
+        recovery.start_episode(base);
+        for _ in 0..AUTO_RECOVERY_MAX_ATTEMPTS {
+            recovery.record_attempt(base);
+        }
+        let mut deadline = None;
+        schedule_reconnect(&state, &mut backoff, &mut recovery, &mut deadline, "失败");
+        assert!(deadline.is_none(), "预算耗尽后不得继续排定自动重连");
+        let snapshot = lock(&state).clone();
+        assert_eq!(snapshot.phase, ConnectionPhase::Disconnected);
+        assert!(snapshot.last_error.unwrap().contains("自动连接已暂停"));
+        assert!(recovery.is_paused());
+
+        // 真实按键触发有冷却的辅助恢复，恢复后可以再次尝试。
+        let preferred = Some("device-id".to_owned());
+        let no_session: Option<BleSession> = None;
+        assert!(assist_paused_reconnect(
+            &no_session,
+            &preferred,
+            false,
+            &mut recovery,
+            &mut backoff,
+            &mut deadline,
+            &state,
+            None,
+            "hidi",
+        ));
+        assert!(deadline.is_some());
+        assert!(!recovery.is_paused());
+        assert_eq!(lock(&state).phase, ConnectionPhase::Reconnecting);
+
+        // 失败后随即由自身触发的 arrival 不得复活已暂停设备。
+        recovery.pause();
+        deadline = None;
+        let recent_attempt = Some(Instant::now());
+        assert!(assist_paused_reconnect(
+            &no_session,
+            &preferred,
+            false,
+            &mut recovery,
+            &mut backoff,
+            &mut deadline,
+            &state,
+            recent_attempt,
+            "device_arrived",
+        ));
+        assert!(recovery.is_paused());
+        assert!(deadline.is_none());
+    }
+
+    #[test]
+    fn active_fallback_prefers_xiaomi_over_chromecast_and_skips_offline() {
+        let chosen = choose_online_fallback_from(vec![
+            (
+                RemoteModel::Chromecast,
+                ConnectionPhase::Ready,
+                "cast".to_owned(),
+                Some(2),
+            ),
+            (
+                RemoteModel::Rc003,
+                ConnectionPhase::Disconnected,
+                "offline".to_owned(),
+                Some(3),
+            ),
+            (
+                RemoteModel::Rc001,
+                ConnectionPhase::AwaitingCapabilities,
+                "xiaomi".to_owned(),
+                Some(1),
+            ),
+        ])
+        .expect("应选在线小米");
+        assert_eq!(chosen, ("xiaomi".to_owned(), Some(1)));
+        assert!(choose_online_fallback_from(vec![(
+            RemoteModel::Rc003,
+            ConnectionPhase::Reconnecting,
+            "offline".to_owned(),
+            Some(3),
+        )])
+        .is_none());
+
+        assert!(phase_is_online_for_active(ConnectionPhase::Connecting));
+        assert!(!phase_is_online_for_active(ConnectionPhase::Reconnecting));
+        assert!(!phase_is_online_for_active(ConnectionPhase::Disconnected));
     }
 
     #[test]
@@ -9798,8 +10409,16 @@ mod tests {
         snapshot.remote_absent = true;
         let state = Arc::new(Mutex::new(snapshot));
         let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut recovery = unbounded_test_budget();
+        recovery.start_episode(Instant::now());
         let mut deadline = None;
-        schedule_reconnect(&state, &mut backoff, &mut deadline, "模拟断连");
+        schedule_reconnect(
+            &state,
+            &mut backoff,
+            &mut recovery,
+            &mut deadline,
+            "模拟断连",
+        );
         assert!(lock(&state).remote_absent);
     }
 
@@ -9842,9 +10461,17 @@ mod tests {
             ..ConnectionSnapshot::default()
         }));
         let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut recovery = unbounded_test_budget();
+        recovery.start_episode(Instant::now());
         let mut deadline = None;
         for _ in 0..6 {
-            schedule_reconnect(&absent, &mut backoff, &mut deadline, "模拟断连");
+            schedule_reconnect(
+                &absent,
+                &mut backoff,
+                &mut recovery,
+                &mut deadline,
+                "模拟断连",
+            );
         }
         let remaining = deadline
             .expect("必须排定下一次重连")
@@ -9863,9 +10490,17 @@ mod tests {
         // 目标在场（未探测到缺席）时保持原退避：不得无条件把 30 秒压成 3 秒。
         let present = Arc::new(Mutex::new(ConnectionSnapshot::default()));
         let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut recovery = unbounded_test_budget();
+        recovery.start_episode(Instant::now());
         let mut deadline = None;
         for _ in 0..6 {
-            schedule_reconnect(&present, &mut backoff, &mut deadline, "模拟断连");
+            schedule_reconnect(
+                &present,
+                &mut backoff,
+                &mut recovery,
+                &mut deadline,
+                "模拟断连",
+            );
         }
         let remaining = deadline
             .expect("必须排定下一次重连")
@@ -9886,9 +10521,17 @@ mod tests {
             ..ConnectionSnapshot::default()
         }));
         let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut recovery = unbounded_test_budget();
+        recovery.start_episode(Instant::now());
         let mut deadline = None;
         for _ in 0..6 {
-            schedule_reconnect(&resumed, &mut backoff, &mut deadline, "模拟睡醒断连");
+            schedule_reconnect(
+                &resumed,
+                &mut backoff,
+                &mut recovery,
+                &mut deadline,
+                "模拟睡醒断连",
+            );
         }
         let remaining = deadline
             .expect("必须排定下一次重连")
@@ -9906,9 +10549,17 @@ mod tests {
         // 非恢复链、且目标在场时必须保持原退避（与上一条用例的「在场」分支同义）。
         let ordinary = Arc::new(Mutex::new(ConnectionSnapshot::default()));
         let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut recovery = unbounded_test_budget();
+        recovery.start_episode(Instant::now());
         let mut deadline = None;
         for _ in 0..6 {
-            schedule_reconnect(&ordinary, &mut backoff, &mut deadline, "模拟断连");
+            schedule_reconnect(
+                &ordinary,
+                &mut backoff,
+                &mut recovery,
+                &mut deadline,
+                "模拟断连",
+            );
         }
         let remaining = deadline
             .expect("必须排定下一次重连")
@@ -10009,6 +10660,8 @@ mod tests {
         let state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
         let mut preferred = Some("device-id".to_owned());
         let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut recovery = unbounded_test_budget();
+        recovery.start_episode(Instant::now());
         let mut deadline = Some(Instant::now() + Duration::from_secs(2));
         let error = PlatformError::BleCleanup("retained owner".to_owned());
 
@@ -10016,6 +10669,7 @@ mod tests {
             &state,
             &mut preferred,
             &mut backoff,
+            &mut recovery,
             &mut deadline,
             &error,
         );
@@ -10034,6 +10688,7 @@ mod tests {
             &state,
             &mut preferred_none,
             &mut backoff,
+            &mut recovery,
             &mut deadline2,
             &error,
         );

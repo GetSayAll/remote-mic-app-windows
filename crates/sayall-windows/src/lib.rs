@@ -1046,15 +1046,15 @@ impl Default for WindowsPlatform {
             }
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
-            key_suppressor::set_remote_hid_activity_notify(Box::new(move || {
-                wake_runtime.wake_reconnect();
+            key_suppressor::set_remote_hid_activity_notify(Box::new(move |address| {
+                wake_runtime.wake_reconnect_for(address);
             }));
             // 遥控器 HID 接口重新出现接线（PnP `GIDC_ARRIVAL` → 立即重连）。
             // 与上面按键触发同源同理，但更早：设备一上线就重试，不必等
             // 用户先按一下，也不必等退避到期。
             let arrived_runtime = Arc::clone(&runtime);
-            raw_input_windows::set_device_arrived_notify(Box::new(move || {
-                arrived_runtime.notify_remote_device_arrived();
+            raw_input_windows::set_device_arrived_notify(Box::new(move |address| {
+                arrived_runtime.notify_remote_device_arrived_for(address);
             }));
             Self {
                 usage,
@@ -1610,7 +1610,7 @@ impl WindowsPlatform {
         }
     }
 
-    /// 多遥控器：手动切换当前活动设备（并同步 Raw Input/ETW 的活动地址）。
+    /// 多遥控器（2026-12-24）：手动切换当前活动设备（并同步 Raw Input/ETW 的活动地址）。
     pub fn set_active_remote_device(
         &self,
         device_id: String,
@@ -1627,6 +1627,26 @@ impl WindowsPlatform {
                     // 已连接集合（否则 Chromecast 断连后的残留按键会再次生效）。
                     crate::remote_target::set_active(None);
                 }
+            }
+            Ok(snapshot)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = device_id;
+            Err(PlatformError::UnsupportedPlatform)
+        }
+    }
+
+    /// 启动恢复初始活动设备：同步 remote_target，但不算用户手动离线选择。
+    pub fn restore_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        #[cfg(windows)]
+        {
+            let snapshot = self.runtime.set_active_device_initial(device_id.clone())?;
+            if let Some(address) = crate::bluetooth_address_from_device_id(&device_id) {
+                crate::remote_target::set_active(Some(address));
             }
             Ok(snapshot)
         }
@@ -1851,6 +1871,23 @@ impl WindowsPlatform {
         #[cfg(windows)]
         {
             self.runtime.disconnect(Some(device_id))
+        }
+
+        #[cfg(not(windows))]
+        {
+            let _ = device_id;
+            Err(PlatformError::UnsupportedPlatform)
+        }
+    }
+
+    /// 多遥控器：移除设备（停止 worker、清缓存、必要时切换活动设备）。
+    pub fn forget_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        #[cfg(windows)]
+        {
+            self.runtime.forget_device(&device_id)
         }
 
         #[cfg(not(windows))]

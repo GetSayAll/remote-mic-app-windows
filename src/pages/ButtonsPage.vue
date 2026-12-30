@@ -35,6 +35,7 @@ import {
 } from "../lib/app-adaptation";
 import { mappingActionErrorText } from "../lib/mapping-error";
 import {
+  centeredScrollLeft,
   createHorizontalDragController,
   scrollHorizontallyByKey,
   scrollHorizontallyByWheel,
@@ -703,6 +704,8 @@ const selectedButton = ref<RemoteButton | null>(null);
 const editingTarget = ref<{ button: RemoteButton; trigger: ButtonTrigger } | null>(null);
 const editorPanel = ref<HTMLElement | null>(null);
 const editorScrollHost = ref<HTMLElement | null>(null);
+const mappingScrollArea = ref<HTMLElement | null>(null);
+const remoteCardRow = ref<HTMLElement | null>(null);
 const restoringProfileBinding = ref(false);
 const profileBindingState = computed<ProfileBindingState | null>(() => {
   if (
@@ -2742,6 +2745,52 @@ async function reloadMappingsForActiveDevice(): Promise<void> {
   await reloadMappingsFromBackend();
 }
 
+/** 切换当前遥控器时清掉上一台的编辑上下文（对齐 Mac b82e7691）。 */
+async function resetMappingStateForDeviceSwitch(): Promise<void> {
+  if (capturingShortcut.value || captureStarting.value) {
+    await finishShortcutCapture();
+  }
+  cancelGestureLearning();
+  selectedButton.value = null;
+  editingTarget.value = null;
+  activeActionFilter.value = "all";
+  pendingActionFilterOverride = null;
+  unsupportedReplaceArmed.value = false;
+  customAppsOpen.value = false;
+  appPickerOpen.value = false;
+  showProfileSaveDialog.value = false;
+  restoringProfileBinding.value = false;
+  resetEditorSaveStatus();
+  selectedCaptureModifiers.clear();
+  pressedCaptureModifiers.clear();
+  captureDisplay.value = [];
+  profileScope?.select(null);
+  await nextTick();
+  if (mappingScrollArea.value) mappingScrollArea.value.scrollTop = 0;
+}
+
+/** 活动设备卡片在横向卡片行中居中可见（对齐 Mac revealSelectedRemoteCard）。 */
+async function revealActiveRemoteCard(behavior: ScrollBehavior = "auto"): Promise<void> {
+  await nextTick();
+  const row = remoteCardRow.value;
+  if (!row || row.clientWidth <= 0) return;
+  const active = row.querySelector<HTMLElement>('[data-remote-active="true"]');
+  if (!active) return;
+  const rowRect = row.getBoundingClientRect();
+  const cardRect = active.getBoundingClientRect();
+  const target = centeredScrollLeft(
+    row.clientWidth,
+    row.scrollWidth,
+    cardRect.left - rowRect.left + row.scrollLeft,
+    cardRect.width,
+  );
+  if (typeof row.scrollTo === "function") {
+    row.scrollTo({ left: target, behavior });
+  } else {
+    row.scrollLeft = target;
+  }
+}
+
 async function refreshRemoteDevices(): Promise<void> {
   try {
     const next = await getRemoteDevicesSnapshot();
@@ -2751,12 +2800,15 @@ async function refreshRemoteDevices(): Promise<void> {
     if (!active) return;
     if (knownActiveDeviceId === "") {
       knownActiveDeviceId = active.deviceId;
+      void revealActiveRemoteCard("auto");
       return;
     }
     if (knownActiveDeviceId !== active.deviceId) {
       knownActiveDeviceId = active.deviceId;
-      // 当前设备切换（点切换条或操作实体遥控器）：按键映射改为编辑新设备的。
+      // 当前设备切换（点切换条或操作实体遥控器）：清理旧编辑上下文并改为编辑新设备的映射。
+      await resetMappingStateForDeviceSwitch();
       await reloadMappingsForActiveDevice();
+      void revealActiveRemoteCard("smooth");
     }
   } catch {
     // 轮询失败保持上一次结果。
@@ -3077,6 +3129,7 @@ onUnmounted(() => {
       <div class="mapping-header-controls">
         <div
           v-if="visibleDeviceSnapshots.length"
+          ref="remoteCardRow"
           class="remote-card-row"
           @wheel="handleRemoteCardsWheel"
           @keydown="handleRemoteCardsKeydown"
@@ -3094,6 +3147,7 @@ onUnmounted(() => {
             :status="remoteDeviceStatus(device)"
             :tone="remoteDeviceTone(device)"
             :selected="device.active"
+            :data-remote-active="device.active ? 'true' : 'false'"
             :connection="device.connection"
             :repair-link-label="showAccessDeniedHint && device.active ? t('语音键无法使用，查看解决方法') : null"
             @select="switchActiveDevice(device)"
@@ -3214,7 +3268,7 @@ onUnmounted(() => {
     </div>
     </div>
 
-    <div class="mapping-scroll-area">
+    <div class="mapping-scroll-area" ref="mappingScrollArea">
 
     <!-- 桥接状态不再有独立行（2026-09-28）：状态收进头部开关右侧的行内圆点
          （title 悬停看文案），开启失败走底部提示条——独立行的 v-if 插入 /

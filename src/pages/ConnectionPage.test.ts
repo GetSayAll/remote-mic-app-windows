@@ -195,6 +195,7 @@ const mocks = vi.hoisted(() => ({
   getConnectionSnapshot: vi.fn(),
   getRemoteDevicesSnapshot: vi.fn(),
   disconnectRemoteDevice: vi.fn(),
+  removeRemoteDevice: vi.fn(),
   setActiveRemoteDevice: vi.fn(),
   connectRemote: vi.fn(),
   scanPairedRemotes: vi.fn(),
@@ -246,6 +247,7 @@ vi.mock("../lib/bridge", async (importOriginal) => {
     getConnectionSnapshot: mocks.getConnectionSnapshot,
     getRemoteDevicesSnapshot: mocks.getRemoteDevicesSnapshot,
     disconnectRemoteDevice: mocks.disconnectRemoteDevice,
+    removeRemoteDevice: mocks.removeRemoteDevice,
     setActiveRemoteDevice: mocks.setActiveRemoteDevice,
     connectRemote: mocks.connectRemote,
     scanPairedRemotes: mocks.scanPairedRemotes,
@@ -297,6 +299,8 @@ beforeEach(() => {
   mocks.getVoiceToolHotkey.mockResolvedValue(null);
   mocks.getRemoteDevicesSnapshot.mockResolvedValue([]);
   mocks.disconnectRemoteDevice.mockResolvedValue(emptyConnection);
+  mocks.removeRemoteDevice.mockReset();
+  mocks.removeRemoteDevice.mockResolvedValue(emptyConnection);
   mocks.setActiveRemoteDevice.mockResolvedValue(emptyConnection);
   mocks.connectRemote.mockReset();
   mocks.connectRemote.mockResolvedValue(emptyConnection);
@@ -3749,6 +3753,31 @@ describe("Mac 风格多遥控器连接页（2026-12-24）", () => {
     expect(historyCards[0].find(".remote-device-system").text()).toBe("MI RC");
     expect(historyCards[0].find(".device-status-text").text()).toBe("未连接");
     expect(historyCards[0].find(".remote-device-action").text()).toBe("连接");
+    wrapper.unmount();
+  });
+
+  it("离线历史卡片移除需二次确认，确认后调用 removeRemoteDevice 并刷新", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue(rc003Offline);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Offline },
+      { deviceId: "cast-id", token: "cast-token", active: false, connection: chromecastConnected },
+    ]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    const remove = wrapper.get(".connection-history .remote-device-remove");
+    expect(remove.text()).toBe("移除");
+    await remove.trigger("click");
+    await flushPromises();
+    expect(mocks.removeRemoteDevice).not.toHaveBeenCalled();
+    expect(remove.text()).toBe("确认移除");
+    expect(wrapper.text()).toContain("再次点击「确认移除」");
+
+    await remove.trigger("click");
+    await vi.waitFor(() => {
+      expect(mocks.removeRemoteDevice).toHaveBeenCalledWith("rc003-id");
+    });
+    expect(wrapper.text()).toContain("已移除设备");
     wrapper.unmount();
   });
 

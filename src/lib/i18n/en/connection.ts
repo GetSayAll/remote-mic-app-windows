@@ -556,5 +556,10 @@ export default {
     "No previously connected devices. New devices will appear here.",
   "系统名称未知": "System name unknown",
   "立即重新连接": "Reconnect now",
+  "移除": "Remove",
+  "确认移除": "Confirm remove",
+  "再次点击「确认移除」以删除这台遥控器":
+    "Click “Confirm remove” again to remove this remote.",
+  "已移除设备": "Device removed",
 
 } as Record<string, string>;

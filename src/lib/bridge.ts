@@ -1604,6 +1604,14 @@ export async function disconnectRemoteDevice(deviceId: string): Promise<Connecti
   return invoke<ConnectionSnapshot>("disconnect_remote_device", { deviceId });
 }
 
+/** 多遥控器：移除设备并清理其本地映射/身份缓存。 */
+export async function removeRemoteDevice(deviceId: string): Promise<ConnectionSnapshot> {
+  if (!isTauriRuntime()) {
+    return browserSnapshot.platform.connection;
+  }
+  return invoke<ConnectionSnapshot>("remove_remote_device", { deviceId });
+}
+
 /** 多遥控器：手动切换当前活动设备（连接页点卡片 / 按键页切换条）。 */
 export async function setActiveRemoteDevice(deviceId: string): Promise<ConnectionSnapshot> {
   if (!isTauriRuntime()) {

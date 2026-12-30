@@ -65,6 +65,7 @@ import {
   openVbCableDownloadPage,
   openWindowsSettings,
   remoteModelLabel,
+  removeRemoteDevice,
   scanPairedRemotes,
   selectAudioEndpoint,
   setActiveRemoteDevice,
@@ -548,6 +549,7 @@ function historyActionDisabled(item: HistoryDeviceItem): boolean {
 }
 
 async function runHistoryAction(item: HistoryDeviceItem): Promise<void> {
+  removingDeviceId.value = null;
   if (item.kind === "paired") {
     if (item.paired) await connect(item.paired);
     return;
@@ -558,6 +560,36 @@ async function runHistoryAction(item: HistoryDeviceItem): Promise<void> {
     return;
   }
   await connectDeviceById(snapshot.deviceId);
+}
+
+const removingDeviceId = ref<string | null>(null);
+const removeBusyId = ref<string | null>(null);
+
+function historyRemoveLabel(item: HistoryDeviceItem): string | null {
+  if (item.kind !== "snapshot" || !item.snapshot || item.recovering) return null;
+  return removingDeviceId.value === item.snapshot.deviceId ? t("确认移除") : t("移除");
+}
+
+async function removeHistoryDevice(item: HistoryDeviceItem): Promise<void> {
+  if (item.kind !== "snapshot" || !item.snapshot || item.recovering) return;
+  const deviceId = item.snapshot.deviceId;
+  if (removingDeviceId.value !== deviceId) {
+    removingDeviceId.value = deviceId;
+    operationMessage.value = t("再次点击「确认移除」以删除这台遥控器");
+    return;
+  }
+  removingDeviceId.value = null;
+  removeBusyId.value = deviceId;
+  operationMessage.value = "";
+  try {
+    await removeRemoteDevice(deviceId);
+    operationMessage.value = t("已移除设备");
+    await refreshConnection();
+  } catch (error) {
+    operationMessage.value = actionErrorText("remove_remote_device", error);
+  } finally {
+    removeBusyId.value = null;
+  }
 }
 
 async function makeActive(device: RemoteDeviceSnapshot): Promise<void> {
@@ -1177,8 +1209,11 @@ onUnmounted(() => {
                   :tone="item.tone"
                   :selectable="false"
                   :action-label="historyActionLabel(item)"
-                  :action-disabled="historyActionDisabled(item)"
+                  :action-disabled="historyActionDisabled(item) || Boolean(removeBusyId)"
+                  :remove-label="historyRemoveLabel(item)"
+                  :remove-disabled="Boolean(removeBusyId) || Boolean(connectingDeviceId)"
                   @action="runHistoryAction(item)"
+                  @remove="removeHistoryDevice(item)"
                 />
               </div>
             </template>

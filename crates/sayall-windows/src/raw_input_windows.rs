@@ -646,16 +646,16 @@ unsafe extern "system" fn window_proc(
 /// 最长空转一个退避周期（30s）。
 ///
 /// 这是纯增益信号：它只把重连**提前**，从不延后或门控任何已排定的重连。
-static DEVICE_ARRIVED_NOTIFY: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+static DEVICE_ARRIVED_NOTIFY: OnceLock<Box<dyn Fn(Option<u64>) + Send + Sync>> = OnceLock::new();
 
 /// 注册遥控器 HID 接口出现回调（lib.rs 启动时接线；重复注册保持首个）。
-pub(crate) fn set_device_arrived_notify(callback: Box<dyn Fn() + Send + Sync>) {
+pub(crate) fn set_device_arrived_notify(callback: Box<dyn Fn(Option<u64>) + Send + Sync>) {
     let _ = DEVICE_ARRIVED_NOTIFY.set(callback);
 }
 
-fn notify_device_arrived() {
+fn notify_device_arrived(address: Option<u64>) {
     if let Some(callback) = DEVICE_ARRIVED_NOTIFY.get() {
-        callback();
+        callback(address);
     }
 }
 
@@ -716,7 +716,9 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
                     // 不必等退避到期（只提前，不延后/不门控）。
                     // 只在确实绑定到遥控器时发出——`paths` 已由
                     // `scan_raw_input_devices` 过滤为匹配设备。
-                    notify_device_arrived();
+                    let arrived_address = crate::remote_target::match_token(&device_path)
+                        .and_then(|token| u64::from_str_radix(&token, 16).ok());
+                    notify_device_arrived(arrived_address);
                 } else if was_unbound && is_remote {
                     // 此前未绑定、遥控器接口已出现但暂未选出唯一路径：保持等待。
                     let mut state = context.snapshot.lock().unwrap();
@@ -1098,7 +1100,7 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 let pressed = event.is_pressed();
                 let wake_reconnect = voice_f5_wake_edge(context.remote_voice_f5_pressed, pressed);
                 context.remote_voice_f5_pressed = pressed;
-                crate::key_suppressor::observe_remote_voice_f5(wake_reconnect);
+                crate::key_suppressor::observe_remote_voice_f5_for(wake_reconnect, matched_address);
             }
             // 设备已归因的键盘事件交给引擎（additive：普通键的映射投递
             // 只走本通道，钩子不再按 VK 吞键）。

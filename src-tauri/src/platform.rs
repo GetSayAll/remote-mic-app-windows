@@ -28,6 +28,11 @@ pub trait PlatformRuntime: Debug + Send + Sync {
         let _ = device_id;
         self.disconnect_remote()
     }
+    /// 多遥控器：移除设备（停止重连并清理运行态）。
+    fn forget_remote_device(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+        let _ = device_id;
+        Err(PlatformError::UnsupportedPlatform)
+    }
     #[cfg(windows)]
     fn restore_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError>;
     fn list_audio_endpoints(&self) -> Result<Vec<AudioEndpoint>, PlatformError>;
@@ -170,6 +175,13 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     ) -> Result<ConnectionSnapshot, PlatformError> {
         let _ = device_id;
         Err(PlatformError::UnsupportedPlatform)
+    }
+    /// 启动恢复初始活动设备（不算用户手动离线选择）。
+    fn restore_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        self.set_active_remote_device(device_id)
     }
     /// 手机遥控使用的音频/按键/语音句柄；默认无（仿真与无手机遥控的平台）。
     #[cfg(windows)]
@@ -541,6 +553,17 @@ impl PlatformRuntime for WindowsPlatform {
         device_id: String,
     ) -> Result<ConnectionSnapshot, PlatformError> {
         WindowsPlatform::set_active_remote_device(self, device_id)
+    }
+
+    fn restore_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        WindowsPlatform::restore_active_remote_device(self, device_id)
+    }
+
+    fn forget_remote_device(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
+        WindowsPlatform::forget_remote_device(self, device_id)
     }
 
     fn phone_remote_audio(&self) -> Option<Arc<sayall_windows::audio::AudioRuntime>> {

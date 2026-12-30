@@ -79,7 +79,9 @@ mod windows_impl {
     /// 遥控器 HID 活动通知（lib.rs 接线到 BleRuntime::wake_reconnect）：
     /// 归因线程观察到遥控器键盘事件时回调。用于断连状态下遥控器醒来
     /// 按键时立即触发重连（HID 先于 GATT 可达，2026-09-05 实证）。
-    static REMOTE_HID_ACTIVITY_NOTIFY: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+    /// 参数为已归因的蓝牙地址（未知时 None）。
+    static REMOTE_HID_ACTIVITY_NOTIFY: OnceLock<Box<dyn Fn(Option<u64>) + Send + Sync>> =
+        OnceLock::new();
     /// 防粘键配对状态（仅钩子线程读写）：0=无按住/配对未知，1=本次按住的
     /// DOWN 沿全部被本钩子吞下，2=任一 DOWN 沿已泄漏进 OS。UP 沿只在 1 时
     /// 吞下（VVC 同款：DOWN 漏进 OS 则 UP 必放行）。
@@ -327,7 +329,7 @@ mod windows_impl {
     }
 
     /// 注册遥控器 HID 活动回调（lib.rs 启动时接线；重复注册保持首个）。
-    pub fn set_remote_hid_activity_notify(callback: Box<dyn Fn() + Send + Sync>) {
+    pub fn set_remote_hid_activity_notify(callback: Box<dyn Fn(Option<u64>) + Send + Sync>) {
         let _ = REMOTE_HID_ACTIVITY_NOTIFY.set(callback);
     }
 
@@ -377,6 +379,10 @@ mod windows_impl {
     static LAST_REMOTE_F5_MS: AtomicU64 = AtomicU64::new(0);
 
     pub fn observe_remote_voice_f5(wake_reconnect: bool) {
+        observe_remote_voice_f5_for(wake_reconnect, None);
+    }
+
+    pub fn observe_remote_voice_f5_for(wake_reconnect: bool, device_address: Option<u64>) {
         REMOTE_F5_RAW_OBSERVED.fetch_add(1, Ordering::Relaxed);
         LAST_REMOTE_F5_MS.store(now_ms().max(1), Ordering::Relaxed);
         arm_grace();
@@ -385,7 +391,7 @@ mod windows_impl {
                 "voice_f5_raw edge=down wake_reconnect=true grace_refreshed=true".to_owned(),
             );
             if let Some(notify) = REMOTE_HID_ACTIVITY_NOTIFY.get() {
-                notify();
+                notify(device_address);
             }
         }
     }
@@ -471,9 +477,9 @@ mod windows_impl {
 
 #[cfg(windows)]
 pub use windows_impl::{
-    arm_grace, observe_remote_key, observe_remote_voice_f5, remote_key_activity_within,
-    remote_voice_activity_within, set_link_guard_active, set_remote_hid_activity_notify,
-    set_session_active, VoiceKeySuppressor,
+    arm_grace, observe_remote_key, observe_remote_voice_f5, observe_remote_voice_f5_for,
+    remote_key_activity_within, remote_voice_activity_within, set_link_guard_active,
+    set_remote_hid_activity_notify, set_session_active, VoiceKeySuppressor,
 };
 
 #[cfg(windows)]

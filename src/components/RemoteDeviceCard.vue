@@ -15,6 +15,8 @@ const props = withDefaults(
     actionLabel?: string | null;
     actionDisabled?: boolean;
     actionTitle?: string;
+    removeLabel?: string | null;
+    removeDisabled?: boolean;
     selectable?: boolean;
     repairLinkLabel?: string | null;
   }>(),
@@ -25,12 +27,14 @@ const props = withDefaults(
     actionLabel: null,
     actionDisabled: false,
     actionTitle: undefined,
+    removeLabel: null,
+    removeDisabled: false,
     selectable: true,
     repairLinkLabel: null,
   },
 );
 
-const emit = defineEmits<{ select: []; action: []; repair: [] }>();
+const emit = defineEmits<{ select: []; action: []; repair: []; remove: [] }>();
 
 const showBattery = computed(() => {
   const snapshot = props.connection;
@@ -90,6 +94,16 @@ function onKeydown(event: KeyboardEvent): void {
         @keydown.stop
       >
         {{ actionLabel }}
+      </button>
+      <button
+        v-if="removeLabel"
+        class="secondary-button remote-device-action remote-device-remove"
+        type="button"
+        :disabled="removeDisabled"
+        @click.stop="emit('remove')"
+        @keydown.stop
+      >
+        {{ removeLabel }}
       </button>
     </div>
   </div>

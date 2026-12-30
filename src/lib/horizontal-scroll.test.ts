@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   HORIZONTAL_SCROLL_KEY_STEP,
+  centeredScrollLeft,
   createHorizontalDragController,
   scrollHorizontallyByKey,
   scrollHorizontallyByWheel,
@@ -138,5 +139,12 @@ describe("horizontal-scroll", () => {
     scroller.el.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true);
     expect(reachedTarget).toBe(false);
+  });
+
+  it("选中卡片居中滚动并夹在可视范围边界内", () => {
+    expect(centeredScrollLeft(300, 900, 640, 200)).toBe(590);
+    expect(centeredScrollLeft(300, 900, 0, 200)).toBe(0);
+    expect(centeredScrollLeft(300, 900, 900, 200)).toBe(600);
+    expect(centeredScrollLeft(0, 900, 400, 200)).toBe(0);
   });
 });
