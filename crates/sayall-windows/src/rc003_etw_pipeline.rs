@@ -1244,7 +1244,22 @@ fn run_pipeline(
                             }
                         }
                     }
-                    if device.is_none() && binding.bound_connection_count() > 1 {
+                    let disconnected = device
+                        .as_deref()
+                        .is_some_and(|token| !device_connected_for_etw(token));
+                    if disconnected {
+                        if !edges.is_empty() {
+                            let token = device.as_deref().unwrap_or_default().to_owned();
+                            crate::ble::gatt_note(format!(
+                                "three_key_etw action=skip conn={connection} reason=disconnected_device edges={}",
+                                edges.len()
+                            ));
+                            let _ = engine.send(EngineMessage::ReleaseSourceFrom {
+                                source: InputSource::Etw,
+                                device: token,
+                            });
+                        }
+                    } else if device.is_none() && binding.bound_connection_count() > 1 {
                         if !edges.is_empty() {
                             crate::ble::gatt_note(format!(
                                 "three_key_etw action=skip conn={connection} reason=no_device_token edges={}",
@@ -1411,6 +1426,20 @@ fn run_pipeline(
                                 "payload_model"
                             }
                         ));
+                    }
+                    if remaining_edges.is_empty() {
+                        continue;
+                    }
+                    if !crate::remote_target::is_connected_token(&token) {
+                        crate::ble::gatt_note(format!(
+                            "cast_keys action=skip conn={connection} reason=disconnected_device edges={}",
+                            remaining_edges.len()
+                        ));
+                        let _ = engine.send(EngineMessage::ReleaseSourceFrom {
+                            source: InputSource::Etw,
+                            device: token,
+                        });
+                        continue;
                     }
                     for edge in &remaining_edges {
                         crate::chromecast::note_etw_cast_edge(&token, *edge, Instant::now());
@@ -1675,6 +1704,13 @@ fn log_unique_pair_binds(pairs: Vec<(u16, String)>) {
 
 fn multi_remote_attribution_ready(binding: &BindingSet, expected: &[[u8; 6]]) -> bool {
     expected.len() <= 1 || binding.all_expected_connections_attributed(expected)
+}
+
+fn device_connected_for_etw(token: &str) -> bool {
+    if let Some(expected) = expected_address_from_env() {
+        return address_bytes_from_token(token).is_some_and(|address| address == expected);
+    }
+    crate::remote_target::is_connected_token(token)
 }
 
 /// 把绑定边沿送入映射引擎；8 个原生效果键先过 [`OrdinaryGate`]。

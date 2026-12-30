@@ -1637,7 +1637,6 @@ impl BleRuntime {
                                         | ConnectionPhase::Suspended
                                 )
                             })
-                            .or_else(|| candidates.first())
                             .map(|(other, _)| other.clone());
                         *active = chosen;
                     }
@@ -7236,6 +7235,9 @@ impl BleSession {
             // 断开/切换：旧遥控器的迟到按键不得再触发映射动作。
             // 多遥控器（2026-12-24）：按设备聚合，其他仍在线设备不受影响。
             note_link_session_active(false);
+            // 连接集合同步移除：Raw Input 过滤与 ETW 派发只认仍连接的设备，
+            // 否则断开后的遥控器（Chromecast HOGP 链路仍在）按键还会生效。
+            crate::remote_target::remove_connected(self.address);
             self.battery_monitor.take();
             let mut best_effort_failures = 0u32;
             let link_status = self.device.ConnectionStatus().ok();

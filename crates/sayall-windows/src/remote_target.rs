@@ -167,6 +167,18 @@ pub fn addresses() -> Vec<u64> {
     lock().addresses.iter().copied().collect()
 }
 
+/// 地址 token（12 位十六进制）是否仍属于已连接设备集合。
+/// ETW 派发用它拦住“应用里已断开、但系统 HOGP 链路还在发键”的旧设备。
+pub fn is_connected_token(token: &str) -> bool {
+    let text = token.trim();
+    if text.len() != 12 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return false;
+    }
+    u64::from_str_radix(text, 16)
+        .ok()
+        .is_some_and(|address| lock().addresses.contains(&address))
+}
+
 /// 文本（设备路径 / 设备实例 id）是否属于**任一**已连接/在用遥控器。
 pub fn matches_any(text: &str) -> bool {
     lock()
@@ -482,6 +494,13 @@ mod tests {
         add_connected(first);
         add_connected(second);
         assert_eq!(addresses(), vec![first, second]);
+        assert!(is_connected_token(&address_token(first)));
+        assert!(is_connected_token(&format!(
+            "  {}  ",
+            address_token(first).to_ascii_uppercase()
+        )));
+        assert!(!is_connected_token("not-a-token"));
+        assert!(!is_connected_token("ffffffffffff"));
         assert!(matches_any(&path));
         assert!(matches_any(&other_path));
         assert_eq!(get(), None, "加入集合不等于自动成为活动设备");
@@ -520,6 +539,7 @@ mod tests {
         remove_connected(second);
         assert_eq!(get(), None, "移除活动设备后清空活动态");
         assert_eq!(addresses(), vec![first]);
+        assert!(!is_connected_token(&address_token(second)));
         assert!(!matches_any(&other_path));
         assert!(matches_any(&path));
 

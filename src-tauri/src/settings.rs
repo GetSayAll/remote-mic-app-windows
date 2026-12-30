@@ -800,7 +800,15 @@ impl SettingsStore {
             Some(device_id) => self.load_device_button_mappings(device_id)?,
             None => self.load_button_mappings()?,
         };
-        let outcome = crate::personalized_configuration::build_export(&settings, &mappings);
+        let mut device_mappings = self.load_remote_button_mappings()?;
+        if let Some(token) = device_id.and_then(sayall_windows::remote_address_token) {
+            device_mappings.insert(token, mappings.clone());
+        }
+        let outcome = crate::personalized_configuration::build_export_with_devices(
+            &settings,
+            &mappings,
+            &device_mappings,
+        );
         let contents = serde_json::to_vec_pretty(&outcome.file)
             .map_err(|error| format!("序列化个性化配置失败：{error}"))?;
         fs::write(path, contents).map_err(|error| format!("写入个性化配置失败：{error}"))?;
@@ -839,6 +847,7 @@ impl SettingsStore {
             adoption,
             notices,
             mappings: imported_mappings,
+            device_mappings: imported_device_mappings,
         } = parsed;
 
         // 完整解析并宽容修复通过后才触碰应用配置，实现失败不改变现状。
@@ -874,14 +883,64 @@ impl SettingsStore {
             Ok(mappings) => mappings,
             Err(_) => return Ok(PersonalizedImportResult::InvalidFile),
         };
+        // 多遥控器：逐设备映射（`deviceButtonMappings`）按单条宽容修复；坏条目跳过，
+        // 不影响主映射与其他设备的恢复。
+        let mut imported_devices = BTreeMap::new();
+        let mut skipped_devices = 0u32;
+        for (token, raw) in imported_device_mappings {
+            let (mut device_mapping, repairs) = raw
+                .migrate_legacy_hold_repeat()
+                .migrate_preset_focus_profiles()
+                .migrate_per_button_replace()
+                .repaired_for_load();
+            log_button_mapping_repairs(&repairs);
+            device_mapping.replace.clear();
+            match device_mapping.normalized() {
+                Ok(normalized) => {
+                    imported_devices.insert(token, normalized);
+                }
+                Err(_) => skipped_devices = skipped_devices.saturating_add(1),
+            }
+        }
+        if skipped_devices > 0 {
+            sayall_windows::gatt_note(format!(
+                "personalized_configuration action=import device_mappings skipped={skipped_devices}"
+            ));
+        }
 
-        let previous_mappings = match device_id {
-            Some(device_id) => self
-                .load_device_button_mappings(device_id)
-                .unwrap_or_default(),
-            None => self.load_button_mappings().unwrap_or_default(),
-        };
-        self.replace_mapping_for_device(device_id, mappings.clone(), sync_legacy)?;
+        // 旧版文件没有按设备映射：沿用原行为作用于当前活动设备（无活动设备时写全局）；
+        // 新版文件恢复全部按设备映射，并对当前活动设备优先取对应条目，缺失时回落顶层映射。
+        let active_token = device_id.and_then(sayall_windows::remote_address_token);
+        let mut mappings = mappings;
+        if let Some(token) = active_token.as_deref() {
+            if let Some(active_mapping) = imported_devices.get(token) {
+                mappings = active_mapping.clone();
+            } else {
+                imported_devices.insert(token.to_owned(), mappings.clone());
+            }
+        }
+
+        let previous_remote_file = self.load_remote_button_mappings_file().ok();
+        let previous_global = self.load_button_mappings().unwrap_or_default();
+        let update_legacy = active_token.is_none() || sync_legacy;
+        let apply_result: Result<(), String> = (|| {
+            if !imported_devices.is_empty() {
+                self.merge_remote_button_mappings(&imported_devices)?;
+            }
+            if update_legacy {
+                self.replace_button_mappings(mappings.clone())?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = apply_result {
+            if let Some(snapshot) = previous_remote_file.as_ref() {
+                let _ = self.restore_remote_button_mappings_file(snapshot);
+            }
+            if update_legacy {
+                let _ = self.replace_button_mappings(previous_global.clone());
+            }
+            return Err(error);
+        }
 
         let adoption_for_update = adoption.clone();
         let update_result = self.update("导入个性化配置", move |settings| {
@@ -939,8 +998,13 @@ impl SettingsStore {
             }
         });
         if let Err(error) = update_result {
-            // 失败不改变现状：映射回滚到导入前。
-            let _ = self.replace_mapping_for_device(device_id, previous_mappings, sync_legacy);
+            // 失败不改变现状：恢复导入前的按设备文件与全局映射。
+            if let Some(snapshot) = previous_remote_file.as_ref() {
+                let _ = self.restore_remote_button_mappings_file(snapshot);
+            }
+            if update_legacy {
+                let _ = self.replace_button_mappings(previous_global);
+            }
             return Err(error);
         }
 
@@ -1415,6 +1479,29 @@ impl SettingsStore {
         }
     }
 
+    /// 导入多遥控器映射：按设备 token 合并进 `remote-button-mappings.json`，
+    /// 不删除本机其他设备的已有映射。
+    fn merge_remote_button_mappings(
+        &self,
+        imported: &BTreeMap<String, ButtonMappings>,
+    ) -> Result<(), String> {
+        let _guard = lock(&self.remote_access);
+        let mut file = self.load_remote_button_mappings_file()?;
+        file.version = 1;
+        for (token, mappings) in imported {
+            file.devices.insert(token.clone(), mappings.clone());
+        }
+        self.write_remote_button_mappings_file(&file)
+    }
+
+    fn restore_remote_button_mappings_file(
+        &self,
+        snapshot: &RemoteButtonMappingsFile,
+    ) -> Result<(), String> {
+        let _guard = lock(&self.remote_access);
+        self.write_remote_button_mappings_file(snapshot)
+    }
+
     fn write_remote_button_mappings_file(
         &self,
         file: &RemoteButtonMappingsFile,
@@ -1538,20 +1625,6 @@ impl SettingsStore {
             }
         }
         self.load_button_mappings()
-    }
-
-    fn replace_mapping_for_device(
-        &self,
-        device_id: Option<&str>,
-        mappings: ButtonMappings,
-        sync_legacy: bool,
-    ) -> Result<ButtonMappings, String> {
-        match device_id {
-            Some(device_id) => {
-                self.replace_device_button_mappings(device_id, mappings, sync_legacy)
-            }
-            None => self.replace_button_mappings(mappings),
-        }
     }
 
     /// 按 BLE 地址 token 直接写某台遥控器的映射（组合动作引用清理等内部联动）。
@@ -3041,6 +3114,198 @@ mod tests {
         assert!(!xiaomi_after
             .actions
             .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn multi_remote_personalized_export_restores_all_devices_and_keeps_local_extras() {
+        use sayall_windows::raw_input::RemoteButton;
+        use sayall_windows::send_input::{ButtonAction, ButtonActions, KeyChord, KeyCode};
+
+        let suffix = format!("{}-{}", std::process::id(), line!());
+        let base = std::env::temp_dir().join(format!("sayall-test-multi-config-{suffix}"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let export_path = base.join("export.json");
+        let store = SettingsStore::new(base.join("settings.json"));
+        let xiaomi_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-c0:5d:39:c2:d9:db";
+        let cast_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-47:54:51:45:a8:2a";
+        let extra_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-e8:55:40:b1:b7:6b";
+
+        let mut xiaomi = ButtonMappings::default();
+        xiaomi.actions.insert(
+            RemoteButton::Menu,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Tab],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        let mut chromecast = ButtonMappings::default();
+        chromecast.actions.insert(
+            RemoteButton::Youtube,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Escape],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        let mut extra = ButtonMappings::default();
+        extra.actions.insert(
+            RemoteButton::Back,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Backspace],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        store
+            .save_device_button_mappings(xiaomi_id, xiaomi.clone(), true)
+            .unwrap();
+        store
+            .save_device_button_mappings(cast_id, chromecast.clone(), false)
+            .unwrap();
+        store
+            .export_personalized_configuration_for_device(&export_path, Some(cast_id))
+            .unwrap();
+        let exported: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&export_path).unwrap()).unwrap();
+        assert_eq!(exported["formatVersion"], 1);
+        assert!(exported["buttonMappings"]["actions"]
+            .get("youtube")
+            .is_some());
+        assert!(exported["deviceButtonMappings"]
+            .get("c05d39c2d9db")
+            .is_some());
+        assert!(exported["deviceButtonMappings"]
+            .get("47545145a82a")
+            .is_some());
+        // 旧版 Windows 忽略未知字段后仍能从顶层 buttonMappings 导入当前设备映射。
+        let mut old_client_view = exported.clone();
+        old_client_view
+            .as_object_mut()
+            .unwrap()
+            .remove("deviceButtonMappings");
+        assert!(matches!(
+            crate::personalized_configuration::parse_import(old_client_view.to_string().as_bytes())
+                .unwrap()
+                .mappings,
+            ImportedMappings::Legacy(_)
+        ));
+
+        // 模拟换机/覆盖：清空两台已导出设备，并保留本机额外的第三台设备。
+        store
+            .replace_device_button_mappings(xiaomi_id, ButtonMappings::default(), false)
+            .unwrap();
+        store
+            .replace_device_button_mappings(cast_id, ButtonMappings::default(), false)
+            .unwrap();
+        store
+            .save_device_button_mappings(extra_id, extra.clone(), false)
+            .unwrap();
+        let PersonalizedImportResult::Imported(outcome) = store
+            .import_personalized_configuration_for_device(&export_path, Some(cast_id), false)
+            .unwrap()
+        else {
+            panic!("新格式多设备配置必须可导入");
+        };
+        assert_eq!(outcome.button_mappings.actions, chromecast.actions);
+        assert_eq!(
+            store
+                .load_device_button_mappings(xiaomi_id)
+                .unwrap()
+                .actions,
+            xiaomi.actions
+        );
+        assert_eq!(
+            store.load_device_button_mappings(cast_id).unwrap().actions,
+            chromecast.actions
+        );
+        assert_eq!(
+            store.load_device_button_mappings(extra_id).unwrap().actions,
+            extra.actions
+        );
+        // Chromecast 导入不覆盖全局 legacy（仍是小米的映射）。
+        assert_eq!(
+            store.load_button_mappings().unwrap().actions,
+            xiaomi.actions
+        );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn old_personalized_file_without_device_map_still_imports_to_active_remote() {
+        use sayall_windows::raw_input::RemoteButton;
+        use sayall_windows::send_input::{ButtonAction, ButtonActions, KeyChord, KeyCode};
+
+        let suffix = format!("{}-{}", std::process::id(), line!());
+        let base = std::env::temp_dir().join(format!("sayall-test-old-config-{suffix}"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let import_path = base.join("old-export.json");
+        let store = SettingsStore::new(base.join("settings.json"));
+        let xiaomi_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-c0:5d:39:c2:d9:db";
+        let cast_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-47:54:51:45:a8:2a";
+
+        let mut xiaomi = ButtonMappings::default();
+        xiaomi.actions.insert(
+            RemoteButton::Back,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Escape],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        store
+            .save_device_button_mappings(xiaomi_id, xiaomi.clone(), true)
+            .unwrap();
+        let imported_old = ButtonMappings::default();
+        std::fs::write(
+            &import_path,
+            serde_json::to_string(&serde_json::json!({
+                "formatVersion": 1,
+                "buttonMappings": imported_old,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let PersonalizedImportResult::Imported(outcome) = store
+            .import_personalized_configuration_for_device(&import_path, Some(cast_id), false)
+            .unwrap()
+        else {
+            panic!("旧版单映射文件必须可导入");
+        };
+        assert!(outcome.button_mappings.actions.is_empty());
+        assert!(store
+            .load_device_button_mappings(cast_id)
+            .unwrap()
+            .actions
+            .is_empty());
+        assert_eq!(
+            store
+                .load_device_button_mappings(xiaomi_id)
+                .unwrap()
+                .actions,
+            xiaomi.actions,
+            "旧版文件只作用于当前活动设备，不覆盖其他遥控器"
+        );
 
         let _ = std::fs::remove_dir_all(base);
     }

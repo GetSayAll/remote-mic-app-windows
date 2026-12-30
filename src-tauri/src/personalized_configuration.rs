@@ -4,8 +4,11 @@
 //! Mac 仓库 `Sources/RemoteMic/AppSettings.swift`）。Windows 导出时同时写入
 //! Mac 能直接导入的核心字段与两份 Windows 扩展：
 //!
-//! - `buttonMappings`：Windows 原生按键映射（schema 8 原样，旧版 Windows 导入
-//!   本文件时忽略未知字段、仍能恢复按键配置）；
+//! - `buttonMappings`：Windows 原生按键映射（当前活动设备/单设备兼容字段）；
+//!   旧版 Windows 导入本文件时忽略未知字段、仍能恢复按键配置；
+//! - `deviceButtonMappings`：多遥控器的按设备映射（键 = BLE 地址 token）。
+//!   旧版 Windows 与 Mac 都会忽略该未知键；新版 Windows 导入时用它恢复全部
+//!   遥控器映射，旧文件缺少该字段时仍按 `buttonMappings` 恢复活动设备；
 //! - `windows`：Windows 平台独有设置（音频端点、外观、图标、登录启动等）。
 //!
 //! Mac 的 JSONDecoder 会忽略未知键，因此同一份文件两端都能导入：Mac 只读核心，
@@ -105,6 +108,8 @@ pub struct ParsedPersonalizedConfiguration {
     pub adoption: SettingAdoption,
     pub notices: Vec<ImportNotice>,
     pub mappings: ImportedMappings,
+    /// 多遥控器：按 BLE 地址 token 保存的映射（旧文件为空）。
+    pub device_mappings: BTreeMap<String, ButtonMappings>,
 }
 
 // ===== 文件结构 =====
@@ -154,6 +159,8 @@ pub struct PersonalizedConfigurationFile {
     // === Windows 扩展 ===
     #[serde(skip_serializing_if = "Option::is_none")]
     pub button_mappings: Option<ButtonMappings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_button_mappings: Option<BTreeMap<String, ButtonMappings>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows: Option<WindowsPlatformSettings>,
 }
@@ -207,6 +214,8 @@ struct PersonalizedConfigurationWire {
     continuous_recording_power_binding_backup: Option<serde_json::Value>,
     #[serde(default)]
     button_mappings: Option<ButtonMappings>,
+    #[serde(default)]
+    device_button_mappings: Option<serde_json::Value>,
     #[serde(default)]
     windows: Option<WindowsPlatformSettings>,
 }
@@ -322,6 +331,14 @@ pub struct ExportOutcome {
 }
 
 pub fn build_export(settings: &AppSettings, mappings: &ButtonMappings) -> ExportOutcome {
+    build_export_with_devices(settings, mappings, &BTreeMap::new())
+}
+
+pub fn build_export_with_devices(
+    settings: &AppSettings,
+    mappings: &ButtonMappings,
+    device_mappings: &BTreeMap<String, ButtonMappings>,
+) -> ExportOutcome {
     let mut converter = MacConverter::default();
     for (button, actions) in &mappings.actions {
         let Some(name) = mac_button_name(*button) else {
@@ -403,6 +420,7 @@ pub fn build_export(settings: &AppSettings, mappings: &ButtonMappings) -> Export
             voice_key_mode: None,
             continuous_recording_power_binding_backup: None,
             button_mappings: Some(mappings.clone()),
+            device_button_mappings: (!device_mappings.is_empty()).then(|| device_mappings.clone()),
             windows: Some(windows),
         },
         unconvertible_actions: converter.unconvertible_actions,
@@ -686,11 +704,36 @@ pub fn parse_import(
         }
     };
 
+    let device_mappings = parse_device_button_mappings(file.device_button_mappings.as_ref());
+
     Ok(ParsedPersonalizedConfiguration {
         adoption,
         notices,
         mappings,
+        device_mappings,
     })
+}
+
+/// 多遥控器映射（`deviceButtonMappings`）逐条宽容读取：
+/// token 必须是 12 位十六进制 BLE 地址（归一为小写），单条映射损坏只跳过该条。
+fn parse_device_button_mappings(
+    value: Option<&serde_json::Value>,
+) -> BTreeMap<String, ButtonMappings> {
+    const MAX_DEVICE_MAPPINGS: usize = 64;
+    let Some(entries) = value.and_then(serde_json::Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let mut mappings = BTreeMap::new();
+    for (raw_token, raw_mapping) in entries.iter().take(MAX_DEVICE_MAPPINGS) {
+        let token = raw_token.trim().to_ascii_lowercase();
+        if token.len() != 12 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        if let Ok(parsed) = serde_json::from_value::<ButtonMappings>(raw_mapping.clone()) {
+            mappings.insert(token, parsed);
+        }
+    }
+    mappings
 }
 
 fn parse_language(token: &str) -> Result<AppLanguage, PersonalizedConfigurationError> {
