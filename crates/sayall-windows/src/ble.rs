@@ -1610,6 +1610,14 @@ impl BleRuntime {
         };
         let result = link.disconnect();
         if result.is_ok() {
+            // 显式断开即使当前没有活跃 BleSession（连接中/失败态残留）也要从
+            // 已连接地址集合移除，Raw Input 与 ETW 都不再接受这台设备。
+            let disconnected_address = lock(&self.devices)
+                .get(&key)
+                .and_then(|device_id| crate::bluetooth_address_from_device_id(device_id));
+            if let Some(address) = disconnected_address {
+                crate::remote_target::remove_connected(address);
+            }
             let was_active = {
                 let active = lock(&self.active_key);
                 active.as_deref() == Some(key.as_str())
