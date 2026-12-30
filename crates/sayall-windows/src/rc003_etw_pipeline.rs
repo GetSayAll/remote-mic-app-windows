@@ -398,11 +398,9 @@ impl BindingSet {
 
     /// 发现响应：已知非目标的连接忽略（防误绑）；命中目标的连接各自绑定。
     fn observe_discovery(&mut self, connection: u16, expected: &[[u8; 6]], fresh: bool) {
-        let authoritative = self.addresses.get(&connection).copied();
-        let mut target = match authoritative {
+        let target = match self.addresses.get(&connection).copied() {
             Some(address) if !expected.is_empty() && !expected.contains(&address) => return,
-            Some(address) if !expected.is_empty() => Some(address),
-            Some(_) => None,
+            Some(address) => (!expected.is_empty()).then_some(address),
             None => {
                 // 只有唯一预期地址、且该地址尚未被另一个连接占用时才敢推断；
                 // 否则新连接会抢走旧遥控器的 token（2.0.31 双小米三键失效根因）。
@@ -415,9 +413,6 @@ impl BindingSet {
                 }
             }
         };
-        if authoritative.is_some() {
-            target = authoritative.filter(|address| expected.contains(address));
-        }
         let state = self.states.entry(connection).or_default();
         state.observe_discovery_expected(connection, target, fresh && target.is_some());
     }

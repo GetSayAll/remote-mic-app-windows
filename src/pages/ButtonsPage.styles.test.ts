@@ -80,11 +80,17 @@ describe("按键页结构与样式同步", () => {
 
   it("设备卡片行与键位方案胶囊行一样单行横向滚动、隐藏滚动条并支持拖拽/方向键/滚轮", () => {
     const rule = styles.match(/(?:^|\n)\.remote-card-row\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toContain("padding: 8px");
+    expect(rule).toContain("margin: -6px");
     expect(rule).toContain("flex-wrap: nowrap");
     expect(rule).toContain("overflow-x: auto");
     expect(rule).toContain("overflow-y: hidden");
     expect(rule).toContain("scrollbar-width: none");
     expect(rule).toContain("justify-content: flex-start");
+    expect(styles).toContain("body.pointer-nav .remote-device-card:focus-visible { outline: none; }");
+    expect(styles).toMatch(
+      /\.connection-device-card \.card-title-row p\s*\{[^}]*white-space:\s*nowrap/,
+    );
     expect(pageSource).toContain('@wheel="handleRemoteCardsWheel"');
     expect(pageSource).toContain('@keydown="handleRemoteCardsKeydown"');
     expect(pageSource).toContain('@pointerdown="startRemoteCardsDrag"');

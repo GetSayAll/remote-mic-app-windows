@@ -8317,15 +8317,29 @@ pub(crate) fn clear_attribution_probe(address: u64) {
     }
 }
 
-fn set_attribution_probe(address: u64, active: bool) {
+fn begin_attribution_probe(address: u64) {
     let mut slot = GATT_ATTRIBUTION_PROBE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *slot = Some(GattAttributionProbe {
         address,
-        active,
+        active: true,
         updated_at: Instant::now(),
     });
+}
+
+/// 刷新完成：仅在标记仍属于本次探测时转入「等待中继送达」；若发现帧已
+/// 提前绑定并清掉标记，不得重新挂回旧地址。
+fn finish_attribution_probe(address: u64) {
+    let mut slot = GATT_ATTRIBUTION_PROBE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(probe) = slot.as_mut() {
+        if probe.address == address {
+            probe.active = false;
+            probe.updated_at = Instant::now();
+        }
+    }
 }
 
 fn perform_uncached_service_refresh(address: u64) -> Result<usize, PlatformError> {
@@ -8384,12 +8398,12 @@ pub(crate) fn spawn_gatt_attribution_probe(address: u64) {
             let _serial = GATT_REFRESH_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            set_attribution_probe(address, true);
+            begin_attribution_probe(address);
             let outcome = perform_uncached_service_refresh(address);
             log_uncached_service_refresh(outcome);
             // 刷新返回后 ETW 中继仍可能有约 100–300ms 的批量延迟：保留标记等待
             // 发现帧送达；发现帧绑定成功时会被 clear_attribution_probe 提前清掉。
-            set_attribution_probe(address, false);
+            finish_attribution_probe(address);
             thread::sleep(GATT_ATTRIBUTION_PROBE_LINGER);
             clear_attribution_probe(address);
         });
