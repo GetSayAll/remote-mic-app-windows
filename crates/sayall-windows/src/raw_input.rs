@@ -356,6 +356,25 @@ pub fn normalize_device_path(path: &str) -> String {
     path.trim().to_ascii_lowercase()
 }
 
+/// 从 Raw Input 设备路径解析 BLE 地址（`..._rev&..._<12 位十六进制>#...`）。
+/// 用于把离线/暂停设备的热插拔与按键唤醒归因到对应设备；解析不出返回 None。
+pub fn remote_address_from_path(path: &str) -> Option<u64> {
+    let normalized = normalize_device_path(path);
+    // 路径形如 `\\?\hid#{guid}_dev_vid&012717_pid&32b8_rev&00a4_<12hex>#instance`；
+    // 前面还有一段 `#` 分隔的接口 GUID，不能只取第一个 `#` 之前。
+    for segment in normalized.split('#') {
+        let Some((_, token)) = segment.rsplit_once('_') else {
+            continue;
+        };
+        if token.len() == 12 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            if let Ok(address) = u64::from_str_radix(token, 16) {
+                return Some(address);
+            }
+        }
+    }
+    None
+}
+
 /// 指定目标后，Raw Input 报文是否属于"应用正在用的那支"（2026-10-13 现场，纯逻辑便于单测）。
 ///
 /// - `target = Some(address)`：**只认这个地址**——绑定路径与同地址的其他实例路径都算；
@@ -1205,6 +1224,18 @@ mod tests {
         assert_eq!(filter_paths_for_targets(&paths, &[]), paths);
         // 一个都不匹配：返回空（绝不退回未过滤集合）。
         assert!(filter_paths_for_targets(&paths, &[0x9999_9999_9999]).is_empty());
+
+        // 离线设备不在已连接集合里，唤醒仍必须从路径解析出它自己的地址。
+        assert_eq!(remote_address_from_path(first_path), Some(0xc05d_39c2_d9db));
+        assert_eq!(
+            remote_address_from_path(&second_path.to_uppercase()),
+            Some(0xe855_40b1_b76b)
+        );
+        assert_eq!(remote_address_from_path(third_path), Some(0x0011_2233_4455));
+        assert_eq!(
+            remote_address_from_path(r"\\?\HID#VID_2717&PID_32B8&REV_00A4#instance"),
+            None
+        );
     }
 
     #[test]

@@ -2740,6 +2740,7 @@ const visibleDeviceSnapshots = computed(() =>
 );
 let devicePollTimer: ReturnType<typeof setInterval> | undefined;
 let knownActiveDeviceId = "";
+let activeDeviceObserved = false;
 
 async function reloadMappingsForActiveDevice(): Promise<void> {
   await reloadMappingsFromBackend();
@@ -2797,8 +2798,18 @@ async function refreshRemoteDevices(): Promise<void> {
     if (unmounted) return;
     deviceSnapshots.value = next;
     const active = next.find((device) => device.active);
-    if (!active) return;
-    if (knownActiveDeviceId === "") {
+    if (!active) {
+      const hadActiveDevice = knownActiveDeviceId !== "";
+      activeDeviceObserved = true;
+      knownActiveDeviceId = "";
+      if (hadActiveDevice) {
+        await resetMappingStateForDeviceSwitch();
+        await reloadMappingsForActiveDevice();
+      }
+      return;
+    }
+    if (!activeDeviceObserved) {
+      activeDeviceObserved = true;
       knownActiveDeviceId = active.deviceId;
       void revealActiveRemoteCard("auto");
       return;

@@ -58,6 +58,9 @@ impl RecoveryBudget {
 
     /// 已暂停的历史设备遇到真实按键 / HID 出现 / 链路恢复观察：给一次新的受冷却窗口。
     pub fn start_assisted(&mut self, now: Instant) -> bool {
+        if !self.paused {
+            return false;
+        }
         if self
             .last_assist
             .is_some_and(|last| now.saturating_duration_since(last) < self.assist_cooldown)
@@ -290,6 +293,7 @@ mod tests {
         let base = Instant::now();
         let mut budget = RecoveryBudget::new(Duration::from_secs(60), 3, Duration::from_secs(5));
         budget.start_episode(base);
+        assert!(!budget.start_assisted(base), "未暂停时辅助恢复不生效");
         for index in 0..3u64 {
             budget.record_attempt(base + Duration::from_secs(index));
         }

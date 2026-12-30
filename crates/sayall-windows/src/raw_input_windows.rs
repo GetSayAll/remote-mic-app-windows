@@ -3,7 +3,8 @@ use crate::chromecast::CastKeyTracker;
 use crate::key_gate;
 use crate::raw_input::{
     button_for_usage, decode_report_usages, normalize_device_path, parse_raw_hid_body,
-    DevicePathError, InputSource, RawInputPhase, RawInputSnapshot, RawKeyboardEvent, RemoteButton,
+    remote_address_from_path, DevicePathError, InputSource, RawInputPhase, RawInputSnapshot,
+    RawKeyboardEvent, RemoteButton,
 };
 use crate::PlatformError;
 use std::cell::RefCell;
@@ -278,6 +279,97 @@ struct ListenerContext {
     xiaomi_keyboard_down: BTreeMap<String, BTreeMap<RemoteButton, Instant>>,
     /// 多小米：按设备记录上一份 HID usage 集合，用于计算按下/松开沿。
     xiaomi_hid_usages: BTreeMap<String, BTreeSet<u16>>,
+    /// 暂停恢复辅助：记录每台设备最近一次按下的键盘键与时刻，过滤自动重复沿。
+    wake_keys_down: BTreeMap<String, BTreeMap<u32, Instant>>,
+    /// 暂停恢复辅助：每台设备最近一次按键唤醒时刻（防止连按/重复报告灌队列）。
+    last_activity_wake: BTreeMap<String, Instant>,
+    /// 暂停恢复辅助：按设备记录上一份 HID usage 集合，只在新按下沿唤醒。
+    wake_hid_usages: BTreeMap<String, BTreeSet<u16>>,
+}
+
+const REMOTE_ACTIVITY_WAKE_COOLDOWN: Duration = Duration::from_secs(1);
+
+fn notify_remote_activity_wake(
+    context: &mut ListenerContext,
+    wake_address: Option<u64>,
+    wake_key: &str,
+    now: Instant,
+) {
+    if context
+        .last_activity_wake
+        .get(wake_key)
+        .is_some_and(|last| now.saturating_duration_since(*last) < REMOTE_ACTIVITY_WAKE_COOLDOWN)
+    {
+        return;
+    }
+    context.last_activity_wake.insert(wake_key.to_owned(), now);
+    crate::key_suppressor::notify_remote_hid_activity_for(wake_address);
+}
+
+fn track_remote_wake_key(
+    context: &mut ListenerContext,
+    wake_address: Option<u64>,
+    wake_key: &str,
+    key_id: u32,
+    pressed: bool,
+    now: Instant,
+) {
+    if pressed {
+        let new_down = {
+            let keys = context
+                .wake_keys_down
+                .entry(wake_key.to_owned())
+                .or_default();
+            let new_down = keys.get(&key_id).map_or(true, |last| {
+                now.saturating_duration_since(*last) >= REMOTE_ACTIVITY_WAKE_COOLDOWN
+            });
+            keys.insert(key_id, now);
+            new_down
+        };
+        if new_down {
+            notify_remote_activity_wake(context, wake_address, wake_key, now);
+        }
+    } else {
+        let now_empty = context
+            .wake_keys_down
+            .get_mut(wake_key)
+            .is_some_and(|keys| {
+                keys.remove(&key_id);
+                keys.is_empty()
+            });
+        if now_empty {
+            context.wake_keys_down.remove(wake_key);
+        }
+    }
+}
+
+fn track_remote_hid_wake(
+    context: &mut ListenerContext,
+    wake_address: Option<u64>,
+    wake_key: &str,
+    report: &[u8],
+    native_vk: Option<u32>,
+    now: Instant,
+) {
+    if wake_address.is_none() {
+        return;
+    }
+    let wake_on_report = if native_vk.is_some() {
+        true
+    } else {
+        decode_report_usages(report).ok().is_some_and(|usages| {
+            let previous = context
+                .wake_hid_usages
+                .insert(wake_key.to_owned(), usages.clone())
+                .unwrap_or_default();
+            usages
+                .iter()
+                .any(|usage| button_for_usage(*usage).is_some() && !previous.contains(usage))
+        })
+    };
+    if wake_on_report {
+        notify_remote_activity_wake(context, wake_address, wake_key, now);
+    }
 }
 
 fn voice_f5_wake_edge(was_pressed: bool, is_pressed: bool) -> bool {
@@ -470,6 +562,9 @@ fn run_listener(
             cast_keys: BTreeMap::new(),
             xiaomi_keyboard_down: BTreeMap::new(),
             xiaomi_hid_usages: BTreeMap::new(),
+            wake_keys_down: BTreeMap::new(),
+            last_activity_wake: BTreeMap::new(),
+            wake_hid_usages: BTreeMap::new(),
         });
     });
     // 每次监听器启动重置"目标兜底路径"的日志标记（2026-10-13）。
@@ -716,8 +811,10 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
                     // 不必等退避到期（只提前，不延后/不门控）。
                     // 只在确实绑定到遥控器时发出——`paths` 已由
                     // `scan_raw_input_devices` 过滤为匹配设备。
-                    let arrived_address = crate::remote_target::match_token(&device_path)
-                        .and_then(|token| u64::from_str_radix(&token, 16).ok());
+                    // 离线/暂停设备不在已连接地址集合里，必须从热插拔路径本身解析地址，
+                    // 否则只能退回活动设备，无法唤醒对应历史遥控器。
+                    let arrived_address = remote_address_from_path(&device_path)
+                        .or_else(|| remote_address_from_path(&found));
                     notify_device_arrived(arrived_address);
                 } else if was_unbound && is_remote {
                     // 此前未绑定、遥控器接口已出现但暂未选出唯一路径：保持等待。
@@ -1000,6 +1097,45 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             // 的直接证据，也是把「设备根本没发报文」与「报文被路径过滤丢弃」
             // 区分开的唯一线索（2026-09-18 现场正是无法区分这两者才迟迟定不了位）。
             if crate::raw_input::device_path_matches_xiaomi_remote(&normalized) {
+                // 失配报文不进入映射引擎，但仍可作为对应离线设备的真实按键
+                // 唤醒信号（另一支在线时，休眠历史遥控器的 HID 节点可能仍在）。
+                let wake_address = remote_address_from_path(&normalized);
+                let wake_key = wake_address
+                    .map(crate::remote_target::address_token)
+                    .unwrap_or_else(|| normalized.clone());
+                let wake_now = Instant::now();
+                if header.dwType == RIM_TYPEKEYBOARD.0 && body.len() >= size_of::<RAWKEYBOARD>() {
+                    let keyboard = unsafe { body.as_ptr().cast::<RAWKEYBOARD>().read_unaligned() };
+                    let event = RawKeyboardEvent {
+                        make_code: keyboard.MakeCode,
+                        flags: keyboard.Flags,
+                        virtual_key: keyboard.VKey,
+                        message: keyboard.Message,
+                    };
+                    let key_id = (u32::from(event.make_code) << 16) | u32::from(event.virtual_key);
+                    track_remote_wake_key(
+                        context,
+                        wake_address,
+                        &wake_key,
+                        key_id,
+                        event.is_pressed(),
+                        wake_now,
+                    );
+                } else if header.dwType == RIM_TYPEHID.0 {
+                    if let Ok(reports) = parse_raw_hid_body(body) {
+                        for report in reports {
+                            let native_vk = crate::chromecast::native_vk_for_hid_report(report);
+                            track_remote_hid_wake(
+                                context,
+                                wake_address,
+                                &wake_key,
+                                report,
+                                native_vk,
+                                wake_now,
+                            );
+                        }
+                    }
+                }
                 let (count, first) = {
                     let mut state = context.snapshot.lock().unwrap();
                     state.stale_remote_event_count += 1;
@@ -1051,6 +1187,11 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
         // 同时作为按键边沿的设备标识（手势状态按设备隔离）。
         let matched_address = crate::remote_target::activate_matching(&normalized);
         let device = matched_address.map(crate::remote_target::address_token);
+        // 离线/暂停设备不在已连接地址集合里：唤醒归因直接从设备路径解析地址。
+        let wake_address = matched_address.or_else(|| remote_address_from_path(&normalized));
+        let wake_key = wake_address
+            .map(crate::remote_target::address_token)
+            .unwrap_or_else(|| normalized.clone());
         let is_chromecast_device = matched_address.is_some_and(|address| {
             crate::ble::remote_model_for_address(address) == Some(crate::RemoteModel::Chromecast)
         });
@@ -1091,8 +1232,8 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             // 主监听器统一把已归因的小米遥控器语音 F5 转发给抑制器与
             // BLE 立即重连逻辑，避免第二个注册窗口相互覆盖。
             // 任意已归因的遥控器按下沿都刷新「遥控器此刻在工作」证据（2026-12-13：
-            // 用户按 OK 键唤醒，提示写的却是「按任意键」）。唤醒重连仍只给语音 F5，
-            // 避免方向键长按的 typematic 重复沿灌满重连消息队列。
+            // 用户按 OK 键唤醒，提示写的却是「按任意键」）。普通键只在新按下沿
+            // 按地址触发唤醒并带冷却，过滤长按 typematic 重复沿。
             if event.is_pressed() {
                 crate::key_suppressor::observe_remote_key();
             }
@@ -1100,7 +1241,17 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 let pressed = event.is_pressed();
                 let wake_reconnect = voice_f5_wake_edge(context.remote_voice_f5_pressed, pressed);
                 context.remote_voice_f5_pressed = pressed;
-                crate::key_suppressor::observe_remote_voice_f5_for(wake_reconnect, matched_address);
+                crate::key_suppressor::observe_remote_voice_f5_for(wake_reconnect, wake_address);
+            } else {
+                let key_id = (u32::from(event.make_code) << 16) | u32::from(event.virtual_key);
+                track_remote_wake_key(
+                    context,
+                    wake_address,
+                    &wake_key,
+                    key_id,
+                    event.is_pressed(),
+                    now,
+                );
             }
             // 设备已归因的键盘事件交给引擎（additive：普通键的映射投递
             // 只走本通道，钩子不再按 VK 吞键）。
@@ -1161,6 +1312,7 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 if let Some(vk) = native_vk {
                     crate::key_gate::arm_chromecast_native(vk);
                 }
+                track_remote_hid_wake(context, wake_address, &wake_key, report, native_vk, now);
                 if is_chromecast_device {
                     // 多 Chromecast：Raw Input 路径自带精确设备地址 token；A3 的
                     // HOGP 报告优先从这里进入按键引擎，ETW 同边沿由共享表吸收。

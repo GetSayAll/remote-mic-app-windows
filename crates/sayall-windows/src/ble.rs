@@ -1885,18 +1885,11 @@ impl BleRuntime {
     }
 
     fn link_key_for_address(&self, address: Option<u64>) -> Option<String> {
-        if let Some(address) = address {
+        if address.is_some() {
             let links = lock(&self.links);
             let devices = lock(&self.devices);
-            if let Some((key, _)) = links.iter().find(|(key, _)| {
-                devices
-                    .get(*key)
-                    .and_then(|device_id| crate::bluetooth_address_from_device_id(device_id))
-                    .is_some_and(|candidate| candidate == address)
-            }) {
-                return Some(key.clone());
-            }
-            return None;
+            let key = key_for_address_in(&devices, None, address)?;
+            return links.contains_key(&key).then_some(key);
         }
         lock(&self.active_key).clone()
     }
@@ -1982,6 +1975,21 @@ impl Drop for BleRuntime {
             let _ = housekeeping.join();
         }
     }
+}
+
+fn key_for_address_in(
+    devices: &BTreeMap<String, String>,
+    active_key: Option<&str>,
+    address: Option<u64>,
+) -> Option<String> {
+    if let Some(address) = address {
+        return devices.iter().find_map(|(key, device_id)| {
+            crate::bluetooth_address_from_device_id(device_id)
+                .is_some_and(|candidate| candidate == address)
+                .then(|| key.clone())
+        });
+    }
+    active_key.map(str::to_owned)
 }
 
 /// 当前活动设备是否仍算「在线/建链中」而不触发离线回退。
@@ -5023,10 +5031,14 @@ fn assist_paused_reconnect(
     }
     let now = Instant::now();
     // 失败尝试本身会诱发 HID arrival（issue #206）：刚结束的尝试后立即到达
-    // 不能当作真实唤醒，否则暂停后会被自己的 arrival 无限复活。
-    if last_attempt_finished.is_some_and(|finished| {
-        now.saturating_duration_since(finished) < AUTO_RECOVERY_ASSIST_COOLDOWN
-    }) {
+    // 不能当作真实唤醒，否则暂停后会被自己的 arrival 无限复活。真实按键
+    // （hidi）不在此列，用户刚暂停后按遥控器应立即尝试恢复。
+    let self_induced = matches!(trigger, "device_arrived" | "link_connected");
+    if self_induced
+        && last_attempt_finished.is_some_and(|finished| {
+            now.saturating_duration_since(finished) < AUTO_RECOVERY_ASSIST_COOLDOWN
+        })
+    {
         gatt_note(format!(
             "ble_recovery phase=skipped reason=post_attempt_quiet_window trigger={trigger}"
         ));
@@ -10350,6 +10362,29 @@ mod tests {
         ));
         assert!(recovery.is_paused());
         assert!(deadline.is_none());
+
+        // 真实按键（hidi）在刚失败后仍应被接受，不被自身 HID arrival 安静窗误伤。
+        let mut recovery = RecoveryBudget::new(
+            AUTO_RECOVERY_WINDOW,
+            AUTO_RECOVERY_MAX_ATTEMPTS,
+            AUTO_RECOVERY_ASSIST_COOLDOWN,
+        );
+        recovery.start_episode(Instant::now());
+        recovery.pause();
+        let mut deadline = None;
+        assert!(assist_paused_reconnect(
+            &no_session,
+            &preferred,
+            false,
+            &mut recovery,
+            &mut backoff,
+            &mut deadline,
+            &state,
+            Some(Instant::now()),
+            "hidi",
+        ));
+        assert!(!recovery.is_paused());
+        assert!(deadline.is_some());
     }
 
     #[test]
@@ -10387,6 +10422,35 @@ mod tests {
         assert!(phase_is_online_for_active(ConnectionPhase::Connecting));
         assert!(!phase_is_online_for_active(ConnectionPhase::Reconnecting));
         assert!(!phase_is_online_for_active(ConnectionPhase::Disconnected));
+    }
+
+    #[test]
+    fn wake_address_routes_offline_remote_and_unknown_does_not_fall_back_to_active() {
+        let first = "BluetoothLE#BluetoothLE00:11:22:33:44:55-C0:5D:39:C2:D9:DB";
+        let second = "BluetoothLE#BluetoothLE00:11:22:33:44:55-E8:55:40:B1:B7:6B";
+        let devices = BTreeMap::from([
+            ("tok-a".to_owned(), first.to_owned()),
+            ("tok-b".to_owned(), second.to_owned()),
+        ]);
+        assert_eq!(
+            key_for_address_in(&devices, Some("tok-a"), None).as_deref(),
+            Some("tok-a")
+        );
+        assert_eq!(
+            key_for_address_in(
+                &devices,
+                Some("tok-a"),
+                bluetooth_address_from_device_id(second)
+            )
+            .as_deref(),
+            Some("tok-b"),
+            "离线历史设备按其地址路由，而不是退回当前活动设备"
+        );
+        assert_eq!(
+            key_for_address_in(&devices, Some("tok-a"), Some(0x0011_2233_4455)),
+            None,
+            "未知地址不得误唤醒活动设备"
+        );
     }
 
     #[test]

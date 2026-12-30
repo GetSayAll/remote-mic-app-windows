@@ -186,12 +186,6 @@ impl SettingsStore {
         })
     }
 
-    /// 多遥控器：操作某支遥控器（按键/语音）时切换当前活动设备（对齐 Mac
-    /// `selectRemoteProfile`）。设备若还不在列表里会补进列表。
-    pub fn save_active_remote_id(&self, device_id: String) -> Result<(), String> {
-        self.remember_remote_device(device_id)
-    }
-
     /// 多遥控器（2026-12-31）：启动时按 Windows 当前配对状态清理已删除配对的设备。
     /// 现场：用户在系统设置里删掉旧遥控器配对（以及重配换地址）后，旧记录仍在
     /// `remote_devices` 里被无限自动重连，连接页顶部一直挂着「正在寻找遥控器」
@@ -231,7 +225,6 @@ impl SettingsStore {
         })?;
         Ok(removed)
     }
-
     /// 连接验证通过（ATVV Ready/Streaming）后记录设备，不改活动选择。
     /// 失败/未就绪的连接不得调用，避免留下幽灵设备进入自动重连。
     pub fn remember_verified_remote_device(&self, device_id: String) -> Result<bool, String> {
@@ -294,16 +287,18 @@ impl SettingsStore {
             settings
                 .remote_devices
                 .retain(|known| sayall_windows::device_token(known) != token);
-            let removes_active = settings
+            if settings
                 .active_remote_id
                 .as_deref()
-                .is_some_and(|id| sayall_windows::device_token(id) == token);
-            let removes_selected = settings
+                .is_some_and(|id| sayall_windows::device_token(id) == token)
+            {
+                settings.active_remote_id = None;
+            }
+            if settings
                 .selected_remote_id
                 .as_deref()
-                .is_some_and(|id| sayall_windows::device_token(id) == token);
-            if removes_active || removes_selected {
-                settings.active_remote_id = None;
+                .is_some_and(|id| sayall_windows::device_token(id) == token)
+            {
                 settings.selected_remote_id = None;
             }
             settings.chromecast_voice_modes.remove(&token);
@@ -2547,7 +2542,7 @@ mod tests {
         {
             let base = mapping_test_dir("settings-verified-remote");
             let path = base.join("settings.json");
-            let store = SettingsStore::new(path);
+            let store = SettingsStore::new(path.clone());
             let device = "BluetoothLE#BluetoothLE00:11:22:33:44:55-C0:5D:39:C2:D9:DB";
             let token = sayall_windows::remote_address_token(device).unwrap();
 
@@ -2609,6 +2604,18 @@ mod tests {
                 .get(&token)
                 .is_none());
             assert!(store.load_remote_device_identities().get(&token).is_none());
+
+            // 异常状态：活动设备是另一支、旧单值字段残留被移除设备时，只清匹配字段。
+            let other = "BluetoothLE#BluetoothLE00:11:22:33:44:55-12:34:56:78:9A:BC";
+            store.remember_remote_device(other.to_owned()).unwrap();
+            let mut json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            json["selected_remote_id"] = serde_json::json!(device);
+            std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+            store.forget_remote_device(device).unwrap();
+            let loaded = store.load().unwrap();
+            assert_eq!(loaded.active_remote_id.as_deref(), Some(other));
+            assert!(loaded.selected_remote_id.is_none());
             let _ = std::fs::remove_dir_all(base);
         }
     }

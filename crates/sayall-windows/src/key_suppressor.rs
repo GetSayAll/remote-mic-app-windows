@@ -382,6 +382,14 @@ mod windows_impl {
         observe_remote_voice_f5_for(wake_reconnect, None);
     }
 
+    /// 原始输入观察到已归因遥控器的按键活动：按地址发给 BLE 唤醒回调。
+    /// 调用方负责压掉自动重复沿并做冷却，避免 typematic 灌满重连队列。
+    pub fn notify_remote_hid_activity_for(device_address: Option<u64>) {
+        if let Some(notify) = REMOTE_HID_ACTIVITY_NOTIFY.get() {
+            notify(device_address);
+        }
+    }
+
     pub fn observe_remote_voice_f5_for(wake_reconnect: bool, device_address: Option<u64>) {
         REMOTE_F5_RAW_OBSERVED.fetch_add(1, Ordering::Relaxed);
         LAST_REMOTE_F5_MS.store(now_ms().max(1), Ordering::Relaxed);
@@ -390,9 +398,7 @@ mod windows_impl {
             crate::ble::gatt_note(
                 "voice_f5_raw edge=down wake_reconnect=true grace_refreshed=true".to_owned(),
             );
-            if let Some(notify) = REMOTE_HID_ACTIVITY_NOTIFY.get() {
-                notify(device_address);
-            }
+            notify_remote_hid_activity_for(device_address);
         }
     }
 
@@ -477,9 +483,9 @@ mod windows_impl {
 
 #[cfg(windows)]
 pub use windows_impl::{
-    arm_grace, observe_remote_key, observe_remote_voice_f5, observe_remote_voice_f5_for,
-    remote_key_activity_within, remote_voice_activity_within, set_link_guard_active,
-    set_remote_hid_activity_notify, set_session_active, VoiceKeySuppressor,
+    arm_grace, notify_remote_hid_activity_for, observe_remote_key, observe_remote_voice_f5,
+    observe_remote_voice_f5_for, remote_key_activity_within, remote_voice_activity_within,
+    set_link_guard_active, set_remote_hid_activity_notify, set_session_active, VoiceKeySuppressor,
 };
 
 #[cfg(windows)]

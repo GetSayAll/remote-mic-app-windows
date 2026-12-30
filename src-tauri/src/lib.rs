@@ -850,6 +850,8 @@ struct AppState {
     transcripts: Arc<transcripts::TranscriptStore>,
     /// 回眸允许列表的读-改-写串行化锁（添加/移除不得交错覆盖）。
     transcript_allowlist_lock: std::sync::Mutex<()>,
+    /// 多遥控器：串行化“移除设备”与后台活动设备/身份回写，避免移除被旧快照写回。
+    remote_device_mutation: Arc<std::sync::Mutex<()>>,
     /// 用户主动触发的诊断上传（公开构建无传输层，界面不显示入口）。
     diagnostic_upload: Arc<DiagnosticUploadService>,
 }
@@ -1779,16 +1781,23 @@ async fn remove_remote_device(
 ) -> Result<ConnectionSnapshot, String> {
     let platform = Arc::clone(&state.platform);
     let settings = state.settings.clone();
+    let mutation = Arc::clone(&state.remote_device_mutation);
     tauri::async_runtime::spawn_blocking(move || {
-        let snapshot = platform
-            .forget_remote_device(device_id.clone())
-            .map_err(sayall_windows::PlatformError::into_public)
-            .map_err(|error| error.to_string())?;
-        if let Err(error) = settings.forget_remote_device(&device_id) {
-            sayall_windows::gatt_note(format!(
-                "settings feature=application action=forget_remote phase=completed terminal_result=failed reason={error} retryable=true"
-            ));
-        }
+        let snapshot = {
+            let _guard = mutation
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let snapshot = platform
+                .forget_remote_device(device_id.clone())
+                .map_err(sayall_windows::PlatformError::into_public)
+                .map_err(|error| error.to_string())?;
+            if let Err(error) = settings.forget_remote_device(&device_id) {
+                sayall_windows::gatt_note(format!(
+                    "settings feature=application action=forget_remote phase=completed terminal_result=failed reason={error} retryable=true"
+                ));
+            }
+            snapshot
+        };
         sayall_windows::button_profiles::refresh_button_profile_overlay();
         Ok::<ConnectionSnapshot, String>(snapshot)
     })
@@ -6573,6 +6582,7 @@ pub fn run() {
             // 统计独立于 settings.json：其它构建/版本写设置时不会覆盖统计字段。
             let usage_statistics_path = settings_path.with_file_name(usage::USAGE_FILE_NAME);
             let settings = SettingsStore::new(settings_path);
+            let remote_device_mutation = Arc::new(std::sync::Mutex::new(()));
             // 向导迁移判定：必须在任何设置写入之前执行（首次引入时的老用户直接标记
             // 完成，全新安装从欢迎开始；设计稿 §6.2）。失败不阻断启动，命令层会重试。
             //
@@ -6972,6 +6982,7 @@ pub fn run() {
             {
                 let active_platform = Arc::clone(&platform);
                 let active_settings = settings.clone();
+                let active_remote_mutation = Arc::clone(&remote_device_mutation);
                 if let Err(error) = std::thread::Builder::new()
                     .name("sayall-active-remote".to_owned())
                     .spawn(move || {
@@ -6996,6 +7007,9 @@ pub fn run() {
                             active_settings.load_remote_device_identities();
                         loop {
                             std::thread::sleep(std::time::Duration::from_secs(1));
+                            let _mutation = active_remote_mutation
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
                             let snapshots = active_platform.remote_device_snapshots();
                             let present_device_tokens: std::collections::BTreeSet<String> = snapshots
                                 .iter()
@@ -7401,6 +7415,7 @@ pub fn run() {
                 ),
                 transcripts: transcript_store,
                 transcript_allowlist_lock: std::sync::Mutex::new(()),
+                remote_device_mutation,
                 diagnostic_upload,
             });
             // 首次进入回眸不必等待磁盘扫描：启动稳定后在后台预热一次快照缓存。

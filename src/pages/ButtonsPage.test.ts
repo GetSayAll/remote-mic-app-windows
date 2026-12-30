@@ -3174,6 +3174,49 @@ describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector
     page.unmount();
   });
 
+  it("当前设备移除后清理旧编辑区，重新出现活动设备时重载映射", async () => {
+    const rc003 = remoteSnapshot("remote-rc003", "rc003", { remoteName: "MI RC" }, true);
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValueOnce([rc003]);
+    const pollCallbacks: Array<() => void> = [];
+    const nativeSetInterval = window.setInterval.bind(window);
+    const intervalSpy = vi.spyOn(window, "setInterval").mockImplementation(((
+      handler: TimerHandler,
+      timeout?: number,
+    ) => {
+      if (timeout === 1000 && typeof handler === "function") {
+        pollCallbacks.push(handler as () => void);
+      }
+      return nativeSetInterval(handler, timeout);
+    }) as typeof window.setInterval);
+    const page = await mountPage();
+    await waitForCards(page, 1);
+    const homeCard = page
+      .findAll(".mapping-card")
+      .find((card) => card.find(".mapping-card-title strong").text() === "主页键")!;
+    await homeCard.findAll(".mapping-cell")[0]!.trigger("click");
+    await flushPromises();
+    expect(page.find(".mapping-editor-host").exists()).toBe(true);
+
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([]);
+    const mappingCalls = vi.mocked(getButtonMappings).mock.calls.length;
+    for (const callback of pollCallbacks) await callback();
+    await vi.waitFor(() => {
+      expect(page.find(".mapping-editor-host").exists()).toBe(false);
+      expect(vi.mocked(getButtonMappings).mock.calls.length).toBeGreaterThan(mappingCalls);
+    });
+
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([rc003]);
+    const mappingCallsAfterRemoval = vi.mocked(getButtonMappings).mock.calls.length;
+    for (const callback of pollCallbacks) await callback();
+    await vi.waitFor(() => {
+      expect(vi.mocked(getButtonMappings).mock.calls.length).toBeGreaterThan(
+        mappingCallsAfterRemoval,
+      );
+    });
+    page.unmount();
+    intervalSpy.mockRestore();
+  });
+
   it("当前设备切换后把选中卡片滚到可见区域", async () => {
     const first = remoteSnapshot("remote-a", "rc001", { remoteName: "MI RC 1" }, true);
     const second = remoteSnapshot("remote-b", "rc003", { remoteName: "MI RC 2" }, false);
