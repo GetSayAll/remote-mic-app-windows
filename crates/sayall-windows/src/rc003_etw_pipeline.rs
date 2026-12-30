@@ -526,12 +526,9 @@ fn resolve_cast_token(
     if candidates.len() == 1 {
         return Some(candidates[0].0.clone());
     }
-    if let Some(active) = crate::remote_target::get() {
-        let active = crate::remote_target::address_token(active);
-        if candidates.iter().any(|(token, _)| *token == active) {
-            return Some(active);
-        }
-    }
+    // 多候选且没有唯一证据（Discovery 无负载 / 硬件型号未知）时不猜：
+    // 宁可等第一条通知携带负载形态或 Raw Input token 再绑定，也不能把
+    // 两支遥控器绑到同一个活动设备 token（2.0.28 真机两 Home 都开 Chrome 的根因）。
     None
 }
 
