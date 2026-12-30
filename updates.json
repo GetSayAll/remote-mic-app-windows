@@ -251,15 +251,15 @@
         "windows"
       ],
       "tag": {
-        "zh": "预览版",
-        "en": "Preview"
+        "zh": "正式版",
+        "en": "Release"
       },
       "version": "2.0.7",
-      "channel": "preview",
+      "channel": "release",
       "featured": false,
       "title": {
-        "zh": "Windows 2.0.7 预览版",
-        "en": "Windows 2.0.7 Preview"
+        "zh": "Windows 2.0.7",
+        "en": "Windows 2.0.7"
       },
       "summary": {
         "zh": "新增会员中心与 Plus 会员：支持登录邮箱账号、查看会员状态、使用微信或支付宝开通 Plus，以及兑换码兑换；开通后可在侧栏「会员」查看和管理当前权益。",
