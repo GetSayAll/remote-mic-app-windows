@@ -10,12 +10,73 @@
 //!   bytes are reported as unsupported instead of being guessed.
 
 use crate::raw_input::{ButtonEdge, RemoteButton};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// 同一按键松开后短窗内的再次按下视为遥控器触点抖动/重复报告。
 /// 实测新款 A3 主页键会在 15–30ms 内发出两组按下/松开，若不合并会执行两次动作；
 /// 人类双击远大于该窗口，不影响正常连击。
 const CAST_KEY_BOUNCE_WINDOW: Duration = Duration::from_millis(60);
+
+/// 多 Chromecast 去重：A3 的按键先由 Raw Input（带精确设备路径/token）到达，
+/// ETW 中继约 200ms 后再送来同一按键。两边共享最近边沿表，后到的一侧吸收，
+/// 同时让 ETW 把连接句柄绑定到 Raw Input 的精确设备 token。
+struct RecentCastEdge {
+    source: &'static str,
+    device: String,
+    edge: ButtonEdge,
+    at: Instant,
+}
+
+static RECENT_CAST_EDGES: Mutex<Vec<RecentCastEdge>> = Mutex::new(Vec::new());
+
+fn note_cast_edge(source: &'static str, device: &str, edge: ButtonEdge, at: Instant) {
+    let mut edges = RECENT_CAST_EDGES.lock().unwrap_or_else(|p| p.into_inner());
+    edges.retain(|item| at.saturating_duration_since(item.at) < Duration::from_secs(2));
+    edges.push(RecentCastEdge {
+        source,
+        device: device.to_owned(),
+        edge,
+        at,
+    });
+}
+
+pub fn note_raw_cast_edge(device: &str, edge: ButtonEdge, at: Instant) {
+    note_cast_edge("raw", device, edge, at);
+}
+
+pub fn note_etw_cast_edge(device: &str, edge: ButtonEdge, at: Instant) {
+    note_cast_edge("etw", device, edge, at);
+}
+
+fn same_edge(left: &ButtonEdge, right: &ButtonEdge) -> bool {
+    left.button == right.button && left.is_pressed == right.is_pressed
+}
+
+/// ETW 到达时取走对应 Raw Input 边沿并返回其精确设备 token（同按键/按下沿）。
+pub fn take_recent_raw_cast_edge(edge: ButtonEdge, within: Duration) -> Option<String> {
+    let now = Instant::now();
+    let mut edges = RECENT_CAST_EDGES.lock().unwrap_or_else(|p| p.into_inner());
+    edges.retain(|item| now.saturating_duration_since(item.at) < Duration::from_secs(2));
+    let index = edges.iter().position(|item| {
+        item.source == "raw"
+            && same_edge(&item.edge, &edge)
+            && now.saturating_duration_since(item.at) <= within
+    })?;
+    Some(edges.remove(index).device)
+}
+
+/// Raw Input 到达时检查 ETW 是否已先派发同一边沿（反方向防御）。
+pub fn recent_etw_cast_edge(edge: ButtonEdge, within: Duration) -> bool {
+    let now = Instant::now();
+    let mut edges = RECENT_CAST_EDGES.lock().unwrap_or_else(|p| p.into_inner());
+    edges.retain(|item| now.saturating_duration_since(item.at) < Duration::from_secs(2));
+    edges.iter().any(|item| {
+        item.source == "etw"
+            && same_edge(&item.edge, &edge)
+            && now.saturating_duration_since(item.at) <= within
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CastKeyNotification {
@@ -257,6 +318,35 @@ impl CastKeyTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_cast_edges_dedup_one_to_one_and_expire() {
+        let now = Instant::now();
+        let press = ButtonEdge {
+            button: RemoteButton::Home,
+            is_pressed: true,
+        };
+        let release = ButtonEdge {
+            button: RemoteButton::Home,
+            is_pressed: false,
+        };
+        note_raw_cast_edge("aaaaaaaaaaaa", press, now);
+        note_raw_cast_edge("aaaaaaaaaaaa", release, now);
+        assert_eq!(
+            take_recent_raw_cast_edge(press, Duration::from_millis(800)),
+            Some("aaaaaaaaaaaa".to_owned())
+        );
+        assert_eq!(
+            take_recent_raw_cast_edge(press, Duration::from_millis(800)),
+            None
+        );
+        assert_eq!(
+            take_recent_raw_cast_edge(release, Duration::from_millis(800)),
+            Some("aaaaaaaaaaaa".to_owned())
+        );
+        note_etw_cast_edge("bbbbbbbbbbbb", press, now);
+        assert!(recent_etw_cast_edge(press, Duration::from_millis(300)));
+    }
 
     #[test]
     fn maps_a3_hid_reports_to_native_virtual_keys() {

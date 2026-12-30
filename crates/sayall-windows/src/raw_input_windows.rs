@@ -1,11 +1,13 @@
 use crate::button_mapping::EngineMessage;
+use crate::chromecast::CastKeyTracker;
 use crate::key_gate;
 use crate::raw_input::{
-    decode_report_usages, normalize_device_path, parse_raw_hid_body, DevicePathError,
+    decode_report_usages, normalize_device_path, parse_raw_hid_body, DevicePathError, InputSource,
     RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
 };
 use crate::PlatformError;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -270,6 +272,8 @@ struct ListenerContext {
     /// 还没收到过报告；间隔 ≥ `REPORT_FLOW_LOG_GAP` 时落一行。
     last_report_at: Option<Instant>,
     last_scan: Option<RawInputScanSignature>,
+    /// 多 Chromecast：按设备 token 独立维护 HID 报告边沿解码状态。
+    cast_keys: BTreeMap<String, CastKeyTracker>,
 }
 
 fn voice_f5_wake_edge(was_pressed: bool, is_pressed: bool) -> bool {
@@ -459,6 +463,7 @@ fn run_listener(
             binding_present: !selected_path.is_empty(),
             last_report_at: None,
             last_scan: Some(scan.signature()),
+            cast_keys: BTreeMap::new(),
         });
     });
     // 每次监听器启动重置"目标兜底路径"的日志标记（2026-10-13）。
@@ -1036,8 +1041,11 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
         // 多遥控器（2026-12-24，对齐 Mac「操作实体遥控器时页面自动切到对应设备」）：
         // 报文来自集合里的哪一支，哪一支就成为当前活动设备（界面/按键页跟随），
         // 同时作为按键边沿的设备标识（手势状态按设备隔离）。
-        let device = crate::remote_target::activate_matching(&normalized)
-            .map(crate::remote_target::address_token);
+        let matched_address = crate::remote_target::activate_matching(&normalized);
+        let device = matched_address.map(crate::remote_target::address_token);
+        let is_chromecast_device = matched_address.is_some_and(|address| {
+            crate::ble::remote_model_for_address(address) == Some(crate::RemoteModel::Chromecast)
+        });
         let now = Instant::now();
         let raw_event_count = {
             let mut state = context.snapshot.lock().unwrap();
@@ -1104,8 +1112,39 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             }
         } else if header.dwType == RIM_TYPEHID.0 {
             for report in parse_raw_hid_body(body).map_err(|error| error.to_string())? {
-                if let Some(vk) = crate::chromecast::native_vk_for_hid_report(report) {
+                let native_vk = crate::chromecast::native_vk_for_hid_report(report);
+                if let Some(vk) = native_vk {
                     crate::key_gate::arm_chromecast_native(vk);
+                }
+                if is_chromecast_device {
+                    // 多 Chromecast：Raw Input 路径自带精确设备地址 token；A3 的
+                    // HOGP 报告优先从这里进入按键引擎，ETW 同边沿由共享表吸收。
+                    if let Some(token) = device.as_deref() {
+                        let tracker = context.cast_keys.entry(token.to_owned()).or_default();
+                        let (_, edges) = tracker.edges_for_at(report, now);
+                        for edge in edges {
+                            if crate::chromecast::recent_etw_cast_edge(
+                                edge,
+                                Duration::from_millis(300),
+                            ) {
+                                continue;
+                            }
+                            crate::chromecast::note_raw_cast_edge(token, edge, now);
+                            crate::ble::gatt_note(format!(
+                                "cast_key edge button={:?} down={} source=hid",
+                                edge.button, edge.is_pressed
+                            ));
+                            let _ = context.engine.send(EngineMessage::SourceEdgeFrom {
+                                source: InputSource::RawInput,
+                                device: token.to_owned(),
+                                edge,
+                                at: now,
+                            });
+                        }
+                    }
+                    continue;
+                }
+                if native_vk.is_some() {
                     continue;
                 }
                 let usages = decode_report_usages(report).map_err(|error| error.to_string())?;

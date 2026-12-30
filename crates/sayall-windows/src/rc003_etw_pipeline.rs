@@ -472,6 +472,69 @@ fn release_cast_connection(
     device
 }
 
+/// 未知 ETW 连接的精确 token 解析：优先 Raw Input 刚记录的设备 token，
+/// 其次按负载形态（8 字节旧款 A0 / 小尺寸 A3 HOGP）和 DIS 硬件型号匹配
+/// 尚未分配给其它连接的在线 Chromecast；仍歧义则返回 None 等待下一条证据。
+fn resolve_cast_token(
+    cast_states: &BTreeMap<u16, CastConnection>,
+    connection: u16,
+    payload_hint: Option<usize>,
+    raw_token: Option<&str>,
+) -> Option<String> {
+    let assigned: BTreeSet<String> = cast_states
+        .iter()
+        .filter(|(candidate, _)| **candidate != connection)
+        .filter_map(|(_, state)| state.token.clone())
+        .collect();
+    let live: Vec<(String, Option<String>)> = crate::ble::live_remote_sessions()
+        .into_iter()
+        .filter(|(_, model)| *model == crate::RemoteModel::Chromecast)
+        .map(|(address, _)| {
+            (
+                crate::remote_target::address_token(address),
+                crate::ble::remote_hardware_model(address).map(|model| model.to_ascii_uppercase()),
+            )
+        })
+        .collect();
+    if let Some(token) = raw_token {
+        if live.iter().any(|(candidate, _)| candidate == token) {
+            return Some(token.to_owned());
+        }
+    }
+    let candidates: Vec<(String, Option<String>)> = live
+        .into_iter()
+        .filter(|(token, _)| !assigned.contains(token))
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    if let Some(len) = payload_hint {
+        // 8 字节厂商通知是旧款 A0 布局；2–5 字节小报告是新款 A3 HOGP。
+        let prefer_a3 = matches!(len, 2 | 3 | 4 | 5);
+        let preferred: Vec<&(String, Option<String>)> = candidates
+            .iter()
+            .filter(|(_, hardware)| match hardware.as_deref() {
+                Some(model) if prefer_a3 => model.contains("A3"),
+                Some(model) => !model.contains("A3"),
+                None => false,
+            })
+            .collect();
+        if preferred.len() == 1 {
+            return Some(preferred[0].0.clone());
+        }
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].0.clone());
+    }
+    if let Some(active) = crate::remote_target::get() {
+        let active = crate::remote_target::address_token(active);
+        if candidates.iter().any(|(token, _)| *token == active) {
+            return Some(active);
+        }
+    }
+    None
+}
+
 const FRAME_QUEUE: usize = 4096;
 const TICK: Duration = Duration::from_millis(200);
 const STATS_EVERY: Duration = Duration::from_secs(1);
@@ -1017,12 +1080,26 @@ fn run_pipeline(
                 if cast_discoveries.insert(connection) {
                     crate::ble::gatt_note(format!("cast_keys notice=discovery conn={connection}"));
                 }
-                let state = cast_states.entry(connection).or_default();
-                if state.token.is_none() {
-                    state.token = cast_device_for_connection(&cast_connections, connection);
-                    crate::ble::gatt_note(format!(
-                        "cast_keys action=bind conn={connection} source=discovery"
-                    ));
+                let known_address_token = cast_connections.get(&connection).map(|address| {
+                    crate::remote_target::address_token(crate::bthport_etw::address_u64(address))
+                });
+                if !cast_states
+                    .get(&connection)
+                    .is_some_and(|state| state.token.is_some())
+                {
+                    let resolved = known_address_token
+                        .or_else(|| resolve_cast_token(&cast_states, connection, None, None));
+                    let state = cast_states.entry(connection).or_default();
+                    state.token = resolved;
+                    if state.token.is_some() {
+                        crate::ble::gatt_note(format!(
+                            "cast_keys action=bind conn={connection} source=discovery"
+                        ));
+                    } else {
+                        crate::ble::gatt_note(format!(
+                            "cast_keys notice=awaiting_token conn={connection} source=discovery"
+                        ));
+                    }
                 }
             }
             Ok(PipelineEvent::Frame(EtwFrame::CastNotification {
@@ -1055,18 +1132,8 @@ fn run_pipeline(
                 if known_non_cast {
                     continue;
                 }
-                let token = {
-                    let state = cast_states.entry(connection).or_default();
-                    if state.token.is_none() {
-                        // 发现帧可能早于中继附着丢失（A3 常驻 HOGP 无 ConnectionComplete）：
-                        // 首个通知仍按该连接地址/兜底 token 绑定。
-                        state.token = cast_device_for_connection(&cast_connections, connection);
-                        crate::ble::gatt_note(format!(
-                            "cast_keys action=bind conn={connection} source=first_notification"
-                        ));
-                    }
-                    state.token.clone()
-                };
+                // 先保留连接状态；token 在解码出边沿后结合 Raw Input/负载/硬件型号解析。
+                let _ = cast_states.entry(connection).or_default();
                 if truncated {
                     if !cast_truncated_logged {
                         cast_truncated_logged = true;
@@ -1113,7 +1180,58 @@ fn run_pipeline(
                     }
                     CastKeyNotification::Press(_) | CastKeyNotification::Release => {}
                 }
-                send_cast_edges(&edges, &engine, token.as_deref());
+                // Raw Input（A3 HOGP 报告）带精确设备路径 token 且通常早于 ETW
+                // ~200ms 到达：吸收同边沿避免双发，并把该连接绑定到精确 token。
+                let mut raw_token: Option<String> = None;
+                let mut remaining_edges = Vec::new();
+                for edge in edges {
+                    if let Some(token) = crate::chromecast::take_recent_raw_cast_edge(
+                        edge,
+                        std::time::Duration::from_millis(800),
+                    ) {
+                        raw_token = Some(token);
+                        crate::ble::gatt_note(format!(
+                            "cast_keys action=dedup conn={connection} source=hid"
+                        ));
+                    } else {
+                        remaining_edges.push(edge);
+                    }
+                }
+                let previous_token = cast_states
+                    .get(&connection)
+                    .and_then(|state| state.token.clone());
+                let resolved_token = previous_token.clone().or_else(|| {
+                    resolve_cast_token(
+                        &cast_states,
+                        connection,
+                        Some(payload.len()),
+                        raw_token.as_deref(),
+                    )
+                });
+                if let Some(token) = resolved_token {
+                    if previous_token.as_deref() != Some(token.as_str()) {
+                        if let Some(state) = cast_states.get_mut(&connection) {
+                            state.token = Some(token.clone());
+                        }
+                        crate::ble::gatt_note(format!(
+                            "cast_keys action=bind conn={connection} source={}",
+                            if raw_token.is_some() {
+                                "hid"
+                            } else {
+                                "payload_model"
+                            }
+                        ));
+                    }
+                    for edge in &remaining_edges {
+                        crate::chromecast::note_etw_cast_edge(&token, *edge, Instant::now());
+                    }
+                    send_cast_edges(&remaining_edges, &engine, Some(token.as_str()));
+                } else if !remaining_edges.is_empty() {
+                    crate::ble::gatt_note(format!(
+                        "cast_keys action=skip conn={connection} reason=no_device_token edges={}",
+                        remaining_edges.len()
+                    ));
+                }
             }
             // 帧适配器把 Disconnected 归一为 PipelineEvent::Disconnected；
             // 此处兜底任何未匹配的帧类型（防御性，不派发）。
@@ -1220,7 +1338,11 @@ fn run_pipeline(
                     })
                     .collect();
                 for connection in candidates {
-                    let token = cast_device_for_connection(&cast_connections, connection);
+                    let token = cast_connections.get(&connection).map(|address| {
+                        crate::remote_target::address_token(crate::bthport_etw::address_u64(
+                            address,
+                        ))
+                    });
                     let state = cast_states.entry(connection).or_default();
                     if state.token.is_none() {
                         state.token = token;

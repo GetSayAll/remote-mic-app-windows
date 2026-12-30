@@ -6967,6 +6967,11 @@ impl BleSession {
         // "MI RC"），标题会先跳一次短名再跳回完整型号名。它只是一次 Cached
         // 查询（实测 ~0.12 s），比"名字跳一下"便宜得多。
         let link_status = connected.device.ConnectionStatus().ok();
+        if connected.model == RemoteModel::Chromecast
+            && link_status == Some(BluetoothConnectionStatus::Connected)
+        {
+            note_chromecast_hardware_model(connected.address, &connected.device);
+        }
         if should_read_model_number(connected.model, link_status) {
             match read_remote_model(&connected.device) {
                 Some(model) => {
@@ -7018,6 +7023,12 @@ impl BleSession {
         // 型号只在 ATVV 会话完整建立后读取（2026-11-01）：纯展示信息。断链时跳过；
         // 失败保持 Unknown，不影响语音与后续重连。日志只记录型号枚举。
         let link_status = self.device.ConnectionStatus().ok();
+        if self.model == RemoteModel::Chromecast
+            && link_status == Some(BluetoothConnectionStatus::Connected)
+            && remote_hardware_model(self.address).is_none()
+        {
+            note_chromecast_hardware_model(self.address, &self.device);
+        }
         if should_read_model_number(self.model, link_status) {
             match read_remote_model(&self.device) {
                 Some(model) => {
@@ -7481,6 +7492,35 @@ static LIVE_REMOTE_ADDRESSES: Mutex<Vec<LiveRemoteSession>> = Mutex::new(Vec::ne
 
 /// 设备地址 → 型号（连接建立早期写入；供 ETW 管线按连接区分 Chromecast/RC003）。
 static KNOWN_REMOTE_MODELS: Mutex<Vec<(u64, RemoteModel)>> = Mutex::new(Vec::new());
+/// 设备地址 → DIS 2A24 硬件型号（如 A3 / A0 / RC003）。用于多 Chromecast 时区分
+/// 固件代际（A3 HOGP 走 Raw Input 的精确设备 token，A0 走 ETW 8 字节通知）。
+static KNOWN_HARDWARE_MODELS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+fn note_remote_hardware_model(address: u64, model: &str) {
+    let address = address & 0xFFFF_FFFF_FFFF;
+    let model = model.trim().to_ascii_uppercase();
+    if model.is_empty() {
+        return;
+    }
+    let mut models = KNOWN_HARDWARE_MODELS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = models.iter_mut().find(|(known, _)| *known == address) {
+        entry.1 = model;
+    } else {
+        models.push((address, model));
+    }
+}
+
+pub fn remote_hardware_model(address: u64) -> Option<String> {
+    let address = address & 0xFFFF_FFFF_FFFF;
+    KNOWN_HARDWARE_MODELS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|(known, _)| *known == address)
+        .map(|(_, model)| model.clone())
+}
 
 /// 多遥控器（2026-12-24）：连接早期记录设备型号（按 BLE 地址）。
 pub fn note_remote_model(address: u64, model: RemoteModel) {
@@ -8158,7 +8198,7 @@ fn read_remote_model(device: &BluetoothLEDevice) -> Option<RemoteModel> {
     model
 }
 
-fn read_model_number(service: &GattDeviceService) -> Option<RemoteModel> {
+fn read_model_number_string(service: &GattDeviceService) -> Option<String> {
     let operation = service
         .GetCharacteristicsForUuidWithCacheModeAsync(MODEL_NUMBER_UUID, BluetoothCacheMode::Cached)
         .ok()?;
@@ -8184,8 +8224,55 @@ fn read_model_number(service: &GattDeviceService) -> Option<RemoteModel> {
         return None;
     }
     let bytes = buffer_to_vec(&value.Value().ok()?).ok()?;
-    let model_number = String::from_utf8(bytes).ok()?;
-    remote_model_from_model_number(&model_number)
+    String::from_utf8(bytes)
+        .ok()
+        .map(|value| value.trim().to_owned())
+}
+
+fn read_model_number(service: &GattDeviceService) -> Option<RemoteModel> {
+    read_model_number_string(service).and_then(|model| remote_model_from_model_number(&model))
+}
+
+fn read_device_model_string(device: &BluetoothLEDevice) -> Option<String> {
+    let operation = device
+        .GetGattServicesForUuidWithCacheModeAsync(
+            DEVICE_INFORMATION_SERVICE_UUID,
+            BluetoothCacheMode::Cached,
+        )
+        .ok()?;
+    let result = wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_hw_model_service").ok()?;
+    if result.Status().ok()? != GattCommunicationStatus::Success {
+        return None;
+    }
+    let services = result.Services().ok()?;
+    if services.Size().ok()? != 1 {
+        return None;
+    }
+    let service = services.GetAt(0).ok()?;
+    let model = read_model_number_string(&service);
+    let _ = service.Close();
+    model
+}
+
+fn note_chromecast_hardware_model(address: u64, device: &BluetoothLEDevice) {
+    let Some(hw) = read_device_model_string(device) else {
+        return;
+    };
+    let hw = hw.trim().to_ascii_uppercase();
+    if hw.is_empty() {
+        return;
+    }
+    note_remote_hardware_model(address, &hw);
+    let kind = if hw.contains("A3") {
+        "a3"
+    } else if hw.contains("A0") {
+        "a0"
+    } else {
+        "other"
+    };
+    gatt_note(format!(
+        "ble_hw_model phase=completed terminal_result=passed source=gatt_2a24 firmware={kind}"
+    ));
 }
 
 fn buffer_to_vec(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
