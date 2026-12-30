@@ -8878,8 +8878,15 @@ fn buffer_to_vec(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
 /// 这样 ETW 观察到的发现响应连接可以唯一对应到本次刷新的目标地址。
 static GATT_REFRESH_LOCK: Mutex<()> = Mutex::new(());
 static GATT_ATTRIBUTION_PROBE: Mutex<Option<GattAttributionProbe>> = Mutex::new(None);
+/// 上一次无缓存刷新完成时刻：探测挂标前要等它在 ETW 中继里的迟到发现帧落地。
+static GATT_REFRESH_LAST_DONE: Mutex<Option<Instant>> = Mutex::new(None);
 const GATT_ATTRIBUTION_PROBE_LINGER: Duration = Duration::from_millis(900);
 const GATT_ATTRIBUTION_PROBE_WINDOW: Duration = Duration::from_millis(1500);
+/// 探测挂标前的静默窗：发现帧经 ETW/SYSTEM 服务中继约有 100–300ms 批量延迟，
+/// 必须覆盖上一次刷新（如 BLE 会话 Ready 触发的无缓存刷新）的迟到帧。否则
+/// 探测标记先于这些帧生效，会把上一支遥控器的连接误绑成探测目标
+/// （2026-12-31 真机：两支小米连接归属互换，按 Home 同时打开无线麦与 Chrome）。
+const GATT_ATTRIBUTION_SETTLE: Duration = Duration::from_millis(900);
 
 #[derive(Debug, Clone, Copy)]
 struct GattAttributionProbe {
@@ -8933,6 +8940,26 @@ fn finish_attribution_probe(address: u64) {
     }
 }
 
+fn note_gatt_refresh_done() {
+    let mut slot = GATT_REFRESH_LAST_DONE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = Some(Instant::now());
+}
+
+fn last_gatt_refresh_done() -> Option<Instant> {
+    *GATT_REFRESH_LAST_DONE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 探测挂标前还需等待的剩余静默时长（上一次刷新完成未满静默窗时）。
+fn attribution_probe_settle_wait(last_done: Option<Instant>, now: Instant) -> Option<Duration> {
+    let last_done = last_done?;
+    let elapsed = now.saturating_duration_since(last_done);
+    (elapsed < GATT_ATTRIBUTION_SETTLE).then(|| GATT_ATTRIBUTION_SETTLE - elapsed)
+}
+
 fn perform_uncached_service_refresh(address: u64) -> Result<usize, PlatformError> {
     let operation = BluetoothLEDevice::FromBluetoothAddressAsync(address).map_err(windows_error)?;
     let device = wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_refresh_device")?;
@@ -8975,7 +9002,9 @@ pub(crate) fn spawn_uncached_service_refresh(address: u64) {
             let _serial = GATT_REFRESH_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            log_uncached_service_refresh(perform_uncached_service_refresh(address));
+            let outcome = perform_uncached_service_refresh(address);
+            note_gatt_refresh_done();
+            log_uncached_service_refresh(outcome);
         });
 }
 
@@ -8989,8 +9018,16 @@ pub(crate) fn spawn_gatt_attribution_probe(address: u64) {
             let _serial = GATT_REFRESH_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // 锁已持有（不会再有新刷新），但上一次刷新的发现帧仍可能在 ETW
+            // 中继里批量排队；等它们落地后再挂探测标记，避免误绑上一支连接。
+            if let Some(wait) =
+                attribution_probe_settle_wait(last_gatt_refresh_done(), Instant::now())
+            {
+                thread::sleep(wait);
+            }
             begin_attribution_probe(address);
             let outcome = perform_uncached_service_refresh(address);
+            note_gatt_refresh_done();
             log_uncached_service_refresh(outcome);
             // 刷新返回后 ETW 中继仍可能有约 100–300ms 的批量延迟：保留标记等待
             // 发现帧送达；发现帧绑定成功时会被 clear_attribution_probe 提前清掉。
@@ -11128,5 +11165,33 @@ mod tests {
         let not_connected =
             connection_params_context_token(ConnectionParametersObservation::NotConnected);
         assert_eq!(not_connected, "params_status=not_connected");
+    }
+
+    /// 2026-12-31 真机：上一支无缓存刷新的迟到发现帧被新探测标记认领，两支
+    /// 小米连接地址互换。挂标前必须等满静默窗；无前序刷新或已过窗则不等。
+    #[test]
+    fn attribution_probe_settle_wait_covers_previous_refresh_relay_tail() {
+        let done = Instant::now();
+        assert_eq!(attribution_probe_settle_wait(None, done), None);
+        assert_eq!(
+            attribution_probe_settle_wait(Some(done), done),
+            Some(GATT_ATTRIBUTION_SETTLE)
+        );
+        let half = GATT_ATTRIBUTION_SETTLE / 2;
+        assert_eq!(
+            attribution_probe_settle_wait(Some(done), done + half),
+            Some(GATT_ATTRIBUTION_SETTLE - half)
+        );
+        assert_eq!(
+            attribution_probe_settle_wait(Some(done), done + GATT_ATTRIBUTION_SETTLE),
+            None
+        );
+        assert_eq!(
+            attribution_probe_settle_wait(
+                Some(done),
+                done + GATT_ATTRIBUTION_SETTLE + Duration::from_secs(5)
+            ),
+            None
+        );
     }
 }
