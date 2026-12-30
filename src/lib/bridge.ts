@@ -1084,9 +1084,12 @@ export async function getEffectiveButtonMappings(): Promise<ButtonMappings> {
 
 let phoneRemoteTitleTimer: number | undefined;
 let lastPhoneRemoteTitlesSignature = "";
+const phoneRemoteTitleChannels = new Set<"ios" | "web">();
 
-function startPhoneRemoteTitleSync(): void {
-  if (!isTauriRuntime() || phoneRemoteTitleTimer !== undefined) return;
+function startPhoneRemoteTitleSync(channel: "ios" | "web"): void {
+  if (!isTauriRuntime()) return;
+  phoneRemoteTitleChannels.add(channel);
+  if (phoneRemoteTitleTimer !== undefined) return;
   lastPhoneRemoteTitlesSignature = "";
   void syncPhoneRemoteButtonTitles().catch((error) => {
     console.error("[phone-remote] button titles", error);
@@ -1098,7 +1101,9 @@ function startPhoneRemoteTitleSync(): void {
   }, 1200);
 }
 
-function stopPhoneRemoteTitleSync(): void {
+function stopPhoneRemoteTitleSync(channel: "ios" | "web"): void {
+  phoneRemoteTitleChannels.delete(channel);
+  if (phoneRemoteTitleChannels.size > 0) return;
   if (phoneRemoteTitleTimer !== undefined) {
     window.clearInterval(phoneRemoteTitleTimer);
     phoneRemoteTitleTimer = undefined;
@@ -1119,10 +1124,13 @@ export async function startPhoneRemoteIos(): Promise<PhoneRemoteSnapshot> {
   } catch (error) {
     console.error("[phone-remote] button titles", error);
   }
-  return invoke<PhoneRemoteSnapshot>("start_phone_remote_ios");
+  const snapshot = await invoke<PhoneRemoteSnapshot>("start_phone_remote_ios");
+  startPhoneRemoteTitleSync("ios");
+  return snapshot;
 }
 
 export async function stopPhoneRemoteIos(): Promise<PhoneRemoteSnapshot> {
+  stopPhoneRemoteTitleSync("ios");
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
     snapshot.ios = {
@@ -1197,12 +1205,12 @@ export async function startPhoneRemoteWeb(
   const snapshot = await invoke<PhoneRemoteSnapshot>("start_phone_remote_web", {
     source,
   });
-  startPhoneRemoteTitleSync();
+  startPhoneRemoteTitleSync("web");
   return snapshot;
 }
 
 export async function stopPhoneRemoteWeb(): Promise<PhoneRemoteSnapshot> {
-  stopPhoneRemoteTitleSync();
+  stopPhoneRemoteTitleSync("web");
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
     snapshot.web = {
@@ -1557,7 +1565,13 @@ export async function connectRemote(deviceId: string): Promise<ConnectionSnapsho
   if (!isTauriRuntime()) {
     throw new Error("当前是浏览器预览，无法连接遥控器");
   }
-  return invoke<ConnectionSnapshot>("connect_remote", { deviceId });
+  const snapshot = await invoke<ConnectionSnapshot>("connect_remote", { deviceId });
+  try {
+    await syncPhoneRemoteButtonTitles();
+  } catch (error) {
+    console.error("[phone-remote] button titles", error);
+  }
+  return snapshot;
 }
 
 export async function disconnectRemote(): Promise<ConnectionSnapshot> {
@@ -1595,7 +1609,13 @@ export async function setActiveRemoteDevice(deviceId: string): Promise<Connectio
   if (!isTauriRuntime()) {
     return browserSnapshot.platform.connection;
   }
-  return invoke<ConnectionSnapshot>("set_active_remote_device", { deviceId });
+  const snapshot = await invoke<ConnectionSnapshot>("set_active_remote_device", { deviceId });
+  try {
+    await syncPhoneRemoteButtonTitles();
+  } catch (error) {
+    console.error("[phone-remote] button titles", error);
+  }
+  return snapshot;
 }
 
 export async function listAudioEndpoints(): Promise<AudioEndpoint[]> {
@@ -2209,7 +2229,13 @@ export async function resetButtonMappings(): Promise<ButtonMappings> {
   if (!isTauriRuntime()) {
     return { enabled: true, actions: {} };
   }
-  return invoke<ButtonMappings>("reset_button_mappings");
+  const saved = await invoke<ButtonMappings>("reset_button_mappings");
+  try {
+    await syncPhoneRemoteButtonTitles();
+  } catch (error) {
+    console.error("[phone-remote] button titles", error);
+  }
+  return saved;
 }
 
 /** 返回 false 表示用户在系统文件选择器中取消。 */

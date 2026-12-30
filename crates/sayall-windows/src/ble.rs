@@ -8283,6 +8283,80 @@ fn buffer_to_vec(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// 无缓存服务刷新与归因探测串行化：同一时刻只允许一次 GATT 发现请求，
+/// 这样 ETW 观察到的发现响应连接可以唯一对应到本次刷新的目标地址。
+static GATT_REFRESH_LOCK: Mutex<()> = Mutex::new(());
+static GATT_ATTRIBUTION_PROBE: Mutex<Option<GattAttributionProbe>> = Mutex::new(None);
+const GATT_ATTRIBUTION_PROBE_LINGER: Duration = Duration::from_millis(900);
+const GATT_ATTRIBUTION_PROBE_WINDOW: Duration = Duration::from_millis(1500);
+
+#[derive(Debug, Clone, Copy)]
+struct GattAttributionProbe {
+    address: u64,
+    active: bool,
+    updated_at: Instant,
+}
+
+/// 当前归因探测目标地址（正在进行，或刚结束仍在等待 ETW 中继送达发现响应）。
+pub(crate) fn attribution_probe_address() -> Option<u64> {
+    let probe = *GATT_ATTRIBUTION_PROBE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let probe = probe?;
+    (probe.active || probe.updated_at.elapsed() <= GATT_ATTRIBUTION_PROBE_WINDOW)
+        .then_some(probe.address)
+}
+
+/// 探测已成功绑定连接：立即撤掉标记，避免迟到发现帧串到下一支。
+pub(crate) fn clear_attribution_probe(address: u64) {
+    let mut slot = GATT_ATTRIBUTION_PROBE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.is_some_and(|probe| probe.address == address) {
+        *slot = None;
+    }
+}
+
+fn set_attribution_probe(address: u64, active: bool) {
+    let mut slot = GATT_ATTRIBUTION_PROBE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = Some(GattAttributionProbe {
+        address,
+        active,
+        updated_at: Instant::now(),
+    });
+}
+
+fn perform_uncached_service_refresh(address: u64) -> Result<usize, PlatformError> {
+    let operation = BluetoothLEDevice::FromBluetoothAddressAsync(address).map_err(windows_error)?;
+    let device = wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_refresh_device")?;
+    let count = (|| -> Result<usize, PlatformError> {
+        let operation = device
+            .GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)
+            .map_err(windows_error)?;
+        let result = wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_refresh_services")?;
+        let status = result.Status().map_err(windows_error)?;
+        require_success(status, "刷新 GATT 服务列表")?;
+        let count = result
+            .Services()
+            .ok()
+            .and_then(|list| list.Size().ok())
+            .unwrap_or(0);
+        Ok(count as usize)
+    })();
+    // 辅助设备对象用完即关，避免长期占用同一对端设备的服务句柄。
+    let _ = device.Close();
+    count
+}
+
+fn log_uncached_service_refresh(outcome: Result<usize, PlatformError>) {
+    match outcome {
+        Ok(count) => gatt_note(format!("gatt_refresh result=passed services={count}")),
+        Err(error) => gatt_note(format!("gatt_refresh result=failed reason={error}")),
+    }
+}
+
 /// 独立设备的一次 Uncached 全服务枚举（§5.4 绑定证据，fire-and-forget）。
 ///
 /// 应用主路径的 `GetGattServicesForUuidAsync(Uncached)` 可能被 Windows 直接
@@ -8293,33 +8367,31 @@ pub(crate) fn spawn_uncached_service_refresh(address: u64) {
     let _ = thread::Builder::new()
         .name("gatt-refresh".to_owned())
         .spawn(move || {
-            let outcome = (|| -> Result<usize, PlatformError> {
-                let operation =
-                    BluetoothLEDevice::FromBluetoothAddressAsync(address).map_err(windows_error)?;
-                let device = wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_refresh_device")?;
-                let count = (|| -> Result<usize, PlatformError> {
-                    let operation = device
-                        .GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)
-                        .map_err(windows_error)?;
-                    let result =
-                        wait_async(operation, GATT_ASYNC_TIMEOUT, "gatt_refresh_services")?;
-                    let status = result.Status().map_err(windows_error)?;
-                    require_success(status, "刷新 GATT 服务列表")?;
-                    let count = result
-                        .Services()
-                        .ok()
-                        .and_then(|list| list.Size().ok())
-                        .unwrap_or(0);
-                    Ok(count as usize)
-                })();
-                // 辅助设备对象用完即关，避免长期占用同一对端设备的服务句柄。
-                let _ = device.Close();
-                count
-            })();
-            match outcome {
-                Ok(count) => gatt_note(format!("gatt_refresh result=passed services={count}")),
-                Err(error) => gatt_note(format!("gatt_refresh result=failed reason={error}")),
-            }
+            let _serial = GATT_REFRESH_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            log_uncached_service_refresh(perform_uncached_service_refresh(address));
+        });
+}
+
+/// 多支小米同时在线且连接句柄尚无地址证据时，按地址串行发起一次无缓存 GATT
+/// 刷新；该次刷新产生的发现响应会命中 `attribution_probe_address()`，应用侧据此
+/// 把连接句柄精确绑定到该地址（不猜、不复用其它连接的 token）。
+pub(crate) fn spawn_gatt_attribution_probe(address: u64) {
+    let _ = thread::Builder::new()
+        .name("gatt-attribution-probe".to_owned())
+        .spawn(move || {
+            let _serial = GATT_REFRESH_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            set_attribution_probe(address, true);
+            let outcome = perform_uncached_service_refresh(address);
+            log_uncached_service_refresh(outcome);
+            // 刷新返回后 ETW 中继仍可能有约 100–300ms 的批量延迟：保留标记等待
+            // 发现帧送达；发现帧绑定成功时会被 clear_attribution_probe 提前清掉。
+            set_attribution_probe(address, false);
+            thread::sleep(GATT_ATTRIBUTION_PROBE_LINGER);
+            clear_attribution_probe(address);
         });
 }
 

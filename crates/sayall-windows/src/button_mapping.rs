@@ -1605,7 +1605,12 @@ impl ButtonMappingRuntime {
     /// 基础映射叠加当前键位方案后的有效映射。手机端按键标题要以这份为准，
     /// 否则切到 Chrome 等方案后仍显示基础方案的名称。
     pub fn effective_mappings(&self) -> ButtonMappings {
-        let base = self.mappings();
+        self.effective_mappings_for_base(self.mappings())
+    }
+
+    /// 指定基础映射 + 当前键位方案覆盖层。多遥控器：让手机标题跟随当前活动
+    /// 设备的按设备映射（活动设备映射由平台层解析），而不是固定全局映射。
+    pub fn effective_mappings_for_base(&self, base: ButtonMappings) -> ButtonMappings {
         let overlay = self.profile_overlay();
         merged_mappings(&base, overlay.as_ref())
     }

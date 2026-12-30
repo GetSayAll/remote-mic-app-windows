@@ -85,6 +85,9 @@ pub trait ButtonProfileHost: Send + Sync {
     /// 前台应用变化（可执行文件名；`None` = 无前台应用）。
     fn foreground_changed(&self, _executable: Option<&str>) {}
 
+    /// 基础映射或当前活动设备变化后重算覆盖层（覆盖层可能引用了旧基础映射）。
+    fn refresh(&self) {}
+
     /// 按键动作执行前同步当前前台应用，确保覆盖层与刚刚切换的 App 一致。
     fn sync_foreground(&self) {}
 
@@ -128,6 +131,13 @@ pub fn is_button_profile_host_available() -> bool {
     current_button_profile_host().is_available()
 }
 
+/// 基础映射或活动设备切换后重算当前键位方案覆盖层（未注入时 no-op）。
+pub fn refresh_button_profile_overlay() {
+    if is_button_profile_host_available() {
+        current_button_profile_host().refresh();
+    }
+}
+
 /// 会员组件推送访问状态（未注入时 no-op）。
 pub fn set_button_profile_access(access: ProfileAccess) {
     current_button_profile_host().set_access(access);
@@ -147,6 +157,7 @@ mod tests {
             Err("button_profile_host_unavailable".to_owned())
         );
         host.foreground_changed(Some("notepad.exe"));
+        host.refresh();
     }
 
     #[test]

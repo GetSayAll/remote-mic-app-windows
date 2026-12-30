@@ -641,7 +641,11 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
 .buttons-page .page-header h1 { font-size: 24px; margin: 0; }
 /* 头部对齐 Mac mappingPage：标题/副标题在左，遥控器卡片行贴右、底边对齐。 */
 .mapping-header { align-items: flex-end; gap: 14px; }
-.mapping-header-controls { flex: 1 1 auto; min-width: 0; display: flex; align-items: flex-end; justify-content: flex-end; }
+.mapping-header-controls { flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; justify-content: flex-end; }
+/* 多设备时卡片行自己横向滚动，标题区不得被挤压换行（2.0.31 现场：4 台设备时
+   「按键映射」被压成两行）。 */
+.mapping-header-copy h1,
+.mapping-header-copy .page-subtitle { white-space: nowrap; }
 /* 按键页副标题（2026-10-04）：一句话说明这页怎么用。 */
 .page-subtitle { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
 /* 副标题这一行兼作「全按键支持」开关的失败原因位（2026-10-10 定稿）：
@@ -1733,7 +1737,7 @@ html[data-theme="dark"] .member-badge { background: rgba(244, 114, 182, 0.2); co
   margin-inline: -3px;
   padding: 10px 3px 8px;
 }
-.mapping-header-copy { flex: 0 1 auto; min-width: 0; }
+.mapping-header-copy { flex: 0 0 auto; min-width: 0; }
 .mapping-page .page-header { margin-bottom: 0; }
 @media (max-width: 760px) {
   .mapping-header { flex-wrap: wrap; }

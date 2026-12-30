@@ -1784,6 +1784,7 @@ async fn set_active_remote_device(
             .set_active_remote_device(device_id.clone())
             .map_err(sayall_windows::PlatformError::into_public)
             .map_err(|error| error.to_string())?;
+        sayall_windows::button_profiles::refresh_button_profile_overlay();
         if let Err(error) = settings.save_active_remote_id(device_id) {
             sayall_windows::gatt_note(format!(
                 "settings feature=application action=save_active_remote phase=completed terminal_result=failed reason={error} retryable=true"
@@ -1818,12 +1819,14 @@ async fn connect_remote(
         if let Ok(device_mappings) = settings.load_remote_button_mappings() {
             platform.set_device_mappings(device_mappings);
         }
-        platform
+        let snapshot = platform
             .connect_remote(device_id)
             // 跨到前端的错误统一归并回公开的 `Gatt(String)` 形状（2026-09-22）：
             // 内部细分变体只服务结构化日志与文案分流，前端契约保持不变。
             .map_err(sayall_windows::PlatformError::into_public)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        sayall_windows::button_profiles::refresh_button_profile_overlay();
+        Ok::<ConnectionSnapshot, String>(snapshot)
     })
     .await
     .map_err(|error| format!("连接任务失败：{error}"))?
@@ -2389,14 +2392,15 @@ fn active_remote_syncs_legacy_mapping(platform: &dyn PlatformRuntime) -> bool {
     }
 }
 
-/// 手机遥控按键标题要用“基础映射 + 当前键位方案”的有效结果。
+/// 手机遥控按键标题要用「当前活动设备的基础映射 + 当前键位方案」的有效结果。
 #[tauri::command]
 fn get_effective_button_mappings(state: tauri::State<'_, AppState>) -> ButtonMappings {
+    let base = state.platform.button_mappings();
     state
         .platform
         .phone_remote_button_mapping()
-        .map(|runtime| runtime.effective_mappings())
-        .unwrap_or_else(|| state.platform.button_mappings())
+        .map(|runtime| runtime.effective_mappings_for_base(base.clone()))
+        .unwrap_or(base)
 }
 
 #[tauri::command]
@@ -2432,6 +2436,7 @@ async fn save_button_mappings(
             if let Ok(device_mappings) = settings.load_remote_button_mappings() {
                 platform.set_device_mappings(device_mappings);
             }
+            sayall_windows::button_profiles::refresh_button_profile_overlay();
             Ok(saved)
         })
         .await
@@ -2484,6 +2489,7 @@ async fn reset_button_mappings(
             if let Ok(device_mappings) = settings.load_remote_button_mappings() {
                 platform.set_device_mappings(device_mappings);
             }
+            sayall_windows::button_profiles::refresh_button_profile_overlay();
             Ok(saved)
         })
         .await
@@ -2680,6 +2686,7 @@ async fn import_personalized_configuration(
             if let Ok(device_mappings) = state.settings.load_remote_button_mappings() {
                 platform.set_device_mappings(device_mappings);
             }
+            sayall_windows::button_profiles::refresh_button_profile_overlay();
             platform.set_gain_db(outcome.settings.gain_db);
             // 语音输入工具与回眸开关写进设置文件后，运行态也要跟着换，
             // 否则要重启才生效（与各自的保存命令同一应用口径）。

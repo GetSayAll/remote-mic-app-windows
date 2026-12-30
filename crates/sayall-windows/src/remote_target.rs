@@ -61,6 +61,17 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// 活动设备切换后让键位方案覆盖层按新设备的基础映射重算（异步：调用方可能
+/// 仍持有其它锁）。未注入私有键位方案组件时零开销。
+fn schedule_profile_overlay_refresh() {
+    if !crate::button_profiles::is_button_profile_host_available() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("sayall-profile-overlay".to_owned())
+        .spawn(|| crate::button_profiles::refresh_button_profile_overlay());
+}
+
 /// 发布/清除「正在用的遥控器」（旧单设备语义）：`Some` = 活动设备 = 唯一地址；
 /// `None` = 清空。多设备路径请用 [`set_active`] / [`add_connected`] /
 /// [`remove_connected`]。
@@ -75,6 +86,7 @@ pub fn set(address: Option<u64>) {
     if !changed {
         return;
     }
+    let active_changed = state.active != next;
     state.active = next;
     state.addresses.clear();
     if let Some(value) = next {
@@ -88,6 +100,10 @@ pub fn set(address: Option<u64>) {
             "cleared"
         },
     );
+    drop(state);
+    if active_changed {
+        schedule_profile_overlay_refresh();
+    }
 }
 
 /// 切换当前活动设备（按键/语音操作自动切换时调用）。不移除其他已连接地址。
@@ -95,7 +111,8 @@ pub fn set(address: Option<u64>) {
 pub fn set_active(address: Option<u64>) {
     let next = normalize(address);
     let mut state = lock();
-    let mut changed = state.active != next;
+    let active_changed = state.active != next;
+    let mut changed = active_changed;
     if let Some(value) = next {
         if state.addresses.insert(value) {
             changed = true;
@@ -106,6 +123,10 @@ pub fn set_active(address: Option<u64>) {
     }
     state.active = next;
     announce_and_persist(&state, "active");
+    drop(state);
+    if active_changed {
+        schedule_profile_overlay_refresh();
+    }
 }
 
 /// 会话就绪/用户选择连接：把地址加入「已连接」集合（多设备并存）。
@@ -135,6 +156,10 @@ pub fn remove_connected(address: u64) {
         return;
     }
     announce_and_persist(&state, "disconnected");
+    drop(state);
+    if cleared_active {
+        schedule_profile_overlay_refresh();
+    }
 }
 
 /// 已连接/在用的全部遥控器地址（升序）。空 = 尚未连接任何一支（沿用旧行为）。
@@ -175,6 +200,8 @@ pub fn activate_matching(text: &str) -> Option<u64> {
     }
     state.active = Some(matched);
     announce_and_persist(&state, "active");
+    drop(state);
+    schedule_profile_overlay_refresh();
     Some(matched)
 }
 
