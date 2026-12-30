@@ -1841,7 +1841,7 @@ html[lang="en"] .mapping-cell span {
 /* 多遥控器（2026-12-24）：Mac 三行遥控器卡片（RemoteDeviceCard）+ 连接页「连接过的设备」。 */
 .remote-device-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .connection-history-list { margin-top: 8px; }
-.remote-card-row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; max-width: 100%; overflow-x: auto; padding: 2px; }
+.remote-card-row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; max-width: 100%; overflow-x: auto; padding: 5px; margin: -3px; }
 .remote-card-row .remote-device-card { flex: 0 0 232px; }
 .remote-device-card {
   box-sizing: border-box;

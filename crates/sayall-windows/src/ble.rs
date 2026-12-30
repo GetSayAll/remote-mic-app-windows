@@ -1260,9 +1260,21 @@ struct DeviceLinkShared {
     voice_hold_hotkey: Arc<Mutex<Option<KeyChord>>>,
     voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
     chromecast_voice_mode: Arc<Mutex<ChromecastVoiceMode>>,
+    chromecast_voice_modes: Arc<Mutex<BTreeMap<String, ChromecastVoiceMode>>>,
     gain_db: Arc<Mutex<f32>>,
     transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
     virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
+}
+
+fn chromecast_mode_for(
+    link_key: &str,
+    modes: &Arc<Mutex<BTreeMap<String, ChromecastVoiceMode>>>,
+    fallback: &Arc<Mutex<ChromecastVoiceMode>>,
+) -> ChromecastVoiceMode {
+    lock(modes)
+        .get(link_key)
+        .copied()
+        .unwrap_or_else(|| *lock(fallback))
 }
 
 pub(crate) struct DeviceLink {
@@ -1469,6 +1481,7 @@ impl BleRuntime {
         voice_hold_hotkey: Arc<Mutex<Option<KeyChord>>>,
         voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
         chromecast_voice_mode: Arc<Mutex<ChromecastVoiceMode>>,
+        chromecast_voice_modes: Arc<Mutex<BTreeMap<String, ChromecastVoiceMode>>>,
         gain_db: Arc<Mutex<f32>>,
         transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
         virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
@@ -1528,6 +1541,7 @@ impl BleRuntime {
                 voice_hold_hotkey,
                 voice_input_tool,
                 chromecast_voice_mode,
+                chromecast_voice_modes,
                 gain_db,
                 transcript_capture,
                 virtual_hid,
@@ -1926,7 +1940,7 @@ fn worker_loop(
     // 退出（含提前 return）时由 guard 摘掉登记并释放语音占用。
     LINK_CONTEXT.with(|slot| {
         *slot.borrow_mut() = Some(LinkContext {
-            key: link_key,
+            key: link_key.clone(),
             aggregate,
             voice_arbiter,
         });
@@ -1939,6 +1953,7 @@ fn worker_loop(
         voice_hold_hotkey,
         voice_input_tool,
         chromecast_voice_mode,
+        chromecast_voice_modes,
         gain_db,
         transcript_capture,
         virtual_hid,
@@ -2231,9 +2246,11 @@ fn worker_loop(
                         } else if chromecast_deadline.is_some_and(|deadline| deadline <= now) {
                             if let Some(active) = session.as_mut() {
                                 if active.model == RemoteModel::Chromecast {
-                                    active
-                                        .chromecast_voice
-                                        .set_mode(*lock(&chromecast_voice_mode));
+                                    active.chromecast_voice.set_mode(chromecast_mode_for(
+                                        &link_key,
+                                        &chromecast_voice_modes,
+                                        &chromecast_voice_mode,
+                                    ));
                                 }
                             }
                             let action = session
@@ -2614,9 +2631,11 @@ fn worker_loop(
                 if message_generation == connection_generation {
                     if let Some(active) = session.as_mut() {
                         if active.model == RemoteModel::Chromecast {
-                            active
-                                .chromecast_voice
-                                .set_mode(*lock(&chromecast_voice_mode));
+                            active.chromecast_voice.set_mode(chromecast_mode_for(
+                                &link_key,
+                                &chromecast_voice_modes,
+                                &chromecast_voice_mode,
+                            ));
                         }
                     }
                     let was_streaming = pipeline.state() == VoiceSessionState::Streaming;

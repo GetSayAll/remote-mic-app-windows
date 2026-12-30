@@ -108,6 +108,17 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn set_voice_input_tool(&self, _tool: Option<VoiceInputTool>) {}
     fn restore_voice_input_tool(&self, _tool: Option<VoiceInputTool>) {}
     fn set_chromecast_voice_mode(&self, _mode: sayall_core::settings::ChromecastVoiceMode) {}
+    fn set_chromecast_voice_mode_for(
+        &self,
+        _device_token: &str,
+        _mode: sayall_core::settings::ChromecastVoiceMode,
+    ) {
+    }
+    fn set_chromecast_voice_modes(
+        &self,
+        _modes: std::collections::BTreeMap<String, sayall_core::settings::ChromecastVoiceMode>,
+    ) {
+    }
     fn set_auto_switch_input_method(
         &self,
         _enabled: bool,
@@ -446,6 +457,21 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn set_chromecast_voice_mode(&self, mode: sayall_core::settings::ChromecastVoiceMode) {
         WindowsPlatform::set_chromecast_voice_mode(self, mode)
+    }
+
+    fn set_chromecast_voice_mode_for(
+        &self,
+        device_token: &str,
+        mode: sayall_core::settings::ChromecastVoiceMode,
+    ) {
+        WindowsPlatform::set_chromecast_voice_mode_for(self, device_token, mode)
+    }
+
+    fn set_chromecast_voice_modes(
+        &self,
+        modes: std::collections::BTreeMap<String, sayall_core::settings::ChromecastVoiceMode>,
+    ) {
+        WindowsPlatform::set_chromecast_voice_modes(self, modes)
     }
 
     fn set_auto_switch_input_method(

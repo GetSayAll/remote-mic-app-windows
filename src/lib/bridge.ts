@@ -2566,20 +2566,28 @@ export type VoiceInputTool = "vokie" | "typeless" | "other";
 /** Chromecast 语音键的触发方式：点按开关（默认）或按住说话。 */
 export type ChromecastVoiceMode = "toggle" | "hold";
 
-export async function getChromecastVoiceMode(): Promise<ChromecastVoiceMode> {
+export async function getChromecastVoiceMode(
+  deviceToken?: string | null,
+): Promise<ChromecastVoiceMode> {
   if (!isTauriRuntime()) {
     return "toggle";
   }
-  return invoke<ChromecastVoiceMode>("get_chromecast_voice_mode");
+  return invoke<ChromecastVoiceMode>("get_chromecast_voice_mode", {
+    deviceToken: deviceToken ?? null,
+  });
 }
 
 export async function setChromecastVoiceMode(
   mode: ChromecastVoiceMode,
+  deviceToken?: string | null,
 ): Promise<ChromecastVoiceMode> {
   if (!isTauriRuntime()) {
     return mode;
   }
-  const saved = await invoke<ChromecastVoiceMode>("set_chromecast_voice_mode", { mode });
+  const saved = await invoke<ChromecastVoiceMode>("set_chromecast_voice_mode", {
+    mode,
+    deviceToken: deviceToken ?? null,
+  });
   return saved ?? mode;
 }
 

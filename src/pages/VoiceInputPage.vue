@@ -73,6 +73,10 @@ const savingVoiceInputTool = ref(false);
 const isChromecastRemote = computed(
   () => props.runtime?.platform.connection.remoteModel === "chromecast",
 );
+/** 当前活动 Chromecast 的 BLE 地址 token：按设备独立读取/保存语音键模式。 */
+const activeRemoteToken = computed(
+  () => props.runtime?.platform.connection.remoteToken ?? null,
+);
 const chromecastVoiceMode = ref<ChromecastVoiceMode>("toggle");
 const savingChromecastVoiceMode = ref(false);
 const chromecastVoiceModeMessage = ref("");
@@ -85,7 +89,7 @@ const voiceTestPlaceholder = computed(() =>
 async function refreshChromecastVoiceMode(): Promise<void> {
   if (!isChromecastRemote.value) return;
   try {
-    chromecastVoiceMode.value = await getChromecastVoiceMode();
+    chromecastVoiceMode.value = await getChromecastVoiceMode(activeRemoteToken.value);
   } catch {
     // 读取失败保持当前显示（默认按一次说话）；下次打开或切换设备再同步。
   }
@@ -102,7 +106,7 @@ async function selectChromecastVoiceMode(mode: ChromecastVoiceMode): Promise<voi
   savingChromecastVoiceMode.value = true;
   chromecastVoiceModeMessage.value = "";
   try {
-    chromecastVoiceMode.value = await setChromecastVoiceMode(mode);
+    chromecastVoiceMode.value = await setChromecastVoiceMode(mode, activeRemoteToken.value);
   } catch (error) {
     chromecastVoiceModeMessage.value = actionErrorText("chromecast voice mode", error);
   } finally {
@@ -110,7 +114,7 @@ async function selectChromecastVoiceMode(mode: ChromecastVoiceMode): Promise<voi
   }
 }
 
-watch(isChromecastRemote, (active) => {
+watch([isChromecastRemote, activeRemoteToken], ([active]) => {
   chromecastVoiceModeMessage.value = "";
   if (active) void refreshChromecastVoiceMode();
 });

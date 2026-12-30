@@ -273,15 +273,49 @@ impl SettingsStore {
     }
 
     pub fn load_chromecast_voice_mode(&self) -> Result<ChromecastVoiceMode, String> {
-        self.load().map(|settings| settings.chromecast_voice_mode)
+        self.load_chromecast_voice_mode_for(None)
+    }
+
+    pub fn load_chromecast_voice_mode_for(
+        &self,
+        device_token: Option<&str>,
+    ) -> Result<ChromecastVoiceMode, String> {
+        self.load().map(|settings| {
+            device_token
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .and_then(|token| {
+                    settings
+                        .chromecast_voice_modes
+                        .get(&token.to_ascii_lowercase())
+                        .copied()
+                })
+                .unwrap_or(settings.chromecast_voice_mode)
+        })
     }
 
     pub fn save_chromecast_voice_mode(
         &self,
         mode: ChromecastVoiceMode,
     ) -> Result<ChromecastVoiceMode, String> {
+        self.save_chromecast_voice_mode_for(None, mode)
+    }
+
+    pub fn save_chromecast_voice_mode_for(
+        &self,
+        device_token: Option<&str>,
+        mode: ChromecastVoiceMode,
+    ) -> Result<ChromecastVoiceMode, String> {
+        let token = device_token
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_ascii_lowercase);
         self.update("保存 Chromecast 语音键模式设置", move |settings| {
-            settings.chromecast_voice_mode = mode;
+            if let Some(token) = token {
+                settings.chromecast_voice_modes.insert(token, mode);
+            } else {
+                settings.chromecast_voice_mode = mode;
+            }
         })?;
         Ok(mode)
     }
@@ -3134,6 +3168,31 @@ mod tests {
         assert_eq!(
             store.load_chromecast_voice_mode().unwrap(),
             ChromecastVoiceMode::Toggle
+        );
+        // 按设备独立保存：A 设 hold 不影响未配置的 B（回落全局 toggle）。
+        store
+            .save_chromecast_voice_mode_for(Some("aaaaaaaa"), ChromecastVoiceMode::Hold)
+            .unwrap();
+        assert_eq!(
+            store
+                .load_chromecast_voice_mode_for(Some("AAAAAAAA"))
+                .unwrap(),
+            ChromecastVoiceMode::Hold
+        );
+        assert_eq!(
+            store
+                .load_chromecast_voice_mode_for(Some("bbbbbbbb"))
+                .unwrap(),
+            ChromecastVoiceMode::Toggle
+        );
+        store
+            .save_chromecast_voice_mode_for(Some("bbbbbbbb"), ChromecastVoiceMode::Toggle)
+            .unwrap();
+        assert_eq!(
+            store
+                .load_chromecast_voice_mode_for(Some("aaaaaaaa"))
+                .unwrap(),
+            ChromecastVoiceMode::Hold
         );
 
         let _ = std::fs::remove_file(path);

@@ -432,19 +432,30 @@ fn send_cast_edges(
     }
 }
 
-/// 释放 Chromecast 按键来源：先补抬起边沿，再让引擎只清掉该设备的 Etw 来源桶。
-fn release_cast_source(
-    tracker: &mut CastKeyTracker,
-    bound: &mut Option<u16>,
+/// 多遥控器：每个 Chromecast 连接独立维护按键解码状态、设备 token 与 ATVV
+/// 控制属性句柄。曾经单份的 tracker/bound 会导致同时连两支 Chromecast 时
+/// 只处理一支、另一支（甚至两支都）无响应。
+#[derive(Default)]
+struct CastConnection {
+    tracker: CastKeyTracker,
+    token: Option<String>,
+    atvv_control: Option<u16>,
+}
+
+/// 释放单个 Chromecast 连接的按键来源：补抬起边沿，再让引擎清掉该设备的
+/// Etw 来源桶。返回被释放的设备 token（供断连门控清理）。
+fn release_cast_connection(
+    states: &mut BTreeMap<u16, CastConnection>,
+    connection: u16,
     engine: &mpsc::Sender<EngineMessage>,
     reason: &'static str,
-    device: Option<&str>,
-) {
-    let edges = tracker.release_all();
-    tracker.reset();
-    *bound = None;
-    send_cast_edges(&edges, engine, device);
-    match device {
+) -> Option<String> {
+    let mut state = states.remove(&connection)?;
+    let device = state.token.take();
+    let edges = state.tracker.release_all();
+    state.tracker.reset();
+    send_cast_edges(&edges, engine, device.as_deref());
+    match device.as_deref() {
         Some(device) => {
             let _ = engine.send(EngineMessage::ReleaseSourceFrom {
                 source: InputSource::Etw,
@@ -455,7 +466,10 @@ fn release_cast_source(
             let _ = engine.send(EngineMessage::ReleaseSource(InputSource::Etw));
         }
     }
-    crate::ble::gatt_note(format!("cast_keys action=release reason={reason}"));
+    crate::ble::gatt_note(format!(
+        "cast_keys action=release conn={connection} reason={reason}"
+    ));
+    device
 }
 
 const FRAME_QUEUE: usize = 4096;
@@ -857,17 +871,15 @@ fn run_pipeline(
     let mut address_notice_logged = false;
     let probe = probe_enabled();
     let mut seen = (false, false); // discovery, key（门禁诊断）
-                                   // Chromecast 普通键（ETW 厂商通知）状态：与 RC003 绑定互斥，按当前连接型号切换。
-    let mut cast_tracker = CastKeyTracker::default();
-    let mut cast_bound: Option<u16> = None;
-    let mut cast_bound_token: Option<String> = None;
+                                   // Chromecast 普通键（ETW 厂商通知）状态：按连接句柄隔离；多支 Chromecast
+                                   // 可同时在线并各自派发。与 RC003 绑定互斥按连接型号判定。
+    let mut cast_states: BTreeMap<u16, CastConnection> = BTreeMap::new();
     let mut cast_discoveries: BTreeSet<u16> = BTreeSet::new();
     // 连接句柄 → 对端地址（所有连接；用于判定该连接是否 Chromecast）。
     let mut cast_connections: BTreeMap<u16, [u8; 6]> = BTreeMap::new();
     let mut cast_unsupported_logged: u64 = 0;
     let mut cast_unknown_logged: u64 = 0;
     let mut cast_truncated_logged = false;
-    let mut cast_atvv_control: Option<(u16, u16)> = None;
 
     loop {
         match receiver.recv_timeout(TICK) {
@@ -875,8 +887,8 @@ fn run_pipeline(
                 connection,
                 mentions_rc003,
             })) => {
-                if cast_discoveries.contains(&connection)
-                    || cast_bound == Some(connection)
+                if cast_states.contains_key(&connection)
+                    || cast_discoveries.contains(&connection)
                     || connection_is_cast(&cast_connections, connection)
                 {
                     // 同一连接上的 AB5E 发现：Chromecast 不进入 RC003 绑定。
@@ -916,11 +928,16 @@ fn run_pipeline(
                             && crate::ble::active_remote_model()
                                 == Some(crate::RemoteModel::Chromecast));
                 if is_cast {
-                    if cast_bound.is_none() || matches_target {
-                        cast_bound = Some(connection);
-                        cast_bound_token = Some(crate::remote_target::address_token(
-                            crate::bthport_etw::address_u64(&address),
-                        ));
+                    let token = crate::remote_target::address_token(
+                        crate::bthport_etw::address_u64(&address),
+                    );
+                    let state = cast_states.entry(connection).or_default();
+                    let newly_bound = state.token.is_none();
+                    let changed = state.token.as_deref() != Some(token.as_str());
+                    if changed {
+                        state.token = Some(token);
+                    }
+                    if newly_bound || changed {
                         crate::ble::gatt_note(format!(
                             "cast_keys action=bind conn={connection} source=address"
                         ));
@@ -947,7 +964,7 @@ fn run_pipeline(
                 expected_value_len,
                 usages,
             })) => {
-                if cast_bound == Some(connection)
+                if cast_states.contains_key(&connection)
                     || cast_discoveries.contains(&connection)
                     || connection_is_cast(&cast_connections, connection)
                 {
@@ -996,23 +1013,15 @@ fn run_pipeline(
             }
             Ok(PipelineEvent::Frame(EtwFrame::CastDiscovery { connection })) => {
                 // Google 键服务发现本身就是 Chromecast 证据（按连接归属，
-                // 与 RC003 绑定互不影响；多遥控器可并存）。
+                // 与 RC003 绑定互不影响；多支 Chromecast 各自绑定）。
                 if cast_discoveries.insert(connection) {
                     crate::ble::gatt_note(format!("cast_keys notice=discovery conn={connection}"));
                 }
-                let expected = crate::remote_target::get().map(address_bytes_from_u64);
-                let preferred = expected.and_then(|expected| {
-                    cast_connections.iter().find_map(|(candidate, address)| {
-                        (*address == expected && cast_discoveries.contains(candidate))
-                            .then_some(*candidate)
-                    })
-                });
-                if cast_bound.is_none() || preferred == Some(connection) {
-                    let next = preferred.unwrap_or(connection);
-                    cast_bound = Some(next);
-                    cast_bound_token = cast_device_for_connection(&cast_connections, next);
+                let state = cast_states.entry(connection).or_default();
+                if state.token.is_none() {
+                    state.token = cast_device_for_connection(&cast_connections, connection);
                     crate::ble::gatt_note(format!(
-                        "cast_keys action=bind conn={next} source=discovery"
+                        "cast_keys action=bind conn={connection} source=discovery"
                     ));
                 }
             }
@@ -1024,25 +1033,40 @@ fn run_pipeline(
                 payload,
             })) => {
                 // ATVV CONTROL 与按键通知共享小尺寸通道：识别出 AUDIO_START
-                // 的属性句柄后，该句柄上的通知全部跳过（语音链路本身走 WinRT）。
-                if cast_atvv_control == Some((connection, attribute)) {
+                // 的属性句柄后，该连接该句柄上的通知全部跳过（语音链路本身走 WinRT）。
+                if cast_states
+                    .get(&connection)
+                    .and_then(|state| state.atvv_control)
+                    == Some(attribute)
+                {
                     continue;
                 }
                 if !truncated && crate::chromecast::is_atvv_control_payload(&payload) {
-                    cast_atvv_control = Some((connection, attribute));
+                    cast_states.entry(connection).or_default().atvv_control = Some(attribute);
                     continue;
                 }
-                if cast_bound.is_none() {
-                    // 发现帧可能早于中继附着丢失；首个通知仍按当前型号兜底绑定。
-                    cast_bound = Some(connection);
-                    cast_bound_token = cast_device_for_connection(&cast_connections, connection);
-                    crate::ble::gatt_note(format!(
-                        "cast_keys action=bind conn={connection} source=first_notification"
-                    ));
-                }
-                if cast_bound != Some(connection) {
+                // 已知非 Chromecast 连接的小通知不进入 Chromecast 解码（防御；
+                // 采集器已按连接型号过滤）。
+                let known_non_cast = cast_connections.get(&connection).is_some_and(|address| {
+                    crate::ble::remote_model_for_address(crate::bthport_etw::address_u64(address))
+                        != Some(crate::RemoteModel::Chromecast)
+                        && !cast_discoveries.contains(&connection)
+                });
+                if known_non_cast {
                     continue;
                 }
+                let token = {
+                    let state = cast_states.entry(connection).or_default();
+                    if state.token.is_none() {
+                        // 发现帧可能早于中继附着丢失（A3 常驻 HOGP 无 ConnectionComplete）：
+                        // 首个通知仍按该连接地址/兜底 token 绑定。
+                        state.token = cast_device_for_connection(&cast_connections, connection);
+                        crate::ble::gatt_note(format!(
+                            "cast_keys action=bind conn={connection} source=first_notification"
+                        ));
+                    }
+                    state.token.clone()
+                };
                 if truncated {
                     if !cast_truncated_logged {
                         cast_truncated_logged = true;
@@ -1062,7 +1086,11 @@ fn run_pipeline(
                         );
                     }
                 }
-                let (notification, edges) = cast_tracker.edges_for(&payload);
+                let (notification, edges) = cast_states
+                    .get_mut(&connection)
+                    .expect("cast state inserted above")
+                    .tracker
+                    .edges_for(&payload);
                 match notification {
                     CastKeyNotification::UnsupportedLayout { len } => {
                         cast_unsupported_logged = cast_unsupported_logged.saturating_add(1);
@@ -1085,12 +1113,7 @@ fn run_pipeline(
                     }
                     CastKeyNotification::Press(_) | CastKeyNotification::Release => {}
                 }
-                let device = cast_device_for_connection(&cast_connections, connection)
-                    .or_else(|| cast_bound_token.clone());
-                if cast_bound_token.is_none() {
-                    cast_bound_token = device.clone();
-                }
-                send_cast_edges(&edges, &engine, device.as_deref());
+                send_cast_edges(&edges, &engine, token.as_deref());
             }
             // 帧适配器把 Disconnected 归一为 PipelineEvent::Disconnected；
             // 此处兜底任何未匹配的帧类型（防御性，不派发）。
@@ -1111,19 +1134,10 @@ fn run_pipeline(
                 last_trusted_at = None;
                 etw_ready = false;
                 ordinary_gate.clear();
-                let cast_device = cast_bound_token.clone().or_else(|| {
-                    cast_bound.and_then(|connection| {
-                        cast_device_for_connection(&cast_connections, connection)
-                    })
-                });
-                cast_bound_token = None;
-                release_cast_source(
-                    &mut cast_tracker,
-                    &mut cast_bound,
-                    &engine,
-                    "stats_loss",
-                    cast_device.as_deref(),
-                );
+                let connections: Vec<u16> = cast_states.keys().copied().collect();
+                for connection in connections {
+                    release_cast_connection(&mut cast_states, connection, &engine, "stats_loss");
+                }
                 handle_untrusted(
                     &mut binding,
                     &engine,
@@ -1132,30 +1146,20 @@ fn run_pipeline(
                 );
             }
             Ok(PipelineEvent::Disconnected { connection, reason }) => {
-                let cast_device = if cast_bound == Some(connection) {
-                    cast_bound_token
-                        .clone()
-                        .or_else(|| cast_device_for_connection(&cast_connections, connection))
+                let released_cast_state = cast_states.contains_key(&connection);
+                let cast_device = if released_cast_state {
+                    release_cast_connection(
+                        &mut cast_states,
+                        connection,
+                        &engine,
+                        "hci_disconnected",
+                    )
                 } else {
                     None
                 };
                 cast_discoveries.remove(&connection);
                 cast_connections.remove(&connection);
-                if cast_atvv_control.is_some_and(|(conn, _)| conn == connection) {
-                    cast_atvv_control = None;
-                }
-                let mut released_cast = false;
-                if cast_bound == Some(connection) {
-                    cast_bound_token = None;
-                    release_cast_source(
-                        &mut cast_tracker,
-                        &mut cast_bound,
-                        &engine,
-                        "hci_disconnected",
-                        cast_device.as_deref(),
-                    );
-                    released_cast = true;
-                }
+                let released_cast = released_cast_state;
                 let was_bound = binding.is_bound(connection);
                 let released = binding.forget_connection(connection);
                 let released_token = released.as_ref().and_then(|(_, token)| token.clone());
@@ -1204,23 +1208,26 @@ fn run_pipeline(
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                // Chromecast 绑定兜底（发现早于地址 / 中继附着丢失）。
-                if cast_bound.is_none() {
-                    let expected = crate::remote_target::get().map(address_bytes_from_u64);
-                    if let Some(expected) = expected {
-                        if let Some((connection, _)) = cast_connections.iter().find(|(c, a)| {
-                            **a == expected
-                                && (cast_discoveries.contains(c)
-                                    || connection_is_cast(&cast_connections, **c))
-                        }) {
-                            cast_bound = Some(*connection);
-                            cast_bound_token =
-                                cast_device_for_connection(&cast_connections, *connection);
-                            crate::ble::gatt_note(format!(
-                                "cast_keys action=bind conn={connection} source=reconcile"
-                            ));
-                        }
+                // Chromecast 绑定兜底（发现早于地址 / 中继附着丢失）：按连接表
+                // 补齐每一支已声明的 Chromecast 连接，互不抢占。
+                let candidates: Vec<u16> = cast_connections
+                    .keys()
+                    .copied()
+                    .filter(|connection| {
+                        !cast_states.contains_key(connection)
+                            && (cast_discoveries.contains(connection)
+                                || connection_is_cast(&cast_connections, *connection))
+                    })
+                    .collect();
+                for connection in candidates {
+                    let token = cast_device_for_connection(&cast_connections, connection);
+                    let state = cast_states.entry(connection).or_default();
+                    if state.token.is_none() {
+                        state.token = token;
                     }
+                    crate::ble::gatt_note(format!(
+                        "cast_keys action=bind conn={connection} source=reconcile"
+                    ));
                 }
                 // 切换遥控器时连接完成早于地址发布：按预期地址与观察到的
                 // 连接表对齐绑定（不依赖 discovery，避开采集器过滤窗口）。
@@ -1249,7 +1256,7 @@ fn run_pipeline(
         // 绑定状态回写（attach 补偿据此外判）：每拍从当前绑定推导，
         // 覆盖绑定/释放/断连等全部路径，不依赖单独事件。
         bound.store(
-            binding.any_bound() || cast_bound.is_some(),
+            binding.any_bound() || !cast_states.is_empty(),
             Ordering::Relaxed,
         );
 
@@ -1294,16 +1301,10 @@ fn run_pipeline(
         };
         publish_d2_rebind_allowed(&d2_rebind_allowed, d2_owner, etw_sensitive_ready);
     }
-    let cast_device = cast_bound_token.take().or_else(|| {
-        cast_bound.and_then(|connection| cast_device_for_connection(&cast_connections, connection))
-    });
-    release_cast_source(
-        &mut cast_tracker,
-        &mut cast_bound,
-        &engine,
-        "pipeline_stopped",
-        cast_device.as_deref(),
-    );
+    let connections: Vec<u16> = cast_states.keys().copied().collect();
+    for connection in connections {
+        release_cast_connection(&mut cast_states, connection, &engine, "pipeline_stopped");
+    }
     release_etw_full(
         &mut binding,
         &engine,

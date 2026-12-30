@@ -710,6 +710,7 @@ pub struct WindowsPlatform {
     voice_hold_hotkey: Arc<Mutex<Option<send_input::KeyChord>>>,
     voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
     chromecast_voice_mode: Arc<Mutex<ChromecastVoiceMode>>,
+    chromecast_voice_modes: Arc<Mutex<std::collections::BTreeMap<String, ChromecastVoiceMode>>>,
     /// 语音增益（dB，0–24）：BLE 工作线程每批音频前读取，改动下一批即生效
     /// （对齐 Mac 逐帧读 `settings.gainDB` 的语义）。持久化由设置层负责。
     gain_db: Arc<Mutex<f32>>,
@@ -836,6 +837,7 @@ impl Default for WindowsPlatform {
         let voice_hold_hotkey = Arc::new(Mutex::new(None));
         let voice_input_tool = Arc::new(Mutex::new(None));
         let chromecast_voice_mode = Arc::new(Mutex::new(ChromecastVoiceMode::default()));
+        let chromecast_voice_modes = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
         let gain_db = Arc::new(Mutex::new(0.0));
         #[cfg(windows)]
         let raw_input_snapshot = Arc::new(Mutex::new(RawInputSnapshot::default()));
@@ -907,6 +909,7 @@ impl Default for WindowsPlatform {
                 Arc::clone(&voice_hold_hotkey),
                 Arc::clone(&voice_input_tool),
                 Arc::clone(&chromecast_voice_mode),
+                Arc::clone(&chromecast_voice_modes),
                 Arc::clone(&gain_db),
                 Arc::clone(&transcript_capture),
                 virtual_hid,
@@ -999,6 +1002,7 @@ impl Default for WindowsPlatform {
                 voice_hold_hotkey,
                 voice_input_tool,
                 chromecast_voice_mode,
+                chromecast_voice_modes,
                 gain_db,
                 button_mapping,
                 macro_runtime,
@@ -1044,6 +1048,7 @@ impl Default for WindowsPlatform {
                 voice_hold_hotkey,
                 voice_input_tool,
                 chromecast_voice_mode,
+                chromecast_voice_modes,
                 gain_db,
                 button_mapping,
                 macro_runtime,
@@ -1232,6 +1237,21 @@ impl WindowsPlatform {
 
     pub fn set_chromecast_voice_mode(&self, mode: ChromecastVoiceMode) {
         *lock(&self.chromecast_voice_mode) = mode;
+    }
+
+    pub fn set_chromecast_voice_mode_for(&self, device_token: &str, mode: ChromecastVoiceMode) {
+        let token = device_token.trim().to_ascii_lowercase();
+        if token.is_empty() {
+            return;
+        }
+        lock(&self.chromecast_voice_modes).insert(token, mode);
+    }
+
+    pub fn set_chromecast_voice_modes(
+        &self,
+        modes: std::collections::BTreeMap<String, ChromecastVoiceMode>,
+    ) {
+        *lock(&self.chromecast_voice_modes) = modes;
     }
 
     pub fn chromecast_voice_mode(&self) -> ChromecastVoiceMode {

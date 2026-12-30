@@ -171,6 +171,13 @@ impl AtvvVoicePipeline {
         }
         let frame_size = self.require_capabilities()?.frame_size;
         let frames = self.accumulator.append(bytes, frame_size);
+        // 新款 Chromecast A3（frame_size=240）麦克风电平比 A0/RC003 高约 12 dB；
+        // 用户为 A0/小米调高的增益会直接削波导致识别无文字，这里固定补偿 -12 dB。
+        let applied_gain_db = if frame_size >= 240 {
+            self.gain_db - 12.0
+        } else {
+            self.gain_db
+        };
         let mut samples = Vec::with_capacity(frames.len() * frame_size * 2);
         for frame in frames {
             if let Some((predictor, step_index)) = self.pending_sync.take() {
@@ -178,7 +185,7 @@ impl AtvvVoicePipeline {
                     .reset(i32::from(predictor), i32::from(step_index));
             }
             let decoded = self.decoder.decode(&frame);
-            samples.extend(process_pcm(&decoded, self.gain_db));
+            samples.extend(process_pcm(&decoded, applied_gain_db));
         }
         self.session.apply(VoiceSessionEvent::AudioAccepted {
             sample_count: samples.len(),
@@ -336,6 +343,34 @@ mod tests {
             decode_with_gain(f32::NAN, &frame),
             decode_with_gain(0.0, &frame)
         );
+    }
+
+    #[test]
+    fn a3_240_byte_frames_apply_hot_microphone_compensation() {
+        fn decode(frame_size: u16, gain_db: f32, frame: &[u8]) -> Vec<i16> {
+            let mut pipeline = AtvvVoicePipeline::default();
+            let high = (frame_size >> 8) as u8;
+            let low = frame_size as u8;
+            let caps = [0x0B, 0x01, 0x00, 0x02, 0x03, high, low];
+            pipeline.handle_control(&caps).unwrap();
+            pipeline.handle_control(&[0x04, 0x03, 0x02, 0x01]).unwrap();
+            pipeline.set_gain_db(gain_db);
+            let PipelineOutput::Samples { samples, .. } = pipeline.handle_audio(frame).unwrap()
+            else {
+                panic!("expected samples");
+            };
+            samples
+        }
+        let frame = [0x11, 0x7F, 0x80, 0xFF].repeat(60);
+        let mut decoder = crate::ImaAdpcmDecoder::default();
+        let expected_flat = process_pcm(&decoder.decode(&frame), 0.0);
+        assert_eq!(
+            decode(240, 12.0, &frame),
+            expected_flat,
+            "A3 的 +12dB 用户增益应被硬件补偿抵消（等效 0 dB）"
+        );
+        let legacy = [0x00, 0x7F, 0x80, 0xFF].repeat(40);
+        assert_ne!(decode(160, 12.0, &legacy), decode(160, 0.0, &legacy));
     }
 
     #[test]

@@ -3,6 +3,7 @@ pub use crate::transcripts::{
 };
 use crate::UsageStatistics;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -149,8 +150,12 @@ pub struct AppSettings {
     pub voice_trigger_mode: VoiceTriggerMode,
     /// 连接页选择的输入工具。
     pub voice_input_tool: Option<VoiceInputTool>,
-    /// Chromecast 语音键模式：点按开关（默认）或按住说话。
+    /// Chromecast 语音键模式（旧全局值/单设备回退）：点按开关（默认）或按住说话。
     pub chromecast_voice_mode: ChromecastVoiceMode,
+    /// 按设备（BLE 地址 token）独立保存的 Chromecast 语音键模式；
+    /// 未命中的设备回落到 `chromecast_voice_mode`。
+    #[serde(default)]
+    pub chromecast_voice_modes: BTreeMap<String, ChromecastVoiceMode>,
     /// 自动切换输入法（对齐 Mac「语音输入」页）：语音开始前切到目标输入法。
     pub auto_switch_input_method_enabled: bool,
     /// 目标输入法标识（TSF profile `langid:clsid:guid`；未选择为 None）。
@@ -235,6 +240,7 @@ impl Default for AppSettings {
             voice_trigger_mode: VoiceTriggerMode::Hold,
             voice_input_tool: None,
             chromecast_voice_mode: ChromecastVoiceMode::Toggle,
+            chromecast_voice_modes: BTreeMap::new(),
             auto_switch_input_method_enabled: true,
             auto_switch_input_method_target: None,
             auto_switch_input_method_restore: true,
@@ -315,6 +321,13 @@ impl AppSettings {
         if !self.local_transcript_history_enabled {
             self.local_original_audio_recording_enabled = false;
         }
+        self.chromecast_voice_modes = std::mem::take(&mut self.chromecast_voice_modes)
+            .into_iter()
+            .filter_map(|(key, mode)| {
+                let key = key.trim().to_ascii_lowercase();
+                (!key.is_empty()).then_some((key, mode))
+            })
+            .collect();
         self.schema_version = CURRENT_SCHEMA_VERSION;
         self.gain_db = crate::normalize_gain_db(self.gain_db);
         self.usage_statistics = self.usage_statistics.normalized();
@@ -843,13 +856,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(older.chromecast_voice_mode, ChromecastVoiceMode::Toggle);
-        let settings = AppSettings {
+        let mut settings = AppSettings {
             chromecast_voice_mode: ChromecastVoiceMode::Hold,
             ..AppSettings::default()
         };
+        settings
+            .chromecast_voice_modes
+            .insert("AAAAAAAA".to_owned(), ChromecastVoiceMode::Toggle);
         let encoded = serde_json::to_string(&settings).unwrap();
         assert!(encoded.contains("\"chromecast_voice_mode\":\"hold\""));
+        assert!(encoded.contains("chromecast_voice_modes"));
         let decoded: AppSettings = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded.chromecast_voice_mode, ChromecastVoiceMode::Hold);
+        assert_eq!(
+            decoded.chromecast_voice_modes.get("AAAAAAAA"),
+            Some(&ChromecastVoiceMode::Toggle)
+        );
     }
 }

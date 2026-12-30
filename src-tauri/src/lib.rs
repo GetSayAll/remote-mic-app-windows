@@ -3786,16 +3786,37 @@ fn get_voice_hold_hotkey(state: tauri::State<'_, AppState>) -> Option<KeyChord> 
     hotkey
 }
 
+fn active_remote_token(settings: &SettingsStore, platform: &dyn PlatformRuntime) -> Option<String> {
+    active_remote_device_id(platform)
+        .or_else(|| {
+            settings
+                .load()
+                .ok()
+                .and_then(|loaded| loaded.active_remote_id)
+        })
+        .and_then(|device_id| {
+            let token = sayall_windows::device_token(&device_id);
+            (!token.trim().is_empty()).then_some(token)
+        })
+}
+
 #[tauri::command]
 fn get_chromecast_voice_mode(
+    device_token: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<ChromecastVoiceMode, String> {
-    state.settings.load_chromecast_voice_mode()
+    let token = device_token
+        .filter(|token| !token.trim().is_empty())
+        .or_else(|| active_remote_token(&state.settings, state.platform.as_ref()));
+    state
+        .settings
+        .load_chromecast_voice_mode_for(token.as_deref())
 }
 
 #[tauri::command]
 fn set_chromecast_voice_mode(
     mode: ChromecastVoiceMode,
+    device_token: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<ChromecastVoiceMode, String> {
     if let Some(message) =
@@ -3804,12 +3825,22 @@ fn set_chromecast_voice_mode(
         return Err(message);
     }
     let started = std::time::Instant::now();
-    match state.settings.save_chromecast_voice_mode(mode) {
+    let token = device_token
+        .filter(|token| !token.trim().is_empty())
+        .or_else(|| active_remote_token(&state.settings, state.platform.as_ref()));
+    match state
+        .settings
+        .save_chromecast_voice_mode_for(token.as_deref(), mode)
+    {
         Ok(saved) => {
-            state.platform.set_chromecast_voice_mode(saved);
+            match token.as_deref() {
+                Some(token) => state.platform.set_chromecast_voice_mode_for(token, saved),
+                None => state.platform.set_chromecast_voice_mode(saved),
+            }
             sayall_windows::gatt_note(format!(
-                "shortcut_settings feature=chromecast_voice_mode action=save phase=completed terminal_result=passed mode={} elapsed_ms={}",
+                "shortcut_settings feature=chromecast_voice_mode action=save phase=completed terminal_result=passed mode={} scoped={} elapsed_ms={}",
                 saved.log_token(),
+                token.is_some(),
                 started.elapsed().as_millis()
             ));
             Ok(saved)
@@ -6920,9 +6951,11 @@ pub fn run() {
                     ));
                     platform.restore_voice_input_tool(loaded.voice_input_tool);
                     platform.set_chromecast_voice_mode(loaded.chromecast_voice_mode);
+                    platform.set_chromecast_voice_modes(loaded.chromecast_voice_modes.clone());
                     sayall_windows::gatt_note(format!(
-                        "shortcut_settings feature=chromecast_voice_mode action=restore phase=completed terminal_result=passed mode={}",
-                        loaded.chromecast_voice_mode.log_token()
+                        "shortcut_settings feature=chromecast_voice_mode action=restore phase=completed terminal_result=passed mode={} scoped_count={}",
+                        loaded.chromecast_voice_mode.log_token(),
+                        loaded.chromecast_voice_modes.len()
                     ));
                     platform.set_auto_switch_input_method(
                         loaded.auto_switch_input_method_enabled,
