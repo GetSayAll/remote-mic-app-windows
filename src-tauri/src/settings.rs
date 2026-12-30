@@ -55,6 +55,44 @@ impl Default for RemoteButtonMappingsFile {
     }
 }
 
+/// 多遥控器：记住每台遥控器的型号与蓝牙系统名（对齐 Mac 档案持久化）。
+/// 重启恢复时先回填，离线卡片（尤其 Chromecast）与卡片排序无需等待重新连接。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteDeviceIdentity {
+    pub model: Option<sayall_windows::RemoteModel>,
+    pub name: Option<String>,
+}
+
+impl RemoteDeviceIdentity {
+    fn normalized(self) -> Option<Self> {
+        let model = self
+            .model
+            .filter(|model| *model != sayall_windows::RemoteModel::Unknown);
+        let name = self
+            .name
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+        (model.is_some() || name.is_some()).then_some(Self { model, name })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct RemoteDeviceIdentitiesFile {
+    version: u32,
+    devices: BTreeMap<String, RemoteDeviceIdentity>,
+}
+
+impl Default for RemoteDeviceIdentitiesFile {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            devices: BTreeMap::new(),
+        }
+    }
+}
+
 /// 个性化配置导入结果：整份拒收与成功分开，让界面给出与 Mac 对齐的提示。
 pub enum PersonalizedImportResult {
     Imported(PersonalizedImportOutcome),
@@ -1505,6 +1543,78 @@ impl SettingsStore {
         self.path.with_file_name("remote-button-mappings.json")
     }
 
+    fn remote_device_identities_path(&self) -> PathBuf {
+        self.path.with_file_name("remote-device-identities.json")
+    }
+
+    fn load_remote_device_identities_file(&self) -> Result<RemoteDeviceIdentitiesFile, String> {
+        match fs::read_to_string(self.remote_device_identities_path()) {
+            Ok(contents) => {
+                let contents = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
+                serde_json::from_str(contents)
+                    .map_err(|error| format!("解析遥控器身份缓存失败：{error}"))
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                Ok(RemoteDeviceIdentitiesFile::default())
+            }
+            Err(error) => Err(format!("读取遥控器身份缓存失败：{error}")),
+        }
+    }
+
+    fn write_remote_device_identities_file(
+        &self,
+        file: &RemoteDeviceIdentitiesFile,
+    ) -> Result<(), String> {
+        let contents = serde_json::to_vec_pretty(file)
+            .map_err(|error| format!("序列化遥控器身份缓存失败：{error}"))?;
+        let path = self.remote_device_identities_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("创建遥控器身份缓存目录失败：{error}"))?;
+        }
+        write_bytes_atomically(&path, &contents, "保存遥控器身份缓存失败")
+    }
+
+    /// 启动恢复用：读取记住的遥控器型号/系统名（损坏文件按空处理，不阻断启动）。
+    pub fn load_remote_device_identities(&self) -> BTreeMap<String, RemoteDeviceIdentity> {
+        let _guard = lock(&self.remote_access);
+        let Ok(file) = self.load_remote_device_identities_file() else {
+            return BTreeMap::new();
+        };
+        file.devices
+            .into_iter()
+            .filter_map(|(token, identity)| {
+                identity
+                    .normalized()
+                    .map(|identity| (token.trim().to_ascii_lowercase(), identity))
+            })
+            .filter(|(token, _)| !token.is_empty())
+            .collect()
+    }
+
+    /// 记录一台遥控器的型号/系统名；内容未变时不写盘。
+    pub fn remember_remote_device_identity(
+        &self,
+        device_id: &str,
+        identity: RemoteDeviceIdentity,
+    ) -> Result<bool, String> {
+        let Some(token) = sayall_windows::remote_address_token(device_id) else {
+            return Ok(false);
+        };
+        let Some(identity) = identity.normalized() else {
+            return Ok(false);
+        };
+        let _guard = lock(&self.remote_access);
+        let mut file = self.load_remote_device_identities_file()?;
+        if file.devices.get(&token) == Some(&identity) {
+            return Ok(false);
+        }
+        file.version = 1;
+        file.devices.insert(token, identity);
+        self.write_remote_device_identities_file(&file)?;
+        Ok(true)
+    }
+
     fn load_remote_button_mappings_file(&self) -> Result<RemoteButtonMappingsFile, String> {
         match fs::read_to_string(self.remote_button_mappings_path()) {
             Ok(contents) => {
@@ -2276,6 +2386,53 @@ mod tests {
                     .count()
             })
             .unwrap_or(0)
+    }
+
+    /// 多遥控器（2026-12-30）：记住遥控器型号/系统名供启动恢复与离线卡片排序使用。
+    #[test]
+    fn remote_device_identity_roundtrip_keeps_model_and_name() {
+        #[cfg(windows)]
+        {
+            let base = mapping_test_dir("settings-remote-identity");
+            let path = base.join("settings.json");
+            let store = SettingsStore::new(path);
+            let device = "BluetoothLE#BluetoothLE00:11:22:33:44:55-C0:5D:39:C2:D9:DB";
+            let token = sayall_windows::remote_address_token(device).unwrap();
+            assert!(store.load_remote_device_identities().is_empty());
+
+            let identity = RemoteDeviceIdentity {
+                model: Some(sayall_windows::RemoteModel::Chromecast),
+                name: Some("Cast".to_owned()),
+            };
+            assert!(store
+                .remember_remote_device_identity(device, identity.clone())
+                .unwrap());
+            assert!(
+                !store
+                    .remember_remote_device_identity(device, identity.clone())
+                    .unwrap(),
+                "内容未变不重复写盘"
+            );
+            let loaded = store.load_remote_device_identities();
+            assert_eq!(loaded.get(&token), Some(&identity));
+
+            let renamed = RemoteDeviceIdentity {
+                model: Some(sayall_windows::RemoteModel::Unknown),
+                name: Some("  Living Room  ".to_owned()),
+            };
+            assert!(store
+                .remember_remote_device_identity(device, renamed)
+                .unwrap());
+            let loaded = store.load_remote_device_identities();
+            assert_eq!(
+                loaded.get(&token),
+                Some(&RemoteDeviceIdentity {
+                    model: None,
+                    name: Some("Living Room".to_owned()),
+                })
+            );
+            let _ = std::fs::remove_dir_all(base);
+        }
     }
 
     /// 2026-12-21 现场：settings.json 无法解析时启动按默认值继续，但所有保存都

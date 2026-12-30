@@ -3196,7 +3196,7 @@ describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector
     page.unmount();
   });
 
-  it("未连接的设备不放到按键页卡片行，只显示已连接设备", async () => {
+  it("按键页保留离线的 Chromecast 卡片，隐藏离线的普通小米遥控器", async () => {
     vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
       remoteSnapshot(
         "remote-offline",
@@ -3204,14 +3204,53 @@ describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector
         { phase: "disconnected", remoteName: "MI RC", batteryLevel: 50 },
         false,
       ),
+      remoteSnapshot(
+        "remote-cast-offline",
+        "chromecast",
+        { phase: "disconnected", remoteName: "Chromecast Remote" },
+        false,
+      ),
       remoteSnapshot("remote-online", "rc001", { remoteName: "小米蓝牙语音遥控器" }, true),
     ]);
     const page = await mountPage();
-    await waitForCards(page, 1);
+    await waitForCards(page, 2);
     const cards = page.findAll(".mapping-header .remote-device-card");
-    expect(cards).toHaveLength(1);
+    expect(cards).toHaveLength(2);
     expect(cards[0].text()).toContain("小米蓝牙语音遥控器 2");
     expect(cards[0].text()).not.toContain("未连接");
+    expect(cards[1].text()).toContain("Chromecast 语音遥控器");
+    expect(cards[1].text()).toContain("未连接");
+    page.unmount();
+  });
+
+  it("多遥控器卡片按 Mac 规则排序：小米型号 → Chromecast → 未知，系统名升序且空值最后", async () => {
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
+      remoteSnapshot("id-cast-z", "chromecast", { remoteName: "Zeta" }, false),
+      remoteSnapshot("id-unknown", "unknown", { remoteName: "Unknown" }, false),
+      remoteSnapshot("id-rc003", "rc003", { remoteName: "MI RC" }, false),
+      remoteSnapshot("id-cast-a", "chromecast", { remoteName: "Alpha" }, false),
+      remoteSnapshot("id-rc001", "rc001", { remoteName: "" }, false),
+      remoteSnapshot("id-rc003-b", "rc003", { remoteName: "Beta" }, false),
+    ]);
+    const page = await mountPage();
+    await waitForCards(page, 6);
+    const cards = page.findAll(".mapping-header .remote-device-card");
+    expect(cards.map((card) => card.find(".remote-device-title").text())).toEqual([
+      "小米蓝牙语音遥控器 2",
+      "小米蓝牙语音遥控器 2 Pro",
+      "小米蓝牙语音遥控器 2 Pro",
+      "Chromecast 语音遥控器",
+      "Chromecast 语音遥控器",
+      "Unknown",
+    ]);
+    expect(cards.map((card) => card.find(".remote-device-system").text())).toEqual([
+      "系统名称未知",
+      "Beta",
+      "MI RC",
+      "Alpha",
+      "Zeta",
+      "系统名称未知",
+    ]);
     page.unmount();
   });
 

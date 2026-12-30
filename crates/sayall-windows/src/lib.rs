@@ -302,6 +302,41 @@ pub fn remote_model_for_device_id(device_id: &str) -> Option<RemoteModel> {
     }
 }
 
+/// 启动恢复前回填上次记住的型号/系统名：离线卡片（尤其 Chromecast）与排序
+/// 不必等重新连上才恢复正确身份。
+pub fn seed_remote_identity(device_id: &str, model: Option<RemoteModel>, name: Option<&str>) {
+    #[cfg(windows)]
+    {
+        let Some(address) = crate::bluetooth_address_from_device_id(device_id) else {
+            return;
+        };
+        if let Some(model) = model.filter(|model| *model != RemoteModel::Unknown) {
+            crate::ble::note_remote_model(address, model);
+        }
+        if let Some(name) = name {
+            crate::ble::note_remote_name(address, name);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_id, model, name);
+    }
+}
+
+/// 按设备 id 查询最近读到的蓝牙名（连接早期登记，离线/重启恢复时回填）。
+pub fn remote_name_for_device_id(device_id: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let address = crate::bluetooth_address_from_device_id(device_id)?;
+        crate::ble::remote_name_for_address(address)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_id;
+        None
+    }
+}
+
 pub fn device_token(raw: &str) -> String {
     let normalized = raw.trim().to_ascii_lowercase();
     // 2026-10-13 现场加固：能解析出蓝牙地址就以**地址**为基准。Windows 对同一支遥控器
@@ -1582,10 +1617,18 @@ impl WindowsPlatform {
     ) -> Result<ConnectionSnapshot, PlatformError> {
         #[cfg(windows)]
         {
+            let snapshot = self.runtime.set_active_device(device_id.clone())?;
             if let Some(address) = crate::bluetooth_address_from_device_id(&device_id) {
-                crate::remote_target::set_active(Some(address));
+                let token = crate::remote_target::address_token(address);
+                if crate::remote_target::is_connected_token(&token) {
+                    crate::remote_target::set_active(Some(address));
+                } else {
+                    // 离线卡片只能切编辑/展示焦点，不得把已断开设备重新加入
+                    // 已连接集合（否则 Chromecast 断连后的残留按键会再次生效）。
+                    crate::remote_target::set_active(None);
+                }
             }
-            self.runtime.set_active_device(device_id)
+            Ok(snapshot)
         }
         #[cfg(not(windows))]
         {
@@ -2483,6 +2526,25 @@ mod tests {
         assert_eq!(
             device_token(" ci-simulation-rc001 "),
             device_token("CI-SIMULATION-RC001")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn seeded_remote_identity_is_visible_by_device_id() {
+        let device_id = "BluetoothLE#BluetoothLE00:00:00:00:00:00-12:34:56:78:9A:BC";
+        seed_remote_identity(
+            device_id,
+            Some(RemoteModel::Chromecast),
+            Some("Living Room Cast"),
+        );
+        assert_eq!(
+            remote_model_for_device_id(device_id),
+            Some(RemoteModel::Chromecast)
+        );
+        assert_eq!(
+            remote_name_for_device_id(device_id).as_deref(),
+            Some("Living Room Cast")
         );
     }
 

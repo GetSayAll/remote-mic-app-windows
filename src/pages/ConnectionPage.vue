@@ -21,6 +21,7 @@ import {
   remoteDeviceSystemName,
   remoteDeviceTitle,
   remoteDeviceTone,
+  sortRemoteDevicesForCards,
 } from "../lib/remote-device-view";
 import { USB_PORT_HINT_TEXT } from "../lib/usb-port-hint";
 import {
@@ -416,8 +417,9 @@ const connectionTitle = computed(() => {
 });
 
 /** 多遥控器（2026-12-24）：在线遥控器卡片 / 聚焦设备 / 连接过的设备（对齐 Mac 连接页）。 */
+const sortedDeviceSnapshots = computed(() => sortRemoteDevicesForCards(deviceSnapshots.value));
 const onlineDevices = computed(() =>
-  deviceSnapshots.value.filter((device) => isOnlineConnectionPhase(device.connection.phase)),
+  sortedDeviceSnapshots.value.filter((device) => isOnlineConnectionPhase(device.connection.phase)),
 );
 
 /**
@@ -428,7 +430,7 @@ const onlineDevices = computed(() =>
 const focusedDevice = computed<RemoteDeviceSnapshot | null>(() => {
   const online = onlineDevices.value;
   if (online.length > 0) return online.find((device) => device.active) ?? online[0] ?? null;
-  return deviceSnapshots.value.find((device) => device.active) ?? null;
+  return sortedDeviceSnapshots.value.find((device) => device.active) ?? null;
 });
 const focusedConnection = computed<ConnectionSnapshot>(
   () => focusedDevice.value?.connection ?? connection.value,
@@ -479,7 +481,7 @@ interface HistoryDeviceItem {
 }
 
 const historyItems = computed<HistoryDeviceItem[]>(() => {
-  const items: HistoryDeviceItem[] = deviceSnapshots.value
+  const items: HistoryDeviceItem[] = sortedDeviceSnapshots.value
     .filter((device) => !isOnlineConnectionPhase(device.connection.phase))
     .map((snapshot) => {
       const recovering = isRecoveringConnectionPhase(snapshot.connection.phase);
@@ -495,7 +497,7 @@ const historyItems = computed<HistoryDeviceItem[]>(() => {
       };
     });
   const seen = new Set<string>();
-  for (const snapshot of deviceSnapshots.value) {
+  for (const snapshot of sortedDeviceSnapshots.value) {
     if (snapshot.deviceId) seen.add(snapshot.deviceId);
     if (snapshot.token) seen.add(snapshot.token);
   }

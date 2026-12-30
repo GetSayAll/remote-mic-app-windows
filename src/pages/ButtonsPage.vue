@@ -5,11 +5,12 @@ import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MembershipRequiredButton from "../components/MembershipRequiredButton.vue";
 import RemoteDeviceCard from "../components/RemoteDeviceCard.vue";
 import {
-  isConnectedConnectionPhase,
+  isRemoteVisibleOnButtonsPage,
   remoteDeviceStatus,
   remoteDeviceSystemName,
   remoteDeviceTitle,
   remoteDeviceTone,
+  sortRemoteDevicesForCards,
 } from "../lib/remote-device-view";
 import {
   SHORTCUT_PRESET_GROUPS,
@@ -2732,7 +2733,7 @@ watch(
 /** 多遥控器（2026-12-24）：头部遥控器卡片行（对齐 Mac mappingPage 的 remoteDeviceSelector）。 */
 const deviceSnapshots = ref<RemoteDeviceSnapshot[]>([]);
 const visibleDeviceSnapshots = computed(() =>
-  deviceSnapshots.value.filter((device) => isConnectedConnectionPhase(device.connection.phase)),
+  sortRemoteDevicesForCards(deviceSnapshots.value.filter(isRemoteVisibleOnButtonsPage)),
 );
 let devicePollTimer: ReturnType<typeof setInterval> | undefined;
 let knownActiveDeviceId = "";

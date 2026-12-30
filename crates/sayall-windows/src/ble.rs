@@ -1721,11 +1721,26 @@ impl BleRuntime {
         let active = lock(&self.active_key).clone();
         let mut snapshots: Vec<crate::RemoteDeviceSnapshot> = links
             .into_iter()
-            .map(|(key, link)| crate::RemoteDeviceSnapshot {
-                device_id: devices.get(&key).cloned().unwrap_or_default(),
-                token: key.clone(),
-                active: active.as_deref() == Some(key.as_str()),
-                connection: link.snapshot(),
+            .map(|(key, link)| {
+                let is_active = active.as_deref() == Some(key.as_str());
+                let device_id = devices.get(&key).cloned().unwrap_or_default();
+                let mut connection = link.snapshot();
+                if let Some(address) = bluetooth_address_from_device_id(&device_id) {
+                    if connection.remote_model == RemoteModel::Unknown {
+                        if let Some(model) = remote_model_for_address(address) {
+                            connection.remote_model = model;
+                        }
+                    }
+                    if connection.remote_name.is_none() {
+                        connection.remote_name = remote_name_for_address(address);
+                    }
+                }
+                crate::RemoteDeviceSnapshot {
+                    device_id,
+                    token: key,
+                    active: is_active,
+                    connection,
+                }
             })
             .collect();
         snapshots.sort_by(|left, right| left.device_id.cmp(&right.device_id));
@@ -6918,6 +6933,7 @@ impl BleSession {
         // 多遥控器（2026-12-24）：早于会话就绪发布设备型号，ETW 管线按地址区分
         // Chromecast 普通键与 RC003 三键（避免共享 ATVV 服务时互相误绑）。
         note_remote_model(address, model);
+        note_remote_name(address, &name);
         {
             let mut snapshot = lock(state);
             snapshot.phase = ConnectionPhase::Discovering;
@@ -7592,6 +7608,8 @@ static LIVE_REMOTE_ADDRESSES: Mutex<Vec<LiveRemoteSession>> = Mutex::new(Vec::ne
 
 /// 设备地址 → 型号（连接建立早期写入；供 ETW 管线按连接区分 Chromecast/RC003）。
 static KNOWN_REMOTE_MODELS: Mutex<Vec<(u64, RemoteModel)>> = Mutex::new(Vec::new());
+/// 设备地址 → 最近一次读到的蓝牙名（离线卡片/重启恢复时仍能显示系统名）。
+static KNOWN_REMOTE_NAMES: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
 /// 设备地址 → DIS 2A24 硬件型号（如 A3 / A0 / RC003）。用于多 Chromecast 时区分
 /// 固件代际（A3 HOGP 走 Raw Input 的精确设备 token，A0 走 ETW 8 字节通知）。
 static KNOWN_HARDWARE_MODELS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
@@ -7642,7 +7660,10 @@ pub fn remote_model_for_address(address: u64) -> Option<RemoteModel> {
         let live = LIVE_REMOTE_ADDRESSES
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if let Some(session) = live.iter().find(|session| session.address == address) {
+        if let Some(session) = live
+            .iter()
+            .find(|session| session.address == address && session.model != RemoteModel::Unknown)
+        {
             return Some(session.model);
         }
     }
@@ -7652,6 +7673,30 @@ pub fn remote_model_for_address(address: u64) -> Option<RemoteModel> {
         .iter()
         .find(|(known, _)| *known == address)
         .map(|(_, model)| *model)
+}
+
+pub fn note_remote_name(address: u64, name: &str) {
+    let address = address & 0xFFFF_FFFF_FFFF;
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let mut names = KNOWN_REMOTE_NAMES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = names.iter_mut().find(|(known, _)| *known == address) {
+        entry.1 = name.to_owned();
+    } else {
+        names.push((address, name.to_owned()));
+    }
+}
+
+pub fn remote_name_for_address(address: u64) -> Option<String> {
+    let address = address & 0xFFFF_FFFF_FFFF;
+    KNOWN_REMOTE_NAMES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|(known, _)| *known == address)
+        .map(|(_, name)| name.clone())
 }
 
 fn active_address_from(live: &[LiveRemoteSession]) -> Option<u64> {

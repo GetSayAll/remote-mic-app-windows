@@ -6912,11 +6912,21 @@ pub fn run() {
                     }
                 }
                 let initial_active_device = restore_devices.first().cloned();
+                let remembered_identities = settings.load_remote_device_identities();
                 for device_id in restore_devices {
                     // 多遥控器（2026-12-24）：确保该设备有按设备映射（首支沿用
                     // 现有全局配置，新设备默认映射——对齐 Mac）。
                     if let Err(error) = settings.ensure_remote_mapping_for_device(&device_id) {
                         eprintln!("准备按设备按键映射失败：{error}");
+                    }
+                    if let Some(token) = sayall_windows::remote_address_token(&device_id) {
+                        if let Some(identity) = remembered_identities.get(&token) {
+                            sayall_windows::seed_remote_identity(
+                                &device_id,
+                                identity.model,
+                                identity.name.as_deref(),
+                            );
+                        }
                     }
                     if let Err(error) = platform.restore_remote(device_id) {
                         eprintln!(
@@ -6949,23 +6959,49 @@ pub fn run() {
                             .load()
                             .map(|loaded| loaded.active_remote_id)
                             .unwrap_or(None);
+                        let mut known_identities = active_settings.load_remote_device_identities();
                         loop {
                             std::thread::sleep(std::time::Duration::from_secs(1));
-                            let Some(active) = active_platform
-                                .remote_device_snapshots()
-                                .into_iter()
+                            let snapshots = active_platform.remote_device_snapshots();
+                            if let Some(active) = snapshots
+                                .iter()
                                 .find(|device| device.active && !device.device_id.is_empty())
-                            else {
-                                continue;
-                            };
-                            if last.as_deref() == Some(active.device_id.as_str()) {
-                                continue;
-                            }
-                            if active_settings
-                                .save_active_remote_id(active.device_id.clone())
-                                .is_ok()
                             {
-                                last = Some(active.device_id);
+                                if last.as_deref() != Some(active.device_id.as_str())
+                                    && active_settings
+                                        .save_active_remote_id(active.device_id.clone())
+                                        .is_ok()
+                                {
+                                    last = Some(active.device_id.clone());
+                                }
+                            }
+                            for snapshot in &snapshots {
+                                if snapshot.device_id.is_empty() {
+                                    continue;
+                                }
+                                let Some(token) =
+                                    sayall_windows::remote_address_token(&snapshot.device_id)
+                                else {
+                                    continue;
+                                };
+                                let identity = crate::settings::RemoteDeviceIdentity {
+                                    model: (snapshot.connection.remote_model
+                                        != sayall_windows::RemoteModel::Unknown)
+                                        .then_some(snapshot.connection.remote_model),
+                                    name: snapshot.connection.remote_name.clone(),
+                                };
+                                if known_identities.get(&token) == Some(&identity) {
+                                    continue;
+                                }
+                                if active_settings
+                                    .remember_remote_device_identity(
+                                        &snapshot.device_id,
+                                        identity.clone(),
+                                    )
+                                    .is_ok()
+                                {
+                                    known_identities.insert(token, identity);
+                                }
                             }
                         }
                     })
@@ -7429,6 +7465,26 @@ pub fn run() {
                 // Bugs/2026-09-12）时，这里在焦点离开后再切一次，让后续语音键按下时
                 // 系统输入法已对齐。未布防时是 no-op。
                 if window.label() == "main" {
+                    #[cfg(windows)]
+                    {
+                        use windows::Win32::UI::Input::KeyboardAndMouse::{
+                            GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
+                        };
+                        let foreground = sayall_windows::focus_windows::foreground_executable_path()
+                            .and_then(|path| {
+                                std::path::Path::new(&path)
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                            })
+                            .unwrap_or_else(|| "unknown".to_owned());
+                        let left_down =
+                            unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+                        let right_down =
+                            unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) } < 0;
+                        sayall_windows::gatt_note(format!(
+                            "window_focus_lost foreground_exe={foreground} left_button_down={left_down} right_button_down={right_down}"
+                        ));
+                    }
                     // Alt+Tab / Win+D 切走时先撤顶：若主窗口带 `WS_EX_TOPMOST`，
                     // 焦点虽已切给目标，Z 序上仍会把它压在下面，表现为“切不过去/
                     // 卡死”（2026-11-19 反馈：上一个应用是无线麦时连按两下）。

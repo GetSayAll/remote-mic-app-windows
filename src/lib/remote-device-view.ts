@@ -1,4 +1,9 @@
-import type { ConnectionPhase, ConnectionSnapshot, RemoteDeviceSnapshot } from "./bridge";
+import type {
+  ConnectionPhase,
+  ConnectionSnapshot,
+  RemoteDeviceSnapshot,
+  RemoteModel,
+} from "./bridge";
 import { connectionPhaseLabel, remoteModelLabel } from "./bridge";
 import { t } from "./i18n";
 
@@ -118,4 +123,89 @@ export function remoteDeviceStatus(device: RemoteDeviceSnapshot): string {
 
 export function remoteDeviceTone(device: RemoteDeviceSnapshot): string {
   return connectionStatusTone(device.connection);
+}
+
+function usesPrivateAdapterModel(model: RemoteModel): boolean {
+  return model === "chromecast";
+}
+
+export function isRemoteVisibleOnButtonsPage(device: RemoteDeviceSnapshot): boolean {
+  // 对齐 Mac：蓝牙链路离线时仍保留私有适配器遥控器（Windows 为 Chromecast），
+  // 画布不依赖蓝牙连接；普通小米遥控器离线时不占据按键页选择器。
+  return (
+    isConnectedConnectionPhase(device.connection.phase) ||
+    usesPrivateAdapterModel(device.connection.remoteModel)
+  );
+}
+
+function cardFamilyOrder(model: RemoteModel): number {
+  switch (model) {
+    case "rc001":
+    case "rc003":
+      return 0;
+    case "chromecast":
+      return 2;
+    default:
+      return 3;
+  }
+}
+
+const cardNameCollator = new Intl.Collator("zh-CN-u-co-pinyin", { sensitivity: "base" });
+
+function normalizedCardName(name: string | null | undefined): string {
+  return (name ?? "").normalize("NFKC").replace(/\s+/g, " ").trim();
+}
+
+function compareCardNames(
+  left: string | null | undefined,
+  right: string | null | undefined,
+  emptyLast: boolean,
+): number {
+  const a = normalizedCardName(left);
+  const b = normalizedCardName(right);
+  if (emptyLast && (a === "") !== (b === "")) return a === "" ? 1 : -1;
+  if (a === "" || b === "") {
+    if (a === b) return 0;
+    return a === "" ? -1 : 1;
+  }
+  return cardNameCollator.compare(a, b);
+}
+
+function modelSortName(model: RemoteModel): string {
+  return model === "unknown" ? "" : remoteModelLabel(model);
+}
+
+export function compareRemoteDevicesForCards(
+  left: RemoteDeviceSnapshot,
+  right: RemoteDeviceSnapshot,
+): number {
+  const familyOrder =
+    cardFamilyOrder(left.connection.remoteModel) -
+    cardFamilyOrder(right.connection.remoteModel);
+  if (familyOrder !== 0) return familyOrder;
+
+  const modelOrder = compareCardNames(
+    modelSortName(left.connection.remoteModel),
+    modelSortName(right.connection.remoteModel),
+    false,
+  );
+  if (modelOrder !== 0) return modelOrder;
+
+  const systemOrder = compareCardNames(
+    left.connection.remoteName,
+    right.connection.remoteName,
+    true,
+  );
+  if (systemOrder !== 0) return systemOrder;
+
+  const leftId = (left.deviceId || left.token).toLowerCase();
+  const rightId = (right.deviceId || right.token).toLowerCase();
+  if (leftId === rightId) return 0;
+  return leftId < rightId ? -1 : 1;
+}
+
+export function sortRemoteDevicesForCards(
+  devices: readonly RemoteDeviceSnapshot[],
+): RemoteDeviceSnapshot[] {
+  return [...devices].sort(compareRemoteDevicesForCards);
 }

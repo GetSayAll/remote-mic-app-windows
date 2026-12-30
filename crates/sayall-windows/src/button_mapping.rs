@@ -99,6 +99,13 @@ pub(crate) fn focus_profile_for_target(
 ///
 /// 其余预设仍走通用输入框选择。快捷键在目标应用成为前台后才发送。
 pub(crate) fn preset_focus_profile(target: &str) -> crate::focus::AppFocusProfile {
+    if target == "sayall" {
+        // 打开自己只需置前，不需要（也不应）扫描“最佳输入框”。
+        return crate::focus::AppFocusProfile {
+            strategy: crate::focus::FocusStrategy::OpenOnly,
+            ..Default::default()
+        };
+    }
     let shortcut = match target {
         "chrome" => Some(KeyChord {
             keys: vec![KeyCode::LeftControl, KeyCode::L],
@@ -312,6 +319,10 @@ pub trait MappingInjector: Send + Sync {
     /// 释放 [`Self::key_down`] 提交的键，按反序提交释放沿。
     fn key_up(&self, _chord: &KeyChord) -> Result<(), String> {
         Err("当前平台不支持按住方向键".to_owned())
+    }
+    /// 补发单个原生键 UP（不参与按住型状态）。
+    fn release_key(&self, key: KeyCode) -> Result<(), String> {
+        self.key_up(&KeyChord { keys: vec![key] })
     }
     fn scroll(&self, direction: ScrollDirection, steps: u16) -> Result<(), String>;
     /// APP 级翻页：优先 `ScrollPattern`，没有档案时由后端找当前前台窗口的
@@ -623,7 +634,9 @@ impl SendInputInjector {
                     // `focus_wait_foreground`/重试日志，窗口停在后台。
                     // 等待与激活放到后台，避免最长 4 秒阻塞引擎线程；每次打开递增
                     // generation，旧任务在用户发起下一次打开后退出。
-                    schedule_open_only_foreground(target);
+                    if target != "sayall" {
+                        schedule_open_only_foreground(target);
+                    }
                     Ok(())
                 }
                 crate::focus::FocusStrategy::AutoComposer => {
@@ -898,6 +911,13 @@ impl MappingInjector for SendInputInjector {
     fn tap(&self, chord: &KeyChord) -> Result<(), String> {
         self.runtime
             .tap(chord.clone())
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn release_key(&self, key: KeyCode) -> Result<(), String> {
+        self.runtime
+            .release_key_only(key)
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
@@ -3695,18 +3715,17 @@ fn fire_gesture(
     //（原生已交付，注入即双响应）；其余触发（Long/Double/连发/不同动作）
     // 始终注入——原生无法交付组合语义与连发。标记在此消费，对冲只作用于
     // 本次按住的首个 Single。
-    if !phone_origin && native_pending.remove(&button) {
-        if trigger == ButtonTrigger::Single {
-            let native_covers = matches!(&action, ButtonAction::Shortcut { chord }
-                if chord.keys.len() == 1
-                    && native_key(button).is_some_and(|native| chord.keys[0] == native));
-            if native_covers {
-                crate::ble::gatt_note(format!(
-                    "map_skip_inject reason=native_covers_action button={:?} trigger=single",
-                    button
-                ));
-                return false;
-            }
+    let native_delivered = !phone_origin && native_pending.remove(&button);
+    if native_delivered && trigger == ButtonTrigger::Single {
+        let native_covers = matches!(&action, ButtonAction::Shortcut { chord }
+            if chord.keys.len() == 1
+                && native_key(button).is_some_and(|native| chord.keys[0] == native));
+        if native_covers {
+            crate::ble::gatt_note(format!(
+                "map_skip_inject reason=native_covers_action button={:?} trigger=single",
+                button
+            ));
+            return false;
         }
     }
     match action {
@@ -3794,6 +3813,23 @@ fn fire_gesture(
         }
         ButtonAction::Shortcut { chord } => {
             let terminal_action = chord.is_lock_workstation();
+            // 小米 Home 等原生键仍被按住时，直接注入含同一键的 Alt+Home 会变成
+            // 重复按下（Chrome 忽略 repeat，表现为键位方案里的主页快捷键失效）。
+            // 先补一个原生键 UP 清掉系统按下态，再注入完整和弦。
+            if native_delivered {
+                if let Some(native) = native_key(button) {
+                    if chord.keys.contains(&native) {
+                        match injector.release_key(native) {
+                            Ok(()) => crate::ble::gatt_note(format!(
+                                "map_native_release reason=chord_contains_native_key button={button:?} trigger={trigger:?} key={native:?}"
+                            )),
+                            Err(error) => crate::ble::gatt_note(format!(
+                                "map_native_release result=failed button={button:?} trigger={trigger:?} key={native:?} error={error}"
+                            )),
+                        }
+                    }
+                }
+            }
             // 一次性 Alt+Tab 快捷键也要先撤顶：它不经过 `AppSwitcher` 分支，
             // 报告里的“按键设为 Alt+Tab”可能正是这条旧绑定。若无线麦在后台
             // 带置顶位，`Focused(false)` 不会触发，必须在注入前兜底。
@@ -6454,10 +6490,14 @@ mod tests {
             vec![KeyCode::LeftControl, KeyCode::F]
         );
 
-        // 其余预设继续走通用输入框选择。
+        // 其余预设继续走通用输入框选择；打开自己只需置前，不扫描输入框。
         assert_eq!(
             preset_focus_profile("notepad").strategy,
             crate::focus::FocusStrategy::AutoComposer
+        );
+        assert_eq!(
+            preset_focus_profile("sayall").strategy,
+            crate::focus::FocusStrategy::OpenOnly
         );
     }
 
@@ -9197,6 +9237,132 @@ mod tests {
         );
         assert!(snapshot.lock().unwrap().active_buttons.is_empty());
         drop(runtime);
+        drop(gate);
+    }
+
+    /// 真机回归（2026-12-30）：小米 Home 原生键仍按下时，键位方案注入
+    /// Alt+Home 会被 Windows 标成 repeat，Chrome 忽略 repeat 导致主页快捷键失效。
+    /// 注入前必须先对同键补一次 UP；和弦不含原生键时不得乱放原生键。
+    #[test]
+    fn chord_containing_native_key_releases_native_press_before_injection() {
+        let _gate_lock = crate::key_gate::lock_gate_tests();
+        let gate = crate::key_gate::KeyGate::start();
+        std::thread::sleep(Duration::from_millis(50));
+        let device_a = "c05d39c2d9db";
+        let mut mappings = ButtonMappings::default();
+        mappings.actions.insert(
+            RemoteButton::Home,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Alt, KeyCode::Home],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        let snapshot = Arc::new(StdMutex::new(RawInputSnapshot::default()));
+        let injector = Arc::new(RecordingInjector::default());
+        let runtime = ButtonMappingRuntime::new(
+            Arc::clone(&injector) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::clone(&snapshot),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut device_mappings = BTreeMap::new();
+        device_mappings.insert(device_a.to_owned(), mappings.clone());
+        runtime.set_mappings(mappings);
+        runtime.set_device_mappings(device_mappings);
+        let tap_injector = Arc::clone(&injector);
+
+        let sender = runtime.sender();
+        let t0 = Instant::now();
+        sender
+            .send(EngineMessage::KeyboardFrom {
+                device: device_a.to_owned(),
+                event: keyboard_event(0x24, KEYDOWN),
+                at: t0,
+            })
+            .unwrap();
+        sender
+            .send(EngineMessage::KeyboardFrom {
+                device: device_a.to_owned(),
+                event: keyboard_event(0x24, KEYUP),
+                at: t0 + Duration::from_millis(1),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || !tap_injector.taps.lock().unwrap().is_empty(),
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(
+            tap_injector.key_ups.lock().unwrap().as_slice(),
+            &[KeyChord {
+                keys: vec![KeyCode::Home]
+            }],
+            "含原生键的快捷键注入前必须先释放原生键"
+        );
+        assert_eq!(
+            tap_injector.taps.lock().unwrap().as_slice(),
+            &[KeyChord {
+                keys: vec![KeyCode::Alt, KeyCode::Home]
+            }]
+        );
+        drop(runtime);
+
+        let injector2 = Arc::new(RecordingInjector::default());
+        let mut other = ButtonMappings::default();
+        other.actions.insert(
+            RemoteButton::Home,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Alt, KeyCode::C],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        let runtime2 = ButtonMappingRuntime::new(
+            Arc::clone(&injector2) as Arc<dyn MappingInjector>,
+            Arc::new(UsageCounters::default()),
+            Arc::new(StdMutex::new(RawInputSnapshot::default())),
+            Arc::new(crate::macro_runtime::MacroRuntime::new(Arc::new(
+                crate::macro_runtime::UnsupportedStepperSource,
+            ))),
+        );
+        let mut device_mappings = BTreeMap::new();
+        device_mappings.insert(device_a.to_owned(), other.clone());
+        runtime2.set_mappings(other);
+        runtime2.set_device_mappings(device_mappings);
+        let sender2 = runtime2.sender();
+        sender2
+            .send(EngineMessage::KeyboardFrom {
+                device: device_a.to_owned(),
+                event: keyboard_event(0x24, KEYDOWN),
+                at: Instant::now(),
+            })
+            .unwrap();
+        sender2
+            .send(EngineMessage::KeyboardFrom {
+                device: device_a.to_owned(),
+                event: keyboard_event(0x24, KEYUP),
+                at: Instant::now() + Duration::from_millis(1),
+            })
+            .unwrap();
+        assert!(wait_until(
+            || !injector2.taps.lock().unwrap().is_empty(),
+            Duration::from_secs(2)
+        ));
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            injector2.key_ups.lock().unwrap().is_empty(),
+            "和弦不含原生键时不得额外释放原生键"
+        );
+        drop(runtime2);
         drop(gate);
     }
 
