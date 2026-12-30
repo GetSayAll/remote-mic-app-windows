@@ -1078,31 +1078,36 @@ fn claim_self_foreground_input() {
         );
         return;
     }
-    let key_down = INPUT {
+    let neutral_key = |flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VK_F24,
                 wScan: 0,
-                dwFlags: KEYBD_EVENT_FLAGS(0),
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: crate::send_input::SAYALL_INJECTED_EXTRA_INFO,
             },
         },
     };
-    let key_up = INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VK_F24,
-                wScan: 0,
-                dwFlags: KEYBD_EVENT_FLAGS(KEYEVENTF_KEYUP.0),
-                time: 0,
-                dwExtraInfo: crate::send_input::SAYALL_INJECTED_EXTRA_INFO,
-            },
-        },
+    let sent = unsafe {
+        SendInput(
+            &[
+                neutral_key(KEYBD_EVENT_FLAGS(0)),
+                neutral_key(KEYEVENTF_KEYUP),
+            ],
+            std::mem::size_of::<INPUT>() as i32,
+        )
     };
-    let sent = unsafe { SendInput(&[key_down, key_up], std::mem::size_of::<INPUT>() as i32) };
+    if sent != 2 {
+        // 部分提交时 DOWN 可能已入队、UP 丢失：补发一次 UP，避免 F24 留在按下态。
+        let _ = unsafe {
+            SendInput(
+                &[neutral_key(KEYEVENTF_KEYUP)],
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
+    }
     crate::ble::gatt_note(format!(
         "app_launcher action=claim_foreground_input key=F24 terminal_result={} sent={sent}",
         if sent == 2 { "passed" } else { "failed" }
