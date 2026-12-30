@@ -28,11 +28,6 @@ pub trait PlatformRuntime: Debug + Send + Sync {
         let _ = device_id;
         self.disconnect_remote()
     }
-    /// 多遥控器：移除设备（停止重连并清理运行态）。
-    fn forget_remote_device(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
-        let _ = device_id;
-        Err(PlatformError::UnsupportedPlatform)
-    }
     #[cfg(windows)]
     fn restore_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError>;
     fn list_audio_endpoints(&self) -> Result<Vec<AudioEndpoint>, PlatformError>;
@@ -560,10 +555,6 @@ impl PlatformRuntime for WindowsPlatform {
         device_id: String,
     ) -> Result<ConnectionSnapshot, PlatformError> {
         WindowsPlatform::restore_active_remote_device(self, device_id)
-    }
-
-    fn forget_remote_device(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
-        WindowsPlatform::forget_remote_device(self, device_id)
     }
 
     fn phone_remote_audio(&self) -> Option<Arc<sayall_windows::audio::AudioRuntime>> {

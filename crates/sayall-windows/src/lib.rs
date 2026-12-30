@@ -1880,23 +1880,6 @@ impl WindowsPlatform {
         }
     }
 
-    /// 多遥控器：移除设备（停止 worker、清缓存、必要时切换活动设备）。
-    pub fn forget_remote_device(
-        &self,
-        device_id: String,
-    ) -> Result<ConnectionSnapshot, PlatformError> {
-        #[cfg(windows)]
-        {
-            self.runtime.forget_device(&device_id)
-        }
-
-        #[cfg(not(windows))]
-        {
-            let _ = device_id;
-            Err(PlatformError::UnsupportedPlatform)
-        }
-    }
-
     /// 多遥控器（2026-12-24）：所有已记住/已连接设备的快照（界面多设备卡片）。
     pub fn remote_device_snapshots(&self) -> Vec<RemoteDeviceSnapshot> {
         #[cfg(windows)]

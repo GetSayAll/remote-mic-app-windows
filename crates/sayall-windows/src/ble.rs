@@ -1805,49 +1805,6 @@ impl BleRuntime {
         Ok(snapshot)
     }
 
-    /// 多遥控器：移除设备（停止 worker、清缓存、必要时切换活动设备）。
-    pub fn forget_device(&self, device_id: &str) -> Result<ConnectionSnapshot, PlatformError> {
-        let key = crate::device_token(device_id);
-        let address = lock(&self.devices)
-            .get(&key)
-            .cloned()
-            .and_then(|stored| bluetooth_address_from_device_id(&stored))
-            .or_else(|| bluetooth_address_from_device_id(device_id));
-        let removed = {
-            let mut links = lock(&self.links);
-            let removed = links.remove(&key);
-            lock(&self.devices).remove(&key);
-            removed
-        };
-        if lock(&self.manual_offline_key).as_deref() == Some(key.as_str()) {
-            *lock(&self.manual_offline_key) = None;
-        }
-        drop(removed);
-        if let Some(address) = address {
-            crate::remote_target::remove_connected(address);
-            forget_remote_identity(address);
-        }
-        let mut active = lock(&self.active_key);
-        let removed_was_active = active.as_deref() == Some(key.as_str());
-        let mut next_address = None;
-        if removed_was_active {
-            let (candidate, next_addr) = {
-                let links = lock(&self.links);
-                let devices = lock(&self.devices);
-                let candidate = choose_online_fallback(&links, &devices, &key);
-                let next_addr = candidate.as_ref().and_then(|(_, address)| *address);
-                (candidate, next_addr)
-            };
-            *active = candidate.map(|(key, _)| key);
-            next_address = next_addr;
-        }
-        drop(active);
-        if removed_was_active {
-            crate::remote_target::set_active(next_address);
-        }
-        Ok(self.snapshot())
-    }
-
     /// 多遥控器（2026-12-24）：当前所有已记住/已连接的设备快照（界面多设备卡片）。
     pub fn device_snapshots(&self) -> Vec<crate::RemoteDeviceSnapshot> {
         let links: Vec<(String, Arc<DeviceLink>)> = lock(&self.links)
@@ -8099,22 +8056,6 @@ static LIVE_REMOTE_ADDRESSES: Mutex<Vec<LiveRemoteSession>> = Mutex::new(Vec::ne
 static KNOWN_REMOTE_MODELS: Mutex<Vec<(u64, RemoteModel)>> = Mutex::new(Vec::new());
 /// 设备地址 → 最近一次读到的蓝牙名（离线卡片/重启恢复时仍能显示系统名）。
 static KNOWN_REMOTE_NAMES: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
-/// 移除设备时一并清掉进程内型号/名称缓存，避免重新配对后沿用旧身份。
-fn forget_remote_identity(address: u64) {
-    let address = address & 0xFFFF_FFFF_FFFF;
-    KNOWN_REMOTE_MODELS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .retain(|(known, _)| *known != address);
-    KNOWN_REMOTE_NAMES
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .retain(|(known, _)| *known != address);
-    KNOWN_HARDWARE_MODELS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .retain(|(known, _)| *known != address);
-}
 /// 设备地址 → DIS 2A24 硬件型号（如 A3 / A0 / RC003）。用于多 Chromecast 时区分
 /// 固件代际（A3 HOGP 走 Raw Input 的精确设备 token，A0 走 ETW 8 字节通知）。
 static KNOWN_HARDWARE_MODELS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());

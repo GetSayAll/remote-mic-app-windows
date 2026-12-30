@@ -277,60 +277,6 @@ impl SettingsStore {
         Ok(true)
     }
 
-    /// 移除设备及其本地配置（按键映射、身份缓存、语音模式等）；
-    /// 自动重连与快照移除由运行时命令同步完成。
-    pub fn forget_remote_device(&self, device_id: &str) -> Result<(), String> {
-        let token = sayall_windows::device_token(device_id);
-        let address_token = sayall_windows::remote_address_token(device_id);
-        let address_token_for_settings = address_token.clone();
-        self.update("移除遥控器设置", move |settings| {
-            settings
-                .remote_devices
-                .retain(|known| sayall_windows::device_token(known) != token);
-            if settings
-                .active_remote_id
-                .as_deref()
-                .is_some_and(|id| sayall_windows::device_token(id) == token)
-            {
-                settings.active_remote_id = None;
-            }
-            if settings
-                .selected_remote_id
-                .as_deref()
-                .is_some_and(|id| sayall_windows::device_token(id) == token)
-            {
-                settings.selected_remote_id = None;
-            }
-            settings.chromecast_voice_modes.remove(&token);
-            if let Some(address_token) = &address_token_for_settings {
-                settings.chromecast_voice_modes.remove(address_token);
-            }
-        })?;
-
-        let _guard = lock(&self.remote_access);
-        if let Some(address_token) = address_token.as_deref() {
-            if let Ok(mut mappings) = self.load_remote_button_mappings_file() {
-                if mappings.devices.remove(address_token).is_some() {
-                    if let Err(error) = self.write_remote_button_mappings_file(&mappings) {
-                        sayall_windows::gatt_note(format!(
-                            "settings feature=application action=forget_remote_mapping phase=completed terminal_result=failed reason={error}"
-                        ));
-                    }
-                }
-            }
-            if let Ok(mut identities) = self.load_remote_device_identities_file() {
-                if identities.devices.remove(address_token).is_some() {
-                    if let Err(error) = self.write_remote_device_identities_file(&identities) {
-                        sayall_windows::gatt_note(format!(
-                            "settings feature=application action=forget_remote_identity phase=completed terminal_result=failed reason={error}"
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub fn save_check_prerelease_updates(&self, enabled: bool) -> Result<(), String> {
         self.update("保存预览版更新设置", move |settings| {
             settings.check_prerelease_updates = enabled;
@@ -2534,17 +2480,16 @@ mod tests {
         }
     }
 
-    /// 多遥控器（2026-12-30）：连接验证后才落盘；未验证设备不占活动/列表，
-    /// 移除设备同时清掉设置、按设备映射、身份缓存与语音模式。
+    /// 多遥控器（2026-12-30）：连接验证后才落盘；未验证设备不占活动/列表。
     #[test]
-    fn verified_remote_persistence_and_forget_cleanup() {
+    fn verified_remote_persistence_only_marks_confirmed_devices() {
         #[cfg(windows)]
         {
             let base = mapping_test_dir("settings-verified-remote");
             let path = base.join("settings.json");
-            let store = SettingsStore::new(path.clone());
+            let store = SettingsStore::new(path);
+
             let device = "BluetoothLE#BluetoothLE00:11:22:33:44:55-C0:5D:39:C2:D9:DB";
-            let token = sayall_windows::remote_address_token(device).unwrap();
 
             assert!(!store
                 .save_active_remote_id_if_remembered(device.to_owned())
@@ -2569,53 +2514,9 @@ mod tests {
             assert!(store
                 .save_active_remote_id_if_remembered(device.to_owned())
                 .unwrap());
-            assert_eq!(
-                store.load().unwrap().active_remote_id.as_deref(),
-                Some(device)
-            );
-
-            let mut mappings = ButtonMappings::default();
-            store
-                .save_remote_mapping_by_token(&token, mappings.clone())
-                .unwrap();
-            mappings.enabled = true;
-            store
-                .remember_remote_device_identity(
-                    device,
-                    RemoteDeviceIdentity {
-                        model: Some(sayall_windows::RemoteModel::Chromecast),
-                        name: Some("Cast".to_owned()),
-                    },
-                )
-                .unwrap();
-            store
-                .save_chromecast_voice_mode_for(Some(&token), ChromecastVoiceMode::Hold)
-                .unwrap();
-
-            store.forget_remote_device(device).unwrap();
             let loaded = store.load().unwrap();
-            assert_eq!(loaded.remote_devices.len(), 1);
-            assert!(loaded.active_remote_id.is_none());
-            assert!(loaded.selected_remote_id.is_none());
-            assert!(!loaded.chromecast_voice_modes.contains_key(&token));
-            assert!(store
-                .load_remote_button_mappings()
-                .unwrap()
-                .get(&token)
-                .is_none());
-            assert!(store.load_remote_device_identities().get(&token).is_none());
-
-            // 异常状态：活动设备是另一支、旧单值字段残留被移除设备时，只清匹配字段。
-            let other = "BluetoothLE#BluetoothLE00:11:22:33:44:55-12:34:56:78:9A:BC";
-            store.remember_remote_device(other.to_owned()).unwrap();
-            let mut json: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            json["selected_remote_id"] = serde_json::json!(device);
-            std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-            store.forget_remote_device(device).unwrap();
-            let loaded = store.load().unwrap();
-            assert_eq!(loaded.active_remote_id.as_deref(), Some(other));
-            assert!(loaded.selected_remote_id.is_none());
+            assert_eq!(loaded.active_remote_id.as_deref(), Some(device));
+            assert_eq!(loaded.selected_remote_id.as_deref(), Some(device));
             let _ = std::fs::remove_dir_all(base);
         }
     }
